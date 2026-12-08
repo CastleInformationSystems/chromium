@@ -5,18 +5,23 @@ package org.chromium.chrome.browser.toolbar;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.robolectric.Shadows.shadowOf;
 
 import android.content.Context;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
+import android.view.View.OnLayoutChangeListener;
 import android.view.ViewGroup;
 import android.widget.FrameLayout;
 
@@ -27,18 +32,16 @@ import androidx.core.view.WindowInsetsAnimationCompat;
 import androidx.core.view.WindowInsetsAnimationCompat.BoundsCompat;
 import androidx.core.view.WindowInsetsCompat;
 
-import org.junit.Assert;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Captor;
+import org.mockito.InOrder;
 import org.mockito.Mock;
-import org.mockito.Mockito;
 import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
-import org.robolectric.annotation.Config;
 
 import org.chromium.base.ContextUtils;
 import org.chromium.base.supplier.ObservableSuppliers;
@@ -50,6 +53,12 @@ import org.chromium.chrome.browser.browser_controls.BrowserControlsStateProvider
 import org.chromium.chrome.browser.omnibox.LocationBar;
 import org.chromium.chrome.browser.toolbar.MiniOriginBarController.MiniOriginState;
 import org.chromium.chrome.browser.toolbar.MiniOriginBarController.MiniOriginWindowInsetsAnimationListener;
+import org.chromium.chrome.browser.toolbar.ToolbarPositionControllerTest.FakeKeyboardVisibilityDelegate;
+import org.chromium.components.browser_ui.bottomsheet.BottomSheetContent;
+import org.chromium.components.browser_ui.bottomsheet.BottomSheetContent.ContentPriority;
+import org.chromium.components.browser_ui.bottomsheet.BottomSheetController;
+import org.chromium.components.browser_ui.bottomsheet.BottomSheetController.SheetState;
+import org.chromium.components.browser_ui.bottomsheet.BottomSheetObserver;
 import org.chromium.components.browser_ui.widget.TouchEventObserver;
 import org.chromium.content.browser.input.ImeAdapterImpl;
 import org.chromium.content.browser.webcontents.WebContentsImpl;
@@ -60,33 +69,34 @@ import java.util.Collections;
 import java.util.function.BooleanSupplier;
 
 @RunWith(BaseRobolectricTestRunner.class)
-@Config(manifest = Config.NONE)
 public class MiniOriginBarControllerTest {
 
     private static final int CONTROL_CONTAINER_WIDTH = 400;
     private static final int FULL_TOOLBAR_HEIGHT = 56;
+    private static final float DELTA = 0.0001f;
     @Rule public MockitoRule mMockitoJUnit = MockitoJUnit.rule();
 
     @Mock private ControlContainer mControlContainer;
     @Mock private LocationBar mLocationBar;
-    @Mock private ViewGroup mLocationBarView;
-    @Mock private View mControlContainerView;
     @Mock private BrowserControlsSizer mBrowserControlsSizer;
     @Mock private InsetObserver mInsetObserver;
+    @Mock private BottomSheetController mBottomSheetController;
+    @Mock private BottomSheetContent mBottomSheetContent;
     @Mock private WebContentsImpl mWebContents;
     @Mock private ImeAdapterImpl mImeAdapter;
     @Captor ArgumentCaptor<TouchEventObserver> mTouchEventObserverCaptor;
-    @Captor private ArgumentCaptor<CoordinatorLayout.LayoutParams> mLayoutParamsCaptor;
+    @Captor private ArgumentCaptor<BottomSheetObserver> mBottomSheetObserverCaptor;
 
     private Context mContext;
+    private FrameLayout mLocationBarView;
+    private View mControlContainerView;
     private final CoordinatorLayout.LayoutParams mControlContainerLayoutParams =
             new LayoutParams(CONTROL_CONTAINER_WIDTH, 120);
     private final FrameLayout.LayoutParams mLocationBarLayoutParams =
             new FrameLayout.LayoutParams(200, 100, Gravity.TOP);
     private final FormFieldFocusedSupplier mIsFormFieldFocused = new FormFieldFocusedSupplier();
-    private final ToolbarPositionControllerTest.FakeKeyboardVisibilityDelegate
-            mKeyboardVisibilityDelegate =
-                    new ToolbarPositionControllerTest.FakeKeyboardVisibilityDelegate();
+    private final FakeKeyboardVisibilityDelegate mKeyboardVisibilityDelegate =
+            new FakeKeyboardVisibilityDelegate();
     private MiniOriginBarController mMiniOriginBarController;
     private final SettableNonNullObservableSupplier<Boolean> mSuppressToolbarSceneLayerSupplier =
             ObservableSuppliers.createNonNull(false);
@@ -106,20 +116,23 @@ public class MiniOriginBarControllerTest {
     @Before
     public void setUp() {
         mContext = ContextUtils.getApplicationContext();
+        mLocationBarView = new FrameLayout(mContext);
+        mLocationBarView.setLayoutParams(mLocationBarLayoutParams);
+        mControlContainerView = new View(mContext);
+        mControlContainerView.layout(0, 0, CONTROL_CONTAINER_WIDTH, 120);
         mControlContainerLayoutParams.gravity = Gravity.TOP;
         doReturn(ControlsPosition.TOP).when(mBrowserControlsSizer).getControlsPosition();
         doReturn(mControlContainerLayoutParams).when(mControlContainer).mutateLayoutParams();
         doReturn(mLocationBarView).when(mLocationBar).getContainerView();
-        doReturn(mLocationBarLayoutParams).when(mLocationBarView).getLayoutParams();
         doReturn(mControlContainerView).when(mControlContainer).getView();
         doReturn(FULL_TOOLBAR_HEIGHT).when(mControlContainer).getToolbarHeight();
-        doReturn(mControlContainerLayoutParams.width).when(mControlContainerView).getWidth();
         doReturn(mImeAdapter).when(mWebContents).getOrSetUserData(eq(ImeAdapterImpl.class), any());
         mIsFormFieldFocused.onWebContentsChanged(mWebContents);
         mMiniOriginBarController =
                 new MiniOriginBarController(
                         mLocationBar,
                         mIsFormFieldFocused,
+                        mBottomSheetController,
                         mKeyboardVisibilityDelegate,
                         mContext,
                         mControlContainer,
@@ -129,6 +142,7 @@ public class MiniOriginBarControllerTest {
                         mControlContainerTranslationSupplier,
                         mIsKeyboardAccessorySheetShowing,
                         mIsOmniboxFocusedSupplier);
+        verify(mBottomSheetController).addObserver(mBottomSheetObserverCaptor.capture());
     }
 
     @Test
@@ -143,26 +157,98 @@ public class MiniOriginBarControllerTest {
 
         verify(mLocationBar).setShowOriginOnly(true);
         verify(mLocationBar).setUrlBarUsesSmallText(true);
-        verify(mLocationBarView).setLayoutParams(mLayoutParamsCaptor.capture());
-        assertEquals(Gravity.CENTER_VERTICAL, mLayoutParamsCaptor.getValue().gravity);
-        assertEquals(ViewGroup.LayoutParams.WRAP_CONTENT, mLayoutParamsCaptor.getValue().width);
+        verify(mLocationBar).setMiniOriginMode(true);
+        CoordinatorLayout.LayoutParams miniLayoutParams =
+                (CoordinatorLayout.LayoutParams) mLocationBarView.getLayoutParams();
+        assertEquals(Gravity.CENTER_VERTICAL, miniLayoutParams.gravity);
+        assertEquals(ViewGroup.LayoutParams.WRAP_CONTENT, miniLayoutParams.width);
 
         final int miniOriginBarHeight =
                 mContext.getResources().getDimensionPixelSize(R.dimen.mini_origin_bar_height);
         final int hairlineHeight =
                 mContext.getResources().getDimensionPixelSize(R.dimen.toolbar_hairline_height);
-        assertEquals(miniOriginBarHeight, mLayoutParamsCaptor.getValue().height);
+        assertEquals(miniOriginBarHeight, miniLayoutParams.height);
         assertEquals(miniOriginBarHeight + hairlineHeight, mControlContainerLayoutParams.height);
-        Assert.assertEquals(
-                MiniOriginState.SHOWING, mMiniOriginBarController.getCurrentStateForTesting());
+        verify(mControlContainer).doSynchronousLayout(false);
+        assertEquals(MiniOriginState.SHOWING, mMiniOriginBarController.getCurrentStateForTesting());
 
+        clearInvocations(mControlContainer);
         mKeyboardVisibilityDelegate.setVisibilityForTests(false);
         verify(mLocationBar).setShowOriginOnly(false);
         verify(mLocationBar).setUrlBarUsesSmallText(false);
+        verify(mLocationBar).setMiniOriginMode(false);
         assertEquals(LayoutParams.WRAP_CONTENT, mControlContainerLayoutParams.height);
+        verify(mControlContainer).doSynchronousLayout(false);
+        assertSame(mLocationBarLayoutParams, mLocationBarView.getLayoutParams());
         assertEquals(Gravity.TOP, mLocationBarLayoutParams.gravity);
-        Assert.assertEquals(
-                MiniOriginState.READY, mMiniOriginBarController.getCurrentStateForTesting());
+        assertEquals(MiniOriginState.READY, mMiniOriginBarController.getCurrentStateForTesting());
+    }
+
+    @Test
+    public void testUpdateMiniOriginBarState_CobrowseSheet() {
+        doReturn(ControlsPosition.BOTTOM).when(mBrowserControlsSizer).getControlsPosition();
+        mMiniOriginBarController.onControlsPositionChanged(ControlsPosition.BOTTOM);
+
+        doReturn(mBottomSheetContent).when(mBottomSheetController).getCurrentSheetContent();
+        doReturn(ContentPriority.COBROWSE).when(mBottomSheetContent).getPriority();
+        doReturn(SheetState.HALF).when(mBottomSheetController).getSheetState();
+
+        mBottomSheetObserverCaptor.getValue().onSheetStateChanged(SheetState.HALF, 0);
+
+        mIsFormFieldFocused.onNodeAttributeUpdated(false, false);
+        verify(mLocationBar, never()).setShowOriginOnly(anyBoolean());
+
+        mKeyboardVisibilityDelegate.setVisibilityForTests(true);
+
+        verify(mLocationBar).setShowOriginOnly(true);
+        verify(mLocationBar).setUrlBarUsesSmallText(true);
+        verify(mLocationBar).setMiniOriginMode(true);
+        assertEquals(MiniOriginState.SHOWING, mMiniOriginBarController.getCurrentStateForTesting());
+    }
+
+    @Test
+    public void testUpdateMiniOriginBarState_CobrowseSheet_PeekingOrHidden() {
+        doReturn(ControlsPosition.BOTTOM).when(mBrowserControlsSizer).getControlsPosition();
+        mMiniOriginBarController.onControlsPositionChanged(ControlsPosition.BOTTOM);
+
+        doReturn(mBottomSheetContent).when(mBottomSheetController).getCurrentSheetContent();
+        doReturn(ContentPriority.COBROWSE).when(mBottomSheetContent).getPriority();
+        doReturn(SheetState.PEEK).when(mBottomSheetController).getSheetState();
+
+        mBottomSheetObserverCaptor.getValue().onSheetStateChanged(SheetState.PEEK, 0);
+
+        mIsFormFieldFocused.onNodeAttributeUpdated(false, false);
+        mKeyboardVisibilityDelegate.setVisibilityForTests(true);
+
+        assertEquals(
+                MiniOriginState.NOT_READY, mMiniOriginBarController.getCurrentStateForTesting());
+    }
+
+    @Test
+    public void testUpdateMiniOriginBarState_CobrowseSheet_DynamicTransition() {
+        doReturn(ControlsPosition.BOTTOM).when(mBrowserControlsSizer).getControlsPosition();
+        mMiniOriginBarController.onControlsPositionChanged(ControlsPosition.BOTTOM);
+
+        doReturn(mBottomSheetContent).when(mBottomSheetController).getCurrentSheetContent();
+        doReturn(ContentPriority.COBROWSE).when(mBottomSheetContent).getPriority();
+        doReturn(SheetState.HALF).when(mBottomSheetController).getSheetState();
+
+        mBottomSheetObserverCaptor.getValue().onSheetStateChanged(SheetState.HALF, 0);
+
+        mIsFormFieldFocused.onNodeAttributeUpdated(false, false);
+        mKeyboardVisibilityDelegate.setVisibilityForTests(true);
+
+        assertEquals(MiniOriginState.SHOWING, mMiniOriginBarController.getCurrentStateForTesting());
+
+        // Transition to PEEK state
+        doReturn(SheetState.PEEK).when(mBottomSheetController).getSheetState();
+        mBottomSheetObserverCaptor.getValue().onSheetStateChanged(SheetState.PEEK, 0);
+
+        assertEquals(MiniOriginState.SHOWING, mMiniOriginBarController.getCurrentStateForTesting());
+
+        mKeyboardVisibilityDelegate.setVisibilityForTests(false);
+        assertEquals(
+                MiniOriginState.NOT_READY, mMiniOriginBarController.getCurrentStateForTesting());
     }
 
     @Test
@@ -172,25 +258,26 @@ public class MiniOriginBarControllerTest {
         mIsFormFieldFocused.onNodeAttributeUpdated(true, false);
         mKeyboardVisibilityDelegate.setVisibilityForTests(true);
 
-        Assert.assertEquals(
-                MiniOriginState.SHOWING, mMiniOriginBarController.getCurrentStateForTesting());
+        assertEquals(MiniOriginState.SHOWING, mMiniOriginBarController.getCurrentStateForTesting());
 
         mIsFormFieldFocused.onNodeAttributeUpdated(false, false);
-        Assert.assertEquals(
-                MiniOriginState.SHOWING, mMiniOriginBarController.getCurrentStateForTesting());
+        assertEquals(MiniOriginState.SHOWING, mMiniOriginBarController.getCurrentStateForTesting());
 
         mKeyboardVisibilityDelegate.setVisibilityForTests(false);
-        Assert.assertEquals(
+        assertEquals(
                 MiniOriginState.NOT_READY, mMiniOriginBarController.getCurrentStateForTesting());
     }
 
     @Test
     public void testDestroy() {
+        assertEquals(1, shadowOf(mControlContainerView).getOnLayoutChangeListeners().size());
+
         mMiniOriginBarController.destroy();
         mIsFormFieldFocused.onNodeAttributeUpdated(true, false);
         mKeyboardVisibilityDelegate.setVisibilityForTests(true);
 
         verify(mLocationBar, never()).setShowOriginOnly(true);
+        assertEquals(0, shadowOf(mControlContainerView).getOnLayoutChangeListeners().size());
     }
 
     @Test
@@ -207,8 +294,7 @@ public class MiniOriginBarControllerTest {
         mIsFormFieldFocused.onNodeAttributeUpdated(true, false);
         mKeyboardVisibilityDelegate.setVisibilityForTests(true);
         verify(mLocationBar).setShowOriginOnly(true);
-        Assert.assertEquals(
-                MiniOriginState.SHOWING, mMiniOriginBarController.getCurrentStateForTesting());
+        assertEquals(MiniOriginState.SHOWING, mMiniOriginBarController.getCurrentStateForTesting());
 
         assertTrue(observer.onInterceptTouchEvent(clickEvent));
         verify(mImeAdapter).resetAndHideKeyboard();
@@ -221,7 +307,7 @@ public class MiniOriginBarControllerTest {
         mKeyboardVisibilityDelegate.setVisibilityForTests(true);
         mOmniboxFocused = true;
         mIsFormFieldFocused.onNodeAttributeUpdated(true, false);
-        Assert.assertEquals(
+        assertEquals(
                 MiniOriginState.NOT_READY, mMiniOriginBarController.getCurrentStateForTesting());
     }
 
@@ -235,32 +321,30 @@ public class MiniOriginBarControllerTest {
 
         animationListener.onPrepare(mImeAnimation);
         animationListener.onStart(mImeAnimation, bounds);
-        Assert.assertEquals(
+        assertEquals(
                 MiniOriginState.NOT_READY, mMiniOriginBarController.getCurrentStateForTesting());
 
         mIsFormFieldFocused.onNodeAttributeUpdated(true, false);
         animationListener.onPrepare(mImeAnimation);
         mKeyboardVisibilityDelegate.setVisibilityForTests(true);
         animationListener.onStart(mImeAnimation, bounds);
-        Assert.assertEquals(
+        assertEquals(
                 MiniOriginState.ANIMATING, mMiniOriginBarController.getCurrentStateForTesting());
 
         animationListener.onEnd(mImeAnimation);
-        Assert.assertEquals(
-                MiniOriginState.SHOWING, mMiniOriginBarController.getCurrentStateForTesting());
+        assertEquals(MiniOriginState.SHOWING, mMiniOriginBarController.getCurrentStateForTesting());
         mIsKeyboardAccessorySheetShowing.set(true);
-        Assert.assertEquals(
+        assertEquals(
                 MiniOriginState.SHOWING_WITH_ACCESSORY_SHEET,
                 mMiniOriginBarController.getCurrentStateForTesting());
 
         animationListener.onPrepare(mImeAnimation);
-        Assert.assertEquals(
+        assertEquals(
                 MiniOriginState.SHOWING_WITH_ACCESSORY_SHEET,
                 mMiniOriginBarController.getCurrentStateForTesting());
 
         mIsKeyboardAccessorySheetShowing.set(false);
-        Assert.assertEquals(
-                MiniOriginState.SHOWING, mMiniOriginBarController.getCurrentStateForTesting());
+        assertEquals(MiniOriginState.SHOWING, mMiniOriginBarController.getCurrentStateForTesting());
     }
 
     @Test
@@ -270,10 +354,15 @@ public class MiniOriginBarControllerTest {
         mIsFormFieldFocused.onNodeAttributeUpdated(true, false);
         mKeyboardVisibilityDelegate.setVisibilityForTests(true);
 
-        Assert.assertEquals(
-                MiniOriginState.SHOWING, mMiniOriginBarController.getCurrentStateForTesting());
-        verify(mLocationBarView).setScaleX(MiniOriginBarController.LOCATION_BAR_FINAL_SCALE);
-        verify(mLocationBarView).setScaleY(MiniOriginBarController.LOCATION_BAR_FINAL_SCALE);
+        assertEquals(MiniOriginState.SHOWING, mMiniOriginBarController.getCurrentStateForTesting());
+        assertEquals(
+                MiniOriginBarController.LOCATION_BAR_FINAL_SCALE,
+                mLocationBarView.getScaleX(),
+                DELTA);
+        assertEquals(
+                MiniOriginBarController.LOCATION_BAR_FINAL_SCALE,
+                mLocationBarView.getScaleY(),
+                DELTA);
     }
 
     @Test
@@ -292,7 +381,9 @@ public class MiniOriginBarControllerTest {
         final int locationBarStartPosition = 50;
         mLocationBarLayoutParams.leftMargin = locationBarStartPosition;
         final int locationBarMiniWidth = 100;
-        doReturn(locationBarMiniWidth).when(mLocationBarView).getMeasuredWidth();
+        mLocationBarView.setMinimumWidth(locationBarMiniWidth);
+        // Preset a non-default pivot so that asserting the pivot is meaningful.
+        mLocationBarView.setPivotX(7f);
         float finalLocationBarWidth =
                 locationBarMiniWidth * MiniOriginBarController.LOCATION_BAR_FINAL_SCALE;
         final float finalX = (CONTROL_CONTAINER_WIDTH - finalLocationBarWidth) / 2;
@@ -306,7 +397,7 @@ public class MiniOriginBarControllerTest {
         animationListener.onPrepare(mImeAnimation);
         mKeyboardVisibilityDelegate.setVisibilityForTests(true);
         animationListener.onStart(mImeAnimation, bounds);
-        Assert.assertEquals(
+        assertEquals(
                 MiniOriginState.ANIMATING, mMiniOriginBarController.getCurrentStateForTesting());
 
         int currentKeyboardHeight = 10;
@@ -326,21 +417,13 @@ public class MiniOriginBarControllerTest {
         assertEquals(
                 finalKeyboardHeight - currentKeyboardHeight,
                 (int) mControlContainerTranslationSupplier.get());
-        verify(mLocationBarView)
-                .setTranslationX(
-                        locationBarStartPosition + mImeAnimation.getFraction() * positionDelta);
-        verify(mLocationBarView)
-                .setScaleX(
-                        1.0f
-                                - mImeAnimation.getFraction()
-                                        / MiniOriginBarController.LOCATION_BAR_SCALE_DENOMINATOR);
-        verify(mLocationBarView)
-                .setScaleY(
-                        1.0f
-                                - mImeAnimation.getFraction()
-                                        / MiniOriginBarController.LOCATION_BAR_SCALE_DENOMINATOR);
-        verify(mLocationBarView).setPivotY(urlBarHeight / 2);
-        verify(mLocationBarView).setPivotX(0.0f);
+        assertLocationBarTransform(
+                locationBarStartPosition + mImeAnimation.getFraction() * positionDelta,
+                1.0f
+                        - mImeAnimation.getFraction()
+                                / MiniOriginBarController.LOCATION_BAR_SCALE_DENOMINATOR);
+        assertEquals(urlBarHeight / 2, mLocationBarView.getPivotY(), DELTA);
+        assertEquals(0.0f, mLocationBarView.getPivotX(), DELTA);
 
         currentKeyboardHeight = 40;
         insets =
@@ -354,19 +437,11 @@ public class MiniOriginBarControllerTest {
         assertEquals(
                 finalKeyboardHeight - currentKeyboardHeight,
                 (int) mControlContainerTranslationSupplier.get());
-        verify(mLocationBarView)
-                .setTranslationX(
-                        locationBarStartPosition + mImeAnimation.getFraction() * positionDelta);
-        verify(mLocationBarView)
-                .setScaleX(
-                        1.0f
-                                - mImeAnimation.getFraction()
-                                        / MiniOriginBarController.LOCATION_BAR_SCALE_DENOMINATOR);
-        verify(mLocationBarView)
-                .setScaleY(
-                        1.0f
-                                - mImeAnimation.getFraction()
-                                        / MiniOriginBarController.LOCATION_BAR_SCALE_DENOMINATOR);
+        assertLocationBarTransform(
+                locationBarStartPosition + mImeAnimation.getFraction() * positionDelta,
+                1.0f
+                        - mImeAnimation.getFraction()
+                                / MiniOriginBarController.LOCATION_BAR_SCALE_DENOMINATOR);
 
         currentKeyboardHeight = 90;
         insets =
@@ -380,55 +455,36 @@ public class MiniOriginBarControllerTest {
         assertEquals(
                 finalKeyboardHeight - currentKeyboardHeight,
                 (int) mControlContainerTranslationSupplier.get());
-        verify(mLocationBarView)
-                .setTranslationX(
-                        locationBarStartPosition + mImeAnimation.getFraction() * positionDelta);
-        verify(mLocationBarView)
-                .setScaleX(
-                        1.0f
-                                - mImeAnimation.getFraction()
-                                        / MiniOriginBarController.LOCATION_BAR_SCALE_DENOMINATOR);
-        verify(mLocationBarView)
-                .setScaleY(
-                        1.0f
-                                - mImeAnimation.getFraction()
-                                        / MiniOriginBarController.LOCATION_BAR_SCALE_DENOMINATOR);
+        assertLocationBarTransform(
+                locationBarStartPosition + mImeAnimation.getFraction() * positionDelta,
+                1.0f
+                        - mImeAnimation.getFraction()
+                                / MiniOriginBarController.LOCATION_BAR_SCALE_DENOMINATOR);
 
         animationListener.onEnd(mImeAnimation);
         assertEquals(0, (int) mControlContainerTranslationSupplier.get());
-        Assert.assertEquals(
-                MiniOriginState.SHOWING, mMiniOriginBarController.getCurrentStateForTesting());
-        verify(mLocationBarView).setTranslationX(locationBarStartPosition + positionDelta);
-        verify(mLocationBarView).setScaleX(MiniOriginBarController.LOCATION_BAR_FINAL_SCALE);
-        verify(mLocationBarView).setScaleY(MiniOriginBarController.LOCATION_BAR_FINAL_SCALE);
+        assertEquals(MiniOriginState.SHOWING, mMiniOriginBarController.getCurrentStateForTesting());
+        assertLocationBarTransform(
+                locationBarStartPosition + positionDelta,
+                MiniOriginBarController.LOCATION_BAR_FINAL_SCALE);
 
-        Mockito.clearInvocations(mLocationBarView);
         // Simulate hiding the keyboard
         mKeyboardVisibilityDelegate.setVisibilityForTests(false);
 
         animationListener.onPrepare(mImeAnimation);
         animationListener.onStart(mImeAnimation, bounds);
-        Assert.assertEquals(
+        assertEquals(
                 MiniOriginState.ANIMATING, mMiniOriginBarController.getCurrentStateForTesting());
         mImeAnimation.setFraction(0.1f);
         animationListener.onProgress(insets, Collections.singletonList(mImeAnimation));
         assertEquals(
                 -currentKeyboardHeight + systemBarsHeight,
                 (int) mControlContainerTranslationSupplier.get());
-        verify(mLocationBarView)
-                .setTranslationX(
-                        locationBarStartPosition
-                                + (1.0f - mImeAnimation.getFraction()) * positionDelta);
-        verify(mLocationBarView)
-                .setScaleX(
-                        1.0f
-                                - (1.0f - mImeAnimation.getFraction())
-                                        / MiniOriginBarController.LOCATION_BAR_SCALE_DENOMINATOR);
-        verify(mLocationBarView)
-                .setScaleY(
-                        1.0f
-                                - (1.0f - mImeAnimation.getFraction())
-                                        / MiniOriginBarController.LOCATION_BAR_SCALE_DENOMINATOR);
+        assertLocationBarTransform(
+                locationBarStartPosition + (1.0f - mImeAnimation.getFraction()) * positionDelta,
+                1.0f
+                        - (1.0f - mImeAnimation.getFraction())
+                                / MiniOriginBarController.LOCATION_BAR_SCALE_DENOMINATOR);
 
         currentKeyboardHeight = 45;
         insets =
@@ -442,29 +498,16 @@ public class MiniOriginBarControllerTest {
         assertEquals(
                 -currentKeyboardHeight + systemBarsHeight,
                 (int) mControlContainerTranslationSupplier.get());
-        verify(mLocationBarView)
-                .setTranslationX(
-                        locationBarStartPosition
-                                + (1.0f - mImeAnimation.getFraction()) * positionDelta);
-        verify(mLocationBarView)
-                .setScaleX(
-                        1.0f
-                                - (1.0f - mImeAnimation.getFraction())
-                                        / MiniOriginBarController.LOCATION_BAR_SCALE_DENOMINATOR);
-        verify(mLocationBarView)
-                .setScaleY(
-                        1.0f
-                                - (1.0f - mImeAnimation.getFraction())
-                                        / MiniOriginBarController.LOCATION_BAR_SCALE_DENOMINATOR);
+        assertLocationBarTransform(
+                locationBarStartPosition + (1.0f - mImeAnimation.getFraction()) * positionDelta,
+                1.0f
+                        - (1.0f - mImeAnimation.getFraction())
+                                / MiniOriginBarController.LOCATION_BAR_SCALE_DENOMINATOR);
 
-        Mockito.clearInvocations(mLocationBarView);
         animationListener.onEnd(mImeAnimation);
-        Assert.assertEquals(
-                MiniOriginState.READY, mMiniOriginBarController.getCurrentStateForTesting());
+        assertEquals(MiniOriginState.READY, mMiniOriginBarController.getCurrentStateForTesting());
         assertEquals(0, (int) mControlContainerTranslationSupplier.get());
-        verify(mLocationBarView).setTranslationX(locationBarStartPosition);
-        verify(mLocationBarView).setScaleX(1.0f);
-        verify(mLocationBarView).setScaleY(1.0f);
+        assertLocationBarTransform(0.0f, 1.0f);
     }
 
     @Test
@@ -488,7 +531,7 @@ public class MiniOriginBarControllerTest {
             mLocationBarLayoutParams.rightMargin = rightMargin;
 
             final int locationBarMiniWidth = 100;
-            doReturn(locationBarMiniWidth).when(mLocationBarView).getMeasuredWidth();
+            mLocationBarView.setMinimumWidth(locationBarMiniWidth);
 
             float finalLocationBarWidth =
                     locationBarMiniWidth * MiniOriginBarController.LOCATION_BAR_FINAL_SCALE;
@@ -511,7 +554,7 @@ public class MiniOriginBarControllerTest {
             animationListener.onPrepare(mImeAnimation);
             mKeyboardVisibilityDelegate.setVisibilityForTests(true);
             animationListener.onStart(mImeAnimation, bounds);
-            Assert.assertEquals(
+            assertEquals(
                     MiniOriginState.ANIMATING,
                     mMiniOriginBarController.getCurrentStateForTesting());
 
@@ -533,21 +576,12 @@ public class MiniOriginBarControllerTest {
             assertEquals(
                     finalKeyboardHeight - currentKeyboardHeight,
                     (int) mControlContainerTranslationSupplier.get());
-            verify(mLocationBarView)
-                    .setTranslationX(startX + mImeAnimation.getFraction() * positionDelta);
-            verify(mLocationBarView)
-                    .setScaleX(
-                            1.0f
-                                    - mImeAnimation.getFraction()
-                                            / MiniOriginBarController
-                                                    .LOCATION_BAR_SCALE_DENOMINATOR);
-            verify(mLocationBarView)
-                    .setScaleY(
-                            1.0f
-                                    - mImeAnimation.getFraction()
-                                            / MiniOriginBarController
-                                                    .LOCATION_BAR_SCALE_DENOMINATOR);
-            verify(mLocationBarView).setPivotY(urlBarHeight / 2);
+            assertLocationBarTransform(
+                    startX + mImeAnimation.getFraction() * positionDelta,
+                    1.0f
+                            - mImeAnimation.getFraction()
+                                    / MiniOriginBarController.LOCATION_BAR_SCALE_DENOMINATOR);
+            assertEquals(urlBarHeight / 2, mLocationBarView.getPivotY(), DELTA);
 
             // --- PROGRESS 0.4 ---
             currentKeyboardHeight = 40;
@@ -562,20 +596,11 @@ public class MiniOriginBarControllerTest {
             assertEquals(
                     finalKeyboardHeight - currentKeyboardHeight,
                     (int) mControlContainerTranslationSupplier.get());
-            verify(mLocationBarView)
-                    .setTranslationX(startX + mImeAnimation.getFraction() * positionDelta);
-            verify(mLocationBarView)
-                    .setScaleX(
-                            1.0f
-                                    - mImeAnimation.getFraction()
-                                            / MiniOriginBarController
-                                                    .LOCATION_BAR_SCALE_DENOMINATOR);
-            verify(mLocationBarView)
-                    .setScaleY(
-                            1.0f
-                                    - mImeAnimation.getFraction()
-                                            / MiniOriginBarController
-                                                    .LOCATION_BAR_SCALE_DENOMINATOR);
+            assertLocationBarTransform(
+                    startX + mImeAnimation.getFraction() * positionDelta,
+                    1.0f
+                            - mImeAnimation.getFraction()
+                                    / MiniOriginBarController.LOCATION_BAR_SCALE_DENOMINATOR);
 
             // --- PROGRESS 0.9 ---
             currentKeyboardHeight = 90;
@@ -590,38 +615,26 @@ public class MiniOriginBarControllerTest {
             assertEquals(
                     finalKeyboardHeight - currentKeyboardHeight,
                     (int) mControlContainerTranslationSupplier.get());
-            verify(mLocationBarView)
-                    .setTranslationX(startX + mImeAnimation.getFraction() * positionDelta);
-            verify(mLocationBarView)
-                    .setScaleX(
-                            1.0f
-                                    - mImeAnimation.getFraction()
-                                            / MiniOriginBarController
-                                                    .LOCATION_BAR_SCALE_DENOMINATOR);
-            verify(mLocationBarView)
-                    .setScaleY(
-                            1.0f
-                                    - mImeAnimation.getFraction()
-                                            / MiniOriginBarController
-                                                    .LOCATION_BAR_SCALE_DENOMINATOR);
+            assertLocationBarTransform(
+                    startX + mImeAnimation.getFraction() * positionDelta,
+                    1.0f
+                            - mImeAnimation.getFraction()
+                                    / MiniOriginBarController.LOCATION_BAR_SCALE_DENOMINATOR);
 
             // --- END ---
             animationListener.onEnd(mImeAnimation);
             assertEquals(0, (int) mControlContainerTranslationSupplier.get());
-            Assert.assertEquals(
+            assertEquals(
                     MiniOriginState.SHOWING, mMiniOriginBarController.getCurrentStateForTesting());
-            verify(mLocationBarView).setTranslationX(startX + positionDelta);
-            verify(mLocationBarView).setScaleX(MiniOriginBarController.LOCATION_BAR_FINAL_SCALE);
-            verify(mLocationBarView).setScaleY(MiniOriginBarController.LOCATION_BAR_FINAL_SCALE);
-
-            Mockito.clearInvocations(mLocationBarView);
+            assertLocationBarTransform(
+                    startX + positionDelta, MiniOriginBarController.LOCATION_BAR_FINAL_SCALE);
 
             // --- Simulate hiding the keyboard ---
             mKeyboardVisibilityDelegate.setVisibilityForTests(false);
 
             animationListener.onPrepare(mImeAnimation);
             animationListener.onStart(mImeAnimation, bounds);
-            Assert.assertEquals(
+            assertEquals(
                     MiniOriginState.ANIMATING,
                     mMiniOriginBarController.getCurrentStateForTesting());
 
@@ -631,20 +644,11 @@ public class MiniOriginBarControllerTest {
             assertEquals(
                     -currentKeyboardHeight + systemBarsHeight,
                     (int) mControlContainerTranslationSupplier.get());
-            verify(mLocationBarView)
-                    .setTranslationX(startX + (1.0f - mImeAnimation.getFraction()) * positionDelta);
-            verify(mLocationBarView)
-                    .setScaleX(
-                            1.0f
-                                    - (1.0f - mImeAnimation.getFraction())
-                                            / MiniOriginBarController
-                                                    .LOCATION_BAR_SCALE_DENOMINATOR);
-            verify(mLocationBarView)
-                    .setScaleY(
-                            1.0f
-                                    - (1.0f - mImeAnimation.getFraction())
-                                            / MiniOriginBarController
-                                                    .LOCATION_BAR_SCALE_DENOMINATOR);
+            assertLocationBarTransform(
+                    startX + (1.0f - mImeAnimation.getFraction()) * positionDelta,
+                    1.0f
+                            - (1.0f - mImeAnimation.getFraction())
+                                    / MiniOriginBarController.LOCATION_BAR_SCALE_DENOMINATOR);
 
             // --- HIDE PROGRESS 0.6 ---
             currentKeyboardHeight = 45;
@@ -659,31 +663,18 @@ public class MiniOriginBarControllerTest {
             assertEquals(
                     -currentKeyboardHeight + systemBarsHeight,
                     (int) mControlContainerTranslationSupplier.get());
-            verify(mLocationBarView)
-                    .setTranslationX(startX + (1.0f - mImeAnimation.getFraction()) * positionDelta);
-            verify(mLocationBarView)
-                    .setScaleX(
-                            1.0f
-                                    - (1.0f - mImeAnimation.getFraction())
-                                            / MiniOriginBarController
-                                                    .LOCATION_BAR_SCALE_DENOMINATOR);
-            verify(mLocationBarView)
-                    .setScaleY(
-                            1.0f
-                                    - (1.0f - mImeAnimation.getFraction())
-                                            / MiniOriginBarController
-                                                    .LOCATION_BAR_SCALE_DENOMINATOR);
-
-            Mockito.clearInvocations(mLocationBarView);
+            assertLocationBarTransform(
+                    startX + (1.0f - mImeAnimation.getFraction()) * positionDelta,
+                    1.0f
+                            - (1.0f - mImeAnimation.getFraction())
+                                    / MiniOriginBarController.LOCATION_BAR_SCALE_DENOMINATOR);
 
             // --- HIDE END ---
             animationListener.onEnd(mImeAnimation);
-            Assert.assertEquals(
+            assertEquals(
                     MiniOriginState.READY, mMiniOriginBarController.getCurrentStateForTesting());
             assertEquals(0, (int) mControlContainerTranslationSupplier.get());
-            verify(mLocationBarView).setTranslationX(startX);
-            verify(mLocationBarView).setScaleX(1.0f);
-            verify(mLocationBarView).setScaleY(1.0f);
+            assertLocationBarTransform(0.0f, 1.0f);
 
         } finally {
             // Ensure we reset the RTL state so other tests are not affected
@@ -704,8 +695,7 @@ public class MiniOriginBarControllerTest {
 
         animationListener.onPrepare(mImeAnimation);
         animationListener.onStart(mImeAnimation, bounds);
-        Assert.assertEquals(
-                MiniOriginState.READY, mMiniOriginBarController.getCurrentStateForTesting());
+        assertEquals(MiniOriginState.READY, mMiniOriginBarController.getCurrentStateForTesting());
     }
 
     @Test
@@ -721,11 +711,11 @@ public class MiniOriginBarControllerTest {
         animationListener.onPrepare(mImeAnimation);
         animationListener.onStart(mImeAnimation, bounds);
         mKeyboardVisibilityDelegate.setVisibilityForTests(true);
-        Assert.assertEquals(
+        assertEquals(
                 MiniOriginState.ANIMATING, mMiniOriginBarController.getCurrentStateForTesting());
 
         mIsFormFieldFocused.onNodeAttributeUpdated(false, false);
-        Assert.assertEquals(
+        assertEquals(
                 MiniOriginState.NOT_READY, mMiniOriginBarController.getCurrentStateForTesting());
     }
 
@@ -748,18 +738,17 @@ public class MiniOriginBarControllerTest {
         animationListener.onPrepare(mImeAnimation);
         animationListener.onStart(mImeAnimation, bounds);
         mKeyboardVisibilityDelegate.setVisibilityForTests(true);
-        Assert.assertEquals(
+        assertEquals(
                 MiniOriginState.ANIMATING, mMiniOriginBarController.getCurrentStateForTesting());
 
         animationListener.onEnd(mImeAnimation);
         assertEquals(0, (int) mControlContainerTranslationSupplier.get());
-        Assert.assertEquals(
-                MiniOriginState.SHOWING, mMiniOriginBarController.getCurrentStateForTesting());
+        assertEquals(MiniOriginState.SHOWING, mMiniOriginBarController.getCurrentStateForTesting());
 
         // Simulate the beginning of an animation hiding the keyboard
 
         animationListener.onPrepare(mImeAnimation);
-        Assert.assertEquals(
+        assertEquals(
                 MiniOriginState.ANIMATING, mMiniOriginBarController.getCurrentStateForTesting());
 
         mKeyboardVisibilityDelegate.setVisibilityForTests(false);
@@ -778,8 +767,7 @@ public class MiniOriginBarControllerTest {
         mKeyboardVisibilityDelegate.setVisibilityForTests(true);
         animationListener.onEnd(mImeAnimation);
         assertEquals(0, (int) mControlContainerTranslationSupplier.get());
-        Assert.assertEquals(
-                MiniOriginState.SHOWING, mMiniOriginBarController.getCurrentStateForTesting());
+        assertEquals(MiniOriginState.SHOWING, mMiniOriginBarController.getCurrentStateForTesting());
     }
 
     @Test
@@ -799,8 +787,11 @@ public class MiniOriginBarControllerTest {
         mKeyboardVisibilityDelegate.setVisibilityForTests(true);
 
         animationListener.onEnd(mImeAnimation);
-        Assert.assertEquals(
-                MiniOriginState.SHOWING, mMiniOriginBarController.getCurrentStateForTesting());
+        assertEquals(MiniOriginState.SHOWING, mMiniOriginBarController.getCurrentStateForTesting());
+        assertEquals(
+                MiniOriginBarController.LOCATION_BAR_FINAL_SCALE,
+                mLocationBarView.getScaleX(),
+                DELTA);
 
         // Simulate the beginning of an animation hiding the keyboard
         animationListener.onPrepare(mImeAnimation);
@@ -818,11 +809,10 @@ public class MiniOriginBarControllerTest {
                         .build();
         animationListener.onProgress(insets, Collections.singletonList(mImeAnimation));
 
-        Assert.assertEquals(
-                MiniOriginState.READY, mMiniOriginBarController.getCurrentStateForTesting());
+        assertEquals(MiniOriginState.READY, mMiniOriginBarController.getCurrentStateForTesting());
         assertEquals(0, (int) mControlContainerTranslationSupplier.get());
-        verify(mLocationBarView).setScaleX(1.0f);
-        verify(mLocationBarView).setScaleY(1.0f);
+        assertEquals(1.0f, mLocationBarView.getScaleX(), DELTA);
+        assertEquals(1.0f, mLocationBarView.getScaleY(), DELTA);
     }
 
     @Test
@@ -849,7 +839,7 @@ public class MiniOriginBarControllerTest {
         doReturn(ControlsPosition.BOTTOM).when(mBrowserControlsSizer).getControlsPosition();
         mMiniOriginBarController.onControlsPositionChanged(ControlsPosition.BOTTOM);
 
-        Assert.assertEquals(
+        assertEquals(
                 MiniOriginState.NOT_READY, mMiniOriginBarController.getCurrentStateForTesting());
     }
 
@@ -907,7 +897,139 @@ public class MiniOriginBarControllerTest {
         mKeyboardVisibilityDelegate.setVisibilityForTests(true);
 
         RobolectricUtil.runAllBackgroundAndUiIncludingDelayed();
-        Assert.assertEquals(
-                MiniOriginState.SHOWING, mMiniOriginBarController.getCurrentStateForTesting());
+        assertEquals(MiniOriginState.SHOWING, mMiniOriginBarController.getCurrentStateForTesting());
+    }
+
+    @Test
+    public void testAnimateWithKeyboard_splitScreenZeroMaxHeightWithKeyboardShowing() {
+        doReturn(ControlsPosition.BOTTOM).when(mBrowserControlsSizer).getControlsPosition();
+        mMiniOriginBarController.onControlsPositionChanged(ControlsPosition.BOTTOM);
+        final MiniOriginWindowInsetsAnimationListener animationListener =
+                mMiniOriginBarController.getAnimationListenerForTesting();
+
+        mIsFormFieldFocused.onNodeAttributeUpdated(true, false);
+
+        clearInvocations(mControlContainer);
+        clearInvocations(mLocationBar);
+
+        animationListener.onPrepare(mImeAnimation);
+        mKeyboardVisibilityDelegate.setVisibilityForTests(true);
+
+        animationListener.onStart(mImeAnimation, new BoundsCompat(Insets.NONE, Insets.NONE));
+        assertEquals(MiniOriginState.SHOWING, mMiniOriginBarController.getCurrentStateForTesting());
+        InOrder inOrder = inOrder(mLocationBar, mControlContainer);
+        inOrder.verify(mLocationBar).getContainerView();
+        inOrder.verify(mControlContainer).doSynchronousLayout(false);
+    }
+
+    @Test
+    public void testLayoutChangeListener() {
+        // Make the location bar want to be larger than the space available so that its measured
+        // size reflects the AT_MOST measure specs.
+        mLocationBarView.setMinimumWidth(10000);
+        mLocationBarView.setMinimumHeight(10000);
+
+        // Put the controller into SHOWING state.
+        doReturn(ControlsPosition.BOTTOM).when(mBrowserControlsSizer).getControlsPosition();
+        mMiniOriginBarController.onControlsPositionChanged(ControlsPosition.BOTTOM);
+        mIsFormFieldFocused.onNodeAttributeUpdated(true, false);
+        mKeyboardVisibilityDelegate.setVisibilityForTests(true);
+        assertEquals(MiniOriginState.SHOWING, mMiniOriginBarController.getCurrentStateForTesting());
+        assertEquals(CONTROL_CONTAINER_WIDTH, mLocationBarView.getMeasuredWidth());
+
+        // Trigger layout change with a new width.
+        final int newWidth = 800;
+        mControlContainerView.layout(0, 0, newWidth, 100);
+
+        // Verify recomputeLayouts measures the location bar with the new width.
+        final int newLocationBarHeight =
+                mContext.getResources().getDimensionPixelSize(R.dimen.mini_origin_bar_height);
+        assertEquals(newWidth, mLocationBarView.getMeasuredWidth());
+        assertEquals(newLocationBarHeight, mLocationBarView.getMeasuredHeight());
+    }
+
+    @Test
+    public void testHideMiniOriginBar_resetsTranslationAndRestoresLayoutBeforeSyncLayout() {
+        doReturn(ControlsPosition.BOTTOM).when(mBrowserControlsSizer).getControlsPosition();
+        mMiniOriginBarController.onControlsPositionChanged(ControlsPosition.BOTTOM);
+        mIsFormFieldFocused.onNodeAttributeUpdated(true, false);
+        mKeyboardVisibilityDelegate.setVisibilityForTests(true);
+
+        assertEquals(MiniOriginState.SHOWING, mMiniOriginBarController.getCurrentStateForTesting());
+
+        // Modify translation and scale during showing state.
+        mLocationBarView.setTranslationX(123.0f);
+        mLocationBarView.setScaleX(0.75f);
+        mLocationBarView.setScaleY(0.75f);
+
+        clearInvocations(mControlContainer);
+        clearInvocations(mLocationBar);
+
+        // Hide mini origin bar.
+        mKeyboardVisibilityDelegate.setVisibilityForTests(false);
+
+        assertEquals(MiniOriginState.READY, mMiniOriginBarController.getCurrentStateForTesting());
+        // Verify translationX, scaleX, scaleY reset to default.
+        assertEquals(0.0f, mLocationBarView.getTranslationX(), DELTA);
+        assertEquals(1.0f, mLocationBarView.getScaleX(), DELTA);
+        assertEquals(1.0f, mLocationBarView.getScaleY(), DELTA);
+        assertSame(mLocationBarLayoutParams, mLocationBarView.getLayoutParams());
+
+        // Verify child UrlBar text size is restored before synchronous layout.
+        InOrder inOrder = inOrder(mLocationBar, mControlContainer);
+        inOrder.verify(mLocationBar).setUrlBarUsesSmallText(false);
+        inOrder.verify(mControlContainer).doSynchronousLayout(false);
+    }
+
+    @Test
+    public void testRecomputeLayouts_narrowOrZeroWidthControlContainer() {
+        OnLayoutChangeListener listener =
+                shadowOf(mControlContainerView).getOnLayoutChangeListeners().iterator().next();
+
+        doReturn(ControlsPosition.BOTTOM).when(mBrowserControlsSizer).getControlsPosition();
+        mMiniOriginBarController.onControlsPositionChanged(ControlsPosition.BOTTOM);
+        mIsFormFieldFocused.onNodeAttributeUpdated(true, false);
+        mKeyboardVisibilityDelegate.setVisibilityForTests(true);
+
+        assertEquals(MiniOriginState.SHOWING, mMiniOriginBarController.getCurrentStateForTesting());
+
+        final int narrowWidth = 50;
+        final int measuredLocationBarWidth = 100;
+        FrameLayout customLocationBarView =
+                new FrameLayout(mContext) {
+                    @Override
+                    protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+                        setMeasuredDimension(measuredLocationBarWidth, 50);
+                    }
+                };
+        customLocationBarView.setLayoutParams(mLocationBarLayoutParams);
+        doReturn(customLocationBarView).when(mLocationBar).getContainerView();
+
+        // When control container width is 0, recomputeLayouts measures and updates without crash.
+        mControlContainerView.layout(0, 0, 0, 100);
+        listener.onLayoutChange(
+                mControlContainerView, 0, 0, 0, 100, 0, 0, CONTROL_CONTAINER_WIDTH, 100);
+
+        // When control container width is narrower than measured location bar width,
+        // recomputeLayouts updates cleanly without crashing.
+        mControlContainerView.layout(0, 0, narrowWidth, 100);
+        listener.onLayoutChange(mControlContainerView, 0, 0, narrowWidth, 100, 0, 0, 0, 100);
+
+        // In RTL, verify recomputeLayouts updates cleanly without crashing.
+        LocalizationUtils.setRtlForTesting(true);
+        try {
+            final int rtlWidth = narrowWidth + 1;
+            mControlContainerView.layout(0, 0, rtlWidth, 100);
+            listener.onLayoutChange(
+                    mControlContainerView, 0, 0, rtlWidth, 100, 0, 0, narrowWidth, 100);
+        } finally {
+            LocalizationUtils.setRtlForTesting(false);
+        }
+    }
+
+    private void assertLocationBarTransform(float translationX, float scale) {
+        assertEquals(translationX, mLocationBarView.getTranslationX(), DELTA);
+        assertEquals(scale, mLocationBarView.getScaleX(), DELTA);
+        assertEquals(scale, mLocationBarView.getScaleY(), DELTA);
     }
 }

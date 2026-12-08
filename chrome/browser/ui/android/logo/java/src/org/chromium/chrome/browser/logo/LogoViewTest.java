@@ -12,13 +12,15 @@ import android.animation.ObjectAnimator;
 import android.content.res.Resources;
 import android.graphics.Bitmap;
 import android.graphics.Bitmap.Config;
+import android.graphics.drawable.BitmapDrawable;
+import android.graphics.drawable.Drawable;
 import android.text.TextUtils;
-import android.view.View;
 import android.view.ViewGroup.LayoutParams;
 import android.view.ViewGroup.MarginLayoutParams;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
 
 import androidx.test.ext.junit.rules.ActivityScenarioRule;
-import androidx.test.filters.MediumTest;
 
 import org.junit.Assert;
 import org.junit.Before;
@@ -30,12 +32,12 @@ import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
 
 import org.chromium.base.test.BaseRobolectricTestRunner;
+import org.chromium.base.test.util.Features.EnableFeatures;
+import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.logo.LogoBridge.Logo;
 import org.chromium.chrome.browser.search_engines.TemplateUrlServiceFactory;
 import org.chromium.components.search_engines.TemplateUrlService;
 import org.chromium.ui.base.TestActivity;
-import org.chromium.ui.modelutil.PropertyModel;
-import org.chromium.ui.modelutil.PropertyModelChangeProcessor;
 
 /** Instrumentation tests for {@link LogoView}. */
 @RunWith(BaseRobolectricTestRunner.class)
@@ -52,31 +54,35 @@ public class LogoViewTest {
     private static final String LOGO_URL = "https://www.google.com";
     private static final String ANIMATED_LOGO_URL =
             "https://www.gstatic.com/chrome/ntp/doodle_test/ddljson_android4.json";
+    private static final String DARK_ANIMATED_LOGO_URL =
+            "https://www.gstatic.com/chrome/ntp/doodle_test/ddljson_android4_dark.json";
     private static final String ALT_TEXT = "Hello World!";
 
     private LogoView mView;
     private Bitmap mBitmap;
-    private PropertyModelChangeProcessor mPropertyModelChangeProcessor;
-    private PropertyModel mModel;
+    private Bitmap mDarkBitmap;
 
     @Before
     public void setup() {
         mBitmap = Bitmap.createBitmap(1, 1, Config.ALPHA_8);
+        mDarkBitmap = Bitmap.createBitmap(1, 1, Config.ARGB_8888);
         TemplateUrlServiceFactory.setInstanceForTesting(mTemplateUrlService);
 
         mActivityScenarioRule
                 .getScenario()
                 .onActivity(
                         activity -> {
+                            FrameLayout parent = new FrameLayout(activity);
                             mView = new LogoView(activity, null);
-                            LayoutParams params =
+                            parent.addView(
+                                    mView,
                                     new LayoutParams(
+                                            LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
+
+                            MarginLayoutParams params =
+                                    new MarginLayoutParams(
                                             LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT);
-                            activity.setContentView(mView, params);
-                            mModel = new PropertyModel(LogoProperties.ALL_KEYS);
-                            mPropertyModelChangeProcessor =
-                                    PropertyModelChangeProcessor.create(
-                                            mModel, mView, new LogoViewBinder());
+                            activity.setContentView(parent, params);
                         });
     }
 
@@ -85,7 +91,7 @@ public class LogoViewTest {
         doReturn(true).when(mTemplateUrlService).isDefaultSearchEngineGoogle();
         mView.setDefaultGoogleLogoDrawable(
                 mView.getContext().getDrawable(R.drawable.ic_google_logo));
-        mView.updateLogo(null);
+        mView.maybeShowDefaultLogoDrawable();
         mView.endAnimationsForTesting();
 
         Assert.assertFalse("Default logo should not be clickable.", mView.isClickable());
@@ -97,7 +103,18 @@ public class LogoViewTest {
 
     @Test
     public void testLogoView_WithUrl() {
-        Logo logo = new Logo(mBitmap, LOGO_URL, null, null);
+        Logo logo =
+                new Logo(
+                        /* image= */ mBitmap,
+                        /* darkImage= */ mDarkBitmap,
+                        /* onClickUrl= */ LOGO_URL,
+                        /* altText= */ null,
+                        /* animatedLogoUrl= */ null,
+                        /* darkAnimatedLogoUrl= */ null,
+                        /* logUrl= */ null,
+                        /* darkLogUrl= */ null,
+                        /* ctaLogUrl= */ null,
+                        /* darkCtaLogUrl= */ null);
         mView.updateLogo(logo);
         mView.endAnimationsForTesting();
 
@@ -110,7 +127,18 @@ public class LogoViewTest {
 
     @Test
     public void testLogoView_WithAnimatedUrl() {
-        Logo logo = new Logo(mBitmap, null, null, ANIMATED_LOGO_URL);
+        Logo logo =
+                new Logo(
+                        /* image= */ mBitmap,
+                        /* darkImage= */ mDarkBitmap,
+                        /* onClickUrl= */ null,
+                        /* altText= */ null,
+                        /* animatedLogoUrl= */ ANIMATED_LOGO_URL,
+                        /* darkAnimatedLogoUrl= */ null,
+                        /* logUrl= */ null,
+                        /* darkLogUrl= */ null,
+                        /* ctaLogUrl= */ null,
+                        /* darkCtaLogUrl= */ null);
         mView.updateLogo(logo);
         mView.endAnimationsForTesting();
 
@@ -124,7 +152,18 @@ public class LogoViewTest {
     @Test
     public void testLogoView_WithUrl_Clicked() {
         mView.setClickHandler(mLogoClickHandler);
-        Logo logo = new Logo(mBitmap, LOGO_URL, null, null);
+        Logo logo =
+                new Logo(
+                        /* image= */ mBitmap,
+                        /* darkImage= */ mDarkBitmap,
+                        /* onClickUrl= */ LOGO_URL,
+                        /* altText= */ null,
+                        /* animatedLogoUrl= */ null,
+                        /* darkAnimatedLogoUrl= */ null,
+                        /* logUrl= */ null,
+                        /* darkLogUrl= */ null,
+                        /* ctaLogUrl= */ null,
+                        /* darkCtaLogUrl= */ null);
         mView.updateLogo(logo);
         mView.endAnimationsForTesting();
         mView.performClick();
@@ -133,7 +172,18 @@ public class LogoViewTest {
 
     @Test
     public void testLogoView_WithAltText() {
-        Logo logo = new Logo(mBitmap, null, ALT_TEXT, null);
+        Logo logo =
+                new Logo(
+                        /* image= */ mBitmap,
+                        /* darkImage= */ mDarkBitmap,
+                        /* onClickUrl= */ null,
+                        /* altText= */ ALT_TEXT,
+                        /* animatedLogoUrl= */ null,
+                        /* darkAnimatedLogoUrl= */ null,
+                        /* logUrl= */ null,
+                        /* darkLogUrl= */ null,
+                        /* ctaLogUrl= */ null,
+                        /* darkCtaLogUrl= */ null);
         mView.updateLogo(logo);
         mView.endAnimationsForTesting();
 
@@ -145,19 +195,7 @@ public class LogoViewTest {
     }
 
     @Test
-    public void testShowLoadingView() {
-        Logo logo = new Logo(Bitmap.createBitmap(1, 1, Bitmap.Config.ALPHA_8), null, null, null);
-        mModel.set(LogoProperties.LOGO, logo);
-        mView.endAnimationsForTesting();
-        Assert.assertNotNull(mView.getLogoDrawableForTesting());
-        mView.setLoadingViewVisibilityForTesting(View.VISIBLE);
-        mModel.set(LogoProperties.SHOW_LOADING_VIEW, true);
-        Assert.assertNull(mView.getLogoDrawableForTesting());
-        Assert.assertEquals(View.GONE, mView.getLoadingViewVisibilityForTesting());
-    }
-
-    @Test
-    @MediumTest
+    @EnableFeatures({ChromeFeatureList.NTP_AURORA + ":padding_style/0"})
     public void testDoodleAnimation() {
         // Test default google logo drawable.
         doReturn(true).when(mTemplateUrlService).isDefaultSearchEngineGoogle();
@@ -175,46 +213,173 @@ public class LogoViewTest {
         int doodleTopMargin = LogoUtils.getTopMarginForDoodle(res);
         MarginLayoutParams logoLayoutParams = (MarginLayoutParams) mView.getLayoutParams();
 
-        mView.updateLogo(null);
+        mView.maybeShowDefaultLogoDrawable();
         mView.endAnimationsForTesting();
         Assert.assertEquals(logoHeight, logoLayoutParams.height);
         Assert.assertEquals(logoTopMargin, logoLayoutParams.topMargin);
 
         // Test doodle animation.
-        Logo logo = new Logo(mBitmap, null, ALT_TEXT, null);
-        mModel.set(LogoProperties.LOGO, logo);
+        Logo logo =
+                new Logo(
+                        /* image= */ mBitmap,
+                        /* darkImage= */ mDarkBitmap,
+                        /* onClickUrl= */ null,
+                        /* altText= */ ALT_TEXT,
+                        /* animatedLogoUrl= */ null,
+                        /* darkAnimatedLogoUrl= */ null,
+                        /* logUrl= */ null,
+                        /* darkLogUrl= */ null,
+                        /* ctaLogUrl= */ null,
+                        /* darkCtaLogUrl= */ null);
+        mView.updateLogo(logo);
+
+        // With TransitionManager, layout params are updated immediately.
+        Assert.assertEquals(doodleHeight, logoLayoutParams.height);
+        Assert.assertEquals(doodleTopMargin, logoLayoutParams.topMargin);
+
         ObjectAnimator fadeAnimation = mView.getFadeAnimationForTesting();
         Assert.assertNotNull(fadeAnimation);
 
         fadeAnimation.pause();
 
         fadeAnimation.setCurrentFraction(0);
-        Assert.assertEquals(logoHeight, logoLayoutParams.height);
-        Assert.assertEquals(logoTopMargin, logoLayoutParams.topMargin);
+        Assert.assertEquals(1.0f, mView.getAlpha(), 0.01f);
 
-        fadeAnimation.setCurrentFraction(0.3F);
-        Assert.assertEquals(logoHeight, logoLayoutParams.height);
-        Assert.assertEquals(logoTopMargin, logoLayoutParams.topMargin);
+        fadeAnimation.setCurrentFraction(0.25f);
+        Assert.assertEquals(0.5f, mView.getAlpha(), 0.01f);
 
-        fadeAnimation.setCurrentFraction(0.5F);
-        Assert.assertEquals(logoHeight, logoLayoutParams.height);
-        Assert.assertEquals(logoTopMargin, logoLayoutParams.topMargin);
+        fadeAnimation.setCurrentFraction(0.5f);
+        Assert.assertEquals(0.0f, mView.getAlpha(), 0.01f);
 
-        fadeAnimation.setCurrentFraction(0.65F);
-        Assert.assertEquals(
-                Math.round((logoHeight + (doodleHeight - logoHeight) * 0.3)),
-                logoLayoutParams.height);
-        Assert.assertEquals(
-                Math.round((logoTopMargin + (doodleTopMargin - logoTopMargin) * 0.3)),
-                logoLayoutParams.topMargin);
-
-        fadeAnimation.setCurrentFraction(0.75F);
-        Assert.assertEquals(Math.round((logoHeight + doodleHeight) * 0.5), logoLayoutParams.height);
-        Assert.assertEquals(
-                Math.round((logoTopMargin + doodleTopMargin) * 0.5), logoLayoutParams.topMargin);
+        fadeAnimation.setCurrentFraction(0.75f);
+        Assert.assertEquals(0.5f, mView.getAlpha(), 0.01f);
 
         fadeAnimation.setCurrentFraction(1);
-        Assert.assertEquals(doodleHeight, logoLayoutParams.height);
-        Assert.assertEquals(doodleTopMargin, logoLayoutParams.topMargin);
+        Assert.assertEquals(1.0f, mView.getAlpha(), 0.01f);
+    }
+
+    @Test
+    public void testSetLogoTopMargin() {
+        MarginLayoutParams params = (MarginLayoutParams) mView.getLayoutParams();
+        mView.setLogoTopMargin(100);
+        Assert.assertEquals(100, params.topMargin);
+    }
+
+    @Test
+    public void testSetLogoHeight() {
+        MarginLayoutParams params = (MarginLayoutParams) mView.getLayoutParams();
+        mView.setLogoHeight(200);
+        Assert.assertEquals(200, params.height);
+    }
+
+    @Test
+    public void testScaleTypeSelection() {
+        // Default Logo
+        mView.setDefaultGoogleLogoDrawable(
+                mView.getContext().getDrawable(R.drawable.ic_google_logo));
+        mView.maybeShowDefaultLogoDrawable();
+        mView.endAnimationsForTesting();
+        Assert.assertEquals(ImageView.ScaleType.CENTER_INSIDE, mView.getScaleType());
+
+        // Doodle
+        Logo logo =
+                new Logo(
+                        /* image= */ mBitmap,
+                        /* darkImage= */ mDarkBitmap,
+                        /* onClickUrl= */ null,
+                        /* altText= */ ALT_TEXT,
+                        /* animatedLogoUrl= */ null,
+                        /* darkAnimatedLogoUrl= */ null,
+                        /* logUrl= */ null,
+                        /* darkLogUrl= */ null,
+                        /* ctaLogUrl= */ null,
+                        /* darkCtaLogUrl= */ null);
+        mView.updateLogo(logo);
+        mView.endAnimationsForTesting();
+        Assert.assertEquals(ImageView.ScaleType.FIT_CENTER, mView.getScaleType());
+    }
+
+    @Test
+    public void testLogoView_DarkMode_WithDarkAsset() {
+        Bitmap darkBitmap = Bitmap.createBitmap(2, 2, Config.ARGB_8888);
+        Logo logo =
+                new Logo(
+                        mBitmap,
+                        darkBitmap,
+                        null,
+                        null,
+                        ANIMATED_LOGO_URL,
+                        DARK_ANIMATED_LOGO_URL,
+                        /* logUrl= */ null,
+                        /* darkLogUrl= */ null,
+                        /* ctaLogUrl= */ null,
+                        /* darkCtaLogUrl= */ null);
+
+        // Test Light Mode
+        mView.setNightMode(false);
+        mView.updateLogo(logo);
+        mView.endAnimationsForTesting();
+        Assert.assertEquals(
+                "Should render light logo in light mode",
+                mBitmap,
+                getLogoDrawableBitmapForTesting());
+        Assert.assertEquals(
+                "Should use light animated logo in light mode",
+                ANIMATED_LOGO_URL,
+                mView.getAnimatedLogoUrlForTesting());
+        Assert.assertTrue("Logo should be clickable", mView.isClickable());
+
+        // Test Dark Mode
+        mView.setNightMode(true);
+        mView.updateLogo(logo);
+        mView.endAnimationsForTesting();
+        Assert.assertEquals(
+                "Should render dark logo in dark mode",
+                darkBitmap,
+                getLogoDrawableBitmapForTesting());
+        Assert.assertEquals(
+                "Should use dark animated logo in dark mode",
+                DARK_ANIMATED_LOGO_URL,
+                mView.getAnimatedLogoUrlForTesting());
+        Assert.assertTrue("Logo should be clickable", mView.isClickable());
+    }
+
+    @Test
+    public void testLogoView_DarkMode_WithoutDarkAsset() {
+        Logo logo =
+                new Logo(
+                        mBitmap,
+                        null,
+                        null,
+                        null,
+                        ANIMATED_LOGO_URL,
+                        null,
+                        /* logUrl= */ null,
+                        /* darkLogUrl= */ null,
+                        /* ctaLogUrl= */ null,
+                        /* darkCtaLogUrl= */ null);
+
+        // Test Dark Mode Fallback
+        mView.setNightMode(true);
+        mView.updateLogo(logo);
+        mView.endAnimationsForTesting();
+        Assert.assertEquals(
+                "Should fall back to light logo in dark mode if no dark asset exists",
+                mBitmap,
+                getLogoDrawableBitmapForTesting());
+        Assert.assertEquals(
+                "Should fall back to light animated logo in dark mode if no dark animated logo"
+                        + " exists",
+                ANIMATED_LOGO_URL,
+                mView.getAnimatedLogoUrlForTesting());
+        Assert.assertTrue("Logo should be clickable", mView.isClickable());
+    }
+
+    private Bitmap getLogoDrawableBitmapForTesting() {
+        Drawable drawable = mView.getLogoDrawableForTesting();
+        if (drawable instanceof BitmapDrawable) {
+            return ((BitmapDrawable) drawable).getBitmap();
+        }
+        return null;
     }
 }

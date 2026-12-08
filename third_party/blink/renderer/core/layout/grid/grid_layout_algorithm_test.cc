@@ -5,11 +5,13 @@
 #include "third_party/blink/renderer/core/layout/grid/grid_layout_algorithm.h"
 
 #include "build/build_config.h"
+#include "third_party/blink/renderer/core/css/resolver/style_resolver.h"
 #include "third_party/blink/renderer/core/layout/base_layout_algorithm_test.h"
 #include "third_party/blink/renderer/core/layout/grid/grid_layout_utils.h"
 #include "third_party/blink/renderer/core/layout/grid/grid_track_sizing_algorithm.h"
 #include "third_party/blink/renderer/core/layout/length_utils.h"
 #include "third_party/blink/renderer/core/layout/physical_box_fragment.h"
+#include "third_party/blink/renderer/core/layout/tree_traversal_utils.h"
 #include "third_party/blink/renderer/platform/testing/runtime_enabled_features_test_helpers.h"
 
 namespace blink {
@@ -43,12 +45,12 @@ class GridLayoutAlgorithmTest : public BaseLayoutAlgorithmTest {
     algorithm.CompleteTrackSizingAlgorithm(kForRows, SizingConstraint::kLayout,
                                            &grid_sizing_tree);
 
-    layout_data_ = std::move(grid_sizing_tree.LayoutData());
+    layout_data_ = &grid_sizing_tree.LayoutData();
     for (const auto& grid_item : grid_sizing_tree.GetGridItems()) {
       GridItemCachedData item_data;
 
       item_data.available_row_size =
-          grid_item.CalculateAvailableSize(layout_data_.Rows());
+          grid_item.CalculateAvailableSize(layout_data_->Rows());
       item_data.column_span_properties = grid_item.column_span_properties;
       item_data.row_span_properties = grid_item.row_span_properties;
       item_data.resolved_position = grid_item.resolved_position;
@@ -59,8 +61,8 @@ class GridLayoutAlgorithmTest : public BaseLayoutAlgorithmTest {
   const GridSizingTrackCollection& TrackCollection(
       GridTrackSizingDirection track_direction) {
     const auto& track_collection = (track_direction == kForColumns)
-                                       ? layout_data_.Columns()
-                                       : layout_data_.Rows();
+                                       ? layout_data_->Columns()
+                                       : layout_data_->Rows();
     return To<GridSizingTrackCollection>(track_collection);
   }
 
@@ -163,7 +165,7 @@ class GridLayoutAlgorithmTest : public BaseLayoutAlgorithmTest {
   };
 
   Vector<GridItemCachedData> grid_items_data_;
-  GridLayoutData layout_data_;
+  Persistent<GridLayoutData> layout_data_;
 };
 
 TEST_F(GridLayoutAlgorithmTest, GridLayoutAlgorithmAvailableRowSizes) {
@@ -239,7 +241,6 @@ TEST_F(GridLayoutAlgorithmTest, GridLayoutAlgorithmGapGeometry) {
     </div>
   )HTML");
 
-  ScopedCSSGapDecorationForTest scoped_gap_decoration(true);
   BlockNode node(GetLayoutBoxByElementId("grid1"));
 
   ConstraintSpace space = ConstructBlockLayoutTestConstraintSpace(
@@ -323,7 +324,6 @@ TEST_F(GridLayoutAlgorithmTest, GapGeomoetryWithSpanningItems) {
     </div>
   )HTML");
 
-  ScopedCSSGapDecorationForTest scoped_gap_decoration(true);
   BlockNode node(GetLayoutBoxByElementId("grid1"));
 
   ConstraintSpace space = ConstructBlockLayoutTestConstraintSpace(
@@ -448,7 +448,6 @@ TEST_F(GridLayoutAlgorithmTest, GapGeometryWithEmptyCellsAndSpanningItems) {
     </div>
   )HTML");
 
-  ScopedCSSGapDecorationForTest scoped_gap_decoration(true);
   BlockNode node(GetLayoutBoxByElementId("grid1"));
 
   ConstraintSpace space = ConstructBlockLayoutTestConstraintSpace(
@@ -2086,6 +2085,92 @@ TEST_F(GridLayoutAlgorithmTest, SubgridLineNameListWithRepeaters) {
     EXPECT_EQ(ordered_named_grid_row_lines.find(i)->value[0],
               row_named_lines[i]);
   }
+}
+
+TEST_F(GridLayoutAlgorithmTest, SingleAxisScrollerAutoMinSizeUseCount) {
+  ScopedSingleAxisScrollContainersForTest single_axis_scroll_containers(true);
+
+  SetBodyInnerHTML(R"HTML(
+    <div style='display: grid'>
+      <div style='overflow-x: auto; overflow-y: clip; min-height: 0'></div>
+    </div>
+  )HTML");
+  EXPECT_FALSE(
+      GetDocument().IsUseCounted(WebFeature::kSingleAxisScrollerAutoMinSize));
+  GetDocument().ClearUseCounterForTesting(
+      WebFeature::kSingleAxisScrollerAutoMinSize);
+
+  SetBodyInnerHTML(R"HTML(
+    <div style='display: grid'>
+      <div style='overflow-x: clip; overflow-y: auto'></div>
+    </div>
+  )HTML");
+  EXPECT_TRUE(
+      GetDocument().IsUseCounted(WebFeature::kSingleAxisScrollerAutoMinSize));
+  GetDocument().ClearUseCounterForTesting(
+      WebFeature::kSingleAxisScrollerAutoMinSize);
+
+  SetBodyInnerHTML(R"HTML(
+    <div style='display: grid'>
+      <div style='writing-mode: vertical-rl;
+                  overflow-x: clip; overflow-y: auto'></div>
+    </div>
+  )HTML");
+  EXPECT_TRUE(
+      GetDocument().IsUseCounted(WebFeature::kSingleAxisScrollerAutoMinSize));
+  GetDocument().ClearUseCounterForTesting(
+      WebFeature::kSingleAxisScrollerAutoMinSize);
+
+  SetBodyInnerHTML(R"HTML(
+    <div style='display: grid'>
+      <div style='overflow-y: auto'></div>
+    </div>
+  )HTML");
+  EXPECT_FALSE(
+      GetDocument().IsUseCounted(WebFeature::kSingleAxisScrollerAutoMinSize));
+}
+
+// Check that placing items (`PlaceItems()` in
+// `GridLayoutAlgorithm::PlaceGridItemsForFragmentation()`) twice doesn't
+// duplicate OOF fragments.
+TEST_F(GridLayoutAlgorithmTest, FragmentedOofInGridPlaceItemsTwice) {
+  ScopedFragmentedOofInCbForTest enable_flag(true);
+  SetBodyInnerHTML(R"HTML(
+    <div id="multicol" style="columns:4; column-fill:auto; height:100px;">
+      <div style="display:grid; position:relative;">
+        <div id="elm" style="position:absolute; width:100%; height:500px;"></div>
+        <div style="height:100px;"></div>
+        <div style="height:50px;"></div>
+        <div style="break-before:column;"></div>
+      </div>
+    </div>
+  )HTML");
+  const auto* elm = GetLayoutBoxByElementId("elm");
+  EXPECT_EQ(elm->PhysicalFragmentCount(), 5u);
+
+  const auto* multicol = GetLayoutBoxByElementId("multicol");
+  ASSERT_EQ(multicol->PhysicalFragmentCount(), 1u);
+
+  // Count the number of fragment representation for #elm in the tree.
+  class FragmentCounter : public PhysicalFragmentTraversalListener {
+   public:
+    unsigned count = 0;
+
+    NextStep HandleEntry(const PhysicalBoxFragment& fragment,
+                         PhysicalOffset,
+                         bool) override {
+      if (const Element* element = DynamicTo<Element>(fragment.GetNode())) {
+        if (element->GetIdAttribute() == "elm") {
+          count++;
+        }
+      }
+      return kContinue;
+    }
+  };
+  FragmentCounter counter;
+  ForAllBoxFragmentDescendants(*multicol->GetPhysicalFragment(0),
+                               kFragmentTraversalOptionNone, counter);
+  EXPECT_EQ(counter.count, 5u);
 }
 
 }  // namespace blink

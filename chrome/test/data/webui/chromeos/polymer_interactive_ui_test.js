@@ -4,7 +4,6 @@
 
 GEN_INCLUDE(['polymer_browser_test_base.js']);
 
-GEN('#include "chrome/browser/ui/browser.h"');
 GEN('#include "chrome/browser/ui/tabs/tab_strip_model.h"');
 GEN('#include "content/public/browser/web_contents.h"');
 
@@ -16,7 +15,7 @@ PolymerInteractiveUITest.prototype = {
   /** @override */
   testGenPreamble: function() {
     // Must explicitly focus the web contents before running the test on Mac.
-    // See: https://crbug.com/642467.
+    // See: https://crbug.com/41272840.
     GEN('  browser()->tab_strip_model()->GetActiveWebContents()->Focus();');
   },
 };

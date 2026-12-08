@@ -6,8 +6,12 @@ package org.chromium.chrome.browser.ui.browser_window;
 
 import android.graphics.Rect;
 
+import org.jni_zero.JniPtr;
+
 import org.chromium.build.annotations.NullMarked;
+import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.tabmodel.TabModel;
+import org.chromium.chrome.browser.ui.browser_window.ChromeAndroidTask.NativeBrowserWindowInterface;
 
 /**
  * Represents a Chrome feature whose lifecycle is bound by a {@link ChromeAndroidTask}.
@@ -16,6 +20,64 @@ import org.chromium.chrome.browser.tabmodel.TabModel;
  */
 @NullMarked
 public interface ChromeAndroidTaskFeature {
+    /**
+     * Contains data for a {@link ChromeAndroidTaskFeature} to initialize itself after it's added to
+     * a {@link ChromeAndroidTask}.
+     *
+     * @see #onAddedToTask
+     */
+    final class InitInfo {
+        /**
+         * The native {@code BrowserWindowInterface} matching the feature's {@link
+         * ChromeAndroidTaskFeatureKey}. The native pointer will be 0 if there is no matching {@code
+         * BrowserWindowInterface}. For a {@code BrowserWindowInterface} to match the {@link
+         * ChromeAndroidTaskFeatureKey}, the {@code BrowserWindowInterface} must be associated with
+         * the same {@code Profile} and {@code ActivityWindowAndroid} in the {@link
+         * ChromeAndroidTaskFeatureKey}.
+         */
+        // TODO(crbug.com/40794873): Remove once all callers use the JniPtr variant.
+        public final long nativeBrowserWindowPtr;
+
+        /**
+         * The native {@code BrowserWindowInterface} matching the feature's {@link
+         * ChromeAndroidTaskFeatureKey}, or null if there is no matching {@code
+         * BrowserWindowInterface}. For a {@code BrowserWindowInterface} to match the {@link
+         * ChromeAndroidTaskFeatureKey}, the {@code BrowserWindowInterface} must be associated with
+         * the same {@code Profile} and {@code ActivityWindowAndroid} in the {@link
+         * ChromeAndroidTaskFeatureKey}.
+         */
+        public final @Nullable JniPtr<NativeBrowserWindowInterface> nativeBrowserWindow;
+
+        /** Whether the Task is visible. */
+        public final boolean isVisible;
+
+        /** The Task bounds, in px. */
+        public final Rect boundsInPx;
+
+        /** The Task bounds, in dp. */
+        public final Rect boundsInDp;
+
+        /**
+         * The logical display ID of the display in which the Task is running. See {@code
+         * DisplayAndroid#getDisplayId()}.
+         */
+        public final int displayId;
+
+        public InitInfo(
+                long nativeBrowserWindowPtr,
+                @Nullable JniPtr<NativeBrowserWindowInterface> nativeBrowserWindow,
+                boolean isVisible,
+                Rect boundsInPx,
+                Rect boundsInDp,
+                int displayId) {
+            this.nativeBrowserWindowPtr = nativeBrowserWindowPtr;
+            this.nativeBrowserWindow = nativeBrowserWindow;
+            this.isVisible = isVisible;
+            this.boundsInPx = boundsInPx;
+            this.boundsInDp = boundsInDp;
+            this.displayId = displayId;
+        }
+    }
 
     /**
      * Called by a {@link ChromeAndroidTask} when this feature is added to it.
@@ -23,9 +85,11 @@ public interface ChromeAndroidTaskFeature {
      * <p>This is the start of the feature's lifecycle. Usually a feature would initialize objects
      * it owns in this method.
      *
+     * @param initInfo The {@link InitInfo} encapsulating the state of the Task when the feature is
+     *     added to it.
      * @see ChromeAndroidTask#addFeature
      */
-    void onAddedToTask();
+    void onAddedToTask(InitInfo initInfo);
 
     /**
      * Called by a {@link ChromeAndroidTask} when the feature is being removed.
@@ -38,23 +102,35 @@ public interface ChromeAndroidTaskFeature {
      *
      * @see ChromeAndroidTask#destroy()
      * @see ChromeAndroidTaskTracker#remove(int)
-     * @see ChromeAndroidTask#removeAllFeaturesForActivity
+     * @see ChromeAndroidTaskTracker#onActivityDestroyStarted
      */
     void onFeatureRemoved();
 
     /**
      * Called by a {@link ChromeAndroidTask} when the Task (window) bounds are changed.
      *
-     * @param newBoundsInDp The new Task bounds.
+     * <p>This will _not_ be invoked to notify features of the Task's initial bounds. It will only
+     * be invoked when the Task already has valid bounds and the bounds are changed.
+     *
+     * @param displayId The ID of the display containing the task.
+     * @param newBoundsInDp The new Task bounds, in dp.
+     * @param newBoundsInPx The new Task bounds, in px.
      */
-    void onTaskBoundsChanged(Rect newBoundsInDp);
+    default void onTaskBoundsChanged(int displayId, Rect newBoundsInDp, Rect newBoundsInPx) {}
 
     /**
      * Called by a {@link ChromeAndroidTask} when the Task (window) has gained or lost focus.
      *
      * @param hasFocus True if the Task has focus.
      */
-    void onTaskFocusChanged(boolean hasFocus);
+    default void onTaskFocusChanged(boolean hasFocus) {}
+
+    /**
+     * Called by a {@link ChromeAndroidTask} when the Task visibility changes.
+     *
+     * @param isVisible True if the Task is visible.
+     */
+    default void onTaskVisibilityChanged(boolean isVisible) {}
 
     /**
      * Called when the selected {@link TabModel} changes. This is also invoked when the feature is

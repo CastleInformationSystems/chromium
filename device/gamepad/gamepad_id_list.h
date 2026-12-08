@@ -125,12 +125,26 @@ enum class GamepadId : uint32_t {
   kSteelSeriesProduct1420 = 0x10381420,
   kSteelSeriesProduct1430 = 0x10381430,
   kSteelSeriesProduct1431 = 0x10381431,
+  kValveProduct1102 = 0x28de1102,
+  kValveProduct1142 = 0x28de1142,
+  kValveProduct1205 = 0x28de1205,
+  kValveProduct1302 = 0x28de1302,
+  kValveProduct1303 = 0x28de1303,
+  kValveProduct1304 = 0x28de1304,
+  kValveProduct1305 = 0x28de1305,
 };
 
 class DEVICE_GAMEPAD_EXPORT GamepadIdList {
  public:
   // Returns a singleton instance of the GamepadId list.
   static GamepadIdList& Get();
+
+#if BUILDFLAG(IS_WIN)
+  // Returns a unique product identifier for a given gamepad from the vendor and
+  // product id.
+  static std::string GetProductIdentifier(uint16_t vendor_id,
+                                          uint16_t product_id);
+#endif  // BUILDFLAG(IS_WIN)
 
   GamepadIdList(const GamepadIdList& entry) = delete;
   GamepadIdList& operator=(const GamepadIdList& entry) = delete;

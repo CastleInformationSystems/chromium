@@ -151,7 +151,8 @@ void RootFrameViewport::RestoreToAnchor(const ScrollOffset& target_offset) {
         delta.y() < 0 ? floor(delta.y()) : ceil(delta.y()));
 
     LayoutViewport().SetScrollOffset(
-        ScrollOffset(LayoutViewport().ScrollOffsetInt() + layout_delta),
+        ScrollOffset(LayoutViewport().PixelSnappedScrollOffset() +
+                     layout_delta),
         mojom::blink::ScrollType::kAnchoring,
         cc::ScrollSourceType::kStationaryScroll);
   }
@@ -174,7 +175,7 @@ LayoutBox* RootFrameViewport::GetLayoutBox() const {
 gfx::QuadF RootFrameViewport::LocalToVisibleContentQuad(
     const gfx::QuadF& quad,
     const LayoutObject* local_object,
-    unsigned flags) const {
+    MapCoordinatesFlags flags) const {
   if (!layout_viewport_)
     return quad;
   gfx::QuadF viewport_quad =
@@ -213,7 +214,7 @@ ScrollOffset RootFrameViewport::ScrollOffsetFromScrollAnimators() const {
 gfx::Rect RootFrameViewport::VisibleContentRect(
     IncludeScrollbarsInRect scrollbar_inclusion) const {
   return gfx::Rect(
-      gfx::PointAtOffsetFromOrigin(ScrollOffsetInt()),
+      gfx::PointAtOffsetFromOrigin(PixelSnappedScrollOffset()),
       GetVisualViewport().VisibleContentRect(scrollbar_inclusion).size());
 }
 
@@ -237,15 +238,15 @@ PhysicalRect RootFrameViewport::VisibleScrollSnapportRect(
   if (!LayoutViewport().GetLayoutBox())
     return visible_scroll_snapport;
 
-  const ComputedStyle* style = LayoutViewport().GetLayoutBox()->Style();
+  const ComputedStyle& style = LayoutViewport().GetLayoutBox()->Style();
   visible_scroll_snapport.ContractEdges(
-      MinimumValueForLength(style->ScrollPaddingTop(),
+      MinimumValueForLength(style.ScrollPaddingTop(),
                             visible_scroll_snapport.Height()),
-      MinimumValueForLength(style->ScrollPaddingRight(),
+      MinimumValueForLength(style.ScrollPaddingRight(),
                             visible_scroll_snapport.Width()),
-      MinimumValueForLength(style->ScrollPaddingBottom(),
+      MinimumValueForLength(style.ScrollPaddingBottom(),
                             visible_scroll_snapport.Height()),
-      MinimumValueForLength(style->ScrollPaddingLeft(),
+      MinimumValueForLength(style.ScrollPaddingLeft(),
                             visible_scroll_snapport.Width()));
 
   return visible_scroll_snapport;
@@ -319,7 +320,9 @@ bool RootFrameViewport::SetScrollOffsetInternal(
     mojom::blink::ScrollType scroll_type,
     cc::ScrollSourceType source_type,
     mojom::blink::ScrollBehavior scroll_behavior,
-    bool targeted_scroll) {
+    bool targeted_scroll,
+    std::unique_ptr<ScrollPromiseResolver::ActiveScrollTracker>
+        scroll_tracker) {
   UpdateScrollAnimator();
 
   if (scroll_behavior == mojom::blink::ScrollBehavior::kAuto)
@@ -336,9 +339,9 @@ bool RootFrameViewport::SetScrollOffsetInternal(
   }
 
   ScrollOffset clamped_offset = ClampScrollOffset(offset);
-  return ScrollableArea::SetScrollOffsetInternal(clamped_offset, scroll_type,
-                                                 source_type, scroll_behavior,
-                                                 /*targeted_scroll=*/false);
+  return ScrollableArea::SetScrollOffsetInternal(
+      clamped_offset, scroll_type, source_type, scroll_behavior,
+      /*targeted_scroll=*/false, std::move(scroll_tracker));
 }
 
 mojom::blink::ScrollBehavior RootFrameViewport::ScrollBehaviorStyle() const {
@@ -375,7 +378,9 @@ PhysicalOffset RootFrameViewport::LocalToScrollOriginOffset() const {
 PhysicalRect RootFrameViewport::ScrollIntoView(
     const PhysicalRect& rect_in_absolute,
     const PhysicalBoxStrut& scroll_margin,
-    const mojom::blink::ScrollIntoViewParamsPtr& params) {
+    const mojom::blink::ScrollIntoViewParamsPtr& params,
+    std::unique_ptr<ScrollPromiseResolver::ActiveScrollTracker>
+        scroll_tracker) {
   ScrollOffset new_scroll_offset =
       ClampScrollOffset(scroll_into_view_util::GetScrollOffsetToExpose(
           *this, rect_in_absolute, scroll_margin, *params->align_x.get(),
@@ -396,10 +401,11 @@ PhysicalRect RootFrameViewport::ScrollIntoView(
         mojom::blink::ScrollBehavior::kInstant;
     if (params->is_for_scroll_sequence) {
       behavior = DetermineScrollBehavior(
-          params->behavior, GetLayoutBox()->StyleRef().GetScrollBehavior());
+          params->behavior, GetLayoutBox()->Style().GetScrollBehavior());
     }
-    SetScrollOffset(new_scroll_offset, params->type,
-                    cc::ScrollSourceType::kAbsoluteScroll, behavior);
+    SetScrollOffsetInternal(
+        new_scroll_offset, params->type, cc::ScrollSourceType::kAbsoluteScroll,
+        behavior, /*targeted_scroll=*/false, std::move(scroll_tracker));
   }
 
   // Return the newly moved rect to absolute coordinates.
@@ -471,10 +477,6 @@ bool RootFrameViewport::DistributeScrollBetweenViewports(
       scroll_first == kVisualViewport ? primary_offset : secondary_offset,
       scroll_type, source_type, behavior);
   return did_scroll;
-}
-
-gfx::Vector2d RootFrameViewport::ScrollOffsetInt() const {
-  return SnapScrollOffsetToPhysicalPixels(GetScrollOffset());
 }
 
 ScrollOffset RootFrameViewport::GetScrollOffset() const {
@@ -700,7 +702,7 @@ const cc::SnapContainerData* RootFrameViewport::GetSnapContainerData() const {
 
 void RootFrameViewport::SetSnapContainerData(
     std::optional<cc::SnapContainerData> data) {
-  LayoutViewport().SetSnapContainerData(data);
+  LayoutViewport().SetSnapContainerData(std::move(data));
 }
 
 bool RootFrameViewport::SetTargetSnapAreaElementIds(

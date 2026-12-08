@@ -7,20 +7,35 @@ package org.chromium.components.browser_ui.contacts_picker;
 import static org.chromium.build.NullUtil.assertNonNull;
 import static org.chromium.build.NullUtil.assumeNonNull;
 
+import android.content.ContentResolver;
 import android.content.Context;
+import android.content.Intent;
 import android.content.res.Resources;
+import android.database.Cursor;
 import android.graphics.Bitmap;
+import android.net.Uri;
+import android.os.Build;
 import android.os.Handler;
+import android.provider.ContactsContract;
+import android.provider.ContactsPickerSessionContract;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.widget.Button;
 import android.widget.ImageView;
 
+import androidx.annotation.RequiresApi;
+import androidx.annotation.VisibleForTesting;
 import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
 
+import org.chromium.base.Callback;
+import org.chromium.base.Log;
+import org.chromium.base.ResettersForTesting;
+import org.chromium.base.ThreadUtils;
 import org.chromium.base.metrics.RecordHistogram;
 import org.chromium.base.task.AsyncTask;
+import org.chromium.base.task.PostTask;
+import org.chromium.base.task.TaskTraits;
 import org.chromium.build.annotations.Initializer;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
@@ -35,15 +50,21 @@ import org.chromium.content.browser.contacts.ContactsPickerProperties;
 import org.chromium.content_public.browser.ContactsFetcher;
 import org.chromium.content_public.browser.ContactsPicker;
 import org.chromium.content_public.browser.ContactsPickerListener;
+import org.chromium.payments.mojom.PaymentAddress;
 import org.chromium.ui.base.WindowAndroid;
 import org.chromium.ui.modaldialog.ModalDialogManager;
 import org.chromium.ui.widget.OptimizedFrameLayout;
 
+import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicInteger;
 
 /**
  * A class for keeping track of common data associated with showing contact details in the contacts
@@ -57,6 +78,8 @@ public class PickerCategoryView extends OptimizedFrameLayout
                 SelectableListToolbar.SearchDelegate,
                 TopView.SelectAllToggleCallback,
                 CompressContactIconsWorkerTask.CompressContactIconsCallback {
+    private static final String TAG = "PickerCategoryView";
+
     // These values are written to logs.  New enum values can be added, but existing
     // enums must never be renumbered or deleted and reused.
     private static final int ACTION_CANCEL = 0;
@@ -67,6 +90,14 @@ public class PickerCategoryView extends OptimizedFrameLayout
     private static final int ICON_SIZE_DP = 36;
     private static final int ICON_CORNER_RADIUS_DP = 20;
     private static final int ICON_TEXT_SIZE_DP = 12;
+
+    private static boolean sSkipSystemPickerIntentForTesting;
+
+    @VisibleForTesting
+    public static void setSkipSystemPickerIntentForTesting(boolean skip) {
+        sSkipSystemPickerIntentForTesting = skip;
+        ResettersForTesting.register(() -> sSkipSystemPickerIntentForTesting = false);
+    }
 
     // The dialog that owns us.
     private ContactsPickerDialog mDialog;
@@ -159,7 +190,7 @@ public class PickerCategoryView extends OptimizedFrameLayout
             boolean shouldIncludeIcons,
             String formattedOrigin,
             ContactsPickerToolbar.ContactsToolbarDelegate delegate,
-            ContactsFetcher contactsFetcher) {
+            @Nullable ContactsFetcher contactsFetcher) {
         super(assertNonNull(windowAndroid.getContext().get()), null);
 
         mWindowAndroid = windowAndroid;
@@ -198,6 +229,12 @@ public class PickerCategoryView extends OptimizedFrameLayout
                 multiSelectionAllowed
                         ? R.string.contacts_picker_select_contacts
                         : R.string.contacts_picker_select_contact;
+        if (ContactsPickerFeatureMap.shouldShowSystemContactsPicker()) {
+            titleId =
+                    multiSelectionAllowed
+                            ? R.string.contacts_picker_share_contacts
+                            : R.string.contacts_picker_share_contact;
+        }
         mToolbar =
                 (ContactsPickerToolbar)
                         mSelectableListLayout.initializeToolbar(
@@ -222,6 +259,9 @@ public class PickerCategoryView extends OptimizedFrameLayout
 
         mSearchButton = mToolbar.findViewById(R.id.search);
         mSearchButton.setOnClickListener(this);
+        if (ContactsPickerFeatureMap.shouldShowSystemContactsPicker()) {
+            mSearchButton.setVisibility(GONE);
+        }
         mDoneButton = mToolbar.findViewById(R.id.done);
         mDoneButton.setOnClickListener(this);
 
@@ -249,8 +289,20 @@ public class PickerCategoryView extends OptimizedFrameLayout
                                 ContactsPickerListener.ContactsPickerAction.CANCEL,
                                 null,
                                 ACTION_CANCEL));
+        mDialog.setOnDismissListener(
+                dialog1 -> {
+                    onDialogDismissed();
+                });
 
         mPickerAdapter.notifyDataSetChanged();
+        if (ContactsPickerFeatureMap.shouldShowSystemContactsPicker()) {
+            launchSystemPicker();
+        }
+    }
+
+    public void onDialogDismissed() {
+        ContactsPicker.onContactsPickerDismissed();
+        mPickerAdapter.destroy();
     }
 
     public boolean siteWantsNames() {
@@ -346,7 +398,10 @@ public class PickerCategoryView extends OptimizedFrameLayout
     public void onSelectAllToggled(boolean allSelected) {
         if (allSelected) {
             mPreviousSelection = mSelectionDelegate.getSelectedItems();
-            mSelectionDelegate.setSelectedItems(new HashSet<>(mPickerAdapter.getAllContacts()));
+            List<ContactDetails> allContacts = mPickerAdapter.getAllContacts();
+            if (allContacts != null) {
+                mSelectionDelegate.setSelectedItems(new HashSet<>(allContacts));
+            }
             mListener.onContactsPickerUserAction(
                     ContactsPickerListener.ContactsPickerAction.SELECT_ALL,
                     /* contacts= */ null,
@@ -376,6 +431,348 @@ public class PickerCategoryView extends OptimizedFrameLayout
             onStartSearch();
         } else {
             executeAction(ContactsPickerListener.ContactsPickerAction.CANCEL, null, ACTION_CANCEL);
+        }
+    }
+
+    @RequiresApi(Build.VERSION_CODES.CINNAMON_BUN)
+    private void launchSystemPicker() {
+        Intent intent = new Intent(ContactsPickerSessionContract.ACTION_PICK_CONTACTS);
+        intent.putExtra(Intent.EXTRA_USE_SYSTEM_CONTACTS_PICKER, true);
+        ArrayList<String> requestedFields = new ArrayList<>();
+        if (mSiteWantsNames) {
+            requestedFields.add(ContactsContract.CommonDataKinds.StructuredName.CONTENT_ITEM_TYPE);
+        }
+        if (mSiteWantsEmails) {
+            requestedFields.add(ContactsContract.CommonDataKinds.Email.CONTENT_ITEM_TYPE);
+        }
+        if (mSiteWantsTel) {
+            requestedFields.add(ContactsContract.CommonDataKinds.Phone.CONTENT_ITEM_TYPE);
+        }
+        if (mSiteWantsAddresses) {
+            requestedFields.add(
+                    ContactsContract.CommonDataKinds.StructuredPostal.CONTENT_ITEM_TYPE);
+        }
+        if (mSiteWantsIcons) {
+            requestedFields.add(ContactsContract.CommonDataKinds.Photo.CONTENT_ITEM_TYPE);
+        }
+        intent.putStringArrayListExtra(
+                ContactsPickerSessionContract.EXTRA_PICK_CONTACTS_REQUESTED_DATA_FIELDS,
+                requestedFields);
+
+        intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, mMultiSelectionAllowed);
+
+        if (sSkipSystemPickerIntentForTesting) {
+            return;
+        }
+
+        mWindowAndroid.showCancelableIntent(
+                intent,
+                (resultCode, data) -> {
+                    if (resultCode != android.app.Activity.RESULT_OK || data == null) {
+                        executeAction(
+                                ContactsPickerListener.ContactsPickerAction.CANCEL,
+                                null,
+                                ACTION_CANCEL);
+                        return;
+                    }
+
+                    Uri sessionUri = data.getData();
+                    boolean isCorrectAuthority =
+                            sessionUri != null
+                                    && ContactsPickerSessionContract.AUTHORITY.equals(
+                                            sessionUri.getHost());
+                    if (sessionUri == null
+                            || !ContentResolver.SCHEME_CONTENT.equals(sessionUri.getScheme())
+                            || !isCorrectAuthority) {
+                        executeAction(
+                                ContactsPickerListener.ContactsPickerAction.CANCEL,
+                                null,
+                                ACTION_CANCEL);
+                        return;
+                    }
+
+                    WeakReference<PickerCategoryView> viewRef = new WeakReference<>(this);
+                    int iconSize =
+                            getContext()
+                                    .getResources()
+                                    .getDimensionPixelSize(R.dimen.contact_picker_icon_size);
+                    SystemContactsWorkerTask.load(
+                            getContext().getContentResolver(),
+                            sessionUri,
+                            iconSize,
+                            (result) -> {
+                                PickerCategoryView view = viewRef.get();
+                                if (view == null) return;
+                                for (Map.Entry<String, @Nullable Bitmap> entry :
+                                        result.bitmaps.entrySet()) {
+                                    view.getIconCache().putBitmap(entry.getKey(), entry.getValue());
+                                }
+                                view.onSystemContactsRetrieved(result.contacts);
+                            });
+                },
+                null);
+    }
+
+    private void onSystemContactsRetrieved(List<ContactDetails> contacts) {
+        if (contacts.isEmpty()) {
+            executeAction(ContactsPickerListener.ContactsPickerAction.CANCEL, null, ACTION_CANCEL);
+            return;
+        }
+
+        android.app.Activity activity = mWindowAndroid.getActivity().get();
+        if (activity == null || activity.isFinishing() || activity.isDestroyed()) {
+            executeAction(ContactsPickerListener.ContactsPickerAction.CANCEL, null, ACTION_CANCEL);
+            return;
+        }
+
+        mPickerAdapter.updateContacts(contacts);
+        updateSelectionState();
+
+        try {
+            mDialog.show();
+        } catch (Exception e) {
+            Log.e(TAG, "Failed to show ContactsPickerDialog", e);
+            executeAction(ContactsPickerListener.ContactsPickerAction.CANCEL, null, ACTION_CANCEL);
+        }
+    }
+
+    private static class ContactDetailsBuilder {
+        public final String id;
+        public String displayName = "";
+        public final List<String> emails = new ArrayList<>();
+        public final List<String> phoneNumbers = new ArrayList<>();
+        public final List<PaymentAddress> addresses = new ArrayList<>();
+        public byte @Nullable [] photoBytes;
+
+        public ContactDetailsBuilder(String id, @Nullable String displayName) {
+            this.id = id;
+            if (displayName != null) this.displayName = displayName;
+        }
+
+        public ContactDetails build() {
+            return new ContactDetails(id, displayName, emails, phoneNumbers, addresses);
+        }
+    }
+
+    static class SystemContactsWorkerTask {
+        public static class Result {
+            public final List<ContactDetails> contacts;
+            public final Map<String, @Nullable Bitmap> bitmaps;
+
+            public Result(List<ContactDetails> contacts, Map<String, @Nullable Bitmap> bitmaps) {
+                this.contacts = contacts;
+                this.bitmaps = bitmaps;
+            }
+        }
+
+        static class RawResult {
+            public final List<ContactDetails> contacts;
+            public final Map<String, byte @Nullable []> rawPhotos;
+
+            public RawResult(
+                    List<ContactDetails> contacts, Map<String, byte @Nullable []> rawPhotos) {
+                this.contacts = contacts;
+                this.rawPhotos = rawPhotos;
+            }
+        }
+
+        private final ContentResolver mContentResolver;
+        private final Uri mSessionUri;
+
+        public SystemContactsWorkerTask(ContentResolver contentResolver, Uri sessionUri) {
+            mContentResolver = contentResolver;
+            mSessionUri = sessionUri;
+        }
+
+        /**
+         * Loads contacts and decodes avatar bitmaps out-of-process.
+         *
+         * @param contentResolver The ContentResolver to query.
+         * @param sessionUri The session URI to query.
+         * @param iconSize The desired avatar thumbnail size.
+         * @param callback The callback invoked on the UI thread when complete.
+         */
+        public static void load(
+                ContentResolver contentResolver,
+                Uri sessionUri,
+                int iconSize,
+                Callback<Result> callback) {
+            ThreadUtils.assertOnUiThread();
+            SystemContactsWorkerTask task =
+                    new SystemContactsWorkerTask(contentResolver, sessionUri);
+            PostTask.postTask(
+                    TaskTraits.USER_VISIBLE_MAY_BLOCK,
+                    () -> {
+                        RawResult rawResult = task.queryRawContacts();
+                        PostTask.postTask(
+                                TaskTraits.UI_DEFAULT,
+                                () -> {
+                                    task.decodeBitmapsAndComplete(rawResult, iconSize, callback);
+                                });
+                    });
+        }
+
+        RawResult queryRawContacts() {
+            Map<String, ContactDetailsBuilder> builders = new LinkedHashMap<>();
+            try (Cursor cursor = mContentResolver.query(mSessionUri, null, null, null, null)) {
+                if (cursor == null) {
+                    return new RawResult(Collections.emptyList(), Collections.emptyMap());
+                }
+
+                int idColumn = cursor.getColumnIndexOrThrow(ContactsContract.Data.CONTACT_ID);
+                int mimetypeColumn = cursor.getColumnIndexOrThrow(ContactsContract.Data.MIMETYPE);
+                int displayNameColumn =
+                        cursor.getColumnIndexOrThrow(ContactsContract.Data.DISPLAY_NAME_PRIMARY);
+                int data1Column = cursor.getColumnIndexOrThrow(ContactsContract.Data.DATA1);
+
+                while (cursor.moveToNext()) {
+                    if (Thread.currentThread().isInterrupted()) {
+                        throw new InterruptedException();
+                    }
+                    String id = cursor.getString(idColumn);
+                    String mimetype = cursor.getString(mimetypeColumn);
+                    String displayName = cursor.getString(displayNameColumn);
+
+                    if (id == null || mimetype == null) {
+                        continue;
+                    }
+
+                    ContactDetailsBuilder builder = builders.get(id);
+                    if (builder == null) {
+                        builder = new ContactDetailsBuilder(id, displayName);
+                        builders.put(id, builder);
+                    }
+
+                    if (mimetype.equals(ContactsContract.CommonDataKinds.Email.CONTENT_ITEM_TYPE)) {
+                        String email = cursor.getString(data1Column);
+                        if (email != null) builder.emails.add(email);
+                    } else if (mimetype.equals(
+                            ContactsContract.CommonDataKinds.Phone.CONTENT_ITEM_TYPE)) {
+                        String phone = cursor.getString(data1Column);
+                        if (phone != null) builder.phoneNumbers.add(phone);
+                    } else if (mimetype.equals(
+                            ContactsContract.CommonDataKinds.StructuredPostal.CONTENT_ITEM_TYPE)) {
+                        int cityIdx =
+                                cursor.getColumnIndex(
+                                        ContactsContract.CommonDataKinds.StructuredPostal.CITY);
+                        int countryIdx =
+                                cursor.getColumnIndex(
+                                        ContactsContract.CommonDataKinds.StructuredPostal.COUNTRY);
+                        int formattedIdx =
+                                cursor.getColumnIndex(
+                                        ContactsContract.CommonDataKinds.StructuredPostal
+                                                .FORMATTED_ADDRESS);
+                        int postcodeIdx =
+                                cursor.getColumnIndex(
+                                        ContactsContract.CommonDataKinds.StructuredPostal.POSTCODE);
+                        int regionIdx =
+                                cursor.getColumnIndex(
+                                        ContactsContract.CommonDataKinds.StructuredPostal.REGION);
+
+                        String city = cityIdx != -1 ? cursor.getString(cityIdx) : "";
+                        String country = countryIdx != -1 ? cursor.getString(countryIdx) : "";
+                        String formattedAddress =
+                                formattedIdx != -1 ? cursor.getString(formattedIdx) : "";
+                        String postcode = postcodeIdx != -1 ? cursor.getString(postcodeIdx) : "";
+                        String region = regionIdx != -1 ? cursor.getString(regionIdx) : "";
+
+                        builder.addresses.add(
+                                createAddress(city, country, formattedAddress, postcode, region));
+                    } else if (mimetype.equals(
+                            ContactsContract.CommonDataKinds.Photo.CONTENT_ITEM_TYPE)) {
+                        int photoIdx =
+                                cursor.getColumnIndex(ContactsContract.CommonDataKinds.Photo.PHOTO);
+                        try {
+                            byte @Nullable [] photo =
+                                    photoIdx != -1 ? cursor.getBlob(photoIdx) : null;
+                            // Cap the photo size at 1 MB to prevent OutOfMemoryErrors from
+                            // malicious or excessively large blobs.
+                            if (photo != null
+                                    && photo.length
+                                            <= ContactsPickerImageDecoder.MAX_IMAGE_SIZE_BYTES) {
+                                builder.photoBytes = photo;
+                            }
+                        } catch (Exception e) {
+                            Log.w(TAG, "Error reading contact photo blob", e);
+                        }
+                    }
+                }
+            } catch (Exception e) {
+                Log.e(TAG, "Error querying system picker results", e);
+                return new RawResult(Collections.emptyList(), Collections.emptyMap());
+            }
+
+            List<ContactDetails> contacts = new ArrayList<>();
+            Map<String, byte @Nullable []> rawPhotos = new LinkedHashMap<>();
+            for (ContactDetailsBuilder builder : builders.values()) {
+                contacts.add(builder.build());
+                rawPhotos.put(builder.id, builder.photoBytes);
+            }
+            return new RawResult(contacts, rawPhotos);
+        }
+
+        void decodeBitmapsAndComplete(
+                RawResult rawResult, int iconSize, Callback<Result> callback) {
+            ThreadUtils.assertOnUiThread();
+            Map<String, @Nullable Bitmap> bitmaps = new LinkedHashMap<>();
+            for (String id : rawResult.rawPhotos.keySet()) {
+                bitmaps.put(id, null);
+            }
+
+            int decodesToPerform = 0;
+            for (byte @Nullable [] photoBytes : rawResult.rawPhotos.values()) {
+                if (photoBytes != null && photoBytes.length > 0) {
+                    decodesToPerform++;
+                }
+            }
+
+            if (decodesToPerform == 0) {
+                callback.onResult(new Result(rawResult.contacts, bitmaps));
+                return;
+            }
+
+            final List<ContactDetails> contacts = rawResult.contacts;
+            AtomicInteger pendingDecodes = new AtomicInteger(decodesToPerform);
+            for (Map.Entry<String, byte @Nullable []> entry : rawResult.rawPhotos.entrySet()) {
+                byte @Nullable [] photoBytes = entry.getValue();
+                if (photoBytes != null && photoBytes.length > 0) {
+                    String contactId = entry.getKey();
+                    ContactsPickerImageDecoder.decodeImage(
+                            photoBytes,
+                            iconSize,
+                            (bitmap) -> {
+                                bitmaps.put(contactId, bitmap);
+                                if (pendingDecodes.decrementAndGet() == 0) {
+                                    callback.onResult(new Result(contacts, bitmaps));
+                                }
+                            });
+                }
+            }
+        }
+
+        private PaymentAddress createAddress(
+                String city,
+                String country,
+                String formattedAddress,
+                String postcode,
+                String region) {
+            PaymentAddress address = new PaymentAddress();
+
+            address.city = Objects.requireNonNullElse(city, "");
+            address.country = Objects.requireNonNullElse(country, "");
+            address.addressLine =
+                    Objects.requireNonNullElse(new String[] {formattedAddress}, new String[] {});
+            address.postalCode = Objects.requireNonNullElse(postcode, "");
+            address.region = Objects.requireNonNullElse(region, "");
+
+            // The other fields are required.
+            address.dependentLocality = "";
+            address.sortingCode = "";
+            address.organization = "";
+            address.recipient = "";
+            address.phone = "";
+
+            return address;
         }
     }
 
@@ -412,7 +809,12 @@ public class PickerCategoryView extends OptimizedFrameLayout
 
     /** Formats the selected contacts before notifying the listeners. */
     private void prepareContactsSelected() {
-        List<ContactDetails> selectedContacts = mSelectionDelegate.getSelectedItemsAsList();
+        List<ContactDetails> selectedContacts;
+        if (ContactsPickerFeatureMap.shouldShowSystemContactsPicker()) {
+            selectedContacts = new ArrayList<>(mPickerAdapter.getAllContacts());
+        } else {
+            selectedContacts = mSelectionDelegate.getSelectedItemsAsList();
+        }
         Collections.sort(selectedContacts);
 
         if (mSiteWantsIcons && PickerAdapter.includesIcons()) {
@@ -499,7 +901,8 @@ public class PickerCategoryView extends OptimizedFrameLayout
             @Nullable List<ContactsPickerListener.Contact> contacts,
             int umaId) {
         int selectCount = contacts != null ? contacts.size() : 0;
-        int contactCount = assumeNonNull(mPickerAdapter.getAllContacts()).size();
+        List<ContactDetails> allContacts = mPickerAdapter.getAllContacts();
+        int contactCount = allContacts != null ? allContacts.size() : 0;
         int percentageShared = contactCount > 0 ? (100 * selectCount) / contactCount : 0;
 
         int propertiesSiteRequested = ContactsPickerProperties.PROPERTIES_NONE;
@@ -547,7 +950,6 @@ public class PickerCategoryView extends OptimizedFrameLayout
                 propertiesSiteRequested,
                 propertiesUserRejected);
         mDialog.dismiss();
-        ContactsPicker.onContactsPickerDismissed();
         recordFinalUmaStats(
                 umaId,
                 contactCount,

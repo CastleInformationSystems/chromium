@@ -47,7 +47,8 @@ bool StructTraits<blink::mojom::RendererPreferencesDataView,
 
   out->use_custom_colors = data.use_custom_colors();
 
-#if BUILDFLAG(IS_CHROMEOS)
+#if BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_MAC) || \
+    BUILDFLAG(IS_WIN)
   out->use_overlay_scrollbar = data.use_overlay_scrollbar();
 #endif
 
@@ -103,15 +104,6 @@ bool StructTraits<blink::mojom::RendererPreferencesDataView,
   if (!data.ReadMessageFontFamilyName(&out->message_font_family_name))
     return false;
   out->message_font_height = data.message_font_height();
-
-  out->vertical_scroll_bar_width_in_dips =
-      data.vertical_scroll_bar_width_in_dips();
-  out->horizontal_scroll_bar_height_in_dips =
-      data.horizontal_scroll_bar_height_in_dips();
-  out->arrow_bitmap_height_vertical_scroll_bar_in_dips =
-      data.arrow_bitmap_height_vertical_scroll_bar_in_dips();
-  out->arrow_bitmap_width_horizontal_scroll_bar_in_dips =
-      data.arrow_bitmap_width_horizontal_scroll_bar_in_dips();
 #endif
 #if BUILDFLAG(IS_OZONE)
   out->selection_clipboard_buffer_available =
@@ -127,12 +119,26 @@ bool StructTraits<blink::mojom::RendererPreferencesDataView,
   out->uses_platform_autofill = data.uses_platform_autofill();
 #endif  // BUILDFLAG(IS_ANDROID)
 
+  out->autofill_shortcut_key_code =
+      static_cast<ui::KeyboardCode>(data.autofill_shortcut_key_code());
+  out->autofill_shortcut_modifiers = data.autofill_shortcut_modifiers();
+  out->autofill_at_memory_double_ctrl_trigger_enabled =
+      data.autofill_at_memory_double_ctrl_trigger_enabled();
+
   if (!data.ReadExplicitlyAllowedNetworkPorts(
           &out->explicitly_allowed_network_ports)) {
     return false;
   }
 
   out->view_source_line_wrap_enabled = data.view_source_line_wrap_enabled();
+
+  out->system_color_chooser_is_modal = data.system_color_chooser_is_modal();
+
+  out->is_global_privacy_control_setting_enabled =
+      data.is_global_privacy_control_setting_enabled();
+
+  out->global_privacy_control_devtools_override =
+      data.global_privacy_control_devtools_override();
 
   return true;
 }

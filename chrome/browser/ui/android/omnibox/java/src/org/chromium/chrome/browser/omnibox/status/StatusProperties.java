@@ -5,7 +5,6 @@
 package org.chromium.chrome.browser.omnibox.status;
 
 import android.content.Context;
-import android.content.res.Resources;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Paint;
@@ -25,10 +24,13 @@ import androidx.core.util.ObjectsCompat;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.omnibox.R;
+import org.chromium.chrome.browser.omnibox.status.StatusView.IconTransitionType;
+import org.chromium.chrome.browser.omnibox.styles.OmniboxResourceProvider;
 import org.chromium.components.browser_ui.styles.SemanticColorUtils;
 import org.chromium.ui.UiUtils;
 import org.chromium.ui.base.ViewUtils;
 import org.chromium.ui.modelutil.PropertyKey;
+import org.chromium.ui.modelutil.PropertyModel.ReadableObjectPropertyKey;
 import org.chromium.ui.modelutil.PropertyModel.WritableBooleanPropertyKey;
 import org.chromium.ui.modelutil.PropertyModel.WritableFloatPropertyKey;
 import org.chromium.ui.modelutil.PropertyModel.WritableIntPropertyKey;
@@ -45,8 +47,7 @@ public class StatusProperties {
         private @Nullable String mIconIdentifier;
         private @Nullable Bitmap mBitmap;
         private @Nullable Drawable mDrawable;
-        private @StatusView.IconTransitionType int mIconTransitionType =
-                StatusView.IconTransitionType.CROSSFADE;
+        private @IconTransitionType int mIconTransitionType = IconTransitionType.CROSSFADE;
         private @Nullable Runnable mCallback;
 
         /** Constructor for a custom drawable. */
@@ -54,14 +55,9 @@ public class StatusProperties {
             mDrawable = drawable;
         }
 
-        /** Constructor for a custom drawable with identifier. */
-        public StatusIconResource(Drawable drawable, String iconIdentifier) {
-            mDrawable = drawable;
-            mIconIdentifier = iconIdentifier;
-        }
-
         /** Constructor for a custom bitmap. */
-        public StatusIconResource(String iconIdentifier, Bitmap bitmap, @ColorRes int tint) {
+        public StatusIconResource(
+                @Nullable String iconIdentifier, Bitmap bitmap, @ColorRes int tint) {
             mIconIdentifier = iconIdentifier;
             mBitmap = bitmap;
             mTint = tint;
@@ -74,14 +70,6 @@ public class StatusProperties {
         }
 
         /**
-         * @return The tint associated with this resource.
-         */
-        @ColorRes
-        int getTint() {
-            return mTint;
-        }
-
-        /**
          * @return The icon res.
          */
         @DrawableRes
@@ -91,27 +79,24 @@ public class StatusProperties {
         }
 
         /** Set the animation transition type for this icon. */
-        void setTransitionType(@StatusView.IconTransitionType int type) {
+        void setTransitionType(@IconTransitionType int type) {
             mIconTransitionType = type;
         }
 
         /**
          * @return The animation transition type for this icon.
          */
-        @StatusView.IconTransitionType
+        @IconTransitionType
         int getTransitionType() {
             return mIconTransitionType;
         }
 
-        /**
-         * @return The {@link Drawable} for this StatusIconResource.
-         */
-        public @Nullable Drawable getDrawable(Context context, Resources resources) {
+        /** Returns a {@link Drawable} for this StatusIconResource. */
+        public @Nullable Drawable getDrawable(Context context) {
             if (mBitmap != null) {
-                Drawable drawable = new BitmapDrawable(resources, mBitmap);
+                Drawable drawable = new BitmapDrawable(context.getResources(), mBitmap);
                 if (mTint != 0) {
-                    DrawableCompat.setTintList(
-                            drawable, AppCompatResources.getColorStateList(context, mTint));
+                    DrawableCompat.setTintList(drawable, context.getColorStateList(mTint));
                 }
                 return drawable;
             } else if (mIconRes != null) {
@@ -124,13 +109,6 @@ public class StatusProperties {
             } else {
                 return null;
             }
-        }
-
-        /**
-         * @return The icon identifier, used for testing.
-         */
-        @Nullable String getIconIdentifierForTesting() {
-            return mIconIdentifier;
         }
 
         @Override
@@ -162,6 +140,13 @@ public class StatusProperties {
         @Nullable Runnable getAnimationFinishedCallback() {
             return mCallback;
         }
+
+        /**
+         * @return The icon identifier, used for testing.
+         */
+        @Nullable String getIconIdentifierForTesting() {
+            return mIconIdentifier;
+        }
     }
 
     /**
@@ -192,12 +177,6 @@ public class StatusProperties {
             mContentDescriptionRes = contentDescriptionRes;
         }
 
-        PermissionIconResource(Drawable drawable, boolean isIncognito, String iconIdentifier) {
-            super(drawable, iconIdentifier);
-            mIsIncognito = isIncognito;
-            mContentDescriptionRes = 0;
-        }
-
         /**
          * Returns the resource ID for the accessibility description string associated with the
          * current permission icon. This is used by screen readers to announce the permission status
@@ -208,10 +187,9 @@ public class StatusProperties {
             return mContentDescriptionRes;
         }
 
-        /** Returns a {@link Drawable} for this StatusIconResource. */
         @Override
-        public @Nullable Drawable getDrawable(Context context, Resources resources) {
-            Drawable icon = super.getDrawable(context, resources);
+        public @Nullable Drawable getDrawable(Context context) {
+            Drawable icon = super.getDrawable(context);
             if (icon == null) {
                 return null;
             }
@@ -221,7 +199,7 @@ public class StatusProperties {
             Canvas canvas = new Canvas(bitmap);
             drawCircleBackground(canvas, context);
             drawCenteredIcon(context, canvas, icon);
-            return new BitmapDrawable(resources, bitmap);
+            return new BitmapDrawable(context.getResources(), bitmap);
         }
 
         /** Draws the provided icon at INNER_ICON_DP on the canvas. */
@@ -259,26 +237,30 @@ public class StatusProperties {
     static final WritableBooleanPropertyKey INCOGNITO_BADGE_VISIBLE =
             new WritableBooleanPropertyKey();
 
+    /** The omnibox resource provider. */
+    static final ReadableObjectPropertyKey<OmniboxResourceProvider> RESOURCE_PROVIDER =
+            new ReadableObjectPropertyKey<>();
+
     /** The status separator color. */
     static final WritableIntPropertyKey SEPARATOR_COLOR = new WritableIntPropertyKey();
 
-    /** Whether the icon is shown. */
-    static final WritableBooleanPropertyKey SHOW_STATUS_ICON = new WritableBooleanPropertyKey();
-
-    /** The handler of status click events. */
-    static final WritableObjectPropertyKey<View.OnClickListener> STATUS_CLICK_LISTENER =
-            new WritableObjectPropertyKey<>();
-
-    /** The accessibility string shown upon a long click. */
-    static final WritableIntPropertyKey STATUS_ACCESSIBILITY_TOAST_RES =
-            new WritableIntPropertyKey();
+    /** Whether the status view is shown. */
+    static final WritableBooleanPropertyKey SHOW_STATUS_VIEW = new WritableBooleanPropertyKey();
 
     /** The accessibility description read for double tab upon a click on status view. */
     static final WritableIntPropertyKey STATUS_ACCESSIBILITY_DOUBLE_TAP_DESCRIPTION_RES =
             new WritableIntPropertyKey();
 
-    /** Alpha of the icon. */
-    static final WritableFloatPropertyKey STATUS_ICON_ALPHA = new WritableFloatPropertyKey();
+    /** The accessibility string shown upon a long click. */
+    static final WritableIntPropertyKey STATUS_ACCESSIBILITY_TOAST_RES =
+            new WritableIntPropertyKey();
+
+    /** The handler of status click events. */
+    static final WritableObjectPropertyKey<View.OnClickListener> STATUS_CLICK_LISTENER =
+            new WritableObjectPropertyKey<>();
+
+    /** The corner radius of the status icon. */
+    static final WritableIntPropertyKey STATUS_ICON_CORNER_RADIUS = new WritableIntPropertyKey();
 
     /** The string resource used for the description for security icon. */
     static final WritableIntPropertyKey STATUS_ICON_DESCRIPTION_RES = new WritableIntPropertyKey();
@@ -287,15 +269,22 @@ public class StatusProperties {
     static final WritableObjectPropertyKey<StatusIconResource> STATUS_ICON_RESOURCE =
             new WritableObjectPropertyKey<>();
 
-    /** The StatusView tooltip text resource. */
-    static final WritableIntPropertyKey STATUS_VIEW_TOOLTIP_TEXT = new WritableIntPropertyKey();
-
     /** The StatusView background drawable. */
     static final WritableObjectPropertyKey<Drawable> STATUS_VIEW_BACKGROUND =
             new WritableObjectPropertyKey<>();
 
-    /** The x translation of the status view. */
-    static final WritableFloatPropertyKey TRANSLATION_X = new WritableFloatPropertyKey();
+    /** Whether hover is enabled on StatusView. */
+    static final WritableBooleanPropertyKey STATUS_VIEW_HOVER_ENABLED =
+            new WritableBooleanPropertyKey();
+
+    /** The StatusView tooltip text resource. */
+    static final WritableIntPropertyKey STATUS_VIEW_TOOLTIP_TEXT = new WritableIntPropertyKey();
+
+    /** Specifies the preferred size of the Status field. */
+    static final WritableBooleanPropertyKey USE_SMALL_WIDGET = new WritableBooleanPropertyKey();
+
+    /** Whether the status view should be wide. */
+    static final WritableBooleanPropertyKey USE_WIDE_STATUS_ICON = new WritableBooleanPropertyKey();
 
     /** Text color of the verbose status text field. */
     static final WritableIntPropertyKey VERBOSE_STATUS_TEXT_COLOR = new WritableIntPropertyKey();
@@ -311,38 +300,32 @@ public class StatusProperties {
     /** Specifies width of the verbose status text field. */
     static final WritableIntPropertyKey VERBOSE_STATUS_TEXT_WIDTH = new WritableIntPropertyKey();
 
-    /** Specifies the preferred size of the Status field. */
-    static final WritableBooleanPropertyKey USE_SMALL_WIDGET = new WritableBooleanPropertyKey();
-
-    /**
-     * Whether the status view is shown. This is different from SHOW_STATUS_ICON, which is
-     * responsible for whether the icon sub-view is shown or not and is managed independently.
-     */
-    static final WritableBooleanPropertyKey SHOW_STATUS_VIEW = new WritableBooleanPropertyKey();
-
     @VisibleForTesting(otherwise = VisibleForTesting.PACKAGE_PRIVATE)
     public static final PropertyKey[] ALL_KEYS =
             new PropertyKey[] {
+                // go/keep-sorted start
                 ALPHA,
                 ANIMATIONS_ENABLED,
                 INCOGNITO_BADGE_VISIBLE,
+                RESOURCE_PROVIDER,
                 SEPARATOR_COLOR,
-                SHOW_STATUS_ICON,
                 SHOW_STATUS_VIEW,
-                STATUS_CLICK_LISTENER,
-                STATUS_ACCESSIBILITY_TOAST_RES,
                 STATUS_ACCESSIBILITY_DOUBLE_TAP_DESCRIPTION_RES,
-                STATUS_ICON_ALPHA,
+                STATUS_ACCESSIBILITY_TOAST_RES,
+                STATUS_CLICK_LISTENER,
+                STATUS_ICON_CORNER_RADIUS,
                 STATUS_ICON_DESCRIPTION_RES,
                 STATUS_ICON_RESOURCE,
-                STATUS_VIEW_TOOLTIP_TEXT,
                 STATUS_VIEW_BACKGROUND,
-                TRANSLATION_X,
+                STATUS_VIEW_HOVER_ENABLED,
+                STATUS_VIEW_TOOLTIP_TEXT,
                 USE_SMALL_WIDGET,
+                USE_WIDE_STATUS_ICON,
                 VERBOSE_STATUS_TEXT_COLOR,
                 VERBOSE_STATUS_TEXT_STRING_RES,
                 VERBOSE_STATUS_TEXT_VISIBLE,
                 VERBOSE_STATUS_TEXT_WIDTH,
+                // go/keep-sorted end
             };
 
     private StatusProperties() {}

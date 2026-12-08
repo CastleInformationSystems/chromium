@@ -5,9 +5,15 @@
 #ifndef COMPONENTS_AUTOFILL_CORE_BROWSER_FIELD_TYPES_H_
 #define COMPONENTS_AUTOFILL_CORE_BROWSER_FIELD_TYPES_H_
 
+#include <array>
+#include <optional>
+#include <ostream>
+#include <string>
+#include <string_view>
 #include <type_traits>
 #include <utility>
 
+#include "base/notreached.h"
 #include "components/autofill/core/common/dense_set.h"
 #include "components/autofill/core/common/html_field_types.h"
 
@@ -162,10 +168,11 @@ enum FieldType {
   ADDRESS_HOME_CITY = 33,
   ADDRESS_HOME_STATE = 34,
   ADDRESS_HOME_ZIP = 35,
-  // TODO(crbug.com/40264633): Autofill stores country codes. When
-  // ADDRESS_HOME_COUNTRY is accessed through `AutofillProfile::GetRawInfo()`, a
-  // country code is returned. When retrieved using
-  // `AutofillProfile::GetInfo()`, the country name is returned.
+  // Internally, Autofill uses ISO 3166-1 country codes.
+  // `AutofillProfile::GetRawInfo(ADDRESS_HOME_COUNTRY)` returns
+  // the profile's country code while
+  // `AutofillProfile::GetInfo(ADDRESS_HOME_COUNTRY)` returns the localized
+  // country name for filling.
   ADDRESS_HOME_COUNTRY = 36,
 
   // ADDRESS_BILLING values [37, 43] are deprecated.
@@ -462,14 +469,14 @@ enum FieldType {
 
   // Prefix of the last name, e.g. "van" in the Netherlands.
   // This is the first child of NAME_LAST.
-  NAME_LAST_PREFIX = 166,
+  // NAME_LAST_PREFIX = 166 is deprecated
 
   // Type to represent the core part of the last name.
   // More technically it contains the last name without the prefix.
   // NAME_LAST_CORE: NAME_LAST_FIRST + NAME_LAST_CONJUNCTION + NAME_LAST_SECOND.
   // Don't use this type unless there is NAME_LAST_PREFIX present in the form.
   // E.g. "Gogh" in "Vincent van Gogh".
-  NAME_LAST_CORE = 167,
+  // NAME_LAST_CORE = 167 is deprecated
 
   // Types corresponding to the "Passport" entity from
   // components/autofill/core/browser/data_model/autofill_ai/entity_schema.json.
@@ -561,10 +568,22 @@ enum FieldType {
   ORDER_ID = 208,
   ORDER_DATE = 209,
   ORDER_MERCHANT_NAME = 210,
-  ORDER_MERCHANT_DOMAIN = 211,
-  ORDER_PRODUCT_NAMES = 212,
-  ORDER_ACCOUNT = 213,
-  ORDER_GRAND_TOTAL = 214,
+  // The following two types were never predicted by the Autofill server.
+  // The numeric values may therefore be recycled:
+  // ORDER_MERCHANT_DOMAIN = 211,
+  // ORDER_PRODUCT_NAMES = 212,
+  // ORDER_ACCOUNT = 213,
+  // ORDER_GRAND_TOTAL = 214,
+
+  // Types corresponding to the "Shipment" entity from
+  // components/autofill/core/browser/data_model/autofill_ai/entity_schema.json.
+  // Only SHIPMENT_TRACKING_NUMBER is filled and the other numeric values may be
+  // recycled:
+  // SHIPMENT_ASSOCIATED_ORDER_ID = 215,
+  // SHIPMENT_CARRIER_NAME = 216,
+  // SHIPMENT_CARRIER_DOMAIN = 217,
+  SHIPMENT_TRACKING_NUMBER = 218,
+  // SHIPMENT_DELIVERY_ADDRESS = 219,
 
   // No new types can be added without a corresponding change to the Autofill
   // server.
@@ -576,57 +595,59 @@ enum FieldType {
   // If the newly added type is a storable type of AutofillProfile, update
   // AutofillProfile.StorableTypes in
   // tools/metrics/histograms/metadata/autofill/histograms.xml.
-  MAX_VALID_FIELD_TYPE = 215,
+  MAX_VALID_FIELD_TYPE = 220,
 };
 // LINT.ThenChange(//chrome/common/extensions/api/autofill_private.idl)
 
+// This enum must stay in sync with the server. Existing enum values may not be
+// changed or reassigned.
 enum class FieldTypeGroup {
-  kNoGroup,
-  kName,
-  kEmail,
-  kCompany,
-  kAddress,
-  kPhone,
-  kCreditCard,
-  kPasswordField,
-  kTransaction,
-  kUsernameField,
-  kUnfillable,
-  kIban,
-  kStandaloneCvcField,
-  kAutofillAi,
-  kLoyaltyCard,
-  kOneTimePassword,
+  kNoGroup = 0,
+  kName = 1,
+  kEmail = 2,
+  kCompany = 3,
+  kAddress = 4,
+  kPhone = 5,
+  kCreditCard = 6,
+  kPasswordField = 7,
+  kTransaction = 8,
+  kUsernameField = 9,
+  kUnfillable = 10,
+  kIban = 11,
+  kStandaloneCvcField = 12,
+  kAutofillAi = 13,
+  kLoyaltyCard = 14,
+  kOneTimePassword = 15,
   kMaxValue = kOneTimePassword,
 };
 
-constexpr FieldType ToSafeFieldType(std::underlying_type_t<FieldType> raw_value,
-                                    FieldType fallback_value);
+// Returns `raw_value` if it is a known FieldType constant.
+//
+// Validating FieldTypes in server responses is particularly important because
+// old clients may know fewer values than the server does.
+constexpr std::optional<FieldType> ToSafeFieldType(
+    std::underlying_type_t<FieldType> raw_value);
 
-constexpr HtmlFieldType ToSafeHtmlFieldType(
-    std::underlying_type_t<HtmlFieldType> raw_value,
-    HtmlFieldType fallback_value);
+// Returns `raw_value` if it is a known HtmlFieldType constant.
+// This is equivalent to mojom::IsKnownEnumValue() but it is `constexpr`.
+constexpr std::optional<HtmlFieldType> ToSafeHtmlFieldType(
+    std::underlying_type_t<HtmlFieldType> raw_value);
 
 template <>
 struct DenseSetTraits<FieldType>
     : EnumDenseSetTraits<FieldType, NO_SERVER_DATA, MAX_VALID_FIELD_TYPE> {
   static constexpr bool is_valid(FieldType x) {
-    return x == NO_SERVER_DATA ||
-           ToSafeFieldType(std::to_underlying(x), NO_SERVER_DATA) !=
-               NO_SERVER_DATA;
+    return ToSafeFieldType(std::to_underlying(x)).has_value();
   }
 };
 
 template <>
 struct DenseSetTraits<HtmlFieldType>
     : EnumDenseSetTraits<HtmlFieldType,
-                         HtmlFieldType(0),
+                         HtmlFieldType::kMinValue,
                          HtmlFieldType::kMaxValue> {
   static constexpr bool is_valid(HtmlFieldType x) {
-    return x == HtmlFieldType::kUnrecognized ||
-           ToSafeHtmlFieldType(std::to_underlying(x),
-                               HtmlFieldType::kUnrecognized) !=
-               HtmlFieldType::kUnrecognized;
+    return ToSafeHtmlFieldType(std::to_underlying(x)).has_value();
   }
 };
 
@@ -671,11 +692,11 @@ FieldTypeGroup GroupTypeOfHtmlFieldType(HtmlFieldType field_type);
 // Not all HtmlFieldTypes have a corresponding FieldType.
 FieldType HtmlFieldTypeToBestCorrespondingFieldType(HtmlFieldType field_type);
 
-// Returns |raw_value| if it corresponds to a non-deprecated enumeration
+// Returns `raw_value` if it corresponds to a non-deprecated enumeration
 // constant of FieldType other than MAX_VALID_FIELD_TYPE. Otherwise, returns
-// |fallback_value|.
-constexpr FieldType ToSafeFieldType(std::underlying_type_t<FieldType> raw_value,
-                                    FieldType fallback_value) {
+// std::nullopt.
+constexpr std::optional<FieldType> ToSafeFieldType(
+    std::underlying_type_t<FieldType> raw_value) {
   auto is_invalid = [](std::underlying_type_t<FieldType> t) {
     return t < NO_SERVER_DATA || t >= MAX_VALID_FIELD_TYPE ||
            // Work phone numbers (values [15,19]) are deprecated.
@@ -705,21 +726,27 @@ constexpr FieldType ToSafeFieldType(std::underlying_type_t<FieldType> raw_value,
            (130 <= t && t <= 132) || t == 134 || (137 <= t && t <= 139) ||
            (147 <= t && t <= 149) || t == 155 || t == 159 || t == 161 ||
            // Deprecated Autofill AI types.
-           t == 162 || t == 168 || t == 175 || t == 180 ||
+           t == 162 || t == 166 || t == 167 || t == 168 || t == 175 ||
+           t == 180 ||
            // Types for the country for driver's license and vehicle are not
            // used yet, but will likely be added in the future.
            (187 <= t && t <= 188) ||
            // Types for date of birth and gender are not used yet, but will
            // likely be added in the future.
-           (196 <= t && t <= 197);
+           (196 <= t && t <= 197) ||
+           // Unused Forms AI types: These types were never predicted by the
+           // Autofill server and never used. They may be recycled in the
+           // future.
+           (211 <= t && t <= 214) || (215 <= t && t <= 217) || t == 219;
   };
-  return is_invalid(raw_value) ? fallback_value
-                               : static_cast<FieldType>(raw_value);  // nocheck
+  if (is_invalid(raw_value)) {
+    return std::nullopt;
+  }
+  return static_cast<FieldType>(raw_value);  // nocheck
 }
 
-constexpr HtmlFieldType ToSafeHtmlFieldType(
-    std::underlying_type_t<HtmlFieldType> raw_value,
-    HtmlFieldType fallback_value) {
+constexpr std::optional<HtmlFieldType> ToSafeHtmlFieldType(
+    std::underlying_type_t<HtmlFieldType> raw_value) {
   auto is_invalid = [](std::underlying_type_t<HtmlFieldType> t) {
     return t < std::to_underlying(HtmlFieldType::kMinValue) ||
            t > std::to_underlying(HtmlFieldType::kMaxValue) ||
@@ -728,8 +755,10 @@ constexpr HtmlFieldType ToSafeHtmlFieldType(
            // UPI is deprecated.
            t == 46;
   };
-  return is_invalid(raw_value) ? fallback_value
-                               : static_cast<HtmlFieldType>(raw_value);
+  if (is_invalid(raw_value)) {
+    return std::nullopt;
+  }
+  return static_cast<HtmlFieldType>(raw_value);  // nocheck
 }
 
 constexpr FieldTypeGroup GroupTypeOfFieldType(FieldType field_type) {
@@ -738,8 +767,6 @@ constexpr FieldTypeGroup GroupTypeOfFieldType(FieldType field_type) {
     case NAME_FIRST:
     case NAME_MIDDLE:
     case NAME_LAST:
-    case NAME_LAST_PREFIX:
-    case NAME_LAST_CORE:
     case NAME_LAST_FIRST:
     case NAME_LAST_SECOND:
     case NAME_LAST_CONJUNCTION:
@@ -859,10 +886,7 @@ constexpr FieldTypeGroup GroupTypeOfFieldType(FieldType field_type) {
     case ORDER_ID:
     case ORDER_DATE:
     case ORDER_MERCHANT_NAME:
-    case ORDER_MERCHANT_DOMAIN:
-    case ORDER_PRODUCT_NAMES:
-    case ORDER_ACCOUNT:
-    case ORDER_GRAND_TOTAL:
+    case SHIPMENT_TRACKING_NUMBER:
       return FieldTypeGroup::kAutofillAi;
 
     case PASSWORD:
@@ -912,21 +936,22 @@ constexpr FieldTypeGroup GroupTypeOfFieldType(FieldType field_type) {
 }
 
 namespace internal {
-consteval std::array<FieldTypeSet,
-                     std::to_underlying(FieldTypeGroup::kMaxValue) + 1>
-FieldTypesByGroupHelper() {
-  constexpr auto kMaxValue = std::to_underlying(FieldTypeGroup::kMaxValue);
-  std::array<FieldTypeSet, kMaxValue + 1> map{};
-  for (FieldType field_type : FieldTypeSet::all()) {
-    auto index = std::to_underlying(GroupTypeOfFieldType(field_type));
-    map[index].insert(field_type);
-  }
-  return map;
-}
+inline constexpr std::array<FieldTypeSet,
+                            std::to_underlying(FieldTypeGroup::kMaxValue) + 1>
+    kFieldTypesByGroup = []() consteval {
+      std::array<FieldTypeSet,
+                 std::to_underlying(FieldTypeGroup::kMaxValue) + 1>
+          map{};
+      for (const FieldType field_type : FieldTypeSet::all()) {
+        map[std::to_underlying(GroupTypeOfFieldType(field_type))].insert(
+            field_type);
+      }
+      return map;
+    }();
 }  // namespace internal
 
 constexpr FieldTypeSet FieldTypesOfGroup(FieldTypeGroup group) {
-  return internal::FieldTypesByGroupHelper()[std::to_underlying(group)];
+  return internal::kFieldTypesByGroup[std::to_underlying(group)];
 }
 
 }  // namespace autofill

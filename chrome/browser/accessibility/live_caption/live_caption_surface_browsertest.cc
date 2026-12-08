@@ -10,9 +10,9 @@
 #include "base/test/bind.h"
 #include "base/unguessable_token.h"
 #include "chrome/app/chrome_command_ids.h"
-#include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_commands.h"
 #include "chrome/browser/ui/browser_window.h"
+#include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/test/base/in_process_browser_test.h"
 #include "chrome/test/base/ui_test_utils.h"
 #include "content/public/browser/web_contents_delegate.h"
@@ -27,6 +27,7 @@
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "third_party/blink/public/mojom/frame/fullscreen.mojom.h"
+#include "ui/base/mojom/window_open_disposition.mojom.h"
 #include "ui/base/page_transition_types.h"
 #include "ui/gfx/geometry/rect.h"
 #include "url/gurl.h"
@@ -109,7 +110,7 @@ class LiveCaptionSurfaceTest : public InProcessBrowserTest {
   // Opens a new tab and waits for it to load the given URL.
   content::WebContents* LoadNewTab(GURL url) {
     content::RenderFrameHost* rfh = ui_test_utils::NavigateToURLWithDisposition(
-        browser(), url, WindowOpenDisposition::NEW_FOREGROUND_TAB,
+        browser(), url, ui::mojom::WindowOpenDisposition::kNewForegroundTab,
         ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP);
     return content::WebContents::FromRenderFrameHost(rfh);
   }
@@ -172,7 +173,7 @@ IN_PROC_BROWSER_TEST_F(LiveCaptionSurfaceTest, Bounds) {
 
   // Set known window bounds.
   const gfx::Rect window_bounds_1 = gfx::Rect(10, 10, 800, 600);
-  browser()->window()->SetBounds(window_bounds_1);
+  browser()->GetWindow()->SetBounds(window_bounds_1);
 
   // Fetch bounds using the surface.
   gfx::Rect bounds_1;
@@ -184,7 +185,7 @@ IN_PROC_BROWSER_TEST_F(LiveCaptionSurfaceTest, Bounds) {
 
   // Set new window bounds.
   const gfx::Rect window_bounds_2 = gfx::Rect(50, 50, 800, 600);
-  browser()->window()->SetBounds(window_bounds_2);
+  browser()->GetWindow()->SetBounds(window_bounds_2);
 
   // Fetch bounds using the surface.
   gfx::Rect bounds_2;
@@ -287,7 +288,7 @@ IN_PROC_BROWSER_TEST_F(LiveCaptionSurfaceTest, Sessions) {
     surface_1->Activate();
     ASSERT_EQ(wc_1, browser()->tab_strip_model()->GetActiveWebContents());
 
-    chrome::Reload(browser(), WindowOpenDisposition::CURRENT_TAB);
+    chrome::Reload(browser(), ui::mojom::WindowOpenDisposition::kCurrentTab);
     content::WaitForLoadStop(wc_1);
     base::RunLoop().RunUntilIdle();
     checkpointer.Call(2);

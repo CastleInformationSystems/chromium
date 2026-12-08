@@ -10,7 +10,6 @@
 #include <vector>
 
 #include "base/logging.h"
-#include "base/metrics/histogram_macros.h"
 #include "base/strings/strcat.h"
 #include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
@@ -40,7 +39,7 @@
 #endif  // BUILDFLAG(IS_CHROMEOS)
 
 #if BUILDFLAG(PRINT_MEDIA_L10N_ENABLED)
-#include "chrome/common/printing/print_media_l10n.h"
+#include "components/printing/common/print_media_l10n.h"
 #endif  // BUILDFLAG(PRINT_MEDIA_L10N_ENABLED)
 
 namespace printing {
@@ -83,11 +82,10 @@ void PopulateAndSortAllPaperNames(PrinterSemanticCapsAndDefaults& info) {
 #if BUILDFLAG(IS_CHROMEOS)
 void PopulateMediaTypeLocalization(
     PrinterSemanticCapsAndDefaults::MediaTypes& media_types) {
-  auto& l10n_map = CapabilityLocalizationMap();
   for (auto& value : media_types) {
-    auto value_it =
-        l10n_map.find(base::StrCat({"media-type/", value.vendor_id}));
-    if (value_it != l10n_map.end()) {
+    auto value_it = kCapabilityLocalizationMap.find(
+        base::StrCat({"media-type/", value.vendor_id}));
+    if (value_it != kCapabilityLocalizationMap.end()) {
       value.display_name = l10n_util::GetStringUTF8(value_it->second);
     }
   }
@@ -95,17 +93,18 @@ void PopulateMediaTypeLocalization(
 
 void PopulateAdvancedCapsLocalization(
     std::vector<AdvancedCapability>* advanced_capabilities) {
-  auto& l10n_map = CapabilityLocalizationMap();
   for (AdvancedCapability& capability : *advanced_capabilities) {
-    auto capability_it = l10n_map.find(capability.name);
-    if (capability_it != l10n_map.end())
+    auto capability_it = kCapabilityLocalizationMap.find(capability.name);
+    if (capability_it != kCapabilityLocalizationMap.end()) {
       capability.display_name = l10n_util::GetStringUTF8(capability_it->second);
+    }
 
     for (AdvancedCapabilityValue& value : capability.values) {
-      auto value_it =
-          l10n_map.find(base::StrCat({capability.name, "/", value.name}));
-      if (value_it != l10n_map.end())
+      auto value_it = kCapabilityLocalizationMap.find(
+          base::StrCat({capability.name, "/", value.name}));
+      if (value_it != kCapabilityLocalizationMap.end()) {
         value.display_name = l10n_util::GetStringUTF8(value_it->second);
+      }
     }
   }
 }

@@ -21,6 +21,7 @@
 #include "net/traffic_annotation/network_traffic_annotation.h"
 #include "url/gurl.h"
 
+class AccountId;
 class Profile;
 
 namespace network {
@@ -39,8 +40,11 @@ namespace wallpaper_handlers {
 template <typename T>
 class GooglePhotosFetcher : public signin::IdentityManager::Observer {
  public:
+  // `account_id` identifies the Google Photos account to query; `profile` is
+  // used for its URLLoaderFactory and prefs.
   GooglePhotosFetcher(
       Profile* profile,
+      const AccountId& account_id,
       const net::NetworkTrafficAnnotationTag& traffic_annotation);
 
   GooglePhotosFetcher(const GooglePhotosFetcher&) = delete;
@@ -63,9 +67,6 @@ class GooglePhotosFetcher : public signin::IdentityManager::Observer {
   // structure.
   virtual T ParseResponse(const base::DictValue* response) = 0;
 
-  // Returns the count of results contained within the specified `result`.
-  virtual std::optional<size_t> GetResultCount(const T& result) = 0;
-
   // Contains logic for different HTTP error codes that we receive, as they can
   // carry information on the state of the user's Google Photos library.
   virtual std::optional<base::Value> CreateErrorResponse(int error_code);
@@ -79,15 +80,12 @@ class GooglePhotosFetcher : public signin::IdentityManager::Observer {
   void OnTokenReceived(
       std::unique_ptr<signin::PrimaryAccountAccessTokenFetcher> fetcher,
       const GURL& service_url,
-      base::TimeTicks start_time,
       GoogleServiceAuthError error,
       signin::AccessTokenInfo token_info);
   void OnJsonReceived(std::unique_ptr<network::SimpleURLLoader> loader,
                       const GURL& service_url,
-                      base::TimeTicks start_time,
                       std::optional<std::string> response_body);
   void OnResponseReady(const GURL& service_url,
-                       base::TimeTicks start_time,
                        std::optional<base::Value> response);
 
   // Profile associated with the Google Photos account that will be queried.
@@ -129,20 +127,16 @@ class GooglePhotosAlbumsFetcher
  protected:
   // Protected constructor forces creation via `WallpaperFetcherDelegate` to
   // allow mocking in test code.
-  explicit GooglePhotosAlbumsFetcher(Profile* profile);
+  GooglePhotosAlbumsFetcher(Profile* profile, const AccountId& account_id);
 
   // GooglePhotosFetcher:
   GooglePhotosAlbumsCbkArgs ParseResponse(
       const base::DictValue* response) override;
-  std::optional<size_t> GetResultCount(
-      const GooglePhotosAlbumsCbkArgs& result) override;
 
  private:
   // Allow delegate to see the constructor.
   friend class WallpaperFetcherDelegateImpl;
   friend class GooglePhotosAlbumsFetcherTest;
-
-  int albums_api_refresh_counter_ = 0;
 };
 
 using GooglePhotosAlbumsCbkArgs =
@@ -165,18 +159,14 @@ class GooglePhotosSharedAlbumsFetcher
  protected:
   // Protected constructor forces creation via `WallpaperFetcherDelegate` to
   // allow mocking in test code.
-  explicit GooglePhotosSharedAlbumsFetcher(Profile* profile);
+  GooglePhotosSharedAlbumsFetcher(Profile* profile,
+                                  const AccountId& account_id);
 
   // GooglePhotosFetcher:
   GooglePhotosAlbumsCbkArgs ParseResponse(
       const base::DictValue* response) override;
-  std::optional<size_t> GetResultCount(
-      const GooglePhotosAlbumsCbkArgs& result) override;
-
  private:
   friend class WallpaperFetcherDelegateImpl;
-
-  int shared_albums_api_refresh_counter_ = 0;
 };
 
 using ash::personalization_app::mojom::GooglePhotosEnablementState;
@@ -196,13 +186,11 @@ class GooglePhotosEnabledFetcher
  protected:
   // Protected constructor forces creation via `WallpaperFetcherDelegate` to
   // allow mocking in test code.
-  explicit GooglePhotosEnabledFetcher(Profile* profile);
+  GooglePhotosEnabledFetcher(Profile* profile, const AccountId& account_id);
 
   // GooglePhotosFetcher:
   GooglePhotosEnablementState ParseResponse(
       const base::DictValue* response) override;
-  std::optional<size_t> GetResultCount(
-      const GooglePhotosEnablementState& result) override;
 
  private:
   friend class WallpaperFetcherDelegateImpl;
@@ -231,20 +219,16 @@ class GooglePhotosPhotosFetcher
  protected:
   // Protected constructor forces creation via `WallpaperFetcherDelegate` to
   // allow mocking in test code.
-  explicit GooglePhotosPhotosFetcher(Profile* profile);
+  GooglePhotosPhotosFetcher(Profile* profile, const AccountId& account_id);
 
   // GooglePhotosFetcher:
   std::optional<base::Value> CreateErrorResponse(int error_code) override;
   GooglePhotosPhotosCbkArgs ParseResponse(
       const base::DictValue* response) override;
-  std::optional<size_t> GetResultCount(
-      const GooglePhotosPhotosCbkArgs& result) override;
 
  private:
   friend class WallpaperFetcherDelegateImpl;
   friend class GooglePhotosPhotosFetcherTest;
-
-  int photos_api_refresh_counter_ = 0;
 };
 
 }  // namespace wallpaper_handlers

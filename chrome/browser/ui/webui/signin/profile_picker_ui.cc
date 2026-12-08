@@ -29,7 +29,6 @@
 #include "chrome/common/pref_names.h"
 #include "chrome/common/webui_url_constants.h"
 #include "chrome/grit/branded_strings.h"
-#include "chrome/grit/browser_resources.h"
 #include "chrome/grit/chrome_unscaled_resources.h"
 #include "chrome/grit/generated_resources.h"
 #include "chrome/grit/profile_picker_resources.h"
@@ -43,13 +42,14 @@
 #include "components/signin/public/base/signin_buildflags.h"
 #include "components/signin/public/base/signin_switches.h"
 #include "components/strings/grit/components_strings.h"
-#include "components/sync/base/features.h"
+#include "content/public/browser/navigation_entry.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_ui_data_source.h"
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/base/ui_base_features.h"
 #include "ui/base/webui/resource_path.h"
 #include "ui/base/webui/web_ui_util.h"
+#include "ui/webui/tracked_element/tracked_element_handler_document_singleton.h"
 #include "ui/webui/webui_util.h"
 #include "url/gurl.h"
 
@@ -62,14 +62,8 @@ bool IsBrowserSigninAllowed() {
 #if BUILDFLAG(IS_CHROMEOS)
   return true;
 #else
-  if (base::FeatureList::IsEnabled(
-          switches::
-              kProfileCreationFrictionReductionExperimentRemoveSigninStep)) {
-    return false;
-  }
-
   policy::PolicyService* policy_service = g_browser_process->policy_service();
-  DCHECK(policy_service);
+  CHECK(policy_service, base::NotFatalUntil::M162);
   const policy::PolicyMap& policies = policy_service->GetPolicies(
       policy::PolicyNamespace(policy::POLICY_DOMAIN_CHROME, std::string()));
 
@@ -110,56 +104,6 @@ int GetMainViewTitleId(bool is_glic_version) {
                                 : IDS_PROFILE_PICKER_MAIN_VIEW_TITLE;
 }
 
-int GetMainViewSingleProfileTitleId(bool is_glic_version) {
-  if (is_glic_version) {
-    return IDS_PROFILE_PICKER_MAIN_VIEW_TITLE_GLIC;
-  }
-  if (base::FeatureList::IsEnabled(switches::kProfilePickerTextVariations)) {
-    switch (switches::kProfilePickerTextVariation.Get()) {
-      case switches::ProfilePickerVariation::kKeepWorkAndLifeSeparate:
-        return IDS_PROFILE_PICKER_MAIN_VIEW_TITLE_KEEP_WORK_AND_LIFE_SEPARATE;
-      case switches::ProfilePickerVariation::kGotAnotherGoogleAccount:
-        return IDS_PROFILE_PICKER_MAIN_VIEW_TITLE_GOT_ANOTHER_GOOGLE_ACCOUNT;
-      case switches::ProfilePickerVariation::kKeepTasksSeparate:
-        return IDS_PROFILE_PICKER_MAIN_VIEW_TITLE_KEEP_TASKS_SEPARATE;
-      case switches::ProfilePickerVariation::kSharingAComputer:
-        return IDS_PROFILE_PICKER_MAIN_VIEW_TITLE_SHARING_A_COMPUTER;
-      case switches::ProfilePickerVariation::kKeepEverythingInChrome:
-        return IDS_PROFILE_PICKER_MAIN_VIEW_TITLE_KEEP_EVERYTHING_IN_CHROME;
-    }
-  }
-  return ProfilePicker::Shown() ? IDS_PROFILE_PICKER_MAIN_VIEW_TITLE_V2
-                                : IDS_PROFILE_PICKER_MAIN_VIEW_TITLE;
-}
-
-int GetMainViewSubtitleId(bool is_glic_version) {
-  if (is_glic_version) {
-    return IDS_PROFILE_PICKER_MAIN_VIEW_SUBTITLE_GLIC;
-  }
-  return IDS_PROFILE_PICKER_MAIN_VIEW_SUBTITLE;
-}
-
-int GetMainViewSingleProfileSubtitleId(bool is_glic_version) {
-  if (is_glic_version) {
-    return IDS_PROFILE_PICKER_MAIN_VIEW_SUBTITLE_GLIC;
-  }
-  if (base::FeatureList::IsEnabled(switches::kProfilePickerTextVariations)) {
-    switch (switches::kProfilePickerTextVariation.Get()) {
-      case switches::ProfilePickerVariation::kKeepWorkAndLifeSeparate:
-        return IDS_PROFILE_PICKER_MAIN_VIEW_SUBTITLE_KEEP_WORK_AND_LIFE_SEPARATE;
-      case switches::ProfilePickerVariation::kGotAnotherGoogleAccount:
-        return IDS_PROFILE_PICKER_MAIN_VIEW_SUBTITLE_GOT_ANOTHER_GOOGLE_ACCOUNT;
-      case switches::ProfilePickerVariation::kKeepTasksSeparate:
-        return IDS_PROFILE_PICKER_MAIN_VIEW_SUBTITLE_KEEP_TASKS_SEPARATE;
-      case switches::ProfilePickerVariation::kSharingAComputer:
-        return IDS_PROFILE_PICKER_MAIN_VIEW_SUBTITLE_SHARING_A_COMPUTER;
-      case switches::ProfilePickerVariation::kKeepEverythingInChrome:
-        return IDS_PROFILE_PICKER_MAIN_VIEW_SUBTITLE_KEEP_EVERYTHING_IN_CHROME;
-    }
-  }
-  return IDS_PROFILE_PICKER_MAIN_VIEW_SUBTITLE;
-}
-
 int GetProfileTypeChoiceNotNowButtonLabelId(
     bool is_first_run_desktop_refresh_enabled) {
   if (base::FeatureList::IsEnabled(
@@ -193,6 +137,10 @@ void AddStrings(content::WebUIDataSource* html_source,
       {"profileMenuRemoveText", IDS_PROFILE_PICKER_PROFILE_MENU_REMOVE_TEXT},
       {"profileMenuCustomizeText",
        IDS_PROFILE_PICKER_PROFILE_MENU_CUSTOMIZE_TEXT},
+      {"profileMenuMoveLeftText",
+       IDS_PROFILE_PICKER_PROFILE_MENU_MOVE_LEFT_TEXT},
+      {"profileMenuMoveRightText",
+       IDS_PROFILE_PICKER_PROFILE_MENU_MOVE_RIGHT_TEXT},
       {"removeWarningLocalProfileTitle",
        IDS_PROFILE_PICKER_REMOVE_WARNING_LOCAL_PROFILE_TITLE},
       {"removeWarningSignedInProfileTitle",
@@ -229,35 +177,23 @@ void AddStrings(content::WebUIDataSource* html_source,
   html_source->AddLocalizedString("mainViewTitle",
                                   GetMainViewTitleId(is_glic_version));
   html_source->AddLocalizedString(
-      "mainViewSingleProfileTitle",
-      GetMainViewSingleProfileTitleId(is_glic_version));
-  html_source->AddLocalizedString("mainViewSubtitle",
-                                  GetMainViewSubtitleId(is_glic_version));
-  html_source->AddLocalizedString(
-      "mainViewSingleProfileSubtitle",
-      GetMainViewSingleProfileSubtitleId(is_glic_version));
+      "mainViewSubtitle", is_glic_version
+                              ? IDS_PROFILE_PICKER_MAIN_VIEW_SUBTITLE_GLIC
+                              : IDS_PROFILE_PICKER_MAIN_VIEW_SUBTITLE);
 
   html_source->AddLocalizedString(
       "profileTypeChoiceSubtitle",
-      base::FeatureList::IsEnabled(syncer::kReplaceSyncPromosWithSignInPromos)
-          ? IDS_PROFILE_PICKER_PROFILE_CREATION_FLOW_PROFILE_TYPE_CHOICE_SUBTITLE_UNO_BOOKMARKS
-          : IDS_PROFILE_PICKER_PROFILE_CREATION_FLOW_PROFILE_TYPE_CHOICE_SUBTITLE_UNO);
+      IDS_PROFILE_PICKER_PROFILE_CREATION_FLOW_PROFILE_TYPE_CHOICE_SUBTITLE_UNO_BOOKMARKS);
 
   html_source->AddLocalizedString(
       "removeWarningSignedInProfile",
-      base::FeatureList::IsEnabled(syncer::kReplaceSyncPromosWithSignInPromos)
-          ? IDS_PROFILE_PICKER_REMOVE_WARNING_SIGNED_IN_PROFILE_SIGN_IN_AS
-          : IDS_PROFILE_PICKER_REMOVE_WARNING_SIGNED_IN_PROFILE);
+      IDS_PROFILE_PICKER_REMOVE_WARNING_SIGNED_IN_PROFILE_SIGN_IN_AS);
 
   html_source->AddString("minimumPickerSize",
                          base::StringPrintf("%ipx", kMinimumPickerSizePx));
 
   html_source->AddString("managedDeviceDisclaimer",
                          GetManagedDeviceDisclaimer());
-
-  html_source->AddBoolean("usePrimaryAndTonalButtonsForPromos",
-                          base::FeatureList::IsEnabled(
-                              switches::kUsePrimaryAndTonalButtonsForPromos));
 }
 
 void AddFlags(content::WebUIDataSource* html_source,
@@ -281,8 +217,6 @@ void AddFlags(content::WebUIDataSource* html_source,
     html_source->AddBoolean("isBrowserSigninAllowed", false);
     html_source->AddBoolean("isGuestModeEnabled", false);
     html_source->AddBoolean("isProfileCreationAllowed", false);
-    html_source->AddBoolean("showProfilePickerToAllUsersExperiment", false);
-    html_source->AddBoolean("isProfilePickerTextVariationsEnabled", false);
     html_source->AddBoolean("isOpenAllProfilesButtonExperimentEnabled", false);
     html_source->AddInteger("maxProfilesCountToShowOpenAllProfilesButton", 0);
     html_source->AddBoolean("useRefreshedUI", false);
@@ -311,20 +245,6 @@ void AddFlags(content::WebUIDataSource* html_source,
   html_source->AddBoolean("isProfileCreationAllowed",
                           profiles::IsProfileCreationAllowed());
 
-  html_source->AddBoolean(
-      "showProfilePickerToAllUsersExperiment",
-      base::FeatureList::IsEnabled(
-          switches::kShowProfilePickerToAllUsersExperiment));
-  html_source->AddBoolean(
-      "isProfilePickerTextVariationsEnabled",
-      base::FeatureList::IsEnabled(switches::kProfilePickerTextVariations));
-  html_source->AddBoolean(
-      "isOpenAllProfilesButtonExperimentEnabled",
-      base::FeatureList::IsEnabled(
-          switches::kOpenAllProfilesFromProfilePickerExperiment));
-  html_source->AddInteger(
-      "maxProfilesCountToShowOpenAllProfilesButton",
-      switches::kMaxProfilesCountToShowOpenAllButtonInProfilePicker.Get());
   html_source->AddBoolean("useRefreshedUI",
                           is_first_run_desktop_refresh_enabled);
 }
@@ -336,10 +256,10 @@ void AddResourcePaths(content::WebUIDataSource* html_source,
       {"left_banner_dark.svg", IDR_SIGNIN_IMAGES_SHARED_LEFT_BANNER_DARK_SVG},
       {"right_banner.svg", IDR_SIGNIN_IMAGES_SHARED_RIGHT_BANNER_SVG},
       {"right_banner_dark.svg", IDR_SIGNIN_IMAGES_SHARED_RIGHT_BANNER_DARK_SVG},
-      {"profile_picker_light_background.svg",
-       IDR_SIGNIN_IMAGES_PROFILE_PICKER_LIGHT_BACKGROUND_SVG},
-      {"profile_picker_dark_background.svg",
-       IDR_SIGNIN_IMAGES_PROFILE_PICKER_DARK_BACKGROUND_SVG},
+      {"shared_gradient_light_background.svg",
+       IDR_SIGNIN_IMAGES_SHARED_GRADIENT_LIGHT_BACKGROUND_SVG},
+      {"shared_gradient_dark_background.svg",
+       IDR_SIGNIN_IMAGES_SHARED_GRADIENT_DARK_BACKGROUND_SVG},
       {"glic_banner_top_right.svg",
        glic::GetResourceID(IDR_GLIC_PROFILE_BANNER_TOP_RIGHT)},
       {"glic_banner_bottom_left.svg",
@@ -380,7 +300,7 @@ ProfilePickerUI::ProfilePickerUI(content::WebUI* web_ui)
 
   // `content::WebContents::GetVisibleURL()` is used here because a
   // WebUIController is created before the navigation commits.
-  bool is_glic_version = web_ui->GetWebContents()->GetVisibleURL().GetQuery() ==
+  bool is_glic_version = web_ui->GetWebContents()->GetVisibleURL().query() ==
                          chrome::kChromeUIProfilePickerGlicQuery;
 
   std::unique_ptr<ProfilePickerHandler> handler =
@@ -389,7 +309,7 @@ ProfilePickerUI::ProfilePickerUI(content::WebUI* web_ui)
   web_ui->AddMessageHandler(std::move(handler));
 
   // Same as above for usage of `content::WebContents::GetVisibleURL()`.
-  if (web_ui->GetWebContents()->GetVisibleURL().GetQuery() ==
+  if (web_ui->GetWebContents()->GetVisibleURL().query() ==
       chrome::kChromeUIProfilePickerStartupQuery) {
     profile_picker_handler_->EnableStartupMetrics();
   }
@@ -412,16 +332,19 @@ ProfilePickerUI::ProfilePickerUI(content::WebUI* web_ui)
 
   webui::SetupWebUIDataSource(html_source, kProfilePickerResources,
                               IDR_PROFILE_PICKER_PROFILE_PICKER_HTML);
+
+  ui::TrackedElementHandlerDocumentSingleton::Register(
+      this, std::vector<ui::ElementIdentifier>{});
 }
 
 ProfilePickerUI::~ProfilePickerUI() = default;
-
 void ProfilePickerUI::CreateHelpBubbleHandler(
     mojo::PendingRemote<help_bubble::mojom::HelpBubbleClient> client,
     mojo::PendingReceiver<help_bubble::mojom::HelpBubbleHandler> handler) {
   help_bubble_handler_ = std::make_unique<user_education::HelpBubbleHandler>(
-      std::move(handler), std::move(client), this,
-      std::vector<ui::ElementIdentifier>{});
+      std::move(handler), std::move(client),
+      ui::TrackedElementHandlerDocumentSingleton::GetOrCreate(
+          web_ui()->GetRenderFrameHost()));
 }
 
 void ProfilePickerUI::BindInterface(

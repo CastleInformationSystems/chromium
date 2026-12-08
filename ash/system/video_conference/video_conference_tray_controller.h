@@ -15,7 +15,6 @@
 #include "base/time/time.h"
 #include "base/timer/timer.h"
 #include "chromeos/ash/components/audio/cras_audio_handler.h"
-#include "chromeos/crosapi/mojom/video_conference.mojom-forward.h"
 #include "components/prefs/pref_registry_simple.h"
 #include "media/capture/video/chromeos/camera_hal_dispatcher_impl.h"
 
@@ -28,7 +27,7 @@ namespace ash {
 struct AnchoredNudgeData;
 class VideoConferenceTray;
 
-using MediaApps = std::vector<crosapi::mojom::VideoConferenceMediaAppInfoPtr>;
+using MediaApps = VideoConferenceManagerBase::MediaApps;
 
 // Controller that will act as a "bridge" between VC apps management and the VC
 // UI layers. The singleton instance is constructed immediately before and
@@ -304,11 +303,7 @@ class ASH_EXPORT VideoConferenceTrayController
   // current session.
   int speak_on_mute_nudge_shown_count_ = 0;
 
-  // `video_conference_manager_` should be valid after `initialized_`.
-  // Currently, `VideoConferenceTrayController` is destroyed inside
-  // `ChromeBrowserMainParts::PostMainMessageLoopRun()` as a chrome_extra_part;
-  // `VideoConferenceManagerAsh` is destroyed inside crosapi_manager_.reset()
-  // which is after `VideoConferenceTrayController`.
+  // Set by `Initialize`.
   raw_ptr<VideoConferenceManagerBase> video_conference_manager_ = nullptr;
   bool initialized_ = false;
 

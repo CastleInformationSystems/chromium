@@ -4,18 +4,29 @@
 
 #include "components/facilitated_payments/core/metrics/facilitated_payments_metrics.h"
 
+#include <string_view>
+
 #include "base/metrics/histogram_functions.h"
-#include "base/metrics/histogram_macros.h"
+#include "base/notreached.h"
+#include "base/numerics/safe_conversions.h"
 #include "base/strings/strcat.h"
 #include "base/time/time.h"
-#include "components/facilitated_payments/core/mojom/pix_code_validator.mojom.h"
 #include "components/facilitated_payments/core/utils/facilitated_payments_utils.h"
 #include "components/facilitated_payments/core/validation/payment_link_validator.h"
-#include "components/facilitated_payments/core/validation/pix_code_validator.h"
 #include "services/metrics/public/cpp/ukm_builders.h"
 
 namespace payments::facilitated {
 namespace {
+
+// Variant suffixes of `FacilitatedPayments.QrCode.HeuristicSignals`.
+constexpr std::string_view kQrFoundSuffix = "QrFound";
+constexpr std::string_view kQrNotFoundSuffix = "QrNotFound";
+
+// The largest `FacilitatedPayments.QrCode.SuccessfulAttemptIndex`, which is the
+// number of QR code checks per page.
+// LINT.IfChange(MaxQrCodeAttemptIndex)
+constexpr int kMaxQrCodeAttemptIndex = 3;
+// LINT.ThenChange(/components/facilitated_payments/content/browser/content_facilitated_payments_driver_factory.cc:MaxQrCodeChecksPerPage)
 
 static constexpr std::string_view kPixAccountLinkingHistogramPrefix =
     "FacilitatedPayments.Pix.AccountLinking.";
@@ -79,16 +90,17 @@ std::string PaymentLinkFopSelectorTypesToString(
   }
 }
 
-std::string PixCodeValidationResultToString(PixCodeValidationResult result) {
-  switch (result) {
-    case PixCodeValidationResult::kDynamic:
-      return "DynamicCode";
-    case PixCodeValidationResult::kStatic:
-      return "StaticCode";
-    case PixCodeValidationResult::kInvalid:
-      return "InvalidCode";
-    case PixCodeValidationResult::kValidatorFailed:
-      return "ValidatorFailed";
+std::string AccountLinkingPromptUserActionToString(
+    AccountLinkingPromptUserAction user_action) {
+  switch (user_action) {
+    case AccountLinkingPromptUserAction::kAccepted:
+      return "Accepted";
+    case AccountLinkingPromptUserAction::kDeclined:
+      return "Declined";
+    case AccountLinkingPromptUserAction::kDismissed:
+      return "Dismissed";
+    case AccountLinkingPromptUserAction::kShown:
+      NOTREACHED();
   }
 }
 
@@ -109,17 +121,16 @@ std::string SchemeToString(PaymentLinkValidator::Scheme scheme) {
     case PaymentLinkValidator::Scheme::kDana:
       return "Dana";
     case PaymentLinkValidator::Scheme::kInvalid:
-      // This case can't happen because `kInvalid` causes an early return in the
-      // PaymentLinkManager.
-      NOTREACHED();
+      return "Invalid";
   }
 }
 
-void LogPixCodeCopied(ukm::SourceId ukm_source_id) {
+void LogPixCodeCopied(ukm::SourceId ukm_source_id, bool has_iframe) {
   base::UmaHistogramBoolean("FacilitatedPayments.Pix.PixCodeCopied",
                             /*sample=*/true);
   ukm::builders::FacilitatedPayments_PixCodeCopied(ukm_source_id)
       .SetPixCodeCopied(true)
+      .SetHasIframe(has_iframe)
       .Record(ukm::UkmRecorder::Get());
 }
 
@@ -128,12 +139,68 @@ void LogPixCodeCopiedInIframe() {
                             /*sample=*/true);
 }
 
-void LogPaymentLinkDetected(ukm::SourceId ukm_source_id) {
+void LogPixIframeUrlType(PixIframeUrlType url_type) {
+  base::UmaHistogramEnumeration("FacilitatedPayments.Pix.Iframe.UrlType",
+                                url_type);
+}
+
+void LogQrCodeDetectionResult(QrCodeDetectionResult result) {
+  base::UmaHistogramEnumeration("FacilitatedPayments.QrCode.Result", result);
+}
+
+void LogQrCodeHeuristicSignals(QrCodeHeuristicSignals signals,
+                               bool qr_code_found) {
+  // One bucket for every combination of signals, i.e. every bitmask up to the
+  // one with all signals set.
+  static constexpr int kExclusiveMax =
+      1 << (static_cast<int>(QrCodeHeuristicSignal::kMaxValue) + 1);
+  base::UmaHistogramExactLinear(
+      base::StrCat({"FacilitatedPayments.QrCode.HeuristicSignals.",
+                    qr_code_found ? kQrFoundSuffix : kQrNotFoundSuffix}),
+      base::checked_cast<int>(signals.ToEnumBitmask()), kExclusiveMax);
+}
+
+void LogQrCodeSuccessfulAttemptIndex(int attempt_index) {
+  base::UmaHistogramExactLinear(
+      "FacilitatedPayments.QrCode.SuccessfulAttemptIndex", attempt_index,
+      kMaxQrCodeAttemptIndex + 1);
+}
+
+void LogPixIframeIsSameOriginAsMainFrame(bool is_same_origin) {
+  base::UmaHistogramBoolean("FacilitatedPayments.Pix.Iframe.IsSameOrigin",
+                            is_same_origin);
+}
+
+void LogPaymentLinkDetected(ukm::SourceId ukm_source_id,
+                            PaymentLinkValidator::Scheme scheme) {
   base::UmaHistogramBoolean("FacilitatedPayments.PaymentLinkDetected",
                             /*sample=*/true);
+  base::UmaHistogramBoolean(
+      base::StrCat(
+          {"FacilitatedPayments.PaymentLinkDetected.", SchemeToString(scheme)}),
+      /*sample=*/true);
+
   ukm::builders::FacilitatedPayments_PaymentLinkDetected(ukm_source_id)
       .SetPaymentLinkDetected(true)
       .Record(ukm::UkmRecorder::Get());
+}
+
+void LogPaymentLinkDetectedAndEligibleForAccountLinking() {
+  base::UmaHistogramBoolean(
+      "FacilitatedPayments.PaymentLinkDetected.EligibleForAccountLinking",
+      /*sample=*/true);
+}
+
+void LogEwalletNewAccountLinkingFlowExitedReason(
+    EwalletNewAccountLinkingFlowExitedReason reason,
+    PaymentLinkValidator::Scheme scheme) {
+  base::UmaHistogramEnumeration(
+      "FacilitatedPayments.Ewallet.NewAccountLinkingFlowExitedReason", reason);
+  base::UmaHistogramEnumeration(
+      base::StrCat(
+          {"FacilitatedPayments.Ewallet.NewAccountLinkingFlowExitedReason.",
+           SchemeToString(scheme)}),
+      reason);
 }
 
 void LogEwalletFopSelectorShownUkm(ukm::SourceId ukm_source_id,
@@ -189,38 +256,6 @@ void LogPaymentCodeRustValidationResult(
     PixCodeRustValidationResult rust_result) {
   base::UmaHistogramEnumeration(
       "FacilitatedPayments.Pix.PaymentCodeValidation.RustResult", rust_result);
-}
-
-void LogPaymentCodeValidationResultAndLatency(
-    PixCodeValidationResult result,
-    std::optional<PixCodeRustValidationResult> rust_validation_result,
-    base::TimeDelta duration) {
-  base::UmaHistogramEnumeration(
-      "FacilitatedPayments.Pix.PaymentCodeValidation.Result", result);
-  PixCodeValidationResult translated_rust_result = [&] {
-    if (!rust_validation_result) {
-      return PixCodeValidationResult::kInvalid;
-    }
-    switch (*rust_validation_result) {
-      case PixCodeRustValidationResult::kDynamic:
-        return PixCodeValidationResult::kDynamic;
-      case PixCodeRustValidationResult::kStatic:
-        return PixCodeValidationResult::kStatic;
-      case PixCodeRustValidationResult::kNonPixMerchantPresentedCode:
-      case PixCodeRustValidationResult::kEmptyAdditionalDataFieldTemplate:
-      case PixCodeRustValidationResult::kNonFinalCrc:
-      case PixCodeRustValidationResult::kUnknownPixCodeType:
-        return PixCodeValidationResult::kInvalid;
-    }
-  }();
-  base::UmaHistogramEnumeration(
-      base::StrCat({"FacilitatedPayments.Pix.PaymentCodeValidation.",
-                    PixCodeValidationResultToString(result), ".ResultVsRust"}),
-      translated_rust_result);
-  base::UmaHistogramLongTimes(
-      base::StrCat({"FacilitatedPayments.Pix.PaymentCodeValidation.",
-                    PixCodeValidationResultToString(result), ".Latency"}),
-      duration);
 }
 
 void LogApiAvailabilityCheckResultAndLatency(
@@ -527,10 +562,35 @@ void LogInvokePaymentAppResultAndLatency(
   }
 }
 
-void LogPixAccountLinkingPromptAccepted() {
+void LogAccountLinkingPromptUserAction(
+    FacilitatedPaymentsType payment_type,
+    AccountLinkingPromptUserAction user_action) {
+  base::UmaHistogramEnumeration(
+      base::StrCat({"FacilitatedPayments.", PaymentTypeToString(payment_type),
+                    ".AccountLinking.PromptUserAction"}),
+      user_action);
+}
+
+void LogAccountLinkingPromptFailedToShow(FacilitatedPaymentsType payment_type) {
   base::UmaHistogramBoolean(
-      base::StrCat({kPixAccountLinkingHistogramPrefix, "PromptAccepted"}),
+      base::StrCat({"FacilitatedPayments.", PaymentTypeToString(payment_type),
+                    ".AccountLinking.PromptFailedToShow"}),
       /*sample=*/true);
+}
+
+void LogAccountLinkingPromptInteractionDuration(
+    FacilitatedPaymentsType payment_type,
+    AccountLinkingPromptUserAction user_action,
+    base::TimeDelta duration) {
+  base::UmaHistogramLongTimes(
+      base::StrCat({"FacilitatedPayments.", PaymentTypeToString(payment_type),
+                    ".AccountLinking.PromptInteractionDuration"}),
+      duration);
+  base::UmaHistogramLongTimes(
+      base::StrCat({"FacilitatedPayments.", PaymentTypeToString(payment_type),
+                    ".AccountLinking.PromptInteractionDuration.",
+                    AccountLinkingPromptUserActionToString(user_action)}),
+      duration);
 }
 
 void LogPixAccountLinkingPromptShown() {
@@ -539,24 +599,45 @@ void LogPixAccountLinkingPromptShown() {
       /*sample=*/true);
 }
 
-void LogGetDetailsForCreatePaymentInstrumentResultAndLatency(
+void LogAccountLinkingGetClientTokenResultAndLatency(
+    std::string_view fop_suffix,
+    bool result,
+    base::TimeDelta duration) {
+  base::UmaHistogramLongTimes(
+      base::StrCat({"FacilitatedPayments.", fop_suffix,
+                    ".AccountLinking.GetClientToken.", ResultToString(result),
+                    ".Latency"}),
+      duration);
+}
+
+void LogAccountLinkingGetDetailsForCreatePaymentInstrumentResultAndLatency(
+    std::string_view fop_suffix,
     bool is_eligible,
     base::TimeDelta latency) {
   base::UmaHistogramBoolean(
-      base::StrCat({kPixAccountLinkingHistogramPrefix,
-                    "GetDetailsForCreatePaymentInstrument.Result"}),
+      base::StrCat(
+          {"FacilitatedPayments.", fop_suffix,
+           ".AccountLinking.GetDetailsForCreatePaymentInstrument.Result"}),
       is_eligible);
   base::UmaHistogramLongTimes(
-      base::StrCat({kPixAccountLinkingHistogramPrefix,
-                    "GetDetailsForCreatePaymentInstrument.Latency"}),
+      base::StrCat(
+          {"FacilitatedPayments.", fop_suffix,
+           ".AccountLinking.GetDetailsForCreatePaymentInstrument.Latency"}),
       latency);
 }
 
-void LogPixAccountLinkingFlowExitedReason(
-    PixAccountLinkingFlowExitedReason reason) {
+void LogAccountLinkingFlowExitedReason(std::string_view fop_suffix,
+                                       AccountLinkingFlowExitedReason reason) {
   base::UmaHistogramEnumeration(
-      base::StrCat({kPixAccountLinkingHistogramPrefix, "FlowExitedReason"}),
+      base::StrCat({"FacilitatedPayments.", fop_suffix,
+                    ".AccountLinking.FlowExitedReason"}),
       reason);
+}
+
+void LogAccountLinkingResult(std::string_view fop_suffix, bool is_successful) {
+  base::UmaHistogramBoolean(base::StrCat({"FacilitatedPayments.", fop_suffix,
+                                          ".AccountLinking.Result"}),
+                            is_successful);
 }
 
 }  // namespace payments::facilitated

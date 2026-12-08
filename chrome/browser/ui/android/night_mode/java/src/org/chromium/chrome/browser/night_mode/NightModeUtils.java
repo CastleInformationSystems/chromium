@@ -13,12 +13,16 @@ import android.view.ContextThemeWrapper;
 
 import androidx.annotation.StyleRes;
 
+import org.jni_zero.CalledByNative;
+import org.jni_zero.JNINamespace;
+
 import org.chromium.base.ResettersForTesting;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.preferences.ChromeSharedPreferences;
 
 /** Helper methods for supporting night mode. */
+@JNINamespace("night_mode")
 @NullMarked
 public class NightModeUtils {
     private static @Nullable Boolean sNightModeSupportedForTest;
@@ -51,7 +55,7 @@ public class NightModeUtils {
         if (uiNightMode == (newConfig.uiMode & Configuration.UI_MODE_NIGHT_MASK)) return;
 
         // Rebase the theme against the new configuration, so the attributes get resolved to the
-        // correct colors based on the night mode setting. See https://crbug.com/1280540.
+        // correct colors based on the night mode setting. See https://crbug.com/40811531.
         activity.getTheme().rebase();
     }
 
@@ -68,7 +72,7 @@ public class NightModeUtils {
 
         // Override uiMode so that UIs created by the DecorView (e.g. context menu, floating
         // action bar) get the correct theme. May check if this is needed on newer version
-        // of support library. See https://crbug.com/935731.
+        // of support library. See https://crbug.com/40615505.
         final int nightMode =
                 provider.isInNightMode()
                         ? Configuration.UI_MODE_NIGHT_YES
@@ -102,8 +106,10 @@ public class NightModeUtils {
     /**
      * The current theme setting, reflecting either the user setting or the default if the user has
      * not explicitly set a preference.
+     *
      * @return The current theme setting. See {@link ThemeType}.
      */
+    @CalledByNative
     public static @ThemeType int getThemeSetting() {
         int userSetting = ChromeSharedPreferences.getInstance().readInt(UI_THEME_SETTING, -1);
         if (userSetting == -1) {
@@ -111,6 +117,17 @@ public class NightModeUtils {
         } else {
             return userSetting;
         }
+    }
+
+    /**
+     * Sets the theme setting. This may trigger activity recreation if the effective night mode
+     * changes.
+     *
+     * @param theme The new theme setting. See {@link ThemeType}.
+     */
+    @CalledByNative
+    public static void setThemeSetting(@ThemeType int theme) {
+        ChromeSharedPreferences.getInstance().writeInt(UI_THEME_SETTING, theme);
     }
 
     /**
@@ -133,7 +150,8 @@ public class NightModeUtils {
     }
 
     public static void setNightModeSupportedForTesting(@Nullable Boolean nightModeSupported) {
+        Boolean oldValue = sNightModeSupportedForTest;
         sNightModeSupportedForTest = nightModeSupported;
-        ResettersForTesting.register(() -> sNightModeSupportedForTest = null);
+        ResettersForTesting.register(() -> sNightModeSupportedForTest = oldValue);
     }
 }

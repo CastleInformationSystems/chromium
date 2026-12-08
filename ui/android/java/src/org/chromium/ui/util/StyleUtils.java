@@ -14,6 +14,7 @@ import androidx.annotation.StyleRes;
 import androidx.annotation.StyleableRes;
 import androidx.core.content.res.ResourcesCompat;
 
+import org.chromium.base.DeviceInfo;
 import org.chromium.base.Log;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.ui.R;
@@ -81,6 +82,20 @@ public class StyleUtils {
             textPaint.setColor(textColorStateList.getDefaultColor());
         }
 
+        // Unlike a TextView, a bare TextPaint never goes through
+        // TextView#readTextAppearance, so the font feature settings carried by the
+        // TextAppearance hierarchy would be dropped here. Apply them directly, so
+        // that text drawn straight onto a Canvas gets the same treatment as text
+        // in a TextView.
+        textPaint.setFontFeatureSettings(context.getString(R.string.default_font_feature_settings));
+
         appearance.recycle();
+    }
+
+    /**
+     * Returns Whether the desktop density should be applied.
+     */
+    public static boolean shouldApplyDesktopDensity() {
+        return DeviceInfo.isDesktop();
     }
 }

@@ -54,7 +54,6 @@ class ChromeAppListModelUpdater : public AppListModelUpdater,
   void RemoveItem(const std::string& id, bool is_uninstall) override;
   void SetStatus(ash::AppListModelStatus status) override;
   void SetSearchEngineIsGoogle(bool is_google) override;
-  void RecalculateWouldTriggerLauncherSearchIph() override;
   void PublishSearchResults(
       const std::vector<raw_ptr<ChromeSearchResult, VectorExperimental>>&
           results,
@@ -85,7 +84,6 @@ class ChromeAppListModelUpdater : public AppListModelUpdater,
                        const std::string& folder_id) override;
   void SetNotificationBadgeColor(const std::string& id,
                                  const SkColor color) override;
-  void RequestDefaultPositionForModifiedOrder() override;
 
   // Methods only used by ChromeSearchResult that talk to ash directly.
   void SetSearchResultMetadata(
@@ -213,8 +211,6 @@ class ChromeAppListModelUpdater : public AppListModelUpdater,
   // list is sorted by color.
   void MaybeUpdatePositionWhenIconColorChange(ash::AppListItemMetadata* data);
 
-  void OnFeatureEngagementTrackerInitialized(bool success);
-
   // Indicates the profile that the model updater is associated with.
   const raw_ptr<Profile> profile_ = nullptr;
 
@@ -234,7 +230,12 @@ class ChromeAppListModelUpdater : public AppListModelUpdater,
   // The most recently list of search results.
   std::vector<raw_ptr<ChromeSearchResult, VectorExperimental>>
       published_results_;
-  base::ObserverList<AppListModelUpdaterObserver> observers_;
+  // TODO(crbug.com/484371187): Investigate if reentrancy can be removed.
+  base::ObserverList<
+      AppListModelUpdaterObserver,
+      /*check_empty=*/false,
+      base::ObserverListReentrancyPolicy::kAllowReentrancyUntriaged>
+      observers_;
   bool search_engine_is_google_ = false;
 
   // Whether the model has reordered the position of an item in the current

@@ -10,6 +10,8 @@ import android.view.View;
 import android.widget.LinearLayout;
 import android.widget.Space;
 
+import androidx.annotation.Px;
+
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.chrome.browser.omnibox.R;
 import org.chromium.ui.base.ViewUtils;
@@ -32,6 +34,21 @@ public class StatusIconView extends LinearLayout {
         mStatusIconHoldingSpace = findViewById(R.id.location_bar_status_icon_holding_space);
     }
 
+    /**
+     * Sets the size of the status icon and minimum width of the container.
+     *
+     * @param size The size in pixels.
+     */
+    void setIconSize(@Px int size) {
+        setMinimumWidth(size);
+        var params = mIconView.getLayoutParams();
+        if (params != null) {
+            params.width = size;
+            params.height = size;
+            mIconView.setLayoutParams(params);
+        }
+    }
+
     @Override
     public void setVisibility(int visibility) {
         int iconViewFrameVisibility = getIconVisibility();
@@ -41,7 +58,7 @@ public class StatusIconView extends LinearLayout {
             ViewUtils.requestLayout(this, "StatusIconView setVisibility");
             // If the icon's visibility changes while layout is pending, we can end up in a bad
             // state due to a stale measurement cache. Post a task to request layout to force this
-            // visibility change (https://crbug.com/1345552, https://crbug.com/1399457).
+            // visibility change (https://crbug.com/40853631, https://crbug.com/40883150).
             if (wasLayoutPreviouslyRequested && getHandler() != null) {
                 getHandler()
                         .post(

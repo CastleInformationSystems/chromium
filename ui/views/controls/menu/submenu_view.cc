@@ -25,11 +25,13 @@
 #include "ui/compositor/paint_recorder.h"
 #include "ui/events/event.h"
 #include "ui/gfx/canvas.h"
+#include "ui/views/accessibility/tree/widget_ax_manager.h"
 #include "ui/views/accessibility/view_accessibility.h"
 #include "ui/views/controls/image_view.h"
 #include "ui/views/controls/menu/menu_config.h"
 #include "ui/views/controls/menu/menu_controller.h"
 #include "ui/views/controls/menu/menu_host.h"
+#include "ui/views/controls/menu/menu_host_root_view.h"
 #include "ui/views/controls/menu/menu_item_view.h"
 #include "ui/views/controls/menu/menu_scroll_view_container.h"
 #include "ui/views/controls/menu/menu_separator.h"
@@ -59,26 +61,52 @@ std::vector<MIV*> GetMenuItemsFromChildren(const View::Views& children) {
 
 SubmenuView::SubmenuView(MenuItemView* parent) : parent_menu_item_(parent) {
   CHECK(parent_menu_item_);
-  // We'll delete ourselves, otherwise the ScrollView would delete us on close.
-  set_owned_by_client(OwnedByClientPassKey());
 
   // Menus in Chrome are always traversed in a vertical direction.
   GetViewAccessibility().SetIsVertical(true);
   GetViewAccessibility().SetRole(ax::mojom::Role::kMenu);
+  GetViewAccessibility().SetIsIgnored(true);
 }
 
 SubmenuView::~SubmenuView() {
   // The menu may not have been closed yet (it will be hidden, but not
   // necessarily closed).
   Close();
+  ReleaseMenuHost();
+
+  if (parent()) {
+    parent()->RemoveChildViewT(this).release();
+  }
 }
 
 std::vector<MenuItemView*> SubmenuView::GetMenuItems() {
-  return GetMenuItemsFromChildren<MenuItemView, View>(children());
+  std::vector<MenuItemView*> menu_items;
+  if (scroll_view_container_) {
+    const auto headers = scroll_view_container_->pinned_header_region();
+    menu_items.insert(menu_items.end(), headers.begin(), headers.end());
+  }
+  auto middle_items = GetMenuItemsFromChildren<MenuItemView, View>(children());
+  menu_items.insert(menu_items.end(), middle_items.begin(), middle_items.end());
+  if (scroll_view_container_) {
+    const auto footers = scroll_view_container_->pinned_footer_region();
+    menu_items.insert(menu_items.end(), footers.begin(), footers.end());
+  }
+  return menu_items;
 }
 
 std::vector<const MenuItemView*> SubmenuView::GetMenuItems() const {
-  return GetMenuItemsFromChildren<const MenuItemView, const View>(children());
+  std::vector<const MenuItemView*> menu_items;
+  if (scroll_view_container_) {
+    const auto headers = scroll_view_container_->pinned_header_region();
+    menu_items.insert(menu_items.end(), headers.begin(), headers.end());
+  }
+  auto middle_items = GetMenuItemsFromChildren<MenuItemView, View>(children());
+  menu_items.insert(menu_items.end(), middle_items.begin(), middle_items.end());
+  if (scroll_view_container_) {
+    const auto footers = scroll_view_container_->pinned_footer_region();
+    menu_items.insert(menu_items.end(), footers.begin(), footers.end());
+  }
+  return menu_items;
 }
 
 MenuItemView* SubmenuView::GetMenuItemAt(size_t index) {
@@ -95,7 +123,6 @@ const MenuItemView* SubmenuView::GetMenuItemAt(size_t index) const {
 
 int SubmenuView::GetPreferredItemHeight() const {
   EmptyMenuMenuItem menu_item(parent_menu_item_);
-  menu_item.set_controller(parent_menu_item_->GetMenuController());
   return menu_item.GetPreferredSize({}).height();
 }
 
@@ -107,12 +134,12 @@ void SubmenuView::UpdateMenuPartSizes() {
   const MenuConfig& config = MenuConfig::instance();
 
   const auto get_metrics = [&] {
-    return std::tie(icon_area_width_, label_start_, trailing_padding_);
+    return std::tie(icon_area_width_, label_start_, trailing_padding_,
+                    content_start_);
   };
   const auto old_metrics = get_metrics();
 
-  trailing_padding_ = config.item_horizontal_padding +
-                      parent_menu_item_->GetItemHorizontalBorder();
+  trailing_padding_ = parent_menu_item_->GetTrailingPadding();
   const auto& menu_items = GetMenuItems();
   if (config.reserve_dedicated_arrow_column &&
       std::ranges::any_of(menu_items, &MenuItemView::HasSubmenu)) {
@@ -157,7 +184,8 @@ void SubmenuView::UpdateMenuPartSizes() {
     icon_area_width_ = std::max(icon_area_width_, max_icon_width);
   }
 
-  label_start_ = parent_menu_item_->GetContentStart() + icon_area_width_;
+  content_start_ = parent_menu_item_->GetContentStart();
+  label_start_ = content_start_ + icon_area_width_;
   if (icon_area_width_) {
     const auto* const controller = parent_menu_item_->GetMenuController();
     label_start_ += (controller && controller->use_ash_system_ui_layout())
@@ -199,6 +227,8 @@ void SubmenuView::ViewHierarchyChanged(
   }
 }
 
+// TODO(https://crbug.com/537701460): SubmenuView should use a
+// DelegatingLayoutManager instead of overriding layout.
 void SubmenuView::Layout(PassKey) {
   // We're in a ScrollView, and need to set our width/height ourselves.
   if (!parent()) {
@@ -220,11 +250,16 @@ void SubmenuView::Layout(PassKey) {
   const int between_item_vertical_padding =
       MenuConfig::instance().between_item_vertical_padding;
   bool previous_child_was_lower_separator = false;
+  bool previous_child_was_menu_item_separator = false;
   for (View* child : children()) {
     if (child->GetVisible()) {
       const auto* separator = AsViewClass<MenuSeparator>(child);
+      const bool is_menu_item_separator =
+          separator && separator->GetType() == ui::MENU_ITEM_SEPARATOR;
       if (y != insets.top() && !previous_child_was_lower_separator &&
-          (!separator || separator->GetType() != ui::UPPER_SEPARATOR)) {
+          !previous_child_was_menu_item_separator &&
+          (!separator || (separator->GetType() != ui::UPPER_SEPARATOR &&
+                          separator->GetType() != ui::MENU_ITEM_SEPARATOR))) {
         y += between_item_vertical_padding;
       }
       child->SetBounds(x, y, menu_item_width,
@@ -232,6 +267,7 @@ void SubmenuView::Layout(PassKey) {
       y = child->bounds().bottom();
       previous_child_was_lower_separator =
           separator && separator->GetType() == ui::LOWER_SEPARATOR;
+      previous_child_was_menu_item_separator = is_menu_item_separator;
     }
   }
 }
@@ -273,6 +309,16 @@ gfx::Size SubmenuView::CalculatePreferredSize(
           std::max(max_complex_width, child->GetPreferredSize({}).width());
     }
   }
+  // Pinned items aren't in `children()`, but their titles are painted using
+  // this submenu's minor text column, so include them to avoid eliding.
+  for (const MenuItemView* item : GetMenuItems()) {
+    if (item->IsPinned() && item->GetVisible()) {
+      const auto& dimensions = item->GetDimensions();
+      max_simple_width = std::max(max_simple_width, dimensions.standard_width);
+      max_minor_text_width_ =
+          std::max(max_minor_text_width_, dimensions.minor_text_width);
+    }
+  }
   const auto& config = MenuConfig::instance();
   if (max_minor_text_width_ > 0) {
     max_minor_text_width_ += config.item_horizontal_padding;
@@ -293,17 +339,23 @@ gfx::Size SubmenuView::CalculatePreferredSize(
   // Then, the height for that width.
   const int menu_item_width = width - insets.width();
   bool previous_child_was_lower_separator = false;
+  bool previous_child_was_menu_item_separator = false;
   const auto get_height = [&](int height, const View* child) {
     if (!child->GetVisible()) {
       return height;
     }
     const auto* separator = AsViewClass<MenuSeparator>(child);
+    const bool is_menu_item_separator =
+        separator && separator->GetType() == ui::MENU_ITEM_SEPARATOR;
     if (height && !previous_child_was_lower_separator &&
-        (!separator || separator->GetType() != ui::UPPER_SEPARATOR)) {
+        !previous_child_was_menu_item_separator &&
+        (!separator || (separator->GetType() != ui::UPPER_SEPARATOR &&
+                        separator->GetType() != ui::MENU_ITEM_SEPARATOR))) {
       height += config.between_item_vertical_padding;
     }
     previous_child_was_lower_separator =
         separator && separator->GetType() == ui::LOWER_SEPARATOR;
+    previous_child_was_menu_item_separator = is_menu_item_separator;
     return height + child->GetHeightForWidth(menu_item_width);
   };
   const int height =
@@ -341,39 +393,39 @@ void SubmenuView::PaintChildren(const PaintInfo& paint_info) {
 bool SubmenuView::GetDropFormats(
     int* formats,
     std::set<ui::ClipboardFormatType>* format_types) {
-  DCHECK(parent_menu_item_->GetMenuController());
+  CHECK(parent_menu_item_->GetMenuController(), base::NotFatalUntil::M163);
   return parent_menu_item_->GetMenuController()->GetDropFormats(this, formats,
                                                                 format_types);
 }
 
 bool SubmenuView::AreDropTypesRequired() {
-  DCHECK(parent_menu_item_->GetMenuController());
+  CHECK(parent_menu_item_->GetMenuController(), base::NotFatalUntil::M163);
   return parent_menu_item_->GetMenuController()->AreDropTypesRequired(this);
 }
 
 bool SubmenuView::CanDrop(const OSExchangeData& data) {
-  DCHECK(parent_menu_item_->GetMenuController());
+  CHECK(parent_menu_item_->GetMenuController(), base::NotFatalUntil::M163);
   return parent_menu_item_->GetMenuController()->CanDrop(this, data);
 }
 
 void SubmenuView::OnDragEntered(const ui::DropTargetEvent& event) {
-  DCHECK(parent_menu_item_->GetMenuController());
+  CHECK(parent_menu_item_->GetMenuController(), base::NotFatalUntil::M163);
   parent_menu_item_->GetMenuController()->OnDragEntered(this, event);
 }
 
 int SubmenuView::OnDragUpdated(const ui::DropTargetEvent& event) {
-  DCHECK(parent_menu_item_->GetMenuController());
+  CHECK(parent_menu_item_->GetMenuController(), base::NotFatalUntil::M163);
   return parent_menu_item_->GetMenuController()->OnDragUpdated(this, event);
 }
 
 void SubmenuView::OnDragExited() {
-  DCHECK(parent_menu_item_->GetMenuController());
+  CHECK(parent_menu_item_->GetMenuController(), base::NotFatalUntil::M163);
   parent_menu_item_->GetMenuController()->OnDragExited(this);
 }
 
 views::View::DropCallback SubmenuView::GetDropCallback(
     const ui::DropTargetEvent& event) {
-  DCHECK(parent_menu_item_->GetMenuController());
+  CHECK(parent_menu_item_->GetMenuController(), base::NotFatalUntil::M163);
   drop_item_ = nullptr;
   return parent_menu_item_->GetMenuController()->GetDropCallback(this, event);
 }
@@ -384,6 +436,9 @@ bool SubmenuView::OnMouseWheel(const ui::MouseWheelEvent& e) {
   if (vis_bounds.height() == height() || menu_items.empty()) {
     // All menu items are visible, nothing to scroll.
     return true;
+  }
+  if (use_scroll_bar_) {
+    return OnScroll(0, e.y_offset());
   }
 
   auto i = std::ranges::lower_bound(menu_items, vis_bounds.y(), {},
@@ -497,9 +552,16 @@ bool SubmenuView::IsShowing() const {
 }
 
 void SubmenuView::ShowAt(const MenuHost::InitParams& init_params) {
+  auto weak_this = weak_ptr_factory_.GetWeakPtr();
   if (host_) {
     host_->SetMenuHostBounds(init_params.bounds);
     host_->ShowMenuHost(init_params.do_capture);
+    // Showing the menu host can synchronously trigger teardown (e.g. via focus
+    // change). SubmenuView may outlive MenuHost, in which case we should just
+    // early exit.
+    if (!weak_this || !host_) {
+      return;
+    }
   } else {
     host_ = new MenuHost(this);
     // Force construction of the scroll view container.
@@ -509,13 +571,23 @@ void SubmenuView::ShowAt(const MenuHost::InitParams& init_params) {
     InvalidateLayout();
 
     MenuHost::InitParams new_init_params = init_params;
-    new_init_params.contents_view = scroll_view_container_.get();
-    base::WeakPtr<SubmenuView> weak_ptr = weak_ptr_factory_.GetWeakPtr();
+    new_init_params.contents_view = detached_scroll_view_container_.release();
     host_->InitMenuHost(new_init_params);
-    if (!weak_ptr) {
+    // Showing the menu host can synchronously trigger teardown (e.g. via focus
+    // change). SubmenuView may outlive MenuHost, in which case we should just
+    // early exit.
+    if (!weak_this || !host_) {
       return;
     }
   }
+
+  // Nested submenus live in their own widget trees. Host that tree on the
+  // owning menu item so generated accessibility events can walk to the root.
+  if (WidgetAXManager* host_ax_manager = host_->ax_manager()) {
+    host_ax_manager->HostAXTreeInView(GetMenuItem()->GetViewAccessibility());
+  }
+
+  GetViewAccessibility().SetIsIgnored(false);
 
   // Only fire kMenuStart when a top level menu is being shown to notify that
   // menu interaction is about to begin. Note that the ScrollViewContainer
@@ -548,9 +620,16 @@ void SubmenuView::Reposition(const gfx::Rect& bounds,
 
 void SubmenuView::Close() {
   if (host_) {
-    host_->DestroyMenuHost();
+    MenuHost* host = host_;
+    // Fire the accessibility event while we are still attached to the Widget
+    // tree so the event bubbles up correctly. We temporarily set host_ to null
+    // so IsShowing() returns false, representing the true collapsed state.
     host_ = nullptr;
     GetMenuItem()->UpdateAccessibleExpandedCollapsedState();
+    host_ = host;
+
+    ReleaseMenuHost();
+    host->DestroyMenuHost();
   }
 }
 
@@ -569,10 +648,29 @@ void SubmenuView::Hide() {
     }
     // Fire these kMenuPopupEnd for each menu/submenu that closes/hides.
     if (host_->IsVisible()) {
-      NotifyAccessibilityEventDeprecated(ax::mojom::Event::kMenuPopupEnd, true);
+      if (ViewAccessibility::IsViewsAccessibilityTreeEnabled()) {
+        // ViewsAX generates the close event from the ignored state transition,
+        // so serialize that state while the menu host can still fire events.
+        GetViewAccessibility().SetIsIgnored(true);
+        NotifyAccessibilityEventDeprecated(ax::mojom::Event::kMenuPopupEnd,
+                                           true);
+      } else {
+        NotifyAccessibilityEventDeprecated(ax::mojom::Event::kMenuPopupEnd,
+                                           true);
+        GetViewAccessibility().SetIsIgnored(true);
+      }
+      if (WidgetAXManager* host_ax_manager = host_->ax_manager()) {
+        host_ax_manager->ScheduleUnhostAXTree();
+      }
     }
 
+    // Hardening `this` from synchronous notifications causing the termination
+    // of the entire MenuController/MenuRunner chain.
+    auto weak_this = weak_ptr_factory_.GetWeakPtr();
     host_->HideMenuHost();
+    if (!weak_this) {
+      return;
+    }
     GetMenuItem()->UpdateAccessibleExpandedCollapsedState();
   }
 
@@ -644,12 +742,12 @@ MenuScrollViewContainer* SubmenuView::GetScrollViewContainer() {
   }
 
   if (!scroll_view_container_) {
-    scroll_view_container_ = std::make_unique<MenuScrollViewContainer>(this);
-    // Otherwise MenuHost would delete us.
-    scroll_view_container_->set_owned_by_client(OwnedByClientPassKey());
+    detached_scroll_view_container_ =
+        std::make_unique<MenuScrollViewContainer>(this);
+    scroll_view_container_ = detached_scroll_view_container_.get();
     scroll_view_container_->SetBorderColorId(border_color_id_);
   }
-  return scroll_view_container_.get();
+  return scroll_view_container_;
 }
 
 MenuItemView* SubmenuView::GetLastItem() {
@@ -662,8 +760,23 @@ const MenuItemView* SubmenuView::GetLastItem() const {
   return menu_items.empty() ? nullptr : menu_items.back();
 }
 
+void SubmenuView::ReleaseMenuHost() {
+  if (host_) {
+    if (scroll_view_container_ && host_->GetRootView() &&
+        host_->GetRootView()->Contains(scroll_view_container_)) {
+      if (auto* root_view =
+              views::AsViewClass<MenuHostRootView>(host_->GetRootView())) {
+        root_view->ClearSubmenu();
+      }
+      detached_scroll_view_container_ =
+          host_->GetRootView()->RemoveChildViewT(scroll_view_container_);
+    }
+    host_ = nullptr;
+  }
+}
+
 void SubmenuView::MenuHostDestroyed() {
-  host_ = nullptr;
+  ReleaseMenuHost();
   MenuController* controller = parent_menu_item_->GetMenuController();
   if (controller) {
     controller->Cancel(MenuController::ExitType::kDestroyed);
@@ -691,7 +804,8 @@ void SubmenuView::SchedulePaintForDropIndicator(
 gfx::Rect SubmenuView::CalculateDropIndicatorBounds(
     MenuItemView* item,
     MenuDelegate::DropPosition position) {
-  DCHECK(position != MenuDelegate::DropPosition::kNone);
+  CHECK(position != MenuDelegate::DropPosition::kNone,
+        base::NotFatalUntil::M163);
   gfx::Rect item_bounds = item->bounds();
   switch (position) {
     case MenuDelegate::DropPosition::kBefore:

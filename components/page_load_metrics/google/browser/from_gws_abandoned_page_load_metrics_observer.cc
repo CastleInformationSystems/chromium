@@ -48,7 +48,6 @@ FromGWSAbandonedPageLoadMetricsObserver::OnStart(
 
   category_parameter_id_ =
       page_load_metrics::GetCategoryIdFromUrl(navigation_handle->GetURL());
-  impression_ = navigation_handle->GetImpression();
   return AbandonedPageLoadMetricsObserver::OnStart(
       navigation_handle, currently_committed_url, started_in_foreground);
 }
@@ -169,7 +168,8 @@ void FromGWSAbandonedPageLoadMetricsObserver::LogTimingInformationMetrics() {
   ukm::builders::Navigation_FromGoogleSearch_TimingInformation builder(
       source_id);
 
-  auto logged_milestones = LogUKMHistogramsForMilestoneMetrics(builder, now);
+  NavigationMilestoneSet logged_milestones =
+      LogUKMHistogramsForMilestoneMetrics(builder, now);
 
   if (!second_redirect_response_start_time_.is_null() &&
       !second_redirect_request_start_time_.is_null()) {
@@ -177,7 +177,7 @@ void FromGWSAbandonedPageLoadMetricsObserver::LogTimingInformationMetrics() {
         .SetSecondRedirectedRequestStartTime(
             (second_redirect_request_start_time_ - navigation_start_time())
                 .InMilliseconds());
-    logged_milestones.insert(NavigationMilestone::kSecondRedirectResponseStart);
+    logged_milestones.Put(NavigationMilestone::kSecondRedirectResponseStart);
   } else {
     builder.SetSecondRedirectResponseReceived(false);
   }
@@ -189,13 +189,7 @@ void FromGWSAbandonedPageLoadMetricsObserver::LogTimingInformationMetrics() {
     return;
   }
 
-  builder.SetHasImpression(impression_.has_value())
-      .SetIsCommitted(is_committed_)
-      .SetRedirectCount(redirect_num_);
-
-  if (impression_.has_value()) {
-    builder.SetIsEmptyAttributionSrc(impression_->is_empty_attribution_src_tag);
-  }
+  builder.SetIsCommitted(is_committed_).SetRedirectCount(redirect_num_);
 
   if (category_parameter_id_.has_value()) {
     builder.SetCategory(category_parameter_id_.value());

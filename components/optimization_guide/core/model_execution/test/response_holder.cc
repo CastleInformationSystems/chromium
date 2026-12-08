@@ -6,7 +6,6 @@
 
 #include "base/functional/bind.h"
 #include "base/strings/string_util.h"
-#include "components/optimization_guide/core/model_execution/remote_model_executor.h"
 #include "components/optimization_guide/core/optimization_guide_util.h"
 #include "components/optimization_guide/proto/features/compose.pb.h"
 #include "testing/gtest/include/gtest/gtest.h"
@@ -20,24 +19,6 @@ std::string GetComposeOutput(const StreamingResponse& response) {
 }
 
 }  // namespace
-
-RemoteResponseHolder::RemoteResponseHolder() = default;
-RemoteResponseHolder::~RemoteResponseHolder() = default;
-
-OptimizationGuideModelExecutionResultCallback
-RemoteResponseHolder::GetCallback() {
-  CHECK(!weak_ptr_factory_.HasWeakPtrs());  // Shouldn't be reused.
-  return base::BindRepeating(&RemoteResponseHolder::OnResponse,
-                             weak_ptr_factory_.GetWeakPtr());
-}
-
-void RemoteResponseHolder::OnResponse(
-    OptimizationGuideModelExecutionResult result,
-    std::unique_ptr<ModelQualityLogEntry> log_entry) {
-  log_entry_ = std::move(log_entry);
-  result_.emplace(std::move(result));
-  future_.SetValue(result_->response.has_value());
-}
 
 ResponseHolder::ResponseHolder() : weak_ptr_factory_(this) {}
 ResponseHolder::~ResponseHolder() = default;

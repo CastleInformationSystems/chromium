@@ -33,7 +33,6 @@
 #include "components/content_relationship_verification/digital_asset_links_handler.h"  // nogncheck
 #endif
 
-class Browser;
 class SkBitmap;
 
 #if BUILDFLAG(IS_CHROMEOS)
@@ -66,7 +65,7 @@ class WebAppBrowserController : public AppBrowserController,
                                 public WebAppRegistrarObserver {
  public:
   WebAppBrowserController(WebAppProvider& provider,
-                          Browser* browser,
+                          BrowserWindowInterface* browser,
                           webapps::AppId app_id,
 #if BUILDFLAG(IS_CHROMEOS)
                           const ash::SystemWebAppDelegate* system_app,
@@ -102,17 +101,22 @@ class WebAppBrowserController : public AppBrowserController,
   bool IsUrlInAppScope(const GURL& url) const override;
   WebAppBrowserController* AsWebAppBrowserController() override;
   bool CanUserUninstall() const override;
+  bool IsPreinstalledOnly() const override;
   void Uninstall(
       webapps::WebappUninstallSource webapp_uninstall_source) override;
   bool IsInstalled() const override;
-  std::unique_ptr<TabMenuModelFactory> GetTabMenuModelFactory() const override;
+  bool IsFirstLaunchAfterInstall() const override;
+#if BUILDFLAG(IS_CHROMEOS)
+  std::optional<base::flat_set<tabs::TabContextMenuCommand>>
+  GetAllowedTabMenuCommands() const override;
+#endif
   bool AppUsesWindowControlsOverlay() const override;
   bool AppUsesTabbed() const override;
   bool IsWindowControlsOverlayEnabled() const override;
   void ToggleWindowControlsOverlayEnabled(
       base::OnceClosure on_complete) override;
-  bool AppUsesBorderlessMode() const override;
-  bool UrlMatchesBorderlessPattern(const GURL& url) const override;
+  bool AppUsesUnframedMode() const override;
+  bool UrlMatchesUnframedPattern(const GURL& url) const override;
   bool IsIsolatedWebApp() const override;
   void SetIsolatedWebAppTrueForTesting() override;
   gfx::Rect GetDefaultBounds() const override;
@@ -122,6 +126,7 @@ class WebAppBrowserController : public AppBrowserController,
   bool HasPendingUpdateNotIgnoredByUser() const override;
   void TriggerAppUpdateOrMigrationDialog(
       base::TimeTicks start_time) const override;
+  bool IsWindowCaptureHandleAllowed() const override;
 #if BUILDFLAG(IS_CHROMEOS)
   const ash::SystemWebAppDelegate* system_app() const override;
   bool ShouldShowCustomTabBar() const override;
@@ -155,6 +160,8 @@ class WebAppBrowserController : public AppBrowserController,
 
  protected:
   // AppBrowserController:
+  bool IsOriginAllowedForAboutBlankPopup(
+      const url::Origin& origin) const override;
   void OnTabInserted(content::WebContents* contents) override;
   void OnTabRemoved(content::WebContents* contents) override;
 
@@ -173,7 +180,7 @@ class WebAppBrowserController : public AppBrowserController,
 
   void OnReadHomeTabIcon(SkBitmap home_tab_icon_bitmap) const;
   void OnReadIcon(IconPurpose purpose, SkBitmap bitmap);
-  void PerformDigitalAssetLinkVerification(Browser* browser);
+  void PerformDigitalAssetLinkVerification(BrowserWindowInterface* browser);
   void CreateMetadataAndTriggerAppUpdateDialog(
       base::TimeTicks start_time) const;
   void CreateMetadataAndTriggerAppMigrationDialog(

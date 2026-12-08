@@ -51,6 +51,9 @@ class DesktopEnvironmentOptions final {
   bool enable_curtaining() const;
   void set_enable_curtaining(bool enabled);
 
+  bool enable_privacy_overlay() const;
+  void set_enable_privacy_overlay(bool enabled);
+
   bool enable_user_interface() const;
   void set_enable_user_interface(bool enabled);
 
@@ -62,6 +65,9 @@ class DesktopEnvironmentOptions final {
 
   bool enable_remote_webauthn() const;
   void set_enable_remote_webauthn(bool enabled);
+
+  bool enable_security_key() const;
+  void set_enable_security_key(bool enabled);
 
   const webrtc::DesktopCaptureOptions* desktop_capture_options() const;
   webrtc::DesktopCaptureOptions* desktop_capture_options();
@@ -78,6 +84,9 @@ class DesktopEnvironmentOptions final {
   // Reads configurations from a SessionOptions instance.
   void ApplySessionOptions(const SessionOptions& options);
 
+  // Reads configurations from a SessionPolicies instance.
+  void ApplySessionPolicies(const SessionPolicies& policies);
+
  private:
   // Sets default values for default constructor and CreateDefault() function.
   void Initialize();
@@ -85,6 +94,10 @@ class DesktopEnvironmentOptions final {
   // True if the curtain mode should be enabled by the DesktopEnvironment
   // instances. Note, not all DesktopEnvironments support curtain mode.
   bool enable_curtaining_ = false;
+
+  // True if the local privacy overlay should be enabled by the
+  // DesktopEnvironment instances on supported platforms.
+  bool enable_privacy_overlay_ = false;
 
   // True if user-interactive windows should be displayed on the desktop.
   bool enable_user_interface_ = true;
@@ -97,6 +110,9 @@ class DesktopEnvironmentOptions final {
 
   // True if this host has the remote WebAuthn feature enabled.
   bool enable_remote_webauthn_ = false;
+
+  // True if the security key (gnubby) forwarding is enabled.
+  bool enable_security_key_ = false;
 
   // True if the video capturer should be run on a dedicated thread.
   bool capture_video_on_dedicated_thread_ = false;

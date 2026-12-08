@@ -84,6 +84,7 @@ using CompositedPaintStatus = ElementAnimations::CompositedPaintStatus;
 class MockChromeClientWithAnimationHost : public EmptyChromeClient {
  public:
   void ScheduleAnimation(const LocalFrameView*,
+                         cc::BeginMainFrameReason,
                          base::TimeDelta delay,
                          bool) override {
     has_scheduled_animation_ = true;
@@ -161,8 +162,8 @@ class ClipPathPaintDefinitionTest : public PageTestBase {
     if (status != CompositedPaintStatus::kNoAnimation &&
         status != CompositedPaintStatus::kNotComposited) {
       // PaintLayer is required to paint a mask clip path.
-      EXPECT_TRUE(lo->StyleRef().HasCurrentClipPathAnimation());
-      EXPECT_TRUE(lo->HasLayer());
+      EXPECT_TRUE(lo->Style().HasCurrentClipPathAnimation());
+      EXPECT_TRUE(lo->HasLayer() || lo->IsSVG());
     }
 
     // Changes to a compositable clip-path animation should set
@@ -335,19 +336,33 @@ class ClipPathPaintDefinitionTest : public PageTestBase {
   // animation pointer is returned for further testing.
   Animation* StartAndVerifyNonEligibleClipPathAnimation(
       Element* element,
-      int time_to_first_style_change_ms) {
+      int time_to_first_style_change_ms,
+      int delay_ms = 0) {
+    UpdatesNeededForNextFrame expected_first_update =
+        delay_ms > 0
+            ? static_cast<UpdatesNeededForNextFrame>(
+                  UpdatesNeededForNextFrame::kMainThreadPropertyInvalidation |
+                  UpdatesNeededForNextFrame::kPaintStatusReset)
+            : UpdatesNeededForNextFrame::kAllUpdates;
+
     // Set up timing + PAC so that animation servicing works as expected.
     InitPaintArtifactCompositor();
     UpdateAndAdvanceTimeTo(0);
     EnsureCCClipPathInvariantsHoldStyleAndLayout(
-        CompositedPaintStatus::kNotComposited, element,
-        UpdatesNeededForNextFrame::kAllUpdates);
+        CompositedPaintStatus::kNotComposited, element, expected_first_update);
 
     // Animation is not composited.
     Animation* animation = GetFirstAnimation(element);
     EnsureCCClipPathInvariantsHoldThroughoutPainting(
         CompositedPaintStatus::kNotComposited, element, animation,
-        UpdatesNeededForNextFrame::kAllUpdates);
+        expected_first_update);
+
+    if (delay_ms > 0) {
+      UpdateAndAdvanceTimeTo(delay_ms + 1);
+      EnsureCCClipPathInvariantsHoldThroughoutLifecycle(
+          CompositedPaintStatus::kNotComposited, element, animation,
+          UpdatesNeededForNextFrame::kMainThreadAnimationFrame);
+    }
 
     // For the case of scheduled animation update, it may seem weird that we
     // schedule an update even when there is no keyframe change, but, if you
@@ -356,7 +371,7 @@ class ClipPathPaintDefinitionTest : public PageTestBase {
     // next timing change. The scheduled animation update here is, conceptually,
     // the same as the last one, just advanced by time_to_first_style_change_ms
     // / 2.
-    UpdateAndAdvanceTimeTo(time_to_first_style_change_ms / 2);
+    UpdateAndAdvanceTimeTo(delay_ms + time_to_first_style_change_ms / 2);
     EnsureCCClipPathInvariantsHoldThroughoutLifecycle(
         CompositedPaintStatus::kNotComposited, element, animation,
         UpdatesNeededForNextFrame::kMainThreadAnimationFrameNoInvalidation);
@@ -371,7 +386,7 @@ class ClipPathPaintDefinitionTest : public PageTestBase {
     // hierarchy has become inconsistent, see crbug.com/480422022. However, this
     // method is only called by during the start of tests, so if an invariant
     // breaks here, it is almost certainly in the aforementioned logic).
-    UpdateAndAdvanceTimeTo(time_to_first_style_change_ms + 1);
+    UpdateAndAdvanceTimeTo(delay_ms + time_to_first_style_change_ms + 1);
     EnsureCCClipPathInvariantsHoldThroughoutLifecycle(
         CompositedPaintStatus::kNotComposited, element, animation,
         UpdatesNeededForNextFrame::kMainThreadAnimationFrame);
@@ -434,8 +449,6 @@ class ClipPathPaintDefinitionTest : public PageTestBase {
   void SetUp() override {
     scoped_composite_clip_path_animation =
         std::make_unique<ScopedCompositeClipPathAnimationForTest>(true);
-    scoped_composite_bgcolor_animation =
-        std::make_unique<ScopedCompositeBGColorAnimationForTest>(false);
 
     layer_tree_ = std::make_unique<LayerTreeHostEmbedder>();
     chrome_client_ = MakeGarbageCollected<MockChromeClientWithAnimationHost>();
@@ -452,8 +465,6 @@ class ClipPathPaintDefinitionTest : public PageTestBase {
  private:
   std::unique_ptr<ScopedCompositeClipPathAnimationForTest>
       scoped_composite_clip_path_animation;
-  std::unique_ptr<ScopedCompositeBGColorAnimationForTest>
-      scoped_composite_bgcolor_animation;
 
   Persistent<MockChromeClientWithAnimationHost> chrome_client_;
   std::unique_ptr<LayerTreeHostEmbedder> layer_tree_;
@@ -618,6 +629,95 @@ TEST_F(ClipPathPaintDefinitionTest, ClipDelayNotFallback) {
   StartAndVerifyEligibleClipPathAnimation(element, 1000);
 }
 
+// Since we use SVG clipping, we support SVG elements
+TEST_F(ClipPathPaintDefinitionTest, SVGNotFallback) {
+  SetBodyInnerHTML(R"HTML(
+      <style>
+          @keyframes clippath {
+              0% {
+                  clip-path: circle(30% at 30% 30%);
+              }
+              100% {
+                  clip-path: circle(50% at 50% 50%);
+              }
+          }
+          #target.animation {
+              animation: clippath 4s steps(4, jump-end);
+          }
+      </style>
+      <svg class="svg">
+        <circle id="target" cx="50" cy="50" r="40" />
+      </svg>
+    )HTML");
+  Element* element = GetElementById("target");
+  element->setAttribute(html_names::kClassAttr, AtomicString("animation"));
+
+  StartAndVerifyEligibleClipPathAnimation(element, 1000);
+}
+
+TEST_F(ClipPathPaintDefinitionTest, MulticolInlineNotFallback) {
+  SetBodyInnerHTML(R"HTML(
+      <style>
+          @keyframes clippath {
+              0% {
+                  clip-path: circle(30% at 30% 30%);
+              }
+              100% {
+                  clip-path: circle(50% at 50% 50%);
+              }
+          }
+          .animation {
+              animation: clippath 4s steps(4, jump-end);
+          }
+          #container {
+            width: 300px;
+            height: 2.9em;
+            columns: 3;
+          }
+      </style>
+      <div id="container">
+        <span id="target">X<br></span>
+      </div>
+    )HTML");
+
+  Element* target = GetElementById("target");
+  target->setAttribute(html_names::kClassAttr, AtomicString("animation"));
+
+  StartAndVerifyEligibleClipPathAnimation(target, 1000);
+}
+
+TEST_F(ClipPathPaintDefinitionTest, MulticolInlineNotFallbackEndCol) {
+  SetBodyInnerHTML(R"HTML(
+      <style>
+          @keyframes clippath {
+              0% {
+                  clip-path: circle(30% at 30% 30%);
+              }
+              100% {
+                  clip-path: circle(50% at 50% 50%);
+              }
+          }
+          .animation {
+              animation: clippath 4s steps(4, jump-end);
+          }
+          #container {
+            width: 300px;
+            height: 2.9em;
+            columns: 3;
+          }
+      </style>
+      <div id="container">
+        <span>X<br>X<br></span>
+        <span id="target">X<br></span>
+      </div>
+    )HTML");
+
+  Element* target = GetElementById("target");
+  target->setAttribute(html_names::kClassAttr, AtomicString("animation"));
+
+  StartAndVerifyEligibleClipPathAnimation(target, 1000);
+}
+
 /* ----------------------------------------- */
 /*         ANIMATION FALLBACK TESTS          */
 /* For anims that fall back from the value   */
@@ -683,6 +783,217 @@ TEST_F(ClipPathPaintDefinitionTest, SimpleClipPathAnimationFallbackOnBR) {
   StartAndVerifyNonEligibleClipPathAnimation(element, 1000);
 }
 
+// SVG elements are supported, but because they don't have a paint layer,
+// we can't use the cull rect to constrain the clip-path bounds. To avoid
+// perf issues in the case of clip-path: none, we fall back to main.
+TEST_F(ClipPathPaintDefinitionTest, DelayedClipPathAnimationFallbackOnSVG) {
+  SetBodyInnerHTML(R"HTML(
+      <style>
+          @keyframes clippath {
+              0% {
+                  clip-path: circle(30% at 30% 30%);
+              }
+              100% {
+                  clip-path: circle(50% at 50% 50%);
+              }
+          }
+          #target.animation {
+              animation: clippath 4s steps(4, jump-end) 1s;
+          }
+      </style>
+      <svg class="svg">
+        <circle id="target" cx="50" cy="50" r="40" />
+      </svg>
+    )HTML");
+  Element* element = GetElementById("target");
+  element->setAttribute(html_names::kClassAttr, AtomicString("animation"));
+
+  StartAndVerifyNonEligibleClipPathAnimation(element, 1000, 1000);
+}
+
+// Same as DelayedClipPathAnimationFallbackOnSVG, but with explicit none KF
+// instead of delay.
+TEST_F(ClipPathPaintDefinitionTest, NoneClipPathAnimationFallbackOnSVG) {
+  SetBodyInnerHTML(R"HTML(
+      <style>
+          @keyframes clippath {
+              0% {
+                  clip-path: circle(30% at 30% 30%);
+              }
+              100% {
+                  clip-path: none;
+              }
+          }
+          #target.animation {
+              animation: clippath 2s steps(2, jump-end);
+          }
+      </style>
+      <svg class="svg">
+        <circle id="target" cx="50" cy="50" r="40" />
+      </svg>
+    )HTML");
+  Element* element = GetElementById("target");
+  element->setAttribute(html_names::kClassAttr, AtomicString("animation"));
+
+  StartAndVerifyNonEligibleClipPathAnimation(element, 1000);
+}
+
+TEST_F(ClipPathPaintDefinitionTest, FallbackForBoxFragmentation) {
+  SetBodyInnerHTML(R"HTML(
+      <style>
+          @keyframes clippath {
+              0% {
+                  clip-path: circle(30% at 30% 30%);
+              }
+              100% {
+                  clip-path: circle(50% at 50% 50%);
+              }
+          }
+          .animation {
+              animation: clippath 4s steps(4, jump-end);
+          }
+          #container {
+            width: 200px;
+            height: 100px;
+            columns: 2;
+          }
+          #target {
+            height: 100px;
+          }
+      </style>
+      <div id="container">
+        <div id="target"></div>
+      </div>
+    )HTML");
+
+  Element* target = GetElementById("target");
+  target->setAttribute(html_names::kClassAttr, AtomicString("animation"));
+
+  StartAndVerifyNonEligibleClipPathAnimation(target, 1000);
+}
+
+TEST_F(ClipPathPaintDefinitionTest, FallbackForMulticolInlineFragmentation) {
+  SetBodyInnerHTML(R"HTML(
+      <style>
+          @keyframes clippath {
+              0% {
+                  clip-path: circle(30% at 30% 30%);
+              }
+              100% {
+                  clip-path: circle(50% at 50% 50%);
+              }
+          }
+          .animation {
+              animation: clippath 4s steps(4, jump-end);
+          }
+          #container {
+            width: 300px;
+            height: 2.9em;
+            columns: 3;
+          }
+      </style>
+      <div id="container">
+        <span id="target">X<br>X<br>X<br></span>
+      </div>
+    )HTML");
+
+  Element* target = GetElementById("target");
+  target->setAttribute(html_names::kClassAttr, AtomicString("animation"));
+
+  StartAndVerifyNonEligibleClipPathAnimation(target, 1000);
+}
+
+TEST_F(ClipPathPaintDefinitionTest,
+       FallbackForMulticolInlineFragmentatioMiddleCol) {
+  SetBodyInnerHTML(R"HTML(
+      <style>
+          @keyframes clippath {
+              0% {
+                  clip-path: circle(30% at 30% 30%);
+              }
+              100% {
+                  clip-path: circle(50% at 50% 50%);
+              }
+          }
+          .animation {
+              animation: clippath 4s steps(4, jump-end);
+          }
+          #container {
+            width: 300px;
+            height: 2.9em;
+            columns: 3;
+          }
+      </style>
+      <div id="container">
+        <span>X<br></span>
+        <span id="target">X<br>X<br>X<br></span>
+      </div>
+    )HTML");
+
+  Element* target = GetElementById("target");
+  target->setAttribute(html_names::kClassAttr, AtomicString("animation"));
+
+  StartAndVerifyNonEligibleClipPathAnimation(target, 1000);
+}
+
+TEST_F(ClipPathPaintDefinitionTest,
+       FallbackForMulticolInlineFragmentatioEndCol) {
+  SetBodyInnerHTML(R"HTML(
+      <style>
+          @keyframes clippath {
+              0% {
+                  clip-path: circle(30% at 30% 30%);
+              }
+              100% {
+                  clip-path: circle(50% at 50% 50%);
+              }
+          }
+          .animation {
+              animation: clippath 4s steps(4, jump-end);
+          }
+          #container {
+            width: 300px;
+            height: 2.9em;
+            columns: 3;
+          }
+      </style>
+      <div id="container">
+        <span>X<br>X<br></span>
+        <span id="target">X<br>X<br>X<br></span>
+      </div>
+    )HTML");
+
+  Element* target = GetElementById("target");
+  target->setAttribute(html_names::kClassAttr, AtomicString("animation"));
+
+  StartAndVerifyNonEligibleClipPathAnimation(target, 1000);
+}
+
+TEST_F(ClipPathPaintDefinitionTest, FallbackForRoundingFullyClipped) {
+  SetBodyInnerHTML(R"HTML(
+    <style>
+        @keyframes clippath {
+            0% {
+                clip-path: inset(0 100% 0 0 round 8px);
+            }
+            100% {
+                clip-path: inset(0 0 0 0 round 8px);
+            }
+        }
+        .animation {
+            animation: clippath 4s steps(4, jump-end);
+        }
+    </style>
+    <div id ="target" style="width: 100px; height: 100px">
+    </div>
+  )HTML");
+
+  Element* element = GetElementById("target");
+  element->setAttribute(html_names::kClassAttr, AtomicString("animation"));
+
+  StartAndVerifyNonEligibleClipPathAnimation(element, 1000);
+}
+
 /* ----------------------------------------- */
 /*     SPECIAL ANIMATION FALLBACK TESTS      */
 /* For animation fallback outside the usual  */
@@ -707,21 +1018,17 @@ TEST_F(ClipPathPaintDefinitionTest, SimpleClipPathAnimationFallbackOnBR) {
 // will-change: contents doesn't even apply to NPW-based clip-path animations,
 // since we don't need render surfaces. The only case we really care about is
 // when a clip-path animation is shared with a transform animation (which may
-// need a surface). Backdrop-filter should just be fixed, since masks already
-// work with backdrop filter, this behavior was just never moved to svg clips.
-// In the long term, fragmentation for clip-paths should simply be properly
-// defined so we don't need to fall back (see crbug.com/40241353), but in the
-// short term, it needs to be handled better than having a code block in the
-// middle of the pre-paint tree walk. See crbug.com/488268869. Perspective
-// transforms / child transform anims with clip-path: none will always be an
-// issue until/unless this feature is completely rewritten to clip differently
-// however, for various perf reasons. (ie, we don't want to allocate unbounded
-// mask tiles on cc). Though I envision a better way to handle that case.
+// need a surface). In the long term, fragmentation for clip-paths should simply
+// be properly defined so we don't need to fall back (see crbug.com/40241353),
+// but in the short term, it needs to be handled better than having a code block
+// in the middle of the pre-paint tree walk. See crbug.com/488268869.
+// Perspective transforms / child transform anims with clip-path: none will
+// always be an issue until/unless this feature is completely rewritten to clip
+// differently however, for various perf reasons. (ie, we don't want to allocate
+// unbounded mask tiles on cc). Though I envision a better way to handle that
+// case.
 
-// TODO(crbug.com/449152897): Backdrop-filter and clip path paint worklet
-// images are not rasterized correctly. We fall back in this case to prevent
-// broken painting.
-TEST_F(ClipPathPaintDefinitionTest, FallbackForCoincidentBackdropFilter) {
+TEST_F(ClipPathPaintDefinitionTest, CoincidentBackdropFilterNotFallback) {
   SetBodyInnerHTML(R"HTML(
     <style>
         @keyframes clippath {
@@ -747,13 +1054,13 @@ TEST_F(ClipPathPaintDefinitionTest, FallbackForCoincidentBackdropFilter) {
   element->setAttribute(html_names::kClassAttr,
                         AtomicString("animation bdfilter"));
 
-  StartAndVerifyNonEligibleClipPathAnimation(element, 1000);
+  StartAndVerifyEligibleClipPathAnimation(element, 1000);
 }
 
 // This is a variation of the above test. The backdrop-filter is added later,
-// rather than immediately. This ensures the animation is still functioning
-// properly in this case.
-TEST_F(ClipPathPaintDefinitionTest, FallbackForLateBackdropFilter) {
+// rather than immediately. This ensures the animation remains composited even
+// when a backdrop-filter is added after the animation has started.
+TEST_F(ClipPathPaintDefinitionTest, LateBackdropFilterNotFallback) {
   SetBodyInnerHTML(R"HTML(
     <style>
         @keyframes clippath {
@@ -785,23 +1092,22 @@ TEST_F(ClipPathPaintDefinitionTest, FallbackForLateBackdropFilter) {
   element->setAttribute(html_names::kClassAttr,
                         AtomicString("animation bdfilter"));
 
-  // Next main frame should proceed ordinarily
+  // Next main frame should proceed ordinarily.
   EnsureCCClipPathInvariantsHoldStyleAndLayout(
       CompositedPaintStatus::kComposited, element,
       UpdatesNeededForNextFrame::kMainThreadPropertyInvalidation);
 
-  // However, the animation will fall back during pre-paint.
+  // The animation should remain composited through painting.
   EnsureCCClipPathInvariantsHoldThroughoutPainting(
-      CompositedPaintStatus::kNotComposited, element, animation,
-      UpdatesNeededForNextFrame::kAllUpdates);
+      CompositedPaintStatus::kComposited, element, animation,
+      UpdatesNeededForNextFrame::kMainThreadPropertyInvalidation);
 
-  // Animation should still producve frames on main as normal
+  // Animation should continue running on the compositor with no further
+  // main-thread updates.
   UpdateAndAdvanceTimeTo(2001);
-
-  // Main thread should still be producing frames.
   EnsureCCClipPathInvariantsHoldThroughoutLifecycle(
-      CompositedPaintStatus::kNotComposited, element, animation,
-      UpdatesNeededForNextFrame::kMainThreadAnimationFrame);
+      CompositedPaintStatus::kComposited, element, animation,
+      UpdatesNeededForNextFrame::kNoMainFrameUpdates);
 }
 
 // When clip-path: none exists as part of an animation, we use the cull rect to
@@ -1330,6 +1636,46 @@ TEST_F(ClipPathPaintDefinitionTest, ClipPathAnimationCancel) {
           UpdatesNeededForNextFrame::kPaintInvalidated));
 }
 
+TEST_F(ClipPathPaintDefinitionTest, ClipPathAnimationFinishOffscreen) {
+  SetBodyInnerHTML(R"HTML(
+    <style>
+        @keyframes clippath {
+            0% {
+                clip-path: circle(50% at 50% 50%);
+            }
+            100% {
+                clip-path: circle(30% at 30% 30%);
+            }
+        }
+        .animation {
+            animation: clippath 4s steps(4, jump-end) forwards;
+        }
+        #spacer {
+            height: 10000px;
+        }
+    </style>
+    <div id="target" style="width: 100px; height: 100px"></div>
+    <div id="spacer"></div>
+  )HTML");
+
+  Element* element = GetElementById("target");
+  element->setAttribute(html_names::kClassAttr, AtomicString("animation"));
+
+  Animation* animation = StartAndVerifyEligibleClipPathAnimation(element, 1000);
+
+  // Scroll the animation far off-screen and finish it.
+  GetDocument().scrollingElement()->setScrollTop(10000);
+  UpdateAllLifecyclePhasesForTest();
+  animation->finish(ASSERT_NO_EXCEPTION);
+  UpdateAllLifecyclePhasesForTest();
+
+  EXPECT_EQ(element->GetElementAnimations()->CompositedClipPathStatus(),
+            CompositedPaintStatus::kNotComposited);
+  EXPECT_EQ(ClipPathClipper::GetClipPathAnimation(*element->GetLayoutObject()),
+            nullptr);
+  EXPECT_FALSE(animation->HasActiveAnimationsOnCompositor());
+}
+
 // Test the case where a 2nd composited clip path animation causes a fallback to
 // the main thread. In this case, the paint properties should update to avoid
 // any crashes or paint worklets existing beyond their validity.
@@ -1574,27 +1920,10 @@ TEST_F(ClipPathPaintDefinitionTest, TransitionRetarget) {
   // PreCommit has been run the first time.
   UpdateAndAdvanceTimeTo(1000);
 
-  // Even though the newly-finished transition was never started on compositor,
-  // the completion of it should trigger a status reset.
+  // A finished animation that is not in effect, is no longer animated
+  // (i.e. does not appear in a document.getAnimations() call).
   EXPECT_EQ(element->GetElementAnimations()->CompositedClipPathStatus(),
-            CompositedPaintStatus::kNeedsRepaint);
-
-  // Update the lifecycle, at this point, pre-commit should run, but there's
-  // nothing to start on the compositor because the transition is already
-  // finished. By the end of this call, all strong references to the transition
-  // will be gone.
-  UpdateAllLifecyclePhasesForTest();
-  EXPECT_EQ(element->GetElementAnimations()->CompositedClipPathStatus(),
-            CompositedPaintStatus::kNotComposited);
-
-  // Ensure the transition is garbage collected.
-  ThreadState::Current()->CollectAllGarbageForTesting();
-
-  // Force paint invalidation and run lifecycle to ensure no CHECK failures or
-  // other crashes occur during painting, even though the transition has been
-  // removed from memory.
-  element->GetLayoutObject()->SetShouldDoFullPaintInvalidation();
-  UpdateAllLifecyclePhasesForTest();
+            CompositedPaintStatus::kNoAnimation);
 }
 
 // Like TransitionRetarget, except the transition runs for such short a time
@@ -1678,11 +2007,11 @@ TEST_F(ClipPathPaintDefinitionTest, TransitionRetargetVerySmallDuration) {
   GetDocument().View()->UpdateAllLifecyclePhasesExceptPaint(
       DocumentUpdateReason::kTest);
 
-  // Aa status recalc + pre-paint results in kNotComposited. Because the
-  // transition was not idle at the time of the status recalc, we don't get
-  // kNoAnimation.
+  // A finished animation is not a candidate for compositing. Unless updated
+  // via an API call or kept in effect via a fill-mode, there is no longer an
+  // animation running.
   EXPECT_EQ(element->GetElementAnimations()->CompositedClipPathStatus(),
-            CompositedPaintStatus::kNotComposited);
+            CompositedPaintStatus::kNoAnimation);
 
   // Ensure the transition is garbage collected.
   ThreadState::Current()->CollectAllGarbageForTesting();
@@ -1738,18 +2067,14 @@ TEST_F(ClipPathPaintDefinitionTest, BoundingRectCorrectForSimpleKeyframeUnion) {
 
   // Keyframe 0: circle(20% at 20% 20%)
   BasicShapeCircle* circle1 = MakeGarbageCollected<BasicShapeCircle>();
-  circle1->SetCenterX(BasicShapeCenterCoordinate(
-      BasicShapeCenterCoordinate::kTopLeft, Length::Percent(20.0f)));
-  circle1->SetCenterY(BasicShapeCenterCoordinate(
-      BasicShapeCenterCoordinate::kTopLeft, Length::Percent(20.0f)));
+  circle1->SetCenter(
+      LengthPoint(Length::Percent(20.0f), Length::Percent(20.0f)));
   circle1->SetRadius(BasicShapeRadius(Length::Percent(20.0f)));
 
   // Keyframe 100: circle(20% at 70% 70%)
   BasicShapeCircle* circle2 = MakeGarbageCollected<BasicShapeCircle>();
-  circle2->SetCenterX(BasicShapeCenterCoordinate(
-      BasicShapeCenterCoordinate::kTopLeft, Length::Percent(70.0f)));
-  circle2->SetCenterY(BasicShapeCenterCoordinate(
-      BasicShapeCenterCoordinate::kTopLeft, Length::Percent(70.0f)));
+  circle2->SetCenter(
+      LengthPoint(Length::Percent(70.0f), Length::Percent(70.0f)));
   circle2->SetRadius(BasicShapeRadius(Length::Percent(20.0f)));
 
   // Get bounding rects from the generated paths

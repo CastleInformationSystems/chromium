@@ -42,6 +42,7 @@
 #include "base/strings/string_util.h"
 #include "base/strings/to_string.h"
 #include "base/strings/utf_string_conversions.h"
+#include "base/task/sequenced_task_runner.h"
 #include "base/time/time.h"
 #include "base/values.h"
 #include "build/build_config.h"
@@ -60,6 +61,7 @@
 #include "chrome/browser/web_applications/app_service/publisher_helper.h"
 #include "chrome/browser/web_applications/commands/compute_app_size_command.h"
 #include "chrome/browser/web_applications/commands/computed_app_size.h"
+#include "chrome/browser/web_applications/link_capturing_features.h"
 #include "chrome/browser/web_applications/locks/app_lock.h"
 #include "chrome/browser/web_applications/mojom/user_display_mode.mojom-shared.h"
 #include "chrome/browser/web_applications/os_integration/os_integration_manager.h"
@@ -71,14 +73,18 @@
 #include "chrome/browser/web_applications/web_app_chromeos_data.h"
 #include "chrome/browser/web_applications/web_app_command_scheduler.h"
 #include "chrome/browser/web_applications/web_app_constants.h"
+#include "chrome/browser/web_applications/web_app_filter.h"
 #include "chrome/browser/web_applications/web_app_helpers.h"
 #include "chrome/browser/web_applications/web_app_management_type.h"
 #include "chrome/browser/web_applications/web_app_provider.h"
+#include "chrome/browser/web_applications/web_app_provider_factory.h"
 #include "chrome/browser/web_applications/web_app_registrar.h"
+#include "chrome/browser/web_applications/web_app_scope.h"
 #include "chrome/browser/web_applications/web_app_tab_helper.h"
 #include "chrome/browser/web_applications/web_app_ui_manager.h"
 #include "chrome/browser/web_applications/web_app_utils.h"
 #include "chrome/common/chrome_features.h"
+#include "chrome/common/pref_names.h"
 #include "components/content_settings/core/browser/content_settings_type_set.h"
 #include "components/content_settings/core/browser/host_content_settings_map.h"
 #include "components/content_settings/core/common/content_settings.h"
@@ -102,15 +108,14 @@
 #include "third_party/blink/public/common/features.h"
 #include "third_party/blink/public/common/storage_key/storage_key.h"
 #include "third_party/blink/public/mojom/manifest/display_mode.mojom-shared.h"
-#include "ui/base/window_open_disposition.h"
+#include "ui/base/mojom/window_open_disposition.mojom-shared.h"
 #include "ui/display/types/display_constants.h"
 #include "ui/gfx/native_ui_types.h"
 #include "url/gurl.h"
 #include "url/origin.h"
 
 #if BUILDFLAG(IS_CHROMEOS)
-#include "ash/webui/projector_app/public/cpp/projector_app_constants.h"  // nogncheck
-#include "ash/webui/system_apps/public/system_web_app_type.h"
+#include "ash/constants/web_app_id_constants.h"
 #include "chrome/browser/ash/guest_os/guest_os_terminal.h"
 #include "chrome/browser/ash/login/demo_mode/demo_session.h"
 #include "chrome/browser/ash/system_web_apps/system_web_app_manager.h"
@@ -122,16 +127,16 @@
 #include "chrome/browser/web_applications/chromeos_web_app_experiments.h"
 #include "chrome/browser/web_applications/policy/app_service_web_app_policy.h"
 #include "chromeos/ash/components/file_manager/app_id.h"
+#include "chromeos/ash/components/system_web_apps/system_web_app_type.h"
 #include "chromeos/ash/experiences/system_web_apps/types/system_web_app_data.h"
 #include "chromeos/ash/experiences/system_web_apps/types/system_web_app_delegate.h"
-#include "chromeos/constants/chromeos_features.h"
 #include "components/app_restore/app_launch_info.h"
 #include "components/app_restore/full_restore_save_handler.h"
 #include "components/app_restore/full_restore_utils.h"
 #include "components/services/app_service/public/cpp/app_registry_cache.h"
 #include "components/services/app_service/public/cpp/preferred_apps_list_handle.h"
+#include "components/services/app_service/public/cpp/types_util.h"
 #include "components/sessions/core/session_id.h"
-#include "extensions/browser/api/file_handlers/mime_util.h"  // nogncheck
 #include "ui/message_center/public/cpp/notification.h"
 #include "ui/message_center/public/cpp/notifier_id.h"
 #endif
@@ -160,6 +165,9 @@ const ContentSettingsType kSupportedPermissionTypes[] = {
 
 // Mime Type for plain text.
 const char kTextPlain[] = "text/plain";
+#if BUILDFLAG(IS_CHROMEOS)
+constexpr char kMimeTypeInodeDirectory[] = "inode/directory";
+#endif
 
 bool GetContentSettingsType(apps::PermissionType permission_type,
                             ContentSettingsType& content_setting_type) {
@@ -207,7 +215,7 @@ apps::InstallReason GetHighestPriorityInstallReason(const WebApp* web_app) {
   if (web_app->chromeos_data().has_value()) {
     auto& chromeos_data = web_app->chromeos_data().value();
     if (chromeos_data.oem_installed) {
-      DCHECK(!web_app->IsSystemApp());
+      CHECK(!web_app->IsSystemApp(), base::NotFatalUntil::M162);
       return apps::InstallReason::kOem;
     }
   }
@@ -317,6 +325,7 @@ apps::Readiness ConvertWebappUninstallSourceToReadiness(
     case webapps::WebappUninstallSource::kTestCleanup:
     case webapps::WebappUninstallSource::kDevtools:
     case webapps::WebappUninstallSource::kAppMigration:
+    case webapps::WebappUninstallSource::kToolbarPostInstall:
       return apps::Readiness::kUninstalledByUser;
     case webapps::WebappUninstallSource::kUninstallAndReplaceMigration:
     case webapps::WebappUninstallSource::kInternalPreinstalled:
@@ -345,7 +354,7 @@ bool IsLockScreenCapable(const WebApp& web_app) {
 
 apps::IntentFilterPtr CreateMimeTypeShareFilter(
     const std::vector<std::string>& mime_types) {
-  DCHECK(!mime_types.empty());
+  CHECK(!mime_types.empty(), base::NotFatalUntil::M162);
   auto intent_filter = std::make_unique<apps::IntentFilter>();
 
   std::vector<apps::ConditionValuePtr> action_condition_values;
@@ -385,7 +394,7 @@ apps::IntentFilterPtr CreateIntentFilterFromOrigin(
 
   std::string authority = apps_util::AuthorityView::Encode(origin);
   if (add_subdomain_wildcard) {
-    DCHECK(!base::StartsWith(authority, "."));
+    CHECK(!base::StartsWith(authority, "."), base::NotFatalUntil::M162);
     authority = '.' + authority;
   }
   intent_filter->AddSingleValueCondition(
@@ -489,10 +498,13 @@ apps::IntentFilters CreateIntentFiltersFromFileHandlers(
 
 #if BUILDFLAG(IS_CHROMEOS)
 bool AppHasSupportedLinks(apps::AppServiceProxy* proxy,
-                         const webapps::AppId& app_id) {
+                          const webapps::AppId& app_id) {
   bool has_intent_filters = false;
   proxy->AppRegistryCache().ForOneApp(
       app_id, [&](const apps::AppUpdate& update) {
+        if (!apps_util::IsInstalled(update.Readiness())) {
+          return;
+        }
         for (auto& intent_filter : update.IntentFilters()) {
           if (apps_util::IsSupportedLinkForApp(app_id, intent_filter)) {
             has_intent_filters = true;
@@ -503,21 +515,64 @@ bool AppHasSupportedLinks(apps::AppServiceProxy* proxy,
   return has_intent_filters;
 }
 
+base::flat_set<std::string> GetOtherPreferredAppsForFilters(
+    apps::AppServiceProxy* proxy,
+    const webapps::AppId& app_id,
+    const apps::IntentFilters& new_app_intent_filters) {
+  if (new_app_intent_filters.empty()) {
+    return {};
+  }
+  base::flat_set<std::string> preferred_apps =
+      proxy->PreferredAppsList().FindPreferredAppsForFilters(
+          app_id, new_app_intent_filters);
+  preferred_apps.erase(app_id);
+  return preferred_apps;
+}
+
 bool AreOtherAppsPreferredForLinks(
     apps::AppServiceProxy* proxy,
     const webapps::AppId& app_id,
-    const std::optional<apps::IntentFilters>& new_app_intent_filters) {
-  if (!new_app_intent_filters.has_value() || new_app_intent_filters->empty()) {
-    return false;
-  }
-
-  base::flat_set<std::string> preferred_apps =
-      proxy->PreferredAppsList().FindPreferredAppsForFilters(
-          *new_app_intent_filters);
-  preferred_apps.erase(app_id);
-
-  return preferred_apps.size() > 0;
+    const apps::IntentFilters& new_app_intent_filters) {
+  return !GetOtherPreferredAppsForFilters(proxy, app_id, new_app_intent_filters)
+              .empty();
 }
+
+MigrationState GetTargetMigrationState() {
+  if (!base::FeatureList::IsEnabled(::features::kPwaNavigationCapturing)) {
+    return MigrationState::kDefaultOff;
+  }
+  switch (apps::features::GetNavigationCapturingDefaultState()) {
+    case ::features::CapturingState::kReimplDefaultOn:
+      return MigrationState::kDefaultOn;
+    case ::features::CapturingState::kReimplOnViaClientMode:
+      return MigrationState::kOnViaClientMode;
+    case ::features::CapturingState::kReimplDefaultOff:
+      return MigrationState::kDefaultOff;
+  }
+  NOTREACHED();
+}
+
+// On ChromeOS, App Service keeps the effective link capturing state in
+// `PreferredAppsList`. The last explicit user choice is recorded on the
+// `WebApp` by `apps::SetSupportedLinksPreferenceByUser()` (through
+// `WebAppCommandScheduler::SetUserLinkCapturingChoiceOnChromeOs()`), which the
+// App Management "Opening supported links" setting and the Intent Picker call.
+// These helpers only read that record and do not check `PreferredAppsList`.
+// Callers must use the record only when it agrees with the current App Service
+// state, because the state can change later without a new record (for
+// example, when an ARC app takes over the links). See b/578641259.
+bool UserChoseToNotCaptureLinks(const WebApp& web_app) {
+  return apps::features::ShouldRespectRecordedLinkCapturingChoice() &&
+         web_app.user_link_capturing_preference() ==
+             proto::NAVIGATION_CAPTURING_PREFERENCE_DO_NOT_CAPTURE;
+}
+
+bool UserChoseToCaptureLinks(const WebApp& web_app) {
+  return apps::features::ShouldRespectRecordedLinkCapturingChoice() &&
+         web_app.user_link_capturing_preference() ==
+             proto::NAVIGATION_CAPTURING_PREFERENCE_CAPTURE;
+}
+
 #endif  //  BUILDFLAG(IS_CHROMEOS)
 
 }  // namespace
@@ -559,7 +614,7 @@ void WebAppPublisherHelper::BadgeManagerDelegate::OnAppBadgeUpdated(
   apps::AppPtr app =
       publisher_helper_->app_notifications_.CreateAppWithHasBadgeStatus(
           apps::AppType::kWeb, app_id);
-  DCHECK(app->has_badge.has_value());
+  CHECK(app->has_badge.has_value(), base::NotFatalUntil::M162);
   app->has_badge =
       publisher_helper_->ShouldShowBadge(app_id, app->has_badge.value());
   publisher_helper_->delegate_->PublishWebApp(std::move(app));
@@ -570,8 +625,8 @@ WebAppPublisherHelper::WebAppPublisherHelper(Profile* profile,
                                              WebAppProvider* provider,
                                              Delegate* delegate)
     : profile_(profile), provider_(provider), delegate_(delegate) {
-  DCHECK(profile_);
-  DCHECK(delegate_);
+  CHECK(profile_, base::NotFatalUntil::M162);
+  CHECK(delegate_, base::NotFatalUntil::M162);
   Init();
 }
 
@@ -626,7 +681,7 @@ apps::Permissions WebAppPublisherHelper::CreatePermissions(
   const GURL& url = web_app->start_url();
   auto* host_content_settings_map =
       HostContentSettingsMapFactory::GetForProfile(profile());
-  DCHECK(host_content_settings_map);
+  CHECK(host_content_settings_map, base::NotFatalUntil::M162);
 
   for (ContentSettingsType type : kSupportedPermissionTypes) {
     ContentSetting setting =
@@ -684,12 +739,10 @@ apps::IntentFilters WebAppPublisherHelper::CreateIntentFiltersForWebApp(
   }
 
 #if BUILDFLAG(IS_CHROMEOS)
-  if (chromeos::features::IsUploadOfficeToCloudEnabled()) {
-    for (const ScopeExtensionInfo& scope_extension_info :
-         ChromeOsWebAppExperiments::GetScopeExtensions(app.app_id())) {
-      base::Extend(filters, CreateIntentFiltersFromScopeExtensionInfo(
-                                scope_extension_info));
-    }
+  for (const ScopeExtensionInfo& scope_extension_info :
+       ChromeOsWebAppExperiments::GetScopeExtensions(app.app_id())) {
+    base::Extend(filters, CreateIntentFiltersFromScopeExtensionInfo(
+                              scope_extension_info));
   }
 #endif  // BUILDFLAG(IS_CHROMEOS)
 
@@ -729,7 +782,7 @@ apps::IntentFilters WebAppPublisherHelper::CreateIntentFiltersForWebApp(
 }
 
 apps::AppPtr WebAppPublisherHelper::CreateWebApp(const WebApp* web_app) {
-  DCHECK(!IsShuttingDown());
+  CHECK(!IsShuttingDown(), base::NotFatalUntil::M162);
 
   apps::Readiness readiness;
 
@@ -746,7 +799,7 @@ apps::AppPtr WebAppPublisherHelper::CreateWebApp(const WebApp* web_app) {
   }
 
 #if BUILDFLAG(IS_CHROMEOS)
-  DCHECK(web_app->chromeos_data().has_value());
+  CHECK(web_app->chromeos_data().has_value(), base::NotFatalUntil::M162);
   if (web_app->chromeos_data()->is_disabled) {
     readiness = apps::Readiness::kDisabledByPolicy;
   }
@@ -843,11 +896,11 @@ apps::AppPtr WebAppPublisherHelper::CreateWebApp(const WebApp* web_app) {
 
 #if BUILDFLAG(IS_CHROMEOS)
   if (web_app->app_id() == guest_os::kTerminalSystemAppId) {
-    app->intent_filters->push_back(apps_util::CreateFileFilter(
-        {apps_util::kIntentActionView},
-        /*mime_types=*/
-        {extensions::app_file_handler_util::kMimeTypeInodeDirectory},
-        /*file_extensions=*/{}));
+    app->intent_filters->push_back(
+        apps_util::CreateFileFilter({apps_util::kIntentActionView},
+                                    /*mime_types=*/
+                                    {kMimeTypeInodeDirectory},
+                                    /*file_extensions=*/{}));
   }
 #endif
 
@@ -861,7 +914,6 @@ apps::AppPtr WebAppPublisherHelper::CreateWebApp(const WebApp* web_app) {
   app->allow_close = !registrar().IsPreventCloseEnabled(web_app->app_id());
 
   for (const auto& shortcut : web_app->shortcuts_menu_item_infos()) {
-    const std::string name = base::UTF16ToUTF8(shortcut.name);
     std::string shortcut_id = GenerateShortcutId();
     StoreShortcutId(shortcut_id, shortcut);
   }
@@ -874,6 +926,14 @@ apps::AppPtr WebAppPublisherHelper::ConvertUninstalledWebApp(
     webapps::WebappUninstallSource uninstall_source) {
   auto app = std::make_unique<apps::App>(apps::AppType::kWeb, app_id);
   app->readiness = ConvertWebappUninstallSourceToReadiness(uninstall_source);
+
+  // As per the comment for `App::intent_filters`, setting this to an empty
+  // vector "resets" the intent filters for this app instead of assigning its
+  // default value, which leads to incorrect behavior when the app is
+  // reinstalled, as AppService treats this app as if it used to capture links
+  // before, and prevents it from being set as the preferred app for capturing
+  // links anymore.
+  app->intent_filters = apps::IntentFilters();
 
   return app;
 }
@@ -897,9 +957,9 @@ void WebAppPublisherHelper::UninstallWebApp(
 
   auto origin = url::Origin::Create(web_app->start_url());
 
-  DCHECK(provider_);
-  DCHECK(
-      provider_->registrar_unsafe().CanUserUninstallWebApp(web_app->app_id()));
+  CHECK(provider_, base::NotFatalUntil::M162);
+  CHECK(provider_->registrar_unsafe().CanUserUninstallWebApp(web_app->app_id()),
+        base::NotFatalUntil::M162);
   webapps::WebappUninstallSource webapp_uninstall_source =
       ConvertUninstallSourceToWebAppUninstallSource(uninstall_source);
   provider_->scheduler().RemoveUserUninstallableManagements(
@@ -985,7 +1045,7 @@ void WebAppPublisherHelper::GetCompressedIconData(
     int32_t size_in_dip,
     ui::ResourceScaleFactor scale_factor,
     apps::LoadIconCallback callback) {
-  DCHECK(provider_);
+  CHECK(provider_, base::NotFatalUntil::M162);
   if (IsShuttingDown()) {
     return;
   }
@@ -1000,7 +1060,7 @@ void WebAppPublisherHelper::LoadIcon(const std::string& app_id,
                                      int32_t size_hint_in_dip,
                                      apps::IconEffects icon_effects,
                                      apps::LoadIconCallback callback) {
-  DCHECK(provider_);
+  CHECK(provider_, base::NotFatalUntil::M162);
   if (IsShuttingDown()) {
     return;
   }
@@ -1067,7 +1127,7 @@ void WebAppPublisherHelper::LaunchAppWithIntent(
   CHECK(intent);
 
   if (IsShuttingDown()) {
-    std::move(callback).Run(apps::LaunchResult(apps::State::kFailed));
+    std::move(callback).Run(apps::LaunchResult::kFailed);
     return;
   }
 
@@ -1077,15 +1137,12 @@ void WebAppPublisherHelper::LaunchAppWithIntent(
         window_info ? window_info->display_id : display::kInvalidDisplayId;
     guest_os::LaunchTerminalWithIntent(
         profile_, display_id, std::move(intent),
-        base::BindOnce(
-            [](apps::LaunchCallback callback, bool success,
-               const std::string& failure_reason) {
-              if (!success) {
-                LOG(WARNING) << "Launch terminal failed: " << failure_reason;
-              }
-              std::move(callback).Run(apps::ConvertBoolToLaunchResult(success));
-            },
-            std::move(callback)));
+        base::BindOnce([](bool success, const std::string& failure_reason) {
+          LOG_IF(WARNING, !success)
+              << "Launch terminal failed: " << failure_reason;
+          return success ? apps::LaunchResult::kSuccess
+                         : apps::LaunchResult::kFailed;
+        }).Then(std::move(callback)));
     return;
   }
 #endif
@@ -1094,7 +1151,7 @@ void WebAppPublisherHelper::LaunchAppWithIntent(
       app_id, event_flags, std::move(intent), launch_source,
       window_info ? window_info->display_id : display::kInvalidDisplayId,
       base::BindOnce(
-          [](apps::LaunchCallback callback, apps::LaunchSource launch_source,
+          [](apps::LaunchSource launch_source,
              std::vector<content::WebContents*> web_contentses) {
 #if BUILDFLAG(IS_CHROMEOS)
             for (content::WebContents* web_contents : web_contentses) {
@@ -1107,10 +1164,11 @@ void WebAppPublisherHelper::LaunchAppWithIntent(
               }
             }
 #endif
-            std::move(callback).Run(
-                apps::ConvertBoolToLaunchResult(!web_contentses.empty()));
+            return !web_contentses.empty() ? apps::LaunchResult::kSuccess
+                                           : apps::LaunchResult::kFailed;
           },
-          std::move(callback), launch_source));
+          launch_source)
+          .Then(std::move(callback)));
 }
 
 void WebAppPublisherHelper::LaunchAppWithParams(
@@ -1133,7 +1191,7 @@ void WebAppPublisherHelper::LaunchAppWithParams(
       params.intent);
 
   bool is_system_web_app = false;
-  std::optional<GURL> override_url = std::nullopt;
+  std::optional<GURL> override_url;
 
 #if BUILDFLAG(IS_CHROMEOS)
   // Terminal SWA has custom launch code and manages its own restore data.
@@ -1196,7 +1254,7 @@ void WebAppPublisherHelper::SetPermission(const std::string& app_id,
 
   auto* host_content_settings_map =
       HostContentSettingsMapFactory::GetForProfile(profile_);
-  DCHECK(host_content_settings_map);
+  CHECK(host_content_settings_map, base::NotFatalUntil::M162);
 
   const GURL url = web_app->start_url();
 
@@ -1206,7 +1264,8 @@ void WebAppPublisherHelper::SetPermission(const std::string& app_id,
     return;
   }
 
-  DCHECK(std::holds_alternative<apps::TriState>(permission->value));
+  CHECK(std::holds_alternative<apps::TriState>(permission->value),
+        base::NotFatalUntil::M162);
   ContentSetting permission_value = CONTENT_SETTING_DEFAULT;
   switch (std::get<apps::TriState>(permission->value)) {
     case apps::TriState::kAllow:
@@ -1353,8 +1412,8 @@ void WebAppPublisherHelper::ExecuteContextMenuCommand(
 
   apps::AppLaunchParams params(
       app_id, ConvertDisplayModeToAppLaunchContainer(display_mode),
-      WindowOpenDisposition::CURRENT_TAB, apps::LaunchSource::kFromMenu,
-      display_id);
+      ui::mojom::WindowOpenDisposition::kCurrentTab,
+      apps::LaunchSource::kFromMenu, display_id);
 
   auto menu_item = shortcut_id_map_.find(shortcut_id);
   if (menu_item != shortcut_id_map_.end()) {
@@ -1392,6 +1451,81 @@ void WebAppPublisherHelper::OnWebAppFileHandlerApprovalStateChanged(
   }
 }
 
+#if BUILDFLAG(IS_CHROMEOS)
+void WebAppPublisherHelper::MaybeSetSupportedLinksPreference(
+    const WebApp* web_app,
+    bool app_had_supported_links) {
+  const webapps::AppId& app_id = web_app->app_id();
+  auto* proxy = apps::AppServiceProxyFactory::GetForProfile(profile_);
+
+  apps::IntentFilters intent_filters;
+  proxy->AppRegistryCache().ForOneApp(
+      app_id, [&intent_filters](const apps::AppUpdate& update) {
+        intent_filters = update.IntentFilters();
+      });
+
+  // IWAs
+  if (registrar().AppMatches(app_id, WebAppFilter::IsIsolatedApp() |
+                                         WebAppFilter::IsIsolatedSubApp())) {
+    bool are_other_apps_preferred =
+        AreOtherAppsPreferredForLinks(proxy, app_id, intent_filters);
+    bool iwa_capture_links_set_default =
+        !are_other_apps_preferred &&
+        (proxy->PreferredAppsList().IsPreferredAppForSupportedLinks(app_id) ||
+         !app_had_supported_links);
+    if (iwa_capture_links_set_default) {
+      proxy->SetSupportedLinksPreference(app_id);
+    }
+    return;
+  }
+
+  if (ChromeOsWebAppExperiments::ShouldAddLinkPreference(app_id, profile_)) {
+    proxy->SetSupportedLinksPreference(app_id);
+    return;
+  }
+
+  if (!apps::features::IsNavigationCapturingOnByDefault()) {
+    return;
+  }
+
+  bool should_capture_links = false;
+  switch (apps::features::GetNavigationCapturingDefaultState()) {
+    case features::CapturingState::kReimplDefaultOn:
+      should_capture_links = true;
+      break;
+    case features::CapturingState::kReimplOnViaClientMode:
+      should_capture_links = web_app->launch_handler()
+                                 .value_or(LaunchHandler())
+                                 .client_mode_valid_and_specified();
+      break;
+    default:
+      break;
+  }
+
+  if (!should_capture_links) {
+    return;
+  }
+
+  if (AreOtherAppsPreferredForLinks(proxy, app_id, intent_filters)) {
+    return;
+  }
+  // Keep the filters of a preferred app up to date. Only apply the default to
+  // an app that did not have supported links before, and only if the app can
+  // capture links. Like in the migration, an app cannot capture links if it is
+  // not installed in Chrome (for example, a `SUGGESTED_FROM_MIGRATION` app) or
+  // if it is in the server-side `user_settings_forced_off_apps` list of
+  // `kPwaNavigationCapturing`. A suggested app does not get the default after
+  // the user installs it either, because it already had supported links.
+  const bool cannot_capture_links =
+      apps::features::ShouldRespectRecordedLinkCapturingChoice() &&
+      !registrar().CanCaptureLinksInScope(app_id);
+  if (proxy->PreferredAppsList().IsPreferredAppForSupportedLinks(app_id) ||
+      (!app_had_supported_links && !cannot_capture_links)) {
+    proxy->SetSupportedLinksPreference(app_id);
+  }
+}
+#endif  // BUILDFLAG(IS_CHROMEOS)
+
 void WebAppPublisherHelper::OnWebAppInstalled(const webapps::AppId& app_id) {
   const WebApp* web_app = GetWebApp(app_id);
   if (web_app) {
@@ -1402,25 +1536,15 @@ void WebAppPublisherHelper::OnWebAppInstalled(const webapps::AppId& app_id) {
     app->icon_key->update_version = true;
 
 #if BUILDFLAG(IS_CHROMEOS)
-    bool iwa_capture_links_set_default =
-        registrar().AppMatches(app_id, WebAppFilter::IsIsolatedApp() |
-                                           WebAppFilter::IsIsolatedSubApp()) &&
-        !AreOtherAppsPreferredForLinks(
-            apps::AppServiceProxyFactory::GetForProfile(profile_), app_id,
-            app->intent_filters);
-#endif  // BUILDFLAG(IS_CHROMEOS)
+    auto* proxy = apps::AppServiceProxyFactory::GetForProfile(profile_);
+    bool app_had_supported_links = AppHasSupportedLinks(proxy, app_id);
+#endif
 
     delegate_->PublishWebApp(std::move(app));
 
-    // Todo(b:372661290): Extract custom link preference handling into a new
-    // post web app install hook.
 #if BUILDFLAG(IS_CHROMEOS)
-    if (iwa_capture_links_set_default ||
-        ChromeOsWebAppExperiments::ShouldAddLinkPreference(app_id, profile_)) {
-      auto* proxy = apps::AppServiceProxyFactory::GetForProfile(profile_);
-      proxy->SetSupportedLinksPreference(app_id);
-    }
-#endif  // BUILDFLAG(IS_CHROMEOS)
+    MaybeSetSupportedLinksPreference(web_app, app_had_supported_links);
+#endif
   }
 }
 
@@ -1438,33 +1562,22 @@ void WebAppPublisherHelper::OnWebAppManifestUpdated(
   if (web_app) {
     auto app = CreateWebApp(web_app);
 
-#if BUILDFLAG(IS_CHROMEOS)
-    auto* proxy = apps::AppServiceProxyFactory::GetForProfile(profile_);
-
-    bool iwa_capture_links_set_default =
-        registrar().AppMatches(app_id, WebAppFilter::IsIsolatedApp() |
-                                           WebAppFilter::IsIsolatedSubApp()) &&
-        (proxy->PreferredAppsList().IsPreferredAppForSupportedLinks(app_id) ||
-         // IsPreferredAppForSupportedLinks returns false if app has 0 intent
-         // filters, regardless of SetSupportedLinksPreference was called on
-         // install.
-         (!AppHasSupportedLinks(proxy, app_id) &&
-          !AreOtherAppsPreferredForLinks(proxy, app_id, app->intent_filters)));
-
-#endif  //  BUILDFLAG(IS_CHROMEOS)
-
     // The manifest updated might cause the app raw icon updated. So set
     // a new `raw_icon_data_version`, to remove the icon files saved in the
     // AppService icon directory, to get the new raw icon files of the web app
     // for AppService.
     app->icon_key->update_version = true;
+
+#if BUILDFLAG(IS_CHROMEOS)
+    auto* proxy = apps::AppServiceProxyFactory::GetForProfile(profile_);
+    bool app_had_supported_links = AppHasSupportedLinks(proxy, app_id);
+#endif
+
     delegate_->PublishWebApp(std::move(app));
 
 #if BUILDFLAG(IS_CHROMEOS)
-    if (iwa_capture_links_set_default) {
-      proxy->SetSupportedLinksPreference(app_id);
-    }
-#endif  //  BUILDFLAG(IS_CHROMEOS)
+    MaybeSetSupportedLinksPreference(web_app, app_had_supported_links);
+#endif
   }
 }
 
@@ -1494,6 +1607,24 @@ void WebAppPublisherHelper::OnWebAppUninstalled(
   delegate_->PublishWebApp(ConvertUninstalledWebApp(app_id, uninstall_source));
 }
 
+void WebAppPublisherHelper::OnWebAppMigrated(
+    const webapps::AppId& source_app_id,
+    const webapps::AppId& target_app_id) {
+  if (IsShuttingDown()) {
+    return;
+  }
+
+  OnWebAppUninstalled(source_app_id,
+                      webapps::WebappUninstallSource::kAppMigration);
+  const WebApp* target_app = registrar().GetAppById(
+      target_app_id, web_app::WebAppFilter::IsAppSurfaceableToUser());
+  if (target_app) {
+    auto app = CreateWebApp(target_app);
+    app->icon_key->update_version = true;
+    delegate_->PublishWebApp(std::move(app));
+  }
+}
+
 void WebAppPublisherHelper::OnWebAppInstallManagerDestroyed() {
   install_manager_observation_.Reset();
 }
@@ -1504,7 +1635,7 @@ void WebAppPublisherHelper::OnAppRegistrarDestroyed() {
 
 void WebAppPublisherHelper::OnWebAppLastLaunchTimeChanged(
     const std::string& app_id,
-    const base::Time& last_launch_time) {
+    const std::optional<base::Time>& last_launch_time) {
   const WebApp* web_app = GetWebApp(app_id);
   if (!web_app) {
     return;
@@ -1532,6 +1663,26 @@ void WebAppPublisherHelper::OnWebAppUserDisplayModeChanged(
   }
 }
 
+void WebAppPublisherHelper::OnWebAppEffectiveScopeChanged(
+    const webapps::AppId& app_id,
+    const WebAppScope& new_scope) {
+  const WebApp* web_app = GetWebApp(app_id);
+  if (web_app) {
+    auto app = CreateWebApp(web_app);
+
+#if BUILDFLAG(IS_CHROMEOS)
+    auto* proxy = apps::AppServiceProxyFactory::GetForProfile(profile_);
+    bool app_had_supported_links = AppHasSupportedLinks(proxy, app_id);
+#endif
+
+    delegate_->PublishWebApp(std::move(app));
+
+#if BUILDFLAG(IS_CHROMEOS)
+    MaybeSetSupportedLinksPreference(web_app, app_had_supported_links);
+#endif  //  BUILDFLAG(IS_CHROMEOS)
+  }
+}
+
 void WebAppPublisherHelper::OnWebAppRunOnOsLoginModeChanged(
     const webapps::AppId& app_id,
     RunOnOsLoginMode run_on_os_login_mode) {
@@ -1549,13 +1700,14 @@ void WebAppPublisherHelper::OnWebAppDisabledStateChanged(
     return;
   }
 
-  DCHECK_EQ(is_disabled, web_app->chromeos_data()->is_disabled);
+  CHECK_EQ(is_disabled, web_app->chromeos_data()->is_disabled,
+           base::NotFatalUntil::M162);
   apps::AppPtr app = CreateWebApp(web_app);
   app->icon_key = apps::IconKey(GetIconEffects(web_app));
 
   // If the disable mode is hidden, update the visibility of the new disabled
   // app.
-  std::optional<ash::SystemWebAppType> system_app_type = std::nullopt;
+  std::optional<ash::SystemWebAppType> system_app_type;
   auto* swa_manager = ash::SystemWebAppManager::Get(profile());
   if (swa_manager) {
     system_app_type = swa_manager->GetSystemAppTypeForAppId(app->app_id);
@@ -1614,7 +1766,7 @@ void WebAppPublisherHelper::OnNotificationClosed(
   for (const auto& app_id : app_ids) {
     auto app = app_notifications_.CreateAppWithHasBadgeStatus(
         apps::AppType::kWeb, app_id);
-    DCHECK(app->has_badge.has_value());
+    CHECK(app->has_badge.has_value(), base::NotFatalUntil::M162);
     app->has_badge = ShouldShowBadge(app_id, app->has_badge.value());
     delegate_->PublishWebApp(std::move(app));
   }
@@ -1622,7 +1774,8 @@ void WebAppPublisherHelper::OnNotificationClosed(
 
 void WebAppPublisherHelper::OnNotificationDisplayServiceDestroyed(
     NotificationDisplayService* service) {
-  DCHECK(notification_display_service_.IsObservingSource(service));
+  CHECK(notification_display_service_.IsObservingSource(service),
+        base::NotFatalUntil::M162);
   notification_display_service_.Reset();
 }
 
@@ -1657,7 +1810,7 @@ void WebAppPublisherHelper::OnContentSettingChanged(
     const ContentSettingsPattern& primary_pattern,
     const ContentSettingsPattern& secondary_pattern,
     ContentSettingsTypeSet content_type_set) {
-  DCHECK(!IsShuttingDown());
+  CHECK(!IsShuttingDown(), base::NotFatalUntil::M162);
   // If content_type is not one of the supported permissions, do nothing.
   if (!content_type_set.ContainsAllTypes() &&
       !IsSupportedWebAppPermissionType(content_type_set.GetType())) {
@@ -1675,7 +1828,7 @@ void WebAppPublisherHelper::OnContentSettingChanged(
 }
 
 void WebAppPublisherHelper::OnWebAppSettingsPolicyChanged() {
-  DCHECK(!IsShuttingDown());
+  CHECK(!IsShuttingDown(), base::NotFatalUntil::M162);
 
   for (const WebApp& web_app : registrar().GetApps()) {
     delegate_->PublishWebApp(CreateWebApp(&web_app));
@@ -1725,6 +1878,12 @@ void WebAppPublisherHelper::Init() {
 void WebAppPublisherHelper::ObserveWebAppSubsystems() {
   install_manager_observation_.Observe(&install_manager());
   registrar_observation_.Observe(&registrar());
+#if BUILDFLAG(IS_CHROMEOS)
+  auto* proxy = apps::AppServiceProxyFactory::GetForProfile(profile_);
+  preferred_apps_list_observation_.Observe(&proxy->PreferredAppsList());
+  app_registry_cache_observation_.Observe(&proxy->AppRegistryCache());
+  MaybeMigrateLinkCapturingPreferences();
+#endif
 }
 
 IconEffects WebAppPublisherHelper::GetIconEffects(const WebApp* web_app) {
@@ -1815,7 +1974,7 @@ apps::PackageId WebAppPublisherHelper::GetPackageId(
 
 #if BUILDFLAG(IS_CHROMEOS)
 void WebAppPublisherHelper::UpdateAppDisabledMode(apps::App& app) {
-  std::optional<ash::SystemWebAppType> system_app_type = std::nullopt;
+  std::optional<ash::SystemWebAppType> system_app_type;
   auto* swa_manager = ash::SystemWebAppManager::Get(profile());
   if (swa_manager) {
     system_app_type = swa_manager->GetSystemAppTypeForAppId(app.app_id);
@@ -1833,7 +1992,7 @@ void WebAppPublisherHelper::UpdateAppDisabledMode(apps::App& app) {
 
   if (system_app_type.has_value()) {
     auto* system_app = swa_manager->GetSystemApp(*system_app_type);
-    DCHECK(system_app);
+    CHECK(system_app, base::NotFatalUntil::M162);
     app.show_in_launcher = system_app->ShouldShowInLauncher();
     app.show_in_shelf = system_app->ShouldShowInSearchAndShelf();
     app.show_in_search = system_app->ShouldShowInSearchAndShelf();
@@ -1851,7 +2010,7 @@ bool WebAppPublisherHelper::MaybeAddNotification(
   app_notifications_.AddNotification(app_id, notification_id);
   auto app = app_notifications_.CreateAppWithHasBadgeStatus(apps::AppType::kWeb,
                                                             app_id);
-  DCHECK(app->has_badge.has_value());
+  CHECK(app->has_badge.has_value(), base::NotFatalUntil::M162);
   app->has_badge = ShouldShowBadge(app_id, app->has_badge.value());
   delegate_->PublishWebApp(std::move(app));
   return true;
@@ -1868,9 +2027,10 @@ void WebAppPublisherHelper::MaybeAddWebPageNotifications(
 
   if (persistent_metadata) {
     // For persistent notifications, find the web app with the SW scope url.
-    std::optional<webapps::AppId> app_id = FindInstalledAppWithUrlInScope(
-        profile(), persistent_metadata->service_worker_scope,
-        /*window_only=*/false);
+    std::optional<webapps::AppId> app_id =
+        registrar().FindBestAppWithUrlInScope(
+            persistent_metadata->service_worker_scope,
+            WebAppFilter::SupportsOsNotifications());
     if (app_id.has_value()) {
       MaybeAddNotification(app_id.value(), notification.id());
     }
@@ -2066,7 +2226,7 @@ void WebAppPublisherHelper::OnProtocolHandlerDialogCompleted(
   }
   provider_->scheduler().LaunchAppWithCustomParams(
       std::move(params),
-      base::BindOnce([](base::WeakPtr<Browser>,
+      base::BindOnce([](base::WeakPtr<BrowserWindowInterface>,
                         base::WeakPtr<content::WebContents> web_contents,
                         apps::LaunchContainer) {
         return web_contents.get();
@@ -2078,7 +2238,7 @@ void WebAppPublisherHelper::OnLaunchCompleted(
     bool is_system_web_app,
     std::optional<GURL> override_url,
     base::OnceCallback<void(content::WebContents*)> on_complete,
-    base::WeakPtr<Browser> browser,
+    base::WeakPtr<BrowserWindowInterface> browser,
     base::WeakPtr<content::WebContents> web_contents,
     apps::LaunchContainer container) {
 #if BUILDFLAG(IS_CHROMEOS)
@@ -2120,5 +2280,226 @@ void WebAppPublisherHelper::OnGetWebAppSize(
   app->data_size_in_bytes = size->data_size_in_bytes();
   delegate_->PublishWebApp(std::move(app));
 }
+
+#if BUILDFLAG(IS_CHROMEOS)
+void WebAppPublisherHelper::MaybeMigrateLinkCapturingPreferences() {
+  auto* proxy = apps::AppServiceProxyFactory::GetForProfile(profile_);
+  if (!proxy->PreferredAppsList().IsInitialized() ||
+      !proxy->AppRegistryCache().IsAppTypeInitialized(apps::AppType::kWeb)) {
+    return;
+  }
+
+  PrefService* prefs = profile_->GetPrefs();
+  MigrationState last_state = static_cast<MigrationState>(
+      prefs->GetInteger(prefs::kLastNavigationCapturingMigrationState));
+  MigrationState target_state = GetTargetMigrationState();
+
+  if (last_state == target_state) {
+    return;
+  }
+
+  if (target_state == MigrationState::kDefaultOff) {
+    // Rollback: Restore original preferred app status.
+    const base::ListValue& backup =
+        prefs->GetList(prefs::kWebAppsPreviouslyAppSupportedLinks);
+    base::flat_set<std::string> backup_apps;
+    for (const auto& value : backup) {
+      if (const std::string* app = value.GetIfString()) {
+        backup_apps.insert(*app);
+      }
+    }
+
+    // If the kill switch is on, the rollback uses the App Service state from
+    // before the rollback. Take a snapshot before the loop, because the loop
+    // changes `PreferredAppsList`. Every app that the loop restores is already
+    // preferred, so `SetSupportedLinksPreference()` changes the list only if
+    // the filters of the app are out of date. With default-off every overlap
+    // is a conflict, so such a call can remove apps that the loop did not read
+    // yet.
+    base::flat_set<std::string> preferred_before_rollback;
+    if (apps::features::ShouldRespectRecordedLinkCapturingChoice()) {
+      for (const WebApp& web_app : registrar().GetApps()) {
+        if (!web_app.IsSystemApp() &&
+            proxy->PreferredAppsList().IsPreferredAppForSupportedLinks(
+                web_app.app_id())) {
+          preferred_before_rollback.insert(web_app.app_id());
+        }
+      }
+    }
+
+    for (const WebApp& web_app : registrar().GetApps()) {
+      if (web_app.IsSystemApp()) {
+        continue;
+      }
+      const std::string& app_id = web_app.app_id();
+      // Restore if this app was previously set as preferred for handling
+      // supported links, but only if it is still preferred. The forward
+      // migration keeps the apps that were preferred. So a backed up app that
+      // is not preferred now was turned off, or another app took over its
+      // links later (for example, an ARC app from Android settings). Not all
+      // of these changes write a "do not capture" record, so the App Service
+      // state wins. Also keep an app that the user set to "Open in app" after
+      // the migration. If the kill switch is off, use only the backup.
+      // Two nested apps that are both preferred before the rollback (default-on
+      // allows this) both stay preferred, because
+      // `SetSupportedLinksPreference()` does not change an existing entry.
+      const bool was_preferred = preferred_before_rollback.contains(app_id);
+      const bool restore_as_preferred =
+          apps::features::ShouldRespectRecordedLinkCapturingChoice()
+              ? (was_preferred && (backup_apps.contains(app_id) ||
+                                   UserChoseToCaptureLinks(web_app)))
+              : backup_apps.contains(app_id);
+      if (restore_as_preferred) {
+        proxy->SetSupportedLinksPreference(app_id);
+      } else {
+        proxy->RemoveSupportedLinksPreference(app_id);
+      }
+    }
+
+    prefs->ClearPref(prefs::kWebAppsPreviouslyAppSupportedLinks);
+    prefs->SetInteger(prefs::kLastNavigationCapturingMigrationState,
+                      static_cast<int>(target_state));
+    return;
+  }
+
+  // Migration: Backup current preferences if migrating from default-off.
+  base::ListValue backup;
+  const bool should_backup = (last_state == MigrationState::kDefaultOff);
+
+  for (const WebApp& web_app : registrar().GetApps()) {
+    if (web_app.IsSystemApp()) {
+      continue;
+    }
+    const std::string& app_id = web_app.app_id();
+
+    if (proxy->PreferredAppsList().IsPreferredAppForSupportedLinks(app_id)) {
+      backup.Append(app_id);
+      // The app is already capturing links, keep it as it is.
+      continue;
+    }
+
+    // Keep an explicit "Open in Chrome browser" choice of the user.
+    if (UserChoseToNotCaptureLinks(web_app)) {
+      continue;
+    }
+
+    // Do not migrate apps that cannot capture links (for example, apps that
+    // are not installed in Chrome, or apps in the server-side
+    // `user_settings_forced_off_apps` list of `kPwaNavigationCapturing`).
+    if (apps::features::ShouldRespectRecordedLinkCapturingChoice() &&
+        !registrar().CanCaptureLinksInScope(app_id)) {
+      continue;
+    }
+
+    bool should_migrate = false;
+    if (target_state == MigrationState::kDefaultOn) {
+      should_migrate = true;
+    } else if (target_state == MigrationState::kOnViaClientMode) {
+      should_migrate = web_app.launch_handler()
+                           .value_or(LaunchHandler())
+                           .client_mode_valid_and_specified();
+    }
+
+    if (!should_migrate) {
+      continue;
+    }
+
+    // Check if a conflicting app is already set as preferred for these filters.
+    // TODO(b/578641259): `link_filters` is empty for an app that is not ready
+    // (for example, `kDisabledByPolicy`), so the conflict checks below do not
+    // run for it.
+    apps::IntentFilters link_filters;
+    proxy->AppRegistryCache().ForOneApp(
+        app_id, [&app_id, &link_filters](const apps::AppUpdate& update) {
+          if (update.Readiness() == apps::Readiness::kReady) {
+            for (const auto& filter : update.IntentFilters()) {
+              if (apps_util::IsSupportedLinkForApp(app_id, filter)) {
+                link_filters.push_back(filter->Clone());
+              }
+            }
+          }
+        });
+
+    base::flat_set<std::string> preferred_apps =
+        proxy->PreferredAppsList().FindPreferredAppsForFilters(app_id,
+                                                               link_filters);
+    // `preferred_apps` has only the apps that cannot share these links with
+    // `app_id`: non-web apps, system web apps, and web apps with the same
+    // scope (see `AppServiceProxyBase::QueryConflict()`). Web apps with a
+    // nested scope are not in it. Do not take the links from a web app with
+    // the same scope, because the user can have chosen "Open in app" for it.
+    // This matches `AreOtherAppsPreferredForLinks()` in
+    // `MaybeSetSupportedLinksPreference()`.
+    if (apps::features::ShouldRespectRecordedLinkCapturingChoice() &&
+        !preferred_apps.empty()) {
+      continue;
+    }
+
+    // TODO(b/578641259): Remove this loop with the kill switch. If the kill
+    // switch is on, `preferred_apps` is always empty here.
+    bool has_conflicting_preferred_app = false;
+    for (const std::string& other_app_id : preferred_apps) {
+      const WebApp* other_web_app = registrar().GetAppById(other_app_id);
+      // There are only 2 use-cases where there is a conflicting preferred app:
+      // 1. If `other_web_app` is nullptr, in which case there is a
+      //    corresponding `AppPtr` in the AppService that is a non-web app
+      //    (and is not tracked in the registrar).
+      // 2. If `other_web_app` is a system web app.
+      //
+      // The AppType of the `AppPtr` cannot be checked (and compared to `kWeb`),
+      // since system web apps are stored as both `kWeb` and `kSystemWeb`.
+      if (!other_web_app || other_web_app->IsSystemApp()) {
+        has_conflicting_preferred_app = true;
+        break;
+      }
+    }
+
+    if (has_conflicting_preferred_app) {
+      continue;
+    }
+
+    proxy->SetSupportedLinksPreference(app_id);
+  }
+
+  if (should_backup) {
+    prefs->SetList(prefs::kWebAppsPreviouslyAppSupportedLinks,
+                   std::move(backup));
+  }
+
+  prefs->SetInteger(prefs::kLastNavigationCapturingMigrationState,
+                    static_cast<int>(target_state));
+}
+
+void WebAppPublisherHelper::OnPreferredAppsListInitialized() {
+  // Do not call `MaybeMigrateLinkCapturingPreferences()` synchronously. This
+  // observer runs inside `PreferredAppsList::Init()`, before
+  // `PreferredAppsImpl::ReadCompleted()` flushes its queued preference changes,
+  // so a synchronous migration would apply ahead of those earlier changes.
+  base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+      FROM_HERE,
+      base::BindOnce(
+          &WebAppPublisherHelper::MaybeMigrateLinkCapturingPreferences,
+          weak_ptr_factory_.GetWeakPtr()));
+}
+
+void WebAppPublisherHelper::OnPreferredAppChanged(const std::string& app_id,
+                                                  bool is_preferred_app) {}
+
+void WebAppPublisherHelper::OnPreferredAppsListWillBeDestroyed(
+    apps::PreferredAppsListHandle* handle) {
+  preferred_apps_list_observation_.Reset();
+}
+
+void WebAppPublisherHelper::OnAppTypeInitialized(apps::AppType app_type) {
+  if (app_type == apps::AppType::kWeb) {
+    MaybeMigrateLinkCapturingPreferences();
+  }
+}
+
+void WebAppPublisherHelper::OnAppRegistryCacheWillBeDestroyed(
+    apps::AppRegistryCache* cache) {
+  app_registry_cache_observation_.Reset();
+}
+#endif
 
 }  // namespace web_app

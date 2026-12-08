@@ -12,6 +12,14 @@ namespace prefs {
 inline constexpr char kAddressBarSettingsNewBadgeShownCount[] =
     "ios.address_bar_settings_new_badge_shown_count";
 
+// Integer storing the `AppBarAssistantButtonPreferredState` chosen by the user
+// in the AppBar assistant button menu. The assistant button only shows this
+// state when its entry point is available. `kDefault`, or any value outside of
+// the enum range, means that the user didn't make any choice. Per-profile and
+// not synced.
+inline constexpr char kAppBarAssistantButtonPreferredState[] =
+    "ios.app_bar.assistant_button_preferred_state";
+
 // The application locale.
 inline constexpr char kApplicationLocale[] = "intl.app_locale";
 
@@ -27,9 +35,6 @@ inline constexpr char kAppStoreRatingPolicyEnabled[] =
 // Boolean that is true when Suggest support is enabled.
 inline constexpr char kArticlesForYouEnabled[] = "suggestions.articles_enabled";
 
-// Boolean which indicates if the omnibox should be at the bottom of the screen.
-inline constexpr char kBottomOmnibox[] = "ios.bottom_omnibox";
-
 // Boolean that is true when Browser Lockdown Mode is enabled.
 inline constexpr char kBrowserLockdownModeEnabled[] =
     "ios.browser_lockdown_mode_enabled";
@@ -37,6 +42,17 @@ inline constexpr char kBrowserLockdownModeEnabled[] =
 // A map of sessionID (clientID) to sub-dictionaries of conversationID
 // (serverID) and creation timestamp.
 inline constexpr char kBwgSessionMap[] = "ios.bwg.session_map";
+
+// Map of scene session IDs to sub-dictionaries containing the AIM search query
+// (`q`), thread ID (`mtid`), and turn ID (`mstk`). The presence of a non-empty
+// `mtid` and `mstk` indicates that a cobrowse session is active.
+inline constexpr char kCobrowseSessionActiveMap[] =
+    "ios.cobrowse.session_active_map";
+
+// Boolean indicating whether the user has accepted the tab sharing consent
+// alert in the AI Mode Cobrowse assistant.
+inline constexpr char kCobrowseTabSharingConsentAccepted[] =
+    "ios.cobrowse.tab_sharing_consent_accepted";
 
 // Number of times the "BWG" settings "new" IPH badge has been shown.
 // This is set to INT_MAX when the user visites the "BWG" settings page.
@@ -63,6 +79,21 @@ inline constexpr char kProfileForScene[] = "ios.multiprofile.profile_for_scene";
 inline constexpr char kProfilesToRemove[] =
     "ios.multiprofile.profiles_marked_for_deletion";
 
+// Dictionary mapping abandoned profile names to their removed
+// `kProfileInfoCache` entries (which include PII such as `GaiaId` and email,
+// moved from `kProfileInfoCache`). These profiles were removed from
+// `kProfileInfoCache` during corrupted-mapping cleanup (crbug.com/577577657) so
+// they cannot be loaded, while keeping their directories on disk for potential
+// data recovery or later deletion. If the associated managed account is removed
+// from the device, the entry is removed from `kAbandonedProfiles` and added to
+// `kProfilesToRemove` so its directory on disk is purged.
+// Privacy review: crbug.com/577577657
+// TODO(crbug.com/581920319): Purge `kAbandonedProfiles` (moving any remaining
+// entries to `kProfilesToRemove`) once we decide whether to perform any data
+// recovery.
+inline constexpr char kAbandonedProfiles[] =
+    "ios.multiprofile.abandoned_profiles";
+
 // A string of NSUUID used to access the WebKit storage per Profile.
 inline constexpr char kBrowserStateStorageIdentifier[] = "profile.storage_id";
 
@@ -71,9 +102,6 @@ inline constexpr char kLegacyProfileMap[] = "profile.legacy_profiles.map";
 
 // A boolean recording whether the legacy profiles have been marked as such.
 inline constexpr char kLegacyProfileHidden[] = "profile.legacy_profiles.hidden";
-
-inline constexpr char kClearBrowsingDataHistoryNoticeShownTimes[] =
-    "browser.clear_data.history_notice_shown_times";
 
 // A dictionary mapping content notification enrollment eligibilities. This is
 // stored in Profile prefs.
@@ -225,12 +253,6 @@ inline constexpr char kIosCredentialProviderPromoPolicyEnabled[] =
 inline constexpr char kIosCredentialProviderPromoStopPromo[] =
     "ios.credential_provider_promo.stop_promo";
 
-// Boolean to represent if the Credential Provider Promo has registered with
-// Promo Manager.
-inline constexpr char
-    kIosCredentialProviderPromoHasRegisteredWithPromoManager[] =
-        "ios.credential_provider_promo.has_registered_with_promo_manager";
-
 // The timestamp of the first time default browser blue dot promo was shown.
 inline constexpr char kIosDefaultBrowserBlueDotPromoFirstDisplay[] =
     "ios.default_browser_blue_dot_promo.first_display";
@@ -239,6 +261,16 @@ inline constexpr char kIosDefaultBrowserBlueDotPromoFirstDisplay[] =
 // presented.
 inline constexpr char kIosDefaultBrowserPromoLastAction[] =
     "ios.default_browser_promo.last_action";
+
+// The last Default Browser promo surface where the user tapped the primary
+// action button ("Open Settings").
+inline constexpr char kIosDefaultBrowserPromoLastActionSurface[] =
+    "ios.default_browser_promo.last_action_surface";
+
+// Integer indicating the experiment cohort ID for which the first-time default
+// browser promo opportunity telemetry was logged.
+inline constexpr char kIosDefaultBrowserPromoOpportunityFirstTimeCohort[] =
+    "ios.default_browser_promo.opportunity_first_time_cohort";
 
 // The time when the DiscoverFeed was last refreshed while the feed was visible
 // to the user.
@@ -258,6 +290,12 @@ inline constexpr char kIosDockingPromoEligibilityMet[] =
 
 // A list of the latest fetched Most Visited Sites.
 inline constexpr char kIosLatestMostVisitedSites[] = "ios.most_visited_sites";
+
+// Integer storing the position of the AI Mode tile in Most Visited Tiles.
+// A non-negative value indicates the position (default 0), and -1 indicates
+// that the tile was unpinned/removed by the user.
+inline constexpr char kIosMostVisitedAiModeTileIndex[] =
+    "ios.most_visited_tiles.ai_mode_tile_index";
 
 // The last saved index of an NTP WebState. Only updated on app background, so
 // it does not always reflect the current WebStateList.
@@ -280,6 +318,12 @@ inline constexpr char
 inline constexpr char
     kIosMagicStackSegmentationShopCardImpressionsSinceFreshness[] =
         "ios.magic_stack_segmentation.shop_card_freshness";
+
+// Integer representing the number of impressions of LevelUp module since a
+// freshness signal.
+inline constexpr char
+    kIosMagicStackSegmentationLevelUpImpressionsSinceFreshness[] =
+        "ios.magic_stack_segmentation.level_up_freshness";
 
 // Integer representing the number of impressions of Shortcuts since a freshness
 // signal.
@@ -396,6 +440,11 @@ inline constexpr char kIosSavedThemeSpecificsIos[] =
 inline constexpr char kIosUserUploadedBackground[] =
     "ios.user_uploaded_background";
 
+// Dictionary pref storing cached user-uploaded background image path and
+// framing data.
+inline constexpr char kIosCachedUserUploadedBackground[] =
+    "ios.cached_user_uploaded_background";
+
 // List pref storing recently used NTP backgrounds.
 inline constexpr char kIosRecentlyUsedBackgrounds[] =
     "ios.recently_used_backgrounds";
@@ -452,6 +501,12 @@ inline constexpr char kIosNtpThemeMigrationComplete[] =
 // background, updated by both local changes and remote sync updates.
 inline constexpr char kIosNtpThemeSpecifics[] = "ios.ntp.theme_specifics";
 
+// Dictionary preference storing the downloaded ephemeral theme metadata
+// (animation URLs, local file paths, color mapping dictionaries, Google logo
+// URLs, and seed color).
+inline constexpr char kIosNtpEphemeralThemeData[] =
+    "ios.ntp.ephemeral_theme_data";
+
 // Preference that hold a boolean indicating if the user has already dismissed
 // the sign-in promo in the reading list.
 inline constexpr char kIosReadingListPromoAlreadySeen[] =
@@ -467,6 +522,17 @@ inline constexpr char kIosReadingListSettingsPromoAlreadySeen[] =
 inline constexpr char kIosReadingListSigninPromoDisplayedCount[] =
     "ios.reading_list.signin_promo_displayed_count";
 
+// Preference that holds a boolean indicating if the user has already dismissed
+// the sign-in promo in the autofill and passwords settings.
+inline constexpr char kIosSettingsAutofillAndPasswordsPromoAlreadySeen[] =
+    "ios.settings.autofill_and_passwords.promo_already_seen";
+
+// Integer to represent the number of times the sign-in promo has been displayed
+// in the autofill and passwords settings.
+inline constexpr char
+    kIosSettingsAutofillAndPasswordsSigninPromoDisplayedCount[] =
+        "ios.settings.autofill_and_passwords.signin_promo_displayed_count";
+
 // Preference that holds a boolean indicating whether the "Reading mode
 // available" message is shown.
 inline constexpr char kIosReaderModeShowAvailability[] =
@@ -481,10 +547,42 @@ inline constexpr char kLinkPreviewEnabled[] = "ios.link_preview_enabled";
 inline constexpr char kLensOverlayConditionsAccepted[] =
     "ios.lens_overlay_conditions_accepted";
 
+// List of completed tasks in the Level Up feature.
+inline constexpr char kLevelUpCompletedTasks[] = "level_up.completed_tasks";
+
+// Highest level achieved in the Level Up feature.
+inline constexpr char kLevelUpHighestLevel[] = "level_up.highest_level";
+
+// Whether the Level Up feature UI is enabled.
+inline constexpr char kLevelUpUIEnabled[] = "level_up.ui_enabled";
+
+// Whether the user opted in to the Level Up feature.
+inline constexpr char kLevelUpOptIn[] = "level_up.opt_in";
+
+// Whether the user wants to be notified when new Level Up tasks arrive.
+inline constexpr char kLevelUpNewTasksNotificationEnabled[] =
+    "level_up.new_tasks_notification_enabled";
+
+// Stats tracked in the Level Up feature.
+inline constexpr char kLevelUpTabsDeclutteredStat[] =
+    "level_up.tabs_decluttered_stat";
+inline constexpr char kLevelUpPasswordsAutofilledStat[] =
+    "level_up.passwords_autofilled_stat";
+inline constexpr char kLevelUpPasswordsVerifiedStat[] =
+    "level_up.passwords_verified_stat";
+inline constexpr char kLevelUpPhotoSearchesPerformedStat[] =
+    "level_up.photo_searches_performed_stat";
+
 // Preference that holds a boolean indicating whether the suggestions on the NTP
 // are enabled.
 inline constexpr char kNTPContentSuggestionsEnabled[] =
     "ios.ntp.content_suggestions_enabled";
+
+// Added in M149 to resolve an issue where images were stored too large on disk
+// after being upscaled and transcoded. This will be removed after M153 when the
+// migration is complete.
+inline constexpr char kIosImageFetcherShouldClearCache[] =
+    "ios.image_fetcher_should_clear_cache";
 
 // Preference that holds a boolean indicating whether suggestions for supervised
 // users on the NTP are enabled.
@@ -540,9 +638,6 @@ inline constexpr char kOverflowMenuActionsOrder[] =
 // Boolean that is true when Suggest support is enabled.
 inline constexpr char kSearchSuggestEnabled[] = "search.suggest_enabled";
 
-// Boolean that is true when the TabPickup feature is enabled.
-inline constexpr char kTabPickupEnabled[] = "ios.tab_pickup_enabled";
-
 // Boolean indicating if displaying price drops for shopping URLs on Tabs
 // in the Tab Switching UI is enabled.
 inline constexpr char kTrackPricesOnTabsEnabled[] =
@@ -559,11 +654,6 @@ inline constexpr char kLensLastOpened[] = "ios.lens.last_opened";
 // Date when the Lens Overlay was last presented.
 inline constexpr char kLensOverlayLastPresented[] =
     "ios.lens_overlay.last_presented";
-
-// Number of times the NTP Lens button "new" IPH badge has been shown.
-// This is set to INT_MAX when the user taps the button.
-inline constexpr char kNTPLensEntryPointNewBadgeShownCount[] =
-    "ios.ntp_lens_new_badge_shown_count";
 
 // Dict preference indicating what web annotation type is enabled by policy.
 inline constexpr char kWebAnnotationsPolicy[] = "ios.web_annotations_policy";
@@ -593,11 +683,6 @@ inline constexpr char kShowMemoryDebuggingTools[] =
 // when a new tab is created.
 inline constexpr char kSigninShouldPromptForSigninAgain[] =
     "ios.signin.should_prompt_for_signin_again";
-
-// Per-account pref. True if the user has accepted the management dialog during
-// signin.
-inline constexpr char kSigninHasAcceptedManagementDialog[] =
-    "ios.signin.has_accepted_management_dialog";
 
 // Number of times the user dismissed the web sign-in dialog. This value is
 // reset to zero when the user signs in (using the web sign-in dialog).
@@ -643,6 +728,10 @@ inline constexpr char kLastBackgroundedTime[] = "ios.last_backgrounded_time";
 // browser policy.
 inline constexpr char kLastSigninTimestamp[] = "signin.last_signin_timestamp";
 
+// Timestamp tracking when a sign-out was triggered due to age mismatch.
+inline constexpr char kAgeMismatchSignoutTimestamp[] =
+    "ios.signin.age_mismatch_signout_timestamp";
+
 // Bool that represents whether iCloud backups are allowed by policy.
 inline constexpr char kAllowChromeDataInBackups[] =
     "ios.allow_chrome_data_in_backups";
@@ -669,6 +758,9 @@ inline constexpr char kAutofillBrandingIconDisplayCount[] =
 // setting.
 inline constexpr char kAutomaticallyOpenTabGroupsEnabled[] =
     "ios.settings.automatically_open_tab_groups_enabled";
+
+// A boolean specifying whether the Start Surface is enabled.
+inline constexpr char kStartSurfaceEnabled[] = "ios.start_surface.enabled";
 
 // A boolean used to determine if the Price Tracking UI has been shown.
 inline constexpr char kPriceNotificationsHasBeenShown[] =
@@ -706,27 +798,7 @@ inline constexpr char kUserAgentWasChanged[] = "UserAgentWasChanged";
 inline constexpr char kLastApplicationStorageMetricsLogTime[] =
     "LastApplicationStorageMetricsLogTime";
 
-// Count the number of times the Search Engine Choice Screen was skipped
-// because the application was started via an external Intent.
-inline constexpr char kChoiceScreenSkippedCount[] =
-    "ios.search_engine_choice_screen.skip_count";
-
-// Prefs indicating whether Home surface modules are enabled.
-inline constexpr char kHomeCustomizationMostVisitedEnabled[] =
-    "ios.home_customization.most_visited.enabled";
-inline constexpr char kHomeCustomizationMagicStackEnabled[] =
-    "ios.home_customization.magic_stack.enabled";
-
-// Prefs indicating whether Magic Stack cards are enabled.
-inline constexpr char kHomeCustomizationMagicStackSafetyCheckEnabled[] =
-    "ios.home_customization.magic_stack.safety_check.enabled";
-inline constexpr char kHomeCustomizationMagicStackTabResumptionEnabled[] =
-    "ios.home_customization.magic_stack.tab_resumption.enabled";
-inline constexpr char kHomeCustomizationMagicStackTipsEnabled[] =
-    "ios.home_customization.magic_stack.tips.enabled";
-inline constexpr char
-    kHomeCustomizationMagicStackShopCardPriceTrackingEnabled[] =
-        "ios.home_customization.magic_stack.shop_card_price_tracking.enabled";
+// Pref indicating whether the ShopCard Reviews Magic Stack card is enabled.
 inline constexpr char kHomeCustomizationMagicStackShopCardReviewsEnabled[] =
     "ios.home_customization.magic_stack.shop_card_price_reviews.enabled";
 
@@ -744,11 +816,6 @@ inline constexpr char kIdentityConfirmationSnackbarLastPromptTime[] =
 // snackbar. Used to limit the frequency of this snackbar.
 inline constexpr char kIdentityConfirmationSnackbarDisplayCount[] =
     "ios.identity_confirmation_snackbar_display_count";
-
-// The number of times that the new badge has been shown on the Home
-// Customization menu's entrypoint.
-inline constexpr char kNTPHomeCustomizationNewBadgeImpressionCount[] =
-    "ios.home_customization.new_badge_impressions";
 
 // The number of times that the prominence alert about the user's push
 // notification silent authorization state has been shown.
@@ -787,6 +854,9 @@ inline constexpr char kIosSyncInfobarErrorLastDismissedTimestamp[] =
 // A boolean specifying whether the bwg consent form has been accepted.
 inline constexpr char kIOSBwgConsent[] = "ios.bwg.consent";
 
+// A boolean specifying whether the Gemini Live consent form has been accepted.
+inline constexpr char kIOSGeminiLiveConsent[] = "ios.bwg.live_consent";
+
 // A boolean specifying whether the BWG precise location setting is enabled.
 inline constexpr char kIOSBWGPreciseLocationSetting[] =
     "ios.bwg.precise.location.setting";
@@ -799,8 +869,32 @@ inline constexpr char kIOSBWGPageContentSetting[] =
 inline constexpr char kIOSBWGPromoImpressionCount[] =
     "ios.bwg.promo_impressions";
 
+// A boolean specifying whether the Gemini Live intro sequence has been played.
+inline constexpr char kIOSGeminiLiveIntroPlayed[] =
+    "ios.gemini.live_intro_played";
+
 // A boolean specifying whether the Gemini camera permission setting is enabled.
 inline constexpr char kIOSGeminiCameraSetting[] = "ios.gemini.camera.setting";
+
+// A boolean specifying whether the Gemini suggestions setting is enabled.
+inline constexpr char kIOSGeminiSuggestionsSetting[] =
+    "ios.gemini.suggestions.setting";
+
+// A dictionary storing per-vertical UI state (consecutive Message ignores,
+// whether a Message was accepted, and whether the vertical permanently switched
+// from Message UI to Omnibox Chip UI) for contextual cueing.
+inline constexpr char kIOSContextualCueingVerticalUiState[] =
+    "ios.contextual_cueing.vertical_ui_state";
+
+// A boolean specifying whether the Gemini Live closed captioning setting is
+// enabled.
+inline constexpr char kIOSGeminiLiveClosedCaptioningSetting[] =
+    "ios.gemini.live_closed_captioning.setting";
+
+// A boolean specifying whether the Gemini Live microphone permission setting is
+// enabled.
+inline constexpr char kIOSGeminiLiveMicrophoneSetting[] =
+    "ios.gemini.live_microphone.setting";
 
 // Timestamp tracking the last interaction with the Gemini floaty.
 inline constexpr char kLastGeminiInteractionTimestamp[] =
@@ -810,6 +904,13 @@ inline constexpr char kLastGeminiInteractionTimestamp[] =
 inline constexpr char kLastGeminiInteractionURL[] =
     "ios.gemini.last_interaction_url";
 
+// A boolean specifying if the promotional event for App Store Gemini promo has
+// triggered. Startup parameters are not visible during first run, so instead,
+// we use a pref to notify first run components of startup events from the
+// external action related to the Gemini app store promo.
+inline constexpr char kAppStoreGeminiPromoTriggered[] =
+    "ios.first_run.app_store_gemini_promo_triggered";
+
 // Timestamp tracking the last time the Gemini contextual chip was displayed.
 inline constexpr char kLastGeminiContextualChipDisplayedTimestamp[] =
     "ios.gemini.last_contextual_chip_displayed";
@@ -817,20 +918,37 @@ inline constexpr char kLastGeminiContextualChipDisplayedTimestamp[] =
 // A string specifying the active conversation ID.
 inline constexpr char kGeminiConversationId[] = "ios.gemini.conversation_id";
 
-// A time object storing the first browser startup with a managed primary
-// identity in the personal profile after multi-profile becomes supported. Used
-// to trigger forced migration after some grace period.
-inline constexpr char kWaitingForMultiProfileForcedMigrationTimestamp[] =
-    "ios.waiting_for_multi_profile_forced_migration_timestamp";
-
 // A time object storing when the sign-in promo should be displayed again.
 // The value is set on the first cold start to make sure sign-in promo is not
 // triggered right after the FRE.
-inline constexpr char kNextSSORecallTime[] = "ios.next_sso_recall_time";
+
+// A time object storing the last time when the sign-in promo was displayed
+// with a random offset added to it. The value is set on the first cold start
+// to make sure sign-in promo is not triggered right after the FRE.
+inline constexpr char kSigninStartupPromoLastShownTimeWithRandomOffset[] =
+    "ios.signin_startup_promo_last_shown_time_with_random_offset";
 
 // An integer determining the enabled status of Gemini by policy.
 // 0 means Gemini is enabled (default), and 1 means it's disabled.
 inline constexpr char kGeminiEnabledByPolicy[] = "ios.gemini_enabled_by_policy";
+
+// An integer pref that holds the policy value for whether Gemini can act on
+// web pages (0 = Enabled, 1 = Disabled).
+inline constexpr char kGeminiActOnWebSettings[] = "ios.actuation_on_web";
+
+// List prefs that hold URL patterns where Gemini is explicitly allowed or
+// blocked from acting on web pages.
+inline constexpr char kGeminiActOnWebAllowedForURLs[] =
+    "ios.actuation_on_web_allowed_for_urls";
+inline constexpr char kGeminiActOnWebBlockedForURLs[] =
+    "ios.actuation_on_web_blocked_for_urls";
+
+// An integer pref that holds the policy value for whether Gemini Spark is
+// allowed to connect to Chrome and use auto browse (0 = Enabled,
+// 1 = Disabled). Defaults to 1 (Disabled). Only meaningful for managed
+// profiles; consumers should ignore it when the profile is unmanaged (see
+// GlicEnabling on desktop).
+inline constexpr char kGeminiSparkSettings[] = "ios.gemini_spark_settings";
 
 // An integer determining the enabled status of Gen Ai by policy.
 // 0 or 1 means all covered generative AI features are enabled, while 2 means
@@ -894,6 +1012,44 @@ inline constexpr char kCrossPlatformPromosIOS16thActiveDay[] =
 // A time pref to remember the last time the "active day" feature engagement
 // tracker event was fired.
 inline constexpr char kLastRecordedActiveDay[] = "ios.last_recorded_active_day";
+
+// Integer preference holding the number of active days recorded in the past
+// 28-day window during session metrics logging.
+inline constexpr char kLastRecordedActiveDaysInPast28Days[] =
+    "ios.last_recorded_active_days_in_past_28_days";
+
+// Mapping from UISceneSession identifiers to SceneState identifiers.
+inline constexpr char kSceneSessionIdentifierMap[] =
+    "ios.multiwindow.scene_session_identifiers";
+
+// Identifier of the last SceneState connected.
+inline constexpr char kLastConnectedSceneIdentifier[] =
+    "ios.multiwindow.last_connect_scene_identifier";
+
+// Timestamp tracking the last time the geolocation system settings prompt was
+// displayed when iOS app-level location authorization is denied. Stored in
+// LocalState since iOS location permission is an app-level setting shared
+// across all profiles.
+inline constexpr char kIosGeolocationSystemPromptLastShownTime[] =
+    "ios.geolocation.system_prompt_last_shown_time";
+
+// Earliest time at which device authorization keys may be silently fetched
+// again (at startup or sign-in) for the primary account, after failed fetches.
+// Cleared once a fetch succeeds and whenever the primary account changes.
+inline constexpr char kDeviceAuthorizationStartupFetchNextTime[] =
+    "ios.device_authorization.startup_fetch_next_time";
+
+// Current backoff after failed silent fetches of device authorization keys for
+// the primary account. Cleared along with
+// `kDeviceAuthorizationStartupFetchNextTime`.
+inline constexpr char kDeviceAuthorizationStartupFetchBackoff[] =
+    "ios.device_authorization.startup_fetch_backoff";
+
+// Boolean pref indicating whether the Universal Opt-Out error toast has been
+// displayed. Stored in Profile prefs so the toast is only displayed once across
+// scenes and sessions per profile until reset.
+inline constexpr char kUniversalOptOutErrorToastShown[] =
+    "ios.universal_optout.error_toast_shown";
 
 inline constexpr char kJatterAlwaysAllowPersonalization[] = "jatter.always_allow_personalization";
 inline constexpr char kJatterShowPlusUpgradeOnStartup[] = "jatter.show_plus_upgrade_on_startup";

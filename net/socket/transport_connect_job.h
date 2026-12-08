@@ -21,8 +21,10 @@
 #include "net/base/host_port_pair.h"
 #include "net/base/net_export.h"
 #include "net/base/network_anonymization_key.h"
+#include "net/base/network_handle.h"
 #include "net/dns/host_resolver.h"
 #include "net/dns/public/host_resolver_results.h"
+#include "net/dns/public/resolution_details.h"
 #include "net/dns/public/resolve_error_info.h"
 #include "net/dns/public/secure_dns_policy.h"
 #include "net/socket/connect_job.h"
@@ -54,6 +56,7 @@ class NET_EXPORT_PRIVATE TransportSocketParams
   TransportSocketParams(Endpoint destination,
                         NetworkAnonymizationKey network_anonymization_key,
                         SecureDnsPolicy secure_dns_policy,
+                        handles::NetworkHandle target_network,
                         OnHostResolutionCallback host_resolution_callback,
                         base::flat_set<std::string> supported_alpns);
 
@@ -65,6 +68,7 @@ class NET_EXPORT_PRIVATE TransportSocketParams
     return network_anonymization_key_;
   }
   SecureDnsPolicy secure_dns_policy() const { return secure_dns_policy_; }
+  handles::NetworkHandle target_network() const { return target_network_; }
   const OnHostResolutionCallback& host_resolution_callback() const {
     return host_resolution_callback_;
   }
@@ -79,6 +83,7 @@ class NET_EXPORT_PRIVATE TransportSocketParams
   const Endpoint destination_;
   const NetworkAnonymizationKey network_anonymization_key_;
   const SecureDnsPolicy secure_dns_policy_;
+  const handles::NetworkHandle target_network_;
   const OnHostResolutionCallback host_resolution_callback_;
   const base::flat_set<std::string> supported_alpns_;
 };
@@ -125,15 +130,11 @@ class NET_EXPORT_PRIVATE TransportConnectJob : public ConnectJob {
   // In cases where both IPv6 and IPv4 addresses were returned from DNS,
   // TransportConnectJobs will start a second connection attempt to just the
   // IPv4 addresses after this much time. (This is "Happy Eyeballs".)
-  //
-  // TODO(willchan): Base this off RTT instead of statically setting it. Note we
-  // choose a timeout that is different from the backup connect job timer so
-  // they don't synchronize.
   static constexpr base::TimeDelta kIPv6FallbackTime = base::Milliseconds(300);
 
   struct NET_EXPORT_PRIVATE EndpointResultOverride {
     EndpointResultOverride(HostResolverEndpointResult result,
-                           std::set<std::string> dns_aliases);
+                           base::flat_set<std::string> dns_aliases);
     EndpointResultOverride(EndpointResultOverride&&);
     EndpointResultOverride(const EndpointResultOverride&);
     ~EndpointResultOverride();
@@ -141,7 +142,7 @@ class NET_EXPORT_PRIVATE TransportConnectJob : public ConnectJob {
     EndpointResultOverride& operator=(const EndpointResultOverride&) = default;
 
     HostResolverEndpointResult result;
-    std::set<std::string> dns_aliases;
+    base::flat_set<std::string> dns_aliases;
   };
 
   TransportConnectJob(RequestPriority priority,
@@ -165,6 +166,7 @@ class NET_EXPORT_PRIVATE TransportConnectJob : public ConnectJob {
   ResolveErrorInfo GetResolveErrorInfo() const override;
   std::optional<HostResolverEndpointResult> GetHostResolverEndpointResult()
       const override;
+  std::optional<ResolutionDetails> GetResolutionDetails() const override;
 
   static base::TimeDelta ConnectionTimeout();
 
@@ -230,7 +232,7 @@ class NET_EXPORT_PRIVATE TransportConnectJob : public ConnectJob {
   std::unique_ptr<HostResolver::ResolveHostRequest> request_;
   std::vector<HostResolverEndpointResult> endpoint_results_;
   size_t current_endpoint_result_ = 0;
-  std::set<std::string> dns_aliases_;
+  base::flat_set<std::string> dns_aliases_;
   bool has_dns_override_ = false;
 
   State next_state_ = STATE_NONE;
@@ -246,6 +248,7 @@ class NET_EXPORT_PRIVATE TransportConnectJob : public ConnectJob {
   base::OneShotTimer fallback_timer_;
 
   ResolveErrorInfo resolve_error_info_;
+  std::optional<ResolutionDetails> resolution_details_;
   ConnectionAttempts connection_attempts_;
 
   base::WeakPtrFactory<TransportConnectJob> weak_ptr_factory_{this};

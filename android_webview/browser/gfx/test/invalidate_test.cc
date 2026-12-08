@@ -2,6 +2,8 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+#include <string>
+
 #include "android_webview/browser/gfx/begin_frame_source_webview.h"
 #include "android_webview/browser/gfx/gpu_service_webview.h"
 #include "android_webview/browser/gfx/hardware_renderer.h"
@@ -10,8 +12,10 @@
 #include "android_webview/browser/gfx/root_frame_sink_proxy.h"
 #include "android_webview/browser/gfx/scoped_app_gl_state_restore.h"
 #include "android_webview/browser/gfx/task_queue_webview.h"
+#include "android_webview/browser/gfx/test/fake_hwui_gl_context.h"
 #include "android_webview/browser/gfx/viz_compositor_thread_runner_webview.h"
 #include "base/notreached.h"
+#include "base/system/sys_info.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/test/task_environment.h"
 #include "base/time/time.h"
@@ -301,6 +305,13 @@ enum class BeginFrameAckType {
   kManual
 };
 
+bool IsAndroidEmulator() {
+  const std::string hardware = base::SysInfo::GetAndroidHardware();
+  const std::string hardware_egl = base::SysInfo::GetAndroidHardwareEGL();
+  return hardware == "ranchu" || hardware == "cutf_cvm" ||
+         hardware_egl == "emulation" || hardware_egl == "swiftshader";
+}
+
 class InvalidateTest
     : public testing::TestWithParam<testing::tuple<PerFrameFlag,
                                                    PerFrameFlag,
@@ -309,8 +320,19 @@ class InvalidateTest
       public viz::ExternalBeginFrameSourceClient,
       public RootFrameSinkProxyClient {
  public:
-  InvalidateTest()
-      : task_environment_(std::make_unique<base::test::TaskEnvironment>()) {
+  InvalidateTest() = default;
+
+  void SetUp() override {
+    if (IsAndroidEmulator()) {
+      // TODO(https://crbug.com/578570265): Re-enable on emulators once ANGLE
+      // external context state sync is lazy (https://crrev.com/c/8669205,
+      // https://crrev.com/c/8669206).
+      GTEST_SKIP()
+          << "Skipping on Android emulator due to slow ANGLE external context "
+             "state sync (https://crbug.com/578570265).";
+    }
+
+    task_environment_ = std::make_unique<base::test::TaskEnvironment>();
     TaskQueueWebView::GetInstance()->ResetRenderThreadForTesting();
     begin_frame_source_ = std::make_unique<viz::ExternalBeginFrameSource>(this);
     root_frame_sink_proxy_ = std::make_unique<RootFrameSinkProxy>(
@@ -326,27 +348,25 @@ class InvalidateTest
     // explicitly.
     render_thread_manager_ = std::make_unique<RenderThreadManager>(
         base::SingleThreadTaskRunner::GetCurrentDefault());
-    surface_ = gl::init::CreateOffscreenGLSurface(gl::GetDefaultDisplayEGL(),
-                                                  gfx::Size(100, 100));
-    DCHECK(surface_);
-    DCHECK(surface_->GetHandle());
-    context_ = gl::init::CreateGLContext(nullptr, surface_.get(),
-                                         gl::GLContextAttribs());
-    DCHECK(context_);
 
-    context_->MakeCurrent(surface_.get());
+    gl_context_.CreateOffscreenContext(100, 100);
+    gl_context_.MakeCurrent();
+
     render_thread_manager_->SetRootFrameSinkGetterForTesting(
         root_frame_sink_proxy_->GetRootFrameSinkCallback());
   }
 
   ~InvalidateTest() override {
+    if (!render_thread_manager_) {
+      return;
+    }
     VizCompositorThreadRunnerWebView::GetInstance()->PostTaskAndBlock(
         FROM_HERE, base::BindOnce(
                        [](std::unique_ptr<VizClient> client) {
                          // `client` leaves scope.
                        },
                        std::move(client_)));
-    render_thread_manager_->DestroyHardwareRendererOnRT(false);
+    render_thread_manager_->DestroyHardwareRendererOnRT();
     TaskQueueWebView::GetInstance()->ResetRenderThreadForTesting();
   }
 
@@ -646,8 +666,7 @@ class InvalidateTest
   std::unique_ptr<RootFrameSinkProxy> root_frame_sink_proxy_;
 
   std::unique_ptr<RenderThreadManager> render_thread_manager_;
-  scoped_refptr<gl::GLSurface> surface_;
-  scoped_refptr<gl::GLContext> context_;
+  FakeHWUIGLContext gl_context_;
 
   std::unique_ptr<VizClient> client_;
   viz::ParentLocalSurfaceIdAllocator root_local_surface_id_allocator_;

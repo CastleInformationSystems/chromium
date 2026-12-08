@@ -5,21 +5,39 @@
 #import "ios/chrome/browser/autofill/model/autofill_ai_util.h"
 
 #import "base/strings/string_util.h"
+#import "components/account_settings/account_setting_service.h"
+#import "components/autofill/core/browser/at_memory/at_memory_enablement_util.h"
+#import "components/autofill/core/browser/data_manager/autofill_ai/entity_data_manager.h"
 #import "components/autofill/core/browser/data_model/autofill_ai/entity_type_names.h"
-#import "components/autofill/core/browser/permissions/autofill_ai/autofill_ai_permission_utils.h"
-#import "components/autofill/core/browser/webdata/account_settings/account_setting_service.h"
+#import "components/autofill/core/browser/foundations/autofill_client.h"
+#import "components/autofill/core/browser/integrators/personal_context/personal_context_autofill_util.h"
+#import "components/autofill/core/browser/permissions/autofill_ai/autofill_ai_permission_util.h"
+#import "components/autofill/core/common/autofill_features.h"
+#import "components/autofill/core/common/autofill_prefs.h"
+#import "components/personal_context/core/personal_context_eligibility_service.h"
+#import "components/personal_context/core/personal_context_types.h"
+#import "components/personal_context/first_run/personal_context_first_run_service.h"
+#import "components/subscription_eligibility/subscription_eligibility_service.h"
 #import "components/variations/service/variations_service.h"
-#import "ios/chrome/browser/autofill/model/ios_account_setting_service_factory.h"
+#import "ios/chrome/browser/account_settings/model/ios_account_setting_service_factory.h"
 #import "ios/chrome/browser/autofill/model/ios_autofill_entity_data_manager_factory.h"
+#import "ios/chrome/browser/intelligence/bwg/utils/gemini_constants.h"
+#import "ios/chrome/browser/intelligence/bwg/utils/gemini_prefs.h"
 #import "ios/chrome/browser/metrics/model/google_groups_manager_factory.h"
+#import "ios/chrome/browser/personal_context/model/ios_personal_context_eligibility_service_factory.h"
+#import "ios/chrome/browser/personal_context/model/ios_personal_context_first_run_service_factory.h"
 #import "ios/chrome/browser/shared/model/application_context/application_context.h"
 #import "ios/chrome/browser/shared/model/profile/profile_ios.h"
 #import "ios/chrome/browser/shared/ui/symbols/symbols.h"
 #import "ios/chrome/browser/signin/model/identity_manager_factory.h"
+#import "ios/chrome/browser/subscription_eligibility/model/subscription_eligibility_service_factory.h"
 #import "ios/chrome/browser/sync/model/sync_service_factory.h"
 #import "ios/chrome/common/ui/colors/semantic_color_names.h"
 
 namespace autofill {
+
+using personal_context::PersonalContextEligibilityService;
+using personal_context::PersonalContextEligibilityState;
 
 const std::string GetCountryCodeFromVariations() {
   variations::VariationsService* variations_service =
@@ -30,13 +48,17 @@ const std::string GetCountryCodeFromVariations() {
 }
 
 bool IsWalletPublicPassStorageEnabled(ProfileIOS* profile) {
-  AccountSettingService* setting_service =
+  account_settings::AccountSettingService* setting_service =
       IOSAccountSettingServiceFactory::GetForProfile(profile);
   return setting_service &&
-         setting_service->IsWalletPrivacyContextualSurfacingEnabled();
+         setting_service
+             ->GetBoolean(account_settings::kWalletPrivacyContextualSurfacing)
+             .value_or(false);
 }
 
-bool CanPerformAutofillAiAction(ProfileIOS* profile, AutofillAiAction action) {
+bool CanPerformAutofillAiAction(ProfileIOS* profile,
+                                AutofillAiAction action,
+                                std::optional<EntityType> entity_type) {
   EntityDataManager* entity_data_manager =
       IOSAutofillEntityDataManagerFactory::GetForProfile(profile);
   if (!entity_data_manager) {
@@ -61,62 +83,83 @@ bool CanPerformAutofillAiAction(ProfileIOS* profile, AutofillAiAction action) {
   // for Bling since the management of data is done in Settings, which is not
   // in Incognito. No save. No model inference on forms. Therefore, there will
   // be no sync service if the profile is an Incognito profile.
+
+  PersonalContextEligibilityService* personal_context_eligibility_service =
+      IOSPersonalContextEligibilityServiceFactory::GetForProfile(profile);
+  const PersonalContextEligibilityState personal_context_eligibility_state =
+      personal_context_eligibility_service
+          ? personal_context_eligibility_service->GetEligibilityState()
+          : PersonalContextEligibilityState::kDisabledNotEligible;
+
   return MayPerformAutofillAiAction(
       GoogleGroupsManagerFactory::GetForProfile(profile->GetOriginalProfile()),
       profile->GetPrefs(), entity_data_manager,
       IdentityManagerFactory::GetForProfile(profile->GetOriginalProfile()),
       SyncServiceFactory::GetForProfile(profile),
       IsWalletPublicPassStorageEnabled(profile), profile->IsOffTheRecord(),
-      GeoIpCountryCode(GetCountryCodeFromVariations()), action);
+      GeoIpCountryCode(GetCountryCodeFromVariations()),
+      personal_context_eligibility_state, action, entity_type);
 }
 
-UIImage* DefaultIconForAutofillAiEntityType(EntityTypeName entity_type_name,
-                                            CGFloat symbol_point_size) {
-  NSString* symbol_name = nil;
-  switch (entity_type_name) {
-    case EntityTypeName::kPassport:
-      return SymbolWithPalette(
-          CustomSymbolWithPointSize(kPassportSymbol, symbol_point_size), @[
-            [UIColor colorNamed:kTextPrimaryColor],
-          ]);
-    case EntityTypeName::kDriversLicense:
-    case EntityTypeName::kNationalIdCard:
-      symbol_name = kPersonTextRectangleSymbol;
-      break;
-    case EntityTypeName::kVehicle:
-      symbol_name = kCarSymbol;
-      break;
-    case EntityTypeName::kKnownTravelerNumber:
-    case EntityTypeName::kRedressNumber:
-      symbol_name = kPersonFillCheckmarkSymbol;
-      break;
-    case EntityTypeName::kFlightReservation:
-      if (@available(iOS 26, *)) {
-        symbol_name = kAirplaneUpRightSymbol;
-      } else {
-        symbol_name = kAirplaneSymbol;
-      }
-      break;
-    default:
-      return nil;
+bool IsAmbientAutofillEnabled(ProfileIOS* profile) {
+  CHECK(profile);
+  if (profile->IsOffTheRecord()) {
+    return false;
   }
 
-  return SymbolWithPalette(
-      DefaultSymbolWithPointSize(symbol_name, symbol_point_size), @[
-        [UIColor colorNamed:kTextPrimaryColor],
-      ]);
+  // Check Gemini First Run state before any pcontext features.
+  const PrefService* prefs = profile->GetPrefs();
+  if (!prefs || !gemini::DidUserConsentToGemini(prefs)) {
+    return false;
+  }
+
+  return CanPerformAutofillAiAction(profile,
+                                    AutofillAiAction::kAmbientAutofill);
+}
+
+bool IsAmbientAutofillFeatureEnabled() {
+  return base::FeatureList::IsEnabled(features::kAutofillAmbientAutofill);
+}
+
+bool IsAutofillShoppingEnabled() {
+  return IsAmbientAutofillFeatureEnabled() ||
+         base::FeatureList::IsEnabled(features::kAutofillAiWalletShopping);
+}
+
+bool IsAutofillAtMemoryEnabled() {
+  return base::FeatureList::IsEnabled(features::kAutofillAtMemory);
+}
+
+bool IsAutofillAtMemorySearchUIEnabled(const AutofillClient* client) {
+  if (!client || !IsAutofillAtMemoryEnabled()) {
+    return false;
+  }
+
+  // Check Gemini First Run state before any pcontext features.
+  const PrefService* prefs = client->GetPrefs();
+  if (!prefs || !gemini::DidUserConsentToGemini(prefs)) {
+    return false;
+  }
+
+  return MayPerformAtMemoryAction(AtMemoryAction::kTriggerSearchUI, *client);
 }
 
 bool IsEnhancedAutofillEnabled(ProfileIOS* profile) {
   ProfileIOS* original_profile = profile->GetOriginalProfile();
-  return autofill::GetAutofillAiOptInStatus(
+  return GetAutofillAiOptInStatus(
       original_profile->GetPrefs(),
       IdentityManagerFactory::GetForProfile(original_profile));
 }
 
+const char* GetAutofillAiOptInPreferenceKeyName() {
+  return base::FeatureList::IsEnabled(features::kAutofillAiUsePrivateAi)
+             ? prefs::kAutofillAiPrivateInferenceOptInStatus
+             : prefs::kAutofillAiOptInStatus;
+}
+
 void SetEnhancedAutofillEnabled(ProfileIOS* profile, bool enabled) {
   ProfileIOS* original_profile = profile->GetOriginalProfile();
-  autofill::SetAutofillAiOptInStatus(
+  SetAutofillAiOptInStatus(
       GoogleGroupsManagerFactory::GetForProfile(original_profile),
       original_profile->GetPrefs(),
       IOSAutofillEntityDataManagerFactory::GetForProfile(original_profile),
@@ -125,8 +168,51 @@ void SetEnhancedAutofillEnabled(ProfileIOS* profile, bool enabled) {
       IsWalletPublicPassStorageEnabled(original_profile),
       original_profile->IsOffTheRecord(),
       GeoIpCountryCode(GetCountryCodeFromVariations()),
-      enabled ? autofill::AutofillAiOptInStatus::kOptedIn
-              : autofill::AutofillAiOptInStatus::kOptedOut);
+      PersonalContextEligibilityState::kDisabledNotEligible,
+      enabled ? AutofillAiOptInStatus::kOptedIn
+              : AutofillAiOptInStatus::kOptedOut);
+}
+
+base::optional_ref<const EntityInstance> GetEntityInstance(
+    ProfileIOS* profile,
+    const Suggestion::Payload& payload) {
+  if (!profile) {
+    return std::nullopt;
+  }
+
+  if (!std::holds_alternative<Suggestion::AutofillAiPayload>(payload)) {
+    return std::nullopt;
+  }
+
+  const std::string guid =
+      std::get<Suggestion::AutofillAiPayload>(payload).guid.value();
+
+  if (guid.empty()) {
+    return std::nullopt;
+  }
+
+  EntityDataManager* edm =
+      IOSAutofillEntityDataManagerFactory::GetForProfile(profile);
+  if (!edm) {
+    return std::nullopt;
+  }
+
+  return edm->GetEntityInstance(
+      EntityInstance::EntityId(base::Uuid::ParseCaseInsensitive(guid)));
+}
+
+bool ShouldShowPersonalContextAutofillSetting(ProfileIOS* profile) {
+  CHECK(profile);
+  return ShouldShowPersonalContextAutofillSetting(
+      GoogleGroupsManagerFactory::GetForProfile(profile->GetOriginalProfile()),
+      profile->GetPrefs(),
+      IOSAutofillEntityDataManagerFactory::GetForProfile(profile),
+      IdentityManagerFactory::GetForProfile(profile->GetOriginalProfile()),
+      SyncServiceFactory::GetForProfile(profile),
+      IsWalletPublicPassStorageEnabled(profile), profile->IsOffTheRecord(),
+      GeoIpCountryCode(GetCountryCodeFromVariations()),
+      IOSPersonalContextEligibilityServiceFactory::GetForProfile(profile),
+      SubscriptionEligibilityServiceFactory::GetForProfile(profile));
 }
 
 }  // namespace autofill

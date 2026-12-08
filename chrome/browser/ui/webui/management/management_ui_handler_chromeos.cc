@@ -15,7 +15,6 @@
 #include "chrome/browser/ash/floating_sso/floating_sso_service_factory.h"
 #include "chrome/browser/ash/floating_workspace/floating_workspace_util.h"
 #include "chrome/browser/ash/net/secure_dns_manager.h"
-#include "chrome/browser/ash/plugin_vm/plugin_vm_pref_names.h"
 #include "chrome/browser/ash/policy/core/browser_policy_connector_ash.h"
 #include "chrome/browser/ash/policy/core/device_cloud_policy_manager_ash.h"
 #include "chrome/browser/ash/policy/handlers/minimum_version_policy_handler.h"
@@ -25,24 +24,20 @@
 #include "chrome/browser/ash/policy/status_collector/status_collector.h"
 #include "chrome/browser/ash/policy/uploading/status_uploader.h"
 #include "chrome/browser/ash/policy/uploading/system_log_uploader.h"
-#include "chrome/browser/ash/profiles/profile_helper.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/browser_process_platform_part_ash.h"
 #include "chrome/browser/chromeos/policy/dlp/dlp_rules_manager.h"
 #include "chrome/browser/chromeos/policy/dlp/dlp_rules_manager_factory.h"
 #include "chrome/browser/chromeos/reporting/metric_reporting_prefs.h"
 #include "chrome/browser/enterprise/browser_management/management_service_factory.h"
-#include "chrome/browser/enterprise/reporting/prefs.h"
+#include "components/enterprise/browser/reporting/prefs.h"
 #include "chrome/browser/net/stub_resolver_config_reader.h"
 #include "chrome/browser/net/system_network_context_manager.h"
 #include "chrome/browser/policy/networking/policy_cert_service.h"
 #include "chrome/browser/policy/networking/policy_cert_service_factory.h"
 #include "chrome/browser/profiles/profile.h"
-#include "chrome/browser/ui/managed_ui.h"
 #include "chrome/browser/ui/webui/management/management_ui_constants.h"
 #include "chrome/browser/ui/webui/management/management_ui_handler_chromeos.h"
-#include "chrome/common/pref_names.h"
-#include "chrome/grit/branded_strings.h"
 #include "chromeos/ash/components/browser_context_helper/browser_context_helper.h"
 #include "chromeos/ash/components/network/network_state_handler.h"
 #include "chromeos/ash/components/network/proxy/proxy_config_handler.h"
@@ -216,7 +211,7 @@ void AddDeviceReportingInfo(base::ListValue* report_sources,
                                        &device_report_xdr_events);
   if (collector->IsReportingActivityTimes() || report_device_peripherals ||
       report_audio_status || device_report_xdr_events ||
-      profile->GetPrefs()->GetBoolean(::prefs::kInsightsExtensionEnabled)) {
+      profile->GetPrefs()->GetBoolean(ash::prefs::kInsightsExtensionEnabled)) {
     AddDeviceReportingElement(report_sources, kManagementReportActivityTimes,
                               DeviceReportingType::kDeviceActivity);
   } else {
@@ -226,7 +221,7 @@ void AddDeviceReportingInfo(base::ListValue* report_sources,
     }
   }
   if (collector->IsReportingNetworkData() ||
-      profile->GetPrefs()->GetBoolean(::prefs::kInsightsExtensionEnabled)) {
+      profile->GetPrefs()->GetBoolean(ash::prefs::kInsightsExtensionEnabled)) {
     AddDeviceReportingElement(report_sources, kManagementReportNetworkData,
                               DeviceReportingType::kDevice);
   }
@@ -468,11 +463,6 @@ void ManagementUIHandlerChromeOS::RegisterMessages() {
           &ManagementUIHandlerChromeOS::HandleGetDeviceReportingInfo,
           base::Unretained(this)));
   web_ui()->RegisterMessageCallback(
-      "getPluginVmDataCollectionStatus",
-      base::BindRepeating(
-          &ManagementUIHandlerChromeOS::HandleGetPluginVmDataCollectionStatus,
-          base::Unretained(this)));
-  web_ui()->RegisterMessageCallback(
       "getFilesUploadToCloudInfo",
       base::BindRepeating(
           &ManagementUIHandlerChromeOS::HandleGetFilesUploadToCloudInfo,
@@ -639,16 +629,6 @@ void ManagementUIHandlerChromeOS::AddDeskSyncNotice(Profile* profile,
   response->Set("showCookiesNoticeForDeskSync", IsFloatingSsoEnabled(profile));
 }
 
-void ManagementUIHandlerChromeOS::RegisterPrefChange(
-    PrefChangeRegistrar& pref_registrar) {
-  ManagementUIHandler::RegisterPrefChange(pref_registrar);
-  pref_registrar.Add(
-      plugin_vm::prefs::kPluginVmDataCollectionAllowed,
-      base::BindRepeating(
-          &ManagementUIHandlerChromeOS::NotifyPluginVmDataCollectionUpdated,
-          base::Unretained(this)));
-}
-
 base::DictValue ManagementUIHandlerChromeOS::GetContextualManagedData(
     Profile* profile) {
   std::string enterprise_manager = GetDeviceManager();
@@ -760,13 +740,6 @@ void ManagementUIHandlerChromeOS::OnFetchComplete(const GURL& url,
   FireWebUIListener("managed_data_changed");
 }
 
-void ManagementUIHandlerChromeOS::NotifyPluginVmDataCollectionUpdated() {
-  FireWebUIListener(
-      "plugin-vm-data-collection-updated",
-      base::Value(Profile::FromWebUI(web_ui())->GetPrefs()->GetBoolean(
-          plugin_vm::prefs::kPluginVmDataCollectionAllowed)));
-}
-
 void ManagementUIHandlerChromeOS::GetManagementStatus(
     Profile* profile,
     base::DictValue* status) const {
@@ -781,8 +754,11 @@ void ManagementUIHandlerChromeOS::GetManagementStatus(
   std::string account_manager = GetAccountManager(profile);
   auto* primary_user = user_manager::UserManager::Get()->GetPrimaryUser();
   auto* primary_profile =
-      primary_user ? ash::ProfileHelper::Get()->GetProfileByUser(primary_user)
-                   : nullptr;
+      primary_user
+          ? Profile::FromBrowserContext(
+                ash::BrowserContextHelper::Get()->GetBrowserContextByUser(
+                    primary_user))
+          : nullptr;
   const bool primary_user_managed =
       primary_profile ? IsProfileManaged(primary_profile) : false;
 
@@ -939,17 +915,6 @@ void ManagementUIHandlerChromeOS::HandleGetDeviceReportingInfo(
   base::ListValue report_sources = GetDeviceReportingInfo(
       GetDeviceCloudPolicyManager(), Profile::FromWebUI(web_ui()));
   ResolveJavascriptCallback(args[0] /* callback_id */, report_sources);
-}
-
-void ManagementUIHandlerChromeOS::HandleGetPluginVmDataCollectionStatus(
-    const base::ListValue& args) {
-  CHECK_EQ(1U, args.size());
-  base::Value plugin_vm_data_collection_enabled(
-      Profile::FromWebUI(web_ui())->GetPrefs()->GetBoolean(
-          plugin_vm::prefs::kPluginVmDataCollectionAllowed));
-  AllowJavascript();
-  ResolveJavascriptCallback(args[0] /* callback_id */,
-                            plugin_vm_data_collection_enabled);
 }
 
 std::unique_ptr<ManagementUIHandler> ManagementUIHandler::Create(

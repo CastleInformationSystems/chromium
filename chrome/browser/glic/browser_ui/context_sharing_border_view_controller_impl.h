@@ -19,11 +19,11 @@
 #include "chrome/browser/glic/public/context/glic_sharing_manager.h"
 #include "chrome/browser/glic/public/glic_keyed_service.h"
 #include "chrome/browser/glic/public/glic_keyed_service_factory.h"
-#include "chrome/browser/glic/widget/glic_window_controller.h"
+#include "chrome/browser/glic/public/service/glic_instance_coordinator.h"
 #include "components/tabs/public/tab_interface.h"
 #include "ui/views/view_observer.h"
 
-class Browser;
+class BrowserWindowInterface;
 class ContentsWebView;
 
 namespace content {
@@ -47,9 +47,8 @@ class ContextSharingBorderViewControllerImpl
   // ContextSharingBorderViewController overrides:
   void Initialize(ContextSharingBorderView* border_view,
                   ContentsWebView* contents_web_view,
-                  Browser* browser) override;
+                  BrowserWindowInterface* browser) override;
   ContentsWebView* contents_web_view() override;
-  bool IsSidePanelOpen() const override;
 
  private:
   // Called when the focused tab changes with the focused tab data object.
@@ -85,7 +84,7 @@ class ContextSharingBorderViewControllerImpl
 
   void UpdateBorderView(UpdateBorderReason reason);
 
-  bool IsGlicWindowShowing() const;
+  bool IsAnyGlicPanelShowing() const;
 
   bool IsTabInCurrentView(const content::WebContents* tab) const;
 

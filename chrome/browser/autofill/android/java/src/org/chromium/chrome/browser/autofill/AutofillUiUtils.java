@@ -55,6 +55,7 @@ import org.chromium.base.ApiCompatibilityUtils;
 import org.chromium.base.Callback;
 import org.chromium.base.CommandLine;
 import org.chromium.base.ContextUtils;
+import org.chromium.build.annotations.Contract;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
@@ -97,7 +98,7 @@ public class AutofillUiUtils {
     }
 
     // 200ms is chosen small enough not to be detectable to human eye, but big
-    // enough for to avoid any race conditions on modern machines.
+    // enough to avoid any race conditions on modern machines.
     private static final int TOOLTIP_DEFERRED_PERIOD_MS = 200;
     public static final int EXPIRATION_FIELDS_LENGTH = 2;
 
@@ -280,7 +281,7 @@ public class AutofillUiUtils {
      * Show Tooltip UI.
      *
      * @param context Context required to get resources.
-     * @param popup {@PopupWindow} that shows tooltip UI.
+     * @param popup {@link PopupWindow} that shows tooltip UI.
      * @param text Text to be shown in tool tip UI.
      * @param offsetProvider Interface to provide the X and Y offsets.
      * @param anchorView Anchor view under which tooltip popup has to be shown
@@ -584,8 +585,8 @@ public class AutofillUiUtils {
         inlineTitleIcon.setBounds(
                 /* left= */ 0,
                 /* top= */ 0,
-                /* right */ (int) (scaleFactor * inlineTitleIcon.getIntrinsicWidth()),
-                /* bottom */ (int) (scaleFactor * inlineTitleIcon.getIntrinsicHeight()));
+                /* right= */ (int) (scaleFactor * inlineTitleIcon.getIntrinsicWidth()),
+                /* bottom= */ (int) (scaleFactor * inlineTitleIcon.getIntrinsicHeight()));
         titleWithLogo.setSpan(
                 new ImageSpan(inlineTitleIcon, ImageSpan.ALIGN_CENTER),
                 /* start= */ 0,
@@ -635,7 +636,7 @@ public class AutofillUiUtils {
             }
             spannableStringBuilder.append(text);
             if (i != legalMessageLines.size() - 1) {
-                spannableStringBuilder.append("\n");
+                spannableStringBuilder.append("\n\n");
             }
         }
         return spannableStringBuilder;
@@ -689,16 +690,17 @@ public class AutofillUiUtils {
     }
 
     /**
-     * Always show the Capital One virtual card icon for virtual cards if the card
-     * icon URL is available for the card. Never show the Capital One virtual card
-     * icon for FPAN.
-     * Otherwise, show rich card art.
+     * Always show the Capital One virtual card icon for virtual cards if the card icon URL is
+     * available for the card. Never show the Capital One virtual card icon for FPAN. Otherwise,
+     * show rich card art.
      *
      * @param customIconUrl {@link GURL} for fetching the custom icon.
      * @param isVirtualCard Whether or not the card is a virtual card.
      * @return True if the custom icon should be shown. False otherwise.
      */
-    public static boolean shouldShowCustomIcon(GURL customIconUrl, boolean isVirtualCard) {
+    @Contract("null, _ -> false")
+    public static boolean shouldShowCustomIcon(
+            @Nullable GURL customIconUrl, boolean isVirtualCard) {
         if (customIconUrl == null) {
             return false;
         }

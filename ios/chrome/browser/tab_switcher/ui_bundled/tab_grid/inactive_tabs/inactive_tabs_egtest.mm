@@ -6,9 +6,11 @@
 
 #import "base/strings/sys_string_conversions.h"
 #import "components/strings/grit/components_strings.h"
+#import "ios/chrome/browser/app_bar/ui/app_bar_constants.h"
 #import "ios/chrome/browser/reading_list/ui_bundled/reading_list_app_interface.h"
 #import "ios/chrome/browser/settings/ui_bundled/tabs/tabs_settings_constants.h"
 #import "ios/chrome/browser/shared/model/prefs/pref_names.h"
+#import "ios/chrome/browser/shared/public/features/features.h"
 #import "ios/chrome/browser/tab_switcher/ui_bundled/tab_grid/grid/grid_constants.h"
 #import "ios/chrome/browser/tab_switcher/ui_bundled/tab_grid/inactive_tabs/inactive_tabs_constants.h"
 #import "ios/chrome/browser/tab_switcher/ui_bundled/tab_grid/tab_grid_constants.h"
@@ -122,6 +124,17 @@ id<GREYMatcher> GetMatcherForUserEducationSettingsButton() {
   // Mark the User Education screen as already-seen by default.
   [ChromeEarlGrey setUserDefaultsObject:@YES
                                  forKey:kInactiveTabsUserEducationShownOnceKey];
+  [ChromeEarlGrey
+      removeUserDefaultsObjectForKey:@"ForceInactiveTabsUserEducation"];
+}
+
+- (void)tearDownHelper {
+  [ChromeEarlGrey removeUserDefaultsObjectForKey:@"InactiveTabsTestMode"];
+  [ChromeEarlGrey
+      removeUserDefaultsObjectForKey:kInactiveTabsUserEducationShownOnceKey];
+  [ChromeEarlGrey
+      removeUserDefaultsObjectForKey:@"ForceInactiveTabsUserEducation"];
+  [super tearDownHelper];
 }
 
 // Sets up the EmbeddedTestServer as needed for tests.
@@ -142,6 +155,8 @@ id<GREYMatcher> GetMatcherForUserEducationSettingsButton() {
 
 // Relaunches the app with Inactive Tabs disabled.
 - (void)relaunchAppWithInactiveTabsDisabled {
+  [ChromeEarlGrey setIntegerValue:kInactiveTabsDisabledByUser
+                      forUserPref:prefs::kInactiveTabsTimeThreshold];
   AppLaunchConfiguration config;
   config.relaunch_policy = ForceRelaunchByCleanShutdown;
   [[AppLaunchManager sharedManager] ensureAppLaunchedWithConfiguration:config];
@@ -151,11 +166,7 @@ id<GREYMatcher> GetMatcherForUserEducationSettingsButton() {
 
 // Checks that when Inactive Tabs is not enabled, tabs are not moved to Inactive
 // Tabs.
-// TODO(crbug.com/462071614): Re-enable flaky test. This test is flaky due
-// to devices possibly running under Stage Manager, hence the app never goes
-// in the background. These tests expect the app to be backgrounding, and
-// fail.
-- (void)FLAKY_testInactiveTabDisabled {
+- (void)testInactiveTabDisabled {
   // Create tabs.
   CreateRegularTabs(1, self.testServer);
   GREYAssertTrue([ChromeEarlGrey mainTabCount] == 2,
@@ -186,11 +197,7 @@ id<GREYMatcher> GetMatcherForUserEducationSettingsButton() {
 
 // Checks that when Inactive Tabs is enabled and old tabs are found, the
 // Inactive Tabs button appears in the Tab Grid.
-// TODO(crbug.com/462071614): Re-enable flaky test. This test is flaky due
-// to devices possibly running under Stage Manager, hence the app never goes
-// in the background. These tests expect the app to be backgrounding, and
-// fail.
-- (void)FLAKY_testActiveTabsMoveToInactive {
+- (void)testActiveTabsMoveToInactive {
   // Create tabs.
   CreateRegularTabs(1, self.testServer);
   GREYAssertTrue([ChromeEarlGrey mainTabCount] == 2,
@@ -221,11 +228,7 @@ id<GREYMatcher> GetMatcherForUserEducationSettingsButton() {
 
 // Checks that when there are inactive tabs and the feature is disabled, the
 // Inactive Tabs button no longer appears in the Tab Grid.
-// TODO(crbug.com/462071614): Re-enable flaky test. This test is flaky due
-// to devices possibly running under Stage Manager, hence the app never goes
-// in the background. These tests expect the app to be backgrounding, and
-// fail.
-- (void)FLAKY_testInactiveTabsMoveToActiveWhenDisabling {
+- (void)testInactiveTabsMoveToActiveWhenDisabling {
   // Create tabs.
   CreateRegularTabs(1, self.testServer);
   GREYAssertTrue([ChromeEarlGrey mainTabCount] == 2,
@@ -273,11 +276,7 @@ id<GREYMatcher> GetMatcherForUserEducationSettingsButton() {
 }
 
 // Checks that NTPs are not moved.
-// TODO(crbug.com/462071614): Re-enable flaky test. This test is flaky due
-// to devices possibly running under Stage Manager, hence the app never goes
-// in the background. These tests expect the app to be backgrounding, and
-// fail.
-- (void)FLAKY_testActiveTabsDontMoveNTP {
+- (void)testActiveTabsDontMoveNTP {
   [ChromeEarlGrey openNewTab];
   [ChromeEarlGrey openNewTab];
   [ChromeEarlGrey openNewTab];
@@ -303,11 +302,7 @@ id<GREYMatcher> GetMatcherForUserEducationSettingsButton() {
 }
 
 // Checks that inactive tabs can be found with tab search.
-// TODO(crbug.com/462071614): Re-enable flaky test. This test is flaky due
-// to devices possibly running under Stage Manager, hence the app never goes
-// in the background. These tests expect the app to be backgrounding, and
-// fail.
-- (void)FLAKY_testInactiveTabInTabSearch {
+- (void)testInactiveTabInTabSearch {
   // Create tabs with titles.
   CreateRegularTab(self.testServer, @"Tab1");
   CreateRegularTab(self.testServer, @"Tab2");
@@ -333,11 +328,7 @@ id<GREYMatcher> GetMatcherForUserEducationSettingsButton() {
 }
 
 // Checks that tapping on an inactive tab opens it.
-// TODO(crbug.com/462071614): Re-enable flaky test. This test is flaky due
-// to devices possibly running under Stage Manager, hence the app never goes
-// in the background. These tests expect the app to be backgrounding, and
-// fail.
-- (void)FLAKY_testReactivateInactiveTab {
+- (void)testReactivateInactiveTab {
   CreateRegularTab(self.testServer, @"Tab1");
   [self relaunchAppWithInactiveTabsTestMode];
 
@@ -372,11 +363,7 @@ id<GREYMatcher> GetMatcherForUserEducationSettingsButton() {
 
 // Checks that long-pressing on an inactive tab and closing it works as
 // expected.
-// TODO(crbug.com/462071614): Re-enable flaky test. This test is flaky due
-// to devices possibly running under Stage Manager, hence the app never goes
-// in the background. These tests expect the app to be backgrounding, and
-// fail.
-- (void)FLAKY_testCloseInactiveTabByLongPressing {
+- (void)testCloseInactiveTabByLongPressing {
   CreateRegularTab(self.testServer, @"Tab1");
   [self relaunchAppWithInactiveTabsTestMode];
 
@@ -413,11 +400,7 @@ id<GREYMatcher> GetMatcherForUserEducationSettingsButton() {
 }
 
 // Checks tap on X symbols closes the inactive tab.
-// TODO(crbug.com/462071614): Re-enable flaky test. This test is flaky due
-// to devices possibly running under Stage Manager, hence the app never goes
-// in the background. These tests expect the app to be backgrounding, and
-// fail.
-- (void)FLAKY_testCloseInactiveTabByCellCloseSymbol {
+- (void)testCloseInactiveTabByCellCloseSymbol {
   CreateRegularTab(self.testServer, @"Tab1");
   [self relaunchAppWithInactiveTabsTestMode];
 
@@ -450,11 +433,7 @@ id<GREYMatcher> GetMatcherForUserEducationSettingsButton() {
 
 // Checks that long-pressing on an inactive tab and sharing it opens the share
 // sheet.
-// TODO(crbug.com/462071614): Re-enable flaky test. This test is flaky due
-// to devices possibly running under Stage Manager, hence the app never goes
-// in the background. These tests expect the app to be backgrounding, and
-// fail.
-- (void)FLAKY_testShareInactiveTab {
+- (void)testShareInactiveTab {
   CreateRegularTab(self.testServer, @"Tab1");
   [self relaunchAppWithInactiveTabsTestMode];
 
@@ -495,11 +474,7 @@ id<GREYMatcher> GetMatcherForUserEducationSettingsButton() {
 
 // Checks that long-pressing on an inactive tab and bookmarking it opens the
 // "added bookmark" snackbar.
-// TODO(crbug.com/462071614): Re-enable flaky test. This test is flaky due
-// to devices possibly running under Stage Manager, hence the app never goes
-// in the background. These tests expect the app to be backgrounding, and
-// fail.
-- (void)FLAKY_testBookmarkInactiveTab {
+- (void)testBookmarkInactiveTab {
   CreateRegularTab(self.testServer, @"Tab1");
   [self relaunchAppWithInactiveTabsTestMode];
 
@@ -538,11 +513,7 @@ id<GREYMatcher> GetMatcherForUserEducationSettingsButton() {
 
 // Checks that long-pressing on an inactive tab and adding it to the Reading
 // List opens the "added to Reading List" snackbar.
-// TODO(crbug.com/462071614): Re-enable flaky test. This test is flaky due
-// to devices possibly running under Stage Manager, hence the app never goes
-// in the background. These tests expect the app to be backgrounding, and
-// fail.
-- (void)FLAKY_testAddToReadingListInactiveTab {
+- (void)testAddToReadingListInactiveTab {
   CreateRegularTab(self.testServer, @"Tab1");
   [self relaunchAppWithInactiveTabsTestMode];
   // Clear the Reading List.
@@ -589,11 +560,7 @@ id<GREYMatcher> GetMatcherForUserEducationSettingsButton() {
 
 // Checks that the Close All Inactive button and confirmation dialog work as
 // expected.
-// TODO(crbug.com/462071614): Re-enable flaky test. This test is flaky due
-// to devices possibly running under Stage Manager, hence the app never goes
-// in the background. These tests expect the app to be backgrounding, and
-// fail.
-- (void)FLAKY_testCloseAllInactiveTabs {
+- (void)testCloseAllInactiveTabs {
   // Create tabs.
   CreateRegularTabs(3, self.testServer);
 
@@ -658,11 +625,7 @@ id<GREYMatcher> GetMatcherForUserEducationSettingsButton() {
 
 // Checks that tapping the Settings link from the Inactive Tabs grid preamble
 // opens Inactive Tabs Settings.
-// TODO(crbug.com/462071614): Re-enable flaky test. This test is flaky due
-// to devices possibly running under Stage Manager, hence the app never goes
-// in the background. These tests expect the app to be backgrounding, and
-// fail.
-- (void)FLAKY_testSettingsFromPreamble {
+- (void)testSettingsFromPreamble {
   CreateRegularTabs(1, self.testServer);
   [self relaunchAppWithInactiveTabsTestMode];
 
@@ -702,11 +665,7 @@ id<GREYMatcher> GetMatcherForUserEducationSettingsButton() {
 
 // Checks that changing settings when presented from the Inactive Tabs grid
 // updates the grid, and pops it when there are no inactive tabs anymore.
-// TODO(crbug.com/462071614): Re-enable flaky test. This test is flaky due
-// to devices possibly running under Stage Manager, hence the app never goes
-// in the background. These tests expect the app to be backgrounding, and
-// fail.
-- (void)FLAKY_testSettingsChangesPopsInactiveTabs {
+- (void)testSettingsChangesPopsInactiveTabs {
   CreateRegularTabs(1, self.testServer);
   [self relaunchAppWithInactiveTabsTestMode];
   [ChromeEarlGreyUI openTabGrid];
@@ -747,11 +706,7 @@ id<GREYMatcher> GetMatcherForUserEducationSettingsButton() {
 }
 
 // Checks that changing settings from another window updates the regular grid.
-// TODO(crbug.com/462071614): Re-enable flaky test. This test is flaky due
-// to devices possibly running under Stage Manager, hence the app never goes
-// in the background. These tests expect the app to be backgrounding, and
-// fail.
-- (void)FLAKY_testSettingsChangesInBackgroundUpdates {
+- (void)testSettingsChangesInBackgroundUpdates {
   CreateRegularTabs(1, self.testServer);
   [self relaunchAppWithInactiveTabsTestMode];
   [ChromeEarlGreyUI openTabGrid];
@@ -787,11 +742,7 @@ id<GREYMatcher> GetMatcherForUserEducationSettingsButton() {
 
 // Checks that changing settings from another window updates the grid, and pops
 // it when there are no inactive tabs anymore.
-// TODO(crbug.com/462071614): Re-enable flaky test. This test is flaky due
-// to devices possibly running under Stage Manager, hence the app never goes
-// in the background. These tests expect the app to be backgrounding, and
-// fail.
-- (void)FLAKY_testSettingsChangesInBackgroundPopsInactiveTabs {
+- (void)testSettingsChangesInBackgroundPopsInactiveTabs {
   CreateRegularTabs(1, self.testServer);
   [self relaunchAppWithInactiveTabsTestMode];
   [ChromeEarlGreyUI openTabGrid];
@@ -826,11 +777,7 @@ id<GREYMatcher> GetMatcherForUserEducationSettingsButton() {
 }
 
 // Checks that the count of inactive tabs appears.
-// TODO(crbug.com/462071614): Re-enable flaky test. This test is flaky due
-// to devices possibly running under Stage Manager, hence the app never goes
-// in the background. These tests expect the app to be backgrounding, and
-// fail.
-- (void)FLAKY_testShowCount {
+- (void)testShowCount {
   CreateRegularTabs(3, self.testServer);
 
   [self relaunchAppWithInactiveTabsTestMode];
@@ -847,11 +794,7 @@ id<GREYMatcher> GetMatcherForUserEducationSettingsButton() {
 
 // Checks that the User Education panel only appears the first time Inactive
 // Tabs are opened.
-// TODO(crbug.com/462071614): Re-enable flaky test. This test is flaky due
-// to devices possibly running under Stage Manager, hence the app never goes
-// in the background. These tests expect the app to be backgrounding, and
-// fail.
-- (void)FLAKY_testUserEducationAppearsOnce {
+- (void)testUserEducationAppearsOnce {
   // Reset the User-Education marker.
   [ChromeEarlGrey
       removeUserDefaultsObjectForKey:kInactiveTabsUserEducationShownOnceKey];
@@ -882,12 +825,46 @@ id<GREYMatcher> GetMatcherForUserEducationSettingsButton() {
       assertWithMatcher:grey_nil()];
 }
 
+// Checks that the User Education panel always appears when forced by
+// experimental settings, even after it was already shown once.
+- (void)testUserEducationForced {
+  // Set up one inactive tab.
+  CreateRegularTabs(1, self.testServer);
+  [self relaunchAppWithInactiveTabsTestMode];
+
+  // Reset the User-Education marker and force it via experimental settings.
+  [ChromeEarlGrey
+      removeUserDefaultsObjectForKey:kInactiveTabsUserEducationShownOnceKey];
+  [ChromeEarlGrey setUserDefaultsObject:@YES
+                                 forKey:@"ForceInactiveTabsUserEducation"];
+
+  [ChromeEarlGreyUI openTabGrid];
+
+  // Enter the Inactive Tabs grid.
+  [[EarlGrey selectElementWithMatcher:TabGridInactiveTabsButton()]
+      performAction:grey_tap()];
+
+  // The user education screen is shown on first entry (which also sets
+  // `kInactiveTabsUserEducationShownOnceKey` to YES).
+  [[EarlGrey selectElementWithMatcher:GetMatcherForInactiveTabsUserEducation()]
+      assertWithMatcher:grey_sufficientlyVisible()];
+
+  // Dismiss it, go back and re-enter the Inactive Tabs grid.
+  [[EarlGrey selectElementWithMatcher:GetMatcherForUserEducationDoneButton()]
+      performAction:grey_tap()];
+  [[EarlGrey selectElementWithMatcher:testing::NavigationBarBackButton()]
+      performAction:grey_tap()];
+  [[EarlGrey selectElementWithMatcher:TabGridInactiveTabsButton()]
+      performAction:grey_tap()];
+
+  // The user education screen is shown again despite
+  // `kInactiveTabsUserEducationShownOnceKey` being YES.
+  [[EarlGrey selectElementWithMatcher:GetMatcherForInactiveTabsUserEducation()]
+      assertWithMatcher:grey_sufficientlyVisible()];
+}
+
 // Checks that Settings can be opened from the User Education panel.
-// TODO(crbug.com/462071614): Re-enable flaky test. This test is flaky due
-// to devices possibly running under Stage Manager, hence the app never goes
-// in the background. These tests expect the app to be backgrounding, and
-// fail.
-- (void)FLAKY_testUserEducationOpenSettings {
+- (void)testUserEducationOpenSettings {
   // Reset the User-Education marker.
   [ChromeEarlGrey
       removeUserDefaultsObjectForKey:kInactiveTabsUserEducationShownOnceKey];
@@ -911,6 +888,44 @@ id<GREYMatcher> GetMatcherForUserEducationSettingsButton() {
 
   // Check that Inactive Tabs Settings are open.
   [[EarlGrey selectElementWithMatcher:GetMatcherForInactiveTabsSettings()]
+      assertWithMatcher:grey_sufficientlyVisible()];
+}
+
+// Checks that the bottom bar is positioned above the App Bar in portrait mode
+// when ChromeNextIA is enabled.
+- (void)testBottomBarLayoutWithChromeNextIA {
+  if ([ChromeEarlGrey isIPadIdiom]) {
+    EARL_GREY_TEST_SKIPPED(@"Test not applicable for iPad.");
+  }
+
+  // Create tabs before relaunching with test mode.
+  [ChromeEarlGrey openNewTab];
+  [ChromeEarlGrey loadURL:self.testServer->GetURL("/")];
+
+  AppLaunchConfiguration config;
+  config.relaunch_policy = ForceRelaunchByCleanShutdown;
+  config.additional_args.push_back("-InactiveTabsTestMode");
+  config.additional_args.push_back("true");
+  config.features_enabled.push_back(kChromeNextIa);
+  [[AppLaunchManager sharedManager] ensureAppLaunchedWithConfiguration:config];
+
+  [ChromeEarlGrey waitForInactiveTabCount:1];
+
+  // Open the Tab Grid.
+  [ChromeEarlGreyUI openTabGrid];
+
+  // Enter the Inactive Tabs grid.
+  [[EarlGrey selectElementWithMatcher:TabGridInactiveTabsButton()]
+      performAction:grey_tap()];
+
+  // Verify that the Close All Inactive button is visible.
+  [[EarlGrey selectElementWithMatcher:GetMatcherForCloseAllInactiveButton()]
+      assertWithMatcher:grey_sufficientlyVisible()];
+
+  // Verify that the App Bar is also visible (e.g. the Tab Grid button).
+  id<GREYMatcher> appBarTabGridButton =
+      grey_accessibilityID(kAppBarTabGridButtonIdentifier);
+  [[EarlGrey selectElementWithMatcher:appBarTabGridButton]
       assertWithMatcher:grey_sufficientlyVisible()];
 }
 

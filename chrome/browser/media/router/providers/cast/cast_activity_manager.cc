@@ -15,12 +15,9 @@
 #include "base/functional/callback_helpers.h"
 #include "base/json/json_reader.h"
 #include "base/json/json_writer.h"
-#include "base/metrics/histogram_functions.h"
 #include "base/strings/strcat.h"
-#include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/types/expected_macros.h"
-#include "chrome/browser/media/router/data_decoder_util.h"
 #include "chrome/browser/media/router/media_router_feature.h"
 #include "chrome/browser/media/router/providers/cast/app_activity.h"
 #include "chrome/browser/media/router/providers/cast/cast_media_route_provider_metrics.h"
@@ -97,10 +94,10 @@ CastActivityManager::CastActivityManager(
       logger_(logger),
       debugger_(debugger),
       hash_token_(hash_token) {
-  DCHECK(media_sink_service_);
-  DCHECK(session_tracker_);
-  DCHECK(message_handler_);
-  DCHECK(media_router_);
+  CHECK(media_sink_service_, base::NotFatalUntil::M161);
+  CHECK(session_tracker_, base::NotFatalUntil::M161);
+  CHECK(message_handler_, base::NotFatalUntil::M161);
+  CHECK(media_router_, base::NotFatalUntil::M161);
   message_handler_->AddObserver(this);
   for (const auto& sink_id_session : session_tracker_->GetSessions()) {
     const MediaSinkInternal* sink =
@@ -134,38 +131,26 @@ void CastActivityManager::LaunchSession(
     content::FrameTreeNodeId frame_tree_node_id,
     mojom::MediaRouteProvider::CreateRouteCallback callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  if (cast_source.app_params().empty()) {
-    LaunchSessionParsed(cast_source, sink, presentation_id, origin,
-                        frame_tree_node_id, std::move(callback),
-                        data_decoder::DataDecoder::ValueOrError());
-  } else {
-    GetDataDecoder().ParseJson(
-        cast_source.app_params(),
-        base::BindOnce(&CastActivityManager::LaunchSessionParsed,
-                       weak_ptr_factory_.GetWeakPtr(), cast_source, sink,
-                       presentation_id, origin, frame_tree_node_id,
-                       std::move(callback)));
-  }
-}
 
-void CastActivityManager::LaunchSessionParsed(
-    const CastMediaSource& cast_source,
-    const MediaSinkInternal& sink,
-    const std::string& presentation_id,
-    const url::Origin& origin,
-    content::FrameTreeNodeId frame_tree_node_id,
-    mojom::MediaRouteProvider::CreateRouteCallback callback,
-    data_decoder::DataDecoder::ValueOrError result) {
-  if (!cast_source.app_params().empty() && !result.has_value()) {
-    logger_.get()->LogError(
-        mojom::LogCategory::kRoute, kLoggerComponent,
-        base::StrCat(
-            {"Error parsing JSON data in appParams: ", result.error()}),
-        sink.id(), cast_source.source_id(), presentation_id);
-    std::move(callback).Run(
-        std::nullopt, nullptr, std::string("Invalid JSON Format of appParams"),
-        mojom::RouteRequestResultCode::NO_SUPPORTED_PROVIDER);
-    return;
+  std::optional<base::Value> app_params;
+  if (!cast_source.app_params().empty()) {
+    auto result = base::JSONReader::ReadAndReturnValueWithError(
+        cast_source.app_params(), base::JSON_PARSE_RFC);
+    if (!result.has_value()) {
+      logger_.get()->LogError(
+          mojom::LogCategory::kRoute, kLoggerComponent,
+          base::StrCat({"Error parsing JSON data in appParams: ",
+                        result.error().message}),
+          sink.id(), cast_source.source_id(), presentation_id);
+      std::move(callback).Run(
+          std::nullopt, nullptr,
+          std::string("Invalid JSON Format of appParams"),
+          mojom::RouteRequestResultCode::NO_SUPPORTED_PROVIDER);
+      return;
+    }
+    if (!result->is_none()) {
+      app_params = std::move(*result);
+    }
   }
 
   // If the sink is already associated with a route, then it will be removed
@@ -186,16 +171,8 @@ void CastActivityManager::LaunchSessionParsed(
   route.set_media_sink_name(sink.sink().name());
   route.set_is_connecting(true);
 
-  // We either have a value, or an error, however `LaunchSession` calls this
-  // function is a default constructed `result`, which is supposed to be
-  // ignored.
-  std::optional<base::Value> opt_result = std::nullopt;
-  if (result.has_value() && !result->is_none()) {
-    opt_result = std::move(*result);
-  }
-
   DoLaunchSessionParams params(route, cast_source, sink, origin,
-                               frame_tree_node_id, std::move(opt_result),
+                               frame_tree_node_id, std::move(app_params),
                                std::move(callback));
 
   auto activity_it = FindActivityBySink(sink);
@@ -216,11 +193,6 @@ void CastActivityManager::DoLaunchSession(DoLaunchSessionParams params) {
   const content::FrameTreeNodeId frame_tree_node_id = params.frame_tree_node_id;
   std::string app_id = ChooseAppId(cast_source, params.sink);
   auto app_params = std::move(params.app_params);
-
-  if (IsSiteInitiatedMirroringSource(cast_source.source_id())) {
-    base::UmaHistogramBoolean(kHistogramAudioSender,
-                              cast_source.site_requested_audio_capture());
-  }
 
   cast_source.ContainsStreamingApp()
       ? AddMirroringActivity(route, app_id, frame_tree_node_id,
@@ -262,8 +234,7 @@ AppActivity* CastActivityManager::FindActivityForSessionJoin(
   // We only allow joining by session ID. The Cast SDK uses
   // "cast-session_<Session ID>" as the presentation ID in the reconnect
   // request.
-  if (!base::StartsWith(presentation_id, kCastPresentationIdPrefix,
-                        base::CompareCase::SENSITIVE)) {
+  if (!presentation_id.starts_with(kCastPresentationIdPrefix)) {
     // TODO(crbug.com/1291725): Find session by presentation_id.
     return nullptr;
   }
@@ -467,7 +438,7 @@ void CastActivityManager::TerminateSession(
   CHECK(sink);
 
   // TODO(crbug.com/1291748): Get the real client ID.
-  std::optional<std::string> client_id = std::nullopt;
+  std::optional<std::string> client_id;
 
   activity->SendStopSessionMessageToClients(hash_token_);
   message_handler_->StopSession(
@@ -527,7 +498,9 @@ AppActivity* CastActivityManager::AddAppActivity(const MediaRoute& route,
                                           session_tracker_, logger_.get(),
                                           debugger_.get()));
   auto* const activity_ptr = activity.get();
-  activities_.emplace(route.media_route_id(), std::move(activity));
+  // Use insert_or_assign to avoid Use-After-Free on route ID collision.
+  // See crbug.com/500091052.
+  activities_.insert_or_assign(route.media_route_id(), std::move(activity));
   app_activities_[route.media_route_id()] = activity_ptr;
   return activity_ptr;
 }
@@ -556,7 +529,10 @@ CastActivity* CastActivityManager::AddMirroringActivity(
   activity->BindChannelToServiceReceiver();
   activity->CreateMirroringServiceHost();
   auto* const activity_ptr = activity.get();
-  activities_.emplace(route.media_route_id(), std::move(activity));
+  // Use insert_or_assign to avoid Use-After-Free on route ID collision.
+  // See crbug.com/500091052.
+  activities_.insert_or_assign(route.media_route_id(), std::move(activity));
+  app_activities_.erase(route.media_route_id());
   return activity_ptr;
 }
 
@@ -629,7 +605,8 @@ void CastActivityManager::OnSessionAddedOrUpdated(const MediaSinkInternal& sink,
   }
 
   CastActivity* activity = activity_it->second.get();
-  DCHECK(activity->route().media_sink_id() == sink.sink().id());
+  CHECK(activity->route().media_sink_id() == sink.sink().id(),
+        base::NotFatalUntil::M161);
 
   const auto& existing_session_id = activity->session_id();
 
@@ -727,29 +704,22 @@ cast_channel::ResultCallback CastActivityManager::MakeResultCallbackForRoute(
 
 void CastActivityManager::SendRouteMessage(const std::string& media_route_id,
                                            const std::string& message) {
-  GetDataDecoder().ParseJson(
-      message,
-      base::BindOnce(&CastActivityManager::SendRouteJsonMessage,
-                     weak_ptr_factory_.GetWeakPtr(), media_route_id, message));
-}
+  auto result = base::JSONReader::ReadAndReturnValueWithError(
+      message, base::JSON_PARSE_RFC);
 
-void CastActivityManager::SendRouteJsonMessage(
-    const std::string& media_route_id,
-    const std::string& message,
-    data_decoder::DataDecoder::ValueOrError result) {
   const auto get_activity = [&]()
       -> base::expected<std::pair<CastActivity*, std::string>, std::string> {
     if (!result.has_value()) {
       return base::unexpected(
           "Error parsing JSON data when sending route JSON message: " +
-          result.error());
+          result.error().message);
     }
 
     auto* dict = result->GetIfDict();
     if (!dict) {
       return base::unexpected(
-          "Error parsing JSON data when sending route JSON message: " +
-          result.error());
+          "Error parsing JSON data when sending route JSON message: Not a "
+          "dictionary");
     }
 
     const std::string* const client_id = dict->FindString("clientId");
@@ -920,7 +890,6 @@ void CastActivityManager::HandleLaunchSessionResponse(
 
   mojom::RoutePresentationConnectionPtr presentation_connection;
   const std::string& client_id = cast_source.client_id();
-  std::string app_id = ChooseAppId(cast_source, params.sink);
   const auto channel_id = sink.cast_data().cast_channel_id;
   const auto destination_id = session->destination_id();
   auto media_source = MediaSource(cast_source.source_id());
@@ -1044,7 +1013,7 @@ void CastActivityManager::HandleLaunchSessionResponseMiddleStages(
     DoLaunchSessionParams params,
     const std::string& message,
     cast_channel::LaunchSessionCallbackWrapper* out_callback) {
-  DCHECK(out_callback);
+  CHECK(out_callback, base::NotFatalUntil::M161);
   logger_.get()->LogInfo(mojom::LogCategory::kRoute, kLoggerComponent, message,
                          params.sink.id(), params.cast_source.source_id(),
                          MediaRoute::GetPresentationIdFromMediaRouteId(
@@ -1179,12 +1148,6 @@ CastActivityManager::DoLaunchSessionParams::DoLaunchSessionParams(
   }
 }
 
-void CastActivityManager::AddMirroringActivityForTest(
-    const MediaRoute::Id& route_id,
-    std::unique_ptr<MirroringActivity> mirroring_activity) {
-  activities_.emplace(route_id, std::move(mirroring_activity));
-}
-
 void CastActivityManager::HandleMissingSinkOnJoin(
     mojom::MediaRouteProvider::JoinRouteCallback callback,
     const std::string& sink_id,
@@ -1200,7 +1163,7 @@ void CastActivityManager::HandleMissingSinkOnJoin(
 void CastActivityManager::HandleMissingSessionIdOnJoin(
     mojom::MediaRouteProvider::JoinRouteCallback callback) {
   // This should never happen, but it looks like maybe it does.  See
-  // crbug.com/1114067.
+  // crbug.com/40710607.
   NOTREACHED();
 }
 

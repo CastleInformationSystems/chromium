@@ -11,6 +11,7 @@ import "services/viz/public/mojom/compositing/offset_tag.mojom";
 import "services/viz/public/mojom/compositing/frame_deadline.mojom";
 import "services/viz/public/mojom/compositing/frame_interval_inputs.mojom";
 import "services/viz/public/mojom/compositing/region_capture_bounds.mojom";
+import "services/viz/public/mojom/compositing/tracked_element_rects.mojom";
 import "services/viz/public/mojom/compositing/trees_in_viz_timing.mojom";
 import "services/viz/public/mojom/compositing/selection.mojom";
 import "services/viz/public/mojom/compositing/surface_id.mojom";
@@ -18,9 +19,13 @@ import "services/viz/public/mojom/compositing/surface_range.mojom";
 import "skia/public/mojom/skcolor4f.mojom";
 import "third_party/blink/public/mojom/tokens/tokens.mojom";
 import "ui/gfx/geometry/mojom/geometry.mojom";
-import "ui/gfx/mojom/display_color_spaces.mojom";
 import "ui/gfx/mojom/overlay_transform.mojom";
 import "ui/latency/mojom/latency_info.mojom";
+
+struct SurfaceIdAndDeadline {
+  SurfaceId surface_id;
+  uint32? deadline_in_frames;
+};
 
 // See cc/trees/render_frame_metadata.h
 // This is sent from viz clients such as the browser and renderer to the viz
@@ -29,9 +34,13 @@ struct CompositorFrameMetadata {
   float device_scale_factor;
   gfx.mojom.PointF root_scroll_offset;
   float page_scale_factor;
+  // Requested scale for retained surface root render-pass backings, matching
+  // the resolution at which the frame content was rasterized. This changes
+  // backing resolution, not its intended on-screen scale. Invalid values and a
+  // missing field are treated as 1.
+  float surface_backing_size_scale_factor;
   gfx.mojom.SizeF scrollable_viewport_size;
   gfx.mojom.Size visible_viewport_size;
-  gfx.mojom.ContentColorUsage content_color_usage;
   bool may_contain_video;
   bool may_throttle_if_undrawn_frames;
   bool is_handling_interaction;
@@ -40,21 +49,18 @@ struct CompositorFrameMetadata {
   array<ui.mojom.LatencyInfo> latency_info;
   array<SurfaceRange> referenced_surfaces;
   FrameDeadline deadline;
-  array<SurfaceId> activation_dependencies;
+  array<SurfaceIdAndDeadline> activation_dependencies;
   BeginFrameAck begin_frame_ack;
   uint32 frame_token;
   bool send_frame_token_to_embedder;
   float? top_controls_visible_height;
+  uint32? view_transition_deadline_in_frames;
 
   float min_page_scale_factor;
 
   gfx.mojom.OverlayTransform display_transform_hint;
 
   bool is_mobile_optimized;
-
-  // Android-specific: if true, viz will set a maximum CPU capacity to save
-  // power during e.g. an idle period.
-  bool prefer_efficient_scheduling;
 
   // Contains the metadata required for drawing a delegated ink trail onto the
   // end of a rendered ink stroke. This should only be present when two
@@ -97,4 +103,7 @@ struct CompositorFrameMetadata {
   FrameIntervalInputs frame_interval_inputs;
 
   TreesInVizTiming trees_in_viz_timing;
+
+  // Tracked element rects for the frame.
+  TrackedElementRects tracked_element_rects;
 };

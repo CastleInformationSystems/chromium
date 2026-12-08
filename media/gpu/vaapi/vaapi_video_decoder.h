@@ -82,7 +82,8 @@ class VaapiVideoDecoder : public VideoDecoderMixin,
   void SurfaceReady(VASurfaceID va_surface_id,
                     int32_t buffer_id,
                     const gfx::Rect& visible_rect,
-                    const VideoColorSpace& color_space) override;
+                    const VideoColorSpace& color_space,
+                    const gfx::HDRMetadata& dynamic_hdr_metadata) override;
 
   // Must be called before Initialize().
   void set_ignore_resolution_changes_to_smaller_vp9_for_testing(bool value);
@@ -158,14 +159,12 @@ class VaapiVideoDecoder : public VideoDecoderMixin,
   void ResetDone(base::OnceClosure reset_cb);
 
   // Create codec-specific AcceleratedVideoDecoder and reset related variables.
-  VaapiStatus CreateAcceleratedVideoDecoder();
+  base::expected<std::monostate, VaapiStatus> CreateAcceleratedVideoDecoder();
 
-  // Change the current |state_| to the specified |state|.
+  // Change the current `state_` to the specified `state`. Iff the new state is
+  // an error, report the error to all pending decode and init tasks.
+  void SetState(DecoderStatus error);
   void SetState(State state);
-
-  // Tell SetState() to change the |state_| to kError and send |message| to
-  // MediaLog and to LOG(ERROR).
-  void SetErrorState(std::string message);
 
   // Callback for the CDM to notify |this|.
   void OnCdmContextEvent(CdmContext::Event event);
@@ -176,21 +175,21 @@ class VaapiVideoDecoder : public VideoDecoderMixin,
       const std::vector<gfx::Size>& screen_resolution);
 
   // Private static helper to allow using weak ptr instead of an unretained ptr.
-  static CroStatus::Or<scoped_refptr<FrameResource>> AllocateCustomFrameProxy(
-      base::WeakPtr<VaapiVideoDecoder> decoder,
-      VideoPixelFormat format,
-      const gfx::Size& coded_size,
-      const gfx::Rect& visible_rect,
-      const gfx::Size& natural_size,
-      bool use_protected,
-      bool use_linear_buffers,
-      bool needs_detiling,
-      base::TimeDelta timestamp);
+  static base::expected<scoped_refptr<FrameResource>, CroStatus>
+  AllocateCustomFrameProxy(base::WeakPtr<VaapiVideoDecoder> decoder,
+                           VideoPixelFormat format,
+                           const gfx::Size& coded_size,
+                           const gfx::Rect& visible_rect,
+                           const gfx::Size& natural_size,
+                           bool use_protected,
+                           bool use_linear_buffers,
+                           bool needs_detiling,
+                           base::TimeDelta timestamp);
 
   // Allocates a new FrameResource using a new VASurface directly. Since this is
   // only used on linux, it also sets the required YCbCr information for the
   // frame it creates.
-  CroStatus::Or<scoped_refptr<FrameResource>> AllocateCustomFrame(
+  base::expected<scoped_refptr<FrameResource>, CroStatus> AllocateCustomFrame(
       VideoPixelFormat format,
       const gfx::Size& coded_size,
       const gfx::Rect& visible_rect,
@@ -207,6 +206,9 @@ class VaapiVideoDecoder : public VideoDecoderMixin,
     return !!vaapi_wrapper_ && !!decoder_;
   }
 
+  // We can cancel the pending init during error handling if need be.
+  InitCB pending_init_cb_ GUARDED_BY_CONTEXT(sequence_checker_);
+
   // The video decoder's state.
   State state_ GUARDED_BY_CONTEXT(sequence_checker_) = State::kUninitialized;
 
@@ -221,7 +223,7 @@ class VaapiVideoDecoder : public VideoDecoderMixin,
   VideoCodecProfile profile_ GUARDED_BY_CONTEXT(sequence_checker_) =
       VIDEO_CODEC_PROFILE_UNKNOWN;
   VideoColorSpace color_space_ GUARDED_BY_CONTEXT(sequence_checker_);
-  gfx::HDRMetadata hdr_metadata_ GUARDED_BY_CONTEXT(sequence_checker_);
+  gfx::HDRMetadata static_hdr_metadata_ GUARDED_BY_CONTEXT(sequence_checker_);
 
   // Aspect ratio from the config.
   VideoAspectRatio aspect_ratio_ GUARDED_BY_CONTEXT(sequence_checker_);

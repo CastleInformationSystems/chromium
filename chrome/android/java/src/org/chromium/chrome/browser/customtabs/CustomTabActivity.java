@@ -4,10 +4,11 @@
 
 package org.chromium.chrome.browser.customtabs;
 
-import static androidx.annotation.VisibleForTesting.PRIVATE;
 import static androidx.browser.customtabs.CustomTabsIntent.COLOR_SCHEME_DARK;
 import static androidx.browser.customtabs.CustomTabsIntent.COLOR_SCHEME_LIGHT;
 
+import static org.chromium.build.NullUtil.assertNonNull;
+import static org.chromium.build.NullUtil.assumeNonNull;
 import static org.chromium.chrome.browser.toolbar.adaptive.AdaptiveToolbarButtonVariant.PRICE_INSIGHTS;
 import static org.chromium.chrome.browser.toolbar.adaptive.AdaptiveToolbarButtonVariant.PRICE_TRACKING;
 
@@ -24,28 +25,22 @@ import android.os.Bundle;
 import android.provider.Browser;
 import android.view.MotionEvent;
 import android.view.View;
-import android.view.ViewGroup;
 
-import androidx.annotation.NonNull;
-import androidx.annotation.Nullable;
-import androidx.annotation.VisibleForTesting;
 import androidx.browser.customtabs.CustomTabsIntent;
 
-import org.chromium.base.ActivityState;
-import org.chromium.base.ApplicationStatus;
 import org.chromium.base.IntentUtils;
 import org.chromium.base.Log;
 import org.chromium.base.ResettersForTesting;
 import org.chromium.base.TimeUtils;
-import org.chromium.base.metrics.RecordHistogram;
 import org.chromium.base.metrics.RecordUserAction;
-import org.chromium.base.task.PostTask;
-import org.chromium.base.task.TaskTraits;
+import org.chromium.base.supplier.SupplierUtils;
+import org.chromium.build.annotations.NullMarked;
+import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.R;
 import org.chromium.chrome.browser.IntentHandler;
 import org.chromium.chrome.browser.LaunchIntentDispatcher;
 import org.chromium.chrome.browser.app.metrics.LaunchCauseMetrics;
-import org.chromium.chrome.browser.app.tab_activity_glue.PopupCreator;
+import org.chromium.chrome.browser.app.tab_activity_glue.PopupCreatorImpl;
 import org.chromium.chrome.browser.auxiliary_search.AuxiliarySearchController;
 import org.chromium.chrome.browser.auxiliary_search.AuxiliarySearchControllerFactory;
 import org.chromium.chrome.browser.auxiliary_search.AuxiliarySearchMetrics;
@@ -53,21 +48,28 @@ import org.chromium.chrome.browser.browserservices.intents.BrowserServicesIntent
 import org.chromium.chrome.browser.browserservices.intents.SessionHolder;
 import org.chromium.chrome.browser.customtabs.content.CustomTabActivityNavigationController.FinishReason;
 import org.chromium.chrome.browser.customtabs.content.CustomTabActivityTabProvider;
-import org.chromium.chrome.browser.customtabs.features.CustomTabNavigationBarController;
 import org.chromium.chrome.browser.customtabs.features.toolbar.CustomTabHistoryIphController;
 import org.chromium.chrome.browser.customtabs.features.toolbar.CustomTabToolbar;
+import org.chromium.chrome.browser.document.ChromeLauncherActivity;
+import org.chromium.chrome.browser.feature_engagement.TrackerFactory;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.history.HistoryManager;
 import org.chromium.chrome.browser.history.HistoryManagerUtils;
 import org.chromium.chrome.browser.history.HistoryTabHelper;
-import org.chromium.chrome.browser.infobar.InfoBarContainer;
+import org.chromium.chrome.browser.merchant_viewer.PageInfoStoreInfoController.StoreInfoActionHandler;
 import org.chromium.chrome.browser.night_mode.NightModeStateProvider;
 import org.chromium.chrome.browser.page_info.ChromePageInfo;
 import org.chromium.chrome.browser.page_info.ChromePageInfoHighlight;
+import org.chromium.chrome.browser.page_load_metrics.PageLoadMetrics;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tab.TrustedCdn;
+import org.chromium.chrome.browser.toolbar.extensions.ExtensionsToolbarCoordinator;
 import org.chromium.chrome.browser.ui.google_bottom_bar.GoogleBottomBarCoordinator;
+import org.chromium.chrome.browser.ui.web_app_header.WebAppHeaderUtils;
+import org.chromium.components.browser_ui.styles.SemanticColorUtils;
 import org.chromium.components.browser_ui.util.motion.MotionEventInfo;
+import org.chromium.components.embedder_support.util.UrlConstants;
+import org.chromium.components.feature_engagement.EventConstants;
 import org.chromium.components.page_info.PageInfoController.OpenedFromSource;
 import org.chromium.content_public.browser.LoadUrlParams;
 import org.chromium.content_public.browser.WebContents;
@@ -76,16 +78,12 @@ import org.chromium.ui.base.PageTransition;
 import org.chromium.ui.util.ColorUtils;
 
 /** The activity for custom tabs. It will be launched on top of a client's task. */
+@NullMarked
 public class CustomTabActivity extends BaseCustomTabActivity {
     private static final String TAG = "CustomTab";
-    private SessionHolder<?> mSession;
+    private @Nullable SessionHolder mSession;
 
     private final CustomTabsConnection mConnection = CustomTabsConnection.getInstance();
-    private int mNumOmniboxNavigationEventsPerSession;
-
-    /** Prevents Tapjacking on T-. See crbug.com/1430867 */
-    private static final boolean sPreventTouches =
-            Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU;
 
     private CustomTabsOpenTimeRecorder mOpenTimeRecorder;
 
@@ -94,16 +92,16 @@ public class CustomTabActivity extends BaseCustomTabActivity {
     private boolean mIsEnterAnimationCompleted;
     private @Nullable AuxiliarySearchController mAuxiliarySearchController;
     private CustomTabActivityTimeoutHandler mTimeoutHandler;
-    private static Runnable sOnFinishCallbackForTesting;
+    private static @Nullable Runnable sOnFinishCallbackForTesting;
     private final CustomTabActivityTabProvider.Observer mTabChangeObserver =
             new CustomTabActivityTabProvider.Observer() {
                 @Override
-                public void onInitialTabCreated(@NonNull Tab tab, int mode) {
+                public void onInitialTabCreated(Tab tab, int mode) {
                     onTabInitOrSwapped(tab);
                 }
 
                 @Override
-                public void onTabSwapped(@NonNull Tab tab) {
+                public void onTabSwapped(Tab tab) {
                     onTabInitOrSwapped(tab);
                 }
 
@@ -119,19 +117,23 @@ public class CustomTabActivity extends BaseCustomTabActivity {
     }
 
     private void maybeCreateHistoryTabHelper(Tab tab) {
-        if (!HistoryManager.isAppSpecificHistoryEnabled() || getIntentDataProvider().isAuthTab()) {
+        var intentDataProvider = assumeNonNull(getIntentDataProvider());
+        if (!HistoryManager.isAppSpecificHistoryEnabled() || intentDataProvider.isAuthTab()) {
             return;
         }
-        String appId = getIntentDataProvider().getClientPackageNameIdentitySharing();
-        if (appId != null) HistoryTabHelper.from(tab).setAppId(appId, tab.getWebContents());
+        String appId = intentDataProvider.getClientPackageNameIdentitySharing();
+        if (appId != null) {
+            var webContents = assertNonNull(tab.getWebContents());
+            HistoryTabHelper.from(tab).setAppId(appId, webContents);
+        }
     }
 
     @Override
-    protected Drawable getBackgroundDrawable() {
+    protected @Nullable Drawable getBackgroundDrawable() {
+        var intentDataProvider = assumeNonNull(getIntentDataProvider());
         int initialBackgroundColor =
-                getIntentDataProvider().getColorProvider().getInitialBackgroundColor();
-        if (getIntentDataProvider().isTrustedIntent()
-                && initialBackgroundColor != Color.TRANSPARENT) {
+                intentDataProvider.getColorProvider().getInitialBackgroundColor();
+        if (intentDataProvider.isTrustedIntent() && initialBackgroundColor != Color.TRANSPARENT) {
             return new ColorDrawable(initialBackgroundColor);
         } else {
             return super.getBackgroundDrawable();
@@ -149,7 +151,7 @@ public class CustomTabActivity extends BaseCustomTabActivity {
     public void performPreInflationStartup() {
         super.performPreInflationStartup();
         var savedInstanceState = getSavedInstanceState();
-        mTimeoutHandler = new CustomTabActivityTimeoutHandler(this::finish, getIntent());
+        mTimeoutHandler = new CustomTabActivityTimeoutHandler(this, this::finish, getIntent());
 
         // If the activity is being recreated, #onEnterAnimationComplete() doesn't get called.
         // So, we need to manually set mIsEnterAnimationCompleted to true. See crbug.com/399194973.
@@ -158,28 +160,20 @@ public class CustomTabActivity extends BaseCustomTabActivity {
                 mIsEnterAnimationCompleted = true;
             }
         }
+        var intentDataProvider = assertNonNull(getIntentDataProvider());
         mOpenTimeRecorder =
                 new CustomTabsOpenTimeRecorder(
                         getLifecycleDispatcher(),
                         getCustomTabActivityNavigationController(),
                         this::isFinishing,
-                        getIntentDataProvider());
+                        intentDataProvider);
         getCustomTabActivityTabProvider().addObserver(mTabChangeObserver);
         // We might have missed an onInitialTabCreated event.
         onTabInitOrSwapped(getCustomTabActivityTabProvider().getTab());
 
-        mSession = getIntentDataProvider().getSession();
+        mSession = intentDataProvider.getSession();
 
-        boolean drawEdgeToEdge =
-                mEdgeToEdgeControllerSupplier.get() != null
-                        && mEdgeToEdgeControllerSupplier.get().isDrawingToEdge()
-                        && mEdgeToEdgeControllerSupplier.get().isPageOptedIntoEdgeToEdge();
-        var systemBarColorHelper =
-                getEdgeToEdgeManager() != null
-                        ? getEdgeToEdgeManager().getEdgeToEdgeSystemBarColorHelper()
-                        : null;
-        CustomTabNavigationBarController.update(
-                getWindow(), getIntentDataProvider(), this, drawEdgeToEdge, systemBarColorHelper);
+        updateNavigationBarColor();
 
         mTimeoutHandler.restoreInstanceState(savedInstanceState);
     }
@@ -190,16 +184,8 @@ public class CustomTabActivity extends BaseCustomTabActivity {
 
         mRootUiCoordinator.getStatusBarColorController().updateStatusBarColor();
 
-        // Properly attach tab's InfoBarContainer to the view hierarchy if the tab is already
-        // attached to a ChromeActivity, as the main tab might have been initialized prior to
-        // inflation.
-        if (getCustomTabActivityTabProvider().getTab() != null) {
-            ViewGroup bottomContainer = findViewById(R.id.bottom_container);
-            InfoBarContainer.get(getCustomTabActivityTabProvider().getTab())
-                    .setParentView(bottomContainer);
-        }
-
-        int toolbarColor = getIntentDataProvider().getColorProvider().getToolbarColor();
+        var intentDataProvider = assumeNonNull(getIntentDataProvider());
+        int toolbarColor = intentDataProvider.getColorProvider().getToolbarColor();
         // Not setting the task title and icon or setting them to null (pre-Android T) will preserve
         // the client app's title and icon.
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -226,20 +212,52 @@ public class CustomTabActivity extends BaseCustomTabActivity {
         }
 
         getCustomTabBottomBarDelegate().showBottomBarIfNecessary();
+        // Only enter the transparency-while-loading path when the intent actually carries
+        // EXTRA_TRANSLUCENT_BACKGROUND. Subclasses of BrowserServicesIntentDataProvider that
+        // do not override getTranslucentBackgroundColor() inherit the base implementation
+        // that always returns 0, which would otherwise spuriously trigger the !=defBg
+        // branch and leave the compositor view hidden indefinitely for navigations that
+        // never emit FCP.
+        int bg = intentDataProvider.getTranslucentBackgroundColor(this);
+        if (CustomTabIntentDataProvider.hasTranslucentBackgroundColor(getIntent())
+                && bg != SemanticColorUtils.getDefaultBgColor(this)) {
+            setContentVisibility(false);
+            getWindow().setBackgroundDrawable(new ColorDrawable(bg));
+            PageLoadMetrics.addObserver(
+                    new PageLoadMetrics.Observer() {
+                        @Override
+                        public void onFirstContentfulPaint(
+                                WebContents webContents,
+                                long navigationId,
+                                long navigationStartMicros,
+                                long firstContentfulPaintMs) {
+                            setContentVisibility(true);
+                            PageLoadMetrics.removeObserver(this);
+                        }
+                    },
+                    true);
+        }
+    }
+
+    private void setContentVisibility(boolean visible) {
+        findViewById(R.id.compositor_view_holder)
+                .setVisibility(visible ? View.VISIBLE : View.INVISIBLE);
     }
 
     @Override
     public void finishNativeInitialization() {
-        mConnection.showSignInToastIfNecessary(mSession, getIntent(), getProfileProviderSupplier());
+        mConnection.showSignInToastIfNecessary(
+                getIntent(), SupplierUtils.asNonNull(getProfileProviderSupplier()));
 
+        var windowAndroid = assertNonNull(getWindowAndroid());
         new CustomTabTrustedCdnPublisherUrlVisibility(
-                getWindowAndroid(),
+                windowAndroid,
                 getLifecycleDispatcher(),
                 () -> {
                     if (ChromeFeatureList.isEnabled(
                             ChromeFeatureList.CCT_EXTEND_TRUSTED_CDN_PUBLISHER)) {
                         return mConnection.isTrustedCdnPublisherUrlPackage(
-                                getIntentDataProvider().getClientPackageName());
+                                assumeNonNull(getIntentDataProvider()).getClientPackageName());
                     }
                     String urlPackage = mConnection.getTrustedCdnPublisherUrlPackage();
                     return urlPackage != null
@@ -254,12 +272,11 @@ public class CustomTabActivity extends BaseCustomTabActivity {
         // has been recreated. If the Activity has been recreated, we should ignore the window
         // features requested in the Intent as they should apply only for the initial launch of the
         // Activity.
-        if (getIntentDataProvider().getUiType() == CustomTabsUiType.POPUP
-                && getSavedInstanceState() == null
-                && ChromeFeatureList.isEnabled(
-                        ChromeFeatureList.ANDROID_WINDOW_POPUP_RESIZE_AFTER_SPAWN)) {
-            PopupCreator.adjustWindowBoundsToRequested(
-                    this, getIntentDataProvider().getRequestedWindowFeatures());
+        var intentDataProvider = assumeNonNull(getIntentDataProvider());
+        if (intentDataProvider.getUiType() == CustomTabsUiType.POPUP
+                && getSavedInstanceState() == null) {
+            PopupCreatorImpl.adjustWindowBoundsToRequested(
+                    this, intentDataProvider.getRequestedWindowFeatures());
         }
     }
 
@@ -278,13 +295,15 @@ public class CustomTabActivity extends BaseCustomTabActivity {
         if (ChromeFeatureList.sAndroidAppIntegrationMultiDataSource.isEnabled()) {
             // TODO(https://crbug.com/397457989): Removes this log once the feature is launched.
             Log.i(TAG, "To create AuxiliarySearchController on deferred startup.");
+            var windowAndroid = assertNonNull(getWindowAndroid());
+            var profile = assertNonNull(mTabModelProfileSupplier.get());
             AuxiliarySearchControllerFactory.getInstance()
-                    .setIsTablet(DeviceFormFactor.isWindowOnTablet(getWindowAndroid()));
+                    .setIsTablet(DeviceFormFactor.isWindowOnTablet(windowAndroid));
             mAuxiliarySearchController =
                     AuxiliarySearchControllerFactory.getInstance()
                             .createAuxiliarySearchController(
                                     CustomTabActivity.this,
-                                    mTabModelProfileSupplier.get(),
+                                    profile,
                                     null,
                                     AuxiliarySearchController.AuxiliarySearchHostType.CUSTOM_TAB);
             if (mAuxiliarySearchController != null) {
@@ -319,7 +338,7 @@ public class CustomTabActivity extends BaseCustomTabActivity {
     }
 
     @Override
-    public void onSaveInstanceState(@NonNull Bundle outState) {
+    public void onSaveInstanceState(Bundle outState) {
         if (mTimeoutHandler != null) mTimeoutHandler.onSaveInstanceState(outState);
         super.onSaveInstanceState(outState);
     }
@@ -332,6 +351,7 @@ public class CustomTabActivity extends BaseCustomTabActivity {
 
     @Override
     protected void onDestroyInternal() {
+        mAuxiliarySearchController = null;
         if (mTimeoutHandler != null) mTimeoutHandler.onDestroy();
         super.onDestroyInternal();
     }
@@ -346,7 +366,7 @@ public class CustomTabActivity extends BaseCustomTabActivity {
         Tab tab = getCustomTabActivityTabProvider().getTab();
         WebContents webContents = tab == null ? null : tab.getWebContents();
         mConnection.resetPostMessageHandlerForSession(
-                getIntentDataProvider().getSession(), webContents);
+                assumeNonNull(getIntentDataProvider()).getSession(), webContents);
     }
 
     @Override
@@ -354,7 +374,8 @@ public class CustomTabActivity extends BaseCustomTabActivity {
         if (mShouldOverridePackage
                 && getIntentDataProvider()
                         instanceof CustomTabIntentDataProvider intentDataProvider) {
-            return intentDataProvider.getInsecureClientPackageNameForOnFinishAnimation();
+            return assertNonNull(
+                    intentDataProvider.getInsecureClientPackageNameForOnFinishAnimation());
         }
         return super.getPackageName();
     }
@@ -365,12 +386,10 @@ public class CustomTabActivity extends BaseCustomTabActivity {
         int menuIndex =
                 CustomTabAppMenuPropertiesDelegate.getIndexOfMenuItemFromBundle(menuItemData);
         if (menuIndex >= 0) {
-            ((CustomTabIntentDataProvider) getIntentDataProvider())
+            var tab = assumeNonNull(getActivityTab());
+            ((CustomTabIntentDataProvider) assumeNonNull(getIntentDataProvider()))
                     .clickMenuItemWithUrlAndTitle(
-                            this,
-                            menuIndex,
-                            getActivityTab().getUrl().getSpec(),
-                            getActivityTab().getTitle());
+                            this, menuIndex, tab.getUrl().getSpec(), tab.getTitle());
             RecordUserAction.record("CustomTabsMenuCustomMenuItem");
             return true;
         }
@@ -380,9 +399,14 @@ public class CustomTabActivity extends BaseCustomTabActivity {
 
     @Override
     public boolean onMenuOrKeyboardAction(
-            int id, boolean fromMenu, @Nullable MotionEventInfo triggeringMotion) {
+            int id,
+            boolean fromMenu,
+            @Nullable Bundle menuItemData,
+            @Nullable MotionEventInfo triggeringMotion) {
         if (id == R.id.bookmark_this_page_id) {
-            mTabBookmarkerSupplier.get().addOrEditBookmark(getActivityTab());
+            var bookmarker = assumeNonNull(mTabBookmarkerSupplier.get());
+            var tab = assertNonNull(getActivityTab());
+            bookmarker.addOrEditBookmark(tab);
             RecordUserAction.record("MobileMenuAddToBookmarks");
             return true;
         } else if (id == R.id.open_in_browser_id) {
@@ -405,16 +429,55 @@ public class CustomTabActivity extends BaseCustomTabActivity {
                             getModalDialogManagerSupplier(),
                             publisher,
                             OpenedFromSource.MENU,
-                            mRootUiCoordinator.getMerchantTrustSignalsCoordinatorSupplier()::get,
+                            SupplierUtils.upcast(
+                                    mRootUiCoordinator.getMerchantTrustSignalsCoordinatorSupplier(),
+                                    StoreInfoActionHandler.class),
                             mRootUiCoordinator.getEphemeralTabCoordinatorSupplier(),
                             getTabCreator(getCurrentTabModel().isIncognito()));
-            boolean isTWA = getIntentDataProvider().isTrustedWebActivity();
+            var intentDataProvider = assumeNonNull(getIntentDataProvider());
+            boolean isTWA = intentDataProvider.isTrustedWebActivity();
             if (isTWA) {
-                String packageName = getIntentDataProvider().getClientPackageName();
+                String packageName = intentDataProvider.getClientPackageName();
                 pageInfo.show(tab, ChromePageInfoHighlight.noHighlight(), packageName);
                 return true;
             }
             pageInfo.show(tab, ChromePageInfoHighlight.noHighlight());
+            return true;
+        } else if (id == R.id.extensions_menu_menu_id) {
+            var intentDataProvider = assertNonNull(getIntentDataProvider());
+            if (WebAppHeaderUtils.isWebAppHeaderEnabled(intentDataProvider)) {
+                ExtensionsToolbarCoordinator coordinator =
+                        assumeNonNull(
+                                assumeNonNull(
+                                                getBaseCustomTabRootUiCoordinator()
+                                                        .getWebAppHeaderLayoutCoordinator())
+                                        .getExtensionsToolbarCoordinator());
+                coordinator.showExtensionsMenu();
+                RecordUserAction.record("MobileMenuExtensionsMenu");
+                return true;
+            }
+        } else if (id == R.id.extensions_webstore_menu_id) {
+            Intent intent =
+                    new Intent(Intent.ACTION_VIEW, Uri.parse(UrlConstants.CHROME_WEBSTORE_URL));
+            intent.setClass(this, ChromeLauncherActivity.class);
+            intent.putExtra(Browser.EXTRA_APPLICATION_ID, getPackageName());
+            intent.putExtra(Browser.EXTRA_CREATE_NEW_TAB, true);
+            IntentUtils.addTrustedIntentExtras(intent);
+            startActivity(intent);
+            RecordUserAction.record("MobileMenuChromeWebstore");
+            return true;
+        } else if (id == R.id.manage_extensions_menu_id) {
+            Intent intent =
+                    new Intent(Intent.ACTION_VIEW, Uri.parse(UrlConstants.CHROME_EXTENSIONS_URL));
+            intent.setClass(this, ChromeLauncherActivity.class);
+            intent.putExtra(Browser.EXTRA_APPLICATION_ID, getPackageName());
+            intent.putExtra(Browser.EXTRA_CREATE_NEW_TAB, true);
+            IntentUtils.addTrustedIntentExtras(intent);
+            startActivity(intent);
+            RecordUserAction.record("MobileMenuManageExtensions");
+            var profile = assertNonNull(getTabModelSelector().getCurrentModel().getProfile());
+            TrackerFactory.getTrackerForProfile(profile)
+                    .notifyEvent(EventConstants.EXTENSIONS_ROW_IN_APP_MENU_CLICKED);
             return true;
         } else if (id == R.id.price_insights_menu_id) {
             getBaseCustomTabRootUiCoordinator().runPriceInsightsAction();
@@ -429,10 +492,12 @@ public class CustomTabActivity extends BaseCustomTabActivity {
         } else if (id == R.id.open_history_menu_id) {
             // The menu is visible only when the app-specific history is enabled. Assert that.
             assert HistoryManager.isAppSpecificHistoryEnabled();
-            HistoryManagerUtils.showAppSpecificHistoryManager(
-                    this,
-                    getTabModelSelector().getCurrentModel().getProfile(),
-                    getIntentDataProvider().getClientPackageNameIdentitySharing());
+            var profile = assertNonNull(getTabModelSelector().getCurrentModel().getProfile());
+            var clientPackageName =
+                    assertNonNull(
+                            assumeNonNull(getIntentDataProvider())
+                                    .getClientPackageNameIdentitySharing());
+            HistoryManagerUtils.showAppSpecificHistoryManager(this, profile, clientPackageName);
 
             CustomTabHistoryIphController historyIph =
                     getBaseCustomTabRootUiCoordinator().getHistoryIphController();
@@ -441,7 +506,7 @@ public class CustomTabActivity extends BaseCustomTabActivity {
             }
             return true;
         }
-        return super.onMenuOrKeyboardAction(id, fromMenu, triggeringMotion);
+        return super.onMenuOrKeyboardAction(id, fromMenu, menuItemData, triggeringMotion);
     }
 
     @Override
@@ -452,10 +517,8 @@ public class CustomTabActivity extends BaseCustomTabActivity {
         if (sBlockTouchesDuringEnterAnimation && !mIsEnterAnimationCompleted) {
             return true;
         }
-        if (sPreventTouches && shouldPreventTouch()) {
-            // Discard the events which may be trickling down from an overlay activity above.
-            return true;
-        }
+        // The overlay/tapjacking guard lives in BaseCustomTabActivity so the whole family
+        // (including PWA/WebAPK windows) shares it. See crbug.com/40063907.
         return super.dispatchTouchEvent(ev);
     }
 
@@ -463,20 +526,7 @@ public class CustomTabActivity extends BaseCustomTabActivity {
     public void finish() {
         if (sOnFinishCallbackForTesting != null) sOnFinishCallbackForTesting.run();
 
-        RecordHistogram.recordLinearCountHistogram(
-                "CustomTabs.Omnibox.NumNavigationsPerSession",
-                mNumOmniboxNavigationEventsPerSession,
-                1,
-                10,
-                10);
-
         super.finish();
-    }
-
-    @VisibleForTesting(otherwise = PRIVATE)
-    boolean shouldPreventTouch() {
-        if (ApplicationStatus.getStateForActivity(this) == ActivityState.RESUMED) return false;
-        return true;
     }
 
     /**
@@ -542,35 +592,19 @@ public class CustomTabActivity extends BaseCustomTabActivity {
     }
 
     @Override
-    public void onActivityResult(int requestCode, int resultCode, Intent data) {
+    public void onActivityResult(int requestCode, int resultCode, @Nullable Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
 
         if (resultCode != Activity.RESULT_OK) return;
 
-        var searchClient = getBaseCustomTabRootUiCoordinator().getCustomTabSearchClient();
-        if (searchClient.isOmniboxResult(requestCode, data)) {
-            LoadUrlParams params = searchClient.getOmniboxResult(requestCode, resultCode, data);
-
-            RecordHistogram.recordBooleanHistogram(
-                    "CustomTabs.Omnibox.FocusResultedInNavigation", params != null);
-
-            if (params == null) return;
-
-            mNumOmniboxNavigationEventsPerSession++;
-            // Yield to give the called activity time to close.
-            // Loading URL directly will result in Activity closing after URL loading completes.
-            PostTask.postTask(
-                    TaskTraits.UI_DEFAULT,
-                    () -> getCustomTabActivityTabProvider().getTab().loadUrl(params));
-        }
-
         if (HistoryManager.isAppSpecificHistoryEnabled()
                 && requestCode == HistoryManagerUtils.HISTORY_REQUEST_CODE) {
+            assert data != null;
             LoadUrlParams params =
                     new LoadUrlParams(
-                            data.getData().toString(),
+                            assumeNonNull(data.getData()).toString(),
                             IntentHandler.getTransitionTypeFromIntent(data, PageTransition.LINK));
-            getCustomTabActivityTabProvider().getTab().loadUrl(params);
+            assumeNonNull(getCustomTabActivityTabProvider().getTab()).loadUrl(params);
         }
     }
 
@@ -581,7 +615,6 @@ public class CustomTabActivity extends BaseCustomTabActivity {
         mIsEnterAnimationCompleted = true;
     }
 
-    @VisibleForTesting
     public static void setOnFinishCallbackForTesting(Runnable callback) {
         sOnFinishCallbackForTesting = callback;
         ResettersForTesting.register(() -> sOnFinishCallbackForTesting = null);

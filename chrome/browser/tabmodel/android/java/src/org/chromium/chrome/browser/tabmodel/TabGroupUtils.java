@@ -6,9 +6,12 @@ package org.chromium.chrome.browser.tabmodel;
 
 import static org.chromium.build.NullUtil.assumeNonNull;
 
+import android.content.Context;
+import android.graphics.drawable.GradientDrawable;
 import android.text.TextUtils;
 
 import org.chromium.base.Token;
+import org.chromium.base.supplier.NullableObservableSupplier;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.profiles.Profile;
@@ -17,13 +20,15 @@ import org.chromium.chrome.browser.tab.TabId;
 import org.chromium.chrome.browser.tab.TabLaunchType;
 import org.chromium.chrome.browser.tab_group_sync.TabGroupSyncFeatures;
 import org.chromium.chrome.browser.tab_group_sync.TabGroupSyncServiceFactory;
-import org.chromium.chrome.browser.tabmodel.TabGroupModelFilter.MergeNotificationType;
 import org.chromium.components.tab_group_sync.LocalTabGroupId;
 import org.chromium.components.tab_group_sync.SavedTabGroup;
 import org.chromium.components.tab_group_sync.TabGroupSyncService;
+import org.chromium.components.tab_groups.TabGroupColorId;
+import org.chromium.components.tab_groups.TabGroupColorPickerUtils;
 import org.chromium.content_public.browser.LoadUrlParams;
 
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
@@ -54,12 +59,35 @@ public class TabGroupUtils {
     /**
      * This method gets the selected tab of the group where {@code tab} is in.
      *
-     * @param filter The filter that owns the {@code tab}.
+     * <p>TODO(crbug.com/496272676): Remove once ANDROID_TAB_UI_REFACTOR is cleaned up; the sole
+     * caller is GroupedLayoutDelegate's legacy fallback path (!mUseTabGroupCardType).
+     *
+     * @param tabModel The tab model that owns the {@code tab}.
      * @param tab The {@link Tab}.
-     * @return The selected tab of the group which contains the {@code tab}
+     * @return The selected tab of the group which contains the {@code tab}.
+     * @deprecated Remove once ANDROID_TAB_UI_REFACTOR launches; only used on legacy layout
+     *     fallback.
      */
-    public static Tab getSelectedTabInGroupForTab(TabGroupModelFilter filter, Tab tab) {
-        return assumeNonNull(filter.getRepresentativeTabAt(filter.representativeIndexOf(tab)));
+    @Deprecated
+    public static Tab getSelectedTabInGroupForTab(TabModel tabModel, Tab tab) {
+        Token tabGroupId = tab.getTabGroupId();
+        if (tabGroupId == null) return tab;
+        Tab selectedTab = getSelectedOrFirstTabInGroup(tabModel, tabGroupId);
+        return selectedTab != null ? selectedTab : tab;
+    }
+
+    /**
+     * Returns the ID of the first tab in the tab group with {@code tabGroupId}, or {@link
+     * Tab#INVALID_TAB_ID} if the group does not exist or is empty.
+     *
+     * @param tabModel The {@link TabModel} that owns the tab group.
+     * @param tabGroupId The {@link Token} of the tab group.
+     * @return The ID of the first {@link Tab} in the group, or {@link Tab#INVALID_TAB_ID}.
+     */
+    public static @TabId int getFirstTabIdInGroup(TabModel tabModel, @Nullable Token tabGroupId) {
+        if (tabGroupId == null) return Tab.INVALID_TAB_ID;
+        List<Tab> tabsInGroup = tabModel.getTabsInGroup(tabGroupId);
+        return tabsInGroup.isEmpty() ? Tab.INVALID_TAB_ID : tabsInGroup.get(0).getId();
     }
 
     /**
@@ -91,35 +119,47 @@ public class TabGroupUtils {
     /**
      * Opens a new tab in the last position of the tab group and selects it.
      *
-     * @param tabGroupModelFilter The {@link TabGroupModelFilter} to act on.
+     * @param tabModel The {@link TabModel} to act on.
      * @param url The url to load the new tab with.
-     * @param parentId The ID of one of the tabs in the tab group.
+     * @param tabGroupId The {@link Token} of the tab group.
      * @param type The launch type of the new tab.
      */
     public static void openUrlInGroup(
-            TabGroupModelFilter tabGroupModelFilter,
-            String url,
-            int parentId,
-            @TabLaunchType int type) {
-        List<Tab> relatedTabs = tabGroupModelFilter.getRelatedTabList(parentId);
-        if (relatedTabs.isEmpty()) return;
+            TabModel tabModel, String url, @Nullable Token tabGroupId, @TabLaunchType int type) {
+        openUrlInGroup(tabModel, new LoadUrlParams(url), tabGroupId, type);
+    }
 
-        Tab lastTab = relatedTabs.get(relatedTabs.size() - 1);
-        TabCreator tabCreator = tabGroupModelFilter.getTabModel().getTabCreator();
-        LoadUrlParams loadUrlParams = new LoadUrlParams(url);
+    /**
+     * Opens a new tab in the last position of the tab group and selects it.
+     *
+     * @param tabModel The {@link TabModel} to act on.
+     * @param loadUrlParams The {@link LoadUrlParams} to load the new tab with.
+     * @param tabGroupId The {@link Token} of the tab group.
+     * @param type The launch type of the new tab.
+     */
+    public static void openUrlInGroup(
+            TabModel tabModel,
+            LoadUrlParams loadUrlParams,
+            @Nullable Token tabGroupId,
+            @TabLaunchType int type) {
+        List<Tab> tabsInGroup = tabModel.getTabsInGroup(tabGroupId);
+        if (tabsInGroup.isEmpty()) return;
+
+        Tab lastTab = tabsInGroup.get(tabsInGroup.size() - 1);
+        TabCreator tabCreator = tabModel.getTabCreator();
         tabCreator.createNewTab(loadUrlParams, type, lastTab);
     }
 
     /**
      * Regroups the provided list of tabs into a tab group using the given {@link TabGroupMetadata}.
      *
-     * @param tabGroupModelFilter The {@link TabGroupModelFilter} to act on.
+     * @param tabModel The {@link TabModel} to act on.
      * @param tabs The list of tabs to be merged to a group.
      * @param tabGroupMetadata The metadata used to regrouped the tabs.
      * @param shouldApplyCollapse Whether to apply the collapsed state.
      */
     public static void regroupTabs(
-            TabGroupModelFilter tabGroupModelFilter,
+            TabModel tabModel,
             List<Tab> tabs,
             TabGroupMetadata tabGroupMetadata,
             boolean shouldApplyCollapse) {
@@ -129,18 +169,26 @@ public class TabGroupUtils {
         boolean tabGroupCollapsed = tabGroupMetadata.tabGroupCollapsed;
         int tabGroupColor = tabGroupMetadata.tabGroupColor;
 
-        // 2. Create the local tab group in the current TabGroupModelFilter.
-        tabGroupModelFilter.createTabGroupForTabGroupSync(tabs, tabGroupId);
+        // 2. Create the local tab group in the current TabModel if not already grouped.
+        boolean alreadyGrouped = true;
+        for (Tab tab : tabs) {
+            if (!Objects.equals(tab.getTabGroupId(), tabGroupId)) {
+                alreadyGrouped = false;
+                break;
+            }
+        }
+        if (!alreadyGrouped) {
+            tabModel.createTabGroupForTabGroupSync(tabs, tabGroupId);
+        }
         tabGroupId = tabs.get(0).getTabGroupId();
         assumeNonNull(tabGroupId);
 
-        // 3. Apply the tab group attributes (color, collapsed state, and title) using the new
-        // rootId.
-        tabGroupModelFilter.setTabGroupColor(tabGroupId, tabGroupColor);
-        tabGroupModelFilter.setTabGroupTitle(tabGroupId, tabGroupTitle);
+        // 3. Apply the tab group attributes (color, collapsed state, and title) using the
+        // tabGroupId.
+        tabModel.setTabGroupColor(tabGroupId, tabGroupColor);
+        tabModel.setTabGroupTitle(tabGroupId, tabGroupTitle);
         if (shouldApplyCollapse) {
-            tabGroupModelFilter.setTabGroupCollapsed(
-                    tabGroupId, tabGroupCollapsed, /* animate= */ false);
+            tabModel.setTabGroupCollapsed(tabGroupId, tabGroupCollapsed, /* animate= */ false);
         }
     }
 
@@ -183,31 +231,6 @@ public class TabGroupUtils {
             }
         }
         return false;
-    }
-
-    /**
-     * Checks to see if a tab group is shared.
-     *
-     * @param tabModel The {@link TabModel} that owns the tabs in the tab group.
-     * @param groupId The group id representing the tab group.
-     */
-    public static boolean isTabGroupShared(TabModel tabModel, Token groupId) {
-        Profile profile = tabModel.getProfile();
-        if (profile == null
-                || profile.isOffTheRecord()
-                || !TabGroupSyncFeatures.isTabGroupSyncEnabled(profile)) {
-            return false;
-        }
-
-        TabGroupSyncService tabGroupSyncService = TabGroupSyncServiceFactory.getForProfile(profile);
-        if (tabGroupSyncService == null) return false;
-
-        LocalTabGroupId localTabGroupId = new LocalTabGroupId(groupId);
-        SavedTabGroup savedTabGroup = tabGroupSyncService.getGroup(localTabGroupId);
-        if (savedTabGroup == null) return false;
-
-        @Nullable String collaborationId = savedTabGroup.collaborationId;
-        return !TextUtils.isEmpty(collaborationId);
     }
 
     /**
@@ -258,27 +281,27 @@ public class TabGroupUtils {
         return tabGroupId;
     }
 
-    /** Creates a new group containing {@param tabs} ({@param tabs} must be non-empty). */
+    /** Creates a new group containing {@code tabs} ({@code tabs} must be non-empty). */
     public static void createNewGroupForTabs(
             List<Tab> tabs,
-            TabGroupModelFilter filter,
+            TabModel tabModel,
             @Nullable TabMovedCallback tabMovedCallback,
             @Nullable TabGroupCreationCallback tabGroupCreationCallback) {
         assert !tabs.isEmpty();
         Tab tab = tabs.get(0);
 
         if (tabs.size() == 1 && tab.getTabGroupId() == null) {
-            filter.createSingleTabGroup(tab);
+            tabModel.createSingleTabGroup(tab);
         } else if (tabs.size() == 1 && tab.getTabGroupId() != null) {
-            filter.getTabUngrouper()
+            tabModel.getTabUngrouper()
                     .ungroupTabs(tabs, /* trailing= */ false, /* allowDialog= */ false);
             if (tabMovedCallback != null) {
                 tabMovedCallback.onTabMoved();
             }
-            filter.createSingleTabGroup(tab);
+            tabModel.createSingleTabGroup(tab);
         } else {
-            filter.mergeListOfTabsToGroup(
-                    tabs, tab, /* notify= */ MergeNotificationType.NOTIFY_IF_NOT_NEW_GROUP);
+            tabModel.mergeListOfTabsToGroup(
+                    tabs, tab, /* notify= */ TabGroupMergeNotificationType.NOTIFY_IF_NOT_NEW_GROUP);
         }
 
         Token tabGroupId = tab.getTabGroupId();
@@ -292,21 +315,21 @@ public class TabGroupUtils {
      *
      * @param tabs The tabs to be added to a tab group.
      * @param destTabId The tab id of the destination tab group.
-     * @param tabGroupModelFilter Used to read current tab groups.
+     * @param tabModel Used to read current tab groups.
      * @param tabMovedCallback Used to follow up on a tab being moved groups or ungrouped.
      */
     public static void mergeTabsToDest(
             List<Tab> tabs,
             @TabId int destTabId,
-            TabGroupModelFilter tabGroupModelFilter,
+            TabModel tabModel,
             @Nullable TabMovedCallback tabMovedCallback) {
-        Tab destTab = tabGroupModelFilter.getTabModel().getTabById(destTabId);
+        Tab destTab = tabModel.getTabById(destTabId);
         if (destTab == null) {
             return;
         }
 
-        tabGroupModelFilter.mergeListOfTabsToGroup(
-                tabs, destTab, MergeNotificationType.NOTIFY_IF_NOT_NEW_GROUP);
+        tabModel.mergeListOfTabsToGroup(
+                tabs, destTab, TabGroupMergeNotificationType.NOTIFY_IF_NOT_NEW_GROUP);
         if (tabMovedCallback != null) {
             tabMovedCallback.onTabMoved();
         }
@@ -328,15 +351,77 @@ public class TabGroupUtils {
      * Filters the given list of tabs, returning a new list containing only the tabs that are part
      * of a tab group.
      *
-     * @param filter The {@link TabGroupModelFilter} used to find grouped tabs.
      * @param tabs The list of {@link Tab}s to filter.
      * @return A new list of {@link Tab}s that are in a tab group.
      */
-    public static List<Tab> getGroupedTabs(TabGroupModelFilter filter, List<Tab> tabs) {
+    public static List<Tab> getGroupedTabs(List<Tab> tabs) {
         List<Tab> groupedTabs = new ArrayList<>();
         for (Tab tab : tabs) {
-            if (filter.isTabInTabGroup(tab)) groupedTabs.add(tab);
+            if (tab.getTabGroupId() != null) groupedTabs.add(tab);
         }
         return groupedTabs;
+    }
+
+    /**
+     * Creates a circular/oval drawable representing a tab group color.
+     *
+     * @param context The current context.
+     * @param colorId The {@link TabGroupColorId} representing the tab group color.
+     * @param isIncognito Whether the current mode is incognito.
+     * @param circleSize The diameter of the circular drawable in pixels.
+     * @return A {@link GradientDrawable} with the tab group color circle.
+     */
+    public static GradientDrawable createColorDrawableForMenu(
+            Context context, @TabGroupColorId int colorId, boolean isIncognito, int circleSize) {
+        GradientDrawable drawable = new GradientDrawable();
+        drawable.setShape(GradientDrawable.OVAL);
+        drawable.setColor(
+                TabGroupColorPickerUtils.getTabGroupColorPickerItemColor(
+                        context, colorId, isIncognito));
+        drawable.setSize(circleSize, circleSize);
+        return drawable;
+    }
+
+    /**
+     * Returns whether any tab groups exist in the provided model or across all selectors.
+     *
+     * @param tabModel The current {@link TabModel}.
+     * @param selectorsForAllWindows Collection of {@link TabModelSelector}s across windows, or
+     *     null.
+     */
+    public static boolean hasTabGroups(
+            @Nullable TabModel tabModel,
+            @Nullable Collection<TabModelSelector> selectorsForAllWindows) {
+        if (tabModel != null && tabModel.getTabGroupCount() > 0) return true;
+        if (selectorsForAllWindows != null) {
+            boolean isIncognito = tabModel != null && tabModel.isIncognito();
+            for (TabModelSelector selector : selectorsForAllWindows) {
+                if (selector == null) continue;
+                TabModel model = selector.getModel(isIncognito);
+                if (model != null && model.getTabGroupCount() > 0) return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Returns the selected tab for the tab group with {@code tabGroupId} if it belongs to the
+     * group, or falls back to the first tab in the group. Returns {@code null} if the group does
+     * not exist or is empty.
+     *
+     * @param tabModel The {@link TabModel} that owns the tab group.
+     * @param tabGroupId The {@link Token} of the tab group.
+     * @return The selected {@link Tab} or first {@link Tab} in the group, or {@code null}.
+     */
+    public static @Nullable Tab getSelectedOrFirstTabInGroup(
+            TabModel tabModel, @Nullable Token tabGroupId) {
+        if (tabGroupId == null) return null;
+        NullableObservableSupplier<Tab> currentTabSupplier = tabModel.getCurrentTabSupplier();
+        Tab currentTab = currentTabSupplier != null ? currentTabSupplier.get() : null;
+        if (currentTab != null && tabGroupId.equals(currentTab.getTabGroupId())) {
+            return currentTab;
+        }
+        List<Tab> tabsInGroup = tabModel.getTabsInGroup(tabGroupId);
+        return tabsInGroup.isEmpty() ? null : tabsInGroup.get(0);
     }
 }

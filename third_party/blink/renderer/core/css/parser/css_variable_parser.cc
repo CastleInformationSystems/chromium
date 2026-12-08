@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <optional>
 
+#include "base/compiler_specific.h"
 #include "third_party/blink/renderer/core/css/css_attr_type.h"
 #include "third_party/blink/renderer/core/css/css_syntax_component.h"
 #include "third_party/blink/renderer/core/css/css_syntax_definition.h"
@@ -24,6 +25,7 @@
 #include "third_party/blink/renderer/core/frame/web_feature.h"
 #include "third_party/blink/renderer/core/html/parser/html_parser_idioms.h"
 #include "third_party/blink/renderer/platform/runtime_enabled_features.h"
+#include "third_party/blink/renderer/platform/wtf/wtf.h"
 
 namespace blink {
 
@@ -36,7 +38,9 @@ bool CSSVariableParser::IsValidVariableName(const CSSParserToken& token) {
 }
 
 bool CSSVariableParser::IsValidVariableName(StringView string) {
-  return string.length() >= 3 && string[0] == '-' && string[1] == '-';
+  // SAFETY: insufficiently long string short-circuited in &&-expression.
+  return string.length() >= 3 && UNSAFE_BUFFERS(string[0]) == '-' &&
+         UNSAFE_BUFFERS(string[1]) == '-';
 }
 
 bool CSSVariableParser::StartsCustomPropertyDeclaration(
@@ -98,20 +102,66 @@ CSSUnparsedDeclarationValue* CSSVariableParser::ParseDeclarationValue(
 
 static bool ConsumeUnparsedValue(CSSParserTokenStream& stream,
                                  bool restricted_value,
-                                 bool comma_ends_declaration,
-                                 bool& has_references,
-                                 bool& has_font_units,
-                                 bool& has_root_font_units,
-                                 bool& has_line_height_units,
-                                 bool& has_dashed_functions,
-                                 const CSSParserContext& context);
+                                 CSSParserTokenType stop_type,
+                                 VariableDataFeatures& features,
+                                 const CSSParserContext& context,
+                                 wtf_size_t* value_end_offset = nullptr);
+
+// Consumes the following sequence of tokens:
+// <declaration-value> <separator-token> <declaration-value>?
+static bool ConsumeCommonArgumentGrammarContent(
+    CSSParserTokenStream& stream,
+    VariableDataFeatures& features,
+    CSSParserTokenType separator_type,
+    bool separator_required,
+    const CSSParserContext& context) {
+  stream.ConsumeWhitespace();
+
+  wtf_size_t start_offset = stream.Offset();
+  // Parse first <declaration-value>.
+  if (!ConsumeUnparsedValue(stream, /*restricted_value=*/false,
+                            /*stop_type=*/separator_type, features, context) ||
+      stream.Offset() == start_offset) {
+    return false;
+  }
+
+  if (stream.AtEnd() && !separator_required) {
+    // Second <declaration-value> is optional.
+    return true;
+  }
+
+  if (stream.Peek().GetType() != separator_type) {
+    return false;
+  }
+  stream.ConsumeIncludingWhitespace();
+
+  if (stream.AtEnd()) {
+    // Second <declaration-value> may be empty.
+    return true;
+  }
+
+  // Parse second <declaration-value>.
+  if (!ConsumeUnparsedValue(stream, /*restricted_value=*/false,
+                            /*stop_type=*/kEOFToken, features, context)) {
+    return false;
+  }
+  return stream.AtEnd();
+}
+
+// Argument grammar:
+// ( <declaration-value>, <declaration-value>? )
+// Used for var(), attr(), env(), inherit() and <if-args-branch> in if().
+static bool ConsumeCommonArgumentGrammar(CSSParserTokenStream& stream,
+                                         VariableDataFeatures& features,
+                                         const CSSParserContext& context) {
+  CSSParserTokenStream::BlockGuard guard(stream);
+  return ConsumeCommonArgumentGrammarContent(
+      stream, features, /*separator_type=*/kCommaToken,
+      /*separator_required=*/false, context);
+}
 
 static bool ConsumeVariableReference(CSSParserTokenStream& stream,
-                                     bool& has_references,
-                                     bool& has_font_units,
-                                     bool& has_root_font_units,
-                                     bool& has_line_height_units,
-                                     bool& has_dashed_functions,
+                                     VariableDataFeatures& features,
                                      const CSSParserContext& context) {
   CSSParserTokenStream::BlockGuard guard(stream);
   stream.ConsumeWhitespace();
@@ -145,21 +195,14 @@ static bool ConsumeVariableReference(CSSParserTokenStream& stream,
 
   // Parse the fallback value.
   if (!ConsumeUnparsedValue(stream, /*restricted_value=*/false,
-                            /*comma_ends_declaration=*/false, has_references,
-                            has_font_units, has_root_font_units,
-                            has_line_height_units, has_dashed_functions,
-                            context)) {
+                            /*stop_type=*/kEOFToken, features, context)) {
     return false;
   }
   return stream.AtEnd();
 }
 
 static bool ConsumeEnvVariableReference(CSSParserTokenStream& stream,
-                                        bool& has_references,
-                                        bool& has_font_units,
-                                        bool& has_root_font_units,
-                                        bool& has_line_height_units,
-                                        bool& has_dashed_functions,
+                                        VariableDataFeatures& features,
                                         const CSSParserContext& context) {
   CSSParserTokenStream::BlockGuard guard(stream);
   stream.ConsumeWhitespace();
@@ -200,26 +243,23 @@ static bool ConsumeEnvVariableReference(CSSParserTokenStream& stream,
 
   // Parse the fallback value.
   if (!ConsumeUnparsedValue(stream, /*restricted_value=*/false,
-                            /*comma_ends_declaration=*/false, has_references,
-                            has_font_units, has_root_font_units,
-                            has_line_height_units, has_dashed_functions,
-                            context)) {
+                            /*stop_type=*/kEOFToken, features, context)) {
     return false;
   }
   return stream.AtEnd();
 }
 
 // attr() = attr( <attr-name> [ type(<syntax>) | string | <unit> ]?,
-// <declaration-value>?) https://drafts.csswg.org/css-values-5/#attr-notation
+// <declaration-value>?)
+// Argument grammar:
+// <attr-args> = attr( <declaration-value>, <declaration-value>? )
+// https://drafts.csswg.org/css-values-5/#attr-notation
 static bool ConsumeAttributeReference(CSSParserTokenStream& stream,
-                                      bool& has_references,
-                                      bool& has_font_units,
-                                      bool& has_root_font_units,
-                                      bool& has_line_height_units,
-                                      bool& has_dashed_functions,
+                                      VariableDataFeatures& features,
                                       const CSSParserContext& context) {
   CSSParserTokenStream::BlockGuard guard(stream);
   stream.ConsumeWhitespace();
+
   // Parse <attr-name>.
   if (stream.Peek().GetType() != kIdentToken) {
     return false;
@@ -232,27 +272,23 @@ static bool ConsumeAttributeReference(CSSParserTokenStream& stream,
 
   std::optional<CSSAttrType> attr_type = CSSAttrType::Consume(stream);
   if (stream.AtEnd() && attr_type.has_value()) {
-    // attr = attr(<attr-name> [ type(<syntax>) | string | <unit> ]) is
-    // allowed, so return true.
+    // The fallback is optional.
     return true;
   }
 
   if (stream.Peek().GetType() != kCommaToken) {
     return false;
   }
-  stream.Consume();
+  stream.ConsumeIncludingWhitespace();
+
   if (stream.AtEnd()) {
-    // attr = attr(<attr-name> [ type(<syntax>) | string | <unit> ]?,) is
-    // allowed, so return true.
+    // The fallback may be empty.
     return true;
   }
 
   // Parse the fallback value.
   if (!ConsumeUnparsedValue(stream, /*restricted_value=*/false,
-                            /*comma_ends_declaration=*/false, has_references,
-                            has_font_units, has_root_font_units,
-                            has_line_height_units, has_dashed_functions,
-                            context)) {
+                            /*stop_type=*/kEOFToken, features, context)) {
     return false;
   }
   return stream.AtEnd();
@@ -267,11 +303,7 @@ static bool ConsumeAttributeReference(CSSParserTokenStream& stream,
 //   style( <style-query> )
 // https://www.w3.org/TR/css-values-5/#if-notation
 static bool ConsumeIf(CSSParserTokenStream& stream,
-                      bool& has_references,
-                      bool& has_font_units,
-                      bool& has_root_font_units,
-                      bool& has_line_height_units,
-                      bool& has_dashed_functions,
+                      VariableDataFeatures& features,
                       const CSSParserContext& context) {
   CSSParserTokenStream::BlockGuard guard(stream);
   CSSIfParser parser(context);
@@ -284,10 +316,7 @@ static bool ConsumeIf(CSSParserTokenStream& stream,
     stream.ConsumeIncludingWhitespace();
     // Parse <declaration-value>
     if (!ConsumeUnparsedValue(stream, /*restricted_value=*/false,
-                              /*comma_ends_declaration=*/false, has_references,
-                              has_font_units, has_root_font_units,
-                              has_line_height_units, has_dashed_functions,
-                              context)) {
+                              /*stop_type=*/kEOFToken, features, context)) {
       return false;
     }
     if (stream.AtEnd()) {
@@ -305,20 +334,13 @@ static bool ConsumeIf(CSSParserTokenStream& stream,
 }
 
 static bool ConsumeInternalAutoBase(CSSParserTokenStream& stream,
-                                    bool& has_references,
-                                    bool& has_font_units,
-                                    bool& has_root_font_units,
-                                    bool& has_line_height_units,
-                                    bool& has_dashed_functions,
+                                    VariableDataFeatures& features,
                                     const CSSParserContext& context) {
   CSSParserTokenStream::BlockGuard guard(stream);
   stream.ConsumeWhitespace();
 
   if (!ConsumeUnparsedValue(stream, /*restricted_value=*/false,
-                            /*comma_ends_declaration=*/true, has_references,
-                            has_font_units, has_root_font_units,
-                            has_line_height_units, has_line_height_units,
-                            context)) {
+                            /*stop_type=*/kCommaToken, features, context)) {
     return false;
   }
 
@@ -328,10 +350,7 @@ static bool ConsumeInternalAutoBase(CSSParserTokenStream& stream,
   stream.ConsumeIncludingWhitespace();
 
   if (!ConsumeUnparsedValue(stream, /*restricted_value=*/false,
-                            /*comma_ends_declaration=*/true, has_references,
-                            has_font_units, has_root_font_units,
-                            has_line_height_units, has_line_height_units,
-                            context)) {
+                            /*stop_type=*/kCommaToken, features, context)) {
     return false;
   }
   return stream.AtEnd();
@@ -344,11 +363,7 @@ static bool IsCustomFunction(const CSSParserToken& token) {
 
 // Keep in sync with ConsumeMixinArguments() below.
 static bool ConsumeCustomFunction(CSSParserTokenStream& stream,
-                                  bool& has_references,
-                                  bool& has_font_units,
-                                  bool& has_root_font_units,
-                                  bool& has_line_height_units,
-                                  bool& has_dashed_functions,
+                                  VariableDataFeatures& features,
                                   const CSSParserContext& context) {
   CSSParserTokenStream::BlockGuard guard(stream);
   stream.ConsumeWhitespace();
@@ -368,10 +383,8 @@ static bool ConsumeCustomFunction(CSSParserTokenStream& stream,
         return false;
       }
       if (!ConsumeUnparsedValue(stream, /*restricted_value=*/false,
-                                /*comma_ends_declaration=*/false,
-                                has_references, has_font_units,
-                                has_root_font_units, has_line_height_units,
-                                has_dashed_functions, context)) {
+                                /*stop_type=*/kEOFToken, features, context) ||
+          !stream.AtEnd()) {
         return false;
       }
     } else {
@@ -384,10 +397,7 @@ static bool ConsumeCustomFunction(CSSParserTokenStream& stream,
       }
       // Passing restricted_value=true effectively disallows "{}".
       if (!ConsumeUnparsedValue(stream, /*restricted_value=*/true,
-                                /*comma_ends_declaration=*/true, has_references,
-                                has_font_units, has_root_font_units,
-                                has_line_height_units, has_dashed_functions,
-                                context)) {
+                                /*stop_type=*/kCommaToken, features, context)) {
         return false;
       }
     }
@@ -519,15 +529,16 @@ bool CSSVariableParser::ConsumeMixinArguments(
 // [1] https://drafts.csswg.org/css-syntax-3/#typedef-declaration-value
 // [2] https://drafts.csswg.org/css-variables/#using-variables
 // [3] https://github.com/w3c/csswg-drafts/issues/9317
+// If `value_end_offset` is non-null, it receives the offset just past the
+// last consumed token that is not whitespace (or is left untouched if there
+// is no such token). This lets the caller cut off trailing whitespace and
+// comments without having to rescan the text.
 static bool ConsumeUnparsedValue(CSSParserTokenStream& stream,
                                  bool restricted_value,
-                                 bool comma_ends_declaration,
-                                 bool& has_references,
-                                 bool& has_font_units,
-                                 bool& has_root_font_units,
-                                 bool& has_line_height_units,
-                                 bool& has_dashed_functions,
-                                 const CSSParserContext& context) {
+                                 CSSParserTokenType stop_type,
+                                 VariableDataFeatures& features,
+                                 const CSSParserContext& context,
+                                 wtf_size_t* value_end_offset) {
   size_t block_stack_size = 0;
 
   // https://drafts.csswg.org/css-syntax/#component-value
@@ -541,9 +552,7 @@ static bool ConsumeUnparsedValue(CSSParserTokenStream& stream,
       break;
     }
 
-    CSSVariableData::ExtractFeatures(token, has_font_units, has_root_font_units,
-                                     has_line_height_units,
-                                     has_dashed_functions);
+    features |= CSSVariableData::ExtractFeatures(token);
 
     // Save this, since we'll change it below.
     const bool at_top_level = block_stack_size == 0;
@@ -560,63 +569,79 @@ static bool ConsumeUnparsedValue(CSSParserTokenStream& stream,
           if (!IsCustomFunction(token)) {
             break;
           }
-          if (!ConsumeCustomFunction(stream, has_references, has_font_units,
-                                     has_root_font_units, has_line_height_units,
-                                     has_dashed_functions, context)) {
+          if (!ConsumeCustomFunction(stream, features, context)) {
             error = true;
           }
-          has_references = true;
+          features |= static_cast<VariableDataFeatures>(
+              VariableDataFeature::kHasReferences);
+          if (value_end_offset) {
+            *value_end_offset = stream.Offset();
+          }
           continue;
         case CSSValueID::kInherit:
           if (!RuntimeEnabledFeatures::CSSInheritFunctionEnabled()) {
-            return false;
+            break;
           }
           [[fallthrough]];
         case CSSValueID::kVar:
-          if (!ConsumeVariableReference(
-                  stream, has_references, has_font_units, has_root_font_units,
-                  has_line_height_units, has_dashed_functions, context)) {
+          if (!ConsumeVariableReference(stream, features, context)) {
             error = true;
           }
-          has_references = true;
+          features |= static_cast<VariableDataFeatures>(
+              VariableDataFeature::kHasReferences);
+          if (value_end_offset) {
+            *value_end_offset = stream.Offset();
+          }
           continue;
         case CSSValueID::kEnv:
-          if (!ConsumeEnvVariableReference(
-                  stream, has_references, has_font_units, has_root_font_units,
-                  has_line_height_units, has_dashed_functions, context)) {
+          if (!ConsumeEnvVariableReference(stream, features, context)) {
             error = true;
           }
-          has_references = true;
+          features |= static_cast<VariableDataFeatures>(
+              VariableDataFeature::kHasReferences);
+          if (value_end_offset) {
+            *value_end_offset = stream.Offset();
+          }
           continue;
         case CSSValueID::kAttr:
-          if (!ConsumeAttributeReference(
-                  stream, has_references, has_font_units, has_root_font_units,
-                  has_line_height_units, has_dashed_functions, context)) {
+          if (RuntimeEnabledFeatures::CSSArgumentGrammarEnabled()) {
+            if (!ConsumeCommonArgumentGrammar(stream, features, context)) {
+              error = true;
+            }
+          } else if (!ConsumeAttributeReference(stream, features, context)) {
             error = true;
           }
-          has_references = true;
+          features |= static_cast<VariableDataFeatures>(
+              VariableDataFeature::kHasReferences);
+          if (value_end_offset) {
+            *value_end_offset = stream.Offset();
+          }
           continue;
         case CSSValueID::kInternalAutoBase:
           if (context.GetMode() != kUASheetMode) {
             break;
           }
-          if (!ConsumeInternalAutoBase(
-                  stream, has_references, has_font_units, has_root_font_units,
-                  has_line_height_units, has_dashed_functions, context)) {
+          if (!ConsumeInternalAutoBase(stream, features, context)) {
             error = true;
           }
-          has_references = true;
+          features |= static_cast<VariableDataFeatures>(
+              VariableDataFeature::kHasReferences);
+          if (value_end_offset) {
+            *value_end_offset = stream.Offset();
+          }
           continue;
         case CSSValueID::kIf:
-          if (!ConsumeIf(stream, has_references, has_font_units,
-                         has_root_font_units, has_line_height_units,
-                         has_dashed_functions, context)) {
+          if (!ConsumeIf(stream, features, context)) {
             error = true;
           }
           if (!error) {
             context.Count(WebDXFeature::kIf);
           }
-          has_references = true;
+          features |= static_cast<VariableDataFeatures>(
+              VariableDataFeature::kHasReferences);
+          if (value_end_offset) {
+            *value_end_offset = stream.Offset();
+          }
           continue;
         default:
           break;
@@ -630,6 +655,8 @@ static bool ConsumeUnparsedValue(CSSParserTokenStream& stream,
         break;
       }
       --block_stack_size;
+    } else if (token.GetType() == stop_type && block_stack_size == 0) {
+      return !error;
     } else {
       switch (token.GetType()) {
         case kDelimiterToken: {
@@ -647,11 +674,6 @@ static bool ConsumeUnparsedValue(CSSParserTokenStream& stream,
           break;
         case kSemicolonToken:
           if (block_stack_size == 0) {
-            return !error;
-          }
-          break;
-        case kCommaToken:
-          if (comma_ends_declaration && block_stack_size == 0) {
             return !error;
           }
           break;
@@ -681,7 +703,11 @@ static bool ConsumeUnparsedValue(CSSParserTokenStream& stream,
       }
     }
 
+    const bool is_whitespace = token.GetType() == kWhitespaceToken;
     stream.ConsumeRaw();
+    if (value_end_offset && !is_whitespace) {
+      *value_end_offset = stream.Offset();
+    }
   }
 
   return !error;
@@ -696,29 +722,33 @@ CSSVariableData* CSSVariableParser::ConsumeUnparsedDeclaration(
     bool comma_ends_declaration,
     bool& important,
     const CSSParserContext& context) {
+  // ConsumeUnparsedValue() may parse arbitrary CSS properties or selectors via
+  // if(supports(...)), which relies on main-thread-only state.
+  CHECK(IsMainThread());
+
   // Consume leading whitespace and comments, as required by the spec.
   stream.ConsumeWhitespace();
   stream.EnsureLookAhead();
   wtf_size_t value_start_offset = stream.LookAheadOffset();
 
-  bool has_references = false;
-  bool has_font_units = false;
-  bool has_root_font_units = false;
-  bool has_line_height_units = false;
-  bool has_dashed_functions = false;
-  if (!ConsumeUnparsedValue(stream, restricted_value, comma_ends_declaration,
-                            has_references, has_font_units, has_root_font_units,
-                            has_line_height_units, has_dashed_functions,
-                            context)) {
+  VariableDataFeatures features =
+      static_cast<VariableDataFeatures>(VariableDataFeature::kNone);
+  CSSParserTokenType stop_type =
+      comma_ends_declaration ? kCommaToken : kEOFToken;
+  // Ends just past the last non-whitespace token of the value, so that
+  // trailing whitespace and comments are excluded without needing to
+  // rescan the text afterwards.
+  wtf_size_t value_end_offset = value_start_offset;
+  if (!ConsumeUnparsedValue(stream, restricted_value, stop_type, features,
+                            context, &value_end_offset)) {
     return nullptr;
   }
 
-  if (must_contain_variable_reference && !has_references) {
+  if (must_contain_variable_reference &&
+      !(features & static_cast<VariableDataFeatures>(
+                       VariableDataFeature::kHasReferences))) {
     return nullptr;
   }
-
-  stream.EnsureLookAhead();
-  wtf_size_t value_end_offset = stream.LookAheadOffset();
 
   important = css_parsing_utils::MaybeConsumeImportant(
       stream, allow_important_annotation);
@@ -727,19 +757,49 @@ CSSVariableData* CSSVariableParser::ConsumeUnparsedDeclaration(
     return nullptr;
   }
 
+  DCHECK_GE(value_end_offset, value_start_offset);
+  // The end offset excludes trailing whitespace tokens and comments, but the
+  // last real token may itself span whitespace: an unterminated string, url()
+  // or block that runs into EOF ("url(foo  ", "var(--y  "), or an identifier
+  // ending in an escaped whitespace character ("a\ "). Strip the former (as
+  // the text-based stripping we replaced did) but keep escaped whitespace,
+  // which is part of the token.
+  {
+    const StringView value_text = stream.StringRangeAt(
+        value_start_offset, value_end_offset - value_start_offset);
+    wtf_size_t length = value_text.length();
+    // SAFETY: indices are checked against `length` before every access.
+    UNSAFE_BUFFERS({
+      while (length > 0 && IsHTMLSpace(value_text[length - 1])) {
+        // Escaped whitespace, i.e. preceded by an odd number of backslashes?
+        wtf_size_t num_backslashes = 0;
+        while (num_backslashes + 1 < length &&
+               value_text[length - 2 - num_backslashes] == '\\') {
+          ++num_backslashes;
+        }
+        if (num_backslashes % 2 == 1) {
+          break;
+        }
+        --length;
+      }
+    });
+    value_end_offset = value_start_offset + length;
+  }
   StringView original_text = stream.StringRangeAt(
       value_start_offset, value_end_offset - value_start_offset);
 
   if (original_text.length() > CSSVariableData::kMaxVariableBytes) {
     return nullptr;
   }
-  original_text =
-      CSSVariableParser::StripTrailingWhitespaceAndComments(original_text);
+
+  // We consumed the leading whitespace before taking `value_start_offset`, and
+  // just stripped the trailing one. (The test needs to be after the trailing
+  // strip, or we could look at trailing space believing it was leading.)
+  DCHECK(original_text.empty() ||
+         original_text.Find(IsNotHTMLSpace<UChar>) == 0u);
 
   return CSSVariableData::Create(original_text, is_animation_tainted, false,
-                                 /*needs_variable_resolution=*/has_references,
-                                 has_font_units, has_root_font_units,
-                                 has_line_height_units, has_dashed_functions);
+                                 features);
 }
 
 CSSUnparsedDeclarationValue* CSSVariableParser::ParseUniversalSyntaxValue(
@@ -779,9 +839,15 @@ StringView CSSVariableParser::StripTrailingWhitespaceAndComments(
   // (i.e. not CSSOM, where we just get a string), we know we can't
   // have unfinished comments, so consider piping that knowledge all
   // the way through here.
-  if (text.Is8Bit() && !std::ranges::contains(text.Span8(), '/')) {
+  const bool may_contain_comments =
+      text.Is8Bit() ? std::ranges::contains(text.Span8(), '/')
+                    : std::ranges::contains(text.Span16(), '/');
+  if (!may_contain_comments) {
     // No comments, so we can strip whitespace only.
-    while (!text.empty() && IsHTMLSpace(text[text.length() - 1])) {
+    // SAFETY: empty strings short-circuited in &&-expression means that
+    // the last character is valid.
+    while (!text.empty() &&
+           IsHTMLSpace(UNSAFE_BUFFERS(text[text.length() - 1]))) {
       text = StringView(text, 0, text.length() - 1);
     }
     return text;
@@ -795,18 +861,22 @@ StringView CSSVariableParser::StripTrailingWhitespaceAndComments(
     kInComment
   } state = kDefault;
   for (wtf_size_t i = 0; i < text.length(); ++i) {
+    // SAFETY: `i` checked in loop body.
+    UChar ch = UNSAFE_BUFFERS(text[i]);
     if (state == kInComment) {
       // See if we can end this comment.
-      if (text[i] == '*' && i + 1 < text.length() && text[i + 1] == '/') {
+      // SAFETY: `i + 1` checked in &&-expression before use.
+      if (ch == '*' && i + 1 < text.length() &&
+          UNSAFE_BUFFERS(text[i + 1]) == '/') {
         ++i;
         state = kDefault;
       }
       continue;
     }
-    if (state == kDefault && IsHTMLSpace(text[i])) {
+    if (state == kDefault && IsHTMLSpace(ch)) {
       continue;
     }
-    if (text[i] == '\\' && i + 1 < text.length()) {
+    if (ch == '\\' && i + 1 < text.length()) {
       // Ignore the next character for purposes of changing states.
       ++i;
       if (state == kDefault) {
@@ -816,8 +886,9 @@ StringView CSSVariableParser::StripTrailingWhitespaceAndComments(
     }
 
     // See if we must start a comment.
-    if (state == kDefault && text[i] == '/' && i + 1 < text.length() &&
-        text[i + 1] == '*') {
+    // SAFETY: `i + 1` checked in &&-expression before use.
+    if (state == kDefault && ch == '/' && i + 1 < text.length() &&
+        UNSAFE_BUFFERS(text[i + 1]) == '*') {
       ++i;
       state = kInComment;
       continue;
@@ -829,30 +900,23 @@ StringView CSSVariableParser::StripTrailingWhitespaceAndComments(
 
     // See if we are entering or leaving quotes.
     if (state == kDefault) {
-      if (text[i] == '\'') {
+      if (ch == '\'') {
         state = kInSingleQuote;
-      } else if (text[i] == '"') {
+      } else if (ch == '"') {
         state = kInDoubleQuote;
       }
     } else if (state == kInSingleQuote) {
-      if (text[i] == '\'') {
+      if (ch == '\'') {
         state = kDefault;
       }
     } else if (state == kInDoubleQuote) {
-      if (text[i] == '"') {
+      if (ch == '"') {
         state = kDefault;
       }
     }
   }
 
-  StringView ret = StringView(text, 0, string_len);
-
-  // Leading whitespace should already have been stripped.
-  // (This test needs to be after we stripped trailing spaces,
-  // or we could look at trailing space believing it was leading.)
-  DCHECK(ret.empty() || !IsHTMLSpace(ret[0]));
-
-  return ret;
+  return StringView(text, 0, string_len);
 }
 
 void CSSVariableParser::CollectDashedFunctions(CSSParserTokenStream& stream,

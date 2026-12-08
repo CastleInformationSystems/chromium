@@ -12,13 +12,12 @@ import org.jni_zero.NativeMethods;
 
 import org.chromium.base.ThreadUtils;
 import org.chromium.build.annotations.NullMarked;
-import org.chromium.build.annotations.Nullable;
 import org.chromium.ui.base.WindowAndroid;
 
 /**
- * This class is responsible for communicating with its native counterpart through JNI to handle
- * the generation of PDF.  On the Java side, it works with a {@link PrintingController}
- * to talk to the framework.
+ * This class is responsible for communicating with its native counterpart through JNI to handle the
+ * generation of PDF. On the Java side, it works with a {@link PrintingController} to talk to the
+ * framework.
  */
 @JNINamespace("printing")
 @NullMarked
@@ -42,38 +41,17 @@ public class PrintingContext {
         return new PrintingContext(nativeObjectPointer, window);
     }
 
-    @CalledByNative
-    public int getFileDescriptor() {
-        ThreadUtils.assertOnUiThread();
-        return mController.getFileDescriptor();
-    }
-
-    @CalledByNative
-    public int getDpi() {
-        ThreadUtils.assertOnUiThread();
-        return mController.getDpi();
-    }
-
-    @CalledByNative
-    public int getWidth() {
-        ThreadUtils.assertOnUiThread();
-        return mController.getPageWidth();
-    }
-
-    @CalledByNative
-    public int getHeight() {
-        ThreadUtils.assertOnUiThread();
-        return mController.getPageHeight();
-    }
-
     // Called along window.print() path to initialize a printing job.
     @CalledByNative
     public void showPrintDialog() {
         ThreadUtils.assertOnUiThread();
+        if (mController.isBusy()) {
+            // Already printing. Resolve the native callback with CANCEL immediately.
+            showSystemDialogDone();
+            return;
+        }
+        mController.setPendingPrintCallback(this::showSystemDialogDone);
         mController.startPendingPrint();
-        // Reply to native side with |CANCEL| since there is no printing settings available yet at
-        // this stage.
-        showSystemDialogDone();
     }
 
     @CalledByNative
@@ -87,31 +65,11 @@ public class PrintingContext {
     private static void setPendingPrint(
             WindowAndroid window, Printable printable, int renderProcessId, int renderFrameId) {
         Activity activity = window.getActivity().get();
-        if (activity == null) return;
+        if (activity == null || activity.isFinishing() || activity.isDestroyed()) return;
 
         PrintingController printingController = PrintingControllerImpl.getInstance(window);
         printingController.setPendingPrint(
                 printable, new PrintManagerDelegateImpl(activity), renderProcessId, renderFrameId);
-    }
-
-    @CalledByNative
-    public int @Nullable [] getPages() {
-        ThreadUtils.assertOnUiThread();
-        return mController.getPageNumbers();
-    }
-
-    @CalledByNative
-    public void askUserForSettings(final int maxPages) {
-        ThreadUtils.assertOnUiThread();
-        // If the printing dialog has already finished, tell Chromium that operation is cancelled.
-        // NOTE: We don't call PrintingContextJni.get().askUserForSettingsReply (hence Chromium
-        // callback in AskUserForSettings callback) twice.
-        askUserForSettingsReply(!mController.hasPrintingFinished());
-    }
-
-    private void askUserForSettingsReply(boolean success) {
-        assert mNativeObject != 0;
-        PrintingContextJni.get().askUserForSettingsReply(mNativeObject, success);
     }
 
     private void showSystemDialogDone() {
@@ -121,8 +79,6 @@ public class PrintingContext {
 
     @NativeMethods
     interface Natives {
-        void askUserForSettingsReply(long nativePrintingContextAndroid, boolean success);
-
         void showSystemDialogDone(long nativePrintingContextAndroid);
     }
 }

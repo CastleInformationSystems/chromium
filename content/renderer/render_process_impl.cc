@@ -24,6 +24,7 @@
 #include "base/debug/crash_logging.h"
 #include "base/feature_list.h"
 #include "base/functional/bind.h"
+#include "base/logging.h"
 #include "base/memory/ptr_util.h"
 #include "base/synchronization/waitable_event.h"
 #include "base/system/sys_info.h"
@@ -96,6 +97,11 @@ namespace content {
 
 RenderProcessImpl::RenderProcessImpl()
     : RenderProcess(GetThreadPoolInitParams()) {
+  // Do not apply V8 flag overrides if disallowed.
+  const bool disallow_v8_feature_flag_overrides =
+      base::CommandLine::ForCurrentProcess()->HasSwitch(
+          switches::kDisallowV8FeatureFlagOverrides);
+
 #if BUILDFLAG(DCHECK_IS_CONFIGURABLE)
   // Some official builds ship with DCHECKs compiled in. Failing DCHECKs then
   // are either fatal or simply log the error, based on a feature flag.
@@ -103,7 +109,8 @@ RenderProcessImpl::RenderProcessImpl()
   // the Chrome base logging implementation.
   v8::V8::SetDcheckErrorHandler(&V8DcheckCallbackHandler);
 
-  if (!base::FeatureList::IsEnabled(base::kDCheckIsFatalFeature)) {
+  if (!base::FeatureList::IsEnabled(base::kDCheckIsFatalFeature) &&
+      !disallow_v8_feature_flag_overrides) {
     // These V8 flags default on in this build configuration. This triggers
     // additional verification and code generation, which both slows down V8,
     // and can lead to fatal CHECKs. Turn these flags down to get something
@@ -117,10 +124,6 @@ RenderProcessImpl::RenderProcessImpl()
   }
 #endif  // BUILDFLAG(DCHECK_IS_CONFIGURABLE)
 
-  // Do not apply V8 flag overrides if disallowed.
-  const bool disallow_v8_feature_flag_overrides =
-      base::CommandLine::ForCurrentProcess()->HasSwitch(
-          switches::kDisallowV8FeatureFlagOverrides);
   if (!disallow_v8_feature_flag_overrides) {
     if (base::SysInfo::IsLowEndDevice()) {
       std::string_view optimize_flag("--optimize-for-size");
@@ -171,8 +174,9 @@ RenderProcessImpl::RenderProcessImpl()
                           "--js-source-phase-imports",
                           "--no-js-source-phase-imports");
 
-    SetV8FlagIfOverridden(features::kDevToolsLiveEdit, "--inspector-live-edit",
-                          "--no-inspector-live-edit");
+    SetV8FlagIfOverridden(blink::features::kJavaScriptImportText,
+                          "--js-import-text", "--no-js-import-text");
+
   }
 
   bool enable_shared_array_buffer_unconditionally =

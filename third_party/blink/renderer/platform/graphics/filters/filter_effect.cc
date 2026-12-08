@@ -25,17 +25,14 @@
 
 #include "base/types/optional_util.h"
 #include "third_party/blink/renderer/platform/graphics/filters/filter.h"
+#include "third_party/blink/renderer/platform/runtime_enabled_features.h"
 #include "third_party/blink/renderer/platform/wtf/text/string_builder.h"
 #include "third_party/skia/include/core/SkColorFilter.h"
 #include "ui/gfx/geometry/skia_conversions.h"
 
 namespace blink {
 
-FilterEffect::FilterEffect(Filter* filter)
-    : filter_(filter),
-      clips_to_bounds_(true),
-      origin_tainted_(false),
-      operating_interpolation_space_(kInterpolationSpaceLinear) {
+FilterEffect::FilterEffect(Filter* filter) : filter_(filter) {
   DCHECK(filter_);
 }
 
@@ -133,6 +130,15 @@ bool FilterEffect::InputsTaintOrigin() const {
   return false;
 }
 
+bool FilterEffect::InputsContainBackdrop() const {
+  for (const Member<FilterEffect>& effect : input_effects_) {
+    if (effect->ContainsBackdrop()) {
+      return true;
+    }
+  }
+  return false;
+}
+
 sk_sp<PaintFilter> FilterEffect::CreateTransparentBlack() const {
   sk_sp<cc::ColorFilter> color_filter =
       cc::ColorFilter::MakeBlend(SkColors::kBlack, SkBlendMode::kClear);
@@ -145,13 +151,17 @@ std::optional<PaintFilter::CropRect> FilterEffect::GetCropRect() const {
     return {};
   }
   gfx::RectF computed_bounds = FilterPrimitiveSubregion();
-  // This and the filter region check is a workaround for crbug.com/512453.
-  if (computed_bounds.IsEmpty()) {
-    return {};
-  }
-  gfx::RectF filter_region = GetFilter()->FilterRegion();
-  if (!filter_region.IsEmpty()) {
-    computed_bounds.Intersect(filter_region);
+  if (RuntimeEnabledFeatures::SvgFilterUserSpaceViewportForSvgEnabled()) {
+    computed_bounds.Intersect(GetFilter()->FilterRegion());
+  } else {
+    // This and the filter region check is a workaround for crbug.com/512453.
+    if (computed_bounds.IsEmpty()) {
+      return {};
+    }
+    gfx::RectF filter_region = GetFilter()->FilterRegion();
+    if (!filter_region.IsEmpty()) {
+      computed_bounds.Intersect(filter_region);
+    }
   }
   return gfx::RectFToSkRect(
       GetFilter()->MapLocalRectToAbsoluteRect(computed_bounds));

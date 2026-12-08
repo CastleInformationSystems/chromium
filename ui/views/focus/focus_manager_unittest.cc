@@ -12,12 +12,15 @@
 
 #include "base/command_line.h"
 #include "base/functional/callback_helpers.h"
+#include "base/i18n/language_tag.h"
+#include "base/i18n/test/scoped_icu_locale.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/test/icu_test_util.h"
 #include "base/test/run_until.h"
 #include "build/build_config.h"
+#include "testing/gmock/include/gmock/gmock.h"
 #include "ui/base/accelerators/accelerator.h"
 #include "ui/base/accelerators/test_accelerator_target.h"
 #include "ui/base/metadata/metadata_header_macros.h"
@@ -44,9 +47,18 @@
 #include "ui/views/widget/widget.h"
 
 #if defined(USE_AURA)
+#include "base/test/scoped_feature_list.h"
 #include "ui/aura/client/focus_client.h"
+#include "ui/aura/scoped_keyboard_hook.h"
+#include "ui/aura/window.h"
+#include "ui/base/ui_base_features.h"
+#include "ui/events/keycodes/dom/dom_code.h"
 #include "ui/views/widget/native_widget_aura.h"
 #endif  // USE_AURA
+
+#if BUILDFLAG(IS_MAC)
+#include "ui/base/test/scoped_fake_full_keyboard_access.h"
+#endif  // BUILDFLAG(IS_MAC)
 
 namespace views {
 
@@ -152,7 +164,9 @@ TEST_F(FocusManagerTest, FocusChangeListener) {
   GetContentsView()->AddChildViewRaw(view2);
 
   TestFocusChangeListener listener;
+  EXPECT_FALSE(GetFocusManager()->HasFocusChangeListener(&listener));
   AddFocusChangeListener(&listener);
+  EXPECT_TRUE(GetFocusManager()->HasFocusChangeListener(&listener));
 
   // Required for VS2010:
   // http://connect.microsoft.com/VisualStudio/feedback/details/520043/error-converting-from-null-to-a-pointer-type-in-std-pair
@@ -171,6 +185,76 @@ TEST_F(FocusManagerTest, FocusChangeListener) {
   GetFocusManager()->ClearFocus();
   ASSERT_EQ(1u, listener.focus_changes().size());
   EXPECT_TRUE(listener.focus_changes()[0] == ViewPair(view2, null_view));
+
+  RemoveFocusChangeListener(&listener);
+  EXPECT_FALSE(GetFocusManager()->HasFocusChangeListener(&listener));
+}
+
+namespace {
+
+class DestructiveView : public View {
+  METADATA_HEADER(DestructiveView, View)
+ public:
+  explicit DestructiveView(View* view_to_delete) {
+    SetFocusBehavior(FocusBehavior::ALWAYS);
+    tracker_.SetView(view_to_delete);
+  }
+
+  void OnFocus() override {
+    if (View* v = tracker_.view()) {
+      v->parent()->RemoveChildViewT(v);
+    }
+    View::OnFocus();
+  }
+
+ private:
+  ViewTracker tracker_;
+};
+
+BEGIN_METADATA(DestructiveView)
+END_METADATA
+
+class DidChangeFocusListener : public FocusChangeListener {
+ public:
+  void OnWillChangeFocus(View* focused_before, View* focused_now) override {}
+  void OnDidChangeFocus(View* focused_before, View* focused_now) override {
+    focus_changes_.emplace_back(focused_before, focused_now);
+  }
+
+  const std::vector<ViewPair>& focus_changes() const { return focus_changes_; }
+  void ClearFocusChanges() { focus_changes_.clear(); }
+
+ private:
+  std::vector<ViewPair> focus_changes_;
+};
+
+}  // namespace
+
+TEST_F(FocusManagerTest, FocusChangeWithSynchronousDestruction) {
+  auto view1_ptr = std::make_unique<View>();
+  view1_ptr->SetFocusBehavior(View::FocusBehavior::ALWAYS);
+  View* view1 = GetContentsView()->AddChildView(std::move(view1_ptr));
+
+  DestructiveView* view2 =
+      GetContentsView()->AddChildView(std::make_unique<DestructiveView>(view1));
+
+  DidChangeFocusListener listener;
+  AddFocusChangeListener(&listener);
+
+  view1->RequestFocus();
+  ASSERT_EQ(1u, listener.focus_changes().size());
+  EXPECT_EQ(nullptr, listener.focus_changes()[0].first);
+  EXPECT_EQ(view1, listener.focus_changes()[0].second);
+  listener.ClearFocusChanges();
+
+  // This will trigger view2->OnFocus() which will synchronously delete view1.
+  view2->RequestFocus();
+  ASSERT_EQ(1u, listener.focus_changes().size());
+  // Since view1 was synchronously destroyed, the old focused view should be
+  // nullptr.
+  EXPECT_EQ(nullptr, listener.focus_changes()[0].first);
+  EXPECT_EQ(view2, listener.focus_changes()[0].second);
+  listener.ClearFocusChanges();
 
   RemoveFocusChangeListener(&listener);
 }
@@ -674,6 +758,56 @@ TEST_F(FocusManagerTest, RadioButtonGroupOwnerUndefined) {
   EXPECT_EQ(radio1, focus_manager->GetFocusedView());
 }
 
+// Verifies that when arrow key traversal is enabled for the widget, pressing
+// arrow keys on a grouped view (like a radio button) still navigates within the
+// group, rather than traversing to other controls.
+TEST_F(FocusManagerTest,
+       RadioButtonGroupTraversalWithArrowKeyTraversalEnabled) {
+  FocusManager* focus_manager = GetFocusManager();
+  GetWidget()->widget_delegate()->SetEnableArrowKeyTraversal(true);
+
+  // Create a radio button group ID.
+  const int kRadioGroupID = 1;
+
+  // Create a parent view.
+  views::View* parent_view =
+      GetContentsView()->AddChildView(std::make_unique<views::View>());
+  parent_view->SetFocusBehavior(View::FocusBehavior::ALWAYS);
+
+  // Create 3 radio buttons in a radio button group.
+  auto* radio1 = parent_view->AddChildView(
+      std::make_unique<RadioButton>(u"Option 1", kRadioGroupID));
+  radio1->SetFocusBehavior(View::FocusBehavior::ALWAYS);
+
+  auto* radio2 = parent_view->AddChildView(
+      std::make_unique<RadioButton>(u"Option 2", kRadioGroupID));
+  radio2->SetFocusBehavior(View::FocusBehavior::ALWAYS);
+
+  auto* radio3 = parent_view->AddChildView(
+      std::make_unique<RadioButton>(u"Option 3", kRadioGroupID));
+  radio3->SetFocusBehavior(View::FocusBehavior::ALWAYS);
+
+  // This view is not in the radio button group.
+  auto* other_view = GetContentsView()->AddChildView(std::make_unique<View>());
+  other_view->SetFocusBehavior(View::FocusBehavior::ALWAYS);
+
+  // Focus the first radio button.
+  radio1->RequestFocus();
+  EXPECT_EQ(radio1, focus_manager->GetFocusedView());
+
+  const ui::KeyEvent down_key(ui::EventType::kKeyPressed, ui::VKEY_DOWN,
+                              ui::EF_NONE);
+  focus_manager->OnKeyEvent(down_key);
+  EXPECT_EQ(radio2, focus_manager->GetFocusedView());
+
+  focus_manager->OnKeyEvent(down_key);
+  EXPECT_EQ(radio3, focus_manager->GetFocusedView());
+
+  // Focus should wrap within the group and not go to other_view.
+  focus_manager->OnKeyEvent(down_key);
+  EXPECT_EQ(radio1, focus_manager->GetFocusedView());
+}
+
 // Verifies the stored focus view tracks the focused view.
 TEST_F(FocusManagerTest, ImplicitlyStoresFocus) {
   views::View* v1 = new View;
@@ -713,7 +847,7 @@ class FocusManagerArrowKeyTraversalTest
     if (testing::UnitTest::GetInstance()->current_test_info()->value_param()) {
       is_rtl_ = GetParam();
       if (is_rtl_) {
-        base::i18n::SetICUDefaultLocale("he");
+        locale_override_.emplace(base::i18n::GetKnownLanguageTag("he"));
       }
     }
 
@@ -723,8 +857,7 @@ class FocusManagerArrowKeyTraversalTest
   bool is_rtl_ = false;
 
  private:
-  // Restores the locale to default when the destructor is called.
-  base::test::ScopedRestoreICUDefaultLocale restore_locale_;
+  std::optional<base::i18n::ScopedDefaultIcuLocale> locale_override_;
 };
 
 // Instantiate the Boolean which is used to toggle RTL in
@@ -908,11 +1041,14 @@ TEST_F(FocusManagerTest, StoreFocusedViewFullKeyboardAccess) {
   EXPECT_EQ(nullptr, GetFocusManager()->GetFocusedView());
 
   // Turn off full keyboard access mode and restore focused view. Since view1 is
-  // no longer focusable, view3 should have focus.
+  // no longer focusable, it isn't restored, and focus doesn't move to another
+  // view either.
   GetFocusManager()->SetKeyboardAccessible(false);
   EXPECT_FALSE(GetFocusManager()->RestoreFocusedView());
-  EXPECT_EQ(view3, GetFocusManager()->GetFocusedView());
+  EXPECT_EQ(nullptr, GetFocusManager()->GetFocusedView());
 
+  view3->RequestFocus();
+  EXPECT_EQ(view3, GetFocusManager()->GetFocusedView());
   GetFocusManager()->StoreFocusedView(false);
   EXPECT_EQ(nullptr, GetFocusManager()->GetFocusedView());
 
@@ -1134,6 +1270,45 @@ TEST_F(FocusManagerTest, NavigateIntoAnchoredDialog) {
   bubble_widget->GetFocusManager()->AdvanceFocus(true);
   EXPECT_TRUE(parent3->HasFocus());
 }
+
+#if BUILDFLAG(IS_MAC)
+// Tests that activating a widget whose stored focus view isn't focusable in the
+// current mode (an ACCESSIBLE_ONLY view with Full Keyboard Access off) doesn't
+// move focus out of the widget into its focus traversable parent.
+// Regression test for crbug.com/576344604.
+TEST_F(FocusManagerTest,
+       ActivationDoesNotTraverseOutFromUnfocusableStoredView) {
+  ui::test::ScopedFakeFullKeyboardAccess::GetInstance()
+      ->set_full_keyboard_access_state(false);
+
+  View* anchor = GetContentsView()->AddChildView(std::make_unique<View>());
+  anchor->SetFocusBehavior(View::FocusBehavior::ALWAYS);
+  View* parent_view = GetContentsView()->AddChildView(std::make_unique<View>());
+  parent_view->SetFocusBehavior(View::FocusBehavior::ALWAYS);
+
+  auto* bubble = new FocusManagerTestBubbleDialogDelegateView(anchor);
+  View* bubble_view = bubble->AddChildView(std::make_unique<View>());
+  bubble_view->SetFocusBehavior(View::FocusBehavior::ACCESSIBLE_ONLY);
+  Widget* bubble_widget = BubbleDialogDelegateView::CreateBubble(bubble);
+  bubble_widget->SetFocusTraversableParent(GetWidget()->GetFocusTraversable());
+  bubble_widget->SetFocusTraversableParentView(anchor);
+  bubble->set_close_on_deactivate(false);
+  bubble_widget->ShowInactive();
+  ASSERT_TRUE(GetWidget()->IsActive());
+  ASSERT_FALSE(bubble_widget->IsActive());
+
+  // Like Widget::SetInitialFocus() does for a widget shown inactive.
+  FocusManager* bubble_focus_manager = bubble_widget->GetFocusManager();
+  bubble_focus_manager->SetStoredFocusView(bubble_view);
+  ASSERT_FALSE(bubble_focus_manager->keyboard_accessible());
+
+  bubble_widget->Activate();
+  EXPECT_TRUE(bubble_widget->IsActive());
+  EXPECT_EQ(nullptr, bubble_focus_manager->GetFocusedView());
+  EXPECT_FALSE(anchor->HasFocus());
+  EXPECT_FALSE(parent_view->HasFocus());
+}
+#endif  // BUILDFLAG(IS_MAC)
 
 TEST_F(FocusManagerTest, AnchoredDialogOnContainerView) {
   // The parent Widget has four focusable views, with the middle two views
@@ -1457,6 +1632,158 @@ TEST_F(RedirectToParentFocusManagerTest, NotProcessedAccelerator) {
   EXPECT_FALSE(bubble_widget->IsClosed());
 }
 
+// View that requests raw key events and marks received key events as handled,
+// modeling a focused WebView/RenderWidgetHostView.
+class KeyEventConsumingView : public View {
+  METADATA_HEADER(KeyEventConsumingView, View)
+
+ public:
+  KeyEventConsumingView() { SetFocusBehavior(FocusBehavior::ALWAYS); }
+  KeyEventConsumingView(const KeyEventConsumingView&) = delete;
+  KeyEventConsumingView& operator=(const KeyEventConsumingView&) = delete;
+  ~KeyEventConsumingView() override = default;
+
+  int key_events_received() const { return key_events_received_; }
+
+  // View:
+  bool SkipDefaultKeyEventProcessing(const ui::KeyEvent& event) override {
+    return true;
+  }
+  bool OnKeyPressed(const ui::KeyEvent& event) override {
+    ++key_events_received_;
+    return true;
+  }
+
+ private:
+  int key_events_received_ = 0;
+};
+
+BEGIN_METADATA(KeyEventConsumingView)
+END_METADATA
+
+// Verifies that FocusManagerEventHandler skips high-priority accelerators when
+// the key is locked via KeyboardLock, except for ESCAPE.
+TEST_F(FocusManagerTest, FocusManagerEventHandlerSkipsLockedKeys) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndDisableFeature(features::kSystemKeyboardLock);
+
+  KeyEventConsumingView* view = GetContentsView()->AddChildView(
+      std::make_unique<KeyEventConsumingView>());
+  view->RequestFocus();
+  ASSERT_EQ(view, GetFocusManager()->GetFocusedView());
+
+  ui::Accelerator alt_d_accelerator(ui::VKEY_D, ui::EF_ALT_DOWN);
+  ui::Accelerator escape_accelerator(ui::VKEY_ESCAPE, ui::EF_NONE);
+  ui::TestAcceleratorTarget high_priority_target(true);
+  GetFocusManager()->RegisterAccelerator(alt_d_accelerator,
+                                         ui::AcceleratorManager::kHighPriority,
+                                         &high_priority_target);
+  GetFocusManager()->RegisterAccelerator(escape_accelerator,
+                                         ui::AcceleratorManager::kHighPriority,
+                                         &high_priority_target);
+
+  std::unique_ptr<aura::ScopedKeyboardHook> keyboard_hook =
+      GetWidget()->GetNativeWindow()->CaptureSystemKeyEvents(std::nullopt);
+  ASSERT_TRUE(keyboard_hook);
+
+  // Locked non-Escape key should not be consumed by FocusManagerEventHandler
+  // in EP_PRETARGET and should be delivered to the focused view.
+  ui::KeyEvent alt_d_event(ui::EventType::kKeyPressed, ui::VKEY_D,
+                           ui::DomCode::US_D, ui::EF_ALT_DOWN);
+  ui::EventDispatchDetails details =
+      GetEventSink()->OnEventFromSource(&alt_d_event);
+  ASSERT_FALSE(details.dispatcher_destroyed);
+  EXPECT_EQ(0, high_priority_target.accelerator_count());
+  EXPECT_EQ(1, view->key_events_received());
+
+  // Escape is never considered locked and should still be processed by
+  // FocusManagerEventHandler in EP_PRETARGET.
+  ui::KeyEvent escape_event(ui::EventType::kKeyPressed, ui::VKEY_ESCAPE,
+                            ui::DomCode::ESCAPE, ui::EF_NONE);
+  details = GetEventSink()->OnEventFromSource(&escape_event);
+  ASSERT_FALSE(details.dispatcher_destroyed);
+  EXPECT_EQ(1, high_priority_target.accelerator_count());
+  EXPECT_EQ(1, view->key_events_received());
+
+  // After releasing KeyboardLock, the high-priority accelerator is processed in
+  // EP_PRETARGET before reaching the focused view.
+  keyboard_hook.reset();
+  ui::KeyEvent alt_d_event2(ui::EventType::kKeyPressed, ui::VKEY_D,
+                            ui::DomCode::US_D, ui::EF_ALT_DOWN);
+  details = GetEventSink()->OnEventFromSource(&alt_d_event2);
+  ASSERT_FALSE(details.dispatcher_destroyed);
+  EXPECT_EQ(2, high_priority_target.accelerator_count());
+  EXPECT_EQ(1, view->key_events_received());
+}
+
 #endif
+
+// Regression tests for crashes during callbacks.
+
+namespace {
+
+class MockFocusChangeListener : public FocusChangeListener {
+ public:
+  MockFocusChangeListener() = default;
+  ~MockFocusChangeListener() override = default;
+
+  MOCK_METHOD(void, OnWillChangeFocus, (View*, View*), (override));
+  MOCK_METHOD(void, OnDidChangeFocus, (View*, View*), (override));
+};
+
+}  // namespace
+
+TEST_F(FocusManagerTest,
+       ShouldNotCrashIfViewDestroyedDuringAdvance_WillChangeFocus) {
+  MockFocusChangeListener listener;
+
+  auto event_list = base::MakeRefCounted<FocusTestEventList>();
+  const int kView1ID = 1;
+  const int kView2ID = 2;
+  ViewTracker view1(GetContentsView()->AddChildView(
+      std::make_unique<SimpleTestView>(event_list, kView1ID)));
+  ViewTracker view2(GetContentsView()->AddChildView(
+      std::make_unique<SimpleTestView>(event_list, kView2ID)));
+  view1.view()->SetFocusBehavior(View::FocusBehavior::ALWAYS);
+  view2.view()->SetFocusBehavior(View::FocusBehavior::ALWAYS);
+  view1.view()->RequestFocus();
+  GetFocusManager()->AddFocusChangeListener(&listener);
+  EXPECT_CALL(listener, OnWillChangeFocus)
+      .WillOnce([this](View* prev, View* next) {
+        GetContentsView()->RemoveChildViewT(next);
+      });
+  GetFocusManager()->AdvanceFocus(false);
+  EXPECT_FALSE(view2);
+
+  GetFocusManager()->ClearFocus();
+  GetFocusManager()->RemoveFocusChangeListener(&listener);
+}
+
+TEST_F(FocusManagerTest,
+       ShouldNotCrashIfViewDestroyedDuringAdvance_DidChangeFocus) {
+  MockFocusChangeListener listener;
+
+  auto event_list = base::MakeRefCounted<FocusTestEventList>();
+  const int kView1ID = 1;
+  const int kView2ID = 2;
+  ViewTracker view1(GetContentsView()->AddChildView(
+      std::make_unique<SimpleTestView>(event_list, kView1ID)));
+  ViewTracker view2(GetContentsView()->AddChildView(
+      std::make_unique<SimpleTestView>(event_list, kView2ID)));
+  view1.view()->SetFocusBehavior(View::FocusBehavior::ALWAYS);
+  view2.view()->SetFocusBehavior(View::FocusBehavior::ALWAYS);
+  view1.view()->RequestFocus();
+  GetFocusManager()->AddFocusChangeListener(&listener);
+  EXPECT_CALL(listener, OnDidChangeFocus)
+      .WillOnce([this](View* prev, View* next) {
+        GetContentsView()->RemoveChildViewT(next);
+      });
+  EXPECT_CALL(listener, OnDidChangeFocus(testing::_, nullptr));
+  GetFocusManager()->AdvanceFocus(false);
+  EXPECT_FALSE(view2);
+
+  GetFocusManager()->ClearFocus();
+  GetFocusManager()->RemoveFocusChangeListener(&listener);
+}
 
 }  // namespace views

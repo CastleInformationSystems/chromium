@@ -4,15 +4,19 @@
 
 #include "components/omnibox/browser/on_device_tail_model_service.h"
 
-#include "base/containers/flat_set.h"
+#include <optional>
+#include <vector>
+
 #include "base/files/file_path.h"
 #include "base/functional/bind.h"
-#include "base/memory/memory_pressure_listener_registry.h"
+#include "base/memory_coordinator/test_memory_consumer_registry.h"
+#include "base/memory_coordinator/utils.h"
 #include "base/path_service.h"
 #include "base/strings/string_util.h"
 #include "base/test/task_environment.h"
 #include "components/omnibox/browser/on_device_tail_model_executor.h"
-#include "components/optimization_guide/core/delivery/test_model_info_builder.h"
+#include "components/omnibox/browser/on_device_tail_model_executor_constants.h"
+#include "components/optimization_guide/core/delivery/model_info.h"
 #include "components/optimization_guide/core/delivery/test_optimization_guide_model_provider.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
@@ -27,8 +31,6 @@ static const char kVocabFilename[] = "vocab_test.txt";
 constexpr int kNumLayer = 1;
 constexpr int kStateSize = 512;
 constexpr int kEmbeddingDim = 64;
-constexpr int kMaxNumSteps = 20;
-constexpr float kProbabilityThreshold = 0.01;
 
 }  // namespace
 
@@ -48,26 +50,26 @@ class OnDeviceTailModelServiceTest : public ::testing::Test {
     base::PathService::Get(base::DIR_SRC_TEST_DATA_ROOT, &test_data_dir);
     test_data_dir = test_data_dir.AppendASCII("components/test/data/omnibox");
 
-    base::flat_set<base::FilePath> additional_files;
-    additional_files.insert(test_data_dir.AppendASCII(kVocabFilename));
+    std::vector<base::FilePath> additional_files = {
+        test_data_dir.AppendASCII(kVocabFilename)};
 
     optimization_guide::proto::OnDeviceTailSuggestModelMetadata metadata;
     metadata.mutable_lstm_model_params()->set_num_layer(kNumLayer);
     metadata.mutable_lstm_model_params()->set_state_size(kStateSize);
     metadata.mutable_lstm_model_params()->set_embedding_dimension(
         kEmbeddingDim);
-    metadata.mutable_lstm_model_params()->set_max_num_steps(kMaxNumSteps);
+    metadata.mutable_lstm_model_params()->set_max_num_steps(
+        kDefaultMaxNumSteps);
     metadata.mutable_lstm_model_params()->set_probability_threshold(
-        kProbabilityThreshold);
+        kDefaultProbabilityThreshold);
     metadata.SerializeToString(any_metadata.mutable_value());
 
-    model_info_ =
-        optimization_guide::TestModelInfoBuilder()
-            .SetModelFilePath(test_data_dir.AppendASCII(kTailModelFilename))
-            .SetAdditionalFiles(additional_files)
-            .SetVersion(123)
-            .SetModelMetadata(any_metadata)
-            .Build();
+    model_info_ = optimization_guide::ModelInfo{
+        .model_file_path = test_data_dir.AppendASCII(kTailModelFilename),
+        .additional_files = additional_files,
+        .version = 123,
+        .model_metadata = any_metadata,
+    };
 
     task_environment_.RunUntilIdle();
   }
@@ -81,19 +83,19 @@ class OnDeviceTailModelServiceTest : public ::testing::Test {
     return service_->tail_model_executor_->IsReady();
   }
 
-  base::MemoryPressureListenerRegistry memory_pressure_listener_registry_;
+  base::TestMemoryConsumerRegistry memory_consumer_registry_;
   base::test::TaskEnvironment task_environment_;
   std::unique_ptr<OnDeviceTailModelService> service_;
   std::unique_ptr<optimization_guide::TestOptimizationGuideModelProvider>
       test_model_provider_;
-  std::unique_ptr<optimization_guide::ModelInfo> model_info_;
+  std::optional<optimization_guide::ModelInfo> model_info_;
 };
 
 TEST_F(OnDeviceTailModelServiceTest, OnModelUpdated) {
   service_->OnModelUpdated(
       optimization_guide::proto::OptimizationTarget::
           OPTIMIZATION_TARGET_OMNIBOX_ON_DEVICE_TAIL_SUGGEST,
-      *model_info_);
+      model_info_);
   task_environment_.RunUntilIdle();
 
   EXPECT_TRUE(IsExecutorReady());
@@ -113,7 +115,7 @@ TEST_F(OnDeviceTailModelServiceTest, GetPredictionsForInput) {
   service_->OnModelUpdated(
       optimization_guide::proto::OptimizationTarget::
           OPTIMIZATION_TARGET_OMNIBOX_ON_DEVICE_TAIL_SUGGEST,
-      *model_info_);
+      model_info_);
   service_->GetPredictionsForInput(input, std::move(callback));
 
   task_environment_.RunUntilIdle();
@@ -127,7 +129,7 @@ TEST_F(OnDeviceTailModelServiceTest, NullModelUpdate) {
   service_->OnModelUpdated(
       optimization_guide::proto::OptimizationTarget::
           OPTIMIZATION_TARGET_OMNIBOX_ON_DEVICE_TAIL_SUGGEST,
-      *model_info_);
+      model_info_);
   task_environment_.RunUntilIdle();
   EXPECT_TRUE(IsExecutorReady());
 
@@ -144,12 +146,11 @@ TEST_F(OnDeviceTailModelServiceTest, MemoryPressureLevel) {
   service_->OnModelUpdated(
       optimization_guide::proto::OptimizationTarget::
           OPTIMIZATION_TARGET_OMNIBOX_ON_DEVICE_TAIL_SUGGEST,
-      *model_info_);
+      model_info_);
   task_environment_.RunUntilIdle();
   EXPECT_TRUE(IsExecutorReady());
 
   OnDeviceTailModelExecutor::ModelInput input("faceb", "", 5);
-  std::vector<OnDeviceTailModelExecutor::Prediction> results;
 
   // The executor should be unloaded from memory when memory pressure level is
   // critical.
@@ -160,8 +161,8 @@ TEST_F(OnDeviceTailModelServiceTest, MemoryPressureLevel) {
         *results = std::move(predictions);
       },
       &results_1);
-  base::MemoryPressureListenerRegistry::SimulatePressureNotification(
-      base::MEMORY_PRESSURE_LEVEL_CRITICAL);
+  memory_consumer_registry_.NotifyUpdateMemoryLimitAndRelease(
+      base::MemoryLimit::CriticalPressureThreshold());
   service_->GetPredictionsForInput(input, std::move(callback_1));
   task_environment_.RunUntilIdle();
   EXPECT_FALSE(IsExecutorReady());
@@ -175,8 +176,8 @@ TEST_F(OnDeviceTailModelServiceTest, MemoryPressureLevel) {
         *results = std::move(predictions);
       },
       &results_2);
-  base::MemoryPressureListenerRegistry::SimulatePressureNotification(
-      base::MEMORY_PRESSURE_LEVEL_MODERATE);
+  memory_consumer_registry_.NotifyUpdateMemoryLimitAndRelease(
+      base::MemoryLimit::ModeratePressureThreshold());
   service_->GetPredictionsForInput(input, std::move(callback_2));
   task_environment_.RunUntilIdle();
   EXPECT_TRUE(IsExecutorReady());

@@ -12,11 +12,14 @@
 #include "base/functional/callback_forward.h"
 #include "base/gtest_prod_util.h"
 #include "base/memory/raw_ptr.h"
+#include "chrome/browser/ui/tabs/split_tab_highlight_controller.h"
 #include "chrome/browser/ui/ui_features.h"
 #include "chrome/browser/ui/views/frame/contents_container_view.h"
 #include "components/prefs/pref_change_registrar.h"
+#include "components/split_tabs/split_tab_visual_data.h"
 #include "ui/base/interaction/element_identifier.h"
 #include "ui/base/metadata/metadata_header_macros.h"
+#include "ui/gfx/geometry/rounded_corners_f.h"
 #include "ui/views/controls/resize_area_delegate.h"
 #include "ui/views/layout/proposed_layout.h"
 #include "ui/views/view.h"
@@ -45,21 +48,26 @@ class WebView;
 
 // MultiContentsView shows up to two contents web views side by side, and
 // manages their layout relative to each other.
-class MultiContentsView : public views::View,
-                          public views::ResizeAreaDelegate,
-                          public views::LayoutDelegate {
+class MultiContentsView
+    : public views::View,
+      public views::ResizeAreaDelegate,
+      public views::LayoutDelegate,
+      public split_tabs::SplitTabHighlightController::Delegate {
   METADATA_HEADER(MultiContentsView, views::View)
 
  public:
   using FocusableViewMap = base::flat_map<std::string, views::View*>;
 
-  struct ViewWidths {
-    double start_width = 0;
-    double resize_width = 0;
-    double end_width = 0;
+  struct ViewSizes {
+    int start = 0;
+    int resize = 0;
+    int end = 0;
   };
 
   static constexpr int kSplitViewContentInset = 8;
+  static constexpr float kSplitViewContentCornerRadius = 6;
+  static constexpr gfx::RoundedCornersF kSplitViewContentRoundedCorners{
+      kSplitViewContentCornerRadius};
 
   MultiContentsView(BrowserView* browser_view,
                     std::unique_ptr<MultiContentsViewDelegate> delegate);
@@ -78,20 +86,29 @@ class MultiContentsView : public views::View,
   // Returns the currently inactive ContentsWebView.
   ContentsWebView* GetInactiveContentsView() const;
 
-  const gfx::RoundedCornersF& background_radii() const;
+  // These are the rounded corner radii to render on the multi-contents view and
+  // (if necessary) the contents views themselves. The radii should already be
+  // adjusted for RtL (so e.g. `radii.upper_left()` is actually the corner that
+  // displays on the upper left regardless of text direction).
   void SetBackgroundRadii(const gfx::RoundedCornersF& radii);
+  const gfx::RoundedCornersF& GetBackgroundRadii() const;
 
   // Returns true if more than one WebContents is displayed.
   bool IsInSplitView() const;
 
-  // Show the split view without set any WebContents and update the size of
-  // contents views based on `ratio`, this is used to prepare the layout and
-  // prevent a re-layout of WebContents.
-  void ShowSplitView(double ratio);
+  // Show the split view without set any WebContents and update the size and
+  // layout of contents views based on `visual_data`, this is used to prepare
+  // the layout and prevent a re-layout of WebContents.
+  void ShowSplitView(split_tabs::SplitTabVisualData visual_data);
 
   // Preserves the active WebContents and hides the second ContentsContainerView
   // and resize handle.
   void CloseSplitView();
+
+  // Visually swaps the two contents of the active split view by doing an
+  // in-place swap of contents_container_views_, while also reordering the view
+  // hierarchy and updating active_index_.
+  void SwapContentsInSplitView();
 
   // Assigns the given |web_contents| to the ContentsContainerView's
   // ContentsWebView at |index| in contents_container_views_. |index| must be
@@ -103,19 +120,23 @@ class MultiContentsView : public views::View,
   void SetActiveIndex(int index);
   int GetActiveIndex() const { return active_index_; }
 
-  // Updates the size of the contents views based on |ratio|.
-  void UpdateSplitRatio(double ratio);
-  double GetSplitRatio() const { return start_ratio_; }
+  // Updates the size and layout of the contents views based on |visual_data|.
+  void UpdateSplitVisualData(const split_tabs::SplitTabVisualData& visual_data);
 
-  // Sets whether the active contents view is highlighted.
-  void SetHighlightActiveContentsView(bool needs_attention);
+  split_tabs::SplitTabLayout GetSplitLayout() const {
+    return visual_data_.split_layout();
+  }
+  double GetSplitRatio() const { return visual_data_.split_ratio(); }
+
+  // SplitTabHighlightController::Delegate:
+  void SetHighlightActiveContentsView(bool needs_attention) override;
 
   // Helper method to execute an arbitrary callback on each visible contents
   // view. Will execute the callback on the active contents view first.
   void ExecuteOnEachVisibleContentsView(
       base::RepeatingCallback<void(ContentsWebView*)> callback);
 
-  // If in a split view, swaps the order of the two contents views.
+  // If in a split view, swaps the positions of the two active tabs.
   void OnSwap();
 
   // If non-null, specifies an increase in target size so that web contents
@@ -142,10 +163,7 @@ class MultiContentsView : public views::View,
   void SetTargetContentBounds(
       std::optional<TargetContentBounds> target_content_bounds);
 
-  // If the split view is being resized.
-  bool IsSplitResizing() const {
-    return initial_start_width_on_resize_.has_value();
-  }
+  void SetIsAnimatingContent(bool is_animating, bool is_origin_changing);
 
   // Returns accessible panes to be used in BrowserView to create the order of
   // pane traversal.
@@ -157,7 +175,8 @@ class MultiContentsView : public views::View,
   // views::View:
   void OnThemeChanged() override;
 
-  const std::vector<ContentsContainerView*>& contents_container_views() const {
+  const std::vector<raw_ptr<ContentsContainerView, DanglingUntriaged>>&
+  contents_container_views() const {
     return contents_container_views_;
   }
 
@@ -167,11 +186,13 @@ class MultiContentsView : public views::View,
   void OnDragAndDropPrefStateChange();
 
   void SetShouldShowTopSeparator(bool should_show);
-  void SetShouldShowLeadingSeparator(bool should_show);
-  void SetShouldShowTrailingSeparator(bool should_show);
+  void SetSplitViewInsets(const gfx::Insets& insets);
+  const gfx::Insets& split_view_insets_for_testing() const {
+    return split_view_insets_;
+  }
 
-  void set_min_contents_width_for_testing(int width) {
-    min_contents_width_for_testing_ = std::make_optional(width);
+  void set_min_contents_size_for_testing(int size) {
+    min_contents_size_for_testing_ = std::make_optional(size);
   }
 
   ContentsWebView* start_contents_view_for_testing() const {
@@ -216,13 +237,11 @@ class MultiContentsView : public views::View,
     raw_ptr<CustomFloatingCorner> corner_separator = nullptr;
 
     bool should_show_top = false;
-    bool should_show_leading = false;
-    bool should_show_trailing = false;
   };
 
-  static constexpr int kMinWebContentsWidth = 200;
-  static constexpr int kConstrainedMinWebContentsWidth = 50;
-  static constexpr double kMinWebContentsWidthPercentage = 0.1;
+  static constexpr int kMinWebContentsSize = 200;
+  static constexpr int kConstrainedMinWebContentsSize = 50;
+  static constexpr double kMinWebContentsSizePercentage = 0.1;
 
   // LayoutDelegate:
   views::ProposedLayout CalculateProposedLayout(
@@ -233,13 +252,13 @@ class MultiContentsView : public views::View,
   // available space after the layout.
   gfx::Rect CalculateDropTargetLayout(
       const gfx::Rect& available_space,
-      std::vector<views::ChildLayout>& child_layouts) const;
+      views::ProposedLayout::ChildLayoutList& child_layouts) const;
 
   // Adds separator layouts to the given list and returns the remaining
   // space after the layout.
   gfx::Rect CalculateSeparatorLayouts(
       const gfx::Rect& available_space,
-      std::vector<views::ChildLayout>& child_layouts) const;
+      views::ProposedLayout::ChildLayoutList& child_layouts) const;
 
   int GetInactiveIndex() const;
 
@@ -249,36 +268,42 @@ class MultiContentsView : public views::View,
   void OnReadAnythingOverlayFocused(ContentsContainerView* container,
                                     views::WebView* web_view);
 
-  ViewWidths GetViewWidths(gfx::Rect available_space) const;
+  ViewSizes GetViewSizes(gfx::Rect available_space) const;
 
-  // Clamps to the minimum of kMinWebContentsWidth or
-  // kMinWebContentsWidthPercentage multiplied by the available width. This
+  // Clamps to the minimum of kMinWebContentsSize or
+  // kMinWebContentsSizePercentage multiplied by the available width. This
   // allows for some flexibility when it comes to particularly narrow windows.
-  ViewWidths ClampToMinWidth(gfx::Rect available_space,
-                             ViewWidths widths) const;
+  ViewSizes ClampToMinSize(gfx::Rect available_space, ViewSizes sizes) const;
 
-  // Returns the minimum width for a single view within the `MultiContentsView`.
-  // Returns 0 if not in a split view.
-  int GetMinViewWidth(gfx::Rect available_space) const;
+  // Returns the minimum size along the resize axis for a single view within the
+  // `MultiContentsView`. Returns 0 if not in a split view.
+  int GetMinViewSize(gfx::Rect available_space) const;
 
   void UpdateContentsBorderAndOverlay();
 
-  double CalculateRatioWithSnapPoints(double end_width,
-                                      double total_width) const;
+  double CalculateRatioWithSnapPoints(double start_size,
+                                      double total_size) const;
+
+  // Helper function that gets the component of |size| along the resize axis.
+  int GetResizeAxisComponent(const gfx::Size& size) const;
 
   raw_ptr<BrowserView> browser_view_;
   std::unique_ptr<MultiContentsViewDelegate> delegate_;
 
   raw_ptr<MultiContentsBackgroundView> background_view_;
-  ContentsSeparators contents_separators_;
 
   // Holds ContentsContainerViews, when not in a split view the second
   // ContentsContainerView is not visible.
-  std::vector<ContentsContainerView*> contents_container_views_;
+  std::vector<raw_ptr<ContentsContainerView, DanglingUntriaged>>
+      contents_container_views_;
 
-  // Holds subscriptions for when the attached contents to ContentsContainerView
-  // are focused.
-  std::vector<base::CallbackListSubscription> contents_focused_subscriptions_;
+  ContentsSeparators contents_separators_;
+
+  // The view that contains the Lens overlay. The Lens Overlay is a UI overlay
+  // that is shown on top of the web contents. It therefore must always have the
+  // same bounds as the contents_web_view_, but also be above the
+  // contents_web_view_.
+  raw_ptr<views::View> lens_overlay_view_ = nullptr;
 
   // The handle responsible for resizing the two contents views as relative to
   // each other.
@@ -287,6 +312,10 @@ class MultiContentsView : public views::View,
   // The views that are shown for entering split view. E.g., this is shown when
   // the user drags a link to the edge of the contents view.
   raw_ptr<MultiContentsDropTargetView> drop_target_view_ = nullptr;
+
+  // Holds subscriptions for when the attached contents to ContentsContainerView
+  // are focused.
+  std::vector<base::CallbackListSubscription> contents_focused_subscriptions_;
 
   // Handles incoming drag events to show/hide the drop target for entering
   // split view.
@@ -298,25 +327,24 @@ class MultiContentsView : public views::View,
 
   // Current ratio of |contents_views_|'s first ContentsContainerView's width /
   // overall contents view width.
-  double start_ratio_ = 0.5;
+  split_tabs::SplitTabVisualData visual_data_;
 
   // See `SetTargetContentBounds()`.
   std::optional<TargetContentBounds> target_content_bounds_;
 
-  // Width of `start_contents_.contents_view_` when a resize action began.
-  // Nullopt if not currently resizing.
-  std::optional<double> initial_start_width_on_resize_;
+  // Initial size of `start_contents_.contents_view_` along the resize axis when
+  // a resize action began. Nullopt if not currently resizing.
+  std::optional<int> initial_start_size_on_resize_;
 
-  // Insets of the start and end contents view when in split view
-  gfx::Insets start_contents_view_inset_;
-  gfx::Insets end_contents_view_inset_;
+  // Insets of the start and end contents view when in split view.
+  gfx::Insets split_view_insets_;
 
   bool active_contents_view_highlighted_ = false;
 
-  std::optional<int> min_contents_width_for_testing_ = std::nullopt;
+  std::optional<int> min_contents_size_for_testing_;
 
   // Width ratios that a split view will snap to when resize is within a
-  // snap distance (kSideBySideSnapDistance).
+  // snap distance (kSnapDistance).
   std::vector<double> snap_points_ = {0.5};
 
   // Tracks and handles drag and drop settings change.

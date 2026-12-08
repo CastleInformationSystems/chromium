@@ -93,7 +93,7 @@ void SimpleMenuModel::AddItemWithStringId(int command_id, int string_id) {
   // matching IDC constant or the matching IDC constant is not available.
   // Using IDS constants for command IDs can cause confusion elsewhere, since
   // command IDs are usually either IDC values or strictly local constants.
-  DCHECK_NE(command_id, string_id);
+  CHECK_NE(command_id, string_id, base::NotFatalUntil::M163);
   AddItem(command_id, l10n_util::GetStringUTF16(string_id));
 }
 
@@ -158,7 +158,7 @@ void SimpleMenuModel::AddSeparator(MenuSeparatorType separator_type) {
     if (separator_type == NORMAL_SEPARATOR) {
       return;
     }
-    DCHECK_EQ(SPACING_SEPARATOR, separator_type);
+    CHECK_EQ(SPACING_SEPARATOR, separator_type, base::NotFatalUntil::M163);
   } else {
     size_t last_visible_item = items_.size();
     for (auto i = items_.size(); i > 0; i--) {
@@ -174,8 +174,9 @@ void SimpleMenuModel::AddSeparator(MenuSeparatorType separator_type) {
     }
 
     if (items_.at(last_visible_item).type == TYPE_SEPARATOR) {
-      DCHECK_EQ(NORMAL_SEPARATOR, separator_type);
-      DCHECK_EQ(NORMAL_SEPARATOR, items_.at(last_visible_item).separator_type);
+      CHECK_EQ(NORMAL_SEPARATOR, separator_type, base::NotFatalUntil::M163);
+      CHECK_EQ(NORMAL_SEPARATOR, items_.at(last_visible_item).separator_type,
+               base::NotFatalUntil::M163);
       // The last item is already a separator. Don't add another.
       return;
     }
@@ -339,6 +340,12 @@ void SimpleMenuModel::SetIcon(size_t index, const ui::ImageModel& icon) {
   MenuItemsChanged();
 }
 
+void SimpleMenuModel::SetIconForCommandId(int command_id,
+                                          const ui::ImageModel& icon) {
+  std::optional<size_t> index = GetIndexOfCommandId(command_id);
+  SetIcon(index.value(), icon);
+}
+
 void SimpleMenuModel::SetLabel(size_t index, const std::u16string& label) {
   items_[ValidateItemIndex(index)].label = label;
   MenuItemsChanged();
@@ -347,6 +354,12 @@ void SimpleMenuModel::SetLabel(size_t index, const std::u16string& label) {
 void SimpleMenuModel::SetAcceleratorAt(size_t index,
                                        const ui::Accelerator& accelerator) {
   items_[ValidateItemIndex(index)].accelerator = accelerator;
+  MenuItemsChanged();
+}
+
+void SimpleMenuModel::SetSecondaryLabel(size_t index,
+                                        const std::u16string& secondary_label) {
+  items_[ValidateItemIndex(index)].secondary_label = secondary_label;
   MenuItemsChanged();
 }
 
@@ -362,6 +375,13 @@ void SimpleMenuModel::SetMinorTextIsUrlAt(size_t index, bool is_url) {
 void SimpleMenuModel::SetMinorIcon(size_t index,
                                    const ui::ImageModel& minor_icon) {
   items_[ValidateItemIndex(index)].minor_icon = minor_icon;
+}
+
+void SimpleMenuModel::SetMinorIconOnRight(
+    MenuModel::MinorIconOnRightPasskey passkey,
+    bool minor_icon_on_right) {
+  items_[ValidateItemIndex(passkey.index())].minor_icon_on_right =
+      minor_icon_on_right;
 }
 
 void SimpleMenuModel::SetEnabledAt(size_t index, bool enabled) {
@@ -462,6 +482,10 @@ std::u16string SimpleMenuModel::GetLabelAt(size_t index) const {
   return items_[ValidateItemIndex(index)].label;
 }
 
+std::u16string SimpleMenuModel::GetSecondaryLabelAt(size_t index) const {
+  return items_[ValidateItemIndex(index)].secondary_label;
+}
+
 std::u16string SimpleMenuModel::GetMinorTextAt(size_t index) const {
   return items_[ValidateItemIndex(index)].minor_text;
 }
@@ -472,6 +496,11 @@ bool SimpleMenuModel::GetMinorTextIsUrlAt(size_t index) const {
 
 ImageModel SimpleMenuModel::GetMinorIconAt(size_t index) const {
   return items_[ValidateItemIndex(index)].minor_icon;
+}
+
+bool SimpleMenuModel::GetMinorIconOnRight(
+    MenuModel::MinorIconOnRightPasskey passkey) const {
+  return items_[ValidateItemIndex(passkey.index())].minor_icon_on_right;
 }
 
 bool SimpleMenuModel::IsItemDynamicAt(size_t index) const {
@@ -671,15 +700,13 @@ void SimpleMenuModel::InsertItemAtIndex(Item item, size_t index) {
 }
 
 void SimpleMenuModel::ValidateItem(const Item& item) {
-#if DCHECK_IS_ON()
   if (item.type == TYPE_SEPARATOR) {
-    DCHECK_EQ(item.command_id, kSeparatorId);
+    CHECK_EQ(item.command_id, kSeparatorId, base::NotFatalUntil::M163);
   } else if (item.type == TYPE_TITLE) {
-    DCHECK_EQ(item.command_id, kTitleId);
+    CHECK_EQ(item.command_id, kTitleId, base::NotFatalUntil::M163);
   } else {
-    DCHECK_GE(item.command_id, 0);
+    CHECK_GE(item.command_id, 0, base::NotFatalUntil::M163);
   }
-#endif  // DCHECK_IS_ON()
 }
 
 }  // namespace ui

@@ -10,11 +10,12 @@ import android.app.Activity;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
-import android.graphics.drawable.BitmapDrawable;
 import android.view.View;
 import android.widget.Button;
 import android.widget.TextView;
 
+import androidx.core.graphics.drawable.RoundedBitmapDrawable;
+import androidx.core.graphics.drawable.RoundedBitmapDrawableFactory;
 import androidx.recyclerview.widget.RecyclerView;
 import androidx.test.InstrumentationRegistry;
 import androidx.test.filters.LargeTest;
@@ -35,10 +36,11 @@ import org.chromium.base.test.BaseActivityTestRule;
 import org.chromium.base.test.BaseJUnit4ClassRunner;
 import org.chromium.base.test.util.Batch;
 import org.chromium.base.test.util.CallbackHelper;
+import org.chromium.base.test.util.CriteriaHelper;
 import org.chromium.base.test.util.Feature;
 import org.chromium.base.test.util.Features.EnableFeatures;
 import org.chromium.blink.mojom.ContactIconBlob;
-import org.chromium.components.browser_ui.contacts_picker.test.R;
+import org.chromium.build.annotations.Nullable;
 import org.chromium.components.browser_ui.widget.RecyclerViewTestUtils;
 import org.chromium.components.browser_ui.widget.selectable_list.SelectionDelegate;
 import org.chromium.components.browser_ui.widget.selectable_list.SelectionDelegate.SelectionObserver;
@@ -46,9 +48,11 @@ import org.chromium.content.browser.contacts.ContactsPickerProperties;
 import org.chromium.content_public.browser.ContactsFetcher;
 import org.chromium.content_public.browser.ContactsFetcher.RetrievedContact;
 import org.chromium.content_public.browser.ContactsPicker;
+import org.chromium.content_public.browser.ContactsPickerDelegate;
 import org.chromium.content_public.browser.ContactsPickerListener;
 import org.chromium.content_public.browser.Visibility;
 import org.chromium.content_public.browser.WebContents;
+import org.chromium.content_public.browser.WebContentsObserver;
 import org.chromium.content_public.browser.test.util.TestTouchUtils;
 import org.chromium.payments.mojom.PaymentAddress;
 import org.chromium.ui.base.ActivityWindowAndroid;
@@ -82,7 +86,8 @@ public class ContactsPickerDialogTest
     public RenderTestRule mRenderTestRule =
             RenderTestRule.Builder.withPublicCorpus()
                     .setBugComponent(RenderTestRule.Component.BLINK_CONTACTS)
-                    .setRevision(1)
+                    .setRevision(2)
+                    .setDescription("Ligatures and contextual alternates disabled in UI text")
                     .build();
 
     // The dialog we are testing.
@@ -141,6 +146,8 @@ public class ContactsPickerDialogTest
 
     @Before
     public void setupTest() throws Exception {
+        ContactsPickerFeatureMap.setSystemContactsPickerEnabledForTesting(false);
+
         mWindowAndroid =
                 ThreadUtils.runOnUiThreadBlocking(
                         () -> {
@@ -150,9 +157,13 @@ public class ContactsPickerDialogTest
                                     /* listenToActivityState= */ true,
                                     IntentRequestTracker.createFromActivity(mActivity),
                                     mInsetObserver,
-                                    /* trackOcclusion= */ true);
+                                    /* occlusionTrackingAllowed= */ true);
                         });
-        mWebContents = Mockito.mock(WebContents.class);
+        mWebContents =
+                Mockito.mock(
+                        WebContents.class,
+                        Mockito.withSettings()
+                                .extraInterfaces(WebContentsObserver.Observable.class));
         when(mWebContents.getTopLevelNativeWindow()).thenReturn(mWindowAndroid);
         when(mWebContents.isDestroyed()).thenReturn(false);
         when(mWebContents.getVisibility()).thenReturn(Visibility.VISIBLE);
@@ -230,42 +241,54 @@ public class ContactsPickerDialogTest
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
                     ContactsPicker.setContactsPickerDelegate(
-                            (WebContents webContents,
-                                    ContactsPickerListener listener,
-                                    boolean multiple,
-                                    boolean names,
-                                    boolean emails,
-                                    boolean tels,
-                                    boolean addresses,
-                                    boolean icons,
-                                    String formattedOrigin,
-                                    ContactsFetcher contactsFetcher) -> {
-                                mDialog =
-                                        new ContactsPickerDialog(
-                                                webContents.getTopLevelNativeWindow(),
-                                                new PickerAdapter() {
-                                                    @Override
-                                                    protected String findOwnerEmail() {
-                                                        return null;
-                                                    }
+                            new ContactsPickerDelegate() {
+                                @Override
+                                public Object showContactsPicker(
+                                        WebContents webContents,
+                                        ContactsPickerListener listener,
+                                        boolean multiple,
+                                        boolean names,
+                                        boolean emails,
+                                        boolean tels,
+                                        boolean addresses,
+                                        boolean icons,
+                                        String formattedOrigin,
+                                        @Nullable ContactsFetcher contactsFetcher) {
+                                    mDialog =
+                                            new ContactsPickerDialog(
+                                                    webContents.getTopLevelNativeWindow(),
+                                                    new PickerAdapter() {
+                                                        @Override
+                                                        protected String findOwnerEmail() {
+                                                            return null;
+                                                        }
 
-                                                    @Override
-                                                    protected void addOwnerInfoToContacts(
-                                                            ArrayList<ContactDetails> contacts) {}
-                                                },
-                                                listener,
-                                                multiple,
-                                                names,
-                                                emails,
-                                                tels,
-                                                addresses,
-                                                icons,
-                                                formattedOrigin,
-                                                /* shouldPadForContent= */ false,
-                                                contactsFetcher);
+                                                        @Override
+                                                        protected void addOwnerInfoToContacts(
+                                                                ArrayList<ContactDetails> contacts,
+                                                                String ownerEmail) {}
+                                                    },
+                                                    listener,
+                                                    multiple,
+                                                    names,
+                                                    emails,
+                                                    tels,
+                                                    addresses,
+                                                    icons,
+                                                    formattedOrigin,
+                                                    /* shouldPadForContent= */ false,
+                                                    contactsFetcher);
 
-                                mDialog.show();
-                                return true;
+                                    mDialog.show();
+                                    return mDialog;
+                                }
+
+                                @Override
+                                public void cancelContactsPicker(Object picker) {
+                                    if (mDialog != null) {
+                                        mDialog.cancel();
+                                    }
+                                }
                             });
 
                     if (!ContactsPicker.showContactsPicker(
@@ -357,11 +380,13 @@ public class ContactsPickerDialogTest
         mLastActionRecorded = ContactsPickerAction.NUM_ENTRIES;
 
         PickerCategoryView categoryView = mDialog.getCategoryViewForTesting();
-        View cancel = new View(mActivity);
         int callCount = onActionCallback.getCallCount();
-        categoryView.onClick(cancel);
+        ThreadUtils.runOnUiThreadBlocking(() -> categoryView.onClick(new View(mActivity)));
         onActionCallback.waitForCallback(callCount, 1);
         Assert.assertEquals(ContactsPickerAction.CANCEL, mLastActionRecorded);
+
+        // Wait until the dismiss listener runs and clears the picker.
+        CriteriaHelper.pollUiThread(() -> !ContactsPicker.hasPickerForTesting());
     }
 
     private void toggleSelectAll(
@@ -500,7 +525,9 @@ public class ContactsPickerDialogTest
                             Arrays.asList("owner@example.com"),
                             /* phoneNumbers= */ null,
                             /* addresses= */ null);
-            owner.setSelfIcon(new BitmapDrawable(mIcon));
+            RoundedBitmapDrawable roundedIcon =
+                    RoundedBitmapDrawableFactory.create(mActivity.getResources(), mIcon);
+            owner.setSelfIcon(roundedIcon);
             ContactDetails owner2 =
                     new ContactDetails(
                             "7",

@@ -4,9 +4,15 @@
 
 import './icons.html.js';
 import '//resources/cr_elements/cr_button/cr_button.js';
+import '/shared/icon_from_table.js';
 
-import {CrLitElement, type PropertyValues} from '//resources/lit/v3_0/lit.rollup.js';
+import {assert} from '//resources/js/assert.js';
+import {TrackedElementManager} from '//resources/js/tracked_element/tracked_element_manager.js';
+import {CrLitElement} from '//resources/lit/v3_0/lit.rollup.js';
 import {MenuSourceType} from '//resources/mojo/ui/base/mojom/menu_source_type.mojom-webui.js';
+import type {ExtensionActionId} from '/shared/extensions_bar_data_model.mojom-webui.js';
+import type {IconHandle} from '/shared/icon_handle.mojom-webui.js';
+import {HighlightTracker} from '/shared/toolbar_button.js';
 
 import {getCss} from './extension.css.js';
 import {getHtml} from './extension.html.js';
@@ -27,30 +33,49 @@ export class ExtensionElement extends CrLitElement {
 
   static override get properties() {
     return {
-      iconUrl: {type: String},
+      iconHandle: {type: Object},
       visible: {type: Boolean, reflect: true},
+      text: {type: String},
     };
   }
 
-  accessor iconUrl: string = '';
+  accessor iconHandle: IconHandle = {handleId: 0n};
   accessor visible: boolean = false;
+  accessor text: string = '';
 
-  private bar: ExtensionsBarElement;
-  private extensionId: string;
+  // ID of the action, sent to the browser on interaction.
+  actionId: ExtensionActionId = {extensionsMenuButton: {}};
 
-  constructor(extensionId: string, bar: ExtensionsBarElement) {
-    super();
-    this.extensionId = extensionId;
+  private bar?: ExtensionsBarElement;
+  // Key identifying the action (see getExtensionActionKey()).
+  private actionKey: string = '';
+  protected highlightTracker_: HighlightTracker = new HighlightTracker();
+
+  override connectedCallback() {
+    super.connectedCallback();
+    TrackedElementManager.getInstance().startTracking(
+        this, 'kToolbarActionViewElementId', {
+          secondaryId: 'ext:' + this.actionKey,
+          onHighlightChanged: this.highlightTracker_.onHighlightChanged,
+        });
+  }
+
+  override disconnectedCallback() {
+    super.disconnectedCallback();
+    TrackedElementManager.getInstance().stopTracking(this);
+  }
+
+  init(actionKey: string, bar: ExtensionsBarElement) {
+    this.actionKey = actionKey;
     this.bar = bar;
   }
 
-  override update(changedProperties: PropertyValues) {
-    this.style.setProperty('--extension-icon-url', `url(${this.iconUrl})`);
-    super.update(changedProperties);
-  }
-
-  protected onClick() {
-    this.bar.onClick(this.extensionId);
+  protected onClick(e: PointerEvent) {
+    if (this.highlightTracker_.shouldSkipClick(e)) {
+      return;
+    }
+    assert(this.bar);
+    this.bar.onClick(this.actionId);
   }
 
   protected onContextmenu_(event: PointerEvent) {
@@ -69,7 +94,8 @@ export class ExtensionElement extends CrLitElement {
       default:
         break;
     }
-    this.bar.onContextMenu(sourceType, this.extensionId);
+    assert(this.bar);
+    this.bar.onContextMenu(sourceType, this.actionId);
   }
 }
 

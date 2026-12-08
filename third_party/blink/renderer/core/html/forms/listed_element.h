@@ -25,6 +25,8 @@
 #ifndef THIRD_PARTY_BLINK_RENDERER_CORE_HTML_FORMS_LISTED_ELEMENT_H_
 #define THIRD_PARTY_BLINK_RENDERER_CORE_HTML_FORMS_LISTED_ELEMENT_H_
 
+#include <stdint.h>
+
 #include "third_party/blink/renderer/core/core_export.h"
 #include "third_party/blink/renderer/platform/heap/collection_support/heap_vector.h"
 #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
@@ -44,6 +46,16 @@ class HTMLFormElement;
 class Node;
 class ValidationMessageClient;
 class ValidityState;
+
+enum class DisabledChangedReason {
+  // kAttributeChanged means that the disabled attribute was added or removed
+  // from an element.
+  kAttributeChanged,
+  // kFieldsetChildrenChanged means that the disabledness of an element is being
+  // changed due to children being added, removed, or moved from a fieldset
+  // element.
+  kFieldsetChildrenChanged,
+};
 
 // https://html.spec.whatwg.org/C/#category-listed
 class CORE_EXPORT ListedElement : public GarbageCollectedMixin {
@@ -139,7 +151,7 @@ class CORE_EXPORT ListedElement : public GarbageCollectedMixin {
   void SetNeedsValidityCheck();
 
   // This should be called when |disabled| content attribute is changed.
-  virtual void DisabledAttributeChanged();
+  virtual void DisabledAttributeChanged(DisabledChangedReason);
   // This should be called when |readonly| content attribute is changed.
   void ReadonlyAttributeChanged();
   // Override this if you want to know 'disabled' state changes immediately.
@@ -154,8 +166,7 @@ class CORE_EXPORT ListedElement : public GarbageCollectedMixin {
   void RemovedFrom(ContainerNode&);
   // This should be called in Node::DidMoveToDocument().
   void DidMoveToNewDocument(Document& old_document);
-  // This is for HTMLFieldSetElement class.
-  virtual void AncestorDisabledStateWasChanged();
+  virtual void AncestorDisabledStateWasChanged(DisabledChangedReason);
 
   // https://html.spec.whatwg.org/C/#concept-element-disabled
   bool IsActuallyDisabled() const;
@@ -222,7 +233,7 @@ class CORE_EXPORT ListedElement : public GarbageCollectedMixin {
   //       FIELDSET ancestors.
   mutable bool may_have_fieldset_ancestor_ = true;
 
-  enum class AncestorDisabledState { kUnknown, kEnabled, kDisabled };
+  enum class AncestorDisabledState : uint8_t { kUnknown, kEnabled, kDisabled };
   mutable AncestorDisabledState ancestor_disabled_state_ =
       AncestorDisabledState::kUnknown;
 
@@ -237,15 +248,13 @@ class CORE_EXPORT ListedElement : public GarbageCollectedMixin {
   // Requests validity recalc for the form owner, if one exists.
   void FormOwnerSetNeedsValidityCheck();
   // Requests validity recalc for all ancestor fieldsets, if exist.
-  enum class StartingNodeType { IS_PARENT, IS_INSERTION_POINT };
+  enum class StartingNodeType { kParent, kInsertionPoint };
   void FieldSetAncestorsSetNeedsValidityCheck(Node*, StartingNodeType);
 
   ValidationMessageClient* GetValidationMessageClient() const;
 
-  Member<FormAttributeTargetObserver> form_attribute_target_observer_;
-  Member<HTMLFormElement> form_;
-  Member<ValidityState> validity_state_;
-  String custom_validation_message_;
+  // Keep the one-byte fields ahead of the Member and String fields to avoid
+  // padding. See SameSizeAsListedElement.
   bool has_validation_message_ : 1;
   // If form_was_set_by_parser_ is true, form_ is always non-null.
   bool form_was_set_by_parser_ : 1;
@@ -262,13 +271,18 @@ class CORE_EXPORT ListedElement : public GarbageCollectedMixin {
   bool is_element_disabled_ : 1;
   bool is_readonly_ : 1;
 
-  enum class DataListAncestorState {
+  enum class DataListAncestorState : uint8_t {
     kUnknown,
     kInsideDataList,
     kNotInsideDataList
   };
   mutable enum DataListAncestorState data_list_ancestor_state_ =
       DataListAncestorState::kUnknown;
+
+  Member<FormAttributeTargetObserver> form_attribute_target_observer_;
+  Member<HTMLFormElement> form_;
+  Member<ValidityState> validity_state_;
+  String custom_validation_message_;
 };
 
 }  // namespace blink

@@ -51,26 +51,6 @@ targets.variant(
 )
 
 targets.variant(
-    name = "CROS_PUBLIC_LKGM",
-    identifier = "PUBLIC_LKGM",
-    skylab = targets.skylab(
-        bucket = "chromiumos-image-archive",
-        public_builder = "cros_test_platform_public",
-        public_builder_bucket = "testplatform-public",
-        use_lkgm = True,
-    ),
-)
-
-targets.variant(
-    name = "CROS_JACUZZI_RELEASE_LKGM",
-    identifier = "JACUZZI_RELEASE_LKGM",
-    skylab = targets.skylab(
-        cros_board = "jacuzzi",
-        use_lkgm = True,
-    ),
-)
-
-targets.variant(
     name = "CROS_GPU_BRYA_RELEASE_LKGM",
     identifier = "GPU_BRYA_RELEASE_LKGM",
     skylab = targets.skylab(
@@ -256,6 +236,7 @@ targets.variant(
     identifier = "iPad Air (5th generation) 18.5",
     mixins = [
         "ios_runtime_cache_18_5",
+        "use-ios-simulator-cache",
     ],
     args = [
         "--platform",
@@ -266,24 +247,11 @@ targets.variant(
 )
 
 targets.variant(
-    name = "SIM_IPAD_AIR_6TH_GEN_18_2",
-    identifier = "iPad Air (6th generation) 18.2",
-    mixins = [
-        "ios_runtime_cache_18_2",
-    ],
-    args = [
-        "--platform",
-        "iPad Air 11-inch (M2)",
-        "--version",
-        "18.2",
-    ],
-)
-
-targets.variant(
     name = "SIM_IPAD_AIR_6TH_GEN_18_5",
     identifier = "iPad Air (6th generation) 18.5",
     mixins = [
         "ios_runtime_cache_18_5",
+        "use-ios-simulator-cache",
     ],
     args = [
         "--platform",
@@ -294,86 +262,119 @@ targets.variant(
 )
 
 targets.variant(
-    name = "SIM_IPAD_AIR_6TH_GEN_26_0",
-    identifier = "iPad Air (6th generation) 26.0",
+    name = "SIM_IPAD_AIR_6TH_GEN_26_5",
+    identifier = "iPad Air (6th generation) 26.5",
     mixins = [
-        "ios_runtime_cache_26_0",
+        "ios_runtime_cache_26_5",
+        "use-ios-simulator-cache",
     ],
     args = [
         "--platform",
         "iPad Air 11-inch (M2)",
         "--version",
-        "26.0",
+        "26.5",
     ],
 )
 
 targets.variant(
-    name = "SIM_IPAD_AIR_6TH_GEN_26_4",
-    identifier = "iPad Air (6th generation) 26.4",
+    name = "SIM_IPAD_AIR_6TH_GEN_27_0",
+    identifier = "iPad Air (6th generation) 27.0",
     mixins = [
-        "ios_runtime_cache_26_4",
+        "ios_runtime_cache_27_0",
+        "use-ios-simulator-cache",
     ],
     args = [
         "--platform",
         "iPad Air 11-inch (M2)",
         "--version",
-        "26.4",
+        "27.0",
+    ],
+)
+
+targets.variant(
+    name = "SIM_IPAD_AIR_6TH_GEN_27_2",
+    identifier = "iPad Air (6th generation) 27.2",
+    mixins = [
+        "ios_runtime_cache_27_2",
+    ],
+    args = [
+        "--platform",
+        "iPad Air 11-inch (M2)",
+        "--version",
+        "27.2",
+    ],
+)
+
+targets.variant(
+    name = "SIM_IPAD_A16_27_0",
+    identifier = "iPad (A16) 27.0",
+    mixins = [
+        "ios_runtime_cache_27_0",
+        "use-ios-simulator-cache",
+    ],
+    args = [
+        "--platform",
+        "iPad (A16)",
+        "--version",
+        "27.0",
+    ],
+)
+
+targets.variant(
+    name = "SIM_IPAD_A16_27_2",
+    identifier = "iPad (A16) 27.2",
+    mixins = [
+        "ios_runtime_cache_27_2",
+    ],
+    args = [
+        "--platform",
+        "iPad (A16)",
+        "--version",
+        "27.2",
+    ],
+)
+
+targets.variant(
+    name = "SIM_IPAD_A16_27_3",
+    identifier = "iPad (A16) 27.3",
+    mixins = [
+        "ios_runtime_cache_27_3",
+    ],
+    args = [
+        "--platform",
+        "iPad (A16)",
+        "--version",
+        "27.3",
     ],
 )
 
 targets.variant(
     name = "SIM_IPAD_PRO_7TH_GEN_18_5",
-    identifier = "iPad Air (6th generation) 18.5",
+    identifier = "iPad Pro 13-inch (M4) 18.5",
     mixins = [
         "ios_runtime_cache_18_5",
+        "use-ios-simulator-cache",
     ],
     args = [
         "--platform",
-        "iPad Air 11-inch (M2)",
+        "iPad Pro 13-inch (M4)",
         "--version",
         "18.5",
     ],
 )
 
 targets.variant(
-    name = "SIM_IPAD_PRO_7TH_GEN_18_2",
-    identifier = "iPad Pro 13-inch (M4) 18.2",
+    name = "SIM_IPAD_PRO_7TH_GEN_26_5",
+    identifier = "iPad Pro 13-inch (M4) 26.5",
     mixins = [
-        "ios_runtime_cache_18_2",
+        "ios_runtime_cache_26_5",
+        "use-ios-simulator-cache",
     ],
     args = [
         "--platform",
         "iPad Pro 13-inch (M4)",
         "--version",
-        "18.2",
-    ],
-)
-
-targets.variant(
-    name = "SIM_IPAD_PRO_7TH_GEN_26_0",
-    identifier = "iPad Pro 13-inch (M4) 26.0",
-    mixins = [
-        "ios_runtime_cache_26_0",
-    ],
-    args = [
-        "--platform",
-        "iPad Pro 13-inch (M4)",
-        "--version",
-        "26.0",
-    ],
-)
-
-targets.variant(
-    name = "SIM_IPAD_10TH_GEN_18_2",
-    identifier = "iPad (10th generation) 18.2",
-    mixins = [
-        "ios_runtime_cache_18_2",
-    ],
-    args = [
-        "--platform",
-        "iPad (10th generation)",
-        "--version",
-        "18.2",
+        "26.5",
     ],
 )
 
@@ -382,6 +383,7 @@ targets.variant(
     identifier = "iPad (10th generation) 18.5",
     mixins = [
         "ios_runtime_cache_18_5",
+        "use-ios-simulator-cache",
     ],
     args = [
         "--platform",
@@ -392,30 +394,46 @@ targets.variant(
 )
 
 targets.variant(
-    name = "SIM_IPAD_10TH_GEN_26_0",
-    identifier = "iPad (10th generation) 26.0",
+    name = "SIM_IPAD_10TH_GEN_26_5",
+    identifier = "iPad (10th generation) 26.5",
     mixins = [
-        "ios_runtime_cache_26_0",
+        "ios_runtime_cache_26_5",
+        "use-ios-simulator-cache",
     ],
     args = [
         "--platform",
         "iPad (10th generation)",
         "--version",
-        "26.0",
+        "26.5",
     ],
 )
 
 targets.variant(
-    name = "SIM_IPHONE_14_18_2",
-    identifier = "iPhone 14 18.2",
+    name = "SIM_IPAD_10TH_GEN_27_0",
+    identifier = "iPad (10th generation) 27.0",
     mixins = [
-        "ios_runtime_cache_18_2",
+        "ios_runtime_cache_27_0",
+        "use-ios-simulator-cache",
     ],
     args = [
         "--platform",
-        "iPhone 14",
+        "iPad (10th generation)",
         "--version",
-        "18.2",
+        "27.0",
+    ],
+)
+
+targets.variant(
+    name = "SIM_IPAD_10TH_GEN_27_2",
+    identifier = "iPad (10th generation) 27.2",
+    mixins = [
+        "ios_runtime_cache_27_2",
+    ],
+    args = [
+        "--platform",
+        "iPad (10th generation)",
+        "--version",
+        "27.2",
     ],
 )
 
@@ -424,6 +442,7 @@ targets.variant(
     identifier = "iPhone 14 18.5",
     mixins = [
         "ios_runtime_cache_18_5",
+        "use-ios-simulator-cache",
     ],
     args = [
         "--platform",
@@ -434,44 +453,17 @@ targets.variant(
 )
 
 targets.variant(
-    name = "SIM_IPHONE_15_18_2",
-    identifier = "iPhone 15 18.2",
+    name = "SIM_IPHONE_15_26_5",
+    identifier = "iPhone 15 26.5",
     mixins = [
-        "ios_runtime_cache_18_2",
+        "ios_runtime_cache_26_5",
+        "use-ios-simulator-cache",
     ],
     args = [
         "--platform",
         "iPhone 15",
         "--version",
-        "18.2",
-    ],
-)
-
-targets.variant(
-    name = "SIM_IPHONE_15_26_0",
-    identifier = "iPhone 15 26.0",
-    mixins = [
-        "ios_runtime_cache_26_0",
-    ],
-    args = [
-        "--platform",
-        "iPhone 15",
-        "--version",
-        "26.0",
-    ],
-)
-
-targets.variant(
-    name = "SIM_IPHONE_15_26_4",
-    identifier = "iPhone 15 26.4",
-    mixins = [
-        "ios_runtime_cache_26_4",
-    ],
-    args = [
-        "--platform",
-        "iPhone 15",
-        "--version",
-        "26.4",
+        "26.5",
     ],
 )
 
@@ -480,6 +472,7 @@ targets.variant(
     identifier = "iPhone 15 18.5",
     mixins = [
         "ios_runtime_cache_18_5",
+        "use-ios-simulator-cache",
     ],
     args = [
         "--platform",
@@ -490,72 +483,147 @@ targets.variant(
 )
 
 targets.variant(
-    name = "SIM_IPHONE_16_26_0",
-    identifier = "iPhone 16 26.0",
+    name = "SIM_IPHONE_16_26_5",
+    identifier = "iPhone 16 26.5",
     mixins = [
-        "ios_runtime_cache_26_0",
+        "ios_runtime_cache_26_5",
+        "use-ios-simulator-cache",
     ],
     args = [
         "--platform",
         "iPhone 16",
         "--version",
-        "26.0",
+        "26.5",
     ],
 )
 
 targets.variant(
-    name = "SIM_IPHONE_16_26_4",
-    identifier = "iPhone 16 26.4",
+    name = "SIM_IPHONE_16_27_0",
+    identifier = "iPhone 16 27.0",
     mixins = [
-        "ios_runtime_cache_26_4",
+        "ios_runtime_cache_27_0",
+        "use-ios-simulator-cache",
     ],
     args = [
         "--platform",
         "iPhone 16",
         "--version",
-        "26.4",
+        "27.0",
     ],
 )
 
 targets.variant(
-    name = "SIM_IPHONE_14_PLUS_18_2",
-    identifier = "iPhone 14 Plus 18.2",
+    name = "SIM_IPHONE_16_27_2",
+    identifier = "iPhone 16 27.2",
     mixins = [
-        "ios_runtime_cache_18_2",
+        "ios_runtime_cache_27_2",
+    ],
+    args = [
+        "--platform",
+        "iPhone 16",
+        "--version",
+        "27.2",
+    ],
+)
+
+targets.variant(
+    name = "SIM_IPHONE_16_27_3",
+    identifier = "iPhone 16 27.3",
+    mixins = [
+        "ios_runtime_cache_27_3",
+    ],
+    args = [
+        "--platform",
+        "iPhone 16",
+        "--version",
+        "27.3",
+    ],
+)
+
+targets.variant(
+    name = "SIM_IPHONE_DUO_27_2",
+    identifier = "iPhone Duo 27.2",
+    mixins = [
+        "ios_runtime_cache_27_2_iphone19_4",
+    ],
+    args = [
+        "--platform",
+        "iPhone Duo",
+        "--version",
+        "27.2-iphone19-4",
+    ],
+)
+
+targets.variant(
+    name = "SIM_IPHONE_DUO_27_3",
+    identifier = "iPhone Duo 27.3",
+    mixins = [
+        "ios_runtime_cache_27_3",
+    ],
+    args = [
+        "--platform",
+        "iPhone Duo",
+        "--version",
+        "27.3",
+    ],
+)
+
+targets.variant(
+    name = "SIM_IPHONE_14_PLUS_18_5",
+    identifier = "iPhone 14 Plus 18.5",
+    mixins = [
+        "ios_runtime_cache_18_5",
+        "use-ios-simulator-cache",
     ],
     args = [
         "--platform",
         "iPhone 14 Plus",
         "--version",
-        "18.2",
+        "18.5",
     ],
 )
 
 targets.variant(
-    name = "SIM_IPHONE_16_PLUS_26_0",
-    identifier = "iPhone 16 Plus 26.0",
+    name = "SIM_IPHONE_16_PLUS_26_5",
+    identifier = "iPhone 16 Plus 26.5",
     mixins = [
-        "ios_runtime_cache_26_0",
+        "ios_runtime_cache_26_5",
+        "use-ios-simulator-cache",
     ],
     args = [
         "--platform",
         "iPhone 16 Plus",
         "--version",
-        "26.0",
+        "26.5",
     ],
 )
 
 targets.variant(
-    name = "SIM_IPHONE_15_PRO_MAX_18_2",
-    identifier = "iPhone 15 Pro Max 18.2",
+    name = "SIM_IPHONE_16_PLUS_27_0",
+    identifier = "iPhone 16 Plus 27.0",
     mixins = [
-        "ios_runtime_cache_18_2",
+        "ios_runtime_cache_27_0",
+        "use-ios-simulator-cache",
     ],
     args = [
         "--platform",
-        "iPhone 15 Pro Max",
+        "iPhone 16 Plus",
         "--version",
-        "18.2",
+        "27.0",
+    ],
+)
+
+targets.variant(
+    name = "SIM_IPHONE_16_PLUS_27_2",
+    identifier = "iPhone 16 Plus 27.2",
+    mixins = [
+        "ios_runtime_cache_27_2",
+    ],
+    args = [
+        "--platform",
+        "iPhone 16 Plus",
+        "--version",
+        "27.2",
     ],
 )
 
@@ -564,6 +632,7 @@ targets.variant(
     identifier = "iPhone 15 Pro Max 18.5",
     mixins = [
         "ios_runtime_cache_18_5",
+        "use-ios-simulator-cache",
     ],
     args = [
         "--platform",
@@ -574,24 +643,11 @@ targets.variant(
 )
 
 targets.variant(
-    name = "SIM_IPHONE_SE_3RD_GEN_18_2",
-    identifier = "iPhone SE (3rd generation) 18.2",
-    mixins = [
-        "ios_runtime_cache_18_2",
-    ],
-    args = [
-        "--platform",
-        "iPhone SE (3rd generation)",
-        "--version",
-        "18.2",
-    ],
-)
-
-targets.variant(
     name = "SIM_IPHONE_SE_3RD_GEN_18_5",
     identifier = "iPhone SE (3rd generation) 18.5",
     mixins = [
         "ios_runtime_cache_18_5",
+        "use-ios-simulator-cache",
     ],
     args = [
         "--platform",
@@ -602,48 +658,60 @@ targets.variant(
 )
 
 targets.variant(
-    name = "SIM_IPHONE_SE_3RD_GEN_26_0",
-    identifier = "iPhone SE (3rd generation) 26.0",
+    name = "SIM_IPHONE_SE_3RD_GEN_26_5",
+    identifier = "iPhone SE (3rd generation) 26.5",
     mixins = [
-        "ios_runtime_cache_26_0",
+        "ios_runtime_cache_26_5",
+        "use-ios-simulator-cache",
     ],
     args = [
         "--platform",
         "iPhone SE (3rd generation)",
         "--version",
-        "26.0",
+        "26.5",
     ],
 )
 
 targets.variant(
-    name = "SIM_IPHONE_SE_3RD_GEN_26_4",
-    identifier = "iPhone SE (3rd generation) 26.4",
+    name = "SIM_IPHONE_SE_3RD_GEN_27_0",
+    identifier = "iPhone SE (3rd generation) 27.0",
     mixins = [
-        "ios_runtime_cache_26_4",
+        "ios_runtime_cache_27_0",
+        "use-ios-simulator-cache",
     ],
     args = [
         "--platform",
         "iPhone SE (3rd generation)",
         "--version",
-        "26.4",
+        "27.0",
     ],
 )
 
 targets.variant(
-    name = "WEBVIEW_FULL_CTS_TESTS",
-    identifier = "full_mode",
-    swarming = targets.swarming(
-        shards = 2,
-    ),
+    name = "SIM_IPHONE_SE_3RD_GEN_27_2",
+    identifier = "iPhone SE (3rd generation) 27.2",
+    mixins = [
+        "ios_runtime_cache_27_2",
+    ],
+    args = [
+        "--platform",
+        "iPhone SE (3rd generation)",
+        "--version",
+        "27.2",
+    ],
 )
 
 targets.variant(
-    name = "WEBVIEW_INSTANT_CTS_TESTS",
-    identifier = "instant_mode",
+    name = "SIM_IPHONE_SE_3RD_GEN_27_3",
+    identifier = "iPhone SE (3rd generation) 27.3",
+    mixins = [
+        "ios_runtime_cache_27_3",
+    ],
     args = [
-        "--exclude-annotation",
-        "AppModeFull",
-        "--test-apk-as-instant",
+        "--platform",
+        "iPhone SE (3rd generation)",
+        "--version",
+        "27.3",
     ],
 )
 

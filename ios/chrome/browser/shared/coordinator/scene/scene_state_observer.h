@@ -30,12 +30,6 @@
 - (void)sceneState:(SceneState*)sceneState
     profileStateConnected:(ProfileState*)profileState;
 
-// Notifies when presentingModalOverlay is being set to true.
-- (void)sceneStateWillShowModalOverlay:(SceneState*)sceneState;
-// Notifies when presentingModalOverlay is being set to false.
-- (void)sceneStateWillHideModalOverlay:(SceneState*)sceneState;
-// Notifies when presentingModalOverlay has been set to false.
-- (void)sceneStateDidHideModalOverlay:(SceneState*)sceneState;
 // Notifies when UIEnabled has been set to true. Is only fired once during the
 // scene's life period when the scene UI has initialized.
 - (void)sceneStateDidEnableUI:(SceneState*)sceneState;
@@ -53,6 +47,10 @@
 - (void)signinDidStart:(SceneState*)sceneState;
 // Notifies that prompting to sign-in and the authentication flow are done.
 - (void)signinDidEnd:(SceneState*)sceneState;
+
+// Notifies when `multipleScenesAvailable` has changed.
+- (void)sceneState:(SceneState*)sceneState
+    multipleScenesAvailabilityDidChange:(BOOL)multipleScenesAvailable;
 
 @end
 

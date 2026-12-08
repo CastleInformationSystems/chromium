@@ -14,11 +14,26 @@ class GURL;
 // Handles tap on learn about your choices.
 - (void)openNewTabWithURL:(const GURL&)URL;
 
+// Handles opening sync settings.
+- (void)openSyncSettings;
+
+// Returns whether the Image Remix feature is available for the current account.
+- (BOOL)isImageRemixAvailable;
+
 // Sets the Precise Location pref value.
 - (void)setPreciseLocationPref:(BOOL)value;
 
 // Sets the Camera Permission pref value.
 - (void)setCameraPermissionPref:(BOOL)value;
+
+// Sets the Gemini Suggestions pref value.
+- (void)setGeminiSuggestionsPref:(BOOL)value;
+
+// Sets the Closed Captioning pref value.
+- (void)setClosedCaptioningPref:(BOOL)value;
+
+// Sets the Microphone Permission pref value.
+- (void)setMicrophonePref:(BOOL)value;
 
 // Sets the Page Content Sharing pref value.
 - (void)setPageContentSharingPref:(BOOL)value;

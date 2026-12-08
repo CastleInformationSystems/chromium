@@ -4,71 +4,84 @@
 
 #include "components/autofill/core/browser/suggestions/payments/merchant_promo_code_suggestion_generator.h"
 
-#include "base/containers/to_vector.h"
+#include <algorithm>
+#include <utility>
+#include <vector>
+
+#include "base/check.h"
+#include "base/containers/span.h"
+#include "base/functional/callback.h"
 #include "base/functional/function_ref.h"
-#include "base/strings/string_number_conversions.h"
+#include "base/i18n/time_formatting.h"
+#include "base/not_fatal_until.h"
 #include "base/strings/utf_string_conversions.h"
+#include "base/time/time.h"
+#include "components/autofill/core/browser/autofill_field.h"
 #include "components/autofill/core/browser/data_manager/payments/payments_data_manager.h"
+#include "components/autofill/core/browser/data_model/payments/autofill_offer_data.h"
+#include "components/autofill/core/browser/field_types.h"
 #include "components/autofill/core/browser/form_structure.h"
 #include "components/autofill/core/browser/suggestions/payments/payments_suggestion_generator_util.h"
+#include "components/autofill/core/browser/suggestions/suggestion.h"
+#include "components/autofill/core/browser/suggestions/suggestion_type.h"
 #include "components/strings/grit/components_strings.h"
 #include "ui/base/l10n/l10n_util.h"
 
 namespace autofill {
 namespace {
 
+// The maximum number of promo code suggestions to show to the user.
+constexpr size_t kMaxPromoCodeSuggestions = 5;
+
 // Converts the vector of promo code offers that is passed in to a vector of
 // suggestions that can be displayed to the user for a promo code field.
 std::vector<Suggestion> GetPromoCodeSuggestionsFromPromoCodeOffers(
     const std::vector<const AutofillOfferData*>& promo_code_offers) {
+  if (promo_code_offers.empty()) {
+    return {};
+  }
+
+  const size_t num_promo_codes =
+      std::min(promo_code_offers.size(), kMaxPromoCodeSuggestions);
+
   std::vector<Suggestion> suggestions;
-  GURL footer_offer_details_url;
-  for (const AutofillOfferData* promo_code_offer : promo_code_offers) {
+  suggestions.reserve(num_promo_codes + 2);
+  for (const AutofillOfferData* promo_code_offer :
+       base::span(promo_code_offers).first(num_promo_codes)) {
     // For each promo code, create a suggestion.
-    suggestions.emplace_back(
-        base::ASCIIToUTF16(promo_code_offer->GetPromoCode()),
-        SuggestionType::kMerchantPromoCodeEntry);
-    Suggestion& suggestion = suggestions.back();
-    if (!promo_code_offer->GetDisplayStrings().value_prop_text.empty()) {
-      suggestion.labels = {{Suggestion::Text(base::ASCIIToUTF16(
-          promo_code_offer->GetDisplayStrings().value_prop_text))}};
-    }
+    std::u16string main_text =
+        base::UTF8ToUTF16(promo_code_offer->GetOfferShortTitle());
+    Suggestion& suggestion = suggestions.emplace_back(
+        main_text, SuggestionType::kMerchantPromoCodeEntry);
+    suggestion.icon = Suggestion::Icon::kOfferTag;
+
+    std::vector<std::vector<Suggestion::Text>> labels;
+    labels.reserve(2);
+
+    std::u16string code_label = l10n_util::GetStringFUTF16(
+        IDS_AUTOFILL_PROMO_CODE_SUGGESTION_CODE_LABEL,
+        base::UTF8ToUTF16(promo_code_offer->GetPromoCode()));
+    labels.emplace_back(
+        std::vector<Suggestion::Text>{Suggestion::Text(code_label)});
+
+    std::u16string expiration_date =
+        base::TimeFormatShortDate(promo_code_offer->GetExpiry());
+    labels.emplace_back(std::vector<Suggestion::Text>{
+        Suggestion::Text(l10n_util::GetStringFUTF16(
+            IDS_AUTOFILL_OFFERS_EXPIRES_ON, expiration_date))});
+
+    suggestion.labels = std::move(labels);
     suggestion.payload =
-        Suggestion::Guid(base::NumberToString(promo_code_offer->GetOfferId()));
-
-    // Every offer for a given merchant leads to the same GURL, so we grab the
-    // first offer's offer details url as the payload for the footer to set
-    // later.
-    if (footer_offer_details_url.is_empty() &&
-        !promo_code_offer->GetOfferDetailsUrl().is_empty() &&
-        promo_code_offer->GetOfferDetailsUrl().is_valid()) {
-      footer_offer_details_url = promo_code_offer->GetOfferDetailsUrl();
-    }
+        Suggestion::PromoCode(promo_code_offer->GetPromoCode());
   }
 
-  // Ensure that there are suggestions and that we were able to find at least
-  // one suggestion with a valid offer details url before adding the footer.
-  DCHECK(suggestions.size() > 0);
-  if (!footer_offer_details_url.is_empty()) {
-    // Add the footer separator since we will now have a footer in the offers
-    // suggestions popup.
-    suggestions.emplace_back(SuggestionType::kSeparator);
-
-    // Add the footer suggestion that navigates the user to the promo code
-    // details page in the offers suggestions popup.
-    suggestions.emplace_back(
-        l10n_util::GetStringUTF16(
-            IDS_AUTOFILL_PROMO_CODE_SUGGESTIONS_FOOTER_TEXT),
-        SuggestionType::kSeePromoCodeDetails);
-    Suggestion& suggestion = suggestions.back();
-
-    // We set the payload for the footer as |footer_offer_details_url|, which is
-    // the offer details url of the first offer we had for this merchant. We
-    // will navigate to the url in |footer_offer_details_url| if the footer is
-    // selected in AutofillExternalDelegate::DidAcceptSuggestion().
-    suggestion.payload = std::move(footer_offer_details_url);
-    suggestion.trailing_icon = Suggestion::Icon::kGoogle;
-  }
+  suggestions.emplace_back(SuggestionType::kSeparator);
+  suggestions.emplace_back(
+      l10n_util::GetStringUTF16(IDS_AUTOFILL_MANAGE_OFFERS_FOOTER_TEXT),
+      SuggestionType::kManageOffers);
+  Suggestion& manage_offers_suggestion = suggestions.back();
+  manage_offers_suggestion.icon = Suggestion::Icon::kSettings;
+  manage_offers_suggestion.trailing_icon = Suggestion::Icon::kGoogleWallet;
   return suggestions;
 }
 
@@ -79,22 +92,17 @@ MerchantPromoCodeSuggestionGenerator::MerchantPromoCodeSuggestionGenerator() =
 MerchantPromoCodeSuggestionGenerator::~MerchantPromoCodeSuggestionGenerator() =
     default;
 
-void MerchantPromoCodeSuggestionGenerator::FetchSuggestionData(
+void MerchantPromoCodeSuggestionGenerator::GenerateSuggestions(
     const FormData& form,
     const FormFieldData& trigger_field,
     const FormStructure* form_structure,
     const AutofillField* trigger_autofill_field,
-    const AutofillClient& client,
-    base::OnceCallback<
-        void(std::pair<SuggestionDataSource,
-                       std::vector<SuggestionGenerator::SuggestionData>>)>
-        callback) {
-  FetchSuggestionData(
+    AutofillClient& client,
+    base::OnceCallback<void(ReturnedSuggestions)> callback) {
+  GenerateSuggestions(
       form, trigger_field, form_structure, trigger_autofill_field, client,
-      [&callback](std::pair<SuggestionDataSource,
-                            std::vector<SuggestionGenerator::SuggestionData>>
-                      suggestion_data) {
-        std::move(callback).Run(std::move(suggestion_data));
+      [&callback](ReturnedSuggestions returned_suggestions) {
+        std::move(callback).Run(std::move(returned_suggestions));
       });
 }
 
@@ -103,28 +111,8 @@ void MerchantPromoCodeSuggestionGenerator::GenerateSuggestions(
     const FormFieldData& trigger_field,
     const FormStructure* form_structure,
     const AutofillField* trigger_autofill_field,
-    const AutofillClient& client,
-    const base::flat_map<SuggestionDataSource, std::vector<SuggestionData>>&
-        all_suggestion_data,
-    base::OnceCallback<void(ReturnedSuggestions)> callback) {
-  GenerateSuggestions(
-      form, trigger_field, form_structure, trigger_autofill_field, client,
-      all_suggestion_data,
-      [&callback](ReturnedSuggestions returned_suggestions) {
-        std::move(callback).Run(std::move(returned_suggestions));
-      });
-}
-
-void MerchantPromoCodeSuggestionGenerator::FetchSuggestionData(
-    const FormData& form,
-    const FormFieldData& trigger_field,
-    const FormStructure* form_structure,
-    const AutofillField* trigger_autofill_field,
-    const AutofillClient& client,
-    base::FunctionRef<
-        void(std::pair<SuggestionDataSource,
-                       std::vector<SuggestionGenerator::SuggestionData>>)>
-        callback) {
+    AutofillClient& client,
+    base::FunctionRef<void(ReturnedSuggestions)> callback) {
   // The field is eligible only if it's focused on a merchant promo code.
   if (!form_structure || !trigger_autofill_field ||
       !trigger_autofill_field->Type().GetTypes().contains(
@@ -139,58 +127,25 @@ void MerchantPromoCodeSuggestionGenerator::FetchSuggestionData(
     callback({SuggestionDataSource::kMerchantPromoCode, {}});
     return;
   }
+  const PaymentsDataManager& payments_data_manager =
+      client.GetPaymentsAutofillClient()->GetPaymentsDataManager();
+
   const std::vector<const AutofillOfferData*> promo_code_offers =
-      client.GetPaymentsAutofillClient()
-          ->GetPaymentsDataManager()
-          .GetActiveAutofillPromoCodeOffersForOrigin(
-              form_structure->main_frame_origin().GetURL());
+      payments_data_manager.GetActiveAutofillPromoCodeOffersForOrigin(
+          form_structure->main_frame_origin().GetURL());
 
   // If the input box content equals any of the available promo codes, then
   // assume the promo code has been filled, and don't show any suggestions.
   for (const AutofillOfferData* promo_code_offer : promo_code_offers) {
     if (trigger_autofill_field->value() ==
-        base::ASCIIToUTF16(promo_code_offer->GetPromoCode())) {
+        base::UTF8ToUTF16(promo_code_offer->GetPromoCode())) {
       callback({SuggestionDataSource::kMerchantPromoCode, {}});
       return;
     }
   }
 
-  std::vector<SuggestionData> suggestion_data = base::ToVector(
-      std::move(promo_code_offers),
-      [](const AutofillOfferData* offer) { return SuggestionData(*offer); });
-  callback({SuggestionDataSource::kMerchantPromoCode, suggestion_data});
-}
-
-void MerchantPromoCodeSuggestionGenerator::GenerateSuggestions(
-    const FormData& form,
-    const FormFieldData& trigger_field,
-    const FormStructure* form_structure,
-    const AutofillField* trigger_autofill_field,
-    const AutofillClient& client,
-    const base::flat_map<SuggestionDataSource, std::vector<SuggestionData>>&
-        all_suggestion_data,
-    base::FunctionRef<void(ReturnedSuggestions)> callback) {
-  auto it = all_suggestion_data.find(SuggestionDataSource::kMerchantPromoCode);
-  std::vector<SuggestionData> promo_code_suggestion_data =
-      it != all_suggestion_data.end() ? it->second
-                                      : std::vector<SuggestionData>();
-  if (promo_code_suggestion_data.empty()) {
-    callback({FillingProduct::kMerchantPromoCode, {}});
-    return;
-  }
-
-  std::vector<AutofillOfferData> promo_code_offers =
-      base::ToVector(std::move(promo_code_suggestion_data),
-                     [](SuggestionData& suggestion_data) {
-                       return std::get<autofill::AutofillOfferData>(
-                           std::move(suggestion_data));
-                     });
-  std::vector<const AutofillOfferData*> promo_code_offers_ptrs =
-      base::ToVector(std::move(promo_code_offers),
-                     [](const AutofillOfferData& offer) { return &offer; });
-  callback(
-      {FillingProduct::kMerchantPromoCode,
-       GetPromoCodeSuggestionsFromPromoCodeOffers(promo_code_offers_ptrs)});
+  callback({SuggestionDataSource::kMerchantPromoCode,
+            GetPromoCodeSuggestionsFromPromoCodeOffers(promo_code_offers)});
 }
 
 }  // namespace autofill

@@ -5,6 +5,8 @@
 #ifndef COMPONENTS_AUTOFILL_CORE_BROWSER_DATA_QUALITY_VALIDATION_H_
 #define COMPONENTS_AUTOFILL_CORE_BROWSER_DATA_QUALITY_VALIDATION_H_
 
+#include <stddef.h>
+
 #include <string>
 #include <string_view>
 
@@ -80,10 +82,6 @@ size_t GetCvcLengthForCardNetwork(std::string_view card_network,
 // https://upipayments.co.in/virtual-payment-address-vpa/
 bool IsUPIVirtualPaymentAddress(std::u16string_view value);
 
-// Returns true if `value` appears to be an International Bank Account Number
-// (IBAN). See https://en.wikipedia.org/wiki/International_Bank_Account_Number
-bool IsInternationalBankAccountNumber(std::u16string_view value);
-
 // Returns true if `value` appears to be a valid ABA Routing Transit Number,
 // generally used in the United States for ACH bank transfers.
 bool IsAchRoutingTransitNumber(std::u16string_view value);
@@ -95,7 +93,7 @@ bool IsPlausibleCreditCardCVCNumber(std::u16string_view value);
 bool IsPlausible4DigitExpirationYear(std::u16string_view value);
 
 // Returns true if `name` is a plausible name on card. It must not contain
-// digits or invalid characters and its length must not exceed 26 characters.
+// digits or invalid characters.
 bool IsValidNameOnCard(std::u16string_view name);
 
 }  // namespace autofill

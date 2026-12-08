@@ -6,6 +6,7 @@
 
 #include <string_view>
 
+#include "ash/constants/chrome_pref_names.h"
 #include "base/check.h"
 #include "base/command_line.h"
 #include "base/json/json_reader.h"
@@ -14,14 +15,14 @@
 #include "chrome/browser/about_flags.h"
 #include "chrome/browser/ash/login/session/user_session_manager.h"
 #include "chrome/browser/site_isolation/about_flags.h"
-#include "chrome/common/pref_names.h"
 #include "chromeos/ash/components/cryptohome/cryptohome_parameters.h"
 #include "chromeos/ash/components/dbus/session_manager/session_manager_client.h"
 #include "chromeos/ash/components/settings/cros_settings_names.h"
 #include "components/account_id/account_id.h"
 #include "components/ownership/owner_settings_service.h"
 #include "components/prefs/pref_service.h"
-#include "components/user_manager/user_manager.h"
+#include "components/session_manager/core/session.h"
+#include "components/session_manager/core/session_manager.h"
 #include "components/webui/flags/flags_storage.h"
 #include "components/webui/flags/flags_ui_pref_names.h"
 #include "third_party/cros_system_api/switches/chrome_switches.h"
@@ -150,6 +151,17 @@ std::string ReadOnlyFlagsStorage::GetStringFlag(
 void ReadOnlyFlagsStorage::SetStringFlag(const std::string& internal_entry_name,
                                          const std::string& string_value) {}
 
+base::DictValue ReadOnlyFlagsStorage::GetCustomizedFlags() const {
+  base::DictValue customized_flags;
+  for (const auto& [name, value] : origin_list_flags_) {
+    customized_flags.Set(name, value);
+  }
+  return customized_flags;
+}
+
+void ReadOnlyFlagsStorage::SetCustomizedFlags(
+    const base::DictValue& customized_flags) {}
+
 FeatureFlagsUpdate::FeatureFlagsUpdate(
     const ::flags_ui::FlagsStorage& flags_storage,
     PrefService* profile_prefs) {
@@ -200,15 +212,16 @@ void FeatureFlagsUpdate::UpdateSessionManager() {
   // Note that this early return could be removed when things like flags UI of
   // secondary users are fixed properly - in that case a CHECK should be added
   // that the active user is the primary user.
-  user_manager::UserManager* user_manager = user_manager::UserManager::Get();
-  const user_manager::User* primary_user = user_manager->GetPrimaryUser();
-  if (!primary_user || primary_user != user_manager->GetActiveUser())
+  auto* manager = session_manager::SessionManager::Get();
+  const session_manager::Session* active_session = manager->GetActiveSession();
+  if (!active_session || active_session != manager->GetPrimarySession()) {
     return;
+  }
 
-  auto account_id = cryptohome::CreateAccountIdentifierFromAccountId(
-      primary_user->GetAccountId());
   SessionManagerClient::Get()->SetFeatureFlagsForUser(
-      account_id, {flags_.begin(), flags_.end()}, origin_list_flags_);
+      cryptohome::CreateAccountIdentifierFromAccountId(
+          active_session->account_id()),
+      {flags_.begin(), flags_.end()}, origin_list_flags_);
 }
 
 // static
@@ -218,7 +231,7 @@ void FeatureFlagsUpdate::ApplyUserPolicyToFlags(PrefService* user_profile_prefs,
   // policy. If it is supposed to be enabled, make sure it can not be disabled
   // using flags-induced command-line switches.
   const PrefService::Preference* site_per_process_pref =
-      user_profile_prefs->FindPreference(::prefs::kSitePerProcess);
+      user_profile_prefs->FindPreference(ash::chrome_prefs::kSitePerProcess);
   if (site_per_process_pref->IsManaged() &&
       site_per_process_pref->GetValue()->GetBool()) {
     flags->erase(::about_flags::SiteIsolationTrialOptOutChoiceEnabled());

@@ -19,7 +19,8 @@ CertStoreService* CertStoreServiceFactory::GetForBrowserContext(
 
 // static
 CertStoreServiceFactory* CertStoreServiceFactory::GetInstance() {
-  return base::Singleton<CertStoreServiceFactory>::get();
+  static base::NoDestructor<CertStoreServiceFactory> instance;
+  return instance.get();
 }
 
 CertStoreServiceFactory::CertStoreServiceFactory()
@@ -46,7 +47,8 @@ bool CertStoreServiceFactory::ServiceIsNULLWhileTesting() const {
 std::unique_ptr<KeyedService>
 CertStoreServiceFactory::BuildServiceInstanceForBrowserContext(
     content::BrowserContext* context) const {
-  return std::make_unique<CertStoreService>(context);
+  return std::make_unique<CertStoreService>(
+      context, NssServiceFactory::GetForContext(context));
 }
 
 }  // namespace arc

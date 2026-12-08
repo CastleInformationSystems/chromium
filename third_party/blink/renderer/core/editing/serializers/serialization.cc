@@ -66,6 +66,7 @@
 #include "third_party/blink/renderer/core/frame/local_frame.h"
 #include "third_party/blink/renderer/core/frame/settings.h"
 #include "third_party/blink/renderer/core/html/html_anchor_element.h"
+#include "third_party/blink/renderer/core/html/html_base_element.h"
 #include "third_party/blink/renderer/core/html/html_body_element.h"
 #include "third_party/blink/renderer/core/html/html_br_element.h"
 #include "third_party/blink/renderer/core/html/html_div_element.h"
@@ -73,13 +74,14 @@
 #include "third_party/blink/renderer/core/html/html_element.h"
 #include "third_party/blink/renderer/core/html/html_head_element.h"
 #include "third_party/blink/renderer/core/html/html_html_element.h"
+#include "third_party/blink/renderer/core/html/html_link_element.h"
+#include "third_party/blink/renderer/core/html/html_meta_element.h"
 #include "third_party/blink/renderer/core/html/html_quote_element.h"
 #include "third_party/blink/renderer/core/html/html_span_element.h"
 #include "third_party/blink/renderer/core/html/html_style_element.h"
 #include "third_party/blink/renderer/core/html/html_table_cell_element.h"
 #include "third_party/blink/renderer/core/html/html_table_element.h"
 #include "third_party/blink/renderer/core/html/html_template_element.h"
-#include "third_party/blink/renderer/core/html/parser/fragment_parser_options.h"
 #include "third_party/blink/renderer/core/html/parser/html_document_parser_fastpath.h"
 #include "third_party/blink/renderer/core/html_names.h"
 #include "third_party/blink/renderer/core/layout/layout_object.h"
@@ -90,10 +92,12 @@
 #include "third_party/blink/renderer/core/sanitizer/sanitizer_api.h"
 #include "third_party/blink/renderer/core/svg/svg_style_element.h"
 #include "third_party/blink/renderer/core/svg/svg_use_element.h"
+#include "third_party/blink/renderer/core/svg_names.h"
 #include "third_party/blink/renderer/core/trustedtypes/trusted_types_names.h"
 #include "third_party/blink/renderer/platform/bindings/exception_context.h"
 #include "third_party/blink/renderer/platform/bindings/exception_state.h"
 #include "third_party/blink/renderer/platform/bindings/runtime_call_stats.h"
+#include "third_party/blink/renderer/platform/heap/collection_support/heap_vector.h"
 #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
 #include "third_party/blink/renderer/platform/loader/fetch/url_loader/url_loader_client.h"
 #include "third_party/blink/renderer/platform/runtime_enabled_features.h"
@@ -152,28 +156,30 @@ class EmptyLocalFrameClientWithFailingLoaderFactory final
   }
 };
 
-void LogFastPathParserTotalTime(base::TimeDelta parse_time) {
-  // The time needed to parse is typically < 1ms (even at the 99%).
-  UMA_HISTOGRAM_CUSTOM_MICROSECONDS_TIMES(
-      "Blink.HTMLFastPathParser.TotalParseTime2", parse_time,
-      base::Microseconds(1), base::Milliseconds(10), 100);
-}
-
-}  // namespace
-
-static void CompleteURLs(DocumentFragment& fragment, const String& base_url) {
+void CompleteUrls(DocumentFragment& fragment, const String& base_url) {
   HeapVector<AttributeChange> changes;
 
   KURL parsed_base_url(base_url);
+
+  if (parsed_base_url.ProtocolIsJavaScript()) {
+    return;
+  }
 
   for (Element& element : ElementTraversal::DescendantsOf(fragment)) {
     AttributeCollection attributes = element.Attributes();
     // AttributeCollection::iterator end = attributes.end();
     for (const auto& attribute : attributes) {
-      if (element.IsURLAttribute(attribute) && !attribute.Value().empty())
-        changes.push_back(AttributeChange(
-            &element, attribute.GetName(),
-            KURL(parsed_base_url, attribute.Value()).GetString()));
+      if (element.IsURLAttribute(attribute) && !attribute.Value().empty()) {
+        // Defense-in-depth: never resolve a URL attribute into a
+        // "javascript:" URL. Not reachable from current callers, since the
+        // parser strips such attributes when scripting content is disallowed.
+        KURL completed_url(parsed_base_url, attribute.Value());
+        if (completed_url.ProtocolIsJavaScript()) {
+          continue;
+        }
+        changes.push_back(AttributeChange(&element, attribute.GetName(),
+                                          completed_url.GetString()));
+      }
     }
   }
 
@@ -181,14 +187,14 @@ static void CompleteURLs(DocumentFragment& fragment, const String& base_url) {
     change.Apply();
 }
 
-static bool IsHTMLBlockElement(const Node* node) {
+bool IsHtmlBlockElement(const Node* node) {
   DCHECK(node);
   return IsA<HTMLTableCellElement>(*node) ||
-         IsNonTableCellHTMLBlockElement(node);
+         IsNonTableCellHtmlBlockElement(node);
 }
 
 // Helper function to check if a node is a MathML math element
-static bool IsMathMLMathElement(const Node* node) {
+bool IsMathmlMathElement(const Node* node) {
   const auto* element = DynamicTo<MathMLElement>(node);
   if (!element) {
     return false;
@@ -196,7 +202,7 @@ static bool IsMathMLMathElement(const Node* node) {
   return element->HasTagName(mathml_names::kMathTag);
 }
 
-static HTMLElement* AncestorToRetainStructureAndAppearanceForBlock(
+HTMLElement* AncestorToRetainStructureAndAppearanceForBlock(
     Element* common_ancestor_block) {
   if (!common_ancestor_block)
     return nullptr;
@@ -205,41 +211,28 @@ static HTMLElement* AncestorToRetainStructureAndAppearanceForBlock(
       IsA<HTMLTableRowElement>(*common_ancestor_block))
     return Traversal<HTMLTableElement>::FirstAncestor(*common_ancestor_block);
 
-  if (IsNonTableCellHTMLBlockElement(common_ancestor_block))
+  if (IsNonTableCellHtmlBlockElement(common_ancestor_block)) {
     return To<HTMLElement>(common_ancestor_block);
+  }
 
   return nullptr;
 }
 
-static inline HTMLElement* AncestorToRetainStructureAndAppearance(
+inline HTMLElement* AncestorToRetainStructureAndAppearance(
     Node* common_ancestor) {
   return AncestorToRetainStructureAndAppearanceForBlock(
       EnclosingBlock(common_ancestor));
 }
 
-static inline HTMLElement*
-AncestorToRetainStructureAndAppearanceWithNoLayoutObject(
+inline HTMLElement* AncestorToRetainStructureAndAppearanceWithNoLayoutObject(
     const Node& common_ancestor) {
   auto* common_ancestor_block = To<HTMLElement>(EnclosingNodeOfType(
-      FirstPositionInOrBeforeNode(common_ancestor), IsHTMLBlockElement));
+      FirstPositionInOrBeforeNode(common_ancestor), IsHtmlBlockElement));
   return AncestorToRetainStructureAndAppearanceForBlock(common_ancestor_block);
 }
 
-bool PropertyMissingOrEqualToNone(CSSPropertyValueSet* style,
-                                  CSSPropertyID property_id) {
-  if (!style)
-    return false;
-  const CSSValue* value = style->GetPropertyCSSValue(property_id);
-  if (!value)
-    return true;
-  auto* identifier_value = DynamicTo<CSSIdentifierValue>(value);
-  if (!identifier_value)
-    return false;
-  return identifier_value->GetValueID() == CSSValueID::kNone;
-}
-
 template <typename Strategy>
-static Element* HighestAncestorToWrapMarkup(
+Element* HighestAncestorToWrapMarkup(
     const PositionTemplate<Strategy>& start_position,
     const PositionTemplate<Strategy>& end_position,
     const CreateMarkupOptions& options) {
@@ -263,8 +256,9 @@ static Element* HighestAncestorToWrapMarkup(
               EnclosingNodeOfType(first_node_position, IsListItem)) {
         if (AreSameRanges(parent_list_node, start_position, end_position)) {
           ContainerNode* ancestor = parent_list_node->parentNode();
-          while (ancestor && !IsHTMLListElement(ancestor))
+          while (ancestor && !IsHtmlListElement(ancestor)) {
             ancestor = ancestor->parentNode();
+          }
           special_common_ancestor = To<Element>(ancestor);
         }
       }
@@ -273,7 +267,7 @@ static Element* HighestAncestorToWrapMarkup(
       // quotes.
       if (auto* highest_mail_blockquote =
               To<HTMLQuoteElement>(HighestEnclosingNodeOfType(
-                  first_node_position, IsMailHTMLBlockquoteElement,
+                  first_node_position, IsMailHtmlBlockquoteElement,
                   kCanCrossEditingBoundary))) {
         special_common_ancestor = highest_mail_blockquote;
       }
@@ -281,13 +275,11 @@ static Element* HighestAncestorToWrapMarkup(
       // Retain MathML structure by including ancestor <math> elements.
       // This ensures that when copying MathML content, the semantic context
       // is preserved even for partial selections within math expressions.
-      if (RuntimeEnabledFeatures::MathMLSerializationOnCopyEnabled()) {
-        if (auto* highest_math_element =
-                To<MathMLElement>(HighestEnclosingNodeOfType(
-                    first_node_position, IsMathMLMathElement,
-                    kCanCrossEditingBoundary))) {
-          special_common_ancestor = highest_math_element;
-        }
+      if (auto* highest_math_element =
+              To<MathMLElement>(HighestEnclosingNodeOfType(
+                  first_node_position, IsMathmlMathElement,
+                  kCanCrossEditingBoundary))) {
+        special_common_ancestor = highest_math_element;
       }
     }
   }
@@ -307,22 +299,23 @@ static Element* HighestAncestorToWrapMarkup(
             : EnclosingBlock(check_ancestor);
     auto* new_special_common_ancestor = To<Element>(HighestEnclosingNodeOfType(
         Position::FirstPositionInNode(*check_ancestor),
-        &IsPresentationalHTMLElement, kCanCrossEditingBoundary,
+        &IsPresentationalHtmlElement, kCanCrossEditingBoundary,
         constraining_ancestor));
-    if (new_special_common_ancestor)
+    if (new_special_common_ancestor) {
       special_common_ancestor = new_special_common_ancestor;
+    }
   }
 
   // If a single tab is selected, commonAncestor will be a text node inside a
   // tab span. If two or more tabs are selected, commonAncestor will be the tab
   // span. In either case, if there is a specialCommonAncestor already, it will
   // necessarily be above any tab span that needs to be included.
-  if (!special_common_ancestor &&
-      IsTabHTMLSpanElementTextNode(common_ancestor)) {
+  if (!special_common_ancestor && IsTabSpanElementTextNode(common_ancestor)) {
     special_common_ancestor = To<Element>(Strategy::Parent(*common_ancestor));
   }
-  if (!special_common_ancestor && IsTabHTMLSpanElement(common_ancestor))
+  if (!special_common_ancestor && IsTabSpanElement(common_ancestor)) {
     special_common_ancestor = To<Element>(common_ancestor);
+  }
 
   if (auto* enclosing_anchor = To<Element>(EnclosingElementWithTag(
           Position::FirstPositionInNode(special_common_ancestor
@@ -333,6 +326,64 @@ static Element* HighestAncestorToWrapMarkup(
   }
 
   return special_common_ancestor;
+}
+
+bool IsForeignElementForSerialization(const Element& element) {
+  if (!IsA<HTMLElement>(element)) {
+    return true;
+  }
+  const AtomicString& local_name = element.localName();
+  return EqualIgnoringAsciiCase(local_name,
+                                mathml_names::kMathTag.LocalName()) ||
+         EqualIgnoringAsciiCase(local_name, svg_names::kSVGTag.LocalName());
+}
+
+}  // namespace
+
+bool IsInForeignContentForSerialization(const Node& node) {
+  // Check both DOM tree (`NodeTraversal`) and flat tree (`FlatTreeTraversal`)
+  // ancestors because serialization can run with either `EditingStrategy` or
+  // `EditingInFlatTreeStrategy` (and `StyledMarkupAccumulator` is not templated
+  // on `Strategy`):
+  // - A light-DOM node slotted into a `<slot>` inside a shadow-DOM `<math>` has
+  //   `<math>` as an ancestor only in `FlatTreeTraversal`, not `NodeTraversal`.
+  // - Conversely, `<slot>` elements or unslotted children inside `<math>`
+  //   serialized via `EditingStrategy` have `<math>` as an ancestor only in
+  //   `NodeTraversal`, not `FlatTreeTraversal`.
+  for (const Node& runner : NodeTraversal::InclusiveAncestorsOf(node)) {
+    if (const auto* element = DynamicTo<Element>(runner)) {
+      if (IsForeignElementForSerialization(*element)) {
+        return true;
+      }
+    }
+  }
+  if (!node.GetDocument().IsFlatTreeTraversalForbidden() &&
+      !node.IsShadowRoot()) {
+    for (const Node& runner : FlatTreeTraversal::InclusiveAncestorsOf(node)) {
+      if (const auto* element = DynamicTo<Element>(runner)) {
+        if (IsForeignElementForSerialization(*element)) {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
+bool PropertyMissingOrEqualToNone(CSSPropertyValueSet* style,
+                                  CSSPropertyID property_id) {
+  if (!style) {
+    return false;
+  }
+  const CSSValue* value = style->GetPropertyCSSValue(property_id);
+  if (!value) {
+    return true;
+  }
+  auto* identifier_value = DynamicTo<CSSIdentifierValue>(value);
+  if (!identifier_value) {
+    return false;
+  }
+  return identifier_value->GetValueID() == CSSValueID::kNone;
 }
 
 template <typename Strategy>
@@ -409,7 +460,7 @@ DocumentFragment* CreateFragmentFromMarkup(
 
   if (!base_url.empty() && base_url != BlankUrl() &&
       base_url != document.BaseURL()) {
-    CompleteURLs(*fragment, base_url);
+    CompleteUrls(*fragment, base_url);
   }
 
   return fragment;
@@ -463,20 +514,20 @@ static void TrimFragment(DocumentFragment* fragment,
 DocumentFragment* CreateFragmentFromMarkupWithContext(
     Document& document,
     const String& markup,
-    unsigned fragment_start,
-    unsigned fragment_end,
+    wtf_size_t fragment_start,
+    wtf_size_t fragment_end,
     const String& base_url,
     ParserContentPolicy parser_content_policy) {
   // FIXME: Need to handle the case where the markup already contains these
   // markers.
 
   StringBuilder tagged_markup;
-  tagged_markup.Append(markup.Left(fragment_start));
-  MarkupFormatter::AppendComment(tagged_markup, kFragmentMarkerTag);
-  tagged_markup.Append(
-      markup.Substring(fragment_start, fragment_end - fragment_start));
-  MarkupFormatter::AppendComment(tagged_markup, kFragmentMarkerTag);
-  tagged_markup.Append(markup.Substring(fragment_end));
+  tagged_markup.Append(markup.subview(0, fragment_start));
+  MarkupFormatter::AppendComment(kFragmentMarkerTag, tagged_markup);
+  tagged_markup.Append(markup.DeprecatedSubstring(
+      fragment_start, fragment_end - fragment_start));
+  MarkupFormatter::AppendComment(kFragmentMarkerTag, tagged_markup);
+  tagged_markup.Append(markup.DeprecatedSubstring(fragment_end));
 
   DocumentFragment* tagged_fragment = CreateFragmentFromMarkup(
       document, tagged_markup.ToString(), base_url, parser_content_policy);
@@ -523,15 +574,15 @@ DocumentFragment* CreateFragmentFromMarkupWithContext(
 
 String CreateMarkup(const Node* node,
                     ChildrenOnly children_only,
-                    AbsoluteURLs should_resolve_urls,
+                    ResolveUrls should_resolve_urls,
                     const ShadowRootInclusion& shadow_root_inclusion) {
   if (!node)
     return "";
 
   MarkupAccumulator accumulator(should_resolve_urls,
                                 IsA<HTMLDocument>(node->GetDocument())
-                                    ? SerializationType::kHTML
-                                    : SerializationType::kXML,
+                                    ? SerializationType::kHtml
+                                    : SerializationType::kXml,
                                 shadow_root_inclusion);
   return accumulator.SerializeNodes<EditingStrategy>(*node, children_only);
 }
@@ -593,19 +644,19 @@ bool IsPlainTextMarkup(Node* node) {
   }
 
   return element->HasChildCount(2) &&
-         IsTabHTMLSpanElementTextNode(element->firstChild()->firstChild()) &&
+         IsTabSpanElementTextNode(element->firstChild()->firstChild()) &&
          element->lastChild()->IsTextNode();
 }
 
 static bool ShouldPreserveNewline(const EphemeralRange& range) {
   if (Node* node = range.StartPosition().NodeAsRangeFirstNode()) {
     if (LayoutObject* layout_object = node->GetLayoutObject())
-      return layout_object->Style()->ShouldPreserveBreaks();
+      return layout_object->Style().ShouldPreserveBreaks();
   }
 
   if (Node* node = range.StartPosition().AnchorNode()) {
     if (LayoutObject* layout_object = node->GetLayoutObject())
-      return layout_object->Style()->ShouldPreserveBreaks();
+      return layout_object->Style().ShouldPreserveBreaks();
   }
 
   return false;
@@ -622,7 +673,7 @@ DocumentFragment* CreateFragmentFromText(const EphemeralRange& context,
   if (text.empty())
     return fragment;
 
-  String string = NormalizeLineEndingsToLF(text);
+  String string = NormalizeLineEndingsToLf(text);
 
   if (!IsRichlyEditablePosition(context.StartPosition()) ||
       ShouldPreserveNewline(context)) {
@@ -674,169 +725,6 @@ DocumentFragment* CreateFragmentFromText(const EphemeralRange& context,
   return fragment;
 }
 
-namespace {
-// ForceInertTemplate specifies whether the HTML parser should parse into an
-// inert (non-active) template document.
-enum class ForceInertTemplate { kDontForce, kForce };
-
-DocumentFragment* CreateFragmentForInnerOuterHTML(
-    const String& markup,
-    Element* context_element,
-    ParserContentPolicy parser_content_policy,
-    FragmentParserConfig::ParseDeclarativeShadowRoots parse_declarative_shadows,
-    FragmentParserConfig::ForceHtml force_html,
-    ForceInertTemplate force_inert,
-    CustomElementRegistry* registry,
-    ExceptionState& exception_state) {
-  DCHECK(context_element);
-  const HTMLTemplateElement* template_element =
-      DynamicTo<HTMLTemplateElement>(*context_element);
-  if (template_element && !template_element->GetExecutionContext()) {
-    return nullptr;
-  }
-
-  Document& document =
-      (IsA<HTMLTemplateElement>(*context_element) ||
-       force_inert == ForceInertTemplate::kForce)
-          ? context_element->GetDocument().EnsureTemplateDocument()
-          : context_element->GetDocument();
-  DocumentFragment* fragment = DocumentFragment::Create(document);
-  document.setAllowDeclarativeShadowRoots(
-      parse_declarative_shadows ==
-      FragmentParserConfig::ParseDeclarativeShadowRoots::kParse);
-
-  if (IsA<HTMLDocument>(document) ||
-      force_html == FragmentParserConfig::ForceHtml::kForce) {
-    bool log_tag_stats = false;
-    base::ElapsedTimer parse_timer;
-    HTMLFragmentParsingBehaviorSet parser_behavior;
-    if (parse_declarative_shadows ==
-        FragmentParserConfig::ParseDeclarativeShadowRoots::kParse) {
-      parser_behavior.Put(HTMLFragmentParsingBehavior::kIncludeShadowRoots);
-    }
-    const bool parsed_fast_path = TryParsingHTMLFragment(
-        markup, document, *fragment, *context_element, parser_content_policy,
-        parser_behavior, &log_tag_stats);
-    if (parsed_fast_path) {
-      fragment->SetHoldsUnnotifiedChildren(true);
-      fragment->ParserFinishedBuildingDocumentFragment(
-          DocumentFragment::ShouldNotifyInsertedNodes::kSkip);
-      // If parsed by fast path, no upgrade will be happening so we can simply
-      // set the custom element registry to the new elements to keep track.
-      // We attempt to optimize the registry setting by checking if the
-      // newly-created elements are using the same registry as the tree scope.
-      // If they're the same, we don't need to set registry on the descendants
-      // as the descendants can look up the registry from tree scope like usual.
-      if (RuntimeEnabledFeatures::ScopedCustomElementRegistryEnabled() &&
-          registry != context_element->GetTreeScope().customElementRegistry()) {
-        for (Element& element : ElementTraversal::DescendantsOf(*fragment)) {
-          element.SetCustomElementRegistry(registry);
-        }
-      }
-      LogFastPathParserTotalTime(parse_timer.Elapsed());
-#if DCHECK_IS_ON()
-      // As a sanity check for the fast-path, create another fragment using
-      // the full parser and compare the results.
-      // See https://bugs.chromium.org/p/chromium/issues/detail?id=1407201
-      // for details.
-      DocumentFragment* fragment2 = DocumentFragment::Create(document);
-      fragment2->ParseHTML(markup, context_element, registry,
-                           parser_content_policy);
-      DCHECK_EQ(CreateMarkup(fragment), CreateMarkup(fragment2))
-          << " supplied value " << markup;
-      DCHECK(fragment->isEqualNode(fragment2));
-#endif
-      return fragment;
-    }
-    fragment = DocumentFragment::Create(document);
-    fragment->ParseHTML(markup, context_element, registry,
-                        parser_content_policy);
-    LogFastPathParserTotalTime(parse_timer.Elapsed());
-    if (log_tag_stats &&
-        RuntimeEnabledFeatures::InnerHTMLParserFastpathLogFailureEnabled()) {
-      LogTagsForUnsupportedTagTypeFailure(*fragment);
-    }
-    return fragment;
-  }
-
-  bool was_valid = fragment->ParseXML(markup, context_element, exception_state,
-                                      parser_content_policy);
-  if (!was_valid) {
-    exception_state.ThrowDOMException(
-        DOMExceptionCode::kSyntaxError,
-        "The provided markup is invalid XML, and "
-        "therefore cannot be inserted into an XML "
-        "document.");
-    return nullptr;
-  }
-  return fragment;
-}
-}  // namespace
-
-FragmentParserConfig GetFragmentParserConfig(Sanitizer::Mode mode,
-                                             const AtomicString& interface_name,
-                                             const AtomicString& property_name,
-                                             ContainerNode* context) {
-  CHECK(context->IsElementNode() || context->IsShadowRoot());
-  return {.sanitizer_mode = mode,
-          .parse_declarative_shadows =
-              FragmentParserConfig::ParseDeclarativeShadowRoots::kParse,
-          .force_html = FragmentParserConfig::ForceHtml::kForce,
-          .interface_name = interface_name,
-          .property_name = property_name,
-          .context_element = context->IsElementNode()
-                                 ? To<Element>(context)
-                                 : &To<ShadowRoot>(context)->host(),
-          .registry = context->IsElementNode()
-                          ? To<Element>(context)->customElementRegistry()
-                          : To<ShadowRoot>(context)->customElementRegistry()};
-}
-
-DocumentFragment* ParseHTMLFragment(const String& markup,
-                                    const FragmentParserConfig& config,
-                                    FragmentParserOptions options,
-                                    ExceptionState& exception_state) {
-  if (exception_state.HadException()) {
-    return nullptr;
-  }
-
-  if (RuntimeEnabledFeatures::TrustedTypesCreateParserOptionsEnabled()) {
-    auto trusted_options = TrustedTypesCheckForParserOptions(
-        options, MarkupInsertionMode::kFragment,
-        config.context_element->GetExecutionContext(), config.interface_name,
-        config.property_name, exception_state);
-    if (!trusted_options) {
-      return nullptr;
-    }
-    options = *trusted_options;
-  }
-
-  const ParserContentPolicy content_policy =
-      options.run_scripts() == FragmentParserOptions::RunScripts::kRunScripts
-          ? kAllowScriptingContentAndDoNotMarkAlreadyStarted
-          : kAllowScriptingContent;
-
-  const bool should_sanitize =
-      options.sanitizer_init() ||
-      (config.sanitizer_mode == Sanitizer::Mode::kSafe);
-
-  CHECK(!should_sanitize || RuntimeEnabledFeatures::SanitizerAPIEnabled());
-  DocumentFragment* fragment = CreateFragmentForInnerOuterHTML(
-      markup, config.context_element, content_policy,
-      config.parse_declarative_shadows, config.force_html,
-      should_sanitize ? ForceInertTemplate::kForce
-                      : ForceInertTemplate::kDontForce,
-      config.registry, exception_state);
-
-  if (fragment && should_sanitize) {
-    SanitizerAPI::SanitizeInternal(config.sanitizer_mode,
-                                   config.context_element, fragment, options,
-                                   exception_state);
-  }
-
-  return fragment;
-}
-
 DocumentFragment* CreateFragmentForTransformToFragment(
     const String& source_string,
     const String& source_mime_type,
@@ -873,17 +761,6 @@ DocumentFragment* CreateFragmentForTransformToFragment(
   return fragment;
 }
 
-static inline void RemoveElementPreservingChildren(DocumentFragment* fragment,
-                                                   HTMLElement* element) {
-  Node* next_child = nullptr;
-  for (Node* child = element->firstChild(); child; child = next_child) {
-    next_child = child->nextSibling();
-    element->RemoveChild(child);
-    fragment->InsertBefore(child, element);
-  }
-  fragment->RemoveChild(element);
-}
-
 void ReplaceChildrenWithFragment(ContainerNode* container,
                                  DocumentFragment* fragment,
                                  ExceptionState& exception_state) {
@@ -892,6 +769,11 @@ void ReplaceChildrenWithFragment(ContainerNode* container,
       container->GetDocument().GetAgent().isolate(),
       RuntimeCallStats::CounterId::kReplaceChildrenWithFragment);
   ContainerNode* container_node(container);
+
+  if (RuntimeEnabledFeatures::ReplaceChildrenWithFragmentFastPathEnabled() &&
+      !fragment->firstChild() && !container_node->hasChildren()) {
+    return;
+  }
 
   ChildListMutationScope mutation(*container_node);
 
@@ -908,7 +790,10 @@ void ReplaceChildrenWithFragment(ContainerNode* container,
     return;
   }
 
-  container_node->RemoveChildren();
+  if (!RuntimeEnabledFeatures::ReplaceChildrenWithFragmentFastPathEnabled() ||
+      container_node->hasChildren()) {
+    container_node->RemoveChildren();
+  }
   container_node->AppendChild(fragment, exception_state);
 }
 
@@ -978,8 +863,10 @@ static Document* CreateStagingDocumentForMarkupSanitization(
       MakeGarbageCollected<LocalFrameView>(*frame, gfx::Size(800, 600));
   frame->SetView(frame_view);
   // TODO(https://crbug.com/1355751) Initialize `storage_key`.
-  frame->Init(/*opener=*/nullptr, DocumentToken(), /*policy_container=*/nullptr,
-              StorageKey(), /*document_ukm_source_id=*/ukm::kInvalidSourceId,
+  frame->Init(/*opener=*/nullptr, DocumentToken(),
+              /*initiator_state_token=*/InitiatorStateToken(),
+              /*policy_container=*/nullptr, StorageKey(),
+              /*document_ukm_source_id=*/ukm::kInvalidSourceId,
               /*creator_base_url=*/NullUrl());
 
   Document* document = frame->GetDocument();
@@ -992,50 +879,6 @@ static Document* CreateStagingDocumentForMarkupSanitization(
   return document;
 }
 
-DocumentFragment* CreateContextualFragment(const String& html,
-                                           Element* element,
-                                           ExceptionState& exception_state) {
-  if (exception_state.HadException()) {
-    return nullptr;
-  }
-
-  DocumentFragment* fragment = blink::ParseHTMLFragment(
-      html,
-      {
-          .interface_name = trusted_types_names::kRange,
-          .property_name = trusted_types_names::kCreateContextualFragment,
-          .context_element = element,
-          .registry =
-              RuntimeEnabledFeatures::ScopedCustomElementRegistryEnabled()
-                  ? element->customElementRegistry()
-                  : element->GetDocument().customElementRegistry(),
-      },
-      FragmentParserOptions(FragmentParserOptions::RunScripts::kRunScripts),
-      exception_state);
-
-  if (!fragment) {
-    return nullptr;
-  }
-
-  // We need to pop <html> and <body> elements and remove <head> to
-  // accommodate folks passing complete HTML documents to make the
-  // child of an element.
-  Node* next_node = nullptr;
-  for (Node* child = fragment->firstChild(); child; child = next_node) {
-    next_node = child->nextSibling();
-    if (IsA<HTMLHtmlElement>(child) || IsA<HTMLHeadElement>(child) ||
-        IsA<HTMLBodyElement>(child)) {
-      auto* child_element = To<HTMLElement>(child);
-      if (Node* first_child = child_element->firstChild()) {
-        next_node = first_child;
-      }
-      RemoveElementPreservingChildren(fragment, child_element);
-    }
-  }
-
-  return fragment;
-}
-
 static bool ContainsStyleElements(const DocumentFragment& fragment) {
   for (const Node& node : NodeTraversal::DescendantsOf(fragment)) {
     if (IsA<HTMLStyleElement>(node) || IsA<SVGStyleElement>(node))
@@ -1044,19 +887,47 @@ static bool ContainsStyleElements(const DocumentFragment& fragment) {
   return false;
 }
 
+// Remove <base>, <link>, and <meta>, which can change URL resolution, load
+// resources, or navigate when inserted into a document. Do not rely on
+// unrendered-element filtering: author CSS can make these elements rendered.
+static void StripBaseLinkAndMetaElements(DocumentFragment& fragment) {
+  HeapVector<Member<DocumentFragment>> fragments;
+  fragments.push_back(&fragment);
+  while (!fragments.empty()) {
+    DocumentFragment* current_fragment = fragments.back();
+    fragments.pop_back();
+    Node* next = nullptr;
+    for (Node* node = current_fragment->firstChild(); node; node = next) {
+      if (IsA<HTMLBaseElement>(*node) || IsA<HTMLLinkElement>(*node) ||
+          IsA<HTMLMetaElement>(*node)) {
+        next = NodeTraversal::NextSkippingChildren(*node, current_fragment);
+        node->remove();
+      } else {
+        // Template contents are separate fragments, not ordinary DOM children.
+        if (auto* template_element = DynamicTo<HTMLTemplateElement>(*node)) {
+          if (DocumentFragment* content = template_element->getContent()) {
+            fragments.push_back(content);
+          }
+        }
+        next = NodeTraversal::Next(*node, current_fragment);
+      }
+    }
+  }
+}
+
 // Returns true if any svg <use> element is removed.
-static bool StripSVGUseNonLocalHrefs(Node& node) {
+static bool StripSvgUseNonLocalHrefs(Node& node) {
   if (auto* use = DynamicTo<SVGUseElement>(node)) {
     SVGURLReferenceResolver resolver(use->HrefString(), use->GetDocument());
     if (!resolver.IsLocal() || resolver.AbsoluteUrl().ProtocolIsData()) {
       node.remove();
+      return true;
     }
-    return true;
   }
   bool stripped = false;
   for (Node* child = node.firstChild(); child;) {
     Node* next = child->nextSibling();
-    if (StripSVGUseNonLocalHrefs(*child)) {
+    if (StripSvgUseNonLocalHrefs(*child)) {
       stripped = true;
     }
     child = next;
@@ -1066,18 +937,18 @@ static bool StripSVGUseNonLocalHrefs(Node& node) {
 
 namespace {
 
-constexpr unsigned kMaxSanitizationIterations = 16;
+constexpr wtf_size_t kMaxSanitizationIterations = 16;
 
 }  // namespace
 
 String CreateStrictlyProcessedMarkupWithContext(
     Document& document,
     const String& raw_markup,
-    unsigned fragment_start,
-    unsigned fragment_end,
+    wtf_size_t fragment_start,
+    wtf_size_t fragment_end,
     const String& base_url,
     ChildrenOnly children_only,
-    AbsoluteURLs should_resolve_urls,
+    ResolveUrls should_resolve_urls,
     const ShadowRootInclusion& shadow_root_inclusion) {
   if (raw_markup.empty())
     return String();
@@ -1089,7 +960,7 @@ String CreateStrictlyProcessedMarkupWithContext(
   // stable, or if we have exceeded the maximum allowed number of iterations.
   String last_markup;
   String markup = raw_markup;
-  for (unsigned iteration = 0;
+  for (wtf_size_t iteration = 0;
        iteration < kMaxSanitizationIterations && last_markup != markup;
        ++iteration) {
     last_markup = markup;
@@ -1102,10 +973,12 @@ String CreateStrictlyProcessedMarkupWithContext(
       return String();
     }
 
+    StripBaseLinkAndMetaElements(*fragment);
+
     bool needs_sanitization = false;
     if (ContainsStyleElements(*fragment))
       needs_sanitization = true;
-    if (StripSVGUseNonLocalHrefs(*fragment)) {
+    if (StripSvgUseNonLocalHrefs(*fragment)) {
       needs_sanitization = true;
     }
 
@@ -1147,8 +1020,8 @@ String CreateStrictlyProcessedMarkupWithContext(
 DocumentFragment* CreateStrictlyProcessedFragmentFromMarkupWithContext(
     Document& document,
     const String& raw_markup,
-    unsigned fragment_start,
-    unsigned fragment_end,
+    wtf_size_t fragment_start,
+    wtf_size_t fragment_end,
     const String& base_url) {
   String sanitized_markup = CreateStrictlyProcessedMarkupWithContext(
       document, raw_markup, fragment_start, fragment_end, NullUrl());

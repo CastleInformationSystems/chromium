@@ -110,6 +110,12 @@ bool TouchEvent::IsTouchEvent() const {
 void TouchEvent::preventDefault() {
   UIEventWithKeyState::preventDefault();
 
+  if (!IsFullyTrusted()) {
+    // The messages below should only be sent for implementation-created
+    // events, not for script-created ones.
+    return;
+  }
+
   // A common developer error is to wait too long before attempting to stop
   // scrolling by consuming a touchmove event. Generate an error if this
   // event is uncancelable.
@@ -168,12 +174,6 @@ void TouchEvent::preventDefault() {
       }
     }
   }
-}
-
-bool TouchEvent::IsTouchStartOrFirstTouchMove() const {
-  if (!native_event_)
-    return false;
-  return GetWebTouchEvent(*native_event_)->touch_start_or_first_touch_move;
 }
 
 void TouchEvent::Trace(Visitor* visitor) const {

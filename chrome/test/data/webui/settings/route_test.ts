@@ -4,7 +4,7 @@
 
 // clang-format off
 import type {SettingsRoutes} from 'chrome://settings/settings.js';
-import {resetRouterForTesting, buildRouter, loadTimeData, Route, Router, routes, resetPageVisibilityForTesting} from 'chrome://settings/settings.js';
+import {resetRouterForTesting, buildRouter, getTopLevelRoute, loadTimeData, Route, Router, routes, resetPageVisibilityForTesting} from 'chrome://settings/settings.js';
 import {assertEquals, assertFalse, assertNotEquals, assertTrue} from 'chrome://webui-test/chai_assert.js';
 import {flushTasks} from 'chrome://webui-test/polymer_test_util.js';
 
@@ -25,6 +25,12 @@ suite('Basic', function() {
     causeEvent();
     return promise;
   }
+
+  setup(function() {
+    loadTimeData.overrideValues({settingsRefresh2026: ''});
+    resetPageVisibilityForTesting();
+    resetRouterForTesting();
+  });
 
   teardown(function() {
     document.body.innerHTML = window.trustedTypes!.emptyHTML;
@@ -201,7 +207,7 @@ suite('Basic', function() {
         Router.getInstance().getQueryParameters().toString());
 
     Router.getInstance().navigateTo(
-        routes.SEARCH_ENGINES, undefined,
+        routes.SEARCH, undefined,
         /* removeSearch */ true);
     assertEquals('', Router.getInstance().getQueryParameters().toString());
   });
@@ -281,7 +287,7 @@ suite('Basic', function() {
   test('pageVisibility affects route availability', function() {
     resetPageVisibilityForTesting({
       appearance: false,
-      autofill: false,
+      yourSavedInfo: false,
       defaultBrowser: false,
       onStartup: false,
       reset: false,
@@ -331,83 +337,12 @@ suite('Basic', function() {
     assertEquals(routes, routesLocal2);
   });
 
-  test('autofillAi route defined', function() {
-    resetPageVisibilityForTesting({
-      autofill: true,
-    });
-    loadTimeData.overrideValues({
-      enableYourSavedInfoSettingsPage: false,
-      showAutofillAiControl: true,
-    });
+  test('web app installations route path', function() {
+    loadTimeData.overrideValues({enableWebAppInstallation: true});
     resetRouterForTesting();
-    assertTrue(!!routes.AUTOFILL_AI);
-  });
-
-  test('autofillAi route not defined', function() {
-    resetPageVisibilityForTesting({
-      autofill: true,
-    });
-    loadTimeData.overrideValues({
-      showAutofillAiControl: false,
-    });
-    resetRouterForTesting();
-    assertFalse(!!routes.AUTOFILL_AI);
-  });
-
-  test('privacySandbox routes defined', function() {
-    // Case 1
-    loadTimeData.overrideValues({
-      isPrivacySandboxRestricted: true,
-      isPrivacySandboxRestrictedNoticeEnabled: false,
-    });
-    resetPageVisibilityForTesting();
-    resetRouterForTesting();
-
-    assertFalse(!!routes.PRIVACY_SANDBOX);
-    assertFalse(!!routes.PRIVACY_SANDBOX_TOPICS);
-    assertFalse(!!routes.PRIVACY_SANDBOX_MANAGE_TOPICS);
-    assertFalse(!!routes.PRIVACY_SANDBOX_FLEDGE);
-    assertFalse(!!routes.PRIVACY_SANDBOX_AD_MEASUREMENT);
-
-    // Case 2
-    loadTimeData.overrideValues({
-      isPrivacySandboxRestricted: false,
-      isPrivacySandboxRestrictedNoticeEnabled: false,
-    });
-    resetPageVisibilityForTesting();
-    resetRouterForTesting();
-
-    assertTrue(!!routes.PRIVACY_SANDBOX);
-    assertTrue(!!routes.PRIVACY_SANDBOX_TOPICS);
-    assertTrue(!!routes.PRIVACY_SANDBOX_MANAGE_TOPICS);
-    assertTrue(!!routes.PRIVACY_SANDBOX_FLEDGE);
-    assertTrue(!!routes.PRIVACY_SANDBOX_AD_MEASUREMENT);
-
-    // Case 3
-    loadTimeData.overrideValues({
-      isPrivacySandboxRestricted: true,
-      isPrivacySandboxRestrictedNoticeEnabled: true,
-    });
-    resetPageVisibilityForTesting();
-    resetRouterForTesting();
-
-    assertTrue(!!routes.PRIVACY_SANDBOX);
-    assertFalse(!!routes.PRIVACY_SANDBOX_TOPICS);
-    assertFalse(!!routes.PRIVACY_SANDBOX_MANAGE_TOPICS);
-    assertFalse(!!routes.PRIVACY_SANDBOX_FLEDGE);
-    assertTrue(!!routes.PRIVACY_SANDBOX_AD_MEASUREMENT);
-  });
-
-  test('Your saved info route existence', function() {
-    loadTimeData.overrideValues({enableYourSavedInfoSettingsPage: false});
-    resetPageVisibilityForTesting();
-    resetRouterForTesting();
-    assertFalse(!!routes.YOUR_SAVED_INFO);
-
-    loadTimeData.overrideValues({enableYourSavedInfoSettingsPage: true});
-    resetPageVisibilityForTesting();
-    resetRouterForTesting();
-    assertTrue(!!routes.YOUR_SAVED_INFO);
+    assertEquals(
+        'chrome://settings/content/webAppInstallations',
+        routes.SITE_SETTINGS_WEB_APP_INSTALLATION.getAbsolutePath());
   });
 
   // <if expr="not is_chromeos">
@@ -435,6 +370,63 @@ suite('Basic', function() {
     assertTrue(!!routes.GOOGLE_SERVICES);
   });
   // </if>
+
+  test('search engines route existence', function() {
+    loadTimeData.overrideValues({searchSettingsUpdate: false});
+    resetPageVisibilityForTesting();
+
+    resetRouterForTesting();
+    assertTrue(!!routes.SEARCH_ENGINES);
+
+    loadTimeData.overrideValues({searchSettingsUpdate: true});
+    resetRouterForTesting();
+    assertFalse(!!routes.SEARCH_ENGINES);
+  });
+
+  test('SettingsRefresh2026 routes', function() {
+    loadTimeData.overrideValues({
+      isGuest: false,
+      settingsRefresh2026: 'settings-refresh-2026',
+    });
+    resetPageVisibilityForTesting();
+    resetRouterForTesting();
+
+    assertEquals('/', routes.BASIC.path);
+    assertEquals('home', routes.BASIC.section);
+    assertEquals(routes.BASIC, getTopLevelRoute());
+    assertEquals(routes.BASIC, Router.getInstance().getRouteForPath('/'));
+    assertFalse(!!routes.PEOPLE);
+
+    assertTrue(!!routes.GENERAL);
+    assertEquals('/general', routes.GENERAL.path);
+    assertEquals('general', routes.GENERAL.section);
+
+    assertTrue(routes.BASIC.contains(routes.BASIC));
+    assertTrue(routes.BASIC.contains(routes.SYNC));
+    assertTrue(routes.BASIC.contains(routes.SYNC_ADVANCED));
+    assertFalse(routes.BASIC.contains(routes.APPEARANCE));
+    assertFalse(routes.BASIC.contains(routes.PRIVACY));
+    assertFalse(routes.BASIC.contains(routes.GENERAL));
+
+    assertTrue(!!routes.RESET_DIALOG);
+    assertEquals('/resetProfileSettings', routes.RESET_DIALOG.path);
+    assertTrue(routes.RESET_DIALOG.isNavigableDialog);
+    assertEquals(routes.GENERAL, routes.RESET_DIALOG.parent);
+
+    assertTrue(!!routes.TRIGGERED_RESET_DIALOG);
+    assertEquals(
+        '/triggeredResetProfileSettings', routes.TRIGGERED_RESET_DIALOG.path);
+    assertTrue(routes.TRIGGERED_RESET_DIALOG.isNavigableDialog);
+    assertEquals(routes.GENERAL, routes.TRIGGERED_RESET_DIALOG.parent);
+
+    // <if expr="not is_chromeos">
+    assertFalse(!!routes.DEFAULT_BROWSER);
+    assertFalse(!!routes.SYSTEM);
+    // </if>
+    assertFalse(!!routes.ON_STARTUP);
+    assertFalse(!!routes.DOWNLOADS);
+    assertFalse(!!routes.RESET);
+  });
 });
 
 suite('DynamicParameters', function() {
@@ -453,8 +445,8 @@ suite('DynamicParameters', function() {
     const params = new URLSearchParams();
     params.set('bar', 'b=z');
     params.set('biz', '3');
-    Router.getInstance().navigateTo(routes.SEARCH_ENGINES, params);
-    assertEquals(routes.SEARCH_ENGINES, Router.getInstance().getCurrentRoute());
+    Router.getInstance().navigateTo(routes.BASIC, params);
+    assertEquals(routes.BASIC, Router.getInstance().getCurrentRoute());
     assertEquals('b=z', Router.getInstance().getQueryParameters().get('bar'));
     assertEquals('3', Router.getInstance().getQueryParameters().get('biz'));
     assertEquals('?bar=b%3Dz&biz=3', window.location.search);

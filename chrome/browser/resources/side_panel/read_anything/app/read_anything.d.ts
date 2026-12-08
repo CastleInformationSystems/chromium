@@ -4,9 +4,16 @@
 
 /** @fileoverview Definitions for chrome.readingMode API */
 
+// Sanitizer API definitions for Element.prototype.setHTML.
+// Note: SanitizerConfig and related types are already declared in lib.dom.d.ts.
+interface SetHtmlOptions {
+  sanitizer?: SanitizerConfig;
+}
+
 // Add non-standard function to element for TS to compile correctly.
 interface Element {
   scrollIntoViewIfNeeded: () => void;
+  setHTML(html: string, options?: SetHtmlOptions): void;
 }
 
 interface AxTreeAnchorMetadata {
@@ -17,6 +24,14 @@ interface AxTreeAnchorMetadata {
   name?: string;
   textBefore?: string;
   textAfter?: string;
+}
+
+// Information about content on the original page, used for capturing
+// differences in types of content on the original page and on the distilled
+// page in metrics.
+interface OriginalPageMetrics {
+  hasMathML: boolean;
+  maybeHasKeyPoints: boolean;
 }
 
 declare namespace chrome {
@@ -48,7 +63,6 @@ declare namespace chrome {
     let fontSize: number;
     let linksEnabled: boolean;
     let imagesEnabled: boolean;
-    let imagesFeatureEnabled: boolean;
     // The numerical enum value of these styles, not the actual value used to
     // style the app.
     let lineSpacing: number;
@@ -62,7 +76,6 @@ declare namespace chrome {
     // The last line focus value used when it was on.
     let lastNonDisabledLineFocus: number;
     // Whether line focus is currently on. i.e. it is in a mode other than off.
-    // The feature flag check is separate under isLineFocusEnabled.
     let isLineFocusOn: boolean;
 
     // Enum values for various visual theme changes.
@@ -80,10 +93,6 @@ declare namespace chrome {
     let highContrastTheme: number;
     let lowContrastLightTheme: number;
     let lowContrastDarkTheme: number;
-    let undefinedPresentationState: number;
-    let inHiddenPresentationState: number;
-    let inSidePanelPresentationState: number;
-    let inImmersiveOverlayPresentationState: number;
     let autoHighlighting: number;
     let wordHighlighting: number;
     let phraseHighlighting: number;
@@ -109,14 +118,21 @@ declare namespace chrome {
     let lineFocusStaticLine: number;
     let lineFocusCursorLine: number;
 
-    // Whether the Immersive Read Anything feature flag is enabled.
-    let isImmersiveEnabled: boolean;
+    // Whether the Improved Read Aloud feature flag is enabled.
+    let isImprovedReadAloudEnabled: boolean;
 
-    // Whether Read Anything is pinned to the toolbar.
-    let isReadAnythingPinned: boolean;
+    // Whether the Read Anything Improved UI feature flag is enabled.
+    let isReadAnythingImprovedUiEnabled: boolean;
 
-    // Whether the TS text segmentation feature flag is enabled.
-    let isTsTextSegmentationEnabled: boolean;
+    // Whether the Read Anything Translate Entry Point feature flag is enabled.
+    let isReadAnythingTranslateEntryPointEnabled: boolean;
+
+    // Whether the Read Anything Send Feedback feature flag is enabled.
+    let isReadAnythingSendFeedbackEnabled: boolean;
+
+    // Whether the Read Anything Read Aloud Experimental Playback UI flag is
+    // enabled.
+    let isReadAnythingReadAloudExperimentalPlaybackUiEnabled: boolean;
 
     // Whether Readability.js is used as the primary distillation method.
     let isReadabilityEnabled: boolean;
@@ -124,15 +140,24 @@ declare namespace chrome {
     // Whether the phrase highlighting feature flag is enabled.
     let isPhraseHighlightingEnabled: boolean;
 
-    // Whether the line focus feature flag is enabled.
-    let isLineFocusEnabled: boolean;
-
-    // Whether the links can be enabled when the Readability feature flag is
-    // enabled.
-    let isReadabilityWithLinksEnabled: boolean;
-
     // Indicates if this page is a Google doc.
     let isGoogleDocs: boolean;
+
+    // Indicates if this page is a PDF.
+    let isPdf: boolean;
+
+    // Whether the EnableTranslatePdf feature is enabled.
+    let isTranslatePdfEnabled: boolean;
+
+    // Whether the active tab's contents are currently translated. Only kept up
+    // to date when isTranslatePdfEnabled is true.
+    let isContentTranslated: boolean;
+
+    // Whether content should stay hidden behind the loading screen until it's
+    // translated, or the translation empty state should be shown instead of
+    // the untranslated content because the translation failed. One of the
+    // TranslationState values in content_controller.ts.
+    let translationState: number;
 
     // Fonts supported by the user's current language.
     let supportedFonts: string[];
@@ -147,23 +172,20 @@ declare namespace chrome {
     // should only be used when baseLanguageForSpeech is unavailable.
     let defaultLanguageForSpeech: string;
 
-    // If the current platform is ChromeOS Ash.
-    let isChromeOsAsh: boolean;
-
     // If distillations have been queued up.
     let requiresDistillation: boolean;
-
-    // If the speech tree has been initialized in the renderer.
-    let isSpeechTreeInitialized: boolean;
 
     // Max number of characters to display in one line of Reading mode.
     let maxLineWidth: number;
 
-    // Distiled title from DOM distiller distillation.
+    // Distilled title from Readability distillation.
     let htmlTitle: string;
 
-    // Distiled html content from DOM distiller distillation.
+    // Distilled html content from Readability distillation.
     let htmlContent: string;
+
+    // The active URL of the main panel document.
+    let documentUrl: string;
 
     let axTreeAnchors: Record<string, AxTreeAnchorMetadata[]>;
 
@@ -180,6 +202,17 @@ declare namespace chrome {
     // distillation method.
     let distillationTypeReadability: number;
 
+    // The active presentation state of Reading mode.
+    let activePresentationState: number;
+    let inHiddenPresentationState: number;
+    let inSidePanelPresentationState: number;
+    let inImmersiveOverlayPresentationState: number;
+
+    // Returns the AXTree mapping segments for the distilled block at the given
+    // index. A segment links a character range within the block to its AXnode.
+    function getAxMapping(index: number): Array<
+        {axNodeId: number, start: number, end: number, axNodeOffset: number}>;
+
     // Returns whether the reading highlight is currently on.
     function isHighlightOn(): boolean;
 
@@ -194,10 +227,6 @@ declare namespace chrome {
     // in this node, only returns children which are partially or entirely
     // contained within the selection.
     function getChildren(nodeId: number): number[];
-
-    // Returns content of "data-font-css" html attribute. This is needed for
-    // rendering content from annotated canvas in Google Docs.
-    function getDataFontCss(nodeId: number): string;
 
     // Returns the HTML tag of the AXNode for the provided AXNodeID.
     function getHtmlTag(nodeId: number): string;
@@ -219,6 +248,9 @@ declare namespace chrome {
     // Returns the url of the AXNode for the provided AXNodeID.
     function getUrl(nodeId: number): string;
 
+    // Returns the HTML id of the AXNode for the provided AXNodeID.
+    function getHtmlId(nodeId: number): string;
+
     // Returns the alt text of the AXNode for the provided AXNodeID.
     function getAltText(nodeId: number): string;
 
@@ -228,8 +260,22 @@ declare namespace chrome {
     // Returns true if the element has overline text styling.
     function isOverline(nodeId: number): boolean;
 
+    // Returns true if the text node should be rendered as a superscript.
+    function isSuperscript(nodeId: number): boolean;
+
+    // Returns true if the text node should be rendered as a subscript.
+    function isSubscript(nodeId: number): boolean;
+
     // Returns true if the element is a leaf node.
     function isLeafNode(nodeId: number): boolean;
+
+
+    // Traverses the original page's accessibility tree to calculate metrics
+    // (e.g. key points section) in a single pass.
+    function getOriginalPageMetrics(): OriginalPageMetrics;
+
+    // Returns a regex string of keywords used to identify a key points section.
+    function getKeyPointsRegex(): string;
 
     // Connects to the browser process. Called by ts when the read anything
     // element is added to the document.
@@ -245,6 +291,9 @@ declare namespace chrome {
     // Called when the audio for speech actually starts or stops.
     function onIsAudioCurrentlyPlayingChanged(isAudioCurrentlyPlaying: boolean):
         void;
+
+    // Called when AI playback is toggled via the webui toolbar.
+    function onAiPlaybackStateChanged(enabled: boolean): void;
 
     // Called when the Read Anything panel is scrolled.
     function onScroll(onSelection: boolean): void;
@@ -262,6 +311,12 @@ declare namespace chrome {
 
     // Called when a user toggles links via the webui toolbar.
     function onLinksEnabledToggled(): void;
+
+    // Called when a user requests translation via the webui toolbar.
+    function onTranslationRequested(): void;
+
+    // Called when a user requests to send feedback via the webui toolbar.
+    function onSendFeedback(): void;
 
     // Called when a user toggles images via the webui toolbar.
     function onImagesEnabledToggled(): void;
@@ -298,7 +353,8 @@ declare namespace chrome {
     function onHighlightGranularityChanged(value: number): void;
 
     // Called when the line focus mode is changed via the webui toolbar.
-    function onLineFocusChanged(value: number): void;
+    function onLineFocusChanged(
+        currentValue: number, lastNonDisabledLineFocus: number): void;
 
     // Called when a language is enabled/disabled for Read Aloud
     // via the webui language menu.
@@ -330,57 +386,32 @@ declare namespace chrome {
     // Called when distillation completes with the word count.
     function onDistilled(wordCount: number): void;
 
+    // Reports a user selection attempt. A metric is logged if text mapping is
+    // still in progress. (One time per-navigation).
+    function attemptLogEarlySelection(fromSidePanel: boolean): void;
+
+    // Called by the Read Anything app to provide the rendered text blocks from
+    // the distilled content for AXTree mapping.
+    function onRenderedTextBlocksAvailable(blocks: string[]): void;
+
     // Called when the number of words seen by a reading mode user changes.
     function updateWordsSeen(wordsSeen: number): void;
 
     // Called when the number of words heard by a read aloud user changes.
     function updateWordsHeard(wordsHeard: number): void;
 
-    // Set the content. Used by tests only.
-    // SnapshotLite is a data structure which resembles an AXTreeUpdate. E.g.:
-    //   const axTree = {
-    //     rootId: 1,
-    //     nodes: [
-    //       {
-    //         id: 1,
-    //         role: 'rootWebArea',
-    //         childIds: [2],
-    //       },
-    //       {
-    //         id: 2,
-    //         role: 'staticText',
-    //         name: 'Some text.',
-    //       },
-    //     ],
-    //   };
-    function setContentForTesting(
-        snapshotLite: Object, contentNodeIds: number[]): void;
-    // Sets the same structure as setContentForTesting but forces
-    // the processing of the AX Tree Anchors.
-    function setAnchorsForTesting(
-        snapshotLite: Object, contentNodeIds: number[]): void;
-
-    // Set the theme. Used by tests only.
-    function setThemeForTesting(
-        fontName: string, fontSize: number, linksEnabled: boolean,
-        foregroundColor: number, backgroundColor: number, lineSpacing: number,
-        letterSpacing: number): void;
-
-    // Sets the page language. Used by tests only.
-    function setLanguageForTesting(code: string): void;
-
     // Called when the side panel has finished loading and it's safe to call
     // SidePanelWebUIView::ShowUI
     function shouldShowUi(): boolean;
 
-    // Called when the Read Anything panel is scrolled all the way down.
-    function onScrolledToBottom(): void;
-
-    // Called by the Read Anything app to request the presentation state.
-    function sendGetPresentationStateRequest(): void;
-
     // Called by the Read Anything app to close the Read Anything UI.
     function close(): void;
+
+    // Called when the speech engine stalls for 10 seconds.
+    function onSpeechEngineFirstStall(): void;
+
+    // Called when the speech engine stalls.
+    function onSpeechEngineStalled(): void;
 
     // Called by the ReadAnything app to toggle the pin state.
     function togglePinState(): void;
@@ -391,8 +422,11 @@ declare namespace chrome {
     // Called by the Read Anything app to toggle between presentation modes.
     function togglePresentation(): void;
 
-    // Whether the Google Docs load more button is visible.
-    let isDocsLoadMoreButtonVisible: boolean;
+    // Asynchronously calculates the phrase boundaries for each of the given
+    // sentences. The result is returned via onPhraseBoundariesReady() with the
+    // same `requestId`.
+    function requestPhraseBoundaries(requestId: number, sentences: string[]):
+        void;
 
     ////////////////////////////////////////////////////////////////
     // Implemented in read_anything/app.ts and called by native c++.
@@ -422,6 +456,10 @@ declare namespace chrome {
     // Ping that the selection has been updated.
     function updateSelection(): void;
 
+    // Called when the translation state of the content changes. The new state
+    // can be read from isContentTranslated and translationState.
+    function onTranslationStateChanged(): void;
+
     // Read Aloud state should be updated if the lock screen state changes.
     function onLockScreen(): void;
 
@@ -442,34 +480,20 @@ declare namespace chrome {
     // preferences and can be used to set up the page.
     function restoreSettingsFromPrefs(): void;
 
-    // Inits the AXPosition instance in ReadAnythingAppController with the
-    // starting node. Currently needed to orient the AXPosition to the correct
-    // position, but we should be able to remove this in the future.
-    function initAxPositionWithNode(startingNodeId: number): void;
+    // Called after the ReadAnythingAppController maps the readability text
+    // blocks to the AXTree.
+    function onRenderedTextMappingReady(): void;
 
-    // Gets the text content of the next text that should be spoken and
-    // highlighted.
-    function getCurrentTextContent(): string;
-
-    // Resets the granularity index.
-    function resetGranularityIndex(): void;
-
-    // Increments the processed_granularity_index_ in ReadAnythingAppModel,
-    // effectively updating ReadAloud's state of the current granularity to
-    // refer to the next granularity.
-    function movePositionToNextGranularity(): void;
-
-    // Decrements the processed_granularity_index_ in ReadAnythingAppModel,
-    // effectively updating ReadAloud's state of the current granularity to
-    // refer to the previous granularity.
-    function movePositionToPreviousGranularity(): void;
+    // Called with the result of requestPhraseBoundaries(). `requestId` is the
+    // ID passed to requestPhraseBoundaries(). `boundaries` has one entry per
+    // requested sentence, each containing the start offsets of the phrases in
+    // that sentence. An entry is empty if the phrase boundaries for that
+    // sentence couldn't be calculated.
+    function onPhraseBoundariesReady(requestId: number, boundaries: number[][]):
+        void;
 
     // Signal that the page language has changed.
     function languageChanged(): void;
-
-    // Gets the accessible text boundary for the given string
-    function getAccessibleBoundary(text: string, maxSpeechLength: number):
-        number;
 
     // Requests the image in the form of bitmap. onImageDownloaded will be
     // called when the image has been downloaded.
@@ -538,28 +562,11 @@ declare namespace chrome {
     // session.
     function incrementLineFocusSpeechLines(): void;
 
-    // Returns a list of node ids and ranges (start and length) associated with
-    // the index within the given text segment. The intended use is for
-    // highlighting the ranges. Note that a highlight can span over multiple
-    // nodes in certain cases. If the `phrases` argument is `true`, the text
-    // ranges for the containing phrase are returned, otherwise the text ranges
-    // for the word are returned.
-    //
-    // For example, for a segment of text composed of two nodes:
-    // Node 1: "Hello, this is a "
-    // Node 2: "segment of text."
-    // An index of "20" will return the node id associated with node 2, a start
-    // index of 0, and a length of 8 (covering the word "segment ").
-    function getHighlightForCurrentSegmentIndex(
-        index: number, phrases: boolean):
-        Array<{nodeId: number, start: number, length: number}>;
+    // Called when the main frame undergoes a same document navigation (such as
+    // a fragment navigation).
+    function onMainFrameSameDocumentNavigation(url: string): void;
 
-    // Returns a list of node ids and ranges (start and length) associated with
-    // the full next text segment to speak and highlight. Note that a highlight
-    // can span over multiple nodes in certain cases. This is different from
-    // getHighlightForCurrentSegmentIndex in that this returns the full sentence
-    // whereas the other returns a segment (word or phrase) within the sentence.
-    function getCurrentTextSegments():
-        Array<{nodeId: number, start: number, length: number}>;
+    // Called to inform the web ui to play read aloud on open.
+    function setPlayOnOpen(playOnOpen: boolean): void;
   }
 }

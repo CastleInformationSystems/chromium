@@ -14,25 +14,30 @@
 #include "base/run_loop.h"
 #include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
+#include "base/test/metrics/histogram_tester.h"
+#include "base/test/run_until.h"
+#include "base/threading/thread_restrictions.h"
 #include "build/build_config.h"
 #include "build/buildflag.h"
 #include "chrome/app/chrome_command_ids.h"
 #include "chrome/browser/profiles/profile.h"
-#include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_commands.h"
-#include "chrome/browser/ui/browser_finder.h"
 #include "chrome/browser/ui/browser_tabstrip.h"
 #include "chrome/browser/ui/browser_window.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_features.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/browser_window/public/create_browser_window.h"
+#include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
 #include "chrome/browser/ui/chrome_pages.h"
 #include "chrome/browser/ui/find_bar/find_bar.h"
 #include "chrome/browser/ui/find_bar/find_bar_controller.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
+#include "chrome/browser/ui/ui_features.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
-#include "chrome/browser/ui/views/toolbar/pinned_toolbar_actions_container.h"
+#include "chrome/browser/ui/views/toolbar/pinned_action_test_accessor.h"
 #include "chrome/browser/ui/views/toolbar/toolbar_view.h"
 #include "chrome/common/url_constants.h"
-#include "chrome/test/base/chrome_test_utils.h"
+#include "chrome/test/base/chrome_test_path_utils.h"
 #include "chrome/test/base/find_result_waiter.h"
 #include "chrome/test/base/in_process_browser_test.h"
 #include "chrome/test/base/ui_test_utils.h"
@@ -41,15 +46,19 @@
 #include "components/find_in_page/find_types.h"
 #include "components/prefs/pref_service.h"
 #include "content/public/browser/download_manager.h"
+#include "content/public/browser/navigation_controller.h"
+#include "content/public/browser/navigation_entry.h"
 #include "content/public/browser/render_view_host.h"
+#include "content/public/browser/render_widget_host_view.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/test/browser_test.h"
 #include "content/public/test/browser_test_utils.h"
 #include "content/public/test/test_navigation_observer.h"
 #include "net/base/filename_util.h"
 #include "ui/base/accelerators/accelerator.h"
+#include "ui/base/mojom/window_open_disposition.mojom-shared.h"
+#include "ui/base/page_transition_types.h"
 #include "ui/events/keycodes/keyboard_codes.h"
-#include "ui/views/layout/animating_layout_manager_test_util.h"
 
 #if BUILDFLAG(IS_WIN)
 #include "ui/aura/window.h"
@@ -94,19 +103,14 @@ class FindInPageControllerTest : public InProcessBrowserTest {
   FindInPageControllerTest() = default;
  protected:
   void SetUpOnMainThread() override {
-    views::test::WaitForAnimatingLayoutManager(
-        BrowserView::GetBrowserViewForBrowser(browser())
-            ->toolbar()
-            ->pinned_toolbar_actions_container());
+    PinnedActionTestAccessor::WaitForAnimation(browser());
   }
 
-  bool GetFindBarWindowInfoForBrowser(Browser* browser,
+  bool GetFindBarWindowInfoForBrowser(BrowserWindowInterface* browser,
                                       gfx::Point* position,
                                       bool* fully_visible) {
-    const FindBarTesting* find_bar = browser->GetFeatures()
-                                         .GetFindBarController()
-                                         ->find_bar()
-                                         ->GetFindBarTesting();
+    const FindBarTesting* find_bar =
+        FindBarController::From(browser)->find_bar()->GetFindBarTesting();
     return find_bar->GetFindBarWindowInfo(position, fully_visible);
   }
 
@@ -114,9 +118,9 @@ class FindInPageControllerTest : public InProcessBrowserTest {
     return GetFindBarWindowInfoForBrowser(browser(), position, fully_visible);
   }
 
-  std::u16string_view GetFindBarTextForBrowser(Browser* browser) {
-    FindBar* find_bar =
-        browser->GetFeatures().GetFindBarController()->find_bar();
+  std::u16string_view GetFindBarTextForBrowser(
+      BrowserWindowInterface* browser) {
+    FindBar* find_bar = FindBarController::From(browser)->find_bar();
     return find_bar->GetFindText();
   }
 
@@ -124,9 +128,9 @@ class FindInPageControllerTest : public InProcessBrowserTest {
     return GetFindBarTextForBrowser(browser());
   }
 
-  std::u16string_view GetFindBarMatchCountTextForBrowser(Browser* browser) {
-    return browser->GetFeatures()
-        .GetFindBarController()
+  std::u16string_view GetFindBarMatchCountTextForBrowser(
+      BrowserWindowInterface* browser) {
+    return FindBarController::From(browser)
         ->find_bar()
         ->GetFindBarTesting()
         ->GetMatchCountText();
@@ -136,23 +140,19 @@ class FindInPageControllerTest : public InProcessBrowserTest {
     return GetFindBarMatchCountTextForBrowser(browser());
   }
 
-  int GetFindBarWidthForBrowser(Browser* browser) {
-    const FindBarTesting* find_bar = browser->GetFeatures()
-                                         .GetFindBarController()
-                                         ->find_bar()
-                                         ->GetFindBarTesting();
+  int GetFindBarWidthForBrowser(BrowserWindowInterface* browser) {
+    const FindBarTesting* find_bar =
+        FindBarController::From(browser)->find_bar()->GetFindBarTesting();
     return find_bar->GetContentsWidth();
   }
 
-  size_t GetFindBarAudibleAlertsForBrowser(Browser* browser) {
-    const FindBarTesting* find_bar = browser->GetFeatures()
-                                         .GetFindBarController()
-                                         ->find_bar()
-                                         ->GetFindBarTesting();
+  size_t GetFindBarAudibleAlertsForBrowser(BrowserWindowInterface* browser) {
+    const FindBarTesting* find_bar =
+        FindBarController::From(browser)->find_bar()->GetFindBarTesting();
     return find_bar->GetAudibleAlertCount();
   }
 
-  void EnsureFindBoxOpenForBrowser(Browser* browser) {
+  void EnsureFindBoxOpenForBrowser(BrowserWindowInterface* browser) {
     chrome::Find(browser);
     gfx::Point position;
     bool fully_visible = false;
@@ -164,7 +164,7 @@ class FindInPageControllerTest : public InProcessBrowserTest {
   void EnsureFindBoxOpen() { EnsureFindBoxOpenForBrowser(browser()); }
 
   int FindNext(WebContents* web_contents, int* ordinal) {
-    browser()->GetFeatures().GetFindBarController()->Show(true /*find_next*/);
+    FindBarController::From(browser())->Show(true /*find_next*/);
     ui_test_utils::FindResultWaiter observer(web_contents);
     observer.Wait();
     if (ordinal) {
@@ -178,11 +178,11 @@ class FindInPageControllerTest : public InProcessBrowserTest {
                    bool forward,
                    bool case_sensitive,
                    int* ordinal) {
-    Browser* browser = chrome::FindBrowserWithTab(web_contents);
-    browser->GetFeatures()
-        .GetFindBarController()
-        ->find_bar()
-        ->SetFindTextAndSelectedRange(search_str, gfx::Range());
+    BrowserWindowInterface* browser =
+        GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(
+            web_contents);
+    FindBarController::From(browser)->find_bar()->SetFindTextAndSelectedRange(
+        search_str, gfx::Range());
     return ui_test_utils::FindInPage(web_contents, search_str, forward,
                                      case_sensitive, ordinal, nullptr);
   }
@@ -243,7 +243,7 @@ IN_PROC_BROWSER_TEST_F(FindInPageControllerTest, FindInPageFrames) {
   // Try incremental search (mimicking user typing in).
   int ordinal = 0;
   WebContents* web_contents =
-      browser()->tab_strip_model()->GetActiveWebContents();
+      browser()->GetTabStripModel()->GetActiveWebContents();
   EXPECT_EQ(0u, GetFindBarAudibleAlertsForBrowser(browser()));
 
   EXPECT_EQ(18,
@@ -337,7 +337,7 @@ IN_PROC_BROWSER_TEST_F(FindInPageControllerTest, FindInPageFormsTextAreas) {
   urls.push_back(GetURL("smalltextarea.html"));
   urls.push_back(GetURL("populatedform.html"));
   WebContents* web_contents =
-      browser()->tab_strip_model()->GetActiveWebContents();
+      browser()->GetTabStripModel()->GetActiveWebContents();
 
   for (const auto& url : urls) {
     ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), url));
@@ -357,7 +357,7 @@ IN_PROC_BROWSER_TEST_F(FindInPageControllerTest, NoAudibleAlertOnFrameChange) {
 
   int ordinal = 0;
   WebContents* web_contents =
-      browser()->tab_strip_model()->GetActiveWebContents();
+      browser()->GetTabStripModel()->GetActiveWebContents();
   EXPECT_EQ(0u, GetFindBarAudibleAlertsForBrowser(browser()));
 
   // Search for a non-existant string.
@@ -385,12 +385,14 @@ IN_PROC_BROWSER_TEST_F(FindInPageControllerTest, NoAudibleAlertOnNavigation) {
   GURL url = GetURL(kFramePage);
   ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), url));
 
+  base::HistogramTester histogram_tester;
   int ordinal = 0;
   WebContents* web_contents =
-      browser()->tab_strip_model()->GetActiveWebContents();
+      browser()->GetTabStripModel()->GetActiveWebContents();
   EXPECT_EQ(0u, GetFindBarAudibleAlertsForBrowser(browser()));
 
   // Search for a string in the page.
+  EnsureFindBoxOpen();
   EXPECT_EQ(
       1, FindInPageASCII(web_contents, "google", kFwd, kIgnoreCase, &ordinal));
   EXPECT_EQ(1, ordinal);
@@ -400,17 +402,22 @@ IN_PROC_BROWSER_TEST_F(FindInPageControllerTest, NoAudibleAlertOnNavigation) {
   ASSERT_TRUE(
       ui_test_utils::NavigateToURL(browser(), GetURL("specialchar.html")));
 
-  // Ensure that there was no audible alert.
+  // Ensure that there was no audible alert, and that the session was recorded
+  // as matching without seeing a zero-match despite frame teardown on
+  // navigation.
   EXPECT_EQ(0u, GetFindBarAudibleAlertsForBrowser(browser()));
+  histogram_tester.ExpectUniqueSample(
+      "FindInPage.SessionOutcome",
+      find_in_page::FindSessionOutcome::kMatchedWithoutSeeingZeroMatch, 1);
 }
 
-// See http://crbug.com/1131780
+// See http://crbug.com/40721569
 IN_PROC_BROWSER_TEST_F(FindInPageControllerTest,
                        AudibleAlertsWithPrepopulatedFind) {
   ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), GetURL(kSimple)));
 
   WebContents* web_contents =
-      browser()->tab_strip_model()->GetActiveWebContents();
+      browser()->GetTabStripModel()->GetActiveWebContents();
   EXPECT_EQ(0u, GetFindBarAudibleAlertsForBrowser(browser()));
 
   // Do an initial find so the text will be prepopulated for the next one.
@@ -418,11 +425,11 @@ IN_PROC_BROWSER_TEST_F(FindInPageControllerTest,
   EXPECT_EQ(0,
             FindInPageASCII(web_contents, "zzz", kFwd, kIgnoreCase, nullptr));
   EXPECT_EQ(1u, GetFindBarAudibleAlertsForBrowser(browser()));
-  browser()->GetFeatures().GetFindBarController()->EndFindSession(
+  FindBarController::From(browser())->EndFindSession(
       find_in_page::SelectionAction::kKeep, find_in_page::ResultAction::kKeep);
 
   // Now show the findbar (prepopulated) and ensure there's no alert.
-  browser()->GetFeatures().GetFindBarController()->Show(false /*find_next*/);
+  FindBarController::From(browser())->Show(false /*find_next*/);
   EXPECT_EQ(u"zzz", GetFindBarText());
   ui_test_utils::FindResultWaiter observer1(web_contents);
   observer1.Wait();
@@ -430,12 +437,120 @@ IN_PROC_BROWSER_TEST_F(FindInPageControllerTest,
   EXPECT_EQ(1u, GetFindBarAudibleAlertsForBrowser(browser()));
 
   // Now do a find-next and ensure there *is* an alert
-  browser()->GetFeatures().GetFindBarController()->Show(true /*find_next*/);
+  FindBarController::From(browser())->Show(true /*find_next*/);
   EXPECT_EQ(u"zzz", GetFindBarText());
   ui_test_utils::FindResultWaiter observer2(web_contents);
   observer2.Wait();
   EXPECT_EQ(0, observer2.number_of_matches());
   EXPECT_EQ(2u, GetFindBarAudibleAlertsForBrowser(browser()));
+}
+
+IN_PROC_BROWSER_TEST_F(FindInPageControllerTest, SessionOutcomeMetrics) {
+  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), GetURL(kSimple)));
+  WebContents* web_contents =
+      browser()->GetTabStripModel()->GetActiveWebContents();
+  FindBarController* find_bar_controller = FindBarController::From(browser());
+
+  // 1. Session that ends with zero matches.
+  {
+    base::HistogramTester histogram_tester;
+    EXPECT_EQ(0,
+              FindInPageASCII(web_contents, "zzz", kFwd, kIgnoreCase, nullptr));
+    find_bar_controller->EndFindSession(find_in_page::SelectionAction::kKeep,
+                                        find_in_page::ResultAction::kKeep);
+    histogram_tester.ExpectUniqueSample(
+        "FindInPage.SessionOutcome",
+        find_in_page::FindSessionOutcome::kEndedWithZeroMatches, 1);
+  }
+
+  // 2. Passively opening and closing the find bar with prepopulated text
+  // ("zzz") without searching should not record a session outcome.
+  {
+    base::HistogramTester histogram_tester;
+    find_bar_controller->Show(/*find_next=*/false);
+    EXPECT_EQ(u"zzz", GetFindBarText());
+    ui_test_utils::FindResultWaiter observer(web_contents);
+    observer.Wait();
+    find_bar_controller->EndFindSession(find_in_page::SelectionAction::kKeep,
+                                        find_in_page::ResultAction::kKeep);
+    histogram_tester.ExpectTotalCount("FindInPage.SessionOutcome", 0);
+  }
+
+  // 3. Session that hits zero matches, then recovers by finding a match.
+  {
+    base::HistogramTester histogram_tester;
+    EXPECT_EQ(0,
+              FindInPageASCII(web_contents, "zzz", kFwd, kIgnoreCase, nullptr));
+    EXPECT_EQ(
+        1, FindInPageASCII(web_contents, "page", kFwd, kIgnoreCase, nullptr));
+    find_bar_controller->EndFindSession(find_in_page::SelectionAction::kKeep,
+                                        find_in_page::ResultAction::kKeep);
+    histogram_tester.ExpectUniqueSample(
+        "FindInPage.SessionOutcome",
+        find_in_page::FindSessionOutcome::kMatchedAfterSeeingZeroMatch, 1);
+  }
+
+  // 4. Session that hits zero matches, recovers to matching "a", then
+  // backspaces to empty before ending the session.
+  {
+    base::HistogramTester histogram_tester;
+    EXPECT_EQ(0, FindInPageASCII(web_contents, "nonexistent", kFwd, kIgnoreCase,
+                                 nullptr));
+    EXPECT_EQ(3,
+              FindInPageASCII(web_contents, "a", kFwd, kIgnoreCase, nullptr));
+    find_in_page::FindTabHelper* find_tab_helper =
+        find_in_page::FindTabHelper::FromWebContents(web_contents);
+    find_tab_helper->StartFinding(u"", kFwd, kIgnoreCase, /*find_match=*/true);
+    find_bar_controller->EndFindSession(find_in_page::SelectionAction::kKeep,
+                                        find_in_page::ResultAction::kKeep);
+    histogram_tester.ExpectUniqueSample(
+        "FindInPage.SessionOutcome",
+        find_in_page::FindSessionOutcome::
+            kEndedWithEmptyQueryAfterSeeingZeroMatch,
+        1);
+  }
+
+  // 5. Pre-populating the find bar from page selection does not count as an
+  // active search and records no outcome when closed. However, explicitly
+  // stepping to next match (Show(/*find_next=*/true)) does count as an active
+  // search.
+  {
+    base::HistogramTester histogram_tester;
+    web_contents->Focus();
+    web_contents->SelectAll();
+    ASSERT_TRUE(base::test::RunUntil([&]() {
+      content::RenderWidgetHostView* view =
+          web_contents->GetRenderWidgetHostView();
+      return view && !view->GetSelectedText().empty();
+    }));
+    find_bar_controller->Show(/*find_next=*/false);
+    ui_test_utils::FindResultWaiter observer(web_contents);
+    observer.Wait();
+    find_bar_controller->EndFindSession(find_in_page::SelectionAction::kKeep,
+                                        find_in_page::ResultAction::kKeep);
+    histogram_tester.ExpectTotalCount("FindInPage.SessionOutcome", 0);
+
+    // Re-open with selection pre-fill, then step through matches with Find
+    // Next.
+    web_contents->Focus();
+    web_contents->SelectAll();
+    ASSERT_TRUE(base::test::RunUntil([&]() {
+      content::RenderWidgetHostView* view =
+          web_contents->GetRenderWidgetHostView();
+      return view && !view->GetSelectedText().empty();
+    }));
+    find_bar_controller->Show(/*find_next=*/false);
+    ui_test_utils::FindResultWaiter observer2(web_contents);
+    observer2.Wait();
+    find_bar_controller->Show(/*find_next=*/true);
+    ui_test_utils::FindResultWaiter observer3(web_contents);
+    observer3.Wait();
+    find_bar_controller->EndFindSession(find_in_page::SelectionAction::kKeep,
+                                        find_in_page::ResultAction::kKeep);
+    histogram_tester.ExpectUniqueSample(
+        "FindInPage.SessionOutcome",
+        find_in_page::FindSessionOutcome::kMatchedWithoutSeeingZeroMatch, 1);
+  }
 }
 
 // Verify search selection coordinates. The data file used is set-up such that
@@ -445,7 +560,7 @@ IN_PROC_BROWSER_TEST_F(FindInPageControllerTest, FindInPageSpecialURLs) {
   const std::wstring search_string(L"\u5728\u897f\u660c\u536b\u661f\u53d1");
   gfx::Rect first, second, first_reverse;
   WebContents* web_contents =
-      browser()->tab_strip_model()->GetActiveWebContents();
+      browser()->GetTabStripModel()->GetActiveWebContents();
   ASSERT_TRUE(
       ui_test_utils::NavigateToURL(browser(), GetURL("specialchar.html")));
   ui_test_utils::FindInPage(web_contents, WideToUTF16(search_string), kFwd,
@@ -475,16 +590,16 @@ IN_PROC_BROWSER_TEST_F(FindInPageControllerTest, FindInPageSpecialURLs) {
 // show 0 matches instead.
 IN_PROC_BROWSER_TEST_F(FindInPageControllerTest, StaleCountAfterNoResults) {
   WebContents* web_contents =
-      browser()->tab_strip_model()->GetActiveWebContents();
+      browser()->GetTabStripModel()->GetActiveWebContents();
 
   ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), GetURL("simple.html")));
   EXPECT_EQ(0,
             FindInPageASCII(web_contents, "link", kFwd, kIgnoreCase, nullptr));
-  browser()->GetFeatures().GetFindBarController()->EndFindSession(
+  FindBarController::From(browser())->EndFindSession(
       find_in_page::SelectionAction::kKeep, find_in_page::ResultAction::kKeep);
 
   ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), GetURL("link.html")));
-  browser()->GetFeatures().GetFindBarController()->Show();
+  FindBarController::From(browser())->Show();
   ui_test_utils::FindResultWaiter observer(web_contents);
   observer.Wait();
   EXPECT_EQ(1, observer.number_of_matches());
@@ -495,7 +610,7 @@ IN_PROC_BROWSER_TEST_F(FindInPageControllerTest, StaleCountAfterNoResults) {
 IN_PROC_BROWSER_TEST_F(FindInPageControllerTest,
                        CommentsAndMetaDataNotSearchable) {
   WebContents* web_contents =
-      browser()->tab_strip_model()->GetActiveWebContents();
+      browser()->GetTabStripModel()->GetActiveWebContents();
   ASSERT_TRUE(
       ui_test_utils::NavigateToURL(browser(), GetURL("specialchar.html")));
 
@@ -510,7 +625,7 @@ IN_PROC_BROWSER_TEST_F(FindInPageControllerTest,
 // Verifies that span are searchable.
 IN_PROC_BROWSER_TEST_F(FindInPageControllerTest, SpanSearchable) {
   WebContents* web_contents =
-      browser()->tab_strip_model()->GetActiveWebContents();
+      browser()->GetTabStripModel()->GetActiveWebContents();
   ASSERT_TRUE(
       ui_test_utils::NavigateToURL(browser(), GetURL("FindRandomTests.html")));
 
@@ -536,7 +651,7 @@ IN_PROC_BROWSER_TEST_F(FindInPageControllerTest, SpanSearchable) {
 #endif
 IN_PROC_BROWSER_TEST_F(FindInPageControllerTest, MAYBE_LargePage) {
   WebContents* web_contents =
-      browser()->tab_strip_model()->GetActiveWebContents();
+      browser()->GetTabStripModel()->GetActiveWebContents();
   ASSERT_TRUE(
       ui_test_utils::NavigateToURL(browser(), GetURL("largepage.html")));
 
@@ -557,7 +672,7 @@ IN_PROC_BROWSER_TEST_F(FindInPageControllerTest, MAYBE_LargePage) {
 #endif
 IN_PROC_BROWSER_TEST_F(FindInPageControllerTest, MAYBE_FindLongString) {
   WebContents* web_contents =
-      browser()->tab_strip_model()->GetActiveWebContents();
+      browser()->GetTabStripModel()->GetActiveWebContents();
   ASSERT_TRUE(
       ui_test_utils::NavigateToURL(browser(), GetURL("largepage.html")));
 
@@ -576,7 +691,7 @@ IN_PROC_BROWSER_TEST_F(FindInPageControllerTest, MAYBE_FindLongString) {
 // Find a big font string in a page.
 IN_PROC_BROWSER_TEST_F(FindInPageControllerTest, BigString) {
   WebContents* web_contents =
-      browser()->tab_strip_model()->GetActiveWebContents();
+      browser()->GetTabStripModel()->GetActiveWebContents();
   ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), GetURL("BigText.html")));
   EXPECT_EQ(1, FindInPageASCII(web_contents, "SomeLargeString", kFwd,
                                kIgnoreCase, nullptr));
@@ -591,7 +706,7 @@ IN_PROC_BROWSER_TEST_F(FindInPageControllerTest, BigString) {
 #endif
 IN_PROC_BROWSER_TEST_F(FindInPageControllerTest, MAYBE_SingleOccurrence) {
   WebContents* web_contents =
-      browser()->tab_strip_model()->GetActiveWebContents();
+      browser()->GetTabStripModel()->GetActiveWebContents();
   ASSERT_TRUE(
       ui_test_utils::NavigateToURL(browser(), GetURL("FindRandomTests.html")));
 
@@ -619,7 +734,7 @@ IN_PROC_BROWSER_TEST_F(FindInPageControllerTest, MAYBE_SingleOccurrence) {
 // Find the whole text file page and find count should be 1.
 IN_PROC_BROWSER_TEST_F(FindInPageControllerTest, FindWholeFileContent) {
   WebContents* web_contents =
-      browser()->tab_strip_model()->GetActiveWebContents();
+      browser()->GetTabStripModel()->GetActiveWebContents();
 
   base::FilePath path = chrome_test_utils::GetTestFilePath(
       base::FilePath().AppendASCII("find_in_page"),
@@ -646,7 +761,7 @@ IN_PROC_BROWSER_TEST_F(FindInPageControllerTest, FindInPageOrdinal) {
   // Search for 'o', which should make the first item active and return
   // '1 in 3' (1st ordinal of a total of 3 matches).
   WebContents* web_contents =
-      browser()->tab_strip_model()->GetActiveWebContents();
+      browser()->GetTabStripModel()->GetActiveWebContents();
   int ordinal = 0;
   EXPECT_EQ(3, FindInPageASCII(web_contents, "o", kFwd, kIgnoreCase, &ordinal));
   EXPECT_EQ(1, ordinal);
@@ -678,7 +793,7 @@ IN_PROC_BROWSER_TEST_F(FindInPageControllerTest,
 
   // Search for a text that exists within a link on the page.
   WebContents* web_contents =
-      browser()->tab_strip_model()->GetActiveWebContents();
+      browser()->GetTabStripModel()->GetActiveWebContents();
   ASSERT_TRUE(web_contents);
   find_in_page::FindTabHelper* find_tab_helper =
       find_in_page::FindTabHelper::FromWebContents(web_contents);
@@ -708,7 +823,7 @@ IN_PROC_BROWSER_TEST_F(FindInPageControllerTest, StartSearchAfterSelection) {
       ui_test_utils::NavigateToURL(browser(), GetURL(kStartAfterSelection)));
 
   WebContents* web_contents =
-      browser()->tab_strip_model()->GetActiveWebContents();
+      browser()->GetTabStripModel()->GetActiveWebContents();
   ASSERT_TRUE(web_contents);
   int ordinal = 0;
 
@@ -744,7 +859,7 @@ IN_PROC_BROWSER_TEST_F(FindInPageControllerTest, FindInPageMultiFramesOrdinal) {
   // Search for 'a', which should make the first item active and return
   // '1 in 7' (1st ordinal of a total of 7 matches).
   WebContents* web_contents =
-      browser()->tab_strip_model()->GetActiveWebContents();
+      browser()->GetTabStripModel()->GetActiveWebContents();
   int ordinal = 0;
   EXPECT_EQ(7, FindInPageASCII(web_contents, "a", kFwd, kIgnoreCase, &ordinal));
   EXPECT_EQ(1, ordinal);
@@ -776,7 +891,7 @@ IN_PROC_BROWSER_TEST_F(FindInPageControllerTest, FindInPageMultiFramesOrdinal) {
 }
 
 // We could get ordinals out of whack when restarting search in subframes.
-// See http://crbug.com/5132.
+// See http://crbug.com/41190311.
 IN_PROC_BROWSER_TEST_F(FindInPageControllerTest, FindInPage_Issue5132) {
   // First we navigate to our page.
   GURL url = GetURL(kFramePage);
@@ -785,7 +900,7 @@ IN_PROC_BROWSER_TEST_F(FindInPageControllerTest, FindInPage_Issue5132) {
   // Search for 'goa' three times (6 matches on page).
   int ordinal = 0;
   WebContents* web_contents =
-      browser()->tab_strip_model()->GetActiveWebContents();
+      browser()->GetTabStripModel()->GetActiveWebContents();
   EXPECT_EQ(6,
             FindInPageASCII(web_contents, "goa", kFwd, kIgnoreCase, &ordinal));
   EXPECT_EQ(1, ordinal);
@@ -806,7 +921,7 @@ IN_PROC_BROWSER_TEST_F(FindInPageControllerTest, FindInPage_Issue5132) {
 }
 
 // This tests that the ordinal and match count is cleared after a navigation,
-// as reported in issue http://crbug.com/126468.
+// as reported in issue http://crbug.com/40203489.
 IN_PROC_BROWSER_TEST_F(FindInPageControllerTest, NavigateClearsOrdinal) {
   // First we navigate to our test content.
   GURL url = GetURL(kSimple);
@@ -820,7 +935,7 @@ IN_PROC_BROWSER_TEST_F(FindInPageControllerTest, NavigateClearsOrdinal) {
 
   // Search for a text that exists within a link on the page.
   WebContents* web_contents =
-      browser()->tab_strip_model()->GetActiveWebContents();
+      browser()->GetTabStripModel()->GetActiveWebContents();
   ASSERT_TRUE(web_contents);
   int ordinal = 0;
   EXPECT_EQ(8, FindInPageASCII(web_contents, "e", kFwd, kIgnoreCase, &ordinal));
@@ -849,7 +964,7 @@ IN_PROC_BROWSER_TEST_F(FindInPageControllerTest,
   // Open the Find box and perform a search.
   EnsureFindBoxOpen();
   WebContents* web_contents =
-      browser()->tab_strip_model()->GetActiveWebContents();
+      browser()->GetTabStripModel()->GetActiveWebContents();
   ASSERT_TRUE(web_contents);
   int ordinal = 0;
   EXPECT_EQ(8, FindInPageASCII(web_contents, "e", kFwd, kIgnoreCase, &ordinal));
@@ -881,17 +996,18 @@ IN_PROC_BROWSER_TEST_F(FindInPageControllerTest,
   ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), url));
 
   WebContents* web_contents =
-      browser()->tab_strip_model()->GetActiveWebContents();
+      browser()->GetTabStripModel()->GetActiveWebContents();
   ASSERT_TRUE(web_contents);
 
   // Ensure FindBarController exists and is observing the WebContents before
-  // we start the navigation. If we create the controller after
+  // we start the navigation. If we create the FindBar after
   // navigation starts, it will miss the DidStartNavigation callback.
-  browser()->GetFeatures().GetFindBarController();
+  FindBarController::From(browser())->find_bar();
 
-  // Start a navigation but don't wait for it to complete.
+  // Start a navigation and pause it at WillStartRequest so it cannot commit
+  // before the find bar is opened.
   url = GetURL(kLinkPage);
-  content::TestNavigationObserver observer(web_contents, 1);
+  content::TestNavigationManager navigation_manager(web_contents, url);
   ASSERT_TRUE(content::BeginNavigateToURLFromRenderer(web_contents, url));
 
   // Now open the find bar after the current navigation.
@@ -904,8 +1020,9 @@ IN_PROC_BROWSER_TEST_F(FindInPageControllerTest,
   EXPECT_TRUE(GetFindBarWindowInfo(&position, &fully_visible));
   EXPECT_TRUE(fully_visible);
 
-  // Wait for the navigation to complete.
-  observer.Wait();
+  // Resume and wait for the navigation to complete.
+  ASSERT_TRUE(navigation_manager.WaitForNavigationFinished());
+  EXPECT_TRUE(navigation_manager.was_successful());
 
   // The find bar should still be visible because it was opened after
   // navigation started - user intends to search the new page.
@@ -925,16 +1042,17 @@ IN_PROC_BROWSER_TEST_F(FindInPageControllerTest,
   ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), url));
 
   WebContents* web_contents =
-      browser()->tab_strip_model()->GetActiveWebContents();
+      browser()->GetTabStripModel()->GetActiveWebContents();
   ASSERT_TRUE(web_contents);
 
   // Ensure FindBarController exists and is observing the WebContents before
   // we start the navigation.
-  browser()->GetFeatures().GetFindBarController();
+  FindBarController::From(browser())->find_bar();
 
-  // Start a navigation but don't wait for it to complete.
+  // Start a navigation and pause it at WillStartRequest so it cannot commit
+  // while FindInPageASCII is waiting for find results on the old page.
   url = GetURL(kLinkPage);
-  content::TestNavigationObserver observer(web_contents, 1);
+  content::TestNavigationManager navigation_manager(web_contents, url);
   ASSERT_TRUE(content::BeginNavigateToURLFromRenderer(web_contents, url));
 
   // Open the find bar after the navigation and search for text.
@@ -944,8 +1062,9 @@ IN_PROC_BROWSER_TEST_F(FindInPageControllerTest,
   FindInPageASCII(web_contents, "test", kFwd, kIgnoreCase, &ordinal);
   EXPECT_GT(ordinal, 0);
 
-  // Wait for the navigation to complete.
-  observer.Wait();
+  // Resume and wait for the navigation to complete.
+  ASSERT_TRUE(navigation_manager.WaitForNavigationFinished());
+  EXPECT_TRUE(navigation_manager.was_successful());
 
   // The find bar should still be visible.
   gfx::Point position;
@@ -982,7 +1101,7 @@ IN_PROC_BROWSER_TEST_F(FindInPageControllerTest, FindUnselectableText) {
 
   int ordinal = 0;
   WebContents* web_contents =
-      browser()->tab_strip_model()->GetActiveWebContents();
+      browser()->GetTabStripModel()->GetActiveWebContents();
   EXPECT_EQ(1,
             FindInPageASCII(web_contents, "text", kFwd, kIgnoreCase, &ordinal));
   EXPECT_EQ(1, ordinal);
@@ -1005,7 +1124,7 @@ IN_PROC_BROWSER_TEST_F(FindInPageControllerTest, FindCrash_Issue1341577) {
   // to find U+0D4C. Still need to investigate further this issue.
   int ordinal = 0;
   WebContents* web_contents =
-      browser()->tab_strip_model()->GetActiveWebContents();
+      browser()->GetTabStripModel()->GetActiveWebContents();
   const std::u16string search_str = u"\u0D4C";
   FindInPage16(web_contents, search_str, kFwd, kIgnoreCase, &ordinal);
   FindInPage16(web_contents, search_str, kFwd, kIgnoreCase, &ordinal);
@@ -1019,7 +1138,7 @@ IN_PROC_BROWSER_TEST_F(FindInPageControllerTest, FindCrash_Issue1341577) {
   EXPECT_EQ(0, ordinal);
 }
 
-// Try to reproduce the crash seen in http://crbug.com/14491, where an assert
+// Try to reproduce the crash seen in http://crbug.com/40914636, where an assert
 // hits in the BitStack size comparison in WebKit.
 IN_PROC_BROWSER_TEST_F(FindInPageControllerTest, FindCrash_Issue14491) {
   // First we navigate to our page.
@@ -1029,7 +1148,7 @@ IN_PROC_BROWSER_TEST_F(FindInPageControllerTest, FindCrash_Issue14491) {
   // This used to crash the tab.
   int ordinal = 0;
   EXPECT_EQ(
-      0, FindInPageASCII(browser()->tab_strip_model()->GetActiveWebContents(),
+      0, FindInPageASCII(browser()->GetTabStripModel()->GetActiveWebContents(),
                          "s", kFwd, kIgnoreCase, &ordinal));
   EXPECT_EQ(0, ordinal);
 }
@@ -1051,7 +1170,7 @@ IN_PROC_BROWSER_TEST_F(FindInPageControllerTest, FindRestarts_Issue1155639) {
   // properly after a timeout, it will find 5 matches, not just 1.
   int ordinal = 0;
   EXPECT_EQ(
-      5, FindInPageASCII(browser()->tab_strip_model()->GetActiveWebContents(),
+      5, FindInPageASCII(browser()->GetTabStripModel()->GetActiveWebContents(),
                          "008.xml", kFwd, kIgnoreCase, &ordinal));
   EXPECT_EQ(1, ordinal);
 }
@@ -1064,13 +1183,13 @@ IN_PROC_BROWSER_TEST_F(FindInPageControllerTest, FindRestarts_Issue70505) {
   ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), url));
 
   // If this test hangs on the FindInPage call, then it might be a regression
-  // such as the one found in issue http://crbug.com/70505.
+  // such as the one found in issue http://crbug.com/40512476.
   int ordinal = 0;
-  FindInPageASCII(browser()->tab_strip_model()->GetActiveWebContents(), "a",
+  FindInPageASCII(browser()->GetTabStripModel()->GetActiveWebContents(), "a",
                   kFwd, kIgnoreCase, &ordinal);
   EXPECT_EQ(1, ordinal);
   // TODO(finnur): We cannot reliably get the matchcount for this Find call
-  // until we fix issue http://crbug.com/71176.
+  // until we fix issue http://crbug.com/40515702.
 }
 
 // This tests bug 11761: FindInPage terminates search prematurely.
@@ -1080,7 +1199,7 @@ IN_PROC_BROWSER_TEST_F(FindInPageControllerTest, FindInPagePrematureEnd) {
   ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), url));
 
   WebContents* web_contents =
-      browser()->tab_strip_model()->GetActiveWebContents();
+      browser()->GetTabStripModel()->GetActiveWebContents();
   ASSERT_TRUE(web_contents);
 
   // Search for a text that exists within a link on the page.
@@ -1109,8 +1228,8 @@ IN_PROC_BROWSER_TEST_F(FindInPageControllerTest,
 
   // Reload and make sure the find window goes away.
   content::LoadStopObserver observer(
-      browser()->tab_strip_model()->GetActiveWebContents());
-  chrome::Reload(browser(), WindowOpenDisposition::CURRENT_TAB);
+      browser()->GetTabStripModel()->GetActiveWebContents());
+  chrome::Reload(browser(), ui::mojom::WindowOpenDisposition::kCurrentTab);
   observer.Wait();
   EXPECT_TRUE(GetFindBarWindowInfo(&position, &fully_visible));
   EXPECT_FALSE(fully_visible);
@@ -1171,7 +1290,7 @@ IN_PROC_BROWSER_TEST_F(FindInPageControllerTest,
   EXPECT_TRUE(fully_visible);
 
   // Open another tab (tab B).
-  chrome::NewTab(browser());
+  chrome::NewTab(browser(), NewTabTypes::kNoUserAction);
   ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), url));
 
   // Make sure Find box is closed.
@@ -1212,7 +1331,7 @@ IN_PROC_BROWSER_TEST_F(FindInPageControllerTest, FindMovesWhenObscuring) {
   EXPECT_TRUE(fully_visible);
 
   WebContents* web_contents =
-      browser()->tab_strip_model()->GetActiveWebContents();
+      browser()->GetTabStripModel()->GetActiveWebContents();
 
   int moved_x_coord = FindInPageTillBoxMoves(web_contents, start_position.x(),
                                              "Chromium", kMoveIterations);
@@ -1255,13 +1374,13 @@ IN_PROC_BROWSER_TEST_F(FindInPageControllerTest,
 
   // Search for 'no_match'. No matches should be found.
   int ordinal = 0;
-  auto* tab_strip = browser()->tab_strip_model();
+  auto* tab_strip = browser()->GetTabStripModel();
   EXPECT_EQ(0, FindInPageASCII(tab_strip->GetActiveWebContents(), "no_match",
                                kFwd, kIgnoreCase, &ordinal));
   EXPECT_EQ(0, ordinal);
 
   // Open another tab (tab B).
-  chrome::NewTab(browser());
+  chrome::NewTab(browser(), NewTabTypes::kNoUserAction);
   ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), url));
 
   // Simulate what happens when you press F3 for FindNext. We should get a
@@ -1270,7 +1389,7 @@ IN_PROC_BROWSER_TEST_F(FindInPageControllerTest,
   EXPECT_EQ(0, ordinal);
 
   // Open another tab (tab C).
-  chrome::NewTab(browser());
+  chrome::NewTab(browser(), NewTabTypes::kNoUserAction);
   ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), url));
 
   // Simulate what happens when you press F3 for FindNext. We should get a
@@ -1294,7 +1413,7 @@ IN_PROC_BROWSER_TEST_F(FindInPageControllerTest, StayActive) {
   // web_contents.
   find_in_page::FindTabHelper* find_tab_helper =
       find_in_page::FindTabHelper::FromWebContents(
-          browser()->tab_strip_model()->GetActiveWebContents());
+          browser()->GetTabStripModel()->GetActiveWebContents());
   // Stop the (non-existing) find operation, and clear the selection (which
   // signals the UI is still active).
   find_tab_helper->StopFinding(find_in_page::SelectionAction::kClear);
@@ -1304,7 +1423,7 @@ IN_PROC_BROWSER_TEST_F(FindInPageControllerTest, StayActive) {
 }
 
 // Make sure F3 works after you FindNext a couple of times and end the Find
-// session. See issue http://crbug.com/28306.
+// session. See issue http://crbug.com/41044734.
 IN_PROC_BROWSER_TEST_F(FindInPageControllerTest, RestartSearchFromF3) {
   // First we navigate to a simple page.
   GURL url = GetURL(kSimple);
@@ -1313,7 +1432,7 @@ IN_PROC_BROWSER_TEST_F(FindInPageControllerTest, RestartSearchFromF3) {
   // Search for 'page'. Should have 1 match.
   int ordinal = 0;
   WebContents* web_contents =
-      browser()->tab_strip_model()->GetActiveWebContents();
+      browser()->GetTabStripModel()->GetActiveWebContents();
   EXPECT_EQ(1,
             FindInPageASCII(web_contents, "page", kFwd, kIgnoreCase, &ordinal));
   EXPECT_EQ(1, ordinal);
@@ -1324,7 +1443,7 @@ IN_PROC_BROWSER_TEST_F(FindInPageControllerTest, RestartSearchFromF3) {
   EXPECT_EQ(1, ordinal);
 
   // End the Find session, thereby making the next F3 start afresh.
-  browser()->GetFeatures().GetFindBarController()->EndFindSession(
+  FindBarController::From(browser())->EndFindSession(
       find_in_page::SelectionAction::kKeep, find_in_page::ResultAction::kKeep);
 
   // Simulate F3 while Find box is closed. Should have 1 match.
@@ -1335,7 +1454,7 @@ IN_PROC_BROWSER_TEST_F(FindInPageControllerTest, RestartSearchFromF3) {
 // When re-opening the find bar with F3, the find bar should be re-populated
 // with the last search from the same tab rather than the last overall search.
 // The only exception is if there is a global pasteboard (for example on Mac).
-// http://crbug.com/30006
+// http://crbug.com/41059697
 #if BUILDFLAG(IS_MAC)
 #define MAYBE_PreferPreviousSearch DISABLED_PreferPreviousSearch
 #else
@@ -1349,7 +1468,7 @@ IN_PROC_BROWSER_TEST_F(FindInPageControllerTest, MAYBE_PreferPreviousSearch) {
   // Find "Default".
   int ordinal = 0;
   WebContents* web_contents_1 =
-      browser()->tab_strip_model()->GetActiveWebContents();
+      browser()->GetTabStripModel()->GetActiveWebContents();
   EXPECT_EQ(
       1, FindInPageASCII(web_contents_1, "text", kFwd, kIgnoreCase, &ordinal));
 
@@ -1360,20 +1479,19 @@ IN_PROC_BROWSER_TEST_F(FindInPageControllerTest, MAYBE_PreferPreviousSearch) {
   chrome::AddTabAt(browser(), GURL(url::kAboutBlankURL), -1, true);
   ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), url));
   WebContents* web_contents_2 =
-      browser()->tab_strip_model()->GetActiveWebContents();
+      browser()->GetTabStripModel()->GetActiveWebContents();
   EXPECT_NE(web_contents_1, web_contents_2);
 
   // Find "given".
   FindInPageASCII(web_contents_2, "given", kFwd, kIgnoreCase, &ordinal);
 
   // Switch back to first tab.
-  browser()->tab_strip_model()->ActivateTabAt(0);
-  browser()->GetFeatures().GetFindBarController()->EndFindSession(
+  browser()->GetTabStripModel()->ActivateTabAt(0);
+  FindBarController::From(browser())->EndFindSession(
       find_in_page::SelectionAction::kKeep, find_in_page::ResultAction::kKeep);
   // Simulate F3.
   FindNext(web_contents_1, &ordinal);
-  FindBar* find_bar =
-      browser()->GetFeatures().GetFindBarController()->find_bar();
+  FindBar* find_bar = FindBarController::From(browser())->find_bar();
   if (find_bar->HasGlobalFindPasteboard()) {
     EXPECT_EQ(find_in_page::FindTabHelper::FromWebContents(web_contents_1)
                   ->find_text(),
@@ -1386,7 +1504,7 @@ IN_PROC_BROWSER_TEST_F(FindInPageControllerTest, MAYBE_PreferPreviousSearch) {
 }
 
 // This tests that whenever you close and reopen the Find bar, it should show
-// the last search entered in that tab. http://crbug.com/40121.
+// the last search entered in that tab. http://crbug.com/41124530.
 IN_PROC_BROWSER_TEST_F(FindInPageControllerTest, PrepopulateSameTab) {
   // First we navigate to any page.
   GURL url = GetURL(kSimple);
@@ -1395,7 +1513,7 @@ IN_PROC_BROWSER_TEST_F(FindInPageControllerTest, PrepopulateSameTab) {
   // Search for the word "page".
   int ordinal = 0;
   WebContents* web_contents =
-      browser()->tab_strip_model()->GetActiveWebContents();
+      browser()->GetTabStripModel()->GetActiveWebContents();
   EXPECT_EQ(1,
             FindInPageASCII(web_contents, "page", kFwd, kIgnoreCase, &ordinal));
 
@@ -1406,7 +1524,7 @@ IN_PROC_BROWSER_TEST_F(FindInPageControllerTest, PrepopulateSameTab) {
   EXPECT_EQ(u"1/1", GetMatchCountText());
 
   // Close the Find box.
-  browser()->GetFeatures().GetFindBarController()->EndFindSession(
+  FindBarController::From(browser())->EndFindSession(
       find_in_page::SelectionAction::kKeep, find_in_page::ResultAction::kKeep);
 
   // Open the Find box again.
@@ -1429,7 +1547,7 @@ IN_PROC_BROWSER_TEST_F(FindInPageControllerTest, PrepopulateInNewTab) {
   // Search for the word "page".
   int ordinal = 0;
   WebContents* web_contents_1 =
-      browser()->tab_strip_model()->GetActiveWebContents();
+      browser()->GetTabStripModel()->GetActiveWebContents();
   EXPECT_EQ(
       1, FindInPageASCII(web_contents_1, "page", kFwd, kIgnoreCase, &ordinal));
   EXPECT_EQ(u"1/1", GetMatchCountText());
@@ -1437,7 +1555,7 @@ IN_PROC_BROWSER_TEST_F(FindInPageControllerTest, PrepopulateInNewTab) {
   // Now create a second tab and load the same page.
   chrome::AddSelectedTabWithURL(browser(), url, ui::PAGE_TRANSITION_TYPED);
   WebContents* web_contents_2 =
-      browser()->tab_strip_model()->GetActiveWebContents();
+      browser()->GetTabStripModel()->GetActiveWebContents();
   EXPECT_NE(web_contents_1, web_contents_2);
 
   // Open the Find box.
@@ -1454,8 +1572,7 @@ IN_PROC_BROWSER_TEST_F(FindInPageControllerTest, PrepopulateInNewTab) {
 // when we come back to tabA we should still see A (because that was the last
 // search in that tab).
 IN_PROC_BROWSER_TEST_F(FindInPageControllerTest, PrepopulatePreserveLast) {
-  FindBar* find_bar =
-      browser()->GetFeatures().GetFindBarController()->find_bar();
+  FindBar* find_bar = FindBarController::From(browser())->find_bar();
   if (find_bar->HasGlobalFindPasteboard()) {
     return;
   }
@@ -1467,7 +1584,7 @@ IN_PROC_BROWSER_TEST_F(FindInPageControllerTest, PrepopulatePreserveLast) {
   // Search for the word "page".
   int ordinal = 0;
   WebContents* web_contents_1 =
-      browser()->tab_strip_model()->GetActiveWebContents();
+      browser()->GetTabStripModel()->GetActiveWebContents();
   EXPECT_EQ(
       1, FindInPageASCII(web_contents_1, "page", kFwd, kIgnoreCase, &ordinal));
 
@@ -1477,14 +1594,14 @@ IN_PROC_BROWSER_TEST_F(FindInPageControllerTest, PrepopulatePreserveLast) {
   EXPECT_EQ(u"page", GetFindBarText());
 
   // Close the Find box.
-  browser()->GetFeatures().GetFindBarController()->EndFindSession(
+  FindBarController::From(browser())->EndFindSession(
       find_in_page::SelectionAction::kKeep, find_in_page::ResultAction::kKeep);
 
   // Now create a second tab and load the same page.
   chrome::AddTabAt(browser(), GURL(url::kAboutBlankURL), -1, true);
   ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), url));
   WebContents* web_contents_2 =
-      browser()->tab_strip_model()->GetActiveWebContents();
+      browser()->GetTabStripModel()->GetActiveWebContents();
   EXPECT_NE(web_contents_1, web_contents_2);
 
   // Search for the word "text".
@@ -1492,7 +1609,7 @@ IN_PROC_BROWSER_TEST_F(FindInPageControllerTest, PrepopulatePreserveLast) {
 
   // Go back to the first tab and make sure we have NOT switched the prepopulate
   // text to "text".
-  browser()->tab_strip_model()->ActivateTabAt(0);
+  browser()->GetTabStripModel()->ActivateTabAt(0);
 
   // Open the Find box.
   EnsureFindBoxOpen();
@@ -1502,7 +1619,7 @@ IN_PROC_BROWSER_TEST_F(FindInPageControllerTest, PrepopulatePreserveLast) {
   EXPECT_EQ(u"page", GetFindBarText());
 
   // Close the Find box.
-  browser()->GetFeatures().GetFindBarController()->EndFindSession(
+  FindBarController::From(browser())->EndFindSession(
       find_in_page::SelectionAction::kKeep, find_in_page::ResultAction::kKeep);
 
   // Re-open the Find box.
@@ -1519,8 +1636,7 @@ IN_PROC_BROWSER_TEST_F(FindInPageControllerTest, PrepopulatePreserveLast) {
 // This tests that search terms entered into an incognito find bar are not used
 // as prepopulate terms for non-incognito windows.
 IN_PROC_BROWSER_TEST_F(FindInPageControllerTest, NoIncognitoPrepopulate) {
-  FindBar* find_bar =
-      browser()->GetFeatures().GetFindBarController()->find_bar();
+  FindBar* find_bar = FindBarController::From(browser())->find_bar();
   if (find_bar->HasGlobalFindPasteboard()) {
     return;
   }
@@ -1532,7 +1648,7 @@ IN_PROC_BROWSER_TEST_F(FindInPageControllerTest, NoIncognitoPrepopulate) {
   // Search for the word "page" in the normal browser tab.
   int ordinal = 0;
   WebContents* web_contents_1 =
-      browser()->tab_strip_model()->GetActiveWebContents();
+      browser()->GetTabStripModel()->GetActiveWebContents();
   EXPECT_EQ(
       1, FindInPageASCII(web_contents_1, "page", kFwd, kIgnoreCase, &ordinal));
 
@@ -1541,19 +1657,20 @@ IN_PROC_BROWSER_TEST_F(FindInPageControllerTest, NoIncognitoPrepopulate) {
   EXPECT_EQ(u"page", GetFindBarTextForBrowser(browser()));
 
   // Close the Find box.
-  browser()->GetFeatures().GetFindBarController()->EndFindSession(
+  FindBarController::From(browser())->EndFindSession(
       find_in_page::SelectionAction::kKeep, find_in_page::ResultAction::kKeep);
 
   // Open a new incognito window and navigate to the same page.
   Profile* incognito_profile =
-      browser()->profile()->GetPrimaryOTRProfile(/*create_if_needed=*/true);
-  Browser* incognito_browser =
-      Browser::Create(Browser::CreateParams(incognito_profile, true));
+      browser()->GetProfile()->GetPrimaryOTRProfile(/*create_if_needed=*/true);
+  BrowserWindowInterface* incognito_browser = CreateBrowserWindow(
+      BrowserWindowCreateParams(incognito_profile,
+                                /*from_user_gesture=*/true));
   chrome::AddSelectedTabWithURL(incognito_browser, url,
                                 ui::PAGE_TRANSITION_AUTO_TOPLEVEL);
   EXPECT_TRUE(content::WaitForLoadStop(
-      incognito_browser->tab_strip_model()->GetActiveWebContents()));
-  incognito_browser->window()->Show();
+      incognito_browser->GetTabStripModel()->GetActiveWebContents()));
+  incognito_browser->GetWindow()->Show();
 
   // Open the find box and make sure that it is prepopulated with "page".
   EnsureFindBoxOpenForBrowser(incognito_browser);
@@ -1561,19 +1678,20 @@ IN_PROC_BROWSER_TEST_F(FindInPageControllerTest, NoIncognitoPrepopulate) {
 
   // Search for the word "text" in the incognito tab.
   WebContents* incognito_tab =
-      incognito_browser->tab_strip_model()->GetActiveWebContents();
+      incognito_browser->GetTabStripModel()->GetActiveWebContents();
   EXPECT_EQ(
       1, FindInPageASCII(incognito_tab, "text", kFwd, kIgnoreCase, &ordinal));
   EXPECT_EQ(u"text", GetFindBarTextForBrowser(incognito_browser));
 
   // Close the Find box.
-  incognito_browser->GetFeatures().GetFindBarController()->EndFindSession(
-      find_in_page::SelectionAction::kKeep, find_in_page::ResultAction::kKeep);
+  FindBarController::From(incognito_browser)
+      ->EndFindSession(find_in_page::SelectionAction::kKeep,
+                       find_in_page::ResultAction::kKeep);
 
   // Now open a new tab in the original (non-incognito) browser.
   chrome::AddSelectedTabWithURL(browser(), url, ui::PAGE_TRANSITION_TYPED);
   WebContents* web_contents_2 =
-      browser()->tab_strip_model()->GetActiveWebContents();
+      browser()->GetTabStripModel()->GetActiveWebContents();
   EXPECT_NE(web_contents_1, web_contents_2);
 
   // Open the Find box and make sure it is prepopulated with the search term
@@ -1589,7 +1707,7 @@ IN_PROC_BROWSER_TEST_F(FindInPageControllerTest, ActivateLinkNavigatesPage) {
   ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), url));
 
   WebContents* web_contents =
-      browser()->tab_strip_model()->GetActiveWebContents();
+      browser()->GetTabStripModel()->GetActiveWebContents();
   find_in_page::FindTabHelper* find_tab_helper =
       find_in_page::FindTabHelper::FromWebContents(web_contents);
 
@@ -1604,20 +1722,22 @@ IN_PROC_BROWSER_TEST_F(FindInPageControllerTest, ActivateLinkNavigatesPage) {
 }
 
 IN_PROC_BROWSER_TEST_F(FindInPageControllerTest, FitWindow) {
-  Browser::CreateParams params(Browser::TYPE_POPUP, browser()->profile(), true);
+  BrowserWindowCreateParams params(BrowserWindowInterface::TYPE_POPUP,
+                                   browser()->GetProfile(),
+                                   /*from_user_gesture=*/true);
   params.initial_bounds = gfx::Rect(0, 0, 100, 500);
-  Browser* popup = Browser::Create(params);
+  BrowserWindowInterface* popup = CreateBrowserWindow(std::move(params));
   chrome::AddSelectedTabWithURL(popup, GURL(url::kAboutBlankURL),
                                 ui::PAGE_TRANSITION_LINK);
   // Wait for the page to finish loading.
   EXPECT_TRUE(content::WaitForLoadStop(
-      popup->tab_strip_model()->GetActiveWebContents()));
-  popup->window()->Show();
+      popup->GetTabStripModel()->GetActiveWebContents()));
+  popup->GetWindow()->Show();
 
   EnsureFindBoxOpenForBrowser(popup);
 
   ASSERT_LE(GetFindBarWidthForBrowser(popup),
-            popup->window()->GetBounds().width());
+            popup->GetWindow()->GetBounds().width());
 }
 
 IN_PROC_BROWSER_TEST_F(FindInPageControllerTest,
@@ -1631,7 +1751,7 @@ IN_PROC_BROWSER_TEST_F(FindInPageControllerTest,
   // Open another tab.
   GURL url = GetURL(kSimple);
   ui_test_utils::NavigateToURLWithDisposition(
-      browser(), url, WindowOpenDisposition::NEW_FOREGROUND_TAB,
+      browser(), url, ui::mojom::WindowOpenDisposition::kNewForegroundTab,
       ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP);
 
   // Close it.
@@ -1649,7 +1769,7 @@ IN_PROC_BROWSER_TEST_F(FindInPageControllerTest,
   chrome::ToggleBookmarkBar(browser());
 
   ui_test_utils::NavigateToURLWithDisposition(
-      browser(), url, WindowOpenDisposition::NEW_FOREGROUND_TAB,
+      browser(), url, ui::mojom::WindowOpenDisposition::kNewForegroundTab,
       ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP);
 
   EnsureFindBoxOpen();
@@ -1657,7 +1777,7 @@ IN_PROC_BROWSER_TEST_F(FindInPageControllerTest,
   EXPECT_TRUE(GetFindBarWindowInfo(&position, nullptr));
 
   ui_test_utils::NavigateToURLWithDisposition(
-      browser(), url, WindowOpenDisposition::NEW_FOREGROUND_TAB,
+      browser(), url, ui::mojom::WindowOpenDisposition::kNewForegroundTab,
       ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP);
   chrome::CloseTab(browser());
   EXPECT_TRUE(GetFindBarWindowInfo(&position2, nullptr));
@@ -1667,17 +1787,16 @@ IN_PROC_BROWSER_TEST_F(FindInPageControllerTest,
 // Verify that if there's a global pasteboard (for example on Mac) then doing
 // a search on one tab will clear the matches label on the other tabs.
 #if BUILDFLAG(IS_MAC)
-// TODO(http://crbug.com/843878): Remove the interactive UI test
+// TODO(http://crbug.com/41389476): Remove the interactive UI test
 // FindBarPlatformHelperMacInteractiveUITest.GlobalPasteBoardClearMatches
-// once http://crbug.com/843878 is fixed.
+// once http://crbug.com/41389476 is fixed.
 #define MAYBE_GlobalPasteBoardClearMatches DISABLED_GlobalPasteBoardClearMatches
 #else
 #define MAYBE_GlobalPasteBoardClearMatches GlobalPasteBoardClearMatches
 #endif
 IN_PROC_BROWSER_TEST_F(FindInPageControllerTest,
                        MAYBE_GlobalPasteBoardClearMatches) {
-  FindBar* find_bar =
-      browser()->GetFeatures().GetFindBarController()->find_bar();
+  FindBar* find_bar = FindBarController::From(browser())->find_bar();
   if (!find_bar->HasGlobalFindPasteboard()) {
     return;
   }
@@ -1689,7 +1808,7 @@ IN_PROC_BROWSER_TEST_F(FindInPageControllerTest,
   // Change the match count on the first tab to "1/1".
   int ordinal = 0;
   WebContents* web_contents_1 =
-      browser()->tab_strip_model()->GetActiveWebContents();
+      browser()->GetTabStripModel()->GetActiveWebContents();
   EXPECT_EQ(
       1, FindInPageASCII(web_contents_1, "page", kFwd, kIgnoreCase, &ordinal));
   EnsureFindBoxOpen();
@@ -1699,25 +1818,25 @@ IN_PROC_BROWSER_TEST_F(FindInPageControllerTest,
   chrome::AddTabAt(browser(), GURL(url::kAboutBlankURL), -1, true);
   ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), url));
   WebContents* web_contents_2 =
-      browser()->tab_strip_model()->GetActiveWebContents();
+      browser()->GetTabStripModel()->GetActiveWebContents();
   FindInPageASCII(web_contents_2, "text", kFwd, kIgnoreCase, &ordinal);
   EXPECT_EQ(u"1/1", GetMatchCountText());
 
   // Go back to the first tab and verify that the match text is cleared.
   // text to "text".
-  browser()->tab_strip_model()->ActivateTabAt(0);
+  browser()->GetTabStripModel()->ActivateTabAt(0);
   EXPECT_TRUE(GetMatchCountText().empty());
 }
 
 // Verify that Incognito window doesn't propagate find string to other widows.
 IN_PROC_BROWSER_TEST_F(FindInPageControllerTest, GlobalPasteboardIncognito) {
-  Browser* browser_incognito = CreateIncognitoBrowser();
+  BrowserWindowInterface* browser_incognito = CreateIncognitoBrowser();
   WebContents* web_contents_1 =
-      browser()->tab_strip_model()->GetActiveWebContents();
+      browser()->GetTabStripModel()->GetActiveWebContents();
   FindInPageASCII(web_contents_1, "page", kFwd, kIgnoreCase, nullptr);
   EXPECT_EQ(u"page", GetFindBarText());
   WebContents* web_contents_2 =
-      browser_incognito->tab_strip_model()->GetActiveWebContents();
+      browser_incognito->GetTabStripModel()->GetActiveWebContents();
   FindInPageASCII(web_contents_2, "Incognito", kFwd, kIgnoreCase, nullptr);
   EXPECT_EQ(u"Incognito", GetFindBarTextForBrowser(browser_incognito));
   EXPECT_EQ(u"page", GetFindBarText());
@@ -1727,15 +1846,15 @@ IN_PROC_BROWSER_TEST_F(FindInPageControllerTest, GlobalPasteboardIncognito) {
 // IDC_FIND_NEXT to incognito. It should search for the second phrase.
 IN_PROC_BROWSER_TEST_F(FindInPageControllerTest, IncognitoFindNextSecret) {
   WebContents* web_contents =
-      browser()->tab_strip_model()->GetActiveWebContents();
+      browser()->GetTabStripModel()->GetActiveWebContents();
   // On Mac this updates the find pboard.
   FindInPageASCII(web_contents, "bar", kFwd, kIgnoreCase, nullptr);
 
-  Browser* browser_incognito = CreateIncognitoBrowser();
+  BrowserWindowInterface* browser_incognito = CreateIncognitoBrowser();
   ASSERT_TRUE(ui_test_utils::NavigateToURL(browser_incognito,
                                            GURL("data:text/plain,barfoofoo")));
   WebContents* web_contents_incognito =
-      browser_incognito->tab_strip_model()->GetActiveWebContents();
+      browser_incognito->GetTabStripModel()->GetActiveWebContents();
   FindInPageASCII(web_contents_incognito, "foo", true, kIgnoreCase, nullptr);
   EXPECT_EQ(u"foo", GetFindBarTextForBrowser(browser_incognito));
   EXPECT_EQ(u"1/2", GetFindBarMatchCountTextForBrowser(browser_incognito));
@@ -1763,17 +1882,17 @@ IN_PROC_BROWSER_TEST_F(FindInPageControllerTest, IncognitoFindNextSecret) {
 IN_PROC_BROWSER_TEST_F(FindInPageControllerTest,
                        MAYBE_IncognitoFindNextShared) {
   WebContents* web_contents =
-      browser()->tab_strip_model()->GetActiveWebContents();
+      browser()->GetTabStripModel()->GetActiveWebContents();
   // On Mac this updates the find pboard.
   FindInPageASCII(web_contents, "bar", kFwd, kIgnoreCase, nullptr);
 
-  Browser* browser_incognito = CreateIncognitoBrowser();
+  BrowserWindowInterface* browser_incognito = CreateIncognitoBrowser();
   ASSERT_TRUE(ui_test_utils::NavigateToURL(browser_incognito,
                                            GURL("data:text/plain,bar")));
 
   EXPECT_TRUE(chrome::ExecuteCommand(browser_incognito, IDC_FIND_NEXT));
   WebContents* web_contents_incognito =
-      browser_incognito->tab_strip_model()->GetActiveWebContents();
+      browser_incognito->GetTabStripModel()->GetActiveWebContents();
   ui_test_utils::FindResultWaiter(web_contents_incognito).Wait();
   EXPECT_EQ(u"bar", GetFindBarTextForBrowser(browser_incognito));
 }

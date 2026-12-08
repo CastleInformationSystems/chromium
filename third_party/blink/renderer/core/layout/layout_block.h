@@ -34,7 +34,6 @@
 
 namespace blink {
 
-class LayoutSVGText;
 struct PaintInfo;
 
 // LayoutBlock is the class that is used by any LayoutObject
@@ -127,23 +126,8 @@ class CORE_EXPORT LayoutBlock : public LayoutBox {
 
   const char* GetName() const override;
 
- private:
-  // Insert a child correctly into the tree when |before_descendant| isn't a
-  // direct child of |this|. This happens e.g. when there's an anonymous block
-  // child of |this| and |before_descendant| has been reparented into that one.
-  // Such things are invisible to the DOM, and addChild() is typically called
-  // with the DOM tree (and not the layout tree) in mind.
-  void AddChildBeforeDescendant(LayoutObject* new_child,
-                                LayoutObject* before_descendant);
-
- public:
   void AddChild(LayoutObject* new_child,
                 LayoutObject* before_child = nullptr) override;
-
-  void RemovePositionedObjects(LayoutObject*);
-
-  void AddSvgTextDescendant(LayoutSVGText& svg_text);
-  void RemoveSvgTextDescendant(LayoutSVGText& svg_text);
 
   LayoutUnit TextIndentOffset() const;
 
@@ -152,17 +136,13 @@ class CORE_EXPORT LayoutBlock : public LayoutBox {
   static LayoutBlock* CreateAnonymousWithParentAndDisplay(
       const LayoutObject*,
       EDisplay = EDisplay::kBlock);
-  LayoutBlock* CreateAnonymousBlock() const {
+  virtual LayoutBlock* CreateAnonymousChild() const {
     NOT_DESTROYED();
     return CreateAnonymousWithParentAndDisplay(this, EDisplay::kBlock);
   }
 
   LayoutBox* CreateAnonymousBoxWithSameTypeAs(
       const LayoutObject* parent) const override;
-
-  RecalcScrollableOverflowResult RecalcScrollableOverflow() override;
-
-  void RecalcVisualOverflow() override;
 
   // An example explaining layout tree structure about first-line style:
   // <style>
@@ -185,15 +165,12 @@ class CORE_EXPORT LayoutBlock : public LayoutBox {
   LayoutBlockFlow* NearestInnerBlockWithFirstLine();
 
  protected:
-  void WillBeDestroyed() override;
+  void WillBeDestroyed(const ComputedStyle*) override;
 
  public:
   void Paint(const PaintInfo&) const override;
 
   virtual bool HasLineIfEmpty() const;
-  // Returns baseline offset if we can get |SimpleFontData| from primary font.
-  // Or returns no value if we can't get font data.
-  std::optional<LayoutUnit> BaselineForEmptyLine() const;
 
   bool NodeAtPoint(HitTestResult&,
                    const HitTestLocation&,
@@ -203,6 +180,7 @@ class CORE_EXPORT LayoutBlock : public LayoutBox {
  protected:
   void StyleDidChange(StyleDifference,
                       const ComputedStyle* old_style,
+                      const ComputedStyle& new_style,
                       const StyleChangeContext&) override;
   bool RespectsCSSOverflow() const override;
 
@@ -232,7 +210,10 @@ class CORE_EXPORT LayoutBlock : public LayoutBox {
     return true;
   }
 
-  virtual void RemoveLeftoverAnonymousBlock(LayoutBlock* child);
+  virtual bool CanBeDirectChild(const LayoutObject& child) const {
+    NOT_DESTROYED();
+    return !child.IsInline() && !child.IsTablePart();
+  }
 
  protected:
   void InvalidatePaint(const PaintInvalidatorContext&) const override;

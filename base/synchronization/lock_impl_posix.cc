@@ -15,6 +15,7 @@
 #include "base/posix/safe_strerror.h"
 #include "base/synchronization/lock.h"
 #include "base/synchronization/lock_metrics_recorder.h"
+#include "base/synchronization/lock_subtle.h"
 #include "base/synchronization/synchronization_buildflags.h"
 #include "base/system/sys_info.h"
 #include "build/build_config.h"
@@ -37,6 +38,11 @@ namespace base {
 
 namespace internal {
 namespace {
+
+#if BUILDFLAG(IS_POSIX)
+// static
+std::atomic<int64_t> g_spin_count{0};
+#endif  // BUILDFLAG(IS_POSIX)
 
 #if BUILDFLAG(ENABLE_MUTEX_PRIORITY_INHERITANCE) && BUILDFLAG(IS_ANDROID)
 bool IsMutexPriorityInheritanceEnabled() {
@@ -75,13 +81,12 @@ std::string SystemErrorCodeToString(int error_code) {
 
 #if DCHECK_IS_ON()
 // These are out-of-line so that the .h file doesn't have to include ostream.
-void dcheck_trylock_result(int rv) {
-  DCHECK(rv == 0 || rv == EBUSY)
-      << ". " << base::internal::SystemErrorCodeToString(rv);
+void LogTryLockFailure(int rv) {
+  DCHECK(false) << ". " << base::internal::SystemErrorCodeToString(rv);
 }
 
-void dcheck_unlock_result(int rv) {
-  DCHECK_EQ(rv, 0) << ". " << strerror(rv);
+void LogUnlockFailure(int rv) {
+  DCHECK(false) << ". " << strerror(rv);
 }
 #endif
 
@@ -127,11 +132,52 @@ LockImpl::~LockImpl() {
   DCHECK_EQ(rv, 0) << ". " << SystemErrorCodeToString(rv);
 }
 
-void LockImpl::LockInternal() {
-  LockMetricsRecorder::ScopedLockAcquisitionTimer timer;
+void LockImpl::LockInternal(const LockMetricTagList& tags) {
+#if BUILDFLAG(IS_POSIX)
+  if (TrySpin()) {
+    return;
+  }
+#endif  // BUILDFLAG(IS_POSIX)
+
+  LockMetricsRecorder::ScopedLockAcquisitionTimer timer(tags);
   int rv = pthread_mutex_lock(&native_handle_);
   DCHECK_EQ(rv, 0) << ". " << SystemErrorCodeToString(rv);
 }
+
+#if BUILDFLAG(IS_POSIX)
+bool LockImpl::TrySpin() {
+  // Logic same as in SpinningMutex::AcquireSpinThenBlock() in partition_alloc.
+  int64_t tries = 0;
+  int backoff = 1;
+  const int64_t spin_count = g_spin_count.load(std::memory_order_relaxed);
+
+  while (tries < spin_count) {
+    if (Try()) [[likely]] {
+      return true;
+    }
+
+    for (int yields = 0; yields < backoff; yields++) {
+      subtle::YieldProcessor();
+    }
+    tries += backoff;
+
+    constexpr int kMaxBackoff = 16;
+    backoff = std::min(kMaxBackoff, backoff << 1);
+  }
+
+  return false;
+}
+
+// static
+void LockImpl::SetTrySpinCount(int64_t spin_count) {
+  g_spin_count.store(spin_count, std::memory_order_relaxed);
+}
+
+// static
+int64_t LockImpl::GetTrySpinCountForTesting() {
+  return g_spin_count.load(std::memory_order_relaxed);
+}
+#endif  // BUILDFLAG(IS_POSIX)
 
 // static
 bool LockImpl::PriorityInheritanceAvailable() {

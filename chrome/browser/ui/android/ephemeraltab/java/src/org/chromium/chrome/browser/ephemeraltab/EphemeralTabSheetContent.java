@@ -28,6 +28,7 @@ import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.share.ShareDelegate;
 import org.chromium.chrome.browser.share.ShareDelegateSupplier;
 import org.chromium.components.browser_ui.bottomsheet.BottomSheetContent;
+import org.chromium.components.browser_ui.bottomsheet.BottomSheetType;
 import org.chromium.components.browser_ui.widget.ChromeTransitionDrawable;
 import org.chromium.components.browser_ui.widget.FadingShadow;
 import org.chromium.components.browser_ui.widget.FadingShadowView;
@@ -35,6 +36,7 @@ import org.chromium.components.embedder_support.contextmenu.ContextMenuPopulator
 import org.chromium.components.embedder_support.delegate.WebContentsDelegateAndroid;
 import org.chromium.components.embedder_support.view.ContentView;
 import org.chromium.components.thinwebview.ThinWebView;
+import org.chromium.components.thinwebview.ThinWebViewAttachParams;
 import org.chromium.components.thinwebview.ThinWebViewConstraints;
 import org.chromium.components.thinwebview.ThinWebViewFactory;
 import org.chromium.components.thinwebview.internal.ThinWebViewContextMenuItemDelegate;
@@ -52,6 +54,9 @@ import org.chromium.url.GURL;
  */
 @NullMarked
 public class EphemeralTabSheetContent implements BottomSheetContent {
+    private static final BottomSheetType BOTTOM_SHEET_TYPE =
+            new BottomSheetType.Builder().setUserInitiated(true).build();
+
     /**
      * The base duration of the settling animation of the sheet. 218 ms is a spec for material
      * design (this is the minimum time a user is guaranteed to pay attention to something).
@@ -133,9 +138,11 @@ public class EphemeralTabSheetContent implements BottomSheetContent {
         mThinWebView.attachWebContents(
                 mWebContents,
                 mWebContentView,
-                delegate,
-                mContextMenuPopulatorFactory,
-                /* selectionDropdownMenuDelegate= */ null);
+                new ThinWebViewAttachParams.Builder()
+                        .setWebContentsDelegate(delegate)
+                        .setContextMenuPopulatorFactory(mContextMenuPopulatorFactory)
+                        .setSupportTheming(true)
+                        .build());
 
         // Initialize the supplier of {@link ShareDelegate} for the WindowAndroid used by
         // ThinWebView.  The {@link ShareDelegate} itself is not set by design in order to leave
@@ -153,7 +160,10 @@ public class EphemeralTabSheetContent implements BottomSheetContent {
     private void createThinWebView(int maxSheetHeight, IntentRequestTracker intentRequestTracker) {
         mThinWebView =
                 ThinWebViewFactory.create(
-                        mContext, new ThinWebViewConstraints(), intentRequestTracker);
+                        mContext,
+                        new ThinWebViewConstraints(),
+                        intentRequestTracker,
+                        /* enablePermissionRequests= */ false);
 
         mSheetContentView = new FrameLayout(mContext);
         mThinWebView
@@ -173,6 +183,9 @@ public class EphemeralTabSheetContent implements BottomSheetContent {
         openInNewTabButton.setOnClickListener(view -> mOpenNewTabCallback.run());
 
         mToolbarView.setOnClickListener(view -> mToolbarClickCallback.run());
+
+        View dragHandlebar = mToolbarView.findViewById(R.id.drag_handlebar);
+        dragHandlebar.setOnClickListener(view -> mToolbarClickCallback.run());
 
         View closeButton = mToolbarView.findViewById(R.id.close);
         closeButton.setOnClickListener(view -> mCloseButtonCallback.run());
@@ -322,6 +335,11 @@ public class EphemeralTabSheetContent implements BottomSheetContent {
     public void destroy() {
         mThinWebView.destroy();
         ShareDelegateSupplier.destroy(mShareDelegateSupplier);
+    }
+
+    @Override
+    public BottomSheetType getSheetType() {
+        return BOTTOM_SHEET_TYPE;
     }
 
     @Override

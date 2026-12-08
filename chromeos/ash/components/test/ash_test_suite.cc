@@ -8,8 +8,8 @@
 #include "base/base_paths.h"
 #include "base/command_line.h"
 #include "base/files/file_path.h"
-#include "base/i18n/rtl.h"
 #include "base/path_service.h"
+#include "services/network/test/test_network_connection_tracker.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "ui/accessibility/platform/provide_ax_platform_for_tests.h"
 #include "ui/aura/env.h"
@@ -21,6 +21,31 @@
 
 namespace ash {
 
+namespace {
+
+class AshTestSuiteInitializer : public testing::EmptyTestEventListener {
+ public:
+  AshTestSuiteInitializer() = default;
+  AshTestSuiteInitializer(const AshTestSuiteInitializer&) = delete;
+  AshTestSuiteInitializer& operator=(const AshTestSuiteInitializer&) = delete;
+  ~AshTestSuiteInitializer() override = default;
+
+  void OnTestStart(const testing::TestInfo& test_info) override {
+    network_connection_tracker_ =
+        network::TestNetworkConnectionTracker::CreateInstance();
+  }
+
+  void OnTestEnd(const testing::TestInfo& test_info) override {
+    network_connection_tracker_.reset();
+  }
+
+ private:
+  std::unique_ptr<network::TestNetworkConnectionTracker>
+      network_connection_tracker_;
+};
+
+}  // namespace
+
 AshTestSuite::AshTestSuite(int argc, char** argv)
     : base::TestSuite(argc, argv) {}
 
@@ -31,6 +56,8 @@ void AshTestSuite::Initialize() {
 
   testing::UnitTest::GetInstance()->listeners().Append(
       new ui::ProvideAXPlatformForTests());
+  testing::UnitTest::GetInstance()->listeners().Append(
+      new AshTestSuiteInitializer());
 
   // Force software-gl. This is necessary for tests that trigger launching ash
   // in its own process
@@ -45,10 +72,6 @@ void AshTestSuite::Initialize() {
       ash::DIR_USER_DATA, user_data_dir_.GetPath(),
       /*is_absolute=*/true, /*create=*/false));
   ui::RegisterPathProvider();
-
-  // Force unittests to run using en-US so if we test against string output,
-  // it'll pass regardless of the system language.
-  base::i18n::SetICUDefaultLocale("en_US");
 
   LoadTestResources();
 

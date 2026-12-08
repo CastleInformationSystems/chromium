@@ -21,7 +21,6 @@
 #include "ash/shell.h"
 #include "ash/system/input_device_settings/input_device_settings_controller_impl.h"
 #include "base/command_line.h"
-#include "ui/accessibility/accessibility_features.h"
 #include "ui/aura/env.h"
 #include "ui/aura/window_tree_host.h"
 #include "ui/base/ui_base_features.h"
@@ -81,6 +80,21 @@ EventRewriterControllerImpl::~EventRewriterControllerImpl() {
       event_source->RemoveEventRewriter(rewriter.get());
     }
   }
+
+  accessibility_event_rewriter_ = nullptr;
+  disable_touchpad_event_rewriter_ = nullptr;
+  filter_keys_event_rewriter_ = nullptr;
+  peripheral_customization_event_rewriter_ = nullptr;
+  prerewritten_event_forwarder_ = nullptr;
+  keyboard_driven_event_rewriter_ = nullptr;
+  event_rewriter_ash_ = nullptr;
+  event_rewriter_ash_delegate_ = nullptr;
+
+  // explicit clearing due to rewriters_ dependent in reverse order, causing
+  // dangling pointers.
+  for (auto& rewriter : rewriters_) {
+    rewriter.reset();
+  }
 }
 
 void EventRewriterControllerImpl::Initialize(
@@ -125,15 +139,13 @@ void EventRewriterControllerImpl::Initialize(
   accessibility_event_rewriter_ = accessibility_event_rewriter.get();
 
   // EventRewriters are notified in the order they are added.
-  if (::features::IsAccessibilityDisableTouchpadEnabled()) {
-    std::unique_ptr<DisableTouchpadEventRewriter>
-        disable_touchpad_event_rewriter =
-            std::make_unique<DisableTouchpadEventRewriter>();
-    disable_touchpad_event_rewriter_ = disable_touchpad_event_rewriter.get();
-    // The DisableTouchpadEventRewriter needs to be notified first, as it
-    // should stop all touchpad events from propagating further into the system.
-    AddEventRewriter(std::move(disable_touchpad_event_rewriter));
-  }
+  std::unique_ptr<DisableTouchpadEventRewriter>
+      disable_touchpad_event_rewriter =
+          std::make_unique<DisableTouchpadEventRewriter>();
+  disable_touchpad_event_rewriter_ = disable_touchpad_event_rewriter.get();
+  // The DisableTouchpadEventRewriter needs to be notified first, as it
+  // should stop all touchpad events from propagating further into the system.
+  AddEventRewriter(std::move(disable_touchpad_event_rewriter));
 
   std::unique_ptr<FilterKeysEventRewriter> filter_keys_event_rewriter =
       std::make_unique<FilterKeysEventRewriter>();
@@ -154,12 +166,10 @@ void EventRewriterControllerImpl::Initialize(
   AddEventRewriter(std::move(keyboard_modifier_event_rewriter));
   // CapsLock event rewriter must come after modifier rewriting as it can effect
   // its result.
-  if (features::IsModifierSplitEnabled()) {
-    AddEventRewriter(std::make_unique<ui::CapsLockEventRewriter>(
-        ui::KeyboardLayoutEngineManager::GetKeyboardLayoutEngine(),
-        Shell::Get()->keyboard_capability(),
-        ash::input_method::InputMethodManager::Get()->GetImeKeyboard()));
-  }
+  AddEventRewriter(std::make_unique<ui::CapsLockEventRewriter>(
+      ui::KeyboardLayoutEngineManager::GetKeyboardLayoutEngine(),
+      Shell::Get()->keyboard_capability(),
+      ash::input_method::InputMethodManager::Get()->GetImeKeyboard()));
   AddEventRewriter(std::move(peripheral_customization_event_rewriter));
   AddEventRewriter(std::move(prerewritten_event_forwarder));
   // Accessibility rewriter is applied between modifier event rewriters and
@@ -170,9 +180,7 @@ void EventRewriterControllerImpl::Initialize(
   AddEventRewriter(std::move(accessibility_event_rewriter));
   AddEventRewriter(std::move(keyboard_driven_event_rewriter));
   AddEventRewriter(std::move(event_rewriter_ash));
-  if (features::IsModifierSplitEnabled()) {
-    AddEventRewriter(std::make_unique<ui::DiscardKeyEventRewriter>());
-  }
+  AddEventRewriter(std::make_unique<ui::DiscardKeyEventRewriter>());
 }
 
 void EventRewriterControllerImpl::AddEventRewriter(
@@ -219,15 +227,17 @@ void EventRewriterControllerImpl::SetSendMouseEvents(bool value) {
 
 void EventRewriterControllerImpl::ProcessPendingSpokenFeedbackEvent(
     unsigned int id,
-    bool propagate) {
-  accessibility_event_rewriter_->ProcessPendingSpokenFeedbackEvent(id,
-                                                                   propagate);
+    bool propagate,
+    int64_t session_id) {
+  accessibility_event_rewriter_->ProcessPendingSpokenFeedbackEvent(
+      id, propagate, session_id);
 }
 
 void EventRewriterControllerImpl::SetSpokenFeedbackMv3KeyHandlingEnabled(
-    bool enabled) {
+    bool enabled,
+    int64_t session_id) {
   accessibility_event_rewriter_->SetSpokenFeedbackMv3KeyHandlingEnabled(
-      enabled);
+      enabled, session_id);
 }
 
 void EventRewriterControllerImpl::SetAltDownRemappingEnabled(bool enabled) {

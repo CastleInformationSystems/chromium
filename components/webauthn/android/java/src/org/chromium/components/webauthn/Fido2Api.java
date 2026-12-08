@@ -41,6 +41,7 @@ import org.chromium.blink.mojom.UvmEntry;
 import org.chromium.build.annotations.Initializer;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
+import org.chromium.mojo.bindings.DeserializationException;
 import org.chromium.mojo_base.mojom.TimeDelta;
 
 import java.nio.ByteBuffer;
@@ -96,7 +97,7 @@ public final class Fido2Api {
     public interface Calls {
         /**
          * Serialize a browser's or an app's makeCredential request to a {@link Parcel}. Apps should
-         * not set {@param origin}.
+         * not set {@code origin}.
          *
          * @param options the options passed from the renderer.
          * @param origin the origin that the request should act as.
@@ -119,7 +120,7 @@ public final class Fido2Api {
 
         /**
          * Serialize a browser's or an app's getAssertion request to a {@link Parcel}. Apps should
-         * not set {@param origin}.
+         * not set {@code origin}.
          *
          * @param options the options passed from the renderer.
          * @param origin the origin that the request should act as.
@@ -678,11 +679,21 @@ public final class Fido2Api {
             parcel.writeByteArray(cred.id);
             writeLength(z, parcel);
 
-            int c = writeHeader(4, parcel);
-            parcel.writeInt(cred.transports.length);
+            // Filter out unsupported transports before serializing to avoid crashing/hanging
+            // GmsCore.
+            ArrayList<String> transportStrings = new ArrayList<>(cred.transports.length);
             for (int transport : cred.transports) {
+                String str = transportToString(transport);
+                if (str != null) {
+                    transportStrings.add(str);
+                }
+            }
+
+            int c = writeHeader(4, parcel);
+            parcel.writeInt(transportStrings.size());
+            for (String transportStr : transportStrings) {
                 z = startLength(parcel);
-                parcel.writeString(transportToString(transport));
+                parcel.writeString(transportStr);
                 writeLength(z, parcel);
             }
             writeLength(c, parcel);
@@ -777,10 +788,10 @@ public final class Fido2Api {
         }
     }
 
-    private static String transportToString(int transport) {
+    private static @Nullable String transportToString(int transport) {
         // This is the closest one can get to a static assert that no new enumeration values have
         // been added.
-        assert AuthenticatorTransport.MAX_VALUE == AuthenticatorTransport.INTERNAL;
+        assert AuthenticatorTransport.MAX_VALUE == AuthenticatorTransport.SMART_CARD;
 
         switch (transport) {
             case AuthenticatorTransport.NFC:
@@ -791,6 +802,13 @@ public final class Fido2Api {
                 return "internal";
             case AuthenticatorTransport.HYBRID:
                 return "cable";
+            case AuthenticatorTransport.SMART_CARD:
+                // This is a temporary workaround for crbug.com/555599813.
+                if (WebauthnFeatureMap.getInstance()
+                        .isEnabled(WebauthnFeatures.WEBAUTHN_FILTER_SMART_CARD_TRANSPORT)) {
+                    return null;
+                }
+                return "smart-card";
             case AuthenticatorTransport.USB:
             default:
                 return "usb";
@@ -862,7 +880,7 @@ public final class Fido2Api {
             length = parcel.readInt();
         }
 
-        return new Pair(tag, length);
+        return new Pair<>(tag, length);
     }
 
     /**
@@ -985,7 +1003,7 @@ public final class Fido2Api {
                     response =
                             MakeCredentialAuthenticatorResponse.deserialize(
                                     ByteBuffer.wrap(responseSerialized));
-                } catch (org.chromium.mojo.bindings.DeserializationException e) {
+                } catch (DeserializationException e) {
                     throw new IllegalArgumentException(e);
                 }
 
@@ -1027,7 +1045,7 @@ public final class Fido2Api {
                     response =
                             GetAssertionAuthenticatorResponse.deserialize(
                                     ByteBuffer.wrap(responseSerialized));
-                } catch (org.chromium.mojo.bindings.DeserializationException e) {
+                } catch (DeserializationException e) {
                     throw new IllegalArgumentException(e);
                 }
 
@@ -1136,6 +1154,8 @@ public final class Fido2Api {
                 pending[j++] = AuthenticatorTransport.HYBRID;
             } else if ("internal".equals(transport)) {
                 pending[j++] = AuthenticatorTransport.INTERNAL;
+            } else if ("smart-card".equals(transport)) {
+                pending[j++] = AuthenticatorTransport.SMART_CARD;
             }
         }
 
@@ -1213,7 +1233,7 @@ public final class Fido2Api {
         return response;
     }
 
-    private static Pair<Integer, String> parseErrorResponse(Parcel parcel)
+    private static Pair<Integer, @Nullable String> parseErrorResponse(Parcel parcel)
             throws IllegalArgumentException {
         Pair<Integer, Integer> header = readHeader(parcel);
         if (header.first != OBJECT_MAGIC) {
@@ -1254,7 +1274,7 @@ public final class Fido2Api {
         public boolean didCreateDiscoverableCredential;
         // prf contains an "enabled" flag and a bytestring that contains either
         // one or two 32-byte strings.
-        public @Nullable Pair<Boolean, byte[]> prf;
+        public @Nullable Pair<Boolean, byte @Nullable []> prf;
 
         @Nullable PrfValues getPrfResults() {
             if (prf == null || prf.second == null) {
@@ -1405,7 +1425,7 @@ public final class Fido2Api {
         return ret;
     }
 
-    private static Pair<Boolean, byte[]> parsePrfResponse(Parcel parcel)
+    private static Pair<Boolean, byte @Nullable []> parsePrfResponse(Parcel parcel)
             throws IllegalArgumentException {
         Pair<Integer, Integer> header = readHeader(parcel);
         if (header.first != OBJECT_MAGIC) {
@@ -1487,7 +1507,7 @@ public final class Fido2Api {
     /** AttestationObjectParts groups together the return values of |parseAttestationObject|. */
     public static final class AttestationObjectParts {
         @Initializer
-        @CalledByNative("AttestationObjectParts")
+        @CalledByNative
         void setAll(
                 byte[] authenticatorData,
                 byte[] spki,

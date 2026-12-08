@@ -2,6 +2,8 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+#include "chrome/browser/ui/views/autofill/payments/select_bnpl_issuer_dialog.h"
+
 #include <string>
 
 #include "base/logging.h"
@@ -9,8 +11,8 @@
 #include "base/test/mock_callback.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/autofill/payments/payments_view_factory.h"
+#include "chrome/browser/ui/tabs/tab_enums.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
-#include "chrome/browser/ui/views/autofill/payments/select_bnpl_issuer_dialog.h"
 #include "chrome/test/interaction/interactive_browser_test.h"
 #include "components/autofill/content/browser/test_autofill_client_injector.h"
 #include "components/autofill/content/browser/test_content_autofill_client.h"
@@ -20,7 +22,7 @@
 #include "components/autofill/core/browser/metrics/payments/bnpl_metrics.h"
 #include "components/autofill/core/browser/payments/bnpl_util.h"
 #include "components/autofill/core/browser/payments/constants.h"
-#include "components/autofill/core/browser/test_utils/autofill_test_utils.h"
+#include "components/autofill/core/browser/test_utils/autofill_test_util.h"
 #include "components/autofill/core/browser/ui/payments/select_bnpl_issuer_dialog_controller_impl.h"
 #include "components/autofill/core/common/autofill_payments_features.h"
 #include "components/prefs/pref_service.h"
@@ -56,9 +58,6 @@ class SelectBnplIssuerDialogInteractiveUiTest : public InteractiveBrowserTest {
       std::vector<BnplIssuerContext> issuer_contexts,
       bool has_seen_ai_terms = false) {
     return Steps(
-        ObserveState(
-            views::test::kCurrentFocusedViewId,
-            BrowserView::GetBrowserViewForBrowser(browser())->GetWidget()),
         Do([this, issuer_contexts, has_seen_ai_terms]() {
           ContentAutofillClient::FromWebContents(web_contents())
               ->GetPaymentsAutofillClient()
@@ -79,7 +78,7 @@ class SelectBnplIssuerDialogInteractiveUiTest : public InteractiveBrowserTest {
   }
 
   content::WebContents* web_contents() {
-    return browser()->tab_strip_model()->GetActiveWebContents();
+    return browser()->GetTabStripModel()->GetActiveWebContents();
   }
 
   base::MockRepeatingCallback<void(BnplIssuer)> accept_callback_;
@@ -172,14 +171,19 @@ IN_PROC_BROWSER_TEST_F(SelectBnplIssuerDialogInteractiveUiTest,
             ContentAutofillClient::FromWebContents(web_contents())
                 ->GetPaymentsAutofillClient()
                 ->GetBnplUiDelegate()
-                ->UpdateBnplIssuerDialogUi(
+                ->UpdateBnplIssuerUi(
                     {GetTestBnplIssuerContext(
                          IssuerId::kBnplAffirm,
                          BnplIssuerEligibilityForPage::kIsEligible),
                      GetTestBnplIssuerContext(
                          IssuerId::kBnplZip,
                          BnplIssuerEligibilityForPage::
-                             kNotEligibleIssuerDoesNotSupportMerchant)});
+                             kNotEligibleIssuerDoesNotSupportMerchant)},
+                    /*extracted_amount=*/100,
+                    /*is_amount_supported_by_any_issuer=*/true,
+                    /*app_locale=*/"en-US",
+                    /*selected_issuer_callback=*/base::DoNothing(),
+                    /*cancel_callback=*/base::DoNothing());
           }),
           // Verify the throbber is now hidden.
           WaitForHide(SelectBnplIssuerDialog::kThrobberId),
@@ -317,16 +321,7 @@ IN_PROC_BROWSER_TEST_F(SelectBnplIssuerDialogInteractiveUiTest, EscKeyPress) {
                BnplIssuerEligibilityForPage::
                    kNotEligibleIssuerDoesNotSupportMerchant)}),
       InAnyContext(
-// Dialogs are already in focus for Mac builds and focusing again causes a
-// button click.
-#if !BUILDFLAG(IS_MAC)
-          // Focus on an element in the dialog as the dialog's `kTopViewId`
-          // view can't be focused on with `RequestFocus()`.
-          WithView(views::DialogClientView::kCancelButtonElementId,
-                   [](views::View* view) { view->RequestFocus(); }),
-          WaitForState(views::test::kCurrentFocusedViewId,
-                       views::DialogClientView::kCancelButtonElementId),
-#endif
+          FocusElement(views::DialogClientView::kCancelButtonElementId),
           SendAccelerator(views::DialogClientView::kTopViewId,
                           ui::Accelerator(ui::VKEY_ESCAPE, ui::MODIFIER_NONE)),
           WaitForHide(views::DialogClientView::kTopViewId)));
@@ -419,7 +414,7 @@ IN_PROC_BROWSER_TEST_F(SelectBnplIssuerDialogInteractiveUiTest,
       InSameContext(WithView(
           SelectBnplIssuerDialog::kFootnoteViewId, [](views::View* view) {
             ASSERT_TRUE(view);
-            ASSERT_GT(view->children().size(), 0);
+            ASSERT_GT(view->children().size(), 0u);
             views::StyledLabel* styled_label =
                 views::AsViewClass<views::StyledLabel>(view->children()[0]);
             std::u16string bold_text = u"";
@@ -455,7 +450,7 @@ IN_PROC_BROWSER_TEST_F(SelectBnplIssuerDialogInteractiveUiTest,
       InSameContext(WithView(
           SelectBnplIssuerDialog::kFootnoteViewId, [](views::View* view) {
             ASSERT_TRUE(view);
-            ASSERT_GT(view->children().size(), 0);
+            ASSERT_GT(view->children().size(), 0u);
             views::StyledLabel* styled_label =
                 views::AsViewClass<views::StyledLabel>(view->children()[0]);
 
@@ -489,8 +484,8 @@ IN_PROC_BROWSER_TEST_F(SelectBnplIssuerDialogInteractiveUiTest,
 
       // Close the active tab.
       Do([this]() {
-        browser()->tab_strip_model()->CloseWebContentsAt(
-            browser()->tab_strip_model()->active_index(),
+        browser()->GetTabStripModel()->CloseWebContentsAt(
+            browser()->GetTabStripModel()->active_index(),
             TabCloseTypes::CLOSE_USER_GESTURE);
       }),
 

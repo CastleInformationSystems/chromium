@@ -3,32 +3,57 @@
 # found in the LICENSE file.
 """Codegen for calling Java methods from C++."""
 
+import json
+
 from codegen import convert_type
 from codegen import header_common
 import common
 import java_types
 
 
-_CPP_RESERVED_KEYWORDS = {
-    "alignas", "alignof", "and", "and_eq", "asm", "atomic_cancel",
-    "atomic_commit", "atomic_noexcept", "auto", "bitand", "bitor", "bool",
-    "break", "case", "catch", "char", "char16_t", "char32_t", "char8_t",
-    "class", "compl", "concept", "const", "const_cast", "consteval",
-    "constexpr", "constinit", "continue", "contract_assert", "co_await",
-    "co_return", "co_yield", "decltype", "default", "delete", "do", "double",
-    "dynamic_cast", "else", "enum", "explicit", "export", "extern", "false",
-    "final", "float", "for", "friend", "goto", "if", "import", "inline", "int",
-    "long", "module", "mutable", "namespace", "new", "noexcept", "not",
-    "not_eq", "nullptr", "operator", "or", "or_eq", "override", "post", "pre",
-    "private", "protected", "public", "reflexpr", "register",
-    "reinterpret_cast", "replaceable_if_eligible", "requires", "return",
-    "short", "signed", "sizeof", "static", "static_assert", "static_cast",
-    "struct", "switch", "synchronized", "template", "this", "thread_local",
-    "throw", "transaction_safe", "transaction_safe_dynamic",
-    "trivially_relocatable_if_eligible", "true", "try", "typedef", "typeid",
-    "typename", "union", "unsigned", "using", "virtual", "void", "volatile",
-    "wchar_t", "while", "xor", "xor_eq"
-}
+class _StringPool:
+  """Builds a sorted contiguous string pool with embedded null terminators."""
+
+  def __init__(self, name, num_bits, strings):
+    assert num_bits in (16, 32)
+    self.name = name
+    self._offsets = {}
+    self._strings = []
+    self._num_bits = num_bits
+
+    offset = 0
+    for s in sorted(set(strings)):
+      self._offsets[s] = offset
+      self._strings.append(s)
+      offset += len(s.encode('utf-8')) + 1
+
+    max_offset = 2**num_bits
+    if offset >= max_offset:
+      raise Exception(f'Overflow: {name} string pool size '
+                      f'({offset}) exceeds uint{num_bits}_t max ({max_offset})')
+
+  def offset_for(self, s):
+    return self._offsets[s]
+
+  def write_offsets_array(self, sb, keys):
+    name = self.name.replace('StringPool', 'Offsets')
+    assert name != self.name, name
+    offsets = self._offsets
+    sb(f'extern const uint{self._num_bits}_t {name}[{len(keys)}] = {{')
+    for key in keys:
+      sb(f'\n    {offsets[key]},')
+    sb('};\n')
+
+  def write_values(self, sb):
+    strings = self._strings
+    if not strings:
+      sb(f'extern const char {self.name}[] = "";\n')
+    else:
+      sb(f'extern const char {self.name}[] =')
+      for s in self._strings:
+        escaped = s.replace('\\', '\\\\').replace('"', '\\"')
+        sb(f'\n    "{escaped}\\0"')
+      sb(';\n')
 
 
 def _jni_field_function_name(field, is_setter):
@@ -42,31 +67,34 @@ def _jni_field_function_name(field, is_setter):
 
 
 def _field_id_accessor_name(java_class, field):
-  return f'{java_class.to_cpp()}_fieldId_{common.jni_mangle(field.name)}'
+  escaped_class = java_class.class_without_prefix.to_cpp()
+  return f'{escaped_class}_fieldId_{common.jni_mangle(field.name)}'
 
 
-def field_accessors(sb, java_class, fields):
-  for field in fields:
-    static_str = 'Static' if field.static else 'Instance'
-    field_id_type = f'jni_zero::internal::FieldID::TYPE_{static_str.upper()}'
-    accessor_name = _field_id_accessor_name(java_class, field)
+def field_accessor(sb, jni_class, field):
+  java_class = jni_class.java_class
+  static_str = 'Static' if field.static else 'Instance'
+  field_id_type = f'::jni_zero::internal::FieldID::TYPE_{static_str.upper()}'
+  accessor_name = _field_id_accessor_name(java_class, field)
 
-    sb(f'inline jfieldID {accessor_name}(JNIEnv* env) {{\n')
-    with sb.indent(2):
-      sb('static std::atomic<jfieldID> cached_field_id(nullptr);\n')
-      class_accessor = header_common.class_accessor_expression(java_class)
-      sb(f'jclass clazz = {class_accessor};\n')
-      sb('JNI_ZERO_DCHECK(clazz);\n')
-      with sb.statement():
-        sb(f'jni_zero::internal::InitializeFieldID<{field_id_type}>(env, clazz, '
-           f'"{field.name}", "{field.java_type.to_descriptor()}", '
-           f'&cached_field_id)')
-      sb('return cached_field_id.load(std::memory_order_relaxed);\n')
-    sb('}\n\n')
+  sb(f'inline jfieldID {accessor_name}(JNIEnv* env) {{\n')
+  with sb.indent(2):
+    sb('static std::atomic<jfieldID> cached_field_id(nullptr);\n')
+    class_accessor = header_common.class_accessor_expression(java_class)
+    sb(f'jclass clazz = {class_accessor};\n')
+    sb('JNI_ZERO_DCHECK(clazz);\n')
+    with sb.statement():
+      sb(f'::jni_zero::internal::InitializeFieldID<{field_id_type}>('
+         f'env, clazz, "{field.name}", "{field.java_type.to_descriptor()}", '
+         f'&cached_field_id)')
+    sb('return cached_field_id.load(std::memory_order_relaxed);\n')
+  sb('}\n\n')
 
 
 def _const_value(field):
   value = field.const_value
+  if field.java_type.is_string():
+    return json.dumps(value)
   if field.java_type == java_types.LONG:
     # C++ parser can't parse MIN_VALUE :P.
     if value == '-9223372036854775808':
@@ -92,156 +120,22 @@ def _const_value(field):
   return value
 
 
-def field_definition(sb, java_class, field):
-  static_str = 'Static' if field.static else 'Instance'
-  field_id_type = f'jni_zero::internal::FieldID::TYPE_{static_str.upper()}'
-  accessor_name = f'Java_{java_class.nested_name}_GetField_{field.name}'
-
-  # Getter
-  if field.is_system_class:
-    sb('[[maybe_unused]] ')
-  sb(f'static {_return_type_cpp_non_mirror(field.java_type)} {accessor_name}')
-  with sb.param_list() as plist:
-    plist.append('JNIEnv* env')
-    if not field.static:
-      plist.append('const jni_zero::JavaRef<jobject>& obj')
-
-  with sb.block(after='\n'):
-    if field.const_value is not None:
-      sb(f'return {_const_value(field)};\n')
-      return
-
-    if field.static:
-      class_accessor = header_common.class_accessor_expression(java_class)
-      sb(f'jclass clazz = {class_accessor};\n')
-      sb('JNI_ZERO_DCHECK(clazz);\n')
-      receiver = 'clazz'
-    else:
-      receiver = 'obj.obj()'
-
-    field_id_accessor = _field_id_accessor_name(java_class, field)
-    sb(f'jfieldID field_id = {field_id_accessor}(env);\n')
-    jni_func_name = _jni_field_function_name(field, False)
-    getter_part = f'env->{jni_func_name}({receiver}, field_id)'
-    if not (field.java_type.is_primitive() or field.java_type.converted_type):
-      jobject_type = field.java_type.to_cpp()
-      with sb.statement():
-        sb(f'return jni_zero::ScopedJavaLocalRef<{jobject_type}>::Adopt(env, '
-           f'static_cast<{jobject_type}>({getter_part}))')
-    else:
-      with sb.statement():
-        if field.java_type.converted_type:
-          sb('auto _ret = ')
-        else:
-          sb('return ')
-        sb(getter_part)
-      if field.java_type.converted_type:
-        with sb.statement():
-          sb('return ')
-          convert_type.from_jni_expression(sb,
-                                           '_ret',
-                                           field.java_type,
-                                           release_ref=True)
-
-  if not field.final:
-    accessor_name = f'Java_{java_class.nested_name}_SetField_{field.name}'
-    if field.is_system_class:
-      sb('[[maybe_unused]] ')
-    sb(f'static void {accessor_name}')
-    with sb.param_list() as plist:
-      plist.append('JNIEnv* env')
-      if not field.static:
-        plist.append('const jni_zero::JavaRef<jobject>& obj')
-      plist.append(f'{_param_type_cpp_non_mirror(field.java_type)} value')
-
-    with sb.block(after='\n'):
-      if field.static:
-        class_accessor = header_common.class_accessor_expression(java_class)
-        sb(f'jclass clazz = {class_accessor};\n')
-        sb('JNI_ZERO_DCHECK(clazz);\n')
-        receiver_arg = 'clazz'
-      else:
-        receiver_arg = 'obj.obj()'
-
-      param_rvalue = 'value'
-      if field.java_type.converted_type:
-        convert_type.to_jni_assignment(sb, 'converted_value', 'value',
-                                       field.java_type)
-        param_rvalue = 'converted_value'
-
-      if not field.java_type.is_primitive():
-        param_rvalue = f'{param_rvalue}.obj()'
-      elif field.java_type.primitive_name == 'int' and not field.java_type.converted_type:
-        param_rvalue = f'as_jint({param_rvalue})'
-
-      field_id_accessor = _field_id_accessor_name(java_class, field)
-      sb(f'jfieldID field_id = {field_id_accessor}(env);\n')
-      with sb.statement():
-        sb(f'env->{_jni_field_function_name(field, True)}({receiver_arg}, '
-           f'field_id, {param_rvalue})')
-
-
-def constants_enums(sb, java_class, constant_fields):
-  sb(f'enum Java_{java_class.name}_constant_fields {{\n')
-  with sb.indent(2):
-    for f in constant_fields:
-      sb(f'{f.name} = {f.const_value},\n')
-  sb('};\n\n')
-
-
 def _return_type_cpp_non_mirror(return_type):
+  if return_type.is_safe_pointer():
+    return return_type.to_backend_cpp_type()
   if ret := return_type.converted_type:
     return ret
   ret = return_type.to_cpp()
   if not return_type.is_primitive():
-    ret = f'jni_zero::ScopedJavaLocalRef<{ret}>'
+    ret = f'::jni_zero::ScopedJavaLocalRef<{ret}>'
   return ret
 
 
-def _return_type_cpp_mirror_self(cbn):
-  """
-  Try to make the return type to be ScopedJavaLocalRef<JMyClass> where MyClass
-  is the name of the Java class that this @CalledByNative method belongs to.
-  Fall back to the non mirror version of the method if unsuccessful.
-  Return True if successful, and return False if unsuccessful.
-  """
-  java_class_name = cbn.java_class.nested_name
-  returned_mirrored_class = f'jni_zero::ScopedJavaLocalRef<J{java_class_name}>'
-  if cbn.is_constructor:
-    return returned_mirrored_class, True
-  elif cbn.return_type.enable_mirror(cbn.java_class):
-    return returned_mirrored_class, True
-  else:
-    return _return_type_cpp_non_mirror(cbn.return_type), False
-
-
-def _return_type_cpp_mirror_others(cbn):
-  """
-  Try to make the return type to be ScopedJavaLocalRef<JMyClass> where MyClass
-  is the name of the Java class that this @CalledByNative method belongs to.
-  If unsuccessful, try to make the return type to be
-  ScopedJavaLocalRef<JReturnTypeClass> where ReturnTypeClass is the name of
-  the Java class of the return type in Java. If still unsuccessful,
-  fall back to the non mirror version of the method.
-  Return True if returned JReturnTypeClass, and return False otherwise.
-  """
-  java_class_name = cbn.java_class.nested_name
-  returned_mirrored_class = f'jni_zero::ScopedJavaLocalRef<J{java_class_name}>'
-  if cbn.is_constructor:
-    return returned_mirrored_class, False
-  elif cbn.return_type.enable_mirror(cbn.java_class):
-    return returned_mirrored_class, False
-  elif cbn.return_type.enable_mirror():
-    java_class_name = cbn.return_type.java_class.nested_name
-    cpp_class_namespace = cbn.return_type.java_class.package_with_colons
-    returned_mirrored_class = (f'jni_zero::ScopedJavaLocalRef'
-                               f'<::{cpp_class_namespace}::J{java_class_name}>')
-    return returned_mirrored_class, True
-  else:
-    return _return_type_cpp_non_mirror(cbn.return_type), False
-
-
 def _param_type_cpp_non_mirror(java_type):
+  if java_type.is_safe_pointer():
+    if java_type.class_without_prefix == java_types.JNI_UNIQUE_PTR_CLASS:
+      return f'{java_type.to_backend_cpp_type()}&&'
+    return java_type.to_backend_cpp_type()
   if type_str := java_type.converted_type:
     if java_type.is_primitive():
       return type_str
@@ -253,22 +147,47 @@ def _param_type_cpp_non_mirror(java_type):
     if ret == 'jint' or ret == 'int32_t':
       return 'JniIntWrapper'
     return ret
-  return f'const jni_zero::JavaRef<{ret}>&'
+  return f'const ::jni_zero::JavaRef<{ret}>&'
 
 
 def _param_type_cpp_mirror(java_type):
+  if java_type.is_safe_pointer():
+    return _param_type_cpp_non_mirror(java_type)
   if java_type.enable_mirror():
-    java_class_name = java_type.java_class.nested_name
-    cpp_class_namespace = java_type.java_class.package_with_colons
-    return (f'const jni_zero::JavaRef'
-            f'<::{cpp_class_namespace}::J{java_class_name}>&')
+    jobject_type = java_type.to_mirror_cpp()
+    return (f'const ::jni_zero::JavaRef<{jobject_type}>&')
   return _param_type_cpp_non_mirror(java_type)
 
 
-def _prep_param(sb, param):
+def _safe_pointer_creation_context(java_class, cbn, param):
+  class_name = java_class.class_without_prefix.full_name_with_dots
+  return (f'JNI_ZERO_SAFE_PTR_CONTEXT("passed to {class_name}#{cbn.name} '
+          f'parameter {param.name}")')
+
+
+def _prep_param(sb, java_class, cbn, param):
   """Returns the snippet to use for the parameter."""
   ret = param.cpp_name()
   java_type = param.java_type
+
+  if java_type.is_safe_pointer():
+    converted_name = f'converted_{param.name}'
+    context = _safe_pointer_creation_context(java_class, cbn, param)
+    if java_type.class_without_prefix == java_types.JNI_PTR_CLASS:
+      sb(f'::jni_zero::ScopedJavaLocalRef<jobject> {converted_name} = '
+         f'::jni_zero::internal::CreateJavaJniPtr(env, '
+         f'reinterpret_cast<jlong>({ret}));\n')
+    elif java_type.class_without_prefix == java_types.JNI_UNIQUE_PTR_CLASS:
+      sb(f'jlong {converted_name}_deleter = {ret}.deleter_address();\n')
+      sb(f'::jni_zero::ScopedJavaLocalRef<jobject> {converted_name} = '
+         f'::jni_zero::internal::CreateJavaJniUniquePtr(env, '
+         f'reinterpret_cast<jlong>({ret}.release()), {converted_name}_deleter, '
+         f'{context});\n')
+    elif java_type.class_without_prefix == java_types.JNI_RAW_PTR_CLASS:
+      sb(f'::jni_zero::ScopedJavaLocalRef<jobject> {converted_name} = '
+         f'::jni_zero::internal::CreateJavaJniRawPtr(env, '
+         f'reinterpret_cast<jlong>({ret}.get()), {context});\n')
+    return f'{converted_name}.obj()'
 
   if converted_type := java_type.converted_type:
     if not java_type.is_primitive():
@@ -297,177 +216,537 @@ def _jni_function_name(called_by_native):
   return f'Call{call}Method'
 
 
-def _sanitize_method_name(method_name_string):
-  """
-  Add the string 1 to the method name if it is a C++ reserved keyword.
-  This is necessary because some strings are reserved keywords in C++ but not
-  Java, so we need to ensure these strings are not used in generated C++ code.
-  """
-  if method_name_string in _CPP_RESERVED_KEYWORDS:
-    return method_name_string + '1'
-  else:
-    return method_name_string
+def index_decls(sb, jni_classes):
+  decls = []
+  for jni_class in jni_classes:
+    for cbn in jni_class.called_by_natives:
+      if not cbn.is_test_only:
+        index_var = (f'kCbnIdx_{cbn.muxed_name}')
+        decls.append(f'extern const uint16_t {index_var};\n')
+  if decls:
+    with sb.section('CalledByNative Indices'):
+      with sb.namespace('jni_zero::internal'):
+        for decl in decls:
+          sb(decl)
 
 
-def method_definition(sb, cbn):
+def registration_metadata(sb, sorted_classes, called_by_natives):
+  class_to_index = {c: idx for idx, c in enumerate(sorted_classes)}
+  class_names = [c.full_name for c in sorted_classes]
+  class_name_pool = _StringPool('kClassNameStringPool', 16, class_names)
+  method_name_pool = _StringPool('kMethodNameStringPool', 16,
+                                 (cbn.name for cbn in called_by_natives))
+  descriptor_pool = _StringPool('kDescriptorStringPool', 32,
+                                (cbn.signature.to_descriptor()
+                                 for cbn in called_by_natives))
+  cbn_details = []
+  if called_by_natives:
+    for cbn in called_by_natives:
+      cls_idx = class_to_index[cbn.java_class]
+      name_offset = method_name_pool.offset_for(cbn.name)
+      desc_offset = descriptor_pool.offset_for(cbn.signature.to_descriptor())
+      cbn_details.append((cls_idx, name_offset, desc_offset))
+
+  classes_count = len(sorted_classes)
+  called_by_native_count = len(called_by_natives)
+
+  with sb.namespace('jni_zero::internal'):
+    with sb.section('Class Index Definitions.'):
+      for idx, java_class in enumerate(sorted_classes):
+        index_var = f'kClassIdx_{java_class.class_without_prefix.to_cpp()}'
+        sb(f'extern const uint16_t {index_var} = {idx};\n')
+
+    with sb.section('CalledByNative Table and Indices.'):
+      for idx, cbn in enumerate(called_by_natives):
+        index_var = f'kCbnIdx_{cbn.muxed_name}'
+        sb(f'extern const uint16_t {index_var} = {idx};\n')
+
+    sb(f'std::atomic<jclass> cached_jclasses[{classes_count}];\n')
+    sb('std::atomic<jmethodID> '
+       f'cached_method_ids[{called_by_native_count}];\n\n')
+
+    class_name_pool.write_values(sb)
+    class_name_pool.write_offsets_array(sb, class_names)
+    sb('\n')
+
+    sb('extern const CalledByNativeDescriptor '
+       f'kCbnDescriptors[{called_by_native_count}] = {{\n')
+    with sb.indent(2):
+      for cls_idx, name_off, desc_off in cbn_details:
+        sb('CalledByNativeDescriptor{'
+           f'{cls_idx}, {name_off}, {desc_off}}},\n')
+    sb('};\n\n')
+
+    method_name_pool.write_values(sb)
+    sb('\n')
+
+    descriptor_pool.write_values(sb)
+    sb('\n')
+
+  weak_called_by_natives = [cbn for cbn in called_by_natives if cbn.is_weak]
+  if weak_called_by_natives:
+    with sb.section('Weak CalledByNative Overrides.'):
+      for cbn in weak_called_by_natives:
+        _overriding_method_definition(sb, cbn)
+
+
+def _raw_return_type(cbn):
+  return cbn.return_type.to_proxy().to_cpp()
+
+
+def _raw_params(cbn):
+  params = ['JNIEnv* env']
+  if not cbn.static:
+    params.append('jobject obj')
+  params.extend(f'{p.java_type.to_cpp()} {p.cpp_name()}'
+                for p in cbn.params.to_proxy())
+  return params
+
+
+def _call_context(sb, cbn, receiver_obj, *, is_muxing):
   java_class = cbn.java_class
-  java_class_name = cbn.java_class.nested_name
-  reciever_arg_is_class = cbn.static or cbn.is_constructor
-  if cbn.is_constructor:
-    return_type = cbn.java_class.as_type()
+  return_type = cbn.return_type
+  checked_str = 'false' if cbn.unchecked else 'true'
+  if cbn.static and not cbn.is_constructor:
+    method_id_type = 'TYPE_STATIC'
   else:
-    return_type = cbn.return_type
-  is_void = return_type.is_void()
-  return_type_cpp, returned_mirrored_class = _return_type_cpp_mirror_self(cbn)
+    method_id_type = 'TYPE_INSTANCE'
 
-  if cbn.is_system_class:
-    sb('[[maybe_unused]] ')
-  sb(f'static {return_type_cpp} ')
-  sb(f'Java_{java_class_name}_{cbn.method_id_function_name}')
+  if is_muxing:
+    index_var = f'kCbnIdx_{cbn.muxed_name}'
+    receiver_arg = 'call_context.clazz()' if cbn.static else receiver_obj
+    sb(f'::jni_zero::internal::JniJavaCallContext<{checked_str}> '
+       f'call_context;\n')
+    with sb.statement():
+      sb(f'call_context.InitMuxed<::jni_zero::MethodID::{method_id_type}>('
+         f'env, ::jni_zero::internal::{index_var})')
+    return receiver_arg
+
+  sb('static std::atomic<jmethodID> cached_method_id(nullptr);\n')
+  class_accessor = header_common.class_accessor_expression(java_class)
+  receiver_arg = 'clazz' if cbn.static else receiver_obj
+
+  sb(f'jclass clazz = {class_accessor};\n')
+  if return_type.is_void():
+    sb(f'CHECK_CLAZZ(env, {receiver_arg}, clazz);\n')
+  else:
+    default_value = return_type.to_cpp_default_value()
+    sb(f'CHECK_CLAZZ(env, {receiver_arg}, clazz, {default_value});\n')
+
+  sb(f'::jni_zero::internal::JniJavaCallContext<{checked_str}> '
+     f'call_context;\n')
+  with sb.statement():
+    sb(f'call_context.Init<::jni_zero::MethodID::{method_id_type}>')
+    sb.param_list([
+        'env', 'clazz', f'"{cbn.name}"', f'"{cbn.signature.to_descriptor()}"',
+        '&cached_method_id'
+    ])
+  return receiver_arg
+
+
+def _overriding_method_definition(sb, cbn):
+  java_class = cbn.java_class
+  raw_func_name = f'JniWeak_{cbn.muxed_name}'
+  raw_ret_type = _raw_return_type(cbn)
+
+  sb(f'JNI_ZERO_ALWAYS_INLINE {raw_ret_type} {raw_func_name}')
+  with sb.param_list() as plist:
+    plist.extend(_raw_params(cbn))
+
+  with sb.block(after='\n'):
+    receiver_arg = _call_context(sb, cbn, 'obj', is_muxing=True)
+
+    param_names = [p.cpp_name() for p in cbn.params]
+    call_args = [receiver_arg, 'call_context.method_id()'] + param_names
+
+    with sb.statement():
+      if cbn.is_constructor:
+        sb('return env->NewObject')
+        sb.param_list(call_args)
+      else:
+        if not cbn.return_type.is_void():
+          sb('return ')
+        sb(f'env->{_jni_function_name(cbn)}')
+        sb.param_list(call_args)
+
+
+def _weak_method_definition(sb, cbn):
+  raw_func_name = f'JniWeak_{cbn.muxed_name}'
+  raw_ret_type = _raw_return_type(cbn)
+
+  sb(f'[[gnu::weak]] inline {raw_ret_type} {raw_func_name}')
+  sb.param_list(_raw_params(cbn))
+
+  with sb.block(after='\n'):
+    receiver_arg = _call_context(sb, cbn, 'obj', is_muxing=False)
+    param_names = [p.cpp_name() for p in cbn.params]
+    call_args = [receiver_arg, 'call_context.method_id()'] + param_names
+
+    with sb.statement():
+      if cbn.is_constructor:
+        sb('return env->NewObject')
+        sb.param_list(call_args)
+      else:
+        if not cbn.return_type.is_void():
+          sb('return ')
+        sb(f'env->{_jni_function_name(cbn)}')
+        sb.param_list(call_args)
+
+
+def weak_muxed_methods(sb, jni_classes):
+  for jni_class in jni_classes:
+    for cbn in jni_class.called_by_natives:
+      if not cbn.is_test_only:
+        _weak_method_definition(sb, cbn)
+
+
+def method_definition(sb,
+                      jni_class,
+                      cbn,
+                      *,
+                      is_muxing=False,
+                      use_weak_called_by_natives=False,
+                      allow_unused=False):
+  if not is_muxing:
+    use_weak_called_by_natives = False
+  java_class = jni_class.java_class
+  return_type = cbn.return_type
+  is_void = return_type.is_void()
+  func_name = f'Java_{java_class.nested_name}_{cbn.method_id_function_name}'
+  return_type_cpp = _return_type_cpp_non_mirror(return_type)
+
+  if is_muxing:
+    sb(f'inline {return_type_cpp} ')
+  else:
+    if allow_unused or cbn.is_test_only:
+      sb('[[maybe_unused]] ')
+    sb(f'static {return_type_cpp} ')
+  sb(f'{func_name}')
   with sb.param_list() as plist:
     plist.append('JNIEnv* env')
-    if not reciever_arg_is_class:
-      plist.append('const jni_zero::JavaRef<jobject>& obj')
+    if not cbn.static:
+      plist.append('const ::jni_zero::JavaRef<jobject>& obj')
     plist.extend(f'{_param_type_cpp_non_mirror(p.java_type)} {p.cpp_name()}'
                  for p in cbn.params)
 
   with sb.block(after='\n'):
-    sb('static std::atomic<jmethodID> cached_method_id(nullptr);\n')
-    class_accessor = header_common.class_accessor_expression(java_class)
-    receiver_arg = 'clazz' if reciever_arg_is_class else 'obj.obj()'
+    if not use_weak_called_by_natives:
+      receiver_arg = _call_context(sb, cbn, 'obj.obj()', is_muxing=is_muxing)
 
-    sb(f'jclass clazz = {class_accessor};\n')
-    if is_void:
-      sb(f'CHECK_CLAZZ(env, {receiver_arg}, clazz);\n')
+    if use_weak_called_by_natives:
+      call_args = ['env']
+      if not cbn.static:
+        call_args.append('obj.obj()')
     else:
-      default_value = return_type.to_cpp_default_value()
-      sb(f'CHECK_CLAZZ(env, {receiver_arg}, clazz, {default_value});\n')
-
-    checked_str = 'false' if cbn.unchecked else 'true'
-    method_id_type = 'TYPE_STATIC' if cbn.static else 'TYPE_INSTANCE'
-    sb(f'jni_zero::internal::JniJavaCallContext<{checked_str}> call_context;\n')
-    with sb.statement():
-      sb(f'call_context.Init<jni_zero::MethodID::{method_id_type}>')
-      sb.param_list([
-          'env', 'clazz', f'"{cbn.name}"', f'"{cbn.signature.to_descriptor()}"',
-          '&cached_method_id'
-      ])
-
-    param_rvalues = [_prep_param(sb, p) for p in cbn.params]
+      call_args = [receiver_arg, 'call_context.method_id()']
+    call_args.extend(_prep_param(sb, java_class, cbn, p) for p in cbn.params)
 
     if not is_void:
       return_rvalue = '_ret'
-      sb(f'auto _ret = ')
+      sb('auto _ret = ')
 
     with sb.statement():
-      sb(f'env->{_jni_function_name(cbn)}')
-      sb.param_list([receiver_arg, 'call_context.method_id()'] + param_rvalues)
+      if use_weak_called_by_natives:
+        sb(f'::JniWeak_{cbn.muxed_name}')
+      else:
+        sb(f'env->{_jni_function_name(cbn)}')
+      sb.param_list(call_args)
 
-    if not is_void:
-      if return_type.is_primitive() or return_type.converted_type:
-        with sb.statement():
-          sb('return ')
-          if return_type.converted_type:
-            convert_type.from_jni_expression(sb,
-                                             return_rvalue,
-                                             return_type,
-                                             release_ref=True)
-          else:
-            sb(return_rvalue)
-        return
+    for p in cbn.params:
+      if (p.java_type.is_safe_pointer()
+          and p.java_type.class_without_prefix == java_types.JNI_PTR_CLASS):
+        converted_name = f'converted_{p.name}'
+        sb(f'::jni_zero::internal::ReleaseJavaJniPtr(env, {converted_name});\n')
 
+    if is_void:
+      return
+
+    if return_type.is_safe_pointer():
+      inner_type = return_type.generics[0]
+      inner_cpp = inner_type.converted_type or inner_type.to_backend_cpp_type()
+      raw = (f'reinterpret_cast<{inner_cpp}*>('
+             f'::jni_zero::internal::GetJavaJniPtrRawValue(env, '
+             f'::jni_zero::AdoptRef(env, {return_rvalue})))')
+      if return_type.class_without_prefix != java_types.JNI_PTR_CLASS:
+        raise ValueError(
+            f'{return_type.java_class.name} cannot be a @CalledByNative '
+            f'return type; this should have been rejected during parsing.')
+      with sb.statement():
+        sb(f'return {raw}')
+    elif return_type.is_primitive() or return_type.converted_type:
+      with sb.statement():
+        sb('return ')
+        if return_type.converted_type:
+          convert_type.from_jni_expression(sb,
+                                           return_rvalue,
+                                           return_type,
+                                           release_ref=True)
+        else:
+          sb(return_rvalue)
+    else:
       jobject_type = return_type.to_cpp()
       if jobject_type != 'jobject':
         return_rvalue = '_ret2'
         sb(f'{jobject_type} _ret2 = static_cast<{jobject_type}>(_ret);\n')
 
-      if returned_mirrored_class:
-        sb(f'auto _ret3 = static_cast<J{java_class_name}>({return_rvalue});\n')
-        return_rvalue = '_ret3'
-        jobject_type = f'J{java_class_name}'
-
       with sb.statement():
-        sb(f'return jni_zero::ScopedJavaLocalRef<{jobject_type}>::Adopt(env, '
-           f'{return_rvalue})')
+        sb(f'return ::jni_zero::ScopedJavaLocalRef<{jobject_type}>::'
+           f'Adopt(env, {return_rvalue})')
 
 
-def mirrored_cpp_class_lazy_definition(sb,
-                                       java_class,
-                                       using_jni_namespace=False,
-                                       jni_namespace=None):
-  java_class_name = java_class.nested_name
-  cpp_class_superclass = java_types.CPP_TYPE_BY_JAVA_TYPE.get(
-      java_class.full_name_with_slashes, 'jobject')
-  cpp_class_namespace = java_class.package_with_colons
-  macro_name = (f'_JNI_ZERO_{cpp_class_namespace.replace("::", "_")}'
-                f'_J{java_class_name}_DEFINED')
-
-  sb(f'#ifndef {macro_name}\n')
-  with sb.namespace(cpp_class_namespace, skip_newline=True):
-    sb(f'class _J{java_class_name} : public _{cpp_class_superclass} {{}};\n')
-    sb(f'using J{java_class_name} = _J{java_class_name}*;\n')
-  sb(f'#define {macro_name}\n')
-  sb('#endif\n')
-  sb('\n')
-
-  if using_jni_namespace:
-    with sb.namespace(jni_namespace):
-      sb(f'using J{java_class_name} = ')
-      sb(f'::{cpp_class_namespace}::J{java_class_name};\n')
-      sb(f'using J{java_class_name}Class = ')
-      sb(f'::jni_zero::internal::_CalledByNatives<J{java_class_name}>;\n')
-    sb('\n')
+def _gen_t_names(generics):
+  if not generics:
+    return '', ''
+  if isinstance(generics, java_types.JavaTypeParamList):
+    names = [p.name for p in generics]
+  elif len(generics) == 1:
+    names = ('T', )
+  else:
+    names = [f'T{n}' for n in range(1, len(generics) + 1)]
+  typename_list = ', '.join(f'typename {t}' for t in names)
+  template_arglist = '<' + ', '.join(names) + '>'
+  template_decl = f'template <{typename_list}>\n'
+  return template_decl, template_arglist
 
 
-def mirrored_cpp_class_actual_implementation(sb, java_class, called_by_natives):
-  java_class_name = java_class.nested_name
-  sb('template<>\n')
-  sb(f'class _CalledByNatives<J{java_class_name}>')
+def _global_class_alias(sb, namespace, name):
+  with sb.ifndef(f'_JNI_ZERO_{name}_DEFINED'):
+    sb(f'using ::{namespace}::{name};\n')
+
+
+def jobject_subclass_definition(sb, java_type):
+  # Don't generated mirror classes for JObject / JThrowable / JString.
+  # Use jobject / jthrowable / jstring directly.
+  if not java_type.enable_mirror():
+    return
+  java_class = java_type.java_class
+  jobject_name = java_class.jobject_name
+  package_with_underscores = java_class.package_with_underscores
+  definition_macro_name = (
+      f'_JNI_ZERO_{package_with_underscores}_{jobject_name}_DEFINED')
+
+  template_decl, template_arglist = _gen_t_names(java_type.generics)
+  with sb.ifndef(definition_macro_name):
+    with sb.namespace(java_class.mirror_namespace, skip_newline=True):
+      sb(template_decl.replace('typename', '::jni_zero::internal::IsJobject'))
+      sb(f'class _{jobject_name} : public _jobject {{}};\n')
+
+      sb(template_decl)
+      sb(f'using {jobject_name} = _{jobject_name}{template_arglist}*;\n')
+
+  # Alias type into the global namespace.
+  _global_class_alias(sb, java_class.mirror_namespace, jobject_name)
+
+
+def called_by_natives_alias(sb, jni_class):
+  java_class = jni_class.java_class
+  name = f'{java_class.name_with_underscores}Jni'
+  template_arglist = ''
+  if jni_class.type_params:
+    template_arglist = '<%s>' % ', '.join('jobject'
+                                          for p in jni_class.type_params)
+  qualified_name = java_class.to_mirror_cpp() + template_arglist
+  # Create the alias in the pacakge namespace.
+  with sb.namespace(java_class.mirror_namespace, skip_newline=True):
+    sb(f'using {name} = '
+       f'::jni_zero_internal::_CalledByNativesStatics<{qualified_name}>;\n')
+
+  # Alias type into the global namespace.
+  _global_class_alias(sb, java_class.mirror_namespace, name)
+
+
+def called_by_natives_specialization(sb, jni_class, *, is_static):
+  java_class = jni_class.java_class
+  java_type = jni_class.java_type
+  # Static methods in java classes do not use class type params.
+  type_params = () if is_static else jni_class.type_params
+  template_decl, template_arglist = _gen_t_names(type_params)
+  if template_arglist:
+    sb(template_decl)
+  else:
+    sb('template<>\n')
+
+  if is_static and jni_class.type_params:
+    template_arglist = '<%s>' % ', '.join('jobject'
+                                          for p in jni_class.type_params)
+
+  qualified = java_class.to_mirror_cpp() + template_arglist
+  class_suffix = 'Statics' if is_static else ''
+  sb(f'class _CalledByNatives{class_suffix}<{qualified}>')
   with sb.block(after=';'):
     sb('public:\n')
-    for cbn in called_by_natives:
-      mirrored_cpp_method(sb, cbn)
-      sb('\n')
+    for f in jni_class.fields:
+      if f.static == is_static and f.const_value is not None:
+        if f.java_type.is_string():
+          sb(f'static inline constexpr char {f.name}[] = {_const_value(f)};\n')
+        else:
+          sb(f'static inline constexpr {f.java_type.to_cpp()} '
+             f'{f.name} = {_const_value(f)};\n')
+    for f in jni_class.fields:
+      if f.static == is_static:
+        _mirrored_field_getter(sb, java_type, f)
+        if not f.final:
+          _mirrored_field_setter(sb, java_type, f)
+    for cbn in jni_class.called_by_natives:
+      if cbn.static == is_static:
+        _mirrored_cpp_function(sb, java_type, cbn)
+        sb('\n')
   sb('\n')
 
 
-def mirrored_cpp_method(sb, cbn):
-  java_class_name = cbn.java_class.nested_name
-  is_static = cbn.static or cbn.is_constructor
-  method_name_cpp = _sanitize_method_name(cbn.method_id_function_name)
-  return_type_cpp, returned_mirrored_class = _return_type_cpp_mirror_others(cbn)
+def _mirrored_field_getter(sb, java_type, field):
+  jobject_type = java_type.to_mirror_cpp()
+  java_class = java_type.java_class
+  if field.java_type.enable_mirror():
+    return_jobject_type = field.java_type.to_mirror_cpp()
+    return_type_cpp = f'::jni_zero::ScopedJavaLocalRef<{return_jobject_type}>'
+  else:
+    return_jobject_type = field.java_type.to_cpp()
+    return_type_cpp = _return_type_cpp_non_mirror(field.java_type)
 
-  if is_static:
+  if field.static:
     sb('static ')
-  sb(f'{return_type_cpp} {method_name_cpp}')
+
+  sb(f'{return_type_cpp} Get_{field.name}(JNIEnv* env)')
+  if not field.static:
+    sb(' const')
+
+  with sb.block():
+    if field.const_value is not None and field.java_type.is_primitive():
+      sb(f'return {_const_value(field)};\n')
+      return
+
+    if field.static:
+      class_accessor = header_common.class_accessor_expression(java_class)
+      sb(f'jclass clazz = {class_accessor};\n')
+      sb('JNI_ZERO_DCHECK(clazz);\n')
+      receiver = 'clazz'
+    else:
+      sb('auto this_obj = reinterpret_cast')
+      sb(f'<const ::jni_zero::JavaRef<{jobject_type}>*>(this);\n')
+      receiver = 'this_obj->obj()'
+
+    field_id_accessor = _field_id_accessor_name(java_class, field)
+    sb(f'jfieldID field_id = {field_id_accessor}(env);\n')
+    jni_func_name = _jni_field_function_name(field, False)
+    getter_part = f'env->{jni_func_name}({receiver}, field_id)'
+
+    with sb.statement():
+      sb('return ')
+      if field.java_type.converted_type:
+        convert_type.from_jni_expression(sb,
+                                         getter_part,
+                                         field.java_type,
+                                         release_ref=True)
+        return
+      if field.java_type.is_primitive():
+        sb(getter_part)
+        return
+
+      sb(f'::jni_zero::ScopedJavaLocalRef<>::Adopt(env, {getter_part})')
+      if return_jobject_type != 'jobject':
+        template_keyword = 'template ' if java_type.generics else ''
+        sb(f'\n    .{template_keyword}As<{return_jobject_type}>()')
+
+
+def _mirrored_field_setter(sb, java_type, field):
+  jobject_type = java_type.to_mirror_cpp()
+  java_class = java_type.java_class
+  param_type = _param_type_cpp_mirror(field.java_type)
+  if field.static:
+    sb('static ')
+
+  sb(f'void Set_{field.name}(JNIEnv* env, {param_type} value)')
+  if not field.static:
+    sb(' const')
+
+  with sb.block():
+    if field.static:
+      class_accessor = header_common.class_accessor_expression(java_class)
+      sb(f'jclass clazz = {class_accessor};\n')
+      sb('JNI_ZERO_DCHECK(clazz);\n')
+      receiver_arg = 'clazz'
+    else:
+      sb('auto this_obj = reinterpret_cast')
+      sb(f'<const ::jni_zero::JavaRef<{jobject_type}>*>(this);\n')
+      receiver_arg = 'this_obj->obj()'
+
+    param_rvalue = 'value'
+    if field.java_type.converted_type:
+      if not field.java_type.is_primitive():
+        param_rvalue = f'std::move({param_rvalue})'
+      convert_type.to_jni_assignment(sb, 'converted_value', param_rvalue,
+                                     field.java_type)
+      param_rvalue = 'converted_value'
+
+    if not field.java_type.is_primitive():
+      param_rvalue = f'{param_rvalue}.obj()'
+    elif (field.java_type.primitive_name == 'int'
+          and not field.java_type.converted_type):
+      param_rvalue = f'as_jint({param_rvalue})'
+
+    field_id_accessor = _field_id_accessor_name(java_class, field)
+    sb(f'jfieldID field_id = {field_id_accessor}(env);\n')
+    with sb.statement():
+      sb(f'env->{_jni_field_function_name(field, True)}({receiver_arg}, '
+         f'field_id, {param_rvalue})')
+
+
+def _mirrored_cpp_function(sb, java_type, cbn):
+  jobject_type = java_type.to_mirror_cpp()
+
+  template_decl, _ = _gen_t_names(cbn.type_params)
+  sb(template_decl)
+
+  if cbn.is_constructor:
+    return_jobject_type = jobject_type
+    return_type_cpp = f'::jni_zero::ScopedJavaLocalRef<{return_jobject_type}>'
+  elif cbn.return_type.enable_mirror():
+    return_jobject_type = cbn.return_type.to_mirror_cpp()
+    return_type_cpp = f'::jni_zero::ScopedJavaLocalRef<{return_jobject_type}>'
+  else:
+    return_jobject_type = None
+    return_type_cpp = _return_type_cpp_non_mirror(cbn.return_type)
+
+  if cbn.static:
+    sb('static ')
+  sb(f'{return_type_cpp} {cbn.mirrored_function_name}')
   with sb.param_list() as plist:
     plist.append('JNIEnv* env')
     plist.extend(f'{_param_type_cpp_mirror(p.java_type)} {p.cpp_name()}'
                  for p in cbn.params)
-  if not is_static:
+  if not cbn.static:
     sb(' const')
 
   with sb.block():
-    if not is_static:
+    if not cbn.static:
       sb('auto this_obj = reinterpret_cast')
-      sb(f'<const JavaRef<J{java_class_name}>*>(this);\n')
+      sb(f'<const ::jni_zero::JavaRef<{jobject_type}>*>(this);\n')
 
     with sb.statement():
-      sb('return ')
+      if not cbn.return_type.is_void():
+        sb('return ')
+      java_class_name = java_type.java_class.nested_name
       sb(f'Java_{java_class_name}_{cbn.method_id_function_name}')
       with sb.param_list() as plist:
         plist.append('env')
-        if not is_static:
+        if not cbn.static:
           plist.append('*this_obj')
         for p in cbn.params:
           expr = p.cpp_name()
-          if java_type := p.java_type.converted_type:
+          if p.java_type.is_safe_pointer():
+            # JniPtr (T*) and JniRawPtr are trivially copyable and passed by
+            # value; only JniUniquePtr is move-only (&&) and needs std::move().
+            if (p.java_type.class_without_prefix ==
+                    java_types.JNI_UNIQUE_PTR_CLASS):
+              expr = f'std::move({expr})'
+          elif p.java_type.converted_type:
             if not p.java_type.is_primitive():
               expr = f'std::move({expr})'
           plist.append(expr)
-      if returned_mirrored_class:
-        return_type_java_class_name = cbn.return_type.java_class.nested_name
-        return_type_namespace = cbn.return_type.java_class.package_with_colons
-        return_type_mirrored_class = (f'::{return_type_namespace}'
-                                      f'::J{return_type_java_class_name}')
-        sb(f'\n    .As<{return_type_mirrored_class}>()')
+
+      if return_jobject_type:
+        template_keyword = ''
+        if cbn.type_params or java_type.generics:
+          template_keyword = 'template '
+        sb(f'\n    .{template_keyword}As<{return_jobject_type}>()')

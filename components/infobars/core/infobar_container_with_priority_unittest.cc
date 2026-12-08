@@ -11,15 +11,14 @@
 #include "base/memory/raw_ptr.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/test/metrics/histogram_tester.h"
-#include "base/test/scoped_feature_list.h"
 #include "base/test/task_environment.h"
-#include "components/infobars/core/features.h"
 #include "components/infobars/core/infobar.h"
 #include "components/infobars/core/infobar_delegate.h"
 #include "components/infobars/core/infobar_manager.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "third_party/skia/include/core/SkColor.h"
+#include "ui/base/mojom/window_open_disposition.mojom.h"
 #include "url/gurl.h"
 
 namespace infobars {
@@ -29,21 +28,29 @@ class PriorityDelegate : public InfoBarDelegate {
  public:
   explicit PriorityDelegate(
       InfobarPriority priority,
-      InfoBarIdentifier id = ALTERNATE_NAV_INFOBAR_DELEGATE)
-      : priority_(priority), id_(id) {}
+      InfoBarIdentifier id = ALTERNATE_NAV_INFOBAR_DELEGATE,
+      bool closeable = true)
+      : priority_(priority), id_(id), closeable_(closeable) {}
   ~PriorityDelegate() override = default;
 
+  // When true, this delegate reports every other delegate as its equal, to
+  // exercise the duplicate-detection paths.
+  void set_equals_everything(bool value) { equals_everything_ = value; }
+
   bool EqualsDelegate(InfoBarDelegate* /*delegate*/) const override {
-    return false;
+    return equals_everything_;
   }
 
   InfoBarIdentifier GetIdentifier() const override { return id_; }
   bool ShouldExpire(const NavigationDetails&) const override { return false; }
   InfobarPriority GetPriority() const override { return priority_; }
+  bool IsCloseable() const override { return closeable_; }
 
  private:
   InfobarPriority priority_;
   InfoBarIdentifier id_;
+  bool closeable_;
+  bool equals_everything_ = false;
 };
 
 class TestInfoBar : public InfoBar {
@@ -73,9 +80,22 @@ class TestPriorityContainer : public InfoBarContainerWithPriority {
       : InfoBarContainerWithPriority(delegate) {}
   ~TestPriorityContainer() override = default;
 
+  void SetTestingCaps(size_t critical_cap, size_t default_cap, size_t low_cap) {
+    use_testing_caps_ = true;
+    critical_cap_ = critical_cap;
+    default_cap_ = default_cap;
+    low_cap_ = low_cap;
+  }
+
   size_t add_calls() const { return add_calls_; }
   size_t remove_calls() const { return remove_calls_; }
   size_t visible_count() const { return visible_infobars_.size(); }
+
+  // Every pending-count value reported through
+  // PlatformSpecificPendingInfoBarCountChanged(), in order.
+  const std::vector<size_t>& pending_count_notifications() const {
+    return pending_count_notifications_;
+  }
 
   bool IsCurrentlyVisible(const InfoBar* infobar) const {
     return std::ranges::contains(visible_infobars_, infobar);
@@ -96,10 +116,34 @@ class TestPriorityContainer : public InfoBarContainerWithPriority {
     }
   }
 
+  void PlatformSpecificPendingInfoBarCountChanged(size_t count) override {
+    pending_count_notifications_.push_back(count);
+  }
+
+  size_t GetInfoBarPriorityCapFor(
+      InfoBarDelegate::InfobarPriority priority) const override {
+    if (use_testing_caps_) {
+      switch (priority) {
+        case InfoBarDelegate::InfobarPriority::kCriticalSecurity:
+          return critical_cap_;
+        case InfoBarDelegate::InfobarPriority::kDefault:
+          return default_cap_;
+        case InfoBarDelegate::InfobarPriority::kLow:
+          return low_cap_;
+      }
+    }
+    return InfoBarContainerWithPriority::GetInfoBarPriorityCapFor(priority);
+  }
+
  private:
   size_t add_calls_ = 0;
   size_t remove_calls_ = 0;
   std::vector<raw_ptr<InfoBar>> visible_infobars_;
+  std::vector<size_t> pending_count_notifications_;
+  bool use_testing_caps_ = false;
+  size_t critical_cap_ = 0;
+  size_t default_cap_ = 0;
+  size_t low_cap_ = 0;
 };
 
 class TestManager : public InfoBarManager {
@@ -108,7 +152,9 @@ class TestManager : public InfoBarManager {
   ~TestManager() override = default;
 
   int GetActiveEntryID() override { return 0; }
-  void OpenURL(const GURL&, WindowOpenDisposition) override {}
+  void OpenURL(const GURL&,
+               ui::mojom::WindowOpenDisposition,
+               const std::string&) override {}
 
   using InfoBarManager::AddInfoBar;
   using InfoBarManager::RemoveInfoBar;
@@ -122,16 +168,13 @@ static TestInfoBar* AddInfoBar(TestManager* test_manager,
           std::make_unique<PriorityDelegate>(priority))));
 }
 
-static void EnableWithCaps(base::test::ScopedFeatureList& feature_list,
-                           int critical_cap,
-                           int default_cap,
-                           int low_cap) {
-  feature_list.InitAndEnableFeatureWithParameters(
-      features::kInfobarPrioritization,
-      {{features::kMaxVisibleCritical.name, base::NumberToString(critical_cap)},
-       {features::kMaxVisibleDefault.name, base::NumberToString(default_cap)},
-       {features::kMaxVisibleLow.name, base::NumberToString(low_cap)},
-       {features::kMaxLowQueued.name, "3"}});
+static TestInfoBar* AddNonCloseableInfoBar(
+    TestManager* test_manager,
+    InfoBarDelegate::InfobarPriority priority) {
+  return static_cast<TestInfoBar*>(test_manager->AddInfoBar(
+      std::make_unique<TestInfoBar>(std::make_unique<PriorityDelegate>(
+          priority, InfoBarDelegate::LOCAL_TEST_POLICIES_APPLIED_INFOBAR,
+          /*closeable=*/false))));
 }
 
 class InfoBarContainerWithPriorityTest : public testing::Test {
@@ -143,9 +186,6 @@ class InfoBarContainerWithPriorityTest : public testing::Test {
 };
 
 TEST_F(InfoBarContainerWithPriorityTest, DefaultIsSingleVisibleThenFIFO) {
-  base::test::ScopedFeatureList feature_list;
-  EnableWithCaps(feature_list, /*critical_cap=*/2, /*default_cap=*/1,
-                 /*low_cap=*/1);
 
   TestPriorityContainer container(&delegate_);
   TestManager manager;
@@ -178,9 +218,6 @@ TEST_F(InfoBarContainerWithPriorityTest, DefaultIsSingleVisibleThenFIFO) {
 
 TEST_F(InfoBarContainerWithPriorityTest,
        LowQueuedWhileDefaultVisibleOrPending) {
-  base::test::ScopedFeatureList feature_list;
-  EnableWithCaps(feature_list, /*critical_cap=*/2, /*default_cap=*/1,
-                 /*low_cap=*/1);
 
   TestPriorityContainer container(&delegate_);
   TestManager manager;
@@ -208,9 +245,6 @@ TEST_F(InfoBarContainerWithPriorityTest,
 }
 
 TEST_F(InfoBarContainerWithPriorityTest, QueueOrderingFIFOWithinPriority) {
-  base::test::ScopedFeatureList feature_list;
-  EnableWithCaps(feature_list, /*critical_cap=*/2, /*default_cap=*/1,
-                 /*low_cap=*/1);
 
   TestPriorityContainer container(&delegate_);
   TestManager manager;
@@ -239,9 +273,6 @@ TEST_F(InfoBarContainerWithPriorityTest, QueueOrderingFIFOWithinPriority) {
 }
 
 TEST_F(InfoBarContainerWithPriorityTest, CriticalStacksUpToCap) {
-  base::test::ScopedFeatureList feature_list;
-  EnableWithCaps(feature_list, /*critical_cap=*/2, /*default_cap=*/1,
-                 /*low_cap=*/1);
 
   TestPriorityContainer container(&delegate_);
   TestManager manager;
@@ -270,9 +301,6 @@ TEST_F(InfoBarContainerWithPriorityTest, CriticalStacksUpToCap) {
 
 TEST_F(InfoBarContainerWithPriorityTest,
        DefaultDoesNotSurfaceWhileCriticalVisibleOrQueued) {
-  base::test::ScopedFeatureList feature_list;
-  EnableWithCaps(feature_list, /*critical_cap=*/2, /*default_cap=*/1,
-                 /*low_cap=*/1);
 
   TestPriorityContainer container(&delegate_);
   TestManager manager;
@@ -308,9 +336,6 @@ TEST_F(InfoBarContainerWithPriorityTest,
 }
 
 TEST_F(InfoBarContainerWithPriorityTest, QueuedInfoBarsArePromotedInFIFOOrder) {
-  base::test::ScopedFeatureList feature_list;
-  EnableWithCaps(feature_list, /*critical_cap=*/2, /*default_cap=*/1,
-                 /*low_cap=*/1);
 
   TestPriorityContainer container(&delegate_);
   TestManager manager;
@@ -341,11 +366,9 @@ TEST_F(InfoBarContainerWithPriorityTest, QueuedInfoBarsArePromotedInFIFOOrder) {
 }
 
 TEST_F(InfoBarContainerWithPriorityTest, CriticalCapOne) {
-  base::test::ScopedFeatureList feature_list;
-  EnableWithCaps(feature_list, /*critical_cap=*/1, /*default_cap=*/1,
-                 /*low_cap=*/1);
-
   TestPriorityContainer container(&delegate_);
+  container.SetTestingCaps(/*critical_cap=*/1, /*default_cap=*/1,
+                           /*low_cap=*/1);
   TestManager manager;
   container.ChangeInfoBarManager(&manager);
 
@@ -365,9 +388,6 @@ TEST_F(InfoBarContainerWithPriorityTest, CriticalCapOne) {
 }
 
 TEST_F(InfoBarContainerWithPriorityTest, LowNeverSurfacesAheadOfQueuedDefault) {
-  base::test::ScopedFeatureList feature_list;
-  EnableWithCaps(feature_list, /*critical_cap=*/2, /*default_cap=*/1,
-                 /*low_cap=*/1);
 
   TestPriorityContainer container(&delegate_);
   TestManager manager;
@@ -397,9 +417,6 @@ TEST_F(InfoBarContainerWithPriorityTest, LowNeverSurfacesAheadOfQueuedDefault) {
 }
 
 TEST_F(InfoBarContainerWithPriorityTest, UmaQueueSizeRecorded) {
-  base::test::ScopedFeatureList feature_list;
-  EnableWithCaps(feature_list, /*critical_cap=*/2, /*default_cap=*/1,
-                 /*low_cap=*/1);
 
   TestPriorityContainer container(&delegate_);
   TestManager manager;
@@ -435,9 +452,6 @@ TEST_F(InfoBarContainerWithPriorityTest, UmaQueueSizeRecorded) {
 }
 
 TEST_F(InfoBarContainerWithPriorityTest, ReplaceDoesNotPromoteFromQueue) {
-  base::test::ScopedFeatureList feature_list;
-  EnableWithCaps(feature_list, /*critical_cap=*/1, /*default_cap=*/1,
-                 /*low_cap=*/1);
 
   TestPriorityContainer container(&delegate_);
   TestManager manager;
@@ -474,9 +488,6 @@ TEST_F(InfoBarContainerWithPriorityTest, ReplaceDoesNotPromoteFromQueue) {
 }
 
 TEST_F(InfoBarContainerWithPriorityTest, UmaWaitTimeRecorded) {
-  base::test::ScopedFeatureList feature_list;
-  EnableWithCaps(feature_list, /*critical_cap=*/1, /*default_cap=*/1,
-                 /*low_cap=*/1);
 
   TestPriorityContainer container(&delegate_);
   TestManager manager;
@@ -514,9 +525,6 @@ TEST_F(InfoBarContainerWithPriorityTest, UmaWaitTimeRecorded) {
 }
 
 TEST_F(InfoBarContainerWithPriorityTest, UmaStarvedCountRecorded) {
-  base::test::ScopedFeatureList feature_list;
-  EnableWithCaps(feature_list, /*critical_cap=*/1, /*default_cap=*/1,
-                 /*low_cap=*/1);
 
   TestPriorityContainer container(&delegate_);
   TestManager manager;
@@ -542,10 +550,164 @@ TEST_F(InfoBarContainerWithPriorityTest, UmaStarvedCountRecorded) {
       InfoBarDelegate::ALTERNATE_NAV_INFOBAR_DELEGATE, 3);
 }
 
+TEST_F(InfoBarContainerWithPriorityTest, PendingCountNotifiedOnQueueChanges) {
+  TestPriorityContainer container(&delegate_);
+  TestManager manager;
+  container.ChangeInfoBarManager(&manager);
+
+  EXPECT_EQ(0u, container.PendingInfoBarCount());
+  EXPECT_TRUE(container.pending_count_notifications().empty());
+
+  // The first default infobar is shown directly; the queue stays empty.
+  auto* default_infobar_1 =
+      AddInfoBar(&manager, InfoBarDelegate::InfobarPriority::kDefault);
+  EXPECT_TRUE(container.pending_count_notifications().empty());
+
+  // The next two are queued, notifying counts 1 and 2.
+  auto* default_infobar_2 =
+      AddInfoBar(&manager, InfoBarDelegate::InfobarPriority::kDefault);
+  auto* default_infobar_3 =
+      AddInfoBar(&manager, InfoBarDelegate::InfobarPriority::kDefault);
+  EXPECT_EQ(2u, container.PendingInfoBarCount());
+  EXPECT_EQ((std::vector<size_t>{1u, 2u}),
+            container.pending_count_notifications());
+
+  // Removing the visible infobar promotes one from the queue.
+  manager.RemoveInfoBar(default_infobar_1);
+  EXPECT_EQ((std::vector<size_t>{1u, 2u, 1u}),
+            container.pending_count_notifications());
+
+  // Removing an infobar straight out of the queue also notifies.
+  manager.RemoveInfoBar(default_infobar_3);
+  EXPECT_EQ((std::vector<size_t>{1u, 2u, 1u, 0u}),
+            container.pending_count_notifications());
+
+  // Removing the last visible infobar leaves the queue empty; no redundant
+  // notification is sent.
+  manager.RemoveInfoBar(default_infobar_2);
+  EXPECT_EQ(4u, container.pending_count_notifications().size());
+}
+
+TEST_F(InfoBarContainerWithPriorityTest, PendingCountNotifiedOnManagerCleared) {
+  TestPriorityContainer container(&delegate_);
+  TestManager manager;
+  container.ChangeInfoBarManager(&manager);
+
+  AddInfoBar(&manager, InfoBarDelegate::InfobarPriority::kDefault);
+  AddInfoBar(&manager, InfoBarDelegate::InfobarPriority::kDefault);
+  AddInfoBar(&manager, InfoBarDelegate::InfobarPriority::kLow);
+  EXPECT_EQ(2u, container.PendingInfoBarCount());
+
+  // Detaching the manager drops (starves) the queue, which must be reported
+  // so any visual queue indicator is hidden.
+  container.ChangeInfoBarManager(nullptr);
+  EXPECT_EQ(0u, container.PendingInfoBarCount());
+  ASSERT_FALSE(container.pending_count_notifications().empty());
+  EXPECT_EQ(0u, container.pending_count_notifications().back());
+}
+
+TEST_F(InfoBarContainerWithPriorityTest,
+       ReplaceQueuedInfoBarKeepsQueueConsistent) {
+  TestPriorityContainer container(&delegate_);
+  TestManager manager;
+  container.ChangeInfoBarManager(&manager);
+
+  auto* visible_default =
+      AddInfoBar(&manager, InfoBarDelegate::InfobarPriority::kDefault);
+  auto* queued_default =
+      AddInfoBar(&manager, InfoBarDelegate::InfobarPriority::kDefault);
+  ASSERT_TRUE(container.IsCurrentlyVisible(visible_default));
+  ASSERT_FALSE(container.IsCurrentlyVisible(queued_default));
+  ASSERT_EQ(1u, container.PendingInfoBarCount());
+
+  // Replace the infobar while it is still queued: the old entry is dropped
+  // and the replacement re-queued, without touching the base container.
+  auto replacement_unique =
+      std::make_unique<TestInfoBar>(std::make_unique<PriorityDelegate>(
+          InfoBarDelegate::InfobarPriority::kDefault));
+  auto* replacement = replacement_unique.get();
+  manager.ReplaceInfoBar(queued_default, std::move(replacement_unique));
+
+  EXPECT_TRUE(container.IsCurrentlyVisible(visible_default));
+  EXPECT_FALSE(container.IsCurrentlyVisible(replacement));
+  EXPECT_EQ(1u, container.PendingInfoBarCount());
+
+  // The replacement is promoted normally once the visible infobar goes away.
+  manager.RemoveInfoBar(visible_default);
+  EXPECT_TRUE(container.IsCurrentlyVisible(replacement));
+  EXPECT_EQ(0u, container.PendingInfoBarCount());
+
+  manager.RemoveInfoBar(replacement);
+}
+
+TEST_F(InfoBarContainerWithPriorityTest,
+       PendingCountNotifiedOnManagerSwapWithEqualCounts) {
+  TestPriorityContainer container(&delegate_);
+  TestManager manager_a;
+  container.ChangeInfoBarManager(&manager_a);
+
+  AddInfoBar(&manager_a, InfoBarDelegate::InfobarPriority::kDefault);
+  AddInfoBar(&manager_a, InfoBarDelegate::InfobarPriority::kDefault);
+  ASSERT_EQ(1u, container.PendingInfoBarCount());
+  ASSERT_EQ((std::vector<size_t>{1u}), container.pending_count_notifications());
+
+  // The second manager holds the same shape before the container observes
+  // it: one bar to admit, one to queue.
+  TestManager manager_b;
+  manager_b.AddInfoBar(
+      std::make_unique<TestInfoBar>(std::make_unique<PriorityDelegate>(
+          InfoBarDelegate::InfobarPriority::kDefault)));
+  manager_b.AddInfoBar(
+      std::make_unique<TestInfoBar>(std::make_unique<PriorityDelegate>(
+          InfoBarDelegate::InfobarPriority::kDefault)));
+
+  // Swapping managers rebuilds platform state, so the equal pending count is
+  // still reported: once as the teardown's 0, once for the new queue.
+  container.ChangeInfoBarManager(&manager_b);
+  EXPECT_EQ(1u, container.PendingInfoBarCount());
+  EXPECT_EQ((std::vector<size_t>{1u, 0u, 1u}),
+            container.pending_count_notifications());
+
+  container.ChangeInfoBarManager(nullptr);
+}
+
+TEST_F(InfoBarContainerWithPriorityTest,
+       ReplaceQueuedInfoBarTracksDuplicateReplacement) {
+  TestPriorityContainer container(&delegate_);
+  TestManager manager;
+  container.ChangeInfoBarManager(&manager);
+
+  auto* visible_default =
+      AddInfoBar(&manager, InfoBarDelegate::InfobarPriority::kDefault);
+  auto* queued_1 =
+      AddInfoBar(&manager, InfoBarDelegate::InfobarPriority::kDefault);
+  auto* queued_2 =
+      AddInfoBar(&manager, InfoBarDelegate::InfobarPriority::kDefault);
+  ASSERT_EQ(2u, container.PendingInfoBarCount());
+
+  // Make the remaining queued bar consider everything its equal.
+  // ReplaceInfoBar performs no EqualsDelegate dedup, so the container must
+  // keep tracking the replacement rather than dropping it as a duplicate.
+  static_cast<PriorityDelegate*>(queued_1->delegate())
+      ->set_equals_everything(true);
+
+  auto replacement_unique =
+      std::make_unique<TestInfoBar>(std::make_unique<PriorityDelegate>(
+          InfoBarDelegate::InfobarPriority::kDefault));
+  auto* replacement = replacement_unique.get();
+  manager.ReplaceInfoBar(queued_2, std::move(replacement_unique));
+  EXPECT_EQ(2u, container.PendingInfoBarCount());
+
+  // The full queue drains in order with no CHECK failures.
+  manager.RemoveInfoBar(visible_default);
+  EXPECT_TRUE(container.IsCurrentlyVisible(queued_1));
+  manager.RemoveInfoBar(queued_1);
+  EXPECT_TRUE(container.IsCurrentlyVisible(replacement));
+  manager.RemoveInfoBar(replacement);
+  EXPECT_EQ(0u, container.PendingInfoBarCount());
+}
+
 TEST_F(InfoBarContainerWithPriorityTest, NoAnimationOnManagerChange) {
-  base::test::ScopedFeatureList feature_list;
-  EnableWithCaps(feature_list, /*critical_cap=*/1, /*default_cap=*/1,
-                 /*low_cap=*/1);
 
   TestPriorityContainer container(&delegate_);
   TestManager manager;
@@ -561,6 +723,174 @@ TEST_F(InfoBarContainerWithPriorityTest, NoAnimationOnManagerChange) {
 
   container.ChangeInfoBarManager(&manager);
   container.ChangeInfoBarManager(nullptr);
+}
+
+TEST_F(InfoBarContainerWithPriorityTest, NonCloseableLowDoesNotBlockDefault) {
+  TestPriorityContainer container(&delegate_);
+  TestManager manager;
+  container.ChangeInfoBarManager(&manager);
+  auto* persistent_infobar =
+      AddNonCloseableInfoBar(&manager, InfoBarDelegate::InfobarPriority::kLow);
+  auto* default_infobar =
+      AddInfoBar(&manager, InfoBarDelegate::InfobarPriority::kDefault);
+
+  EXPECT_EQ(2u, container.visible_count());
+  EXPECT_TRUE(container.IsCurrentlyVisible(persistent_infobar));
+  EXPECT_TRUE(container.IsCurrentlyVisible(default_infobar));
+  EXPECT_FALSE(container.HasPendingInfoBars());
+
+  manager.RemoveInfoBar(default_infobar);
+  EXPECT_EQ(1u, container.visible_count());
+  EXPECT_TRUE(container.IsCurrentlyVisible(persistent_infobar));
+
+  manager.RemoveInfoBar(persistent_infobar);
+  EXPECT_EQ(0u, container.visible_count());
+}
+TEST_F(InfoBarContainerWithPriorityTest,
+       NonCloseableDoesNotConsumePriorityCap) {
+  TestPriorityContainer container(&delegate_);
+  TestManager manager;
+
+  container.ChangeInfoBarManager(&manager);
+  auto* persistent_infobar = AddNonCloseableInfoBar(
+      &manager, InfoBarDelegate::InfobarPriority::kDefault);
+  auto* default_infobar_1 =
+      AddInfoBar(&manager, InfoBarDelegate::InfobarPriority::kDefault);
+  auto* default_infobar_2 =
+      AddInfoBar(&manager, InfoBarDelegate::InfobarPriority::kDefault);
+
+  EXPECT_TRUE(container.IsCurrentlyVisible(persistent_infobar));
+  EXPECT_TRUE(container.IsCurrentlyVisible(default_infobar_1));
+  EXPECT_FALSE(container.IsCurrentlyVisible(default_infobar_2));
+
+  manager.RemoveInfoBar(default_infobar_1);
+  EXPECT_TRUE(container.IsCurrentlyVisible(persistent_infobar));
+  EXPECT_TRUE(container.IsCurrentlyVisible(default_infobar_2));
+
+  manager.RemoveInfoBar(default_infobar_2);
+  manager.RemoveInfoBar(persistent_infobar);
+}
+TEST_F(InfoBarContainerWithPriorityTest, NonCloseableIsNeverQueued) {
+  TestPriorityContainer container(&delegate_);
+  TestManager manager;
+
+  container.ChangeInfoBarManager(&manager);
+  auto* critical_infobar =
+      AddInfoBar(&manager, InfoBarDelegate::InfobarPriority::kCriticalSecurity);
+  auto* default_infobar =
+      AddInfoBar(&manager, InfoBarDelegate::InfobarPriority::kDefault);
+  auto* persistent_infobar =
+      AddNonCloseableInfoBar(&manager, InfoBarDelegate::InfobarPriority::kLow);
+
+  EXPECT_TRUE(container.IsCurrentlyVisible(critical_infobar));
+  EXPECT_FALSE(container.IsCurrentlyVisible(default_infobar));
+  EXPECT_TRUE(container.IsCurrentlyVisible(persistent_infobar));
+
+  manager.RemoveInfoBar(critical_infobar);
+  EXPECT_TRUE(container.IsCurrentlyVisible(default_infobar));
+  EXPECT_TRUE(container.IsCurrentlyVisible(persistent_infobar));
+
+  manager.RemoveInfoBar(default_infobar);
+  manager.RemoveInfoBar(persistent_infobar);
+}
+// Admission must not depend on the order infobars are re-added on tab switch.
+TEST_F(InfoBarContainerWithPriorityTest,
+       NonCloseableAndDefaultBothVisibleAfterManagerChange) {
+  TestPriorityContainer container(&delegate_);
+  TestManager persistent_first;
+
+  auto* persistent_infobar_1 = AddNonCloseableInfoBar(
+      &persistent_first, InfoBarDelegate::InfobarPriority::kLow);
+  auto* default_infobar_1 =
+      AddInfoBar(&persistent_first, InfoBarDelegate::InfobarPriority::kDefault);
+
+  TestManager default_first;
+  auto* default_infobar_2 =
+      AddInfoBar(&default_first, InfoBarDelegate::InfobarPriority::kDefault);
+  auto* persistent_infobar_2 = AddNonCloseableInfoBar(
+      &default_first, InfoBarDelegate::InfobarPriority::kLow);
+
+  container.ChangeInfoBarManager(&persistent_first);
+  EXPECT_EQ(2u, container.visible_count());
+  EXPECT_TRUE(container.IsCurrentlyVisible(persistent_infobar_1));
+  EXPECT_TRUE(container.IsCurrentlyVisible(default_infobar_1));
+
+  container.ChangeInfoBarManager(&default_first);
+  EXPECT_EQ(2u, container.visible_count());
+  EXPECT_TRUE(container.IsCurrentlyVisible(default_infobar_2));
+  EXPECT_TRUE(container.IsCurrentlyVisible(persistent_infobar_2));
+
+  default_first.RemoveInfoBar(default_infobar_2);
+  EXPECT_EQ(1u, container.visible_count());
+  EXPECT_TRUE(container.IsCurrentlyVisible(persistent_infobar_2));
+  container.ChangeInfoBarManager(nullptr);
+}
+
+TEST_F(InfoBarContainerWithPriorityTest,
+       ReplaceVisibleDefaultWithLowPromotesQueuedDefault) {
+  TestPriorityContainer container(&delegate_);
+  TestManager manager;
+  container.ChangeInfoBarManager(&manager);
+
+  auto* default_infobar_1 =
+      AddInfoBar(&manager, InfoBarDelegate::InfobarPriority::kDefault);
+  auto* default_infobar_2 =
+      AddInfoBar(&manager, InfoBarDelegate::InfobarPriority::kDefault);
+  ASSERT_TRUE(container.IsCurrentlyVisible(default_infobar_1));
+  ASSERT_FALSE(container.IsCurrentlyVisible(default_infobar_2));
+  ASSERT_EQ(1u, container.PendingInfoBarCount());
+
+  auto low_replacement_unique =
+      std::make_unique<TestInfoBar>(std::make_unique<PriorityDelegate>(
+          InfoBarDelegate::InfobarPriority::kLow));
+  auto* low_replacement = low_replacement_unique.get();
+  manager.ReplaceInfoBar(default_infobar_1, std::move(low_replacement_unique));
+
+  EXPECT_EQ(1u, container.visible_count());
+  EXPECT_TRUE(container.IsCurrentlyVisible(default_infobar_2));
+  EXPECT_FALSE(container.IsCurrentlyVisible(low_replacement));
+  EXPECT_EQ(1u, container.PendingInfoBarCount());
+
+  manager.RemoveInfoBar(default_infobar_2);
+  EXPECT_EQ(1u, container.visible_count());
+  EXPECT_TRUE(container.IsCurrentlyVisible(low_replacement));
+  EXPECT_EQ(0u, container.PendingInfoBarCount());
+
+  manager.RemoveInfoBar(low_replacement);
+  EXPECT_EQ(0u, container.visible_count());
+}
+
+TEST_F(InfoBarContainerWithPriorityTest,
+       ReplaceVisibleDefaultWithDefaultKeepsQueuedDefaultWaiting) {
+  TestPriorityContainer container(&delegate_);
+  TestManager manager;
+  container.ChangeInfoBarManager(&manager);
+
+  auto* default_infobar_1 =
+      AddInfoBar(&manager, InfoBarDelegate::InfobarPriority::kDefault);
+  auto* default_infobar_2 =
+      AddInfoBar(&manager, InfoBarDelegate::InfobarPriority::kDefault);
+  ASSERT_TRUE(container.IsCurrentlyVisible(default_infobar_1));
+  ASSERT_FALSE(container.IsCurrentlyVisible(default_infobar_2));
+  ASSERT_EQ(1u, container.PendingInfoBarCount());
+
+  auto default_replacement_unique =
+      std::make_unique<TestInfoBar>(std::make_unique<PriorityDelegate>(
+          InfoBarDelegate::InfobarPriority::kDefault));
+  auto* default_replacement = default_replacement_unique.get();
+  manager.ReplaceInfoBar(default_infobar_1,
+                         std::move(default_replacement_unique));
+
+  EXPECT_EQ(1u, container.visible_count());
+  EXPECT_TRUE(container.IsCurrentlyVisible(default_replacement));
+  EXPECT_FALSE(container.IsCurrentlyVisible(default_infobar_2));
+  EXPECT_EQ(1u, container.PendingInfoBarCount());
+
+  manager.RemoveInfoBar(default_replacement);
+  EXPECT_TRUE(container.IsCurrentlyVisible(default_infobar_2));
+  EXPECT_EQ(0u, container.PendingInfoBarCount());
+
+  manager.RemoveInfoBar(default_infobar_2);
 }
 
 }  // namespace

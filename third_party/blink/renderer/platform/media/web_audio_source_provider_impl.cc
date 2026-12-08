@@ -8,13 +8,13 @@
 #include <utility>
 
 #include "base/check_op.h"
-#include "base/feature_list.h"
 #include "base/logging.h"
 #include "base/memory/raw_ptr.h"
 #include "base/metrics/histogram_macros.h"
 #include "base/notimplemented.h"
 #include "base/notreached.h"
 #include "base/numerics/safe_conversions.h"
+#include "base/synchronization/atomic_flag.h"
 #include "base/task/bind_post_task.h"
 #include "base/thread_annotations.h"
 #include "media/base/audio_bus.h"
@@ -25,11 +25,6 @@
 #include "third_party/blink/renderer/platform/wtf/functional.h"
 
 namespace blink {
-
-// TODO(crbug.com/420150619): Re-enable this feature.
-BASE_FEATURE(kDelayStopForMediaElementSourceNode,
-             base::FEATURE_DISABLED_BY_DEFAULT);
-
 // TeeFilter is a RenderCallback implementation that allows for a client to get
 // a copy of the data being rendered by the |renderer_| on Render(). This class
 // also holds on to the necessary audio parameters.
@@ -62,6 +57,18 @@ class WebAudioSourceProviderImpl::TeeFilter
 
     const int num_rendered_frames =
         renderer_->Render(delay, delay_timestamp, glitch_info, audio_bus);
+
+    // Bitstream (passthrough) formats are not supported here.
+    CHECK(!audio_bus->is_bitstream_format());
+
+    // `Render()` only guarantees that the first `num_rendered_frames` frames
+    // are written. The rest of `audio_bus` may hold stale data from buffers
+    // reused by the caller (e.g. `AudioConverter`), so zero it before it is
+    // copied below or consumed downstream.
+    if (num_rendered_frames < audio_bus->frames()) {
+      audio_bus->ZeroFramesPartial(num_rendered_frames,
+                                   audio_bus->frames() - num_rendered_frames);
+    }
 
     // Avoid taking the copy lock for the vast majority of cases.
     if (copy_required_) {
@@ -128,8 +135,8 @@ WebAudioSourceProviderImpl::WebAudioSourceProviderImpl(
     scoped_refptr<media::SwitchableAudioRendererSink> sink,
     media::MediaLog* media_log,
     base::OnceClosure on_set_client_callback /* = base::OnceClosure()*/)
-    : sink_(std::move(sink)),
-      tee_filter_(std::make_unique<TeeFilter>()),
+    : tee_filter_(std::make_unique<TeeFilter>()),
+      sink_(std::move(sink)),
       media_log_(media_log),
       on_set_client_callback_(std::move(on_set_client_callback)) {}
 
@@ -144,15 +151,13 @@ void WebAudioSourceProviderImpl::SetClient(
 
   base::AutoLock auto_lock(sink_lock_);
   if (client) {
-    if (!base::FeatureList::IsEnabled(kDelayStopForMediaElementSourceNode)) {
-      // Detach the audio renderer from normal playback.
-      if (sink_) {
-        sink_->Stop();
+    // Detach the audio renderer from normal playback.
+    if (sink_) {
+      sink_->Stop();
 
-        // It's not possible to resume an element after disconnection, so just
-        // drop the sink entirely for now.
-        sink_ = nullptr;
-      }
+      // It's not possible to resume an element after disconnection, so just
+      // drop the sink entirely for now.
+      sink_ = nullptr;
     }
 
     // The client will now take control by calling provideInput() periodically.
@@ -199,14 +204,12 @@ void WebAudioSourceProviderImpl::ProvideInput(
 
   // Use a try lock to avoid contention in the real-time audio thread.
   base::AutoTryLock auto_try_lock(sink_lock_);
-  if (!auto_try_lock.is_acquired() || state_ != kPlaying) {
-    // Provide silence if we failed to acquire the lock or the source is not
-    // running.
+  if (!auto_try_lock.is_acquired() || state_ != kPlaying || !client_) {
+    // Provide silence if we failed to acquire the lock, the source is not
+    // running, or the client has been disconnected.
     bus_wrapper_->Zero();
     return;
   }
-
-  DCHECK(client_);
 
   // It may be the case that the given |audio_data| doesn't have the same number
   // of channels as we were expecting, due to a race condition. In that case,
@@ -219,8 +222,8 @@ void WebAudioSourceProviderImpl::ProvideInput(
 
   // TODO(fhernqvist): If we need glitches propagated through WebAudio, plumb
   // them through here.
-  const int frames = tee_filter_->Render(
-      base::TimeDelta(), base::TimeTicks::Now(), {}, bus_wrapper_.get());
+  tee_filter_->Render(base::TimeDelta(), base::TimeTicks::Now(), {},
+                      bus_wrapper_.get());
 
   // Zero out frames after rendering for tainted origins.
   if (tee_filter_->is_tainted()) {
@@ -228,34 +231,7 @@ void WebAudioSourceProviderImpl::ProvideInput(
     return;
   }
 
-  if (frames < number_of_frames)
-    bus_wrapper_->ZeroFramesPartial(frames, number_of_frames - frames);
-
   bus_wrapper_->Scale(volume_);
-}
-
-void WebAudioSourceProviderImpl::ConnectToDestinationReady() {
-  if (!base::FeatureList::IsEnabled(kDelayStopForMediaElementSourceNode)) {
-    return;
-  }
-
-  if (!client_) {
-    return;
-  }
-
-  base::AutoLock auto_lock(sink_lock_);
-  if (!sink_) {
-    return;
-  }
-
-  // If client is set and sink is playing, then we finally stop the sink at this
-  // time. It is expected that the newly connected node, which is calling this
-  // method, will start the audio output.
-  sink_->Stop();
-
-  // It's not possible to resume an element after disconnection, so just
-  // drop the sink entirely for now.
-  sink_ = nullptr;
 }
 
 void WebAudioSourceProviderImpl::Initialize(
@@ -285,8 +261,9 @@ void WebAudioSourceProviderImpl::Start() {
 void WebAudioSourceProviderImpl::Stop() {
   base::AutoLock auto_lock(sink_lock_);
   state_ = kStopped;
-  if (!client_ && sink_)
+  if (sink_) {
     sink_->Stop();
+  }
 }
 
 void WebAudioSourceProviderImpl::Play() {
@@ -297,12 +274,12 @@ void WebAudioSourceProviderImpl::Play() {
     sink_->Play();
 }
 
-void WebAudioSourceProviderImpl::Pause() {
+void WebAudioSourceProviderImpl::Pause(PauseReason reason) {
   base::AutoLock auto_lock(sink_lock_);
   DCHECK(state_ == kPlaying || state_ == kStarted);
   state_ = kStarted;
   if (!client_ && sink_)
-    sink_->Pause();
+    sink_->Pause(reason);
 }
 
 void WebAudioSourceProviderImpl::Flush() {

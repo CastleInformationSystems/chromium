@@ -8,8 +8,6 @@ import static org.mockito.Mockito.never;
 
 import android.graphics.Bitmap;
 
-import androidx.test.filters.SmallTest;
-
 import org.junit.Assert;
 import org.junit.Before;
 import org.junit.Rule;
@@ -37,7 +35,6 @@ public class MessageWrapperTest {
 
     /** Tests that message properties are correctly propagated to PropertyModel. */
     @Test
-    @SmallTest
     public void testMessageProperties() {
         MessageWrapper message = MessageWrapper.create(1, MessageIdentifier.TEST_MESSAGE);
         PropertyModel messageProperties = message.getMessageProperties();
@@ -90,6 +87,12 @@ public class MessageWrapperTest {
                 2,
                 messageProperties.get(MessageBannerProperties.SECONDARY_ICON_RESOURCE_ID));
 
+        message.setSecondaryIconContentDescription("Secondary icon desc");
+        Assert.assertEquals(
+                "Secondary icon content description doesn't match provided value",
+                "Secondary icon desc",
+                messageProperties.get(MessageBannerProperties.SECONDARY_ICON_CONTENT_DESCRIPTION));
+
         Assert.assertNull(
                 "Initially icon should not be set",
                 messageProperties.get(MessageBannerProperties.ICON));
@@ -101,12 +104,11 @@ public class MessageWrapperTest {
 
     /** Tests that native functions are called in response to callbacks invocation. */
     @Test
-    @SmallTest
     public void testCallbacks() {
         final long nativePtr = 1;
         MessageWrapper message = MessageWrapper.create(nativePtr, MessageIdentifier.TEST_MESSAGE);
         PropertyModel messageProperties = message.getMessageProperties();
-        var unused = messageProperties.get(MessageBannerProperties.ON_PRIMARY_ACTION).get();
+        var _ = messageProperties.get(MessageBannerProperties.ON_PRIMARY_ACTION).get();
         Mockito.verify(mNativeMock).handleActionClick(nativePtr);
         messageProperties.get(MessageBannerProperties.ON_SECONDARY_ACTION).run();
         Mockito.verify(mNativeMock).handleSecondaryActionClick(nativePtr);
@@ -118,14 +120,13 @@ public class MessageWrapperTest {
 
     /** Tests that native callbacks are not delivered if the MessageWrapper was destroyed. */
     @Test
-    @SmallTest
     public void testDestroyedMessageWrapperCallbacks() {
         final long nativePtr = 1;
         MessageWrapper message = MessageWrapper.create(nativePtr, MessageIdentifier.TEST_MESSAGE);
         PropertyModel messageProperties = message.getMessageProperties();
 
         message.clearNativePtr();
-        var unused = messageProperties.get(MessageBannerProperties.ON_PRIMARY_ACTION).get();
+        var _ = messageProperties.get(MessageBannerProperties.ON_PRIMARY_ACTION).get();
         Mockito.verify(mNativeMock, never()).handleActionClick(nativePtr);
         messageProperties.get(MessageBannerProperties.ON_SECONDARY_ACTION).run();
         Mockito.verify(mNativeMock, never()).handleSecondaryActionClick(nativePtr);
@@ -136,9 +137,10 @@ public class MessageWrapperTest {
                 .handleDismissCallback(Mockito.anyLong(), Mockito.anyInt());
     }
 
-    /** Tests the secondary menu functionality including addition, selection and clearance of items. */
+    /**
+     * Tests the secondary menu functionality including addition, selection and clearance of items.
+     */
     @Test
-    @SmallTest
     public void testSecondaryMenuUpdates() {
         final long nativePtr = 1;
         MessageWrapper message = MessageWrapper.create(1, MessageIdentifier.TEST_MESSAGE);
@@ -150,7 +152,7 @@ public class MessageWrapperTest {
         // Add secondary menu items.
         PropertyModel item1 = message.addSecondaryMenuItem(1, 0, "Item 1");
         message.addSecondaryMenuItemDivider();
-        PropertyModel item2 = message.addSecondaryMenuItem(2, 0, "Item 2");
+        message.addSecondaryMenuItem(2, 0, "Item 2");
         MessageSecondaryMenuItems messageSecondaryMenuItems =
                 message.getMessageSecondaryMenuItemsForTesting();
         Assert.assertEquals(
@@ -166,5 +168,24 @@ public class MessageWrapperTest {
         message.clearSecondaryMenuItems();
         Assert.assertEquals(
                 "Secondary menu is not cleared.", 0, messageSecondaryMenuItems.mMenuItems.size());
+    }
+
+    /** Tests that setPrimaryWidgetAppearance updates the message's primary widget appearance. */
+    @Test
+    public void testSetPrimaryWidgetAppearance() {
+        MessageWrapper message = MessageWrapper.create(1, MessageIdentifier.TEST_MESSAGE);
+        PropertyModel messageProperties = message.getMessageProperties();
+
+        Assert.assertEquals(
+                PrimaryWidgetAppearance.BUTTON_IF_TEXT_IS_SET,
+                message.getPrimaryWidgetAppearance());
+
+        message.setPrimaryWidgetAppearance(PrimaryWidgetAppearance.PROGRESS_SPINNER);
+
+        Assert.assertEquals(
+                PrimaryWidgetAppearance.PROGRESS_SPINNER, message.getPrimaryWidgetAppearance());
+        Assert.assertEquals(
+                PrimaryWidgetAppearance.PROGRESS_SPINNER,
+                messageProperties.get(MessageBannerProperties.PRIMARY_WIDGET_APPEARANCE));
     }
 }

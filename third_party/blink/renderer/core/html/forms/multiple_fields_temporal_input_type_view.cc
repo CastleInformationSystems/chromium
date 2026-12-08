@@ -64,7 +64,7 @@ namespace blink {
 
 using mojom::blink::FormControlType;
 
-class DateTimeFormatValidator : public DateTimeFormat::TokenHandler {
+class DateTimeFormatValidator : public date_time_format::TokenHandler {
  public:
   DateTimeFormatValidator()
       : has_year_(false),
@@ -76,7 +76,7 @@ class DateTimeFormatValidator : public DateTimeFormat::TokenHandler {
         has_minute_(false),
         has_second_(false) {}
 
-  void VisitField(DateTimeFormat::FieldType, int) final;
+  void VisitField(date_time_format::FieldType, int) final;
   void VisitLiteral(const String&) final {}
 
   bool ValidateFormat(const String& format, const BaseTemporalInputType&);
@@ -92,40 +92,46 @@ class DateTimeFormatValidator : public DateTimeFormat::TokenHandler {
   bool has_second_;
 };
 
-void DateTimeFormatValidator::VisitField(DateTimeFormat::FieldType field_type,
+void DateTimeFormatValidator::VisitField(date_time_format::FieldType field_type,
                                          int) {
+  using date_time_format::FieldType;
   switch (field_type) {
-    case DateTimeFormat::kFieldTypeYear:
+    case FieldType::kFieldTypeYear:
       has_year_ = true;
       break;
-    case DateTimeFormat::kFieldTypeMonth:  // Fallthrough.
-    case DateTimeFormat::kFieldTypeMonthStandAlone:
+    case FieldType::kFieldTypeMonth:
+      [[fallthrough]];
+    case FieldType::kFieldTypeMonthStandAlone:
       has_month_ = true;
       break;
-    case DateTimeFormat::kFieldTypeWeekOfYear:
+    case FieldType::kFieldTypeWeekOfYear:
       has_week_ = true;
       break;
-    case DateTimeFormat::kFieldTypeDayOfMonth:
+    case FieldType::kFieldTypeDayOfMonth:
       has_day_ = true;
       break;
-    case DateTimeFormat::kFieldTypePeriod:
-    case DateTimeFormat::kFieldTypePeriodAmPmNoonMidnight:
-    case DateTimeFormat::kFieldTypePeriodFlexible:
+    case FieldType::kFieldTypePeriod:
+      [[fallthrough]];
+    case FieldType::kFieldTypePeriodAmPmNoonMidnight:
+      [[fallthrough]];
+    case FieldType::kFieldTypePeriodFlexible:
       has_ampm_ = true;
       break;
-    case DateTimeFormat::kFieldTypeHour11:  // Fallthrough.
-    case DateTimeFormat::kFieldTypeHour12:
+    case FieldType::kFieldTypeHour11:
+      [[fallthrough]];
+    case FieldType::kFieldTypeHour12:
       has_hour_ = true;
       break;
-    case DateTimeFormat::kFieldTypeHour23:  // Fallthrough.
-    case DateTimeFormat::kFieldTypeHour24:
+    case FieldType::kFieldTypeHour23:
+      [[fallthrough]];
+    case FieldType::kFieldTypeHour24:
       has_hour_ = true;
       has_ampm_ = true;
       break;
-    case DateTimeFormat::kFieldTypeMinute:
+    case FieldType::kFieldTypeMinute:
       has_minute_ = true;
       break;
-    case DateTimeFormat::kFieldTypeSecond:
+    case FieldType::kFieldTypeSecond:
       has_second_ = true;
       break;
     default:
@@ -136,8 +142,9 @@ void DateTimeFormatValidator::VisitField(DateTimeFormat::FieldType field_type,
 bool DateTimeFormatValidator::ValidateFormat(
     const String& format,
     const BaseTemporalInputType& input_type) {
-  if (!DateTimeFormat::Parse(format, *this))
+  if (!date_time_format::Parse(format, *this)) {
     return false;
+  }
   return input_type.IsValidFormat(has_year_, has_month_, has_week_, has_day_,
                                   has_ampm_, has_hour_, has_minute_,
                                   has_second_);
@@ -154,22 +161,6 @@ MultipleFieldsTemporalInputTypeView::GetDateTimeEditElement() const {
 DateTimeEditElement*
 MultipleFieldsTemporalInputTypeView::GetDateTimeEditElementIfCreated() const {
   return HasCreatedShadowSubtree() ? GetDateTimeEditElement() : nullptr;
-}
-
-SpinButtonElement* MultipleFieldsTemporalInputTypeView::GetSpinButtonElement()
-    const {
-  auto* element = GetElement().EnsureShadowSubtree()->getElementById(
-      shadow_element_names::kIdSpinButton);
-  CHECK(!element || IsA<SpinButtonElement>(element));
-  return To<SpinButtonElement>(element);
-}
-
-ClearButtonElement* MultipleFieldsTemporalInputTypeView::GetClearButtonElement()
-    const {
-  auto* element = GetElement().EnsureShadowSubtree()->getElementById(
-      shadow_element_names::kIdClearButton);
-  CHECK(!element || IsA<ClearButtonElement>(element));
-  return To<ClearButtonElement>(element);
 }
 
 PickerIndicatorElement*
@@ -195,9 +186,7 @@ void MultipleFieldsTemporalInputTypeView::DidBlurFromControl(
     return;
   EventQueueScope scope;
   // Remove focus ring by CSS "focus" pseudo-class.
-  GetElement().SetFocused(false, focus_type);
-  if (SpinButtonElement* spin_button = GetSpinButtonElement())
-    spin_button->ReleaseCapture();
+  GetElement().SetFocused(false, focus_type, BlurEventBehavior::kFire);
 }
 
 void MultipleFieldsTemporalInputTypeView::DidFocusOnControl(
@@ -209,7 +198,7 @@ void MultipleFieldsTemporalInputTypeView::DidFocusOnControl(
     return;
   // Add focus ring by CSS "focus" pseudo-class.
   // FIXME: Setting the focus flag to non-focused element is too tricky.
-  GetElement().SetFocused(true, focus_type);
+  GetElement().SetFocused(true, focus_type, BlurEventBehavior::kFire);
 }
 
 void MultipleFieldsTemporalInputTypeView::EditControlValueChanged() {
@@ -228,7 +217,6 @@ void MultipleFieldsTemporalInputTypeView::EditControlValueChanged() {
     GetElement().DispatchInputEvent();
   }
   GetElement().NotifyFormStateChanged();
-  GetElement().UpdateClearButtonVisibility();
 }
 
 String MultipleFieldsTemporalInputTypeView::FormatDateTimeFieldsState(
@@ -246,41 +234,6 @@ bool MultipleFieldsTemporalInputTypeView::IsEditControlOwnerDisabled() const {
 
 bool MultipleFieldsTemporalInputTypeView::IsEditControlOwnerReadOnly() const {
   return GetElement().IsReadOnly();
-}
-
-void MultipleFieldsTemporalInputTypeView::FocusAndSelectSpinButtonOwner() {
-  if (DateTimeEditElement* edit = GetDateTimeEditElement())
-    edit->FocusIfNoFocus();
-}
-
-bool MultipleFieldsTemporalInputTypeView::
-    ShouldSpinButtonRespondToMouseEvents() {
-  return !GetElement().IsDisabledOrReadOnly();
-}
-
-bool MultipleFieldsTemporalInputTypeView::
-    ShouldSpinButtonRespondToWheelEvents() {
-  if (!ShouldSpinButtonRespondToMouseEvents())
-    return false;
-  if (DateTimeEditElement* edit = GetDateTimeEditElement())
-    return edit->HasFocusedField();
-  return false;
-}
-
-void MultipleFieldsTemporalInputTypeView::SpinButtonStepDown() {
-  if (DateTimeEditElement* edit = GetDateTimeEditElement())
-    edit->StepDown();
-}
-
-void MultipleFieldsTemporalInputTypeView::SpinButtonStepUp() {
-  if (DateTimeEditElement* edit = GetDateTimeEditElement())
-    edit->StepUp();
-}
-
-void MultipleFieldsTemporalInputTypeView::SpinButtonDidReleaseMouseCapture(
-    SpinButtonElement::EventDispatch event_dispatch) {
-  if (event_dispatch == SpinButtonElement::kEventDispatchAllowed)
-    GetElement().DispatchFormControlChangeEvent();
 }
 
 bool MultipleFieldsTemporalInputTypeView::
@@ -389,9 +342,19 @@ void MultipleFieldsTemporalInputTypeView::Trace(Visitor* visitor) const {
 }
 
 void MultipleFieldsTemporalInputTypeView::Blur() {
+  const bool host_was_focused =
+      GetElement().GetDocument().FocusedElement() == &GetElement();
   if (DateTimeEditElement* edit = GetDateTimeEditElement())
     edit->BlurByOwner();
   ClosePopupView();
+  // Coarse pointer devices focus the input itself rather than a subfield.
+  // Do not blur a subfield focused during chooser closure: it would still
+  // adjust to the input host in Element::blur().
+  if (RuntimeEnabledFeatures::TemporalInputHostBlurEnabled() &&
+      host_was_focused &&
+      GetElement().GetDocument().FocusedElement() == &GetElement()) {
+    GetElement().DefaultBlur();
+  }
 }
 
 void MultipleFieldsTemporalInputTypeView::AdjustStyle(
@@ -432,10 +395,6 @@ void MultipleFieldsTemporalInputTypeView::CreateShadowSubtree() {
 void MultipleFieldsTemporalInputTypeView::DestroyShadowSubtree() {
   DCHECK(!is_destroying_shadow_subtree_);
   is_destroying_shadow_subtree_ = true;
-  if (SpinButtonElement* element = GetSpinButtonElement())
-    element->RemoveSpinButtonOwner();
-  if (ClearButtonElement* element = GetClearButtonElement())
-    element->RemoveClearButtonOwner();
   if (DateTimeEditElement* element = GetDateTimeEditElement())
     element->RemoveEditControlOwner();
   if (PickerIndicatorElement* element = GetPickerIndicatorElement())
@@ -457,12 +416,32 @@ void MultipleFieldsTemporalInputTypeView::HandleClickEvent(MouseEvent& event) {
   }
 }
 
+void MultipleFieldsTemporalInputTypeView::HandleDOMActivateEvent(Event& event) {
+  if (!RuntimeEnabledFeatures::
+          InputMultipleFieldsUIWithPointerChecksEnabled()) {
+    return;
+  }
+  if (GetElement().IsDisabledOrReadOnly() || !GetElement().GetLayoutObject()) {
+    return;
+  }
+  if (!DateTimeChooser::ShouldSubfieldsBeFocusable(
+          GetElement().GetDocument().GetFrame())) {
+    OpenPopupView();
+    event.SetDefaultHandled();
+  }
+}
+
 void MultipleFieldsTemporalInputTypeView::HandleFocusInEvent(
     Element* old_focused_element,
     mojom::blink::FocusType type) {
   DateTimeEditElement* edit = GetDateTimeEditElement();
   if (!edit || is_destroying_shadow_subtree_)
     return;
+  if (RuntimeEnabledFeatures::InputMultipleFieldsUIWithPointerChecksEnabled() &&
+      !DateTimeChooser::ShouldSubfieldsBeFocusable(
+          GetElement().GetDocument().GetFrame())) {
+    return;
+  }
   if (type == mojom::blink::FocusType::kBackward) {
     if (GetElement().GetDocument().GetPage())
       GetElement().GetDocument().GetPage()->GetFocusController().AdvanceFocus(
@@ -475,42 +454,36 @@ void MultipleFieldsTemporalInputTypeView::HandleFocusInEvent(
 }
 
 void MultipleFieldsTemporalInputTypeView::ForwardEvent(Event& event) {
-  if (SpinButtonElement* element = GetSpinButtonElement()) {
-    element->ForwardEvent(event);
-    if (event.DefaultHandled())
-      return;
-  }
-
   if (DateTimeEditElement* edit = GetDateTimeEditElement())
     edit->DefaultEventHandler(event);
 }
 
-void MultipleFieldsTemporalInputTypeView::DisabledAttributeChanged() {
+void MultipleFieldsTemporalInputTypeView::DisabledAttributeChanged(
+    DisabledChangedReason reason) {
   EventQueueScope scope;
-  if (SpinButtonElement* spin_button = GetSpinButtonElement())
-    spin_button->ReleaseCapture();
   if (DateTimeEditElement* edit = GetDateTimeEditElement())
     edit->DisabledStateChanged();
-}
-
-void MultipleFieldsTemporalInputTypeView::RequiredAttributeChanged() {
-  UpdateClearButtonVisibility();
 }
 
 void MultipleFieldsTemporalInputTypeView::HandleKeydownEvent(
     KeyboardEvent& event) {
   if (!GetElement().IsFocused())
     return;
-  if (picker_indicator_is_visible_ &&
-      (!RuntimeEnabledFeatures::DisallowPickerForReadonlyInputsEnabled() ||
-       !GetElement().IsReadOnly()) &&
-      ((event.key() == keywords::kArrowDown && event.getModifierState("Alt")) ||
+  if (picker_indicator_is_visible_ && !GetElement().IsReadOnly() &&
+      ((event.key() == keywords::kArrowDown && event.altKey()) ||
        event.key() == "F4" || event.key() == " ")) {
     OpenPopupView();
     event.SetDefaultHandled();
   } else {
     ForwardEvent(event);
   }
+}
+
+void MultipleFieldsTemporalInputTypeView::AccessKeyAction(
+    SimulatedClickCreationScope creation_scope) {
+  GetElement().Focus(FocusParams(
+      SelectionBehaviorOnFocus::kReset, mojom::blink::FocusType::kNone, nullptr,
+      FocusOptions::Create(), FocusTrigger::kUserGesture));
 }
 
 bool MultipleFieldsTemporalInputTypeView::HasBadInput() const {
@@ -535,8 +508,6 @@ void MultipleFieldsTemporalInputTypeView::MinOrMaxAttributeChanged() {
 
 void MultipleFieldsTemporalInputTypeView::ReadonlyAttributeChanged() {
   EventQueueScope scope;
-  if (SpinButtonElement* spin_button = GetSpinButtonElement())
-    spin_button->ReleaseCapture();
   if (DateTimeEditElement* edit = GetDateTimeEditElement())
     edit->ReadOnlyStateChanged();
 }
@@ -550,7 +521,6 @@ void MultipleFieldsTemporalInputTypeView::RestoreFormControlState(
       DateTimeFieldsState::RestoreFormControlState(state);
   edit->SetValueAsDateTimeFieldsState(date_time_fields_state);
   GetElement().SetNonAttributeValue(input_type_->SanitizeValue(edit->Value()));
-  UpdateClearButtonVisibility();
 }
 
 FormControlState MultipleFieldsTemporalInputTypeView::SaveFormControlState()
@@ -597,7 +567,8 @@ void MultipleFieldsTemporalInputTypeView::UpdateView() {
 
   input_type_->SetupLayoutParameters(layout_parameters, date);
 
-  DEFINE_STATIC_LOCAL(AtomicString, datetimeformat_attr, ("datetimeformat"));
+  DEFINE_STATIC_LOCAL(AtomicString, datetimeformat_attr,
+                      (AtomicString::FromLiteral<"datetimeformat">()));
   edit->setAttribute(datetimeformat_attr,
                      AtomicString(layout_parameters.date_time_format),
                      ASSERT_NO_EXCEPTION);
@@ -614,7 +585,6 @@ void MultipleFieldsTemporalInputTypeView::UpdateView() {
     edit->SetValueAsDate(layout_parameters, date);
   else
     edit->SetEmptyValue(layout_parameters, date);
-  UpdateClearButtonVisibility();
 }
 
 AppearanceValue MultipleFieldsTemporalInputTypeView::AutoAppearance() const {
@@ -686,40 +656,8 @@ void MultipleFieldsTemporalInputTypeView::ShowPickerIndicator() {
       CSSPropertyID::kDisplay);
 }
 
-void MultipleFieldsTemporalInputTypeView::FocusAndSelectClearButtonOwner() {
-  GetElement().Focus(FocusParams(FocusTrigger::kUserGesture));
-}
-
-bool MultipleFieldsTemporalInputTypeView::
-    ShouldClearButtonRespondToMouseEvents() {
-  return !GetElement().IsDisabledOrReadOnly() && !GetElement().IsRequired();
-}
-
-void MultipleFieldsTemporalInputTypeView::ClearValue() {
-  GetElement().SetValue("",
-                        TextFieldEventBehavior::kDispatchInputAndChangeEvent);
-  GetElement().UpdateClearButtonVisibility();
-}
-
-void MultipleFieldsTemporalInputTypeView::UpdateClearButtonVisibility() {
-  ClearButtonElement* clear_button = GetClearButtonElement();
-  if (!clear_button)
-    return;
-
-  if (GetElement().IsRequired() ||
-      !GetDateTimeEditElement()->AnyEditableFieldsHaveValues()) {
-    clear_button->SetInlineStyleProperty(CSSPropertyID::kOpacity, 0.0,
-                                         CSSPrimitiveValue::UnitType::kNumber);
-    clear_button->SetInlineStyleProperty(CSSPropertyID::kPointerEvents,
-                                         CSSValueID::kNone);
-  } else {
-    clear_button->RemoveInlineStyleProperty(CSSPropertyID::kOpacity);
-    clear_button->RemoveInlineStyleProperty(CSSPropertyID::kPointerEvents);
-  }
-}
-
 TextDirection MultipleFieldsTemporalInputTypeView::ComputedTextDirection() {
-  return GetElement().GetLocale().IsRTL() ? TextDirection::kRtl
+  return GetElement().GetLocale().IsRtl() ? TextDirection::kRtl
                                           : TextDirection::kLtr;
 }
 

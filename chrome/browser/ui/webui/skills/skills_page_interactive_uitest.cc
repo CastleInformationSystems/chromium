@@ -4,25 +4,37 @@
 
 #include <optional>
 
+#include "base/callback_list.h"
 #include "base/command_line.h"
 #include "base/test/gtest_util.h"
 #include "base/test/metrics/histogram_tester.h"
 #include "base/test/scoped_feature_list.h"
 #include "chrome/browser/glic/public/glic_enabling.h"
+#include "chrome/browser/glic/public/glic_feature.h"
+#include "chrome/browser/glic/public/glic_provider.h"
+#include "chrome/browser/glic/public/glic_provider_latch.h"
+#include "chrome/browser/glic/public/glic_provider_spec.h"
 #include "chrome/browser/optimization_guide/optimization_guide_keyed_service.h"
 #include "chrome/browser/optimization_guide/optimization_guide_keyed_service_factory.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/signin/identity_manager_factory.h"
+#include "chrome/browser/signin/identity_test_environment_profile_adaptor.h"
 #include "chrome/browser/skills/skills_service_factory.h"
 #include "chrome/browser/sync/data_type_store_service_factory.h"
+#include "chrome/browser/ui/browser_commands.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_features.h"
+#include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/toasts/api/toast_id.h"
 #include "chrome/browser/ui/toasts/toast_controller.h"
 #include "chrome/browser/ui/toasts/toast_view.h"
+#include "chrome/browser/ui/views/frame/browser_view.h"
 #include "chrome/browser/ui/webui/skills/skills_dialog_view.h"
 #include "chrome/common/channel_info.h"
 #include "chrome/common/webui_url_constants.h"
+#include "chrome/grit/generated_resources.h"
 #include "chrome/test/interaction/interactive_browser_test.h"
+#include "components/keyed_service/content/browser_context_dependency_manager.h"
+#include "components/prefs/pref_service.h"
 #include "components/signin/public/identity_manager/identity_manager.h"
 #include "components/signin/public/identity_manager/identity_test_utils.h"
 #include "components/skills/features.h"
@@ -30,20 +42,28 @@
 #include "components/skills/internal/skills_service_impl.h"
 #include "components/skills/public/skill_metrics.mojom.h"
 #include "components/skills/public/skills_metrics.h"
+#include "components/skills/public/skills_prefs.h"
 #include "components/skills/public/skills_service.h"
 #include "components/sync/model/data_type_store_service.h"
+#include "components/zoom/zoom_controller.h"
+#include "content/public/browser/navigation_controller.h"
+#include "content/public/browser/navigation_entry.h"
+#include "content/public/browser/web_contents.h"
 #include "content/public/test/browser_test.h"
+#include "content/public/test/browser_test_utils.h"
+#include "services/network/public/cpp/shared_url_loader_factory.h"
 #include "services/network/public/cpp/weak_wrapper_shared_url_loader_factory.h"
 #include "services/network/test/test_url_loader_factory.h"
 #include "third_party/blink/public/common/features.h"
 #include "ui/base/interaction/interactive_test.h"
+#include "ui/base/l10n/l10n_util.h"
 #include "ui/base/ui_base_switches.h"
 #include "ui/native_theme/native_theme.h"
 #include "url/gurl.h"
 
 namespace {
 // Baseline Gerrit CL number of the most recent CL that modified the UI.
-constexpr char kScreenshotBaselineCL[] = "7664574";
+constexpr char kScreenshotBaselineCL[] = "8239773";
 DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kSkillsPageElementId);
 DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kSkillsDialogElementId);
 DEFINE_LOCAL_CUSTOM_ELEMENT_EVENT_TYPE(kElementEvent);
@@ -55,30 +75,56 @@ class SkillsPageInteractiveUITest : public InteractiveBrowserTest {
   SkillsPageInteractiveUITest() = default;
   ~SkillsPageInteractiveUITest() override = default;
 
+  void SetUpBrowserContextKeyedServices(
+      content::BrowserContext* context) override {
+    IdentityTestEnvironmentProfileAdaptor::
+        SetIdentityTestEnvironmentFactoriesOnBrowserContext(context);
+    InteractiveBrowserTest::SetUpBrowserContextKeyedServices(context);
+  }
+
   void SetUp() override {
-    scoped_feature_list_.InitWithFeatures({features::kSkillsEnabled}, {});
+    scoped_feature_list_.InitWithFeatures(
+        /*enabled_features=*/{features::kSkillsEnabled,
+                              features::kSkillsServiceApi},
+        /*disabled_features=*/{features::kSkillsWebViewV2Enabled});
     InteractiveBrowserTest::SetUp();
   }
 
   void SetUpOnMainThread() override {
     InteractiveBrowserTest::SetUpOnMainThread();
-    skills::SkillsServiceFactory::GetInstance()->SetTestingFactory(
-        browser()->profile(),
-        base::BindRepeating(&SkillsPageInteractiveUITest::CreateSkillsService,
-                            base::Unretained(this)));
-    skills::SkillsService* skills_service =
-        skills::SkillsServiceFactory::GetForProfile(browser()->profile());
-    ASSERT_TRUE(skills_service);
-    skills_service->SetServiceStatusForTesting(
-        skills::SkillsService::ServiceStatus::kReady);
+
+    identity_test_env_adaptor_ =
+        std::make_unique<IdentityTestEnvironmentProfileAdaptor>(
+            browser()->GetProfile());
+    identity_test_env_adaptor_->identity_test_env()
+        ->SetAutomaticIssueOfAccessTokens(true);
+
+    if (glic::GetGlicProviderSpec(browser()->GetProfile())
+            .SupportsFeature(glic::GlicFeature::kSkills)) {
+      skills::SkillsServiceFactory::GetInstance()->SetTestingFactory(
+          browser()->GetProfile(),
+          base::BindRepeating(&SkillsPageInteractiveUITest::CreateSkillsService,
+                              base::Unretained(this)));
+      skills::SkillsService* skills_service =
+          skills::SkillsServiceFactory::GetForProfile(browser()->GetProfile());
+      ASSERT_TRUE(skills_service);
+      skills_service->SetServiceStatusForTesting(
+          skills::SkillsService::ServiceStatus::kReady);
+    }
+  }
+
+  void TearDownOnMainThread() override {
+    identity_test_env_adaptor_.reset();
+    InteractiveBrowserTest::TearDownOnMainThread();
   }
 
   std::unique_ptr<KeyedService> CreateSkillsService(
       content::BrowserContext* context) {
     Profile* profile = Profile::FromBrowserContext(context);
     return std::make_unique<skills::SkillsServiceImpl>(
+        profile->GetPrefs(),
         OptimizationGuideKeyedServiceFactory::GetForProfile(profile),
-        chrome::GetChannel(),
+        IdentityManagerFactory::GetForProfile(profile), chrome::GetChannel(),
         DataTypeStoreServiceFactory::GetForProfile(profile)->GetStoreFactory(),
         base::MakeRefCounted<network::WeakWrapperSharedURLLoaderFactory>(
             &test_url_loader_factory_));
@@ -122,7 +168,7 @@ class SkillsPageInteractiveUITest : public InteractiveBrowserTest {
   InteractiveTestApi::MultiStep CheckToastIsShowing(ToastId toast_id) {
     return PollUntil(
         [this, toast_id]() {
-          auto* controller = browser()->GetFeatures().toast_controller();
+          auto* controller = ToastController::From(browser());
           return controller && controller->IsShowingToast() &&
                  controller->GetCurrentToastId() == toast_id;
         },
@@ -192,7 +238,7 @@ class SkillsPageInteractiveUITest : public InteractiveBrowserTest {
 
   void SignIn(const std::string& email) {
     auto* identity_manager =
-        IdentityManagerFactory::GetForProfile(browser()->profile());
+        IdentityManagerFactory::GetForProfile(browser()->GetProfile());
     signin::MakePrimaryAccountAvailable(identity_manager, email,
                                         signin::ConsentLevel::kSync);
   }
@@ -201,6 +247,10 @@ class SkillsPageInteractiveUITest : public InteractiveBrowserTest {
   network::TestURLLoaderFactory test_url_loader_factory_;
   base::HistogramTester histogram_tester_;
   base::test::ScopedFeatureList scoped_feature_list_;
+
+ private:
+  std::unique_ptr<IdentityTestEnvironmentProfileAdaptor>
+      identity_test_env_adaptor_;
 };
 
 IN_PROC_BROWSER_TEST_F(SkillsPageInteractiveUITest, UndoFromDeletionFlow) {
@@ -215,7 +265,7 @@ IN_PROC_BROWSER_TEST_F(SkillsPageInteractiveUITest, UndoFromDeletionFlow) {
       "skills-app", "user-skills-page", "skill-card"};
 
   SignIn("testskills@gmail.com");
-  glic::GlicEnabling::SetBypassEnablementChecksForTesting(true);
+  glic::GlicEnabling::ScopedBypassEnablementChecksForTesting scoped_glic_bypass;
   RunTestSequence(
       OpenSkillsPage(GURL(chrome::kChromeUISkillsURL)
                          .Resolve(chrome::kChromeUISkillsYourSkillsPath)),
@@ -234,6 +284,144 @@ IN_PROC_BROWSER_TEST_F(SkillsPageInteractiveUITest, UndoFromDeletionFlow) {
           WebContentsInteractionTestUtil::StateChange::Type::kExists));
 }
 
+IN_PROC_BROWSER_TEST_F(SkillsPageInteractiveUITest, DialogZoomModeDisabled) {
+  SignIn("testskills@gmail.com");
+  glic::GlicEnabling::ScopedBypassEnablementChecksForTesting scoped_glic_bypass;
+
+  const InteractiveBrowserWindowTestApi::DeepQuery kAddButtonQuery{
+      "skills-app", "user-skills-page", "cr-button#addSkillButton"};
+
+  RunTestSequence(
+      OpenSkillsPage(GURL(chrome::kChromeUISkillsURL)
+                         .Resolve(chrome::kChromeUISkillsYourSkillsPath)),
+      WaitForElementEvent(
+          kSkillsPageElementId, kAddButtonQuery,
+          WebContentsInteractionTestUtil::StateChange::Type::kExists),
+      ClickElement(kSkillsPageElementId, kAddButtonQuery),
+      InstrumentNonTabWebView(kSkillsDialogElementId,
+                              skills::SkillsDialogView::kSkillsDialogElementId),
+      Do([this]() {
+        views::View* web_view =
+            views::ElementTrackerViews::GetInstance()->GetFirstMatchingView(
+                skills::SkillsDialogView::kSkillsDialogElementId,
+                BrowserView::GetBrowserViewForBrowser(browser())
+                    ->GetElementContext());
+        EXPECT_TRUE(web_view);
+        content::WebContents* web_contents =
+            static_cast<skills::SkillsDialogView*>(web_view->parent())
+                ->web_contents();
+        EXPECT_TRUE(web_contents);
+        zoom::ZoomController* zoom_controller =
+            zoom::ZoomController::FromWebContents(web_contents);
+        EXPECT_TRUE(zoom_controller);
+        EXPECT_EQ(zoom_controller->zoom_mode(),
+                  zoom::ZoomController::ZOOM_MODE_DISABLED);
+      }));
+}
+
+IN_PROC_BROWSER_TEST_F(SkillsPageInteractiveUITest,
+                       ConsumerErrorPageStatesNeverShowUnsupported) {
+  Profile* profile = browser()->GetProfile();
+  ASSERT_EQ(glic::GlicProviderLatch::GetProvider(*profile),
+            glic::GlicProvider::kGemini);
+
+  const InteractiveBrowserWindowTestApi::DeepQuery kErrorPageQuery{
+      "skills-app", "error-page"};
+  const InteractiveBrowserWindowTestApi::DeepQuery kErrorTitleQuery{
+      "skills-app", "error-page", "#errorTitle"};
+  const InteractiveBrowserWindowTestApi::DeepQuery kErrorBodyQuery{
+      "skills-app", "error-page", ".body-text"};
+  const InteractiveBrowserWindowTestApi::DeepQuery kDiscoverSkillsPageQuery{
+      "skills-app", "discover-skills-page"};
+
+  // 1. Glic not enabled: shows glic-not-enabled error page.
+  EXPECT_FALSE(skills::SkillsServiceFactory::IsSkillsEnabledForProfile(profile));
+  RunTestSequence(
+      OpenSkillsPage(GURL(chrome::kChromeUISkillsURL)),
+      WaitForElementEvent(
+          kSkillsPageElementId, kErrorPageQuery,
+          WebContentsInteractionTestUtil::StateChange::Type::kExists),
+      CheckJsResultAt(kSkillsPageElementId, kErrorPageQuery,
+                      "(el) => el.errorType", "glic-not-enabled"),
+      CheckJsResultAt(kSkillsPageElementId, kErrorTitleQuery,
+                      "(el) => el.textContent.trim()",
+                      l10n_util::GetStringUTF8(IDS_SKILLS_ERROR_PAGE_TITLE)),
+      CheckJsResultAt(
+          kSkillsPageElementId, kErrorBodyQuery,
+          "(el) => el.textContent.trim()",
+          l10n_util::GetStringUTF8(IDS_SKILLS_ERROR_PAGE_DESCRIPTION)));
+
+  // 2. Glic enabled, Skills pref disabled: shows skills-disabled error page.
+  glic::GlicEnabling::ScopedBypassEnablementChecksForTesting scoped_glic_bypass;
+  profile->GetPrefs()->SetBoolean(skills::prefs::kChromeSkillsEnabled, false);
+  EXPECT_FALSE(skills::SkillsServiceFactory::IsSkillsEnabledForProfile(profile));
+  RunTestSequence(
+      Do([this]() {
+        chrome::Reload(browser(),
+                       ui::mojom::WindowOpenDisposition::kCurrentTab);
+      }),
+      WaitForWebContentsNavigation(kSkillsPageElementId),
+      WaitForElementEvent(
+          kSkillsPageElementId, kErrorPageQuery,
+          WebContentsInteractionTestUtil::StateChange::Type::kExists),
+      CheckJsResultAt(kSkillsPageElementId, kErrorPageQuery,
+                      "(el) => el.errorType", "skills-disabled"),
+      CheckJsResultAt(kSkillsPageElementId, kErrorTitleQuery,
+                      "(el) => el.textContent.trim()",
+                      l10n_util::GetStringUTF8(IDS_SKILLS_ERROR_PAGE_TITLE)),
+      CheckJsResultAt(
+          kSkillsPageElementId, kErrorBodyQuery,
+          "(el) => el.textContent.trim()",
+          l10n_util::GetStringUTF8(
+              IDS_SKILLS_DISABLED_ERROR_PAGE_DESCRIPTION)));
+
+  // 3. Glic enabled, Skills pref enabled: no error page is shown.
+  profile->GetPrefs()->SetBoolean(skills::prefs::kChromeSkillsEnabled, true);
+  EXPECT_TRUE(skills::SkillsServiceFactory::IsSkillsEnabledForProfile(profile));
+  EXPECT_NE(skills::SkillsServiceFactory::GetForProfile(profile), nullptr);
+  RunTestSequence(
+      Do([this]() {
+        chrome::Reload(browser(),
+                       ui::mojom::WindowOpenDisposition::kCurrentTab);
+      }),
+      WaitForWebContentsNavigation(kSkillsPageElementId),
+      WaitForElementEvent(
+          kSkillsPageElementId, kDiscoverSkillsPageQuery,
+          WebContentsInteractionTestUtil::StateChange::Type::kExists),
+      WaitForElementEvent(
+          kSkillsPageElementId, kErrorPageQuery,
+          WebContentsInteractionTestUtil::StateChange::Type::kDoesNotExist));
+}
+
+class SkillsPageFeatureDisabledInteractiveUITest
+    : public SkillsPageInteractiveUITest {
+ public:
+  void SetUp() override {
+    scoped_feature_list_.InitAndDisableFeature(features::kSkillsEnabled);
+    InteractiveBrowserTest::SetUp();
+  }
+};
+
+IN_PROC_BROWSER_TEST_F(SkillsPageFeatureDisabledInteractiveUITest,
+                       SkillsDisabledAndPageInaccessible) {
+  Profile* profile = browser()->GetProfile();
+  ASSERT_EQ(glic::GlicProviderLatch::GetProvider(*profile),
+            glic::GlicProvider::kGemini);
+
+  glic::GlicEnabling::ScopedBypassEnablementChecksForTesting scoped_glic_bypass;
+  EXPECT_FALSE(skills::SkillsServiceFactory::IsSkillsEnabledForProfile(profile));
+  EXPECT_EQ(skills::SkillsServiceFactory::GetForProfile(profile), nullptr);
+
+  content::WebContents* web_contents =
+      browser()->GetTabStripModel()->GetActiveWebContents();
+  EXPECT_FALSE(
+      content::NavigateToURL(web_contents, GURL(chrome::kChromeUISkillsURL)));
+  EXPECT_EQ(web_contents->GetWebUI(), nullptr);
+  ASSERT_NE(web_contents->GetController().GetLastCommittedEntry(), nullptr);
+  EXPECT_EQ(web_contents->GetController().GetLastCommittedEntry()->GetPageType(),
+            content::PAGE_TYPE_ERROR);
+}
+
 class SkillsPageScreenshotInteractiveUITest
     : public SkillsPageInteractiveUITest,
       public testing::WithParamInterface<bool> {
@@ -247,7 +435,8 @@ class SkillsPageScreenshotInteractiveUITest
     } else {
       enabled_features = {features::kSkillsEnabled};
     }
-    scoped_feature_list_.InitWithFeatures(enabled_features, {});
+    scoped_feature_list_.InitWithFeatures(enabled_features,
+                                          {features::kSkillsWebViewV2Enabled});
     InteractiveBrowserTest::SetUp();
   }
 };
@@ -262,13 +451,19 @@ INSTANTIATE_TEST_SUITE_P(All,
 IN_PROC_BROWSER_TEST_P(SkillsPageScreenshotInteractiveUITest, ErrorStatePage) {
   std::string screenshot_name =
       IsDarkMode() ? "error_state_dark" : "error_state_light";
-  RunTestSequence(SetOnIncompatibleAction(
-                      OnIncompatibleAction::kIgnoreAndContinue,
-                      "Screenshots not supported in all testing environments."),
-                  OpenSkillsPage(GURL(chrome::kChromeUISkillsURL)),
-                  Screenshot(kSkillsPageElementId,
-                             /*screenshot_name=*/screenshot_name,
-                             /*baseline_cl=*/kScreenshotBaselineCL));
+  const InteractiveBrowserWindowTestApi::DeepQuery kErrorPageQuery{
+      "skills-app", "error-page"};
+  RunTestSequence(
+      SetOnIncompatibleAction(
+          OnIncompatibleAction::kIgnoreAndContinue,
+          "Screenshots not supported in all testing environments."),
+      OpenSkillsPage(GURL(chrome::kChromeUISkillsURL)),
+      WaitForElementEvent(
+          kSkillsPageElementId, kErrorPageQuery,
+          WebContentsInteractionTestUtil::StateChange::Type::kExists),
+      Screenshot(kSkillsPageElementId,
+                 /*screenshot_name=*/screenshot_name,
+                 /*baseline_cl=*/kScreenshotBaselineCL));
   histogram_tester_.ExpectBucketCount(
       "Skills.Management.ErrorPage.Action",
       skills::mojom::SkillsManagementAction::kPageOpened, 1);
@@ -278,7 +473,7 @@ IN_PROC_BROWSER_TEST_P(SkillsPageScreenshotInteractiveUITest, ZeroStatePage) {
   std::string screenshot_name =
       IsDarkMode() ? "zero_state_dark" : "zero_state_light";
   SignIn("testskills@gmail.com");
-  glic::GlicEnabling::SetBypassEnablementChecksForTesting(true);
+  glic::GlicEnabling::ScopedBypassEnablementChecksForTesting scoped_glic_bypass;
   RunTestSequence(
       SetOnIncompatibleAction(
           OnIncompatibleAction::kIgnoreAndContinue,
@@ -299,13 +494,13 @@ IN_PROC_BROWSER_TEST_P(SkillsPageScreenshotInteractiveUITest, NarrowPage) {
 
   std::string screenshot_name = IsDarkMode() ? "narrow_dark" : "narrow_light";
   SignIn("testskills@gmail.com");
-  glic::GlicEnabling::SetBypassEnablementChecksForTesting(true);
+  glic::GlicEnabling::ScopedBypassEnablementChecksForTesting scoped_glic_bypass;
   RunTestSequence(
       SetOnIncompatibleAction(
           OnIncompatibleAction::kIgnoreAndContinue,
           "Screenshots not supported in all testing environments."),
       Do([this]() {
-        browser()->window()->SetBounds(gfx::Rect(0, 0, 400, 800));
+        browser()->GetWindow()->SetBounds(gfx::Rect(0, 0, 400, 800));
       }),
       OpenSkillsPage(GURL(chrome::kChromeUISkillsURL)
                          .Resolve(chrome::kChromeUISkillsYourSkillsPath)),
@@ -326,7 +521,7 @@ IN_PROC_BROWSER_TEST_P(SkillsPageScreenshotInteractiveUITest, YourSkillsPage) {
   std::string screenshot_name =
       IsDarkMode() ? "your_skills_dark" : "your_skills_light";
   SignIn("testskills@gmail.com");
-  glic::GlicEnabling::SetBypassEnablementChecksForTesting(true);
+  glic::GlicEnabling::ScopedBypassEnablementChecksForTesting scoped_glic_bypass;
   RunTestSequence(
       SetOnIncompatibleAction(
           OnIncompatibleAction::kIgnoreAndContinue,
@@ -352,11 +547,12 @@ IN_PROC_BROWSER_TEST_P(SkillsPageScreenshotInteractiveUITest,
   skill->set_description("Look for some socks");
   skill->set_icon("🧦");
   skill->set_prompt("Look for some socks");
+  skill->set_image_url("https://gstatic.com/image.png");
 
   skills::proto::Skill* skill2 = skills_list.add_skills();
   skill2->set_id("345");
   skill2->set_name("Find frog photos");
-  skill2->set_category("Top Pick");
+  skill2->set_category("Learning");
   skill2->set_description("Find a cute frog photo");
   skill2->set_icon("🐸");
   skill2->set_prompt("Find a cute frog photo");
@@ -367,6 +563,9 @@ IN_PROC_BROWSER_TEST_P(SkillsPageScreenshotInteractiveUITest,
   GURL expected_url(skills::kSkillsDownloaderGstaticUrl);
   test_url_loader_factory_.AddResponse(expected_url.spec(), response_data,
                                        net::HTTP_OK);
+  GURL api_url(features::kSkillsServiceApiUrl.Get());
+  test_url_loader_factory_.AddResponse(api_url.spec(), response_data,
+                                       net::HTTP_OK);
 
   const InteractiveBrowserWindowTestApi::DeepQuery kSkillCardQuery{
       "skills-app", "discover-skills-page", "skill-card"};
@@ -374,7 +573,7 @@ IN_PROC_BROWSER_TEST_P(SkillsPageScreenshotInteractiveUITest,
   std::string screenshot_name =
       IsDarkMode() ? "browse_skills_dark" : "browse_skills_light";
   SignIn("testskills@gmail.com");
-  glic::GlicEnabling::SetBypassEnablementChecksForTesting(true);
+  glic::GlicEnabling::ScopedBypassEnablementChecksForTesting scoped_glic_bypass;
   RunTestSequence(
       SetOnIncompatibleAction(
           OnIncompatibleAction::kIgnoreAndContinue,
@@ -390,4 +589,64 @@ IN_PROC_BROWSER_TEST_P(SkillsPageScreenshotInteractiveUITest,
   histogram_tester_.ExpectBucketCount(
       "Skills.Management.BrowseSkills.Action",
       skills::mojom::SkillsManagementAction::kPageOpened, 1);
+}
+
+IN_PROC_BROWSER_TEST_P(SkillsPageScreenshotInteractiveUITest,
+                       BrowseSkillsPageSubHeaders) {
+  skills::proto::SkillsList skills_list;
+  skills::proto::Skill* skill = skills_list.add_skills();
+  skill->set_id("123");
+  skill->set_name("Look for socks");
+  skill->set_category("Partnerships");
+  skill->set_description("Look for some socks");
+  skill->set_icon("🧦");
+  skill->set_prompt("Look for some socks");
+  skill->set_image_url("https://gstatic.com/image.png");
+
+  skills::proto::Skill* skill2 = skills_list.add_skills();
+  skill2->set_id("345");
+  skill2->set_name("Find frog photos");
+  skill2->set_category("Top Pick");
+  skill2->set_description("Find a cute frog photo");
+  skill2->set_icon("🐸");
+  skill2->set_prompt("Find a cute frog photo");
+
+  // Add topics.
+  skills::proto::TopicInfo* topic1 = skills_list.add_topics_info_list();
+  topic1->set_category_name("Partnerships");
+  topic1->set_display_name("Partner Spotlight");
+
+  skills::proto::TopicInfo* topic2 = skills_list.add_topics_info_list();
+  topic2->set_category_name("Top Pick");
+  topic2->set_display_name("Selected By Chrome");
+
+  std::string response_data;
+  ASSERT_TRUE(skills_list.SerializeToString(&response_data));
+
+  GURL expected_url(skills::kSkillsDownloaderGstaticUrl);
+  test_url_loader_factory_.AddResponse(expected_url.spec(), response_data,
+                                       net::HTTP_OK);
+  GURL api_url(features::kSkillsServiceApiUrl.Get());
+  test_url_loader_factory_.AddResponse(api_url.spec(), response_data,
+                                       net::HTTP_OK);
+
+  const InteractiveBrowserWindowTestApi::DeepQuery kSkillCardQuery{
+      "skills-app", "discover-skills-page", "skill-card"};
+
+  std::string screenshot_name =
+      IsDarkMode() ? "browse_skills_dark" : "browse_skills_light";
+  SignIn("testskills@gmail.com");
+  glic::GlicEnabling::ScopedBypassEnablementChecksForTesting scoped_glic_bypass;
+  RunTestSequence(
+      SetOnIncompatibleAction(
+          OnIncompatibleAction::kIgnoreAndContinue,
+          "Screenshots not supported in all testing environments."),
+      OpenSkillsPage(GURL(chrome::kChromeUISkillsURL)
+                         .Resolve(chrome::kChromeUISkillsBrowsePath)),
+      WaitForElementEvent(
+          kSkillsPageElementId, kSkillCardQuery,
+          WebContentsInteractionTestUtil::StateChange::Type::kExists),
+      Screenshot(kSkillsPageElementId,
+                 /*screenshot_name=*/screenshot_name,
+                 /*baseline_cl=*/kScreenshotBaselineCL));
 }

@@ -119,9 +119,9 @@ class PageLoadMetricsUpdateDispatcher {
  public:
   // The Client class is updated when metrics managed by the dispatcher have
   // changed. Typically it owns the dispatcher.
-  class Client {
+  class Client : public SoftNavigationTracker::Client {
    public:
-    virtual ~Client() = default;
+    ~Client() override = default;
 
     virtual PrerenderingState GetPrerenderingState() const = 0;
     virtual bool IsPageMainFrame(content::RenderFrameHost* rfh) const = 0;
@@ -143,7 +143,11 @@ class PageLoadMetricsUpdateDispatcher {
     virtual void OnSubFrameRenderDataChanged(
         content::RenderFrameHost* rfh,
         const mojom::FrameRenderDataUpdate& render_data) = 0;
-    virtual void OnSoftNavigation() = 0;
+    void OnSoftNavigationFirstContentfulPaint(
+        const mojom::SoftNavigationMetrics& soft_navigation_metrics) override =
+        0;
+    void OnSoftNavigationCompleted(
+        const SoftNavigationData& soft_navigation_data) override = 0;
     virtual void OnSoftNavigationLargestContentfulPaint(
         uint64_t num_soft_lcps) = 0;
     virtual void UpdateFeaturesUsage(
@@ -154,15 +158,14 @@ class PageLoadMetricsUpdateDispatcher {
         const std::vector<mojom::ResourceDataUpdatePtr>& resources) = 0;
     virtual void UpdateFrameCpuTiming(content::RenderFrameHost* rfh,
                                       const mojom::CpuTiming& timing) = 0;
-    virtual void OnMainFrameIntersectionRectChanged(
-        content::RenderFrameHost* rfh,
-        const gfx::Rect& main_frame_intersection_rect) = 0;
+    virtual void OnMainFrameRectChanged(const gfx::Rect& main_frame_rect) = 0;
     virtual void OnMainFrameViewportRectChanged(
         const gfx::Rect& main_frame_viewport_rect) = 0;
     virtual void OnMainFrameAdRectsChanged(
         const base::flat_map<int, gfx::Rect>& main_frame_ad_rects) = 0;
-    virtual void SetUpSharedMemoryForDroppedFrames(
-        base::ReadOnlySharedMemoryRegion dropped_frames_memory) = 0;
+    virtual void OnSubresourceLoadMetricsObserved(
+        content::RenderFrameHost* rfh,
+        const blink::SubresourceLoadMetrics& subresource_load_metrics) = 0;
   };
 
   // The |client| instance must outlive this object.
@@ -178,6 +181,9 @@ class PageLoadMetricsUpdateDispatcher {
 
   ~PageLoadMetricsUpdateDispatcher();
 
+  void OnHidden(base::TimeDelta background_time);
+  void OnShown(base::TimeDelta shown_time);
+
   void UpdateMetrics(
       content::RenderFrameHost* render_frame_host,
       mojom::PageLoadTimingPtr new_timing,
@@ -192,11 +198,8 @@ class PageLoadMetricsUpdateDispatcher {
       std::vector<mojom::SoftNavigationMetricsPtr> soft_navigation_metrics,
       std::vector<mojom::LargestContentfulPaintTimingPtr>
           soft_largest_contentful_paint,
+      mojom::FontLoadingMetricsPtr font_loading_metrics,
       internal::PageLoadTrackerPageType page_type);
-
-  void SetUpSharedMemoryForDroppedFrames(
-      content::RenderFrameHost* render_frame_host,
-      base::ReadOnlySharedMemoryRegion dropped_frames_memory);
 
   // This method is only intended to be called for PageLoadFeatures being
   // recorded directly from the browser process. Features coming from the
@@ -235,36 +238,15 @@ class PageLoadMetricsUpdateDispatcher {
     return interaction_to_next_paint_calculator_;
   }
 
-  // Access to accumulated metrics for the current soft navigation performance
-  // timeline. These are reset on each soft navigation.
-  const InteractionToNextPaintCalculator&
-  soft_navigation_interaction_to_next_paint() const {
-    return soft_navigation_interaction_to_next_paint_;
-  }
-
-  const NormalizedCLSData& soft_navigation_layout_shift_normalization() const {
-    return soft_navigation_layout_shift_normalization_.normalized_cls_data();
-  }
-
-  const ContentfulPaintTimingInfo& soft_navigation_largest_contentful_paint()
-      const {
-    return soft_navigation_largest_contentful_paint_.MergeTextAndImageTiming();
-  }
-
-  const mojom::SoftNavigationMetrics& soft_navigation_metrics() const {
-    return soft_navigation_tracker_.current_soft_navigation();
-  }
-
-  uint64_t soft_navigation_count() const {
-    return soft_navigation_tracker_.soft_navigation_count();
-  }
-
   const PageRenderData& main_frame_render_data() const {
     return main_frame_render_data_;
   }
   const std::optional<blink::SubresourceLoadMetrics>& subresource_load_metrics()
       const {
     return subresource_load_metrics_;
+  }
+  const mojom::FontLoadingMetricsPtr& font_loading_metrics() const {
+    return font_loading_metrics_;
   }
   void UpdateInteractionToNextPaintCalculatorForBfcache() {
     interaction_to_next_paint_calculator_.ClearEventTimings();
@@ -275,6 +257,7 @@ class PageLoadMetricsUpdateDispatcher {
 
   // Ensures all pending updates will get dispatched.
   void FlushPendingTimingUpdates();
+  void FlushSoftNavigationMetrics();
 
  private:
   void UpdateMainFrameTiming(mojom::PageLoadTimingPtr new_timing,
@@ -295,19 +278,14 @@ class PageLoadMetricsUpdateDispatcher {
   void UpdateMainFrameSubresourceLoadMetrics(
       const blink::SubresourceLoadMetrics& subresource_load_metrics);
 
-  void UpdateSoftNavigationMetrics(
-      std::vector<mojom::SoftNavigationMetricsPtr> soft_navigation_metrics,
-      base::span<const mojom::EventTimingPtr> event_timings,
-      base::span<const mojom::LayoutShiftPtr> layout_shifts,
-      base::span<const mojom::LargestContentfulPaintTimingPtr> soft_lcps);
+  void UpdateMainFrameFontLoadingMetrics(
+      const mojom::FontLoadingMetrics& font_loading_metrics);
 
   void UpdatePageEventTiming(
       content::RenderFrameHost* render_frame_host,
       const std::vector<mojom::EventTimingPtr>& event_timings);
 
-  void MaybeUpdateMainFrameIntersectionRect(
-      content::RenderFrameHost* render_frame_host,
-      const mojom::FrameMetadataPtr& frame_metadata);
+  void MaybeUpdateMainFrameRect(const mojom::FrameMetadataPtr& frame_metadata);
   void MaybeUpdateMainFrameViewportRect(
       const mojom::FrameMetadataPtr& frame_metadata);
 
@@ -355,6 +333,9 @@ class PageLoadMetricsUpdateDispatcher {
   // SubresourceLoadMetrics for the main frame.
   std::optional<blink::SubresourceLoadMetrics> subresource_load_metrics_;
 
+  // FontLoadingMetrics for the main frame.
+  mojom::FontLoadingMetricsPtr font_loading_metrics_;
+
   // True if this page load started in prerender.
   const bool is_prerendered_page_load_;
 
@@ -374,9 +355,9 @@ class PageLoadMetricsUpdateDispatcher {
   PageRenderData page_render_data_;
   PageRenderData main_frame_render_data_;
 
-  // The last main frame intersection rects dispatched to page load metrics
+  // The last main frame document rect dispatched to page load metrics
   // observers.
-  std::map<content::FrameTreeNodeId, gfx::Rect> main_frame_intersection_rects_;
+  std::optional<gfx::Rect> main_frame_rect_;
 
   // The last main frame viewport rect dispatched to page load metrics
   // observers.
@@ -393,6 +374,11 @@ class PageLoadMetricsUpdateDispatcher {
   std::map<content::FrameTreeNodeId, base::TimeDelta>
       subframe_navigation_start_offset_;
 
+  // SubresourceLoadMetrics per frame to ensure observers are only notified when
+  // metrics are newly observed or updated.
+  std::map<content::FrameTreeNodeId, blink::SubresourceLoadMetrics>
+      subresource_load_metrics_by_frame_;
+
   // Whether we have seen an input or scroll event in any frame. This comes to
   // us via PaintTimingDetector::OnInputOrScroll, which triggers on user scrolls
   // and most input types (but not mousemove or pinch zoom). More comments in
@@ -403,14 +389,6 @@ class PageLoadMetricsUpdateDispatcher {
   // calculate Interaction to Next Paint (INP). It will be reset every
   // time the page enters bfcache.
   InteractionToNextPaintCalculator interaction_to_next_paint_calculator_;
-
-  // These fields keep track of metrics on main frame for soft navigation
-  // intervals. A soft navigation interval is either the interval from page load
-  // start to 1st soft navigation, or an interval between 2 soft navigations,
-  // or the interval from the last soft navigation to the page load end.
-  InteractionToNextPaintCalculator soft_navigation_interaction_to_next_paint_;
-  LayoutShiftNormalization soft_navigation_layout_shift_normalization_;
-  ContentfulPaint soft_navigation_largest_contentful_paint_;
 
   SoftNavigationTracker soft_navigation_tracker_;
 };

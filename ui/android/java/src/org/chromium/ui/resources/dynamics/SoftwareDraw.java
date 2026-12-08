@@ -64,6 +64,7 @@ public class SoftwareDraw implements ViewResourceAdapter.CaptureMechanism {
             }
 
             onBitmapCapture.onResult(mBitmap);
+            dropCachedBitmap();
             return !isEmpty;
         }
     }

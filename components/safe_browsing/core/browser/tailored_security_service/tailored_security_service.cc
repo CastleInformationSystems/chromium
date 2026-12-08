@@ -230,6 +230,13 @@ TailoredSecurityService::Request::Request() = default;
 
 TailoredSecurityService::Request::~Request() = default;
 
+TailoredSecurityService::ScopedSyncNotificationGuard::
+    ScopedSyncNotificationGuard(TailoredSecurityService& service)
+    : auto_reset_(&service.is_handling_sync_notification_, true) {}
+
+TailoredSecurityService::ScopedSyncNotificationGuard::
+    ~ScopedSyncNotificationGuard() = default;
+
 TailoredSecurityService::TailoredSecurityService(
     signin::IdentityManager* identity_manager,
     syncer::SyncService* sync_service,
@@ -469,13 +476,7 @@ void TailoredSecurityService::
   std::optional<bool> history_recording_enabled =
       response_value.FindBool("history_recording_enabled");
 
-  if (!base::FeatureList::IsEnabled(kModifiedESBFetchErrorHandling)) {
-    bool is_enabled = is_tailored_security_enabled_;
-    if (success) {
-      is_enabled = history_recording_enabled.value_or(false);
-    }
-    std::move(callback).Run(is_enabled, previous_update);
-  } else if (success && history_recording_enabled.has_value()) {
+  if (success && history_recording_enabled.has_value()) {
     std::move(callback).Run(*history_recording_enabled, previous_update);
   }
 }
@@ -529,11 +530,6 @@ void TailoredSecurityService::Shutdown() {
 }
 
 void TailoredSecurityService::TailoredSecurityTimestampUpdateCallback() {
-  // TODO(crbug.com/40925236): remove sync flow last user interaction pref.
-  prefs_->SetInteger(prefs::kTailoredSecuritySyncFlowLastUserInteractionState,
-                     TailoredSecurityRetryState::UNKNOWN);
-  prefs_->SetTime(prefs::kTailoredSecuritySyncFlowLastRunTime,
-                  base::Time::Now());
   // If this method fails, then a retry is needed. If it succeeds, the
   // ChromeTailoredSecurityService will set this value to NO_RETRY_NEEDED for
   // us.
@@ -557,6 +553,25 @@ void TailoredSecurityService::SetCanQuery(bool can_query) {
   } else {
     timer_.Stop();
   }
+}
+
+// static
+bool TailoredSecurityService::IsResponsibleForNotification(
+    PrefService* prefs,
+    TailoredSecurityService* service) {
+  if (service && service->is_handling_sync_notification()) {
+    return true;
+  }
+
+  bool is_enhanced_enabled = IsEnhancedProtectionEnabled(*prefs);
+  if (is_enhanced_enabled &&
+      prefs->GetBoolean(prefs::kEnhancedProtectionEnabledViaTailoredSecurity)) {
+    // The TailoredSecurityService was responsible for enabling enhanced
+    // protection and will show its own UI.
+    return true;
+  }
+
+  return false;
 }
 
 }  // namespace safe_browsing

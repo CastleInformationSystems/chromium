@@ -6,15 +6,13 @@
 
 #include <memory>
 
-#include "ash/constants/ash_features.h"
-#include "ash/constants/ash_pref_names.h"
 #include "ash/focus/focus_cycler.h"
 #include "ash/session/session_controller_impl.h"
 #include "ash/shell.h"
-#include "ash/system/notification_center/ash_message_center_lock_screen_controller.h"
 #include "ash/system/notification_center/message_center_constants.h"
 #include "ash/system/notification_center/notification_center_test_api.h"
 #include "ash/system/notification_center/stacked_notification_bar.h"
+#include "ash/system/notification_center/views/ash_notification_view.h"
 #include "ash/system/notification_center/views/notification_list_view.h"
 #include "ash/system/unified/unified_system_tray.h"
 #include "ash/system/unified/unified_system_tray_model.h"
@@ -22,8 +20,7 @@
 #include "base/memory/scoped_refptr.h"
 #include "base/run_loop.h"
 #include "base/strings/string_util.h"
-#include "base/test/scoped_feature_list.h"
-#include "components/prefs/pref_service.h"
+#include "base/test/run_until.h"
 #include "ui/compositor/layer.h"
 #include "ui/compositor/layer_animator.h"
 #include "ui/gfx/scoped_animation_duration_scale_mode.h"
@@ -31,6 +28,7 @@
 #include "ui/message_center/views/message_view.h"
 #include "ui/views/controls/scroll_view.h"
 #include "ui/views/test/views_test_utils.h"
+#include "ui/views/test/widget_test.h"
 #include "url/gurl.h"
 
 using message_center::MessageCenter;
@@ -44,10 +42,7 @@ class NotificationCenterViewTest : public AshTestBase,
                                    public testing::WithParamInterface<
                                        /*enable_ongoing_processes=*/bool> {
  public:
-  NotificationCenterViewTest() {
-    scoped_feature_list_.InitWithFeatureState(features::kOngoingProcesses,
-                                              AreOngoingProcessesEnabled());
-  }
+  NotificationCenterViewTest() = default;
 
   // AshTestBase:
   void SetUp() override {
@@ -71,8 +66,6 @@ class NotificationCenterViewTest : public AshTestBase,
     views::test::RunScheduledLayout(view);
     ++size_changed_count_;
   }
-
-  bool AreOngoingProcessesEnabled() const { return GetParam(); }
 
  protected:
   // Adds more than enough notifications to make the message center scrollable.
@@ -213,7 +206,6 @@ class NotificationCenterViewTest : public AshTestBase,
   int size_changed_count_ = 0;
 
   std::unique_ptr<NotificationCenterTestApi> test_api_;
-  base::test::ScopedFeatureList scoped_feature_list_;
 };
 
 INSTANTIATE_TEST_SUITE_P(All,
@@ -240,30 +232,6 @@ TEST_P(NotificationCenterViewTest, ContentsRelayout) {
   EXPECT_GT(previous_list_height, GetNotificationListView()->height());
   EXPECT_EQ(GetScrollerContents()->height(),
             GetNotificationListView()->height());
-}
-
-TEST_P(NotificationCenterViewTest, VisibleWhenLocked) {
-  // This test is only valid if the lock screen feature is enabled.
-  // TODO(yoshiki): Clean up after the feature is launched crbug.com/913764.
-  if (!features::IsLockScreenNotificationsEnabled()) {
-    return;
-  }
-
-  // Enables the lock screen notification if the feature is disabled.
-  PrefService* user_prefs =
-      Shell::Get()->session_controller()->GetLastActiveUserPrefService();
-  user_prefs->SetString(prefs::kMessageCenterLockScreenMode,
-                        prefs::kMessageCenterLockScreenModeShow);
-
-  ASSERT_TRUE(AshMessageCenterLockScreenController::IsEnabled());
-
-  test_api()->AddNotification();
-  test_api()->AddNotification();
-
-  BlockUserSession(BLOCKED_BY_LOCK_SCREEN);
-  test_api()->ToggleBubble();
-
-  EXPECT_TRUE(notification_center_view()->GetVisible());
 }
 
 TEST_P(NotificationCenterViewTest, ClearAllPressed) {
@@ -565,6 +533,51 @@ TEST_P(NotificationCenterViewTest, NotificationPartialSwipe) {
   // The notification view should be offset forwards from it's start position to
   // make space for the settings button at the end of a swipe.
   EXPECT_LT(x_start, view->GetBoundsInScreen().x());
+}
+
+TEST_P(NotificationCenterViewTest,
+       CloseWidgetDuringGroupNotificationRemovalAnimation) {
+  // Setup phase: disable animations to establish group.
+  gfx::ScopedAnimationDurationScaleMode zero_duration(
+      gfx::ScopedAnimationDurationScaleMode::ZERO_DURATION);
+
+  // Create a group of notifications.
+  std::string id1 =
+      test_api()->AddNotificationWithSourceUrl("https://example.com");
+  std::string id2 =
+      test_api()->AddNotificationWithSourceUrl("https://example.com");
+
+  // Let the "single to group" animation complete immediately.
+  ASSERT_TRUE(base::test::RunUntil([&]() {
+    return !test_api()->NotificationIdToParentNotificationId(id1).empty();
+  }));
+
+  test_api()->ToggleBubble();
+
+  std::string parent_id = test_api()->NotificationIdToParentNotificationId(id1);
+
+  auto* parent_view = static_cast<AshNotificationView*>(
+      test_api()->GetNotificationViewForId(parent_id));
+  ASSERT_TRUE(parent_view);
+
+  // Enable animations for the removal phase.
+  gfx::ScopedAnimationDurationScaleMode normal_duration(
+      gfx::ScopedAnimationDurationScaleMode::NORMAL_DURATION);
+
+  // Remove the child notification to trigger animation.
+  test_api()->RemoveNotification(id1);
+
+  // Close the bubble widget asynchronously.
+  auto* widget = test_api()->GetWidget();
+  ASSERT_TRUE(widget);
+  views::test::WidgetDestroyedWaiter waiter(widget);
+  widget->Close();
+
+  // Force the list view animation to complete.
+  test_api()->CompleteNotificationListAnimation();
+
+  // Wait for widget to be destroyed.
+  waiter.Wait();
 }
 
 }  // namespace ash

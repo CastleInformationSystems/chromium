@@ -10,9 +10,9 @@
 #include "base/feature_list.h"
 #include "base/functional/bind.h"
 #include "base/metrics/field_trial_params.h"
-#include "base/metrics/histogram_macros.h"
 #include "base/process/launch.h"
 #include "base/task/thread_pool.h"
+#include "base/strings/utf_string_conversions.h"
 #include "build/build_config.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/certificate_viewer.h"
@@ -43,19 +43,19 @@
 #include "base/win/windows_version.h"
 #endif
 
-#if BUILDFLAG(ENABLE_EXTENSIONS)
-#include "chrome/browser/ui/browser.h"
+#if !BUILDFLAG(IS_ANDROID)
 #include "chrome/browser/ui/browser_commands.h"
-#include "chrome/browser/ui/browser_finder.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
 #include "chrome/browser/ui/web_applications/app_browser_controller.h"
-#endif  // BUILDFLAG(ENABLE_EXTENSIONS)
+#endif  // !BUILDFLAG(IS_ANDROID)
 
 using content::Referrer;
 
 SSLErrorControllerClient::SSLErrorControllerClient(
     content::WebContents* web_contents,
     const net::SSLInfo& ssl_info,
-    int cert_error,
+    net::Error cert_error,
     const GURL& request_url,
     std::unique_ptr<security_interstitials::MetricsHelper> metrics_helper,
     std::unique_ptr<security_interstitials::SettingsPageHelper>
@@ -66,7 +66,7 @@ SSLErrorControllerClient::SSLErrorControllerClient(
           Profile::FromBrowserContext(web_contents->GetBrowserContext())
               ->GetPrefs(),
           g_browser_process->GetApplicationLocale(),
-          GURL(chrome::kChromeUINewTabURL),
+          chrome::ChromeUINewTabURLAsGURL(),
           std::move(settings_page_helper)),
       ssl_info_(ssl_info),
       request_url_(request_url),
@@ -80,16 +80,19 @@ void SSLErrorControllerClient::GoBack() {
 
 void SSLErrorControllerClient::Proceed() {
   content::WebContents* const web_contents = this->web_contents();
-  MaybeTriggerSecurityInterstitialProceededEvent(web_contents, request_url_,
-                                                 "SSL_ERROR", cert_error_);
-#if BUILDFLAG(ENABLE_EXTENSIONS)
-  // Hosted Apps should not be allowed to run if there is a problem with their
+  MaybeTriggerSecurityInterstitialProceededEvent(
+      web_contents, request_url_, "SSL_ERROR", cert_error_,
+      base::UTF16ToUTF8(web_contents->GetTitle()));
+#if !BUILDFLAG(IS_ANDROID)
+  // Web Apps should not be allowed to run if there is a problem with their
   // certificate. So, when users click proceed on an interstitial, move the tab
   // to a regular Chrome window and proceed as usual there.
-  Browser* browser = chrome::FindBrowserWithTab(web_contents);
+  // TODO(crbug.com/505461569): Support Android.
+  BrowserWindowInterface* browser =
+      GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(web_contents);
   if (web_app::AppBrowserController::IsWebApp(browser))
     chrome::OpenInChrome(browser);
-#endif  // BUILDFLAG(ENABLE_EXTENSIONS)
+#endif  // !BUILDFLAG(IS_ANDROID)
 
   Profile* profile =
       Profile::FromBrowserContext(web_contents->GetBrowserContext());
@@ -112,7 +115,7 @@ bool SSLErrorControllerClient::CanLaunchDateAndTimeSettings() {
 }
 
 void SSLErrorControllerClient::LaunchDateAndTimeSettings() {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M163);
 
 #if BUILDFLAG(IS_CHROMEOS)
   chrome::SettingsWindowManager::GetInstance()->ShowOSSettings(
@@ -128,8 +131,8 @@ void SSLErrorControllerClient::LaunchDateAndTimeSettings() {
 #if !BUILDFLAG(IS_ANDROID)
 void SSLErrorControllerClient::ShowCertificateViewer() {
   // TODO(crbug.com/436274249): support "view certificate" on android too.
-  ::ShowCertificateViewer(web_contents(),
-                          web_contents()->GetTopLevelNativeWindow(),
-                          ssl_info_.cert.get());
+  ::ShowCertificateViewer(
+      web_contents(), web_contents()->GetTopLevelNativeWindow(),
+      ssl_info_.cert.get(), CertificateViewerEntrypoint::kSslInterstitial);
 }
 #endif

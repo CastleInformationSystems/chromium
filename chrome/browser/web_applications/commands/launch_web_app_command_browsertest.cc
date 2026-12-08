@@ -15,10 +15,9 @@
 #include "build/build_config.h"
 #include "chrome/browser/apps/app_service/app_registry_cache_waiter.h"
 #include "chrome/browser/profiles/profile.h"
-#include "chrome/browser/ui/browser.h"
-#include "chrome/browser/ui/browser_finder.h"
-#include "chrome/browser/ui/browser_list.h"
-#include "chrome/browser/ui/browser_navigator_params.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
+#include "chrome/browser/ui/navigator/browser_navigator_params.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/web_applications/app_browser_controller.h"
 #include "chrome/browser/ui/web_applications/test/web_app_browsertest_util.h"
@@ -27,6 +26,7 @@
 #include "chrome/browser/web_applications/model/migration_behavior.h"
 #include "chrome/browser/web_applications/proto/web_app_install_state.pb.h"
 #include "chrome/browser/web_applications/test/web_app_install_test_utils.h"
+#include "chrome/browser/web_applications/test/web_app_page_waiter.h"
 #include "chrome/browser/web_applications/test/web_app_test_utils.h"
 #include "chrome/browser/web_applications/web_app_command_scheduler.h"
 #include "chrome/browser/web_applications/web_app_filter.h"
@@ -41,12 +41,13 @@
 #include "components/services/app_service/public/cpp/app_launch_params.h"
 #include "components/services/app_service/public/cpp/app_launch_util.h"
 #include "content/public/test/browser_test.h"
+#include "content/public/test/browser_test_utils.h"
 #include "net/test/embedded_test_server/embedded_test_server.h"
 #include "net/test/embedded_test_server/http_request.h"
 #include "net/test/embedded_test_server/http_response.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
-#include "ui/base/window_open_disposition.h"
+#include "ui/base/mojom/window_open_disposition.mojom-shared.h"
 #include "url/gurl.h"
 
 using ::testing::_;
@@ -72,7 +73,7 @@ class LaunchWebAppWithFirstRunServiceBrowserTest
 
  protected:
   WebAppProvider& GetProvider() {
-    return *WebAppProvider::GetForTest(browser()->profile());
+    return *WebAppProvider::GetForTest(browser()->GetProfile());
   }
 
   webapps::AppId InstallWebApp(const GURL& app_url) {
@@ -93,6 +94,7 @@ class LaunchWebAppWithFirstRunServiceBrowserTest
         FallbackBehavior::kAllowFallbackDataAlways);
 
     run_loop.Run();
+    GetProvider().command_manager().AwaitAllCommandsCompleteForTesting();
     return app_id;
   }
 };
@@ -100,25 +102,25 @@ class LaunchWebAppWithFirstRunServiceBrowserTest
 IN_PROC_BROWSER_TEST_P(
     LaunchWebAppWithFirstRunServiceBrowserTest,
     LaunchInWindowWithFirstRunServiceRequiredSetupSuccessful) {
-  webapps::AppId app_id =
-      InstallWebApp(https_server()->GetURL("/banners/manifest_test_page.html"));
+  webapps::AppId app_id = InstallWebApp(
+      embedded_https_test_server().GetURL("/banners/manifest_test_page.html"));
 
   ASSERT_TRUE(GetProvider().registrar_unsafe().AppMatches(
       app_id, WebAppFilter::InstalledInOperatingSystemForTesting()));
 
-  Browser* browser = LaunchWebAppBrowser(app_id);
+  BrowserWindowInterface* browser = LaunchWebAppBrowser(app_id);
   ASSERT_TRUE(browser);
 }
 
 IN_PROC_BROWSER_TEST_P(LaunchWebAppWithFirstRunServiceBrowserTest,
                        LaunchInTabWithFirstRunServiceRequiredSetupSuccessful) {
-  webapps::AppId app_id =
-      InstallWebApp(https_server()->GetURL("/banners/manifest_test_page.html"));
+  webapps::AppId app_id = InstallWebApp(
+      embedded_https_test_server().GetURL("/banners/manifest_test_page.html"));
 
   ASSERT_TRUE(GetProvider().registrar_unsafe().AppMatches(
       app_id, WebAppFilter::InstalledInOperatingSystemForTesting()));
 
-  Browser* browser = LaunchBrowserForWebAppInTab(app_id);
+  BrowserWindowInterface* browser = LaunchBrowserForWebAppInTab(app_id);
   ASSERT_TRUE(browser);
 }
 
@@ -141,11 +143,11 @@ class LaunchWebAppCommandTest : public WebAppBrowserTestBase {
     return *web_app::WebAppProvider::GetForTest(profile());
   }
 
-  std::tuple<base::WeakPtr<Browser>,
+  std::tuple<base::WeakPtr<BrowserWindowInterface>,
              base::WeakPtr<content::WebContents>,
              apps::LaunchContainer>
   DoLaunch(apps::AppLaunchParams params) {
-    base::test::TestFuture<base::WeakPtr<Browser>,
+    base::test::TestFuture<base::WeakPtr<BrowserWindowInterface>,
                            base::WeakPtr<content::WebContents>,
                            apps::LaunchContainer>
         future;
@@ -163,7 +165,7 @@ class LaunchWebAppCommandTest : public WebAppBrowserTestBase {
   apps::AppLaunchParams CreateLaunchParams(
       webapps::AppId app_id,
       apps::LaunchContainer container,
-      WindowOpenDisposition disposition,
+      ui::mojom::WindowOpenDisposition disposition,
       apps::LaunchSource source,
       const std::vector<base::FilePath>& launch_files,
       const std::optional<GURL>& protocol_handler_launch_url) {
@@ -182,10 +184,10 @@ class LaunchWebAppCommandTest : public WebAppBrowserTestBase {
 IN_PROC_BROWSER_TEST_F(LaunchWebAppCommandTest, TabbedLaunchCurrentBrowser) {
   apps::AppLaunchParams launch_params = CreateLaunchParams(
       app_id_, apps::LaunchContainer::kLaunchContainerTab,
-      WindowOpenDisposition::NEW_FOREGROUND_TAB,
+      ui::mojom::WindowOpenDisposition::kNewForegroundTab,
       apps::LaunchSource::kFromCommandLine, {}, std::nullopt);
 
-  base::WeakPtr<Browser> launch_browser;
+  base::WeakPtr<BrowserWindowInterface> launch_browser;
   base::WeakPtr<content::WebContents> web_contents;
   apps::LaunchContainer launch_container;
   std::tie(launch_browser, web_contents, launch_container) =
@@ -193,17 +195,17 @@ IN_PROC_BROWSER_TEST_F(LaunchWebAppCommandTest, TabbedLaunchCurrentBrowser) {
 
   EXPECT_FALSE(AppBrowserController::IsWebApp(launch_browser.get()));
   EXPECT_EQ(launch_browser.get(), browser());
-  EXPECT_EQ(launch_browser->tab_strip_model()->count(), 2);
+  EXPECT_EQ(launch_browser->GetTabStripModel()->count(), 2);
   EXPECT_EQ(web_contents->GetVisibleURL(), kAppStartUrl);
 }
 
 IN_PROC_BROWSER_TEST_F(LaunchWebAppCommandTest, StandaloneLaunch) {
   apps::AppLaunchParams launch_params = CreateLaunchParams(
       app_id_, apps::LaunchContainer::kLaunchContainerWindow,
-      WindowOpenDisposition::CURRENT_TAB, apps::LaunchSource::kFromCommandLine,
-      {}, std::nullopt);
+      ui::mojom::WindowOpenDisposition::kCurrentTab,
+      apps::LaunchSource::kFromCommandLine, {}, std::nullopt);
 
-  base::WeakPtr<Browser> launch_browser;
+  base::WeakPtr<BrowserWindowInterface> launch_browser;
   base::WeakPtr<content::WebContents> web_contents;
   apps::LaunchContainer launch_container;
   std::tie(launch_browser, web_contents, launch_container) =
@@ -211,16 +213,16 @@ IN_PROC_BROWSER_TEST_F(LaunchWebAppCommandTest, StandaloneLaunch) {
 
   EXPECT_TRUE(AppBrowserController::IsWebApp(launch_browser.get()));
   EXPECT_NE(launch_browser.get(), browser());
-  EXPECT_EQ(chrome::GetTotalBrowserCount(), 2ul);
-  EXPECT_EQ(launch_browser->tab_strip_model()->count(), 1);
+  EXPECT_EQ(GlobalBrowserCollection::GetInstance()->GetSize(), 2ul);
+  EXPECT_EQ(launch_browser->GetTabStripModel()->count(), 1);
   EXPECT_EQ(web_contents->GetVisibleURL(), kAppStartUrl);
 }
 
 IN_PROC_BROWSER_TEST_F(LaunchWebAppCommandTest, StandaloneLaunchAppConfig) {
-  base::WeakPtr<Browser> launch_browser;
+  base::WeakPtr<BrowserWindowInterface> launch_browser;
   base::WeakPtr<content::WebContents> web_contents;
   apps::LaunchContainer launch_container;
-  base::test::TestFuture<base::WeakPtr<Browser>,
+  base::test::TestFuture<base::WeakPtr<BrowserWindowInterface>,
                          base::WeakPtr<content::WebContents>,
                          apps::LaunchContainer>
       launch_future;
@@ -232,14 +234,14 @@ IN_PROC_BROWSER_TEST_F(LaunchWebAppCommandTest, StandaloneLaunchAppConfig) {
 
   EXPECT_TRUE(AppBrowserController::IsWebApp(launch_browser.get()));
   EXPECT_NE(launch_browser.get(), browser());
-  EXPECT_EQ(chrome::GetTotalBrowserCount(), 2ul);
-  EXPECT_EQ(launch_browser->tab_strip_model()->count(), 1);
+  EXPECT_EQ(GlobalBrowserCollection::GetInstance()->GetSize(), 2ul);
+  EXPECT_EQ(launch_browser->GetTabStripModel()->count(), 1);
   EXPECT_EQ(web_contents->GetVisibleURL(), kAppStartUrl);
 }
 
 IN_PROC_BROWSER_TEST_F(LaunchWebAppCommandTest, AppLaunchNoIntegration) {
   const GURL kStartUrl =
-      https_server()->GetURL("/banners/manifest_test_page.html");
+      embedded_https_test_server().GetURL("/banners/manifest_test_page.html");
   auto web_app_info =
       WebAppInstallInfo::CreateWithStartUrlForTesting(kStartUrl);
   web_app_info->scope = kStartUrl.GetWithoutFilename();
@@ -269,7 +271,7 @@ IN_PROC_BROWSER_TEST_F(LaunchWebAppCommandTest, AppLaunchNoIntegration) {
   EXPECT_EQ(provider().registrar_unsafe().GetInstallState(app_id),
             proto::INSTALLED_WITHOUT_OS_INTEGRATION);
 
-  base::test::TestFuture<base::WeakPtr<Browser>,
+  base::test::TestFuture<base::WeakPtr<BrowserWindowInterface>,
                          base::WeakPtr<content::WebContents>,
                          apps::LaunchContainer>
       launch_future;
@@ -281,8 +283,8 @@ IN_PROC_BROWSER_TEST_F(LaunchWebAppCommandTest, AppLaunchNoIntegration) {
 
   // Check the state is correct.
   EXPECT_TRUE(AppBrowserController::IsWebApp(
-      launch_future.Get<base::WeakPtr<Browser>>().get()));
-  EXPECT_EQ(chrome::GetTotalBrowserCount(), 2ul);
+      launch_future.Get<base::WeakPtr<BrowserWindowInterface>>().get()));
+  EXPECT_EQ(GlobalBrowserCollection::GetInstance()->GetSize(), 2ul);
   EXPECT_EQ(
       launch_future.Get<base::WeakPtr<content::WebContents>>()->GetVisibleURL(),
       kStartUrl);
@@ -299,7 +301,7 @@ IN_PROC_BROWSER_TEST_F(LaunchWebAppCommandTest, AppLaunchNoIntegration) {
 IN_PROC_BROWSER_TEST_F(LaunchWebAppCommandTest,
                        NoAppLaunchForMigrationSuggestedApps) {
   const GURL kStartUrl =
-      https_server()->GetURL("/banners/manifest_test_page.html");
+      embedded_https_test_server().GetURL("/banners/manifest_test_page.html");
   auto web_app_info =
       WebAppInstallInfo::CreateWithStartUrlForTesting(kStartUrl);
   web_app_info->scope = kStartUrl.GetWithoutFilename();
@@ -334,17 +336,38 @@ IN_PROC_BROWSER_TEST_F(LaunchWebAppCommandTest,
             proto::SUGGESTED_FROM_MIGRATION);
 
   // No app has been launched.
-  base::test::TestFuture<base::WeakPtr<Browser>,
+  base::test::TestFuture<base::WeakPtr<BrowserWindowInterface>,
                          base::WeakPtr<content::WebContents>,
                          apps::LaunchContainer>
       launch_future;
   provider().scheduler().LaunchApp(app_id, std::nullopt,
                                    launch_future.GetCallback());
   ASSERT_TRUE(launch_future.Wait());
-  EXPECT_THAT(launch_future.Get<base::WeakPtr<Browser>>().get(),
+  EXPECT_THAT(launch_future.Get<base::WeakPtr<BrowserWindowInterface>>().get(),
               testing::IsNull());
 }
 
 }  // namespace
+
+IN_PROC_BROWSER_TEST_F(LaunchWebAppCommandTest,
+                       WebAppLaunchProcessStripsMaliciousShortcutUrl) {
+  apps::AppLaunchParams launch_params =
+      CreateLaunchParams(app_id_, apps::LaunchContainer::kLaunchContainerWindow,
+                         ui::mojom::WindowOpenDisposition::kNewWindow,
+                         apps::LaunchSource::kFromTest, {}, std::nullopt);
+  launch_params.override_url = GURL("chrome://settings");
+
+  base::WeakPtr<BrowserWindowInterface> launch_browser;
+  base::WeakPtr<content::WebContents> web_contents;
+  apps::LaunchContainer launch_container;
+  std::tie(launch_browser, web_contents, launch_container) =
+      DoLaunch(std::move(launch_params));
+
+  ASSERT_TRUE(web_contents);
+  EXPECT_TRUE(test::WebAppPageWaiter(web_contents.get())
+                  .ExpectUrl(kAppStartUrl)
+                  .ManifestOrLoadedNoManifest()
+                  .WaitAndFlushCommands());
+}
 
 }  // namespace web_app

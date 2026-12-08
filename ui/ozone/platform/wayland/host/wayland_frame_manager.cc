@@ -8,20 +8,24 @@
 #include <sync/sync.h>
 
 #include <cstdint>
+#include <ranges>
 #include <variant>
 
-#include "base/containers/adapters.h"
 #include "base/containers/fixed_flat_set.h"
+#include "base/feature_list.h"
+#include "base/logging.h"
 #include "base/time/time.h"
 #include "base/trace_event/trace_event.h"
 #include "base/trace_event/typed_macros.h"
 #include "third_party/perfetto/include/perfetto/tracing/track.h"
+#include "ui/base/ui_base_features.h"
 #include "ui/gfx/color_space.h"
 #include "ui/gfx/geometry/rect_conversions.h"
 #include "ui/gfx/geometry/rrect_f.h"
 #include "ui/gfx/geometry/size_conversions.h"
 #include "ui/gfx/overlay_priority_hint.h"
 #include "ui/gfx/swap_result.h"
+#include "ui/ozone/platform/wayland/host/begin_frame_source_wayland.h"
 #include "ui/ozone/platform/wayland/host/wayland_buffer_factory.h"
 #include "ui/ozone/platform/wayland/host/wayland_buffer_handle.h"
 #include "ui/ozone/platform/wayland/host/wayland_buffer_manager_host.h"
@@ -106,14 +110,25 @@ WaylandFrame::~WaylandFrame() = default;
 
 WaylandFrameManager::WaylandFrameManager(WaylandWindow* window,
                                          WaylandConnection* connection)
-    : window_(window), connection_(connection), weak_factory_(this) {}
+    : window_(window), connection_(connection), weak_factory_(this) {
+  // The begin frame source paces off wp_presentation feedback, so
+  // older compositors fall back to the delay-based timer.
+  auto* presentation = connection_->presentation();
+  const bool has_presentation_timing =
+      presentation && wp_presentation_get_version(presentation) >= 2;
+  if (has_presentation_timing &&
+      base::FeatureList::IsEnabled(
+          features::kWaylandExternalBeginFrameSource)) {
+    CreateBeginFrameSource();
+  }
+}
 
 WaylandFrameManager::~WaylandFrameManager() {
   ClearStates();
 }
 
 void WaylandFrameManager::RecordFrame(std::unique_ptr<WaylandFrame> frame) {
-  DCHECK_LE(pending_frames_.size(), 6u);
+  CHECK_LE(pending_frames_.size(), 6u, base::NotFatalUntil::M163);
   TRACE_EVENT(
       "viz,benchmark,graphics.pipeline", "Graphics.Pipeline",
       perfetto::Flow::Global(frame->trace_id),
@@ -197,7 +212,11 @@ void WaylandFrameManager::MaybeProcessPendingFrame() {
     if (!ValidateRect(config.bounds_rect)) {
       fatal_error_message_ = kBoundsRectNanOrInf;
     } else {
+      auto weak_this = weak_factory_.GetWeakPtr();
       window_->OnSequencePoint(frame->seq);
+      if (!weak_this) {
+        return;
+      }
       // During a tab dragging session, OnSequencePoint() can implicitly invoke
       // Hide(). |pending_frames_| will be cleared and we should return
       // directly.
@@ -237,11 +256,26 @@ void WaylandFrameManager::MaybeProcessPendingFrame() {
        !submitted_frames_.back()->wl_frame_callback)) {
     MaybeProcessPendingFrame();
   }
+
+  // The tail call may have set up a new frame callback
+  // so re-run the check before notifying the begin frame source
+  // that a callback will not be delivered.
+  //
+  // TODO(crbug.com/537421794): OnFrameCallbackUnavailable() can be called
+  // multiple times back-to-back due to the extra calls to
+  // MaybeProcessPendingFrame(), e.g. if a frame is discarded. While these calls
+  // are idempotent, we can replace the tail call with a loop and track early
+  // exit conditions to avoid this.
+  if (begin_frame_source_ && !submitted_frames_.empty() &&
+      (should_skip_frame_callbacks_ ||
+       !submitted_frames_.back()->wl_frame_callback)) {
+    begin_frame_source_->OnFrameCallbackUnavailable();
+  }
 }
 
 void WaylandFrameManager::PlayBackFrame(std::unique_ptr<WaylandFrame> frame) {
-  DCHECK(!frame->buffer_lost);
-  DCHECK(window_->IsSurfaceConfigured());
+  CHECK(!frame->buffer_lost, base::NotFatalUntil::M163);
+  CHECK(window_->IsSurfaceConfigured(), base::NotFatalUntil::M163);
 
   TRACE_EVENT(
       "viz,benchmark,graphics.pipeline", "Graphics.Pipeline",
@@ -313,8 +347,8 @@ void WaylandFrameManager::PlayBackFrame(std::unique_ptr<WaylandFrame> frame) {
   // frame_callback and presentation_feedback on the top-most possible surface.
   WaylandSubsurface* reference_above = nullptr;
   for (auto& [subsurface, config] :
-       base::Reversed(frame->subsurfaces_to_overlays)) {
-    DCHECK(subsurface);
+       std::views::reverse(frame->subsurfaces_to_overlays)) {
+    CHECK(subsurface, base::NotFatalUntil::M163);
     auto* surface = subsurface->wayland_surface();
     if (empty_frame || !config.buffer_id ||
         wl_fixed_from_double(config.opacity) == 0) {
@@ -355,13 +389,15 @@ void WaylandFrameManager::PlayBackFrame(std::unique_ptr<WaylandFrame> frame) {
     }
   }
 
-  DCHECK(fatal_error_message_.empty());
+  CHECK(fatal_error_message_.empty(), base::NotFatalUntil::M163);
 
-  DCHECK(empty_frame || !connection_->presentation() ||
-         frame->pending_feedback || frame->feedback.has_value());
+  CHECK(empty_frame || !connection_->presentation() ||
+            frame->pending_feedback || frame->feedback.has_value(),
+        base::NotFatalUntil::M163);
   TRACE_EVENT_BEGIN("wayland", "WaylandFrameManager.PlaybackFrame",
                     perfetto::Track(frame->frame_id));
   root_surface->Commit(true);
+  window_->OnFrameCommitted(frame->seq);
 
   frame->root_config = wl::WaylandOverlayConfig();
   frame->subsurfaces_to_overlays.clear();
@@ -389,12 +425,12 @@ std::optional<bool> WaylandFrameManager::ApplySurfaceConfigure(
     WaylandSurface* surface,
     wl::WaylandOverlayConfig& config,
     bool set_opaque_region) {
-  DCHECK(surface);
+  CHECK(surface, base::NotFatalUntil::M163);
   if (!config.buffer_id)
     return true;
 
   if (!ValidateRect(config.bounds_rect)) {
-    DCHECK(fatal_error_message_.empty());
+    CHECK(fatal_error_message_.empty(), base::NotFatalUntil::M163);
     // A fatal error must be set here and handled outside the Playback method as
     // terminating the gpu during the playback is illegal - a pending frame will
     // DCHECK in ::ClearStates.
@@ -441,10 +477,11 @@ std::optional<bool> WaylandFrameManager::ApplySurfaceConfigure(
   WaylandBufferHandle* buffer_handle =
       connection_->buffer_manager_host()->GetBufferHandle(surface,
                                                           config.buffer_id);
-  DCHECK(buffer_handle);
+  CHECK(buffer_handle, base::NotFatalUntil::M163);
   bool will_attach = surface->AttachBuffer(buffer_handle);
   // If we don't attach a released buffer, graphics freeze will occur.
-  DCHECK(will_attach || !buffer_handle->released(surface));
+  CHECK(will_attach || !buffer_handle->released(surface),
+        base::NotFatalUntil::M163);
 
   // `damage_region` is specified in the root surface coordinates space, the
   // same as `bounds_rect`. To get these rect values in local surface space we
@@ -561,7 +598,7 @@ void WaylandFrameManager::OnFrameDone(void* data,
                                       wl_callback* callback,
                                       uint32_t time) {
   auto* self = static_cast<WaylandFrameManager*>(data);
-  DCHECK(self);
+  CHECK(self, base::NotFatalUntil::M163);
   self->HandleFrameCallback(callback);
 }
 
@@ -573,6 +610,8 @@ void WaylandFrameManager::HandleFrameCallback(wl_callback* callback) {
     // frames should just be ignored.
     return;
   }
+  // TODO(crbug.com/583272114): CHECK-exclusion: Convert to a CHECK once we are
+  // confident it won't be triggered.
   DCHECK(submitted_frames_.back()->wl_frame_callback.get() == callback);
   TRACE_EVENT("wayland", "HandleFrameCallback", "cb_owner_frame_id",
               submitted_frames_.back()->frame_id);
@@ -583,6 +622,12 @@ void WaylandFrameManager::HandleFrameCallback(wl_callback* callback) {
   frame_callback_timer_.Stop();
   frame_callback_freeze_detected_ = false;
   EvaluateShouldSkipFrameCallbacks();
+
+  auto time = base::TimeTicks::Now();
+  if (begin_frame_source_) {
+    begin_frame_source_->OnFrameCallback(time);
+  }
+
   MaybeProcessPendingFrame();
 }
 
@@ -604,7 +649,7 @@ void WaylandFrameManager::OnPresented(
     uint32_t seq_lo,
     uint32_t flags) {
   auto* self = static_cast<WaylandFrameManager*>(data);
-  DCHECK(self);
+  CHECK(self, base::NotFatalUntil::M163);
   self->HandlePresentationFeedback(
       presentation_feedback,
       gfx::PresentationFeedback(self->connection_->ConvertPresentationTime(
@@ -618,7 +663,7 @@ void WaylandFrameManager::OnDiscarded(
     void* data,
     struct wp_presentation_feedback* presentation_feedback) {
   auto* self = static_cast<WaylandFrameManager*>(data);
-  DCHECK(self);
+  CHECK(self, base::NotFatalUntil::M163);
   self->HandlePresentationFeedback(presentation_feedback,
                                    gfx::PresentationFeedback::Failure(),
                                    true /* discarded */);
@@ -650,6 +695,11 @@ void WaylandFrameManager::HandlePresentationFeedback(
     }
     CHECK_NE(frame.get(), submitted_frames_.back().get());
   }
+
+  if (begin_frame_source_) {
+    begin_frame_source_->OnPresentationFeedback(feedback);
+  }
+
   MaybeProcessSubmittedFrames();
 }
 
@@ -669,8 +719,13 @@ void WaylandFrameManager::VerifyNumberOfSubmittedFrames() {
          it < (submitted_frames_.end() - kMaxFramesInFlight); it++) {
       if (!(*it)->submission_acked || !(*it)->pending_feedback)
         break;
-      DCHECK(!(*it)->feedback.has_value());
-      (*it)->feedback = gfx::PresentationFeedback::Failure();
+      // The frame may already have a result while its feedback request is
+      // still outstanding, e.g. if Hide() or a failed surface configure marked
+      // it as failed, or if the feedback for a later frame arrived first. Keep
+      // that result and only drop the request.
+      if (!(*it)->feedback.has_value()) {
+        (*it)->feedback = gfx::PresentationFeedback::Failure();
+      }
       (*it)->pending_feedback.reset();
     }
   }
@@ -722,7 +777,7 @@ bool WaylandFrameManager::EnsureWlBuffersExist(WaylandFrame& frame) {
 void WaylandFrameManager::OnExplicitBufferRelease(WaylandSurface* surface,
                                                   wl_buffer* buffer,
                                                   base::ScopedFD fence) {
-  DCHECK(buffer);
+  CHECK(buffer, base::NotFatalUntil::M163);
 
   // Releases may not necessarily come in order, so search the submitted
   // buffers.
@@ -741,7 +796,8 @@ void WaylandFrameManager::OnExplicitBufferRelease(WaylandSurface* surface,
         } else {
           frame->merged_release_fence_fd = std::move(fence);
         }
-        DCHECK(frame->merged_release_fence_fd.is_valid());
+        CHECK(frame->merged_release_fence_fd.is_valid(),
+              base::NotFatalUntil::M163);
       }
 
       TRACE_EVENT_INSTANT("wayland", "OnExplicitBufferRelease", "frame_id",
@@ -759,7 +815,7 @@ void WaylandFrameManager::OnExplicitBufferRelease(WaylandSurface* surface,
 void WaylandFrameManager::OnWlBufferRelease(WaylandSurface* surface,
                                             wl_buffer* buffer,
                                             bool is_destruct) {
-  DCHECK(buffer);
+  CHECK(buffer, base::NotFatalUntil::M163);
 
   // Releases may not necessarily come in order, so search the submitted
   // buffers.
@@ -780,7 +836,8 @@ void WaylandFrameManager::OnWlBufferRelease(WaylandSurface* surface,
           } else {
             frame->merged_release_fence_fd = std::move(fence);
           }
-          DCHECK(frame->merged_release_fence_fd.is_valid());
+          CHECK(frame->merged_release_fence_fd.is_valid(),
+                base::NotFatalUntil::M163);
         }
       }
 
@@ -835,6 +892,8 @@ void WaylandFrameManager::MaybeProcessSubmittedFrames() {
     if (!all_buffers_released)
       break;
 
+    // TODO(crbug.com/582622866): CHECK-exclusion: Convert to a CHECK once we
+    // are confident it won't be triggered.
     DCHECK((*iter)->submission_acked);
     if ((*(iter + 1))->submission_acked)
       continue;
@@ -901,23 +960,27 @@ void WaylandFrameManager::MaybeProcessSubmittedFrames() {
   }
 
   ClearProcessedSubmittedFrames();
+  // TODO(crbug.com/582622866): CHECK-exclusion: Convert to a CHECK once we
+  // are confident it won't be triggered.
   DCHECK_LE(submitted_frames_.size(), kMaxNumberOfFrames);
 
   UpdatePresentationFlushTimer();
 }
 
 void WaylandFrameManager::SetFakeFeedback(WaylandFrame* frame) {
-  DCHECK(!frame->feedback.has_value() || frame->feedback->failed());
+  CHECK(!frame->feedback.has_value() || frame->feedback->failed(),
+        base::NotFatalUntil::M163);
   frame->feedback = frame->feedback.value_or(gfx::PresentationFeedback(
       base::TimeTicks::Now(), base::TimeDelta(), GetPresentationKindFlags(0)));
 }
 
 void WaylandFrameManager::ProcessOldSubmittedFrame(WaylandFrame* frame) {
-  DCHECK(!submitted_frames_.empty());
-  DCHECK(!frame->submission_acked);
-  DCHECK(!frame->presentation_acked);
-  DCHECK(frame->pending_feedback || frame->feedback.has_value() ||
-         !connection_->presentation());
+  CHECK(!submitted_frames_.empty(), base::NotFatalUntil::M163);
+  CHECK(!frame->submission_acked, base::NotFatalUntil::M163);
+  CHECK(!frame->presentation_acked, base::NotFatalUntil::M163);
+  CHECK(frame->pending_feedback || frame->feedback.has_value() ||
+            !connection_->presentation(),
+        base::NotFatalUntil::M163);
   frame->submission_acked = true;
 
   // If presentation feedback is not supported, use a fake feedback. This
@@ -961,7 +1024,8 @@ void WaylandFrameManager::ClearProcessedSubmittedFrames() {
   while (submitted_frames_.size() > 1 &&
          submitted_frames_.front()->submitted_buffers.empty() &&
          submitted_frames_.front()->presentation_acked) {
-    DCHECK(submitted_frames_.front()->submission_acked);
+    CHECK(submitted_frames_.front()->submission_acked,
+          base::NotFatalUntil::M163);
     submitted_frames_.pop_front();
   }
 }
@@ -971,6 +1035,21 @@ void WaylandFrameManager::FrameCallbackTimeout() {
            << " frame callback timed out";
   frame_callback_freeze_detected_ = true;
   EvaluateShouldSkipFrameCallbacks();
+}
+
+void WaylandFrameManager::CreateBeginFrameSource() {
+  CHECK(!begin_frame_source_, base::NotFatalUntil::M163);
+  begin_frame_source_ =
+      std::make_unique<BeginFrameSourceWayland>(window_, this);
+}
+
+uint32_t WaylandFrameManager::GetRootSurfaceId() const {
+  auto* surface = window_->root_surface();
+  return surface ? surface->get_surface_id() : 0u;
+}
+
+bool WaylandFrameManager::HasFrameWaitingToCommit() const {
+  return !pending_frames_.empty();
 }
 
 void WaylandFrameManager::FreezeTimeout() {
@@ -1009,6 +1088,10 @@ void WaylandFrameManager::Hide() {
   }
   pending_frames_.clear();
 
+  if (begin_frame_source_) {
+    begin_frame_source_->OnFrameCallbackUnavailable();
+  }
+
   MaybeProcessSubmittedFrames();
 }
 
@@ -1018,7 +1101,7 @@ void WaylandFrameManager::SetVideoCapture() {
 }
 
 void WaylandFrameManager::ReleaseVideoCapture() {
-  DCHECK_GT(video_capture_count_, 0);
+  CHECK_GT(video_capture_count_, 0, base::NotFatalUntil::M163);
   --video_capture_count_;
   OnVideoCaptureUpdate();
 }
@@ -1039,6 +1122,9 @@ void WaylandFrameManager::OnWindowSuspensionChanged() {
   DVLOG(1) << __func__
            << " surface=" << window_->root_surface()->get_surface_id()
            << " is_suspended=" << window_->IsSuspended();
+  if (begin_frame_source_) {
+    begin_frame_source_->OnWindowSuspensionChanged(window_->IsSuspended());
+  }
   EvaluateShouldAckSwapWithoutCommit();
 }
 
@@ -1070,6 +1156,10 @@ void WaylandFrameManager::EvaluateShouldAckSwapWithoutCommit() {
     // It should be safe to do so as after this point frame callbacks will not
     // be used.
     MaybeProcessPendingFrame();
+
+    if (begin_frame_source_) {
+      begin_frame_source_->OnFrameCallbackUnavailable();
+    }
   }
 }
 
@@ -1097,6 +1187,10 @@ void WaylandFrameManager::EvaluateShouldSkipFrameCallbacks() {
     // It should be safe to do so as after this point frame callbacks will no
     // longer be waited on.
     MaybeProcessPendingFrame();
+
+    if (begin_frame_source_) {
+      begin_frame_source_->OnFrameCallbackUnavailable();
+    }
   }
   DVLOG_IF(1, prev_skip_frame_callbacks && !should_skip_frame_callbacks_)
       << "surface=" << window_->root_surface()->get_surface_id()

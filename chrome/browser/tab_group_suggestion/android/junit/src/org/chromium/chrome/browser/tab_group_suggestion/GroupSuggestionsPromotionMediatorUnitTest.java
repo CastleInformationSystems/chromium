@@ -10,10 +10,10 @@ import static org.junit.Assert.assertNull;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doReturn;
-import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -39,15 +39,15 @@ import org.mockito.Mock;
 import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
 
+import org.chromium.base.ContextUtils;
 import org.chromium.base.supplier.ObservableSuppliers;
 import org.chromium.base.supplier.SettableNullableObservableSupplier;
 import org.chromium.base.test.BaseRobolectricTestRunner;
 import org.chromium.chrome.browser.tab.Tab;
-import org.chromium.chrome.browser.tabmodel.TabGroupModelFilter;
-import org.chromium.chrome.browser.tabmodel.TabGroupModelFilter.MergeNotificationType;
+import org.chromium.chrome.browser.tabmodel.TabGroupMergeNotificationType;
 import org.chromium.chrome.browser.tabmodel.TabModel;
 import org.chromium.components.browser_ui.bottomsheet.BottomSheetController;
-import org.chromium.components.browser_ui.bottomsheet.EmptyBottomSheetObserver;
+import org.chromium.components.browser_ui.bottomsheet.BottomSheetObserver;
 import org.chromium.components.visited_url_ranking.url_grouping.GroupSuggestion;
 import org.chromium.components.visited_url_ranking.url_grouping.GroupSuggestions;
 import org.chromium.components.visited_url_ranking.url_grouping.GroupSuggestionsService;
@@ -56,7 +56,6 @@ import org.chromium.ui.modelutil.PropertyModel;
 
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 
 @RunWith(BaseRobolectricTestRunner.class)
@@ -81,28 +80,26 @@ public class GroupSuggestionsPromotionMediatorUnitTest {
 
     @Mock GroupSuggestionsService mGroupSuggestionsService;
     @Mock BottomSheetController mBottomSheetController;
-    @Mock View mContainerView;
-    @Mock TabGroupModelFilter mTabGroupModelFilter;
     @Mock TabModel mTabModel;
     @Mock Tab mTab1;
     @Mock Tab mTab2;
 
-    @Captor ArgumentCaptor<EmptyBottomSheetObserver> mBottomSheetObserver;
+    @Captor ArgumentCaptor<BottomSheetObserver> mBottomSheetObserver;
 
+    private final View mContainerView = new View(ContextUtils.getApplicationContext());
     private PropertyModel mModel;
     private GroupSuggestionsPromotionMediator mMediator;
 
     @Before
     public void setup() {
         mModel = new PropertyModel(GroupSuggestionsPromotionProperties.ALL_KEYS);
-        doReturn(mTabModel).when(mTabGroupModelFilter).getTabModel();
         doNothing().when(mBottomSheetController).addObserver(mBottomSheetObserver.capture());
         mMediator =
                 new GroupSuggestionsPromotionMediator(
                         mModel,
                         mGroupSuggestionsService,
                         mBottomSheetController,
-                        mTabGroupModelFilter,
+                        mTabModel,
                         mContainerView);
         doReturn(mTab1).when(mTabModel).getTabById(TAB_1_ID);
         doReturn(TAB_1_TITLE).when(mTab1).getTitle();
@@ -228,13 +225,13 @@ public class GroupSuggestionsPromotionMediatorUnitTest {
         assertNotNull(currentContent);
 
         mModel.get(GroupSuggestionsPromotionProperties.ACCEPT_BUTTON_LISTENER)
-                .onClick(mock(View.class));
+                .onClick(mContainerView);
 
-        verify(mTabGroupModelFilter)
+        verify(mTabModel)
                 .mergeListOfTabsToGroup(
                         eq(Arrays.asList(mTab1, mTab2)),
                         eq(mTab1),
-                        eq(MergeNotificationType.NOTIFY_IF_NOT_NEW_GROUP));
+                        eq(TabGroupMergeNotificationType.NOTIFY_IF_NOT_NEW_GROUP));
         verify(mBottomSheetController).hideContent(eq(currentContent), eq(true));
         assertNull(mMediator.getCurrentSheetContent());
         assertEquals(UserResponse.ACCEPTED, userResponse.get());
@@ -267,10 +264,9 @@ public class GroupSuggestionsPromotionMediatorUnitTest {
         assertNotNull(currentContent);
 
         mModel.get(GroupSuggestionsPromotionProperties.REJECT_BUTTON_LISTENER)
-                .onClick(mock(View.class));
+                .onClick(mContainerView);
 
-        verify(mTabGroupModelFilter, never())
-                .mergeListOfTabsToGroup(any(List.class), any(Tab.class), anyInt());
+        verify(mTabModel, never()).mergeListOfTabsToGroup(anyList(), any(Tab.class), anyInt());
         verify(mBottomSheetController).hideContent(eq(currentContent), eq(true));
         assertNull(mMediator.getCurrentSheetContent());
         assertEquals(UserResponse.REJECTED, userResponse.get());
@@ -304,8 +300,7 @@ public class GroupSuggestionsPromotionMediatorUnitTest {
 
         mBottomSheetObserver.getValue().onSheetClosed(0);
 
-        verify(mTabGroupModelFilter, never())
-                .mergeListOfTabsToGroup(any(List.class), any(Tab.class), anyInt());
+        verify(mTabModel, never()).mergeListOfTabsToGroup(anyList(), any(Tab.class), anyInt());
         verify(mBottomSheetController, never())
                 .hideContent(any(GroupSuggestionsBottomSheetContent.class), anyBoolean());
         assertNull(mMediator.getCurrentSheetContent());

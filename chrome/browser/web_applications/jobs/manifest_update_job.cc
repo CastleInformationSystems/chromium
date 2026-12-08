@@ -4,6 +4,8 @@
 
 #include "chrome/browser/web_applications/jobs/manifest_update_job.h"
 
+#include <algorithm>
+#include <iterator>
 #include <memory>
 #include <optional>
 #include <utility>
@@ -26,11 +28,10 @@
 #include "chrome/browser/shortcuts/shortcut_icon_generator.h"
 #include "chrome/browser/web_applications/generated_icon_fix_util.h"
 #include "chrome/browser/web_applications/icons/trusted_icon_filter.h"
-#include "chrome/browser/web_applications/jobs/finalize_update_job.h"
+#include "chrome/browser/web_applications/jobs/finalize_install_or_update_job.h"
 #include "chrome/browser/web_applications/jobs/manifest_to_web_app_install_info_job.h"
 #include "chrome/browser/web_applications/locks/app_lock.h"
 #include "chrome/browser/web_applications/locks/with_app_resources.h"
-#include "chrome/browser/web_applications/manifest_update_utils.h"
 #include "chrome/browser/web_applications/proto/web_app.equal.h"
 #include "chrome/browser/web_applications/proto/web_app.pb.h"
 #include "chrome/browser/web_applications/web_app.h"
@@ -157,7 +158,7 @@ std::unique_ptr<ManifestUpdateJob> ManifestUpdateJob::CreateAndStart(
     WithAppResources* lock_resources,
     content::WebContents* web_contents,
     base::DictValue* debug_value,
-    blink::mojom::ManifestPtr manifest,
+    blink::Manifest manifest,
     WebAppDataRetriever* data_retriever,
     base::Clock* clock,
     ManifestUpdateJobCallback callback,
@@ -166,7 +167,6 @@ std::unique_ptr<ManifestUpdateJob> ManifestUpdateJob::CreateAndStart(
   CHECK(lock_resources);
   CHECK(web_contents);
   CHECK(debug_value);
-  CHECK(manifest);
   CHECK(data_retriever);
   CHECK(clock);
 
@@ -183,7 +183,7 @@ ManifestUpdateJob::ManifestUpdateJob(Profile& profile,
                                      WithAppResources* lock_resources,
                                      content::WebContents* web_contents,
                                      base::DictValue* debug_value,
-                                     blink::mojom::ManifestPtr manifest,
+                                     blink::Manifest manifest,
                                      WebAppDataRetriever* data_retriever,
                                      base::Clock* clock,
                                      ManifestUpdateJobCallback callback,
@@ -196,7 +196,7 @@ ManifestUpdateJob::ManifestUpdateJob(Profile& profile,
       manifest_(std::move(manifest)),
       data_retriever_(*data_retriever),
       clock_(*clock),
-      app_id_(GenerateAppIdFromManifest(*manifest_)),
+      app_id_(GenerateAppIdFromManifest(manifest_)),
       callback_(std::move(callback)),
       options_(options) {
   debug_value_->Set(
@@ -249,7 +249,7 @@ void ManifestUpdateJob::Start() {
 
   manifest_to_install_info_job_ =
       ManifestToWebAppInstallInfoJob::CreateAndStart(
-          *manifest_, *data_retriever_,
+          manifest_, *data_retriever_,
           /*background_installation=*/false,
           webapps::WebappInstallSource::MENU_BROWSER_TAB, web_contents_,
           [](IconUrlSizeSet&) {},
@@ -296,12 +296,6 @@ void ManifestUpdateJob::OnWebAppInfoCreated(
       (is_trusted_install || can_fix_generated_icons ||
        options_.force_silent_update_identity || is_migration_suggestion);
 
-  if (can_fix_generated_icons) {
-    ScopedRegistryUpdate update = lock_resources_->sync_bridge().BeginUpdate();
-    generated_icon_fix_util::EnsureFixTimeWindowStarted(
-        *lock_resources_, update, app_id_,
-        proto::GENERATED_ICON_FIX_SOURCE_MANIFEST_UPDATE);
-  }
   debug_value_->Set("is_trusted_install", is_trusted_install);
   debug_value_->Set("can_fix_generated_icons", can_fix_generated_icons);
   debug_value_->Set("silently_update_identity", silently_update_app_identity_);
@@ -316,6 +310,33 @@ void ManifestUpdateJob::OnWebAppInfoCreated(
       Complete(Result::kNoUpdateNeeded);
       return;
     }
+  }
+
+  // The new trusted icons are only applied to the app if its identity is
+  // silently updated, or if its primary icons changed. In those cases, fail if
+  // the manifest yields no usable trusted icons (e.g. it only has non-square
+  // icons, or only MONOCHROME icons when manifest icons are used as trusted).
+  // Some callers, like `FetchManifestAndUpdateCommand`, do not run
+  // `InstallableEvaluator`, so this can happen.
+  //
+  // Apps whose existing and new trusted icons are both empty (e.g. apps
+  // installed before trusted icons were supported) still receive non-icon
+  // updates on the non-silent path, since their existing icons are preserved
+  // in `FinalizeUpdateIfSilentChangesExist()`. On the silent identity path,
+  // the whole update is rejected, including the generated icon fix.
+  bool should_update_icons = silently_update_app_identity_ ||
+                             !web_app_comparison_.primary_icons_equality();
+  if (should_update_icons && new_install_info_->trusted_icons.empty()) {
+    debug_value_->Set("error", "no_trusted_icons_in_manifest");
+    Complete(Result::kManifestConversionFailed);
+    return;
+  }
+
+  if (can_fix_generated_icons) {
+    ScopedRegistryUpdate update = lock_resources_->sync_bridge().BeginUpdate();
+    generated_icon_fix_util::EnsureFixTimeWindowStarted(
+        *lock_resources_, update, app_id_,
+        proto::GENERATED_ICON_FIX_SOURCE_MANIFEST_UPDATE);
   }
 
   if (web_app_comparison_.IsNameChangeOnly() &&
@@ -420,13 +441,29 @@ void ManifestUpdateJob::FinalizeUpdateIfSilentChangesExist() {
         existing_shortcuts_menu_icon_bitmaps_;
   }
 
+  // Even with trusted icon metadata, the trusted icon bitmaps can be empty,
+  // e.g. if all downloaded bitmaps were non-square and got filtered out, or if
+  // icon downloading failed. Do not apply new icons in that case.
+  bool should_update_icons = silently_update_app_identity_ ||
+                             !web_app_comparison_.primary_icons_equality();
+  bool manifest_trusted_icons_are_generated =
+      options_.use_manifest_icons_as_trusted &&
+      new_install_info_->is_generated_icon;
+  bool no_trusted_icon_bitmaps =
+      new_install_info_->trusted_icon_bitmaps.empty() ||
+      manifest_trusted_icons_are_generated;
+  if (should_update_icons && no_trusted_icon_bitmaps) {
+    debug_value_->Set("error", "no_trusted_icon_bitmaps");
+    Complete(Result::kManifestConversionFailed);
+    return;
+  }
+
   // Exit early to finalize the update if we know that we are silently updating
   // the app identity.
   if (silently_update_app_identity_) {
-    WebAppProvider* provider = WebAppProvider::GetForWebApps(&profile_.get());
-
-    install_update_job_ = std::make_unique<FinalizeUpdateJob>(
-        &lock_.get(), &lock_resources_.get(), *provider, *new_install_info_);
+    install_update_job_ = std::make_unique<FinalizeInstallOrUpdateJob>(
+        profile_.get(), &lock_.get(), &lock_resources_.get(),
+        *new_install_info_, FinalizeJobOptions::ForSilentUpdate());
     install_update_job_->Start(
         base::BindOnce(&ManifestUpdateJob::UpdateFinalizedWritePendingInfo,
                        weak_factory_.GetWeakPtr(), std::nullopt,
@@ -456,20 +493,14 @@ void ManifestUpdateJob::FinalizeUpdateIfSilentChangesExist() {
     new_install_info_->icon_bitmaps = existing_manifest_icon_bitmaps_;
     new_install_info_->trusted_icon_bitmaps = existing_trusted_icon_bitmaps_;
     new_install_info_->is_generated_icon = web_app->is_generated_icon();
-    WebAppProvider* provider = WebAppProvider::GetForWebApps(&profile_.get());
 
-    install_update_job_ = std::make_unique<FinalizeUpdateJob>(
-        &lock_.get(), &lock_resources_.get(), *provider, *new_install_info_);
+    install_update_job_ = std::make_unique<FinalizeInstallOrUpdateJob>(
+        profile_.get(), &lock_.get(), &lock_resources_.get(),
+        *new_install_info_, FinalizeJobOptions::ForSilentUpdate());
     install_update_job_->Start(base::BindOnce(
         &ManifestUpdateJob::UpdateFinalizedWritePendingInfo,
         weak_factory_.GetWeakPtr(), std::move(pending_update_info),
         /*silent_icon_update_happened=*/false));
-    return;
-  }
-  CHECK(!new_install_info_->trusted_icons.empty());
-
-  if (new_install_info_->trusted_icon_bitmaps.empty()) {
-    Complete(Result::kManifestConversionFailed);
     return;
   }
 
@@ -494,14 +525,18 @@ void ManifestUpdateJob::FinalizeUpdateIfSilentChangesExist() {
         return SkBitmap();
       }
     }
+    // Fail gracefully old icons that are all too small.
     auto old_icon_it = old_bitmaps_to_use.lower_bound(kLogoSizeInDialog);
-    CHECK(old_icon_it != old_bitmaps_to_use.end());
+    if (old_icon_it == old_bitmaps_to_use.end()) {
+      old_icon_it = std::prev(old_icon_it);
+    }
     return old_icon_it->second;
   }();
 
+  CHECK(!new_install_info_->trusted_icons.empty());
   apps::IconInfo::Purpose purpose = new_install_info_->trusted_icons[0].purpose;
   SkBitmap new_trusted_icon = [&]() {
-    const std::map<SquareSizePx, SkBitmap>& icons =
+    const OrderedSizeToBitmap& icons =
         new_install_info_->trusted_icon_bitmaps.GetBitmapsForPurpose(
             ConvertIconPurposeToManifestImagePurpose(purpose));
     auto icon_it = icons.lower_bound(kLogoSizeInDialog);
@@ -512,9 +547,39 @@ void ManifestUpdateJob::FinalizeUpdateIfSilentChangesExist() {
   base::Time current_time = clock_->Now();
   bool silent_icon_update_throttled = ThrottleForSilentIconUpdates(
       options_.previous_time_for_silent_icon_update, current_time);
+
+  if (silent_icon_update_throttled) {
+    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE,
+        base::BindOnce(&ManifestUpdateJob::OnImageDiffComputedFinalizeUpdate,
+                       weak_factory_.GetWeakPtr(),
+                       std::move(pending_update_info), old_trusted_icon,
+                       new_trusted_icon, current_time,
+                       /*silent_icon_update_throttled=*/true,
+                       /*more_than_ten_percent_diff=*/true));
+    return;
+  }
+
+  CheckImageDiffMoreThanTenPercent(
+      old_trusted_icon, new_trusted_icon,
+      base::BindOnce(&ManifestUpdateJob::OnImageDiffComputedFinalizeUpdate,
+                     weak_factory_.GetWeakPtr(), std::move(pending_update_info),
+                     old_trusted_icon, new_trusted_icon, current_time,
+                     /*silent_icon_update_throttled=*/false));
+}
+
+void ManifestUpdateJob::OnImageDiffComputedFinalizeUpdate(
+    std::optional<proto::PendingUpdateInfo> pending_update_info,
+    SkBitmap old_trusted_icon,
+    SkBitmap new_trusted_icon,
+    base::Time current_time,
+    bool silent_icon_update_throttled,
+    bool more_than_ten_percent_diff) {
+  const WebApp* web_app = lock_resources_->registrar().GetAppById(app_id_);
+  CHECK(web_app);
+
   bool silent_icon_update =
-      !HasMoreThanTenPercentImageDiff(&old_trusted_icon, &new_trusted_icon) &&
-      !silent_icon_update_throttled;
+      !more_than_ten_percent_diff && !silent_icon_update_throttled;
   if (silent_icon_update) {
     time_for_icon_diff_check_ = current_time;
   }
@@ -549,10 +614,9 @@ void ManifestUpdateJob::FinalizeUpdateIfSilentChangesExist() {
   }
 
   if (silent_update_required_) {
-    WebAppProvider* provider = WebAppProvider::GetForWebApps(&profile_.get());
-
-    install_update_job_ = std::make_unique<FinalizeUpdateJob>(
-        &lock_.get(), &lock_resources_.get(), *provider, *new_install_info_);
+    install_update_job_ = std::make_unique<FinalizeInstallOrUpdateJob>(
+        profile_.get(), &lock_.get(), &lock_resources_.get(),
+        *new_install_info_, FinalizeJobOptions::ForSilentUpdate());
     install_update_job_->Start(
         base::BindOnce(&ManifestUpdateJob::UpdateFinalizedWritePendingInfo,
                        weak_factory_.GetWeakPtr(),

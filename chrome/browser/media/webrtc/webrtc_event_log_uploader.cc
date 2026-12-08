@@ -7,6 +7,7 @@
 #include <optional>
 #include <string>
 
+#include "base/feature_list.h"
 #include "base/files/file_util.h"
 #include "base/functional/bind.h"
 #include "base/logging.h"
@@ -15,6 +16,7 @@
 #include "base/task/sequenced_task_runner.h"
 #include "build/build_config.h"
 #include "chrome/browser/browser_process.h"
+#include "chrome/browser/media/webrtc/webrtc_event_log_manager_common.h"
 #include "chrome/browser/media/webrtc/webrtc_log_uploader.h"
 #include "components/version_info/version_info.h"
 #include "content/public/browser/browser_task_traits.h"
@@ -23,6 +25,7 @@
 #include "mojo/public/cpp/bindings/remote.h"
 #include "net/base/load_flags.h"
 #include "net/base/mime_util.h"
+#include "net/base/schemeful_site.h"
 #include "net/http/http_status_code.h"
 #include "services/network/public/cpp/resource_request.h"
 #include "services/network/public/cpp/shared_url_loader_factory.h"
@@ -47,9 +50,9 @@ constexpr net::NetworkTrafficAnnotationTag
           "will not contain private information. They will be used to "
           "improve WebRTC (fix bugs, tune performance, etc.)."
         trigger:
-          "A Google service (e.g. Hangouts/Meet) has requested a peer "
-          "connection to be logged, and the resulting event log to be uploaded "
-          "at a time deemed to cause the least interference to the user (i.e., "
+          "A Web application has requested a peer connection to be logged, "
+          "and the resulting event log to be uploaded at a time deemed to "
+          "cause the least interference to the user (i.e., "
           "when the user is not busy making other VoIP calls)."
         data:
           "WebRTC events such as the timing of audio playout (but not the "
@@ -63,6 +66,11 @@ constexpr net::NetworkTrafficAnnotationTag
         chrome_policy {
           WebRtcEventLogCollectionAllowed {
             WebRtcEventLogCollectionAllowed: false
+          }
+          WebRtcDiagnosticLogCollectionAllowedForOrigins {
+            WebRtcDiagnosticLogCollectionAllowedForOrigins: {
+              entries: 'example.com'
+            }
           }
         }
       })");
@@ -96,10 +104,10 @@ std::string MimeContentType() {
 void BindURLLoaderFactoryReceiver(
     mojo::PendingReceiver<network::mojom::URLLoaderFactory>
         url_loader_factory_receiver) {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M161);
   scoped_refptr<network::SharedURLLoaderFactory> shared_url_loader_factory =
       g_browser_process->shared_url_loader_factory();
-  DCHECK(shared_url_loader_factory);
+  CHECK(shared_url_loader_factory, base::NotFatalUntil::M161);
   shared_url_loader_factory->Clone(std::move(url_loader_factory_receiver));
 }
 
@@ -109,8 +117,10 @@ void OnURLLoadUploadProgress(uint64_t current, uint64_t total) {
 }
 }  // namespace
 
-const char WebRtcEventLogUploaderImpl::kUploadURL[] =
-    "https://clients2.google.com/cr/report";
+bool IsOriginSameSiteWithUploadEndpoint(const url::Origin& origin) {
+  return net::SchemefulSite::IsSameSite(origin,
+                                        url::Origin::Create(GURL(kUploadURL)));
+}
 
 WebRtcEventLogUploaderImpl::Factory::Factory(
     scoped_refptr<base::SequencedTaskRunner> task_runner)
@@ -185,9 +195,9 @@ WebRtcEventLogUploaderImpl::~WebRtcEventLogUploaderImpl() {
   //    found). In that case, |url_loader_| will not have been set.
   // 4. Chrome shutdown.
   if (task_runner_->RunsTasksInCurrentSequence()) {  // Scenarios 1-3.
-    DCHECK(!url_loader_);
+    CHECK(!url_loader_, base::NotFatalUntil::M161);
   } else {  // # Scenario #4 - Chrome shutdown.
-    DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+    CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M161);
     bool will_delete =
         task_runner_->DeleteSoon(FROM_HERE, url_loader_.release());
     DCHECK(!will_delete)
@@ -197,12 +207,12 @@ WebRtcEventLogUploaderImpl::~WebRtcEventLogUploaderImpl() {
 
 const WebRtcLogFileInfo& WebRtcEventLogUploaderImpl::GetWebRtcLogFileInfo()
     const {
-  DCHECK(task_runner_->RunsTasksInCurrentSequence());
+  CHECK(task_runner_->RunsTasksInCurrentSequence(), base::NotFatalUntil::M161);
   return log_file_;
 }
 
 void WebRtcEventLogUploaderImpl::Cancel() {
-  DCHECK(task_runner_->RunsTasksInCurrentSequence());
+  CHECK(task_runner_->RunsTasksInCurrentSequence(), base::NotFatalUntil::M161);
 
   if (url_loader_.get() == nullptr) {
     // Either the upload has already completed, or it never properly started.
@@ -223,7 +233,7 @@ void WebRtcEventLogUploaderImpl::Cancel() {
 }
 
 bool WebRtcEventLogUploaderImpl::PrepareUploadData(std::string* upload_data) {
-  DCHECK(task_runner_->RunsTasksInCurrentSequence());
+  CHECK(task_runner_->RunsTasksInCurrentSequence(), base::NotFatalUntil::M161);
 
   std::string log_file_contents;
   if (!base::ReadFileToStringWithMaxSize(log_file_.path, &log_file_contents,
@@ -234,7 +244,7 @@ bool WebRtcEventLogUploaderImpl::PrepareUploadData(std::string* upload_data) {
     return false;
   }
 
-  DCHECK(upload_data->empty());
+  CHECK(upload_data->empty(), base::NotFatalUntil::M161);
   upload_data->reserve(log_file_contents.size() + kExpectedMimeOverheadBytes);
 
   const std::string filename_str = log_file_.path.BaseName().MaybeAsASCII();
@@ -247,12 +257,21 @@ bool WebRtcEventLogUploaderImpl::PrepareUploadData(std::string* upload_data) {
 
   const char* filename = filename_str.c_str();
 
-  net::AddMultipartValueForUpload("prod", GetLogUploadProduct(), kBoundary,
+  size_t web_app_id =
+      ExtractRemoteBoundWebRtcEventLogWebAppIdFromPath(log_file_.path);
+  WebRtcLogUploadSite site =
+      (web_app_id == webrtc_event_logging::kCrossSiteWebAppId)
+          ? WebRtcLogUploadSite::kCrossSite
+          : WebRtcLogUploadSite::kSameSite;
+
+  net::AddMultipartValueForUpload("prod", GetLogUploadProduct(site), kBoundary,
                                   std::string(), upload_data);
   net::AddMultipartValueForUpload("ver", GetLogUploadVersion(), kBoundary,
                                   std::string(), upload_data);
-  net::AddMultipartValueForUpload("guid", "0", kBoundary, std::string(),
-                                  upload_data);
+  if (!base::FeatureList::IsEnabled(kWebRtcLogUploaderExcludesGuid)) {
+    net::AddMultipartValueForUpload("guid", "0", kBoundary, std::string(),
+                                    upload_data);
+  }
   net::AddMultipartValueForUpload("type", filename, kBoundary, std::string(),
                                   upload_data);
   AddFileContents(filename, log_file_contents, "application/log", upload_data);
@@ -262,7 +281,7 @@ bool WebRtcEventLogUploaderImpl::PrepareUploadData(std::string* upload_data) {
 }
 
 void WebRtcEventLogUploaderImpl::StartUpload(const std::string& upload_data) {
-  DCHECK(task_runner_->RunsTasksInCurrentSequence());
+  CHECK(task_runner_->RunsTasksInCurrentSequence(), base::NotFatalUntil::M161);
 
   auto resource_request = std::make_unique<network::ResourceRequest>();
   resource_request->url = GURL(kUploadURL);
@@ -293,8 +312,8 @@ void WebRtcEventLogUploaderImpl::StartUpload(const std::string& upload_data) {
 
 void WebRtcEventLogUploaderImpl::OnURLLoadComplete(
     std::optional<std::string> response_body) {
-  DCHECK(task_runner_->RunsTasksInCurrentSequence());
-  DCHECK(url_loader_);
+  CHECK(task_runner_->RunsTasksInCurrentSequence(), base::NotFatalUntil::M161);
+  CHECK(url_loader_, base::NotFatalUntil::M161);
 
   if (response_body && response_body->empty()) {
     LOG(WARNING) << "SimpleURLLoader reported upload successful, "
@@ -306,7 +325,7 @@ void WebRtcEventLogUploaderImpl::OnURLLoadComplete(
   // NetError() is 0 when no error occurred.
   UmaRecordWebRtcEventLoggingNetErrorType(url_loader_->NetError());
 
-  DCHECK(history_file_writer_);
+  CHECK(history_file_writer_, base::NotFatalUntil::M161);
   if (upload_successful) {
     if (!history_file_writer_->WriteUploadId(*response_body)) {
       // Discard the incomplete, potentially now corrupt history file, but the
@@ -331,7 +350,7 @@ void WebRtcEventLogUploaderImpl::OnURLLoadComplete(
 
 void WebRtcEventLogUploaderImpl::ReportResult(bool upload_successful,
                                               bool delete_history_file) {
-  DCHECK(task_runner_->RunsTasksInCurrentSequence());
+  CHECK(task_runner_->RunsTasksInCurrentSequence(), base::NotFatalUntil::M161);
 
   if (!callback_) {
     // ReportResult called twice. Can happen for example if an upload terminates
@@ -362,7 +381,7 @@ void WebRtcEventLogUploaderImpl::ReportResult(bool upload_successful,
 }
 
 void WebRtcEventLogUploaderImpl::DeleteLogFile() {
-  DCHECK(task_runner_->RunsTasksInCurrentSequence());
+  CHECK(task_runner_->RunsTasksInCurrentSequence(), base::NotFatalUntil::M161);
   const bool deletion_successful = base::DeleteFile(log_file_.path);
   if (!deletion_successful) {
     // This is a somewhat serious (though unlikely) error, because now we'll
@@ -372,7 +391,7 @@ void WebRtcEventLogUploaderImpl::DeleteLogFile() {
 }
 
 void WebRtcEventLogUploaderImpl::DeleteHistoryFile() {
-  DCHECK(task_runner_->RunsTasksInCurrentSequence());
+  CHECK(task_runner_->RunsTasksInCurrentSequence(), base::NotFatalUntil::M161);
   if (!history_file_writer_) {
     LOG(ERROR) << "Deletion of history file attempted after uploader "
                << "has relinquished ownership of it.";

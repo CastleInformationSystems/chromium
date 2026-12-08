@@ -18,11 +18,10 @@
 #include "ui/gfx/native_ui_types.h"
 
 namespace {
-// Workaround for https://crbug.com/1369643
-const double kThinControllerHeight = 0.5;
 
-inline bool IsPermanentThinControllerEnabled() {
-  return base::mac::MacOSMajorVersion() >= 13;
+bool RevealLockRequiresKey(NSWindow* child) {
+  return [base::apple::ObjCCast<NativeWidgetMacNSWindow>(child)
+      immersiveRevealLockRequiresKey];
 }
 
 void CloseNSPopovers(NSWindow* parent_window) {
@@ -43,10 +42,12 @@ void CloseNSPopovers(NSWindow* parent_window) {
 // help with input routing.
 @interface ImmersiveModeMapper : NSObject <ImmersiveModeDelegate>
 @property(weak) NSWindow* originalHostingWindow;
+@property(weak) NSWindow* originalBrowserWindow;
 @end
 
 @implementation ImmersiveModeMapper
 @synthesize originalHostingWindow = _originalHostingWindow;
+@synthesize originalBrowserWindow = _originalBrowserWindow;
 @end
 
 // Private API that reflects the "reveal amount" of the toolbar.
@@ -167,6 +168,28 @@ bool IsNSToolbarFullScreenWindow(NSWindow* window) {
   return [window isKindOfClass:NSClassFromString(@"NSToolbarFullScreenWindow")];
 }
 
+NSWindow* OriginalHostingWindowFromFullScreenWindow(
+    NSWindow* full_screen_window) {
+  if ([full_screen_window.delegate
+          conformsToProtocol:@protocol(ImmersiveModeDelegate)]) {
+    return base::apple::ObjCCastStrict<NSObject<ImmersiveModeDelegate>>(
+               full_screen_window.delegate)
+        .originalHostingWindow;
+  }
+  return nullptr;
+}
+
+NSWindow* OriginalBrowserWindowFromFullScreenWindow(
+    NSWindow* full_screen_window) {
+  if ([full_screen_window.delegate
+          conformsToProtocol:@protocol(ImmersiveModeDelegate)]) {
+    return base::apple::ObjCCastStrict<NSObject<ImmersiveModeDelegate>>(
+               full_screen_window.delegate)
+        .originalBrowserWindow;
+  }
+  return nullptr;
+}
+
 ImmersiveModeControllerCocoa::ImmersiveModeControllerCocoa(
     BrowserNativeWidgetWindow* browser_window,
     NativeWidgetMacOverlayNSWindow* overlay_window)
@@ -198,6 +221,7 @@ ImmersiveModeControllerCocoa::ImmersiveModeControllerCocoa(
   // NSWindow to the overlay view widget's NSWindow.
   immersive_mode_mapper_ = [[ImmersiveModeMapper alloc] init];
   immersive_mode_mapper_.originalHostingWindow = overlay_window_;
+  immersive_mode_mapper_.originalBrowserWindow = browser_window_;
   immersive_mode_titlebar_view_controller_.view = [[ImmersiveModeView alloc]
       initWithController:weak_ptr_factory_.GetWeakPtr()];
 
@@ -240,7 +264,7 @@ ImmersiveModeControllerCocoa::~ImmersiveModeControllerCocoa() {
   StopObservingChildWindows(overlay_window_);
 
   // Rollback the view shuffling from enablement.
-  DisableThinControllerIfNecessary();
+  browser_window_.thinTitlebarViewController.hidden = YES;
   [overlay_content_view_ removeFromSuperview];
   overlay_window_.contentView = overlay_content_view_;
   [immersive_mode_titlebar_view_controller_ removeFromParentViewController];
@@ -275,25 +299,32 @@ void ImmersiveModeControllerCocoa::Init() {
   [overlay_content_view_.centerYAnchor
       constraintEqualToAnchor:overlay_content_view_.superview.centerYAnchor]
       .active = YES;
-  CreateThinControllerIfNecessary();
 }
 
 void ImmersiveModeControllerCocoa::FullscreenTransitionCompleted() {
+  // When restoring a window into a fullscreen Split View space (e.g. after a
+  // Chrome update), AppKit sends -[NSWindowDelegate windowDidEnterFullScreen:]
+  // twice. Only establish the initial reveal locks and child window observation
+  // once. See https://crbug.com/576362377.
+  const bool is_first_complete_notification = !fullscreen_transition_complete_;
   fullscreen_transition_complete_ = true;
   ForceToolbarVisibilityUpdate();
-  //  Establish reveal locks for windows that exist before entering fullscreen,
-  //  such as permission popups and the find bar. Do this after the fullscreen
-  //  transition has ended to avoid graphical flashes during the animation.
-  for (NSWindow* child in overlay_window_.childWindows) {
-    if (!ShouldObserveChildWindow(child)) {
-      continue;
+  if (is_first_complete_notification) {
+    // Establish reveal locks for windows that exist before entering
+    // fullscreen, such as permission popups and the find bar. Do this after
+    // the fullscreen transition has ended to avoid graphical flashes during
+    // the animation.
+    for (NSWindow* child in overlay_window_.childWindows) {
+      if (!ShouldObserveChildWindow(child)) {
+        continue;
+      }
+      OnChildWindowAdded(child);
     }
-    OnChildWindowAdded(child);
-  }
 
-  // Watch for child windows. When they are added the overlay view will be
-  // revealed as appropriate.
-  ObserveChildWindows(overlay_window_);
+    // Watch for child windows. When they are added the overlay view will be
+    // revealed as appropriate.
+    ObserveChildWindows(overlay_window_);
+  }
 
   NotifyBrowserWindowAboutToolbarRevealChanged();
   if (NativeWidgetNSWindowBridge* bridge =
@@ -437,6 +468,9 @@ void ImmersiveModeControllerCocoa::ObserveChildWindows(NSWindow* window) {
   widget_window.childWindowRemovedHandler = ^(NSWindow* child) {
     OnChildWindowRemoved(child);
   };
+  widget_window.childWindowKeyChangedHandler = ^(NSWindow* child) {
+    OnChildWindowKeyChanged(child);
+  };
 }
 
 void ImmersiveModeControllerCocoa::StopObservingChildWindows(NSWindow* window) {
@@ -444,6 +478,7 @@ void ImmersiveModeControllerCocoa::StopObservingChildWindows(NSWindow* window) {
       base::apple::ObjCCastStrict<NativeWidgetMacNSWindow>(window);
   widget_window.childWindowAddedHandler = nil;
   widget_window.childWindowRemovedHandler = nil;
+  widget_window.childWindowKeyChangedHandler = nil;
 }
 
 bool ImmersiveModeControllerCocoa::ShouldObserveChildWindow(NSWindow* child) {
@@ -469,9 +504,14 @@ void ImmersiveModeControllerCocoa::OnChildWindowAdded(NSWindow* child) {
   if (((NativeWidgetMacNSWindow*)child).isShufflingForOrdering) {
     return;
   }
-  // TODO(kerenzhu): the sole purpose of `window_lock_received_` is to
-  // verify that we don't lock twice for a single window.
-  // We can remove it once this is verified.
+  // Some windows only keep the toolbar revealed while they are key. See
+  // `OnChildWindowKeyChanged()`.
+  if (RevealLockRequiresKey(child) && !child.keyWindow) {
+    return;
+  }
+  // Tracks which windows hold a reveal lock. Key-only windows use it to know
+  // whether they currently hold one, and the CHECK below catches a window
+  // locking twice.
   CHECK(!window_lock_received_.contains(child));
   window_lock_received_.insert(child);
   RevealLock();
@@ -488,9 +528,27 @@ void ImmersiveModeControllerCocoa::OnChildWindowRemoved(NSWindow* child) {
   if (((NativeWidgetMacNSWindow*)child).isShufflingForOrdering) {
     return;
   }
+  // A window that only locks while key holds no lock while it isn't key.
+  if (RevealLockRequiresKey(child) && !window_lock_received_.contains(child)) {
+    return;
+  }
   CHECK(window_lock_received_.contains(child));
   window_lock_received_.erase(child);
   RevealUnlock();
+}
+
+void ImmersiveModeControllerCocoa::OnChildWindowKeyChanged(NSWindow* child) {
+  if (!RevealLockRequiresKey(child)) {
+    return;
+  }
+  const bool has_lock = window_lock_received_.contains(child);
+  if (child.keyWindow && !has_lock) {
+    window_lock_received_.insert(child);
+    RevealLock();
+  } else if (!child.keyWindow && has_lock) {
+    window_lock_received_.erase(child);
+    RevealUnlock();
+  }
 }
 
 void ImmersiveModeControllerCocoa::RevealLock() {
@@ -626,14 +684,12 @@ void ImmersiveModeControllerCocoa::
 
 void ImmersiveModeControllerCocoa::UpdateThinControllerVisibility() {
   NSTitlebarAccessoryViewController* thin_controller =
-      IsPermanentThinControllerEnabled()
-          ? browser_window_.thinTitlebarViewController
-          : thin_titlebar_view_controller_;
+      browser_window_.thinTitlebarViewController;
   if (last_used_style_ == mojom::ToolbarVisibilityStyle::kNone &&
       immersive_mode_titlebar_view_controller_.revealAmount == 0) {
     // Needed when eventually exiting from content fullscreen and returning
     // to mojom::ToolbarVisibilityStyle::kAlways. This is a workaround for
-    // https://crbug.com/1369643.
+    // https://crbug.com/40240734.
     //
     // We hit this situation when a window enters browser fullscreen, then
     // enters content fullscreen. Exiting content fullscreen will drop the
@@ -642,14 +698,14 @@ void ImmersiveModeControllerCocoa::UpdateThinControllerVisibility() {
     // We don't know what state we will be returning to when exiting content
     // fullscreen, but `kAlways` is one of the options. Because of this we
     // need to keep the thin controller visible during content fullscreen,
-    // otherwise we will trip https://crbug.com/1369643.
+    // otherwise we will trip https://crbug.com/40240734.
     //
     // Exiting content fullscreen and returning to `kAutohide` does not
-    // trigger https://crbug.com/1369643, but to keep things simple we keep
+    // trigger https://crbug.com/40240734, but to keep things simple we keep
     // the mitigation in place for all transitions out of content fullscreen.
 
     // In short, when transitioning to `kNone` we need to take steps to
-    // mitigate https://crbug.com/1369643 which is triggered when we
+    // mitigate https://crbug.com/40240734 which is triggered when we
     // eventually transition out of `kNone`.
     thin_controller.hidden = NO;
   } else {
@@ -666,7 +722,7 @@ void ImmersiveModeControllerCocoa::LayoutWindowWithAnchorView(
   // Only move |window| when it is on the active space. If |window| has a child
   // with key an unwanted space switch will occur. See http://crbug.com/1519484
   // and http://crbug.com/1316543.
-  if (!window.isOnActiveSpace) {
+  if (!window.onActiveSpace) {
     return;
   }
 
@@ -698,36 +754,6 @@ void ImmersiveModeControllerCocoa::LayoutWindowWithAnchorView(
 
 void ImmersiveModeControllerCocoa::Reanchor() {
   LayoutWindowWithAnchorView(overlay_window_, overlay_content_view_);
-}
-
-void ImmersiveModeControllerCocoa::CreateThinControllerIfNecessary() {
-  if (IsPermanentThinControllerEnabled()) {
-    // In this arm, the thin controller is created in BrowserNativeWidgetWindow
-    // and owned by the window.
-    return;
-  }
-  thin_titlebar_view_controller_ =
-      [[NSTitlebarAccessoryViewController alloc] init];
-  thin_titlebar_view_controller_.view = [[NSView alloc] init];
-  thin_titlebar_view_controller_.view.wantsLayer = YES;
-  thin_titlebar_view_controller_.view.layer.backgroundColor =
-      NSColor.blackColor.CGColor;
-  thin_titlebar_view_controller_.layoutAttribute = NSLayoutAttributeBottom;
-  thin_titlebar_view_controller_.fullScreenMinHeight = kThinControllerHeight;
-  thin_titlebar_view_controller_.hidden = YES;
-  // Insert it in the front for consistency with the permanent thin
-  // controller path.
-  [browser_window_
-      insertTitlebarAccessoryViewController:thin_titlebar_view_controller_
-                                    atIndex:0];
-}
-
-void ImmersiveModeControllerCocoa::DisableThinControllerIfNecessary() {
-  if (IsPermanentThinControllerEnabled()) {
-    browser_window_.thinTitlebarViewController.hidden = YES;
-  } else {
-    [thin_titlebar_view_controller_ removeFromParentViewController];
-  }
 }
 
 }  // namespace remote_cocoa

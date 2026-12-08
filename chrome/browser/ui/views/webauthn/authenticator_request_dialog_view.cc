@@ -20,7 +20,6 @@
 #include "chrome/browser/webauthn/authenticator_request_dialog_model.h"
 #include "chrome/grit/generated_resources.h"
 #include "components/constrained_window/constrained_window_views.h"
-#include "components/vector_icons/vector_icons.h"
 #include "components/web_modal/web_contents_modal_dialog_manager.h"
 #include "components/web_modal/web_contents_modal_dialog_manager_delegate.h"
 #include "content/public/browser/render_frame_host.h"
@@ -42,6 +41,7 @@
 #include "ui/views/layout/layout_manager.h"
 #include "ui/views/layout/layout_provider.h"
 #include "ui/views/view.h"
+#include "ui/views/window/dialog_client_view.h"
 #include "ui/views/window/dialog_delegate.h"
 
 namespace {
@@ -79,7 +79,7 @@ AuthenticatorRequestDialogView::~AuthenticatorRequestDialogView() = default;
 void AuthenticatorRequestDialogView::Show() {
   if (web_contents_hidden_) {
     // Calling Widget::Show() while the tab is not in foreground shows the
-    // dialog on the foreground tab (https://crbug.com/969153). Instead, wait
+    // dialog on the foreground tab (https://crbug.com/40630135). Instead, wait
     // for OnVisibilityChanged() to signal the tab going into foreground again,
     // and then show the widget.
     return;
@@ -90,8 +90,9 @@ void AuthenticatorRequestDialogView::Show() {
 
 void AuthenticatorRequestDialogView::ReplaceCurrentSheetWith(
     std::unique_ptr<AuthenticatorRequestSheetView> new_sheet) {
-  DCHECK(new_sheet);
+  CHECK(new_sheet, base::NotFatalUntil::M162);
 
+  const bool is_sheet_transition = (sheet_ != nullptr);
   if (sheet_) {
     auto* old_sheet = sheet_.get();
     // RemoveChildViewT() will delete the old sheet, so we set `sheet_` to
@@ -105,10 +106,17 @@ void AuthenticatorRequestDialogView::ReplaceCurrentSheetWith(
   AddChildView(std::move(new_sheet));
 
   UpdateUIForCurrentSheet();
+
+  // Re-arm input protection on sheet transitions to prevent rapid clicks or
+  // keystrokes intended for the previous sheet from inadvertently activating
+  // controls on the new sheet.
+  if (is_sheet_transition && GetDialogClientView()) {
+    GetDialogClientView()->TriggerInputProtection(/*force_early=*/true);
+  }
 }
 
 void AuthenticatorRequestDialogView::UpdateUIForCurrentSheet() {
-  DCHECK(sheet_);
+  CHECK(sheet_, base::NotFatalUntil::M162);
 
   sheet_->ReInitChildViews();
 
@@ -225,14 +233,14 @@ void AuthenticatorRequestDialogView::UpdateUIForCurrentSheet() {
     if (show_spinner) {
       // Show the spinner and hide the button text.
       existing_container->SetVisible(true);
-      ok_button->SetBgColorIdOverride(ui::kColorButtonBackgroundProminent);
+      ok_button->SetBgColorOverride(ui::kColorButtonBackgroundProminent);
       ok_button->SetTextColor(views::Button::ButtonState::STATE_DISABLED,
                               ui::kColorButtonBackgroundProminent);
     } else {
       if (existing_container) {
         existing_container->SetVisible(false);
       }
-      ok_button->SetBgColorIdOverride(std::nullopt);
+      ok_button->SetBgColorOverride(std::nullopt);
     }
   }
 
@@ -363,6 +371,11 @@ views::View* AuthenticatorRequestDialogView::GetInitiallyFocusedView() {
 std::u16string AuthenticatorRequestDialogView::GetWindowTitle() const {
   // During widget creation, there is no sheet yet. The title will be set later.
   return sheet_ ? sheet_->model()->GetStepTitle() : std::u16string();
+}
+
+bool AuthenticatorRequestDialogView::
+    ShouldAllowKeyEventsDuringInputProtection() const {
+  return false;
 }
 
 void AuthenticatorRequestDialogView::OnVisibilityChanged(

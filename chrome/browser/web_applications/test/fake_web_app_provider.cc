@@ -16,12 +16,12 @@
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/web_applications/externally_managed_app_manager.h"
 #include "chrome/browser/web_applications/file_utils_wrapper.h"
-#include "chrome/browser/web_applications/isolated_web_apps/install/isolated_web_app_dev_install_manager.h"
 #include "chrome/browser/web_applications/isolated_web_apps/update/isolated_web_app_update_manager.h"
 #include "chrome/browser/web_applications/manifest_update_manager.h"
 #include "chrome/browser/web_applications/os_integration/os_integration_manager.h"
 #include "chrome/browser/web_applications/policy/web_app_policy_manager.h"
 #include "chrome/browser/web_applications/preinstalled_web_app_manager.h"
+#include "chrome/browser/web_applications/test/fake_extensions_manager.h"
 #include "chrome/browser/web_applications/test/fake_os_integration_manager.h"
 #include "chrome/browser/web_applications/test/fake_web_app_database_factory.h"
 #include "chrome/browser/web_applications/test/fake_web_app_ui_manager.h"
@@ -31,7 +31,6 @@
 #include "chrome/browser/web_applications/web_app_command_scheduler.h"
 #include "chrome/browser/web_applications/web_app_database_factory.h"
 #include "chrome/browser/web_applications/web_app_icon_manager.h"
-#include "chrome/browser/web_applications/web_app_install_finalizer.h"
 #include "chrome/browser/web_applications/web_app_install_manager.h"
 #include "chrome/browser/web_applications/web_app_origin_association_manager.h"
 #include "chrome/browser/web_applications/web_app_profile_deletion_manager.h"
@@ -164,12 +163,6 @@ void FakeWebAppProvider::SetInstallManager(
   install_manager_ = std::move(install_manager);
 }
 
-void FakeWebAppProvider::SetInstallFinalizer(
-    std::unique_ptr<WebAppInstallFinalizer> install_finalizer) {
-  CheckNotStartedAndDisconnect();
-  install_finalizer_ = std::move(install_finalizer);
-}
-
 void FakeWebAppProvider::SetExternallyManagedAppManager(
     std::unique_ptr<ExternallyManagedAppManager>
         externally_managed_app_manager) {
@@ -183,14 +176,6 @@ void FakeWebAppProvider::SetWebAppUiManager(
   ui_manager_ = std::move(ui_manager);
 }
 
-void FakeWebAppProvider::SetIsolatedWebAppDevInstallManager(
-    std::unique_ptr<IsolatedWebAppDevInstallManager>
-        isolated_web_app_dev_install_manager) {
-  CheckNotStartedAndDisconnect();
-  isolated_web_app_dev_install_manager_ =
-      std::move(isolated_web_app_dev_install_manager);
-}
-
 void FakeWebAppProvider::SetWebAppPolicyManager(
     std::unique_ptr<WebAppPolicyManager> web_app_policy_manager) {
   CheckNotStartedAndDisconnect();
@@ -198,12 +183,6 @@ void FakeWebAppProvider::SetWebAppPolicyManager(
 }
 
 #if BUILDFLAG(IS_CHROMEOS)
-void FakeWebAppProvider::SetIsolatedWebAppUpdateManager(
-    std::unique_ptr<IsolatedWebAppUpdateManager> iwa_update_manager) {
-  CheckNotStartedAndDisconnect();
-  isolated_web_app_update_manager_ = std::move(iwa_update_manager);
-}
-
 void FakeWebAppProvider::SetWebAppRunOnOsLoginManager(
     std::unique_ptr<WebAppRunOnOsLoginManager>
         web_app_run_on_os_login_manager) {
@@ -252,37 +231,37 @@ void FakeWebAppProvider::SetExtensionsManager(
 }
 
 WebAppRegistrarMutable& FakeWebAppProvider::GetRegistrarMutable() const {
-  DCHECK(registrar_);
+  CHECK(registrar_, base::NotFatalUntil::M162);
   return *static_cast<WebAppRegistrarMutable*>(registrar_.get());
 }
 
 WebAppIconManager& FakeWebAppProvider::GetIconManager() const {
-  DCHECK(icon_manager_);
+  CHECK(icon_manager_, base::NotFatalUntil::M162);
   return *icon_manager_;
 }
 
 WebAppCommandManager& FakeWebAppProvider::GetCommandManager() const {
-  DCHECK(command_manager_);
+  CHECK(command_manager_, base::NotFatalUntil::M162);
   return *command_manager_;
 }
 
 AbstractWebAppDatabaseFactory& FakeWebAppProvider::GetDatabaseFactory() const {
-  DCHECK(database_factory_);
+  CHECK(database_factory_, base::NotFatalUntil::M162);
   return *database_factory_;
 }
 
 WebAppUiManager& FakeWebAppProvider::GetUiManager() const {
-  DCHECK(ui_manager_);
+  CHECK(ui_manager_, base::NotFatalUntil::M162);
   return *ui_manager_;
 }
 
 WebAppInstallManager& FakeWebAppProvider::GetInstallManager() const {
-  DCHECK(install_manager_);
+  CHECK(install_manager_, base::NotFatalUntil::M162);
   return *install_manager_;
 }
 
 OsIntegrationManager& FakeWebAppProvider::GetOsIntegrationManager() const {
-  DCHECK(os_integration_manager_);
+  CHECK(os_integration_manager_, base::NotFatalUntil::M162);
   return *os_integration_manager_;
 }
 
@@ -299,6 +278,8 @@ void FakeWebAppProvider::CreateFakeSubsystems() {
       switches::kDisableDefaultApps);
 
   SetDatabaseFactory(std::make_unique<FakeWebAppDatabaseFactory>());
+
+  SetExtensionsManager(std::make_unique<FakeExtensionsManager>());
 
   SetWebContentsManager(std::make_unique<FakeWebContentsManager>());
 
@@ -344,8 +325,6 @@ void FakeWebAppProvider::Shutdown() {
   web_app_policy_manager_->Shutdown();
   if (icon_manager_)
     icon_manager_->Shutdown();
-  if (install_finalizer_)
-    install_finalizer_->Shutdown();
   if (profile_deletion_manager_) {
     profile_deletion_manager_->Shutdown();
   }
@@ -369,6 +348,14 @@ void FakeWebAppProvider::CheckNotStartedAndDisconnect(
 }
 
 void FakeWebAppProvider::StartImpl() {
+  if (ui_manager_) {
+    FakeWebAppUiManager* fake_ui_manager =
+        ui_manager_->AsFakeWebAppUiManagerForTesting();
+    if (fake_ui_manager) {
+      fake_ui_manager->SetProvider(this);
+    }
+  }
+
   preinstalled_web_app_manager_->SetSkipStartupSynchronizeForTesting(
       !synchronize_preinstalled_app_on_startup_);
 
@@ -427,7 +414,8 @@ void FakeWebAppProviderCreator::OnWillCreateBrowserContextServices(
 std::unique_ptr<KeyedService> FakeWebAppProviderCreator::CreateWebAppProvider(
     content::BrowserContext* context) {
   Profile* profile = Profile::FromBrowserContext(context);
-  DCHECK(!WebAppProviderFactory::IsServiceCreatedForProfile(profile));
+  CHECK(!WebAppProviderFactory::IsServiceCreatedForProfile(profile),
+        base::NotFatalUntil::M162);
   if (!AreWebAppsEnabled(profile) || !callback_)
     return nullptr;
   return callback_.Run(profile);

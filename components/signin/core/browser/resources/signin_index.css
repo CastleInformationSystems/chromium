@@ -20,19 +20,37 @@ tr.header {
   font-weight: bold;
 }
 
-div {
-  -webkit-column-break-inside: avoid;
+body {
+  margin: 0;
+}
+
+#download-button {
+  margin: 10px;
+}
+
+cr-tab-box {
+  width: auto;
+}
+
+div[slot='panel'] {
+  margin-top: 5px;
+}
+
+/* Exclude cr-tab-box tabs/panels, since document-level styles take precedence
+ * over cr-tab-box's ::slotted() rules that show/hide them. */
+div:not([slot]) {
+  break-inside: avoid;
   display: inline-block;
   width: 100%;
 }
 
 div#signin-info {
-  -webkit-columns: 2;
+  columns: 2;
 }
 
 div#token-info,
 div#cookie-info {
-  -webkit-columns: 1;
+  columns: 1;
 }
 
 table.signin-details {

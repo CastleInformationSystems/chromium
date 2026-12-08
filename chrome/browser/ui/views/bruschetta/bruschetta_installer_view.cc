@@ -10,6 +10,7 @@
 #include "ash/public/cpp/ash_typography.h"
 #include "ash/public/cpp/new_window_delegate.h"
 #include "ash/public/cpp/style/dark_light_mode_controller.h"
+#include "ash/strings/grit/ash_strings.h"
 #include "base/functional/bind.h"
 #include "base/strings/utf_string_conversions.h"
 #include "chrome/browser/ash/bruschetta/bruschetta_installer.h"
@@ -18,7 +19,6 @@
 #include "chrome/browser/ash/bruschetta/bruschetta_service.h"
 #include "chrome/browser/ash/bruschetta/bruschetta_service_factory.h"
 #include "chrome/browser/ash/bruschetta/bruschetta_util.h"
-#include "chrome/grit/generated_resources.h"
 #include "components/prefs/pref_service.h"
 #include "components/strings/grit/components_strings.h"
 #include "content/public/browser/browser_thread.h"
@@ -117,7 +117,7 @@ std::u16string GetDetailedErrorMessage(
 void BruschettaInstallerView::Show(Profile* profile,
                                    PrefService& local_state,
                                    const guest_os::GuestId& guest_id) {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M162);
   if (bruschetta::GetInstallableConfigs(profile).empty()) {
     LOG(ERROR)
         << "Bruschetta has no installable configs, not running the installer.";
@@ -158,7 +158,7 @@ BruschettaInstallerView::BruschettaInstallerView(Profile* profile,
                                                  PrefService& local_state,
                                                  guest_os::GuestId guest_id)
     : profile_(profile), observation_(this), guest_id_(guest_id) {
-  // Layout constants from the spec used for the plugin vm installer.
+  // Layout constants for the installer dialog.
   constexpr auto kDialogInsets = gfx::Insets::TLBR(60, 64, 0, 64);
   const int kPrimaryMessageHeight =
       ash::GetLineHeight(ash::CONTEXT_HEADLINE).value();
@@ -195,6 +195,10 @@ BruschettaInstallerView::BruschettaInstallerView(Profile* profile,
       views::kMarginsKey, gfx::Insets::TLBR(kPrimaryMessageHeight, 0, 0, 0));
   primary_message_label_->SetMultiLine(false);
   primary_message_label_->SetHorizontalAlignment(gfx::ALIGN_LEFT);
+  primary_message_label_->GetViewAccessibility().SetLiveRegionContainer(
+      views::ViewAccessibility::LiveRegionStatus::kPolite,
+      views::ViewAccessibility::kLiveRegionRelevantDefault,
+      /*atomic=*/true);
   upper_container_view->AddChildViewRaw(primary_message_label_.get());
 
   views::View* secondary_message_container_view =
@@ -249,7 +253,8 @@ BruschettaInstallerView::BruschettaInstallerView(Profile* profile,
     }
   }
 
-  DCHECK(radio_button_container_->children().size() > 0);
+  CHECK(radio_button_container_->children().size() > 0,
+        base::NotFatalUntil::M162);
   static_cast<views::RadioButton*>(radio_button_container_->children()[0])
       ->SetChecked(true);
 
@@ -285,8 +290,9 @@ BruschettaInstallerView::~BruschettaInstallerView() {
 }
 
 bool BruschettaInstallerView::Accept() {
-  DCHECK(state_ == State::kConfirmInstall || state_ == State::kFailed ||
-         state_ == State::kFailedCleanup);
+  CHECK(state_ == State::kConfirmInstall || state_ == State::kFailed ||
+            state_ == State::kFailedCleanup,
+        base::NotFatalUntil::M162);
 
   if (state_ == State::kConfirmInstall) {
     std::optional<std::string> selected_config;
@@ -337,8 +343,8 @@ void BruschettaInstallerView::StartInstallation() {
 void BruschettaInstallerView::StateChanged(InstallerState new_state) {
   VLOG(2) << "State changed: " << static_cast<int>(installing_state_) << " -> "
           << static_cast<int>(new_state);
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
-  DCHECK_EQ(state_, State::kInstalling);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M162);
+  CHECK_EQ(state_, State::kInstalling, base::NotFatalUntil::M162);
   installing_state_ = new_state;
   OnStateUpdated();
 }
@@ -457,7 +463,8 @@ std::u16string BruschettaInstallerView::GetCurrentDialogButtonLabel(
               ? IDS_BRUSCHETTA_INSTALLER_INSTALL_BUTTON
               : IDS_APP_CANCEL);
     case State::kInstalling:
-      DCHECK_EQ(button, ui::mojom::DialogButton::kCancel);
+      CHECK_EQ(button, ui::mojom::DialogButton::kCancel,
+               base::NotFatalUntil::M162);
       return l10n_util::GetStringUTF16(IDS_APP_CANCEL);
     case State::kCleaningUp:
       return {};
@@ -501,14 +508,9 @@ void BruschettaInstallerView::OnStateUpdated() {
   if (progress_bar_visible) {
     progress_bar_->GetViewAccessibility().SetDescription(
         *secondary_message_label_);
-    progress_bar_->NotifyAccessibilityEventDeprecated(
-        ax::mojom::Event::kTextChanged, true);
   }
 
   DialogModelChanged();
-  primary_message_label_->NotifyAccessibilityEventDeprecated(
-      ax::mojom::Event::kLiveRegionChanged,
-      /* send_native_event = */ true);
 }
 
 void BruschettaInstallerView::AddedToWidget() {
@@ -524,15 +526,11 @@ void BruschettaInstallerView::OnColorModeChanged(bool dark_mode_enabled) {
 void BruschettaInstallerView::SetPrimaryMessageLabel() {
   primary_message_label_->SetText(GetPrimaryMessage());
   primary_message_label_->SetVisible(true);
-  primary_message_label_->NotifyAccessibilityEventDeprecated(
-      ax::mojom::Event::kTextChanged, true);
 }
 
 void BruschettaInstallerView::SetSecondaryMessageLabel() {
   secondary_message_label_->SetText(GetSecondaryMessage());
   secondary_message_label_->SetVisible(true);
-  secondary_message_label_->NotifyAccessibilityEventDeprecated(
-      ax::mojom::Event::kTextChanged, true);
 }
 
 void BruschettaInstallerView::CleanupPartialInstall() {

@@ -31,7 +31,6 @@
 #include <memory>
 #include <utility>
 
-#include "base/memory/ptr_util.h"
 #include "third_party/blink/public/resources/grit/blink_resources.h"
 #include "third_party/blink/renderer/platform/wtf/math_extras.h"
 
@@ -78,7 +77,7 @@ HRTFDatabase::HRTFDatabase(float sample_rate)
     std::unique_ptr<HRTFElevation> hrtf_elevation =
         HRTFElevation::CreateForSubject(IDR_AUDIO_SPATIALIZATION_COMPOSITE,
                                         elevation, sample_rate);
-    DCHECK(hrtf_elevation.get());
+    DCHECK(hrtf_elevation);
 
     elevations_[elevation_index] = std::move(hrtf_elevation);
     elevation_index += kInterpolationFactor;
@@ -99,7 +98,7 @@ HRTFDatabase::HRTFDatabase(float sample_rate)
             static_cast<float>(jj) / static_cast<float>(kInterpolationFactor);
         elevations_[i + jj] = HRTFElevation::CreateByInterpolatingSlices(
             elevations_[i].get(), elevations_[j].get(), x);
-        DCHECK(elevations_[i + jj].get());
+        DCHECK(elevations_[i + jj]);
       }
     }
   }
@@ -122,7 +121,7 @@ void HRTFDatabase::GetKernelsFromAzimuthElevation(double azimuth_blend,
                                                   double& frame_delay_r) const {
   unsigned elevation_index = IndexFromElevationAngle(elevation_angle);
   SECURITY_DCHECK(elevation_index < elevations_.size());
-  SECURITY_DCHECK(elevations_.size() > 0);
+  SECURITY_DCHECK(!elevations_.empty());
 
   if (elevation_index > elevations_.size() - 1) {
     elevation_index = elevations_.size() - 1;

@@ -10,21 +10,22 @@
 #include "base/types/expected.h"
 #include "build/build_config.h"
 #include "build/config/chromebox_for_meetings/buildflags.h"  // PLATFORM_CFM
+#include "chrome/browser/enterprise/data_protection/data_protection_features.h"
+#include "chrome/browser/enterprise/data_protection/data_protection_navigation_controller.h"
 #include "chrome/browser/media/webrtc/desktop_media_list.h"
 #include "chrome/browser/media/webrtc/desktop_media_picker_manager.h"
-#include "chrome/browser/media/webrtc/desktop_media_picker_utils.h"
-#include "chrome/browser/ui/browser_finder.h"
 #include "chrome/browser/ui/browser_window.h"
-#include "chrome/browser/ui/color/chrome_color_id.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
 #include "chrome/browser/ui/extensions/extensions_container.h"
 #include "chrome/browser/ui/layout_constants.h"
 #include "chrome/browser/ui/views/chrome_layout_provider.h"
-#include "chrome/browser/ui/views/desktop_capture/desktop_media_picker_views.h"
 #include "chrome/browser/ui/views/desktop_capture/share_this_tab_source_view.h"
 #include "chrome/browser/ui/views/media_picker_utils.h"
 #include "chrome/common/chrome_switches.h"
 #include "chrome/grit/generated_resources.h"
 #include "components/constrained_window/constrained_window_views.h"
+#include "components/enterprise/buildflags/buildflags.h"
 #include "components/vector_icons/vector_icons.h"
 #include "content/public/browser/browser_task_traits.h"
 #include "content/public/browser/browser_thread.h"
@@ -35,10 +36,8 @@
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
 #include "ui/base/mojom/dialog_button.mojom.h"
-#include "ui/base/mojom/ui_base_types.mojom-shared.h"
 #include "ui/base/ui_base_features.h"
 #include "ui/color/color_id.h"
-#include "ui/gfx/color_palette.h"
 #include "ui/gfx/native_ui_types.h"
 #include "ui/views/accessibility/view_accessibility.h"
 #include "ui/views/background.h"
@@ -93,7 +92,7 @@ void RecordUmaCancellation(base::TimeTicks dialog_open_time) {
 }
 
 void RecordUmaSelection(base::TimeTicks dialog_open_time) {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M162);
   RecordUma(GDMPreferCurrentTabResult::kUserSelectedThisTab, dialog_open_time);
 }
 
@@ -125,7 +124,7 @@ ShareThisTabDialogView::ShareThisTabDialogView(
           base::CommandLine::ForCurrentProcess()->HasSwitch(
               switches::kThisTabCaptureAutoReject)),
       dialog_open_time_(base::TimeTicks::Now()) {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M162);
   CHECK(!auto_accept_this_tab_capture_ || !auto_reject_this_tab_capture_);
 
   SetModalType(params.modality);
@@ -172,6 +171,22 @@ ShareThisTabDialogView::ShareThisTabDialogView(
 
   SetupSourceView();
 
+#if BUILDFLAG(ENTERPRISE_SCREENSHOT_PROTECTION)
+  if (base::FeatureList::IsEnabled(
+          enterprise_data_protection::kEnableTabSharingProtection) &&
+      web_contents_) {
+    if (auto* controller =
+            enterprise_data_protection::DataProtectionNavigationController::
+                FromWebContents(web_contents_.get())) {
+      screenshot_callback_subscription_ =
+          controller->RegisterScreenshotAllowedUpdatedCallback(
+              base::BindRepeating(
+                  &ShareThisTabDialogView::OnScreenshotAllowedUpdated,
+                  weak_factory_.GetWeakPtr()));
+    }
+  }
+#endif
+
   if (params.request_audio) {
     SetupAudioToggle();
   }
@@ -188,7 +203,9 @@ ShareThisTabDialogView::ShareThisTabDialogView(
   // Make sure web modal dialogs are supported before trying to show the picker
   // as a web model dialog.
   if (MediaPickerCanShowAsWebModal(params.web_contents)) {
-    Browser* browser = chrome::FindBrowserWithTab(params.web_contents);
+    BrowserWindowInterface* browser =
+        GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(
+            params.web_contents);
     // Close the extension popup to prevent spoofing.
     if (browser) {
       ExtensionsContainer* container = ExtensionsContainer::From(*browser);
@@ -227,13 +244,13 @@ void ShareThisTabDialogView::RecordUmaDismissal() const {
 }
 
 void ShareThisTabDialogView::DetachParent() {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M162);
   parent_ = nullptr;
 }
 
 gfx::Size ShareThisTabDialogView::CalculatePreferredSize(
     const views::SizeBounds& /*available_size*/) const {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M162);
   static constexpr size_t kDialogViewWidth = 600;
   return gfx::Size(
       kDialogViewWidth,
@@ -245,8 +262,13 @@ bool ShareThisTabDialogView::ShouldShowWindowTitle() const {
 }
 
 bool ShareThisTabDialogView::Accept() {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M162);
   CHECK(!activation_timer_.IsRunning());
+#if BUILDFLAG(ENTERPRISE_SCREENSHOT_PROTECTION)
+  if (ShareThisTabSourceView::IsTabSharingBlocked(web_contents_.get())) {
+    return false;
+  }
+#endif
   CHECK(IsDialogButtonEnabled(ui::mojom::DialogButton::kOk));
 
   source_view_->StopRefreshing();
@@ -269,7 +291,7 @@ bool ShareThisTabDialogView::Accept() {
 }
 
 bool ShareThisTabDialogView::Cancel() {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M162);
   source_view_->StopRefreshing();
   activation_timer_.Stop();
   RecordUmaCancellation(dialog_open_time_);
@@ -277,8 +299,20 @@ bool ShareThisTabDialogView::Cancel() {
 }
 
 bool ShareThisTabDialogView::ShouldShowCloseButton() const {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M162);
   return false;
+}
+
+bool ShareThisTabDialogView::IsDialogButtonEnabled(
+    ui::mojom::DialogButton button) const {
+  if (button == ui::mojom::DialogButton::kOk) {
+#if BUILDFLAG(ENTERPRISE_SCREENSHOT_PROTECTION)
+    if (ShareThisTabSourceView::IsTabSharingBlocked(web_contents_.get())) {
+      return false;
+    }
+#endif
+  }
+  return views::DialogDelegateView::IsDialogButtonEnabled(button);
 }
 
 void ShareThisTabDialogView::SetupSourceView() {
@@ -307,8 +341,9 @@ void ShareThisTabDialogView::SetupAudioToggle() {
   views::ImageView* audio_icon_view = audio_toggle_container->AddChildView(
       std::make_unique<views::ImageView>());
   audio_icon_view->SetImage(ui::ImageModel::FromVectorIcon(
-      vector_icons::kVolumeUpIcon, ui::kColorIcon,
-      GetLayoutConstant(LayoutConstant::kPageInfoIconSize)));
+      features::IsRoundedIconsEnabled() ? vector_icons::kVolumeUpFilledIcon
+                                        : vector_icons::kVolumeUpOldIcon,
+      ui::kColorIcon, GetLayoutConstant(LayoutConstant::kPageInfoIconSize)));
 
   views::Label* audio_toggle_label =
       audio_toggle_container->AddChildView(std::make_unique<views::Label>());
@@ -336,10 +371,16 @@ void ShareThisTabDialogView::SetupAudioToggle() {
 }
 
 void ShareThisTabDialogView::Activate() {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M162);
 
   source_view_->Activate();
+#if BUILDFLAG(ENTERPRISE_SCREENSHOT_PROTECTION)
+  const bool is_blocked =
+      ShareThisTabSourceView::IsTabSharingBlocked(web_contents_.get());
+  SetButtonEnabled(ui::mojom::DialogButton::kOk, !is_blocked);
+#else
   SetButtonEnabled(ui::mojom::DialogButton::kOk, true);
+#endif
 
   // In tests.
   if (ShouldAutoAccept()) {
@@ -349,12 +390,39 @@ void ShareThisTabDialogView::Activate() {
   }
 }
 
+void ShareThisTabDialogView::ActivateForTesting() {
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M162);
+  activation_timer_.Stop();
+  Activate();
+}
+
+#if BUILDFLAG(ENTERPRISE_SCREENSHOT_PROTECTION)
+void ShareThisTabDialogView::OnScreenshotAllowedUpdated(
+    bool screenshot_allowed) {
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M162);
+  if (source_view_) {
+    source_view_->UpdateBlockedState();
+  }
+  if (!activation_timer_.IsRunning()) {
+    const bool is_blocked =
+        ShareThisTabSourceView::IsTabSharingBlocked(web_contents_.get());
+    SetButtonEnabled(ui::mojom::DialogButton::kOk, !is_blocked);
+  }
+}
+#endif
+
 bool ShareThisTabDialogView::ShouldAutoAccept() const {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M162);
 
   if (!web_contents_) {
     return false;
   }
+
+#if BUILDFLAG(ENTERPRISE_SCREENSHOT_PROTECTION)
+  if (ShareThisTabSourceView::IsTabSharingBlocked(web_contents_.get())) {
+    return false;
+  }
+#endif
 
   if (auto_accept_this_tab_capture_) {
     return true;
@@ -372,7 +440,7 @@ bool ShareThisTabDialogView::ShouldAutoAccept() const {
 }
 
 bool ShareThisTabDialogView::ShouldAutoReject() const {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M162);
 
   return auto_reject_this_tab_capture_;
 }
@@ -381,11 +449,11 @@ BEGIN_METADATA(ShareThisTabDialogView)
 END_METADATA
 
 ShareThisTabMediaPicker::ShareThisTabMediaPicker() : dialog_(nullptr) {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M162);
 }
 
 ShareThisTabMediaPicker::~ShareThisTabMediaPicker() {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M162);
   if (dialog_) {
     dialog_->RecordUmaDismissal();
     dialog_->DetachParent();
@@ -397,7 +465,7 @@ void ShareThisTabMediaPicker::Show(
     const DesktopMediaPicker::Params& params,
     std::vector<std::unique_ptr<DesktopMediaList>> source_lists,
     DoneCallback done_callback) {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M162);
   CHECK(!callback_);
   CHECK(!dialog_);
 
@@ -409,7 +477,7 @@ void ShareThisTabMediaPicker::Show(
 void ShareThisTabMediaPicker::NotifyDialogResult(
     base::expected<content::DesktopMediaID,
                    blink::mojom::MediaStreamRequestResult> result) {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M162);
 
   // Once this method is called the |dialog_| will close and destroy itself.
   dialog_->DetachParent();

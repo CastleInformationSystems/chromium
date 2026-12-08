@@ -4,11 +4,17 @@
 
 #include "chrome/updater/event_history.h"
 
+#include <stddef.h>
+#include <stdint.h>
+
 #include <concepts>
-#include <cstddef>
+#include <functional>
 #include <memory>
 #include <ostream>
+#include <string>
 #include <type_traits>
+#include <utility>
+#include <vector>
 
 #include "base/files/file_path.h"
 #include "base/files/file_util.h"
@@ -597,7 +603,6 @@ TEST_F(EventHistoryTest, UpdateEndEventToDict) {
                   {"eventType", ValueIs("UPDATE")},
                   {"bound", ValueIs("END")},
                   {"eventId", ValueIs("test-event-id")},
-                  {"outcome", ValueIs("UPDATE_ERROR")},
                   {"nextVersion", ValueIs("1.2.3.4")},
                   {"updateStates",
                    ListValueElementsAre(ExpectedListElements(

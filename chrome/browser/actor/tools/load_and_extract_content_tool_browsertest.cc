@@ -2,12 +2,16 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+#include <algorithm>
+#include <iterator>
 #include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
+#include "base/containers/span.h"
 #include "base/functional/bind.h"
 #include "base/memory/raw_ptr.h"
 #include "base/run_loop.h"
@@ -15,18 +19,23 @@
 #include "base/test/scoped_feature_list.h"
 #include "base/test/test_future.h"
 #include "base/time/time.h"
-#include "chrome/browser/actor/actor_features.h"
 #include "chrome/browser/actor/actor_keyed_service.h"
 #include "chrome/browser/actor/actor_proto_conversion.h"
+#include "chrome/browser/actor/actor_surface_handle.h"
+#include "chrome/browser/actor/actor_tab_close_skip_beforeunload_user_data.h"
 #include "chrome/browser/actor/actor_test_util.h"
 #include "chrome/browser/actor/tools/load_and_extract_content_tool_request.h"
 #include "chrome/browser/actor/tools/tools_test_util.h"
 #include "chrome/browser/profiles/profile.h"
-#include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_window.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/tabs/tab_enums.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/tabs/tab_strip_model_observer.h"
+#include "chrome/common/actor.mojom.h"
+#include "components/actor/core/actor_features.h"
+#include "components/actor/core/safety_list_manager.h"
+#include "components/actor/public/mojom/actor_types.mojom.h"
 #include "components/optimization_guide/proto/features/actions_data.pb.h"
 #include "components/optimization_guide/proto/features/common_quality_data.pb.h"
 #include "content/public/browser/browser_context.h"
@@ -40,6 +49,7 @@
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "url/gurl.h"
+#include "url/url_constants.h"
 
 namespace actor {
 
@@ -49,6 +59,15 @@ using TabObservation = optimization_guide::proto::TabObservation;
 using TabObservationResult = TabObservation::TabObservationResult;
 using ActionsResult = optimization_guide::proto::ActionsResult;
 
+// Returns a vector of URLs with all copies of `about:blank` removed.
+std::vector<GURL> IgnoreAboutBlank(base::span<const GURL> urls) {
+  std::vector<GURL> result;
+  result.reserve(urls.size());
+  std::ranges::remove_copy(urls, std::back_inserter(result),
+                           GURL(url::kAboutBlankURL));
+  return result;
+}
+
 class ActorLoadAndExtractContentToolBrowserTest : public ActorToolsTest {
  public:
   ActorLoadAndExtractContentToolBrowserTest() = default;
@@ -56,26 +75,38 @@ class ActorLoadAndExtractContentToolBrowserTest : public ActorToolsTest {
 
   void SetUpOnMainThread() override {
     ActorToolsTest::SetUpOnMainThread();
-    browser()->window()->Show();
-    browser()->window()->Activate();
+    browser()->GetWindow()->Show();
+    browser()->GetWindow()->Activate();
     embedded_test_server()->RegisterRequestHandler(base::BindRepeating(
         &ActorLoadAndExtractContentToolBrowserTest::HandleStallRequest,
         base::Unretained(this)));
     ASSERT_TRUE(embedded_test_server()->Start());
+
+    std::string json = content::JsReplace(
+        R"json({
+      "navigation_allowed": [
+        { "from": "*", "to": $1 }
+      ],
+      "navigation_blocked": [
+        { "from": "*", "to": "blocked.example.com" }
+      ]
+    })json",
+        net::GetHostAndPort(embedded_test_server()->base_url()));
+    SetSafetyListsForTesting(SafetyListManager::GetInstance(), json);
   }
 
  protected:
   struct ExpectedNode {
     optimization_guide::proto::ContentAttributeType type;
-    std::optional<std::string> text = std::nullopt;
+    std::optional<std::string> text;
     std::vector<ExpectedNode> children;
   };
 
   struct ExpectedTabObservation {
     TabObservationResult result;
-    std::optional<std::string> expected_url = std::nullopt;
-    std::optional<std::string> expected_title = std::nullopt;
-    std::optional<ExpectedNode> expected_root_node = std::nullopt;
+    std::optional<std::string> expected_url;
+    std::optional<std::string> expected_title;
+    std::optional<ExpectedNode> expected_root_node;
   };
 
   std::unique_ptr<net::test_server::HttpResponse> HandleStallRequest(
@@ -89,10 +120,10 @@ class ActorLoadAndExtractContentToolBrowserTest : public ActorToolsTest {
   void VerifyActionsResult(
       mojom::ActionResultCode expected_code,
       ActResultFuture& result_future,
-      std::vector<ExpectedTabObservation> expected_tab_observations) {
+      base::span<const ExpectedTabObservation> expected_tab_observations) {
     base::test::TestFuture<
-        base::TimeTicks, mojom::ActionResultCode, std::optional<size_t>,
-        std::vector<actor::ActionResultWithLatencyInfo>, actor::TaskId, bool,
+        base::TimeTicks, std::vector<actor::ActionResultWithLatencyInfo>,
+        actor::TaskId, bool,
         std::optional<page_content_annotations::ScreenshotOptions::
                           ScreenshotCollectionOptions>,
         std::unique_ptr<ActionsResult>,
@@ -100,19 +131,14 @@ class ActorLoadAndExtractContentToolBrowserTest : public ActorToolsTest {
         future;
 
     const std::vector<actor::ActionResultWithLatencyInfo>& action_results =
-        result_future.Get<2>();
+        result_future.Get();
     actor::BuildActionsResultWithObservations(
-        *browser()->profile(), /*start_time=*/base::TimeTicks::Now(),
-        expected_code,
-        /*index_of_failed_action=*/
-        expected_code == mojom::ActionResultCode::kOk
-            ? std::nullopt
-            : std::optional<size_t>(0),
+        *browser()->GetProfile(), /*start_time=*/base::TimeTicks::Now(),
         action_results, actor_task(),
         /*skip_async_observation_information=*/true,
         /*screenshot_collection_options=*/std::nullopt, future.GetCallback());
 
-    const std::unique_ptr<ActionsResult>& actions_result = future.Get<7>();
+    const std::unique_ptr<ActionsResult>& actions_result = future.Get<5>();
     ASSERT_TRUE(actions_result);
     EXPECT_EQ(actions_result->action_result(),
               static_cast<int32_t>(expected_code));
@@ -174,6 +200,14 @@ class ActorLoadAndExtractContentToolBrowserTest : public ActorToolsTest {
                       .text = "This is a simple test page"}}}}};
   }
 
+  ExpectedNode GetCookiePageExpectedNode(std::string_view expected_text) {
+    return {
+        .type = optimization_guide::proto::CONTENT_ATTRIBUTE_ROOT,
+        .text = std::nullopt,
+        .children = {{.type = optimization_guide::proto::CONTENT_ATTRIBUTE_TEXT,
+                      .text = std::string(expected_text)}}};
+  }
+
  private:
   base::test::ScopedFeatureList scoped_feature_list_{
       kGlicActorLoadAndExtractContentTool};
@@ -186,8 +220,8 @@ class ActorLoadAndExtractContentToolBrowserTest : public ActorToolsTest {
 // navigation in each of those tabs.
 class TabNavigationObserver : public TabStripModelObserver {
  public:
-  explicit TabNavigationObserver(Browser* browser)
-      : tab_strip_model_(browser->tab_strip_model()),
+  explicit TabNavigationObserver(BrowserWindowInterface* browser)
+      : tab_strip_model_(browser->GetTabStripModel()),
         initial_tab_count_(tab_strip_model_->count()) {
     tab_strip_model_->AddObserver(this);
   }
@@ -202,6 +236,8 @@ class TabNavigationObserver : public TabStripModelObserver {
     if (change.type() == TabStripModelChange::kInserted) {
       for (const auto& contents : change.GetInsert()->contents) {
         tabs_added_count_++;
+        actor::ActorTabCloseSkipBeforeUnloadUserData::CreateForWebContents(
+            contents.contents);
         // Create a watcher for the new tab to track its navigation.
         web_contents_observers_.push_back(
             std::make_unique<SingleTabNavigationWatcher>(contents.contents,
@@ -297,10 +333,39 @@ IN_PROC_BROWSER_TEST_F(ActorLoadAndExtractContentToolBrowserTest, Success) {
   EXPECT_EQ(observer.tabs_added_count(), expected_urls.size());
 
   // The tool should have successfully navigated in the opened tabs.
-  std::vector<GURL> actual_urls = observer.navigated_urls();
+  std::vector<GURL> actual_urls = IgnoreAboutBlank(observer.navigated_urls());
   EXPECT_THAT(actual_urls, testing::UnorderedElementsAreArray(expected_urls));
 
   // The tool should have closed the tabs it opened.
+  observer.VerifyTabCountRestored();
+}
+
+IN_PROC_BROWSER_TEST_F(ActorLoadAndExtractContentToolBrowserTest,
+                       SameSiteStrictCookieNotSent) {
+  const GURL url = embedded_test_server()->GetURL("/echoheader?cookie");
+
+  ASSERT_TRUE(content::SetCookie(browser()->GetProfile(), url,
+                                 "strict_cookie=1; SameSite=Strict"));
+  ASSERT_TRUE(content::SetCookie(browser()->GetProfile(), url,
+                                 "lax_cookie=1; SameSite=Lax"));
+
+  std::unique_ptr<ToolRequest> request =
+      std::make_unique<LoadAndExtractContentToolRequest>(std::vector{url});
+
+  TabNavigationObserver observer(browser());
+
+  ActResultFuture result;
+  actor_task().Act(ToRequestList(std::move(request)), result.GetCallback());
+  ExpectOkResult(result);
+
+  VerifyActionsResult(
+      mojom::ActionResultCode::kOk, result,
+      {{TabObservation::TAB_OBSERVATION_OK, url.spec(),
+        /*expected_title=*/"", GetCookiePageExpectedNode("lax_cookie=1")}});
+
+  EXPECT_EQ(observer.tabs_added_count(), 1);
+  EXPECT_THAT(IgnoreAboutBlank(observer.navigated_urls()),
+              testing::ElementsAre(url));
   observer.VerifyTabCountRestored();
 }
 
@@ -324,6 +389,38 @@ IN_PROC_BROWSER_TEST_F(ActorLoadAndExtractContentToolBrowserTest, SingleURL) {
 
   VerifyActionsResult(mojom::ActionResultCode::kOk, result,
                       expected_tab_observations);
+
+  EXPECT_EQ(observer.tabs_added_count(), 1);
+  EXPECT_THAT(IgnoreAboutBlank(observer.navigated_urls()),
+              testing::ElementsAre(url));
+  observer.VerifyTabCountRestored();
+}
+
+// Verifies that the tool works with a navigation to about:blank.
+IN_PROC_BROWSER_TEST_F(ActorLoadAndExtractContentToolBrowserTest, AboutBlank) {
+  const GURL url(url::kAboutBlankURL);
+
+  std::unique_ptr<ToolRequest> request =
+      std::make_unique<LoadAndExtractContentToolRequest>(std::vector{url});
+
+  TabNavigationObserver observer(browser());
+
+  ActResultFuture result;
+  actor_task().Act(ToRequestList(std::move(request)), result.GetCallback());
+  ExpectOkResult(result);
+
+  VerifyActionsResult(
+      mojom::ActionResultCode::kOk, result,
+      {
+          {
+              TabObservation::TAB_OBSERVATION_OK,
+              url::kAboutBlankURL,
+              /*expected_title=*/"",
+              ExpectedNode{
+                  .type = optimization_guide::proto::CONTENT_ATTRIBUTE_ROOT,
+              },
+          },
+      });
 
   EXPECT_EQ(observer.tabs_added_count(), 1);
   EXPECT_THAT(observer.navigated_urls(), testing::ElementsAre(url));
@@ -356,7 +453,8 @@ IN_PROC_BROWSER_TEST_F(ActorLoadAndExtractContentToolBrowserTest, Redirect) {
                       expected_tab_observations);
 
   EXPECT_EQ(observer.tabs_added_count(), 1);
-  EXPECT_THAT(observer.navigated_urls(), testing::ElementsAre(destination_url));
+  EXPECT_THAT(IgnoreAboutBlank(observer.navigated_urls()),
+              testing::ElementsAre(destination_url));
   observer.VerifyTabCountRestored();
 }
 
@@ -381,11 +479,11 @@ IN_PROC_BROWSER_TEST_F(ActorLoadAndExtractContentToolBrowserTest,
   std::vector<ExpectedTabObservation> expected_tab_observations = {
       {TabObservation::TAB_OBSERVATION_UNKNOWN_ERROR}};
 
-  VerifyActionsResult(mojom::ActionResultCode::kNavigateCommittedErrorPage,
-                      result, expected_tab_observations);
+  VerifyActionsResult(mojom::ActionResultCode::kOk, result,
+                      expected_tab_observations);
 
   EXPECT_EQ(observer.tabs_added_count(), 1);
-  EXPECT_THAT(observer.navigated_urls(), testing::IsEmpty());
+  EXPECT_THAT(IgnoreAboutBlank(observer.navigated_urls()), testing::IsEmpty());
   observer.VerifyTabCountRestored();
 }
 
@@ -405,7 +503,7 @@ IN_PROC_BROWSER_TEST_F(ActorLoadAndExtractContentToolBrowserTest,
   ExpectErrorResult(result, mojom::ActionResultCode::kArgumentsInvalid);
 
   EXPECT_EQ(observer.tabs_added_count(), 0);
-  EXPECT_THAT(observer.navigated_urls(), testing::IsEmpty());
+  EXPECT_THAT(IgnoreAboutBlank(observer.navigated_urls()), testing::IsEmpty());
   observer.VerifyTabCountRestored();
 }
 
@@ -433,11 +531,12 @@ IN_PROC_BROWSER_TEST_F(ActorLoadAndExtractContentToolBrowserTest,
        /*expected_title=*/"Simple Page", GetSimplePageExpectedNode()},
       {TabObservation::TAB_OBSERVATION_UNKNOWN_ERROR}};
 
-  VerifyActionsResult(mojom::ActionResultCode::kNavigateCommittedErrorPage,
-                      result, expected_tab_observations);
+  VerifyActionsResult(mojom::ActionResultCode::kOk, result,
+                      expected_tab_observations);
 
   EXPECT_EQ(observer.tabs_added_count(), 2);
-  EXPECT_THAT(observer.navigated_urls(), testing::ElementsAre(valid_url));
+  EXPECT_THAT(IgnoreAboutBlank(observer.navigated_urls()),
+              testing::ElementsAre(valid_url));
   observer.VerifyTabCountRestored();
 }
 
@@ -456,6 +555,11 @@ IN_PROC_BROWSER_TEST_F(ActorLoadAndExtractContentToolBrowserTest,
   observer.WaitForAddedTabs(1);
 
   // Close the newly added tab. The initial tab is at index 0.
+  const ActorSurfaceHandle closed_tab = ActorSurfaceHandle::From(
+      browser()->tab_strip_model()->GetTabAtIndex(1)->GetHandle());
+  ASSERT_TRUE(actor_task().HasActorSurface(closed_tab));
+  actor::ActorTabCloseSkipBeforeUnloadUserData::CreateForWebContents(
+      browser()->tab_strip_model()->GetWebContentsAt(1));
   browser()->tab_strip_model()->CloseWebContentsAt(1,
                                                    TabCloseTypes::CLOSE_NONE);
 
@@ -465,8 +569,38 @@ IN_PROC_BROWSER_TEST_F(ActorLoadAndExtractContentToolBrowserTest,
   std::vector<ExpectedTabObservation> expected_tab_observations = {
       {TabObservation::TAB_OBSERVATION_TAB_WENT_AWAY}};
 
-  VerifyActionsResult(mojom::ActionResultCode::kTabWentAway, result,
+  VerifyActionsResult(mojom::ActionResultCode::kOk, result,
                       expected_tab_observations);
+
+  // The task doesn't keep the closed tab. Check by surface handle: the closed
+  // tab no longer maps to its surface, so HasTab() would pass regardless.
+  EXPECT_FALSE(actor_task().HasActorSurface(closed_tab));
+}
+
+// Tests the tool being cancelled because the task is paused while a page is
+// navigating. The task continues, so the tool's tab must be removed from it as
+// well as closed.
+IN_PROC_BROWSER_TEST_F(ActorLoadAndExtractContentToolBrowserTest,
+                       ToolCancelledByPauseRemovesTab) {
+  const GURL url = embedded_test_server()->GetURL("/actor/simple.html");
+  std::unique_ptr<ToolRequest> request =
+      std::make_unique<LoadAndExtractContentToolRequest>(
+          std::vector<GURL>{url});
+
+  TabNavigationObserver observer(browser());
+
+  ActResultFuture result;
+  actor_task().Act(ToRequestList(std::move(request)), result.GetCallback());
+  observer.WaitForAddedTabs(1);
+  const ActorSurfaceHandle tool_tab = ActorSurfaceHandle::From(
+      browser()->tab_strip_model()->GetTabAtIndex(1)->GetHandle());
+  ASSERT_TRUE(actor_task().HasActorSurface(tool_tab));
+
+  actor_task().Pause(/*from_actor=*/false);
+
+  ExpectErrorResult(result, mojom::ActionResultCode::kTaskPaused);
+  observer.VerifyTabCountRestored();
+  EXPECT_FALSE(actor_task().HasActorSurface(tool_tab));
 }
 
 IN_PROC_BROWSER_TEST_F(ActorLoadAndExtractContentToolBrowserTest,
@@ -518,20 +652,22 @@ IN_PROC_BROWSER_TEST_F(ActorLoadAndExtractContentToolBrowserTest,
 }
 
 // Simulates the entire browser window being closed while the tool is running.
+// TODO(https://crbug.com/493408082): Fix the failure.
 IN_PROC_BROWSER_TEST_F(ActorLoadAndExtractContentToolBrowserTest,
                        WindowClosedPrematurely) {
   const GURL url = embedded_test_server()->GetURL("/actor/simple.html");
   std::vector<GURL> urls = {url};
 
   // Create a second browser window for the tool to operate in.
-  Browser* second_browser = CreateBrowser(browser()->profile());
+  BrowserWindowInterface* second_browser =
+      CreateBrowser(browser()->GetProfile());
   ASSERT_TRUE(second_browser);
 
   // We need a way to ensure the tool uses the second browser, the tool
   // currently uses the active window.
   // TODO(b/478282022): Update this test to use a specific window ID once the
   // tool supports that.
-  second_browser->window()->Show();
+  second_browser->GetWindow()->Show();
 
   std::unique_ptr<ToolRequest> request =
       std::make_unique<LoadAndExtractContentToolRequest>(urls);
@@ -575,12 +711,12 @@ IN_PROC_BROWSER_TEST_F(ActorLoadAndExtractContentToolTimeoutBrowserTest,
   // The overall tool result is ok unless new tab creation fails.
   ExpectOkResult(result);
 
-  VerifyActionsResult(mojom::ActionResultCode::kToolTimeout, result,
+  VerifyActionsResult(mojom::ActionResultCode::kOk, result,
                       {{TabObservation::TAB_OBSERVATION_UNKNOWN_ERROR}});
 
   observer.VerifyTabCountRestored();
   EXPECT_EQ(observer.tabs_added_count(), 1);
-  EXPECT_THAT(observer.navigated_urls(), testing::IsEmpty());
+  EXPECT_THAT(IgnoreAboutBlank(observer.navigated_urls()), testing::IsEmpty());
 }
 
 // Simulates a user cancelling a navigation before it completes.
@@ -613,7 +749,7 @@ IN_PROC_BROWSER_TEST_F(ActorLoadAndExtractContentToolBrowserTest,
 
   observer.VerifyTabCountRestored();
   EXPECT_EQ(observer.tabs_added_count(), 1);
-  EXPECT_THAT(observer.navigated_urls(), testing::IsEmpty());
+  EXPECT_THAT(IgnoreAboutBlank(observer.navigated_urls()), testing::IsEmpty());
 }
 
 // Tests the tool object being deleted while a page is in the middle of
@@ -640,6 +776,29 @@ IN_PROC_BROWSER_TEST_F(ActorLoadAndExtractContentToolBrowserTest,
 
   observer.VerifyTabCountRestored();
   ExpectErrorResult(result, mojom::ActionResultCode::kTaskWentAway);
+}
+
+IN_PROC_BROWSER_TEST_F(ActorLoadAndExtractContentToolBrowserTest,
+                       RedirectBlocked) {
+  const GURL destination_url =
+      embedded_test_server()->GetURL("blocked.example.com", "/title1.html");
+  const GURL redirect_url = embedded_test_server()->GetURL(
+      base::StrCat({"/server-redirect?", destination_url.spec()}));
+
+  std::unique_ptr<ToolRequest> request =
+      std::make_unique<LoadAndExtractContentToolRequest>(
+          std::vector{redirect_url});
+
+  TabNavigationObserver observer(browser());
+
+  ActResultFuture result;
+  actor_task().Act(ToRequestList(std::move(request)), result.GetCallback());
+
+  ExpectErrorResult(result,
+                    mojom::ActionResultCode::kActionsBlockedForSiteRisk);
+
+  observer.VerifyTabCountRestored();
+  EXPECT_EQ(observer.tabs_added_count(), 1);
 }
 
 }  // namespace

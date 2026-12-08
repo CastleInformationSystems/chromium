@@ -9,6 +9,7 @@
 
 #include <memory>
 #include <string>
+#include <string_view>
 
 #include "base/compiler_specific.h"
 #include "base/containers/heap_array.h"
@@ -152,12 +153,12 @@ class CompoundBufferTest : public testing::Test {
     auto buffer = base::HeapArray<char>::Uninit(str.size() + 1);
     buffer[str.size()] = '\0';
     EXPECT_EQ(ReadFromInput(input, buffer.data(), str.size()), str.size());
-    EXPECT_STREQ(str.data(), buffer.data());
+    EXPECT_STREQ(buffer.data(), str.data());
   }
 
   // Construct and prepare data in the |buffer|.
   static void PrepareData(std::unique_ptr<CompoundBuffer>* buffer) {
-    static const std::string kTestData =
+    static constexpr std::string_view kTestData =
         "Hello world!"
         "This is testing"
         "MultipleArrayInputStream"

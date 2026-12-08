@@ -12,6 +12,7 @@ import android.view.inputmethod.DeleteRangeGesture;
 import android.view.inputmethod.HandwritingGesture;
 import android.view.inputmethod.InsertGesture;
 import android.view.inputmethod.JoinOrSplitGesture;
+import android.view.inputmethod.PreviewableHandwritingGesture;
 import android.view.inputmethod.RemoveSpaceGesture;
 import android.view.inputmethod.SelectGesture;
 import android.view.inputmethod.SelectRangeGesture;
@@ -78,33 +79,57 @@ public class StylusGestureConverter {
     }
 
     public static @Nullable StylusWritingGestureData createGestureData(HandwritingGesture gesture) {
-        if (gesture instanceof SelectGesture) {
-            logGestureType(UmaGestureType.SELECT);
-            return createGestureData((SelectGesture) gesture);
-        } else if (gesture instanceof InsertGesture) {
-            logGestureType(UmaGestureType.INSERT);
-            return createGestureData((InsertGesture) gesture);
-        } else if (gesture instanceof DeleteGesture) {
-            logGestureType(UmaGestureType.DELETE);
-            return createGestureData((DeleteGesture) gesture);
-        } else if (gesture instanceof RemoveSpaceGesture) {
-            logGestureType(UmaGestureType.REMOVE_SPACE);
-            return createGestureData((RemoveSpaceGesture) gesture);
-        } else if (gesture instanceof JoinOrSplitGesture) {
-            logGestureType(UmaGestureType.JOIN_OR_SPLIT);
-            return createGestureData((JoinOrSplitGesture) gesture);
-        } else if (gesture instanceof SelectRangeGesture) {
-            logGestureType(UmaGestureType.SELECT_RANGE);
-            return createGestureData((SelectRangeGesture) gesture);
-        } else if (gesture instanceof DeleteRangeGesture) {
-            logGestureType(UmaGestureType.DELETE_RANGE);
-            return createGestureData((DeleteRangeGesture) gesture);
+        return switch (gesture) {
+            case SelectGesture g -> {
+                logGestureType(UmaGestureType.SELECT);
+                yield createGestureData(g);
+            }
+            case InsertGesture g -> {
+                logGestureType(UmaGestureType.INSERT);
+                yield createGestureData(g);
+            }
+            case DeleteGesture g -> {
+                logGestureType(UmaGestureType.DELETE);
+                yield createGestureData(g);
+            }
+            case RemoveSpaceGesture g -> {
+                logGestureType(UmaGestureType.REMOVE_SPACE);
+                yield createGestureData(g);
+            }
+            case JoinOrSplitGesture g -> {
+                logGestureType(UmaGestureType.JOIN_OR_SPLIT);
+                yield createGestureData(g);
+            }
+            case SelectRangeGesture g -> {
+                logGestureType(UmaGestureType.SELECT_RANGE);
+                yield createGestureData(g);
+            }
+            case DeleteRangeGesture g -> {
+                logGestureType(UmaGestureType.DELETE_RANGE);
+                yield createGestureData(g);
+            }
+            default -> null;
+        };
+    }
+
+    /**
+     * Same as createGestureData but sets is_preview flag to true.
+     *
+     * @param gesture An instance of PreviewableHandwritingGesture which has the user's gesture type
+     * @return A StylusWritingGestureData object with the flag set
+     */
+    public static @Nullable StylusWritingGestureData previewGestureData(
+            PreviewableHandwritingGesture gesture) {
+        StylusWritingGestureData gestureData = createGestureData(gesture);
+        if (gestureData != null) {
+            gestureData.isPreview = true;
         }
-        return null;
+        return gestureData;
     }
 
     /**
      * Creates a StylusWritingGestureData object from a SelectGesture.
+     *
      * @param gesture The SelectGesture to extract data from.
      * @return A StylusWritingGestureData object to pass through Mojo to blink.
      */

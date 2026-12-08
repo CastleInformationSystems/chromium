@@ -22,21 +22,3 @@ interface GlicBrowserHost {
   ... // More removed fields and methods
 }
 ```
-
-In the request types list from
-[`request_types.ts`](https://source.chromium.org/chromium/chromium/src/+/main:chrome/browser/resources/glic/glic_api_impl/request_types.ts),
-reserve the previously used identifier:
-
-```javascript
-export const HOST_REQUEST_TYPES: HostRequestEnumNamesType&{MAX_VALUE: number} =
-    (() => {
-      const result = {
-        ...
-        OnTurnCompleted: 43,
-        // Do not reuse deleted request ID: 44,
-        ScrollTo: 45,
-        ...
-      };
-      return {...result, MAX_VALUE: Math.max(...Object.values(result))};
-    })();
-```

@@ -8,7 +8,7 @@
 #include <utility>
 #include <vector>
 
-#include "base/metrics/histogram_macros.h"
+#include "base/time/time.h"
 #include "base/unguessable_token.h"
 #include "content/browser/browser_main_loop.h"
 #include "content/browser/media/media_keys_listener_manager_impl.h"
@@ -52,7 +52,7 @@ void ActiveMediaSessionController::MediaSessionInfoChanged(
     media_session::mojom::MediaSessionInfoPtr session_info) {
   MediaKeysListenerManagerImpl* media_keys_listener_manager_impl =
       BrowserMainLoop::GetInstance()->media_keys_listener_manager();
-  DCHECK(media_keys_listener_manager_impl);
+  CHECK(media_keys_listener_manager_impl, base::NotFatalUntil::M160);
 
   session_info_ = std::move(session_info);
   media_keys_listener_manager_impl->SetIsMediaPlaying(
@@ -64,7 +64,7 @@ void ActiveMediaSessionController::MediaSessionActionsChanged(
     const std::vector<MediaSessionAction>& actions) {
   MediaKeysListenerManager* media_keys_listener_manager =
       MediaKeysListenerManager::GetInstance();
-  DCHECK(media_keys_listener_manager);
+  CHECK(media_keys_listener_manager, base::NotFatalUntil::M160);
 
   // Stop listening to any keys that are currently being watched, but aren't in
   // |actions|.
@@ -151,6 +151,9 @@ void ActiveMediaSessionController::OnStop() {
 }
 
 void ActiveMediaSessionController::OnSeek(const base::TimeDelta& time) {
+  if (time.is_zero()) {
+    return;
+  }
   media_controller_remote_->Seek(time);
 }
 
@@ -160,7 +163,9 @@ void ActiveMediaSessionController::OnSeekTo(const base::TimeDelta& time) {
   } else if (position_) {
     auto time_diff =
         time - position_->GetPositionAtTime(base::TimeTicks::Now());
-    media_controller_remote_->Seek(time_diff);
+    if (!time_diff.is_zero()) {
+      media_controller_remote_->Seek(time_diff);
+    }
   }
 }
 
@@ -179,7 +184,7 @@ bool ActiveMediaSessionController::SupportsAction(
 }
 
 void ActiveMediaSessionController::PerformAction(MediaSessionAction action) {
-  DCHECK(SupportsAction(action));
+  CHECK(SupportsAction(action), base::NotFatalUntil::M160);
   switch (action) {
     case MediaSessionAction::kPreviousTrack:
       media_controller_remote_->PreviousTrack();
@@ -218,6 +223,7 @@ void ActiveMediaSessionController::PerformAction(MediaSessionAction action) {
     case MediaSessionAction::kPreviousSlide:
     case MediaSessionAction::kNextSlide:
     case MediaSessionAction::kEnterAutoPictureInPicture:
+    case MediaSessionAction::kSaveVideoFrame:
       NOTREACHED();
   }
 }
@@ -272,6 +278,7 @@ ActiveMediaSessionController::MediaSessionActionToKeyCode(
     case MediaSessionAction::kPreviousSlide:
     case MediaSessionAction::kNextSlide:
     case MediaSessionAction::kEnterAutoPictureInPicture:
+    case MediaSessionAction::kSaveVideoFrame:
       return std::nullopt;
   }
 }

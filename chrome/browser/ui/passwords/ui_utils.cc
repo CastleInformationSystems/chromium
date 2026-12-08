@@ -9,8 +9,10 @@
 #include <algorithm>
 
 #include "base/feature_list.h"
+#include "base/i18n/rtl.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/strings/strcat.h"
+#include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
 #include "build/branding_buildflags.h"
 #include "chrome/app/vector_icons/vector_icons.h"
@@ -19,7 +21,6 @@
 #include "chrome/browser/ui/chrome_pages.h"
 #include "chrome/common/url_constants.h"
 #include "chrome/common/webui_url_constants.h"
-#include "chrome/grit/branded_strings.h"
 #include "chrome/grit/generated_resources.h"
 #include "components/affiliations/core/browser/affiliation_utils.h"
 #include "components/autofill/core/common/autofill_features.h"
@@ -41,6 +42,7 @@
 #include "content/public/browser/web_contents.h"
 #include "net/base/registry_controlled_domains/registry_controlled_domain.h"
 #include "ui/base/l10n/l10n_util.h"
+#include "ui/base/ui_base_features.h"
 #include "ui/gfx/geometry/rect.h"
 #include "ui/gfx/geometry/size.h"
 #include "ui/gfx/image/image_skia.h"
@@ -49,7 +51,7 @@
 #include "url/origin.h"
 
 #if !BUILDFLAG(IS_ANDROID)
-#include "chrome/browser/ui/browser.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/hats/hats_service.h"          // nogncheck
 #include "chrome/browser/ui/hats/hats_service_factory.h"  // nogncheck
 #include "chrome/browser/ui/user_education/show_promo_in_page.h"
@@ -68,17 +70,27 @@ bool SameDomainOrHost(const GURL& gurl, const url::Origin& origin) {
 
 }  // namespace
 
-gfx::ImageSkia ScaleImageForAccountAvatar(gfx::ImageSkia skia_image) {
-  gfx::Size size = skia_image.size();
-  if (size.height() != size.width()) {
-    gfx::Rect target(size);
-    int side = std::min(size.height(), size.width());
+gfx::ImageSkia ScaleImageForAccountAvatar(gfx::ImageSkia skia_image,
+                                          int size) {
+  gfx::Size image_size = skia_image.size();
+  if (image_size.height() != image_size.width()) {
+    gfx::Rect target(image_size);
+    int side = std::min(image_size.height(), image_size.width());
     target.ClampToCenteredSize(gfx::Size(side, side));
     skia_image = gfx::ImageSkiaOperations::ExtractSubset(skia_image, target);
   }
   return gfx::ImageSkiaOperations::CreateResizedImage(
-      skia_image, skia::ImageOperations::RESIZE_BEST,
-      gfx::Size(kAvatarImageSize, kAvatarImageSize));
+      skia_image, skia::ImageOperations::RESIZE_BEST, gfx::Size(size, size));
+}
+
+std::u16string GetSingleLineDisplayText(std::u16string text) {
+  std::ranges::replace_if(
+      text, [](char16_t c) { return base::IsUnicodeControl(c); }, u' ');
+  // Also collapses Unicode line and paragraph separators (U+2028, U+2029).
+  text = base::CollapseWhitespace(text,
+                                  /*trim_sequences_with_line_breaks=*/false);
+  base::i18n::EnsureTerminatedDirectionalFormatting(&text);
+  return text;
 }
 
 std::pair<std::u16string, std::u16string> GetCredentialLabelsForAccountChooser(
@@ -88,17 +100,19 @@ std::pair<std::u16string, std::u16string> GetCredentialLabelsForAccountChooser(
     federation = GetDisplayFederation(form);
   }
 
-  if (form.display_name.empty()) {
-    return std::make_pair(form.username_value, std::move(federation));
+  // The username and the display name are provided by the site, so make sure
+  // they cannot add extra lines to the UI.
+  std::u16string username = GetSingleLineDisplayText(form.username_value);
+  std::u16string display_name = GetSingleLineDisplayText(form.display_name);
+  if (display_name.empty()) {
+    return {std::move(username), std::move(federation)};
   }
 
-  // Display name isn't empty.
   if (federation.empty()) {
-    return std::make_pair(form.display_name, form.username_value);
+    return {std::move(display_name), std::move(username)};
   }
 
-  return std::make_pair(form.display_name,
-                        form.username_value + u"\n" + federation);
+  return {std::move(display_name), base::StrCat({username, u"\n", federation})};
 }
 
 std::u16string GetSavePasswordDialogTitleText(
@@ -140,7 +154,7 @@ std::u16string GetManagePasswordsDialogTitleText(
     const GURL& user_visible_url,
     const url::Origin& password_origin_url,
     bool has_credentials) {
-  DCHECK(!password_origin_url.opaque());
+  CHECK(!password_origin_url.opaque(), base::NotFatalUntil::M162);
   // Check whether the registry controlled domains for user-visible URL
   // (i.e. the one seen in the omnibox) and the managed password origin URL
   // differ or not.
@@ -187,7 +201,7 @@ std::u16string GetDisplayFederation(
 
 std::u16string GetDisplayPassword(const password_manager::PasswordForm& form) {
   return !form.IsFederatedCredential()
-             ? form.password_value
+             ? form.password_value.value()
              : l10n_util::GetStringFUTF16(IDS_PASSWORDS_VIA_FEDERATION,
                                           GetDisplayFederation(form));
 }
@@ -198,8 +212,7 @@ bool IsSyncingAutosignSetting(Profile* profile) {
   return (
       sync_service &&
       sync_service->GetActiveDataTypes().Has(syncer::PRIORITY_PREFERENCES) &&
-      // With `kSyncSupportAlwaysSyncingPriorityPreferences` feature enabled,
-      // PRIORITY_PREFERENCES will always be active (decoupled from sync user
+      // PRIORITY_PREFERENCES is always active (decoupled from sync user
       // toggle). Thus, the preferences user toggle should be checked
       // separately.
       sync_service->GetUserSettings()->GetSelectedTypes().Has(
@@ -213,13 +226,11 @@ std::string GetGooglePasswordManagerSubPageURLStr() {
 
 // Navigation is handled differently on Android.
 #if !BUILDFLAG(IS_ANDROID)
-void TriggerManagePasswordsPerceptionSurvey(Browser* browser,
+void TriggerManagePasswordsPerceptionSurvey(BrowserWindowInterface* browser,
                                             ManagePasswordsReferrer referrer) {
-  Profile* profile = browser->profile();
+  Profile* profile = browser->GetProfile();
   if (!base::FeatureList::IsEnabled(
           autofill::features::kManagePasswordsPerceptionSurvey) ||
-      !base::FeatureList::IsEnabled(
-          autofill::features::kYourSavedInfoSettingsPage) ||
       profile->IsOffTheRecord()) {
     return;
   }
@@ -236,7 +247,7 @@ void TriggerManagePasswordsPerceptionSurvey(Browser* browser,
                                     10000, product_specific_bits_data);
 }
 
-void NavigateToManagePasswordsPage(Browser* browser,
+void NavigateToManagePasswordsPage(BrowserWindowInterface* browser,
                                    ManagePasswordsReferrer referrer) {
   if (!browser) {
     return;
@@ -247,7 +258,7 @@ void NavigateToManagePasswordsPage(Browser* browser,
   chrome::ShowPasswordManager(browser);
 }
 
-void NavigateToPasswordDetailsPage(Browser* browser,
+void NavigateToPasswordDetailsPage(BrowserWindowInterface* browser,
                                    const std::string& password_domain_name,
                                    ManagePasswordsReferrer referrer) {
   if (!browser) {
@@ -273,7 +284,7 @@ const gfx::VectorIcon& GooglePasswordManagerVectorIcon() {
 #if BUILDFLAG(GOOGLE_CHROME_BRANDING)
   return vector_icons::kGooglePasswordManagerIcon;
 #else
-  return kKeyIcon;
+  return features::IsRoundedIconsEnabled() ? kVpnKeyFilledIcon : kKeyOldIcon;
 #endif
 }
 

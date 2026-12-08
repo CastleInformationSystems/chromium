@@ -18,7 +18,9 @@
 #include <array>
 #include <optional>
 
-#include "absl/types/optional.h"
+#include "absl/status/status.h"    // from @com_google_absl
+#include "absl/status/statusor.h"  // from @com_google_absl
+#include "absl/types/optional.h"   // from @com_google_absl
 #include "mediapipe/calculators/tensor/image_to_tensor_calculator.pb.h"
 #include "mediapipe/framework/api2/packet.h"
 #include "mediapipe/framework/api2/port.h"
@@ -26,7 +28,6 @@
 #include "mediapipe/framework/formats/rect.pb.h"
 #include "mediapipe/framework/formats/tensor.h"
 #include "mediapipe/framework/port/ret_check.h"
-#include "mediapipe/framework/port/statusor.h"
 #if !MEDIAPIPE_DISABLE_GPU
 #include "mediapipe/gpu/gpu_buffer.h"
 #endif  // !MEDIAPIPE_DISABLE_GPU
@@ -70,6 +71,9 @@ absl::StatusOr<std::array<float, 4>> PadRoi(int input_tensor_width,
                                             int input_tensor_height,
                                             bool keep_aspect_ratio,
                                             RotatedRect* roi);
+
+// Validates ROI parameters (checks for NaNs and positive dimensions).
+absl::Status ValidateRoi(const RotatedRect& roi);
 
 // Represents a transformation of value which involves scaling and offsetting.
 // To apply transformation:

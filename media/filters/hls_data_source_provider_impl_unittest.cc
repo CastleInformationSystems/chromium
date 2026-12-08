@@ -17,6 +17,7 @@
 #include "media/filters/hls_test_helpers.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "url/url_util.h"
 
 namespace media {
 
@@ -57,7 +58,7 @@ TEST_F(HlsDataSourceProviderImplUnittest, TestReadFromUrlOnce) {
   // The entire read is satisfied, so there is more to read.
   factory_->AddReadExpectation(0, 16384, 16384);
   impl_->ReadFromUrl(
-      {GURL("example.com"), std::nullopt},
+      {GURL("https://example.com"), std::nullopt},
       base::BindOnce([](HlsDataSourceProvider::ReadResult result) {
         ASSERT_TRUE(result.has_value());
         auto stream = std::move(result).value();
@@ -72,7 +73,7 @@ TEST_F(HlsDataSourceProviderImplUnittest, TestReadFromUrlOnce) {
   // we'd have to read again (and get a 0) to be sure.
   factory_->AddReadExpectation(0, 16384, 400);
   impl_->ReadFromUrl(
-      {GURL("example.com"), std::nullopt},
+      {GURL("https://example.com"), std::nullopt},
       base::BindOnce([](HlsDataSourceProvider::ReadResult result) {
         ASSERT_TRUE(result.has_value());
         auto stream = std::move(result).value();
@@ -87,7 +88,7 @@ TEST_F(HlsDataSourceProviderImplUnittest, TestReadFromUrlOnce) {
   // at an offset of 99. The read should be from 99, size of 4242.
   factory_->AddReadExpectation(99, 4242, 4242);
   impl_->ReadFromUrl(
-      {GURL("example.com"), hls::types::ByteRange::Validate(4242, 99)},
+      {GURL("https://example.com"), hls::types::ByteRange::Validate(4242, 99)},
       base::BindOnce([](HlsDataSourceProvider::ReadResult result) {
         ASSERT_TRUE(result.has_value());
         auto stream = std::move(result).value();
@@ -105,7 +106,7 @@ TEST_F(HlsDataSourceProviderImplUnittest, TestReadFromUrlThenReadAgain) {
   factory_->AddReadExpectation(32768, 16384, 3);
   factory_->AddReadExpectation(32771, 16384, 0);
   impl_->ReadFromUrl(
-      {GURL("example.com"), std::nullopt},
+      {GURL("https://example.com"), std::nullopt},
       base::BindOnce(
           [](HlsDataSourceProviderImpl* impl_ptr,
              HlsDataSourceProvider::ReadResult result) {
@@ -162,21 +163,27 @@ TEST_F(HlsDataSourceProviderImplUnittest, TestReadFromUrlThenReadAgain) {
 }
 
 TEST_F(HlsDataSourceProviderImplUnittest, TestAbortMidDownload) {
-  // Pregenerating the mock requires setting all our own expectations.
-  auto* mock_data_source = factory_->PregenerateNextMock();
-  EXPECT_CALL(*mock_data_source, Initialize).WillOnce(RunOnceCallback<0>(true));
-  EXPECT_CALL(*mock_data_source, Abort()).Times(0);
-  EXPECT_CALL(*mock_data_source, Stop()).Times(0);
-
   DataSource::ReadCB read_cb;
-  EXPECT_CALL(*mock_data_source, Read(0, _, _))
-      .WillOnce([&read_cb](int64_t, base::span<uint8_t>,
-                           DataSource::ReadCB cb) { read_cb = std::move(cb); });
+  MockDataSource* mock_ds;
+  MockDataSource** write_out = &mock_ds;
+  EXPECT_CALL(*factory_, Setup(_, GURL("https://example.com"), _, _))
+      .WillOnce([&read_cb, &write_out](auto* data_source, const auto&, ...) {
+        EXPECT_CALL(*data_source, Initialize)
+            .WillOnce(RunOnceCallback<0>(true));
+        EXPECT_CALL(*data_source, GetUrlDataOrigin())
+            .WillOnce(testing::Return(GURL("https://example.com")));
+        EXPECT_CALL(*data_source, Stop()).Times(0);
+        EXPECT_CALL(*data_source, Abort()).Times(0);
+        EXPECT_CALL(*data_source, Read(0, _, _))
+            .WillOnce(
+                [&read_cb](auto, auto, auto cb) { read_cb = std::move(cb); });
+        *write_out = data_source;
+      });
 
   // The Read CB is captured, and so will not execute right away.
   bool has_been_read = false;
   impl_->ReadFromUrl(
-      {GURL("example.com"), std::nullopt},
+      {GURL("https://example.com"), std::nullopt},
       base::BindOnce(
           [](bool* read_canary, HlsDataSourceProvider::ReadResult result) {
             *read_canary = true;
@@ -189,7 +196,7 @@ TEST_F(HlsDataSourceProviderImplUnittest, TestAbortMidDownload) {
   ASSERT_TRUE(!!read_cb);
 
   // Deleting the HlsDataSourceproviderImpl will stop all existing reads.
-  EXPECT_CALL(*mock_data_source, Stop());
+  EXPECT_CALL(*mock_ds, Stop());
   RecreateImpl();
   task_environment_.RunUntilIdle();
 
@@ -201,15 +208,16 @@ TEST_F(HlsDataSourceProviderImplUnittest, TestAbortMidDownload) {
 }
 
 TEST_F(HlsDataSourceProviderImplUnittest, AbortMidInit) {
-  auto* mock_data_source = factory_->PregenerateNextMock();
-
-  // Don't run init cb!
-  EXPECT_CALL(*mock_data_source, Initialize);
-  EXPECT_CALL(*mock_data_source, Stop());
+  EXPECT_CALL(*factory_, Setup(_, GURL("https://example.com"), _, _))
+      .WillOnce([](MockDataSource* mock, const GURL&, ...) {
+        // Don't run init cb!
+        EXPECT_CALL(*mock, Initialize);
+        EXPECT_CALL(*mock, Stop());
+      });
 
   bool has_been_read = false;
   impl_->ReadFromUrl(
-      {GURL("example.com"), std::nullopt},
+      {GURL("https://example.com"), std::nullopt},
       base::BindOnce(
           [](bool* read_canary, HlsDataSourceProvider::ReadResult result) {
             *read_canary = true;
@@ -224,120 +232,260 @@ TEST_F(HlsDataSourceProviderImplUnittest, AbortMidInit) {
   ASSERT_FALSE(has_been_read);
 }
 
-TEST_F(HlsDataSourceProviderImplUnittest, ReadMultipleSegments) {
-  HlsDataSourceProvider::SegmentQueue segments;
-  segments.emplace(GURL("example.com"), std::nullopt);
-  segments.emplace(GURL("foo.com"), std::nullopt);
+TEST_F(HlsDataSourceProviderImplUnittest, ReadSegmentWithRedirect) {
+  HlsDataSourceProvider::UrlDataSegment segment(GURL("http://evil.com"),
+                                                std::nullopt);
 
-  // Request 16k, but only 4k is read. Another read then happens and the 0 byte
-  // EOS read happens.
-  factory_->AddReadExpectation(0, 16384, 4096);
-  factory_->AddReadExpectation(4096, 16384, 0);
+  {
+    MockDataSourceFactory::DataSourceBehavior params;
+    params.would_taint_origin = true;
+    params.original_uri = GURL("http://evil.com");
+    params.redirect_uri = "http://innocent.com";
+    params.read_expectations = {
+        // Request 16k, but only 4k is read. Another read then happens and the
+        // 0 byte EOS read happens.
+        std::make_tuple(0, 16384, 4096),
+        std::make_tuple(4096, 16384, 0),
+    };
+    factory_->Expect(std::move(params));
+  }
 
-  std::unique_ptr<HlsDataSourceStream> read_result;
-  impl_->ReadFromCombinedUrlQueue(
-      std::move(segments), base::BindOnce(
-                               [](std::unique_ptr<HlsDataSourceStream>* extract,
-                                  HlsDataSourceProvider::ReadResult result) {
-                                 *extract = std::move(result).value();
-                               },
-                               &read_result));
+  std::unique_ptr<HlsDataSourceStream> first_read;
+  impl_->ReadFromUrl(std::move(segment),
+                     base::BindOnce(
+                         [](std::unique_ptr<HlsDataSourceStream>* extract,
+                            HlsDataSourceProvider::ReadResult result) {
+                           *extract = std::move(result).value();
+                         },
+                         &first_read));
   task_environment_.RunUntilIdle();
-  ASSERT_NE(read_result, nullptr);
-  ASSERT_TRUE(read_result->CanReadMore());
-  ASSERT_FALSE(read_result->RequiresNextDataSource());
+  ASSERT_NE(first_read, nullptr);
+  ASSERT_TRUE(first_read->CanReadMore());
+  ASSERT_FALSE(first_read->RequiresInit());
 
+  std::unique_ptr<HlsDataSourceStream> second_read;
   impl_->ReadFromExistingStream(
-      std::move(read_result),
+      std::move(first_read),
       base::BindOnce(
           [](std::unique_ptr<HlsDataSourceStream>* extract,
              HlsDataSourceProvider::ReadResult result) {
             *extract = std::move(result).value();
           },
-          &read_result));
+          &second_read));
   task_environment_.RunUntilIdle();
-  ASSERT_NE(read_result, nullptr);
-  ASSERT_TRUE(read_result->CanReadMore());
-  ASSERT_TRUE(read_result->RequiresNextDataSource());
+  ASSERT_NE(second_read, nullptr);
+  ASSERT_FALSE(second_read->CanReadMore());
+  ASSERT_FALSE(second_read->RequiresInit());
+  ASSERT_EQ(second_read->SecurityInfo().response_origins.size(), 1u);
+  ASSERT_EQ(*second_read->SecurityInfo().response_origins.begin(),
+            url::Origin::Create(GURL("http://innocent.com")));
 
-  factory_->AddReadExpectation(0, 16384, 4096);
-  factory_->AddReadExpectation(4096, 16384, 0);
-  impl_->ReadFromExistingStream(
-      std::move(read_result),
-      base::BindOnce(
-          [](std::unique_ptr<HlsDataSourceStream>* extract,
-             HlsDataSourceProvider::ReadResult result) {
-            *extract = std::move(result).value();
-          },
-          &read_result));
-
-  task_environment_.RunUntilIdle();
-  ASSERT_NE(read_result, nullptr);
-  ASSERT_TRUE(read_result->CanReadMore());
-  ASSERT_FALSE(read_result->RequiresNextDataSource());
-
-  impl_->ReadFromExistingStream(
-      std::move(read_result),
-      base::BindOnce(
-          [](std::unique_ptr<HlsDataSourceStream>* extract,
-             HlsDataSourceProvider::ReadResult result) {
-            *extract = std::move(result).value();
-          },
-          &read_result));
-
-  task_environment_.RunUntilIdle();
-  ASSERT_NE(read_result, nullptr);
-  ASSERT_FALSE(read_result->CanReadMore());
-  ASSERT_FALSE(read_result->RequiresNextDataSource());
-
-  read_result = nullptr;
+  second_read = nullptr;
   task_environment_.RunUntilIdle();
 }
 
-TEST_F(HlsDataSourceProviderImplUnittest, ReadMultipleRangedSegments) {
-  HlsDataSourceProvider::SegmentQueue segments;
-  // Read 10 bytes from offset 0.
-  segments.emplace(GURL("example.com"), hls::types::ByteRange::Validate(10, 0));
+TEST_F(HlsDataSourceProviderImplUnittest, TestCrossOriginRangeRequest) {
+  HlsDataSourceProvider::UrlDataSegment segment(
+      GURL("http://example.com"), hls::types::ByteRange::Validate(10, 0));
 
-  // Read 100 bytes from offset 100
-  segments.emplace(GURL("foo.com"), hls::types::ByteRange::Validate(100, 100));
+  const GURL url("http://example.com");
+  EXPECT_CALL(*factory_, Setup(_, url, _, _))
+      .WillOnce([](MockDataSource* mock, const GURL& uri, ...) {
+        MockDataSourceFactory::ConfigureAsSuccess(mock, uri);
+        EXPECT_CALL(*mock, WouldTaintOrigin())
+            .WillOnce(Return(false))
+            .WillOnce(Return(true));
+      });
 
-  // Request 10 bytes from the 0 offset. this is fairly common for EXT-X-MAP.
-  factory_->AddReadExpectation(0, 10, 10);
-
-  std::unique_ptr<HlsDataSourceStream> read_result;
-  impl_->ReadFromCombinedUrlQueue(
-      std::move(segments), base::BindOnce(
-                               [](std::unique_ptr<HlsDataSourceStream>* extract,
-                                  HlsDataSourceProvider::ReadResult result) {
-                                 *extract = std::move(result).value();
-                               },
-                               &read_result));
-
-  task_environment_.RunUntilIdle();
-  ASSERT_NE(read_result, nullptr);
-  ASSERT_TRUE(read_result->CanReadMore());
-  ASSERT_TRUE(read_result->RequiresNextDataSource());
-
-  // The second segment will request another 100 bytes, and again, because it is
-  // a range request, more should be returned.
-  factory_->AddReadExpectation(100, 100, 100);
-  impl_->ReadFromExistingStream(
-      std::move(read_result),
+  bool has_error = false;
+  impl_->ReadFromUrl(
+      std::move(segment),
       base::BindOnce(
-          [](std::unique_ptr<HlsDataSourceStream>* extract,
-             HlsDataSourceProvider::ReadResult result) {
-            *extract = std::move(result).value();
+          [](bool* error_canary, HlsDataSourceProvider::ReadResult result) {
+            if (!result.has_value()) {
+              *error_canary = (std::move(result).error() ==
+                               HlsDemuxerStatus::Codes::kNetworkReadError);
+            }
           },
-          &read_result));
+          &has_error));
 
   task_environment_.RunUntilIdle();
-  ASSERT_NE(read_result, nullptr);
-  ASSERT_FALSE(read_result->CanReadMore());
-  ASSERT_FALSE(read_result->RequiresNextDataSource());
-
-  read_result = nullptr;
-  task_environment_.RunUntilIdle();
+  ASSERT_TRUE(has_error);
 }
 
-}  // namespace blink
+TEST_F(HlsDataSourceProviderImplUnittest, ReadSegmentWithDifferentDataOrigin) {
+  HlsDataSourceProvider::UrlDataSegment segment(GURL("http://evil.com"),
+                                                std::nullopt);
+
+  const GURL url("http://evil.com");
+  EXPECT_CALL(*factory_, Setup(_, url, _, _))
+      .WillOnce([](MockDataSource* mock, const GURL& uri, ...) {
+        MockDataSourceFactory::ConfigureAsSuccess(mock, uri);
+        ON_CALL(*mock, GetUrlAfterRedirects())
+            .WillByDefault(testing::Return(GURL("http://evil.com")));
+        ON_CALL(*mock, GetUrlDataOrigin())
+            .WillByDefault(testing::Return(GURL("http://innocent.com")));
+        EXPECT_CALL(*mock, Read(0, SpanSizeEq(16384), _))
+            .WillOnce(base::test::RunOnceCallback<2>(4096));
+      });
+
+  std::unique_ptr<HlsDataSourceStream> first_read;
+  impl_->ReadFromUrl(std::move(segment),
+                     base::BindOnce(
+                         [](std::unique_ptr<HlsDataSourceStream>* extract,
+                            HlsDataSourceProvider::ReadResult result) {
+                           *extract = std::move(result).value();
+                         },
+                         &first_read));
+  task_environment_.RunUntilIdle();
+  ASSERT_NE(first_read, nullptr);
+  ASSERT_TRUE(first_read->CanReadMore());
+  ASSERT_FALSE(first_read->RequiresInit());
+  ASSERT_EQ(first_read->SecurityInfo().response_origins.size(), 1u);
+  ASSERT_EQ(*first_read->SecurityInfo().response_origins.begin(),
+            url::Origin::Create(GURL("http://innocent.com")));
+}
+
+TEST_F(HlsDataSourceProviderImplUnittest, ReadFromDataUrl) {
+  EXPECT_CALL(*factory_, Setup).Times(0);
+
+  const GURL data_url("data:text/plain;base64,SGVsbG8sIFdvcmxkIQ==");
+  bool read_complete = false;
+  impl_->ReadFromUrl(
+      {data_url, std::nullopt},
+      base::BindOnce(
+          [](const GURL& expected_url, bool* complete_canary,
+             HlsDataSourceProvider::ReadResult result) {
+            ASSERT_TRUE(result.has_value());
+            auto stream = std::move(result).value();
+            EXPECT_EQ(stream->AsString(), "Hello, World!");
+            EXPECT_EQ(stream->buffer_size(), 13u);
+            EXPECT_EQ(stream->read_position(), 13u);
+            EXPECT_FALSE(stream->CanReadMore());
+            EXPECT_FALSE(stream->RequiresInit());
+            EXPECT_EQ(stream->uri(), expected_url);
+            EXPECT_TRUE(stream->SecurityInfo().response_origins.empty());
+            *complete_canary = true;
+          },
+          data_url, &read_complete));
+  task_environment_.RunUntilIdle();
+  EXPECT_TRUE(read_complete);
+
+  // Ranged read on a data: URL.
+  bool ranged_complete = false;
+  impl_->ReadFromUrl(
+      {data_url, hls::types::ByteRange::Validate(5, 7)},
+      base::BindOnce(
+          [](bool* complete_canary, HlsDataSourceProvider::ReadResult result) {
+            ASSERT_TRUE(result.has_value());
+            auto stream = std::move(result).value();
+            EXPECT_EQ(stream->AsString(), "World");
+            EXPECT_EQ(stream->buffer_size(), 5u);
+            EXPECT_EQ(stream->read_position(), 12u);
+            EXPECT_FALSE(stream->CanReadMore());
+            EXPECT_FALSE(stream->RequiresInit());
+            EXPECT_TRUE(stream->SecurityInfo().has_range_request);
+            *complete_canary = true;
+          },
+          &ranged_complete));
+  task_environment_.RunUntilIdle();
+  EXPECT_TRUE(ranged_complete);
+
+  // Out-of-bounds ranged read on a data: URL should fail with
+  // kNetworkReadError.
+  bool oob_ranged_error = false;
+  impl_->ReadFromUrl(
+      {data_url, hls::types::ByteRange::Validate(10, 7)},
+      base::BindOnce(
+          [](bool* error_canary, HlsDataSourceProvider::ReadResult result) {
+            ASSERT_FALSE(result.has_value());
+            EXPECT_EQ(result.error(),
+                      HlsDemuxerStatus::Codes::kNetworkReadError);
+            *error_canary = true;
+          },
+          &oob_ranged_error));
+  task_environment_.RunUntilIdle();
+  EXPECT_TRUE(oob_ranged_error);
+
+  // Empty or invalid data: URL should fail with kNetworkReadError.
+  bool error_complete = false;
+  impl_->ReadFromUrl(
+      {GURL("data:text/plain;base64,"), std::nullopt},
+      base::BindOnce(
+          [](bool* error_canary, HlsDataSourceProvider::ReadResult result) {
+            ASSERT_FALSE(result.has_value());
+            EXPECT_EQ(result.error(),
+                      HlsDemuxerStatus::Codes::kNetworkReadError);
+            *error_canary = true;
+          },
+          &error_complete));
+  task_environment_.RunUntilIdle();
+  EXPECT_TRUE(error_complete);
+}
+
+TEST_F(HlsDataSourceProviderImplUnittest, RedirectToDataUrlIsDisallowed) {
+  HlsDataSourceProvider::UrlDataSegment segment(GURL("http://example.com"),
+                                                std::nullopt);
+
+  {
+    MockDataSourceFactory::DataSourceBehavior params;
+    params.original_uri = GURL("http://example.com");
+    params.redirect_uri = "data:text/plain;base64,SGVsbG8sIFdvcmxkIQ==";
+    factory_->Expect(std::move(params));
+  }
+
+  bool has_error = false;
+  impl_->ReadFromUrl(
+      std::move(segment),
+      base::BindOnce(
+          [](bool* error_canary, HlsDataSourceProvider::ReadResult result) {
+            ASSERT_FALSE(result.has_value());
+            EXPECT_EQ(result.error(),
+                      HlsDemuxerStatus::Codes::kNetworkReadError);
+            *error_canary = true;
+          },
+          &has_error));
+  task_environment_.RunUntilIdle();
+  EXPECT_TRUE(has_error);
+}
+
+TEST_F(HlsDataSourceProviderImplUnittest, LocalSchemesAreDisallowed) {
+  url::ScopedSchemeRegistryForTests scoped_registry;
+  url::AddLocalScheme("content");
+  url::AddLocalScheme("externalfile");
+
+  const std::vector<GURL> disallowed_urls = {
+      GURL("file:///tmp/manifest.m3u8"),
+      GURL("content://org.chromium.chrome.FileProvider/downloads/secret.txt"),
+      GURL("externalfile://drive/root/manifest.m3u8"),
+      GURL("blob:file:///1234-5678"),
+      GURL("filesystem:file:///temporary/manifest.m3u8"),
+      GURL("blob:content://org.chromium.chrome.FileProvider/1234-5678"),
+  };
+
+  for (const auto& url : disallowed_urls) {
+    MockDataSourceFactory::DataSourceBehavior params;
+    params.original_uri = url;
+    factory_->Expect(std::move(params));
+
+    base::RunLoop run_loop;
+    bool has_error = false;
+    impl_->ReadFromUrl(
+        {url, std::nullopt},
+        base::BindOnce(
+            [](bool* error_canary, base::OnceClosure quit_closure,
+               HlsDataSourceProvider::ReadResult result) {
+              ASSERT_FALSE(result.has_value());
+              EXPECT_EQ(result.error(),
+                        HlsDemuxerStatus::Codes::kInvalidContentScheme);
+              *error_canary = true;
+              std::move(quit_closure).Run();
+            },
+            &has_error, run_loop.QuitClosure()));
+    run_loop.Run();
+    EXPECT_TRUE(has_error) << "Failed for URL: " << url;
+    RecreateImpl();
+  }
+}
+
+}  // namespace media

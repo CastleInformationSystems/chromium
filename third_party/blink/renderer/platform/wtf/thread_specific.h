@@ -47,7 +47,7 @@ class ThreadSpecific {
   USING_FAST_MALLOC(ThreadSpecific);
 
  public:
-  ThreadSpecific() : slot_(&Destroy) {}
+  ThreadSpecific() = default;
   ThreadSpecific(const ThreadSpecific&) = delete;
   ThreadSpecific& operator=(const ThreadSpecific&) = delete;
   bool
@@ -76,15 +76,13 @@ class ThreadSpecific {
 
   // This member must only be accessed or modified on the main thread.
   T* main_thread_storage_ = nullptr;
-  base::ThreadLocalStorage::Slot slot_;
+  base::ThreadLocalStorage::Slot slot_{&Destroy};
 };
 
 template <typename T>
 inline void ThreadSpecific<T>::Destroy(void* ptr) {
   // Never call destructors on the main thread. This is fine because Blink no
-  // longer has a graceful shutdown sequence. Be careful to call this function
-  // (which can be re-entrant) while the pointer is still set, to avoid lazily
-  // allocating Threading after it is destroyed.
+  // longer has a graceful shutdown sequence.
   if (blink::IsMainThread()) {
     return;
   }
@@ -108,11 +106,11 @@ inline ThreadSpecific<T>::operator T*() {
 #if defined(__GLIBC__) || BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_FREEBSD)
   // TLS is fast on these platforms.
   // TODO(csharrison): Qualify this statement for Android.
-  const bool kMainThreadAlwaysChecksTLS = true;
+  const bool kMainThreadAlwaysChecksTls = true;
   T** ptr = &off_thread_ptr;
   off_thread_ptr = static_cast<T*>(Get());
 #else
-  const bool kMainThreadAlwaysChecksTLS = false;
+  const bool kMainThreadAlwaysChecksTls = false;
   T** ptr = &main_thread_storage_;
   if (MayNotBeMainThread()) [[unlikely]] {
     off_thread_ptr = static_cast<T*>(Get());
@@ -128,7 +126,7 @@ inline ThreadSpecific<T>::operator T*() {
 
     // Even if we didn't realize we're on the main thread, we might still be.
     // We need to double-check so that |main_thread_storage_| is populated.
-    if (!kMainThreadAlwaysChecksTLS && ptr != &main_thread_storage_ &&
+    if (!kMainThreadAlwaysChecksTls && ptr != &main_thread_storage_ &&
         IsMainThread()) [[unlikely]] {
       main_thread_storage_ = *ptr;
     }

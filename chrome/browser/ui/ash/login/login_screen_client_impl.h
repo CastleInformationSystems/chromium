@@ -10,6 +10,7 @@
 #include "ash/system/tray/system_tray_observer.h"
 #include "base/functional/callback.h"
 #include "base/memory/raw_ptr.h"
+#include "base/memory/raw_ref.h"
 #include "base/observer_list.h"
 #include "base/scoped_observation_traits.h"
 #include "base/time/time.h"
@@ -21,6 +22,8 @@ namespace ash {
 enum class ParentCodeValidationResult;
 class LoginAuthRecorder;
 }  // namespace ash
+
+class PrefService;
 
 // Handles method calls sent from ash to chrome. Also sends messages from chrome
 // to ash.
@@ -56,15 +59,8 @@ class LoginScreenClientImpl : public ash::LoginScreenClient,
                                            const std::string& input_method) = 0;
   };
 
-  // Handles methods related to parent access coming from ash into chrome.
-  class ParentAccessDelegate {
-   public:
-    virtual ~ParentAccessDelegate();
-
-    virtual bool ValidateParentAccessCode(const std::string& access_code) = 0;
-  };
-
-  LoginScreenClientImpl();
+  // `local_state` must be non-null and must outlive `this`.
+  explicit LoginScreenClientImpl(PrefService* local_state);
 
   LoginScreenClientImpl(const LoginScreenClientImpl&) = delete;
   LoginScreenClientImpl& operator=(const LoginScreenClientImpl&) = delete;
@@ -116,7 +112,6 @@ class LoginScreenClientImpl : public ash::LoginScreenClient,
   void HandleAccelerator(ash::LoginAcceleratorAction action) override;
   void ShowAccountAccessHelpApp(gfx::NativeWindow parent_window) override;
   void ShowParentAccessHelpApp() override;
-  void ShowLockScreenNotificationSettings() override;
   void OnFocusLeavingSystemTray(bool reverse) override;
   void OnSystemTrayBubbleShown() override;
   void OnLoginScreenShown() override;
@@ -140,6 +135,8 @@ class LoginScreenClientImpl : public ash::LoginScreenClient,
 
   void ShowGaiaSigninInternal(const AccountId& prefilled_account);
   void StartUserRecoveryInternal(const AccountId& account_to_recover);
+
+  const raw_ref<PrefService> local_state_;
 
   raw_ptr<Delegate> delegate_ = nullptr;
 

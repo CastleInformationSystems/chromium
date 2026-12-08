@@ -4,12 +4,9 @@
 
 import 'chrome://unexportable-keys-internals/app.js';
 
-import type {CrToastElement} from 'chrome://resources/cr_elements/cr_toast/cr_toast.js';
 import type {UnexportableKeysInternalsAppElement} from 'chrome://unexportable-keys-internals/app.js';
-import {UnexportableKeysInternalsBrowserProxyImpl} from 'chrome://unexportable-keys-internals/browser_proxy.js';
-import type {UnexportableKeysInternalsBrowserProxy} from 'chrome://unexportable-keys-internals/browser_proxy.js';
-import type {PageHandlerInterface, UnexportableKeyId, UnexportableKeyInfo} from 'chrome://unexportable-keys-internals/unexportable_keys_internals.mojom-webui.js';
-import {PageCallbackRouter} from 'chrome://unexportable-keys-internals/unexportable_keys_internals.mojom-webui.js';
+import {browserProxyFactory} from 'chrome://unexportable-keys-internals/unexportable_keys_internals.mojom-webui.js';
+import type {PageHandlerInterface, UnexportableKeyInfo, UnexportableSigningKeyId} from 'chrome://unexportable-keys-internals/unexportable_keys_internals.mojom-webui.js';
 import {assertEquals, assertFalse, assertTrue} from 'chrome://webui-test/chai_assert.js';
 import {TestBrowserProxy} from 'chrome://webui-test/test_browser_proxy.js';
 import {microtasksFinished} from 'chrome://webui-test/test_util.js';
@@ -38,20 +35,9 @@ class TestPageHandler extends TestBrowserProxy implements PageHandlerInterface {
     this.deleteKeySuccess_ = success;
   }
 
-  deleteKey(keyId: UnexportableKeyId) {
+  deleteKey(keyId: UnexportableSigningKeyId) {
     this.methodCalled('deleteKey', keyId);
     return Promise.resolve({success: this.deleteKeySuccess_});
-  }
-}
-
-class TestUnexportableKeysInternalsBrowserProxy implements
-    UnexportableKeysInternalsBrowserProxy {
-  callbackRouter: PageCallbackRouter;
-  handler: TestPageHandler;
-
-  constructor(handler: TestPageHandler) {
-    this.callbackRouter = new PageCallbackRouter();
-    this.handler = handler;
   }
 }
 
@@ -61,8 +47,10 @@ suite('UnexportableKeysInternals', function() {
 
   const columnCount = 5;
 
+  const UNGUESSABLE_TOKEN_LENGTH = 32;
+
   const sampleKey1: UnexportableKeyInfo = {
-    keyId: {keyId: {high: 10n, low: 1n} as any},
+    keyId: {keyId: 1n.toString(16).padStart(UNGUESSABLE_TOKEN_LENGTH, '0')},
     wrappedKey: 'key1_wrapped',
     algorithm: 'ECDSA',
     keyTag: 'tag1',
@@ -70,7 +58,7 @@ suite('UnexportableKeysInternals', function() {
   };
 
   const sampleKey2: UnexportableKeyInfo = {
-    keyId: {keyId: {high: 20n, low: 2n} as any},
+    keyId: {keyId: 2n.toString(16).padStart(UNGUESSABLE_TOKEN_LENGTH, '0')},
     wrappedKey: 'key2_wrapped',
     algorithm: 'RSA',
     keyTag: 'tag2',
@@ -81,8 +69,7 @@ suite('UnexportableKeysInternals', function() {
     document.body.innerHTML = window.trustedTypes!.emptyHTML;
     handler = new TestPageHandler();
     handler.setGetUnexportableKeysInfoResponse([sampleKey1, sampleKey2]);
-    UnexportableKeysInternalsBrowserProxyImpl.setInstance(
-        new TestUnexportableKeysInternalsBrowserProxy(handler));
+    browserProxyFactory.setInstance({handler});
 
     element = document.createElement('unexportable-keys-internals-app');
     document.body.appendChild(element);
@@ -162,9 +149,7 @@ suite('UnexportableKeysInternals', function() {
 
     // The delete error toast should not be shown after the key has been deleted
     // successfully.
-    const deleteErrorToast =
-        element.shadowRoot.querySelector<CrToastElement>('#deleteErrorToast');
-    assertTrue(!!deleteErrorToast);
+    const deleteErrorToast = element.$.deleteErrorToast;
     assertFalse(deleteErrorToast.open);
   });
 
@@ -188,9 +173,7 @@ suite('UnexportableKeysInternals', function() {
     await handler.whenCalled('getUnexportableKeysInfo');
     await microtasksFinished();
 
-    const deleteErrorToast =
-        element.shadowRoot.querySelector<CrToastElement>('#deleteErrorToast');
-    assertTrue(!!deleteErrorToast);
+    const deleteErrorToast = element.$.deleteErrorToast;
     assertTrue(deleteErrorToast.open);
   });
 
@@ -199,9 +182,7 @@ suite('UnexportableKeysInternals', function() {
     await microtasksFinished();
     handler.resetResolver('getUnexportableKeysInfo');
 
-    const deleteErrorToast =
-        element.shadowRoot.querySelector<CrToastElement>('#deleteErrorToast');
-    assertTrue(!!deleteErrorToast);
+    const deleteErrorToast = element.$.deleteErrorToast;
     assertFalse(deleteErrorToast.open);
 
     // Show the toast.

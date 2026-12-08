@@ -11,6 +11,7 @@
 #include "base/unguessable_token.h"
 #include "cc/layers/view_transition_content_layer.h"
 #include "components/viz/common/view_transition_element_resource_id.h"
+#include "third_party/blink/public/common/dom/dom_node_id.h"
 #include "third_party/blink/public/common/frame/view_transition_state.h"
 #include "third_party/blink/renderer/core/css/css_property_names.h"
 #include "third_party/blink/renderer/core/css/css_rule.h"
@@ -89,7 +90,8 @@ class ViewTransitionStyleTracker
 
   explicit ViewTransitionStyleTracker(
       Document& document,
-      const blink::ViewTransitionToken& transition_token);
+      const blink::ViewTransitionToken& transition_token,
+      bool generates_pseudo_element_tree);
   ViewTransitionStyleTracker(Document& document, ViewTransitionState);
   ViewTransitionStyleTracker(
       Element& element,
@@ -243,13 +245,31 @@ class ViewTransitionStyleTracker
       const AtomicString& container_name) const;
 
   void InvalidateBackdropFilterCompositingProperties();
+  bool IsOldSnapshotFrozen() const {
+    return state_ == State::kOldSnapshotFrozen;
+  }
+
+  // Returns false if this transition doesn't generate the ::view-transition
+  // pseudo-element tree. This is the case when capturing the outgoing document
+  // of a cross-document transition, since the animation runs on the new
+  // document.
+  bool GeneratesPseudoElementTree() const {
+    return generates_pseudo_element_tree_;
+  }
 
  private:
   class ImageWrapperPseudoElement;
 
   // These state transitions are executed in a serial order unless the
   // transition is aborted.
-  enum class State { kIdle, kCapturing, kCaptured, kStarted, kFinished };
+  enum class State {
+    kIdle,
+    kCapturing,
+    kOldSnapshotFrozen,
+    kCaptured,
+    kStarted,
+    kFinished
+  };
   static const char* StateToString(State state);
 
   AtomicString ComputeContainingGroupName(
@@ -333,10 +353,10 @@ class ViewTransitionStyleTracker
     // pseudo. This also includes the border offset from the border box to the
     // content area.
     base::flat_map<CSSPropertyID, String> group_children_css_properties;
-    gfx::Vector2d border_offset;
+    gfx::Vector2dF border_offset;
 
     // Border offset as of capture time.
-    gfx::Vector2d cached_border_offset;
+    gfx::Vector2dF cached_border_offset;
 
     // This only contains properties that need to be animated, which is a
     // subset of `captured_css_properties`.
@@ -356,6 +376,8 @@ class ViewTransitionStyleTracker
     // Auto-generated names do not appear in reflection methods such as
     // getAnimations.
     bool is_generated_name;
+
+    bool is_document_element = false;
   };
 
   // Remaps the element data's snapshot matrix to be relative to the new parent
@@ -378,7 +400,8 @@ class ViewTransitionStyleTracker
   bool HasLiveNewContent() const;
   void EndTransition();
 
-  void AddConsoleError(String message, Vector<DOMNodeId> related_nodes = {});
+  void AddConsoleError(String message,
+                       Vector<DOMNodeIdType> related_nodes = {});
   void AddTransitionElement(Element*,
                             const AtomicString& name,
                             const AtomicString& nearest_containing_group,
@@ -447,6 +470,9 @@ class ViewTransitionStyleTracker
   // initiated by navigations where capture and animation could run in different
   // Documents which are cross-process.
   const bool deserialized_ = false;
+
+  // See GeneratesPseudoElementTree().
+  const bool generates_pseudo_element_tree_ = true;
 
   // Tracks the number of names discovered during the capture phase of the
   // transition.

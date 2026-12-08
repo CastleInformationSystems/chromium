@@ -6,7 +6,8 @@
 
 #include "base/test/metrics/histogram_tester.h"
 #include "base/test/task_environment.h"
-#include "base/uuid.h"
+#include "chrome/browser/glic/public/glic_instance.h"
+#include "chrome/browser/glic/service/metrics/glic_instance_helper_metrics.h"
 #include "components/tabs/public/mock_tab_interface.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "ui/base/unowned_user_data/unowned_user_data_host.h"
@@ -22,6 +23,11 @@ class FakeGlicInstance : public GlicInstanceHelper::Instance {
   std::optional<std::string> conversation_id() const override {
     return "test_conversation_id";
   }
+  std::string conversation_title() const override {
+    return "test_conversation_title";
+  }
+  std::optional<int> task_id() const override { return std::nullopt; }
+  bool IsShowing() const override { return false; }
 
  private:
   InstanceId id_;
@@ -33,6 +39,8 @@ class GlicInstanceHelperTest : public testing::Test {
   ~GlicInstanceHelperTest() override = default;
 
   void SetUp() override {
+    EXPECT_CALL(mock_tab_, GetProfile())
+        .WillRepeatedly(testing::Return(nullptr));
     EXPECT_CALL(mock_tab_, GetUnownedUserDataHost())
         .WillRepeatedly(testing::ReturnRef(unowned_user_data_host_));
     EXPECT_CALL(mock_tab_, GetContents())
@@ -59,8 +67,8 @@ TEST_F(GlicInstanceHelperTest, DestructionLogsNothingIfEmpty) {
 TEST_F(GlicInstanceHelperTest, LogsBindCount) {
   {
     GlicInstanceHelper helper(&mock_tab_);
-    InstanceId id1_val = base::Uuid::GenerateRandomV4();
-    InstanceId id2_val = base::Uuid::GenerateRandomV4();
+    InstanceId id1_val = InstanceId::Create(0, 0);
+    InstanceId id2_val = InstanceId::Create(0, 1);
     FakeGlicInstance instance1(id1_val);
     FakeGlicInstance instance2(id2_val);
 
@@ -75,28 +83,36 @@ TEST_F(GlicInstanceHelperTest, LogsBindCount) {
     helper.SetBoundInstance(nullptr);
   }
   histogram_tester_.ExpectUniqueSample("Glic.Tab.InstanceBindCount", 2, 1);
+  histogram_tester_.ExpectUniqueSample("Glic.Consumer.Tab.InstanceBindCount", 2,
+                                       1);
+  histogram_tester_.ExpectTotalCount("Glic.Enterprise.Tab.InstanceBindCount",
+                                     0);
 }
 
 TEST_F(GlicInstanceHelperTest, LogsPinCount) {
   {
     GlicInstanceHelper helper(&mock_tab_);
-    FakeGlicInstance instance(base::Uuid::GenerateRandomV4());
+    FakeGlicInstance instance(InstanceId::Create(0, 0));
     helper.OnPinnedByInstance(&instance);
 
     // Cleanup
     helper.OnUnpinnedByInstance(&instance);
   }
   histogram_tester_.ExpectUniqueSample("Glic.Tab.InstancePinCount", 1, 1);
+  histogram_tester_.ExpectUniqueSample("Glic.Consumer.Tab.InstancePinCount", 1,
+                                       1);
+  histogram_tester_.ExpectTotalCount("Glic.Enterprise.Tab.InstancePinCount", 0);
 }
 
 TEST_F(GlicInstanceHelperTest, GettersWork) {
   GlicInstanceHelper helper(&mock_tab_);
-  InstanceId id = base::Uuid::GenerateRandomV4();
+  InstanceId id = InstanceId::Create(123, 0);
   FakeGlicInstance instance(id);
 
   helper.SetBoundInstance(&instance);
   EXPECT_EQ(helper.GetInstanceId(), id);
   EXPECT_EQ(helper.GetConversationId(), "test_conversation_id");
+  EXPECT_EQ(helper.GetConversationTitle(), "test_conversation_title");
 
   helper.OnPinnedByInstance(&instance);
   EXPECT_THAT(helper.GetPinnedInstances(), testing::ElementsAre(&instance));
@@ -266,6 +282,17 @@ TEST_F(GlicInstanceHelperTest, LogsDaisyChainOutcomeNoActionOnDestruction) {
   histogram_tester_.ExpectUniqueSample(
       "Glic.Instance.AutoOpenedPanel.FirstAction.TabContents",
       DaisyChainFirstAction::kNoAction, 1);
+}
+
+TEST_F(GlicInstanceHelperTest, LogsLastActiveInstanceOutcome) {
+  {
+    GlicInstanceHelper helper(&mock_tab_);
+    helper.SetIsDaisyChained(DaisyChainSource::kLastActiveInstance);
+    helper.OnDaisyChainAction(DaisyChainFirstAction::kInputSubmitted);
+  }
+  histogram_tester_.ExpectUniqueSample(
+      "Glic.Instance.AutoOpenedPanel.FirstAction.LastActiveInstance",
+      DaisyChainFirstAction::kInputSubmitted, 1);
 }
 
 }  // namespace glic

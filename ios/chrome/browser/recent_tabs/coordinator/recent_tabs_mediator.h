@@ -11,6 +11,7 @@
 #import "ios/chrome/browser/shared/ui/table_view/table_view_favicon_data_source.h"
 #import "ios/chrome/browser/synced_sessions/model/synced_sessions_bridge.h"
 
+class AuthenticationService;
 class FaviconLoader;
 @protocol RecentTabsConsumer;
 
@@ -40,11 +41,12 @@ class TabRestoreService;
 
 // The consumer for this object. This can change during the lifetime of this
 // object and may be nil.
-@property(nonatomic, strong) id<RecentTabsConsumer> consumer;
+@property(nonatomic, weak) id<RecentTabsConsumer> consumer;
 
 - (instancetype)
     initWithSessionSyncService:
         (sync_sessions::SessionSyncService*)sessionSyncService
+                   authService:(AuthenticationService*)authService
                identityManager:(signin::IdentityManager*)identityManager
                 restoreService:(sessions::TabRestoreService*)restoreService
                  faviconLoader:(FaviconLoader*)faviconLoader
@@ -53,15 +55,8 @@ class TabRestoreService;
 
 - (instancetype)init NS_UNAVAILABLE;
 
-// Starts observing the he user's signed-in and chrome-sync states.
-- (void)initObservers;
-
 // Disconnects the mediator from all observers.
 - (void)disconnect;
-
-// Configures the consumer with current data. Intended to be called immediately
-// after initialization.
-- (void)configureConsumer;
 
 - (void)refreshSessionsView;
 

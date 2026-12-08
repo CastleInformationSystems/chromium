@@ -6,11 +6,13 @@ package org.chromium.net.impl;
 
 import static com.google.common.truth.Truth.assertThat;
 
-import static org.junit.Assume.assumeTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 import static org.chromium.net.truth.UrlResponseInfoSubject.assertThat;
 
-import android.os.Build;
+import android.net.Network;
 
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import androidx.test.filters.SmallTest;
@@ -29,20 +31,21 @@ import org.junit.runner.RunWith;
 import org.chromium.base.Log;
 import org.chromium.base.test.util.DoNotBatch;
 import org.chromium.net.BidirectionalStream;
+import org.chromium.net.ConnectivityManagerWrapper;
 import org.chromium.net.CronetLoggerTestRule;
 import org.chromium.net.CronetTestFramework.CronetImplementation;
 import org.chromium.net.CronetTestRule;
+import org.chromium.net.CronetTestRule.BoolFlag;
 import org.chromium.net.CronetTestRule.Flags;
 import org.chromium.net.CronetTestRule.IgnoreFor;
 import org.chromium.net.CronetTestRule.StringFlag;
-import org.chromium.net.CronetTestUtil;
 import org.chromium.net.ExperimentalCronetEngine;
 import org.chromium.net.Http2TestServer;
 import org.chromium.net.NetworkException;
-import org.chromium.net.QuicTestServer;
 import org.chromium.net.TestBidirectionalStreamCallback;
 
 import java.net.SocketAddress;
+import java.net.URI;
 
 /** Test functionality of BidirectionalStream interface. */
 @DoNotBatch(reason = "crbug.com/1459563")
@@ -64,10 +67,16 @@ public class AdaptiveBidirectionalStreamTest {
     private TestLogger mTestLogger;
 
     private SocketDroppingPacketHandler mDroppingPacketHandler;
+    private SocketDroppingPacketHandler mPostTlsDroppingPacketHandler;
+    private CronetAdaptiveRequestContext mAdaptiveRequestContext;
+    private ConnectivityManagerWrapper mMockConnectivityManagerWrapper;
+    private Network mDefaultNetwork;
+    private long mDefaultNetworkHandle;
 
     @ChannelHandler.Sharable
     private static final class SocketDroppingPacketHandler extends ChannelInboundHandlerAdapter {
         private boolean mDropFirstRemoteAddress;
+        private boolean mDropAllRemoteAddresses;
         private SocketAddress mDroppedRemoteAddress;
 
         @Override
@@ -75,36 +84,56 @@ public class AdaptiveBidirectionalStreamTest {
             if (mDropFirstRemoteAddress && mDroppedRemoteAddress == null) {
                 mDroppedRemoteAddress = ctx.channel().remoteAddress();
             }
-            if (mDroppedRemoteAddress != null
-                    && mDroppedRemoteAddress == ctx.channel().remoteAddress()) {
-                Log.i(TAG, "Dropping packet for socket " + msg);
+            if (mDropAllRemoteAddresses
+                    || (mDroppedRemoteAddress != null
+                            && mDroppedRemoteAddress == ctx.channel().remoteAddress())) {
+                Log.i(TAG, "Dropping packet for socket " + ctx.channel().remoteAddress());
                 return;
             }
             ctx.fireChannelRead(msg);
         }
     }
-    ;
 
     @Before
     public void setUp() throws Exception {
         mTestLogger = mLoggerTestRule.mTestLogger;
         mDroppingPacketHandler = new SocketDroppingPacketHandler();
-        // TODO(crbug.com/40284777): Fallback to MockCertVerifier when custom CAs are not supported.
-        if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.M) {
-            mTestRule
-                    .getTestFramework()
-                    .applyEngineBuilderPatch(
-                            (builder) ->
-                                    CronetTestUtil.setMockCertVerifierForTesting(
-                                            builder, QuicTestServer.createMockCertVerifier()));
-        }
-        mCronetEngine = mTestRule.getTestFramework().startEngine();
+        mPostTlsDroppingPacketHandler = new SocketDroppingPacketHandler();
+
+        ExperimentalCronetEngine.Builder builder =
+                (ExperimentalCronetEngine.Builder)
+                        new NativeCronetProvider(mTestRule.getTestFramework().getContext())
+                                .createBuilder();
+        mCronetEngine = (ExperimentalCronetEngine) builder.build();
         assertThat(
                         Http2TestServer.startHttp2TestServer(
                                 new Http2TestServer.ServerStartOptions(
                                                 mTestRule.getTestFramework().getContext())
-                                        .setPreTlsPacketHandler(mDroppingPacketHandler)))
+                                        .setPreTlsPacketHandler(mDroppingPacketHandler)
+                                        .setPostTlsPacketHandler(mPostTlsDroppingPacketHandler)))
                 .isTrue();
+
+        mAdaptiveRequestContext = ((CronetUrlRequestContext) mCronetEngine).mAdaptiveRequestContext;
+        mMockConnectivityManagerWrapper = mock(ConnectivityManagerWrapper.class);
+        mAdaptiveRequestContext.setConnectivityManagerWrapperForTest(
+                mMockConnectivityManagerWrapper);
+
+        ConnectivityManagerWrapper realWrapper =
+                new ConnectivityManagerWrapper(mTestRule.getTestFramework().getContext());
+        Network defaultNetwork = realWrapper.getDefaultNetwork();
+        if (defaultNetwork == null) {
+            mDefaultNetwork = mock(Network.class);
+            mDefaultNetworkHandle = 2L;
+            when(mDefaultNetwork.getNetworkHandle()).thenReturn(mDefaultNetworkHandle);
+        } else {
+            mDefaultNetwork = defaultNetwork;
+            mDefaultNetworkHandle = defaultNetwork.getNetworkHandle();
+        }
+
+        // Setup the mock to return an alternative network by default.
+        when(mMockConnectivityManagerWrapper.getDefaultNetwork()).thenReturn(null);
+        when(mMockConnectivityManagerWrapper.getAllNetworks(any()))
+                .thenReturn(new Network[] {mDefaultNetwork});
     }
 
     @After
@@ -121,11 +150,18 @@ public class AdaptiveBidirectionalStreamTest {
                         value = "https://localhost"),
                 @StringFlag(
                         name = CronetAdaptiveRequestContext.ENABLE_ADAPTIVE_NETWORK_PATHS_FLAG_NAME,
-                        value = "/echostream")
+                        value = "/echostream"),
+            },
+            boolFlags = {
+                @BoolFlag(
+                        name = CronetAdaptiveRequestContext.ENABLE_ADAPTIVE_NETWORK_NAME,
+                        value = true)
             })
-    public void postViaBidirectionalStreamAdaptiveHost_success() throws Exception {
-        // We need java.util.stream.Stream to be available for these tests.
-        assumeTrue(Build.VERSION.SDK_INT >= Build.VERSION_CODES.N);
+    @IgnoreFor(
+            implementations = {CronetImplementation.FALLBACK, CronetImplementation.AOSP_PLATFORM},
+            reason = "Logging is not supported for these implementations.")
+    public void postViaBidirectionalStreamWithFallbackSet_successOnPrimaryNetwork()
+            throws Exception {
 
         String url = Http2TestServer.getEchoStreamUrl();
         TestBidirectionalStreamCallback callback = new TestBidirectionalStreamCallback();
@@ -142,6 +178,13 @@ public class AdaptiveBidirectionalStreamTest {
 
         assertThat(callback.getResponseInfoWithChecks()).hasHttpStatusCodeThat().isEqualTo(200);
         assertThat(callback.mResponseAsString).isEqualTo("Test String");
+
+        mTestLogger.waitForLogCronetAdaptiveTrafficTerminated();
+        assertThat(mTestLogger.getCronetAdaptiveTrafficTerminatedInfo()).isNotNull();
+        assertThat(mTestLogger.getCronetAdaptiveTrafficTerminatedInfo().getWinner())
+                .isEqualTo(
+                        CronetLogger.CronetAdaptiveTrafficWinner
+                                .CRONET_ADAPTIVE_TRAFFIC_WINNER_MAIN);
     }
 
     @Flags(
@@ -152,15 +195,18 @@ public class AdaptiveBidirectionalStreamTest {
                 @StringFlag(
                         name = CronetAdaptiveRequestContext.ENABLE_ADAPTIVE_NETWORK_PATHS_FLAG_NAME,
                         value = "/echostream")
+            },
+            boolFlags = {
+                @BoolFlag(
+                        name = CronetAdaptiveRequestContext.ENABLE_ADAPTIVE_NETWORK_NAME,
+                        value = true)
             })
     @Test
     @SmallTest
-    public void tlsConnectionFailsNoFallback_throwsConnectionTimeoutError() throws Exception {
-        // We need java.util.stream.Stream to be available for these tests.
-        assumeTrue(Build.VERSION.SDK_INT >= Build.VERSION_CODES.N);
+    public void tlsConnectionFailsAllNetworks_throwsConnectionTimeoutError() throws Exception {
 
-        // Drop packet for first socket we find.
-        mDroppingPacketHandler.mDropFirstRemoteAddress = true;
+        // All packets being dropped for all networks. We can't save this.
+        mDroppingPacketHandler.mDropAllRemoteAddresses = true;
         String url = Http2TestServer.getEchoStreamUrl();
         TestBidirectionalStreamCallback callback = new TestBidirectionalStreamCallback();
         // Create stream.
@@ -179,6 +225,7 @@ public class AdaptiveBidirectionalStreamTest {
         assertThat(networkException.getErrorCode()).isEqualTo(NetworkException.ERROR_TIMED_OUT);
     }
 
+    // TODO(b/474048542): Move this to CronetAdaptiveRequestContextTest.
     @Test
     @SmallTest
     @IgnoreFor(
@@ -194,30 +241,17 @@ public class AdaptiveBidirectionalStreamTest {
                         value = "/echostream,/echostream2")
             })
     public void adaptiveNetworkPaths() throws Exception {
-        CronetAdaptiveRequestContext adaptiveRequestContext =
-                new CronetAdaptiveRequestContext(mTestRule.getTestFramework().getContext());
-
-        assertThat(adaptiveRequestContext.isAdaptiveNetworkUrl("https://localhost/echostream"))
-                .isTrue();
-        assertThat(adaptiveRequestContext.isAdaptiveNetworkUrl("https://localhost2/echostream2"))
-                .isTrue();
-        assertThat(
-                        adaptiveRequestContext.isAdaptiveNetworkUrl(
-                                "https://localhost2:8080/echostream2"))
-                .isTrue();
-        assertThat(adaptiveRequestContext.isAdaptiveNetworkUrl("https://localhost/otherstream"))
-                .isFalse();
-        assertThat(adaptiveRequestContext.isAdaptiveNetworkUrl("https://localhost2/otherstream"))
-                .isFalse();
-        assertThat(adaptiveRequestContext.isAdaptiveNetworkUrl("https://otherhost/echostream"))
-                .isFalse();
-        assertThat(
-                        adaptiveRequestContext.isAdaptiveNetworkUrl(
-                                "a QA engineer walks into a bar and orders -1 beer"))
-                .isFalse();
-        assertThat(adaptiveRequestContext.isAdaptiveNetworkUrl("")).isFalse();
+        assertThat(getUriIfAdaptive("https://localhost/echostream")).isNotNull();
+        assertThat(getUriIfAdaptive("https://localhost2/echostream2")).isNotNull();
+        assertThat(getUriIfAdaptive("https://localhost2:8080/echostream2")).isNotNull();
+        assertThat(getUriIfAdaptive("https://localhost/otherstream")).isNull();
+        assertThat(getUriIfAdaptive("https://localhost2/otherstream")).isNull();
+        assertThat(getUriIfAdaptive("https://otherhost/echostream")).isNull();
+        assertThat(getUriIfAdaptive("a QA engineer walks into a bar and orders -1 beer")).isNull();
+        assertThat(getUriIfAdaptive("")).isNull();
     }
 
+    // TODO(b/474048542): Move this to CronetAdaptiveRequestContextTest.
     @Test
     @SmallTest
     @IgnoreFor(
@@ -233,15 +267,215 @@ public class AdaptiveBidirectionalStreamTest {
                         value = "")
             })
     public void adaptiveNetworkPaths_empty() throws Exception {
-        CronetAdaptiveRequestContext adaptiveRequestContext =
-                new CronetAdaptiveRequestContext(mTestRule.getTestFramework().getContext());
+        assertThat(getUriIfAdaptive("https://localhost/echostream")).isNull();
+        assertThat(getUriIfAdaptive("")).isNull();
+        assertThat(getUriIfAdaptive("https://localhost/otherstream")).isNull();
+        assertThat(getUriIfAdaptive("https://otherhost/echostream")).isNull();
+    }
 
-        assertThat(adaptiveRequestContext.isAdaptiveNetworkUrl("https://localhost/echostream"))
-                .isFalse();
-        assertThat(adaptiveRequestContext.isAdaptiveNetworkUrl("")).isFalse();
-        assertThat(adaptiveRequestContext.isAdaptiveNetworkUrl("https://localhost/otherstream"))
-                .isFalse();
-        assertThat(adaptiveRequestContext.isAdaptiveNetworkUrl("https://otherhost/echostream"))
-                .isFalse();
+    @Flags(
+            stringFlags = {
+                @StringFlag(
+                        name = CronetAdaptiveRequestContext.ENABLE_ADAPTIVE_NETWORK_HOSTS_FLAG_NAME,
+                        value = "https://localhost"),
+                @StringFlag(
+                        name = CronetAdaptiveRequestContext.ENABLE_ADAPTIVE_NETWORK_PATHS_FLAG_NAME,
+                        value = "/echostream")
+            },
+            boolFlags = {
+                @BoolFlag(
+                        name = CronetAdaptiveRequestContext.ENABLE_ADAPTIVE_NETWORK_NAME,
+                        value = true)
+            })
+    @IgnoreFor(
+            implementations = {CronetImplementation.FALLBACK, CronetImplementation.AOSP_PLATFORM},
+            reason = "Logging is not supported for these implementations.")
+    @Test
+    @SmallTest
+    public void postViaBidirectionalStreamWithFallbackSet_successOnFallbackNetwork()
+            throws Exception {
+
+        // Drop packet for first socket we find.
+        mDroppingPacketHandler.mDropFirstRemoteAddress = true;
+        String url = Http2TestServer.getEchoStreamUrl();
+        TestBidirectionalStreamCallback callback = new TestBidirectionalStreamCallback();
+        callback.addWriteData("Test String".getBytes());
+
+        // Create stream.
+        BidirectionalStream stream =
+                mCronetEngine
+                        .newBidirectionalStreamBuilder(url, callback, callback.getExecutor())
+                        .build();
+        stream.start();
+        callback.blockForDone();
+
+        // The request should succeed because it fell back to the "alternative" network.
+        assertThat(stream.isDone()).isTrue();
+        assertThat(callback.getResponseInfoWithChecks()).hasHttpStatusCodeThat().isEqualTo(200);
+        assertThat(callback.mResponseAsString).isEqualTo("Test String");
+        // Memorize the fallback network.
+        assertThat(getFallbackNetworkHandle(url)).isEqualTo(mDefaultNetworkHandle);
+
+        mTestLogger.waitForLogCronetAdaptiveTrafficTerminated();
+        assertThat(mTestLogger.getCronetAdaptiveTrafficTerminatedInfo()).isNotNull();
+        assertThat(mTestLogger.getCronetAdaptiveTrafficTerminatedInfo().getWinner())
+                .isEqualTo(
+                        CronetLogger.CronetAdaptiveTrafficWinner
+                                .CRONET_ADAPTIVE_TRAFFIC_WINNER_FALLBACK);
+    }
+
+    @Flags(
+            stringFlags = {
+                @StringFlag(
+                        name = CronetAdaptiveRequestContext.ENABLE_ADAPTIVE_NETWORK_HOSTS_FLAG_NAME,
+                        value = "https://localhost"),
+                @StringFlag(
+                        name = CronetAdaptiveRequestContext.ENABLE_ADAPTIVE_NETWORK_PATHS_FLAG_NAME,
+                        value = "/echostream"),
+            },
+            boolFlags = {
+                @BoolFlag(
+                        name = CronetAdaptiveRequestContext.ENABLE_ADAPTIVE_NETWORK_NAME,
+                        value = true)
+            })
+    @Test
+    @SmallTest
+    public void postViaBidirectionalStreamWithMemorizedFallback_successOnPrimaryNetwork()
+            throws Exception {
+
+        String url = Http2TestServer.getEchoStreamUrl();
+
+        // 1. Manually report a fallback used to memorize it.
+        // We use mDefaultNetwork as the memorized fallback.
+        long memorizedNetworkHandle = mDefaultNetworkHandle;
+        mAdaptiveRequestContext.reportFallbackUsed(URI.create(url), memorizedNetworkHandle);
+
+        // 2. Now start a stream. It should use memorizedNetworkHandle as PRIMARY.
+        // In our setup, the "normal" network handle is DEFAULT_NETWORK_HANDLE
+        // (CronetEngineBase.DEFAULT_NETWORK_HANDLE).
+        // So they are different, and should be swapped.
+        TestBidirectionalStreamCallback callback = new TestBidirectionalStreamCallback();
+        callback.addWriteData("Test String".getBytes());
+
+        // Create stream.
+        BidirectionalStream stream =
+                mCronetEngine
+                        .newBidirectionalStreamBuilder(url, callback, callback.getExecutor())
+                        .build();
+        stream.start();
+        callback.blockForDone();
+
+        // The request should succeed on the "primary" (which was the memorized fallback).
+        assertThat(stream.isDone()).isTrue();
+        assertThat(callback.getResponseInfoWithChecks()).hasHttpStatusCodeThat().isEqualTo(200);
+        assertThat(callback.mResponseAsString).isEqualTo("Test String");
+
+        // Verify that it is still memorized.
+        assertThat(getFallbackNetworkHandle(url)).isEqualTo(memorizedNetworkHandle);
+    }
+
+    @Flags(
+            stringFlags = {
+                @StringFlag(
+                        name = CronetAdaptiveRequestContext.ENABLE_ADAPTIVE_NETWORK_HOSTS_FLAG_NAME,
+                        value = "https://example.com"),
+                @StringFlag(
+                        name = CronetAdaptiveRequestContext.ENABLE_ADAPTIVE_NETWORK_PATHS_FLAG_NAME,
+                        value = "/path"),
+            },
+            boolFlags = {
+                @BoolFlag(
+                        name = CronetAdaptiveRequestContext.ENABLE_ADAPTIVE_NETWORK_NAME,
+                        value = true)
+            })
+    @Test
+    @SmallTest
+    public void getFallbackNetworkHandle_networkNotAvailable_returnsNull() throws Exception {
+
+        String url = "https://example.com/path";
+        long networkHandle = 12345L;
+        Network mockNetwork = mock(Network.class);
+        when(mockNetwork.getNetworkHandle()).thenReturn(networkHandle);
+
+        // Setup the mock to return our network.
+        when(mMockConnectivityManagerWrapper.getAllNetworks(any()))
+                .thenReturn(new Network[] {mockNetwork});
+
+        mAdaptiveRequestContext.reportFallbackUsed(URI.create(url), networkHandle);
+        assertThat(getFallbackNetworkHandle(url)).isEqualTo(networkHandle);
+
+        // Now mock that the network is NOT in the list of available networks.
+        when(mMockConnectivityManagerWrapper.getAllNetworks(any())).thenReturn(new Network[] {});
+
+        // Even if not expired, it should return null because the network is not available.
+        assertThat(getFallbackNetworkHandle(url)).isNull();
+    }
+
+    @Flags(
+            stringFlags = {
+                @StringFlag(
+                        name = CronetAdaptiveRequestContext.ENABLE_ADAPTIVE_NETWORK_HOSTS_FLAG_NAME,
+                        value = "https://localhost"),
+                @StringFlag(
+                        name = CronetAdaptiveRequestContext.ENABLE_ADAPTIVE_NETWORK_PATHS_FLAG_NAME,
+                        value = "/echostream"),
+                @StringFlag(
+                        name = CronetAdaptiveRequestContext.FAST_IDEMPOTENT_PATHS_FLAG_NAME,
+                        value = "/echostream")
+            },
+            boolFlags = {
+                @BoolFlag(
+                        name = CronetAdaptiveRequestContext.ENABLE_ADAPTIVE_NETWORK_NAME,
+                        value = true)
+            })
+    @IgnoreFor(
+            implementations = {CronetImplementation.FALLBACK, CronetImplementation.AOSP_PLATFORM},
+            reason = "Logging is not supported for these implementations.")
+    @Test
+    @SmallTest
+    public void postViaBidirectionalStreamWithFastIdempotentRequest_successOnFallbackNetwork()
+            throws Exception {
+
+        // Drop packet for first socket AFTER TLS.
+        mPostTlsDroppingPacketHandler.mDropFirstRemoteAddress = true;
+        String url = Http2TestServer.getEchoStreamUrl();
+        TestBidirectionalStreamCallback callback = new TestBidirectionalStreamCallback();
+        callback.addWriteData("Test String".getBytes());
+
+        // Create stream.
+        BidirectionalStream stream =
+                mCronetEngine
+                        .newBidirectionalStreamBuilder(url, callback, callback.getExecutor())
+                        .build();
+        stream.start();
+        callback.blockForDone();
+
+        // The request should succeed because it fell back to the "alternative" network.
+        assertThat(stream.isDone()).isTrue();
+        assertThat(callback.getResponseInfoWithChecks()).hasHttpStatusCodeThat().isEqualTo(200);
+        assertThat(callback.mResponseAsString).isEqualTo("Test String");
+
+        mTestLogger.waitForLogCronetAdaptiveTrafficTerminated();
+        assertThat(mTestLogger.getCronetAdaptiveTrafficTerminatedInfo()).isNotNull();
+        assertThat(mTestLogger.getCronetAdaptiveTrafficTerminatedInfo().getWinner())
+                .isEqualTo(
+                        CronetLogger.CronetAdaptiveTrafficWinner
+                                .CRONET_ADAPTIVE_TRAFFIC_WINNER_FALLBACK);
+    }
+
+    private URI getUriIfAdaptive(String url) {
+        return mAdaptiveRequestContext.getUriIfAdaptive(url);
+    }
+
+    private Long getFallbackNetworkHandle(String url) {
+        CronetAdaptiveRequestContext.AdaptiveStreamNetworkHandles handles =
+                mAdaptiveRequestContext.computeStreamNetworkHandles(
+                        URI.create(url), CronetEngineBase.DEFAULT_NETWORK_HANDLE);
+        if (handles == null) {
+            return null;
+        }
+        return handles.mPrimaryNetworkHandle != CronetEngineBase.DEFAULT_NETWORK_HANDLE
+                ? handles.mPrimaryNetworkHandle
+                : handles.mFallbackNetworkHandle;
     }
 }

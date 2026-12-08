@@ -7,9 +7,13 @@
 #include <algorithm>
 #include <iterator>
 #include <optional>
+#include <utility>
+#include <vector>
 
 #include "base/check_is_test.h"
 #include "base/feature_list.h"
+#include "base/functional/bind.h"
+#include "base/functional/callback.h"
 #include "base/memory/ptr_util.h"
 #include "base/memory/raw_ptr.h"
 #include "base/metrics/user_metrics.h"
@@ -25,6 +29,7 @@
 #include "chrome/browser/bookmarks/bookmark_parent_folder_children.h"
 #include "chrome/browser/bookmarks/managed_bookmark_service_factory.h"
 #include "chrome/browser/commerce/shopping_service_factory.h"
+#include "chrome/browser/enterprise/isolated_mode/isolated_mode_settings_service_factory.h"
 #include "chrome/browser/extensions/api/bookmark_manager_private/bookmark_manager_private_api.h"
 #include "chrome/browser/prefs/incognito_mode_prefs.h"
 #include "chrome/browser/profiles/profile.h"
@@ -34,13 +39,11 @@
 #include "chrome/browser/ui/bookmarks/bookmark_stats.h"
 #include "chrome/browser/ui/bookmarks/bookmark_ui_operations_helper.h"
 #include "chrome/browser/ui/bookmarks/bookmark_utils_desktop.h"
-#include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_commands.h"
 #include "chrome/browser/ui/browser_element_identifiers.h"
-#include "chrome/browser/ui/browser_navigator.h"
-#include "chrome/browser/ui/browser_window.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/chrome_pages.h"
+#include "chrome/browser/ui/navigator/browser_navigator.h"
 #include "chrome/browser/ui/ui_features.h"
 #include "chrome/browser/ui/views/interaction/browser_elements_views.h"
 #include "chrome/browser/ui/webui/bookmarks/bookmark_prefs.h"
@@ -50,7 +53,6 @@
 #include "chrome/browser/ui/webui/side_panel/reading_list/reading_list_ui.h"
 #include "chrome/browser/ui/webui/webui_embedding_context.h"
 #include "chrome/browser/undo/bookmark_undo_service_factory.h"
-#include "chrome/grit/generated_resources.h"
 #include "components/bookmarks/browser/bookmark_model.h"
 #include "components/bookmarks/browser/bookmark_node.h"
 #include "components/bookmarks/browser/bookmark_utils.h"
@@ -65,17 +67,15 @@
 #include "mojo/public/cpp/bindings/message.h"
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/base/mojom/window_open_disposition.mojom.h"
-#include "ui/base/window_open_disposition.h"
 #include "ui/base/window_open_disposition_utils.h"
 #include "ui/menus/simple_menu_model.h"
 #include "ui/views/view.h"
 #include "ui/views/widget/widget.h"
 
-namespace {
-
-class BookmarkContextMenu : public ui::SimpleMenuModel,
-                            public ui::SimpleMenuModel::Delegate,
-                            public BookmarkContextMenuControllerDelegate {
+class BookmarksPageHandler::BookmarkContextMenu
+    : public ui::SimpleMenuModel,
+      public ui::SimpleMenuModel::Delegate,
+      public BookmarkContextMenuControllerDelegate {
  public:
   explicit BookmarkContextMenu(
       BrowserWindowInterface* browser_window,
@@ -83,7 +83,8 @@ class BookmarkContextMenu : public ui::SimpleMenuModel,
       std::vector<raw_ptr<const bookmarks::BookmarkNode, VectorExperimental>>
           bookmarks,
       const side_panel::mojom::ActionSource& source,
-      commerce::ShoppingListContextMenuController* shopping_list_controller)
+      commerce::ShoppingListContextMenuController* shopping_list_controller,
+      bool can_paste)
       : ui::SimpleMenuModel(this),
         embedder_(embedder),
         controller_(base::WrapUnique(new BookmarkContextMenuController(
@@ -91,10 +92,11 @@ class BookmarkContextMenu : public ui::SimpleMenuModel,
                 ->GetPrimaryWindowWidget()
                 ->GetNativeWindow(),
             this,
-            browser_window->GetBrowserForMigrationOnly(),
+            browser_window,
             browser_window->GetProfile(),
             BookmarkLaunchLocation::kSidePanelContextMenu,
-            bookmarks))),
+            bookmarks,
+            can_paste))),
         shopping_list_controller_(shopping_list_controller),
         bookmarks_(bookmarks) {
     if (bookmarks.size() == 0) {
@@ -102,10 +104,14 @@ class BookmarkContextMenu : public ui::SimpleMenuModel,
       return;
     }
     if (source == side_panel::mojom::ActionSource::kPriceTracking) {
-      DCHECK(shopping_list_controller_);
+      CHECK(shopping_list_controller_, base::NotFatalUntil::M162);
       AddItem(IDC_BOOKMARK_BAR_OPEN_ALL);
       AddItem(IDC_BOOKMARK_BAR_OPEN_ALL_NEW_WINDOW);
       AddItem(IDC_BOOKMARK_BAR_OPEN_ALL_INCOGNITO);
+      if (enterprise_isolated_mode::IsolatedModeReplacesIncognito(
+              browser_window->GetProfile())) {
+        AddItem(IDC_BOOKMARK_BAR_OPEN_ALL_ISOLATED);
+      }
       if (bookmarks.size() == 1 && bookmarks.front()->is_url()) {
         AddItem(IDC_BOOKMARK_BAR_OPEN_SPLIT_VIEW);
       }
@@ -120,6 +126,10 @@ class BookmarkContextMenu : public ui::SimpleMenuModel,
     AddItem(IDC_BOOKMARK_BAR_OPEN_ALL);
     AddItem(IDC_BOOKMARK_BAR_OPEN_ALL_NEW_WINDOW);
     AddItem(IDC_BOOKMARK_BAR_OPEN_ALL_INCOGNITO);
+    if (enterprise_isolated_mode::IsolatedModeReplacesIncognito(
+            browser_window->GetProfile())) {
+      AddItem(IDC_BOOKMARK_BAR_OPEN_ALL_ISOLATED);
+    }
     if (bookmarks.size() == 1 && bookmarks.front()->is_url()) {
       AddItem(IDC_BOOKMARK_BAR_OPEN_SPLIT_VIEW);
     }
@@ -163,8 +173,6 @@ class BookmarkContextMenu : public ui::SimpleMenuModel,
     return controller_->IsCommandIdVisible(command_id);
   }
 
-  BookmarkContextMenuController* controller() { return controller_.get(); }
-
   // BookmarkContextMenuControllerDelegate:
   void CloseMenu() override {
     if (embedder_) {
@@ -188,14 +196,11 @@ class BookmarkContextMenu : public ui::SimpleMenuModel,
       bookmarks_;
 };
 
-std::unique_ptr<BookmarkContextMenu> ContextMenuFromNodes(
-    const std::vector<int64_t> node_ids,
-    base::WeakPtr<TopChromeWebUIController::Embedder> embedder,
-    side_panel::mojom::ActionSource source,
-    commerce::ShoppingListContextMenuController* shopping_list_controller,
-    BrowserWindowInterface* browser_window) {
-  bookmarks::BookmarkModel* bookmark_model =
-      BookmarkModelFactory::GetForBrowserContext(browser_window->GetProfile());
+namespace {
+
+std::vector<raw_ptr<const bookmarks::BookmarkNode, VectorExperimental>>
+BookmarksFromNodeIds(const std::vector<int64_t> node_ids,
+                     bookmarks::BookmarkModel* bookmark_model) {
   std::vector<raw_ptr<const bookmarks::BookmarkNode, VectorExperimental>>
       bookmarks = {};
   for (const int64_t id : node_ids) {
@@ -205,11 +210,7 @@ std::unique_ptr<BookmarkContextMenu> ContextMenuFromNodes(
       bookmarks.push_back(bookmark);
     }
   }
-
-  return bookmarks.empty() ? nullptr
-                           : std::make_unique<BookmarkContextMenu>(
-                                 browser_window, embedder, bookmarks, source,
-                                 shopping_list_controller);
+  return bookmarks;
 }
 
 // Returns the Side Panel merged ID for permanent folders.
@@ -415,8 +416,7 @@ void BookmarksPageHandler::BookmarkCurrentTabInFolder(
     return;
   }
   chrome::BookmarkCurrentTabInFolder(
-      browser_window_interface_->GetBrowserForMigrationOnly(),
-      bookmark_merged_surface_->bookmark_model(),
+      browser_window_interface_, bookmark_merged_surface_->bookmark_model(),
       bookmark_merged_surface_->GetDefaultParentForNewNodes(*parent)->id());
 }
 
@@ -509,7 +509,7 @@ void BookmarksPageHandler::DropBookmarks(const std::string& folder_id,
                      /*index=*/parent_node->children().size(),
                      /*copy=*/false,
                      chrome::BookmarkReorderDropTarget::kBookmarkSidePanel,
-                     browser_window_interface_->GetBrowserForMigrationOnly());
+                     browser_window_interface_);
 }
 
 void BookmarksPageHandler::ExecuteOpenInNewTabCommand(
@@ -535,7 +535,7 @@ void BookmarksPageHandler::ExecuteOpenInNewWindowCommand(
                             IDC_BOOKMARK_BAR_OPEN_ALL_NEW_WINDOW);
 }
 
-void BookmarksPageHandler::ExecuteOpenInIncognitoWindowCommand(
+void BookmarksPageHandler::ExecuteOpenInOffTheRecordWindowCommand(
     const std::vector<std::string>& side_panel_ids,
     side_panel::mojom::ActionSource source) {
   const std::vector<int64_t> node_ids =
@@ -543,8 +543,11 @@ void BookmarksPageHandler::ExecuteOpenInIncognitoWindowCommand(
   if (node_ids.empty()) {
     return;
   }
-  ExecuteContextMenuCommand(node_ids, source,
-                            IDC_BOOKMARK_BAR_OPEN_ALL_INCOGNITO);
+  int command_id = enterprise_isolated_mode::IsolatedModeReplacesIncognito(
+                       browser_window_interface_->GetProfile())
+                       ? IDC_BOOKMARK_BAR_OPEN_ALL_ISOLATED
+                       : IDC_BOOKMARK_BAR_OPEN_ALL_INCOGNITO;
+  ExecuteContextMenuCommand(node_ids, source, command_id);
 }
 
 void BookmarksPageHandler::GetIncognitoAvailableCount(
@@ -560,13 +563,13 @@ void BookmarksPageHandler::GetIncognitoAvailableCount(
   Profile* profile = browser_window_interface_->GetProfile();
   bookmarks::BookmarkModel* bookmark_model =
       bookmark_merged_surface_->bookmark_model();
-  std::vector<raw_ptr<const bookmarks::BookmarkNode, VectorExperimental>>
-      bookmarks = {};
   int count = 0;
   for (const int64_t id : node_ids) {
     const bookmarks::BookmarkNode* bookmark =
         bookmarks::GetBookmarkNodeByID(bookmark_model, id);
-    if (bookmarks::IsOpenInIncognitoAllowed({bookmark}, profile)) {
+    // Check if the bookmark is present (i.e. not deleted) and if it is allowed
+    // in incognito mode.
+    if (bookmark && bookmarks::IsOpenInIncognitoAllowed({bookmark}, profile)) {
       count++;
     }
   }
@@ -628,22 +631,16 @@ void BookmarksPageHandler::ExecuteContextMenuCommand(
     const std::vector<int64_t>& node_ids,
     side_panel::mojom::ActionSource source,
     int command_id) {
-  std::unique_ptr<BookmarkContextMenu> context_menu = ContextMenuFromNodes(
+  CreateContextMenuForNodes(
       node_ids, bookmarks_ui_->embedder(), source,
-      bookmarks_ui_->GetShoppingListContextMenuController(),
-      browser_window_interface_);
-  if (!context_menu) {
-    return;
-  }
-
-  BookmarkContextMenu* context_menu_ptr = context_menu.get();
-  context_menu_ptr->controller()->UpdateCanPaste(base::BindOnce(
-      [](std::unique_ptr<BookmarkContextMenu> context_menu, int command_id) {
-        if (context_menu->IsCommandIdEnabled(command_id)) {
-          context_menu->ExecuteCommand(command_id, 0);
-        }
-      },
-      std::move(context_menu), command_id));
+      base::BindOnce(
+          [](int command_id,
+             std::unique_ptr<BookmarkContextMenu> context_menu) {
+            if (context_menu && context_menu->IsCommandIdEnabled(command_id)) {
+              context_menu->ExecuteCommand(command_id, 0);
+            }
+          },
+          command_id));
 }
 
 void BookmarksPageHandler::OpenBookmark(
@@ -657,22 +654,36 @@ void BookmarksPageHandler::OpenBookmark(
     return;
   }
 
-  WindowOpenDisposition open_location = ui::DispositionFromClick(
+  ui::mojom::WindowOpenDisposition open_location = ui::DispositionFromClick(
       click_modifiers->middle_button, click_modifiers->alt_key,
       click_modifiers->ctrl_key, click_modifiers->meta_key,
       click_modifiers->shift_key);
-  bookmarks::OpenAllIfAllowed(
-      browser_window_interface_->GetBrowserForMigrationOnly(), {bookmark_node},
-      open_location);
-  if (source == side_panel::mojom::ActionSource::kPriceTracking) {
-    return;
+  base::OnceClosure on_bookmarks_opened;
+  if (source != side_panel::mojom::ActionSource::kPriceTracking) {
+    // Opening a bookmark may synchronously close the side panel and destroy
+    // `this`, or show an asynchronous confirmation dialog that outlives `this`.
+    // Capture the metric parameters prior to opening so the callback does not
+    // reference `this` when bookmarks are actually opened.
+    const BookmarkLaunchLocation launch_location =
+        parent_folder_depth > 0 ? BookmarkLaunchLocation::kSidePanelSubfolder
+                                : BookmarkLaunchLocation::kSidePanelFolder;
+    const profile_metrics::BrowserProfileType profile_type =
+        profile_metrics::GetBrowserProfileType(
+            browser_window_interface_->GetProfile());
+    on_bookmarks_opened = base::BindOnce(
+        [](BookmarkLaunchLocation launch_location,
+           profile_metrics::BrowserProfileType profile_type) {
+          base::RecordAction(
+              base::UserMetricsAction("SidePanel.Bookmarks.Navigation"));
+          RecordBookmarkLaunch(launch_location, profile_type);
+        },
+        launch_location, profile_type);
   }
-  base::RecordAction(base::UserMetricsAction("SidePanel.Bookmarks.Navigation"));
-  RecordBookmarkLaunch(parent_folder_depth > 0
-                           ? BookmarkLaunchLocation::kSidePanelSubfolder
-                           : BookmarkLaunchLocation::kSidePanelFolder,
-                       profile_metrics::GetBrowserProfileType(
-                           browser_window_interface_->GetProfile()));
+  bookmarks::OpenAllIfAllowed(
+      browser_window_interface_, {bookmark_node}, open_location,
+      bookmarks::OpenAllBookmarksContext::kNone,
+      /*navigation_initiator=*/std::nullopt,
+      /*launch_action=*/std::nullopt, std::move(on_bookmarks_opened));
 }
 
 void BookmarksPageHandler::Undo() {
@@ -695,23 +706,6 @@ void BookmarksPageHandler::RenameBookmark(int64_t node_id,
   // through the extensions API.
   model->SetTitle(node_to_rename, base::UTF8ToUTF16(new_title),
                   bookmarks::metrics::BookmarkEditSource::kExtension);
-}
-
-void BookmarksPageHandler::MoveBookmark(int64_t node_id,
-                                        const std::string& folder_id) {
-  std::optional<BookmarkParentFolder> parent =
-      GetBookmarkParentFolderFromSidePanel(*bookmark_merged_surface_,
-                                           folder_id);
-  if (!parent) {
-    return;
-  }
-
-  const bookmarks::BookmarkNode* node_to_move = bookmarks::GetBookmarkNodeByID(
-      bookmark_merged_surface_->bookmark_model(), node_id);
-  bookmark_merged_surface_->Move(
-      node_to_move, *parent,
-      bookmark_merged_surface_->GetChildrenCount(*parent),
-      browser_window_interface_->GetBrowserForMigrationOnly());
 }
 
 void BookmarksPageHandler::RemoveBookmarks(const std::vector<int64_t>& node_ids,
@@ -768,11 +762,17 @@ void BookmarksPageHandler::ShowContextMenu(
 
   auto embedder = bookmarks_ui_->embedder();
   if (embedder) {
-    std::unique_ptr<BookmarkContextMenu> context_menu = ContextMenuFromNodes(
+    CreateContextMenuForNodes(
         {id}, embedder, source,
-        bookmarks_ui_->GetShoppingListContextMenuController(),
-        browser_window_interface_);
-    embedder->ShowContextMenu(point, std::move(context_menu));
+        base::BindOnce(
+            [](gfx::Point point,
+               base::WeakPtr<TopChromeWebUIController::Embedder> embedder,
+               std::unique_ptr<BookmarkContextMenu> context_menu) {
+              if (context_menu && embedder) {
+                embedder->ShowContextMenu(point, std::move(context_menu));
+              }
+            },
+            point, embedder));
   }
 }
 
@@ -868,6 +868,45 @@ void BookmarksPageHandler::SendAllBookmarks(GetAllBookmarksCallback callback) {
   }
 
   std::move(callback).Run(std::move(mojo_nodes));
+}
+
+void BookmarksPageHandler::CreateContextMenuForNodes(
+    const std::vector<int64_t> node_ids,
+    base::WeakPtr<TopChromeWebUIController::Embedder> embedder,
+    side_panel::mojom::ActionSource source,
+    base::OnceCallback<void(std::unique_ptr<BookmarkContextMenu>)> callback) {
+  auto bookmarks = BookmarksFromNodeIds(
+      node_ids, BookmarkModelFactory::GetForBrowserContext(
+                    browser_window_interface_->GetProfile()));
+  auto parent = BookmarkContextMenuController::GetParentForNewNodes(bookmarks);
+  if (!parent) {
+    std::move(callback).Run(nullptr);
+    return;
+  }
+  BookmarkUIOperationsHelperMergedSurfaces(bookmark_merged_surface_,
+                                           parent.get())
+      .CanPasteFromClipboard(
+          base::BindOnce(&BookmarksPageHandler::OnCanPasteFromClipboard,
+                         weak_ptr_factory_.GetWeakPtr(), node_ids, embedder,
+                         source, std::move(callback)));
+}
+
+void BookmarksPageHandler::OnCanPasteFromClipboard(
+    const std::vector<int64_t> node_ids,
+    base::WeakPtr<TopChromeWebUIController::Embedder> embedder,
+    side_panel::mojom::ActionSource source,
+    base::OnceCallback<void(std::unique_ptr<BookmarkContextMenu>)> callback,
+    bool can_paste) {
+  auto bookmarks = BookmarksFromNodeIds(
+      node_ids, BookmarkModelFactory::GetForBrowserContext(
+                    browser_window_interface_->GetProfile()));
+  std::move(callback).Run(
+      bookmarks.empty()
+          ? nullptr
+          : std::make_unique<BookmarkContextMenu>(
+                browser_window_interface_, embedder, bookmarks, source,
+                bookmarks_ui_->GetShoppingListContextMenuController(),
+                can_paste));
 }
 
 void BookmarksPageHandler::BookmarkNodeAdded(const BookmarkParentFolder& parent,

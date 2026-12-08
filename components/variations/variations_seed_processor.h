@@ -7,9 +7,13 @@
 
 #include <stdint.h>
 
+#include <string_view>
+
 #include "base/component_export.h"
+#include "base/containers/flat_set.h"
 #include "base/functional/callback_forward.h"
 #include "base/memory/raw_ref.h"
+#include "base/types/pass_key.h"
 #include "components/variations/entropy_provider.h"
 #include "components/variations/proto/study.pb.h"
 #include "components/variations/proto/variations_seed.pb.h"
@@ -20,6 +24,8 @@ class FeatureList;
 }
 
 namespace variations {
+
+class VariationsService;
 
 namespace internal {
 // The trial group selected when a study specifies a feature that is already
@@ -42,6 +48,17 @@ class ProcessedStudy;
 struct ClientFilterableState;
 class VariationsLayers;
 
+// Returns whether `study` is potentially low anonymity (i.e. it is filtered
+// based on Google group or enterprise group membership). Trials created from
+// such studies are marked as low anonymity.
+COMPONENT_EXPORT(VARIATIONS) bool StudyIsLowAnonymity(const Study& study);
+
+// Returns the names of all features enabled or disabled by any experiment in
+// `study`. The returned string_views point into `study`, so they must not
+// outlive it.
+COMPONENT_EXPORT(VARIATIONS)
+base::flat_set<std::string_view> GetStudyFeatureNames(const Study& study);
+
 // Helper class to instantiate field trials from a variations seed.
 class COMPONENT_EXPORT(VARIATIONS) VariationsSeedProcessor {
  public:
@@ -54,10 +71,6 @@ class COMPONENT_EXPORT(VARIATIONS) VariationsSeedProcessor {
 
   virtual ~VariationsSeedProcessor();
 
-  // Whether the experiment has a `google_web_experiment_id` or a
-  // `google_web_trigger_experiment_id`.
-  static bool HasGoogleWebExperimentId(const Study::Experiment& experiment);
-
   // Creates field trials from the specified variations |seed|, filtered
   // according to the client's |client_state|.
   void CreateTrialsFromSeed(const VariationsSeed& seed,
@@ -66,7 +79,18 @@ class COMPONENT_EXPORT(VARIATIONS) VariationsSeedProcessor {
                             const VariationsLayers& layers,
                             base::FeatureList* feature_list);
 
+  // See private CreateTrialFromStudyImpl() below.
+  scoped_refptr<base::FieldTrial> CreateTrialFromStudy(
+      base::PassKey<VariationsService>,
+      const ProcessedStudy& processed_study,
+      const EntropyProviders& entropy_providers,
+      const VariationsLayers& layers,
+      base::FeatureList* feature_list,
+      bool simulated = false);
+
  private:
+  template <typename Environment>
+  friend class VariationsSeedProcessorTest;
   friend void CreateTrialFromStudyFuzzer(const Study& study);
 
   // Check if the |study| is only associated with platform Android/iOS and
@@ -74,11 +98,24 @@ class COMPONENT_EXPORT(VARIATIONS) VariationsSeedProcessor {
   // (Otherwise, forcing_flag and variation_id are mutually exclusive.)
   bool AllowVariationIdWithForcingFlag(const Study& study);
 
-  // Creates and registers a field trial from the |processed_study| data.
-  void CreateTrialFromStudy(const ProcessedStudy& processed_study,
-                            const EntropyProviders& entropy_providers,
-                            const VariationsLayers& layers,
-                            base::FeatureList* feature_list);
+  // Creates and registers a field trial from the `processed_study` data. If
+  // the trial is successfully created, returns a pointer to the trial.
+  // Otherwise (e.g. a trial with the same name that does not match the passed
+  // `processed_study` already exists), returns nullptr.
+  // `simulated` can be set to simulate what group would be selected for a given
+  // study. In this case, this function will have no side effects: the trial
+  // created will NOT be registered, `feature_list` will NOT be modified (i.e.
+  // no feature overrides will be registered), no params will be registered,
+  // and no variation IDs will be registered. Since the trial will not be
+  // registered, the caller will have the only pointer to the returned trial
+  // and hence have full ownership (as opposed to when `simulated` is false,
+  // where the trial is registered with FieldTrialList and ownership is shared).
+  scoped_refptr<base::FieldTrial> CreateTrialFromStudyImpl(
+      const ProcessedStudy& processed_study,
+      const EntropyProviders& entropy_providers,
+      const VariationsLayers& layers,
+      base::FeatureList* feature_list,
+      bool simulated = false);
 
   // Used to manage studies that use sticky activation, to determine which ones
   // should be activated on startup per their prior state.

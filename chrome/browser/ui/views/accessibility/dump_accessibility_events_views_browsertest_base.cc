@@ -8,20 +8,18 @@
 #include <utility>
 
 #include "base/command_line.h"
-#include "base/files/file_util.h"
 #include "base/functional/callback_helpers.h"
 #include "base/path_service.h"
-#include "base/run_loop.h"
 #include "base/strings/escape.h"
 #include "base/strings/string_split.h"
-#include "base/strings/string_util.h"
-#include "base/test/bind.h"
+#include "base/test/run_until.h"
 #include "build/build_config.h"
 #include "content/public/browser/browser_accessibility_state.h"
 #include "ui/accessibility/accessibility_features.h"
 #include "ui/accessibility/ax_tree_manager.h"
 #include "ui/accessibility/platform/inspect/ax_inspect_scenario.h"
 #include "ui/accessibility/platform/inspect/ax_tree_formatter.h"
+#include "ui/views/accessibility/tree/widget_ax_manager_test_api.h"
 #include "ui/views/accessibility/view_accessibility.h"
 #include "ui/views/widget/widget.h"
 
@@ -52,6 +50,7 @@ namespace views {
 std::unique_ptr<ui::AXEventRecorder> CreateViewsAXEventRecorderMac(
     base::ProcessId pid,
     const ui::AXTreeSelector& selector,
+    gfx::NativeWindow target_window,
     gfx::NativeViewAccessible root_element,
     WidgetAXManager* widget_ax_manager);
 void CleanupViewsAXEventRecorderMac();
@@ -129,6 +128,12 @@ void DumpAccessibilityEventsViewsTestBase::SetUp() {
   } else {
     disabled_features.emplace_back(::features::kAccessibilityTreeForViews);
   }
+#if BUILDFLAG(IS_WIN)
+  // Without this, uiautomationcore.dll retains COM references to
+  // AXPlatformNodeWin objects when Views HWNDs are destroyed at test teardown.
+  // This prevents `ghost_nodes` going to 0.
+  enabled_features.emplace_back(::features::kUiaDisconnectRootProviders);
+#endif
 
   ChooseFeatures(&enabled_features, &disabled_features);
 
@@ -154,7 +159,7 @@ void DumpAccessibilityEventsViewsTestBase::SetUpOnMainThread() {
   // would batch initial node additions together with test-triggered changes,
   // and AXEventGenerator wouldn't detect attribute changes on newly-added
   // nodes (since there's no previous state to compare against).
-  base::RunLoop().RunUntilIdle();
+  WaitForPendingSerialization();
 
 #if BUILDFLAG(IS_LINUX)
   // On Wayland, widget activation is asynchronous (compositor-controlled).
@@ -177,8 +182,8 @@ void DumpAccessibilityEventsViewsTestBase::SetUpOnMainThread() {
   // Flush any remaining async events generated during setup (e.g.
   // OnActivationChanged() above queues kWindowActivated via WidgetAXManager
   // when ViewsAX is enabled). Without this, StopRecordingAndCompare()'s
-  // RunUntilIdle() would flush stale setup events during recording.
-  base::RunLoop().RunUntilIdle();
+  // wait would process stale setup events during recording.
+  WaitForPendingSerialization();
 }
 
 void DumpAccessibilityEventsViewsTestBase::TearDown() {
@@ -208,6 +213,7 @@ void DumpAccessibilityEventsViewsTestBase::TearDownOnMainThread() {
 #endif
 
   widget_.reset();
+  scoped_ax_mode_.reset();
 
   InProcessBrowserTest::TearDownOnMainThread();
 }
@@ -273,13 +279,9 @@ DumpAccessibilityEventsViewsTestBase::BeginRecordingEvents(
     }
   }
 
-  // Configure filters and start listening. Only pass DefaultFilters() to the
-  // event recorder — these control how element properties are formatted in
-  // EventReceived(). The additional_filters_ (DENY/ALLOW patterns for event
-  // names) are applied later in FilterEventLogs() for event-level filtering.
-  // Passing event-name filters like DENY:* to the recorder's formatter would
-  // suppress all element properties, producing empty element descriptions.
-  event_recorder_->SetPropertyFilters(DefaultFilters());
+  // Event filters are applied later in FilterEventLogs(). Passing them to the
+  // recorder's formatter can suppress element properties in formatted output.
+  event_recorder_->SetPropertyFilters({});
   event_recorder_->ListenToEvents(base::DoNothing());
   recording_events_ = true;
 
@@ -296,17 +298,38 @@ void DumpAccessibilityEventsViewsTestBase::StopRecordingAndCompare(
     root_view->GetViewAccessibility().NotifyEvent(ax::mojom::Event::kEndOfTest,
                                                   true);
 
-    // Flush any pending async WidgetAXManager updates so that
-    // BrowserAccessibilityManager fires the corresponding platform events
-    // before we stop listening.
-    base::RunLoop().RunUntilIdle();
+    // When ViewsAX is enabled, events are processed asynchronously via
+    // WidgetAXManager::SendPendingUpdate() (a posted task). Wait for the
+    // pending serialization to complete so BrowserAccessibilityManager
+    // processes tree updates and fires auto-generated platform events (e.g.
+    // ATK state-change events on Linux) before we stop the recorder.
+    WaitForPendingSerialization();
 
     event_recorder_->StopListeningToEvents();
     event_recorder_->WaitForDoneRecording();
     recording_events_ = false;
   }
 
-  EXPECT_TRUE(ValidateAgainstExpectation(test_name, CollectEventLogs()));
+  std::vector<std::string> event_logs = CollectEventLogs();
+
+  // Release platform recorder references before gtest's end-of-test leak
+  // listener runs. On Windows, formatted event targets can keep COM wrappers
+  // alive until the recorder is destroyed.
+  event_recorder_.reset();
+
+  EXPECT_TRUE(ValidateAgainstExpectation(test_name, event_logs));
+}
+
+void DumpAccessibilityEventsViewsTestBase::WaitForPendingSerialization() {
+  Widget* target_widget =
+      GetTargetRootView() ? GetTargetRootView()->GetWidget() : widget_.get();
+  if (!IsViewsAXEnabled() || !target_widget || !target_widget->ax_manager()) {
+    return;
+  }
+  WidgetAXManagerTestApi test_api(target_widget->ax_manager());
+  if (test_api.processing_update_posted()) {
+    test_api.WaitForNextSerialization();
+  }
 }
 
 std::unique_ptr<ui::AXEventRecorder>
@@ -344,7 +367,8 @@ DumpAccessibilityEventsViewsTestBase::CreateEventRecorder() {
   gfx::NativeViewAccessible root_element =
       widget_->GetRootView()->GetNativeViewAccessible();
   return CreateViewsAXEventRecorderMac(base::GetCurrentProcId(), selector,
-                                       root_element, widget_->ax_manager());
+                                       native_window, root_element,
+                                       widget_->ax_manager());
 #elif BUILDFLAG(IS_LINUX)
   if (GetApiType() != ui::AXApiType::kLinux) {
     return nullptr;
@@ -369,33 +393,7 @@ base::FilePath DumpAccessibilityEventsViewsTestBase::GetExpectationDirectory()
 
 std::vector<ui::AXPropertyFilter>
 DumpAccessibilityEventsViewsTestBase::DefaultFilters() const {
-  std::vector<ui::AXPropertyFilter> filters;
-
-#if BUILDFLAG(IS_WIN)
-  // Suppress noisy location change events.
-  filters.emplace_back("EVENT_OBJECT_LOCATIONCHANGE*",
-                       ui::AXPropertyFilter::DENY);
-  // Suppress system events that may be noisy.
-  filters.emplace_back("EVENT_SYSTEM_*", ui::AXPropertyFilter::DENY);
-  // Allow show/hide and state changes by default.
-  filters.emplace_back("EVENT_OBJECT_SHOW*", ui::AXPropertyFilter::ALLOW);
-  filters.emplace_back("EVENT_OBJECT_HIDE*", ui::AXPropertyFilter::ALLOW);
-  filters.emplace_back("EVENT_OBJECT_STATECHANGE*",
-                       ui::AXPropertyFilter::ALLOW);
-  filters.emplace_back("EVENT_OBJECT_FOCUS*", ui::AXPropertyFilter::ALLOW);
-  filters.emplace_back("IA2_EVENT_*", ui::AXPropertyFilter::ALLOW);
-#elif BUILDFLAG(IS_MAC)
-  filters.emplace_back("AXFocusedUIElementChanged*",
-                       ui::AXPropertyFilter::ALLOW);
-  filters.emplace_back("AXSelectedChildrenChanged*",
-                       ui::AXPropertyFilter::ALLOW);
-  filters.emplace_back("AXValueChanged*", ui::AXPropertyFilter::ALLOW);
-#elif BUILDFLAG(IS_LINUX)
-  filters.emplace_back("STATE-CHANGE:*", ui::AXPropertyFilter::ALLOW);
-  filters.emplace_back("FOCUS-EVENT:*", ui::AXPropertyFilter::ALLOW);
-#endif
-
-  return filters;
+  return {};
 }
 
 void DumpAccessibilityEventsViewsTestBase::AddPropertyFilter(
@@ -429,6 +427,21 @@ void DumpAccessibilityEventsViewsTestBase::SetFilters(
 
 void DumpAccessibilityEventsViewsTestBase::OnDiffFailed() {}
 
+bool DumpAccessibilityEventsViewsTestBase::WaitForCapturedEvent(
+    const std::string& event_prefix) {
+  if (!event_recorder_) {
+    return false;
+  }
+  return base::test::RunUntil([&]() {
+    for (const auto& log : event_recorder_->GetEventLogs()) {
+      if (log.starts_with(event_prefix)) {
+        return true;
+      }
+    }
+    return false;
+  });
+}
+
 base::FilePath DumpAccessibilityEventsViewsTestBase::GetExpectationFilePath(
     const std::string& test_name) const {
   base::FilePath expectation_dir = GetExpectationDirectory();
@@ -458,14 +471,16 @@ DumpAccessibilityEventsViewsTestBase::CollectEventLogs() {
 std::vector<std::string> DumpAccessibilityEventsViewsTestBase::FilterEventLogs(
     const std::vector<std::string>& event_logs) const {
   // Build the combined filter list: default filters + any filters added via
-  // AddPropertyFilter() in individual tests.
+  // AddPropertyFilter() in individual tests. Views event tests deny events by
+  // default; tests and subclasses opt in only the platform events they assert.
   std::vector<ui::AXPropertyFilter> filters = DefaultFilters();
   filters.insert(filters.end(), additional_filters_.begin(),
                  additional_filters_.end());
 
   std::vector<std::string> filtered;
   for (const auto& event_log : event_logs) {
-    if (ui::AXTreeFormatter::MatchesPropertyFilters(filters, event_log, true)) {
+    if (ui::AXTreeFormatter::MatchesPropertyFilters(filters, event_log,
+                                                    false)) {
       filtered.push_back(base::EscapeNonASCII(event_log));
     }
   }

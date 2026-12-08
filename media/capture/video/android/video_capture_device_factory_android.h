@@ -16,14 +16,16 @@
 
 namespace media {
 
+class VideoCaptureDeviceAndroid;
+
 // VideoCaptureDeviceFactory on Android. This class implements the static
 // VideoCapture methods and the factory of VideoCaptureAndroid.
 class CAPTURE_EXPORT VideoCaptureDeviceFactoryAndroid
     : public VideoCaptureDeviceFactory {
  public:
   static base::android::ScopedJavaLocalRef<jobject> createVideoCaptureAndroid(
-      int id,
-      int64_t nativeVideoCaptureDeviceAndroid);
+      const std::string& id,
+      VideoCaptureDeviceAndroid* nativeVideoCaptureDeviceAndroid);
 
   explicit VideoCaptureDeviceFactoryAndroid(
       const gpu::GpuDriverBugWorkarounds& gpu_workarounds);
@@ -39,15 +41,9 @@ class CAPTURE_EXPORT VideoCaptureDeviceFactoryAndroid
       const VideoCaptureDeviceDescriptor& device_descriptor) override;
   void GetDevicesInfo(GetDevicesInfoCallback callback) override;
 
-  // Configures all subsequent CreateDevice()s in test mode.
-  void ConfigureForTesting() { test_mode_ = true; }
-
  private:
   VideoCaptureFormats GetSupportedFormats(int device_index,
                                           const std::string& display_name);
-
-  // Switch to indicate that all created Java capturers will be in test mode.
-  bool test_mode_ = false;
 
   // VideoCaptureFormats and zooms are cached, so GetSupportedFormats() and
   // Java_VideoCaptureFactory_isZoomSupported() respectively don't need to be

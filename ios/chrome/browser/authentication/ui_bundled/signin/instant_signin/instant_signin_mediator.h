@@ -7,9 +7,7 @@
 
 #import <UIKit/UIKit.h>
 
-#import "base/ios/block_types.h"
 #import "ios/chrome/browser/authentication/ui_bundled/change_profile_continuation_provider.h"
-#import "ios/chrome/browser/authentication/ui_bundled/signin/signin_constants.h"
 
 @class AuthenticationFlow;
 class AuthenticationService;
@@ -30,6 +28,7 @@ enum class CancelationReason;
 @protocol InstantSigninMediatorDelegate <NSObject>
 
 // Called when the sign-in is over.
+// Causes the coordinator to be stopped synchronously.
 - (void)instantSigninMediator:(InstantSigninMediator*)mediator
     didSigninWithCancelationResult:
         (signin_ui::CancelationReason)cancelationResult;

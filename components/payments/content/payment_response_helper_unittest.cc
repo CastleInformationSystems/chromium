@@ -5,6 +5,7 @@
 #include "components/payments/content/payment_response_helper.h"
 
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -13,13 +14,19 @@
 #include "base/memory/weak_ptr.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/task/single_thread_task_executor.h"
+#include "base/test/metrics/histogram_tester.h"
+#include "base/test/scoped_feature_list.h"
 #include "components/autofill/core/browser/data_manager/addresses/address_data_manager.h"
 #include "components/autofill/core/browser/data_manager/test_personal_data_manager.h"
 #include "components/autofill/core/browser/data_model/addresses/autofill_profile.h"
-#include "components/autofill/core/browser/test_utils/autofill_test_utils.h"
+#include "components/autofill/core/browser/data_quality/addresses/test_address_normalizer.h"
+#include "components/autofill/core/browser/test_utils/autofill_test_util.h"
 #include "components/autofill/core/common/autofill_features.h"
 #include "components/payments/content/payment_request_spec.h"
 #include "components/payments/content/test_payment_app.h"
+#include "components/payments/core/features.h"
+#include "components/payments/core/journey_logger.h"
+#include "components/payments/core/payment_request_metrics.h"
 #include "components/payments/core/test_payment_request_delegate.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "third_party/blink/public/mojom/payments/payment_request.mojom.h"
@@ -46,7 +53,12 @@ class PaymentResponseHelperTest : public testing::Test,
   }
 
   // PaymentRequestState::Delegate:
-  void OnPaymentResponseError(const std::string& error_message) override {}
+  void OnPaymentResponseError(mojom::PaymentEventResponseType error,
+                              const std::string& error_message) override {}
+
+  bool WasPaymentHandlerWindowInteractedWith() const override {
+    return was_payment_handler_window_interacted_with_;
+  }
 
   // Convenience method to create a PaymentRequestSpec with specified |details|
   // and |method_data|.
@@ -92,12 +104,27 @@ class PaymentResponseHelperTest : public testing::Test,
   base::WeakPtr<PaymentRequestDelegate> test_payment_request_delegate() {
     return test_payment_request_delegate_.GetWeakPtr();
   }
+  autofill::TestAddressNormalizer* test_address_normalizer() {
+    return test_payment_request_delegate_.test_address_normalizer();
+  }
+  base::WeakPtr<JourneyLogger> journey_logger() {
+    return journey_logger_.GetWeakPtr();
+  }
 
   base::WeakPtr<PaymentResponseHelperTest> GetWeakPtr() {
     return weak_ptr_factory_.GetWeakPtr();
   }
 
+  void ResetTestApp(std::unique_ptr<PaymentApp> test_app) {
+    test_app_ = std::move(test_app);
+  }
+
+  bool was_payment_handler_window_interacted_with_ = true;
+  JourneyLogger journey_logger_{ukm::kInvalidSourceId};
+
  private:
+  base::test::ScopedFeatureList scoped_feature_list_{
+      features::kPaymentRequestMandatoryPaymentAppUi};
   std::unique_ptr<PaymentRequestSpec> spec_;
   mojom::PaymentResponsePtr payment_response_;
   autofill::TestPersonalDataManager test_personal_data_manager_;
@@ -117,7 +144,7 @@ TEST_F(PaymentResponseHelperTest, GeneratePaymentResponse_SupportedMethod) {
 
   PaymentResponseHelper helper("en-US", spec(), test_app(),
                                test_payment_request_delegate(), test_address(),
-                               test_address(), GetWeakPtr());
+                               test_address(), journey_logger(), GetWeakPtr());
   EXPECT_EQ("method-name", response()->method_name);
   EXPECT_EQ("{\"data\":\"details\"}", response()->stringified_details);
 }
@@ -140,7 +167,7 @@ TEST_F(PaymentResponseHelperTest, GeneratePaymentResponse_ShippingAddress) {
 
   PaymentResponseHelper helper("en-US", spec(), test_app(),
                                test_payment_request_delegate(), test_address(),
-                               test_address(), GetWeakPtr());
+                               test_address(), journey_logger(), GetWeakPtr());
 
   // Check that all the expected values were set.
   EXPECT_EQ("US", response()->shipping_address->country);
@@ -168,7 +195,7 @@ TEST_F(PaymentResponseHelperTest, GeneratePaymentResponse_ContactDetails_All) {
 
   PaymentResponseHelper helper("en-US", spec(), test_app(),
                                test_payment_request_delegate(), test_address(),
-                               test_address(), GetWeakPtr());
+                               test_address(), journey_logger(), GetWeakPtr());
 
   // Check that all the expected values were set.
   EXPECT_EQ("John H. Doe", response()->payer->name.value());
@@ -186,7 +213,7 @@ TEST_F(PaymentResponseHelperTest, GeneratePaymentResponse_ContactDetails_Some) {
 
   PaymentResponseHelper helper("en-US", spec(), test_app(),
                                test_payment_request_delegate(), test_address(),
-                               test_address(), GetWeakPtr());
+                               test_address(), journey_logger(), GetWeakPtr());
 
   // Check that the name was set, but not the other values.
   EXPECT_EQ("John H. Doe", response()->payer->name.value());
@@ -207,7 +234,7 @@ TEST_F(PaymentResponseHelperTest,
 
   PaymentResponseHelper helper("en-US", spec(), test_app(),
                                test_payment_request_delegate(), test_address(),
-                               test_address(), GetWeakPtr());
+                               test_address(), journey_logger(), GetWeakPtr());
 
   // Check that the phone was formatted.
   EXPECT_EQ("+15152231234", response()->payer->phone.value());
@@ -226,10 +253,343 @@ TEST_F(PaymentResponseHelperTest,
 
   PaymentResponseHelper helper("en-US", spec(), test_app(),
                                test_payment_request_delegate(), test_address(),
-                               test_address(), GetWeakPtr());
+                               test_address(), journey_logger(), GetWeakPtr());
 
   // Check that the phone was formatted.
   EXPECT_EQ("+15151231234", response()->payer->phone.value());
+}
+
+class PaymentResponseHelperMandatoryUiTest : public PaymentResponseHelperTest {
+ protected:
+  PaymentResponseHelperMandatoryUiTest() {
+    scoped_feature_list_.InitAndEnableFeature(
+        features::kPaymentRequestMandatoryPaymentAppUi);
+  }
+
+  // PaymentResponseHelper::Delegate:
+  void OnPaymentResponseError(mojom::PaymentEventResponseType error,
+                              const std::string& error_message) override {
+    response_error_ = error;
+  }
+
+  void RecreateSpecWithShipping() {
+    std::vector<mojom::PaymentShippingOptionPtr> shipping_options;
+    mojom::PaymentShippingOptionPtr option =
+        mojom::PaymentShippingOption::New();
+    option->id = "option:1";
+    option->selected = true;
+    shipping_options.push_back(std::move(option));
+    mojom::PaymentDetailsPtr details = mojom::PaymentDetails::New();
+    details->shipping_options = std::move(shipping_options);
+    mojom::PaymentOptionsPtr options = mojom::PaymentOptions::New();
+    options->request_shipping = true;
+    RecreateSpecWithOptionsAndDetails(std::move(options), std::move(details),
+                                      GetMethodDataForVisa());
+  }
+
+  std::optional<mojom::PaymentEventResponseType> response_error_;
+
+ private:
+  base::test::ScopedFeatureList scoped_feature_list_;
+};
+
+TEST_F(PaymentResponseHelperMandatoryUiTest,
+       StashAndResumePaymentDetailsDependsOnUserInteraction) {
+  was_payment_handler_window_interacted_with_ = false;
+
+  RecreateSpecWithOptions(mojom::PaymentOptions::New());
+
+  PaymentResponseHelper helper("en-US", spec(), test_app(),
+                               test_payment_request_delegate(), test_address(),
+                               test_address(), journey_logger(), GetWeakPtr());
+
+  // Since window was not interacted with and mandatory UI feature is enabled,
+  // the payment response generation should be stashed/deferred (response is
+  // null).
+  EXPECT_TRUE(response().is_null());
+
+  helper.OnUserInteractionCaptured();
+
+  // The stashed response should now be generated and populated.
+  EXPECT_FALSE(response().is_null());
+  EXPECT_EQ("method-name", response()->method_name);
+}
+
+TEST_F(PaymentResponseHelperMandatoryUiTest,
+       NonServiceWorkerAppDoesNotStashResponse) {
+  was_payment_handler_window_interacted_with_ = false;
+
+  ResetTestApp(std::make_unique<TestPaymentApp>("method-name",
+                                                PaymentApp::Type::INTERNAL));
+
+  RecreateSpecWithOptions(mojom::PaymentOptions::New());
+
+  PaymentResponseHelper helper("en-US", spec(), test_app(),
+                               test_payment_request_delegate(), test_address(),
+                               test_address(), journey_logger(), GetWeakPtr());
+
+  // Since it's a non-service worker app, the payment response generation should
+  // NOT be stashed/deferred (response is not null).
+  EXPECT_FALSE(response().is_null());
+  EXPECT_EQ("method-name", response()->method_name);
+}
+
+TEST_F(PaymentResponseHelperMandatoryUiTest,
+       PausedResolutionOutcome_UserInteracted) {
+  base::HistogramTester histogram_tester;
+  was_payment_handler_window_interacted_with_ = false;
+  RecreateSpecWithOptions(mojom::PaymentOptions::New());
+  auto helper = std::make_unique<PaymentResponseHelper>(
+      "en-US", spec(), test_app(), test_payment_request_delegate(),
+      test_address(), test_address(), journey_logger(), GetWeakPtr());
+
+  EXPECT_TRUE(helper->is_waiting_for_user_gesture_for_testing());
+  histogram_tester.ExpectTotalCount(
+      "PaymentRequest.MandatoryPaymentAppUi."
+      "PaymentHandlerPausedResolutionOutcome",
+      0);
+
+  helper->OnUserInteractionCaptured();
+
+  EXPECT_FALSE(helper->is_waiting_for_user_gesture_for_testing());
+  histogram_tester.ExpectUniqueSample(
+      "PaymentRequest.MandatoryPaymentAppUi."
+      "PaymentHandlerPausedResolutionOutcome",
+      PaymentHandlerPausedResolutionOutcome::kUserInteracted, 1);
+
+  // Simulates window closed, which resets/destroys the response helper.
+  helper.reset();
+
+  // Destruction after interaction should not record duplicate metric.
+  histogram_tester.ExpectTotalCount(
+      "PaymentRequest.MandatoryPaymentAppUi."
+      "PaymentHandlerPausedResolutionOutcome",
+      1);
+}
+
+TEST_F(PaymentResponseHelperMandatoryUiTest,
+       PausedResolutionOutcome_WindowClosed) {
+  base::HistogramTester histogram_tester;
+  was_payment_handler_window_interacted_with_ = false;
+  RecreateSpecWithOptions(mojom::PaymentOptions::New());
+  auto helper = std::make_unique<PaymentResponseHelper>(
+      "en-US", spec(), test_app(), test_payment_request_delegate(),
+      test_address(), test_address(), journey_logger(), GetWeakPtr());
+  EXPECT_TRUE(helper->is_waiting_for_user_gesture_for_testing());
+  histogram_tester.ExpectTotalCount(
+      "PaymentRequest.MandatoryPaymentAppUi."
+      "PaymentHandlerPausedResolutionOutcome",
+      0);
+
+  // Simulates window closed, which resets/destroys the response helper.
+  helper.reset();
+
+  histogram_tester.ExpectUniqueSample(
+      "PaymentRequest.MandatoryPaymentAppUi."
+      "PaymentHandlerPausedResolutionOutcome",
+      PaymentHandlerPausedResolutionOutcome::kWindowClosed, 1);
+}
+
+TEST_F(PaymentResponseHelperMandatoryUiTest,
+       PausedResolutionOutcome_AlreadyInteracted) {
+  base::HistogramTester histogram_tester;
+  was_payment_handler_window_interacted_with_ = true;
+  RecreateSpecWithOptions(mojom::PaymentOptions::New());
+  auto helper = std::make_unique<PaymentResponseHelper>(
+      "en-US", spec(), test_app(), test_payment_request_delegate(),
+      test_address(), test_address(), journey_logger(), GetWeakPtr());
+
+  EXPECT_FALSE(helper->is_waiting_for_user_gesture_for_testing());
+
+  histogram_tester.ExpectTotalCount(
+      "PaymentRequest.MandatoryPaymentAppUi."
+      "PaymentHandlerPausedResolutionOutcome",
+      0);
+}
+
+TEST_F(PaymentResponseHelperMandatoryUiTest,
+       PausedResolutionOutcome_NonServiceWorkerApp) {
+  base::HistogramTester histogram_tester;
+  was_payment_handler_window_interacted_with_ = false;
+  ResetTestApp(std::make_unique<TestPaymentApp>("method-name",
+                                                PaymentApp::Type::INTERNAL));
+  RecreateSpecWithOptions(mojom::PaymentOptions::New());
+  auto helper = std::make_unique<PaymentResponseHelper>(
+      "en-US", spec(), test_app(), test_payment_request_delegate(),
+      test_address(), test_address(), journey_logger(), GetWeakPtr());
+
+  EXPECT_FALSE(helper->is_waiting_for_user_gesture_for_testing());
+
+  histogram_tester.ExpectTotalCount(
+      "PaymentRequest.MandatoryPaymentAppUi."
+      "PaymentHandlerPausedResolutionOutcome",
+      0);
+}
+
+TEST_F(PaymentResponseHelperMandatoryUiTest,
+       GeneratePaymentResponseIfNeeded_MissingAddressNormalization) {
+  was_payment_handler_window_interacted_with_ = true;
+  RecreateSpecWithShipping();
+  test_address_normalizer()->DelayNormalization();
+  PaymentResponseHelper helper("en-US", spec(), test_app(),
+                               test_payment_request_delegate(), test_address(),
+                               test_address(), journey_logger(), GetWeakPtr());
+  EXPECT_TRUE(response().is_null());
+}
+
+TEST_F(PaymentResponseHelperMandatoryUiTest,
+       GeneratePaymentResponseIfNeeded_MissingInstrumentDetails) {
+  was_payment_handler_window_interacted_with_ = true;
+  ResetTestApp(std::make_unique<TestPaymentApp>(
+      "method-name", mojom::PaymentEventResponseType::PAYMENT_EVENT_REJECT));
+  RecreateSpecWithShipping();
+  // Address normalization finishes synchronously before `InvokePaymentApp()`
+  // rejects, calling `GeneratePaymentResponseIfNeeded()` while instrument
+  // details are still pending.
+  PaymentResponseHelper helper("en-US", spec(), test_app(),
+                               test_payment_request_delegate(), test_address(),
+                               test_address(), journey_logger(), GetWeakPtr());
+  EXPECT_EQ(mojom::PaymentEventResponseType::PAYMENT_EVENT_REJECT,
+            response_error_);
+  EXPECT_TRUE(response().is_null());
+}
+
+TEST_F(PaymentResponseHelperMandatoryUiTest,
+       GeneratePaymentResponseIfNeeded_MissingUserInteraction) {
+  was_payment_handler_window_interacted_with_ = false;
+  RecreateSpecWithShipping();
+  PaymentResponseHelper helper("en-US", spec(), test_app(),
+                               test_payment_request_delegate(), test_address(),
+                               test_address(), journey_logger(), GetWeakPtr());
+  EXPECT_TRUE(response().is_null());
+}
+
+TEST_F(PaymentResponseHelperMandatoryUiTest,
+       GeneratePaymentResponseIfNeeded_AllSignalsPresent) {
+  was_payment_handler_window_interacted_with_ = true;
+  RecreateSpecWithShipping();
+  PaymentResponseHelper helper("en-US", spec(), test_app(),
+                               test_payment_request_delegate(), test_address(),
+                               test_address(), journey_logger(), GetWeakPtr());
+  ASSERT_FALSE(response().is_null());
+  EXPECT_EQ("method-name", response()->method_name);
+  EXPECT_EQ("US", response()->shipping_address->country);
+}
+
+TEST_F(PaymentResponseHelperTest, RespondWithResolvedMetrics_ServiceWorkerApp) {
+  base::HistogramTester histogram_tester;
+  was_payment_handler_window_interacted_with_ = false;
+
+  RecreateSpecWithOptions(mojom::PaymentOptions::New());
+
+  PaymentResponseHelper helper("en-US", spec(), test_app(),
+                               test_payment_request_delegate(), test_address(),
+                               test_address(), journey_logger(), GetWeakPtr());
+
+  histogram_tester.ExpectUniqueSample(
+      "PaymentRequest.MandatoryPaymentAppUi."
+      "RespondWithResolvedBeforeOpenWindow",
+      true, 1);
+  histogram_tester.ExpectUniqueSample(
+      "PaymentRequest.MandatoryPaymentAppUi."
+      "RespondWithResolvedBeforeUserGesture",
+      true, 1);
+}
+
+TEST_F(PaymentResponseHelperTest,
+       RespondWithResolvedMetrics_NonServiceWorkerApp) {
+  base::HistogramTester histogram_tester;
+  was_payment_handler_window_interacted_with_ = false;
+
+  ResetTestApp(std::make_unique<TestPaymentApp>("method-name",
+                                                PaymentApp::Type::INTERNAL));
+
+  RecreateSpecWithOptions(mojom::PaymentOptions::New());
+
+  PaymentResponseHelper helper("en-US", spec(), test_app(),
+                               test_payment_request_delegate(), test_address(),
+                               test_address(), journey_logger(), GetWeakPtr());
+
+  histogram_tester.ExpectTotalCount(
+      "PaymentRequest.MandatoryPaymentAppUi."
+      "RespondWithResolvedBeforeOpenWindow",
+      0);
+  histogram_tester.ExpectTotalCount(
+      "PaymentRequest.MandatoryPaymentAppUi."
+      "RespondWithResolvedBeforeUserGesture",
+      0);
+}
+
+TEST_F(PaymentResponseHelperTest, RespondWithRejectedMetrics_ServiceWorkerApp) {
+  base::HistogramTester histogram_tester;
+  was_payment_handler_window_interacted_with_ = false;
+
+  ResetTestApp(std::make_unique<TestPaymentApp>(
+      "method-name", mojom::PaymentEventResponseType::PAYMENT_EVENT_REJECT));
+
+  RecreateSpecWithOptions(mojom::PaymentOptions::New());
+
+  PaymentResponseHelper helper("en-US", spec(), test_app(),
+                               test_payment_request_delegate(), test_address(),
+                               test_address(), journey_logger(), GetWeakPtr());
+
+  histogram_tester.ExpectUniqueSample(
+      "PaymentRequest.MandatoryPaymentAppUi."
+      "RespondWithRejectedBeforeOpenWindow",
+      true, 1);
+  histogram_tester.ExpectUniqueSample(
+      "PaymentRequest.MandatoryPaymentAppUi."
+      "RespondWithRejectedBeforeUserGesture",
+      true, 1);
+}
+
+TEST_F(PaymentResponseHelperTest,
+       RespondWithRejectedMetrics_NonRejectErrorIgnored) {
+  base::HistogramTester histogram_tester;
+  was_payment_handler_window_interacted_with_ = false;
+
+  ResetTestApp(std::make_unique<TestPaymentApp>(
+      "method-name", mojom::PaymentEventResponseType::PAYMENT_EVENT_TIMEOUT));
+
+  RecreateSpecWithOptions(mojom::PaymentOptions::New());
+
+  PaymentResponseHelper helper("en-US", spec(), test_app(),
+                               test_payment_request_delegate(), test_address(),
+                               test_address(), journey_logger(), GetWeakPtr());
+
+  histogram_tester.ExpectTotalCount(
+      "PaymentRequest.MandatoryPaymentAppUi."
+      "RespondWithRejectedBeforeOpenWindow",
+      0);
+  histogram_tester.ExpectTotalCount(
+      "PaymentRequest.MandatoryPaymentAppUi."
+      "RespondWithRejectedBeforeUserGesture",
+      0);
+}
+
+TEST_F(PaymentResponseHelperTest,
+       RespondWithRejectedMetrics_NonServiceWorkerApp) {
+  base::HistogramTester histogram_tester;
+  was_payment_handler_window_interacted_with_ = false;
+
+  ResetTestApp(std::make_unique<TestPaymentApp>(
+      "method-name", mojom::PaymentEventResponseType::PAYMENT_EVENT_REJECT,
+      PaymentApp::Type::INTERNAL));
+
+  RecreateSpecWithOptions(mojom::PaymentOptions::New());
+
+  PaymentResponseHelper helper("en-US", spec(), test_app(),
+                               test_payment_request_delegate(), test_address(),
+                               test_address(), journey_logger(), GetWeakPtr());
+
+  histogram_tester.ExpectTotalCount(
+      "PaymentRequest.MandatoryPaymentAppUi."
+      "RespondWithRejectedBeforeOpenWindow",
+      0);
+  histogram_tester.ExpectTotalCount(
+      "PaymentRequest.MandatoryPaymentAppUi."
+      "RespondWithRejectedBeforeUserGesture",
+      0);
 }
 
 }  // namespace payments

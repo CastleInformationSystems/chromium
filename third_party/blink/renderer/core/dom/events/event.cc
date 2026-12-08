@@ -31,9 +31,11 @@
 #include "third_party/blink/renderer/core/dom/static_node_list.h"
 #include "third_party/blink/renderer/core/event_interface_names.h"
 #include "third_party/blink/renderer/core/event_type_names.h"
+#include "third_party/blink/renderer/core/events/drag_event.h"
 #include "third_party/blink/renderer/core/events/focus_event.h"
 #include "third_party/blink/renderer/core/events/mouse_event.h"
 #include "third_party/blink/renderer/core/events/pointer_event.h"
+#include "third_party/blink/renderer/core/events/wheel_event.h"
 #include "third_party/blink/renderer/core/execution_context/execution_context.h"
 #include "third_party/blink/renderer/core/frame/deprecation/deprecation.h"
 #include "third_party/blink/renderer/core/frame/local_dom_window.h"
@@ -201,10 +203,6 @@ bool Event::IsPointerEvent() const {
   return false;
 }
 
-bool Event::IsHighlightPointerEvent() const {
-  return false;
-}
-
 bool Event::IsInputEvent() const {
   return false;
 }
@@ -222,6 +220,7 @@ bool Event::IsClipboardEvent() const {
 }
 
 bool Event::IsBeforeTextInsertedEvent() const {
+  DCHECK(!RuntimeEnabledFeatures::CleanUpActivationBehaviorEnabled());
   return false;
 }
 
@@ -238,10 +237,6 @@ bool Event::IsErrorEvent() const {
 }
 
 bool Event::IsPatchEvent() const {
-  return false;
-}
-
-bool Event::IsRouteEvent() const {
   return false;
 }
 
@@ -265,10 +260,25 @@ void Event::preventDefault() {
 }
 
 EventTarget* Event::target() const {
-  DCHECK(!target_ || !target_->ToNode() ||
-         !target_->ToNode()->IsPseudoElement())
-      << "Event target should not be a pseudo-element, but got "
-      << target_->ToNode()->DebugName();
+  // Pseudo-elements must never be exposed to script, but `target_` can be one
+  // while script can observe this event. For example, while default event
+  // handlers run, `target_` is a pseudo-element with activation behavior (see
+  // EventDispatcher::DispatchEventPostProcess()), and script run from there
+  // (e.g. a DOMActivate listener) can read the target of an event it kept.
+  // Also, the targets of coalesced and predicted pointer events are set to the
+  // raw dispatch node. Expose the originating element instead, or null if the
+  // pseudo-element is no longer connected (e.g. it has been disposed).
+  Node* node = target_ ? target_->ToNode() : nullptr;
+  if (auto* pseudo_element = DynamicTo<PseudoElement>(node)) {
+    if (!pseudo_element->isConnected()) {
+      return nullptr;
+    }
+    Element* originating_element =
+        &pseudo_element->UltimateOriginatingElement();
+    DCHECK(!originating_element->IsPseudoElement());
+    return originating_element;
+  }
+  DCHECK(!node || !node->IsPseudoElement());
   return target_.Get();
 }
 
@@ -281,30 +291,19 @@ void Event::SetTarget(EventTarget* target) {
     ReceivedTarget();
 }
 
-void Event::SetRelatedTargetIfExists(EventTarget* related_target) {
-  if (auto* mouse_event = DynamicTo<MouseEvent>(this)) {
-    mouse_event->SetRelatedTarget(related_target);
-  } else if (auto* pointer_event = DynamicTo<PointerEvent>(this)) {
-    pointer_event->SetRelatedTarget(related_target);
-  } else if (auto* focus_event = DynamicTo<FocusEvent>(this)) {
-    focus_event->SetRelatedTarget(related_target);
-  }
-}
-
 void Event::ReceivedTarget() {}
 
-Element* Event::Retarget(Element* element) const {
-  CHECK(RuntimeEnabledFeatures::ImprovedSourceRetargetingEnabled());
-  if (!element) {
+Node* Event::Retarget(Node* node) const {
+  if (!node) {
     return nullptr;
   }
   if (EventTarget* current_target = currentTarget()) {
     if (auto* current_target_node = current_target->ToNode()) {
-      return &current_target_node->GetTreeScope().Retarget(*element);
+      return &current_target_node->GetTreeScope().Retarget(*node);
     }
   }
   // retarget against the topmost TreeScope if there isn't a current target.
-  return &element->GetDocument().Retarget(*element);
+  return &node->GetDocument().Retarget(*node);
 }
 
 void Event::SetUnderlyingEvent(const Event* ue) {
@@ -439,7 +438,7 @@ CSSPseudoElement* Event::pseudoTarget() const {
   if (!RuntimeEnabledFeatures::CSSPseudoElementInterfaceEnabled()) {
     return nullptr;
   }
-  if (!pseudo_element_target_) {
+  if (!pseudo_element_target_ || !current_target_) {
     return nullptr;
   }
 
@@ -459,7 +458,11 @@ CSSPseudoElement* Event::pseudoTarget() const {
     }
   }
 
-  return pseudo_element_target_.Get();
+  Element* originating_element = pseudo_element_target_->element();
+  if (Retarget(originating_element) == originating_element) {
+    return pseudo_element_target_.Get();
+  }
+  return nullptr;
 }
 
 }  // namespace blink

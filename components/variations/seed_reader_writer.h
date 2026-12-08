@@ -19,6 +19,7 @@
 #include "base/task/task_traits.h"
 #include "base/task/thread_pool.h"
 #include "base/version_info/channel.h"
+#include "build/build_config.h"
 #include "components/variations/metrics.h"
 #include "components/variations/proto/stored_seed_info.pb.h"
 
@@ -31,8 +32,13 @@ class EntropyProviders;
 // Trial and group names for the seed file experiment.
 const char kSeedFileTrial[] = "SeedFileTrial";
 const char kDefaultGroup[] = "Default";
-const char kControlGroup[] = "Control_V8";
-const char kSeedFilesGroup[] = "SeedFiles_V8";
+const char kControlGroup[] = "Control_V15";
+// TODO(crbug.com/530049020): Launch on Android and iOS
+#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_IOS)
+const char kSeedFilesGroup[] = "SeedFiles_V15";
+#else
+const char kSeedFilesGroup[] = "SeedFilesLaunched";
+#endif
 
 // A sentinel value that may be stored as the latest variations seed value in
 // to indicate that the latest seed is identical to the safe seed. Used to avoid
@@ -47,6 +53,7 @@ struct COMPONENT_EXPORT(VARIATIONS) SeedInfo {
            base::Time seed_date,
            base::Time client_fetch_time,
            std::string_view session_country_code,
+           std::string_view session_geo_level1,
            std::string_view permanent_country_code,
            std::string_view permanent_country_version);
   ~SeedInfo();
@@ -67,6 +74,10 @@ struct COMPONENT_EXPORT(VARIATIONS) SeedInfo {
   // Latest country code fetched from the server. Used for evaluating session
   // consistency studies.
   const std::string session_country_code;
+  // Latest administrative area code fetched from the server. Mirrors the
+  // `session_country_code` field, but is not currently used for evaluating
+  // studies.
+  const std::string session_geo_level1;
   // Country code used for evaluating permanent consistency studies.
   const std::string permanent_country_code;
   // Chrome version at the time `permanent_country_code` was updated.
@@ -83,6 +94,7 @@ struct ValidatedSeedInfo {
   const base::Time seed_date;
   const base::Time client_fetch_time;
   const std::string_view session_country_code;
+  const std::string_view session_geo_level1;
   const std::string_view permanent_country_code;
   const std::string_view permanent_country_version;
 };
@@ -94,6 +106,8 @@ struct SeedFieldsPrefs {
   const char* seed_date;
   const char* client_fetch_time;
   const char* session_country_code;
+  // `session_geo_level1` may be null.
+  const char* session_geo_level1;
   const char* permanent_country_code_version;
 };
 
@@ -121,8 +135,8 @@ class COMPONENT_EXPORT(VARIATIONS) SeedReaderWriter
     kNoSource = 0,
     kLocalState = 1,
     kSeedFile = 2,
-    kOldSeedFile = 3,
-    kMaxValue = kOldSeedFile,
+    // kOldSeedFile = 3,
+    kMaxValue = kSeedFile,
   };
   // LINT.ThenChange(//tools/metrics/histograms/metadata/variations/enums.xml:SeedSource)
 
@@ -131,8 +145,6 @@ class COMPONENT_EXPORT(VARIATIONS) SeedReaderWriter
   // Android Webview intentionally uses an empty path as it uses only local
   // state to store seeds.
   // `seed_filename` is the base name of a file in which seed data is stored.
-  // `old_seed_filename` is the base name of the file that may contain the seed
-  // data only. Deprecated after SeedFiles_V8.
   // `fields_prefs` is a variations pref struct (kRegularSeedFieldsPrefs or
   // kSafeSeedFieldsPrefs) denoting the prefs for the fields for the type of
   // seed being stored.
@@ -144,7 +156,6 @@ class COMPONENT_EXPORT(VARIATIONS) SeedReaderWriter
   SeedReaderWriter(PrefService* local_state,
                    const base::FilePath& seed_file_dir,
                    base::FilePath::StringViewType seed_filename,
-                   base::FilePath::StringViewType old_seed_filename,
                    const SeedFieldsPrefs& fields_prefs,
                    version_info::Channel channel,
                    const EntropyProviders* entropy_providers,
@@ -176,6 +187,12 @@ class COMPONENT_EXPORT(VARIATIONS) SeedReaderWriter
   // Clears the session country code.
   void ClearSessionCountry();
 
+  // Updates the session country code and administrative area (geo_level1)
+  // if `country_code` is non-empty. Returns true if either stored value
+  // changed.
+  bool SetSessionCountryAndGeoLevel1(std::string_view country_code,
+                                     std::string_view geo_level1);
+
   // Returns stored seed-related info. Contrary to the seed data, the data is
   // stored in memory, so it can be read synchronously.
   SeedInfo GetSeedInfo() const;
@@ -184,7 +201,8 @@ class COMPONENT_EXPORT(VARIATIONS) SeedReaderWriter
   void SetTimerForTesting(base::OneShotTimer* timer_override);
 
   // Updates the server-provided seed date that is used for study date checks.
-  void SetSeedDate(base::Time server_date_fetched);
+  // Keeps the stored seed date when `seed_date` is null.
+  void SetSeedDate(base::Time seed_date);
 
   // Updates the time of the last fetch of the seed.
   void SetFetchTime(base::Time client_fetch_time);
@@ -212,6 +230,9 @@ class COMPONENT_EXPORT(VARIATIONS) SeedReaderWriter
   // should only be used if the result is `LoadSeedResult::kSuccess`.
   void ReadSeedData(ReadSeedDataCallback done_callback);
 
+  // Commits any pending write to disk immediately.
+  void CommitPendingWrite();
+
   // Stores the seed without applying any extra processing or validation. This
   // is used to store invalid data for testing.
   void StoreRawSeedForTesting(std::string seed_data);
@@ -221,6 +242,9 @@ class COMPONENT_EXPORT(VARIATIONS) SeedReaderWriter
   void StoreBase64EncodedSeedAndSignatureForTesting(
       std::string base64_compressed_data,
       std::string base64_signature);
+
+  // Returns true if no seed data is currently stored.
+  bool IsEmpty() const;
 
   // Returns true if the seed data is the same as the safe seed sentinel.
   bool IsIdenticalToSafeSeedSentinel();
@@ -306,9 +330,6 @@ class COMPONENT_EXPORT(VARIATIONS) SeedReaderWriter
   // Schedules the deletion of a seed file.
   void DeleteSeedFile();
 
-  // Schedules the deletion of a seed file.
-  void DeleteOldSeedFile();
-
   // Reads seed data from a seed file, and if the read is successful,
   // populates `seed_info_`. May also schedule a seed file write for some
   // clients on the first run and for clients that are in the seed file
@@ -316,13 +337,9 @@ class COMPONENT_EXPORT(VARIATIONS) SeedReaderWriter
   // in `local state_`, additionally clears it.
   void ReadSeedFile();
 
-  // Reads the seed data from the old seed file. Returns true if the read is
-  // successful.
-  // TODO(crbug.com/417138763): Remove this once the migration is complete.
-  bool ReadOldSeedFile();
-
-  // Reads the seed data from local state.
-  void ReadSeedFromLocalState();
+  // Migrates the seed data from local state to a seed file. Returns true if the
+  // migration is successful.
+  bool MigrateFromLocalStateToSeedFile();
 
   // Reads the seed data and signature from the seed file and calls
   // `done_callback` with the result.
@@ -336,14 +353,6 @@ class COMPONENT_EXPORT(VARIATIONS) SeedReaderWriter
 
   // Returns true if a seed file should be used.
   bool ShouldUseSeedFile() const;
-
-  // Returns true if the client should migrate to local state from the seed
-  // file.
-  bool ShouldMigrateToLocalState(version_info::Channel channel) const;
-
-  // Reads the seed data from the seed file and stores it in local state. Also
-  // removes the seed file.
-  void MigrateToLocalState();
 
   // Calls `done_callback` with the result of the load, the seed data, and
   // signature. The seed data and signature should only be used if the result is
@@ -412,10 +421,6 @@ class COMPONENT_EXPORT(VARIATIONS) SeedReaderWriter
   // will be kept in memory even if this is true.
   bool seed_purgeable_from_memory_ = false;
 
-  // Path to the old seed file.
-  // TODO(crbug.com/411431524): Remove this once the experiment has ended.
-  base::FilePath old_seed_file_path_;
-
   // Suffix to be used for histograms, either "Latest" or "Safe".
   const std::string histogram_suffix_;
 
@@ -426,6 +431,15 @@ class COMPONENT_EXPORT(VARIATIONS) SeedReaderWriter
   // TODO(crbug.com/445615330): Remove this once we have verified that the
   // reason for the error is that the seed file is missing.
   bool check_missing_seed_file_ = false;
+
+  // Whether the client is migrating from local state or the old SeedFile to the
+  // new one. This is used to determine whether the old sources should be
+  // cleared.
+  bool migrating_from_old_source_ = false;
+
+  // Number of background file writes that have been scheduled on
+  // `file_task_runner_` and have not yet finished writing to disk.
+  int pending_background_writes_ = 0;
 
   SEQUENCE_CHECKER(sequence_checker_);
 

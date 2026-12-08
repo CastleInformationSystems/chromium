@@ -9,6 +9,7 @@
 #include <string>
 #include <vector>
 
+#include "base/time/time.h"
 #include "build/build_config.h"
 #include "net/nqe/effective_connection_type.h"
 #include "third_party/blink/public/common/common_export.h"
@@ -70,7 +71,8 @@ struct BLINK_COMMON_EXPORT WebPreferences {
   bool shrinks_standalone_images_to_fit = true;
   bool text_areas_are_resizable = true;
   bool allow_scripts_to_close_windows = false;
-  bool allow_window_focus_without_user_gesture = false;
+  bool allow_unrestricted_window_focus = false;
+  bool clipboard_focus_exempt = false;
   bool remote_fonts_enabled = true;
   bool javascript_can_access_clipboard = false;
   // We don't use dns_prefetching_enabled to disable DNS prefetching.  Instead,
@@ -80,10 +82,15 @@ struct BLINK_COMMON_EXPORT WebPreferences {
   // Preference to save data. When enabled, requests will contain the header
   // 'Save-Data: on'.
   bool data_saver_enabled = false;
+  bool battery_saver_enabled = false;
+  bool preloading_disabled = false;
   bool local_storage_enabled = false;
   bool tabs_to_links = true;
   bool disable_ipc_flooding_protection = false;
   bool hyperlink_auditing_enabled = true;
+  // If false then the values of allow_universal_access_from_file_urls and
+  // allow_file_access_from_file_urls are disregarded.
+  bool allow_file_access_from_workers = true;
   bool allow_universal_access_from_file_urls = false;
   bool allow_file_access_from_file_urls = false;
   bool webgl1_enabled = true;
@@ -177,8 +184,7 @@ struct BLINK_COMMON_EXPORT WebPreferences {
 #else
       mojom::ViewportStyle::kDefault;
 #endif
-  bool always_show_context_menu_on_touch =
-      !(BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_IOS));
+  bool always_show_context_menu_on_touch = !BUILDFLAG(IS_IOS);
   bool smooth_scroll_for_find_enabled =
       BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_IOS);
   bool main_frame_resizes_are_orientation_changes =
@@ -240,22 +246,31 @@ struct BLINK_COMMON_EXPORT WebPreferences {
   float text_track_margin_percentage = 0.0f;
 
   bool immersive_mode_enabled = false;
+  bool immersive_video_playback_enabled = false;
 
   bool double_tap_to_zoom_enabled =
       BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_APPLE);
 
   bool fullscreen_supported = true;
 
-  bool text_autosizing_enabled = BUILDFLAG(IS_ANDROID);
+  // NOTE: When modifying behavior related to this flag, please e-mail
+  // webview-font-settings@google.com as an FYI. Googlers, more info is
+  // available at go/webview-font-settings.
+  bool text_size_adjust_enabled = BUILDFLAG(IS_ANDROID);
 
   // Representation of the Web App Manifest scope if any.
   GURL web_app_scope;
+
+  GURL web_app_custom_manifest_url;
+
+  // Whether this renderer is associated with the browser's initial ("Default")
+  // profile.
+  bool is_initial_profile = false;
 
 #if BUILDFLAG(IS_ANDROID)
   float font_scale_factor = 1.0f;
   int font_weight_adjustment = 0;
   int text_size_contrast_factor = 0;
-  float device_scale_adjustment = 1.0f;
   bool force_enable_zoom = false;
   bool enable_touchpad_overscroll_history_navigation = true;
   GURL default_video_poster_url;
@@ -295,6 +310,9 @@ struct BLINK_COMMON_EXPORT WebPreferences {
   // Long press on links selects text instead of triggering context menu.
   bool long_press_link_select_text = false;
   // Support WebView font scaling behavior that differs from Chrome.
+  // NOTE: When modifying behavior related to this flag, please e-mail
+  // webview-font-settings@google.com as an FYI. Googlers, more info is
+  // available at go/webview-font-settings.
   bool scale_all_fonts_if_no_meta_text_scale_tag = false;
 #endif  // BUILDFLAG(IS_ANDROID)
 
@@ -352,10 +370,6 @@ struct BLINK_COMMON_EXPORT WebPreferences {
   // `FileOrDirectoryPickerWithoutGestureAllowedForOrigins` policy.
   bool require_transient_activation_for_show_file_or_directory_picker = true;
 
-  // `navigator.subApps.{add|remove|list}()`'s user gesture and authorization
-  // can be bypassed via
-  // `SubAppsAPIsAllowedWithoutGestureAndAuthorizationForOrigins` policy.
-  bool subapps_apis_require_user_gesture_and_authorization = true;
 
   // The forced colors state for the web content. The forced colors state
   // is used to evaluate the forced-colors media query, as well as determining
@@ -403,6 +417,9 @@ struct BLINK_COMMON_EXPORT WebPreferences {
   // See https://github.com/dtapuska/html-translate
   bool translate_service_available = false;
 
+  // Whether to highlight ads on the page.
+  bool highlight_ads = false;
+
   // A value other than
   // mojom::EffectiveConnectionType::kEffectiveConnectionUnknownType implies
   // that the network quality estimate related Web APIs are in the holdback
@@ -429,7 +446,7 @@ struct BLINK_COMMON_EXPORT WebPreferences {
 
   // Whether the end of a drag fires a contextmenu event and possibly shows a
   // context-menu (depends on how the event is handled). Follows
-  // `touch_drag_drop_enabled` in Windows.
+  // `touch_drag_drop_enabled` on Linux and Windows.
   bool touch_dragend_context_menu = false;
 
   // By default, WebXR's immersive-ar session creation is allowed, but this can
@@ -471,6 +488,20 @@ struct BLINK_COMMON_EXPORT WebPreferences {
   // thread as a side-effect.
   bool should_screenshot_on_mainframe_same_doc_navigation = true;
 #endif  // BUILDFLAG(IS_ANDROID)
+
+  // Set if this is in a WebView for chrome/browser/indigo/onboarding/.
+  // Consumed only in chrome/renderer/ (not by Blink).
+  bool is_indigo_onboarding = false;
+
+  // True if the user dismissed the XSLT deprecation warning banner with the
+  // "Never show this warning" checkbox checked. The banner is injected into the
+  // document by the renderer, so this state has to be sent from the embedder,
+  // which stores it as a profile preference.
+  // TODO(crbug.com/560233256): This preference is temporary, and is only
+  // required before XSLT is disabled by default in M158. It can be removed in
+  // M158, or whenever XSLT is disabled by default (other than for origin
+  // trials and enterprise policy).
+  bool is_xslt_deprecation_banner_suppressed = false;
 
   // We try to keep the default values the same as the default values in
   // chrome, except for the cases where it would require lots of extra work for

@@ -29,6 +29,7 @@ import org.chromium.base.ApiCompatibilityUtils;
 import org.chromium.base.Callback;
 import org.chromium.base.Log;
 import org.chromium.base.metrics.RecordUserAction;
+import org.chromium.base.supplier.SupplierUtils;
 import org.chromium.build.annotations.MonotonicNonNull;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
@@ -37,12 +38,13 @@ import org.chromium.chrome.browser.browser_controls.BrowserControlsSizer;
 import org.chromium.chrome.browser.browser_controls.BrowserControlsStateProvider;
 import org.chromium.chrome.browser.browserservices.intents.BrowserServicesIntentDataProvider;
 import org.chromium.chrome.browser.browserservices.intents.CustomButtonParams;
-import org.chromium.chrome.browser.compositor.bottombar.OverlayPanelManager.OverlayPanelManagerObserver;
+import org.chromium.chrome.browser.browserservices.intents.CustomTabIntentDataHolder;
 import org.chromium.chrome.browser.compositor.layouts.LayoutManagerImpl;
 import org.chromium.chrome.browser.flags.CustomTabProfileType;
 import org.chromium.chrome.browser.night_mode.RemoteViewsWithNightModeInflater;
 import org.chromium.chrome.browser.night_mode.SystemNightModeMonitor;
 import org.chromium.chrome.browser.omnibox.styles.OmniboxResourceProvider;
+import org.chromium.chrome.browser.overlay_panel.PanelState;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.theme.ThemeUtils;
 import org.chromium.chrome.browser.ui.theme.BrandedColorScheme;
@@ -95,6 +97,7 @@ public class CustomTabBottomBarDelegate
     private boolean mShowShadow = true;
     private @Nullable PendingIntent mSwipeUpPendingIntent;
     private boolean mKeepContentView;
+    private final Callback<ViewportInsets> mInsetObserver;
 
     /**
      * The override height in pixels. A value of -1 is interpreted as "not set" and means it should
@@ -102,18 +105,7 @@ public class CustomTabBottomBarDelegate
      */
     private int mBottomBarHeightOverride = -1;
 
-    private final OnClickListener mBottomBarClickListener =
-            new OnClickListener() {
-                @Override
-                public void onClick(View v) {
-                    if (mClickPendingIntent == null) return;
-                    Intent extraIntent = new Intent();
-                    int originalId = (Integer) v.getTag(R.id.view_id_tag_key);
-                    extraIntent.putExtra(CustomTabsIntent.EXTRA_REMOTEVIEWS_CLICKED_ID, originalId);
-                    sendPendingIntentWithUrl(
-                            mClickPendingIntent, extraIntent, mActivity, mTabProvider);
-                }
-            };
+    private final OnClickListener mBottomBarClickListener;
 
     public CustomTabBottomBarDelegate(
             Activity activity,
@@ -133,15 +125,37 @@ public class CustomTabBottomBarDelegate
         mKeepContentView = false;
         compositorContentInitializer.addCallback(this::addOverlayPanelManagerObserver);
 
-        Callback<ViewportInsets> insetObserver = this::onViewportInsetChange;
-        // TODO(REVIEW): Is it ok this doesn't remove itself?
+        mInsetObserver = this::onViewportInsetChange;
         mWindowAndroid
                 .getApplicationBottomInsetTracker()
                 .getSupplier()
-                .addSyncObserverAndPostIfNonNull(insetObserver);
+                .addSyncObserverAndPostIfNonNull(mInsetObserver);
         mShadowHeightPx =
                 activity.getResources()
                         .getDimensionPixelSize(R.dimen.custom_tabs_bottom_bar_shadow_height);
+        mBottomBarClickListener =
+                v -> {
+                    if (mClickPendingIntent == null) return;
+                    Intent extraIntent = new Intent();
+                    int originalId = (Integer) v.getTag(R.id.view_id_tag_key);
+                    extraIntent.putExtra(CustomTabsIntent.EXTRA_REMOTEVIEWS_CLICKED_ID, originalId);
+                    sendPendingIntentWithUrl(
+                            mClickPendingIntent,
+                            extraIntent,
+                            mActivity,
+                            mTabProvider,
+                            mDataProvider,
+                            originalId);
+                };
+    }
+
+    /** Cleans up observers registered in the constructor. */
+    public void destroy() {
+        mBrowserControlsSizer.removeObserver(this);
+        mWindowAndroid
+                .getApplicationBottomInsetTracker()
+                .getSupplier()
+                .removeObserver(mInsetObserver);
     }
 
     /** Makes the bottom bar area to show, if any. */
@@ -158,6 +172,9 @@ public class CustomTabBottomBarDelegate
         }
 
         if (mBottomBarContentView != null) {
+            // Set all views' ids to be View.NO_ID to prevent them clashing with
+            // chrome's resource ids. See http://crbug.com/513508305
+            transformViewIds(mBottomBarContentView);
             getBottomBarView().addView(mBottomBarContentView);
             mBottomBarContentView.addOnLayoutChangeListener(
                     new OnLayoutChangeListener() {
@@ -199,7 +216,14 @@ public class CustomTabBottomBarDelegate
             OnClickListener clickListener = null;
             if (pendingIntent != null) {
                 clickListener =
-                        v -> sendPendingIntentWithUrl(pendingIntent, null, mActivity, mTabProvider);
+                        _ ->
+                                sendPendingIntentWithUrl(
+                                        pendingIntent,
+                                        null,
+                                        mActivity,
+                                        mTabProvider,
+                                        mDataProvider,
+                                        params.getId());
             }
             layout.addView(
                     params.buildBottomBarButton(
@@ -217,7 +241,7 @@ public class CustomTabBottomBarDelegate
         if (mCustomButtonsUpdater != null && mCustomButtonsUpdater.updateBottomBarButton(params)) {
             return;
         }
-        ImageButton button = (ImageButton) getBottomBarView().findViewById(params.getId());
+        ImageButton button = getBottomBarView().findViewById(params.getId());
         button.setContentDescription(params.getDescription());
         button.setImageDrawable(params.getIcon(mActivity, getButtonIconTint()));
     }
@@ -271,27 +295,44 @@ public class CustomTabBottomBarDelegate
             hideBottomBar();
             mClickableIDs = null;
             mClickPendingIntent = null;
+            CustomTabIntentDataHolder dataHolder = mDataProvider.getCustomTabIntentDataHolder();
+            if (dataHolder != null) {
+                dataHolder.updateRemoteViews(null, null, null);
+                dataHolder.setSecondaryToolbarSwipeUpPendingIntent(null);
+            }
             return true;
         } else {
             // TODO: investigate updating the RemoteViews without replacing the entire hierarchy.
             mClickableIDs = clickableIDs;
             mClickPendingIntent = pendingIntent;
             if (getBottomBarView().getChildCount() > 1) getBottomBarView().removeViewAt(1);
-            return showRemoteViews(remoteViews);
+            boolean shown = showRemoteViews(remoteViews);
+            if (shown) {
+                CustomTabIntentDataHolder dataHolder = mDataProvider.getCustomTabIntentDataHolder();
+                if (dataHolder != null) {
+                    dataHolder.updateRemoteViews(remoteViews, clickableIDs, pendingIntent);
+                }
+            }
+            return shown;
         }
     }
 
     /**
      * Updates the {@link PendingIntent} to be sent when the user swipes up from the toolbar.
+     *
      * @param pendingIntent The {@link PendingIntent}.
      * @return Whether the update is successful.
      */
-    public boolean updateSwipeUpPendingIntent(PendingIntent pendingIntent) {
+    public boolean updateSwipeUpPendingIntent(@Nullable PendingIntent pendingIntent) {
         if (pendingIntent == null) {
             if (mBottomBarView == null) return false;
             stopListeningForSwipeUpGestures();
         } else {
             startListeningForSwipeUpGestures(pendingIntent);
+        }
+        CustomTabIntentDataHolder dataHolder = mDataProvider.getCustomTabIntentDataHolder();
+        if (dataHolder != null) {
+            dataHolder.setSecondaryToolbarSwipeUpPendingIntent(pendingIntent);
         }
         return true;
     }
@@ -359,12 +400,12 @@ public class CustomTabBottomBarDelegate
     public void addOverlayPanelManagerObserver(LayoutManagerImpl layoutDriver) {
         layoutDriver
                 .getOverlayPanelManager()
-                .addObserver(
-                        new OverlayPanelManagerObserver() {
-                            @Override
-                            public void onOverlayPanelShown() {
-                                CustomTabBottomBarView bottomBarView = mBottomBarView;
-                                if (bottomBarView == null) return;
+                .getPanelStateSupplier()
+                .addSyncObserverAndCallIfNonNull(
+                        state -> {
+                            CustomTabBottomBarView bottomBarView = mBottomBarView;
+                            if (bottomBarView == null) return;
+                            if (state != PanelState.CLOSED) {
                                 bottomBarView
                                         .animate()
                                         .alpha(0)
@@ -373,13 +414,9 @@ public class CustomTabBottomBarDelegate
                                         .setDuration(SLIDE_ANIMATION_DURATION_MS)
                                         .withEndAction(() -> bottomBarView.setVisibility(View.GONE))
                                         .start();
-                            }
-
-                            @Override
-                            public void onOverlayPanelHidden() {
-                                if (mBottomBarView == null) return;
-                                mBottomBarView.setVisibility(View.VISIBLE);
-                                mBottomBarView
+                            } else {
+                                bottomBarView.setVisibility(View.VISIBLE);
+                                bottomBarView
                                         .animate()
                                         .alpha(1)
                                         .setInterpolator(
@@ -391,8 +428,8 @@ public class CustomTabBottomBarDelegate
     }
 
     /**
-     * This method remove bottomBarView completely.
-     * If you need to hide it temporarily use {@link #hideBottomBar(boolean)}.
+     * This method remove bottomBarView completely. If you need to hide it temporarily use {@link
+     * #hideBottomBar(boolean)}.
      */
     private void hideBottomBar() {
         if (mBottomBarView == null) return;
@@ -404,13 +441,10 @@ public class CustomTabBottomBarDelegate
                 .setInterpolator(Interpolators.FAST_OUT_SLOW_IN_INTERPOLATOR)
                 .setDuration(SLIDE_ANIMATION_DURATION_MS)
                 .withEndAction(
-                        new Runnable() {
-                            @Override
-                            public void run() {
-                                assumeNonNull(mBottomBarView);
-                                ((ViewGroup) mBottomBarView.getParent()).removeView(mBottomBarView);
-                                mBottomBarView = null;
-                            }
+                        () -> {
+                            assumeNonNull(mBottomBarView);
+                            ((ViewGroup) mBottomBarView.getParent()).removeView(mBottomBarView);
+                            mBottomBarView = null;
                         })
                 .start();
         setBottomControlsHeight(0);
@@ -449,7 +483,7 @@ public class CustomTabBottomBarDelegate
         }
 
         // Set all views' ids to be View.NO_ID to prevent them clashing with
-        // chrome's resource ids. See http://crbug.com/1061872
+        // chrome's resource ids. See http://crbug.com/40679846
         transformViewIds(inflatedView);
 
         getBottomBarView().addView(inflatedView, 1);
@@ -477,12 +511,18 @@ public class CustomTabBottomBarDelegate
             PendingIntent pendingIntent,
             @Nullable Intent extraIntent,
             Activity activity,
-            Supplier<@Nullable Tab> tabProvider) {
+            Supplier<@Nullable Tab> tabProvider,
+            BrowserServicesIntentDataProvider dataProvider,
+            @Nullable Integer viewId) {
         Intent addedIntent = extraIntent == null ? new Intent() : new Intent(extraIntent);
         Tab tab = tabProvider.get();
         if (tab != null) {
             addedIntent.setData(Uri.parse(tab.getUrl().getSpec()));
             addedIntent.putExtra(Intent.EXTRA_SUBJECT, tab.getTitle());
+            if (viewId != null) {
+                dataProvider.maybeAddAdditionalContentExtrasToOutboundIntent(
+                        tabProvider, addedIntent, viewId);
+            }
         }
         try {
             ActivityOptions options = ActivityOptions.makeBasic();
@@ -499,6 +539,7 @@ public class CustomTabBottomBarDelegate
 
     /**
      * Returns whether the view was or can be inflated.
+     *
      * @return True if the ViewStub is present or was inflated. False otherwise.
      */
     private boolean isViewReady() {
@@ -540,10 +581,10 @@ public class CustomTabBottomBarDelegate
             int bottomControlsHeight, int bottomControlsMinHeight) {
         if (!isViewReady()) return;
         // Bottom offset might not have been received by BrowserControlsManager at this point, so
-        // using getBrowserControlHiddenRatio(), http://crbug.com/928903.
+        // using getBottomControlHiddenRatio(), http://crbug.com/40612650.
         getBottomBarView()
                 .setTranslationY(
-                        mBrowserControlsSizer.getBrowserControlHiddenRatio() * bottomControlsHeight
+                        mBrowserControlsSizer.getBottomControlHiddenRatio() * bottomControlsHeight
                                 - mBrowserControlsSizer.getBottomControlsMinHeightOffset());
     }
 
@@ -570,13 +611,14 @@ public class CustomTabBottomBarDelegate
     private void onViewportInsetChange(ViewportInsets insets) {
         if (mBottomBarView == null) return;
         boolean isKeyboardShowing =
-                mWindowAndroid.getKeyboardDelegate().isKeyboardShowing(mBottomBarView);
+                mWindowAndroid.getKeyboardDelegate().isKeyboardObscuring(mBottomBarView);
 
         hideBottomBar(insets.viewVisibleHeightInset > 0 || isKeyboardShowing);
     }
 
     /**
      * Starts listening for swipe up gesture to send the {@link PendingIntent}.
+     *
      * @param pendingIntent The {@link PendingIntent} to be sent.
      */
     private void startListeningForSwipeUpGestures(PendingIntent pendingIntent) {
@@ -596,21 +638,27 @@ public class CustomTabBottomBarDelegate
 
         // Make the bottom controls height smaller by the shadow height so that
         // the shadow is displayed over the bottom of the WebContents.
-        mBrowserControlsSizer.setBottomControlsHeight(
-                minHeight + height - mShadowHeightPx, minHeight);
+        int bottomControlsHeight = Math.max(0, height - mShadowHeightPx);
+        mBrowserControlsSizer.setBottomControlsHeight(minHeight + bottomControlsHeight, minHeight);
     }
 
     // SwipeGestureListener.SwipeHandler methods
 
     @Override
-    public void onSwipeStarted(@ScrollDirection int direction, MotionEvent ev) {
+    public void onSwipeStarted(@ScrollDirection int direction, MotionEvent triggerEvent) {
         if (mSwipeUpPendingIntent == null) return;
-        // Do not send URL for swipe action.
-        sendPendingIntentWithUrl(mSwipeUpPendingIntent, null, mActivity, () -> null);
+        // Do not send URL or additional content for swipe action.
+        sendPendingIntentWithUrl(
+                mSwipeUpPendingIntent,
+                null,
+                mActivity,
+                SupplierUtils.ofNull(),
+                mDataProvider,
+                /* viewId= */ null);
     }
 
     @Override
-    public boolean isSwipeEnabled(@ScrollDirection int direction) {
+    public boolean isSwipeEnabled(@ScrollDirection int direction, MotionEvent triggerEvent) {
         return direction == ScrollDirection.UP
                 && getBottomBarView().getVisibility() == View.VISIBLE;
     }

@@ -19,15 +19,11 @@
 
 namespace blink {
 
-// For base::PassKey<NavigationAuction>.
-// TODO(crbug.com/1347953): Remove when the accessor is removed.
-class NavigatorAuction;
-
 // FencedFrameConfig class implements the FencedFrameConfig IDL. It specifies
 // the fenced frame's inner properties. It can be returned by shared storage's
-// selectURL() and FLEDGE's runAdAuction(), or directly constructed for
-// navigation to non-opaque URLs. Please see the link for examples of installing
-// FencedFrameConfig in fenced frames.
+// selectURL(), or directly constructed for navigation to non-opaque URLs.
+// Please see the link for examples of installing FencedFrameConfig in fenced
+// frames.
 // https://github.com/WICG/fenced-frame/issues/48#issuecomment-1245809738.
 class CORE_EXPORT FencedFrameConfig final : public ScriptWrappable {
   DEFINE_WRAPPERTYPEINFO();
@@ -52,11 +48,7 @@ class CORE_EXPORT FencedFrameConfig final : public ScriptWrappable {
     kLast = kNull,
   };
 
-  // Create an inner config with a given url, the url will be transparent.
-  static FencedFrameConfig* Create(const String& url);
-
   static FencedFrameConfig* Create(const KURL url,
-                                   const String& shared_storage_context,
                                    std::optional<KURL> urn_uuid,
                                    std::optional<gfx::Size> container_size,
                                    std::optional<gfx::Size> content_size,
@@ -66,11 +58,7 @@ class CORE_EXPORT FencedFrameConfig final : public ScriptWrappable {
   static FencedFrameConfig* From(
       const FencedFrame::RedactedFencedFrameConfig& config);
 
-  // Construct an inner config with a given url, the url will be transparent.
-  explicit FencedFrameConfig(const String& url);
-
   explicit FencedFrameConfig(const KURL url,
-                             const String& shared_storage_context,
                              std::optional<KURL> urn_uuid,
                              std::optional<gfx::Size> container_size,
                              std::optional<gfx::Size> content_size,
@@ -88,12 +76,6 @@ class CORE_EXPORT FencedFrameConfig final : public ScriptWrappable {
   V8UnionOpaquePropertyOrUnsignedLong* width() const;
   V8UnionOpaquePropertyOrUnsignedLong* height() const;
 
-  void setSharedStorageContext(const String& contextString);
-
-  // Unlike `setSharedStorageContext()`, `GetSharedStorageContext()` is not
-  // web-exposed.
-  String GetSharedStorageContext() const;
-
   // Get attribute's value ignoring visibility.
   template <Attribute attr>
   auto GetValueIgnoringVisibility() const {
@@ -108,12 +90,6 @@ class CORE_EXPORT FencedFrameConfig final : public ScriptWrappable {
   }
 
   std::optional<KURL> urn_uuid(base::PassKey<V8ScriptValueSerializer>) {
-    return urn_uuid_;
-  }
-
-  // Temporary accessor for `deprecatedURNToURL` and `deprecatedReplaceInURN`.
-  // TODO(crbug.com/1347953): Remove when those functions are removed.
-  std::optional<KURL> urn_uuid(base::PassKey<NavigatorAuction>) {
     return urn_uuid_;
   }
 
@@ -155,9 +131,6 @@ class CORE_EXPORT FencedFrameConfig final : public ScriptWrappable {
 
  private:
   KURL url_;
-
-  // `shared_storage_context_` can be set, but has no web-exposed getter here.
-  String shared_storage_context_;
 
   AttributeVisibility url_attribute_visibility_ = AttributeVisibility::kNull;
 
@@ -232,7 +205,7 @@ class CORE_EXPORT FencedFrameConfig final : public ScriptWrappable {
   // compatibility.
   bool deprecated_should_freeze_initial_size_ = false;
 
-  static_assert(__LINE__ == 235, R"(
+  static_assert(__LINE__ == 208, R"(
 If adding or modifying a field in FencedFrameConfig, be sure to also make
 the field serializable. To do that:
 

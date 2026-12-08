@@ -23,10 +23,8 @@
 #include "base/system/sys_info.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/timer/elapsed_timer.h"
-#include "chrome/browser/ash/browser_delegate/browser_controller.h"
 #include "chrome/browser/ash/login/configuration_keys.h"
 #include "chrome/browser/ash/login/enrollment/enrollment_uma.h"
-#include "chrome/browser/ash/login/enrollment/timebound_user_context_holder.h"
 #include "chrome/browser/ash/login/screen_manager.h"
 #include "chrome/browser/ash/login/screens/base_screen.h"
 #include "chrome/browser/ash/login/screens/error_screen.h"
@@ -39,19 +37,19 @@
 #include "chrome/browser/ash/policy/enrollment/enrollment_requisition_manager.h"
 #include "chrome/browser/ash/policy/enrollment/enrollment_status.h"
 #include "chrome/browser/ash/policy/handlers/tpm_auto_update_mode_policy_handler.h"
-#include "chrome/browser/browser_process.h"
 #include "chrome/browser/ui/ash/login/login_display_host.h"
 #include "chrome/browser/ui/ash/login/webui_login_view.h"
 #include "chrome/browser/ui/webui/ash/login/error_screen_handler.h"
 #include "chrome/browser/ui/webui/ash/login/online_login_utils.h"
+#include "chromeos/ash/components/browser_delegate/browser_controller.h"
 #include "chromeos/ash/components/dbus/dbus_thread_manager.h"
 #include "chromeos/ash/components/dbus/device_management/install_attributes_util.h"
-#include "chromeos/ash/components/login/auth/public/user_context.h"
+#include "chromeos/ash/components/login/session/process_shutdown.h"
+#include "chromeos/ash/components/login/session/session_termination_manager.h"
 #include "chromeos/dbus/common/dbus_callback.h"
 #include "chromeos/dbus/tpm_manager/tpm_manager_client.h"
 #include "components/policy/core/common/cloud/cloud_policy_client.h"
 #include "components/policy/core/common/cloud/cloud_policy_constants.h"
-#include "components/user_manager/user_manager.h"
 #include "google_apis/gaia/gaia_auth_util.h"
 #include "services/network/public/cpp/shared_url_loader_factory.h"
 #include "ui/chromeos/devicetype_utils.h"
@@ -87,7 +85,6 @@ constexpr int64_t kMaxDelayMS = 8 * 60 * 1000;  // 8 minutes
 
 constexpr char kUserActionCancelTPMCheck[] = "cancel-tpm-check";
 constexpr char kUserActionSkipDialogConfirmation[] = "skip-confirmation";
-constexpr char kUserActionUsingSamlApi[] = "using-saml-api";
 
 // Max number of retries to check install attributes state.
 constexpr int kMaxInstallAttributesStateCheckRetries = 60;
@@ -137,12 +134,14 @@ EnrollmentScreen* EnrollmentScreen::Get(ScreenManager* manager) {
 }
 
 EnrollmentScreen::EnrollmentScreen(
+    PrefService* local_state,
     scoped_refptr<network::SharedURLLoaderFactory> shared_url_loader_factory,
-    const policy::BrowserPolicyConnectorAsh* browser_policy_connector_ash,
+    policy::BrowserPolicyConnectorAsh* browser_policy_connector_ash,
     base::WeakPtr<EnrollmentScreenView> view,
     ErrorScreen* error_screen,
     const ScreenExitCallback& exit_callback)
     : BaseScreen(EnrollmentScreenView::kScreenId, OobeScreenPriority::DEFAULT),
+      local_state_(CHECK_DEREF(local_state)),
       shared_url_loader_factory_(std::move(shared_url_loader_factory)),
       browser_policy_connector_ash_(CHECK_DEREF(browser_policy_connector_ash)),
       view_(std::move(view)),
@@ -171,9 +170,15 @@ EnrollmentScreen::EnrollmentScreen(
 
 EnrollmentScreen::~EnrollmentScreen() {
   scoped_network_observation_.Reset();
-  DCHECK(!enrollment_launcher_ || g_browser_process->IsShuttingDown() ||
-         ash::BrowserController::GetInstance()->IsTryingToQuit() ||
-         DBusThreadManager::Get()->IsUsingFakes());
+  const bool is_terminating =
+      IsProcessShuttingDown() ||
+      (ash::BrowserController::GetInstance() &&
+       ash::BrowserController::GetInstance()->IsTryingToQuit()) ||
+      (SessionTerminationManager::Get() &&
+       SessionTerminationManager::Get()->IsAppTerminating());
+  CHECK(!enrollment_launcher_ || is_terminating ||
+            DBusThreadManager::Get()->IsUsingFakes(),
+        base::NotFatalUntil::M161);
 }
 
 void EnrollmentScreen::SetEnrollmentConfig(
@@ -208,7 +213,7 @@ void EnrollmentScreen::SetConfig() {
   effective_config_ = prescribed_config_;
   if (current_auth_ == AUTH_OAUTH &&
       effective_config_.is_mode_with_manual_fallback()) {
-    effective_config_ = effective_config_.GetManualFallbackConfig();
+    effective_config_ = effective_config_.GetManualFallbackConfig().value();
   }
   // TODO(crbug.com/40805389): Logging as "WARNING" to make sure it's preserved
   // in the logs.
@@ -233,8 +238,10 @@ bool EnrollmentScreen::AdvanceToNextAuth() {
 
 void EnrollmentScreen::CreateEnrollmentLauncher() {
   if (!enrollment_launcher_) {
-    enrollment_launcher_ = EnrollmentLauncher::Create(this, effective_config_,
-                                                      enrolling_user_domain_);
+    enrollment_launcher_ = EnrollmentLauncher::Create(
+        &local_state_.get(), shared_url_loader_factory_,
+        &browser_policy_connector_ash_.get(), this, effective_config_,
+        enrolling_user_domain_);
   }
 }
 
@@ -248,13 +255,10 @@ void EnrollmentScreen::ClearAuth(base::OnceClosure callback) {
     return;
   }
 
-  const bool revoke_oauth2_tokens =
-      !(features::IsOobeAddUserDuringEnrollmentEnabled() &&
-        context()->timebound_user_context_holder);
   enrollment_launcher_->ClearAuth(
       base::BindOnce(&EnrollmentScreen::OnAuthCleared,
                      weak_ptr_factory_.GetWeakPtr(), std::move(callback)),
-      revoke_oauth2_tokens);
+      /*revoke_oauth2_tokens=*/true);
 }
 
 void EnrollmentScreen::OnAuthCleared(base::OnceClosure callback) {
@@ -263,7 +267,8 @@ void EnrollmentScreen::OnAuthCleared(base::OnceClosure callback) {
 }
 
 void EnrollmentScreen::ShowSkipEnrollmentDialogue() {
-  DCHECK(effective_config_.is_license_packaged_with_device);
+  CHECK(effective_config_.is_license_packaged_with_device,
+        base::NotFatalUntil::M161);
   if (view_) {
     view_->ShowSkipConfirmationDialog();
   }
@@ -300,7 +305,9 @@ void EnrollmentScreen::UpdateFlowType() {
     return;
   }
 
-  const bool cfm = policy::EnrollmentRequisitionManager::IsMeetDevice();
+  const bool cfm =
+      policy::EnrollmentRequisitionManager::IsMeetDevice(local_state_.get());
+  const bool is_squid = policy::EnrollmentRequisitionManager::IsSquidDevice();
   if (cfm) {
     view_->SetFlowType(EnrollmentScreenView::FlowType::kCFM);
     view_->SetGaiaButtonsType(EnrollmentScreenView::GaiaButtonsType::kDefault);
@@ -314,6 +321,10 @@ void EnrollmentScreen::UpdateFlowType() {
         WizardContext::EnrollmentPreference::kKiosk) {
       view_->SetGaiaButtonsType(
           EnrollmentScreenView::GaiaButtonsType::kKioskPreferred);
+    } else if (is_squid) {
+      // Use default Gaia buttons for squid devices to match cfm.
+      view_->SetGaiaButtonsType(
+          EnrollmentScreenView::GaiaButtonsType::kDefault);
     } else {
       view_->SetGaiaButtonsType(
           EnrollmentScreenView::GaiaButtonsType::kEnterprisePreferred);
@@ -507,9 +518,6 @@ void EnrollmentScreen::OnLoginDone(
   UMA(enrollment_failed_once_ ? policy::kMetricEnrollmentRestarted
                               : policy::kMetricEnrollmentStarted);
 
-  signin_artifacts_ = std::make_unique<login::OnlineSigninArtifacts>(
-      std::move(signin_artifacts));
-
   if (view_) {
     view_->ShowEnrollmentWorkingScreen();
   }
@@ -559,6 +567,10 @@ bool EnrollmentScreen::HandleAccelerator(LoginAcceleratorAction action) {
 }
 
 void EnrollmentScreen::OnCancel() {
+  if (is_hidden()) {
+    return;
+  }
+
   if (enrollment_succeeded_) {
     // Cancellation is the same to confirmation after the successful enrollment.
     OnConfirmationClosed();
@@ -597,7 +609,11 @@ void EnrollmentScreen::OnCancel() {
 }
 
 void EnrollmentScreen::OnConfirmationClosed() {
-  StartupUtils::MarkEulaAccepted();
+  if (is_hidden()) {
+    return;
+  }
+
+  StartupUtils::MarkEulaAccepted(local_state_.get());
 
   // TODO(crbug.com/40805389): Logging as "WARNING" to make sure it's preserved
   // in the logs.
@@ -667,8 +683,6 @@ void EnrollmentScreen::OnDeviceEnrolled() {
                                    ui::GetChromeOSDeviceName());
   }
 
-  MaybeStoreUserContextInWizardContext();
-
   enrollment_launcher_->GetDeviceAttributeUpdatePermission();
 
   tpm_updater_.Run();
@@ -678,7 +692,9 @@ void EnrollmentScreen::OnIdentifierEntered(const std::string& email) {
   auto callback = base::BindOnce(&EnrollmentScreen::OnAccountStatusFetched,
                                  base::Unretained(this), email);
   status_checker_.reset();
-  status_checker_ = std::make_unique<AccountStatusCheckFetcher>(email);
+  status_checker_ = std::make_unique<AccountStatusCheckFetcher>(
+      shared_url_loader_factory_,
+      browser_policy_connector_ash_->device_management_service(), email);
   status_checker_->Fetch(std::move(callback),
                          /*fetch_enrollment_nudge_policy=*/false);
 }
@@ -727,10 +743,12 @@ void EnrollmentScreen::OnDeviceAttributeUpdatePermission(bool granted) {
   // Show attribute prompt screen
   if (granted && !WizardController::skip_enrollment_prompts_for_testing()) {
     StartupUtils::MarkDeviceRegistered(
+        local_state_.get(),
         base::BindOnce(&EnrollmentScreen::ShowAttributePromptScreen,
                        weak_ptr_factory_.GetWeakPtr()));
   } else {
     StartupUtils::MarkDeviceRegistered(
+        local_state_.get(),
         base::BindOnce(&EnrollmentScreen::ShowEnrollmentStatusOnSuccess,
                        weak_ptr_factory_.GetWeakPtr()));
   }
@@ -739,13 +757,12 @@ void EnrollmentScreen::OnDeviceAttributeUpdatePermission(bool granted) {
 void EnrollmentScreen::OnDeviceAttributeUploadCompleted(bool success) {
   if (success) {
     // If the device attributes have been successfully uploaded, fetch policy.
-    browser_policy_connector_ash_->GetDeviceCloudPolicyManager()
-        ->core()
-        ->RefreshSoon(policy::PolicyFetchReason::kDeviceEnrollment);
-    if (view_) {
-      view_->ShowEnrollmentStatus(policy::EnrollmentStatus::ForEnrollmentCode(
-          policy::EnrollmentStatus::Code::kSuccess));
+    if (auto* policy_manager =
+            browser_policy_connector_ash_->GetDeviceCloudPolicyManager()) {
+      policy_manager->core()->RefreshSoon(
+          policy::PolicyFetchReason::kDeviceEnrollment);
     }
+    ShowEnrollmentStatusOnSuccess();
   } else if (view_) {
     view_->ShowEnrollmentStatus(policy::EnrollmentStatus::ForEnrollmentCode(
         policy::EnrollmentStatus::Code::kAttributeUpdateFailed));
@@ -776,13 +793,16 @@ void EnrollmentScreen::ShowAttributePromptScreen() {
     }
   }
 
-  policy::CloudPolicyStore* store = policy_manager->core()->store();
+  if (policy_manager) {
+    policy::CloudPolicyStore* store = policy_manager->core()->store();
 
-  const enterprise_management::PolicyData* policy = store->policy();
+    const enterprise_management::PolicyData* policy =
+        store ? store->policy() : nullptr;
 
-  if (policy) {
-    asset_id = policy->annotated_asset_id();
-    location = policy->annotated_location();
+    if (policy) {
+      asset_id = policy->annotated_asset_id();
+      location = policy->annotated_location();
+    }
   }
 
   if (!context()->configuration.empty()) {
@@ -853,10 +873,6 @@ void EnrollmentScreen::OnUserAction(const base::ListValue& args) {
     OnCancel();
     return;
   }
-  if (action_id == kUserActionUsingSamlApi) {
-    using_saml_api_ = true;
-    return;
-  }
   BaseScreen::OnUserAction(args);
 }
 
@@ -900,6 +916,8 @@ void EnrollmentScreen::SetNetworkStateForTesting(const NetworkState* state) {
 // should be refactored in the future.
 void EnrollmentScreen::UpdateStateInternal(NetworkError::ErrorReason reason,
                                            bool force_update) {
+  CHECK_NE(reason, NetworkError::ERROR_REASON_FRAME_ERROR);
+
   if (!force_update && !IsOnEnrollmentScreen() &&
       !IsEnrollmentScreenHiddenByError()) {
     return;
@@ -913,7 +931,6 @@ void EnrollmentScreen::UpdateStateInternal(NetworkError::ErrorReason reason,
   const bool is_online = (state == NetworkStateInformer::ONLINE);
   const bool is_behind_captive_portal =
       (state == NetworkStateInformer::CAPTIVE_PORTAL);
-  const bool is_frame_error = reason == NetworkError::ERROR_REASON_FRAME_ERROR;
 
   LOG(WARNING) << "EnrollmentScreen::UpdateStateInternal(): "
                << "state=" << state << ", "
@@ -923,27 +940,21 @@ void EnrollmentScreen::UpdateStateInternal(NetworkError::ErrorReason reason,
     error_screen_->HideCaptivePortal();
   }
 
-  if (is_frame_error) {
-    LOG(WARNING) << "Retry page load";
-    // TODO(rsorokin): Too many consecutive reloads.
-    view_->ReloadSigninScreen();
-  }
-
-  if (!is_online || is_frame_error) {
-    SetupAndShowOfflineMessage(state, reason);
-  } else {
+  if (is_online) {
     HideOfflineMessage(state, reason);
+  } else {
+    SetupAndShowOfflineMessage(state, reason);
   }
 }
 
 void EnrollmentScreen::SetupAndShowOfflineMessage(
     NetworkStateInformer::State state,
     NetworkError::ErrorReason reason) {
+  CHECK_NE(reason, NetworkError::ERROR_REASON_FRAME_ERROR);
   const std::string network_path = network_state_informer_->network_path();
   const bool is_behind_captive_portal =
       state == NetworkStateInformer::CAPTIVE_PORTAL;
   const bool is_proxy_error = NetworkStateInformer::IsProxyError(state, reason);
-  const bool is_frame_error = reason == NetworkError::ERROR_REASON_FRAME_ERROR;
 
   if (is_proxy_error) {
     error_screen_->SetErrorState(NetworkError::ERROR_STATE_PROXY,
@@ -961,11 +972,6 @@ void EnrollmentScreen::SetupAndShowOfflineMessage(
         NetworkStateInformer::GetNetworkName(network_path);
     error_screen_->SetErrorState(NetworkError::ERROR_STATE_PORTAL,
                                  network_name);
-  } else if (is_frame_error) {
-    // TODO(b/249996052): Clean up dead code, this method is never called with
-    // `NetworkError::ERROR_REASON_FRAME_ERROR`.
-    error_screen_->SetErrorState(NetworkError::ERROR_STATE_LOADING_TIMEOUT,
-                                 std::string());
   } else {
     error_screen_->SetErrorState(NetworkError::ERROR_STATE_OFFLINE,
                                  std::string());
@@ -988,48 +994,6 @@ void EnrollmentScreen::HideOfflineMessage(NetworkStateInformer::State state,
     error_screen_->Hide();
   }
   histogram_helper_.OnErrorHide();
-}
-
-void EnrollmentScreen::MaybeStoreUserContextInWizardContext() {
-  if (!features::IsOobeAddUserDuringEnrollmentEnabled() ||
-      effective_config_.mode != policy::EnrollmentConfig::MODE_MANUAL) {
-    return;
-  }
-  // Technically this should be an invariant, but this feature is not crucial
-  // and allows for an easy fallback to the normal flow. Because of this we use
-  // soft checks in case of unforeseen flows that would cause a crash otherwise.
-  if (!signin_artifacts_ || !enrollment_launcher_ || !enrollment_succeeded_) {
-    return;
-  }
-
-  const AccountId account_id = AccountId::FromNonCanonicalEmail(
-      signin_artifacts_->email, signin_artifacts_->gaia_id,
-      AccountType::GOOGLE);
-  std::unique_ptr<UserContext> user_context =
-      login::BuildUserContextForGaiaSignIn(
-          /*user_type=*/user_manager::UserType::kRegular,
-          /*account_id=*/account_id,
-          /*using_saml=*/signin_artifacts_->using_saml,
-          /*using_saml_api=*/using_saml_api_,
-          /*password=*/signin_artifacts_->password.value_or(""),
-          /*password_attributes=*/SamlPasswordAttributes(),
-          /*sync_trusted_vault_keys=*/std::nullopt,
-          /*challenge_response_key=*/std::nullopt);
-  user_context->SetRefreshToken(enrollment_launcher_->GetOAuth2RefreshToken());
-
-  signin_artifacts_.reset();
-
-  CHECK(LoginDisplayHost::default_host());
-  WizardContext* wizard_context =
-      LoginDisplayHost::default_host()->GetWizardContext();
-  CHECK(wizard_context);
-  // Make sure we aren't overwriting any existing information.
-  CHECK(!wizard_context->user_context);
-  wizard_context->timebound_user_context_holder =
-      std::make_unique<TimeboundUserContextHolder>(shared_url_loader_factory_,
-                                                   std::move(user_context));
-
-  return;
 }
 
 }  // namespace ash

@@ -133,6 +133,18 @@ auto RespondWith(Args&&... args) {
   };
 }
 
+// Respond with the error that libdbus generates when a method call times out.
+void RespondWithNoReply(const std::string& interface,
+                        const std::string& method_name,
+                        const ArgsVector&,
+                        dbus::ObjectProxy::ResponseOrErrorCallback* callback) {
+  dbus::MethodCall method_call(interface, method_name);
+  method_call.SetSerial(1);
+  auto error = dbus::ErrorResponse::FromMethodCall(
+      &method_call, DBUS_ERROR_NO_REPLY, "Did not receive a reply.");
+  std::move(*callback).Run(nullptr, error.get());
+}
+
 auto RespondWithTrue(const std::string&,
                      const std::string&,
                      const ArgsVector&,
@@ -196,6 +208,7 @@ class MockObjectProxyWithTypedCalls : public dbus::MockObjectProxy {
   void CallMethodWithErrorResponse(dbus::MethodCall* method_call,
                                    int timeout_ms,
                                    ResponseOrErrorCallback callback) override {
+    timeouts_ms[method_call->GetMember()] = timeout_ms;
     dbus::MessageReader reader(method_call);
     auto args = ReadDbusMessage(reader);
     Call(method_call->GetInterface(), method_call->GetMember(), std::move(args),
@@ -215,6 +228,9 @@ class MockObjectProxyWithTypedCalls : public dbus::MockObjectProxy {
                const std::string& method_name,
                const ArgsVector& args,
                dbus::ObjectProxy::ResponseCallback* callback));
+
+  // Timeout of the last call to each method, by method name.
+  std::map<std::string, int> timeouts_ms;
 
  protected:
   ~MockObjectProxyWithTypedCalls() override = default;
@@ -248,13 +264,6 @@ TEST(FreedesktopSecretKeyProviderTest, BasicHappyPath) {
               GetObjectProxy(FreedesktopSecretKeyProvider::kSecretServiceName,
                              dbus::ObjectPath(kCollectionPath)))
       .WillRepeatedly(Return(mock_collection_proxy.get()));
-  auto mock_item_proxy = base::MakeRefCounted<MockObjectProxyWithTypedCalls>(
-      mock_bus.get(), FreedesktopSecretKeyProvider::kSecretServiceName,
-      dbus::ObjectPath(kItemPath));
-  EXPECT_CALL(*mock_bus,
-              GetObjectProxy(FreedesktopSecretKeyProvider::kSecretServiceName,
-                             dbus::ObjectPath(kItemPath)))
-      .WillRepeatedly(Return(mock_item_proxy.get()));
   auto mock_session_proxy = base::MakeRefCounted<MockObjectProxyWithTypedCalls>(
       mock_bus.get(), FreedesktopSecretKeyProvider::kSecretServiceName,
       dbus::ObjectPath(kSessionPath));
@@ -322,17 +331,35 @@ TEST(FreedesktopSecretKeyProviderTest, BasicHappyPath) {
       .WillOnce(RespondWith(
           std::vector<dbus::ObjectPath>{dbus::ObjectPath(kItemPath)}));
 
-  // GetSecret
+  // Unlock(item)
+  EXPECT_CALL(
+      *mock_service_proxy,
+      Call(
+          FreedesktopSecretKeyProvider::kSecretServiceInterface,
+          FreedesktopSecretKeyProvider::kMethodUnlock,
+          MatchArgs(std::vector<dbus::ObjectPath>{dbus::ObjectPath(kItemPath)}),
+          _))
+      .WillOnce(RespondWith(
+          std::vector<dbus::ObjectPath>{dbus::ObjectPath(kItemPath)},
+          dbus::ObjectPath("/")));
+
+  // GetSecrets
   auto fake_secret_span = base::as_byte_span(kFakeSecret);
-  EXPECT_CALL(*mock_item_proxy,
-              Call(FreedesktopSecretKeyProvider::kSecretItemInterface,
-                   FreedesktopSecretKeyProvider::kMethodGetSecret,
-                   MatchArgs(dbus::ObjectPath(kSessionPath)), _))
-      .WillOnce(RespondWith(std::make_tuple(
-          dbus::ObjectPath(kSessionPath), std::vector<uint8_t>(),
-          std::vector<uint8_t>(fake_secret_span.begin(),
-                               fake_secret_span.end()),
-          std::string(FreedesktopSecretKeyProvider::kMimePlain))));
+  std::map<dbus::ObjectPath, std::tuple<dbus::ObjectPath, std::vector<uint8_t>,
+                                        std::vector<uint8_t>, std::string>>
+      secrets;
+  secrets[dbus::ObjectPath(kItemPath)] = std::make_tuple(
+      dbus::ObjectPath(kSessionPath), std::vector<uint8_t>(),
+      std::vector<uint8_t>(fake_secret_span.begin(), fake_secret_span.end()),
+      std::string(FreedesktopSecretKeyProvider::kMimePlain));
+  EXPECT_CALL(
+      *mock_service_proxy,
+      Call(FreedesktopSecretKeyProvider::kSecretServiceInterface,
+           FreedesktopSecretKeyProvider::kMethodGetSecrets,
+           MatchArgs(std::vector<dbus::ObjectPath>{dbus::ObjectPath(kItemPath)},
+                     dbus::ObjectPath(kSessionPath)),
+           _))
+      .WillOnce(RespondWith(secrets));
 
   // Close
   EXPECT_CALL(*mock_session_proxy,
@@ -414,13 +441,6 @@ TEST(FreedesktopSecretKeyProviderTest,
               GetObjectProxy(FreedesktopSecretKeyProvider::kSecretServiceName,
                              dbus::ObjectPath(kCollectionPath)))
       .WillRepeatedly(Return(mock_collection_proxy.get()));
-  auto mock_item_proxy = base::MakeRefCounted<MockObjectProxyWithTypedCalls>(
-      mock_bus.get(), FreedesktopSecretKeyProvider::kSecretServiceName,
-      dbus::ObjectPath(kItemPath));
-  EXPECT_CALL(*mock_bus,
-              GetObjectProxy(FreedesktopSecretKeyProvider::kSecretServiceName,
-                             dbus::ObjectPath(kItemPath)))
-      .WillRepeatedly(Return(mock_item_proxy.get()));
 
   // NameHasOwner for Secret Service
   EXPECT_CALL(
@@ -558,6 +578,183 @@ TEST(FreedesktopSecretKeyProviderTest,
         key = std::move(returned_key.value());
       }));
 
+  EXPECT_EQ(tag, "v11");
+  EXPECT_TRUE(key.has_value());
+}
+
+TEST(FreedesktopSecretKeyProviderTest, SearchItemsWithItemUnlockPrompt) {
+  auto mock_bus = base::MakeRefCounted<dbus::MockBus>(dbus::Bus::Options());
+
+  EXPECT_CALL(*mock_bus, AssertOnOriginThread()).WillRepeatedly([] {});
+
+  const dbus::ObjectPath item_unlock_prompt_path(
+      "/org/freedesktop/secrets/prompt/item_unlock_prompt");
+
+  // Initialize object proxies
+  auto mock_dbus_proxy = base::MakeRefCounted<MockObjectProxyWithTypedCalls>(
+      mock_bus.get(), DBUS_SERVICE_DBUS, dbus::ObjectPath(DBUS_PATH_DBUS));
+  EXPECT_CALL(*mock_bus, GetObjectProxy(DBUS_SERVICE_DBUS,
+                                        dbus::ObjectPath(DBUS_PATH_DBUS)))
+      .WillRepeatedly(Return(mock_dbus_proxy.get()));
+  auto mock_service_proxy = base::MakeRefCounted<MockObjectProxyWithTypedCalls>(
+      mock_bus.get(), FreedesktopSecretKeyProvider::kSecretServiceName,
+      dbus::ObjectPath(FreedesktopSecretKeyProvider::kSecretServicePath));
+  EXPECT_CALL(
+      *mock_bus,
+      GetObjectProxy(
+          FreedesktopSecretKeyProvider::kSecretServiceName,
+          dbus::ObjectPath(FreedesktopSecretKeyProvider::kSecretServicePath)))
+      .WillRepeatedly(Return(mock_service_proxy.get()));
+  auto mock_collection_proxy =
+      base::MakeRefCounted<MockObjectProxyWithTypedCalls>(
+          mock_bus.get(), FreedesktopSecretKeyProvider::kSecretServiceName,
+          dbus::ObjectPath(kCollectionPath));
+  EXPECT_CALL(*mock_bus,
+              GetObjectProxy(FreedesktopSecretKeyProvider::kSecretServiceName,
+                             dbus::ObjectPath(kCollectionPath)))
+      .WillRepeatedly(Return(mock_collection_proxy.get()));
+  auto mock_session_proxy = base::MakeRefCounted<MockObjectProxyWithTypedCalls>(
+      mock_bus.get(), FreedesktopSecretKeyProvider::kSecretServiceName,
+      dbus::ObjectPath(kSessionPath));
+  EXPECT_CALL(*mock_bus,
+              GetObjectProxy(FreedesktopSecretKeyProvider::kSecretServiceName,
+                             dbus::ObjectPath(kSessionPath)))
+      .WillRepeatedly(Return(mock_session_proxy.get()));
+  auto mock_item_unlock_prompt_proxy =
+      base::MakeRefCounted<MockObjectProxyWithTypedCalls>(
+          mock_bus.get(), FreedesktopSecretKeyProvider::kSecretServiceName,
+          item_unlock_prompt_path);
+  EXPECT_CALL(*mock_bus,
+              GetObjectProxy(FreedesktopSecretKeyProvider::kSecretServiceName,
+                             item_unlock_prompt_path))
+      .WillRepeatedly(Return(mock_item_unlock_prompt_proxy.get()));
+
+  // NameHasOwner for Secret Service
+  EXPECT_CALL(
+      *mock_dbus_proxy,
+      CallWithoutError(
+          DBUS_INTERFACE_DBUS, "NameHasOwner",
+          MatchArgs(FreedesktopSecretKeyProvider::kSecretServiceName), _))
+      .WillOnce(RespondWithTrue);
+
+  // ReadAlias("default")
+  EXPECT_CALL(*mock_service_proxy,
+              Call(FreedesktopSecretKeyProvider::kSecretServiceInterface,
+                   FreedesktopSecretKeyProvider::kMethodReadAlias,
+                   MatchArgs(FreedesktopSecretKeyProvider::kDefaultAlias), _))
+      .WillOnce(RespondWith(dbus::ObjectPath(kCollectionPath)));
+
+  // Get(Label)
+  EXPECT_CALL(
+      *mock_collection_proxy,
+      Call(FreedesktopSecretKeyProvider::kPropertiesInterface,
+           FreedesktopSecretKeyProvider::kMethodGet,
+           MatchArgs(FreedesktopSecretKeyProvider::kSecretCollectionInterface,
+                     FreedesktopSecretKeyProvider::kLabelProperty),
+           _))
+      .WillOnce(RespondWith(dbus_utils::Variant::Wrap<"s">(
+          FreedesktopSecretKeyProvider::kDefaultCollectionLabel)));
+
+  // Unlock(default_collection)
+  EXPECT_CALL(*mock_service_proxy,
+              Call(FreedesktopSecretKeyProvider::kSecretServiceInterface,
+                   FreedesktopSecretKeyProvider::kMethodUnlock,
+                   MatchArgs(std::vector<dbus::ObjectPath>{
+                       dbus::ObjectPath(kCollectionPath)}),
+                   _))
+      .WillOnce(RespondWith(
+          std::vector<dbus::ObjectPath>{dbus::ObjectPath(kCollectionPath)},
+          dbus::ObjectPath("/")));
+
+  // OpenSession
+  EXPECT_CALL(*mock_service_proxy,
+              Call(FreedesktopSecretKeyProvider::kSecretServiceInterface,
+                   FreedesktopSecretKeyProvider::kMethodOpenSession,
+                   MatchArgs(FreedesktopSecretKeyProvider::kAlgorithmPlain,
+                             dbus_utils::Variant::Wrap<"s">(
+                                 FreedesktopSecretKeyProvider::kInputPlain)),
+                   _))
+      .WillOnce(RespondWith(dbus_utils::Variant::Wrap<"s">(""),
+                            dbus::ObjectPath(kSessionPath)));
+
+  // SearchItems
+  std::map<std::string, std::string> attributes;
+  attributes[FreedesktopSecretKeyProvider::kApplicationAttributeKey] =
+      FreedesktopSecretKeyProvider::kAppName;
+  EXPECT_CALL(*mock_collection_proxy,
+              Call(FreedesktopSecretKeyProvider::kSecretCollectionInterface,
+                   FreedesktopSecretKeyProvider::kMethodSearchItems,
+                   MatchArgs(std::move(attributes)), _))
+      .WillOnce(RespondWith(
+          std::vector<dbus::ObjectPath>{dbus::ObjectPath(kItemPath)}));
+
+  // Unlock(item) returns a prompt
+  EXPECT_CALL(
+      *mock_service_proxy,
+      Call(
+          FreedesktopSecretKeyProvider::kSecretServiceInterface,
+          FreedesktopSecretKeyProvider::kMethodUnlock,
+          MatchArgs(std::vector<dbus::ObjectPath>{dbus::ObjectPath(kItemPath)}),
+          _))
+      .WillOnce(RespondWith(std::vector<dbus::ObjectPath>(),
+                            item_unlock_prompt_path));
+
+  EXPECT_CALL(*mock_item_unlock_prompt_proxy,
+              Call(FreedesktopSecretKeyProvider::kSecretPromptInterface,
+                   FreedesktopSecretKeyProvider::kMethodPrompt, _, _))
+      .WillOnce(RespondWith());
+
+  EXPECT_CALL(*mock_item_unlock_prompt_proxy, ConnectToSignal(_, _, _, _))
+      .WillOnce([](const std::string& interface_name,
+                   const std::string& signal_name,
+                   dbus::ObjectProxy::SignalCallback signal_callback,
+                   dbus::ObjectProxy::OnConnectedCallback on_connected) {
+        std::move(on_connected).Run(interface_name, signal_name, true);
+
+        auto signal = dbus::Signal(interface_name, signal_name);
+        dbus::MessageWriter writer(&signal);
+        dbus_utils::WriteValue(writer, false);
+        dbus_utils::WriteValue(
+            writer,
+            dbus_utils::Variant::Wrap<"ao">(
+                std::vector<dbus::ObjectPath>{dbus::ObjectPath(kItemPath)}));
+        signal_callback.Run(&signal);
+      });
+
+  // GetSecrets
+  auto fake_secret_span = base::as_byte_span(kFakeSecret);
+  std::map<dbus::ObjectPath, std::tuple<dbus::ObjectPath, std::vector<uint8_t>,
+                                        std::vector<uint8_t>, std::string>>
+      secrets;
+  secrets[dbus::ObjectPath(kItemPath)] = std::make_tuple(
+      dbus::ObjectPath(kSessionPath), std::vector<uint8_t>(),
+      std::vector<uint8_t>(fake_secret_span.begin(), fake_secret_span.end()),
+      std::string(FreedesktopSecretKeyProvider::kMimePlain));
+  EXPECT_CALL(
+      *mock_service_proxy,
+      Call(FreedesktopSecretKeyProvider::kSecretServiceInterface,
+           FreedesktopSecretKeyProvider::kMethodGetSecrets,
+           MatchArgs(std::vector<dbus::ObjectPath>{dbus::ObjectPath(kItemPath)},
+                     dbus::ObjectPath(kSessionPath)),
+           _))
+      .WillOnce(RespondWith(secrets));
+
+  // Close
+  EXPECT_CALL(*mock_session_proxy,
+              Call(FreedesktopSecretKeyProvider::kSecretSessionInterface,
+                   FreedesktopSecretKeyProvider::kMethodClose, MatchArgs(), _))
+      .WillOnce(RespondWith());
+
+  FreedesktopSecretKeyProvider provider("gnome-libsecret", kProductName,
+                                        mock_bus);
+  std::string tag;
+  std::optional<Encryptor::Key> key;
+  provider.GetKey(base::BindLambdaForTesting(
+      [&](const std::string& returned_tag,
+          base::expected<Encryptor::Key, KeyProvider::KeyError> returned_key) {
+        tag = returned_tag;
+        key = std::move(returned_key.value());
+      }));
   EXPECT_EQ(tag, "v11");
   EXPECT_TRUE(key.has_value());
 }
@@ -809,6 +1006,173 @@ TEST(FreedesktopSecretKeyProviderTest, KWalletCreateFolderAndPassword) {
 
   EXPECT_EQ(tag, "v11");
   EXPECT_TRUE(key.has_value());
+}
+
+namespace {
+
+// Runs `provider.GetKey()` and returns the result, which must be available
+// synchronously.
+std::optional<base::expected<Encryptor::Key, KeyProvider::KeyError>> GetKeySync(
+    FreedesktopSecretKeyProvider& provider) {
+  std::optional<base::expected<Encryptor::Key, KeyProvider::KeyError>> result;
+  provider.GetKey(base::BindLambdaForTesting(
+      [&](const std::string& tag,
+          base::expected<Encryptor::Key, KeyProvider::KeyError> key) {
+        EXPECT_EQ(tag, "v11");
+        result = std::move(key);
+      }));
+  return result;
+}
+
+}  // namespace
+
+// A Secret Service that doesn't reply makes the key temporarily unavailable
+// rather than blocking for the D-Bus default timeout.
+TEST(FreedesktopSecretKeyProviderTest, ReadAliasNoReplyIsTemporary) {
+  auto mock_bus = base::MakeRefCounted<dbus::MockBus>(dbus::Bus::Options());
+  auto mock_dbus_proxy = base::MakeRefCounted<MockObjectProxyWithTypedCalls>(
+      mock_bus.get(), DBUS_SERVICE_DBUS, dbus::ObjectPath(DBUS_PATH_DBUS));
+  EXPECT_CALL(*mock_bus, GetObjectProxy(DBUS_SERVICE_DBUS,
+                                        dbus::ObjectPath(DBUS_PATH_DBUS)))
+      .WillRepeatedly(Return(mock_dbus_proxy.get()));
+  auto mock_service_proxy = base::MakeRefCounted<MockObjectProxyWithTypedCalls>(
+      mock_bus.get(), FreedesktopSecretKeyProvider::kSecretServiceName,
+      dbus::ObjectPath(FreedesktopSecretKeyProvider::kSecretServicePath));
+  EXPECT_CALL(
+      *mock_bus,
+      GetObjectProxy(
+          FreedesktopSecretKeyProvider::kSecretServiceName,
+          dbus::ObjectPath(FreedesktopSecretKeyProvider::kSecretServicePath)))
+      .WillRepeatedly(Return(mock_service_proxy.get()));
+
+  EXPECT_CALL(
+      *mock_dbus_proxy,
+      CallWithoutError(
+          DBUS_INTERFACE_DBUS, "NameHasOwner",
+          MatchArgs(FreedesktopSecretKeyProvider::kSecretServiceName), _))
+      .WillOnce(RespondWithTrue);
+  EXPECT_CALL(*mock_service_proxy,
+              Call(FreedesktopSecretKeyProvider::kSecretServiceInterface,
+                   FreedesktopSecretKeyProvider::kMethodReadAlias,
+                   MatchArgs(FreedesktopSecretKeyProvider::kDefaultAlias), _))
+      .WillOnce(RespondWithNoReply);
+
+  FreedesktopSecretKeyProvider provider("gnome-libsecret", kProductName,
+                                        mock_bus);
+  auto result = GetKeySync(provider);
+  ASSERT_TRUE(result.has_value());
+  ASSERT_FALSE(result->has_value());
+  EXPECT_EQ(result->error(), KeyProvider::KeyError::kTemporarilyUnavailable);
+  EXPECT_EQ(mock_service_proxy
+                ->timeouts_ms[FreedesktopSecretKeyProvider::kMethodReadAlias],
+            FreedesktopSecretKeyProvider::kMethodCallTimeout.InMilliseconds());
+}
+
+// The Unlock method call itself is bounded by a timeout. Waiting for the
+// user to respond to the unlock prompt is not (see
+// CreateCollectionAndItemWithUnlockPrompt).
+TEST(FreedesktopSecretKeyProviderTest, UnlockNoReplyIsTemporary) {
+  auto mock_bus = base::MakeRefCounted<dbus::MockBus>(dbus::Bus::Options());
+  auto mock_dbus_proxy = base::MakeRefCounted<MockObjectProxyWithTypedCalls>(
+      mock_bus.get(), DBUS_SERVICE_DBUS, dbus::ObjectPath(DBUS_PATH_DBUS));
+  EXPECT_CALL(*mock_bus, GetObjectProxy(DBUS_SERVICE_DBUS,
+                                        dbus::ObjectPath(DBUS_PATH_DBUS)))
+      .WillRepeatedly(Return(mock_dbus_proxy.get()));
+  auto mock_service_proxy = base::MakeRefCounted<MockObjectProxyWithTypedCalls>(
+      mock_bus.get(), FreedesktopSecretKeyProvider::kSecretServiceName,
+      dbus::ObjectPath(FreedesktopSecretKeyProvider::kSecretServicePath));
+  EXPECT_CALL(
+      *mock_bus,
+      GetObjectProxy(
+          FreedesktopSecretKeyProvider::kSecretServiceName,
+          dbus::ObjectPath(FreedesktopSecretKeyProvider::kSecretServicePath)))
+      .WillRepeatedly(Return(mock_service_proxy.get()));
+  auto mock_collection_proxy =
+      base::MakeRefCounted<MockObjectProxyWithTypedCalls>(
+          mock_bus.get(), FreedesktopSecretKeyProvider::kSecretServiceName,
+          dbus::ObjectPath(kCollectionPath));
+  EXPECT_CALL(*mock_bus,
+              GetObjectProxy(FreedesktopSecretKeyProvider::kSecretServiceName,
+                             dbus::ObjectPath(kCollectionPath)))
+      .WillRepeatedly(Return(mock_collection_proxy.get()));
+
+  EXPECT_CALL(
+      *mock_dbus_proxy,
+      CallWithoutError(
+          DBUS_INTERFACE_DBUS, "NameHasOwner",
+          MatchArgs(FreedesktopSecretKeyProvider::kSecretServiceName), _))
+      .WillOnce(RespondWithTrue);
+  EXPECT_CALL(*mock_service_proxy,
+              Call(FreedesktopSecretKeyProvider::kSecretServiceInterface,
+                   FreedesktopSecretKeyProvider::kMethodReadAlias,
+                   MatchArgs(FreedesktopSecretKeyProvider::kDefaultAlias), _))
+      .WillOnce(RespondWith(dbus::ObjectPath(kCollectionPath)));
+  EXPECT_CALL(
+      *mock_collection_proxy,
+      Call(FreedesktopSecretKeyProvider::kPropertiesInterface,
+           FreedesktopSecretKeyProvider::kMethodGet,
+           MatchArgs(FreedesktopSecretKeyProvider::kSecretCollectionInterface,
+                     FreedesktopSecretKeyProvider::kLabelProperty),
+           _))
+      .WillOnce(RespondWith(dbus_utils::Variant::Wrap<"s">(
+          FreedesktopSecretKeyProvider::kDefaultCollectionLabel)));
+  EXPECT_CALL(*mock_service_proxy,
+              Call(FreedesktopSecretKeyProvider::kSecretServiceInterface,
+                   FreedesktopSecretKeyProvider::kMethodUnlock,
+                   MatchArgs(std::vector<dbus::ObjectPath>{
+                       dbus::ObjectPath(kCollectionPath)}),
+                   _))
+      .WillOnce(RespondWithNoReply);
+
+  FreedesktopSecretKeyProvider provider("gnome-libsecret", kProductName,
+                                        mock_bus);
+  auto result = GetKeySync(provider);
+  ASSERT_TRUE(result.has_value());
+  ASSERT_FALSE(result->has_value());
+  EXPECT_EQ(result->error(), KeyProvider::KeyError::kTemporarilyUnavailable);
+  EXPECT_EQ(mock_service_proxy
+                ->timeouts_ms[FreedesktopSecretKeyProvider::kMethodUnlock],
+            FreedesktopSecretKeyProvider::kMethodCallTimeout.InMilliseconds());
+}
+
+TEST(FreedesktopSecretKeyProviderTest, KWalletNoReplyIsTemporary) {
+  auto mock_bus = base::MakeRefCounted<dbus::MockBus>(dbus::Bus::Options());
+  auto mock_dbus_proxy = base::MakeRefCounted<MockObjectProxyWithTypedCalls>(
+      mock_bus.get(), DBUS_SERVICE_DBUS, dbus::ObjectPath(DBUS_PATH_DBUS));
+  EXPECT_CALL(*mock_bus, GetObjectProxy(DBUS_SERVICE_DBUS,
+                                        dbus::ObjectPath(DBUS_PATH_DBUS)))
+      .WillRepeatedly(Return(mock_dbus_proxy.get()));
+  auto mock_kwallet5_proxy =
+      base::MakeRefCounted<MockObjectProxyWithTypedCalls>(
+          mock_bus.get(), FreedesktopSecretKeyProvider::kKWalletD5Service,
+          dbus::ObjectPath(FreedesktopSecretKeyProvider::kKWalletD5Path));
+  EXPECT_CALL(*mock_bus,
+              GetObjectProxy(FreedesktopSecretKeyProvider::kKWalletD5Service,
+                             dbus::ObjectPath(
+                                 FreedesktopSecretKeyProvider::kKWalletD5Path)))
+      .WillRepeatedly(Return(mock_kwallet5_proxy.get()));
+
+  EXPECT_CALL(
+      *mock_dbus_proxy,
+      CallWithoutError(
+          DBUS_INTERFACE_DBUS, "NameHasOwner",
+          MatchArgs(FreedesktopSecretKeyProvider::kKWalletD5Service), _))
+      .WillOnce(RespondWithTrue);
+  EXPECT_CALL(*mock_kwallet5_proxy,
+              Call(FreedesktopSecretKeyProvider::kKWalletInterface,
+                   FreedesktopSecretKeyProvider::kKWalletMethodIsEnabled,
+                   MatchArgs(), _))
+      .WillOnce(RespondWithNoReply);
+
+  FreedesktopSecretKeyProvider provider("kwallet5", kProductName, mock_bus);
+  auto result = GetKeySync(provider);
+  ASSERT_TRUE(result.has_value());
+  ASSERT_FALSE(result->has_value());
+  EXPECT_EQ(result->error(), KeyProvider::KeyError::kTemporarilyUnavailable);
+  EXPECT_EQ(
+      mock_kwallet5_proxy
+          ->timeouts_ms[FreedesktopSecretKeyProvider::kKWalletMethodIsEnabled],
+      FreedesktopSecretKeyProvider::kMethodCallTimeout.InMilliseconds());
 }
 
 }  // namespace os_crypt_async

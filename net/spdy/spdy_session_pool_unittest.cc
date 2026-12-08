@@ -14,6 +14,7 @@
 #include "base/memory/raw_ptr.h"
 #include "base/memory/ref_counted.h"
 #include "base/run_loop.h"
+#include "base/task/sequenced_task_runner.h"
 #include "base/test/bind.h"
 #include "base/test/metrics/histogram_tester.h"
 #include "base/test/scoped_feature_list.h"
@@ -21,6 +22,9 @@
 #include "base/trace_event/process_memory_dump.h"
 #include "base/trace_event/trace_event.h"
 #include "build/build_config.h"
+#include "build/buildflag.h"
+#include "net/base/features.h"
+#include "net/base/network_handle.h"
 #include "net/base/proxy_string_util.h"
 #include "net/base/session_usage.h"
 #include "net/base/test_completion_callback.h"
@@ -30,6 +34,7 @@
 #include "net/http/http_network_session.h"
 #include "net/log/net_log_with_source.h"
 #include "net/log/test_net_log.h"
+#include "net/net_buildflags.h"
 #include "net/socket/client_socket_handle.h"
 #include "net/socket/socket_tag.h"
 #include "net/socket/socket_test_util.h"
@@ -242,7 +247,8 @@ TEST_F(SpdySessionPoolTest, CloseCurrentSessions) {
       test_host_port_pair, PRIVACY_MODE_DISABLED, ProxyChain::Direct(),
       SessionUsage::kDestination, SocketTag(), NetworkAnonymizationKey(),
       SecureDnsPolicy::kAllow,
-      /*disable_cert_verification_network_fetches=*/false);
+      /*disable_cert_verification_network_fetches=*/false,
+      handles::kInvalidNetworkHandle);
 
   MockConnect connect_data(SYNCHRONOUS, OK);
   MockRead reads[] = {
@@ -305,7 +311,8 @@ TEST_F(SpdySessionPoolTest, CloseCurrentIdleSessions) {
                       ProxyChain::Direct(), SessionUsage::kDestination,
                       SocketTag(), NetworkAnonymizationKey(),
                       SecureDnsPolicy::kAllow,
-                      /*disable_cert_verification_network_fetches=*/false);
+                      /*disable_cert_verification_network_fetches=*/false,
+                      handles::kInvalidNetworkHandle);
   base::WeakPtr<SpdySession> session1 =
       CreateSpdySession(http_session_.get(), key1, NetLogWithSource());
   base::WeakPtr<SpdyStream> spdy_stream1 = CreateStreamSynchronously(
@@ -321,7 +328,8 @@ TEST_F(SpdySessionPoolTest, CloseCurrentIdleSessions) {
                       ProxyChain::Direct(), SessionUsage::kDestination,
                       SocketTag(), NetworkAnonymizationKey(),
                       SecureDnsPolicy::kAllow,
-                      /*disable_cert_verification_network_fetches=*/false);
+                      /*disable_cert_verification_network_fetches=*/false,
+                      handles::kInvalidNetworkHandle);
   base::WeakPtr<SpdySession> session2 =
       CreateSpdySession(http_session_.get(), key2, NetLogWithSource());
   base::WeakPtr<SpdyStream> spdy_stream2 = CreateStreamSynchronously(
@@ -338,7 +346,8 @@ TEST_F(SpdySessionPoolTest, CloseCurrentIdleSessions) {
                       ProxyChain::Direct(), SessionUsage::kDestination,
                       SocketTag(), NetworkAnonymizationKey(),
                       SecureDnsPolicy::kAllow,
-                      /*disable_cert_verification_network_fetches=*/false);
+                      /*disable_cert_verification_network_fetches=*/false,
+                      handles::kInvalidNetworkHandle);
   base::WeakPtr<SpdySession> session3 =
       CreateSpdySession(http_session_.get(), key3, NetLogWithSource());
   base::WeakPtr<SpdyStream> spdy_stream3 = CreateStreamSynchronously(
@@ -417,7 +426,8 @@ TEST_F(SpdySessionPoolTest, CloseAllSessions) {
       test_host_port_pair, PRIVACY_MODE_DISABLED, ProxyChain::Direct(),
       SessionUsage::kDestination, SocketTag(), NetworkAnonymizationKey(),
       SecureDnsPolicy::kAllow,
-      /*disable_cert_verification_network_fetches=*/false);
+      /*disable_cert_verification_network_fetches=*/false,
+      handles::kInvalidNetworkHandle);
 
   MockConnect connect_data(SYNCHRONOUS, OK);
   MockRead reads[] = {
@@ -467,15 +477,16 @@ class SpdySessionPoolOnIPAddressChangeTest : public SpdySessionPoolTest {
         reads_({
             MockRead(SYNCHRONOUS, ERR_IO_PENDING)  // Stall forever.
         }),
-        test_key_(SpdySessionKey(
-            test_host_port_pair_,
-            PRIVACY_MODE_DISABLED,
-            ProxyChain::Direct(),
-            SessionUsage::kDestination,
-            SocketTag(),
-            NetworkAnonymizationKey(),
-            SecureDnsPolicy::kAllow,
-            /*disable_cert_verification_network_fetches=*/false)),
+        test_key_(
+            SpdySessionKey(test_host_port_pair_,
+                           PRIVACY_MODE_DISABLED,
+                           ProxyChain::Direct(),
+                           SessionUsage::kDestination,
+                           SocketTag(),
+                           NetworkAnonymizationKey(),
+                           SecureDnsPolicy::kAllow,
+                           /*disable_cert_verification_network_fetches=*/false,
+                           handles::kInvalidNetworkHandle)),
         connect_data_(SYNCHRONOUS, OK),
         data_(reads_, base::span<MockWrite>()),
         ssl_(SYNCHRONOUS, OK) {
@@ -567,7 +578,8 @@ void SpdySessionPoolTest::RunIPPoolingTest(
         HostPortPair(test_host.name, kTestPort), PRIVACY_MODE_DISABLED,
         ProxyChain::Direct(), SessionUsage::kDestination, SocketTag(),
         NetworkAnonymizationKey(), SecureDnsPolicy::kAllow,
-        /*disable_cert_verification_network_fetches=*/false);
+        /*disable_cert_verification_network_fetches=*/false,
+        handles::kInvalidNetworkHandle);
   }
 
   MockConnect connect_data(SYNCHRONOUS, OK);
@@ -613,7 +625,8 @@ void SpdySessionPoolTest::RunIPPoolingTest(
       PacResultElementToProxyChain("HTTP http://proxy.foo.com/"),
       SessionUsage::kDestination, SocketTag(), NetworkAnonymizationKey(),
       SecureDnsPolicy::kAllow,
-      /*disable_cert_verification_network_fetches=*/false);
+      /*disable_cert_verification_network_fetches=*/false,
+      handles::kInvalidNetworkHandle);
   EXPECT_FALSE(TryCreateAliasedSpdySession(spdy_session_pool_, proxy_key,
                                            test_hosts[1].iplist));
 
@@ -623,7 +636,8 @@ void SpdySessionPoolTest::RunIPPoolingTest(
       test_hosts[1].key.host_port_pair(), PRIVACY_MODE_DISABLED,
       ProxyChain::Direct(), SessionUsage::kDestination, SocketTag(),
       NetworkAnonymizationKey(), SecureDnsPolicy::kDisable,
-      /*disable_cert_verification_network_fetches=*/false);
+      /*disable_cert_verification_network_fetches=*/false,
+      handles::kInvalidNetworkHandle);
   EXPECT_FALSE(TryCreateAliasedSpdySession(
       spdy_session_pool_, disable_secure_dns_key, test_hosts[1].iplist));
 
@@ -755,7 +769,8 @@ void SpdySessionPoolTest::RunIPPoolingDisabledTest(SSLSocketDataProvider* ssl) {
         HostPortPair(test_host.name, kTestPort), PRIVACY_MODE_DISABLED,
         ProxyChain::Direct(), SessionUsage::kDestination, SocketTag(),
         NetworkAnonymizationKey(), SecureDnsPolicy::kAllow,
-        /*disable_cert_verification_network_fetches=*/false);
+        /*disable_cert_verification_network_fetches=*/false,
+        handles::kInvalidNetworkHandle);
   }
 
   MockRead reads[] = {
@@ -814,7 +829,8 @@ TEST_F(SpdySessionPoolTest, IPPoolingNetLog) {
         HostPortPair(test_host.name, kTestPort), PRIVACY_MODE_DISABLED,
         ProxyChain::Direct(), SessionUsage::kDestination, SocketTag(),
         NetworkAnonymizationKey(), SecureDnsPolicy::kAllow,
-        /*disable_cert_verification_network_fetches=*/false);
+        /*disable_cert_verification_network_fetches=*/false,
+        handles::kInvalidNetworkHandle);
   }
 
   MockRead reads[] = {MockRead(SYNCHRONOUS, ERR_IO_PENDING)};
@@ -862,6 +878,156 @@ TEST_F(SpdySessionPoolTest, IPPoolingNetLog) {
 }
 
 // Test IP pooling when the DNS responses have ALPNs.
+#if BUILDFLAG(IS_ANDROID)
+TEST_F(SpdySessionPoolTest, IPPoolingSocketTagCrash) {
+  // Define two hosts with identical IP address.
+  constexpr int kTestPort = 443;
+  struct TestHosts {
+    std::string name;
+    std::string iplist;
+  };
+  SocketTag tag1(SocketTag::UNSET_UID, 1);
+  SocketTag tag2(SocketTag::UNSET_UID, 2);
+  auto test_hosts = std::to_array<TestHosts>({
+      {"www.example.org", "192.168.0.1"},
+      {"mail.example.org", "192.168.0.1"},
+  });
+
+  // Populate the HostResolver cache.
+  session_deps_.host_resolver->set_synchronous_mode(true);
+  for (auto& test_host : test_hosts) {
+    session_deps_.host_resolver->rules()->AddIPLiteralRule(
+        test_host.name, test_host.iplist, std::string());
+  }
+
+  SpdySessionKey key_a_tag1(HostPortPair(test_hosts[0].name, kTestPort),
+                            PRIVACY_MODE_DISABLED, ProxyChain::Direct(),
+                            SessionUsage::kDestination, tag1,
+                            NetworkAnonymizationKey(), SecureDnsPolicy::kAllow,
+                            /*disable_cert_verification_network_fetches=*/false,
+                            handles::kInvalidNetworkHandle);
+  SpdySessionKey key_b_tag1(HostPortPair(test_hosts[1].name, kTestPort),
+                            PRIVACY_MODE_DISABLED, ProxyChain::Direct(),
+                            SessionUsage::kDestination, tag1,
+                            NetworkAnonymizationKey(), SecureDnsPolicy::kAllow,
+                            /*disable_cert_verification_network_fetches=*/false,
+                            handles::kInvalidNetworkHandle);
+  SpdySessionKey key_a_tag2(HostPortPair(test_hosts[0].name, kTestPort),
+                            PRIVACY_MODE_DISABLED, ProxyChain::Direct(),
+                            SessionUsage::kDestination, tag2,
+                            NetworkAnonymizationKey(), SecureDnsPolicy::kAllow,
+                            /*disable_cert_verification_network_fetches=*/false,
+                            handles::kInvalidNetworkHandle);
+  SpdySessionKey key_b_tag2(HostPortPair(test_hosts[1].name, kTestPort),
+                            PRIVACY_MODE_DISABLED, ProxyChain::Direct(),
+                            SessionUsage::kDestination, tag2,
+                            NetworkAnonymizationKey(), SecureDnsPolicy::kAllow,
+                            /*disable_cert_verification_network_fetches=*/false,
+                            handles::kInvalidNetworkHandle);
+
+  MockRead reads[] = {MockRead(SYNCHRONOUS, ERR_IO_PENDING)};
+  StaticSocketDataProvider data(reads, base::span<MockWrite>());
+  MockConnect connect_data(SYNCHRONOUS, OK);
+  data.set_connect_data(connect_data);
+
+  StaticSocketDataProvider data2(reads, base::span<MockWrite>());
+  data2.set_connect_data(connect_data);
+
+  session_deps_.socket_factory->AddSocketDataProvider(&data);
+  session_deps_.socket_factory->AddSocketDataProvider(&data2);
+  AddSSLSocketData();
+  AddSSLSocketData();
+
+  CreateNetworkSession();
+
+  // Open Session 1 to A with tag 1
+  base::WeakPtr<SpdySession> session1 =
+      CreateSpdySession(http_session_.get(), key_a_tag1, NetLogWithSource());
+
+  // Pool B with tag 1 to Session 1
+  EXPECT_TRUE(TryCreateAliasedSpdySession(spdy_session_pool_, key_b_tag1,
+                                          test_hosts[1].iplist));
+
+  // Open Session 2 to B with tag 2
+  base::WeakPtr<SpdySession> session2 =
+      CreateSpdySession(http_session_.get(), key_b_tag2, NetLogWithSource());
+
+  // Try to pool A with tag 2. This will find Session 1 (since it shares IP),
+  // see it has tag 1, and attempt to change its tag to 2.
+  // During this, it will remap Session 1's alias B tag 1 -> B tag 2.
+  // But B tag 2 is already in available_sessions_ (pointing to Session 2).
+  // This should crash if the bug is present.
+  TryCreateAliasedSpdySession(spdy_session_pool_, key_a_tag2,
+                              test_hosts[0].iplist);
+}
+
+// Regression test for crbug.com/507733124.
+// Verifies that FindMatchingIpSessionForServiceEndpoint() returns nullptr
+// when evaluating an existing aliased session that has a different
+// SocketTag than the request.
+TEST_F(SpdySessionPoolTest,
+       FindMatchingIpSessionForServiceEndpointSocketTagMismatch) {
+  // Define two hosts with identical IP address.
+  constexpr int kTestPort = 443;
+  struct TestHosts {
+    std::string name;
+    std::string iplist;
+  };
+  SocketTag tag1(SocketTag::UNSET_UID, 1);
+  auto test_hosts = std::to_array<TestHosts>({
+      {"www.example.org", "192.168.0.1"},
+      {"mail.example.org", "192.168.0.1"},
+  });
+
+  // Populate the HostResolver cache.
+  session_deps_.host_resolver->set_synchronous_mode(true);
+  for (auto& test_host : test_hosts) {
+    session_deps_.host_resolver->rules()->AddIPLiteralRule(
+        test_host.name, test_host.iplist, /*canonical_name=*/std::string());
+  }
+
+  SpdySessionKey key_a_tag1(HostPortPair(test_hosts[0].name, kTestPort),
+                            PRIVACY_MODE_DISABLED, ProxyChain::Direct(),
+                            SessionUsage::kDestination, tag1,
+                            NetworkAnonymizationKey(), SecureDnsPolicy::kAllow,
+                            /*disable_cert_verification_network_fetches=*/false,
+                            handles::kInvalidNetworkHandle);
+  SpdySessionKey key_b_no_tag(
+      HostPortPair(test_hosts[1].name, kTestPort), PRIVACY_MODE_DISABLED,
+      ProxyChain::Direct(), SessionUsage::kDestination, SocketTag(),
+      NetworkAnonymizationKey(), SecureDnsPolicy::kAllow,
+      /*disable_cert_verification_network_fetches=*/false,
+      handles::kInvalidNetworkHandle);
+
+  MockRead reads[] = {MockRead(SYNCHRONOUS, ERR_IO_PENDING)};
+  StaticSocketDataProvider data(reads, base::span<MockWrite>());
+  MockConnect connect_data(SYNCHRONOUS, OK);
+  data.set_connect_data(connect_data);
+
+  session_deps_.socket_factory->AddSocketDataProvider(&data);
+  AddSSLSocketData();
+
+  CreateNetworkSession();
+
+  // Open Session 1 to A with tag 1.
+  base::WeakPtr<SpdySession> session1 =
+      CreateSpdySession(http_session_.get(), key_a_tag1, NetLogWithSource());
+
+  // Create ServiceEndpoint for B with the same IP.
+  IPAddress ip_address;
+  ASSERT_TRUE(ip_address.AssignFromIPLiteral("192.168.0.1"));
+  ServiceEndpoint endpoint;
+  endpoint.ipv4_endpoints.emplace_back(ip_address, kTestPort);
+
+  // Attempt to find matching IP session for B (no tag).
+  // Since Session 1 has a different SocketTag (tag1), it should not be matched.
+  base::WeakPtr<SpdySession> result =
+      spdy_session_pool_->FindMatchingIpSessionForServiceEndpoint(
+          key_b_no_tag, endpoint, /*dns_aliases=*/{});
+  EXPECT_FALSE(result);
+}
+#endif  // BUILDFLAG(IS_ANDROID)
+
 TEST_F(SpdySessionPoolTest, IPPoolingDnsAlpn) {
   // Define two hosts with identical IP address.
   constexpr int kTestPort = 443;
@@ -916,7 +1082,8 @@ TEST_F(SpdySessionPoolTest, IPPoolingDnsAlpn) {
         HostPortPair(test_host.name, kTestPort), PRIVACY_MODE_DISABLED,
         ProxyChain::Direct(), SessionUsage::kDestination, SocketTag(),
         NetworkAnonymizationKey(), SecureDnsPolicy::kAllow,
-        /*disable_cert_verification_network_fetches=*/false);
+        /*disable_cert_verification_network_fetches=*/false,
+        handles::kInvalidNetworkHandle);
   }
 
   MockRead reads[] = {MockRead(SYNCHRONOUS, ERR_IO_PENDING)};
@@ -984,7 +1151,8 @@ TEST_F(SpdySessionPoolTest, IPPoolingDisabled) {
         HostPortPair(test_host.name, kTestPort), PRIVACY_MODE_DISABLED,
         ProxyChain::Direct(), SessionUsage::kDestination, SocketTag(),
         NetworkAnonymizationKey(), SecureDnsPolicy::kAllow,
-        /*disable_cert_verification_network_fetches=*/false);
+        /*disable_cert_verification_network_fetches=*/false,
+        handles::kInvalidNetworkHandle);
   }
 
   MockRead reads[] = {MockRead(SYNCHRONOUS, ERR_IO_PENDING)};
@@ -1138,7 +1306,8 @@ TEST_P(SpdySessionGoAwayOnChangeTest, GoAwayOnChange) {
                       ProxyChain::Direct(), SessionUsage::kDestination,
                       SocketTag(), NetworkAnonymizationKey(),
                       SecureDnsPolicy::kAllow,
-                      /*disable_cert_verification_network_fetches=*/false);
+                      /*disable_cert_verification_network_fetches=*/false,
+                      handles::kInvalidNetworkHandle);
   base::WeakPtr<SpdySession> sessionA =
       CreateSpdySession(http_session_.get(), keyA, NetLogWithSource());
 
@@ -1172,7 +1341,8 @@ TEST_P(SpdySessionGoAwayOnChangeTest, GoAwayOnChange) {
                       ProxyChain::Direct(), SessionUsage::kDestination,
                       SocketTag(), NetworkAnonymizationKey(),
                       SecureDnsPolicy::kAllow,
-                      /*disable_cert_verification_network_fetches=*/false);
+                      /*disable_cert_verification_network_fetches=*/false,
+                      handles::kInvalidNetworkHandle);
   base::WeakPtr<SpdySession> sessionB =
       CreateSpdySession(http_session_.get(), keyB, NetLogWithSource());
   EXPECT_TRUE(sessionB->IsAvailable());
@@ -1196,7 +1366,8 @@ TEST_P(SpdySessionGoAwayOnChangeTest, GoAwayOnChange) {
                       ProxyChain::Direct(), SessionUsage::kDestination,
                       SocketTag(), NetworkAnonymizationKey(),
                       SecureDnsPolicy::kAllow,
-                      /*disable_cert_verification_network_fetches=*/false);
+                      /*disable_cert_verification_network_fetches=*/false,
+                      handles::kInvalidNetworkHandle);
   base::WeakPtr<SpdySession> sessionC =
       CreateSpdySession(http_session_.get(), keyC, NetLogWithSource());
 
@@ -1266,7 +1437,8 @@ TEST_F(SpdySessionPoolTest, CloseOnIPAddressChanged) {
                       ProxyChain::Direct(), SessionUsage::kDestination,
                       SocketTag(), NetworkAnonymizationKey(),
                       SecureDnsPolicy::kAllow,
-                      /*disable_cert_verification_network_fetches=*/false);
+                      /*disable_cert_verification_network_fetches=*/false,
+                      handles::kInvalidNetworkHandle);
   base::WeakPtr<SpdySession> sessionA =
       CreateSpdySession(http_session_.get(), keyA, NetLogWithSource());
 
@@ -1300,7 +1472,8 @@ TEST_F(SpdySessionPoolTest, CloseOnIPAddressChanged) {
                       ProxyChain::Direct(), SessionUsage::kDestination,
                       SocketTag(), NetworkAnonymizationKey(),
                       SecureDnsPolicy::kAllow,
-                      /*disable_cert_verification_network_fetches=*/false);
+                      /*disable_cert_verification_network_fetches=*/false,
+                      handles::kInvalidNetworkHandle);
   base::WeakPtr<SpdySession> sessionB =
       CreateSpdySession(http_session_.get(), keyB, NetLogWithSource());
   EXPECT_TRUE(sessionB->IsAvailable());
@@ -1324,7 +1497,8 @@ TEST_F(SpdySessionPoolTest, CloseOnIPAddressChanged) {
                       ProxyChain::Direct(), SessionUsage::kDestination,
                       SocketTag(), NetworkAnonymizationKey(),
                       SecureDnsPolicy::kAllow,
-                      /*disable_cert_verification_network_fetches=*/false);
+                      /*disable_cert_verification_network_fetches=*/false,
+                      handles::kInvalidNetworkHandle);
   base::WeakPtr<SpdySession> sessionC =
       CreateSpdySession(http_session_.get(), keyC, NetLogWithSource());
 
@@ -1367,7 +1541,8 @@ TEST_F(SpdySessionPoolTest, HandleIPAddressChangeThenShutdown) {
                      ProxyChain::Direct(), SessionUsage::kDestination,
                      SocketTag(), NetworkAnonymizationKey(),
                      SecureDnsPolicy::kAllow,
-                     /*disable_cert_verification_network_fetches=*/false);
+                     /*disable_cert_verification_network_fetches=*/false,
+                     handles::kInvalidNetworkHandle);
   base::WeakPtr<SpdySession> session =
       CreateSpdySession(http_session_.get(), key, NetLogWithSource());
 
@@ -1428,7 +1603,8 @@ TEST_F(SpdySessionPoolTest, HandleGracefulGoawayThenShutdown) {
                      ProxyChain::Direct(), SessionUsage::kDestination,
                      SocketTag(), NetworkAnonymizationKey(),
                      SecureDnsPolicy::kAllow,
-                     /*disable_cert_verification_network_fetches=*/false);
+                     /*disable_cert_verification_network_fetches=*/false,
+                     handles::kInvalidNetworkHandle);
   base::WeakPtr<SpdySession> session =
       CreateSpdySession(http_session_.get(), key, NetLogWithSource());
 
@@ -1486,7 +1662,8 @@ TEST_F(SpdySessionPoolTest, IPConnectionPoolingWithWebSockets) {
         HostPortPair(test_host.name, kTestPort), PRIVACY_MODE_DISABLED,
         ProxyChain::Direct(), SessionUsage::kDestination, SocketTag(),
         NetworkAnonymizationKey(), SecureDnsPolicy::kAllow,
-        /*disable_cert_verification_network_fetches=*/false);
+        /*disable_cert_verification_network_fetches=*/false,
+        handles::kInvalidNetworkHandle);
   }
 
   SpdyTestUtil spdy_util;
@@ -1651,7 +1828,8 @@ TEST_F(SpdySessionPoolTest, RequestSessionWithNoSessions) {
       HostPortPair("foo.test", 443), PRIVACY_MODE_DISABLED,
       ProxyChain::Direct(), SessionUsage::kDestination, SocketTag(),
       NetworkAnonymizationKey(), SecureDnsPolicy::kAllow,
-      /*disable_cert_verification_network_fetches=*/false);
+      /*disable_cert_verification_network_fetches=*/false,
+      handles::kInvalidNetworkHandle);
 
   CreateNetworkSession();
 
@@ -1714,7 +1892,8 @@ TEST_F(SpdySessionPoolTest, RequestSessionDuringNotification) {
       HostPortPair("foo.test", 443), PRIVACY_MODE_DISABLED,
       ProxyChain::Direct(), SessionUsage::kDestination, SocketTag(),
       NetworkAnonymizationKey(), SecureDnsPolicy::kAllow,
-      /*disable_cert_verification_network_fetches=*/false);
+      /*disable_cert_verification_network_fetches=*/false,
+      handles::kInvalidNetworkHandle);
 
   CreateNetworkSession();
 
@@ -1846,7 +2025,8 @@ TEST_F(SpdySessionPoolTest, SSLConfigForServerChanged) {
         PacResultElementToProxyChain(kSSLServerTests[i].proxy_pac_string),
         SessionUsage::kDestination, SocketTag(), NetworkAnonymizationKey(),
         SecureDnsPolicy::kAllow,
-        /*disable_cert_verification_network_fetches=*/false);
+        /*disable_cert_verification_network_fetches=*/false,
+        handles::kInvalidNetworkHandle);
     sessions.push_back(
         CreateSpdySession(http_session_.get(), key, NetLogWithSource()));
   }
@@ -1873,17 +2053,16 @@ TEST_F(SpdySessionPoolTest, SSLConfigForServerChanged) {
   }
 }
 
+#if BUILDFLAG(ENABLE_BRACKETED_PROXY_URIS)
 // Tests the OnSSLConfigForServersChanged() method matches SpdySessions
 // containing proxy chains.
-// TODO(crbug.com/365771838): Add tests for non-ip protection nested proxy
-// chains if support is enabled for all builds.
 TEST_F(SpdySessionPoolTest, SSLConfigForServerChangedWithProxyChain) {
   const MockConnect connect_data(SYNCHRONOUS, OK);
   const MockRead reads[] = {
       MockRead(SYNCHRONOUS, ERR_IO_PENDING)  // Stall forever.
   };
 
-  auto proxy_chain = ProxyChain::ForIpProtection({
+  auto proxy_chain = ProxyChain({
       ProxyServer::FromSchemeHostAndPort(ProxyServer::Scheme::SCHEME_HTTPS,
                                          "proxya", 443),
       ProxyServer::FromSchemeHostAndPort(ProxyServer::Scheme::SCHEME_HTTPS,
@@ -1905,7 +2084,8 @@ TEST_F(SpdySessionPoolTest, SSLConfigForServerChangedWithProxyChain) {
                      PRIVACY_MODE_DISABLED, proxy_chain,
                      SessionUsage::kDestination, SocketTag(),
                      NetworkAnonymizationKey(), SecureDnsPolicy::kAllow,
-                     /*disable_cert_verification_network_fetches=*/false);
+                     /*disable_cert_verification_network_fetches=*/false,
+                     handles::kInvalidNetworkHandle);
   base::WeakPtr<SpdySession> session =
       CreateSpdySession(http_session_.get(), key, NetLogWithSource());
 
@@ -1918,6 +2098,7 @@ TEST_F(SpdySessionPoolTest, SSLConfigForServerChangedWithProxyChain) {
   // The unavailable session is closed.
   EXPECT_FALSE(session);
 }
+#endif  // BUILDFLAG(ENABLE_BRACKETED_PROXY_URIS)
 
 // Tests the OnSSLConfigForServersChanged() method when there are streams open.
 TEST_F(SpdySessionPoolTest, SSLConfigForServerChangedWithStreams) {
@@ -1953,7 +2134,8 @@ TEST_F(SpdySessionPoolTest, SSLConfigForServerChangedWithStreams) {
                      ProxyChain::Direct(), SessionUsage::kDestination,
                      SocketTag(), NetworkAnonymizationKey(),
                      SecureDnsPolicy::kAllow,
-                     /*disable_cert_verification_network_fetches=*/false);
+                     /*disable_cert_verification_network_fetches=*/false,
+                     handles::kInvalidNetworkHandle);
   base::WeakPtr<SpdySession> session =
       CreateSpdySession(http_session_.get(), key, NetLogWithSource());
 
@@ -2050,7 +2232,8 @@ TEST_F(SpdySessionPoolTest, SSLConfigForServerChangedWithOnlyPendingStreams) {
                      ProxyChain::Direct(), SessionUsage::kDestination,
                      SocketTag(), NetworkAnonymizationKey(),
                      SecureDnsPolicy::kAllow,
-                     /*disable_cert_verification_network_fetches=*/false);
+                     /*disable_cert_verification_network_fetches=*/false,
+                     handles::kInvalidNetworkHandle);
   base::WeakPtr<SpdySession> session =
       CreateSpdySession(http_session_.get(), key, NetLogWithSource());
 
@@ -2087,7 +2270,8 @@ TEST_F(SpdySessionPoolTest, NotifyConnectionChangeOnSessionClose) {
                           ProxyChain::Direct(), SessionUsage::kDestination,
                           SocketTag(), NetworkAnonymizationKey(),
                           SecureDnsPolicy::kAllow,
-                          /*disable_cert_verification_network_fetches=*/false);
+                          /*disable_cert_verification_network_fetches=*/false,
+                          handles::kInvalidNetworkHandle);
 
   MockConnect connect_data(SYNCHRONOUS, OK);
   MockRead reads[] = {
@@ -2125,11 +2309,12 @@ TEST_F(SpdySessionPoolTest, NotifyConnectionChangeOnSessionClose) {
                               test_key.host_port_pair().port()),
           test_key.privacy_mode(), NetworkAnonymizationKey(),
           SecureDnsPolicy::kAllow,
-          /*disable_cert_network_fetches=*/false),
+          /*disable_cert_network_fetches=*/false,
+          handles::kInvalidNetworkHandle),
       socket_params, /*proxy_annotation_tag=*/std::nullopt, MEDIUM,
       test_key.socket_tag(), ClientSocketPool::RespectLimits::ENABLED,
       callback.callback(), ClientSocketPool::ProxyAuthCallback(),
-      http_session_->GetSocketPool(HttpNetworkSession::NORMAL_SOCKET_POOL,
+      http_session_->GetSocketPool(HttpNetworkSession::SocketPoolType::kNormal,
                                    ProxyChain::Direct()),
       net_log);
   rv = callback.GetResult(rv);
@@ -2168,7 +2353,8 @@ TEST_F(SpdySessionPoolTest, NotifyConnectionChangeOnConnectionFailure) {
                           ProxyChain::Direct(), SessionUsage::kDestination,
                           SocketTag(), NetworkAnonymizationKey(),
                           SecureDnsPolicy::kAllow,
-                          /*disable_cert_verification_network_fetches=*/false);
+                          /*disable_cert_verification_network_fetches=*/false,
+                          handles::kInvalidNetworkHandle);
 
   MockConnect connect_data(SYNCHRONOUS, OK);
   MockRead reads[] = {
@@ -2212,11 +2398,12 @@ TEST_F(SpdySessionPoolTest, NotifyConnectionChangeOnConnectionFailure) {
                               test_key.host_port_pair().port()),
           test_key.privacy_mode(), NetworkAnonymizationKey(),
           SecureDnsPolicy::kAllow,
-          /*disable_cert_network_fetches=*/false),
+          /*disable_cert_network_fetches=*/false,
+          handles::kInvalidNetworkHandle),
       socket_params, /*proxy_annotation_tag=*/std::nullopt, MEDIUM,
       test_key.socket_tag(), ClientSocketPool::RespectLimits::ENABLED,
       callback.callback(), ClientSocketPool::ProxyAuthCallback(),
-      http_session_->GetSocketPool(HttpNetworkSession::NORMAL_SOCKET_POOL,
+      http_session_->GetSocketPool(HttpNetworkSession::SocketPoolType::kNormal,
                                    ProxyChain::Direct()),
       net_log);
   rv = callback.GetResult(rv);
@@ -2234,6 +2421,401 @@ TEST_F(SpdySessionPoolTest, NotifyConnectionChangeOnConnectionFailure) {
   EXPECT_FALSE(session);
 
   EXPECT_EQ(1, connection_change_observer->connection_failed());
+}
+
+TEST_F(SpdySessionPoolTest, IPPoolingDoesNotPoolDifferentTargetNetworks) {
+  constexpr int kTestPort = 443;
+  struct TestHosts {
+    std::string name;
+    std::string iplist;
+  };
+  auto test_hosts = std::to_array<TestHosts>({
+      {
+          "www.example.org",
+          "192.0.2.33,192.168.0.1,192.168.0.5",
+      },
+
+      // Different host name that will be resolved to the same IP addresses, as
+      // above.
+      {
+          "mail.example.org",
+          "192.168.0.2,192.0.2.33",
+      },
+  });
+
+  auto key_hostname_0_with_network_1 = SpdySessionKey(
+      HostPortPair(test_hosts[0].name, kTestPort), PRIVACY_MODE_DISABLED,
+      ProxyChain::Direct(), SessionUsage::kDestination, SocketTag(),
+      NetworkAnonymizationKey(), SecureDnsPolicy::kAllow,
+      /*disable_cert_verification_network_fetches=*/false,
+      /*target_network=*/1);
+
+  auto key_hostname_1_with_network_1 = SpdySessionKey(
+      HostPortPair(test_hosts[1].name, kTestPort), PRIVACY_MODE_DISABLED,
+      ProxyChain::Direct(), SessionUsage::kDestination, SocketTag(),
+      NetworkAnonymizationKey(), SecureDnsPolicy::kAllow,
+      /*disable_cert_verification_network_fetches=*/false,
+      /*target_network=*/1);
+  auto key_hostname_1_with_network_2 = SpdySessionKey(
+      HostPortPair(test_hosts[1].name, kTestPort), PRIVACY_MODE_DISABLED,
+      ProxyChain::Direct(), SessionUsage::kDestination, SocketTag(),
+      NetworkAnonymizationKey(), SecureDnsPolicy::kAllow,
+      /*disable_cert_verification_network_fetches=*/false,
+      /*target_network=*/2);
+
+  for (const auto& test_host : test_hosts) {
+    session_deps_.host_resolver->rules()->AddIPLiteralRule(
+        test_host.name, test_host.iplist, std::string());
+  }
+
+  MockConnect connect_data(SYNCHRONOUS, OK);
+  MockRead reads[] = {
+      MockRead(SYNCHRONOUS, ERR_IO_PENDING)  // Stall forever.
+  };
+
+  StaticSocketDataProvider data1(reads, base::span<MockWrite>());
+  data1.set_connect_data(connect_data);
+  session_deps_.socket_factory->AddSocketDataProvider(&data1);
+
+  AddSSLSocketData();
+
+  CreateNetworkSession();
+
+  // Setup the first session to the first host.
+  base::WeakPtr<SpdySession> session = CreateSpdySession(
+      http_session_.get(), key_hostname_0_with_network_1, NetLogWithSource());
+
+  // Confirm that the second host, which share IPs with the first, is pooled
+  // when using SpdySessionKey with the same target_network.
+  EXPECT_TRUE(TryCreateAliasedSpdySession(
+      spdy_session_pool_, key_hostname_1_with_network_1, test_hosts[1].iplist));
+  // But also confirm that the second host would not be pooled if the keys have
+  // different target_network, even if it shares IPs with the first.
+  EXPECT_FALSE(TryCreateAliasedSpdySession(
+      spdy_session_pool_, key_hostname_1_with_network_2, test_hosts[1].iplist));
+}
+
+TEST_F(SpdySessionPoolTest, OnHostResolutionCompleteDeduplicatesEndpoints) {
+  base::test::ScopedFeatureList feature_list(
+      features::kPostHandshakeIpPoolingAllEndpoints);
+  CreateNetworkSession();
+
+  constexpr int kTestPort = 443;
+  const IPEndPoint kIpv6(*IPAddress::FromIPLiteral("2001:db8::1"), kTestPort);
+  const IPEndPoint kIpv4_1(*IPAddress::FromIPLiteral("192.168.0.1"), kTestPort);
+  const IPEndPoint kIpv4_2(*IPAddress::FromIPLiteral("192.168.0.2"), kTestPort);
+
+  SpdySessionKey key1(HostPortPair("svcb1.example.org", kTestPort),
+                      PRIVACY_MODE_DISABLED, ProxyChain::Direct(),
+                      SessionUsage::kDestination, SocketTag(),
+                      NetworkAnonymizationKey(), SecureDnsPolicy::kAllow,
+                      /*disable_cert_verification_network_fetches=*/false,
+                      handles::kInvalidNetworkHandle);
+  SpdySessionKey key2(HostPortPair("svcb2.example.org", kTestPort),
+                      PRIVACY_MODE_DISABLED, ProxyChain::Direct(),
+                      SessionUsage::kDestination, SocketTag(),
+                      NetworkAnonymizationKey(), SecureDnsPolicy::kAllow,
+                      /*disable_cert_verification_network_fetches=*/false,
+                      handles::kInvalidNetworkHandle);
+
+  TestOnRequestDeletedCallback deleted_cb1;
+  TestRequestDelegate delegate1;
+  std::unique_ptr<SpdySessionPool::SpdySessionRequest> request1;
+  bool is_first1 = false;
+  EXPECT_FALSE(spdy_session_pool_->RequestSession(
+      key1, /*enable_ip_based_pooling_for_h2=*/true, /*is_websocket=*/false,
+      NetLogWithSource(), deleted_cb1.Callback(), &delegate1, &request1,
+      &is_first1));
+
+  // Simulate an HTTPS/SVCB "h2" endpoint followed by a fallback A/AAAA endpoint
+  // carrying overlapping IPs.
+  HostResolverEndpointResult h2_endpoint;
+  h2_endpoint.metadata.supported_protocol_alpns = {"h2"};
+  h2_endpoint.ip_endpoints = {kIpv6, kIpv4_1};
+  HostResolverEndpointResult fallback_endpoint;
+  fallback_endpoint.ip_endpoints = {kIpv6, kIpv4_1, kIpv4_2};
+
+  EXPECT_EQ(OnHostResolutionCallbackResult::kContinue,
+            spdy_session_pool_->OnHostResolutionComplete(
+                key1, /*is_websocket=*/false, {h2_endpoint, fallback_endpoint},
+                /*aliases=*/{}));
+
+  SpdySessionPoolPeer pool_peer(spdy_session_pool_);
+  EXPECT_THAT(pool_peer.GetRequestIpEndpoints(key1),
+              testing::ElementsAre(kIpv6, kIpv4_1, kIpv4_2));
+
+  // Verify the ServiceEndpoint overload deduplicates identically.
+  TestOnRequestDeletedCallback deleted_cb2;
+  TestRequestDelegate delegate2;
+  std::unique_ptr<SpdySessionPool::SpdySessionRequest> request2;
+  bool is_first2 = false;
+  EXPECT_FALSE(spdy_session_pool_->RequestSession(
+      key2, /*enable_ip_based_pooling_for_h2=*/true, /*is_websocket=*/false,
+      NetLogWithSource(), deleted_cb2.Callback(), &delegate2, &request2,
+      &is_first2));
+
+  ServiceEndpoint svcb_service_endpoint;
+  svcb_service_endpoint.metadata.supported_protocol_alpns = {"h2"};
+  svcb_service_endpoint.ipv6_endpoints = {kIpv6};
+  svcb_service_endpoint.ipv4_endpoints = {kIpv4_1};
+  ServiceEndpoint fallback_service_endpoint;
+  fallback_service_endpoint.ipv6_endpoints = {kIpv6};
+  fallback_service_endpoint.ipv4_endpoints = {kIpv4_1, kIpv4_2};
+
+  EXPECT_EQ(OnHostResolutionCallbackResult::kContinue,
+            spdy_session_pool_->OnHostResolutionComplete(
+                key2, /*is_websocket=*/false,
+                {svcb_service_endpoint, fallback_service_endpoint},
+                /*aliases=*/{}));
+  EXPECT_THAT(pool_peer.GetRequestIpEndpoints(key2),
+              testing::ElementsAre(kIpv6, kIpv4_1, kIpv4_2));
+}
+
+TEST_F(
+    SpdySessionPoolTest,
+    UpdatePendingRequestsDoesNotDrainDeferredCallbacksWhileBlockingRequestInFlight) {
+  constexpr int kTestPort = 443;
+  session_deps_.host_resolver->set_synchronous_mode(true);
+  session_deps_.host_resolver->rules()->AddIPLiteralRule(
+      "www.example.org", "192.168.0.1", /*canonical_name=*/std::string());
+  session_deps_.host_resolver->rules()->AddIPLiteralRule(
+      "mail.example.org", "192.168.0.1", /*canonical_name=*/std::string());
+
+  SpdySessionKey key_a(HostPortPair("www.example.org", kTestPort),
+                       PRIVACY_MODE_DISABLED, ProxyChain::Direct(),
+                       SessionUsage::kDestination, SocketTag(),
+                       NetworkAnonymizationKey(), SecureDnsPolicy::kAllow,
+                       /*disable_cert_verification_network_fetches=*/false,
+                       handles::kInvalidNetworkHandle);
+  SpdySessionKey key_b(HostPortPair("mail.example.org", kTestPort),
+                       PRIVACY_MODE_DISABLED, ProxyChain::Direct(),
+                       SessionUsage::kDestination, SocketTag(),
+                       NetworkAnonymizationKey(), SecureDnsPolicy::kAllow,
+                       /*disable_cert_verification_network_fetches=*/false,
+                       handles::kInvalidNetworkHandle);
+
+  MockRead reads[] = {MockRead(SYNCHRONOUS, ERR_IO_PENDING)};
+  StaticSocketDataProvider data(reads, base::span<MockWrite>());
+  MockConnect connect_data(SYNCHRONOUS, OK);
+  data.set_connect_data(connect_data);
+  session_deps_.socket_factory->AddSocketDataProvider(&data);
+  AddSSLSocketData();
+
+  CreateNetworkSession();
+
+  // Open an available session for `key_a` on 192.168.0.1.
+  base::WeakPtr<SpdySession> session_a =
+      CreateSpdySession(http_session_.get(), key_a, NetLogWithSource());
+  ASSERT_TRUE(session_a);
+
+  // Register a blocking request for `key_b` with IP-based pooling disabled
+  // (`enable_ip_based_pooling_for_h2 = false`), followed by a second request
+  // whose `deferred_callbacks` entry waits on `request1`.
+  TestOnRequestDeletedCallback deleted_cb1;
+  TestRequestDelegate delegate1;
+  std::unique_ptr<SpdySessionPool::SpdySessionRequest> request1;
+  bool is_first = false;
+  EXPECT_FALSE(spdy_session_pool_->RequestSession(
+      key_b, /*enable_ip_based_pooling_for_h2=*/false, /*is_websocket=*/false,
+      NetLogWithSource(), deleted_cb1.Callback(), &delegate1, &request1,
+      &is_first));
+  EXPECT_TRUE(is_first);
+
+  TestOnRequestDeletedCallback deleted_cb2;
+  TestRequestDelegate delegate2;
+  std::unique_ptr<SpdySessionPool::SpdySessionRequest> request2;
+  EXPECT_FALSE(spdy_session_pool_->RequestSession(
+      key_b, /*enable_ip_based_pooling_for_h2=*/false, /*is_websocket=*/false,
+      NetLogWithSource(), deleted_cb2.Callback(), &delegate2, &request2,
+      &is_first));
+  EXPECT_FALSE(is_first);
+
+  // Now simulate another IP-pooling-enabled resolution for `key_b` mapping
+  // `key_b` to `session_a` as an IP-pooled alias and posting
+  // `UpdatePendingRequests(key_b)`. Because `request1` and `request2` have
+  // `enable_ip_based_pooling_for_h2 == false`, neither matches `session_a`, so
+  // `request1` remains the active blocking request in flight.
+  HostResolverEndpointResult endpoint_result;
+  endpoint_result.ip_endpoints.emplace_back(
+      *IPAddress::FromIPLiteral("192.168.0.1"), kTestPort);
+  EXPECT_EQ(OnHostResolutionCallbackResult::kMayBeDeletedAsync,
+            spdy_session_pool_->OnHostResolutionComplete(
+                key_b, /*is_websocket=*/false, {endpoint_result},
+                /*aliases=*/{}));
+
+  // Pump the posted `UpdatePendingRequests(key_b)` task. `deleted_cb2` must NOT
+  // be invoked while `request1` (`has_blocking_request == true`) is still
+  // alive.
+  {
+    base::RunLoop run_loop;
+    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE, run_loop.QuitClosure());
+    run_loop.Run();
+  }
+  EXPECT_FALSE(deleted_cb2.invoked());
+
+  // Destroying the blocking `request1` should now fire `deleted_cb2`.
+  request1.reset();
+  deleted_cb2.WaitUntilInvoked();
+}
+
+#if BUILDFLAG(IS_ANDROID)
+TEST_F(SpdySessionPoolTest,
+       FindAvailableSessionPostHandshakeSocketTagMismatchDoesNotRetag) {
+  base::test::ScopedFeatureList feature_list(
+      features::kPostHandshakeIpPoolingAllEndpoints);
+
+  constexpr int kTestPort = 443;
+  SocketTag tag1(SocketTag::UNSET_UID, 1);
+  SocketTag tag2(SocketTag::UNSET_UID, 2);
+  session_deps_.host_resolver->set_synchronous_mode(true);
+  session_deps_.host_resolver->rules()->AddIPLiteralRule(
+      "www.example.org", "192.168.0.1", /*canonical_name=*/std::string());
+  session_deps_.host_resolver->rules()->AddIPLiteralRule(
+      "mail.example.org", "192.168.0.1", /*canonical_name=*/std::string());
+
+  SpdySessionKey key_a_tag1(HostPortPair("www.example.org", kTestPort),
+                            PRIVACY_MODE_DISABLED, ProxyChain::Direct(),
+                            SessionUsage::kDestination, tag1,
+                            NetworkAnonymizationKey(), SecureDnsPolicy::kAllow,
+                            /*disable_cert_verification_network_fetches=*/false,
+                            handles::kInvalidNetworkHandle);
+  SpdySessionKey key_b_tag2(HostPortPair("mail.example.org", kTestPort),
+                            PRIVACY_MODE_DISABLED, ProxyChain::Direct(),
+                            SessionUsage::kDestination, tag2,
+                            NetworkAnonymizationKey(), SecureDnsPolicy::kAllow,
+                            /*disable_cert_verification_network_fetches=*/false,
+                            handles::kInvalidNetworkHandle);
+
+  MockRead reads[] = {MockRead(SYNCHRONOUS, ERR_IO_PENDING)};
+  StaticSocketDataProvider data(reads, base::span<MockWrite>());
+  MockConnect connect_data(SYNCHRONOUS, OK);
+  data.set_connect_data(connect_data);
+  session_deps_.socket_factory->AddSocketDataProvider(&data);
+  AddSSLSocketData();
+
+  CreateNetworkSession();
+
+  // Register an in-flight request for `key_b_tag2` and populate its cached
+  // `ip_endpoints` before `session1` exists.
+  TestOnRequestDeletedCallback request_deleted_callback;
+  TestRequestDelegate request_delegate;
+  std::unique_ptr<SpdySessionPool::SpdySessionRequest> spdy_session_request;
+  bool is_first_request_for_session = false;
+  EXPECT_FALSE(spdy_session_pool_->RequestSession(
+      key_b_tag2, /*enable_ip_based_pooling_for_h2=*/true,
+      /*is_websocket=*/false, NetLogWithSource(),
+      request_deleted_callback.Callback(), &request_delegate,
+      &spdy_session_request, &is_first_request_for_session));
+  HostResolverEndpointResult endpoint_result;
+  endpoint_result.ip_endpoints.emplace_back(
+      *IPAddress::FromIPLiteral("192.168.0.1"), kTestPort);
+  EXPECT_EQ(OnHostResolutionCallbackResult::kContinue,
+            spdy_session_pool_->OnHostResolutionComplete(
+                key_b_tag2, /*is_websocket=*/false, {endpoint_result},
+                /*aliases=*/{}));
+
+  // Open an inactive session for `key_a_tag1` (`!session1->is_active()`).
+  base::WeakPtr<SpdySession> session1 =
+      CreateSpdySession(http_session_.get(), key_a_tag1, NetLogWithSource());
+  ASSERT_TRUE(session1);
+  ASSERT_FALSE(session1->is_active());
+
+  // Post-handshake `FindAvailableSession()` for `key_b_tag2` must NOT retag
+  // `session1` from `tag1` to `tag2` or pool onto it.
+  EXPECT_FALSE(spdy_session_pool_->FindAvailableSession(
+      key_b_tag2, /*enable_ip_based_pooling_for_h2=*/true,
+      /*is_websocket=*/false, NetLogWithSource()));
+  EXPECT_EQ(key_a_tag1, session1->spdy_session_key());
+}
+#endif  // BUILDFLAG(IS_ANDROID)
+
+TEST_F(SpdySessionPoolTest, ProactiveIpPoolingSkipsIneligiblePendingRequests) {
+  base::test::ScopedFeatureList feature_list(
+      features::kProactiveIpPoolingForInFlightJobs);
+
+  constexpr int kTestPort = 443;
+  session_deps_.host_resolver->set_synchronous_mode(true);
+  // `spdy_pooling.pem` (used by `AddSSLSocketData()`) covers `www.example.org`,
+  // `mail.example.org`, and `mail.example.com`.
+  session_deps_.host_resolver->rules()->AddIPLiteralRule(
+      "www.example.org", "192.168.0.1", /*canonical_name=*/std::string());
+  session_deps_.host_resolver->rules()->AddIPLiteralRule(
+      "mail.example.org", "192.168.0.1", /*canonical_name=*/std::string());
+  session_deps_.host_resolver->rules()->AddIPLiteralRule(
+      "mail.example.com", "192.168.0.1", /*canonical_name=*/std::string());
+
+  SpdySessionKey key_active(HostPortPair("www.example.org", kTestPort),
+                            PRIVACY_MODE_DISABLED, ProxyChain::Direct(),
+                            SessionUsage::kDestination, SocketTag(),
+                            NetworkAnonymizationKey(), SecureDnsPolicy::kAllow,
+                            /*disable_cert_verification_network_fetches=*/false,
+                            handles::kInvalidNetworkHandle);
+  SpdySessionKey key_ip_pooling_disabled(
+      HostPortPair("mail.example.org", kTestPort), PRIVACY_MODE_DISABLED,
+      ProxyChain::Direct(), SessionUsage::kDestination, SocketTag(),
+      NetworkAnonymizationKey(), SecureDnsPolicy::kAllow,
+      /*disable_cert_verification_network_fetches=*/false,
+      handles::kInvalidNetworkHandle);
+  SpdySessionKey key_websocket(
+      HostPortPair("mail.example.com", kTestPort), PRIVACY_MODE_DISABLED,
+      ProxyChain::Direct(), SessionUsage::kDestination, SocketTag(),
+      NetworkAnonymizationKey(), SecureDnsPolicy::kAllow,
+      /*disable_cert_verification_network_fetches=*/false,
+      handles::kInvalidNetworkHandle);
+
+  MockRead reads[] = {MockRead(SYNCHRONOUS, ERR_IO_PENDING)};
+  StaticSocketDataProvider data(reads, base::span<MockWrite>());
+  data.set_connect_data(MockConnect(SYNCHRONOUS, OK));
+  session_deps_.socket_factory->AddSocketDataProvider(&data);
+  AddSSLSocketData();
+
+  CreateNetworkSession();
+
+  HostResolverEndpointResult endpoint_result;
+  endpoint_result.ip_endpoints.emplace_back(
+      *IPAddress::FromIPLiteral("192.168.0.1"), kTestPort);
+
+  // Pending request 1: `enable_ip_based_pooling_for_h2 = false`.
+  TestOnRequestDeletedCallback deleted_cb1;
+  TestRequestDelegate delegate1;
+  std::unique_ptr<SpdySessionPool::SpdySessionRequest> request1;
+  bool is_first1 = false;
+  EXPECT_FALSE(spdy_session_pool_->RequestSession(
+      key_ip_pooling_disabled, /*enable_ip_based_pooling_for_h2=*/false,
+      /*is_websocket=*/false, NetLogWithSource(), deleted_cb1.Callback(),
+      &delegate1, &request1, &is_first1));
+  EXPECT_EQ(OnHostResolutionCallbackResult::kContinue,
+            spdy_session_pool_->OnHostResolutionComplete(
+                key_ip_pooling_disabled, /*is_websocket=*/false,
+                {endpoint_result}, /*aliases=*/{}));
+
+  // Pending request 2: `is_websocket = true` while the newly inserted session
+  // has not received SETTINGS_ENABLE_CONNECT_PROTOCOL (`!support_websocket()`).
+  TestOnRequestDeletedCallback deleted_cb2;
+  TestRequestDelegate delegate2;
+  std::unique_ptr<SpdySessionPool::SpdySessionRequest> request2;
+  bool is_first2 = false;
+  EXPECT_FALSE(spdy_session_pool_->RequestSession(
+      key_websocket, /*enable_ip_based_pooling_for_h2=*/true,
+      /*is_websocket=*/true, NetLogWithSource(), deleted_cb2.Callback(),
+      &delegate2, &request2, &is_first2));
+  EXPECT_EQ(OnHostResolutionCallbackResult::kContinue,
+            spdy_session_pool_->OnHostResolutionComplete(
+                key_websocket, /*is_websocket=*/true, {endpoint_result},
+                /*aliases=*/{}));
+
+  // Insert `session_active` on `192.168.0.1` (`support_websocket() == false`).
+  // Neither `key_ip_pooling_disabled` nor `key_websocket` has an eligible
+  // request, so `PoolPendingRequestsToSession()` must skip both.
+  base::WeakPtr<SpdySession> session_active =
+      CreateSpdySession(http_session_.get(), key_active, NetLogWithSource());
+  ASSERT_TRUE(session_active);
+  ASSERT_FALSE(session_active->support_websocket());
+
+  base::RunLoop().RunUntilIdle();
+  EXPECT_FALSE(HasSpdySession(spdy_session_pool_, key_ip_pooling_disabled));
+  EXPECT_FALSE(HasSpdySession(spdy_session_pool_, key_websocket));
 }
 
 }  // namespace net

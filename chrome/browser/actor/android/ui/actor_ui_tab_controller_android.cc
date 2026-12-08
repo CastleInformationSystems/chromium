@@ -3,8 +3,11 @@
 // found in the LICENSE file.
 
 #include "chrome/browser/actor/android/ui/actor_ui_tab_controller_android.h"
+#include "url/android/gurl_android.h"
 
+#include "base/android/callback_android.h"
 #include "base/android/jni_android.h"
+#include "base/android/jni_string.h"
 #include "base/android/scoped_java_ref.h"
 #include "base/check_deref.h"
 #include "chrome/browser/actor/actor_keyed_service.h"
@@ -17,7 +20,9 @@
 
 namespace actor::ui {
 
-DEFINE_USER_DATA(ActorUiTabControllerAndroid);
+namespace {
+bool g_suppress_navigation_dialogs_for_testing = false;
+}  // namespace
 
 ActorUiTabControllerAndroid::ActorUiTabControllerAndroid(
     tabs::TabInterface& tab,
@@ -25,8 +30,7 @@ ActorUiTabControllerAndroid::ActorUiTabControllerAndroid(
     : ActorUiTabControllerInterface(tab),
       tab_(tab),
       actor_keyed_service_(actor_keyed_service),
-      task_runner_(base::SingleThreadTaskRunner::GetCurrentDefault()),
-      scoped_unowned_user_data_(tab.GetUnownedUserDataHost(), *this) {}
+      task_runner_(base::SingleThreadTaskRunner::GetCurrentDefault()) {}
 
 ActorUiTabControllerAndroid::~ActorUiTabControllerAndroid() = default;
 
@@ -42,9 +46,17 @@ void ActorUiTabControllerAndroid::OnUiTabStateChange(
           << "ui_tab_state: " << current_ui_tab_state_ << " -> " << ui_tab_state
           << "\n";
 
+  bool indicator_changed =
+      current_ui_tab_state_.tab_indicator != ui_tab_state.tab_indicator;
   current_ui_tab_state_ = ui_tab_state;
 
-  DCHECK(tab_->GetContents());
+  if (indicator_changed) {
+    // Notify TabAlertController. TabAndroid observes TabAlertController and
+    // propagates alert state changes to the Java tab strip.
+    NotifyActorTabIndicatorStateChanged(ui_tab_state.tab_indicator);
+  }
+
+  CHECK(tab_->GetContents(), base::NotFatalUntil::M161);
   TabAndroid* tab_android = TabAndroid::FromWebContents(tab_->GetContents());
   bool success = false;
   if (tab_android) {
@@ -75,6 +87,39 @@ void ActorUiTabControllerAndroid::SetActorTaskResume() {
   if (auto* task = actor_keyed_service_->GetTaskFromTab(*tab_)) {
     task->Resume();
   }
+}
+
+bool ActorUiTabControllerAndroid::MaybeDeferNavigation(
+    tabs::TabInterface* tab,
+    const GURL& url,
+    NavigationConfirmedCallback callback) {
+  if (tab && tab != &*tab_) {
+    return false;
+  }
+  if (g_suppress_navigation_dialogs_for_testing) {
+    return false;
+  }
+  CHECK(tab_->GetContents(), base::NotFatalUntil::M161);
+  TabAndroid* tab_android = TabAndroid::FromWebContents(tab_->GetContents());
+  if (!tab_android) {
+    return false;
+  }
+
+  JNIEnv* env = base::android::AttachCurrentThread();
+  return Java_ActorUiTabController_maybeDeferNavigation(
+      env, tab_android->GetJavaObject(), url,
+      base::android::ToJniCallback(env, std::move(callback)));
+}
+
+// static
+void ActorUiTabControllerAndroid::SetSuppressNavigationDialogsForTesting(
+    bool suppress) {
+  g_suppress_navigation_dialogs_for_testing = suppress;
+}
+
+// static
+bool ActorUiTabControllerAndroid::ShouldSuppressNavigationDialogsForTesting() {
+  return g_suppress_navigation_dialogs_for_testing;
 }
 
 base::WeakPtr<ActorUiTabControllerInterface>

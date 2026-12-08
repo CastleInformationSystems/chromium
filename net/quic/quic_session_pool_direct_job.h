@@ -5,6 +5,8 @@
 #ifndef NET_QUIC_QUIC_SESSION_POOL_DIRECT_JOB_H_
 #define NET_QUIC_QUIC_SESSION_POOL_DIRECT_JOB_H_
 
+#include <vector>
+
 #include "base/memory/weak_ptr.h"
 #include "base/time/time.h"
 #include "net/base/completion_once_callback.h"
@@ -42,6 +44,7 @@ class QuicSessionPool::DirectJob : public QuicSessionPool::Job {
       bool require_dns_https_alpn,
       int cert_verify_flags,
       MultiplexedSessionCreationInitiator session_creation_initiator,
+      QuicConnectionReuseDetails quic_connection_reuse_details,
       std::optional<ConnectionManagementConfig> connection_management_config,
       const NetLogWithSource& net_log);
 
@@ -53,6 +56,10 @@ class QuicSessionPool::DirectJob : public QuicSessionPool::Job {
   void UpdatePriority(RequestPriority old_priority,
                       RequestPriority new_priority) override;
   void PopulateNetErrorDetails(NetErrorDetails* details) const override;
+  void OnSessionActivatedForIp(const IPEndPoint& peer_address) override;
+
+  // QuicSessionAttempt::Delegate implementation.
+  std::vector<IPEndPoint> GetResolvedIpEndpoints() const override;
 
  private:
   int DoLoop(int rv);
@@ -86,13 +93,13 @@ class QuicSessionPool::DirectJob : public QuicSessionPool::Job {
   const int cert_verify_flags_;
   const bool retry_on_alternate_network_before_handshake_;
   bool host_resolution_finished_ = false;
+  bool session_creation_notified_ = false;
   HostResolverEndpointResult endpoint_result_;
   CompletionOnceCallback callback_;
   std::unique_ptr<HostResolver::ResolveHostRequest> resolve_host_request_;
   base::TimeTicks dns_resolution_start_time_;
   base::TimeTicks dns_resolution_end_time_;
   std::unique_ptr<QuicSessionAttempt> session_attempt_;
-  const MultiplexedSessionCreationInitiator session_creation_initiator_;
   std::optional<ConnectionManagementConfig> connection_management_config_;
   base::WeakPtrFactory<DirectJob> weak_factory_{this};
 };

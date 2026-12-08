@@ -181,7 +181,7 @@ TEST_F(ContentSettingsDefaultProviderTest, ObservePref) {
 }
 
 // Tests that fullscreen, obsolete NFC (with the old semantics, see
-// crbug.com/1275576), and obsolete content settings (plugins, mouselock,
+// crbug.com/40808369), and obsolete content settings (plugins, mouselock,
 // installed web app metadata) are cleared.
 TEST_F(ContentSettingsDefaultProviderTest, DiscardObsoletePreferences) {
   static const char kNfcPrefPath[] =
@@ -194,6 +194,8 @@ TEST_F(ContentSettingsDefaultProviderTest, DiscardObsoletePreferences) {
       "profile.default_content_setting_values.top_level_3pcd_support";
   static const char kObsoleteTopLevelTpcdOriginTrialDefaultPref[] =
       "profile.default_content_setting_values.top_level_3pcd_origin_trial";
+  static const char kObsoleteTopLevelStorageAccessDefaultPref[] =
+      "profile.default_content_setting_values.top_level_storage_access";
 #if !BUILDFLAG(IS_ANDROID)
   static const char kMouselockPrefPath[] =
       "profile.default_content_setting_values.mouselock";
@@ -227,6 +229,8 @@ TEST_F(ContentSettingsDefaultProviderTest, DiscardObsoletePreferences) {
                     CONTENT_SETTING_ALLOW);
   prefs->SetInteger(kObsoleteTopLevelTpcdOriginTrialDefaultPref,
                     CONTENT_SETTING_ALLOW);
+  prefs->SetInteger(kObsoleteTopLevelStorageAccessDefaultPref,
+                    CONTENT_SETTING_ALLOW);
 
   // Instantiate a new DefaultProvider; can't use |provider_| because we want to
   // test the constructor's behavior after setting the above.
@@ -238,6 +242,7 @@ TEST_F(ContentSettingsDefaultProviderTest, DiscardObsoletePreferences) {
   EXPECT_FALSE(prefs->HasPrefPath(kObsoleteTpcdTrialDefaultPref));
   EXPECT_FALSE(prefs->HasPrefPath(kObsoleteTopLevelTpcdTrialDefaultPref));
   EXPECT_FALSE(prefs->HasPrefPath(kObsoleteTopLevelTpcdOriginTrialDefaultPref));
+  EXPECT_FALSE(prefs->HasPrefPath(kObsoleteTopLevelStorageAccessDefaultPref));
 #if !BUILDFLAG(IS_ANDROID)
   EXPECT_FALSE(prefs->HasPrefPath(kMouselockPrefPath));
   EXPECT_FALSE(prefs->HasPrefPath(kObsoletePluginsDefaultPref));
@@ -356,9 +361,7 @@ TEST_F(ContentSettingsDefaultProviderTest,
        MigrateLocalNetworkAccessDisabledToEnabled) {
   base::test::ScopedFeatureList feature_list;
   feature_list.InitWithFeatures(
-      /*enabled_features=*/{network::features::kLocalNetworkAccessChecks,
-                            network::features::
-                                kLocalNetworkAccessChecksSplitPermissions},
+      /*enabled_features=*/{network::features::kLocalNetworkAccessChecks},
       /*disabled_features=*/{});
   auto* prefs = profile_.GetPrefs();
   prefs->SetBoolean(kLocalNetworkAccessMigrateDefaultValuePref, false);
@@ -379,35 +382,6 @@ TEST_F(ContentSettingsDefaultProviderTest,
                                          ContentSettingsType::LOOPBACK_NETWORK,
                                          false));
   EXPECT_TRUE(prefs->GetBoolean(kLocalNetworkAccessMigrateDefaultValuePref));
-}
-
-TEST_F(ContentSettingsDefaultProviderTest,
-       MigrateLocalNetworkAccessEnabledToDisabled) {
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitWithFeatures(
-      /*enabled_features=*/{network::features::kLocalNetworkAccessChecks,
-                            network::features::
-                                kLocalNetworkAccessChecksSplitPermissions},
-      /*disabled_features=*/{});
-  auto* prefs = profile_.GetPrefs();
-  prefs->SetBoolean(kLocalNetworkAccessMigrateDefaultValuePref, true);
-  prefs->SetInteger(
-      "profile.default_content_setting_values.local_network_access",
-      CONTENT_SETTING_BLOCK);
-  prefs->SetInteger("profile.default_content_setting_values.local_network",
-                    CONTENT_SETTING_ALLOW);
-  prefs->SetInteger("profile.default_content_setting_values.loopback_network",
-                    CONTENT_SETTING_ALLOW);
-
-  DefaultProvider provider(prefs, false, false);
-
-  // Default shouldn't change.
-  EXPECT_EQ(CONTENT_SETTING_BLOCK,
-            TestUtils::GetContentSetting(
-                &provider, GURL(), GURL(),
-                ContentSettingsType::LOCAL_NETWORK_ACCESS, false));
-  // But migration bit should be false.
-  EXPECT_FALSE(prefs->GetBoolean(kGeolocationMigrateDefaultValue));
 }
 
 }  // namespace content_settings

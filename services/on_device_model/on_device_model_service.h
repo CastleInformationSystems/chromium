@@ -18,9 +18,12 @@
 #include "services/on_device_model/backend.h"
 #include "services/on_device_model/ml/chrome_ml.h"
 #include "services/on_device_model/ml/gpu_blocklist.h"
-#include "services/on_device_model/ml/ts_model.h"
 #include "services/on_device_model/public/mojom/on_device_model.mojom.h"
 #include "services/on_device_model/public/mojom/on_device_model_service.mojom.h"
+
+#if !BUILDFLAG(IS_FUCHSIA)
+#include "services/on_device_model/safety/safety_model_holder.h"
+#endif
 
 namespace on_device_model {
 
@@ -53,6 +56,9 @@ class COMPONENT_EXPORT(ON_DEVICE_MODEL) OnDeviceModelService
   void LoadTextSafetyModel(
       mojom::TextSafetyModelParamsPtr params,
       mojo::PendingReceiver<mojom::TextSafetyModel> model) override;
+  void LoadDecisionModel(mojom::DecisionModelParamsPtr params,
+                         mojo::PendingReceiver<mojom::DecisionModel> model,
+                         LoadDecisionModelCallback callback) override;
   void GetDeviceAndPerformanceInfo(
       GetDeviceAndPerformanceInfoCallback callback) override;
 
@@ -67,6 +73,11 @@ class COMPONENT_EXPORT(ON_DEVICE_MODEL) OnDeviceModelService
   std::set<std::unique_ptr<mojom::OnDeviceModel>, base::UniquePtrComparator>
       models_;
   scoped_refptr<Backend> backend_;
+  mojo::UniqueReceiverSet<mojom::DecisionModel> decision_models_;
+#if !BUILDFLAG(IS_FUCHSIA)
+  base::SequenceBound<SafetyModelHolder> safety_model_holder_ =
+      SafetyModelHolder::Create();
+#endif
   base::WeakPtrFactory<OnDeviceModelService> weak_factory_{this};
 };
 

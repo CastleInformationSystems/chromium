@@ -5,12 +5,12 @@
 #include "services/accessibility/android/ax_tree_source_android.h"
 
 #include <memory>
+#include <ranges>
 #include <stack>
 #include <string>
 #include <utility>
 
 #include "base/check.h"
-#include "base/containers/adapters.h"
 #include "base/dcheck_is_on.h"
 #include "base/memory/raw_ptr.h"
 #include "services/accessibility/android/accessibility_node_info_data_wrapper.h"
@@ -263,9 +263,6 @@ void AXTreeSourceAndroid::NotifyAccessibilityEventInternal(
     return;
   }
 
-  AccessibilityInfoDataWrapper* const source_node =
-      GetFromId(event_data.source_id);
-
   std::vector<int32_t> update_ids = ProcessHooksOnEvent(event_data);
 
   // Prep the event and send it to automation.
@@ -273,8 +270,8 @@ void AXTreeSourceAndroid::NotifyAccessibilityEventInternal(
       android_focused_id_.has_value() ? GetFromId(*android_focused_id_)
                                       : nullptr;
   std::vector<ui::AXEvent> events;
-  const std::optional<ax::mojom::Event> event_type =
-      ToAXEvent(event_data.event_type, source_node, focused_node);
+  const std::optional<ax::mojom::Event> event_type = ToAXEvent(
+      event_data.event_type, GetFromId(event_data.source_id), focused_node);
   if (event_type) {
     ui::AXEvent event;
     event.event_type = event_type.value();
@@ -304,7 +301,7 @@ void AXTreeSourceAndroid::NotifyAccessibilityEventInternal(
     // If the event source is ignored, it's possible that the name is used by
     // ancestor.
     AccessibilityInfoDataWrapper* parent =
-        GetFirstAccessibilityFocusableAncestor(source_node);
+        GetFirstAccessibilityFocusableAncestor(GetFromId(event_data.source_id));
     update_ids.push_back(parent ? parent->GetId() : event_data.source_id);
   }
 
@@ -316,7 +313,7 @@ void AXTreeSourceAndroid::NotifyAccessibilityEventInternal(
   // Updates from Android event first as this contains the entire tree
   // information, including focus.
   std::vector<ui::AXTreeUpdate> updates;
-  for (const int32_t update_id : base::Reversed(update_ids)) {
+  for (const int32_t update_id : std::views::reverse(update_ids)) {
     AccessibilityInfoDataWrapper* update_root = GetFromId(update_id);
     if (!update_root) {
       LOG(ERROR) << "Update root node doesn't exist, id=" << update_id;

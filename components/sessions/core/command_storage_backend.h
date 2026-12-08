@@ -16,9 +16,13 @@
 #include "base/functional/callback_forward.h"
 #include "base/memory/ref_counted.h"
 #include "base/memory/ref_counted_delete_on_sequence.h"
+#include "base/memory/scoped_refptr.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/time/time.h"
+#include "base/types/expected.h"
+#include "components/os_crypt/async/common/encryptor.h"
 #include "components/sessions/core/command_storage_manager.h"
+#include "components/sessions/core/command_storage_read_status.h"
 #include "components/sessions/core/session_command.h"
 #include "components/sessions/core/sessions_export.h"
 
@@ -64,7 +68,9 @@ class SESSIONS_EXPORT CommandStorageBackend
     ~ReadCommandsResult();
 
     std::vector<std::unique_ptr<sessions::SessionCommand>> commands;
-    bool error_reading = false;
+    // Why the read succeeded or failed. Use IsCommandStorageReadError() to
+    // test whether this describes a genuine failure.
+    CommandStorageReadStatus status = CommandStorageReadStatus::kUnknown;
   };
 
   using id_type = SessionCommand::id_type;
@@ -78,12 +84,14 @@ class SESSIONS_EXPORT CommandStorageBackend
   // Creates a CommandStorageBackend. This method is invoked on the MAIN thread,
   // and does no IO. The real work is done from InitIfNecessary(), which is
   // invoked on a background task runer.
+  // |encryptor| may be null, in which case the file is not encrypted.
   //
   // See `CommandStorageManager` for details on `type` and `path`.
   CommandStorageBackend(
       scoped_refptr<base::SequencedTaskRunner> owning_task_runner,
       const base::FilePath& path,
       CommandStorageManager::SessionType type,
+      scoped_refptr<os_crypt_async::Encryptor> encryptor,
       base::Clock* clock = nullptr);
   CommandStorageBackend(const CommandStorageBackend&) = delete;
   CommandStorageBackend& operator=(const CommandStorageBackend&) = delete;
@@ -116,13 +124,6 @@ class SESSIONS_EXPORT CommandStorageBackend
   // Parses out the timestamp from a path pointing to a session file.
   static bool TimestampFromPath(const base::FilePath& path, base::Time& result);
 
-  // Returns the set of possible session files. The returned paths are not
-  // necessarily valid session files, rather they match the naming criteria
-  // for session files.
-  static std::set<base::FilePath> GetSessionFilePaths(
-      const base::FilePath& path,
-      CommandStorageManager::SessionType type);
-
   // Returns the commands from the last session file.
   ReadCommandsResult ReadLastSessionCommands();
 
@@ -143,6 +144,7 @@ class SESSIONS_EXPORT CommandStorageBackend
   friend class base::RefCountedDeleteOnSequence<CommandStorageBackend>;
   friend class base::DeleteHelper<CommandStorageBackend>;
   friend class CommandStorageBackendTest;
+  friend class SessionFileReader;
 
   struct SessionInfo {
     base::FilePath path;
@@ -159,19 +161,35 @@ class SESSIONS_EXPORT CommandStorageBackend
     bool did_write_marker = false;
   };
 
+  // Statuses that can occur when writing a file using AppendCommands().
+  // These values are persisted to logs. Entries should not be renumbered and
+  // numeric values should never be reused.
+  // LINT.IfChange(WriteStatus)
+  enum class WriteStatus {
+    kUnknown = 0,
+    kSuccess = 1,
+    kFileNotOpened = 2,
+    kFileWriteError = 3,
+    kSerializationError = 4,
+    kEncryptionUnavailable = 5,  // OSCrypt lacked permission to encrypt.
+    kMaxValue = kEncryptionUnavailable,
+  };
+  // LINT.ThenChange(//tools/metrics/histograms/metadata/session/enums.xml:CommandStorageWriteStatus)
+
+  static bool IsError(WriteStatus status) {
+    return status != WriteStatus::kSuccess;
+  }
+
   ~CommandStorageBackend();
 
   // Performs initialization on the background task run, if necessary.
   void InitIfNecessary();
 
-  // Generates the path to a session file with the given timestamp.
-  static base::FilePath FilePathFromTime(
-      CommandStorageManager::SessionType type,
-      const base::FilePath& path,
-      base::Time time);
-
-  // Reads the commands from the specified file.
-  static ReadCommandsResult ReadCommandsFromFile(const base::FilePath& path);
+  // Generates the path to a session file based on the provided parameters.
+  static base::FilePath GetFilePath(CommandStorageManager::SessionType type,
+                                    const base::FilePath& path,
+                                    base::Time time,
+                                    bool encrypted);
 
   // Closes the file. The next time AppendCommands() is called the file will
   // implicitly be reopened.
@@ -191,16 +209,18 @@ class SESSIONS_EXPORT CommandStorageBackend
       const base::FilePath& path) const;
 
   // Appends the specified commands to the specified file.
-  bool AppendCommandsToFile(
+  WriteStatus AppendCommandsToFile(
       base::File* file,
       const std::vector<std::unique_ptr<sessions::SessionCommand>>& commands);
 
-  // Writes |command| to |file|. Returns true on success.
-  bool AppendCommandToFile(base::File* file,
-                           const sessions::SessionCommand& command);
+  // Writes `command` to `file`.
+  WriteStatus AppendCommandToFile(base::File* file,
+                                  const sessions::SessionCommand& command);
 
-  // Gets data for the last session file.
-  std::optional<SessionInfo> FindLastSessionFile() const;
+  // Gets data for the last session file, or the reason no usable file was
+  // found.
+  base::expected<SessionInfo, CommandStorageReadStatus> FindLastSessionFile()
+      const;
 
   // Attempt to delete all sessions besides the current and last. This is a
   // best effort operation.
@@ -208,19 +228,35 @@ class SESSIONS_EXPORT CommandStorageBackend
 
   // Gets all sessions files.
   std::vector<SessionInfo> GetSessionFilesSortedByReverseTimestamp() const {
-    return GetSessionFilesSortedByReverseTimestamp(supplied_path_, type_);
+    return GetSessionFilesSortedByReverseTimestamp(supplied_path_, type_,
+                                                   is_encrypted());
   }
   static std::vector<SessionInfo> GetSessionFilesSortedByReverseTimestamp(
       const base::FilePath& path,
-      CommandStorageManager::SessionType type);
+      CommandStorageManager::SessionType type,
+      bool encrypted);
 
   static bool CompareSessionInfoTimestamps(const SessionInfo& a,
                                            const SessionInfo& b) {
     return b.timestamp < a.timestamp;
   }
 
-  // Returns true if `path` can be used for the last session.
-  bool CanUseFileForLastSession(const base::FilePath& path) const;
+  // Used in testing to emulate an error in writing to the file. The value is
+  // automatically reset after the failure.
+  void ForceAppendCommandsToFailForTesting(WriteStatus status);
+
+  static std::string GetHistogramNameForTesting(
+      CommandStorageManager::SessionType session_type,
+      bool encrypted,
+      std::string_view operation,
+      std::string_view slice = "",
+      std::string_view metric = "");
+
+  std::string GetHistogramName(std::string_view operation,
+                               std::string_view slice,
+                               std::string_view metric) const;
+
+  bool is_encrypted() const { return encryptor_.get() != nullptr; }
 
   const CommandStorageManager::SessionType type_;
 
@@ -232,6 +268,9 @@ class SESSIONS_EXPORT CommandStorageBackend
   scoped_refptr<base::SequencedTaskRunner> callback_task_runner_;
 
   raw_ptr<base::Clock> clock_;
+
+  // May be null, in which case the file is not encrypted.
+  scoped_refptr<os_crypt_async::Encryptor> encryptor_;
 
   // File and path commands are being written.
   std::unique_ptr<OpenFile> open_file_;
@@ -246,8 +285,9 @@ class SESSIONS_EXPORT CommandStorageBackend
   // Timestamp when this session was started.
   base::Time timestamp_;
 
-  // Data for the last session.
-  std::optional<SessionInfo> last_session_info_;
+  // Data for the last session, or the reason no usable file was found.
+  base::expected<SessionInfo, CommandStorageReadStatus> last_session_info_ =
+      base::unexpected(CommandStorageReadStatus::kUnknown);
 
   // Paths of the two most recently written files with a valid marker (the
   // first of which may be the currently open file). When a new file is
@@ -262,7 +302,7 @@ class SESSIONS_EXPORT CommandStorageBackend
   std::optional<base::FilePath> last_or_current_path_with_valid_marker_;
   std::optional<base::FilePath> second_to_last_path_with_valid_marker_;
 
-  bool force_append_commands_to_fail_for_testing_ = false;
+  WriteStatus force_write_status_for_testing_ = WriteStatus::kUnknown;
 };
 
 }  // namespace sessions

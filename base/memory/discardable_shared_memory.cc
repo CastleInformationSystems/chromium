@@ -10,10 +10,10 @@
 
 #include "base/atomicops.h"
 #include "base/bits.h"
+#include "base/containers/span.h"
 #include "base/feature_list.h"
 #include "base/logging.h"
 #include "base/memory/discardable_memory.h"
-#include "base/memory/discardable_memory_internal.h"
 #include "base/memory/page_size.h"
 #include "base/memory/shared_memory_tracker.h"
 #include "base/numerics/safe_math.h"
@@ -132,20 +132,21 @@ size_t AlignToPageSize(size_t size) {
   return bits::AlignUp(size, base::GetPageSize());
 }
 
+size_t SharedMemoryHeaderSize() {
 #if BUILDFLAG(IS_ANDROID)
-bool UseAshmemUnpinningForDiscardableMemory() {
-  if (!AshmemDeviceIsSupported()) {
-    return false;
-  }
-
-  if (base::DiscardableMemoryBackingFieldTrialIsEnabled()) {
-    // With the DiscardableMemoryTrial neither kEmulatedSharedMemory nor
-    // kMadvFree support unpinning.
-    return false;
-  }
-  return true;
+  // On Android, this shared memory may be mapped by two processes using
+  // different page sizes, one with 4k pages and the other with 16k pages. To
+  // ensure the offset calculations are consistent between them, always align
+  // to at least Android's max supported page size (16k).
+  //
+  // Still check `base::GetPageSize()` in case someone is experimenting with an
+  // even larger (unsupported) page size.
+  return bits::AlignUp(sizeof(SharedState),
+                       std::max<size_t>(16 * 1024, base::GetPageSize()));
+#else
+  return AlignToPageSize(sizeof(SharedState));
+#endif
 }
-#endif  // BUILDFLAG(IS_ANDROID)
 
 }  // namespace
 
@@ -159,7 +160,7 @@ DiscardableSharedMemory::~DiscardableSharedMemory() = default;
 
 bool DiscardableSharedMemory::CreateAndMap(size_t size) {
   CheckedNumeric<size_t> checked_size = size;
-  checked_size += AlignToPageSize(sizeof(SharedState));
+  checked_size += SharedMemoryHeaderSize();
   if (!checked_size.IsValid()) {
     return false;
   }
@@ -198,8 +199,14 @@ bool DiscardableSharedMemory::Map(size_t size) {
     return false;
   }
 
-  shared_memory_mapping_ = shared_memory_region_.MapAt(
-      0, AlignToPageSize(sizeof(SharedState)) + size);
+  CheckedNumeric<size_t> checked_size = size;
+  checked_size += SharedMemoryHeaderSize();
+  if (!checked_size.IsValid()) {
+    return false;
+  }
+
+  shared_memory_mapping_ =
+      shared_memory_region_.MapAt(0, checked_size.ValueOrDie());
   if (!shared_memory_mapping_.IsValid()) {
     return false;
   }
@@ -290,8 +297,8 @@ DiscardableSharedMemory::LockResult DiscardableSharedMemory::Lock(
 
 #if BUILDFLAG(IS_ANDROID)
   // Ensure that the platform won't discard the required pages.
-  return LockPages(shared_memory_region_,
-                   AlignToPageSize(sizeof(SharedState)) + offset, length);
+  return LockPages(shared_memory_region_, SharedMemoryHeaderSize() + offset,
+                   length);
 #elif BUILDFLAG(IS_APPLE)
   // On macOS, there is no mechanism to lock pages. However, we do need to call
   // madvise(MADV_FREE_REUSE) in order to correctly update accounting for memory
@@ -330,8 +337,7 @@ void DiscardableSharedMemory::Unlock(size_t offset, size_t length) {
   DCHECK(shared_memory_mapping_.IsValid());
 
   // Allow the pages to be discarded by the platform, if supported.
-  UnlockPages(shared_memory_region_,
-              AlignToPageSize(sizeof(SharedState)) + offset, length);
+  UnlockPages(shared_memory_region_, SharedMemoryHeaderSize() + offset, length);
 
   size_t start = offset / base::GetPageSize();
   size_t end = start + length / base::GetPageSize();
@@ -357,7 +363,7 @@ void DiscardableSharedMemory::Unlock(size_t offset, size_t length) {
     return;
   }
 
-  Time current_time = Now();
+  Time current_time = Time::Now();
   DCHECK(!current_time.is_null());
 
   SharedState old_state(SharedState::LOCKED, Time());
@@ -379,22 +385,22 @@ void DiscardableSharedMemory::Unlock(size_t offset, size_t length) {
 
 span<uint8_t> DiscardableSharedMemory::memory() {
   return shared_memory_mapping_.GetMemoryAsSpan<uint8_t>().subspan(
-      AlignToPageSize(sizeof(SharedState)));
+      SharedMemoryHeaderSize());
 }
 
 span<const uint8_t> DiscardableSharedMemory::memory() const {
   return shared_memory_mapping_.GetMemoryAsSpan<const uint8_t>().subspan(
-      AlignToPageSize(sizeof(SharedState)));
+      SharedMemoryHeaderSize());
 }
 
 span<uint8_t> DiscardableSharedMemory::mapped_memory() {
   return shared_memory_mapping_.mapped_memory().subspan(
-      AlignToPageSize(sizeof(SharedState)));
+      SharedMemoryHeaderSize());
 }
 
 span<const uint8_t> DiscardableSharedMemory::mapped_memory() const {
   return shared_memory_mapping_.mapped_memory().subspan(
-      AlignToPageSize(sizeof(SharedState)));
+      SharedMemoryHeaderSize());
 }
 
 bool DiscardableSharedMemory::Purge(Time current_time) {
@@ -542,7 +548,7 @@ DiscardableSharedMemory::LockResult DiscardableSharedMemory::LockPages(
     size_t length) {
 #if BUILDFLAG(IS_ANDROID)
   if (region.IsValid()) {
-    if (UseAshmemUnpinningForDiscardableMemory()) {
+    if (AshmemDeviceIsSupported()) {
       int pin_result =
           AshmemPinRegion(region.GetPlatformHandle(), offset, length);
       if (pin_result == ASHMEM_WAS_PURGED) {
@@ -564,7 +570,7 @@ void DiscardableSharedMemory::UnlockPages(
     size_t length) {
 #if BUILDFLAG(IS_ANDROID)
   if (region.IsValid()) {
-    if (UseAshmemUnpinningForDiscardableMemory()) {
+    if (AshmemDeviceIsSupported()) {
       int unpin_result =
           AshmemUnpinRegion(region.GetPlatformHandle(), offset, length);
       DCHECK_EQ(0, unpin_result);
@@ -573,14 +579,10 @@ void DiscardableSharedMemory::UnlockPages(
 #endif
 }
 
-Time DiscardableSharedMemory::Now() const {
-  return Time::Now();
-}
-
 #if BUILDFLAG(IS_ANDROID)
 // static
 bool DiscardableSharedMemory::IsAshmemDeviceSupportedForTesting() {
-  return UseAshmemUnpinningForDiscardableMemory();
+  return AshmemDeviceIsSupported();
 }
 #endif
 

@@ -8,27 +8,27 @@
 #include <deque>
 #include <map>
 #include <memory>
-#include <set>
+#include <optional>
 #include <string>
 #include <vector>
 
-#include "base/memory/raw_ptr.h"
-#include "base/memory/safe_ref.h"
+#include "base/functional/callback.h"
 #include "base/scoped_observation.h"
+#include "base/threading/sequence_bound.h"
+#include "base/timer/timer.h"
 #include "base/values.h"
 #include "chrome/common/read_anything/read_anything.mojom.h"
 #include "chrome/renderer/accessibility/read_anything/read_aloud_app_model.h"
 #include "chrome/renderer/accessibility/read_anything/read_anything_app_model.h"
+#include "chrome/renderer/accessibility/read_anything/read_anything_distiller.h"
 #include "content/public/renderer/render_frame_observer.h"
 #include "gin/wrappable.h"
 #include "mojo/public/cpp/bindings/receiver.h"
 #include "mojo/public/cpp/bindings/remote.h"
 #include "services/metrics/public/cpp/ukm_source_id.h"
 #include "third_party/skia/include/core/SkBitmap.h"
-#include "third_party/skia/include/core/SkColor.h"
 #include "ui/accessibility/ax_location_and_scroll_updates.h"
 #include "ui/accessibility/ax_node_id_forward.h"
-#include "ui/accessibility/ax_node_position.h"
 #include "ui/accessibility/ax_position.h"
 #include "ui/accessibility/ax_tree_observer.h"
 #include "ui/accessibility/ax_tree_update_forward.h"
@@ -44,14 +44,14 @@ class AXTree;
 }  // namespace ui
 
 namespace ukm {
-class MojoUkmRecorder;
+class UkmRecorder;
 }  // namespace ukm
 
 class AXTreeDistiller;
 class DependencyParserModel;
-class ReadAnythingAppControllerTest;
-class ReadAnythingAppControllerScreen2xDataCollectionModeTest;
 class ReadAnythingAppControllerReadabilityTest;
+class ReadAnythingAppControllerTest;
+class ReadAnythingDistillerFactory;
 
 ///////////////////////////////////////////////////////////////////////////////
 // ReadAnythingAppController
@@ -131,23 +131,19 @@ class ReadAnythingAppController
   void OnTreeRemoved(ui::AXTree* tree) override;
 
   // Returns whether the processing of accessibility updates should be paused.
-  bool IsUpdateProcessingPaused() const;
+  // If allow_selection_updates is true (e.g. while immersive is opening),
+  // pending selection updates may be allowed to process.
+  bool IsUpdateProcessingPaused(bool allow_selection_updates = false) const;
 
   // If the update-processing system is not paused, applies pending updates and
   // triggers necessary actions. If paused, does nothing.
-  void ProcessPendingUpdatesIfAllowed();
+  void ProcessPendingUpdatesIfAllowed(bool allow_selection_updates = false);
 
   // read_anything::mojom::UntrustedPage:
   void AccessibilityEventReceived(
       const ui::AXTreeID& tree_id,
       const std::vector<ui::AXTreeUpdate>& updates,
       const std::vector<ui::AXEvent>& events) override;
-  void AccessibilityLocationChangesReceived(
-      const ui::AXTreeID& tree_id,
-      ui::AXLocationAndScrollUpdates& details) override;
-  void AccessibilityLocationChangesReceived(
-      const ui::AXTreeID& tree_id,
-      const ui::AXLocationAndScrollUpdates& details) override;
   void OnActiveAXTreeIDChanged(const ui::AXTreeID& tree_id,
                                ukm::SourceId ukm_source_id,
                                bool is_pdf) override;
@@ -174,18 +170,24 @@ class ReadAnythingAppController
   void SetLanguageCode(const std::string& code) override;
   void SetDefaultLanguageCode(const std::string& code) override;
   void ScreenAIServiceReady() override;
-  void OnGetPresentationState(
-      read_anything::mojom::ReadAnythingPresentationState presentation_state)
-      override;
   void OnGetVoicePackInfo(
       read_anything::mojom::VoicePackInfoPtr voice_pack_info) override;
-  void OnReadingModeHidden(bool tab_active) override;
+  void OnReadingModeHidden(bool tab_active,
+                           read_anything::mojom::ReadAnythingPresentationState
+                               presentation_state) override;
+  void OnReadingModeShown(
+      read_anything::mojom::ReadAnythingOpenTrigger open_trigger,
+      read_anything::mojom::ReadAnythingPresentationState presentation_state)
+      override;
   void OnTabWillDetach() override;
   void OnTabMuteStateChange(bool muted) override;
   void UpdateContent(const std::string& title,
                      const std::string& content) override;
   void OnReadabilityDistillationStateChanged(
       read_anything::mojom::ReadAnythingDistillationState new_state) override;
+  void OnMainFrameSameDocumentNavigation(const GURL& url) override;
+  void OnTranslationStateChanged(bool is_translated) override;
+  void OnTranslationFailed() override;
 
 #if BUILDFLAG(IS_CHROMEOS)
   void OnDeviceLocked() override;
@@ -219,11 +221,12 @@ class ReadAnythingAppController
   float FontSize() const;
   bool LinksEnabled() const;
   bool ImagesEnabled() const;
-  bool ImagesFeatureEnabled() const;
   double SpeechRate() const;
   void OnFontSizeChanged(bool increase);
   void OnFontSizeReset();
   void OnLinksEnabledToggled();
+  void OnTranslationRequested();
+  void OnSendFeedback();
   void OnImagesEnabledToggled();
   int LetterSpacing() const;
   int LineSpacing() const;
@@ -267,29 +270,29 @@ class ReadAnythingAppController
   int LineFocusStaticLine() const;
   int LineFocusCursorLine() const;
   int MaxLineWidth() const;
+  int ActivePresentationState() const;
   int InHiddenPresentationState() const;
   int InSidePanelPresentationState() const;
   int InImmersiveOverlayPresentationState() const;
   int DistillationTypeScreen2x() const;
   int DistillationTypeReadability() const;
+  bool IsInSelectionMode() const;
   std::string GetStoredVoice() const;
   std::vector<std::string> GetLanguagesEnabledInPref() const;
   std::vector<ui::AXNodeID> GetChildren(ui::AXNodeID ax_node_id) const;
-  std::string GetDataFontCss(ui::AXNodeID ax_node_id) const;
   std::string GetHtmlTag(ui::AXNodeID ax_node_id) const;
   std::string GetLanguage(ui::AXNodeID ax_node_id) const;
   std::u16string GetTextContent(ui::AXNodeID ax_node_id) const;
   std::u16string GetPrefixText(ui::AXNodeID ax_node_id) const;
   std::string GetTextDirection(ui::AXNodeID ax_node_id) const;
   std::string GetUrl(ui::AXNodeID ax_node_id) const;
+  std::string GetDocumentUrl() const;
+  std::string GetHtmlId(ui::AXNodeID ax_node_id) const;
   std::string GetAltText(ui::AXNodeID ax_node_id) const;
-  std::string GetDomDistillerTitle() const;
-  std::string GetDomDistillerContentHtml() const;
+  std::string GetReadabilityTitle() const;
+  std::string GetReadabilityContentHtml() const;
   // Serializes accessibility tree anchors into a V8 object for the frontend.
-  v8::Local<v8::Value> GetDomDistillerAnchors() const;
-  // Will only return a state if IsImmersiveReadAnythingEnabled() is true.
-  // Returns the presentation through the OnGetPresentationState callback.
-  void SendGetPresentationStateRequest() const;
+  v8::Local<v8::Value> GetReadabilityAnchors() const;
   // The results of these are sent back via UntrustedPage::OnGetVoicePackInfo.
 
   void SendPinStateRequest();
@@ -297,11 +300,11 @@ class ReadAnythingAppController
   void SendInstallVoicePackRequest(const std::string& language) const;
   void SendUninstallVoiceRequest(const std::string& language) const;
 
-  bool IsSpeechTreeInitialized();
   bool ShouldBold(ui::AXNodeID ax_node_id) const;
   bool IsOverline(ui::AXNodeID ax_node_id) const;
+  bool IsSuperscript(ui::AXNodeID ax_node_id) const;
+  bool IsSubscript(ui::AXNodeID ax_node_id) const;
   bool IsLeafNode(ui::AXNodeID ax_node_id) const;
-  bool IsReadAnythingPinned() const;
   void OnConnected();
   void OnCopy() const;
   void OnScroll(bool on_selection) const;
@@ -310,15 +313,26 @@ class ReadAnythingAppController
                          int anchor_offset,
                          ui::AXNodeID focus_node_id,
                          int focus_offset);
-  void OnCollapseSelection() const;
+  void OnCollapseSelection();
+  v8::Local<v8::Value> GetOriginalPageMetrics();
+  std::string GetKeyPointsRegex() const;
+  void AttemptLogEarlySelection(bool from_side_panel);
   void OnDistilled(int word_count);
+  void OnRenderedTextBlocksAvailable(const std::vector<std::u16string>& blocks);
+  v8::Local<v8::Value> GetAXMapping(int index);
   bool IsGoogleDocs() const;
-  bool IsImmersiveEnabled() const;
-  bool IsTsTextSegmentationEnabled() const;
+  bool IsPdf() const;
+  bool IsContentTranslated() const;
+  // The model's TranslationState, as an int for the WebUI.
+  int GetTranslationState() const;
+  bool IsImprovedReadAloudEnabled() const;
+  bool IsReadAnythingImprovedUiEnabled() const;
+  bool IsReadAnythingTranslateEntryPointEnabled() const;
+  bool IsReadAnythingSendFeedbackEnabled() const;
+  bool IsTranslatePdfEnabled() const;
+  bool IsReadAnythingReadAloudExperimentalPlaybackUiEnabled() const;
   bool IsReadabilityEnabled() const;
-  bool IsLineFocusEnabled() const;
   bool IsReadabilityWithLinksEnabled() const;
-  bool IsChromeOsAsh() const;
   bool IsPhraseHighlightingEnabled() const;
   void OnLetterSpacingChange(int value);
   void OnLineSpacingChange(int value);
@@ -330,7 +344,8 @@ class ReadAnythingAppController
   void OnLanguagePrefChange(const std::string& lang, bool enabled);
   bool RequiresDistillation();
   void OnHighlightGranularityChanged(int granularity);
-  void OnLineFocusChanged(int line_focus);
+  void OnLineFocusChanged(int current_line_focus,
+                          int last_non_disabled_line_focus);
   double GetLineSpacingValue(int line_spacing) const;
   double GetLetterSpacingValue(int letter_spacing) const;
   std::vector<std::string> GetSupportedFonts();
@@ -338,10 +353,9 @@ class ReadAnythingAppController
   v8::Local<v8::Value> GetImageBitmap(ui::AXNodeID node_id);
   void OnIsSpeechActiveChanged(bool is_speech_active);
   void OnIsAudioCurrentlyPlayingChanged(bool is_audio_currently_playing);
+  void OnAiPlaybackStateChanged(bool enabled);
   std::string GetValidatedFontName(const std::string& font) const;
   std::vector<std::string> GetAllFonts() const;
-  void OnScrolledToBottom();
-  bool IsDocsLoadMoreButtonVisible() const;
   void OnNoTextContent();
   void UpdateWordsSeen(int words_seen);
   void UpdateWordsHeard(int words_heard);
@@ -350,6 +364,8 @@ class ReadAnythingAppController
   void TogglePresentation();
   void TogglePinState();
   void OnPinStatusReceived(bool pin_state) override;
+  void OnSpeechEngineFirstStall();
+  void OnSpeechEngineStalled();
 
   // Returns the current active distillation method state as an integer.
   int GetDistillationMethod() const;
@@ -362,101 +378,112 @@ class ReadAnythingAppController
       const std::string& locale,
       const std::string& display_locale) const;
 
-  // Returns a list of nodes and ranges representing the next nodes that should
-  // be spoken and highlighted with Read Aloud. The ranges are represented as a
-  // start offset and a length. Multiple nodes are returned if the segment spans
-  // over more than one node. This defaults to returning the first granularity
-  // until MovePositionTo<Next,Previous>Granularity() moves the position. If the
-  // the current processed_granularity_index_ has not been calculated yet,
-  // GetNextNodes() is called which updates the AXPosition.
-  v8::Local<v8::Value> GetCurrentTextSegments();
-
-  // Returns the actual text content representing by the nodes returned by
-  // GetCurrentTextSegments().
-  std::u16string GetCurrentTextContent();
-
-  int GetAccessibleBoundary(const std::u16string& text, int max_text_length);
-
   // Called when a new dependency parser model file has been loaded and is
   // available.
   void UpdateDependencyParserModel(base::File model_file);
 
-  DependencyParserModel& GetDependencyParserModelForTesting();
+  void OnDependencyParserModelAvailabilityChecked(bool is_available);
+
+  // Asynchronously calculates phrase boundaries for each of `sentences` using
+  // the dependency parser model. The result is sent to WebUI via
+  // chrome.readingMode.onPhraseBoundariesReady(), along with `request_id` so
+  // that WebUI can match the result to its request.
+  void RequestPhraseBoundaries(int request_id,
+                               const std::vector<std::u16string>& sentences);
+
+  // Sends the phrase boundaries calculated by RequestPhraseBoundaries() to
+  // WebUI. `boundaries` has one entry per requested sentence, each containing
+  // the start offsets of the phrases in that sentence.
+  void OnPhraseBoundariesComputed(int request_id,
+                                  std::vector<std::vector<int>> boundaries);
+
+  base::SequenceBound<DependencyParserModel>&
+  GetDependencyParserModelForTesting();
 
   // Called when distillation has completed.
   void OnAXTreeDistilled(const ui::AXTreeID& tree_id,
                          const std::vector<ui::AXNodeID>& content_node_ids);
 
-  // Inits the AXPosition with a starting node.
-  // TODO(crbug.com/40927698): We should be able to use AXPosition in a way
-  // where this isn't needed.
-  void InitAXPositionWithNode(const ui::AXNodeID& starting_node_id);
-
-  // Increments the processed_granularity_index_, updating ReadAloud's state of
-  // the current granularity to refer to the next granularity. The current
-  // behavior allows the client to increment past the end of the page's content.
-  void MovePositionToNextGranularity();
-
-  // Decrements the processed_granularity_index_,updating ReadAloud's state of
-  // the current granularity to refer to the previous granularity
-  void MovePositionToPreviousGranularity();
-
-  void ResetGranularityIndex();
-
-  // Preprocess the text on the current page for speech to be used by
-  // Read Aloud.
-  void PreprocessTextForSpeech();
+  // Called when distillation completes from the active ReadAnythingDistiller.
+  void OnDistillationComplete(const DistillationResult& result);
 
   void Draw(bool recompute_display_nodes);
 
-  // Snapshot_lite is a data structure which resembles an
-  // AXTreeUpdate. E.g.:
-  //   const axTree = {
-  //     root_id: 1,
-  //     nodes: [
-  //       {
-  //         id: 1,
-  //         role: 'rootWebArea',
-  //         child_ids: [2],
-  //       },
-  //       {
-  //         id: 2,
-  //         role: 'staticText',
-  //         name: 'Some text.',
-  //       },
-  //     ],
-  //   };
-  void SetContentForTesting(v8::Local<v8::Value> v8_snapshot_lite,
-                            std::vector<ui::AXNodeID> content_node_ids);
-  void SetAnchorsForTesting(v8::Local<v8::Value> v8_snapshot_lite,
-                            std::vector<ui::AXNodeID> content_node_ids);
   void SetLanguageForTesting(const std::string& language_code);
+  void set_forced_distillation_method_for_testing(
+      ReadAnythingAppModel::DistillationMethod method) {
+    forced_distillation_method_for_testing_ = method;
+    model_.set_current_content_distillation_method(method);
+  }
 
  private:
   friend ReadAnythingAppControllerTest;
-  friend ReadAnythingAppControllerScreen2xDataCollectionModeTest;
   friend ReadAnythingAppControllerReadabilityTest;
+
+  // A selection that the side panel asked the main page to set.
+  struct SelectionRequest {
+    ui::AXNodeID anchor_node_id;
+    int anchor_offset;
+    ui::AXNodeID focus_node_id;
+    int focus_offset;
+
+    bool operator==(const SelectionRequest&) const = default;
+  };
+
   // The fallback language code if GetLanguageCodeForSpeech has an error.
   // However, this may be the same value as GetLanguageCodeForSpeech.
   const std::string& GetDefaultLanguageCodeForSpeech() const;
 
-  void Distill(bool for_training_data = false);
+  void Distill();
+
+  // Ensures that `active_distiller_` is configured for the next distillation
+  // method indicated by `model_.next_distillation_method()`. If a different
+  // distiller is currently active, replacing it cancels any in-flight
+  // operations from the previous distiller before instantiating the new one.
+  void UpdateActiveDistiller();
+
+  // Initiates distillation by ensuring the active distiller matches the
+  // model's next distillation method and dispatching the `request`.
+  // DOM-based engines (Readability) that distill in the browser process do not
+  // need an AXTree and only read `request.reason`; tree-based engines
+  // (Screen2x) require a populated `request.tree`.
+  void ExecuteDistillation(const DistillationRequest& request);
+
+  // Forwards a Readability distillation request, and the reason for it, to the
+  // browser process via `page_handler_`. Passed as a callback to
+  // ReadAnythingDistillerFactory.
+  void RequestReadabilityDistillation(
+      read_anything::mojom::ReadabilityDistillationReason reason,
+      read_anything::mojom::UntrustedPageHandler::
+          RequestReadabilityDistillationCallback callback);
+
   void DrawSelection();
   void DrawEmptyState();
+  void DrawReadabilityContent();
 
   // Helper function that restarts the distillation logging timer and triggers a
   // new distillation if the tree is ready.
   void DistillNewTree();
 
-  // Returns the initial distillation method state based on feature flags and
-  // page type (e.g. if it's PDF).
-  ReadAnythingAppModel::DistillationMethod GetInitialDistillationMethod(
-      bool is_pdf) const;
+  // Helper function that resets the distillation state and metrics in
+  // preparation for a new content distillation.
+  void PrepareForNewContentDistillation();
+
+  // Returns the initial distillation method based on feature flags and the
+  // active tree's page type (e.g. if it's a PDF).
+  ReadAnythingAppModel::DistillationMethod GetInitialDistillationMethod() const;
 
   void ExecuteJavaScript(const std::string& script);
 
-  // Returns true if a draw occured.
+  // Updates the model's translation state and notifies the WebUI if it
+  // changed.
+  void SetTranslationState(ReadAnythingAppModel::TranslationState state);
+
+  // Returns true if a draw occurred.
   bool PostProcessSelection();
+
+  // Handles the browser's reply to a selection request from the side panel.
+  void OnSelectionRequestHandled(bool applied);
 
   // Signals that the side panel has finished loading and it's safe to show
   // the UI to avoid loading artifacts.
@@ -466,9 +493,33 @@ class ReadAnythingAppController
   // processed accessibility events.
   void ProcessModelUpdates();
 
+  // Applies accessibility updates to ensure links and readability's text
+  // selection algorithm are properly synced between distilled Readability
+  // content and what's in the accessibility tree. This should only be called
+  // when Readability is being used as a distillation method and links are
+  // supported.
+  void ApplyAccessibilityUpdatesForReadability(
+      const ui::AXTreeID& tree_id,
+      const std::vector<ui::AXTreeUpdate>& updates,
+      const std::vector<ui::AXEvent>& events);
+
+  // Triggers the text mapping algorithm if both the accessibility tree and the
+  // rendered text blocks from the WebUI are ready if IsReadabilityEnabled.
+  void MaybeMapRenderedTextToTree();
+
   // Helper for forwarding reading mode hide events to the webui so we can
   // perform cleaning operations on it.
   void ReadingModeWillClose();
+
+  // Applies the presentation state that a lifecycle message carries.
+  void ApplyPresentationState(
+      read_anything::mojom::ReadAnythingPresentationState presentation_state);
+
+  // Helper method for recording all reading mode per-session metrics. If
+  // reading mode is hidden, this will no-op unless overridden with the
+  // recently_hidden parameter.
+  void RecordSessionMetricsIfShownOrRecentlyHidden(
+      bool recently_hidden = false);
 
   // Records the number of selections that occurred for the active page. Called
   // when the active tree changes.
@@ -484,29 +535,18 @@ class ReadAnythingAppController
   // accurate for voices that don't support word boundaries.
   void RecordEstimatedWordsHeard();
 
-  void RecordDistillationSuccess();
-
-  // Given a boundary position within the current granularity, identifies the
-  // nodes that needs to be highlighted (e.g. until the word boundary), and
-  // returns a list containing nodes and the ranges within those nodes. The
-  // ranges are represented as a start offset and a length. Multiple nodes are
-  // returned if the highlight spans over more than one node. This allows us to
-  // correctly position the highlight within the current text segment. The
-  // return value is thus a list containing node id, start, and length.
-  //
-  //  If the `phrases` argument is `true`, the text ranges for the containing
-  //  phrase are returned, otherwise the text ranges for the word are returned.
-  //
-  // Note that this is only needed for custom granularity highlighting. Sentence
-  // highlighting is able to be handled directly in WebUI because the entire
-  // speech segment is highlighted at once.
-  v8::Local<v8::Value> GetHighlightForCurrentSegmentIndex(int index,
-                                                          bool phrases);
+  void RecordScreen2xDistillationStatus(bool just_hidden);
+  void RecordDistillationStatus(
+      read_anything::mojom::DistillationStatus status);
 
   // Helpers for logging UmaHistograms based on times recorded in WebUI.
   void IncrementMetricCount(const std::string& metric);
 
   void LogSpeechStop(int source);
+
+  // Logs the duration a user spent reading a page, broken down by page type
+  // (PDF vs WebPage) and view mode (FullPage overlay vs SidePanel).
+  void LogPageDuration();
 
   // Methods for logging line focus session info.
   void StartLineFocusSession();
@@ -518,6 +558,12 @@ class ReadAnythingAppController
 
   void OnUrlInformationSet();
 
+  void OnPdfDebounceFinished();
+
+  // Logs the time it took for the AXTree to become ready after the active
+  // tree ID changed.
+  void MaybeLogAXTreeReady();
+
   // Stores a screenshot of the page and triggers distillation to record protos.
   // This function is not used in production and is behind the disabled
   // `DataCollectionModeForScreen2x` flag.
@@ -525,6 +571,10 @@ class ReadAnythingAppController
   // between the training protos and the screenshot if it runs more than once.
   void DistillAndScreenshot();
 
+  bool IsHidden() const;
+
+  // TODO(crbug.com/554114724): Remove `distiller_` once the
+  // ReadAnythingDistiller refactoring is complete and enabled by default.
   std::unique_ptr<AXTreeDistiller> distiller_;
   mojo::Remote<read_anything::mojom::UntrustedPageHandlerFactory>
       page_handler_factory_;
@@ -536,11 +586,18 @@ class ReadAnythingAppController
   // Model that holds Read Aloud state for this controller.
   ReadAloudAppModel read_aloud_model_;
 
-  // Set of nodes that will be deleted that are also displayed. A draw will
-  // occur when the set becomes empty.
-  std::set<ui::AXNodeID> displayed_nodes_pending_deletion_;
-
   bool waiting_for_tree_id_ = false;
+
+  // Tracks whether the rendered text blocks ready metric has been recorded for
+  // the current active tree ID.
+  bool rendered_text_blocks_ready_recorded_ = false;
+
+  // Tracks the time since the active tree ID was last changed.
+  base::TimeTicks active_tree_changed_start_time_;
+
+  // Tracks the time it took for the AXTree to become ready after the active
+  // tree changes.
+  base::TimeDelta elapsed_time_ax_tree_ready_;
 
   // Model that holds Reading mode state for this controller.
   ReadAnythingAppModel model_;
@@ -550,14 +607,22 @@ class ReadAnythingAppController
                           ReadAnythingAppModel::ModelObserver>
       model_observer_{this};
 
+  // Factory used to instantiate concrete `ReadAnythingDistiller` engines based
+  // on the requested distillation method.
+  std::unique_ptr<ReadAnythingDistillerFactory> distiller_factory_;
+
+  // The active distillation engine instance (e.g. Screen2x or Readability).
+  // Dynamically instantiated and updated via `UpdateActiveDistiller()`.
+  std::unique_ptr<ReadAnythingDistiller> active_distiller_;
+
   // Observers of AXTrees, which are added / removed  as the `model_` changes
   // state.
   std::deque<
       std::unique_ptr<base::ScopedObservation<ui::AXTree, ui::AXTreeObserver>>>
       tree_observers_;
 
-  // For metrics logging
-  std::unique_ptr<ukm::MojoUkmRecorder> ukm_recorder_;
+  // For metrics logging. A ukm::MojoUkmRecorder, except in tests.
+  std::unique_ptr<ukm::UkmRecorder> ukm_recorder_;
 
   // The time when the renderer constructor is first triggered.
   base::TimeTicks renderer_load_triggered_time_ms_;
@@ -565,21 +630,55 @@ class ReadAnythingAppController
   // The time when the WebUI connects i.e. when onConnected is called.
   base::TimeTicks web_ui_connected_time_ms_;
 
+  // Flag to ensure the AXTree ready metric is logged only once per active
+  // tree change. Initially set as true to make sure that the variable reset is
+  // called before trying to log the metric.
+  bool ax_tree_ready_for_current_active_tree_recorded_ = true;
+
+  // Flag to ensure the AXTree ready metric is measured only once per active
+  // tree change. Initially set as true to make sure that the variable reset is
+  // called before trying to measure the metric.
+  bool ax_tree_ready_for_current_active_tree_measured_ = true;
+
   // A timer that causes a distillation after a user stops typing for a set
   // number of seconds.
   std::unique_ptr<base::RetainingOneShotTimer> post_user_entry_draw_timer_;
 
-  base::OneShotTimer timer_;
+  // A timer for debouncing draws for a PDF. Since most of the content updates
+  // occur via SUBTREE_CREATED a11y events, PDFs end up redrawing several
+  // times in a row which can be jarring. Wait for all the updates before
+  // drawing instead.
+  std::unique_ptr<base::RetainingOneShotTimer> pdf_draw_debouncer_;
+
+  // Since Screen2x distillation takes some time to occur, distillation success
+  // and failure occurs after kDistillationLoggingDelayMs.
+  base::OneShotTimer distillation_status_logging_delay_timer_;
 
   // The number of times distillation completes successfully after a page
   // change. Used for logging.
-  int distillationsCompleted_;
+  int distillations_completed_;
 
-  // The distilled title result of DOM distiller distillation.
-  std::string dom_distiller_title_;
+  // The number of times distillation is attempted after a page
+  // change. distillation_attempts_ may be greater than
+  // distillations_completed_, especially on ad-heavy pages where distillation
+  // is re-triggered multiple times before completion. Used for logging.
+  int distillation_attempts_;
 
-  // The distilled content result of DOM distiller distillation.
-  std::string dom_distiller_content_html_;
+  // Tracks whether the distillation status for the current active tree
+  // navigation has already been recorded.
+  bool has_logged_distillation_status_ = false;
+
+  std::optional<ReadAnythingAppModel::DistillationMethod>
+      forced_distillation_method_for_testing_;
+
+  // The last selection that the side panel asked the main page to set, or
+  // nullopt if a collapse was requested since. It may still be in flight only
+  // while the model has unprocessed selections from reading mode, so it's only
+  // compared against then. The count already drops to 0 when pending requests
+  // become stale, e.g. when the active tree changes or the user selects in the
+  // main page, so this isn't reset then. If the browser drops this request
+  // while others are pending, resending it waits for the count to drop to 0.
+  std::optional<SelectionRequest> last_selection_request_;
 
   // As a subclass of RenderFrameObserver, all objects of this class are stored
   // in data structure and should not get deallocated as long as the object is

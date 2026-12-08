@@ -7,7 +7,7 @@
 #include <algorithm>
 #include <array>
 
-#include "base/compiler_specific.h"
+#include "base/containers/span.h"
 #include "base/feature_list.h"
 #include "base/logging.h"
 #include "base/memory/read_only_shared_memory_region.h"
@@ -64,11 +64,14 @@ bool PartitionedVisitedLinkWriter::fail_table_creation_for_testing_ = false;
 // system for every partition key in the VisitedLinkDatabase.
 //
 // The builder will store the fingerprints for those links, as well as the
-// origin salts used to calculate those fingerprints, and then marshalls
-// back to the main (UI) thread where the PartitionedVisitedLinkWriter will be
-// notified. The writer then replaces its empty table with a new table
-// containing the computed fingerprints. The map of origin salts is copied into
-// `salts_` and the UI thread is allowed to get or add to the map itself.
+// origin salts used to calculate those fingerprints (unless use_constant_salt
+// is true, in which case we use a constant salt
+// `kPseudoPartitionedConstantSalt`), and then marshalls back to the main (UI)
+// thread where the PartitionedVisitedLinkWriter will be notified. The writer
+// then replaces its empty table with a new table containing the computed
+// fingerprints. The map of origin salts is copied into `salts_` (which remains
+// empty if use_constant_salt is true) and the UI thread is allowed to get or
+// add to the map itself.
 //
 // The builder must remain active while the history system is using it. If the
 // WeakPtr to the PartitionedVisitedLinkWriter is severed during table build, no
@@ -76,7 +79,8 @@ bool PartitionedVisitedLinkWriter::fail_table_creation_for_testing_ = false;
 class PartitionedVisitedLinkWriter::TableBuilder
     : public VisitedLinkDelegate::VisitedLinkEnumerator {
  public:
-  explicit TableBuilder(base::WeakPtr<PartitionedVisitedLinkWriter> writer);
+  TableBuilder(base::WeakPtr<PartitionedVisitedLinkWriter> writer,
+               bool use_constant_salt);
 
   TableBuilder(const TableBuilder&) = delete;
   TableBuilder& operator=(const TableBuilder&) = delete;
@@ -100,6 +104,9 @@ class PartitionedVisitedLinkWriter::TableBuilder
   // TableBuilder, and call this function to get from it or add to it. Once we
   // return to the UI thread, we will copy `local_salts_` to
   // PartitionedVisitedLinkWriter's `salts_` and allow the UI thread access.
+  //
+  // If `use_constant_salt_` is true, this function immediately returns
+  // `kPseudoPartitionedConstantSalt` and does not modify `local_salts_`.
   uint64_t GetOrAddLocalOriginSalt(const url::Origin& origin);
 
   // OnComplete mashals to this function on the main (UI) thread to do the
@@ -118,13 +125,16 @@ class PartitionedVisitedLinkWriter::TableBuilder
   // Stores the salts we computed on the background thread. See
   // GetOrAddLocalOriginSalt() above for more details.
   std::map<url::Origin, uint64_t> local_salts_;
+
+  const bool use_constant_salt_;
 };
 
 // TableBuilder ----------------------------------------------------
 
 PartitionedVisitedLinkWriter::TableBuilder::TableBuilder(
-    base::WeakPtr<PartitionedVisitedLinkWriter> writer)
-    : writer_(std::move(writer)) {}
+    base::WeakPtr<PartitionedVisitedLinkWriter> writer,
+    bool use_constant_salt)
+    : writer_(std::move(writer)), use_constant_salt_(use_constant_salt) {}
 
 void PartitionedVisitedLinkWriter::TableBuilder::OnVisitedLink(
     const GURL& link_url,
@@ -172,6 +182,11 @@ void PartitionedVisitedLinkWriter::TableBuilder::OnVisitedLinkComplete(
 
 uint64_t PartitionedVisitedLinkWriter::TableBuilder::GetOrAddLocalOriginSalt(
     const url::Origin& origin) {
+  // Pseudo-partitioning uses a constant salt (kPseudoPartitionedConstantSalt)
+  // and therefore does not store salts.
+  if (use_constant_salt_) {
+    return kPseudoPartitionedConstantSalt;
+  }
   // Obtain the salt for this origin if it already exists.
   // Otherwise, generate a new salt for this origin.
   auto [it, inserted] = local_salts_.try_emplace(origin);
@@ -194,22 +209,34 @@ void PartitionedVisitedLinkWriter::TableBuilder::OnCompleteMainThread() {
 // ----------------------------------------------------------
 PartitionedVisitedLinkWriter::PartitionedVisitedLinkWriter(
     content::BrowserContext* browser_context,
-    VisitedLinkDelegate* delegate)
+    VisitedLinkDelegate* delegate,
+    bool use_constant_salt)
     : browser_context_(browser_context),
       delegate_(delegate),
-      listener_(
-          std::make_unique<VisitedLinkEventListener>(browser_context, this)) {}
+      listener_(std::make_unique<VisitedLinkEventListener>(browser_context,
+                                                           this,
+                                                           use_constant_salt)),
+      use_constant_salt_(use_constant_salt) {
+  if (use_constant_salt_) {
+    is_pseudo_partitioned_ = true;
+  }
+}
 
 PartitionedVisitedLinkWriter::PartitionedVisitedLinkWriter(
     std::unique_ptr<Listener> listener,
     VisitedLinkDelegate* delegate,
     bool suppress_build,
-    int32_t default_table_size)
+    int32_t default_table_size,
+    bool use_constant_salt)
     : delegate_(delegate),
       listener_(std::move(listener)),
+      use_constant_salt_(use_constant_salt),
       suppress_build_(suppress_build),
       table_size_override_(default_table_size) {
   DCHECK(listener_);
+  if (use_constant_salt_) {
+    is_pseudo_partitioned_ = true;
+  }
 }
 
 PartitionedVisitedLinkWriter::~PartitionedVisitedLinkWriter() = default;
@@ -248,7 +275,6 @@ bool PartitionedVisitedLinkWriter::CreateVisitedLinkTable(int32_t num_entries) {
       CreateVisitedLinkTableHelper(num_entries, &table_memory)) {
     mapped_table_memory_ = std::move(table_memory);
     hash_table_ = GetHashTableFromMapping(mapped_table_memory_.mapping);
-    table_length_ = num_entries;
     used_items_ = 0;
     return true;
   }
@@ -290,7 +316,7 @@ bool PartitionedVisitedLinkWriter::CreateVisitedLinkTableHelper(
 }
 
 bool PartitionedVisitedLinkWriter::ResizeTableIfNecessary() {
-  DCHECK(table_length_ > 0) << "Must have a table";
+  DCHECK(table_length() > 0) << "Must have a table";
 
   // Load limits for good performance/space. We are pretty conservative about
   // keeping the table not very full. This is because we use linear probing
@@ -301,14 +327,14 @@ bool PartitionedVisitedLinkWriter::ResizeTableIfNecessary() {
 
   float load = ComputeTableLoad();
   if (load < kMaxTableLoad &&
-      (table_length_ <= kDefaultTableSize || load > kMinTableLoad)) {
+      (table_length() <= kDefaultTableSize || load > kMinTableLoad)) {
     return false;
   }
 
   // Table needs to grow or shrink.
   int32_t new_size = NewTableSizeForCount(used_items_);
   DCHECK(new_size > used_items_);
-  DCHECK(load <= kMinTableLoad || new_size > table_length_);
+  DCHECK(load <= kMinTableLoad || new_size > table_length());
   ResizeTable(new_size);
   return true;
 }
@@ -322,23 +348,17 @@ void PartitionedVisitedLinkWriter::ResizeTable(int32_t new_size) {
 #endif
 
   auto old_hash_table_mapping = std::move(mapped_table_memory_.mapping);
-  int32_t old_table_length = table_length_;
   if (!CreateVisitedLinkTable(new_size)) {
     // Restore modified members.
     mapped_table_memory_.mapping = std::move(old_hash_table_mapping);
     return;
   }
 
-  {
-    Fingerprint* old_hash_table =
-        GetHashTableFromMapping(old_hash_table_mapping);
-    // Now we have two tables, our local copy which is the old one, and the new
-    // one loaded into this object where we need to copy the data.
-    for (int32_t i = 0; i < old_table_length; i++) {
-      Fingerprint cur = UNSAFE_TODO(old_hash_table[i]);
-      if (cur) {
-        AddFingerprint(cur, false);
-      }
+  // Now we have two tables, our local copy which is the old one, and the new
+  // one loaded into this object where we need to copy the data.
+  for (Fingerprint cur : GetHashTableFromMapping(old_hash_table_mapping)) {
+    if (cur) {
+      AddFingerprint(cur, false);
     }
   }
   // Send an update notification to all child processes so they read the new
@@ -354,8 +374,8 @@ void PartitionedVisitedLinkWriter::ResizeTable(int32_t new_size) {
 bool PartitionedVisitedLinkWriter::BuildTableFromDelegate() {
   DCHECK(!table_builder_);
 
-  table_builder_ =
-      base::MakeRefCounted<TableBuilder>(weak_ptr_factory_.GetWeakPtr());
+  table_builder_ = base::MakeRefCounted<TableBuilder>(
+      weak_ptr_factory_.GetWeakPtr(), use_constant_salt_);
   delegate_->BuildVisitedLinkTable(table_builder_);
   return true;
 }
@@ -364,16 +384,17 @@ bool PartitionedVisitedLinkWriter::BuildTableFromDelegate() {
 VisitedLinkWriter::Hash PartitionedVisitedLinkWriter::AddFingerprint(
     Fingerprint fingerprint,
     bool send_notifications) {
-  if (!hash_table_ || table_length_ == 0) {
+  if (hash_table_.empty()) {
     base::UmaHistogramEnumeration("History.VisitedLinks.TryToAddFingerprint",
                                   AddFingerprint::kTableError);
     NOTREACHED();  // Not initialized.
   }
 
+  base::span<Fingerprint> hash_table = GetHashTable();
   Hash cur_hash = HashFingerprint(fingerprint);
   Hash first_hash = cur_hash;
   while (true) {
-    Fingerprint cur_fingerprint = FingerprintAt(cur_hash);
+    Fingerprint& cur_fingerprint = hash_table[cur_hash];
     if (cur_fingerprint == fingerprint) {
       base::UmaHistogramEnumeration("History.VisitedLinks.TryToAddFingerprint",
                                     AddFingerprint::kAlreadyVisited);
@@ -382,7 +403,7 @@ VisitedLinkWriter::Hash PartitionedVisitedLinkWriter::AddFingerprint(
 
     if (cur_fingerprint == kNullFingerprint) {
       // End of probe sequence found, insert here.
-      UNSAFE_TODO(hash_table_[cur_hash]) = fingerprint;
+      cur_fingerprint = fingerprint;
       used_items_++;
       // If allowed, notify listener that a new visited link was added.
       if (send_notifications) {
@@ -419,7 +440,7 @@ void PartitionedVisitedLinkWriter::DeleteFingerprintsFromCurrentTable(
 }
 
 bool PartitionedVisitedLinkWriter::DeleteFingerprint(Fingerprint fingerprint) {
-  if (!hash_table_ || table_length_ == 0) {
+  if (hash_table_.empty()) {
     NOTREACHED();  // Not initialized.
   }
   if (!IsVisited(fingerprint)) {
@@ -434,13 +455,14 @@ bool PartitionedVisitedLinkWriter::DeleteFingerprint(Fingerprint fingerprint) {
   // fingerprint. These are things that could be affected by the change in
   // the hash table. Since we use linear probing, anything after the deleted
   // item up until an empty item could be affected.
+  base::span<Fingerprint> hash_table = GetHashTable();
   Hash end_range = deleted_hash;
   while (true) {
     Hash next_hash = IncrementHash(end_range);
     if (next_hash == deleted_hash) {
       break;  // We wrapped around and the whole table is full.
     }
-    if (!UNSAFE_TODO(hash_table_[next_hash])) {
+    if (!hash_table[next_hash]) {
       break;  // Found the last spot.
     }
     end_range = next_hash;
@@ -453,8 +475,7 @@ bool PartitionedVisitedLinkWriter::DeleteFingerprint(Fingerprint fingerprint) {
   absl::InlinedVector<Fingerprint, 32> shuffled_fingerprints;
   Hash stop_loop = IncrementHash(end_range);  // The end range is inclusive.
   for (Hash i = deleted_hash; i != stop_loop; i = IncrementHash(i)) {
-    auto this_fingerprint =
-        std::exchange(UNSAFE_TODO(hash_table_[i]), kNullFingerprint);
+    auto this_fingerprint = std::exchange(hash_table[i], kNullFingerprint);
     if (this_fingerprint != fingerprint) {
       // Don't save the one we're deleting!
       shuffled_fingerprints.push_back(this_fingerprint);
@@ -644,7 +665,7 @@ VisitedLinkWriter::Hash PartitionedVisitedLinkWriter::TryToAddVisitedLink(
   // This can happen if we get thousands of new URLs and something causes
   // the table resizing to fail. This check prevents a hang in that case. Note
   // that this is *not* the resize limit, this is just a sanity check.
-  if (used_items_ / 8 > table_length_ / 10) {
+  if (used_items_ / 8 > table_length() / 10) {
     return kNullHash;  // Table is more than 80% full.
   }
 
@@ -658,8 +679,7 @@ void PartitionedVisitedLinkWriter::DeleteAllVisitedLinks() {
 
   // Clear the hash table.
   used_items_ = 0;
-  UNSAFE_TODO(
-      memset(hash_table_, 0, this->table_length_ * sizeof(Fingerprint)));
+  std::ranges::fill(GetHashTable(), kNullFingerprint);
 
   // Resize it if it is now too empty. Resize may write the new table out for
   // us, otherwise, schedule writing the new table to disk ourselves.
@@ -748,6 +768,10 @@ void PartitionedVisitedLinkWriter::DeleteVisitedLinks(
 
 std::optional<uint64_t> PartitionedVisitedLinkWriter::GetOrAddOriginSalt(
     const url::Origin& origin) {
+  if (use_constant_salt_) {
+    // Pseudo-partitioning uses a constant salt rather than per-origin salts.
+    return kPseudoPartitionedConstantSalt;
+  }
   // To avoid race conditions, we should not get from or add to the salt map
   // while the hashtable is building.
   // TODO(crbug.com/332364003): implement a new VisitedLinkNotificationSink
@@ -765,14 +789,53 @@ std::optional<uint64_t> PartitionedVisitedLinkWriter::GetOrAddOriginSalt(
   return it->second;
 }
 
+base::span<VisitedLinkCommon::Fingerprint>
+PartitionedVisitedLinkWriter::GetHashTable() {
+  return GetHashTableFromMapping(mapped_table_memory_.mapping);
+}
+
 // static
-VisitedLinkCommon::Fingerprint*
+base::span<VisitedLinkCommon::Fingerprint>
 PartitionedVisitedLinkWriter::GetHashTableFromMapping(
     base::WritableSharedMemoryMapping& hash_table_mapping) {
+  static_assert(sizeof(PartitionedSharedHeader) % sizeof(Fingerprint) == 0,
+                "Header size must be a multiple of Fingerprint size");
   DCHECK(hash_table_mapping.IsValid());
   // Our table pointer is just the data immediately following the header.
-  return reinterpret_cast<Fingerprint*>(
-      UNSAFE_TODO(hash_table_mapping.data() + sizeof(PartitionedSharedHeader)));
+  return hash_table_mapping.GetMemoryAsSpan<Fingerprint>()
+      .subspan<sizeof(PartitionedSharedHeader) / sizeof(Fingerprint)>();
+}
+
+void PartitionedVisitedLinkWriter::AddPseudoPartitionedVisitedLink(
+    const GURL& link_url) {
+  AddPseudoPartitionedVisitedLinks({link_url});
+}
+
+void PartitionedVisitedLinkWriter::AddPseudoPartitionedVisitedLinks(
+    const std::vector<GURL>& link_urls) {
+  bool did_add = false;
+  for (const auto& url : link_urls) {
+    // To construct the VisitedLink to be stored in the partitioned table, we
+    // use the URL in each of the three VisitedLink fields.
+    VisitedLink link = CreatePseudoPartitionedLink(url);
+    if (TryToAddVisitedLink(link) != kNullHash) {
+      did_add = true;
+    }
+  }
+  if (!table_builder_ && did_add) {
+    ResizeTableIfNecessary();
+  }
+}
+
+void PartitionedVisitedLinkWriter::DeletePseudoPartitionedVisitedLinks(
+    const std::vector<GURL>& link_urls) {
+  std::vector<VisitedLink> links;
+  for (const auto& url : link_urls) {
+    // To construct the VisitedLink for lookup in the partitioned table, we
+    // use the URL in each of the three VisitedLink fields.
+    links.push_back(CreatePseudoPartitionedLink(url));
+  }
+  DeleteVisitedLinks(links);
 }
 
 }  // namespace visitedlink

@@ -13,8 +13,10 @@
 #include "base/memory/scoped_refptr.h"
 #include "base/memory/weak_ptr.h"
 #include "components/payments/content/payment_manifest_downloader.h"
-#include "mojo/public/cpp/bindings/remote.h"
-#include "services/network/public/mojom/url_loader_factory.mojom.h"
+
+namespace content {
+class WeakDocumentPtr;
+}  // namespace content
 
 namespace network {
 class SharedURLLoaderFactory;
@@ -32,7 +34,7 @@ class PaymentManifestDownloaderAndroid {
       std::unique_ptr<ErrorLogger> log,
       base::WeakPtr<CSPChecker> csp_checker,
       scoped_refptr<network::SharedURLLoaderFactory> url_loader_factory,
-      mojo::Remote<network::mojom::URLLoaderFactory> url_loader_factory_rfh);
+      content::WeakDocumentPtr initiator_document);
 
   PaymentManifestDownloaderAndroid(const PaymentManifestDownloaderAndroid&) =
       delete;
@@ -52,9 +54,6 @@ class PaymentManifestDownloaderAndroid {
       const base::android::JavaRef<jobject>& jpayment_method_manifest_origin,
       const base::android::JavaRef<jobject>& jurl,
       const base::android::JavaRef<jobject>& jcallback);
-
-  // Deletes this object.
-  void Destroy(JNIEnv* env);
 
  private:
   PaymentManifestDownloader downloader_;

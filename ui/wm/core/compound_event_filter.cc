@@ -189,10 +189,9 @@ void CompoundEventFilter::SetMouseEventsEnableStateOnEvent(aura::Window* target,
   aura::client::CursorClient* client =
       aura::client::GetCursorClient(target->GetRootWindow());
   if (!client) {
-    TRACE_EVENT_INSTANT0(
+    TRACE_EVENT_INSTANT(
         "ui,input",
-        "CompoundEventFilter::SetMouseEventsEnableStateOnEvent - No Client",
-        TRACE_EVENT_SCOPE_THREAD);
+        "CompoundEventFilter::SetMouseEventsEnableStateOnEvent - No Client");
     return;
   }
 
@@ -250,7 +249,7 @@ void CompoundEventFilter::OnTouchEvent(ui::TouchEvent* event) {
   FilterTouchEvent(event);
   if (!event->handled() && event->type() == ui::EventType::kTouchPressed) {
     aura::Window* target = static_cast<aura::Window*>(event->target());
-    DCHECK(target);
+    CHECK(target, base::NotFatalUntil::M163);
     auto* client = aura::client::GetCursorClient(target->GetRootWindow());
     if (client && client->ShouldHideCursorOnTouchEvent(*event) &&
         !aura::Env::GetInstance()->IsMouseButtonDown()) {

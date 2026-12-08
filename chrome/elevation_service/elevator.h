@@ -15,13 +15,22 @@
 #include "base/gtest_prod_util.h"
 #include "chrome/elevation_service/elevation_service_idl.h"
 
+namespace base {
+class CommandLine;
+class FilePath;
+}  // namespace base
+
 namespace elevation_service {
 
 // These flags can modify the EncryptData operation. They are packed inside the
 // `protection_level` argument. Access these via the `EncryptAppBoundString` API
 // in chrome.
 struct EncryptFlags {
-  // Currently no flags are supported.
+  // If specified, then re-encryption will occur unconditionally even if the
+  // service determines no re-encryption is needed. This can be used to change
+  // the protection level of the encrypted data. Note: This flag is not sent to
+  // the service but handled in the client.
+  bool force_reencrypt = false;
 };
 
 inline constexpr IID kTestElevatorClsid = {
@@ -38,6 +47,10 @@ inline constexpr char kFakeReencryptForTestingSwitch[] =
     "elevator-fake-reencrypt-for-testing";
 inline constexpr char kAllowUntrustedPathForTesting[] =
     "elevator-allow-untrusted-path-for-testing";
+inline constexpr char kAllowUntrustedSwitchesForTesting[] =
+    "elevator-allow-untrusted-switches-for-testing";
+inline constexpr char kAllowUntrustedRecoveryHashForTesting[] =
+    "elevator-allow-untrusted-recovery-hash-for-testing";
 }  // namespace switches
 
 namespace internal {
@@ -147,6 +160,16 @@ class Elevator
       MAKE_HRESULT(SEVERITY_ERROR, FACILITY_ITF, 0xA016);
   static constexpr HRESULT kErrorCouldCreateAccessControlList =
       MAKE_HRESULT(SEVERITY_ERROR, FACILITY_ITF, 0xA017);
+  static constexpr HRESULT kIsolationStateInvalid =
+      MAKE_HRESULT(SEVERITY_ERROR, FACILITY_ITF, 0xA018);
+  static constexpr HRESULT kErrorCouldQueryProcessToken =
+      MAKE_HRESULT(SEVERITY_ERROR, FACILITY_ITF, 0xA019);
+  static constexpr HRESULT kErrorCouldObtainTokenSecurityDescriptor =
+      MAKE_HRESULT(SEVERITY_ERROR, FACILITY_ITF, 0xA01A);
+  static constexpr HRESULT kErrorCouldWriteTokenDacl =
+      MAKE_HRESULT(SEVERITY_ERROR, FACILITY_ITF, 0xA01B);
+  static constexpr HRESULT kErrorCouldNotResumeThread =
+      MAKE_HRESULT(SEVERITY_ERROR, FACILITY_ITF, 0xA01C);
 
   // Success codes.
   static constexpr HRESULT kSuccessShouldReencrypt =
@@ -183,8 +206,17 @@ class Elevator
   IFACEMETHODIMP AcceptInvitation(const wchar_t* server_name) override;
 
  private:
+  FRIEND_TEST_ALL_PREFIXES(ElevatorTest, GenerateIsolatedCommandLine);
   FRIEND_TEST_ALL_PREFIXES(ElevatorTest, StringHandlingTest);
   ~Elevator() override = default;
+
+  // Generates a sanitized command line string to launch the isolated browser
+  // process at `program_path` based on `untrusted_command_line`. Only allowed
+  // switches are copied, `--isolated` is appended, and positional arguments
+  // are placed after a `--` switch terminator.
+  static std::wstring GenerateIsolatedCommandLine(
+      const base::FilePath& program_path,
+      const base::CommandLine& untrusted_command_line);
 
   // Appends a string `to_append` to an existing string `base`, first the four
   // byte length then the string.

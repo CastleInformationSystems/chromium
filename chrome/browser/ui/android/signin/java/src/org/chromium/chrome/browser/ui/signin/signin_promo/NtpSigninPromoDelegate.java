@@ -19,6 +19,7 @@ import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.preferences.ChromePreferenceKeys;
 import org.chromium.chrome.browser.preferences.ChromeSharedPreferences;
 import org.chromium.chrome.browser.profiles.Profile;
+import org.chromium.chrome.browser.signin.services.DisplayableProfileData;
 import org.chromium.chrome.browser.signin.services.IdentityServicesProvider;
 import org.chromium.chrome.browser.signin.services.SigninManager;
 import org.chromium.chrome.browser.signin.services.SigninPreferencesManager;
@@ -26,16 +27,11 @@ import org.chromium.chrome.browser.ui.signin.R;
 import org.chromium.chrome.browser.ui.signin.SigninAndHistorySyncActivityLauncher;
 import org.chromium.chrome.browser.ui.signin.SigninSurveyController;
 import org.chromium.components.browser_ui.styles.SemanticColorUtils;
-import org.chromium.components.signin.SigninFeatureMap;
-import org.chromium.components.signin.SigninFeatures;
-import org.chromium.components.signin.base.CoreAccountInfo;
-import org.chromium.components.signin.identitymanager.ConsentLevel;
 import org.chromium.components.signin.identitymanager.IdentityManager;
 import org.chromium.components.signin.metrics.SigninAccessPoint;
 
 import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
-import java.util.function.BooleanSupplier;
 
 /** {@link SigninPromoDelegate} for ntp signin promo. */
 @NullMarked
@@ -51,8 +47,6 @@ public class NtpSigninPromoDelegate extends SigninPromoDelegate {
         /** The promo content should promote sign-in. Shown to signed-out user. */
         int SIGNIN = 1;
     }
-
-    private final BooleanSupplier mIsSetupListActiveSupplier;
 
     static final int MAX_IMPRESSIONS_NTP = 5;
 
@@ -75,9 +69,7 @@ public class NtpSigninPromoDelegate extends SigninPromoDelegate {
      * ChromePreferenceKeys#SIGNIN_PROMO_NTP_FIRST_SHOWN_TIME} and {@link
      * ChromePreferenceKeys#SIGNIN_PROMO_NTP_LAST_SHOWN_TIME} to allow the promo card to show again.
      */
-    // TODO(crbug.com/469775981): make this private once Seamless sign-in is launched and the class
-    // SignInPromo has been removed.
-    public static void resetNtpSyncPromoLimitsIfHiddenForTooLong() {
+    static void resetNtpSyncPromoLimitsIfHiddenForTooLong() {
         final long currentTime = TimeUtils.currentTimeMillis();
         final long resetAfterMs = NTP_SYNC_PROMO_RESET_AFTER_DAYS * DateUtils.DAY_IN_MILLIS;
         final long lastShownTime =
@@ -98,62 +90,22 @@ public class NtpSigninPromoDelegate extends SigninPromoDelegate {
             Context context,
             Profile profile,
             SigninAndHistorySyncActivityLauncher launcher,
-            Runnable onPromoStateChange,
-            BooleanSupplier isSetupListActiveSupplier) {
+            Runnable onPromoStateChange) {
         super(context, profile, launcher, onPromoStateChange);
-        mIsSetupListActiveSupplier = isSetupListActiveSupplier;
         resetNtpSyncPromoLimitsIfHiddenForTooLong();
     }
 
     @Override
     String getTitle() {
-        @SigninFeatureMap.SeamlessSigninStringType
-        int seamlessSigninStringType = SigninFeatureMap.getInstance().getSeamlessSigninStringType();
-        if (seamlessSigninStringType == SigninFeatureMap.SeamlessSigninStringType.NON_SEAMLESS) {
-            return mContext.getString(R.string.signin_promo_title_ntp_feed_top_promo);
-        }
-        if (seamlessSigninStringType == SigninFeatureMap.SeamlessSigninStringType.SIGNIN_BUTTON) {
-            // We reuse the same title string as in the case with the "Sign in as" button
-            return mContext.getString(R.string.signin_promo_title_ntp_sign_in_as_button);
-        }
         return mContext.getString(R.string.signin_account_picker_bottom_sheet_title);
     }
 
     @Override
     String getDescription(@Nullable String accountEmail) {
-        if (SigninFeatureMap.isEnabled(SigninFeatures.ENABLE_SEAMLESS_SIGNIN)) {
-            if (accountEmail == null) {
-                return mContext.getString(R.string.custom_tabs_signed_out_message_subtitle);
-            }
-            @SigninFeatureMap.SeamlessSigninPromoType
-            int seamlessSigninPromoType =
-                    SigninFeatureMap.getInstance().getSeamlessSigninPromoType();
-            @SigninFeatureMap.SeamlessSigninStringType
-            int seamlessSigninStringType =
-                    SigninFeatureMap.getInstance().getSeamlessSigninStringType();
-            if (seamlessSigninStringType
-                    == SigninFeatureMap.SeamlessSigninStringType.CONTINUE_BUTTON) {
-                if (seamlessSigninPromoType
-                        == SigninFeatureMap.SeamlessSigninPromoType.TWO_BUTTONS) {
-                    return mContext.getString(
-                            R.string.signin_promo_description_ntp_group1, accountEmail);
-                } else if (seamlessSigninPromoType
-                        == SigninFeatureMap.SeamlessSigninPromoType.COMPACT) {
-                    return mContext.getString(R.string.signin_promo_description_ntp_group2);
-                }
-            } else if (seamlessSigninStringType
-                    == SigninFeatureMap.SeamlessSigninStringType.SIGNIN_BUTTON) {
-                if (seamlessSigninPromoType
-                        == SigninFeatureMap.SeamlessSigninPromoType.TWO_BUTTONS) {
-                    return mContext.getString(
-                            R.string.signin_promo_description_ntp_group3, accountEmail);
-                } else if (seamlessSigninPromoType
-                        == SigninFeatureMap.SeamlessSigninPromoType.COMPACT) {
-                    return mContext.getString(R.string.signin_promo_description_ntp_group4);
-                }
-            }
+        if (accountEmail == null) {
+            return mContext.getString(R.string.custom_tabs_signed_out_message_subtitle);
         }
-        return mContext.getString(R.string.signin_promo_description_ntp_feed_top_promo);
+        return mContext.getString(R.string.signin_promo_description_ntp_with_account);
     }
 
     @Override
@@ -180,7 +132,7 @@ public class NtpSigninPromoDelegate extends SigninPromoDelegate {
     }
 
     @Override
-    boolean refreshPromoState(@Nullable CoreAccountInfo visibleAccount) {
+    boolean refreshPromoState(@Nullable DisplayableProfileData visibleAccount) {
         @PromoState int newState = computePromoState(visibleAccount);
         boolean wasStateChanged = mPromoState != newState;
         mPromoState = newState;
@@ -246,12 +198,8 @@ public class NtpSigninPromoDelegate extends SigninPromoDelegate {
                 SigninPreferencesManager.SigninPromoAccessPointId.NTP);
     }
 
-    private @PromoState int computePromoState(@Nullable CoreAccountInfo visibleAccount) {
-        if (mIsSetupListActiveSupplier.getAsBoolean()) {
-            return PromoState.NONE;
-        }
-        if (SigninFeatureMap.isEnabled(SigninFeatures.ENABLE_SEAMLESS_SIGNIN)
-                && isPromoSuppressed()) {
+    private @PromoState int computePromoState(@Nullable DisplayableProfileData visibleAccount) {
+        if (isPromoSuppressed()) {
             return PromoState.NONE;
         }
         IdentityManager identityManager =
@@ -259,7 +207,8 @@ public class NtpSigninPromoDelegate extends SigninPromoDelegate {
         assumeNonNull(identityManager);
         SigninManager signinManager = IdentityServicesProvider.get().getSigninManager(mProfile);
         assumeNonNull(signinManager);
-        if (identityManager.hasPrimaryAccount(ConsentLevel.SIGNIN)
+        if (!signinManager.isSigninSupported(/* requireUpdatedPlayServices= */ true)
+                || identityManager.hasPrimaryAccount()
                 || !signinManager.isSigninAllowed()) {
             return PromoState.NONE;
         }
@@ -277,15 +226,10 @@ public class NtpSigninPromoDelegate extends SigninPromoDelegate {
             return PromoState.SIGNIN;
         }
         // Don't show the promo if account image is not available yet.
-        return identityManager.findExtendedAccountInfoByAccountId(visibleAccount.getId()) == null
+        return identityManager.findExtendedAccountInfoByAccountId(visibleAccount.getAccountId())
+                        == null
                 ? PromoState.NONE
                 : PromoState.SIGNIN;
-    }
-
-    // TODO(crbug.com/448227402): Remove this after removing the class SignInPromo once Seamless
-    // Sign-in is launched.
-    public static long getSuppressionPeriodMs() {
-        return SUPPRESSION_PERIOD_MS;
     }
 
     private static boolean isPromoSuppressed() {

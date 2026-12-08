@@ -4,22 +4,27 @@
 
 package org.chromium.chrome.browser.compositor.scene_layer;
 
+import static org.chromium.build.NullUtil.assumeNonNull;
+
 import androidx.annotation.ColorInt;
 
 import org.jni_zero.CalledByNative;
 import org.jni_zero.JNINamespace;
+import org.jni_zero.JniPtr;
+import org.jni_zero.JniRawPtr;
 import org.jni_zero.JniType;
+import org.jni_zero.JniTypeToken;
 import org.jni_zero.NativeMethods;
 
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.R;
-import org.chromium.chrome.browser.compositor.bottombar.contextualsearch.ContextualSearchBarControl;
-import org.chromium.chrome.browser.compositor.bottombar.contextualsearch.ContextualSearchCalloutControl;
-import org.chromium.chrome.browser.compositor.bottombar.contextualsearch.ContextualSearchImageControl;
-import org.chromium.chrome.browser.compositor.bottombar.contextualsearch.ContextualSearchPanel;
-import org.chromium.chrome.browser.compositor.bottombar.contextualsearch.ContextualSearchPromoControl;
-import org.chromium.chrome.browser.compositor.bottombar.contextualsearch.RelatedSearchesControl;
+import org.chromium.chrome.browser.compositor.overlay_panel.contextualsearch.ContextualSearchBarControl;
+import org.chromium.chrome.browser.compositor.overlay_panel.contextualsearch.ContextualSearchCalloutControl;
+import org.chromium.chrome.browser.compositor.overlay_panel.contextualsearch.ContextualSearchImageControl;
+import org.chromium.chrome.browser.compositor.overlay_panel.contextualsearch.ContextualSearchPanel;
+import org.chromium.chrome.browser.compositor.overlay_panel.contextualsearch.ContextualSearchPromoControl;
+import org.chromium.chrome.browser.compositor.overlay_panel.contextualsearch.RelatedSearchesControl;
 import org.chromium.chrome.browser.layouts.scene_layer.SceneLayer;
 import org.chromium.chrome.browser.layouts.scene_layer.SceneOverlayLayer;
 import org.chromium.chrome.browser.profiles.Profile;
@@ -30,9 +35,11 @@ import org.chromium.ui.resources.ResourceManager;
 @JNINamespace("android")
 @NullMarked
 public class ContextualSearchSceneLayer extends SceneOverlayLayer {
-    // NOTE: If you use SceneLayer's native pointer here, the JNI generator will try to
-    // downcast using reinterpret_cast<>. We keep a separate pointer to avoid it.
-    private long mNativePtr;
+    @JniType("::android::ContextualSearchSceneLayer")
+    interface NativeContextualSearchSceneLayer extends JniTypeToken {}
+
+    // Non-owning typed alias; SceneLayer owns and frees the native object.
+    private @Nullable JniRawPtr<NativeContextualSearchSceneLayer> mNativePtr;
 
     /** If the scene layer has been initialized. */
     private boolean mIsInitialized;
@@ -72,7 +79,7 @@ public class ContextualSearchSceneLayer extends SceneOverlayLayer {
 
         if (!mIsInitialized) {
             ContextualSearchSceneLayerJni.get()
-                    .createContextualSearchLayer(mNativePtr, resourceManager);
+                    .createContextualSearchLayer(assumeNonNull(mNativePtr), resourceManager);
             mIsInitialized = true;
         }
         mImageControl = imageControl;
@@ -158,17 +165,14 @@ public class ContextualSearchSceneLayer extends SceneOverlayLayer {
         int roundedBarTopResourceId = R.drawable.top_round_foreground;
         int separatorLineColor = panel.getSeparatorLineColor();
         int panelShadowResourceId = R.drawable.top_round_shadow;
-        int closeIconResourceId = INVALID_RESOURCE_ID;
+        int closeIconResourceId = panel.getCloseIconResourceId();
 
         int calloutResourceId = calloutControl.getViewId();
         float calloutOpacity = calloutControl.getOpacity();
 
-        // TODO(donnd): crbug.com/1143472 - Remove parameters for the now
-        // defunct close button from the interface and the associated code on
-        // the native side.
         ContextualSearchSceneLayerJni.get()
                 .updateContextualSearchLayer(
-                        mNativePtr,
+                        assumeNonNull(mNativePtr),
                         panelShadowResourceId,
                         searchBarBackgroundColor,
                         searchContextViewId,
@@ -186,8 +190,9 @@ public class ContextualSearchSceneLayer extends SceneOverlayLayer {
                         progressBarColor,
                         searchPromoViewId,
                         mDpToPx,
-                        panel.getFullscreenWidth() * mDpToPx,
+                        panel.getLayoutWidth() * mDpToPx,
                         panel.getTabHeight() * mDpToPx,
+                        panel.getLayoutMarginX() * mDpToPx,
                         panel.getBasePageBrightness(),
                         panel.getBasePageY() * mDpToPx,
                         panelWebContents,
@@ -246,44 +251,46 @@ public class ContextualSearchSceneLayer extends SceneOverlayLayer {
 
     @Override
     public void setContentTree(SceneLayer contentTree) {
-        ContextualSearchSceneLayerJni.get().setContentTree(mNativePtr, contentTree);
+        ContextualSearchSceneLayerJni.get().setContentTree(assumeNonNull(mNativePtr), contentTree);
     }
 
     /** Hide the layer tree; for use if the panel is not being shown. */
     public void hideTree() {
         if (!mIsInitialized) return;
-        ContextualSearchSceneLayerJni.get().hideTree(mNativePtr);
+        ContextualSearchSceneLayerJni.get().hideTree(assumeNonNull(mNativePtr));
     }
 
     @Override
     protected void initializeNative() {
-        if (mNativePtr == 0) {
+        if (mNativePtr == null) {
             mNativePtr = ContextualSearchSceneLayerJni.get().init(this);
         }
-        assert mNativePtr != 0;
+        assert mNativePtr != null;
     }
 
     /** Destroys this object and the corresponding native component. */
     @Override
     public void destroy() {
-        super.destroy();
         mIsInitialized = false;
-        mNativePtr = 0;
+        if (mNativePtr == null) return;
+        mNativePtr.release();
+        mNativePtr = null;
+        super.destroy();
     }
 
     @NativeMethods
     interface Natives {
-        long init(ContextualSearchSceneLayer self);
+        JniRawPtr<NativeContextualSearchSceneLayer> init(ContextualSearchSceneLayer self);
 
         void createContextualSearchLayer(
-                long nativeContextualSearchSceneLayer, ResourceManager resourceManager);
+                JniPtr<NativeContextualSearchSceneLayer> self, ResourceManager resourceManager);
 
-        void setContentTree(long nativeContextualSearchSceneLayer, SceneLayer contentTree);
+        void setContentTree(JniPtr<NativeContextualSearchSceneLayer> self, SceneLayer contentTree);
 
-        void hideTree(long nativeContextualSearchSceneLayer);
+        void hideTree(JniPtr<NativeContextualSearchSceneLayer> self);
 
         void updateContextualSearchLayer(
-                long nativeContextualSearchSceneLayer,
+                JniPtr<NativeContextualSearchSceneLayer> self,
                 int searchBarBackgroundResourceId,
                 int searchBarBackgroundColor,
                 int searchContextResourceId,
@@ -303,8 +310,9 @@ public class ContextualSearchSceneLayer extends SceneOverlayLayer {
                 float dpToPx,
                 float layoutWidth,
                 float layoutHeight,
+                float layoutMarginX,
                 float basePageBrightness,
-                float basePageYOffset,
+                float basePageOffsetY,
                 @JniType("content::WebContents*") @Nullable WebContents webContents,
                 boolean searchPromoVisible,
                 float searchPromoHeight,

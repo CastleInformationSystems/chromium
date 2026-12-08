@@ -13,12 +13,15 @@
 #include "components/vector_icons/vector_icons.h"
 #include "content/public/browser/navigation_controller.h"
 #include "ui/base/l10n/l10n_util.h"
+#include "ui/base/ui_base_features.h"
 
 // static
 void JsOptimizationsInfoBarDelegate::Create(
     infobars::ContentInfoBarManager* infobar_manager) {
   auto delegate = std::make_unique<JsOptimizationsInfoBarDelegate>();
-  infobar_manager->AddInfoBar(CreateConfirmInfoBar(std::move(delegate)));
+  infobar_manager->AddInfoBar(CreateConfirmInfoBar(
+      ConfirmInfoBarCreationAllowlist::GetPassKeyForMigration(),
+      std::move(delegate)));
 }
 
 JsOptimizationsInfoBarDelegate::JsOptimizationsInfoBarDelegate() = default;
@@ -31,7 +34,9 @@ JsOptimizationsInfoBarDelegate::GetIdentifier() const {
 }
 
 const gfx::VectorIcon& JsOptimizationsInfoBarDelegate::GetVectorIcon() const {
-  return vector_icons::kSettingsChromeRefreshIcon;
+  return features::IsRoundedIconsEnabled()
+             ? vector_icons::kSettingsIcon
+             : vector_icons::kSettingsChromeRefreshOldIcon;
 }
 
 std::u16string JsOptimizationsInfoBarDelegate::GetMessageText() const {
@@ -44,7 +49,7 @@ int JsOptimizationsInfoBarDelegate::GetButtons() const {
 
 std::u16string JsOptimizationsInfoBarDelegate::GetButtonLabel(
     InfoBarButton button) const {
-  DCHECK_EQ(BUTTON_OK, button);
+  CHECK_EQ(BUTTON_OK, button, base::NotFatalUntil::M162);
   return l10n_util::GetStringUTF16(IDS_JS_OPTIMIZATION_SITE_RELOAD_BUTTON);
 }
 

@@ -4,23 +4,32 @@
 
 #include "components/autofill/core/browser/webdata/autofill_webdata_service.h"
 
-#include "base/check.h"
+#include <stdint.h>
+
+#include <optional>
+#include <string>
+#include <utility>
+#include <vector>
+
 #include "base/functional/bind.h"
-#include "base/functional/callback_helpers.h"
+#include "base/functional/callback.h"
 #include "base/location.h"
-#include "base/observer_list.h"
+#include "base/memory/scoped_refptr.h"
+#include "base/supports_user_data.h"
 #include "base/task/sequenced_task_runner.h"
-#include "base/uuid.h"
+#include "base/time/time.h"
+#include "build/buildflag.h"
+#include "components/autofill/core/browser/data_model/addresses/autofill_profile.h"
 #include "components/autofill/core/browser/data_model/autofill_ai/entity_instance.h"
-#include "components/autofill/core/browser/data_model/payments/autofill_offer_data.h"
 #include "components/autofill/core/browser/data_model/payments/credit_card.h"
 #include "components/autofill/core/browser/data_model/payments/iban.h"
-#include "components/autofill/core/browser/geo/autofill_country.h"
+#include "components/autofill/core/browser/data_model/valuables/valuable_types.h"
 #include "components/autofill/core/browser/webdata/autocomplete/autocomplete_entry.h"
 #include "components/autofill/core/browser/webdata/autofill_change.h"
 #include "components/autofill/core/browser/webdata/autofill_webdata_backend_impl.h"
 #include "components/autofill/core/browser/webdata/autofill_webdata_service_observer.h"
 #include "components/autofill/core/common/form_field_data.h"
+#include "components/webdata/common/web_data_service_consumer.h"
 #include "components/webdata/common/web_database_backend.h"
 #include "components/webdata/common/web_database_service.h"
 
@@ -32,7 +41,7 @@ AutofillWebDataService::AutofillWebDataService(
     : WebDataServiceBase(std::move(wdbs), ui_task_runner),
       ui_task_runner_(std::move(ui_task_runner)),
       autofill_backend_(nullptr) {
-  autofill_backend_ = new AutofillWebDataBackendImpl(
+  autofill_backend_ = base::MakeRefCounted<AutofillWebDataBackendImpl>(
       wdbs_->GetBackend(), ui_task_runner_, wdbs_->GetDbSequence());
 }
 
@@ -50,6 +59,8 @@ void AutofillWebDataService::AddFormFields(
                                 autofill_backend_, fields));
 }
 
+// TODO(crbug.com/507327886): Remove after kAutofillLabelSensitiveAutocomplete
+// launch.
 WebDataServiceBase::Handle AutofillWebDataService::GetFormValuesForElementName(
     const std::u16string& name,
     const std::u16string& prefix,
@@ -59,6 +70,22 @@ WebDataServiceBase::Handle AutofillWebDataService::GetFormValuesForElementName(
       FROM_HERE,
       base::BindOnce(&AutofillWebDataBackendImpl::GetFormValuesForElementName,
                      autofill_backend_, name, prefix, limit),
+      std::move(consumer));
+}
+
+WebDataServiceBase::Handle
+AutofillWebDataService::GetFormValuesForElementNameAndLabel(
+    std::u16string_view name,
+    std::u16string_view label,
+    std::u16string_view prefix,
+    int limit,
+    WebDataServiceRequestCallback consumer) {
+  return wdbs_->ScheduleDBTaskWithResult(
+      FROM_HERE,
+      base::BindOnce(
+          &AutofillWebDataBackendImpl::GetFormValuesForElementNameAndLabel,
+          autofill_backend_, std::u16string(name), std::u16string(label),
+          std::u16string(prefix), limit),
       std::move(consumer));
 }
 
@@ -72,13 +99,16 @@ void AutofillWebDataService::RemoveFormElementsAddedBetween(
           autofill_backend_, delete_begin, delete_end));
 }
 
-void AutofillWebDataService::RemoveFormValueForElementName(
-    const std::u16string& name,
-    const std::u16string& value) {
+void AutofillWebDataService::RemoveFormValueForElementNameAndLabel(
+    std::u16string_view name,
+    std::u16string_view label,
+    std::u16string_view value) {
   wdbs_->ScheduleDBTask(
       FROM_HERE,
-      base::BindOnce(&AutofillWebDataBackendImpl::RemoveFormValueForElementName,
-                     autofill_backend_, name, value));
+      base::BindOnce(
+          &AutofillWebDataBackendImpl::RemoveFormValueForElementNameAndLabel,
+          autofill_backend_, std::u16string(name), std::u16string(label),
+          std::u16string(value)));
 }
 
 void AutofillWebDataService::AddAutofillProfile(
@@ -122,11 +152,20 @@ WebDataServiceBase::Handle AutofillWebDataService::GetAutofillProfiles(
 void AutofillWebDataService::AddOrUpdateEntityInstance(
     EntityInstance entity,
     base::OnceCallback<void(EntityInstanceChange)> on_success) {
+  AddOrUpdateEntityInstance(std::move(entity),
+                            /*legal_message_token=*/std::nullopt,
+                            std::move(on_success));
+}
+
+void AutofillWebDataService::AddOrUpdateEntityInstance(
+    EntityInstance entity,
+    std::optional<std::string> legal_message_token,
+    base::OnceCallback<void(EntityInstanceChange)> on_success) {
   wdbs_->ScheduleDBTask(
       FROM_HERE,
       base::BindOnce(&AutofillWebDataBackendImpl::AddOrUpdateEntityInstance,
                      autofill_backend_, std::move(entity),
-                     std::move(on_success)));
+                     std::move(legal_message_token), std::move(on_success)));
 }
 
 void AutofillWebDataService::UpdateEntityMetadata(
@@ -196,6 +235,18 @@ AutofillWebDataService::GetCountOfValuesContainedBetween(
       std::move(consumer));
 }
 
+WebDataServiceBase::Handle AutofillWebDataService::GetAutocompleteTableStats(
+    WebDataServiceRequestCallback consumer) {
+  return wdbs_->ScheduleDBTaskWithResult(
+      FROM_HERE,
+      base::BindOnce(&AutofillWebDataBackendImpl::GetAutocompleteTableStats,
+                     autofill_backend_),
+      std::move(consumer));
+}
+
+// TODO(crbug.com/507327886): Remove after kAutofillLabelSensitiveAutocomplete
+// launch. There is no update action for label-sensitive autocomplete. Update
+// was used only by sync. Sync for label-sensitive autocomplete is turned off.
 void AutofillWebDataService::UpdateAutocompleteEntries(
     const std::vector<AutocompleteEntry>& autocomplete_entries) {
   wdbs_->ScheduleDBTask(
@@ -303,13 +354,6 @@ void AutofillWebDataService::ClearLocalCvcs() {
   wdbs_->ScheduleDBTask(
       FROM_HERE, base::BindOnce(&AutofillWebDataBackendImpl::ClearLocalCvcs,
                                 autofill_backend_));
-}
-
-void AutofillWebDataService::ClearLocalCvcsUpToMay2025() {
-  wdbs_->ScheduleDBTask(
-      FROM_HERE,
-      base::BindOnce(&AutofillWebDataBackendImpl::ClearLocalCvcsUpToMay2025,
-                     autofill_backend_));
 }
 
 #if BUILDFLAG(IS_IOS)
@@ -494,6 +538,15 @@ void AutofillWebDataService::AddServerCreditCardForTesting(
       FROM_HERE,
       base::BindOnce(&AutofillWebDataBackendImpl::AddServerCreditCardForTesting,
                      autofill_backend_, credit_card));
+}
+
+void AutofillWebDataService::MigrateDataFromLegacyTable(
+    WebDataServiceRequestCallback consumer) {
+  wdbs_->ScheduleDBTaskWithResult(
+      FROM_HERE,
+      base::BindOnce(&AutofillWebDataBackendImpl::MigrateDataFromLegacyTable,
+                     autofill_backend_),
+      std::move(consumer));
 }
 
 }  // namespace autofill

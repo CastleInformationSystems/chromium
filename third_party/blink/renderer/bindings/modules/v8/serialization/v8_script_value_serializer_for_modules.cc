@@ -63,7 +63,12 @@
 #include "third_party/blink/renderer/modules/webcodecs/video_frame.h"
 #include "third_party/blink/renderer/modules/webcodecs/video_frame_attachment.h"
 #include "third_party/blink/renderer/modules/webcodecs/video_frame_transfer_list.h"
+#include "third_party/blink/renderer/modules/webtransport/web_transport_datagrams_writable.h"
+#include "third_party/blink/renderer/modules/webtransport/web_transport_error.h"
+#include "third_party/blink/renderer/modules/webtransport/web_transport_receive_stream.h"
+#include "third_party/blink/renderer/modules/webtransport/web_transport_send_stream.h"
 #include "third_party/blink/renderer/platform/bindings/script_wrappable.h"
+#include "third_party/blink/renderer/platform/runtime_enabled_features.h"
 
 namespace blink {
 
@@ -183,6 +188,32 @@ bool V8ScriptValueSerializerForModules::ExtractTransferable(
 bool V8ScriptValueSerializerForModules::WriteDOMObject(
     ScriptWrappable* wrappable,
     ExceptionState& exception_state) {
+  ScriptWrappable::TypeDispatcher dispatcher(wrappable);
+  // WebTransportError derives from DOMException, so handle it before the core
+  // serializer can discard its WebTransport-specific fields.
+  if (auto* error = dispatcher.ToMostDerived<WebTransportError>();
+      error &&
+      RuntimeEnabledFeatures::WebTransportErrorSerializationEnabled()) {
+    WriteAndRequireInterfaceTag(kWebTransportErrorTag);
+    WriteUint32(kWebTransportErrorFormatVersion);
+    WriteUTF8String(error->message());
+    // Reserve the stack field in version 1 to match other DOMException-derived
+    // formats. Stack serialization is intentionally not supported yet.
+    WriteUTF8String(String());
+    switch (error->source().AsEnum()) {
+      case V8WebTransportErrorSource::Enum::kStream:
+        WriteUint32(static_cast<uint32_t>(WebTransportErrorSourceTag::kStream));
+        break;
+      case V8WebTransportErrorSource::Enum::kSession:
+        WriteUint32(
+            static_cast<uint32_t>(WebTransportErrorSourceTag::kSession));
+        break;
+    }
+    WriteUint32(error->streamErrorCode().has_value() ? 1 : 0);
+    WriteUint32(error->streamErrorCode().value_or(0));
+    return true;
+  }
+
   // Give the core/ implementation a chance to try first.
   // If it didn't recognize the kind of wrapper, try the modules types.
   if (V8ScriptValueSerializer::WriteDOMObject(wrappable, exception_state))
@@ -190,7 +221,22 @@ bool V8ScriptValueSerializerForModules::WriteDOMObject(
   if (exception_state.HadException())
     return false;
 
-  ScriptWrappable::TypeDispatcher dispatcher(wrappable);
+  if (auto* stream = dispatcher.ToMostDerived<WebTransportReceiveStream>()) {
+    // Preserve legacy transfer behavior until subclass transfer is supported.
+    // The destination receives a plain ReadableStream.
+    return WriteReadableStream(stream, exception_state);
+  }
+  if (auto* stream = dispatcher.ToMostDerived<WebTransportSendStream>()) {
+    // Preserve legacy transfer behavior until subclass transfer is supported.
+    // The destination receives a plain WritableStream.
+    return WriteWritableStream(stream, exception_state);
+  }
+  if (auto* stream =
+          dispatcher.ToMostDerived<WebTransportDatagramsWritable>()) {
+    // Preserve legacy transfer behavior until subclass transfer is supported.
+    // The destination receives a plain WritableStream.
+    return WriteWritableStream(stream, exception_state);
+  }
   if (auto* crypto_key = dispatcher.ToMostDerived<CryptoKey>()) {
     return WriteCryptoKey(crypto_key->Key(), exception_state);
   }
@@ -437,20 +483,22 @@ uint32_t AlgorithmIdForWireFormat(WebCryptoAlgorithmId id) {
       return kMlKem768Tag;
     case kWebCryptoAlgorithmIdMlKem1024:
       return kMlKem1024Tag;
+    case kWebCryptoAlgorithmIdMlKem768X25519:
+      return kMlKem1024Tag;
   }
   NOTREACHED() << "Unknown algorithm ID " << id;
 }
 
-uint32_t AsymmetricKeyTypeForWireFormat(WebCryptoKeyType key_type) {
+uint32_t KeyTypeForWireFormat(WebCryptoKeyType key_type) {
   switch (key_type) {
     case kWebCryptoKeyTypePublic:
       return kPublicKeyType;
     case kWebCryptoKeyTypePrivate:
       return kPrivateKeyType;
     case kWebCryptoKeyTypeSecret:
-      break;
+      return kSecretKeyType;
   }
-  NOTREACHED() << "Unknown asymmetric key type " << key_type;
+  NOTREACHED() << "Unknown key type " << key_type;
 }
 
 uint32_t NamedCurveForWireFormat(WebCryptoNamedCurve named_curve) {
@@ -468,7 +516,7 @@ uint32_t NamedCurveForWireFormat(WebCryptoNamedCurve named_curve) {
 uint32_t KeyUsagesForWireFormat(WebCryptoKeyUsageMask usages,
                                 bool extractable) {
   // Reminder to update this when adding new key usages.
-  static_assert(kEndOfWebCryptoKeyUsage == (1 << 7) + 1,
+  static_assert(kEndOfWebCryptoKeyUsage == (1 << 11) + 1,
                 "update required when adding new key usages");
   uint32_t value = 0;
   if (extractable)
@@ -489,6 +537,18 @@ uint32_t KeyUsagesForWireFormat(WebCryptoKeyUsageMask usages,
     value |= kUnwrapKeyUsage;
   if (usages & kWebCryptoKeyUsageDeriveBits)
     value |= kDeriveBitsUsage;
+  if (usages & kWebCryptoKeyUsageEncapsulateKey) {
+    value |= kEncapsulateKeyUsage;
+  }
+  if (usages & kWebCryptoKeyUsageEncapsulateBits) {
+    value |= kEncapsulateBitsUsage;
+  }
+  if (usages & kWebCryptoKeyUsageDecapsulateKey) {
+    value |= kDecapsulateKeyUsage;
+  }
+  if (usages & kWebCryptoKeyUsageDecapsulateBits) {
+    value |= kDecapsulateBitsUsage;
+  }
   return value;
 }
 
@@ -522,7 +582,7 @@ bool V8ScriptValueSerializerForModules::WriteCryptoKey(
       const auto& params = *algorithm.RsaHashedParams();
       WriteOneByte(kRsaHashedKeyTag);
       WriteUint32(AlgorithmIdForWireFormat(algorithm.Id()));
-      WriteUint32(AsymmetricKeyTypeForWireFormat(key.GetType()));
+      WriteUint32(KeyTypeForWireFormat(key.GetType()));
       WriteUint32(params.ModulusLengthBits());
 
       if (params.PublicExponent().size() >
@@ -542,11 +602,14 @@ bool V8ScriptValueSerializerForModules::WriteCryptoKey(
       const auto& params = *algorithm.EcParams();
       WriteOneByte(kEcKeyTag);
       WriteUint32(AlgorithmIdForWireFormat(algorithm.Id()));
-      WriteUint32(AsymmetricKeyTypeForWireFormat(key.GetType()));
+      WriteUint32(KeyTypeForWireFormat(key.GetType()));
       WriteUint32(NamedCurveForWireFormat(params.NamedCurve()));
       break;
     }
     case kWebCryptoKeyAlgorithmParamsTypeNone:
+      // Ed25519, X25519, HKDF, and PBKDF2 are special-cased because they
+      // pre-dated the kNoParamsWithKeyTypeKeyTag. New algorithms that have no
+      // params for the key should use the default case.
       switch (algorithm.Id()) {
         case kWebCryptoAlgorithmIdEd25519:
         case kWebCryptoAlgorithmIdX25519: {
@@ -555,14 +618,21 @@ bool V8ScriptValueSerializerForModules::WriteCryptoKey(
                                     : kX25519KeyTag;
           WriteOneByte(tag);
           WriteUint32(AlgorithmIdForWireFormat(algorithm.Id()));
-          WriteUint32(AsymmetricKeyTypeForWireFormat(key.GetType()));
+          WriteUint32(KeyTypeForWireFormat(key.GetType()));
           break;
         }
-        default:
-          DCHECK(WebCryptoAlgorithm::IsKdf(algorithm.Id()) ||
-                 algorithm.Id() == kWebCryptoAlgorithmIdChaCha20Poly1305);
+        case kWebCryptoAlgorithmIdHkdf:
+        case kWebCryptoAlgorithmIdPbkdf2: {
           WriteOneByte(kNoParamsKeyTag);
           WriteUint32(AlgorithmIdForWireFormat(algorithm.Id()));
+          break;
+        }
+        default: {
+          WriteOneByte(kNoParamsWithKeyTypeKeyTag);
+          WriteUint32(AlgorithmIdForWireFormat(algorithm.Id()));
+          WriteUint32(KeyTypeForWireFormat(key.GetType()));
+          break;
+        }
       }
       break;
   }

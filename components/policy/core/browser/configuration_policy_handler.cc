@@ -52,6 +52,8 @@ void ConfigurationPolicyHandler::ApplyPolicySettingsWithParameters(
   ApplyPolicySettings(policies, prefs);
 }
 
+void ConfigurationPolicyHandler::OnPolicySettingsNotApplied() {}
+
 // NamedPolicyHandler implementation -------------------------------------------
 NamedPolicyHandler::NamedPolicyHandler(const char* policy_name)
     : policy_name_(policy_name) {}
@@ -153,17 +155,27 @@ bool ListPolicyHandler::CheckAndGetList(
     const base::Value& entry = list[list_index];
     if (entry.type() != list_entry_type_) {
       if (errors) {
-        errors->AddError(policy_name(), IDS_POLICY_TYPE_ERROR,
-                         base::Value::GetTypeName(list_entry_type_),
-                         PolicyErrorPath{list_index});
+        // Casting to int avoids a narrowing conversion from size_t when
+        // constructing PolicyErrorPath, which would otherwise cause the
+        // compiler to prefer the std::vector(size_t count) constructor over the
+        // initializer list constructor.
+        errors->AddError(
+            policy_name(), IDS_POLICY_TYPE_ERROR,
+            base::Value::GetTypeName(list_entry_type_),
+            PolicyErrorPath{base::saturated_cast<int>(list_index)});
       }
       continue;
     }
 
     if (!CheckListEntry(entry)) {
       if (errors) {
-        errors->AddError(policy_name(), IDS_POLICY_VALUE_FORMAT_ERROR,
-                         PolicyErrorPath{list_index});
+        // Casting to int avoids a narrowing conversion from size_t when
+        // constructing PolicyErrorPath, which would otherwise cause the
+        // compiler to prefer the std::vector(size_t count) constructor over the
+        // initializer list constructor.
+        errors->AddError(
+            policy_name(), IDS_POLICY_VALUE_FORMAT_ERROR,
+            PolicyErrorPath{base::saturated_cast<int>(list_index)});
       }
       continue;
     }
@@ -474,7 +486,6 @@ bool SchemaValidatingPolicyHandler::CheckPolicySettings(
 
   PolicyErrorPath error_path;
   std::string error;
-  std::vector<PolicyMap::PolicyMapType::value_type> errors_with_path;
   bool result = schema_.Validate(*value, strategy_, &error_path, &error);
 
   if (errors && !error.empty()) {
@@ -499,20 +510,40 @@ bool SchemaValidatingPolicyHandler::CheckAndGetValue(
   if (!value)
     return true;
 
-  *output = base::Value::ToUniquePtrValue(value->Clone());
+  // First, validate the value without cloning. Validate() is read-only and
+  // produces the same pass/fail result as Normalize() for the same strategy.
+  // This avoids an expensive deep clone when validation fails outright.
   PolicyErrorPath error_path;
   std::string error;
+  bool valid = schema_.Validate(*value, strategy_, &error_path, &error);
+
+  if (!valid) {
+    if (errors && !error.empty()) {
+      errors->AddError(policy_name(), IDS_POLICY_SCHEMA_VALIDATION_ERROR, error,
+                       error_path,
+                       /*error_level=*/PolicyMap::MessageType::kError);
+    }
+    return false;
+  }
+
+  // Validation passed. Clone and normalize to strip unknown properties and
+  // produce the output value. Normalize() may still report warnings.
+  *output = base::Value::ToUniquePtrValue(value->Clone());
+  error_path.clear();
+  error.clear();
   bool result =
       schema_.Normalize(output->get(), strategy_, &error_path, &error, nullptr);
+  // Set error_level based on whether strategy_ tolerates this error without
+  // failure. Validate() already succeeded above and Normalize() yields the
+  // same pass/fail result, so `result` is always true here and any error that
+  // Normalize() reports is a tolerated warning rather than a validation
+  // failure.
+  DCHECK(result);
 
   if (errors && !error.empty()) {
-    // Set error_level based on whether strategy_ tolerates this error without
-    // failure.
     errors->AddError(policy_name(), IDS_POLICY_SCHEMA_VALIDATION_ERROR, error,
                      error_path,
-                     /*error_level=*/
-                     result ? PolicyMap::MessageType::kWarning
-                            : PolicyMap::MessageType::kError);
+                     /*error_level=*/PolicyMap::MessageType::kWarning);
   }
 
   return result;
@@ -656,9 +687,13 @@ bool SimpleJsonStringSchemaValidatingPolicyHandler::CheckListOfJsonStrings(
     const base::Value& entry = list[index];
     if (!entry.is_string()) {
       if (errors) {
+        // Casting to int avoids a narrowing conversion from size_t when
+        // constructing PolicyErrorPath, which would otherwise cause the
+        // compiler to prefer the std::vector(size_t count) constructor over the
+        // initializer list constructor.
         errors->AddError(policy_name(), IDS_POLICY_TYPE_ERROR,
                          base::Value::GetTypeName(base::Value::Type::STRING),
-                         PolicyErrorPath{index});
+                         PolicyErrorPath{base::saturated_cast<int>(index)});
       }
       continue;
     }
@@ -899,7 +934,7 @@ void ConfigurationPolicyChecker::ApplyPolicySettings(
   NOTREACHED();
 }
 
-// CloudOnlyPolicyHandler implementation
+// CloudUserOnlyPolicyChecker implementation
 // ---------------------------------------
 
 namespace {
@@ -910,74 +945,6 @@ bool IsCloudOnlyPolicy(const policy::PolicyMap::Entry& policy) {
 }
 
 }  // namespace
-
-CloudOnlyPolicyHandler::CloudOnlyPolicyHandler(const char* policy_name,
-                                               Schema schema,
-                                               SchemaOnErrorStrategy strategy)
-    : SchemaValidatingPolicyHandler(policy_name, schema, strategy) {}
-
-CloudOnlyPolicyHandler::~CloudOnlyPolicyHandler() = default;
-
-// static
-bool CloudOnlyPolicyHandler::CheckCloudOnlyPolicySettings(
-    const char* policy_name,
-    const PolicyMap& policies,
-    PolicyErrorMap* errors) {
-  const PolicyMap::Entry* policy = policies.Get(policy_name);
-  if (!policy) {
-    return true;
-  }
-
-#if BUILDFLAG(IS_ANDROID)
-  // For development and testing without a policy server.
-  if (policy->source == policy::POLICY_SOURCE_COMMAND_LINE) {
-    return true;
-  }
-#endif
-
-  // If the policy source is POLICY_SOURCE_MERGED, it is still cloud-only if all
-  // policy values merged into it are cloud-only.
-  if (policy->source == policy::POLICY_SOURCE_MERGED) {
-    for (const auto& conflict : policy->conflicts) {
-      if (!IsCloudOnlyPolicy(conflict.entry())) {
-        if (errors) {
-          errors->AddError(policy_name, IDS_POLICY_CLOUD_SOURCE_ONLY_ERROR);
-        }
-        return false;
-      }
-    }
-  } else if (!IsCloudOnlyPolicy(*policy)) {
-    if (errors) {
-      errors->AddError(policy_name, IDS_POLICY_CLOUD_SOURCE_ONLY_ERROR);
-    }
-    return false;
-  }
-
-  return true;
-}
-
-bool CloudOnlyPolicyHandler::CheckPolicySettings(const PolicyMap& policies,
-                                                 PolicyErrorMap* errors) {
-  return CheckCloudOnlyPolicySettings(policy_name(), policies, errors)
-             ? SchemaValidatingPolicyHandler::CheckPolicySettings(policies,
-                                                                  errors)
-             : false;
-}
-
-// CloudOnlyPolicyChecker implementation
-// ---------------------------------------
-CloudOnlyPolicyChecker::CloudOnlyPolicyChecker(
-    std::unique_ptr<NamedPolicyHandler> policy_handler)
-    : ConfigurationPolicyChecker(std::move(policy_handler)) {}
-
-CloudOnlyPolicyChecker::~CloudOnlyPolicyChecker() = default;
-
-bool CloudOnlyPolicyChecker::CheckPolicySettings(const PolicyMap& policies,
-                                                 PolicyErrorMap* errors) {
-  return CloudOnlyPolicyHandler::CheckCloudOnlyPolicySettings(
-             policy_handler_->policy_name(), policies, errors) &&
-         policy_handler_->CheckPolicySettings(policies, errors);
-}
 
 // CloudUserOnlyPolicyChecker implementation
 // ---------------------------------------

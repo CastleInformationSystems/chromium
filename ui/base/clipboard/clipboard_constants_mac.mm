@@ -19,6 +19,8 @@ NSString* const kUTTypeChromiumPrivilegedInitiatedDrag =
 NSString* const kUTTypeChromiumRendererInitiatedDrag =
     @"org.chromium.chromium-renderer-initiated-drag";
 
+NSString* const kUTTypeChromiumDragId = @"org.chromium.drag-id";
+
 NSString* const kUTTypeChromiumDataTransferCustomData =
     @"org.chromium.web-custom-data";
 
@@ -46,4 +48,9 @@ NSString* const kUTTypeWebKitWebUrlsWithTitles =
 
 NSString* const kUTTypeChromiumSourceUrl = @"org.chromium.source-url";
 
+NSString* const kUTTypeChromiumContentDisposition =
+    @"org.chromium.content-disposition";
+
+NSString* const kUTTypeChromiumBookmarkDictionaryList =
+    @"org.chromium.bookmark-dictionary-list";
 }  // namespace ui

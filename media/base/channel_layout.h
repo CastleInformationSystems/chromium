@@ -14,6 +14,7 @@ namespace media {
 
 // Enumerates the various representations of the ordering of audio channels.
 // Logged to UMA, so never reuse a value, always add new/greater ones!
+// LINT.IfChange(ChannelLayout)
 // GENERATED_JAVA_ENUM_PACKAGE: org.chromium.media
 // GENERATED_JAVA_PREFIX_TO_STRIP: CHANNEL_
 enum ChannelLayout {
@@ -131,9 +132,18 @@ enum ChannelLayout {
   // Front L, Front R, LFE, Back C
   CHANNEL_LAYOUT_3_1_BACK = 35,
 
+  // Front L, Front R, Front C, LFE, Side L, Side R,
+  // Top Front L, Top Front R, Top Back L, Top Back R
+  CHANNEL_LAYOUT_5_1_4 = 36,
+
+  // Front L, Front R, Front C, LFE, Back L, Back R, Side L, Side R,
+  // Top Front L, Top Front R, Top Back L, Top Back R
+  CHANNEL_LAYOUT_7_1_4 = 37,
+
   // Max value, must always equal the largest entry ever logged.
-  CHANNEL_LAYOUT_MAX = CHANNEL_LAYOUT_3_1_BACK
+  CHANNEL_LAYOUT_MAX = CHANNEL_LAYOUT_7_1_4
 };
+// LINT.ThenChange(//tools/metrics/histograms/enums.xml:ChannelLayout)
 
 // The channel order matches the order of the bitmask in the Windows
 // WAVEFORMATEXTENSIBLE format. The value of the enum corresponds to the bit
@@ -157,13 +167,20 @@ enum Channels {
   BACK_CENTER = 8,
   SIDE_LEFT = 9,
   SIDE_RIGHT = 10,
+  TOP_CENTER = 11,
+  TOP_FRONT_LEFT = 12,
+  TOP_FRONT_CENTER = 13,
+  TOP_FRONT_RIGHT = 14,
+  TOP_BACK_LEFT = 15,
+  TOP_BACK_CENTER = 16,
+  TOP_BACK_RIGHT = 17,
   CHANNELS_MAX =
-      SIDE_RIGHT,  // Must always equal the largest value ever logged.
+      TOP_BACK_RIGHT,  // Must always equal the largest value ever logged.
 };
 
 // The maximum number of concurrently active channels for all possible layouts.
 // ChannelLayoutToChannelCount() will never return a value higher than this.
-constexpr int kMaxConcurrentChannels = 8;
+constexpr int kMaxConcurrentChannels = 12;
 
 // Returns the expected channel position in an interleaved stream.  Values of -1
 // mean the channel at that index is not used for that layout.  Values range
@@ -190,6 +207,7 @@ MEDIA_EXPORT ChannelLayout GuessChannelLayout(int channels);
 // channel layout.
 using ChannelMask = uint32_t;
 MEDIA_EXPORT ChannelLayout ChannelMaskToLayout(ChannelMask channel_mask);
+MEDIA_EXPORT ChannelMask ChannelLayoutToMask(ChannelLayout channel_layout);
 
 // Returns a string representation of the channel layout.
 MEDIA_EXPORT const char* ChannelLayoutToString(ChannelLayout layout);
@@ -214,14 +232,17 @@ class MEDIA_EXPORT ChannelLayoutConfig {
   // Crashes if `channel_layout` and `channels` are incompatible.
   ChannelLayoutConfig(ChannelLayout channel_layout, int channels);
 
-  ChannelLayoutConfig(const ChannelLayoutConfig& other);
-  ChannelLayoutConfig& operator=(const ChannelLayoutConfig& other);
+  constexpr ChannelLayoutConfig(const ChannelLayoutConfig& other) = default;
+  constexpr ChannelLayoutConfig& operator=(const ChannelLayoutConfig& other) =
+      default;
 
   constexpr ~ChannelLayoutConfig() = default;
 
   template <ChannelLayout layout>
   static constexpr ChannelLayoutConfig FromLayout() {
-    if constexpr (layout == CHANNEL_LAYOUT_MONO) {
+    if constexpr (layout == CHANNEL_LAYOUT_NONE) {
+      return ChannelLayoutConfig();
+    } else if constexpr (layout == CHANNEL_LAYOUT_MONO) {
       return Mono();
     } else if constexpr (layout == CHANNEL_LAYOUT_STEREO) {
       return Stereo();

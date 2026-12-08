@@ -19,6 +19,7 @@ import org.chromium.base.Callback;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.chrome.browser.contextmenu.ContextMenuCoordinator.ContextMenuItemType;
 import org.chromium.ui.hierarchicalmenu.HierarchicalMenuController;
+import org.chromium.ui.listmenu.BasicListMenu;
 import org.chromium.ui.listmenu.ListItemType;
 import org.chromium.ui.modelutil.MVCListAdapter.ListItem;
 import org.chromium.ui.modelutil.MVCListAdapter.ModelList;
@@ -67,7 +68,7 @@ public class ContextMenuMediator {
      */
     private void clickItem(@IdRes int id, boolean enabled) {
         // Do not start any action when the activity is on the way to destruction.
-        // See https://crbug.com/990987
+        // See https://crbug.com/41474580
         if (mActivity.isFinishing() || mActivity.isDestroyed()) return;
 
         mOnItemClicked.onResult(id);
@@ -105,7 +106,8 @@ public class ContextMenuMediator {
             // Add a divider if there are already items in the list.
             // (The first group should not have a divider above it.)
             if (!mModelList.isEmpty()) {
-                mModelList.add(new ListItem(ListItemType.DIVIDER, new PropertyModel()));
+                // TODO(crbug.com/416222384): Update context menus to use incognito theming.
+                mModelList.add(BasicListMenu.buildMenuDivider(/* isIncognito= */ false));
             }
 
             // Add the items in the group. We must check for emptiness first, because addAll asserts
@@ -114,7 +116,7 @@ public class ContextMenuMediator {
         }
 
         // Setup submenu navigation callbacks.
-        hierarchicalMenuController.setupCallbacksRecursively(
+        hierarchicalMenuController.setupCallbacks(
                 /* headerModelList= */ null, mModelList, mDismissDialog);
 
         // Add callbacks to all other first-level items.

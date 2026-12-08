@@ -62,7 +62,12 @@ class UnifiedConsentService
   UnifiedConsentService(sync_preferences::PrefServiceSyncable* pref_service,
                         signin::IdentityManager* identity_manager,
                         syncer::SyncService* sync_service,
-                        const std::vector<std::string>& service_pref_names);
+                        const std::vector<std::string>& service_pref_names
+#if BUILDFLAG(IS_CHROMEOS)
+                        ,
+                        bool is_new_profile
+#endif
+  );
 
   UnifiedConsentService(const UnifiedConsentService&) = delete;
   UnifiedConsentService& operator=(const UnifiedConsentService&) = delete;
@@ -145,8 +150,7 @@ class UnifiedConsentService
   raw_ptr<syncer::SyncService> sync_service_;
 
   // Used to monitor changes to the history opt-in and the explicit-passphrase
-  // state. Only populated and used if `kReplaceSyncPromosWithSignInPromos` is
-  // enabled.
+  // state.
   SyncState last_sync_state_ = SyncState::kSignedOut;
 
   // Used for tracking the service pref states during the advanced sync opt-in.

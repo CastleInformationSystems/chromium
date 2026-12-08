@@ -11,8 +11,9 @@
 #include <string>
 #include <vector>
 
-#include "ash/webui/system_apps/public/system_web_app_type.h"
+#include "base/containers/flat_set.h"
 #include "base/memory/raw_ptr.h"
+#include "base/memory/raw_ref.h"
 #include "base/memory/weak_ptr.h"
 #include "base/one_shot_event.h"
 #include "base/scoped_observation.h"
@@ -20,6 +21,7 @@
 #include "chrome/browser/ash/system_web_apps/system_web_app_icon_checker.h"
 #include "chrome/browser/web_applications/externally_managed_app_manager.h"
 #include "chrome/browser/web_applications/web_app_ui_manager.h"
+#include "chromeos/ash/components/system_web_apps/system_web_app_type.h"
 #include "chromeos/ash/experiences/system_web_apps/types/system_web_app_delegate.h"
 #include "chromeos/ash/experiences/system_web_apps/types/system_web_app_delegate_map.h"
 #include "components/keyed_service/core/keyed_service.h"
@@ -38,6 +40,7 @@ namespace web_app {
 class WebAppProvider;
 }  // namespace web_app
 
+class ApplicationLocaleStorage;
 class PrefService;
 class Profile;
 
@@ -69,7 +72,7 @@ class SystemWebAppManager : public KeyedService,
       "Webapp.SystemApps.FreshInstallDuration";
   static constexpr char kIconsFixedOnReinstallHistogramName[] =
       "Webapp.SystemApps.IconsFixedOnReinstall";
-  static constexpr char kIconsAreHealthyInSessionHistorgramName[] =
+  static constexpr char kIconsAreHealthyInSessionHistogramName[] =
       "Webapp.SystemApps.IconsAreHealthyInSession";
   static constexpr char kInstallResultHistogramName[] =
       "Webapp.InstallResult.System";
@@ -77,7 +80,10 @@ class SystemWebAppManager : public KeyedService,
   // Returns whether the given app type is enabled.
   bool IsAppEnabled(SystemWebAppType type) const;
 
-  explicit SystemWebAppManager(Profile* profile);
+  // `application_locale_storage` must be non-null and must outlive `this`.
+  SystemWebAppManager(
+      const ApplicationLocaleStorage* application_locale_storage,
+      Profile* profile);
   SystemWebAppManager(const SystemWebAppManager&) = delete;
   SystemWebAppManager& operator=(const SystemWebAppManager&) = delete;
   ~SystemWebAppManager() override;
@@ -113,6 +119,10 @@ class SystemWebAppManager : public KeyedService,
   // This can be called multiple times to simulate reinstallation from system
   // restart.
   void InstallSystemAppsForTesting();
+
+  // Same as `InstallSystemAppsForTesting()`, but only installs the System Web
+  // Apps whose types are in `types`.
+  void InstallSystemAppsForTesting(base::flat_set<SystemWebAppType> types);
 
   // Returns the app id for the given System App |type|.
   std::optional<webapps::AppId> GetAppIdForSystemApp(
@@ -182,7 +192,6 @@ class SystemWebAppManager : public KeyedService,
 
  protected:
   virtual const base::Version& CurrentVersion() const;
-  virtual const std::string& CurrentLocale() const;
   virtual bool PreviousSessionHadBrokenIcons() const;
   void StopBackgroundTasks();
 
@@ -226,6 +235,7 @@ class SystemWebAppManager : public KeyedService,
   void ConnectProviderToSystemWebAppDelegateMap(
       const SystemWebAppDelegateMap* system_web_apps_delegate_map) const;
 
+  const raw_ref<const ApplicationLocaleStorage> application_locale_storage_;
   raw_ptr<Profile> profile_;
   // SystemWebAppManager KeyedService depends on WebAppProvider KeyedService,
   // therefore this pointer is always valid.

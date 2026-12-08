@@ -24,7 +24,7 @@
 #import "components/sync/service/sync_service_utils.h"
 #import "components/sync/service/sync_user_settings.h"
 #import "ios/chrome/browser/credential_provider/model/features.h"
-#import "ios/chrome/browser/passwords/coordinator/password_exporter.h"
+#import "ios/chrome/browser/passwords/password_exporter/coordinator/password_exporter.h"
 #import "ios/chrome/browser/settings/ui_bundled/password/saved_passwords_presenter_observer.h"
 #import "ios/chrome/browser/settings/ui_bundled/utils/password_auto_fill_status_manager.h"
 #import "ios/chrome/browser/signin/model/system_identity.h"
@@ -58,7 +58,7 @@ bool IsCredentialLocalPassword(const CredentialUIEntry& credential) {
 
 }  // namespace
 
-@interface PasswordSettingsMediator () <IdentityManagerObserverBridgeDelegate,
+@interface PasswordSettingsMediator () <IdentityManagerObserving,
                                         PasskeyModelObserverDelegate,
                                         PasswordAutoFillStatusObserver,
                                         PasswordExporterDelegate,
@@ -430,9 +430,9 @@ bool IsCredentialLocalPassword(const CredentialUIEntry& credential) {
   }
 }
 
-#pragma mark - IdentityManagerObserverBridgeDelegate
+#pragma mark - IdentityManagerObserving
 
-- (void)onPrimaryAccountChanged:
+- (void)primaryAccountDidChange:
     (const signin::PrimaryAccountChangeEvent&)event {
   [self.consumer setOnDeviceEncryptionState:[self onDeviceEncryptionState]];
 }
@@ -444,7 +444,7 @@ bool IsCredentialLocalPassword(const CredentialUIEntry& credential) {
   [self.consumer setUserEmail:base::SysUTF8ToNSString(
                                   _syncService->GetAccountInfo().email)];
   [self updateShowBulkMovePasswordsToAccount];
-  // TODO(crbug.com/430876032): Update GPM Pin section properly.
+  [self checkUserCanChangeGPMPin];
 }
 
 #pragma mark - PasskeyModelObserverDelegate
@@ -491,8 +491,7 @@ bool IsCredentialLocalPassword(const CredentialUIEntry& credential) {
 
 // Pushes the current state of the exporter to the consumer.
 - (void)pushExportStateToConsumer {
-  BOOL hasExportableData =
-      _hasSavedPasswords || (_hasSavedPasskeys && CredentialExchangeEnabled());
+  BOOL hasExportableData = _hasSavedPasswords || _hasSavedPasskeys;
   [self.consumer setCanExportCredentials:hasExportableData && _exporterIsReady];
 }
 
@@ -549,24 +548,34 @@ bool IsCredentialLocalPassword(const CredentialUIEntry& credential) {
                                                       .email];
 }
 
-// Checks whether the account is recoverable in the passkey security domain
-// (this means that the user has a GPM Pin created). If yes, proceeds to check
-// whether the device was bootstrapped to use passkeys.
+// Checks whether the user is eligible to change their GPM Pin: account storage
+// must be active, the account must be recoverable in the passkey security
+// domain (meaning that the user has a GPM Pin created), and the device must be
+// bootstrapped to use passkeys.
 - (void)checkUserCanChangeGPMPin {
+  if (!_identity ||
+      !password_manager::features_util::IsAccountStorageActive(_syncService)) {
+    [self.consumer setCanChangeGPMPin:NO];
+    return;
+  }
+
   __weak __typeof(self) weakSelf = self;
   _trustedVaultClientBackend->GetDegradedRecoverabilityStatus(
       _identity, trusted_vault::SecurityDomainId::kPasskeys,
-      base::BindOnce(^(BOOL is_degraded) {
-        if (!is_degraded) {
-          [weakSelf checkDeviceBootstrappedForPasskeys];
-        }
+      base::BindOnce(^(BOOL isDegraded) {
+        [weakSelf onDegradedRecoverabilityStatusFetched:isDegraded];
       }));
 }
 
-// Checks whether the device can fetch shared keys for passkey security domain.
-// If yes, notifies the consumer that the change GPM Pin button should be
-// visible. This should be called from `checkUserCanChangeGPMPin`.
-- (void)checkDeviceBootstrappedForPasskeys {
+// Handles the `isDegraded` recoverability status from
+// `_trustedVaultClientBackend`. If not degraded, checks whether the device can
+// fetch shared keys for the passkey security domain and updates the consumer.
+- (void)onDegradedRecoverabilityStatusFetched:(BOOL)isDegraded {
+  if (isDegraded) {
+    [self.consumer setCanChangeGPMPin:NO];
+    return;
+  }
+
   __weak id<PasswordSettingsConsumer> weakConsumer = self.consumer;
   _trustedVaultClientBackend->FetchKeys(
       _identity, trusted_vault::SecurityDomainId::kPasskeys,
@@ -577,6 +586,13 @@ bool IsCredentialLocalPassword(const CredentialUIEntry& credential) {
 
 // Called when the PasskeyModel changes or becomes ready.
 - (void)passkeysDidChange {
+  // Passkey model shutdown can trigger a change event. Ignore it if
+  // `_passkeyModel` has already been cleared. (i.e., shutdown or closure is in
+  // progress).
+  if (!_passkeyModel) {
+    return;
+  }
+
   _hasSavedPasskeys =
       !_passkeyModel
            ->GetPasskeys(webauthn::PasskeyModel::AnyRp{},

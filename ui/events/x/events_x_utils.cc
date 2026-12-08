@@ -11,9 +11,10 @@
 #include <cmath>
 #include <numeric>
 
+#include "base/containers/span.h"
 #include "base/logging.h"
 #include "base/memory/singleton.h"
-#include "base/metrics/histogram_macros.h"
+#include "base/time/time.h"
 #include "build/build_config.h"
 #include "ui/display/display.h"
 #include "ui/display/screen.h"
@@ -27,7 +28,6 @@
 #include "ui/events/pointer_details.h"
 #include "ui/gfx/geometry/point.h"
 #include "ui/gfx/geometry/rect.h"
-#include "ui/gfx/x/atom_cache.h"
 #include "ui/gfx/x/extension_manager.h"
 #include "ui/gfx/x/xproto.h"
 
@@ -166,9 +166,10 @@ int GetEventFlagsFromXState(uint32_t state) {
 
 int GetEventFlagsFromXGenericEvent(const x11::Event& x11_event) {
   auto* xievent = x11_event.As<x11::Input::DeviceEvent>();
-  DCHECK(xievent);
-  DCHECK(xievent->opcode == x11::Input::DeviceEvent::KeyPress ||
-         xievent->opcode == x11::Input::DeviceEvent::KeyRelease);
+  CHECK(xievent, base::NotFatalUntil::M163);
+  CHECK(xievent->opcode == x11::Input::DeviceEvent::KeyPress ||
+            xievent->opcode == x11::Input::DeviceEvent::KeyRelease,
+        base::NotFatalUntil::M163);
   bool is_repeat =
       static_cast<bool>(xievent->flags & x11::Input::KeyEventFlags::KeyRepeat);
   uint32_t state = ui::GetXI2StateFromEvent(*xievent);
@@ -208,7 +209,7 @@ int GetEventFlagsForButton(x11::Button button) {
 int GetButtonMaskForX2Event(const x11::Input::DeviceEvent& xievent) {
   int buttonflags = 0;
   for (size_t i = 0; i < 32 * xievent.button_mask.size(); i++) {
-    if (ui::IsXinputMaskSet(xievent.button_mask.data(), i)) {
+    if (ui::IsXinputMaskSet(base::as_byte_span(xievent.button_mask), i)) {
       int button =
           (xievent.sourceid == xievent.deviceid)
               ? ui::DeviceDataManagerX11::GetInstance()->GetMappedButton(i)
@@ -242,7 +243,8 @@ ui::EventType GetTouchEventType(const x11::Event& x11_event) {
     default:;
   }
 
-  DCHECK(ui::TouchFactory::GetInstance()->IsTouchDevice(event->sourceid));
+  CHECK(ui::TouchFactory::GetInstance()->IsTouchDevice(event->sourceid),
+        base::NotFatalUntil::M163);
   switch (event->opcode) {
     case x11::Input::DeviceEvent::ButtonPress:
       return ui::EventType::kTouchPressed;
@@ -271,7 +273,7 @@ double GetParamFromXEvent(const x11::Event& xev,
 
 void ScaleTouchRadius(const x11::Event& x11_event, double* radius) {
   auto* xiev = x11_event.As<x11::Input::DeviceEvent>();
-  DCHECK(xiev);
+  CHECK(xiev, base::NotFatalUntil::M163);
   ui::DeviceDataManagerX11::GetInstance()->ApplyTouchRadiusScale(
       static_cast<uint16_t>(xiev->sourceid), radius);
 }
@@ -625,7 +627,7 @@ gfx::Point EventSystemLocationFromXEvent(const x11::Event& xev) {
 
 int EventButtonFromXEvent(const x11::Event& xev) {
   auto* xievent = xev.As<x11::Input::DeviceEvent>();
-  DCHECK(xievent);
+  CHECK(xievent, base::NotFatalUntil::M163);
   int button = xievent->detail;
 
   return (xievent->sourceid == xievent->deviceid)

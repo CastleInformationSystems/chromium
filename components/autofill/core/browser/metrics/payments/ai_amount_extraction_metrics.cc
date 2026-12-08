@@ -4,12 +4,23 @@
 
 #include "components/autofill/core/browser/metrics/payments/ai_amount_extraction_metrics.h"
 
+#include <stdint.h>
+
+#include <optional>
+#include <string>
+#include <utility>
+
+#include "base/check.h"
 #include "base/metrics/histogram_functions.h"
+#include "base/notreached.h"
 #include "base/strings/strcat.h"
+#include "base/time/time.h"
 #include "components/autofill/core/browser/data_model/payments/bnpl_issuer.h"
 #include "components/autofill/core/browser/metrics/payments/bnpl_metrics.h"
 #include "components/autofill/core/browser/payments/amount_extraction_manager.h"
 #include "services/metrics/public/cpp/ukm_builders.h"
+#include "services/metrics/public/cpp/ukm_recorder.h"
+#include "services/metrics/public/cpp/ukm_source_id.h"
 
 namespace autofill::autofill_metrics {
 
@@ -58,14 +69,14 @@ void LogAiAmountExtractionResult(
   }
 
   base::UmaHistogramEnumeration("Autofill.AiAmountExtraction.Result", result);
-  ukm_builder.SetResult(static_cast<int64_t>(result));
+  ukm_builder.SetResult(std::to_underlying(result));
 
   if (invalid_response_reason.has_value()) {
     base::UmaHistogramEnumeration(
         "Autofill.AiAmountExtraction.InvalidResponseReason",
         invalid_response_reason.value());
     ukm_builder.SetInvalidResponseReason(
-        static_cast<int64_t>(invalid_response_reason.value()));
+        std::to_underlying(invalid_response_reason.value()));
   }
 
   CHECK(latency.has_value() || result == AiAmountExtractionResult::kTimeout);
@@ -106,7 +117,7 @@ void LogAiAmountExtractedInIssuerRange(bool is_within_range,
 
   ukm::builders::Autofill_Bnpl_AiAmountExtraction_AmountInIssuerRange(
       ukm_source_id)
-      .SetIssuer(static_cast<int64_t>(issuer_id))
+      .SetIssuer(std::to_underlying(issuer_id))
       .SetIsWithinRange(is_within_range)
       .Record(ukm::UkmRecorder::Get());
 }

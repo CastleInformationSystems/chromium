@@ -8,32 +8,41 @@
 #include <stddef.h>
 
 #include <array>
+#include <memory>
 #include <optional>
+#include <ostream>
 #include <string>
 #include <string_view>
 #include <utility>
 #include <variant>
 #include <vector>
 
+#include "base/compiler_specific.h"
+#include "base/containers/flat_map.h"
 #include "base/types/optional_ref.h"
 #include "base/types/pass_key.h"
 #include "components/autofill/core/browser/autofill_format_string.h"
 #include "components/autofill/core/browser/autofill_type.h"
+#include "components/autofill/core/browser/data_quality/addresses/profile_token_quality.h"
 #include "components/autofill/core/browser/field_types.h"
 #include "components/autofill/core/browser/filling/filling_product.h"
-#include "components/autofill/core/browser/form_parsing/regex_patterns.h"
+#include "components/autofill/core/browser/form_parsing/autofill_parsing_util.h"
 #include "components/autofill/core/browser/heuristic_source.h"
 #include "components/autofill/core/browser/metrics/log_event.h"
 #include "components/autofill/core/browser/proto/password_requirements.pb.h"
 #include "components/autofill/core/browser/suggestions/suggestion_util.h"
+#include "components/autofill/core/common/dense_set.h"
 #include "components/autofill/core/common/form_field_data.h"
+#include "components/autofill/core/common/html_field_types.h"
 #include "components/autofill/core/common/signatures.h"
+#include "components/autofill/core/common/unique_ids.h"
 
 namespace autofill {
 
 class AutofillQueryResponse_FormSuggestion_FieldSuggestion_FieldPrediction;
 class FormAutofillHistory;
 class FormFiller;
+class FormStructure;
 
 using FieldPrediction =
     AutofillQueryResponse_FormSuggestion_FieldSuggestion_FieldPrediction;
@@ -88,7 +97,7 @@ class Section {
                            const FieldIdentifier& rhs) = default;
 
     std::string field_name;
-    size_t local_frame_id;
+    size_t local_frame_id = 0;
     FieldRendererId field_renderer_id;
   };
 
@@ -149,6 +158,14 @@ enum class FieldModifier {
   kMaxValue = kAutofill,
 };
 
+class FormStructure;
+
+class AutofillFieldCopyKey {
+ private:
+  friend class FormStructure;
+  AutofillFieldCopyKey() = default;
+};
+
 class AutofillField : public FormFieldData {
  public:
   using FieldLogEventType = std::variant<std::monostate,
@@ -165,8 +182,6 @@ class AutofillField : public FormFieldData {
   AutofillField();
   explicit AutofillField(const FormFieldData& field);
 
-  AutofillField(const AutofillField&) = delete;
-  AutofillField& operator=(const AutofillField&) = delete;
   AutofillField(AutofillField&&);
   AutofillField& operator=(AutofillField&&);
 
@@ -178,23 +193,8 @@ class AutofillField : public FormFieldData {
   static std::unique_ptr<AutofillField> CreateForPasswordManagerUpload(
       FieldSignature field_signature);
 
-  // This is deprecated, consider using `AutofillField::field_modifiers_`
-  // instead.
-  // TODO(crbug.com/393114125): Remove this getter after launching
-  // `AutofillFixIsAutofilled`.
-  bool is_autofilled_deprecated(base::PassKey<FormStructure> pass_key) const {
-    return is_autofilled_according_to_renderer();
-  }
-
-  // This is deprecated, consider using `AutofillField::AddFieldModifier()`
-  // instead.
-  // TODO(crbug.com/393114125): Remove this setter after launching
-  // `AutofillFixIsAutofilled`.
-  void set_is_autofilled_deprecated(
-      bool is_autofilled_deprecated,
-      base::PassKey<FormStructure, FormFiller> pass_key) {
-    set_is_autofilled_according_to_renderer(is_autofilled_deprecated);
-  }
+  static std::unique_ptr<AutofillField> Clone(const AutofillField& other,
+                                              AutofillFieldCopyKey pass_key);
 
   // The unique identifier of the section (e.g. billing vs. shipping address)
   // of this field.
@@ -204,7 +204,6 @@ class AutofillField : public FormFieldData {
   FieldType heuristic_type() const;
   FieldType heuristic_type(HeuristicSource s) const;
   FieldType server_type() const;
-  bool server_type_prediction_is_override() const;
   const std::vector<FieldPrediction>& server_predictions() const {
     return server_predictions_;
   }
@@ -231,23 +230,6 @@ class AutofillField : public FormFieldData {
 
   void SetHtmlType(HtmlFieldType type, HtmlFieldMode mode);
 
-  // This is deprecated. Please use `AutofillField::AddFieldModifier()` instead.
-  void set_previously_autofilled_deprecated(
-      bool previously_autofilled_deprecated) {
-    previously_autofilled_deprecated_ = previously_autofilled_deprecated;
-  }
-  // This is deprecated. Please use `AutofillField::all_modifiers()` instead.
-  bool previously_autofilled_deprecated() const {
-    return previously_autofilled_deprecated_;
-  }
-
-  // This is deprecated. Please use `AutofillField::AddFieldModifier()` instead.
-  void set_is_user_edited_deprecated(bool is_user_edited_deprecated) {
-    is_user_edited_deprecated_ = is_user_edited_deprecated;
-  }
-  // This is deprecated. Please use `AutofillField::all_modifiers()` instead.
-  bool is_user_edited_deprecated() const { return is_user_edited_deprecated_; }
-
   // Returns all the modifiers to have acted on the field, in no particular
   // order.
   DenseSet<FieldModifier> all_modifiers() const;
@@ -258,14 +240,12 @@ class AutofillField : public FormFieldData {
   void RemoveFieldModifier(FieldModifier modifier,
                            base::PassKey<FormFiller> pass_key);
 
-  // TODO(crbug.com/456719060): Remove `FormStructure` from the `pass_key` of
-  // both functions below after launching `kAutofillOptimizeCacheUpdates`.
   const std::vector<FieldModifier>& field_modifiers(
-      base::PassKey<FormStructure, FormAutofillHistory>) const {
+      base::PassKey<FormAutofillHistory>) const {
     return field_modifiers_;
   }
   void set_field_modifiers(std::vector<FieldModifier> field_modifiers,
-                           base::PassKey<FormStructure, FormFiller>) {
+                           base::PassKey<FormFiller>) {
     field_modifiers_ = std::move(field_modifiers);
   }
 
@@ -424,6 +404,11 @@ class AutofillField : public FormFieldData {
     }
   }
 
+  void ClearFormatString() {
+    format_string_ = {};
+    format_string_source_ = AutofillFormatStringSource::kUnset;
+  }
+
   void set_field_log_events(const std::vector<FieldLogEventType>& events) {
     field_log_events_ = events;
   }
@@ -461,6 +446,11 @@ class AutofillField : public FormFieldData {
     return autofill_source_profile_guid_;
   }
 
+  void set_was_filled_with_bnpl(bool was_filled_with_bnpl) {
+    was_filled_with_bnpl_ = was_filled_with_bnpl;
+  }
+  bool was_filled_with_bnpl() const { return was_filled_with_bnpl_; }
+
   void set_autofilled_type(std::optional<FieldType> autofilled_type) {
     autofilled_type_ = std::move(autofilled_type);
   }
@@ -481,6 +471,14 @@ class AutofillField : public FormFieldData {
   void set_was_focused(bool was_focused) { was_focused_ = was_focused; }
   bool was_focused() const { return was_focused_; }
 
+  void set_did_trigger_javascript_autofill(
+      bool did_trigger_javascript_autofill) {
+    did_trigger_javascript_autofill_ = did_trigger_javascript_autofill;
+  }
+  bool did_trigger_javascript_autofill() const {
+    return did_trigger_javascript_autofill_;
+  }
+
   void set_ml_supported_types(const FieldTypeSet& s) {
     ml_supported_types_ = s;
   }
@@ -489,23 +487,21 @@ class AutofillField : public FormFieldData {
     return ml_supported_types_;
   }
 
+  void set_regex_match_info(std::optional<MatchInfo> match_info) {
+    regex_match_info_ = std::move(match_info);
+  }
+  const std::optional<MatchInfo>& regex_match_info() const LIFETIME_BOUND {
+    return regex_match_info_;
+  }
+
   void UpdateFieldData(const FormFieldData& field_data,
                        base::PassKey<FormStructure> pass_key) {
     UpdateFieldData(field_data);
   }
 
-#if defined(UNIT_TEST)
-  const std::array<FieldType,
-                   static_cast<size_t>(HeuristicSource::kMaxValue) + 1>&
-  local_type_predictions() const {
-    return local_type_predictions_;
-  }
-#endif
-
  private:
   friend class AutofillFieldTestApi;
 
-  using FormFieldData::is_autofilled_according_to_renderer;
   using FormFieldData::set_is_autofilled_according_to_renderer;
 
   struct PredictionResult {
@@ -521,12 +517,12 @@ class AutofillField : public FormFieldData {
 
   explicit AutofillField(FieldSignature field_signature);
 
+  AutofillField(const AutofillField&);
+  AutofillField& operator=(const AutofillField&);
+
   // Copies the information from `field_data` into the members of
   // `AutofillField` that were inherited from `FormFieldData`.
   void UpdateFieldData(const FormFieldData& field_data);
-
-  // Whether the heuristics or server predict a credit card field.
-  bool IsCreditCardPrediction() const;
 
   // Creates a union type that contains
   // - the `primary_field_type` and
@@ -535,10 +531,7 @@ class AutofillField : public FormFieldData {
   //
   // A union type is an AutofillType that holds multiple FieldType.
   // See AutofillType for details.
-  //
-  // TODO(crbug.com/436013479): Remove the hack that represents country codes.
-  AutofillType MakeAutofillType(FieldType primary_field_type,
-                                bool is_country_code = false) const;
+  AutofillType MakeAutofillType(FieldType primary_field_type) const;
 
   // Combines the server, heuristic and HTML type based predictions. Doesn't
   // take server overwrites or rationalization into consideration.
@@ -571,8 +564,15 @@ class AutofillField : public FormFieldData {
   // Predictions which where calculated on the client. This is initialized to
   // `NO_SERVER_DATA`, which means "NO_DATA", i.e. no classification was
   // attempted.
-  std::array<FieldType, static_cast<size_t>(HeuristicSource::kMaxValue) + 1>
+  std::array<FieldType, std::to_underlying(HeuristicSource::kMaxValue) + 1>
       local_type_predictions_;
+
+  // Structure that holds the additional information on the regex match (e.g.
+  // matched attribute). The value will be std::nullopt before local heuristics
+  // were executed or there were no matches.
+  // TODO(crbug.com/430258039): Remove once the feature
+  // `AutofillBetterLocalHeuristicPlaceholderSupport` is launched.
+  std::optional<MatchInfo> regex_match_info_;
 
   // The rationalized `GetComputedPredictionResult()`. This is the type used for
   // all autofilling operations. It defaults to `GetComputedPredictionResult()`
@@ -604,20 +604,21 @@ class AutofillField : public FormFieldData {
   // from credit card number.
   size_t credit_card_number_offset_ = 0;
 
-  // Whether the field was autofilled then later edited.
-  // TODO(crbug.com/393114125): Remove after fully launching
-  // `AutofillField::field_modifiers_`.
-  bool previously_autofilled_deprecated_ = false;
-
-  // This is deprecated, please use `field_modifiers_` instead.
-  // Whether or not the user edited the field. It corresponds to whether the
-  // field is seen by `AutofillManager` in an `OnTextFieldValueChanged()`
-  // signal.
-  bool is_user_edited_deprecated_ = false;
-
   // Tracks the relative order of all the modifiers of the field. Each
   // `FieldModifier` value is present at most once in the list, and the order of
   // the list depends on the order of events that modified the field's value.
+  //
+  // Only `FillingProduct`s in //components/autofill/ do mutate this, meaning
+  // that products like Password Manager do not append `kAutofill` to this list.
+  //
+  // This attribute is slightly similar to
+  // `FormFieldData::is_autofill_according_to_renderer` with the following
+  // difference in definition:
+  // - `field_modifiers_` is tracked by the browser process using the
+  //   autofill/user-edit signals there.
+  // - `is_autofill_according_to_renderer` is the exact copy of the
+  //   `blink::WebFormControlElement`'s `WebAutofillState` at form extraction
+  //   time in the renderer process.
   std::vector<FieldModifier> field_modifiers_;
 
   // Whether the field should be filled when it is not the highlighted field.
@@ -655,6 +656,12 @@ class AutofillField : public FormFieldData {
 
   // True iff the field was ever focused.
   bool was_focused_ = false;
+
+  // Denotes whether this field triggered a custom JS autofill.
+  bool did_trigger_javascript_autofill_ = false;
+
+  // Whether the field was ever filled using a BNPL virtual credit card.
+  bool was_filled_with_bnpl_ = false;
 
   // Field types that the ML model is able to output.
   // Assigned by the model when it has classified the field.

@@ -4,12 +4,26 @@
 
 package org.chromium.chrome.browser.tab;
 
+import static androidx.test.espresso.intent.Intents.intended;
+import static androidx.test.espresso.intent.Intents.intending;
+import static androidx.test.espresso.intent.matcher.IntentMatchers.anyIntent;
+import static androidx.test.espresso.intent.matcher.IntentMatchers.hasAction;
+import static androidx.test.espresso.intent.matcher.IntentMatchers.hasCategories;
+import static androidx.test.espresso.intent.matcher.IntentMatchers.hasData;
+import static androidx.test.espresso.intent.matcher.UriMatchers.hasHost;
+
+import static org.hamcrest.Matchers.allOf;
+import static org.hamcrest.Matchers.hasItem;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 
+import android.app.Activity;
+import android.app.Instrumentation.ActivityResult;
+import android.content.Intent;
 import android.os.Build;
 
+import androidx.test.espresso.intent.Intents;
 import androidx.test.filters.SmallTest;
 
 import org.junit.After;
@@ -22,23 +36,20 @@ import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
 
 import org.chromium.base.ThreadUtils;
-import org.chromium.base.test.util.Batch;
-import org.chromium.base.test.util.CommandLineFlags;
 import org.chromium.base.test.util.CriteriaHelper;
-import org.chromium.base.test.util.Features;
+import org.chromium.base.test.util.DoNotBatch;
 import org.chromium.base.test.util.MinAndroidSdkLevel;
 import org.chromium.base.test.util.Restriction;
 import org.chromium.chrome.browser.ChromeTabbedActivity;
+import org.chromium.chrome.browser.bookmarks.BookmarkModel;
 import org.chromium.chrome.browser.flags.ActivityType;
-import org.chromium.chrome.browser.flags.ChromeFeatureList;
-import org.chromium.chrome.browser.flags.ChromeSwitches;
-import org.chromium.chrome.browser.multiwindow.MultiInstanceManager;
-import org.chromium.chrome.browser.multiwindow.MultiWindowUtils;
+import org.chromium.chrome.browser.multiwindow.MultiWindowTestHelper;
 import org.chromium.chrome.browser.ui.messages.snackbar.SnackbarManager;
 import org.chromium.chrome.test.ChromeJUnit4ClassRunner;
-import org.chromium.chrome.test.transit.AutoResetCtaTransitTestRule;
 import org.chromium.chrome.test.transit.ChromeTransitTestRules;
-import org.chromium.chrome.test.transit.page.WebPageStation;
+import org.chromium.chrome.test.transit.FreshCtaTransitTestRule;
+import org.chromium.components.bookmarks.BookmarkId;
+import org.chromium.components.bookmarks.BookmarkItem;
 import org.chromium.components.browser_ui.bottomsheet.BottomSheetController;
 import org.chromium.content_public.common.Referrer;
 import org.chromium.ui.base.DeviceFormFactor;
@@ -51,37 +62,32 @@ import java.util.function.Supplier;
 
 /** Integration tests for {@link TabContextMenuItemDelegate}. */
 @RunWith(ChromeJUnit4ClassRunner.class)
-@CommandLineFlags.Add({ChromeSwitches.DISABLE_FIRST_RUN_EXPERIENCE})
-@Batch(Batch.PER_CLASS)
+@DoNotBatch(reason = "This class runs tests that create new activities.")
 public class TabContextMenuItemDelegateTest {
     @Rule
-    public AutoResetCtaTransitTestRule mActivityTestRule =
-            ChromeTransitTestRules.fastAutoResetCtaActivityRule();
+    public FreshCtaTransitTestRule mActivityTestRule =
+            ChromeTransitTestRules.freshChromeTabbedActivityRule();
 
     @Rule public MockitoRule mMockitoRule = MockitoJUnit.rule();
 
     @Mock private Runnable mContextMenuCopyLinkObserver;
-    private WebPageStation mInitialPage;
     private ModalDialogManager mModalDialogManager;
-    private MultiInstanceManager mMultiInstanceManager;
     private TabContextMenuItemDelegate mContextMenuDelegate;
 
     @Before
     public void setUp() {
-        mInitialPage = mActivityTestRule.startOnBlankPage();
-        ChromeTabbedActivity cta = mInitialPage.getActivity();
+        ChromeTabbedActivity cta = mActivityTestRule.startOnBlankPage().getActivity();
         CriteriaHelper.pollUiThread(cta.getTabModelSelectorSupplier().get()::isTabStateInitialized);
 
         mModalDialogManager = cta.getModalDialogManager();
-        mMultiInstanceManager = cta.getMultiInstanceMangerForTesting();
     }
 
     @After
     public void tearDown() {
         ThreadUtils.runOnUiThreadBlocking(
-                () -> {
-                    mModalDialogManager.dismissAllDialogs(DialogDismissalCause.ACTIVITY_DESTROYED);
-                });
+                () ->
+                        mModalDialogManager.dismissAllDialogs(
+                                DialogDismissalCause.ACTIVITY_DESTROYED));
     }
 
     @Test
@@ -99,9 +105,9 @@ public class TabContextMenuItemDelegateTest {
                 () -> {
                     ChromeTabbedActivity cta = mActivityTestRule.getActivity();
                     var tabModelSelector = cta.getTabModelSelectorSupplier().get();
-                    var filter = tabModelSelector.getTabGroupModelFilter(false);
+                    var tabModel = tabModelSelector.getModel(false);
                     var tab = cta.getActivityTab();
-                    filter.createSingleTabGroup(tab);
+                    tabModel.createSingleTabGroup(tab);
                 });
 
         openNewTabUsingContextMenu();
@@ -117,51 +123,129 @@ public class TabContextMenuItemDelegateTest {
         DeviceRestriction.RESTRICTION_TYPE_NON_AUTO,
         DeviceRestriction.RESTRICTION_TYPE_NON_FOLDABLE
     })
-    @Features.EnableFeatures({ChromeFeatureList.ANDROID_OPEN_INCOGNITO_AS_WINDOW})
-    public void testOpenInOtherWindow_ShowDialog_incognitoWindowingEnabled() {
+    public void testOpenInOtherWindow_ExistingWindow_ShowsDialog() {
         createContextMenuForCurrentTab();
 
+        // Open a new window when there is only one existing window.
+        MultiWindowTestHelper.waitForNewChromeTabbedActivity(
+                () ->
+                        mContextMenuDelegate.openInOtherWindow(
+                                new GURL("about:blank"),
+                                new Referrer("about:blank", 0),
+                                /* isIncognito= */ false,
+                                /* preferNew= */ false,
+                                /* additionalNavigationParams= */ null));
+
+        // Don't show instance picker dialog when there is only one other window.
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
                     mContextMenuDelegate.openInOtherWindow(
                             new GURL("about:blank"),
                             new Referrer("about:blank", 0),
-                            /* isIncognito= */ false);
+                            /* isIncognito= */ false,
+                            /* preferNew= */ false,
+                            /* additionalNavigationParams= */ null);
                 });
         assertFalse(
-                "Window management dialog should not be visible with one window instance",
+                "Dialog should not be visible when there is only one other window.",
                 mModalDialogManager.isShowing());
 
-        MultiWindowUtils.setInstanceCountForTesting(/* instanceCount= */ 2);
+        // Create a third window. The instance picker dialog should be shown when there are at least
+        // two other windows.
+        MultiWindowTestHelper.createNewChromeTabbedActivity(mActivityTestRule.getActivity());
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
                     mContextMenuDelegate.openInOtherWindow(
                             new GURL("about:blank"),
                             new Referrer("about:blank", 0),
-                            /* isIncognito= */ false);
+                            /* isIncognito= */ false,
+                            /* preferNew= */ false,
+                            /* additionalNavigationParams= */ null);
                 });
-        assertTrue("Window management dialog should be visible", mModalDialogManager.isShowing());
+        assertTrue(
+                "Dialog should be visible when there are at least two other windows.",
+                mModalDialogManager.isShowing());
     }
 
     @Test
     @SmallTest
     @MinAndroidSdkLevel(Build.VERSION_CODES.S)
-    @Features.DisableFeatures({ChromeFeatureList.ANDROID_OPEN_INCOGNITO_AS_WINDOW})
-    public void testOpenInOtherWindow_incognitoWindowingDisabled() {
+    @Restriction({
+        DeviceFormFactor.TABLET_OR_DESKTOP,
+        DeviceRestriction.RESTRICTION_TYPE_NON_AUTO,
+        DeviceRestriction.RESTRICTION_TYPE_NON_FOLDABLE
+    })
+    public void testOpenInOtherWindow_PreferNew_CreatesNewWindow() {
         createContextMenuForCurrentTab();
 
-        MultiWindowUtils.setInstanceCountForTesting(/* instanceCount= */ 2);
+        MultiWindowTestHelper.waitForNewChromeTabbedActivity(
+                () ->
+                        mContextMenuDelegate.openInOtherWindow(
+                                new GURL("about:blank"),
+                                new Referrer("about:blank", 0),
+                                /* isIncognito= */ false,
+                                /* preferNew= */ true,
+                                /* additionalNavigationParams= */ null));
+    }
+
+    @Test
+    @SmallTest
+    public void testOpenInDefaultBrowser_AddsCategoryBrowsable() {
+        createContextMenuForCurrentTab();
+
+        Intents.init();
+        try {
+            intending(anyIntent()).respondWith(new ActivityResult(Activity.RESULT_OK, null));
+
+            ThreadUtils.runOnUiThreadBlocking(
+                    () -> {
+                        mContextMenuDelegate.onOpenInDefaultBrowser(
+                                new GURL("https://example.com"));
+                    });
+
+            intended(
+                    allOf(
+                            hasAction(Intent.ACTION_VIEW),
+                            hasCategories(hasItem(Intent.CATEGORY_BROWSABLE)),
+                            hasData(hasHost("example.com"))));
+        } finally {
+            Intents.release();
+        }
+    }
+
+    @Test
+    @SmallTest
+    public void testOnReadLater_AddsToReadingList() {
+        createContextMenuForCurrentTab();
+        GURL testUrl = new GURL("https://example.com/sample_article");
+        String testTitle = "Sample Article";
+
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
-                    mContextMenuDelegate.openInOtherWindow(
-                            new GURL("about:blank"),
-                            new Referrer("about:blank", 0),
-                            /* isIncognito= */ false);
+                    mContextMenuDelegate.onReadLater(testUrl, testTitle);
                 });
-        assertFalse(
-                "Window management dialog should not be visible regardless of instance"
-                        + " count with flag disabled",
-                mModalDialogManager.isShowing());
+
+        CriteriaHelper.pollUiThread(
+                () -> {
+                    ChromeTabbedActivity cta = mActivityTestRule.getActivity();
+                    BookmarkModel bookmarkModel =
+                            BookmarkModel.getForProfile(
+                                    cta.getActivityTab().getProfile().getOriginalProfile());
+                    if (!bookmarkModel.isBookmarkModelLoaded()) {
+                        return false;
+                    }
+                    BookmarkId readingListFolder = bookmarkModel.getDefaultReadingListFolder();
+                    if (readingListFolder == null) {
+                        return false;
+                    }
+                    for (BookmarkId id : bookmarkModel.getChildIds(readingListFolder)) {
+                        BookmarkItem item = bookmarkModel.getBookmarkById(id);
+                        if (item != null && item.getUrl().equals(testUrl)) {
+                            return true;
+                        }
+                    }
+                    return false;
+                });
     }
 
     private void createContextMenuForCurrentTab() {
@@ -187,7 +271,7 @@ public class TabContextMenuItemDelegateTest {
                                     mContextMenuCopyLinkObserver,
                                     snackbarManagerSupplier,
                                     bottomSheetControllerSupplier,
-                                    mMultiInstanceManager);
+                                    /* printingDelegate= */ null);
                 });
         assertNotNull(mContextMenuDelegate);
     }
@@ -197,7 +281,9 @@ public class TabContextMenuItemDelegateTest {
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
                     mContextMenuDelegate.onOpenInNewTabInGroup(
-                            new GURL("about:blank"), new Referrer("about:blank", 0));
+                            new GURL("about:blank"),
+                            new Referrer("about:blank", 0),
+                            /* additionalNavigationParams= */ null);
                 });
     }
 }

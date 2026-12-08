@@ -13,9 +13,10 @@
 
 // For this example, these are global so that each task running on each thread
 // can easily grab the *other* thread's task runner to post continuation tasks
-// to.
-static scoped_refptr<base::SingleThreadTaskRunner> g_main_thread_task_runner;
-static scoped_refptr<base::SingleThreadTaskRunner> g_io_thread_task_runner;
+// to. They are raw pointers because `main()` and `IOThreadDelegate` own the
+// task runners for the program's lifetime.
+static base::SingleThreadTaskRunner* g_main_thread_task_runner = nullptr;
+static base::SingleThreadTaskRunner* g_io_thread_task_runner = nullptr;
 
 void RunOnIOThread();
 
@@ -48,10 +49,10 @@ class IOThreadDelegate : public base::Thread::Delegate {
             base::sequence_manager::TaskQueue::Spec(
                 base::sequence_manager::QueueName::IO_DEFAULT_TQ)));
     default_task_runner_ = task_queue_->task_runner();
-    owned_sequence_manager_->SetDefaultTaskRunner(default_task_runner_);
+    owned_sequence_manager_->SetDefaultTaskQueue(task_queue_.get());
     // Set the global TaskRunner-to-this-thread, so that the main thread can
     // post tasks to the IO thread.
-    g_io_thread_task_runner = default_task_runner_;
+    g_io_thread_task_runner = default_task_runner_.get();
   }
 
   // base::Thread::Delegate implementation.
@@ -61,14 +62,10 @@ class IOThreadDelegate : public base::Thread::Delegate {
   void BindToCurrentThread() override {
     owned_sequence_manager_->BindToMessagePump(
         base::MessagePump::Create(base::MessagePumpType::IO));
-    owned_sequence_manager_->SetDefaultTaskRunner(GetDefaultTaskRunner());
+    owned_sequence_manager_->SetDefaultTaskQueue(task_queue_.get());
   }
   scoped_refptr<base::SingleThreadTaskRunner> GetDefaultTaskRunner() override {
     return default_task_runner_;
-  }
-
-  void AddTaskObserver(base::TaskObserver* observer) override {
-    owned_sequence_manager_->AddTaskObserver(observer);
   }
 
  private:
@@ -97,18 +94,17 @@ int main() {
   // Get a default TaskRunner for the main (UI) thread.
   scoped_refptr<base::SingleThreadTaskRunner> default_task_runner =
       main_task_queue->task_runner();
-  sequence_manager->SetDefaultTaskRunner(default_task_runner);
+  sequence_manager->SetDefaultTaskQueue(main_task_queue.get());
 
   // Set the global TaskRunner-to-this-thread, so that the IO thread can post
   // tasks to the main thread.
-  g_main_thread_task_runner = default_task_runner;
+  g_main_thread_task_runner = default_task_runner.get();
 
   // Create an IO thread to run alongside the main thread.
   std::unique_ptr<IOThreadDelegate> delegate =
       std::make_unique<IOThreadDelegate>();
-  base::Thread io_thread("IOThread");
+  base::Thread io_thread("IOThread", std::move(delegate));
   base::Thread::Options options;
-  options.delegate = std::move(delegate);
   if (!io_thread.StartWithOptions(std::move(options))) {
     LOG(FATAL) << "The thread failed to start!";
   }

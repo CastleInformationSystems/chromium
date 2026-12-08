@@ -13,6 +13,7 @@
 
 #include "base/hash/hash.h"
 #include "base/i18n/number_formatting.h"
+#include "base/json/json_reader.h"
 #include "base/metrics/field_trial_params.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/strings/strcat.h"
@@ -35,6 +36,7 @@
 #include "mojo/public/cpp/bindings/clone_traits.h"
 #include "net/base/load_flags.h"
 #include "services/network/public/cpp/resource_request.h"
+#include "services/network/public/cpp/shared_url_loader_factory.h"
 
 namespace {
 #if BUILDFLAG(IS_LINUX)
@@ -45,6 +47,8 @@ constexpr char kPlatform[] = "WINDOWS";
 constexpr char kPlatform[] = "MAC_OS";
 #elif BUILDFLAG(IS_CHROMEOS)
 constexpr char kPlatform[] = "CHROME_OS";
+#elif BUILDFLAG(IS_ANDROID)
+constexpr char kPlatform[] = "ANDROID";
 #else
 constexpr char kPlatform[] = "UNSPECIFIED_PLATFORM";
 #endif
@@ -79,6 +83,7 @@ constexpr net::NetworkTrafficAnnotationTag kTrafficAnnotation =
         data:
           "OAuth2 access token."
         destination: GOOGLE_OWNED_SERVICE
+        api_service_name: "appsitemsuggest-pa.googleapis.com"
       }
       policy {
         cookies_allowed: NO
@@ -188,13 +193,6 @@ const char kBaseFileIconUrl[] =
     "https://drive-thirdparty.googleusercontent.com/32/type/";
 }  // namespace
 
-// static
-const char DriveService::kLastDismissedTimePrefName[] =
-    "NewTabPage.Drive.LastDimissedTime";
-
-// static
-const base::TimeDelta DriveService::kDismissDuration = base::Hours(12);
-
 DriveService::~DriveService() = default;
 
 DriveService::DriveService(
@@ -202,18 +200,11 @@ DriveService::DriveService(
     signin::IdentityManager* identity_manager,
     segmentation_platform::SegmentationPlatformService*
         segmentation_platform_service,
-    const std::string& application_locale,
-    PrefService* pref_service)
+    const std::string& application_locale)
     : url_loader_factory_(std::move(url_loader_factory)),
       identity_manager_(identity_manager),
       segmentation_platform_service_(segmentation_platform_service),
-      application_locale_(application_locale),
-      pref_service_(pref_service) {}
-
-// static
-void DriveService::RegisterProfilePrefs(PrefRegistrySimple* registry) {
-  registry->RegisterTimePref(kLastDismissedTimePrefName, base::Time());
-}
+      application_locale_(application_locale) {}
 
 void DriveService::GetDriveFiles(GetFilesCallback get_files_callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
@@ -241,34 +232,12 @@ bool DriveService::GetDriveModuleSegmentationData() {
 }
 
 void DriveService::GetDriveFilesInternal() {
-  const base::Time last_dismissed_time =
-      pref_service_->GetTime(kLastDismissedTimePrefName);
-  // Bail if module is still dismissed.
-  if (!last_dismissed_time.is_null()) {
-    base::TimeDelta elapsed_time = base::Time::Now() - last_dismissed_time;
-    if (elapsed_time < kDismissDuration) {
-      const std::string remaining_hours =
-          base::NumberToString((kDismissDuration - elapsed_time).InHours());
-      LogModuleDismissed(ntp_features::kNtpDriveModule, true, remaining_hours);
-
-      for (auto& callback : callbacks_) {
-        std::move(callback).Run(std::vector<file_suggestion::mojom::FilePtr>());
-      }
-      callbacks_.clear();
-      return;
-    }
-  }
-
-  LogModuleDismissed(ntp_features::kNtpDriveModule, false,
-                     /*remaining_hours=*/"0");
-
   // Skip fetch and jump straight to data parsing when serving fake data.
   if (base::GetFieldTrialParamValueByFeature(
           ntp_features::kNtpDriveModule,
           ntp_features::kNtpDriveModuleDataParam) == "fake") {
-    data_decoder::DataDecoder::ParseJsonIsolated(
-        kFakeData, base::BindOnce(&DriveService::OnJsonParsed,
-                                  weak_factory_.GetWeakPtr()));
+    ProcessParsedJson(
+        base::JSONReader::ReadDict(kFakeData, base::JSON_PARSE_RFC));
     return;
   }
 
@@ -281,14 +250,6 @@ void DriveService::GetDriveFilesInternal() {
           ntp_features::kNtpDriveModuleHistorySyncRequirement)
           ? signin::ConsentLevel::kSignin
           : signin::ConsentLevel::kSync);
-}
-
-void DriveService::DismissModule() {
-  pref_service_->SetTime(kLastDismissedTimePrefName, base::Time::Now());
-}
-
-void DriveService::RestoreModule() {
-  pref_service_->SetTime(kLastDismissedTimePrefName, base::Time());
 }
 
 void DriveService::OnTokenReceived(GoogleServiceAuthError error,
@@ -316,9 +277,8 @@ void DriveService::OnTokenReceived(GoogleServiceAuthError error,
           base::GetFieldTrialParamByFeatureAsInt(
               ntp_features::kNtpDriveModule,
               ntp_features::kNtpDriveModuleCacheMaxAgeSParam, 0)) {
-    data_decoder::DataDecoder::ParseJsonIsolated(
-        *cached_json_, base::BindOnce(&DriveService::OnJsonParsed,
-                                      weak_factory_.GetWeakPtr()));
+    ProcessParsedJson(
+        base::JSONReader::ReadDict(*cached_json_, base::JSON_PARSE_RFC));
     return;
   }
 
@@ -335,7 +295,7 @@ void DriveService::OnTokenReceived(GoogleServiceAuthError error,
   resource_request->headers.SetHeader(net::HttpRequestHeaders::kAuthorization,
                                       "Bearer " + token_info.token);
 
-  DCHECK(!url_loader_);
+  CHECK(!url_loader_, base::NotFatalUntil::M161);
   url_loader_ = network::SimpleURLLoader::Create(std::move(resource_request),
                                                  kTrafficAnnotation);
   url_loader_->SetRetryOptions(0, network::SimpleURLLoader::RETRY_NEVER);
@@ -368,9 +328,8 @@ void DriveService::OnJsonReceived(const std::string& token,
     cached_json_ = std::move(response_body);
     cached_json_time_ = base::Time::Now();
     cached_json_token_ = token;
-    data_decoder::DataDecoder::ParseJsonIsolated(
-        *cached_json_, base::BindOnce(&DriveService::OnJsonParsed,
-                                      weak_factory_.GetWeakPtr()));
+    ProcessParsedJson(
+        base::JSONReader::ReadDict(*cached_json_, base::JSON_PARSE_RFC));
     return;
   }
 
@@ -381,17 +340,16 @@ void DriveService::OnJsonReceived(const std::string& token,
   } else if (!response_body) {
     LogModuleError(ntp_features::kNtpDriveModule, "no JSON response body");
   }
-    base::UmaHistogramEnumeration("NewTabPage.Drive.ItemSuggestRequestResult",
-                                  ItemSuggestRequestResult::kNetworkError);
-    for (auto& callback : callbacks_) {
-      std::move(callback).Run(std::vector<file_suggestion::mojom::FilePtr>());
-    }
-    callbacks_.clear();
+  base::UmaHistogramEnumeration("NewTabPage.Drive.ItemSuggestRequestResult",
+                                ItemSuggestRequestResult::kNetworkError);
+  for (auto& callback : callbacks_) {
+    std::move(callback).Run(std::vector<file_suggestion::mojom::FilePtr>());
+  }
+  callbacks_.clear();
 }
 
-void DriveService::OnJsonParsed(
-    data_decoder::DataDecoder::ValueOrError result) {
-  if (!result.has_value()) {
+void DriveService::ProcessParsedJson(std::optional<base::DictValue> dict) {
+  if (!dict.has_value()) {
     LogModuleError(ntp_features::kNtpDriveModule, "JSON parse error");
     base::UmaHistogramEnumeration("NewTabPage.Drive.ItemSuggestRequestResult",
                                   ItemSuggestRequestResult::kJsonParseError);
@@ -401,7 +359,8 @@ void DriveService::OnJsonParsed(
     callbacks_.clear();
     return;
   }
-  auto* items = result->GetDict().FindList("item");
+
+  auto* items = dict->FindList("item");
   if (!items) {
     LogModuleError(ntp_features::kNtpDriveModule, "no items in JSON");
     base::UmaHistogramEnumeration("NewTabPage.Drive.ItemSuggestRequestResult",

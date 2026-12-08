@@ -15,6 +15,8 @@ import android.os.Bundle;
 import android.provider.MediaStore;
 import android.text.TextUtils;
 
+import androidx.annotation.IntDef;
+
 import com.google.android.material.color.DynamicColors;
 
 import org.chromium.base.ContextUtils;
@@ -35,10 +37,15 @@ import org.chromium.chrome.browser.multiwindow.MultiWindowUtils;
 import org.chromium.chrome.browser.notifications.NotificationPlatformBridge;
 import org.chromium.chrome.browser.partnercustomizations.PartnerBrowserCustomizations;
 import org.chromium.chrome.browser.searchwidget.SearchActivity;
+import org.chromium.chrome.browser.share.send_tab_to_self.OtherDevicesShortcutController;
 import org.chromium.chrome.browser.tab.Tab;
+import org.chromium.chrome.browser.tab.TabId;
 import org.chromium.chrome.browser.tabwindow.TabWindowInfo;
 import org.chromium.chrome.browser.webapps.WebappLauncherActivity;
 import org.chromium.webapk.lib.common.WebApkConstants;
+
+import java.lang.annotation.Retention;
+import java.lang.annotation.RetentionPolicy;
 
 /**
  * Dispatches incoming intents to the appropriate activity based on the current configuration and
@@ -47,13 +54,14 @@ import org.chromium.webapk.lib.common.WebApkConstants;
 @NullMarked
 public class ChromeLauncherActivity extends Activity {
     private static final String TAG = "ActivityDispatcher";
+    private static final String HISTOGRAM_BRING_TAB_TO_FRONT_RESULT =
+            "Android.Intent.BringTabToFront.Result";
 
     @Override
     public void onCreate(@Nullable Bundle savedInstanceState) {
-        // Third-party code adds disk access to Activity.onCreate. http://crbug.com/619824
+        // Third-party code adds disk access to Activity.onCreate. http://crbug.com/41258729
         TraceEvent.begin("ChromeLauncherActivity.onCreate");
-        boolean unparcelFds = ChromeFeatureList.sUnparcelIntentFileDescriptors.isEnabled();
-        setIntent(IntentUtils.sanitizeIntent(getIntent(), unparcelFds));
+        setIntent(IntentUtils.sanitizeIntent(getIntent()));
         // Needs to be called as early as possible, to accurately capture the
         // time at which the intent was received.
         if (BrowserIntentUtils.getLaunchedRealtimeMillis(getIntent()) == -1) {
@@ -81,24 +89,43 @@ public class ChromeLauncherActivity extends Activity {
      */
     private void dispatch() {
         Intent intent = getIntent();
+
+        // Check if this is a "Send Tab to Self" direct share target.
+        if (OtherDevicesShortcutController.handleShareTargetIntentForwarding(this, intent)) {
+            return;
+        }
+
         // Read partner browser customizations information asynchronously.
         // We want to initialize early because when there are no tabs to restore, we should possibly
         // show homepage, which might require reading PartnerBrowserCustomizations provider.
         PartnerBrowserCustomizations.getInstance().initializeAsync(getApplicationContext());
 
-        int tabId = IntentHandler.getBringTabToFrontId(intent);
+        final @TabId int intentTabId =
+                IntentUtils.safeGetIntExtra(
+                        intent, IntentHandler.BRING_TAB_TO_FRONT_EXTRA, Tab.INVALID_TAB_ID);
+        final @TabId int targetTabId = IntentHandler.getBringTabToFrontId(intent);
+
+        // Notifications posted before tabs are created contain Tab.INVALID_TAB_ID. When clicked,
+        // we dynamically resolve the current tab ID from the active Actor task.
+        //
+        // Stamp the resolved ID onto the intent before forwarding to ChromeTabbedActivity,
+        // because ActorMetrics consumes EXTRA_ACTOR_TASK_ID upon receipt, preventing
+        // ChromeTabbedActivity from resolving the tab dynamically itself.
+        if (targetTabId != intentTabId && targetTabId != Tab.INVALID_TAB_ID) {
+            IntentHandler.setBringTabToFrontId(intent, targetTabId);
+        }
 
         // Check if a web search Intent is being handled.
-        if (processWebSearchIntent(tabId, intent)) return;
+        if (processWebSearchIntent(targetTabId, intent)) return;
 
         // Check if a LIVE WebappActivity has to be brought back to the foreground.  We can't
         // check for a dead WebappActivity because we don't have that information without a global
         // TabManager.  If that ever lands, code to bring back any Tab could be consolidated
         // here instead of being spread between ChromeTabbedActivity and ChromeLauncherActivity.
-        // https://crbug.com/443772, https://crbug.com/522918
-        if (WebappLauncherActivity.bringWebappToFront(tabId)) return;
+        // https://crbug.com/40399032, https://crbug.com/40432274
+        if (WebappLauncherActivity.bringWebappToFront(targetTabId)) return;
 
-        if (bringTabActivityToFront(tabId, intent)) return;
+        if (bringTabActivityToFront(targetTabId, intent)) return;
 
         // The notification settings cog on the flipped side of Notifications and in the Android
         // Settings "App Notifications" view will open us with a specific category.
@@ -116,11 +143,34 @@ public class ChromeLauncherActivity extends Activity {
             return;
         }
 
+        if (LaunchIntentDispatcher.dispatchGlicExternalTrigger(this, intent)
+                != LaunchIntentDispatcher.Action.CONTINUE) {
+            return;
+        }
+
         // b(357902796): Handle fall-back path for unbound WebAPKs.
         if (isWebApkIntent(intent) && launchWebApk(intent)) return;
 
         LaunchIntentDispatcher.dispatchToTabbedActivity(this, intent);
     }
+
+    // These values are persisted to logs. Entries should not be renumbered and
+    // numeric values should never be reused.
+    // LINT.IfChange(BringTabToFrontResult)
+    @IntDef({
+        BringTabToFrontResult.SUCCESS,
+        BringTabToFrontResult.FAILED_WINDOW_INFO_NOT_FOUND,
+        BringTabToFrontResult.FAILED_LAUNCH_IN_INSTANCE,
+    })
+    @Retention(RetentionPolicy.SOURCE)
+    public @interface BringTabToFrontResult {
+        int SUCCESS = 0;
+        int FAILED_WINDOW_INFO_NOT_FOUND = 1;
+        int FAILED_LAUNCH_IN_INSTANCE = 2;
+        int NUM_ENTRIES = 3;
+    }
+
+    // LINT.ThenChange(//tools/metrics/histograms/metadata/android/enums.xml:BringTabToFrontResult)
 
     /**
      * Attempts to bring the tabbed activity instance containing the given tab to the foreground.
@@ -134,7 +184,7 @@ public class ChromeLauncherActivity extends Activity {
      * @return {@code true} if the activity was found and successfully brought to the front, {@code
      *     false} otherwise (indicating that the standard intent path should be used as a fallback).
      */
-    private boolean bringTabActivityToFront(int tabId, Intent intent) {
+    private boolean bringTabActivityToFront(@TabId int tabId, Intent intent) {
         if (tabId == Tab.INVALID_TAB_ID) return false;
 
         // Fallback to the standard intent dispatch flow if the sys-call is disabled.
@@ -144,13 +194,26 @@ public class ChromeLauncherActivity extends Activity {
 
         TabWindowInfo windowInfo =
                 TabWindowManagerSingleton.getInstance().getTabWindowInfoById(tabId);
-        if (windowInfo == null) return false;
+        if (windowInfo == null) {
+            RecordHistogram.recordEnumeratedHistogram(
+                    HISTOGRAM_BRING_TAB_TO_FRONT_RESULT,
+                    BringTabToFrontResult.FAILED_WINDOW_INFO_NOT_FOUND,
+                    BringTabToFrontResult.NUM_ENTRIES);
+            return false;
+        }
 
-        return MultiWindowUtils.launchIntentInInstance(intent, windowInfo.windowId);
+        boolean success = MultiWindowUtils.launchIntentInInstance(intent, windowInfo.windowId);
+        RecordHistogram.recordEnumeratedHistogram(
+                HISTOGRAM_BRING_TAB_TO_FRONT_RESULT,
+                success
+                        ? BringTabToFrontResult.SUCCESS
+                        : BringTabToFrontResult.FAILED_LAUNCH_IN_INSTANCE,
+                BringTabToFrontResult.NUM_ENTRIES);
+        return success;
     }
 
     @SuppressWarnings(value = "UnsafeImplicitIntentLaunch")
-    private boolean processWebSearchIntent(int tabId, Intent intent) {
+    private boolean processWebSearchIntent(@TabId int tabId, Intent intent) {
         boolean incognito =
                 intent.getBooleanExtra(IntentHandler.EXTRA_OPEN_NEW_INCOGNITO_TAB, false);
         String url = IntentHandler.getUrlFromIntent(intent);

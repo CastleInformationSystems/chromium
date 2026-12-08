@@ -2,32 +2,28 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-// For composebox tests related to tools, secondary inputs (voice, drag/drop).
+// For composebox tests related to tools, secondary inputs (drag/drop).
 import 'chrome://contextual-tasks/app.js';
 
 import type {ContextualTasksAppElement} from 'chrome://contextual-tasks/app.js';
-import {BrowserProxyImpl} from 'chrome://contextual-tasks/contextual_tasks_browser_proxy.js';
 import type {ComposeboxFile} from 'chrome://resources/cr_components/composebox/common.js';
-import type {ComposeboxElement} from 'chrome://resources/cr_components/composebox/composebox.js';
-import {PageCallbackRouter as ComposeboxPageCallbackRouter, PageHandlerRemote as ComposeboxPageHandlerRemote} from 'chrome://resources/cr_components/composebox/composebox.mojom-webui.js';
+import {PageHandlerRemote as ComposeboxPageHandlerRemote} from 'chrome://resources/cr_components/composebox/composebox.mojom-webui.js';
 import {ComposeboxProxyImpl} from 'chrome://resources/cr_components/composebox/composebox_proxy.js';
-import {ContextUploadStatus, ToolMode as ComposeboxToolMode} from 'chrome://resources/cr_components/composebox/composebox_query.mojom-webui.js';
-import type {ComposeboxVoiceSearchElement} from 'chrome://resources/cr_components/composebox/composebox_voice_search.js';
+import {ContextUploadStatus, InputType, ToolMode} from 'chrome://resources/cr_components/composebox/composebox_query.mojom-webui.js';
 import type {ComposeboxFileCarouselElement} from 'chrome://resources/cr_components/composebox/file_carousel.js';
 import type {ComposeboxFileThumbnailElement} from 'chrome://resources/cr_components/composebox/file_thumbnail.js';
-import {WindowProxy} from 'chrome://resources/cr_components/composebox/window_proxy.js';
 import {GlowAnimationState} from 'chrome://resources/cr_components/search/constants.js';
 import {loadTimeData} from 'chrome://resources/js/load_time_data.js';
-import {PageCallbackRouter as SearchboxPageCallbackRouter, PageHandlerRemote as SearchboxPageHandlerRemote, type PageRemote as SearchboxPageRemote} from 'chrome://resources/mojo/components/omnibox/browser/searchbox.mojom-webui.js';
-import {assertEquals, assertFalse, assertNotEquals, assertTrue} from 'chrome://webui-test/chai_assert.js';
-import type {MetricsTracker} from 'chrome://webui-test/metrics_test_support.js';
-import {fakeMetricsPrivate} from 'chrome://webui-test/metrics_test_support.js';
+import {PageCallbackRouter as SearchboxPageCallbackRouter, PageHandlerRemote as SearchboxPageHandlerRemote} from 'chrome://resources/mojo/components/omnibox/browser/searchbox.mojom-webui.js';
+import type {PageRemote as SearchboxPageRemote} from 'chrome://resources/mojo/components/omnibox/browser/searchbox.mojom-webui.js';
+import {assertEquals, assertFalse, assertTrue} from 'chrome://webui-test/chai_assert.js';
+import {MockInputState} from 'chrome://webui-test/cr_components/searchbox/searchbox_test_utils.js';
 import {MockTimer} from 'chrome://webui-test/mock_timer.js';
 import {TestMock} from 'chrome://webui-test/test_mock.js';
-import {$$, microtasksFinished} from 'chrome://webui-test/test_util.js';
+import {microtasksFinished} from 'chrome://webui-test/test_util.js';
 
-import {TestContextualTasksBrowserProxy} from './test_contextual_tasks_browser_proxy.js';
-import {ADD_FILE_CONTEXT_FN, ADD_TAB_CONTEXT_FN, assertStyle, deleteLastFile, FAKE_TOKEN_STRING, fixtureUrl, installMock, mockInputState} from './test_utils.js';
+import {disableAnimationsRecursively, FAKE_TOKEN_STRING, fixtureUrl, getSubmitContainer, setupTestHandler} from './contextual_tasks_test_utils.js';
+import {ADD_FILE_CONTEXT_FN, ADD_TAB_CONTEXT_FN} from './test_searchbox_utils.js';
 
 async function dispatchDragAndDropEvent(dropZone: Element, files: File[]) {
   if (!dropZone) {
@@ -75,114 +71,55 @@ function createDragEvent(type: string, files: File[]): DragEvent {
   return event;
 }
 
-class MockSpeechRecognition {
-  voiceSearchInProgress: boolean = false;
-  onresult:
-      ((this: MockSpeechRecognition,
-        ev: SpeechRecognitionEvent) => void)|null = null;
-  onend: (() => void)|null = null;
-  onerror:
-      ((this: MockSpeechRecognition,
-        ev: SpeechRecognitionErrorEvent) => void)|null = null;
-  interimResults = true;
-  continuous = false;
-  constructor() {
-    mockSpeechRecognition = this;
-  }
-  start() {
-    this.voiceSearchInProgress = true;
-  }
-  stop() {
-    this.voiceSearchInProgress = false;
-  }
-  abort() {
-    this.voiceSearchInProgress = false;
-    if (this.onend) {
-      this.onend();
-    }
-  }
-}
-
-let mockSpeechRecognition: MockSpeechRecognition;
-
-function createResults(n: number): globalThis.SpeechRecognitionEvent {
-  return {
-    results: Array.from(Array(n)).map(() => {
-      return {
-        isFinal: false,
-        0: {
-          transcript: 'foo',
-          confidence: 1,
-        },
-      } as unknown as SpeechRecognitionResult;
-    }),
-    resultIndex: 0,
-  } as unknown as SpeechRecognitionEvent;
-}
-
-function getVoiceSearchButton(composeboxElement: ComposeboxElement):
-    HTMLElement|null {
-  return composeboxElement.shadowRoot.querySelector<HTMLElement>(
-      '#voiceSearchButton');
-}
-
-function disableAnimationsRecursively(element: Element) {
-  const noAnimation = document.createElement('style');
-  noAnimation.textContent = `
-    :host, * {
-    transition: none !important;
-    animation: none !important;
-    transition-duration: 0s !important;
-    animation-duration: 0s !important;
-    }
-  `;
-
-  if (element.shadowRoot) {
-    element.shadowRoot.appendChild(noAnimation);
-
-    const children = element.shadowRoot.querySelectorAll('*');
-    children.forEach(child => disableAnimationsRecursively(child));
-  }
-}
-
 suite('ContextualTasksComposeboxMiscInputsTest', () => {
   let contextualTasksApp: ContextualTasksAppElement;
   let composebox: any;
-  let testProxy: TestContextualTasksBrowserProxy;
-  let mockComposeboxPageHandler: TestMock<ComposeboxPageHandlerRemote>;
-  let mockSearchboxPageHandler: TestMock<SearchboxPageHandlerRemote>;
+  let mockComposeboxPageHandler: TestMock<ComposeboxPageHandlerRemote>&
+      ComposeboxPageHandlerRemote;
+  let mockSearchboxPageHandler: TestMock<SearchboxPageHandlerRemote>&
+      SearchboxPageHandlerRemote;
   let searchboxCallbackRouterRemote: SearchboxPageRemote;
-  let windowProxy: TestMock<WindowProxy>;
   let mockTimer: MockTimer;
-  let metrics: MetricsTracker;
+
+  async function setActiveTool(tool: ToolMode) {
+    searchboxCallbackRouterRemote.onInputStateChanged({
+      ...new MockInputState(),
+      activeTool: tool,
+    });
+    await microtasksFinished();
+  }
 
   setup(async () => {
     document.body.innerHTML = window.trustedTypes!.emptyHTML;
 
     mockTimer = new MockTimer();
 
-    metrics = fakeMetricsPrivate();
-
     loadTimeData.overrideValues({
       contextualMenuUsePecApi: false,
+      composeboxSmartTabSharingVisible: false,
+      contextManagementInComposeboxEnabled: false,
       composeboxShowTypedSuggest: true,
       composeboxShowZps: true,
       enableBasicModeZOrder: true,
       composeboxShowContextMenu: true,
     });
 
-    testProxy = new TestContextualTasksBrowserProxy(fixtureUrl);
-    BrowserProxyImpl.setInstance(testProxy);
+    setupTestHandler(fixtureUrl);
 
     mockComposeboxPageHandler = TestMock.fromClass(ComposeboxPageHandlerRemote);
+    mockComposeboxPageHandler.setResultFor(
+        'getSmartTabSharingActive', Promise.resolve({active: false}));
     mockSearchboxPageHandler = TestMock.fromClass(SearchboxPageHandlerRemote);
+    mockSearchboxPageHandler.setResultFor(
+        'getPageClassification',
+        Promise.resolve({metricSource: 'CO_BROWSING_COMPOSEBOX'}));
 
     const searchboxCallbackRouter = new SearchboxPageCallbackRouter();
     searchboxCallbackRouterRemote =
         searchboxCallbackRouter.$.bindNewPipeAndPassRemote();
     ComposeboxProxyImpl.setInstance(new ComposeboxProxyImpl(
-        mockComposeboxPageHandler as any, new ComposeboxPageCallbackRouter(),
-        mockSearchboxPageHandler as any, searchboxCallbackRouter));
+        mockComposeboxPageHandler, mockSearchboxPageHandler,
+        searchboxCallbackRouter));
 
     contextualTasksApp = document.createElement('contextual-tasks-app');
     await customElements.whenDefined('contextual-tasks-app');
@@ -194,20 +131,7 @@ suite('ContextualTasksComposeboxMiscInputsTest', () => {
 
     composebox = contextualTasksApp.$.composebox.$.composebox;
 
-    windowProxy = installMock(WindowProxy);
-    windowProxy.setResultFor('setTimeout', 0);
-    windowProxy.setResultMapperFor('matchMedia', () => ({
-                                                   addListener() {},
-                                                   addEventListener() {},
-                                                   removeListener() {},
-                                                   removeEventListener() {},
-                                                 }));
-    windowProxy.setResultFor('hasWebkitSpeechRecognition', true);
-
-    window.webkitSpeechRecognition =
-        MockSpeechRecognition as unknown as typeof SpeechRecognition;
-
-    searchboxCallbackRouterRemote.onInputStateChanged(mockInputState);
+    searchboxCallbackRouterRemote.onInputStateChanged(new MockInputState());
     await microtasksFinished();
   });
 
@@ -217,22 +141,23 @@ suite('ContextualTasksComposeboxMiscInputsTest', () => {
 
 
   function getThumbnailForTab(token: string, expectExists: boolean = true):
-      ComposeboxFileThumbnailElement {
-    const allThumbnails =
-        composebox.$.carousel.shadowRoot.querySelectorAll('.file-thumbnail');
+      ComposeboxFileThumbnailElement|null {
+    const allThumbnails: ComposeboxFileThumbnailElement[] = Array.from(
+        composebox.$.carousel.shadowRoot.querySelectorAll('.file-thumbnail'));
 
-    const tabThumbnail: ComposeboxFileThumbnailElement =
-        Array.from(allThumbnails).find((el: any) => {
-          const elementId = el.file?.uuid?.token || el.file?.uuid;
+    const tabThumbnail = allThumbnails.find((el) => {
+      const uuid = el.file?.uuid as unknown as ({token?: string} | string);
+      const elementId =
+          typeof uuid === 'object' && uuid !== null ? uuid.token || uuid : uuid;
 
-          return elementId === token;
-        }) as any;
+      return elementId === token;
+    });
     if (expectExists) {
       assertTrue(!!tabThumbnail, 'Could not find the tab thumbnail in the DOM');
     } else {
       assertFalse(!!tabThumbnail, 'Tab thumbnail should not exist in the DOM');
     }
-    return tabThumbnail;
+    return tabThumbnail || null;
   }
 
   test('sets is-dragging-file attribute on dragenter', async () => {
@@ -289,6 +214,7 @@ suite('ContextualTasksComposeboxMiscInputsTest', () => {
       name: 'foo.pdf',
       status: 0,
       type: 'application/pdf',
+      inputType: InputType.kLensFile,
       isDeletable: true,
       objectUrl: null,
       dataUrl: null,
@@ -316,7 +242,11 @@ suite('ContextualTasksComposeboxMiscInputsTest', () => {
         new File(['foo'], 'malware.exe', {type: 'application/x-msdownload'});
     await dispatchDragAndDropEvent(dropZone, [testFile]);
 
-    assertEquals(0, mockSearchboxPageHandler.getCallCount(ADD_FILE_CONTEXT_FN));
+    const expectedCallCount =
+        loadTimeData.getBoolean('lensSendRawFileMediaTypesEnabled') ? 1 : 0;
+    assertEquals(
+        expectedCallCount,
+        mockSearchboxPageHandler.getCallCount(ADD_FILE_CONTEXT_FN));
   });
 
   test('accepts images', async () => {
@@ -333,364 +263,21 @@ suite('ContextualTasksComposeboxMiscInputsTest', () => {
     assertEquals('expanding', composebox.animationState);
   });
 
-  test('voice search starts as hidden', async () => {
-    const composebox = contextualTasksApp.$.composebox.$.composebox;
-    const voiceSearchElement = (composebox as any).$.voiceSearch;
-    await microtasksFinished();
-    assertStyle(voiceSearchElement, 'display', 'none');
-  });
-
-  test(
-      'clicking voice search starts speech recognition, hides the composebox',
-      async () => {
-        const composeboxDiv =
-            contextualTasksApp.$.composebox.$.composebox.$.composebox;
-        const composebox = contextualTasksApp.$.composebox.$.composebox;
-        const voiceSearchButton = getVoiceSearchButton(composebox);
-        voiceSearchButton!.click();
-        await microtasksFinished();
-
-        assertTrue(mockSpeechRecognition.voiceSearchInProgress);
-        assertStyle(composeboxDiv, 'opacity', '0');
-        assertStyle(
-            $$(composebox, 'cr-composebox-voice-search'), 'display', 'inline');
-        assertEquals(composebox.animationState, GlowAnimationState.LISTENING);
-        assertEquals(
-            1,
-            metrics.count(
-                'ContextualTasks.VoiceSearch.State',
-                /* VOICE_SEARCH_BUTTON_CLICKED */ 0),
-            'Voice search button clicked metric count is incorrect');
-      });
-
-  test(
-      'on voice search result updates the searchbox' +
-          'input (final, continuous) but no submit',
-      async () => {
-        composebox.autoSubmitVoiceSearch = false;
-        await composebox.updateComplete;
-        await microtasksFinished();
-
-        const voiceSearchButton = getVoiceSearchButton(composebox);
-        voiceSearchButton!.click();
-
-        await composebox.updateComplete;
-        await microtasksFinished();
-
-        assertEquals(
-            composebox.animationState, GlowAnimationState.LISTENING,
-            'Animation state should be LISTENING');
-        assertTrue(
-            composebox.inVoiceSearchMode_,
-            'Should be in voice search mode after clicking button');
-
-        assertEquals(
-            1,
-            metrics.count(
-                'ContextualTasks.VoiceSearch.State',
-                /* VOICE_SEARCH_BUTTON_CLICKED */ 0),
-            'Voice search button clicked metric count is incorrect');
-        assertTrue(
-            composebox.inVoiceSearchMode_,
-            'Should be in voice search mode after clicking button');
-
-        const result = createResults(2);
-        Object.assign(result.results[0]![0]!, {transcript: 'hello'});
-        Object.assign(result.results[1]![0]!, {transcript: 'world'});
-
-        mockSpeechRecognition.onresult!(result);
-
-        const voiceSearchElement = composebox.$.voiceSearch;
-        const voiceSearchInput = voiceSearchElement.$.input;
-
-        await microtasksFinished();
-        await composebox.updateComplete;
-        await voiceSearchElement.updateComplete;
-        await voiceSearchInput.updateComplete;
-
-        assertEquals(
-            'helloworld', voiceSearchInput.value,
-            'Input should be updated immediately on result');
-        assertEquals(
-            'helloworld', composebox.transcript_,
-            'Composebox transcript should be updated with voice result');
-        assertEquals(
-            'helloworld', voiceSearchElement.transcript_,
-            'Voice search transcript should be updated with voice result');
-
-        assertEquals(
-            '', composebox.input_,
-            'Composebox input should be empty if not final result');
-
-        assertEquals(
-            0,
-            metrics.count(
-                'ContextualTasks.VoiceSearch.State',
-                /* VOICE_SEARCH_TRANSCRIPTION_SUCCESS */ 2),
-            'Voice search transcription success\
-                metric count is incorrect for helloworld');
-
-        const result2 = createResults(2);
-        Object.assign(result2.results[0]![0]!, {transcript: 'hello'});
-        Object.assign(result2.results[1]![0]!, {transcript: 'hellogoodbye'});
-        /* Done with transcribing once there is one `isFinal`.
-         * This is because it is in continuous mode. Means terminate and
-         * take the specific result marked with `resultIndex`.
-         * Only 'hellogoodbye' should be taken as final result given
-         * we set its flag 'isFinal' to true. There
-         * can only be one final result.
-         */
-        Object.assign(result2.results[1]!, {isFinal: true});
-        (result2 as any).resultIndex = 1;
-        mockSpeechRecognition.onresult!(result2);
-
-        await microtasksFinished();
-        await composebox.updateComplete;
-
-
-        assertEquals(
-            'hellogoodbye', composebox.input_,
-            'Composebox input should be updated with final result');
-
-        assertEquals(
-            '', voiceSearchElement.transcript_,
-            'Voice search transcript should be cleared with final result');
-        assertEquals(
-            '', voiceSearchInput.value,
-            'Voice search input value should be cleared with final result');
-
-        assertEquals(
-            1,
-            metrics.count(
-                'ContextualTasks.VoiceSearch.State',
-                /* VOICE_SEARCH_TRANSCRIPTION_SUCCESS */ 1),
-            'Voice transcription success metric count is wrong: hellogoodbye');
-
-        assertNotEquals(
-            composebox.animationState, GlowAnimationState.SUBMITTING,
-            'Query is not submitted via submitQuery_()');
-        assertFalse(
-            composebox.inVoiceSearchMode_,
-            'Should exit voice search mode after submit');
-        assertEquals(
-            composebox.transcript_, '',
-            'Composebox transcript should be cleared after voice mode end');
-      });
-
-  test('on voice search result submits if auto submit enabled', async () => {
-    composebox.autoSubmitVoiceSearch = true;
-
-    const voiceSearchButton = getVoiceSearchButton(composebox);
-    voiceSearchButton!.click();
-    await composebox.updateComplete;
-    await microtasksFinished();
-
-    assertTrue(
-        composebox.inVoiceSearchMode_,
-        'Should be in voice search mode after clicking button');
-    assertEquals(
-        composebox.animationState, GlowAnimationState.LISTENING,
-        'Animation state should be LISTENING');
-    assertEquals(
-        1,
-        metrics.count(
-            'ContextualTasks.VoiceSearch.State',
-            /* VOICE_SEARCH_BUTTON_CLICKED */ 0),
-        'Voice search button clicked metric count is incorrect');
-    const [callback] = await windowProxy.whenCalled('setTimeout');
-
-    const result = createResults(2);
-    Object.assign(result.results[0]![0]!, {transcript: 'hello'});
-    Object.assign(result.results[1]![0]!, {transcript: 'world2'});
-
-    const voiceSearchElement = composebox.$.voiceSearch;
-    const voiceSearchInput = voiceSearchElement.$.input;
-
-    mockSpeechRecognition.onresult!(result);
-
-    await microtasksFinished();
-    await composebox.updateComplete;
-    await voiceSearchElement.updateComplete;
-    await voiceSearchInput.updateComplete;
-
-    assertEquals('helloworld2', voiceSearchInput.value);
-    assertEquals(
-        'helloworld2', voiceSearchElement.transcript_,
-        'Voice search transcript should be updated immediately on result');
-    assertEquals(
-        'helloworld2', composebox.transcript_,
-        'Transcript should be updated immediately on result');
-
-    assertEquals(
-        '', composebox.input_,
-        'Input should not be updated in composebox without final result');
-
-    callback();
-    await microtasksFinished();
-    await composebox.updateComplete;
-
-    assertEquals(
-        1,
-        metrics.count(
-            'ContextualTasks.VoiceSearch.State',
-            /* VOICE_SEARCH_TRANSCRIPTION_SUCCESS */ 1),
-        'Voice transcription success metric count is wrong: helloworld2');
-    assertEquals(
-        composebox.animationState, GlowAnimationState.SUBMITTING,
-        'Query is submitted via submitQuery_()');
-    assertEquals(composebox.input_, '', 'Input should be cleared after submit');
-
-    assertEquals(
-        '', voiceSearchInput.value,
-        'Voice Search input should be cleared after submit');
-    assertEquals(
-        '', voiceSearchElement.transcript_,
-        'Voice Search transcript should be cleared after submit');
-
-    assertFalse(
-        composebox.inVoiceSearchMode_,
-        'Should exit voice search mode after submit');
-    assertEquals(
-        composebox.transcript_, '',
-        'Composebox transcript should be cleared after submit');
-  });
-
-  test('on error shows error container for NOT_ALLOWED', async () => {
-    const composeboxDiv =
-        contextualTasksApp.$.composebox.$.composebox.$.composebox;
-    const composebox = contextualTasksApp.$.composebox.$.composebox;
-    const voiceSearchButton = getVoiceSearchButton(composebox);
-    voiceSearchButton!.click();
-    await microtasksFinished();
-
-    mockSpeechRecognition.onerror!
-        ({error: 'not-allowed'} as SpeechRecognitionErrorEvent);
-    await microtasksFinished();
-    await composebox.updateComplete;
-
-    const voiceSearchElement = $$(composebox, 'cr-composebox-voice-search');
-    assertTrue(!!voiceSearchElement);
-    const errorContainer = $$(voiceSearchElement, '#error-container');
-    const inputElement = $$(voiceSearchElement, '#input');
-
-    assertTrue(!!errorContainer);
-    assertFalse(errorContainer.hidden);
-    assertFalse(errorContainer.hidden, 'Error container should not be hidden');
-    assertTrue(inputElement!.hidden);
-    assertStyle(composeboxDiv, 'opacity', '0');
-    assertStyle(
-        $$(composebox, 'cr-composebox-voice-search'), 'display', 'inline');
-    assertEquals(composebox.animationState, GlowAnimationState.LISTENING);
-
-    mockSpeechRecognition.onend!();
-    assertEquals(
-        1,
-        metrics.count(
-            'ContextualTasks.VoiceSearch.State',
-            /* VOICE_SEARCH_ERROR */ 2),
-        'Voice search error metric count is incorrect');
-  });
-
-  test(
-      'on voice search error does not show non-NOT-ALLOWED errors, \
-      and then hides overlay',
-      async () => {
-        const composeboxDiv =
-            contextualTasksApp.$.composebox.$.composebox.$.composebox;
-        const composebox = contextualTasksApp.$.composebox.$.composebox;
-        const voiceSearch = $$<ComposeboxVoiceSearchElement>(
-            composebox, 'cr-composebox-voice-search');
-        assertTrue(!!voiceSearch);
-        voiceSearch.start();
-        await microtasksFinished();
-        assertEquals(
-            0,
-            metrics.count(
-                'ContextualTasks.VoiceSearch.State',
-                /* VOICE_SEARCH_BUTTON_CLICKED */ 0),
-            'Voice search button clicked metric count is incorrect');
-
-        mockSpeechRecognition.onerror!
-            ({error: 'network'} as SpeechRecognitionErrorEvent);
-        await composebox.updateComplete;
-        await microtasksFinished();
-
-        const voiceSearchElement = $$(composebox, 'cr-composebox-voice-search');
-        assertTrue(!!voiceSearchElement);
-        const errorContainer = $$(voiceSearchElement, '#error-container');
-        assertTrue(!!errorContainer);
-        assertTrue(errorContainer.hidden);
-
-        // Flush the macrotask queue / event loop
-        await new Promise(resolve => setTimeout(resolve, 0));
-
-        await microtasksFinished();
-
-        assertStyle(voiceSearchElement, 'display', 'none');
-        assertStyle(composeboxDiv, 'display', 'flex');
-
-        mockSpeechRecognition.onend!();
-        assertEquals(
-            1,
-            metrics.count(
-                'ContextualTasks.VoiceSearch.State',
-                /* VOICE_SEARCH_ERROR_AND_CANCELED */ 3),
-            'Voice search error-canceled metric count is incorrect');
-      });
-
-  test('clicking cancel button cancels voice search', async () => {
-    const composeboxDiv =
-        contextualTasksApp.$.composebox.$.composebox.$.composebox;
-    const composebox = contextualTasksApp.$.composebox.$.composebox;
-    const voiceSearchButton = getVoiceSearchButton(composebox);
-    const voiceSearchElement = $$<ComposeboxVoiceSearchElement>(
-        composebox, 'cr-composebox-voice-search');
-    assertTrue(!!voiceSearchButton && !!voiceSearchElement);
-    voiceSearchButton.click();
-    await microtasksFinished();
-
-    const result = createResults(2);
-    Object.assign(result.results[0]![0]!, {transcript: 'hello'});
-    Object.assign(result.results[1]![0]!, {transcript: 'world'});
-    mockSpeechRecognition.onresult!(result);
-    await microtasksFinished();
-
-    const voiceSearchInput = voiceSearchElement.$.input;
-
-    assertEquals('helloworld', voiceSearchInput.value);
-
-    voiceSearchElement.$.closeButton.click();
-
-    await microtasksFinished();
-
-    assertStyle(
-        voiceSearchElement, 'display', 'none', 'Voice search should be hidden');
-    assertStyle(composeboxDiv, 'display', 'flex', 'Composebox should be shown');
-    assertEquals(composebox.$.input.value, '', 'Input should be cleared');
-
-    assertEquals(
-        1,
-        metrics.count(
-            'ContextualTasks.VoiceSearch.State',
-            /* VOICE_SEARCH_USER_CANCELED*/ 4),
-        'Voice search canceled metric count is incorrect');
-  });
-
   interface ToolModeInfo {
-    toolMode: ComposeboxToolMode;
+    toolMode: ToolMode;
     text: string;
   }
 
   [{
-    toolMode: ComposeboxToolMode.kDeepSearch,
+    toolMode: ToolMode.kDeepSearch,
     text: 'Deep Search',
   },
    {
-     toolMode: ComposeboxToolMode.kImageGen,
+     toolMode: ToolMode.kImageGen,
      text: 'Create Images',
    },
    {
-     toolMode: ComposeboxToolMode.kCanvas,
+     toolMode: ToolMode.kCanvas,
      text: 'Canvas',
    }].forEach((toolModeInfo: ToolModeInfo) => {
     test(
@@ -699,7 +286,6 @@ suite('ContextualTasksComposeboxMiscInputsTest', () => {
           const contextEntrypoint =
               composebox.shadowRoot.querySelector('#contextEntrypoint');
           assertTrue(!!contextEntrypoint);
-          contextEntrypoint.showModelPicker = false;
 
           await microtasksFinished();
           await composebox.updateComplete;
@@ -709,10 +295,9 @@ suite('ContextualTasksComposeboxMiscInputsTest', () => {
             bubbles: true,
             composed: true,
           }));
-          await microtasksFinished();
-          await composebox.updateComplete;
+          await setActiveTool(toolModeInfo.toolMode);
           assertEquals(
-              toolModeInfo.toolMode, composebox.activeToolMode,
+              toolModeInfo.toolMode, composebox.inputState.activeTool,
               'Active tool should be' + toolModeInfo.text +
                   ' after clicking tool');
           await contextEntrypoint.dispatchEvent(new CustomEvent('tool-click', {
@@ -721,30 +306,26 @@ suite('ContextualTasksComposeboxMiscInputsTest', () => {
             composed: true,
           }));
 
-          await microtasksFinished();
-          await composebox.updateComplete;
+          await setActiveTool(ToolMode.kUnspecified);
 
           assertEquals(
-              ComposeboxToolMode.kUnspecified, composebox.activeToolMode,
+              ToolMode.kUnspecified, composebox.inputState.activeTool,
               'Active tool should be unspecified after clicking tool twice');
         });
 
     test(
         toolModeInfo.text + ' tool is not reset after submitting a query',
         async () => {
-          composebox.onToolClickForTesting(toolModeInfo.toolMode);
-          searchboxCallbackRouterRemote.onInputStateChanged({
-            ...mockInputState,
-            activeTool: toolModeInfo.toolMode,
-          });
+          await setActiveTool(toolModeInfo.toolMode);
           await microtasksFinished();
 
           let toolChip =
               composebox.shadowRoot.querySelector('cr-composebox-tool-chip');
 
           assertTrue(!!toolChip, toolModeInfo.text + ' chip should be present');
-          composebox.$.input.value = 'test';
-          composebox.$.input.dispatchEvent(new Event('input'));
+          composebox.getInputElement().$.input.value = 'test';
+          composebox.getInputElement().$.input.dispatchEvent(
+              new Event('input'));
           // Since we cannot create a fake AutocompleteResult easily (35+
           // fields), we populate the result in a different way. There is an
           // assert statement in cr-component composebox.ts that checks if
@@ -754,7 +335,7 @@ suite('ContextualTasksComposeboxMiscInputsTest', () => {
           await composebox.updateComplete;
           await microtasksFinished();
 
-          composebox.$.submitContainer.click();
+          getSubmitContainer(composebox)!.click();
 
           await composebox.updateComplete;
           await microtasksFinished();
@@ -768,14 +349,7 @@ suite('ContextualTasksComposeboxMiscInputsTest', () => {
         });
 
     test(toolModeInfo.text + ' mode: cancel resets mode', async () => {
-      composebox.onToolClickForTesting(toolModeInfo.toolMode);
-      searchboxCallbackRouterRemote.onInputStateChanged({
-        ...mockInputState,
-        activeTool: toolModeInfo.toolMode,
-      });
-
-      await composebox.updateComplete;
-      await microtasksFinished();
+      await setActiveTool(toolModeInfo.toolMode);
 
       let toolChip =
           composebox.shadowRoot.querySelector('cr-composebox-tool-chip');
@@ -783,6 +357,7 @@ suite('ContextualTasksComposeboxMiscInputsTest', () => {
       assertTrue(!!toolChip, toolModeInfo.text + ' chip should be present');
       // Simulate cancel button click without having to fully render button.
       composebox.onCancelClick_();
+      await setActiveTool(ToolMode.kUnspecified);
 
       await composebox.updateComplete;
       await microtasksFinished();
@@ -792,17 +367,13 @@ suite('ContextualTasksComposeboxMiscInputsTest', () => {
     });
 
     test(toolModeInfo.text + ' mode: esc resets mode', async () => {
-      composebox.onToolClickForTesting(toolModeInfo.toolMode);
-      searchboxCallbackRouterRemote.onInputStateChanged({
-        ...mockInputState,
-        activeTool: toolModeInfo.toolMode,
-      });
-      await microtasksFinished();
+      await setActiveTool(toolModeInfo.toolMode);
       let toolChip =
           composebox.shadowRoot.querySelector('cr-composebox-tool-chip');
 
       assertTrue(!!toolChip, toolModeInfo.text + ' chip should be present');
       composebox.handleEscapeKeyLogic();
+      await setActiveTool(ToolMode.kUnspecified);
 
       await composebox.updateComplete;
       await microtasksFinished();
@@ -811,67 +382,6 @@ suite('ContextualTasksComposeboxMiscInputsTest', () => {
       assertFalse(!!toolChip, toolModeInfo.text + ' chip should be removed');
     });
   });
-
-  test('Injected input can be added, then deleted from AIM', async () => {
-    composebox.injectInput('title', 'thumbnail.jpg', FAKE_TOKEN_STRING);
-    await composebox.updateComplete;
-    await microtasksFinished();
-
-    // Avoid using $.carousel since may be cached.
-    const carousel = composebox.shadowRoot.querySelector('#carousel');
-    assertTrue(!!carousel, 'Carousel should be in the DOM');
-    const files = carousel.files;
-    assertEquals(1, files.length);
-
-    composebox.deleteFile(FAKE_TOKEN_STRING);
-    await composebox.updateComplete;
-    await microtasksFinished();
-    assertFalse(
-        !!composebox.shadowRoot.querySelector('#carousel'),
-        'Carousel should be removed from the DOM');
-  });
-
-  test(
-      'Injected input with icon can be added, then deleted from AIM',
-      async () => {
-        composebox.injectInput('title', '', FAKE_TOKEN_STRING, 'quoteFilled');
-        await composebox.updateComplete;
-        await microtasksFinished();
-
-        // Avoid using $.carousel since may be cached.
-        const carousel = composebox.shadowRoot.querySelector('#carousel');
-        assertTrue(!!carousel, 'Carousel should be in the DOM');
-        const files = carousel.files;
-        assertEquals(1, files.length);
-
-        composebox.deleteFile(FAKE_TOKEN_STRING);
-        await composebox.updateComplete;
-        await microtasksFinished();
-        assertFalse(
-            !!composebox.shadowRoot.querySelector('#carousel'),
-            'Carousel should be removed from the DOM');
-      });
-
-  test(
-      'Injected input can be added, then deleted from composebox', async () => {
-        composebox.injectInput('title', 'thumbnail.jpg', FAKE_TOKEN_STRING);
-        await composebox.updateComplete;
-        await microtasksFinished();
-
-        // Avoid using $.carousel since may be cached.
-        const carousel = composebox.shadowRoot.querySelector('#carousel');
-        assertTrue(!!carousel, 'Carousel should be in the DOM');
-        const files = carousel.files;
-        assertEquals(1, files.length);
-
-        await deleteLastFile(composebox);
-        await composebox.updateComplete;
-        await microtasksFinished();
-
-        assertFalse(
-            !!composebox.shadowRoot.querySelector('#carousel'),
-            'Carousel should be removed from the DOM');
-      });
 
   test('Tab spinner on regular file upload triggers', async () => {
     // Upload tab.
@@ -902,7 +412,7 @@ suite('ContextualTasksComposeboxMiscInputsTest', () => {
     let tabThumbnail = getThumbnailForTab(FAKE_TOKEN_STRING);
 
     assertEquals(
-        0, composebox.getRemainingFilesToUpload().size,
+        0, composebox.pendingUploads.size,
         '0 tab should not be uploading after not uploaded status');
 
     // Start upload.
@@ -918,17 +428,17 @@ suite('ContextualTasksComposeboxMiscInputsTest', () => {
     await composebox.$.carousel.updateComplete;
 
     assertEquals(
-        0, composebox.getRemainingFilesToUpload().size,
-        '0 tab should be uploading after upload started since processing startts it');
+        1, composebox.pendingUploads.size,
+        '1 tab should be uploading after upload started');
 
-    assertTrue(
+    assertFalse(
         composebox.fileUploadsComplete,
-        'Tabs should be finished uploading since all uploads are started but not processing');
+        'Tabs should not be finished uploading while an upload is started');
 
     tabThumbnail = getThumbnailForTab(FAKE_TOKEN_STRING);
 
     assertTrue(
-        tabThumbnail.getIsUploadingForTesting(),
+        tabThumbnail!.getIsUploadingForTesting(),
         'Tab thumbnail spinner should trigger for uploadStarted tab');
 
     // Upload processing state.
@@ -947,11 +457,11 @@ suite('ContextualTasksComposeboxMiscInputsTest', () => {
 
     // Check that spinner exists + uploading tab.
     assertTrue(
-        tabThumbnail.getIsUploadingForTesting(),
+        tabThumbnail!.getIsUploadingForTesting(),
         'Tab thumbnail spinner should trigger for processing regular tab');
 
     assertEquals(
-        1, composebox.getRemainingFilesToUpload().size,
+        1, composebox.pendingUploads.size,
         '1 tab should be uploading after processing started');
     assertFalse(
         composebox.fileUploadsComplete,
@@ -974,12 +484,12 @@ suite('ContextualTasksComposeboxMiscInputsTest', () => {
     tabThumbnail = getThumbnailForTab(FAKE_TOKEN_STRING);
 
     assertTrue(
-        tabThumbnail.getIsUploadingForTesting(),
+        tabThumbnail!.getIsUploadingForTesting(),
         'tab thumbnail spinner should trigger' +
             ' for suggest signals ready processing tab');
 
     assertEquals(
-        1, composebox.getRemainingFilesToUpload().size,
+        1, composebox.pendingUploads.size,
         '1 tab should be uploading after suggest signals ready');
     assertFalse(
         composebox.fileUploadsComplete,
@@ -1002,11 +512,11 @@ suite('ContextualTasksComposeboxMiscInputsTest', () => {
 
     // Spinner should not exist + tab should not be uploading.
     assertFalse(
-        tabThumbnail.getIsUploadingForTesting(),
+        tabThumbnail!.getIsUploadingForTesting(),
         'tab thumbnail spinner should not trigger for successful upload');
 
     assertEquals(
-        0, composebox.getRemainingFilesToUpload().size,
+        0, composebox.pendingUploads.size,
         'No tabs should be uploading after upload successful');
     assertTrue(
         composebox.fileUploadsComplete,
@@ -1042,11 +552,10 @@ suite('ContextualTasksComposeboxMiscInputsTest', () => {
 
     let tabThumbnail = getThumbnailForTab(FAKE_TOKEN_STRING);
 
-    assertFalse(tabThumbnail.getIsUploadingForTesting());
+    assertFalse(tabThumbnail!.getIsUploadingForTesting());
 
     assertEquals(
-        0, composebox.getRemainingFilesToUpload().size,
-        '0 tabs should be uploading');
+        0, composebox.pendingUploads.size, '0 tabs should be uploading');
 
     // `delayUpload` is true, but `kProcessing` means the delay already
     // happened.
@@ -1065,11 +574,11 @@ suite('ContextualTasksComposeboxMiscInputsTest', () => {
     tabThumbnail = getThumbnailForTab(FAKE_TOKEN_STRING);
 
     assertTrue(
-        tabThumbnail.getIsUploadingForTesting(),
+        tabThumbnail!.getIsUploadingForTesting(),
         'Tab thumbnail spinner should trigger for processing autochip tab');
 
     assertEquals(
-        1, composebox.getRemainingFilesToUpload().size,
+        1, composebox.pendingUploads.size,
         '1 tab should be uploading due to processing status');
 
     assertFalse(
@@ -1089,10 +598,10 @@ suite('ContextualTasksComposeboxMiscInputsTest', () => {
     await microtasksFinished();
 
     assertEquals(
-        0, composebox.getRemainingFilesToUpload().size,
+        0, composebox.pendingUploads.size,
         '0 tabs should be uploading due to expired status');
     assertEquals(
-        0, composebox.getFilesForTesting().length,
+        0, composebox.attachedContext.size,
         '0 files should be in the composebox after upload expired');
   });
 
@@ -1123,14 +632,14 @@ suite('ContextualTasksComposeboxMiscInputsTest', () => {
     await microtasksFinished();
     let tabThumbnail = getThumbnailForTab(FAKE_TOKEN_STRING);
     assertEquals(
-        0, composebox.getRemainingFilesToUpload().size,
+        0, composebox.pendingUploads.size,
         '0 tabs should not be uploading after not uploaded status');
     assertTrue(
         composebox.fileUploadsComplete,
         'Tabs should be finished uploading since not uploaded');
 
     assertFalse(
-        tabThumbnail.getIsUploadingForTesting(),
+        tabThumbnail!.getIsUploadingForTesting(),
         'not uploading so no tab spinner');
 
     // Tab is processing, but since `delayUpload` is true, spinner should not
@@ -1149,11 +658,11 @@ suite('ContextualTasksComposeboxMiscInputsTest', () => {
     tabThumbnail = getThumbnailForTab(FAKE_TOKEN_STRING);
 
     assertTrue(
-        tabThumbnail.getIsUploadingForTesting(),
+        tabThumbnail!.getIsUploadingForTesting(),
         'autochip tab thumbnail spinner should be triggered for processing tab');
 
     assertEquals(
-        1, composebox.getRemainingFilesToUpload().size,
+        1, composebox.pendingUploads.size,
         '1 tab should be uploading after processing started');
 
     assertFalse(
@@ -1173,10 +682,10 @@ suite('ContextualTasksComposeboxMiscInputsTest', () => {
     await microtasksFinished();
 
     assertEquals(
-        0, composebox.getRemainingFilesToUpload().size,
+        0, composebox.pendingUploads.size,
         '0 tabs should be uploading due to expired status');
     assertEquals(
-        0, composebox.getFilesForTesting().length,
+        0, composebox.attachedContext.size,
         '0 files should be in the composebox after upload failed');
   });
 });

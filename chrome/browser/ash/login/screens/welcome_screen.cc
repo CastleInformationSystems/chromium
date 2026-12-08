@@ -5,10 +5,12 @@
 #include "chrome/browser/ash/login/screens/welcome_screen.h"
 
 #include <algorithm>
+#include <optional>
 #include <utility>
 #include <vector>
 
 #include "ash/constants/ash_features.h"
+#include "ash/constants/ash_login_pref_names.h"
 #include "ash/constants/ash_pref_names.h"
 #include "ash/constants/ash_switches.h"
 #include "base/check_deref.h"
@@ -16,6 +18,7 @@
 #include "base/command_line.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
+#include "base/i18n/language_tag.h"
 #include "base/logging.h"
 #include "base/memory/weak_ptr.h"
 #include "base/metrics/histogram_functions.h"
@@ -26,21 +29,17 @@
 #include "chrome/browser/ash/customization/customization_document.h"
 #include "chrome/browser/ash/login/configuration_keys.h"
 #include "chrome/browser/ash/login/demo_mode/demo_setup_controller.h"
-#include "chrome/browser/ash/login/login_pref_names.h"
 #include "chrome/browser/ash/login/oobe_screen.h"
 #include "chrome/browser/ash/login/wizard_controller.h"
 #include "chrome/browser/ash/policy/enrollment/enrollment_requisition_manager.h"
 #include "chrome/browser/ash/system/timezone_resolver_manager.h"
-#include "chrome/browser/ash/system/timezone_util.h"
 #include "chrome/browser/profiles/profile_manager.h"
 #include "chrome/browser/ui/ash/login/input_events_blocker.h"
 #include "chrome/browser/ui/ash/login/login_screen_client_impl.h"
 #include "chrome/browser/ui/webui/ash/login/l10n_util.h"
 #include "chrome/browser/ui/webui/ash/login/welcome_screen_handler.h"
-#include "chrome/common/pref_names.h"
-#include "chrome/grit/branded_strings.h"
-#include "chrome/grit/generated_resources.h"
 #include "chromeos/ash/components/quick_start/quick_start_metrics.h"
+#include "chromeos/ash/components/timezone/timezone_util.h"
 #include "chromeos/dbus/constants/dbus_switches.h"
 #include "components/application_locale_storage/application_locale_storage.h"
 #include "components/language/core/browser/pref_names.h"
@@ -160,8 +159,8 @@ void RecordA11yUserAction(const std::string& action_id) {
 // Returns true if is a Meet Device or the remora requisition bit has been set
 // for testing. Note: Can be overridden with the command line switch
 // --enable-requisition-edits.
-bool IsMeetDeviceConfigurable() {
-  return policy::EnrollmentRequisitionManager::IsMeetDevice() ||
+bool IsMeetDeviceConfigurable(const PrefService& local_state) {
+  return policy::EnrollmentRequisitionManager::IsMeetDevice(local_state) ||
          switches::IsDeviceRequisitionConfigurable();
 }
 
@@ -231,7 +230,8 @@ void WelcomeScreen::UpdateLanguageList() {
 void WelcomeScreen::SetApplicationLocaleAndInputMethod(
     const std::string& locale,
     const std::string& input_method) {
-  const std::string& app_locale = application_locale_storage_->Get();
+  std::string_view app_locale =
+      application_locale_storage_->GetTag().tag_string();
   if (app_locale == locale || locale.empty()) {
     // If the locale doesn't change, set input method directly.
     SetInputMethod(input_method);
@@ -259,7 +259,8 @@ std::string WelcomeScreen::GetInputMethod() const {
 
 void WelcomeScreen::SetApplicationLocale(const std::string& locale,
                                          const bool is_from_ui) {
-  const std::string& app_locale = application_locale_storage_->Get();
+  std::string_view app_locale =
+      application_locale_storage_->GetTag().tag_string();
   if (app_locale == locale || locale.empty()) {
     if (selected_language_code_.empty())
       UpdateLanguageList();
@@ -311,7 +312,7 @@ void WelcomeScreen::SetTimezone(const std::string& timezone_id) {
     return;
 
   timezone_ = timezone_id;
-  system::SetSystemAndSigninScreenTimezone(timezone_id);
+  system::SetSystemAndSigninScreenTimezone(local_state_.get(), timezone_id);
 }
 
 std::string WelcomeScreen::GetTimezone() const {
@@ -320,18 +321,21 @@ std::string WelcomeScreen::GetTimezone() const {
 
 void WelcomeScreen::SetDeviceRequisition(const std::string& requisition) {
   if (requisition == kRemoraRequisitionIdentifier) {
-    if (!IsMeetDeviceConfigurable())
+    if (!IsMeetDeviceConfigurable(local_state_.get())) {
       return;
+    }
   } else {
     if (!switches::IsDeviceRequisitionConfigurable())
       return;
   }
 
   std::string initial_requisition =
-      policy::EnrollmentRequisitionManager::GetDeviceRequisition();
-  policy::EnrollmentRequisitionManager::SetDeviceRequisition(requisition);
+      policy::EnrollmentRequisitionManager::GetDeviceRequisition(
+          local_state_.get());
+  policy::EnrollmentRequisitionManager::SetDeviceRequisition(local_state_.get(),
+                                                             requisition);
 
-  if (policy::EnrollmentRequisitionManager::IsMeetDevice()) {
+  if (policy::EnrollmentRequisitionManager::IsMeetDevice(local_state_.get())) {
     // CfM devices default to static timezone.
     local_state_->SetInteger(
         ash::prefs::kResolveDeviceTimezoneByGeolocationMethod,
@@ -341,7 +345,8 @@ void WelcomeScreen::SetDeviceRequisition(const std::string& requisition) {
 
   // Exit Chrome to force the restart as soon as a new requisition is set.
   if (initial_requisition !=
-      policy::EnrollmentRequisitionManager::GetDeviceRequisition()) {
+      policy::EnrollmentRequisitionManager::GetDeviceRequisition(
+          local_state_.get())) {
     session_manager::SessionManager::Get()->RequestRestart();
   }
 }
@@ -373,13 +378,19 @@ void WelcomeScreen::ShowImpl() {
     } else {
       const StartupCustomizationDocument* startup_manifest =
           StartupCustomizationDocument::GetInstance();
-      SetApplicationLocale(startup_manifest->initial_locale_default(),
+      const std::optional<base::i18n::LanguageTag> initial_locale =
+          startup_manifest->initial_locale_default();
+      // TODO(crbug.com/542711615): Make SetApplicationLocale() take a
+      // base::i18n::LanguageTag.
+      SetApplicationLocale(initial_locale
+                               ? std::string(initial_locale->tag_string())
+                               : std::string(),
                            /*is_from_ui=*/false);
     }
   }
 
   // TODO(crbug.com/1105387): Part of initial screen logic.
-  if (local_state_->GetBoolean(::prefs::kDebuggingFeaturesRequested)) {
+  if (local_state_->GetBoolean(ash::prefs::kDebuggingFeaturesRequested)) {
     OnEnableDebugging();
     return;
   }
@@ -490,20 +501,20 @@ void WelcomeScreen::OnUserAction(const base::ListValue& args) {
     } else if (action_id == kUserActionDisableHighContrast) {
       AccessibilityManager::Get()->EnableHighContrast(false);
     } else if (action_id == kUserActionEnableScreenMagnifier) {
-      DCHECK(MagnificationManager::Get());
+      CHECK(MagnificationManager::Get(), base::NotFatalUntil::M161);
       MagnificationManager::Get()->SetMagnifierEnabled(true);
     } else if (action_id == kUserActionDisableScreenMagnifier) {
-      DCHECK(MagnificationManager::Get());
+      CHECK(MagnificationManager::Get(), base::NotFatalUntil::M161);
       MagnificationManager::Get()->SetMagnifierEnabled(false);
     } else if (action_id == kUserActionEnableSelectToSpeak) {
       AccessibilityManager::Get()->SetSelectToSpeakEnabled(true);
     } else if (action_id == kUserActionDisableSelectToSpeak) {
       AccessibilityManager::Get()->SetSelectToSpeakEnabled(false);
     } else if (action_id == kUserActionEnableDockedMagnifier) {
-      DCHECK(MagnificationManager::Get());
+      CHECK(MagnificationManager::Get(), base::NotFatalUntil::M161);
       MagnificationManager::Get()->SetDockedMagnifierEnabled(true);
     } else if (action_id == kUserActionDisableDockedMagnifier) {
-      DCHECK(MagnificationManager::Get());
+      CHECK(MagnificationManager::Get(), base::NotFatalUntil::M161);
       MagnificationManager::Get()->SetDockedMagnifierEnabled(false);
     } else if (action_id == kUserActionEnableVirtualKeyboard) {
       AccessibilityManager::Get()->EnableVirtualKeyboard(true);
@@ -542,10 +553,11 @@ bool WelcomeScreen::HandleAccelerator(LoginAcceleratorAction action) {
              switches::IsDeviceRequisitionConfigurable()) {
     if (view_)
       view_->ShowEditRequisitionDialog(
-          policy::EnrollmentRequisitionManager::GetDeviceRequisition());
+          policy::EnrollmentRequisitionManager::GetDeviceRequisition(
+              local_state_.get()));
     return true;
   } else if (action == LoginAcceleratorAction::kDeviceRequisitionRemora &&
-             IsMeetDeviceConfigurable()) {
+             IsMeetDeviceConfigurable(local_state_.get())) {
     if (view_)
       view_->ShowRemoraRequisitionDialog();
     return true;
@@ -642,8 +654,8 @@ void WelcomeScreen::ScheduleResolveLanguageList(
   language_weak_ptr_factory_.InvalidateWeakPtrs();
 
   ResolveUILanguageList(
-      std::move(language_switch_result),
-      input_method::InputMethodManager::Get(),
+      application_locale_storage_->GetTag(), std::move(language_switch_result),
+      CHECK_DEREF(input_method::InputMethodManager::Get()),
       base::BindOnce(&WelcomeScreen::OnLanguageListResolved,
                      language_weak_ptr_factory_.GetWeakPtr()));
 }
@@ -652,9 +664,10 @@ void WelcomeScreen::OnLanguageListResolved(
     base::ListValue new_language_list,
     const std::string& new_language_list_locale,
     const std::string& new_selected_language) {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M161);
 
-  if (new_language_list_locale != application_locale_storage_->Get()) {
+  if (new_language_list_locale !=
+      application_locale_storage_->GetTag().tag_string()) {
     UpdateLanguageList();
     return;
   }
@@ -710,8 +723,8 @@ void WelcomeScreen::OnAccessibilityStatusChanged(
 }
 
 void WelcomeScreen::UpdateA11yState() {
-  DCHECK(MagnificationManager::Get());
-  DCHECK(AccessibilityManager::Get());
+  CHECK(MagnificationManager::Get(), base::NotFatalUntil::M161);
+  CHECK(AccessibilityManager::Get(), base::NotFatalUntil::M161);
   const WelcomeView::A11yState a11y_state{
       .high_contrast = AccessibilityManager::Get()->IsHighContrastEnabled(),
       .large_cursor = AccessibilityManager::Get()->IsLargeCursorEnabled(),

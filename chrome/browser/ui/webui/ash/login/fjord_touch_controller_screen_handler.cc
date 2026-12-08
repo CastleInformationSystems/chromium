@@ -4,7 +4,7 @@
 
 #include "chrome/browser/ui/webui/ash/login/fjord_touch_controller_screen_handler.h"
 
-#include "chrome/grit/generated_resources.h"
+#include "ash/login/resources/grit/ash_login_strings.h"
 
 namespace ash {
 
@@ -18,6 +18,10 @@ void FjordTouchControllerScreenHandler::DeclareLocalizedValues(
     ::login::LocalizedValuesBuilder* builder) {
   builder->Add("fjordTouchControllerNextButton",
                IDS_FJORD_TOUCH_CONTROLLER_NEXT_BUTTON_TEXT);
+  builder->Add("fjordTouchControllerNextButtonTooltip",
+               IDS_FJORD_TOUCH_CONTROLLER_NEXT_BUTTON_TOOLTIP);
+  builder->Add("fjordTouchControllerTestImageSkipButton",
+               IDS_FJORD_TOUCH_CONTROLLER_TEST_IMAGE_SKIP_BUTTON_TEXT);
 }
 
 void FjordTouchControllerScreenHandler::Show() {

@@ -13,7 +13,9 @@
 #include "ash/constants/ash_pref_names.h"
 #include "ash/constants/ash_switches.h"
 #include "ash/shell.h"
+#include "ash/strings/grit/ash_strings.h"
 #include "base/check.h"
+#include "base/check_op.h"
 #include "base/containers/flat_set.h"
 #include "base/files/file_util.h"
 #include "base/functional/bind.h"
@@ -42,9 +44,8 @@
 #include "chrome/browser/ash/arc/session/arc_session_manager.h"
 #include "chrome/browser/ash/login/session/user_session_manager.h"
 #include "chrome/browser/profiles/profile.h"
-#include "chrome/browser/profiles/profile_manager.h"
 #include "chrome/browser/ui/ash/shelf/chrome_shelf_controller.h"
-#include "chrome/grit/generated_resources.h"
+#include "chromeos/ash/components/browser_context_helper/browser_context_helper.h"
 #include "chromeos/ash/components/demo_mode/utils/demo_session_utils.h"
 #include "chromeos/ash/experiences/arc/app/arc_app_constants.h"
 #include "chromeos/ash/experiences/arc/arc_features.h"
@@ -60,6 +61,8 @@
 #include "components/crx_file/id_util.h"
 #include "components/pref_registry/pref_registry_syncable.h"
 #include "components/prefs/scoped_user_pref_update.h"
+#include "components/session_manager/core/session.h"
+#include "components/session_manager/core/session_manager.h"
 #include "components/user_manager/user_manager.h"
 #include "content/public/browser/browser_thread.h"
 #include "skia/ext/image_operations.h"
@@ -205,7 +208,7 @@ bool InstallIconFromFileThread(const base::FilePath& icon_path,
                                const base::FilePath& background_icon_path,
                                arc::mojom::RawIconPngDataPtr icon) {
   const std::vector<uint8_t>& icon_png_data = icon->icon_png_data.value();
-  DCHECK(!icon_png_data.empty());
+  CHECK(!icon_png_data.empty(), base::NotFatalUntil::M160);
 
   if (!WriteIconFile(icon_path, icon_png_data))
     return false;
@@ -239,9 +242,12 @@ bool InstallIconFromFileThread(const base::FilePath& icon_path,
 }
 
 void DeleteAppFolderFromFileThread(const base::FilePath& path) {
-  DCHECK(path.DirName().BaseName().MaybeAsASCII() == arc::prefs::kArcApps &&
-         (!base::PathExists(path) || base::DirectoryExists(path)));
+  CHECK(path.DirName().BaseName().MaybeAsASCII() == arc::prefs::kArcApps &&
+            (!base::PathExists(path) || base::DirectoryExists(path)),
+        base::NotFatalUntil::M160);
   const bool deleted = base::DeletePathRecursively(path);
+  // TODO(crbug.com/577892368): CHECK-exclusion: Convert to a CHECK once we are
+  // confident it won't be triggered.
   DCHECK(deleted);
 }
 
@@ -265,7 +271,7 @@ bool IsArcAndroidEnabledForProfile(const Profile* profile) {
 bool GetInt64FromPref(const base::DictValue* dict,
                       const std::string& key,
                       int64_t* value) {
-  DCHECK(dict);
+  CHECK(dict, base::NotFatalUntil::M160);
   const std::string* value_str = dict->FindString(key);
   if (!value_str) {
     VLOG(2) << "Can't find key in local pref dictionary. Invalid key: " << key
@@ -381,6 +387,7 @@ bool ignore_compare_app_info_install_time = false;
 
 // Reason for installation enumeration; Used for UMA counter for reason for
 // install.
+// LINT.IfChange(InstallationCounterReasonEnum)
 enum class InstallationCounterReasonEnum {
   USER = 0,     // Application installed by user.
   DEFAULT = 1,  // Application part of the default set.
@@ -389,12 +396,15 @@ enum class InstallationCounterReasonEnum {
   UNKNOWN = 4,
   kMaxValue = UNKNOWN,
 };
+// LINT.ThenChange(//tools/metrics/histograms/metadata/arc/enums.xml:InstallationCounterReasonEnum)
 
 // Reasons for uninstalls. Only one, USER, for now.
+// LINT.IfChange(UninstallCounterReasonEnum)
 enum class UninstallCounterReasonEnum {
   USER = 0,  // Uninstall triggered by user.
   kMaxValue = USER
 };
+// LINT.ThenChange(//tools/metrics/histograms/metadata/arc/enums.xml:UninstallCounterReasonEnum)
 
 // Remove deprecated package prefs. Otherwise deprecated fields will stay on
 // disks.
@@ -445,7 +455,12 @@ void OnArcAppListRefreshed(Profile* profile) {
     return;
   }
 
-  DCHECK_EQ(ProfileManager::GetPrimaryUserProfile(), profile);
+  const auto* primary_session =
+      session_manager::SessionManager::Get()->GetPrimarySession();
+  CHECK(primary_session);
+  CHECK_EQ(ash::BrowserContextHelper::Get()->GetBrowserContextByAccountId(
+               primary_session->account_id()),
+           profile, base::NotFatalUntil::M160);
   auto* prefs = ArcAppListPrefs::Get(profile);
   if (!prefs)
     return;
@@ -493,7 +508,7 @@ std::unique_ptr<ArcAppListPrefs> ArcAppListPrefs::Create(
     Profile* profile,
     arc::ConnectionHolder<arc::mojom::AppInstance, arc::mojom::AppHost>*
         app_connection_holder_for_testing) {
-  DCHECK(app_connection_holder_for_testing);
+  CHECK(app_connection_holder_for_testing, base::NotFatalUntil::M160);
   return std::make_unique<ArcAppListPrefs>(profile,
                                            app_connection_holder_for_testing);
 }
@@ -503,7 +518,11 @@ void ArcAppListPrefs::RegisterProfilePrefs(
     user_prefs::PrefRegistrySyncable* registry) {
   registry->RegisterDictionaryPref(arc::prefs::kArcApps);
   registry->RegisterDictionaryPref(arc::prefs::kArcPackages);
-  registry->RegisterBooleanPref(arc::prefs::kArcPackagesIsUpToDate, false);
+  // Defaults to true as there are no in-progress app installations on a
+  // freshly created profile. This prevents ArcActivationNecessityChecker from
+  // unnecessarily activating ARC on post-OOBE user session start on 4GB
+  // devices.
+  registry->RegisterBooleanPref(arc::prefs::kArcPackagesIsUpToDate, true);
   registry->RegisterIntegerPref(arc::prefs::kArcFrameworkVersion,
                                 -1 /* default_value */);
   registry->RegisterDictionaryPref(
@@ -564,8 +583,9 @@ ArcAppListPrefs::ArcAppListPrefs(
           {base::MayBlock(), base::TaskPriority::BEST_EFFORT,
            base::TaskShutdownBehavior::SKIP_ON_SHUTDOWN})) {
   VLOG(1) << "ARC app list prefs created";
-  DCHECK(profile);
-  DCHECK(content::BrowserThread::CurrentlyOn(content::BrowserThread::UI));
+  CHECK(profile, base::NotFatalUntil::M160);
+  CHECK(content::BrowserThread::CurrentlyOn(content::BrowserThread::UI),
+        base::NotFatalUntil::M160);
   const base::FilePath& base_path = profile->GetPath();
   base_path_ = base_path.AppendASCII(arc::prefs::kArcApps);
   arc_app_metrics_util_ = std::make_unique<arc::ArcAppMetricsUtil>();
@@ -581,7 +601,7 @@ ArcAppListPrefs::ArcAppListPrefs(
     return;
   }
 
-  DCHECK(arc::IsArcAllowedForProfile(profile));
+  CHECK(arc::IsArcAllowedForProfile(profile), base::NotFatalUntil::M160);
 
   const std::vector<std::string> existing_app_ids = GetAppIds();
   tracked_apps_.insert(existing_app_ids.begin(), existing_app_ids.end());
@@ -724,7 +744,7 @@ void ArcAppListPrefs::RequestIcon(
     const std::string& app_id,
     const ArcAppIconDescriptor& descriptor,
     base::OnceCallback<void(arc::mojom::RawIconPngDataPtr)> callback) {
-  DCHECK_NE(app_id, arc::kPlayStoreAppId);
+  CHECK_NE(app_id, arc::kPlayStoreAppId, base::NotFatalUntil::M160);
 
   // ArcSessionManager can be terminated during test tear down, before callback
   // into this function.
@@ -892,12 +912,12 @@ std::unique_ptr<ArcAppListPrefs::PackageInfo> ArcAppListPrefs::GetPackage(
   const base::Value* permission_val = package->Find(kPermissionStates);
   if (permission_val) {
     const base::DictValue* permission_dict = permission_val->GetIfDict();
-    DCHECK(permission_dict);
+    CHECK(permission_dict, base::NotFatalUntil::M160);
 
     for (const auto iter : *permission_dict) {
       int64_t permission_type = -1;
       base::StringToInt64(iter.first, &permission_type);
-      DCHECK_NE(-1, permission_type);
+      CHECK_NE(-1, permission_type, base::NotFatalUntil::M160);
 
       const base::Value& permission_state = iter.second;
 
@@ -939,7 +959,7 @@ std::unique_ptr<ArcAppListPrefs::PackageInfo> ArcAppListPrefs::GetPackage(
     web_app_info->scope_url = *web_app_info_dict.FindString(kScopeUrl);
     bool must_convert_to_int = base::StringToInt64(
         *web_app_info_dict.FindString(kThemeColor), &web_app_info->theme_color);
-    DCHECK(must_convert_to_int);
+    CHECK(must_convert_to_int, base::NotFatalUntil::M160);
     web_app_info->is_web_only_twa = *web_app_info_dict.FindBool(kIsWebOnlyTwa);
     if (const std::string* fingerprint =
             web_app_info_dict.FindString(kCertificateSha256Fingerprint)) {
@@ -1058,10 +1078,12 @@ std::unique_ptr<ArcAppListPrefs::AppInfo> ArcAppListPrefs::GetAppFromPrefs(
   std::string icon_resource_id =
       maybe_icon_resource_id ? *maybe_icon_resource_id : std::string();
 
-  std::optional<std::string> version_name = std::nullopt;
+  std::optional<std::string> version_name;
   if (maybe_version_name && *maybe_version_name != std::string())
     version_name = *maybe_version_name;
 
+  // TODO(crbug.com/568596167): CHECK-exclusion: Convert to CHECKs once we are
+  // confident it won't be triggered.
   DCHECK(!name.empty());
   DCHECK(!shortcut || activity.empty());
   DCHECK(!shortcut || !intent_uri.empty());
@@ -1220,7 +1242,7 @@ void ArcAppListPrefs::NotifyRegisteredApps() {
   if (apps_restored_)
     return;
 
-  DCHECK(ready_apps_.empty());
+  CHECK(ready_apps_.empty(), base::NotFatalUntil::M160);
   std::vector<std::string> app_ids = GetAppIdsNoArcEnabledCheck();
   for (const auto& app_id : app_ids) {
     std::unique_ptr<AppInfo> app_info = GetApp(app_id);
@@ -1250,7 +1272,7 @@ void ArcAppListPrefs::RemoveAllAppsAndPackages() {
       }
     }
   }
-  DCHECK(ready_apps_.empty());
+  CHECK(ready_apps_.empty(), base::NotFatalUntil::M160);
 
   const std::vector<std::string> package_names_to_remove =
       GetPackagesFromPrefs(false /* check_arc_alive */, true /* installed */);
@@ -1499,7 +1521,7 @@ void ArcAppListPrefs::SetResizeLockState(const std::string& app_id,
   app_dict.Set(kResizeLockState, static_cast<int32_t>(state));
 
   // If the app is not "ready", we shouldn't fire the AppStatesChanged
-  // callbacks. Otherwise, it would cause a crash (See crbug.com/1276603). When
+  // callbacks. Otherwise, it would cause a crash (See crbug.com/40808991). When
   // the app is changed to "ready", ArcAppListPrefs sends the notifications
   // afterwards so it's fine not to fire it here.
   if (app_info->ready)
@@ -1572,7 +1594,7 @@ void ArcAppListPrefs::RegisterDefaultApps() {
   // out apps as well.
   for (const auto& default_app : default_apps_->GetActiveApps()) {
     const std::string& app_id = default_app.first;
-    DCHECK(default_apps_->HasApp(app_id));
+    CHECK(default_apps_->HasApp(app_id), base::NotFatalUntil::M160);
     // Skip already tracked app.
     if (tracked_apps_.count(app_id)) {
       // Notify that icon is ready for default app.
@@ -1620,8 +1642,8 @@ void ArcAppListPrefs::SetPackagePrefs(const std::string& package_name,
 }
 
 void ArcAppListPrefs::SetDefaultAppsReadyCallback(base::OnceClosure callback) {
-  DCHECK(!callback.is_null());
-  DCHECK(default_apps_ready_callback_.is_null());
+  CHECK(!callback.is_null(), base::NotFatalUntil::M160);
+  CHECK(default_apps_ready_callback_.is_null(), base::NotFatalUntil::M160);
   default_apps_ready_callback_ = std::move(callback);
   if (default_apps_ready_)
     std::move(default_apps_ready_callback_).Run();
@@ -1636,7 +1658,7 @@ void ArcAppListPrefs::SimulateDefaultAppAvailabilityTimeoutForTesting() {
 
 void ArcAppListPrefs::SetRemoveAllCallbackForTesting(
     base::OnceClosure callback) {
-  DCHECK(!callback.is_null());
+  CHECK(!callback.is_null(), base::NotFatalUntil::M160);
   remove_all_callback_for_testing_ = std::move(callback);
 }
 
@@ -1679,7 +1701,7 @@ void ArcAppListPrefs::OnConnectionClosed() {
 void ArcAppListPrefs::HandleTaskCreated(const std::optional<std::string>& name,
                                         const std::string& package_name,
                                         const std::string& activity) {
-  DCHECK(IsArcAndroidEnabledForProfile(profile_));
+  CHECK(IsArcAndroidEnabledForProfile(profile_), base::NotFatalUntil::M160);
   const std::string app_id = GetAppId(package_name, activity);
   if (IsRegistered(app_id)) {
     SetLastLaunchTimeInternal(app_id);
@@ -1748,8 +1770,8 @@ void ArcAppListPrefs::AddAppAndShortcut(
   std::unique_ptr<ArcAppListPrefs::AppInfo> app_old_info;
   if (was_tracked) {
     app_old_info = GetApp(app_id);
-    DCHECK(app_old_info);
-    DCHECK(launchable);
+    CHECK(app_old_info, base::NotFatalUntil::M160);
+    CHECK(launchable, base::NotFatalUntil::M160);
     last_launch_time = app_old_info->last_launch_time;
     if (updated_name != app_old_info->name) {
       for (auto& observer : observer_list_)
@@ -1799,7 +1821,7 @@ void ArcAppListPrefs::AddAppAndShortcut(
   }
 
   const bool was_disabled = ready_apps_.count(app_id) == 0;
-  DCHECK(!(!was_disabled && !app_ready));
+  CHECK(!(!was_disabled && !app_ready), base::NotFatalUntil::M160);
   if (was_disabled && app_ready)
     ready_apps_.insert(app_id);
 
@@ -1891,7 +1913,7 @@ void ArcAppListPrefs::RemoveApp(const std::string& app_id) {
   // Remove from prefs.
   ScopedDictPrefUpdate apps_update(prefs_, arc::prefs::kArcApps);
   const bool removed = apps_update->Remove(app_id);
-  DCHECK(removed);
+  CHECK(removed, base::NotFatalUntil::M160);
 
   // |tracked_apps_| contains apps that are reported externally as available.
   // However, in case ARC++ appears as disbled on next start and had some apps
@@ -1922,7 +1944,7 @@ ArcAppListPrefs::app_connection_holder() {
 void ArcAppListPrefs::AddOrUpdatePackagePrefs(
     const arc::mojom::ArcPackageInfo& package,
     const UpdatePackagePrefsReason& update_reason) {
-  DCHECK(IsArcAndroidEnabledForProfile(profile_));
+  CHECK(IsArcAndroidEnabledForProfile(profile_), base::NotFatalUntil::M160);
   const std::string& package_name = package.package_name;
 
   if (package_name.empty()) {
@@ -2052,7 +2074,7 @@ void ArcAppListPrefs::RemovePackageFromPrefs(const std::string& package_name) {
 
 void ArcAppListPrefs::OnAppListRefreshed(
     std::vector<arc::mojom::AppInfoPtr> apps) {
-  DCHECK(app_list_refreshed_callback_.is_null());
+  CHECK(app_list_refreshed_callback_.is_null(), base::NotFatalUntil::M160);
   if (!app_connection_holder()->IsConnected()) {
     LOG(ERROR) << "App instance is not connected. Delaying app list refresh. "
                << "See b/70566216.";
@@ -2062,7 +2084,7 @@ void ArcAppListPrefs::OnAppListRefreshed(
     return;
   }
 
-  DCHECK(IsArcAndroidEnabledForProfile(profile_));
+  CHECK(IsArcAndroidEnabledForProfile(profile_), base::NotFatalUntil::M160);
   std::vector<std::string> old_apps = GetAppIds();
 
   ready_apps_.clear();
@@ -2208,7 +2230,7 @@ void ArcAppListPrefs::InvalidatePackageIcons(const std::string& package_name) {
 }
 
 void ArcAppListPrefs::ScheduleAppFolderDeletion(const std::string& app_id) {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M160);
   file_task_runner_->PostTask(
       FROM_HERE,
       base::BindOnce(&DeleteAppFolderFromFileThread, GetAppPath(app_id)));
@@ -2348,7 +2370,7 @@ absl::flat_hash_set<std::string> ArcAppListPrefs::GetAppsAndShortcutsForPackage(
 }
 
 void ArcAppListPrefs::HandlePackageRemoved(const std::string& package_name) {
-  DCHECK(IsArcAndroidEnabledForProfile(profile_));
+  CHECK(IsArcAndroidEnabledForProfile(profile_), base::NotFatalUntil::M160);
   const absl::flat_hash_set<std::string> apps_to_remove =
       GetAppsAndShortcutsForPackage(package_name,
                                     false /* include_only_launchable_apps */,
@@ -2373,7 +2395,7 @@ void ArcAppListPrefs::OnIcon(
     const ArcAppIconDescriptor& descriptor,
     base::OnceCallback<void(arc::mojom::RawIconPngDataPtr)> callback,
     arc::mojom::RawIconPngDataPtr icon) {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M160);
 
   if (!icon || !icon->icon_png_data.has_value() ||
       icon->icon_png_data->empty()) {
@@ -2464,14 +2486,14 @@ void ArcAppListPrefs::OnNotificationsEnabledChanged(
 }
 
 bool ArcAppListPrefs::IsDefaultPackage(const std::string& package_name) const {
-  DCHECK(default_apps_ready_);
+  CHECK(default_apps_ready_, base::NotFatalUntil::M160);
   return default_apps_->HasPackage(package_name) ||
          default_apps_->HasHiddenPackage(package_name);
 }
 
 void ArcAppListPrefs::OnPackageAdded(
     arc::mojom::ArcPackageInfoPtr package_info) {
-  DCHECK(IsArcAndroidEnabledForProfile(profile_));
+  CHECK(IsArcAndroidEnabledForProfile(profile_), base::NotFatalUntil::M160);
 
   AddOrUpdatePackagePrefs(*package_info,
                           UpdatePackagePrefsReason::kOnPackageAdded);
@@ -2487,7 +2509,7 @@ void ArcAppListPrefs::OnPackageAdded(
 
 void ArcAppListPrefs::OnPackageModified(
     arc::mojom::ArcPackageInfoPtr package_info) {
-  DCHECK(IsArcAndroidEnabledForProfile(profile_));
+  CHECK(IsArcAndroidEnabledForProfile(profile_), base::NotFatalUntil::M160);
   AddOrUpdatePackagePrefs(*package_info,
                           UpdatePackagePrefsReason::kOnPackageModified);
   for (auto& observer : observer_list_)
@@ -2496,7 +2518,7 @@ void ArcAppListPrefs::OnPackageModified(
 
 void ArcAppListPrefs::OnPackageListRefreshed(
     std::vector<arc::mojom::ArcPackageInfoPtr> packages) {
-  DCHECK(IsArcAndroidEnabledForProfile(profile_));
+  CHECK(IsArcAndroidEnabledForProfile(profile_), base::NotFatalUntil::M160);
 
   const base::flat_set<std::string> old_packages(GetPackagesFromPrefs());
   std::set<std::string> current_packages;
@@ -2601,7 +2623,7 @@ void ArcAppListPrefs::InstallIcon(const std::string& app_id,
 void ArcAppListPrefs::OnIconInstalled(const std::string& app_id,
                                       const ArcAppIconDescriptor& descriptor,
                                       bool install_succeed) {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M160);
   if (!install_succeed)
     return;
 
@@ -2755,7 +2777,7 @@ ArcAppListPrefs::AppInfo::AppInfo(
       data_size_in_bytes(data_size_in_bytes),
       app_category(app_category) {
   // If app is not launchable it also does not show in launcher.
-  DCHECK(launchable || !show_in_launcher);
+  CHECK(launchable || !show_in_launcher, base::NotFatalUntil::M160);
 }
 
 ArcAppListPrefs::AppInfo::AppInfo(AppInfo&& other) = default;

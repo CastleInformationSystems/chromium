@@ -25,7 +25,6 @@
 #import "components/optimization_guide/proto/push_notification.pb.h"
 #import "components/session_proto_db/session_proto_db.h"
 #import "components/sync_bookmarks/bookmark_sync_service.h"
-#import "ios/chrome/app/application_delegate/app_state.h"
 #import "ios/chrome/browser/bookmarks/model/account_bookmark_sync_service_factory.h"
 #import "ios/chrome/browser/bookmarks/model/bookmark_model_factory.h"
 #import "ios/chrome/browser/commerce/model/session_proto_db_factory.h"
@@ -36,7 +35,6 @@
 #import "ios/chrome/browser/shared/model/browser/browser_list.h"
 #import "ios/chrome/browser/shared/model/browser/browser_list_factory.h"
 #import "ios/chrome/browser/shared/model/browser/test/test_browser.h"
-#import "ios/chrome/browser/shared/model/profile/features.h"
 #import "ios/chrome/browser/shared/model/profile/test/test_profile_ios.h"
 #import "ios/chrome/browser/shared/model/profile/test/test_profile_manager_ios.h"
 #import "ios/chrome/browser/shared/public/commands/command_dispatcher.h"
@@ -171,24 +169,16 @@ class CommercePushNotificationClientTest : public PlatformTest {
                   testing::NiceMock<commerce::MockShoppingService>>();
             }));
     builder.AddTestingFactory(
-        SessionProtoDBFactory<
-            commerce_subscription_db::CommerceSubscriptionContentProto>::
-            GetInstance(),
-        SessionProtoDBFactory<
-            commerce_subscription_db::CommerceSubscriptionContentProto>::
-            GetDefaultFactory());
-    builder.AddTestingFactory(
         OptimizationGuideServiceFactory::GetInstance(),
         OptimizationGuideServiceFactory::GetDefaultFactory());
     profile_ = profile_manager_.AddProfileWithBuilder(std::move(builder));
     browser_list_ = BrowserListFactory::GetForProfile(profile_.get());
-    app_state_ = [[AppState alloc] initWithStartupInformation:nil];
-    scene_state_foreground_ = [[SceneState alloc] initWithAppState:app_state_];
+    scene_state_foreground_ = [[SceneState alloc] init];
     scene_state_foreground_.activationLevel =
         SceneActivationLevelForegroundActive;
     browser_ =
         std::make_unique<TestBrowser>(profile_.get(), scene_state_foreground_);
-    scene_state_background_ = [[SceneState alloc] initWithAppState:app_state_];
+    scene_state_background_ = [[SceneState alloc] init];
     scene_state_background_.activationLevel = SceneActivationLevelBackground;
     background_browser_ =
         std::make_unique<TestBrowser>(profile_.get(), scene_state_background_);
@@ -208,9 +198,7 @@ class CommercePushNotificationClientTest : public PlatformTest {
                      forProtocol:@protocol(SceneCommands)];
 
     commerce_push_notification_client_ =
-        IsMultiProfilePushNotificationHandlingEnabled()
-            ? std::make_unique<CommercePushNotificationClient>(profile_.get())
-            : std::make_unique<CommercePushNotificationClient>();
+        std::make_unique<CommercePushNotificationClient>(profile_.get());
   }
 
   void TearDown() override {
@@ -235,9 +223,8 @@ class CommercePushNotificationClientTest : public PlatformTest {
         action_identifier, user_info, std::move(completion));
   }
 
-  std::vector<std::pair<GURL, base::OnceCallback<void(Browser*)>>>&
-  GetUrlsDelayedForLoading() {
-    return commerce_push_notification_client_->urls_delayed_for_loading_;
+  base::OnceCallbackList<void(Browser*)>& GetActionsDelayedForLoading() {
+    return commerce_push_notification_client_->actions_delayed_for_loading_;
   }
 
   void OnSceneActiveForegroundBrowserReady() {
@@ -263,7 +250,6 @@ class CommercePushNotificationClientTest : public PlatformTest {
   SceneState* scene_state_foreground_;
   SceneState* scene_state_background_;
   id<SceneCommands> application_handler_;
-  AppState* app_state_;
 };
 
 TEST_F(CommercePushNotificationClientTest, TestParsing) {
@@ -339,20 +325,18 @@ TEST_F(CommercePushNotificationClientTest, TestHintKeyRemovedUponNotification) {
   commerce_push_notification_client_->HandleNotificationReception(dict);
 }
 
-// TODO(crbug.com/422437406): Re-enable the test by correcting the expectation.
-TEST_F(CommercePushNotificationClientTest,
-       DISABLED_TestNotificationInteraction) {
+TEST_F(CommercePushNotificationClientTest, TestNotificationInteraction) {
   NSDictionary* user_info = SerializeOptGuideCommercePayload();
-
-  // Simulate user clicking 'visit site'.
-  HandleNotificationInteraction(kVisitSiteActionId, user_info,
-                                base::DoNothing());
 
   // Check PriceDropNotification Destination URL loaded.
   OCMExpect([application_handler_
       openURLInNewTab:[OCMArg checkWithBlock:^(OpenNewTabCommand* command) {
         return kHintKey == command.URL;
       }]]);
+
+  // Simulate user clicking 'visit site'.
+  HandleNotificationInteraction(kVisitSiteActionId, user_info,
+                                base::DoNothing());
 }
 
 TEST_F(CommercePushNotificationClientTest, TestActionableNotifications) {
@@ -423,26 +407,26 @@ TEST_F(CommercePushNotificationClientTest, TestUntrackPriceFailed) {
                                      /*sample=*/true, /*expected_count=*/1);
 }
 
-// TODO(crbug.com/422436433): Re-enable the test by correcting the expectation.
-TEST_F(CommercePushNotificationClientTest, DISABLED_TestBrowserInitialization) {
+TEST_F(CommercePushNotificationClientTest, TestBrowserInitialization) {
   browser_list_->RemoveBrowser(GetBrowser());
   NSDictionary* user_info = SerializeOptGuideCommercePayload();
 
   // Simulate user clicking 'visit site'.
   HandleNotificationInteraction(kVisitSiteActionId, user_info,
                                 base::DoNothing());
-  EXPECT_EQ(1u, GetUrlsDelayedForLoading().size());
+  EXPECT_FALSE(GetActionsDelayedForLoading().empty());
   CommercePushNotificationClient* commerce_push_notification_client =
       GetCommercePushNotificationClient();
   browser_list_->AddBrowser(GetBrowser());
-  commerce_push_notification_client->OnSceneActiveForegroundBrowserReady();
-  EXPECT_EQ(0u, GetUrlsDelayedForLoading().size());
 
   // Check PriceDropNotification Destination URL loaded.
   OCMExpect([application_handler_
       openURLInNewTab:[OCMArg checkWithBlock:^(OpenNewTabCommand* command) {
         return kHintKey == command.URL;
       }]]);
+
+  commerce_push_notification_client->OnSceneActiveForegroundBrowserReady();
+  EXPECT_TRUE(GetActionsDelayedForLoading().empty());
 }
 
 TEST_F(CommercePushNotificationClientTest,

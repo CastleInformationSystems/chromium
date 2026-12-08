@@ -20,6 +20,7 @@
 #include "media/base/callback_registry.h"
 #include "media/base/cdm_context.h"
 #include "media/base/decoder_status.h"
+#include "media/base/hdr_metadata_reordering_map.h"
 #include "media/base/overlay_info.h"
 #include "media/base/scoped_async_trace.h"
 #include "media/base/video_decoder.h"
@@ -168,15 +169,21 @@ class MEDIA_GPU_EXPORT MediaCodecVideoDecoder final
   // Sets |codecs_|'s output surface to |target_surface_bundle_|.
   void TransitionToTargetSurface();
 
+  using CdmContextRefHolder =
+      base::RefCountedData<std::unique_ptr<CdmContextRef>>;
+
   // Creates a codec asynchronously.
   void CreateCodec();
 
-  // Trampoline helper which ensures correct release of MediaCodecBridge and
-  // CodecSurfaceBundle even if this class goes away.
+  // Trampoline helper which ensures correct release of MediaCodecBridge,
+  // CodecSurfaceBundle, MediaCrypto, and CdmContextRef even if this class goes
+  // away.
   static void OnCodecConfiguredInternal(
       base::WeakPtr<MediaCodecVideoDecoder> weak_this,
       CodecAllocator* codec_allocator,
       scoped_refptr<CodecSurfaceBundle> surface_bundle,
+      base::android::ScopedJavaGlobalRef<jobject> media_crypto,
+      scoped_refptr<CdmContextRefHolder> cdm_context_ref,
       std::unique_ptr<MediaCodecBridge> codec);
   void OnCodecConfigured(scoped_refptr<CodecSurfaceBundle> surface_bundle,
                          std::unique_ptr<MediaCodecBridge> media_codec);
@@ -225,9 +232,6 @@ class MEDIA_GPU_EXPORT MediaCodecVideoDecoder final
   // Notify us about a promotion hint.
   void NotifyPromotionHint(PromotionHintAggregator::Hint hint);
 
-  // Update |cached_frame_information_|.
-  void CacheFrameInformation();
-
   // Creates an overlay factory cb based on the value of overlay_info_.
   AndroidOverlayFactoryCB CreateOverlayFactoryCb();
 
@@ -235,9 +239,19 @@ class MEDIA_GPU_EXPORT MediaCodecVideoDecoder final
   // position if required.
   PromotionHintAggregator::NotifyPromotionHintCB CreatePromotionHintCB();
 
+  // Returns whether codecs should use block model (LinearBlock). The result
+  // doesn't change while a codec exists, since `media_crypto_` is set before
+  // the first codec is created and only cleared during teardown.
+  bool ShouldUseBlockModel() const;
+
   // Returns true if the MediaCodec must be reallocated due to an increase in
   // resolution.
-  bool CodecNeedsReallocation(int new_width);
+  bool CodecNeedsReallocation(const gfx::Size& new_size);
+
+  // Compute the color space and HDR metadata for a video frame.
+  void GetColorSpaceAndHdrMetadata(const CodecOutputBuffer* buffer,
+                                   gfx::ColorSpace& color_space,
+                                   gfx::HDRMetadata& hdr_metadata);
 
   std::vector<SupportedVideoDecoderConfig> GetSupportedConfigsInternal();
 
@@ -312,15 +326,14 @@ class MEDIA_GPU_EXPORT MediaCodecVideoDecoder final
   raw_ptr<DeviceInfo> device_info_;
   bool enable_threaded_texture_mailboxes_;
 
-  // Most recently cached frame information, so that we can dispatch it without
-  // recomputing it on every frame.  It changes very rarely.
-  SurfaceChooserHelper::FrameInformation cached_frame_information_ =
-      SurfaceChooserHelper::FrameInformation::NON_OVERLAY_INSECURE;
-
   // CDM related stuff.
 
   // Owned by CDM which is external to this decoder.
   raw_ptr<MediaCryptoContext> media_crypto_context_ = nullptr;
+
+  // Keeps the backing CDM alive while the decoder or an asynchronous
+  // CodecAllocator task is using it.
+  scoped_refptr<CdmContextRefHolder> cdm_context_ref_;
 
   // To keep the CdmContext event callback registered.
   std::unique_ptr<CallbackRegistration> event_cb_registration_;
@@ -345,6 +358,10 @@ class MEDIA_GPU_EXPORT MediaCodecVideoDecoder final
   // KEY_MAX_INPUT_SIZE configured for the current codec.
   size_t max_input_size_ = 0;
 
+  // Whether or not the current codec has exceeded the configured max input
+  // size.
+  bool video_input_exceeds_max_capacity_ = false;
+
   // Optional crypto object from the Cdm.
   base::android::ScopedJavaGlobalRef<jobject> media_crypto_;
 
@@ -355,8 +372,12 @@ class MEDIA_GPU_EXPORT MediaCodecVideoDecoder final
   // Name of the MediaCodec that was created.
   std::string codec_name_;
 
-  // Enables Block Model (LinearBlock).
+  // Whether block model (LinearBlock) is enabled for codecs without and with a
+  // MediaCrypto. Use ShouldUseBlockModel() instead of reading these directly.
   const bool use_block_model_;
+  const bool use_block_model_for_encrypted_;
+
+  HdrMetadataReorderingMap hdr_metadata_reordering_map_;
 
   SEQUENCE_CHECKER(sequence_checker_);
 

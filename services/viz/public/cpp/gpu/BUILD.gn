@@ -40,7 +40,6 @@ source_set("gpu") {
     "//services/service_manager/public/cpp",
     "//services/viz/public/mojom",
     "//skia:buildflags",
-    "//ui/gl",
   ]
 }
 
@@ -52,6 +51,7 @@ source_set("tests") {
   deps = [
     "//base",
     "//base/test:test_support",
+    "//gpu/ipc/common:test_support",
     "//mojo/core/embedder",
     "//mojo/public/cpp/system",
     "//services/service_manager/public/cpp",

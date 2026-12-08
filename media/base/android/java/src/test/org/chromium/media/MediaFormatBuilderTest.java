@@ -11,17 +11,19 @@ import static org.junit.Assert.assertTrue;
 import android.media.MediaCodecInfo;
 import android.media.MediaFormat;
 
+import org.jni_zero.JniPtr;
+import org.jni_zero.JniRawPtr;
+import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
-import org.robolectric.annotation.Config;
 
 import org.chromium.base.test.BaseRobolectricTestRunner;
+import org.chromium.media.HdrMetadata.NativeJniHdrMetadata;
 
 import java.nio.ByteBuffer;
 
 /** Tests for MediaFormatBuilder. */
 @RunWith(BaseRobolectricTestRunner.class)
-@Config(manifest = Config.NONE)
 public class MediaFormatBuilderTest {
     private static final String VIDEO_DECODER_MIME = MediaFormat.MIMETYPE_VIDEO_AVC;
     private static final int VIDEO_WIDTH = 640;
@@ -34,8 +36,6 @@ public class MediaFormatBuilderTest {
         0x00, 0x00, 0x00, 0x01, 0x68, (byte) 0xce, 0x38, (byte) 0x80
     };
 
-    private static final int BITRATE_MODE_CBR = 2;
-
     private static final String AUDIO_DECODER_MIME = MediaFormat.MIMETYPE_AUDIO_OPUS;
     private static final int AUDIO_DECODER_SAMPLE_RATE = 48000;
     private static final int AUDIO_DECODER_CHANNEL_COUNT = 2;
@@ -44,12 +44,91 @@ public class MediaFormatBuilderTest {
     private static final byte[] OPUS_SEEK_PRE_ROLL_NSEC =
             ByteBuffer.allocate(8).putLong(80000000).array();
 
+    @Before
+    public void setUp() {
+        MediaCodecUtilJni.setInstanceForTesting(new FakeMediaCodecUtilNatives());
+    }
+
+    private static class FakeMediaCodecUtilNatives implements MediaCodecUtil.Natives {
+        @Override
+        public boolean isDecoderSupportedForDevice(String mimeType) {
+            return true;
+        }
+
+        @Override
+        public int estimateVideoMaxInputSize(String mimeType, int width, int height) {
+            return 123456;
+        }
+    }
+
     private static class MockHdrMetadata extends HdrMetadata {
         public boolean was_called;
 
         @Override
         public void addMetadataToFormat(MediaFormat format) {
             was_called = true;
+        }
+    }
+
+    private static class FakeHdrMetadataNatives implements HdrMetadata.Natives {
+        @Override
+        public float primaryRChromaticityX(JniPtr<NativeJniHdrMetadata> self) {
+            return 0.68f;
+        }
+
+        @Override
+        public float primaryRChromaticityY(JniPtr<NativeJniHdrMetadata> self) {
+            return 0.32f;
+        }
+
+        @Override
+        public float primaryGChromaticityX(JniPtr<NativeJniHdrMetadata> self) {
+            return 0.265f;
+        }
+
+        @Override
+        public float primaryGChromaticityY(JniPtr<NativeJniHdrMetadata> self) {
+            return 0.69f;
+        }
+
+        @Override
+        public float primaryBChromaticityX(JniPtr<NativeJniHdrMetadata> self) {
+            return 0.15f;
+        }
+
+        @Override
+        public float primaryBChromaticityY(JniPtr<NativeJniHdrMetadata> self) {
+            return 0.06f;
+        }
+
+        @Override
+        public float whitePointChromaticityX(JniPtr<NativeJniHdrMetadata> self) {
+            return 0.3127f;
+        }
+
+        @Override
+        public float whitePointChromaticityY(JniPtr<NativeJniHdrMetadata> self) {
+            return 0.329f;
+        }
+
+        @Override
+        public float maxColorVolumeLuminance(JniPtr<NativeJniHdrMetadata> self) {
+            return 1000.0f;
+        }
+
+        @Override
+        public float minColorVolumeLuminance(JniPtr<NativeJniHdrMetadata> self) {
+            return 0.05f;
+        }
+
+        @Override
+        public int maxContentLuminance(JniPtr<NativeJniHdrMetadata> self) {
+            return 1000;
+        }
+
+        @Override
+        public int maxFrameAverageLuminance(JniPtr<NativeJniHdrMetadata> self) {
+            return 400;
         }
     }
 
@@ -62,6 +141,9 @@ public class MediaFormatBuilderTest {
                         VIDEO_WIDTH,
                         VIDEO_HEIGHT,
                         csds,
+                        -1,
+                        -1,
+                        -1,
                         null,
                         false,
                         VIDEO_PROFILE);
@@ -80,6 +162,9 @@ public class MediaFormatBuilderTest {
                         VIDEO_WIDTH,
                         VIDEO_HEIGHT,
                         csds,
+                        -1,
+                        -1,
+                        -1,
                         null,
                         false,
                         VIDEO_PROFILE);
@@ -99,6 +184,9 @@ public class MediaFormatBuilderTest {
                         VIDEO_WIDTH,
                         VIDEO_HEIGHT,
                         csds,
+                        -1,
+                        -1,
+                        -1,
                         null,
                         false,
                         VIDEO_PROFILE);
@@ -117,10 +205,48 @@ public class MediaFormatBuilderTest {
                         VIDEO_WIDTH,
                         VIDEO_HEIGHT,
                         csds,
+                        -1,
+                        -1,
+                        -1,
                         hdrMetadata,
                         false,
                         VIDEO_PROFILE);
         assertTrue(hdrMetadata.was_called);
+    }
+
+    @Test
+    public void testHdrMetadataLifecycleAndAddMetadata() {
+        HdrMetadataJni.setInstanceForTesting(new FakeHdrMetadataNatives());
+        JniRawPtr<NativeJniHdrMetadata> nativePtr = JniRawPtr.createForTesting(1L);
+        HdrMetadata hdrMetadata = HdrMetadata.create(nativePtr);
+        MediaFormat format = new MediaFormat();
+        hdrMetadata.addMetadataToFormat(format);
+        hdrMetadata.close();
+        assertTrue(format.containsKey(MediaFormat.KEY_HDR_STATIC_INFO));
+        assertEquals(25, format.getByteBuffer(MediaFormat.KEY_HDR_STATIC_INFO).remaining());
+    }
+
+    @Test
+    public void testCreateVideoDecoderWithColorSpace() {
+        byte[][] csds = {};
+        int standard = MediaFormat.COLOR_STANDARD_BT709;
+        int transfer = MediaFormat.COLOR_TRANSFER_SDR_VIDEO;
+        int range = MediaFormat.COLOR_RANGE_LIMITED;
+        MediaFormat format =
+                MediaFormatBuilder.createVideoDecoderFormat(
+                        VIDEO_DECODER_MIME,
+                        VIDEO_WIDTH,
+                        VIDEO_HEIGHT,
+                        csds,
+                        standard,
+                        transfer,
+                        range,
+                        null,
+                        false,
+                        VIDEO_PROFILE);
+        assertEquals(standard, format.getInteger(MediaFormat.KEY_COLOR_STANDARD));
+        assertEquals(transfer, format.getInteger(MediaFormat.KEY_COLOR_TRANSFER));
+        assertEquals(range, format.getInteger(MediaFormat.KEY_COLOR_RANGE));
     }
 
     @Test
@@ -132,6 +258,9 @@ public class MediaFormatBuilderTest {
                         VIDEO_WIDTH,
                         VIDEO_HEIGHT,
                         csds,
+                        -1,
+                        -1,
+                        -1,
                         null,
                         false,
                         VIDEO_PROFILE);
@@ -148,6 +277,9 @@ public class MediaFormatBuilderTest {
                         VIDEO_WIDTH,
                         VIDEO_HEIGHT,
                         csds,
+                        -1,
+                        -1,
+                        -1,
                         null,
                         true,
                         VIDEO_PROFILE);
@@ -168,6 +300,9 @@ public class MediaFormatBuilderTest {
                         VIDEO_WIDTH,
                         VIDEO_HEIGHT,
                         csds,
+                        -1,
+                        -1,
+                        -1,
                         null,
                         true,
                         dvProfile5);
@@ -181,6 +316,9 @@ public class MediaFormatBuilderTest {
                         VIDEO_WIDTH,
                         VIDEO_HEIGHT,
                         csds,
+                        -1,
+                        -1,
+                        -1,
                         null,
                         true,
                         dvProfile8);
@@ -192,20 +330,20 @@ public class MediaFormatBuilderTest {
     @Test
     public void testDolbyVisionDecoderMaxInputSize() {
         byte[][] csds = {};
-
-        // Estimate the maximum input size assuming three channel 4:2:0 subsampled input frames.
-        int minCompressionRatio = 4;
-        int expectedMaxInputSize = (VIDEO_WIDTH * VIDEO_HEIGHT * 3) / (2 * minCompressionRatio);
         MediaFormat format =
                 MediaFormatBuilder.createVideoDecoderFormat(
                         MediaFormat.MIMETYPE_VIDEO_DOLBY_VISION,
                         VIDEO_WIDTH,
                         VIDEO_HEIGHT,
                         csds,
+                        -1,
+                        -1,
+                        -1,
                         null,
                         true,
                         VideoCodecProfile.DOLBYVISION_PROFILE5);
-        assertEquals(expectedMaxInputSize, format.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE));
+        assertTrue(format.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE));
+        assertTrue(format.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE) > 0);
     }
 
     @Test

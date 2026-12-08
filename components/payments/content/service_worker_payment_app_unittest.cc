@@ -14,6 +14,7 @@
 #include "base/test/bind.h"
 #include "base/test/scoped_feature_list.h"
 #include "components/payments/core/features.h"
+#include "content/public/browser/global_routing_id.h"
 #include "content/public/browser/stored_payment_app.h"
 #include "content/public/common/content_features.h"
 #include "content/public/test/browser_task_environment.h"
@@ -25,7 +26,8 @@
 namespace payments {
 
 class ServiceWorkerPaymentAppTest : public testing::Test,
-                                    public PaymentRequestSpec::Observer {
+                                    public PaymentRequestSpec::Observer,
+                                    public PaymentApp::Delegate {
  public:
   ServiceWorkerPaymentAppTest() {
     web_contents_ =
@@ -42,6 +44,24 @@ class ServiceWorkerPaymentAppTest : public testing::Test,
   const SkBitmap* icon_bitmap() const { return icon_bitmap_; }
 
   void OnSpecUpdated() override {}
+
+  // PaymentApp::Delegate:
+  void OnInstrumentDetailsReady(const std::string& method_name,
+                                const std::string& stringified_details,
+                                const PayerData& payer_data) override {
+    on_instrument_details_ready_called_ = true;
+    if (destroy_app_on_delegate_callback_) {
+      ResetApp();
+    }
+  }
+
+  void OnInstrumentDetailsError(mojom::PaymentEventResponseType error,
+                                const std::string& error_message) override {
+    on_instrument_details_error_called_ = true;
+    if (destroy_app_on_delegate_callback_) {
+      ResetApp();
+    }
+  }
 
   void SetUp() override {
     mojom::PaymentDetailsPtr details = mojom::PaymentDetails::New();
@@ -118,11 +138,13 @@ class ServiceWorkerPaymentAppTest : public testing::Test,
 
     icon_bitmap_ = app_info->icon.get();
     app_ = std::make_unique<ServiceWorkerPaymentApp>(
-        web_contents_, GURL("https://testmerchant.com"),
+        web_contents_, content::GlobalRenderFrameHostId(),
+        GURL("https://testmerchant.com"),
         GURL("https://testmerchant.com/bobpay"), spec_->AsWeakPtr(),
         std::move(app_info), /*enabled_method=*/"https://bobpay.test",
         /*is_incognito=*/false, /*prefs_can_make_payment=*/true,
-        /*show_processing_spinner=*/base::DoNothing());
+        /*show_processing_spinner=*/base::DoNothing(),
+        /*show_loading_view=*/base::DoNothing());
   }
 
   void CreateInstalledServiceWorkerPaymentApp(bool with_url_method) {
@@ -165,7 +187,8 @@ class ServiceWorkerPaymentAppTest : public testing::Test,
         GURL("https://testmerchant.com/bobpay"), spec_->AsWeakPtr(),
         std::move(stored_app), /*is_incognito=*/false,
         prefs_can_make_payment_enabled,
-        /*show_processing_spinner=*/base::DoNothing());
+        /*show_processing_spinner=*/base::DoNothing(),
+        /*show_loading_view=*/base::DoNothing());
   }
 
   ServiceWorkerPaymentApp* GetApp() { return app_.get(); }
@@ -181,6 +204,23 @@ class ServiceWorkerPaymentAppTest : public testing::Test,
   bool CanMakePaymentEventSkipped() {
     return app_->GetCanMakePaymentEventSkippedForTesting();
   }
+
+  void AttachSelfAsDelegate() {
+    app_->delegate_ = weak_ptr_factory_.GetWeakPtr();
+  }
+
+  void TriggerOnPaymentAppResponse(mojom::PaymentHandlerResponsePtr response) {
+    app_->OnPaymentAppResponse(std::move(response));
+  }
+
+  void ResetApp() {
+    icon_bitmap_ = nullptr;
+    app_.reset();
+  }
+
+  bool destroy_app_on_delegate_callback_ = false;
+  bool on_instrument_details_ready_called_ = false;
+  bool on_instrument_details_error_called_ = false;
 
  private:
   content::BrowserTaskEnvironment task_environment_;
@@ -332,6 +372,48 @@ TEST_F(ServiceWorkerPaymentAppTest, IsValidForModifier) {
   EXPECT_TRUE(GetApp()->IsValidForModifier(/*method=*/"https://bobpay.test"));
   EXPECT_FALSE(GetApp()->IsValidForModifier(/*method=*/"basic-card"));
   EXPECT_FALSE(GetApp()->IsValidForModifier(/*method=*/"foo-bar"));
+}
+
+// Tests that OnPaymentAppResponse() does not access freed members when
+// OnInstrumentDetailsReady() synchronously destroys the
+// ServiceWorkerPaymentApp.
+TEST_F(ServiceWorkerPaymentAppTest,
+       OnPaymentAppResponseSuccessWithSynchronousDestruction) {
+  CreateInstalledServiceWorkerPaymentApp(/*with_url_method=*/true);
+  destroy_app_on_delegate_callback_ = true;
+  AttachSelfAsDelegate();
+
+  mojom::PaymentHandlerResponsePtr response =
+      mojom::PaymentHandlerResponse::New();
+  response->response_type =
+      mojom::PaymentEventResponseType::PAYMENT_EVENT_SUCCESS;
+  response->method_name = "https://bobpay.test";
+  response->stringified_details = "{}";
+
+  TriggerOnPaymentAppResponse(std::move(response));
+
+  EXPECT_TRUE(on_instrument_details_ready_called_);
+  EXPECT_EQ(nullptr, GetApp());
+}
+
+// Tests that OnPaymentAppResponse() does not access freed members when
+// OnInstrumentDetailsError() synchronously destroys the
+// ServiceWorkerPaymentApp.
+TEST_F(ServiceWorkerPaymentAppTest,
+       OnPaymentAppResponseErrorWithSynchronousDestruction) {
+  CreateInstalledServiceWorkerPaymentApp(/*with_url_method=*/true);
+  destroy_app_on_delegate_callback_ = true;
+  AttachSelfAsDelegate();
+
+  mojom::PaymentHandlerResponsePtr response =
+      mojom::PaymentHandlerResponse::New();
+  response->response_type =
+      mojom::PaymentEventResponseType::PAYMENT_EVENT_REJECT;
+
+  TriggerOnPaymentAppResponse(std::move(response));
+
+  EXPECT_TRUE(on_instrument_details_error_called_);
+  EXPECT_EQ(nullptr, GetApp());
 }
 
 }  // namespace payments

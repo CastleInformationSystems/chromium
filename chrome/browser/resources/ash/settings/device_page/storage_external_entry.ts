@@ -11,11 +11,11 @@
 import '../settings_shared.css.js';
 import '../controls/settings_toggle_button.js';
 
-import {PrefsMixin} from '/shared/settings/prefs/prefs_mixin.js';
 import {WebUiListenerMixin} from 'chrome://resources/ash/common/cr_elements/web_ui_listener_mixin.js';
 import {PolymerElement} from 'chrome://resources/polymer/v3_0/polymer/polymer_bundled.min.js';
 
 import type {SettingsToggleButtonElement} from '../controls/settings_toggle_button.js';
+import {PrefsMixin} from '../prefs/prefs_mixin.js';
 
 import {getTemplate} from './storage_external_entry.html.js';
 
@@ -58,15 +58,15 @@ class StorageExternalEntryElement extends StorageExternalEntryElementBase {
     ];
   }
 
-  label: string;
-  uuid: string;
-  private visiblePref_: chrome.settingsPrivate.PrefObject<boolean>;
+  declare label: string;
+  declare uuid: string;
+  declare private visiblePref_: chrome.settingsPrivate.PrefObject<boolean>;
 
   /**
    * Handler for when the toggle button for this entry is clicked by a user.
    */
   private onVisibleChange_(event: Event): void {
-    const isVisible = !!(event.target as SettingsToggleButtonElement).checked;
+    const isVisible = (event.target as SettingsToggleButtonElement).checked;
     if (isVisible) {
       this.appendPrefListItem('arc.visible_external_storages', this.uuid);
     } else {

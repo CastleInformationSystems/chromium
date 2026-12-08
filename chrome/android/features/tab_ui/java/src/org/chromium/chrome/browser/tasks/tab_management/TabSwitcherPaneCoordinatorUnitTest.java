@@ -11,8 +11,10 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.any;
 import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.clearInvocations;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.eq;
 import static org.mockito.Mockito.never;
@@ -71,7 +73,10 @@ import org.chromium.chrome.browser.data_sharing.DataSharingServiceFactory;
 import org.chromium.chrome.browser.data_sharing.DataSharingTabManager;
 import org.chromium.chrome.browser.feature_engagement.TrackerFactory;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
+import org.chromium.chrome.browser.glic.GlicEnabling;
 import org.chromium.chrome.browser.hub.SingleChildViewManager;
+import org.chromium.chrome.browser.multiwindow.MultiInstanceOrchestrator;
+import org.chromium.chrome.browser.multiwindow.MultiInstanceOrchestratorFactory;
 import org.chromium.chrome.browser.price_tracking.PriceTrackingFeatures;
 import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.profiles.ProfileProvider;
@@ -79,20 +84,24 @@ import org.chromium.chrome.browser.tab.MockTab;
 import org.chromium.chrome.browser.tab.TabCreationState;
 import org.chromium.chrome.browser.tab.TabId;
 import org.chromium.chrome.browser.tab.TabLaunchType;
+import org.chromium.chrome.browser.tab.TabSelectionType;
+import org.chromium.chrome.browser.tab.state.PersistedTabDataConfiguration;
 import org.chromium.chrome.browser.tab_group_sync.TabGroupSyncFeatures;
 import org.chromium.chrome.browser.tab_group_sync.TabGroupSyncFeaturesJni;
 import org.chromium.chrome.browser.tab_group_sync.TabGroupSyncServiceFactory;
 import org.chromium.chrome.browser.tab_ui.TabContentManager;
+import org.chromium.chrome.browser.tab_ui.TabListMode;
 import org.chromium.chrome.browser.tab_ui.TabSwitcherCustomViewManager;
 import org.chromium.chrome.browser.tab_ui.TabThumbnailView;
-import org.chromium.chrome.browser.tabmodel.TabGroupModelFilter;
+import org.chromium.chrome.browser.tab_ui.undo_tab_close_snackbar.UndoBarThrottle;
+import org.chromium.chrome.browser.tabmodel.TabModel;
 import org.chromium.chrome.browser.tabmodel.TabModelObserver;
 import org.chromium.chrome.browser.tasks.tab_management.TabGridDialogMediator.DialogController;
-import org.chromium.chrome.browser.tasks.tab_management.TabListCoordinator.TabListMode;
 import org.chromium.chrome.browser.ui.edge_to_edge.EdgeToEdgeController;
 import org.chromium.chrome.browser.ui.favicon.FaviconHelper;
 import org.chromium.chrome.browser.ui.favicon.FaviconHelperJni;
-import org.chromium.chrome.browser.undo_tab_close_snackbar.UndoBarThrottle;
+import org.chromium.chrome.browser.ui.messages.snackbar.SnackbarManager;
+import org.chromium.chrome.browser.ui.messages.snackbar.SnackbarManager.ParentOverrideSlot;
 import org.chromium.chrome.test.util.browser.tabmodel.MockTabModel;
 import org.chromium.components.browser_ui.bottomsheet.BottomSheetController;
 import org.chromium.components.browser_ui.widget.gesture.BackPressHandler.BackPressResult;
@@ -103,6 +112,7 @@ import org.chromium.components.collaboration.messaging.MessagingBackendService;
 import org.chromium.components.data_sharing.DataSharingService;
 import org.chromium.components.feature_engagement.Tracker;
 import org.chromium.components.tab_group_sync.TabGroupSyncService;
+import org.chromium.components.tab_groups.TabGroupsFeatureMap;
 import org.chromium.ui.base.TestActivity;
 import org.chromium.ui.modaldialog.ModalDialogManager;
 import org.chromium.ui.modelutil.PropertyModel;
@@ -117,7 +127,8 @@ import java.util.function.Supplier;
  * nothing will crash since the bulk of the behaviors from the coordinator are either unit tested by
  * classes hosted insider the coordinator or have to be verified in an integration test.
  */
-@EnableFeatures(ChromeFeatureList.GLIC)
+@EnableFeatures({ChromeFeatureList.GLIC})
+@DisableFeatures({TabGroupsFeatureMap.UPDATE_TAB_GROUP_COLORS})
 @RunWith(BaseRobolectricTestRunner.class)
 public class TabSwitcherPaneCoordinatorUnitTest {
 
@@ -130,10 +141,10 @@ public class TabSwitcherPaneCoordinatorUnitTest {
     @Mock private ProfileProvider mProfileProvider;
     @Mock private Profile mProfile;
     @Mock private TabGroupSyncFeatures.Natives mTabGroupSyncFeaturesJniMock;
-    @Mock private TabGroupModelFilter mTabGroupModelFilter;
     @Mock private TabContentManager mTabContentManager;
     @Mock private BrowserControlsStateProvider mBrowserControlsStateProvider;
     @Mock private ScrimManager mScrimManager;
+    @Mock private SnackbarManager mSnackbarManager;
     @Mock private DataSharingService mDataSharingService;
     @Mock private ModalDialogManager mModalDialogManager;
     @Mock private TabSwitcherMessageManager mMessageManager;
@@ -154,11 +165,12 @@ public class TabSwitcherPaneCoordinatorUnitTest {
     @Mock private TabGridContextMenuCoordinator mTabGridContextMenuCoordinator;
     @Mock private TabListGroupMenuCoordinator mTabListGroupMenuCoordinator;
     @Mock private PriceWelcomeMessageController mPriceWelcomeMessageController;
+    @Mock private MultiInstanceOrchestrator mMultiInstanceOrchestrator;
 
     private final SettableNonNullObservableSupplier<Boolean> mHubSearchBoxVisibilitySupplier =
             ObservableSuppliers.createNonNull(false);
-    private final SettableMonotonicObservableSupplier<TabGroupModelFilter>
-            mTabGroupModelFilterSupplier = ObservableSuppliers.createMonotonic();
+    private final SettableMonotonicObservableSupplier<TabModel> mTabModelSupplier =
+            ObservableSuppliers.createMonotonic();
     private final SettableNonNullObservableSupplier<Boolean> mIsVisibleSupplier =
             ObservableSuppliers.createNonNull(false);
     private final SettableNonNullObservableSupplier<Boolean> mIsAnimatingSupplier =
@@ -182,14 +194,17 @@ public class TabSwitcherPaneCoordinatorUnitTest {
 
     @Before
     public void setUp() {
-        mTabGroupModelFilterSupplier.set(mTabGroupModelFilter);
+        // Required to allow SendTabToSelfTabCardLabelData to be initialized.
+        PersistedTabDataConfiguration.setUseTestConfig(true);
 
         when(mFaviconHelperJniMock.init()).thenReturn(1L);
         FaviconHelperJni.setInstanceForTesting(mFaviconHelperJniMock);
 
         TabGroupSyncFeaturesJni.setInstanceForTesting(mTabGroupSyncFeaturesJniMock);
         when(mTabGroupSyncFeaturesJniMock.isTabGroupSyncEnabled(mProfile)).thenReturn(true);
+        MultiInstanceOrchestratorFactory.setInstanceForTesting(mMultiInstanceOrchestrator);
         TabGroupSyncServiceFactory.setForTesting(mTabGroupSyncService);
+        when(mTabGroupSyncService.getAllGroupIds()).thenReturn(new String[0]);
         DataSharingServiceFactory.setForTesting(mDataSharingService);
         MessagingBackendServiceFactory.setForTesting(mMessagingBackendService);
         CollaborationServiceFactory.setForTesting(mCollaborationService);
@@ -205,12 +220,14 @@ public class TabSwitcherPaneCoordinatorUnitTest {
 
         PriceTrackingFeatures.setPriceAnnotationsEnabledForTesting(true);
         PriceTrackingFeatures.setIsSignedInAndSyncEnabledForTesting(true);
+        GlicEnabling.setEnabledForTesting(false);
 
         mTabModel = spy(new MockTabModel(mProfile, null));
-        when(mTabGroupModelFilter.getTabModel()).thenReturn(mTabModel);
-        when(mTabGroupModelFilter.isTabModelRestored()).thenReturn(true);
+        when(mTabModel.isTabStateInitialized()).thenReturn(true);
+        mTabModelSupplier.set(mTabModel);
 
         BookmarkModel.setInstanceForTesting(mBookmarkModel);
+        mHubSearchBoxVisibilitySupplier.set(false);
 
         mActivityScenarioRule.getScenario().onActivity(this::onActivityCreated);
     }
@@ -237,10 +254,11 @@ public class TabSwitcherPaneCoordinatorUnitTest {
                 new TabSwitcherPaneCoordinator(
                         activity,
                         mProfileProvider,
-                        mTabGroupModelFilterSupplier,
+                        mTabModelSupplier,
                         mTabContentManager,
                         mBrowserControlsStateProvider,
                         mScrimManager,
+                        mSnackbarManager,
                         mModalDialogManager,
                         mBottomSheetController,
                         mDataSharingTabManager,
@@ -289,17 +307,71 @@ public class TabSwitcherPaneCoordinatorUnitTest {
                 tab, index, TabLaunchType.FROM_CHROME_UI, TabCreationState.LIVE_IN_FOREGROUND);
         Token tabGroupId = new Token(1L, 2L);
         tab.setTabGroupId(tabGroupId);
-        when(mTabGroupModelFilter.representativeIndexOf(tab)).thenReturn(index);
-        when(mTabGroupModelFilter.getRepresentativeTabAt(index)).thenReturn(tab);
-        when(mTabGroupModelFilter.getTabsInGroup(tabGroupId)).thenReturn(List.of(tab));
+        when(mTabModel.getTabsInGroup(tabGroupId)).thenReturn(List.of(tab));
         controller.resetWithListOfTabs(Collections.singletonList(tab));
 
         return controller;
     }
 
+    private void setUpTwoTabsAndSelectSecond(boolean stubRelatedTabs) {
+        MockTab tab0 = MockTab.createAndInitialize(/* id= */ 1, mProfile);
+        MockTab tab1 = MockTab.createAndInitialize(/* id= */ 2, mProfile);
+        mTabModel.addTab(
+                tab0,
+                /* index= */ 0,
+                TabLaunchType.FROM_CHROME_UI,
+                TabCreationState.LIVE_IN_FOREGROUND);
+        mTabModel.addTab(
+                tab1,
+                /* index= */ 1,
+                TabLaunchType.FROM_CHROME_UI,
+                TabCreationState.LIVE_IN_FOREGROUND);
+        if (stubRelatedTabs) {
+            when(mTabModel.getRelatedTabList(/* tabId= */ 2)).thenReturn(List.of(tab1));
+        }
+        mTabModel.setIndex(1, TabSelectionType.FROM_USER);
+        mCoordinator.resetWithListOfTabs(List.of(tab0, tab1));
+    }
+
+    @Test
+    public void testResetWithListOfTabs_updatesMessages() {
+        clearInvocations(mMessageManager);
+
+        mCoordinator.resetWithListOfTabs(null);
+
+        verify(mMessageManager).beforeReset();
+        verify(mMessageManager).afterReset(0);
+    }
+
+    @Test
+    public void testShowPreviewTabs_showsTabs() {
+        MockTab tab = MockTab.createAndInitialize(/* id= */ 1, mProfile);
+        mTabModel.addTab(
+                tab,
+                /* index= */ 0,
+                TabLaunchType.FROM_CHROME_UI,
+                TabCreationState.LIVE_IN_FOREGROUND);
+
+        mCoordinator.showPreviewTabs(List.of(tab));
+
+        TabListRecyclerView recyclerView = mActivity.findViewById(R.id.tab_list_recycler_view);
+        assertEquals(1, recyclerView.getAdapter().getItemCount());
+    }
+
+    @Test
+    public void testShowPreviewTabs_leavesMessagesAlone() {
+        clearInvocations(mMessageManager);
+
+        mCoordinator.showPreviewTabs(null);
+
+        verify(mMessageManager, never()).beforeReset();
+        verify(mMessageManager, never()).afterReset(anyInt());
+    }
+
     @After
     public void tearDown() {
         mCoordinator.destroy();
+        verify(mSnackbarManager, never()).destroy();
         // Force animation to complete.
         RobolectricUtil.runAllBackgroundAndUi();
         assertTrue(mDestroyed);
@@ -316,21 +388,25 @@ public class TabSwitcherPaneCoordinatorUnitTest {
         assertTrue(handlesBackPressSupplier.get());
 
         assertNotNull(mActivity.findViewById(R.id.selectable_list));
+        verify(mSnackbarManager)
+                .pushParentViewOverride(eq(ParentOverrideSlot.TAB_LIST_EDITOR), any(), isNull());
 
         assertEquals(BackPressResult.SUCCESS, mCoordinator.handleBackPress());
         assertFalse(handlesBackPressSupplier.get());
 
         assertNull(mActivity.findViewById(R.id.selectable_list));
+        verify(mSnackbarManager).popParentViewOverride(eq(ParentOverrideSlot.TAB_LIST_EDITOR));
     }
 
     @Test
+    @EnableFeatures(ChromeFeatureList.ANDROID_TAB_UI_REFACTOR)
     public void testSetInitialScrollIndexOffset() {
-        int index = 8;
-        when(mTabGroupModelFilter.getCurrentRepresentativeTabIndex()).thenReturn(index);
+        setUpTwoTabsAndSelectSecond(/* stubRelatedTabs= */ false);
+
         mCoordinator.setInitialScrollIndexOffset();
 
         assertEquals(
-                index,
+                1,
                 mCoordinator
                         .getContainerViewModelForTesting()
                         .get(INITIAL_SCROLL_INDEX)
@@ -338,13 +414,44 @@ public class TabSwitcherPaneCoordinatorUnitTest {
     }
 
     @Test
+    @DisableFeatures(ChromeFeatureList.ANDROID_TAB_UI_REFACTOR)
+    public void testSetInitialScrollIndexOffset_RefactorDisabled() {
+        setUpTwoTabsAndSelectSecond(/* stubRelatedTabs= */ true);
+
+        mCoordinator.setInitialScrollIndexOffset();
+
+        assertEquals(
+                1,
+                mCoordinator
+                        .getContainerViewModelForTesting()
+                        .get(INITIAL_SCROLL_INDEX)
+                        .intValue());
+    }
+
+    @Test
+    @EnableFeatures(ChromeFeatureList.ANDROID_TAB_UI_REFACTOR)
     public void testRequestAccessibilityFocusOnCurrentTab() {
-        int index = 2;
-        when(mTabGroupModelFilter.getCurrentRepresentativeTabIndex()).thenReturn(index);
+        setUpTwoTabsAndSelectSecond(/* stubRelatedTabs= */ false);
+
         mCoordinator.requestAccessibilityFocusOnCurrentTab();
 
         assertEquals(
-                index,
+                1,
+                mCoordinator
+                        .getContainerViewModelForTesting()
+                        .get(FOCUS_TAB_INDEX_FOR_ACCESSIBILITY)
+                        .intValue());
+    }
+
+    @Test
+    @DisableFeatures(ChromeFeatureList.ANDROID_TAB_UI_REFACTOR)
+    public void testRequestAccessibilityFocusOnCurrentTab_RefactorDisabled() {
+        setUpTwoTabsAndSelectSecond(/* stubRelatedTabs= */ true);
+
+        mCoordinator.requestAccessibilityFocusOnCurrentTab();
+
+        assertEquals(
+                1,
                 mCoordinator
                         .getContainerViewModelForTesting()
                         .get(FOCUS_TAB_INDEX_FOR_ACCESSIBILITY)
@@ -354,7 +461,6 @@ public class TabSwitcherPaneCoordinatorUnitTest {
     @Test
     @DisableFeatures({ChromeFeatureList.DATA_SHARING})
     public void testTabGridDialogVisibilitySupplier() {
-
         Supplier<Boolean> tabGridDialogVisibilitySupplier =
                 mCoordinator.getTabGridDialogVisibilitySupplier();
 
@@ -401,11 +507,7 @@ public class TabSwitcherPaneCoordinatorUnitTest {
         int index = 0;
         mTabModel.addTab(
                 tab, index, TabLaunchType.FROM_CHROME_UI, TabCreationState.LIVE_IN_FOREGROUND);
-        when(mTabGroupModelFilter.representativeIndexOf(tab)).thenReturn(index);
-        when(mTabGroupModelFilter.getRepresentativeTabAt(index)).thenReturn(tab);
-        when(mTabGroupModelFilter.getIndividualTabAndGroupCount()).thenReturn(1);
-        when(mTabGroupModelFilter.getRelatedTabList(tabId))
-                .thenReturn(Collections.singletonList(tab));
+        when(mTabModel.getRelatedTabList(tabId)).thenReturn(Collections.singletonList(tab));
 
         Bitmap bitmap = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888);
         doCallback(2, (Callback<Bitmap> callback) -> callback.onResult(bitmap))
@@ -479,7 +581,6 @@ public class TabSwitcherPaneCoordinatorUnitTest {
 
         @TabId int tabId = 1;
         MockTab tab = MockTab.createAndInitialize(tabId, mProfile);
-        when(mTabGroupModelFilter.getTabModel()).thenReturn(mTabModel);
         mTabModel.addTab(tab, 0, TabLaunchType.FROM_CHROME_UI, TabCreationState.LIVE_IN_FOREGROUND);
 
         mCoordinator.onLongPressOnTabCard(
@@ -499,7 +600,6 @@ public class TabSwitcherPaneCoordinatorUnitTest {
 
         MockTab tab = MockTab.createAndInitialize(tabId, mProfile);
         tab.setTabGroupId(groupId);
-        when(mTabGroupModelFilter.getTabModel()).thenReturn(mTabModel);
         mTabModel.addTab(tab, 0, TabLaunchType.FROM_CHROME_UI, TabCreationState.LIVE_IN_FOREGROUND);
 
         mCoordinator.onLongPressOnTabCard(
@@ -512,7 +612,6 @@ public class TabSwitcherPaneCoordinatorUnitTest {
     public void testOnLongPressOnTabCard_FeatureEnabled_NullCardView() {
         @TabId int tabId = 1;
         MockTab tab = MockTab.createAndInitialize(tabId, mProfile);
-        when(mTabGroupModelFilter.getTabModel()).thenReturn(mTabModel);
         mTabModel.addTab(tab, 0, TabLaunchType.FROM_CHROME_UI, TabCreationState.LIVE_IN_FOREGROUND);
 
         mCoordinator.onLongPressOnTabCard(
@@ -554,7 +653,6 @@ public class TabSwitcherPaneCoordinatorUnitTest {
     }
 
     @Test
-    @EnableFeatures(ChromeFeatureList.ANDROID_PINNED_TABS)
     public void testPinnedTabStrip_FeatureEnabled() {
         assertNotNull(mCoordinator.getPinnedTabsCoordinatorForTesting());
 
@@ -572,22 +670,6 @@ public class TabSwitcherPaneCoordinatorUnitTest {
     }
 
     @Test
-    @DisableFeatures(ChromeFeatureList.ANDROID_PINNED_TABS)
-    public void testPinnedTabStrip_FeatureDisabled() {
-        assertNull(mCoordinator.getPinnedTabsCoordinatorForTesting());
-
-        // Verify that the container is a LinearLayout with the original TabListRecyclerView.
-        ViewGroup container = (ViewGroup) mContainerView.getChildAt(0);
-        assertTrue(container instanceof FrameLayout);
-        FrameLayout pinnedTabsContainer = container.findViewById(R.id.pinned_tabs_container);
-        FrameLayout tabListContainer = container.findViewById(R.id.tab_list_container);
-        assertEquals(0, pinnedTabsContainer.getChildCount());
-        assertEquals(1, tabListContainer.getChildCount());
-        assertTrue(tabListContainer.getChildAt(0) instanceof TabListRecyclerView);
-    }
-
-    @Test
-    @EnableFeatures(ChromeFeatureList.ANDROID_PINNED_TABS)
     public void testTabModelObserver_didChangePinState_noPinnedTabs() {
         MockTab tab = new MockTab(1, mProfile);
 
@@ -600,11 +682,11 @@ public class TabSwitcherPaneCoordinatorUnitTest {
     }
 
     @Test
-    @EnableFeatures(ChromeFeatureList.ANDROID_PINNED_TABS)
     public void testTabModelObserver_didChangePinState_withPinnedTabs_searchNotVisible() {
         MockTab tab = new MockTab(1, mProfile);
 
         doReturn(1).when(mTabModel).getPinnedTabsCount();
+        mHubSearchBoxVisibilitySupplier.set(false);
 
         mTabModelObserver.didChangePinState(tab);
         RobolectricUtil.runAllBackgroundAndUiIncludingDelayed();
@@ -630,5 +712,53 @@ public class TabSwitcherPaneCoordinatorUnitTest {
 
         isTabletOrLandscape = containerViewModel.get(IS_TABLET_OR_LANDSCAPE);
         assertFalse(isTabletOrLandscape);
+    }
+
+    @Test
+    public void testGetTabGridDialogAnimationSourceView_UnknownGroup_ReturnsNull() {
+        Token unknownGroupId = new Token(123L, 456L);
+        doReturn(Collections.emptyList()).when(mTabModel).getTabsInGroup(unknownGroupId);
+
+        assertNull(mCoordinator.getTabGridDialogAnimationSourceView(unknownGroupId));
+    }
+
+    @Test
+    public void testGetTabGridDialogAnimationSourceView_NoViewHolder_ReturnsNull() {
+        // The recycler view has not been laid out, so no view holder exists for the card.
+        setUpTabInGroup(new Token(1L, 2L));
+
+        assertNull(mCoordinator.getTabGridDialogAnimationSourceView(new Token(1L, 2L)));
+    }
+
+    @Test
+    public void testGetTabGridDialogAnimationSourceView_ViewHolderExists_ReturnsView() {
+        mIsVisibleSupplier.set(true);
+        Token tabGroupId = new Token(1L, 2L);
+        setUpTabInGroup(tabGroupId);
+
+        TabListRecyclerView recyclerView = mActivity.findViewById(R.id.tab_list_recycler_view);
+        // Manually size the view so that the children get added this is to work around robolectric
+        // view testing limitations.
+        recyclerView.measure(0, 0);
+        recyclerView.layout(0, 0, 100, 1000);
+        assertEquals(1, recyclerView.getChildCount());
+        assertNotNull(mCoordinator.getTabGridDialogAnimationSourceView(tabGroupId));
+
+        mIsVisibleSupplier.set(false);
+    }
+
+    private void setUpTabInGroup(Token tabGroupId) {
+        MockTab tab = MockTab.createAndInitialize(/* id= */ 1, mProfile);
+        tab.setIsInitialized(true);
+        mTabModel.addTab(
+                tab,
+                /* index= */ 0,
+                TabLaunchType.FROM_CHROME_UI,
+                TabCreationState.LIVE_IN_FOREGROUND);
+        tab.setTabGroupId(tabGroupId);
+        doReturn(true).when(mTabModel).isTabInTabGroup(tab);
+        doReturn(List.of(tab)).when(mTabModel).getTabsInGroup(tabGroupId);
+        doReturn(List.of(tab)).when(mTabModel).getRelatedTabList(1);
+        mCoordinator.resetWithListOfTabs(List.of(tab));
     }
 }

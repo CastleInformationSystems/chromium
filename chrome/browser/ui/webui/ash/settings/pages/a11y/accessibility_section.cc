@@ -17,6 +17,7 @@
 #include "ash/constants/url_constants.h"
 #include "ash/public/cpp/accessibility_controller_enums.h"
 #include "ash/public/cpp/tablet_mode.h"
+#include "base/check_deref.h"
 #include "base/command_line.h"
 #include "base/containers/span.h"
 #include "base/feature_list.h"
@@ -35,6 +36,7 @@
 #include "chrome/browser/ui/webui/settings/font_handler.h"
 #include "chrome/browser/ui/webui/settings/shared_settings_localized_strings_provider.h"
 #include "chrome/grit/generated_resources.h"
+#include "chromeos/ash/experiences/settings_ui/resources/grit/ash_settings_strings.h"
 #include "components/live_caption/caption_util.h"
 #include "components/prefs/pref_service.h"
 #include "components/strings/grit/components_strings.h"
@@ -564,6 +566,23 @@ base::span<const SearchConcept> GetA11yDisableTouchpadSearchConcepts() {
   return tags;
 }
 
+base::span<const SearchConcept> GetA11yShakeToLocateSearchConcepts() {
+  static constexpr auto tags = std::to_array<SearchConcept>(
+      {{IDS_OS_SETTINGS_TAG_A11Y_SHAKE_TO_LOCATE_CURSOR,
+        mojom::kCursorAndTouchpadSubpagePath,
+        mojom::SearchResultIcon::kCursorClick,
+        mojom::SearchResultDefaultRank::kMedium,
+        mojom::SearchResultType::kSetting,
+        {.setting = mojom::Setting::kShakeToLocateCursor},
+        {
+            IDS_OS_SETTINGS_TAG_A11Y_SHAKE_TO_LOCATE_CURSOR_ALT1,
+            IDS_OS_SETTINGS_TAG_A11Y_SHAKE_TO_LOCATE_CURSOR_ALT2,
+            IDS_OS_SETTINGS_TAG_A11Y_SHAKE_TO_LOCATE_CURSOR_ALT3,
+            SearchConcept::kAltTagEnd,
+        }}});
+  return tags;
+}
+
 base::span<const SearchConcept> GetA11yBounceKeysSearchConcepts() {
   static constexpr auto tags = std::to_array<SearchConcept>({
       {IDS_OS_SETTINGS_TAG_A11Y_BOUNCE_KEYS,
@@ -606,33 +625,15 @@ int GetDisplayAndMangificationLinkDescriptionResourceId() {
   return IDS_SETTINGS_ACCESSIBILITY_DISPLAY_AND_MAGNIFICATION_LINK_NEW_DESCRIPTION;
 }
 
-bool IsAccessibilityReducedAnimationsEnabled() {
-  return ::features::IsAccessibilityReducedAnimationsEnabled();
-}
-
-bool IsAccessibilityMagnifierFollowsChromeVoxEnabled() {
-  return ::features::IsAccessibilityMagnifierFollowsChromeVoxEnabled();
-}
-
-bool IsAccessibilityMouseKeysEnabled() {
-  return ::features::IsAccessibilityMouseKeysEnabled();
-}
-
-bool IsAccessibilityDisableTouchpadEnabled() {
-  return ::features::IsAccessibilityDisableTouchpadEnabled();
-}
-
-bool IsAccessibilityFlashNotificationFeatureEnabled() {
-  return ::features::IsAccessibilityFlashScreenFeatureEnabled();
-}
-
 }  // namespace
 
 AccessibilitySection::AccessibilitySection(
+    const ApplicationLocaleStorage* application_locale_storage,
     Profile* profile,
     SearchTagRegistry* search_tag_registry,
     PrefService* pref_service)
     : OsSettingsSection(profile, search_tag_registry),
+      application_locale_storage_(CHECK_DEREF(application_locale_storage)),
       pref_service_(pref_service) {
   SearchTagRegistry::ScopedTagUpdater updater = registry()->StartUpdate();
   updater.AddSearchTags(GetA11ySearchConcepts());
@@ -930,6 +931,7 @@ void AccessibilitySection::AddLoadTimeData(
       {"cursorColorMagenta", IDS_SETTINGS_CURSOR_COLOR_MAGENTA},
       {"cursorColorOptionsLabel", IDS_SETTINGS_CURSOR_COLOR_OPTIONS_LABEL},
       {"cursorColorPink", IDS_SETTINGS_CURSOR_COLOR_PINK},
+      {"cursorColorInverted", IDS_SETTINGS_CURSOR_COLOR_INVERTED},
       {"cursorColorRed", IDS_SETTINGS_CURSOR_COLOR_RED},
       {"cursorColorYellow", IDS_SETTINGS_CURSOR_COLOR_YELLOW},
       {"cursorHighlightLabel",
@@ -999,7 +1001,7 @@ void AccessibilitySection::AddLoadTimeData(
       {"durationInSeconds", IDS_SETTINGS_DURATION_IN_SECONDS},
       {"reEnableTouchpadLabel", IDS_SETTINGS_RE_ENABLE_TOUCHPAD},
       {"focusHighlightLabel",
-       IDS_SETTINGS_ACCESSIBILITY_FOCUS_HIGHLIGHT_DESCRIPTION},
+       IDS_OS_SETTINGS_ACCESSIBILITY_FOCUS_HIGHLIGHT_DESCRIPTION},
       {"focusHighlightLabelSubtext",
        IDS_SETTINGS_ACCESSIBILITY_FOCUS_HIGHLIGHT_DESCRIPTION_SUBTEXT},
       {"focusHighlightDisabledByChromevoxTooltip",
@@ -1255,6 +1257,8 @@ void AccessibilitySection::AddLoadTimeData(
       {"keyboardSettingsTitle",
        IDS_SETTINGS_ACCESSIBILITY_KEYBOARD_SETTINGS_TITLE},
       {"largeMouseCursorLabel", IDS_SETTINGS_LARGE_MOUSE_CURSOR_LABEL},
+      {"shakeToLocateLabel",
+       IDS_OS_SETTINGS_ACCESSIBILITY_SHAKE_TO_LOCATE_LABEL},
       {"largeMouseCursorSizeDefaultLabel",
        IDS_SETTINGS_LARGE_MOUSE_CURSOR_SIZE_DEFAULT_LABEL},
       {"largeMouseCursorSizeLabel", IDS_SETTINGS_LARGE_MOUSE_CURSOR_SIZE_LABEL},
@@ -1553,7 +1557,7 @@ void AccessibilitySection::AddLoadTimeData(
        IDS_SETTINGS_TEXT_TO_SPEECH_VOLUME_MINIMUM_LABEL},
       {"ttsSettingsLinkDescription", IDS_SETTINGS_TTS_LINK_DESCRIPTION},
       {"overscrollHistoryNavigationTitle",
-       IDS_SETTINGS_OVERSCROLL_HISTORY_NAVIGATION_TITLE},
+       IDS_OS_SETTINGS_OVERSCROLL_HISTORY_NAVIGATION_TITLE},
   };
   html_source->AddLocalizedStrings(kLocalizedStrings);
 
@@ -1586,26 +1590,14 @@ void AccessibilitySection::AddLoadTimeData(
   html_source->AddBoolean("showTabletModeShelfNavigationButtonsSettings",
                           AreTabletNavigationButtonsAllowed());
 
+  html_source->AddBoolean("isAccessibilityShakeToLocateEnabled",
+                          ::features::IsAccessibilityShakeToLocateEnabled());
+
   html_source->AddString("tabletModeShelfNavigationButtonsLearnMoreUrl",
                          ash::external_urls::kTabletModeGesturesLearnMoreURL);
 
-  html_source->AddBoolean("isAccessibilityReducedAnimationsEnabled",
-                          IsAccessibilityReducedAnimationsEnabled());
-
-  html_source->AddBoolean("isAccessibilityMagnifierFollowsChromeVoxEnabled",
-                          IsAccessibilityMagnifierFollowsChromeVoxEnabled());
-
   html_source->AddString("faceGazeLearnMoreUrl",
                          ash::external_urls::kFaceGazeLearnMoreURL);
-
-  html_source->AddBoolean("isAccessibilityDisableTouchpadEnabled",
-                          IsAccessibilityDisableTouchpadEnabled());
-
-  html_source->AddBoolean("isAccessibilityMouseKeysEnabled",
-                          IsAccessibilityMouseKeysEnabled());
-
-  html_source->AddBoolean("isAccessibilityFlashNotificationFeatureEnabled",
-                          IsAccessibilityFlashNotificationFeatureEnabled());
 
   html_source->AddInteger(
       "defaultBounceKeysDelayMillis",
@@ -1621,11 +1613,14 @@ void AccessibilitySection::AddLoadTimeData(
 void AccessibilitySection::AddHandlers(content::WebUI* web_ui) {
   web_ui->AddMessageHandler(
       std::make_unique<::settings::AccessibilityMainHandler>());
-  web_ui->AddMessageHandler(std::make_unique<AccessibilityHandler>(profile()));
+  web_ui->AddMessageHandler(std::make_unique<AccessibilityHandler>(
+      &application_locale_storage_.get(), profile()));
   web_ui->AddMessageHandler(
       std::make_unique<SwitchAccessHandler>(profile()->GetPrefs()));
-  web_ui->AddMessageHandler(std::make_unique<TtsHandler>());
-  web_ui->AddMessageHandler(std::make_unique<SelectToSpeakHandler>());
+  web_ui->AddMessageHandler(
+      std::make_unique<TtsHandler>(&application_locale_storage_.get()));
+  web_ui->AddMessageHandler(std::make_unique<SelectToSpeakHandler>(
+      &application_locale_storage_.get()));
   web_ui->AddMessageHandler(
       std::make_unique<::settings::FontHandler>(profile()));
   web_ui->AddMessageHandler(
@@ -1930,6 +1925,7 @@ void AccessibilitySection::RegisterHierarchy(
       mojom::Setting::kBounceKeys,
       mojom::Setting::kSlowKeys,
       mojom::Setting::kDisableTouchpad,
+      mojom::Setting::kShakeToLocateCursor,
   };
   RegisterNestedSettingBulk(mojom::Subpage::kManageAccessibility,
                             kManageAccessibilitySettings, generator);
@@ -1982,17 +1978,10 @@ void AccessibilitySection::OnVoicesChanged() {
 }
 
 void AccessibilitySection::UpdateTextToSpeechVoiceSearchTags() {
-  // Start with no text-to-speech voice search tags.
+  // Built-in TTS voices are always available; avoid GetVoices() as it loads
+  // TTS engines.
   SearchTagRegistry::ScopedTagUpdater updater = registry()->StartUpdate();
-  updater.RemoveSearchTags(GetTextToSpeechVoiceSearchConcepts());
-
-  content::TtsController* tts_controller =
-      content::TtsController::GetInstance();
-  std::vector<content::VoiceData> voices;
-  tts_controller->GetVoices(profile(), GURL(), &voices);
-  if (!voices.empty()) {
-    updater.AddSearchTags(GetTextToSpeechVoiceSearchConcepts());
-  }
+  updater.AddSearchTags(GetTextToSpeechVoiceSearchConcepts());
 }
 
 void AccessibilitySection::OnExtensionLoaded(
@@ -2047,34 +2036,27 @@ void AccessibilitySection::UpdateSearchTags() {
         GetA11yFullscreenMagnifierFocusFollowingSearchConcepts());
   }
 
-  if (IsAccessibilityMagnifierFollowsChromeVoxEnabled()) {
-    updater.AddSearchTags(
-        GetA11yMagnifierChromeVoxFocusFollowingSearchConcepts());
-  } else {
-    updater.RemoveSearchTags(
-        GetA11yMagnifierChromeVoxFocusFollowingSearchConcepts());
-  }
+  updater.AddSearchTags(
+      GetA11yMagnifierChromeVoxFocusFollowingSearchConcepts());
 
   updater.AddSearchTags(
       GetA11yFullscreenMagnifierSelectToSpeakFocusFollowingSearchConcepts());
   updater.AddSearchTags(GetA11yColorCorrectionSearchConcepts());
   updater.AddSearchTags(GetA11yOverscrollSettingSearchConcepts());
 
-  if (IsAccessibilityFlashNotificationFeatureEnabled()) {
-    updater.AddSearchTags(GetA11yFlashNotificationsSearchConcepts());
-  }
+  updater.AddSearchTags(GetA11yFlashNotificationsSearchConcepts());
 
   updater.AddSearchTags(GetA11yFaceGazeSearchConcepts());
 
   updater.AddSearchTags(GetA11yBounceKeysSearchConcepts());
   updater.AddSearchTags(GetA11ySlowKeysSearchConcepts());
 
-  if (IsAccessibilityMouseKeysEnabled()) {
-    updater.AddSearchTags(GetA11yMouseKeysSearchConcepts());
-  }
+  updater.AddSearchTags(GetA11yMouseKeysSearchConcepts());
 
-  if (IsAccessibilityDisableTouchpadEnabled()) {
-    updater.AddSearchTags(GetA11yDisableTouchpadSearchConcepts());
+  updater.AddSearchTags(GetA11yDisableTouchpadSearchConcepts());
+
+  if (::features::IsAccessibilityShakeToLocateEnabled()) {
+    updater.AddSearchTags(GetA11yShakeToLocateSearchConcepts());
   }
 
   if (!pref_service_->GetBoolean(prefs::kAccessibilitySwitchAccessEnabled)) {

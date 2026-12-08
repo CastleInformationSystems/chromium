@@ -8,7 +8,6 @@
 #include "base/gtest_prod_util.h"
 #include "base/memory/weak_ptr.h"
 #include "content/public/browser/navigation_throttle.h"
-#include "mojo/public/cpp/bindings/remote.h"
 #include "services/network/public/mojom/url_loader_factory.mojom.h"
 #include "url/origin.h"
 
@@ -16,6 +15,7 @@ class Profile;
 
 namespace web_app {
 
+class IwaOrigin;
 class IwaPermissionsPolicyCache;
 
 // Throttle that is used to wait with IWA navigation until the required modules
@@ -29,6 +29,7 @@ class IsolatedWebAppThrottle : public content::NavigationThrottle {
 
   // content::NavigationThrottle:
   ThrottleCheckResult WillStartRequest() override;
+  ThrottleCheckResult WillProcessResponse() override;
   const char* GetNameForLogging() override;
 
  private:
@@ -36,14 +37,22 @@ class IsolatedWebAppThrottle : public content::NavigationThrottle {
                            WebAppProviderInitialized);
   FRIEND_TEST_ALL_PREFIXES(IsolatedWebAppThrottleTest,
                            WebAppProviderInitializedAfterNavigation);
+  FRIEND_TEST_ALL_PREFIXES(
+      IsolatedWebAppThrottleTest,
+      LogsEntitlementViolationsWhenProceedingWithCachedManifest);
+  FRIEND_TEST_ALL_PREFIXES(IsolatedWebAppThrottleTest,
+                           LogsEntitlementViolationsAfterCachePopulation);
 
   virtual void OnComponentsReady();
 
-  bool NeedsManifestFetch() const;
+  bool NeedsManifestFetch(const IwaOrigin& iwa_origin) const;
   void OnCachePopulated(bool success);
+
+  void LogWarnings(const IwaOrigin& iwa_origin);
 
   Profile* profile() const;
   bool is_isolated_web_app_navigation() const;
+  bool IsAuthorizedIwaNavigation(const IwaOrigin& iwa_origin) const;
 
   base::WeakPtrFactory<IsolatedWebAppThrottle> weak_ptr_factory_{this};
 };

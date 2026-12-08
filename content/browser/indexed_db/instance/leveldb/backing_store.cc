@@ -5,6 +5,7 @@
 #include "content/browser/indexed_db/instance/leveldb/backing_store.h"
 
 #include <algorithm>
+#include <array>
 #include <cinttypes>
 #include <cstdint>
 #include <list>
@@ -17,7 +18,6 @@
 #include <utility>
 #include <vector>
 
-#include "base/byte_count.h"
 #include "base/check.h"
 #include "base/check_op.h"
 #include "base/containers/span.h"
@@ -35,7 +35,6 @@
 #include "base/memory/scoped_refptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/metrics/histogram_functions.h"
-#include "base/metrics/histogram_macros.h"
 #include "base/no_destructor.h"
 #include "base/notreached.h"
 #include "base/numerics/byte_conversions.h"
@@ -75,7 +74,6 @@
 #include "content/browser/indexed_db/instance/backing_store_util.h"
 #include "content/browser/indexed_db/instance/bucket_context.h"
 #include "content/browser/indexed_db/instance/leveldb/active_blob_registry.h"
-#include "content/browser/indexed_db/instance/leveldb/cleanup_scheduler.h"
 #include "content/browser/indexed_db/instance/leveldb/compaction_task.h"
 #include "content/browser/indexed_db/instance/leveldb/tombstone_sweeper.h"
 #include "content/browser/indexed_db/mock_browsertest_indexed_db_class_factory.h"
@@ -112,7 +110,7 @@ class AutoDidCommitTransaction {
  public:
   explicit AutoDidCommitTransaction(BackingStore* backing_store)
       : backing_store_(backing_store) {
-    DCHECK(backing_store_);
+    CHECK(backing_store_, base::NotFatalUntil::M158);
   }
 
   AutoDidCommitTransaction(const AutoDidCommitTransaction&) = delete;
@@ -129,12 +127,6 @@ std::string ComputeOriginIdentifier(
     const storage::BucketLocator& bucket_locator) {
   return storage::GetIdentifierFromOrigin(bucket_locator.storage_key.origin()) +
          "@1";
-}
-
-void LogVerificationEvent(
-    BackingStore::InSessionCleanupVerificationEvent event) {
-  base::UmaHistogramEnumeration(
-      "IndexedDB.LevelDB.InSessionCleanupVerificationEvent", event);
 }
 
 std::string WriteBlobToFileResultToString(
@@ -294,7 +286,7 @@ Status GetDBSizeFromEnv(leveldb::Env* env,
                         int64_t* total_size_out) {
   *total_size_out = 0;
   // Root path should be /, but in MemEnv, a path name is not tailed with '/'.
-  DCHECK_EQ(path.back(), '/');
+  CHECK_EQ(path.back(), '/', base::NotFatalUntil::M158);
   const std::string path_without_slash = path.substr(0, path.length() - 1);
 
   // This assumes that leveldb will not put a subdirectory into the directory.
@@ -492,7 +484,8 @@ std::string EncodeExternalObjects(
         }
         break;
       case IndexedDBExternalObject::ObjectType::kFileSystemAccessHandle:
-        DCHECK(!info.serialized_file_system_access_handle().empty());
+        CHECK(!info.serialized_file_system_access_handle().empty(),
+              base::NotFatalUntil::M158);
         EncodeBinary(info.serialized_file_system_access_handle(), &ret);
         break;
     }
@@ -751,8 +744,8 @@ bool IndexCursorOptions(TransactionalLevelDBTransaction* transaction,
                         blink::mojom::IDBCursorDirection direction,
                         BackingStore::Cursor::CursorOptions* cursor_options,
                         Status* status) {
-  DCHECK(transaction);
-  DCHECK(cursor_options);
+  CHECK(transaction, base::NotFatalUntil::M158);
+  CHECK(cursor_options, base::NotFatalUntil::M158);
   TRACE_EVENT0("IndexedDB", "BackingStore::IndexCursorOptions");
 
   if (!KeyPrefix::ValidIds(database_id, object_store_id, index_id)) {
@@ -835,7 +828,7 @@ Status ReadIndexes(TransactionalLevelDBDatabase* db,
   const std::string stop_key =
       IndexMetaDataKey::Encode(database_id, object_store_id + 1, 0, 0);
 
-  DCHECK(indexes->empty());
+  CHECK(indexes->empty(), base::NotFatalUntil::M158);
 
   std::unique_ptr<TransactionalLevelDBIterator> it =
       db->CreateIterator(db->DefaultReadOptions());
@@ -845,7 +838,7 @@ Status ReadIndexes(TransactionalLevelDBDatabase* db,
     {
       std::string_view slice(it->Key());
       bool ok = IndexMetaDataKey::Decode(&slice, &meta_data_key);
-      DCHECK(ok);
+      CHECK(ok, base::NotFatalUntil::M158);
     }
     if (meta_data_key.meta_data_type() != IndexMetaDataKey::NAME) {
       INTERNAL_CONSISTENCY_ERROR(GET_INDEXES);
@@ -944,7 +937,7 @@ Status ReadObjectStores(
   const std::string stop_key =
       ObjectStoreMetaDataKey::EncodeMaxKey(database_id);
 
-  DCHECK(object_stores->empty());
+  CHECK(object_stores->empty(), base::NotFatalUntil::M158);
 
   std::unique_ptr<TransactionalLevelDBIterator> it =
       db->CreateIterator(db->DefaultReadOptions());
@@ -955,6 +948,8 @@ Status ReadObjectStores(
       std::string_view slice(it->Key());
       bool ok = ObjectStoreMetaDataKey::Decode(&slice, &meta_data_key) &&
                 slice.empty();
+      // TODO(crbug.com/565537403): CHECK-exclusion: Convert to a CHECK once we
+      // are confident it won't be triggered.
       DCHECK(ok);
       if (!ok || meta_data_key.MetaDataType() != ObjectStoreMetaDataKey::NAME) {
         INTERNAL_CONSISTENCY_ERROR(GET_OBJECT_STORES);
@@ -1097,8 +1092,9 @@ Status ReadObjectStores(
       // TODO(jsbell): Return key_generator_current_number, cache in
       // object store, and write lazily to backing store.  For now,
       // just assert that if it was written it was valid.
-      DCHECK_GE(key_generator_current_number,
-                ObjectStoreMetaDataKey::kKeyGeneratorInitialNumber);
+      CHECK_GE(key_generator_current_number,
+               ObjectStoreMetaDataKey::kKeyGeneratorInitialNumber,
+               base::NotFatalUntil::M158);
       s = it->Next();
       if (!s.ok()) {
         break;
@@ -1132,13 +1128,12 @@ BackingStore::RecordIdentifier CreateRecordIdentifier(const IndexedDBKey& key,
 
 }  // namespace
 
-BackingStore::BackingStore(
-    Mode backing_store_mode,
-    const storage::BucketLocator& bucket_locator,
-    const base::FilePath& blob_path,
-    std::unique_ptr<TransactionalLevelDBDatabase> db,
-    BlobFilesCleanedCallback blob_files_cleaned,
-    ReportOutstandingBlobsCallback report_outstanding_blobs)
+BackingStore::BackingStore(Mode backing_store_mode,
+                           const storage::BucketLocator& bucket_locator,
+                           const base::FilePath& blob_path,
+                           std::unique_ptr<TransactionalLevelDBDatabase> db,
+                           BlobFilesCleanedCallback blob_files_cleaned,
+                           base::RepeatingClosure on_can_close)
     : backing_store_mode_(backing_store_mode),
       bucket_locator_(bucket_locator),
       blob_path_(backing_store_mode == Mode::kInMemory ? base::FilePath()
@@ -1146,9 +1141,10 @@ BackingStore::BackingStore(
       origin_identifier_(ComputeOriginIdentifier(bucket_locator)),
       db_(std::move(db)),
       blob_files_cleaned_(std::move(blob_files_cleaned)),
-      level_db_cleanup_scheduler_(db_->db(), this) {
+      on_can_close_(std::move(on_can_close)) {
   active_blob_registry_ = std::make_unique<ActiveBlobRegistry>(
-      std::move(report_outstanding_blobs),
+      base::BindRepeating(&BackingStore::OnOutstandingBlobsChanged,
+                          weak_factory_.GetWeakPtr()),
       base::BindRepeating(&BackingStore::ReportBlobUnused,
                           weak_factory_.GetWeakPtr()));
   InitializeGlobalSweepAndCompactionTimes();
@@ -1248,8 +1244,10 @@ Status BackingStore::Initialize(bool clean_active_journal) {
     return InternalInconsistencyStatus();
   }
 
-  DCHECK_EQ(db_schema_version, kLatestKnownSchemaVersion);
-  DCHECK(db_data_version == latest_known_data_version);
+  CHECK_EQ(db_schema_version, kLatestKnownSchemaVersion,
+           base::NotFatalUntil::M158);
+  CHECK(db_data_version == latest_known_data_version,
+        base::NotFatalUntil::M158);
 
   s = db_->Write(write_batch.get());
   write_batch.reset();
@@ -1272,9 +1270,7 @@ Status BackingStore::Initialize(bool clean_active_journal) {
 }
 
 bool BackingStore::CanOpportunisticallyClose() const {
-  // For LevelDB, the logic here is implemented at the BucketContext level, so
-  // just return true here.
-  return true;
+  return !active_blob_registry_->HasOutstandingBlobs();
 }
 
 void BackingStore::SignalWhenDestructionComplete(
@@ -1321,7 +1317,7 @@ Status BackingStore::UpgradeBlobEntriesToV4(
           *metadata.id, store_id_metadata_pair.first);
       std::string max_key = BlobEntryKey::EncodeStopKeyForObjectStore(
           *metadata.id, store_id_metadata_pair.first);
-      status = iterator->Seek(std::string_view(min_key));
+      status = iterator->Seek(min_key);
       if (status.IsNotFound()) {
         status = Status::OK();
         continue;
@@ -1404,7 +1400,7 @@ Status BackingStore::ValidateBlobFiles() {
           *metadata.id, store_id_metadata_pair.first);
       std::string max_key = BlobEntryKey::EncodeStopKeyForObjectStore(
           *metadata.id, store_id_metadata_pair.first);
-      status = iterator->Seek(std::string_view(min_key));
+      status = iterator->Seek(min_key);
       if (status.IsNotFound()) {
         status = Status::OK();
         continue;
@@ -1458,9 +1454,6 @@ std::unique_ptr<indexed_db::BackingStore::Transaction>
 BackingStore::Database::CreateTransaction(
     blink::mojom::IDBTransactionDurability durability,
     blink::mojom::IDBTransactionMode mode) {
-  if (backing_store_) {
-    backing_store_->level_db_cleanup_scheduler_.OnTransactionStart();
-  }
   return std::make_unique<Transaction>(weak_factory_.GetWeakPtr(), durability,
                                        mode);
 }
@@ -1478,13 +1471,6 @@ bool BackingStore::ShouldSyncOnCommit(
   }
 }
 
-void BackingStore::OnTransactionComplete(bool tombstone_threshold_exceeded) {
-  if (tombstone_threshold_exceeded) {
-    level_db_cleanup_scheduler_.Initialize();
-  }
-  level_db_cleanup_scheduler_.OnTransactionComplete();
-}
-
 // static
 std::tuple<std::unique_ptr<BackingStore>,
            Status,
@@ -1496,7 +1482,9 @@ BackingStore::DoOpenAndVerify(BucketContext& bucket_context,
                               base::FilePath blob_path,
                               PartitionedLockManager* lock_manager,
                               bool is_first_attempt,
-                              bool create_if_missing) {
+                              bool create_if_missing,
+                              bool skip_create_on_data_loss,
+                              base::RepeatingClosure on_can_close) {
   CHECK_EQ(database_path.empty(), data_directory.empty());
   CHECK_EQ(blob_path.empty(), data_directory.empty());
   TRACE_EVENT0("IndexedDB", "BackingStore::OpenAndVerify");
@@ -1507,7 +1495,7 @@ BackingStore::DoOpenAndVerify(BucketContext& bucket_context,
   bool in_memory = data_directory.empty();
   Status status;
   IndexedDBDataLossInfo data_loss_info;
-  if (!in_memory) {
+  if (!in_memory && create_if_missing) {
     // Check for previous corruption, and if found then try to delete the
     // database.
     std::string corruption_message =
@@ -1522,6 +1510,10 @@ BackingStore::DoOpenAndVerify(BucketContext& bucket_context,
       data_loss_info.status = blink::mojom::IDBDataLoss::Total;
       data_loss_info.message = base::StrCat(
           {"IndexedDB (database was corrupt): ", corruption_message});
+      if (skip_create_on_data_loss) {
+        return {nullptr, Status::NotFound("Skipped creation due to data loss"),
+                std::move(data_loss_info), /*is_disk_full=*/false};
+      }
       // This is a special case where we want to make sure the database is
       // deleted, so we try to delete again.
       status = DestroyDatabase(database_path);
@@ -1605,8 +1597,7 @@ BackingStore::DoOpenAndVerify(BucketContext& bucket_context,
       backing_store_mode, bucket_locator, blob_path, std::move(database),
       base::BindRepeating(bucket_context.delegate().on_files_written,
                           /*flushed=*/true),
-      base::BindRepeating(&BucketContext::ReportOutstandingBlobs,
-                          bucket_context.AsWeakPtr()));
+      std::move(on_can_close));
   status = backing_store->Initialize(/*clean_active_blob_journal=*/!in_memory);
   if (!status.ok()) [[unlikely]] {
     base::WaitableEvent destruct_event;
@@ -1633,10 +1624,13 @@ BackingStore::OpenAndVerify(BucketContext& bucket_context,
                             base::FilePath blob_path,
                             PartitionedLockManager* lock_manager,
                             bool is_first_attempt,
-                            bool create_if_missing) {
+                            bool create_if_missing,
+                            bool skip_create_on_data_loss,
+                            base::RepeatingClosure on_can_close) {
   auto return_values =
       DoOpenAndVerify(bucket_context, data_directory, database_path, blob_path,
-                      lock_manager, is_first_attempt, create_if_missing);
+                      lock_manager, is_first_attempt, create_if_missing,
+                      skip_create_on_data_loss, std::move(on_can_close));
 
   Status& status = std::get<Status>(return_values);
   if (status.IsCorruption()) {
@@ -1721,7 +1715,7 @@ BackingStore::CreateOrOpenDatabase(const std::u16string& name) {
   if (!s.ok()) {
     return base::unexpected(s);
   }
-  DCHECK_GE(database_id, 0);
+  CHECK_GE(database_id, 0, base::NotFatalUntil::M158);
 
   int64_t version = IndexedDBDatabaseMetadata::DEFAULT_VERSION;
 
@@ -1940,7 +1934,8 @@ Status BackingStore::Transaction::CreateObjectStore(
   metadata.max_index_id = kMinimumIndexId;
   database_->metadata().object_stores[object_store_id] = std::move(metadata);
 
-  DCHECK_LT(database_->metadata().max_object_store_id, object_store_id);
+  CHECK_LT(database_->metadata().max_object_store_id, object_store_id,
+           base::NotFatalUntil::M158);
   database_->metadata().max_object_store_id = object_store_id;
 
   return s;
@@ -2126,7 +2121,7 @@ Status BackingStore::Transaction::CreateIndex(
 
   object_store.indexes[index_id] = std::move(index);
 
-  DCHECK_LT(object_store.max_index_id, index_id);
+  CHECK_LT(object_store.max_index_id, index_id, base::NotFatalUntil::M158);
   object_store.max_index_id = index_id;
 
   return Status::OK();
@@ -2329,7 +2324,7 @@ StatusOr<BackingStore::RecordIdentifier> BackingStore::Transaction::PutRecord(
   if (!KeyPrefix::ValidIds(database_id(), object_store_id)) {
     return base::unexpected(InvalidDBKeyStatus());
   }
-  DCHECK(key.IsValid());
+  CHECK(key.IsValid(), base::NotFatalUntil::M158);
 
   TransactionalLevelDBTransaction* leveldb_transaction = transaction();
   int64_t version = -1;
@@ -2338,17 +2333,15 @@ StatusOr<BackingStore::RecordIdentifier> BackingStore::Transaction::PutRecord(
   if (!s.ok()) {
     return base::unexpected(s);
   }
-  DCHECK_GE(version, 0);
+  CHECK_GE(version, 0, base::NotFatalUntil::M158);
   const std::string object_store_data_key =
       ObjectStoreDataKey::Encode(database_id(), object_store_id, key);
 
   std::string v;
   EncodeVarInt(version, &v);
   // The value must fit inline as larger values would have gotten wrapped.
-  if (value.bits.storage_type() != mojo_base::BigBuffer::StorageType::kBytes) {
-    return base::unexpected(
-        Status::InvalidArgument("Value bits must be inlined"));
-  }
+  CHECK_EQ(value.bits.storage_type(), mojo_base::BigBuffer::StorageType::kBytes)
+      << "Value bits must be inlined";
   v.append(value.bits.begin(), value.bits.end());
 
   s = leveldb_transaction->Put(object_store_data_key, &v);
@@ -2607,10 +2600,17 @@ BackingStore::Transaction::KeyExistsInObjectStore(int64_t object_store_id,
   return CreateRecordIdentifier(key, version);
 }
 
+void BackingStore::OnOutstandingBlobsChanged(bool blobs_outstanding) {
+  if (!blobs_outstanding) {
+    on_can_close_.Run();
+  }
+}
+
 void BackingStore::ReportBlobUnused(int64_t database_id, int64_t blob_number) {
-  DCHECK(KeyPrefix::IsValidDatabaseId(database_id));
+  CHECK(KeyPrefix::IsValidDatabaseId(database_id), base::NotFatalUntil::M158);
   bool all_blobs = blob_number == DatabaseMetaDataKey::kAllBlobsNumber;
-  DCHECK(all_blobs || DatabaseMetaDataKey::IsValidBlobNumber(blob_number));
+  CHECK(all_blobs || DatabaseMetaDataKey::IsValidBlobNumber(blob_number),
+        base::NotFatalUntil::M158);
   std::unique_ptr<LevelDBDirectTransaction> transaction =
       GetTransactionalLevelDBFactory()->CreateLevelDBDirectTransaction(
           db_.get());
@@ -2619,7 +2619,7 @@ void BackingStore::ReportBlobUnused(int64_t database_id, int64_t blob_number) {
   if (!GetActiveBlobJournal(transaction.get(), &active_blob_journal).ok()) {
     return;
   }
-  DCHECK(!active_blob_journal.empty());
+  CHECK(!active_blob_journal.empty(), base::NotFatalUntil::M158);
   if (!GetRecoveryBlobJournal(transaction.get(), &recovery_journal).ok()) {
     return;
   }
@@ -2639,8 +2639,9 @@ void BackingStore::ReportBlobUnused(int64_t database_id, int64_t blob_number) {
     int64_t current_blob_number = journal_iter->second;
     bool current_all_blobs =
         current_blob_number == DatabaseMetaDataKey::kAllBlobsNumber;
-    DCHECK(KeyPrefix::IsValidDatabaseId(current_database_id) ||
-           current_all_blobs);
+    CHECK(
+        KeyPrefix::IsValidDatabaseId(current_database_id) || current_all_blobs,
+        base::NotFatalUntil::M158);
     if (current_database_id == database_id &&
         (all_blobs || current_all_blobs ||
          blob_number == current_blob_number)) {
@@ -2731,7 +2732,7 @@ bool BackingStore::RemoveBlobDirectory(int64_t database_id) const {
 Status BackingStore::CleanUpBlobJournal(const std::string& level_db_key) const {
   TRACE_EVENT0("IndexedDB", "BackingStore::CleanUpBlobJournal");
 
-  DCHECK(!committing_transaction_count_);
+  CHECK(!committing_transaction_count_, base::NotFatalUntil::M158);
   std::unique_ptr<LevelDBDirectTransaction> journal_transaction =
       GetTransactionalLevelDBFactory()->CreateLevelDBDirectTransaction(
           db_.get());
@@ -2767,13 +2768,14 @@ Status BackingStore::CleanUpBlobJournalEntries(
   for (const auto& entry : journal) {
     int64_t database_id = entry.first;
     int64_t blob_number = entry.second;
-    DCHECK(KeyPrefix::IsValidDatabaseId(database_id));
+    CHECK(KeyPrefix::IsValidDatabaseId(database_id), base::NotFatalUntil::M158);
     if (blob_number == DatabaseMetaDataKey::kAllBlobsNumber) {
       if (!RemoveBlobDirectory(database_id)) {
         return Status::IOError("Failed to remove blob directory.");
       }
     } else {
-      DCHECK(DatabaseMetaDataKey::IsValidBlobNumber(blob_number));
+      CHECK(DatabaseMetaDataKey::IsValidBlobNumber(blob_number),
+            base::NotFatalUntil::M158);
       if (!RemoveBlobFile(database_id, blob_number)) {
         return Status::IOError("Failed to remove blob file.");
       }
@@ -2787,7 +2789,7 @@ void BackingStore::WillCommitTransaction() {
 }
 
 void BackingStore::DidCommitTransaction() {
-  DCHECK_GT(committing_transaction_count_, 0UL);
+  CHECK_GT(committing_transaction_count_, 0UL, base::NotFatalUntil::M158);
   --committing_transaction_count_;
   if (committing_transaction_count_ == 0 &&
       execute_journal_cleaning_on_no_txns_) {
@@ -2931,85 +2933,6 @@ bool BackingStore::UpdateEarliestCompactionTime() {
          txn->Commit().ok();
 }
 
-void BackingStore::OnCleanupStarted() {
-  static int cleanup_count = 0;
-  // Verification is a potentially expensive operation which is meant to catch
-  // errors in cleanup (particularly tombstone sweeping) before the in-session
-  // sweeper is launched to a broader audience. To limit the performance impact,
-  // it's only performed on databases under a certain size limit and only at
-  // most once per 100 cleanups (per restart).
-  if (!in_memory() &&
-      base::FeatureList::IsEnabled(kIdbVerifyInSessionDbCleanup) &&
-      (cleanup_count++ % 100 == 0) &&
-      base::ComputeDirectorySize(database_path_) < base::MiB(25).InBytes()) {
-    CHECK(!dbs_snapshot_.has_value());
-    LogVerificationEvent(InSessionCleanupVerificationEvent::kCleanupStarted);
-    StatusOr<base::ListValue> dbs_snapshot =
-        SnapshotAllDatabases(/*before_cleanup=*/true);
-    if (dbs_snapshot.has_value()) {
-      dbs_snapshot_ = *std::move(dbs_snapshot);
-    }
-  }
-}
-
-void BackingStore::OnCleanupStopped(bool completed) {
-  if (dbs_snapshot_.has_value()) {
-    base::ListValue dbs_snapshot_before = *std::move(dbs_snapshot_);
-    dbs_snapshot_.reset();
-    StatusOr<base::ListValue> dbs_snapshot_after =
-        SnapshotAllDatabases(/*before_cleanup=*/false);
-    if (!dbs_snapshot_after.has_value()) {
-      return;
-    }
-    if (*dbs_snapshot_after == dbs_snapshot_before) {
-      LogVerificationEvent(InSessionCleanupVerificationEvent::kMatchedSnapshot);
-    } else {
-      LogVerificationEvent(
-          InSessionCleanupVerificationEvent::kMismatchedSnapshot);
-    }
-  }
-
-  if (completed) {
-    // Update the timers for traditional sweeper.
-    UpdateEarliestSweepTime();
-    UpdateEarliestCompactionTime();
-  }
-}
-
-StatusOr<base::ListValue> BackingStore::SnapshotAllDatabases(
-    bool before_cleanup) {
-  auto start = base::TimeTicks::Now();
-
-  base::ListValue dbs_snapshot;
-  StatusOr<std::vector<std::u16string>> names = GetDatabaseNames();
-  if (!names.has_value()) {
-    return base::unexpected(names.error());
-  }
-  for (const std::u16string& name : *names) {
-    StatusOr<std::unique_ptr<indexed_db::BackingStore::Database>> database =
-        CreateOrOpenDatabase(name);
-    if (!database.has_value()) {
-      LogVerificationEvent(
-          before_cleanup
-              ? InSessionCleanupVerificationEvent::kErrorOpeningBefore
-              : InSessionCleanupVerificationEvent::kErrorOpeningAfter);
-      return base::unexpected(database.error());
-    }
-    StatusOr<base::DictValue> snapshot = SnapshotDatabase(**database);
-    if (!snapshot.has_value()) {
-      LogVerificationEvent(
-          before_cleanup
-              ? InSessionCleanupVerificationEvent::kErrorSnapshottingBefore
-              : InSessionCleanupVerificationEvent::kErrorSnapshottingAfter);
-      return base::unexpected(snapshot.error());
-    }
-    dbs_snapshot.Append(*std::move(snapshot));
-  }
-  base::UmaHistogramTimes("IndexedDB.LevelDB.InSessionCleanupSnapshotTime",
-                          base::TimeTicks::Now() - start);
-  return dbs_snapshot;
-}
-
 Status BackingStore::Transaction::PutIndexDataForRecord(
     int64_t object_store_id,
     int64_t index_id,
@@ -3017,7 +2940,7 @@ Status BackingStore::Transaction::PutIndexDataForRecord(
     const RecordIdentifier& record_identifier) {
   TRACE_EVENT0("IndexedDB", "BackingStore::PutIndexDataForRecord");
 
-  DCHECK(key.IsValid());
+  CHECK(key.IsValid(), base::NotFatalUntil::M158);
   if (!KeyPrefix::ValidIds(database_id(), object_store_id, index_id)) {
     return InvalidDBKeyStatus();
   }
@@ -3045,9 +2968,10 @@ Status BackingStore::Transaction::FindKeyInIndex(
     bool* found) {
   TRACE_EVENT0("IndexedDB", "BackingStore::FindKeyInIndex");
 
-  DCHECK(KeyPrefix::ValidIds(database_id(), object_store_id, index_id));
+  CHECK(KeyPrefix::ValidIds(database_id(), object_store_id, index_id),
+        base::NotFatalUntil::M158);
 
-  DCHECK(found_encoded_primary_key->empty());
+  CHECK(found_encoded_primary_key->empty(), base::NotFatalUntil::M158);
   *found = false;
 
   const std::string leveldb_key =
@@ -3077,7 +3001,7 @@ Status BackingStore::Transaction::FindKeyInIndex(
     std::string_view slice(it->Value());
 
     int64_t version;
-    if (!DecodeVarInt(&slice, &version)) {
+    if (!DecodeVarInt(&slice, &version) || slice.empty()) {
       INTERNAL_READ_ERROR(FIND_KEY_IN_INDEX);
       return InternalInconsistencyStatus();
     }
@@ -3162,6 +3086,13 @@ uintptr_t BackingStore::GetIdentifierForMemoryDump() {
   return reinterpret_cast<uintptr_t>(db()->db());
 }
 
+bool BackingStore::ReportMemoryUsage(base::trace_event::ProcessMemoryDump* pmd,
+                                     const std::string& dump_name) {
+  // Intentionally empty. The LevelDB backend reports its memory usage via
+  // TransactionalLevelDBDatabase::OnMemoryDump.
+  return true;
+}
+
 StatusOr<std::vector<blink::mojom::IDBNameAndVersionPtr>>
 BackingStore::GetDatabaseNamesAndVersions() {
   // TODO(dmurph): Get rid of on-demand metadata loading, and store metadata
@@ -3224,7 +3155,7 @@ BackingStore::GetDatabaseNamesAndVersions() {
 Status BackingStore::ReadMetadataForDatabaseName(
     BackingStore::DatabaseMetadata& metadata) {
   TRACE_EVENT0("IndexedDB", "BackingStore::ReadMetadataForDatabaseName");
-  DCHECK(!metadata.id.has_value());
+  CHECK(!metadata.id.has_value(), base::NotFatalUntil::M158);
   const std::string key =
       DatabaseNameKey::Encode(origin_identifier_, metadata.name);
   bool found = false;
@@ -3305,14 +3236,10 @@ BackingStore::Cursor::Cursor(base::WeakPtr<Transaction> transaction,
     : transaction_(std::move(transaction)),
       database_id_(database_id),
       cursor_options_(cursor_options) {
-  DCHECK(transaction_);
+  CHECK(transaction_, base::NotFatalUntil::M158);
 }
 
-BackingStore::Cursor::~Cursor() {
-  if (tombstones_count_ > LevelDBCleanupScheduler::kTombstoneThreshold) {
-    transaction_->SetTombstoneThresholdExceeded(true);
-  }
-}
+BackingStore::Cursor::~Cursor() = default;
 
 const blink::IndexedDBKey& BackingStore::Cursor::GetKey() const {
   return current_key_;
@@ -3343,16 +3270,15 @@ BackingStore::Cursor::CloneIterator(const BackingStore::Cursor* other) {
   }
 
   if (other->iterator_->IsValid()) {
-    s = it->Seek(other->iterator_->Key());
-    // TODO(cmumford): Handle this error (crbug.com/363397)
-    DCHECK(it->IsValid());
+    s = it->Seek(std::string(other->iterator_->Key()));
+    CHECK(it->IsValid());
   }
 
   return it;
 }
 
 StatusOr<bool> BackingStore::Cursor::FirstSeek() {
-  DCHECK(transaction_);
+  CHECK(transaction_, base::NotFatalUntil::M158);
   Status s;
   std::tie(iterator_, s) =
       CreateIteratorAndGetStatus(*transaction_->transaction());
@@ -3402,7 +3328,7 @@ StatusOr<bool> BackingStore::Cursor::Continue(const IndexedDBKey& key,
                                               const IndexedDBKey& primary_key,
                                               IteratorState next_state) {
   TRACE_EVENT0("IndexedDB", "BackingStore::Cursor::Continue");
-  DCHECK(!key.IsValid() || next_state == SEEK);
+  CHECK(!key.IsValid() || next_state == SEEK, base::NotFatalUntil::M158);
 
   auto continue_func = cursor_options_.forward ? &Cursor::ContinueNext
                                                : &Cursor::ContinuePrevious;
@@ -3414,7 +3340,7 @@ StatusOr<BackingStore::Cursor::ContinueResult>
 BackingStore::Cursor::ContinueNext(const IndexedDBKey& key,
                                    const IndexedDBKey& primary_key,
                                    IteratorState next_state) {
-  DCHECK(cursor_options_.forward);
+  CHECK(cursor_options_.forward, base::NotFatalUntil::M158);
 
   // TODO(alecflett): avoid a copy here?
   std::optional<IndexedDBKey> previous_key;
@@ -3487,7 +3413,7 @@ StatusOr<BackingStore::Cursor::ContinueResult>
 BackingStore::Cursor::ContinuePrevious(const IndexedDBKey& key,
                                        const IndexedDBKey& primary_key,
                                        IteratorState next_state) {
-  DCHECK(!cursor_options_.forward);
+  CHECK(!cursor_options_.forward, base::NotFatalUntil::M158);
 
   // TODO(alecflett): avoid a copy here?
   std::optional<IndexedDBKey> previous_key;
@@ -3584,15 +3510,15 @@ BackingStore::Cursor::ContinuePrevious(const IndexedDBKey& key,
   }
 
   if (cursor_options_.unique) {
-    DCHECK(duplicate_key.IsValid());
-    DCHECK(!earliest_duplicate.empty());
+    CHECK(duplicate_key.IsValid(), base::NotFatalUntil::M158);
+    CHECK(!earliest_duplicate.empty(), base::NotFatalUntil::M158);
 
     Status s = iterator_->Seek(earliest_duplicate);
     if (!s.ok()) {
       return base::unexpected(s);
     }
     if (!LoadCurrentRow(&s)) {
-      DCHECK(!s.ok());
+      CHECK(!s.ok(), base::NotFatalUntil::M158);
       return base::unexpected(s);
     }
   }
@@ -3633,8 +3559,6 @@ bool BackingStore::Cursor::IsPastBounds() const {
 void BackingStore::Cursor::RemoveTombstoneOrIncrementCount(Status* s) {
   if (cursor_options_.mode != blink::mojom::IDBTransactionMode::ReadOnly) {
     *s = transaction_->transaction()->Remove(iterator_->Key());
-  } else {
-    tombstones_count_++;
   }
 }
 
@@ -3738,7 +3662,7 @@ class ObjectStoreCursorImpl : public BackingStore::Cursor {
 };
 
 bool ObjectStoreCursorImpl::LoadCurrentRow(Status* s) {
-  DCHECK(transaction_);
+  CHECK(transaction_, base::NotFatalUntil::M158);
 
   std::string_view key_slice(iterator_->Key());
   ObjectStoreDataKey object_store_data_key;
@@ -3817,7 +3741,7 @@ class IndexKeyCursorImpl : public BackingStore::Cursor {
 };
 
 bool IndexKeyCursorImpl::LoadCurrentRow(Status* s) {
-  DCHECK(transaction_);
+  CHECK(transaction_, base::NotFatalUntil::M158);
 
   std::string_view slice(iterator_->Key());
   IndexDataKey index_data_key;
@@ -3828,7 +3752,11 @@ bool IndexKeyCursorImpl::LoadCurrentRow(Status* s) {
   }
 
   current_key_ = index_data_key.DecodeUserKey();
-  DCHECK(current_key_.IsValid());
+  if (!current_key_.IsValid()) {
+    INTERNAL_READ_ERROR(LOAD_CURRENT_ROW);
+    *s = InternalInconsistencyStatus();
+    return false;
+  }
 
   slice = std::string_view(iterator_->Value());
   int64_t index_data_version;
@@ -3936,7 +3864,7 @@ class IndexCursorImpl : public BackingStore::Cursor {
 };
 
 bool IndexCursorImpl::LoadCurrentRow(Status* s) {
-  DCHECK(transaction_);
+  CHECK(transaction_, base::NotFatalUntil::M158);
 
   std::string_view slice(iterator_->Key());
   IndexDataKey index_data_key;
@@ -3947,6 +3875,8 @@ bool IndexCursorImpl::LoadCurrentRow(Status* s) {
   }
 
   current_key_ = index_data_key.DecodeUserKey();
+  // TODO(crbug.com/567850654): CHECK-exclusion: Convert to a CHECK once we are
+  // confident it won't be triggered.
   DCHECK(current_key_.IsValid());
 
   slice = std::string_view(iterator_->Value());
@@ -3963,7 +3893,8 @@ bool IndexCursorImpl::LoadCurrentRow(Status* s) {
     return false;
   }
 
-  DCHECK_EQ(index_data_key.DatabaseId(), database_id_);
+  CHECK_EQ(index_data_key.DatabaseId(), database_id_,
+           base::NotFatalUntil::M158);
   primary_leveldb_key_ =
       ObjectStoreDataKey::Encode(index_data_key.DatabaseId(),
                                  index_data_key.ObjectStoreId(), primary_key_);
@@ -4181,18 +4112,18 @@ BackingStore::Transaction::Transaction(
       durability_(durability),
       mode_(mode) {
   // `Default` should have already been converted to the bucket's setting.
-  DCHECK(durability_ != blink::mojom::IDBTransactionDurability::Default);
-  DCHECK(backing_store_);
+  CHECK(durability_ != blink::mojom::IDBTransactionDurability::Default,
+        base::NotFatalUntil::M158);
+  CHECK(backing_store_, base::NotFatalUntil::M158);
 }
 
 BackingStore::Transaction::~Transaction() {
-  DCHECK(!committing_);
-  backing_store_->OnTransactionComplete(tombstone_threshold_exceeded_);
+  CHECK(!committing_, base::NotFatalUntil::M158);
 }
 
 Status BackingStore::Transaction::Begin(std::vector<PartitionedLock> locks) {
-  DCHECK(backing_store_);
-  DCHECK(!transaction_.get());
+  CHECK(backing_store_, base::NotFatalUntil::M158);
+  CHECK(!transaction_.get(), base::NotFatalUntil::M158);
   TRACE_EVENT0("IndexedDB", "BackingStore::Transaction::Begin");
 
   // During a VersionChange txn, and only a VersionChange txn, the database
@@ -4260,7 +4191,9 @@ Status BackingStore::MigrateToV5(LevelDBWriteBatch* write_batch) {
 }
 
 Status BackingStore::Transaction::HandleBlobPreTransaction() {
-  DCHECK(backing_store_);
+  CHECK(backing_store_, base::NotFatalUntil::M159);
+  // TODO(crbug.com/569883940): CHECK-exclusion: Convert to a CHECK once we are
+  // confident it won't be triggered.
   DCHECK(blobs_to_write_.empty());
 
   if (backing_store_->in_memory()) {
@@ -4298,7 +4231,7 @@ Status BackingStore::Transaction::HandleBlobPreTransaction() {
         case IndexedDBExternalObject::ObjectType::kFile:
         case IndexedDBExternalObject::ObjectType::kBlob:
           blobs_to_write_.push_back({database_id(), next_blob_number});
-          DCHECK(entry.is_remote_valid());
+          CHECK(entry.is_remote_valid(), base::NotFatalUntil::M159);
           entry.set_blob_number(next_blob_number);
           ++next_blob_number;
           result = UpdateBlobNumberGeneratorCurrentNumber(
@@ -4319,7 +4252,7 @@ Status BackingStore::Transaction::HandleBlobPreTransaction() {
 }
 
 bool BackingStore::Transaction::CollectBlobFilesToRemove() {
-  DCHECK(backing_store_);
+  CHECK(backing_store_, base::NotFatalUntil::M159);
 
   if (backing_store_->in_memory()) {
     return true;
@@ -4333,7 +4266,8 @@ bool BackingStore::Transaction::CollectBlobFilesToRemove() {
     if (!BlobEntryKey::FromObjectStoreDataKey(&key_piece, &blob_entry_key)) {
       NOTREACHED();
     }
-    DCHECK_EQ(database_id(), blob_entry_key.database_id());
+    CHECK_EQ(database_id(), blob_entry_key.database_id(),
+             base::NotFatalUntil::M159);
     std::string blob_entry_key_bytes = blob_entry_key.Encode();
     bool found;
     std::string blob_entry_value_bytes;
@@ -4366,7 +4300,7 @@ bool BackingStore::Transaction::CollectBlobFilesToRemove() {
 void BackingStore::Transaction::PartitionBlobsToRemove(
     BlobJournalType* inactive_blobs,
     BlobJournalType* active_blobs) const {
-  DCHECK(backing_store_);
+  CHECK(backing_store_, base::NotFatalUntil::M159);
 
   ActiveBlobRegistry* registry = backing_store_->active_blob_registry();
   for (const auto& iter : blobs_to_remove_) {
@@ -4390,8 +4324,8 @@ BackingStore::Transaction::PrepareCursor(std::unique_ptr<Cursor> cursor) {
 StatusOr<bool> BackingStore::Transaction::CommitPhaseOne(
     BlobWriteCallback callback,
     SerializeFsaCallback /*unused*/) {
-  DCHECK(transaction_.get());
-  DCHECK(backing_store_);
+  CHECK(transaction_.get(), base::NotFatalUntil::M159);
+  CHECK(backing_store_, base::NotFatalUntil::M159);
   TRACE_EVENT0("IndexedDB", "BackingStore::Transaction::CommitPhaseOne");
 
   Status s;
@@ -4403,8 +4337,9 @@ StatusOr<bool> BackingStore::Transaction::CommitPhaseOne(
     return base::unexpected(s);
   }
 
-  DCHECK(external_object_change_map_.empty() ||
-         KeyPrefix::IsValidDatabaseId(database_id()));
+  CHECK(external_object_change_map_.empty() ||
+            KeyPrefix::IsValidDatabaseId(database_id()),
+        base::NotFatalUntil::M159);
   if (!CollectBlobFilesToRemove()) {
     INTERNAL_WRITE_ERROR(TRANSACTION_COMMIT_METHOD);
     transaction_ = nullptr;
@@ -4417,10 +4352,10 @@ StatusOr<bool> BackingStore::Transaction::CommitPhaseOne(
 }
 
 Status BackingStore::Transaction::CommitPhaseTwo() {
-  DCHECK(backing_store_);
+  CHECK(backing_store_, base::NotFatalUntil::M159);
   TRACE_EVENT0("IndexedDB", "BackingStore::Transaction::CommitPhaseTwo");
 
-  DCHECK(committing_);
+  CHECK(committing_, base::NotFatalUntil::M159);
   committing_ = false;
 
   Status s;
@@ -4487,7 +4422,7 @@ Status BackingStore::Transaction::CommitPhaseTwo() {
     saved_recovery_journal = recovery_journal;
     BlobJournalType active_blobs;
     if (!blobs_to_remove_.empty()) {
-      DCHECK(!backing_store_->in_memory());
+      CHECK(!backing_store_->in_memory(), base::NotFatalUntil::M159);
       PartitionBlobsToRemove(&inactive_blobs, &active_blobs);
     }
     recovery_journal.insert(recovery_journal.end(), inactive_blobs.begin(),
@@ -4537,7 +4472,7 @@ Status BackingStore::Transaction::CommitPhaseTwo() {
     return Status::OK();
   }
 
-  DCHECK(!external_object_change_map_.empty());
+  CHECK(!external_object_change_map_.empty(), base::NotFatalUntil::M159);
 
   s = backing_store_->CleanUpBlobJournalEntries(inactive_blobs);
   if (!s.ok()) {
@@ -4555,7 +4490,7 @@ Status BackingStore::Transaction::CommitPhaseTwo() {
 }
 
 bool BackingStore::Transaction::WriteNewBlobs(BlobWriteCallback callback) {
-  DCHECK(backing_store_);
+  CHECK(backing_store_, base::NotFatalUntil::M159);
 
   if (backing_store_->in_memory()) {
     return false;
@@ -4603,7 +4538,7 @@ bool BackingStore::Transaction::WriteNewBlobs(BlobWriteCallback callback) {
           return;
         }
         auto& write_state = transaction->write_state_.value();
-        DCHECK(!write_state.on_complete.is_null());
+        CHECK(!write_state.on_complete.is_null(), base::NotFatalUntil::M159);
         if (result != storage::mojom::WriteBlobToFileResult::kSuccess) {
           auto on_complete = std::move(write_state.on_complete);
           transaction->write_state_.reset();
@@ -4657,7 +4592,8 @@ bool BackingStore::Transaction::WriteNewBlobs(BlobWriteCallback callback) {
                                 backing_store_->GetBlobFileName(
                                     database_id(), entry.blob_number()),
                                 BackingStore::ShouldSyncOnCommit(durability_),
-                                last_modified, write_result_callback);
+                                last_modified, entry.size(),
+                                write_result_callback);
           break;
         }
         case IndexedDBExternalObject::ObjectType::kFileSystemAccessHandle: {
@@ -4674,6 +4610,7 @@ bool BackingStore::Transaction::WriteNewBlobs(BlobWriteCallback callback) {
 
           backing_store_->bucket_context_->file_system_access_context()
               ->SerializeHandle(
+                  backing_store_->bucket_context_->bucket_info().storage_key,
                   std::move(token_clone),
                   base::BindOnce(
                       [](base::WeakPtr<Transaction> transaction,
@@ -4709,7 +4646,7 @@ bool BackingStore::Transaction::WriteNewBlobs(BlobWriteCallback callback) {
 }
 
 void BackingStore::Transaction::Rollback() {
-  DCHECK(backing_store_);
+  CHECK(backing_store_, base::NotFatalUntil::M159);
   TRACE_EVENT0("IndexedDB", "BackingStore::Transaction::Rollback");
 
   if (committing_) {
@@ -4770,7 +4707,7 @@ Status BackingStore::Transaction::PutExternalObjectsIfNeeded(
 void BackingStore::Transaction::PutExternalObjects(
     const std::string& object_store_data_key,
     std::vector<IndexedDBExternalObject>* external_objects) {
-  DCHECK(!object_store_data_key.empty());
+  CHECK(!object_store_data_key.empty(), base::NotFatalUntil::M159);
 
   auto it = external_object_change_map_.find(object_store_data_key);
   IndexedDBExternalObjectChangeRecord* record = nullptr;

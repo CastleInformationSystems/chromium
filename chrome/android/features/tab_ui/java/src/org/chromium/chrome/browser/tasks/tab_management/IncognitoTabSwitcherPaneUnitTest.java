@@ -11,8 +11,9 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
-import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.reset;
@@ -51,8 +52,6 @@ import org.chromium.base.test.util.Features.DisableFeatures;
 import org.chromium.base.test.util.HistogramWatcher;
 import org.chromium.chrome.browser.compositor.CompositorViewHolder;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
-import org.chromium.chrome.browser.hub.DisplayButtonData;
-import org.chromium.chrome.browser.hub.FullButtonData;
 import org.chromium.chrome.browser.hub.LoadHint;
 import org.chromium.chrome.browser.hub.PaneHubController;
 import org.chromium.chrome.browser.hub.PaneId;
@@ -64,8 +63,9 @@ import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tabmodel.IncognitoTabModel;
 import org.chromium.chrome.browser.tabmodel.IncognitoTabModelObserver;
 import org.chromium.chrome.browser.tabmodel.TabClosingSource;
-import org.chromium.chrome.browser.tabmodel.TabGroupModelFilter;
 import org.chromium.chrome.browser.tabmodel.TabModelObserver;
+import org.chromium.chrome.browser.ui.actions.button.DisplayButtonData;
+import org.chromium.chrome.browser.ui.actions.button.FullButtonData;
 import org.chromium.chrome.browser.ui.edge_to_edge.EdgeToEdgeController;
 import org.chromium.chrome.browser.user_education.UserEducationHelper;
 import org.chromium.components.sensitive_content.SensitiveContentFeatures;
@@ -90,8 +90,8 @@ public class IncognitoTabSwitcherPaneUnitTest {
     @Mock private IncognitoReauthController mIncognitoReauthController;
     @Mock private TabSwitcherPaneCoordinatorFactory mTabSwitcherPaneCoordinatorFactory;
     @Mock private TabSwitcherPaneCoordinator mTabSwitcherPaneCoordinator;
+    @Mock private TabSwitcherPaneCoordinator mNewTabSwitcherPaneCoordinator;
     @Mock private View.OnClickListener mNewTabButtonClickListener;
-    @Mock private TabGroupModelFilter mTabGroupModelFilter;
     @Mock private IncognitoTabModel mIncognitoTabModel;
     @Mock private PaneHubController mPaneHubController;
     @Mock private DoubleConsumer mOnAlphaChange;
@@ -145,9 +145,8 @@ public class IncognitoTabSwitcherPaneUnitTest {
                         any());
 
         mTabList = List.of(mock(Tab.class));
-        when(mTabGroupModelFilter.getRepresentativeTabList()).thenReturn(mTabList);
-        when(mTabGroupModelFilter.getTabModel()).thenReturn(mIncognitoTabModel);
-        when(mTabGroupModelFilter.isTabModelRestored()).thenReturn(true);
+        when(mIncognitoTabModel.getRepresentativeTabList()).thenReturn(mTabList);
+        when(mIncognitoTabModel.isTabStateInitialized()).thenReturn(true);
         when(mTabSwitcherPaneCoordinator.getIsRecyclerViewAnimatorRunning())
                 .thenReturn(mIsRecyclerViewAnimatorRunningSupplier);
         when(mTabSwitcherPaneCoordinator.getRecentlySwipedTabIdSupplier())
@@ -159,7 +158,7 @@ public class IncognitoTabSwitcherPaneUnitTest {
                 new IncognitoTabSwitcherPane(
                         mContext,
                         mTabSwitcherPaneCoordinatorFactory,
-                        () -> mTabGroupModelFilter,
+                        () -> mIncognitoTabModel,
                         mNewTabButtonClickListener,
                         mIncognitoReauthControllerSupplier,
                         mOnAlphaChange,
@@ -172,7 +171,9 @@ public class IncognitoTabSwitcherPaneUnitTest {
 
     @After
     public void tearDown() {
-        mIncognitoTabSwitcherPane.destroy();
+        if (mIncognitoTabSwitcherPane != null) {
+            mIncognitoTabSwitcherPane.destroy();
+        }
         verify(mTabSwitcherPaneCoordinator, times(mTimesCreated)).destroy();
 
         var incognitoTabModelObservers = mIncognitoTabModelObserverCaptor.getAllValues();
@@ -337,9 +338,36 @@ public class IncognitoTabSwitcherPaneUnitTest {
     }
 
     @Test
+    public void testLoadHintPreview_inactiveModel_showsTabs() {
+        when(mIncognitoTabModel.isActiveModel()).thenReturn(false);
+
+        mIncognitoTabSwitcherPane.notifyLoadHint(LoadHint.PREVIEW);
+
+        TabSwitcherPaneCoordinator coordinator =
+                mIncognitoTabSwitcherPane.getTabSwitcherPaneCoordinator();
+        verify(coordinator).showPreviewTabs(mTabList);
+        verify(coordinator, never()).requestAccessibilityFocusOnCurrentTab();
+    }
+
+    @Test
+    public void testLoadHintPreview_reauthPending_showsNoTabs() {
+        mIncognitoReauthControllerSupplier.set(mIncognitoReauthController);
+        RobolectricUtil.runAllBackgroundAndUi();
+        when(mIncognitoReauthController.isIncognitoReauthPending()).thenReturn(true);
+        when(mIncognitoReauthController.isReauthPageShowing()).thenReturn(true);
+
+        mIncognitoTabSwitcherPane.notifyLoadHint(LoadHint.PREVIEW);
+
+        TabSwitcherPaneCoordinator coordinator =
+                mIncognitoTabSwitcherPane.getTabSwitcherPaneCoordinator();
+        verify(coordinator).showPreviewTabs(null);
+        assertTrue(mIncognitoTabSwitcherPane.getHubSearchEnabledStateSupplier().get());
+    }
+
+    @Test
     public void testLoadHintColdHot_TabStateNotInitialized() {
         when(mIncognitoTabModel.isActiveModel()).thenReturn(true);
-        when(mTabGroupModelFilter.isTabModelRestored()).thenReturn(false);
+        when(mIncognitoTabModel.isTabStateInitialized()).thenReturn(false);
 
         mIncognitoTabSwitcherPane.notifyLoadHint(LoadHint.COLD);
         RobolectricUtil.runAllBackgroundAndUiIncludingDelayed();
@@ -354,7 +382,7 @@ public class IncognitoTabSwitcherPaneUnitTest {
         verify(coordinator).setInitialScrollIndexOffset();
         verify(coordinator).requestAccessibilityFocusOnCurrentTab();
 
-        when(mTabGroupModelFilter.isTabModelRestored()).thenReturn(true);
+        when(mIncognitoTabModel.isTabStateInitialized()).thenReturn(true);
         var watcher =
                 HistogramWatcher.newSingleRecordWatcher(
                         "Android.GridTabSwitcher.TimeToTabStateInitializedFromShown");
@@ -431,6 +459,118 @@ public class IncognitoTabSwitcherPaneUnitTest {
 
         verify(mPaneHubController).focusPane(PaneId.TAB_SWITCHER);
         assertNull(mIncognitoTabSwitcherPane.getTabSwitcherPaneCoordinator());
+    }
+
+    private void setupAndTriggerCleanUpIsPosted() {
+        mIncognitoTabSwitcherPane.createTabSwitcherPaneCoordinator();
+        assertNotNull(mIncognitoTabSwitcherPane.getTabSwitcherPaneCoordinator());
+        mIncognitoTabSwitcherPane.setPaneHubController(mPaneHubController);
+
+        when(mIncognitoTabModel.getCount()).thenReturn(1);
+        mIncognitoTabSwitcherPane.initWithNative();
+        verify(mIncognitoTabModel).addIncognitoObserver(mIncognitoTabModelObserverCaptor.capture());
+        IncognitoTabModelObserver observer = mIncognitoTabModelObserverCaptor.getValue();
+
+        when(mIncognitoTabModel.getCount()).thenReturn(0);
+        observer.didBecomeEmpty();
+
+        mIsRecyclerViewAnimatorRunningSupplier.set(true);
+        mIsRecyclerViewAnimatorRunningSupplier.set(false);
+
+        // Cleanup should not have happened yet, as it's posted.
+        verify(mTabSwitcherPaneCoordinator, never()).destroy();
+        assertNotNull(mIncognitoTabSwitcherPane.getReferenceButtonDataSupplier().get());
+        verify(mPaneHubController, never()).focusPane(PaneId.TAB_SWITCHER);
+    }
+
+    @Test
+    public void testCleanUpIsPosted() {
+        setupAndTriggerCleanUpIsPosted();
+        assertNotNull(mIncognitoTabSwitcherPane.getTabSwitcherPaneCoordinator());
+
+        // Now idle the looper so the posted task runs.
+        RobolectricUtil.runAllBackgroundAndUi();
+
+        verify(mPaneHubController).focusPane(PaneId.TAB_SWITCHER);
+        assertNull(mIncognitoTabSwitcherPane.getTabSwitcherPaneCoordinator());
+        assertNull(mIncognitoTabSwitcherPane.getReferenceButtonDataSupplier().get());
+    }
+
+    @Test
+    public void testCleanUpIsPosted_CanceledOnNotEmpty() {
+        setupAndTriggerCleanUpIsPosted();
+
+        // The model is no longer empty before the posted task runs.
+        when(mIncognitoTabModel.getCount()).thenReturn(1);
+
+        // Now idle the looper so the posted task runs.
+        RobolectricUtil.runAllBackgroundAndUi();
+
+        // focusPane should NOT be called because the cleanup was canceled.
+        verify(mPaneHubController, never()).focusPane(PaneId.TAB_SWITCHER);
+        assertNotNull(mIncognitoTabSwitcherPane.getReferenceButtonDataSupplier().get());
+    }
+
+    @Test
+    public void testCleanUpIsPosted_CanceledOnNewCoordinator() {
+        setupAndTriggerCleanUpIsPosted();
+
+        // Recreate the coordinator (e.g. user opens incognito again quickly).
+        when(mIncognitoTabModel.getCount()).thenReturn(0);
+
+        mIncognitoTabSwitcherPane.destroyTabSwitcherPaneCoordinator();
+
+        doReturn(mNewTabSwitcherPaneCoordinator)
+                .when(mTabSwitcherPaneCoordinatorFactory)
+                .create(
+                        any(),
+                        any(),
+                        any(),
+                        any(),
+                        any(),
+                        anyBoolean(),
+                        any(),
+                        any(),
+                        any(),
+                        any());
+
+        mIncognitoTabSwitcherPane.createTabSwitcherPaneCoordinator();
+
+        // Now idle the looper so the posted task runs.
+        RobolectricUtil.runAllBackgroundAndUi();
+
+        // focusPane should NOT be called because the coordinator changed.
+        verify(mPaneHubController, never()).focusPane(PaneId.TAB_SWITCHER);
+    }
+
+    @Test
+    public void testCleanUpIsPosted_NoFocusPaneWhenControllerUnset() {
+        setupAndTriggerCleanUpIsPosted();
+
+        // Pane controller is unset.
+        mIncognitoTabSwitcherPane.setPaneHubController(null);
+
+        RobolectricUtil.runAllBackgroundAndUi();
+
+        // focusPane should NOT be called.
+        verify(mPaneHubController, never()).focusPane(PaneId.TAB_SWITCHER);
+        // But the cleanup still ran.
+        assertNull(mIncognitoTabSwitcherPane.getTabSwitcherPaneCoordinator());
+        assertNull(mIncognitoTabSwitcherPane.getReferenceButtonDataSupplier().get());
+    }
+
+    @Test
+    public void testCleanUpIsPosted_CanceledOnDestroy() {
+        setupAndTriggerCleanUpIsPosted();
+
+        // Destroy the pane before the posted task runs.
+        mIncognitoTabSwitcherPane.destroy();
+        mIncognitoTabSwitcherPane = null;
+
+        RobolectricUtil.runAllBackgroundAndUi();
+
+        // focusPane should NOT be called.
+        verify(mPaneHubController, never()).focusPane(PaneId.TAB_SWITCHER);
     }
 
     @Test
@@ -513,12 +653,18 @@ public class IncognitoTabSwitcherPaneUnitTest {
                 R.drawable.new_tab_icon,
                 shadowOf(buttonData.resolveIcon(mContext)).getCreatedFromResId());
         if (!enabled) {
-            assertNull(buttonData.getOnPressRunnable());
+            assertFalse(buttonData.canPress());
         } else {
-            assertNotNull(buttonData.getOnPressRunnable());
+            assertTrue(buttonData.canPress());
             reset(mNewTabButtonClickListener);
-            buttonData.getOnPressRunnable().run();
-            verify(mNewTabButtonClickListener).onClick(isNull());
+            View view = new View(mContext);
+            buttonData.onPress(view);
+            verify(mNewTabButtonClickListener).onClick(view);
+            TabSwitcherPaneCoordinator coordinator =
+                    mIncognitoTabSwitcherPane.getTabSwitcherPaneCoordinator();
+            if (coordinator != null) {
+                verify(coordinator, atLeastOnce()).prepareHiding();
+            }
         }
     }
 
@@ -529,6 +675,7 @@ public class IncognitoTabSwitcherPaneUnitTest {
 
         IncognitoTabModelObserver observer = mIncognitoTabModelObserverCaptor.getValue();
 
+        when(mIncognitoTabModel.getCount()).thenReturn(0);
         observer.didBecomeEmpty();
         mIsRecyclerViewAnimatorRunningSupplier.set(true);
         mIsRecyclerViewAnimatorRunningSupplier.set(false);
@@ -539,6 +686,7 @@ public class IncognitoTabSwitcherPaneUnitTest {
         assertNull(mIncognitoTabSwitcherPane.getTabSwitcherPaneCoordinator());
 
         // TODO(crbug.com/40946413): These resources need to be updated.
+        when(mIncognitoTabModel.getCount()).thenReturn(1);
         observer.wasFirstTabCreated();
         DisplayButtonData buttonData =
                 mIncognitoTabSwitcherPane.getReferenceButtonDataSupplier().get();
@@ -551,6 +699,7 @@ public class IncognitoTabSwitcherPaneUnitTest {
         assertNotNull(buttonData.resolveIcon(mContext));
 
         mIncognitoTabSwitcherPane.createTabSwitcherPaneCoordinator();
+        when(mIncognitoTabModel.getCount()).thenReturn(0);
         observer.didBecomeEmpty();
         mIsRecyclerViewAnimatorRunningSupplier.set(true);
         mIsRecyclerViewAnimatorRunningSupplier.set(false);

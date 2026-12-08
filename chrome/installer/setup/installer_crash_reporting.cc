@@ -8,6 +8,7 @@
 #include <memory>
 #include <vector>
 
+#include "base/base_paths.h"
 #include "base/command_line.h"
 #include "base/debug/leak_annotations.h"
 #include "base/files/file_path.h"
@@ -22,6 +23,8 @@
 #include "chrome/installer/setup/installer_crash_reporter_client.h"
 #include "chrome/installer/setup/installer_state.h"
 #include "chrome/installer/util/logging_installer.h"
+#include "chrome/updater/updater_scope.h"
+#include "chrome/updater/util/path_util.h"
 #include "components/crash/core/app/crashpad.h"
 #include "components/crash/core/common/crash_key.h"
 #include "components/crash/core/common/crash_keys.h"
@@ -57,8 +60,9 @@ bool GetSystemTemp(base::FilePath* temp) {
       KEY_READ);
   std::wstring temp_wstring;  // presubmit: allow wstring
   bool success = reg_key.ReadValue(L"TEMP", &temp_wstring) == ERROR_SUCCESS;
-  if (success)
+  if (success) {
     *temp = base::FilePath(temp_wstring);  // presubmit: allow wstring
+  }
   return success;
 }
 
@@ -91,9 +95,22 @@ void ConfigureCrashReporting(const InitialPreferences& initial_prefs,
     }
   }
 
+  std::vector<base::FilePath> attachments;
+  attachments.push_back(GetLogFilePath(initial_prefs));
+  const updater::UpdaterScope updater_scope =
+      installer_state.system_install() ? updater::UpdaterScope::kSystem
+                                       : updater::UpdaterScope::kUser;
+  if (auto path = updater::GetLogFilePath(updater_scope);
+      path.has_value() && !path->empty()) {
+    attachments.push_back(*std::move(path));
+  }
+  if (auto path = updater::GetHistoryLogFilePath(updater_scope);
+      path.has_value() && !path->empty()) {
+    attachments.push_back(*std::move(path));
+  }
+
   crash_reporter::InitializeCrashpadWithEmbeddedHandler(
-      true, "Chrome Installer", "", base::FilePath(),
-      {GetLogFilePath(initial_prefs)});
+      true, "Chrome Installer", "", base::FilePath(), attachments);
 }
 
 void SetInitialCrashKeys(const InstallerState& state) {
@@ -108,8 +125,9 @@ void SetInitialCrashKeys(const InstallerState& state) {
   // This is a Windows registry key, which maxes out at 255 chars.
   static CrashKeyString<256> state_crash_key("state-key");
   const std::wstring state_key = state.state_key();
-  if (!state_key.empty())
+  if (!state_key.empty()) {
     state_crash_key.Set(base::WideToUTF8(state_key));
+  }
 
   // Set crash keys containing the registry values used to determine Chrome's
   // update channel at process startup; see https://crbug.com/41235563.
@@ -128,10 +146,11 @@ void SetCrashKeysFromCommandLine(const base::CommandLine& command_line) {
 
 void SetCurrentVersionCrashKey(const base::Version& current_version) {
   static crash_reporter::CrashKeyString<32> version_key("current-version");
-  if (current_version.IsValid())
+  if (current_version.IsValid()) {
     version_key.Set(current_version.GetString());
-  else
+  } else {
     version_key.Clear();
+  }
 }
 
 }  // namespace installer

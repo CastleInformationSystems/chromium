@@ -5,6 +5,7 @@
 #include "components/web_package/test_support/signed_web_bundles/web_bundle_signer.h"
 
 #include <limits>
+#include <utility>
 #include <variant>
 
 #include "base/check_is_test.h"
@@ -67,6 +68,16 @@ cbor::Value CreateSignatureStackEntryAttributes(
                    IntegritySignatureErrorForTesting::
                        kWrongSignatureStackEntryAttributeNameLength)) {
       attributes.emplace("ed25519", public_key_bytes);
+    } else if (errors_for_testing.Has(
+                   IntegritySignatureErrorForTesting::
+                       kSignatureStackEntryUnsupportedArrayAttribute)) {
+      attributes.emplace(kEd25519PublicKeyAttributeName,
+                         cbor::Value::ArrayValue());
+    } else if (errors_for_testing.Has(
+                   IntegritySignatureErrorForTesting::
+                       kSignatureStackEntryUnsupportedMapAttribute)) {
+      attributes.emplace(kEcdsaP256PublicKeyAttributeName,
+                         cbor::Value::MapValue());
     } else {
       attributes.emplace(
           std::visit(absl::Overload{[](const Ed25519PublicKey&) {
@@ -99,18 +110,7 @@ cbor::Value CreateSignatureStackEntryAttributes(
     attributes.emplace("kNegativeInt", std::numeric_limits<int64_t>::min());
   }
 
-  if (errors_for_testing.Has(
-          IntegritySignatureErrorForTesting::
-              kSignatureStackEntryUnsupportedArrayAttribute)) {
-    attributes.emplace("kArrayUnsupported", cbor::Value::ArrayValue());
-  }
-
-  if (errors_for_testing.Has(IntegritySignatureErrorForTesting::
-                                 kSignatureStackEntryUnsupportedMapAttribute)) {
-    attributes.emplace("kMapUnsupported", cbor::Value::MapValue());
-  }
-
-  return cbor::Value(attributes);
+  return cbor::Value(std::move(attributes));
 }
 
 cbor::Value CreateSignatureStackEntry(
@@ -132,7 +132,7 @@ cbor::Value CreateSignatureStackEntry(
     entry.emplace_back("foo");
   }
 
-  return cbor::Value(entry);
+  return cbor::Value(std::move(entry));
 }
 
 cbor::Value CreateIntegrityBlock(
@@ -175,7 +175,7 @@ cbor::Value CreateIntegrityBlock(
     integrity_block.emplace_back(signature_stack);
   }
 
-  return cbor::Value(integrity_block);
+  return cbor::Value(std::move(integrity_block));
 }
 
 cbor::Value CreateIntegrityBlockForBundle(

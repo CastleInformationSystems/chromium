@@ -8,16 +8,26 @@
 #include <stdint.h>
 
 #include <array>
+#include <string>
+#include <utility>
 
 #include "base/containers/enum_set.h"
-#include "base/containers/flat_map.h"
 #include "ui/display/types/display_types_export.h"
-#include "ui/gfx/geometry/size_conversions.h"
+#include "ui/gfx/geometry/size.h"
 
 namespace display {
 
 // 1 inch in mm.
 constexpr float kInchInMm = 25.4f;
+
+// Minimum display size in DIP for landscape and portrait orientations.
+inline constexpr gfx::Size kMinLandscapeDisplaySize{320, 200};
+inline constexpr gfx::Size kMinPortraitDisplaySize{200, 320};
+
+constexpr gfx::Size GetMinimumDisplaySize(const gfx::Size& size) {
+  return size.width() >= size.height() ? kMinLandscapeDisplaySize
+                                       : kMinPortraitDisplaySize;
+}
 
 // Display ID that represents an invalid display. Often used as a default value
 // before display IDs are known.
@@ -25,7 +35,7 @@ constexpr int64_t kInvalidDisplayId = -1;
 
 // Display ID that represents a valid display to be used when there's no actual
 // display connected.
-constexpr int64_t kDefaultDisplayId = 0xFF;
+constexpr int64_t kDefaultDisplayId = -2;
 
 // Display ID for a virtual display assigned to a unified desktop.
 constexpr int64_t kUnifiedDisplayId = -10;
@@ -154,8 +164,7 @@ enum class ModesetFlag {
 };
 
 // A bitmask of flags as defined in display::ModesetFlag.
-using ModesetFlags =
-    base::EnumSet<ModesetFlag, ModesetFlag::kMinValue, ModesetFlag::kMaxValue>;
+using ModesetFlags = base::EnumSet<ModesetFlag>;
 
 // Enum of possible states for variable refresh rates pertaining to a display.
 enum class VariableRefreshRateState {
@@ -332,12 +341,6 @@ inline constexpr DisplayData oled_display_configs[] = {
     {15.6f,  kFHD,       1.25,       {1536, 864}, false,     kExact},
     // clang-format on
 };
-
-// A map of DRM formats and modifiers that are supported by the hardware planes
-// of the display.
-// See third_party/libdrm/src/include/drm/drm_fourcc.h for the canonical list of
-// formats and modifiers
-using DrmFormatsAndModifiers = base::flat_map<uint32_t, std::vector<uint64_t>>;
 
 // Converts the display connection type from enum to string.
 DISPLAY_TYPES_EXPORT std::string DisplayConnectionTypeString(

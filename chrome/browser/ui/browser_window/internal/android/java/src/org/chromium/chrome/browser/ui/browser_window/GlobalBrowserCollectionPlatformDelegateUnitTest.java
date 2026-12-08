@@ -7,8 +7,11 @@ package org.chromium.chrome.browser.ui.browser_window;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.Mockito.inOrder;
+import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 import static org.chromium.chrome.browser.ui.browser_window.ChromeAndroidTaskUnitTestSupport.FAKE_NATIVE_ANDROID_BROWSER_WINDOW_PTR;
 
@@ -20,13 +23,14 @@ import org.junit.runner.RunWith;
 import org.mockito.Mock;
 import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
-import org.robolectric.annotation.Config;
 
 import org.chromium.base.test.BaseRobolectricTestRunner;
+import org.chromium.chrome.browser.profiles.Profile;
+import org.chromium.chrome.browser.ui.browser_window.AndroidBrowserWindowObserver.AndroidBrowserWindowInfo;
+import org.chromium.ui.base.ActivityWindowAndroid;
 
 /** Unit tests for {@link GlobalBrowserCollectionPlatformDelegate}. */
 @RunWith(BaseRobolectricTestRunner.class)
-@Config(manifest = Config.NONE)
 public class GlobalBrowserCollectionPlatformDelegateUnitTest {
     private static final long DELEGATE_PTR = 78787878L;
 
@@ -73,7 +77,29 @@ public class GlobalBrowserCollectionPlatformDelegateUnitTest {
                 new GlobalBrowserCollectionPlatformDelegate(DELEGATE_PTR);
 
         verify(mNativeMock).onBrowserCreated(DELEGATE_PTR, FAKE_NATIVE_ANDROID_BROWSER_WINDOW_PTR);
+        verify(mNativeMock, never()).onBrowserActivated(anyLong(), anyLong());
         assertTrue(chromeAndroidTask.hasAndroidBrowserWindowObserver(delegate));
+
+        delegate.destroy();
+    }
+
+    @Test
+    public void testExistingTaskWithActiveWindow() {
+        int taskId = 1;
+        var activityScopedObjects =
+                ChromeAndroidTaskUnitTestSupport.createMockActivityScopedObjects(taskId);
+        when(activityScopedObjects.mActivityWindowAndroid.isTopResumedActivity()).thenReturn(true);
+        mTaskTracker.obtainTask(
+                BrowserWindowType.NORMAL, activityScopedObjects, /* pendingId= */ null);
+
+        GlobalBrowserCollectionPlatformDelegate delegate =
+                new GlobalBrowserCollectionPlatformDelegate(DELEGATE_PTR);
+
+        var inOrder = inOrder(mNativeMock);
+        inOrder.verify(mNativeMock)
+                .onBrowserCreated(DELEGATE_PTR, FAKE_NATIVE_ANDROID_BROWSER_WINDOW_PTR);
+        inOrder.verify(mNativeMock)
+                .onBrowserActivated(DELEGATE_PTR, FAKE_NATIVE_ANDROID_BROWSER_WINDOW_PTR);
 
         delegate.destroy();
     }
@@ -105,11 +131,16 @@ public class GlobalBrowserCollectionPlatformDelegateUnitTest {
     public void testBrowserWindowAddedAndRemoved() {
         GlobalBrowserCollectionPlatformDelegate delegate =
                 new GlobalBrowserCollectionPlatformDelegate(DELEGATE_PTR);
+        var info =
+                new AndroidBrowserWindowInfo(
+                        FAKE_NATIVE_ANDROID_BROWSER_WINDOW_PTR,
+                        mock(Profile.class),
+                        mock(ActivityWindowAndroid.class));
 
-        delegate.onBrowserWindowAdded(FAKE_NATIVE_ANDROID_BROWSER_WINDOW_PTR);
+        delegate.onBrowserWindowAdded(info);
         verify(mNativeMock).onBrowserCreated(DELEGATE_PTR, FAKE_NATIVE_ANDROID_BROWSER_WINDOW_PTR);
 
-        delegate.onBrowserWindowRemoved(FAKE_NATIVE_ANDROID_BROWSER_WINDOW_PTR);
+        delegate.onBrowserWindowRemoved(info);
         verify(mNativeMock).onBrowserClosed(DELEGATE_PTR, FAKE_NATIVE_ANDROID_BROWSER_WINDOW_PTR);
 
         delegate.destroy();
@@ -121,8 +152,13 @@ public class GlobalBrowserCollectionPlatformDelegateUnitTest {
                 new GlobalBrowserCollectionPlatformDelegate(DELEGATE_PTR);
         delegate.destroy();
 
-        delegate.onBrowserWindowAdded(FAKE_NATIVE_ANDROID_BROWSER_WINDOW_PTR);
-        delegate.onBrowserWindowRemoved(FAKE_NATIVE_ANDROID_BROWSER_WINDOW_PTR);
+        var info =
+                new AndroidBrowserWindowInfo(
+                        FAKE_NATIVE_ANDROID_BROWSER_WINDOW_PTR,
+                        mock(Profile.class),
+                        mock(ActivityWindowAndroid.class));
+        delegate.onBrowserWindowAdded(info);
+        delegate.onBrowserWindowRemoved(info);
         verify(mNativeMock, never())
                 .onBrowserCreated(DELEGATE_PTR, FAKE_NATIVE_ANDROID_BROWSER_WINDOW_PTR);
         verify(mNativeMock, never())

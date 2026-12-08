@@ -17,6 +17,7 @@
 #include "chrome/browser/ui/views/omnibox/omnibox_popup_view_views.h"
 #include "chrome/browser/ui/views/omnibox/omnibox_view_views.h"
 #include "chrome/browser/ui/views/toolbar/toolbar_view.h"
+#include "chrome/common/chrome_features.h"
 #include "chrome/test/base/in_process_browser_test.h"
 #include "components/omnibox/browser/omnibox_triggered_feature_service.h"
 #include "components/omnibox/common/omnibox_features.h"
@@ -45,6 +46,8 @@ class OmniboxPopupViewViewsTest : public InProcessBrowserTest {
     test::ThemeServiceChangedWaiter waiter_;
   };
 
+  void SetUpOnMainThread() override;
+
   views::Widget* CreatePopupForTestQuery();
   views::Widget* GetPopupWidget() { return popup_view()->GetWidget(); }
   OmniboxHeaderView* GetHeaderViewAt(int index) {
@@ -68,28 +71,32 @@ class OmniboxPopupViewViewsTest : public InProcessBrowserTest {
   OmniboxEditModel* edit_model() { return controller()->edit_model(); }
   OmniboxPopupViewViews* popup_view() {
     return static_cast<OmniboxPopupViewViews*>(
-        location_bar()->GetOmniboxPopupViewForTesting());
+        location_bar()->GetOmniboxPopupView());
   }
 
-  SkColor GetSelectedColor(Browser* browser) {
+  base::WeakPtr<OmniboxPopupViewViews> GetMetricsWeakPtr() {
+    return popup_view()->metrics_weak_factory_.GetWeakPtr();
+  }
+
+  SkColor GetSelectedColor(BrowserWindowInterface* browser) {
     return BrowserView::GetBrowserViewForBrowser(browser)
         ->GetColorProvider()
         ->GetColor(kColorOmniboxResultsBackgroundSelected);
   }
 
-  SkColor GetNormalColor(Browser* browser) {
+  SkColor GetNormalColor(BrowserWindowInterface* browser) {
     return BrowserView::GetBrowserViewForBrowser(browser)
         ->GetColorProvider()
         ->GetColor(kColorOmniboxResultsBackground);
   }
 
   void SetIsGrayscale(bool is_grayscale) {
-    ThemeServiceFactory::GetForProfile(browser()->profile())
+    ThemeServiceFactory::GetForProfile(browser()->GetProfile())
         ->SetIsGrayscale(is_grayscale);
   }
 
   void SetUseDeviceTheme(bool use_device_theme) {
-    ThemeServiceFactory::GetForProfile(browser()->profile())
+    ThemeServiceFactory::GetForProfile(browser()->GetProfile())
         ->UseDeviceTheme(use_device_theme);
   }
 
@@ -104,9 +111,10 @@ class OmniboxPopupViewViewsTest : public InProcessBrowserTest {
   }
 
  private:
-  base::test::ScopedFeatureList jatter_feature_list_;  // JATTER(omnibox-ask)
   ui::MockOsSettingsProvider os_settings_provider_;
   OmniboxTriggeredFeatureService triggered_feature_service_;
+  base::test::ScopedFeatureList feature_list_;
+  base::test::ScopedFeatureList jatter_feature_list_;  // JATTER(omnibox-ask)
 };
 
 class OmniboxPopupSuggestionGroupHeadersTest

@@ -17,14 +17,20 @@
 #include "base/test/test_future.h"
 #include "base/time/time.h"
 #include "base/values.h"
+#include "chrome/browser/actor/actor_keyed_service.h"
 #include "chrome/browser/actor/actor_metrics.h"
 #include "chrome/browser/actor/actor_task.h"
 #include "chrome/browser/actor/actor_test_util.h"
 #include "chrome/browser/actor/tools/tool_request.h"
 #include "chrome/browser/actor/tools/tools_test_util.h"
+#include "chrome/browser/glic/public/features.h"
+#include "chrome/browser/profiles/profile.h"
 #include "chrome/common/actor.mojom.h"
 #include "chrome/common/chrome_features.h"
 #include "chrome/common/chrome_render_frame.mojom.h"
+#include "components/actor/core/actor_features.h"
+#include "components/actor/public/mojom/actor_types.mojom.h"
+#include "components/enterprise/connectors/core/features.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/test/browser_test.h"
 #include "content/public/test/browser_test_utils.h"
@@ -51,7 +57,7 @@ class ActorPageToolBrowserTest : public ActorToolsTest {
  public:
   void SetUpOnMainThread() override {
     ActorToolsTest::SetUpOnMainThread();
-    ASSERT_TRUE(embedded_test_server()->Start());
+    ASSERT_TRUE(embedded_https_test_server().Start());
   }
 };
 
@@ -76,7 +82,8 @@ class ActorPageToolMagicCursorTest : public ActorPageToolBrowserTest,
 };
 
 IN_PROC_BROWSER_TEST_P(ActorPageToolMagicCursorTest, RemovedElement) {
-  const GURL url = embedded_test_server()->GetURL("/actor/link.html");
+  const GURL url =
+      embedded_https_test_server().GetURL("example.com", "/actor/link.html");
   ASSERT_TRUE(content::NavigateToURL(web_contents(), url));
 
   std::optional<int> input_id = GetDOMNodeId(*main_frame(), "#link");
@@ -115,9 +122,9 @@ class ActorPageToolTimeoutBrowserTest : public ActorPageToolBrowserTest {
   ActorPageToolTimeoutBrowserTest() {
     feature_list_.InitWithFeaturesAndParameters(
         /*enabled_features=*/
-        {{features::kGlicActor,
-          {{"glic-actor-page-tool-timeout", "2s"},
-           {features::kGlicActorPolicyControlExemption.name, "true"}}},
+        {{features::kGlicActor, {}},
+         {features::kGlicActorPolicyControlExemption, {}},
+         {kActorPageToolTimeout, {{kActorPageToolTimeoutParam.name, "2s"}}},
          {features::kGlicActorIncrementalTyping,
           {{"glic-actor-long-text-paste-threshold", "1000000000"},
            {"glic-actor-incremental-typing-long-text-threshold",
@@ -138,7 +145,8 @@ class ActorPageToolTimeoutBrowserTest : public ActorPageToolBrowserTest {
 #define MAYBE_Timeout Timeout
 #endif
 IN_PROC_BROWSER_TEST_F(ActorPageToolTimeoutBrowserTest, MAYBE_Timeout) {
-  const GURL url = embedded_test_server()->GetURL("/actor/cancel_typing.html");
+  const GURL url = embedded_https_test_server().GetURL(
+      "example.com", "/actor/cancel_typing.html");
   ASSERT_TRUE(content::NavigateToURL(web_contents(), url));
 
   // Create a very long string (512KB) to type. This should take much longer
@@ -178,12 +186,14 @@ class ActorPageToolLongClickDelayBrowserTest
     std::vector<base::test::FeatureRefAndParams> enabled_features_and_params;
     std::vector<base::test::FeatureRef> disabled_features;
 
+    enabled_features_and_params.push_back({features::kGlicActor, {}});
     enabled_features_and_params.push_back(
-        {features::kGlicActor,
-         // Delay holding the mouse down before mouse up.
-         {{"glic-actor-click-delay", "2d"},
-          {"glic-actor-page-tool-timeout", "2d"},
-          {features::kGlicActorPolicyControlExemption.name, "true"}}});
+        {features::kGlicActorPolicyControlExemption, {}});
+    // Delay holding the mouse down before mouse up.
+    enabled_features_and_params.push_back(
+        {kActorClickDelay, {{kActorClickDelayParam.name, "2d"}}});
+    enabled_features_and_params.push_back(
+        {kActorPageToolTimeout, {{kActorPageToolTimeoutParam.name, "2d"}}});
 
     if (GetParam()) {
       enabled_features_and_params.push_back(
@@ -203,7 +213,8 @@ class ActorPageToolLongClickDelayBrowserTest
 // Click, then pause after mouse down. The click gets canceled, and the mouse
 // button is lifted.
 IN_PROC_BROWSER_TEST_P(ActorPageToolLongClickDelayBrowserTest, CancelClick) {
-  const GURL url = embedded_test_server()->GetURL("/actor/cancel_click.html");
+  const GURL url = embedded_https_test_server().GetURL(
+      "example.com", "/actor/cancel_click.html");
   ASSERT_TRUE(content::NavigateToURL(web_contents(), url));
 
   std::optional<int> button_id = GetDOMNodeId(*main_frame(), "#clickable");
@@ -219,6 +230,10 @@ IN_PROC_BROWSER_TEST_P(ActorPageToolLongClickDelayBrowserTest, CancelClick) {
     EXPECT_TRUE(content::ExecJs(main_frame(), R"(
       window.mousedownPromise = new Promise(resolve => {
         document.getElementById('clickable').addEventListener('mousedown',
+                                                              resolve);
+      });
+      window.clickPromise = new Promise(resolve => {
+        document.getElementById('clickable').addEventListener('click',
                                                               resolve);
       });)",
                                 content::EXECUTE_SCRIPT_NO_RESOLVE_PROMISES));
@@ -236,6 +251,10 @@ IN_PROC_BROWSER_TEST_P(ActorPageToolLongClickDelayBrowserTest, CancelClick) {
 
     ExpectErrorResult(result_for_cancel, mojom::ActionResultCode::kTaskPaused);
     FlushChromeRenderFrameForTesting(*main_frame());
+
+    // Wait for the simulated mouseup and click events to be dispatched to and
+    // processed by the renderer before checking the event log.
+    EXPECT_TRUE(content::ExecJs(main_frame(), "window.clickPromise"));
 
     const content::EvalJsResult eval_result =
         content::EvalJs(main_frame(), "event_log.join(',')");
@@ -262,10 +281,8 @@ class ActorPageToolLongMouseMoveDelayBrowserTest
  public:
   ActorPageToolLongMouseMoveDelayBrowserTest() {
     feature_list_.InitWithFeaturesAndParameters(
-        /*enabled_features=*/{{features::kGlicActor,
-                               {{features::kGlicActorPolicyControlExemption
-                                     .name,
-                                 "true"}}},
+        /*enabled_features=*/{{features::kGlicActor, {}},
+                              {features::kGlicActorPolicyControlExemption, {}},
                               {features::kGlicActorMoveBeforeClick,
                                // Delay after mouse move to target and before
                                // mouse down.
@@ -281,7 +298,8 @@ class ActorPageToolLongMouseMoveDelayBrowserTest
 // mouse down or up.
 IN_PROC_BROWSER_TEST_F(ActorPageToolLongMouseMoveDelayBrowserTest,
                        CancelDuringMouseMove) {
-  const GURL url = embedded_test_server()->GetURL("/actor/cancel_click.html");
+  const GURL url = embedded_https_test_server().GetURL(
+      "example.com", "/actor/cancel_click.html");
   ASSERT_TRUE(content::NavigateToURL(web_contents(), url));
 
   std::optional<int> button_id = GetDOMNodeId(*main_frame(), "#clickable");
@@ -325,9 +343,9 @@ class ActorPageToolLongKeyDownDelayBrowserTest
         /*enabled_features=*/
         {{features::kGlicActor,
           // Delay holding down the keyboard key.
-          {{"glic-actor-incremental-typing-key-down-duration", "2d"},
-           {"glic-actor-page-tool-timeout", "2d"},
-           {features::kGlicActorPolicyControlExemption.name, "true"}}}},
+          {{"glic-actor-incremental-typing-key-down-duration", "2d"}}},
+         {features::kGlicActorPolicyControlExemption, {}},
+         {kActorPageToolTimeout, {{kActorPageToolTimeoutParam.name, "2d"}}}},
         /*disabled_features=*/{});
   }
 
@@ -338,7 +356,8 @@ class ActorPageToolLongKeyDownDelayBrowserTest
 // Hold down a keyboard key, then pause. The key press gets canceled, and the
 // key is lifted.
 IN_PROC_BROWSER_TEST_F(ActorPageToolLongKeyDownDelayBrowserTest, CancelTyping) {
-  const GURL url = embedded_test_server()->GetURL("/actor/cancel_typing.html");
+  const GURL url = embedded_https_test_server().GetURL(
+      "example.com", "/actor/cancel_typing.html");
   ASSERT_TRUE(content::NavigateToURL(web_contents(), url));
 
   std::optional<int> input_id = GetDOMNodeId(*main_frame(), "#input");
@@ -391,7 +410,8 @@ class ActorPageToolMagicCursorRendererResolvedTest
 
 IN_PROC_BROWSER_TEST_F(ActorPageToolMagicCursorRendererResolvedTest,
                        RecordsMatchOnSuccess) {
-  const GURL url = embedded_test_server()->GetURL("/actor/link.html");
+  const GURL url =
+      embedded_https_test_server().GetURL("example.com", "/actor/link.html");
   ASSERT_TRUE(content::NavigateToURL(web_contents(), url));
 
   std::optional<int> input_id = GetDOMNodeId(*main_frame(), "#link");
@@ -410,6 +430,119 @@ IN_PROC_BROWSER_TEST_F(ActorPageToolMagicCursorRendererResolvedTest,
       "Actor.PageTool.SplitModeTimeOfUseFrameStatus",
       SplitModeTimeOfUseFrameStatus::kMatch, 1);
 }
+
+class ActorPageToolContentScanningTest
+    : public ActorPageToolBrowserTest,
+      public testing::WithParamInterface<bool> {
+ public:
+  ActorPageToolContentScanningTest() {
+    std::vector<base::test::FeatureRef> enabled = {
+        enterprise_connectors::kGlicBulkDataEntrySupport};
+    std::vector<base::test::FeatureRef> disabled;
+    if (GetParam()) {
+      enabled.push_back(features::kGlicActorSplitValidateAndExecute);
+      enabled.push_back(features::kGlicActorUiMagicCursor);
+    } else {
+      disabled.push_back(features::kGlicActorSplitValidateAndExecute);
+      disabled.push_back(features::kGlicActorUiMagicCursor);
+    }
+    feature_list_.InitWithFeatures(enabled, disabled);
+  }
+
+ private:
+  base::test::ScopedFeatureList feature_list_;
+};
+
+IN_PROC_BROWSER_TEST_P(ActorPageToolContentScanningTest,
+                       ContentScanningBlocked) {
+  const GURL url = embedded_https_test_server().GetURL(
+      "example.com", "/actor/cancel_typing.html");
+  ASSERT_TRUE(content::NavigateToURL(web_contents(), url));
+
+  std::optional<int> input_id = GetDOMNodeId(*main_frame(), "#input");
+  ASSERT_TRUE(input_id);
+
+  MockPolicyChecker blocked_checker(
+      EnterprisePolicyChecker::UrlBlockReason::kNotBlocked,
+      EnterprisePolicyChecker::ContentValidationReason::kBlocked);
+
+  TaskId task_id = ActorKeyedService::Get(GetProfile())
+                       ->CreateTask(TestTaskSourceInfo(), &blocked_checker);
+
+  std::unique_ptr<ToolRequest> action =
+      MakeTypeRequest(*main_frame(), input_id.value(), "sensitive data",
+                      /*follow_by_enter=*/false);
+
+  ActResultFuture result;
+  ActorKeyedService::Get(GetProfile())
+      ->GetTask(task_id)
+      ->Act(ToRequestList(action), result.GetCallback());
+
+  ExpectErrorResult(
+      result, mojom::ActionResultCode::kActionBlockedByEnterpriseContentScan);
+}
+
+IN_PROC_BROWSER_TEST_P(ActorPageToolContentScanningTest,
+                       ContentScanningAllowed) {
+  const GURL url = embedded_https_test_server().GetURL(
+      "example.com", "/actor/cancel_typing.html");
+  ASSERT_TRUE(content::NavigateToURL(web_contents(), url));
+
+  std::optional<int> input_id = GetDOMNodeId(*main_frame(), "#input");
+  ASSERT_TRUE(input_id);
+
+  MockPolicyChecker allowed_checker(
+      EnterprisePolicyChecker::UrlBlockReason::kNotBlocked,
+      EnterprisePolicyChecker::ContentValidationReason::kAllowed);
+
+  TaskId task_id = ActorKeyedService::Get(GetProfile())
+                       ->CreateTask(TestTaskSourceInfo(), &allowed_checker);
+
+  std::unique_ptr<ToolRequest> action =
+      MakeTypeRequest(*main_frame(), input_id.value(), "safe data",
+                      /*follow_by_enter=*/false);
+
+  ActResultFuture result;
+  ActorKeyedService::Get(GetProfile())
+      ->GetTask(task_id)
+      ->Act(ToRequestList(action), result.GetCallback());
+
+  ExpectOkResult(result);
+}
+
+IN_PROC_BROWSER_TEST_P(ActorPageToolContentScanningTest,
+                       ContentScanningDropped) {
+  const GURL url = embedded_https_test_server().GetURL(
+      "example.com", "/actor/cancel_typing.html");
+  ASSERT_TRUE(content::NavigateToURL(web_contents(), url));
+
+  std::optional<int> input_id = GetDOMNodeId(*main_frame(), "#input");
+  ASSERT_TRUE(input_id);
+
+  MockPolicyChecker dropped_checker(
+      EnterprisePolicyChecker::UrlBlockReason::kNotBlocked, std::nullopt);
+
+  TaskId task_id = ActorKeyedService::Get(GetProfile())
+                       ->CreateTask(TestTaskSourceInfo(), &dropped_checker);
+
+  std::unique_ptr<ToolRequest> action =
+      MakeTypeRequest(*main_frame(), input_id.value(), "some data",
+                      /*follow_by_enter=*/false);
+
+  ActResultFuture result;
+  ActorKeyedService::Get(GetProfile())
+      ->GetTask(task_id)
+      ->Act(ToRequestList(action), result.GetCallback());
+
+  // Because the callback is dropped without being run,
+  // WrapCallbackWithDefaultInvokeIfNotRun should automatically invoke the
+  // fallback, resolving to kFrameWentAway and preventing a hang.
+  ExpectErrorResult(result, mojom::ActionResultCode::kFrameWentAway);
+}
+
+INSTANTIATE_TEST_SUITE_P(All,
+                         ActorPageToolContentScanningTest,
+                         testing::Bool());
 
 }  // namespace
 

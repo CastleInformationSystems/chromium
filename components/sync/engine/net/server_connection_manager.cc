@@ -42,21 +42,6 @@ const char* GetServerConnectionCodeString(
 
 #undef ENUM_CASE
 
-bool IsAccessTokenValid(const signin::AccessTokenInfo& access_token_info) {
-  if (access_token_info.token.empty()) {
-    return false;
-  }
-
-  // Assume the token is valid if the expiration time is not set or the
-  // validation feature is disabled.
-  if (access_token_info.expiration_time.is_null() ||
-      !base::FeatureList::IsEnabled(kSyncValidateAccessToken)) {
-    return true;
-  }
-
-  return access_token_info.expiration_time > base::Time::Now();
-}
-
 }  // namespace
 
 HttpResponse::HttpResponse()
@@ -116,35 +101,45 @@ ServerConnectionManager::~ServerConnectionManager() = default;
 bool ServerConnectionManager::SetAccessTokenInfo(
     const signin::AccessTokenInfo& access_token_info) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  CHECK(!base::FeatureList::IsEnabled(kSyncUsePropagatedAccessToken));
 
-  if (IsAccessTokenValid(access_token_info)) {
-    access_token_info_ = access_token_info;
+  cached_access_token_info_ = access_token_info;
+  if (IsAccessTokenInfoValid(cached_access_token_info_)) {
     return true;
   }
 
-  ClearAccessToken();
+  ClearCachedAccessToken();
 
-  // The access token could be non-empty in cases like server outage/bug. E.g.
-  // token returned by first request is considered invalid by sync server and
-  // because of token server's caching policy, etc, same token is returned on
-  // second request. Need to notify sync frontend again to request new token,
-  // otherwise backend will stay in SYNC_AUTH_ERROR state while frontend thinks
-  // everything is fine and takes no actions.
+  // The token was probably expired. Notify sync frontend again to request new
+  // token, otherwise backend will stay in SYNC_AUTH_ERROR state while frontend
+  // thinks everything is fine and takes no actions.
   SetServerResponse(HttpResponse::ForHttpStatusCode(net::HTTP_UNAUTHORIZED));
   return false;
 }
 
-bool ServerConnectionManager::HasInvalidAccessToken() const {
+bool ServerConnectionManager::HasCachedAccessToken() const {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  return !IsAccessTokenValid(access_token_info_);
+  CHECK(!base::FeatureList::IsEnabled(kSyncUsePropagatedAccessToken));
+  return !cached_access_token_info_.token.empty();
 }
 
-void ServerConnectionManager::ClearAccessToken() {
-  access_token_info_ = signin::AccessTokenInfo();
+void ServerConnectionManager::ClearCachedAccessToken() {
+  cached_access_token_info_ = signin::AccessTokenInfo();
 }
 
-std::string ServerConnectionManager::GetAccessToken() const {
-  return access_token_info_.token;
+// static
+bool ServerConnectionManager::IsAccessTokenInfoValid(
+    const signin::AccessTokenInfo& access_token_info) {
+  if (access_token_info.token.empty()) {
+    return false;
+  }
+
+  // Assume the token is valid if the expiration time is not set.
+  if (access_token_info.expiration_time.is_null()) {
+    return true;
+  }
+
+  return access_token_info.expiration_time > base::Time::Now();
 }
 
 void ServerConnectionManager::SetServerResponse(
@@ -169,13 +164,24 @@ void ServerConnectionManager::NotifyStatusChanged() {
   }
 }
 
+HttpResponse ServerConnectionManager::PostBufferWithAccessToken(
+    const std::string& buffer_in,
+    std::string* buffer_out,
+    const signin::AccessTokenInfo& access_token_info) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  HttpResponse http_response =
+      PostBuffer(buffer_in, buffer_out, access_token_info);
+  SetServerResponse(http_response);
+  return server_response_;
+}
+
 HttpResponse ServerConnectionManager::PostBufferWithCachedAuth(
     const std::string& buffer_in,
     std::string* buffer_out) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  HttpResponse http_response = PostBuffer(buffer_in, buffer_out);
-  SetServerResponse(http_response);
-  return server_response_;
+  CHECK(!base::FeatureList::IsEnabled(kSyncUsePropagatedAccessToken));
+  return PostBufferWithAccessToken(buffer_in, buffer_out,
+                                   cached_access_token_info_);
 }
 
 void ServerConnectionManager::AddListener(

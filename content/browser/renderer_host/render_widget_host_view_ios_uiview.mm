@@ -8,10 +8,20 @@
 #include "base/strings/sys_string_conversions.h"
 #include "components/input/native_web_keyboard_event.h"
 #include "components/input/web_input_event_builders_ios.h"
+#include "components/strings/grit/components_strings.h"
 #include "content/browser/renderer_host/ios_extended_text_input_traits.h"
 #include "ui/accessibility/platform/browser_accessibility_manager.h"
+#include "ui/base/device_form_factor.h"
+#include "ui/base/ime/text_input_flags.h"
+#include "ui/base/l10n/l10n_util_mac.h"
 
 static void* kObservingContext = &kObservingContext;
+
+namespace {
+NSString* const kPreviousAccessoryImageName = @"chevron.up";
+NSString* const kNextAccessoryImageName = @"chevron.down";
+NSString* const kDoneAccessoryImageName = @"checkmark";
+}  // namespace
 
 #pragma mark - BETextPosition
 @interface BETextPosition : UITextPosition {
@@ -124,6 +134,12 @@ static void* kObservingContext = &kObservingContext;
     self.multipleTouchEnabled = YES;
     self.autoresizingMask =
         UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+    [self initializeInputAccessory];
+    [[NSNotificationCenter defaultCenter]
+        addObserver:self
+           selector:@selector(keyboardWillChangeFrame:)
+               name:UIKeyboardWillChangeFrameNotification
+             object:nil];
   }
   return self;
 }
@@ -136,6 +152,113 @@ static void* kObservingContext = &kObservingContext;
   // TODO(dtapuska): This isn't correct, we need to figure out when the window
   // gains/loses focus.
   _view->SetActive(true);
+}
+
+- (void)willMoveToWindow:(UIWindow*)newWindow {
+  [super willMoveToWindow:newWindow];
+  NSNotificationCenter* center = [NSNotificationCenter defaultCenter];
+  [center removeObserver:self
+                    name:UISceneDidEnterBackgroundNotification
+                  object:nil];
+  [center removeObserver:self
+                    name:UISceneWillEnterForegroundNotification
+                  object:nil];
+}
+
+- (void)didMoveToWindow {
+  [super didMoveToWindow];
+  if (self.window) {
+    UIWindowScene* scene = self.window.windowScene;
+    if (scene) {
+      NSNotificationCenter* center = [NSNotificationCenter defaultCenter];
+      [center addObserver:self
+                 selector:@selector(sceneDidEnterBackground:)
+                     name:UISceneDidEnterBackgroundNotification
+                   object:scene];
+      [center addObserver:self
+                 selector:@selector(sceneWillEnterForeground:)
+                     name:UISceneWillEnterForegroundNotification
+                   object:scene];
+    }
+    [self becomeFirstResponder];
+  }
+}
+
+- (void)sceneDidEnterBackground:(NSNotification*)notification {
+  [self resignFirstResponder];
+}
+
+- (void)sceneWillEnterForeground:(NSNotification*)notification {
+  [self becomeFirstResponder];
+}
+
+- (UIView*)inputView {
+  if (_isEditable) {
+    return nil;
+  }
+  // Suppress the system keyboard while remaining first responder.
+  if (!_emptyInputView) {
+    _emptyInputView = [[UIView alloc] init];
+  }
+  return _emptyInputView;
+}
+
+- (UIView*)inputAccessoryView {
+  return _isEditable ? _inputAccessoryContainerView : nil;
+}
+
+- (void)initializeInputAccessory {
+  _previousAccessoryButton = [[UIBarButtonItem alloc]
+      initWithImage:[UIImage systemImageNamed:kPreviousAccessoryImageName]
+              style:UIBarButtonItemStylePlain
+             target:self
+             action:@selector(handlePreviousAccessoryAction)];
+  _previousAccessoryButton.accessibilityLabel =
+      l10n_util::GetNSString(IDS_ACCNAME_PREVIOUS);
+  _nextAccessoryButton = [[UIBarButtonItem alloc]
+      initWithImage:[UIImage systemImageNamed:kNextAccessoryImageName]
+              style:UIBarButtonItemStylePlain
+             target:self
+             action:@selector(handleNextAccessoryAction)];
+  _nextAccessoryButton.accessibilityLabel =
+      l10n_util::GetNSString(IDS_ACCNAME_NEXT);
+
+  if (ui::GetDeviceFormFactor() == ui::DEVICE_FORM_FACTOR_TABLET) {
+    UIBarButtonItemGroup* navigationGroup =
+        [[UIBarButtonItemGroup alloc] initWithBarButtonItems:@[
+          _previousAccessoryButton, _nextAccessoryButton
+        ]
+                                          representativeItem:nil];
+    _navigationTrailingBarButtonGroups = @[ navigationGroup ];
+    return;
+  }
+
+  UIToolbar* toolbar = [[UIToolbar alloc] init];
+  [toolbar sizeToFit];
+
+  CGSize toolbarSize = toolbar.frame.size;
+
+  _inputAccessoryContainerView = [[UIView alloc]
+      initWithFrame:CGRectMake(0, 0, toolbarSize.width,
+                               toolbarSize.height +
+                                   kInputAccessoryToolbarBottomMargin)];
+  toolbar.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+  [_inputAccessoryContainerView addSubview:toolbar];
+
+  UIBarButtonItem* flexSpace = [[UIBarButtonItem alloc]
+      initWithBarButtonSystemItem:UIBarButtonSystemItemFlexibleSpace
+                           target:nil
+                           action:nil];
+  UIBarButtonItem* doneButton = [[UIBarButtonItem alloc]
+      initWithImage:[UIImage systemImageNamed:kDoneAccessoryImageName]
+              style:UIBarButtonItemStylePlain
+             target:self
+             action:@selector(handleDoneAccessoryAction)];
+  doneButton.accessibilityLabel = l10n_util::GetNSString(IDS_DONE);
+
+  toolbar.items = @[
+    _previousAccessoryButton, _nextAccessoryButton, flexSpace, doneButton
+  ];
 }
 
 - (ui::CALayerFrameSink*)frameSink {
@@ -165,6 +288,11 @@ static void* kObservingContext = &kObservingContext;
 
 - (void)touchesBegan:(NSSet<UITouch*>*)touches withEvent:(UIEvent*)event {
   CHECK(_view);
+  // Workaround for focus corner cases, like Android's Action::DOWN in
+  // RenderWidgetHostViewAndroid::OnTouchEvent.
+  if (!self.isFirstResponder) {
+    [self becomeFirstResponder];
+  }
   for (UITouch* touch in touches) {
     blink::WebTouchEvent webTouchEvent = input::WebTouchEventBuilder::Build(
         blink::WebInputEvent::Type::kTouchStart, touch, event, self,
@@ -225,10 +353,43 @@ static void* kObservingContext = &kObservingContext;
 }
 
 - (void)removeView {
+  [[NSNotificationCenter defaultCenter]
+      removeObserver:self
+                name:UIKeyboardWillChangeFrameNotification
+              object:nil];
   UIScrollView* view = (UIScrollView*)[self superview];
   [view removeObserver:self
             forKeyPath:NSStringFromSelector(@selector(contentInset))];
   [self removeFromSuperview];
+}
+
+- (CGFloat)keyboardHeight {
+  return _keyboardHeight;
+}
+
+- (void)keyboardWillChangeFrame:(NSNotification*)notification {
+  CHECK(_view);
+  UIWindow* window = self.window;
+  if (!window) {
+    _keyboardHeight = 0;
+    _view->OnKeyboardVisibilityChanged();
+    return;
+  }
+  NSDictionary* userInfo = notification.userInfo;
+  CGRect keyboardFrame = [userInfo[UIKeyboardFrameEndUserInfoKey] CGRectValue];
+
+  id<UICoordinateSpace> fromCoordinateSpace =
+      ((UIScreen*)notification.object).coordinateSpace;
+
+  CGRect keyboardFrameInWindow =
+      [fromCoordinateSpace convertRect:keyboardFrame
+                     toCoordinateSpace:window.coordinateSpace];
+
+  CGFloat visibleHeight =
+      CGRectIntersection(keyboardFrameInWindow, window.bounds).size.height;
+  CGFloat accessoryHeight = _inputAccessoryContainerView.frame.size.height;
+  _keyboardHeight = std::max(visibleHeight - accessoryHeight, 0.0);
+  _view->OnKeyboardVisibilityChanged();
 }
 
 - (BETextInteraction*)textInteraction {
@@ -258,7 +419,27 @@ static void* kObservingContext = &kObservingContext;
   }
 
   _isEditable = isEditable;
+  [self updateInputAssistantItem];
   return YES;
+}
+
+- (void)updateInputAssistantItem {
+  if (ui::GetDeviceFormFactor() != ui::DEVICE_FORM_FACTOR_TABLET) {
+    return;
+  }
+  if (_isEditable) {
+    self.inputAssistantItem.trailingBarButtonGroups =
+        _navigationTrailingBarButtonGroups;
+    if (_defaultLeadingBarButtonGroups) {
+      self.inputAssistantItem.leadingBarButtonGroups =
+          std::exchange(_defaultLeadingBarButtonGroups, nil);
+    }
+  } else {
+    _defaultLeadingBarButtonGroups =
+        self.inputAssistantItem.leadingBarButtonGroups;
+    self.inputAssistantItem.leadingBarButtonGroups = @[];
+    self.inputAssistantItem.trailingBarButtonGroups = @[];
+  }
 }
 
 - (BOOL)automaticallyPresentEditMenu {
@@ -1209,6 +1390,15 @@ static void* kObservingContext = &kObservingContext;
 - (void)onUpdateTextInputState:(const ui::mojom::TextInputState&)state
                     withBounds:(CGRect)bounds {
   [_extendedTextInputTraits updateFromTextInputState:state];
+  _previousAccessoryButton.enabled =
+      (state.flags & ui::TEXT_INPUT_FLAG_HAVE_PREVIOUS_FOCUSABLE_ELEMENT) != 0;
+  _nextAccessoryButton.enabled =
+      (state.flags & ui::TEXT_INPUT_FLAG_HAVE_NEXT_FOCUSABLE_ELEMENT) != 0;
+
+  bool editable = state.type != ui::TextInputType::TEXT_INPUT_TYPE_NONE &&
+                  state.mode != ui::TextInputMode::TEXT_INPUT_MODE_NONE;
+  [self setIsEditable:editable];
+
   // Check for the visibility request and policy if VK APIs are enabled.
   if (state.vk_policy == ui::mojom::VirtualKeyboardPolicy::MANUAL) {
     // policy is manual.
@@ -1218,32 +1408,34 @@ static void* kObservingContext = &kObservingContext;
               withBounds:bounds];
     } else if (state.last_vk_visibility_request ==
                ui::mojom::VirtualKeyboardVisibilityRequest::HIDE) {
-      [self hideKeyboard];
+      [self reloadInputViews];
     }
-  } else {
-    bool hide = state.always_hide_ime ||
-                state.mode == ui::TextInputMode::TEXT_INPUT_MODE_NONE ||
-                state.type == ui::TextInputType::TEXT_INPUT_TYPE_NONE;
-    if (hide) {
-      [self hideKeyboard];
-    } else if (state.show_ime_if_needed) {
-      [self showKeyboard:(state.value && !state.value->empty())
-              withBounds:bounds];
-    }
+  } else if (state.always_hide_ime || !editable) {
+    [self reloadInputViews];
+  } else if (state.show_ime_if_needed) {
+    [self showKeyboard:(state.value && !state.value->empty())
+            withBounds:bounds];
   }
+}
+
+- (void)handlePreviousAccessoryAction {
+  CHECK(_view);
+  _view->AdvanceFocusForIME(blink::mojom::FocusType::kBackward);
+}
+
+- (void)handleNextAccessoryAction {
+  CHECK(_view);
+  _view->AdvanceFocusForIME(blink::mojom::FocusType::kForward);
+}
+
+- (void)handleDoneAccessoryAction {
+  CHECK(_view);
+  _view->ClearFocusedElement();
 }
 
 - (void)showKeyboard:(bool)has_text withBounds:(CGRect)bounds {
   self.frame = bounds;
-  BOOL result = [self becomeFirstResponder];
   [self reloadInputViews];
-  [self setIsEditable:result];
-}
-
-- (void)hideKeyboard {
-  [self resignFirstResponder];
-  [self reloadInputViews];
-  [self setIsEditable:NO];
 }
 
 @end

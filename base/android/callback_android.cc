@@ -12,9 +12,9 @@
 #include "base/types/optional_ref.h"
 
 // Must come after all headers that specialize FromJniType() / ToJniType().
-#include "base/base_minimal_jni/JniCallbackImpl_jni.h"
-#include "base/callback_jni/Callback_jni.h"
 #include "base/callback_jni/Callback2_jni.h"
+#include "base/callback_jni/Callback_jni.h"
+#include "base/jni_callback_jni/JniCallbackImpl_jni.h"
 
 namespace base {
 namespace android {
@@ -173,6 +173,9 @@ void RunByteArrayCallbackAndroid(const JavaRef<jobject>& callback,
 
 ScopedJavaLocalRef<jobject> ToJniCallback(JNIEnv* env,
                                           base::OnceClosure&& callback) {
+  if (callback.is_null()) {
+    return nullptr;
+  }
   return ToJniCallback(env, base::BindOnce(
                                 [](base::OnceClosure captured_callback,
                                    const jni_zero::JavaRef<jobject>& j_null) {
@@ -187,6 +190,9 @@ ScopedJavaLocalRef<jobject> ToJniCallback(JNIEnv* env,
 ScopedJavaLocalRef<jobject> ToJniCallback(
     JNIEnv* env,
     const base::RepeatingClosure& callback) {
+  if (callback.is_null()) {
+    return nullptr;
+  }
   return ToJniCallback(env,
                        base::BindRepeating(
                            [](const base::RepeatingClosure& captured_callback,
@@ -201,6 +207,9 @@ ScopedJavaLocalRef<jobject> ToJniCallback(
 
 ScopedJavaLocalRef<jobject> ToJniCallback(JNIEnv* env,
                                           base::RepeatingClosure&& callback) {
+  if (callback.is_null()) {
+    return nullptr;
+  }
   return ToJniCallback(env, base::BindRepeating(
                                 [](base::RepeatingClosure captured_callback,
                                    const jni_zero::JavaRef<jobject>& j_null) {

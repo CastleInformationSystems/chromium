@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "base/base64.h"
+#include "base/check.h"
 #include "base/command_line.h"
 #include "base/containers/fixed_flat_map.h"
 #include "base/i18n/char_iterator.h"
@@ -30,6 +31,7 @@
 #include "services/image_annotation/public/mojom/image_annotation.mojom-forward.h"
 #include "services/metrics/public/cpp/mojo_ukm_recorder.h"
 #include "services/metrics/public/cpp/ukm_builders.h"
+#include "third_party/blink/public/web/web_ax_context.h"
 #include "third_party/blink/public/web/web_ax_object.h"
 #include "third_party/blink/public/web/web_document.h"
 #include "third_party/blink/public/web/web_element.h"
@@ -415,19 +417,32 @@ void AXImageAnnotator::AddImageAnnotationsForNode(WebAXObject& src,
     return;
   }
 
-  if (HasAnnotationInCache(src)) {
+  DCHECK(!src.IsDetached());
+  auto [it, inserted] = image_annotations_.try_emplace(src.AxID(), src);
+  if (it->second.HasAnnotation()) {
     dst->AddStringAttribute(ax::mojom::StringAttribute::kImageAnnotation,
-                            GetImageAnnotation(src));
-    dst->SetImageAnnotationStatus(GetImageAnnotationStatus(src));
-  } else if (HasImageInCache(src)) {
-    OnImageUpdated(src);
-    dst->SetImageAnnotationStatus(
-        ax::mojom::ImageAnnotationStatus::kAnnotationPending);
-  } else if (!HasImageInCache(src)) {
-    OnImageAdded(src);
-    dst->SetImageAnnotationStatus(
-        ax::mojom::ImageAnnotationStatus::kAnnotationPending);
+                            it->second.annotation());
+    dst->SetImageAnnotationStatus(it->second.status());
+    return;
   }
+
+  const std::string image_id = GenerateImageSourceId(src);
+  if (image_id.empty()) {
+    if (inserted) {
+      image_annotations_.erase(it);
+    }
+    return;
+  }
+
+  dst->SetImageAnnotationStatus(
+      ax::mojom::ImageAnnotationStatus::kAnnotationPending);
+
+  // Fetch or update image annotation.
+  annotator_remote_->AnnotateImage(
+      image_id, render_accessibility_->GetLanguage(),
+      it->second.GetImageProcessor(),
+      base::BindOnce(&AXImageAnnotator::OnImageAnnotated,
+                     weak_factory_.GetWeakPtr(), src));
 }
 
 void AXImageAnnotator::AddDebuggingAttributes(
@@ -495,7 +510,7 @@ void AXImageAnnotator::AddDebuggingAttributes(
       std::string status_str = ui::ToString(status);
       if (element.GetAttribute("imageannotation").Utf8() != status_str) {
         element.SetAttribute("imageannotation",
-                             WebString::FromUTF8(status_str));
+                             WebString::FromUtf8(status_str));
       }
 
       std::string title = "%" + status_str;
@@ -505,82 +520,10 @@ void AXImageAnnotator::AddDebuggingAttributes(
         title = title + ": " + annotation;
       }
       if (element.GetAttribute("title").Utf8() != title) {
-        element.SetAttribute("title", WebString::FromUTF8(title));
+        element.SetAttribute("title", WebString::FromUtf8(title));
       }
     }
   }
-}
-
-std::string AXImageAnnotator::GetImageAnnotation(
-    blink::WebAXObject& image) const {
-  DCHECK(!image.IsDetached());
-  const auto lookup = image_annotations_.find(image.AxID());
-  if (lookup != image_annotations_.end())
-    return lookup->second.annotation();
-  return std::string();
-}
-
-ax::mojom::ImageAnnotationStatus AXImageAnnotator::GetImageAnnotationStatus(
-    blink::WebAXObject& image) const {
-  DCHECK(!image.IsDetached());
-  const auto lookup = image_annotations_.find(image.AxID());
-  if (lookup != image_annotations_.end())
-    return lookup->second.status();
-  return ax::mojom::ImageAnnotationStatus::kNone;
-}
-
-bool AXImageAnnotator::HasAnnotationInCache(blink::WebAXObject& image) const {
-  DCHECK(!image.IsDetached());
-  if (!HasImageInCache(image))
-    return false;
-  return image_annotations_.at(image.AxID()).HasAnnotation();
-}
-
-bool AXImageAnnotator::HasImageInCache(const blink::WebAXObject& image) const {
-  DCHECK(!image.IsDetached());
-  return image_annotations_.contains(image.AxID());
-}
-
-void AXImageAnnotator::OnImageAdded(blink::WebAXObject& image) {
-  DCHECK(!image.IsDetached());
-  DCHECK(!image_annotations_.contains(image.AxID()));
-  const std::string image_id = GenerateImageSourceId(image);
-  if (image_id.empty())
-    return;
-
-  image_annotations_.emplace(image.AxID(), image);
-  ImageInfo& image_info = image_annotations_.at(image.AxID());
-  // Fetch image annotation.
-  annotator_remote_->AnnotateImage(
-      image_id, render_accessibility_->GetLanguage(),
-      image_info.GetImageProcessor(),
-      base::BindOnce(&AXImageAnnotator::OnImageAnnotated,
-                     weak_factory_.GetWeakPtr(), image));
-  VLOG(1) << "Requesting annotation for " << image_id << " with language '"
-          << render_accessibility_->GetLanguage() << "' from page "
-          << GetDocumentUrl();
-}
-
-void AXImageAnnotator::OnImageUpdated(blink::WebAXObject& image) {
-  DCHECK(!image.IsDetached());
-  DCHECK(image_annotations_.contains(image.AxID()));
-  const std::string image_id = GenerateImageSourceId(image);
-  if (image_id.empty())
-    return;
-
-  ImageInfo& image_info = image_annotations_.at(image.AxID());
-  // Update annotation.
-  annotator_remote_->AnnotateImage(
-      image_id, render_accessibility_->GetLanguage(),
-      image_info.GetImageProcessor(),
-      base::BindOnce(&AXImageAnnotator::OnImageAnnotated,
-                     weak_factory_.GetWeakPtr(), image));
-}
-
-void AXImageAnnotator::OnImageRemoved(blink::WebAXObject& image) {
-  DCHECK(!image.IsDetached());
-  DCHECK(image_annotations_.contains(image.AxID()));
-  image_annotations_.erase(image.AxID());
 }
 
 // static
@@ -589,12 +532,14 @@ int AXImageAnnotator::GetLengthAfterRemovingStopwords(
   // Split the image name into words by splitting on all whitespace and
   // punctuation. Reject any words that are classified as stopwords.
   // Return the number of remaining codepoints.
-  const char* separators = "0123456789`~!@#$%^&*()[]{}\\|;:'\",.<>?/-_=+ ";
-  std::vector<std::string> words = base::SplitString(
-      image_name, separators, base::TRIM_WHITESPACE, base::SPLIT_WANT_NONEMPTY);
+  static constexpr std::string_view kSeparators =
+      "0123456789`~!@#$%^&*()[]{}\\|;:'\",.<>?/-_=+ ";
+  std::vector<std::string_view> words =
+      base::SplitStringPiece(image_name, kSeparators, base::TRIM_WHITESPACE,
+                             base::SPLIT_WANT_NONEMPTY);
   int remaining_codepoints = 0;
-  for (const std::string& word : words) {
-    if (AXImageStopwords::GetInstance().IsImageStopword(word.c_str())) {
+  for (std::string_view word : words) {
+    if (AXImageStopwords::GetInstance().IsImageStopword(word)) {
       continue;
     }
 
@@ -652,7 +597,7 @@ std::string AXImageAnnotator::GenerateImageSourceId(
 
   // If |image_url| is not publicly reachable, return a hash of |image_url|.
   // Scheme could be "data", "javascript", "ftp", "file", etc.
-  const std::string& content = image_url.GetContent();
+  std::string_view content = image_url.GetContentPiece();
   if (content.empty())
     return std::string();
   return base::Base64Encode(crypto::SHA256HashString(content));
@@ -732,15 +677,36 @@ SkBitmap AXImageAnnotator::GetImageData(const blink::WebAXObject& image) {
 void AXImageAnnotator::OnImageAnnotated(
     const blink::WebAXObject& image,
     image_annotation::mojom::AnnotateImageResultPtr result) {
-  DCHECK(render_accessibility_->GetAXContext());
-  render_accessibility_->GetAXContext()->UpdateAXForAllDocuments();
-
-  if (!image_annotations_.contains(image.AxID()))
+  blink::WebAXContext* ax_context = render_accessibility_->GetAXContext();
+  CHECK(ax_context);
+  // Bail out if the document is already shutting down or stopped.
+  if (!ax_context->HasActiveDocument()) {
     return;
+  }
+
+  // Updating layout and AX across all documents can synchronously run script or
+  // frame observers (crbug.com/580869107) and destroy `this` or deactivate the
+  // document.
+  base::WeakPtr<AXImageAnnotator> weak_this = weak_factory_.GetWeakPtr();
+  ax_context->UpdateAXForAllDocuments();
+  if (!weak_this) {
+    return;
+  }
+  ax_context = render_accessibility_->GetAXContext();
+  CHECK(ax_context);
+  if (!ax_context->HasActiveDocument()) {
+    return;
+  }
+
+  const auto it = image_annotations_.find(image.AxID());
+  if (it == image_annotations_.end()) {
+    return;
+  }
+  ImageInfo& image_info = it->second;
 
   if (image.IsDetached()) {
-    image_annotations_.at(image.AxID())
-        .set_status(ax::mojom::ImageAnnotationStatus::kIneligibleForAnnotation);
+    image_info.set_status(
+        ax::mojom::ImageAnnotationStatus::kIneligibleForAnnotation);
     // We should not mark dirty a detached object.
     return;
   }
@@ -806,18 +772,16 @@ void AXImageAnnotator::OnImageAnnotated(
         // kEligibleForAnnotation:, the user will not be asked to visit the
         // context menu to turn on automatic image labels, because there is no
         // way to repeat the operation from that menu yet.
-        image_annotations_.at(image.AxID())
-            .set_status(ax::mojom::ImageAnnotationStatus::
-                            kSilentlyEligibleForAnnotation);
+        image_info.set_status(
+            ax::mojom::ImageAnnotationStatus::kSilentlyEligibleForAnnotation);
         break;
       case image_annotation::mojom::AnnotateImageError::kFailure:
-        image_annotations_.at(image.AxID())
-            .set_status(
-                ax::mojom::ImageAnnotationStatus::kAnnotationProcessFailed);
+        image_info.set_status(
+            ax::mojom::ImageAnnotationStatus::kAnnotationProcessFailed);
         break;
       case image_annotation::mojom::AnnotateImageError::kAdult:
-        image_annotations_.at(image.AxID())
-            .set_status(ax::mojom::ImageAnnotationStatus::kAnnotationAdult);
+        image_info.set_status(
+            ax::mojom::ImageAnnotationStatus::kAnnotationAdult);
         break;
     }
     MarkDirty(image);
@@ -826,8 +790,7 @@ void AXImageAnnotator::OnImageAnnotated(
 
   if (!result->is_annotations()) {
     DLOG(WARNING) << "No image annotation results.";
-    image_annotations_.at(image.AxID())
-        .set_status(ax::mojom::ImageAnnotationStatus::kAnnotationEmpty);
+    image_info.set_status(ax::mojom::ImageAnnotationStatus::kAnnotationEmpty);
     MarkDirty(image);
     return;
   }
@@ -891,8 +854,7 @@ void AXImageAnnotator::OnImageAnnotated(
   }
 
   if (contextualized_strings.empty()) {
-    image_annotations_.at(image.AxID())
-        .set_status(ax::mojom::ImageAnnotationStatus::kAnnotationEmpty);
+    image_info.set_status(ax::mojom::ImageAnnotationStatus::kAnnotationEmpty);
     MarkDirty(image);
     return;
   }
@@ -907,18 +869,18 @@ void AXImageAnnotator::OnImageAnnotated(
       .SetImageAlreadyHasLabel(has_existing_label)
       .Record(render_accessibility_->ukm_recorder());
 
-  image_annotations_.at(image.AxID())
-      .set_status(ax::mojom::ImageAnnotationStatus::kAnnotationSucceeded);
+  image_info.set_status(ax::mojom::ImageAnnotationStatus::kAnnotationSucceeded);
   // TODO(accessibility): join two sentences together in a more i18n-friendly
   // way. Since this is intended for a screen reader, though, a period
   // probably works in almost all languages.
   std::string contextualized_string =
       base::JoinString(contextualized_strings, ". ");
-  image_annotations_.at(image.AxID()).set_annotation(contextualized_string);
-  MarkDirty(image);
 
   VLOG(1) << "Annotating image on page " << GetDocumentUrl() << " - "
           << contextualized_string;
+
+  image_info.set_annotation(std::move(contextualized_string));
+  MarkDirty(image);
 }
 
 std::string AXImageAnnotator::GetDocumentUrl() const {

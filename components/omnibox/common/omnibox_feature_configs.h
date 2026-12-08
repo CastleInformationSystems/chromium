@@ -5,6 +5,9 @@
 #ifndef COMPONENTS_OMNIBOX_COMMON_OMNIBOX_FEATURE_CONFIGS_H_
 #define COMPONENTS_OMNIBOX_COMMON_OMNIBOX_FEATURE_CONFIGS_H_
 
+#include <string>
+#include <unordered_set>
+
 #include "base/feature_list.h"
 #include "base/gtest_prod_util.h"
 #include "base/metrics/field_trial_params.h"
@@ -131,13 +134,6 @@ struct AiMode : Config<AiMode> {
   // side. But disabling this will hide the server echo matches.
   bool allow_ai_mode_matches;
 
-  // Deduping doesn't consider extra query params like `udm=50`.
-  // `google.com/?q=query&udm=50` and `google.com/?q=query` would usually be
-  // deduped. This param makes `udm=50` in the match's suggest template a
-  // differentiating signal in deduping. Does not apply to `udm=50` in normal
-  // URLs. Does not apply to e.g. `udm=49` in the suggest template.
-  bool do_not_dedupe_aim_suggestions = true;
-
   // Navigations that match a site search update the `keyword_search_terms`
   // table in the history DB. E.g. youtube.com/id/x, google.com/?q=x, or
   // google.com/?q=x&udm=50. Determining which site search was used and should
@@ -162,31 +158,6 @@ struct AiMode : Config<AiMode> {
   // If true, use the gws side eligibility values. Otherwise, ignore the gws
   // side response and use client side eligibility values.
   bool check_ai_eligibility_gws_side = false;
-};
-
-// If enabled, show the AIM entrypoint in the omnibox.
-struct AiModeOmniboxEntryPoint : Config<AiModeOmniboxEntryPoint> {
-  AiModeOmniboxEntryPoint();
-  // Whether the AIM entrypoint is enabled.
-  bool enabled;
-
-  // Never display AIM hint text.
-  bool hide_aim_hint_text;
-
-  // Whether to hide the AIM hint text on NTP open.
-  bool hide_aim_hint_text_on_ntp_open;
-
-  // Whether to hide the other (non-AIM) page actions on NTP.
-  bool hide_other_page_actions_on_ntp;
-
-  // The maximum number of times the hint can be shown per day.
-  int aim_hint_impression_limit_daily;
-
-  // The maximum number of times the hint can be shown in total.
-  int aim_hint_impression_limit_total;
-
-  // Whether impression limits for the AIM hint are enabled.
-  bool enable_hint_impression_limits;
 };
 
 // A config struct for features related to contextual search in omnibox.
@@ -311,21 +282,7 @@ struct ContextualSearch : Config<ContextualSearch> {
   int loading_suggestions_opacity_animation_duration;
 };
 
-// If enabled, allows MIA zero-prefix suggestions in NTP omnibox and realbox.
-struct MiaZPS : Config<MiaZPS> {
-  DECLARE_FEATURE(kOmniboxMiaZPS);
-
-  MiaZPS();
-  MiaZPS(const MiaZPS&);
-  MiaZPS(MiaZPS&&);
-  MiaZPS& operator=(const MiaZPS&);
-  MiaZPS& operator=(MiaZPS&&);
-  ~MiaZPS();
-  bool enabled;
-  // Whether to use non-normalized text for local history zp suggestions.
-  bool local_history_non_normalized_contents;
-  bool suppress_psuggest_backfill_with_mia;
-};
+BASE_DECLARE_FEATURE(kEmbeddedPermissionEnabled);
 
 // A config struct for the omnibox toolbelt.
 struct Toolbelt : Config<Toolbelt> {
@@ -383,22 +340,21 @@ struct Toolbelt : Config<Toolbelt> {
   bool select_toolbelt_before_opening;
 };
 
-// If enabled, adjusts the indentation of the omnibox input and matches to fix
-// the visual shift in omnibox input text when the omnibox popup opens.
-struct AdjustOmniboxIndent : Config<AdjustOmniboxIndent> {
-  DECLARE_FEATURE(kAdjustOmniboxIndent);
-
-  AdjustOmniboxIndent();
-  // Whether to indent the omnibox input text and icon when the popup is closed.
-  bool indent_input_when_popup_closed;
-  // Amount by which the indentation of the omnibox input icon is offset.
-  int input_icon_indent_offset;
-  // Amount by which the indentation of the omnibox input text is offset.
-  int input_text_indent_offset;
-  // Amount by which the indentation of the omnibox match icon is offset.
-  int match_icon_indent_offset;
-  // Amount by which the indentation of the omnibox match text is offset.
-  int match_text_indent_offset;
+// If enabled, what a match's suggest template says it does on click, e.g. its
+// `udm` or the tool its fusebox action preselects, is part of the dedupe key
+// (see `AutocompleteMatch::GetSuggestTemplateBehaviorKey()`). So e.g. an AI
+// Mode or tool suggestion doesn't dedupe with a plain search for the same
+// query. Kill switch, enabled by default.
+BASE_DECLARE_FEATURE(kOmniboxDedupeBySuggestTemplateBehavior);
+struct DedupeBySuggestTemplateBehavior
+    : Config<DedupeBySuggestTemplateBehavior> {
+  DedupeBySuggestTemplateBehavior();
+  DedupeBySuggestTemplateBehavior(const DedupeBySuggestTemplateBehavior&);
+  DedupeBySuggestTemplateBehavior& operator=(
+      const DedupeBySuggestTemplateBehavior&);
+  ~DedupeBySuggestTemplateBehavior();
+  // Whether `kOmniboxDedupeBySuggestTemplateBehavior` is enabled.
+  bool enabled;
 };
 
 // If enabled, allow document provider requests when all other conditions are
@@ -413,6 +369,8 @@ struct DocumentProvider : Config<DocumentProvider> {
   bool enabled;
   // The minimum input length required before requesting document suggestions.
   size_t min_query_length;
+  // The delay in milliseconds to debounce requests by.
+  int debounce_delay_ms;
   // Whether to scope backoff state to the profile instead of the current
   // window.
   bool scope_backoff_to_profile;
@@ -425,6 +383,8 @@ struct DocumentProvider : Config<DocumentProvider> {
   // the string representation expected by `base::TimeDeltaFromString()` (e.g.
   // "10m" or "12h"). Has no effect when `scope_backoff_to_profile` is false.
   base::TimeDelta backoff_duration;
+  // Whether to trigger backoff when the response code is HTTP 429.
+  bool backoff_on_429;
 };
 
 // If enabled, pretends all matches are allowed to be default. This is very
@@ -457,8 +417,6 @@ struct SearchAggregatorProvider : Config<SearchAggregatorProvider> {
   // Minimum length input must be to run the
   // `EnterpriseSearchAggregatorProvider`.
   int min_query_length;
-  // If true, the response will be parsed in a utility process.
-  bool parse_response_in_utility_process;
   // If true, the newer Discovery Engine OAuth scope will be used in suggestions
   // requests.
   bool use_discovery_engine_oauth_scope;
@@ -524,19 +482,6 @@ struct SearchAggregatorProvider : Config<SearchAggregatorProvider> {
   // If enabled, Chrome will blend search suggestions with other Omnibox
   // suggestions without requiring keyword mode.
   bool require_shortcut;
-};
-
-// If enabled, uses RichAnswerTemplate instead of SuggestionAnswer to display
-// answers.
-struct SuggestionAnswerMigration : Config<SuggestionAnswerMigration> {
-  DECLARE_FEATURE(kOmniboxSuggestionAnswerMigration);
-  SuggestionAnswerMigration();
-  SuggestionAnswerMigration(const SuggestionAnswerMigration&);
-  SuggestionAnswerMigration(SuggestionAnswerMigration&&);
-  SuggestionAnswerMigration& operator=(const SuggestionAnswerMigration&);
-  SuggestionAnswerMigration& operator=(SuggestionAnswerMigration&&);
-  ~SuggestionAnswerMigration();
-  bool enabled;
 };
 
 struct OmniboxZpsSuggestionLimit : Config<OmniboxZpsSuggestionLimit> {
@@ -626,6 +571,27 @@ struct ComposeboxSuggestionLimit : Config<ComposeboxSuggestionLimit> {
   size_t max_aim_suggestions;
   // Max number of contextual zps suggestions to show.
   size_t max_contextual_suggestions;
+};
+
+// Enables the short suggest path for the specified clients.
+struct SuggestPathClientConfig : Config<SuggestPathClientConfig> {
+  DECLARE_FEATURE(kUseShortSuggestPathV1);
+
+  SuggestPathClientConfig();
+  SuggestPathClientConfig(const SuggestPathClientConfig&);
+  SuggestPathClientConfig(SuggestPathClientConfig&&);
+  SuggestPathClientConfig& operator=(const SuggestPathClientConfig&);
+  SuggestPathClientConfig& operator=(SuggestPathClientConfig&&);
+  ~SuggestPathClientConfig();
+
+  bool enabled;
+  // Whether the short path is enabled for all clients.
+  bool enable_for_all = false;
+  // Set of client names allowed to use the short path.
+  std::unordered_set<std::string> allowed_clients;
+
+  // Returns whether the short path should be used for the given client.
+  bool ShouldUseShortPath(const std::string& client_name) const;
 };
 
 // Do not add new configs here at the bottom by default. They should be ordered

@@ -31,6 +31,8 @@ import static org.hamcrest.Matchers.not;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
+import static org.chromium.base.test.transit.ViewFinder.waitForView;
+
 import android.app.Activity;
 import android.app.Instrumentation.ActivityResult;
 import android.content.ActivityNotFoundException;
@@ -61,9 +63,10 @@ import org.chromium.android_webview.nonembedded_util.WebViewPackageHelper;
 import org.chromium.android_webview.test.AwJUnit4ClassRunner;
 import org.chromium.base.ContextUtils;
 import org.chromium.base.test.BaseActivityTestRule;
-import org.chromium.base.test.util.DisabledTest;
 import org.chromium.base.test.util.DoNotBatch;
 import org.chromium.base.test.util.Feature;
+import org.chromium.base.test.util.Restriction;
+import org.chromium.ui.test.util.DeviceRestriction;
 import org.chromium.ui.test.util.ViewUtils;
 
 /**
@@ -111,9 +114,7 @@ public class DeveloperUiTest {
         openActionBarOverflowOrOptionsMenu(ApplicationProvider.getApplicationContext());
         // Wait for the first menu item to be visible.
         // Using a text matcher since IDs are not available in the options_menu once rendered.
-        onData(anything())
-                .atPosition(0)
-                .check(ViewUtils.isEventuallyVisible(withText("Change WebView Provider")));
+        waitForView(withText("Change WebView Provider"));
     }
 
     @Before
@@ -129,8 +130,8 @@ public class DeveloperUiTest {
     public void tearDown() throws Exception {
         // Activity is launched, i.e the test is not skipped.
         if (mRule.getActivity() != null) {
-            // Tests are responsible for verifying every Intent they trigger.
-            assertNoUnverifiedIntents();
+            // Tests are responsible for verifying every Intent they trigger and calling
+            // assertNoUnverifiedIntents().
             Intents.release();
         }
     }
@@ -150,6 +151,8 @@ public class DeveloperUiTest {
                 .check(matches(hasTextColor(R.color.navigation_unselected)));
         onView(withId(R.id.navigation_net_logs_ui))
                 .check(matches(hasTextColor(R.color.navigation_unselected)));
+
+        assertNoUnverifiedIntents();
     }
 
     @Test
@@ -212,24 +215,30 @@ public class DeveloperUiTest {
                 .check(matches(hasTextColor(R.color.navigation_unselected)));
         onView(withId(R.id.navigation_net_logs_ui))
                 .check(matches(hasTextColor(R.color.navigation_unselected)));
+
+        assertNoUnverifiedIntents();
     }
 
     @Test
     @MediumTest
     @Feature({"AndroidWebView"})
-    @DisabledTest(message = "https://crbug.com/369532182")
+    @Restriction({DeviceRestriction.RESTRICTION_TYPE_NON_AUTO})
     public void testMenuOptions_switchProvider_shownOnNougat() throws Throwable {
         launchHomeFragment();
 
         openOptionsMenu();
         onView(withText("Change WebView Provider")).check(matches(isDisplayed())).perform(click());
         intended(IntentMatchers.hasAction(Settings.ACTION_WEBVIEW_SETTINGS));
+
+        assertNoUnverifiedIntents();
     }
 
     @Test
     @MediumTest
     @Feature({"AndroidWebView"})
-    @DisabledTest(message = "https://crbug.com/369532182")
+    @Restriction({DeviceRestriction.RESTRICTION_TYPE_NON_AUTO})
+    // Hamcrest's allOf(Matcher...) has generic varargs; each call site uses multiple matchers.
+    @SuppressWarnings("unchecked")
     public void testMenuOptions_reportBug() throws Throwable {
         launchHomeFragment();
 
@@ -254,12 +263,14 @@ public class DeveloperUiTest {
                                 hasParamWithValue(
                                         "customFields",
                                         BugTrackerConstants.OS_FIELD + ":Android"))));
+
+        assertNoUnverifiedIntents();
     }
 
     @Test
     @MediumTest
     @Feature({"AndroidWebView"})
-    @DisabledTest(message = "https://crbug.com/369532182")
+    @Restriction({DeviceRestriction.RESTRICTION_TYPE_NON_AUTO})
     public void testMenuOptions_checkUpdates_withPlayStore() throws Throwable {
         launchHomeFragment();
 
@@ -288,12 +299,14 @@ public class DeveloperUiTest {
                         IntentMatchers.hasData(hasHost("details")),
                         IntentMatchers.hasData(
                                 hasParamWithValue("id", TEST_WEBVIEW_PACKAGE_NAME))));
+
+        assertNoUnverifiedIntents();
     }
 
     @Test
     @MediumTest
     @Feature({"AndroidWebView"})
-    @DisabledTest(message = "https://crbug.com/369532182")
+    @Restriction({DeviceRestriction.RESTRICTION_TYPE_NON_AUTO})
     public void testMenuOptions_aboutDevTools() throws Throwable {
         launchHomeFragment();
 
@@ -308,24 +321,14 @@ public class DeveloperUiTest {
                         IntentMatchers.hasData(
                                 hasPath(
                                         "/chromium/src/+/HEAD/android_webview/docs/developer-ui.md"))));
+
+        assertNoUnverifiedIntents();
     }
 
     @Test
     @MediumTest
     @Feature({"AndroidWebView"})
-    @DisabledTest(message = "https://crbug.com/369532182")
-    public void testMenuOptions_components() throws Throwable {
-        launchHomeFragment();
-        openOptionsMenu();
-
-        onView(withText("Components")).check(matches(isDisplayed())).perform(click());
-        onView(withId(R.id.fragment_components_list)).check(matches(isDisplayed()));
-    }
-
-    @Test
-    @MediumTest
-    @Feature({"AndroidWebView"})
-    @DisabledTest(message = "https://crbug.com/369532182")
+    @Restriction({DeviceRestriction.RESTRICTION_TYPE_NON_AUTO})
     public void testMenuOptions_safeMode() throws Throwable {
         launchHomeFragment();
 
@@ -335,6 +338,8 @@ public class DeveloperUiTest {
         onView(withText("SafeMode status")).perform(click());
 
         onView(withId(R.id.fragment_safe_mode)).check(matches(isDisplayed()));
+
+        assertNoUnverifiedIntents();
     }
 
     @Test
@@ -363,6 +368,8 @@ public class DeveloperUiTest {
                         hasAction(Intent.ACTION_VIEW),
                         hasData(hasScheme("https")),
                         hasData(hasHost("issues.chromium.org"))));
+
+        assertNoUnverifiedIntents();
     }
 
     private void switchToFlagsUi() {
@@ -391,6 +398,8 @@ public class DeveloperUiTest {
         switchToFlagsUi();
 
         checkFlagSpinnersEnabledState(true);
+
+        assertNoUnverifiedIntents();
     }
 
     @Test
@@ -411,6 +420,8 @@ public class DeveloperUiTest {
         onView(withText("Cancel")).check(matches(isDisplayed())).perform(click());
 
         checkFlagSpinnersEnabledState(false);
+
+        assertNoUnverifiedIntents();
     }
 
     @Test
@@ -427,6 +438,8 @@ public class DeveloperUiTest {
 
         switchToFlagsUi();
         checkFlagSpinnersEnabledState(true);
+
+        assertNoUnverifiedIntents();
     }
 
     @Test
@@ -453,5 +466,7 @@ public class DeveloperUiTest {
         assertFalse(
                 "We should no longer need to ask for permission",
                 activity.needToRequestPostNotificationPermission());
+
+        assertNoUnverifiedIntents();
     }
 }

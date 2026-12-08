@@ -1,4 +1,4 @@
-# tags: [ Android Fuchsia Linux Mac Mac12 Mac12-arm64 Mac13 Mac13-arm64 Mac14 Mac14-arm64 Mac15 Mac15-arm64 Win Win10.20h2 Win11 Win11-arm64 iOS26-simulator ]
+# tags: [ Android Fuchsia Linux Mac Mac13 Mac13-arm64 Mac14 Mac14-arm64 Mac15 Mac15-arm64 Mac26 Mac26-arm64 Win Win10.20h2 Win11 Win11-arm64 iOS26-simulator ]
 # tags: [ Release Debug ]
 # results: [ Skip Pass ]
 
@@ -108,6 +108,11 @@
 [ Mac ] fast/forms/calendar-picker/month-open-picker-with-f4-key.html [ Skip ]
 [ Mac ] fast/forms/calendar-picker/week-open-picker-with-f4-key.html [ Skip ]
 
+# The Fuchsia port loads every test over HTTP, but only starts the HTTP server
+# when an http/ test is in the batch, so this test fails when run by itself
+# (e.g. by the new test flakiness check).
+[ Fuchsia ] fast/forms/date-multiple-fields/date-multiple-fields-ax-value-changed-notification.html [ Skip ]
+
 # Mac does not have menu key.
 [ Mac ] editing/spelling/spelling-on-context-menu-key.html [ Skip ]
 [ Mac ] fast/events/context-menu-key-shift-f10-modifiers.html [ Skip ]
@@ -157,6 +162,7 @@ crbug.com/41254976 [ Mac ] fast/events/pointerevents/pointer-event-in-slop-regio
 crbug.com/41254976 [ Mac ] fast/events/touch/gesture/* [ Skip ]
 crbug.com/41254976 [ Mac ] fast/scrolling/resize-corner-tracking-touch.html [ Skip ]
 crbug.com/41254976 [ Mac ] fast/scrolling/scrollbars/touch-scrolling-on-root-scrollbar.html [ Skip ]
+crbug.com/793771 [ Mac ] media/controls/scrubbing.html [ Skip ]
 crbug.com/41254976 [ Mac ] virtual/threaded/synthetic_gestures/synthetic-pinch-zoom-gesture-touchscreen.html [ Skip ]
 
 # Thumb snapping is not supported on Linux and Mac.
@@ -236,16 +242,11 @@ external/wpt/html/the-xhtml-syntax/parsing-xhtml-documents/support/xhtml-mathml-
 
 # CSS2 tests that rely on undefined behaviors (height of line-height: normal).
 external/wpt/css/CSS2/linebox/inline-formatting-context-002.xht [ Skip ]
-[ Linux ] external/wpt/css/CSS2/linebox/inline-formatting-context-003.xht [ Skip ]
-[ Win ] external/wpt/css/CSS2/linebox/inline-formatting-context-003.xht [ Skip ]
-[ Linux ] external/wpt/css/CSS2/linebox/inline-formatting-context-004.xht [ Skip ]
-[ Win ] external/wpt/css/CSS2/linebox/inline-formatting-context-004.xht [ Skip ]
-[ Linux ] external/wpt/css/CSS2/linebox/inline-formatting-context-005.xht [ Skip ]
-[ Win ] external/wpt/css/CSS2/linebox/inline-formatting-context-005.xht [ Skip ]
-[ Linux ] external/wpt/css/CSS2/linebox/inline-formatting-context-006.xht [ Skip ]
-[ Win ] external/wpt/css/CSS2/linebox/inline-formatting-context-006.xht [ Skip ]
-[ Linux ] external/wpt/css/CSS2/linebox/inline-formatting-context-007.xht [ Skip ]
-[ Win ] external/wpt/css/CSS2/linebox/inline-formatting-context-007.xht [ Skip ]
+external/wpt/css/CSS2/linebox/inline-formatting-context-003.xht [ Skip ]
+external/wpt/css/CSS2/linebox/inline-formatting-context-004.xht [ Skip ]
+external/wpt/css/CSS2/linebox/inline-formatting-context-005.xht [ Skip ]
+external/wpt/css/CSS2/linebox/inline-formatting-context-006.xht [ Skip ]
+external/wpt/css/CSS2/linebox/inline-formatting-context-007.xht [ Skip ]
 
 # CSS2 tests that require files in different directories.
 external/wpt/css/CSS2/normal-flow/blocks-017.xht [ Skip ]
@@ -535,6 +536,10 @@ external/wpt/css/css-fonts/font-size-adjust-003.xht [ Skip ]
 external/wpt/css/css-fonts/font-weight-bolder-001.xht [ Skip ]
 external/wpt/css/css-fonts/font-weight-lighter-001.xht [ Skip ]
 external/wpt/css/css-fonts/font-weight-normal-001.xht [ Skip ]
+crbug.com/555893256 external/wpt/css/css-overflow/text-overflow-017.html [ Skip ]
+crbug.com/555893256 external/wpt/css/css-overflow/text-overflow-018.html [ Skip ]
+crbug.com/555893256 external/wpt/css/css-overflow/text-overflow-019.html [ Skip ]
+crbug.com/555893256 external/wpt/css/css-overflow/text-overflow.html [ Skip ]
 external/wpt/css/css-text-decor/text-decoration-line-014.xht [ Skip ]
 external/wpt/css/css-ui/canvas-cursor-001.html [ Skip ]
 external/wpt/css/css-ui/canvas-cursor-002.html [ Skip ]
@@ -758,10 +763,6 @@ external/wpt/css/css-ui/resize-018.html [ Skip ]
 external/wpt/css/css-ui/resize-019.html [ Skip ]
 external/wpt/css/css-ui/resize-020.html [ Skip ]
 external/wpt/css/css-ui/resize-021.html [ Skip ]
-external/wpt/css/css-ui/text-overflow-017.html [ Skip ]
-external/wpt/css/css-ui/text-overflow-018.html [ Skip ]
-external/wpt/css/css-ui/text-overflow-019.html [ Skip ]
-external/wpt/css/css-ui/text-overflow.html [ Skip ]
 external/wpt/css/css-writing-modes/background-position-vlr-003.xht [ Skip ]
 external/wpt/css/css-writing-modes/background-position-vlr-005.xht [ Skip ]
 external/wpt/css/css-writing-modes/background-position-vlr-007.xht [ Skip ]
@@ -840,6 +841,9 @@ paint/invalidation/compositing/subpixel-offset-scaled-transform-composited.html 
 # Tests that use too much storage for automation.
 http/tests/cachestorage/large-put.html [ Skip ]
 
+# System accent color has no override mechanism on mac
+[ Mac ] wpt_internal/html/canvas/drawElementImage/privacy/accent-color-ignored.html [ Skip ]
+
 # Below are manual tests from web-platform-tests without automation.
 external/wpt/css/CSS2/tables/table-footer-group-004.xht [ Skip ]
 external/wpt/css/CSS2/tables/table-header-group-004.xht [ Skip ]
@@ -881,11 +885,7 @@ external/wpt/clipboard-apis/clipboard-file-manual.html [ Skip ]
 external/wpt/clipboard-apis/events/copy-event-manual.html [ Skip ]
 external/wpt/clipboard-apis/events/cut-event-manual.html [ Skip ]
 external/wpt/clipboard-apis/events/paste-event-manual.html [ Skip ]
-external/wpt/console/console-count-logging-manual.html [ Skip ]
-external/wpt/console/console-countReset-logging-manual.html [ Skip ]
-external/wpt/console/console-number-format-specifiers-symbol-manual.html [ Skip ]
 external/wpt/console/console-string-format-specifier-symbol-manual.html [ Skip ]
-external/wpt/console/console-timing-logging-manual.html [ Skip ]
 external/wpt/css/css-animations/animation-delay-001-manual.html [ Skip ]
 external/wpt/css/css-animations/animation-delay-002-manual.html [ Skip ]
 external/wpt/css/css-animations/animation-delay-003-manual.html [ Skip ]
@@ -1447,7 +1447,7 @@ crbug.com/626703 external/wpt/uievents/order-of-events/focus-events/legacy-manua
 # Tests that require support for <meta name="viewport">
 crbug.com/1343368 external/wpt/css/mediaqueries/viewport-script-dynamic.html [ Skip ]
 
-# Tests that require the text autosizing setting.
+# Tests that require the textSizeAdjust Setting.
 crbug.com/340389272 wpt_internal/css/css-size-adjust/* [ Skip ]
 
 # Predefined counter styles that we support a larger range than the spec.
@@ -1607,6 +1607,8 @@ external/wpt/worklets/animation-worklet-service-worker-interception.https.html [
 # Chrome for Testing specific tests that only run on Linux due to requiring FlagSpecific overrides.
 crbug.com/1446931 [ Android ] inspector-protocol/heap-profiler/heap-snapshot-exposes-cpp-internals.js [ Skip ]
 crbug.com/1446931 [ Fuchsia ] inspector-protocol/heap-profiler/heap-snapshot-exposes-cpp-internals.js [ Skip ]
+# Disable temporarily to switch behavior in V8 commit.
+crbug.com/1446931 [ Linux ] inspector-protocol/heap-profiler/heap-snapshot-exposes-cpp-internals.js [ Skip ]
 crbug.com/1446931 [ Mac ] inspector-protocol/heap-profiler/heap-snapshot-exposes-cpp-internals.js [ Skip ]
 crbug.com/1446931 [ Win ] inspector-protocol/heap-profiler/heap-snapshot-exposes-cpp-internals.js [ Skip ]
 
@@ -1648,8 +1650,6 @@ crbug.com/1449469 [ Win ] wpt_internal/css/css-fonts/default-monospace-family-ma
 crbug.com/1449469 [ Fuchsia ] wpt_internal/css/css-fonts/default-monospace-family-mac.html [ Skip ]
 crbug.com/1449469 [ Android ] wpt_internal/css/css-fonts/default-monospace-family-mac.html [ Skip ]
 
-# Subapps are part of IWA and WPT does not support IWAs
-crbug.com/1476305 external/wpt/subapps/* [ Skip ]
 
 # Web-animations tests that use short-lived animations for performance reasons
 # can be problematic on debug builds.
@@ -1668,8 +1668,6 @@ crbug.com/323752584 [ Win11-arm64 ] virtual/webnn-service-with-gpu/* [ Skip ]
 [ Linux ] virtual/webnn-service-with-gpu/* [ Skip ]
 
 # WebNN is only supported on macOS 14 and newer versions.
-[ Mac12 ] external/wpt/webnn/* [ Skip ]
-[ Mac12-arm64 ] external/wpt/webnn/* [ Skip ]
 [ Mac13 ] external/wpt/webnn/* [ Skip ]
 [ Mac13-arm64 ] external/wpt/webnn/* [ Skip ]
 
@@ -1707,6 +1705,8 @@ crbug.com/1430215 [ Mac ] external/wpt/dom/events/scrolling/overscroll-deltas.ht
 
 ######## End Unload Deprecation
 
+# Internal VT tests are not compatible with mpa serialization.
+crbug.com/40241779 virtual/view-transition-mpa-serialization/wpt_internal/view-transition/* [ Skip ]
 # View transitions cross document tests naturally exercise mpa serialization.
 crbug.com/40241779 virtual/view-transition-mpa-serialization/external/wpt/css/css-view-transitions/navigation/* [ Skip ]
 # View transitions cross document tests don't need to test wide gamut, since that's covered by same doc tests.
@@ -1833,7 +1833,6 @@ external/wpt/speculation-rules/prefetch/cross-origin-cookies-anonymous-client-ip
 # restrictOwnAudio is supported only on recent versions of Windows and Mac.
 [ Linux ] external/wpt/screen-capture/getdisplaymedia-restrictOwnAudio.https.html [ Skip ]
 [ Win10.20h2 ] external/wpt/screen-capture/getdisplaymedia-restrictOwnAudio.https.html [ Skip ]
-[ Mac12 ] external/wpt/screen-capture/getdisplaymedia-restrictOwnAudio.https.html [ Skip ]
 [ Mac13 ] external/wpt/screen-capture/getdisplaymedia-restrictOwnAudio.https.html [ Skip ]
 [ Android ] external/wpt/screen-capture/getdisplaymedia-restrictOwnAudio.https.html [ Skip ]
 [ Fuchsia ] external/wpt/screen-capture/getdisplaymedia-restrictOwnAudio.https.html [ Skip ]
@@ -1851,8 +1850,13 @@ crbug.com/40550039 svg/W3C-SVG-1.1-SE/struct-use-11-f.svg [ Skip ]
 [ Mac15-arm64 ] external/wpt/webxr/* [ Skip ]
 [ Mac14-arm64 ] external/wpt/webxr/* [ Skip ]
 [ Mac13-arm64 ] external/wpt/webxr/* [ Skip ]
-[ Mac12-arm64 ] external/wpt/webxr/* [ Skip ]
 [ Win11-arm64 ] external/wpt/webxr/* [ Skip ]
+
+# Expected failures for virtual/prefetch-force-off-the-main-thread:
+# (See also `TestExpectations`)
+# ServiceWorkers are not supported in off-the-main-thread prefetch.
+crbug.com/452389538 virtual/prefetch-force-off-the-main-thread/external/wpt/speculation-rules/prefetch/tentative/service-worker/* [ Skip ]
+crbug.com/452389538 virtual/prefetch-force-off-the-main-thread-wculf/external/wpt/speculation-rules/prefetch/tentative/service-worker/* [ Skip ]
 
 # Device Bound Session Credentials is not supported on Android.
 [ Android ] external/wpt/device-bound-session-credentials/* [ Skip ]
@@ -1862,3 +1866,6 @@ crbug.com/40550039 svg/W3C-SVG-1.1-SE/struct-use-11-f.svg [ Skip ]
 [ Mac ] editing/selection/move-by-word-win-punctuation-newline.html [ Skip ]
 [ Android ] editing/selection/move-by-word-win-punctuation-newline.html [ Skip ]
 [ Fuchsia ] editing/selection/move-by-word-win-punctuation-newline.html [ Skip ]
+
+# OOM crash on Windows, marked as WontFix
+crbug.com/379516106 [ Win ] external/wpt/css/css-overflow/scrollbar-large-scale-in-iframe.html [ Skip ]

@@ -5,7 +5,9 @@
 #ifndef THIRD_PARTY_BLINK_RENDERER_CORE_STREAMS_READABLE_STREAM_H_
 #define THIRD_PARTY_BLINK_RENDERER_CORE_STREAMS_READABLE_STREAM_H_
 
+#include <stddef.h>
 #include <stdint.h>
+
 #include <memory>
 
 #include "third_party/blink/renderer/bindings/core/v8/async_iterable.h"
@@ -16,6 +18,7 @@
 #include "third_party/blink/renderer/core/core_export.h"
 #include "third_party/blink/renderer/core/streams/readable_stream_default_reader.h"
 #include "third_party/blink/renderer/core/streams/transferable_streams.h"
+#include "third_party/blink/renderer/platform/bindings/dom_wrapper_world.h"
 #include "third_party/blink/renderer/platform/bindings/script_wrappable.h"
 #include "third_party/blink/renderer/platform/bindings/trace_wrapper_v8_reference.h"
 #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
@@ -121,7 +124,7 @@ class CORE_EXPORT ReadableStream
                              StreamAlgorithm* cancel_algorithm,
                              ExceptionState&);
 
-  ReadableStream();
+  explicit ReadableStream(ScriptState* script_state);
 
   ~ReadableStream() override;
 
@@ -206,6 +209,13 @@ class CORE_EXPORT ReadableStream
 
   void LockAndDisturb(ScriptState*);
 
+  // Marks the stream as disturbed without acquiring a reader. For callers that
+  // hand the stream's data to a consumer which acquires its own reader, and so
+  // cannot use LockAndDisturb(). The standard's "create a proxy" disturbs the
+  // stream synchronously, before any read has happened.
+  // https://streams.spec.whatwg.org/#readablestream-create-a-proxy
+  void MarkDisturbed() { is_disturbed_ = true; }
+
   // https://streams.spec.whatwg.org/#readablestream-close
   void CloseStream(ScriptState*, ExceptionState&);
 
@@ -273,6 +283,8 @@ class CORE_EXPORT ReadableStream
     return readable_stream_controller_.Get();
   }
 
+  int32_t GetWrapperWorldId() const { return wrapper_world_id_; }
+
   v8::Local<v8::Value> GetStoredError(v8::Isolate*) const;
 
   std::unique_ptr<ReadableStreamTransferringOptimizer>
@@ -290,13 +302,17 @@ class CORE_EXPORT ReadableStream
   friend class ReadableByteStreamController;
   friend class ReadableStreamBYOBReader;
   friend class ReadableStreamDefaultController;
+  friend class ReadableStreamDefaultControllerWithScriptScope;
   friend class ReadableStreamDefaultReader;
   friend class ReadableStreamGenericReader;
   friend class TeeEngine;
 
+  // Called exactly once after a successful byte-stream read delivers bytes.
+  // Subclasses may override this even though it is private.
+  virtual void DidConsumeBytes(size_t) {}
+
   class PullAlgorithm;
   class CancelAlgorithm;
-  class ReadHandleImpl;
   class IterationSource;
   class IterationReadRequest;
 
@@ -366,6 +382,10 @@ class CORE_EXPORT ReadableStream
   Member<ReadableStreamGenericReader> reader_;
   TraceWrapperV8Reference<v8::Value> stored_error_;
   std::unique_ptr<ReadableStreamTransferringOptimizer> transferring_optimizer_;
+
+  // Stores the isolated world the stream was created in.
+  // It is used to CHECK that it is not used from a different world.
+  int32_t wrapper_world_id_;
 
   // ValueAsyncIterable<ReadableStream> overrides:
   using IterationSourceBase =

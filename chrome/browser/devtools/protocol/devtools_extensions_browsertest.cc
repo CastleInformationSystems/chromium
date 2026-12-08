@@ -4,7 +4,9 @@
 
 #include "base/features.h"
 #include "base/files/file.h"
+#include "base/one_shot_event.h"
 #include "base/path_service.h"
+#include "base/run_loop.h"
 #include "base/test/values_test_util.h"
 #include "base/values.h"
 #include "chrome/browser/devtools/protocol/devtools_protocol_test_support.h"
@@ -12,7 +14,6 @@
 #include "chrome/browser/extensions/chrome_test_extension_loader.h"
 #include "chrome/browser/extensions/scoped_test_mv2_enabler.h"
 #include "chrome/browser/profiles/profile.h"
-#include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_window.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_features.h"
 #include "chrome/browser/ui/browser_window_deleter.h"
@@ -20,18 +21,20 @@
 #include "chrome/browser/ui/side_panel/side_panel_entry.h"
 #include "chrome/browser/ui/side_panel/side_panel_entry_key.h"
 #include "chrome/browser/ui/side_panel/side_panel_ui.h"
+#include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/toolbar/toolbar_action_view_model.h"
 #include "chrome/common/chrome_paths.h"
-#include "chrome/common/chrome_switches.h"
 #include "chrome/test/base/ui_test_utils.h"
 #include "components/search_engines/template_url_starter_pack_data.h"
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/devtools_agent_host.h"
+#include "content/public/browser/web_contents.h"
 #include "content/public/test/browser_test.h"
 #include "extensions/browser/extension_registrar.h"
 #include "extensions/browser/extension_registry.h"
 #include "extensions/browser/extension_system.h"
 #include "extensions/browser/extension_util.h"
+#include "extensions/browser/install_verifier.h"
 #include "extensions/common/extension.h"
 #include "extensions/common/extension_builder.h"
 #include "extensions/common/extension_features.h"
@@ -48,11 +51,6 @@ class DevToolsExtensionsProtocolTest : public DevToolsProtocolTestBase {
   void SetUpOnMainThread() override {
     DevToolsProtocolTestBase::SetUpOnMainThread();
     AttachToBrowserTarget();
-  }
-
-  void SetUpCommandLine(base::CommandLine* command_line) override {
-    DevToolsProtocolTestBase::SetUpCommandLine(command_line);
-    command_line->RemoveSwitch(::switches::kEnableUnsafeExtensionDebugging);
   }
 
   const base::DictValue* SendLoadUnpackedCommand(
@@ -73,7 +71,7 @@ class DevToolsExtensionsProtocolTest : public DevToolsProtocolTestBase {
 
   scoped_refptr<const extensions::Extension> InstallExtensionFromPath(
       const std::string& path) {
-    extensions::ChromeTestExtensionLoader loader(browser()->profile());
+    extensions::ChromeTestExtensionLoader loader(browser()->GetProfile());
 
     base::FilePath extension_path =
         base::PathService::CheckedGet(chrome::DIR_TEST_DATA)
@@ -103,62 +101,15 @@ class DevToolsExtensionsProtocolTest : public DevToolsProtocolTestBase {
   extensions::ScopedTestMV2Enabler mv2_enabler_;
 };
 
-class DevToolsExtensionsProtocolWithUnsafeDebuggingTest
-    : public DevToolsExtensionsProtocolTest {
- public:
-  DevToolsExtensionsProtocolWithUnsafeDebuggingTest() {
-    scoped_feature_list_.InitAndEnableFeature(
-        extensions_features::kExtensionDisableUnsupportedDeveloper);
-  }
-
-  void SetUpCommandLine(base::CommandLine* command_line) override {
-    DevToolsExtensionsProtocolTest::SetUpCommandLine(command_line);
-    command_line->AppendSwitch(::switches::kEnableUnsafeExtensionDebugging);
-  }
-
- private:
-  base::test::ScopedFeatureList scoped_feature_list_;
-};
-
-IN_PROC_BROWSER_TEST_F(DevToolsExtensionsProtocolTest, CannotInstallExtension) {
-  ASSERT_FALSE(SendLoadUnpackedCommand("simple_background_page"));
-}
 
 IN_PROC_BROWSER_TEST_F(DevToolsExtensionsProtocolTest,
-                       CannotUninstallExtension) {
-  auto extension =
-      extensions::ExtensionBuilder("unpacked")
-          .SetLocation(extensions::mojom::ManifestLocation::kUnpacked)
-          .Build();
-  extensions::ExtensionRegistrar::Get(browser()->profile())
-      ->AddExtension(extension.get());
-
-  std::string id = extension.get()->id();
-  extensions::ExtensionRegistry* registry =
-      extensions::ExtensionRegistry::Get(browser()->profile());
-  const extensions::Extension* extension_before =
-      registry->GetInstalledExtension(id);
-  ASSERT_TRUE(extension_before);
-
-  base::DictValue params;
-  params.Set("id", id);
-  const base::DictValue* uninstall_result =
-      SendCommandSync("Extensions.uninstall", std::move(params));
-  ASSERT_FALSE(uninstall_result);
-
-  const extensions::Extension* extension_after =
-      registry->GetInstalledExtension(id);
-  ASSERT_TRUE(extension_after);
-}
-
-IN_PROC_BROWSER_TEST_F(DevToolsExtensionsProtocolWithUnsafeDebuggingTest,
                        CanInstallExtension) {
   const base::DictValue* result =
       SendLoadUnpackedCommand("simple_background_page");
   ASSERT_TRUE(result);
   ASSERT_TRUE(result->FindString("id"));
   extensions::ExtensionRegistry* registry =
-      extensions::ExtensionRegistry::Get(browser()->profile());
+      extensions::ExtensionRegistry::Get(browser()->GetProfile());
 
   const extensions::Extension* extension = registry->GetExtensionById(
       *result->FindString("id"), extensions::ExtensionRegistry::ENABLED);
@@ -167,17 +118,17 @@ IN_PROC_BROWSER_TEST_F(DevToolsExtensionsProtocolWithUnsafeDebuggingTest,
   ASSERT_EQ(extension->location(),
             extensions::mojom::ManifestLocation::kUnpacked);
   ASSERT_FALSE(extensions::util::IsIncognitoEnabled(*result->FindString("id"),
-                                                    browser()->profile()));
+                                                    browser()->GetProfile()));
 }
 
-IN_PROC_BROWSER_TEST_F(DevToolsExtensionsProtocolWithUnsafeDebuggingTest,
+IN_PROC_BROWSER_TEST_F(DevToolsExtensionsProtocolTest,
                        CanInstallExtensionAndEnableItForIncognito) {
   const base::DictValue* result =
       SendLoadUnpackedCommand("simple_background_page", true);
   ASSERT_TRUE(result);
   ASSERT_TRUE(result->FindString("id"));
   extensions::ExtensionRegistry* registry =
-      extensions::ExtensionRegistry::Get(browser()->profile());
+      extensions::ExtensionRegistry::Get(browser()->GetProfile());
 
   const extensions::Extension* extension =
       registry->enabled_extensions().GetByID(*result->FindString("id"));
@@ -186,23 +137,22 @@ IN_PROC_BROWSER_TEST_F(DevToolsExtensionsProtocolWithUnsafeDebuggingTest,
             extensions::mojom::ManifestLocation::kUnpacked);
 
   ASSERT_TRUE(extensions::util::IsIncognitoEnabled(*result->FindString("id"),
-                                                   browser()->profile()));
+                                                   browser()->GetProfile()));
 }
 
-IN_PROC_BROWSER_TEST_F(DevToolsExtensionsProtocolWithUnsafeDebuggingTest,
-                       ThrowsOnWrongPath) {
+IN_PROC_BROWSER_TEST_F(DevToolsExtensionsProtocolTest, ThrowsOnWrongPath) {
   const base::DictValue* result = SendLoadUnpackedCommand("non-existent");
   ASSERT_FALSE(result);
 }
 
-IN_PROC_BROWSER_TEST_F(DevToolsExtensionsProtocolWithUnsafeDebuggingTest,
+IN_PROC_BROWSER_TEST_F(DevToolsExtensionsProtocolTest,
                        InstalledExtensionIsNotEnabledInIncognito) {
   const base::DictValue* result = SendLoadUnpackedCommand(
       "simple_background_page", /*enable_in_incognito=*/false);
   ASSERT_TRUE(result);
   ASSERT_TRUE(result->FindString("id"));
   extensions::ExtensionRegistry* registry =
-      extensions::ExtensionRegistry::Get(browser()->profile());
+      extensions::ExtensionRegistry::Get(browser()->GetProfile());
 
   const extensions::Extension* extension = registry->GetExtensionById(
       *result->FindString("id"), extensions::ExtensionRegistry::ENABLED);
@@ -213,17 +163,16 @@ IN_PROC_BROWSER_TEST_F(DevToolsExtensionsProtocolWithUnsafeDebuggingTest,
   // Verify that the extension is not enabled in incognito, as `false` was
   // passed for `enable_in_incognito`.
   ASSERT_FALSE(extensions::util::IsIncognitoEnabled(*result->FindString("id"),
-                                                    browser()->profile()));
+                                                    browser()->GetProfile()));
 }
 
-IN_PROC_BROWSER_TEST_F(DevToolsExtensionsProtocolWithUnsafeDebuggingTest,
-                       CanUninstallExtension) {
+IN_PROC_BROWSER_TEST_F(DevToolsExtensionsProtocolTest, CanUninstallExtension) {
   const base::DictValue* install_result =
       SendLoadUnpackedCommand("simple_background_page");
 
   std::string id = *install_result->FindString("id");
   extensions::ExtensionRegistry* registry =
-      extensions::ExtensionRegistry::Get(browser()->profile());
+      extensions::ExtensionRegistry::Get(browser()->GetProfile());
   const extensions::Extension* extension_before =
       registry->GetInstalledExtension(id);
   ASSERT_TRUE(extension_before);
@@ -239,18 +188,56 @@ IN_PROC_BROWSER_TEST_F(DevToolsExtensionsProtocolWithUnsafeDebuggingTest,
   ASSERT_FALSE(extension_after);
 }
 
-IN_PROC_BROWSER_TEST_F(DevToolsExtensionsProtocolWithUnsafeDebuggingTest,
+IN_PROC_BROWSER_TEST_F(DevToolsExtensionsProtocolTest,
+                       PRE_ExtensionMarkedAsInstalledViaCdp) {
+  const base::DictValue* install_result =
+      SendLoadUnpackedCommand("simple_background_page");
+
+  std::string id = *install_result->FindString("id");
+  extensions::ExtensionRegistry* registry =
+      extensions::ExtensionRegistry::Get(browser()->GetProfile());
+  const extensions::Extension* extension = registry->GetInstalledExtension(id);
+  ASSERT_TRUE(extension);
+  EXPECT_TRUE(extension->creation_flags() &
+              extensions::Extension::INSTALLED_VIA_CDP);
+}
+
+IN_PROC_BROWSER_TEST_F(DevToolsExtensionsProtocolTest,
+                       ExtensionMarkedAsInstalledViaCdp) {
+  base::RunLoop run_loop;
+  extensions::ExtensionSystem::Get(browser()->GetProfile())
+      ->ready()
+      .Post(FROM_HERE, run_loop.QuitWhenIdleClosure());
+  run_loop.Run();
+
+  extensions::ExtensionRegistry* registry =
+      extensions::ExtensionRegistry::Get(browser()->GetProfile());
+  // The extension should not be loaded on a subsequent run.
+
+  // Verify that the extension is not in the registry.
+  // We identify the extension by checking its name.
+  bool found = false;
+  for (const auto& extension : registry->GenerateInstalledExtensionsSet()) {
+    if (extension->name() == "Test Extension - Simple Background Page") {
+      found = true;
+      break;
+    }
+  }
+  EXPECT_FALSE(found);
+}
+
+IN_PROC_BROWSER_TEST_F(DevToolsExtensionsProtocolTest,
                        CannotUninstallNonUnpackedExtension) {
   auto extension =
       extensions::ExtensionBuilder("unpacked")
           .SetLocation(extensions::mojom::ManifestLocation::kComponent)
           .Build();
-  extensions::ExtensionRegistrar::Get(browser()->profile())
+  extensions::ExtensionRegistrar::Get(browser()->GetProfile())
       ->AddExtension(extension.get());
 
   std::string id = extension.get()->id();
   extensions::ExtensionRegistry* registry =
-      extensions::ExtensionRegistry::Get(browser()->profile());
+      extensions::ExtensionRegistry::Get(browser()->GetProfile());
   const extensions::Extension* extension_before =
       registry->GetInstalledExtension(id);
   ASSERT_TRUE(extension_before);
@@ -266,10 +253,10 @@ IN_PROC_BROWSER_TEST_F(DevToolsExtensionsProtocolWithUnsafeDebuggingTest,
   ASSERT_TRUE(extension_after);
 }
 
-IN_PROC_BROWSER_TEST_F(DevToolsExtensionsProtocolWithUnsafeDebuggingTest,
+IN_PROC_BROWSER_TEST_F(DevToolsExtensionsProtocolTest,
                        FailsToUninstallNonexistentExtension) {
   extensions::ExtensionRegistry* registry =
-      extensions::ExtensionRegistry::Get(browser()->profile());
+      extensions::ExtensionRegistry::Get(browser()->GetProfile());
 
   std::string id = "non-existent-id";
   const extensions::Extension* extension = registry->GetInstalledExtension(id);
@@ -325,8 +312,7 @@ scoped_refptr<content::DevToolsAgentHost> FindPageHost(
   return nullptr;
 }
 
-IN_PROC_BROWSER_TEST_F(DevToolsExtensionsProtocolWithUnsafeDebuggingTest,
-                       CanGetStorageValues) {
+IN_PROC_BROWSER_TEST_F(DevToolsExtensionsProtocolTest, CanGetStorageValues) {
   ExtensionTestMessageListener activated_listener("WORKER_ACTIVATED");
 
   const base::DictValue* load_result =
@@ -334,7 +320,7 @@ IN_PROC_BROWSER_TEST_F(DevToolsExtensionsProtocolWithUnsafeDebuggingTest,
   ASSERT_TRUE(load_result);
 
   extensions::ExtensionRegistry* registry =
-      extensions::ExtensionRegistry::Get(browser()->profile());
+      extensions::ExtensionRegistry::Get(browser()->GetProfile());
 
   const extensions::Extension* extension = registry->GetExtensionById(
       *load_result->FindString("id"), extensions::ExtensionRegistry::ENABLED);
@@ -391,14 +377,14 @@ IN_PROC_BROWSER_TEST_F(DevToolsExtensionsProtocolWithUnsafeDebuggingTest,
   ASSERT_FALSE(get_result_3->FindDict("data")->contains("remove-on-clear"));
 }
 
-IN_PROC_BROWSER_TEST_F(DevToolsExtensionsProtocolWithUnsafeDebuggingTest,
+IN_PROC_BROWSER_TEST_F(DevToolsExtensionsProtocolTest,
                        CanGetStorageValuesBackgroundPage) {
   const base::DictValue* load_result =
       SendLoadUnpackedCommand("background_page_storage_access");
   ASSERT_TRUE(load_result);
 
   extensions::ExtensionRegistry* registry =
-      extensions::ExtensionRegistry::Get(browser()->profile());
+      extensions::ExtensionRegistry::Get(browser()->GetProfile());
 
   const extensions::Extension* extension = registry->GetExtensionById(
       *load_result->FindString("id"), extensions::ExtensionRegistry::ENABLED);
@@ -406,7 +392,7 @@ IN_PROC_BROWSER_TEST_F(DevToolsExtensionsProtocolWithUnsafeDebuggingTest,
 
   DetachProtocolClient();
 
-  extensions::ExtensionBackgroundPageWaiter(browser()->profile(), *extension)
+  extensions::ExtensionBackgroundPageWaiter(browser()->GetProfile(), *extension)
       .WaitForBackgroundOpen();
   agent_host_ = FindBackgroundPageHost("/_generated_background_page.html");
   agent_host_->AttachClient(this);
@@ -415,14 +401,14 @@ IN_PROC_BROWSER_TEST_F(DevToolsExtensionsProtocolWithUnsafeDebuggingTest,
                                  base::DictValue()));
 }
 
-IN_PROC_BROWSER_TEST_F(DevToolsExtensionsProtocolWithUnsafeDebuggingTest,
+IN_PROC_BROWSER_TEST_F(DevToolsExtensionsProtocolTest,
                        CanGetStorageValuesContentScript) {
   const base::DictValue* load_result =
       SendLoadUnpackedCommand("simple_content_script");
   ASSERT_TRUE(load_result);
 
   extensions::ExtensionRegistry* registry =
-      extensions::ExtensionRegistry::Get(browser()->profile());
+      extensions::ExtensionRegistry::Get(browser()->GetProfile());
 
   const extensions::Extension* extension = registry->GetExtensionById(
       *load_result->FindString("id"), extensions::ExtensionRegistry::ENABLED);
@@ -441,7 +427,7 @@ IN_PROC_BROWSER_TEST_F(DevToolsExtensionsProtocolWithUnsafeDebuggingTest,
                                  base::DictValue()));
 }
 
-IN_PROC_BROWSER_TEST_F(DevToolsExtensionsProtocolWithUnsafeDebuggingTest,
+IN_PROC_BROWSER_TEST_F(DevToolsExtensionsProtocolTest,
                        CannotGetStorageValuesWithoutContentScript) {
   // Load an extension with no associated content scripts.
   const base::DictValue* load_result =
@@ -449,7 +435,7 @@ IN_PROC_BROWSER_TEST_F(DevToolsExtensionsProtocolWithUnsafeDebuggingTest,
   ASSERT_TRUE(load_result);
 
   extensions::ExtensionRegistry* registry =
-      extensions::ExtensionRegistry::Get(browser()->profile());
+      extensions::ExtensionRegistry::Get(browser()->GetProfile());
 
   const extensions::Extension* extension = registry->GetExtensionById(
       *load_result->FindString("id"), extensions::ExtensionRegistry::ENABLED);
@@ -474,7 +460,7 @@ IN_PROC_BROWSER_TEST_F(DevToolsExtensionsProtocolWithUnsafeDebuggingTest,
 
 // Test to ensure that the target associated with an extension service worker
 // cannot access data from the storage associated with another extension.
-IN_PROC_BROWSER_TEST_F(DevToolsExtensionsProtocolWithUnsafeDebuggingTest,
+IN_PROC_BROWSER_TEST_F(DevToolsExtensionsProtocolTest,
                        CannotGetStorageValuesUnrelatedTarget) {
   ExtensionTestMessageListener activated_listener("WORKER_ACTIVATED");
 
@@ -512,8 +498,7 @@ IN_PROC_BROWSER_TEST_F(DevToolsExtensionsProtocolWithUnsafeDebuggingTest,
   ASSERT_EQ(*error()->FindString("message"), "Extension not found.");
 }
 
-IN_PROC_BROWSER_TEST_F(DevToolsExtensionsProtocolWithUnsafeDebuggingTest,
-                       CanGetExtensions) {
+IN_PROC_BROWSER_TEST_F(DevToolsExtensionsProtocolTest, CanGetExtensions) {
   base::FilePath extensions_dir =
       base::PathService::CheckedGet(chrome::DIR_TEST_DATA)
           .AppendASCII("devtools")
@@ -530,7 +515,8 @@ IN_PROC_BROWSER_TEST_F(DevToolsExtensionsProtocolWithUnsafeDebuggingTest,
   ASSERT_FALSE(id.empty());
 
   // Load packed extension
-  extensions::ChromeTestExtensionLoader loader(browser()->profile());
+  extensions::ScopedInstallVerifierBypassForTest install_verifier_bypass;
+  extensions::ChromeTestExtensionLoader loader(browser()->GetProfile());
   loader.set_location(extensions::mojom::ManifestLocation::kInternal);
   loader.set_pack_extension(true);
   auto packed_extension = loader.LoadExtension(packed_path);
@@ -540,7 +526,7 @@ IN_PROC_BROWSER_TEST_F(DevToolsExtensionsProtocolWithUnsafeDebuggingTest,
 
   // Verify the internal extension is actually in the registry.
   extensions::ExtensionRegistry* registry =
-      extensions::ExtensionRegistry::Get(browser()->profile());
+      extensions::ExtensionRegistry::Get(browser()->GetProfile());
   ASSERT_TRUE(registry->enabled_extensions().Contains(packed_id));
 
   content::RunAllTasksUntilIdle();
@@ -562,7 +548,7 @@ IN_PROC_BROWSER_TEST_F(DevToolsExtensionsProtocolWithUnsafeDebuggingTest,
             unpacked_path.AsUTF8Unsafe());
 }
 
-IN_PROC_BROWSER_TEST_F(DevToolsExtensionsProtocolWithUnsafeDebuggingTest,
+IN_PROC_BROWSER_TEST_F(DevToolsExtensionsProtocolTest,
                        TriggerActionShowsSidePanel) {
   ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), GURL("about:blank")));
   ExtensionTestMessageListener activated_listener("running");
@@ -584,13 +570,13 @@ IN_PROC_BROWSER_TEST_F(DevToolsExtensionsProtocolWithUnsafeDebuggingTest,
   EXPECT_FALSE(trigger_result->FindDict("error"));
   EXPECT_TRUE(result_catcher.GetNextResult()) << result_catcher.message();
 
-  SidePanelUI* side_panel_ui = browser()->GetFeatures().side_panel_ui();
+  SidePanelUI* side_panel_ui = SidePanelUI::From(browser());
   ASSERT_TRUE(side_panel_ui);
   EXPECT_TRUE(side_panel_ui->IsSidePanelEntryShowing(
       SidePanelEntry::Key(SidePanelEntry::Id::kExtension, extension->id())));
 }
 
-IN_PROC_BROWSER_TEST_F(DevToolsExtensionsProtocolWithUnsafeDebuggingTest,
+IN_PROC_BROWSER_TEST_F(DevToolsExtensionsProtocolTest,
                        TriggerActionShowsPopup) {
   ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), GURL("about:blank")));
 
@@ -622,7 +608,7 @@ IN_PROC_BROWSER_TEST_F(DevToolsExtensionsProtocolWithUnsafeDebuggingTest,
   EXPECT_TRUE(action_view->IsShowingPopup());
 }
 
-IN_PROC_BROWSER_TEST_F(DevToolsExtensionsProtocolWithUnsafeDebuggingTest,
+IN_PROC_BROWSER_TEST_F(DevToolsExtensionsProtocolTest,
                        TriggerActionDispatchesEvent) {
   ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), GURL("about:blank")));
 
@@ -644,5 +630,48 @@ IN_PROC_BROWSER_TEST_F(DevToolsExtensionsProtocolWithUnsafeDebuggingTest,
 
   EXPECT_FALSE(trigger_result->FindDict("error"));
   EXPECT_TRUE(result_catcher.GetNextResult()) << result_catcher.message();
+}
+
+IN_PROC_BROWSER_TEST_F(DevToolsExtensionsProtocolTest,
+                       TriggerActionFailsForUnknownExtension) {
+  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), GURL("about:blank")));
+
+  scoped_refptr<content::DevToolsAgentHost> page_host =
+      content::DevToolsAgentHost::GetOrCreateForTab(
+          browser()->tab_strip_model()->GetActiveWebContents());
+  base::DictValue trigger_extension_params;
+  trigger_extension_params.Set("id", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+  trigger_extension_params.Set("targetId", page_host->GetId());
+  const base::DictValue* trigger_result = SendCommandSync(
+      "Extensions.triggerAction", std::move(trigger_extension_params));
+
+  EXPECT_FALSE(trigger_result);
+  ASSERT_TRUE(error());
+  EXPECT_EQ(*error()->FindString("message"),
+            "No action found for the provided extension id.");
+}
+
+IN_PROC_BROWSER_TEST_F(DevToolsExtensionsProtocolTest,
+                       TriggerActionFailsForTabWithoutBrowser) {
+  scoped_refptr<const extensions::Extension> extension =
+      InstallExtensionFromPath("popup_action");
+  ASSERT_TRUE(extension);
+
+  // A WebContents that is not in any tab strip has no browser window.
+  std::unique_ptr<content::WebContents> web_contents =
+      content::WebContents::Create(
+          content::WebContents::CreateParams(browser()->GetProfile()));
+  scoped_refptr<content::DevToolsAgentHost> page_host =
+      content::DevToolsAgentHost::GetOrCreateForTab(web_contents.get());
+  base::DictValue trigger_extension_params;
+  trigger_extension_params.Set("id", extension->id());
+  trigger_extension_params.Set("targetId", page_host->GetId());
+  const base::DictValue* trigger_result = SendCommandSync(
+      "Extensions.triggerAction", std::move(trigger_extension_params));
+
+  EXPECT_FALSE(trigger_result);
+  ASSERT_TRUE(error());
+  EXPECT_EQ(*error()->FindString("message"),
+            "Tab target is not attached to a browser window.");
 }
 }  // namespace

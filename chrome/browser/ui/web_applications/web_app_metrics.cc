@@ -19,8 +19,8 @@
 #include "build/build_config.h"
 #include "chrome/browser/after_startup_task_utils.h"
 #include "chrome/browser/profiles/profile.h"
-#include "chrome/browser/ui/browser.h"
-#include "chrome/browser/ui/browser_finder.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
 #include "chrome/browser/ui/web_applications/app_browser_controller.h"
 #include "chrome/browser/ui/web_applications/web_app_metrics_factory.h"
 #include "chrome/browser/web_applications/proto/web_app_install_state.pb.h"
@@ -80,7 +80,7 @@ WebAppMetrics::WebAppMetrics(Profile* profile)
   }
 
   WebAppProvider* provider = WebAppProvider::GetForLocalAppsUnchecked(profile_);
-  DCHECK(provider);
+  CHECK(provider, base::NotFatalUntil::M162);
   provider->on_registry_ready().Post(
       FROM_HERE, base::BindOnce(&WebAppMetrics::CountUserInstalledApps,
                                 weak_ptr_factory_.GetWeakPtr()));
@@ -99,7 +99,8 @@ void WebAppMetrics::OnEngagementEvent(
     return;
   }
 
-  Browser* browser = chrome::FindBrowserWithTab(web_contents);
+  BrowserWindowInterface* browser =
+      GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(web_contents);
   if (!browser) {
     return;
   }
@@ -128,7 +129,7 @@ void WebAppMetrics::OnEngagementEvent(
   CHECK(!app_id->empty());
 
   // No HostedAppBrowserController if app is running as a tab in common browser.
-  const bool in_window = !!browser->app_controller();
+  const bool in_window = !!AppBrowserController::From(browser);
   WebAppRegistrar& registrar =
       WebAppProvider::GetForLocalAppsUnchecked(profile_)->registrar_unsafe();
   const bool user_installed =
@@ -166,14 +167,16 @@ void WebAppMetrics::CountUserInstalledAppsForTesting() {
 }
 
 void WebAppMetrics::CountUserInstalledApps() {
-  DCHECK_EQ(kNumUserInstalledAppsNotCounted, num_user_installed_apps_);
+  CHECK_EQ(kNumUserInstalledAppsNotCounted, num_user_installed_apps_,
+           base::NotFatalUntil::M162);
 
   WebAppProvider* provider = WebAppProvider::GetForLocalAppsUnchecked(profile_);
 
   num_user_installed_apps_ =
       provider->registrar_unsafe().CountUserInstalledApps();
-  DCHECK_NE(kNumUserInstalledAppsNotCounted, num_user_installed_apps_);
-  DCHECK_GE(num_user_installed_apps_, 0);
+  CHECK_NE(kNumUserInstalledAppsNotCounted, num_user_installed_apps_,
+           base::NotFatalUntil::M162);
+  CHECK_GE(num_user_installed_apps_, 0, base::NotFatalUntil::M162);
 }
 
 }  // namespace web_app

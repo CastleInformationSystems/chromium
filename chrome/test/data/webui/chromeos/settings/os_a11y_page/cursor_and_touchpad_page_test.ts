@@ -12,7 +12,7 @@ import type {CrToggleElement} from 'chrome://resources/ash/common/cr_elements/cr
 import {assert, assertNotReachedCase} from 'chrome://resources/js/assert.js';
 import {loadTimeData} from 'chrome://resources/js/load_time_data.js';
 import {flush} from 'chrome://resources/polymer/v3_0/polymer/polymer_bundled.min.js';
-import {assertEquals, assertFalse, assertNotEquals, assertNull, assertTrue} from 'chrome://webui-test/chai_assert.js';
+import {assertEquals, assertFalse, assertNotEquals, assertTrue} from 'chrome://webui-test/chai_assert.js';
 import {waitAfterNextRender, waitBeforeNextRender} from 'chrome://webui-test/polymer_test_util.js';
 import {eventToPromise, isVisible} from 'chrome://webui-test/test_util.js';
 
@@ -20,6 +20,7 @@ import {TestDevicePageBrowserProxy} from '../device_page/test_device_page_browse
 import {clearBody} from '../utils.js';
 
 const DEFAULT_BLACK_CURSOR_COLOR = 0;
+const INVERTED_CURSOR_COLOR = 1;
 const RED_CURSOR_COLOR = 0xd93025;
 
 /**
@@ -34,8 +35,6 @@ suite('<settings-cursor-and-touchpad-page>', () => {
   let page: SettingsCursorAndTouchpadPageElement;
   let deviceBrowserProxy: TestDevicePageBrowserProxy;
   let prefElement: SettingsPrefsElement;
-  const disableInternalTouchpadFeatureEnabled =
-      loadTimeData.getBoolean('isAccessibilityDisableTouchpadEnabled');
 
   async function initPage() {
     prefElement = document.createElement('settings-prefs');
@@ -43,7 +42,7 @@ suite('<settings-cursor-and-touchpad-page>', () => {
 
     await CrSettingsPrefs.initialized;
     page = document.createElement('settings-cursor-and-touchpad-page');
-    page.prefs = prefElement.prefs;
+    page.prefs = prefElement.prefs!;
     document.body.appendChild(page);
     flush();
   }
@@ -104,7 +103,7 @@ suite('<settings-cursor-and-touchpad-page>', () => {
     return disableInternalTouchpadSelectElement;
   }
 
-  test('cursor color prefs and dropdown synced', async () => {
+  test('cursor color default black and prefs and dropdown synced', async () => {
     await initPage();
 
     // Make sure cursor color dropdown is black, matching default pref state.
@@ -117,14 +116,14 @@ suite('<settings-cursor-and-touchpad-page>', () => {
         cursorColorDropdown.shadowRoot!.querySelector('select');
     assert(cursorColorSelectElement);
     assertEquals(
-        'SETTINGS_DROPDOWN_NOT_FOUND_ITEM', cursorColorSelectElement.value);
+        String(DEFAULT_BLACK_CURSOR_COLOR), cursorColorSelectElement.value);
 
     // Turn cursor color to red, and verify pref is also red.
     cursorColorSelectElement.value = String(RED_CURSOR_COLOR);
     cursorColorSelectElement.dispatchEvent(new CustomEvent('change'));
     const cursorColorPref = page.getPref('settings.a11y.cursor_color');
     const cursorColorEnabledPref =
-        page.getPref('settings.a11y.cursor_color_enabled');
+        page.getPref<boolean>('settings.a11y.cursor_color_enabled');
     assertEquals(RED_CURSOR_COLOR, cursorColorPref.value);
     assertTrue(cursorColorEnabledPref.value);
 
@@ -133,6 +132,30 @@ suite('<settings-cursor-and-touchpad-page>', () => {
     cursorColorSelectElement.dispatchEvent(new CustomEvent('change'));
     assertEquals(DEFAULT_BLACK_CURSOR_COLOR, cursorColorPref.value);
     assertFalse(cursorColorEnabledPref.value);
+  });
+
+  test('cursor color inverted option is present', async () => {
+    await initPage();
+
+    const cursorColorDropdown =
+        page.shadowRoot!.querySelector<SettingsDropdownMenuElement>(
+            '#cursorColorDropdown');
+    assert(cursorColorDropdown);
+    await waitAfterNextRender(cursorColorDropdown);
+    const cursorColorSelectElement =
+        cursorColorDropdown.shadowRoot!.querySelector('select');
+    assert(cursorColorSelectElement);
+
+    // Check if inverted option is present.
+    let foundInverted = false;
+    for (let i = 0; i < cursorColorSelectElement.options.length; i++) {
+      if (cursorColorSelectElement.options[i]!.value ===
+          String(INVERTED_CURSOR_COLOR)) {
+        foundInverted = true;
+        break;
+      }
+    }
+    assertTrue(foundInverted);
   });
 
   test(
@@ -318,16 +341,18 @@ suite('<settings-cursor-and-touchpad-page>', () => {
 
     assertTrue(navButtonsToggle.checked);
     assertFalse(navButtonsToggle.disabled);
-    assertTrue(
-        page.prefs.settings.a11y.tablet_mode_shelf_nav_buttons_enabled.value);
+    assertTrue(page.getPref<boolean>(
+                       'settings.a11y.tablet_mode_shelf_nav_buttons_enabled')
+                   .value);
 
     navButtonsToggle.click();
     flush();
 
     assertFalse(navButtonsToggle.checked);
     assertFalse(navButtonsToggle.disabled);
-    assertFalse(
-        page.prefs.settings.a11y.tablet_mode_shelf_nav_buttons_enabled.value);
+    assertFalse(page.getPref<boolean>(
+                        'settings.a11y.tablet_mode_shelf_nav_buttons_enabled')
+                    .value);
   });
 
   test('tablet mode buttons toggle disabled with spoken feedback', async () => {
@@ -359,26 +384,29 @@ suite('<settings-cursor-and-touchpad-page>', () => {
 
     assertTrue(navButtonsToggle.disabled);
     assertTrue(navButtonsToggle.checked);
-    assertFalse(
-        page.prefs.settings.a11y.tablet_mode_shelf_nav_buttons_enabled.value);
+    assertFalse(page.getPref<boolean>(
+                        'settings.a11y.tablet_mode_shelf_nav_buttons_enabled')
+                    .value);
 
     // The toggle should be enabled if the spoken feedback gets disabled.
     page.set('prefs.settings.accessibility.value', false);
     flush();
 
-    assertFalse(!!navButtonsToggle.disabled);
+    assertFalse(navButtonsToggle.disabled);
     assertFalse(navButtonsToggle.checked);
-    assertFalse(
-        page.prefs.settings.a11y.tablet_mode_shelf_nav_buttons_enabled.value);
+    assertFalse(page.getPref<boolean>(
+                        'settings.a11y.tablet_mode_shelf_nav_buttons_enabled')
+                    .value);
 
     // Clicking the toggle should update the backing pref.
     navButtonsToggle.click();
     flush();
 
-    assertFalse(!!navButtonsToggle.disabled);
+    assertFalse(navButtonsToggle.disabled);
     assertTrue(navButtonsToggle.checked);
-    assertTrue(
-        page.prefs.settings.a11y.tablet_mode_shelf_nav_buttons_enabled.value);
+    assertTrue(page.getPref<boolean>(
+                       'settings.a11y.tablet_mode_shelf_nav_buttons_enabled')
+                   .value);
   });
 
   test('some parts are hidden in kiosk mode', async () => {
@@ -415,13 +443,15 @@ suite('<settings-cursor-and-touchpad-page>', () => {
     assertFalse(isVisible(largeCursorSizeSlider));
     assertTrue(isVisible(largeCursorToggle));
     assertFalse(largeCursorToggle.checked);
-    assertFalse(page.prefs.settings.a11y.large_cursor_enabled.value);
+    assertFalse(
+        page.getPref<boolean>('settings.a11y.large_cursor_enabled').value);
     largeCursorToggle.click();
 
     await waitBeforeNextRender(page);
     flush();
     assertTrue(largeCursorToggle.checked);
-    assertTrue(page.prefs.settings.a11y.large_cursor_enabled.value);
+    assertTrue(
+        page.getPref<boolean>('settings.a11y.large_cursor_enabled').value);
     assertTrue(isVisible(largeCursorSizeSlider));
   });
 
@@ -509,13 +539,15 @@ suite('<settings-cursor-and-touchpad-page>', () => {
         assert(cursorHighlightToggle);
         assertTrue(isVisible(cursorHighlightToggle));
         assertFalse(cursorHighlightToggle.checked);
-        assertFalse(page.prefs.settings.a11y.cursor_highlight.value);
+        assertFalse(
+            page.getPref<boolean>('settings.a11y.cursor_highlight').value);
         cursorHighlightToggle.click();
 
         await waitBeforeNextRender(page);
         flush();
         assertTrue(cursorHighlightToggle.checked);
-        assertTrue(page.prefs.settings.a11y.cursor_highlight.value);
+        assertTrue(
+            page.getPref<boolean>('settings.a11y.cursor_highlight').value);
       });
 
   test('overscroll setting enabled', async () => {
@@ -530,14 +562,18 @@ suite('<settings-cursor-and-touchpad-page>', () => {
 
     // Pref has default value.
     assertTrue(overscrollToggle.checked);
-    assertTrue(page.prefs.settings.a11y.overscroll_history_navigation.value);
+    assertTrue(
+        page.getPref<boolean>('settings.a11y.overscroll_history_navigation')
+            .value);
 
     overscrollToggle.click();
 
     await waitBeforeNextRender(page);
     flush();
     assertFalse(overscrollToggle.checked);
-    assertFalse(page.prefs.settings.a11y.overscroll_history_navigation.value);
+    assertFalse(
+        page.getPref<boolean>('settings.a11y.overscroll_history_navigation')
+            .value);
   });
 
   test('kOverscrollSetting is deep-linkable', async () => {
@@ -569,7 +605,7 @@ suite('<settings-cursor-and-touchpad-page>', () => {
     assertTrue(!!faceGazePageRow);
     assertTrue(isVisible(faceGazePageRow));
 
-    assertFalse(page.prefs.settings.a11y.face_gaze.enabled.value);
+    assertFalse(page.getPref<boolean>('settings.a11y.face_gaze.enabled').value);
   });
 
   test('can reach face control settings from row', async () => {
@@ -580,7 +616,7 @@ suite('<settings-cursor-and-touchpad-page>', () => {
     assertTrue(!!faceGazePageRow);
     assertTrue(isVisible(faceGazePageRow));
 
-    assertFalse(page.prefs.settings.a11y.face_gaze.enabled.value);
+    assertFalse(page.getPref<boolean>('settings.a11y.face_gaze.enabled').value);
 
     // Clicking on it should update the route.
     faceGazePageRow.click();
@@ -588,31 +624,17 @@ suite('<settings-cursor-and-touchpad-page>', () => {
         routes.MANAGE_FACEGAZE_SETTINGS, Router.getInstance().currentRoute);
   });
 
-  test('Mouse keys feature disabled.', async () => {
-    loadTimeData.overrideValues({
-      isAccessibilityMouseKeysEnabled: false,
-    });
-
-    await initPage();
-
-    // Toggle shouldn't be available if flag is disabled.
-    const enableMouseKeysToggle =
-        page.shadowRoot!.querySelector<SettingsToggleButtonElement>(
-            '#mouseKeysToggle');
-    assertNull(enableMouseKeysToggle);
-  });
-
   test('Mouse keys: toggle is in sync with pref', async () => {
-    loadTimeData.overrideValues({
-      isAccessibilityMouseKeysEnabled: true,
-    });
     await initPage();
 
     // If the flag is enabled, check that the UI works.
-    assertFalse(page.prefs.settings.a11y.mouse_keys.enabled.value);
+    assertFalse(
+        page.getPref<boolean>('settings.a11y.mouse_keys.enabled').value);
 
     // We should use primary keys by default.
-    assertTrue(page.prefs.settings.a11y.mouse_keys.use_primary_keys.value);
+    assertTrue(
+        page.getPref<boolean>('settings.a11y.mouse_keys.use_primary_keys')
+            .value);
 
     const enableMouseKeysToggle =
         page.shadowRoot!.querySelector<CrToggleElement>('#mouseKeysToggle');
@@ -623,123 +645,125 @@ suite('<settings-cursor-and-touchpad-page>', () => {
     await waitBeforeNextRender(page);
     flush();
 
-    assertTrue(page.prefs.settings.a11y.mouse_keys.enabled.value);
+    assertTrue(page.getPref<boolean>('settings.a11y.mouse_keys.enabled').value);
   });
 
-  if (disableInternalTouchpadFeatureEnabled) {
-    test(
-        'Disable touchpad dropdown and pref sync in default mode', async () => {
-          await initPage();
-          const disableInternalTouchpadSelectElement =
-              await getDisableInternalTouchpadSelectElement();
-          // Make sure disable touchpad dropdown is set to never disabled,
-          // matching default pref state.
-          assertEquals(
-              String(DisableTouchpadMode.NEVER),
-              disableInternalTouchpadSelectElement.value);
-        });
+  test(
+      'Disable touchpad dropdown and pref sync in default mode', async () => {
+        await initPage();
+        const disableInternalTouchpadSelectElement =
+            await getDisableInternalTouchpadSelectElement();
+        // Make sure disable touchpad dropdown is set to never disabled,
+        // matching default pref state.
+        assertEquals(
+            String(DisableTouchpadMode.NEVER),
+            disableInternalTouchpadSelectElement.value);
+      });
 
-    test(
-        'Disable touchpad dropdown and pref sync when always disabled',
-        async () => {
-          await initPage();
-          const disableInternalTouchpadSelectElement =
-              await getDisableInternalTouchpadSelectElement();
-          assert(disableInternalTouchpadSelectElement);
-          await waitAfterNextRender(disableInternalTouchpadSelectElement);
-          // Change disable internal touchpad dropdown to always disabled,
-          // and verify the pref is also set to always disabled.
-          disableInternalTouchpadSelectElement.value =
-              String(DisableTouchpadMode.ALWAYS);
-          disableInternalTouchpadSelectElement.dispatchEvent(
-              new CustomEvent('change'));
-          const disableInternalTouchpadModePref =
-              page.getPref('settings.a11y.disable_trackpad_mode');
-          await waitAfterNextRender(page);
-          assertEquals(
-              DisableTouchpadMode.ALWAYS,
-              disableInternalTouchpadModePref.value);
-          assertTrue(isVisible(
-              page.shadowRoot!.querySelector('#reEnableTouchpadLabel')));
-        });
+  test(
+      'Disable touchpad dropdown and pref sync when always disabled',
+      async () => {
+        await initPage();
+        const disableInternalTouchpadSelectElement =
+            await getDisableInternalTouchpadSelectElement();
+        assert(disableInternalTouchpadSelectElement);
+        await waitAfterNextRender(disableInternalTouchpadSelectElement);
+        // Change disable internal touchpad dropdown to always disabled,
+        // and verify the pref is also set to always disabled.
+        disableInternalTouchpadSelectElement.value =
+            String(DisableTouchpadMode.ALWAYS);
+        disableInternalTouchpadSelectElement.dispatchEvent(
+            new CustomEvent('change'));
+        const disableInternalTouchpadModePref =
+            page.getPref('settings.a11y.disable_trackpad_mode');
+        await waitAfterNextRender(page);
+        assertEquals(
+            DisableTouchpadMode.ALWAYS,
+            disableInternalTouchpadModePref.value);
+        assertTrue(isVisible(
+            page.shadowRoot!.querySelector('#reEnableTouchpadLabel')));
+      });
 
-    test(
-        'Disable touchpad dropdown and pref sync in mouse connected mode',
-        async () => {
-          await initPage();
-          const disableInternalTouchpadSelectElement =
-              await getDisableInternalTouchpadSelectElement();
+  test(
+      'Disable touchpad dropdown and pref sync in mouse connected mode',
+      async () => {
+        await initPage();
+        const disableInternalTouchpadSelectElement =
+            await getDisableInternalTouchpadSelectElement();
 
-          // Change disable internal touchpad dropdown to disable when mouse is
-          // connected, and verify the pref is also set to always disabled.
-          disableInternalTouchpadSelectElement.value =
-              String(DisableTouchpadMode.ON_MOUSE_CONNECTED);
-          disableInternalTouchpadSelectElement.dispatchEvent(
-              new CustomEvent('change'));
-          const disableInternalTouchpadModePref =
-              page.getPref('settings.a11y.disable_trackpad_mode');
+        // Change disable internal touchpad dropdown to disable when mouse is
+        // connected, and verify the pref is also set to always disabled.
+        disableInternalTouchpadSelectElement.value =
+            String(DisableTouchpadMode.ON_MOUSE_CONNECTED);
+        disableInternalTouchpadSelectElement.dispatchEvent(
+            new CustomEvent('change'));
+        const disableInternalTouchpadModePref =
+            page.getPref('settings.a11y.disable_trackpad_mode');
 
-          await waitAfterNextRender(page);
-          assertEquals(
-              DisableTouchpadMode.ON_MOUSE_CONNECTED,
-              disableInternalTouchpadModePref.value);
-          assertTrue(isVisible(
-              page.shadowRoot!.querySelector('#reEnableTouchpadLabel')));
-        });
+        await waitAfterNextRender(page);
+        assertEquals(
+            DisableTouchpadMode.ON_MOUSE_CONNECTED,
+            disableInternalTouchpadModePref.value);
+        assertTrue(isVisible(
+            page.shadowRoot!.querySelector('#reEnableTouchpadLabel')));
+      });
 
-    test(
-        'Disable touchpad dropdown and pref sync when never disabled',
-        async () => {
-          await initPage();
-          const disableInternalTouchpadSelectElement =
-              await getDisableInternalTouchpadSelectElement();
+  test(
+      'Disable touchpad dropdown and pref sync when never disabled',
+      async () => {
+        await initPage();
+        const disableInternalTouchpadSelectElement =
+            await getDisableInternalTouchpadSelectElement();
 
-          // Change disable internal touchpad dropdown to Never,
-          // and verify pref is also set to Never.
-          disableInternalTouchpadSelectElement.value =
-              String(DisableTouchpadMode.NEVER);
-          disableInternalTouchpadSelectElement.dispatchEvent(
-              new CustomEvent('change'));
-          const disableInternalTouchpadModePref =
-              page.getPref('settings.a11y.disable_trackpad_mode');
+        // Change disable internal touchpad dropdown to Never,
+        // and verify pref is also set to Never.
+        disableInternalTouchpadSelectElement.value =
+            String(DisableTouchpadMode.NEVER);
+        disableInternalTouchpadSelectElement.dispatchEvent(
+            new CustomEvent('change'));
+        const disableInternalTouchpadModePref =
+            page.getPref('settings.a11y.disable_trackpad_mode');
 
-          await waitAfterNextRender(page);
-          assertEquals(
-              DisableTouchpadMode.NEVER, disableInternalTouchpadModePref.value);
-          assertFalse(isVisible(
-              page.shadowRoot!.querySelector('#reEnableTouchpadLabel')));
-        });
+        await waitAfterNextRender(page);
+        assertEquals(
+            DisableTouchpadMode.NEVER, disableInternalTouchpadModePref.value);
+        assertFalse(isVisible(
+            page.shadowRoot!.querySelector('#reEnableTouchpadLabel')));
+      });
 
-    test('Disable touchpad dropdown is deep linkable', async () => {
-      await initPage();
-      const params = new URLSearchParams();
-      const settingId = settingMojom.Setting.kDisableTouchpad.toString();
-      params.append('settingId', settingId);
-      Router.getInstance().navigateTo(routes.A11Y_CURSOR_AND_TOUCHPAD, params);
-      flush();
+  test('Disable touchpad dropdown is deep linkable', async () => {
+    await initPage();
+    const params = new URLSearchParams();
+    const settingId = settingMojom.Setting.kDisableTouchpad.toString();
+    params.append('settingId', settingId);
+    Router.getInstance().navigateTo(routes.A11Y_CURSOR_AND_TOUCHPAD, params);
+    flush();
 
-      const dropdown = getDisableInternalTouchpadDropdown();
-      await waitAfterNextRender(dropdown);
-      assertEquals(
-          dropdown, page.shadowRoot!.activeElement,
-          `Disable touchpad dropdown should be focused for settingId=${
-              settingId}.`);
-    });
-  } else {
-    test('disable internal touchpad feature disabled', async () => {
-      await initPage();
-      const disableInternalTouchpadDropdown =
-          page.shadowRoot!.querySelector<SettingsDropdownMenuElement>(
-              '#disableInternalTouchpadDropdown');
+    const dropdown = getDisableInternalTouchpadDropdown();
+    await waitAfterNextRender(dropdown);
+    assertEquals(
+        dropdown, page.shadowRoot!.activeElement,
+        `Disable touchpad dropdown should be focused for settingId=${
+            settingId}.`);
+  });
 
-      // No setting visible.
-      assertNull(disableInternalTouchpadDropdown);
+  test('Shake to locate toggle is deep-linkable', async () => {
+    loadTimeData.overrideValues({isAccessibilityShakeToLocateEnabled: true});
+    await initPage();
 
-      // Pref has default value.
-      assertEquals(
-          page.prefs.settings.a11y.disable_trackpad_mode.value,
-          DisableTouchpadMode.NEVER);
-      assertFalse(page.prefs.settings.a11y.disable_trackpad_enabled.value);
-    });
-  }
+    const setting = settingMojom.Setting.kShakeToLocateCursor;
+    const params = new URLSearchParams();
+    params.append('settingId', setting.toString());
+    Router.getInstance().navigateTo(routes.A11Y_CURSOR_AND_TOUCHPAD, params);
+
+    const deepLinkElement =
+        page.shadowRoot!.querySelector<SettingsToggleButtonElement>(
+            '#shakeToLocateToggle');
+    assert(deepLinkElement);
+
+    await waitAfterNextRender(deepLinkElement);
+    assertEquals(
+        deepLinkElement, page.shadowRoot!.activeElement,
+        `Shake to locate toggle should be focused for settingId=${setting}.`);
+  });
 });

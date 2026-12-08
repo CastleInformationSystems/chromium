@@ -22,40 +22,36 @@ import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
-import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.Mockito;
 import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
-import org.robolectric.annotation.Config;
 
-import org.chromium.base.Callback;
 import org.chromium.base.UserDataHost;
 import org.chromium.base.supplier.OneshotSupplier;
 import org.chromium.base.test.BaseRobolectricTestRunner;
 import org.chromium.base.test.RobolectricUtil;
-import org.chromium.base.test.util.Features.DisableFeatures;
-import org.chromium.base.test.util.Features.EnableFeatures;
 import org.chromium.base.test.util.HistogramWatcher;
-import org.chromium.chrome.browser.dom_distiller.DistillerHeuristicsType;
-import org.chromium.chrome.browser.dom_distiller.DomDistillerTabUtils;
-import org.chromium.chrome.browser.dom_distiller.DomDistillerTabUtilsJni;
-import org.chromium.chrome.browser.dom_distiller.ReaderModeActionRateLimiter;
-import org.chromium.chrome.browser.dom_distiller.ReaderModeManager;
-import org.chromium.chrome.browser.dom_distiller.ReaderModeMetrics;
-import org.chromium.chrome.browser.dom_distiller.TabDistillabilityProvider;
 import org.chromium.chrome.browser.preferences.Pref;
 import org.chromium.chrome.browser.profiles.Profile;
+import org.chromium.chrome.browser.reader_mode.DistillerHeuristicsType;
+import org.chromium.chrome.browser.reader_mode.ReaderModeActionRateLimiter;
+import org.chromium.chrome.browser.reader_mode.ReaderModeManager;
+import org.chromium.chrome.browser.reader_mode.ReaderModeMetrics;
+import org.chromium.chrome.browser.reader_mode.ReaderModeTabUtils;
+import org.chromium.chrome.browser.reader_mode.ReaderModeTabUtilsJni;
+import org.chromium.chrome.browser.reader_mode.TabDistillabilityProvider;
 import org.chromium.chrome.browser.segmentation_platform.ContextualPageActionController.ActionProvider;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.toolbar.adaptive.AdaptiveToolbarButtonVariant;
-import org.chromium.components.dom_distiller.core.DomDistillerFeatures;
-import org.chromium.components.dom_distiller.core.DomDistillerUrlUtilsJni;
 import org.chromium.components.prefs.PrefService;
 import org.chromium.components.ukm.UkmRecorder;
 import org.chromium.components.ukm.UkmRecorderJni;
 import org.chromium.components.user_prefs.UserPrefs;
 import org.chromium.components.user_prefs.UserPrefsJni;
+import org.chromium.components.web_distiller.content.DistillablePageUtils;
+import org.chromium.components.web_distiller.content.DistillablePageUtilsJni;
+import org.chromium.components.web_distiller.core.WebDistillerUrlUtilsJni;
 import org.chromium.content_public.browser.NavigationController;
 import org.chromium.content_public.browser.WebContents;
 import org.chromium.url.GURL;
@@ -65,8 +61,6 @@ import java.util.concurrent.TimeoutException;
 
 /** Unit tests for {@link ReaderModeActionProvider} */
 @RunWith(BaseRobolectricTestRunner.class)
-@Config(manifest = Config.NONE)
-@DisableFeatures(DomDistillerFeatures.READER_MODE_USE_READABILITY)
 public class ReaderModeActionProviderTest {
 
     private static final GURL TEST_URL = new GURL("https://test.com");
@@ -83,26 +77,28 @@ public class ReaderModeActionProviderTest {
     @Mock private UserPrefs.Natives mUserPrefsJniMock;
     @Mock private PrefService mPrefService;
     @Mock private UkmRecorder.Natives mUkmRecorderJniMock;
-    @Mock private DomDistillerTabUtilsJni mDomDistillerTabUtilsJni;
-    @Mock private DomDistillerUrlUtilsJni mDomDistillerUrlUtilsJni;
+    @Mock private ReaderModeTabUtilsJni mReaderModeTabUtilsJni;
+    @Mock private WebDistillerUrlUtilsJni mWebDistillerUrlUtilsJni;
     @Mock private OneshotSupplier<Boolean> mButtonVisibilitySupplier;
     @Mock private ReaderModeActionRateLimiter mReaderModeActionRateLimiter;
+    @Mock private DistillablePageUtils.Natives mDistillablePageUtilsJniMock;
 
     @Before
     @SuppressWarnings("DirectInvocationOnMock")
     public void setUp() {
+        UkmRecorderJni.setInstanceForTesting(mUkmRecorderJniMock);
+        ReaderModeTabUtilsJni.setInstanceForTesting(mReaderModeTabUtilsJni);
+        WebDistillerUrlUtilsJni.setInstanceForTesting(mWebDistillerUrlUtilsJni);
+        DistillablePageUtilsJni.setInstanceForTesting(mDistillablePageUtilsJniMock);
+
+        when(mMockTab.getWebContents()).thenReturn(mMockWebContents);
         initializeReaderModeBackend();
         ReaderModeActionRateLimiter.setInstanceForTesting(mReaderModeActionRateLimiter);
 
         mMockTab.getUserDataHost()
                 .setUserData(ReaderModeManager.USER_DATA_KEY, mMockReaderModeManager);
-        when(mMockTab.getWebContents()).thenReturn(mMockWebContents);
         when(mMockTab.getUrl()).thenReturn(TEST_URL);
         when(mMockWebContents.getNavigationController()).thenReturn(mMockNavigationController);
-
-        UkmRecorderJni.setInstanceForTesting(mUkmRecorderJniMock);
-        DomDistillerTabUtilsJni.setInstanceForTesting(mDomDistillerTabUtilsJni);
-        DomDistillerUrlUtilsJni.setInstanceForTesting(mDomDistillerUrlUtilsJni);
     }
 
     private void initializeReaderModeBackend() {
@@ -113,8 +109,8 @@ public class ReaderModeActionProviderTest {
         when(mUserPrefsJniMock.get(mProfile)).thenReturn(mPrefService);
         when(mPrefService.getBoolean(Pref.READER_FOR_ACCESSIBILITY)).thenReturn(false);
 
-        TabDistillabilityProvider.createForTab(mMockTab);
-        DomDistillerTabUtils.setExcludeMobileFriendlyForTesting(true);
+        TabDistillabilityProvider.from(mMockTab);
+        ReaderModeTabUtils.setExcludeMobileFriendlyForTesting(true);
     }
 
     private void setReaderModeBackendSignal(boolean isDistillable) {
@@ -133,7 +129,7 @@ public class ReaderModeActionProviderTest {
         HashMap<Integer, ActionProvider> providers = new HashMap<>();
         var provider = new ReaderModeActionProvider(mButtonVisibilitySupplier);
         providers.put(AdaptiveToolbarButtonVariant.READER_MODE, provider);
-        SignalAccumulator accumulator = new SignalAccumulator(new Handler(), mMockTab, providers);
+        SignalAccumulator accumulator = new SignalAccumulator(new Handler(), providers);
         setReaderModeBackendSignal(true);
         provider.getAction(mMockTab, accumulator);
         RobolectricUtil.runAllBackgroundAndUi();
@@ -148,7 +144,7 @@ public class ReaderModeActionProviderTest {
         HashMap<Integer, ActionProvider> providers = new HashMap<>();
         var provider = new ReaderModeActionProvider(mButtonVisibilitySupplier);
         providers.put(AdaptiveToolbarButtonVariant.READER_MODE, provider);
-        SignalAccumulator accumulator = new SignalAccumulator(new Handler(), mMockTab, providers);
+        SignalAccumulator accumulator = new SignalAccumulator(new Handler(), providers);
         provider.getAction(mMockTab, accumulator);
         RobolectricUtil.runAllBackgroundAndUi();
 
@@ -224,7 +220,7 @@ public class ReaderModeActionProviderTest {
 
     @Test
     public void testReaderModeDisabledOnDesktopPages() {
-        DomDistillerTabUtils.setDistillerHeuristicsForTesting(DistillerHeuristicsType.OG_ARTICLE);
+        ReaderModeTabUtils.setDistillerHeuristicsForTesting(DistillerHeuristicsType.OG_ARTICLE);
         when(mMockNavigationController.getUseDesktopUserAgent()).thenReturn(true);
 
         var provider = new ReaderModeActionProvider(mButtonVisibilitySupplier);
@@ -239,7 +235,7 @@ public class ReaderModeActionProviderTest {
     @Test
     public void testReaderModeDisabledOnDesktopPages_exceptIfHeuristicIsAlwaysTrue() {
         // Set heuristic to flag all sites as distillable.
-        DomDistillerTabUtils.setDistillerHeuristicsForTesting(DistillerHeuristicsType.ALWAYS_TRUE);
+        ReaderModeTabUtils.setDistillerHeuristicsForTesting(DistillerHeuristicsType.ALWAYS_TRUE);
 
         WebContents mockWebContents = mock(WebContents.class);
         NavigationController mockNavigationController = mock(NavigationController.class);
@@ -293,32 +289,6 @@ public class ReaderModeActionProviderTest {
     }
 
     @Test
-    @EnableFeatures(DomDistillerFeatures.READER_MODE_USE_READABILITY + ":use_heuristic/true")
-    public void testReadabiltyHeuristicUsed() throws TimeoutException {
-        ArgumentCaptor<Callback<Boolean>> readabilityHeuristicCallbackCaptor =
-                ArgumentCaptor.forClass(Callback.class);
-
-        var provider = new ReaderModeActionProvider(mButtonVisibilitySupplier);
-        provider.getAction(mMockTab, mMockSignalAccumulator);
-        RobolectricUtil.runAllBackgroundAndUi();
-        verify(mDomDistillerTabUtilsJni)
-                .runReadabilityHeuristicsOnWebContents(
-                        any(), readabilityHeuristicCallbackCaptor.capture());
-        Assert.assertNotNull(readabilityHeuristicCallbackCaptor.getValue());
-
-        verify(mMockSignalAccumulator, never())
-                .setSignal(eq(AdaptiveToolbarButtonVariant.READER_MODE), anyBoolean());
-
-        // When using the readability heurisitic, the distillability provider should be ignored.
-        setReaderModeBackendSignal(true);
-        verify(mMockSignalAccumulator, Mockito.times(0))
-                .setSignal(AdaptiveToolbarButtonVariant.READER_MODE, true);
-        readabilityHeuristicCallbackCaptor.getValue().onResult(true);
-        verify(mMockSignalAccumulator).setSignal(AdaptiveToolbarButtonVariant.READER_MODE, true);
-    }
-
-    @Test
-    @EnableFeatures(DomDistillerFeatures.READER_MODE_DISTILL_IN_APP)
     public void testDistillableButSupressed() {
         when(mReaderModeActionRateLimiter.isActionSuppressed()).thenReturn(true);
         var provider = new ReaderModeActionProvider(mButtonVisibilitySupplier);
@@ -331,44 +301,6 @@ public class ReaderModeActionProviderTest {
     }
 
     @Test
-    @EnableFeatures({
-        DomDistillerFeatures.READER_MODE_DISTILL_IN_APP,
-        DomDistillerFeatures.READER_MODE_USE_READABILITY + ":use_heuristic/true"
-    })
-    public void testDistillableButSupressed_ReadabiltyHeuristicUsed() throws TimeoutException {
-        when(mReaderModeActionRateLimiter.isActionSuppressed()).thenReturn(true);
-        ArgumentCaptor<Callback<Boolean>> readabilityHeuristicCallbackCaptor =
-                ArgumentCaptor.forClass(Callback.class);
-
-        var provider = new ReaderModeActionProvider(mButtonVisibilitySupplier);
-        provider.getAction(mMockTab, mMockSignalAccumulator);
-        RobolectricUtil.runAllBackgroundAndUi();
-        verify(mDomDistillerTabUtilsJni)
-                .runReadabilityHeuristicsOnWebContents(
-                        any(), readabilityHeuristicCallbackCaptor.capture());
-        Assert.assertNotNull(readabilityHeuristicCallbackCaptor.getValue());
-
-        HistogramWatcher watcher =
-                HistogramWatcher.newBuilder()
-                        .expectIntRecord(
-                                ReaderModeMetrics
-                                        .READER_MODE_CONTEXTUAL_PAGE_ACTION_EVENT_HISTOGRAM,
-                                ReaderModeMetrics.ReaderModeContextualPageActionEvent.ELIGIBLE)
-                        .expectIntRecord(
-                                ReaderModeMetrics
-                                        .READER_MODE_CONTEXTUAL_PAGE_ACTION_EVENT_HISTOGRAM,
-                                ReaderModeMetrics.ReaderModeContextualPageActionEvent.SUPPRESSED)
-                        .build();
-
-        readabilityHeuristicCallbackCaptor.getValue().onResult(true);
-
-        watcher.assertExpected();
-        verify(mMockSignalAccumulator, Mockito.times(0))
-                .setSignal(AdaptiveToolbarButtonVariant.READER_MODE, true);
-    }
-
-    @Test
-    @EnableFeatures(DomDistillerFeatures.READER_MODE_DISTILL_IN_APP)
     public void testActionAlwaysAvailableInReadingMode() {
         var provider = new ReaderModeActionProvider(mButtonVisibilitySupplier);
 
@@ -379,7 +311,7 @@ public class ReaderModeActionProviderTest {
         verify(mMockSignalAccumulator).setSignal(AdaptiveToolbarButtonVariant.READER_MODE, false);
 
         when(mMockTab.getUrl()).thenReturn(TEST_DISTILLER_URL);
-        when(mDomDistillerUrlUtilsJni.isDistilledPage(any())).thenReturn(true);
+        when(mWebDistillerUrlUtilsJni.isDistilledPage(any())).thenReturn(true);
         provider.getAction(mMockTab, mMockSignalAccumulator);
         RobolectricUtil.runAllBackgroundAndUi();
 
@@ -387,11 +319,59 @@ public class ReaderModeActionProviderTest {
     }
 
     @Test
-    @EnableFeatures(DomDistillerFeatures.READER_MODE_DISTILL_IN_APP + ":show_cpa/false")
-    public void testActionNotVisibleWhenParamDisabled() {
-        when(mReaderModeActionRateLimiter.isActionSuppressed()).thenReturn(true);
+    public void testExitReaderMode_suppressesSignal() {
         var provider = new ReaderModeActionProvider(mButtonVisibilitySupplier);
+
+        setReaderModeBackendSignal(true);
+        provider.getAction(mMockTab, mMockSignalAccumulator);
+        RobolectricUtil.runAllBackgroundAndUi();
+        verify(mMockSignalAccumulator).setSignal(AdaptiveToolbarButtonVariant.READER_MODE, true);
+        clearInvocations(mMockSignalAccumulator);
+
+        when(mMockTab.getUrl()).thenReturn(TEST_DISTILLER_URL);
+        when(mWebDistillerUrlUtilsJni.isDistilledPage(any()))
+                .thenAnswer(
+                        inv -> {
+                            String url = inv.getArgument(0);
+                            return url != null && url.startsWith("chrome-distiller:");
+                        });
+        when(mWebDistillerUrlUtilsJni.getOriginalUrlFromDistillerUrl(any())).thenReturn(TEST_URL);
+        provider.getAction(mMockTab, mMockSignalAccumulator);
+        verify(mMockSignalAccumulator).setSignal(AdaptiveToolbarButtonVariant.READER_MODE, true);
+        clearInvocations(mMockSignalAccumulator);
+
+        when(mMockTab.getUrl()).thenReturn(TEST_URL);
         provider.getAction(mMockTab, mMockSignalAccumulator);
         verify(mMockSignalAccumulator).setSignal(AdaptiveToolbarButtonVariant.READER_MODE, false);
+    }
+
+    @Test
+    public void testExitReaderMode_navigatingToDifferentUrl_doesNotSuppressSignal() {
+        var provider = new ReaderModeActionProvider(mButtonVisibilitySupplier);
+
+        setReaderModeBackendSignal(true);
+        provider.getAction(mMockTab, mMockSignalAccumulator);
+        RobolectricUtil.runAllBackgroundAndUi();
+        verify(mMockSignalAccumulator).setSignal(AdaptiveToolbarButtonVariant.READER_MODE, true);
+        clearInvocations(mMockSignalAccumulator);
+
+        when(mMockTab.getUrl()).thenReturn(TEST_DISTILLER_URL);
+        when(mWebDistillerUrlUtilsJni.isDistilledPage(any()))
+                .thenAnswer(
+                        inv -> {
+                            String url = inv.getArgument(0);
+                            return url != null && url.startsWith("chrome-distiller:");
+                        });
+        when(mWebDistillerUrlUtilsJni.getOriginalUrlFromDistillerUrl(any())).thenReturn(TEST_URL);
+        provider.getAction(mMockTab, mMockSignalAccumulator);
+        verify(mMockSignalAccumulator).setSignal(AdaptiveToolbarButtonVariant.READER_MODE, true);
+        clearInvocations(mMockSignalAccumulator);
+
+        GURL otherUrl = new GURL("https://other.com");
+        when(mMockTab.getUrl()).thenReturn(otherUrl);
+        setReaderModeBackendSignal(true);
+        provider.getAction(mMockTab, mMockSignalAccumulator);
+        RobolectricUtil.runAllBackgroundAndUi();
+        verify(mMockSignalAccumulator).setSignal(AdaptiveToolbarButtonVariant.READER_MODE, true);
     }
 }

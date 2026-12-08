@@ -12,6 +12,7 @@ import '/strings.m.js';
 import './command_manager.js';
 import './toolbar.js';
 
+import {ColorChangeUpdater, COLORS_CSS_SELECTOR} from 'chrome://resources/cr_components/color_change_listener/colors_css_updater.js';
 import {getInstance as getAnnouncerInstance} from 'chrome://resources/cr_elements/cr_a11y_announcer/cr_a11y_announcer.js';
 import type {CrSplitterElement} from 'chrome://resources/cr_elements/cr_splitter/cr_splitter.js';
 import {FindShortcutMixinLit} from 'chrome://resources/cr_elements/find_shortcut_mixin_lit.js';
@@ -32,7 +33,7 @@ import {BookmarksRouter} from './router.js';
 import {Store} from './store.js';
 import {StoreClientMixinLit} from './store_client_mixin_lit.js';
 import type {BookmarksPageState, FolderOpenState} from './types.js';
-import {createEmptyState, getDefaultSelectedFolder, normalizeNodes} from './util.js';
+import {createEmptyState, getDefaultSelectedFolder, searchBookmarks} from './util.js';
 
 export const HIDE_FOCUS_RING_ATTRIBUTE = 'hide-focus-ring';
 
@@ -95,6 +96,12 @@ export class BookmarksAppElement extends BookmarksAppElementBase {
   override connectedCallback() {
     super.connectedCallback();
 
+    const enableWebuiRefresh2026 =
+        loadTimeData.getString('webuiRefresh2026') !== '';
+    if (enableWebuiRefresh2026) {
+      this.addThemedColors_();
+      ColorChangeUpdater.forDocument().start();
+    }
     document.documentElement.classList.remove('loading');
 
     // These events are added to the document because capture doesn't work
@@ -111,8 +118,7 @@ export class BookmarksAppElement extends BookmarksAppElementBase {
 
     this.updateFromStore();
 
-    BookmarksApiProxyImpl.getInstance().getTree().then((results) => {
-      const nodeMap = normalizeNodes(results[0]!);
+    BookmarksApiProxyImpl.getInstance().getTree().then((nodeMap) => {
       const initialState = createEmptyState();
       initialState.nodes = nodeMap;
 
@@ -226,14 +232,12 @@ export class BookmarksAppElement extends BookmarksAppElementBase {
     }
 
     const searchTerm = this.searchTerm_;
-    BookmarksApiProxyImpl.getInstance().search(searchTerm).then(results => {
-      const ids = results.map(node => node.id);
-      this.dispatch(setSearchResults(ids));
-      getAnnouncerInstance().announce(
-          ids.length > 0 ?
-              loadTimeData.getStringF('searchResults', searchTerm) :
-              loadTimeData.getString('noSearchResults'));
-    });
+    const results = searchBookmarks(this.getState().nodes, searchTerm);
+    const ids = results.map(node => node.id);
+    this.dispatch(setSearchResults(ids));
+    getAnnouncerInstance().announce(
+        ids.length > 0 ? loadTimeData.getStringF('searchResults', searchTerm) :
+                         loadTimeData.getString('noSearchResults'));
   }
 
   private folderOpenStateChanged_(): void {
@@ -268,6 +272,14 @@ export class BookmarksAppElement extends BookmarksAppElementBase {
 
   getDndManagerForTesting(): DndManager|null {
     return this.dndManager_;
+  }
+
+  private addThemedColors_() {
+    assert(document.body.querySelector(COLORS_CSS_SELECTOR) === null);
+    const link = document.createElement('link');
+    link.rel = 'stylesheet';
+    link.href = 'chrome://theme/colors.css?sets=ui,chrome';
+    document.body.appendChild(link);
   }
 }
 

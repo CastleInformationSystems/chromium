@@ -6,7 +6,6 @@
 #define THIRD_PARTY_BLINK_RENDERER_MODULES_AI_AI_WRITING_ASSISTANCE_CREATE_CLIENT_H_
 
 #include "base/task/sequenced_task_runner.h"
-#include "third_party/blink/renderer/bindings/modules/v8/v8_create_monitor_callback.h"
 #include "third_party/blink/renderer/core/dom/quota_exceeded_error.h"
 #include "third_party/blink/renderer/core/execution_context/execution_context.h"
 #include "third_party/blink/renderer/core/execution_context/execution_context_lifecycle_observer.h"
@@ -15,7 +14,6 @@
 #include "third_party/blink/renderer/modules/ai/ai_features.h"
 #include "third_party/blink/renderer/modules/ai/ai_interface_proxy.h"
 #include "third_party/blink/renderer/modules/ai/ai_utils.h"
-#include "third_party/blink/renderer/modules/ai/create_monitor.h"
 #include "third_party/blink/renderer/platform/mojo/heap_mojo_receiver.h"
 
 namespace blink {
@@ -51,19 +49,8 @@ class AIWritingAssistanceCreateClient
         receiver_(this, GetExecutionContext()),
         task_runner_(
             GetExecutionContext()->GetTaskRunner(TaskType::kInternalDefault)) {
-    if (options->hasMonitor()) {
-      monitor_ = MakeGarbageCollected<CreateMonitor>(
-          GetExecutionContext(), options->getSignalOr(nullptr), task_runner_);
-      // If an exception is thrown, don't initiate the model download.
-      // `AICreateMonitorCallback`'s `Invoke` will automatically reject the
-      // promise with the thrown exception.
-      if (options->monitor()->Invoke(nullptr, monitor_).IsNothing()) {
-        return;
-      }
-      HeapMojoRemote<mojom::blink::AIManager>& ai_manager_remote =
-          AIInterfaceProxy::GetAIManagerRemote(GetExecutionContext());
-      ai_manager_remote->AddModelDownloadProgressObserver(
-          monitor_->BindRemote());
+    if (!this->InitializeMonitor(options, task_runner_)) {
+      return;
     }
 
     RemoteCanCreate(BindOnce(&AIWritingAssistanceCreateClient::Create,
@@ -81,11 +68,11 @@ class AIWritingAssistanceCreateClient
     AIContextObserver<V8SessionObjectType>::Trace(visitor);
     visitor->Trace(receiver_);
     visitor->Trace(options_);
-    visitor->Trace(monitor_);
   }
 
   // AIMojoCreateClient:
-  void OnResult(mojo::PendingRemote<AIMojoClient> pending_remote) override {
+  void OnResult(mojo::PendingRemote<AIMojoClient> pending_remote,
+                uint64_t context_window) override {
     // Call `Cleanup` when this function returns.
     RunOnDestruction run_on_destruction(BindOnce(
         &AIWritingAssistanceCreateClient::Cleanup, WrapWeakPersistent(this)));
@@ -94,29 +81,13 @@ class AIWritingAssistanceCreateClient
       return;
     }
 
-    if (pending_remote && monitor_) {
-      // Ensure that a download completion event is sent.
-      monitor_->OnDownloadProgressUpdate(0, kNormalizedDownloadProgressMax);
-
-      // Abort may have been triggered by `OnDownloadProgressUpdate`.
-      if (!this->GetResolver()) {
-        return;
-      }
-
-      // Ensure that a download completion event is sent.
-      monitor_->OnDownloadProgressUpdate(kNormalizedDownloadProgressMax,
-                                         kNormalizedDownloadProgressMax);
-
-      // Abort may have been triggered by `OnDownloadProgressUpdate`.
-      if (!this->GetResolver()) {
-        return;
-      }
-    }
-
     if (pending_remote) {
+      if (!this->CompleteDownloadProgress()) {
+        return;
+      }
       this->GetResolver()->Resolve(MakeGarbageCollected<V8SessionObjectType>(
           this->GetScriptState(), task_runner_, std::move(pending_remote),
-          options_));
+          options_, context_window));
     } else {
       this->GetResolver()->RejectWithDOMException(
           DOMExceptionCode::kInvalidStateError,
@@ -152,18 +123,6 @@ class AIWritingAssistanceCreateClient
             static_cast<double>(quota_error_info->requested));
         break;
       }
-      case AIManagerCreateClientError::kUnsupportedLanguage: {
-        this->GetResolver()->RejectWithDOMException(
-            DOMExceptionCode::kNotSupportedError,
-            kExceptionMessageUnsupportedLanguages);
-        break;
-      }
-      case AIManagerCreateClientError::kUnsupportedPerformancePreference: {
-        this->GetResolver()->RejectWithDOMException(
-            DOMExceptionCode::kNotSupportedError,
-            kExceptionMessageUnsupportedPerformancePreference);
-        break;
-      }
     }
   }
 
@@ -187,7 +146,7 @@ class AIWritingAssistanceCreateClient
     auto availability = ConvertModelAvailabilityCheckResult(result);
     if (availability == Availability::kUnavailable) {
       this->GetResolver()->RejectWithDOMException(
-          DOMExceptionCode::kNotAllowedError,
+          DOMExceptionCode::kNotSupportedError,
           ConvertModelAvailabilityCheckResultToDebugString(result));
       return;
     }
@@ -213,7 +172,6 @@ class AIWritingAssistanceCreateClient
 
   HeapMojoReceiver<AIMojoCreateClient, AIWritingAssistanceCreateClient>
       receiver_;
-  Member<CreateMonitor> monitor_;
   scoped_refptr<base::SequencedTaskRunner> task_runner_;
 };
 

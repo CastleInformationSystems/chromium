@@ -4,6 +4,7 @@
 
 package org.chromium.components.omnibox;
 
+import android.graphics.Bitmap;
 import android.text.TextUtils;
 
 import androidx.annotation.VisibleForTesting;
@@ -20,11 +21,16 @@ import org.jni_zero.NativeMethods;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.omnibox.MatchClassificationStyle;
-import org.chromium.components.omnibox.AnswerTypeProto.AnswerType;
+import org.chromium.components.omnibox.AutocompleteProto.AutocompleteMatchProto;
+import org.chromium.components.omnibox.AutocompleteProto.MatchClassificationProto;
 import org.chromium.components.omnibox.GroupsProto.GroupId;
-import org.chromium.components.omnibox.RichAnswerTemplateProto.RichAnswerTemplate;
 import org.chromium.components.omnibox.SuggestTemplateInfoProto.SuggestTemplateInfo;
+import org.chromium.components.omnibox.SuggestTemplateInfoProtoIntDef.ActionIconType;
+import org.chromium.components.omnibox.SuggestTemplateInfoProtoIntDef.BadgeType;
+import org.chromium.components.omnibox.TypesProto.SuggestSubtype;
 import org.chromium.components.omnibox.action.OmniboxAction;
+import org.chromium.components.omnibox.action.OmniboxActionId;
+import org.chromium.components.search_engines.StarterPackId;
 import org.chromium.url.GURL;
 
 import java.util.ArrayList;
@@ -72,26 +78,29 @@ public class AutocompleteMatch {
     private final int mType;
     private final Set<Integer> mSubtypes;
     private final boolean mIsSearchType;
+    private final @OmniboxSuggestionKind int mSuggestionKind;
     private final int /* SuggestTemplateInfo.IconType */ mIconType;
     private String mDisplayText;
     private final List<MatchClassification> mDisplayTextClassifications;
     private String mDescription;
     private final List<MatchClassification> mDescriptionClassifications;
-    private @Nullable RichAnswerTemplate mAnswerTemplate;
-    private AnswerType mAnswerType;
     private final String mFillIntoEdit;
     private GURL mUrl;
     private final GURL mImageUrl;
     private final @Nullable String mImageDominantColor;
     private final int mTransition;
     private final boolean mIsDeletable;
+    private final @StarterPackId int mStarterPackId;
     private final Map<String, String> mExtraHeaders;
     private byte @Nullable [] mPostData;
     private final int mGroupId;
+    private final boolean mSwapContentsAndDescription;
     private byte @Nullable [] mClipboardImageData;
     private final boolean mHasTabMatch;
+    private final int mAndroidTabId;
     private long mNativeMatch;
     private final List<OmniboxAction> mActions;
+    private final @Nullable OmniboxAction mTakeoverAction;
     private final boolean mAllowedToBeDefaultMatch;
     private final String mInlineAutocompletion;
     private final String mAdditionalText;
@@ -99,6 +108,10 @@ public class AutocompleteMatch {
     private final @Nullable String mAssociatedKeyword;
     private final boolean mIsRefineable;
     private @Nullable SuggestTemplateInfo mSuggestTemplate;
+    private final @DocumentType int mDocumentType;
+    private final boolean mIsExtensionMatch;
+    private final String mVectorIconName;
+    private final String mBookmarkVectorIconName;
     // JATTER(omnibox-ask): set by native right after build(); see isJatterAsk().
     private boolean mIsJatterAsk;
 
@@ -106,64 +119,68 @@ public class AutocompleteMatch {
             int nativeType,
             Set<Integer> subtypes,
             boolean isSearchType,
+            @OmniboxSuggestionKind int suggestionKind,
             int iconType,
             int transition,
             String displayText,
             List<MatchClassification> displayTextClassifications,
             String description,
             List<MatchClassification> descriptionClassifications,
-            byte @Nullable [] serializedAnswerTemplate,
-            int answerType,
             String fillIntoEdit,
             GURL url,
             GURL imageUrl,
             @Nullable String imageDominantColor,
             boolean isDeletable,
+            @StarterPackId int starterPackId,
             @Nullable String postContentType,
             byte @Nullable [] postData,
             int groupId,
+            boolean swapContentsAndDescription,
             byte @Nullable [] clipboardImageData,
             boolean hasTabMatch,
+            int androidTabId,
             @Nullable List<OmniboxAction> actions,
+            @Nullable OmniboxAction takeoverAction,
             boolean allowedToBeDefaultMatch,
             String inlineAutocompletion,
             String additionalText,
             @Nullable String tabGroupUuid,
             @Nullable String associatedKeyword,
-            byte @Nullable [] serializedSuggestTemplate) {
+            byte @Nullable [] serializedSuggestTemplate,
+            @DocumentType int documentType,
+            boolean isExtensionMatch,
+            String vectorIconName,
+            String bookmarkVectorIconName) {
         if (subtypes == null) {
             subtypes = Collections.emptySet();
         }
         mType = nativeType;
         mSubtypes = subtypes;
         mIsSearchType = isSearchType;
+        mSuggestionKind = suggestionKind;
         mIconType = iconType;
         mTransition = transition;
         mDisplayText = displayText;
         mDisplayTextClassifications = displayTextClassifications;
         mDescription = description;
         mDescriptionClassifications = descriptionClassifications;
-        if (serializedAnswerTemplate != null) {
-            try {
-                mAnswerTemplate = RichAnswerTemplate.parseFrom(serializedAnswerTemplate);
-            } catch (InvalidProtocolBufferException e) {
-                // When parsing error occurs, leave template as null.
-            }
-        }
-        mAnswerType = AnswerType.forNumber(answerType);
-        mFillIntoEdit = TextUtils.isEmpty(fillIntoEdit) ? displayText : fillIntoEdit;
+        mFillIntoEdit = fillIntoEdit;
         assert url != null;
         mUrl = url;
         assert imageUrl != null;
         mImageUrl = imageUrl;
         mImageDominantColor = imageDominantColor;
         mIsDeletable = isDeletable;
+        mStarterPackId = starterPackId;
         mExtraHeaders = new ArrayMap<>();
         mPostData = postData;
         mGroupId = groupId;
+        mSwapContentsAndDescription = swapContentsAndDescription;
         mClipboardImageData = clipboardImageData;
         mHasTabMatch = hasTabMatch;
+        mAndroidTabId = androidTabId;
         mActions = actions != null ? actions : Arrays.asList();
+        mTakeoverAction = takeoverAction;
         mAllowedToBeDefaultMatch = allowedToBeDefaultMatch;
         mInlineAutocompletion = inlineAutocompletion;
         mAdditionalText = additionalText;
@@ -175,7 +192,9 @@ public class AutocompleteMatch {
                         && mType != OmniboxSuggestionType.SEARCH_WHAT_YOU_TYPED
                         && mType != OmniboxSuggestionType.OPEN_TAB
                         && mType != OmniboxSuggestionType.TILE_SUGGESTION
-                        && !mSubtypes.contains(/* SUBTYPE_AI_MODE_MORE_THREADS_ENTRYPOINT */ 886);
+                        && !mSubtypes.contains(
+                                SuggestSubtype.SUBTYPE_AI_MODE_MORE_THREADS_ENTRYPOINT_VALUE)
+                        && mTakeoverAction == null;
         if (serializedSuggestTemplate != null) {
             try {
                 mSuggestTemplate = SuggestTemplateInfo.parseFrom(serializedSuggestTemplate);
@@ -184,6 +203,10 @@ public class AutocompleteMatch {
             }
         }
 
+        mDocumentType = documentType;
+        mIsExtensionMatch = isExtensionMatch;
+        mVectorIconName = vectorIconName;
+        mBookmarkVectorIconName = bookmarkVectorIconName;
         updatePostContentType(postContentType);
     }
 
@@ -199,35 +222,42 @@ public class AutocompleteMatch {
     private static AutocompleteMatch build(
             long nativeObject,
             int nativeType,
-            int[] nativeSubtypes,
+            @JniType("std::vector<int32_t>") int[] nativeSubtypes,
             boolean isSearchType,
+            @OmniboxSuggestionKind int suggestionKind,
             int iconType,
             int transition,
-            String contents,
-            int[] contentClassificationOffsets,
-            int[] contentClassificationStyles,
-            String description,
-            int[] descriptionClassificationOffsets,
-            int[] descriptionClassificationStyles,
-            byte[] serializedAnswerTemplate,
-            int answerType,
-            String fillIntoEdit,
-            GURL url,
-            GURL imageUrl,
-            String imageDominantColor,
+            @JniType("std::u16string") String contents,
+            @JniType("std::vector<int32_t>") int[] contentClassificationOffsets,
+            @JniType("std::vector<int32_t>") int[] contentClassificationStyles,
+            @JniType("std::u16string") String description,
+            @JniType("std::vector<int32_t>") int[] descriptionClassificationOffsets,
+            @JniType("std::vector<int32_t>") int[] descriptionClassificationStyles,
+            @JniType("std::u16string") String fillIntoEdit,
+            @JniType("GURL") GURL url,
+            @JniType("GURL") GURL imageUrl,
+            @JniType("std::string") String imageDominantColor,
             boolean isDeletable,
-            String postContentType,
+            @StarterPackId int starterPackId,
+            @JniType("std::string") String postContentType,
             byte[] postData,
             int groupId,
+            boolean swapContentsAndDescription,
             byte[] clipboardImageData,
             boolean hasTabMatch,
+            int androidTabId,
             @JniType("std::vector") List<OmniboxAction> actions,
+            @Nullable OmniboxAction takeoverAction,
             boolean allowedToBeDefaultMatch,
-            String inlineAutocompletion,
-            String additionalText,
-            String localTabGroupId,
-            String associatedKeyword,
-            byte[] serializedSuggestTemplate) {
+            @JniType("std::u16string") String inlineAutocompletion,
+            @JniType("std::u16string") String additionalText,
+            @JniType("std::optional<std::string>") @Nullable String localTabGroupId,
+            @JniType("std::u16string") String associatedKeyword,
+            byte[] serializedSuggestTemplate,
+            @JniType("AutocompleteMatch::DocumentType") @DocumentType int documentType,
+            boolean isExtensionMatch,
+            @JniType("std::string") String vectorIconName,
+            @JniType("std::string") String bookmarkVectorIconName) {
         assert contentClassificationOffsets.length == contentClassificationStyles.length;
         List<MatchClassification> contentClassifications = new ArrayList<>();
         for (int i = 0; i < contentClassificationOffsets.length; i++) {
@@ -236,7 +266,7 @@ public class AutocompleteMatch {
                             contentClassificationOffsets[i], contentClassificationStyles[i]));
         }
 
-        Set<Integer> subtypes = new ArraySet(nativeSubtypes.length);
+        Set<Integer> subtypes = new ArraySet<>(nativeSubtypes.length);
         for (int i = 0; i < nativeSubtypes.length; i++) {
             subtypes.add(nativeSubtypes[i]);
         }
@@ -246,31 +276,38 @@ public class AutocompleteMatch {
                         nativeType,
                         subtypes,
                         isSearchType,
+                        suggestionKind,
                         iconType,
                         transition,
                         contents,
                         contentClassifications,
                         description,
                         new ArrayList<>(),
-                        serializedAnswerTemplate,
-                        answerType,
                         fillIntoEdit,
                         url,
                         imageUrl,
                         imageDominantColor,
                         isDeletable,
+                        starterPackId,
                         postContentType,
                         postData,
                         groupId,
+                        swapContentsAndDescription,
                         clipboardImageData,
                         hasTabMatch,
+                        androidTabId,
                         actions,
+                        takeoverAction,
                         allowedToBeDefaultMatch,
                         inlineAutocompletion,
                         additionalText,
-                        TextUtils.isEmpty(localTabGroupId) ? null : localTabGroupId,
+                        localTabGroupId,
                         TextUtils.isEmpty(associatedKeyword) ? null : associatedKeyword,
-                        serializedSuggestTemplate);
+                        serializedSuggestTemplate,
+                        documentType,
+                        isExtensionMatch,
+                        vectorIconName,
+                        bookmarkVectorIconName);
         match.updateNativeObjectRef(nativeObject);
         match.setDescription(
                 description, descriptionClassificationOffsets, descriptionClassificationStyles);
@@ -289,6 +326,11 @@ public class AutocompleteMatch {
         return mNativeMatch;
     }
 
+    /** Returns whether this match represents an extension omnibox match. */
+    public boolean isExtensionMatch() {
+        return mIsExtensionMatch;
+    }
+
     /**
      * Update the suggestion with content retrieved from clilpboard.
      *
@@ -300,9 +342,9 @@ public class AutocompleteMatch {
      */
     @CalledByNative
     private void updateClipboardContent(
-            String contents,
-            GURL url,
-            @Nullable String postContentType,
+            @JniType("std::u16string") String contents,
+            @JniType("GURL") GURL url,
+            @JniType("std::string") @Nullable String postContentType,
             byte @Nullable [] postData,
             byte @Nullable [] clipboardImageData) {
         mDisplayText = contents;
@@ -333,7 +375,10 @@ public class AutocompleteMatch {
 
     @CalledByNative
     @VisibleForTesting
-    void updateNavigationDetails(GURL url, String[] headerKeys, String[] headerVals) {
+    void updateNavigationDetails(
+            @JniType("GURL") GURL url,
+            @JniType("std::vector<std::string>") String[] headerKeys,
+            @JniType("std::vector<std::string>") String[] headerVals) {
         mUrl = url;
         assert headerKeys.length == headerVals.length;
 
@@ -343,26 +388,10 @@ public class AutocompleteMatch {
     }
 
     @CalledByNative
-    private void setAnswerTemplate(byte[] serializedAnswerTemplate) {
-        if (serializedAnswerTemplate != null) {
-            try {
-                mAnswerTemplate = RichAnswerTemplate.parseFrom(serializedAnswerTemplate);
-            } catch (InvalidProtocolBufferException e) {
-                mAnswerTemplate = null;
-            }
-        }
-    }
-
-    @CalledByNative
-    private void setAnswerType(int answerType) {
-        mAnswerType = AnswerType.forNumber(answerType);
-    }
-
-    @CalledByNative
     private void setDescription(
-            String description,
-            int[] descriptionClassificationOffsets,
-            int[] descriptionClassificationStyles) {
+            @JniType("std::u16string") String description,
+            @JniType("std::vector<int32_t>") int[] descriptionClassificationOffsets,
+            @JniType("std::vector<int32_t>") int[] descriptionClassificationStyles) {
         assert descriptionClassificationOffsets.length == descriptionClassificationStyles.length;
         mDescription = description;
         mDescriptionClassifications.clear();
@@ -398,14 +427,6 @@ public class AutocompleteMatch {
         return mDescriptionClassifications;
     }
 
-    public @Nullable RichAnswerTemplate getAnswerTemplate() {
-        return mAnswerTemplate;
-    }
-
-    public AnswerType getAnswerType() {
-        return mAnswerType;
-    }
-
     public String getFillIntoEdit() {
         return mFillIntoEdit;
     }
@@ -433,6 +454,17 @@ public class AutocompleteMatch {
         return mIsDeletable;
     }
 
+    /** Returns whether the match type is a search or url match to what the user typed. */
+    public static boolean isWhatYouTyped(@OmniboxSuggestionType int type) {
+        return type == OmniboxSuggestionType.URL_WHAT_YOU_TYPED
+                || type == OmniboxSuggestionType.SEARCH_WHAT_YOU_TYPED;
+    }
+
+    /** Returns whether the member match type is a search or url match to what the user typed. */
+    public boolean isWhatYouTyped() {
+        return isWhatYouTyped(mType);
+    }
+
     /**
      * Returns the extra HTTP headers associated with this autocomplete match. These headers should
      * be included when navigating to the suggestion's URL.
@@ -447,12 +479,38 @@ public class AutocompleteMatch {
         return mPostData;
     }
 
+    /**
+     * @return Whether the suggestion's contents and description should be swapped.
+     */
+    public boolean shouldSwapContentsAndDescription() {
+        return mSwapContentsAndDescription;
+    }
+
     public boolean hasTabMatch() {
         return mHasTabMatch;
     }
 
+    public int getAndroidTabId() {
+        return mAndroidTabId;
+    }
+
     public List<OmniboxAction> getActions() {
         return mActions;
+    }
+
+    /**
+     * @return The takeover action for this suggestion, if any.
+     */
+    public @Nullable OmniboxAction getTakeoverAction() {
+        return mTakeoverAction;
+    }
+
+    /**
+     * @param actionId The ID of the action to check for.
+     * @return Whether the suggestion has a takeover action with the given ID.
+     */
+    public boolean hasTakeoverAction(@OmniboxActionId int actionId) {
+        return mTakeoverAction != null && mTakeoverAction.actionId == actionId;
     }
 
     public boolean allowedToBeDefaultMatch() {
@@ -469,6 +527,37 @@ public class AutocompleteMatch {
 
     public /* SuggestTemplateInfo.IconType */ int getIconType() {
         return mIconType;
+    }
+
+    public @Nullable SuggestTemplateInfo getSuggestTemplate() {
+        return mSuggestTemplate;
+    }
+
+    public boolean shouldWrapSecondaryText() {
+        return mSuggestTemplate != null
+                && mSuggestTemplate.hasWrapSecondaryText()
+                && mSuggestTemplate.getWrapSecondaryText();
+    }
+
+    public boolean shouldWrapPrimaryText() {
+        if (mSuggestTemplate != null && mSuggestTemplate.hasWrapPrimaryText()) {
+            return mSuggestTemplate.getWrapPrimaryText();
+        }
+        return isSearchSuggestion();
+    }
+
+    /** Returns the right-hand action icon type for this suggestion. */
+    public @ActionIconType int getActionIconType() {
+        return mSuggestTemplate != null
+                ? mSuggestTemplate.getActionIcon().getNumber()
+                : ActionIconType.ACTION_ICON_TYPE_UNSPECIFIED;
+    }
+
+    /** Returns the type of the badge drawn on the icon of this suggestion. */
+    public @BadgeType int getTypeIconBadgeType() {
+        return mSuggestTemplate != null
+                ? mSuggestTemplate.getTypeIconBadge().getBadgeType().getNumber()
+                : BadgeType.BADGE_TYPE_UNSPECIFIED;
     }
 
     /**
@@ -495,6 +584,8 @@ public class AutocompleteMatch {
                         + 2017 * displayTextHash
                         + 1901 * fillIntoEditHash
                         + (mIsDeletable ? 1 : 0);
+        hash = 31 * hash + (mSwapContentsAndDescription ? 1 : 0);
+        hash = 31 * hash + (mTakeoverAction != null ? mTakeoverAction.hashCode() : 0);
         return hash;
     }
 
@@ -505,11 +596,7 @@ public class AutocompleteMatch {
         }
 
         AutocompleteMatch suggestion = (AutocompleteMatch) obj;
-        boolean answer_template_is_equal =
-                (mAnswerTemplate != null && suggestion.mAnswerTemplate != null)
-                        ? mAnswerTemplate.equals(suggestion.mAnswerTemplate)
-                        : mAnswerTemplate == null && suggestion.mAnswerTemplate == null;
-        boolean suggest_template_is_equal =
+        boolean suggestTemplateIsEqual =
                 (mSuggestTemplate != null && suggestion.mSuggestTemplate != null)
                         ? mSuggestTemplate.equals(suggestion.mSuggestTemplate)
                         : mSuggestTemplate == null && suggestion.mSuggestTemplate == null;
@@ -527,11 +614,13 @@ public class AutocompleteMatch {
                 && ObjectsCompat.equals(mExtraHeaders, suggestion.mExtraHeaders)
                 && Arrays.equals(mPostData, suggestion.mPostData)
                 && mGroupId == suggestion.mGroupId
-                && mAnswerType == suggestion.mAnswerType
-                && answer_template_is_equal
-                && suggest_template_is_equal
+                && mSwapContentsAndDescription == suggestion.mSwapContentsAndDescription
+                && mAndroidTabId == suggestion.mAndroidTabId
+                && suggestTemplateIsEqual
                 && ObjectsCompat.equals(mTabGroupUuid, suggestion.mTabGroupUuid)
-                && ObjectsCompat.equals(mAssociatedKeyword, suggestion.mAssociatedKeyword);
+                && ObjectsCompat.equals(mAssociatedKeyword, suggestion.mAssociatedKeyword)
+                && ObjectsCompat.equals(mTakeoverAction, suggestion.mTakeoverAction)
+                && mIsExtensionMatch == suggestion.mIsExtensionMatch;
     }
 
     /**
@@ -549,6 +638,27 @@ public class AutocompleteMatch {
 
     public @Nullable String getAssociatedKeyword() {
         return mAssociatedKeyword;
+    }
+
+    /**
+     * @return The document type for document suggestions, or DocumentType.NONE.
+     */
+    public @DocumentType int getDocumentType() {
+        return mDocumentType;
+    }
+
+    /**
+     * @return The starter pack engine id, or 0 if not a starter pack match.
+     */
+    public @StarterPackId int getStarterPackId() {
+        return mStarterPackId;
+    }
+
+    /**
+     * @return The suggestion kind for accessibility announcements.
+     */
+    public @OmniboxSuggestionKind int getSuggestionKind() {
+        return mSuggestionKind;
     }
 
     public boolean isRefineable() {
@@ -572,9 +682,33 @@ public class AutocompleteMatch {
         AutocompleteMatchJni.get().updateWithClipboardContent(mNativeMatch, callback);
     }
 
+    /**
+     * Returns the name of the native vector icon associated with this match, suitable as a cache
+     * key, or an empty string if no vector icon is available.
+     *
+     * @param isBookmark Whether the match destination is bookmarked.
+     */
+    public String getVectorIconName(boolean isBookmark) {
+        return isBookmark ? mBookmarkVectorIconName : mVectorIconName;
+    }
+
+    /**
+     * Returns the native vector icon associated with this match, rasterized to a square bitmap, or
+     * {@code null} when the native counterpart is gone or no vector icon is available.
+     *
+     * @param isBookmark Whether the match destination is bookmarked.
+     * @param sizeDip Edge length of the requested icon, in device independent pixels.
+     * @param scale Display density the icon should be rasterized at.
+     */
+    public @Nullable Bitmap getVectorIconBitmap(boolean isBookmark, int sizeDip, float scale) {
+        if (mNativeMatch == 0) return null;
+        return AutocompleteMatchJni.get()
+                .getVectorIconBitmap(mNativeMatch, isBookmark, sizeDip, scale);
+    }
+
     /** Serialize suggestion to a protocol buffer message. */
-    public AutocompleteProto.AutocompleteMatchProto serialize() {
-        var builder = AutocompleteProto.AutocompleteMatchProto.newBuilder();
+    public AutocompleteMatchProto serialize() {
+        var builder = AutocompleteMatchProto.newBuilder();
         builder.setType(mType)
                 .setDisplayText(mDisplayText)
                 .setFillIntoEdit(mFillIntoEdit)
@@ -583,7 +717,8 @@ public class AutocompleteMatch {
                 .setGroupId(mGroupId)
                 .setIsSearchType(mIsSearchType)
                 .setAllowedToBeDefaultMatch(mAllowedToBeDefaultMatch)
-                .setIconType(mIconType);
+                .setIconType(mIconType)
+                .setStarterPackId(mStarterPackId);
 
         if (!TextUtils.isEmpty(mFillIntoEdit)) {
             builder.setFillIntoEdit(mFillIntoEdit);
@@ -606,13 +741,13 @@ public class AutocompleteMatch {
         }
         for (var displayTextClassification : mDisplayTextClassifications) {
             builder.addDisplayTextClassification(
-                    AutocompleteProto.MatchClassificationProto.newBuilder()
+                    MatchClassificationProto.newBuilder()
                             .setOffset(displayTextClassification.offset)
                             .setStyle(displayTextClassification.style));
         }
         for (var descriptionClassification : mDescriptionClassifications) {
             builder.addDescriptionClassification(
-                    AutocompleteProto.MatchClassificationProto.newBuilder()
+                    MatchClassificationProto.newBuilder()
                             .setOffset(descriptionClassification.offset)
                             .setStyle(descriptionClassification.style));
         }
@@ -620,7 +755,7 @@ public class AutocompleteMatch {
     }
 
     /** Deserialize suggestion from a protocol buffer message. */
-    public static AutocompleteMatch deserialize(AutocompleteProto.AutocompleteMatchProto input) {
+    public static AutocompleteMatch deserialize(AutocompleteMatchProto input) {
         List<MatchClassification> displayTextClassifications = new ArrayList<>();
         List<MatchClassification> descriptionClassifications = new ArrayList<>();
 
@@ -640,33 +775,40 @@ public class AutocompleteMatch {
 
         return new AutocompleteMatch(
                 input.getType(),
-                new ArraySet(input.getSubtypeList()),
+                new ArraySet<>(input.getSubtypeList()),
                 input.getIsSearchType(),
+                OmniboxSuggestionKind.NAVIGATION,
                 input.getIconType(),
                 input.getTransition(),
                 input.getDisplayText(),
                 displayTextClassifications,
                 input.getDescription(),
                 descriptionClassifications,
-                /* serializedAnswerTemplate= */ null,
-                /* answerType= */ 0,
                 input.getFillIntoEdit(),
                 new GURL(input.getUrl()),
                 new GURL(input.getImageUrl()),
                 /* imageDominantColor= */ null,
                 /* isDeletable= */ false,
+                input.getStarterPackId(),
                 /* postContentType= */ null,
                 /* postData= */ null,
                 input.getGroupId(),
+                /* swapContentsAndDescription= */ false,
                 /* clipboardImageData= */ null,
                 /* hasTabMatch= */ false,
+                /* androidTabId= */ 0,
                 /* actions= */ null,
+                /* takeoverAction= */ null,
                 input.getAllowedToBeDefaultMatch(),
                 input.getInlineAutocompletion(),
                 input.getAdditionalText(),
                 /* tabGroupUuid= */ null,
                 /* associatedKeyword= */ null,
-                /* serializedSuggestTemplate= */ null);
+                /* serializedSuggestTemplate= */ null,
+                DocumentType.NONE,
+                /* isExtensionMatch= */ false,
+                /* vectorIconName= */ "",
+                /* bookmarkVectorIconName= */ "");
     }
 
     @Override
@@ -688,15 +830,22 @@ public class AutocompleteMatch {
                         "mExtraHeaders=" + mExtraHeaders,
                         "mPostData=" + Arrays.toString(mPostData),
                         "mGroupId=" + mGroupId,
+                        "mHasTabMatch=" + mHasTabMatch,
+                        "mAndroidTabId=" + mAndroidTabId,
                         "mDisplayTextClassifications=" + mDisplayTextClassifications,
                         "mDescriptionClassifications=" + mDescriptionClassifications,
-                        "mAnswerTemplate=" + mAnswerTemplate,
-                        "mSuggestTemplate=" + mSuggestTemplate);
+                        "mSuggestTemplate=" + mSuggestTemplate,
+                        "mIsExtensionMatch=" + mIsExtensionMatch);
         return pieces.toString();
     }
 
     @NativeMethods
-    interface Natives {
+    @VisibleForTesting
+    public interface Natives {
         void updateWithClipboardContent(long nativeAutocompleteMatch, Runnable callback);
+
+        @JniType("SkBitmap")
+        @Nullable Bitmap getVectorIconBitmap(
+                long nativeAutocompleteMatch, boolean isBookmark, int sizeDip, float scale);
     }
 }

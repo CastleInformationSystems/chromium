@@ -7,6 +7,7 @@
 
 #include "base/memory/raw_ptr.h"
 #include "chrome/browser/ui/passwords/bubble_controllers/common_saved_account_manager_bubble_controller.h"
+#include "components/password_manager/core/browser/password_store/actionable_error.h"
 
 namespace base {
 class Clock;
@@ -51,8 +52,23 @@ class SaveUpdateBubbleController
   // Returns true iff the password account store is used.
   bool IsUsingAccountStore();
 
+  // Returns true if the user dismissed the bubble a maximum number of times.
+  bool IsMaxDismissalCountReached() const;
+
   // PasswordBubbleControllerBase methods:
   std::u16string GetTitle() const override;
+
+  // Returns the domain to be used as a subhead if the title requires it.
+  std::optional<std::u16string> GetDomainForSubhead() const;
+
+  // Returns the recoverable password store error that currently blocks saving
+  // credentials, or `ActionableError::kNoError` if saving is not blocked by a
+  // recoverable error.
+  password_manager::ActionableError GetErrorBlockingSaving() const;
+
+  // Starts the UI flow for resolving the error blocking password saving and
+  // schedules saving the credentials once the error is resolved.
+  void OnErrorResolutionClicked();
 
 #if defined(UNIT_TEST)
   void set_clock(base::Clock* clock) { clock_ = clock; }

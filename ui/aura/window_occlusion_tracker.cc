@@ -4,8 +4,9 @@
 
 #include "ui/aura/window_occlusion_tracker.h"
 
+#include <ranges>
+
 #include "base/auto_reset.h"
-#include "base/containers/adapters.h"
 #include "base/trace_event/trace_event.h"
 #include "third_party/skia/include/core/SkRect.h"
 #include "third_party/skia/include/core/SkRegion.h"
@@ -13,8 +14,8 @@
 #include "ui/aura/native_window_occlusion_tracker.h"
 #include "ui/aura/window_occlusion_change_builder.h"
 #include "ui/aura/window_tree_host.h"
-#include "ui/compositor/layer.h"
 #include "ui/compositor/layer_animator.h"
+#include "ui/compositor/layer_solid_color.h"
 #include "ui/gfx/geometry/rect_conversions.h"
 #include "ui/gfx/geometry/skia_conversions.h"
 #include "ui/gfx/geometry/transform.h"
@@ -80,13 +81,14 @@ gfx::Transform GetWindowTransformRelativeToRoot(
   gfx::Transform translation;
   gfx::Transform transform_relative_to_root;
   if (use_target_values) {
-    translation.Translate(
-        static_cast<float>(window->layer()->GetTargetBounds().x()),
-        static_cast<float>(window->layer()->GetTargetBounds().y()));
+    // Use aura::Window API to get bounds which works even with
+    // `layer_managed_by_parent` is set to false.
+    translation.Translate(static_cast<float>(window->GetTargetBounds().x()),
+                          static_cast<float>(window->GetTargetBounds().y()));
     transform_relative_to_root = window->layer()->GetTargetTransform();
   } else {
-    translation.Translate(static_cast<float>(window->layer()->bounds().x()),
-                          static_cast<float>(window->layer()->bounds().y()));
+    translation.Translate(static_cast<float>(window->bounds().x()),
+                          static_cast<float>(window->bounds().y()));
     transform_relative_to_root = window->layer()->transform();
   }
   transform_relative_to_root.PostConcat(translation);
@@ -99,7 +101,8 @@ gfx::Transform GetWindowTransformRelativeToRoot(
 SkIRect ComputeTransformedBoundsEnclosing(
     const gfx::Rect& bounds,
     const gfx::Transform& transform_relative_to_root) {
-  DCHECK(transform_relative_to_root.Preserves2dAxisAlignment());
+  CHECK(transform_relative_to_root.Preserves2dAxisAlignment(),
+        base::NotFatalUntil::M163);
   return gfx::RectToSkIRect(transform_relative_to_root.MapRect(bounds));
 }
 
@@ -108,7 +111,8 @@ SkIRect ComputeTransformedBoundsEnclosing(
 SkIRect ComputeTransformedBoundsEnclosed(
     const gfx::Rect& bounds,
     const gfx::Transform& transform_relative_to_root) {
-  DCHECK(transform_relative_to_root.Preserves2dAxisAlignment());
+  CHECK(transform_relative_to_root.Preserves2dAxisAlignment(),
+        base::NotFatalUntil::M163);
   return gfx::RectToSkIRect(gfx::ToEnclosedRect(
       transform_relative_to_root.MapRect(gfx::RectF(bounds))));
 }
@@ -133,7 +137,7 @@ SkIRect GetWindowBoundsInRootWindow(
     bool use_target_values) {
   // Compute the unclipped bounds of |window|.
   const gfx::Rect src_bounds =
-      use_target_values ? window->layer()->GetTargetBounds() : window->bounds();
+      use_target_values ? window->GetTargetBounds() : window->bounds();
   const SkIRect transformed_bounds = ComputeTransformedBoundsEnclosed(
       gfx::Rect(src_bounds.size()), transform_relative_to_root);
   return ComputeClippedBounds(transformed_bounds, clipped_bounds);
@@ -152,9 +156,10 @@ SkIRect GetOpaqueBoundsInRootWindow(
     Window* window,
     const gfx::Transform& transform_relative_to_root,
     const SkIRect* clipped_bounds) {
-  DCHECK(WindowHasOpaqueRegionsForOcclusion(window));
+  CHECK(WindowHasOpaqueRegionsForOcclusion(window), base::NotFatalUntil::M163);
   // TODO: Currently, we only support one Rect in the opaque region.
-  DCHECK_EQ(1u, window->opaque_regions_for_occlusion().size());
+  CHECK_EQ(1u, window->opaque_regions_for_occlusion().size(),
+           base::NotFatalUntil::M163);
 
   // Don't let clients mark regions outside their window bounds as opaque.
   // Note: opaque_regions_for_occlusion() are relative to the window, i.e. the
@@ -178,32 +183,18 @@ float GetLayerCombinedTargetOpacity(const ui::Layer* layer) {
 
 }  // namespace
 
-WindowOcclusionTracker::InnerClient::InnerClient(
-    WindowOcclusionTracker* occlusion_tracker)
-    : occlusion_tracker_(
-          occlusion_tracker ? occlusion_tracker
-                            : Env::GetInstance()->GetWindowOcclusionTracker()) {
-  CHECK(occlusion_tracker_);
-}
-
-WindowOcclusionTracker::InnerClient::~InnerClient() = default;
-
-WindowOcclusionTracker::ScopedPause::ScopedPause(
-    WindowOcclusionTracker* occlusion_tracker)
-    : InnerClient(occlusion_tracker) {
-  occlusion_tracker_->Pause();
+WindowOcclusionTracker::ScopedPause::ScopedPause() {
+  Env::GetInstance()->GetWindowOcclusionTracker()->Pause();
 }
 
 WindowOcclusionTracker::ScopedPause::~ScopedPause() {
-  occlusion_tracker_->Unpause();
+  Env::GetInstance()->GetWindowOcclusionTracker()->Unpause();
 }
 
-WindowOcclusionTracker::ScopedExclude::ScopedExclude(
-    Window* window,
-    WindowOcclusionTracker* occlusion_tracker)
-    : InnerClient(occlusion_tracker), window_(window) {
-  window->AddObserver(this);
-  occlusion_tracker_->Exclude(window_);
+WindowOcclusionTracker::ScopedExclude::ScopedExclude(Window* window)
+    : window_(window) {
+  window_->AddObserver(this);
+  Env::GetInstance()->GetWindowOcclusionTracker()->Exclude(window_);
 }
 
 WindowOcclusionTracker::ScopedExclude::~ScopedExclude() {
@@ -211,25 +202,22 @@ WindowOcclusionTracker::ScopedExclude::~ScopedExclude() {
 }
 
 void WindowOcclusionTracker::ScopedExclude::OnWindowDestroying(Window* window) {
-  DCHECK_EQ(window_, window);
+  CHECK_EQ(window_, window, base::NotFatalUntil::M163);
   Shutdown();
 }
 
 void WindowOcclusionTracker::ScopedExclude::Shutdown() {
   if (window_) {
     window_->RemoveObserver(this);
-    occlusion_tracker_->Unexclude(window_);
+    Env::GetInstance()->GetWindowOcclusionTracker()->Unexclude(window_);
     window_ = nullptr;
-    occlusion_tracker_ = nullptr;
   }
 }
 
-WindowOcclusionTracker::ScopedForceVisible::ScopedForceVisible(
-    Window* window,
-    WindowOcclusionTracker* occlusion_tracker)
-    : InnerClient(occlusion_tracker), window_(window) {
+WindowOcclusionTracker::ScopedForceVisible::ScopedForceVisible(Window* window)
+    : window_(window) {
   window_->AddObserver(this);
-  occlusion_tracker_->ForceWindowVisible(window_);
+  Env::GetInstance()->GetWindowOcclusionTracker()->ForceWindowVisible(window_);
 }
 
 WindowOcclusionTracker::ScopedForceVisible::~ScopedForceVisible() {
@@ -238,16 +226,16 @@ WindowOcclusionTracker::ScopedForceVisible::~ScopedForceVisible() {
 
 void WindowOcclusionTracker::ScopedForceVisible::OnWindowDestroying(
     Window* window) {
-  DCHECK_EQ(window_, window);
+  CHECK_EQ(window_, window, base::NotFatalUntil::M163);
   Shutdown();
 }
 
 void WindowOcclusionTracker::ScopedForceVisible::Shutdown() {
   if (window_) {
     window_->RemoveObserver(this);
-    occlusion_tracker_->RemoveForceWindowVisible(window_);
+    Env::GetInstance()->GetWindowOcclusionTracker()->RemoveForceWindowVisible(
+        window_);
     window_ = nullptr;
-    occlusion_tracker_ = nullptr;
   }
 }
 
@@ -267,7 +255,7 @@ WindowOcclusionTracker::ScopedLockState::~ScopedLockState() {
 
 void WindowOcclusionTracker::ScopedLockState::OnWindowDestroying(
     Window* window) {
-  DCHECK_EQ(window_, window);
+  CHECK_EQ(window_, window, base::NotFatalUntil::M163);
   Shutdown();
 }
 
@@ -280,8 +268,8 @@ void WindowOcclusionTracker::ScopedLockState::Shutdown() {
 }
 
 void WindowOcclusionTracker::Track(Window* window) {
-  DCHECK(window);
-  DCHECK(window != window->GetRootWindow());
+  CHECK(window, base::NotFatalUntil::M163);
+  CHECK(window != window->GetRootWindow(), base::NotFatalUntil::M163);
 
   auto insert_result = tracked_windows_.insert({window, {}});
   if (!insert_result.second)
@@ -295,12 +283,10 @@ void WindowOcclusionTracker::Track(Window* window) {
 
 void WindowOcclusionTracker::Untrack(Window* window) {
   auto builder =
-      occlusion_change_builder_factory_
-          ? occlusion_change_builder_factory_.Run()
-          : WindowOcclusionChangeBuilder::Create(/*disallow_unknown=*/false);
+      WindowOcclusionChangeBuilder::Create(/*disallow_unknown=*/false);
 
-  DCHECK(window);
-  DCHECK(window != window->GetRootWindow());
+  CHECK(window, base::NotFatalUntil::M163);
+  CHECK(window != window->GetRootWindow(), base::NotFatalUntil::M163);
 
   if (tracked_windows_.erase(window) == 0) {
     return;
@@ -318,6 +304,24 @@ void WindowOcclusionTracker::Untrack(Window* window) {
   builder->Add(window, Window::OcclusionState::UNKNOWN, {});
 }
 
+Window::OcclusionState WindowOcclusionTracker::GetComputedOcclusionState(
+    Window* window) const {
+  auto it = tracked_windows_.find(window);
+  if (it == tracked_windows_.end()) {
+    return Window::OcclusionState::UNKNOWN;
+  }
+  return it->second.occlusion_state;
+}
+
+bool WindowOcclusionTracker::IsTracking(Window* window) const {
+  return WindowIsTracked(window);
+}
+
+void WindowOcclusionTracker::ForceComputeOcclusion() {
+  base::AutoReset<int> auto_reset(&num_pause_occlusion_tracking_, 0);
+  MaybeComputeOcclusion();
+}
+
 WindowOcclusionTracker::OcclusionData
 WindowOcclusionTracker::ComputeTargetOcclusionForWindow(Window* window) {
   // Compute the occlusion with target state, just for this window.
@@ -328,7 +332,7 @@ WindowOcclusionTracker::ComputeTargetOcclusionForWindow(Window* window) {
 
   base::AutoReset<OcclusionData> auto_reset_occlusion_data(
       &tracked_window_iter->second, OcclusionData());
-  DCHECK(!target_occlusion_window_);
+  CHECK(!target_occlusion_window_, base::NotFatalUntil::M163);
   base::AutoReset<raw_ptr<Window>> auto_reset_target_occlusion_window(
       &target_occlusion_window_, window);
 
@@ -435,26 +439,20 @@ void WindowOcclusionTracker::MaybeComputeOcclusion() {
   // Sanity check: Occlusion states in |tracked_windows_| should match those
   // returned by Window::GetOcclusionState() if the default
   // `WindowOcclusionChangeBuilder` is being used.
-  DCHECK(occlusion_change_builder_factory_ ||
-         OcclusionStatesMatch(tracked_windows_));
+  CHECK(OcclusionStatesMatch(tracked_windows_), base::NotFatalUntil::M163);
 }
 
 void WindowOcclusionTracker::NotifyOcclusionState(
     std::optional<bool> exceeded_max_num_times_occlusion_recomputed) {
   std::unique_ptr<WindowOcclusionChangeBuilder> change_builder =
-      occlusion_change_builder_factory_
-          ? occlusion_change_builder_factory_.Run()
-          : WindowOcclusionChangeBuilder::Create();
+      WindowOcclusionChangeBuilder::Create();
 
   for (auto& it : tracked_windows_) {
     Window* window = it.first;
-    if (it.second.occlusion_state == Window::OcclusionState::UNKNOWN) {
-      continue;
-    }
-
     // Fallback to VISIBLE/HIDDEN if the maximum number of times that
     // occlusion can be recomputed was exceeded.
-    if (exceeded_max_num_times_occlusion_recomputed.value_or(false)) {
+    if (exceeded_max_num_times_occlusion_recomputed.value_or(false) &&
+        it.second.occlusion_state != Window::OcclusionState::UNKNOWN) {
       if (WindowIsVisible(window)) {
         it.second.occlusion_state = Window::OcclusionState::VISIBLE;
       } else {
@@ -465,6 +463,10 @@ void WindowOcclusionTracker::NotifyOcclusionState(
 
     auto occlusion_state =
         it.second.locked_occlusion_state.value_or(it.second.occlusion_state);
+    if (occlusion_state == Window::OcclusionState::UNKNOWN) {
+      continue;
+    }
+
     auto occluded_region = it.second.locked_occlusion_state
                                ? it.second.locked_occluded_region
                                : it.second.occluded_region;
@@ -477,7 +479,7 @@ bool WindowOcclusionTracker::RecomputeOcclusionImpl(
     const gfx::Transform& parent_transform_relative_to_root,
     const SkIRect* clipped_bounds,
     SkRegion* occluded_region) {
-  DCHECK(window);
+  CHECK(window, base::NotFatalUntil::M163);
 
   const bool force_visible = WindowIsForcedVisible(window);
   // This does not use Window::IsVisible() as that returns the wrong thing for
@@ -528,7 +530,7 @@ bool WindowOcclusionTracker::RecomputeOcclusionImpl(
   SkRegion region_for_forced_visible_windows;
   SkRegion* occluded_region_for_children =
       force_visible ? &region_for_forced_visible_windows : occluded_region;
-  for (aura::Window* child : base::Reversed(window->children())) {
+  for (aura::Window* child : std::views::reverse(window->children())) {
     has_visible_child |= RecomputeOcclusionImpl(
         child, transform_relative_to_root, clipped_bounds_for_children,
         occluded_region_for_children);
@@ -561,16 +563,16 @@ bool WindowOcclusionTracker::RecomputeOcclusionImpl(
 
 bool WindowOcclusionTracker::VisibleWindowCanOccludeOtherWindows(
     const Window* window) const {
-  DCHECK(window->layer());
+  CHECK(window->layer(), base::NotFatalUntil::M163);
   float combined_opacity = ShouldUseTargetValues()
                                ? GetLayerCombinedTargetOpacity(window->layer())
                                : window->layer()->GetCombinedOpacity();
   // Just check the alpha on this layer as an alpha on parent solid color layers
   // will not affect children's opacity.
-  if (window->layer()->type() == ui::LAYER_SOLID_COLOR) {
-    auto color = ShouldUseTargetValues() ? window->layer()->GetTargetColor()
-                                         : window->layer()->background_color();
-    combined_opacity *= SkColorGetA(color) / 255.f;
+  if (auto* layer = window->layer()->AsSolidColor()) {
+    auto color = ShouldUseTargetValues() ? layer->GetTargetColor()
+                                         : layer->background_color();
+    combined_opacity *= color.fA;
   }
   return (!window->GetTransparent() && WindowHasContent(window) &&
           combined_opacity == 1.0f &&
@@ -580,10 +582,7 @@ bool WindowOcclusionTracker::VisibleWindowCanOccludeOtherWindows(
 }
 
 bool WindowOcclusionTracker::WindowHasContent(const Window* window) const {
-  if (window->layer()->type() != ui::LAYER_NOT_DRAWN)
-    return true;
-
-  return false;
+  return !window->layer()->AsNotDrawn();
 }
 
 void WindowOcclusionTracker::CleanupAnimatedWindows() {
@@ -656,9 +655,10 @@ void WindowOcclusionTracker::SetOccluded(Window* window,
   else
     tracked_window->second.occlusion_state = Window::OcclusionState::VISIBLE;
 
-  DCHECK(tracked_window->second.occlusion_state ==
-             Window::OcclusionState::VISIBLE ||
-         tracked_window->second.occluded_region.isEmpty());
+  CHECK(tracked_window->second.occlusion_state ==
+                Window::OcclusionState::VISIBLE ||
+            tracked_window->second.occluded_region.isEmpty(),
+        base::NotFatalUntil::M163);
 }
 
 bool WindowOcclusionTracker::WindowIsTracked(Window* window) const {
@@ -711,7 +711,7 @@ void WindowOcclusionTracker::MarkRootWindowAsDirtyAndMaybeComputeOcclusionIf(
   // OnWindowAddedToRootWindow() is called on |this|. In that case, do nothing
   // here and rely on OnWindowAddedToRootWindow() to mark the new root as dirty.
   if (root_window_state_it == root_windows_.end()) {
-    DCHECK(WindowIsTracked(window));
+    CHECK(WindowIsTracked(window), base::NotFatalUntil::M163);
     return;
   }
 
@@ -728,8 +728,8 @@ void WindowOcclusionTracker::MarkRootWindowStateAsDirty(
   // If a root window is marked as dirty and occlusion states have already been
   // recomputed |kMaxRecomputeOcclusion| times, it means that they are not
   // stabilizing.
-  DCHECK_LT(num_times_occlusion_recomputed_in_current_step_,
-            kMaxRecomputeOcclusion);
+  CHECK_LT(num_times_occlusion_recomputed_in_current_step_,
+           kMaxRecomputeOcclusion, base::NotFatalUntil::M163);
 
   root_window_state->dirty = true;
 }
@@ -807,7 +807,7 @@ bool WindowOcclusionTracker::WindowMoveMayAffectOcclusionStates(
 
 void WindowOcclusionTracker::TrackedWindowAddedToRoot(Window* window) {
   Window* const root_window = window->GetRootWindow();
-  DCHECK(root_window);
+  CHECK(root_window, base::NotFatalUntil::M163);
   RootWindowState& root_window_state = root_windows_[root_window];
   ++root_window_state.num_tracked_windows;
   MarkRootWindowStateAsDirty(&root_window_state);
@@ -818,7 +818,8 @@ void WindowOcclusionTracker::TrackedWindowAddedToRoot(Window* window) {
   // under |root_window|.  All windows under the same root have the same host.
   if (!window_tree_host_observations_.IsObservingSource(host)) {
     if (num_tracked_windows_count_check_) {
-      DCHECK_EQ(root_window_state.num_tracked_windows, 1);
+      CHECK_EQ(root_window_state.num_tracked_windows, 1,
+               base::NotFatalUntil::M163);
     }
     AddObserverToWindowAndDescendants(root_window);
     window_tree_host_observations_.AddObservation(host);
@@ -849,7 +850,8 @@ void WindowOcclusionTracker::TrackedWindowRemovedFromRoot(Window* window) {
   auto root_window_state_it = root_windows_.find(root_window);
   CHECK(root_window_state_it != root_windows_.end());
   if (num_tracked_windows_count_check_) {
-    DCHECK_EQ(0, root_window_state_it->second.num_tracked_windows);
+    CHECK_EQ(0, root_window_state_it->second.num_tracked_windows,
+             base::NotFatalUntil::M163);
   }
 
   RemoveObserverFromWindowAndDescendants(root_window);
@@ -866,7 +868,8 @@ void WindowOcclusionTracker::TrackedWindowRemovedFromRoot(Window* window) {
 void WindowOcclusionTracker::RemoveObserverFromWindowAndDescendants(
     Window* window) {
   if (WindowIsTracked(window)) {
-    DCHECK(window_observations_.IsObservingSource(window));
+    CHECK(window_observations_.IsObservingSource(window),
+          base::NotFatalUntil::M163);
   } else {
     if (window_observations_.IsObservingSource(window))
       window_observations_.RemoveObservation(window);
@@ -879,8 +882,11 @@ void WindowOcclusionTracker::RemoveObserverFromWindowAndDescendants(
 
 void WindowOcclusionTracker::AddObserverToWindowAndDescendants(Window* window) {
   if (WindowIsTracked(window)) {
-    DCHECK(window_observations_.IsObservingSource(window));
+    CHECK(window_observations_.IsObservingSource(window),
+          base::NotFatalUntil::M163);
   } else {
+    // TODO(crbug.com/586507442): CHECK-exclusion: Convert to a CHECK once we
+    // are confident it won't be triggered.
     DCHECK(!window_observations_.IsObservingSource(window));
     window_observations_.AddObservation(window);
   }
@@ -894,15 +900,27 @@ void WindowOcclusionTracker::Pause() {
 
 void WindowOcclusionTracker::Unpause() {
   --num_pause_occlusion_tracking_;
-  DCHECK_GE(num_pause_occlusion_tracking_, 0);
-  MaybeComputeOcclusion();
+  CHECK_GE(num_pause_occlusion_tracking_, 0, base::NotFatalUntil::M163);
+  if (num_pause_occlusion_tracking_ == 0) {
+    for (auto& it : tracked_windows_) {
+      if (it.second.lock_state == LockState::kUnlockPending) {
+        it.second.locked_occlusion_state.reset();
+        it.second.lock_state = LockState::kUnlocked;
+        Window* root_window = it.first->GetRootWindow();
+        if (root_window) {
+          MarkRootWindowAsDirty(root_window);
+        }
+      }
+    }
+    MaybeComputeOcclusion();
+  }
 }
 
 void WindowOcclusionTracker::Exclude(Window* window) {
   // If threre is a valid use case to exclude the same window twice
   // (e.g. independent clients may try to exclude the same window),
   // introduce the count.
-  DCHECK(!WindowIsExcluded(window));
+  CHECK(!WindowIsExcluded(window), base::NotFatalUntil::M163);
   excluded_windows_.insert(window);
   if (WindowIsVisible(window)) {
     if (MarkRootWindowAsDirty(window->GetRootWindow()))
@@ -911,7 +929,7 @@ void WindowOcclusionTracker::Exclude(Window* window) {
 }
 
 void WindowOcclusionTracker::Unexclude(Window* window) {
-  DCHECK(WindowIsExcluded(window));
+  CHECK(WindowIsExcluded(window), base::NotFatalUntil::M163);
   excluded_windows_.erase(window);
   if (WindowIsVisible(window)) {
     if (MarkRootWindowAsDirty(window->GetRootWindow()))
@@ -944,11 +962,19 @@ void WindowOcclusionTracker::Lock(Window* window, bool lock) {
   auto& occlusion_data = tracked_window_iter->second;
 
   if (lock) {
-    occlusion_data.locked_occlusion_state = occlusion_data.occlusion_state;
-    occlusion_data.locked_occluded_region = occlusion_data.occluded_region;
+    CHECK_NE(occlusion_data.lock_state, LockState::kLocked);
+    if (occlusion_data.lock_state == LockState::kUnlocked) {
+      occlusion_data.locked_occlusion_state = occlusion_data.occlusion_state;
+      occlusion_data.locked_occluded_region = occlusion_data.occluded_region;
+    }
+    occlusion_data.lock_state = LockState::kLocked;
   } else {
-    occlusion_data.locked_occlusion_state.reset();
-    if (num_pause_occlusion_tracking_ == 0) {
+    CHECK_EQ(occlusion_data.lock_state, LockState::kLocked);
+    if (num_pause_occlusion_tracking_ > 0) {
+      occlusion_data.lock_state = LockState::kUnlockPending;
+    } else {
+      occlusion_data.locked_occlusion_state.reset();
+      occlusion_data.lock_state = LockState::kUnlocked;
       NotifyOcclusionState(
           /*exceeded_max_num_times_occlusion_recomputed=*/std::nullopt);
     }
@@ -1099,12 +1125,14 @@ void WindowOcclusionTracker::OnWindowStackingChanged(Window* window) {
 }
 
 void WindowOcclusionTracker::OnWindowDestroyed(Window* window) {
-  DCHECK(!window->GetRootWindow() || (window == window->GetRootWindow()));
+  CHECK(!window->GetRootWindow() || (window == window->GetRootWindow()),
+        base::NotFatalUntil::M163);
   tracked_windows_.erase(window);
   window_observations_.RemoveObservation(window);
   // Animations should be completed or aborted before a window is destroyed.
-  DCHECK(!window->layer()->GetAnimator()->IsAnimatingOnePropertyOf(
-      kOcclusionCanChangeWhenPropertyAnimationEnds));
+  CHECK(!window->layer()->GetAnimator()->IsAnimatingOnePropertyOf(
+            kOcclusionCanChangeWhenPropertyAnimationEnds),
+        base::NotFatalUntil::M163);
   // |window| must be removed from |animated_windows_| to prevent an invalid
   // access in CleanupAnimatedWindows() if |window| is being destroyed from a
   // LayerAnimationObserver after an animation has ended but before |this| has
@@ -1114,14 +1142,14 @@ void WindowOcclusionTracker::OnWindowDestroyed(Window* window) {
 }
 
 void WindowOcclusionTracker::OnWindowAddedToRootWindow(Window* window) {
-  DCHECK(window->GetRootWindow());
+  CHECK(window->GetRootWindow(), base::NotFatalUntil::M163);
   if (WindowIsTracked(window))
     TrackedWindowAddedToRoot(window);
 }
 
 void WindowOcclusionTracker::OnWindowRemovingFromRootWindow(Window* window,
                                                             Window* new_root) {
-  DCHECK(window->GetRootWindow());
+  CHECK(window->GetRootWindow(), base::NotFatalUntil::M163);
   if (WindowIsTracked(window)) {
     RemoveTrackedWindowFromRoot(window);
   }
@@ -1130,7 +1158,7 @@ void WindowOcclusionTracker::OnWindowRemovingFromRootWindow(Window* window,
 
 void WindowOcclusionTracker::RemoveTrackedWindowFromRoot(Window* window) {
   Window* const root_window = window->GetRootWindow();
-  DCHECK(root_window);
+  CHECK(root_window, base::NotFatalUntil::M163);
   maybe_removed_host_ = root_window->GetHost();
 
   auto root_window_state_it = root_windows_.find(root_window);

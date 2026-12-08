@@ -11,6 +11,7 @@
 #include "base/json/values_util.h"
 #include "base/memory/raw_ptr.h"
 #include "base/test/run_until.h"
+#include "base/test/scoped_feature_list.h"
 #include "chrome/browser/enterprise/browser_management/management_service_factory.h"
 #include "chrome/browser/enterprise/connectors/reporting/extension_telemetry_event_router_factory.h"
 #include "chrome/browser/enterprise/connectors/reporting/realtime_reporting_client.h"
@@ -29,7 +30,10 @@
 #include "chrome/common/pref_names.h"
 #include "chrome/test/base/testing_profile.h"
 #include "components/crx_file/id_util.h"
+#include "components/enterprise/connectors/core/reporting_constants.h"
 #include "components/enterprise/connectors/core/reporting_service_settings.h"
+#include "components/enterprise/isolated_mode/isolated_mode_features.h"
+#include "components/enterprise/isolated_mode/scoped_isolated_mode_override_for_testing.h"
 #include "components/omnibox/browser/autocomplete_match.h"
 #include "components/policy/core/common/cloud/mock_cloud_policy_client.h"
 #include "components/policy/core/common/management/scoped_management_service_override_for_testing.h"
@@ -51,6 +55,7 @@
 #include "extensions/browser/pref_names.h"
 #include "extensions/common/extension.h"
 #include "extensions/common/extension_builder.h"
+#include "extensions/common/extension_features.h"
 #include "extensions/common/extension_id.h"
 #include "extensions/common/switches.h"
 #include "services/network/public/cpp/weak_wrapper_shared_url_loader_factory.h"
@@ -105,7 +110,8 @@ class ExtensionTelemetryServiceTest : public ::testing::Test {
  protected:
   explicit ExtensionTelemetryServiceTest(
       base::test::TaskEnvironment::TimeSource time_source =
-          base::test::TaskEnvironment::TimeSource::MOCK_TIME);
+          base::test::TaskEnvironment::TimeSource::MOCK_TIME,
+      const std::vector<base::test::FeatureRef>& enabled_features = {});
   void SetUp() override {
     ASSERT_NE(telemetry_service_, nullptr);
     ASSERT_TRUE(extensions_root_dir_.CreateUniqueTempDir());
@@ -134,6 +140,8 @@ class ExtensionTelemetryServiceTest : public ::testing::Test {
            IsTelemetryServiceEnabledForEnterprise();
   }
 
+  bool HasPersister() { return !telemetry_service_->persister_.is_null(); }
+
   bool IsTelemetryServiceEnabledForESB() {
     return telemetry_service_->esb_enabled_ &&
            !telemetry_service_->signal_processors_.empty() &&
@@ -148,6 +156,11 @@ class ExtensionTelemetryServiceTest : public ::testing::Test {
 
   bool IsExtensionStoreEmpty() {
     return telemetry_service_->extension_store_.empty();
+  }
+
+  bool IsObservingEsbPref() {
+    return telemetry_service_->pref_change_registrar_.IsObserved(
+        prefs::kSafeBrowsingEnhanced);
   }
 
   bool IsEnterpriseExtensionStoreEmpty() {
@@ -185,6 +198,28 @@ class ExtensionTelemetryServiceTest : public ::testing::Test {
     return telemetry_service_->GetExtensionInfoForReport(extension);
   }
 
+  bool HasActivityLogIngester() {
+    return telemetry_service_->activity_log_ingester_ != nullptr;
+  }
+
+  void TriggerOffstoreFileDataCollection() {
+    telemetry_service_->StartOffstoreFileDataCollection();
+  }
+
+  void SetEnterpriseReportingConfig(
+      bool enabled,
+      const std::vector<std::string>& enabled_opt_in_events) {
+    base::flat_map<std::string, std::vector<std::string>> opt_in_events_map;
+    for (const auto& event : enabled_opt_in_events) {
+      opt_in_events_map[event] = {"*"};
+    }
+    enterprise_connectors::test::SetOnSecurityEventReporting(
+        /*prefs=*/prefs(),
+        /*enabled=*/enabled,
+        /*enabled_event_names=*/{},
+        /*enabled_opt_in_events=*/opt_in_events_map);
+  }
+
   // Create telemetry service instance.
   std::unique_ptr<ExtensionTelemetryService> CreateTelemetryService(
       Profile* profile) {
@@ -200,6 +235,9 @@ class ExtensionTelemetryServiceTest : public ::testing::Test {
         ->SetBrowserCloudPolicyClientForTesting(nullptr);
   }
 
+  // Initialized before the task environment and the profile, so that their
+  // services see the enabled features.
+  base::test::ScopedFeatureList scoped_feature_list_;
   // Test directory that serves as the root directory for all test extension
   // files.
   base::ScopedTempDir extensions_root_dir_;
@@ -215,8 +253,9 @@ class ExtensionTelemetryServiceTest : public ::testing::Test {
 };
 
 ExtensionTelemetryServiceTest::ExtensionTelemetryServiceTest(
-    base::test::TaskEnvironment::TimeSource time_source)
-    : task_environment_{time_source} {
+    base::test::TaskEnvironment::TimeSource time_source,
+    const std::vector<base::test::FeatureRef>& enabled_features)
+    : scoped_feature_list_(enabled_features), task_environment_{time_source} {
   // Create extension prefs and registry instances.
   extension_prefs_ = extensions::ExtensionPrefs::Get(&profile_);
   extension_registrar_ = extensions::ExtensionRegistrar::Get(&profile_);
@@ -230,13 +269,14 @@ ExtensionTelemetryServiceTest::ExtensionTelemetryServiceTest(
   cloud_policy_client_ = std::make_unique<policy::MockCloudPolicyClient>();
   cloud_policy_client_->SetDMToken("dm-token");
   enterprise_connectors::RealtimeReportingClientFactory::GetInstance()
-      ->SetTestingFactory(&profile_,
-                          base::BindRepeating(&BuildRealtimeReportingClient));
+      ->SetTestingFactory(
+          &profile_,
+          base::BindRepeating(
+              &enterprise_connectors::test::BuildRealtimeReportingClient));
   enterprise_connectors::RealtimeReportingClientFactory::GetForProfile(
       &profile_)
       ->SetBrowserCloudPolicyClientForTesting(cloud_policy_client_.get());
-  enterprise_connectors::test::SetOnSecurityEventReporting(/*prefs=*/prefs(),
-                                                           /*enabled=*/false);
+  SetEnterpriseReportingConfig(/*enabled=*/false, {});
 
   // Create test extension service instance.
   base::CommandLine command_line(base::CommandLine::NO_PROGRAM);
@@ -380,12 +420,8 @@ TEST_F(ExtensionTelemetryServiceTest, CheckEnableConditionsForEnterprise) {
   EXPECT_FALSE(IsTelemetryServiceEnabledForEnterprise());
 
   // Enable enterprise policy. Verify that enterprise reporting is enabled.
-  enterprise_connectors::test::SetOnSecurityEventReporting(
-      /*prefs=*/prefs(),
-      /*enabled=*/true,
-      /*enabled_event_names=*/{},
-      /*enabled_opt_in_events=*/
-      {{enterprise_connectors::kExtensionTelemetryEvent, {"*"}}});
+  SetEnterpriseReportingConfig(
+      /*enabled=*/true, {enterprise_connectors::kExtensionTelemetryEvent});
   EXPECT_TRUE(IsTelemetryServiceEnabledForEnterprise());
 
   // Destruct and restart service and verify that it starts enabled.
@@ -393,12 +429,48 @@ TEST_F(ExtensionTelemetryServiceTest, CheckEnableConditionsForEnterprise) {
   EXPECT_TRUE(IsTelemetryServiceEnabledForEnterprise());
 
   // Disable enterprise policy. Verify that enterprise reporting is disabled.
-  enterprise_connectors::test::SetOnSecurityEventReporting(
-      /*prefs=*/prefs(),
-      /*enabled=*/false,
-      /*enabled_event_names=*/{},
-      /*enabled_opt_in_events=*/{});
+  SetEnterpriseReportingConfig(/*enabled=*/false, {});
   EXPECT_FALSE(IsTelemetryServiceEnabledForEnterprise());
+}
+
+TEST_F(ExtensionTelemetryServiceTest, CheckDOMActivityLoggingState) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndEnableFeature(
+      extensions_features::kEnterpriseExtensionDOMActivityTelemetry);
+
+  // Start with enterprise disabled.
+  EXPECT_FALSE(HasActivityLogIngester());
+
+  // Enable overall enterprise policy but without DOM activity event.
+  SetEnterpriseReportingConfig(
+      /*enabled=*/true, {enterprise_connectors::kExtensionTelemetryEvent});
+  EXPECT_TRUE(IsTelemetryServiceEnabledForEnterprise());
+
+  // Ingester shouldn't be active yet because the DOM event is not enabled.
+  EXPECT_FALSE(HasActivityLogIngester());
+
+  // Enable DOM activity event.
+  SetEnterpriseReportingConfig(
+      /*enabled=*/true, {enterprise_connectors::kExtensionTelemetryEvent,
+                         enterprise_connectors::kExtensionDOMActivityEvent});
+
+  // Now it should be created.
+  EXPECT_TRUE(HasActivityLogIngester());
+
+  // Disable the DOM activity event.
+  SetEnterpriseReportingConfig(
+      /*enabled=*/true, {enterprise_connectors::kExtensionTelemetryEvent});
+  EXPECT_FALSE(HasActivityLogIngester());
+
+  // Re-enable DOM activity event, but disable enterprise overall.
+  // Note: enterprise overall depends on kExtensionTelemetryEvent.
+  SetEnterpriseReportingConfig(
+      /*enabled=*/true, {enterprise_connectors::kExtensionDOMActivityEvent});
+  EXPECT_FALSE(HasActivityLogIngester());
+
+  // Disable both event types.
+  SetEnterpriseReportingConfig(/*enabled=*/false, {});
+  EXPECT_FALSE(HasActivityLogIngester());
 }
 
 TEST_F(ExtensionTelemetryServiceTest, ProcessesSignal) {
@@ -417,12 +489,8 @@ TEST_F(ExtensionTelemetryServiceTest, ProcessesSignal) {
 }
 
 TEST_F(ExtensionTelemetryServiceTest, ProcessesSignalForEnterprise) {
-  enterprise_connectors::test::SetOnSecurityEventReporting(
-      /*prefs=*/prefs(),
-      /*enabled=*/true,
-      /*enabled_event_names=*/{},
-      /*enabled_opt_in_events=*/
-      {{enterprise_connectors::kExtensionTelemetryEvent, {"*"}}});
+  SetEnterpriseReportingConfig(
+      /*enabled=*/true, {enterprise_connectors::kExtensionTelemetryEvent});
   PrimeTelemetryServiceWithSignal();
   // Verify that the registered extension information is saved in the
   // telemetry service's enterprise extension store.
@@ -437,14 +505,33 @@ TEST_F(ExtensionTelemetryServiceTest, ProcessesSignalForEnterprise) {
                 .InMillisecondsSinceUnixEpoch());
 }
 
+TEST_F(ExtensionTelemetryServiceTest, CheckEnterpriseReportingInterval) {
+  // Enable enterprise telemetry.
+  SetEnterpriseReportingConfig(
+      /*enabled=*/true, {enterprise_connectors::kExtensionTelemetryEvent});
+
+  // Default interval should be 300 seconds.
+  {
+    telemetry_service_ = CreateTelemetryService(&profile_);
+    EXPECT_EQ(telemetry_service_->GetEnterpriseTimerDelayForTesting(),
+              base::Seconds(300));
+  }
+
+  // Short interval flag enabled should reduce interval to 30 seconds.
+  {
+    base::test::ScopedFeatureList scoped_feature_list;
+    scoped_feature_list.InitAndEnableFeature(
+        kExtensionTelemetryEnterpriseShortReportingInterval);
+    telemetry_service_ = CreateTelemetryService(&profile_);
+    EXPECT_EQ(telemetry_service_->GetEnterpriseTimerDelayForTesting(),
+              base::Seconds(30));
+  }
+}
+
 TEST_F(ExtensionTelemetryServiceTest, ProcessesDOMAccessSignalForEnterprise) {
   // Enable enterprise telemetry.
-  enterprise_connectors::test::SetOnSecurityEventReporting(
-      /*prefs=*/prefs(),
-      /*enabled=*/true,
-      /*enabled_event_names=*/{},
-      /*enabled_opt_in_events=*/
-      {{enterprise_connectors::kExtensionTelemetryEvent, {"*"}}});
+  SetEnterpriseReportingConfig(
+      /*enabled=*/true, {enterprise_connectors::kExtensionTelemetryEvent});
 
   // Re-create telemetry service so it initializes the enterprise processors.
   telemetry_service_ = CreateTelemetryService(&profile_);
@@ -471,12 +558,8 @@ TEST_F(ExtensionTelemetryServiceTest, ProcessesDOMAccessSignalForEnterprise) {
 TEST_F(ExtensionTelemetryServiceTest,
        ProcessesScriptInjectionSignalForEnterprise) {
   // Enable enterprise telemetry.
-  enterprise_connectors::test::SetOnSecurityEventReporting(
-      /*prefs=*/prefs(),
-      /*enabled=*/true,
-      /*enabled_event_names=*/{},
-      /*enabled_opt_in_events=*/
-      {{enterprise_connectors::kExtensionTelemetryEvent, {"*"}}});
+  SetEnterpriseReportingConfig(
+      /*enabled=*/true, {enterprise_connectors::kExtensionTelemetryEvent});
 
   // Re-create telemetry service so it initializes the enterprise processors.
   telemetry_service_ = CreateTelemetryService(&profile_);
@@ -484,8 +567,7 @@ TEST_F(ExtensionTelemetryServiceTest,
   // Add a script injection signal.
   auto signal = std::make_unique<ScriptInjectionSignal>(
       kExtensionId[0], "blinkSetAttribute", "http://www.example.com",
-      std::vector<std::string>{"src", "<arg_url>"}, "http://evil.com/js",
-      base::Time::Now());
+      std::vector<std::string>{"src", "http://evil.com/js"}, base::Time::Now());
   telemetry_service_->AddSignal(std::move(signal));
 
   // Verify that the signal is correctly recorded in the enterprise report.
@@ -558,13 +640,8 @@ TEST_F(ExtensionTelemetryServiceTest, DoesNotGenerateEmptyTelemetryReport) {
 
 TEST_F(ExtensionTelemetryServiceTest,
        DoesNotGenerateEmptyTelemetryReportForEnterprise) {
-  // Enable enterprise policy.
-  enterprise_connectors::test::SetOnSecurityEventReporting(
-      /*prefs=*/prefs(),
-      /*enabled=*/true,
-      /*enabled_event_names=*/
-      {enterprise_connectors::kExtensionTelemetryEvent},
-      /*enabled_opt_in_events=*/{});
+  // Enable enterprise policy but do not opt-in to telemetry events.
+  SetEnterpriseReportingConfig(/*enabled=*/true, {});
 
   // Check that telemetry service does not generate a telemetry report for
   // enterprise when there are no signals.
@@ -610,8 +687,7 @@ TEST_F(ExtensionTelemetryServiceTest,
        GeneratesTelemetryReportWithSignalForESBOnly) {
   // Enable ESB, disable enterprise.
   prefs()->SetBoolean(prefs::kSafeBrowsingEnhanced, true);
-  enterprise_connectors::test::SetOnSecurityEventReporting(/*prefs=*/prefs(),
-                                                           /*enabled=*/false);
+  SetEnterpriseReportingConfig(/*enabled=*/false, {});
   PrimeTelemetryServiceWithSignal();
 
   // Since enterprise is disabled and no signals is added for enterprise, verify
@@ -653,12 +729,8 @@ TEST_F(ExtensionTelemetryServiceTest,
        GeneratesTelemetryReportWithSignalForEnterpriseOnly) {
   // Disable ESB, enable enterprise.
   prefs()->SetBoolean(prefs::kSafeBrowsingEnhanced, false);
-  enterprise_connectors::test::SetOnSecurityEventReporting(
-      /*prefs=*/prefs(),
-      /*enabled=*/true,
-      /*enabled_event_names=*/{},
-      /*enabled_opt_in_events=*/
-      {{enterprise_connectors::kExtensionTelemetryEvent, {"*"}}});
+  SetEnterpriseReportingConfig(
+      /*enabled=*/true, {enterprise_connectors::kExtensionTelemetryEvent});
   PrimeTelemetryServiceWithSignal();
 
   // Since ESB is disabled, verify that extension store is empty and no ESB
@@ -696,12 +768,8 @@ TEST_F(ExtensionTelemetryServiceTest,
        GeneratesTelemetryReportWithSignalForESBAndEnterprise) {
   // Enable ESB and enterprise.
   prefs()->SetBoolean(prefs::kSafeBrowsingEnhanced, true);
-  enterprise_connectors::test::SetOnSecurityEventReporting(
-      /*prefs=*/prefs(),
-      /*enabled=*/true,
-      /*enabled_event_names=*/{},
-      /*enabled_opt_in_events=*/
-      {{enterprise_connectors::kExtensionTelemetryEvent, {"*"}}});
+  SetEnterpriseReportingConfig(
+      /*enabled=*/true, {enterprise_connectors::kExtensionTelemetryEvent});
   PrimeTelemetryServiceWithSignal();
 
   std::unique_ptr<TelemetryReport> esb_telemetry_report = GetTelemetryReport();
@@ -1123,7 +1191,7 @@ TEST_F(ExtensionTelemetryServiceTest,
   ASSERT_NE(detector, nullptr);
 
   AutocompleteMatch match(nullptr, 0, false,
-                          AutocompleteMatchType::SEARCH_WHAT_YOU_TYPED);
+                          omnibox::AutocompleteMatchType::kSearchWhatYouTyped);
   match.destination_url = GURL("http://www.google.com/search?q=test");
 
   telemetry_service_->OnOmniboxSearch(match);
@@ -1157,7 +1225,7 @@ TEST_F(ExtensionTelemetryServiceTest,
   telemetry_service_->SetEnabledForESB(true);
 
   AutocompleteMatch match(nullptr, 0, false,
-                          AutocompleteMatchType::SEARCH_WHAT_YOU_TYPED);
+                          omnibox::AutocompleteMatchType::kSearchWhatYouTyped);
   match.destination_url = GURL("http://www.google.com/search?q=test");
   telemetry_service_->OnOmniboxSearch(match);
   telemetry_service_->OnDseSerpLoaded();
@@ -1205,7 +1273,7 @@ TEST_F(ExtensionTelemetryServiceTest,
   telemetry_service_->SetEnabledForESB(true);
 
   AutocompleteMatch match(nullptr, 0, false,
-                          AutocompleteMatchType::SEARCH_WHAT_YOU_TYPED);
+                          omnibox::AutocompleteMatchType::kSearchWhatYouTyped);
   match.destination_url = GURL("http://www.google.com/search?q=test");
   telemetry_service_->OnOmniboxSearch(match);
   telemetry_service_->OnDseSerpLoaded();
@@ -1708,6 +1776,23 @@ TEST_F(ExtensionTelemetryServiceTest,
   EXPECT_EQ(telemetry_report_pb->reports(1).extension().file_infos_size(), 0);
 }
 
+TEST_F(ExtensionTelemetryServiceTest, FileData_HandlesStopDuringCollection) {
+  // Start a collection pass so a file processor task is in flight, then
+  // toggle the service off and on before its reply runs. The stale reply is
+  // dropped, and the next scheduled pass completes normally.
+  TriggerOffstoreFileDataCollection();
+  telemetry_service_->SetEnabledForESB(false);
+  telemetry_service_->SetEnabledForESB(true);
+
+  task_environment_.FastForwardBy(
+      telemetry_service_->GetOffstoreFileDataCollectionStartupDelaySeconds());
+
+  const auto& file_data_dict =
+      prefs()->GetDict(prefs::kExtensionTelemetryFileData);
+  EXPECT_TRUE(file_data_dict.contains(kExtensionId[0]));
+  EXPECT_TRUE(file_data_dict.contains(kExtensionId[1]));
+}
+
 TEST_F(ExtensionTelemetryServiceTest, DisableOffstoreExtensions) {
   // Extension 0 is enabled and not on blocklist.
   EXPECT_TRUE(
@@ -1859,6 +1944,124 @@ TEST_F(ExtensionTelemetryServiceSystemTimeTest,
   // Verify management authority.
   EXPECT_EQ(request.management_authority(),
             TelemetryReport::MANAGEMENT_AUTHORITY_UNSPECIFIED);
+}
+
+// Runs the tests against the service of an Enterprise Isolated Mode profile.
+class ExtensionTelemetryServiceIsolatedModeTest
+    : public ExtensionTelemetryServiceTest {
+ protected:
+  // `ExtensionTelemetryEventRouter` is only created for Isolated Mode
+  // profiles when Milestone 2 is enabled.
+  ExtensionTelemetryServiceIsolatedModeTest()
+      : ExtensionTelemetryServiceTest(
+            base::test::TaskEnvironment::TimeSource::MOCK_TIME,
+            {enterprise_isolated_mode::kEnterpriseIsolatedModeMilestone2}) {
+    isolated_profile_ =
+        profile_.GetPrimaryOTRProfile(/*create_if_needed=*/true);
+    enterprise_connectors::RealtimeReportingClientFactory::GetInstance()
+        ->SetTestingFactory(
+            isolated_profile_,
+            base::BindRepeating(
+                &enterprise_connectors::test::BuildRealtimeReportingClient));
+
+    // Replace the regular profile's service with the Isolated Mode profile's.
+    telemetry_service_ = CreateTelemetryService(isolated_profile_);
+  }
+
+  void SetUp() override {
+    ASSERT_TRUE(isolated_profile_->IsEnterpriseIsolatedModeProfile());
+    ExtensionTelemetryServiceTest::SetUp();
+  }
+
+  // Makes the primary Off-The-Record profile an Isolated Mode profile.
+  enterprise_isolated_mode::ScopedIsolatedModeOverrideForTesting
+      scoped_isolated_mode_;
+  raw_ptr<Profile> isolated_profile_ = nullptr;
+};
+
+TEST_F(ExtensionTelemetryServiceIsolatedModeTest, IsNeverEnabledForESB) {
+  // The test fixture enables ESB on the parent profile, which the Isolated
+  // Mode profile inherits.
+  ASSERT_TRUE(IsEnhancedProtectionEnabled(*isolated_profile_->GetPrefs()));
+  EXPECT_FALSE(IsTelemetryServiceEnabledForESB());
+  EXPECT_FALSE(IsObservingEsbPref());
+
+  // Toggling the ESB pref does not enable ESB reporting.
+  prefs()->SetBoolean(prefs::kSafeBrowsingEnhanced, false);
+  prefs()->SetBoolean(prefs::kSafeBrowsingEnhanced, true);
+  EXPECT_FALSE(IsTelemetryServiceEnabledForESB());
+
+  // Explicitly enabling ESB reporting has no effect either.
+  telemetry_service_->SetEnabledForESB(true);
+  EXPECT_FALSE(IsTelemetryServiceEnabledForESB());
+  // Without a persister, the service can't touch the parent profile's
+  // persisted ESB reports.
+  EXPECT_FALSE(HasPersister());
+}
+
+TEST_F(ExtensionTelemetryServiceIsolatedModeTest, CanBeEnabledForEnterprise) {
+  EXPECT_FALSE(IsTelemetryServiceEnabledForEnterprise());
+
+  SetEnterpriseReportingConfig(
+      /*enabled=*/true, {enterprise_connectors::kExtensionTelemetryEvent});
+  EXPECT_TRUE(IsTelemetryServiceEnabledForEnterprise());
+  EXPECT_FALSE(IsTelemetryServiceEnabledForESB());
+
+  // Signals are stored for enterprise reporting only.
+  PrimeTelemetryServiceWithSignal();
+  EXPECT_NE(GetExtensionInfoFromEnterpriseExtensionStore(kExtensionId[0]),
+            nullptr);
+  EXPECT_TRUE(IsExtensionStoreEmpty());
+}
+
+TEST_F(ExtensionTelemetryServiceIsolatedModeTest,
+       DoesNotCollectOffstoreFileData) {
+  SetEnterpriseReportingConfig(
+      /*enabled=*/true, {enterprise_connectors::kExtensionTelemetryEvent});
+  ASSERT_TRUE(IsTelemetryServiceEnabledForEnterprise());
+
+  // With mock time, this also runs the tasks posted to the thread pool.
+  task_environment_.FastForwardBy(
+      telemetry_service_->GetOffstoreFileDataCollectionStartupDelaySeconds());
+
+  // The Isolated Mode profile's prefs are an in-memory overlay of the parent
+  // profile's prefs, so check both.
+  EXPECT_TRUE(isolated_profile_->GetPrefs()
+                  ->GetDict(prefs::kExtensionTelemetryFileData)
+                  .empty());
+  EXPECT_TRUE(prefs()->GetDict(prefs::kExtensionTelemetryFileData).empty());
+}
+
+TEST_F(ExtensionTelemetryServiceIsolatedModeTest,
+       ReportsOffstoreFileDataCollectedByParentProfile) {
+  // Simulate file data collected by the parent profile's service.
+  constexpr char kFileHash[] = "file-hash";
+  constexpr char kManifestContents[] = "manifest-contents";
+  base::DictValue file_data_dict;
+  file_data_dict.Set(
+      kExtensionId[0],
+      base::DictValue()
+          .Set(kFileDataProcessTimestampPref,
+               base::TimeToValue(base::Time::Now()))
+          .Set(kFileDataDictPref, base::DictValue()
+                                      .Set(kJavaScriptFile, kFileHash)
+                                      .Set(kManifestFile, kManifestContents)));
+  prefs()->SetDict(prefs::kExtensionTelemetryFileData,
+                   std::move(file_data_dict));
+
+  SetEnterpriseReportingConfig(
+      /*enabled=*/true, {enterprise_connectors::kExtensionTelemetryEvent});
+  PrimeTelemetryServiceWithSignal();
+
+  std::unique_ptr<TelemetryReport> report = GetTelemetryReportForEnterprise();
+  ASSERT_TRUE(report);
+  ASSERT_EQ(report->reports_size(), 1);
+  const ExtensionInfo& extension_info = report->reports(0).extension();
+  EXPECT_EQ(extension_info.id(), kExtensionId[0]);
+  EXPECT_EQ(extension_info.manifest_json(), kManifestContents);
+  ASSERT_EQ(extension_info.file_infos_size(), 1);
+  EXPECT_EQ(extension_info.file_infos(0).name(), kJavaScriptFile);
+  EXPECT_EQ(extension_info.file_infos(0).hash(), kFileHash);
 }
 
 }  // namespace safe_browsing

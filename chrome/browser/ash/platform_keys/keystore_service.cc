@@ -11,6 +11,7 @@
 #include <utility>
 #include <vector>
 
+#include "base/check_is_test.h"
 #include "base/compiler_specific.h"
 #include "base/debug/dump_without_crashing.h"
 #include "base/memory/scoped_refptr.h"
@@ -24,7 +25,7 @@
 #include "chrome/browser/ash/platform_keys/platform_keys_service_factory.h"
 #include "chrome/browser/chromeos/platform_keys/extension_platform_keys_service.h"
 #include "chrome/browser/chromeos/platform_keys/extension_platform_keys_service_factory.h"
-#include "chrome/browser/profiles/profile_manager.h"
+#include "chrome/browser/profiles/profile.h"
 #include "chromeos/ash/components/dbus/attestation/attestation_ca.pb.h"
 #include "chromeos/ash/components/platform_keys/keystore_service_util.h"
 #include "chromeos/ash/components/platform_keys/keystore_types.h"
@@ -166,51 +167,32 @@ UnpackKeystoreKeyAttributeType(KeystoreKeyAttributeType keystore_type) {
 
 }  // namespace
 
-KeystoreService::KeystoreService(content::BrowserContext* fixed_context)
-    : fixed_platform_keys_service_(
+KeystoreService::KeystoreService(content::BrowserContext* context)
+    : context_(context),
+      platform_keys_service_(
           platform_keys::PlatformKeysServiceFactory::GetForBrowserContext(
-              fixed_context)),
-      fixed_key_permissions_service_(
+              context)),
+      key_permissions_service_(
           platform_keys::KeyPermissionsServiceFactory::GetForBrowserContext(
-              fixed_context)) {
-  CHECK(fixed_platform_keys_service_);
-  CHECK(fixed_key_permissions_service_);
+              context)) {
+  CHECK(context_);
+  CHECK(platform_keys_service_);
+  CHECK(key_permissions_service_);
 }
 
-KeystoreService::KeystoreService(PlatformKeysService* platform_keys_service,
+KeystoreService::KeystoreService(content::BrowserContext* context,
+                                 PlatformKeysService* platform_keys_service,
                                  KeyPermissionsService* key_permissions_service)
-    : fixed_platform_keys_service_(platform_keys_service),
-      fixed_key_permissions_service_(key_permissions_service) {
-  CHECK(fixed_platform_keys_service_);
-  CHECK(fixed_key_permissions_service_);
+    : context_(context),
+      platform_keys_service_(platform_keys_service),
+      key_permissions_service_(key_permissions_service) {
+  CHECK(context_);
+  CHECK(platform_keys_service_);
+  CHECK(key_permissions_service_);
+  CHECK_IS_TEST();
 }
 
-KeystoreService::KeystoreService() = default;
 KeystoreService::~KeystoreService() = default;
-
-PlatformKeysService* KeystoreService::GetPlatformKeys() {
-  if (fixed_platform_keys_service_) {
-    return fixed_platform_keys_service_;
-  }
-
-  PlatformKeysService* service =
-      platform_keys::PlatformKeysServiceFactory::GetForBrowserContext(
-          ProfileManager::GetPrimaryUserProfile());
-  CHECK(service);
-  return service;
-}
-
-KeyPermissionsService* KeystoreService::GetKeyPermissions() {
-  if (fixed_key_permissions_service_) {
-    return fixed_key_permissions_service_;
-  }
-
-  KeyPermissionsService* service =
-      platform_keys::KeyPermissionsServiceFactory::GetForBrowserContext(
-          ProfileManager::GetPrimaryUserProfile());
-  CHECK(service);
-  return service;
-}
 
 //------------------------------------------------------------------------------
 
@@ -220,7 +202,7 @@ void KeystoreService::ChallengeAttestationOnlyKeystore(
     bool migrate,
     KeystoreAlgorithmName algorithm,
     ChallengeAttestationOnlyKeystoreCallback callback) {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M160);
 
   ::attestation::KeyType key_crypto_type;
   switch (algorithm) {
@@ -248,7 +230,7 @@ void KeystoreService::ChallengeAttestationOnlyKeystore(
       flow_type = ::attestation::ENTERPRISE_MACHINE;
       break;
   }
-  Profile* profile = ProfileManager::GetActiveUserProfile();
+  Profile* profile = Profile::FromBrowserContext(context_);
 
   std::string key_name_for_spkac;
   if (migrate && (flow_type == ::attestation::ENTERPRISE_MACHINE)) {
@@ -276,7 +258,7 @@ void KeystoreService::DidChallengeAttestationOnlyKeystore(
     ChallengeAttestationOnlyKeystoreCallback callback,
     void* challenge_key_ptr,
     const attestation::TpmChallengeKeyResult& result) {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M160);
   chromeos::ChallengeAttestationOnlyKeystoreResult result_to_return;
   if (result.IsSuccess()) {
     result_to_return = std::vector<uint8_t>(result.challenge_response.begin(),
@@ -296,14 +278,14 @@ void KeystoreService::DidChallengeAttestationOnlyKeystore(
       break;
     }
   }
-  DCHECK(found);
+  CHECK(found, base::NotFatalUntil::M160);
 }
 
 //------------------------------------------------------------------------------
 
 void KeystoreService::GetKeyStores(GetKeyStoresCallback callback) {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
-  GetPlatformKeys()->GetTokens(
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M160);
+  platform_keys_service_->GetTokens(
       base::BindOnce(&KeystoreService::DidGetKeyStores, std::move(callback)));
 }
 
@@ -312,7 +294,7 @@ void KeystoreService::DidGetKeyStores(
     GetKeyStoresCallback callback,
     std::vector<TokenId> platform_keys_token_ids,
     chromeos::platform_keys::Status status) {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M160);
 
   chromeos::GetKeyStoresResult result;
 
@@ -342,7 +324,7 @@ void KeystoreService::DidGetKeyStores(
 void KeystoreService::SelectClientCertificates(
     const std::vector<std::vector<uint8_t>>& certificate_authorities,
     SelectClientCertificatesCallback callback) {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M160);
 
   std::vector<std::string> cert_authorities_str;
   cert_authorities_str.reserve(certificate_authorities.size());
@@ -350,7 +332,7 @@ void KeystoreService::SelectClientCertificates(
     cert_authorities_str.emplace_back(ca.begin(), ca.end());
   }
 
-  GetPlatformKeys()->SelectClientCertificates(
+  platform_keys_service_->SelectClientCertificates(
       std::move(cert_authorities_str),
       base::BindOnce(&KeystoreService::DidSelectClientCertificates,
                      std::move(callback)));
@@ -361,7 +343,7 @@ void KeystoreService::DidSelectClientCertificates(
     SelectClientCertificatesCallback callback,
     std::unique_ptr<net::CertificateList> matches,
     chromeos::platform_keys::Status status) {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M160);
 
   chromeos::KeystoreSelectClientCertificatesResult result;
 
@@ -387,9 +369,8 @@ void KeystoreService::DidSelectClientCertificates(
 
 void KeystoreService::GetCertificates(KeystoreType keystore,
                                       GetCertificatesCallback callback) {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
-  PlatformKeysService* platform_keys_service = GetPlatformKeys();
-  platform_keys_service->GetCertificates(
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M160);
+  platform_keys_service_->GetCertificates(
       KeystoreToToken(keystore),
       base::BindOnce(&KeystoreService::DidGetCertificates,
                      std::move(callback)));
@@ -400,7 +381,7 @@ void KeystoreService::DidGetCertificates(
     GetCertificatesCallback callback,
     std::unique_ptr<net::CertificateList> certs,
     chromeos::platform_keys::Status status) {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M160);
 
   chromeos::GetCertificatesResult result;
 
@@ -427,7 +408,7 @@ void KeystoreService::DidGetCertificates(
 void KeystoreService::AddCertificate(KeystoreType keystore,
                                      const std::vector<uint8_t>& certificate,
                                      AddCertificateCallback callback) {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M160);
   scoped_refptr<net::X509Certificate> cert_x509 = ParseCertificate(certificate);
   if (!cert_x509.get()) {
     std::move(callback).Run(/*is_error=*/true,
@@ -435,8 +416,7 @@ void KeystoreService::AddCertificate(KeystoreType keystore,
     return;
   }
 
-  PlatformKeysService* platform_keys_service = GetPlatformKeys();
-  platform_keys_service->ImportCertificate(
+  platform_keys_service_->ImportCertificate(
       KeystoreToToken(keystore), cert_x509,
       base::BindOnce(&KeystoreService::DidImportCertificate,
                      std::move(callback)));
@@ -445,7 +425,7 @@ void KeystoreService::AddCertificate(KeystoreType keystore,
 void KeystoreService::DidImportCertificate(
     AddCertificateCallback callback,
     chromeos::platform_keys::Status status) {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M161);
   if (status == chromeos::platform_keys::Status::kSuccess) {
     std::move(callback).Run(/*is_error=*/false, KeystoreError::kUnknown);
   } else {
@@ -460,7 +440,7 @@ void KeystoreService::DidImportCertificate(
 void KeystoreService::RemoveCertificate(KeystoreType keystore,
                                         const std::vector<uint8_t>& certificate,
                                         RemoveCertificateCallback callback) {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M161);
   scoped_refptr<net::X509Certificate> cert_x509 = ParseCertificate(certificate);
   if (!cert_x509.get()) {
     std::move(callback).Run(/*is_error=*/true,
@@ -468,8 +448,7 @@ void KeystoreService::RemoveCertificate(KeystoreType keystore,
     return;
   }
 
-  PlatformKeysService* platform_keys_service = GetPlatformKeys();
-  platform_keys_service->RemoveCertificate(
+  platform_keys_service_->RemoveCertificate(
       KeystoreToToken(keystore), cert_x509,
       base::BindOnce(&KeystoreService::DidRemoveCertificate,
                      std::move(callback)));
@@ -478,7 +457,7 @@ void KeystoreService::RemoveCertificate(KeystoreType keystore,
 void KeystoreService::DidRemoveCertificate(
     RemoveCertificateCallback callback,
     chromeos::platform_keys::Status status) {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M161);
   if (status == chromeos::platform_keys::Status::kSuccess) {
     std::move(callback).Run(/*is_error=*/false, KeystoreError::kUnknown);
   } else {
@@ -493,7 +472,7 @@ void KeystoreService::DidRemoveCertificate(
 void KeystoreService::GetPublicKey(const std::vector<uint8_t>& certificate,
                                    KeystoreAlgorithmName algorithm_name,
                                    GetPublicKeyCallback callback) {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M161);
 
   if (!IsSigningAlgorithm(algorithm_name)) {
     std::move(callback).Run(
@@ -531,25 +510,24 @@ void KeystoreService::GetPublicKey(const std::vector<uint8_t>& certificate,
 void KeystoreService::GenerateKey(KeystoreType keystore,
                                   KeystoreAlgorithm algorithm,
                                   GenerateKeyCallback callback) {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
-  PlatformKeysService* platform_keys_service = GetPlatformKeys();
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M161);
   TokenId token_id = KeystoreToToken(keystore);
 
   if (auto* params = std::get_if<RsassaPkcs115Params>(&algorithm)) {
-    platform_keys_service->GenerateRSAKey(
+    platform_keys_service_->GenerateRSAKey(
         token_id, params->rsa_params.modulus_length,
         params->rsa_params.sw_backed,
         base::BindOnce(&KeystoreService::DidGenerateKey, std::move(callback)));
     return;
   }
   if (auto* params = std::get_if<KeystoreEcdsaParams>(&algorithm)) {
-    platform_keys_service->GenerateECKey(
+    platform_keys_service_->GenerateECKey(
         token_id, params->named_curve,
         base::BindOnce(&KeystoreService::DidGenerateKey, std::move(callback)));
     return;
   }
   if (auto* params = std::get_if<RsaOaepParams>(&algorithm)) {
-    platform_keys_service->GenerateRSAKey(
+    platform_keys_service_->GenerateRSAKey(
         token_id, params->rsa_params.modulus_length,
         params->rsa_params.sw_backed,
         base::BindOnce(&KeystoreService::DidGenerateKey, std::move(callback)));
@@ -562,7 +540,7 @@ void KeystoreService::GenerateKey(KeystoreType keystore,
 void KeystoreService::DidGenerateKey(GenerateKeyCallback callback,
                                      std::vector<uint8_t> public_key,
                                      chromeos::platform_keys::Status status) {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M161);
   chromeos::KeystoreBinaryResult result;
   if (status == chromeos::platform_keys::Status::kSuccess) {
     result = std::move(public_key);
@@ -578,8 +556,8 @@ void KeystoreService::DidGenerateKey(GenerateKeyCallback callback,
 void KeystoreService::RemoveKey(KeystoreType keystore,
                                 const std::vector<uint8_t>& public_key,
                                 RemoveKeyCallback callback) {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
-  GetPlatformKeys()->RemoveKey(
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M161);
+  platform_keys_service_->RemoveKey(
       KeystoreToToken(keystore), public_key,
       base::BindOnce(&KeystoreService::DidRemoveKey, std::move(callback)));
 }
@@ -587,7 +565,7 @@ void KeystoreService::RemoveKey(KeystoreType keystore,
 // static
 void KeystoreService::DidRemoveKey(RemoveKeyCallback callback,
                                    chromeos::platform_keys::Status status) {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M161);
   if (status == chromeos::platform_keys::Status::kSuccess) {
     std::move(callback).Run(/*is_error=*/false, KeystoreError::kUnknown);
   } else {
@@ -604,7 +582,7 @@ void KeystoreService::Sign(std::optional<KeystoreType> keystore,
                            SigningScheme scheme,
                            const std::vector<uint8_t>& data,
                            SignCallback callback) {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M161);
 
   std::optional<TokenId> token_id;
   if (keystore.has_value()) {
@@ -619,21 +597,21 @@ void KeystoreService::Sign(std::optional<KeystoreType> keystore,
     return;
   }
 
-  PlatformKeysService* service = GetPlatformKeys();
   auto cb = base::BindOnce(&KeystoreService::DidSign, std::move(callback));
 
   switch (key_type) {
     case chromeos::platform_keys::KeyType::kRsassaPkcs1V15:
       if (hash_algorithm == chromeos::platform_keys::HASH_ALGORITHM_NONE) {
-        service->SignRSAPKCS1Raw(token_id, data, public_key, std::move(cb));
+        platform_keys_service_->SignRSAPKCS1Raw(token_id, data, public_key,
+                                                std::move(cb));
         return;
       }
-      service->SignRsaPkcs1(token_id, data, public_key, hash_algorithm,
-                            std::move(cb));
+      platform_keys_service_->SignRsaPkcs1(token_id, data, public_key,
+                                           hash_algorithm, std::move(cb));
       return;
     case chromeos::platform_keys::KeyType::kEcdsa:
-      service->SignEcdsa(token_id, data, public_key, hash_algorithm,
-                         std::move(cb));
+      platform_keys_service_->SignEcdsa(token_id, data, public_key,
+                                        hash_algorithm, std::move(cb));
       return;
     case chromeos::platform_keys::KeyType::kRsaOaep:
       NOTREACHED();
@@ -645,7 +623,7 @@ void KeystoreService::Sign(std::optional<KeystoreType> keystore,
 void KeystoreService::DidSign(SignCallback callback,
                               std::vector<uint8_t> signature,
                               chromeos::platform_keys::Status status) {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M161);
 
   if (status == chromeos::platform_keys::Status::kSuccess) {
     std::move(callback).Run(std::move(signature));
@@ -659,9 +637,9 @@ void KeystoreService::DidSign(SignCallback callback,
 
 void KeystoreService::GetKeyTags(const std::vector<uint8_t>& public_key,
                                  GetKeyTagsCallback callback) {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M161);
 
-  GetKeyPermissions()->IsCorporateKey(
+  key_permissions_service_->IsCorporateKey(
       public_key,
       base::BindOnce(&KeystoreService::DidGetKeyTags, std::move(callback)));
 }
@@ -670,13 +648,13 @@ void KeystoreService::GetKeyTags(const std::vector<uint8_t>& public_key,
 void KeystoreService::DidGetKeyTags(GetKeyTagsCallback callback,
                                     std::optional<bool> corporate,
                                     chromeos::platform_keys::Status status) {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M161);
   using KeyTag = chromeos::KeyTag;
 
   chromeos::GetKeyTagsResult result;
 
   if (status == chromeos::platform_keys::Status::kSuccess) {
-    DCHECK(corporate.has_value());
+    CHECK(corporate.has_value(), base::NotFatalUntil::M161);
     static_assert(sizeof(uint64_t) >= sizeof(KeyTag),
                   "Too many enum values for uint64_t");
 
@@ -698,7 +676,7 @@ void KeystoreService::DidGetKeyTags(GetKeyTagsCallback callback,
 void KeystoreService::AddKeyTags(const std::vector<uint8_t>& public_key,
                                  uint64_t tags,
                                  AddKeyTagsCallback callback) {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M161);
 
   if (tags == static_cast<uint64_t>(chromeos::KeyTag::kNoTags)) {
     std::move(callback).Run(/*is_error=*/false, KeystoreError::kUnknown);
@@ -706,7 +684,7 @@ void KeystoreService::AddKeyTags(const std::vector<uint8_t>& public_key,
   }
 
   if (tags == static_cast<uint64_t>(chromeos::KeyTag::kCorporate)) {
-    GetKeyPermissions()->SetCorporateKey(
+    key_permissions_service_->SetCorporateKey(
         public_key,
         base::BindOnce(&KeystoreService::DidAddKeyTags, std::move(callback)));
     return;
@@ -718,7 +696,7 @@ void KeystoreService::AddKeyTags(const std::vector<uint8_t>& public_key,
 // static
 void KeystoreService::DidAddKeyTags(AddKeyTagsCallback callback,
                                     chromeos::platform_keys::Status status) {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M161);
   if (status == chromeos::platform_keys::Status::kSuccess) {
     std::move(callback).Run(/*is_error=*/false, KeystoreError::kUnknown);
   } else {
@@ -733,9 +711,9 @@ void KeystoreService::DidAddKeyTags(AddKeyTagsCallback callback,
 void KeystoreService::CanUserGrantPermissionForKey(
     const std::vector<uint8_t>& public_key,
     CanUserGrantPermissionForKeyCallback callback) {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
-  GetKeyPermissions()->CanUserGrantPermissionForKey(public_key,
-                                                    std::move(callback));
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M161);
+  key_permissions_service_->CanUserGrantPermissionForKey(public_key,
+                                                         std::move(callback));
 }
 
 //------------------------------------------------------------------------------
@@ -746,7 +724,7 @@ void KeystoreService::SetAttributeForKey(
     KeystoreKeyAttributeType keystore_attribute_type,
     const std::vector<uint8_t>& attribute_value,
     SetAttributeForKeyCallback callback) {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M161);
 
   auto attribute_type = UnpackKeystoreKeyAttributeType(keystore_attribute_type);
   if (!attribute_type.has_value()) {
@@ -755,20 +733,19 @@ void KeystoreService::SetAttributeForKey(
     return;
   }
 
-  PlatformKeysService* service = GetPlatformKeys();
   auto cb = base::BindOnce(&KeystoreService::DidSetAttributeForKey,
                            std::move(callback));
 
-  service->SetAttributeForKey(KeystoreToToken(keystore), public_key,
-                              attribute_type.value(), attribute_value,
-                              std::move(cb));
+  platform_keys_service_->SetAttributeForKey(KeystoreToToken(keystore),
+                                             public_key, attribute_type.value(),
+                                             attribute_value, std::move(cb));
 }
 
 // static
 void KeystoreService::DidSetAttributeForKey(
     SetAttributeForKeyCallback callback,
     chromeos::platform_keys::Status status) {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M161);
   if (status == chromeos::platform_keys::Status::kSuccess) {
     std::move(callback).Run(/*is_error=*/false, KeystoreError::kUnknown);
   } else {

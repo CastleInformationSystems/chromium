@@ -5,6 +5,7 @@
 #ifndef COMPONENTS_PASSWORD_MANAGER_CORE_BROWSER_UI_CREDENTIAL_UI_ENTRY_H_
 #define COMPONENTS_PASSWORD_MANAGER_CORE_BROWSER_UI_CREDENTIAL_UI_ENTRY_H_
 
+#include <compare>
 #include <optional>
 #include <string>
 #include <vector>
@@ -14,6 +15,8 @@
 #include "base/types/strong_alias.h"
 #include "components/password_manager/core/browser/import/csv_password.h"
 #include "components/password_manager/core/browser/password_form.h"
+#include "components/password_manager/core/browser/password_store/stored_credential.h"
+#include "components/password_manager/core/browser/password_string.h"
 
 namespace password_manager {
 
@@ -23,6 +26,29 @@ using DisplayName = base::StrongAlias<class DisplayNameTag, std::string>;
 using SignonRealm = base::StrongAlias<class SignonRealmTag, std::string>;
 using AffiliatedWebRealm =
     base::StrongAlias<class AffiliatedWebRealmTag, std::string>;
+
+// Non-secret fields used to sort credentials and to find small buckets of
+// credentials that may be equal. Passwords must be compared separately within
+// a bucket.
+struct CredentialSortKey {
+  // The formatted web origin or reversed Android package name.
+  std::string sort_origin;
+
+  // The canonical Android facet. Empty for web credentials.
+  std::string android_facet;
+
+  std::string scheme;
+  bool blocked_by_user = false;
+  std::u16string username;
+  std::string federation_host;
+  std::u16string passkey_display_name;
+  std::vector<uint8_t> passkey_credential_id;
+
+  friend bool operator==(const CredentialSortKey&,
+                         const CredentialSortKey&) = default;
+  friend auto operator<=>(const CredentialSortKey&,
+                          const CredentialSortKey&) = default;
+};
 
 // CredentialUIEntry is converted to represent a group of credentials with the
 // same username and password and are under the same affiliation (for example:
@@ -99,6 +125,8 @@ struct CredentialUIEntry {
   };
 
   CredentialUIEntry();
+  explicit CredentialUIEntry(const StoredCredential& credential);
+  explicit CredentialUIEntry(const std::vector<StoredCredential>& credentials);
   explicit CredentialUIEntry(const PasswordForm& form);
   explicit CredentialUIEntry(const std::vector<PasswordForm>& forms);
   explicit CredentialUIEntry(const PasskeyCredential& passkey);
@@ -128,7 +156,7 @@ struct CredentialUIEntry {
   std::u16string user_display_name;
 
   // The current password.
-  std::u16string password;
+  PasswordString password;
 
   // Recovery password for automatic password change.
   std::optional<BackupPasswordInfo> backup_password;
@@ -136,7 +164,11 @@ struct CredentialUIEntry {
   // The origin of identity provider used for federated login.
   url::SchemeHostPort federation_origin;
 
-  // The creation time, if this is a passkey, nullopt otherwise.
+  // The creation time of the credential. It can be `std::nullopt` in some
+  // cases, e.g. when the field is not set during credential import.
+  // TODO(crbug.com/501020786): Credential import / export should probably
+  // operate on `StoredCredential`. Modify comment back if it's just used for
+  // passkeys in settings UI.
   std::optional<base::Time> creation_time;
 
   // Indicates the stores where the credential is stored.
@@ -204,14 +236,12 @@ struct CredentialUIEntry {
   std::vector<DomainInfo> GetAffiliatedDomains() const;
 };
 
-// Creates key for sorting password or password exception entries. The key is
-// eTLD+1 followed by the reversed list of domains (e.g.
-// secure.accounts.example.com => example.com.com.example.accounts.secure) and
-// the scheme. If |form| is not blocklisted, username, password and federation
-// are appended to the key. If not, no further information is added. For Android
-// credentials the canocial spec is included.
-// TODO(vsemeniuk): find a better name for this function.
-std::string CreateSortKey(const CredentialUIEntry& credential);
+// Creates a non-secret key for sorting and bucketing credentials. Passwords
+// are intentionally excluded and must be compared directly within an equal-key
+// bucket. The StoredCredential overload avoids building a throwaway
+// CredentialUIEntry; both overloads must produce identical keys.
+CredentialSortKey CreateCredentialSortKey(const CredentialUIEntry& credential);
+CredentialSortKey CreateCredentialSortKey(const StoredCredential& credential);
 
 bool operator==(const CredentialUIEntry& lhs, const CredentialUIEntry& rhs);
 bool operator<(const CredentialUIEntry& lhs, const CredentialUIEntry& rhs);

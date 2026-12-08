@@ -16,13 +16,11 @@
 #include "chrome/browser/optimization_guide/model_execution/optimization_guide_global_state.h"
 #include "chrome/browser/profiles/profile_observer.h"
 #include "components/keyed_service/core/keyed_service.h"
+#include "components/optimization_guide/core/delivery/model_info.h"
 #include "components/optimization_guide/core/delivery/optimization_guide_model_provider.h"
+#include "components/optimization_guide/core/feature_registry/feature_keys.h"
 #include "components/optimization_guide/core/hints/optimization_guide_decider.h"
-#include "components/optimization_guide/core/model_execution/feature_keys.h"
-#include "components/optimization_guide/core/model_execution/model_broker_client.h"
-#include "components/optimization_guide/core/model_execution/model_execution_features_controller.h"
 #include "components/optimization_guide/core/model_execution/on_device_capability.h"
-#include "components/optimization_guide/core/model_execution/on_device_model_adaptation_loader.h"
 #include "components/optimization_guide/core/model_execution/remote_model_executor.h"
 #include "components/optimization_guide/proto/hints.pb.h"
 #include "components/optimization_guide/proto/model_execution.pb.h"
@@ -40,12 +38,9 @@ namespace content {
 class BrowserContext;
 }  // namespace content
 
-namespace contextual_cueing {
-class ZeroStateSuggestionsPageData;
-}  // namespace contextual_cueing
-
 namespace glic {
 class GlicPageContextEligibilityObserver;
+class ZeroStateSuggestionsPageData;
 }  // namespace glic
 
 namespace on_device_internals {
@@ -54,10 +49,11 @@ class PageHandler;
 
 namespace optimization_guide {
 class ChromeHintsManager;
+class ModelBrokerClient;
 class ModelExecutionEnabledBrowserTest;
+class ModelExecutionFeaturesController;
 class ModelExecutionLiveTest;
 class ModelExecutionManager;
-class ModelInfo;
 class ModelQualityLogsUploaderService;
 class ModelValidatorKeyedService;
 class OnDeviceModelAvailabilityObserver;
@@ -67,6 +63,7 @@ class PredictionManagerBrowserTestBase;
 class PredictionModelDownloadClient;
 class PredictionModelStoreBrowserTestBase;
 class PushNotificationManager;
+class SettingsEnabledObserver;
 class TabUrlProvider;
 class TopHostProvider;
 
@@ -111,9 +108,7 @@ class OptimizationGuideKeyedService
   ~OptimizationGuideKeyedService() override;
 
 #if BUILDFLAG(IS_ANDROID)
-  base::android::ScopedJavaLocalRef<
-      optimization_guide::android::JOptimizationGuideBridge>
-  GetJavaObject();
+  base::android::ScopedJavaLocalRef<JOptimizationGuideBridge> GetJavaObject();
 #endif
 
   // Constructs a ModelBrokerClient with remote fallback capability.
@@ -150,6 +145,14 @@ class OptimizationGuideKeyedService
       const optimization_guide::ModelExecutionOptions& options,
       optimization_guide::OptimizationGuideModelExecutionResultCallback
           callback) override;
+  std::unique_ptr<optimization_guide::RemoteModelExecutionSession>
+  StartStreamingSession(
+      optimization_guide::ModelBasedCapabilityKey feature,
+      const optimization_guide::StreamingModelExecutionOptions& options,
+      optimization_guide::OptimizationGuideModelExecutionStreamingCallback
+          callback) override;
+  void PrewarmModelExecution(
+      optimization_guide::ModelBasedCapabilityKey feature) override;
 
   // optimization_guide::OnDeviceCapability
   // implementation:
@@ -166,7 +169,6 @@ class OptimizationGuideKeyedService
   void RemoveOnDeviceModelAvailabilityChangeObserver(
       optimization_guide::mojom::OnDeviceFeature feature,
       optimization_guide::OnDeviceModelAvailabilityObserver* observer) override;
-  on_device_model::Capabilities GetOnDeviceCapabilities() override;
   optimization_guide::OnDeviceModelEligibilityReason
   GetOnDeviceModelEligibility(
       optimization_guide::mojom::OnDeviceFeature feature) override;
@@ -176,11 +178,6 @@ class OptimizationGuideKeyedService
       base::OnceCallback<
           void(optimization_guide::OnDeviceModelEligibilityReason)> callback)
       override;
-  std::optional<optimization_guide::SamplingParamsConfig>
-  GetSamplingParamsConfig(
-      optimization_guide::mojom::OnDeviceFeature feature) override;
-  std::optional<const optimization_guide::proto::Any> GetFeatureMetadata(
-      optimization_guide::mojom::OnDeviceFeature feature) override;
 
   // Returns true if the `feature` should be currently enabled for this user.
   // Note that the return value here may not match the feature enable state on
@@ -235,6 +232,18 @@ class OptimizationGuideKeyedService
       const std::vector<optimization_guide::proto::OptimizationType>&
           optimization_types);
 
+  // Adds hints for a URL with provided optimization types and metadata to the
+  // optimization guide. For testing purposes only. This will flush any
+  // callbacks for |url| that were registered via |CanApplyOptimization|. If no
+  // applicable callbacks were registered, this will just add the hint for later
+  // use.
+  void AddHintWithMultipleOptimizationsForTesting(
+      const GURL& url,
+      const std::vector<
+          std::pair<optimization_guide::proto::OptimizationType,
+                    std::optional<optimization_guide::OptimizationMetadata>>>&
+          optimization_types_and_metadata);
+
   // Adds hints for a URL with provided metadata to the optimization guide.
   // Hints added via this method will work for `CanApplyOptimizationOnDemand`
   // calls. For testing purposes only.
@@ -251,11 +260,11 @@ class OptimizationGuideKeyedService
       optimization_guide::OptimizationGuideModelExecutionResult result);
 
   // Override the model file sent to observers of |optimization_target|. Use
-  // |TestModelInfoBuilder| to construct the model metadata. For
+  // ModelInfo aggregate initialization to construct the model metadata. For
   // testing purposes only.
   void OverrideTargetModelForTesting(
       optimization_guide::proto::OptimizationTarget optimization_target,
-      std::unique_ptr<optimization_guide::ModelInfo> model_info);
+      std::optional<optimization_guide::ModelInfo> model_info);
 
   void SetModelQualityLogsUploaderServiceForTesting(
       std::unique_ptr<optimization_guide::ModelQualityLogsUploaderService>
@@ -283,7 +292,7 @@ class OptimizationGuideKeyedService
 
  private:
   friend class ChromeBrowsingDataRemoverDelegate;
-  friend class contextual_cueing::ZeroStateSuggestionsPageData;
+  friend class glic::ZeroStateSuggestionsPageData;
   friend class glic::GlicPageContextEligibilityObserver;
   friend class HintsFetcherBrowserTest;
   friend class on_device_internals::PageHandler;
@@ -366,12 +375,6 @@ class OptimizationGuideKeyedService
           request_context_metadata = std::nullopt) override;
 
   bool ComponentUpdatesEnabledProvider() const;
-
-  // Records synthetic field trial for `feature` with trial name appended with
-  // `feature_name`.
-  void RecordModelExecutionFeatureSyntheticFieldTrial(
-      optimization_guide::UserVisibleFeatureKey feature,
-      std::string_view feature_name);
 
   raw_ptr<content::BrowserContext> browser_context_;
 

@@ -4,11 +4,18 @@
 
 #include "chrome/browser/background/glic/glic_launcher_configuration.h"
 
+#include <utility>
+
+#include "base/feature_list.h"
 #include "base/no_destructor.h"
 #include "base/values.h"
 #include "base/version_info/channel.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/glic/glic_pref_names.h"
+#include "chrome/browser/glic/public/features.h"
+#include "chrome/browser/glic/public/glic_feature.h"
+#include "chrome/browser/glic/public/glic_provider_spec.h"
+#include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/shell_integration.h"
 #include "chrome/common/channel_info.h"
 #include "chrome/common/chrome_features.h"
@@ -23,8 +30,12 @@ namespace glic {
 namespace {
 
 ui::Accelerator GetAcceleratorFromPreference(const char* pref_name) {
-  const ui::Accelerator hotkey = ui::Command::StringToAccelerator(
-      g_browser_process->local_state()->GetString(pref_name));
+  PrefService* const local_state = g_browser_process->local_state();
+  if (!local_state) {
+    return ui::Accelerator();
+  }
+  const ui::Accelerator hotkey =
+      ui::Command::StringToAccelerator(local_state->GetString(pref_name));
 
   // Return empty accelerator if an invalid modifier was set.
   if (!hotkey.IsEmpty() &&
@@ -52,6 +63,46 @@ GlicLauncherConfiguration::GlicLauncherConfiguration(Observer* manager)
                                        base::Value(default_hotkey));
     }
 
+    // TODO(b/563018760): Remove this migration logic in 6-12 months once
+    // existing users have migrated.
+    if (base::FeatureList::IsEnabled(features::kGlicHotkeyLocalScope) &&
+        local_state->GetInteger(prefs::kGlicDefaultHotkeyScope) ==
+            std::to_underlying(prefs::DefaultHotkeyScope::kNotMigrated)) {
+      // Existing users who completed FRE default to global scope, while new
+      // users default to local scope.
+      // We check `prefs::kGlicLauncherEnabled` in local_state rather than the
+      // FRE profile pref (`prefs::kGlicCompletedFre`) because hotkeys are
+      // machine-level settings initialized at startup before user profiles are
+      // loaded. When a user completes FRE, `kGlicLauncherEnabled` is written
+      // to local_state.
+      const bool has_launcher_pref =
+          local_state->HasPrefPath(prefs::kGlicLauncherEnabled);
+
+      if (has_launcher_pref) {
+        // If an existing user explicitly disabled the launcher, respect the
+        // disabled state by clearing the hotkey so it does not inadvertently
+        // activate.
+        if (!local_state->GetBoolean(prefs::kGlicLauncherEnabled)) {
+          local_state->SetString(prefs::kGlicLauncherHotkey, "");
+        }
+        const std::string hotkey_str =
+            local_state->GetString(prefs::kGlicLauncherHotkey);
+        const bool is_global = !hotkey_str.empty();
+        local_state->SetBoolean(prefs::kGlicHotkeyGlobalScopeEnabled,
+                                is_global);
+        local_state->SetInteger(
+            prefs::kGlicDefaultHotkeyScope,
+            std::to_underlying(is_global ? prefs::DefaultHotkeyScope::kGlobal
+                                         : prefs::DefaultHotkeyScope::kLocal));
+      } else {
+        // New users default to local scope.
+        local_state->SetBoolean(prefs::kGlicHotkeyGlobalScopeEnabled, false);
+        local_state->SetInteger(
+            prefs::kGlicDefaultHotkeyScope,
+            std::to_underlying(prefs::DefaultHotkeyScope::kLocal));
+      }
+    }
+
     pref_registrar_.Init(local_state);
     pref_registrar_.Add(
         prefs::kGlicLauncherEnabled,
@@ -67,14 +118,25 @@ GlicLauncherConfiguration::GlicLauncherConfiguration(Observer* manager)
         base::BindRepeating(
             &GlicLauncherConfiguration::OnGlobalHotkeyPrefChanged,
             base::Unretained(this)));
+    pref_registrar_.Add(
+        prefs::kGlicHotkeyGlobalScopeEnabled,
+        base::BindRepeating(
+            &GlicLauncherConfiguration::OnGlobalHotkeyPrefChanged,
+            base::Unretained(this)));
   }
 }
 
 GlicLauncherConfiguration::~GlicLauncherConfiguration() = default;
 
 // static
-bool GlicLauncherConfiguration::IsEnabled(bool* is_default_value) {
+bool GlicLauncherConfiguration::IsLauncherIconEnabled(bool* is_default_value) {
   PrefService* const pref_service = g_browser_process->local_state();
+  if (!pref_service) {
+    if (is_default_value) {
+      *is_default_value = false;
+    }
+    return false;
+  }
   if (is_default_value) {
     *is_default_value =
         pref_service->FindPreference(prefs::kGlicLauncherEnabled)
@@ -85,44 +147,18 @@ bool GlicLauncherConfiguration::IsEnabled(bool* is_default_value) {
 }
 
 // static
-ui::Accelerator GlicLauncherConfiguration::GetGlobalHotkey() {
+ui::Accelerator GlicLauncherConfiguration::GetToggleHotkey() {
   return GetAcceleratorFromPreference(prefs::kGlicLauncherHotkey);
 }
 
 // static
-ui::Accelerator GlicLauncherConfiguration::GetSelectionGlobalHotkey() {
-  if (!base::FeatureList::IsEnabled(features::kGlicCaptureRegion)) {
+ui::Accelerator GlicLauncherConfiguration::GetSelectionHotkey(
+    Profile* profile) {
+  if (!GetGlicProviderSpec(profile).SupportsFeature(
+          GlicFeature::kCaptureRegion)) {
     return ui::Accelerator();
   }
   return GetAcceleratorFromPreference(prefs::kGlicSelectionHotkey);
-}
-
-// static
-ui::Accelerator GlicLauncherConfiguration::GetDefaultHotkey() {
-#if BUILDFLAG(IS_MAC)
-  const ui::EventFlags modifiers = ui::EF_CONTROL_DOWN;
-#elif BUILDFLAG(IS_CHROMEOS)
-  // This is the search key on ChromeOS keyboard.
-  const ui::EventFlags modifiers = ui::EF_COMMAND_DOWN;
-#else
-  const ui::EventFlags modifiers = ui::EF_ALT_DOWN;
-#endif
-
-  return ui::Accelerator(ui::KeyboardCode::VKEY_G, modifiers);
-}
-
-// static
-ui::Accelerator GlicLauncherConfiguration::GetDefaultSelectionHotkey() {
-#if BUILDFLAG(IS_MAC)
-  const ui::EventFlags modifiers = ui::EF_CONTROL_DOWN | ui::EF_SHIFT_DOWN;
-#elif BUILDFLAG(IS_CHROMEOS)
-  // This is the search key on ChromeOS keyboard.
-  const ui::EventFlags modifiers = ui::EF_COMMAND_DOWN | ui::EF_SHIFT_DOWN;
-#else
-  const ui::EventFlags modifiers = ui::EF_ALT_DOWN | ui::EF_CONTROL_DOWN;
-#endif
-
-  return ui::Accelerator(ui::KeyboardCode::VKEY_G, modifiers);
 }
 
 // static
@@ -148,7 +184,7 @@ void GlicLauncherConfiguration::OnCheckIsDefaultBrowserFinished(
 // static
 void GlicLauncherConfiguration::CheckDefaultBrowserToEnableLauncher() {
   bool is_enabled_default = false;
-  const bool is_launcher_enabled = IsEnabled(&is_enabled_default);
+  const bool is_launcher_enabled = IsLauncherIconEnabled(&is_enabled_default);
   if (is_enabled_default && !is_launcher_enabled) {
     auto& callback = GetCheckDefaultBrowserTestOverride();
     if (callback) {
@@ -171,7 +207,7 @@ void GlicLauncherConfiguration::
 }
 
 void GlicLauncherConfiguration::OnEnabledPrefChanged() {
-  manager_->OnEnabledChanged(IsEnabled());
+  manager_->OnEnabledChanged(IsLauncherIconEnabled());
 }
 
 void GlicLauncherConfiguration::OnGlobalHotkeyPrefChanged() {

@@ -11,16 +11,17 @@
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
 #include "base/metrics/histogram_functions.h"
-#include "base/not_fatal_until.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/task/bind_post_task.h"
 #include "base/task/thread_pool.h"
+#include "base/win/windows_handle_util.h"
 #include "media/base/cdm_config.h"
 #include "media/base/key_systems.h"
 #include "media/base/win/mf_helpers.h"
 #include "media/cdm/win/media_foundation_cdm.h"
 #include "media/cdm/win/media_foundation_cdm_module.h"
 #include "media/cdm/win/media_foundation_cdm_util.h"
+#include "mojo/public/cpp/bindings/callback_helpers.h"
 
 namespace media {
 
@@ -72,8 +73,7 @@ MediaFoundationCdmFactory::~MediaFoundationCdmFactory() = default;
 void MediaFoundationCdmFactory::SetCreateCdmFactoryCallbackForTesting(
     const std::string& key_system,
     CreateCdmFactoryCB create_cdm_factory_cb) {
-  CHECK(!create_cdm_factory_cbs_for_testing_.count(key_system),
-        base::NotFatalUntil::M140);
+  CHECK(!create_cdm_factory_cbs_for_testing_.count(key_system));
   create_cdm_factory_cbs_for_testing_[key_system] =
       std::move(create_cdm_factory_cb);
 }
@@ -93,28 +93,46 @@ void MediaFoundationCdmFactory::Create(
   CHECK(cdm_config.allow_persistent_state);
   CHECK(cdm_config.allow_distinctive_identifier);
 
-  // Don't cache `cdm_origin_id` in this class since user can clear it any time.
-  helper_->GetMediaFoundationCdmData(
-      base::BindOnce(&MediaFoundationCdmFactory::OnCdmOriginIdObtained,
+  auto init_cdm_cb =
+      base::BindOnce(&MediaFoundationCdmFactory::InitializeMediaFoundationCdm,
                      weak_factory_.GetWeakPtr(), cdm_config, session_message_cb,
                      session_closed_cb, session_keys_change_cb,
-                     session_expiration_update_cb, std::move(cdm_created_cb)));
+                     session_expiration_update_cb, std::move(cdm_created_cb));
+
+  // Fetch the browser-owned HWND for Media Foundation GPU adapter selection.
+  // The HWND is owned and kept correctly parented by the browser process, so
+  // we only need to fetch it once at CDM construction time.
+  helper_->GetContentProtectionWindow(
+      mojo::WrapCallbackWithDefaultInvokeIfNotRun(
+          base::BindOnce(
+              &MediaFoundationCdmFactory::OnContentProtectionWindowObtained,
+              weak_factory_.GetWeakPtr(), std::move(init_cdm_cb)),
+          static_cast<uint32_t>(0u)));
 }
 
-void MediaFoundationCdmFactory::OnCdmOriginIdObtained(
+void MediaFoundationCdmFactory::OnContentProtectionWindowObtained(
+    InitializeCdmCB init_cdm_cb,
+    uint32_t content_protection_hwnd_value) {
+  helper_->GetMediaFoundationCdmData(
+      base::BindOnce(std::move(init_cdm_cb), content_protection_hwnd_value));
+}
+
+void MediaFoundationCdmFactory::InitializeMediaFoundationCdm(
     const CdmConfig& cdm_config,
     const SessionMessageCB& session_message_cb,
     const SessionClosedCB& session_closed_cb,
     const SessionKeysChangeCB& session_keys_change_cb,
     const SessionExpirationUpdateCB& session_expiration_update_cb,
     CdmCreatedCB cdm_created_cb,
-    const std::unique_ptr<MediaFoundationCdmData> media_foundation_cdm_data) {
+    uint32_t content_protection_hwnd_value,
+    std::unique_ptr<MediaFoundationCdmData> media_foundation_cdm_data) {
   if (!media_foundation_cdm_data) {
     std::move(cdm_created_cb)
         .Run(nullptr, CreateCdmStatus::kGetCdmPrefDataFailed);
     return;
   }
 
+  // Don't cache `cdm_origin_id` in this class since user can clear it any time.
   if (media_foundation_cdm_data->origin_id.is_empty()) {
     std::move(cdm_created_cb)
         .Run(nullptr, CreateCdmStatus::kGetCdmOriginIdFailed);
@@ -130,15 +148,14 @@ void MediaFoundationCdmFactory::OnCdmOriginIdObtained(
 
   auto cdm = base::MakeRefCounted<MediaFoundationCdm>(
       uma_prefix,
+      reinterpret_cast<HWND>(
+          base::win::Uint32ToHandle(content_protection_hwnd_value)),
       base::BindRepeating(&MediaFoundationCdmFactory::CreateMfCdm,
                           weak_factory_.GetWeakPtr(), cdm_config,
                           media_foundation_cdm_data->origin_id,
-                          media_foundation_cdm_data->client_token,
                           media_foundation_cdm_data->cdm_store_path_root),
       base::BindRepeating(&MediaFoundationCdmFactory::IsTypeSupported,
                           weak_factory_.GetWeakPtr(), cdm_config.key_system),
-      base::BindRepeating(&MediaFoundationCdmFactory::StoreClientToken,
-                          weak_factory_.GetWeakPtr()),
       base::BindRepeating(&MediaFoundationCdmFactory::OnCdmEvent,
                           weak_factory_.GetWeakPtr()),
       session_message_cb, session_closed_cb, session_keys_change_cb,
@@ -213,11 +230,6 @@ void MediaFoundationCdmFactory::IsTypeSupported(
       std::move(is_type_supported_result_cb));
 }
 
-void MediaFoundationCdmFactory::StoreClientToken(
-    const std::vector<uint8_t>& client_token) {
-  helper_->SetCdmClientToken(client_token);
-}
-
 void MediaFoundationCdmFactory::OnCdmEvent(CdmEvent event, HRESULT hresult) {
   helper_->OnCdmEvent(event, hresult);
 }
@@ -225,7 +237,6 @@ void MediaFoundationCdmFactory::OnCdmEvent(CdmEvent event, HRESULT hresult) {
 void MediaFoundationCdmFactory::CreateMfCdm(
     const CdmConfig& cdm_config,
     const base::UnguessableToken& cdm_origin_id,
-    const std::optional<std::vector<uint8_t>>& cdm_client_token,
     const base::FilePath& cdm_store_path_root,
     HRESULT& hresult,
     Microsoft::WRL::ComPtr<IMFContentDecryptionModule>& mf_cdm) {
@@ -236,9 +247,8 @@ void MediaFoundationCdmFactory::CreateMfCdm(
     return;
   }
 
-  hresult =
-      CreateMediaFoundationCdm(cdm_factory, cdm_config, cdm_origin_id,
-                               cdm_client_token, cdm_store_path_root, mf_cdm);
+  hresult = CreateMediaFoundationCdm(cdm_factory, cdm_config, cdm_origin_id,
+                                     cdm_store_path_root, mf_cdm);
 }
 
 }  // namespace media

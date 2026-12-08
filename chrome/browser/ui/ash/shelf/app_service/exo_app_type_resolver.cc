@@ -8,10 +8,8 @@
 #include <string_view>
 
 #include "ash/wm/window_properties.h"
-#include "chrome/browser/ash/plugin_vm/plugin_vm_util.h"
 #include "chromeos/ash/components/borealis/borealis_util.h"
 #include "chromeos/ash/experiences/arc/arc_util.h"
-#include "chromeos/crosapi/cpp/crosapi_constants.h"
 #include "chromeos/ui/base/app_types.h"
 #include "chromeos/ui/base/window_properties.h"
 #include "components/app_restore/app_restore_utils.h"
@@ -46,7 +44,7 @@ void UpdatePropertiesForArc(std::optional<int> task_id,
   if (task_id.has_value()) {
     restore_window_id = app_restore::GetArcRestoreWindowIdForTaskId(*task_id);
   } else {
-    DCHECK(session_id.has_value());
+    CHECK(session_id.has_value(), base::NotFatalUntil::M162);
     out_properties_container.SetProperty(app_restore::kGhostWindowSessionIdKey,
                                          *session_id);
     restore_window_id =
@@ -81,13 +79,9 @@ void ExoAppTypeResolver::PopulateProperties(
         out_properties_container);
   }
 
-  // GuestOS VMs
-  if (plugin_vm::IsPluginvmWindowId(params.app_id)) {
-    return;
-  }
-
   out_properties_container.SetProperty(exo::kMaximumSizeForResizabilityOnly,
                                        true);
+  // GuestOS VMs
   if (ash::borealis::IsBorealisWindowId(
           params.app_id.empty() ? params.startup_id : params.app_id)) {
     // TODO(b/165865831): Stop using CROSTINI_APP for borealis windows.

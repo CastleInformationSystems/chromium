@@ -7,7 +7,6 @@
 #include "base/no_destructor.h"
 #include "chrome/browser/history/history_service_factory.h"
 #include "chrome/browser/profiles/profile.h"
-#include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_manager_service.h"
 #include "components/keyed_service/content/browser_context_dependency_manager.h"
 
@@ -40,10 +39,8 @@ BrowserManagerServiceFactory::BuildServiceInstanceForBrowserContext(
 
 content::BrowserContext* BrowserManagerServiceFactory::GetBrowserContextToUse(
     content::BrowserContext* context) const {
-  // Only instantiate the service for Profiles that support Browser instances.
-  if (!Profile::FromBrowserContext(context)->AllowsBrowserWindows()) {
-    return nullptr;
-  }
+  // Create an empty BrowserManagerService even for contexts that don't support
+  // browser windows (this is CHECKed at Browser construction time).
   return context;
 }
 

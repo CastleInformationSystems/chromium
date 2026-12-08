@@ -8,48 +8,69 @@
 #import "base/run_loop.h"
 #import "base/test/ios/wait_util.h"
 #import "base/test/metrics/histogram_tester.h"
+#import "base/test/metrics/user_action_tester.h"
 #import "base/test/scoped_feature_list.h"
 #import "components/lens/lens_overlay_permission_utils.h"
+#import "components/sync/test/test_sync_service.h"
 #import "components/variations/scoped_variations_ids_provider.h"
 #import "ios/chrome/app/profile/profile_state.h"
+#import "ios/chrome/browser/autocomplete/model/autocomplete_browser_agent.h"
+#import "ios/chrome/browser/fullscreen/model/fullscreen_browser_agent.h"
 #import "ios/chrome/browser/fullscreen/ui_bundled/fullscreen_controller.h"
 #import "ios/chrome/browser/lens_overlay/model/lens_overlay_tab_helper.h"
 #import "ios/chrome/browser/lens_overlay/ui/lens_overlay_consent_view_controller.h"
-#import "ios/chrome/browser/omnibox/model/omnibox_position/omnibox_position_browser_agent.h"
+#import "ios/chrome/browser/omnibox/model/omnibox_focus/omnibox_focus_browser_agent.h"
+#import "ios/chrome/browser/shared/coordinator/layout_guide/layout_guide_scene_agent.h"
 #import "ios/chrome/browser/shared/coordinator/scene/scene_state.h"
+#import "ios/chrome/browser/shared/coordinator/scene/state/lens_overlay_state_notifier.h"
+#import "ios/chrome/browser/shared/coordinator/scene/test/fake_scene_state.h"
 #import "ios/chrome/browser/shared/model/application_context/application_context.h"
+#import "ios/chrome/browser/shared/model/browser/browser_provider_interface.h"
 #import "ios/chrome/browser/shared/model/browser/test/test_browser.h"
 #import "ios/chrome/browser/shared/model/prefs/pref_names.h"
 #import "ios/chrome/browser/shared/model/profile/test/test_profile_ios.h"
 #import "ios/chrome/browser/shared/model/profile/test/test_profile_manager_ios.h"
 #import "ios/chrome/browser/shared/model/web_state_list/web_state_list.h"
 #import "ios/chrome/browser/shared/public/commands/browser_coordinator_commands.h"
-#import "ios/chrome/browser/shared/public/commands/bwg_commands.h"
 #import "ios/chrome/browser/shared/public/commands/command_dispatcher.h"
+#import "ios/chrome/browser/shared/public/commands/fullscreen_commands.h"
+#import "ios/chrome/browser/shared/public/commands/gemini_commands.h"
+#import "ios/chrome/browser/shared/public/commands/help_commands.h"
 #import "ios/chrome/browser/shared/public/commands/lens_commands.h"
 #import "ios/chrome/browser/shared/public/commands/lens_overlay_commands.h"
+#import "ios/chrome/browser/shared/public/commands/open_new_tab_command.h"
+#import "ios/chrome/browser/shared/public/commands/qr_scanner_commands.h"
+#import "ios/chrome/browser/shared/public/commands/quick_delete_commands.h"
 #import "ios/chrome/browser/shared/public/commands/scene_commands.h"
+#import "ios/chrome/browser/shared/public/commands/settings_commands.h"
+#import "ios/chrome/browser/shared/public/commands/snackbar_commands.h"
 #import "ios/chrome/browser/shared/public/commands/toolbar_commands.h"
 #import "ios/chrome/browser/shared/public/features/features.h"
+#import "ios/chrome/browser/shared/ui/util/util_swift.h"
 #import "ios/chrome/browser/signin/model/authentication_service.h"
 #import "ios/chrome/browser/signin/model/authentication_service_factory.h"
-#import "ios/chrome/browser/signin/model/fake_authentication_service_delegate.h"
 #import "ios/chrome/browser/signin/model/fake_system_identity.h"
 #import "ios/chrome/browser/signin/model/fake_system_identity_manager.h"
 #import "ios/chrome/browser/snapshots/model/fake_snapshot_generator_delegate.h"
 #import "ios/chrome/browser/snapshots/model/snapshot_source_tab_helper.h"
 #import "ios/chrome/browser/snapshots/model/snapshot_tab_helper.h"
+#import "ios/chrome/browser/sync/model/sync_service_factory.h"
+#import "ios/chrome/browser/sync/model/test_sync_service_utils.h"
+#import "ios/chrome/browser/tab_insertion/model/tab_insertion_browser_agent.h"
 #import "ios/chrome/browser/toolbar/legacy/ui_bundled/fullscreen/toolbars_size_browser_agent.h"
+#import "ios/chrome/browser/web/model/web_state_delegate_browser_agent.h"
 #import "ios/chrome/browser/web/model/web_view_proxy/web_view_proxy_tab_helper.h"
 #import "ios/chrome/test/app/uikit_test_util.h"
 #import "ios/chrome/test/ios_chrome_scoped_testing_local_state.h"
 #import "ios/chrome/test/scoped_key_window.h"
+#import "ios/public/provider/chrome/browser/lens/lens_api.h"
 #import "ios/web/public/test/fakes/fake_web_state.h"
 #import "ios/web/public/test/web_task_environment.h"
 #import "testing/gtest/include/gtest/gtest.h"
 #import "testing/gtest_mac.h"
 #import "testing/platform_test.h"
 #import "third_party/ocmock/OCMock/OCMock.h"
+#import "third_party/ocmock/gtest_support.h"
 #import "ui/base/device_form_factor.h"
 #import "ui/base/test/ios/ui_image_test_utils.h"
 
@@ -59,6 +80,9 @@ using base::test::ios::WaitUntilConditionOrTimeout;
 @interface LensOverlayCoordinator ()
 - (BOOL)isUICreated;
 - (BOOL)isLensOverlayVisible;
+- (void)loadResultsURL:(GURL)url
+           httpHeaders:(NSDictionary<NSString*, NSString*>*)httpHeaders;
+- (void)openURLInNewTab:(GURL)URL;
 @end
 
 namespace {
@@ -91,22 +115,29 @@ class LensOverlayCoordinatorTest : public PlatformTest {
     TestProfileIOS::Builder builder;
     builder.AddTestingFactory(
         AuthenticationServiceFactory::GetInstance(),
-        AuthenticationServiceFactory::GetFactoryWithDelegate(
-            std::make_unique<FakeAuthenticationServiceDelegate>()));
+        AuthenticationServiceFactory::GetDefaultFactory());
+    builder.AddTestingFactory(SyncServiceFactory::GetInstance(),
+                              base::BindRepeating(&CreateTestSyncService));
     profile_ = profile_manager_.AddProfileWithBuilder(std::move(builder));
 
     AuthenticationService* authentication_service =
         AuthenticationServiceFactory::GetForProfile(profile_);
 
-    SceneState* mock_scene_state = OCMClassMock([SceneState class]);
-    UIWindow* window = [[UIWindow alloc]
-        initWithWindowScene:chrome_test_util::GetAnyWindowScene()];
-    window.frame = CGRectMake(0, 0, 320, 520);
-    OCMStub([mock_scene_state window]).andReturn(window);
     profile_state_ = [[ProfileState alloc] initWithAppState:nil];
     profile_state_.profile = profile_.get();
-    OCMStub([mock_scene_state profileState]).andReturn(profile_state_);
-    browser_ = std::make_unique<TestBrowser>(profile_, mock_scene_state);
+    scene_state_ = [[FakeSceneState alloc] initWithProfile:profile_.get()];
+    scene_state_.window = scoped_window_.Get();
+    scene_state_.profileState = profile_state_;
+    Browser* browser = scene_state_.browserProviderInterface.mainBrowser;
+
+    id mockLayoutGuideSceneAgent = OCMClassMock([LayoutGuideSceneAgent class]);
+    OCMStub(
+        ClassMethod([mockLayoutGuideSceneAgent agentFromScene:scene_state_]))
+        .andReturn(mockLayoutGuideSceneAgent);
+    LayoutGuideCenter* testLayoutGuideCenter = [[LayoutGuideCenter alloc] init];
+    OCMStub([mockLayoutGuideSceneAgent regularLayoutGuideCenter])
+        .andReturn(testLayoutGuideCenter);
+
     dispatcher_ = [[CommandDispatcher alloc] init];
 
     profile_->GetPrefs()->SetInteger(
@@ -116,48 +147,82 @@ class LensOverlayCoordinatorTest : public PlatformTest {
 
     base_view_controller_ = [[UIViewController alloc] init];
 
-    OmniboxPositionBrowserAgent::CreateForBrowser(browser_.get());
+    AutocompleteBrowserAgent::CreateForBrowser(browser);
+    TabInsertionBrowserAgent::CreateForBrowser(browser);
+    WebStateDelegateBrowserAgent::CreateForBrowser(browser);
+    OmniboxFocusBrowserAgent::CreateForBrowser(browser);
     // FullscreenController depends on ToolbarsSizeBrowserAgent, so the agent
     // must be created first. Please maintain this order.
-    ToolbarsSizeBrowserAgent::CreateForBrowser(browser_.get());
-    FullscreenController::CreateForBrowser(browser_.get());
+    ToolbarsSizeBrowserAgent::CreateForBrowser(browser);
+    FullscreenController::CreateForBrowser(browser);
+    FullscreenBrowserAgent::CreateForBrowser(browser);
 
     // LensOverlayCoordinator
     coordinator_ = [[LensOverlayCoordinator alloc]
         initWithBaseViewController:base_view_controller_
-                           browser:browser_.get()];
+                           browser:browser];
 
     [dispatcher_ startDispatchingToTarget:coordinator_
                               forProtocol:@protocol(LensOverlayCommands)];
 
     lens_commands_handler_ = OCMProtocolMock(@protocol(LensCommands));
-    [browser_->GetCommandDispatcher()
+    [browser->GetCommandDispatcher()
         startDispatchingToTarget:lens_commands_handler_
                      forProtocol:@protocol(LensCommands)];
 
     application_handler_ = OCMProtocolMock(@protocol(SceneCommands));
-    [browser_->GetCommandDispatcher()
+    [browser->GetCommandDispatcher()
         startDispatchingToTarget:application_handler_
                      forProtocol:@protocol(SceneCommands)];
 
     browser_coordinator_commands_handler_ =
         OCMProtocolMock(@protocol(BrowserCoordinatorCommands));
 
-    [browser_->GetCommandDispatcher()
+    [browser->GetCommandDispatcher()
         startDispatchingToTarget:browser_coordinator_commands_handler_
                      forProtocol:@protocol(BrowserCoordinatorCommands)];
 
     toolbar_commands_handler_ = OCMProtocolMock(@protocol(ToolbarCommands));
 
-    [browser_->GetCommandDispatcher()
+    [browser->GetCommandDispatcher()
         startDispatchingToTarget:toolbar_commands_handler_
                      forProtocol:@protocol(ToolbarCommands)];
 
-    gemini_commands_handler_ = OCMProtocolMock(@protocol(BWGCommands));
+    gemini_handler_ = OCMProtocolMock(@protocol(GeminiCommands));
 
-    [browser_->GetCommandDispatcher()
-        startDispatchingToTarget:gemini_commands_handler_
-                     forProtocol:@protocol(BWGCommands)];
+    [browser->GetCommandDispatcher()
+        startDispatchingToTarget:gemini_handler_
+                     forProtocol:@protocol(GeminiCommands)];
+
+    fullscreen_handler_ = OCMProtocolMock(@protocol(FullscreenCommands));
+    [browser->GetCommandDispatcher()
+        startDispatchingToTarget:fullscreen_handler_
+                     forProtocol:@protocol(FullscreenCommands)];
+
+    snackbar_handler_ = OCMProtocolMock(@protocol(SnackbarCommands));
+    [browser->GetCommandDispatcher()
+        startDispatchingToTarget:snackbar_handler_
+                     forProtocol:@protocol(SnackbarCommands)];
+
+    qr_scanner_handler_ = OCMProtocolMock(@protocol(QRScannerCommands));
+    [browser->GetCommandDispatcher()
+        startDispatchingToTarget:qr_scanner_handler_
+                     forProtocol:@protocol(QRScannerCommands)];
+
+    settings_handler_ = OCMProtocolMock(@protocol(SettingsCommands));
+    [browser->GetCommandDispatcher()
+        startDispatchingToTarget:settings_handler_
+                     forProtocol:@protocol(SettingsCommands)];
+
+    quick_delete_handler_ = OCMProtocolMock(@protocol(QuickDeleteCommands));
+    [browser->GetCommandDispatcher()
+        startDispatchingToTarget:quick_delete_handler_
+                     forProtocol:@protocol(QuickDeleteCommands)];
+
+    help_handler_ = OCMProtocolMock(@protocol(HelpCommands));
+    [browser->GetCommandDispatcher()
+        startDispatchingToTarget:help_handler_
+                     forProtocol:@protocol(HelpCommands)];
 
     // Tab helper
     std::unique_ptr<LensOverlayFakeWebState> web_state =
@@ -181,12 +246,12 @@ class LensOverlayCoordinatorTest : public PlatformTest {
     [scoped_window_.Get() addSubview:delegate_.view];
 
     // Mark the only web state as active.
-    browser_.get()->GetWebStateList()->InsertWebState(std::move(web_state));
-    browser_.get()->GetWebStateList()->ActivateWebStateAt(0);
+    browser->GetWebStateList()->InsertWebState(std::move(web_state));
+    browser->GetWebStateList()->ActivateWebStateAt(0);
 
     // Increment the fullscreen disabled counter.
     FullscreenController* fullscreen_controller =
-        FullscreenController::FromBrowser(browser_.get());
+        FullscreenController::FromBrowser(browser);
     fullscreen_controller->IncrementDisabledCounter();
 
     // Log in with a fake identity.
@@ -212,8 +277,6 @@ class LensOverlayCoordinatorTest : public PlatformTest {
     }));
   }
 
-  ~LensOverlayCoordinatorTest() override { profile_state_.profile = nullptr; }
-
   void TearDown() override {
     [delegate_.view removeFromSuperview];
 
@@ -232,6 +295,11 @@ class LensOverlayCoordinatorTest : public PlatformTest {
 
     [coordinator_ stop];
 
+    tab_helper_ = nullptr;
+    [scene_state_ shutdown];
+    profile_state_ = nil;
+    scene_state_ = nil;
+
     PlatformTest::TearDown();
   }
 
@@ -247,7 +315,7 @@ class LensOverlayCoordinatorTest : public PlatformTest {
   LensOverlayCoordinator* coordinator_;
   raw_ptr<TestProfileIOS> profile_;
   ProfileState* profile_state_;
-  std::unique_ptr<TestBrowser> browser_;
+  FakeSceneState* scene_state_;
   UIViewController* base_view_controller_;
   base::test::ScopedFeatureList feature_list_;
   ScopedKeyWindow scoped_window_;
@@ -258,7 +326,13 @@ class LensOverlayCoordinatorTest : public PlatformTest {
   id<LensCommands> lens_commands_handler_;
   id<BrowserCoordinatorCommands> browser_coordinator_commands_handler_;
   id<ToolbarCommands> toolbar_commands_handler_;
-  id<BWGCommands> gemini_commands_handler_;
+  id<GeminiCommands> gemini_handler_;
+  id<FullscreenCommands> fullscreen_handler_;
+  id<SnackbarCommands> snackbar_handler_;
+  id<QRScannerCommands> qr_scanner_handler_;
+  id<SettingsCommands> settings_handler_;
+  id<QuickDeleteCommands> quick_delete_handler_;
+  id<HelpCommands> help_handler_;
 
   void DeliverMemoryWarningNotification() {
     [[NSNotificationCenter defaultCenter]
@@ -567,6 +641,132 @@ TEST_F(LensOverlayCoordinatorTest, TimingMetricsRecorded) {
                                     /*expected_count=*/1);
   histogram_tester.ExpectTotalCount("Lens.Overlay.SessionForegroundDuration",
                                     /*expected_count=*/1);
+}
+
+// Tests that Mobile.LensOverlay.CameraSearch.Performed user action is recorded
+// for camera searches.
+TEST_F(LensOverlayCoordinatorTest, CameraSearchUserActionRecorded) {
+  [coordinator_ start];
+
+  base::UserActionTester user_action_tester;
+
+  EXPECT_EQ(0, user_action_tester.GetActionCount(
+                   "Mobile.LensOverlay.CameraSearch.Performed"));
+
+  id<LensOverlayCommands> lens_overlay_handler =
+      HandlerForProtocol(dispatcher_, LensOverlayCommands);
+
+  // 1. Trigger Lens Search (via LocationBar entrypoint - webpage search)
+  __block BOOL presentation_success = NO;
+  [lens_overlay_handler createAndShowLensUI:NO
+                                 entrypoint:LensOverlayEntrypoint::kLocationBar
+                                 completion:^(BOOL success) {
+                                   presentation_success = success;
+                                   run_loop_.Quit();
+                                 }];
+  run_loop_.Run();
+  ASSERT_TRUE(presentation_success);
+
+  // Simulate loading results URL
+  [coordinator_ loadResultsURL:GURL("https://google.com/search")
+                   httpHeaders:nil];
+
+  // Verify action is NOT recorded for webpage search
+  EXPECT_EQ(0, user_action_tester.GetActionCount(
+                   "Mobile.LensOverlay.CameraSearch.Performed"));
+
+  [lens_overlay_handler
+      destroyLensUI:NO
+             reason:lens::LensOverlayDismissalSource::kOverlayCloseButton];
+
+  // 2. Trigger Camera Search (via LVFCameraCapture entrypoint)
+  base::RunLoop run_loop2;
+  base::RepeatingClosure quit_closure2 = run_loop2.QuitClosure();
+  presentation_success = NO;
+  id mockMetadata =
+      [OCMockObject niceMockForProtocol:@protocol(LensImageMetadata)];
+  [[[mockMetadata stub] andReturnValue:@YES] isCameraImage];
+
+  [lens_overlay_handler
+      searchWithLensImageMetadata:mockMetadata
+                       entrypoint:LensOverlayEntrypoint::kLVFCameraCapture
+          initialPresentationBase:nil
+                       completion:^(BOOL success) {
+                         presentation_success = success;
+                         quit_closure2.Run();
+                       }];
+  run_loop2.Run();
+  ASSERT_TRUE(presentation_success);
+
+  // Verify action IS recorded for camera search
+  EXPECT_EQ(1, user_action_tester.GetActionCount(
+                   "Mobile.LensOverlay.CameraSearch.Performed"));
+
+  [lens_overlay_handler
+      destroyLensUI:NO
+             reason:lens::LensOverlayDismissalSource::kOverlayCloseButton];
+}
+
+// Test that stopping the coordinator and destroying the Browser while an
+// animated exit is in progress does not access `self.browser` after stop.
+TEST_F(LensOverlayCoordinatorTest, StopDuringAnimatedExit) {
+  [coordinator_ start];
+
+  id<LensOverlayCommands> lens_overlay_handler =
+      HandlerForProtocol(dispatcher_, LensOverlayCommands);
+
+  __block BOOL presentation_success = NO;
+  [lens_overlay_handler createAndShowLensUI:NO
+                                 entrypoint:LensOverlayEntrypoint::kLocationBar
+                                 completion:^(BOOL success) {
+                                   presentation_success = success;
+                                   run_loop_.Quit();
+                                 }];
+  run_loop_.Run();
+  ASSERT_TRUE(presentation_success);
+
+  __weak UIViewController* weak_container_vc = nil;
+  @autoreleasepool {
+    weak_container_vc = coordinator_.viewController;
+    ASSERT_TRUE(weak_container_vc);
+
+    // Start an animated exit, then immediately stop the coordinator and shut
+    // down the scene (destroying the Browser) before the animation completes.
+    [lens_overlay_handler
+        destroyLensUI:YES
+               reason:lens::LensOverlayDismissalSource::kOverlayCloseButton];
+    [coordinator_ stop];
+    tab_helper_ = nullptr;
+    [scene_state_ shutdown];
+  }
+
+  // Wait for the container view controller and any pending UIKit exit
+  // animation blocks to be cleaned up.
+  EXPECT_TRUE(WaitUntilConditionOrTimeout(kWaitForUIElementTimeout, ^bool {
+    return weak_container_vc == nil;
+  }));
+  EXPECT_FALSE([coordinator_ isUICreated]);
+}
+
+// Test that openURLInNewTab creates an OpenNewTabCommand with fromChrome set
+// to NO.
+TEST_F(LensOverlayCoordinatorTest, OpenURLInNewTabHasFromChromeNo) {
+  [coordinator_ start];
+
+  GURL test_url("https://www.example.com");
+  OCMExpect([application_handler_
+      openURLInNewTab:[OCMArg checkWithBlock:^BOOL(OpenNewTabCommand* command) {
+        EXPECT_EQ(command.URL, test_url);
+        EXPECT_FALSE(command.fromChrome);
+        EXPECT_FALSE(command.inIncognito);
+        EXPECT_FALSE(command.inBackground);
+        EXPECT_EQ(command.appendTo, OpenPosition::kLastTab);
+        return YES;
+      }]]);
+
+  [coordinator_ openURLInNewTab:test_url];
+
+  EXPECT_OCMOCK_VERIFY((id)application_handler_);
 }
 
 }  // namespace

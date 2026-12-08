@@ -57,6 +57,7 @@
 #include "third_party/blink/renderer/core/animation/css_shape_interpolation_type.h"
 #include "third_party/blink/renderer/core/animation/css_size_list_interpolation_type.h"
 #include "third_party/blink/renderer/core/animation/css_superellipse_interpolation_type.h"
+#include "third_party/blink/renderer/core/animation/css_text_decoration_inset_interpolation_type.h"
 #include "third_party/blink/renderer/core/animation/css_text_indent_interpolation_type.h"
 #include "third_party/blink/renderer/core/animation/css_time_interpolation_type.h"
 #include "third_party/blink/renderer/core/animation/css_transform_interpolation_type.h"
@@ -64,11 +65,13 @@
 #include "third_party/blink/renderer/core/animation/css_translate_interpolation_type.h"
 #include "third_party/blink/renderer/core/animation/css_var_cycle_interpolation_type.h"
 #include "third_party/blink/renderer/core/animation/css_visibility_interpolation_type.h"
+#include "third_party/blink/renderer/core/animation/css_zoom_interpolation_type.h"
 #include "third_party/blink/renderer/core/css/css_property_names.h"
 #include "third_party/blink/renderer/core/css/css_syntax_definition.h"
 #include "third_party/blink/renderer/core/css/parser/css_parser_context.h"
 #include "third_party/blink/renderer/core/css/properties/css_property.h"
 #include "third_party/blink/renderer/core/css/property_registry.h"
+#include "third_party/blink/renderer/core/dom/document.h"
 #include "third_party/blink/renderer/core/frame/local_frame.h"
 #include "third_party/blink/renderer/core/frame/settings.h"
 #include "third_party/blink/renderer/platform/heap/collection_support/heap_hash_map.h"
@@ -135,16 +138,17 @@ const InterpolationTypes* InterpolationTypesMap::Get(
       case CSSPropertyID::kBorderRightWidth:
       case CSSPropertyID::kBorderTopWidth:
       case CSSPropertyID::kBottom:
-      case CSSPropertyID::kColumnRuleEdgeInsetEnd:
-      case CSSPropertyID::kRowRuleEdgeInsetEnd:
-      case CSSPropertyID::kColumnRuleEdgeInsetStart:
-      case CSSPropertyID::kRowRuleEdgeInsetStart:
-      case CSSPropertyID::kColumnRuleInteriorInsetEnd:
-      case CSSPropertyID::kRowRuleInteriorInsetEnd:
-      case CSSPropertyID::kColumnRuleInteriorInsetStart:
-      case CSSPropertyID::kRowRuleInteriorInsetStart:
+      case CSSPropertyID::kColumnRuleInsetCapEnd:
+      case CSSPropertyID::kRowRuleInsetCapEnd:
+      case CSSPropertyID::kColumnRuleInsetCapStart:
+      case CSSPropertyID::kRowRuleInsetCapStart:
+      case CSSPropertyID::kColumnRuleInsetJunctionEnd:
+      case CSSPropertyID::kRowRuleInsetJunctionEnd:
+      case CSSPropertyID::kColumnRuleInsetJunctionStart:
+      case CSSPropertyID::kRowRuleInsetJunctionStart:
       case CSSPropertyID::kCx:
       case CSSPropertyID::kCy:
+      case CSSPropertyID::kFitTolerance:
       case CSSPropertyID::kFlexBasis:
       case CSSPropertyID::kHeight:
       case CSSPropertyID::kLeft:
@@ -164,6 +168,7 @@ const InterpolationTypes* InterpolationTypesMap::Get(
       case CSSPropertyID::kPaddingLeft:
       case CSSPropertyID::kPaddingRight:
       case CSSPropertyID::kPaddingTop:
+      case CSSPropertyID::kPathLength:
       case CSSPropertyID::kPerspective:
       case CSSPropertyID::kR:
       case CSSPropertyID::kRight:
@@ -206,24 +211,13 @@ const InterpolationTypes* InterpolationTypesMap::Get(
         break;
       case CSSPropertyID::kColumnRuleColor:
       case CSSPropertyID::kRowRuleColor:
-        if (RuntimeEnabledFeatures::CSSGapDecorationEnabled()) {
-          applicable_types->push_back(
-              MakeGarbageCollected<CSSGapColorListInterpolationType>(property));
-          break;
-        }
         applicable_types->push_back(
-            MakeGarbageCollected<CSSColorInterpolationType>(property));
+            MakeGarbageCollected<CSSGapColorListInterpolationType>(property));
         break;
       case CSSPropertyID::kColumnRuleWidth:
       case CSSPropertyID::kRowRuleWidth:
-        if (RuntimeEnabledFeatures::CSSGapDecorationEnabled()) {
-          applicable_types->push_back(
-              MakeGarbageCollected<CSSGapLengthListInterpolationType>(
-                  property));
-        } else {
-          applicable_types->push_back(
-              MakeGarbageCollected<CSSLengthInterpolationType>(property));
-        }
+        applicable_types->push_back(
+            MakeGarbageCollected<CSSGapLengthListInterpolationType>(property));
         break;
       case CSSPropertyID::kContainIntrinsicWidth:
       case CSSPropertyID::kContainIntrinsicHeight:
@@ -246,7 +240,6 @@ const InterpolationTypes* InterpolationTypesMap::Get(
       case CSSPropertyID::kOpacity:
       case CSSPropertyID::kOrder:
       case CSSPropertyID::kOrphans:
-      case CSSPropertyID::kPathLength:
       case CSSPropertyID::kReadingOrder:
       case CSSPropertyID::kShapeImageThreshold:
       case CSSPropertyID::kStopOpacity:
@@ -257,6 +250,12 @@ const InterpolationTypes* InterpolationTypesMap::Get(
       case CSSPropertyID::kZIndex:
         applicable_types->push_back(
             MakeGarbageCollected<CSSNumberInterpolationType>(property));
+        break;
+      case CSSPropertyID::kZoom:
+        if (RuntimeEnabledFeatures::CSSZoomAnimationEnabled()) {
+          applicable_types->push_back(
+              MakeGarbageCollected<CSSZoomInterpolationType>(property));
+        }
         break;
       case CSSPropertyID::kCornerTopLeftShape:
       case CSSPropertyID::kCornerTopRightShape:
@@ -427,6 +426,11 @@ const InterpolationTypes* InterpolationTypesMap::Get(
         applicable_types->push_back(
             MakeGarbageCollected<CSSFontSizeAdjustInterpolationType>(property));
         break;
+      case CSSPropertyID::kTextDecorationInset:
+        applicable_types->push_back(
+            MakeGarbageCollected<CSSTextDecorationInsetInterpolationType>(
+                property));
+        break;
       case CSSPropertyID::kTextIndent:
         applicable_types->push_back(
             MakeGarbageCollected<CSSTextIndentInterpolationType>(property));
@@ -441,16 +445,13 @@ const InterpolationTypes* InterpolationTypesMap::Get(
             MakeGarbageCollected<CSSBorderShapeInterpolationType>(property));
         break;
       case CSSPropertyID::kClipPath:
+      case CSSPropertyID::kShapeOutside:
         applicable_types->push_back(
             MakeGarbageCollected<CSSBasicShapeInterpolationType>(property));
         applicable_types->push_back(
             MakeGarbageCollected<CSSPathInterpolationType>(property));
         applicable_types->push_back(
             MakeGarbageCollected<CSSShapeInterpolationType>(property));
-        break;
-      case CSSPropertyID::kShapeOutside:
-        applicable_types->push_back(
-            MakeGarbageCollected<CSSBasicShapeInterpolationType>(property));
         break;
       case CSSPropertyID::kRotate:
         applicable_types->push_back(

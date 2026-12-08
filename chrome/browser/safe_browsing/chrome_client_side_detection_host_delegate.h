@@ -8,11 +8,11 @@
 #include "base/memory/raw_ptr.h"
 #include "components/content_extraction/content/browser/inner_text.h"
 #include "components/safe_browsing/content/browser/client_side_detection_host.h"
-#include "components/safe_browsing/content/browser/safe_browsing_navigation_observer_manager.h"
+#include "components/safe_browsing/content/browser/navigation_observer/safe_browsing_navigation_observer_manager.h"
 #include "content/public/browser/global_routing_id.h"
 
 #if BUILDFLAG(IS_ANDROID)
-#include "components/safe_browsing/core/browser/referring_app_info.h"
+#include "components/safe_browsing/core/browser/referring_app_info/referring_app_info.h"
 #endif
 
 namespace safe_browsing {
@@ -37,17 +37,13 @@ class ChromeClientSideDetectionHostDelegate
 
   // ClientSideDetectionHost::Delegate implementation.
   bool HasSafeBrowsingUserInteractionObserver() override;
-  PrefService* GetPrefs() override;
   scoped_refptr<SafeBrowsingDatabaseManager> GetSafeBrowsingDBManager()
       override;
   scoped_refptr<BaseUIManager> GetSafeBrowsingUIManager() override;
-  base::WeakPtr<ClientSideDetectionService> GetClientSideDetectionService()
-      override;
   void AddReferrerChain(ClientPhishingRequest* verdict,
                         GURL current_url,
                         const content::GlobalRenderFrameHostId&
                             current_outermost_main_frame_id) override;
-  VerdictCacheManager* GetCacheManager() override;
   ChromeUserPopulation GetUserPopulation() override;
   void GetInnerText(HostInnerTextCallback callback) override;
   void MaybeStartGeminiAntiscamProtection(

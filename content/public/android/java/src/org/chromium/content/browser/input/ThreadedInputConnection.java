@@ -10,6 +10,7 @@ import static org.chromium.content.browser.input.StylusGestureConverter.createGe
 import android.annotation.SuppressLint;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.CancellationSignal;
 import android.os.Handler;
 import android.os.Looper;
 import android.text.TextUtils;
@@ -24,6 +25,7 @@ import android.view.inputmethod.ExtractedTextRequest;
 import android.view.inputmethod.HandwritingGesture;
 import android.view.inputmethod.InputConnection;
 import android.view.inputmethod.InputContentInfo;
+import android.view.inputmethod.PreviewableHandwritingGesture;
 import android.view.inputmethod.SurroundingText;
 import android.view.inputmethod.TextAttribute;
 import android.webkit.MimeTypeMap;
@@ -31,7 +33,6 @@ import android.webkit.MimeTypeMap;
 import androidx.annotation.RequiresApi;
 import androidx.annotation.VisibleForTesting;
 
-import org.chromium.base.AconfigFlaggedApiDelegate;
 import org.chromium.base.ContextUtils;
 import org.chromium.base.FileUtils;
 import org.chromium.base.Log;
@@ -42,6 +43,7 @@ import org.chromium.blink.mojom.StylusWritingGestureData;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.content_public.browser.ContentFeatureMap;
+import org.chromium.content_public.browser.GlobalRenderFrameHostId;
 import org.chromium.content_public.common.ContentFeatures;
 import org.chromium.net.MimeTypeFilter;
 
@@ -78,13 +80,7 @@ class ThreadedInputConnection extends BaseInputConnection implements ChromiumBas
                 }
             };
 
-    private final Runnable mProcessPendingInputStatesRunnable =
-            new Runnable() {
-                @Override
-                public void run() {
-                    processPendingInputStates();
-                }
-            };
+    private final Runnable mProcessPendingInputStatesRunnable = () -> processPendingInputStates();
 
     private final Runnable mRequestTextInputStateUpdate =
             new Runnable() {
@@ -95,13 +91,7 @@ class ThreadedInputConnection extends BaseInputConnection implements ChromiumBas
                 }
             };
 
-    private final Runnable mFinishComposingTextRunnable =
-            new Runnable() {
-                @Override
-                public void run() {
-                    finishComposingTextOnUiThread();
-                }
-            };
+    private final Runnable mFinishComposingTextRunnable = () -> finishComposingTextOnUiThread();
 
     private final ImeAdapterImpl mImeAdapter;
     private final Handler mHandler;
@@ -114,6 +104,9 @@ class ThreadedInputConnection extends BaseInputConnection implements ChromiumBas
     private @Nullable TextInputState mCachedTextInputState;
     private int mCurrentExtractedTextRequestToken;
     private boolean mShouldUpdateExtractedText;
+    // Cached focused frame ID for rich media insertion (commitContent). Written on the UI thread
+    // during connection creation, reset, and state updates, and read on the background IME thread.
+    private volatile @Nullable GlobalRenderFrameHostId mTargetFrameId;
 
     ThreadedInputConnection(View view, ImeAdapterImpl imeAdapter, Handler handler) {
         super(view, true);
@@ -121,20 +114,19 @@ class ThreadedInputConnection extends BaseInputConnection implements ChromiumBas
         ImeUtils.checkOnUiThread();
         mImeAdapter = imeAdapter;
         mHandler = handler;
+        mTargetFrameId = mImeAdapter.getFocusedFrameId();
     }
 
     void resetOnUiThread() {
         ImeUtils.checkOnUiThread();
+        mTargetFrameId = mImeAdapter.getFocusedFrameId();
 
         mHandler.post(
-                new Runnable() {
-                    @Override
-                    public void run() {
-                        mNumNestedBatchEdits = 0;
-                        mPendingAccent = 0;
-                        mCurrentExtractedTextRequestToken = 0;
-                        mShouldUpdateExtractedText = false;
-                    }
+                () -> {
+                    mNumNestedBatchEdits = 0;
+                    mPendingAccent = 0;
+                    mCurrentExtractedTextRequestToken = 0;
+                    mShouldUpdateExtractedText = false;
                 });
     }
 
@@ -148,6 +140,7 @@ class ThreadedInputConnection extends BaseInputConnection implements ChromiumBas
             boolean singleLine,
             final boolean replyToRequest) {
         ImeUtils.checkOnUiThread();
+        mTargetFrameId = mImeAdapter.getFocusedFrameId();
 
         mCachedTextInputState =
                 new TextInputState(
@@ -184,13 +177,7 @@ class ThreadedInputConnection extends BaseInputConnection implements ChromiumBas
     @Override
     public boolean sendKeyEventOnUiThread(final KeyEvent event) {
         ImeUtils.checkOnUiThread();
-        mHandler.post(
-                new Runnable() {
-                    @Override
-                    public void run() {
-                        sendKeyEvent(event);
-                    }
-                });
+        mHandler.post(() -> sendKeyEvent(event));
         return true;
     }
 
@@ -341,11 +328,10 @@ class ThreadedInputConnection extends BaseInputConnection implements ChromiumBas
             final CharSequence text,
             final int newCursorPosition,
             @Nullable TextAttribute textAttribute) {
-        boolean isTextSuggestionSelected = false;
-        if (AconfigFlaggedApiDelegate.getInstance() != null) {
-            isTextSuggestionSelected =
-                    AconfigFlaggedApiDelegate.getInstance().isTextSuggestionSelected(textAttribute);
-        }
+        boolean isTextSuggestionSelected =
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.CINNAMON_BUN
+                        && textAttribute != null
+                        && textAttribute.isTextSuggestionSelected();
         if (DEBUG_LOGS) {
             Log.i(
                     TAG,
@@ -368,13 +354,12 @@ class ThreadedInputConnection extends BaseInputConnection implements ChromiumBas
             final boolean isTextSuggestionSelected) {
         PostTask.postTask(
                 TaskTraits.UI_DEFAULT,
-                new Runnable() {
-                    @Override
-                    public void run() {
+                () ->
                         updateComposingTextOnUiThread(
-                                text, newCursorPosition, isPendingAccent, isTextSuggestionSelected);
-                    }
-                });
+                                text,
+                                newCursorPosition,
+                                isPendingAccent,
+                                isTextSuggestionSelected));
         return true;
     }
 
@@ -405,26 +390,16 @@ class ThreadedInputConnection extends BaseInputConnection implements ChromiumBas
             commitText("", 1);
             PostTask.postTask(
                     TaskTraits.UI_DEFAULT,
-                    new Runnable() {
-                        @Override
-                        public void run() {
+                    () ->
                             mImeAdapter.sendSyntheticKeyPress(
                                     KeyEvent.KEYCODE_ENTER,
-                                    KeyEvent.FLAG_SOFT_KEYBOARD | KeyEvent.FLAG_KEEP_TOUCH_MODE);
-                        }
-                    });
+                                    KeyEvent.FLAG_SOFT_KEYBOARD | KeyEvent.FLAG_KEEP_TOUCH_MODE));
             endBatchEdit();
             return true;
         }
 
         PostTask.postTask(
-                TaskTraits.UI_DEFAULT,
-                new Runnable() {
-                    @Override
-                    public void run() {
-                        commitTextOnUiThread(text, newCursorPosition);
-                    }
-                });
+                TaskTraits.UI_DEFAULT, () -> commitTextOnUiThread(text, newCursorPosition));
         return true;
     }
 
@@ -469,14 +444,7 @@ class ThreadedInputConnection extends BaseInputConnection implements ChromiumBas
     @Override
     public boolean performEditorAction(final int actionCode) {
         if (DEBUG_LOGS) Log.i(TAG, "performEditorAction [%d]", actionCode);
-        PostTask.postTask(
-                TaskTraits.UI_DEFAULT,
-                new Runnable() {
-                    @Override
-                    public void run() {
-                        mImeAdapter.performEditorAction(actionCode);
-                    }
-                });
+        PostTask.postTask(TaskTraits.UI_DEFAULT, () -> mImeAdapter.performEditorAction(actionCode));
         return true;
     }
 
@@ -486,14 +454,7 @@ class ThreadedInputConnection extends BaseInputConnection implements ChromiumBas
     @Override
     public boolean performContextMenuAction(final int id) {
         if (DEBUG_LOGS) Log.i(TAG, "performContextMenuAction [%d]", id);
-        PostTask.postTask(
-                TaskTraits.UI_DEFAULT,
-                new Runnable() {
-                    @Override
-                    public void run() {
-                        mImeAdapter.performContextMenuAction(id);
-                    }
-                });
+        PostTask.postTask(TaskTraits.UI_DEFAULT, () -> mImeAdapter.performContextMenuAction(id));
         return true;
     }
 
@@ -562,14 +523,11 @@ class ThreadedInputConnection extends BaseInputConnection implements ChromiumBas
         if (DEBUG_LOGS) Log.i(TAG, "deleteSurroundingText [%d %d]", beforeLength, afterLength);
         PostTask.postTask(
                 TaskTraits.UI_DEFAULT,
-                new Runnable() {
-                    @Override
-                    public void run() {
-                        if (mPendingAccent != 0) {
-                            finishComposingTextOnUiThread();
-                        }
-                        mImeAdapter.deleteSurroundingText(beforeLength, afterLength);
+                () -> {
+                    if (mPendingAccent != 0) {
+                        finishComposingTextOnUiThread();
                     }
+                    mImeAdapter.deleteSurroundingText(beforeLength, afterLength);
                 });
         return true;
     }
@@ -585,14 +543,11 @@ class ThreadedInputConnection extends BaseInputConnection implements ChromiumBas
         }
         PostTask.postTask(
                 TaskTraits.UI_DEFAULT,
-                new Runnable() {
-                    @Override
-                    public void run() {
-                        if (mPendingAccent != 0) {
-                            finishComposingTextOnUiThread();
-                        }
-                        mImeAdapter.deleteSurroundingTextInCodePoints(beforeLength, afterLength);
+                () -> {
+                    if (mPendingAccent != 0) {
+                        finishComposingTextOnUiThread();
                     }
+                    mImeAdapter.deleteSurroundingTextInCodePoints(beforeLength, afterLength);
                 });
         return true;
     }
@@ -605,12 +560,9 @@ class ThreadedInputConnection extends BaseInputConnection implements ChromiumBas
         if (DEBUG_LOGS) Log.i(TAG, "sendKeyEvent [%d %d]", event.getAction(), event.getKeyCode());
         PostTask.postTask(
                 TaskTraits.UI_DEFAULT,
-                new Runnable() {
-                    @Override
-                    public void run() {
-                        if (handleCombiningAccentOnUiThread(event)) return;
-                        mImeAdapter.sendKeyEvent(event);
-                    }
+                () -> {
+                    if (handleCombiningAccentOnUiThread(event)) return;
+                    mImeAdapter.sendKeyEvent(event);
                 });
         return true;
     }
@@ -701,13 +653,7 @@ class ThreadedInputConnection extends BaseInputConnection implements ChromiumBas
     public boolean setSelection(final int start, final int end) {
         if (DEBUG_LOGS) Log.i(TAG, "setSelection [%d %d]", start, end);
         PostTask.postTask(
-                TaskTraits.UI_DEFAULT,
-                new Runnable() {
-                    @Override
-                    public void run() {
-                        mImeAdapter.setEditableSelectionOffsets(start, end);
-                    }
-                });
+                TaskTraits.UI_DEFAULT, () -> mImeAdapter.setEditableSelectionOffsets(start, end));
         return true;
     }
 
@@ -717,14 +663,7 @@ class ThreadedInputConnection extends BaseInputConnection implements ChromiumBas
     @Override
     public boolean setComposingRegion(final int start, final int end) {
         if (DEBUG_LOGS) Log.i(TAG, "setComposingRegion [%d %d]", start, end);
-        PostTask.postTask(
-                TaskTraits.UI_DEFAULT,
-                new Runnable() {
-                    @Override
-                    public void run() {
-                        mImeAdapter.setComposingRegion(start, end);
-                    }
-                });
+        PostTask.postTask(TaskTraits.UI_DEFAULT, () -> mImeAdapter.setComposingRegion(start, end));
         return true;
     }
 
@@ -818,7 +757,9 @@ class ThreadedInputConnection extends BaseInputConnection implements ChromiumBas
                     "commitCorrection [%s]",
                     ImeUtils.getCorrectionInfoDebugString(correctionInfo));
         }
-        if (ContentFeatureMap.isEnabled(ContentFeatures.ANDROID_PK_AUTOCORRECT_UNDERLINE)) {
+        if (ContentFeatureMap.isEnabled(ContentFeatures.ANDROID_PK_AUTOCORRECT_UNDERLINE)
+                || ContentFeatureMap.isEnabled(
+                        ContentFeatures.ANDROID_PK_AUTOCORRECT_UNDERLINE_V2)) {
             PostTask.postTask(
                     TaskTraits.UI_DEFAULT, () -> mImeAdapter.commitCorrection(correctionInfo));
             return true;
@@ -854,13 +795,7 @@ class ThreadedInputConnection extends BaseInputConnection implements ChromiumBas
     public boolean performPrivateCommand(String action, Bundle data) {
         if (DEBUG_LOGS) Log.i(TAG, "performPrivateCommand [%s]", action);
         PostTask.postTask(
-                TaskTraits.UI_DEFAULT,
-                new Runnable() {
-                    @Override
-                    public void run() {
-                        mImeAdapter.performPrivateCommand(action, data);
-                    }
-                });
+                TaskTraits.UI_DEFAULT, () -> mImeAdapter.performPrivateCommand(action, data));
         return true;
     }
 
@@ -871,12 +806,37 @@ class ThreadedInputConnection extends BaseInputConnection implements ChromiumBas
     public boolean requestCursorUpdates(final int cursorUpdateMode) {
         if (DEBUG_LOGS) Log.i(TAG, "requestCursorUpdates [%x]", cursorUpdateMode);
         PostTask.postTask(
-                TaskTraits.UI_DEFAULT,
-                new Runnable() {
-                    @Override
-                    public void run() {
-                        mImeAdapter.onRequestCursorUpdates(cursorUpdateMode);
-                    }
+                TaskTraits.UI_DEFAULT, () -> mImeAdapter.onRequestCursorUpdates(cursorUpdateMode));
+        return true;
+    }
+
+    @Override
+    @RequiresApi(Build.VERSION_CODES.UPSIDE_DOWN_CAKE)
+    public boolean previewHandwritingGesture(
+            PreviewableHandwritingGesture gesture, @Nullable CancellationSignal signal) {
+        if (!ContentFeatureMap.isEnabled(ContentFeatures.PREVIEW_HANDWRITING_GESTURE)) {
+            return false;
+        }
+        StylusWritingGestureData gestureData = StylusGestureConverter.previewGestureData(gesture);
+        if (gestureData == null) {
+            return false;
+        }
+        if (signal != null) {
+            signal.setOnCancelListener(
+                    () -> {
+                        // Post to the UI thread to interact with mImeAdapter
+                        PostTask.postTask(
+                                TaskTraits.UI_USER_BLOCKING,
+                                () -> {
+                                    mImeAdapter.cancelPreviewGesture();
+                                });
+                    });
+        }
+        // Callback should be run on the UI thread.
+        PostTask.postTask(
+                TaskTraits.UI_USER_BLOCKING,
+                () -> {
+                    mImeAdapter.previewGesture(gestureData);
                 });
         return true;
     }
@@ -915,6 +875,11 @@ class ThreadedInputConnection extends BaseInputConnection implements ChromiumBas
             return false;
         }
 
+        final GlobalRenderFrameHostId targetFrameId = mTargetFrameId;
+        if (targetFrameId == null) {
+            return false;
+        }
+
         final String mimeType = inputContentInfo.getDescription().getMimeType(0);
 
         if (!new MimeTypeFilter(
@@ -945,7 +910,7 @@ class ThreadedInputConnection extends BaseInputConnection implements ChromiumBas
                         PostTask.postTask(
                                 TaskTraits.UI_DEFAULT,
                                 () -> {
-                                    mImeAdapter.commitContent(bytes, extension);
+                                    mImeAdapter.commitContent(targetFrameId, bytes, extension);
                                 });
                     } catch (Exception e) {
                         Log.e(TAG, "Failed to commit rich content.", e);

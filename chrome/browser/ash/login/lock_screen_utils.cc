@@ -7,18 +7,16 @@
 #include <algorithm>
 
 #include "ash/constants/ash_constants.h"
+#include "ash/constants/ash_login_pref_names.h"
 #include "ash/constants/ash_pref_names.h"
 #include "base/time/time.h"
-#include "chrome/browser/ash/login/login_pref_names.h"
-#include "chrome/browser/ash/profiles/profile_helper.h"
-#include "chrome/browser/browser_process.h"
-#include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/ash/input_method/ime_controller_client_impl.h"
-#include "chrome/common/pref_names.h"
 #include "chromeos/ash/components/settings/cros_settings.h"
 #include "components/account_id/account_id.h"
 #include "components/prefs/scoped_user_pref_update.h"
 #include "components/user_manager/known_user.h"
+#include "components/user_manager/user.h"
+#include "components/user_manager/user_manager.h"
 #include "ui/base/ime/ash/ime_keyboard.h"
 
 namespace ash::lock_screen_utils {
@@ -51,12 +49,14 @@ bool SetUserInputMethodImpl(
 
 }  // namespace
 
-void SetUserInputMethod(const AccountId& account_id,
+void SetUserInputMethod(PrefService& local_state,
+                        const AccountId& account_id,
                         input_method::InputMethodManager::State* ime_state,
                         bool honor_device_policy) {
   bool succeed = false;
 
-  const std::string input_method_id = GetUserLastInputMethodId(account_id);
+  const std::string input_method_id =
+      GetUserLastInputMethodId(local_state, account_id);
 
   if (honor_device_policy)
     EnforceDevicePolicyInputMethods(input_method_id);
@@ -75,21 +75,23 @@ void SetUserInputMethod(const AccountId& account_id,
   }
 }
 
-std::string GetUserLastInputMethodId(const AccountId& account_id) {
+std::string GetUserLastInputMethodId(PrefService& local_state,
+                                     const AccountId& account_id) {
   if (!account_id.is_valid())
     return std::string();
-  user_manager::KnownUser known_user(g_browser_process->local_state());
+  user_manager::KnownUser known_user(&local_state);
   if (const std::string* input_method_id =
           known_user.GetUserLastInputMethodId(account_id)) {
     return *input_method_id;
   }
 
   // Try profile prefs. For the ephemeral case known_user does not persist the
-  // data.
-  Profile* profile = ProfileHelper::Get()->GetProfileByAccountId(account_id);
-  if (profile && profile->GetPrefs()) {
+  // data. The prefs are null until the user's Profile has been created.
+  const user_manager::User* const user =
+      user_manager::UserManager::Get()->FindUser(account_id);
+  if (user && user->GetProfilePrefs()) {
     std::string input_method_id =
-        profile->GetPrefs()->GetString(prefs::kLastLoginInputMethod);
+        user->GetProfilePrefs()->GetString(prefs::kLastLoginInputMethod);
     if (!input_method_id.empty())
       return input_method_id;
   }
@@ -138,8 +140,9 @@ void StopEnforcingPolicyInputMethods() {
   imm_state->SetInputMethodLoginDefault(false /* is_in_oobe_context */);
 }
 
-void SetKeyboardSettings(const AccountId& account_id) {
-  user_manager::KnownUser known_user(g_browser_process->local_state());
+void SetKeyboardSettings(PrefService& local_state,
+                         const AccountId& account_id) {
+  user_manager::KnownUser known_user(&local_state);
   if (std::optional<bool> auto_repeat_enabled =
           known_user.FindBoolPath(account_id, prefs::kXkbAutoRepeatEnabled);
       auto_repeat_enabled.has_value()) {

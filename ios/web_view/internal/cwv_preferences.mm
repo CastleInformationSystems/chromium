@@ -16,6 +16,8 @@
 
 @implementation CWVPreferences {
   PrefService* _prefService;
+  // In-memory only.
+  BOOL _triggerNonFatalCheck;
 }
 
 - (instancetype)initWithPrefService:(PrefService*)prefService {
@@ -65,22 +67,6 @@
   return ios_web_view::IsAutofillAddressSyncEnabled(_prefService);
 }
 
-- (void)setUseImageFetcherEnabled:(BOOL)enabled {
-  ios_web_view::SetUseImageFetcherEnabled(_prefService, enabled);
-}
-
-- (BOOL)isUseImageFetcherEnabled {
-  return ios_web_view::IsUseImageFetcherEnabled(_prefService);
-}
-
-- (void)setUseCardCustomImageEnabled:(BOOL)enabled {
-  ios_web_view::SetUseCardCustomImageEnabled(_prefService, enabled);
-}
-
-- (BOOL)isUseCardCustomImageEnabled {
-  return ios_web_view::IsUseCardCustomImagerEnabled(_prefService);
-}
-
 - (void)setPasswordAffiliationEnabled:(BOOL)enabled {
   ios_web_view::SetPasswordAffiliationEnabled(_prefService, enabled);
 }
@@ -109,6 +95,14 @@
       password_manager::prefs::kPasswordLeakDetectionEnabled);
 }
 
+- (void)setPasswordManagerSafeLifecycleEnabled:(BOOL)enabled {
+  // No-op: see the deprecation note in the header.
+}
+
+- (BOOL)isPasswordManagerSafeLifecycleEnabled {
+  return YES;
+}
+
 - (void)setSafeBrowsingEnabled:(BOOL)enabled {
   safe_browsing::SetSafeBrowsingState(
       _prefService,
@@ -129,12 +123,32 @@
   return ios_web_view::IsAutofillVCNUsageEnabled(_prefService);
 }
 
-- (void)setRiskBasedAuthenticationEnabled:(BOOL)enabled {
-  ios_web_view::SetRiskBasedAuthenticationEnabled(_prefService, enabled);
+- (void)setAutofillSafeLifecycleEnabled:(BOOL)enabled {
+  // No-op: see the deprecation note in the header.
 }
 
-- (BOOL)isRiskBasedAuthenticationEnabled {
-  return ios_web_view::IsRiskBasedAuthenticationEnabled(_prefService);
+- (BOOL)isAutofillSafeLifecycleEnabled {
+  return YES;
+}
+
+- (void)setAutofillScopedFormActivityEnabled:(BOOL)enabled {
+  ios_web_view::SetAutofillScopedFormActivityEnabled(_prefService, enabled);
+}
+
+- (BOOL)isAutofillScopedFormActivityEnabled {
+  return ios_web_view::IsAutofillScopedFormActivityEnabled(_prefService);
+}
+
+- (void)setTriggerNonFatalCheck:(BOOL)enabled {
+  // TODO(crbug.com/503005390): Remove after release integration testing in
+  // stable.
+  _triggerNonFatalCheck = enabled;
+}
+
+- (BOOL)isTriggerNonFatalCheckEnabled {
+  // TODO(crbug.com/503005390): Remove after release integration testing in
+  // stable.
+  return _triggerNonFatalCheck;
 }
 
 - (void)commitPendingWrite:(void (^)(void))completionHandler {
@@ -143,6 +157,10 @@
       completionHandler();
     }
   }));
+}
+
+- (void)shutDown {
+  _prefService = nullptr;
 }
 
 @end

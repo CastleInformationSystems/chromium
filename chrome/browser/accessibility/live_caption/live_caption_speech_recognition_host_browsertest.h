@@ -6,14 +6,15 @@
 #define CHROME_BROWSER_ACCESSIBILITY_LIVE_CAPTION_LIVE_CAPTION_SPEECH_RECOGNITION_HOST_BROWSERTEST_H_
 
 #include <string>
+#include <string_view>
+#include <utility>
 #include <vector>
 
 #include "chrome/browser/accessibility/live_caption/live_caption_controller_factory.h"
 #include "chrome/browser/accessibility/live_caption/live_caption_speech_recognition_host.h"
 #include "chrome/browser/accessibility/live_caption/live_caption_test_util.h"
-#include "chrome/browser/accessibility/live_translate_controller_factory.h"
+#include "chrome/browser/accessibility/live_caption/live_translate_controller_factory.h"
 #include "chrome/browser/profiles/profile.h"
-#include "chrome/browser/ui/browser.h"
 #include "chrome/test/base/in_process_browser_test.h"
 #include "chrome/test/base/ui_test_utils.h"
 #include "components/live_caption/caption_bubble_controller.h"
@@ -44,8 +45,14 @@ class MockLiveTranslateController : public LiveTranslateController {
   // Returns a collection of strings passed into `GetTranslation()`.
   std::vector<std::string> GetTranslationRequests();
 
+  void SetDeferCallbacks(bool defer) { defer_callbacks_ = defer; }
+  void CompletePendingTranslations();
+
  private:
   std::vector<std::string> translation_requests_;
+  bool defer_callbacks_ = false;
+  std::vector<std::pair<std::string, TranslateEventCallback>>
+      pending_callbacks_;
 };
 
 class LiveCaptionSpeechRecognitionHostTest : public LiveCaptionBrowserTest {
@@ -76,9 +83,13 @@ class LiveCaptionSpeechRecognitionHostTest : public LiveCaptionBrowserTest {
       const media::mojom::ConfidenceLevel confidence_level,
       const media::mojom::AsrSwitchResult asr_switch_result);
   void OnSpeechRecognitionError(content::RenderFrameHost* frame_host);
+  void OnSpeechRecognitionStopped(content::RenderFrameHost* frame_host);
   bool HasBubbleController();
   void ExpectIsWidgetVisible(bool visible);
+  void ExpectBubbleLabelTextEquals(std::string_view text);
   std::vector<std::string> GetTranslationRequests();
+  void SetDeferTranslationCallbacks(bool defer);
+  void CompletePendingTranslations();
 
  private:
   void DispatchTranscriptionCallback(bool expected_success, bool success);

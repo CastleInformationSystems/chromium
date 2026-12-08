@@ -19,15 +19,12 @@ class NigoriKey;
 
 namespace syncer {
 
-class CryptographerImpl;
-
-// Wrapper of CryptographerImpl, which contains only keystore keys and uses the
-// last one as the default encryption key.
+// Manages keystore keys and provides operations to encrypt and decrypt the
+// keystore decryptor token using the last keystore key.
 class KeystoreKeysCryptographer {
  public:
-  // Factory methods.
+  // Factory methods. Never return null.
   static std::unique_ptr<KeystoreKeysCryptographer> CreateEmpty();
-  // Returns null if crypto error occurs.
   static std::unique_ptr<KeystoreKeysCryptographer> FromKeystoreKeys(
       const std::vector<std::string>& keystore_keys);
 
@@ -41,17 +38,13 @@ class KeystoreKeysCryptographer {
     return keystore_keys_;
   }
 
-  // Returns name of Nigori key derived from last keystore key if !IsEmpty()
-  // and empty string otherwise.
-  std::string GetLastKeystoreKeyName() const;
-
   bool IsEmpty() const;
 
   std::unique_ptr<KeystoreKeysCryptographer> Clone() const;
 
-  // Returns CryptographerImpl, which contains all keystore keys and uses the
-  // last one as the default encryption key.
-  std::unique_ptr<CryptographerImpl> ToCryptographerImpl() const;
+  // Returns the key name of the last keystore key, or an empty string if
+  // `IsEmpty()` is true.
+  const std::string& GetLastKeystoreKeyName() const;
 
   // Encrypts `keystore_decryptor_key` into `keystore_decryptor_token`.
   // `keystore_decryptor_token` must be not null. Returns false if there is no

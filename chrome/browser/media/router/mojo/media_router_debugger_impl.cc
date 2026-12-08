@@ -6,6 +6,7 @@
 
 #include <utility>
 
+#include "base/logging.h"
 #include "base/task/bind_post_task.h"
 #include "base/task/sequenced_task_runner.h"
 #include "chrome/browser/media/router/discovery/access_code/access_code_cast_feature.h"
@@ -39,7 +40,7 @@ MediaRouterDebuggerImpl::~MediaRouterDebuggerImpl() {
 // static.
 MediaRouterDebugger* MediaRouterDebuggerImpl::GetForFrameTreeNode(
     content::FrameTreeNodeId frame_tree_node_id) {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M161);
   auto* web_contents =
       content::WebContents::FromFrameTreeNodeId(frame_tree_node_id);
   if (!web_contents) {

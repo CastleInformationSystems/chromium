@@ -5,13 +5,14 @@
 #ifndef CHROME_UPDATER_AUTO_RUN_ON_OS_UPGRADE_TASK_H_
 #define CHROME_UPDATER_AUTO_RUN_ON_OS_UPGRADE_TASK_H_
 
+#include <stddef.h>
+
 #include <string>
 #include <vector>
 
 #include "base/functional/callback_forward.h"
 #include "base/gtest_prod_util.h"
 #include "base/memory/ref_counted.h"
-#include "base/memory/scoped_refptr.h"
 #include "base/sequence_checker.h"
 #include "chrome/updater/updater_scope.h"
 

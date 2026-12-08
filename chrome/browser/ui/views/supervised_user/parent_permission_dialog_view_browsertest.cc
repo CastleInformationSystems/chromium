@@ -31,10 +31,11 @@
 #include "chrome/browser/supervised_user/supervised_user_extensions_metrics_recorder.h"
 #include "chrome/browser/supervised_user/supervised_user_service_factory.h"
 #include "chrome/browser/supervised_user/supervised_user_test_util.h"
-#include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_element_identifiers.h"
 #include "chrome/browser/ui/browser_window.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/supervised_user/parent_permission_dialog.h"
+#include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/test/test_browser_dialog.h"
 #include "chrome/test/base/mixin_based_in_process_browser_test.h"
 #include "chrome/test/base/ui_test_utils.h"
@@ -105,11 +106,11 @@ class ParentPermissionDialogViewHarness
   // T is either std::u16string for regular dialogs, or const
   // extensions::Extension*  for extension dialogs.
   template <typename T>
-  void ShowUi(T dialog_input, Browser* browser) {
+  void ShowUi(T dialog_input, BrowserWindowInterface* browser) {
     gfx::ImageSkia icon = gfx::ImageSkia::CreateFrom1xBitmap(
         *gfx::Image(extensions::util::GetDefaultExtensionIcon()).ToSkBitmap());
     content::WebContents* contents =
-        browser->tab_strip_model()->GetActiveWebContents();
+        browser->GetTabStripModel()->GetActiveWebContents();
 
     dialog_ = CreatePermissionDialog(
         dialog_input, browser, contents, icon,
@@ -133,7 +134,7 @@ class ParentPermissionDialogViewHarness
   template <typename T>
   std::unique_ptr<ParentPermissionDialog> CreatePermissionDialog(
       T dialog_input,
-      Browser* browser,
+      BrowserWindowInterface* browser,
       content::WebContents* contents,
       gfx::ImageSkia icon,
       ParentPermissionDialog::DoneCallback done_callback);
@@ -141,24 +142,24 @@ class ParentPermissionDialogViewHarness
   template <>
   std::unique_ptr<ParentPermissionDialog> CreatePermissionDialog(
       std::u16string dialog_input,
-      Browser* browser,
+      BrowserWindowInterface* browser,
       content::WebContents* contents,
       gfx::ImageSkia icon,
       ParentPermissionDialog::DoneCallback done_callback) {
     return ParentPermissionDialog::CreateParentPermissionDialog(
-        browser->profile(), contents->GetTopLevelNativeWindow(), icon,
+        browser->GetProfile(), contents->GetTopLevelNativeWindow(), icon,
         dialog_input, std::move(done_callback));
   }
 
   template <>
   std::unique_ptr<ParentPermissionDialog> CreatePermissionDialog(
       const extensions::Extension* dialog_input,
-      Browser* browser,
+      BrowserWindowInterface* browser,
       content::WebContents* contents,
       gfx::ImageSkia icon,
       ParentPermissionDialog::DoneCallback done_callback) {
     return ParentPermissionDialog::CreateParentPermissionDialogForExtension(
-        browser->profile(), contents->GetTopLevelNativeWindow(), icon,
+        browser->GetProfile(), contents->GetTopLevelNativeWindow(), icon,
         dialog_input, std::move(done_callback));
   }
 
@@ -200,12 +201,9 @@ class ParentPermissionDialogViewHarness
 // internal logic that orchestrates the parental permission process.
 class ParentPermissionDialogViewTest
     : public SupportsTestDialog<
-          InteractiveBrowserTestMixin<MixinBasedInProcessBrowserTest>>,
-      public base::test::WithFeatureOverride {
+          InteractiveBrowserTestMixin<MixinBasedInProcessBrowserTest>> {
  protected:
-  ParentPermissionDialogViewTest()
-      : base::test::WithFeatureOverride(
-            syncer::kReplaceSyncPromosWithSignInPromos) {}
+  ParentPermissionDialogViewTest() = default;
 
   void ShowUi(const std::string& name) override {
     if (name == "LongNameExtension") {
@@ -232,11 +230,11 @@ class ParentPermissionDialogViewTest
 
     supervised_user_test_util::
         SetSupervisedUserExtensionsMayRequestPermissionsPref(
-            browser()->profile(), /*enabled=*/true);
+            browser()->GetProfile(), /*enabled=*/true);
 
     supervised_user_extensions_delegate_ =
         std::make_unique<extensions::SupervisedUserExtensionsDelegateImpl>(
-            browser()->profile());
+            browser()->GetProfile());
 
     test_extension_ = AddAndDisableExtensionWithName("test extension");
   }
@@ -251,11 +249,11 @@ class ParentPermissionDialogViewTest
   }
 
   extensions::ExtensionRegistrar* extension_registrar() {
-    return extensions::ExtensionRegistrar::Get(browser()->profile());
+    return extensions::ExtensionRegistrar::Get(browser()->GetProfile());
   }
 
   extensions::ExtensionService* extension_service() {
-    return extensions::ExtensionSystem::Get(browser()->profile())
+    return extensions::ExtensionSystem::Get(browser()->GetProfile())
         ->extension_service();
   }
 
@@ -296,8 +294,7 @@ class ParentPermissionDialogViewTest
       mixin_host_,
       this,
       embedded_test_server(),
-      {.consent_level = IsParamFeatureEnabled() ? signin::ConsentLevel::kSignin
-                                                : signin::ConsentLevel::kSync,
+      {.consent_level = signin::ConsentLevel::kSignin,
        .sign_in_mode =
            content::IsPreTest()
                ? supervised_user::SupervisionMixin::SignInMode::kRegular
@@ -324,22 +321,22 @@ class ParentPermissionDialogViewTest
 
 // Tests that a plain dialog widget is shown using the TestBrowserUi
 // infrastructure.
-IN_PROC_BROWSER_TEST_P(ParentPermissionDialogViewTest, InvokeUi_default) {
+IN_PROC_BROWSER_TEST_F(ParentPermissionDialogViewTest, InvokeUi_default) {
   ShowAndVerifyUi();
 }
 
 // Tests that a plain dialog widget is shown using the TestBrowserUi
 // infrastructure.
-IN_PROC_BROWSER_TEST_P(ParentPermissionDialogViewTest, InvokeUi_extension) {
+IN_PROC_BROWSER_TEST_F(ParentPermissionDialogViewTest, InvokeUi_extension) {
   ShowAndVerifyUi();
 }
 
-IN_PROC_BROWSER_TEST_P(ParentPermissionDialogViewTest,
+IN_PROC_BROWSER_TEST_F(ParentPermissionDialogViewTest,
                        InvokeUi_LongNameExtension) {
   ShowAndVerifyUi();
 }
 
-IN_PROC_BROWSER_TEST_P(ParentPermissionDialogViewTest,
+IN_PROC_BROWSER_TEST_F(ParentPermissionDialogViewTest,
                        PermissionReceived_default) {
   RunTestSequence(InAnyContext(
       ShowDialog(),
@@ -350,9 +347,7 @@ IN_PROC_BROWSER_TEST_P(ParentPermissionDialogViewTest,
                   ParentPermissionDialog::Result::kParentPermissionReceived)));
 }
 
-INSTANTIATE_FEATURE_OVERRIDE_TEST_SUITE(ParentPermissionDialogViewTest);
-
-IN_PROC_BROWSER_TEST_P(ParentPermissionDialogViewTest,
+IN_PROC_BROWSER_TEST_F(ParentPermissionDialogViewTest,
                        PermissionFailedInvalidPassword_default) {
   supervision_mixin_.SetNextReAuthStatus(
       GaiaAuthConsumer::ReAuthProofTokenStatus::kInvalidGrant);
@@ -373,7 +368,7 @@ IN_PROC_BROWSER_TEST_P(ParentPermissionDialogViewTest,
               ParentPermissionDialog::Result::kParentPermissionFailed))));
 }
 
-IN_PROC_BROWSER_TEST_P(ParentPermissionDialogViewTest,
+IN_PROC_BROWSER_TEST_F(ParentPermissionDialogViewTest,
                        PermissionDialogCanceled_default) {
   RunTestSequence(InAnyContext(
       ShowDialog(),
@@ -384,7 +379,7 @@ IN_PROC_BROWSER_TEST_P(ParentPermissionDialogViewTest,
                   ParentPermissionDialog::Result::kParentPermissionCanceled)));
 }
 
-IN_PROC_BROWSER_TEST_P(ParentPermissionDialogViewTest,
+IN_PROC_BROWSER_TEST_F(ParentPermissionDialogViewTest,
                        PermissionReceived_extension) {
   // Provide an extension dialog entry point to test the recorded histograms.
   supervision_mixin_.SetNextReAuthStatus(
@@ -422,7 +417,7 @@ IN_PROC_BROWSER_TEST_P(ParentPermissionDialogViewTest,
           ActionStatus::kWasPerformed)));
 }
 
-IN_PROC_BROWSER_TEST_P(ParentPermissionDialogViewTest,
+IN_PROC_BROWSER_TEST_F(ParentPermissionDialogViewTest,
                        PermissionFailedInvalidPassword_extension) {
   // Provide an extension dialog entry point to test the recorded histograms.
   supervision_mixin_.SetNextReAuthStatus(
@@ -468,7 +463,7 @@ IN_PROC_BROWSER_TEST_P(ParentPermissionDialogViewTest,
               ActionStatus::kWasPerformed))));
 }
 
-IN_PROC_BROWSER_TEST_P(ParentPermissionDialogViewTest,
+IN_PROC_BROWSER_TEST_F(ParentPermissionDialogViewTest,
                        PermissionFailedInvalidPasswordWithRepromt_extension) {
   harness_.SetRepromptAfterIncorrectCredential(true);
   supervision_mixin_.SetNextReAuthStatus(
@@ -502,7 +497,7 @@ IN_PROC_BROWSER_TEST_P(ParentPermissionDialogViewTest,
                                 0)));
 }
 
-IN_PROC_BROWSER_TEST_P(ParentPermissionDialogViewTest,
+IN_PROC_BROWSER_TEST_F(ParentPermissionDialogViewTest,
                        PermissionDialogCanceled_extension) {
   RunTestSequence(InAnyContext(
       ShowDialog(),
@@ -542,9 +537,7 @@ IN_PROC_BROWSER_TEST_P(ParentPermissionDialogViewTest,
 class ParentPermissionInputSectionLabelTest
     : public ParentPermissionDialogViewTest {};
 
-INSTANTIATE_FEATURE_OVERRIDE_TEST_SUITE(ParentPermissionInputSectionLabelTest);
-
-IN_PROC_BROWSER_TEST_P(ParentPermissionInputSectionLabelTest,
+IN_PROC_BROWSER_TEST_F(ParentPermissionInputSectionLabelTest,
                        PermissionReceived_extension) {
   supervision_mixin_.SetNextReAuthStatus(
       GaiaAuthConsumer::ReAuthProofTokenStatus::kSuccess);
@@ -564,7 +557,7 @@ IN_PROC_BROWSER_TEST_P(ParentPermissionInputSectionLabelTest,
                    EnsureNotPresent(non_present_parent_label_id)));
 }
 
-IN_PROC_BROWSER_TEST_P(ParentPermissionInputSectionLabelTest,
+IN_PROC_BROWSER_TEST_F(ParentPermissionInputSectionLabelTest,
                        PermissionReceived_default) {
   supervision_mixin_.SetNextReAuthStatus(
       GaiaAuthConsumer::ReAuthProofTokenStatus::kSuccess);

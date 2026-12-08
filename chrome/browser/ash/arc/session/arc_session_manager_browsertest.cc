@@ -27,11 +27,9 @@
 #include "chrome/browser/ash/certificate_provider/certificate_provider_service_factory.h"
 #include "chrome/browser/ash/policy/test_support/embedded_policy_test_server_mixin.h"
 #include "chrome/browser/ash/test/regular_logged_in_browser_test_mixin.h"
-#include "chrome/browser/browser_process.h"
 #include "chrome/browser/policy/profile_policy_connector.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/signin/identity_test_environment_profile_adaptor.h"
-#include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_window.h"
 #include "chrome/test/base/in_process_browser_test.h"
 #include "chrome/test/base/testing_profile.h"
@@ -176,7 +174,7 @@ class ArcSessionManagerTest : public MixinBasedInProcessBrowserTest {
     base::RunLoop().RunUntilIdle();
   }
 
-  Profile* profile() { return browser()->profile(); }
+  Profile* profile() { return browser()->GetProfile(); }
 
   signin::IdentityTestEnvironment* identity_test_env() {
     return identity_test_environment_adaptor_->identity_test_env();
@@ -261,7 +259,7 @@ IN_PROC_BROWSER_TEST_P(ArcSessionManagerLockedFullscreenWithMuteAudioTest,
 
   // ARC should remain enabled when entering fullscreen mode. This is because
   // we attempt to mute ARC VM audio instead.
-  ash::PinWindow(browser()->window()->GetNativeWindow(), /*trusted=*/true);
+  ash::PinWindow(browser()->GetWindow()->GetNativeWindow(), /*trusted=*/true);
   content::RunAllTasksUntilIdle();
   ASSERT_EQ(ArcSessionManager::State::ACTIVE,
             ArcSessionManager::Get()->state());
@@ -270,7 +268,7 @@ IN_PROC_BROWSER_TEST_P(ArcSessionManagerLockedFullscreenWithMuteAudioTest,
                                       IsMuteArcVMAudioSuccess(), 1);
 
   // ARC should remain enabled once we exit locked fullscreen mode.
-  ash::UnpinWindow(browser()->window()->GetNativeWindow());
+  ash::UnpinWindow(browser()->GetWindow()->GetNativeWindow());
   content::RunAllTasksUntilIdle();
   EXPECT_EQ(ArcSessionManager::State::ACTIVE,
             ArcSessionManager::Get()->state());

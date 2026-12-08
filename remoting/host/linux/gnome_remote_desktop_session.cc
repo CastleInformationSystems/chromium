@@ -20,12 +20,16 @@
 #include "base/task/sequenced_task_runner.h"
 #include "base/types/expected.h"
 #include "remoting/base/branding.h"
-#include "remoting/base/file_path_util_linux.h"
+#include "remoting/base/fqdn.h"
 #include "remoting/base/logging.h"
 #include "remoting/host/base/switches.h"
 #include "remoting/host/linux/dbus_interfaces/org_gnome_Mutter_RemoteDesktop.h"
 #include "remoting/host/linux/dbus_interfaces/org_gnome_Mutter_ScreenCast.h"
+#include "remoting/host/linux/ei_input_injector.h"
+#include "remoting/host/linux/ei_keyboard_layout_monitor.h"
 #include "remoting/host/linux/gnome_desktop_display_info_monitor.h"
+#include "remoting/host/linux/screen_saver_inhibitor.h"
+#include "remoting/host/linux/systemd_utils.h"
 #include "remoting/proto/control.pb.h"
 
 namespace remoting {
@@ -46,20 +50,6 @@ constexpr ObjectPathCStr kScreenCastObjectPath = "/org/gnome/Mutter/ScreenCast";
 base::FilePath GetDisplayLayoutFilePath() {
   return (base::FilePath(
       GetConfigDir().Append(GetHostHash() + ".display_layout.pb")));
-}
-
-std::unique_ptr<protocol::VideoLayout> CreateDefaultLayout() {
-  auto default_layout = std::make_unique<protocol::VideoLayout>();
-  default_layout->set_pixel_type(
-      protocol::VideoLayout::PixelType::VideoLayout_PixelType_LOGICAL);
-  protocol::VideoTrackLayout* track = default_layout->add_video_track();
-  track->set_position_x(0);
-  track->set_position_y(0);
-  track->set_width(1280);
-  track->set_height(960);
-  track->set_x_dpi(96);
-  track->set_y_dpi(96);
-  return default_layout;
 }
 
 }  // namespace
@@ -169,12 +159,7 @@ void GnomeRemoteDesktopSession::OnConnectionCreated(
   const auto* command_line = base::CommandLine::ForCurrentProcess();
   if (command_line->GetSwitchValueASCII(kProcessTypeSwitchName) ==
       kProcessTypeDesktop) {
-    // For the multi-process Linux host, the desktop process is always run under
-    // a GDM remote display, so it is guaranteed to be headless.
-    // TODO: yuweih - This needs to be changed if we want to support custom
-    // sessions, or remoting the local session (if it becomes possible) in
-    // multi-process mode.
-    OnHeadlessDetection(/*is_headless=*/true);
+    OnHeadlessDetection(IsRunningInHeadlessSystemdSession());
     return;
   }
 
@@ -283,11 +268,17 @@ void GnomeRemoteDesktopSession::OnScreenCastSessionCreated(
 
 void GnomeRemoteDesktopSession::OnSessionStarted(std::tuple<>) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  ConnectToEIS(CheckResultAndContinue(&GnomeRemoteDesktopSession::OnEisFd,
+                                      "Failed to get EIS FD"));
+}
+
+void GnomeRemoteDesktopSession::ConnectToEIS(
+    GDBusConnectionRef::CallCallback<
+        std::pair<std::tuple<GDBusFdList::Handle>, GDBusFdList>> callback) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   connection_.Call<org_gnome_Mutter_RemoteDesktop_Session::ConnectToEIS>(
       kRemoteDesktopBusName, session_path_,
-      std::tuple(gvariant::EmptyArrayOf<"{sv}">()),
-      CheckResultAndContinue(&GnomeRemoteDesktopSession::OnEisFd,
-                             "Failed to get EIS FD"));
+      std::tuple(gvariant::EmptyArrayOf<"{sv}">()), std::move(callback));
 }
 
 void GnomeRemoteDesktopSession::OnEisFd(
@@ -304,18 +295,47 @@ void GnomeRemoteDesktopSession::OnEisFd(
   EiSenderSession::CreateWithFd(
       std::move(eis_fd),
       CheckResultAndContinue(&GnomeRemoteDesktopSession::OnEiSession,
-                             "Failed to create EI session"));
+                             "Failed to create EI session"),
+      base::BindOnce(&GnomeRemoteDesktopSession::OnEiSessionDisconnected,
+                     weak_ptr_factory_.GetWeakPtr()));
+}
+
+void GnomeRemoteDesktopSession::OnEiSessionDisconnected() {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  HOST_LOG << "EI session disconnected, attempting to reconnect...";
+  ConnectToEIS(base::BindOnce(
+      [](base::WeakPtr<GnomeRemoteDesktopSession> that,
+         base::expected<std::pair<std::tuple<GDBusFdList::Handle>, GDBusFdList>,
+                        Loggable> result) {
+        if (!that) {
+          return;
+        }
+        if (result.has_value()) {
+          that->OnEisFd(std::move(result).value());
+        } else {
+          // Reconnect failed. Since the session is unusable in this state,
+          // terminate the host process and hope that restarting it will
+          // fix the problem.
+          LOG(FATAL) << "Failed to reconnect to EI session: " << result.error();
+        }
+      },
+      weak_ptr_factory_.GetWeakPtr()));
 }
 
 void GnomeRemoteDesktopSession::OnEiSession(
     std::unique_ptr<EiSenderSession> ei_session) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  ei_session_ = std::move(ei_session);
 
-  display_config_subscription_ = display_config_monitor_.AddCallback(
-      base::BindRepeating(&GnomeRemoteDesktopSession::OnDisplayConfigReceived,
-                          weak_ptr_factory_.GetWeakPtr()),
-      /*call_with_current_config=*/true);
+  if (ei_session_) {
+    ei_session_->TransferStateTo(*ei_session);
+    ei_session_ = std::move(ei_session);
+  } else {
+    ei_session_ = std::move(ei_session);
+    display_config_subscription_ = display_config_monitor_.AddCallback(
+        base::BindRepeating(&GnomeRemoteDesktopSession::OnDisplayConfigReceived,
+                            weak_ptr_factory_.GetWeakPtr()),
+        /*call_with_current_config=*/true);
+  }
 }
 
 void GnomeRemoteDesktopSession::OnDisplayConfigReceived(
@@ -334,21 +354,42 @@ void GnomeRemoteDesktopSession::OnDisplayConfigReceived(
   // on a physical machine with physical monitors.
   // TODO: yuweih - see what to do for ME2ME on a physical machine.
   if (config.monitors.empty()) {
-    // Apply the default layout immediately to allow GNOME to initialize.
-    desktop_resizer_.SetVideoLayout(*CreateDefaultLayout());
-
-    // Block and queue up any further display changes (including those made by
-    // `persistent_display_layout_manager_`) for a short period to avoid a race
-    // condition in GNOME/Mutter during session startup.
-    // See: https://gitlab.gnome.org/GNOME/mutter/-/issues/4642
-    desktop_resizer_.BlockAndQueueDisplayChanges();
-    base::SequencedTaskRunner::GetCurrentDefault()->PostDelayedTask(
-        FROM_HERE,
-        base::BindOnce(&GnomeDesktopResizer::UnblockAndFlushDisplayChanges,
-                       desktop_resizer_.GetWeakPtr()),
-        base::Seconds(3));
-    persistent_display_layout_manager_.Start();
+    persistent_display_layout_manager_.Start(
+        base::BindOnce(&GnomeRemoteDesktopSession::OnPersistentLayoutLoaded,
+                       weak_ptr_factory_.GetWeakPtr()));
+  } else {
+    initialization_state_ = InitializationState::kInitialized;
+    init_callbacks_.Notify(base::ok());
+    DCHECK(init_callbacks_.empty());
   }
+
+  if (is_headless_) {
+    // If the session is headless, inhibit screen saver all the time so that
+    // users do not need to unlock when they reconnect CRD.
+    screen_saver_inhibitor_ = std::make_unique<ScreenSaverInhibitor>(
+        connection_, /*reason_for_inhibit=*/"Headless remote desktop session");
+  }
+}
+
+void GnomeRemoteDesktopSession::OnPersistentLayoutLoaded() {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+
+  // Block and queue up any further display changes for a short period to avoid
+  // a race condition in GNOME/Mutter during session startup.
+  // See: https://gitlab.gnome.org/GNOME/mutter/-/issues/4642
+  // This has been disabled because of http://crbug.com/487749302#comment12. The
+  // delay is not needed on the single-process host because we don't persist
+  // display layouts across session restarts, and on multi-process host, the
+  // problem doesn't seem to reproduce any more.
+  // TODO: crbug.com/487749302 - either remove this or change it back to 6
+  // seconds.
+  desktop_resizer_.BlockAndQueueDisplayChanges();
+  base::SequencedTaskRunner::GetCurrentDefault()->PostDelayedTask(
+      FROM_HERE,
+      base::BindOnce(&GnomeDesktopResizer::UnblockAndFlushDisplayChanges,
+                     desktop_resizer_.GetWeakPtr()),
+      base::Seconds(0));
+
   initialization_state_ = InitializationState::kInitialized;
   init_callbacks_.Notify(base::ok());
   DCHECK(init_callbacks_.empty());

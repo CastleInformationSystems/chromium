@@ -24,8 +24,6 @@ import static org.mockito.ArgumentMatchers.isA;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doNothing;
-import static org.mockito.Mockito.doReturn;
-import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.reset;
 import static org.mockito.Mockito.spy;
@@ -68,13 +66,16 @@ import org.mockito.Mock;
 import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
 import org.robolectric.Robolectric;
+import org.robolectric.shadows.ShadowLooper;
 
+import org.chromium.base.ContextUtils;
 import org.chromium.base.FeatureOverrides;
 import org.chromium.base.Token;
 import org.chromium.base.supplier.LazyOneshotSupplier;
 import org.chromium.base.supplier.MonotonicObservableSupplier;
 import org.chromium.base.supplier.ObservableSuppliers;
 import org.chromium.base.supplier.SettableMonotonicObservableSupplier;
+import org.chromium.base.supplier.SettableNullableObservableSupplier;
 import org.chromium.base.test.BaseRobolectricTestRunner;
 import org.chromium.base.test.RobolectricUtil;
 import org.chromium.base.test.util.Features.EnableFeatures;
@@ -88,15 +89,19 @@ import org.chromium.chrome.browser.data_sharing.DataSharingServiceFactory;
 import org.chromium.chrome.browser.data_sharing.DataSharingTabManager;
 import org.chromium.chrome.browser.data_sharing.ui.shared_image_tiles.SharedImageTilesCoordinator;
 import org.chromium.chrome.browser.feature_engagement.TrackerFactory;
+import org.chromium.chrome.browser.feedback.FeedbackPolicyManager;
 import org.chromium.chrome.browser.feedback.HelpAndFeedbackLauncher;
 import org.chromium.chrome.browser.feedback.HelpAndFeedbackLauncherFactory;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
+import org.chromium.chrome.browser.multiwindow.MultiInstanceOrchestrator;
+import org.chromium.chrome.browser.multiwindow.MultiInstanceOrchestratorFactory;
 import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.share.ShareDelegate;
 import org.chromium.chrome.browser.signin.services.IdentityServicesProvider;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tab.TabCreationState;
 import org.chromium.chrome.browser.tab.TabLaunchType;
+import org.chromium.chrome.browser.tab.TabRestoreEntryId;
 import org.chromium.chrome.browser.tab.TabSelectionType;
 import org.chromium.chrome.browser.tab_group_sync.TabGroupSyncFeatures;
 import org.chromium.chrome.browser.tab_group_sync.TabGroupSyncFeaturesJni;
@@ -105,12 +110,15 @@ import org.chromium.chrome.browser.tab_ui.RecyclerViewPosition;
 import org.chromium.chrome.browser.tabmodel.TabClosingSource;
 import org.chromium.chrome.browser.tabmodel.TabClosureParams;
 import org.chromium.chrome.browser.tabmodel.TabCreator;
-import org.chromium.chrome.browser.tabmodel.TabGroupModelFilter;
-import org.chromium.chrome.browser.tabmodel.TabGroupModelFilterObserver;
+import org.chromium.chrome.browser.tabmodel.TabGroupObserver;
+import org.chromium.chrome.browser.tabmodel.TabGroupTitleUtils;
+import org.chromium.chrome.browser.tabmodel.TabList;
 import org.chromium.chrome.browser.tabmodel.TabModel;
 import org.chromium.chrome.browser.tabmodel.TabModelObserver;
 import org.chromium.chrome.browser.tabmodel.TabRemover;
 import org.chromium.chrome.browser.tabmodel.TabUiUnitTestUtils;
+import org.chromium.chrome.browser.tabmodel.undo.UndoClosureSnapshot;
+import org.chromium.chrome.browser.tabmodel.undo.UndoClosureSnapshot.ClosedTab;
 import org.chromium.chrome.browser.tasks.tab_management.TabGridItemLongPressOrchestrator.CancelLongPressTabItemEventListener;
 import org.chromium.chrome.browser.tasks.tab_management.TabSwitcherMessageManager.MessageType;
 import org.chromium.chrome.browser.ui.messages.snackbar.Snackbar;
@@ -140,7 +148,7 @@ import org.chromium.components.data_sharing.SharedGroupTestHelper;
 import org.chromium.components.data_sharing.member_role.MemberRole;
 import org.chromium.components.feature_engagement.FeatureConstants;
 import org.chromium.components.feature_engagement.Tracker;
-import org.chromium.components.signin.base.CoreAccountInfo;
+import org.chromium.components.signin.base.AccountInfo;
 import org.chromium.components.signin.identitymanager.IdentityManager;
 import org.chromium.components.tab_group_sync.EitherId.EitherGroupId;
 import org.chromium.components.tab_group_sync.LocalTabGroupId;
@@ -155,11 +163,13 @@ import org.chromium.url.GURL;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Supplier;
 
 /** Tests for {@link TabGridDialogMediator}. */
-@SuppressWarnings({"ArraysAsListWithZeroOrOneArgument", "ResultOfMethodCallIgnored"})
+@SuppressWarnings("ArraysAsListWithZeroOrOneArgument")
 @RunWith(BaseRobolectricTestRunner.class)
 @EnableFeatures(ChromeFeatureList.DATA_SHARING)
 public class TabGridDialogMediatorUnitTest {
@@ -186,16 +196,12 @@ public class TabGridDialogMediatorUnitTest {
 
     @Mock private Profile mProfile;
     @Mock private TabGroupSyncFeatures.Natives mTabGroupSyncFeaturesJniMock;
-    @Mock private View mView;
     @Mock private TabGridDialogMediator.DialogController mDialogController;
     @Mock private TabCreator mTabCreator;
-    @Mock private TabSwitcherResetHandler mTabSwitcherResetHandler;
     @Mock private TabGridDialogMediator.AnimationSourceViewProvider mAnimationSourceViewProvider;
-    @Mock private TabGroupModelFilter mTabGroupModelFilter;
     @Mock private TabModel mTabModel;
     @Mock private TabRemover mTabRemover;
     @Mock private TabListEditorCoordinator.TabListEditorController mTabListEditorController;
-    @Mock private EditText mTitleTextView;
     @Mock private Editable mEditable;
     @Mock private SnackbarManager mSnackbarManager;
     @Mock private Supplier<RecyclerViewPosition> mRecyclerViewPositionSupplier;
@@ -215,13 +221,19 @@ public class TabGridDialogMediatorUnitTest {
     @Mock private BottomSheetController mBottomSheetController;
     @Mock private Tracker mTracker;
     @Mock private HelpAndFeedbackLauncher mHelpAndFeedbackLauncher;
+    @Mock private FeedbackPolicyManager mFeedbackPolicyManager;
     @Mock private Supplier<ShareDelegate> mShareDelegateSupplier;
     @Mock private BookmarkModel mBookmarkModel;
-    @Mock private View mCardView;
     @Mock private TabGridContextMenuCoordinator mTabGridContextMenuCoordinator;
+    @Mock private MultiInstanceOrchestrator mMultiInstanceOrchestrator;
+    @Mock private KeyboardVisibilityDelegate mKeyboardVisibilityDelegate;
+
+    private final View mView = new View(ContextUtils.getApplicationContext());
+    private final EditText mTitleTextView = new EditText(ContextUtils.getApplicationContext());
+    private final View mCardView = new View(ContextUtils.getApplicationContext());
 
     @Captor private ArgumentCaptor<TabModelObserver> mTabModelObserverCaptor;
-    @Captor private ArgumentCaptor<TabGroupModelFilterObserver> mTabGroupModelFilterObserverCaptor;
+    @Captor private ArgumentCaptor<TabGroupObserver> mTabGroupObserverCaptor;
     @Captor private ArgumentCaptor<PropertyModel> mCollaborationActivityMessageCardCaptor;
     @Captor private ArgumentCaptor<DataSharingService.Observer> mSharingObserverCaptor;
     @Captor private ArgumentCaptor<PropertyModel> mMessageCardModelCaptor;
@@ -233,15 +245,19 @@ public class TabGridDialogMediatorUnitTest {
 
     @Captor private ArgumentCaptor<BottomSheetObserver> mBottomSheetObserverCaptor;
 
+    @Captor private ArgumentCaptor<List<TabListEditorAction>> mTabListEditorActionListCaptor;
+    @Captor private ArgumentCaptor<Snackbar> mSnackbarCaptor;
+
     private final MonotonicObservableSupplier<TabBookmarker> mTabBookmarkerSupplier =
             ObservableSuppliers.alwaysNull();
-    private final SettableMonotonicObservableSupplier<TabGroupModelFilter>
-            mCurrentTabGroupModelFilterSupplier = ObservableSuppliers.createMonotonic();
+    private final SettableMonotonicObservableSupplier<TabModel> mCurrentTabModelSupplier =
+            ObservableSuppliers.createMonotonic();
+    private final SettableNullableObservableSupplier<Tab> mCurrentTabSupplier =
+            ObservableSuppliers.createNullable();
 
     private UserActionTester mActionTester;
     private Tab mTab1;
     private Tab mTab2;
-    private List<Tab> mTabList;
     private Activity mActivity;
     private PropertyModel mModel;
     private TabGridDialogMediator mMediator;
@@ -250,9 +266,10 @@ public class TabGridDialogMediatorUnitTest {
     public void setUp() {
         mActionTester = new UserActionTester();
 
+        MultiInstanceOrchestratorFactory.setInstanceForTesting(mMultiInstanceOrchestrator);
         TabGroupSyncFeaturesJni.setInstanceForTesting(mTabGroupSyncFeaturesJniMock);
         BookmarkModel.setInstanceForTesting(mBookmarkModel);
-        doReturn(true).when(mTabGroupSyncFeaturesJniMock).isTabGroupSyncEnabled(mProfile);
+        when(mTabGroupSyncFeaturesJniMock.isTabGroupSyncEnabled(mProfile)).thenReturn(true);
         when(mProfile.getOriginalProfile()).thenReturn(mProfile);
         when(mProfile.isNativeInitialized()).thenReturn(true);
         IdentityServicesProvider.setInstanceForTests(mIdentityServicesProvider);
@@ -269,55 +286,45 @@ public class TabGridDialogMediatorUnitTest {
         TrackerFactory.setTrackerForTests(mTracker);
 
         HelpAndFeedbackLauncherFactory.setInstanceForTesting(mHelpAndFeedbackLauncher);
+        when(mFeedbackPolicyManager.isUserFeedbackAllowed()).thenReturn(true);
+        FeedbackPolicyManager.setInstanceForTesting(mFeedbackPolicyManager);
 
         mTab1 = prepareTab(TAB1_ID, TAB1_TITLE);
         mTab2 = prepareTab(TAB2_ID, TAB2_TITLE);
-        List<Tab> tabs1 = new ArrayList<>(Arrays.asList(mTab1));
-        List<Tab> tabs2 = new ArrayList<>(Arrays.asList(mTab2));
-        mTabList = new ArrayList<>(Arrays.asList(mTab1, mTab2));
-        when(mTabGroupModelFilter.getRepresentativeTabList()).thenReturn(mTabList);
 
-        mCurrentTabGroupModelFilterSupplier.set(mTabGroupModelFilter);
-        doReturn(mProfile).when(mTabModel).getProfile();
-        doReturn(mTabModel).when(mTabGroupModelFilter).getTabModel();
-        doReturn(POSITION1).when(mTabGroupModelFilter).representativeIndexOf(mTab1);
-        doReturn(POSITION2).when(mTabGroupModelFilter).representativeIndexOf(mTab2);
+        mCurrentTabModelSupplier.set(mTabModel);
+        when(mTabModel.getProfile()).thenReturn(mProfile);
         when(mTabModel.isIncognitoBranded()).thenReturn(false);
         when(mTabModel.getTabRemover()).thenReturn(mTabRemover);
         when(mTabModel.getTabCreator()).thenReturn(mTabCreator);
-        doReturn(mTab1).when(mTabGroupModelFilter).getRepresentativeTabAt(POSITION1);
-        doReturn(mTab2).when(mTabGroupModelFilter).getRepresentativeTabAt(POSITION2);
-        doReturn(tabs1).when(mTabGroupModelFilter).getTabsInGroup(TAB_GROUP_ID);
-        doReturn(tabs2).when(mTabGroupModelFilter).getTabsInGroup(TAB_GROUP_ID);
-        doReturn(POSITION1).when(mTabGroupModelFilter).getCurrentRepresentativeTabIndex();
-        doReturn(POSITION1).when(mTabModel).index();
-        doReturn(2).when(mTabModel).getCount();
-        doReturn(mTab1).when(mTabModel).getTabAt(POSITION1);
-        doReturn(mTab2).when(mTabModel).getTabAt(POSITION2);
-        doReturn(mTab1).when(mTabModel).getTabById(TAB1_ID);
-        doReturn(mTab2).when(mTabModel).getTabById(TAB2_ID);
-        doReturn(POSITION1).when(mTabModel).indexOf(mTab1);
-        doReturn(POSITION2).when(mTabModel).indexOf(mTab2);
-        doNothing().when(mTabGroupModelFilter).addObserver(mTabModelObserverCaptor.capture());
-        doNothing()
-                .when(mTabGroupModelFilter)
-                .addTabGroupObserver(mTabGroupModelFilterObserverCaptor.capture());
-        doReturn(mView).when(mAnimationSourceViewProvider).getAnimationSourceViewForTabGroup(any());
-        doReturn(mEditable).when(mTitleTextView).getText();
-        doReturn(CUSTOMIZED_DIALOG_TITLE).when(mEditable).toString();
-        doReturn(null).when(mRecyclerViewPositionSupplier).get();
-        doReturn(UNSET_TAB_GROUP_TITLE)
-                .when(mTabGroupModelFilter)
-                .getTabGroupTitle(any(Token.class));
-        doReturn(UNSET_TAB_GROUP_TITLE).when(mTabGroupModelFilter).getTabGroupTitle(any(Tab.class));
+        mockTabsInGroup(TAB_GROUP_ID, new ArrayList<>(Arrays.asList(mTab2)));
+        when(mTabModel.getCurrentTabSupplier()).thenReturn(mCurrentTabSupplier);
+        when(mTabModel.index()).thenReturn(POSITION1);
+        when(mTabModel.getCount()).thenReturn(2);
+        when(mTabModel.getTabAt(POSITION1)).thenReturn(mTab1);
+        when(mTabModel.getTabAt(POSITION2)).thenReturn(mTab2);
+        when(mTabModel.getTabById(TAB1_ID)).thenReturn(mTab1);
+        when(mTabModel.getTabById(TAB2_ID)).thenReturn(mTab2);
+        when(mTabModel.indexOf(mTab1)).thenReturn(POSITION1);
+        when(mTabModel.indexOf(mTab2)).thenReturn(POSITION2);
+        doNothing().when(mTabModel).addObserver(mTabModelObserverCaptor.capture());
+        doNothing().when(mTabModel).addTabGroupObserver(mTabGroupObserverCaptor.capture());
+        when(mAnimationSourceViewProvider.getAnimationSourceViewForTabGroup(any()))
+                .thenReturn(mView);
+        when(mEditable.toString()).thenReturn(CUSTOMIZED_DIALOG_TITLE);
+        when(mRecyclerViewPositionSupplier.get()).thenReturn(null);
+        when(mTabModel.getTabGroupTitle(any(Token.class))).thenReturn(UNSET_TAB_GROUP_TITLE);
 
         mActivity = Robolectric.buildActivity(TestActivity.class).get();
+        KeyboardVisibilityDelegate.setInstanceForTesting(mKeyboardVisibilityDelegate);
         mModel = spy(new PropertyModel(TabGridDialogProperties.ALL_KEYS));
-        remakeMediator(/* withResetHandler= */ true, /* withAnimSource= */ true);
+        remakeMediator(
+                /* componentId= */ TabComponentId.TAB_GRID_DIALOG_IN_SWITCHER,
+                /* withAnimSource= */ true);
 
         mMediator.initWithNative(LazyOneshotSupplier.fromValue(mTabListEditorController));
         assertThat(mTabModelObserverCaptor.getAllValues().isEmpty(), equalTo(false));
-        assertThat(mTabGroupModelFilterObserverCaptor.getAllValues().isEmpty(), equalTo(false));
+        assertThat(mTabGroupObserverCaptor.getAllValues().isEmpty(), equalTo(false));
     }
 
     @Test
@@ -374,18 +381,17 @@ public class TabGridDialogMediatorUnitTest {
                 mModel.get(TabGridDialogProperties.MENU_CLICK_LISTENER),
                 instanceOf(View.OnClickListener.class));
 
-        ArgumentCaptor<List<TabListEditorAction>> captor =
-                ArgumentCaptor.forClass((Class) List.class);
         mMediator.setCurrentTabGroupIdForTesting(TAB_GROUP_ID);
         mMediator.onToolbarMenuItemClick(
                 R.id.select_tabs,
                 TAB_GROUP_ID,
                 /* collaborationId= */ null,
                 /* listViewTouchTracker= */ null);
-        verify(mTabListEditorController).configureToolbarWithMenuItems(captor.capture());
+        verify(mTabListEditorController)
+                .configureToolbarWithMenuItems(mTabListEditorActionListCaptor.capture());
         verify(mRecyclerViewPositionSupplier, times(1)).get();
         verify(mTabListEditorController).show(any(), eq(new ArrayList<>()), eq(null));
-        List<TabListEditorAction> actions = captor.getValue();
+        List<TabListEditorAction> actions = mTabListEditorActionListCaptor.getValue();
         assertThat(actions.get(0), instanceOf(TabListEditorSelectionAction.class));
         assertThat(actions.get(1), instanceOf(TabListEditorCloseAction.class));
         assertThat(actions.get(2), instanceOf(TabListEditorUngroupAction.class));
@@ -404,6 +410,7 @@ public class TabGridDialogMediatorUnitTest {
 
         assertThat(mModel.get(TabGridDialogProperties.ANIMATION_SOURCE_VIEW), equalTo(null));
         assertFalse(mModel.get(TabGridDialogProperties.IS_DIALOG_VISIBLE));
+        verify(mDialogController).prepareHiding();
 
         // Simulate the animation finishing.
         mModel.get(TabGridDialogProperties.VISIBILITY_LISTENER).finishedHidingDialogView();
@@ -458,6 +465,14 @@ public class TabGridDialogMediatorUnitTest {
     }
 
     @Test
+    public void handleBackPress_DialogNotVisible() {
+        mModel.set(TabGridDialogProperties.IS_DIALOG_VISIBLE, false);
+        when(mTabListEditorController.isVisible()).thenReturn(false);
+
+        assertFalse(mMediator.handleBackPress());
+    }
+
+    @Test
     @SuppressWarnings("DirectInvocationOnMock")
     public void onTitleTextChange_WithoutFocus() {
         TextWatcher textWatcher = mModel.get(TabGridDialogProperties.TITLE_TEXT_WATCHER);
@@ -468,9 +483,9 @@ public class TabGridDialogMediatorUnitTest {
 
         textWatcher.afterTextChanged(mEditable);
 
-        // mTabGroupModelFilter#setTabGroupTitle() should not react to text change when there is no
+        // mTabModel#setTabGroupTitle() should not react to text change when there is no
         // focus.
-        verify(mTabGroupModelFilter, never()).setTabGroupTitle(any(), anyString());
+        verify(mTabModel, never()).setTabGroupTitle(any(), anyString());
         assertThat(mModel.get(TabGridDialogProperties.HEADER_TITLE), equalTo(TAB1_TITLE));
         assertThat(mMediator.getCurrentGroupModifiedTitleForTesting(), equalTo(null));
     }
@@ -505,28 +520,11 @@ public class TabGridDialogMediatorUnitTest {
         listener.onFocusChange(mTitleTextView, true);
 
         assertThat(mMediator.getIsUpdatingTitleForTesting(), equalTo(true));
-    }
-
-    @Test
-    public void onKeyBoardVisibilityChanged_updateTextAndKeyboard() {
-        KeyboardVisibilityDelegate.KeyboardVisibilityListener listener =
-                mMediator.getKeyboardVisibilityListenerForTesting();
-        mModel.set(TabGridDialogProperties.TITLE_CURSOR_VISIBILITY, false);
-        mModel.set(TabGridDialogProperties.IS_TITLE_TEXT_FOCUSED, false);
-
-        listener.keyboardVisibilityChanged(true);
         assertThat(mModel.get(TabGridDialogProperties.TITLE_CURSOR_VISIBILITY), equalTo(true));
-        assertThat(mModel.get(TabGridDialogProperties.IS_TITLE_TEXT_FOCUSED), equalTo(false));
-        assertThat(mModel.get(TabGridDialogProperties.IS_KEYBOARD_VISIBLE), equalTo(false));
-
-        listener.keyboardVisibilityChanged(false);
-        assertThat(mModel.get(TabGridDialogProperties.TITLE_CURSOR_VISIBILITY), equalTo(false));
-        assertThat(mModel.get(TabGridDialogProperties.IS_TITLE_TEXT_FOCUSED), equalTo(false));
-        assertThat(mModel.get(TabGridDialogProperties.IS_KEYBOARD_VISIBLE), equalTo(false));
     }
 
     @Test
-    public void onKeyBoardVisibilityChanged_StoreGroupTitle() {
+    public void onKeyBoardObscuringChanged_StoreGroupTitle() {
         KeyboardVisibilityDelegate.KeyboardVisibilityListener keyboardVisibilityListener =
                 mMediator.getKeyboardVisibilityListenerForTesting();
         TextWatcher textWatcher = mModel.get(TabGridDialogProperties.TITLE_TEXT_WATCHER);
@@ -537,7 +535,7 @@ public class TabGridDialogMediatorUnitTest {
         createTabGroup(new ArrayList<>(Arrays.asList(mTab1, mTab2)), TAB_GROUP_ID);
 
         // Mock that keyboard shows and group title is updated.
-        keyboardVisibilityListener.keyboardVisibilityChanged(true);
+        keyboardVisibilityListener.keyboardObscuringChanged(true);
         View.OnFocusChangeListener onFocusChangeListener =
                 mModel.get(TabGridDialogProperties.TITLE_TEXT_ON_FOCUS_LISTENER);
         onFocusChangeListener.onFocusChange(mTitleTextView, true);
@@ -546,16 +544,17 @@ public class TabGridDialogMediatorUnitTest {
                 mMediator.getCurrentGroupModifiedTitleForTesting(),
                 equalTo(CUSTOMIZED_DIALOG_TITLE));
 
-        keyboardVisibilityListener.keyboardVisibilityChanged(false);
+        keyboardVisibilityListener.keyboardObscuringChanged(false);
+        // The hide arrived within the settle window; it is confirmed once the window elapses.
+        idlePastKeyboardShowSettleWindow();
 
-        verify(mTabGroupModelFilter)
-                .setTabGroupTitle(eq(TAB_GROUP_ID), eq(CUSTOMIZED_DIALOG_TITLE));
+        verify(mTabModel).setTabGroupTitle(eq(TAB_GROUP_ID), eq(CUSTOMIZED_DIALOG_TITLE));
         assertThat(
                 mModel.get(TabGridDialogProperties.HEADER_TITLE), equalTo(CUSTOMIZED_DIALOG_TITLE));
     }
 
     @Test
-    public void onKeyBoardVisibilityChanged_StoreGroupTitle_SingleTab() {
+    public void onKeyBoardObscuringChanged_StoreGroupTitle_SingleTab() {
         KeyboardVisibilityDelegate.KeyboardVisibilityListener keyboardVisibilityListener =
                 mMediator.getKeyboardVisibilityListenerForTesting();
         TextWatcher textWatcher = mModel.get(TabGridDialogProperties.TITLE_TEXT_WATCHER);
@@ -566,7 +565,7 @@ public class TabGridDialogMediatorUnitTest {
         createTabGroup(new ArrayList<>(Arrays.asList(mTab1)), TAB_GROUP_ID);
 
         // Mock that keyboard shows and group title is updated.
-        keyboardVisibilityListener.keyboardVisibilityChanged(true);
+        keyboardVisibilityListener.keyboardObscuringChanged(true);
         View.OnFocusChangeListener onFocusChangeListener =
                 mModel.get(TabGridDialogProperties.TITLE_TEXT_ON_FOCUS_LISTENER);
         onFocusChangeListener.onFocusChange(mTitleTextView, true);
@@ -575,16 +574,17 @@ public class TabGridDialogMediatorUnitTest {
                 mMediator.getCurrentGroupModifiedTitleForTesting(),
                 equalTo(CUSTOMIZED_DIALOG_TITLE));
 
-        keyboardVisibilityListener.keyboardVisibilityChanged(false);
+        keyboardVisibilityListener.keyboardObscuringChanged(false);
+        // The hide arrived within the settle window; it is confirmed once the window elapses.
+        idlePastKeyboardShowSettleWindow();
 
-        verify(mTabGroupModelFilter)
-                .setTabGroupTitle(eq(TAB_GROUP_ID), eq(CUSTOMIZED_DIALOG_TITLE));
+        verify(mTabModel).setTabGroupTitle(eq(TAB_GROUP_ID), eq(CUSTOMIZED_DIALOG_TITLE));
         assertThat(
                 mModel.get(TabGridDialogProperties.HEADER_TITLE), equalTo(CUSTOMIZED_DIALOG_TITLE));
     }
 
     @Test
-    public void onKeyBoardVisibilityChanged_NoFocus_NotStoreGroupTitle() {
+    public void onKeyBoardObscuringChanged_NoFocus_NotStoreGroupTitle() {
         KeyboardVisibilityDelegate.KeyboardVisibilityListener keyboardVisibilityListener =
                 mMediator.getKeyboardVisibilityListenerForTesting();
         TextWatcher textWatcher = mModel.get(TabGridDialogProperties.TITLE_TEXT_WATCHER);
@@ -595,14 +595,103 @@ public class TabGridDialogMediatorUnitTest {
         createTabGroup(new ArrayList<>(Arrays.asList(mTab1, mTab2)), TAB_GROUP_ID);
 
         // Mock that keyboard shows but title edit text is not focused.
-        keyboardVisibilityListener.keyboardVisibilityChanged(true);
+        keyboardVisibilityListener.keyboardObscuringChanged(true);
         textWatcher.afterTextChanged(mEditable);
         assertThat(mMediator.getIsUpdatingTitleForTesting(), equalTo(false));
 
-        keyboardVisibilityListener.keyboardVisibilityChanged(false);
+        keyboardVisibilityListener.keyboardObscuringChanged(false);
 
-        verify(mTabGroupModelFilter, never()).setTabGroupTitle(any(), anyString());
+        verify(mTabModel, never()).setTabGroupTitle(any(), anyString());
         assertThat(mModel.get(TabGridDialogProperties.HEADER_TITLE), equalTo(TAB1_TITLE));
+    }
+
+    @Test
+    public void onKeyBoardObscuringChanged_TransientHide_KeyboardShowsAgain_KeepsFocus() {
+        KeyboardVisibilityDelegate.KeyboardVisibilityListener keyboardVisibilityListener =
+                mMediator.getKeyboardVisibilityListenerForTesting();
+        focusTitleAndEditText();
+
+        // A spurious hide arrives while the IME is still starting, then the IME finishes showing
+        // before the settle window elapses.
+        keyboardVisibilityListener.keyboardObscuringChanged(false);
+        assertTrue(mModel.get(TabGridDialogProperties.IS_TITLE_TEXT_FOCUSED));
+        keyboardVisibilityListener.keyboardObscuringChanged(true);
+        idlePastKeyboardShowSettleWindow();
+
+        assertTrue(mModel.get(TabGridDialogProperties.IS_TITLE_TEXT_FOCUSED));
+        verify(mTabModel, never()).setTabGroupTitle(any(), anyString());
+    }
+
+    @Test
+    public void onKeyBoardObscuringChanged_TransientHide_KeyboardShowingAtRecheck_KeepsFocus() {
+        KeyboardVisibilityDelegate.KeyboardVisibilityListener keyboardVisibilityListener =
+                mMediator.getKeyboardVisibilityListenerForTesting();
+        focusTitleAndEditText();
+
+        // A spurious hide arrives while the IME is still starting; by the time the settle window
+        // elapses the keyboard is actually showing.
+        keyboardVisibilityListener.keyboardObscuringChanged(false);
+        assertTrue(mModel.get(TabGridDialogProperties.IS_TITLE_TEXT_FOCUSED));
+        when(mKeyboardVisibilityDelegate.isKeyboardObscuring(any())).thenReturn(true);
+        idlePastKeyboardShowSettleWindow();
+
+        assertTrue(mModel.get(TabGridDialogProperties.IS_TITLE_TEXT_FOCUSED));
+        verify(mTabModel, never()).setTabGroupTitle(any(), anyString());
+    }
+
+    @Test
+    public void onKeyBoardObscuringChanged_RealHideWithinSettleWindow_ClearsFocusAndSaves() {
+        KeyboardVisibilityDelegate.KeyboardVisibilityListener keyboardVisibilityListener =
+                mMediator.getKeyboardVisibilityListenerForTesting();
+        focusTitleAndEditText();
+
+        keyboardVisibilityListener.keyboardObscuringChanged(false);
+        // Deferred until the settle window elapses.
+        assertTrue(mModel.get(TabGridDialogProperties.IS_TITLE_TEXT_FOCUSED));
+        verify(mTabModel, never()).setTabGroupTitle(any(), anyString());
+
+        when(mKeyboardVisibilityDelegate.isKeyboardObscuring(any())).thenReturn(false);
+        idlePastKeyboardShowSettleWindow();
+
+        assertFalse(mModel.get(TabGridDialogProperties.IS_TITLE_TEXT_FOCUSED));
+        verify(mTabModel).setTabGroupTitle(eq(TAB_GROUP_ID), eq(CUSTOMIZED_DIALOG_TITLE));
+    }
+
+    @Test
+    public void onKeyBoardObscuringChanged_HideOutsideSettleWindow_ClearsFocusImmediately() {
+        KeyboardVisibilityDelegate.KeyboardVisibilityListener keyboardVisibilityListener =
+                mMediator.getKeyboardVisibilityListenerForTesting();
+        focusTitleAndEditText();
+        idlePastKeyboardShowSettleWindow();
+        assertTrue(mModel.get(TabGridDialogProperties.IS_TITLE_TEXT_FOCUSED));
+
+        keyboardVisibilityListener.keyboardObscuringChanged(false);
+
+        assertFalse(mModel.get(TabGridDialogProperties.IS_TITLE_TEXT_FOCUSED));
+        verify(mTabModel).setTabGroupTitle(eq(TAB_GROUP_ID), eq(CUSTOMIZED_DIALOG_TITLE));
+    }
+
+    /** Focuses the title for TAB_GROUP_ID and edits it to CUSTOMIZED_DIALOG_TITLE. */
+    private void focusTitleAndEditText() {
+        TextWatcher textWatcher = mModel.get(TabGridDialogProperties.TITLE_TEXT_WATCHER);
+        mMediator.setCurrentTabGroupIdForTesting(TAB_GROUP_ID);
+        mModel.set(TabGridDialogProperties.HEADER_TITLE, TAB1_TITLE);
+        createTabGroup(new ArrayList<>(Arrays.asList(mTab1, mTab2)), TAB_GROUP_ID);
+
+        View.OnFocusChangeListener onFocusChangeListener =
+                mModel.get(TabGridDialogProperties.TITLE_TEXT_ON_FOCUS_LISTENER);
+        onFocusChangeListener.onFocusChange(mTitleTextView, true);
+        mMediator.getKeyboardVisibilityListenerForTesting().keyboardObscuringChanged(true);
+        textWatcher.afterTextChanged(mEditable);
+        assertThat(
+                mMediator.getCurrentGroupModifiedTitleForTesting(),
+                equalTo(CUSTOMIZED_DIALOG_TITLE));
+    }
+
+    /** Advances the main looper clock past the keyboard show settle window, running due tasks. */
+    private void idlePastKeyboardShowSettleWindow() {
+        ShadowLooper.idleMainLooper(
+                TabGridDialogMediator.KEYBOARD_SHOW_SETTLE_MS, TimeUnit.MILLISECONDS);
     }
 
     @Test
@@ -612,7 +701,7 @@ public class TabGridDialogMediatorUnitTest {
         mModel.set(TabGridDialogProperties.ANIMATION_SOURCE_VIEW, mView);
         mModel.set(TabGridDialogProperties.IS_DIALOG_VISIBLE, true);
 
-        when(mTabGroupModelFilter.isTabModelRestored()).thenReturn(true);
+        when(mTabModel.isTabStateInitialized()).thenReturn(true);
         mTabModelObserverCaptor
                 .getValue()
                 .didAddTab(
@@ -637,7 +726,7 @@ public class TabGridDialogMediatorUnitTest {
         mModel.set(TabGridDialogProperties.ANIMATION_SOURCE_VIEW, mView);
         mModel.set(TabGridDialogProperties.IS_DIALOG_VISIBLE, true);
 
-        when(mTabGroupModelFilter.isTabModelRestored()).thenReturn(true);
+        when(mTabModel.isTabStateInitialized()).thenReturn(true);
         mTabModelObserverCaptor
                 .getValue()
                 .didAddTab(
@@ -653,12 +742,7 @@ public class TabGridDialogMediatorUnitTest {
     public void tabClosure_NotLast_NotCurrent() {
         createTabGroup(new ArrayList<>(Arrays.asList(mTab1, mTab2)), TAB_GROUP_ID);
         // Mock that tab1 and tab2 are in the same group, but tab2 just gets closed.
-        doReturn(new ArrayList<>(Arrays.asList(mTab1)))
-                .when(mTabGroupModelFilter)
-                .getTabsInGroup(TAB_GROUP_ID);
-        doReturn(new ArrayList<>(Arrays.asList(mTab1)))
-                .when(mTabGroupModelFilter)
-                .getTabsInGroup(TAB_GROUP_ID);
+        mockTabsInGroup(TAB_GROUP_ID, new ArrayList<>(Arrays.asList(mTab1)));
         // Mock tab1 is the current tab for the dialog.
         mMediator.setCurrentTabGroupIdForTesting(TAB_GROUP_ID);
         // Mock dialog title is null and the dialog is showing.
@@ -669,16 +753,13 @@ public class TabGridDialogMediatorUnitTest {
 
         assertThat(mMediator.getCurrentTabGroupIdForTesting(), equalTo(TAB_GROUP_ID));
         assertThat(mModel.get(TabGridDialogProperties.HEADER_TITLE), equalTo(DIALOG_TITLE1));
-        verify(mTabSwitcherResetHandler).resetWithListOfTabs(mTabList);
     }
 
     @Test
     public void tabClosure_NotLast_Current() {
         // Mock that tab1 and tab2 are in the same group, but tab2 just gets closed.
         createTabGroup(List.of(mTab1, mTab2), TAB_GROUP_ID);
-        doReturn(new ArrayList<>(Arrays.asList(mTab1)))
-                .when(mTabGroupModelFilter)
-                .getTabsInGroup(TAB_GROUP_ID);
+        mockTabsInGroup(TAB_GROUP_ID, new ArrayList<>(Arrays.asList(mTab1)));
 
         // Mock tab2 is the current tab for the dialog.
         mMediator.setCurrentTabGroupIdForTesting(TAB_GROUP_ID);
@@ -690,13 +771,12 @@ public class TabGridDialogMediatorUnitTest {
 
         assertThat(mMediator.getCurrentTabGroupIdForTesting(), equalTo(TAB_GROUP_ID));
         assertThat(mModel.get(TabGridDialogProperties.HEADER_TITLE), equalTo(DIALOG_TITLE1));
-        verify(mTabSwitcherResetHandler).resetWithListOfTabs(mTabList);
     }
 
     @Test
     public void tabClosure_Last_Current() {
         // Mock that tab1 is the last tab in the group and it just gets closed.
-        doReturn(new ArrayList<>()).when(mTabGroupModelFilter).getTabsInGroup(TAB_GROUP_ID);
+        mockTabsInGroup(TAB_GROUP_ID, new ArrayList<>());
         // As last tab in the group, tab1 is definitely the current tab for the dialog.
         mMediator.setCurrentTabGroupIdForTesting(TAB_GROUP_ID);
         when(mTab1.getTabGroupId()).thenReturn(TAB_GROUP_ID);
@@ -712,7 +792,6 @@ public class TabGridDialogMediatorUnitTest {
         // Simulate the animation finishing.
         mModel.get(TabGridDialogProperties.VISIBILITY_LISTENER).finishedHidingDialogView();
         verify(mDialogController).resetWithListOfTabs(null);
-        verify(mTabSwitcherResetHandler, never()).resetWithListOfTabs(mTabList);
 
         assertFalse(mMediator.onReset(null));
         assertNull(mMediator.getCurrentTabGroupIdForTesting());
@@ -728,14 +807,13 @@ public class TabGridDialogMediatorUnitTest {
 
         // Mock that newTab just get closed.
         List<Tab> tabGroupAfterClosure = new ArrayList<>(Arrays.asList(mTab1, mTab2));
-        doReturn(tabGroupAfterClosure).when(mTabGroupModelFilter).getTabsInGroup(TAB_GROUP_ID);
-        doReturn(tabGroupAfterClosure).when(mTabGroupModelFilter).getTabsInGroup(TAB_GROUP_ID);
+        mockTabsInGroup(TAB_GROUP_ID, tabGroupAfterClosure);
 
         // Mock that newTab is the current tab for the dialog.
         mMediator.setCurrentTabGroupIdForTesting(TAB_GROUP_ID);
 
         // Mock that we have a stored title stored with reference to root ID of tab1.
-        doReturn(CUSTOMIZED_DIALOG_TITLE).when(mTabGroupModelFilter).getTabGroupTitle(TAB_GROUP_ID);
+        when(mTabModel.getTabGroupTitle(TAB_GROUP_ID)).thenReturn(CUSTOMIZED_DIALOG_TITLE);
 
         mTabModelObserverCaptor.getValue().didRemoveTabForClosure(newTab);
 
@@ -754,14 +832,13 @@ public class TabGridDialogMediatorUnitTest {
 
         // Mock that newTab just get closed.
         List<Tab> tabGroupAfterClosure = new ArrayList<>(Arrays.asList(mTab1, mTab2));
-        doReturn(tabGroupAfterClosure).when(mTabGroupModelFilter).getTabsInGroup(TAB_GROUP_ID);
-        doReturn(tabGroupAfterClosure).when(mTabGroupModelFilter).getTabsInGroup(TAB_GROUP_ID);
+        mockTabsInGroup(TAB_GROUP_ID, tabGroupAfterClosure);
 
         // Mock that newTab is the current tab for the dialog.
         mMediator.setCurrentTabGroupIdForTesting(TAB_GROUP_ID);
 
         // Mock that we have a stored title stored with reference to root ID of newTab.
-        doReturn(CUSTOMIZED_DIALOG_TITLE).when(mTabGroupModelFilter).getTabGroupTitle(TAB_GROUP_ID);
+        when(mTabModel.getTabGroupTitle(TAB_GROUP_ID)).thenReturn(CUSTOMIZED_DIALOG_TITLE);
 
         mTabModelObserverCaptor.getValue().didRemoveTabForClosure(newTab);
 
@@ -779,13 +856,13 @@ public class TabGridDialogMediatorUnitTest {
 
         // Mock that tab2 just get closed.
         List<Tab> tabGroupAfterClosure = new ArrayList<>(Arrays.asList(mTab1));
-        doReturn(tabGroupAfterClosure).when(mTabGroupModelFilter).getTabsInGroup(TAB_GROUP_ID);
+        mockTabsInGroup(TAB_GROUP_ID, tabGroupAfterClosure);
 
         // Mock that tab2 is the current tab for the dialog.
         mMediator.setCurrentTabGroupIdForTesting(TAB_GROUP_ID);
 
         // Mock that we have a stored title stored with reference to root ID of tab1.
-        doReturn(CUSTOMIZED_DIALOG_TITLE).when(mTabGroupModelFilter).getTabGroupTitle(TAB_GROUP_ID);
+        when(mTabModel.getTabGroupTitle(TAB_GROUP_ID)).thenReturn(CUSTOMIZED_DIALOG_TITLE);
 
         mTabModelObserverCaptor.getValue().didRemoveTabForClosure(mTab2);
 
@@ -803,7 +880,6 @@ public class TabGridDialogMediatorUnitTest {
         mTabModelObserverCaptor.getValue().tabClosureUndone(mTab1);
 
         assertThat(mModel.get(TabGridDialogProperties.HEADER_TITLE), equalTo(DIALOG_TITLE1));
-        verify(mTabSwitcherResetHandler).resetWithListOfTabs(mTabList);
         RobolectricUtil.runAllBackgroundAndUi();
         verify(mSnackbarManager).dismissSnackbars(eq(mMediator), eq(TAB1_ID));
     }
@@ -816,7 +892,7 @@ public class TabGridDialogMediatorUnitTest {
         mMediator.setCurrentTabGroupIdForTesting(TAB_GROUP_ID);
 
         // Mock that we have a stored title stored with reference to root ID of tab1.
-        doReturn(CUSTOMIZED_DIALOG_TITLE).when(mTabGroupModelFilter).getTabGroupTitle(TAB_GROUP_ID);
+        when(mTabModel.getTabGroupTitle(TAB_GROUP_ID)).thenReturn(CUSTOMIZED_DIALOG_TITLE);
 
         // Mock that tab1 and tab2 are in the same group, and we are undoing tab2.
         List<Tab> tabGroup = new ArrayList<>(Arrays.asList(mTab1, mTab2));
@@ -827,7 +903,6 @@ public class TabGridDialogMediatorUnitTest {
         // undoing a closure.
         assertThat(
                 mModel.get(TabGridDialogProperties.HEADER_TITLE), equalTo(CUSTOMIZED_DIALOG_TITLE));
-        verify(mTabSwitcherResetHandler).resetWithListOfTabs(mTabList);
         RobolectricUtil.runAllBackgroundAndUi();
         verify(mSnackbarManager).dismissSnackbars(eq(mMediator), eq(TAB2_ID));
     }
@@ -844,7 +919,6 @@ public class TabGridDialogMediatorUnitTest {
         assertThat(mModel.get(TabGridDialogProperties.HEADER_TITLE), equalTo(DIALOG_TITLE1));
         // Dialog should still be hidden.
         assertThat(mModel.get(TabGridDialogProperties.IS_DIALOG_VISIBLE), equalTo(false));
-        verify(mTabSwitcherResetHandler, never()).resetWithListOfTabs(mTabList);
         RobolectricUtil.runAllBackgroundAndUi();
         verify(mSnackbarManager).dismissSnackbars(eq(mMediator), eq(TAB1_ID));
     }
@@ -865,7 +939,8 @@ public class TabGridDialogMediatorUnitTest {
                 .onFinishingMultipleTabClosure(tabs, /* canRestore= */ true);
 
         RobolectricUtil.runAllBackgroundAndUi();
-        verify(mSnackbarManager).dismissSnackbars(eq(mMediator), eq(tabs));
+        verify(mSnackbarManager)
+                .dismissSnackbars(eq(mMediator), eq(Arrays.asList(TAB1_ID, TAB2_ID)));
     }
 
     @Test
@@ -895,7 +970,8 @@ public class TabGridDialogMediatorUnitTest {
                 .getValue()
                 .onTabClosePending(Arrays.asList(mTab1, mTab2), false, TabClosingSource.UNKNOWN);
 
-        verify(mSnackbarManager).showSnackbar(any(Snackbar.class));
+        verify(mSnackbarManager).showSnackbar(mSnackbarCaptor.capture());
+        assertEquals(Arrays.asList(TAB1_ID, TAB2_ID), mSnackbarCaptor.getValue().getActionData());
     }
 
     @Test
@@ -906,7 +982,8 @@ public class TabGridDialogMediatorUnitTest {
                 .getValue()
                 .onTabClosePending(Arrays.asList(mTab1), false, TabClosingSource.UNKNOWN);
 
-        verify(mSnackbarManager).showSnackbar(any(Snackbar.class));
+        verify(mSnackbarManager).showSnackbar(mSnackbarCaptor.capture());
+        assertEquals(TAB1_ID, mSnackbarCaptor.getValue().getActionData());
     }
 
     @Test
@@ -922,7 +999,9 @@ public class TabGridDialogMediatorUnitTest {
 
     @Test
     public void tabSelection_stripContext() {
-        remakeMediator(/* withResetHandler= */ false, /* withAnimSource= */ true);
+        remakeMediator(
+                /* componentId= */ TabComponentId.TAB_GRID_DIALOG_FROM_STRIP,
+                /* withAnimSource= */ true);
 
         mMediator.initWithNative(LazyOneshotSupplier.fromValue(mTabListEditorController));
         // Mock that the animation source view is not null, and the dialog is showing.
@@ -963,6 +1042,8 @@ public class TabGridDialogMediatorUnitTest {
         mModel.set(TabGridDialogProperties.IS_DIALOG_VISIBLE, true);
 
         mMediator.hideDialog(false);
+
+        verify(mDialogController).prepareHiding();
 
         // Animation source view should not be specified.
         assertThat(mModel.get(TabGridDialogProperties.ANIMATION_SOURCE_VIEW), equalTo(null));
@@ -1053,8 +1134,7 @@ public class TabGridDialogMediatorUnitTest {
 
         mMediator.hideDialog(false);
 
-        verify(mTabGroupModelFilter)
-                .setTabGroupTitle(eq(TAB_GROUP_ID), eq(CUSTOMIZED_DIALOG_TITLE));
+        verify(mTabModel).setTabGroupTitle(eq(TAB_GROUP_ID), eq(CUSTOMIZED_DIALOG_TITLE));
         assertThat(
                 mModel.get(TabGridDialogProperties.HEADER_TITLE), equalTo(CUSTOMIZED_DIALOG_TITLE));
     }
@@ -1079,9 +1159,9 @@ public class TabGridDialogMediatorUnitTest {
                 equalTo(CUSTOMIZED_DIALOG_TITLE));
 
         // Now mark the group as deleted and the filter should not be called.
-        when(mTabGroupModelFilter.tabGroupExists(TAB_GROUP_ID)).thenReturn(false);
+        when(mTabModel.containsTabGroup(TAB_GROUP_ID)).thenReturn(false);
         mMediator.hideDialog(false);
-        verify(mTabGroupModelFilter, never()).setTabGroupTitle(any(), anyString());
+        verify(mTabModel, never()).setTabGroupTitle(any(), anyString());
     }
 
     @Test
@@ -1106,9 +1186,8 @@ public class TabGridDialogMediatorUnitTest {
         // Click share button.
         mModel.get(TabGridDialogProperties.SHARE_BUTTON_CLICK_LISTENER).onClick(null);
 
-        // Verify that the modified title is committed to the TabGroupModelFilter.
-        verify(mTabGroupModelFilter)
-                .setTabGroupTitle(eq(TAB_GROUP_ID), eq(CUSTOMIZED_DIALOG_TITLE));
+        // Verify that the modified title is committed to the TabModel.
+        verify(mTabModel).setTabGroupTitle(eq(TAB_GROUP_ID), eq(CUSTOMIZED_DIALOG_TITLE));
         assertThat(
                 mModel.get(TabGridDialogProperties.HEADER_TITLE), equalTo(CUSTOMIZED_DIALOG_TITLE));
     }
@@ -1127,7 +1206,7 @@ public class TabGridDialogMediatorUnitTest {
         View.OnFocusChangeListener onFocusChangeListener =
                 mModel.get(TabGridDialogProperties.TITLE_TEXT_ON_FOCUS_LISTENER);
         onFocusChangeListener.onFocusChange(mTitleTextView, true);
-        doReturn("").when(mEditable).toString();
+        when(mEditable.toString()).thenReturn("");
         textWatcher.afterTextChanged(mEditable);
         assertThat(mMediator.getCurrentGroupModifiedTitleForTesting(), equalTo(""));
 
@@ -1135,9 +1214,9 @@ public class TabGridDialogMediatorUnitTest {
 
         // When updated title is a empty string, delete stored title and restore default title in
         // PropertyModel.
-        verify(mTabGroupModelFilter).deleteTabGroupTitle(eq(TAB_GROUP_ID));
+        verify(mTabModel).deleteTabGroupTitle(eq(TAB_GROUP_ID));
         assertThat(mModel.get(TabGridDialogProperties.HEADER_TITLE), equalTo(DIALOG_TITLE2));
-        verify(mTabGroupModelFilter).setTabGroupTitle(eq(TAB_GROUP_ID), eq(UNSET_TAB_GROUP_TITLE));
+        verify(mTabModel).setTabGroupTitle(eq(TAB_GROUP_ID), eq(UNSET_TAB_GROUP_TITLE));
     }
 
     @Test
@@ -1151,7 +1230,7 @@ public class TabGridDialogMediatorUnitTest {
         mMediator.hideDialog(false);
 
         // When title is not updated, don't store title when hide dialog.
-        verify(mTabGroupModelFilter, never()).setTabGroupTitle(any(), anyString());
+        verify(mTabModel, never()).setTabGroupTitle(any(), anyString());
         assertThat(mModel.get(TabGridDialogProperties.HEADER_TITLE), equalTo(TAB1_TITLE));
     }
 
@@ -1161,7 +1240,7 @@ public class TabGridDialogMediatorUnitTest {
         mModel.set(TabGridDialogProperties.HEADER_TITLE, TAB1_TITLE);
 
         // Mock that the last tab in the group is closed.
-        doReturn(new ArrayList<>()).when(mTabGroupModelFilter).getTabsInGroup(TAB_GROUP_ID);
+        mockTabsInGroup(TAB_GROUP_ID, new ArrayList<>());
 
         // Mock that we have a modified group title before dialog is hidden.
         TextWatcher textWatcher = mModel.get(TabGridDialogProperties.TITLE_TEXT_WATCHER);
@@ -1176,7 +1255,7 @@ public class TabGridDialogMediatorUnitTest {
         mMediator.hideDialog(false);
 
         // Skip storing dialog title when the last tab is closing.
-        verify(mTabGroupModelFilter, never()).setTabGroupTitle(any(), anyString());
+        verify(mTabModel, never()).setTabGroupTitle(any(), anyString());
         assertThat(mModel.get(TabGridDialogProperties.HEADER_TITLE), equalTo(TAB1_TITLE));
     }
 
@@ -1201,7 +1280,7 @@ public class TabGridDialogMediatorUnitTest {
         mMediator.hideDialog(false);
 
         // Skip storing dialog title when this group becomes a single tab.
-        verify(mTabGroupModelFilter, never()).setTabGroupTitle(any(), anyString());
+        verify(mTabModel, never()).setTabGroupTitle(any(), anyString());
         assertThat(mModel.get(TabGridDialogProperties.HEADER_TITLE), equalTo(TAB1_TITLE));
     }
 
@@ -1262,7 +1341,7 @@ public class TabGridDialogMediatorUnitTest {
 
         // Assert that the color has changed both in the property model and the model filter.
         assertThat(mModel.get(TabGridDialogProperties.TAB_GROUP_COLOR_ID), equalTo(COLOR_3));
-        verify(mTabGroupModelFilter).setTabGroupColor(TAB_GROUP_ID, COLOR_3);
+        verify(mTabModel).setTabGroupColor(TAB_GROUP_ID, COLOR_3);
     }
 
     @Test
@@ -1277,7 +1356,7 @@ public class TabGridDialogMediatorUnitTest {
         List<Tab> tabGroup = new ArrayList<>(Arrays.asList(mTab1, mTab2));
         createTabGroup(tabGroup, TAB_GROUP_ID);
 
-        when(mTabGroupModelFilter.getTabGroupColorWithFallback(TAB_GROUP_ID)).thenReturn(COLOR_2);
+        when(mTabModel.getTabGroupColorWithFallback(TAB_GROUP_ID)).thenReturn(COLOR_2);
         assertTrue(mMediator.onReset(tabGroup));
 
         // Assert that a color and the incognito status were set.
@@ -1310,7 +1389,7 @@ public class TabGridDialogMediatorUnitTest {
         createTabGroup(tabGroup, TAB_GROUP_ID);
 
         // Mock that we have a stored title stored with reference to root ID of tab1.
-        doReturn(CUSTOMIZED_DIALOG_TITLE).when(mTabGroupModelFilter).getTabGroupTitle(TAB_GROUP_ID);
+        when(mTabModel.getTabGroupTitle(TAB_GROUP_ID)).thenReturn(CUSTOMIZED_DIALOG_TITLE);
 
         assertTrue(mMediator.onReset(tabGroup));
 
@@ -1330,7 +1409,9 @@ public class TabGridDialogMediatorUnitTest {
     public void showDialog_FromStrip() {
         // For strip we don't play zoom-in/zoom-out for show/hide dialog, and thus
         // the animationParamsProvider is null.
-        remakeMediator(/* withResetHandler= */ true, /* withAnimSource= */ false);
+        remakeMediator(
+                /* componentId= */ TabComponentId.TAB_GRID_DIALOG_FROM_STRIP,
+                /* withAnimSource= */ false);
         mMediator.initWithNative(LazyOneshotSupplier.fromValue(mTabListEditorController));
 
         // Mock that the dialog is hidden and animation source view, header title and scrim click
@@ -1343,7 +1424,7 @@ public class TabGridDialogMediatorUnitTest {
         List<Tab> tabGroup = new ArrayList<>(Arrays.asList(mTab1, mTab2));
         createTabGroup(tabGroup, TAB_GROUP_ID);
 
-        when(mTabGroupModelFilter.getTabGroupColorWithFallback(TAB_GROUP_ID)).thenReturn(COLOR_2);
+        when(mTabModel.getTabGroupColorWithFallback(TAB_GROUP_ID)).thenReturn(COLOR_2);
         assertTrue(mMediator.onReset(tabGroup));
 
         // Assert that a color and the incognito status were set.
@@ -1367,7 +1448,9 @@ public class TabGridDialogMediatorUnitTest {
     public void showDialog_FromStrip_WithStoredTitle() {
         // For strip we don't play zoom-in/zoom-out for show/hide dialog, and thus
         // the animationParamsProvider is null.
-        remakeMediator(/* withResetHandler= */ true, /* withAnimSource= */ false);
+        remakeMediator(
+                /* componentId= */ TabComponentId.TAB_GRID_DIALOG_FROM_STRIP,
+                /* withAnimSource= */ false);
         mMediator.initWithNative(LazyOneshotSupplier.fromValue(mTabListEditorController));
         // Mock that the dialog is hidden and animation source view, header title and scrim click
         // runnable are all null.
@@ -1380,7 +1463,7 @@ public class TabGridDialogMediatorUnitTest {
         createTabGroup(tabGroup, TAB_GROUP_ID);
 
         // Mock that we have a stored title stored with reference to root ID of tab1.
-        doReturn(CUSTOMIZED_DIALOG_TITLE).when(mTabGroupModelFilter).getTabGroupTitle(TAB_GROUP_ID);
+        when(mTabModel.getTabGroupTitle(TAB_GROUP_ID)).thenReturn(CUSTOMIZED_DIALOG_TITLE);
 
         assertTrue(mMediator.onReset(tabGroup));
 
@@ -1400,12 +1483,16 @@ public class TabGridDialogMediatorUnitTest {
     public void showDialog_FromStrip_SetupAnimation() {
         // For strip we don't play zoom-in/zoom-out for show/hide dialog, and thus
         // the animationParamsProvider is null.
-        remakeMediator(/* withResetHandler= */ true, /* withAnimSource= */ false);
+        remakeMediator(
+                /* componentId= */ TabComponentId.TAB_GRID_DIALOG_FROM_STRIP,
+                /* withAnimSource= */ false);
         mMediator.initWithNative(LazyOneshotSupplier.fromValue(mTabListEditorController));
         // Mock that the dialog is hidden and animation source view is set to some mock view for
         // testing purpose.
         mModel.set(TabGridDialogProperties.IS_DIALOG_VISIBLE, false);
-        mModel.set(TabGridDialogProperties.ANIMATION_SOURCE_VIEW, mock(View.class));
+        mModel.set(
+                TabGridDialogProperties.ANIMATION_SOURCE_VIEW,
+                new View(ContextUtils.getApplicationContext()));
         // Mock that tab1 and tab2 are in a group.
         List<Tab> tabGroup = new ArrayList<>(Arrays.asList(mTab1, mTab2));
         createTabGroup(tabGroup, TAB_GROUP_ID);
@@ -1583,10 +1670,10 @@ public class TabGridDialogMediatorUnitTest {
         verify(mTabRemover)
                 .closeTabs(
                         eq(
-                                TabClosureParams.forCloseTabGroup(
-                                                mTabGroupModelFilter, TAB_GROUP_ID)
+                                TabClosureParams.forCloseTabGroup(mTabModel, TAB_GROUP_ID)
                                         .allowUndo(shouldAllowUndo)
                                         .hideTabGroups(shouldHideTabGroups)
+                                        .tabClosingSource(TabClosingSource.BOTTOM_TAB_GROUP_STRIP)
                                         .build()),
                         /* allowDialog= */ eq(true),
                         any());
@@ -1625,10 +1712,9 @@ public class TabGridDialogMediatorUnitTest {
     public void testDialogToolbarMenu_DeleteSharedGroup() {
         resetForDataSharing(/* isShared= */ true, GROUP_MEMBER1);
 
-        when(mTabGroupModelFilter.getTabGroupTitle(any(Token.class))).thenReturn(GROUP_TITLE);
-        CoreAccountInfo coreAccountInfo =
-                CoreAccountInfo.createFromEmailAndGaiaId(EMAIL1, GAIA_ID1);
-        when(mIdentityManager.getPrimaryAccountInfo(anyInt())).thenReturn(coreAccountInfo);
+        when(mTabModel.getTabGroupTitle(any(Token.class))).thenReturn(GROUP_TITLE);
+        AccountInfo accountInfo = new AccountInfo.Builder(EMAIL1, GAIA_ID1).build();
+        when(mIdentityManager.getPrimaryAccountInfo()).thenReturn(accountInfo);
         when(mCollaborationService.getCurrentUserRoleForGroup(COLLABORATION_ID1))
                 .thenReturn(MemberRole.OWNER);
 
@@ -1644,10 +1730,9 @@ public class TabGridDialogMediatorUnitTest {
     public void testDialogToolbarMenu_LeaveSharedGroup() {
         resetForDataSharing(/* isShared= */ true, GROUP_MEMBER1, GROUP_MEMBER2);
 
-        when(mTabGroupModelFilter.getTabGroupTitle(any(Token.class))).thenReturn(GROUP_TITLE);
-        CoreAccountInfo coreAccountInfo =
-                CoreAccountInfo.createFromEmailAndGaiaId(EMAIL2, GAIA_ID2);
-        when(mIdentityManager.getPrimaryAccountInfo(anyInt())).thenReturn(coreAccountInfo);
+        when(mTabModel.getTabGroupTitle(any(Token.class))).thenReturn(GROUP_TITLE);
+        AccountInfo accountInfo = new AccountInfo.Builder(EMAIL2, GAIA_ID2).build();
+        when(mIdentityManager.getPrimaryAccountInfo()).thenReturn(accountInfo);
         when(mCollaborationService.getCurrentUserRoleForGroup(COLLABORATION_ID1))
                 .thenReturn(MemberRole.MEMBER);
 
@@ -1668,7 +1753,7 @@ public class TabGridDialogMediatorUnitTest {
 
     @Test
     public void testSnackbarController_onAction_multipleTabs() {
-        mMediator.onAction(Arrays.asList(mTab1, mTab2));
+        mMediator.onAction(Arrays.asList(TAB1_ID, TAB2_ID));
 
         verify(mTabModel).cancelTabClosure(eq(TAB1_ID));
         verify(mTabModel).cancelTabClosure(eq(TAB2_ID));
@@ -1683,10 +1768,70 @@ public class TabGridDialogMediatorUnitTest {
 
     @Test
     public void testSnackbarController_onDismissNoAction_multipleTabs() {
-        mMediator.onDismissNoAction(Arrays.asList(mTab1, mTab2));
+        mMediator.onDismissNoAction(Arrays.asList(TAB1_ID, TAB2_ID));
 
         verify(mTabModel).commitTabClosure(eq(TAB1_ID));
         verify(mTabModel).commitTabClosure(eq(TAB2_ID));
+    }
+
+    @Test
+    public void testSnackbarController_onAction_undoClosureSnapshot_restoresWithReselect() {
+        UndoClosureSnapshot snapshot = createUndoClosureSnapshot();
+        mMediator.setReselectableSnapshotForTesting(snapshot);
+        when(mTabModel.restoreClosedTabsForUndo(snapshot, /* reselect= */ true))
+                .thenReturn(new int[] {TAB1_ID});
+
+        mMediator.onAction(snapshot);
+
+        verify(mTabModel).restoreClosedTabsForUndo(snapshot, /* reselect= */ true);
+        verify(mTabModel, never()).cancelTabClosure(anyInt());
+        verify(mSnackbarManager, never()).showSnackbar(any(Snackbar.class));
+    }
+
+    @Test
+    public void testSnackbarController_onAction_undoClosureSnapshot_afterDidSelectTab() {
+        UndoClosureSnapshot snapshot = createUndoClosureSnapshot();
+        mMediator.setReselectableSnapshotForTesting(snapshot);
+        when(mTabModel.restoreClosedTabsForUndo(snapshot, /* reselect= */ false))
+                .thenReturn(new int[] {TAB1_ID});
+
+        mTabModelObserverCaptor.getValue().didSelectTab(mTab1, TabSelectionType.FROM_USER, TAB2_ID);
+        mMediator.onAction(snapshot);
+
+        verify(mTabModel).restoreClosedTabsForUndo(snapshot, /* reselect= */ false);
+        verify(mTabModel, never()).cancelTabClosure(anyInt());
+        verify(mSnackbarManager, never()).showSnackbar(any(Snackbar.class));
+    }
+
+    @Test
+    public void testSnackbarController_onAction_undoClosureSnapshot_incognito_doesNotReselect() {
+        UndoClosureSnapshot snapshot = createUndoClosureSnapshot();
+        mMediator.setReselectableSnapshotForTesting(snapshot);
+        when(mTabModel.isIncognitoBranded()).thenReturn(true);
+        when(mTabModel.restoreClosedTabsForUndo(snapshot, /* reselect= */ false))
+                .thenReturn(new int[] {TAB1_ID});
+
+        mMediator.onAction(snapshot);
+
+        verify(mTabModel).restoreClosedTabsForUndo(snapshot, /* reselect= */ false);
+        verify(mTabModel, never()).cancelTabClosure(anyInt());
+        verify(mSnackbarManager, never()).showSnackbar(any(Snackbar.class));
+    }
+
+    @Test
+    public void testSnackbarController_onDismissNoAction_undoClosureSnapshot_isNoOp() {
+        UndoClosureSnapshot snapshot = createUndoClosureSnapshot();
+        mMediator.setReselectableSnapshotForTesting(snapshot);
+        when(mTabModel.restoreClosedTabsForUndo(snapshot, /* reselect= */ false))
+                .thenReturn(new int[] {TAB1_ID});
+
+        mMediator.onDismissNoAction(snapshot);
+
+        verify(mTabModel, never()).commitTabClosure(anyInt());
+        verify(mTabModel, never()).restoreClosedTabsForUndo(any(), anyBoolean());
+
+        mMediator.onAction(snapshot);
+        verify(mTabModel).restoreClosedTabsForUndo(snapshot, /* reselect= */ false);
     }
 
     @Test
@@ -1696,12 +1841,9 @@ public class TabGridDialogMediatorUnitTest {
         List<Tab> tabGroup = new ArrayList<>(Arrays.asList(mTab1, mTab2, newTab));
         createTabGroup(tabGroup, TAB_GROUP_ID);
 
-        int groupIndex = 3;
         // Mock that mTab2 is the current tab for the dialog.
-        when(mTabGroupModelFilter.representativeIndexOf(mTab1)).thenReturn(groupIndex);
-        when(mTabGroupModelFilter.getRepresentativeTabAt(groupIndex)).thenReturn(mTab2);
-        when(mTabGroupModelFilter.getCurrentRepresentativeTab()).thenReturn(mTab2);
-        doReturn(tabGroup).when(mTabGroupModelFilter).getTabsInGroup(TAB_GROUP_ID);
+        mCurrentTabSupplier.set(mTab2);
+        mockTabsInGroup(TAB_GROUP_ID, tabGroup);
 
         // Reset and confirm scroll index.
         assertTrue(mMediator.onReset(tabGroup));
@@ -1723,7 +1865,7 @@ public class TabGridDialogMediatorUnitTest {
 
         // Mock that tab1 is the only tab that remains in the group.
         List<Tab> tabGroupAfterUngroup = new ArrayList<>(Arrays.asList(mTab1));
-        doReturn(tabGroupAfterUngroup).when(mTabGroupModelFilter).getTabsInGroup(TAB_GROUP_ID);
+        mockTabsInGroup(TAB_GROUP_ID, tabGroupAfterUngroup);
 
         assertTrue(mMediator.onReset(tabGroupAfterUngroup));
         // Check that the text indicates that this is the last tab in the group.
@@ -1747,7 +1889,7 @@ public class TabGridDialogMediatorUnitTest {
 
         // Mock that tab1 is the only tab that remains in the group.
         List<Tab> tabGroupAfterUngroup = new ArrayList<>(Arrays.asList(mTab1));
-        doReturn(tabGroupAfterUngroup).when(mTabGroupModelFilter).getTabsInGroup(TAB_GROUP_ID);
+        mockTabsInGroup(TAB_GROUP_ID, tabGroupAfterUngroup);
 
         assertTrue(mMediator.onReset(tabGroupAfterUngroup));
         // Check that the text indicates that this is the last tab in the group.
@@ -1763,9 +1905,9 @@ public class TabGridDialogMediatorUnitTest {
 
         assertTrue(mMediator.onReset(tabGroup));
 
-        assertNotEquals(mModel.get(TabGridDialogProperties.TAB_GROUP_COLOR_ID), COLOR_3);
+        assertNotEquals(COLOR_3, mModel.get(TabGridDialogProperties.TAB_GROUP_COLOR_ID));
 
-        mTabGroupModelFilterObserverCaptor.getValue().didChangeTabGroupColor(TAB_GROUP_ID, COLOR_3);
+        mTabGroupObserverCaptor.getValue().didChangeTabGroupColor(TAB_GROUP_ID, COLOR_3);
 
         assertThat(mModel.get(TabGridDialogProperties.TAB_GROUP_COLOR_ID), equalTo(COLOR_3));
     }
@@ -1775,27 +1917,110 @@ public class TabGridDialogMediatorUnitTest {
         List<Tab> tabGroup = new ArrayList<>(Arrays.asList(mTab1, mTab2));
         createTabGroup(tabGroup, TAB_GROUP_ID);
 
-        when(mTabGroupModelFilter.getTabGroupTitle(TAB_GROUP_ID))
-                .thenReturn(CUSTOMIZED_DIALOG_TITLE);
+        when(mTabModel.getTabGroupTitle(TAB_GROUP_ID)).thenReturn(CUSTOMIZED_DIALOG_TITLE);
         assertTrue(mMediator.onReset(tabGroup));
 
         assertEquals(CUSTOMIZED_DIALOG_TITLE, mModel.get(TabGridDialogProperties.HEADER_TITLE));
 
         String newTitle = "BAR";
-        when(mTabGroupModelFilter.getTabGroupTitle(TAB_GROUP_ID)).thenReturn(newTitle);
-        mTabGroupModelFilterObserverCaptor
-                .getValue()
-                .didChangeTabGroupTitle(TAB_GROUP_ID, newTitle);
+        when(mTabModel.getTabGroupTitle(TAB_GROUP_ID)).thenReturn(newTitle);
+        mTabGroupObserverCaptor.getValue().didChangeTabGroupTitle(TAB_GROUP_ID, newTitle);
 
         assertThat(mModel.get(TabGridDialogProperties.HEADER_TITLE), equalTo(newTitle));
+    }
+
+    @Test
+    public void testTabGroupObserver_didMoveTabOutOfGroup() {
+        List<Tab> tabGroup = new ArrayList<>(Arrays.asList(mTab1, mTab2));
+        createTabGroup(tabGroup, TAB_GROUP_ID);
+        assertTrue(mMediator.onReset(tabGroup));
+
+        // Simulate moving mTab2 out of group so group now only has mTab1.
+        List<Tab> remainingTabs = new ArrayList<>(Arrays.asList(mTab1));
+        mockTabsInGroup(TAB_GROUP_ID, remainingTabs);
+
+        mTabGroupObserverCaptor.getValue().didMoveTabOutOfGroup(mTab2, TAB_GROUP_ID);
+
+        // Header title should update to reflect 1 tab.
+        assertEquals(
+                TabGroupTitleUtils.getDefaultTitle(mActivity, 1),
+                mModel.get(TabGridDialogProperties.HEADER_TITLE));
+    }
+
+    @Test
+    public void testTabGroupObserver_didMoveTabOutOfGroup_LastTabClosesDialog() {
+        List<Tab> tabGroup = new ArrayList<>(Arrays.asList(mTab1));
+        createTabGroup(tabGroup, TAB_GROUP_ID);
+        assertTrue(mMediator.onReset(tabGroup));
+
+        // Simulate moving the last tab out of the group.
+        mockTabsInGroup(TAB_GROUP_ID, List.of());
+
+        mTabGroupObserverCaptor.getValue().didMoveTabOutOfGroup(mTab1, TAB_GROUP_ID);
+
+        // Verify dialog is hidden/dismissed.
+        assertFalse(mModel.get(TabGridDialogProperties.IS_DIALOG_VISIBLE));
+    }
+
+    @Test
+    public void testTabGroupObserver_didMoveTabOutOfGroup_DifferentGroup() {
+        List<Tab> tabGroup = new ArrayList<>(Arrays.asList(mTab1, mTab2));
+        createTabGroup(tabGroup, TAB_GROUP_ID);
+        assertTrue(mMediator.onReset(tabGroup));
+
+        String originalTitle = mModel.get(TabGridDialogProperties.HEADER_TITLE);
+
+        Tab tab3 = prepareTab(TAB3_ID, TAB3_TITLE);
+        Token otherGroupId = new Token(3L, 4L);
+        mTabGroupObserverCaptor.getValue().didMoveTabOutOfGroup(tab3, otherGroupId);
+
+        // Header title should remain unchanged since the tab was moved out of a different group.
+        assertEquals(originalTitle, mModel.get(TabGridDialogProperties.HEADER_TITLE));
+    }
+
+    @Test
+    public void testTabGroupObserver_didMergeTabToGroup() {
+        List<Tab> tabGroup = new ArrayList<>(Arrays.asList(mTab1));
+        createTabGroup(tabGroup, TAB_GROUP_ID);
+        assertTrue(mMediator.onReset(tabGroup));
+
+        // Merge mTab2 into the current group.
+        List<Tab> mergedTabs = new ArrayList<>(Arrays.asList(mTab1, mTab2));
+        mockTabsInGroup(TAB_GROUP_ID, mergedTabs);
+        when(mTab2.getTabGroupId()).thenReturn(TAB_GROUP_ID);
+
+        mTabGroupObserverCaptor.getValue().didMergeTabToGroup(mTab2, /* isDestinationTab= */ false);
+
+        // Header title should update to reflect 2 tabs.
+        assertEquals(
+                TabGroupTitleUtils.getDefaultTitle(mActivity, 2),
+                mModel.get(TabGridDialogProperties.HEADER_TITLE));
+    }
+
+    @Test
+    public void testTabGroupObserver_didMergeTabToGroup_DifferentGroup() {
+        List<Tab> tabGroup = new ArrayList<>(Arrays.asList(mTab1));
+        createTabGroup(tabGroup, TAB_GROUP_ID);
+        assertTrue(mMediator.onReset(tabGroup));
+
+        // Merge a tab into a different group.
+        Token otherGroupId = new Token(3L, 4L);
+        when(mTab2.getTabGroupId()).thenReturn(otherGroupId);
+
+        mTabGroupObserverCaptor.getValue().didMergeTabToGroup(mTab2, /* isDestinationTab= */ false);
+
+        // Header title should remain 1 tab.
+        assertEquals(
+                TabGroupTitleUtils.getDefaultTitle(mActivity, 1),
+                mModel.get(TabGridDialogProperties.HEADER_TITLE));
     }
 
     @Test
     public void destroy() {
         mMediator.destroy();
 
-        verify(mTabGroupModelFilter).removeObserver(mTabModelObserverCaptor.capture());
-        assertFalse(mCurrentTabGroupModelFilterSupplier.hasObservers());
+        verify(mTabModel).removeObserver(mTabModelObserverCaptor.capture());
+        assertFalse(mCurrentTabModelSupplier.hasObservers());
         verify(mDesktopWindowStateManager).removeObserver(mMediator);
         verify(mMessagingBackendService).removePersistentMessageObserver(any());
     }
@@ -1913,6 +2138,19 @@ public class TabGridDialogMediatorUnitTest {
     }
 
     @Test
+    public void testShowSendFeedback_PolicyDisabled() {
+        FeatureOverrides.newBuilder()
+                .enable(ChromeFeatureList.DATA_SHARING)
+                .param(TabGridDialogMediator.SHOW_SEND_FEEDBACK_PARAM, true)
+                .apply();
+
+        when(mFeedbackPolicyManager.isUserFeedbackAllowed()).thenReturn(false);
+
+        resetForDataSharing(/* isShared= */ true, GROUP_MEMBER1, GROUP_MEMBER2);
+        assertFalse(mModel.get(TabGridDialogProperties.SHOW_SEND_FEEDBACK));
+    }
+
+    @Test
     public void testCollaborationActivityMessageCard_Dismiss() {
         when(mDialogController.messageCardExists(MessageType.COLLABORATION_ACTIVITY))
                 .thenReturn(false);
@@ -2011,7 +2249,7 @@ public class TabGridDialogMediatorUnitTest {
         assertFalse(mModel.get(TabGridDialogProperties.IS_CONTENT_SENSITIVE));
     }
 
-    private void remakeMediator(boolean withResetHandler, boolean withAnimSource) {
+    private void remakeMediator(@TabComponentId int componentId, boolean withAnimSource) {
         if (mMediator != null) {
             mMediator.destroy();
         }
@@ -2020,15 +2258,14 @@ public class TabGridDialogMediatorUnitTest {
                         mActivity,
                         mDialogController,
                         mModel,
-                        mCurrentTabGroupModelFilterSupplier,
-                        withResetHandler ? mTabSwitcherResetHandler : null,
+                        mCurrentTabModelSupplier,
                         mRecyclerViewPositionSupplier,
                         withAnimSource ? mAnimationSourceViewProvider : null,
                         mSnackbarManager,
                         mBottomSheetController,
                         mSharedImageTilesCoordinator,
                         mDataSharingTabManager,
-                        /* componentName= */ "",
+                        componentId,
                         mShowColorPickerPopupRunnable,
                         mModalDialogManager,
                         mDesktopWindowStateManager,
@@ -2061,7 +2298,8 @@ public class TabGridDialogMediatorUnitTest {
     @Test
     public void onLongPress_tabGroupParityEnabled() {
         CancelLongPressTabItemEventListener cancelLongPress =
-                mMediator.onLongPressEvent(TAB1_ID, mCardView, mTabGridContextMenuCoordinator);
+                TabGridDialogMediator.onLongPressEvent(
+                        TAB1_ID, mCardView, mTabGridContextMenuCoordinator);
         verify(mTabGridContextMenuCoordinator).showMenu(any(), eq(TAB1_ID), anyBoolean());
 
         assertNotNull(cancelLongPress);
@@ -2116,19 +2354,40 @@ public class TabGridDialogMediatorUnitTest {
 
     private Tab prepareTab(int id, String title) {
         Tab tab = TabUiUnitTestUtils.prepareTab(id, title, GURL.emptyGURL());
-        doReturn(true).when(tab).isIncognito();
+        when(tab.isIncognito()).thenReturn(true);
         return tab;
     }
 
+    private static UndoClosureSnapshot createUndoClosureSnapshot() {
+        return UndoClosureSnapshot.forTabModel(
+                List.of(
+                        new ClosedTab(
+                                /* id= */ TAB1_ID,
+                                "title",
+                                /* groupId= */ null,
+                                /* indexInGroup= */ TabList.INVALID_TAB_INDEX,
+                                /* modelIndex= */ TabList.INVALID_TAB_INDEX,
+                                /* pinned= */ false,
+                                /* wasSelected= */ false)),
+                /* groups= */ Collections.emptyMap(),
+                /* isTabGroupSyncEnabled= */ false,
+                /* isAllTabs= */ false,
+                /* entryId= */ TabRestoreEntryId.INVALID_TAB_RESTORE_ENTRY_ID,
+                /* closingSource= */ TabClosingSource.UNKNOWN,
+                /* undoRunnable= */ null);
+    }
+
+    private void mockTabsInGroup(Token tabGroupId, List<Tab> tabs) {
+        when(mTabModel.getTabsInGroup(tabGroupId)).thenReturn(tabs);
+        when(mTabModel.getTabCountForGroup(tabGroupId)).thenAnswer(inv -> tabs.size());
+    }
+
     private void createTabGroup(List<Tab> tabs, Token tabGroupId) {
-        when(mTabGroupModelFilter.tabGroupExists(tabGroupId)).thenReturn(true);
-        when(mTabGroupModelFilter.getTabsInGroup(tabGroupId)).thenReturn(tabs);
-        int lastShownTabId = tabs.get(0).getId();
-        when(mTabGroupModelFilter.getGroupLastShownTabId(tabGroupId)).thenReturn(lastShownTabId);
+        when(mTabModel.containsTabGroup(tabGroupId)).thenReturn(true);
+        mockTabsInGroup(tabGroupId, tabs);
         for (Tab tab : tabs) {
-            when(mTabGroupModelFilter.isTabInTabGroup(tab)).thenReturn(true);
+            when(mTabModel.isTabInTabGroup(tab)).thenReturn(true);
             when(tab.getTabGroupId()).thenReturn(tabGroupId);
-            when(mTabGroupModelFilter.getRelatedTabList(tab.getId())).thenReturn(tabs);
         }
     }
 

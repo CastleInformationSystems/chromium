@@ -10,7 +10,6 @@
 <translation id="1022628058306505708">Ziemia</translation>
 <translation id="102432830749687801">Zanim utracisz dostęp, użyj naszej aplikacji Przenoszenie treści, aby przesłać dane z konta szkolnego na konto osobiste.</translation>
 <translation id="1026212596705997935">Skrót jest używany do opcji „<ph name="CONFLICT_ACCEL_NAME" />”. Naciśnij nowy skrót. Aby zastąpić pierwotny skrót, naciśnij ten skrót ponownie.</translation>
-<translation id="1030856839388844477">Resetuj użycie danych</translation>
 <translation id="1047095725494118091">Nie można pobrać. Spróbuj jeszcze raz lub uruchom ponownie urządzenie <ph name="DEVICE_TYPE" />.</translation>
 <translation id="1047458377670401304"><ph name="CPU_NAME" /> (wątki: <ph name="THREAD_COUNT" />, <ph name="CPU_MAX_CLOCK_SPEED" /> GHz)</translation>
 <translation id="1047773237499189053">Dostępna jest nowa funkcja. Aby dowiedzieć się więcej, naciśnij klawisz strzałki w górę.</translation>
@@ -44,7 +43,6 @@
 <translation id="1155154308031262006">Wpisz prompt</translation>
 <translation id="115705039208660697">ananasy</translation>
 <translation id="1164939766849482256">Wygaszacz ekranu Od świtu do zmierzchu</translation>
-<translation id="1167755866710282443">Otwórz menu, aby dostosować klawisze. Menu możesz przeciągnąć w inne miejsce.</translation>
 <translation id="1171349345463658120">piaszczysta laguna</translation>
 <translation id="1174073918202301297">Skrót został dodany</translation>
 <translation id="11743817593307477">Użyj klawiszy strzałek, aby przenieść ten element sterujący do wybranego działania w grze. Aby umieścić element sterujący, naciśnij klawisz Enter. Aby anulować, naciśnij klawisz Escape.</translation>
@@ -52,7 +50,7 @@
 <translation id="1175951029573070619">Przeciętna (<ph name="SIGNAL_STRENGTH" />)</translation>
 <translation id="1178581264944972037">Wstrzymaj</translation>
 <translation id="1180621378971766337">przytulna</translation>
-<translation id="1181037720776840403">Usuń</translation>
+<translation id="1181037720776840403">Cofnij</translation>
 <translation id="1191518099344003522">APN jest włączony.</translation>
 <translation id="1195447618553298278">Nieznany błąd.</translation>
 <translation id="1196264380943975940">Nie można utworzyć podsumowania. Użyj dłuższej transkrypcji.</translation>
@@ -82,7 +80,6 @@
 <translation id="1308754910631152188">Aktualizuję (ukończone <ph name="PERCENTAGE_VALUE" />%)</translation>
 <translation id="1309341072016605398"><ph name="MINUTES" /> min</translation>
 <translation id="1310380015393971138">Sieć <ph name="NETWORK_NAME" /> jest niedostępna</translation>
-<translation id="131421566576084655">Data ostatniego resetowania użycia danych jest niedostępna</translation>
 <translation id="1314565355471455267">VPN na Androida</translation>
 <translation id="131461803491198646">Sieć macierzysta, nie w roamingu</translation>
 <translation id="1327977588028644528">Brama</translation>
@@ -114,10 +111,8 @@
 <translation id="1422912431241997307">Zmieniono tytuł</translation>
 <translation id="1423591390236870726">Nie naciśnięto klawisza <ph name="KEY_NAME" /></translation>
 <translation id="1432110487435300883">Aby uzyskać wynik przybliżony, podziel <ph name="CATEGORY_TEXT" /> przez <ph name="CONVERSION_RATE" /></translation>
-<translation id="1435763214710588005">Automatycznie resetuje użycie danych co miesiąc w wybrany dzień</translation>
 <translation id="1442433966118452622">Źródło obrazu</translation>
 <translation id="1446954767133808402">szafiru</translation>
-<translation id="1449035143498573192">Otwórz w wyszukiwarce Google</translation>
 <translation id="1451536289672181509">Urządzenie to klawiatura.</translation>
 <translation id="1452939186874918380">parasole</translation>
 <translation id="145402479967797468">Elementy sterujące odtwarzaniem</translation>
@@ -161,7 +156,6 @@
 <translation id="1604959087182679653">Ukryj transkrypcję</translation>
 <translation id="160633243685262989">Podgląd obrazu</translation>
 <translation id="1611649489706141841">do przodu</translation>
-<translation id="1615335640928990664">Użycie danych od <ph name="FRIENDLY_DATE" /></translation>
 <translation id="1618566998877964907">Użyj motywu</translation>
 <translation id="1621067168122174824">Przeprowadź test ładowania</translation>
 <translation id="1622402072367425417">świecące bąbelki</translation>
@@ -180,7 +174,6 @@
 <translation id="1664796644829245314">Wyświetl podgląd: <ph name="PREVIEW_OBJECT" /></translation>
 <translation id="1668469839109562275">Wbudowana sieć VPN</translation>
 <translation id="1669047024429367828">Widoczność</translation>
-<translation id="1670478569471758522">Więcej informacji związanych z Twoim wyborem</translation>
 <translation id="1672499492233627739">Przekaz z kamery internetowej</translation>
 <translation id="1676557873873341166">Nagrywam obraz</translation>
 <translation id="1684279041537802716">Kolor uzupełniający</translation>
@@ -206,14 +199,12 @@
 <translation id="175763766237925754">Dobra (<ph name="SIGNAL_STRENGTH" />)</translation>
 <translation id="1758018619400202187">EAP-TLS</translation>
 <translation id="1758459542619182298"><ph name="CONTROL_TYPE" /> <ph name="KEY_LIST" /></translation>
-<translation id="1759842336958782510">Chrome</translation>
 <translation id="1762353673362288306">Możesz teraz korzystać tylko z Narzędzi lekcyjnych</translation>
 <translation id="1762483337755424125">Transkrypcja</translation>
 <translation id="1765169783255151332">Szybkie przełączanie klawiszy</translation>
 <translation id="1768959921651994223">Typ uwierzytelniania</translation>
 <translation id="1776228893584526149">Odcień tapety</translation>
 <translation id="1777913922912475695">mostu</translation>
-<translation id="1782199038061388045">tłumaczenie</translation>
 <translation id="1788485524395674731">Tą aplikacją zarządza administrator</translation>
 <translation id="1792647875738159689">Anuluję skanowanie</translation>
 <translation id="1801418420130173017">Wyłącz ciemny motyw</translation>
@@ -272,7 +263,6 @@
 <translation id="200669432486043882">Zastąp plik</translation>
 <translation id="2006864819935886708">Łączność</translation>
 <translation id="2008685064673031089">Znajdowanie liczb pierwszych</translation>
-<translation id="2011174342667534258">Wersja SDK:</translation>
 <translation id="2016697457005847575">Wykonaj czynności z instrukcji rozwiązywania problemów</translation>
 <translation id="202500043506723828">EID</translation>
 <translation id="2045814230297767491">sztućce</translation>
@@ -314,7 +304,6 @@
 <translation id="2203272733515928691">gorące źródło</translation>
 <translation id="2203642483788377106">klif</translation>
 <translation id="2208388655216963643">impresjonistycznym</translation>
-<translation id="2209788852729124853">Zresetuj liczniki natężenia ruchu</translation>
 <translation id="2212733584906323460">Rozwiązanie nazwy</translation>
 <translation id="2215920961700443347">Brak internetu. Połącz się z internetem i spróbuj ponownie.</translation>
 <translation id="2217935453350629363">Obecna szybkość</translation>
@@ -367,7 +356,6 @@
 <translation id="2448312741937722512">Typ</translation>
 <translation id="2448857983905133469">Narzędzia lekcyjne</translation>
 <translation id="2468124392950503650">Wybierz prompt, aby utworzyć obraz, lub zapoznaj się z <ph name="BEGIN_LINK_PROMPTING_GUIDE" />przewodnikiem po promptach<ph name="END_LINK_PROMPTING_GUIDE" /></translation>
-<translation id="2472215337771558851">Użyj funkcji Pomóż mi w pisaniu, aby utworzyć wersję lub dopracować już istniejącą pracę z wykorzystaniem AI od Google</translation>
 <translation id="2475982808118771221">Wystąpił błąd</translation>
 <translation id="2480572840229215612">kraby</translation>
 <translation id="248546197012830854">Urządzenie jest offline. Aby wyświetlić materiały pomocy, połącz się z siecią Wi-Fi.</translation>
@@ -404,6 +392,7 @@
 <translation id="2618015542787108131">wydmy</translation>
 <translation id="2619761439309613843">Codziennie nowa</translation>
 <translation id="2620436844016719705">System</translation>
+<translation id="2626848494898563581">Brak dostępu do usług Google</translation>
 <translation id="2637303424821734920">WYŁĄCZONA – aby wyświetlać lokalną pogodę, <ph name="BEGIN_LINK" />włącz dostęp do lokalizacji w systemie<ph name="END_LINK" /></translation>
 <translation id="2638662041295312666">Obraz użytkownika</translation>
 <translation id="2640549051766135490">Wybrano album <ph name="TITLE" /> <ph name="DESC" /></translation>
@@ -507,7 +496,6 @@
 <translation id="3211671540163313381">Mapowanie pada kierunkowego</translation>
 <translation id="3217462202230355157">Sprawdź, czy mikrofon jest podłączony, lub uruchom ponownie urządzenie <ph name="DEVICE_TYPE" /></translation>
 <translation id="3226405216343213872">Szukam skanerów</translation>
-<translation id="3226657629376379887">Menu działań dotyczących układu</translation>
 <translation id="3227186760713762082">Podziel wartość <ph name="CATEGORY_TEXT" /> przez <ph name="CONVERSION_RATE" /></translation>
 <translation id="3242622575335502454">sztuka cyfrowa</translation>
 <translation id="3246869037381808805">Zadania drukowania starsze niż 1 dzień zostaną usunięte</translation>
@@ -522,7 +510,6 @@
 <translation id="3291996639387199448">Kierunek klucza</translation>
 <translation id="3294437725009624529">Gość</translation>
 <translation id="3303855915957856445">Brak wyników wyszukiwania</translation>
-<translation id="3305294846493618482">więcej</translation>
 <translation id="3310640316857623290">Opóźnienie DNS znacznie przekracza dopuszczalny próg</translation>
 <translation id="3316495615885967552">Pobieranie modelu do tworzenia podsumowań i tytułów zostało zakończone</translation>
 <translation id="3321030238473337787">Szybkość odtwarzania</translation>
@@ -560,11 +547,9 @@
 <translation id="346539236881580388">Zrób ponownie</translation>
 <translation id="3479552764303398839">Nie teraz</translation>
 <translation id="3484914941826596830">Podczas aktualizowania oprogramowania układowego nie odłączaj tego urządzenia zewnętrznego ani nie wyłączaj komputera. To okno możesz zminimalizować. Aktualizowanie może potrwać kilka minut i w tym czasie urządzenie zewnętrzne może nie działać.</translation>
-<translation id="3486220673238053218">definicja</translation>
 <translation id="3487866404496702283">Opinia na temat funkcji mahi</translation>
 <translation id="3488065109653206955">Częściowo aktywowane</translation>
 <translation id="3492882532495507361">Biuro w stylu <ph name="OFFICE_STYLE" /> w odcieniach <ph name="OFFICE_COLOR" /></translation>
-<translation id="3493187369049186498">Pomiary danych wykonuje Chromebook. Mogą się one różnić od danych dostawcy.</translation>
 <translation id="3502426834823382181">zobacz wszystkie aplikacje</translation>
 <translation id="3510890413042482857">Wyślij <ph name="BEGIN_LINK1" />dane śledzenia wydajności<ph name="END_LINK1" /></translation>
 <translation id="3517001332549868749">Aktualizacja Chrome OS</translation>
@@ -572,7 +557,6 @@
 <translation id="353214771040290298">Zakończ edycję</translation>
 <translation id="3532980081107202182">Pozostało około <ph name="MIN_REMAINING" /> min</translation>
 <translation id="3533790840489634638">sadzawka</translation>
-<translation id="3547264467365135390">Wzór</translation>
 <translation id="3552832331940389362">ilustracja z japońskiej animacji przedstawiająca kota siedzącego na oknie i patrzącego na popołudniowy deszcz</translation>
 <translation id="3557205324756024651">Tożsamość lokalna (opcjonalnie)</translation>
 <translation id="3565064564551103223">Dozwolone adresy IP</translation>
@@ -581,6 +565,7 @@
 <translation id="3577473026931028326">Coś poszło nie tak. Spróbuj ponownie.</translation>
 <translation id="357889014807611375">Wi-Fi z pomiarem użycia danych</translation>
 <translation id="3583278742022654445">Słaby sygnał. Zbliż się do źródła sygnału Wi-Fi.</translation>
+<translation id="3586931643579894722">Ukryj szczegóły</translation>
 <translation id="3588034708467091142">Upewnij się, że masz połączenie z internetem, i spróbuj ponownie.</translation>
 <translation id="3594280220611906414"><ph name="USER_FRIENDLY_APN_NAME" /> to przyjazna dla użytkownika nazwa aplikacji <ph name="APN_NAME" />.</translation>
 <translation id="3595596368722241419">Bateria naładowana</translation>
@@ -599,7 +584,6 @@
 <translation id="3634941468757842845">Wybierz motyw</translation>
 <translation id="3644695927181369554">Nietrafna sugestia</translation>
 <translation id="3651050199673793219">Wybierz jednostkę temperatury</translation>
-<translation id="3661106764436337772">Pisz szybciej i z większą pewnością</translation>
 <translation id="3662461537616691585">bordowym i kasztanowym</translation>
 <translation id="3664755900672940272">Przykładowe prompty zostały pomieszane</translation>
 <translation id="3668449597372804501">Tapeta Chmury</translation>
@@ -635,7 +619,6 @@
 <translation id="3848280697030027394">przyciemnienie klawiatury</translation>
 <translation id="385051799172605136">Wstecz</translation>
 <translation id="3852931845120288955">Tytuł (od A do Z)</translation>
-<translation id="3858860766373142691">Nazwa</translation>
 <translation id="3862598938296403232">Opis jest wymagany</translation>
 <translation id="386280020966669610">Zainspiruj mnie</translation>
 <translation id="3864554910039562428">rafa koralowa</translation>
@@ -644,18 +627,15 @@
 <translation id="3866249974567520381">Opis</translation>
 <translation id="3869314628814282185">tiulu</translation>
 <translation id="387301095347517405">Liczba wykonanych pełnych cykli ładowania baterii</translation>
-<translation id="3877066159641251281">Odsłuchaj tłumaczenie</translation>
 <translation id="3880601782712134623">automatycznie wykrywać różne głosy i przypisywać każdemu rozmówcy etykietę ogólną, taką jak Osoba 1 i Osoba 2;</translation>
 <translation id="38811596981744338">Problem prawny</translation>
 <translation id="3885327323343477505">Zmień wygaszacz ekranu</translation>
-<translation id="3889914174935857450">Resetuj datę</translation>
 <translation id="3889954687526985291">futurystyczny motocykl z czarnego papieru z neonowymi światłami na ciemnym tle</translation>
 <translation id="3897092660631435901">Menu</translation>
 <translation id="3902271751020176019">Język transkrypcji</translation>
 <translation id="390890062090528082">gwiaździste niebo</translation>
 <translation id="391412459402535266">Nie udało się przetestować urządzenia. Aby uruchomić test, włącz tryb laptopa.</translation>
 <translation id="3916998944874125962">zapisz zrzut ekranu</translation>
-<translation id="3923184630988645767">Transmisja danych</translation>
 <translation id="392943705803418306">Sesja Narzędzi lekcyjnych dobiegła końca</translation>
 <translation id="3932043219784172185">Brak podłączonych urządzeń</translation>
 <translation id="3934185438132762746"><ph name="CONTROL_TYPE" /> nieprzypisany</translation>
@@ -701,7 +681,6 @@
 <translation id="4126551873361000548">Przewiń do tyłu o 10 s</translation>
 <translation id="4128271910628504223">Wpisz prompt, np. „narysuj las we mgle”</translation>
 <translation id="4130035430755296270">Najedź kursorem, aby zobaczyć więcej opcji układu</translation>
-<translation id="4130750466177569591">Zgadzam się</translation>
 <translation id="4131410914670010031">Czarno-biały</translation>
 <translation id="4137700675046373159">w sobotę</translation>
 <translation id="4139326893730851150">Aktualizacje oprogramowania</translation>
@@ -859,7 +838,6 @@
 <translation id="4773299976671772492">Zatrzymano</translation>
 <translation id="4777310452073659583">Aby uzyskać transkrypcję, uruchom ponownie urządzenie <ph name="DEVICE_TYPE" /></translation>
 <translation id="4778082030331381943">ametystu</translation>
-<translation id="4782311465517282004">Kliknij tekst prawym przyciskiem lub naciśnij go i przytrzymaj, aby zobaczyć definicję, tłumaczenie lub konwersję jednostek</translation>
 <translation id="4791000909649665275">Liczba zdjęć: <ph name="NUMBER" /></translation>
 <translation id="4793710386569335688">Więcej pomocy uzyskasz w <ph name="BEGIN_LINK" />Centrum pomocy<ph name="END_LINK" />.</translation>
 <translation id="4793756956024303490">Algorytm kompresji</translation>
@@ -940,14 +918,12 @@
 <translation id="5095761549884461003">Aby kontynuować proces aktualizacji, odłącz kabel USB urządzenia <ph name="DEVICE_NAME" />, a następnie podłącz go ponownie</translation>
 <translation id="5099354524039520280">w górę</translation>
 <translation id="5107243100836678918">Skrót bez klawisza <ph name="META_KEY" /> może być w konflikcie z jakimś skrótem aplikacji. Naciśnij ten skrót ponownie, aby nadal go używać, albo naciśnij nowy skrót z użyciem klawisza <ph name="KEY" />. <ph name="LINK_BEGIN" />Więcej informacji<ph name="LINK_END" /></translation>
-<translation id="5108781503443873320">Synonimy:</translation>
 <translation id="5130848777448318809">kucyki</translation>
 <translation id="5137451382116112100">Pełne</translation>
 <translation id="5139813694804168398">Nie przeszkadzać</translation>
 <translation id="5140788690559353412">Gdy utracisz dostęp do konta szkolnego, stracisz również dostęp do powiązanych z nim usług, takich jak poczta e-mail czy pliki na Dysku Google (np. Dokumentów, Arkuszy czy Prezentacji).</translation>
 <translation id="5142961317498132443">Uwierzytelnianie</translation>
 <translation id="5144311987923128508">Przycisk potwierdzenia jest teraz wyłączony</translation>
-<translation id="5144887194300568405">Kopiuj tłumaczenie</translation>
 <translation id="5145081769226915336">Włączać automatycznie tryb ciemny?</translation>
 <translation id="5145331109270917438">Data modyfikacji</translation>
 <translation id="5154917547274118687">Pamięć</translation>
@@ -1049,7 +1025,6 @@
 <translation id="5606865426897221650">Tab</translation>
 <translation id="5612205513582918357">Narzędzia lekcyjne udostępniają Twój ekran aplikacji <ph name="RECEIVER_NAME" /></translation>
 <translation id="5613201299517339763">Wylogowaliśmy Cię</translation>
-<translation id="5620281292257375798">Na użytek wewnętrzny</translation>
 <translation id="5628106863521633649">Dostępne języki</translation>
 <translation id="5630438231335788050">Bauhausu</translation>
 <translation id="5631759159893697722">streszczenie</translation>
@@ -1070,7 +1045,6 @@
 <translation id="5703716265115423771">zmniejsz głośność</translation>
 <translation id="5707900041990977207"><ph name="CURRENT_PAGE" />/<ph name="TOTAL_PAGES" /></translation>
 <translation id="572854785834323605">Przycisk edytowania elementu <ph name="SHORTCUT_DESCRIPTION" />.</translation>
-<translation id="5736820754189340309">Użycie danych zostało zresetowane</translation>
 <translation id="574392208103952083">Średni</translation>
 <translation id="5744175046705638478">Przetłumacz „<ph name="QUERY" />”</translation>
 <translation id="5757187557809630523">następny utwór</translation>
@@ -1119,11 +1093,9 @@
 <translation id="5942727615796467094">Administrator witryny <ph name="MANAGER" /> określił, kiedy można używać tego urządzenia <ph name="DEVICE_TYPE" /></translation>
 <translation id="594552776027197022">Wygeneruj losową parę kluczy</translation>
 <translation id="5946538341867151940">Nie masz jeszcze połączenia. Jeśli Twój operator komórkowy zaleca niestandardowy punkt APN, wpisz informacje o APN, wybierając „+ Nowy APN”</translation>
-<translation id="5947266287934282605">Jeśli ostatni dzień miesiąca przypada przed tym dniem, dane zostaną zresetowane w ostatnim dniu miesiąca.</translation>
 <translation id="5948460390109837040">psy</translation>
 <translation id="594989847980441553">Wybierz „Utwórz”, aby utworzyć obraz za pomocą AI.
         Wszystkie utworzone obrazy automatycznie pojawią się w tym miejscu.</translation>
-<translation id="5972388717451707488">Update Engine</translation>
 <translation id="5972801171078377748">Nie pokazuj ponownie</translation>
 <translation id="5975130252842127517">koralowy</translation>
 <translation id="5982621672636444458">Opcje sortowania</translation>
@@ -1132,7 +1104,6 @@
 <translation id="6016750809509395299">Wygenerowane tytuły:</translation>
 <translation id="6017514345406065928">Zielony</translation>
 <translation id="6019566113895157499">Skróty klawiszowe</translation>
-<translation id="6034694447310538551">Włącz automatyczne comiesięczne resetowanie</translation>
 <translation id="6037291330010597344">Podajnik dokumentów w skanerze jest pusty. Dodaj dokumenty i spróbuj ponownie.</translation>
 <translation id="6040143037577758943">Zamknij</translation>
 <translation id="6040852767465482106">Tożsamość anonimowa</translation>
@@ -1165,6 +1136,7 @@
 <translation id="6136285399872347291">backspace</translation>
 <translation id="6137614725462089991">cyberpunk</translation>
 <translation id="6137767437444130246">Certyfikat użytkownika</translation>
+<translation id="6140948187512243695">Pokaż szczegóły</translation>
 <translation id="6146993107019042706">Aby zakończyć, wpisz nowe hasło</translation>
 <translation id="6147514244879357420">PNG</translation>
 <translation id="6149015141270619212">Nie można połączyć się z internetem</translation>
@@ -1185,10 +1157,10 @@
 <translation id="6234024205316847054">Pokaż kontury</translation>
 <translation id="6243280677745499710">Obecnie ustawiona</translation>
 <translation id="6250316632541035980">bekon i jajka</translation>
+<translation id="6262413940100821797">nieznany odbiornik</translation>
 <translation id="6265268291107409527">Wybrany klawisz to <ph name="KEYS" />. <ph name="ASSIGN_INSTRUCTION" /></translation>
 <translation id="6275224645089671689">Strzałka w prawo</translation>
 <translation id="6278428485366576908">Motyw</translation>
-<translation id="6280912520669706465">ARC</translation>
 <translation id="6281936070694347328">Podaj definicję słowa „<ph name="QUERY" />”</translation>
 <translation id="6283581480003247988">niebieskich i fioletowych</translation>
 <translation id="6284632978374966585">Włącz ciemny motyw</translation>
@@ -1390,7 +1362,6 @@
 <translation id="7117228822971127758">Spróbuj ponownie później</translation>
 <translation id="7118522231018231199">Wybierz te punkty APN, które udostępnia operator komórkowy lub administrator. Wybranie punktu APN spowoduje wyłączenie wszystkich niestandardowych punktów APN. Nieprawidłowe punkty APN mogą zakłócać połączenie mobilne.</translation>
 <translation id="7119389851461848805">zasilanie</translation>
-<translation id="7129287270910503851">Użycie danych będzie resetowane co miesiąc tego dnia</translation>
 <translation id="7130438335435247835">Nazwa punktu dostępu (APN)</translation>
 <translation id="7134436342991564651">{0,plural, =1{Serwer nazw}few{Serwery nazw}many{Serwery nazw}other{Serwery nazw}}</translation>
 <translation id="7135814714616751706">Szukaj skrótów</translation>
@@ -1410,10 +1381,8 @@
 <translation id="7177485034254901881">Tym urządzeniem <ph name="DEVICE_TYPE" /> zarządza <ph name="MANAGER" />. Administratorzy mogą je zdalnie konfigurować.</translation>
 <translation id="7180611975245234373">Odśwież</translation>
 <translation id="7180865173735832675">Dostosuj</translation>
-<translation id="7184043045742675738">Aby dostosować przycisk, kliknij dowolny klawisz. Zmień położenie klawisza przy użyciu myszy lub klawiszy strzałek.</translation>
 <translation id="7187669805838282391">w środę</translation>
 <translation id="7205318498545665455">Wybierz mikrofon</translation>
-<translation id="7206979415662233817">Warunki korzystania z usługi</translation>
 <translation id="7210635925306941239">błękitny</translation>
 <translation id="7212547870105584639">Zarządzaj ustawieniami APN sieci. Punkty APN nawiązują połączenie między siecią komórkową a internetem. <ph name="BEGIN_LINK_LEARN_MORE" />Więcej informacji<ph name="END_LINK_LEARN_MORE" /></translation>
 <translation id="7212734716605298123">Aktualizacje oprogramowania urządzeń zewnętrznych</translation>
@@ -1444,9 +1413,6 @@
 <translation id="7319430975418800333">A3</translation>
 <translation id="7321055305895875150">zielonym i morskim</translation>
 <translation id="7328475450575141167">rajski ptak</translation>
-<translation id="7331297744262591636">Aby móc korzystać z tapet AI, musisz mieć ukończone 18 lat i musisz zaakceptować <ph name="GOOGLE_TERMS_OF_SERVICE_LINK" />Warunki korzystania z usług Google<ph name="END_LINK_GOOGLE_TERMS_OF_SERVICE" /> oraz <ph name="BEGIN_LINK_GEN_AI_TERMS_OF_SERVICE" />Dodatkowe warunki korzystania z generatywnej AI<ph name="END_LINK_GEN_AI_TERMS_OF_SERVICE" />.
-          <ph name="LINE_BREAK" /><ph name="LINE_BREAK" />Tapety za pomocą AI możesz tworzyć tylko na użytek osobisty i niekomercyjny. Gdy otrzymujesz pomoc dotyczącą tapet, na serwery AI od Google jest wysyłany tekst z poleceniem wygenerowania sugestii dotyczących tapet zgodnie z <ph name="BEGIN_LINK_GOOGLE_PRIVACY_POLICY" />Polityką prywatności Google<ph name="END_LINK_GOOGLE_PRIVACY_POLICY" />. <ph name="BEGIN_LINK_LEARN_MORE" />Więcej informacji<ph name="END_LINK_LEARN_MORE" /></translation>
-<translation id="7343581795491695942"><ph name="QUERY_TEXT" />; <ph name="RESULT_TEXT" />. Naciśnij Wyszukaj i spację, aby zobaczyć wynik w wyszukiwarce Google.</translation>
 <translation id="7343649194310845056">Urządzenia sieciowe</translation>
 <translation id="7344788170842919262">ziemistych</translation>
 <translation id="7346768383111016081">Dodaj element sterujący do działania w grze, aby grać za pomocą klawiatury</translation>
@@ -1464,7 +1430,6 @@ Aby korzystać z tej funkcji, pobierz model transkrypcji (do 100 MB).</transla
 <translation id="7397270852490618635">Wyłącz jasny motyw</translation>
 <translation id="7401543881546089382">Usuń skrót</translation>
 <translation id="7405493795721832710">Oprogramowanie <ph name="DEVICE_NAME" /> jest gotowe do zaktualizowania</translation>
-<translation id="741244894080940828">przeliczanie</translation>
 <translation id="7415801143053185905">Bardzo duże opóźnienie HTTP</translation>
 <translation id="7418738250896500352">Zbyt wiele słów do uproszczenia</translation>
 <translation id="7425037327577270384">Pomóż mi pisać</translation>
@@ -1503,12 +1468,10 @@ Aby korzystać z tej funkcji, pobierz model transkrypcji (do 100 MB).</transla
 <translation id="7590883480672980941">Ustawienia wprowadzania</translation>
 <translation id="7595982850646262331">Pozostało: <ph name="TIME_VALUE" /></translation>
 <translation id="7600430297804876776">Administrator witryny <ph name="MANAGER" /> określił, kiedy można używać tego urządzenia <ph name="DEVICE_TYPE" />.</translation>
-<translation id="7613724632293948900">Zmień położenie przy użyciu myszy lub klawiszy strzałek.</translation>
 <translation id="7618216277886673749">Wybierz: <ph name="LANGUAGE_NAME" /></translation>
 <translation id="7618774594543487847">Neutralny</translation>
 <translation id="7620771111601174153">Dowiedz się więcej w Centrum pomocy</translation>
 <translation id="7623327321610992184">Widżet OnTask</translation>
-<translation id="763165478673169849">Czas ostatniego resetu</translation>
 <translation id="7633068090678117093">Obraz tła</translation>
 <translation id="763873111564339966">indygo</translation>
 <translation id="7648838807254605802">duże opóźnienie HTTPS</translation>
@@ -1544,7 +1507,6 @@ Aby korzystać z tej funkcji, pobierz model transkrypcji (do 100 MB).</transla
 <translation id="7802764839223122985">Brak klawisza. <ph name="REASSIGN_INSTRUCTION" /></translation>
 <translation id="780301667611848630">Nie, dziękuję</translation>
 <translation id="7805768142964895445">Stan</translation>
-<translation id="7811024689617730980">Wybierz dzień automatycznego resetowania w zakresie od 1 do 31</translation>
 <translation id="7813073042185856802">góry</translation>
 <translation id="7819857487979277519">Klucz wstępny (WPA lub RSN)</translation>
 <translation id="7824219488248240180">postimpresjonistycznym</translation>
@@ -1620,7 +1582,6 @@ Aby korzystać z tej funkcji, pobierz model transkrypcji (do 100 MB).</transla
 <translation id="811820734797650957">(Android) Brama reaguje na ping</translation>
 <translation id="8129620843620772246"><ph name="TEMPERATURE_C" />°C</translation>
 <translation id="8131740175452115882">Potwierdź</translation>
-<translation id="8132480444149501833">Poproś o liczniki natężenia ruchu</translation>
 <translation id="8135609423982943441">Chromebook został zresetowany do bezpiecznych wartości domyślnych. W każdej chwili możesz je zmienić w Ustawieniach.</translation>
 <translation id="8138405288920084977">LTEAdvanced</translation>
 <translation id="8140591278915222789">Utwórz własny</translation>
@@ -1637,6 +1598,7 @@ Aby korzystać z tej funkcji, pobierz model transkrypcji (do 100 MB).</transla
 <translation id="819278132617411009">Wykorzystaj sztuczną inteligencję Google, aby zwiększyć swoją produktywność</translation>
 <translation id="8200772114523450471">Wznów</translation>
 <translation id="8206859287963243715">Komórka</translation>
+<translation id="8208043093301544621">Strona główna</translation>
 <translation id="8208861521865154048">Korzyści</translation>
 <translation id="8226628635270268143">Wybierz ulubione zdjęcia i albumy</translation>
 <translation id="8227119283605456246">Załącz plik</translation>
@@ -1702,7 +1664,6 @@ Aby korzystać z tej funkcji, pobierz model transkrypcji (do 100 MB).</transla
 <translation id="8483248364096924578">Adres IP</translation>
 <translation id="8491311378305535241">Nie można połączyć się z witrynami HTTP przez zaporę sieciową w aplikacjach na Androida</translation>
 <translation id="8495070016475833911">filcu</translation>
-<translation id="8498220429738806196">Liczniki natężenia ruchu</translation>
 <translation id="8503813439785031346">Nazwa użytkownika</translation>
 <translation id="8503836310948963452">Jeszcze kilka minut…</translation>
 <translation id="8505011850330200833">Aby przetwarzać transkrypcje i tworzyć podsumowania, model Gemini wymaga 2 GB miejsca na dane</translation>
@@ -1710,7 +1671,6 @@ Aby korzystać z tej funkcji, pobierz model transkrypcji (do 100 MB).</transla
 <translation id="8506394543220680287">pokryte śniegiem</translation>
 <translation id="8508640263392900755">Dane APN</translation>
 <translation id="8522687886059337719">Teraz masz dostęp do nowych <ph name="BEGIN_LINK_WALLPAPER_SUBPAGE" />tapet<ph name="END_LINK_WALLPAPER_SUBPAGE" /> i <ph name="BEGIN_LINK_SCREENSAVER_SUBPAGE" />wygaszacza ekranu<ph name="END_LINK_SCREENSAVER_SUBPAGE" /></translation>
-<translation id="8528615187455571738">Crosvm</translation>
 <translation id="852896705346853285">herbaciarnia</translation>
 <translation id="8531692079895415839">mgła</translation>
 <translation id="8538236298648811558">Z wykorzystaniem AI od Google</translation>
@@ -1774,9 +1734,7 @@ Aby korzystać z tej funkcji, pobierz model transkrypcji (do 100 MB).</transla
 <translation id="885701979325669005">Pamięć</translation>
 <translation id="885704831271383379">klawiatura ciemniejsza</translation>
 <translation id="8863170912498892583">Włącz ciemny motyw</translation>
-<translation id="8863888432376731307">Pobierz <ph name="INTENT" />, aby znajdować odpowiedzi na pytania takie jak „<ph name="QUERY" />” i inne</translation>
 <translation id="8864415976656252616">Brak sugerowanych treści. Zapoznaj się z najpopularniejszymi materiałami pomocy.</translation>
-<translation id="8868741746785112895">GUID</translation>
 <translation id="8876270629542503161">Urządzenie to tablet.</translation>
 <translation id="8881098542468797602">Test zakończył się powodzeniem</translation>
 <translation id="8882789155418924367">sowy</translation>
@@ -1834,11 +1792,8 @@ Aby korzystać z tej funkcji, pobierz model transkrypcji (do 100 MB).</transla
 <translation id="9073281213608662541">PAP</translation>
 <translation id="9074739597929991885">Bluetooth</translation>
 <translation id="9082718469794970195">Użyj tego filmu</translation>
-<translation id="9087578468327036362">Zgłoś to zapytanie</translation>
 <translation id="9088306295921699330">Obecne wykorzystanie</translation>
 <translation id="9088994563996376283">Uprość</translation>
-<translation id="9095775724867566971">Pluginvm</translation>
-<translation id="909856219855259344">Więcej informacji o dacie resetowania</translation>
 <translation id="9100765901046053179">Ustawienia zaawansowane</translation>
 <translation id="910415269708673980">Odśwież zgłoszenie przypisane do konta <ph name="PRINCIPAL_NAME" />.</translation>
 <translation id="9106415115617144481">Skanowanie strony <ph name="PAGE_NUMBER" /></translation>
@@ -1867,7 +1822,6 @@ Aby korzystać z tej funkcji, pobierz model transkrypcji (do 100 MB).</transla
 <translation id="921080052717160800">Obraz został ustawiony jako tło aparatu</translation>
 <translation id="9211490828691860325">Wszystkie biurka</translation>
 <translation id="9218016617214286986">Pokaż znane punkty APN</translation>
-<translation id="932327136139879170">Strona główna</translation>
 <translation id="939519157834106403">SSID</translation>
 <translation id="945522503751344254">Prześlij opinię</translation>
 <translation id="950520315903467048">Brak klawisza dla kierunku <ph name="DIRECTION" />. <ph name="ASSIGN_INSTRUCTION" /></translation>

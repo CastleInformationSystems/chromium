@@ -4,7 +4,7 @@ Copyright 2018 The Chromium Authors
 Use of this source code is governed by a BSD-style license that can be
 found in the LICENSE file.
 -->
-<org.chromium.components.browser_ui.bottomsheet.BottomSheet
+<org.chromium.components.browser_ui.bottomsheet.BottomSheetView
     xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools"
     android:id="@+id/bottom_sheet"
@@ -13,7 +13,7 @@ found in the LICENSE file.
     android:clipChildren="false" >
 
     <view
-        class="org.chromium.components.browser_ui.bottomsheet.BottomSheet$ShadowLayerView"
+        class="org.chromium.components.browser_ui.bottomsheet.BottomSheetView$ShadowLayerView"
         android:id="@+id/shadow_layer"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
@@ -25,11 +25,30 @@ found in the LICENSE file.
         android:layout_height="match_parent"
         android:background="@drawable/bottom_sheet_background" />
 
+    <View
+        android:id="@+id/keyboard_curtain"
+        android:layout_height="match_parent"
+        android:layout_width="match_parent"
+        android:layout_gravity="bottom"
+        android:background="@macro/default_bg_color"
+        android:importantForAccessibility="no" />
+
+    <ImageView
+        android:id="@+id/handlebar"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="center_horizontal|top"
+        android:paddingTop="6dp"
+        android:importantForAccessibility="no"
+        android:src="@drawable/drag_handlebar"
+        android:visibility="gone" />
+
     <org.chromium.components.browser_ui.bottomsheet.TouchRestrictingFrameLayout
         android:importantForAccessibility="yes"
         android:id="@+id/bottom_sheet_content"
         android:layout_width="match_parent"
         android:layout_height="match_parent" />
+
 
     <FrameLayout
         android:importantForAccessibility="yes"
@@ -52,4 +71,4 @@ found in the LICENSE file.
         android:layout_height="wrap_content"
         android:layout_gravity="start|bottom" />
 
-</org.chromium.components.browser_ui.bottomsheet.BottomSheet>
+</org.chromium.components.browser_ui.bottomsheet.BottomSheetView>

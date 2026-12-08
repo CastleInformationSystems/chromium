@@ -5,22 +5,34 @@
 #include "base/command_line.h"
 #include "base/functional/callback_helpers.h"
 #include "base/memory/raw_ptr.h"
+#include "base/strings/stringprintf.h"
 #include "base/test/bind.h"
+#include "base/test/test_future.h"
 #include "build/build_config.h"
-#include "chrome/browser/extensions/api/cookies/cookies_api.h"
 #include "chrome/browser/extensions/extension_apitest.h"
+#include "chrome/browser/extensions/extension_management_test_util.h"
+#include "chrome/browser/extensions/extension_with_management_policy_apitest.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_destroyer.h"
 #include "components/content_settings/core/common/content_settings.h"
+#include "content/public/browser/network_service_instance.h"
+#include "content/public/browser/network_service_util.h"
 #include "content/public/browser/storage_partition.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/test/browser_test.h"
 #include "content/public/test/browser_test_utils.h"
+#include "extensions/browser/api/cookies/cookies_api.h"
+#include "extensions/browser/api/extensions_api_client.h"
+#include "extensions/browser/api_test_utils.h"
+#include "extensions/browser/extension_api_frame_id_map.h"
 #include "extensions/browser/extension_registry_observer.h"
+#include "extensions/browser/process_manager.h"
 #include "extensions/buildflags/buildflags.h"
 #include "extensions/test/extension_test_message_listener.h"
 #include "extensions/test/test_extension_dir.h"
 #include "mojo/public/cpp/bindings/remote.h"
+#include "net/cookies/canonical_cookie.h"
+#include "net/cookies/cookie_options.h"
 #include "net/dns/mock_host_resolver.h"
 #include "net/test/embedded_test_server/default_handlers.h"
 #include "services/network/public/mojom/cookie_manager.mojom.h"
@@ -49,11 +61,11 @@ IN_PROC_BROWSER_TEST_F(ExtensionApiTest, ReadFromDocument) {
 }
 #endif
 
-class CookiesApiTest : public ExtensionApiTest,
-                       public testing::WithParamInterface<
-                           std::tuple<ContextType, SameSiteCookieSemantics>> {
+class CookiesApiTest
+    : public ExtensionApiTest,
+      public testing::WithParamInterface<SameSiteCookieSemantics> {
  public:
-  CookiesApiTest() : ExtensionApiTest(std::get<0>(GetParam())) {}
+  CookiesApiTest() = default;
   ~CookiesApiTest() override = default;
   CookiesApiTest(const CookiesApiTest&) = delete;
   CookiesApiTest& operator=(const CookiesApiTest&) = delete;
@@ -94,41 +106,18 @@ class CookiesApiTest : public ExtensionApiTest,
                             {.allow_in_incognito = allow_in_incognito});
   }
 
-  ContextType GetContextType() { return std::get<0>(GetParam()); }
-
   bool AreSameSiteCookieSemanticsModern() {
-    return std::get<1>(GetParam()) == SameSiteCookieSemantics::kModern;
+    return GetParam() == SameSiteCookieSemantics::kModern;
   }
 
  private:
   mojo::Remote<network::mojom::CookieManager> cookie_manager_remote_;
 };
 
-// Android extension API tests only support service worker.
-#if !BUILDFLAG(IS_ANDROID)
-INSTANTIATE_TEST_SUITE_P(
-    EventPage,
-    CookiesApiTest,
-    ::testing::Combine(::testing::Values(ContextType::kEventPage),
-                       ::testing::Values(SameSiteCookieSemantics::kLegacy,
-                                         SameSiteCookieSemantics::kModern)));
-#endif
-
-INSTANTIATE_TEST_SUITE_P(
-    ServiceWorker,
-    CookiesApiTest,
-    ::testing::Combine(::testing::Values(ContextType::kServiceWorker),
-                       ::testing::Values(SameSiteCookieSemantics::kLegacy,
-                                         SameSiteCookieSemantics::kModern)));
-
-// A test suite that only runs with MV3 extensions.
-using CookiesApiMV3Test = CookiesApiTest;
-INSTANTIATE_TEST_SUITE_P(
-    ServiceWorker,
-    CookiesApiMV3Test,
-    ::testing::Combine(::testing::Values(ContextType::kServiceWorker),
-                       ::testing::Values(SameSiteCookieSemantics::kLegacy,
-                                         SameSiteCookieSemantics::kModern)));
+INSTANTIATE_TEST_SUITE_P(All,
+                         CookiesApiTest,
+                         ::testing::Values(SameSiteCookieSemantics::kLegacy,
+                                           SameSiteCookieSemantics::kModern));
 
 // TODO(crbug.com/40839864): Flaky on Windows.
 // TODO(crbug.com/371423073): Flaky on desktop Android.
@@ -211,7 +200,7 @@ IN_PROC_BROWSER_TEST_P(CookiesApiTest, CookiesEventsSpanning) {
       << message_;
 }
 
-IN_PROC_BROWSER_TEST_P(CookiesApiMV3Test, TestGetPartitionKey) {
+IN_PROC_BROWSER_TEST_P(CookiesApiTest, TestGetPartitionKey) {
   // Before running test, set up a top-level site (a.com) that embeds a
   // cross-site (b.com). To test the cookies.getPartitionKey() api.
   content::WebContents* contents = GetActiveWebContents();
@@ -243,12 +232,133 @@ IN_PROC_BROWSER_TEST_P(CookiesApiMV3Test, TestGetPartitionKey) {
   ASSERT_TRUE(RunTest("cookies/get_partition_key")) << message_;
 }
 
+IN_PROC_BROWSER_TEST_P(CookiesApiTest, TestGetPartitionKeyContextIsolation) {
+  // Set up an off-the-record window with a cross-site subframe.
+  const std::string default_response = "/defaultresponse";
+  content::WebContents* incognito_contents = PlatformOpenURLOffTheRecord(
+      profile(), embedded_test_server()->GetURL("a.com", default_response));
+  ASSERT_TRUE(incognito_contents);
+
+  const GURL cross_site_url =
+      embedded_test_server()->GetURL("b.com", default_response);
+  std::string script =
+      "var f = document.createElement('iframe');\n"
+      "f.src = '" +
+      cross_site_url.spec() +
+      "';\n"
+      "document.body.appendChild(f);\n";
+  EXPECT_TRUE(ExecJs(incognito_contents, script));
+  EXPECT_TRUE(WaitForLoadStop(incognito_contents));
+
+  content::RenderFrameHost* incognito_subframe =
+      content::ChildFrameAt(incognito_contents->GetPrimaryMainFrame(), 0);
+  ASSERT_TRUE(incognito_subframe);
+  int incognito_frame_id =
+      ExtensionApiFrameIdMap::GetFrameId(incognito_subframe);
+  std::string incognito_document_id =
+      ExtensionApiFrameIdMap::GetDocumentId(incognito_subframe).ToString();
+
+  // Load an extension in the regular profile without off-the-record access.
+  static constexpr char kManifest[] = R"({
+    "name": "Cookies Partition Key Isolation Test",
+    "version": "1.0",
+    "manifest_version": 3,
+    "permissions": ["cookies"],
+    "host_permissions": ["*://*/*"],
+    "background": {"service_worker": "background.js"}
+  })";
+
+  TestExtensionDir test_dir;
+  test_dir.WriteManifest(kManifest);
+  test_dir.WriteFile(FILE_PATH_LITERAL("background.js"), "// background");
+
+  const Extension* extension =
+      LoadExtension(test_dir.UnpackedPath(), {.allow_in_incognito = false});
+  ASSERT_TRUE(extension);
+
+  // Attempting to query the partition key for the off-the-record frame by
+  // frameId from the regular profile extension must be rejected.
+  {
+    auto function = base::MakeRefCounted<CookiesGetPartitionKeyFunction>();
+    function->set_extension(extension);
+    std::string error = api_test_utils::RunFunctionAndReturnError(
+        function.get(),
+        base::StringPrintf(R"([{"frameId": %d}])", incognito_frame_id),
+        profile(), api_test_utils::FunctionMode::kNone);
+    EXPECT_EQ("Invalid `frameId`.", error);
+  }
+
+  // Attempting to query the partition key for the off-the-record frame by
+  // documentId from the regular profile extension must be rejected.
+  {
+    auto function = base::MakeRefCounted<CookiesGetPartitionKeyFunction>();
+    function->set_extension(extension);
+    std::string error = api_test_utils::RunFunctionAndReturnError(
+        function.get(),
+        base::StringPrintf(R"([{"documentId": "%s"}])",
+                           incognito_document_id.c_str()),
+        profile(), api_test_utils::FunctionMode::kNone);
+    EXPECT_EQ("Invalid `documentId`.", error);
+  }
+
+  // Also verify that an extension without host permissions receives the same
+  // rejection error without any URL details.
+  static constexpr char kRestrictedManifest[] = R"({
+    "name": "Cookies Partition Key Restricted Test",
+    "version": "1.0",
+    "manifest_version": 3,
+    "permissions": ["cookies"],
+    "background": {"service_worker": "background.js"}
+  })";
+
+  TestExtensionDir restricted_test_dir;
+  restricted_test_dir.WriteManifest(kRestrictedManifest);
+  restricted_test_dir.WriteFile(FILE_PATH_LITERAL("background.js"),
+                                "// background");
+
+  const Extension* restricted_extension = LoadExtension(
+      restricted_test_dir.UnpackedPath(), {.allow_in_incognito = false});
+  ASSERT_TRUE(restricted_extension);
+
+  {
+    auto function = base::MakeRefCounted<CookiesGetPartitionKeyFunction>();
+    function->set_extension(restricted_extension);
+    std::string error = api_test_utils::RunFunctionAndReturnError(
+        function.get(),
+        base::StringPrintf(R"([{"frameId": %d}])", incognito_frame_id),
+        profile(), api_test_utils::FunctionMode::kNone);
+    EXPECT_EQ("Invalid `frameId`.", error);
+  }
+
+  {
+    auto function = base::MakeRefCounted<CookiesGetPartitionKeyFunction>();
+    function->set_extension(restricted_extension);
+    std::string error = api_test_utils::RunFunctionAndReturnError(
+        function.get(),
+        base::StringPrintf(R"([{"documentId": "%s"}])",
+                           incognito_document_id.c_str()),
+        profile(), api_test_utils::FunctionMode::kNone);
+    EXPECT_EQ("Invalid `documentId`.", error);
+  }
+}
+
 IN_PROC_BROWSER_TEST_F(ExtensionApiTest, OTRReceiverMojoConnectionError) {
-  // Test that simulates a mojo connection error with an existing OTR profile.
-  // This test verifies that the fix for crbug.com/472076020 works correctly:
-  // when MaybeStartListening() is called after a connection error, it should
-  // not try to add an observation for the OTR profile again because
-  // OnOffTheRecordProfileCreated() already added it.
+  // This test replays the scenario from crbug.com/472076020: an OTR profile
+  // already exists when a mojo connection error triggers
+  // MaybeStartListening(). The original bug was that MaybeStartListening()
+  // would try to add an observation for the OTR profile again, even though
+  // OnOffTheRecordProfileCreated() had already added it.
+  //
+  // Since the OTR-profile observation moved out of CookiesEventRouter into
+  // ChromeBrowserContextLifetimeTracker (reached via
+  // ExtensionsBrowserClient::GetBrowserContextLifetimeTracker()),
+  // MaybeStartListening() no longer touches that observation at all on
+  // reconnect, so this test can't exercise a double-add of it directly.
+  // That invariant is instead guarded by the DCHECK in
+  // ChromeBrowserContextLifetimeTracker::StartObserving(), which would catch
+  // a future regression that reintroduces a call from the reconnect path
+  // back into StartObserving(). This test's own assertions below only cover
+  // that the mojo receiver itself recovers from the connection error.
 
   // First, install an extension with cookie permissions to trigger
   // CookiesEventRouter creation.
@@ -288,23 +398,199 @@ IN_PROC_BROWSER_TEST_F(ExtensionApiTest, OTRReceiverMojoConnectionError) {
       cookies_api->GetCookiesEventRouterForTesting();
   ASSERT_TRUE(event_router);
 
-  // Create an OTR profile. This should trigger OnOffTheRecordProfileCreated()
-  // which starts observing the OTR profile and binds the OTR mojo receiver.
+  // Create an OTR profile. This should trigger the tracker's
+  // OnRelatedOffTheRecordBrowserContextCreated() notification, which starts
+  // observing the OTR profile and binds the OTR mojo receiver.
   Profile* otr_profile =
       profile()->GetPrimaryOTRProfile(/*create_if_needed=*/true);
   mojo::Receiver<network::mojom::CookieChangeListener>& otr_receiver =
       event_router->otr_receiver_;
-  const base::ScopedObservation<Profile, ProfileObserver>&
-      otr_profile_observation = event_router->otr_profile_observation_;
   ASSERT_TRUE(otr_profile);
-  EXPECT_TRUE(otr_profile_observation.IsObservingSource(otr_profile));
   EXPECT_TRUE(otr_receiver.is_bound());
 
   // Simulate a mojo connection error and verify that the OTR receiver is
-  // re-bound and the observation is still active.
+  // re-bound.
   event_router->OnConnectionError(&otr_receiver);
   EXPECT_TRUE(otr_receiver.is_bound());
-  EXPECT_TRUE(otr_profile_observation.IsObservingSource(otr_profile));
+}
+
+class CookiesCrashApiTest : public ExtensionApiTest {
+ public:
+  void RunCrashTest(const char* background_js_format) {
+    if (!content::IsOutOfProcessNetworkService()) {
+      GTEST_SKIP()
+          << "Can't crash the network service if it's running in-process!";
+    }
+
+    static constexpr char kManifest[] = R"({
+      "name": "Cookies API Test",
+      "version": "1.0",
+      "manifest_version": 3,
+      "permissions": ["cookies"],
+      "host_permissions": ["*://example.com/*"],
+      "background": {"service_worker": "background.js"}
+    })";
+
+    TestExtensionDir test_dir;
+    test_dir.WriteManifest(kManifest);
+    test_dir.WriteFile(FILE_PATH_LITERAL("background.js"),
+                       background_js_format);
+
+    ExtensionTestMessageListener ready_listener("ready",
+                                                ReplyBehavior::kWillReply);
+    ExtensionTestMessageListener api_called_listener("api_called");
+
+    const Extension* extension = LoadExtension(test_dir.UnpackedPath());
+    ASSERT_TRUE(extension);
+    ASSERT_TRUE(ready_listener.WaitUntilSatisfied());
+
+    ready_listener.Reply("go");
+    ASSERT_TRUE(api_called_listener.WaitUntilSatisfied());
+
+    // Ensure the service worker is running before the crash.
+    ASSERT_FALSE(ProcessManager::Get(profile())
+                     ->GetServiceWorkersForExtension(extension->id())
+                     .empty());
+
+    SimulateNetworkServiceCrash();
+    content::FlushNetworkServiceInstanceForTesting();
+
+    // The test passes if no DCHECK is triggered by the call above, resulting in
+    // ExtensionFunction destruction due to the mojo connection error. The
+    // service worker gets terminated after the crash for some reason, so no
+    // need to clean it up here.
+    ASSERT_TRUE(ProcessManager::Get(profile())
+                    ->GetServiceWorkersForExtension(extension->id())
+                    .empty());
+  }
+};
+
+// Test that crashing the network service while a cookies.get call is in
+// progress does not trigger a DCHECK failure in the ExtensionFunction
+// destructor. This is a regression test for crbug.com/391122178.
+IN_PROC_BROWSER_TEST_F(CookiesCrashApiTest, CookiesGetNetworkServiceCrash) {
+  RunCrashTest(R"(
+    chrome.test.sendMessage('ready', () => {
+      function callApi() {
+        chrome.cookies.get({url: 'http://example.com', name: 'foo'}, (c) => {});
+        setTimeout(callApi, 0);
+      }
+      callApi();
+      chrome.test.sendMessage('api_called');
+    });
+  )");
+}
+
+// Test that crashing the network service while a cookies.getAll call is in
+// progress does not trigger a DCHECK failure in the ExtensionFunction
+// destructor. This is a regression test for crbug.com/391122178.
+IN_PROC_BROWSER_TEST_F(CookiesCrashApiTest, CookiesGetAllNetworkServiceCrash) {
+  RunCrashTest(R"(
+    chrome.test.sendMessage('ready', () => {
+      function callApi() {
+        chrome.cookies.getAll({url: 'http://example.com'}, (c) => {});
+        setTimeout(callApi, 0);
+      }
+      callApi();
+      chrome.test.sendMessage('api_called');
+    });
+  )");
+}
+
+// Test that crashing the network service while a cookies.set call is in
+// progress does not trigger a DCHECK failure in the ExtensionFunction
+// destructor. This is a regression test for crbug.com/391122178.
+IN_PROC_BROWSER_TEST_F(CookiesCrashApiTest, CookiesSetNetworkServiceCrash) {
+  RunCrashTest(R"(
+    chrome.test.sendMessage('ready', () => {
+      function callApi() {
+        chrome.cookies.set({url: 'http://example.com', name: 'f', value: 'v'}, (c) => {});
+        setTimeout(callApi, 0);
+      }
+      callApi();
+      chrome.test.sendMessage('api_called');
+    });
+  )");
+}
+
+// Test that crashing the network service while a cookies.remove call is in
+// progress does not trigger a DCHECK failure in the ExtensionFunction
+// destructor. This is a regression test for crbug.com/391122178.
+IN_PROC_BROWSER_TEST_F(CookiesCrashApiTest, CookiesRemoveNetworkServiceCrash) {
+  RunCrashTest(R"(
+    chrome.test.sendMessage('ready', () => {
+      function callApi() {
+        chrome.cookies.remove({url: 'http://example.com', name: 'f'}, (c) => {});
+        setTimeout(callApi, 0);
+      }
+      callApi();
+      chrome.test.sendMessage('api_called');
+    });
+  )");
+}
+
+using CookiesPolicyApiTest = ExtensionApiTestWithManagementPolicy;
+
+// Tests that cookies.onChanged is not dispatched for hosts blocked by the
+// ExtensionSettings `runtime_blocked_hosts` policy. The cookies API functions
+// already reject such hosts. Regression test for https://crbug.com/517094892.
+IN_PROC_BROWSER_TEST_F(CookiesPolicyApiTest,
+                       OnChangedRespectsPolicyBlockedHosts) {
+  {
+    ExtensionManagementPolicyUpdater pref(&policy_provider_);
+    pref.AddPolicyBlockedHost("*", "*://blocked.example");
+  }
+
+  static constexpr char kManifest[] = R"({
+    "name": "Cookies policy test",
+    "version": "1.0",
+    "manifest_version": 3,
+    "permissions": ["cookies"],
+    "host_permissions": ["<all_urls>"],
+    "background": {"service_worker": "background.js"}
+  })";
+  static constexpr char kBackgroundJs[] = R"(
+    chrome.cookies.onChanged.addListener((changeInfo) => {
+      chrome.test.sendMessage('changed:' + changeInfo.cookie.domain);
+    });
+    chrome.test.sendMessage('ready');
+  )";
+
+  TestExtensionDir test_dir;
+  test_dir.WriteManifest(kManifest);
+  test_dir.WriteFile(FILE_PATH_LITERAL("background.js"), kBackgroundJs);
+
+  ExtensionTestMessageListener ready_listener("ready");
+  ASSERT_TRUE(LoadExtension(test_dir.UnpackedPath()));
+  ASSERT_TRUE(ready_listener.WaitUntilSatisfied());
+
+  ExtensionTestMessageListener blocked_listener("changed:blocked.example");
+  ExtensionTestMessageListener allowed_listener("changed:allowed.example");
+
+  auto set_cookie = [this](const GURL& url) {
+    std::unique_ptr<net::CanonicalCookie> cookie = net::CanonicalCookie::Create(
+        url, "sid=secret; Path=/; HttpOnly", base::Time::Now(),
+        /*server_time=*/std::nullopt, /*cookie_partition_key=*/std::nullopt,
+        net::CookieSourceType::kOther, /*status=*/nullptr);
+    ASSERT_TRUE(cookie);
+    base::test::TestFuture<net::CookieAccessResult> future;
+    profile()
+        ->GetDefaultStoragePartition()
+        ->GetCookieManagerForBrowserProcess()
+        ->SetCanonicalCookie(*cookie, url,
+                             net::CookieOptions::MakeAllInclusive(),
+                             future.GetCallback());
+    EXPECT_TRUE(future.Take().status.IsInclude());
+  };
+
+  // Cookie changes reach the extension in the order they happen, so once the
+  // event for the allowed host has arrived, the event for the blocked host
+  // would have arrived too if it had leaked.
+  set_cookie(GURL("http://blocked.example/"));
+  set_cookie(GURL("http://allowed.example/"));
+
+  EXPECT_TRUE(allowed_listener.WaitUntilSatisfied());
+  EXPECT_FALSE(blocked_listener.was_satisfied());
 }
 
 }  // namespace extensions

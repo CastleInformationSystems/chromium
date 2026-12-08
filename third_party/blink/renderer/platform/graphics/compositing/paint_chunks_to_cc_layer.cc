@@ -4,10 +4,13 @@
 
 #include "third_party/blink/renderer/platform/graphics/compositing/paint_chunks_to_cc_layer.h"
 
-#include "base/containers/adapters.h"
+#include <ranges>
+
+#include "base/feature_list.h"
 #include "base/logging.h"
 #include "base/memory/raw_ptr_exclusion.h"
 #include "base/numerics/safe_conversions.h"
+#include "cc/base/features.h"
 #include "cc/input/layer_selection_bound.h"
 #include "cc/layers/layer.h"
 #include "cc/paint/display_item_list.h"
@@ -29,11 +32,24 @@
 #include "third_party/blink/renderer/platform/graphics/paint/scrollbar_display_item.h"
 #include "third_party/blink/renderer/platform/wtf/allocator/allocator.h"
 #include "ui/gfx/geometry/point_conversions.h"
+#include "ui/gfx/geometry/rect.h"
 #include "ui/gfx/geometry/rect_conversions.h"
 
 namespace blink {
 
 namespace {
+
+bool IsInCanvasDrawable(const EffectPaintPropertyNodeOrAlias& starting_effect) {
+  for (const auto* effect = &starting_effect.Unalias(); effect;
+       effect = effect->UnaliasedParent()) {
+    // Compositing is disabled under canvas drawables, so we can stop once the
+    // first effect node with compositing reasons is found.
+    if (effect->HasDirectCompositingReasons()) {
+      return effect->RequiresCompositingForCanvasDrawable();
+    }
+  }
+  return false;
+}
 
 // Adapts cc::PaintOpBuffer to provide cc::DisplayItemList API with empty
 // implementations.
@@ -79,7 +95,7 @@ struct StateEntry {
  public:
   // Remembers the type of paired begin that caused a state to be saved.
   // This is for checking integrity of the algorithm.
-  enum PairedType { kClip, kClipOmitted, kEffect };
+  enum PairedType { kClip, kClipOmitted, kEffect, kEffectContents };
   explicit StateEntry(PairedType type,
                       const TransformPaintPropertyNode* transform,
                       const ClipPaintPropertyNode* clip,
@@ -98,8 +114,9 @@ struct StateEntry {
     visitor->Trace(previous_transform);
   }
 
-  bool IsClip() const { return type_ != kEffect; }
-  bool IsEffect() const { return type_ == kEffect; }
+  bool IsClip() const { return type_ != kEffect && type_ != kEffectContents; }
+  bool IsEffect() const { return !IsClip(); }
+  bool IsEffectContents() const { return type_ == kEffectContents; }
   bool NeedsRestore() const { return type_ != kClipOmitted; }
 
   // These fields are never nullptr. They save ConversionContext::
@@ -314,6 +331,21 @@ class ConversionContext {
   // and update the bounds of the SaveLayer[Alpha]Op of the effect.
   void EndEffect();
   void UpdateEffectBounds(const gfx::RectF&, const TransformPaintPropertyNode&);
+
+  // Masks for backdrop-filter require special handling to ensure the mask
+  // applies to both the filtered backdrop, and the layer contents.
+  bool MostRecentEffectIsChildOfBackdropFilter() const {
+    for (auto it = state_stack_.rbegin(); it != state_stack_.rend(); ++it) {
+      if (it->IsEffect()) {
+        return it->IsEffectContents();
+      }
+    }
+    return false;
+  }
+
+  // Helper function that emits a backdrop-filter and applies its clip.
+  size_t EmitBackdropFilter(const EffectPaintPropertyNode&,
+                            const cc::PaintFlags&);
 
   // Starts a clip state by adjusting the transform state, applying
   // |combined_clip_rect| which is combined from one or more consecutive clips,
@@ -638,7 +670,7 @@ ScrollTranslationAction ConversionContext<Result>::SwitchToEffect(
   }
 
   // Step 3: Now apply the list of effects in top-down order.
-  for (const auto& sub_effect : base::Reversed(pending_effects)) {
+  for (const auto& sub_effect : std::views::reverse(pending_effects)) {
 #if DCHECK_IS_ON()
     if (!has_effect_hierarchy_issue)
       DCHECK_EQ(current_effect_, sub_effect->UnaliasedParent());
@@ -656,11 +688,51 @@ ScrollTranslationAction ConversionContext<Result>::SwitchToEffect(
 }
 
 template <typename Result>
+size_t ConversionContext<Result>::EmitBackdropFilter(
+    const EffectPaintPropertyNode& effect,
+    const cc::PaintFlags& flags) {
+  DCHECK(effect.BackdropFilter());
+  const SkPath& backdrop_filter_bounds = effect.BackdropFilterBounds();
+  size_t save_layer_id = push<cc::SaveLayerFiltersOp>(
+      backdrop_filter_bounds.getBounds(),
+      std::array<sk_sp<cc::PaintFilter>, 0>{},
+      cc::RenderSurfaceFilters::BuildImageFilter(
+          effect.BackdropFilter()->AsCcFilterOperations()),
+      flags);
+  // Equivalent to ClearOutsideBackdropBounds in skia_renderer. We clear all
+  // content outside the backdrop filter bounds.
+  push<cc::SaveOp>();
+  SkRect bounds_rect;
+  if (backdrop_filter_bounds.isRect(&bounds_rect)) {
+    push<cc::ClipRectOp>(bounds_rect, SkClipOp::kDifference,
+                         /*antialias=*/false);
+  } else {
+    push<cc::ClipPathOp>(backdrop_filter_bounds, SkClipOp::kDifference,
+                         /*antialias=*/true);
+  }
+  push<cc::DrawColorOp>(SkColors::kTransparent, SkBlendMode::kSrc);
+  push<cc::RestoreOp>();
+  return save_layer_id;
+}
+
+template <typename Result>
 ScrollTranslationAction ConversionContext<Result>::StartEffect(
     const EffectPaintPropertyNode& effect) {
   // Before each effect can be applied, we must enter its output clip first,
   // or exit all clips if it doesn't have one.
   if (effect.OutputClip()) {
+    // If we are applying a mask, first we need to exit the backdrop contents so
+    // that we apply the mask to both the contents and the filtered backdrop,
+    // not just the contents.
+    if (effect.BlendMode() == SkBlendMode::kDstIn) {
+      while (state_stack_.size() && MostRecentEffectIsChildOfBackdropFilter()) {
+        if (auto action = EndClips()) {
+          return action;
+        }
+        EndEffect();
+      }
+    }
+
     if (auto action = SwitchToClip(effect.OutputClip()->Unalias())) {
       return action;
     }
@@ -682,39 +754,34 @@ ScrollTranslationAction ConversionContext<Result>::StartEffect(
   bool has_filter = !!effect.Filter();
   bool has_backdrop_filter = !!effect.BackdropFilter();
   bool has_opacity = effect.Opacity() != 1.f;
-  bool has_other_effects = effect.BlendMode() != SkBlendMode::kSrcOver;
+  bool has_mask = effect.BlendMode() == SkBlendMode::kDstIn;
+  bool has_other_effects =
+      (effect.BlendMode() != SkBlendMode::kSrcOver && !has_mask);
   // We always create separate effect nodes for normal effects and filter
   // effects, so we can handle them separately.
-  DCHECK(!has_filter ||
-         !(has_opacity || has_other_effects || has_backdrop_filter));
+  DCHECK(!has_filter || !(has_opacity || has_mask || has_other_effects ||
+                          has_backdrop_filter));
 
   // Apply effects.
   size_t save_layer_id = kNotFound;
   result_.StartPaint();
   if (!has_filter) {
-    if (has_other_effects) {
+    // Do not save an additional layer for blending mixed with backdrop filter
+    // if the blend mode represents a mask, because the mask will be implemented
+    // with a clip on the layer associated with the backdrop filter.
+    if (has_backdrop_filter) {
+      cc::PaintFlags flags;
+      flags.setAlphaf(effect.Opacity());
+      if (has_mask) {
+        // Masking relies on the blend mode being present on the backdrop layer.
+        flags.setBlendMode(effect.BlendMode());
+      }
+      save_layer_id = EmitBackdropFilter(effect, flags);
+    } else if (has_other_effects || has_mask) {
       cc::PaintFlags flags;
       flags.setBlendMode(effect.BlendMode());
       flags.setAlphaf(effect.Opacity());
-      if (has_backdrop_filter) {
-        save_layer_id = push<cc::SaveLayerFiltersOp>(
-            effect.BackdropFilterBounds().getBounds(),
-            std::array<sk_sp<cc::PaintFilter>, 0>{},
-            cc::RenderSurfaceFilters::BuildImageFilter(
-                effect.BackdropFilter()->AsCcFilterOperations()),
-            flags);
-      } else {
-        save_layer_id = push<cc::SaveLayerOp>(flags);
-      }
-    } else if (has_backdrop_filter) {
-      cc::PaintFlags flags;
-      flags.setAlphaf(effect.Opacity());
-      save_layer_id = push<cc::SaveLayerFiltersOp>(
-          effect.BackdropFilterBounds().getBounds(),
-          std::array<sk_sp<cc::PaintFilter>, 0>{},
-          cc::RenderSurfaceFilters::BuildImageFilter(
-              effect.BackdropFilter()->AsCcFilterOperations()),
-          flags);
+      save_layer_id = push<cc::SaveLayerOp>(flags);
     } else {
       save_layer_id = push<cc::SaveLayerAlphaOp>(effect.Opacity());
     }
@@ -740,7 +807,7 @@ ScrollTranslationAction ConversionContext<Result>::StartEffect(
   current_clip_ = input_clip;
   current_effect_ = &effect;
 
-  if (effect.HasReferenceFilter()) {
+  if (effect.HasReferenceFilter() && effect.Filter()) {
     // For empty chunks, or chunks with empty bounds, with a filter applied
     // that produces output even when there's no input this will expand the
     // bounds to match.
@@ -751,6 +818,39 @@ ScrollTranslationAction ConversionContext<Result>::StartEffect(
     result_.StartPaint();
     result_.EndPaintOfUnpaired(
         chunk_to_layer_mapper_.MapVisualRect(filtered_bounds));
+  }
+
+  if (effect.BackdropFilter()) {
+    gfx::Rect filtered_bounds = gfx::ToEnclosingRect(
+        gfx::SkRectToRectF(effect.BackdropFilterBounds().getBounds()));
+    effect_bounds_stack_.back().bounds = gfx::RectF(filtered_bounds);
+    // Emit an empty paint operation to add the filtered bounds (mapped to layer
+    // space) to the visual rect of the filter's SaveLayerOp.
+    result_.StartPaint();
+    result_.EndPaintOfUnpaired(
+        chunk_to_layer_mapper_.MapVisualRect(filtered_bounds));
+
+    if (has_other_effects) {
+      // Skia does not apply the backdrop filter when a blend mode is also
+      // present in the flags, so save another layer for the blend.
+      PushState(StateEntry::kEffectContents);
+      result_.StartPaint();
+      cc::PaintFlags blend_flags;
+      blend_flags.setBlendMode(effect.BlendMode());
+      size_t blend_save_layer_id = push<cc::SaveLayerOp>(blend_flags);
+      result_.EndPaintOfPairedBegin();
+      effect_bounds_stack_.emplace_back(
+          EffectBoundsInfo{blend_save_layer_id, current_transform_});
+    }
+
+    // We need to start a new saveLayer here, so that our filtered backdrop
+    // isn't visible to nested mix-blend-mode or backdrop-filter.
+    PushState(StateEntry::kEffectContents);
+    result_.StartPaint();
+    size_t contents_save_layer_id = push<cc::SaveLayerAlphaOp>(1.f);
+    result_.EndPaintOfPairedBegin();
+    effect_bounds_stack_.emplace_back(
+        EffectBoundsInfo{contents_save_layer_id, current_transform_});
   }
   return {};
 }
@@ -774,7 +874,8 @@ void ConversionContext<Result>::EndEffect() {
 #if DCHECK_IS_ON()
   const auto& previous_state = state_stack_.back();
   DCHECK(previous_state.IsEffect());
-  if (!previous_state.has_effect_hierarchy_issue) {
+  if (!previous_state.IsEffectContents() &&
+      !previous_state.has_effect_hierarchy_issue) {
     DCHECK_EQ(current_effect_->UnaliasedParent(), previous_state.effect);
   }
   DCHECK_EQ(current_clip_, previous_state.clip);
@@ -925,10 +1026,18 @@ void ConversionContext<cc::DisplayItemList>::EmitDrawScrollingContentsOp(
   EndTransform();
   scrolling_contents_list->Finalize();
 
+  const auto* clip = scroll_translation.ScrollNode()->OverflowClipNode();
+  gfx::RectF clip_rect;
+  if (clip) {
+    clip_rect = clip->PaintClipRect().Rect();
+  } else {
+    // In very rare cases, the scroller doesn't clip its contents.
+    clip = &chunk_to_layer_mapper_.ChunkState().Clip();
+    clip_rect = gfx::RectF(InfiniteIntRect());
+  }
   gfx::Rect visual_rect = chunk_to_layer_mapper_.MapVisualRectFromState(
-      scroll_translation.ScrollNode()->ContainerRect(),
-      PropertyTreeState(*scroll_container_transform,
-                        *scroll_translation.ScrollNode()->OverflowClipNode(),
+      gfx::ToEnclosingRect(clip_rect),
+      PropertyTreeState(*scroll_container_transform, *clip,
                         // The effect state doesn't matter.
                         chunk_to_layer_mapper_.LayerState().Effect()));
   result_.PushDrawScrollingContentsOp(
@@ -937,9 +1046,7 @@ void ConversionContext<cc::DisplayItemList>::EmitDrawScrollingContentsOp(
 
   // Accumulate effect bounds in case the scrolling contents op is a part of an
   // effect group.
-  UpdateEffectBounds(
-      gfx::RectF(scroll_translation.ScrollNode()->ContainerRect()),
-      *scroll_container_transform);
+  UpdateEffectBounds(clip_rect, *scroll_container_transform);
 }
 
 template <>
@@ -956,7 +1063,7 @@ ConversionContext<cc::DisplayItemList>::ComputeScrollTranslationAction(
     return {};
   }
 
-  if (RuntimeEnabledFeatures::CanvasDrawElementEnabled() &&
+  if (IsInCanvasDrawable(chunk_to_layer_mapper_.ChunkState().Effect()) &&
       target_scroll_translation.ScrollNode() &&
       target_scroll_translation.ScrollNode()
               ->GetCompositedScrollingPreference() ==
@@ -980,17 +1087,29 @@ ConversionContext<cc::DisplayItemList>::ComputeScrollTranslationAction(
     return {};
   }
 
-  if (current_scroll_translation_ ==
-      target_scroll_translation.ParentScrollTranslationNode()) {
-    // We need to enter a new level of scroll translation. If a PaintChunk
-    // enters multiple levels of scroll translations at once, this function
-    // will be called for each level of overflow clip before it's called for
-    // the scrolling contents, so we only need to check one level of scroll
-    // translation here.
-    return {ScrollTranslationAction::kStart, &target_scroll_translation};
+  const auto* node = &target_scroll_translation;
+  const auto* child_of_current = node;
+  while (node && node != current_scroll_translation_) {
+    child_of_current = node;
+    node = node->ParentScrollTranslationNode();
   }
 
-  DCHECK(target_scroll_translation.IsAncestorOf(*current_scroll_translation_));
+  if (node == current_scroll_translation_) {
+    // If we reach here, it means `current_scroll_translation_` is an ancestor
+    // of `target_scroll_translation`. We need to start a new level of scroll
+    // translation to `child_of_current`.
+    return {ScrollTranslationAction::kStart, child_of_current};
+  }
+
+  if (!outer_state_stack_) {
+    // TODO(crbug.com/40558824): This can happen when we encounter a clip
+    // hierarchy issue. We have to continue.
+    return {};
+  }
+
+  // If we reach here, it means `current_scroll_translation_` is not an ancestor
+  // of `target_scroll_translation`. We need to end the current level of scroll
+  // translation.
   return {ScrollTranslationAction::kEnd};
 }
 
@@ -1068,13 +1187,9 @@ void ConversionContext<Result>::Convert(PaintChunkIterator& chunk_it,
       continue;
     }
     if (action.type == ScrollTranslationAction::kEnd) {
-      if (outer_state_stack_) {
-        // Return to the calling EmitDrawScrollingContentsOp().
-        return;
-      } else {
-        // TODO(crbug.com/40558824): This can happen when we encounter a
-        // clip hierarchy issue. We have to continue.
-      }
+      CHECK(outer_state_stack_);
+      // Return to the calling EmitDrawScrollingContentsOp().
+      return;
     }
 
     for (const auto& item : chunk_it.DisplayItems()) {
@@ -1212,7 +1327,7 @@ class LayerPropertiesUpdater {
 
   void UpdateForNonCompositedScrollbar(const ScrollbarDisplayItem&);
   void UpdateRegionCaptureData(const RegionCaptureData&);
-  void UpdateTrackedElementData(const TrackedElementData&);
+  void UpdateTrackedElementRects(const TrackedElementRects&);
   gfx::Point MapSelectionBoundPoint(const gfx::Point&) const;
   cc::LayerSelectionBound PaintedSelectionBoundToLayerSelectionBound(
       const PaintedSelectionBound&) const;
@@ -1235,7 +1350,7 @@ class LayerPropertiesUpdater {
 #endif
   cc::Region main_thread_scroll_hit_test_region_;
   viz::RegionCaptureBounds capture_bounds_;
-  cc::TrackedElementBounds tracked_element_bounds_;
+  viz::TrackedElementRects tracked_element_rects_;
 
   // Top-level (i.e., non-nested) non-composited scrolls. Nested non-composited
   // scrollers will force the containing top non-composited scroller to hit test
@@ -1269,8 +1384,7 @@ TouchAction LayerPropertiesUpdater::ShouldDisableCursorControl() {
       break;
     }
     // If it is not kAuto, scroll can't propagate, so break here.
-    if (scroll_node->OverscrollBehaviorX() !=
-        cc::OverscrollBehavior::Type::kAuto) {
+    if (!scroll_node->OverscrollBehavior().PropagatesXScroll()) {
       break;
     }
   }
@@ -1333,19 +1447,7 @@ void LayerPropertiesUpdater::UpdateScrollHitTestData(const PaintChunk& chunk) {
       }
     }
 
-    auto scroll_element_id = scroll_node->GetCompositorElementId();
-    auto& scroll_tree =
-        layer_.layer_tree_host()->property_trees()->scroll_tree_mutable();
-    if (hit_test_data.scrolling_contents_cull_rect == InfiniteIntRect() ||
-        hit_test_data.scrolling_contents_cull_rect.Contains(
-            scroll_node->ContentsRect())) {
-      scroll_tree.ClearScrollingContentsCullRect(scroll_element_id);
-    } else {
-      scroll_tree.SetScrollingContentsCullRect(
-          scroll_element_id, hit_test_data.scrolling_contents_cull_rect);
-    }
-
-    if (layer_.element_id() == scroll_element_id) {
+    if (layer_.element_id() == scroll_node->GetCompositorElementId()) {
       // layer_ is the composited layer of the scroll hit test chunk.
       return;
     }
@@ -1353,7 +1455,7 @@ void LayerPropertiesUpdater::UpdateScrollHitTestData(const PaintChunk& chunk) {
 
   if (RuntimeEnabledFeatures::RasterInducingScrollEnabled() &&
       hit_test_data.scroll_translation) {
-    if (!RuntimeEnabledFeatures::CanvasDrawElementEnabled() ||
+    if (!IsInCanvasDrawable(chunk.properties.Effect()) ||
         hit_test_data.scroll_translation->ScrollNode()
                 ->GetCompositedScrollingPreference() !=
             CompositedScrollingPreference::kNotPreferred) {
@@ -1446,7 +1548,8 @@ void LayerPropertiesUpdater::UpdatePreviousNonCompositedScrolls(
     // intersecting with the new chunk will need main thread hit test.
     gfx::Rect chunk_hit_test_rect =
         chunk_to_layer_mapper_.MapVisualRect(chunk.bounds);
-    for (auto& previous_scroll : base::Reversed(top_non_composited_scrolls_)) {
+    for (auto& previous_scroll :
+         std::views::reverse(top_non_composited_scrolls_)) {
       if (previous_scroll.layer_hit_test_rect.Intersects(chunk_hit_test_rect)) {
         previous_scroll.hit_test_opaqueness = cc::HitTestOpaqueness::kMixed;
       }
@@ -1468,7 +1571,8 @@ void LayerPropertiesUpdater::UpdatePreviousNonCompositedScrolls(
   // Find the scroller. Normally the loop runs only one iteration, unless the
   // scrolling contents of the scroller interlace with other scrollers.
   NonCompositedScroll* non_composited_scroll = nullptr;
-  for (auto& previous_scroll : base::Reversed(top_non_composited_scrolls_)) {
+  for (auto& previous_scroll :
+       std::views::reverse(top_non_composited_scrolls_)) {
     if (previous_scroll.scroll_translation == scroll_translation) {
       non_composited_scroll = &previous_scroll;
       break;
@@ -1501,7 +1605,8 @@ void LayerPropertiesUpdater::UpdatePreviousNonCompositedScrolls(
   // stops at scroll_translation. Normally this loop is no-op, unless the
   // scrolling contents of the scroller interlace with other scrollers
   // (which will be tested overlap with the hit_test_rect).
-  for (auto& previous_scroll : base::Reversed(top_non_composited_scrolls_)) {
+  for (auto& previous_scroll :
+       std::views::reverse(top_non_composited_scrolls_)) {
     if (previous_scroll.scroll_translation == scroll_translation) {
       break;
     }
@@ -1553,12 +1658,19 @@ void LayerPropertiesUpdater::UpdateRegionCaptureData(
   }
 }
 
-void LayerPropertiesUpdater::UpdateTrackedElementData(
-    const TrackedElementData& tracked_element_data) {
-  for (const std::pair<TrackedElementId, gfx::Rect>& pair :
-       tracked_element_data.map) {
-    gfx::Rect rect = chunk_to_layer_mapper_.MapVisualRect(pair.second);
-    tracked_element_bounds_[pair.first.value()] = {rect};
+void LayerPropertiesUpdater::UpdateTrackedElementRects(
+    const TrackedElementRects& tracked_element_rects) {
+  for (const auto& [feature, element_rects] : tracked_element_rects.map) {
+    for (const auto& element_rect : element_rects) {
+      gfx::Rect rect =
+          chunk_to_layer_mapper_.MapVisualRect(element_rect.bounds);
+      viz::TrackedElementRect rect_data(
+          element_rect.id.value(), rect,
+          element_rect.should_add_to_compositor_frame_metadata,
+          element_rect.should_exclude_fixed_and_sticky_occlusions,
+          element_rect.frame_token, element_rect.parent_frame_token);
+      tracked_element_rects_[feature].push_back(std::move(rect_data));
+    }
   }
 }
 
@@ -1574,11 +1686,20 @@ LayerPropertiesUpdater::PaintedSelectionBoundToLayerSelectionBound(
   cc::LayerSelectionBound layer_bound;
   layer_bound.type = bound.type;
 
-  // This is similar to ComputeViewportSelectionBound(). Use the end point
-  // moved 1 pixel towards the start point and expanded by 1 as the sample
-  // rect to check visibility.
-  gfx::Rect sample(bound.edge_end, gfx::Size());
-  if (RuntimeEnabledFeatures::SelectionHandleWithBottomClippedEnabled()) {
+  gfx::Rect sample;
+  if (base::FeatureList::IsEnabled(
+          ::features::kSelectionEdgeVisibilityUsesFullEdge)) {
+    // Similar to ComputeViewportSelectionBound()
+    // (cc/trees/layer_tree_impl.cc), this is a conservative pre-check: if the
+    // mapped sample is empty, the bound must stay hidden. Use the full
+    // selection edge so the handle is shown when any part of the edge is
+    // visible (not fully clipped). This handles cases where edge_end
+    // overflows the clip by more than 1px, e.g. when line-height > height on
+    // input elements (crbug.com/451833352).
+    sample = gfx::BoundingRect(bound.edge_start, bound.edge_end);
+  } else {
+    // Legacy behavior kept as a runtime fallback.
+    sample = gfx::Rect(bound.edge_end, gfx::Size());
     auto offset = [](int start, int end) {
       return start < end ? -1 : start > end ? 1 : 0;
     };
@@ -1618,7 +1739,7 @@ void LayerPropertiesUpdater::Update() {
         NonCompositedScrollbarDisplayItem(it, layer_);
     if ((!selection_only_ &&
          (chunk.hit_test_data || non_composited_scrollbar ||
-          chunk.region_capture_data || chunk.tracked_element_data ||
+          chunk.region_capture_data || chunk.tracked_element_rects ||
           !top_non_composited_scrolls_.empty())) ||
         chunk.layer_selection_data) {
       chunk_to_layer_mapper_.SwitchToChunk(chunk);
@@ -1639,8 +1760,8 @@ void LayerPropertiesUpdater::Update() {
       if (chunk.region_capture_data) {
         UpdateRegionCaptureData(*chunk.region_capture_data);
       }
-      if (chunk.tracked_element_data) {
-        UpdateTrackedElementData(*chunk.tracked_element_data);
+      if (chunk.tracked_element_rects) {
+        UpdateTrackedElementRects(*chunk.tracked_element_rects);
       }
     }
     if (chunk.layer_selection_data) {
@@ -1660,7 +1781,7 @@ void LayerPropertiesUpdater::Update() {
 #endif
 
     layer_.SetCaptureBounds(std::move(capture_bounds_));
-    layer_.SetTrackedElementBounds(std::move(tracked_element_bounds_));
+    layer_.SetTrackedElementRects(std::move(tracked_element_rects_));
 
     std::vector<cc::ScrollHitTestRect> non_composited_scroll_hit_test_rects;
     for (const auto& scroll : top_non_composited_scrolls_) {

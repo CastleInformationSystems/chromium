@@ -5,7 +5,6 @@
 #import "ios/chrome/browser/authentication/ui_bundled/identity_chooser/identity_chooser_add_account_item.h"
 
 #import "ios/chrome/browser/authentication/ui_bundled/cells/table_view_identity_cell.h"
-#import "ios/chrome/browser/shared/ui/util/uikit_ui_util.h"
 #import "ios/chrome/common/ui/colors/semantic_color_names.h"
 #import "ios/chrome/grit/ios_strings.h"
 #import "ui/base/l10n/l10n_util.h"
@@ -21,9 +20,8 @@
   return self;
 }
 
-- (void)configureCell:(TableViewIdentityCell*)cell
-           withStyler:(ChromeTableViewStyler*)styler {
-  [super configureCell:cell withStyler:styler];
+- (void)configureCell:(TableViewIdentityCell*)cell {
+  [super configureCell:cell];
   NSString* title =
       l10n_util::GetNSString(IDS_IOS_ACCOUNT_IDENTITY_CHOOSER_ADD_ACCOUNT);
   UIImage* image = [[UIImage imageNamed:@"settings_accounts_add_account"]

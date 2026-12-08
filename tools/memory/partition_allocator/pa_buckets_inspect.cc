@@ -29,8 +29,8 @@
 #include "base/threading/platform_thread.h"
 #include "base/time/time.h"
 #include "build/build_config.h"
-#include "partition_alloc/partition_root.h"
-#include "partition_alloc/thread_cache.h"
+#include "partition_alloc/internal/partition_root_internal.h"  // nogncheck
+#include "partition_alloc/internal/thread_cache_internal.h"    // nogncheck
 #include "tools/memory/partition_allocator/inspect_utils.h"
 
 namespace partition_alloc::tools {
@@ -160,11 +160,16 @@ int main(int argc, char** argv) {
   while (true) {
     base::TimeTicks tick = base::TimeTicks::Now();
 
-    size_t len = old_index < new_index ? new_index - old_index
-                                       : kAllocInfoSize - new_index + old_index;
+    size_t len = new_index - old_index;
+    if (len > kAllocInfoSize) {
+      LOG(WARNING) << "AllocInfo ring buffer wrapped during interval (" << len
+                   << " > " << kAllocInfoSize << "); clamping.";
+      old_index = new_index - kAllocInfoSize;
+      len = kAllocInfoSize;
+    }
 
     for (size_t i = 0; i < len; i++) {
-      size_t index = i % kAllocInfoSize;
+      size_t index = (old_index + i) % kAllocInfoSize;
       const auto& entry = alloc_info->allocs[index];
       // Skip nulls.
       if (entry.addr == 0x0) {

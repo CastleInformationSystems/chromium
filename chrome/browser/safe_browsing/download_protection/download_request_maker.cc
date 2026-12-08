@@ -17,8 +17,8 @@
 #include "chrome/browser/history/history_service_factory.h"
 #include "chrome/browser/policy/chrome_browser_policy_connector.h"
 #include "chrome/browser/profiles/profile.h"
-#include "chrome/browser/safe_browsing/advanced_protection_status_manager.h"
-#include "chrome/browser/safe_browsing/advanced_protection_status_manager_factory.h"
+#include "chrome/browser/safe_browsing/advanced_protection/advanced_protection_status_manager.h"
+#include "chrome/browser/safe_browsing/advanced_protection/advanced_protection_status_manager_factory.h"
 #include "chrome/browser/safe_browsing/chrome_user_population_helper.h"
 #include "chrome/browser/safe_browsing/download_protection/download_protection_service.h"
 #include "chrome/browser/safe_browsing/download_protection/download_protection_util.h"
@@ -31,6 +31,11 @@
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/navigation_entry.h"
 #include "content/public/browser/web_contents.h"
+#include "third_party/metrics_proto/system_profile.pb.h"
+
+#if BUILDFLAG(IS_WIN)
+#include "chrome/browser/metrics/antivirus_metrics_provider_win.h"
+#endif
 
 namespace safe_browsing {
 
@@ -74,6 +79,24 @@ void SetDownloadItemWarningData(download::DownloadItem* item,
                   EncryptionInfo::kKnownIncorrect);
   }
 }
+
+#if BUILDFLAG(IS_WIN)
+ClientDownloadRequest::AntiVirusProduct::AntiVirusState MapAVState(
+    metrics::SystemProfileProto::AntiVirusState state) {
+  switch (state) {
+    case metrics::SystemProfileProto::STATE_ON:
+      return ClientDownloadRequest::AntiVirusProduct::STATE_ON;
+    case metrics::SystemProfileProto::STATE_OFF:
+      return ClientDownloadRequest::AntiVirusProduct::STATE_OFF;
+    case metrics::SystemProfileProto::STATE_SNOOZED:
+      return ClientDownloadRequest::AntiVirusProduct::STATE_SNOOZED;
+    case metrics::SystemProfileProto::STATE_EXPIRED:
+      return ClientDownloadRequest::AntiVirusProduct::STATE_EXPIRED;
+    default:
+      return ClientDownloadRequest::AntiVirusProduct::STATE_UNKNOWN;
+  }
+}
+#endif
 
 }  // namespace
 
@@ -193,8 +216,8 @@ DownloadRequestMaker::DownloadRequestMaker(
 
   if (referrer_chain_data &&
       !referrer_chain_data->GetReferrerChain()->empty()) {
-    request_->mutable_referrer_chain()->Swap(
-        referrer_chain_data->GetReferrerChain());
+    *request_->mutable_referrer_chain() =
+        *referrer_chain_data->GetReferrerChain();
     request_->mutable_referrer_chain_options()
         ->set_recent_navigations_to_collect(
             referrer_chain_data->recent_navigations_to_collect());
@@ -239,15 +262,28 @@ void DownloadRequestMaker::Start(
 
   PopulateTailoredInfo();
 
-  file_analyzer_->Start(
-      target_file_name_, full_path_, password_,
-      base::BindOnce(&DownloadRequestMaker::OnFileFeatureExtractionDone,
-                     weakptr_factory_.GetWeakPtr()));
+#if BUILDFLAG(IS_WIN)
+  // Only add AV status for ESB users that have the AV download telemetry
+  // feature enabled. Check feature flag after ESB check so that the Finch
+  // experiment groups only include clients that can send telemetry reports.
+  bool is_enhanced_protection =
+      profile && IsEnhancedProtectionEnabled(*profile->GetPrefs());
+  if (is_enhanced_protection &&
+      base::FeatureList::IsEnabled(kAntivirusTelemetryForDownloads)) {
+    AntiVirusMetricsProvider provider;
+    provider.AsyncInit(
+        base::BindOnce(&DownloadRequestMaker::OnGotAntivirusProducts,
+                       weakptr_factory_.GetWeakPtr()));
+    return;
+  }
+#endif
+
+  StartFileAnalysis();
 }
 
 void DownloadRequestMaker::OnFileFeatureExtractionDone(
     FileAnalyzer::Results results) {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M162);
 
   details_.inspection_type = results.inspection_performed;
 
@@ -276,7 +312,7 @@ void DownloadRequestMaker::OnFileFeatureExtractionDone(
 }
 
 void DownloadRequestMaker::GetTabRedirects() {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M162);
   if (!tab_urls_.url.is_valid()) {
     OnGotTabRedirects({});
     return;
@@ -304,7 +340,7 @@ void DownloadRequestMaker::GetTabRedirects() {
 
 void DownloadRequestMaker::OnGotTabRedirects(
     history::RedirectList redirect_list) {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M162);
 
   for (size_t i = 0; i < redirect_list.size(); ++i) {
     ClientDownloadRequest::Resource* resource = request_->add_resources();
@@ -332,5 +368,30 @@ void DownloadRequestMaker::PopulateTailoredInfo() {
   tailored_info.set_version(version);
   *request_->mutable_tailored_info() = tailored_info;
 }
+
+void DownloadRequestMaker::StartFileAnalysis() {
+  file_analyzer_->Start(
+      target_file_name_, full_path_, password_,
+      base::BindOnce(&DownloadRequestMaker::OnFileFeatureExtractionDone,
+                     weakptr_factory_.GetWeakPtr()));
+}
+
+#if BUILDFLAG(IS_WIN)
+void DownloadRequestMaker::OnGotAntivirusProducts() {
+  AntiVirusMetricsProvider provider;
+  metrics::SystemProfileProto system_profile;
+  provider.ProvideSystemProfileMetrics(&system_profile);
+
+  for (const auto& av : system_profile.antivirus_product()) {
+    ClientDownloadRequest::AntiVirusProduct* av_product =
+        request_->add_antivirus_products();
+    av_product->set_product_name_hash(av.product_name_hash());
+    av_product->set_product_version_hash(av.product_version_hash());
+    av_product->set_product_state(MapAVState(av.product_state()));
+  }
+
+  StartFileAnalysis();
+}
+#endif
 
 }  // namespace safe_browsing

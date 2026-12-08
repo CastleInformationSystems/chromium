@@ -5,30 +5,49 @@
 #include "third_party/blink/renderer/platform/peerconnection/rtc_video_decoder_factory.h"
 
 #include <array>
+#include <cstdint>
 #include <memory>
+#include <optional>
+#include <string>
+#include <utility>
+#include <vector>
 
 #include "base/check.h"
 #include "base/feature_list.h"
+#include "base/location.h"
 #include "base/logging.h"
 #include "base/memory/ptr_util.h"
+#include "base/memory/scoped_refptr.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/trace_event/trace_event.h"
 #include "build/build_config.h"
+#include "media/base/encryption_scheme.h"
 #include "media/base/media_util.h"
 #include "media/base/platform_features.h"
 #include "media/base/video_codecs.h"
+#include "media/base/video_color_space.h"
+#include "media/base/video_decoder_config.h"
+#include "media/base/video_transformation.h"
 #include "media/media_buildflags.h"
 #include "media/video/gpu_video_accelerator_factories.h"
 #include "media/webrtc/webrtc_features.h"
 #include "third_party/blink/public/common/features.h"
+#include "third_party/blink/renderer/platform/peerconnection/gpu_codec_support_waiter.h"
 #include "third_party/blink/renderer/platform/peerconnection/rtc_video_decoder_adapter.h"
 #include "third_party/blink/renderer/platform/webrtc/webrtc_video_utils.h"
+#include "third_party/webrtc/api/environment/environment.h"
+#include "third_party/webrtc/api/video/encoded_image.h"
 #include "third_party/webrtc/api/video/resolution.h"
 #include "third_party/webrtc/api/video_codecs/h264_profile_level_id.h"
+#include "third_party/webrtc/api/video_codecs/sdp_video_format.h"
+#include "third_party/webrtc/api/video_codecs/video_codec.h"
+#include "third_party/webrtc/api/video_codecs/video_decoder.h"
+#include "third_party/webrtc/api/video_codecs/video_decoder_factory.h"
 #include "third_party/webrtc/api/video_codecs/vp9_profile.h"
 #include "third_party/webrtc/media/base/codec.h"
 #include "third_party/webrtc/media/base/media_constants.h"
 #include "ui/gfx/color_space.h"
+#include "ui/gfx/geometry/rect.h"
 #include "ui/gfx/geometry/size.h"
 
 #if BUILDFLAG(RTC_USE_H265)
@@ -374,8 +393,10 @@ RTCVideoDecoderFactory::GetSupportedFormats() const {
 }
 
 webrtc::VideoDecoderFactory::CodecSupport
-RTCVideoDecoderFactory::QueryCodecSupport(const webrtc::SdpVideoFormat& format,
-                                          bool reference_scaling) const {
+RTCVideoDecoderFactory::QueryCodecSupport(
+    const webrtc::SdpVideoFormat& format,
+    bool reference_scaling,
+    std::optional<webrtc::Resolution> resolution) const {
   CheckAndWaitDecoderSupportStatusIfNeeded();
 
   media::VideoCodec codec =
@@ -385,6 +406,12 @@ RTCVideoDecoderFactory::QueryCodecSupport(const webrtc::SdpVideoFormat& format,
   if (codec == media::VideoCodec::kHEVC &&
       !base::FeatureList::IsEnabled(::features::kWebRtcAllowH265Receive) &&
       !override_disabled_profiles_) {
+    return {false, false};
+  }
+
+  // If WebRtcHwAv1Decoding is not enabled, report AV1 as unsupported.
+  if (codec == media::VideoCodec::kAV1 &&
+      !base::FeatureList::IsEnabled(kWebRtcHwAv1Decoding)) {
     return {false, false};
   }
 
@@ -406,11 +433,15 @@ RTCVideoDecoderFactory::QueryCodecSupport(const webrtc::SdpVideoFormat& format,
 
   media::VideoCodecProfile codec_profile =
       WebRtcVideoFormatToMediaVideoCodecProfile(format);
+
+  const gfx::Size size = resolution
+                             ? gfx::Size(resolution->width, resolution->height)
+                             : kDefaultSize;
+
   media::VideoDecoderConfig config(
       codec, codec_profile, media::VideoDecoderConfig::AlphaMode::kIsOpaque,
-      media::VideoColorSpace(), media::kNoTransformation, kDefaultSize,
-      gfx::Rect(kDefaultSize), kDefaultSize, media::EmptyExtraData(),
-      media::EncryptionScheme::kUnencrypted);
+      media::VideoColorSpace(), media::kNoTransformation, size, gfx::Rect(size),
+      size, media::EmptyExtraData(), media::EncryptionScheme::kUnencrypted);
 
   webrtc::VideoDecoderFactory::CodecSupport codec_support;
   // Check gpu_factories for powerEfficient.

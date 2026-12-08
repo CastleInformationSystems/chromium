@@ -8,7 +8,6 @@
 #include "base/strings/string_number_conversions.h"
 #include "chrome/browser/ui/ash/input_method/candidate_view.h"
 #include "chrome/browser/ui/ash/input_method/candidate_window_view.h"
-#include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "chrome/test/base/in_process_browser_test.h"
 #include "content/public/common/content_switches.h"
@@ -73,7 +72,7 @@ IN_PROC_BROWSER_TEST_F(CandidateWindowViewPixelBrowserTest, Render) {
                                ->GetWidget()
                                ->GetNativeView());
   CandidateWindow candidate_window;
-  views::Widget* widget = view.InitWidget();
+  std::unique_ptr<views::Widget> widget = view.InitWidget();
   const int candidate_window_size = 9;
   InitCandidateWindowWithCandidatesFilled(candidate_window_size,
                                           &candidate_window);
@@ -82,7 +81,7 @@ IN_PROC_BROWSER_TEST_F(CandidateWindowViewPixelBrowserTest, Render) {
 
   widget->Show();
 
-  views::test::WidgetVisibleWaiter(widget).Wait();
+  views::test::WidgetVisibleWaiter(widget.get()).Wait();
 
   EXPECT_TRUE(pixel_diff_->CompareViewScreenshot("CandidateWindowView", &view));
 

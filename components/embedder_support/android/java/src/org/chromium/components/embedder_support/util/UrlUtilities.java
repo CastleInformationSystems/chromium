@@ -10,6 +10,7 @@ import android.text.TextUtils;
 import androidx.core.text.BidiFormatter;
 
 import org.jni_zero.JNINamespace;
+import org.jni_zero.JniType;
 import org.jni_zero.NativeMethods;
 
 import org.chromium.base.library_loader.LibraryLoader;
@@ -17,6 +18,7 @@ import org.chromium.build.annotations.Contract;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.components.url_formatter.UrlFormatter;
+import org.chromium.content_public.common.ContentUrlConstants;
 import org.chromium.url.GURL;
 
 import java.util.ArrayList;
@@ -125,8 +127,26 @@ public class UrlUtilities {
     }
 
     /**
-     * @param url A URL.
+     * Returns whether the URL's scheme is for a chrome page.
      *
+     * @param gurl A GURL.
+     */
+    public static boolean isChromeScheme(@Nullable GURL gurl) {
+        return gurl != null && isChromeScheme(gurl.getScheme());
+    }
+
+    /**
+     * Returns whether the scheme represented by the given string is for a chrome page.
+     *
+     * @param scheme A scheme string.
+     */
+    public static boolean isChromeScheme(@Nullable String scheme) {
+        return UrlConstants.CHROME_SCHEME.equalsIgnoreCase(scheme)
+                || UrlConstants.CHROME_NATIVE_SCHEME.equalsIgnoreCase(scheme);
+    }
+
+    /**
+     * @param url A URL.
      * @return Whether the URL's scheme is HTTP or HTTPS.
      */
     public static boolean isHttpOrHttps(GURL url) {
@@ -269,8 +289,23 @@ public class UrlUtilities {
     }
 
     /**
-     * Escapes characters in text suitable for use as a query parameter value.
-     * This method calls into base::EscapeQueryParamValue.
+     * Strips a trailing slash from the given URL string if it exists.
+     *
+     * @param url A URL string.
+     * @return The URL string with the trailing slash stripped.
+     */
+    public static String stripTrailingSlash(String url) {
+        String trimmed = url.trim();
+        if (trimmed.endsWith("/")) {
+            return trimmed.substring(0, trimmed.length() - 1);
+        }
+        return trimmed;
+    }
+
+    /**
+     * Escapes characters in text suitable for use as a query parameter value. This method calls
+     * into base::EscapeQueryParamValue.
+     *
      * @param text string to be escaped.
      * @param usePlus whether or not to use "+" in place of spaces.
      * @return the escaped string.
@@ -291,6 +326,8 @@ public class UrlUtilities {
     public static boolean isNtpUrl(GURL gurl) {
         if (!gurl.isValid() || !isInternalScheme(gurl)) return false;
         return UrlConstants.NTP_HOST.equals(gurl.getHost())
+                || UrlConstants.NEW_TAB_PAGE_HOST.equals(gurl.getHost())
+                || UrlConstants.NEW_TAB_PAGE_THIRD_PARTY_HOST.equals(gurl.getHost())
                 || UrlConstants.NEW_TAB_PAGE_URL_LEGACY.equals(gurl.getValidSpecOrEmpty());
     }
 
@@ -313,6 +350,18 @@ public class UrlUtilities {
     }
 
     /**
+     * @param url The GURL to check.
+     * @return Whether the passed in URL is for the NTP or about:blank.
+     */
+    public static boolean isNtpOrAboutBlank(@Nullable GURL url) {
+        if (url == null) return false;
+        String urlString = url.getValidSpecOrEmpty();
+        return isNtpUrl(url)
+                || TextUtils.equals(urlString, ContentUrlConstants.ABOUT_BLANK_DISPLAY_URL)
+                || TextUtils.equals(urlString, ContentUrlConstants.ABOUT_BLANK_URL);
+    }
+
+    /**
      * @param url The URL to check whether it is for the Chrome native pages.
      * @return Whether the passed in URL is used to render a chrome native page.
      */
@@ -323,7 +372,7 @@ public class UrlUtilities {
 
     /**
      * Returns whether the url matches an NTP URL exactly. This is used to support features showing
-     * the omnibox before native is loaded. Prefer using {@see #isNtpUrl(GURL gurl)} when native is
+     * the omnibox before native is loaded. Prefer using {@link #isNtpUrl(GURL gurl)} when native is
      * loaded.
      *
      * @param url The current URL to compare.
@@ -358,7 +407,7 @@ public class UrlUtilities {
      * @return null if the key doesn't exist in the query string for the URL. Otherwise, returns the
      * value for the key in the query string.
      */
-    public static String getValueForKeyInQuery(GURL url, String key) {
+    public static @Nullable String getValueForKeyInQuery(GURL url, String key) {
         return UrlUtilitiesJni.get().getValueForKeyInQuery(url, key);
     }
 
@@ -395,28 +444,40 @@ public class UrlUtilities {
     @NativeMethods
     public interface Natives {
         boolean sameDomainOrHost(
-                String primaryUrl, String secondaryUrl, boolean includePrivateRegistries);
+                @JniType("std::string") String primaryUrl,
+                @JniType("std::string") String secondaryUrl,
+                boolean includePrivateRegistries);
 
-        String getDomainAndRegistry(String url, boolean includePrivateRegistries);
+        @JniType("std::string")
+        String getDomainAndRegistry(
+                @JniType("std::string") String url, boolean includePrivateRegistries);
 
-        boolean isGoogleDomainUrl(String url, boolean allowNonStandardPort);
+        boolean isGoogleDomainUrl(@JniType("std::string") String url, boolean allowNonStandardPort);
 
-        boolean isGoogleSubDomainUrl(String url);
+        boolean isGoogleSubDomainUrl(@JniType("std::string") String url);
 
-        boolean isGoogleSearchUrl(@Nullable String url);
+        boolean isGoogleSearchUrl(@Nullable @JniType("std::string") String url);
 
-        boolean isGoogleHomePageUrl(String url);
+        boolean isGoogleHomePageUrl(@JniType("std::string") String url);
 
-        boolean isUrlWithinScope(String url, String scopeUrl);
+        boolean isUrlWithinScope(
+                @JniType("std::string") String url, @JniType("std::string") String scopeUrl);
 
-        boolean urlsMatchIgnoringFragments(@Nullable String url, @Nullable String url2);
+        boolean urlsMatchIgnoringFragments(
+                @Nullable @JniType("std::string") String url,
+                @Nullable @JniType("std::string") String url2);
 
-        boolean urlsFragmentsDiffer(String url, String url2);
+        boolean urlsFragmentsDiffer(
+                @JniType("std::string") String url, @JniType("std::string") String url2);
 
-        String escapeQueryParamValue(String url, boolean usePlus);
+        @JniType("std::string")
+        String escapeQueryParamValue(@JniType("std::string") String url, boolean usePlus);
 
-        String getValueForKeyInQuery(GURL url, String key);
+        @JniType("std::optional<std::string>")
+        @Nullable String getValueForKeyInQuery(
+                @JniType("GURL") GURL url, @JniType("std::string") String key);
 
-        GURL clearPort(GURL url);
+        @JniType("GURL")
+        GURL clearPort(@JniType("GURL") GURL url);
     }
 }

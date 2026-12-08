@@ -24,7 +24,6 @@ import android.widget.FrameLayout;
 import androidx.test.filters.MediumTest;
 
 import org.junit.After;
-import org.junit.AfterClass;
 import org.junit.BeforeClass;
 import org.junit.Rule;
 import org.junit.Test;
@@ -36,17 +35,15 @@ import org.mockito.junit.MockitoRule;
 import org.chromium.base.ThreadUtils;
 import org.chromium.base.test.params.ParameterAnnotations;
 import org.chromium.base.test.params.ParameterizedRunner;
-import org.chromium.base.test.util.Batch;
 import org.chromium.base.test.util.CallbackHelper;
-import org.chromium.base.test.util.CommandLineFlags;
 import org.chromium.base.test.util.Criteria;
 import org.chromium.base.test.util.CriteriaHelper;
+import org.chromium.base.test.util.DisableIf;
+import org.chromium.base.test.util.DoNotBatch;
 import org.chromium.base.test.util.Feature;
-import org.chromium.base.test.util.Features.DisableFeatures;
-import org.chromium.base.test.util.Features.EnableFeatures;
+import org.chromium.base.test.util.Restriction;
+import org.chromium.chrome.R;
 import org.chromium.chrome.browser.app.ChromeActivity;
-import org.chromium.chrome.browser.flags.ChromeFeatureList;
-import org.chromium.chrome.browser.flags.ChromeSwitches;
 import org.chromium.chrome.browser.lifecycle.ActivityLifecycleDispatcher;
 import org.chromium.chrome.browser.night_mode.ChromeNightModeTestUtils;
 import org.chromium.chrome.browser.offlinepages.OfflinePageItem;
@@ -57,7 +54,6 @@ import org.chromium.chrome.browser.suggestions.SuggestionsUiDelegate;
 import org.chromium.chrome.browser.suggestions.SuggestionsUiDelegateImpl;
 import org.chromium.chrome.browser.ui.native_page.TouchEnabledDelegate;
 import org.chromium.chrome.test.ChromeJUnit4RunnerDelegate;
-import org.chromium.chrome.test.R;
 import org.chromium.chrome.test.transit.ChromeTransitTestRules;
 import org.chromium.chrome.test.transit.FreshCtaTransitTestRule;
 import org.chromium.chrome.test.transit.ntp.MvtsFacility;
@@ -66,7 +62,9 @@ import org.chromium.chrome.test.util.ChromeRenderTestRule;
 import org.chromium.chrome.test.util.browser.offlinepages.FakeOfflinePageBridge;
 import org.chromium.chrome.test.util.browser.suggestions.SuggestionsDependenciesRule;
 import org.chromium.chrome.test.util.browser.suggestions.mostvisited.FakeMostVisitedSites;
+import org.chromium.components.browser_ui.widget.displaystyle.UiConfig;
 import org.chromium.net.test.EmbeddedTestServerRule;
+import org.chromium.ui.base.DeviceFormFactor;
 import org.chromium.ui.test.util.NightModeTestUtils;
 import org.chromium.url.GURL;
 
@@ -79,8 +77,7 @@ import java.util.concurrent.TimeoutException;
 /** Instrumentation tests for the {@link MostVisitedTilesLayout} on the New Tab Page. */
 @RunWith(ParameterizedRunner.class)
 @ParameterAnnotations.UseRunnerDelegate(ChromeJUnit4RunnerDelegate.class)
-@CommandLineFlags.Add(ChromeSwitches.DISABLE_FIRST_RUN_EXPERIENCE)
-@Batch(Batch.PER_CLASS)
+@DoNotBatch(reason = "AI automated batching was unsuccessful.")
 public class MostVisitedTilesLayoutTest {
 
     @Rule public final MockitoRule mMockitoRule = MockitoJUnit.rule();
@@ -120,6 +117,8 @@ public class MostVisitedTilesLayoutTest {
             new String[] {"ONE", "TWO", "THREE", "FOUR", "FIVE", "SIX", "SEVEN", "EIGHT", "NINE"};
 
     private final CallbackHelper mLoadCompleteHelper = new CallbackHelper();
+    private MostVisitedTilesCoordinator mCoordinator;
+    private TileGroup.Delegate mTileGroupDelegate;
 
     @BeforeClass
     public static void setUpBeforeActivityLaunched() {
@@ -132,40 +131,31 @@ public class MostVisitedTilesLayoutTest {
         mRenderTestRule.setNightModeEnabled(nightModeEnabled);
     }
 
-    @AfterClass
-    public static void tearDownAfterActivityDestroyed() {
-        ChromeNightModeTestUtils.tearDownNightModeAfterChromeActivityDestroyed();
-    }
-
     @After
     public void tearDown() {
-        // Since renderTiles() calls setContentView() on the Activity, the clean up causes an
-        // exception.
-        mActivityTestRule.skipWindowAndTabStateCleanup();
+        if (mCoordinator != null) {
+            ThreadUtils.runOnUiThreadBlocking(() -> mCoordinator.destroy());
+            mCoordinator = null;
+        }
+        // Mirrors NewTabPage#destroy(): the delegate outlives the coordinator and must be destroyed
+        // so it unregisters its SearchEngineService observers instead of retaining the Activity.
+        if (mTileGroupDelegate != null) {
+            ThreadUtils.runOnUiThreadBlocking(() -> mTileGroupDelegate.destroy());
+            mTileGroupDelegate = null;
+        }
     }
 
     @Test
     @MediumTest
     @Feature({"NewTabPage", "RenderTest"})
     @ParameterAnnotations.UseMethodParameter(NightModeTestUtils.NightModeParams.class)
-    @DisableFeatures({ChromeFeatureList.MOST_VISITED_TILES_CUSTOMIZATION})
-    public void testTilesLayoutAppearance_DisableMvtCustomization(boolean nightModeEnabled)
-            throws Exception {
-        doTilesLayoutAppearanceTest(nightModeEnabled, "");
+    // Tests the Java native NTP, which is not used on desktop (it uses the WebUI NTP).
+    @Restriction(DeviceFormFactor.PHONE_OR_TABLET)
+    public void testTilesLayoutAppearance(boolean nightModeEnabled) throws Exception {
+        doTilesLayoutAppearanceTest("_with_add_new_button_v1");
     }
 
-    @Test
-    @MediumTest
-    @Feature({"NewTabPage", "RenderTest"})
-    @ParameterAnnotations.UseMethodParameter(NightModeTestUtils.NightModeParams.class)
-    @EnableFeatures({ChromeFeatureList.MOST_VISITED_TILES_CUSTOMIZATION})
-    public void testTilesLayoutAppearance_EnableMvtCustomization(boolean nightModeEnabled)
-            throws Exception {
-        doTilesLayoutAppearanceTest(nightModeEnabled, "_with_add_new_button");
-    }
-
-    private void doTilesLayoutAppearanceTest(boolean nightModeEnabled, String suffix)
-            throws Exception {
+    private void doTilesLayoutAppearanceTest(String suffix) throws Exception {
         List<SiteSuggestion> siteSuggestions =
                 makeAndSetUpFakeSuggestions(FAKE_MOST_VISITED_URLS.length);
 
@@ -176,19 +166,9 @@ public class MostVisitedTilesLayoutTest {
     @Test
     @MediumTest
     @Feature({"NewTabPage", "RenderTest"})
-    @DisableFeatures({ChromeFeatureList.MOST_VISITED_TILES_CUSTOMIZATION})
-    public void testModernTilesLayoutAppearance_Full_DisableMvtCustomization()
-            throws IOException, InterruptedException {
-        doModernTilesLayoutAppearanceTest_Full("");
-    }
-
-    @Test
-    @MediumTest
-    @Feature({"NewTabPage", "RenderTest"})
-    @EnableFeatures({ChromeFeatureList.MOST_VISITED_TILES_CUSTOMIZATION})
-    public void testModernTilesLayoutAppearance_Full_EnableMvtCustomization()
-            throws IOException, InterruptedException {
-        doModernTilesLayoutAppearanceTest_Full("_with_add_new_button");
+    @DisableIf.Device(DeviceFormFactor.DESKTOP_FREEFORM) // crbug.com/511288662
+    public void testModernTilesLayoutAppearance_Full() throws IOException, InterruptedException {
+        doModernTilesLayoutAppearanceTest_Full("_with_add_new_button_v1");
     }
 
     private void doModernTilesLayoutAppearanceTest_Full(String suffix)
@@ -222,6 +202,7 @@ public class MostVisitedTilesLayoutTest {
     @Test
     @MediumTest
     @Feature({"NewTabPage", "RenderTest"})
+    @DisableIf.Device(DeviceFormFactor.DESKTOP_FREEFORM) // crbug.com/511288662
     public void testModernTilesLayoutAppearance_Two() throws IOException, InterruptedException {
         ThreadUtils.runOnUiThreadBlocking(
                 () ->
@@ -239,7 +220,7 @@ public class MostVisitedTilesLayoutTest {
                             activity.getResources().getConfiguration().orientation,
                             is(ORIENTATION_PORTRAIT));
                 });
-        mRenderTestRule.render(tilesLayout, "modern_tiles_layout_two_tiles_portrait");
+        mRenderTestRule.render(tilesLayout, "modern_tiles_layout_two_tiles_portrait_v1");
 
         activity.setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE);
         CriteriaHelper.pollUiThread(
@@ -248,7 +229,7 @@ public class MostVisitedTilesLayoutTest {
                             activity.getResources().getConfiguration().orientation,
                             is(ORIENTATION_LANDSCAPE));
                 });
-        mRenderTestRule.render(tilesLayout, "modern_tiles_layout_two_tiles_landscape");
+        mRenderTestRule.render(tilesLayout, "modern_tiles_layout_two_tiles_landscape_v1");
 
         // Reset device orientation.
         ActivityTestUtils.clearActivityOrientation(activity);
@@ -266,8 +247,8 @@ public class MostVisitedTilesLayoutTest {
 
         mLoadCompleteHelper.waitForCallback(0);
 
-        mRenderTestRule.render(tiles.getChildAt(0), "tile_modern_offline");
-        mRenderTestRule.render(tiles.getChildAt(1), "tile_modern");
+        mRenderTestRule.render(tiles.getChildAt(0), "tile_modern_offline_v1");
+        mRenderTestRule.render(tiles.getChildAt(1), "tile_modern_v1");
     }
 
     private List<SiteSuggestion> makeAndSetUpFakeSuggestions(int count) {
@@ -308,7 +289,14 @@ public class MostVisitedTilesLayoutTest {
         return ThreadUtils.runOnUiThreadBlocking(
                 () -> {
                     setOfflinePageBridge(offlineUrls);
-                    activity.setContentView(contentView);
+                    // Overlay the content instead of replacing it with setContentView(), which
+                    // would break the hub when the test rule closes the tabs during cleanup.
+                    ViewGroup activityContent = activity.findViewById(android.R.id.content);
+                    activityContent.addView(
+                            contentView,
+                            new FrameLayout.LayoutParams(
+                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                    ViewGroup.LayoutParams.MATCH_PARENT));
                     ViewGroup containerLayout =
                             (ViewGroup)
                                     LayoutInflater.from(contentView.getContext())
@@ -345,12 +333,12 @@ public class MostVisitedTilesLayoutTest {
 
         ChromeActivity activity = mActivityTestRule.getActivity();
 
-        // TODO (https://crbug.com/1063807):  Add incognito mode tests.
+        // TODO (https://crbug.com/40680929):  Add incognito mode tests.
         Profile profile = ProfileManager.getLastUsedRegularProfile();
         SuggestionsUiDelegate uiDelegate =
                 new SuggestionsUiDelegateImpl(null, profile, null, activity.getSnackbarManager());
 
-        TileGroup.Delegate delegate =
+        mTileGroupDelegate =
                 new TileGroupDelegateImpl(activity, profile, null, null) {
                     @Override
                     public void onLoadingComplete(List<Tile> tiles) {
@@ -359,9 +347,14 @@ public class MostVisitedTilesLayoutTest {
                     }
                 };
 
-        MostVisitedTilesCoordinator coordinator =
+        mCoordinator =
                 new MostVisitedTilesCoordinator(
-                        activity, mActivityLifecycleDispatcher, containerLayout, null, null);
-        coordinator.initWithNative(profile, uiDelegate, delegate, mTouchEnabledDelegate);
+                        activity,
+                        mActivityLifecycleDispatcher,
+                        containerLayout,
+                        new UiConfig(containerLayout),
+                        null,
+                        null);
+        mCoordinator.initWithNative(profile, uiDelegate, mTileGroupDelegate, mTouchEnabledDelegate);
     }
 }

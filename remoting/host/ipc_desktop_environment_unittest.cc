@@ -21,8 +21,10 @@
 #include "base/run_loop.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/task/single_thread_task_runner.h"
+#include "base/task/thread_pool.h"
 #include "base/test/gmock_callback_support.h"
 #include "base/test/mock_callback.h"
+#include "base/test/run_until.h"
 #include "base/test/task_environment.h"
 #include "base/test/test_future.h"
 #include "build/build_config.h"
@@ -36,7 +38,9 @@
 #include "mojo/public/cpp/system/message_pipe.h"
 #include "remoting/base/auto_thread.h"
 #include "remoting/base/auto_thread_task_runner.h"
+#include "remoting/base/capabilities.h"
 #include "remoting/base/constants.h"
+#include "remoting/base/fifo_buffer.h"
 #include "remoting/host/base/desktop_environment_options.h"
 #include "remoting/host/desktop_environment.h"
 #include "remoting/host/desktop_process.h"
@@ -47,8 +51,10 @@
 #include "remoting/host/fake_mouse_cursor_monitor.h"
 #include "remoting/host/host_mock_objects.h"
 #include "remoting/host/mojom/desktop_session.mojom.h"
+#include "remoting/proto/audio.pb.h"
 #include "remoting/proto/event.pb.h"
 #include "remoting/proto/url_forwarder_control.pb.h"
+#include "remoting/protocol/capability_names.h"
 #include "remoting/protocol/clipboard_stub.h"
 #include "remoting/protocol/fake_desktop_capturer.h"
 #include "remoting/protocol/protocol_mock_objects.h"
@@ -100,6 +106,8 @@ class MockScreenCapturerCallback : public webrtc::DesktopCapturer::Callback {
               (override));
 };
 
+class MockDesktopSessionManager;
+
 // Receives messages sent from the desktop process to the daemon.
 class MockDaemonListener : public IPC::Listener,
                            public mojom::DesktopSessionRequestHandler {
@@ -134,10 +142,11 @@ class MockDaemonListener : public IPC::Listener,
 void MockDaemonListener::OnAssociatedInterfaceRequest(
     const std::string& interface_name,
     mojo::ScopedInterfaceEndpointHandle handle) {
-  EXPECT_EQ(mojom::DesktopSessionRequestHandler::Name_, interface_name);
-  mojo::PendingAssociatedReceiver<mojom::DesktopSessionRequestHandler>
-      pending_receiver(std::move(handle));
-  desktop_session_request_handler_.Bind(std::move(pending_receiver));
+  if (interface_name == mojom::DesktopSessionRequestHandler::Name_) {
+    mojo::PendingAssociatedReceiver<mojom::DesktopSessionRequestHandler>
+        pending_receiver(std::move(handle));
+    desktop_session_request_handler_.Bind(std::move(pending_receiver));
+  }
 }
 
 void MockDaemonListener::Disconnect() {
@@ -149,39 +158,55 @@ class MockDesktopSessionManager : public mojom::DesktopSessionManager {
   MockDesktopSessionManager() = default;
   ~MockDesktopSessionManager() override = default;
 
-  void BindNewReceiver(
-      mojo::PendingAssociatedReceiver<mojom::DesktopSessionManager> receiver);
-
   // mojom::DesktopSessionManager implementation.
   MOCK_METHOD(void,
-              CreateDesktopSession,
-              (int, mojom::DesktopSessionOptionsPtr),
+              GetDesktopSession,
+              (mojo::PendingReceiver<mojom::DesktopSession>,
+               mojo::PendingRemote<mojom::DesktopSessionEvents>,
+               mojom::DesktopSessionOptionsPtr),
               (override));
+  MOCK_METHOD(void,
+              CreateDesktopSession,
+              (int, mojom::DesktopSessionOptionsPtr));
   MOCK_METHOD(void,
               ReconnectDesktopSession,
-              (int, mojom::DesktopSessionOptionsPtr),
-              (override));
-  MOCK_METHOD(void, CloseDesktopSession, (int), (override));
-  MOCK_METHOD(void,
-              SetScreenResolution,
-              (int, const ScreenResolution&),
-              (override));
-
- private:
-  mojo::AssociatedReceiver<mojom::DesktopSessionManager>
-      desktop_session_manager_{this};
+              (int, mojom::DesktopSessionOptionsPtr));
+  MOCK_METHOD(void, SetScreenResolution, (int, const ScreenResolution&));
 };
 
-void MockDesktopSessionManager::BindNewReceiver(
-    mojo::PendingAssociatedReceiver<mojom::DesktopSessionManager> receiver) {
-  desktop_session_manager_.reset();
+class FakeDesktopSession : public mojom::DesktopSession {
+ public:
+  FakeDesktopSession(
+      int terminal_id,
+      MockDesktopSessionManager* session_manager,
+      mojo::PendingRemote<mojom::DesktopSessionEvents> events_remote,
+      base::RepeatingCallback<void()> close_callback)
+      : terminal_id_(terminal_id),
+        session_manager_(session_manager),
+        events_remote_(std::move(events_remote)),
+        close_callback_(std::move(close_callback)) {}
 
-  // EnableUnassociatedUsage() sets up a private message pipe for the remote /
-  // receiver pair used in this test which simplifies our test setup and
-  // doesn't change any behaviors being tested.
-  receiver.EnableUnassociatedUsage();
-  desktop_session_manager_.Bind(std::move(receiver));
-}
+  void SetScreenResolution(const ScreenResolution& resolution) override {
+    if (session_manager_) {
+      session_manager_->SetScreenResolution(terminal_id_, resolution);
+    }
+  }
+
+  void Bind(mojo::PendingReceiver<mojom::DesktopSession> receiver) {
+    receiver_.reset();
+    receiver_.Bind(std::move(receiver));
+    receiver_.set_disconnect_handler(close_callback_);
+  }
+
+  void ResetReceiver() { receiver_.reset(); }
+
+ private:
+  int terminal_id_;
+  raw_ptr<MockDesktopSessionManager> session_manager_;
+  mojo::PendingRemote<mojom::DesktopSessionEvents> events_remote_;
+  base::RepeatingCallback<void()> close_callback_;
+  mojo::Receiver<mojom::DesktopSession> receiver_{this};
+};
 
 }  // namespace
 
@@ -215,11 +240,8 @@ class IpcDesktopEnvironmentTest : public testing::Test {
   // be called when there are no active desktop environments.
   void CreateDesktopEnvironment();
 
-  // Deletes the desktop environment. If persistent desktop sessions is false,
-  // this will also destroy the desktop process and delete the
-  // DesktopEnvironmentFactory. If it is true, then you will need to make sure
-  // the test method does both of these, otherwise the test will hang
-  // indefinitely.
+  // Deletes the desktop environment. This will also destroy the desktop
+  // process and delete the DesktopEnvironmentFactory.
   void DeleteDesktopEnvironment();
 
   // Forwards |event| to |clipboard_stub_|.
@@ -246,14 +268,20 @@ class IpcDesktopEnvironmentTest : public testing::Test {
   // can be bound that will quit the current run loop.
   void QuitSetupRunLoop();
 
-  // Sets whether desktop sessions will be persistent across client connections.
-  // See comments on `IpcDesktopEnvironment::persist_desktop_sessions_`. This
-  // is true by default. It is only safe to call this method when there are no
-  // active desktop sessions.
-  void SetPersistentDesktopSessions(bool persistent);
-
   // Returns the number of active desktop sessions
   size_t ActiveDesktopSessionsCount() const;
+
+  // Returns the desktop connection for `terminal_id`, or nullptr if not found.
+  const IpcDesktopEnvironmentFactory::DesktopConnection* GetConnection(
+      int terminal_id) const;
+
+  void OnDesktopSessionAgentAttached(
+      int terminal_id,
+      mojo::ScopedMessagePipeHandle desktop_pipe);
+  void OnTerminalDisconnected(int terminal_id,
+                              ErrorCode error_code,
+                              const std::string& error_details,
+                              const SourceLocation& error_location);
 
   base::test::TaskEnvironment task_environment_{
       base::test::TaskEnvironment::MainThreadType::UI};
@@ -270,10 +298,15 @@ class IpcDesktopEnvironmentTest : public testing::Test {
   raw_ptr<protocol::ClipboardStub, AcrossTasksDanglingUntriaged>
       clipboard_stub_;
 
+  std::unique_ptr<IpcDesktopEnvironmentFactory>
+  CreateDesktopEnvironmentFactory();
+
   // The daemons's end of the daemon-to-desktop channel.
   std::unique_ptr<IPC::ChannelProxy> desktop_channel_;
+  mojo::ScopedMessagePipeHandle desktop_channel_client_pipe_;
 
   MockDesktopSessionManager mock_desktop_session_manager_;
+  std::unique_ptr<FakeDesktopSession> fake_desktop_session_;
 
   // Delegate that is passed to |desktop_channel_|.
   MockDaemonListener desktop_listener_;
@@ -288,7 +321,7 @@ class IpcDesktopEnvironmentTest : public testing::Test {
   std::unique_ptr<ScreenControls> screen_controls_;
 
   // The IPC screen capturer.
-  std::unique_ptr<webrtc::DesktopCapturer> video_capturer_;
+  std::unique_ptr<DesktopCapturer> video_capturer_;
 
   // Represents the desktop process running in a user session.
   std::unique_ptr<DesktopProcess> desktop_process_;
@@ -296,6 +329,11 @@ class IpcDesktopEnvironmentTest : public testing::Test {
   // Input injector owned by |desktop_process_|.
   raw_ptr<MockInputInjector, AcrossTasksDanglingUntriaged>
       remote_input_injector_;
+
+  // Clipboard stub passed by the desktop session agent to
+  // `remote_input_injector_`. It holds a reference to the desktop process's
+  // caller task runner, so it must be released in DestroyDesktopProcess().
+  std::unique_ptr<protocol::ClipboardStub> remote_clipboard_stub_;
 
   base::WeakPtr<protocol::FakeDesktopCapturer> remote_desktop_capturer_;
 
@@ -321,6 +359,8 @@ class IpcDesktopEnvironmentTest : public testing::Test {
   MockClientSessionEvents client_session_events_;
   base::WeakPtrFactory<MockClientSessionEvents> client_session_events_factory_{
       &client_session_events_};
+  base::OnceCallback<void(MockDesktopEnvironment*)>
+      on_desktop_environment_created_;
 
  private:
   // Runs until there are no references to |task_runner_|.
@@ -369,10 +409,6 @@ void IpcDesktopEnvironmentTest::SetUp() {
       .Times(AnyNumber())
       .WillRepeatedly(
           Invoke(this, &IpcDesktopEnvironmentTest::ReconnectDesktopSession));
-  EXPECT_CALL(mock_desktop_session_manager_, CloseDesktopSession(_))
-      .Times(AnyNumber())
-      .WillRepeatedly(
-          Invoke(this, &IpcDesktopEnvironmentTest::CloseDesktopSession));
 
   EXPECT_CALL(client_session_control_, client_jid())
       .Times(AnyNumber())
@@ -385,19 +421,38 @@ void IpcDesktopEnvironmentTest::SetUp() {
   EXPECT_CALL(client_session_control_, SetDisableInputs(_)).Times(0);
 
   // Most tests will only call this once but reattach will call multiple times.
-  EXPECT_CALL(client_session_events_, OnDesktopAttached(_))
+  EXPECT_CALL(client_session_events_, OnDesktopAttached())
       .Times(AnyNumber())
       .WillRepeatedly(InvokeWithoutArgs(
           this, &IpcDesktopEnvironmentTest::QuitSetupRunLoop));
   EXPECT_CALL(client_session_events_, OnDesktopDetached()).Times(AnyNumber());
 
+  int next_terminal_id = 0;
+  EXPECT_CALL(mock_desktop_session_manager_, GetDesktopSession(_, _, _))
+      .Times(AnyNumber())
+      .WillRepeatedly(
+          [this, next_terminal_id](
+              mojo::PendingReceiver<mojom::DesktopSession> control_receiver,
+              mojo::PendingRemote<mojom::DesktopSessionEvents> events_remote,
+              mojom::DesktopSessionOptionsPtr options) mutable {
+            if (terminal_id_ >= 0) {
+              fake_desktop_session_->Bind(std::move(control_receiver));
+              ReconnectDesktopSession(terminal_id_, std::move(options));
+            } else {
+              int terminal_id = next_terminal_id++;
+              fake_desktop_session_ = std::make_unique<FakeDesktopSession>(
+                  terminal_id, &mock_desktop_session_manager_,
+                  std::move(events_remote),
+                  base::BindRepeating(
+                      &IpcDesktopEnvironmentTest::CloseDesktopSession,
+                      base::Unretained(this), terminal_id));
+              fake_desktop_session_->Bind(std::move(control_receiver));
+              CreateDesktopSession(terminal_id, std::move(options));
+            }
+          });
+
   // Create a desktop environment instance.
-  mojo::AssociatedRemote<mojom::DesktopSessionManager> remote;
-  mock_desktop_session_manager_.BindNewReceiver(
-      remote.BindNewEndpointAndPassReceiver());
-  desktop_environment_factory_ = std::make_unique<IpcDesktopEnvironmentFactory>(
-      task_runner_, task_runner_, io_task_runner_, std::move(remote));
-  SetPersistentDesktopSessions(false);
+  desktop_environment_factory_ = CreateDesktopEnvironmentFactory();
   CreateDesktopEnvironment();
 }
 
@@ -432,6 +487,7 @@ void IpcDesktopEnvironmentTest::CloseDesktopSession(int terminal_id) {
   // task runners.
   desktop_environment_factory_.reset();
   DestroyDesktopProcess();
+  terminal_id_ = -1;
 }
 
 void IpcDesktopEnvironmentTest::OnCreateDesktopEnvironment(
@@ -466,6 +522,10 @@ void IpcDesktopEnvironmentTest::OnCreateDesktopEnvironment(
       .WillOnce(
           Return(ByMove(std::move(owned_remote_url_forwarder_configurator_))));
 
+  if (on_desktop_environment_created_) {
+    std::move(on_desktop_environment_created_).Run(desktop_environment.get());
+  }
+
   base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
       FROM_HERE,
       base::BindOnce(std::move(callback), std::move(desktop_environment)));
@@ -478,7 +538,10 @@ IpcDesktopEnvironmentTest::CreateInputInjector() {
   EXPECT_TRUE(remote_input_injector_ == nullptr);
   remote_input_injector_ = remote_input_injector.get();
 
-  EXPECT_CALL(*remote_input_injector_, Start(_));
+  EXPECT_CALL(*remote_input_injector_, Start(_))
+      .WillOnce([this](std::unique_ptr<protocol::ClipboardStub> stub) {
+        remote_clipboard_stub_ = std::move(stub);
+      });
   return remote_input_injector;
 }
 
@@ -526,19 +589,32 @@ void IpcDesktopEnvironmentTest::ReflectClipboardEvent(
   clipboard_stub_->InjectClipboardEvent(event);
 }
 
+std::unique_ptr<IpcDesktopEnvironmentFactory>
+IpcDesktopEnvironmentTest::CreateDesktopEnvironmentFactory() {
+  return std::make_unique<IpcDesktopEnvironmentFactory>(
+      task_runner_, io_task_runner_,
+      base::BindRepeating(&MockDesktopSessionManager::GetDesktopSession,
+                          base::Unretained(&mock_desktop_session_manager_)));
+}
+
 void IpcDesktopEnvironmentTest::CreateDesktopProcess() {
   EXPECT_TRUE(task_runner_.get());
   EXPECT_TRUE(io_task_runner_.get());
 
   // Create the daemon end of the daemon-to-desktop channel.
-  mojo::MessagePipe pipe;
-  desktop_channel_ = IPC::ChannelProxy::Create(
-      pipe.handle0.release(), IPC::Channel::MODE_SERVER, &desktop_listener_,
-      io_task_runner_.get(), base::SingleThreadTaskRunner::GetCurrentDefault());
+  if (!desktop_channel_) {
+    mojo::MessagePipe pipe;
+    desktop_channel_ = IPC::ChannelProxy::Create(
+        std::move(pipe.handle0), IPC::Channel::MODE_SERVER, &desktop_listener_,
+        io_task_runner_.get(),
+        base::SingleThreadTaskRunner::GetCurrentDefault());
+    desktop_channel_client_pipe_ = std::move(pipe.handle1);
+  }
 
   // Create and start the desktop process.
   desktop_process_ = std::make_unique<DesktopProcess>(
-      task_runner_, io_task_runner_, io_task_runner_, std::move(pipe.handle1));
+      task_runner_, io_task_runner_, io_task_runner_,
+      std::move(desktop_channel_client_pipe_));
 
   std::unique_ptr<MockDesktopEnvironmentFactory> desktop_environment_factory(
       new MockDesktopEnvironmentFactory());
@@ -555,12 +631,14 @@ void IpcDesktopEnvironmentTest::CreateDesktopProcess() {
 
 void IpcDesktopEnvironmentTest::DestroyDesktopProcess() {
   desktop_channel_.reset();
+  desktop_channel_client_pipe_.reset();
   if (desktop_process_) {
     desktop_process_->OnChannelError();
     desktop_process_.reset();
   }
   desktop_listener_.Disconnect();
   remote_input_injector_ = nullptr;
+  remote_clipboard_stub_.reset();
 }
 
 void IpcDesktopEnvironmentTest::ResetRemoteUrlForwarderConfigurator() {
@@ -575,8 +653,7 @@ void IpcDesktopEnvironmentTest::ResetRemoteUrlForwarderConfigurator() {
 void IpcDesktopEnvironmentTest::ConnectDesktopChannel(
     mojo::ScopedMessagePipeHandle desktop_pipe) {
   // Instruct DesktopSessionProxy to connect to the network-to-desktop pipe.
-  desktop_environment_factory_->OnDesktopSessionAgentAttached(
-      terminal_id_, /*session_id=*/0, std::move(desktop_pipe));
+  OnDesktopSessionAgentAttached(terminal_id_, std::move(desktop_pipe));
 }
 
 void IpcDesktopEnvironmentTest::RunMainLoopUntilDone() {
@@ -592,17 +669,34 @@ void IpcDesktopEnvironmentTest::QuitSetupRunLoop() {
   setup_run_loop_->Quit();
 }
 
-void IpcDesktopEnvironmentTest::SetPersistentDesktopSessions(bool persistent) {
-  desktop_environment_factory_->persist_desktop_sessions_ = persistent;
+size_t IpcDesktopEnvironmentTest::ActiveDesktopSessionsCount() const {
+  return desktop_environment_factory_
+      ->active_desktop_sessions_count_for_testing();
 }
 
-size_t IpcDesktopEnvironmentTest::ActiveDesktopSessionsCount() const {
-  return desktop_environment_factory_->connections_.size();
+const IpcDesktopEnvironmentFactory::DesktopConnection*
+IpcDesktopEnvironmentTest::GetConnection(int terminal_id) const {
+  return desktop_environment_factory_->GetConnectionForTesting(terminal_id);
+}
+
+void IpcDesktopEnvironmentTest::OnDesktopSessionAgentAttached(
+    int terminal_id,
+    mojo::ScopedMessagePipeHandle desktop_pipe) {
+  desktop_environment_factory_->OnDesktopSessionAgentAttachedForTesting(
+      terminal_id, std::move(desktop_pipe));
+}
+
+void IpcDesktopEnvironmentTest::OnTerminalDisconnected(
+    int terminal_id,
+    ErrorCode error_code,
+    const std::string& error_details,
+    const SourceLocation& error_location) {
+  desktop_environment_factory_->OnTerminalDisconnectedForTesting(
+      terminal_id, error_code, error_details, error_location);
 }
 
 // Runs until the desktop is attached and exits immediately after that.
-TEST_F(IpcDesktopEnvironmentTest, BasicEphemeralDesktopSessions) {
-  SetPersistentDesktopSessions(false);
+TEST_F(IpcDesktopEnvironmentTest, BasicDesktopSession) {
   auto clipboard_stub = std::make_unique<protocol::MockClipboardStub>();
   EXPECT_CALL(*clipboard_stub, InjectClipboardEvent(_)).Times(0);
 
@@ -612,46 +706,10 @@ TEST_F(IpcDesktopEnvironmentTest, BasicEphemeralDesktopSessions) {
   // Run the message loop until the desktop is attached.
   setup_run_loop_->Run();
 
-  // Simulate client disconnection. When session is ephemeral, deletion of the
-  // desktop environment will close the desktop session, which triggers
-  // CloseDesktopSession() and destroys `desktop_environment_factory_` and the
-  // desktop process. If neither of these is true, then TearDown() will hang
-  // indefinitely.
+  // Simulate client disconnection. Deletion of the desktop environment will
+  // close the desktop session, which triggers the disconnect handler and
+  // destroys `desktop_environment_factory_` and the desktop process.
   DeleteDesktopEnvironment();
-}
-
-TEST_F(IpcDesktopEnvironmentTest, PersistentDesktopSession) {
-  SetPersistentDesktopSessions(true);
-  auto clipboard_stub = std::make_unique<protocol::MockClipboardStub>();
-  EXPECT_CALL(*clipboard_stub, InjectClipboardEvent(_)).Times(0);
-  input_injector_->Start(std::move(clipboard_stub));
-  setup_run_loop_->Run();
-
-  base::test::TestFuture<void> on_network_process_disconnected;
-  desktop_process_->SetOnNetworkProcessDisconnectedCallbackForTesting(
-      on_network_process_disconnected.GetCallback());
-
-  // Simulate client disconnection.
-  DeleteDesktopEnvironment();
-  on_network_process_disconnected.Get();
-
-  // Desktop session remains active.
-  ASSERT_EQ(ActiveDesktopSessionsCount(), 1u);
-
-  base::test::TestFuture<void> on_desktop_agent_created;
-  desktop_process_->SetOnDesktopAgentCreatedCallbackForTesting(
-      on_desktop_agent_created.GetCallback());
-
-  // Simulate client reconnection.
-  CreateDesktopEnvironment();
-  on_desktop_agent_created.Get();
-
-  ASSERT_EQ(ActiveDesktopSessionsCount(), 1u);
-
-  // Without these, TearDown() will hang indefinitely.
-  DeleteDesktopEnvironment();
-  DestroyDesktopProcess();
-  desktop_environment_factory_.reset();
 }
 
 // Check touchEvents capability is set when the desktop environment can
@@ -670,12 +728,9 @@ TEST_F(IpcDesktopEnvironmentTest, TouchEventsCapabilities) {
       new protocol::MockClipboardStub());
   EXPECT_CALL(*clipboard_stub, InjectClipboardEvent(_)).Times(0);
 
-  std::string expected_capabilities = "rateLimitResizeRequests multiStream";
-  if (InputInjector::SupportsTouchEvents()) {
-    expected_capabilities += " touchEvents";
-  }
-
-  EXPECT_EQ(expected_capabilities, desktop_environment_->GetCapabilities());
+  std::string capabilities = desktop_environment_->GetCapabilities();
+  ASSERT_EQ(HasCapability(capabilities, protocol::kTouchEventsCapability),
+            InputInjector::SupportsTouchEvents());
 
   // Start the input injector and screen capturer.
   input_injector_->Start(std::move(clipboard_stub));
@@ -747,6 +802,79 @@ TEST_F(IpcDesktopEnvironmentTest, Reattach) {
   DeleteDesktopEnvironment();
 }
 
+
+
+TEST_F(IpcDesktopEnvironmentTest, MultiSessionEventRouting) {
+  setup_run_loop_->Run();
+
+  mojo::ScopedMessagePipeHandle pipe_a_host, pipe_a_client;
+  mojo::CreateMessagePipe(nullptr, &pipe_a_host, &pipe_a_client);
+
+  mojo::ScopedMessagePipeHandle pipe_b_host, pipe_b_client;
+  mojo::CreateMessagePipe(nullptr, &pipe_b_host, &pipe_b_client);
+
+  OnDesktopSessionAgentAttached(0, std::move(pipe_a_client));
+  OnDesktopSessionAgentAttached(1, std::move(pipe_b_client));
+
+  DeleteDesktopEnvironment();
+}
+
+TEST_F(IpcDesktopEnvironmentTest, StartAudioInjectorCreatesSpscBuffer) {
+  // Delete the default one created in SetUp() so we can set the callback.
+  DeleteDesktopEnvironment();
+  ASSERT_TRUE(base::test::RunUntil([this]() { return terminal_id_ == -1; }));
+
+  // Recreate the factory.
+  desktop_environment_factory_ = CreateDesktopEnvironmentFactory();
+
+  base::test::TestFuture<MockDesktopEnvironment*> mock_env_future;
+  on_desktop_environment_created_ = mock_env_future.GetCallback();
+
+  // Recreate the environment.
+  CreateDesktopEnvironment();
+
+  // Run setup loop to attach desktop process.
+  setup_run_loop_ = std::make_unique<base::RunLoop>();
+  setup_run_loop_->Run();
+
+  // Retrieve connection terminal ID and proxy pointer.
+  int id = terminal_id_;
+  auto* connection = GetConnection(id);
+  ASSERT_NE(connection, nullptr);
+  DesktopSessionProxy* proxy = connection->desktop_session_proxy;
+  ASSERT_NE(proxy, nullptr);
+
+  MockDesktopEnvironment* mock_env = mock_env_future.Get();
+  ASSERT_NE(mock_env, nullptr);
+
+  // Set expectation on MockDesktopEnvironment.
+  base::test::TestFuture<std::unique_ptr<IpcFifoBufferReader>>
+      received_reader_future;
+  EXPECT_CALL(
+      *mock_env,
+      CreateAudioInjector(testing::An<std::unique_ptr<IpcFifoBufferReader>>()))
+      .WillOnce([&](std::unique_ptr<IpcFifoBufferReader> reader) {
+        received_reader_future.SetValue(std::move(reader));
+        return nullptr;
+      });
+
+  // Create the buffer and pass to StartAudioInjector.
+  std::unique_ptr<IpcFifoBufferWriter> writer;
+  std::unique_ptr<IpcFifoBufferReader> reader;
+  ASSERT_TRUE(CreateIpcFifoBuffer(kDefaultFifoBufferCapacity, writer, reader));
+
+  proxy->StartAudioInjector(std::move(reader));
+
+  // Wait for CreateAudioInjector to be called on MockDesktopEnvironment and
+  // verify reader.
+  std::unique_ptr<IpcFifoBufferReader> received_reader =
+      received_reader_future.Take();
+  ASSERT_NE(received_reader, nullptr);
+
+  // Cleanup.
+  DeleteDesktopEnvironment();
+}
+
 // Tests injection of clipboard events.
 TEST_F(IpcDesktopEnvironmentTest, InjectClipboardEvent) {
   std::unique_ptr<protocol::MockClipboardStub> clipboard_stub(
@@ -777,6 +905,35 @@ TEST_F(IpcDesktopEnvironmentTest, InjectClipboardEvent) {
   event.set_mime_type(kMimeTypeTextUtf8);
   event.set_data("a");
   input_injector_->InjectClipboardEvent(event);
+}
+
+// Tests that local clipboard events reported by the desktop's input injector on
+// a different thread (e.g. `ClipboardX11` on the input thread) are forwarded to
+// the network process.
+TEST_F(IpcDesktopEnvironmentTest, InjectClipboardEventFromAnotherThread) {
+  auto clipboard_stub = std::make_unique<protocol::MockClipboardStub>();
+
+  // Stop the test when a clipboard event is received from the desktop process.
+  EXPECT_CALL(*clipboard_stub, InjectClipboardEvent(_))
+      .WillOnce(InvokeWithoutArgs(
+          this, &IpcDesktopEnvironmentTest::DeleteDesktopEnvironment));
+
+  // Start the input injector and screen capturer.
+  input_injector_->Start(std::move(clipboard_stub));
+  video_capturer_->Start(&desktop_capturer_callback_);
+
+  // Run the message loop until the desktop is attached.
+  setup_run_loop_->Run();
+  ASSERT_TRUE(remote_clipboard_stub_);
+
+  // Report a local clipboard event from the IO thread.
+  protocol::ClipboardEvent event;
+  event.set_mime_type(kMimeTypeTextUtf8);
+  event.set_data("a");
+  io_task_runner_->PostTask(
+      FROM_HERE,
+      base::BindOnce(&protocol::ClipboardStub::InjectClipboardEvent,
+                     base::Unretained(remote_clipboard_stub_.get()), event));
 }
 
 // Tests injection of key events.
@@ -1028,6 +1185,113 @@ TEST_F(IpcDesktopEnvironmentTest, SetUpUrlForwarderFailed) {
 
   // Run now rather than in TearDown() so that we can verify |callback|.
   RunMainLoopUntilDone();
+}
+
+TEST_F(IpcDesktopEnvironmentTest, OnTerminalDisconnectedWithError) {
+  auto clipboard_stub = std::make_unique<protocol::MockClipboardStub>();
+  EXPECT_CALL(*clipboard_stub, InjectClipboardEvent(_)).Times(0);
+  input_injector_->Start(std::move(clipboard_stub));
+
+  setup_run_loop_->Run();
+
+  EXPECT_CALL(
+      client_session_control_,
+      DisconnectSession(ErrorCode::SESSION_REJECTED, "Test rejection", _))
+      .WillOnce(InvokeWithoutArgs(
+          this, &IpcDesktopEnvironmentTest::DeleteDesktopEnvironment));
+
+  OnTerminalDisconnected(terminal_id_, ErrorCode::SESSION_REJECTED,
+                         "Test rejection", FROM_HERE);
+
+  desktop_environment_factory_.reset();
+  DestroyDesktopProcess();
+}
+
+TEST_F(IpcDesktopEnvironmentTest, OnDesktopSessionRemoteDisconnected) {
+  auto clipboard_stub = std::make_unique<protocol::MockClipboardStub>();
+  EXPECT_CALL(*clipboard_stub, InjectClipboardEvent(_)).Times(0);
+  input_injector_->Start(std::move(clipboard_stub));
+
+  setup_run_loop_->Run();
+
+  base::test::TestFuture<void> disconnected_future;
+  EXPECT_CALL(
+      client_session_control_,
+      DisconnectSession(ErrorCode::INVALID_STATE,
+                        "DesktopSession control remote disconnected.", _))
+      .WillOnce([this, &disconnected_future]() {
+        DeleteDesktopEnvironment();
+        disconnected_future.SetValue();
+      });
+
+  fake_desktop_session_->ResetReceiver();
+  EXPECT_TRUE(disconnected_future.Wait());
+
+  desktop_environment_factory_.reset();
+  DestroyDesktopProcess();
+}
+
+TEST_F(IpcDesktopEnvironmentTest, AudioPacketDeliveryAndTeardownSafety) {
+  auto clipboard_stub = std::make_unique<protocol::MockClipboardStub>();
+  input_injector_->Start(std::move(clipboard_stub));
+
+  setup_run_loop_->Run();
+
+  int id = terminal_id_;
+  auto* connection = GetConnection(id);
+  ASSERT_NE(connection, nullptr);
+  DesktopSessionProxy* proxy = connection->desktop_session_proxy;
+  ASSERT_NE(proxy, nullptr);
+
+  auto audio_capturer = desktop_environment_->CreateAudioCapturer();
+  ASSERT_NE(audio_capturer, nullptr);
+
+  auto audio_task_runner = base::ThreadPool::CreateSingleThreadTaskRunner({});
+
+  base::test::TestFuture<std::unique_ptr<AudioPacket>> received_packet_future;
+  base::test::TestFuture<void> start_future;
+  audio_task_runner->PostTask(
+      FROM_HERE, base::BindOnce(
+                     [](AudioCapturer* capturer,
+                        AudioCapturer::PacketCapturedCallback callback,
+                        base::OnceClosure done) {
+                       capturer->Start(std::move(callback));
+                       std::move(done).Run();
+                     },
+                     audio_capturer.get(),
+                     received_packet_future.GetSequenceBoundRepeatingCallback(),
+                     start_future.GetSequenceBoundCallback()));
+  EXPECT_TRUE(start_future.Wait());
+
+  // Deliver an audio packet via DesktopSessionProxy::OnAudioPacket.
+  auto packet = std::make_unique<AudioPacket>();
+  packet->add_data("test_audio_data");
+  proxy->OnAudioPacket(std::move(packet));
+
+  auto received_packet = received_packet_future.Take();
+  ASSERT_NE(received_packet, nullptr);
+  ASSERT_EQ(received_packet->data_size(), 1);
+  EXPECT_EQ(received_packet->data(0), "test_audio_data");
+
+  // Destroy the audio capturer on the audio sequence as WebRTC does.
+  base::test::TestFuture<void> destroy_future;
+  audio_task_runner->PostTask(
+      FROM_HERE,
+      base::BindOnce(
+          [](std::unique_ptr<AudioCapturer> capturer, base::OnceClosure done) {
+            capturer.reset();
+            std::move(done).Run();
+          },
+          std::move(audio_capturer),
+          destroy_future.GetSequenceBoundCallback()));
+  EXPECT_TRUE(destroy_future.Wait());
+
+  // Stray audio packet arriving after capturer was destroyed.
+  auto stray_packet = std::make_unique<AudioPacket>();
+  stray_packet->add_data("stray_audio_data");
+  proxy->OnAudioPacket(std::move(stray_packet));
+
+  DeleteDesktopEnvironment();
 }
 
 }  // namespace remoting

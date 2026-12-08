@@ -7,23 +7,26 @@
 
 #include <stddef.h>
 
+#include <deque>
 #include <list>
 #include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <tuple>
+#include <utility>
 #include <vector>
 
+#include "base/functional/callback_forward.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/time/time.h"
-#include "components/autofill/core/browser/autofill_type.h"
+#include "base/version_info/channel.h"
 #include "components/autofill/core/browser/form_structure.h"
 #include "components/autofill/core/browser/proto/server.pb.h"
 #include "components/autofill/core/common/form_data.h"
+#include "components/autofill/core/common/mojom/autofill_types.mojom-shared.h"
 #include "components/autofill/core/common/signatures.h"
-#include "components/version_info/channel.h"
 #include "net/base/backoff_entry.h"
 #include "net/base/isolation_info.h"
 #include "url/gurl.h"
@@ -94,7 +97,7 @@ class AutofillCrowdsourcingManager {
   // more than one element, then `upload_contents[0]` is expected to correspond
   // to the browser form and `upload_contents[i]` with `i>0` are expected to
   // correspond to the renderer forms that constitute the browser form.
-  // See `autofill::FormForest` for more information on browser vs renderer
+  // See `internal::FormForest` for more information on browser vs renderer
   // forms.
   virtual bool StartUploadRequest(
       std::vector<AutofillUploadContents> upload_contents,
@@ -125,8 +128,12 @@ class AutofillCrowdsourcingManager {
   friend struct ScopedActiveAutofillExperiments;
 
   struct FormRequestData;
-  using QueryRequestCache =
-      std::list<std::pair<std::vector<FormSignature>, std::string>>;
+  // A cached query response, keyed by the serialized request payload.
+  struct CachedQuery {
+    std::string payload;
+    std::string response;
+  };
+  using QueryRequestCache = std::list<CachedQuery>;
 
   // Returns the URL and request method to use when issuing the request
   // described by |request_data|. If the returned method is GET, the URL
@@ -141,18 +148,13 @@ class AutofillCrowdsourcingManager {
   // Note: |request_data| takes ownership of request_data, call with std::move.
   bool StartRequest(FormRequestData request_data);
 
-  // Caches query request. |forms_in_query| is a vector of form signatures in
-  // the query. |query_data| is the successful data returned over the wire.
-  void CacheQueryRequest(const std::vector<FormSignature>& forms_in_query,
-                         const std::string& query_data);
-  // Returns true if query is in the cache, while filling |query_data|, false
-  // otherwise. |forms_in_query| is a vector of form signatures in the query.
-  bool CheckCacheForQueryRequest(
-      const std::vector<FormSignature>& forms_in_query,
-      std::string* query_data) const;
-  // Concatenates |forms_in_query| into one signature.
-  std::string GetCombinedSignature(
-      const std::vector<std::string>& forms_in_query) const;
+  // Caches query request. `payload` is the serialized query request payload.
+  // `query_data` is the successful data returned over the wire.
+  void CacheQueryRequest(std::string payload, std::string_view query_data);
+  // Returns the cached response if `payload` is in the cache, or `std::nullopt`
+  // otherwise. `payload` is the serialized query request payload.
+  std::optional<std::string> CheckCacheForQueryRequest(
+      std::string_view payload) const;
 
   void OnSimpleLoaderComplete(
       std::list<std::unique_ptr<network::SimpleURLLoader>>::iterator it,

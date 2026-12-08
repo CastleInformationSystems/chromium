@@ -56,6 +56,7 @@ LayoutOpportunity FindLayoutOpportunityForFloat(
 
   return exclusion_space.FindLayoutOpportunity(
       adjusted_origin_point, unpositioned_float.available_size.inline_size,
+      direction,
       inline_size + fragment_margins.InlineSum() /* minimum_inline_size */);
 }
 
@@ -72,7 +73,13 @@ ConstraintSpace CreateConstraintSpaceForFloat(
   SetOrthogonalFallbackInlineSizeIfNeeded(unpositioned_float.parent_style,
                                           unpositioned_float.node, &builder);
   builder.SetIsPaintedAtomically(true);
-  builder.SetIsHiddenForPaint(unpositioned_float.is_hidden_for_paint);
+
+  if (unpositioned_float.line_clamp_state == LineClampFloatState::kHide) {
+    builder.SetIsHiddenDueToLayout(true);
+  } else if (unpositioned_float.line_clamp_state ==
+             LineClampFloatState::kClip) {
+    builder.SetIsLineClampClippedFloat();
+  }
 
   if (origin_block_offset) {
     DCHECK(margins);
@@ -119,19 +126,19 @@ ExclusionShapeData* CreateExclusionShapeData(
 
   const ComputedStyle& style = unpositioned_float.node.Style();
   switch (style.ShapeOutside()->CssBox()) {
-    case CSSBoxType::kMissing:
-    case CSSBoxType::kMargin:
+    case ShapeBox::kMarginBox:
       shape_insets -= new_margins;
       break;
-    case CSSBoxType::kBorder:
+    case ShapeBox::kBorderBox:
       break;
-    case CSSBoxType::kPadding:
-    case CSSBoxType::kContent:
+    case ShapeBox::kPaddingBox:
+    case ShapeBox::kContentBox:
       const ConstraintSpace space =
           CreateConstraintSpaceForFloat(unpositioned_float);
       BoxStrut strut = ComputeBorders(space, unpositioned_float.node);
-      if (style.ShapeOutside()->CssBox() == CSSBoxType::kContent)
+      if (style.ShapeOutside()->CssBox() == ShapeBox::kContentBox) {
         strut += ComputePadding(space, style);
+      }
       // |TextDirection::kLtr| is used as this is line relative.
       shape_insets = strut.ConvertToPhysical(style.GetWritingDirection())
                          .ConvertToLogical({parent_space.GetWritingMode(),
@@ -164,7 +171,6 @@ const ExclusionArea* CreateExclusionArea(
           : nullptr;
 
   return ExclusionArea::Create(BfcRect(start_offset, end_offset), type,
-                               unpositioned_float.is_hidden_for_paint,
                                std::move(shape_data));
 }
 
@@ -182,7 +188,7 @@ void LayoutFloatWithoutFragmentation(UnpositionedFloat* unpositioned_float) {
   // break token so that layout is resumed correctly. See
   // InvolvedInBlockFragmentation() in fragmentation_utils.h for more details.
   unpositioned_float->layout_result =
-      unpositioned_float->node.Layout(space, unpositioned_float->token);
+      unpositioned_float->node.Layout(space, unpositioned_float->fragmentation);
   unpositioned_float->margins =
       ComputeMarginsFor(space, unpositioned_float->node.Style(),
                         unpositioned_float->parent_space);
@@ -245,7 +251,8 @@ PositionedFloat PositionFloat(UnpositionedFloat* unpositioned_float,
     fragment_margins = ComputeMarginsFor(
         node.Style(), unpositioned_float->percentage_size.inline_size,
         parent_space.GetWritingDirection());
-    AdjustMarginsForFragmentation(unpositioned_float->token, &fragment_margins);
+    AdjustMarginsForFragmentation(unpositioned_float->fragmentation.break_token,
+                                  &fragment_margins);
 
     // When fragmenting, we need to set the block-offset of the node before
     // laying it out. This is a float, and in order to calculate its offset, we
@@ -284,7 +291,7 @@ PositionedFloat PositionFloat(UnpositionedFloat* unpositioned_float,
 
       is_at_fragmentainer_start = space.IsAtFragmentainerStart();
 
-      layout_result = node.Layout(space, unpositioned_float->token);
+      layout_result = node.Layout(space, unpositioned_float->fragmentation);
       DCHECK_EQ(layout_result->Status(), LayoutResult::kSuccess);
 
       // If we knew the right block-offset up front, we're done.
@@ -362,7 +369,7 @@ PositionedFloat PositionFloat(UnpositionedFloat* unpositioned_float,
                                      float_fragment.BlockSize() +
                                      fragment_margins.block_end;
         if (outer_block_end > fragmentainer_block_size &&
-            !IsBreakInside(unpositioned_float->token)) {
+            !IsBreakInside(unpositioned_float->fragmentation.break_token)) {
           // Avoid breaking inside the block-end margin of a float. They are not
           // to collapse with the fragmentainer boundary, unlike margins on
           // regular boxes.
@@ -387,10 +394,11 @@ PositionedFloat PositionFloat(UnpositionedFloat* unpositioned_float,
   }
 
   if (parent_space.HasBlockFragmentation() && !need_break_before &&
-      !IsBreakInside(unpositioned_float->token) &&
+      !IsBreakInside(unpositioned_float->fragmentation.break_token) &&
       exclusion_space->NeedsBreakBeforeFloat(
-          unpositioned_float->ClearType(parent_space.Direction())))
+          unpositioned_float->ClearType(parent_space.Direction()))) {
     need_break_before = true;
+  }
 
   // Add the float as an exclusion.
   const auto float_type = node.Style().Floating(parent_space.Direction());
@@ -401,8 +409,7 @@ PositionedFloat PositionFloat(UnpositionedFloat* unpositioned_float,
                               unpositioned_float->FragmentainerSpaceLeft() +
                                   parent_space.ExpectedBfcBlockOffset());
     const ExclusionArea* exclusion = ExclusionArea::Create(
-        BfcRect(past_everything, past_everything), float_type,
-        unpositioned_float->is_hidden_for_paint);
+        BfcRect(past_everything, past_everything), float_type);
     exclusion_space->Add(std::move(exclusion));
 
     // Also specify that there will be a fragmentainer break before this

@@ -15,6 +15,10 @@ namespace base {
 class TimeDelta;
 }  // namespace base
 
+namespace metrics {
+class ProfileMetricsService;
+}  // namespace metrics
+
 namespace signin_metrics {
 
 // Track all the ways a profile can become signed out as a histogram.
@@ -66,7 +70,7 @@ enum class ProfileSignout {
   kIosAccountRemovedFromDeviceAfterRestore = 15,
   // User clicked to 'Turn off sync' from the settings page.
   // Currently only available for Android Unicorn users.
-  kUserClickedRevokeSyncConsentSettings = 16,
+  // Deprecated: kUserClickedRevokeSyncConsentSettings = 16,
   // User clicked to signout from the settings page.
   kUserClickedSignoutProfileMenu = 17,
   // User retriggered signin from the Android sign-in bottomsheet.
@@ -82,14 +86,14 @@ enum class ProfileSignout {
   // User clicked on sign-out from the clear browsing data page.
   kUserClickedSignoutFromClearBrowsingDataPage = 21,
   // Profile Signout during reconciliation triggered by a Gaia cookie update.
-  kGaiaCookieUpdated = 22,
+  // Deprecated: kGaiaCookieUpdated = 22,
   // Profile Signout during reconciliation.
-  kAccountReconcilorReconcile = 23,
+  // Deprecated: kAccountReconcilorReconcile = 23,
   // Signin manager updates the unconsented primary account.
   kSigninManagerUpdateUPA = 24,
   // User cleared account cookies when there's no sync consent, which has caused
   // sign out.
-  kUserDeletedAccountCookies = 25,
+  // Deprecated: kUserDeletedAccountCookies = 25,
   // User tapped 'Undo' in a snackbar that is shown right after sign-in through
   // promo in bookmarks and reading list page. iOS only.
   kUserTappedUndoRightAfterSignIn = 26,
@@ -146,8 +150,18 @@ enum class ProfileSignout {
   // User tapped 'Undo' in a snackbar that is shown right after sign-in through
   // recent tabs promo. Android only.
   kUserTappedUndoRightAfterSignInFromRecentTabs = 44,
+  // A forced sign-out when the account capability CanSignInToChrome restricts
+  // signin.
+  kSignoutFromCanSignInToChromeCapability = 45,
+  // User tapped 'Undo' in a snackbar that is shown right after sign-in through
+  // Autofill and Passwords Sign-in promo. Android only.
+  kUserTappedUndoRightAfterSignInFromAutofillAndPasswords = 46,
+  // User tapped 'Sign out' on the enterprise signals disclaimer or dismissed it
+  // by sliding down, using back press or by tapping outside of the dialog.
+  // Android only.
+  kUserDeclinedEnterpriseSignalsDisclaimer = 47,
   // Keep this as the last enum.
-  kMaxValue = kUserTappedUndoRightAfterSignInFromRecentTabs,
+  kMaxValue = kUserDeclinedEnterpriseSignalsDisclaimer,
 };
 // LINT.ThenChange(/tools/metrics/histograms/metadata/signin/enums.xml)
 
@@ -169,7 +183,7 @@ enum class AccessPoint : int {
   // kAppsPageLink = 7, no longer used.
   kBookmarkBubble = 8,
   kBookmarkManager = 9,
-  kAvatarBubbleSignIn = 10,
+  // kAvatarBubbleSignIn = 10, no longer used.
   kUserManager = 11,
   // kDevicesPage = 12, no longer used.
   // kCloudPrint = 13, no longer used.
@@ -228,7 +242,7 @@ enum class AccessPoint : int {
   // Restore primary account info in case it was lost.
   kRestorePrimaryAccountOnProfileLoad = 55,
   // Access point for the tab organization UI within the tab search bubble.
-  kTabOrganization = 56,
+  // kTabOrganization = 56, no longer used.
   // Access point for the Save to Drive feature on iOS.
   kSaveToDriveIos = 57,
   // Access point for the Tips Notification on iOS.
@@ -252,9 +266,9 @@ enum class AccessPoint : int {
   // reauthentication is necessary to sign in with or save a passkey from the
   // Google Password Manager.
   kWebauthnModalDialog = 65,
-  // Signin button from the profile menu that is labelled as a "Signin" button,
-  // but is followed by a Sync confirmation screen as a promo.
-  kAvatarBubbleSignInWithSyncPromo = 66,
+  // Signin, history sync promo, or reauth button from the profile menu (avatar
+  // bubble).
+  kProfileMenuPrimaryButton = 66,
   // Signin as part of switching accounts via the account menu.
   kAccountMenuSwitchAccount = 67,
   // Signin via Product Specifications.
@@ -274,8 +288,9 @@ enum class AccessPoint : int {
   kCollaborationShareTabGroup = 73,
   // Glic launch button on the tab strip.
   kGlicLaunchButton = 74,
-  // History sync promo shown on the History page. Should not be visible when
-  // the use is not signed-in. Android only.
+  // History sync promo shown on the History page. On Android, it should not be
+  // visible when the user is not signed-in. On Desktop, it can also be used to
+  // sign in and enable history sync.
   kHistoryPage = 75,
   // Access point triggered when a user attempts to join a tab group without
   // being signed in or synced.
@@ -328,14 +343,53 @@ enum class AccessPoint : int {
   // Avatar pill button expands to show a sign in promo. Access point is
   // propagated to the Profile Menu sign in button.
   kAvatarPillExpandPromo = 97,
-  // Add values above this line with a corresponding label to the
-  // "SigninAccessPoint" enum in
-  // tools/metrics/histograms/metadata/signin/enums.xml.
   kSearchAIModeBubble = 98,
+  // Sign in from IOS app bar.
+  kIosAppBar = 99,
+  // Sign in from the Page Action Menu.
+  kIosPageActionMenu = 100,
+  // Autofill and passwords settings page on iOS and Android.
+  kSettingsAutofillAndPasswords = 101,
+  // Deep link to the sign-in flow (e.g. from cross-device QR code sharing).
+  kDeepLinkDefault = 102,
+  // From the AgeMismatchSignout screen after the user is forced sign-out. iOS
+  // only.
+  kAgeMismatchSignout = 103,
+  // Sign in via the iOS assistant button toolbar button on iPad.
+  kIosGeminiButtonToolbar = 104,
+  // Sign in via Indigo.
+  kIndigo = 105,
+  // Access point from the overflow menu (three dots menu on iOS).
+  kOverflowMenu = 106,
+  // Triggered when the user taps the sign-in action on the Level Up screen
+  // snackbar. iOS only.
+  kLevelUp = 107,
+  // Triggered when the user taps the Undo action on the sign-out snackbar.
+  // The snackbar is displayed after the user signs out from the account menu.
+  // iOS only.
+  kSignoutUndoSnackbar = 108,
+  // Sign-in promo shown for the Composebox Drive context menu option.
+  kComposeboxDriveContextMenuOptionBubble = 109,
+  // Triggered when the user clicks sign-in on the Skills dialog error state
+  // (e.g. opened from Gemini in Chrome while signed out). Desktop only.
+  kSkills = 110,
+  // Triggered from the signed-out state of the account menu opened by tapping
+  // the toolbar avatar button. Android desktop only.
+  kAccountMenuSignedOutState = 111,
+  // Triggered when entering the Gemini flow from the iOS App Switcher AI
+  // Summarization entry point. iOS only.
+  kAppSwitcherAISummarization = 112,
+  // Triggered when entering the Gemini flow from an App Store In-App Event
+  // external action. iOS only.
+  kGeminiExternalAppStoreEvent = 113,
+  // Sign-in promo card shown on the Password Manager page. Desktop only.
+  kPasswordManagerCard = 114,
+  // Triggered by an enterprise proxy authentication challenge. iOS only.
+  kEnterpriseProxy = 115,
   // Add values above this line with a corresponding label to the
   // "SigninAccessPoint" enum in
   // tools/metrics/histograms/metadata/signin/enums.xml.
-  kMaxValue = kSearchAIModeBubble,  // This must be last.
+  kMaxValue = kEnterpriseProxy,  // This must be last.
 };
 // LINT.ThenChange(/tools/metrics/histograms/metadata/signin/enums.xml)
 
@@ -433,7 +487,11 @@ enum class AccountConsistencyPromoAction : int {
   CONFIRM_MANAGEMENT_SHOWN = 24,
   // User accepted management on signin.
   CONFIRM_MANAGEMENT_ACCEPTED = 25,
-  kMaxValue = CONFIRM_MANAGEMENT_ACCEPTED,
+  // User started sign-in with a managed account in the consistency promo.
+  SIGNIN_STARTED_WITH_MANAGED_ACCOUNT = 26,
+  // User started sign-in with a non-managed account in the consistency promo.
+  SIGNIN_STARTED_WITH_NON_MANAGED_ACCOUNT = 27,
+  kMaxValue = SIGNIN_STARTED_WITH_NON_MANAGED_ACCOUNT,
 };
 #endif  // BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_IOS)
 
@@ -536,7 +594,7 @@ enum class SourceForRefreshTokenOperation {
   kAccountReconcilor_Reconcile = 12,
   kDiceResponseHandler_Signin = 13,
   kDiceResponseHandler_Signout = 14,
-  kTurnOnSyncHelper_Abort = 15,
+  // DEPRECATED: kTurnOnSyncHelper_Abort = 15,
   kMachineLogon_CredentialProvider = 16,
   kTokenService_ExtractCredentials = 17,
   // DEPRECATED on 09/2021 (used for force migration to DICE)
@@ -579,8 +637,9 @@ enum class FetchAccountCapabilitiesFromSystemLibraryResult {
   // Errors after 20 are reserved for iOS.
   kErrorMissingCapability = 20,
   kErrorUnexpectedValue = 21,
+  kPartialSuccess = 22,
 
-  kMaxValue = kErrorUnexpectedValue
+  kMaxValue = kPartialSuccess
 };
 
 // Tracks type of the button that was presented to the user.
@@ -606,6 +665,33 @@ enum class SyncButtonsType : int {
 
   kMaxValue = kHistorySyncEqualWeightedFromCapability,
 };
+
+// Event within the sign-in funnel flow.
+//
+// These values are persisted to logs. Entries should not be renumbered and
+// numeric values should never be reused.
+// A Java counterpart will be generated for this enum.
+// GENERATED_JAVA_ENUM_PACKAGE: org.chromium.components.signin.metrics
+// LINT.IfChange(SigninFunnelEvent)
+enum class SigninFunnelEvent {
+  kPromoShownWithAccount = 0,
+  kPromoShownNoAccount = 1,
+  kChooseOtherAccountClicked = 2,
+  kSigninButtonClicked = 3,
+  kSigninDeclinedButtonClicked = 4,
+  // The continue button started the add account flow, as there was no account
+  // on the device.
+  kAddAccountClicked = 5,
+  // "Add account to device" was clicked in the account picker.
+  kAccountPickerAddAccountClicked = 6,
+  kAccountPickerShown = 7,
+  kNonDefaultAccountSelected = 8,
+  kDefaultAccountSelected = 9,
+  kAccountPickerDismissed = 10,
+  kAccountAdded = 11,
+  kMaxValue = kAccountAdded,
+};
+// LINT.ThenChange(//tools/metrics/histograms/metadata/signin/enums.xml:SigninFunnelEvent)
 
 #if BUILDFLAG(IS_IOS)
 // The reason an alert dialog is shown when the user is about to sign out.
@@ -658,7 +744,10 @@ enum class ReauthAccessPoint : int {
   kAccountMenu = 0,
   kAccountSettings = 1,
   kRecentTabs = 2,
-  kMaxValue = kRecentTabs,
+  kReauthInfoBar = 3,
+  // Reauth triggered by an enterprise proxy challenge.
+  kEnterpriseProxy = 4,
+  kMaxValue = kEnterpriseProxy,
 };
 // LINT.ThenChange(//tools/metrics/histograms/metadata/signin/enums.xml:ReauthAccessPoint)
 #endif  // BUILDFLAG(IS_IOS)
@@ -685,10 +774,16 @@ void LogSignInOffered(AccessPoint access_point, PromoAction promo_action);
 // Logs sign in start events and their associated access points. The
 // completion events are automatically logged when the primary account state
 // changes, see `signin::PrimaryAccountMutator`.
-void LogSignInStarted(AccessPoint access_point);
+void LogSignInStarted(AccessPoint access_point,
+                      metrics::ProfileMetricsService& profile_metrics_service);
 
 // Logs that sign in was offered when the user is in SigninPending state.
 void LogSigninPendingOffered(AccessPoint access_point);
+
+// Logs an event reached in the sign-in funnel for a given access point.
+// `access_point` must be one of the access points supported by the funnel (the
+// ones that can show the fullscreen sign-in), otherwise this CHECKs.
+void LogSigninFunnelEvent(AccessPoint access_point, SigninFunnelEvent event);
 
 #if BUILDFLAG(IS_IOS)
 // Records the account type when the user signs in.
@@ -707,10 +802,6 @@ void LogSyncOptInOffered(AccessPoint access_point);
 // Logs a sync opt-in offered event (`Signin.HistorySyncOptIn.Offered`
 // histogram) and its associated access point.
 void LogHistorySyncOptInOffered(AccessPoint access_point);
-
-// Logs that the sync settings were opened at the end of the sync opt-in flow,
-// and the associated access points.
-void LogSyncSettingsOpened(AccessPoint access_point);
 
 // Logs to UMA histograms how many accounts are in the browser for this
 // profile.

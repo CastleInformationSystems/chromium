@@ -4,21 +4,30 @@
 
 package org.chromium.chrome.browser.actor.ui;
 
-import static org.chromium.build.NullUtil.assumeNonNull;
+import android.content.Context;
 
 import androidx.annotation.VisibleForTesting;
 
 import org.jni_zero.CalledByNative;
 import org.jni_zero.JNINamespace;
+import org.jni_zero.JniType;
 import org.jni_zero.NativeMethods;
 
+import org.chromium.base.Callback;
+import org.chromium.base.JniOnceCallback;
 import org.chromium.base.ObserverList;
 import org.chromium.base.UserData;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
-import org.chromium.chrome.browser.flags.ChromeFeatureList;
+import org.chromium.chrome.browser.actor.ActorKeyedService;
+import org.chromium.chrome.browser.actor.ActorKeyedServiceFactory;
+import org.chromium.chrome.browser.actor.StoppedReason;
+import org.chromium.chrome.browser.glic.GlicEnabling;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tab.TabId;
+import org.chromium.content_public.browser.ImeAdapter;
+import org.chromium.ui.modaldialog.ModalDialogManager;
+import org.chromium.url.GURL;
 
 /** Java-side representation of the C++ ActorUiTabControllerAndroid. */
 @JNINamespace("actor::ui")
@@ -114,9 +123,16 @@ public class ActorUiTabController implements UserData {
     private final ObserverList<Observer> mObservers = new ObserverList<>();
     private @Nullable UiTabState mCurrentState;
 
-    /** Returns the controller for a given tab, creating it if necessary. */
-    public static @Nullable ActorUiTabController from(Tab tab) {
-        if (!ChromeFeatureList.isEnabled(ChromeFeatureList.GLIC)) return null;
+    /**
+     * Returns the controller for a given tab, creating it if necessary.
+     *
+     * @param tab The tab to get the controller for.
+     * @return The controller for the given tab, or null if the tab is null, destroyed, or if the
+     *     tab's profile is not eligible for Glic (e.g. incognito profiles).
+     */
+    public static @Nullable ActorUiTabController from(@Nullable Tab tab) {
+        if (tab == null || tab.isDestroyed()) return null;
+        if (!GlicEnabling.isProfileEligible(tab.getProfile())) return null;
 
         ActorUiTabController controller = tab.getUserDataHost().getUserData(USER_DATA_KEY);
         if (controller == null) {
@@ -165,25 +181,41 @@ public class ActorUiTabController implements UserData {
             @ControlOwnership int handoffOwner,
             @TabIndicatorStatus int indicator,
             boolean borderGlow) {
-        if (tab == null || tab.isDestroyed()) {
+        ActorUiTabController controller = from(tab);
+
+        // TODO(crbug.com/520161144): `controller` should never be null here, since this call is
+        // coming from native counter part.
+        if (controller == null) {
             return false;
         }
 
-        assumeNonNull(from(tab))
-                .onUiTabStateChange(
-                        new UiTabState(
-                                tab.getId(),
-                                new ActorOverlayState(overlayActive, overlayGlow, overlayClick),
-                                new HandoffButtonState(handoffActive, handoffOwner),
-                                indicator,
-                                borderGlow));
+        controller.onUiTabStateChange(
+                new UiTabState(
+                        tab.getId(),
+                        new ActorOverlayState(overlayActive, overlayGlow, overlayClick),
+                        new HandoffButtonState(handoffActive, handoffOwner),
+                        indicator,
+                        borderGlow));
         return true;
     }
 
-    /** Instance method to update state and notify observers. */
-    @VisibleForTesting
-    void onUiTabStateChange(UiTabState state) {
+    /**
+     * Updates the tab's cached visual state, manages dynamic features like soft keyboard
+     * suppression based on actor ownership, and notifies all registered observers.
+     *
+     * @param state The new visual and control ownership state of the tab.
+     */
+    @VisibleForTesting(otherwise = VisibleForTesting.PACKAGE_PRIVATE)
+    public void onUiTabStateChange(UiTabState state) {
         mCurrentState = state;
+        mTab.setFocusChangeSuppressed(state.actorOverlay.isActive);
+        if (mTab.getWebContents() != null) {
+            ImeAdapter imeAdapter = ImeAdapter.fromWebContents(mTab.getWebContents());
+            if (imeAdapter != null) {
+                boolean isSuppressed = state.handoffButton.controller == ControlOwnership.ACTOR;
+                imeAdapter.setKeyboardSuppressed(isSuppressed);
+            }
+        }
         for (Observer observer : mObservers) {
             observer.onUiTabStateChanged(state);
         }
@@ -192,6 +224,69 @@ public class ActorUiTabController implements UserData {
     @Override
     public void destroy() {
         mObservers.clear();
+        mTab.setFocusChangeSuppressed(false);
+    }
+
+    @CalledByNative
+    @SuppressWarnings("unused")
+    @VisibleForTesting
+    static boolean maybeDeferNavigation(
+            Tab tab,
+            @JniType("GURL") GURL url,
+            JniOnceCallback<Boolean> navigationConfirmedCallback) {
+        ActorUiTabController controller = from(tab);
+        // TODO(crbug.com/520161144): `controller` should never be null here, since this call is
+        // coming from native counter part.
+        if (controller != null && controller.showConfirmationDialog(navigationConfirmedCallback)) {
+            return true;
+        }
+        // Without a dialog the callback never runs, so free the native callback.
+        navigationConfirmedCallback.destroy();
+        return false;
+    }
+
+    /** Returns true if an Actor task is currently active on this tab. */
+    public boolean isActorActive() {
+        return mCurrentState != null && mCurrentState.actorOverlay.isActive;
+    }
+
+    /**
+     * Shows the confirmation dialog if an Actor task is active. Triggers the callback with the
+     * user's choice (true if they confirmed/aborted, false if they canceled).
+     *
+     * @param callback Callback to receive the user's choice.
+     * @return True if the dialog was shown.
+     */
+    public boolean showTaskAbortConfirmationDialog(Callback<Boolean> callback) {
+        if (!isActorActive()) return false;
+        return showConfirmationDialog(
+                (confirmed) -> {
+                    if (confirmed) {
+                        stopActorTask();
+                    }
+                    callback.onResult(confirmed);
+                });
+    }
+
+    private boolean showConfirmationDialog(Callback<Boolean> callback) {
+        if (mTab.getWindowAndroid() == null) return false;
+        ModalDialogManager modalDialogManager = mTab.getWindowAndroid().getModalDialogManager();
+        if (modalDialogManager == null) return false;
+        Context context = mTab.getContext();
+        if (context == null) return false;
+
+        ActorNavigationConfirmationDialog.show(context, modalDialogManager, callback);
+        return true;
+    }
+
+    void stopActorTask() {
+        ActorKeyedService service = ActorKeyedServiceFactory.getForProfile(mTab.getProfile());
+        if (service != null) {
+            Integer taskId = service.getActiveTaskIdOnTab(mTab.getId());
+            if (taskId != null) {
+                service.stopTask(taskId, StoppedReason.USER_NAVIGATED_AWAY);
+            }
+        }
     }
 
     @NativeMethods

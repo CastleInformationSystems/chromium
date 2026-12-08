@@ -7,10 +7,10 @@
 
 #include <string>
 
-#include "components/segmentation_platform/public/proto/output_config.pb.h"
-#include "components/segmentation_platform/public/proto/segmentation_platform.pb.h"
-
 namespace segmentation_platform {
+namespace proto {
+enum SegmentId : int;
+}  // namespace proto
 
 // SEGMENTATION_CLIENT_KEYS_BEGIN
 
@@ -175,7 +175,6 @@ const char kContextualPageActionModelLabelPriceTracking[] = "price_tracking";
 const char kContextualPageActionModelLabelReaderMode[] = "reader_mode";
 const char kContextualPageActionModelLabelPriceInsights[] = "price_insights";
 const char kContextualPageActionModelLabelTabGrouping[] = "tab_grouping";
-const char kContextualPageActionModelLabelGlic[] = "glic";
 
 // Labels for cross device segment.
 const char kNoCrossDeviceUsage[] = "NoCrossDeviceUsage";
@@ -230,6 +229,7 @@ const char kSafetyCheck[] = "SafetyCheck";
 const char kTabResumption[] = "TabResumption";
 const char kParcelTracking[] = "ParcelTracking";
 const char kShopCard[] = "ShopCard";
+const char kLevelUp[] = "LevelUp";
 
 // Input Context keys for freshness for IOS modules.
 const char kMostVisitedTilesFreshness[] = "most_visited_tiles_freshness";
@@ -239,6 +239,7 @@ const char kTabResumptionFreshness[] = "tab_resumption_freshness";
 const char kParcelTrackingFreshness[] = "parcel_tracking_freshness";
 const char kIsShowingStartSurface[] = "is_showing_start_surface";
 const char kShopCardFreshness[] = "shop_card_freshness";
+const char kLevelUpFreshness[] = "level_up_freshness";
 
 // Input Context keys for inputs for IOS default browser model.
 const char kClientAgeWeeks[] = "client_age_weeks";
@@ -263,7 +264,6 @@ const char kContextualPageActionModelInputPriceInsights[] =
 const char kContextualPageActionModelInputDiscounts[] = "has_discounts";
 const char kContextualPageActionModelInputTabGrouping[] =
     "has_tab_grouping_suggestion";
-const char kContextualPageActionModelInputGlic[] = "can_open_glic";
 
 const char kComposePrmotionLabelShow[] = "Show";
 const char kComposePrmotionLabelDontShow[] = "DontShow";

@@ -21,6 +21,7 @@
 #include "base/test/run_until.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/test/test_future.h"
+#include "build/build_config.h"
 #include "chrome/browser/autocomplete/aim_eligibility_service_factory.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/profiles/profile.h"
@@ -28,14 +29,15 @@
 #include "chrome/browser/signin/chrome_signin_client_test_util.h"
 #include "chrome/browser/signin/identity_manager_factory.h"
 #include "chrome/browser/signin/identity_test_environment_profile_adaptor.h"
-#include "chrome/browser/ui/browser.h"
 #include "chrome/test/base/in_process_browser_test.h"
 #include "chrome/test/base/scoped_browser_locale.h"
 #include "chrome/test/base/search_test_utils.h"
 #include "components/contextual_tasks/public/features.h"
+#include "components/embedder_support/user_agent_utils.h"
 #include "components/omnibox/browser/aim_eligibility_service.h"
 #include "components/omnibox/browser/aim_eligibility_service_features.h"
 #include "components/omnibox/browser/omnibox_prefs.h"
+#include "components/omnibox/common/omnibox_features.h"
 #include "components/prefs/pref_service.h"
 #include "components/search/search.h"
 #include "components/search_engines/template_url.h"
@@ -47,10 +49,15 @@
 #include "content/public/test/browser_test.h"
 #include "content/public/test/test_utils.h"
 #include "content/public/test/url_loader_interceptor.h"
+#include "extensions/buildflags/buildflags.h"
 #include "net/base/mock_network_change_notifier.h"
 #include "services/network/public/cpp/url_loader_completion_status.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "third_party/omnibox_proto/aim_eligibility_response.pb.h"
+
+#if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
+#include "extensions/common/extension_features.h"
+#endif
 
 // Helper function to provide eligibility response for intercepted requests.
 // This function can also simulate network failures by using the optional
@@ -201,44 +208,38 @@ class AimEligibilityTestBase : public InProcessBrowserTest {
   }
 
  protected:
-  explicit AimEligibilityTestBase(bool use_null_factory = true)
-      : use_null_factory_(use_null_factory) {}
+  AimEligibilityTestBase() = default;
 
   void SetUpInProcessBrowserTestFixture() override {
     signin_client_with_url_loader_helper_.SetUp();
     create_services_subscription_ =
         BrowserContextDependencyManager::GetInstance()
             ->RegisterCreateServicesCallbackForTesting(base::BindRepeating(
-                &AimEligibilityTestBase::OnWillCreateBrowserContextServices,
-                use_null_factory_));
+                &AimEligibilityTestBase::OnWillCreateBrowserContextServices));
     InProcessBrowserTest::SetUpInProcessBrowserTestFixture();
   }
 
   static void OnWillCreateBrowserContextServices(
-      bool use_null_factory,
       content::BrowserContext* context) {
     IdentityTestEnvironmentProfileAdaptor::
         SetIdentityTestEnvironmentFactoriesOnBrowserContext(context);
 
-    if (use_null_factory) {
-      // Prevent the service from being created automatically during profile
-      // initialization. Tests will call `GetAimEligibilityService()` when
-      // ready.
-      AimEligibilityServiceFactory::GetInstance()->SetTestingFactory(
-          context,
-          base::BindRepeating([](content::BrowserContext* context)
-                                  -> std::unique_ptr<KeyedService> {
-            return nullptr;
-          }));
-    }
+    // Prevent the service from being created automatically during profile
+    // initialization. Tests will call `GetAimEligibilityService()` when
+    // ready.
+    AimEligibilityServiceFactory::GetInstance()->SetTestingFactory(
+        context,
+        base::BindRepeating(
+            [](content::BrowserContext*) -> std::unique_ptr<KeyedService> {
+              return nullptr;
+            }));
   }
 
   void SetUpOnMainThread() override {
     InProcessBrowserTest::SetUpOnMainThread();
 
     identity_test_env_adaptor_ =
-        std::make_unique<IdentityTestEnvironmentProfileAdaptor>(
-            browser()->profile());
+        std::make_unique<IdentityTestEnvironmentProfileAdaptor>(GetProfile());
 
     identity_test_env()->SetTestURLLoaderFactory(test_url_loader_factory());
     identity_test_env()->SetAutomaticIssueOfAccessTokens(true);
@@ -255,9 +256,6 @@ class AimEligibilityTestBase : public InProcessBrowserTest {
   base::CallbackListSubscription create_services_subscription_;
   std::unique_ptr<IdentityTestEnvironmentProfileAdaptor>
       identity_test_env_adaptor_;
-
- private:
-  const bool use_null_factory_;
 };
 
 class ChromeAimEligibilityServiceBrowserTest
@@ -279,10 +277,12 @@ class ChromeAimEligibilityServiceBrowserTest
 
     // Needed for bots with field trial testing configs explicitly disabled.
     enabled_features.push_back(
-        {omnibox::kAimEligibilityServiceIdentityImprovements, {}});
+        {omnibox::kAimEligibilityServiceIdentityImprovements,
+         {{"refresh_on_cookie_changes", "false"}}});
     enabled_features.push_back(
         {omnibox::kAimServerEligibilityForPrimaryAccountEnabled, {}});
     enabled_features.push_back({omnibox::kAimUrlNavigationFetchEnabled, {}});
+    enabled_features.push_back({omnibox::kAimUsePecApi, {}});
     enabled_features.push_back(
         {omnibox::kAimServerRequestOnStartupEnabled, {}});
     enabled_features.push_back(
@@ -314,10 +314,10 @@ class ChromeAimEligibilityServiceBrowserTest
         country);
 
     // Set up the AIM policy pref; 0 = allowed, 1 = disallowed.
-    browser()->profile()->GetPrefs()->SetInteger(omnibox::kAIModeSettings,
-                                                 allowed_by_policy ? 0 : 1);
+    GetProfile()->GetPrefs()->SetInteger(omnibox::kAIModeSettings,
+                                         allowed_by_policy ? 0 : 1);
 
-    SetUpDefaultSearchEngine(browser()->profile(), is_google_dse);
+    SetUpDefaultSearchEngine(GetProfile(), is_google_dse);
 
     AimEligibilityTestBase::SetUpOnMainThread();
   }
@@ -352,8 +352,9 @@ INSTANTIATE_TEST_SUITE_P(,
                              // Values for Pdf server response eligibility.
                              ::testing::Values(true, false)));
 
-#if (BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_LINUX))
-// TODO(crbug.com/488467253): Fix and re-enable this test for CrOS.
+#if BUILDFLAG(IS_CHROMEOS) || \
+    (BUILDFLAG(IS_WIN) && defined(ADDRESS_SANITIZER))
+// TODO(crbug.com/488467253): Fix and re-enable this test on CrOS and win-asan.
 #define MAYBE_ComprehensiveEligibilityTest DISABLED_ComprehensiveEligibilityTest
 #else
 #define MAYBE_ComprehensiveEligibilityTest ComprehensiveEligibilityTest
@@ -367,6 +368,15 @@ IN_PROC_BROWSER_TEST_P(ChromeAimEligibilityServiceBrowserTest,
   omnibox::AimEligibilityResponse response;
   response.set_is_eligible(is_server_eligible);
   response.set_is_pdf_upload_eligible(is_pdf_upload_eligible);
+  if (is_server_eligible) {
+    response.mutable_searchbox_config()->add_tool_configs()->set_tool(
+        omnibox::ToolMode::TOOL_MODE_DEEP_SEARCH);
+  }
+  if (is_pdf_upload_eligible) {
+    response.mutable_searchbox_config()
+        ->add_input_type_configs()
+        ->set_input_type(omnibox::InputType::INPUT_TYPE_LENS_FILE);
+  }
   base::test::TestFuture<bool> request_handled_future;
   auto url_loader_interceptor = std::make_unique<content::URLLoaderInterceptor>(
       base::BindLambdaForTesting(
@@ -379,13 +389,12 @@ IN_PROC_BROWSER_TEST_P(ChromeAimEligibilityServiceBrowserTest,
   {
     base::HistogramTester histogram_tester;
 
-    auto* service = GetAimEligibilityService(browser()->profile());
+    auto* service = GetAimEligibilityService(GetProfile());
     base::test::TestFuture<void> eligibility_changed_future;
     auto eligibility_subscription = service->RegisterEligibilityChangedCallback(
         eligibility_changed_future.GetRepeatingCallback());
 
     // Test country and locale detection.
-    EXPECT_TRUE(service->IsCountry(country));
     EXPECT_TRUE(service->IsLanguage(locale.substr(0, 2)));
 
     // Test IsServerEligibilityEnabled().
@@ -516,8 +525,18 @@ IN_PROC_BROWSER_TEST_P(ChromeAimEligibilityServiceBrowserTest,
     base::HistogramTester histogram_tester;
 
     // Handle the eligibility request with a custom response.
+    response.Clear();
     response.set_is_eligible(!is_server_eligible);
     response.set_is_pdf_upload_eligible(!is_pdf_upload_eligible);
+    if (!is_server_eligible) {
+      response.mutable_searchbox_config()->add_tool_configs()->set_tool(
+          omnibox::ToolMode::TOOL_MODE_DEEP_SEARCH);
+    }
+    if (!is_pdf_upload_eligible) {
+      response.mutable_searchbox_config()
+          ->add_input_type_configs()
+          ->set_input_type(omnibox::InputType::INPUT_TYPE_LENS_FILE);
+    }
     url_loader_interceptor = std::make_unique<content::URLLoaderInterceptor>(
         base::BindLambdaForTesting(
             [&](content::URLLoaderInterceptor::RequestParams* params) {
@@ -526,7 +545,7 @@ IN_PROC_BROWSER_TEST_P(ChromeAimEligibilityServiceBrowserTest,
                                /*session_index=*/1);
             }));
 
-    auto* service = GetAimEligibilityService(browser()->profile());
+    auto* service = GetAimEligibilityService(GetProfile());
     base::test::TestFuture<void> eligibility_changed_future;
     auto eligibility_subscription = service->RegisterEligibilityChangedCallback(
         eligibility_changed_future.GetRepeatingCallback());
@@ -544,10 +563,11 @@ IN_PROC_BROWSER_TEST_P(ChromeAimEligibilityServiceBrowserTest,
         identity_manager,
         signin::AccountAvailabilityOptionsBuilder(test_url_loader_factory())
             .Build("secondary@email.com"));
-    signin::SetCookieAccounts(
-        identity_manager, test_url_loader_factory(),
-        {{secondary_account_info.email, secondary_account_info.gaia},
-         {primary_account_info.email, primary_account_info.gaia}});
+    signin::SetCookieAccounts(identity_manager, test_url_loader_factory(),
+                              {{std::string(secondary_account_info.GetEmail()),
+                                secondary_account_info.GetGaiaId()},
+                               {std::string(primary_account_info.GetEmail()),
+                                primary_account_info.GetGaiaId()}});
     EXPECT_TRUE(identity_observer.WaitForAccountsInCookieUpdated());
     EXPECT_TRUE(identity_observer.WaitForPrimaryAccountChanged());
 
@@ -699,18 +719,15 @@ class ChromeAimEligibilityServiceStartupRequestBrowserTest
   void SetUpOnMainThread() override {
     AimEligibilityTestBase::SetUpOnMainThread();
 
-    SetUpDefaultSearchEngine(browser()->profile(), /*is_google_dse=*/true);
-
+    SetUpDefaultSearchEngine(GetProfile(), /*is_google_dse=*/true);
   }
 
  private:
   base::test::ScopedFeatureList feature_list_;
 };
 
-// TODO(crbug.com/473787329): Flaky on multiple platforms. Re-enable once
-// flakiness has been resolved.
 IN_PROC_BROWSER_TEST_F(ChromeAimEligibilityServiceStartupRequestBrowserTest,
-                       DISABLED_RequestWhenOfflineAtStartup) {
+                       RequestWhenOfflineAtStartup) {
   base::HistogramTester histogram_tester;
 
   omnibox::AimEligibilityResponse response;
@@ -729,7 +746,7 @@ IN_PROC_BROWSER_TEST_F(ChromeAimEligibilityServiceStartupRequestBrowserTest,
       ->SetConnectionType(net::NetworkChangeNotifier::CONNECTION_NONE);
 
   // When the service is initialized.
-  auto* service = GetAimEligibilityService(browser()->profile());
+  auto* service = GetAimEligibilityService(GetProfile());
   base::test::TestFuture<void> eligibility_changed_future;
   auto eligibility_subscription = service->RegisterEligibilityChangedCallback(
       eligibility_changed_future.GetRepeatingCallback());
@@ -771,7 +788,7 @@ IN_PROC_BROWSER_TEST_F(ChromeAimEligibilityServiceStartupRequestBrowserTest,
           }));
 
   // Given the user is online at startup.
-  auto* service = GetAimEligibilityService(browser()->profile());
+  auto* service = GetAimEligibilityService(GetProfile());
   base::test::TestFuture<void> eligibility_changed_future;
   auto eligibility_subscription = service->RegisterEligibilityChangedCallback(
       eligibility_changed_future.GetRepeatingCallback());
@@ -789,10 +806,43 @@ IN_PROC_BROWSER_TEST_F(ChromeAimEligibilityServiceStartupRequestBrowserTest,
       AimEligibilityServiceFriend::EligibilityRequestStatus::kSuccess, 1);
 }
 
-// TODO(crbug.com/473787329): Flaky on multiple platforms. Re-enable once
-// flakiness has been resolved.
 IN_PROC_BROWSER_TEST_F(ChromeAimEligibilityServiceStartupRequestBrowserTest,
-                       DISABLED_NoRequestOnSubsequentNetworkChanges) {
+                       RequestSendsFullVersionListHeader) {
+  omnibox::AimEligibilityResponse response;
+  response.set_is_eligible(true);
+  base::test::TestFuture<std::optional<std::string>> full_version_list_future;
+  auto url_loader_interceptor = std::make_unique<content::URLLoaderInterceptor>(
+      base::BindLambdaForTesting(
+          [&](content::URLLoaderInterceptor::RequestParams* params) {
+            if (params->url_request.url.path() == "/async/folae") {
+              full_version_list_future.SetValue(
+                  params->url_request.headers.GetHeader(
+                      "Sec-CH-UA-Full-Version-List"));
+            }
+            return OnRequest(params, std::make_optional(response),
+                             base::DoNothing());
+          }));
+
+  // Given the user is online at startup and contextual tasks is disabled.
+  auto* service = GetAimEligibilityService(GetProfile());
+  base::test::TestFuture<void> eligibility_changed_future;
+  auto eligibility_subscription = service->RegisterEligibilityChangedCallback(
+      eligibility_changed_future.GetRepeatingCallback());
+
+  // When the service is initialized, then an eligibility request is sent.
+  EXPECT_TRUE(eligibility_changed_future.Wait());
+
+  // The Sec-CH-UA-Full-Version-List header should be present and populated.
+  std::optional<std::string> full_version_list =
+      full_version_list_future.Take();
+  ASSERT_TRUE(full_version_list.has_value());
+  EXPECT_EQ(
+      *full_version_list,
+      embedder_support::GetUserAgentMetadata().SerializeBrandFullVersionList());
+}
+
+IN_PROC_BROWSER_TEST_F(ChromeAimEligibilityServiceStartupRequestBrowserTest,
+                       NoRequestOnSubsequentNetworkChanges) {
   base::HistogramTester histogram_tester;
 
   omnibox::AimEligibilityResponse response;
@@ -811,7 +861,7 @@ IN_PROC_BROWSER_TEST_F(ChromeAimEligibilityServiceStartupRequestBrowserTest,
       ->SetConnectionType(net::NetworkChangeNotifier::CONNECTION_NONE);
 
   // When the service is initialized.
-  auto* service = GetAimEligibilityService(browser()->profile());
+  auto* service = GetAimEligibilityService(GetProfile());
   base::test::TestFuture<void> eligibility_changed_future;
   auto eligibility_subscription = service->RegisterEligibilityChangedCallback(
       eligibility_changed_future.GetRepeatingCallback());
@@ -869,31 +919,7 @@ class ChromeAimEligibilityServicePecApiEnabledBrowserTest
 
   void SetUpOnMainThread() override {
     AimEligibilityTestBase::SetUpOnMainThread();
-    SetUpDefaultSearchEngine(browser()->profile(), /*is_google_dse=*/true);
-  }
-
- private:
-  base::test::ScopedFeatureList feature_list_;
-};
-
-class ChromeAimEligibilityServicePecApiDisabledBrowserTest
-    : public AimEligibilityTestBase {
- public:
-  ChromeAimEligibilityServicePecApiDisabledBrowserTest() = default;
-  ~ChromeAimEligibilityServicePecApiDisabledBrowserTest() override = default;
-
- protected:
-  void SetUp() override {
-    feature_list_.InitWithFeatures(
-        {omnibox::kAimEnabled, omnibox::kAimServerEligibilityEnabled,
-         omnibox::kAimServerRequestOnStartupEnabled},
-        {contextual_tasks::kContextualTasks, omnibox::kAimUsePecApi});
-    InProcessBrowserTest::SetUp();
-  }
-
-  void SetUpOnMainThread() override {
-    AimEligibilityTestBase::SetUpOnMainThread();
-    SetUpDefaultSearchEngine(browser()->profile(), /*is_google_dse=*/true);
+    SetUpDefaultSearchEngine(GetProfile(), /*is_google_dse=*/true);
   }
 
  private:
@@ -910,7 +936,7 @@ IN_PROC_BROWSER_TEST_F(ChromeAimEligibilityServicePecApiEnabledBrowserTest,
 
   auto* config = response.mutable_searchbox_config();
   // Set a specific value to verify that we retrieved the correct object later.
-  config->set_initial_tool_mode(omnibox::ToolMode::TOOL_MODE_DEEP_SEARCH);
+  config->set_hint_text("test_hint_text");
 
   base::test::TestFuture<bool> request_handled_future;
   auto url_loader_interceptor = std::make_unique<content::URLLoaderInterceptor>(
@@ -920,7 +946,7 @@ IN_PROC_BROWSER_TEST_F(ChromeAimEligibilityServicePecApiEnabledBrowserTest,
                              request_handled_future.GetRepeatingCallback());
           }));
 
-  auto* service = GetAimEligibilityService(browser()->profile());
+  auto* service = GetAimEligibilityService(GetProfile());
 
   base::test::TestFuture<void> eligibility_changed_future;
   auto eligibility_subscription = service->RegisterEligibilityChangedCallback(
@@ -932,67 +958,7 @@ IN_PROC_BROWSER_TEST_F(ChromeAimEligibilityServicePecApiEnabledBrowserTest,
   // Verify the config was correctly parsed and matches the input.
   const auto* actual_config = service->GetSearchboxConfig();
   ASSERT_NE(actual_config, nullptr);
-  EXPECT_EQ(actual_config->initial_tool_mode(),
-            omnibox::ToolMode::TOOL_MODE_DEEP_SEARCH);
-}
-
-// Test that when the server sends legacy boolean fields and the PEC API feature
-// is disabled, the service correctly backfills (generates) a `SearchboxConfig`
-// locally.
-IN_PROC_BROWSER_TEST_F(ChromeAimEligibilityServicePecApiDisabledBrowserTest,
-                       GetSearchboxConfig_BackfillsFromLegacyFields) {
-  omnibox::AimEligibilityResponse response;
-  response.set_is_eligible(true);
-
-  // Set legacy boolean fields AND `SearchboxConfig`.
-  // This forces the service to generate the config locally using the backfill
-  // logic because the `kAimUsePecApi` feature is disabled.
-  response.set_is_deep_search_eligible(true);
-  response.set_is_canvas_eligible(true);
-  response.mutable_searchbox_config()->set_initial_tool_mode(
-      omnibox::ToolMode::TOOL_MODE_UNSPECIFIED);
-
-  base::test::TestFuture<bool> request_handled_future;
-  auto url_loader_interceptor = std::make_unique<content::URLLoaderInterceptor>(
-      base::BindLambdaForTesting(
-          [&](content::URLLoaderInterceptor::RequestParams* params) {
-            return OnRequest(params, std::make_optional(response),
-                             request_handled_future.GetRepeatingCallback());
-          }));
-
-  auto* service = GetAimEligibilityService(browser()->profile());
-
-  base::test::TestFuture<void> eligibility_changed_future;
-  auto eligibility_subscription = service->RegisterEligibilityChangedCallback(
-      eligibility_changed_future.GetRepeatingCallback());
-
-  EXPECT_TRUE(eligibility_changed_future.Wait());
-
-  // Verify that `GetSearchboxConfig` returns a non-null, backfilled config.
-  const auto* actual_config = service->GetSearchboxConfig();
-
-  ASSERT_NE(actual_config, nullptr);
-  ASSERT_TRUE(actual_config->has_rule_set());
-
-  // Verify Deep Search was mapped to allowed_tools.
-  bool has_deep_search = false;
-  for (const auto& tool : actual_config->rule_set().allowed_tools()) {
-    if (tool == omnibox::ToolMode::TOOL_MODE_DEEP_SEARCH) {
-      has_deep_search = true;
-      break;
-    }
-  }
-  EXPECT_TRUE(has_deep_search);
-
-  // Verify Canvas was mapped to allowed_tools.
-  bool has_canvas = false;
-  for (const auto& tool : actual_config->rule_set().allowed_tools()) {
-    if (tool == omnibox::ToolMode::TOOL_MODE_CANVAS) {
-      has_canvas = true;
-      break;
-    }
-  }
-  EXPECT_TRUE(has_canvas);
+  EXPECT_EQ(actual_config->hint_text(), "test_hint_text");
 }
 
 IN_PROC_BROWSER_TEST_F(ChromeAimEligibilityServicePecApiEnabledBrowserTest,
@@ -1002,8 +968,8 @@ IN_PROC_BROWSER_TEST_F(ChromeAimEligibilityServicePecApiEnabledBrowserTest,
 
   // Configure the response to explicitly allow DEEP_SEARCH but not IMAGE_GEN.
   // This helps verify that the service respects the specific allowlist.
-  auto* rule_set = response.mutable_searchbox_config()->mutable_rule_set();
-  rule_set->add_allowed_tools(omnibox::ToolMode::TOOL_MODE_DEEP_SEARCH);
+  response.mutable_searchbox_config()->add_tool_configs()->set_tool(
+      omnibox::ToolMode::TOOL_MODE_DEEP_SEARCH);
 
   base::test::TestFuture<bool> request_handled_future;
   auto url_loader_interceptor = std::make_unique<content::URLLoaderInterceptor>(
@@ -1013,7 +979,7 @@ IN_PROC_BROWSER_TEST_F(ChromeAimEligibilityServicePecApiEnabledBrowserTest,
                              request_handled_future.GetRepeatingCallback());
           }));
 
-  auto* service = GetAimEligibilityService(browser()->profile());
+  auto* service = GetAimEligibilityService(GetProfile());
   base::test::TestFuture<void> eligibility_changed_future;
   auto eligibility_subscription = service->RegisterEligibilityChangedCallback(
       eligibility_changed_future.GetRepeatingCallback());
@@ -1032,12 +998,12 @@ IN_PROC_BROWSER_TEST_F(ChromeAimEligibilityServicePecApiEnabledBrowserTest,
                        RespectsPdfUploadConfig) {
   // Prepare a response that explicitly allows PDF uploads via
   // `SearchboxConfig`. This verifies that the service checks the
-  // `allowed_input_types` list.
+  // `input_type_configs` list.
   omnibox::AimEligibilityResponse response;
   response.set_is_eligible(true);
 
-  auto* rule_set = response.mutable_searchbox_config()->mutable_rule_set();
-  rule_set->add_allowed_input_types(omnibox::InputType::INPUT_TYPE_LENS_FILE);
+  response.mutable_searchbox_config()->add_input_type_configs()->set_input_type(
+      omnibox::InputType::INPUT_TYPE_LENS_FILE);
 
   base::test::TestFuture<bool> request_handled_future;
   auto url_loader_interceptor = std::make_unique<content::URLLoaderInterceptor>(
@@ -1047,7 +1013,7 @@ IN_PROC_BROWSER_TEST_F(ChromeAimEligibilityServicePecApiEnabledBrowserTest,
                              request_handled_future.GetRepeatingCallback());
           }));
 
-  auto* service = GetAimEligibilityService(browser()->profile());
+  auto* service = GetAimEligibilityService(GetProfile());
 
   base::test::TestFuture<void> eligibility_changed_future;
   auto eligibility_subscription = service->RegisterEligibilityChangedCallback(
@@ -1079,7 +1045,7 @@ class ChromeAimEligibilityServiceRetryRequestBrowserTest
   }
 
   void SetUpOnMainThread() override {
-    SetUpDefaultSearchEngine(browser()->profile(), /*is_google_dse=*/true);
+    SetUpDefaultSearchEngine(GetProfile(), /*is_google_dse=*/true);
 
     AimEligibilityTestBase::SetUpOnMainThread();
   }
@@ -1106,7 +1072,7 @@ IN_PROC_BROWSER_TEST_F(ChromeAimEligibilityServiceRetryRequestBrowserTest,
           }));
 
   // When the service is initialized.
-  auto* service = GetAimEligibilityService(browser()->profile());
+  auto* service = GetAimEligibilityService(GetProfile());
   base::test::TestFuture<void> eligibility_changed_future;
   auto eligibility_subscription = service->RegisterEligibilityChangedCallback(
       eligibility_changed_future.GetRepeatingCallback());
@@ -1136,7 +1102,7 @@ IN_PROC_BROWSER_TEST_F(ChromeAimEligibilityServiceRetryRequestBrowserTest,
           }));
 
   // When the service is initialized.
-  auto* service = GetAimEligibilityService(browser()->profile());
+  auto* service = GetAimEligibilityService(GetProfile());
   base::test::TestFuture<void> eligibility_changed_future;
   auto eligibility_subscription = service->RegisterEligibilityChangedCallback(
       eligibility_changed_future.GetRepeatingCallback());
@@ -1164,7 +1130,7 @@ IN_PROC_BROWSER_TEST_F(ChromeAimEligibilityServiceRetryRequestBrowserTest,
           }));
 
   // When the service is initialized.
-  auto* service = GetAimEligibilityService(browser()->profile());
+  auto* service = GetAimEligibilityService(GetProfile());
   base::test::TestFuture<void> eligibility_changed_future;
   auto eligibility_subscription = service->RegisterEligibilityChangedCallback(
       eligibility_changed_future.GetRepeatingCallback());
@@ -1200,7 +1166,7 @@ class ChromeAimEligibilityServiceCacheBrowserTest
   }
 
   void SetUpOnMainThread() override {
-    SetUpDefaultSearchEngine(browser()->profile(), /*is_google_dse=*/true);
+    SetUpDefaultSearchEngine(GetProfile(), /*is_google_dse=*/true);
 
     AimEligibilityTestBase::SetUpOnMainThread();
   }
@@ -1211,7 +1177,7 @@ class ChromeAimEligibilityServiceCacheBrowserTest
 
 IN_PROC_BROWSER_TEST_F(ChromeAimEligibilityServiceCacheBrowserTest,
                        RequestFromCache) {
-  auto* service = GetAimEligibilityService(browser()->profile());
+  auto* service = GetAimEligibilityService(GetProfile());
 
   omnibox::AimEligibilityResponse response;
   response.set_is_eligible(true);
@@ -1259,7 +1225,7 @@ class ChromeAimEligibilityServiceOffTheRecordBrowserTest
   }
 
   void SetUpOnMainThread() override {
-    SetUpDefaultSearchEngine(browser()->profile(), /*is_google_dse=*/true);
+    SetUpDefaultSearchEngine(GetProfile(), /*is_google_dse=*/true);
 
     AimEligibilityTestBase::SetUpOnMainThread();
   }
@@ -1271,12 +1237,12 @@ class ChromeAimEligibilityServiceOffTheRecordBrowserTest
 IN_PROC_BROWSER_TEST_F(ChromeAimEligibilityServiceOffTheRecordBrowserTest,
                        IsCreateImagesEligibleReturnsFalseForOffTheRecord) {
   // Check regular profile.
-  auto* service = GetAimEligibilityService(browser()->profile());
+  auto* service = GetAimEligibilityService(GetProfile());
   ASSERT_TRUE(service);
   EXPECT_TRUE(service->IsCreateImagesEligible());
 
   // Check off-the-record profile.
-  Profile* otr_profile = browser()->profile()->GetPrimaryOTRProfile(
+  Profile* otr_profile = GetProfile()->GetPrimaryOTRProfile(
       /*create_if_needed=*/true);
   auto* otr_service = GetAimEligibilityService(otr_profile);
   ASSERT_TRUE(otr_service);
@@ -1287,8 +1253,7 @@ IN_PROC_BROWSER_TEST_F(ChromeAimEligibilityServiceOffTheRecordBrowserTest,
 class ChromeAimEligibilityServiceOAuthBrowserTest
     : public AimEligibilityTestBase {
  public:
-  ChromeAimEligibilityServiceOAuthBrowserTest()
-      : AimEligibilityTestBase(false) {}
+  ChromeAimEligibilityServiceOAuthBrowserTest() = default;
   ~ChromeAimEligibilityServiceOAuthBrowserTest() override = default;
 
  protected:
@@ -1298,7 +1263,8 @@ class ChromeAimEligibilityServiceOAuthBrowserTest
         {{omnibox::kAimEnabled, {}},
          {omnibox::kAimServerEligibilityEnabled, {}},
          {omnibox::kAimServerRequestOnStartupEnabled, {}},
-         {omnibox::kAimEligibilityServiceIdentityImprovements, {}}},
+         {omnibox::kAimEligibilityServiceIdentityImprovements,
+          {{"oauth_enabled", "true"}}}},
         // Disabled features.
         {});
     InProcessBrowserTest::SetUp();
@@ -1307,15 +1273,20 @@ class ChromeAimEligibilityServiceOAuthBrowserTest
   void SetUpOnMainThread() override {
     AimEligibilityTestBase::SetUpOnMainThread();
 
-    SetUpDefaultSearchEngine(browser()->profile(), /*is_google_dse=*/true);
-
+    SetUpDefaultSearchEngine(GetProfile(), /*is_google_dse=*/true);
   }
 
   base::test::ScopedFeatureList feature_list_;
 };
 
+// TODO(crbug.com/541665465): Test is flaky on ChromeOS.
+#if BUILDFLAG(IS_CHROMEOS)
+#define MAYBE_RequestIncludesOAuthToken DISABLED_RequestIncludesOAuthToken
+#else
+#define MAYBE_RequestIncludesOAuthToken RequestIncludesOAuthToken
+#endif
 IN_PROC_BROWSER_TEST_F(ChromeAimEligibilityServiceOAuthBrowserTest,
-                       RequestIncludesOAuthToken) {
+                       MAYBE_RequestIncludesOAuthToken) {
   // Setup: Make a primary account available with a refresh token.
   auto* identity_manager = identity_test_env()->identity_manager();
   AccountInfo primary_account_info = signin::MakeAccountAvailable(
@@ -1348,7 +1319,7 @@ IN_PROC_BROWSER_TEST_F(ChromeAimEligibilityServiceOAuthBrowserTest,
           }));
 
   // Trigger the request.
-  auto* service = GetAimEligibilityService(browser()->profile());
+  auto* service = GetAimEligibilityService(GetProfile());
   base::test::TestFuture<void> eligibility_changed_future;
   auto eligibility_subscription = service->RegisterEligibilityChangedCallback(
       eligibility_changed_future.GetRepeatingCallback());
@@ -1357,9 +1328,8 @@ IN_PROC_BROWSER_TEST_F(ChromeAimEligibilityServiceOAuthBrowserTest,
   EXPECT_TRUE(request_handled_future.Get());
 }
 
-// TODO(crbug.com/488467253): Fix and re-enable this test.
 IN_PROC_BROWSER_TEST_F(ChromeAimEligibilityServiceOAuthBrowserTest,
-                       DISABLED_OTRRequestIsNotDropped) {
+                       OTRRequestIsNotDropped) {
   // Expectation: The request should include the Authorization header.
   omnibox::AimEligibilityResponse response;
   response.set_is_eligible(true);
@@ -1376,7 +1346,7 @@ IN_PROC_BROWSER_TEST_F(ChromeAimEligibilityServiceOAuthBrowserTest,
 
   // Trigger the request.
   // Check off-the-record profile.
-  Profile* otr_profile = browser()->profile()->GetPrimaryOTRProfile(
+  Profile* otr_profile = GetProfile()->GetPrimaryOTRProfile(
       /*create_if_needed=*/true);
   auto* service = GetAimEligibilityService(otr_profile);
   base::test::TestFuture<void> eligibility_changed_future;
@@ -1410,13 +1380,10 @@ IN_PROC_BROWSER_TEST_F(ChromeAimEligibilityServiceOAuthBrowserTest,
                              request_handled_future.GetRepeatingCallback());
           }));
 
-  auto* service = GetAimEligibilityService(browser()->profile());
+  auto* service = GetAimEligibilityService(GetProfile());
   base::test::TestFuture<void> eligibility_changed_future;
   auto eligibility_subscription = service->RegisterEligibilityChangedCallback(
       eligibility_changed_future.GetRepeatingCallback());
-  // Set the cookies to be empty so they are fresh and the first request is not
-  // dropped.
-  identity_test_env()->SetCookieAccounts({{}});
 
   // Wait for initial startup request (anonymous/no primary account).
   EXPECT_TRUE(request_handled_future.Take());
@@ -1436,7 +1403,8 @@ IN_PROC_BROWSER_TEST_F(ChromeAimEligibilityServiceOAuthBrowserTest,
           .AsPrimary(signin::ConsentLevel::kSignin)
           .Build("a@email.com"));
   EXPECT_TRUE(identity_observer.WaitForPrimaryAccountChanged());
-  identity_test_env()->SetCookieAccounts({{account_a.email, account_a.gaia}});
+  identity_test_env()->SetCookieAccounts(
+      {{std::string(account_a.GetEmail()), account_a.GetGaiaId()}});
 
   EXPECT_TRUE(request_handled_future.Take());
   EXPECT_TRUE(eligibility_changed_future.Wait());
@@ -1477,11 +1445,10 @@ IN_PROC_BROWSER_TEST_F(ChromeAimEligibilityServiceOAuthBrowserTest,
                              request_handled_future.GetRepeatingCallback());
           }));
 
-  auto* service = GetAimEligibilityService(browser()->profile());
+  auto* service = GetAimEligibilityService(GetProfile());
   base::test::TestFuture<void> eligibility_changed_future;
   auto eligibility_subscription = service->RegisterEligibilityChangedCallback(
       eligibility_changed_future.GetRepeatingCallback());
-  identity_test_env()->SetCookieAccounts({{}});
 
   EXPECT_TRUE(request_handled_future.Take());
   EXPECT_TRUE(eligibility_changed_future.Wait());
@@ -1501,11 +1468,10 @@ IN_PROC_BROWSER_TEST_F(ChromeAimEligibilityServiceOAuthBrowserTest,
                              request_handled_future.GetRepeatingCallback());
           }));
 
-  auto* service = GetAimEligibilityService(browser()->profile());
+  auto* service = GetAimEligibilityService(GetProfile());
   base::test::TestFuture<void> eligibility_changed_future;
   auto eligibility_subscription = service->RegisterEligibilityChangedCallback(
       eligibility_changed_future.GetRepeatingCallback());
-  identity_test_env()->SetCookieAccounts({{}});
 
   // Wait for the first request (Startup) to be handled.
   EXPECT_TRUE(request_handled_future.Take());
@@ -1520,8 +1486,9 @@ IN_PROC_BROWSER_TEST_F(ChromeAimEligibilityServiceOAuthBrowserTest,
       identity_manager,
       signin::AccountAvailabilityOptionsBuilder(test_url_loader_factory())
           .Build("fallback@email.com"));
-  signin::SetCookieAccounts(identity_manager, test_url_loader_factory(),
-                            {{account_info.email, account_info.gaia}});
+  signin::SetCookieAccounts(
+      identity_manager, test_url_loader_factory(),
+      {{std::string(account_info.GetEmail()), account_info.GetGaiaId()}});
   EXPECT_TRUE(identity_observer.WaitForAccountsInCookieUpdated());
 
   EXPECT_TRUE(request_handled_future.Take());
@@ -1550,11 +1517,10 @@ IN_PROC_BROWSER_TEST_F(ChromeAimEligibilityServiceOAuthBrowserTest,
                              request_handled_future.GetRepeatingCallback());
           }));
 
-  auto* service = GetAimEligibilityService(browser()->profile());
+  auto* service = GetAimEligibilityService(GetProfile());
   base::test::TestFuture<void> eligibility_changed_future;
   auto eligibility_subscription = service->RegisterEligibilityChangedCallback(
       eligibility_changed_future.GetRepeatingCallback());
-  identity_test_env()->SetCookieAccounts({{}});
 
   // Wait for initial startup request (anonymous/cookie).
   EXPECT_TRUE(request_handled_future.Take());
@@ -1572,8 +1538,9 @@ IN_PROC_BROWSER_TEST_F(ChromeAimEligibilityServiceOAuthBrowserTest,
       identity_manager,
       signin::AccountAvailabilityOptionsBuilder(test_url_loader_factory())
           .Build("a@email.com"));
-  signin::SetCookieAccounts(identity_manager, test_url_loader_factory(),
-                            {{account_a.email, account_a.gaia}});
+  signin::SetCookieAccounts(
+      identity_manager, test_url_loader_factory(),
+      {{std::string(account_a.GetEmail()), account_a.GetGaiaId()}});
   EXPECT_TRUE(identity_observer.WaitForAccountsInCookieUpdated());
 
   EXPECT_TRUE(request_handled_future.Take());
@@ -1582,7 +1549,7 @@ IN_PROC_BROWSER_TEST_F(ChromeAimEligibilityServiceOAuthBrowserTest,
   eligibility_changed_future.Clear();
 
   // 2. Sign In "A" (Primary). effective ID is "A". Should NOT trigger fetch.
-  signin::MakePrimaryAccountAvailable(identity_manager, account_a.email,
+  signin::MakePrimaryAccountAvailable(identity_manager, account_a.GetEmail(),
                                       signin::ConsentLevel::kSignin);
   EXPECT_TRUE(identity_observer.WaitForPrimaryAccountChanged());
 
@@ -1656,9 +1623,10 @@ IN_PROC_BROWSER_TEST_F(ChromeAimEligibilityServiceOAuthBrowserTest,
   // the zero index cookie account ID is different from the primary account and
   // triggers a new request.
   identity_test_env()->SetCookieAccounts(
-      {{account_b.email, account_b.gaia}, {account_a.email, account_a.gaia}});
+      {{std::string(account_b.GetEmail()), account_b.GetGaiaId()},
+       {std::string(account_a.GetEmail()), account_a.GetGaiaId()}});
 
-  auto* service = GetAimEligibilityService(browser()->profile());
+  auto* service = GetAimEligibilityService(GetProfile());
   base::test::TestFuture<void> eligibility_changed_future;
   auto eligibility_subscription = service->RegisterEligibilityChangedCallback(
       eligibility_changed_future.GetRepeatingCallback());
@@ -1677,7 +1645,7 @@ IN_PROC_BROWSER_TEST_F(ChromeAimEligibilityServiceOAuthBrowserTest,
   response.set_is_eligible(!response.is_eligible());
 
   signin::UpdatePersistentErrorOfRefreshTokenForAccount(
-      identity_manager, account_a.account_id,
+      identity_manager, account_a.GetAccountId(),
       GoogleServiceAuthError::FromInvalidGaiaCredentialsReason(
           GoogleServiceAuthError::InvalidGaiaCredentialsReason::
               CREDENTIALS_REJECTED_BY_SERVER));
@@ -1688,4 +1656,133 @@ IN_PROC_BROWSER_TEST_F(ChromeAimEligibilityServiceOAuthBrowserTest,
   EXPECT_FALSE(has_auth_future.Take());
   EXPECT_EQ(credentials_mode_future.Take(),
             network::mojom::CredentialsMode::kInclude);
+}
+
+class ChromeAimEligibilityServiceSearchCapabilitiesBrowserTest
+    : public AimEligibilityTestBase {
+ public:
+  ChromeAimEligibilityServiceSearchCapabilitiesBrowserTest() = default;
+  ~ChromeAimEligibilityServiceSearchCapabilitiesBrowserTest() override =
+      default;
+
+ protected:
+  void SetUp() override {
+    std::vector<base::test::FeatureRefAndParams> enabled_features = {
+        {omnibox::kAimEnabled, {}},
+        {omnibox::kAimServerEligibilityEnabled, {}},
+        {omnibox::kAimServerRequestOnStartupEnabled, {}},
+        {omnibox::kAimServerEligibilitySendSearchCapabilitiesHeaderEnabled, {}},
+        {contextual_tasks::kContextualTasksRearchitecture, {}},
+#if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
+        {extensions_features::kApiContextualTasksPrivate, {}},
+#endif
+    };
+
+    feature_list_.InitWithFeaturesAndParameters(enabled_features,
+                                                /*disabled_features=*/{});
+
+    InProcessBrowserTest::SetUp();
+  }
+
+  void SetUpOnMainThread() override {
+    SetUpDefaultSearchEngine(GetProfile(), /*is_google_dse=*/true);
+
+    AimEligibilityTestBase::SetUpOnMainThread();
+  }
+
+ private:
+  base::test::ScopedFeatureList feature_list_;
+};
+
+IN_PROC_BROWSER_TEST_F(ChromeAimEligibilityServiceSearchCapabilitiesBrowserTest,
+                       RequestIncludesSearchCapabilitiesHeader) {
+  omnibox::AimEligibilityResponse response;
+  response.set_is_eligible(true);
+  base::test::TestFuture<bool> request_handled_future;
+  base::test::TestFuture<std::optional<std::string>> capabilities_header_future;
+  base::test::TestFuture<std::optional<std::string>> user_agent_header_future;
+
+  auto url_loader_interceptor = std::make_unique<content::URLLoaderInterceptor>(
+      base::BindLambdaForTesting(
+          [&](content::URLLoaderInterceptor::RequestParams* params) {
+            if (params->url_request.url.path() != "/async/folae") {
+              return false;
+            }
+
+            capabilities_header_future.SetValue(
+                params->url_request.headers.GetHeader(
+                    contextual_tasks::
+                        kContextualTasksSearchCapabilitiesHeaderName));
+            user_agent_header_future.SetValue(
+                params->url_request.headers.GetHeader("User-Agent"));
+
+            return OnRequest(params, std::make_optional(response),
+                             request_handled_future.GetRepeatingCallback());
+          }));
+
+  // Trigger the request.
+  auto* service = GetAimEligibilityService(GetProfile());
+  base::test::TestFuture<void> eligibility_changed_future;
+  auto eligibility_subscription = service->RegisterEligibilityChangedCallback(
+      eligibility_changed_future.GetRepeatingCallback());
+
+  EXPECT_TRUE(eligibility_changed_future.Wait());
+  EXPECT_TRUE(request_handled_future.Get());
+
+  std::optional<std::string> header = capabilities_header_future.Take();
+  std::optional<std::string> user_agent = user_agent_header_future.Take();
+#if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
+  EXPECT_TRUE(header.has_value());
+  EXPECT_EQ(*header,
+            contextual_tasks::kContextualTasksSearchCapabilitiesDefaultVersion);
+  EXPECT_FALSE(user_agent.has_value());
+#else
+  EXPECT_FALSE(header.has_value());
+  EXPECT_TRUE(user_agent.has_value());
+#endif
+}
+
+IN_PROC_BROWSER_TEST_F(ChromeAimEligibilityServiceSearchCapabilitiesBrowserTest,
+                       RequestIncludesSearchCapabilitiesHeader_Incognito) {
+  omnibox::AimEligibilityResponse response;
+  response.set_is_eligible(true);
+  base::test::TestFuture<bool> request_handled_future;
+  base::test::TestFuture<std::optional<std::string>> capabilities_header_future;
+
+  auto url_loader_interceptor = std::make_unique<content::URLLoaderInterceptor>(
+      base::BindLambdaForTesting(
+          [&](content::URLLoaderInterceptor::RequestParams* params) {
+            if (params->url_request.url.path() != "/async/folae") {
+              return false;
+            }
+
+            capabilities_header_future.SetValue(
+                params->url_request.headers.GetHeader(
+                    contextual_tasks::
+                        kContextualTasksSearchCapabilitiesHeaderName));
+
+            return OnRequest(params, std::make_optional(response),
+                             request_handled_future.GetRepeatingCallback());
+          }));
+
+  Profile* otr_profile =
+      GetProfile()->GetPrimaryOTRProfile(/*create_if_needed=*/true);
+  SetUpDefaultSearchEngine(otr_profile, /*is_google_dse=*/true);
+  auto* otr_service = GetAimEligibilityService(otr_profile);
+  base::test::TestFuture<void> eligibility_changed_future;
+  auto eligibility_subscription =
+      otr_service->RegisterEligibilityChangedCallback(
+          eligibility_changed_future.GetRepeatingCallback());
+
+  EXPECT_TRUE(eligibility_changed_future.Wait());
+  EXPECT_TRUE(request_handled_future.Get());
+
+  std::optional<std::string> header = capabilities_header_future.Take();
+#if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
+  EXPECT_TRUE(header.has_value());
+  EXPECT_EQ(*header,
+            contextual_tasks::kContextualTasksSearchCapabilitiesDefaultVersion);
+#else
+  EXPECT_FALSE(header.has_value());
+#endif
 }

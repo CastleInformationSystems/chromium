@@ -10,9 +10,9 @@
 
 #include "base/memory_coordinator/memory_consumer.h"
 #include "base/memory_coordinator/test_memory_consumer_registry.h"
-#include "base/run_loop.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/task/thread_pool.h"
+#include "base/task/thread_pool/thread_pool_instance.h"
 #include "base/test/gmock_callback_support.h"
 #include "base/test/run_until.h"
 #include "base/test/task_environment.h"
@@ -27,7 +27,7 @@ namespace {
 class TestAsyncMemoryConsumer : public MemoryConsumer {
  public:
   explicit TestAsyncMemoryConsumer(std::string_view consumer_name,
-                                   std::optional<MemoryConsumerTraits> traits)
+                                   MemoryConsumerTraits traits)
       : async_memory_consumer_registration_(consumer_name, traits, this) {}
 
   MOCK_METHOD(void, OnUpdateMemoryLimit, (), (override));
@@ -43,8 +43,24 @@ class TestAsyncMemoryConsumer : public MemoryConsumer {
   AsyncMemoryConsumerRegistration async_memory_consumer_registration_;
 };
 
-class AsyncMemoryConsumerRegistrationTest : public testing::Test {
+class TestPassiveAsyncMemoryConsumer : public PassiveMemoryConsumer {
+ public:
+  explicit TestPassiveAsyncMemoryConsumer(std::string_view consumer_name,
+                                          MemoryConsumerTraits traits)
+      : async_memory_consumer_registration_(consumer_name, traits, this) {}
+
  private:
+  AsyncMemoryConsumerRegistration async_memory_consumer_registration_;
+};
+
+constexpr MemoryConsumerTraits kActiveTraits(
+    MemoryConsumerTraits::EstimatedMemoryUsage::kSmall,
+    MemoryConsumerTraits::ReleaseMemoryDataAccess::kNone,
+    MemoryConsumerTraits::InformationRetention::kLossless,
+    MemoryConsumerTraits::ExecutionType::kAsynchronous);
+
+class AsyncMemoryConsumerRegistrationTest : public testing::Test {
+ protected:
   test::TaskEnvironment task_environment_;
 };
 
@@ -56,23 +72,64 @@ TEST_F(AsyncMemoryConsumerRegistrationTest, RegisterOnAnotherSequence) {
   auto async_task_runner = ThreadPool::CreateSequencedTaskRunner({});
 
   SequenceBound<TestAsyncMemoryConsumer> consumer(async_task_runner, "consumer",
-                                                  std::nullopt);
+                                                  kActiveTraits);
 
   ASSERT_TRUE(test::RunUntil([&]() { return registry.size() == 1u; }));
 
   {
-    RunLoop run_loop;
     consumer.AsyncCall(&TestAsyncMemoryConsumer::ExpectOnUpdateMemoryLimitCall);
-    registry.NotifyUpdateMemoryLimitAsync(22, run_loop.QuitClosure());
-    run_loop.Run();
+    registry.NotifyUpdateMemoryLimitAsync(MemoryLimit::FromPercent(22),
+                                          task_environment_.QuitClosure());
+    task_environment_.RunUntilQuit();
   }
 
   {
-    RunLoop run_loop;
     consumer.AsyncCall(&TestAsyncMemoryConsumer::ExpectOnReleaseMemoryCall);
-    registry.NotifyReleaseMemoryAsync(run_loop.QuitClosure());
-    run_loop.Run();
+    registry.NotifyReleaseMemoryAsync(task_environment_.QuitClosure());
+    task_environment_.RunUntilQuit();
   }
+
+  consumer.Reset();
+  ASSERT_TRUE(test::RunUntil([&]() { return registry.size() == 0u; }));
+}
+
+TEST_F(AsyncMemoryConsumerRegistrationTest, DestroyRegistryBeforeAsyncCleanup) {
+  std::optional<TestMemoryConsumerRegistry> registry(std::in_place);
+
+  auto async_task_runner = ThreadPool::CreateSequencedTaskRunner({});
+
+  SequenceBound<TestAsyncMemoryConsumer> consumer(async_task_runner, "consumer",
+                                                  kActiveTraits);
+
+  // Wait for registration.
+  ASSERT_TRUE(test::RunUntil([&]() { return registry->size() == 1u; }));
+
+  // Destroy the consumer. This sets the shared atomic flag synchronously from
+  // the background thread's perspective, then posts a DeleteSoon task to the
+  // main thread.
+  consumer.Reset();
+
+  // Use ThreadPoolInstance::FlushForTesting() to avoid running any tests that
+  // are posted on the main thread.
+  ThreadPoolInstance::Get()->FlushForTesting();
+
+  // Immediately destroy the registry. Since the unregistration task has not
+  // run yet, the destruction observer will be triggered. It should see that
+  // the parent has been destroyed and skip the CHECK.
+  registry.reset();
+}
+
+TEST_F(AsyncMemoryConsumerRegistrationTest, RegisterPassiveConsumer) {
+  TestMemoryConsumerRegistry registry;
+
+  auto async_task_runner = ThreadPool::CreateSequencedTaskRunner({});
+
+  MemoryConsumerTraits traits(MemoryConsumerTraits::ConsumerType::kPassive);
+  SequenceBound<TestPassiveAsyncMemoryConsumer> consumer(
+      async_task_runner, "passive_consumer", traits);
+
+  // Wait for registration.
+  ASSERT_TRUE(test::RunUntil([&]() { return registry.size() == 1u; }));
 
   consumer.Reset();
   ASSERT_TRUE(test::RunUntil([&]() { return registry.size() == 0u; }));

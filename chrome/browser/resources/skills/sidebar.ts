@@ -38,17 +38,23 @@ export class SkillsSidebarElement extends CrLitElement {
   static override get properties() {
     return {
       selectedPage: {type: String},
+      menuItems: {type: Array},
     };
   }
 
-  readonly menuItems: MenuItem[] = [
-    {
-      icon: 'skills:explore',
+  accessor menuItems: MenuItem[] = [
+    ...(!loadTimeData.getBoolean('shouldDisableBrowseSkillsPage') ? [{
+      icon: loadTimeData.getBoolean('webuiRoundedIconsEnabled') ?
+          'skills:explore' :
+          'skills:explore-old',
       name: loadTimeData.getString('browseSkillsTitle'),
       page: Page.DISCOVER_SKILLS,
-    },
+    }] :
+                                                                    []),
     {
-      icon: 'skills:bolt',
+      icon: loadTimeData.getBoolean('webuiRoundedIconsEnabled') ?
+          'skills:bolt-filled' :
+          'skills:bolt-old',
       name: loadTimeData.getString('userSkillsTitle'),
       page: Page.USER_SKILLS,
     },

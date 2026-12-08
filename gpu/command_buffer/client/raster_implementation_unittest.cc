@@ -12,14 +12,22 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include <algorithm>
 #include <array>
+#include <limits>
 #include <memory>
+#include <numeric>
 
+#include "base/bits.h"
 #include "base/compiler_specific.h"
 #include "base/containers/heap_array.h"
+#include "base/containers/span.h"
+#include "base/feature_list.h"
 #include "base/functional/bind.h"
 #include "base/memory/ptr_util.h"
 #include "base/memory/raw_ptr.h"
+#include "base/test/scoped_feature_list.h"
+#include "base/test/test_future.h"
 #include "cc/paint/raw_memory_transfer_cache_entry.h"
 #include "cc/paint/transfer_cache_serialize_helper.h"
 #include "gpu/command_buffer/client/client_test_helper.h"
@@ -86,6 +94,16 @@ class RasterImplementationTest : public testing::Test {
 
   typedef MockTransferBuffer::ExpectedMemoryInfo ExpectedMemoryInfo;
 
+  class TestTransferBuffer : public MockTransferBuffer {
+   public:
+    using MockTransferBuffer::MockTransferBuffer;
+    unsigned int GetFreeSize() const override { return free_size_; }
+    void SetFreeSize(unsigned int free_size) { free_size_ = free_size; }
+
+   private:
+    unsigned int free_size_ = 0;
+  };
+
   class TestContext {
    public:
     TestContext() : commands_(nullptr), token_(0) {}
@@ -96,7 +114,7 @@ class RasterImplementationTest : public testing::Test {
       SharedMemoryLimits limits = SharedMemoryLimitsForTesting();
       command_buffer_ = std::make_unique<StrictMock<MockClientCommandBuffer>>();
 
-      transfer_buffer_ = base::WrapUnique(new MockTransferBuffer(
+      transfer_buffer_ = base::WrapUnique(new TestTransferBuffer(
           command_buffer_.get(), kTransferBufferSize,
           RasterImplementation::kStartingOffset,
           RasterImplementation::kAlignment, transfer_buffer_initialize_fail));
@@ -107,6 +125,7 @@ class RasterImplementationTest : public testing::Test {
       gpu_control_ = std::make_unique<StrictMock<MockClientGpuControl>>();
       capabilities_.max_texture_size = kMaxTextureSize;
       capabilities_.sync_query = sync_query;
+      capabilities_.texture_rg = true;
       EXPECT_CALL(*gpu_control_, GetCapabilities())
           .WillOnce(ReturnRef(capabilities_));
 
@@ -165,7 +184,7 @@ class RasterImplementationTest : public testing::Test {
     std::unique_ptr<MockClientCommandBuffer> command_buffer_;
     std::unique_ptr<MockClientGpuControl> gpu_control_;
     std::unique_ptr<RasterCmdHelper> helper_;
-    std::unique_ptr<MockTransferBuffer> transfer_buffer_;
+    std::unique_ptr<TestTransferBuffer> transfer_buffer_;
     std::unique_ptr<RasterImplementation> gl_;
     raw_ptr<CommandBufferEntry> commands_;
     int token_;
@@ -252,7 +271,8 @@ class RasterImplementationTest : public testing::Test {
     ExpectedMemoryInfo mem;
 
     // Temporarily allocate memory and expect that memory block to be reused.
-    mem.ptr = gl_->mapped_memory_->Alloc(size, &mem.id, &mem.offset).data();
+    mem.span = gl_->mapped_memory_->Alloc(size, &mem.id, &mem.offset);
+    mem.ptr = mem.span.data();
     gl_->mapped_memory_->Free(mem.ptr);
 
     return mem;
@@ -273,6 +293,20 @@ class RasterImplementationTest : public testing::Test {
     return gl_->GetBucketContents(bucket_id, data);
   }
 
+  bool ReadbackImagePixelsINTERNAL(const gpu::Mailbox& source_mailbox,
+                                   const gfx::Size& source_size,
+                                   const SkImageInfo& dst_info,
+                                   GLuint dst_row_bytes,
+                                   int src_x,
+                                   int src_y,
+                                   int plane_index,
+                                   base::OnceCallback<void(bool)> readback_done,
+                                   base::span<uint8_t> dst_pixels) {
+    return gl_->ReadbackImagePixelsINTERNAL(
+        source_mailbox, source_size, dst_info, dst_row_bytes, src_x, src_y,
+        plane_index, std::move(readback_done), dst_pixels);
+  }
+
   static SharedMemoryLimits SharedMemoryLimitsForTesting() {
     SharedMemoryLimits limits;
     limits.command_buffer_size = kCommandBufferSizeBytes;
@@ -287,7 +321,7 @@ class RasterImplementationTest : public testing::Test {
 
   raw_ptr<MockClientGpuControl> gpu_control_;
   raw_ptr<RasterCmdHelper> helper_;
-  raw_ptr<MockTransferBuffer> transfer_buffer_;
+  raw_ptr<TestTransferBuffer> transfer_buffer_;
   raw_ptr<RasterImplementation> gl_;
   raw_ptr<CommandBufferEntry> commands_;
 };
@@ -824,19 +858,19 @@ TEST_F(RasterImplementationTest, TransferCacheSerialization) {
   ScopedTransferBufferPtr buffer(buffer_size, helper_, transfer_buffer_);
   ASSERT_EQ(buffer.size(), buffer_size);
 
-  uint8_t* buffer_start = reinterpret_cast<uint8_t*>(buffer.address());
-  UNSAFE_TODO(memset(buffer_start, 0, buffer_size));
+  base::span<uint8_t> buffer_span = buffer.as_byte_span();
+  std::ranges::fill(buffer_span, 0u);
   gl_->SetRasterMappedBufferForTesting(std::move(buffer));
   auto transfer_cache = gl_->CreateTransferCacheHelperForTesting();
 
   std::vector<uint8_t> data(buffer_size - 16u);
-  uint8_t* memory = UNSAFE_TODO(buffer_start + 8u);
+  base::span<uint8_t> memory = buffer_span.subspan(8u);
   cc::ClientRawMemoryTransferCacheEntry inlined_entry(data);
   EXPECT_EQ(transfer_cache->CreateEntry(inlined_entry, memory), data.size());
-  UNSAFE_TODO(EXPECT_EQ(memcmp(data.data(), memory, data.size()), 0));
+  EXPECT_EQ(base::span(data), memory.first(data.size()));
 
   data.resize(buffer_size + 16u);
-  memory = UNSAFE_TODO(buffer_start + 8u);
+  memory = buffer_span.subspan(8u);
   cc::ClientRawMemoryTransferCacheEntry non_inlined_entry(data);
   EXPECT_EQ(transfer_cache->CreateEntry(non_inlined_entry, memory), 0u);
 }
@@ -875,6 +909,646 @@ TEST_F(RasterImplementationTest, SetActiveURLCHROMIUM) {
   ClearCommands();
   gl_->SetActiveURLCHROMIUM(url.c_str());
   EXPECT_TRUE(NoCommandsWritten());
+}
+
+// https://crbug.com/543707066
+TEST_F(RasterImplementationTest, ReadbackImagePixelsSyncPadding) {
+  base::test::ScopedFeatureList feature({}, {kDisableErrorHandlingForReadback});
+  gpu::Mailbox mailbox = gpu::Mailbox::Generate();
+  SkImageInfo dst_info = SkImageInfo::MakeN32Premul(2, 2);
+  GLuint dst_row_bytes =
+      12;  // 2 pixels * 4 bytes/pixel = 8 bytes. Row padding = 4 bytes.
+
+  GLuint color_space_offset = base::bits::AlignUp(
+      sizeof(cmds::ReadbackARGBImagePixelsINTERNALImmediate::Result),
+      sizeof(uint64_t));
+  GLuint pixels_offset = color_space_offset;
+  GLuint shm_size = dst_info.computeMinByteSize();
+  GLuint total_size =
+      pixels_offset +
+      base::bits::AlignUp(shm_size, static_cast<GLuint>(sizeof(uint64_t)));
+
+  ExpectedMemoryInfo mem = GetExpectedMappedMemory(total_size);
+
+  std::vector<uint8_t> dst_pixels(dst_row_bytes * dst_info.height(), 0xAA);
+
+  EXPECT_CALL(*command_buffer(), OnFlush())
+      .WillOnce([mem, pixels_offset, shm_size]() {
+        // Write 1 to readback_result (at the beginning of shm).
+        auto* result = reinterpret_cast<
+            cmds::ReadbackARGBImagePixelsINTERNALImmediate::Result*>(mem.ptr);
+        *result = 1;
+
+        // Write test data to the pixel portion of the shared memory.
+        auto src_pixels = mem.span.subspan(pixels_offset, shm_size);
+        // Fill src_pixels with distinct values, e.g. 1 to shm_size
+        for (size_t i = 0; i < shm_size; ++i) {
+          src_pixels[i] = static_cast<uint8_t>(i + 1);
+        }
+      })
+      .RetiresOnSaturation();
+
+  bool success = gl_->ReadbackImagePixels(
+      mailbox, /*source_size=*/gfx::Size(2, 2), dst_info, dst_row_bytes,
+      /*src_x=*/0, /*src_y=*/0, /*plane_index=*/0, dst_pixels.data());
+
+  EXPECT_TRUE(success);
+
+  // Expected output:
+  // - Row 1 (pixels: 0 to 7) copied from src_pixels (0 to 7): 1..8.
+  // - Row 1 (padding: 8 to 11) untouched: 0xAA, 0xAA, 0xAA, 0xAA.
+  // - Row 2 (pixels: 12 to 19) copied from src_pixels (8 to 15): 9..16.
+  // - Row 2 (padding: 20 to 23) untouched: 0xAA, 0xAA, 0xAA, 0xAA.
+
+  std::vector<uint8_t> expected_pixels(dst_row_bytes * dst_info.height(), 0xAA);
+  for (int y = 0; y < dst_info.height(); ++y) {
+    for (size_t x = 0; x < dst_info.minRowBytes(); ++x) {
+      size_t dst_idx = y * dst_row_bytes + x;
+      size_t src_idx = y * dst_info.minRowBytes() + x;
+      expected_pixels[dst_idx] = static_cast<uint8_t>(src_idx + 1);
+    }
+  }
+
+  EXPECT_EQ(dst_pixels, expected_pixels);
+}
+
+// https://crbug.com/543707066
+TEST_F(RasterImplementationTest, ReadbackImagePixelsAsyncPadding) {
+  gpu::Mailbox mailbox = gpu::Mailbox::Generate();
+  SkImageInfo dst_info = SkImageInfo::MakeN32Premul(2, 2);
+  GLuint dst_row_bytes =
+      12;  // 2 pixels * 4 bytes/pixel = 8 bytes. Row padding = 4 bytes.
+
+  GLuint color_space_offset = base::bits::AlignUp(
+      sizeof(cmds::ReadbackARGBImagePixelsINTERNALImmediate::Result),
+      sizeof(uint64_t));
+  GLuint pixels_offset = color_space_offset;
+  GLuint shm_size = dst_info.computeMinByteSize();
+  GLuint total_size =
+      pixels_offset +
+      base::bits::AlignUp(shm_size, static_cast<GLuint>(sizeof(uint64_t)));
+
+  ExpectedMemoryInfo mem = GetExpectedMappedMemory(total_size);
+
+  std::vector<uint8_t> dst_pixels(dst_row_bytes * dst_info.height(), 0xAA);
+
+  base::OnceClosure signal_closure;
+  EXPECT_CALL(*gpu_control_, DoSignalQuery(_, _))
+      .WillOnce([&signal_closure](uint32_t query, base::OnceClosure* callback) {
+        signal_closure = std::move(*callback);
+      })
+      .RetiresOnSaturation();
+
+  bool callback_run = false;
+  bool callback_success = false;
+  base::OnceCallback<void(bool)> readback_done = base::BindOnce(
+      [](bool* run, bool* success, bool val) {
+        *run = true;
+        *success = val;
+      },
+      &callback_run, &callback_success);
+
+  bool success = ReadbackImagePixelsINTERNAL(
+      mailbox, /*source_size=*/gfx::Size(2, 2), dst_info, dst_row_bytes,
+      /*src_x=*/0, /*src_y=*/0, /*plane_index=*/0, std::move(readback_done),
+      dst_pixels);
+
+  EXPECT_TRUE(success);
+  EXPECT_FALSE(callback_run);
+
+  // Now simulate the GPU process completing the operation by writing to shared
+  // memory.
+  auto* result =
+      reinterpret_cast<cmds::ReadbackARGBImagePixelsINTERNALImmediate::Result*>(
+          mem.ptr);
+  *result = 1;
+
+  auto src_pixels = mem.span.subspan(pixels_offset, shm_size);
+  for (size_t i = 0; i < shm_size; ++i) {
+    src_pixels[i] = static_cast<uint8_t>(i + 1);
+  }
+
+  EXPECT_CALL(*command_buffer(), OnFlush()).Times(AnyNumber());
+
+  // Run the signal query callback.
+  ASSERT_TRUE(signal_closure);
+  std::move(signal_closure).Run();
+
+  EXPECT_TRUE(callback_run);
+  EXPECT_TRUE(callback_success);
+
+  // Verify pixels and padding.
+  std::vector<uint8_t> expected_pixels(dst_row_bytes * dst_info.height(), 0xAA);
+  for (int y = 0; y < dst_info.height(); ++y) {
+    for (size_t x = 0; x < dst_info.minRowBytes(); ++x) {
+      size_t dst_idx = y * dst_row_bytes + x;
+      size_t src_idx = y * dst_info.minRowBytes() + x;
+      expected_pixels[dst_idx] = static_cast<uint8_t>(src_idx + 1);
+    }
+  }
+
+  EXPECT_EQ(dst_pixels, expected_pixels);
+}
+
+TEST_F(RasterImplementationTest, ReadbackImagePixelsSyncOutOfBounds) {
+  base::test::ScopedFeatureList feature({}, {kDisableErrorHandlingForReadback});
+  // Request a 4x4 read starting at (-1, -1) with row padding (20 bytes/row).
+  // The intersection with the 2x2 source image is (0, 0, 2, 2), which lands at
+  // offset (1, 1) in the 4x4 destination buffer.
+  SkImageInfo dst_info = SkImageInfo::MakeN32Premul(4, 4);
+  GLuint dst_row_bytes = 20;  // 4 pixels * 4 bytes/pixel = 16 + 4 padding.
+  SkImageInfo clipped_info = SkImageInfo::MakeN32Premul(2, 2);
+
+  GLuint pixels_offset = base::bits::AlignUp(
+      sizeof(cmds::ReadbackARGBImagePixelsINTERNALImmediate::Result),
+      sizeof(uint64_t));
+  GLuint shm_size = clipped_info.computeMinByteSize();
+  GLuint total_size =
+      pixels_offset +
+      base::bits::AlignUp(shm_size, static_cast<GLuint>(sizeof(uint64_t)));
+  ExpectedMemoryInfo mem = GetExpectedMappedMemory(total_size);
+
+  EXPECT_CALL(*command_buffer(), OnFlush()).WillOnce([&]() {
+    *reinterpret_cast<cmds::ReadbackARGBImagePixelsINTERNALImmediate::Result*>(
+        mem.ptr) = 1;
+    std::ranges::iota(mem.span.subspan(pixels_offset, shm_size), 0);
+  });
+
+  std::vector<uint8_t> dst_pixels(dst_row_bytes * dst_info.height(), 0xAA);
+  EXPECT_TRUE(gl_->ReadbackImagePixels(
+      gpu::Mailbox::Generate(), /*source_size=*/gfx::Size(2, 2), dst_info,
+      dst_row_bytes, /*src_x=*/-1, /*src_y=*/-1, /*plane_index=*/0,
+      dst_pixels.data()));
+
+  std::vector<uint8_t> expected_pixels(dst_row_bytes * dst_info.height(), 0xAA);
+  for (int y = 0; y < clipped_info.height(); ++y) {
+    for (size_t x = 0; x < clipped_info.minRowBytes(); ++x) {
+      size_t dst_idx = (y + 1) * dst_row_bytes + dst_info.bytesPerPixel() + x;
+      size_t src_idx = y * clipped_info.minRowBytes() + x;
+      expected_pixels[dst_idx] = static_cast<uint8_t>(src_idx);
+    }
+  }
+  EXPECT_EQ(dst_pixels, expected_pixels);
+}
+
+TEST_F(RasterImplementationTest, ReadbackImagePixelsSyncCompletelyOutOfBounds) {
+  base::test::ScopedFeatureList feature({}, {kDisableErrorHandlingForReadback});
+  // Read a 2x2 image at index (3, 3), that is, completely out of bounds.
+  SkImageInfo dst_info = SkImageInfo::MakeN32Premul(2, 2);
+  std::vector<uint8_t> dst_pixels(dst_info.computeMinByteSize(), 0xAA);
+  EXPECT_FALSE(gl_->ReadbackImagePixels(
+      gpu::Mailbox::Generate(), /*source_size=*/gfx::Size(2, 2), dst_info,
+      dst_info.minRowBytes(), /*src_x=*/3, /*src_y=*/3, /*plane_index=*/0,
+      dst_pixels.data()));
+
+  EXPECT_EQ(dst_pixels,
+            std::vector<uint8_t>(dst_info.computeMinByteSize(), 0xAA));
+}
+
+TEST_F(RasterImplementationTest, ReadbackImagePixelsAsyncOutOfBounds) {
+  // Request a 4x4 read starting at (-1, -1) with row padding (20 bytes/row).
+  // The intersection with the 2x2 source image is (0, 0, 2, 2), which lands at
+  // offset (1, 1) in the 4x4 destination buffer.
+  SkImageInfo dst_info = SkImageInfo::MakeN32Premul(4, 4);
+  GLuint dst_row_bytes = 20;
+  SkImageInfo clipped_info = SkImageInfo::MakeN32Premul(2, 2);
+
+  GLuint pixels_offset = base::bits::AlignUp(
+      sizeof(cmds::ReadbackARGBImagePixelsINTERNALImmediate::Result),
+      sizeof(uint64_t));
+  GLuint shm_size = clipped_info.computeMinByteSize();
+  GLuint total_size =
+      pixels_offset +
+      base::bits::AlignUp(shm_size, static_cast<GLuint>(sizeof(uint64_t)));
+  ExpectedMemoryInfo mem = GetExpectedMappedMemory(total_size);
+
+  EXPECT_CALL(*gpu_control_, DoSignalQuery(_, _))
+      .WillOnce([&](uint32_t query, base::OnceClosure* callback) {
+        *reinterpret_cast<
+            cmds::ReadbackARGBImagePixelsINTERNALImmediate::Result*>(mem.ptr) =
+            1;
+        std::ranges::iota(mem.span.subspan(pixels_offset, shm_size), 0);
+        std::move(*callback).Run();
+      });
+
+  base::test::TestFuture<bool> result_future;
+  std::vector<uint8_t> dst_pixels(dst_row_bytes * dst_info.height(), 0xAA);
+  EXPECT_TRUE(ReadbackImagePixelsINTERNAL(
+      gpu::Mailbox::Generate(), /*source_size=*/gfx::Size(2, 2), dst_info,
+      dst_row_bytes, /*src_x=*/-1, /*src_y=*/-1, /*plane_index=*/0,
+      result_future.GetCallback(), dst_pixels));
+  EXPECT_TRUE(result_future.Get());
+
+  std::vector<uint8_t> expected_pixels(dst_row_bytes * dst_info.height(), 0xAA);
+  for (int y = 0; y < clipped_info.height(); ++y) {
+    for (size_t x = 0; x < clipped_info.minRowBytes(); ++x) {
+      size_t dst_idx = (y + 1) * dst_row_bytes + dst_info.bytesPerPixel() + x;
+      size_t src_idx = y * clipped_info.minRowBytes() + x;
+      expected_pixels[dst_idx] = static_cast<uint8_t>(src_idx);
+    }
+  }
+  EXPECT_EQ(dst_pixels, expected_pixels);
+}
+
+TEST_F(RasterImplementationTest,
+       ReadbackImagePixelsAsyncCompletelyOutOfBounds) {
+  // Read a 2x2 image at index (3, 3), that is, completely out of bounds.
+  SkImageInfo dst_info = SkImageInfo::MakeN32Premul(2, 2);
+  std::vector<uint8_t> dst_pixels(dst_info.computeMinByteSize(), 0xAA);
+  base::test::TestFuture<bool> result_future;
+  EXPECT_FALSE(ReadbackImagePixelsINTERNAL(
+      gpu::Mailbox::Generate(), /*source_size=*/gfx::Size(2, 2), dst_info,
+      dst_info.minRowBytes(), /*src_x=*/3, /*src_y=*/3, /*plane_index=*/0,
+      result_future.GetCallback(), dst_pixels));
+  EXPECT_FALSE(result_future.Get());
+  EXPECT_EQ(dst_pixels,
+            std::vector<uint8_t>(dst_info.computeMinByteSize(), 0xAA));
+}
+
+// https://crbug.com/543707066
+TEST_F(RasterImplementationTest, ReadbackYUVPixelsAsyncPadding) {
+  gpu::Mailbox mailbox = gpu::Mailbox::Generate();
+  gfx::Rect source_rect(0, 0, 4, 4);
+  gfx::Rect output_rect(0, 0, 4, 4);
+  int y_plane_stride = 8;
+  int u_plane_stride = 4;
+  int v_plane_stride = 4;
+
+  auto y_offset = static_cast<GLuint>(base::bits::AlignUp(
+      sizeof(cmds::ReadbackYUVImagePixelsINTERNALImmediate::Result),
+      sizeof(uint64_t)));
+  GLuint y_padded_size = output_rect.height() * y_plane_stride;
+
+  constexpr auto kSizeofUint64 = static_cast<GLuint>(sizeof(uint64_t));
+  GLuint u_offset =
+      base::bits::AlignUp(y_offset + y_padded_size, kSizeofUint64);
+  GLuint u_padded_size = (output_rect.height() / 2) * u_plane_stride;
+
+  GLuint v_offset =
+      base::bits::AlignUp(u_offset + u_padded_size, kSizeofUint64);
+  GLuint v_padded_size = (output_rect.height() / 2) * v_plane_stride;
+
+  size_t total_size =
+      base::bits::AlignUp(v_offset + v_padded_size, kSizeofUint64);
+
+  ExpectedMemoryInfo mem = GetExpectedMappedMemory(total_size);
+
+  std::vector<uint8_t> y_plane_data(y_plane_stride * output_rect.height(),
+                                    0xAA);
+  std::vector<uint8_t> u_plane_data(u_plane_stride * (output_rect.height() / 2),
+                                    0xAA);
+  std::vector<uint8_t> v_plane_data(v_plane_stride * (output_rect.height() / 2),
+                                    0xAA);
+
+  base::OnceClosure signal_closure;
+  EXPECT_CALL(*gpu_control_, DoSignalQuery(_, _))
+      .WillOnce([&signal_closure](uint32_t query, base::OnceClosure* callback) {
+        signal_closure = std::move(*callback);
+      })
+      .RetiresOnSaturation();
+
+  bool release_mailbox_called = false;
+  base::OnceClosure release_mailbox = base::BindOnce(
+      [](bool* called) { *called = true; }, &release_mailbox_called);
+
+  bool callback_run = false;
+  bool callback_success = false;
+  base::OnceCallback<void(bool)> readback_done = base::BindOnce(
+      [](bool* run, bool* success, bool val) {
+        *run = true;
+        *success = val;
+      },
+      &callback_run, &callback_success);
+
+  gl_->ReadbackYUVPixelsAsync(
+      mailbox, GL_TEXTURE_2D, source_rect, output_rect,
+      /*vertically_flip_texture=*/false, y_plane_stride,
+      base::span(y_plane_data), u_plane_stride, base::span(u_plane_data),
+      v_plane_stride, base::span(v_plane_data), std::move(release_mailbox),
+      std::move(readback_done));
+
+  EXPECT_FALSE(callback_run);
+
+  // Simulate GPU process completion.
+  auto* result =
+      reinterpret_cast<cmds::ReadbackYUVImagePixelsINTERNALImmediate::Result*>(
+          mem.ptr);
+  *result = 1;
+
+  // Fill in mock source data for each plane in the shared memory.
+  auto y_src_pixels = mem.span.subspan(y_offset, y_padded_size);
+  for (size_t i = 0; i < y_padded_size; ++i) {
+    y_src_pixels[i] = static_cast<uint8_t>(i + 1);
+  }
+
+  auto u_src_pixels = mem.span.subspan(u_offset, u_padded_size);
+  for (size_t i = 0; i < u_padded_size; ++i) {
+    u_src_pixels[i] = static_cast<uint8_t>(i + 41);
+  }
+
+  auto v_src_pixels = mem.span.subspan(v_offset, v_padded_size);
+  for (size_t i = 0; i < v_padded_size; ++i) {
+    v_src_pixels[i] = static_cast<uint8_t>(i + 51);
+  }
+
+  EXPECT_CALL(*command_buffer(), OnFlush()).Times(AnyNumber());
+
+  // Run the signal query callback.
+  ASSERT_TRUE(signal_closure);
+  std::move(signal_closure).Run();
+
+  EXPECT_TRUE(callback_run);
+  EXPECT_TRUE(callback_success);
+  EXPECT_TRUE(release_mailbox_called);
+
+  // Verify Y plane. Width = 4, Stride = 8, Height = 4.
+  std::vector<uint8_t> expected_y(y_plane_stride * output_rect.height(), 0xAA);
+  for (int y = 0; y < output_rect.height(); ++y) {
+    for (int x = 0; x < output_rect.width(); ++x) {
+      size_t dst_idx = y * y_plane_stride + x;
+      size_t src_idx = y * y_plane_stride + x;
+      expected_y[dst_idx] = static_cast<uint8_t>(src_idx + 1);
+    }
+  }
+  EXPECT_EQ(y_plane_data, expected_y);
+
+  // Verify U plane. Width = 2, Stride = 4, Height = 2.
+  std::vector<uint8_t> expected_u(u_plane_stride * (output_rect.height() / 2),
+                                  0xAA);
+  for (int y = 0; y < output_rect.height() / 2; ++y) {
+    for (int x = 0; x < output_rect.width() / 2; ++x) {
+      size_t dst_idx = y * u_plane_stride + x;
+      size_t src_idx = y * u_plane_stride + x;
+      expected_u[dst_idx] = static_cast<uint8_t>(src_idx + 41);
+    }
+  }
+  EXPECT_EQ(u_plane_data, expected_u);
+
+  // Verify V plane. Width = 2, Stride = 4, Height = 2.
+  std::vector<uint8_t> expected_v(v_plane_stride * (output_rect.height() / 2),
+                                  0xAA);
+  for (int y = 0; y < output_rect.height() / 2; ++y) {
+    for (int x = 0; x < output_rect.width() / 2; ++x) {
+      size_t dst_idx = y * v_plane_stride + x;
+      size_t src_idx = y * v_plane_stride + x;
+      expected_v[dst_idx] = static_cast<uint8_t>(src_idx + 51);
+    }
+  }
+  EXPECT_EQ(v_plane_data, expected_v);
+}
+
+namespace {
+
+class CappedTransferBufferCommandBuffer : public MockClientCommandBuffer {
+ public:
+  void set_max_create_transfer_buffer_size(uint32_t max_size) {
+    max_create_transfer_buffer_size_ = max_size;
+  }
+
+  scoped_refptr<gpu::Buffer> CreateTransferBuffer(
+      uint32_t size,
+      int32_t* id,
+      uint32_t alignment,
+      TransferBufferAllocationOption option) override {
+    if (size > max_create_transfer_buffer_size_) {
+      *id = -1;
+      return nullptr;
+    }
+    return MockClientCommandBuffer::CreateTransferBuffer(size, id, alignment,
+                                                         option);
+  }
+
+ private:
+  uint32_t max_create_transfer_buffer_size_ = UINT32_MAX;
+};
+
+}  // namespace
+
+// https://crbug.com/575525279
+TEST_F(RasterImplementationTest, WritePixelsShortTransferBufferAlloc) {
+  gpu::Mailbox mailbox = gpu::Mailbox::Generate();
+  // 64x32 RGBA8888 is 8192 bytes, which is larger than MaxTransferBufferSize()
+  // (448 bytes).
+  SkImageInfo src_info = SkImageInfo::MakeN32Premul(64, 32);
+  size_t src_size = src_info.computeMinByteSize();
+  ASSERT_GT(src_size, MaxTransferBufferSize());
+
+  std::vector<uint8_t> src_pixels(src_size);
+  std::ranges::iota(src_pixels, 1);
+  SkPixmap src_pixmap(src_info, src_pixels.data(), src_info.minRowBytes());
+
+  GLuint total_size = base::bits::AlignUp(
+      static_cast<GLuint>(src_size), static_cast<GLuint>(sizeof(uint64_t)));
+
+  // Simulate TransferBuffer::GetFreeSize() reporting enough space before
+  // AllocUpTo() shrinks the ring buffer and returns a shorter allocation
+  // (MaxTransferBufferSize()).
+  transfer_buffer_->SetFreeSize(total_size);
+
+  // When MappedMemory also fails to allocate, WritePixels must fail with
+  // GL_INVALID_OPERATION rather than writing past the short transfer buffer.
+  SetMappedMemoryLimit(1);
+  GetExpectedMemory(MaxTransferBufferSize());
+  gl_->WritePixels(mailbox, /*dst_x_offset=*/0, /*dst_y_offset=*/0,
+                   GL_TEXTURE_2D, src_pixmap);
+  EXPECT_TRUE(transfer_buffer_->InSync());
+  EXPECT_TRUE(NoCommandsWritten());
+  EXPECT_EQ(GL_INVALID_OPERATION, CheckError());
+
+  // When MappedMemory is available, ScopedSharedMemoryPtr should discard the
+  // short transfer buffer allocation and fall back to MappedMemory.
+  SetMappedMemoryLimit(SharedMemoryLimits::kNoLimit);
+  ClearCommands();
+  GetExpectedMemory(MaxTransferBufferSize());
+  ExpectedMemoryInfo mem = GetExpectedMappedMemory(total_size);
+  gl_->WritePixels(mailbox, /*dst_x_offset=*/0, /*dst_y_offset=*/0,
+                   GL_TEXTURE_2D, src_pixmap);
+  EXPECT_TRUE(transfer_buffer_->InSync());
+  EXPECT_FALSE(NoCommandsWritten());
+  EXPECT_EQ(GL_NO_ERROR, CheckError());
+  EXPECT_EQ(mem.span.first(src_size), base::span(src_pixels));
+}
+
+TEST_F(RasterImplementationTest,
+       WritePixelsYUVFallbackWhenTransferBufferAllocUpToIsShort) {
+  gpu::Mailbox mailbox = gpu::Mailbox::Generate();
+  SkYUVAInfo yuva_info({32, 32}, SkYUVAInfo::PlaneConfig::kY_U_V,
+                       SkYUVAInfo::Subsampling::k420,
+                       kJPEG_Full_SkYUVColorSpace);
+  SkYUVAPixmapInfo pixmap_info(yuva_info, SkYUVAPixmapInfo::DataType::kUnorm8,
+                               /*rowBytes=*/nullptr);
+  SkYUVAPixmaps yuva_pixmaps = SkYUVAPixmaps::Allocate(pixmap_info);
+  ASSERT_TRUE(yuva_pixmaps.isValid());
+
+  GLuint total_size = 0;
+  for (int plane = 0; plane < yuva_info.numPlanes(); ++plane) {
+    size_t plane_size = yuva_pixmaps.plane(plane).computeByteSize();
+    auto plane_span = UNSAFE_TODO(base::span(
+        static_cast<uint8_t*>(yuva_pixmaps.plane(plane).writable_addr()),
+        plane_size));
+    std::ranges::iota(plane_span, static_cast<uint8_t>(plane * 10 + 1));
+    total_size += base::bits::AlignUp(static_cast<GLuint>(plane_size),
+                                      static_cast<GLuint>(sizeof(uint64_t)));
+  }
+  ASSERT_GT(total_size, MaxTransferBufferSize());
+
+  transfer_buffer_->SetFreeSize(total_size);
+  GetExpectedMemory(MaxTransferBufferSize());
+  ExpectedMemoryInfo mem = GetExpectedMappedMemory(total_size);
+
+  gl_->WritePixelsYUV(mailbox, yuva_pixmaps);
+  EXPECT_TRUE(transfer_buffer_->InSync());
+  EXPECT_FALSE(NoCommandsWritten());
+
+  GLuint offset = 0;
+  for (int plane = 0; plane < yuva_info.numPlanes(); ++plane) {
+    size_t plane_size = yuva_pixmaps.plane(plane).computeByteSize();
+    auto expected_plane = UNSAFE_TODO(base::span(
+        static_cast<const uint8_t*>(yuva_pixmaps.plane(plane).addr()),
+        plane_size));
+    EXPECT_EQ(mem.span.subspan(offset, plane_size), expected_plane);
+    offset += base::bits::AlignUp(static_cast<GLuint>(plane_size),
+                                  static_cast<GLuint>(sizeof(uint64_t)));
+  }
+  EXPECT_EQ(GL_NO_ERROR, CheckError());
+}
+
+TEST_F(RasterImplementationTest,
+       MapTransferCacheEntryFallbackWhenTransferBufferAllocUpToIsShort) {
+  const uint32_t kEntrySize = MaxTransferBufferSize() + 64;
+  transfer_buffer_->SetFreeSize(kEntrySize);
+  GetExpectedMemory(MaxTransferBufferSize());
+  ExpectedMemoryInfo mem = GetExpectedMappedMemory(kEntrySize);
+
+  base::span<uint8_t> mapped = gl_->MapTransferCacheEntry(kEntrySize);
+  EXPECT_TRUE(transfer_buffer_->InSync());
+  ASSERT_EQ(mapped.size(), kEntrySize);
+  EXPECT_EQ(mapped.data(), mem.ptr);
+
+  std::ranges::iota(mapped, 1);
+  gl_->UnmapAndCreateTransferCacheEntry(1u, 1u);
+}
+
+TEST_F(RasterImplementationTest, MapTransferCacheEntryZeroSize) {
+  transfer_buffer_->SetFreeSize(MaxTransferBufferSize());
+  base::span<uint8_t> mapped = gl_->MapTransferCacheEntry(0);
+  EXPECT_TRUE(mapped.empty());
+  EXPECT_EQ(mapped.data(), nullptr);
+  EXPECT_TRUE(transfer_buffer_->InSync());
+
+  // Subsequent non-zero MapTransferCacheEntry must still succeed without
+  // tripping DCHECK(!transfer_buffer_ptr_).
+  constexpr uint32_t kEntrySize = 64;
+  ExpectedMemoryInfo mem = GetExpectedMemory(kEntrySize);
+  mapped = gl_->MapTransferCacheEntry(kEntrySize);
+  ASSERT_EQ(mapped.size(), kEntrySize);
+  EXPECT_EQ(mapped.data(), mem.ptr);
+  gl_->UnmapAndCreateTransferCacheEntry(1u, 1u);
+}
+
+TEST_F(RasterImplementationTest, WritePixelsRowBytesOverflowWhenHeightIsOne) {
+  if constexpr (sizeof(size_t) > sizeof(GLuint)) {
+    gpu::Mailbox mailbox = gpu::Mailbox::Generate();
+    SkImageInfo src_info = SkImageInfo::MakeN32Premul(4, 1);
+    std::vector<uint8_t> src_pixels(src_info.computeMinByteSize(), 0x5A);
+    // When height == 1, SkImageInfo::computeByteSize(rowBytes) ignores rowBytes
+    // because (height - 1) == 0. Ensure WritePixels still rejects a rowBytes
+    // value that overflows GLuint.
+    size_t oversized_row_bytes =
+        static_cast<size_t>(std::numeric_limits<GLuint>::max()) + 4;
+    SkPixmap src_pixmap(src_info, src_pixels.data(), oversized_row_bytes);
+
+    gl_->WritePixels(mailbox, /*dst_x_offset=*/0, /*dst_y_offset=*/0,
+                     GL_TEXTURE_2D, src_pixmap);
+    EXPECT_TRUE(NoCommandsWritten());
+    EXPECT_EQ(GL_INVALID_OPERATION, CheckError());
+  }
+}
+
+TEST_F(RasterImplementationTest, WritePixelsTransferBufferContractDuringAlloc) {
+  constexpr uint32_t kStartSize = 1024;
+  constexpr uint32_t kMinSize = 128;
+  constexpr uint32_t kMaxSize = 4096;
+
+  SharedMemoryLimits limits = SharedMemoryLimitsForTesting();
+  limits.start_transfer_buffer_size = kStartSize;
+  limits.min_transfer_buffer_size = kMinSize;
+  limits.max_transfer_buffer_size = kMaxSize;
+
+  StrictMock<CappedTransferBufferCommandBuffer> cmd_buffer;
+  EXPECT_CALL(cmd_buffer, OnFlush()).Times(AnyNumber());
+  EXPECT_CALL(cmd_buffer, DestroyTransferBuffer(_)).Times(AnyNumber());
+
+  RasterCmdHelper cmd_helper(&cmd_buffer);
+  ASSERT_EQ(cmd_helper.Initialize(limits.command_buffer_size),
+            gpu::ContextResult::kSuccess);
+
+  TransferBuffer real_transfer_buffer(&cmd_helper);
+
+  StrictMock<MockClientGpuControl> gpu_control;
+  Capabilities capabilities;
+  capabilities.max_texture_size = kMaxTextureSize;
+  capabilities.sync_query = true;
+  EXPECT_CALL(gpu_control, GetCapabilities()).WillOnce(ReturnRef(capabilities));
+
+  auto ri = std::make_unique<RasterImplementation>(
+      &cmd_helper, &real_transfer_buffer,
+      /*lose_context_when_out_of_memory=*/false, &gpu_control);
+  EXPECT_CALL(gpu_control, SetGpuControlClient(ri.get())).Times(1);
+  ASSERT_EQ(ri->Initialize(limits), gpu::ContextResult::kSuccess);
+
+  // First expand the ring buffer to kMaxSize (4096 bytes).
+  base::span<uint8_t> expand_block = real_transfer_buffer.Alloc(
+      kMaxSize - RasterImplementation::kStartingOffset);
+  ASSERT_FALSE(expand_block.empty());
+  real_transfer_buffer.FreePendingToken(expand_block.data(),
+                                        cmd_helper.InsertToken());
+
+  // Now advance bytes_since_last_shrink_ past the shrink threshold using
+  // 512-byte allocations so high_water_mark_ is 512 + kStartingOffset (576),
+  // whose target POT buffer size is 1024 (< current_size 4096).
+  constexpr uint32_t kStepAllocSize = 512;
+  for (uint32_t allocated = kMaxSize - RasterImplementation::kStartingOffset;
+       allocated <= (kStepAllocSize + RasterImplementation::kStartingOffset) *
+                        TransferBuffer::kShrinkThreshold;
+       allocated += kStepAllocSize) {
+    base::span<uint8_t> block = real_transfer_buffer.Alloc(kStepAllocSize);
+    ASSERT_FALSE(block.empty());
+    real_transfer_buffer.FreePendingToken(block.data(),
+                                          cmd_helper.InsertToken());
+  }
+
+  // Free size is still 4032 bytes prior to the next allocation.
+  ASSERT_EQ(real_transfer_buffer.GetFreeSize(),
+            kMaxSize - RasterImplementation::kStartingOffset);
+
+  // Restrict subsequent transfer buffer creations to kMinSize (128 bytes),
+  // which only has 64 usable bytes after kStartingOffset.
+  cmd_buffer.set_max_create_transfer_buffer_size(kMinSize);
+
+  // Request WritePixels with 512 bytes (16x8 RGBA8). GetFreeSize() is 4032 >=
+  // 512, so ScopedSharedMemoryPtr attempts TransferBuffer allocation first.
+  // TransferBuffer::AllocUpTo shrinks/reallocates the ring buffer, halving down
+  // to kMinSize (64 usable bytes < 512). WritePixels must not write 512 bytes
+  // into the 64-byte block.
+  SkImageInfo src_info =
+      SkImageInfo::Make(16, 8, kRGBA_8888_SkColorType, kPremul_SkAlphaType);
+  std::vector<uint8_t> pixels(src_info.computeMinByteSize(), 0x5A);
+  SkPixmap pixmap(src_info, pixels.data(), src_info.minRowBytes());
+
+  ri->WritePixels(gpu::Mailbox::Generate(), 0, 0, GL_TEXTURE_2D, pixmap);
+  EXPECT_EQ(static_cast<GLenum>(GL_INVALID_OPERATION), ri->GetError());
+
+  // Now allow MappedMemoryManager to allocate a fallback chunk while the
+  // transfer buffer remains contracted, and verify WritePixels succeeds via
+  // the mapped memory fallback.
+  cmd_buffer.set_max_create_transfer_buffer_size(UINT32_MAX);
+  ri->WritePixels(gpu::Mailbox::Generate(), 0, 0, GL_TEXTURE_2D, pixmap);
+  EXPECT_EQ(static_cast<GLenum>(GL_NO_ERROR), ri->GetError());
+
+  EXPECT_CALL(gpu_control, SetGpuControlClient(nullptr)).Times(1);
+  EXPECT_CALL(gpu_control, CancelAllQueries()).Times(1);
+  ri.reset();
 }
 
 #include "gpu/command_buffer/client/raster_implementation_unittest_autogen.h"

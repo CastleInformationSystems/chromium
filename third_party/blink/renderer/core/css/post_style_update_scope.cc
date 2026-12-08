@@ -42,12 +42,17 @@ PostStyleUpdateScope::~PostStyleUpdateScope() {
 }
 
 bool PostStyleUpdateScope::Apply() {
+  if (current_ != this) {
+    // We only record and apply updates in the outermost scope (reflected by
+    // current_).
+    return false;
+  }
+
   if (ApplyPseudo()) {
     return true;
   }
   ApplyAnimations();
-  document_.RemoveFinishedTopLayerElements();
-  return false;
+  return document_.RemoveFinishedTopLayerElements();
 }
 
 bool PostStyleUpdateScope::ApplyPseudo() {
@@ -79,6 +84,8 @@ void PostStyleUpdateScope::ApplyAnimations() {
     if (!element_animations) {
       continue;
     }
+    StyleEngine::InApplyAnimationUpdateScope element_apply_scope(
+        element->GetDocument().GetStyleEngine());
     element_animations->CssAnimations().MaybeApplyPendingUpdate(element.Get());
   }
 
@@ -101,6 +108,14 @@ void PostStyleUpdateScope::AnimationData::SetPendingUpdate(
     const CSSAnimationUpdate& update) {
   element.EnsureElementAnimations().CssAnimations().SetPendingUpdate(update);
   elements_with_pending_updates_.insert(&element);
+}
+
+void PostStyleUpdateScope::SetPendingUpdateForTesting(
+    Element& element,
+    const CSSAnimationUpdate& update) {
+  if (AnimationData* data = CurrentAnimationData()) {
+    data->SetPendingUpdate(element, update);
+  }
 }
 
 void PostStyleUpdateScope::AnimationData::StoreOldStyleIfNeeded(

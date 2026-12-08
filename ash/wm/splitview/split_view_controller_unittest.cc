@@ -72,7 +72,7 @@
 #include "ui/base/models/dialog_model.h"
 #include "ui/compositor/presentation_time_recorder.h"
 #include "ui/compositor/test/test_utils.h"
-#include "ui/compositor_extra/shadow.h"
+#include "ui/decoration/shadow.h"
 #include "ui/display/screen.h"
 #include "ui/display/test/display_manager_test_api.h"
 #include "ui/events/base_event_utils.h"
@@ -83,10 +83,12 @@
 #include "ui/views/bubble/bubble_dialog_delegate_view.h"
 #include "ui/views/bubble/bubble_dialog_model_host.h"
 #include "ui/views/widget/widget.h"
-#include "ui/wm/core/shadow_controller.h"
+#include "ui/wm/core/decoration_controller.h"
 #include "ui/wm/core/window_util.h"
 
 namespace ash {
+
+using chromeos::AppType;
 
 namespace {
 
@@ -999,9 +1001,9 @@ TEST_F(SplitViewControllerTest, SplitDividerHandlesNativeWidgetDestruction) {
 // Tests that the split divider has the correct state when the dragged overview
 // item is destroyed.
 TEST_F(SplitViewControllerTest, DividerStateWhenDraggedOverviewItemDestroyed) {
-  std::unique_ptr<aura::Window> window1 = CreateTestWindow();
-  std::unique_ptr<aura::Window> window2 = CreateTestWindow();
-  std::unique_ptr<aura::Window> window3 = CreateTestWindow();
+  std::unique_ptr<aura::Window> window1 = CreateWindowWithAppType();
+  std::unique_ptr<aura::Window> window2 = CreateWindowWithAppType();
+  std::unique_ptr<aura::Window> window3 = CreateWindowWithAppType();
   ToggleOverview();
   split_view_controller()->SnapWindow(window1.get(), SnapPosition::kPrimary);
   EXPECT_EQ(ui::ZOrderLevel::kNormal,
@@ -1035,9 +1037,9 @@ TEST_F(SplitViewControllerTest, DividerStateWhenDraggedOverviewItemDestroyed) {
 // Tests that the split divider has the correct state when the drag of the
 // overview item is cancelled.
 TEST_F(SplitViewControllerTest, DividerStateWhenOverviewItemDragCancelled) {
-  std::unique_ptr<aura::Window> window1 = CreateTestWindow();
-  std::unique_ptr<aura::Window> window2 = CreateTestWindow();
-  std::unique_ptr<aura::Window> window3 = CreateTestWindow();
+  std::unique_ptr<aura::Window> window1 = CreateWindowWithAppType();
+  std::unique_ptr<aura::Window> window2 = CreateWindowWithAppType();
+  std::unique_ptr<aura::Window> window3 = CreateWindowWithAppType();
   ToggleOverview();
   split_view_controller()->SnapWindow(window1.get(), SnapPosition::kPrimary);
   EXPECT_EQ(ui::ZOrderLevel::kNormal,
@@ -1706,9 +1708,12 @@ using SplitViewControllerFloatTest = SplitViewControllerTest;
 // snapped windows. It should only get snapped if it's activated from overview.
 TEST_F(SplitViewControllerFloatTest, DontAutosnapFloatedWindow) {
   // Create 2 normal windows and 1 floated window.
-  std::unique_ptr<aura::Window> window1(CreateAppWindow());
-  std::unique_ptr<aura::Window> window2(CreateAppWindow());
-  std::unique_ptr<aura::Window> floated_window(CreateAppWindow());
+  std::unique_ptr<aura::Window> window1 =
+      CreateWindowWithAppType(AppType::SYSTEM_APP);
+  std::unique_ptr<aura::Window> window2 =
+      CreateWindowWithAppType(AppType::SYSTEM_APP);
+  std::unique_ptr<aura::Window> floated_window =
+      CreateWindowWithAppType(AppType::SYSTEM_APP);
   Shell::Get()->float_controller()->ToggleFloat(floated_window.get());
   ASSERT_TRUE(WindowState::Get(floated_window.get())->IsFloated());
 
@@ -1905,7 +1910,8 @@ TEST_F(SplitViewControllerTest, LongPressInOverviewMode) {
   EXPECT_FALSE(split_view_controller()->InSplitViewMode());
   EXPECT_TRUE(OverviewController::Get()->InOverviewSession());
 
-  std::unique_ptr<aura::Window> window = CreateAppWindow();
+  std::unique_ptr<aura::Window> window =
+      CreateWindowWithAppType(AppType::SYSTEM_APP);
   ASSERT_FALSE(OverviewController::Get()->InOverviewSession());
 
   ToggleOverview();
@@ -1937,7 +1943,8 @@ TEST_F(SplitViewControllerTest, LongPressInOverviewModeHistograms) {
   EXPECT_TRUE(OverviewController::Get()->InOverviewSession());
 
   // Activating a window will exit overview.
-  std::unique_ptr<aura::Window> window = CreateAppWindow();
+  std::unique_ptr<aura::Window> window =
+      CreateWindowWithAppType(AppType::SYSTEM_APP);
   CheckOverviewEnterExitHistogram("ExitByActivation", {0, 0}, {0, 0});
 
   ToggleOverview();
@@ -2159,7 +2166,7 @@ TEST_F(SplitViewControllerTest, CanSnapWindowWithUnresizableSnapProperty) {
 
   // Clamshell mode supports unresizable snapping.
   Shell::Get()->tablet_mode_controller()->SetEnabledForTest(false);
-  window->SetProperty(kUnresizableSnappedSizeKey, new gfx::Size(300, 0));
+  window->SetProperty(kUnresizableSnappedSizeKey, new gfx::Size{400, 0});
   EXPECT_TRUE(split_view_controller()->CanSnapWindow(
       window.get(), chromeos::kDefaultSnapRatio));
 
@@ -2171,7 +2178,7 @@ TEST_F(SplitViewControllerTest, CanSnapWindowWithUnresizableSnapProperty) {
   // If the display is too small for the unresizable snapping, it can't be
   // snapped.
   Shell::Get()->tablet_mode_controller()->SetEnabledForTest(false);
-  UpdateDisplay("200x100");
+  UpdateDisplay("320x200");
   EXPECT_FALSE(split_view_controller()->CanSnapWindow(
       window.get(), chromeos::kDefaultSnapRatio));
 }
@@ -2674,34 +2681,35 @@ TEST_F(SplitViewControllerTest, ShadowDisappearsWhenSnapped) {
   std::unique_ptr<aura::Window> window2(CreateWindow(bounds));
   std::unique_ptr<aura::Window> window3(CreateWindow(bounds));
 
-  ::wm::ShadowController* shadow_controller = Shell::Get()->shadow_controller();
-  EXPECT_TRUE(shadow_controller->IsShadowVisibleForWindow(window1.get()));
-  EXPECT_TRUE(shadow_controller->IsShadowVisibleForWindow(window2.get()));
-  EXPECT_TRUE(shadow_controller->IsShadowVisibleForWindow(window3.get()));
+  ::wm::DecorationController* decoration_controller =
+      Shell::Get()->decoration_controller();
+  EXPECT_TRUE(decoration_controller->IsShadowVisibleForWindow(window1.get()));
+  EXPECT_TRUE(decoration_controller->IsShadowVisibleForWindow(window2.get()));
+  EXPECT_TRUE(decoration_controller->IsShadowVisibleForWindow(window3.get()));
 
   // Snap |window1| to the left. Its shadow should disappear.
   split_view_controller()->SnapWindow(window1.get(), SnapPosition::kPrimary);
-  EXPECT_FALSE(shadow_controller->IsShadowVisibleForWindow(window1.get()));
+  EXPECT_FALSE(decoration_controller->IsShadowVisibleForWindow(window1.get()));
   auto* overview_controller = OverviewController::Get();
   EXPECT_TRUE(overview_controller->InOverviewSession());
   auto* overview_session = overview_controller->overview_session();
   EXPECT_TRUE(overview_session->IsWindowInOverview(window2.get()));
   EXPECT_TRUE(overview_session->IsWindowInOverview(window3.get()));
-  EXPECT_FALSE(shadow_controller->IsShadowVisibleForWindow(window2.get()));
-  EXPECT_FALSE(shadow_controller->IsShadowVisibleForWindow(window3.get()));
+  EXPECT_FALSE(decoration_controller->IsShadowVisibleForWindow(window2.get()));
+  EXPECT_FALSE(decoration_controller->IsShadowVisibleForWindow(window3.get()));
 
   // Snap |window2| to the right. Its shadow should also disappear.
   split_view_controller()->SnapWindow(window2.get(), SnapPosition::kSecondary);
-  EXPECT_FALSE(shadow_controller->IsShadowVisibleForWindow(window1.get()));
-  EXPECT_FALSE(shadow_controller->IsShadowVisibleForWindow(window2.get()));
-  EXPECT_TRUE(shadow_controller->IsShadowVisibleForWindow(window3.get()));
+  EXPECT_FALSE(decoration_controller->IsShadowVisibleForWindow(window1.get()));
+  EXPECT_FALSE(decoration_controller->IsShadowVisibleForWindow(window2.get()));
+  EXPECT_TRUE(decoration_controller->IsShadowVisibleForWindow(window3.get()));
 
   // Snap |window3| to the right. Its shadow should disappear and |window2|'s
   // shadow should reappear.
   split_view_controller()->SnapWindow(window3.get(), SnapPosition::kSecondary);
-  EXPECT_FALSE(shadow_controller->IsShadowVisibleForWindow(window1.get()));
-  EXPECT_TRUE(shadow_controller->IsShadowVisibleForWindow(window2.get()));
-  EXPECT_FALSE(shadow_controller->IsShadowVisibleForWindow(window3.get()));
+  EXPECT_FALSE(decoration_controller->IsShadowVisibleForWindow(window1.get()));
+  EXPECT_TRUE(decoration_controller->IsShadowVisibleForWindow(window2.get()));
+  EXPECT_FALSE(decoration_controller->IsShadowVisibleForWindow(window3.get()));
 }
 
 // Tests that if snapping a window causes overview to end (e.g., select two
@@ -3165,7 +3173,7 @@ TEST_F(SplitViewControllerTest, ItemsRemovedFromOverviewOnSnap) {
 // Test that resizing ends properly if split view ends during divider dragging.
 TEST_F(SplitViewControllerTest, EndSplitViewWhileDragging) {
   // Enter split view mode.
-  std::unique_ptr<aura::Window> window = CreateTestWindow();
+  std::unique_ptr<aura::Window> window = CreateWindowWithAppType();
   ToggleOverview();
   split_view_controller()->SnapWindow(window.get(), SnapPosition::kPrimary);
 
@@ -3281,7 +3289,8 @@ TEST_F(SplitViewControllerTest, DoNotObserveTransientIfNotInSplitview) {
   // Create a bubble without anchor so that it is observed by split view
   // divider.
   views::Widget* bubble_widget = views::BubbleDialogDelegateView::CreateBubble(
-      new TestBubbleDialogDelegateView(widget->GetNativeWindow()));
+      new TestBubbleDialogDelegateView(widget->GetNativeWindow()),
+      views::Widget::InitParams::NATIVE_WIDGET_OWNS_WIDGET);
   aura::Window* bubble_transient = bubble_widget->GetNativeWindow();
   EXPECT_TRUE(::wm::HasTransientAncestor(bubble_transient, parent));
 
@@ -3432,8 +3441,8 @@ TEST_F(SplitViewControllerTest, SplitViewDividerObserveSnappedWindow) {
 // Tests that the bounds of the window and divider get updated correctly when
 // snapping with different ratios.
 TEST_F(SplitViewControllerTest, SnapBetweenDifferentRatios) {
-  std::unique_ptr<aura::Window> window1 = CreateTestWindow();
-  std::unique_ptr<aura::Window> window2 = CreateTestWindow();
+  std::unique_ptr<aura::Window> window1 = CreateWindowWithAppType();
+  std::unique_ptr<aura::Window> window2 = CreateWindowWithAppType();
 
   // Snap `window1` to primary position and `window2` to secondary position,
   // both with default snap ratios.
@@ -3486,8 +3495,8 @@ TEST_F(SplitViewControllerTest, SnapBetweenDifferentRatios) {
 
 // Tests that swap partial windows keeps the window sizes.
 TEST_F(SplitViewControllerTest, SwapPartialWindows) {
-  std::unique_ptr<aura::Window> window1 = CreateTestWindow();
-  std::unique_ptr<aura::Window> window2 = CreateTestWindow();
+  std::unique_ptr<aura::Window> window1 = CreateWindowWithAppType();
+  std::unique_ptr<aura::Window> window2 = CreateWindowWithAppType();
 
   // Snap `window1` to primary with 2/3 width and `window2` to secondary with
   // 1/3 width. Verify the divider is at 2/3 of the work area.
@@ -3551,7 +3560,7 @@ TEST_F(SplitViewControllerTest, SnapTwoThirdPartialWindow) {
   std::unique_ptr<aura::Window> window(CreateTestWindowInShell(
       {.delegate = &window_delegate, .bounds = {500, 500}}));
   window_delegate.set_minimum_size(gfx::Size(500, 500));
-  window->SetProperty(chromeos::kAppTypeKey, chromeos::AppType::BROWSER);
+  window->SetProperty(chromeos::kAppTypeKey, AppType::BROWSER);
 
   WindowSnapWMEvent snap_primary(WM_EVENT_SNAP_PRIMARY,
                                  chromeos::kTwoThirdSnapRatio);
@@ -3569,14 +3578,14 @@ TEST_F(SplitViewControllerTest, SelectWindowCannotOneThirdSnap) {
   std::unique_ptr<aura::Window> window1(CreateTestWindowInShell(
       {.delegate = &window_delegate1, .bounds = {500, 500}}));
   window_delegate1.set_minimum_size(gfx::Size(500, 500));
-  window1->SetProperty(chromeos::kAppTypeKey, chromeos::AppType::BROWSER);
+  window1->SetProperty(chromeos::kAppTypeKey, AppType::BROWSER);
 
   // The second window can be snapped 1/2 but not 1/3.
   aura::test::TestWindowDelegate window_delegate2;
   std::unique_ptr<aura::Window> window2(CreateTestWindowInShell(
       {.delegate = &window_delegate2, .bounds = {500, 500}}));
   window_delegate2.set_minimum_size(gfx::Size(400, 400));
-  window2->SetProperty(chromeos::kAppTypeKey, chromeos::AppType::BROWSER);
+  window2->SetProperty(chromeos::kAppTypeKey, AppType::BROWSER);
 
   // Snap `window1` 2/3 to the left.
   wm::ActivateWindow(window1.get());
@@ -3797,8 +3806,8 @@ TEST_F(SplitViewControllerTest, AutoSnapPartialWindows) {
 // below the dragged window. On window drag ended, the divider will be placed
 // back on top of the two observed windows.
 TEST_F(SplitViewControllerTest, StackingOrderWithDivider) {
-  std::unique_ptr<aura::Window> w1(CreateTestWindow());
-  std::unique_ptr<aura::Window> w2(CreateTestWindow());
+  std::unique_ptr<aura::Window> w1 = CreateWindowWithAppType();
+  std::unique_ptr<aura::Window> w2 = CreateWindowWithAppType();
   SplitViewController* controller = split_view_controller();
   controller->SnapWindow(w1.get(), SnapPosition::kPrimary);
   EXPECT_EQ(split_view_controller()->primary_window(), w1.get());
@@ -3827,8 +3836,8 @@ TEST_F(SplitViewControllerTest, StackingOrderWithDivider) {
 // Tests that the divider remains visible when minimizing and restoring the
 // window in tablet split view.
 TEST_F(SplitViewControllerTest, DividerStaysVisibleDuringMinimizeAndRestore) {
-  std::unique_ptr<aura::Window> w1(CreateTestWindow());
-  std::unique_ptr<aura::Window> w2(CreateTestWindow());
+  std::unique_ptr<aura::Window> w1 = CreateWindowWithAppType();
+  std::unique_ptr<aura::Window> w2 = CreateWindowWithAppType();
   SplitViewController* controller = split_view_controller();
   controller->SnapWindow(w1.get(), SnapPosition::kPrimary);
   EXPECT_EQ(split_view_controller()->primary_window(), w1.get());
@@ -3862,8 +3871,8 @@ TEST_F(SplitViewControllerTest, PerformantResize) {
   UpdateDisplay("900x600");
   const gfx::Rect work_area =
       display::Screen::Get()->GetPrimaryDisplay().work_area();
-  std::unique_ptr<aura::Window> w1(CreateTestWindow());
-  std::unique_ptr<aura::Window> w2(CreateTestWindow());
+  std::unique_ptr<aura::Window> w1 = CreateWindowWithAppType();
+  std::unique_ptr<aura::Window> w2 = CreateWindowWithAppType();
   SplitViewController* controller = split_view_controller();
   controller->SnapWindow(w1.get(), SnapPosition::kPrimary);
   controller->SnapWindow(w2.get(), SnapPosition::kSecondary);
@@ -3899,10 +3908,11 @@ TEST_F(SplitViewControllerTest, PerformantResize) {
 // crash. The stacking order and parent of the split view divider will be
 // updated correctly with window activation and dragging operations.
 TEST_F(SplitViewControllerTest, SnapWindowsWithDifferentParentContainers) {
-  std::unique_ptr<aura::Window> always_on_top_window(CreateTestWindow());
+  std::unique_ptr<aura::Window> always_on_top_window =
+      CreateWindowWithAppType();
   always_on_top_window->SetProperty(aura::client::kZOrderingKey,
                                     ui::ZOrderLevel::kFloatingWindow);
-  std::unique_ptr<aura::Window> normal_window(CreateTestWindow());
+  std::unique_ptr<aura::Window> normal_window = CreateWindowWithAppType();
   SplitViewController* controller = split_view_controller();
   controller->SnapWindow(always_on_top_window.get(), SnapPosition::kPrimary);
   controller->SnapWindow(normal_window.get(), SnapPosition::kSecondary);
@@ -4013,8 +4023,10 @@ TEST_F(SplitViewControllerTest,
   constexpr char kDeviceOrientationInSplitView[] =
       "Ash.SplitView.OrientationInSplitView";
   const gfx::Rect bounds(0, 0, 400, 400);
-  std::unique_ptr<aura::Window> window1(CreateAppWindow(bounds));
-  std::unique_ptr<aura::Window> window2(CreateAppWindow(bounds));
+  std::unique_ptr<aura::Window> window1 =
+      CreateWindowWithAppType(AppType::SYSTEM_APP, bounds);
+  std::unique_ptr<aura::Window> window2 =
+      CreateWindowWithAppType(AppType::SYSTEM_APP, bounds);
 
   wm::ActivateWindow(window1.get());
   EXPECT_FALSE(split_view_controller()->InSplitViewMode());
@@ -4107,7 +4119,8 @@ TEST_F(SplitViewControllerTest,
                       aura::client::kResizeBehaviorCanResize |
                           aura::client::kResizeBehaviorCanMaximize);
   views::Widget* bubble_widget = views::BubbleDialogDelegateView::CreateBubble(
-      new TestBubbleDialogDelegateView(widget->GetContentsView()));
+      new TestBubbleDialogDelegateView(widget->GetContentsView()),
+      views::Widget::InitParams::NATIVE_WIDGET_OWNS_WIDGET);
   aura::Window* bubble_transient = bubble_widget->GetNativeWindow();
   EXPECT_TRUE(wm::HasTransientAncestor(bubble_transient, window));
 
@@ -4154,8 +4167,8 @@ TEST_F(SplitViewControllerTest, ResizeChangeOpacityOnTransientChild) {
   host1->set_parent_window(right_window.get());
   host1->set_close_on_deactivate(false);
 
-  auto* bubble_widget1 =
-      views::BubbleDialogDelegate::CreateBubble(std::move(host1));
+  auto* bubble_widget1 = views::BubbleDialogDelegate::CreateBubbleDeprecated(
+      std::move(host1), views::Widget::InitParams::NATIVE_WIDGET_OWNS_WIDGET);
   bubble_widget1->Show();
 
   SplitViewDivider* divider = split_view_divider();
@@ -4176,8 +4189,8 @@ TEST_F(SplitViewControllerTest, ResizeChangeOpacityOnTransientChild) {
       views::BubbleBorder::Arrow::NONE);
   host2->set_parent_window(left_window.get());
   host2->set_close_on_deactivate(false);
-  auto* bubble_widget2 =
-      views::BubbleDialogDelegate::CreateBubble(std::move(host2));
+  auto* bubble_widget2 = views::BubbleDialogDelegate::CreateBubbleDeprecated(
+      std::move(host2), views::Widget::InitParams::NATIVE_WIDGET_OWNS_WIDGET);
   bubble_widget2->Show();
   EXPECT_EQ(kExpectedOpacity,
             bubble_widget2->GetNativeWindow()->layer()->GetTargetOpacity());
@@ -4615,10 +4628,11 @@ class SplitViewDraggingTest : public SplitViewControllerTest {
   StartTabDrag(aura::Window* source_window) {
     source_window->SetProperty(ash::kIsDraggingTabsKey, true);
     std::unique_ptr<aura::Window> drag_window =
-        CreateAppWindow(gfx::Rect(), chromeos::AppType::BROWSER);
+        CreateWindowWithAppType(AppType::BROWSER);
     source_window->ClearProperty(ash::kIsDraggingTabsKey);
     drag_window->SetProperty(ash::kIsDraggingTabsKey, true);
-    drag_window->SetProperty(ash::kTabDraggingSourceWindowKey, source_window);
+    drag_window->SetProperty(ash::kTabDraggingSourceWindowKey,
+                             source_window->GetWeakPtrAsWindow());
     return std::make_pair(CreateWindowResizer(drag_window.get(), HTCAPTION),
                           std::move(drag_window));
   }
@@ -4643,13 +4657,13 @@ class SplitViewDraggingTest : public SplitViewControllerTest {
 
 TEST_F(SplitViewDraggingTest, WindowDraggingDisallowed) {
   std::unique_ptr<aura::Window> window_chrome_app =
-      CreateAppWindow(gfx::Rect(), chromeos::AppType::CHROME_APP);
+      CreateWindowWithAppType(AppType::CHROME_APP);
   std::unique_ptr<aura::Window> window_non_app =
-      CreateAppWindow(gfx::Rect(), chromeos::AppType::NON_APP);
+      CreateWindowWithAppType(AppType::NON_APP);
   std::unique_ptr<aura::Window> window_arc =
-      CreateAppWindow(gfx::Rect(), chromeos::AppType::ARC_APP);
+      CreateWindowWithAppType(AppType::ARC_APP);
   std::unique_ptr<aura::Window> window_browser =
-      CreateAppWindow(gfx::Rect(), chromeos::AppType::BROWSER);
+      CreateWindowWithAppType(AppType::BROWSER);
 
   std::unique_ptr<WindowResizer> resizer;
 
@@ -4693,7 +4707,7 @@ TEST_F(SplitViewDraggingTest, WindowDraggingDisallowed) {
 
 TEST_F(SplitViewDraggingTest, TabDraggingFromMaximized) {
   std::unique_ptr<aura::Window> source_window =
-      CreateAppWindow(gfx::Rect(), chromeos::AppType::BROWSER);
+      CreateWindowWithAppType(AppType::BROWSER);
   EXPECT_TRUE(WindowState::Get(source_window.get())->IsMaximized());
 
   auto [resizer, _] = StartTabDrag(source_window.get());
@@ -4704,7 +4718,7 @@ TEST_F(SplitViewDraggingTest, TabDraggingFromMaximized) {
 
 TEST_F(SplitViewDraggingTest, TabDraggingFromFloated) {
   std::unique_ptr<aura::Window> source_window =
-      CreateAppWindow(gfx::Rect(), chromeos::AppType::BROWSER);
+      CreateWindowWithAppType(AppType::BROWSER);
   Shell::Get()->float_controller()->ToggleFloat(source_window.get());
   EXPECT_TRUE(WindowState::Get(source_window.get())->IsFloated());
 
@@ -4716,9 +4730,9 @@ TEST_F(SplitViewDraggingTest, TabDraggingFromFloated) {
 
 TEST_F(SplitViewDraggingTest, TabDraggingFromSnapped) {
   std::unique_ptr<aura::Window> source_window =
-      CreateAppWindow(gfx::Rect(), chromeos::AppType::BROWSER);
+      CreateWindowWithAppType(AppType::BROWSER);
   std::unique_ptr<aura::Window> other_window =
-      CreateAppWindow(gfx::Rect(), chromeos::AppType::BROWSER);
+      CreateWindowWithAppType(AppType::BROWSER);
 
   split_view_controller()->SnapWindow(source_window.get(),
                                       SnapPosition::kPrimary);
@@ -4736,7 +4750,7 @@ TEST_F(SplitViewDraggingTest, TabDraggingFromSnapped) {
 
 TEST_F(SplitViewDraggingTest, NoBackDropDuringTabDragging) {
   std::unique_ptr<aura::Window> source_window =
-      CreateAppWindow(gfx::Rect(), chromeos::AppType::BROWSER);
+      CreateWindowWithAppType(AppType::BROWSER);
   EXPECT_TRUE(WindowState::Get(source_window.get())->IsMaximized());
 
   auto [resizer, drag_window] = StartTabDrag(source_window.get());

@@ -64,13 +64,16 @@ import org.chromium.ui.widget.LoadingView;
     /** The view shown while the card is being uploaded. */
     final LoadingView mLoadingView;
 
+    /** The Google Pay pill logo. */
+    final ImageView mGooglePayPillLogo;
+
     AutofillSaveCardBottomSheetView(Context context) {
-        mContentView =
-                (ViewGroup)
+        mScrollView =
+                (ScrollView)
                         LayoutInflater.from(context)
                                 .inflate(
                                         R.layout.autofill_save_card_bottom_sheet, /* root= */ null);
-        mScrollView = mContentView.findViewById(R.id.autofill_save_card_scroll_view);
+        mContentView = mScrollView;
         mTitle = mContentView.findViewById(R.id.autofill_save_card_title_text);
         mDescription = mContentView.findViewById(R.id.autofill_save_card_description_text);
         mLogoIcon = mContentView.findViewById(R.id.autofill_save_card_icon);
@@ -84,5 +87,7 @@ import org.chromium.ui.widget.LoadingView;
         mLoadingViewContainer =
                 mContentView.findViewById(R.id.autofill_save_card_loading_view_container);
         mLoadingView = mContentView.findViewById(R.id.autofill_save_card_loading_view);
+        mGooglePayPillLogo =
+                mContentView.findViewById(R.id.autofill_save_card_google_pay_pill_logo);
     }
 }

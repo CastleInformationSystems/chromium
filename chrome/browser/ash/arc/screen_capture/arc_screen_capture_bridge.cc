@@ -10,7 +10,7 @@
 #include "ash/shell.h"
 #include "base/command_line.h"
 #include "base/functional/bind.h"
-#include "base/memory/singleton.h"
+#include "base/no_destructor.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/system/sys_info.h"
 #include "base/types/expected.h"
@@ -40,11 +40,12 @@ class ArcScreenCaptureBridgeFactory
   static constexpr const char* kName = "ArcScreenCaptureBridgeFactory";
 
   static ArcScreenCaptureBridgeFactory* GetInstance() {
-    return base::Singleton<ArcScreenCaptureBridgeFactory>::get();
+    static base::NoDestructor<ArcScreenCaptureBridgeFactory> instance;
+    return instance.get();
   }
 
  private:
-  friend base::DefaultSingletonTraits<ArcScreenCaptureBridgeFactory>;
+  friend base::NoDestructor<ArcScreenCaptureBridgeFactory>;
   ArcScreenCaptureBridgeFactory() = default;
   ~ArcScreenCaptureBridgeFactory() override = default;
 };
@@ -91,7 +92,7 @@ void ArcScreenCaptureBridge::RequestPermission(
     const std::string& display_name,
     const std::string& package_name,
     RequestPermissionCallback callback) {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M160);
   std::unique_ptr<DesktopMediaPicker> picker =
       DesktopMediaPicker::Create(nullptr);
   std::vector<std::unique_ptr<DesktopMediaList>> source_lists;
@@ -128,7 +129,7 @@ void ArcScreenCaptureBridge::PermissionPromptCallback(
     const std::string& package_name,
     base::expected<content::DesktopMediaID,
                    blink::mojom::MediaStreamRequestResult> result) {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M160);
 
   auto found = pending_permissions_map_.find(package_name);
   if (found == pending_permissions_map_.end()) {
@@ -195,7 +196,7 @@ void ArcScreenCaptureBridge::OpenSession(
     const std::string& package_name,
     const gfx::Size& size,
     OpenSessionCallback callback) {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M160);
   auto found = granted_permissions_map_.find(package_name);
   if (found == granted_permissions_map_.end()) {
     LOG(ERROR) << "Attempt to open screen capture session without granted "

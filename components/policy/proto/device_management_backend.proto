@@ -186,6 +186,19 @@ message CheckUserAccountRequest {
   optional bool enrollment_nudge_request = 2 [default = false];
 }
 
+enum FormFactor {
+  FORM_FACTOR_UNSPECIFIED = 0;
+  FORM_FACTOR_DESKTOP = 1;
+  FORM_FACTOR_PHONE = 2;
+  FORM_FACTOR_TABLET = 3;
+  FORM_FACTOR_TV = 4;
+  FORM_FACTOR_AUTOMOTIVE = 5;
+}
+
+message DeviceInfo {
+  optional FormFactor form_factor = 1;
+}
+
 // Request from device to server to register a device, user or browser.
 message DeviceRegisterRequest {
   reserved 5, 10;
@@ -401,7 +414,9 @@ message DeviceRegisterRequest {
   // Information from the device's SMBIOS.
   optional SmbiosInfo smbios_info = 23;
 
-  // Next id: 24.
+  optional DeviceInfo device_info = 24;
+
+  // Next id: 25.
 }
 
 // Identification of a device used during its registration.
@@ -650,7 +665,6 @@ message PolicyFetchRequest {
   optional int64 timestamp = 2;
 
   // Tell server what kind of security signature is required.
-  // TODO(b/147782972): Move to toplevel in sync with Chrome OS client code.
   enum SignatureType {
     NONE = 0;
     SHA1_RSA = 1;
@@ -705,6 +719,8 @@ message PolicyFetchRequest {
   // List of extension ids and version used to fetch the policy type
   // google/extension-install-cloud-policy/chrome/*.
   repeated ExtensionIdAndVersion extension_ids_and_version = 14;
+
+  optional DeviceInfo device_info = 15;
 }
 
 // This message customizes how the device behaves when it is disabled by its
@@ -982,12 +998,25 @@ message PolicyData {
 
   // Indicates whether the domains has CEC enabled.
   optional bool cec_enabled = 40;
+
+  // The Torus Unified Device ID (TUID) for the device. Torus creates this
+  // globally unique identifier when the device first enrolls, and DMServer
+  // includes it here on every subsequent policy fetch so on-device services
+  // can discover the device's TUID without making additional API calls.
+  // Populated from `ChromeOsDeviceInfo.unified_device_id` and should only be
+  // set for device policy.
+  optional string unified_device_id = 41;
+
+  // List of group ids of active experiments for this device or user.
+  repeated string available_group_ids = 42;
 }
 
 message ClientActionRequired {
   // Whether device needs to upload an enterprise enrollment certificate to
   // cloud.
   optional bool enrollment_certificate_needed = 1;
+  // Whether the device needs to renew its DM token.
+  optional bool renew_dm_token = 2;
 }
 
 message PolicyFetchResponse {
@@ -2243,6 +2272,23 @@ message Policy {
   // Other sources that set the same policy. Including the ones that are
   // merged in or have the same value.
   repeated Policy conflicts = 7;
+
+  // Describes how a conflicting policy entry relates to the applied policy.
+  enum ConflictType {
+    CONFLICT_TYPE_UNSPECIFIED = 0;
+    // The entry's value differs from the applied policy and was not merged.
+    CONFLICT = 1;
+    // The entry was not applied because another scope or source took
+    // precedence (or policies were merged), and its value is the same as the
+    // applied policy.
+    SUPERSEDED = 2;
+    // The entry contributed to a merged policy (`SOURCE_MERGED`) and its
+    // pre-merge value differs from the final merged value.
+    MERGED = 3;
+  }
+
+  // Only set on entries in `conflicts`.
+  optional ConflictType conflict_type = 8;
 }
 
 // Extension policy information.
@@ -2292,6 +2338,35 @@ message AffiliationState {
   optional UnaffiliationReason unaffiliation_reason = 2;
 }
 
+// Certificate details
+message CertificateDetails {
+  // The set of supported signature algorithms.
+  enum SignatureAlgorithm {
+    SIGNATURE_ALGORITHM_UNKNOWN = 0;
+    RSA_PKCS1_SHA1 = 1;
+    RSA_PKCS1_SHA256 = 2;
+    ECDSA_SHA256 = 3;
+    RSA_PSS_SHA256 = 4;
+  }
+
+  reserved 3;
+
+  // The DER encoded enterprise certificate.
+  optional bytes certificate = 1;
+  // The challenge signed using the private key matching the certificate.
+  optional bytes challenge = 2;
+  // The algorithm used when signing the challenge
+  optional SignatureAlgorithm algorithm = 4;
+}
+
+// The signed certificate details for an MDM certificate.
+message SignedCertificateDetails {
+  // The serialized certificate details.
+  optional bytes data = 1;
+  // The signature of the certificate details data.
+  optional bytes signature = 2;
+}
+
 // Chrome user profile level status, used by activated Profiles. Profile name is
 // not listed here as they are in the ChromeUserProfileBasicInfo.
 message ChromeUserProfileInfo {
@@ -2338,6 +2413,35 @@ message ChromeUserProfileInfo {
 
   // Profile level security signals.
   optional ProfileSignalsReport profile_signals_report = 13;
+
+  // A list of MDM certificates and their details.
+  repeated SignedCertificateDetails certificates = 14;
+
+  // Whether certificates were truncated.
+  optional bool certificates_were_truncated = 15;
+
+  enum ProfileType {
+    PROFILE_TYPE_UNSPECIFIED = 0;
+    REGULAR = 1;
+    ISOLATED = 2;
+  }
+
+  optional ProfileType profile_type = 16;
+}
+
+// State of App-Bound Encryption on Windows.
+enum AppBoundEncryptionState {
+  APP_BOUND_ENCRYPTION_STATE_UNSPECIFIED = 0;
+  // App-Bound Encryption (v20) is active.
+  APP_BOUND_ENCRYPTION_STATE_ENABLED = 1;
+  // Disabled via the ApplicationBoundEncryptionEnabled enterprise policy.
+  APP_BOUND_ENCRYPTION_STATE_DISABLED_BY_POLICY = 2;
+  // Bypassed because a roaming profile is active.
+  APP_BOUND_ENCRYPTION_STATE_UNSUPPORTED_ROAMING_PROFILE = 3;
+  // Unsupported due to a non-system install or non-default user data path.
+  APP_BOUND_ENCRYPTION_STATE_UNSUPPORTED_INSTALL_OR_PATH = 4;
+  // Failed to initialize due to an elevation service or OS error.
+  APP_BOUND_ENCRYPTION_STATE_SERVICE_FAILURE = 5;
 }
 
 // Report browser level status.
@@ -2370,6 +2474,9 @@ message BrowserReport {
 
   // True for an extended stable channel installation.
   optional bool is_extended_stable_channel = 9 [default = false];
+
+  // Current state of App-Bound Encryption on Windows.
+  optional AppBoundEncryptionState app_bound_encryption_state = 10;
 }
 
 // Report profile level security signals.
@@ -2424,6 +2531,12 @@ message ProfileSignalsReport {
   repeated string bulk_data_entry_providers = 10;
   repeated string print_providers = 11;
   repeated string security_event_providers = 12;
+
+  // A boolean indicating whether the profile is in isolated mode.
+  optional bool is_isolated_mode = 13;
+
+  // Current state of App-Bound Encryption on Windows.
+  optional AppBoundEncryptionState app_bound_encryption_state = 14;
 }
 
 // Anti virus product information.
@@ -2540,6 +2653,14 @@ message OSReport {
   // The user-visible security patch level. This value represents the date when
   // the device most recently applied a security patch. Android only.
   optional int64 security_patch_ms = 23;
+
+  message IosSpecificAttributes {
+    // Unique identifier for the vendor.
+    optional string vendor_id = 1;
+  }
+
+  // iOS specific attributes.
+  optional IosSpecificAttributes ios_specific_attributes = 24;
 }
 
 // Report the status of a Chrome installation on non-Chrome OS platform.
@@ -2606,6 +2727,8 @@ message AttestationPayload {
   optional string attestation_blob = 3;
   // Error from blob generation if there is one.
   optional string attestation_error = 4;
+  // Version of the content binding method used.
+  optional int32 content_binding_version = 5;
 }
 
 // Report user level status on all platforms. It includes the information of the
@@ -3024,6 +3147,11 @@ message DeviceStateKeyUpdateRequest {
   // key as the output, possibly by running the identifiers through a
   // cryptographic hash function such as SHA-256.
   repeated bytes server_backed_state_keys = 1;
+
+  // The discrete time quantum index (time in 2^23-second units since Unix
+  // epoch) corresponding to the active (first) state key in
+  // server_backed_state_keys.
+  optional int64 current_time_quantum_index = 2;
 }
 
 // Server to client message carrying the device state response. Because the
@@ -3293,6 +3421,9 @@ message RemoteCommand {
 
     // Query the geolocation of the device.
     QUERY_GEOLOCATION = 17;
+
+    // Immediately force an extension update check for a given profile.
+    BROWSER_EXTENSION_UPDATE_CHECK = 18;
 
     // Please update metrics after adding a new item - see the comment above.
   }
@@ -3969,6 +4100,7 @@ message ExtensionInstallReportLogEvent {
   // error. See extensions::CrxInstallErrorDetail for more details.
   // extensions::CrxInstallErrorDetail is the main enum and this is a
   // copy used for reporting purposes.
+  // LINT.IfChange(CrxInstallErrorDetail)
   enum CrxInstallErrorDetail {
     CRX_INSTALL_ERROR_DETAIL_UNKNOWN = 0;
     CONVERT_USER_SCRIPT_TO_EXTENSION_FAILED = 1;
@@ -3996,7 +4128,9 @@ message ExtensionInstallReportLogEvent {
     USER_ABORTED = 23;
     UPDATE_NON_EXISTING_EXTENSION = 24;
     PROFILE_SHUTTING_DOWN = 25;
+    MANIFEST_MISMATCH_AFTER_INSTALL = 26;
   }
+  // LINT.ThenChange(//extensions/browser/install/crx_install_error.h:CrxInstallErrorDetail,//tools/metrics/histograms/metadata/extensions/enums.xml:ExtensionInstallationCrxInstallError)
 
   // Timestamp, in microseconds since epoch. Set for all log
   // events.
@@ -4884,6 +5018,11 @@ message BrowserPublicKeyUploadRequest {
   // Whether the server should create a client certificate for that public key
   // and return it as part of the response or not.
   optional bool provision_certificate = 5;
+
+  // The requested Subject Common Name (CN) for the client certificate.
+  // Populated by the client according to its configured policy (e.g. local
+  // computer name, or profile/device ID). Max length: 64 UTF-8 bytes.
+  optional string common_name = 6;
 }
 
 // Response from server to device for cert upload request.
@@ -4963,6 +5102,22 @@ message GetUserEligiblePromotionsResponse {
   optional PromotionEligibilityList promotions = 1;
 }
 
+// Request to generate an attestation challenge.
+message GenerateChromeProfileChallengeRequest {}
+
+message GenerateChromeProfileChallengeResponse {
+  // Encrypted bytes of ChromeProfileChallengeData.
+  optional bytes challenge = 1;
+}
+
+message ChromeProfileChallengeData {
+  // A random value generated by the server.
+  optional bytes nonce = 1;
+
+  // The time the challenge was generated.
+  optional int64 creation_timestamp_ms = 2;
+}
+
 // Additional detail about the error which can be used to clarify user messaging
 // around the error or to influence Chrome's error-handling behavior.
 enum DeviceManagementErrorDetail {
@@ -4975,6 +5130,14 @@ enum DeviceManagementErrorDetail {
   // Only valid for CBCM browser DEVICE_NOT_FOUND errors. Indicates that the
   // DMToken should be invalidated, preventing device re-enrollment.
   CBCM_DELETION_POLICY_PREFERENCE_INVALIDATE_TOKEN = 2;
+}
+
+message RenewDmTokenRequest {
+  optional BrowserDeviceIdentifier browser_device_identifier = 1;
+}
+
+message RenewDmTokenResponse {
+  optional string device_management_token = 1;
 }
 
 // Request from the DMAgent on the device to the DMServer.  This is
@@ -5217,7 +5380,20 @@ message DeviceManagementRequest {
   optional DeterminePromotionEligibilityRequest
       determine_promotion_eligibility_request = 43;
 
-  // Next id: 44.
+  optional GenerateChromeProfileChallengeRequest
+      generate_chrome_profile_challenge_request = 44;
+
+  // Request to check whether a user account is managed and optionally fetch
+  // user cloud policies.
+  // HTTP query parameter 'request': 'user_management_status_and_policies'
+  optional UserManagementStatusAndPoliciesRequest
+      user_management_status_and_policies_request = 45;
+
+  // Request to obtain a new DM token after being instructed to do so by the
+  // server.
+  optional RenewDmTokenRequest renew_dm_token_request = 46;
+
+  // Next id: 47.
 }
 
 // Response from server to device.
@@ -5385,7 +5561,41 @@ message DeviceManagementResponse {
   optional GetUserEligiblePromotionsResponse
       get_user_eligible_promotions_response = 42;
 
-  // Next id: 43.
+  optional GenerateChromeProfileChallengeResponse
+      generate_chrome_profile_challenge_response = 44;
+
+  // Response to check user management status and policies request
+  // (`UserManagementStatusAndPoliciesRequest`).
+  optional UserManagementStatusAndPoliciesResponse
+      user_management_status_and_policies_response = 45;
+
+  optional RenewDmTokenResponse renew_dm_token_response = 46;
+
+  // Next id: 47.
+}
+
+// Request from device to server to check if a user is managed and retrieve
+// user cloud policies.
+message UserManagementStatusAndPoliciesRequest {
+  // Whether to fetch user cloud policies for the user. Policies are
+  // fetched only if the user is managed and has management enabled.
+  optional bool should_fetch_policies = 1;
+}
+
+// Response from server to device for check user management status and policies
+// request (`UserManagementStatusAndPoliciesRequest`).
+message UserManagementStatusAndPoliciesResponse {
+  // Whether the user account is managed by an enterprise/domain.
+  optional bool is_account_managed = 1;
+
+  // Whether Chrome management is enabled for this user.
+  optional bool is_chrome_profile_management_enabled = 2;
+
+  // Policy fetch response containing the user's Chrome policies
+  // (`PolicyFetchResponse` -> serialized `PolicyData` -> serialized
+  // `ChromeSettingsProto` / `CloudPolicySettings`), populated when
+  // `should_fetch_policies` is true and management is enabled.
+  optional PolicyFetchResponse policy_fetch_response = 3;
 }
 
 // Device State Information stored in the server is retrieval at

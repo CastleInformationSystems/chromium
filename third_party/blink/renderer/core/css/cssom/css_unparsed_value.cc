@@ -5,6 +5,7 @@
 #include "third_party/blink/renderer/core/css/cssom/css_unparsed_value.h"
 
 #include "css_style_value.h"
+#include "third_party/blink/renderer/core/css/css_markup.h"
 #include "third_party/blink/renderer/core/css/css_unparsed_declaration_value.h"
 #include "third_party/blink/renderer/core/css/css_variable_data.h"
 #include "third_party/blink/renderer/core/css/cssom/css_style_variable_reference_value.h"
@@ -14,6 +15,7 @@
 #include "third_party/blink/renderer/core/css_value_keywords.h"
 #include "third_party/blink/renderer/platform/bindings/exception_messages.h"
 #include "third_party/blink/renderer/platform/bindings/exception_state.h"
+#include "third_party/blink/renderer/platform/wtf/wtf.h"
 
 namespace blink {
 
@@ -139,13 +141,14 @@ IndexedPropertySetterResult CSSUnparsedValue::AnonymousIndexedSetter(
 }
 
 bool CSSUnparsedValue::IsValidDeclarationValue() const {
-  return IsValidDeclarationValue(ToStringInternal());
+  return IsValidDeclarationValue(toString());
 }
 
 const CSSValue* CSSUnparsedValue::ToCSSValue() const {
-  String unparsed_string = ToStringInternal();
+  CHECK(IsMainThread());
+  String unparsed_string = toString();
 
-  if (unparsed_string.IsNull()) {
+  if (unparsed_string.empty()) {
     return MakeGarbageCollected<CSSUnparsedDeclarationValue>(
         MakeGarbageCollected<CSSVariableData>());
   }
@@ -155,11 +158,10 @@ const CSSValue* CSSUnparsedValue::ToCSSValue() const {
   // to carry out its check. It would be nice to use that here, but WPTs
   // expect leading whitespace to be preserved, even though it's not possible
   // to create such declaration values normally.
-  CSSVariableData* variable_data =
-      CSSVariableData::Create(unparsed_string,
-                              /*is_animation_tainted=*/false,
-                              /*is_attr_tainted=*/false,
-                              /*needs_variable_resolution=*/false);
+  CSSVariableData* variable_data = CSSVariableData::Create(
+      unparsed_string,
+      /*is_animation_tainted=*/false,
+      /*is_attr_tainted=*/false, CSSVariableData::HasReferences(false));
 
   // TODO(crbug.com/985028): We should probably propagate the CSSParserContext
   // to here.
@@ -186,7 +188,7 @@ bool CSSUnparsedValue::IsValidDeclarationValue(const String& string) {
       *StrictCSSParserContext(SecureContextMode::kInsecureContext));
 }
 
-String CSSUnparsedValue::ToStringInternal() const {
+String CSSUnparsedValue::toString() const {
   String serialized = SerializeSegments();
 
   // The serialization above defensively inserted /**/ between segments
@@ -206,7 +208,7 @@ String CSSUnparsedValue::ToStringInternal() const {
   StringBuilder builder;
   CSSParserTokenStream stream(serialized);
   if (stream.AtEnd()) {
-    return g_null_atom;
+    return g_empty_atom;
   }
   CSSParserToken token = stream.ConsumeRaw();
   token.Serialize(builder);
@@ -245,7 +247,7 @@ bool CSSUnparsedValue::AppendUnparsedString(
         const auto* reference_value =
             segments_[i]->GetAsCSSVariableReferenceValue();
         builder.Append("var(");
-        builder.Append(reference_value->variable());
+        SerializeIdentifier(reference_value->variable(), builder);
         if (reference_value->fallback()) {
           builder.Append(",");
           if (!reference_value->fallback()->AppendUnparsedString(

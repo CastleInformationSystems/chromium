@@ -163,7 +163,7 @@ SharedTabGroupAccountDataSyncBridge::ApplyIncrementalSyncChanges(
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
 
   std::unique_ptr<syncer::DataTypeStore::WriteBatch> batch =
-      store_->CreateWriteBatch();
+      store_->CreateWriteBatch(std::move(metadata_change_list));
 
   for (const std::unique_ptr<syncer::EntityChange>& change :
        entity_change_list) {
@@ -200,7 +200,6 @@ SharedTabGroupAccountDataSyncBridge::ApplyIncrementalSyncChanges(
     }
   }
 
-  batch->TakeMetadataChangesFrom(std::move(metadata_change_list));
   store_->CommitWriteBatch(
       std::move(batch),
       base::BindOnce(
@@ -265,7 +264,8 @@ void SharedTabGroupAccountDataSyncBridge::ApplyDisableSyncChanges(
 
   storage_keys_for_missing_tabs_.clear();
   specifics_.clear();
-  store_->DeleteAllDataAndMetadata(base::DoNothing());
+  store_->DeleteAllDataAndMetadata(std::move(delete_metadata_change_list),
+                                   base::DoNothing());
   weak_ptr_factory_.InvalidateWeakPtrs();
 }
 
@@ -362,8 +362,6 @@ void SharedTabGroupAccountDataSyncBridge::SavedTabGroupTabLastSeenTimeUpdated(
   }
 
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-
-  std::vector<std::unique_ptr<syncer::EntityData>> new_entities;
 
   // Look through all tabs in this group and create entities for changes
   // that are not synced.
@@ -639,22 +637,8 @@ void SharedTabGroupAccountDataSyncBridge::UpdateTabGroupDetailsModel(
     return;
   }
 
-  // If the group is in the model, update its position based on the specifics.
   std::optional<size_t> position;
-  if (tab_groups::IsProjectsPanelFeatureEnabled()) {
-    if (specifics.shared_tab_group_details().has_projects_position()) {
-      position = specifics.shared_tab_group_details().projects_position();
-    }
-
-    // Copy over the pinned_position to avoid overwriting it when performing
-    // a sync update.
-    std::optional<size_t> pinned_position = std::nullopt;
-    if (specifics.shared_tab_group_details().has_pinned_position()) {
-      pinned_position = specifics.shared_tab_group_details().pinned_position();
-    }
-    model_->UpdateGroupPinnedPositionForMigration(tab_group_id,
-                                                  pinned_position);
-  } else if (specifics.shared_tab_group_details().has_pinned_position()) {
+  if (specifics.shared_tab_group_details().has_pinned_position()) {
     position = specifics.shared_tab_group_details().pinned_position();
   }
   model_->UpdatePositionForSharedGroupFromSync(tab_group_id, position);
@@ -822,17 +806,10 @@ void SharedTabGroupAccountDataSyncBridge::
   if (specifics.has_value()) {
     std::optional<size_t> specifics_position;
     if (specifics->has_shared_tab_group_details()) {
-      if (tab_groups::IsProjectsPanelFeatureEnabled()) {
-        if (specifics->shared_tab_group_details().has_projects_position()) {
-          specifics_position =
-              specifics->shared_tab_group_details().projects_position();
-        }
-      } else {
         if (specifics->shared_tab_group_details().has_pinned_position()) {
           specifics_position =
               specifics->shared_tab_group_details().pinned_position();
         }
-      }
     }
     if (group.position() != specifics_position) {
       has_changed = true;

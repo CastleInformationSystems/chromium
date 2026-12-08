@@ -17,9 +17,10 @@
 #include "components/omnibox/browser/test_location_bar_model.h"
 #include "components/omnibox/browser/test_scheme_classifier.h"
 #include "components/search_engines/search_engines_test_environment.h"
+#include "components/search_engines/test_ai_mode_button_service.h"
 #include "components/sessions/core/session_id.h"
 #include "testing/gmock/include/gmock/gmock.h"
-#include "ui/base/window_open_disposition.h"
+#include "ui/base/mojom/window_open_disposition.mojom.h"
 #include "ui/gfx/image/image.h"
 
 class AutocompleteSchemeClassifier;
@@ -39,6 +40,7 @@ class TestOmniboxClient final : public testing::NiceMock<OmniboxClient> {
   SessionID GetSessionID() const override;
   AutocompleteControllerEmitter* GetAutocompleteControllerEmitter() override;
   TemplateURLService* GetTemplateURLService() override;
+  TestAiModeButtonService* GetAiModeButtonService() override;
   const AutocompleteSchemeClassifier& GetSchemeClassifier() const override;
   AutocompleteClassifier* GetAutocompleteClassifier() override;
   bool ShouldDefaultTypedNavigationsToHttps() const override;
@@ -50,7 +52,10 @@ class TestOmniboxClient final : public testing::NiceMock<OmniboxClient> {
   gfx::Image GetSizedIcon(const gfx::Image& icon) const override;
   std::u16string GetFormattedFullURL() const override;
   std::u16string GetURLForDisplay() const override;
+  bool IsContextualTasksPage() const override;
   GURL GetNavigationEntryURL() const override;
+  const GURL& GetURL() const override;
+  void SetURL(const GURL& url);
   metrics::OmniboxEventProto::PageClassification GetPageClassification(
       bool is_prefetch) const override;
   security_state::SecurityLevel GetSecurityLevel() const override;
@@ -77,9 +82,9 @@ class TestOmniboxClient final : public testing::NiceMock<OmniboxClient> {
               OnAutocompleteAccept,
               (const GURL& destination_url,
                TemplateURLRef::PostContent* post_content,
-               WindowOpenDisposition disposition,
+               ui::mojom::WindowOpenDisposition disposition,
                ui::PageTransition transition,
-               AutocompleteMatchType::Type match_type,
+               omnibox::AutocompleteMatchType match_type,
                base::TimeTicks match_selection_timestamp,
                bool destination_url_entered_without_scheme,
                bool destination_url_entered_with_http_scheme,
@@ -90,7 +95,11 @@ class TestOmniboxClient final : public testing::NiceMock<OmniboxClient> {
   MOCK_METHOD(PrefService*, GetPrefs, (), (override));
   MOCK_METHOD(const PrefService*, GetPrefs, (), (const, override));
   MOCK_METHOD(bool, IsAimPopupEnabled, (), (const, override));
-  MOCK_METHOD(void, OpenUrl, (GURL), (override));
+  MOCK_METHOD(void, OnPopupVisibilityChanged, (bool popup_is_open), (override));
+  MOCK_METHOD(void,
+              OpenUrl,
+              (GURL, ui::mojom::WindowOpenDisposition),
+              (override));
   MOCK_METHOD(std::optional<lens::proto::LensOverlaySuggestInputs>,
               GetLensOverlaySuggestInputs,
               (),
@@ -100,10 +109,15 @@ class TestOmniboxClient final : public testing::NiceMock<OmniboxClient> {
               (),
               (const, override));
   MOCK_METHOD(GURL, GetContextualTasksInnerFrameURL, (), (const, override));
+  MOCK_METHOD(bool,
+              ShowConfirmationDialogIfDefaultSearchExtensionControlled,
+              (const GURL&,
+               base::OnceCallback<void(ExtensionControlledDialogResult)>),
+              (override));
 
   base::WeakPtr<OmniboxClient> AsWeakPtr() override;
 
-  WindowOpenDisposition last_log_disposition() const {
+  ui::mojom::WindowOpenDisposition last_log_disposition() const {
     return last_log_disposition_;
   }
 
@@ -113,13 +127,22 @@ class TestOmniboxClient final : public testing::NiceMock<OmniboxClient> {
     return &autocomplete_classifier_;
   }
 
+  // Returns how many times `GetAutocompleteClassifier()` has been called.
+  int get_autocomplete_classifier_count() const {
+    return get_autocomplete_classifier_count_;
+  }
+
  private:
   SessionID session_id_;
   TestLocationBarModel location_bar_model_;
   search_engines::SearchEnginesTestEnvironment search_engines_test_environment_;
+  std::unique_ptr<TestAiModeButtonService> ai_mode_button_service_;
   TestSchemeClassifier scheme_classifier_;
   AutocompleteClassifier autocomplete_classifier_;
-  WindowOpenDisposition last_log_disposition_;
+  int get_autocomplete_classifier_count_ = 0;
+  ui::mojom::WindowOpenDisposition last_log_disposition_ =
+      ui::mojom::WindowOpenDisposition::kUnknown;
+  GURL url_;
   base::WeakPtrFactory<TestOmniboxClient> weak_factory_{this};
 };
 

@@ -8,6 +8,7 @@
 #include "base/time/time.h"
 #include "build/build_config.h"
 #include "chrome/browser/android/metrics/android_session_durations_service.h"
+#include "chrome/browser/metrics/profile_metrics_service_factory.h"
 #include "chrome/browser/profiles/incognito_helpers.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_manager.h"
@@ -19,7 +20,7 @@ std::vector<AndroidSessionDurationsService*> GetForAllActiveProfiles() {
   std::vector<AndroidSessionDurationsService*> services;
 
   Profile* profile = ProfileManager::GetActiveUserProfile();
-  DCHECK(profile);
+  CHECK(profile, base::NotFatalUntil::M161);
   services.push_back(
       AndroidSessionDurationsServiceFactory::GetForProfile(profile));
 
@@ -66,15 +67,17 @@ void AndroidSessionDurationsServiceFactory::OnAppEnterBackground(
 AndroidSessionDurationsServiceFactory::AndroidSessionDurationsServiceFactory()
     : ProfileKeyedServiceFactory(
           "AndroidSessionDurationsService",
-          // Lifetime metric is not recorded for non-incognito off the record
-          // profiles.
+          // Lifetime metric is only recorded for Regular, Incognito, and
+          // Isolated profiles.
           ProfileSelections::Builder()
               .WithRegular(ProfileSelection::kOwnInstance)
+              .WithIsolatedMode(ProfileSelection::kOwnInstance)
               .WithGuest(ProfileSelection::kOriginalOnly)
               .WithSystem(ProfileSelection::kOriginalOnly)
               .Build()) {
   DependsOn(SyncServiceFactory::GetInstance());
   DependsOn(IdentityManagerFactory::GetInstance());
+  DependsOn(ProfileMetricsServiceFactory::GetInstance());
 }
 
 AndroidSessionDurationsServiceFactory::
@@ -84,17 +87,28 @@ std::unique_ptr<KeyedService>
 AndroidSessionDurationsServiceFactory::BuildServiceInstanceForBrowserContext(
     content::BrowserContext* context) const {
   Profile* profile = Profile::FromBrowserContext(context);
-  if (profile->IsOffTheRecord() && !profile->IsIncognitoProfile())
+  if (profile->IsOffTheRecord() &&
+      !profile->IsPrimaryOTRProfileWithRegularParent()) {
     return nullptr;
+  }
 
   std::unique_ptr<AndroidSessionDurationsService> service =
       std::make_unique<AndroidSessionDurationsService>();
-  if (profile->IsIncognitoProfile()) {
-    service->InitializeForIncognitoProfile();
+  if (profile->IsPrimaryOTRProfileWithRegularParent()) {
+    AndroidSessionDurationsService::OffTheRecordProfileType
+        off_the_record_profile_type =
+            profile->IsEnterpriseIsolatedModeProfile()
+                ? AndroidSessionDurationsService::OffTheRecordProfileType::
+                      kIsolated
+                : AndroidSessionDurationsService::OffTheRecordProfileType::
+                      kIncognito;
+    service->InitializeForIncognitoAndIsolatedProfile(
+        off_the_record_profile_type);
   } else {
     service->InitializeForRegularProfile(
         profile->GetPrefs(), SyncServiceFactory::GetForProfile(profile),
-        IdentityManagerFactory::GetForProfile(profile));
+        IdentityManagerFactory::GetForProfile(profile),
+        ProfileMetricsServiceFactory::GetForProfile(profile));
   }
   return service;
 }

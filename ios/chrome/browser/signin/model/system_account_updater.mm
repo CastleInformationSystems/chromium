@@ -4,11 +4,13 @@
 
 #import "ios/chrome/browser/signin/model/system_account_updater.h"
 
+#import "base/apple/backup_util.h"
+#import "base/apple/foundation_util.h"
 #import "base/barrier_callback.h"
 #import "base/check_deref.h"
 #import "base/check_is_test.h"
 #import "base/task/bind_post_task.h"
-#import "base/task/single_thread_task_runner.h"
+#import "base/task/sequenced_task_runner.h"
 #import "base/task/task_traits.h"
 #import "base/task/thread_pool.h"
 #import "base/threading/scoped_blocking_call.h"
@@ -16,10 +18,6 @@
 #import "google_apis/gaia/gaia_id.h"
 #import "ios/chrome/browser/shared/model/application_context/application_context.h"
 #import "ios/chrome/browser/shared/model/prefs/pref_names.h"
-#import "ios/chrome/browser/shared/model/profile/features.h"
-#import "ios/chrome/browser/shared/model/profile/profile_ios.h"
-#import "ios/chrome/browser/signin/model/avatar/resized_avatar_cache.h"
-#import "ios/chrome/browser/signin/model/constants.h"
 #import "ios/chrome/browser/signin/model/system_identity.h"
 #import "ios/chrome/browser/widget_kit/model/features.h"
 #import "ios/chrome/common/app_group/app_group_constants.h"
@@ -50,6 +48,7 @@ class SystemIdentityInfo {
   ~SystemIdentityInfo() = default;
 
   const GaiaId& gaia_id() const { return gaia_id_; }
+  // Returns the full name or an empty string.
   NSString* full_name() const { return full_name_; }
   NSString* user_email() const { return user_email_; }
   UIImage* cached_avatar() const { return cached_avatar_; }
@@ -63,6 +62,7 @@ class SystemIdentityInfo {
 
  private:
   GaiaId gaia_id_;
+  // The name may be empty.
   NSString* full_name_;
   NSString* user_email_;
   UIImage* cached_avatar_;
@@ -158,6 +158,7 @@ void WriteAvatars(const SystemIdentityInfoDataList& list) {
     if (data) {
       NSURL* path = info.avatar_path(avatar_folder);
       if ([data writeToURL:path atomically:YES]) {
+        base::apple::SetBackupExclusion(base::apple::NSURLToFilePath(path));
         [avatars addObject:path];
       }
     }
@@ -186,7 +187,9 @@ void WriteAvatar(const SystemIdentityInfoData& info) {
 
   NSURL* path = info.avatar_path(avatar_folder);
   if (NSData* data = info.avatar_data()) {
-    [data writeToURL:path atomically:YES];
+    if ([data writeToURL:path atomically:YES]) {
+      base::apple::SetBackupExclusion(base::apple::NSURLToFilePath(path));
+    }
   } else {
     NSFileManager* manager = [NSFileManager defaultManager];
     [manager removeItemAtURL:path error:nil];
@@ -274,7 +277,6 @@ void SystemAccountUpdater::UpdateLoadedAccounts() {
 }
 
 void SystemAccountUpdater::HandleMigrationIfNeeded() {
-  // Perform migration only if the flag is enabled.
   PrefService* local_state = GetApplicationContext()->GetLocalState();
 
   if (!local_state) {

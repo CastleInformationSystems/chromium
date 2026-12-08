@@ -29,6 +29,7 @@
 #include "components/user_manager/known_user.h"
 #include "components/user_manager/user.h"
 #include "components/user_manager/user_manager.h"
+#include "services/network/public/cpp/shared_url_loader_factory.h"
 
 namespace ash {
 namespace {
@@ -97,14 +98,20 @@ std::string GaiaScreen::GetResultString(Result result) {
 GaiaScreen::GaiaScreen(
     PrefService* local_state,
     scoped_refptr<network::SharedURLLoaderFactory> shared_url_loader_factory,
+    policy::DeviceManagementService* device_management_service,
     base::WeakPtr<TView> view,
     const ScreenExitCallback& exit_callback)
     : BaseScreen(GaiaView::kScreenId, OobeScreenPriority::DEFAULT),
       local_state_(CHECK_DEREF(local_state)),
       shared_url_loader_factory_(std::move(shared_url_loader_factory)),
+      device_management_service_(device_management_service),
       auth_factor_editor_(UserDataAuthClient::Get()),
       view_(std::move(view)),
-      exit_callback_(exit_callback) {}
+      exit_callback_(exit_callback) {
+  if (!device_management_service_) {
+    CHECK_IS_TEST();
+  }
+}
 
 GaiaScreen::~GaiaScreen() {
   backlights_forced_off_observation_.Reset();
@@ -120,7 +127,7 @@ bool GaiaScreen::MaybeSkip(WizardContext& context) {
   }
 
   if (features::IsOobeAutoEnrollmentCheckForcedEnabled() &&
-      !StartupUtils::IsOobeCompleted()) {
+      !StartupUtils::IsOobeCompleted(local_state_.get())) {
     exit_callback_.Run(Result::ERROR_OOBE_NOT_COMPLETED);
     return true;
   }
@@ -307,10 +314,13 @@ void GaiaScreen::OnScreenBacklightStateChanged(
 
 void GaiaScreen::HandleIdentifierEntered(const std::string& user_email) {
   if (ShouldFetchEnrollmentNudgePolicy(user_email)) {
+    CHECK(device_management_service_);
     view_->ToggleLoadingUI(true);
     account_status_fetcher_.reset();
     account_status_fetcher_ =
-        std::make_unique<policy::AccountStatusCheckFetcher>(user_email);
+        std::make_unique<policy::AccountStatusCheckFetcher>(
+            shared_url_loader_factory_, device_management_service_.get(),
+            user_email);
     account_status_fetcher_->Fetch(
         base::BindOnce(&GaiaScreen::OnAccountStatusFetched,
                        base::Unretained(this), user_email),

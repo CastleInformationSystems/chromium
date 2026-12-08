@@ -6,17 +6,18 @@
 
 #include <limits.h>  // for INT_MAX
 #include <stddef.h>
+#include <stdint.h>
 #include <string.h>
 
 #include <algorithm>
 #include <array>
 #include <iterator>
+#include <optional>
 #include <ostream>
 #include <string_view>
 #include <utility>
 #include <vector>
 
-#include "base/big_endian.h"
 #include "base/check.h"
 #include "base/check_op.h"
 #include "base/containers/span.h"
@@ -24,6 +25,7 @@
 #include "base/location.h"
 #include "base/logging.h"
 #include "base/memory/raw_ptr.h"
+#include "base/notreached.h"
 #include "base/numerics/byte_conversions.h"
 #include "base/numerics/safe_conversions.h"
 #include "base/strings/stringprintf.h"
@@ -32,10 +34,13 @@
 #include "net/base/io_buffer.h"
 #include "net/base/net_errors.h"
 #include "net/http/http_response_headers.h"
+#include "net/log/net_log_capture_mode.h"
 #include "net/log/net_log_event_type.h"
+#include "net/log/net_log_source_type.h"
 #include "net/log/net_log_with_source.h"
 #include "net/storage_access_api/status.h"
 #include "net/traffic_annotation/network_traffic_annotation.h"
+#include "net/url_request/url_request_context.h"
 #include "net/websockets/websocket_errors.h"
 #include "net/websockets/websocket_event_interface.h"
 #include "net/websockets/websocket_frame.h"
@@ -249,15 +254,52 @@ WebSocketChannel::WebSocketChannel(
       closing_handshake_timeout_(
           base::Seconds(kClosingHandshakeTimeoutSeconds)),
       underlying_connection_close_timeout_(
-          base::Seconds(kUnderlyingConnectionCloseTimeoutSeconds)) {}
+          base::Seconds(kUnderlyingConnectionCloseTimeoutSeconds)),
+      creation_time_(base::TimeTicks::Now()),
+      net_log_(NetLogWithSource::Make(url_request_context->net_log(),
+                                      NetLogSourceType::WEBSOCKET_CHANNEL)) {
+  net_log_.BeginEvent(NetLogEventType::WEBSOCKET_ALIVE,
+                      [&](NetLogCaptureMode capture_mode) {
+                        return GetStateAsValue(capture_mode);
+                      });
+}
 
 WebSocketChannel::~WebSocketChannel() {
+  net_log_.EndEvent(NetLogEventType::WEBSOCKET_ALIVE);
   // The stream may hold a pointer to read_frames_, and so it needs to be
   // destroyed first.
   stream_.reset();
   // The timer may have a callback pointing back to us, so stop it just in case
   // someone decides to run the event loop from their destructor.
   close_timer_.Stop();
+}
+
+// static
+const char* WebSocketChannel::StateToString(State state) {
+  switch (state) {
+    case FRESHLY_CONSTRUCTED:
+      return "FRESHLY_CONSTRUCTED";
+    case CONNECTING:
+      return "CONNECTING";
+    case CONNECTED:
+      return "CONNECTED";
+    case SEND_CLOSED:
+      return "SEND_CLOSED";
+    case RECV_CLOSED:
+      return "RECV_CLOSED";
+    case CLOSE_WAIT:
+      return "CLOSE_WAIT";
+    case CLOSED:
+      return "CLOSED";
+  }
+  NOTREACHED();
+}
+
+base::DictValue WebSocketChannel::GetStateAsValue(
+    NetLogCaptureMode capture_mode) const {
+  return base::DictValue()
+      .Set("url", SanitizeUrlForNetLog(socket_url_, capture_mode))
+      .Set("state", StateToString(state_));
 }
 
 void WebSocketChannel::SendAddChannelRequest(
@@ -267,17 +309,27 @@ void WebSocketChannel::SendAddChannelRequest(
     StorageAccessApiStatus storage_access_api_status,
     const IsolationInfo& isolation_info,
     const HttpRequestHeaders& additional_headers,
-    NetworkTrafficAnnotationTag traffic_annotation) {
+    WebSocketPriorityHint priority_hint,
+    NetworkTrafficAnnotationTag traffic_annotation,
+    handles::NetworkHandle target_network) {
   SendAddChannelRequestWithSuppliedCallback(
       socket_url, requested_subprotocols, origin, storage_access_api_status,
-      isolation_info, additional_headers, traffic_annotation,
-      base::BindOnce(&WebSocketStream::CreateAndConnectStream));
+      isolation_info, additional_headers, priority_hint, traffic_annotation,
+      base::BindOnce(&WebSocketStream::CreateAndConnectStream), target_network);
 }
 
 void WebSocketChannel::SetState(State new_state) {
   DCHECK_NE(state_, new_state);
 
+  State old_state = state_;
   state_ = new_state;
+
+  net_log_.AddEvent(NetLogEventType::WEBSOCKET_STATE_CHANGED,
+                    [old_state, new_state] {
+                      return base::DictValue()
+                          .Set("old_state", StateToString(old_state))
+                          .Set("new_state", StateToString(new_state));
+                    });
 }
 
 bool WebSocketChannel::InClosingState() const {
@@ -396,12 +448,14 @@ void WebSocketChannel::SendAddChannelRequestForTesting(
     StorageAccessApiStatus storage_access_api_status,
     const IsolationInfo& isolation_info,
     const HttpRequestHeaders& additional_headers,
+    WebSocketPriorityHint priority_hint,
     NetworkTrafficAnnotationTag traffic_annotation,
-    WebSocketStreamRequestCreationCallback callback) {
+    WebSocketStreamRequestCreationCallback callback,
+    handles::NetworkHandle target_network) {
   SendAddChannelRequestWithSuppliedCallback(
       socket_url, requested_subprotocols, origin, storage_access_api_status,
-      isolation_info, additional_headers, traffic_annotation,
-      std::move(callback));
+      isolation_info, additional_headers, priority_hint, traffic_annotation,
+      std::move(callback), target_network);
 }
 
 void WebSocketChannel::SetClosingHandshakeTimeoutForTesting(
@@ -421,8 +475,10 @@ void WebSocketChannel::SendAddChannelRequestWithSuppliedCallback(
     StorageAccessApiStatus storage_access_api_status,
     const IsolationInfo& isolation_info,
     const HttpRequestHeaders& additional_headers,
+    WebSocketPriorityHint priority_hint,
     NetworkTrafficAnnotationTag traffic_annotation,
-    WebSocketStreamRequestCreationCallback callback) {
+    WebSocketStreamRequestCreationCallback callback,
+    handles::NetworkHandle target_network) {
   DCHECK_EQ(FRESHLY_CONSTRUCTED, state_);
   CHECK(socket_url.SchemeIsWSOrWSS());
 
@@ -431,7 +487,8 @@ void WebSocketChannel::SendAddChannelRequestWithSuppliedCallback(
   stream_request_ = std::move(callback).Run(
       socket_url_, requested_subprotocols, origin, storage_access_api_status,
       isolation_info, additional_headers, url_request_context_.get(),
-      NetLogWithSource(), traffic_annotation, std::move(connect_delegate));
+      NetLogWithSource(), priority_hint, traffic_annotation,
+      std::move(connect_delegate), target_network);
   SetState(CONNECTING);
 }
 

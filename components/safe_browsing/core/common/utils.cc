@@ -5,10 +5,10 @@
 #include "components/safe_browsing/core/common/utils.h"
 
 #include <algorithm>
+#include <string_view>
 
 #include "base/feature_list.h"
 #include "base/metrics/histogram_functions.h"
-#include "base/metrics/histogram_macros.h"
 #include "base/strings/strcat.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/time/time.h"
@@ -28,7 +28,7 @@
 #include "services/network/public/mojom/cookie_access_observer.mojom.h"
 #include "services/network/public/mojom/url_response_head.mojom.h"
 
-#if BUILDFLAG(IS_WIN)
+#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
 #include "base/enterprise_util.h"
 #endif
 
@@ -46,34 +46,35 @@ const int kUnsetHttpResponseCode = 0;
 }  // namespace
 
 std::string ShortURLForReporting(const GURL& url) {
-  std::string spec(url.spec());
+  std::string_view spec(url.spec());
   if (url.SchemeIs(url::kDataScheme)) {
     size_t comma_pos = spec.find(',');
-    if (comma_pos != std::string::npos && comma_pos != spec.size() - 1) {
+    if (comma_pos != std::string_view::npos && comma_pos != spec.size() - 1) {
       std::string hash_value = crypto::SHA256HashString(spec);
-      spec.erase(comma_pos + 1);
-      spec += base::HexEncode(hash_value);
+      // Build a new string so the result doesn't keep the payload's capacity.
+      return base::StrCat(
+          {spec.substr(0, comma_pos + 1), base::HexEncode(hash_value)});
     }
   }
-  return spec;
+  return std::string(spec);
 }
 
 ChromeUserPopulation::ProfileManagementStatus GetProfileManagementStatus(
     const policy::BrowserPolicyConnector* bpc) {
-#if BUILDFLAG(IS_WIN)
+#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
   if (base::IsManagedDevice()) {
     return ChromeUserPopulation::ENTERPRISE_MANAGED;
   } else {
     return ChromeUserPopulation::NOT_MANAGED;
   }
 #elif BUILDFLAG(IS_CHROMEOS)
-  if (!bpc || !bpc->IsDeviceEnterpriseManaged()) {
-    return ChromeUserPopulation::NOT_MANAGED;
+  if (bpc && bpc->IsDeviceEnterpriseManaged()) {
+    return ChromeUserPopulation::ENTERPRISE_MANAGED;
   }
-  return ChromeUserPopulation::ENTERPRISE_MANAGED;
+  return ChromeUserPopulation::NOT_MANAGED;
 #else
   return ChromeUserPopulation::UNAVAILABLE;
-#endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_CHROMEOS)
+#endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_CHROMEOS)
 }
 
 void SetDelayInPref(PrefService* prefs,
@@ -151,11 +152,14 @@ bool ErrorIsRetriable(int net_error, int http_error) {
          (http_error == kUnsetHttpResponseCode || http_error == net::HTTP_OK);
 }
 
+// LINT.IfChange(GetExtraMetricsSuffix)
 std::string_view GetExtraMetricsSuffix(
     security_interstitials::UnsafeResource unsafe_resource) {
   switch (unsafe_resource.threat_source) {
     case safe_browsing::ThreatSource::LOCAL_PVER4:
       return "from_device_v4";
+    case safe_browsing::ThreatSource::LOCAL_PVER5_LOCAL_BLOCKLIST:
+      return "from_local_blocklist_v5";
     case safe_browsing::ThreatSource::CLIENT_SIDE_DETECTION:
       return "from_client_side_detection";
     case safe_browsing::ThreatSource::URL_REAL_TIME_CHECK:
@@ -166,11 +170,14 @@ std::string_view GetExtraMetricsSuffix(
       return "from_android_safebrowsing_real_time";
     case safe_browsing::ThreatSource::ANDROID_SAFEBROWSING:
       return "from_android_safebrowsing";
+    case safe_browsing::ThreatSource::GLIC_COUNTER_ABUSE:
+      return "from_glic_counter_abuse";
     case safe_browsing::ThreatSource::UNKNOWN:
       break;
   }
   NOTREACHED();
 }
+// LINT.ThenChange(//tools/metrics/histograms/metadata/interstitial/histograms.xml:SecurityInterstitialSBWithSourceType)
 
 std::string_view GetExtraExtraMetricsSuffix(
     security_interstitials::UnsafeResource unsafe_resource) {
@@ -179,8 +186,14 @@ std::string_view GetExtraExtraMetricsSuffix(
       return "scam_experiment_verdict_1";
     case safe_browsing::ThreatSubtype::SCAM_EXPERIMENT_VERDICT_2:
       return "scam_experiment_verdict_2";
+    case safe_browsing::ThreatSubtype::SCAM_EXPERIMENT_VERDICT_3:
+      return "scam_experiment_verdict_3";
+    case safe_browsing::ThreatSubtype::SCAM_EXPERIMENT_VERDICT_4:
+      return "scam_experiment_verdict_4";
     case safe_browsing::ThreatSubtype::SCAM_EXPERIMENT_CATCH_ALL_ENFORCEMENT:
       return "scam_experiment_catch_all";
+    case safe_browsing::ThreatSubtype::SCAM_EXPERIMENT_VERDICT_BILLING:
+      return "scam_experiment_verdict_billing";
     case safe_browsing::ThreatSubtype::UNKNOWN:
       return "";
   }
@@ -215,19 +228,47 @@ std::string GetThreatTypeStringForInterstitial(
     case SB_THREAT_TYPE_CSD_ALLOWLIST:
     case DEPRECATED_SB_THREAT_TYPE_URL_PASSWORD_PROTECTION_PHISHING:
     case DEPRECATED_SB_THREAT_TYPE_URL_CLIENT_SIDE_MALWARE:
+    case DEPRECATED_SB_THREAT_TYPE_BLOCKED_AD_POPUP:
+    case DEPRECATED_SB_THREAT_TYPE_BLOCKED_AD_REDIRECT:
     case SB_THREAT_TYPE_SAVED_PASSWORD_REUSE:
     case SB_THREAT_TYPE_SIGNED_IN_SYNC_PASSWORD_REUSE:
     case SB_THREAT_TYPE_SIGNED_IN_NON_SYNC_PASSWORD_REUSE:
     case SB_THREAT_TYPE_AD_SAMPLE:
-    case SB_THREAT_TYPE_BLOCKED_AD_POPUP:
-    case SB_THREAT_TYPE_BLOCKED_AD_REDIRECT:
     case SB_THREAT_TYPE_SUSPICIOUS_SITE:
     case SB_THREAT_TYPE_ENTERPRISE_PASSWORD_REUSE:
     case SB_THREAT_TYPE_APK_DOWNLOAD:
     case SB_THREAT_TYPE_HIGH_CONFIDENCE_ALLOWLIST:
+    case SB_THREAT_TYPE_CSD_DOWNLOAD_ALLOWLIST:
+    case SB_THREAT_TYPE_WARNABLE_SUSPICIOUS_SITE:
       NOTREACHED();
   }
   return {};
+}
+
+// Information on ClientSideDetectionType bucket allocation can be found at
+// go/crca-csd-trigger-priority.
+int GetClientSideDetectionTypeTier(ClientSideDetectionType type) {
+  switch (type) {
+    case ClientSideDetectionType::NOTIFICATION_PERMISSION_PROMPT:
+      return 0;
+    case ClientSideDetectionType::FORCE_REQUEST:
+    case ClientSideDetectionType::KEYBOARD_LOCK_REQUESTED:
+    case ClientSideDetectionType::USER_REPORT:
+      return 1;
+    case ClientSideDetectionType::VIBRATION_API:
+    case ClientSideDetectionType::CLIPBOARD_COPY_API:
+    case ClientSideDetectionType::CREDIT_CARD_FORM:
+    case ClientSideDetectionType::UNFAMILIAR_LOGIN_PAGE:
+      return 2;
+    case ClientSideDetectionType::TRIGGER_MODELS:
+    case ClientSideDetectionType::IMAGE_EMBEDDING_MATCH:
+      return 3;
+    case ClientSideDetectionType::CLIENT_SIDE_DETECTION_TYPE_UNSPECIFIED:
+    case ClientSideDetectionType::POINTER_LOCK_REQUESTED:
+    case ClientSideDetectionType::FULLSCREEN_API:
+    case ClientSideDetectionType::POLICY_ENGINE:
+      NOTREACHED();
+  }
 }
 
 }  // namespace safe_browsing

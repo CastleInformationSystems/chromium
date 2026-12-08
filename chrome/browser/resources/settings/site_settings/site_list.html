@@ -2,12 +2,18 @@
       #addSite {
         margin-inline-start: var(--cr-button-edge-spacing);
       }
+      h3 {
+        font-size: inherit;
+        margin: 0;
+        padding-bottom: 12px;
+        padding-top: 32px;
+      }
     </style>
     <div id="category">
       <div class="cr-row first">
-        <h2 id="listHeader" class="flex secondary" tabIndex="-1">
+        <h3 id="listHeader" class="flex secondary" tabIndex="-1">
           [[categoryHeader]]
-        </h2>
+        </h3>
         <cr-button id="addSite" class="header-aligned-button"
             hidden$="[[!showAddSiteButton_]]" on-click="onAddSiteClick_"
             aria-label$="[[getAddButtonLabel_()]]">
@@ -57,7 +63,8 @@
       </div>
       <div class="list-frame menu-content vertical-list" id="listContainer"
           hidden$="[[!hasSites_(sites.*)]]">
-        <iron-list items="[[getFilteredSites_(searchFilter, sites.*)]]"
+        <iron-list id="list"
+            items="[[getFilteredSites_(searchFilter, sites.*)]]"
             role="grid" aria-labelledby="listHeader"
             aria-describedby="[[categoryHeader]]" preserve-focus risk-selection>
           <template>
@@ -65,7 +72,7 @@
                 on-show-action-menu="onShowActionMenu_"
                 singleton-entry="[[hasOneFilteredSite_(searchFilter, sites.*)]]"
                 section-header="[[categoryHeader]]" tabindex$="[[tabIndex]]"
-                first$="[[!index]]" iron-list-tab-index="[[tabIndex]]"
+                first$="[[!index]]" list-tab-index="[[tabIndex]]"
                 last-focused="{{lastFocused_}}" list-blurred="{{listBlurred_}}"
                 on-show-tooltip="onShowTooltip_" focus-row-index="[[index]]"
                 on-site-list-entry-reset-click="onResetEntry_"

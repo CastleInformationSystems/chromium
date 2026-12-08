@@ -46,6 +46,10 @@
   // The drop data.
   content::DropData _dropData;
 
+  // The (child process ID, token) of the document that started the drag.
+  content::ChildProcessId _renderProcessId;
+  blink::DocumentToken _documentToken;
+
   // The source origin the drop data came from.
   url::Origin _sourceOrigin;
 
@@ -63,14 +67,18 @@
 }
 
 - (instancetype)initWithHost:(remote_cocoa::mojom::WebContentsNSViewHost*)host
-                    dropData:(const content::DropData&)dropData
+             renderProcessId:(content::ChildProcessId)renderProcessId
+               documentToken:(const blink::DocumentToken&)documentToken
                 sourceOrigin:(const url::Origin&)sourceOrigin
+                    dropData:(const content::DropData&)dropData
                 isPrivileged:(BOOL)privileged {
   if ((self = [super init])) {
     _host = host;
     _dropData = dropData;
     _sourceOrigin = sourceOrigin;
     _privileged = privileged;
+    _renderProcessId = renderProcessId;
+    _documentToken = documentToken;
   }
 
   return self;
@@ -96,21 +104,26 @@
   if (_privileged) {
     [writableTypes addObject:ui::kUTTypeChromiumPrivilegedInitiatedDrag];
   }
+  if (_dropData.drag_id.has_value()) {
+    [writableTypes addObject:ui::kUTTypeChromiumDragId];
+  }
 
   // URL (and title).
   if (!_dropData.url_infos.empty()) {
     [writableTypes addObject:NSPasteboardTypeURL];
     [writableTypes addObject:ui::kUTTypeUrlName];
+    // Advertise kUTTypeWebKitWebUrlsWithTitles so Chromium/WebKit receivers can
+    // recover the complete URL/title list via ReadWebURLsWithTitlesPboardType.
+    // NSPasteboardTypeURL exposes only the first URL on the primary item.
+    [writableTypes addObject:ui::kUTTypeWebKitWebUrlsWithTitles];
   }
 
   // File.
   if (!_dropData.file_contents.empty() ||
-      !_dropData.download_metadata.empty()) {
+      _dropData.download_metadata.has_value()) {
     std::string mimeType;
 
-    // TODO(crbug.com/40599578): The |downloadFileName_| and
-    // |downloadURL_| values should be computed by the caller.
-    if (_dropData.download_metadata.empty()) {
+    if (!_dropData.download_metadata.has_value()) {
       std::optional<base::FilePath> suggestedFilename =
           _dropData.GetSafeFilenameForImageFileContents();
       if (suggestedFilename) {
@@ -118,48 +131,52 @@
         net::GetMimeTypeFromFile(_downloadFileName, &mimeType);
       }
     } else {
-      std::u16string mimeType16;
-      base::FilePath filename;
-      if (content::ParseDownloadMetadata(_dropData.download_metadata,
-                                         &mimeType16, &filename,
-                                         &_downloadURL)) {
-        // Generate the file name based on both mime type and proposed file
-        // name.
-        std::string defaultName = content::GetContentClient()->browser()
-                                      ? content::GetContentClient()
-                                            ->browser()
-                                            ->GetDefaultDownloadName()
-                                      : std::string();
-        mimeType = base::UTF16ToUTF8(mimeType16);
-        _downloadFileName =
-            net::GenerateFileName(_downloadURL, std::string(), std::string(),
-                                  filename.value(), mimeType, defaultName);
-      }
+      mimeType = _dropData.download_metadata->mime_type;
+      _downloadURL = _dropData.download_metadata->url;
+
+      // Generate the file name based on both mime type and proposed file
+      // name.
+      std::string defaultName =
+          content::GetContentClient()->browser()
+              ? content::GetContentClient()->browser()->GetDefaultDownloadName()
+              : std::string();
+      _downloadFileName = net::GenerateFileName(
+          _downloadURL, std::string(), std::string(),
+          _dropData.download_metadata->suggested_file_name, mimeType,
+          defaultName);
     }
 
     if (!mimeType.empty()) {
       _fileType = [UTType typeWithMIMEType:base::SysUTF8ToNSString(mimeType)];
 
-      // Promise both the file's contents...
-      if (!_dropData.file_contents.empty()) {
-        [writableTypes addObject:_fileType.identifier];
+      // The website might have provided a bogus MIME type in
+      // `download_metadata`; only proceed if it is valid
+      // (https://crbug.com/579714584).
+      if (_fileType) {
+        // Promise both the file's contents...
+        if (!_dropData.file_contents.empty()) {
+          [writableTypes addObject:_fileType.identifier];
+        }
+
+        // ... and materialization of the file if requested.
+
+        // NB: Why not use `NSFilePromiseProvider`? Its design is fundamentally
+        // broken. It insists on being added to the pasteboard as its own
+        // object, but this code needs to add many, many flavors as one object.
+        // The only way to get it to share a pasteboard item with other flavors
+        // is to play the game of subclassing it, but that would involve a big
+        // rewrite of all of this code. FB11876926
+        //
+        // https://buckleyisms.com/blog/how-to-actually-implement-file-dragging-from-your-app-on-mac/
+
+        [writableTypes addObject:base::apple::CFToNSPtrCast(
+                                     kPasteboardTypeFileURLPromise)];
+        [writableTypes addObject:base::apple::CFToNSPtrCast(
+                                     kPasteboardTypeFilePromiseContent)];
+        if (!_dropData.file_contents_content_disposition.empty()) {
+          [writableTypes addObject:ui::kUTTypeChromiumContentDisposition];
+        }
       }
-
-      // ... and materialization of the file if requested.
-
-      // NB: Why not use `NSFilePromiseProvider`? Its design is fundamentally
-      // broken. It insists on being added to the pasteboard as its own object,
-      // but this code needs to add many, many flavors as one object. The only
-      // way to get it to share a pasteboard item with other flavors is to play
-      // the game of subclassing it, but that would involve a big rewrite of all
-      // of this code. FB11876926
-      //
-      // https://buckleyisms.com/blog/how-to-actually-implement-file-dragging-from-your-app-on-mac/
-
-      [writableTypes
-          addObject:base::apple::CFToNSPtrCast(kPasteboardTypeFileURLPromise)];
-      [writableTypes addObject:base::apple::CFToNSPtrCast(
-                                   kPasteboardTypeFilePromiseContent)];
     }
   }
 
@@ -170,8 +187,9 @@
   // if there is an image flavor, don't put the HTML data on as HTML, but rather
   // put it on as this Chrome-only flavor.
   //
-  // (The only time that Blink fills in the DropData::file_contents is with
-  // an image drop, but the MIME time is tested anyway for paranoia's sake.)
+  // (Blink fills in DropData::file_contents for image drags from the page
+  // and for JS-constructed File objects. The MIME type is tested to avoid
+  // sending non-image data through the image-specific HTML pasteboard type.)
   bool hasImageData = !_dropData.file_contents.empty() && _fileType &&
                       [_fileType conformsToType:UTTypeImage];
   if (hasHTMLData) {
@@ -231,10 +249,35 @@
     return base::SysUTF16ToNSString(_dropData.url_infos.front().title);
   }
 
+  // Return the legacy WebKit property-list format expected by
+  // ReadWebURLsWithTitlesPboardType:
+  //
+  // @[ @[ url0, url1, ... ],
+  //    @[ title0, title1, ... ] ]
+  //
+  // Keep this property-list format compatible with WebKit for interoperability.
+  if ([type isEqualToString:ui::kUTTypeWebKitWebUrlsWithTitles]) {
+    DCHECK(!_dropData.url_infos.empty());
+    NSMutableArray<NSString*>* urls =
+        [NSMutableArray arrayWithCapacity:_dropData.url_infos.size()];
+    NSMutableArray<NSString*>* titles =
+        [NSMutableArray arrayWithCapacity:_dropData.url_infos.size()];
+    for (const auto& url_info : _dropData.url_infos) {
+      [urls addObject:base::SysUTF8ToNSString(url_info.url.spec())];
+      [titles addObject:base::SysUTF16ToNSString(url_info.title)];
+    }
+    return @[ urls, titles ];
+  }
+
+  // Content-Disposition (carries the original filename for file contents).
+  if ([type isEqualToString:ui::kUTTypeChromiumContentDisposition]) {
+    return base::SysUTF8ToNSString(_dropData.file_contents_content_disposition);
+  }
+
   // File contents.
   if ([type isEqualToString:_fileType.identifier]) {
     return [NSData dataWithBytes:_dropData.file_contents.data()
-                          length:_dropData.file_contents.length()];
+                          length:_dropData.file_contents.size()];
   }
 
   // File instantiation promise.
@@ -264,8 +307,8 @@
     base::FilePath filePath =
         base::apple::NSURLToFilePath([NSURL URLWithString:dropDestination]);
     filePath = filePath.Append(_downloadFileName);
-    _host->DragPromisedFileTo(filePath, _dropData, _downloadURL, _sourceOrigin,
-                              &filePath);
+    _host->DragPromisedFileTo(_renderProcessId, _documentToken, filePath,
+                              _dropData, &filePath);
 
     // The process of writing the file may have altered the value of
     // `filePath` if, say, an existing file at the drop site already had that
@@ -291,6 +334,11 @@
     return _sourceOrigin.opaque()
                ? [NSString string]
                : base::SysUTF8ToNSString(_sourceOrigin.Serialize());
+  }
+
+  if ([type isEqualToString:ui::kUTTypeChromiumDragId]) {
+    CHECK(_dropData.drag_id.has_value());
+    return base::SysUTF8ToNSString(_dropData.drag_id->ToString());
   }
 
   // Flavors used to tag.

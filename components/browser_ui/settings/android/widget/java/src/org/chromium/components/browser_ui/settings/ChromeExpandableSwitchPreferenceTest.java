@@ -8,7 +8,10 @@ import static androidx.test.espresso.Espresso.onView;
 import static androidx.test.espresso.action.ViewActions.click;
 import static androidx.test.espresso.assertion.ViewAssertions.matches;
 import static androidx.test.espresso.matcher.ViewMatchers.isChecked;
+import static androidx.test.espresso.matcher.ViewMatchers.isClickable;
 import static androidx.test.espresso.matcher.ViewMatchers.isDisplayed;
+import static androidx.test.espresso.matcher.ViewMatchers.isDisplayingAtLeast;
+import static androidx.test.espresso.matcher.ViewMatchers.isFocusable;
 import static androidx.test.espresso.matcher.ViewMatchers.withId;
 import static androidx.test.espresso.matcher.ViewMatchers.withText;
 
@@ -16,11 +19,18 @@ import static org.hamcrest.Matchers.allOf;
 import static org.hamcrest.Matchers.not;
 
 import android.app.Activity;
+import android.view.View;
 import android.view.ViewStub;
 
+import androidx.core.view.ViewCompat;
+import androidx.core.view.accessibility.AccessibilityNodeInfoCompat;
+import androidx.core.view.accessibility.AccessibilityNodeInfoCompat.AccessibilityActionCompat;
 import androidx.preference.PreferenceFragmentCompat;
+import androidx.test.espresso.UiController;
+import androidx.test.espresso.ViewAction;
 import androidx.test.filters.LargeTest;
 
+import org.hamcrest.Matcher;
 import org.junit.Assert;
 import org.junit.Before;
 import org.junit.Rule;
@@ -30,7 +40,6 @@ import org.junit.runner.RunWith;
 import org.chromium.base.ThreadUtils;
 import org.chromium.base.test.BaseJUnit4ClassRunner;
 import org.chromium.base.test.util.Batch;
-import org.chromium.components.browser_ui.settings.test.R;
 
 /**
  * Tests for {@link ChromeExpandableSwitchPreference}. This class verifies the behavior of the
@@ -157,6 +166,11 @@ public class ChromeExpandableSwitchPreferenceTest {
         // Verify that the preference is expanded.
         onView(withId(R.id.expandable_switch_expanded_area)).check(matches(isDisplayed()));
 
+        // Verify that the expanded area container is not focusable or clickable for accessibility.
+        onView(withId(R.id.expandable_switch_expanded_area))
+                .check(matches(not(isClickable())))
+                .check(matches(not(isFocusable())));
+
         // Click on the expanded area.
         onView(withId(R.id.expandable_switch_expanded_area)).perform(click());
 
@@ -173,7 +187,27 @@ public class ChromeExpandableSwitchPreferenceTest {
         onView(withId(android.R.id.switch_widget)).check(matches(not(isChecked())));
 
         // Click the switch.
-        onView(withId(android.R.id.switch_widget)).perform(click());
+        // We use a custom action instead of standard click() because Espresso's
+        // simulated touch events can sometimes be swallowed by MaterialSwitch's
+        // internal drag handling if the injected coordinates don't hit the thumb exactly.
+        onView(withId(android.R.id.switch_widget))
+                .perform(
+                        new ViewAction() {
+                            @Override
+                            public Matcher<View> getConstraints() {
+                                return isDisplayed();
+                            }
+
+                            @Override
+                            public String getDescription() {
+                                return "perform click directly";
+                            }
+
+                            @Override
+                            public void perform(UiController uiController, View view) {
+                                view.performClick();
+                            }
+                        });
 
         // Verify checked state.
         Assert.assertTrue(mPreference.isChecked());
@@ -184,8 +218,26 @@ public class ChromeExpandableSwitchPreferenceTest {
         onView(withId(R.id.expandable_switch_expanded_area_stub))
                 .check(matches(not(isDisplayed())));
 
-        // Click the row (not the switch).
-        onView(withText(TITLE)).perform(click());
+        // Expand programmatically using a ViewAction to ensure Espresso synchronizes
+        // properly with the UI thread before proceeding to the assertions.
+        onView(withId(android.R.id.switch_widget))
+                .perform(
+                        new ViewAction() {
+                            @Override
+                            public Matcher<View> getConstraints() {
+                                return isDisplayingAtLeast(90);
+                            }
+
+                            @Override
+                            public String getDescription() {
+                                return "expand preference programmatically";
+                            }
+
+                            @Override
+                            public void perform(UiController uiController, View view) {
+                                mPreference.setExpanded(true);
+                            }
+                        });
 
         // Verify it IS expanded.
         onView(withId(R.id.expandable_switch_expand_icon)).check(matches(isChecked()));
@@ -193,5 +245,48 @@ public class ChromeExpandableSwitchPreferenceTest {
 
         // Switch should still be checked.
         onView(withId(android.R.id.switch_widget)).check(matches(isChecked()));
+    }
+
+    @Test
+    @LargeTest
+    public void testSwitchAccessibilityLabel() {
+        // Verify that the switch widget has the correct contentDescription.
+        onView(withId(android.R.id.switch_widget))
+                .check(
+                        (view, noViewFoundException) -> {
+                            if (noViewFoundException != null) {
+                                throw noViewFoundException;
+                            }
+                            CharSequence contentDescription = view.getContentDescription();
+                            Assert.assertNotNull(
+                                    "Content description should not be null", contentDescription);
+                            Assert.assertEquals(TITLE, contentDescription.toString());
+                        });
+    }
+
+    @Test
+    @LargeTest
+    public void testExpandedAreaAccessibility() {
+        // Expand programmatically.
+        ThreadUtils.runOnUiThreadBlocking(() -> mPreference.setExpanded(true));
+
+        // Check accessibility node info of expanded area.
+        onView(withId(R.id.expandable_switch_expanded_area))
+                .check(
+                        (view, noViewFoundException) -> {
+                            if (noViewFoundException != null) {
+                                throw noViewFoundException;
+                            }
+                            AccessibilityNodeInfoCompat info = AccessibilityNodeInfoCompat.obtain();
+                            ViewCompat.onInitializeAccessibilityNodeInfo(view, info);
+                            Assert.assertFalse(
+                                    "Expanded area should not be reported as clickable to"
+                                            + " accessibility",
+                                    info.isClickable());
+                            Assert.assertFalse(
+                                    "Expanded area should not have click action in accessibility",
+                                    info.getActionList()
+                                            .contains(AccessibilityActionCompat.ACTION_CLICK));
+                        });
     }
 }

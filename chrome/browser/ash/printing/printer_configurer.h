@@ -9,8 +9,9 @@
 #include <string>
 
 #include "base/functional/callback_forward.h"
-#include "base/memory/scoped_refptr.h"
 #include "url/gurl.h"
+
+class ApplicationLocaleStorage;
 
 namespace chromeos {
 class PpdProvider;
@@ -23,6 +24,7 @@ class DlcserviceClient;
 
 // These values are written to logs.  New enum values can be added, but existing
 // enums must never be renumbered or deleted and reused.
+// LINT.IfChange(PrinterSetupResult)
 enum class PrinterSetupResult {
   kFatalError = 0,                // Setup failed in an unrecognized way
   kSuccess = 1,                   // Printer set up successfully
@@ -48,8 +50,7 @@ enum class PrinterSetupResult {
   kManualSetupRequired = 17,    // Printer requires manual setup
   // Space left for additional errors
 
-  // Specific DBus errors. This must stay in sync with the DBusLibraryError
-  // enum and PrinterSetupResultFromDbusErrorCode().
+  // Specific DBus errors.
   kDbusNoReply = 64,  // Deprecated
   kDbusTimeout = 65,  // Generic timeout error (c.f. dbus-protocol.h)
 
@@ -61,6 +62,10 @@ enum class PrinterSetupResult {
 
   kMaxValue = kDebugdDbusNoReply  // Maximum value for histograms
 };
+// LINT.ThenChange(
+//   //chrome/browser/resources/ash/settings/os_printing_page/cups_printers_browser_proxy.ts:PrinterSetupResult,
+//   //tools/metrics/histograms/metadata/printing/enums.xml:PrinterSetupResult
+// )
 
 // These values are written to logs.  New enum values can be added, but existing
 // enums must never be renumbered or deleted and reused.
@@ -78,8 +83,11 @@ using PrinterSetupCallback = base::OnceCallback<void(PrinterSetupResult)>;
 // Class must be constructed and used on the UI thread.
 class PrinterConfigurer {
  public:
+  // 'application_locale_storage' and 'ppd_provider' must be non-null and must
+  // outlive the returned object.
   static std::unique_ptr<PrinterConfigurer> Create(
-      scoped_refptr<chromeos::PpdProvider> ppd_provider,
+      const ApplicationLocaleStorage* application_locale_storage,
+      chromeos::PpdProvider* ppd_provider,
       DlcserviceClient* dlc_service_client);
 
   PrinterConfigurer(const PrinterConfigurer&) = delete;
@@ -98,6 +106,10 @@ class PrinterConfigurer {
   // the CUPS daemon, which is the source of strange bugs and flaky tests.
   virtual void SetUpPrinterInCups(const chromeos::Printer& printer,
                                   PrinterSetupCallback callback) = 0;
+
+  // Return the PPD file basename that was used during the last
+  // call to SetUpPrinterInCups(), or an empty string if not available.
+  virtual std::string GetLastPpdBasename() const = 0;
 
   // Return an opaque fingerprint of the fields used to set up a printer with
   // CUPS.  The idea here is that if this fingerprint changes for a printer, we

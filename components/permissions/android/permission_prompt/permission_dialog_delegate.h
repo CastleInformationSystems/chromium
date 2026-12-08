@@ -51,6 +51,8 @@ class PermissionDialogJavaDelegate {
 
   virtual void NotifyPermissionAllowed();
 
+  void ClearNativePtr();
+
  private:
   base::android::ScopedJavaGlobalRef<jobject> j_delegate_;
   raw_ptr<PermissionPromptAndroid, DanglingUntriaged> permission_prompt_;
@@ -114,11 +116,11 @@ class PermissionDialogDelegate : public content::WebContentsObserver {
 
   int32_t GetInitialGeolocationAccuracySelection(JNIEnv* env) const;
 
+  int GetGeolocationPromptType(JNIEnv* env) const;
+
  private:
   // On navigation or page destruction, hide the dialog.
   void DismissDialog();
-
-  void DestroyJavaDelegate() { java_delegate_.reset(); }
 
   // WebContentsObserver:
   void PrimaryPageChanged(content::Page&) override;

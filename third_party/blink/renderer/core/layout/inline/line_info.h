@@ -55,6 +55,11 @@ class CORE_EXPORT LineInfo {
   bool IsFirstFormattedLine() const { return is_first_formatted_line_; }
   void SetIsFirstFormattedLine(bool value) { is_first_formatted_line_ = value; }
 
+  // True if this line is the first line in the IFC, or next of a forced
+  // line break.
+  bool IsStartOfParagraph() const { return is_start_of_paragraph_; }
+  void SetIsStartOfParagraph(bool value) { is_start_of_paragraph_ = value; }
+
   // Use ::first-line style if true.
   // https://drafts.csswg.org/css-pseudo/#selectordef-first-line
   // This is false for the "first formatted line" if '::first-line' rule is not
@@ -165,12 +170,6 @@ class CORE_EXPORT LineInfo {
   // without clamping.
   LayoutUnit ComputeWidth() const;
 
-#if DCHECK_IS_ON()
-  // Returns width in float. This function is used for avoiding |LayoutUnit|
-  // saturated addition of items in line.
-  float ComputeWidthInFloat() const;
-#endif
-
   bool HasTrailingSpaces() const { return has_trailing_spaces_; }
   void SetHasTrailingSpaces() { has_trailing_spaces_ = true; }
 
@@ -241,14 +240,9 @@ class CORE_EXPORT LineInfo {
     block_in_inline_layout_result_ = std::move(layout_result);
   }
 
-  // |MayHaveTextCombineOrRubyItem()| is a flag for special text handling
-  // during "text-align:justify".
-  bool MayHaveTextCombineOrRubyItem() const {
-    return may_have_text_combine_or_ruby_item_;
-  }
-  void SetHaveTextCombineOrRubyItem() {
-    may_have_text_combine_or_ruby_item_ = true;
-  }
+  // True if this line has unsuccessful block-in-inline children that need to
+  // propagate the results.
+  bool HasUnsuccessfulBlockInInline() const;
 
   // True if the line might contain ruby overhang. It affects min-max
   // computation.
@@ -337,6 +331,7 @@ class CORE_EXPORT LineInfo {
   TextDirection base_direction_ = TextDirection::kLtr;
 
   bool is_first_formatted_line_ = false;
+  bool is_start_of_paragraph_ = false;
   bool use_first_line_style_ = false;
   bool is_last_line_ = false;
   bool has_forced_break_ = false;
@@ -348,14 +343,6 @@ class CORE_EXPORT LineInfo {
   bool needs_accurate_end_position_ = false;
   bool is_ruby_base_ = false;
   bool is_ruby_text_ = false;
-  // Even if text combine item causes line break, this variable is not reset.
-  // This variable is used to add spacing before/after text combine items if
-  // "text-align: justify".
-  // Also, the variable is used to represent existence of <ruby>, which needs
-  // special handling for "text-align: justify".
-  // Note: To avoid scanning |InlineItemResults|, this variable is true
-  // when |InlineItemResult| to |results_|.
-  bool may_have_text_combine_or_ruby_item_ = false;
   // True if the last processed line might contain ruby overhang.
   bool may_have_ruby_overhang_ = false;
   bool allow_hang_for_alignment_ = false;

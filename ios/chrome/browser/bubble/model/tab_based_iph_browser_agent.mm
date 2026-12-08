@@ -9,6 +9,7 @@
 #import "components/bookmarks/browser/bookmark_model.h"
 #import "components/bookmarks/browser/bookmark_node.h"
 #import "components/feature_engagement/public/event_constants.h"
+#import "components/feature_engagement/public/feature_constants.h"
 #import "components/feature_engagement/public/tracker.h"
 #import "components/reading_list/core/reading_list_entry.h"
 #import "components/reading_list/core/reading_list_model.h"
@@ -17,8 +18,10 @@
 #import "ios/chrome/browser/browser_view/model/browser_view_visibility_notifier_browser_agent.h"
 #import "ios/chrome/browser/feature_engagement/model/tracker_factory.h"
 #import "ios/chrome/browser/reading_list/model/reading_list_model_factory.h"
+#import "ios/chrome/browser/send_tab_to_self/model/send_tab_to_self_util.h"
 #import "ios/chrome/browser/shared/model/browser/browser.h"
 #import "ios/chrome/browser/shared/model/url/chrome_url_constants.h"
+#import "ios/chrome/browser/shared/model/url/url_util.h"
 #import "ios/chrome/browser/shared/model/web_state_list/active_web_state_observation_forwarder.h"
 #import "ios/chrome/browser/shared/public/commands/command_dispatcher.h"
 #import "ios/chrome/browser/shared/public/commands/help_commands.h"
@@ -49,6 +52,7 @@ TabBasedIPHBrowserAgent::TabBasedIPHBrowserAgent(Browser* browser)
     bookmark_model_observation_.Observe(bookmark_model_.get());
     reading_list_model_observation_.Observe(reading_list_model_.get());
   }
+  web_state_list_observation_.Observe(web_state_list_.get());
   url_loading_notifier_->AddObserver(this);
   // As the CallbackListSubscription is stored in a member variable, it will
   // be destroyed (and cancel the callback) before the object is deallocated
@@ -133,6 +137,8 @@ void TabBasedIPHBrowserAgent::BrowserDestroyed(Browser* browser) {
     StopObservingReadingListModel();
   }
 
+  web_state_list_observation_.Reset();
+
   web_state_list_ = nil;
   url_loading_notifier_ = nil;
   command_dispatcher_ = nil;
@@ -178,6 +184,21 @@ void TabBasedIPHBrowserAgent::ReadingListDidAddEntry(
 
 #pragma mark - UrlLoadingObserver
 
+void TabBasedIPHBrowserAgent::TabDidPrerenderUrl(
+    const GURL& url,
+    ui::PageTransition transition_type,
+    base::WeakPtr<web::WebState> web_state) {
+  ResetFeatureStatesAndRemoveIPHViews();
+  // Prerendered `WebState`s load while detached from `WebStateList` and are
+  // swapped in on omnibox navigation without firing new `WebStateObserver`
+  // callbacks if the load already completed, so observe `TabDidPrerenderUrl` in
+  // addition to `TabDidLoadUrl`.
+  if ((transition_type & ui::PAGE_TRANSITION_FROM_ADDRESS_BAR) &&
+      !IsUrlNtp(url)) {
+    loaded_from_omnibox_ = true;
+  }
+}
+
 void TabBasedIPHBrowserAgent::TabDidLoadUrl(
     const GURL& url,
     ui::PageTransition transition_type,
@@ -189,7 +210,25 @@ void TabBasedIPHBrowserAgent::TabDidLoadUrl(
         transition_type & ui::PAGE_TRANSITION_FROM_ADDRESS_BAR &&
         url != kChromeUINewTabURL) {
       NotifyMultiGestureRefreshEvent();
+    } else if ((transition_type & ui::PAGE_TRANSITION_FROM_ADDRESS_BAR) &&
+               !IsUrlNtp(url)) {
+      loaded_from_omnibox_ = true;
     }
+  }
+}
+
+#pragma mark - WebStateListObserver
+
+void TabBasedIPHBrowserAgent::WebStateListDidChange(
+    WebStateList* web_state_list,
+    const WebStateListChange& change,
+    const WebStateListStatus& status) {
+  // Require `old_active_web_state` to skip initial startup tab activation.
+  // Skip `kReplace`: prerender swap calls `WasShown()` before popups dismiss.
+  if (status.active_web_state_change() && status.old_active_web_state &&
+      status.new_active_web_state &&
+      change.type() != WebStateListChange::Type::kReplace) {
+    should_attempt_send_tab_to_self_iph_ = true;
   }
 }
 
@@ -198,6 +237,10 @@ void TabBasedIPHBrowserAgent::TabDidLoadUrl(
 void TabBasedIPHBrowserAgent::DidStartNavigation(
     web::WebState* web_state,
     web::NavigationContext* navigation_context) {
+  // Save the prior URL so `DidFinishNavigation()` can detect URL changes.
+  if (!navigation_context->IsSameDocument()) {
+    url_before_navigation_ = web_state->GetLastCommittedURL();
+  }
   if (navigation_context->IsSameDocument() &&
       !navigation_context->HasUserGesture()) {
     return;
@@ -228,6 +271,15 @@ void TabBasedIPHBrowserAgent::DidFinishNavigation(
     engagement_tracker_->NotifyEvent(
         feature_engagement::events::kIOSSwipeBackForwardUsed);
   }
+  // Trigger on user-driven cross-document navigations to a new URL, excluding
+  // reloads, session restore loads, and ungestured renderer redirects.
+  if (navigation_context->HasCommitted() &&
+      !navigation_context->IsSameDocument() &&
+      navigation_context->GetUrl() != url_before_navigation_ &&
+      navigation_context->HasUserGesture()) {
+    should_attempt_send_tab_to_self_iph_ = true;
+    AttemptSendTabToSelfIPH();
+  }
 }
 
 void TabBasedIPHBrowserAgent::DidStopLoading(web::WebState* web_state) {
@@ -239,6 +291,7 @@ void TabBasedIPHBrowserAgent::DidStopLoading(web::WebState* web_state) {
   if (web_state->GetLoadingProgress() < 1) {
     multi_gesture_refresh_ = false;
     tapped_adjacent_tab_ = false;
+    loaded_from_omnibox_ = false;
   }
   // If the user taps the back/forward button when the current page is still
   // loading, it is expected that `DidStopLoading` would be called with
@@ -265,7 +318,13 @@ void TabBasedIPHBrowserAgent::PageLoaded(
     [HelpHandler()
         presentInProductHelpWithType:InProductHelpType::kToolbarSwipe];
     tapped_adjacent_tab_ = false;
+  } else {
+    AttemptBottomOmniboxIPH();
   }
+}
+
+void TabBasedIPHBrowserAgent::WasShown(web::WebState* web_state) {
+  AttemptSendTabToSelfIPH();
 }
 
 void TabBasedIPHBrowserAgent::WasHidden(web::WebState* web_state) {
@@ -303,6 +362,7 @@ void TabBasedIPHBrowserAgent::ResetFeatureStatesAndRemoveIPHViews() {
   multi_gesture_refresh_ = false;
   back_forward_button_tapped_ = false;
   tapped_adjacent_tab_ = false;
+  loaded_from_omnibox_ = false;
   // Invocation of this method is usually caused by manually triggered changes
   // to the web state, which is a result of the user tapping the location bar or
   // toolbar, both outside of the gestural IPH.
@@ -317,13 +377,49 @@ id<PopupMenuCommands> TabBasedIPHBrowserAgent::PopupMenuHandler() {
   return HandlerForProtocol(command_dispatcher_, PopupMenuCommands);
 }
 
+void TabBasedIPHBrowserAgent::AttemptSendTabToSelfIPH() {
+  // Defer while covered so the attempt retries when the BVC becomes visible.
+  if (!should_attempt_send_tab_to_self_iph_ || is_bvc_covered_) {
+    return;
+  }
+  web::WebState* current_web_state = web_state_list_->GetActiveWebState();
+  if (!current_web_state) {
+    return;
+  }
+
+  should_attempt_send_tab_to_self_iph_ = false;
+  // Check `WouldTriggerHelpUI()` first to skip eligibility and layout work.
+  if (engagement_tracker_->WouldTriggerHelpUI(
+          feature_engagement::kIPHSendTabToSelfOmnibox) &&
+      send_tab_to_self::IsOmniboxIPHEligible(current_web_state,
+                                             browser_->GetProfile())) {
+    [HelpHandler()
+        presentInProductHelpWithType:InProductHelpType::kSendTabToSelfOmnibox];
+  }
+}
+
+void TabBasedIPHBrowserAgent::AttemptBottomOmniboxIPH() {
+  if (!loaded_from_omnibox_ || is_bvc_covered_) {
+    return;
+  }
+  loaded_from_omnibox_ = false;
+  web::WebState* current_web_state = web_state_list_->GetActiveWebState();
+  if (current_web_state && !IsUrlNtp(current_web_state->GetVisibleURL())) {
+    [HelpHandler()
+        presentInProductHelpWithType:InProductHelpType::kBottomOmnibox];
+  }
+}
+
 void TabBasedIPHBrowserAgent::BrowserViewVisibilityStateDidChange(
     BrowserViewVisibilityState current_state,
     BrowserViewVisibilityState previous_state) {
   is_bvc_covered_ = current_state != BrowserViewVisibilityState::kVisible;
   if (current_state == BrowserViewVisibilityState::kVisible) {
     web::WebState* current_web_state = web_state_list_->GetActiveWebState();
-    if (current_web_state && !current_web_state->IsLoading()) {
+    if (!current_web_state) {
+      return;
+    }
+    if (!current_web_state->IsLoading()) {
       if (multi_gesture_refresh_) {
         [HelpHandler()
             presentInProductHelpWithType:InProductHelpType::kPullToRefresh];
@@ -332,8 +428,11 @@ void TabBasedIPHBrowserAgent::BrowserViewVisibilityStateDidChange(
         [HelpHandler()
             presentInProductHelpWithType:InProductHelpType::kToolbarSwipe];
         tapped_adjacent_tab_ = false;
+      } else {
+        AttemptBottomOmniboxIPH();
       }
     }
+    AttemptSendTabToSelfIPH();
   } else if (previous_state == BrowserViewVisibilityState::kVisible) {
     ResetFeatureStatesAndRemoveIPHViews();
   }

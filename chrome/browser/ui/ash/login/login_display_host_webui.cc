@@ -5,12 +5,14 @@
 #include "chrome/browser/ui/ash/login/login_display_host_webui.h"
 
 #include <memory>
+#include <optional>
 #include <utility>
 #include <vector>
 
 #include "ash/accessibility/ui/focus_ring_controller.h"
 #include "ash/booting/booting_animation_controller.h"
 #include "ash/constants/ash_features.h"
+#include "ash/constants/ash_login_pref_names.h"
 #include "ash/constants/ash_pref_names.h"
 #include "ash/constants/ash_switches.h"
 #include "ash/public/cpp/locale_update_controller.h"
@@ -25,6 +27,7 @@
 #include "base/check_is_test.h"
 #include "base/command_line.h"
 #include "base/functional/bind.h"
+#include "base/i18n/language_tag.h"
 #include "base/location.h"
 #include "base/logging.h"
 #include "base/memory/raw_ptr.h"
@@ -40,11 +43,9 @@
 #include "chrome/browser/ash/app_mode/kiosk_app_types.h"
 #include "chrome/browser/ash/base/locale_util.h"
 #include "chrome/browser/ash/boot_times_recorder/boot_times_recorder.h"
-#include "chrome/browser/ash/browser_delegate/browser_controller.h"
 #include "chrome/browser/ash/first_run/first_run.h"
 #include "chrome/browser/ash/login/existing_user_controller.h"
 #include "chrome/browser/ash/login/helper.h"
-#include "chrome/browser/ash/login/login_pref_names.h"
 #include "chrome/browser/ash/login/login_wizard.h"
 #include "chrome/browser/ash/login/oobe_screen.h"
 #include "chrome/browser/ash/login/startup_utils.h"
@@ -57,10 +58,8 @@
 #include "chrome/browser/ash/system/device_disabling_manager.h"
 #include "chrome/browser/ash/system/input_device_settings.h"
 #include "chrome/browser/ash/system/timezone_resolver_manager.h"
-#include "chrome/browser/ash/system/timezone_util.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/browser_process_platform_part.h"
-#include "chrome/browser/global_features.h"
 #include "chrome/browser/profiles/profile_manager.h"
 #include "chrome/browser/ui/ash/keyboard/chrome_keyboard_controller_client.h"
 #include "chrome/browser/ui/ash/login/input_events_blocker.h"
@@ -70,7 +69,6 @@
 #include "chrome/browser/ui/ash/system/system_tray_client_impl.h"
 #include "chrome/browser/ui/ash/wallpaper/wallpaper_controller_client_impl.h"
 #include "chrome/browser/ui/webui/ash/login/app_launch_splash_screen_handler.h"
-#include "chrome/browser/ui/webui/ash/login/arc_vm_data_migration_screen_handler.h"
 #include "chrome/browser/ui/webui/ash/login/core_oobe_handler.h"
 #include "chrome/browser/ui/webui/ash/login/device_disabled_screen_handler.h"
 #include "chrome/browser/ui/webui/ash/login/gaia_screen_handler.h"
@@ -78,11 +76,8 @@
 #include "chrome/browser/ui/webui/ash/login/oobe_ui.h"
 #include "chrome/browser/ui/webui/ash/login/os_install_screen_handler.h"
 #include "chrome/browser/ui/webui/ash/login/welcome_screen_handler.h"
-#include "chrome/common/chrome_constants.h"
-#include "chrome/common/chrome_switches.h"
-#include "chrome/common/pref_names.h"
-#include "chromeos/ash/components/audio/public/cpp/sounds/sounds_manager.h"
 #include "chromeos/ash/components/audio/sounds.h"
+#include "chromeos/ash/components/browser_delegate/browser_controller.h"
 #include "chromeos/ash/components/dbus/session_manager/session_manager_client.h"
 #include "chromeos/ash/components/install_attributes/install_attributes.h"
 #include "chromeos/ash/components/language_preferences/language_preferences.h"
@@ -93,6 +88,7 @@
 #include "chromeos/ash/components/settings/cros_settings_provider.h"
 #include "chromeos/ash/components/settings/timezone_settings.h"
 #include "chromeos/ash/components/timezone/timezone_resolver.h"
+#include "chromeos/ash/components/timezone/timezone_util.h"
 #include "chromeos/ash/grit/ash_resources.h"
 #include "components/account_id/account_id.h"
 #include "components/keep_alive_registry/keep_alive_registry.h"
@@ -105,13 +101,15 @@
 #include "components/user_manager/user_manager.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_ui.h"
+#include "services/audio/public/cpp/sounds/global_sounds_manager.h"
+#include "services/audio/public/cpp/sounds/sounds_manager.h"
+#include "services/network/public/cpp/shared_url_loader_factory.h"
 #include "third_party/perfetto/include/perfetto/tracing/track.h"
 #include "ui/aura/window.h"
 #include "ui/base/ime/ash/extension_ime_util.h"
 #include "ui/base/ime/ash/input_method_manager.h"
 #include "ui/base/ime/ash/input_method_util.h"
 #include "ui/base/mojom/window_show_state.mojom.h"
-#include "ui/base/resource/resource_bundle.h"
 #include "ui/compositor/layer.h"
 #include "ui/compositor/layer_animation_observer.h"
 #include "ui/compositor/scoped_layer_animation_settings.h"
@@ -184,21 +182,23 @@ bool HasManagedDeviceSettings() {
 
 // Even if oobe is complete we may still want to show it, for example, if there
 // are no users registered then the user may want to enterprise enroll.
-bool IsOobeComplete() {
+bool IsOobeComplete(const PrefService& local_state) {
   // Oobe is completed and we have a user or we are enterprise enrolled.
-  return StartupUtils::IsOobeCompleted() &&
+  return StartupUtils::IsOobeCompleted(local_state) &&
          ((!user_manager::UserManager::Get()->GetPersistedUsers().empty() &&
            !HasManagedDeviceSettings()) ||
           ash::InstallAttributes::Get()->IsEnterpriseManaged());
 }
 
 // Returns true if signin (not oobe) should be displayed.
-bool ShouldShowSigninScreen(OobeScreenId first_screen) {
-  return (first_screen == ash::OOBE_SCREEN_UNKNOWN && IsOobeComplete());
+bool ShouldShowSigninScreen(const PrefService& local_state,
+                            OobeScreenId first_screen) {
+  return (first_screen == ash::OOBE_SCREEN_UNKNOWN &&
+          IsOobeComplete(local_state));
 }
 
 void MaybeShowDeviceDisabledScreen() {
-  DCHECK(LoginDisplayHost::default_host());
+  CHECK(LoginDisplayHost::default_host(), base::NotFatalUntil::M162);
   if (!g_browser_process->platform_part()->device_disabling_manager()) {
     // Device disabled check will be done in the DeviceDisablingManager.
     return;
@@ -243,34 +243,29 @@ void MaybeShutdownLoginDisplayHostWebUI() {
   }
 }
 
-// Safely check if the UserContext is stored in the WizardContext;
-bool ShouldPreserveUserContext() {
-  if (!features::IsOobeAddUserDuringEnrollmentEnabled() ||
-      !LoginDisplayHost::default_host()) {
-    return false;
-  }
-  WizardContext* wizard_context =
-      LoginDisplayHost::default_host()->GetWizardContext();
-  if (!wizard_context || !wizard_context->timebound_user_context_holder) {
-    return false;
-  }
-  return true;
-}
-
 // ShowLoginWizard is split into two parts. This function is sometimes called
 // from TriggerShowLoginWizardFinish() directly, and sometimes from
 // OnLanguageSwitchedCallback() (if locale was updated).
+// `local_state`, `metrics_service`, `application_locale_storage`,
+// `browser_policy_connector_ash`, `device_restriction_schedule_controller`,
+// `multi_user_sign_in_policy_controller` and `system_clock` must be non-null
+// and must outlive the LoginDisplayHost created here.
+// `shared_url_loader_factory` and `component_manager_ash` must be non-null.
 void ShowLoginWizardFinish(
+    PrefService* local_state,
+    ::metrics::MetricsService* metrics_service,
+    ApplicationLocaleStorage* application_locale_storage,
+    scoped_refptr<network::SharedURLLoaderFactory> shared_url_loader_factory,
+    policy::BrowserPolicyConnectorAsh* browser_policy_connector_ash,
+    scoped_refptr<component_updater::ComponentManagerAsh> component_manager_ash,
+    policy::DeviceRestrictionScheduleController*
+        device_restriction_schedule_controller,
+    const user_manager::MultiUserSignInPolicyController*
+        multi_user_sign_in_policy_controller,
+    system::SystemClock* system_clock,
     OobeScreenId first_screen,
     const StartupCustomizationDocument* startup_manifest) {
   TRACE_EVENT0("chromeos", "ShowLoginWizard::ShowLoginWizardFinish");
-
-  // TODO(crbug.com/403154552): Avoid g_browser_process.
-  PrefService* local_state = g_browser_process->local_state();
-  ApplicationLocaleStorage* application_locale_storage =
-      g_browser_process->GetFeatures()->application_locale_storage();
-  policy::BrowserPolicyConnectorAsh* browser_policy_connector_ash =
-      g_browser_process->platform_part()->browser_policy_connector_ash();
 
   // `ShowLoginWizardFinish` can be called as a result of
   // `OnLanguageSwitchedCallback` and it can happen that the browser started to
@@ -280,15 +275,7 @@ void ShowLoginWizardFinish(
     return;
   }
 
-  std::unique_ptr<TimeboundUserContextHolder> user_context;
-  if (ShouldShowSigninScreen(first_screen)) {
-    if (ShouldPreserveUserContext()) {
-      // Move the user context to the local variable before it's destroyed.
-      WizardContext* wizard_context =
-          LoginDisplayHost::default_host()->GetWizardContext();
-      CHECK(wizard_context);
-      user_context = std::move(wizard_context->timebound_user_context_holder);
-    }
+  if (ShouldShowSigninScreen(CHECK_DEREF(local_state), first_screen)) {
     // Shutdown WebUI host to replace with the Mojo one.
     MaybeShutdownLoginDisplayHostWebUI();
   }
@@ -302,38 +289,32 @@ void ShowLoginWizardFinish(
   if (LoginDisplayHost::default_host()) {
     // Tests may have already allocated an instance for us to use.
     display_host = LoginDisplayHost::default_host();
-  } else if (ShouldShowSigninScreen(first_screen)) {
+  } else if (ShouldShowSigninScreen(CHECK_DEREF(local_state), first_screen)) {
     display_host = new LoginDisplayHostMojo(
-        local_state, application_locale_storage, browser_policy_connector_ash,
+        local_state, metrics_service, application_locale_storage,
+        std::move(shared_url_loader_factory), browser_policy_connector_ash,
+        std::move(component_manager_ash),
+        device_restriction_schedule_controller,
+        multi_user_sign_in_policy_controller, system_clock,
         DisplayedScreen::SIGN_IN_SCREEN,
         /*update_geolocation_usage_allowed=*/true);
-  } else if (first_screen == ArcVmDataMigrationScreenView::kScreenId) {
-    display_host = new LoginDisplayHostMojo(
-        local_state, application_locale_storage, browser_policy_connector_ash,
-        DisplayedScreen::SIGN_IN_SCREEN,
-        /*update_geolocation_usage_allowed=*/true);
-    DCHECK(session_manager::SessionManager::Get());
-    session_manager::SessionManager::Get()->NotifyLoginOrLockScreenVisible();
   } else {
     display_host = new LoginDisplayHostWebUI(
-        local_state, application_locale_storage, browser_policy_connector_ash);
-  }
-
-  if (features::IsOobeAddUserDuringEnrollmentEnabled() && user_context) {
-    // Restore the user context within the wizard context.
-    WizardContext* wizard_context = display_host->GetWizardContext();
-    CHECK(wizard_context);
-    wizard_context->timebound_user_context_holder = std::move(user_context);
+        local_state, metrics_service, application_locale_storage,
+        std::move(shared_url_loader_factory), browser_policy_connector_ash,
+        std::move(component_manager_ash),
+        device_restriction_schedule_controller,
+        multi_user_sign_in_policy_controller, system_clock);
   }
 
   // Restore system timezone.
   std::string timezone;
-  if (system::PerUserTimezoneEnabled()) {
+  if (switches::IsPerUserTimezoneEnabled()) {
     timezone = local_state->GetString(ash::prefs::kSigninScreenTimezone);
   }
 
   // TODO(crbug.com/1105387): Part of initial screen logic.
-  if (ShouldShowSigninScreen(first_screen)) {
+  if (ShouldShowSigninScreen(CHECK_DEREF(local_state), first_screen)) {
     display_host->StartSignInScreen();
   } else {
     display_host->StartWizard(first_screen);
@@ -349,13 +330,14 @@ void ShowLoginWizardFinish(
     }
   }
   if (!timezone.empty()) {
-    system::SetSystemAndSigninScreenTimezone(timezone);
+    system::SetSystemAndSigninScreenTimezone(CHECK_DEREF(local_state),
+                                             timezone);
   }
 
   // This step requires the session manager to have been initialized and login
   // display host to be created.
-  DCHECK(session_manager::SessionManager::Get());
-  DCHECK(LoginDisplayHost::default_host());
+  CHECK(session_manager::SessionManager::Get(), base::NotFatalUntil::M162);
+  CHECK(LoginDisplayHost::default_host(), base::NotFatalUntil::M162);
   // Postpone loading wallpaper if the booting animation might be played.
   if (!features::IsBootAnimationEnabled() ||
       session_manager::SessionManager::Get()->session_state() !=
@@ -387,7 +369,19 @@ void NotifyLocaleChange() {
   LocaleUpdateController::Get()->OnLocaleChanged();
 }
 
+// The dependencies are forwarded to ShowLoginWizardFinish().
 void OnLanguageSwitchedCallback(
+    PrefService* local_state,
+    ::metrics::MetricsService* metrics_service,
+    ApplicationLocaleStorage* application_locale_storage,
+    scoped_refptr<network::SharedURLLoaderFactory> shared_url_loader_factory,
+    policy::BrowserPolicyConnectorAsh* browser_policy_connector_ash,
+    scoped_refptr<component_updater::ComponentManagerAsh> component_manager_ash,
+    policy::DeviceRestrictionScheduleController*
+        device_restriction_schedule_controller,
+    const user_manager::MultiUserSignInPolicyController*
+        multi_user_sign_in_policy_controller,
+    system::SystemClock* system_clock,
     std::unique_ptr<ShowLoginWizardSwitchLanguageCallbackData> self,
     const locale_util::LanguageSwitchResult& result) {
   TRACE_EVENT0("login", "OnLanguageSwitchedCallback");
@@ -398,24 +392,52 @@ void OnLanguageSwitchedCallback(
 
   // Notify the locale change.
   NotifyLocaleChange();
-  ShowLoginWizardFinish(self->first_screen, self->startup_manifest);
+  ShowLoginWizardFinish(
+      local_state, metrics_service, application_locale_storage,
+      std::move(shared_url_loader_factory), browser_policy_connector_ash,
+      std::move(component_manager_ash), device_restriction_schedule_controller,
+      multi_user_sign_in_policy_controller, system_clock, self->first_screen,
+      self->startup_manifest);
 }
 
 // Triggers ShowLoginWizardFinish directly if no locale switch is required
 // (`switch_locale` is empty) or after a locale switch otherwise.
+// `local_state`, `metrics_service`, `application_locale_storage`,
+// `browser_policy_connector_ash`, `device_restriction_schedule_controller`,
+// `multi_user_sign_in_policy_controller` and `system_clock` must be non-null,
+// must remain valid until ShowLoginWizardFinish() runs, and must outlive the
+// LoginDisplayHost it creates.
+// `shared_url_loader_factory` and `component_manager_ash` must be non-null.
 void TriggerShowLoginWizardFinish(
+    PrefService* local_state,
+    ::metrics::MetricsService* metrics_service,
+    ApplicationLocaleStorage* application_locale_storage,
+    scoped_refptr<network::SharedURLLoaderFactory> shared_url_loader_factory,
+    policy::BrowserPolicyConnectorAsh* browser_policy_connector_ash,
+    scoped_refptr<component_updater::ComponentManagerAsh> component_manager_ash,
+    policy::DeviceRestrictionScheduleController*
+        device_restriction_schedule_controller,
+    const user_manager::MultiUserSignInPolicyController*
+        multi_user_sign_in_policy_controller,
+    system::SystemClock* system_clock,
     std::string switch_locale,
     std::unique_ptr<ShowLoginWizardSwitchLanguageCallbackData> data,
     bool login_input_methods_only) {
   if (switch_locale.empty()) {
-    ShowLoginWizardFinish(data->first_screen, data->startup_manifest);
+    ShowLoginWizardFinish(
+        local_state, metrics_service, application_locale_storage,
+        std::move(shared_url_loader_factory), browser_policy_connector_ash,
+        std::move(component_manager_ash),
+        device_restriction_schedule_controller,
+        multi_user_sign_in_policy_controller, system_clock, data->first_screen,
+        data->startup_manifest);
   } else {
-    locale_util::SwitchLanguageCallback callback(
-        base::BindOnce(&OnLanguageSwitchedCallback, std::move(data)));
-
-    // TODO(crbug.com/404133029): Avoid g_browser_process usage.
-    ApplicationLocaleStorage* application_locale_storage =
-        g_browser_process->GetFeatures()->application_locale_storage();
+    locale_util::SwitchLanguageCallback callback(base::BindOnce(
+        &OnLanguageSwitchedCallback, local_state, metrics_service,
+        application_locale_storage, std::move(shared_url_loader_factory),
+        browser_policy_connector_ash, std::move(component_manager_ash),
+        device_restriction_schedule_controller,
+        multi_user_sign_in_policy_controller, system_clock, std::move(data)));
 
     // Load locale keyboards here. Hardware layout would be automatically
     // enabled.
@@ -514,13 +536,28 @@ class LoginDisplayHostWebUI::KeyboardDrivenOobeKeyHandler
 
 LoginDisplayHostWebUI::LoginDisplayHostWebUI(
     PrefService* local_state,
+    ::metrics::MetricsService* metrics_service,
     ApplicationLocaleStorage* application_locale_storage,
-    policy::BrowserPolicyConnectorAsh* browser_policy_connector_ash)
+    scoped_refptr<network::SharedURLLoaderFactory> shared_url_loader_factory,
+    policy::BrowserPolicyConnectorAsh* browser_policy_connector_ash,
+    scoped_refptr<component_updater::ComponentManagerAsh> component_manager_ash,
+    policy::DeviceRestrictionScheduleController*
+        device_restriction_schedule_controller,
+    const user_manager::MultiUserSignInPolicyController*
+        multi_user_sign_in_policy_controller,
+    system::SystemClock* system_clock)
     : LoginDisplayHostCommon(local_state,
+                             metrics_service,
                              application_locale_storage,
+                             std::move(shared_url_loader_factory),
                              browser_policy_connector_ash,
+                             std::move(component_manager_ash),
+                             device_restriction_schedule_controller,
+                             multi_user_sign_in_policy_controller,
+                             system_clock,
                              /*update_geolocation_usage_allowed=*/true),
-      oobe_startup_sound_played_(StartupUtils::IsOobeCompleted()) {
+      oobe_startup_sound_played_(
+          StartupUtils::IsOobeCompleted(local_state_.get())) {
   session_manager_client_observation_.Observe(SessionManagerClient::Get());
   CrasAudioHandler::Get()->AddAudioObserver(this);
 
@@ -530,11 +567,9 @@ LoginDisplayHostWebUI::LoginDisplayHostWebUI(
   // shown or the login or lock screen to be shown.
   session_observation_.Observe(session_manager::SessionManager::Get());
 
-  audio::SoundsManager* manager = audio::SoundsManager::Get();
-  ui::ResourceBundle& bundle = ui::ResourceBundle::GetSharedInstance();
-  manager->Initialize(static_cast<int>(Sound::kStartup),
-                      bundle.GetRawDataResource(IDR_SOUND_STARTUP_WAV),
-                      media::AudioCodec::kPCM);
+  audio::SoundsManager& manager = audio::GlobalSoundsManager::Get();
+  manager.Initialize(std::to_underlying(Sound::kStartup), IDR_SOUND_STARTUP_WAV,
+                     media::AudioCodec::kPCM, /*loop=*/false);
 }
 
 LoginDisplayHostWebUI::~LoginDisplayHostWebUI() {
@@ -608,7 +643,7 @@ void LoginDisplayHostWebUI::OnOobeConfigurationChanged() {
 }
 
 void LoginDisplayHostWebUI::StartWizard(OobeScreenId first_screen) {
-  if (!StartupUtils::IsOobeCompleted()) {
+  if (!StartupUtils::IsOobeCompleted(local_state_.get())) {
     // If `prefs::kOobeStartTime` is not yet stored, then this is the first
     // time OOBE has started.
     if (local_state_->GetTime(prefs::kOobeStartTime).is_null()) {
@@ -650,10 +685,13 @@ void LoginDisplayHostWebUI::StartWizard(OobeScreenId first_screen) {
   } else if (wizard_controller_) {
     wizard_controller_->AdvanceToScreen(first_screen);
   } else {
-    // TODO(crbug.com/404133029): Avoid using g_browser_process.
     wizard_controller_ = std::make_unique<WizardController>(
-        &local_state_.get(), &application_locale_storage_.get(),
-        g_browser_process->shared_url_loader_factory(), GetWizardContext());
+        &local_state_.get(), &metrics_service_.get(),
+        &application_locale_storage_.get(), shared_url_loader_factory_.get(),
+        &browser_policy_connector_ash_.get(), component_manager_ash_,
+        &device_restriction_schedule_controller_.get(),
+        &multi_user_sign_in_policy_controller_.get(), &system_clock_.get(),
+        GetWizardContext());
     NotifyWizardCreated();
     wizard_controller_->Init(first_screen);
   }
@@ -720,10 +758,13 @@ void LoginDisplayHostWebUI::OnStartAppLaunch() {
 
   login_view_->set_should_emit_login_prompt_visible(false);
   if (!wizard_controller_) {
-    // TODO(crbug.com/404133029): Avoid using g_browser_process.
     wizard_controller_ = std::make_unique<WizardController>(
-        &local_state_.get(), &application_locale_storage_.get(),
-        g_browser_process->shared_url_loader_factory(), GetWizardContext());
+        &local_state_.get(), &metrics_service_.get(),
+        &application_locale_storage_.get(), shared_url_loader_factory_.get(),
+        &browser_policy_connector_ash_.get(), component_manager_ash_,
+        &device_restriction_schedule_controller_.get(),
+        &multi_user_sign_in_policy_controller_.get(), &system_clock_.get(),
+        GetWizardContext());
     NotifyWizardCreated();
   }
 }
@@ -837,7 +878,9 @@ void LoginDisplayHostWebUI::OnViewsBootingAnimationPlayed() {
 void LoginDisplayHostWebUI::FinishBootingAnimation() {
   CHECK(features::IsBootAnimationEnabled());
   ash::Shell::Get()->booting_animation_controller()->Finish();
-  GetOobeUI()->GetCoreOobe()->TriggerDown();
+  if (GetOobeUI()) {
+    GetOobeUI()->GetCoreOobe()->TriggerDown();
+  }
 }
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -864,7 +907,7 @@ void LoginDisplayHostWebUI::OnWillRemoveView(views::Widget* widget,
 ////////////////////////////////////////////////////////////////////////////////
 // LoginDisplayHostWebUI, views::WidgetObserver:
 void LoginDisplayHostWebUI::OnWidgetDestroying(views::Widget* widget) {
-  DCHECK_EQ(login_window_, widget);
+  CHECK_EQ(login_window_, widget, base::NotFatalUntil::M162);
   login_window_->RemoveRemovalsObserver(this);
   login_window_->RemoveObserver(this);
 
@@ -888,9 +931,11 @@ void LoginDisplayHostWebUI::OnCurrentScreenChanged(OobeScreenId current_screen,
     // Notify that the OOBE page is ready and the first screen is shown. It
     // might happen that front-end part isn't fully initialized yet, so wait for
     // it to happen before notifying.
-    GetOobeUI()->IsJSReady(base::BindOnce(
-        &session_manager::SessionManager::NotifyLoginOrLockScreenVisible,
-        base::Unretained(session_manager::SessionManager::Get())));
+    if (GetOobeUI()) {
+      GetOobeUI()->IsJSReady(base::BindOnce(
+          &session_manager::SessionManager::NotifyLoginOrLockScreenVisible,
+          base::Unretained(session_manager::SessionManager::Get())));
+    }
   }
 }
 
@@ -902,7 +947,9 @@ void LoginDisplayHostWebUI::OnBackdropLoaded() {
 }
 
 void LoginDisplayHostWebUI::OnDestroyingOobeUI() {
-  GetOobeUI()->RemoveObserver(this);
+  if (GetOobeUI()) {
+    GetOobeUI()->RemoveObserver(this);
+  }
 }
 
 bool LoginDisplayHostWebUI::IsOobeUIDialogVisible() const {
@@ -965,8 +1012,8 @@ void LoginDisplayHostWebUI::ShowWebUI() {
   session_observation_.Reset();
   show_webui_guard_.Stop();
 
-  DCHECK(login_window_);
-  DCHECK(login_view_);
+  CHECK(login_window_, base::NotFatalUntil::M162);
+  CHECK(login_view_, base::NotFatalUntil::M162);
 
   VLOG(1) << "Login WebUI >> Show already initialized UI";
   login_window_->Show();
@@ -985,7 +1032,8 @@ void LoginDisplayHostWebUI::InitLoginWindowAndView() {
     return;
   }
 
-  if (system::InputDeviceSettings::ForceKeyboardDrivenUINavigation()) {
+  if (system::InputDeviceSettings::ForceKeyboardDrivenUINavigation(
+          local_state_.get())) {
     arrow_key_traversal_enabler_.emplace();
     focus_ring_controller_ = std::make_unique<FocusRingController>();
     focus_ring_controller_->SetVisible(true);
@@ -1084,7 +1132,8 @@ void LoginDisplayHostWebUI::OnLoginPromptVisible() {
 
 void LoginDisplayHostWebUI::CreateExistingUserController() {
   existing_user_controller_ = std::make_unique<ExistingUserController>(
-      &local_state_.get(), &application_locale_storage_.get());
+      &local_state_.get(), &application_locale_storage_.get(),
+      shared_url_loader_factory_, &browser_policy_connector_ash_.get());
 }
 
 void LoginDisplayHostWebUI::ShowGaiaDialog(const AccountId& prefilled_account) {
@@ -1120,7 +1169,9 @@ void LoginDisplayHostWebUI::UpdateOobeDialogState(OobeDialogState state) {
 }
 
 void LoginDisplayHostWebUI::HandleDisplayCaptivePortal() {
-  GetOobeUI()->GetErrorScreen()->FixCaptivePortal();
+  if (GetOobeUI()) {
+    GetOobeUI()->GetErrorScreen()->FixCaptivePortal();
+  }
 }
 
 void LoginDisplayHostWebUI::OnCancelPasswordChangedFlow() {}
@@ -1225,14 +1276,19 @@ void LoginDisplayHostWebUI::PlayStartupSoundIfPossible() {
 
 // Declared in login_wizard.h so that others don't need to depend on our .h.
 // TODO(nkostylev): Split this into a smaller functions.
-void ShowLoginWizard(OobeScreenId first_screen) {
-  // TODO(crbug.com/403154552): Avoid using g_browser_process.
-  PrefService& local_state = CHECK_DEREF(g_browser_process->local_state());
-  ApplicationLocaleStorage* application_locale_storage =
-      g_browser_process->GetFeatures()->application_locale_storage();
-  policy::BrowserPolicyConnectorAsh* browser_policy_connector_ash =
-      g_browser_process->platform_part()->browser_policy_connector_ash();
-
+void ShowLoginWizard(
+    PrefService* local_state,
+    ::metrics::MetricsService* metrics_service,
+    ApplicationLocaleStorage* application_locale_storage,
+    scoped_refptr<network::SharedURLLoaderFactory> shared_url_loader_factory,
+    policy::BrowserPolicyConnectorAsh* browser_policy_connector_ash,
+    scoped_refptr<component_updater::ComponentManagerAsh> component_manager_ash,
+    policy::DeviceRestrictionScheduleController*
+        device_restriction_schedule_controller,
+    const user_manager::MultiUserSignInPolicyController*
+        multi_user_sign_in_policy_controller,
+    system::SystemClock* system_clock,
+    OobeScreenId first_screen) {
   if (ash::BrowserController::GetInstance()->IsTryingToQuit()) {
     return;
   }
@@ -1250,7 +1306,7 @@ void ShowLoginWizard(OobeScreenId first_screen) {
           switches::kNaturalScrollDefault));
 
   auto session_state = session_manager::SessionState::OOBE;
-  if (IsOobeComplete()) {
+  if (IsOobeComplete(CHECK_DEREF(local_state))) {
     session_state = session_manager::SessionState::LOGIN_PRIMARY;
   }
   session_manager::SessionManager::Get()->SetSessionState(session_state);
@@ -1262,15 +1318,20 @@ void ShowLoginWizard(OobeScreenId first_screen) {
   // TODO(b/338302062): Determine whether we should wait on OOBE config
   // retrieval before calling GetPrescribedEnrollmentConfig here.
   const policy::EnrollmentConfig enrollment_config =
-      policy::EnrollmentConfig::GetPrescribedEnrollmentConfig();
+      policy::EnrollmentConfig::GetPrescribedEnrollmentConfig(
+          CHECK_DEREF(local_state));
   if (enrollment_config.should_enroll() &&
       first_screen == ash::OOBE_SCREEN_UNKNOWN) {
     // Manages its own lifetime. See ShutdownDisplayHost().
     auto* display_host = new LoginDisplayHostWebUI(
-        &local_state, application_locale_storage, browser_policy_connector_ash);
+        local_state, metrics_service, application_locale_storage,
+        std::move(shared_url_loader_factory), browser_policy_connector_ash,
+        std::move(component_manager_ash),
+        device_restriction_schedule_controller,
+        multi_user_sign_in_policy_controller, system_clock);
     // Shows networks screen instead of enrollment screen to resume the
     // interrupted auto start enrollment flow because enrollment screen does
-    // not handle flaky network. See http://crbug.com/332572
+    // not handle flaky network. See http://crbug.com/41082635
     display_host->StartWizard(WelcomeView::kScreenId);
     // Make sure we load an initial wallpaper here. If the boot animation
     // might be played it will be covered by the StartWizard call.
@@ -1280,21 +1341,22 @@ void ShowLoginWizard(OobeScreenId first_screen) {
     return;
   }
 
-  if (StartupUtils::IsEulaAccepted()) {
+  if (StartupUtils::IsEulaAccepted(CHECK_DEREF(local_state))) {
     DelayNetworkCall(ServicesCustomizationDocument::GetInstance()
-                         ->EnsureCustomizationAppliedClosure());
+                         .EnsureCustomizationAppliedClosure());
 
+    // TODO(crbug.com/403154552): Avoid using g_browser_process.
     g_browser_process->platform_part()
         ->GetTimezoneResolverManager()
         ->UpdateTimezoneResolver();
   }
 
   std::string current_locale =
-      local_state.GetString(language::prefs::kApplicationLocale);
+      local_state->GetString(language::prefs::kApplicationLocale);
   language::ConvertToActualUILocale(&current_locale);
   VLOG(1) << "Current locale: " << current_locale;
 
-  if (ShouldShowSigninScreen(first_screen)) {
+  if (ShouldShowSigninScreen(CHECK_DEREF(local_state), first_screen)) {
     std::string switch_locale = GetManagedLoginScreenLocale();
     if (switch_locale == current_locale) {
       switch_locale.clear();
@@ -1303,8 +1365,13 @@ void ShowLoginWizard(OobeScreenId first_screen) {
     std::unique_ptr<ShowLoginWizardSwitchLanguageCallbackData> data =
         std::make_unique<ShowLoginWizardSwitchLanguageCallbackData>(
             first_screen, nullptr);
-    TriggerShowLoginWizardFinish(switch_locale, std::move(data),
-                                 /*login_input_methods_only=*/true);
+    TriggerShowLoginWizardFinish(
+        local_state, metrics_service, application_locale_storage,
+        std::move(shared_url_loader_factory), browser_policy_connector_ash,
+        std::move(component_manager_ash),
+        device_restriction_schedule_controller,
+        multi_user_sign_in_policy_controller, system_clock, switch_locale,
+        std::move(data), /*login_input_methods_only=*/true);
     return;
   }
 
@@ -1316,7 +1383,13 @@ void ShowLoginWizard(OobeScreenId first_screen) {
   // and has not been set yet. We cannot call
   // LanguageSwitchMenu::SwitchLanguage here before
   // EmitLoginPromptReady.
-  const std::string& locale = startup_manifest->initial_locale_default();
+  const std::optional<base::i18n::LanguageTag> initial_locale =
+      startup_manifest->initial_locale_default();
+  // TODO(crbug.com/542711615): Migrate the APIs below (e.g.
+  // SetInputMethodLoginDefaultFromVPD()) to take a base::i18n::LanguageTag.
+  const std::string locale = initial_locale
+                                 ? std::string(initial_locale->tag_string())
+                                 : std::string();
 
   const std::string& layout = startup_manifest->keyboard_layout();
   VLOG(1) << "Initial locale: " << locale << " keyboard layout: " << layout;
@@ -1331,8 +1404,13 @@ void ShowLoginWizard(OobeScreenId first_screen) {
                                                     startup_manifest));
 
   if (!current_locale.empty() || locale.empty()) {
-    TriggerShowLoginWizardFinish(std::string(), std::move(data),
-                                 /*login_input_methods_only=*/false);
+    TriggerShowLoginWizardFinish(
+        local_state, metrics_service, application_locale_storage,
+        std::move(shared_url_loader_factory), browser_policy_connector_ash,
+        std::move(component_manager_ash),
+        device_restriction_schedule_controller,
+        multi_user_sign_in_policy_controller, system_clock, std::string(),
+        std::move(data), /*login_input_methods_only=*/false);
     return;
   }
 
@@ -1340,19 +1418,41 @@ void ShowLoginWizard(OobeScreenId first_screen) {
   // Chrome locale. Otherwise it will be lost if Chrome restarts.
   // Don't need to schedule pref save because setting initial local
   // will enforce preference saving.
-  local_state.SetString(language::prefs::kApplicationLocale, locale);
-  StartupUtils::SetInitialLocale(locale);
+  local_state->SetString(language::prefs::kApplicationLocale, locale);
+  StartupUtils::SetInitialLocale(CHECK_DEREF(local_state), locale);
 
-  TriggerShowLoginWizardFinish(locale, std::move(data),
-                               /*login_input_methods_only=*/false);
+  TriggerShowLoginWizardFinish(
+      local_state, metrics_service, application_locale_storage,
+      std::move(shared_url_loader_factory), browser_policy_connector_ash,
+      std::move(component_manager_ash), device_restriction_schedule_controller,
+      multi_user_sign_in_policy_controller, system_clock, locale,
+      std::move(data), /*login_input_methods_only=*/false);
 }
 
-void SwitchWebUItoMojo() {
-  DCHECK_EQ(LoginDisplayHost::default_host()->GetOobeUI()->display_type(),
-            OobeUI::kOobeDisplay);
+void SwitchWebUItoMojo(
+    PrefService* local_state,
+    ::metrics::MetricsService* metrics_service,
+    ApplicationLocaleStorage* application_locale_storage,
+    scoped_refptr<network::SharedURLLoaderFactory> shared_url_loader_factory,
+    policy::BrowserPolicyConnectorAsh* browser_policy_connector_ash,
+    scoped_refptr<component_updater::ComponentManagerAsh> component_manager_ash,
+    policy::DeviceRestrictionScheduleController*
+        device_restriction_schedule_controller,
+    const user_manager::MultiUserSignInPolicyController*
+        multi_user_sign_in_policy_controller,
+    system::SystemClock* system_clock) {
+  auto* oobe_ui = LoginDisplayHost::default_host()->GetOobeUI();
+  if (oobe_ui) {
+    CHECK_EQ(oobe_ui->display_type(), OobeUI::kOobeDisplay,
+             base::NotFatalUntil::M162);
+  }
 
   // This replaces WebUI host with the Mojo (views) host.
-  ShowLoginWizard(ash::OOBE_SCREEN_UNKNOWN);
+  ShowLoginWizard(
+      local_state, metrics_service, application_locale_storage,
+      std::move(shared_url_loader_factory), browser_policy_connector_ash,
+      std::move(component_manager_ash), device_restriction_schedule_controller,
+      multi_user_sign_in_policy_controller, system_clock, OOBE_SCREEN_UNKNOWN);
 }
 
 }  // namespace ash

@@ -18,7 +18,6 @@
 #include "base/location.h"
 #include "base/memory/weak_ptr.h"
 #include "base/metrics/histogram_base.h"
-#include "base/strings/strcat.h"
 #include "base/test/metrics/histogram_tester.h"
 #include "base/test/scoped_feature_list.h"
 #include "components/country_codes/country_codes.h"
@@ -49,17 +48,22 @@ void PrintTo(const Program& program, std::ostream* os) {
     case Program::kWaffle:
       *os << "kWaffle";
       break;
+    case Program::kScone:
+      *os << "kScone";
+      break;
   }
 }
 
 namespace {
 
 using ::country_codes::CountryId;
-using ::testing::get;
 
 #if BUILDFLAG(IS_IOS) || BUILDFLAG(IS_ANDROID)
 const ui::DeviceFormFactorSet kPhoneFormFactors{
     ui::DEVICE_FORM_FACTOR_PHONE, ui::DEVICE_FORM_FACTOR_FOLDABLE};
+#endif
+
+#if BUILDFLAG(IS_IOS)
 const ui::DeviceFormFactorSet kNonPhoneFormFactors =
     base::Difference(ui::DeviceFormFactorSet::All(), kPhoneFormFactors);
 #endif
@@ -140,7 +144,9 @@ Program GetActiveProgram(RegionalCapabilitiesService& service) {
 class RegionalCapabilitiesServiceTest : public ::testing::Test {
  public:
   RegionalCapabilitiesServiceTest() {
+#if !BUILDFLAG(IS_IOS) && !BUILDFLAG(IS_ANDROID)
     feature_list_.InitWithFeatures({switches::kDynamicProfileCountry}, {});
+#endif
 
     prefs::RegisterProfilePrefs(pref_service_.registry());
   }
@@ -247,56 +253,13 @@ struct ProgramDeterminationTestParam {
   base::flat_map<std::string, HistogramExpectation> expected_histograms;
 };
 
-using TestParamWithTaiyakiFeatureState =
-    ::testing::tuple<ProgramDeterminationTestParam, bool>;
-
-auto WithCompatibleTaiyakiFeatureState(
-    std::vector<ProgramDeterminationTestParam> params_to_combine) {
-  return ::testing::Combine(
-      ::testing::ValuesIn(params_to_combine),
-#if BUILDFLAG(IS_IOS) || BUILDFLAG(IS_ANDROID)
-      ::testing::Bool()  // All feature states are supported
-#else
-      ::testing::Values(
-          false)  // The feature is not supported, consider it only disabled.
-#endif
-  );
-}
-
-#if BUILDFLAG(IS_IOS) || BUILDFLAG(IS_ANDROID)
-auto WithTaiyakiFeatureState(
-    std::vector<ProgramDeterminationTestParam> params_for_enabled,
-    std::vector<ProgramDeterminationTestParam> params_for_disabled) {
-  std::vector<TestParamWithTaiyakiFeatureState> output;
-  for (auto& param : params_for_enabled) {
-    output.emplace_back(param, true);
-  }
-  for (auto& param : params_for_disabled) {
-    output.emplace_back(param, false);
-  }
-  return ::testing::ValuesIn(output);
-}
-#endif  // BUILDFLAG(IS_IOS) || BUILDFLAG(IS_ANDROID)
-
 class RegionalCapabilitiesServiceProgramDeterminationTest
     : public RegionalCapabilitiesServiceTest,
-      public testing::WithParamInterface<TestParamWithTaiyakiFeatureState> {
+      public testing::WithParamInterface<ProgramDeterminationTestParam> {
  public:
-  RegionalCapabilitiesServiceProgramDeterminationTest() {
-#if BUILDFLAG(IS_IOS) || BUILDFLAG(IS_ANDROID)
-    scoped_feature_list_.InitWithFeatureState(switches::kTaiyaki,
-                                              GetTaiyakiFeatureEnabled());
-#else
-    EXPECT_FALSE(GetTaiyakiFeatureEnabled());
-    scoped_feature_list_.Init();
-#endif
-  }
-
   static std::string GetTestName(
-      const testing::TestParamInfo<TestParamWithTaiyakiFeatureState>& info) {
-    return base::StrCat(
-        {get<0>(info.param).test_name,
-         get<1>(info.param) ? "_taiyaki_enabled" : "_taiyaki_disabled"});
+      const testing::TestParamInfo<ProgramDeterminationTestParam>& info) {
+    return info.param.test_name;
   }
 
   void SetUp() override {
@@ -306,12 +269,7 @@ class RegionalCapabilitiesServiceProgramDeterminationTest
     }
   }
 
-  ProgramDeterminationTestParam GetTestParam() { return get<0>(GetParam()); }
-
-  bool GetTaiyakiFeatureEnabled() { return get<1>(GetParam()); }
-
- private:
-  base::test::ScopedFeatureList scoped_feature_list_;
+  ProgramDeterminationTestParam GetTestParam() { return GetParam(); }
 };
 
 TEST_P(RegionalCapabilitiesServiceProgramDeterminationTest, Run) {
@@ -351,7 +309,7 @@ TEST_P(RegionalCapabilitiesServiceProgramDeterminationTest, Run) {
 INSTANTIATE_TEST_SUITE_P(
     Common,
     RegionalCapabilitiesServiceProgramDeterminationTest,
-    WithCompatibleTaiyakiFeatureState({
+    testing::ValuesIn<ProgramDeterminationTestParam>({
         ProgramDeterminationTestParam{
             .test_name = "fr_to_waffle",
             .client_fetched_country = CountryId("FR"),
@@ -408,6 +366,25 @@ INSTANTIATE_TEST_SUITE_P(
 #endif  // BUILDFLAG(IS_ANDROID)
 
         ProgramDeterminationTestParam{
+            .test_name = "gb_to_scone",
+            .client_fetched_country = CountryId("GB"),
+#if BUILDFLAG(IS_ANDROID)
+            .device_program_override = Program::kScone,
+#endif  // BUILDFLAG(IS_ANDROID)
+            .expected_program = Program::kScone,
+            .expected_is_in_choice_screen_region = false,
+            .expected_ose_list_type = SearchEngineListType::kTopN,
+            .expected_histograms =
+                {
+#if BUILDFLAG(IS_ANDROID)
+                    {"RegionalCapabilities.Debug.AndroidProgramResolution",
+                     ExpectHistogramBucket(AndroidProgramResolution::kSuccess)},
+#endif
+                    {"RegionalCapabilities.LoadedCountrySource",
+                     ExpectHistogramBucket(LoadedCountrySource::kCurrentOnly)},
+                },
+        },
+        ProgramDeterminationTestParam{
             .test_name = "us_to_default",
             .client_fetched_country = CountryId("US"),
             .expected_program = Program::kDefault,
@@ -453,110 +430,57 @@ INSTANTIATE_TEST_SUITE_P(
 INSTANTIATE_TEST_SUITE_P(
     FeatureStateSpecific,
     RegionalCapabilitiesServiceProgramDeterminationTest,
-    WithTaiyakiFeatureState(
-        /*params_for_enabled=*/
-        {
+    testing::ValuesIn<ProgramDeterminationTestParam>({
 #if BUILDFLAG(IS_IOS)
-            ProgramDeterminationTestParam{
-                .test_name = "jp_to_taiyaki",
-                .run_only_on = kPhoneFormFactors,
-                .client_fetched_country = CountryId("JP"),
-                .expected_program = Program::kTaiyaki,
-                .expected_is_in_choice_screen_region = true,
-                .expected_ose_list_type = SearchEngineListType::kShuffled,
-                .expected_histograms =
-                    {
-                        {"RegionalCapabilities.LoadedCountrySource",
-                         ExpectHistogramBucket(
-                             LoadedCountrySource::kCurrentOnly)},
-                    },
-            },
-            ProgramDeterminationTestParam{
-                .test_name = "jp_to_default_non_phone",
-                .run_only_on = kNonPhoneFormFactors,
-                .client_fetched_country = CountryId("JP"),
-                .expected_program = Program::kDefault,
-                .expected_is_in_choice_screen_region = false,
-                .expected_ose_list_type = SearchEngineListType::kTopN,
-                .expected_histograms =
-                    {
-                        {"RegionalCapabilities.LoadedCountrySource",
-                         ExpectHistogramBucket(
-                             LoadedCountrySource::kCurrentOnly)},
-                    },
-            },
-#endif  // BUILDFLAG(IS_IOS)
-#if BUILDFLAG(IS_ANDROID)
-            ProgramDeterminationTestParam{
-                .test_name = "jp_to_default",
-                .client_fetched_country = CountryId("JP"),
-                .expected_program = Program::kDefault,
-                .expected_is_in_choice_screen_region = false,
-                .expected_ose_list_type = SearchEngineListType::kTopN,
-                .expected_histograms =
-                    {
-                        {"RegionalCapabilities.LoadedCountrySource",
-                         ExpectHistogramBucket(
-                             LoadedCountrySource::kCurrentOnly)},
-                    },
-            },
-#endif  // BUILDFLAG(IS_ANDROID)
+        ProgramDeterminationTestParam{
+            .test_name = "jp_to_taiyaki",
+            .run_only_on = kPhoneFormFactors,
+            .client_fetched_country = CountryId("JP"),
+            .expected_program = Program::kTaiyaki,
+            .expected_is_in_choice_screen_region = true,
+            .expected_ose_list_type = SearchEngineListType::kShuffled,
+            .expected_histograms =
+                {
+                    {"RegionalCapabilities.LoadedCountrySource",
+                     ExpectHistogramBucket(LoadedCountrySource::kCurrentOnly)},
+                },
         },
-        /*params_for_disabled=*/
-        {
-#if BUILDFLAG(IS_IOS)
-            ProgramDeterminationTestParam{
-                .test_name = "jp_to_taiyaki",
-                .run_only_on = kPhoneFormFactors,
-                .client_fetched_country = CountryId("JP"),
-                .expected_program = Program::kTaiyaki,
-                .expected_is_in_choice_screen_region = false,
-                .expected_ose_list_type = SearchEngineListType::kTopN,
-                .expected_histograms =
-                    {
-                        {"RegionalCapabilities.LoadedCountrySource",
-                         ExpectHistogramBucket(
-                             LoadedCountrySource::kCurrentOnly)},
-                    },
-            },
-            ProgramDeterminationTestParam{
-                .test_name = "jp_to_default_non_phone",
-                .run_only_on = kNonPhoneFormFactors,
-                .client_fetched_country = CountryId("JP"),
-                .expected_program = Program::kDefault,
-                .expected_is_in_choice_screen_region = false,
-                .expected_ose_list_type = SearchEngineListType::kTopN,
-                .expected_histograms =
-                    {
-                        {"RegionalCapabilities.LoadedCountrySource",
-                         ExpectHistogramBucket(
-                             LoadedCountrySource::kCurrentOnly)},
-                    },
-            },
+        ProgramDeterminationTestParam{
+            .test_name = "jp_to_default_non_phone",
+            .run_only_on = kNonPhoneFormFactors,
+            .client_fetched_country = CountryId("JP"),
+            .expected_program = Program::kDefault,
+            .expected_is_in_choice_screen_region = false,
+            .expected_ose_list_type = SearchEngineListType::kTopN,
+            .expected_histograms =
+                {
+                    {"RegionalCapabilities.LoadedCountrySource",
+                     ExpectHistogramBucket(LoadedCountrySource::kCurrentOnly)},
+                },
+        },
 #endif  // BUILDFLAG(IS_IOS)
 #if BUILDFLAG(IS_ANDROID)
-            ProgramDeterminationTestParam{
-                .test_name = "jp_to_default",
-                .client_fetched_country = CountryId("JP"),
-                .expected_program = Program::kDefault,
-                .expected_is_in_choice_screen_region = false,
-                .expected_ose_list_type = SearchEngineListType::kTopN,
-                .expected_histograms =
-                    {
-                        {"RegionalCapabilities.LoadedCountrySource",
-                         ExpectHistogramBucket(
-                             LoadedCountrySource::kCurrentOnly)},
-                    },
-            },
+        ProgramDeterminationTestParam{
+            .test_name = "jp_to_default",
+            .client_fetched_country = CountryId("JP"),
+            .expected_program = Program::kDefault,
+            .expected_is_in_choice_screen_region = false,
+            .expected_ose_list_type = SearchEngineListType::kTopN,
+            .expected_histograms =
+                {
+                    {"RegionalCapabilities.LoadedCountrySource",
+                     ExpectHistogramBucket(LoadedCountrySource::kCurrentOnly)},
+                },
+        },
 #endif  // BUILDFLAG(IS_ANDROID)
-        }),
+    }),
     &RegionalCapabilitiesServiceProgramDeterminationTest::GetTestName);
 #endif  // BUILDFLAG(IS_IOS) || BUILDFLAG(IS_ANDROID)
 
 INSTANTIATE_TEST_SUITE_P(
     RegionalPresence,
     RegionalCapabilitiesServiceProgramDeterminationTest,
-    WithCompatibleTaiyakiFeatureState({
+    testing::ValuesIn<ProgramDeterminationTestParam>({
         ProgramDeterminationTestParam{
             .test_name = "in_scope_and_variations_country_match",
             .client_fetched_country = CountryId("FR"),
@@ -924,6 +848,7 @@ TEST_F(RegionalCapabilitiesServiceTest, GetCountryId_PrefAlreadyWritten) {
       static_cast<int>(LoadedCountrySource::kCurrentPreferred), 1);
 }
 
+#if !BUILDFLAG(IS_IOS) && !BUILDFLAG(IS_ANDROID)
 TEST_F(RegionalCapabilitiesServiceTest,
        GetCountryId_PrefAlreadyWritten_DynamicProfileCountryIsDisabled) {
   base::test::ScopedFeatureList feature_list;
@@ -1000,6 +925,88 @@ TEST_F(RegionalCapabilitiesServiceTest,
   histogram_tester().ExpectUniqueSample(
       "RegionalCapabilities.LoadedCountrySource",
       static_cast<int>(LoadedCountrySource::kPersistedPreferred), 1);
+}
+
+TEST_F(RegionalCapabilitiesServiceTest,
+       GetDynamicCountryProgramForMetrics_DynamicProfileCountryIsDisabled) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitWithFeatures({}, {switches::kDynamicProfileCountry});
+
+  // Persisted country in Waffle scope, current country out of scope.
+  {
+    std::unique_ptr<RegionalCapabilitiesService> service =
+        InitService(/*fallback_country_id=*/CountryId("US"));
+    client()->SetFetchedCountry(CountryId("US"));
+    SetPrefCountryIDAtInstall(kBelgiumCountryId);
+
+    EXPECT_EQ(service->GetActiveProgramForMetrics(),
+              ActiveRegionalProgram::kWaffle);
+    EXPECT_EQ(service->GetDynamicCountryProgramForMetrics(),
+              ActiveRegionalProgram::kDefault);
+  }
+
+  // Persisted country out of scope, current country in Waffle scope.
+  {
+    pref_service().ClearPref(prefs::kCountryIDAtInstall);
+    std::unique_ptr<RegionalCapabilitiesService> service =
+        InitService(/*fallback_country_id=*/CountryId("US"));
+    client()->SetFetchedCountry(kBelgiumCountryId);
+    SetPrefCountryIDAtInstall(CountryId("US"));
+
+    EXPECT_EQ(service->GetActiveProgramForMetrics(),
+              ActiveRegionalProgram::kDefault);
+    EXPECT_EQ(service->GetDynamicCountryProgramForMetrics(),
+              ActiveRegionalProgram::kWaffle);
+  }
+
+  // The current country is only available from the fallback: the persisted
+  // country is preferred in both cases.
+  {
+    pref_service().ClearPref(prefs::kCountryIDAtInstall);
+    std::unique_ptr<RegionalCapabilitiesService> service =
+        InitService(/*fallback_country_id=*/CountryId("US"));
+    SetPrefCountryIDAtInstall(kBelgiumCountryId);
+
+    EXPECT_EQ(service->GetActiveProgramForMetrics(),
+              ActiveRegionalProgram::kWaffle);
+    EXPECT_EQ(service->GetDynamicCountryProgramForMetrics(),
+              ActiveRegionalProgram::kWaffle);
+  }
+
+  // Command line overrides apply to both.
+  {
+    std::unique_ptr<RegionalCapabilitiesService> service =
+        InitService(/*fallback_country_id=*/CountryId("US"));
+    client()->SetFetchedCountry(CountryId("US"));
+    SetCommandLineCountry(kBelgiumCountryCode);
+
+    EXPECT_EQ(service->GetActiveProgramForMetrics(),
+              ActiveRegionalProgram::kWaffle);
+    EXPECT_EQ(service->GetDynamicCountryProgramForMetrics(),
+              ActiveRegionalProgram::kWaffle);
+    ClearCommandLineCountry();
+  }
+}
+#endif  // !BUILDFLAG(IS_IOS) && !BUILDFLAG(IS_ANDROID)
+
+TEST_F(RegionalCapabilitiesServiceTest,
+       GetDynamicCountryProgramForMetrics_MatchesActiveProgram) {
+  // The dynamic profile country is enabled by the fixture (or always enabled
+  // on mobile), so the dynamic country program matches the active one.
+  std::unique_ptr<RegionalCapabilitiesService> service =
+      InitService(/*fallback_country_id=*/CountryId("US")
+#if BUILDFLAG(IS_ANDROID)
+                      ,
+                  /*device_program=*/Program::kDefault
+#endif  // BUILDFLAG(IS_ANDROID)
+      );
+  client()->SetFetchedCountry(CountryId("US"));
+  SetPrefCountryIDAtInstall(kBelgiumCountryId);
+
+  EXPECT_EQ(service->GetActiveProgramForMetrics(),
+            ActiveRegionalProgram::kDefault);
+  EXPECT_EQ(service->GetDynamicCountryProgramForMetrics(),
+            ActiveRegionalProgram::kDefault);
 }
 
 TEST_F(RegionalCapabilitiesServiceTest, GetCountryId_PrefChangesAfterReading) {
@@ -1092,6 +1099,26 @@ TEST_F(RegionalCapabilitiesServiceTest,
   EXPECT_EQ(GetPrefSerializedCountryID(), kBelgiumCountryId.Serialize());
 }
 
+TEST_F(RegionalCapabilitiesServiceTest, MayShowLinkedGoogleServicesSetting) {
+  std::unique_ptr<RegionalCapabilitiesService> service =
+      InitService(kBelgiumCountryId
+#if BUILDFLAG(IS_ANDROID)
+                  ,
+                  Program::kWaffle
+#endif  // BUILDFLAG(IS_ANDROID)
+      );
+  EXPECT_TRUE(service->MayShowLinkedGoogleServicesSetting());
+
+  SetCommandLineCountry("US");
+  EXPECT_FALSE(service->MayShowLinkedGoogleServicesSetting());
+
+  SetCommandLineCountry("JP");
+  EXPECT_FALSE(service->MayShowLinkedGoogleServicesSetting());
+
+  SetCommandLineCountry(kBelgiumCountryCode);
+  EXPECT_TRUE(service->MayShowLinkedGoogleServicesSetting());
+}
+
 TEST_F(RegionalCapabilitiesServiceTest, IsInEeaCountry) {
   std::unique_ptr<RegionalCapabilitiesService> service =
       InitService(kBelgiumCountryId
@@ -1119,43 +1146,41 @@ TEST_F(RegionalCapabilitiesServiceTest, IsInEeaCountry) {
 }
 
 TEST_F(RegionalCapabilitiesServiceTest, IsInSearchEngineChoiceScreenRegion) {
-  EXPECT_TRUE(RegionalCapabilitiesService::IsInSearchEngineChoiceScreenRegion(
-      CountryId("DE")));
-  EXPECT_TRUE(RegionalCapabilitiesService::IsInSearchEngineChoiceScreenRegion(
-      CountryId("FR")));
-  EXPECT_TRUE(RegionalCapabilitiesService::IsInSearchEngineChoiceScreenRegion(
-      CountryId("VA")));
-  EXPECT_TRUE(RegionalCapabilitiesService::IsInSearchEngineChoiceScreenRegion(
-      CountryId("AX")));
-  EXPECT_TRUE(RegionalCapabilitiesService::IsInSearchEngineChoiceScreenRegion(
-      CountryId("YT")));
-  EXPECT_TRUE(RegionalCapabilitiesService::IsInSearchEngineChoiceScreenRegion(
-      CountryId("NC")));
+  EXPECT_TRUE(
+      RegionalCapabilitiesService::IsInAnySearchEngineChoiceScreenRegion(
+          CountryId("DE")));
+  EXPECT_TRUE(
+      RegionalCapabilitiesService::IsInAnySearchEngineChoiceScreenRegion(
+          CountryId("FR")));
+  EXPECT_TRUE(
+      RegionalCapabilitiesService::IsInAnySearchEngineChoiceScreenRegion(
+          CountryId("VA")));
+  EXPECT_TRUE(
+      RegionalCapabilitiesService::IsInAnySearchEngineChoiceScreenRegion(
+          CountryId("AX")));
+  EXPECT_TRUE(
+      RegionalCapabilitiesService::IsInAnySearchEngineChoiceScreenRegion(
+          CountryId("YT")));
+  EXPECT_TRUE(
+      RegionalCapabilitiesService::IsInAnySearchEngineChoiceScreenRegion(
+          CountryId("NC")));
 
 #if BUILDFLAG(IS_IOS)
-  {
-    base::test::ScopedFeatureList scoped_feature_list{switches::kTaiyaki};
-    EXPECT_EQ(RegionalCapabilitiesService::IsInSearchEngineChoiceScreenRegion(
-                  CountryId("JP")),
-              kPhoneFormFactors.Has(ui::GetDeviceFormFactor()));
-  }
-
-  {
-    base::test::ScopedFeatureList scoped_feature_list;
-    scoped_feature_list.InitAndDisableFeature(switches::kTaiyaki);
-    EXPECT_FALSE(
-        RegionalCapabilitiesService::IsInSearchEngineChoiceScreenRegion(
-            CountryId("JP")));
-  }
+  EXPECT_EQ(RegionalCapabilitiesService::IsInAnySearchEngineChoiceScreenRegion(
+                CountryId("JP")),
+            kPhoneFormFactors.Has(ui::GetDeviceFormFactor()));
 #else
-  EXPECT_FALSE(RegionalCapabilitiesService::IsInSearchEngineChoiceScreenRegion(
-      CountryId("JP")));
+  EXPECT_FALSE(
+      RegionalCapabilitiesService::IsInAnySearchEngineChoiceScreenRegion(
+          CountryId("JP")));
 #endif  // BUILDFLAG(IS_IOS)
 
-  EXPECT_FALSE(RegionalCapabilitiesService::IsInSearchEngineChoiceScreenRegion(
-      CountryId("US")));
-  EXPECT_FALSE(RegionalCapabilitiesService::IsInSearchEngineChoiceScreenRegion(
-      CountryId()));
+  EXPECT_FALSE(
+      RegionalCapabilitiesService::IsInAnySearchEngineChoiceScreenRegion(
+          CountryId("US")));
+  EXPECT_FALSE(
+      RegionalCapabilitiesService::IsInAnySearchEngineChoiceScreenRegion(
+          CountryId()));
 }
 
 TEST_F(RegionalCapabilitiesServiceTest,
@@ -1207,33 +1232,82 @@ TEST_F(RegionalCapabilitiesServiceTest,
   }
 }
 
+TEST_F(RegionalCapabilitiesServiceTest, GetRegionalVariants) {
+  // Explicitly disable the feature.
+  {
+    base::test::ScopedFeatureList feature_list;
+    feature_list.InitAndDisableFeature(
+        switches::kPrepopulatedEnginesShadowVariants);
+
+    std::unique_ptr<RegionalCapabilitiesService> service = InitService();
+    SetCommandLineCountry("JP");
+    EXPECT_TRUE(service->GetRegionalVariants().empty());
+  }
+
+  // Now enable the feature.
+  {
+    base::test::ScopedFeatureList feature_list;
+    feature_list.InitAndEnableFeature(
+        switches::kPrepopulatedEnginesShadowVariants);
+
+    std::unique_ptr<RegionalCapabilitiesService> service = InitService();
+
+    // For US, it should return empty.
+    SetCommandLineCountry("US");
+    EXPECT_TRUE(service->GetRegionalVariants().empty());
+
+    // For JP, it should return yahoo_jp.
+    SetCommandLineCountry("JP");
+    auto jp_variants = service->GetRegionalVariants();
+    ASSERT_EQ(jp_variants.size(), 1u);
+    EXPECT_EQ(jp_variants[0]->id, TemplateURLPrepopulateData::yahoo_jp.id);
+  }
+}
+
+TEST_F(RegionalCapabilitiesServiceTest, IsSearchEngineSplitRegion) {
+  std::unique_ptr<RegionalCapabilitiesService> service = InitService();
+
+  SetCommandLineCountry("US");
+  EXPECT_FALSE(service->IsSearchEngineSplitRegion());
+
+  SetCommandLineCountry("FR");
+  EXPECT_FALSE(service->IsSearchEngineSplitRegion());
+
+  SetCommandLineCountry("JP");
+  EXPECT_TRUE(service->IsSearchEngineSplitRegion());
+}
+
 #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
 TEST(ClientIsInSearchEngineChoiceScreenRegionTest, FetchedCountryInRegion) {
   AsyncRegionalCapabilitiesServiceClient client;
   client.SetFetchedCountry(CountryId("FR"));
   EXPECT_TRUE(
-      RegionalCapabilitiesService::IsInSearchEngineChoiceScreenRegion(client));
+      RegionalCapabilitiesService::IsInAnySearchEngineChoiceScreenRegion(
+          client));
 }
 
 TEST(ClientIsInSearchEngineChoiceScreenRegionTest, FetchedCountryNotInRegion) {
   AsyncRegionalCapabilitiesServiceClient client;
   client.SetFetchedCountry(CountryId("US"));
   EXPECT_FALSE(
-      RegionalCapabilitiesService::IsInSearchEngineChoiceScreenRegion(client));
+      RegionalCapabilitiesService::IsInAnySearchEngineChoiceScreenRegion(
+          client));
 }
 
 TEST(ClientIsInSearchEngineChoiceScreenRegionTest, FallbackCountryInRegion) {
   AsyncRegionalCapabilitiesServiceClient client(
       /*fallback_country_id=*/CountryId("FR"));
   EXPECT_TRUE(
-      RegionalCapabilitiesService::IsInSearchEngineChoiceScreenRegion(client));
+      RegionalCapabilitiesService::IsInAnySearchEngineChoiceScreenRegion(
+          client));
 }
 
 TEST(ClientIsInSearchEngineChoiceScreenRegionTest, FallbackCountryNotInRegion) {
   AsyncRegionalCapabilitiesServiceClient client(
       /*fallback_country_id=*/CountryId("US"));
   EXPECT_FALSE(
-      RegionalCapabilitiesService::IsInSearchEngineChoiceScreenRegion(client));
+      RegionalCapabilitiesService::IsInAnySearchEngineChoiceScreenRegion(
+          client));
 }
 #endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
 

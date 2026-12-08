@@ -8,6 +8,7 @@
 #include <memory>
 #include <set>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 #include "base/memory/ptr_util.h"
@@ -16,6 +17,7 @@
 #include "cc/animation/animation.h"
 #include "cc/animation/animation_host.h"
 #include "cc/animation/animation_id_provider.h"
+#include "cc/base/features.h"
 #include "cc/layers/content_layer_client.h"
 #include "cc/layers/effect_tree_layer_list_iterator.h"
 #include "cc/layers/layer.h"
@@ -94,8 +96,33 @@ class DrawPropertiesTestBase : public LayerTreeImplTestBase {
     return layer ? host_impl()->pending_tree()->LayerById(layer->id())
                  : nullptr;
   }
+  RenderSurfaceImpl* GetRenderSurface(LayerImpl* layer) {
+    if (!layer) {
+      return nullptr;
+    }
+    auto& effect_tree = GetPropertyTrees(layer)->effect_tree_mutable();
+    if (auto* surface =
+            effect_tree.GetRenderSurface(layer->effect_tree_index())) {
+      return surface;
+    }
+    return effect_tree.GetRenderSurface(GetEffectNode(layer)->target_id);
+  }
+  const RenderSurfaceImpl* GetRenderSurface(const LayerImpl* layer) const {
+    if (!layer) {
+      return nullptr;
+    }
+    const auto& effect_tree = GetPropertyTrees(layer)->effect_tree();
+    if (const auto* surface =
+            effect_tree.GetRenderSurface(layer->effect_tree_index())) {
+      return surface;
+    }
+    return effect_tree.GetRenderSurface(GetEffectNode(layer)->target_id);
+  }
   RenderSurfaceImpl* GetRenderSurfaceImpl(const scoped_refptr<Layer>& layer) {
     return GetRenderSurface(ImplOf(layer));
+  }
+  RenderSurfaceImpl* GetRenderSurface(int effect_id) {
+    return host_impl()->active_tree()->GetRenderSurface(effect_id);
   }
 
   // Updates main thread draw properties, commits main thread tree to
@@ -1174,8 +1201,10 @@ TEST_F(DrawPropertiesTest, ClipRectCullsRenderSurfaces) {
   UpdateActiveTreeDrawProperties();
 
   ASSERT_EQ(2U, GetRenderSurfaceList().size());
-  EXPECT_EQ(root->element_id(), GetRenderSurfaceList().at(0)->id());
-  EXPECT_EQ(child->element_id(), GetRenderSurfaceList().at(1)->id());
+  EXPECT_EQ(root->element_id(),
+            GetRenderSurface(GetRenderSurfaceList().at(0))->id());
+  EXPECT_EQ(child->element_id(),
+            GetRenderSurface(GetRenderSurfaceList().at(1))->id());
 }
 
 TEST_F(DrawPropertiesTest, ClipRectCullsSurfaceWithoutVisibleContent) {
@@ -1219,7 +1248,8 @@ TEST_F(DrawPropertiesTest, ClipRectCullsSurfaceWithoutVisibleContent) {
 
   // We should cull child and grand_child from the GetRenderSurfaceList.
   ASSERT_EQ(1U, GetRenderSurfaceList().size());
-  EXPECT_EQ(root->element_id(), GetRenderSurfaceList().at(0)->id());
+  EXPECT_EQ(root->element_id(),
+            GetRenderSurface(GetRenderSurfaceList().at(0))->id());
 }
 
 TEST_F(DrawPropertiesTest, IsClippedIsSetCorrectlyLayerImpl) {
@@ -1759,7 +1789,7 @@ TEST_F(DrawPropertiesTest,
       std::unique_ptr<gfx::AnimationCurve>(new FakeTransformTransition(1.0)), 0,
       1, KeyframeModel::TargetPropertyId(TargetProperty::TRANSFORM));
   keyframe_model->set_fill_mode(KeyframeModel::FillMode::NONE);
-  keyframe_model->set_time_offset(base::Milliseconds(-1000));
+  keyframe_model->set_start_delay(base::Milliseconds(1000));
   AddKeyframeModelToElementWithAnimation(
       grand_child->element_id(), timeline_impl(), std::move(keyframe_model));
 
@@ -3160,8 +3190,8 @@ TEST_F(DrawPropertiesTest,
   root->layer_tree_impl()
       ->property_trees()
       ->effect_tree_mutable()
-      .Node(child1->effect_tree_index())
-      ->backdrop_filters.Append(
+      .MutableNode(child1->effect_tree_index())
+      .backdrop_filters.Append(
           FilterOperation::CreateZoomFilter(1.f /* zoom */, 0 /* inset */));
 
   auto& child1_transform_node = CreateTransformNode(child1);
@@ -3948,11 +3978,14 @@ TEST_F(DrawPropertiesTestWithLayerTree, SubtreeHiddenWithCopyRequest) {
   // parent since it has opacity and two drawing descendants, one for the parent
   // since it owns a surface, and one for the copy_layer.
   ASSERT_EQ(4u, GetRenderSurfaceList().size());
-  EXPECT_EQ(root->element_id(), GetRenderSurfaceList().at(0)->id());
+  EXPECT_EQ(root->element_id(),
+            GetRenderSurface(GetRenderSurfaceList().at(0))->id());
   EXPECT_EQ(copy_grand_parent->element_id(),
-            GetRenderSurfaceList().at(1)->id());
-  EXPECT_EQ(copy_parent->element_id(), GetRenderSurfaceList().at(2)->id());
-  EXPECT_EQ(copy_layer->element_id(), GetRenderSurfaceList().at(3)->id());
+            GetRenderSurface(GetRenderSurfaceList().at(1))->id());
+  EXPECT_EQ(copy_parent->element_id(),
+            GetRenderSurface(GetRenderSurfaceList().at(2))->id());
+  EXPECT_EQ(copy_layer->element_id(),
+            GetRenderSurface(GetRenderSurfaceList().at(3))->id());
 
   // The root render surface should have 2 contributing layers.
   EXPECT_EQ(2, GetRenderSurfaceImpl(root)->num_contributors());
@@ -4024,7 +4057,8 @@ TEST_F(DrawPropertiesTestWithLayerTree, ClippedOutCopyRequest) {
 
   // We should have two render surface, as the others are clipped out.
   ASSERT_EQ(2u, GetRenderSurfaceList().size());
-  EXPECT_EQ(root->element_id(), GetRenderSurfaceList().at(0)->id());
+  EXPECT_EQ(root->element_id(),
+            GetRenderSurface(GetRenderSurfaceList().at(0))->id());
 
   // The root render surface should have only 2 contributing layer, since the
   // other layers are clipped away.
@@ -4923,7 +4957,9 @@ class DrawPropertiesStickyPositionTest : public DrawPropertiesTest {
     sticky->SetBounds(gfx::Size(10, 10));
     CopyProperties(parent, sticky.get());
     CreateTransformNode(sticky.get());
-    EnsureStickyData(sticky.get()).scroll_ancestor =
+    EnsureStickyData(sticky.get()).x_scroll_ancestor =
+        parent->scroll_tree_index();
+    EnsureStickyData(sticky.get()).y_scroll_ancestor =
         parent->scroll_tree_index();
     root_->AddChild(sticky);
     return sticky;
@@ -5149,15 +5185,17 @@ TEST_F(DrawPropertiesStickyPositionTest, StickyPositionBottomRounded) {
 
   // Once we get past the top of the container it moves to be aligned 10px
   // up from the the bottom of the scroller.
+  // bottom_offset = 10.5 causes bottom_delta = -45.5 at this scroll position.
+  // floor(-45.5 + 0.5) = floor(-45.0) = -45. Screen y = 150 + (-45) - 25 = 80.
   SetScrollOffsetDelta(scroller_impl_, gfx::Vector2dF(0.f, 25.f));
   UpdateActiveTreeDrawProperties();
   EXPECT_VECTOR2DF_EQ(
-      gfx::Vector2dF(0.f, 79.f),
+      gfx::Vector2dF(0.f, 80.f),
       sticky_pos_impl_->ScreenSpaceTransform().To2dTranslation());
   SetScrollOffsetDelta(scroller_impl_, gfx::Vector2dF(0.f, 30.f));
   UpdateActiveTreeDrawProperties();
   EXPECT_VECTOR2DF_EQ(
-      gfx::Vector2dF(0.f, 79.f),
+      gfx::Vector2dF(0.f, 80.f),
       sticky_pos_impl_->ScreenSpaceTransform().To2dTranslation());
 }
 
@@ -5619,6 +5657,38 @@ TEST_F(DrawPropertiesStickyPositionTest, StickyPositionNested) {
       inner_sticky_impl->ScreenSpaceTransform().To2dTranslation());
 }
 
+TEST_F(DrawPropertiesStickyPositionTest,
+       StickyPositionBottomPixelSnapRounding) {
+  CreateTree();
+
+  // Element at y=90, height=10, bottom at 100.
+  // constraint_box_rect bottom = 100 (integer, no clip mismatch).
+  SetPostTranslation(sticky_pos_.get(), gfx::Vector2dF(0, 90));
+  auto& sticky_position = EnsureStickyData(sticky_pos_.get()).constraints;
+  sticky_position.is_anchored_bottom = true;
+  sticky_position.bottom_offset = 0.0f;
+  sticky_position.constraint_box_rect = gfx::RectF(0, 0, 100, 100);
+  sticky_position.scroll_container_relative_sticky_box_rect =
+      gfx::RectF(0, 90, 10, 10);
+  sticky_position.scroll_container_relative_containing_block_rect =
+      gfx::RectF(0, 0, 50, 200);
+  // pixel_snap_offset of -0.5 is where LayoutUnit::Round and std::round
+  // disagree. LayoutUnit::Round(-0.5)=0, std::round(-0.5)=-1.
+  sticky_position.pixel_snap_offset = gfx::Vector2dF(0.0f, -0.5f);
+
+  CommitAndUpdateImplPointers();
+
+  // At scroll=0: clip bottom = 100, sticky_box bottom = 100.
+  // bottom_delta = min(0, 100 - 100) = 0. No sticking needed.
+  // sticky_offset = 0 + pixel_snap(-0.5) = -0.5.
+  //
+  // With std::round: round(-0.5) = -1. Element at 90 + (-1) = 89. Wrong!
+  // With floor(x+0.5): floor(0) = 0. Element at 90 + 0 = 90. Correct!
+  EXPECT_VECTOR2DF_EQ(
+      gfx::Vector2dF(0.f, 90.f),
+      sticky_pos_impl_->ScreenSpaceTransform().To2dTranslation());
+}
+
 class DrawPropertiesAnchorPositionScrollTest : public DrawPropertiesTest {
  protected:
   void CreateRoot() {
@@ -5718,6 +5788,28 @@ TEST_F(DrawPropertiesAnchorPositionScrollTest, Basics) {
   EXPECT_VECTOR2DF_EQ(
       gfx::Vector2dF(-5, -5),
       GetImpl(anchored.get())->ScreenSpaceTransform().To2dTranslation());
+}
+
+TEST_F(DrawPropertiesAnchorPositionScrollTest, ScrollSnapping) {
+  CreateRoot();
+
+  scoped_refptr<Layer> container;
+  scoped_refptr<Layer> scroller;
+  std::tie(container, scroller) = CreateScroller(root_.get());
+
+  scoped_refptr<Layer> anchored =
+      CreateAnchored(root_.get(), {scroller->element_id()});
+  SetPostTranslation(anchored.get(), gfx::Vector2dF(10, 20));
+  Commit();
+
+  LayerImpl* anchored_impl = GetImpl(anchored.get());
+  EXPECT_FALSE(GetTransformNode(anchored_impl)->should_be_snapped);
+
+  SetScrollOffsetDelta(GetImpl(scroller.get()), gfx::Vector2dF(5.1f, 8.1f));
+  UpdateActiveTreeDrawProperties();
+
+  EXPECT_VECTOR2DF_EQ(gfx::Vector2dF(5, 12),
+                      anchored_impl->ScreenSpaceTransform().To2dTranslation());
 }
 
 TEST_F(DrawPropertiesAnchorPositionScrollTest, NestedScrollers) {
@@ -6067,10 +6159,11 @@ TEST_F(DrawPropertiesTest, MaximumAnimationScaleFactor) {
 
 static void GatherDrawnLayers(LayerTreeImpl* tree_impl,
                               std::set<LayerImpl*>* drawn_layers) {
-  for (EffectTreeLayerListIterator it(tree_impl);
-       it.state() != EffectTreeLayerListIterator::State::kEnd; ++it) {
+  for (EffectTreeLayerListIterator it(*tree_impl);
+       it.state() != EffectTreeLayerListIterator::State::kEnd;
+       it.Advance(*tree_impl)) {
     if (it.state() == EffectTreeLayerListIterator::State::kLayer) {
-      drawn_layers->insert(it.current_layer());
+      drawn_layers->insert(it.CurrentLayer(*tree_impl));
     }
 
     if (it.state() !=
@@ -6859,7 +6952,7 @@ TEST_F(DrawPropertiesTestWithLayerTree, SkippingSubtreeMain) {
       keyframe_model_id, 1,
       KeyframeModel::TargetPropertyId(TargetProperty::TRANSFORM));
   keyframe_model->set_fill_mode(KeyframeModel::FillMode::NONE);
-  keyframe_model->set_time_offset(base::Milliseconds(-1000));
+  keyframe_model->set_start_delay(base::Milliseconds(1000));
   AddKeyframeModelToElementWithAnimation(child->element_id(), timeline(),
                                          std::move(keyframe_model));
   UpdateMainDrawProperties();
@@ -6888,7 +6981,7 @@ TEST_F(DrawPropertiesTestWithLayerTree, SkippingSubtreeMain) {
       keyframe_model_id, 1,
       KeyframeModel::TargetPropertyId(TargetProperty::OPACITY));
   keyframe_model->set_fill_mode(KeyframeModel::FillMode::NONE);
-  keyframe_model->set_time_offset(base::Milliseconds(-1000));
+  keyframe_model->set_start_delay(base::Milliseconds(1000));
   AddKeyframeModelToElementWithExistingKeyframeEffect(
       child->element_id(), timeline(), std::move(keyframe_model));
   UpdateMainDrawProperties();
@@ -7917,6 +8010,115 @@ TEST_F(DrawPropertiesTest, SublayerScaleWithTransformNodeBetweenTwoTargets) {
   EXPECT_EQ(gfx::Rect(15, 15), test_layer->visible_layer_rect());
 }
 
+class OopifEffectSurfaceScaleTest
+    : public DrawPropertiesTest,
+      public testing::WithParamInterface<
+          std::tuple<float, RenderSurfaceReason, float, float, float>> {};
+
+TEST_P(OopifEffectSurfaceScaleTest, UpdatedOnMain) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndEnableFeature(
+      features::kSizeOopifEffectSurfacesAtExternalScale);
+  const auto [local_scale, surface_reason, expected_scale_at_1,
+              expected_scale_at_2, expected_scale_at_0_9] = GetParam();
+
+  // Main-thread property hierarchy: OOPIF root -> effect surface -> content.
+  auto root = Layer::Create();
+  auto surface = Layer::Create();
+  auto content = Layer::Create();
+  root->SetBounds(gfx::Size(30, 30));
+  surface->SetBounds(gfx::Size(30, 30));
+  content->SetBounds(gfx::Size(30, 30));
+  content->SetIsDrawable(true);
+  root->AddChild(surface);
+  root->AddChild(content);
+  host()->SetRootLayer(root);
+
+  SetupRootProperties(root.get());
+  CopyProperties(root.get(), surface.get());
+  CreateTransformNode(surface.get()).local.Scale(local_scale, local_scale);
+  CreateEffectNode(surface.get()).render_surface_reason = surface_reason;
+  CopyProperties(surface.get(), content.get());
+  UpdateMainDrawProperties();
+  EXPECT_EQ(gfx::Vector2dF(expected_scale_at_1, expected_scale_at_1),
+            GetEffectNode(surface.get())->surface_contents_scale);
+
+  // Verify that external-scale changes invalidate and recompute main-thread
+  // surface scales, preserve the root scale, and carry the result through
+  // commit/activation. An explicitly requested impl-side recomputation must
+  // also use the committed scale.
+  for (const auto& [scale, expected_scale] :
+       {std::pair(2.f, expected_scale_at_2),
+        std::pair(0.9f, expected_scale_at_0_9),
+        std::pair(1.f, expected_scale_at_1)}) {
+    SCOPED_TRACE(scale);
+    ASSERT_FALSE(host()->property_trees()->transform_tree().needs_update());
+    ASSERT_FALSE(host()->property_trees()->effect_tree().needs_update());
+    host()->SetExternalPageScaleFactor(
+        scale, /*is_external_pinch_gesture_active=*/false);
+    EXPECT_TRUE(host()->property_trees()->effect_tree().needs_update());
+    EXPECT_FALSE(host()->property_trees()->transform_tree().needs_update());
+    draw_property_utils::UpdatePropertyTrees(host());
+    EXPECT_EQ(gfx::Vector2dF(expected_scale, expected_scale),
+              GetEffectNode(surface.get())->surface_contents_scale);
+    EXPECT_EQ(gfx::Vector2dF(1.f, 1.f),
+              GetEffectNode(root.get())->surface_contents_scale);
+
+    // Recomputing effects without changing scale must use the same input.
+    host()->property_trees()->effect_tree_mutable().set_needs_update(true);
+    draw_property_utils::UpdatePropertyTrees(host());
+    EXPECT_EQ(gfx::Vector2dF(expected_scale, expected_scale),
+              GetEffectNode(surface.get())->surface_contents_scale);
+
+    CommitAndActivate();
+    EXPECT_EQ(gfx::Vector2dF(expected_scale, expected_scale),
+              GetEffectNode(ImplOf(surface))->surface_contents_scale);
+    EXPECT_EQ(gfx::Vector2dF(1.f, 1.f),
+              GetEffectNode(ImplOf(root))->surface_contents_scale);
+
+    // Effect computation on the impl side takes its external scale from the
+    // committed LayerTreeImpl scalar.
+    EXPECT_FLOAT_EQ(scale,
+                    host_impl()->active_tree()->external_page_scale_factor());
+    host_impl()
+        ->active_tree()
+        ->property_trees()
+        ->effect_tree_mutable()
+        .set_needs_update(true);
+    UpdateActiveTreeDrawProperties();
+    EXPECT_EQ(gfx::Vector2dF(expected_scale, expected_scale),
+              GetEffectNode(ImplOf(surface))->surface_contents_scale);
+  }
+
+  // Setting the external scale to its current value must not invalidate
+  // effects.
+  host()->SetExternalPageScaleFactor(
+      1.f,
+      /*is_external_pinch_gesture_active=*/false);
+  EXPECT_FALSE(host()->property_trees()->effect_tree().needs_update());
+  host()->SetExternalPageScaleFactor(1.f,
+                                     /*is_external_pinch_gesture_active=*/true);
+  EXPECT_FALSE(host()->property_trees()->effect_tree().needs_update());
+}
+
+// Parameters are (local scale, render-surface reason, expected_scale_at_1,
+// expected_scale_at_2, expected_scale_at_0_9). The kTest surface cases
+// verify that external scale multiplies the local scale. The k2DScale case
+// verifies that multiplication happens before rounding: ceil(3.5 * 2) is 7,
+// not ceil(3.5) * 2, which is 8.
+INSTANTIATE_TEST_SUITE_P(
+    DrawProperties,
+    OopifEffectSurfaceScaleTest,
+    testing::Values(
+        std::make_tuple(1.f, RenderSurfaceReason::kTest, 1.f, 2.f, 0.9f),
+        std::make_tuple(2.f, RenderSurfaceReason::kTest, 2.f, 4.f, 1.8f),
+        std::make_tuple(
+            3.5f,
+            RenderSurfaceReason::k2DScaleTransformWithCompositedDescendants,
+            4.f,
+            7.f,
+            4.f)));
+
 TEST_F(DrawPropertiesTest, NoisyTransform) {
   LayerImpl* root = root_layer();
   LayerImpl* render_surface = AddLayerInActiveTree<LayerImpl>();
@@ -7998,8 +8200,8 @@ TEST_F(DrawPropertiesTest, LargeTransformTest) {
   EXPECT_TRUE(is_inf_or_nan);
 
   // The root layer should be in the RenderSurfaceList.
-  EXPECT_TRUE(
-      std::ranges::contains(GetRenderSurfaceList(), GetRenderSurface(root)));
+  EXPECT_TRUE(std::ranges::contains(GetRenderSurfaceList(),
+                                    GetRenderSurface(root)->EffectTreeIndex()));
 }
 
 #if DCHECK_IS_ON()
@@ -8083,7 +8285,7 @@ TEST_F(DrawPropertiesTestWithLayerTree, OpacityAnimationsTrackingTest) {
       keyframe_model_id, 1,
       KeyframeModel::TargetPropertyId(TargetProperty::OPACITY));
   keyframe_model->set_fill_mode(KeyframeModel::FillMode::NONE);
-  keyframe_model->set_time_offset(base::Milliseconds(-1000));
+  keyframe_model->set_start_delay(base::Milliseconds(1000));
   KeyframeModel* keyframe_model_ptr = keyframe_model.get();
   AddKeyframeModelToElementWithExistingKeyframeEffect(
       animated->element_id(), timeline(), std::move(keyframe_model));
@@ -8093,7 +8295,7 @@ TEST_F(DrawPropertiesTestWithLayerTree, OpacityAnimationsTrackingTest) {
   EffectNode* node = GetEffectNode(animated.get());
   EXPECT_TRUE(node->has_potential_opacity_animation);
 
-  keyframe_model_ptr->set_time_offset(base::Milliseconds(0));
+  keyframe_model_ptr->set_start_delay(base::TimeDelta());
   host()->AnimateLayers(base::TimeTicks::Max());
   node = GetEffectNode(animated.get());
   EXPECT_TRUE(node->has_potential_opacity_animation);
@@ -8138,7 +8340,7 @@ TEST_F(DrawPropertiesTestWithLayerTree, TransformAnimationsTrackingTest) {
       std::move(curve), 3, 3,
       KeyframeModel::TargetPropertyId(TargetProperty::TRANSFORM)));
   keyframe_model->set_fill_mode(KeyframeModel::FillMode::NONE);
-  keyframe_model->set_time_offset(base::Milliseconds(-1000));
+  keyframe_model->set_start_delay(base::Milliseconds(1000));
   KeyframeModel* keyframe_model_ptr = keyframe_model.get();
   AddKeyframeModelToElementWithExistingKeyframeEffect(
       animated->element_id(), timeline(), std::move(keyframe_model));
@@ -8149,7 +8351,7 @@ TEST_F(DrawPropertiesTestWithLayerTree, TransformAnimationsTrackingTest) {
   EXPECT_FALSE(node->is_currently_animating);
   EXPECT_TRUE(node->has_potential_animation);
 
-  keyframe_model_ptr->set_time_offset(base::Milliseconds(0));
+  keyframe_model_ptr->set_start_delay(base::TimeDelta());
   host()->AnimateLayers(base::TimeTicks::Max());
   node = GetTransformNode(animated.get());
   EXPECT_TRUE(node->is_currently_animating);
@@ -8276,12 +8478,14 @@ TEST_F(DrawPropertiesTestWithLayerTree, SubtreeHiddenWithCacheRenderSurface) {
   // parent since it has opacity and two drawing descendants, one for the parent
   // since it owns a surface, and one for the cache.
   ASSERT_EQ(4u, GetRenderSurfaceList().size());
-  EXPECT_EQ(root->element_id(), GetRenderSurfaceList().at(0)->id());
+  EXPECT_EQ(root->element_id(),
+            GetRenderSurface(GetRenderSurfaceList().at(0))->id());
   EXPECT_EQ(cache_grand_parent->element_id(),
-            GetRenderSurfaceList().at(1)->id());
-  EXPECT_EQ(cache_parent->element_id(), GetRenderSurfaceList().at(2)->id());
+            GetRenderSurface(GetRenderSurfaceList().at(1))->id());
+  EXPECT_EQ(cache_parent->element_id(),
+            GetRenderSurface(GetRenderSurfaceList().at(2))->id());
   EXPECT_EQ(cache_render_surface->element_id(),
-            GetRenderSurfaceList().at(3)->id());
+            GetRenderSurface(GetRenderSurfaceList().at(3))->id());
 
   // The root render surface should have 2 contributing layers.
   EXPECT_EQ(2, GetRenderSurfaceImpl(root)->num_contributors());

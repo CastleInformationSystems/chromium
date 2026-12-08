@@ -37,7 +37,6 @@ import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
 import org.robolectric.ParameterizedRobolectricTestRunner;
 import org.robolectric.ParameterizedRobolectricTestRunner.Parameters;
-import org.robolectric.annotation.Config;
 
 import org.chromium.base.Callback;
 import org.chromium.base.ContextUtils;
@@ -89,7 +88,6 @@ import java.util.Set;
 
 /** Unit tests for {@link SafetyCheckMediator}. */
 @RunWith(ParameterizedRobolectricTestRunner.class)
-@Config(manifest = Config.NONE)
 public class SafetyCheckMediatorTest {
     private static final String SAFETY_CHECK_INTERACTIONS_HISTOGRAM =
             "Settings.SafetyCheck.Interactions";
@@ -292,15 +290,13 @@ public class SafetyCheckMediatorTest {
     public void testUpdatesCheckUpdated() {
         doAnswer(
                         invocation -> {
-                            Callback<Integer> callback =
-                                    ((WeakReference<Callback<Integer>>)
-                                                    invocation.getArguments()[0])
-                                            .get();
+                            WeakReference<Callback<Integer>> ref = invocation.getArgument(0);
+                            Callback<Integer> callback = ref.get();
                             callback.onResult(UpdatesState.UPDATED);
                             return null;
                         })
                 .when(mUpdatesDelegate)
-                .checkForUpdates(any(WeakReference.class));
+                .checkForUpdates(any());
 
         mMediator.performSafetyCheck();
         assertEquals(UpdatesState.UPDATED, mSafetyCheckModel.get(UPDATES_STATE));
@@ -314,15 +310,13 @@ public class SafetyCheckMediatorTest {
     public void testUpdatesCheckOutdated() {
         doAnswer(
                         invocation -> {
-                            Callback<Integer> callback =
-                                    ((WeakReference<Callback<Integer>>)
-                                                    invocation.getArguments()[0])
-                                            .get();
+                            WeakReference<Callback<Integer>> ref = invocation.getArgument(0);
+                            Callback<Integer> callback = ref.get();
                             callback.onResult(UpdatesState.OUTDATED);
                             return null;
                         })
                 .when(mUpdatesDelegate)
-                .checkForUpdates(any(WeakReference.class));
+                .checkForUpdates(any());
 
         mMediator.performSafetyCheck();
         assertEquals(UpdatesState.OUTDATED, mSafetyCheckModel.get(UPDATES_STATE));
@@ -433,15 +427,13 @@ public class SafetyCheckMediatorTest {
         // Updates: outdated.
         doAnswer(
                         invocation -> {
-                            Callback<Integer> callback =
-                                    ((WeakReference<Callback<Integer>>)
-                                                    invocation.getArguments()[0])
-                                            .get();
+                            WeakReference<Callback<Integer>> ref = invocation.getArgument(0);
+                            Callback<Integer> callback = ref.get();
                             callback.onResult(UpdatesState.OUTDATED);
                             return null;
                         })
                 .when(mUpdatesDelegate)
-                .checkForUpdates(any(WeakReference.class));
+                .checkForUpdates(any());
 
         mMediator.setInitialState();
         // Passwords: safe state.
@@ -470,15 +462,13 @@ public class SafetyCheckMediatorTest {
         // Updates: offline.
         doAnswer(
                         invocation -> {
-                            Callback<Integer> callback =
-                                    ((WeakReference<Callback<Integer>>)
-                                                    invocation.getArguments()[0])
-                                            .get();
+                            WeakReference<Callback<Integer>> ref = invocation.getArgument(0);
+                            Callback<Integer> callback = ref.get();
                             callback.onResult(UpdatesState.OFFLINE);
                             return null;
                         })
                 .when(mUpdatesDelegate)
-                .checkForUpdates(any(WeakReference.class));
+                .checkForUpdates(any());
 
         mMediator.setInitialState();
         // Passwords: no passwords.
@@ -507,15 +497,13 @@ public class SafetyCheckMediatorTest {
         // Updates: updated.
         doAnswer(
                         invocation -> {
-                            Callback<Integer> callback =
-                                    ((WeakReference<Callback<Integer>>)
-                                                    invocation.getArguments()[0])
-                                            .get();
+                            WeakReference<Callback<Integer>> ref = invocation.getArgument(0);
+                            Callback<Integer> callback = ref.get();
                             callback.onResult(UpdatesState.UPDATED);
                             return null;
                         })
                 .when(mUpdatesDelegate)
-                .checkForUpdates(any(WeakReference.class));
+                .checkForUpdates(any());
 
         mMediator.setInitialState();
         // Passwords: compromised state.
@@ -543,15 +531,13 @@ public class SafetyCheckMediatorTest {
         // Updates: outdated.
         doAnswer(
                         invocation -> {
-                            Callback<Integer> callback =
-                                    ((WeakReference<Callback<Integer>>)
-                                                    invocation.getArguments()[0])
-                                            .get();
+                            WeakReference<Callback<Integer>> ref = invocation.getArgument(0);
+                            Callback<Integer> callback = ref.get();
                             callback.onResult(UpdatesState.OUTDATED);
                             return null;
                         })
                 .when(mUpdatesDelegate)
-                .checkForUpdates(any(WeakReference.class));
+                .checkForUpdates(any());
 
         mMediator.setInitialState();
         // Passwords: safe state.
@@ -579,15 +565,13 @@ public class SafetyCheckMediatorTest {
         // Updates: updated.
         doAnswer(
                         invocation -> {
-                            Callback<Integer> callback =
-                                    ((WeakReference<Callback<Integer>>)
-                                                    invocation.getArguments()[0])
-                                            .get();
+                            WeakReference<Callback<Integer>> ref = invocation.getArgument(0);
+                            Callback<Integer> callback = ref.get();
                             callback.onResult(UpdatesState.UPDATED);
                             return null;
                         })
                 .when(mUpdatesDelegate)
-                .checkForUpdates(any(WeakReference.class));
+                .checkForUpdates(any());
 
         mMediator.setInitialState();
         // Passwords: compromised state.

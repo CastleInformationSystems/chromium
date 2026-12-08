@@ -20,7 +20,9 @@
 #include "content/browser/service_worker/service_worker_context_core.h"
 #include "content/browser/service_worker/service_worker_context_wrapper.h"
 #include "content/browser/service_worker/service_worker_loader_helpers.h"
+#include "content/browser/service_worker/service_worker_metrics.h"
 #include "content/browser/service_worker/service_worker_version.h"
+#include "content/common/features.h"
 #include "content/public/browser/browser_thread.h"
 #include "content/public/browser/content_browser_client.h"
 #include "content/public/common/content_client.h"
@@ -72,6 +74,11 @@ ServiceWorkerUpdatedScriptLoader::ServiceWorkerUpdatedScriptLoader(
                           network::mojom::RequestDestination::kServiceWorker &&
                       original_request.mode ==
                           network::mojom::RequestMode::kSameOrigin),
+      should_update_policy_container_(
+          is_main_script_ &&
+          (!base::FeatureList::IsEnabled(
+               features::kServiceWorkerVerifyMainScriptUrl) ||
+           original_request.url == version->script_url())),
       options_(options),
       version_(std::move(version)),
       network_watcher_(FROM_HERE,
@@ -82,6 +89,9 @@ ServiceWorkerUpdatedScriptLoader::ServiceWorkerUpdatedScriptLoader(
                                mojo::SimpleWatcher::ArmingPolicy::MANUAL,
                                base::SequencedTaskRunner::GetCurrentDefault()),
       request_start_time_(base::TimeTicks::Now()) {
+  ServiceWorkerMetrics::RecordMainScriptRequestValidationResult(
+      service_worker_loader_helpers::ValidateMainScriptRequest(original_request,
+                                                               *version_));
 #if DCHECK_IS_ON()
   service_worker_loader_helpers::CheckVersionStatusBeforeWorkerScriptLoad(
       version_->status(), is_main_script_, version_->script_type());
@@ -129,9 +139,7 @@ ServiceWorkerUpdatedScriptLoader::ServiceWorkerUpdatedScriptLoader(
 ServiceWorkerUpdatedScriptLoader::~ServiceWorkerUpdatedScriptLoader() = default;
 
 void ServiceWorkerUpdatedScriptLoader::FollowRedirect(
-    const std::vector<std::string>& removed_headers,
-    const net::HttpRequestHeaders& modified_headers,
-    const net::HttpRequestHeaders& modified_cors_exempt_headers,
+    network::HttpRequestHeadersUpdateParams headers_update_params,
     const std::optional<GURL>& new_url) {
   // Resource requests for service worker scripts should not follow redirects.
   // See comments in OnReceiveRedirect().
@@ -211,7 +219,7 @@ int ServiceWorkerUpdatedScriptLoader::WillWriteResponseHead(
   auto client_response = response_head.Clone();
   client_response->request_start = request_start_time_;
 
-  if (is_main_script_) {
+  if (should_update_policy_container_) {
     version_->SetMainScriptResponse(
         std::make_unique<ServiceWorkerVersion::MainScriptResponse>(
             *client_response));
@@ -245,7 +253,7 @@ int ServiceWorkerUpdatedScriptLoader::WillWriteResponseHead(
 
 void ServiceWorkerUpdatedScriptLoader::OnClientWritable(MojoResult) {
   if (pending_network_buffer_) {
-    DCHECK_GT(pending_network_bytes_available_, 0u);
+    CHECK_GT(pending_network_bytes_available_, 0u, base::NotFatalUntil::M159);
     scoped_refptr<network::MojoToNetPendingBuffer> pending_buffer =
         std::move(pending_network_buffer_);
     uint32_t bytes_available = pending_network_bytes_available_;
@@ -401,9 +409,9 @@ void ServiceWorkerUpdatedScriptLoader::WriteData(
                       ServiceWorkerConsts::kServiceWorkerFetchScriptError);
       return;
     case MOJO_RESULT_SHOULD_WAIT:
-      DCHECK(pending_buffer);
-      DCHECK(!pending_network_buffer_);
-      DCHECK_EQ(pending_network_bytes_available_, 0u);
+      CHECK(pending_buffer, base::NotFatalUntil::M159);
+      CHECK(!pending_network_buffer_, base::NotFatalUntil::M159);
+      CHECK_EQ(pending_network_bytes_available_, 0u, base::NotFatalUntil::M159);
       // No data was written to `client_producer_` because the pipe was full.
       // Retry when the pipe becomes ready again.
       pending_network_buffer_ = std::move(pending_buffer);

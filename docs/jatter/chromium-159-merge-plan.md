@@ -1,6 +1,6 @@
 # Merging Chromium 159.0.8154.58 into Jatter `main`: plan
 
-Status: Phases 0 and 1 done (2026-12-08). Phase 2 (the merge) is next. All open questions were answered 2026-12-08 (section 6). To run the dry runs below, the upstream tag `159.0.8154.58` was fetched into the local repo (about 4 GB of objects).
+Status: Phases 0, 1 and 2 done (2026-12-08). The merge is committed on `jatter-m159-merge`, unbuilt. Phase 3 (make it build) is next; section 7 lists what the merge left for Phases 3 to 5. All open questions were answered 2026-12-08 (section 6). To run the dry runs below, the upstream tag `159.0.8154.58` was fetched into the local repo (about 4 GB of objects).
 Written 2026-12-08 against `main` at `a50951f0074c1`.
 
 Paths are relative to `src/`.
@@ -56,7 +56,7 @@ The M143 and M147 moves rebuilt Jatter as new squashed commits on a fresh upstre
 - Every move becomes a full re-port.
 - The result has to be put back on `main` with a "take everything from the new branch" merge, as on 2026-12-08.
 
-A merge resolves each conflict once and keeps history. The next milestone repeats the same recipe (section 7).
+A merge resolves each conflict once and keeps history. The next milestone repeats the same recipe (section 8).
 
 ### 2.3 Work in a second checkout
 
@@ -158,6 +158,21 @@ Run the commands in section 2.1 on `jatter-m159-merge`, then resolve conflicts i
 Commit the merge once no conflict markers remain (check with `git diff --check` and a grep for `<<<<<<<`), even if the tree doesn't build yet. Build fixes go in follow-up commits on the same branch, which keeps the merge commit reviewable.
 
 Exit: the merge commit has no markers, and every modify/delete in section 4 has a recorded new home.
+
+**Done 2026-12-08.** Numbers:
+- **Conflicts:** `git merge` reported the predicted 540 (512 content, 28 modify/delete). `rebrand_strings.py merge --stage` resolved 352 string files. The rest were resolved by hand: 74 desktop and shared, 33 iOS, 55 Android, 8 Windows and Mac installer files, 2 assets and 5 strings. Android and Windows were resolved by reading code only; Max and Maksim must verify them.
+- **Strings:** the 17 string conflicts were re-curated. So were the messages `report` listed: 98 of 102 in the scrubbed files, plus 67 in `autofill_strings.grdp`, whose flag was widened (M147 removed "Google Wallet" there).
+- **Deletions:** all 28 modify/delete files are deleted, with Jatter's change ported where the code went:
+  - tab helpers → `chrome/browser/ui/tabs/tab_features.cc` (`Init` and `WillDiscardContents`) and `chrome/browser/android/tab_features.cc`;
+  - the new-tab redirect → `chrome/browser/ui/navigator/browser_navigator.cc`;
+  - the AI Mode button hook → `chrome/browser/ui/omnibox/ai_mode_page_action_controller.cc` and `browser_actions.cc`;
+  - the RAG page action → the new page-action framework (`kActionRagIngestion`); the old icon view is deleted;
+  - the settings templates → their Lit `*.html.ts` files;
+  - `kChromeExe` → `util_constants.h`;
+  - the iOS flag description → `ios_chrome_flag_descriptions.h`, and the iOS NTP avatar hiding → `new_tab_page_header_view.mm`.
+- **Clean merges (step 7, checked mechanically):** all 311 Jatter-modified files that merged cleanly still carry Jatter's change. 189 text files have the same changed lines as on 147, and 112 binary assets kept Jatter's version. The other 10 were renamed or deleted upstream and are accounted for.
+- **Branding leak found and fixed:** 159 renamed `product.icon`, `product_chrome_refresh.icon` and `browser_logo.icon` to `*_old.icon`, and git moved Jatter's logos along. 159 shows the new `chrome_product.icon` files when `RoundedIcons` is on, and the testing config turns it on (GlowUp study). Both new `chrome_product.icon` files now carry the Jatter logo.
+- The merge left 17 `TODO(jatter-m159)` comments in 15 files.
 
 ### Phase 3: make it build
 
@@ -265,7 +280,48 @@ Each one needs its Jatter change ported. The ones that matter most:
 - **Q4. Who builds and tests Android and Windows.** **Decided 2026-12-08:** the platform owners do, on their own hosts and on the same `jatter-m159-merge` branch. Max takes Android: 55 conflicted files (109 hunks) and 9 files upstream deleted. Maksim takes Windows: 9 installer files (9 hunks) and 1 deleted file. Desktop Mac, shared code and iOS are resolved, built and tested on the Mac first, so the shared parts are settled before they start.
 - **Q5. Resources.** **Decided 2026-12-08:** both are approved. Use a second checkout (a `git worktree` sharing the existing object store). Expect roughly 150–200 GB with one desktop debug build and an iOS build; `out/staging_debug` alone is 100 GB today, and 493 GB is free. Push the full upstream history (about 4 GB) to GitHub in steps under 2 GB each (Phase 6 step 3).
 
-## 7. Next milestone: the same recipe
+## 7. Follow-ups from the merge (2026-12-08)
+
+Nothing has been compiled. Each item names the area and, where needed, who decides.
+
+**Must fix before M159 ships**
+- **Update signing (Windows, Mac).** 159's `update_client` accepts only ML-DSA-44 CUP signatures (upstream `b5589ebe1d1bd`). Jatter's ECDSA CUP key can't be carried over. `request_sender.cc` keeps Google's key with a TODO. Jatter's update server needs an ML-DSA-44 key pair and server-side signing, or updates break.
+- **iOS composebox.** 159 removed the classic omnibox on iOS. Jatter's M147 way of turning the composebox off would break the omnibox, so `IsComposeboxIOSEnabled()` is true again (TODO in `features.mm`). Under Ask Jatter, the composebox and its AI Mode entry points return, and the Ask Jatter row is hidden there. Needs a design: hide AI Mode in the composebox and let `JatterProvider` show its row there. `jatter_omnibox_suggestion_unittest.mm` no longer holds.
+- **First run (desktop).** The testing config turns on `FirstRunDesktopRevamp` and `PreFirstRunDesktopRefresh`. Chrome's first-run sounds and toolbar then wrap Jatter's steps, and "Start browsing" `CHECK`s that the step is the feature showcase. Decide, probably to disable them for Jatter. The "don't skip first run by policy" change moved to `ProfilePicker::ComputeFirstRunSkipReason`, so `ProfilePickerTest.ComputeFirstRunSkipReasonPromotionsDisabled` will fail.
+- **Testing config (all platforms).** Jatter applies `fieldtrial_testing_config.json` unchanged, and 159 newly enables 813 features. About 215 touch Jatter's surfaces: Gemini in Chrome (`Glic*`), contextual tasks, `OmniboxEverywhere`, `ComposeboxPersistentAimButtonOmnibox`, `WebUIOmniboxAskGAboutThisPage`, the GlowUp refresh, WebUI toolbar buttons, Android `AndroidFreLayoutUpdate`, and more. Decide whether Jatter overrides part of the file.
+
+**Compile work for Phase 3 (known so far)**
+- iOS factories `jatter_analytics_service_factory.h`, `jatter_firebase_client_factory.h` and `rag_ingestion_service_factory.h` include the removed `profile_keyed_service_factory_ios.h`. Port them to `TypedProfileKeyedServiceFactoryIOS`.
+- Jatter omnibox code that still uses `AutocompleteMatchType::FOO` must move to `omnibox::AutocompleteMatchType::kFoo`, and `TYPE_*` to `AutocompleteProvider::Type::k*`.
+- `rag_ingestion_service.cc` calls `GetBrowserForMigrationOnly()`, which is gone.
+- The first-run step controllers need updating for 159's step-controller API.
+- `jatter_token_storage.{cc,mm}` use the removed OSCrypt sync (Phase 4).
+- Run `gn check` on the RAG targets that moved into `chrome/browser:core`, and on the deps of the new `chrome/browser/ui/webui/jatter_ntp/BUILD.gn`. Then run `git cl format`, because the renames left long lines.
+- Android (not compilable here):
+  - `ToolbarTabControllerImpl.mHomepageUrlSupplier` is unused (Error Prone);
+  - `RagIngestionButtonController` sits in `:core_java` but shares its package with `:optional_button_java`;
+  - the TODOs in the Fusebox, RAG bottom sheet and search-engine tests;
+  - `autocomplete_match_android.cc` is unchecked.
+
+**Behaviour to confirm**
+- **WebUI omnibox popup.** It is on by default in 159. The Ask Jatter row is untested there, and the WebUI popup's compose button still shows AI Mode text and icon (`omnibox_popup_ui.cc` `PopulateAiModeButtonUiConfig`).
+- **RAG page action (new framework).** It now sits left of the bookmark star, and the separator line is gone. It may show in popup windows. With `kWebUIToolbar` on, `ActionIdToMojomPageActionId` hits `NOTREACHED()` until a mojom `PageActionId` exists. `JatterOmniboxLegacyAiModeIconBrowserTest` was removed and needs a replacement.
+- **Android extensions of Ask Jatter's gates, to confirm:** the NTP "+" button is hidden, as is the 3P AI Mode NTP button; Home in a new tab or window opens the NTP. Incognito Home now uses `getNtpUrl(isIncognito)`. The bottom-toolbar suggestion reversal is obsolete: 159 always puts the focused omnibox on top. Update `omnibox-ask-jatter-plan.md` to match.
+- **iOS:** the NTP redesign's own avatar button (`IsNTPRedesignEnabled`) isn't hidden.
+- **Enum values:** `RAG_INGESTION` moved from 145 to 149 in the content-settings histogram, and from 69 to 84 for the Android message. The new page action takes `PageActionIconType` 100.
+- **Branding left to brand:**
+  - new support.google.com URLs: `kUniversalOptOutLearnMoreURL`, `kInstallDialogFlowLearnMoreURL`, `kGmailOtpFillingLearnMoreURL`, `kUnsafeSiteWarningHelpCenterURL`, `kWalletPrivatePassHelpCenterURL` and `kProcessIsolationLearnMoreUrl`;
+  - the Windows icons `isolated.ico` and `omnibox_everywhere.ico`, which need Jatter artwork;
+  - the Safari-import PNGs on iOS, which are Jatter art at M147's size (131×114 pt; 159's are 123×114 pt).
+
+**Product review of strings**
+- **Pre-existing in M147, copied into 20 new messages:** "…in settings. may personalize Search…" (a broken deletion). Decide once, e.g. drop the sentence everywhere.
+- **"sent to Jatter" where the data goes to Google:** AI page sublabels and Skills, following M147's tab organizer precedent. Elsewhere the name was dropped instead.
+- **One name for Google's wallet:** autofill says "Wallet" (M147's autofill style), and settings says "Jatter Wallet" (M147's settings style). Settings also names "Jatter Translate", "Jatter Password Manager" and "Jatter Maps".
+- **Left as upstream:** the Google Search on Edge promotions (`IDS_SEARCH_PROMOTION_IPH_*`), and `IDS_AUTOFILL_GMAIL_OTP_REQUIRED_STEP_2`, which names a real Google setting.
+- **Pre-existing (M147):** rebranded messages never match their `.xtb` translations, so non-English users see English for them (Phase 1 notes).
+
+## 8. Next milestone: the same recipe
 
 Merge the next upstream tag the same way. Create a synthetic commit whose content is the new tag and whose parents are the upstream tag `main` currently sits on and the new tag. Then merge it. The base is then exactly the build Jatter is on, and the branding script handles the strings again.
 

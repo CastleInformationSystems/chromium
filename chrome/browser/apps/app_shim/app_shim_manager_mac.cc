@@ -7,9 +7,12 @@
 #include <CoreFoundation/CoreFoundation.h>
 
 #include <algorithm>
+#include <memory>
 #include <optional>
 #include <set>
+#include <string_view>
 #include <utility>
+#include <vector>
 
 #include "apps/app_lifetime_monitor_factory.h"
 #include "base/apple/bundle_locations.h"
@@ -24,14 +27,15 @@
 #include "base/functional/callback.h"
 #include "base/functional/callback_helpers.h"
 #include "base/logging.h"
-#include "base/mac/code_signature.h"
 #include "base/memory/raw_ptr.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/no_destructor.h"
+#include "base/notreached.h"
+#include "base/strings/strcat.h"
 #include "base/strings/stringprintf.h"
 #include "base/strings/sys_string_conversions.h"
+#include "base/time/time.h"
 #include "base/types/expected.h"
-#include "base/types/expected_macros.h"
 #include "chrome/browser/app_controller_mac.h"
 #include "chrome/browser/apps/app_shim/app_shim_host_bootstrap_mac.h"
 #include "chrome/browser/apps/app_shim/app_shim_host_mac.h"
@@ -50,15 +54,17 @@
 #include "chrome/browser/profiles/profile_manager.h"
 #include "chrome/browser/profiles/profile_window.h"
 #include "chrome/browser/profiles/profiles_state.h"
-#include "chrome/browser/ui/browser.h"
-#include "chrome/browser/ui/browser_list.h"
-#include "chrome/browser/ui/browser_navigator.h"
-#include "chrome/browser/ui/browser_window.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
+#include "chrome/browser/ui/browser_window/public/create_browser_window.h"
+#include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
 #include "chrome/browser/ui/chrome_pages.h"
+#include "chrome/browser/ui/navigator/browser_navigator.h"
+#include "chrome/browser/ui/navigator/browser_navigator_params.h"
 #include "chrome/browser/ui/profiles/profile_picker.h"
+#include "chrome/browser/ui/tabs/tab_enums.h"
 #include "chrome/browser/ui/ui_features.h"
+#include "chrome/browser/ui/waap/window_creation.h"
 #include "chrome/browser/ui/web_applications/app_browser_controller.h"
 #include "chrome/browser/web_applications/os_integration/mac/app_shim_registry.h"
 #include "chrome/browser/web_applications/os_integration/mac/web_app_shortcut_mac.h"
@@ -69,6 +75,7 @@
 #include "chrome/common/chrome_switches.h"
 #include "chrome/common/mac/app_mode_common.h"
 #include "chrome/services/mac_notifications/public/mojom/mac_notifications.mojom.h"
+#include "components/content_settings/core/common/content_settings.h"
 #include "components/crash/core/common/crash_key.h"
 #include "components/crx_file/id_util.h"
 #include "content/public/browser/browser_context.h"
@@ -76,8 +83,36 @@
 #include "mojo/public/cpp/bindings/receiver_set.h"
 #include "mojo/public/cpp/bindings/self_owned_receiver.h"
 #include "net/base/filename_util.h"
+#include "ui/base/base_window.h"
+#include "ui/base/mojom/window_open_disposition.mojom.h"
+#include "ui/base/page_transition_types.h"
 
 namespace {
+
+void RecordOSNotificationPermissionStatus(
+    ContentSetting chrome_setting,
+    AppShimRegistry::NotificationPermissionStatus status) {
+  std::string_view setting_variant;
+  switch (chrome_setting) {
+    case CONTENT_SETTING_ALLOW:
+      setting_variant = "Allow";
+      break;
+    case CONTENT_SETTING_BLOCK:
+      setting_variant = "Block";
+      break;
+    case CONTENT_SETTING_ASK:
+    case CONTENT_SETTING_DEFAULT:
+      setting_variant = "Ask";
+      break;
+    case CONTENT_SETTING_SESSION_ONLY:
+    case CONTENT_SETTING_NUM_SETTINGS:
+      NOTREACHED();
+  }
+  base::UmaHistogramEnumeration(
+      base::StrCat({"Notifications.Permissions.AppShim.OSStatus.Chrome",
+                    setting_variant}),
+      status);
+}
 
 // A crash key that is used when dumping because of errors when building and
 // verifying the app shim requirement.
@@ -94,8 +129,8 @@ constexpr const char* kAppShimSignatureValidationResult =
 enum class SignatureValidationResult {
   kInvalidSignature = 0,
   kSuccessAdHoc = 1,
-  kSuccessLegacy = 2,
-  kExpectedAdHocGotLegacy = 3,
+  kSuccessLegacy = 2,           // Obsolete.
+  kExpectedAdHocGotLegacy = 3,  // Obsolete.
   kMaxValue = kExpectedAdHocGotLegacy,
 };
 
@@ -124,66 +159,6 @@ void DumpError(std::string error_details) {
   crash_reporter::ScopedCrashKeyString crash_key_value(
       &app_shim_requirement_crash_key, error_details);
   base::debug::DumpWithoutCrashing();
-}
-
-// Creates a requirement for the app shim based on the framework bundle's
-// designated requirement.
-//
-// Returns a non-null requirement or the reason why the requirement could not
-// be created.
-base::expected<base::apple::ScopedCFTypeRef<SecRequirementRef>,
-               apps::MissingRequirementReason>
-CreateAppShimRequirement() {
-  ASSIGN_OR_RETURN(auto framework_requirement_string,
-                   apps::FrameworkBundleDesignatedRequirementString());
-
-  base::apple::ScopedCFTypeRef<CFStringRef> app_shim_requirement_string =
-      apps::AppShimManager::
-          BuildAppShimRequirementStringFromFrameworkRequirementString(
-              framework_requirement_string.get());
-  if (!app_shim_requirement_string) {
-    return base::unexpected(apps::MissingRequirementReason::Error);
-  }
-
-  return apps::RequirementFromString(app_shim_requirement_string.get());
-}
-
-// Returns whether |app_shim_audit_token|'s code signature is trusted:
-// - True if the framework bundle is unsigned (there's nothing to verify).
-// - True if |app_shim_audit_token| satisfies the constructed designated
-// requirement tailored for the app shim based on the framework bundle's
-// requirement.
-// - False otherwise (|app_shim_audit_token| does not satisfy the constructed
-// designated requirement).
-bool IsAcceptablyCodeSignedLegacy(audit_token_t app_shim_audit_token) {
-  static base::NoDestructor<
-      base::expected<base::apple::ScopedCFTypeRef<SecRequirementRef>,
-                     apps::MissingRequirementReason>>
-      app_shim_requirement(CreateAppShimRequirement());
-  if (!app_shim_requirement->has_value()) {
-    switch (app_shim_requirement->error()) {
-      case apps::MissingRequirementReason::NoOrAdHocSignature:
-        // App shim validation is not required because framework bundle is not
-        // code-signed or is ad-hoc code-signed.
-        return true;
-      case apps::MissingRequirementReason::Error:
-        // Framework bundle is code-signed however we were unable to create the
-        // app shim requirement. Deny.
-        // apps::AppShimManager::BuildAppShimRequirementStringFromFrameworkRequirementString
-        // already did the base::debug::DumpWithoutCrashing, possibly on a
-        // previous call. We can return false here without any additional
-        // explanation.
-        return false;
-    }
-  }
-
-  OSStatus status = base::mac::ProcessIsSignedAndFulfillsRequirement(
-      app_shim_audit_token, app_shim_requirement->value().get());
-  RecordMacSecurityFrameworkOSStatus("SecCodeCheckValidityLegacy", status);
-  if (status != errSecSuccess) {
-    return false;
-  }
-  return true;
 }
 
 // Returns whether |app_shim_code|'s code directory hash matches the value
@@ -259,17 +234,10 @@ void IsAcceptablyAdHocCodeSigned(
     return;
   }
 
-  auto on_verify_cd_hash = base::BindOnce(
-      [](audit_token_t audit_token, bool success) {
-        if (success) {
-          return SignatureValidationResult::kSuccessAdHoc;
-        }
-        if (IsAcceptablyCodeSignedLegacy(audit_token)) {
-          return SignatureValidationResult::kExpectedAdHocGotLegacy;
-        }
-        return SignatureValidationResult::kInvalidSignature;
-      },
-      app_shim_audit_token);
+  auto on_verify_cd_hash = base::BindOnce([](bool success) {
+    return success ? SignatureValidationResult::kSuccessAdHoc
+                   : SignatureValidationResult::kInvalidSignature;
+  });
   VerifyCodeDirectoryHash(
       app_shim_code, std::move(on_verify_cd_hash).Then(std::move(callback)));
 }
@@ -302,7 +270,7 @@ bool AppShimManager::AppShimObserver::OnNotificationAction(
 }
 
 void SetMacShimStartupDoneCallbackForTesting(base::OnceClosure callback) {
-  DCHECK(!GetShimStartupDoneCallback());
+  CHECK(!GetShimStartupDoneCallback(), base::NotFatalUntil::M161);
   GetShimStartupDoneCallback() = std::move(callback);
 }
 
@@ -328,7 +296,7 @@ struct AppShimManager::ProfileState {
   const std::unique_ptr<AppShimHost> single_profile_host;
 
   // All browser instances for this (app, Profile) pair.
-  std::set<Browser*> browsers;
+  std::set<raw_ptr<BrowserWindowInterface, DanglingUntriaged>> browsers;
 
   // The current BadgeValue for this (app, Profile) pair.
   std::optional<badging::BadgeManager::BadgeValue> badge;
@@ -355,7 +323,7 @@ struct AppShimManager::AppState {
   // app, or if `did_save_last_active_profiles_on_terminate` is true.
   void MaybeSaveLastActiveProfiles() const;
 
-  const std::string app_id;
+  const webapps::AppId app_id;
 
   // Multi-profile apps share the same shim process across multiple profiles.
   const std::unique_ptr<AppShimHost> multi_profile_host;
@@ -385,7 +353,8 @@ AppShimManager::ProfileState::ProfileState(
       single_profile_host(std::move(in_single_profile_host)) {
   // Assert that the ProfileState and AppState agree about whether or not this
   // is a multi-profile shim.
-  DCHECK_NE(!!single_profile_host, !!app_state->multi_profile_host);
+  CHECK_NE(!!single_profile_host, !!app_state->multi_profile_host,
+           base::NotFatalUntil::M161);
 }
 
 AppShimHost* AppShimManager::ProfileState::GetHost() const {
@@ -405,8 +374,8 @@ bool AppShimManager::AppState::ShouldDeleteAppState() const {
   // the Quit menu, which will terminate the app (and the browser will be
   // notified of the closed mojo pipe). The app is closed automatically when
   // it has been uninstalled for all profiles.
-  // https://crbug.com/1080729 for new behavior.
-  // https://crbug.com/1139254,1132223 for closing when profiles close.
+  // https://crbug.com/40130206 for new behavior.
+  // https://crbug.com/40725912,1132223 for closing when profiles close.
   if (IsMultiProfile() &&
       base::FeatureList::IsEnabled(features::kAppShimNewCloseBehavior)) {
     // This might get called late enough during shutdown for ProfileManager to
@@ -468,6 +437,13 @@ ScopedAppShimKeepAlive::~ScopedAppShimKeepAlive() {
   }
 }
 
+std::optional<ContentSetting>
+AppShimManager::Delegate::GetChromeNotificationPermission(
+    Profile* profile,
+    const webapps::AppId& app_id) {
+  return std::nullopt;
+}
+
 AppShimManager::AppShimManager(std::unique_ptr<Delegate> delegate)
     : delegate_(std::move(delegate)),
       profile_manager_(g_browser_process->profile_manager()),
@@ -476,11 +452,11 @@ AppShimManager::AppShimManager(std::unique_ptr<Delegate> delegate)
   if (profile_manager_) {
     profile_manager_->AddObserver(this);
   }
-  BrowserList::AddObserver(this);
+  browser_collection_observation_.Observe(
+      GlobalBrowserCollection::GetInstance());
 }
 
 AppShimManager::~AppShimManager() {
-  BrowserList::RemoveObserver(this);
   AppShimHostBootstrap::SetClient(nullptr);
 }
 
@@ -508,6 +484,16 @@ AppShimHost* AppShimManager::FindHost(Profile* profile,
   return profile_state->GetHost();
 }
 
+AppShimHost* AppShimManager::FindOrCreateHostForTesting(
+    Profile* profile,
+    const webapps::AppId& app_id) {
+  if (AppShimHost* host = FindHost(profile, app_id)) {
+    return host;
+  }
+  ProfileState* profile_state = GetOrCreateProfileState(profile, app_id);
+  return profile_state ? profile_state->GetHost() : nullptr;
+}
+
 bool AppShimManager::HasNonBookmarkAppWindowsOpen() {
   return delegate_->HasNonBookmarkAppWindowsOpen();
 }
@@ -523,13 +509,13 @@ void AppShimManager::UpdateAppBadge(
     return;
   }
   AppState* app_state = found_app->second.get();
-  DCHECK(app_state);
+  CHECK(app_state, base::NotFatalUntil::M161);
   auto found_profile = app_state->profiles.find(profile);
   if (found_profile == app_state->profiles.end()) {
     return;
   }
   ProfileState* profile_state = found_profile->second.get();
-  DCHECK(profile_state);
+  CHECK(profile_state, base::NotFatalUntil::M161);
 
   profile_state->badge = badge;
   UpdateApplicationBadge(profile_state);
@@ -543,34 +529,38 @@ AppShimManager::LaunchNotificationProvider(const webapps::AppId& app_id) {
   auto bind_provider = base::BindOnce(
       [](mojo::PendingReceiver<
              mac_notifications::mojom::MacNotificationProvider> receiver,
-         base::WeakPtr<AppShimManager> manager, AppShimHost* host) {
+         base::WeakPtr<AppShimManager> manager, bool existing_app,
+         AppShimHost* host) {
+        NotificationProviderOutcome outcome;
         if (!host) {
           LOG(ERROR) << "Failed to launch app shim for notifications";
+          outcome =
+              (g_browser_process && g_browser_process->IsShuttingDown())
+                  ? NotificationProviderOutcome::kShuttingDown
+                  : NotificationProviderOutcome::kNoProfileForBackgroundLaunch;
           if (manager) {
             manager->dummy_notification_provider_receivers_.Add(
                 manager.get(), std::move(receiver));
           }
-          return;
+        } else {
+          outcome = existing_app
+                        ? NotificationProviderOutcome::kBoundToExistingHost
+                        : NotificationProviderOutcome::kLaunchedNewShim;
+          host->GetAppShim()->BindNotificationProvider(std::move(receiver));
         }
-        host->GetAppShim()->BindNotificationProvider(std::move(receiver));
+        base::UmaHistogramEnumeration(
+            "Apps.AppShim.NotificationProvider.Outcome", outcome);
       },
       remote.BindNewPipeAndPassReceiver(), weak_factory_.GetWeakPtr());
 
-  auto found_app = apps_.find(app_id);
-  if (found_app == apps_.end()) {
-    // To check or display a notification associated with a specific app, calls
-    // to the notifications API need to happen from within that app. If we don't
-    // already have a running app shim, launch a new one, but launch it in
-    // "background" mode, so to the user it isn't noticeable that this is
-    // happening.
-    LaunchShimInBackgroundMode(app_id, std::move(bind_provider));
-    return remote;
-  }
-
-  AppState* app_state = found_app->second.get();
-  CHECK(app_state->IsMultiProfile());
-  AppShimHost* shim = app_state->multi_profile_host.get();
-  std::move(bind_provider).Run(shim);
+  // To check or display a notification associated with a specific app, calls
+  // to the notifications API need to happen from within that app. If we don't
+  // already have a running app shim, launch a new one, but launch it in
+  // "background" mode, so to the user it isn't noticeable that this is
+  // happening.
+  LaunchShimInBackgroundMode(
+      app_id, base::BindOnce(std::move(bind_provider),
+                             /*existing_app=*/apps_.contains(app_id)));
   return remote;
 }
 
@@ -579,8 +569,9 @@ void AppShimManager::ShowNotificationPermissionRequest(
     RequestNotificationPermissionCallback callback) {
   CHECK(web_app::UseNotificationAttributionForWebAppShims());
 
-  if (notification_permission_result_for_testing_.has_value()) {
-    std::move(callback).Run(*notification_permission_result_for_testing_);
+  if (notification_permission_request_handler_for_testing_) {
+    notification_permission_request_handler_for_testing_.Run(
+        app_id, std::move(callback));
     return;
   }
 
@@ -610,15 +601,19 @@ void AppShimManager::ShowNotificationPermissionRequest(
       },
       weak_factory_.GetWeakPtr(), app_id, std::move(callback));
 
-  auto found_app = apps_.find(app_id);
-  if (found_app == apps_.end()) {
-    LaunchShimInBackgroundMode(app_id, std::move(request_permission));
-    return;
-  }
+  LaunchShimInBackgroundMode(app_id, std::move(request_permission));
+}
 
-  AppState* app_state = found_app->second.get();
-  CHECK(app_state->IsMultiProfile());
-  std::move(request_permission).Run(app_state->multi_profile_host.get());
+void AppShimManager::SynchronizeNotificationPermissionStatus(
+    const webapps::AppId& app_id) {
+  CHECK(web_app::UseNotificationAttributionForWebAppShims());
+
+  LaunchShimInBackgroundMode(
+      app_id, base::BindOnce([](AppShimHost* host) {
+        if (host) {
+          host->GetAppShim()->SynchronizeNotificationPermissionStatus();
+        }
+      }));
 }
 
 Profile* AppShimManager::ProfileForBackgroundShimLaunch(
@@ -628,7 +623,9 @@ Profile* AppShimManager::ProfileForBackgroundShimLaunch(
       if (!p->IsRegularProfile()) {
         continue;
       }
-      if (delegate_->AppIsInstalled(p, app_id)) {
+      if (delegate_->AppIsInstalled(p, app_id) &&
+          AppShimRegistry::Get()->IsAppInstalledInProfile(app_id,
+                                                          p->GetPath())) {
         return p;
       }
     }
@@ -639,6 +636,25 @@ Profile* AppShimManager::ProfileForBackgroundShimLaunch(
 void AppShimManager::LaunchShimInBackgroundMode(
     const webapps::AppId& app_id,
     base::OnceCallback<void(AppShimHost*)> callback) {
+  auto found_app = apps_.find(app_id);
+  if (found_app != apps_.end()) {
+    AppState* app_state = found_app->second.get();
+    CHECK(app_state->IsMultiProfile());
+    AppShimHost* shim = app_state->multi_profile_host.get();
+    std::move(callback).Run(shim);
+    // Ensure the shim process is launched in case the host was pre-created
+    // without launching (e.g. via `FindOrCreateHostForTesting()`).
+    shim->LaunchShim(web_app::ShimLaunchMode::kBackground);
+    return;
+  }
+
+  // Don't launch app shims once the browser has started shutting down (see
+  // OnShimLaunchRequested()).
+  if (g_browser_process->IsShuttingDown()) {
+    std::move(callback).Run(nullptr);
+    return;
+  }
+
   // A shim can only be launched through an active profile, so find a profile
   // through which to do the launch. This method should only be called for
   // multi-profile apps, for which an arbitrary profile is good enough.
@@ -653,6 +669,10 @@ void AppShimManager::LaunchShimInBackgroundMode(
 
   CHECK(delegate_->AppIsMultiProfile(profile, app_id));
   auto* profile_state = GetOrCreateProfileState(profile, app_id);
+  if (!profile_state) {
+    std::move(callback).Run(nullptr);
+    return;
+  }
   std::move(callback).Run(profile_state->GetHost());
   profile_state->GetHost()->LaunchShim(web_app::ShimLaunchMode::kBackground);
 }
@@ -691,12 +711,19 @@ void AppShimManager::OnNotificationAction(
 }
 
 void AppShimManager::UpdateApplicationBadge(ProfileState* profile_state) {
+  chrome::mojom::AppShim::SetBadgeLabelCallback callback =
+      profile_state->badge.has_value() &&
+              web_app::UseNotificationAttributionForWebAppShims()
+          ? base::BindOnce(&AppShimManager::OnBadgeUpdated,
+                           weak_factory_.GetWeakPtr())
+          : base::DoNothing();
   if (profile_state->single_profile_host &&
       profile_state->single_profile_host->GetAppShim()) {
-    profile_state->single_profile_host->GetAppShim()->SetBadgeLabel(
+    profile_state->single_profile_host->SetBadgeLabel(
         profile_state->badge
             ? badging::GetBadgeString(profile_state->badge.value())
-            : "");
+            : "",
+        std::move(callback));
   } else if (profile_state->app_state->multi_profile_host &&
              profile_state->app_state->multi_profile_host->GetAppShim()) {
     std::optional<badging::BadgeManager::BadgeValue> combined_badge;
@@ -714,31 +741,44 @@ void AppShimManager::UpdateApplicationBadge(ProfileState* profile_state) {
         }
       }
     }
-    profile_state->app_state->multi_profile_host->GetAppShim()->SetBadgeLabel(
-        combined_badge ? badging::GetBadgeString(combined_badge.value()) : "");
+    profile_state->app_state->multi_profile_host->SetBadgeLabel(
+        combined_badge ? badging::GetBadgeString(combined_badge.value()) : "",
+        std::move(callback));
   }
 }
 
-AppShimHost* AppShimManager::GetHostForRemoteCocoaBrowser(Browser* browser) {
-  const std::string app_id =
-      web_app::GetAppIdFromApplicationName(browser->app_name());
-  if (!delegate_->AppUsesRemoteCocoa(browser->profile(), app_id)) {
+void AppShimManager::OnBadgeUpdated(chrome::mojom::AppShimBadgeResult result) {
+  base::UmaHistogramEnumeration(
+      "Notifications.Permissions.AppShim.BadgeUpdateResult", result);
+}
+
+AppShimHost* AppShimManager::GetHostForRemoteCocoaBrowser(
+    BrowserWindowInterface* browser) {
+  auto* controller = web_app::AppBrowserController::From(browser);
+  if (!controller) {
     return nullptr;
   }
-  auto* profile_state = GetOrCreateProfileState(browser->profile(), app_id);
+  const webapps::AppId& app_id = controller->app_id();
+  if (!delegate_->AppUsesRemoteCocoa(browser->GetProfile(), app_id)) {
+    return nullptr;
+  }
+  auto* profile_state = GetOrCreateProfileState(browser->GetProfile(), app_id);
   if (!profile_state) {
     return nullptr;
   }
   return profile_state->GetHost();
 }
 
-bool AppShimManager::BrowserUsesRemoteCocoa(Browser* browser) {
-  const std::string app_id =
-      web_app::GetAppIdFromApplicationName(browser->app_name());
+bool AppShimManager::BrowserUsesRemoteCocoa(BrowserWindowInterface* browser) {
   if (web_app::AppShimCreationAndLaunchDisabledForTest()) {
     return false;
   }
-  return delegate_->AppUsesRemoteCocoa(browser->profile(), app_id);
+  auto* controller = web_app::AppBrowserController::From(browser);
+  if (!controller) {
+    return false;
+  }
+  const webapps::AppId& app_id = controller->app_id();
+  return delegate_->AppUsesRemoteCocoa(browser->GetProfile(), app_id);
 }
 
 void AppShimManager::OnShimLaunchRequested(
@@ -747,6 +787,21 @@ void AppShimManager::OnShimLaunchRequested(
     web_app::ShimLaunchMode launch_mode,
     apps::ShimLaunchedCallback launched_callback,
     apps::ShimTerminatedCallback terminated_callback) {
+  // Note that launch failures below are reported asynchronously, as they would
+  // be for a real launch, since this can be called synchronously from
+  // AppShimHost::LaunchShim().
+
+  // Don't launch app shims once the browser has started shutting down. By then
+  // the AppShimListener may already have been destroyed and Chrome will exit
+  // soon, so a newly launched shim would likely never connect, and would
+  // instead crash in AppShimController::PollForChromeReady() once Chrome has
+  // exited.
+  if (g_browser_process->IsShuttingDown()) {
+    content::GetUIThreadTaskRunner({})->PostTask(
+        FROM_HERE, std::move(terminated_callback));
+    return;
+  }
+
   // A shim can only be launched through an active profile, so find a profile
   // through which to do the launch. For multi-profile apps, select one
   // arbitrarily. For non-multi-profile apps, select the specified profile.
@@ -763,10 +818,11 @@ void AppShimManager::OnShimLaunchRequested(
       if (app_state->profiles.empty()) {
         LOG(ERROR)
             << "Attempting to launch shim for which no profiles are loaded.";
-        std::move(terminated_callback).Run();
+        content::GetUIThreadTaskRunner({})->PostTask(
+            FROM_HERE, std::move(terminated_callback));
         return;
       }
-      DCHECK(!app_state->profiles.empty());
+      CHECK(!app_state->profiles.empty(), base::NotFatalUntil::M161);
       profile = app_state->profiles.begin()->first;
     } else {
       profile = ProfileForPath(host->GetProfilePath());
@@ -784,7 +840,8 @@ void AppShimManager::OnShimLaunchRequested(
                                                         profile->GetPath()))) {
     LOG(ERROR)
         << "Attempting to launch shim for an app that is no longer installed.";
-    std::move(terminated_callback).Run();
+    content::GetUIThreadTaskRunner({})->PostTask(
+        FROM_HERE, std::move(terminated_callback));
     return;
   }
 
@@ -795,7 +852,15 @@ void AppShimManager::OnShimLaunchRequested(
 
 void AppShimManager::OnShimProcessConnected(
     std::unique_ptr<AppShimHostBootstrap> bootstrap) {
-  DCHECK(crx_file::id_util::IdIsValid(bootstrap->GetAppId()));
+  // The app id comes from the (potentially tampered-with) shim process, so
+  // reject invalid ids rather than asserting on them.
+  if (!crx_file::id_util::IdIsValid(bootstrap->GetAppId())) {
+    LOG(ERROR) << "Rejecting app shim connection with invalid app id.";
+    app_controller_mac::ResetKeepAliveWhileHidden();
+    bootstrap->OnFailedToConnectToHost(
+        chrome::mojom::AppShimLaunchResult::kFailedValidation);
+    return;
+  }
   if (app_shim_observer_) {
     app_shim_observer_->OnShimProcessConnected(bootstrap->GetAppShimPid());
   }
@@ -910,8 +975,8 @@ void AppShimManager::LoadAndLaunchApp(
   if (LoadAndLaunchApp_TryExistingProfileStates(
           profile_path, params, profiles_with_handlers, &launch_callback)) {
     // If we used an existing profile, |launch_callback| should have been run.
-    DCHECK(!launch_callback);
-    DCHECK(!GetShimStartupDoneCallback());
+    CHECK(!launch_callback, base::NotFatalUntil::M161);
+    CHECK(!GetShimStartupDoneCallback(), base::NotFatalUntil::M161);
     return;
   }
 
@@ -942,7 +1007,7 @@ void AppShimManager::LoadAndLaunchApp(
         best_path = profile;
       }
     }
-    DCHECK(!best_path.empty());
+    CHECK(!best_path.empty(), base::NotFatalUntil::M161);
     profile_paths_to_launch.push_back(best_path);
   } else {
     profile_paths_to_launch.insert(profile_paths_to_launch.end(),
@@ -1036,7 +1101,7 @@ bool AppShimManager::LoadAndLaunchApp_TryExistingProfileStates(
   if (!profile_state) {
     return false;
   }
-  DCHECK(profile);
+  CHECK(profile, base::NotFatalUntil::M161);
 
   // Launch the app, if appropriate.
   LoadAndLaunchApp_LaunchIfAppropriate(
@@ -1162,13 +1227,13 @@ void AppShimManager::OnShimProcessConnectedAndAllLaunchesDone(
   // to connect to, then quit the shim. This may not represent an actual
   // failure (e.g, open-in-a-tab bookmarks return kSuccessAndDisconnect).
   if (result != chrome::mojom::AppShimLaunchResult::kSuccess) {
-    DCHECK(!profile_state);
+    CHECK(!profile_state, base::NotFatalUntil::M161);
     bootstrap->OnFailedToConnectToHost(result);
     return;
   }
-  DCHECK(profile_state);
+  CHECK(profile_state, base::NotFatalUntil::M161);
   AppShimHost* host = profile_state->GetHost();
-  DCHECK(host);
+  CHECK(host, base::NotFatalUntil::M161);
 
   audit_token_t audit_token = bootstrap->GetAppShimAuditToken();
   IsAcceptablyCodeSigned(
@@ -1298,7 +1363,7 @@ void AppShimManager::LoadProfileAndApp_OnProfileLoaded(
     LoadProfileAndAppCallback callback,
     Profile* profile) {
   // It may be that the profile fails to load.
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M161);
   if (!profile) {
     LOG(ERROR) << "Failed to load profile from " << profile_path.value() << ".";
     std::move(callback).Run(nullptr);
@@ -1307,7 +1372,7 @@ void AppShimManager::LoadProfileAndApp_OnProfileLoaded(
   // Run |registry_ready_callback| when the WebAppProvider is ready (be that
   // now, or after a callback). Failing to do so will result in apps not
   // launching.
-  // https://crbug.com/1094419.
+  // https://crbug.com/40135412.
   auto registry_ready_callback = base::BindOnce(
       &AppShimManager::LoadProfileAndApp_OnProfileAppRegistryReady,
       weak_factory_.GetWeakPtr(), profile_path, app_id, std::move(callback));
@@ -1348,57 +1413,39 @@ void AppShimManager::LoadProfileAndApp_OnAppEnabled(
 void AppShimManager::IsAcceptablyCodeSigned(
     audit_token_t audit_token,
     base::OnceCallback<void(bool)> callback) const {
-  static const bool requires_adhoc_signature =
-      web_app::UseAdHocSigningForWebAppShims();
-
-  if (requires_adhoc_signature) {
-    IsAcceptablyAdHocCodeSigned(
-        audit_token,
-        base::BindOnce(
-            [](base::OnceCallback<void(bool)> callback,
-               SignatureValidationResult result) {
-              RecordSignatureValidationResult(result);
-              bool is_acceptably_signed =
-                  result == SignatureValidationResult::kSuccessAdHoc;
+  IsAcceptablyAdHocCodeSigned(
+      audit_token,
+      base::BindOnce(
+          [](base::OnceCallback<void(bool)> callback,
+             SignatureValidationResult result) {
+            RecordSignatureValidationResult(result);
+            bool is_acceptably_signed =
+                result == SignatureValidationResult::kSuccessAdHoc;
 #if !defined(OFFICIAL_BUILD)
-              if (!is_acceptably_signed &&
-                  base::CommandLine::ForCurrentProcess()->HasSwitch(
-                      switches::kAllowAppShimSignatureMismatchForTests)) {
-                // In some tests we need to allow bypassing of code
-                // signing requirements. This is safe because we
-                // only allow this if the framework bundle is not
-                // signed.
-                auto app_shim_requirement = CreateAppShimRequirement();
-                if (!app_shim_requirement.has_value() &&
-                    app_shim_requirement.error() ==
-                        apps::MissingRequirementReason::NoOrAdHocSignature) {
-                  LOG(ERROR) << "Shim is not acceptably code signed, but "
-                                "allowing anyway since this is an "
-                                "unsigned developer build and --"
-                             << switches::kAllowAppShimSignatureMismatchForTests
-                             << " was passed.";
-                  is_acceptably_signed = true;
-                }
+            if (!is_acceptably_signed &&
+                base::CommandLine::ForCurrentProcess()->HasSwitch(
+                    switches::kAllowAppShimSignatureMismatchForTests)) {
+              // In some tests we need to allow bypassing of code
+              // signing requirements. This is safe because we
+              // only allow this if the framework bundle is not
+              // signed.
+              auto framework_requirement =
+                  apps::FrameworkBundleDesignatedRequirementString();
+              if (!framework_requirement.has_value() &&
+                  framework_requirement.error() ==
+                      apps::MissingRequirementReason::NoOrAdHocSignature) {
+                LOG(ERROR) << "Shim is not acceptably code signed, but "
+                              "allowing anyway since this is an "
+                              "unsigned developer build and --"
+                           << switches::kAllowAppShimSignatureMismatchForTests
+                           << " was passed.";
+                is_acceptably_signed = true;
               }
+            }
 #endif  // !defined(OFFICIAL_BUILD)
-              std::move(callback).Run(is_acceptably_signed);
-            },
-            std::move(callback)));
-    return;
-  }
-
-  // The legacy path, used when ad-hoc signing is disabled. This path does not
-  // verify the code directory hash of the app shim. Instead, it verifies that
-  // just the binary inside the app shim was signed with the same certificate as
-  //  the main Chrome binary.
-  if (IsAcceptablyCodeSignedLegacy(audit_token)) {
-    RecordSignatureValidationResult(SignatureValidationResult::kSuccessLegacy);
-    std::move(callback).Run(true);
-  } else {
-    RecordSignatureValidationResult(
-        SignatureValidationResult::kInvalidSignature);
-    std::move(callback).Run(false);
-  }
+            std::move(callback).Run(is_acceptably_signed);
+          },
+          std::move(callback)));
 }
 
 Profile* AppShimManager::ProfileForPath(const base::FilePath& full_path) {
@@ -1422,7 +1469,7 @@ void AppShimManager::WaitForAppRegistryReadyAsync(
     Profile* profile,
     base::OnceCallback<void()> callback) {
   auto* provider = web_app::WebAppProvider::GetForWebApps(profile);
-  DCHECK(provider);
+  CHECK(provider, base::NotFatalUntil::M161);
   if (provider->on_registry_ready().is_signaled()) {
     std::move(callback).Run();
   } else {
@@ -1451,16 +1498,19 @@ void AppShimManager::OpenAppURLInBrowserWindow(
   if (!profile) {
     profile = profile_manager_->GetLastUsedProfile();
   }
-  if (!profile || Browser::GetCreationStatusForProfile(profile) !=
-                      Browser::CreationStatus::kOk) {
+  if (!profile || GetBrowserWindowCreationStatusForProfile(*profile) !=
+                      BrowserWindowInterface::CreationStatus::kOk) {
     return;
   }
-  Browser* browser = Browser::Create(
-      Browser::CreateParams(Browser::TYPE_NORMAL, profile, true));
-  browser->window()->Show();
+  BrowserWindowInterface* browser =
+      waap::CreateBrowserWindowAndRecordCreationSource(
+          BrowserWindowCreateParams(BrowserWindowInterface::TYPE_NORMAL,
+                                    profile, true),
+          waap::NewWindowCreationSource::kLaunch);
+  browser->GetWindow()->Show();
   NavigateParams params(browser, url, ui::PAGE_TRANSITION_AUTO_BOOKMARK);
   params.tabstrip_add_types = AddTabTypes::ADD_ACTIVE;
-  params.disposition = WindowOpenDisposition::NEW_FOREGROUND_TAB;
+  params.disposition = ui::mojom::WindowOpenDisposition::kNewForegroundTab;
   Navigate(&params);
 }
 
@@ -1479,14 +1529,15 @@ void AppShimManager::OnShimProcessDisconnected(AppShimHost* host) {
   auto found_app = apps_.find(app_id);
   CHECK(found_app != apps_.end());
   AppState* app_state = found_app->second.get();
-  DCHECK(app_state);
+  CHECK(app_state, base::NotFatalUntil::M161);
 
   app_state->MaybeSaveLastActiveProfiles();
 
   // For multi-profile apps, just delete the AppState, which will take down
   // |host| and all profiles' state.
   if (app_state->IsMultiProfile()) {
-    DCHECK_EQ(host, app_state->multi_profile_host.get());
+    CHECK_EQ(host, app_state->multi_profile_host.get(),
+             base::NotFatalUntil::M161);
     apps_.erase(found_app);
     if (apps_.empty()) {
       MaybeTerminate();
@@ -1505,7 +1556,8 @@ void AppShimManager::OnShimProcessDisconnected(AppShimHost* host) {
   auto found_profile = app_state->profiles.find(profile);
   CHECK(found_profile != app_state->profiles.end());
   ProfileState* profile_state = found_profile->second.get();
-  DCHECK_EQ(host, profile_state->single_profile_host.get());
+  CHECK_EQ(host, profile_state->single_profile_host.get(),
+           base::NotFatalUntil::M161);
   app_state->profiles.erase(found_profile);
   host = nullptr;
 
@@ -1523,6 +1575,13 @@ void AppShimManager::OnShimProcessDisconnected(AppShimHost* host) {
 void AppShimManager::OnShimFocus(AppShimHost* host) {
   // This path is only for legacy apps (which are perforce single-profile).
   if (host->UsesRemoteViews()) {
+    return;
+  }
+
+  auto found_app = apps_.find(host->GetAppId());
+  CHECK(found_app != apps_.end());
+  AppState* app_state = found_app->second.get();
+  if (app_state->IsMultiProfile()) {
     return;
   }
 
@@ -1635,22 +1694,90 @@ void AppShimManager::OnShimWillTerminate(AppShimHost* host) {
   auto found_app = apps_.find(host->GetAppId());
   CHECK(found_app != apps_.end());
   AppState* app_state = found_app->second.get();
-  DCHECK(app_state);
+  CHECK(app_state, base::NotFatalUntil::M161);
 
   auto* notification_bridge = static_cast<NotificationPlatformBridgeMac*>(
       g_browser_process->notification_platform_bridge());
   notification_bridge->AppShimWillTerminate(host->GetAppId());
 
-  DCHECK(!app_state->did_save_last_active_profiles_on_terminate);
+  CHECK(!app_state->did_save_last_active_profiles_on_terminate,
+        base::NotFatalUntil::M161);
   app_state->MaybeSaveLastActiveProfiles();
   app_state->did_save_last_active_profiles_on_terminate = true;
 }
 
 void AppShimManager::OnNotificationPermissionStatusChanged(
     AppShimHost* host,
+    std::optional<mac_notifications::mojom::PermissionStatus> previous_status,
     mac_notifications::mojom::PermissionStatus status) {
+  using PermissionStatus = mac_notifications::mojom::PermissionStatus;
+  using RegistryStatus = AppShimRegistry::NotificationPermissionStatus;
+  RegistryStatus registry_status;
+  switch (status) {
+    case PermissionStatus::kNotDetermined:
+      registry_status = RegistryStatus::kNotDetermined;
+      break;
+    case PermissionStatus::kPromptPending:
+      registry_status = RegistryStatus::kPromptPending;
+      break;
+    case PermissionStatus::kDenied: {
+      // A denial is explicit if the user denied a permission prompt that was
+      // pending earlier in the current shim session, or if it follows a
+      // previous grant (i.e. the user turned off notifications in macOS System
+      // Settings). Explicit denials are preserved across subsequent status
+      // reports, such as when the shim is relaunched. A prompt that was still
+      // pending when the shim quit results in an implicit denial, since
+      // `previous_status` is reset when the shim reconnects.
+      const RegistryStatus old_registry_status =
+          AppShimRegistry::Get()->GetNotificationPermissionStatusForApp(
+              host->GetAppId());
+      const bool is_explicit =
+          previous_status == PermissionStatus::kPromptPending ||
+          old_registry_status == RegistryStatus::kGranted ||
+          old_registry_status == RegistryStatus::kExplicitlyDenied;
+      registry_status = is_explicit ? RegistryStatus::kExplicitlyDenied
+                                    : RegistryStatus::kImplicitlyDenied;
+      break;
+    }
+    case PermissionStatus::kGranted:
+      registry_status = RegistryStatus::kGranted;
+      break;
+  }
   AppShimRegistry::Get()->SaveNotificationPermissionStatusForApp(
-      host->GetAppId(), status);
+      host->GetAppId(), registry_status);
+
+  // Skip transient in-flight prompt states so they don't consume the daily
+  // sample and suppress the resulting post-prompt status.
+  if (registry_status == RegistryStatus::kPromptPending) {
+    return;
+  }
+
+  const base::Time now = base::Time::Now();
+  for (const base::FilePath& profile_path :
+       AppShimRegistry::Get()->GetInstalledProfilesForApp(host->GetAppId())) {
+    Profile* profile = ProfileForPath(profile_path);
+    if (!profile) {
+      continue;
+    }
+    // Roughly throttle emission to once per day per `(profile, app)` so
+    // frequently launched shims (e.g. from incoming push notifications) do not
+    // skew sample counts, while still re-emitting across multi-day browser
+    // sessions. Exact timing isn't required; `base::Time` is used so time spent
+    // asleep counts, and `now >= it->second` avoids getting stuck if the system
+    // clock moves backwards.
+    ProfileAndAppId key(profile_path, host->GetAppId());
+    auto it = last_recorded_os_notification_status_.find(key);
+    if (it != last_recorded_os_notification_status_.end() &&
+        now >= it->second && now - it->second < base::Days(1)) {
+      continue;
+    }
+    if (std::optional<ContentSetting> chrome_setting =
+            delegate_->GetChromeNotificationPermission(profile,
+                                                       host->GetAppId())) {
+      last_recorded_os_notification_status_[std::move(key)] = now;
+      RecordOSNotificationPermissionStatus(*chrome_setting, registry_status);
+    }
+  }
 }
 
 void AppShimManager::OnProfileAdded(Profile* profile) {
@@ -1690,10 +1817,10 @@ void AppShimManager::OnProfileMarkedForPermanentDeletion(Profile* profile) {
 }
 
 void AppShimManager::OnAppStart(content::BrowserContext* context,
-                                const std::string& app_id) {}
+                                const webapps::AppId& app_id) {}
 
 void AppShimManager::OnAppActivated(content::BrowserContext* context,
-                                    const std::string& app_id) {
+                                    const webapps::AppId& app_id) {
   Profile* profile = Profile::FromBrowserContext(context);
   if (!delegate_->AppIsInstalled(profile, app_id)) {
     return;
@@ -1704,7 +1831,7 @@ void AppShimManager::OnAppActivated(content::BrowserContext* context,
 }
 
 void AppShimManager::OnAppDeactivated(content::BrowserContext* context,
-                                      const std::string& app_id) {
+                                      const webapps::AppId& app_id) {
   Profile* profile = static_cast<Profile*>(context);
   auto found_app = apps_.find(app_id);
   if (found_app != apps_.end()) {
@@ -1742,24 +1869,27 @@ void AppShimManager::OnAppDeactivated(content::BrowserContext* context,
 }
 
 void AppShimManager::OnAppStop(content::BrowserContext* context,
-                               const std::string& app_id) {}
+                               const webapps::AppId& app_id) {}
 
-void AppShimManager::OnBrowserAdded(Browser* browser) {
-  Profile* profile = browser->profile();
-  const std::string app_id =
-      web_app::GetAppIdFromApplicationName(browser->app_name());
+void AppShimManager::OnBrowserCreated(BrowserWindowInterface* browser) {
+  auto* controller = web_app::AppBrowserController::From(browser);
+  if (!controller) {
+    return;
+  }
+  const webapps::AppId& app_id = controller->app_id();
+  Profile* profile = browser->GetProfile();
   if (!delegate_->AppUsesRemoteCocoa(profile, app_id)) {
     return;
   }
   if (auto* profile_state = GetOrCreateProfileState(profile, app_id)) {
     profile_state->browsers.insert(browser);
     if (profile_state->browsers.size() == 1) {
-      OnAppActivated(browser->profile(), app_id);
+      OnAppActivated(browser->GetProfile(), app_id);
     }
   }
 }
 
-void AppShimManager::OnBrowserRemoved(Browser* browser) {
+void AppShimManager::OnBrowserClosed(BrowserWindowInterface* browser) {
   // We can't call OnAppDeactivated() while iterating on |apps_|. It would
   // invalidate the iterator.
   std::vector<std::string> apps_to_deactivate;
@@ -1779,12 +1909,16 @@ void AppShimManager::OnBrowserRemoved(Browser* browser) {
     }
   }
 
-  for (const std::string& app_id : apps_to_deactivate) {
-    OnAppDeactivated(browser->profile(), app_id);
+  if (!apps_to_deactivate.empty()) {
+    content::GetUIThreadTaskRunner({})->PostTask(
+        FROM_HERE,
+        base::BindOnce(&AppShimManager::OnAppsDeactivatedForBrowserClose,
+                       weak_factory_.GetWeakPtr(), browser->GetProfile(),
+                       std::move(apps_to_deactivate)));
   }
 }
 
-void AppShimManager::OnBrowserSetLastActive(Browser* browser) {
+void AppShimManager::OnBrowserActivated(BrowserWindowInterface* browser) {
   // Rebuild the profile menu items (to ensure that the checkmark in the menu
   // is next to the new-active item).
   if (avatar_menu_) {
@@ -1792,15 +1926,18 @@ void AppShimManager::OnBrowserSetLastActive(Browser* browser) {
   }
   UpdateAllProfileMenus();
 
-  // Update the application dock menu for the current profile.
-  const std::string app_id =
-      web_app::GetAppIdFromApplicationName(browser->app_name());
-  if (!delegate_->AppUsesRemoteCocoa(browser->profile(), app_id)) {
+  auto* controller = web_app::AppBrowserController::From(browser);
+  if (!controller) {
     return;
   }
-  auto* profile_state = GetOrCreateProfileState(browser->profile(), app_id);
+  const webapps::AppId& app_id = controller->app_id();
+  // Update the application dock menu for the current profile.
+  if (!delegate_->AppUsesRemoteCocoa(browser->GetProfile(), app_id)) {
+    return;
+  }
+  auto* profile_state = GetOrCreateProfileState(browser->GetProfile(), app_id);
   if (profile_state) {
-    UpdateApplicationDockMenu(browser->profile(), profile_state);
+    UpdateApplicationDockMenu(browser->GetProfile(), profile_state);
   }
 }
 
@@ -1823,13 +1960,13 @@ void AppShimManager::OnProfileWillBeDestroyed(Profile* profile) {
     }
   }
 
-  for (const std::string& app_id : apps_to_deactivate) {
+  for (const webapps::AppId& app_id : apps_to_deactivate) {
     OnAppDeactivated(profile, app_id);
   }
 }
 
 void AppShimManager::OnAppLaunchCancelled(content::BrowserContext* context,
-                                          const std::string& app_id) {
+                                          const webapps::AppId& app_id) {
   auto found_app = apps_.find(app_id);
   if (found_app == apps_.end()) {
     return;
@@ -1844,9 +1981,14 @@ void AppShimManager::OnAppLaunchCancelled(content::BrowserContext* context,
 
   // If there are no browser windows open, then close the ProfileState
   // (and potentially the shim as well).
+  // Do this asynchronously to prevent reentrancy issues so that
+  // `OnShimProcessConnectedAndAllLaunchesDone()` can access the ProfileState
+  // without it being destroyed.
   ProfileState* profile_state = found_profile->second.get();
   if (profile_state->browsers.empty()) {
-    OnAppDeactivated(context, app_id);
+    content::GetUIThreadTaskRunner({})->PostTask(
+        FROM_HERE, base::BindOnce(&AppShimManager::OnAppDeactivated,
+                                  weak_factory_.GetWeakPtr(), context, app_id));
   }
 }
 
@@ -1883,12 +2025,12 @@ void AppShimManager::RebuildProfileMenuItemsFromAvatarMenu() {
 void AppShimManager::OnAvatarMenuChanged(AvatarMenu* menu) {
   // Rebuild the profile menu to reflect changes (e.g, added or removed
   // profiles).
-  DCHECK_EQ(avatar_menu_.get(), menu);
+  CHECK_EQ(avatar_menu_.get(), menu, base::NotFatalUntil::M161);
   UpdateAllProfileMenus();
 }
 
 void AppShimManager::UpdateAppProfileMenu(AppState* app_state) {
-  DCHECK(app_state->IsMultiProfile());
+  CHECK(app_state->IsMultiProfile(), base::NotFatalUntil::M161);
   // Include in |items| the profiles from |profile_menu_items_| for which this
   // app is installed, sorted by |menu_index|.
   std::vector<chrome::mojom::ProfileMenuItemPtr> items;
@@ -2044,46 +2186,12 @@ bool AppShimManager::LoadAndLaunchAppParams::HasFilesOrURLs() const {
   return !files.empty() || !urls.empty() || !override_url.is_empty();
 }
 
-base::apple::ScopedCFTypeRef<CFStringRef>
-AppShimManager::BuildAppShimRequirementStringFromFrameworkRequirementString(
-    CFStringRef framwork_requirement) {
-  // Make sure the framework bundle requirement is in the expected format.
-  // It should start with 'identifier "' and have at least 2 quotes. This allows
-  // us to easily find the end of the "identifier" portion of the requirement so
-  // we can swap in the desired app shim identifier leaving rest of the
-  // requirement unmodified.
-  CFIndex len = CFStringGetLength(framwork_requirement);
-  base::apple::ScopedCFTypeRef<CFArrayRef> quote_ranges(
-      CFStringCreateArrayWithFindResults(nullptr, framwork_requirement,
-                                         CFSTR("\""), CFRangeMake(0, len), 0));
-  if (!CFStringHasPrefix(framwork_requirement, CFSTR("identifier \"")) ||
-      !quote_ranges || CFArrayGetCount(quote_ranges.get()) < 2) {
-    DumpError("Framework bundle requirement is malformed.");
-    return base::apple::ScopedCFTypeRef<CFStringRef>(nullptr);
+void AppShimManager::OnAppsDeactivatedForBrowserClose(
+    Profile* profile,
+    std::vector<std::string> apps_to_deactivate) {
+  for (const webapps::AppId& app_id : apps_to_deactivate) {
+    OnAppDeactivated(profile, app_id);
   }
-
-  // Get the index of the second quote.
-  CFIndex second_quote_index =
-      static_cast<const CFRange*>(CFArrayGetValueAtIndex(quote_ranges.get(), 1))
-          ->location;
-
-  // Make sure there is something to read after the second quote.
-  if (second_quote_index + 1 >= len) {
-    DumpError("Framework bundle requirement is too short");
-    return base::apple::ScopedCFTypeRef<CFStringRef>(nullptr);
-  }
-
-  // Build the app shim requirement. Keep the data from the framework bundle
-  // requirement starting after second quote.
-  base::apple::ScopedCFTypeRef<CFStringRef> right_of_second_quote(
-      CFStringCreateWithSubstring(
-          nullptr, framwork_requirement,
-          CFRangeMake(second_quote_index + 1, len - second_quote_index - 1)));
-  base::apple::ScopedCFTypeRef<CFMutableStringRef> shim_requirement_string(
-      CFStringCreateMutableCopy(nullptr, 0,
-                                CFSTR("identifier \"app_mode_loader\"")));
-  CFStringAppend(shim_requirement_string.get(), right_of_second_quote.get());
-  return shim_requirement_string;
 }
 
 }  // namespace apps

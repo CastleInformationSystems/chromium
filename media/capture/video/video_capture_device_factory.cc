@@ -10,7 +10,6 @@
 #include "build/build_config.h"
 #include "media/base/media_switches.h"
 #include "media/capture/video/fake_video_capture_device_factory.h"
-#include "media/capture/video/file_video_capture_device_factory.h"
 
 namespace media {
 
@@ -41,6 +40,14 @@ VideoCaptureDeviceFactory::VideoCaptureDeviceFactory() {
 }
 
 VideoCaptureDeviceFactory::~VideoCaptureDeviceFactory() = default;
+
+void VideoCaptureDeviceFactory::GetDevicesInfo(
+    mojom::VideoCaptureDeviceEnumerationMode enumeration_mode,
+    GetDevicesInfoCallback callback) {
+  // Only VideoCaptureDeviceFactoryWin honors the mode. Other platforms always
+  // enumerate fully (equivalent to `kDevicesWithCapabilities`).
+  GetDevicesInfo(std::move(callback));
+}
 
 #if BUILDFLAG(IS_WIN)
 scoped_refptr<DXGIDeviceManager>

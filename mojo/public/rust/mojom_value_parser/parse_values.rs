@@ -8,19 +8,23 @@
 //! module need to know the type of the data they're parsing. Their job is to
 //! take an encoded value and produce a MojomValue of the corresponding type.
 //!
-//! These functions encode knowledge of Mojom's wire format, and are independent
-//! of any particular message.
-
-// IMPORTANT! These functions require the input MojomTypes to have
-// their fields in wire order. Use pack_mojom_type in pack.rs to ensure this.
-// In the future, we'll probably need a separate type for wire order, since
-// (at the very least) MojomType can't handle bitfields.
+//! See `//docs/mojo/wire_format_spec.md` for details on the wire encoding.
+//!
+//! The structure of this file mirrors the AST structure: there is generally one
+//! function for each AST type. The "core" functionality is in
+//! `parse_structured_body`, which is called by various more specialized
+//! functions (`deparse_struct`, `deparse_array`, etc). Each of those functions
+//! operates by transforming their particular object into something that looks
+//! like a struct, so it can then be parsed by the same code as other
+//! structured data.
 
 use crate::ast::*;
 use crate::errors::*;
 use crate::parse_primitives::*;
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
+
+use itertools::Itertools;
 
 /// Parse a type without nested data, i.e. anything but a struct or array
 fn parse_leaf_element(
@@ -41,7 +45,7 @@ fn parse_leaf_element(
         PackedLeafType::Float32 => Ok(MojomValue::Float32(parse_f32(data)?.into())),
         PackedLeafType::Float64 => Ok(MojomValue::Float64(parse_f64(data)?.into())),
         PackedLeafType::Enum { is_valid } => {
-            let value = parse_u32(data)?;
+            let value = parse_i32(data)?;
             if is_valid.call(value) {
                 Ok(MojomValue::Enum(value))
             } else {
@@ -49,32 +53,115 @@ fn parse_leaf_element(
                 Err(ParsingError::invalid_discriminant(data.bytes_parsed() - 4, value))
             }
         }
-        PackedLeafType::Handle => {
-            // On the wire, handles are represented as a 32-bit index into the
-            // message's attached handle array, which is part of `data`.
-            let idx_u32 = parse_u32(data)?;
-            let idx: usize = idx_u32.try_into().unwrap();
+        PackedLeafType::Handle => parse_endpoint(
+            data,
+            is_nullable,
+            /* is_remote = */ false,
+            ParserData::take_handle,
+            MojomValue::Handle,
+        ),
+        PackedLeafType::PendingReceiver => parse_endpoint(
+            data,
+            is_nullable,
+            /* is_remote = */ false,
+            ParserData::take_handle,
+            MojomValue::PendingReceiver,
+        ),
+        PackedLeafType::PendingRemote => parse_endpoint(
+            data,
+            is_nullable,
+            /* is_remote = */ true,
+            ParserData::take_handle,
+            MojomValue::PendingRemote,
+        ),
+        PackedLeafType::PendingAssociatedReceiver => parse_endpoint(
+            data,
+            is_nullable,
+            /* is_remote = */ false,
+            ParserData::take_interface_id,
+            MojomValue::PendingAssociatedReceiver,
+        ),
+        PackedLeafType::PendingAssociatedRemote => parse_endpoint(
+            data,
+            is_nullable,
+            /* is_remote = */ true,
+            ParserData::take_interface_id,
+            MojomValue::PendingAssociatedRemote,
+        ),
+    }
+}
 
-            // This value indicates the handle is `None`.
-            if idx_u32 == 0xffffffff {
-                if is_nullable {
-                    return Ok(MojomValue::Nullable(None));
-                } else {
-                    return Err(ParsingError::invalid_handle_index(data.bytes_parsed() - 4, idx));
-                }
-            };
+/// Parse a handle or associated interface ID into the requested Mojom type
+///
+/// This function is a helper for `parse_leaf_element`, and unifies the parsing
+/// branches for all the various types of endpoint: typed and untyped handles,
+/// pending remotes/receivers, and pending _associated_ remotes and receivers.
+///
+/// The endpoints are each represented on the wire as a 32-bit index into an
+/// array containing the real data. That array is contained within `data`, and
+/// is accessed by one of its methods (`lookup`). That data is then passed to
+/// `constructor` to create the actual `MojomValue`.
+///
+/// The scary signature here abstracts over the fact that there are two
+/// different arrays, for associated vs. non-associated endpoints, which contain
+/// different types (handles for non-associated, ID numbers for associated).
+/// Furthermore, constructors take different types, e.g. `MojomValue::Handle`
+/// takes an `UntypedHandle` but `PendingRemote` takes a `MessageEndpoint`, so
+/// we need to have different types for the output of `lookup` and the input of
+/// `constructor`.
+///
+/// Fortunately, the compiler figures out all the types for us.
+///
+/// The `is_remote` argument tells us this corresponds to a pending remote or
+/// associated remote, in which case there will be an extra 4-byte version
+/// number we need to skip over.
+fn parse_endpoint<'a, T1, T2>(
+    data: &mut ParserData<'a>,
+    is_nullable: bool,
+    is_remote: bool,
+    lookup: fn(&mut ParserData<'a>, usize) -> Option<T1>,
+    constructor: fn(T2) -> MojomValue,
+) -> ParsingResult<MojomValue>
+where
+    T1: Into<T2> + 'static,
+{
+    // For diagnostic messages
+    let is_associated_endpoint =
+        std::any::TypeId::of::<T1>() == std::any::TypeId::of::<InterfaceId>();
 
-            let handle = data
-                .take_handle(idx)
-                .ok_or_else(|| ParsingError::invalid_handle_index(data.bytes_parsed() - 4, idx))?;
-            let handle_val = MojomValue::Handle(handle);
+    // On the wire, endpoints are represented
+    let idx_u32 = parse_u32(data)?;
+    if is_remote {
+        // Remotes have a version number follow the index.
+        let _version = parse_u32(data)?;
+    }
+    let idx: usize = idx_u32.try_into().unwrap();
 
-            if is_nullable {
-                return Ok(MojomValue::Nullable(Some(Box::new(handle_val))));
-            } else {
-                return Ok(handle_val);
-            }
+    if idx_u32 == 0xffffffff {
+        if is_nullable {
+            return Ok(MojomValue::Nullable(None));
+        } else {
+            return Err(ParsingError::invalid_handle_index(
+                data.bytes_parsed() - if is_remote { 8 } else { 4 },
+                idx,
+                is_associated_endpoint,
+            ));
         }
+    };
+
+    let retrieved = lookup(data, idx).ok_or_else(|| {
+        ParsingError::invalid_handle_index(
+            data.bytes_parsed() - if is_remote { 8 } else { 4 },
+            idx,
+            is_associated_endpoint,
+        )
+    })?;
+    let retrieved = constructor(retrieved.into());
+
+    if is_nullable {
+        return Ok(MojomValue::Nullable(Some(Box::new(retrieved))));
+    } else {
+        return Ok(retrieved);
     }
 }
 
@@ -96,25 +183,11 @@ fn skip_to_alignment(data: &mut ParserData, alignment: usize) -> ParsingResult<(
 /// Check if the parsed keys for a map have duplicates, and error out if so.
 ///
 /// This function promises not to mutate `keys` if it returns `Ok()`.
-/// FOR_RELEASE: Get itertools approved and use that instead.
 fn check_for_duplicate_keys(offset: usize, keys: &mut [MojomValue]) -> ParsingResult<()> {
-    // Check by inserting the keys into a hashset.
-    // insert returns false if the value was already present.
-    // Note that inserting references still compares the underlying values.
-    let mut unique_keys = std::collections::HashSet::new();
-    let mut dup_idx = 0;
-    let dup_exists = keys.iter().enumerate().any(|(idx, item)| {
-        if !unique_keys.insert(item) {
-            dup_idx = idx;
-            true
-        } else {
-            false
-        }
-    });
-    if dup_exists {
-        Err(ParsingError::duplicate_map_key(offset, std::mem::take(&mut keys[dup_idx])))
+    if let Some(dup) = keys.iter_mut().duplicates().next() {
+        return Err(ParsingError::duplicate_map_key(offset, std::mem::take(dup)));
     } else {
-        Ok(())
+        return Ok(());
     }
 }
 
@@ -135,15 +208,13 @@ struct NestedDataInfo<'a> {
     expected_offset: usize,
     /// Tracks whether this pointer was contained in a union, and if so what
     /// its discriminant was, and whether the outer union was nullable.
-    union_discriminant: Option<(u32, bool)>,
+    union_discriminant: Option<(i32, bool)>,
     /// Tracks whether the pointer was nullable (if so, we should wrap the
     /// parsed result in an option.)
     was_nullable: bool,
 }
 
 /// Parse a 32-bit size as part of a struct or array header
-/// FOR_RELEASE: Maybe make a (slightly) more general parse_header function
-/// which parses this and the following 4 bytes as well.
 pub fn parse_size(
     data: &mut ParserData,
     is_array: bool,
@@ -231,7 +302,11 @@ fn parse_array(
         return parse_string(data, size_in_bytes, num_elements);
     }
 
-    // Make up dummy field names for debugging.
+    // An array body is equivalent to a struct body with `num_elements` copies
+    // of its field.
+    let array_body = crate::pack::pack_array_body(element_type, num_elements);
+
+    // We also need to provide dummy field names for debugging purposes.
     let num_tag_bitfields = if element_type.is_nullable_primitive() {
         // Nullable primitives need some bitfields at the beginning to hold
         // the tag bits; one bitfield for every 8 elements.
@@ -239,12 +314,18 @@ fn parse_array(
     } else {
         0
     };
+    // If the array elements are bools, then they are packed into bitfields, and
+    // each bitfield has a name instead of each boolean.
+    let num_named_elements =
+        if let MojomWireType::Leaf { leaf_type: PackedLeafType::Bool, .. } = &**element_type {
+            num_elements.div_ceil(8)
+        } else {
+            num_elements
+        };
     let tag_names = (0..num_tag_bitfields).map(|idx| format!("Array_Tags_{idx}"));
-    let elt_names = (0..num_elements).map(|idx| format!("Array_Element_{idx}"));
+    let elt_names = (0..num_named_elements).map(|idx| format!("Array_Element_{idx}"));
     let field_names = tag_names.chain(elt_names).collect::<Vec<_>>();
-    // An array body is equivalent to a struct body with `num_elements` copies of
-    // its field
-    let array_body = crate::pack::pack_array_body(element_type, num_elements);
+
     let (_names, parsed_fields) = parse_structured_body(
         data,
         None,
@@ -283,9 +364,9 @@ fn parse_array(
 fn parse_union<'a>(
     data: &mut ParserData,
     mut enclosing_nested_data_list: Option<&mut Vec<NestedDataInfo<'a>>>,
-    variants: &'a BTreeMap<u32, MojomWireType>,
+    variants: &'a BTreeMap<i32, MojomWireType>,
     is_nullable: bool,
-) -> ParsingResult<(u32, Option<MojomValue>)> {
+) -> ParsingResult<(i32, Option<MojomValue>)> {
     // Parse the union header
     let size_in_bytes = parse_size(data, false, is_nullable)?;
 
@@ -297,7 +378,7 @@ fn parse_union<'a>(
         return Ok((0, Some(MojomValue::Nullable(None))));
     }
 
-    let tag = parse_u32(data)?;
+    let tag = parse_i32(data)?;
 
     let field_ty = match variants.get(&tag) {
         Some(wire_ty) => wire_ty,
@@ -354,32 +435,7 @@ fn parse_map(
     // Maps are encoded as a struct containing a pair of arrays, one for
     // the keys and one for the corresponding values.
     let field_names = ["map_keys".to_string(), "map_values".to_string()];
-    // FOR_RELEASE: This code is duplicated in deparse_values, maybe abstract
-    // it out.
-    let fields = [
-        StructuredBodyElement::SingleValue(
-            0,
-            MojomWireType::Pointer {
-                nested_data_type: PackedStructuredType::Array {
-                    // This clone is cheap because it's in an Arc
-                    element_type: key_type.clone(),
-                    array_type: PackedArrayType::UnsizedArray,
-                },
-                is_nullable: false,
-            },
-        ),
-        StructuredBodyElement::SingleValue(
-            1,
-            MojomWireType::Pointer {
-                nested_data_type: PackedStructuredType::Array {
-                    // This clone is cheap because it's in an Arc
-                    element_type: value_type.clone(),
-                    array_type: PackedArrayType::UnsizedArray,
-                },
-                is_nullable: false,
-            },
-        ),
-    ];
+    let fields = convert_map_ty_to_struct_fields(key_type, value_type);
     let parsed_arrays = parse_struct(data, &field_names, &fields, 2)?;
     let parsed_fields = match parsed_arrays {
         MojomValue::Struct(_, fields) => fields,
@@ -398,7 +454,8 @@ fn parse_map(
                     values.len(),
                 ));
             }
-            // Map bodies are 24 bytes, and the key array immediately follows them.
+            // Map bodies are 24 bytes, and the key array immediately follows
+            // them.
             let key_offset = initial_bytes_parsed + 24;
             check_for_duplicate_keys(key_offset, &mut keys)?;
             let map_val = keys.into_iter().zip(values).collect();
@@ -418,7 +475,8 @@ fn parse_string(
     size_in_bytes: usize,
     num_elements: usize,
 ) -> ParsingResult<MojomValue> {
-    // Array header size should be the size of the header (8) + the number of bytes
+    // Array header size should be the size of the header (8) + the number of
+    // bytes
     if size_in_bytes != num_elements + 8 {
         return Err(ParsingError::wrong_size(data.bytes_parsed(), size_in_bytes, num_elements + 8));
     }
@@ -455,26 +513,36 @@ fn wrap_nullable_primitive(
     }
 }
 
-/// Parse the body of a struct, array, or union, having already consumed its
-/// header to figure out its expected size and what fields it has.
+/// Parse the body of a structured data value (struct, array, or union).
 ///
-/// The enclosing_nested_data_list argument is only used for a special case
-/// involving unions. See the documentation of parse_union for details.
+/// This function is generic over the different kinds of structured data; all
+/// structured data ends up calling it. A structured data body is comprised of
+/// several different fields, which have been packed according to the packing
+/// algorithm (in pack.rs).
 ///
-/// FOR_RELEASE: This function has a lot of arguments, document them more
-/// explicitly. Also maybe explain higher up the general parsing strategy
-/// (all structured data calls this one way or another)
+/// The `fields` parameter contains the fields on the wire in the order we
+/// expect to encounter them. The `field_names` parameter contains the name of
+/// each of these fields, for debugging purposes. The `num_elements_in_value`
+/// parameter contains the number of fields we expect to have _after_ parsing,
+/// which may be smaller than the length of `fields` (e.g. because nullable
+/// primitives get split into two fields on the wire).
+///
+/// This function assumes we have already consumed and interpreted the
+/// data's header, so we know how big the body is supposed to be
+/// (`expected_size_in_bytes`).
+///
+/// The `enclosing_nested_data_list` argument is only used for a special case
+/// involving unions. See the documentation of `parse_union` for details.
 fn parse_structured_body<'a, 'b, IterT, BitfieldT>(
     data: &mut ParserData,
     enclosing_nested_data_list: Option<&mut Vec<NestedDataInfo<'a>>>,
     expected_size_in_bytes: usize,
-    // FOR_RELEASE: See if we can put names into the iterator too
     field_names: &[String],
     fields: IterT,
     num_elements_in_value: usize,
 ) -> ParsingResult<(Vec<String>, Vec<MojomValue>)>
 where
-    BitfieldT: std::borrow::Borrow<BitfieldOrdinals>,
+    BitfieldT: std::borrow::Borrow<BitfieldOrdinals> + std::fmt::Debug,
     IterT: Iterator<Item = StructuredBodyElementRef<'a, BitfieldT>>,
 {
     // Start counting from the beginning of the header which we already parsed
@@ -486,22 +554,18 @@ where
         None => &mut local_nested_data_list,
     };
 
-    // Pre-allocate space for the parsed values, so we can write directly into them
-    // by index. We have to provide dummy values since rust won't allow
+    // Pre-allocate space for the parsed values, so we can write directly into
+    // them by index. We have to provide dummy values since rust won't allow
     // uninitialized memory.
     let mut ret_names: Vec<String> = vec![String::new(); num_elements_in_value];
     let mut ret_values: Vec<MojomValue> =
         (0..num_elements_in_value).map(|_| MojomValue::Invalid).collect();
 
-    for (index, struct_ref_element) in fields.enumerate() {
+    let named_fields = Itertools::zip_eq(field_names.iter(), fields);
+
+    for (name, struct_ref_element) in named_fields {
         // Make sure we're at the right alignment for this field
         skip_to_alignment(data, struct_ref_element.alignment())?;
-
-        // FOR_RELEASE: It would be nice to use zip_eq from itertools instead of
-        // pulling out the name by index, if itertools gets approved for chromium
-        let name = field_names
-            .get(index)
-            .expect("parse_structured_body: field_names should have the same length as fields");
 
         match struct_ref_element {
             StructuredBodyElement::Bitfield(ordinals) => {
@@ -571,16 +635,22 @@ where
                             // to nested_data_list. We need to adjust the appended info so that it's
                             // relative to the enclosing struct, instead of this union.
                             (tag, None) => {
-                                // We just pushed an entry, so we know it exists.
-                                // We know no elements are later than it because unions cannot nest
-                                // directly in other unions, so we'll never recurse more than once.
+                                // We just pushed an entry, so we know it
+                                // exists.
+                                // We know no elements are later than it because
+                                // unions cannot nest
+                                // directly in other unions, so we'll never
+                                // recurse more than once.
                                 let nested_data_info = nested_data_list.last_mut().unwrap();
                                 // This was previously None
                                 nested_data_info.union_discriminant = Some((tag, *is_nullable));
-                                // This was previously the ordinal in the _union_ (i.e. 0)
+                                // This was previously the ordinal in the
+                                // _union_ (i.e. 0)
                                 nested_data_info.ordinal = ordinal;
-                                // This was previously the distance from the start of the _union_
-                                // body. We need it to be the distance from the start of _this_ body
+                                // This was previously the distance from the
+                                // start of the _union_
+                                // body. We need it to be the distance from the
+                                // start of _this_ body
                                 nested_data_info.expected_offset += bytes_parsed_at_union_start;
                             }
                         }
@@ -603,14 +673,15 @@ where
         parse_padding(data, expected_size_in_bytes - bytes_parsed_so_far)?
     }
 
-    // At this point, we'll only parse nested things if we didn't have an eclosing
-    // nested data list; if we did, then the nested things will be at the end of the
-    // enclosing object instead.
+    // At this point, we'll only parse nested things if we didn't have an
+    // eclosing nested data list; if we did, then the nested things will be
+    // at the end of the enclosing object instead.
     for nested_data in local_nested_data_list {
         // All nested data is 8-byte aligned
         skip_to_alignment(data, 8)?;
-        // Nested data is required to appear in the same order as the (packed) fields
-        // of the struct. So the expected offset is only useful for validation.
+        // Nested data is required to appear in the same order as the (packed)
+        // fields of the struct. So the expected offset is only useful
+        // for validation.
         let bytes_parsed_so_far = data.bytes_parsed() - initial_bytes_parsed;
         if nested_data.expected_offset != bytes_parsed_so_far {
             return Err(ParsingError::wrong_pointer(
@@ -642,7 +713,8 @@ where
                 parse_map(data, key_type, value_type)?
             }
         };
-        // If necessary, wrap the parsed value based on the type it was contained in
+        // If necessary, wrap the parsed value based on the type it was
+        // contained in
         if nested_data.was_nullable {
             // The pointer to this data was nullable
             parsed_data = MojomValue::Nullable(Some(Box::new(parsed_data)));
@@ -665,6 +737,85 @@ where
     Ok((ret_names, ret_values))
 }
 
+/// Extract the array of associated interface IDs from the end of this message,
+/// if it exists.
+///
+/// The `interface_ids_offset` argument should be the distance from the
+/// beginning of `data_slice` (the message body) to the beginning of the
+/// interface ID array, or 0 if no array is present.
+///
+/// This function returns the parsed array (empty if it didn't exist), as well
+/// as the data slice with the parsed bytes removed. The elements of the array
+/// are all `Some`, but will be replaced with `None` as the rest of the message
+/// is parsed.
+pub fn extract_interface_ids(
+    data_slice: &[u8],
+    interface_ids_offset: u64,
+) -> ParsingResult<(&[u8], Vec<InterfaceId>)> {
+    // We will parse the array later by calling `parse_array`; this is the
+    // element type we'll pass to the function. It's logically a constant,
+    // but since `Arc` involves heap allocations we need to use `LazyLock`
+    // instead.
+    static INTERFACE_ARRAY_TY: LazyLock<Arc<MojomWireType>> = LazyLock::new(|| {
+        Arc::new(MojomWireType::Leaf { leaf_type: PackedLeafType::UInt32, is_nullable: false })
+    });
+
+    if interface_ids_offset == 0 {
+        return Ok((data_slice, vec![]));
+    }
+
+    let Ok(offset_usize) = usize::try_from(interface_ids_offset) else {
+        // If we fail to fit into a `usize` then we must be on a 32-bit system,
+        // and the provided offset was colossal.
+        return Err(ParsingError::not_enough_data(
+            data_slice.len(),
+            "Interface ID array".to_string(),
+            data_slice.len(),
+            data_slice.len(),
+        ));
+    };
+
+    let (data, id_array_data) = data_slice.split_at_checked(offset_usize).ok_or_else(|| {
+        // interface_ids_ptr pointed past the end of the data slice
+        ParsingError::not_enough_data(
+            data_slice.len(),
+            "Interface ID array".to_string(),
+            offset_usize,
+            data_slice.len(),
+        )
+    })?;
+
+    let id_array_parsed = parse_array(
+        &mut ParserData::new(id_array_data, &mut [], vec![]),
+        &INTERFACE_ARRAY_TY,
+        &PackedArrayType::UnsizedArray,
+    )?;
+    let MojomValue::Array(id_vec) = id_array_parsed else {
+        unreachable!(); // We got this from parse_array
+    };
+
+    let id_vec = id_vec
+        .into_iter()
+        .enumerate()
+        .map(|(idx, id)| {
+            let MojomValue::UInt32(id_u32) = id else {
+                unreachable!(); // We specified UInt32 earlier
+            };
+            // Interface IDs in the body of a message should never be 0 or
+            // the control interface ID.
+            if matches!(id_u32, 0 | 0xffffffff) {
+                return Err(ParsingError::invalid_interface_id(
+                    interface_ids_offset as usize,
+                    idx,
+                    id_u32,
+                ));
+            }
+            Ok(id_u32.try_into().unwrap())
+        })
+        .collect::<ParsingResult<_>>()?;
+    Ok((data, id_vec))
+}
+
 /// Parse a single mojom value of the given type, outside the context of a
 /// struct. This function is only useful for unit testing, since all mojom
 /// values in practice are members of a struct. The function only works for
@@ -674,14 +825,18 @@ pub fn parse_single_value_for_testing(
     handles: &mut [Option<UntypedHandle>],
     wire_type: &MojomWireType,
 ) -> ParsingResult<MojomValue> {
-    let mut data = ParserData::new(data, handles);
+    let mut data = ParserData::new(data, handles, vec![]);
     match wire_type {
         MojomWireType::Leaf { leaf_type, is_nullable: false } => {
             parse_leaf_element(&mut data, leaf_type, false)
         }
-        MojomWireType::Leaf { leaf_type: PackedLeafType::Handle, is_nullable } => {
-            parse_leaf_element(&mut data, &PackedLeafType::Handle, *is_nullable)
-        }
+        MojomWireType::Leaf {
+            leaf_type:
+                leaf_type @ (PackedLeafType::Handle
+                | PackedLeafType::PendingReceiver
+                | PackedLeafType::PendingRemote),
+            is_nullable,
+        } => parse_leaf_element(&mut data, leaf_type, *is_nullable),
         MojomWireType::Pointer { nested_data_type, is_nullable: false } => match nested_data_type {
             PackedStructuredType::Struct {
                 packed_field_names,
@@ -714,12 +869,19 @@ pub fn parse_single_value_for_testing(
 
 /// Deserialize a single value from the given bytes, and return the remaining
 /// unparsed bytes.
+///
+/// The `interface_ids_offset` argument should be the distance from the
+/// beginning of `data_slice` (the message body) to the beginning of the
+/// interface ID array, or 0 if no array is present.
 pub fn parse_top_level_value<'a>(
     data_slice: &'a [u8],
     handles: &'a mut [Option<UntypedHandle>],
+    interface_ids_offset: u64,
     ty: &MojomWireType,
 ) -> ParsingResult<(&'a [u8], MojomValue)> {
-    let mut data = ParserData::new(data_slice, handles);
+    let (data_slice, interface_ids) = extract_interface_ids(data_slice, interface_ids_offset)?;
+    let interface_id_opts = interface_ids.into_iter().map(Some).collect();
+    let mut data = ParserData::new(data_slice, handles, interface_id_opts);
     match ty {
         MojomWireType::Pointer {
             nested_data_type:

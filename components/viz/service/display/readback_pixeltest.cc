@@ -10,16 +10,19 @@
 #include "base/containers/span.h"
 #include "base/files/file_path.h"
 #include "base/functional/bind.h"
+#include "base/logging.h"
 #include "base/memory/raw_ref.h"
 #include "base/path_service.h"
 #include "base/run_loop.h"
 #include "base/synchronization/waitable_event.h"
 #include "base/test/bind.h"
+#include "base/test/scoped_feature_list.h"
 #include "base/test/test_switches.h"
 #include "build/build_config.h"
 #include "cc/test/pixel_test.h"
 #include "cc/test/pixel_test_utils.h"
 #include "cc/test/resource_provider_test_utils.h"
+#include "components/viz/common/features.h"
 #include "components/viz/common/frame_sinks/blit_request.h"
 #include "components/viz/common/frame_sinks/copy_output_request.h"
 #include "components/viz/common/frame_sinks/copy_output_result.h"
@@ -44,7 +47,7 @@
 #include "gpu/config/gpu_finch_features.h"
 #include "media/base/media_switches.h"
 #include "testing/gtest/include/gtest/gtest.h"
-#include "third_party/khronos/GLES2/gl2ext.h"
+#include "third_party/angle/include/GLES2/gl2ext.h"
 #include "third_party/skia/include/core/SkBitmap.h"
 #include "third_party/skia/include/core/SkImageInfo.h"
 #include "third_party/skia/include/core/SkYUVAPixmaps.h"
@@ -136,7 +139,8 @@ void ReadbackTexturesOnGpuThread(
   }
 
   auto representation = shared_image_manager->ProduceSkia(
-      mailbox, context_state->memory_type_tracker(), context_state);
+      mailbox, context_state->memory_type_tracker(), context_state,
+      /*required_usages=*/{});
 
   SkSurfaceProps surface_props{0, kUnknown_SkPixelGeometry};
 
@@ -413,7 +417,8 @@ class ReadbackPixelTest : public VizPixelTest {
 
       renderer_->DrawFrame(
           &pass_list, 1.0f, gfx::Size(bitmap.width(), bitmap.height()),
-          gfx::DisplayColorSpaces(), std::move(surface_damage_rect_list));
+          gfx::DisplayColorSpaces(), std::move(surface_damage_rect_list),
+          TrackedElementRects());
       // Call SwapBuffersSkipped(), so the renderer can have a chance to release
       // resources.
       renderer_->SwapBuffersSkipped();
@@ -441,10 +446,11 @@ class ReadbackPixelTest : public VizPixelTest {
                          pixels.data(), pixels.size()));
       return shared_image;
     } else {
-      return sii->CreateSharedImage(
-          {format, size, color_space, gpu::SHARED_IMAGE_USAGE_DISPLAY_READ,
-           "TestLabels"},
-          pixels);
+      return sii->CreateSharedImage({format, size, color_space,
+                                     gpu::SHARED_IMAGE_USAGE_DISPLAY_READ |
+                                         gpu::SHARED_IMAGE_USAGE_DISPLAY_WRITE,
+                                     "TestLabels"},
+                                    pixels);
     }
   }
 
@@ -617,13 +623,17 @@ INSTANTIATE_TEST_SUITE_P(
 class ReadbackPixelTestRGBAWithBlit
     : public ReadbackPixelTest,
       public testing::WithParamInterface<
-          std::tuple<RendererType, bool, LetterboxingBehavior, bool>> {
+          std::tuple<RendererType, bool, LetterboxingBehavior, bool, bool>> {
  public:
   ReadbackPixelTestRGBAWithBlit()
       : ReadbackPixelTest(std::get<0>(GetParam())),
         should_scale_by_half_(std::get<1>(GetParam())),
         letterboxing_behavior_(std::get<2>(GetParam())),
-        populates_mappable_shared_image_(std::get<3>(GetParam())) {}
+        populates_mappable_shared_image_(std::get<3>(GetParam())) {
+    scoped_feature_list_.InitWithFeatureState(
+        features::kSoftwareReadbackIntoBlitDestination,
+        std::get<4>(GetParam()));
+  }
 
   CopyOutputResult::Destination RequestDestination() const {
     return CopyOutputResult::Destination::kSharedImage;
@@ -649,6 +659,9 @@ class ReadbackPixelTestRGBAWithBlit
   }
 
  private:
+  // Whether SoftwareRenderer may read an unscaled copy directly into the
+  // destination (the last test parameter).
+  base::test::ScopedFeatureList scoped_feature_list_;
   bool should_scale_by_half_ = false;
   LetterboxingBehavior letterboxing_behavior_;
   bool populates_mappable_shared_image_ = false;
@@ -756,7 +769,23 @@ INSTANTIATE_TEST_SUITE_P(
         testing::Bool(),  // Result scaling: Scale by half?
         testing::Values(LetterboxingBehavior::kDoNotLetterbox,
                         LetterboxingBehavior::kLetterbox),
-        testing::Bool()  // Should behave as if COR is populating a GMB?
+        testing::Bool(),       // Should behave as if COR is populating a GMB?
+        testing::Values(true)  // kSoftwareReadbackIntoBlitDestination
+        ));
+
+// SoftwareRenderer reads unscaled, non-letterboxed copies directly into the
+// destination. This covers its general path, which is used for all copies when
+// the feature is disabled.
+INSTANTIATE_TEST_SUITE_P(
+    SoftwareGeneralPath,
+    ReadbackPixelTestRGBAWithBlit,
+    testing::Combine(
+        testing::Values(RendererType::kSoftware),
+        testing::Bool(),  // Result scaling: Scale by half?
+        testing::Values(LetterboxingBehavior::kDoNotLetterbox,
+                        LetterboxingBehavior::kLetterbox),
+        testing::Bool(),        // Should behave as if COR is populating a GMB?
+        testing::Values(false)  // kSoftwareReadbackIntoBlitDestination
         ));
 
 // Tests of NV12.
@@ -993,6 +1022,7 @@ TEST_P(ReadbackPixelTestNV12WithBlit, ExecutesCopyRequestWithBlit) {
   auto shared_image = sii->CreateSharedImage(
       {MultiPlaneFormat::kNV12, source_size, gfx::ColorSpace::CreateREC709(),
        gpu::SHARED_IMAGE_USAGE_DISPLAY_READ |
+           gpu::SHARED_IMAGE_USAGE_DISPLAY_WRITE |
            gpu::SHARED_IMAGE_USAGE_RASTER_WRITE,
        "TestLabels"},
       gpu::kNullSurfaceHandle);

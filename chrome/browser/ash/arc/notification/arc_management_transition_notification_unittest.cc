@@ -7,9 +7,9 @@
 #include <memory>
 #include <string>
 
+#include "ash/resources/vector_icons/vector_icons.h"
 #include "base/memory/raw_ptr.h"
 #include "base/run_loop.h"
-#include "chrome/app/vector_icons/vector_icons.h"
 #include "chrome/browser/ash/app_list/arc/arc_app_list_prefs.h"
 #include "chrome/browser/ash/app_list/arc/arc_app_test.h"
 #include "chrome/browser/ash/app_list/arc/arc_app_utils.h"
@@ -88,9 +88,9 @@ INSTANTIATE_TEST_SUITE_P(
         TransitionNotificationParams(ArcManagementTransition::NO_TRANSITION,
                                      nullptr),
         TransitionNotificationParams(ArcManagementTransition::CHILD_TO_REGULAR,
-                                     &kNotificationFamilyLinkIcon),
+                                     &ash::kNotificationFamilyLinkIcon),
         TransitionNotificationParams(ArcManagementTransition::REGULAR_TO_CHILD,
-                                     &kNotificationFamilyLinkIcon),
+                                     &ash::kNotificationFamilyLinkIcon),
         TransitionNotificationParams(
             ArcManagementTransition::UNMANAGED_TO_MANAGED,
             &chromeos::kEnterpriseIcon)));

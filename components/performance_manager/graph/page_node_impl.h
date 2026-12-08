@@ -17,6 +17,7 @@
 #include "base/time/time.h"
 #include "base/types/pass_key.h"
 #include "base/types/token_type.h"
+#include "base/unguessable_token.h"
 #include "build/build_config.h"
 #include "components/performance_manager/decorators/page_aggregator_data.h"
 #include "components/performance_manager/decorators/page_load_tracker_decorator_data.h"
@@ -27,6 +28,8 @@
 #include "components/performance_manager/public/graph/page_node.h"
 #include "components/performance_manager/resource_attribution/cpu_measurement_data.h"
 #include "components/performance_manager/scenarios/loading_scenario_data.h"
+#include "content/public/browser/web_contents.h"
+#include "third_party/blink/public/mojom/favicon/favicon_url.mojom.h"
 #include "third_party/perfetto/include/perfetto/tracing/track.h"
 #include "url/gurl.h"
 
@@ -62,19 +65,15 @@ class PageNodeImpl
  public:
   using PassKey = base::PassKey<PageNodeImpl>;
 
-  // A unique token to identify the PageNode and its associated WebContents for
-  // the lifetime of the browser. Most node types use an existing unique
-  // identifier for this (eg. FrameNode uses content::GlobalRenderFrameHostId,
-  // WorkerNode uses blink::WorkerToken) but WebContents has no id to use.
-  using PageToken = base::TokenType<class PageTokenTag>;
-
   using TypedNodeBase<PageNodeImpl, PageNode, PageNodeObserver>::FromNode;
 
   PageNodeImpl(base::WeakPtr<content::WebContents> web_contents,
-               const std::string& browser_context_id,
+               const content::WebContents::UniqueToken& page_token,
+               const base::UnguessableToken& browser_context_id,
                const GURL& visible_url,
                PagePropertyFlags initial_properties,
-               base::TimeTicks visibility_change_time);
+               base::TimeTicks visibility_change_time,
+               const perfetto::Track& tracing_track);
 
   PageNodeImpl(const PageNodeImpl&) = delete;
   PageNodeImpl& operator=(const PageNodeImpl&) = delete;
@@ -82,7 +81,7 @@ class PageNodeImpl
   ~PageNodeImpl() override;
 
   // Partial PageNode implementation:
-  const std::string& GetBrowserContextID() const override;
+  const base::UnguessableToken& GetBrowserContextID() const override;
   resource_attribution::PageContext GetResourceContext() const override;
   PageType GetType() const override;
   bool IsFocused() const override;
@@ -94,6 +93,7 @@ class PageNodeImpl
   bool HasFreezingOriginTrialOptOut() const override;
   bool IsOffTheRecord() const override;
   LoadingState GetLoadingState() const override;
+  bool IsUserOrBrowserInitiatedLoad() const override;
   ukm::SourceId GetUkmSourceID() const override;
   LifecycleState GetLifecycleState() const override;
   bool IsHoldingWebLock() const override;
@@ -116,20 +116,21 @@ class PageNodeImpl
 
   // Returns the unique token for the page node. This function can be called
   // from any thread.
-  const PageToken& page_token() const { return page_token_; }
+  const content::WebContents::UniqueToken& page_token() const {
+    return page_token_;
+  }
 
-  // Returns a Perfetto track that can record trace events for the page. This
-  // function can be called from any thread.
-  const perfetto::NamedTrack& tracing_track() const { return *tracing_track_; }
-
+  // Initializes the page type. The current type must be kUnknown.
   void SetType(PageType type);
+
   void SetIsFocused(bool is_focused);
   void SetIsVisible(bool is_visible);
   void SetIsAudible(bool is_audible);
   void SetHasPictureInPicture(bool has_picture_in_picture);
   void SetLoadingState(LoadingState loading_state);
+  void SetIsUserOrBrowserInitiatedLoad(bool is_user_or_browser_initiated_load);
   void SetUkmSourceId(ukm::SourceId ukm_source_id);
-  void OnFaviconUpdated();
+  void OnFaviconUpdated(blink::mojom::FaviconUpdateReason reason);
   void OnTitleUpdated();
   void OnAboutToBeDiscarded(base::WeakPtr<PageNode> new_page_node);
   // Set main frame information of a restored page before the first navigation
@@ -155,7 +156,7 @@ class PageNodeImpl
   // Accessors.
   FrameNodeImpl* opener_frame_node() const;
   FrameNodeImpl* embedder_frame_node() const;
-  FrameNodeImpl* main_frame_node() const;
+  FrameNodeImpl* primary_main_frame_node() const;
   NodeSetView<FrameNodeImpl*> main_frame_nodes() const;
 
   // Invoked to set/clear the opener of this page.
@@ -201,7 +202,6 @@ class PageNodeImpl
   void TraceFrame(base::PassKey<FrameNodeImpl>, FrameNodeImpl* frame_node);
   void RemoveFrame(base::PassKey<FrameNodeImpl>, FrameNodeImpl* frame_node);
 
-  // Function meant to be called by FrozenFrameAggregator.
   void SetLifecycleState(base::PassKey<FrozenFrameAggregator>,
                          LifecycleState lifecycle_state) {
     SetLifecycleState(lifecycle_state);
@@ -240,7 +240,7 @@ class PageNodeImpl
   // Partial PageNode implementation:
   const FrameNode* GetOpenerFrameNode() const override;
   const FrameNode* GetEmbedderFrameNode() const override;
-  const FrameNode* GetMainFrameNode() const override;
+  const FrameNode* GetPrimaryMainFrameNode() const override;
   NodeSetView<const FrameNode*> GetMainFrameNodes() const override;
 
   // NodeBase:
@@ -267,12 +267,10 @@ class PageNodeImpl
   const base::WeakPtr<content::WebContents> web_contents_;
 
   // The unique token that identifies this PageNode for the life of the browser.
-  const PageToken page_token_;
+  const content::WebContents::UniqueToken page_token_;
 
   // Perfetto track that can record trace events for the page.
-  const base::trace_event::TrackRegistration<perfetto::NamedTrack>
-      tracing_track_;
-  const perfetto::NamedTrack loading_track_;
+  const perfetto::NamedTrack frames_track_;
 
   // The main frame nodes of this page. There can be more than one main frame
   // in a page, among other reasons because during main frame navigation, the
@@ -303,9 +301,10 @@ class PageNodeImpl
 
   // The URL the main frame last committed, or the initial URL a page was
   // initialized with. The latter case is distinguished by a zero navigation ID.
-  ObservedProperty::
-      NotifiesOnlyOnChanges<GURL, &PageNodeObserver::OnMainFrameUrlChanged>
-          main_frame_url_ GUARDED_BY_CONTEXT(sequence_checker_);
+  ObservedProperty::NotifiesOnlyOnChangesWithPreviousValue<
+      GURL,
+      &PageNodeObserver::OnMainFrameUrlChanged>
+      main_frame_url_ GUARDED_BY_CONTEXT(sequence_checker_);
 
   // The unique ID of the navigation handle the main frame last committed, or
   // zero if the page has never committed a navigation.
@@ -324,7 +323,7 @@ class PageNodeImpl
       notification_permission_status_ GUARDED_BY_CONTEXT(sequence_checker_);
 
   // The unique ID of the browser context that this page belongs to.
-  const std::string browser_context_id_;
+  const base::UnguessableToken browser_context_id_;
 
   // The opener of this page, if there is one.
   raw_ptr<FrameNodeImpl> opener_frame_node_
@@ -364,7 +363,7 @@ class PageNodeImpl
       &PageNodeObserver::OnHasPictureInPictureChanged>
       has_picture_in_picture_ GUARDED_BY_CONTEXT(sequence_checker_){false};
   // Whether the page is opted-out from freezing via origin trial, i.e. if any
-  // of its current frames sets the origin trial.
+  // of its active frames sets the origin trial.
   ObservedProperty::NotifiesOnlyOnChanges<
       bool,
       &PageNodeObserver::OnPageHasFreezingOriginTrialOptOutChanged>
@@ -380,6 +379,17 @@ class PageNodeImpl
       &PageNodeObserver::OnLoadingStateChanged,
       TracedWrapper<LoadingState>>
       loading_state_ GUARDED_BY_CONTEXT(sequence_checker_);
+  // Whether the current (or most recent) load was initiated by the browser or
+  // by a renderer with transient user activation, or is a client redirect that
+  // continues such a load. Maintained by
+  // PerformanceManagerTabHelper from primary main frame navigations. Defaults
+  // to true so that a page whose load start wasn't observed keeps being treated
+  // as a user-intended load.
+  ObservedProperty::NotifiesOnlyOnChanges<
+      bool,
+      &PageNodeObserver::OnIsUserOrBrowserInitiatedLoadChanged>
+      is_user_or_browser_initiated_load_ GUARDED_BY_CONTEXT(sequence_checker_){
+          true};
   // The UKM source ID associated with the URL of the main frame of this page.
   ObservedProperty::NotifiesOnlyOnChanges<
       ukm::SourceId,

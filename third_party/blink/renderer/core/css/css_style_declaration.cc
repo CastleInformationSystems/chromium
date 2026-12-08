@@ -77,17 +77,17 @@ CSSPropertyID ParseCSSPropertyID(const ExecutionContext* execution_context,
 
   if (HasWebkitPrefix(property_name)) {
     builder.Append('-');
-  } else if (IsASCIIUpper(property_name[0])) {
+  } else if (IsAsciiUpper(property_name[0])) {
     return CSSPropertyID::kInvalid;
   }
 
-  bool has_seen_upper = IsASCIIUpper(property_name[i]);
+  bool has_seen_upper = IsAsciiUpper(property_name[i]);
 
-  builder.Append(ToASCIILower(property_name[i++]));
+  builder.Append(ToAsciiLower(property_name[i++]));
 
   for (; i < length; ++i) {
     UChar c = property_name[i];
-    if (!IsASCIIUpper(c)) {
+    if (!IsAsciiUpper(c)) {
       if (c == '-') {
         has_seen_dash = true;
       }
@@ -95,7 +95,7 @@ CSSPropertyID ParseCSSPropertyID(const ExecutionContext* execution_context,
     } else {
       has_seen_upper = true;
       builder.Append('-');
-      builder.Append(ToASCIILower(c));
+      builder.Append(ToAsciiLower(c));
     }
   }
 
@@ -210,8 +210,8 @@ NamedPropertySetterResult CSSStyleDeclaration::AnonymousNamedSetter(
   // 829408).
   ExceptionState exception_state(script_state->GetIsolate());
   if (value->IsString()) {
-    // NativeValueTraits::ToBlinkStringView() (called implicitly on conversion)
-    // tries fairly hard to make an AtomicString out of the string,
+    // NativeValueTraitsStringAdapter::ToStringView() (called implicitly on
+    // conversion) tries fairly hard to make an AtomicString out of the string,
     // on the basis that we'd probably like cheaper compares down the line.
     // However, for our purposes, we never really use that; we mostly tokenize
     // it or parse it in some other way. So if it's short enough, we try to

@@ -32,7 +32,10 @@ public class JatterSuggestionProcessor extends BasicSuggestionProcessor {
 
     @Override
     protected OmniboxDrawableState getFallbackIcon(AutocompleteMatch suggestion) {
+        // 159: forSmallIcon() takes the OmniboxResourceProvider instead of a Context.
         return OmniboxDrawableState.forSmallIcon(
-                mContext, R.drawable.ic_jatter_omnibox_24dp, /* allowTint= */ false);
+                mUiContext.resourceProvider,
+                R.drawable.ic_jatter_omnibox_24dp,
+                /* allowTint= */ false);
     }
 }

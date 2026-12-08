@@ -162,7 +162,6 @@ class ASH_EXPORT ScopedOverviewTransformWindow
  private:
   friend class OverviewTestBase;
   FRIEND_TEST_ALL_PREFIXES(OverviewSessionTest, CloseAnimationShadow);
-  class LayerCachingAndFilteringObserver;
 
   // Closes the window managed by |this|.
   void CloseWidget();
@@ -194,12 +193,6 @@ class ASH_EXPORT ScopedOverviewTransformWindow
 
   // Specifies how the window is laid out in the grid.
   OverviewItemFillMode fill_mode_ = OverviewItemFillMode::kNormal;
-
-  // The observers associated with the layers we requested caching render
-  // surface and trilinear filtering. The requests will be removed in dtor if
-  // the layer has not been destroyed.
-  std::vector<std::unique_ptr<LayerCachingAndFilteringObserver>>
-      cached_and_filtered_layer_observers_;
 
   // For the duration of this object |window_| and its transient childrens'
   // event targeting policy will be sent to NONE. In addition, bubble should not

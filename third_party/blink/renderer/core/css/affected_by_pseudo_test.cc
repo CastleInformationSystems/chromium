@@ -62,7 +62,7 @@ class AffectedByPseudoTest : public PageTestBase {
 
 void AffectedByPseudoTest::SetHtmlInnerHTML(const char* html_content) {
   GetDocument().documentElement()->SetInnerHTMLWithoutTrustedTypes(
-      String::FromUTF8(html_content));
+      String::FromUtf8(html_content));
   UpdateAllLifecyclePhasesForTest();
 }
 
@@ -2842,8 +2842,8 @@ TEST_F(AffectedByPseudoTest, AffectedByHasAfterInsertion1) {
   auto* subtree_root = MakeGarbageCollected<HTMLDivElement>(GetDocument());
   subtree_root->setAttribute(html_names::kIdAttr, AtomicString("div12"));
   subtree_root->SetInnerHTMLWithoutTrustedTypes(
-      String::FromUTF8(R"HTML(<div id=div121></div>)HTML"));
-  GetDocument().getElementById(AtomicString("div1"))->AppendChild(subtree_root);
+      String::FromUtf8(R"HTML(<div id=div121></div>)HTML"));
+  GetElementById("div1")->AppendChild(subtree_root);
   UpdateAllLifecyclePhasesForTest();
   EXPECT_EQ(2U, GetStyleEngine().StyleForElementCount() - start_count);
 
@@ -2859,7 +2859,7 @@ TEST_F(AffectedByPseudoTest, AffectedByHasAfterInsertion1) {
                  {kSiblingsAffectedByHas, false}});
 
   start_count = GetStyleEngine().StyleForElementCount();
-  GetElementById("div11")->SetInnerHTMLWithoutTrustedTypes(String::FromUTF8(
+  GetElementById("div11")->SetInnerHTMLWithoutTrustedTypes(String::FromUtf8(
       R"HTML(
         <div id=div111>
           <div id=div1111></div>
@@ -2886,7 +2886,7 @@ TEST_F(AffectedByPseudoTest, AffectedByHasAfterInsertion1) {
                               {kSiblingsAffectedByHas, false}});
 
   start_count = GetStyleEngine().StyleForElementCount();
-  GetElementById("div1112")->SetInnerHTMLWithoutTrustedTypes(String::FromUTF8(
+  GetElementById("div1112")->SetInnerHTMLWithoutTrustedTypes(String::FromUtf8(
       R"HTML(
         <div id=div11121>
           <div id=div111211></div>
@@ -2920,7 +2920,7 @@ TEST_F(AffectedByPseudoTest, AffectedByHasAfterInsertion1) {
                               {kSiblingsAffectedByHas, false}});
 
   start_count = GetStyleEngine().StyleForElementCount();
-  GetElementById("div2111")->SetInnerHTMLWithoutTrustedTypes(String::FromUTF8(
+  GetElementById("div2111")->SetInnerHTMLWithoutTrustedTypes(String::FromUtf8(
       R"HTML(
         <div id=div21111>
           <div id=div211111></div>
@@ -2941,7 +2941,7 @@ TEST_F(AffectedByPseudoTest, AffectedByHasAfterInsertion1) {
                     {kSiblingsAffectedByHas, false}});
 
   start_count = GetStyleEngine().StyleForElementCount();
-  GetElementById("div2121")->SetInnerHTMLWithoutTrustedTypes(String::FromUTF8(
+  GetElementById("div2121")->SetInnerHTMLWithoutTrustedTypes(String::FromUtf8(
       R"HTML(
         <div id=div21211>
           <div id=div212111></div>
@@ -3083,7 +3083,7 @@ TEST_F(AffectedByPseudoTest, AffectedByHasAfterInsertion2) {
                 {kSiblingsAffectedByHas, false}});
 
   start_count = GetStyleEngine().StyleForElementCount();
-  GetElementById("div11")->SetInnerHTMLWithoutTrustedTypes(String::FromUTF8(
+  GetElementById("div11")->SetInnerHTMLWithoutTrustedTypes(String::FromUtf8(
       R"HTML(
         <div id=div111 class='b'>
           <div id=div1111>
@@ -3127,7 +3127,7 @@ TEST_F(AffectedByPseudoTest, AffectedByHasAfterInsertion2) {
 
   start_count = GetStyleEngine().StyleForElementCount();
   GetElementById("div21111")
-      ->SetInnerHTMLWithoutTrustedTypes(String::FromUTF8(
+      ->SetInnerHTMLWithoutTrustedTypes(String::FromUtf8(
           R"HTML(
         <div id=div211111>
           <div id=div2111111></div>
@@ -3148,7 +3148,7 @@ TEST_F(AffectedByPseudoTest, AffectedByHasAfterInsertion2) {
                      {kSiblingsAffectedByHas, false}});
 
   start_count = GetStyleEngine().StyleForElementCount();
-  GetElementById("div212")->SetInnerHTMLWithoutTrustedTypes(String::FromUTF8(
+  GetElementById("div212")->SetInnerHTMLWithoutTrustedTypes(String::FromUtf8(
       R"HTML(
         <div id=div2121>
           <div id=div21211>
@@ -3307,7 +3307,7 @@ TEST_F(AffectedByPseudoTest, AffectedByHasAfterInsertion3) {
        {kSiblingsAffectedByHasForSiblingDescendantRelationship, false}});
 
   start_count = GetStyleEngine().StyleForElementCount();
-  GetElementById("div111")->SetInnerHTMLWithoutTrustedTypes(String::FromUTF8(
+  GetElementById("div111")->SetInnerHTMLWithoutTrustedTypes(String::FromUtf8(
       R"HTML(
         <div id=div1111>
           <div id=div11112 class='b'></div>
@@ -3330,7 +3330,7 @@ TEST_F(AffectedByPseudoTest, AffectedByHasAfterInsertion3) {
   start_count = GetStyleEngine().StyleForElementCount();
   auto* subtree_root = MakeGarbageCollected<HTMLDivElement>(GetDocument());
   subtree_root->setAttribute(html_names::kIdAttr, AtomicString("div12"));
-  subtree_root->SetInnerHTMLWithoutTrustedTypes(String::FromUTF8(R"HTML(
+  subtree_root->SetInnerHTMLWithoutTrustedTypes(String::FromUtf8(R"HTML(
       <div id=div121>
         <div id=div1211></div>
         <div id=div1212 class='a'>
@@ -3341,7 +3341,7 @@ TEST_F(AffectedByPseudoTest, AffectedByHasAfterInsertion3) {
         <div id=div1215></div>
       </div>
   )HTML"));
-  GetDocument().getElementById(AtomicString("div1"))->AppendChild(subtree_root);
+  GetElementById("div1")->AppendChild(subtree_root);
   UpdateAllLifecyclePhasesForTest();
   EXPECT_EQ(8U, GetStyleEngine().StyleForElementCount() - start_count);
 
@@ -3492,10 +3492,7 @@ TEST_F(AffectedByPseudoTest, AffectedByHasAfterInsertion4) {
   auto* element = MakeGarbageCollected<HTMLDivElement>(GetDocument());
   element->setAttribute(html_names::kIdAttr, AtomicString("div12"));
   element->setAttribute(html_names::kClassAttr, AtomicString("a"));
-  GetDocument()
-      .getElementById(AtomicString("div1"))
-      ->InsertBefore(element,
-                     GetDocument().getElementById(AtomicString("div13")));
+  GetElementById("div1")->InsertBefore(element, GetElementById("div13"));
   UpdateAllLifecyclePhasesForTest();
   EXPECT_EQ(1U, GetStyleEngine().StyleForElementCount() - start_count);
 
@@ -3542,10 +3539,7 @@ TEST_F(AffectedByPseudoTest, AffectedByHasAfterInsertion4) {
   element = MakeGarbageCollected<HTMLDivElement>(GetDocument());
   element->setAttribute(html_names::kIdAttr, AtomicString("div16"));
   element->setAttribute(html_names::kClassAttr, AtomicString("b c"));
-  GetDocument()
-      .getElementById(AtomicString("div1"))
-      ->InsertBefore(element,
-                     GetDocument().getElementById(AtomicString("div17")));
+  GetElementById("div1")->InsertBefore(element, GetElementById("div17"));
   UpdateAllLifecyclePhasesForTest();
   EXPECT_EQ(2U, GetStyleEngine().StyleForElementCount() - start_count);
 
@@ -3597,10 +3591,7 @@ TEST_F(AffectedByPseudoTest, AffectedByHasAfterInsertion4) {
   element = MakeGarbageCollected<HTMLDivElement>(GetDocument());
   element->setAttribute(html_names::kIdAttr, AtomicString("div15"));
   element->setAttribute(html_names::kClassAttr, AtomicString("a"));
-  GetDocument()
-      .getElementById(AtomicString("div1"))
-      ->InsertBefore(element,
-                     GetDocument().getElementById(AtomicString("div16")));
+  GetElementById("div1")->InsertBefore(element, GetElementById("div16"));
   UpdateAllLifecyclePhasesForTest();
   EXPECT_EQ(2U, GetStyleEngine().StyleForElementCount() - start_count);
 
@@ -3643,10 +3634,7 @@ TEST_F(AffectedByPseudoTest, AffectedByHasAfterInsertion4) {
   start_count = GetStyleEngine().StyleForElementCount();
   element = MakeGarbageCollected<HTMLDivElement>(GetDocument());
   element->setAttribute(html_names::kIdAttr, AtomicString("div15.5"));
-  GetDocument()
-      .getElementById(AtomicString("div1"))
-      ->InsertBefore(element,
-                     GetDocument().getElementById(AtomicString("div16")));
+  GetElementById("div1")->InsertBefore(element, GetElementById("div16"));
   UpdateAllLifecyclePhasesForTest();
   EXPECT_EQ(3U, GetStyleEngine().StyleForElementCount() - start_count);
 
@@ -3862,13 +3850,13 @@ TEST_F(AffectedByPseudoTest, AffectedByHasAfterInsertion5) {
   unsigned start_count = GetStyleEngine().StyleForElementCount();
   auto* subtree_root = MakeGarbageCollected<HTMLDivElement>(GetDocument());
   subtree_root->setAttribute(html_names::kIdAttr, AtomicString("div12"));
-  subtree_root->SetInnerHTMLWithoutTrustedTypes(String::FromUTF8(R"HTML(
+  subtree_root->SetInnerHTMLWithoutTrustedTypes(String::FromUtf8(R"HTML(
       <div id=div121>
         <div id=div1211></div>
         <div id=div1212></div>
       </div>
   )HTML"));
-  GetDocument().getElementById(AtomicString("div1"))->AppendChild(subtree_root);
+  GetElementById("div1")->AppendChild(subtree_root);
   UpdateAllLifecyclePhasesForTest();
   EXPECT_EQ(4U, GetStyleEngine().StyleForElementCount() - start_count);
 
@@ -3909,13 +3897,13 @@ TEST_F(AffectedByPseudoTest, AffectedByHasAfterInsertion5) {
   subtree_root = MakeGarbageCollected<HTMLDivElement>(GetDocument());
   subtree_root->setAttribute(html_names::kIdAttr, AtomicString("div13"));
   subtree_root->setAttribute(html_names::kClassAttr, AtomicString("b"));
-  subtree_root->SetInnerHTMLWithoutTrustedTypes(String::FromUTF8(R"HTML(
+  subtree_root->SetInnerHTMLWithoutTrustedTypes(String::FromUtf8(R"HTML(
       <div id=div131>
         <div id=div1311 class='c'></div>
         <div id=div1312></div>
       </div>
   )HTML"));
-  GetDocument().getElementById(AtomicString("div1"))->AppendChild(subtree_root);
+  GetElementById("div1")->AppendChild(subtree_root);
   UpdateAllLifecyclePhasesForTest();
   EXPECT_EQ(5U, GetStyleEngine().StyleForElementCount() - start_count);
 
@@ -3985,11 +3973,9 @@ TEST_F(AffectedByPseudoTest, AffectedByHasAfterInsertion5) {
   subtree_root->setAttribute(html_names::kIdAttr, AtomicString("div2222"));
   subtree_root->setAttribute(html_names::kClassAttr, AtomicString("a"));
   subtree_root->SetInnerHTMLWithoutTrustedTypes(
-      String::FromUTF8(R"HTML(<div id=div22221></div>)HTML"));
-  GetDocument()
-      .getElementById(AtomicString("div222"))
-      ->InsertBefore(subtree_root,
-                     GetDocument().getElementById(AtomicString("div2223")));
+      String::FromUtf8(R"HTML(<div id=div22221></div>)HTML"));
+  GetElementById("div222")->InsertBefore(subtree_root,
+                                         GetElementById("div2223"));
   UpdateAllLifecyclePhasesForTest();
   EXPECT_EQ(2U, GetStyleEngine().StyleForElementCount() - start_count);
 
@@ -4111,10 +4097,10 @@ TEST_F(AffectedByPseudoTest, AffectedByHasAfterInsertion6) {
   unsigned start_count = GetStyleEngine().StyleForElementCount();
   auto* subtree_root = MakeGarbageCollected<HTMLDivElement>(GetDocument());
   subtree_root->setAttribute(html_names::kIdAttr, AtomicString("div12"));
-  subtree_root->SetInnerHTMLWithoutTrustedTypes(String::FromUTF8(R"HTML(
+  subtree_root->SetInnerHTMLWithoutTrustedTypes(String::FromUtf8(R"HTML(
       <div id=div121></div>
   )HTML"));
-  GetDocument().getElementById(AtomicString("div1"))->AppendChild(subtree_root);
+  GetElementById("div1")->AppendChild(subtree_root);
   UpdateAllLifecyclePhasesForTest();
   EXPECT_EQ(3U, GetStyleEngine().StyleForElementCount() - start_count);
 
@@ -4136,10 +4122,10 @@ TEST_F(AffectedByPseudoTest, AffectedByHasAfterInsertion6) {
   start_count = GetStyleEngine().StyleForElementCount();
   subtree_root = MakeGarbageCollected<HTMLDivElement>(GetDocument());
   subtree_root->setAttribute(html_names::kIdAttr, AtomicString("div13"));
-  subtree_root->SetInnerHTMLWithoutTrustedTypes(String::FromUTF8(R"HTML(
+  subtree_root->SetInnerHTMLWithoutTrustedTypes(String::FromUtf8(R"HTML(
       <div id=div131></div>
   )HTML"));
-  GetDocument().getElementById(AtomicString("div1"))->AppendChild(subtree_root);
+  GetElementById("div1")->AppendChild(subtree_root);
   UpdateAllLifecyclePhasesForTest();
   EXPECT_EQ(3U, GetStyleEngine().StyleForElementCount() - start_count);
 
@@ -4166,10 +4152,10 @@ TEST_F(AffectedByPseudoTest, AffectedByHasAfterInsertion6) {
   start_count = GetStyleEngine().StyleForElementCount();
   subtree_root = MakeGarbageCollected<HTMLDivElement>(GetDocument());
   subtree_root->setAttribute(html_names::kIdAttr, AtomicString("div14"));
-  subtree_root->SetInnerHTMLWithoutTrustedTypes(String::FromUTF8(R"HTML(
+  subtree_root->SetInnerHTMLWithoutTrustedTypes(String::FromUtf8(R"HTML(
       <div id=div141 class='d'></div>
   )HTML"));
-  GetDocument().getElementById(AtomicString("div1"))->AppendChild(subtree_root);
+  GetElementById("div1")->AppendChild(subtree_root);
   UpdateAllLifecyclePhasesForTest();
   EXPECT_EQ(3U, GetStyleEngine().StyleForElementCount() - start_count);
 
@@ -4241,7 +4227,7 @@ TEST_F(AffectedByPseudoTest, AffectedByHasAfterInsertion6) {
 
   // There can be some inefficiency for fixed adjacent distance :has() argument
   start_count = GetStyleEngine().StyleForElementCount();
-  GetElementById("div23")->SetInnerHTMLWithoutTrustedTypes(String::FromUTF8(
+  GetElementById("div23")->SetInnerHTMLWithoutTrustedTypes(String::FromUtf8(
       R"HTML(
         <div id=div231 class='d'></div>
       )HTML"));
@@ -4268,7 +4254,7 @@ TEST_F(AffectedByPseudoTest, AffectedByHasAfterInsertion6) {
                 GetCSSPropertyColor()));
 
   start_count = GetStyleEngine().StyleForElementCount();
-  GetElementById("div24")->SetInnerHTMLWithoutTrustedTypes(String::FromUTF8(
+  GetElementById("div24")->SetInnerHTMLWithoutTrustedTypes(String::FromUtf8(
       R"HTML(
         <div id=div241>
           <div id=div2411 class='d'></div>
@@ -4346,9 +4332,8 @@ TEST_F(AffectedByPseudoTest, AffectedByHasAfterWiping) {
                 {kAncestorsOrAncestorSiblingsAffectedByHas, false}});
 
   unsigned start_count = GetStyleEngine().StyleForElementCount();
-  GetDocument()
-      .getElementById(AtomicString("div11"))
-      ->SetInnerHTMLWithoutTrustedTypes(String::FromUTF8(R"HTML(div11)HTML"));
+  GetElementById("div11")->SetInnerHTMLWithoutTrustedTypes(
+      String::FromUtf8(R"HTML(div11)HTML"));
   UpdateAllLifecyclePhasesForTest();
   EXPECT_EQ(0U, GetStyleEngine().StyleForElementCount() - start_count);
 
@@ -4372,9 +4357,8 @@ TEST_F(AffectedByPseudoTest, AffectedByHasAfterWiping) {
                 {kAncestorsOrAncestorSiblingsAffectedByHas, false}});
 
   start_count = GetStyleEngine().StyleForElementCount();
-  GetDocument()
-      .getElementById(AtomicString("div12"))
-      ->SetInnerHTMLWithoutTrustedTypes(String::FromUTF8(R"HTML(div12)HTML"));
+  GetElementById("div12")->SetInnerHTMLWithoutTrustedTypes(
+      String::FromUtf8(R"HTML(div12)HTML"));
   UpdateAllLifecyclePhasesForTest();
   EXPECT_EQ(1U, GetStyleEngine().StyleForElementCount() - start_count);
 
@@ -4395,9 +4379,8 @@ TEST_F(AffectedByPseudoTest, AffectedByHasAfterWiping) {
                 {kAncestorsOrAncestorSiblingsAffectedByHas, false}});
 
   start_count = GetStyleEngine().StyleForElementCount();
-  GetDocument()
-      .getElementById(AtomicString("div2"))
-      ->SetInnerHTMLWithoutTrustedTypes(String::FromUTF8(R"HTML(div2)HTML"));
+  GetElementById("div2")->SetInnerHTMLWithoutTrustedTypes(
+      String::FromUtf8(R"HTML(div2)HTML"));
   UpdateAllLifecyclePhasesForTest();
   EXPECT_EQ(0U, GetStyleEngine().StyleForElementCount() - start_count);
 
@@ -4586,9 +4569,7 @@ TEST_F(AffectedByPseudoTest, AffectedByHasAfterRemoval1) {
                 {kAncestorsOrAncestorSiblingsAffectedByHas, true}});
 
   unsigned start_count = GetStyleEngine().StyleForElementCount();
-  GetDocument()
-      .getElementById(AtomicString("div12"))
-      ->RemoveChild(GetDocument().getElementById(AtomicString("div121")));
+  GetElementById("div12")->RemoveChild(GetElementById("div121"));
   UpdateAllLifecyclePhasesForTest();
   unsigned element_count =
       GetStyleEngine().StyleForElementCount() - start_count;
@@ -4608,9 +4589,7 @@ TEST_F(AffectedByPseudoTest, AffectedByHasAfterRemoval1) {
                 {kAncestorsOrAncestorSiblingsAffectedByHas, true}});
 
   start_count = GetStyleEngine().StyleForElementCount();
-  GetDocument()
-      .getElementById(AtomicString("div1"))
-      ->RemoveChild(GetDocument().getElementById(AtomicString("div12")));
+  GetElementById("div1")->RemoveChild(GetElementById("div12"));
   UpdateAllLifecyclePhasesForTest();
   element_count = GetStyleEngine().StyleForElementCount() - start_count;
   ASSERT_EQ(0U, element_count);
@@ -4626,9 +4605,7 @@ TEST_F(AffectedByPseudoTest, AffectedByHasAfterRemoval1) {
                 {kAncestorsOrAncestorSiblingsAffectedByHas, true}});
 
   start_count = GetStyleEngine().StyleForElementCount();
-  GetDocument()
-      .getElementById(AtomicString("div1"))
-      ->RemoveChild(GetDocument().getElementById(AtomicString("div14")));
+  GetElementById("div1")->RemoveChild(GetElementById("div14"));
   UpdateAllLifecyclePhasesForTest();
   element_count = GetStyleEngine().StyleForElementCount() - start_count;
   ASSERT_EQ(1U, element_count);
@@ -4641,9 +4618,7 @@ TEST_F(AffectedByPseudoTest, AffectedByHasAfterRemoval1) {
                 {kAncestorsOrAncestorSiblingsAffectedByHas, true}});
 
   start_count = GetStyleEngine().StyleForElementCount();
-  GetDocument()
-      .getElementById(AtomicString("div1"))
-      ->RemoveChild(GetDocument().getElementById(AtomicString("div13")));
+  GetElementById("div1")->RemoveChild(GetElementById("div13"));
   UpdateAllLifecyclePhasesForTest();
   element_count = GetStyleEngine().StyleForElementCount() - start_count;
   ASSERT_EQ(1U, element_count);
@@ -4710,34 +4685,26 @@ TEST_F(AffectedByPseudoTest, AffectedByHasAfterRemoval2) {
                 {kAncestorsOrAncestorSiblingsAffectedByHas, true}});
 
   unsigned start_count = GetStyleEngine().StyleForElementCount();
-  GetDocument()
-      .getElementById(AtomicString("div1"))
-      ->RemoveChild(GetDocument().getElementById(AtomicString("div14")));
+  GetElementById("div1")->RemoveChild(GetElementById("div14"));
   UpdateAllLifecyclePhasesForTest();
   unsigned element_count =
       GetStyleEngine().StyleForElementCount() - start_count;
   ASSERT_EQ(0U, element_count);
 
   start_count = GetStyleEngine().StyleForElementCount();
-  GetDocument()
-      .getElementById(AtomicString("div13"))
-      ->RemoveChild(GetDocument().getElementById(AtomicString("div134")));
+  GetElementById("div13")->RemoveChild(GetElementById("div134"));
   UpdateAllLifecyclePhasesForTest();
   element_count = GetStyleEngine().StyleForElementCount() - start_count;
   ASSERT_EQ(0U, element_count);
 
   start_count = GetStyleEngine().StyleForElementCount();
-  GetDocument()
-      .getElementById(AtomicString("div13"))
-      ->RemoveChild(GetDocument().getElementById(AtomicString("div131")));
+  GetElementById("div13")->RemoveChild(GetElementById("div131"));
   UpdateAllLifecyclePhasesForTest();
   element_count = GetStyleEngine().StyleForElementCount() - start_count;
   ASSERT_EQ(0U, element_count);
 
   start_count = GetStyleEngine().StyleForElementCount();
-  GetDocument()
-      .getElementById(AtomicString("div13"))
-      ->RemoveChild(GetDocument().getElementById(AtomicString("div133")));
+  GetElementById("div13")->RemoveChild(GetElementById("div133"));
   UpdateAllLifecyclePhasesForTest();
   element_count = GetStyleEngine().StyleForElementCount() - start_count;
   ASSERT_EQ(1U, element_count);
@@ -4765,9 +4732,7 @@ TEST_F(AffectedByPseudoTest, AffectedByHasAfterRemoval2) {
                  {kAncestorsOrAncestorSiblingsAffectedByHas, true}});
 
   start_count = GetStyleEngine().StyleForElementCount();
-  GetDocument()
-      .getElementById(AtomicString("div1"))
-      ->RemoveChild(GetDocument().getElementById(AtomicString("div13")));
+  GetElementById("div1")->RemoveChild(GetElementById("div13"));
   UpdateAllLifecyclePhasesForTest();
   element_count = GetStyleEngine().StyleForElementCount() - start_count;
   ASSERT_EQ(1U, element_count);
@@ -4789,9 +4754,7 @@ TEST_F(AffectedByPseudoTest, AffectedByHasAfterRemoval2) {
                  {kAncestorsOrAncestorSiblingsAffectedByHas, true}});
 
   start_count = GetStyleEngine().StyleForElementCount();
-  GetDocument()
-      .getElementById(AtomicString("div12"))
-      ->RemoveChild(GetDocument().getElementById(AtomicString("div121")));
+  GetElementById("div12")->RemoveChild(GetElementById("div121"));
   UpdateAllLifecyclePhasesForTest();
   element_count = GetStyleEngine().StyleForElementCount() - start_count;
   ASSERT_EQ(0U, element_count);
@@ -4855,50 +4818,38 @@ TEST_F(AffectedByPseudoTest, AffectedByHasAfterRemoval3) {
                  {kSiblingsAffectedByHasForSiblingRelationship, false}});
 
   unsigned start_count = GetStyleEngine().StyleForElementCount();
-  GetDocument()
-      .getElementById(AtomicString("div11"))
-      ->RemoveChild(GetDocument().getElementById(AtomicString("div114")));
+  GetElementById("div11")->RemoveChild(GetElementById("div114"));
   UpdateAllLifecyclePhasesForTest();
   unsigned element_count =
       GetStyleEngine().StyleForElementCount() - start_count;
   ASSERT_EQ(0U, element_count);
 
   start_count = GetStyleEngine().StyleForElementCount();
-  GetDocument()
-      .getElementById(AtomicString("div11"))
-      ->RemoveChild(GetDocument().getElementById(AtomicString("div112")));
+  GetElementById("div11")->RemoveChild(GetElementById("div112"));
   UpdateAllLifecyclePhasesForTest();
   element_count = GetStyleEngine().StyleForElementCount() - start_count;
   ASSERT_EQ(1U, element_count);
 
   start_count = GetStyleEngine().StyleForElementCount();
-  GetDocument()
-      .getElementById(AtomicString("div11"))
-      ->RemoveChild(GetDocument().getElementById(AtomicString("div113")));
+  GetElementById("div11")->RemoveChild(GetElementById("div113"));
   UpdateAllLifecyclePhasesForTest();
   element_count = GetStyleEngine().StyleForElementCount() - start_count;
   ASSERT_EQ(1U, element_count);
 
   start_count = GetStyleEngine().StyleForElementCount();
-  GetDocument()
-      .getElementById(AtomicString("div12"))
-      ->RemoveChild(GetDocument().getElementById(AtomicString("div122")));
+  GetElementById("div12")->RemoveChild(GetElementById("div122"));
   UpdateAllLifecyclePhasesForTest();
   element_count = GetStyleEngine().StyleForElementCount() - start_count;
   ASSERT_EQ(0U, element_count);
 
   start_count = GetStyleEngine().StyleForElementCount();
-  GetDocument()
-      .getElementById(AtomicString("div1"))
-      ->RemoveChild(GetDocument().getElementById(AtomicString("div13")));
+  GetElementById("div1")->RemoveChild(GetElementById("div13"));
   UpdateAllLifecyclePhasesForTest();
   element_count = GetStyleEngine().StyleForElementCount() - start_count;
   ASSERT_EQ(0U, element_count);
 
   start_count = GetStyleEngine().StyleForElementCount();
-  GetDocument()
-      .getElementById(AtomicString("div1"))
-      ->RemoveChild(GetDocument().getElementById(AtomicString("div12")));
+  GetElementById("div1")->RemoveChild(GetElementById("div12"));
   UpdateAllLifecyclePhasesForTest();
   element_count = GetStyleEngine().StyleForElementCount() - start_count;
   ASSERT_EQ(1U, element_count);
@@ -4948,18 +4899,14 @@ TEST_F(AffectedByPseudoTest, AffectedByHasAfterRemoval4) {
                  {kSiblingsAffectedByHasForSiblingRelationship, false}});
 
   unsigned start_count = GetStyleEngine().StyleForElementCount();
-  GetDocument()
-      .getElementById(AtomicString("div11"))
-      ->RemoveChild(GetDocument().getElementById(AtomicString("div115")));
+  GetElementById("div11")->RemoveChild(GetElementById("div115"));
   UpdateAllLifecyclePhasesForTest();
   unsigned element_count =
       GetStyleEngine().StyleForElementCount() - start_count;
   ASSERT_EQ(0U, element_count);
 
   start_count = GetStyleEngine().StyleForElementCount();
-  GetDocument()
-      .getElementById(AtomicString("div11"))
-      ->RemoveChild(GetDocument().getElementById(AtomicString("div113")));
+  GetElementById("div11")->RemoveChild(GetElementById("div113"));
   UpdateAllLifecyclePhasesForTest();
   element_count = GetStyleEngine().StyleForElementCount() - start_count;
   ASSERT_EQ(1U, element_count);
@@ -4972,17 +4919,13 @@ TEST_F(AffectedByPseudoTest, AffectedByHasAfterRemoval4) {
                  {kSiblingsAffectedByHasForSiblingRelationship, false}});
 
   start_count = GetStyleEngine().StyleForElementCount();
-  GetDocument()
-      .getElementById(AtomicString("div11"))
-      ->RemoveChild(GetDocument().getElementById(AtomicString("div116")));
+  GetElementById("div11")->RemoveChild(GetElementById("div116"));
   UpdateAllLifecyclePhasesForTest();
   element_count = GetStyleEngine().StyleForElementCount() - start_count;
   ASSERT_EQ(0U, element_count);
 
   start_count = GetStyleEngine().StyleForElementCount();
-  GetDocument()
-      .getElementById(AtomicString("div11"))
-      ->RemoveChild(GetDocument().getElementById(AtomicString("div114")));
+  GetElementById("div11")->RemoveChild(GetElementById("div114"));
   UpdateAllLifecyclePhasesForTest();
   element_count = GetStyleEngine().StyleForElementCount() - start_count;
   ASSERT_EQ(1U, element_count);
@@ -5107,34 +5050,26 @@ TEST_F(AffectedByPseudoTest, AffectedByHasAfterRemoval5) {
        {kSiblingsAffectedByHasForSiblingDescendantRelationship, false}});
 
   unsigned start_count = GetStyleEngine().StyleForElementCount();
-  GetDocument()
-      .getElementById(AtomicString("div11"))
-      ->RemoveChild(GetDocument().getElementById(AtomicString("div111")));
+  GetElementById("div11")->RemoveChild(GetElementById("div111"));
   UpdateAllLifecyclePhasesForTest();
   unsigned element_count =
       GetStyleEngine().StyleForElementCount() - start_count;
   ASSERT_EQ(0U, element_count);
 
   start_count = GetStyleEngine().StyleForElementCount();
-  GetDocument()
-      .getElementById(AtomicString("div12"))
-      ->RemoveChild(GetDocument().getElementById(AtomicString("div122")));
+  GetElementById("div12")->RemoveChild(GetElementById("div122"));
   UpdateAllLifecyclePhasesForTest();
   element_count = GetStyleEngine().StyleForElementCount() - start_count;
   ASSERT_EQ(0U, element_count);
 
   start_count = GetStyleEngine().StyleForElementCount();
-  GetDocument()
-      .getElementById(AtomicString("div1"))
-      ->RemoveChild(GetDocument().getElementById(AtomicString("div12")));
+  GetElementById("div1")->RemoveChild(GetElementById("div12"));
   UpdateAllLifecyclePhasesForTest();
   element_count = GetStyleEngine().StyleForElementCount() - start_count;
   ASSERT_EQ(0U, element_count);
 
   start_count = GetStyleEngine().StyleForElementCount();
-  GetDocument()
-      .getElementById(AtomicString("div1"))
-      ->RemoveChild(GetDocument().getElementById(AtomicString("div13")));
+  GetElementById("div1")->RemoveChild(GetElementById("div13"));
   UpdateAllLifecyclePhasesForTest();
   element_count = GetStyleEngine().StyleForElementCount() - start_count;
   ASSERT_EQ(1U, element_count);
@@ -5196,9 +5131,7 @@ TEST_F(AffectedByPseudoTest, AffectedByHasAfterRemoval5) {
        {kSiblingsAffectedByHasForSiblingDescendantRelationship, false}});
 
   start_count = GetStyleEngine().StyleForElementCount();
-  GetDocument()
-      .getElementById(AtomicString("div1"))
-      ->RemoveChild(GetDocument().getElementById(AtomicString("div16")));
+  GetElementById("div1")->RemoveChild(GetElementById("div16"));
   UpdateAllLifecyclePhasesForTest();
   element_count = GetStyleEngine().StyleForElementCount() - start_count;
   ASSERT_EQ(1U, element_count);
@@ -5225,17 +5158,13 @@ TEST_F(AffectedByPseudoTest, AffectedByHasAfterRemoval5) {
        {kSiblingsAffectedByHasForSiblingDescendantRelationship, false}});
 
   start_count = GetStyleEngine().StyleForElementCount();
-  GetDocument()
-      .getElementById(AtomicString("div15"))
-      ->RemoveChild(GetDocument().getElementById(AtomicString("div152")));
+  GetElementById("div15")->RemoveChild(GetElementById("div152"));
   UpdateAllLifecyclePhasesForTest();
   element_count = GetStyleEngine().StyleForElementCount() - start_count;
   ASSERT_EQ(0U, element_count);
 
   start_count = GetStyleEngine().StyleForElementCount();
-  GetDocument()
-      .getElementById(AtomicString("div15"))
-      ->RemoveChild(GetDocument().getElementById(AtomicString("div151")));
+  GetElementById("div15")->RemoveChild(GetElementById("div151"));
   UpdateAllLifecyclePhasesForTest();
   element_count = GetStyleEngine().StyleForElementCount() - start_count;
   ASSERT_EQ(1U, element_count);
@@ -5267,9 +5196,7 @@ TEST_F(AffectedByPseudoTest, AffectedByHasAfterRemoval5) {
        {kSiblingsAffectedByHasForSiblingDescendantRelationship, true}});
 
   start_count = GetStyleEngine().StyleForElementCount();
-  GetDocument()
-      .getElementById(AtomicString("div14"))
-      ->RemoveChild(GetDocument().getElementById(AtomicString("div142")));
+  GetElementById("div14")->RemoveChild(GetElementById("div142"));
   UpdateAllLifecyclePhasesForTest();
   element_count = GetStyleEngine().StyleForElementCount() - start_count;
   ASSERT_EQ(0U, element_count);
@@ -5343,18 +5270,14 @@ TEST_F(AffectedByPseudoTest, AffectedByHasAfterRemoval6) {
        {kSiblingsAffectedByHasForSiblingDescendantRelationship, false}});
 
   unsigned start_count = GetStyleEngine().StyleForElementCount();
-  GetDocument()
-      .getElementById(AtomicString("div122"))
-      ->RemoveChild(GetDocument().getElementById(AtomicString("div1221")));
+  GetElementById("div122")->RemoveChild(GetElementById("div1221"));
   UpdateAllLifecyclePhasesForTest();
   unsigned element_count =
       GetStyleEngine().StyleForElementCount() - start_count;
   ASSERT_EQ(0U, element_count);
 
   start_count = GetStyleEngine().StyleForElementCount();
-  GetDocument()
-      .getElementById(AtomicString("div1"))
-      ->RemoveChild(GetDocument().getElementById(AtomicString("div12")));
+  GetElementById("div1")->RemoveChild(GetElementById("div12"));
   UpdateAllLifecyclePhasesForTest();
   element_count = GetStyleEngine().StyleForElementCount() - start_count;
   ASSERT_EQ(1U, element_count);

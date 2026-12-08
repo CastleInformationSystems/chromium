@@ -15,11 +15,14 @@
 #include "components/variations/active_field_trials.h"
 #include "components/variations/client_filterable_state.h"
 #include "components/variations/entropy_provider.h"
-#include "components/variations/field_trial_config/fieldtrial_testing_config.h"
 #include "components/variations/proto/variations_seed.pb.h"
 #include "components/variations/seed_reader_writer.h"
 #include "components/variations/synthetic_trial_registry.h"
 #include "components/variations/variations_associated_data.h"
+
+namespace base {
+class FilePath;
+}  // namespace base
 
 class PrefService;
 
@@ -28,8 +31,8 @@ namespace variations {
 struct ClientFilterableState;
 
 // Packages signed variations seed data into a tuple for use with
-// WriteSeedData(). This allows for encapsulated seed information to be created
-// below for generic test seeds as well as seeds which cause crashes.
+// WriteSignedSeedData(). This allows for encapsulated seed information to be
+// created below for generic test seeds as well as seeds which cause crashes.
 //
 // Note: To manually get the raw data, you can use the following command:
 // echo -n base64_compressed_data | base64 -d | hexdump -e '8 1 ", 0x%x"'
@@ -77,9 +80,6 @@ extern const SignedSeedPrefKeys kSafeSeedPrefKeys;
 // The pref keys used to store regular signed variations seed data.
 extern const SignedSeedPrefKeys kRegularSeedPrefKeys;
 
-// Mock field trial testing config.
-extern const FieldTrialTestingConfig kTestingConfig;
-
 // Disables the use of the field trial testing config to exercise
 // VariationsFieldTrialCreator::CreateTrialsFromSeed().
 void DisableTestingConfig();
@@ -117,9 +117,13 @@ scoped_refptr<base::FieldTrial> CreateTrialAndAssociateId(
 void SimulateCrash(PrefService* local_state);
 
 // Writes |seed_info| into |local_state| using the given seed |pref_keys|.
-void WriteSeedData(PrefService* local_state,
-                   const SignedSeedData& seed_data,
-                   const SignedSeedPrefKeys& pref_keys);
+void WriteSignedSeedData(PrefService* local_state,
+                         const SignedSeedData& seed_data,
+                         const SignedSeedPrefKeys& pref_keys);
+
+// Writes the seed to both Local State and a seed file.
+void WriteSeedData(const base::FilePath& user_data_dir,
+                   const VariationsSeed& seed);
 
 // Returns true if all of the study_names listed in |seed_data| exist in the
 // (global) field trial list.
@@ -175,7 +179,7 @@ bool ContainsTrialAndGroupName(
     std::string_view group_name);
 
 // Sets up the seed file experiment where `group_name` is the active group.
-void SetUpSeedFileTrial(std::string group_name);
+void SetUpSeedFileTrial(std::string_view group_name);
 
 // Returns true if there are no adjacent elements (a, b) when iterating over
 // `container` such that a >= b.

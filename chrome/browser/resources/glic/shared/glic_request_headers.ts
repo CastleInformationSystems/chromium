@@ -5,21 +5,24 @@
 // <if expr="not enable_extensions_core">
 import {OnBeforeSendHeadersParams} from '/shared/guest_view/request_throttlers.js';
 // </if>
-import type {Header} from '/shared/guest_view/request_throttlers.js';
 import type {ChromeEvent} from '/tools/typescript/definitions/chrome_event.js';
 
-import {isFullWebView} from './web_view_type.js';
-import type {WebViewType} from './web_view_type.js';
+import {isFullWebView} from '../shared/web_view_type.js';
+import type {WebViewType} from '../shared/web_view_type.js';
 
 // Attaches the X-Glic headers to all main-frame requests.
 // X-Glic: 1
 // X-Glic-Chrome-Channel: stable
 // X-Glic-Chrome-Version: 137.0.1234.0
+// X-Glic-Onboarding-Completed: true
+// X-Glic-Onboarding-Arm: 2
 export class GlicRequestHeaderInjector {
   private onDestroy: () => void = () => {};
   constructor(
       webview: WebViewType, private chromeVersion: string,
-      private chromeChannel: string, requestTypes: string) {
+      private chromeChannel: string, private glicSsr: boolean,
+      private onboardingCompleted: boolean, private onboardingArm: string,
+      requestTypes: string) {
     if (requestTypes === '') {
       return;
     }
@@ -61,8 +64,8 @@ export class GlicRequestHeaderInjector {
             return {requestHeaders};
           };
 
-  private headers(): Header[] {
-    return [
+  private headers() {
+    const headers = [
       {
         name: 'X-Glic',
         value: '1',
@@ -76,6 +79,19 @@ export class GlicRequestHeaderInjector {
         value: this.chromeChannel,
       },
     ];
+    if (this.glicSsr) {
+      headers.push({
+        name: 'X-Glic-Onboarding-Completed',
+        value: this.onboardingCompleted ? 'true' : 'false',
+      });
+      if (this.onboardingArm) {
+        headers.push({
+          name: 'X-Glic-Onboarding-Arm',
+          value: this.onboardingArm,
+        });
+      }
+    }
+    return headers;
   }
 }
 

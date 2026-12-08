@@ -26,9 +26,6 @@ import org.chromium.chrome.browser.ui.signin.R;
 import org.chromium.chrome.browser.ui.signin.SigninAndHistorySyncActivityLauncher;
 import org.chromium.chrome.browser.ui.signin.SigninSurveyController;
 import org.chromium.components.browser_ui.styles.SemanticColorUtils;
-import org.chromium.components.signin.SigninFeatureMap;
-import org.chromium.components.signin.base.CoreAccountInfo;
-import org.chromium.components.signin.identitymanager.ConsentLevel;
 import org.chromium.components.signin.identitymanager.IdentityManager;
 import org.chromium.components.signin.metrics.SigninAccessPoint;
 import org.chromium.components.sync.SyncService;
@@ -82,16 +79,8 @@ public class BookmarkSigninPromoDelegate extends SigninPromoDelegate {
 
     @Override
     String getTitle() {
-        @SigninFeatureMap.SeamlessSigninStringType
-        int seamlessSigninStringType = SigninFeatureMap.getInstance().getSeamlessSigninStringType();
         switch (mPromoState) {
             case PromoState.SIGNIN:
-                if (seamlessSigninStringType
-                                == SigninFeatureMap.SeamlessSigninStringType.NON_SEAMLESS
-                        || seamlessSigninStringType
-                                == SigninFeatureMap.SeamlessSigninStringType.SIGNIN_BUTTON) {
-                    return mContext.getString(R.string.signin_promo_title_bookmarks);
-                }
                 return mContext.getString(R.string.signin_account_picker_bottom_sheet_title);
             case PromoState.ACCOUNT_SETTINGS:
                 return mContext.getString(R.string.sync_promo_title_bookmarks);
@@ -103,39 +92,12 @@ public class BookmarkSigninPromoDelegate extends SigninPromoDelegate {
 
     @Override
     String getDescription(@Nullable String accountEmail) {
-        @SigninFeatureMap.SeamlessSigninPromoType
-        int seamlessSigninPromoType = SigninFeatureMap.getInstance().getSeamlessSigninPromoType();
-        @SigninFeatureMap.SeamlessSigninStringType
-        int seamlessSigninStringType = SigninFeatureMap.getInstance().getSeamlessSigninStringType();
         switch (mPromoState) {
             case PromoState.SIGNIN:
                 if (accountEmail == null) {
                     return mContext.getString(R.string.signin_promo_description_bookmarks);
                 }
-                if (seamlessSigninStringType
-                        == SigninFeatureMap.SeamlessSigninStringType.CONTINUE_BUTTON) {
-                    if (seamlessSigninPromoType
-                            == SigninFeatureMap.SeamlessSigninPromoType.TWO_BUTTONS) {
-                        return mContext.getString(
-                                R.string.signin_promo_description_bookmarks_group1, accountEmail);
-                    } else if (seamlessSigninPromoType
-                            == SigninFeatureMap.SeamlessSigninPromoType.COMPACT) {
-                        return mContext.getString(
-                                R.string.signin_promo_description_bookmarks_group2);
-                    }
-                } else if (seamlessSigninStringType
-                        == SigninFeatureMap.SeamlessSigninStringType.SIGNIN_BUTTON) {
-                    if (seamlessSigninPromoType
-                            == SigninFeatureMap.SeamlessSigninPromoType.TWO_BUTTONS) {
-                        return mContext.getString(
-                                R.string.signin_promo_description_bookmarks_group3, accountEmail);
-                    } else if (seamlessSigninPromoType
-                            == SigninFeatureMap.SeamlessSigninPromoType.COMPACT) {
-                        return mContext.getString(
-                                R.string.signin_promo_description_bookmarks_group4);
-                    }
-                }
-                return mContext.getString(R.string.signin_promo_description_bookmarks);
+                return mContext.getString(R.string.signin_promo_description_bookmarks_with_account);
             case PromoState.ACCOUNT_SETTINGS:
                 return mContext.getString(R.string.account_settings_promo_description_bookmarks);
             case PromoState.NONE:
@@ -168,24 +130,11 @@ public class BookmarkSigninPromoDelegate extends SigninPromoDelegate {
     }
 
     @Override
-    boolean refreshPromoState(@Nullable CoreAccountInfo visibleAccount) {
+    boolean refreshPromoState(@Nullable DisplayableProfileData visibleAccount) {
         @PromoState int newState = computePromoState();
         boolean wasStateChanged = mPromoState != newState;
         mPromoState = newState;
         return wasStateChanged;
-    }
-
-    @Override
-    boolean shouldHideSecondaryButton() {
-        switch (mPromoState) {
-            case PromoState.SIGNIN:
-                return false;
-            case PromoState.ACCOUNT_SETTINGS:
-                return true;
-            case PromoState.NONE:
-            default:
-                throw new IllegalStateException("Forbidden promo type: " + mPromoState);
-        }
     }
 
     @Override
@@ -212,7 +161,7 @@ public class BookmarkSigninPromoDelegate extends SigninPromoDelegate {
     }
 
     @Override
-    void onPrimaryButtonClicked(@Nullable CoreAccountInfo visibleAccount) {
+    void onPrimaryButtonClicked(@Nullable DisplayableProfileData visibleAccount) {
         switch (mPromoState) {
             case PromoState.SIGNIN:
                 super.onPrimaryButtonClicked(visibleAccount);
@@ -240,7 +189,7 @@ public class BookmarkSigninPromoDelegate extends SigninPromoDelegate {
 
     @Override
     boolean shouldOverridePrimaryButtonClick() {
-        return !isSeamlessSigninAllowed() || mPromoState != PromoState.SIGNIN;
+        return mPromoState != PromoState.SIGNIN;
     }
 
     @Override
@@ -257,7 +206,7 @@ public class BookmarkSigninPromoDelegate extends SigninPromoDelegate {
         IdentityManager identityManager =
                 IdentityServicesProvider.get().getIdentityManager(mProfile);
         assumeNonNull(identityManager);
-        if (identityManager.hasPrimaryAccount(ConsentLevel.SIGNIN)) {
+        if (identityManager.hasPrimaryAccount()) {
             return PromoState.ACCOUNT_SETTINGS;
         }
 

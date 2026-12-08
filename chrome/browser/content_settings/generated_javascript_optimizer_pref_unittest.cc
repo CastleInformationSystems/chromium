@@ -114,7 +114,7 @@ void EnableFeature(base::test::ScopedFeatureList* feature_list) {
   feature_list
       ->InitWithFeatures(/*enabled_features=*/
                          {content_settings::features::
-                              kBlockV8OptimizerOnUnfamiliarSitesSetting,
+                              kBlockV8OptimizerOnUnfamiliarSites,
                           ::features::kProcessSelectionDeferringConditions},
                          /*disabled_features=*/{});
 }
@@ -156,7 +156,7 @@ TEST_F(GeneratedJavascriptOptimizerPrefTest, GetPrefObject_FeatureDisabled) {
                       true);
 
   std::vector<base::test::FeatureRef> test_cases = {
-      content_settings::features::kBlockV8OptimizerOnUnfamiliarSitesSetting,
+      content_settings::features::kBlockV8OptimizerOnUnfamiliarSites,
       ::features::kProcessSelectionDeferringConditions};
   for (const base::test::FeatureRef& feature : test_cases) {
     base::test::ScopedFeatureList scoped_feature_list;
@@ -309,6 +309,9 @@ TEST_F(GeneratedJavascriptOptimizerPrefTest, SetPref_OutOfRange) {
 
 TEST_F(GeneratedJavascriptOptimizerPrefTest,
        OnSettingsBundleChanged_PrefChangedExternally) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  EnableFeature(&scoped_feature_list);
+
   // Verify initial preference state.
   EXPECT_EQ(static_cast<int>(JavascriptOptimizerSetting::kAllowed),
             GetGeneratedPrefValue(profile()));
@@ -346,6 +349,34 @@ TEST_F(GeneratedJavascriptOptimizerPrefTest,
             GetGeneratedPrefValue(profile()));
   EXPECT_EQ(safe_browsing::GetSecurityBundleSetting(*prefs()),
             safe_browsing::SecuritySettingsBundleSetting::STANDARD);
+}
+
+// TODO(crbug.com/570186404): Remove once kBlockV8OptimizerOnUnfamiliarSites is
+// removed.
+TEST_F(GeneratedJavascriptOptimizerPrefTest,
+       OnSettingsBundleChanged_SettingFlagDisabled) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndDisableFeature(
+      content_settings::features::kBlockV8OptimizerOnUnfamiliarSites);
+
+  GeneratedJavascriptOptimizerPref pref(profile());
+  TestObserver observer;
+  pref.AddObserver(&observer);
+
+  // Set bundled settings state to ENHANCED programmatically.
+  prefs()->SetDefaultPrefValue(
+      prefs::kSecuritySettingsBundle,
+      base::Value(static_cast<int>(
+          safe_browsing::SecuritySettingsBundleSetting::ENHANCED)));
+
+  // Selecting the enhanced bundle still persists the boolean
+  // kJavascriptOptimizerBlockedForUnfamiliarSites pref, but because blocking on
+  // unfamiliar sites is unavailable, the setting should read back as kAllowed.
+  observer.WaitForGeneratedPrefChange();
+  EXPECT_TRUE(prefs()->GetBoolean(
+      prefs::kJavascriptOptimizerBlockedForUnfamiliarSites));
+  EXPECT_EQ(static_cast<int>(JavascriptOptimizerSetting::kAllowed),
+            GetGeneratedPrefValue(profile()));
 }
 
 }  // namespace content_settings

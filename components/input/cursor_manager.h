@@ -8,10 +8,12 @@
 #include <map>
 #include <vector>
 
+#include "base/component_export.h"
 #include "base/functional/callback_helpers.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
-#include "base/component_export.h"
+#include "base/scoped_multi_source_observation.h"
+#include "components/input/render_widget_host_view_input_observer.h"
 #include "ui/base/cursor/cursor.h"
 #include "ui/base/cursor/mojom/cursor_type.mojom-shared.h"
 
@@ -24,10 +26,15 @@ class RenderWidgetHostViewInput;
 // calls back to its DisplayCursor method when the cursor needs to change,
 // either because the mouse moved over a different view or because a cursor
 // update was received for the current view.
-class COMPONENT_EXPORT(INPUT) CursorManager {
+class COMPONENT_EXPORT(INPUT) CursorManager
+    : public RenderWidgetHostViewInputObserver {
  public:
   explicit CursorManager(RenderWidgetHostViewInput* root);
-  ~CursorManager();
+  ~CursorManager() override;
+
+  // RenderWidgetHostViewInputObserver:
+  void OnRenderWidgetHostViewInputDestroyed(
+      RenderWidgetHostViewInput* view) override;
 
   // Called for any RenderWidgetHostView that received an UpdateCursor message
   // from its renderer process.
@@ -36,9 +43,16 @@ class COMPONENT_EXPORT(INPUT) CursorManager {
   // Called when the mouse moves over a different RenderWidgetHostView.
   void UpdateViewUnderCursor(RenderWidgetHostViewInput*);
 
+  // Overrides the view under the cursor while the pointer is over a surface
+  // that dispatches mouse events outside RenderWidgetHostInputEventRouter
+  // (such as an UnboundedSurfaceWindow). Passing nullptr clears the override
+  // and falls back to the view last set by UpdateViewUnderCursor.
+  void SetViewUnderCursorOverride(RenderWidgetHostViewInput*);
+
   // Notification of a RenderWidgetHostView being destroyed, so that its
-  // cursor map entry can be removed if it has one. If it is the current
-  // view_under_cursor_, then the root_view_'s cursor will be displayed.
+  // cursor map entry can be removed if it has one. Clears
+  // `view_under_cursor_override_` if it matches, and falls back to
+  // `root_view_` if `view_under_cursor_` is destroyed.
   void ViewBeingDestroyed(RenderWidgetHostViewInput*);
 
   // Called by any RenderWidgetHostView before updating the tooltip text to
@@ -63,16 +77,26 @@ class COMPONENT_EXPORT(INPUT) CursorManager {
  private:
   bool IsCursorAllowed(const ui::Cursor&) const;
   void DisallowCustomCursorScopeExpired(int max_dimension_dips);
+  RenderWidgetHostViewInput* EffectiveViewUnderCursor() const;
   void UpdateCursor();
+
+  void AddObservation(RenderWidgetHostViewInput* view);
+  void RemoveObservation(RenderWidgetHostViewInput* view);
 
   // Stores the last received cursor from each RenderWidgetHostView.
   std::map<RenderWidgetHostViewInput*, ui::Cursor> cursor_map_;
 
+  base::ScopedMultiSourceObservation<RenderWidgetHostViewInput,
+                                     RenderWidgetHostViewInputObserver>
+      observations_{this};
+
   // The view currently underneath the cursor, which corresponds to the cursor
-  // currently displayed.
-  // TODO(crbug.com/324115585): Fix FlakyDanglingUntriaged.
-  raw_ptr<RenderWidgetHostViewInput, FlakyDanglingUntriaged>
-      view_under_cursor_;
+  // currently displayed unless overridden by `view_under_cursor_override_`.
+  raw_ptr<RenderWidgetHostViewInput> view_under_cursor_;
+
+  // Optional override set while the pointer is over a surface that routes
+  // mouse events outside RenderWidgetHostInputEventRouter.
+  raw_ptr<RenderWidgetHostViewInput> view_under_cursor_override_ = nullptr;
 
   // The root view is the target for DisplayCursor calls whenever the active
   // cursor needs to change.

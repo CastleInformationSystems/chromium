@@ -5,6 +5,9 @@
 #ifndef COMPONENTS_AUTOFILL_CORE_BROWSER_DATA_MODEL_PAYMENTS_PAYMENTS_METADATA_H_
 #define COMPONENTS_AUTOFILL_CORE_BROWSER_DATA_MODEL_PAYMENTS_PAYMENTS_METADATA_H_
 
+#include <stddef.h>
+
+#include <ostream>
 #include <string>
 
 #include "base/time/time.h"
@@ -31,7 +34,7 @@ struct PaymentsMetadata {
   std::string id;
 
   // The number of times the model has been used.
-  size_t use_count;
+  size_t use_count = 0;
 
   // The last time the model was used.
   base::Time use_date;

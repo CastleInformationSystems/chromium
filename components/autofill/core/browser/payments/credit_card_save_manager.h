@@ -13,23 +13,32 @@
 
 #include "base/gtest_prod_util.h"
 #include "base/memory/raw_ptr.h"
+#include "base/memory/raw_ref.h"
+#include "base/memory/weak_ptr.h"
+#include "base/time/time.h"
+#include "base/values.h"
 #include "build/build_config.h"
+#include "components/autofill/core/browser/data_model/addresses/autofill_profile.h"
 #include "components/autofill/core/browser/data_model/payments/credit_card.h"
 #include "components/autofill/core/browser/form_import/form_data_importer.h"
 #include "components/autofill/core/browser/form_import/payments/payments_form_data_importer.h"
 #include "components/autofill/core/browser/form_structure.h"
-#include "components/autofill/core/browser/metrics/autofill_metrics.h"
 #include "components/autofill/core/browser/metrics/payments/credit_card_save_metrics.h"
 #include "components/autofill/core/browser/payments/legal_message_line.h"
 #include "components/autofill/core/browser/payments/payments_autofill_client.h"
 #include "components/autofill/core/browser/payments/payments_request_details.h"
+#include "components/autofill/core/browser/strike_databases/payments/cardholder_name_fix_flow_strike_database.h"
 #include "components/autofill/core/browser/strike_databases/payments/credit_card_save_strike_database.h"
 #include "components/autofill/core/browser/strike_databases/payments/cvc_storage_strike_database.h"
+#include "components/strike_database/strike_database.h"
+#include "services/metrics/public/cpp/ukm_source_id.h"
 #include "url/origin.h"
 
 class SaveCardOfferObserver;
 
 namespace autofill {
+
+using SaveCardPromptOffer = autofill_metrics::SaveCardPromptOffer;
 
 class AutofillClient;
 
@@ -155,6 +164,11 @@ class CreditCardSaveManager {
   // Begins the process to offer server CVC save to the user.
   virtual void AttemptToOfferCvcUploadSave(const CreditCard& card);
 
+  // Begins the process to offer updating the cardholder name of an existing
+  // server card. `card` is the masked server card matched from the submitted
+  // form, with the cardholder name and CVC that the user entered.
+  virtual bool AttemptToOfferCardholderNameUpdate(const CreditCard& card);
+
   // Returns true if all the conditions for enabling the upload of credit card
   // are satisfied.
   virtual bool IsCreditCardUploadEnabled();
@@ -209,6 +223,9 @@ class CreditCardSaveManager {
   // Returns the CvcStorageStrikeDatabase for `client_`.
   CvcStorageStrikeDatabase* GetCvcStorageStrikeDatabase();
 
+  // Returns the CardholderNameFixFlowStrikeDatabase for `client_`.
+  CardholderNameFixFlowStrikeDatabase* GetCardholderNameFixFlowStrikeDatabase();
+
   // Query the CvcStorageStrikeDatabase to check if the offer-to-save prompt for
   // this CVC should be blocked.
   bool DetermineAndLogCvcSaveStrikeDatabaseBlockDecision();
@@ -224,6 +241,15 @@ class CreditCardSaveManager {
       const std::u16string& context_token,
       std::unique_ptr<base::DictValue> legal_message,
       std::vector<std::pair<int, int>> supported_card_bin_ranges);
+
+  // Called when the GetDetailsForUpdateCard preflight request for `card`
+  // completes. On success, stores `card` and `context_token` for the UpdateCard
+  // request and shows the cardholder name update offer prompt for `card`. On
+  // failure, ends the flow without showing any UI.
+  void OnDidGetDetailsForUpdateCard(
+      const CreditCard& card,
+      payments::PaymentsAutofillClient::PaymentsRpcResult result,
+      const std::string& context_token);
 
   // Logs the number of strikes that a card had when save succeeded.
   void LogStrikesPresentWhenCardSaved(bool is_local, const int num_strikes);
@@ -293,6 +319,27 @@ class CreditCardSaveManager {
       const payments::PaymentsAutofillClient::UserProvidedCardDetails&
           user_provided_card_details);
 
+  // Called once the user makes a decision with respect to the cardholder name
+  // update offer prompt for `card`.
+  void OnUserDidDecideOnCardholderNameUpdate(
+      const CreditCard& card,
+      payments::PaymentsAutofillClient::SaveCardOfferUserDecision user_decision,
+      const payments::PaymentsAutofillClient::UserProvidedCardDetails&
+          user_provided_card_details);
+
+  // Called when the risk data for the UpdateCard request is received.
+  void OnDidGetUpdateCardRiskData(const std::string& risk_data);
+
+  // Finalizes the update request and calls
+  // MultipleRequestPaymentsNetworkInterface::UpdateCard().
+  void SendUpdateCardRequest();
+
+  // Called when the UpdateCard request for the card with `instrument_id`
+  // completes.
+  void OnDidUpdateCard(
+      int64_t instrument_id,
+      payments::PaymentsAutofillClient::PaymentsRpcResult result);
+
 #if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_IOS)
   // Upload the card details with the user provided cardholder_name.
   // Only relevant for mobile as fix flow is two steps on mobile compared to
@@ -361,6 +408,12 @@ class CreditCardSaveManager {
   // storage is enabled and the client supports saving CVC.
   bool IsCvcSaveFlowAllowed() const;
 
+  // Returns true if upload save's legal message lines contain the word
+  // "personalization" at any point. This is a temporary, best-effort metric for
+  // feature launch verification.
+  // TODO(crbug.com/542654292): Clean up once the project launches.
+  bool DoLegalMessageLinesMentionPersonalization() const;
+
   PaymentsDataManager& payments_data_manager();
   const PaymentsDataManager& payments_data_manager() const;
 
@@ -370,21 +423,30 @@ class CreditCardSaveManager {
 
   const raw_ref<AutofillClient> client_;
 
-  // The credit card to be saved if local credit card or local or server CVC
-  // save is accepted.
+  // The credit card to be saved or updated if local credit card, local or
+  // server CVC save, or server cardholder name update is accepted.
   CreditCard card_save_candidate_;
 
   // Collected information about a pending upload request.
   payments::UploadCardRequestDetails upload_request_;
+
+  // Collected information about a pending card update request.
+  payments::UpdateCardRequestDetails update_card_request_details_;
 
   // A bitmask of |AutofillMetrics::CardUploadDecisionMetric| representing the
   // decisions made when determining if credit card upload save should be
   // offered.
   int upload_decision_metrics_ = 0;
 
-  // |true| if the offer-to-save bubble/infobar should pop-up, |false| if not.
+  // `true` if the offer-to-save bubble/infobar should pop-up, `false` if not.
   // Will be std::nullopt until data has been retrieved from the StrikeSystem.
+  // Applies to both card and CVC-only save.
   std::optional<bool> show_save_prompt_;
+
+  // std::nullopt until data is retrieved from the StrikeSystem, at which point
+  // it will be populated with the eventual metric to be logged for a card save,
+  // whether that is `kShown` or a specific `kNotShown[ForReason]` value.
+  std::optional<SaveCardPromptOffer> save_card_prompt_offer_decision_;
 
   // |true| if the card being offered for upload is already a local card on the
   // device; |false| otherwise.
@@ -392,6 +454,10 @@ class CreditCardSaveManager {
 
   // |true| if the user has opted to upload save their credit card to Google.
   bool user_did_accept_upload_prompt_ = false;
+
+  // `true` if the user has accepted the cardholder name update offer prompt.
+  // Reset back to false when the UpdateCard request is sent.
+  bool user_did_accept_cardholder_name_update_ = false;
 
   // |should_request_expiration_date_from_user_| is |true| if the upload save
   // dialog should request expiration date from the user.
@@ -421,6 +487,9 @@ class CreditCardSaveManager {
   std::optional<CreditCardSaveStrikeDatabase> credit_card_save_strike_database_;
 
   std::optional<CvcStorageStrikeDatabase> cvc_storage_strike_database_;
+
+  std::optional<CardholderNameFixFlowStrikeDatabase>
+      cardholder_name_fix_flow_strike_database_;
 
   // Profiles that are only preliminarily imported. Those profiles are used
   // during a card import to determine the name and country for storing a new

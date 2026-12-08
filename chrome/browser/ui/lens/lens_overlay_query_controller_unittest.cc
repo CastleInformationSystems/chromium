@@ -12,11 +12,13 @@
 #include "base/memory/weak_ptr.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/string_view_util.h"
+#include "base/test/metrics/histogram_tester.h"
 #include "base/test/protobuf_matchers.h"
 #include "base/test/run_until.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/test/task_environment.h"
 #include "base/test/test_future.h"
+#include "build/build_config.h"
 #include "chrome/browser/autocomplete/aim_eligibility_service_factory.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/lens/core/mojom/overlay_object.mojom.h"
@@ -26,12 +28,15 @@
 #include "chrome/browser/signin/identity_manager_factory.h"
 #include "chrome/browser/ui/lens/lens_overlay_gen204_controller.h"
 #include "chrome/browser/ui/lens/test_lens_overlay_query_controller.h"
+#include "chrome/browser/ui/omnibox/omnibox_next_features.h"
 #include "chrome/test/base/testing_profile.h"
 #include "components/base32/base32.h"
 #include "components/endpoint_fetcher/endpoint_fetcher.h"
 #include "components/lens/lens_features.h"
+#include "components/lens/lens_overlay_metrics.h"
 #include "components/lens/lens_overlay_mime_type.h"
 #include "components/lens/lens_overlay_permission_utils.h"
+#include "components/lens/lens_request_construction.h"
 #include "components/omnibox/browser/mock_aim_eligibility_service.h"
 #include "components/prefs/pref_service.h"
 #include "components/signin/public/identity_manager/identity_test_environment.h"
@@ -61,6 +66,10 @@
 #include "third_party/zstd/src/lib/zstd.h"
 #include "ui/gfx/codec/jpeg_codec.h"
 #include "url/gurl.h"
+
+#if BUILDFLAG(IS_CHROMEOS)
+#include "chromeos/ash/components/network/network_handler_test_helper.h"
+#endif
 
 namespace {
 
@@ -461,6 +470,9 @@ class LensOverlayQueryControllerTest : public testing::Test {
  protected:
   base::test::ScopedFeatureList feature_list_;
   std::unique_ptr<content::BrowserTaskEnvironment> task_environment_;
+#if BUILDFLAG(IS_CHROMEOS)
+  ash::NetworkHandlerTestHelper network_handler_test_helper_;
+#endif
   std::unique_ptr<TestingProfile> profile_;
   std::unique_ptr<lens::FakeLensOverlayGen204Controller> gen204_controller_;
   std::unique_ptr<FakeVariationsClient> fake_variations_client_;
@@ -489,10 +501,6 @@ class LensOverlayQueryControllerTest : public testing::Test {
     PrefService* prefs = profile_->GetPrefs();
     prefs->SetBoolean(lens::prefs::kLensSharingPageScreenshotEnabled, true);
     prefs->SetBoolean(lens::prefs::kLensSharingPageContentEnabled, true);
-    auto* aim_eligibility_service = static_cast<MockAimEligibilityService*>(
-        AimEligibilityServiceFactory::GetForProfile(profile()));
-    EXPECT_CALL(*aim_eligibility_service, IsAimEligible())
-        .WillRepeatedly(testing::Return(true));
     feature_list_.InitWithFeaturesAndParameters(
         {kDefaultLensOverlayContextualSearchboxParams}, {});
     testing::Test::SetUp();
@@ -519,7 +527,7 @@ TEST_F(LensOverlayQueryControllerTest, FetchInitialQuery_ReturnsResponse) {
 
   SkBitmap bitmap = CreateNonEmptyBitmap(100, 100);
   query_controller.StartQueryFlow(
-      bitmap, GURL(kTestPageUrl),
+      bitmap, bitmap, GURL(kTestPageUrl),
       std::make_optional<std::string>(kTestPageTitle),
       std::vector<lens::mojom::CenterRotatedBoxPtr>(),
       /*underlying_page_contents=*/{},
@@ -535,6 +543,10 @@ TEST_F(LensOverlayQueryControllerTest, FetchInitialQuery_ReturnsResponse) {
   auto sent_object_request = query_controller.sent_full_image_objects_request();
   ASSERT_EQ(sent_object_request.request_context().request_id().sequence_id(),
             1);
+  ASSERT_TRUE(
+      sent_object_request.request_context().request_id().has_chrome_tab_data());
+  ASSERT_TRUE(
+      sent_object_request.request_context().request_id().is_implicit_upload());
   ASSERT_EQ(sent_object_request.image_data().image_metadata().width(), 100);
   ASSERT_EQ(sent_object_request.image_data().image_metadata().height(), 100);
   ASSERT_EQ(sent_object_request.request_context()
@@ -589,7 +601,7 @@ TEST_F(LensOverlayQueryControllerTest,
 
   SkBitmap bitmap = CreateNonEmptyBitmap(100, 100);
   query_controller.StartQueryFlow(
-      bitmap, GURL(kTestPageUrl),
+      bitmap, bitmap, GURL(kTestPageUrl),
       std::make_optional<std::string>(kTestPageTitle),
       std::vector<lens::mojom::CenterRotatedBoxPtr>(),
       /*underlying_page_contents=*/{},
@@ -669,7 +681,7 @@ TEST_F(LensOverlayQueryControllerTest,
 
   SkBitmap bitmap = CreateNonEmptyBitmap(100, 100);
   query_controller.StartQueryFlow(
-      bitmap, GURL(kTestPageUrl),
+      bitmap, bitmap, GURL(kTestPageUrl),
       std::make_optional<std::string>(kTestPageTitle),
       std::vector<lens::mojom::CenterRotatedBoxPtr>(),
       /*underlying_page_contents=*/{},
@@ -745,7 +757,7 @@ TEST_F(LensOverlayQueryControllerTest,
   SkBitmap bitmap = CreateNonEmptyBitmap(100, 100);
   std::map<std::string, std::string> additional_search_query_params;
   query_controller.StartQueryFlow(
-      bitmap, GURL(kTestPageUrl),
+      bitmap, bitmap, GURL(kTestPageUrl),
       std::make_optional<std::string>(kTestPageTitle),
       std::vector<lens::mojom::CenterRotatedBoxPtr>(),
       /*underlying_page_contents=*/{},
@@ -824,7 +836,7 @@ TEST_F(LensOverlayQueryControllerTest,
 
   SkBitmap bitmap = CreateNonEmptyBitmap(100, 100);
   query_controller.StartQueryFlow(
-      bitmap, GURL(kTestPageUrl),
+      bitmap, bitmap, GURL(kTestPageUrl),
       std::make_optional<std::string>(kTestPageTitle),
       std::vector<lens::mojom::CenterRotatedBoxPtr>(),
       /*underlying_page_contents=*/{},
@@ -882,7 +894,7 @@ TEST_F(LensOverlayQueryControllerTest,
   SkBitmap bitmap = CreateNonEmptyBitmap(100, 100);
   std::map<std::string, std::string> additional_search_query_params;
   query_controller.StartQueryFlow(
-      bitmap, GURL(kTestPageUrl),
+      bitmap, bitmap, GURL(kTestPageUrl),
       std::make_optional<std::string>(kTestPageTitle),
       std::vector<lens::mojom::CenterRotatedBoxPtr>(),
       /*underlying_page_contents=*/{},
@@ -947,7 +959,7 @@ TEST_F(LensOverlayQueryControllerTest,
   SkBitmap bitmap = CreateNonEmptyBitmap(100, 100);
   std::map<std::string, std::string> additional_search_query_params;
   query_controller.StartQueryFlow(
-      bitmap, GURL(kTestPageUrl),
+      bitmap, bitmap, GURL(kTestPageUrl),
       std::make_optional<std::string>(kTestPageTitle),
       std::vector<lens::mojom::CenterRotatedBoxPtr>(),
       /*underlying_page_contents=*/{},
@@ -1092,7 +1104,7 @@ TEST_F(LensOverlayQueryControllerTest,
   std::map<std::string, std::string> additional_search_query_params;
   query_controller.set_disable_next_objects_response(true);
   query_controller.StartQueryFlow(
-      bitmap, GURL(kTestPageUrl),
+      bitmap, bitmap, GURL(kTestPageUrl),
       std::make_optional<std::string>(kTestPageTitle),
       std::vector<lens::mojom::CenterRotatedBoxPtr>(),
       /*underlying_page_contents=*/{},
@@ -1161,7 +1173,7 @@ TEST_F(LensOverlayQueryControllerTest,
   SkBitmap viewport_bitmap = CreateNonEmptyBitmap(1000, 1000);
   std::map<std::string, std::string> additional_search_query_params;
   query_controller.StartQueryFlow(
-      viewport_bitmap, GURL(kTestPageUrl),
+      viewport_bitmap, viewport_bitmap, GURL(kTestPageUrl),
       std::make_optional<std::string>(kTestPageTitle),
       std::vector<lens::mojom::CenterRotatedBoxPtr>(),
       /*underlying_page_contents=*/{},
@@ -1300,7 +1312,7 @@ TEST_F(LensOverlayQueryControllerTest,
   SkBitmap bitmap = CreateNonEmptyBitmap(100, 100);
   std::map<std::string, std::string> additional_search_query_params;
   query_controller.StartQueryFlow(
-      bitmap, GURL(kTestPageUrl),
+      bitmap, bitmap, GURL(kTestPageUrl),
       std::make_optional<std::string>(kTestPageTitle),
       std::vector<lens::mojom::CenterRotatedBoxPtr>(),
       /*underlying_page_contents=*/{},
@@ -1422,7 +1434,7 @@ TEST_F(LensOverlayQueryControllerTest,
   SkBitmap bitmap = CreateNonEmptyBitmap(100, 100);
   std::map<std::string, std::string> additional_search_query_params;
   query_controller.StartQueryFlow(
-      bitmap, GURL(kTestPageUrl),
+      bitmap, bitmap, GURL(kTestPageUrl),
       std::make_optional<std::string>(kTestPageTitle),
       std::vector<lens::mojom::CenterRotatedBoxPtr>(),
       /*underlying_page_contents=*/{},
@@ -1507,7 +1519,7 @@ TEST_F(LensOverlayQueryControllerTest,
   SkBitmap bitmap = CreateNonEmptyBitmap(100, 100);
   std::map<std::string, std::string> additional_search_query_params;
   query_controller.StartQueryFlow(
-      bitmap, GURL(kTestPageUrl),
+      bitmap, bitmap, GURL(kTestPageUrl),
       std::make_optional<std::string>(kTestPageTitle),
       std::vector<lens::mojom::CenterRotatedBoxPtr>(), kFakePdfPageContents,
       lens::MimeType::kPdf, /*pdf_current_page=*/std::nullopt, 0,
@@ -1661,7 +1673,7 @@ TEST_F(LensOverlayQueryControllerTest,
   SkBitmap bitmap = CreateNonEmptyBitmap(100, 100);
   std::map<std::string, std::string> additional_search_query_params;
   query_controller.StartQueryFlow(
-      bitmap, GURL(kTestPageUrl),
+      bitmap, bitmap, GURL(kTestPageUrl),
       std::make_optional<std::string>(kTestPageTitle),
       std::vector<lens::mojom::CenterRotatedBoxPtr>(), kFakeApcPageContents,
       lens::MimeType::kAnnotatedPageContent, /*pdf_current_page=*/std::nullopt,
@@ -1814,7 +1826,7 @@ TEST_F(LensOverlayQueryControllerTest,
   SkBitmap bitmap = CreateNonEmptyBitmap(100, 100);
   std::map<std::string, std::string> additional_search_query_params;
   query_controller.StartQueryFlow(
-      bitmap, GURL(kTestPageUrl),
+      bitmap, bitmap, GURL(kTestPageUrl),
       std::make_optional<std::string>(kTestPageTitle),
       std::vector<lens::mojom::CenterRotatedBoxPtr>(), kFakeTextPageContents,
       lens::MimeType::kPlainText, /*pdf_current_page=*/std::nullopt, 0,
@@ -1968,7 +1980,7 @@ TEST_F(LensOverlayQueryControllerTest,
   SkBitmap bitmap = CreateNonEmptyBitmap(100, 100);
   std::map<std::string, std::string> additional_search_query_params;
   query_controller.StartQueryFlow(
-      bitmap, GURL(kTestPageUrl),
+      bitmap, bitmap, GURL(kTestPageUrl),
       std::make_optional<std::string>(kTestPageTitle),
       std::vector<lens::mojom::CenterRotatedBoxPtr>(), kFakeTextPageContents,
       lens::MimeType::kPlainText, /*pdf_current_page=*/std::nullopt, 0,
@@ -2036,7 +2048,7 @@ TEST_F(LensOverlayQueryControllerTest,
   SkBitmap bitmap = CreateNonEmptyBitmap(100, 100);
   std::map<std::string, std::string> additional_search_query_params;
   query_controller.StartQueryFlow(
-      bitmap, GURL(kTestPageUrl),
+      bitmap, bitmap, GURL(kTestPageUrl),
       std::make_optional<std::string>(kTestPageTitle),
       std::vector<lens::mojom::CenterRotatedBoxPtr>(), kFakeTextPageContents,
       lens::MimeType::kPlainText, /*pdf_current_page=*/std::nullopt, 0,
@@ -2102,9 +2114,8 @@ TEST_F(
   query_controller.set_fake_interaction_response(fake_interaction_response);
 
   SkBitmap bitmap = CreateNonEmptyBitmap(100, 100);
-  std::map<std::string, std::string> additional_search_query_params;
   query_controller.StartQueryFlow(
-      bitmap, GURL(kTestPageUrl),
+      bitmap, bitmap, GURL(kTestPageUrl),
       std::make_optional<std::string>(kTestPageTitle),
       std::vector<lens::mojom::CenterRotatedBoxPtr>(), kFakeTextPageContents,
       lens::MimeType::kPlainText, /*pdf_current_page=*/std::nullopt, 0,
@@ -2167,7 +2178,7 @@ TEST_F(LensOverlayQueryControllerTest,
   SkBitmap bitmap = CreateNonEmptyBitmap(100, 100);
   std::map<std::string, std::string> additional_search_query_params;
   query_controller.StartQueryFlow(
-      bitmap, GURL(kTestPageUrl),
+      bitmap, bitmap, GURL(kTestPageUrl),
       std::make_optional<std::string>(kTestPageTitle),
       std::vector<lens::mojom::CenterRotatedBoxPtr>(), kFakeTextPageContents,
       lens::MimeType::kPlainText, /*pdf_current_page=*/std::nullopt, 0,
@@ -2227,7 +2238,7 @@ TEST_F(LensOverlayQueryControllerTest,
   SkBitmap bitmap = CreateNonEmptyBitmap(100, 100);
   std::map<std::string, std::string> additional_search_query_params;
   query_controller.StartQueryFlow(
-      bitmap, GURL(kTestPageUrl),
+      bitmap, bitmap, GURL(kTestPageUrl),
       std::make_optional<std::string>(kTestPageTitle),
       std::vector<lens::mojom::CenterRotatedBoxPtr>(),
       /*underlying_page_contents=*/{},
@@ -2248,11 +2259,23 @@ TEST_F(LensOverlayQueryControllerTest,
 
   // The full image and page content requests should have the same request id.
   ASSERT_EQ(query_controller.sent_full_image_request_id().sequence_id(), 1);
+  ASSERT_TRUE(
+      query_controller.sent_full_image_request_id().has_chrome_tab_data());
+  ASSERT_TRUE(
+      query_controller.sent_full_image_request_id().is_implicit_upload());
   ASSERT_EQ(query_controller.sent_page_content_objects_request()
                 .request_context()
                 .request_id()
                 .sequence_id(),
             1);
+  ASSERT_TRUE(query_controller.sent_page_content_objects_request()
+                  .request_context()
+                  .request_id()
+                  .has_chrome_tab_data());
+  ASSERT_TRUE(query_controller.sent_page_content_objects_request()
+                  .request_context()
+                  .request_id()
+                  .is_implicit_upload());
 
   // Send a new page content update request.
   query_controller.SendUpdatedPageContent(
@@ -2365,7 +2388,7 @@ TEST_F(LensOverlayQueryControllerTest, FullCsbRequestFlow) {
   SkBitmap bitmap = CreateNonEmptyBitmap(100, 100);
   std::map<std::string, std::string> additional_search_query_params;
   query_controller.StartQueryFlow(
-      bitmap, GURL(kTestPageUrl),
+      bitmap, bitmap, GURL(kTestPageUrl),
       std::make_optional<std::string>(kTestPageTitle),
       std::vector<lens::mojom::CenterRotatedBoxPtr>(),
       /*underlying_page_contents=*/{},
@@ -2519,7 +2542,7 @@ TEST_F(LensOverlayQueryControllerTest,
   SkBitmap bitmap = CreateNonEmptyBitmap(100, 100);
   std::map<std::string, std::string> additional_search_query_params;
   query_controller.StartQueryFlow(
-      bitmap, GURL(kTestPageUrl),
+      bitmap, bitmap, GURL(kTestPageUrl),
       std::make_optional<std::string>(kTestPageTitle),
       std::vector<lens::mojom::CenterRotatedBoxPtr>(),
       /*underlying_page_contents=*/{},
@@ -2676,9 +2699,8 @@ TEST_F(LensOverlayQueryControllerTest,
   query_controller.set_fake_interaction_response(fake_interaction_response);
 
   SkBitmap bitmap = CreateNonEmptyBitmap(100, 100);
-  std::map<std::string, std::string> additional_search_query_params;
   query_controller.StartQueryFlow(
-      bitmap, GURL(kTestPageUrl),
+      bitmap, bitmap, GURL(kTestPageUrl),
       std::make_optional<std::string>(kTestPageTitle),
       std::vector<lens::mojom::CenterRotatedBoxPtr>(),
       /*underlying_page_contents=*/{},
@@ -2748,9 +2770,8 @@ TEST_F(LensOverlayQueryControllerTest,
   query_controller.set_fake_interaction_response(fake_interaction_response);
 
   SkBitmap bitmap = CreateNonEmptyBitmap(100, 100);
-  std::map<std::string, std::string> additional_search_query_params;
   query_controller.StartQueryFlow(
-      bitmap, GURL(kTestPageUrl),
+      bitmap, bitmap, GURL(kTestPageUrl),
       std::make_optional<std::string>(kTestPageTitle),
       std::vector<lens::mojom::CenterRotatedBoxPtr>(),
       kFakeHtmlPageContentsWithMultipleContents, lens::MimeType::kHtml,
@@ -2818,9 +2839,8 @@ TEST_F(LensOverlayQueryControllerTest,
   query_controller.set_fake_objects_response(fake_objects_response);
 
   SkBitmap bitmap = CreateNonEmptyBitmap(100, 100);
-  std::map<std::string, std::string> additional_search_query_params;
   query_controller.StartQueryFlow(
-      bitmap, GURL(kTestPageUrl),
+      bitmap, bitmap, GURL(kTestPageUrl),
       std::make_optional<std::string>(kTestPageTitle),
       std::vector<lens::mojom::CenterRotatedBoxPtr>(), kFakePdfPageContents,
       lens::MimeType::kPdf, /*pdf_current_page=*/std::nullopt, 0,
@@ -2931,9 +2951,8 @@ TEST_F(LensOverlayQueryControllerTest,
   query_controller.set_fake_objects_response(fake_objects_response);
 
   SkBitmap bitmap = CreateNonEmptyBitmap(100, 100);
-  std::map<std::string, std::string> additional_search_query_params;
   query_controller.StartQueryFlow(
-      bitmap, GURL(kTestPageUrl),
+      bitmap, bitmap, GURL(kTestPageUrl),
       std::make_optional<std::string>(kTestPageTitle),
       std::vector<lens::mojom::CenterRotatedBoxPtr>(), kFakePdfPageContents,
       lens::MimeType::kPdf, /*pdf_current_page=*/std::nullopt, 0,
@@ -3048,7 +3067,7 @@ TEST_F(LensOverlayQueryControllerTest,
       lens::mojom::CenterRotatedBox_CoordinateType::kImage;
 
   query_controller.StartQueryFlow(
-      bitmap, GURL(kTestPageUrl),
+      bitmap, bitmap, GURL(kTestPageUrl),
       std::make_optional<std::string>(kTestPageTitle),
       std::vector<lens::mojom::CenterRotatedBoxPtr>(),
       /*underlying_page_contents=*/{},
@@ -3109,7 +3128,7 @@ TEST_F(LensOverlayQueryControllerTest,
   SkBitmap bitmap = CreateNonEmptyBitmap(100, 100);
   std::map<std::string, std::string> additional_search_query_params;
   query_controller.StartQueryFlow(
-      bitmap, GURL(kTestPageUrl),
+      bitmap, bitmap, GURL(kTestPageUrl),
       std::make_optional<std::string>(kTestPageTitle),
       std::vector<lens::mojom::CenterRotatedBoxPtr>(),
       /*underlying_page_contents=*/{},
@@ -3130,6 +3149,12 @@ TEST_F(LensOverlayQueryControllerTest,
   ASSERT_EQ(
       initial_sent_object_request.request_context().request_id().sequence_id(),
       1);
+  ASSERT_TRUE(initial_sent_object_request.request_context()
+                  .request_id()
+                  .has_chrome_tab_data());
+  ASSERT_TRUE(initial_sent_object_request.request_context()
+                  .request_id()
+                  .is_implicit_upload());
   ASSERT_EQ(query_controller.latency_gen_204_counter(
                 LatencyType::kFullPageObjectsRequestFetchLatency),
             1);
@@ -3150,6 +3175,12 @@ TEST_F(LensOverlayQueryControllerTest,
                 .request_id()
                 .sequence_id(),
             2);
+  ASSERT_TRUE(initial_sent_interaction_request.request_context()
+                  .request_id()
+                  .has_chrome_tab_data());
+  ASSERT_TRUE(initial_sent_interaction_request.request_context()
+                  .request_id()
+                  .is_implicit_upload());
   std::string interaction_analytics_id =
       GetAnalyticsIdFromUrl(url_response_future.Get().url());
   ASSERT_NE(interaction_analytics_id,
@@ -3272,7 +3303,7 @@ TEST_F(LensOverlayQueryControllerTest, GetVsridForNewTab) {
   SkBitmap bitmap = CreateNonEmptyBitmap(100, 100);
   std::map<std::string, std::string> additional_search_query_params;
   query_controller.StartQueryFlow(
-      bitmap, GURL(kTestPageUrl),
+      bitmap, bitmap, GURL(kTestPageUrl),
       std::make_optional<std::string>(kTestPageTitle),
       std::vector<lens::mojom::CenterRotatedBoxPtr>(),
       /*underlying_page_contents=*/{},
@@ -3304,6 +3335,10 @@ TEST_F(LensOverlayQueryControllerTest, GetVsridForNewTab) {
   ASSERT_EQ(request_id.image_sequence_id(),
             new_tab_request_id.image_sequence_id());
   ASSERT_NE(request_id.analytics_id(), new_tab_request_id.analytics_id());
+  ASSERT_TRUE(request_id.has_chrome_tab_data());
+  ASSERT_TRUE(request_id.is_implicit_upload());
+  ASSERT_TRUE(new_tab_request_id.has_chrome_tab_data());
+  ASSERT_TRUE(new_tab_request_id.is_implicit_upload());
 
   // Check that sending a new task completion event still has the original
   // analytics id.
@@ -3361,7 +3396,7 @@ TEST_F(LensOverlayQueryControllerTest,
   SkBitmap bitmap = CreateNonEmptyBitmap(100, 100);
   std::map<std::string, std::string> additional_search_query_params;
   query_controller.StartQueryFlow(
-      bitmap, GURL(kTestPageUrl),
+      bitmap, bitmap, GURL(kTestPageUrl),
       std::make_optional<std::string>(kTestPageTitle),
       std::vector<lens::mojom::CenterRotatedBoxPtr>(),
       /*underlying_page_contents=*/{},
@@ -3429,7 +3464,7 @@ TEST_F(LensOverlayQueryControllerTest,
   SkBitmap bitmap = CreateNonEmptyBitmap(100, 100);
   std::map<std::string, std::string> additional_search_query_params;
   query_controller.StartQueryFlow(
-      bitmap, GURL(kTestPageUrl),
+      bitmap, bitmap, GURL(kTestPageUrl),
       std::make_optional<std::string>(kTestPageTitle),
       std::vector<lens::mojom::CenterRotatedBoxPtr>(),
       /*underlying_page_contents=*/{},
@@ -3499,7 +3534,7 @@ TEST_F(LensOverlayQueryControllerTest,
   SkBitmap bitmap = CreateNonEmptyBitmap(100, 100);
   std::map<std::string, std::string> additional_search_query_params;
   query_controller.StartQueryFlow(
-      bitmap, GURL(kTestPageUrl),
+      bitmap, bitmap, GURL(kTestPageUrl),
       std::make_optional<std::string>(kTestPageTitle),
       std::vector<lens::mojom::CenterRotatedBoxPtr>(),
       /*underlying_page_contents=*/{},
@@ -3563,9 +3598,8 @@ TEST_F(LensOverlayQueryControllerTest,
   query_controller.set_fake_objects_response(fake_objects_response);
 
   SkBitmap bitmap = CreateNonEmptyBitmap(100, 100);
-  std::map<std::string, std::string> additional_search_query_params;
   query_controller.StartQueryFlow(
-      bitmap, GURL(kTestPageUrl),
+      bitmap, bitmap, GURL(kTestPageUrl),
       std::make_optional<std::string>(kTestPageTitle),
       std::vector<lens::mojom::CenterRotatedBoxPtr>(), kFakeApcPageContents,
       lens::MimeType::kHtml, /*pdf_current_page=*/std::nullopt, 0,
@@ -3625,9 +3659,8 @@ TEST_F(LensOverlayQueryControllerTest,
   query_controller.set_fake_objects_response(fake_objects_response);
 
   SkBitmap bitmap = CreateNonEmptyBitmap(100, 100);
-  std::map<std::string, std::string> additional_search_query_params;
   query_controller.StartQueryFlow(
-      bitmap, GURL(kTestPageUrl),
+      bitmap, bitmap, GURL(kTestPageUrl),
       std::make_optional<std::string>(kTestPageTitle),
       std::vector<lens::mojom::CenterRotatedBoxPtr>(), kFakePdfPageContents,
       lens::MimeType::kPdf, /*pdf_current_page=*/std::nullopt, 0,
@@ -3706,7 +3739,7 @@ TEST_F(LensOverlayQueryControllerTest, FetchInteraction_WithDetectedText) {
       lens::mojom::CenterRotatedBox_CoordinateType::kImage;
 
   query_controller.StartQueryFlow(
-      bitmap, GURL(kTestPageUrl),
+      bitmap, bitmap, GURL(kTestPageUrl),
       std::make_optional<std::string>(kTestPageTitle),
       std::vector<lens::mojom::CenterRotatedBoxPtr>(),
       /*underlying_page_contents=*/{},
@@ -3759,7 +3792,7 @@ TEST_F(LensOverlayQueryControllerTest, UploadChunkingPDF) {
   SkBitmap bitmap = CreateNonEmptyBitmap(100, 100);
   std::map<std::string, std::string> additional_search_query_params;
   query_controller.StartQueryFlow(
-      bitmap, GURL(kTestPageUrl),
+      bitmap, bitmap, GURL(kTestPageUrl),
       std::make_optional<std::string>(kTestPageTitle),
       std::vector<lens::mojom::CenterRotatedBoxPtr>(), kFakePdfPageContents,
       lens::MimeType::kPdf, std::nullopt, 0, base::TimeTicks::Now());
@@ -3942,7 +3975,7 @@ TEST_F(LensOverlayQueryControllerTest, UploadChunkingPDF_SmallPdf) {
   SkBitmap bitmap = CreateNonEmptyBitmap(100, 100);
   std::map<std::string, std::string> additional_search_query_params;
   query_controller.StartQueryFlow(
-      bitmap, GURL(kTestPageUrl),
+      bitmap, bitmap, GURL(kTestPageUrl),
       std::make_optional<std::string>(kTestPageTitle),
       std::vector<lens::mojom::CenterRotatedBoxPtr>(),
       kFakeSmallPdfPageContents, lens::MimeType::kPdf, std::nullopt, 0,
@@ -4107,7 +4140,7 @@ TEST_F(LensOverlayQueryControllerTest,
   SkBitmap bitmap = CreateNonEmptyBitmap(100, 100);
   std::map<std::string, std::string> additional_search_query_params;
   query_controller.StartQueryFlow(
-      bitmap, GURL(kTestPageUrl),
+      bitmap, bitmap, GURL(kTestPageUrl),
       std::make_optional<std::string>(kTestPageTitle),
       std::vector<lens::mojom::CenterRotatedBoxPtr>(), kFakePdfPageContents,
       lens::MimeType::kPdf, std::nullopt, 0, base::TimeTicks::Now());
@@ -4294,7 +4327,7 @@ TEST_F(LensOverlayQueryControllerTest,
   SkBitmap bitmap = CreateNonEmptyBitmap(100, 100);
   std::map<std::string, std::string> additional_search_query_params;
   query_controller.StartQueryFlow(
-      bitmap, GURL(kTestPageUrl),
+      bitmap, bitmap, GURL(kTestPageUrl),
       std::make_optional<std::string>(kTestPageTitle),
       std::vector<lens::mojom::CenterRotatedBoxPtr>(), kFakePdfPageContents,
       lens::MimeType::kPdf, std::nullopt, 0, base::TimeTicks::Now());
@@ -4476,7 +4509,7 @@ TEST_F(LensOverlayQueryControllerTest, UploadChunkingHTML) {
   SkBitmap bitmap = CreateNonEmptyBitmap(100, 100);
   std::map<std::string, std::string> additional_search_query_params;
   query_controller.StartQueryFlow(
-      bitmap, GURL(kTestPageUrl),
+      bitmap, bitmap, GURL(kTestPageUrl),
       std::make_optional<std::string>(kTestPageTitle),
       std::vector<lens::mojom::CenterRotatedBoxPtr>(), kFakeApcPageContents,
       lens::MimeType::kHtml, std::nullopt, 0, base::TimeTicks::Now());
@@ -4636,10 +4669,12 @@ TEST_F(LensOverlayQueryControllerMockTimeTest,
       url_response_future;
   base::test::TestFuture<const std::string&, const SkBitmap&>
       thumbnail_created_future;
+  base::test::TestFuture<uint64_t, uint64_t> upload_progress_future;
   TestLensOverlayQueryController query_controller(
       full_image_response_future.GetRepeatingCallback(),
       url_response_future.GetRepeatingCallback(), base::NullCallback(),
-      thumbnail_created_future.GetRepeatingCallback(), base::NullCallback(),
+      thumbnail_created_future.GetRepeatingCallback(),
+      upload_progress_future.GetRepeatingCallback(),
       fake_variations_client_.get(),
       IdentityManagerFactory::GetForProfile(profile()), profile(),
       lens::LensOverlayInvocationSource::kAppMenu,
@@ -4662,7 +4697,7 @@ TEST_F(LensOverlayQueryControllerMockTimeTest,
       lens::mojom::CenterRotatedBox_CoordinateType::kImage;
 
   query_controller.StartQueryFlow(
-      bitmap, GURL(kTestPageUrl),
+      bitmap, bitmap, GURL(kTestPageUrl),
       std::make_optional<std::string>(kTestPageTitle),
       std::vector<lens::mojom::CenterRotatedBoxPtr>(), kFakePdfPageContents,
       lens::MimeType::kPdf, /*pdf_current_page=*/std::nullopt,
@@ -4673,12 +4708,15 @@ TEST_F(LensOverlayQueryControllerMockTimeTest,
   CheckClusterInfoRequestMatchesDefaultClientContentRequest(
       *query_controller.last_cluster_info_request());
   full_image_response_future.Clear();
+  ASSERT_TRUE(upload_progress_future.Wait());
+  upload_progress_future.Clear();
 
   task_environment_->FastForwardBy(base::TimeDelta(base::Minutes(60)));
   query_controller.SendRegionSearch(
       kTestTime, std::move(region), lens::REGION_SEARCH,
       additional_search_query_params, std::nullopt);
   ASSERT_TRUE(url_response_future.Wait());
+  ASSERT_TRUE(upload_progress_future.Wait());
   query_controller.EndQuery();
 
   // The full image response having another value, after it was already
@@ -4743,7 +4781,7 @@ TEST_F(LensOverlayQueryControllerTest,
 
   SkBitmap bitmap = CreateNonEmptyBitmap(100, 100);
   query_controller.StartQueryFlow(
-      bitmap, GURL(kTestPageUrl),
+      bitmap, bitmap, GURL(kTestPageUrl),
       std::make_optional<std::string>(kTestPageTitle),
       std::vector<lens::mojom::CenterRotatedBoxPtr>(), kFakePdfPageContents,
       lens::MimeType::kPdf, /*pdf_current_page=*/std::nullopt, 0,
@@ -4797,7 +4835,7 @@ TEST_F(LensOverlayQueryControllerTest,
 
   SkBitmap bitmap = CreateNonEmptyBitmap(100, 100);
   query_controller.StartQueryFlow(
-      bitmap, GURL(kTestPageUrl),
+      bitmap, bitmap, GURL(kTestPageUrl),
       std::make_optional<std::string>(kTestPageTitle),
       std::vector<lens::mojom::CenterRotatedBoxPtr>(), kFakeApcPageContents,
       lens::MimeType::kAnnotatedPageContent,
@@ -4866,7 +4904,7 @@ TEST_F(LensOverlayQueryControllerTest,
   SkBitmap bitmap = CreateNonEmptyBitmap(100, 100);
   std::map<std::string, std::string> additional_search_query_params;
   query_controller.StartQueryFlow(
-      bitmap, GURL(kTestPageUrl),
+      bitmap, bitmap, GURL(kTestPageUrl),
       std::make_optional<std::string>(kTestPageTitle),
       std::vector<lens::mojom::CenterRotatedBoxPtr>(), kFakeTextPageContents,
       lens::MimeType::kPlainText,
@@ -4889,6 +4927,764 @@ TEST_F(LensOverlayQueryControllerTest,
   // Wait for the cluster info request to be sent again.
   ASSERT_TRUE(full_image_response_future.Wait());
   EXPECT_EQ(2, query_controller.num_cluster_info_fetch_requests_sent());
+
+  query_controller.EndQuery();
+}
+
+TEST_F(LensOverlayQueryControllerTest,
+       SendContextualTextQuery_AimM3Disabled_StripsAimModeParam) {
+  feature_list_.Reset();
+  // Enable kWebUIOmniboxAimPopup but disable kLensSearchAimM3.
+  feature_list_.InitWithFeatures(
+      {omnibox::internal::kWebUIOmniboxAimPopup},
+      {lens::features::kLensSearchAimM3, lens::features::kLensSearchAimM3EnUs});
+
+  // Set up the AimEligibilityService to be eligible so IsAimPopupEnabled is
+  // true.
+  auto* mock_aim_eligibility_service = static_cast<MockAimEligibilityService*>(
+      AimEligibilityServiceFactory::GetForProfile(profile()));
+  EXPECT_CALL(*mock_aim_eligibility_service, IsAimEligible())
+      .WillRepeatedly(testing::Return(true));
+  EXPECT_CALL(*mock_aim_eligibility_service, IsFuseboxEligible())
+      .WillRepeatedly(testing::Return(true));
+
+  base::test::TestFuture<std::vector<lens::mojom::OverlayObjectPtr>,
+                         lens::mojom::TextPtr, bool>
+      full_image_response_future;
+  base::test::TestFuture<lens::proto::LensOverlayUrlResponse>
+      url_response_future;
+  base::test::TestFuture<const std::string&, const SkBitmap&>
+      thumbnail_created_future;
+  TestLensOverlayQueryController query_controller(
+      full_image_response_future.GetRepeatingCallback(),
+      url_response_future.GetRepeatingCallback(), base::NullCallback(),
+      thumbnail_created_future.GetRepeatingCallback(), base::NullCallback(),
+      fake_variations_client_.get(),
+      IdentityManagerFactory::GetForProfile(profile()), profile(),
+      lens::LensOverlayInvocationSource::kAppMenu,
+      /*use_dark_mode=*/false, GetGen204Controller());
+
+  // Set up the query controller responses.
+  lens::LensOverlayServerClusterInfoResponse fake_cluster_info_response;
+  fake_cluster_info_response.set_server_session_id(kTestServerSessionId);
+  fake_cluster_info_response.set_search_session_id(kTestSearchSessionId);
+  query_controller.set_fake_cluster_info_response(fake_cluster_info_response);
+  lens::LensOverlayObjectsResponse fake_objects_response;
+  fake_objects_response.mutable_cluster_info()->set_server_session_id(
+      kTestServerSessionId);
+  query_controller.set_fake_objects_response(fake_objects_response);
+  lens::LensOverlayInteractionResponse fake_interaction_response;
+  fake_interaction_response.set_encoded_response(kTestSuggestSignals);
+  query_controller.set_fake_interaction_response(fake_interaction_response);
+
+  SkBitmap bitmap = CreateNonEmptyBitmap(100, 100);
+  std::map<std::string, std::string> additional_search_query_params = {
+      {"udm", "50"}};
+  query_controller.StartQueryFlow(
+      bitmap, bitmap, GURL(kTestPageUrl),
+      std::make_optional<std::string>(kTestPageTitle),
+      std::vector<lens::mojom::CenterRotatedBoxPtr>(), kFakeTextPageContents,
+      lens::MimeType::kPlainText,
+      /*pdf_current_page=*/std::nullopt, 0, base::TimeTicks::Now());
+
+  ASSERT_TRUE(full_image_response_future.Wait());
+
+  // Send contextual text query.
+  query_controller.SendContextualTextQuery(
+      kTestTime, kTestQueryText,
+      lens::LensOverlaySelectionType::MULTIMODAL_SEARCH,
+      additional_search_query_params);
+
+  ASSERT_TRUE(url_response_future.Wait());
+
+  // Verify that udm=50 was stripped since AimM3 is disabled.
+  GURL url(url_response_future.Get().url());
+  std::string udm_val;
+  EXPECT_FALSE(net::GetValueForKeyInQuery(url, "udm", &udm_val) &&
+               udm_val == "50");
+
+  query_controller.EndQuery();
+}
+
+TEST_F(LensOverlayQueryControllerTest,
+       SendContextualTextQuery_AimM3Enabled_AppendsAimModeParam) {
+  feature_list_.Reset();
+  // Enable kWebUIOmniboxAimPopup and kLensSearchAimM3.
+  feature_list_.InitWithFeatures({omnibox::internal::kWebUIOmniboxAimPopup,
+                                  lens::features::kLensSearchAimM3},
+                                 {});
+
+  // Set up the AimEligibilityService to be eligible so IsAimPopupEnabled is
+  // true.
+  auto* mock_aim_eligibility_service = static_cast<MockAimEligibilityService*>(
+      AimEligibilityServiceFactory::GetForProfile(profile()));
+  EXPECT_CALL(*mock_aim_eligibility_service, IsAimEligible())
+      .WillRepeatedly(testing::Return(true));
+  EXPECT_CALL(*mock_aim_eligibility_service, IsFuseboxEligible())
+      .WillRepeatedly(testing::Return(true));
+
+  base::test::TestFuture<std::vector<lens::mojom::OverlayObjectPtr>,
+                         lens::mojom::TextPtr, bool>
+      full_image_response_future;
+  base::test::TestFuture<lens::proto::LensOverlayUrlResponse>
+      url_response_future;
+  base::test::TestFuture<const std::string&, const SkBitmap&>
+      thumbnail_created_future;
+  TestLensOverlayQueryController query_controller(
+      full_image_response_future.GetRepeatingCallback(),
+      url_response_future.GetRepeatingCallback(), base::NullCallback(),
+      thumbnail_created_future.GetRepeatingCallback(), base::NullCallback(),
+      fake_variations_client_.get(),
+      IdentityManagerFactory::GetForProfile(profile()), profile(),
+      lens::LensOverlayInvocationSource::kAppMenu,
+      /*use_dark_mode=*/false, GetGen204Controller());
+
+  // Set up the query controller responses.
+  lens::LensOverlayServerClusterInfoResponse fake_cluster_info_response;
+  fake_cluster_info_response.set_server_session_id(kTestServerSessionId);
+  fake_cluster_info_response.set_search_session_id(kTestSearchSessionId);
+  query_controller.set_fake_cluster_info_response(fake_cluster_info_response);
+  lens::LensOverlayObjectsResponse fake_objects_response;
+  fake_objects_response.mutable_cluster_info()->set_server_session_id(
+      kTestServerSessionId);
+  query_controller.set_fake_objects_response(fake_objects_response);
+  lens::LensOverlayInteractionResponse fake_interaction_response;
+  fake_interaction_response.set_encoded_response(kTestSuggestSignals);
+  query_controller.set_fake_interaction_response(fake_interaction_response);
+
+  SkBitmap bitmap = CreateNonEmptyBitmap(100, 100);
+  std::map<std::string, std::string> additional_search_query_params;
+  query_controller.StartQueryFlow(
+      bitmap, bitmap, GURL(kTestPageUrl),
+      std::make_optional<std::string>(kTestPageTitle),
+      std::vector<lens::mojom::CenterRotatedBoxPtr>(), kFakeTextPageContents,
+      lens::MimeType::kPlainText,
+      /*pdf_current_page=*/std::nullopt, 0, base::TimeTicks::Now());
+
+  ASSERT_TRUE(full_image_response_future.Wait());
+
+  // Send contextual text query.
+  query_controller.SendContextualTextQuery(
+      kTestTime, kTestQueryText,
+      lens::LensOverlaySelectionType::MULTIMODAL_SEARCH,
+      additional_search_query_params);
+
+  ASSERT_TRUE(url_response_future.Wait());
+
+  // Verify that udm=50 is correctly appended since both AIM popup and M3
+  // features are enabled.
+  GURL url(url_response_future.Get().url());
+  std::string udm_val;
+  EXPECT_TRUE(net::GetValueForKeyInQuery(url, "udm", &udm_val) &&
+              udm_val == "50");
+
+  query_controller.EndQuery();
+}
+
+TEST_F(LensOverlayQueryControllerTest,
+       StartQueryFlow_EncodesInitialImageOnFirstRequest) {
+  base::test::TestFuture<std::vector<lens::mojom::OverlayObjectPtr>,
+                         lens::mojom::TextPtr, bool>
+      full_image_response_future;
+  TestLensOverlayQueryController query_controller(
+      full_image_response_future.GetRepeatingCallback(), base::NullCallback(),
+      base::NullCallback(), base::NullCallback(), base::NullCallback(),
+      fake_variations_client_.get(),
+      IdentityManagerFactory::GetForProfile(profile()), profile(),
+      lens::LensOverlayInvocationSource::kContentAreaContextMenuImage,
+      /*use_dark_mode=*/false, GetGen204Controller());
+
+  lens::LensOverlayObjectsResponse fake_objects_response;
+  fake_objects_response.mutable_cluster_info()->set_server_session_id(
+      kTestServerSessionId);
+  query_controller.set_fake_objects_response(fake_objects_response);
+
+  SkBitmap full_screenshot = CreateNonEmptyBitmap(1000, 1000);
+  SkBitmap initial_image = CreateNonEmptyBitmap(100, 100);
+
+  query_controller.StartQueryFlow(
+      full_screenshot, initial_image, GURL(kTestPageUrl),
+      std::make_optional<std::string>(kTestPageTitle),
+      std::vector<lens::mojom::CenterRotatedBoxPtr>(),
+      /*underlying_page_contents=*/{},
+      /*primary_content_type=*/lens::MimeType::kUnknown,
+      /*pdf_current_page=*/std::nullopt, 0, base::TimeTicks::Now());
+
+  ASSERT_TRUE(full_image_response_future.Wait());
+
+  auto sent_object_request = query_controller.sent_full_image_objects_request();
+  ASSERT_EQ(sent_object_request.image_data().image_metadata().width(), 100);
+  ASSERT_EQ(sent_object_request.image_data().image_metadata().height(), 100);
+
+  query_controller.EndQuery();
+}
+
+TEST_F(LensOverlayQueryControllerTest,
+       PrepareAndFetchPageContentRequest_BlocksInitialUpload) {
+  feature_list_.Reset();
+  feature_list_.InitWithFeaturesAndParameters(
+      {{lens::features::kLensOverlayNonBlockingPrivacyNoticeForImageSearch, {}},
+       kDefaultLensOverlayContextualSearchboxParams},
+      {});
+
+  profile()->GetPrefs()->SetBoolean(
+      lens::prefs::kLensSharingPageScreenshotEnabled, false);
+  profile()->GetPrefs()->SetBoolean(lens::prefs::kLensSharingPageContentEnabled,
+                                    false);
+
+  base::test::TestFuture<std::vector<lens::mojom::OverlayObjectPtr>,
+                         lens::mojom::TextPtr, bool>
+      full_image_response_future;
+  TestLensOverlayQueryController query_controller(
+      full_image_response_future.GetRepeatingCallback(), base::NullCallback(),
+      base::NullCallback(), base::NullCallback(), base::NullCallback(),
+      fake_variations_client_.get(),
+      IdentityManagerFactory::GetForProfile(profile()), profile(),
+      lens::LensOverlayInvocationSource::kContentAreaContextMenuImage,
+      /*use_dark_mode=*/false, GetGen204Controller());
+
+  query_controller.GrantPermissionForSession();
+
+  lens::LensOverlayObjectsResponse fake_objects_response;
+  fake_objects_response.mutable_cluster_info()->set_server_session_id(
+      kTestServerSessionId);
+  query_controller.set_fake_objects_response(fake_objects_response);
+
+  SkBitmap bitmap = CreateNonEmptyBitmap(100, 100);
+  query_controller.StartQueryFlow(
+      bitmap, bitmap, GURL(kTestPageUrl),
+      std::make_optional<std::string>(kTestPageTitle),
+      std::vector<lens::mojom::CenterRotatedBoxPtr>(), kFakeTextPageContents,
+      lens::MimeType::kPlainText,
+      /*pdf_current_page=*/std::nullopt, 0, base::TimeTicks::Now());
+
+  ASSERT_TRUE(full_image_response_future.Wait());
+
+  ASSERT_EQ(query_controller.num_page_content_update_requests_sent(), 0);
+
+  query_controller.EndQuery();
+}
+
+TEST_F(LensOverlayQueryControllerTest,
+       SendInteraction_DoesNotTriggerDeferredUploads) {
+  feature_list_.Reset();
+  feature_list_.InitWithFeaturesAndParameters(
+      {{lens::features::kLensOverlayNonBlockingPrivacyNoticeForImageSearch, {}},
+       kDefaultLensOverlayContextualSearchboxParams},
+      {});
+
+  profile()->GetPrefs()->SetBoolean(
+      lens::prefs::kLensSharingPageScreenshotEnabled, false);
+  profile()->GetPrefs()->SetBoolean(lens::prefs::kLensSharingPageContentEnabled,
+                                    false);
+
+  base::test::TestFuture<std::vector<lens::mojom::OverlayObjectPtr>,
+                         lens::mojom::TextPtr, bool>
+      full_image_response_future;
+  base::test::TestFuture<lens::proto::LensOverlayUrlResponse>
+      url_response_future;
+
+  TestLensOverlayQueryController query_controller(
+      full_image_response_future.GetRepeatingCallback(),
+      url_response_future.GetRepeatingCallback(), base::NullCallback(),
+      base::DoNothing(), base::NullCallback(), fake_variations_client_.get(),
+      IdentityManagerFactory::GetForProfile(profile()), profile(),
+      lens::LensOverlayInvocationSource::kContentAreaContextMenuImage,
+      /*use_dark_mode=*/false, GetGen204Controller());
+
+  lens::LensOverlayServerClusterInfoResponse fake_cluster_info_response;
+  fake_cluster_info_response.set_server_session_id(kTestServerSessionId);
+  fake_cluster_info_response.set_search_session_id(kTestSearchSessionId);
+  query_controller.set_fake_cluster_info_response(fake_cluster_info_response);
+
+  lens::LensOverlayObjectsResponse fake_objects_response;
+  fake_objects_response.mutable_cluster_info()->set_server_session_id(
+      kTestServerSessionId);
+  query_controller.set_fake_objects_response(fake_objects_response);
+
+  lens::LensOverlayInteractionResponse fake_interaction_response;
+  fake_interaction_response.set_encoded_response(kTestSuggestSignals);
+  query_controller.set_fake_interaction_response(fake_interaction_response);
+
+  query_controller.GrantPermissionForSession();
+
+  SkBitmap full_screenshot = CreateNonEmptyBitmap(1000, 1000);
+  SkBitmap initial_image = CreateNonEmptyBitmap(100, 100);
+
+  query_controller.StartQueryFlow(
+      full_screenshot, initial_image, GURL(kTestPageUrl),
+      std::make_optional<std::string>(kTestPageTitle),
+      std::vector<lens::mojom::CenterRotatedBoxPtr>(), kFakeTextPageContents,
+      lens::MimeType::kPlainText,
+      /*pdf_current_page=*/std::nullopt, 0, base::TimeTicks::Now());
+
+  ASSERT_TRUE(full_image_response_future.Wait());
+  ASSERT_EQ(query_controller.num_full_image_requests_sent(), 1);
+  ASSERT_EQ(query_controller.num_page_content_update_requests_sent(), 0);
+
+  auto region = lens::mojom::CenterRotatedBox::New();
+  region->box = gfx::RectF(30, 40, 50, 60);
+  region->coordinate_type =
+      lens::mojom::CenterRotatedBox_CoordinateType::kImage;
+
+  query_controller.SendRegionSearch(kTestTime, std::move(region),
+                                    lens::REGION_SEARCH, {}, std::nullopt);
+
+  ASSERT_TRUE(url_response_future.Wait());
+
+  ASSERT_EQ(query_controller.num_full_image_requests_sent(), 1);
+  ASSERT_EQ(query_controller.num_page_content_update_requests_sent(), 0);
+
+  query_controller.EndQuery();
+}
+
+TEST_F(LensOverlayQueryControllerTest,
+       IdentityDelegation_RequestsAndResponses) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeature(
+      lens::features::kLensComposeboxIdentityDelegation);
+
+  base::test::TestFuture<std::vector<lens::mojom::OverlayObjectPtr>,
+                         lens::mojom::TextPtr, bool>
+      full_image_response_future;
+  base::test::TestFuture<lens::proto::LensOverlayUrlResponse>
+      url_response_future;
+  TestLensOverlayQueryController query_controller(
+      full_image_response_future.GetRepeatingCallback(),
+      url_response_future.GetRepeatingCallback(), base::NullCallback(),
+      base::NullCallback(), base::NullCallback(), fake_variations_client_.get(),
+      IdentityManagerFactory::GetForProfile(profile()), profile(),
+      lens::LensOverlayInvocationSource::kAppMenu,
+      /*use_dark_mode=*/false, GetGen204Controller());
+
+  // Set up cluster info and fake objects response.
+  lens::LensOverlayServerClusterInfoResponse fake_cluster_info_response;
+  fake_cluster_info_response.set_server_session_id(kTestServerSessionId);
+  fake_cluster_info_response.set_search_session_id(kTestSearchSessionId);
+  query_controller.set_fake_cluster_info_response(fake_cluster_info_response);
+
+  lens::LensOverlayObjectsResponse fake_objects_response;
+  fake_objects_response.mutable_cluster_info()->set_server_session_id(
+      kTestServerSessionId);
+  query_controller.set_fake_objects_response(fake_objects_response);
+
+  lens::LensOverlayInteractionResponse fake_interaction_response;
+  fake_interaction_response.set_encoded_response(kTestSuggestSignals);
+  query_controller.set_fake_interaction_response(fake_interaction_response);
+
+  SkBitmap bitmap = CreateNonEmptyBitmap(100, 100);
+  query_controller.StartQueryFlow(
+      bitmap, bitmap, GURL(kTestPageUrl),
+      std::make_optional<std::string>(kTestPageTitle),
+      std::vector<lens::mojom::CenterRotatedBoxPtr>(),
+      /*underlying_page_contents=*/{},
+      /*primary_content_type=*/lens::MimeType::kUnknown,
+      /*pdf_current_page=*/std::nullopt, 0, base::TimeTicks::Now());
+
+  ASSERT_TRUE(full_image_response_future.Wait());
+
+  // Verify fetch URL uses the identity delegation endpoint with gsessionid.
+  EXPECT_EQ(query_controller.sent_fetch_url().GetWithEmptyPath().spec(),
+            "https://lensfrontend-pa.clients6.google.com/");
+  EXPECT_EQ(query_controller.sent_fetch_url().path(), "/v1/crupload");
+
+  // Verify request headers include the ESP encoding header.
+  const auto& headers = query_controller.sent_request_headers();
+  EXPECT_THAT(headers,
+              testing::Contains("X-Goog-Encode-Response-If-Executable"));
+  EXPECT_THAT(headers, testing::Contains("base64"));
+
+  // Send interaction request and verify url response.
+  query_controller.SendTextOnlyQuery(
+      kTestTime, kTestQueryText,
+      lens::LensOverlaySelectionType::SELECT_TEXT_HIGHLIGHT, {});
+  ASSERT_TRUE(url_response_future.Wait());
+
+  query_controller.EndQuery();
+}
+
+TEST_F(LensOverlayQueryControllerTest, SearchSessionIdNulloptSafe) {
+  base::test::TestFuture<std::vector<lens::mojom::OverlayObjectPtr>,
+                         lens::mojom::TextPtr, bool>
+      full_image_response_future;
+  TestLensOverlayQueryController query_controller(
+      full_image_response_future.GetRepeatingCallback(), base::NullCallback(),
+      base::NullCallback(), base::NullCallback(), base::NullCallback(),
+      fake_variations_client_.get(),
+      IdentityManagerFactory::GetForProfile(profile()), profile(),
+      lens::LensOverlayInvocationSource::kAppMenu,
+      /*use_dark_mode=*/false, GetGen204Controller());
+
+  // Verify that before query flow / before cluster info is received,
+  // search_session_id() returns an empty string safely without crashing.
+  EXPECT_TRUE(query_controller.search_session_id().empty());
+
+  // Set up fake cluster info response and start query flow.
+  lens::LensOverlayServerClusterInfoResponse fake_cluster_info_response;
+  fake_cluster_info_response.set_server_session_id(kTestServerSessionId);
+  fake_cluster_info_response.set_search_session_id(kTestSearchSessionId);
+  query_controller.set_fake_cluster_info_response(fake_cluster_info_response);
+
+  SkBitmap bitmap = CreateNonEmptyBitmap(100, 100);
+  query_controller.StartQueryFlow(
+      bitmap, bitmap, GURL(kTestPageUrl),
+      std::make_optional<std::string>(kTestPageTitle),
+      std::vector<lens::mojom::CenterRotatedBoxPtr>(),
+      /*underlying_page_contents=*/{},
+      /*primary_content_type=*/lens::MimeType::kUnknown,
+      /*pdf_current_page=*/std::nullopt, 0, base::TimeTicks::Now());
+
+  ASSERT_TRUE(full_image_response_future.Wait());
+  EXPECT_EQ(query_controller.search_session_id(), kTestSearchSessionId);
+
+  // After ending query and resetting cluster info state, search_session_id()
+  // should safely return empty again without crashing.
+  query_controller.EndQuery();
+  query_controller.ResetRequestClusterInfoStateForTesting();
+  EXPECT_TRUE(query_controller.search_session_id().empty());
+}
+
+TEST_F(LensOverlayQueryControllerTest, MethodsNoOpWhenQueryControllerIsOff) {
+  TestLensOverlayQueryController query_controller(
+      base::NullCallback(), base::NullCallback(), base::NullCallback(),
+      base::NullCallback(), base::NullCallback(), fake_variations_client_.get(),
+      IdentityManagerFactory::GetForProfile(profile()), profile(),
+      lens::LensOverlayInvocationSource::kAppMenu,
+      /*use_dark_mode=*/false, GetGen204Controller());
+
+  EXPECT_TRUE(query_controller.IsOff());
+
+  // Calling these methods when the controller is off should safely no-op.
+  query_controller.MaybeRestartQueryFlow();
+  query_controller.SendUpdatedPageContent(
+      /*underlying_page_content=*/std::nullopt,
+      /*primary_content_type=*/std::nullopt, /*new_page_url=*/std::nullopt,
+      /*new_page_title=*/std::nullopt, /*pdf_current_page=*/std::nullopt,
+      CreateNonEmptyBitmap(100, 100));
+  std::vector<std::u16string> partial_content = {u"test content"};
+  query_controller.SendPartialPageContentRequest(partial_content);
+  query_controller.ResetPageContentData();
+
+  EXPECT_TRUE(query_controller.IsOff());
+}
+
+TEST_F(LensOverlayQueryControllerTest, ClusterInfoMetricsRecordedOnSuccess) {
+  base::HistogramTester histogram_tester;
+  InitFeaturesWithClusterInfoOptimization();
+
+  base::test::TestFuture<std::vector<lens::mojom::OverlayObjectPtr>,
+                         lens::mojom::TextPtr, bool>
+      full_image_response_future;
+  TestLensOverlayQueryController query_controller(
+      full_image_response_future.GetRepeatingCallback(), base::NullCallback(),
+      base::NullCallback(), base::NullCallback(), base::NullCallback(),
+      fake_variations_client_.get(),
+      IdentityManagerFactory::GetForProfile(profile()), profile(),
+      lens::LensOverlayInvocationSource::kAppMenu,
+      /*use_dark_mode=*/false, GetGen204Controller());
+
+  lens::LensOverlayServerClusterInfoResponse fake_cluster_info_response;
+  fake_cluster_info_response.set_server_session_id(kTestServerSessionId);
+  fake_cluster_info_response.set_search_session_id(kTestSearchSessionId);
+  query_controller.set_fake_cluster_info_response(fake_cluster_info_response);
+  lens::LensOverlayObjectsResponse fake_objects_response;
+  fake_objects_response.mutable_cluster_info()->set_server_session_id(
+      kTestServerSessionId);
+  query_controller.set_fake_objects_response(fake_objects_response);
+
+  SkBitmap bitmap = CreateNonEmptyBitmap(100, 100);
+  query_controller.StartQueryFlow(
+      bitmap, bitmap, GURL(kTestPageUrl),
+      std::make_optional<std::string>(kTestPageTitle),
+      std::vector<lens::mojom::CenterRotatedBoxPtr>(),
+      /*underlying_page_contents=*/{},
+      /*primary_content_type=*/lens::MimeType::kUnknown,
+      /*pdf_current_page=*/std::nullopt, 0, base::TimeTicks::Now());
+
+  ASSERT_TRUE(full_image_response_future.Wait());
+  query_controller.EndQuery();
+
+  histogram_tester.ExpectUniqueSample(
+      "Lens.Overlay.ClusterInfo.Status",
+      lens::LensOverlayClusterInfoStatus::kSuccess, 1);
+  histogram_tester.ExpectTotalCount("Lens.Overlay.ClusterInfo.ResponseTime", 1);
+}
+
+TEST_F(LensOverlayQueryControllerTest, ClusterInfoMetricsRecordedOnHttpError) {
+  base::HistogramTester histogram_tester;
+  InitFeaturesWithClusterInfoOptimization();
+
+  base::test::TestFuture<std::vector<lens::mojom::OverlayObjectPtr>,
+                         lens::mojom::TextPtr, bool>
+      full_image_response_future;
+  TestLensOverlayQueryController query_controller(
+      full_image_response_future.GetRepeatingCallback(), base::NullCallback(),
+      base::NullCallback(), base::NullCallback(), base::NullCallback(),
+      fake_variations_client_.get(),
+      IdentityManagerFactory::GetForProfile(profile()), profile(),
+      lens::LensOverlayInvocationSource::kAppMenu,
+      /*use_dark_mode=*/false, GetGen204Controller());
+
+  query_controller.set_next_cluster_info_request_should_return_error(true);
+  lens::LensOverlayObjectsResponse fake_objects_response;
+  query_controller.set_fake_objects_response(fake_objects_response);
+
+  SkBitmap bitmap = CreateNonEmptyBitmap(100, 100);
+  query_controller.StartQueryFlow(
+      bitmap, bitmap, GURL(kTestPageUrl),
+      std::make_optional<std::string>(kTestPageTitle),
+      std::vector<lens::mojom::CenterRotatedBoxPtr>(),
+      /*underlying_page_contents=*/{},
+      /*primary_content_type=*/lens::MimeType::kUnknown,
+      /*pdf_current_page=*/std::nullopt, 0, base::TimeTicks::Now());
+
+  ASSERT_TRUE(full_image_response_future.Wait());
+  query_controller.EndQuery();
+
+  histogram_tester.ExpectUniqueSample(
+      "Lens.Overlay.ClusterInfo.Status",
+      lens::LensOverlayClusterInfoStatus::kHttpError, 1);
+  histogram_tester.ExpectTotalCount("Lens.Overlay.ClusterInfo.ResponseTime", 1);
+}
+
+TEST_F(LensOverlayQueryControllerTest, ClusterInfoMetricsRecordedOnParseError) {
+  base::HistogramTester histogram_tester;
+  InitFeaturesWithClusterInfoOptimization();
+
+  base::test::TestFuture<std::vector<lens::mojom::OverlayObjectPtr>,
+                         lens::mojom::TextPtr, bool>
+      full_image_response_future;
+  TestLensOverlayQueryController query_controller(
+      full_image_response_future.GetRepeatingCallback(), base::NullCallback(),
+      base::NullCallback(), base::NullCallback(), base::NullCallback(),
+      fake_variations_client_.get(),
+      IdentityManagerFactory::GetForProfile(profile()), profile(),
+      lens::LensOverlayInvocationSource::kAppMenu,
+      /*use_dark_mode=*/false, GetGen204Controller());
+
+  query_controller.set_next_cluster_info_request_should_return_parse_error(
+      true);
+  lens::LensOverlayObjectsResponse fake_objects_response;
+  query_controller.set_fake_objects_response(fake_objects_response);
+
+  SkBitmap bitmap = CreateNonEmptyBitmap(100, 100);
+  query_controller.StartQueryFlow(
+      bitmap, bitmap, GURL(kTestPageUrl),
+      std::make_optional<std::string>(kTestPageTitle),
+      std::vector<lens::mojom::CenterRotatedBoxPtr>(),
+      /*underlying_page_contents=*/{},
+      /*primary_content_type=*/lens::MimeType::kUnknown,
+      /*pdf_current_page=*/std::nullopt, 0, base::TimeTicks::Now());
+
+  ASSERT_TRUE(full_image_response_future.Wait());
+  query_controller.EndQuery();
+
+  histogram_tester.ExpectUniqueSample(
+      "Lens.Overlay.ClusterInfo.Status",
+      lens::LensOverlayClusterInfoStatus::kProtoParseError, 1);
+  histogram_tester.ExpectTotalCount("Lens.Overlay.ClusterInfo.ResponseTime", 1);
+}
+
+TEST_F(LensOverlayQueryControllerTest,
+       IdentityDelegation_RetriesWithoutAuthorizationOn401) {
+  base::HistogramTester histogram_tester;
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeature(
+      lens::features::kLensComposeboxIdentityDelegation);
+
+  base::test::TestFuture<std::vector<lens::mojom::OverlayObjectPtr>,
+                         lens::mojom::TextPtr, bool>
+      full_image_response_future;
+  base::test::TestFuture<lens::proto::LensOverlayUrlResponse>
+      url_response_future;
+  TestLensOverlayQueryController query_controller(
+      full_image_response_future.GetRepeatingCallback(),
+      url_response_future.GetRepeatingCallback(), base::NullCallback(),
+      base::NullCallback(), base::NullCallback(), fake_variations_client_.get(),
+      IdentityManagerFactory::GetForProfile(profile()), profile(),
+      lens::LensOverlayInvocationSource::kAppMenu,
+      /*use_dark_mode=*/false, GetGen204Controller());
+
+  query_controller.set_fake_identity_delegation_headers(
+      std::vector<std::string>{"Origin", "https://www.google.com",
+                               "Authorization", "SAPISIDHASH 123_fake",
+                               "X-Goog-AuthUser", "0"});
+  query_controller.set_reject_requests_with_auth_header_with_401(true);
+
+  lens::LensOverlayServerClusterInfoResponse fake_cluster_info_response;
+  fake_cluster_info_response.set_server_session_id(kTestServerSessionId);
+  fake_cluster_info_response.set_search_session_id(kTestSearchSessionId);
+  query_controller.set_fake_cluster_info_response(fake_cluster_info_response);
+
+  lens::LensOverlayObjectsResponse fake_objects_response;
+  fake_objects_response.mutable_cluster_info()->set_server_session_id(
+      kTestServerSessionId);
+  query_controller.set_fake_objects_response(fake_objects_response);
+
+  SkBitmap bitmap = CreateNonEmptyBitmap(100, 100);
+  query_controller.StartQueryFlow(
+      bitmap, bitmap, GURL(kTestPageUrl),
+      std::make_optional<std::string>(kTestPageTitle),
+      std::vector<lens::mojom::CenterRotatedBoxPtr>(),
+      /*underlying_page_contents=*/{},
+      /*primary_content_type=*/lens::MimeType::kUnknown,
+      /*pdf_current_page=*/std::nullopt, 0, base::TimeTicks::Now());
+
+  ASSERT_TRUE(full_image_response_future.Wait());
+  EXPECT_FALSE(std::get<2>(full_image_response_future.Get()));
+  EXPECT_EQ(query_controller.num_cluster_info_fetch_requests_sent(), 2);
+  EXPECT_EQ(query_controller.num_full_image_requests_sent(), 2);
+
+  ASSERT_EQ(query_controller.sent_request_headers_history().size(), 4u);
+  EXPECT_THAT(query_controller.sent_request_headers_history()[0],
+              testing::Contains("Authorization"));
+  EXPECT_THAT(query_controller.sent_request_headers_history()[1],
+              testing::Not(testing::Contains("Authorization")));
+  EXPECT_THAT(query_controller.sent_request_headers_history()[1],
+              testing::Contains("Origin"));
+  EXPECT_THAT(query_controller.sent_request_headers_history()[2],
+              testing::Contains("Authorization"));
+  EXPECT_THAT(query_controller.sent_request_headers_history()[3],
+              testing::Not(testing::Contains("Authorization")));
+  EXPECT_THAT(query_controller.sent_request_headers_history()[3],
+              testing::Contains("Origin"));
+
+  histogram_tester.ExpectBucketCount(
+      "Lens.IdentityDelegation.RetriedWithoutAuthOn401",
+      lens::LensIdentityDelegationRetryRequestType::kOverlayClusterInfo, 1);
+  histogram_tester.ExpectBucketCount(
+      "Lens.IdentityDelegation.RetriedWithoutAuthOn401",
+      lens::LensIdentityDelegationRetryRequestType::kOverlayFetchRequest, 1);
+  histogram_tester.ExpectUniqueSample(
+      "Lens.Overlay.ClusterInfo.Status",
+      lens::LensOverlayClusterInfoStatus::kSuccess, 1);
+
+  query_controller.EndQuery();
+}
+
+TEST_F(
+    LensOverlayQueryControllerTest,
+    SendPartialPageContentRequest_ClearedOnResetPageContentDataBeforeDeferredFetch) {
+  InitFeaturesWithClusterInfoOptimization();
+
+  profile()->GetPrefs()->SetBoolean(
+      lens::prefs::kLensSharingPageScreenshotEnabled, false);
+  profile()->GetPrefs()->SetBoolean(lens::prefs::kLensSharingPageContentEnabled,
+                                    false);
+
+  base::test::TestFuture<std::vector<lens::mojom::OverlayObjectPtr>,
+                         lens::mojom::TextPtr, bool>
+      full_image_response_future;
+  TestLensOverlayQueryController query_controller(
+      full_image_response_future.GetRepeatingCallback(), base::DoNothing(),
+      base::NullCallback(), base::DoNothing(), base::NullCallback(),
+      fake_variations_client_.get(),
+      IdentityManagerFactory::GetForProfile(profile()), profile(),
+      lens::LensOverlayInvocationSource::kAppMenu,
+      /*use_dark_mode=*/false, GetGen204Controller());
+
+  lens::LensOverlayServerClusterInfoResponse fake_cluster_info_response;
+  fake_cluster_info_response.set_server_session_id(kTestServerSessionId);
+  fake_cluster_info_response.set_search_session_id(kTestSearchSessionId);
+  query_controller.set_fake_cluster_info_response(fake_cluster_info_response);
+  lens::LensOverlayObjectsResponse fake_objects_response;
+  fake_objects_response.mutable_cluster_info()->set_server_session_id(
+      kTestServerSessionId);
+  query_controller.set_fake_objects_response(fake_objects_response);
+
+  SkBitmap bitmap = CreateNonEmptyBitmap(100, 100);
+  std::vector<lens::PageContent> page_contents(kFakePdfPageContents.begin(),
+                                               kFakePdfPageContents.end());
+  query_controller.StartQueryFlow(
+      bitmap, bitmap, GURL(kTestPageUrl),
+      std::make_optional<std::string>(kTestPageTitle),
+      std::vector<lens::mojom::CenterRotatedBoxPtr>(), page_contents,
+      lens::MimeType::kPdf, /*pdf_current_page=*/std::nullopt, 0,
+      base::TimeTicks::Now());
+
+  std::vector<std::u16string> partial_content = {
+      u"this is a page with enough content to make it substantial",
+      u"this is a second page substantial enough content"};
+  query_controller.SendPartialPageContentRequest(partial_content);
+  EXPECT_EQ(query_controller.num_partial_page_content_requests_sent(), 0);
+
+  // Reset page content data and clear caller storage before the deferred
+  // cluster info response runs.
+  query_controller.ResetPageContentData();
+  page_contents.clear();
+  page_contents.shrink_to_fit();
+  partial_content.clear();
+  partial_content.shrink_to_fit();
+
+  query_controller.GrantPermissionForSession();
+  query_controller.MaybeRestartQueryFlow();
+  ASSERT_TRUE(full_image_response_future.Wait());
+
+  EXPECT_EQ(query_controller.num_full_image_requests_sent(), 1);
+  EXPECT_EQ(query_controller.num_page_content_update_requests_sent(), 0);
+  EXPECT_EQ(query_controller.num_partial_page_content_requests_sent(), 0);
+
+  query_controller.EndQuery();
+}
+
+TEST_F(LensOverlayQueryControllerTest,
+       SendPartialPageContentRequest_RetainsOwnedCopyAcrossDeferredFetch) {
+  InitFeaturesWithClusterInfoOptimization();
+
+  profile()->GetPrefs()->SetBoolean(
+      lens::prefs::kLensSharingPageScreenshotEnabled, false);
+  profile()->GetPrefs()->SetBoolean(lens::prefs::kLensSharingPageContentEnabled,
+                                    false);
+
+  base::test::TestFuture<std::vector<lens::mojom::OverlayObjectPtr>,
+                         lens::mojom::TextPtr, bool>
+      full_image_response_future;
+  TestLensOverlayQueryController query_controller(
+      full_image_response_future.GetRepeatingCallback(), base::DoNothing(),
+      base::NullCallback(), base::DoNothing(), base::NullCallback(),
+      fake_variations_client_.get(),
+      IdentityManagerFactory::GetForProfile(profile()), profile(),
+      lens::LensOverlayInvocationSource::kAppMenu,
+      /*use_dark_mode=*/false, GetGen204Controller());
+
+  lens::LensOverlayServerClusterInfoResponse fake_cluster_info_response;
+  fake_cluster_info_response.set_server_session_id(kTestServerSessionId);
+  fake_cluster_info_response.set_search_session_id(kTestSearchSessionId);
+  query_controller.set_fake_cluster_info_response(fake_cluster_info_response);
+  lens::LensOverlayObjectsResponse fake_objects_response;
+  fake_objects_response.mutable_cluster_info()->set_server_session_id(
+      kTestServerSessionId);
+  query_controller.set_fake_objects_response(fake_objects_response);
+
+  SkBitmap bitmap = CreateNonEmptyBitmap(100, 100);
+  query_controller.StartQueryFlow(
+      bitmap, bitmap, GURL(kTestPageUrl),
+      std::make_optional<std::string>(kTestPageTitle),
+      std::vector<lens::mojom::CenterRotatedBoxPtr>(), kFakePdfPageContents,
+      lens::MimeType::kPdf, /*pdf_current_page=*/std::nullopt, 0,
+      base::TimeTicks::Now());
+
+  {
+    std::vector<std::u16string> partial_content = {
+        u"this is a page with enough content to make it substantial",
+        u"this is a second page substantial enough content"};
+    query_controller.SendPartialPageContentRequest(partial_content);
+  }
+  EXPECT_EQ(query_controller.num_partial_page_content_requests_sent(), 0);
+
+  query_controller.GrantPermissionForSession();
+  query_controller.MaybeRestartQueryFlow();
+  ASSERT_TRUE(base::test::RunUntil([&]() {
+    return query_controller.num_partial_page_content_requests_sent() == 1;
+  }));
+
+  const auto& partial_pdf_document =
+      query_controller.last_sent_partial_content();
+  ASSERT_EQ(2, partial_pdf_document.pages_size());
+  EXPECT_EQ("this is a page with enough content to make it substantial",
+            partial_pdf_document.pages(0).text_segments(0));
+  EXPECT_EQ("this is a second page substantial enough content",
+            partial_pdf_document.pages(1).text_segments(0));
 
   query_controller.EndQuery();
 }

@@ -7,8 +7,6 @@
 
 #include <jni.h>
 
-#include <map>
-
 #include "base/android/jni_android.h"
 #include "base/android/jni_weak_ref.h"
 #include "base/android/scoped_java_ref.h"
@@ -16,6 +14,7 @@
 #include "base/memory/weak_ptr.h"
 #include "base/task/sequenced_task_runner.h"
 #include "chrome/browser/thumbnail/cc/thumbnail_cache.h"
+#include "components/sessions/core/session_id.h"
 #include "content/public/browser/render_widget_host_view.h"
 
 class TabAndroid;
@@ -23,6 +22,7 @@ class TabAndroid;
 namespace cc::slim {
 class Layer;
 }
+
 
 namespace ui {
 class UIResourceProvider;
@@ -35,6 +35,9 @@ class ThumbnailLayer;
 // A native component of the Java TabContentManager class.
 class TabContentManager : public thumbnail::ThumbnailCacheObserver {
  public:
+  using JavaBitmapCallback =
+      base::OnceCallback<void(const base::android::JavaRef<jobject>&)>;
+
   static TabContentManager* FromJavaObject(
       const base::android::JavaRef<jobject>& jobj);
 
@@ -50,13 +53,13 @@ class TabContentManager : public thumbnail::ThumbnailCacheObserver {
 
   virtual ~TabContentManager();
 
-  void Destroy(JNIEnv* env);
-
   void SetUIResourceProvider(
       base::WeakPtr<ui::UIResourceProvider> ui_resource_provider);
 
   // Get the live layer from the cache.
   scoped_refptr<cc::slim::Layer> GetLiveLayer(int tab_id);
+
+  TabAndroid* GetTab(int tab_id);
 
   // Returns the static ThumbnailLayer for a `tab_id`. Note that the lifecycle
   // of the thumbnail is managed by the ThumbnailCache and not the
@@ -72,48 +75,38 @@ class TabContentManager : public thumbnail::ThumbnailCacheObserver {
   void UpdateVisibleIds(const std::vector<int>& priority_ids,
                         int primary_tab_id);
 
-  void CaptureThumbnail(JNIEnv* env,
-                        TabAndroid* tab_android,
+  void CaptureThumbnail(TabAndroid* tab_android,
                         float thumbnail_scale,
                         bool return_bitmap,
-                        const base::android::JavaRef<jobject>& j_callback);
-  void CacheTabWithBitmap(JNIEnv* env,
-                          TabAndroid* tab_android,
+                        JavaBitmapCallback callback);
+  void CacheTabWithBitmap(TabAndroid* tab_android,
                           const base::android::JavaRef<jobject>& bitmap,
                           float thumbnail_scale);
-  void InvalidateIfChanged(JNIEnv* env, int32_t tab_id, const GURL& url);
-  void UpdateVisibleIds(JNIEnv* env,
-                        const base::android::JavaRef<jintArray>& priority,
-                        int32_t primary_tab_id);
+  void InvalidateIfChanged(int32_t tab_id, const GURL& url);
   void NativeRemoveTabThumbnail(int tab_id);
-  void RemoveTabThumbnail(JNIEnv* env, int32_t tab_id);
+  void RemoveTabThumbnail(int32_t tab_id);
+  void RemoveAllTabThumbnailsExceptForIds(std::vector<int32_t> tab_ids);
   void OnUIResourcesWereEvicted();
-  void WaitForJpegTabThumbnail(
-      JNIEnv* env,
-      int32_t tab_id,
-      const base::android::JavaRef<jobject>& j_callback);
-  void GetEtc1TabThumbnail(JNIEnv* env,
-                           int32_t tab_id,
-                           const base::android::JavaRef<jobject>& j_callback);
-  void SetCaptureMinRequestTimeForTesting(JNIEnv* env, int32_t time_ms);
-  bool IsTabCaptureInFlightForTesting(JNIEnv* env, int32_t tab_id);
+  void WaitForJpegTabThumbnail(int32_t tab_id,
+                               base::OnceCallback<void(bool)> callback);
+  void GetEtc1TabThumbnail(int32_t tab_id, JavaBitmapCallback callback);
+  void SetCaptureMinRequestTimeForTesting(int32_t time_ms);
+  bool IsTabCaptureInFlightForTesting(int32_t tab_id);
 
   // ThumbnailCacheObserver implementation;
   void OnThumbnailAddedToCache(thumbnail::TabId tab_id) override;
   void OnFinishedThumbnailRead(thumbnail::TabId tab_id) override;
 
  private:
+  friend class TabContentManagerTest;
+
   class TabReadbackRequest;
-  // TODO(crbug.com/41314695) check sizes and consider using base::flat_map if
-  // these layer maps are small.
-  using ThumbnailLayerMap = std::map<int, scoped_refptr<ThumbnailLayer>>;
+  using ThumbnailLayerMap = base::flat_map<int, scoped_refptr<ThumbnailLayer>>;
   using TabReadbackRequestMap =
       absl::flat_hash_map<int, std::unique_ptr<TabReadbackRequest>>;
   using ThumbnailCaptureTrackerPtr =
       std::unique_ptr<thumbnail::ThumbnailCaptureTracker,
                       base::OnTaskRunnerDeleter>;
-  using JavaBitmapCallback =
-      base::OnceCallback<void(const base::android::JavaRef<jobject>&)>;
 
   ThumbnailCaptureTrackerPtr TrackCapture(thumbnail::TabId tab_id);
   void CleanupTrackers();

@@ -3,20 +3,24 @@
 // found in the LICENSE file.
 import 'chrome-untrusted://read-anything-side-panel.top-chrome/read_anything.js';
 
-import type {AppElement} from 'chrome-untrusted://read-anything-side-panel.top-chrome/read_anything.js';
-import {ContentController, NodeStore, playFromSelectionTimeout, SelectionController, setInstance, SpeechBrowserProxyImpl, SpeechController, ToolbarEvent, VoiceLanguageController} from 'chrome-untrusted://read-anything-side-panel.top-chrome/read_anything.js';
-import {assertEquals, assertFalse, assertTrue} from 'chrome-untrusted://webui-test/chai_assert.js';
-import {MockTimer} from 'chrome-untrusted://webui-test/mock_timer.js';
+import type {AppElement, ContentController, NodeStore, SpeechController} from 'chrome-untrusted://read-anything-side-panel.top-chrome/read_anything.js';
+import {ContentType, SelectionController, setInstance, ToolbarEvent} from 'chrome-untrusted://read-anything-side-panel.top-chrome/read_anything.js';
+import {assertEquals, assertTrue} from 'chrome-untrusted://webui-test/chai_assert.js';
 import {microtasksFinished} from 'chrome-untrusted://webui-test/test_util.js';
 
-import {createAndSetVoices, emitEvent, mockMetrics, setupBasicSpeech, stubAnimationFrame} from './common.js';
-import {TestSpeechBrowserProxy} from './test_speech_browser_proxy.js';
+import {emitEvent, playFromSelectionWithMockTimer, setupAppTestEnvironment, setupBasicSpeech} from './common.js';
+import type {TestSpeechBrowserProxy} from './test_speech_browser_proxy.js';
 
+// Integration tests for Read Aloud playback over real DOM content. Uses the
+// real ReadAloud model so text is segmented from the DOM. Unit tests for the
+// model and SpeechController are in read_aloud_model_test.ts and
+// speech_controller_test.ts.
 suite('Speech', () => {
   let app: AppElement;
   let speech: TestSpeechBrowserProxy;
-  let voiceLanguageController: VoiceLanguageController;
   let speechController: SpeechController;
+  let contentController: ContentController;
+  let nodeStore: NodeStore;
 
   const paragraph1: string[] = [
     'Something has changed within me, something is not the same.',
@@ -31,81 +35,50 @@ suite('Speech', () => {
     'And you won\'t bring me down.',
   ];
 
-  const leafIds = [3, 5];
-  const axTree = {
-    rootId: 1,
-    nodes: [
-      {
-        id: 1,
-        role: 'rootWebArea',
-        htmlTag: '#document',
-        childIds: [2, 4],
-      },
-      {
-        id: 2,
-        role: 'paragraph',
-        htmlTag: 'p',
-        childIds: [3],
-      },
-      {
-        id: 3,
-        role: 'staticText',
-        name: paragraph1.join(' '),
-      },
-      {
-        id: 4,
-        role: 'paragraph',
-        htmlTag: 'p',
-        childIds: [5],
-      },
-      {
-        id: 5,
-        role: 'staticText',
-        name: paragraph2.join(' '),
-      },
-    ],
-  };
+  function buildDOMTree() {
+    app.$.container.replaceChildren();
+
+    const p1 = document.createElement('p');
+    const node3 = document.createTextNode(paragraph1.join(' '));
+    nodeStore.setDomNode(p1, 2);
+    nodeStore.setDomNode(node3, 3);
+    p1.appendChild(node3);
+    app.$.container.appendChild(p1);
+
+    const p2 = document.createElement('p');
+    const node5 = document.createTextNode(paragraph2.join(' '));
+    nodeStore.setDomNode(p2, 4);
+    nodeStore.setDomNode(node5, 5);
+    p2.appendChild(node5);
+    app.$.container.appendChild(p2);
+
+    nodeStore.setDomNode(app.$.container, 1);
+    contentController.setState(ContentType.HAS_CONTENT);
+  }
 
   function getSpokenText(): string {
     assertEquals(1, speech.getCallCount('speak'));
     return speech.getArgs('speak')[0].text.trim();
   }
 
-  setup(() => {
-    // Clearing the DOM should always be done first.
-    document.body.innerHTML = window.trustedTypes!.emptyHTML;
-    // Do not call the real `onConnected()`. As defined in
-    // ReadAnythingAppController, onConnected creates mojo pipes to connect to
-    // the rest of the Read Anything feature, which we are not testing here.
-    chrome.readingMode.onConnected = () => {};
-    if (chrome.readingMode.isTsTextSegmentationEnabled) {
-      stubAnimationFrame();
-    }
-    // Ensure the ReadAloudModel is not shared between tests.
-    setInstance(null);
-    speech = new TestSpeechBrowserProxy();
-    SpeechBrowserProxyImpl.setInstance(speech);
-    chrome.readingMode.shouldShowUi = () => true;
-    chrome.readingMode.showLoading = () => {};
-    chrome.readingMode.restoreSettingsFromPrefs = () => {};
-    chrome.readingMode.languageChanged = () => {};
-    chrome.readingMode.onTtsEngineInstalled = () => {};
-    mockMetrics();
-    voiceLanguageController = new VoiceLanguageController();
-    VoiceLanguageController.setInstance(voiceLanguageController);
-    speechController = new SpeechController();
-    SpeechController.setInstance(speechController);
-    ContentController.setInstance(new ContentController());
-
-    app = document.createElement('read-anything-app');
-    document.body.appendChild(app);
+  setup(async () => {
+    const result = await setupAppTestEnvironment({useRealReadAloudModel: true});
+    app = result.app;
+    nodeStore = result.nodeStore;
+    speech = result.speech;
+    speechController = result.speechController;
+    contentController = result.contentController;
     setupBasicSpeech(speech);
-    chrome.readingMode.setContentForTesting(axTree, leafIds);
+    buildDOMTree();
+    await microtasksFinished();
+    // Text in hidden containers is skipped by Read Aloud.
+    assertTrue(app.$.container.checkVisibility());
     speech.reset();
   });
 
-  test('speaks all text by sentences', () => {
+  test('speaks all text by sentences', async () => {
     emitEvent(app, ToolbarEvent.PLAY_PAUSE);
+    await microtasksFinished();
     assertEquals(1, speech.getCallCount('speak'));
     const spoken1 = speech.getArgs('speak')[0];
     assertEquals(paragraph1[0], spoken1.text.trim());
@@ -175,167 +148,153 @@ suite('Speech', () => {
     assertEquals(paragraph1[0], spoken9.text.trim());
   });
 
-  test('uses set language', () => {
-    const expectedLang = 'fr';
-    chrome.readingMode.setLanguageForTesting(expectedLang);
-
-    emitEvent(app, ToolbarEvent.PLAY_PAUSE);
-
-    assertEquals(1, speech.getCallCount('speak'));
-    assertEquals(expectedLang, speech.getArgs('speak')[0].lang);
-  });
-
   suite('with text selected', () => {
-    let mockTimer: MockTimer;
+    const fragment1 = ' This is a sentence';
+    const fragment2 = ' that ends in the next node. ';
+    const fragment3 =
+        'And a following sentence in the same node to be selected.';
+
+    function buildSplitNodeDOM() {
+      app.$.container.replaceChildren();
+
+      const p = document.createElement('p');
+      nodeStore.setDomNode(p, 2);
+
+      const a = document.createElement('a');
+      nodeStore.setDomNode(a, 3);
+
+      const node4 = document.createTextNode(fragment1);
+      nodeStore.setDomNode(node4, 4);
+      a.appendChild(node4);
+      p.appendChild(a);
+
+      const node5 = document.createTextNode(fragment2 + fragment3);
+      nodeStore.setDomNode(node5, 5);
+      p.appendChild(node5);
+
+      app.$.container.appendChild(p);
+      nodeStore.setDomNode(app.$.container, 1);
+      contentController.setState(ContentType.HAS_CONTENT);
+    }
 
     function selectAndPlay(
-        baseTree: any, anchorId: number, anchorOffset: number, focusId: number,
-        focusOffset: number, isBackward: boolean = false): void {
+        anchorId: number, anchorOffset: number, focusId: number,
+        focusOffset: number, isBackward: boolean = false,
+        isSplitNode: boolean = false): void {
       select(
-          baseTree, anchorId, anchorOffset, focusId, focusOffset, isBackward);
-      playFromSelection();
+          anchorId, anchorOffset, focusId, focusOffset, isBackward,
+          isSplitNode);
+      playFromSelectionWithMockTimer(app);
     }
 
     function select(
-        baseTree: any, anchorId: number, anchorOffset: number, focusId: number,
-        focusOffset: number, isBackward: boolean = false): void {
-      mockTimer.install();
-      stubAnimationFrame();
-      const selectedTree = Object.assign(
-          {
-            selection: {
-              anchor_object_id: anchorId,
-              focus_object_id: focusId,
-              anchor_offset: anchorOffset,
-              focus_offset: focusOffset,
-              is_backward: isBackward,
-            },
-          },
-          baseTree);
-      chrome.readingMode.setContentForTesting(selectedTree, leafIds);
+        anchorId: number, anchorOffset: number, focusId: number,
+        focusOffset: number, isBackward: boolean = false,
+        isSplitNode: boolean = false): void {
+      if (isSplitNode) {
+        buildSplitNodeDOM();
+      } else {
+        buildDOMTree();
+      }
+      setInstance(null);
+      speechController.resetForNewContent();
+      speechController.initializeSpeechTree(app.$.container);
+
+      const anchorNode = nodeStore.getDomNode(anchorId);
+      const focusNode = nodeStore.getDomNode(focusId);
+      if (anchorNode && focusNode) {
+        const range = document.createRange();
+        if (isBackward) {
+          range.setStart(focusNode, focusOffset);
+          range.setEnd(anchorNode, anchorOffset);
+        } else {
+          range.setStart(anchorNode, anchorOffset);
+          range.setEnd(focusNode, focusOffset);
+        }
+        const selection = app.getSelection();
+        assertTrue(!!selection);
+        selection.removeAllRanges();
+        selection.addRange(range);
+      }
+
       const selectionController = SelectionController.getInstance();
-      selectionController.updateSelection(app.getSelection(), app.$.container);
       selectionController.onSelectionChange(app.getSelection());
+      speechController.onSelectionChange(
+          selectionController.getCurrentSelectionStart());
     }
 
-    function playFromSelection() {
-      emitEvent(app, ToolbarEvent.PLAY_PAUSE);
-      mockTimer.tick(playFromSelectionTimeout);
-      mockTimer.uninstall();
-    }
-
-    setup(() => {
-      mockTimer = new MockTimer();
-      return microtasksFinished();
-    });
+    setup(() => microtasksFinished());
 
     test('first play starts from selected node', () => {
-      selectAndPlay(axTree, 5, 0, 5, 7);
+      selectAndPlay(5, 0, 5, 7);
       assertEquals(paragraph2[0], getSpokenText());
     });
 
     test('selection is cleared after play', () => {
-      selectAndPlay(axTree, 5, 0, 5, 10);
+      selectAndPlay(5, 0, 5, 10);
       const selection = app.getSelection();
       assertTrue(!!selection);
       assertEquals('None', selection.type);
     });
 
     test('in middle of node, play from beginning of node', async () => {
-      selectAndPlay(axTree, 5, 10, 5, 20);
+      selectAndPlay(5, 10, 5, 20);
       await microtasksFinished();
       assertEquals(paragraph2[0], getSpokenText());
     });
 
     test('when selection crosses nodes, play from earlier node', () => {
-      selectAndPlay(axTree, 3, 10, 5, 10);
+      selectAndPlay(3, 10, 5, 10);
       assertEquals(paragraph1[0], getSpokenText());
     });
 
     test('when selection is backward, play from earlier node', () => {
-      selectAndPlay(axTree, 5, 10, 3, 10, /*isBackward=*/ true);
+      selectAndPlay(5, 10, 3, 10, /*isBackward=*/ true);
       assertEquals(paragraph1[0], getSpokenText());
     });
 
     test('after speech started, cancels and plays from selection', () => {
-      select(axTree, 5, 0, 5, 10);
-      const domNode = NodeStore.getInstance().getDomNode(1);
+      select(5, 0, 5, 10);
+      const domNode = nodeStore.getDomNode(1);
       speechController.initializeSpeechTree(domNode);
       speechController.setHasSpeechBeenTriggered(true);
       speech.reset();
 
-      playFromSelection();
+      playFromSelectionWithMockTimer(app);
 
       assertEquals(1, speech.getCallCount('cancel'));
       assertEquals(paragraph2[0], getSpokenText());
     });
 
     test('after two selections, plays from most recent selection', () => {
-      select(axTree, 5, 0, 5, 10);
-      let domNode = NodeStore.getInstance().getDomNode(1);
+      select(5, 0, 5, 10);
+      let domNode = nodeStore.getDomNode(1);
       speechController.initializeSpeechTree(domNode);
       speechController.setHasSpeechBeenTriggered(true);
       speech.reset();
 
-      playFromSelection();
+      playFromSelectionWithMockTimer(app);
 
       assertEquals(1, speech.getCallCount('cancel'));
       assertEquals(paragraph2[0], getSpokenText());
 
-      select(axTree, 3, 10, 5, 10);
-      domNode = NodeStore.getInstance().getDomNode(1);
+      select(3, 10, 5, 10);
+      domNode = nodeStore.getDomNode(1);
+      speechController.clearReadAloudState();
       speechController.initializeSpeechTree(domNode);
       speechController.setHasSpeechBeenTriggered(true);
       speech.reset();
 
-      playFromSelection();
+      playFromSelectionWithMockTimer(app);
 
       assertEquals(1, speech.getCallCount('cancel'));
       assertEquals(paragraph1[0], getSpokenText());
     });
 
     test('play from selection when node split across sentences', () => {
-      const fragment1 = ' This is a sentence';
-      const fragment2 = ' that ends in the next node. ';
-      const fragment3 =
-          'And a following sentence in the same node to be selected.';
-      const splitNodeTree = {
-        rootId: 1,
-        nodes: [
-          {
-            id: 1,
-            role: 'rootWebArea',
-            htmlTag: '#document',
-            childIds: [2],
-          },
-          {
-            id: 2,
-            role: 'paragraph',
-            htmlTag: 'p',
-            childIds: [3, 5],
-          },
-          {
-            id: 3,
-            role: 'link',
-            htmlTag: 'a',
-            url: 'http://www.google.com',
-            childIds: [4],
-          },
-          {
-            id: 4,
-            role: 'staticText',
-            name: fragment1,
-          },
-          {
-            id: 5,
-            role: 'staticText',
-            name: fragment2 + fragment3,
-          },
-        ],
-      };
       selectAndPlay(
-          splitNodeTree, 5, fragment2.length + 1, 5,
-          fragment2.length + fragment3.length);
+          5, fragment2.length + 1, 5, fragment2.length + fragment3.length,
+          /*isBackward=*/ false, /*isSplitNode=*/ true);
 
       // We shouldn't speak fragment2 even though it's in the same node
       // because the selection only covers fragment 3.
@@ -343,67 +302,20 @@ suite('Speech', () => {
     });
   });
 
-  test('next granularity plays from there', async () => {
-    await microtasksFinished();
+  test('next granularity plays from there', () => {
+    emitEvent(app, ToolbarEvent.PLAY_PAUSE);
+    speech.reset();
     emitEvent(app, ToolbarEvent.NEXT_GRANULARITY);
     assertEquals(paragraph1[1], getSpokenText());
   });
 
   test('previous granularity plays from there', () => {
-    chrome.readingMode.initAxPositionWithNode(2);
     emitEvent(app, ToolbarEvent.PLAY_PAUSE);
+    emitEvent(app, ToolbarEvent.NEXT_GRANULARITY);
     speech.reset();
 
     emitEvent(app, ToolbarEvent.PREVIOUS_GRANULARITY);
 
     assertEquals(paragraph1[0], getSpokenText());
-  });
-
-  suite('while playing', () => {
-    setup(() => {
-      const domNode = NodeStore.getInstance().getDomNode(1);
-      speechController.initializeSpeechTree(domNode);
-      emitEvent(app, ToolbarEvent.PLAY_PAUSE);
-    });
-
-    test('voice change cancels and restarts speech', () => {
-      createAndSetVoices(speech, [
-        {lang: 'en', name: 'Google Sheldon'},
-        {lang: 'en', name: 'Google Mary'},
-      ]);
-      speech.reset();
-
-      emitEvent(
-          app, ToolbarEvent.VOICE,
-          {detail: {selectedVoice: speech.getVoices()[1]}});
-
-      assertEquals(2, speech.getCallCount('cancel'));
-      assertEquals(1, speech.getCallCount('speak'));
-      assertEquals(0, speech.getCallCount('pause'));
-    });
-
-    test('rate change cancels and restarts speech', () => {
-      speech.reset();
-
-      emitEvent(app, ToolbarEvent.RATE);
-
-      assertEquals(2, speech.getCallCount('cancel'));
-      assertEquals(1, speech.getCallCount('speak'));
-      assertEquals(0, speech.getCallCount('pause'));
-    });
-
-    test('before speech engine is loaded is not playable', async () => {
-      await microtasksFinished();
-      assertFalse(app.$.toolbar.isReadAloudPlayable);
-    });
-
-    test('after speech engine is loaded is playable', async () => {
-      assertEquals(1, speech.getCallCount('speak'));
-
-      speech.getArgs('speak')[0].onstart();
-      await microtasksFinished();
-
-      assertTrue(app.$.toolbar.isReadAloudPlayable);
-    });
   });
 });

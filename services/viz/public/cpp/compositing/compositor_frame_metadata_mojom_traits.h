@@ -9,10 +9,13 @@
 #include <optional>
 #include <vector>
 
+#include "base/types/expected.h"
 #include "build/build_config.h"
 #include "components/viz/common/quads/compositor_frame_metadata.h"
 #include "components/viz/common/quads/offset_tag.h"
 #include "components/viz/common/surfaces/region_capture_bounds.h"
+#include "components/viz/common/surfaces/tracked_element_rects.h"
+#include "mojo/public/cpp/bindings/deserialization_error.h"
 #include "services/viz/public/cpp/compositing/begin_frame_args_mojom_traits.h"
 #include "services/viz/public/cpp/compositing/compositor_frame_transition_directive_mojom_traits.h"
 #include "services/viz/public/cpp/compositing/frame_deadline_mojom_traits.h"
@@ -20,12 +23,32 @@
 #include "services/viz/public/cpp/compositing/offset_tag_mojom_traits.h"
 #include "services/viz/public/cpp/compositing/region_capture_bounds_mojom_traits.h"
 #include "services/viz/public/cpp/compositing/surface_range_mojom_traits.h"
+#include "services/viz/public/cpp/compositing/tracked_element_rects_mojom_traits.h"
 #include "services/viz/public/mojom/compositing/compositor_frame_metadata.mojom-shared.h"
 #include "ui/gfx/mojom/delegated_ink_metadata_mojom_traits.h"
-#include "ui/gfx/mojom/display_color_spaces_mojom_traits.h"
 #include "ui/gfx/mojom/overlay_transform_mojom_traits.h"
 
 namespace mojo {
+
+template <>
+struct StructTraits<viz::mojom::SurfaceIdAndDeadlineDataView,
+                    viz::SurfaceIdAndDeadline> {
+  static const viz::SurfaceId& surface_id(
+      const viz::SurfaceIdAndDeadline& input) {
+    return input.surface_id;
+  }
+
+  static std::optional<uint32_t> deadline_in_frames(
+      const viz::SurfaceIdAndDeadline& input) {
+    return input.deadline_in_frames;
+  }
+
+  static bool Read(viz::mojom::SurfaceIdAndDeadlineDataView data,
+                   viz::SurfaceIdAndDeadline* out) {
+    out->deadline_in_frames = data.deadline_in_frames();
+    return data.ReadSurfaceId(&out->surface_id);
+  }
+};
 
 template <>
 struct StructTraits<viz::mojom::CompositorFrameMetadataDataView,
@@ -45,6 +68,11 @@ struct StructTraits<viz::mojom::CompositorFrameMetadataDataView,
     return metadata.page_scale_factor;
   }
 
+  static float surface_backing_size_scale_factor(
+      const viz::CompositorFrameMetadata& metadata) {
+    return metadata.surface_backing_size_scale_factor;
+  }
+
   static gfx::SizeF scrollable_viewport_size(
       const viz::CompositorFrameMetadata& metadata) {
     return metadata.scrollable_viewport_size;
@@ -53,11 +81,6 @@ struct StructTraits<viz::mojom::CompositorFrameMetadataDataView,
   static gfx::Size visible_viewport_size(
       const viz::CompositorFrameMetadata& metadata) {
     return metadata.visible_viewport_size;
-  }
-
-  static gfx::ContentColorUsage content_color_usage(
-      const viz::CompositorFrameMetadata& metadata) {
-    return metadata.content_color_usage;
   }
 
   static bool may_contain_video(const viz::CompositorFrameMetadata& metadata) {
@@ -99,7 +122,7 @@ struct StructTraits<viz::mojom::CompositorFrameMetadataDataView,
     return metadata.referenced_surfaces;
   }
 
-  static const std::vector<viz::SurfaceId>& activation_dependencies(
+  static const std::vector<viz::SurfaceIdAndDeadline>& activation_dependencies(
       const viz::CompositorFrameMetadata& metadata) {
     return metadata.activation_dependencies;
   }
@@ -134,6 +157,11 @@ struct StructTraits<viz::mojom::CompositorFrameMetadataDataView,
     return metadata.top_controls_visible_height;
   }
 
+  static std::optional<uint32_t> view_transition_deadline_in_frames(
+      const viz::CompositorFrameMetadata& metadata) {
+    return metadata.view_transition_deadline_in_frames;
+  }
+
   static gfx::OverlayTransform display_transform_hint(
       const viz::CompositorFrameMetadata& metadata) {
     return metadata.display_transform_hint;
@@ -142,11 +170,6 @@ struct StructTraits<viz::mojom::CompositorFrameMetadataDataView,
   static bool is_mobile_optimized(
       const viz::CompositorFrameMetadata& metadata) {
     return metadata.is_mobile_optimized;
-  }
-
-  static bool prefer_efficient_scheduling(
-      const viz::CompositorFrameMetadata& metadata) {
-    return metadata.prefer_efficient_scheduling;
   }
 
   static const std::unique_ptr<gfx::DelegatedInkMetadata>&
@@ -194,8 +217,14 @@ struct StructTraits<viz::mojom::CompositorFrameMetadataDataView,
     return metadata.trees_in_viz_timing_details;
   }
 
-  static bool Read(viz::mojom::CompositorFrameMetadataDataView data,
-                   viz::CompositorFrameMetadata* out);
+  static const viz::TrackedElementRects& tracked_element_rects(
+      const viz::CompositorFrameMetadata& metadata) {
+    return metadata.tracked_element_rects;
+  }
+
+  static base::expected<void, DeserializationError> Read(
+      viz::mojom::CompositorFrameMetadataDataView data,
+      viz::CompositorFrameMetadata* out);
 };
 
 }  // namespace mojo

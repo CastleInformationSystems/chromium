@@ -6,6 +6,7 @@
 #define COMPONENTS_ENTERPRISE_BROWSER_REPORTING_REPORT_SCHEDULER_H_
 
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -14,6 +15,7 @@
 #include "base/memory/weak_ptr.h"
 #include "base/time/time.h"
 #include "base/timer/wall_clock_timer.h"
+#include "base/values.h"
 #include "components/enterprise/browser/reporting/report_uploader.h"
 #include "components/enterprise/browser/reporting/report_util.h"
 #include "components/enterprise/browser/reporting/user_security_signals_service.h"
@@ -36,7 +38,7 @@ class ReportGenerator;
 // administrative policy. If either of these triggers fires while a report is
 // being generated, processing is deferred until the existing processing
 // completes.
-class ReportScheduler {
+class ReportScheduler : public ReportUploader::Listener {
  public:
   using ReportTriggerCallback = base::RepeatingCallback<void(ReportTrigger)>;
 
@@ -66,10 +68,13 @@ class ReportScheduler {
     virtual std::string GetProfileClientId() = 0;
 
     // Security signals
-    virtual bool AreSecurityReportsEnabled();
-    virtual bool UseCookiesInUploads();
+    bool AreSecurityReportsEnabled();
+    bool UseCookiesInUploads();
     // Invoked when security signals was uploaded by a report.
-    virtual void OnSecuritySignalsUploaded();
+    void OnSecuritySignalsUploaded();
+
+    // Returns true if the current profile is an isolated profile.
+    virtual bool IsIsolatedProfile() const = 0;
 
    protected:
     ReportTriggerCallback trigger_report_callback_;
@@ -98,12 +103,19 @@ class ReportScheduler {
   ReportScheduler(const ReportScheduler&) = delete;
   ReportScheduler& operator=(const ReportScheduler&) = delete;
 
-  ~ReportScheduler();
+  ~ReportScheduler() override;
 
   // Returns true if cloud reporting is enabled.
   bool IsReportingEnabled() const;
   // Returns true if security signals reporting is enabled.
   bool AreSecurityReportsEnabled() const;
+
+  // Returns the security signals in the last report successfully uploaded by
+  // this scheduler, or std::nullopt if there is none. Unlike a preview
+  // generated on demand, it includes signals that are only collected during
+  // uploads (e.g. client certificates). Debugging use only (e.g.
+  // chrome://connectors-internals).
+  const std::optional<base::DictValue>& GetLastUploadedSignals() const;
 
   // Returns true if next report has been scheduled. The report will be
   // scheduled only if the previous report is uploaded successfully and the
@@ -118,7 +130,7 @@ class ReportScheduler {
 
   void OnDMTokenUpdated();
 
-  void UploadFullReport(base::OnceClosure on_report_uploaded);
+  void UploadReport(base::OnceClosure on_report_uploaded);
 
  private:
   // Observes CloudReportingEnabled policy.
@@ -128,6 +140,10 @@ class ReportScheduler {
   // kUserSecuritySignalsReporting, including the first policy value check
   // during startup.
   void OnReportEnabledPrefChanged();
+
+  // Returns the security signals mode for the given report type and trigger.
+  SecuritySignalsMode GetSecurityMode(ReportType report_type,
+                                      ReportTrigger trigger) const;
 
   // Stops the periodic timer and the update observer.
   void Stop();
@@ -146,6 +162,31 @@ class ReportScheduler {
   // Starts report generation in response to |trigger|.
   void GenerateAndUploadReport(ReportTrigger trigger);
 
+  // Starts report generation workflow.
+  void StartReportGeneration(ReportTrigger trigger, bool is_retrying);
+
+  // Returns true if we need to fetch a challenge before generating the report.
+  bool NeedChallenge(ReportTrigger trigger,
+                     SecuritySignalsMode signals_mode) const;
+
+  // Callback for GenerateChromeProfileChallenge.
+  void OnChallengeGenerated(
+      ReportTrigger trigger,
+      SecuritySignalsMode signals_mode,
+      policy::DeviceManagementStatus status,
+      const enterprise_management::GenerateChromeProfileChallengeResponse&
+          response);
+
+  // Continues report generation after challenge fetch (or if no challenge is
+  // needed).
+  void ContinueGenerateAndUploadReport(
+      ReportTrigger trigger,
+      SecuritySignalsMode signals_mode,
+      const std::optional<std::string>& challenge);
+
+  // ReportUploader::Listener implementation:
+  void OnReportWillRetry(const ReportGenerationConfig& config) override;
+
   // Continues processing a report (contained in the |result| collection) by
   // sending it to the uploader.
   void OnReportGenerated(
@@ -162,7 +203,12 @@ class ReportScheduler {
   // Records that `active_trigger_` was responsible for an upload attempt.
   void RecordUploadTrigger();
 
+  // Updates kLastUploadTimestamp pref to now and restarts the periodic report
+  // timer if cloud reporting is enabled.
+  void UpdateLastUploadTimestampAndStartNextReport();
+
   ReportType TriggerToReportType(ReportTrigger trigger);
+  bool IsTriggerEnabled(ReportTrigger trigger) const;
 
   policy::DMToken GetDMToken();
 
@@ -187,6 +233,18 @@ class ReportScheduler {
   ReportGenerationConfig active_report_generation_config_ =
       ReportGenerationConfig(ReportTrigger::kTriggerNone);
 
+  // The start time of the active report generation/upload process.
+  base::TimeTicks report_generation_start_time_;
+
+  // The security signals included in the report that is currently being
+  // uploaded, if any. Promoted to `last_uploaded_signals_` once the upload
+  // succeeds.
+  std::optional<base::DictValue> pending_signals_;
+
+  // The security signals included in the last report that was successfully
+  // uploaded, if any. Kept in memory only, as they contain device identifiers.
+  std::optional<base::DictValue> last_uploaded_signals_;
+
   // The set of triggers that have fired while processing a report (a bitfield
   // of ReportTrigger values). They will be handled following completion of the
   // in-process report.
@@ -198,7 +256,7 @@ class ReportScheduler {
   // pref is true.
   bool require_policy_fetch_with_profile_id_;
 
-  ReportType full_report_type_;
+  ReportType status_report_type_;
 
   std::vector<std::unique_ptr<ReportUploader>> report_uploaders_for_test_;
 

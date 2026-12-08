@@ -4,16 +4,21 @@
 
 #include "media/audio/android/aaudio_output.h"
 
+#include "base/feature_list.h"
 #include "base/functional/bind.h"
 #include "base/memory/raw_ptr.h"
 #include "base/numerics/checked_math.h"
+#include "base/synchronization/lock.h"
 #include "base/task/sequenced_task_runner.h"
 #include "media/audio/android/audio_device.h"
 #include "media/audio/android/audio_manager_android.h"
+#include "media/audio/audio_features.h"
 #include "media/audio/audio_manager.h"
 #include "media/base/amplitude_peak_detector.h"
 #include "media/base/audio_bus.h"
+#include "media/base/audio_pull_fifo.h"
 #include "media/base/audio_sample_types.h"
+#include "media/base/audio_timestamp_helper.h"
 
 namespace media {
 
@@ -26,6 +31,7 @@ AAudioOutputStream::AAudioOutputStream(
     : audio_manager_(manager),
       params_(params),
       peak_detector_(std::move(peak_detected_cb)),
+      delay_helper_(params_.sample_rate()),
       stream_wrapper_(this,
                       AAudioStreamWrapper::StreamType::kOutput,
                       params,
@@ -38,7 +44,14 @@ AAudioOutputStream::~AAudioOutputStream() {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
 }
 
-void AAudioOutputStream::Flush() {}
+void AAudioOutputStream::Flush() {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+
+  base::AutoLock al(lock_);
+  if (pull_fifo_) {
+    pull_fifo_->Clear();
+  }
+}
 
 bool AAudioOutputStream::Open() {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
@@ -47,10 +60,23 @@ bool AAudioOutputStream::Open() {
     return false;
   }
 
+  CreateAudioBusAndFifo();
+
+  return true;
+}
+
+void AAudioOutputStream::CreateAudioBusAndFifo() {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+
   CHECK(!audio_bus_);
   audio_bus_ = AudioBus::Create(params_);
 
-  return true;
+  if (base::FeatureList::IsEnabled(features::kAAudioVariableSizedCallbacks)) {
+    pull_fifo_ = std::make_unique<AudioPullFifo>(
+        params_.channels(), params_.frames_per_buffer(),
+        base::BindRepeating(&AAudioOutputStream::RefillFifo,
+                            base::Unretained(this)));
+  }
 }
 
 void AAudioOutputStream::Close() {
@@ -107,6 +133,10 @@ void AAudioOutputStream::Stop() {
 
     // OnAudioDataRequested should no longer provide data from this point on.
     callback_ = nullptr;
+
+    if (pull_fifo_) {
+      pull_fifo_->Clear();
+    }
   }
 
   if (!stream_wrapper_.Stop()) {
@@ -126,21 +156,71 @@ bool AAudioOutputStream::OnAudioDataRequested(base::span<float> audio_data) {
   const base::TimeTicks delay_timestamp = base::TimeTicks::Now();
   const base::TimeDelta delay = stream_wrapper_.GetOutputDelay(delay_timestamp);
 
-  const int frames_filled =
-      callback_->OnMoreData(delay, delay_timestamp, {}, audio_bus_.get());
+  if (pull_fifo_) {
+    delay_helper_.SetBaseTimestamp(delay);
+    delay_timestamp_ = delay_timestamp;
 
-  if (!frames_filled) {
+    const size_t channels = params_.channels();
+
+    while (!audio_data.empty()) {
+      const size_t frames_to_pull =
+          std::min(audio_data.size() / channels,
+                   static_cast<size_t>(audio_bus_->frames()));
+
+      pull_fifo_->Consume(audio_bus_.get(), frames_to_pull);
+
+      audio_bus_->Scale(muted_ ? 0.0 : volume_);
+      audio_bus_->ToInterleavedPartial<Float32SampleTypeTraits>(
+          0, audio_data.take_first(frames_to_pull * channels));
+
+      delay_helper_.AddFrames(frames_to_pull);
+    }
+
+    return true;
+  }
+
+  if (!PullDataFromSource(delay, delay_timestamp, audio_bus_.get())) {
     std::ranges::fill(audio_data, 0.0);
     return true;
   }
 
-  peak_detector_.FindPeak(audio_bus_.get());
-
-  CHECK_EQ(frames_filled, audio_bus_->frames());
-
   audio_bus_->Scale(muted_ ? 0.0 : volume_);
   audio_bus_->ToInterleaved<Float32SampleTypeTraits>(audio_data);
 
+  return true;
+}
+
+void AAudioOutputStream::RefillFifo(int frame_delay, AudioBus* destination) {
+  // Consuming data from `pull_fifo_` in `OnAudioDataRequested()` will
+  // synchronously call this method, potentially splitting large requests into
+  // multiple `Consume()` calls of at most `audio_bus_->frames()`.
+
+  // `delay_helper_.GetTimestamp()` returns the current AAudio output delay.
+  // `frame_delay` accounts for frames that were already consumed from
+  // `pull_fifo_` before this method was called.
+  const base::TimeDelta delay =
+      delay_helper_.GetTimestamp() +
+      AudioTimestampHelper::FramesToTime(frame_delay, params_.sample_rate());
+
+  PullDataFromSource(delay, delay_timestamp_, destination);
+}
+
+bool AAudioOutputStream::PullDataFromSource(base::TimeDelta delay,
+                                            base::TimeTicks delay_timestamp,
+                                            AudioBus* destination) {
+  lock_.AssertAcquired();
+
+  const int frames_filled =
+      callback_->OnMoreData(delay, delay_timestamp, {}, destination);
+
+  if (!frames_filled) {
+    destination->Zero();
+    return false;
+  }
+
+  peak_detector_.FindPeak(destination);
+
+  CHECK_EQ(frames_filled, destination->frames());
   return true;
 }
 
@@ -176,12 +256,6 @@ void AAudioOutputStream::OnError() {
 
 void AAudioOutputStream::SetVolume(double volume) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-
-  double volume_override = 0;
-  if (audio_manager_ &&
-      audio_manager_->HasOutputVolumeOverride(&volume_override)) {
-    volume = volume_override;
-  }
 
   if (volume < 0.0 || volume > 1.0) {
     return;

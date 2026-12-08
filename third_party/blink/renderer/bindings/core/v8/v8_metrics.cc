@@ -180,6 +180,7 @@ void CheckUnifiedEvents(const v8::metrics::GarbageCollectionFullCycle& event) {
   DCHECK_LE(0, event.collection_rate_in_percent);
   DCHECK_LE(0, event.collection_weight_in_percent);
   DCHECK_LE(0, event.main_thread_collection_weight_in_percent);
+  DCHECK_LE(0, event.found_js_global_proxies);
 }
 
 constexpr size_t kMinSize = 1;
@@ -316,6 +317,10 @@ void ReportV8FullHistograms(
       base::StrCat({"V8.GC.Cycle", priority, ".ExternalMemory.Full"}),
       CappedSizeInKB(event.external_memory_bytes), kMinSize, kMaxSizeLarge,
       kNumBuckets);
+  base::UmaHistogramCounts10000(
+      base::StrCat({"V8.GC.Cycle", priority, ".FoundJSGlobalProxies.Full"}),
+      base::saturated_cast<base::Histogram::Sample32>(
+          event.found_js_global_proxies));
 
   /* Report efficacy metrics: */
   base::UmaHistogramCustomCounts(
@@ -381,10 +386,10 @@ void ReportCppHistograms(std::string_view priority,
   /* Report size metrics: */
   ReportHistogramCollectionSizes(
       base::StrCat({"V8.GC.Cycle", priority, ".Objects"}), ".Full.Cpp",
-      event.objects);
+      event.objects_cpp);
   base::UmaHistogramCustomCounts(
       base::StrCat({"V8.GC.Cycle", priority, ".Memory", ".Freed.Full.Cpp"}),
-      CappedSizeInKB(event.memory.bytes_freed), kMinSize, kMaxSize,
+      CappedSizeInKB(event.memory_cpp.bytes_freed), kMinSize, kMaxSize,
       kNumBuckets);
 
   /* Report efficacy metrics: */
@@ -467,6 +472,7 @@ void V8MetricsRecorder::AddMainThreadEvent(
         .SetIsLoading(event.is_loading)
         .SetIsInputHandling(event.is_input_handling)
         .SetReason_IncrementalMarking(event.incremental_marking_reason)
+        .SetGrowingMode(event.growing_mode)
         .SetDuration_SinceLastMarkCompact(
             ukm::GetExponentialBucketMinForFineUserTiming(
                 event.total_duration_since_last_mark_compact))

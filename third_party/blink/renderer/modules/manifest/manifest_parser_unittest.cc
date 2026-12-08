@@ -15,6 +15,7 @@
 #include <variant>
 #include <vector>
 
+#include "base/i18n/language_tag.h"
 #include "base/test/metrics/histogram_tester.h"
 #include "base/test/scoped_feature_list.h"
 #include "services/device/public/mojom/screen_orientation_lock_types.mojom-shared.h"
@@ -37,7 +38,6 @@
 #include "third_party/blink/renderer/platform/wtf/text/string_impl.h"
 #include "third_party/blink/renderer/platform/wtf/text/wtf_string.h"
 #include "third_party/blink/renderer/platform/wtf/text/wtf_uchar.h"
-#include "third_party/icu/source/common/unicode/locid.h"
 #include "third_party/liburlpattern/part.h"
 
 namespace blink {
@@ -1148,26 +1148,6 @@ TEST_F(ManifestParserTest, DisplayParseRules) {
     EXPECT_EQ("inapplicable 'display' value ignored.", errors()[0]);
   }
 
-  // TODO(crbug.com/466441366): Stop accepting 'borderless'.
-  // Parsing fails for 'borderless' when Borderless flag is disabled.
-  {
-    base::test::ScopedFeatureList feature_list;
-    feature_list.InitAndDisableFeature(blink::features::kWebAppBorderless);
-    auto& manifest = ParseManifest(R"({ "display": "borderless" })");
-    EXPECT_EQ(manifest->display, blink::mojom::DisplayMode::kUndefined);
-    EXPECT_EQ(1u, GetErrorCount());
-    EXPECT_EQ("inapplicable 'display' value ignored.", errors()[0]);
-  }
-
-  // Parsing fails for 'borderless' when Borderless flag is enabled.
-  {
-    base::test::ScopedFeatureList feature_list;
-    feature_list.InitAndEnableFeature(blink::features::kWebAppBorderless);
-    auto& manifest = ParseManifest(R"({ "display": "borderless" })");
-    EXPECT_EQ(manifest->display, blink::mojom::DisplayMode::kUndefined);
-    EXPECT_EQ(1u, GetErrorCount());
-    EXPECT_EQ("inapplicable 'display' value ignored.", errors()[0]);
-  }
 
   // Parsing fails for 'tabbed' when flag is disabled.
   {
@@ -1316,28 +1296,6 @@ TEST_F(ManifestParserTest, DisplayOverrideParseRules) {
     EXPECT_EQ(0u, GetErrorCount());
   }
 
-  // TODO(crbug.com/466441366): Stop accepting 'borderless'.
-  // Reject 'borderless' when Borderless flag is disabled.
-  {
-    base::test::ScopedFeatureList feature_list;
-    feature_list.InitAndDisableFeature(blink::features::kWebAppBorderless);
-    auto& manifest =
-        ParseManifest(R"({ "display_override": [ "borderless" ] })");
-    EXPECT_TRUE(manifest->display_override.empty());
-    EXPECT_EQ(0u, GetErrorCount());
-  }
-
-  // Accept 'borderless' as an alias for `kUnframed` when flag is enabled.
-  {
-    base::test::ScopedFeatureList feature_list;
-    feature_list.InitAndEnableFeature(blink::features::kWebAppBorderless);
-    auto& manifest =
-        ParseManifest(R"({ "display_override": [ "borderless" ] })");
-    EXPECT_THAT(manifest->display_override,
-                ElementsAre(DisplayOverrideItemIs(
-                    blink::mojom::DisplayMode::kUnframed)));
-    EXPECT_EQ(0u, GetErrorCount());
-  }
 
   // Reject 'unframed' when flag is disabled.
   {
@@ -1402,26 +1360,6 @@ TEST_F(ManifestParserTest, DisplayOverrideParseRules) {
     EXPECT_EQ(0u, GetErrorCount());
   }
 
-  // Accept 'borderless' with url_patterns when flag is enabled.
-  {
-    base::test::ScopedFeatureList feature_list(
-        blink::features::kWebAppBorderless);
-    auto& manifest = ParseManifest(R"({
-      "display_override": [
-        {
-          "display": "borderless",
-          "url_patterns": [ {"pathname": "/bar"} ]
-        }
-      ]
-    })");
-    EXPECT_THAT(manifest->display_override,
-                ElementsAre(DisplayOverrideItemIs(
-                    blink::mojom::DisplayMode::kUnframed,
-                    {PatternDataEq({.protocol = {"http"},
-                                    .hostname = {"foo.com"},
-                                    .pathname = {"/bar"}})})));
-    EXPECT_EQ(0u, GetErrorCount());
-  }
 
   // Ignore object without 'display' field.
   {
@@ -1927,6 +1865,63 @@ TEST_F(ManifestParserTest, IconSrcParseRules) {
     EXPECT_EQ(manifest->icons[0]->src.GetString(),
               "http://foo.com/landing/icons/foo.png");
     EXPECT_EQ(0u, GetErrorCount());
+  }
+
+  // Accept 'http' scheme.
+  {
+    auto& manifest = ParseManifest(
+        R"({ "icons": [ {"src": "http://example.com/foo.png" } ] })");
+    EXPECT_FALSE(manifest->icons.empty());
+    EXPECT_EQ(manifest->icons[0]->src.GetString(),
+              "http://example.com/foo.png");
+    EXPECT_EQ(0u, GetErrorCount());
+  }
+
+  // Accept 'https' scheme.
+  {
+    auto& manifest = ParseManifest(
+        R"({ "icons": [ {"src": "https://example.com/foo.png" } ] })");
+    EXPECT_FALSE(manifest->icons.empty());
+    EXPECT_EQ(manifest->icons[0]->src.GetString(),
+              "https://example.com/foo.png");
+    EXPECT_EQ(0u, GetErrorCount());
+  }
+
+  // Accept 'data' scheme.
+  {
+    auto& manifest = ParseManifest(
+        R"({ "icons": [ {"src": "data:image/png;base64,abc" } ] })");
+    EXPECT_FALSE(manifest->icons.empty());
+    EXPECT_EQ(manifest->icons[0]->src.GetString(), "data:image/png;base64,abc");
+    EXPECT_EQ(0u, GetErrorCount());
+  }
+
+  // Accept scheme matching document scheme.
+  {
+    auto& manifest = ParseManifestWithURLs(
+        R"({ "icons": [ {"src": "chrome://theme/foo.png" } ] })",
+        DefaultManifestUrl(), KURL("chrome://password-manager/"));
+    EXPECT_FALSE(manifest->icons.empty());
+    EXPECT_EQ(manifest->icons[0]->src.GetString(), "chrome://theme/foo.png");
+    EXPECT_EQ(0u, GetErrorCount());
+  }
+
+  // Ignore 'ftp' scheme.
+  {
+    auto& manifest = ParseManifest(
+        R"({ "icons": [ {"src": "ftp://example.com/foo.png" } ] })");
+    EXPECT_TRUE(manifest->icons.empty());
+    EXPECT_EQ(1u, GetErrorCount());
+    EXPECT_EQ("property 'src' of 'icon' ignored, invalid scheme.", errors()[0]);
+  }
+
+  // Ignore 'file' scheme.
+  {
+    auto& manifest =
+        ParseManifest(R"({ "icons": [ {"src": "file:///etc/passwd" } ] })");
+    EXPECT_TRUE(manifest->icons.empty());
+    EXPECT_EQ(1u, GetErrorCount());
+    EXPECT_EQ("property 'src' of 'icon' ignored, invalid scheme.", errors()[0]);
   }
 }
 
@@ -2756,8 +2751,6 @@ TEST_F(ManifestParserTest, ShortcutIconsParseRules) {
 }
 
 TEST_F(ManifestParserTest, FileHandlerParseRules) {
-  base::test::ScopedFeatureList feature_list(
-      blink::features::kFileHandlingIcons);
   // Does not contain file_handlers field.
   {
     auto& manifest = ParseManifest("{ }");
@@ -2800,7 +2793,6 @@ TEST_F(ManifestParserTest, FileHandlerParseRules) {
           "file_handlers": [
             {
               "name": "name",
-              "icons": [{ "src": "foo.jpg" }],
               "accept": {
                 "image/png": [
                   ".png"
@@ -2822,7 +2814,6 @@ TEST_F(ManifestParserTest, FileHandlerParseRules) {
           "file_handlers": [
             {
               "name": "name",
-              "icons": [{ "src": "foo.jpg" }],
               "action": "https://example.com/files",
               "accept": {
                 "image/png": [
@@ -2850,7 +2841,6 @@ TEST_F(ManifestParserTest, FileHandlerParseRules) {
           "file_handlers": [
             {
               "name": "name",
-              "icons": [{ "src": "foo.jpg" }],
               "action": "/files",
               "accept": {
                 "image/png": [
@@ -2875,7 +2865,6 @@ TEST_F(ManifestParserTest, FileHandlerParseRules) {
         R"({
           "file_handlers": [
             {
-              "icons": [{ "src": "foo.jpg" }],
               "action": "/files",
               "accept": {
                 "image/png": [
@@ -2916,7 +2905,6 @@ TEST_F(ManifestParserTest, FileHandlerParseRules) {
           "file_handlers": [
             {
               "name": "name",
-              "icons": [{ "src": "foo.jpg" }],
               "action": "/files"
             }
           ]
@@ -2934,7 +2922,6 @@ TEST_F(ManifestParserTest, FileHandlerParseRules) {
           "file_handlers": [
             {
               "name": "name",
-              "icons": [{ "src": "foo.jpg" }],
               "action": "/files",
               "accept": "image/png"
             }
@@ -2953,7 +2940,6 @@ TEST_F(ManifestParserTest, FileHandlerParseRules) {
           "file_handlers": [
             {
               "name": "name",
-              "icons": [{ "src": "foo.jpg" }],
               "action": "/files",
               "accept": {
                 "image/png": {}
@@ -2978,7 +2964,6 @@ TEST_F(ManifestParserTest, FileHandlerParseRules) {
           "file_handlers": [
             {
               "name": "name",
-              "icons": [{ "src": "foo.jpg" }],
               "action": "/files",
               "accept": {
                 "image/png": 3
@@ -3003,7 +2988,6 @@ TEST_F(ManifestParserTest, FileHandlerParseRules) {
           "file_handlers": [
             {
               "name": "name",
-              "icons": [{ "src": "foo.jpg" }],
               "action": "/files",
               "accept": {
                 "image/png": []
@@ -3024,7 +3008,6 @@ TEST_F(ManifestParserTest, FileHandlerParseRules) {
           "file_handlers": [
             {
               "name": "name",
-              "icons": [{ "src": "foo.jpg" }],
               "action": "/files",
               "accept": {
                 "image/png": [
@@ -3038,7 +3021,92 @@ TEST_F(ManifestParserTest, FileHandlerParseRules) {
 
     ASSERT_EQ(2u, GetErrorCount());
     EXPECT_EQ(
-        "property 'accept' file extension ignored, must start with a '.'.",
+        "property 'accept' file extension ignored, must start with a '.' and "
+        "contain at least one extension character.",
+        errors()[0]);
+    EXPECT_EQ("FileHandler ignored. Property 'accept' is invalid.",
+              errors()[1]);
+    ASSERT_EQ(0u, file_handlers.size());
+  }
+
+  // Extensions that only consist of a '.' are invalid.
+  {
+    auto& manifest = ParseManifest(
+        R"({
+          "file_handlers": [
+            {
+              "name": "name",
+              "action": "/files",
+              "accept": {
+                "image/png": [
+                  "."
+                ]
+              }
+            }
+          ]
+        })");
+    auto& file_handlers = manifest->file_handlers;
+
+    ASSERT_EQ(2u, GetErrorCount());
+    EXPECT_EQ(
+        "property 'accept' file extension ignored, must start with a '.' and "
+        "contain at least one extension character.",
+        errors()[0]);
+    EXPECT_EQ("FileHandler ignored. Property 'accept' is invalid.",
+              errors()[1]);
+    ASSERT_EQ(0u, file_handlers.size());
+  }
+
+  // Extensions that contain format characters are invalid.
+  {
+    auto& manifest = ParseManifest(
+        R"({
+          "file_handlers": [
+            {
+              "name": "name",
+              "action": "/files",
+              "accept": {
+                "image/png": [
+                  ".png\u202E"
+                ]
+              }
+            }
+          ]
+        })");
+    auto& file_handlers = manifest->file_handlers;
+
+    ASSERT_EQ(2u, GetErrorCount());
+    EXPECT_EQ(
+        "property 'accept' file extension ignored, contains invalid "
+        "control or format characters.",
+        errors()[0]);
+    EXPECT_EQ("FileHandler ignored. Property 'accept' is invalid.",
+              errors()[1]);
+    ASSERT_EQ(0u, file_handlers.size());
+  }
+
+  // Extensions that contain control characters are invalid.
+  {
+    auto& manifest = ParseManifest(
+        R"({
+          "file_handlers": [
+            {
+              "name": "name",
+              "action": "/files",
+              "accept": {
+                "image/png": [
+                  ".png\u0001"
+                ]
+              }
+            }
+          ]
+        })");
+    auto& file_handlers = manifest->file_handlers;
+
+    ASSERT_EQ(2u, GetErrorCount());
+    EXPECT_EQ(
+        "property 'accept' file extension ignored, contains invalid "
+        "control or format characters.",
         errors()[0]);
     EXPECT_EQ("FileHandler ignored. Property 'accept' is invalid.",
               errors()[1]);
@@ -3052,12 +3120,24 @@ TEST_F(ManifestParserTest, FileHandlerParseRules) {
           "file_handlers": [
             {
               "name": "Foo",
-              "icons": [{ "src": "foo.jpg" }],
               "action": "/files",
               "accept": {
                 "image_png": ".png",
                 "foo/bar": ".foo",
                 "application/foobar;parameter=25": ".foobar",
+                "x-scheme-handler/mailto": ".eml",
+                "X-Scheme-Handler/http": ".html",
+                "x-content/image-dcf": ".dcf",
+                "X-Content/audio-cdda": ".cdda",
+                "x-directory/normal": ".dir",
+                "X-Directory/normal": ".dir2",
+                "x-special/socket": ".sock",
+                "X-Special/fifo": ".fifo",
+                "x-custom/foo": ".custom",
+                "X-Custom/bar": ".custom2",
+                " x-custom/foo": ".custom3",
+                "inode/directory": ".inode",
+                "application/x-custom": ".xcustom",
                 "application/its+xml": ".itsml"
               }
             }
@@ -3065,18 +3145,29 @@ TEST_F(ManifestParserTest, FileHandlerParseRules) {
         })");
     auto& file_handlers = manifest->file_handlers;
 
-    ASSERT_EQ(3u, GetErrorCount());
+    ASSERT_EQ(15u, GetErrorCount());
     EXPECT_EQ("invalid MIME type: image_png", errors()[0]);
     EXPECT_EQ("invalid MIME type: foo/bar", errors()[1]);
     EXPECT_EQ("invalid MIME type: application/foobar;parameter=25",
               errors()[2]);
+    EXPECT_EQ("invalid MIME type: x-scheme-handler/mailto", errors()[3]);
+    EXPECT_EQ("invalid MIME type: X-Scheme-Handler/http", errors()[4]);
+    EXPECT_EQ("invalid MIME type: x-content/image-dcf", errors()[5]);
+    EXPECT_EQ("invalid MIME type: X-Content/audio-cdda", errors()[6]);
+    EXPECT_EQ("invalid MIME type: x-directory/normal", errors()[7]);
+    EXPECT_EQ("invalid MIME type: X-Directory/normal", errors()[8]);
+    EXPECT_EQ("invalid MIME type: x-special/socket", errors()[9]);
+    EXPECT_EQ("invalid MIME type: X-Special/fifo", errors()[10]);
+    EXPECT_EQ("invalid MIME type: x-custom/foo", errors()[11]);
+    EXPECT_EQ("invalid MIME type: X-Custom/bar", errors()[12]);
+    EXPECT_EQ("invalid MIME type:  x-custom/foo", errors()[13]);
+    EXPECT_EQ("invalid MIME type: inode/directory", errors()[14]);
     ASSERT_EQ(1u, file_handlers.size());
 
     EXPECT_EQ("Foo", file_handlers[0]->name);
-    EXPECT_EQ("http://foo.com/foo.jpg",
-              file_handlers[0]->icons[0]->src.GetString());
     EXPECT_EQ(KURL("http://foo.com/files"), file_handlers[0]->action);
-    ASSERT_EQ(1U, file_handlers[0]->accept.size());
+    ASSERT_EQ(2U, file_handlers[0]->accept.size());
+    ASSERT_TRUE(file_handlers[0]->accept.Contains("application/x-custom"));
     ASSERT_TRUE(file_handlers[0]->accept.Contains("application/its+xml"));
     EXPECT_EQ(0u, file_handlers[0]
                       ->accept.find("application/its+xml")
@@ -3090,7 +3181,6 @@ TEST_F(ManifestParserTest, FileHandlerParseRules) {
           "file_handlers": [
             {
               "name": "name",
-              "icons": [{ "src": "foo.jpg" }],
               "action": "/files",
               "accept": {
                 "image/png": ".png"
@@ -3104,8 +3194,6 @@ TEST_F(ManifestParserTest, FileHandlerParseRules) {
     ASSERT_EQ(1u, file_handlers.size());
 
     EXPECT_EQ("name", file_handlers[0]->name);
-    EXPECT_EQ("http://foo.com/foo.jpg",
-              file_handlers[0]->icons[0]->src.GetString());
     EXPECT_EQ(KURL("http://foo.com/files"), file_handlers[0]->action);
     ASSERT_TRUE(file_handlers[0]->accept.Contains("image/png"));
     ASSERT_EQ(1u, file_handlers[0]->accept.find("image/png")->value.size());
@@ -3119,7 +3207,6 @@ TEST_F(ManifestParserTest, FileHandlerParseRules) {
           "file_handlers": [
             {
               "name": "name",
-              "icons": [{ "src": "foo.jpg" }],
               "action": "/files",
               "accept": {
                 "image/jpg": [
@@ -3136,8 +3223,6 @@ TEST_F(ManifestParserTest, FileHandlerParseRules) {
     ASSERT_EQ(1u, file_handlers.size());
 
     EXPECT_EQ("name", file_handlers[0]->name);
-    EXPECT_EQ("http://foo.com/foo.jpg",
-              file_handlers[0]->icons[0]->src.GetString());
     EXPECT_EQ(KURL("http://foo.com/files"), file_handlers[0]->action);
     ASSERT_TRUE(file_handlers[0]->accept.Contains("image/jpg"));
     ASSERT_EQ(2u, file_handlers[0]->accept.find("image/jpg")->value.size());
@@ -3152,7 +3237,6 @@ TEST_F(ManifestParserTest, FileHandlerParseRules) {
           "file_handlers": [
             {
               "name": "Image",
-              "icons": [{ "src": "foo.jpg" }],
               "action": "/files",
               "accept": {
                 "image/png": ".png",
@@ -3170,8 +3254,6 @@ TEST_F(ManifestParserTest, FileHandlerParseRules) {
     ASSERT_EQ(1u, file_handlers.size());
 
     EXPECT_EQ("Image", file_handlers[0]->name);
-    EXPECT_EQ("http://foo.com/foo.jpg",
-              file_handlers[0]->icons[0]->src.GetString());
     EXPECT_EQ(KURL("http://foo.com/files"), file_handlers[0]->action);
 
     ASSERT_TRUE(file_handlers[0]->accept.Contains("image/jpg"));
@@ -3191,7 +3273,6 @@ TEST_F(ManifestParserTest, FileHandlerParseRules) {
           "file_handlers": [
             {
               "name": "Graph",
-              "icons": [{ "src": "graph.jpg" }],
               "action": "/graph",
               "accept": {
                 "text/svg+xml": [
@@ -3202,7 +3283,6 @@ TEST_F(ManifestParserTest, FileHandlerParseRules) {
             },
             {
               "name": "Raw",
-              "icons": [{ "src": "raw.jpg" }],
               "action": "/raw",
               "accept": {
                 "text/csv": ".csv"
@@ -3216,8 +3296,6 @@ TEST_F(ManifestParserTest, FileHandlerParseRules) {
     ASSERT_EQ(2u, file_handlers.size());
 
     EXPECT_EQ("Graph", file_handlers[0]->name);
-    EXPECT_EQ("http://foo.com/graph.jpg",
-              file_handlers[0]->icons[0]->src.GetString());
     EXPECT_EQ(KURL("http://foo.com/graph"), file_handlers[0]->action);
     ASSERT_TRUE(file_handlers[0]->accept.Contains("text/svg+xml"));
     ASSERT_EQ(2u, file_handlers[0]->accept.find("text/svg+xml")->value.size());
@@ -3226,8 +3304,6 @@ TEST_F(ManifestParserTest, FileHandlerParseRules) {
               file_handlers[0]->accept.find("text/svg+xml")->value[1]);
 
     EXPECT_EQ("Raw", file_handlers[1]->name);
-    EXPECT_EQ("http://foo.com/raw.jpg",
-              file_handlers[1]->icons[0]->src.GetString());
     EXPECT_EQ(KURL("http://foo.com/raw"), file_handlers[1]->action);
     ASSERT_TRUE(file_handlers[1]->accept.Contains("text/csv"));
     ASSERT_EQ(1u, file_handlers[1]->accept.find("text/csv")->value.size());
@@ -3346,142 +3422,6 @@ TEST_F(ManifestParserTest, FileHandlerParseRules) {
     ASSERT_EQ(1u, GetErrorCount());
     EXPECT_EQ("launch_type value 'multiple-client' ignored, unknown value.",
               errors()[0]);
-  }
-}
-
-TEST_F(ManifestParserTest, FileHandlerIconsParseRules) {
-  // Smoke test: if no icons, file_handler->icon has no value.
-  {
-    auto& manifest = ParseManifest(
-        R"({
-          "file_handlers": [
-            {
-              "icons": [],
-              "action": "/files",
-              "accept": {
-                "image/png": ".png"
-              }
-            }
-          ]
-        })");
-    EXPECT_FALSE(IsManifestEmpty(manifest));
-    EXPECT_FALSE(manifest->file_handlers.empty());
-    EXPECT_TRUE(manifest->file_handlers[0]->icons.empty());
-    EXPECT_EQ(0u, GetErrorCount());
-  }
-
-  // Smoke test: if empty icon, file_handler->icons has no value.
-  {
-    auto& manifest = ParseManifest(
-        R"({
-          "file_handlers": [
-            {
-              "icons": [{}],
-              "action": "/files",
-              "accept": {
-                "image/png": ".png"
-              }
-            }
-          ]
-        })");
-    EXPECT_FALSE(IsManifestEmpty(manifest));
-    EXPECT_FALSE(manifest->file_handlers.empty());
-    EXPECT_TRUE(manifest->file_handlers[0]->icons.empty());
-    EXPECT_EQ(0u, GetErrorCount());
-  }
-
-  // Smoke test: icon with invalid src, file_handler->icons has no value.
-  {
-    auto& manifest = ParseManifest(
-        R"({
-          "file_handlers": [
-            {
-              "icons": [{ "icons": [] }],
-              "action": "/files",
-              "accept": {
-                "image/png": ".png"
-              }
-            }
-          ]
-        })");
-    EXPECT_FALSE(IsManifestEmpty(manifest));
-    EXPECT_FALSE(manifest->file_handlers.empty());
-    EXPECT_TRUE(manifest->file_handlers[0]->icons.empty());
-    EXPECT_EQ(0u, GetErrorCount());
-  }
-
-  // Smoke test: if icon with empty src, it will be present in
-  // file_handler->icons.
-  {
-    auto& manifest = ParseManifest(
-        R"({
-          "file_handlers": [
-            {
-              "icons": [{ "src": "" }],
-              "action": "/files",
-              "accept": {
-                "image/png": ".png"
-              }
-            }
-          ]
-        })");
-    EXPECT_FALSE(IsManifestEmpty(manifest));
-    EXPECT_FALSE(manifest->file_handlers.empty());
-    EXPECT_FALSE(manifest->file_handlers[0]->icons.empty());
-
-    auto& icons = manifest->file_handlers[0]->icons;
-    EXPECT_EQ(icons.size(), 1u);
-    EXPECT_EQ(icons[0]->src.GetString(), "http://foo.com/manifest.json");
-    EXPECT_EQ(0u, GetErrorCount());
-  }
-
-  // Smoke test: if one icon with valid src, it will be present in
-  // file_handler->icons.
-  {
-    auto& manifest = ParseManifest(
-        R"({
-          "file_handlers": [
-            {
-              "icons": [{ "src": "foo.jpg" }],
-              "action": "/files",
-              "accept": {
-                "image/png": ".png"
-              }
-            }
-          ]
-        })");
-    EXPECT_FALSE(IsManifestEmpty(manifest));
-    EXPECT_FALSE(manifest->file_handlers.empty());
-    EXPECT_FALSE(manifest->file_handlers[0]->icons.empty());
-    auto& icons = manifest->file_handlers[0]->icons;
-    EXPECT_EQ(icons.size(), 1u);
-    EXPECT_EQ(icons[0]->src.GetString(), "http://foo.com/foo.jpg");
-    EXPECT_EQ(0u, GetErrorCount());
-  }
-
-  // Smoke test: if >1 icon with valid src, it will be present in
-  // file_handler->icons.
-  {
-    auto& manifest = ParseManifest(
-        R"({
-          "file_handlers": [
-            {
-              "icons": [{ "src": "foo.jpg" }, { "src": "bar.jpg" }],
-              "action": "/files",
-              "accept": {
-                "image/png": ".png"
-              }
-            }
-          ]
-        })");
-    EXPECT_FALSE(IsManifestEmpty(manifest));
-    EXPECT_FALSE(manifest->file_handlers.empty());
-    EXPECT_FALSE(manifest->file_handlers[0]->icons.empty());
-    auto& icons = manifest->file_handlers[0]->icons;
-    EXPECT_EQ(icons.size(), 2u);
-    EXPECT_EQ(icons[0]->src.GetString(), "http://foo.com/foo.jpg");
-    EXPECT_EQ(icons[1]->src.GetString(), "http://foo.com/bar.jpg");
-    EXPECT_EQ(0u, GetErrorCount());
   }
 }
 
@@ -4987,6 +4927,40 @@ TEST_F(ManifestParserTest, ShareTargetUrlTemplateParseRules) {
     EXPECT_EQ(0u, GetErrorCount());
   }
 
+  // Wildcard */* and <type>/* are valid in share_target.
+  {
+    auto& manifest = ParseManifestWithURLs(
+        R"({ "share_target": { "action": "https://foo.com/#", "method":
+        "POST", "enctype": "multipart/form-data", "params":
+        { "title": "mytitle", "files": [{ "name": "name",
+        "accept": ["*/*", "image/*", ".csv"]}] } }
+        })",
+        manifest_url, document_url);
+    EXPECT_TRUE(manifest->share_target.get());
+    EXPECT_TRUE(manifest->share_target->params->files.has_value());
+    EXPECT_EQ(1u, manifest->share_target->params->files->size());
+    EXPECT_EQ(0u, GetErrorCount());
+  }
+
+  // Pseudo-MIME types like x-scheme-handler, x-content, x-directory, and
+  // x-special are invalid in share_target.
+  for (const char* invalid_mime :
+       {"x-scheme-handler/mailto", "x-content/image-dcf", "x-directory/normal",
+        "x-special/socket"}) {
+    auto& manifest = ParseManifestWithURLs(
+        String(
+            R"({ "share_target": { "action": "https://foo.com/#", "method":
+        "POST", "enctype": "multipart/form-data", "params":
+        { "title": "mytitle", "files": [{ "name": "name",
+        "accept": [")") +
+            invalid_mime + R"("]}] } }
+        })",
+        manifest_url, document_url);
+    EXPECT_FALSE(manifest->share_target.get());
+    EXPECT_EQ(1u, GetErrorCount());
+    EXPECT_EQ("invalid mime type inside files.", errors()[0]);
+  }
+
   // Invalid mimetype.
   {
     auto& manifest = ParseManifestWithURLs(
@@ -5471,9 +5445,6 @@ TEST_F(ManifestParserTest, ParsePreferRelatedApplicationsParseRules) {
 }
 
 TEST_F(ManifestParserTest, MigrateToParseRules) {
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitAndEnableFeature(blink::features::kWebAppMigrationApi);
-
   // If no migrate_to, null.
   {
     auto& manifest = ParseManifest(R"({})");
@@ -5497,7 +5468,8 @@ TEST_F(ManifestParserTest, MigrateToParseRules) {
     EXPECT_TRUE(manifest->migrate_to.is_null());
     EXPECT_EQ(1u, GetErrorCount());
     EXPECT_EQ(
-        "property 'migrate_to' ignored, 'id' is missing or not a valid URL.",
+        "property 'migrate_to' ignored, 'id' is missing, not a valid URL, or "
+        "should be same site as document.",
         errors()[0]);
   }
 
@@ -5508,14 +5480,15 @@ TEST_F(ManifestParserTest, MigrateToParseRules) {
     EXPECT_TRUE(manifest->migrate_to.is_null());
     EXPECT_EQ(1u, GetErrorCount());
     EXPECT_EQ(
-        "property 'migrate_to' ignored, 'id' is missing or not a valid URL.",
+        "property 'migrate_to' ignored, 'id' is missing, not a valid URL, or "
+        "should be same site as document.",
         errors()[0]);
   }
 
   // Missing install_url, null and error.
   {
     auto& manifest =
-        ParseManifest(R"({"migrate_to": {"id": "http://new.example.com/"}})");
+        ParseManifest(R"({"migrate_to": {"id": "http://new.foo.com/"}})");
     EXPECT_TRUE(manifest->migrate_to.is_null());
     EXPECT_EQ(1u, GetErrorCount());
     EXPECT_EQ(
@@ -5526,7 +5499,7 @@ TEST_F(ManifestParserTest, MigrateToParseRules) {
   // Invalid install_url, null and error.
   {
     auto& manifest = ParseManifest(
-        R"({"migrate_to": {"id": "http://new.example.com/", "install_url": "http://www.foo.com:co&uk"}})");
+        R"({"migrate_to": {"id": "http://new.foo.com/", "install_url": "http://www.foo.com:co&uk"}})");
     EXPECT_TRUE(manifest->migrate_to.is_null());
     EXPECT_EQ(2u, GetErrorCount());
     EXPECT_EQ("property 'install_url' ignored, URL is invalid.", errors()[0]);
@@ -5538,7 +5511,7 @@ TEST_F(ManifestParserTest, MigrateToParseRules) {
   // Cross-origin install_url, null and error.
   {
     auto& manifest = ParseManifest(
-        R"({"migrate_to": {"id": "http://new.example.com/", "install_url": "http://other.example.com/install"}})");
+        R"({"migrate_to": {"id": "http://new.foo.com/", "install_url": "http://other.foo.com/install"}})");
     EXPECT_TRUE(manifest->migrate_to.is_null());
     EXPECT_EQ(1u, GetErrorCount());
     EXPECT_EQ(
@@ -5550,20 +5523,46 @@ TEST_F(ManifestParserTest, MigrateToParseRules) {
   // Valid migrate_to object.
   {
     auto& manifest = ParseManifest(
-        R"({"migrate_to": {"id": "http://new.example.com/", "install_url": "http://new.example.com/install"}})");
+        R"({"migrate_to": {"id": "http://new.foo.com/", "install_url": "http://new.foo.com/install"}})");
     EXPECT_FALSE(manifest->migrate_to.is_null());
-    EXPECT_EQ(manifest->migrate_to->id, "http://new.example.com/");
+    EXPECT_EQ(manifest->migrate_to->id, "http://new.foo.com/");
     EXPECT_FALSE(manifest->migrate_to->install_url.IsEmpty());
     EXPECT_EQ(manifest->migrate_to->install_url.GetString(),
-              "http://new.example.com/install");
+              "http://new.foo.com/install");
+    EXPECT_EQ(0u, GetErrorCount());
+  }
+
+  // Cross-site migrate_to.
+  {
+    auto& manifest = ParseManifestWithURLs(
+        R"({"migrate_to": {"id": "https://bar.com/app", "install_url": "https://bar.com/install"}})",
+        KURL("https://foo.com/manifest.json"),
+        KURL("https://foo.com/index.html"));
+    EXPECT_TRUE(manifest->migrate_to.is_null());
+    ASSERT_EQ(2u, GetErrorCount());
+    EXPECT_EQ("property 'id' ignored, should be same site as document.",
+              errors()[0]);
+    EXPECT_EQ(
+        "property 'migrate_to' ignored, 'id' is missing, not a valid URL, or "
+        "should be same site as document.",
+        errors()[1]);
+  }
+
+  // Same-site cross-origin migrate_to.
+  {
+    auto& manifest = ParseManifestWithURLs(
+        R"({"migrate_to": {"id": "https://sub.foo.com/app", "install_url": "https://sub.foo.com/install"}})",
+        KURL("https://foo.com/manifest.json"),
+        KURL("https://foo.com/index.html"));
+    EXPECT_FALSE(manifest->migrate_to.is_null());
+    EXPECT_EQ(manifest->migrate_to->id, "https://sub.foo.com/app");
+    EXPECT_EQ(manifest->migrate_to->install_url.GetString(),
+              "https://sub.foo.com/install");
     EXPECT_EQ(0u, GetErrorCount());
   }
 }
 
 TEST_F(ManifestParserTest, MigrateFromParseRules) {
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitAndEnableFeature(blink::features::kWebAppMigrationApi);
-
   // If no migrate_from, empty.
   {
     auto& manifest = ParseManifest(R"({})");
@@ -5627,17 +5626,19 @@ TEST_F(ManifestParserTest, MigrateFromParseRules) {
   // Object with missing id.
   {
     auto& manifest = ParseManifest(
-        R"({"id": "this_id", "migrate_from": [{"install_url": "http://example.com/install"}]})");
+        R"({"id": "this_id", "migrate_from": [{"install_url": "http://foo.com/install"}]})");
     EXPECT_EQ(0u, manifest->migrate_from.size());
     ASSERT_EQ(1u, GetErrorCount());
-    EXPECT_EQ("migrate_from entry ignored, 'id' is missing or not a valid URL.",
-              errors()[0]);
+    EXPECT_EQ(
+        "migrate_from entry ignored, 'id' is missing, not a valid URL, or "
+        "should be same site as document.",
+        errors()[0]);
   }
 
   // Object with cross-origin install_url.
   {
     auto& manifest = ParseManifest(
-        R"({"id": "this_id", "migrate_from": [{"id": "http://foo.com/app", "install_url": "http://example.com/install"}]})");
+        R"({"id": "this_id", "migrate_from": [{"id": "http://foo.com/app", "install_url": "http://other.foo.com/install"}]})");
     EXPECT_EQ(0u, manifest->migrate_from.size());
     EXPECT_EQ(1u, GetErrorCount());
     EXPECT_EQ(
@@ -5703,6 +5704,46 @@ TEST_F(ManifestParserTest, MigrateFromParseRules) {
               mojom::blink::ManifestMigrationBehavior::kSuggest);
     ASSERT_EQ(1u, GetErrorCount());
     EXPECT_EQ("behavior value 'invalid' ignored, unknown value.", errors()[0]);
+  }
+
+  // Cross-site migrate_from ID.
+  {
+    auto& manifest = ParseManifestWithURLs(
+        R"({"id": "this_id", "migrate_from": ["https://bar.com/app"]})",
+        KURL("https://foo.com/manifest.json"),
+        KURL("https://foo.com/index.html"));
+    EXPECT_EQ(0u, manifest->migrate_from.size());
+    ASSERT_EQ(1u, GetErrorCount());
+    EXPECT_EQ("migrate_from entry ignored, id should be same site as document.",
+              errors()[0]);
+  }
+
+  // Same-site cross-origin migrate_from ID.
+  {
+    auto& manifest = ParseManifestWithURLs(
+        R"({"id": "this_id", "migrate_from": ["https://sub.foo.com/app"]})",
+        KURL("https://foo.com/manifest.json"),
+        KURL("https://foo.com/index.html"));
+    ASSERT_EQ(1u, manifest->migrate_from.size());
+    EXPECT_EQ("https://sub.foo.com/app",
+              manifest->migrate_from[0]->id.GetString());
+    EXPECT_EQ(0u, GetErrorCount());
+  }
+
+  // Object with cross-site migrate_from ID.
+  {
+    auto& manifest = ParseManifestWithURLs(
+        R"({"id": "this_id", "migrate_from": [{"id": "https://bar.com/app"}]})",
+        KURL("https://foo.com/manifest.json"),
+        KURL("https://foo.com/index.html"));
+    EXPECT_EQ(0u, manifest->migrate_from.size());
+    ASSERT_EQ(2u, GetErrorCount());
+    EXPECT_EQ("property 'id' ignored, should be same site as document.",
+              errors()[0]);
+    EXPECT_EQ(
+        "migrate_from entry ignored, 'id' is missing, not a valid URL, or "
+        "should be same site as document.",
+        errors()[1]);
   }
 }
 
@@ -6851,9 +6892,6 @@ TEST_F(ManifestParserTest, VersionParseRules) {
 }
 
 TEST_F(ManifestParserTest, NameLocalizedParseRules) {
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitAndEnableFeature(features::kWebAppManifestLocalization);
-
   // Smoke test.
   {
     auto& manifest = ParseManifest(R"({
@@ -6865,12 +6903,18 @@ TEST_F(ManifestParserTest, NameLocalizedParseRules) {
     EXPECT_FALSE(!manifest->name_localized ||
                  manifest->name_localized->empty());
     EXPECT_EQ(manifest->name_localized->size(), 2u);
-    EXPECT_TRUE(manifest->name_localized->Contains(icu::Locale("en")));
-    EXPECT_TRUE(manifest->name_localized->Contains(icu::Locale("es")));
-    EXPECT_EQ(manifest->name_localized->find(icu::Locale("en"))->value->value,
-              "English Name");
-    EXPECT_EQ(manifest->name_localized->find(icu::Locale("es"))->value->value,
-              "Nombre en Español");
+    EXPECT_TRUE(manifest->name_localized->Contains(
+        base::i18n::GetKnownLanguageTag("en")));
+    EXPECT_TRUE(manifest->name_localized->Contains(
+        base::i18n::GetKnownLanguageTag("es")));
+    EXPECT_EQ(
+        manifest->name_localized->find(base::i18n::GetKnownLanguageTag("en"))
+            ->value->value,
+        "English Name");
+    EXPECT_EQ(
+        manifest->name_localized->find(base::i18n::GetKnownLanguageTag("es"))
+            ->value->value,
+        "Nombre en Español");
     EXPECT_EQ(0u, GetErrorCount());
   }
 
@@ -6893,18 +6937,30 @@ TEST_F(ManifestParserTest, NameLocalizedParseRules) {
     EXPECT_FALSE(!manifest->name_localized ||
                  manifest->name_localized->empty());
     EXPECT_EQ(manifest->name_localized->size(), 2u);
-    EXPECT_EQ(manifest->name_localized->find(icu::Locale("en"))->value->value,
-              "English Name");
-    EXPECT_EQ(manifest->name_localized->find(icu::Locale("en"))->value->lang,
-              "en-US");
-    EXPECT_EQ(manifest->name_localized->find(icu::Locale("en"))->value->dir,
-              mojom::blink::Manifest::TextDirection::kLTR);
-    EXPECT_EQ(manifest->name_localized->find(icu::Locale("ar"))->value->value,
-              "اسم عربي");
-    EXPECT_EQ(manifest->name_localized->find(icu::Locale("ar"))->value->lang,
-              "ar");
-    EXPECT_EQ(manifest->name_localized->find(icu::Locale("ar"))->value->dir,
-              mojom::blink::Manifest::TextDirection::kRTL);
+    EXPECT_EQ(
+        manifest->name_localized->find(base::i18n::GetKnownLanguageTag("en"))
+            ->value->value,
+        "English Name");
+    EXPECT_EQ(
+        manifest->name_localized->find(base::i18n::GetKnownLanguageTag("en"))
+            ->value->lang,
+        "en-US");
+    EXPECT_EQ(
+        manifest->name_localized->find(base::i18n::GetKnownLanguageTag("en"))
+            ->value->dir,
+        mojom::blink::Manifest::TextDirection::kLTR);
+    EXPECT_EQ(
+        manifest->name_localized->find(base::i18n::GetKnownLanguageTag("ar"))
+            ->value->value,
+        "اسم عربي");
+    EXPECT_EQ(
+        manifest->name_localized->find(base::i18n::GetKnownLanguageTag("ar"))
+            ->value->lang,
+        "ar");
+    EXPECT_EQ(
+        manifest->name_localized->find(base::i18n::GetKnownLanguageTag("ar"))
+            ->value->dir,
+        mojom::blink::Manifest::TextDirection::kRTL);
     EXPECT_EQ(0u, GetErrorCount());
   }
 
@@ -6921,12 +6977,18 @@ TEST_F(ManifestParserTest, NameLocalizedParseRules) {
     })");
     EXPECT_FALSE(
         (!manifest->name_localized || manifest->name_localized->empty()));
-    EXPECT_EQ(manifest->name_localized->find(icu::Locale("en"))->value->value,
-              "English Name");
-    EXPECT_EQ(manifest->name_localized->find(icu::Locale("es"))->value->value,
-              "Nombre en Español");
-    EXPECT_EQ(manifest->name_localized->find(icu::Locale("es"))->value->lang,
-              "es-ES");
+    EXPECT_EQ(
+        manifest->name_localized->find(base::i18n::GetKnownLanguageTag("en"))
+            ->value->value,
+        "English Name");
+    EXPECT_EQ(
+        manifest->name_localized->find(base::i18n::GetKnownLanguageTag("es"))
+            ->value->value,
+        "Nombre en Español");
+    EXPECT_EQ(
+        manifest->name_localized->find(base::i18n::GetKnownLanguageTag("es"))
+            ->value->lang,
+        "es-ES");
     EXPECT_EQ(0u, GetErrorCount());
   }
 
@@ -6943,12 +7005,18 @@ TEST_F(ManifestParserTest, NameLocalizedParseRules) {
     })");
     EXPECT_FALSE(
         (!manifest->name_localized || manifest->name_localized->empty()));
-    EXPECT_EQ(manifest->name_localized->find(icu::Locale("en"))->value->value,
-              "English Name");
-    EXPECT_EQ(manifest->name_localized->find(icu::Locale("es"))->value->value,
-              "Nombre en Español");
-    EXPECT_EQ(manifest->name_localized->find(icu::Locale("es"))->value->lang,
-              "es-ES");
+    EXPECT_EQ(
+        manifest->name_localized->find(base::i18n::GetKnownLanguageTag("en"))
+            ->value->value,
+        "English Name");
+    EXPECT_EQ(
+        manifest->name_localized->find(base::i18n::GetKnownLanguageTag("es"))
+            ->value->value,
+        "Nombre en Español");
+    EXPECT_EQ(
+        manifest->name_localized->find(base::i18n::GetKnownLanguageTag("es"))
+            ->value->lang,
+        "es-ES");
     EXPECT_EQ(0u, GetErrorCount());
   }
 
@@ -6967,9 +7035,12 @@ TEST_F(ManifestParserTest, NameLocalizedParseRules) {
     EXPECT_FALSE(
         (!manifest->name_localized || manifest->name_localized->empty()));
     EXPECT_EQ(manifest->name_localized->size(), 1u);
-    EXPECT_TRUE(manifest->name_localized->Contains(icu::Locale("es")));
-    EXPECT_EQ(manifest->name_localized->find(icu::Locale("es"))->value->value,
-              "Valid Name");
+    EXPECT_TRUE(manifest->name_localized->Contains(
+        base::i18n::GetKnownLanguageTag("es")));
+    EXPECT_EQ(
+        manifest->name_localized->find(base::i18n::GetKnownLanguageTag("es"))
+            ->value->value,
+        "Valid Name");
     EXPECT_EQ(1u, GetErrorCount());
   }
 
@@ -6986,9 +7057,12 @@ TEST_F(ManifestParserTest, NameLocalizedParseRules) {
     EXPECT_FALSE(
         (!manifest->name_localized || manifest->name_localized->empty()));
     EXPECT_EQ(manifest->name_localized->size(), 1u);
-    EXPECT_TRUE(manifest->name_localized->Contains(icu::Locale("en")));
-    EXPECT_EQ(manifest->name_localized->find(icu::Locale("en"))->value->value,
-              "Valid Name");
+    EXPECT_TRUE(manifest->name_localized->Contains(
+        base::i18n::GetKnownLanguageTag("en")));
+    EXPECT_EQ(
+        manifest->name_localized->find(base::i18n::GetKnownLanguageTag("en"))
+            ->value->value,
+        "Valid Name");
     EXPECT_EQ(0u, GetErrorCount());
   }
 
@@ -7009,9 +7083,12 @@ TEST_F(ManifestParserTest, NameLocalizedParseRules) {
     EXPECT_FALSE(
         (!manifest->name_localized || manifest->name_localized->empty()));
     EXPECT_EQ(manifest->name_localized->size(), 1u);
-    EXPECT_TRUE(manifest->name_localized->Contains(icu::Locale("es")));
-    EXPECT_EQ(manifest->name_localized->find(icu::Locale("es"))->value->value,
-              "Valid Name");
+    EXPECT_TRUE(manifest->name_localized->Contains(
+        base::i18n::GetKnownLanguageTag("es")));
+    EXPECT_EQ(
+        manifest->name_localized->find(base::i18n::GetKnownLanguageTag("es"))
+            ->value->value,
+        "Valid Name");
     EXPECT_EQ(0u, GetErrorCount());
   }
 
@@ -7025,7 +7102,7 @@ TEST_F(ManifestParserTest, NameLocalizedParseRules) {
         },
         "es": {
           "value": "Should be ignored",
-          "lang": "not-a-valid-language-tag-!!!"
+          "lang": "invalid---tag"
         },
         "fr": {
           "value": "Also ignored",
@@ -7040,23 +7117,34 @@ TEST_F(ManifestParserTest, NameLocalizedParseRules) {
     EXPECT_FALSE(
         (!manifest->name_localized || manifest->name_localized->empty()));
     EXPECT_EQ(manifest->name_localized->size(), 2u);
-    EXPECT_TRUE(manifest->name_localized->Contains(icu::Locale("en")));
-    EXPECT_TRUE(manifest->name_localized->Contains(icu::Locale("de")));
-    EXPECT_FALSE(manifest->name_localized->Contains(icu::Locale("es")));
-    EXPECT_FALSE(manifest->name_localized->Contains(icu::Locale("fr")));
-    EXPECT_EQ(manifest->name_localized->find(icu::Locale("en"))->value->value,
-              "Valid Name");
-    EXPECT_EQ(manifest->name_localized->find(icu::Locale("en"))->value->lang,
-              "en-US");
-    EXPECT_EQ(manifest->name_localized->find(icu::Locale("de"))->value->value,
-              "German Name");
-    EXPECT_EQ(manifest->name_localized->find(icu::Locale("de"))->value->lang,
-              "de-DE");
-    EXPECT_EQ(2u, GetErrorCount());
+    EXPECT_TRUE(manifest->name_localized->Contains(
+        base::i18n::GetKnownLanguageTag("en")));
+    EXPECT_TRUE(manifest->name_localized->Contains(
+        base::i18n::GetKnownLanguageTag("de")));
+    EXPECT_FALSE(manifest->name_localized->Contains(
+        base::i18n::GetKnownLanguageTag("es")));
+    EXPECT_FALSE(manifest->name_localized->Contains(
+        base::i18n::GetKnownLanguageTag("fr")));
     EXPECT_EQ(
-        errors()[0],
-        "property 'name_localized' entry for 'es' ignored, invalid language "
-        "tag 'not-a-valid-language-tag-!!!'.");
+        manifest->name_localized->find(base::i18n::GetKnownLanguageTag("en"))
+            ->value->value,
+        "Valid Name");
+    EXPECT_EQ(
+        manifest->name_localized->find(base::i18n::GetKnownLanguageTag("en"))
+            ->value->lang,
+        "en-US");
+    EXPECT_EQ(
+        manifest->name_localized->find(base::i18n::GetKnownLanguageTag("de"))
+            ->value->value,
+        "German Name");
+    EXPECT_EQ(
+        manifest->name_localized->find(base::i18n::GetKnownLanguageTag("de"))
+            ->value->lang,
+        "de-DE");
+    EXPECT_EQ(2u, GetErrorCount());
+    EXPECT_EQ(errors()[0],
+              "property 'name_localized' entry for 'es' ignored, invalid "
+              "language tag 'invalid---tag'.");
     EXPECT_EQ(errors()[1],
               "property 'name_localized' entry for 'fr' ignored, invalid "
               "language tag '123-invalid'.");
@@ -7080,18 +7168,30 @@ TEST_F(ManifestParserTest, NameLocalizedParseRules) {
     EXPECT_FALSE(
         (!manifest->name_localized || manifest->name_localized->empty()));
     EXPECT_EQ(manifest->name_localized->size(), 3u);
-    EXPECT_EQ(manifest->name_localized->find(icu::Locale("en"))->value->value,
-              "Uses Manifest Lang");
-    EXPECT_EQ(manifest->name_localized->find(icu::Locale("en"))->value->lang,
-              "en-US");
-    EXPECT_EQ(manifest->name_localized->find(icu::Locale("es"))->value->value,
-              "Uses Own Lang");
-    EXPECT_EQ(manifest->name_localized->find(icu::Locale("es"))->value->lang,
-              "es-ES");
-    EXPECT_EQ(manifest->name_localized->find(icu::Locale("fr"))->value->value,
-              "Also Uses Manifest Lang");
-    EXPECT_EQ(manifest->name_localized->find(icu::Locale("fr"))->value->lang,
-              "en-US");
+    EXPECT_EQ(
+        manifest->name_localized->find(base::i18n::GetKnownLanguageTag("en"))
+            ->value->value,
+        "Uses Manifest Lang");
+    EXPECT_EQ(
+        manifest->name_localized->find(base::i18n::GetKnownLanguageTag("en"))
+            ->value->lang,
+        "en-US");
+    EXPECT_EQ(
+        manifest->name_localized->find(base::i18n::GetKnownLanguageTag("es"))
+            ->value->value,
+        "Uses Own Lang");
+    EXPECT_EQ(
+        manifest->name_localized->find(base::i18n::GetKnownLanguageTag("es"))
+            ->value->lang,
+        "es-ES");
+    EXPECT_EQ(
+        manifest->name_localized->find(base::i18n::GetKnownLanguageTag("fr"))
+            ->value->value,
+        "Also Uses Manifest Lang");
+    EXPECT_EQ(
+        manifest->name_localized->find(base::i18n::GetKnownLanguageTag("fr"))
+            ->value->lang,
+        "en-US");
     EXPECT_EQ(0u, GetErrorCount());
   }
 
@@ -7110,12 +7210,18 @@ TEST_F(ManifestParserTest, NameLocalizedParseRules) {
     EXPECT_FALSE(
         (!manifest->name_localized || manifest->name_localized->empty()));
     EXPECT_EQ(manifest->name_localized->size(), 1u);
-    EXPECT_FALSE(manifest->name_localized->Contains(icu::Locale("en")));
-    EXPECT_TRUE(manifest->name_localized->Contains(icu::Locale("es")));
-    EXPECT_EQ(manifest->name_localized->find(icu::Locale("es"))->value->value,
-              "Uses Valid Lang");
-    EXPECT_EQ(manifest->name_localized->find(icu::Locale("es"))->value->lang,
-              "es-ES");
+    EXPECT_FALSE(manifest->name_localized->Contains(
+        base::i18n::GetKnownLanguageTag("en")));
+    EXPECT_TRUE(manifest->name_localized->Contains(
+        base::i18n::GetKnownLanguageTag("es")));
+    EXPECT_EQ(
+        manifest->name_localized->find(base::i18n::GetKnownLanguageTag("es"))
+            ->value->value,
+        "Uses Valid Lang");
+    EXPECT_EQ(
+        manifest->name_localized->find(base::i18n::GetKnownLanguageTag("es"))
+            ->value->lang,
+        "es-ES");
     EXPECT_EQ(1u, GetErrorCount());
     EXPECT_EQ(
         errors()[0],
@@ -7142,9 +7248,6 @@ TEST_F(ManifestParserTest, NameLocalizedParseRules) {
 }
 
 TEST_F(ManifestParserTest, ShortNameLocalizedParseRules) {
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitAndEnableFeature(features::kWebAppManifestLocalization);
-
   // Smoke test.
   {
     auto& manifest = ParseManifest(R"({
@@ -7156,14 +7259,18 @@ TEST_F(ManifestParserTest, ShortNameLocalizedParseRules) {
     EXPECT_FALSE((!manifest->short_name_localized ||
                   manifest->short_name_localized->empty()));
     EXPECT_EQ(manifest->short_name_localized->size(), 2u);
-    EXPECT_TRUE(manifest->short_name_localized->Contains(icu::Locale("en")));
-    EXPECT_TRUE(manifest->short_name_localized->Contains(icu::Locale("es")));
-    EXPECT_EQ(
-        manifest->short_name_localized->find(icu::Locale("en"))->value->value,
-        "Short");
-    EXPECT_EQ(
-        manifest->short_name_localized->find(icu::Locale("es"))->value->value,
-        "Corto");
+    EXPECT_TRUE(manifest->short_name_localized->Contains(
+        base::i18n::GetKnownLanguageTag("en")));
+    EXPECT_TRUE(manifest->short_name_localized->Contains(
+        base::i18n::GetKnownLanguageTag("es")));
+    EXPECT_EQ(manifest->short_name_localized
+                  ->find(base::i18n::GetKnownLanguageTag("en"))
+                  ->value->value,
+              "Short");
+    EXPECT_EQ(manifest->short_name_localized
+                  ->find(base::i18n::GetKnownLanguageTag("es"))
+                  ->value->value,
+              "Corto");
     EXPECT_EQ(0u, GetErrorCount());
   }
 
@@ -7186,24 +7293,30 @@ TEST_F(ManifestParserTest, ShortNameLocalizedParseRules) {
     EXPECT_FALSE((!manifest->short_name_localized ||
                   manifest->short_name_localized->empty()));
     EXPECT_EQ(manifest->short_name_localized->size(), 2u);
-    EXPECT_EQ(
-        manifest->short_name_localized->find(icu::Locale("en"))->value->value,
-        "Short");
-    EXPECT_EQ(
-        manifest->short_name_localized->find(icu::Locale("en"))->value->lang,
-        "en-US");
-    EXPECT_EQ(
-        manifest->short_name_localized->find(icu::Locale("en"))->value->dir,
-        mojom::blink::Manifest::TextDirection::kLTR);
-    EXPECT_EQ(
-        manifest->short_name_localized->find(icu::Locale("ar"))->value->value,
-        "قصير");
-    EXPECT_EQ(
-        manifest->short_name_localized->find(icu::Locale("ar"))->value->lang,
-        "ar");
-    EXPECT_EQ(
-        manifest->short_name_localized->find(icu::Locale("ar"))->value->dir,
-        mojom::blink::Manifest::TextDirection::kRTL);
+    EXPECT_EQ(manifest->short_name_localized
+                  ->find(base::i18n::GetKnownLanguageTag("en"))
+                  ->value->value,
+              "Short");
+    EXPECT_EQ(manifest->short_name_localized
+                  ->find(base::i18n::GetKnownLanguageTag("en"))
+                  ->value->lang,
+              "en-US");
+    EXPECT_EQ(manifest->short_name_localized
+                  ->find(base::i18n::GetKnownLanguageTag("en"))
+                  ->value->dir,
+              mojom::blink::Manifest::TextDirection::kLTR);
+    EXPECT_EQ(manifest->short_name_localized
+                  ->find(base::i18n::GetKnownLanguageTag("ar"))
+                  ->value->value,
+              "قصير");
+    EXPECT_EQ(manifest->short_name_localized
+                  ->find(base::i18n::GetKnownLanguageTag("ar"))
+                  ->value->lang,
+              "ar");
+    EXPECT_EQ(manifest->short_name_localized
+                  ->find(base::i18n::GetKnownLanguageTag("ar"))
+                  ->value->dir,
+              mojom::blink::Manifest::TextDirection::kRTL);
     EXPECT_EQ(0u, GetErrorCount());
   }
 
@@ -7220,15 +7333,18 @@ TEST_F(ManifestParserTest, ShortNameLocalizedParseRules) {
     })");
     EXPECT_FALSE((!manifest->short_name_localized ||
                   manifest->short_name_localized->empty()));
-    EXPECT_EQ(
-        manifest->short_name_localized->find(icu::Locale("en"))->value->value,
-        "Short");
-    EXPECT_EQ(
-        manifest->short_name_localized->find(icu::Locale("es"))->value->value,
-        "Corto");
-    EXPECT_EQ(
-        manifest->short_name_localized->find(icu::Locale("es"))->value->lang,
-        "es-ES");
+    EXPECT_EQ(manifest->short_name_localized
+                  ->find(base::i18n::GetKnownLanguageTag("en"))
+                  ->value->value,
+              "Short");
+    EXPECT_EQ(manifest->short_name_localized
+                  ->find(base::i18n::GetKnownLanguageTag("es"))
+                  ->value->value,
+              "Corto");
+    EXPECT_EQ(manifest->short_name_localized
+                  ->find(base::i18n::GetKnownLanguageTag("es"))
+                  ->value->lang,
+              "es-ES");
     EXPECT_EQ(0u, GetErrorCount());
   }
 
@@ -7245,15 +7361,18 @@ TEST_F(ManifestParserTest, ShortNameLocalizedParseRules) {
     })");
     EXPECT_FALSE((!manifest->short_name_localized ||
                   manifest->short_name_localized->empty()));
-    EXPECT_EQ(
-        manifest->short_name_localized->find(icu::Locale("en"))->value->value,
-        "Short");
-    EXPECT_EQ(
-        manifest->short_name_localized->find(icu::Locale("es"))->value->value,
-        "Corto");
-    EXPECT_EQ(
-        manifest->short_name_localized->find(icu::Locale("es"))->value->lang,
-        "es-ES");
+    EXPECT_EQ(manifest->short_name_localized
+                  ->find(base::i18n::GetKnownLanguageTag("en"))
+                  ->value->value,
+              "Short");
+    EXPECT_EQ(manifest->short_name_localized
+                  ->find(base::i18n::GetKnownLanguageTag("es"))
+                  ->value->value,
+              "Corto");
+    EXPECT_EQ(manifest->short_name_localized
+                  ->find(base::i18n::GetKnownLanguageTag("es"))
+                  ->value->lang,
+              "es-ES");
     EXPECT_EQ(0u, GetErrorCount());
   }
 
@@ -7272,10 +7391,12 @@ TEST_F(ManifestParserTest, ShortNameLocalizedParseRules) {
     EXPECT_FALSE((!manifest->short_name_localized ||
                   manifest->short_name_localized->empty()));
     EXPECT_EQ(manifest->short_name_localized->size(), 1u);
-    EXPECT_TRUE(manifest->short_name_localized->Contains(icu::Locale("es")));
-    EXPECT_EQ(
-        manifest->short_name_localized->find(icu::Locale("es"))->value->value,
-        "Valid");
+    EXPECT_TRUE(manifest->short_name_localized->Contains(
+        base::i18n::GetKnownLanguageTag("es")));
+    EXPECT_EQ(manifest->short_name_localized
+                  ->find(base::i18n::GetKnownLanguageTag("es"))
+                  ->value->value,
+              "Valid");
     EXPECT_EQ(1u, GetErrorCount());
   }
 
@@ -7290,9 +7411,6 @@ TEST_F(ManifestParserTest, ShortNameLocalizedParseRules) {
 }
 
 TEST_F(ManifestParserTest, DescriptionLocalizedParseRules) {
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitAndEnableFeature(features::kWebAppManifestLocalization);
-
   // Smoke test.
   {
     auto& manifest = ParseManifest(R"({
@@ -7304,14 +7422,18 @@ TEST_F(ManifestParserTest, DescriptionLocalizedParseRules) {
     EXPECT_FALSE((!manifest->description_localized ||
                   manifest->description_localized->empty()));
     EXPECT_EQ(manifest->description_localized->size(), 2u);
-    EXPECT_TRUE(manifest->description_localized->Contains(icu::Locale("en")));
-    EXPECT_TRUE(manifest->description_localized->Contains(icu::Locale("es")));
-    EXPECT_EQ(
-        manifest->description_localized->find(icu::Locale("en"))->value->value,
-        "English description");
-    EXPECT_EQ(
-        manifest->description_localized->find(icu::Locale("es"))->value->value,
-        "Descripción en español");
+    EXPECT_TRUE(manifest->description_localized->Contains(
+        base::i18n::GetKnownLanguageTag("en")));
+    EXPECT_TRUE(manifest->description_localized->Contains(
+        base::i18n::GetKnownLanguageTag("es")));
+    EXPECT_EQ(manifest->description_localized
+                  ->find(base::i18n::GetKnownLanguageTag("en"))
+                  ->value->value,
+              "English description");
+    EXPECT_EQ(manifest->description_localized
+                  ->find(base::i18n::GetKnownLanguageTag("es"))
+                  ->value->value,
+              "Descripción en español");
     EXPECT_EQ(0u, GetErrorCount());
   }
 
@@ -7334,24 +7456,30 @@ TEST_F(ManifestParserTest, DescriptionLocalizedParseRules) {
     EXPECT_FALSE((!manifest->description_localized ||
                   manifest->description_localized->empty()));
     EXPECT_EQ(manifest->description_localized->size(), 2u);
-    EXPECT_EQ(
-        manifest->description_localized->find(icu::Locale("en"))->value->value,
-        "English description");
-    EXPECT_EQ(
-        manifest->description_localized->find(icu::Locale("en"))->value->lang,
-        "en-US");
-    EXPECT_EQ(
-        manifest->description_localized->find(icu::Locale("en"))->value->dir,
-        mojom::blink::Manifest::TextDirection::kLTR);
-    EXPECT_EQ(
-        manifest->description_localized->find(icu::Locale("ar"))->value->value,
-        "وصف عربي");
-    EXPECT_EQ(
-        manifest->description_localized->find(icu::Locale("ar"))->value->lang,
-        "ar");
-    EXPECT_EQ(
-        manifest->description_localized->find(icu::Locale("ar"))->value->dir,
-        mojom::blink::Manifest::TextDirection::kRTL);
+    EXPECT_EQ(manifest->description_localized
+                  ->find(base::i18n::GetKnownLanguageTag("en"))
+                  ->value->value,
+              "English description");
+    EXPECT_EQ(manifest->description_localized
+                  ->find(base::i18n::GetKnownLanguageTag("en"))
+                  ->value->lang,
+              "en-US");
+    EXPECT_EQ(manifest->description_localized
+                  ->find(base::i18n::GetKnownLanguageTag("en"))
+                  ->value->dir,
+              mojom::blink::Manifest::TextDirection::kLTR);
+    EXPECT_EQ(manifest->description_localized
+                  ->find(base::i18n::GetKnownLanguageTag("ar"))
+                  ->value->value,
+              "وصف عربي");
+    EXPECT_EQ(manifest->description_localized
+                  ->find(base::i18n::GetKnownLanguageTag("ar"))
+                  ->value->lang,
+              "ar");
+    EXPECT_EQ(manifest->description_localized
+                  ->find(base::i18n::GetKnownLanguageTag("ar"))
+                  ->value->dir,
+              mojom::blink::Manifest::TextDirection::kRTL);
     EXPECT_EQ(0u, GetErrorCount());
   }
 
@@ -7368,15 +7496,18 @@ TEST_F(ManifestParserTest, DescriptionLocalizedParseRules) {
     })");
     EXPECT_FALSE((!manifest->description_localized ||
                   manifest->description_localized->empty()));
-    EXPECT_EQ(
-        manifest->description_localized->find(icu::Locale("en"))->value->value,
-        "English description");
-    EXPECT_EQ(
-        manifest->description_localized->find(icu::Locale("es"))->value->value,
-        "Descripción en español");
-    EXPECT_EQ(
-        manifest->description_localized->find(icu::Locale("es"))->value->lang,
-        "es-ES");
+    EXPECT_EQ(manifest->description_localized
+                  ->find(base::i18n::GetKnownLanguageTag("en"))
+                  ->value->value,
+              "English description");
+    EXPECT_EQ(manifest->description_localized
+                  ->find(base::i18n::GetKnownLanguageTag("es"))
+                  ->value->value,
+              "Descripción en español");
+    EXPECT_EQ(manifest->description_localized
+                  ->find(base::i18n::GetKnownLanguageTag("es"))
+                  ->value->lang,
+              "es-ES");
     EXPECT_EQ(0u, GetErrorCount());
   }
 
@@ -7395,10 +7526,12 @@ TEST_F(ManifestParserTest, DescriptionLocalizedParseRules) {
     EXPECT_FALSE((!manifest->description_localized ||
                   manifest->description_localized->empty()));
     EXPECT_EQ(manifest->description_localized->size(), 1u);
-    EXPECT_TRUE(manifest->description_localized->Contains(icu::Locale("es")));
-    EXPECT_EQ(
-        manifest->description_localized->find(icu::Locale("es"))->value->value,
-        "Valid description");
+    EXPECT_TRUE(manifest->description_localized->Contains(
+        base::i18n::GetKnownLanguageTag("es")));
+    EXPECT_EQ(manifest->description_localized
+                  ->find(base::i18n::GetKnownLanguageTag("es"))
+                  ->value->value,
+              "Valid description");
     EXPECT_EQ(1u, GetErrorCount());
   }
 
@@ -7413,9 +7546,6 @@ TEST_F(ManifestParserTest, DescriptionLocalizedParseRules) {
 }
 
 TEST_F(ManifestParserTest, IconsLocalizedParseRules) {
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitAndEnableFeature(features::kWebAppManifestLocalization);
-
   // Smoke test: if one icon with valid src, it will be present in the list.
   {
     auto& manifest = ParseManifest(R"({
@@ -7431,20 +7561,28 @@ TEST_F(ManifestParserTest, IconsLocalizedParseRules) {
     EXPECT_FALSE(
         (!manifest->icons_localized || manifest->icons_localized->empty()));
     EXPECT_EQ(manifest->icons_localized->size(), 2u);
-    EXPECT_TRUE(manifest->icons_localized->Contains(icu::Locale("en")));
-    EXPECT_TRUE(manifest->icons_localized->Contains(icu::Locale("es")));
-    EXPECT_EQ(manifest->icons_localized->find(icu::Locale("en"))->value.size(),
-              1u);
-    EXPECT_EQ(manifest->icons_localized->find(icu::Locale("es"))->value.size(),
-              1u);
-    EXPECT_EQ(manifest->icons_localized->find(icu::Locale("en"))
-                  ->value[0]
-                  ->src.GetString(),
-              "http://foo.com/icon-en.png");
-    EXPECT_EQ(manifest->icons_localized->find(icu::Locale("es"))
-                  ->value[0]
-                  ->src.GetString(),
-              "http://foo.com/icon-es.png");
+    EXPECT_TRUE(manifest->icons_localized->Contains(
+        base::i18n::GetKnownLanguageTag("en")));
+    EXPECT_TRUE(manifest->icons_localized->Contains(
+        base::i18n::GetKnownLanguageTag("es")));
+    EXPECT_EQ(
+        manifest->icons_localized->find(base::i18n::GetKnownLanguageTag("en"))
+            ->value.size(),
+        1u);
+    EXPECT_EQ(
+        manifest->icons_localized->find(base::i18n::GetKnownLanguageTag("es"))
+            ->value.size(),
+        1u);
+    EXPECT_EQ(
+        manifest->icons_localized->find(base::i18n::GetKnownLanguageTag("en"))
+            ->value[0]
+            ->src.GetString(),
+        "http://foo.com/icon-en.png");
+    EXPECT_EQ(
+        manifest->icons_localized->find(base::i18n::GetKnownLanguageTag("es"))
+            ->value[0]
+            ->src.GetString(),
+        "http://foo.com/icon-es.png");
     EXPECT_EQ(0u, GetErrorCount());
   }
 
@@ -7464,22 +7602,29 @@ TEST_F(ManifestParserTest, IconsLocalizedParseRules) {
     EXPECT_FALSE(
         (!manifest->icons_localized || manifest->icons_localized->empty()));
     EXPECT_EQ(manifest->icons_localized->size(), 2u);
-    EXPECT_EQ(manifest->icons_localized->find(icu::Locale("en"))->value.size(),
-              2u);
-    EXPECT_EQ(manifest->icons_localized->find(icu::Locale("es"))->value.size(),
-              1u);
-    EXPECT_EQ(manifest->icons_localized->find(icu::Locale("en"))
-                  ->value[0]
-                  ->src.GetString(),
-              "http://foo.com/icon-en-32.png");
-    EXPECT_EQ(manifest->icons_localized->find(icu::Locale("en"))
-                  ->value[1]
-                  ->src.GetString(),
-              "http://foo.com/icon-en-64.png");
-    EXPECT_EQ(manifest->icons_localized->find(icu::Locale("es"))
-                  ->value[0]
-                  ->src.GetString(),
-              "http://foo.com/icon-es-32.png");
+    EXPECT_EQ(
+        manifest->icons_localized->find(base::i18n::GetKnownLanguageTag("en"))
+            ->value.size(),
+        2u);
+    EXPECT_EQ(
+        manifest->icons_localized->find(base::i18n::GetKnownLanguageTag("es"))
+            ->value.size(),
+        1u);
+    EXPECT_EQ(
+        manifest->icons_localized->find(base::i18n::GetKnownLanguageTag("en"))
+            ->value[0]
+            ->src.GetString(),
+        "http://foo.com/icon-en-32.png");
+    EXPECT_EQ(
+        manifest->icons_localized->find(base::i18n::GetKnownLanguageTag("en"))
+            ->value[1]
+            ->src.GetString(),
+        "http://foo.com/icon-en-64.png");
+    EXPECT_EQ(
+        manifest->icons_localized->find(base::i18n::GetKnownLanguageTag("es"))
+            ->value[0]
+            ->src.GetString(),
+        "http://foo.com/icon-es-32.png");
     EXPECT_EQ(0u, GetErrorCount());
   }
 
@@ -7496,10 +7641,14 @@ TEST_F(ManifestParserTest, IconsLocalizedParseRules) {
     EXPECT_FALSE(
         (!manifest->icons_localized || manifest->icons_localized->empty()));
     EXPECT_EQ(manifest->icons_localized->size(), 1u);
-    EXPECT_TRUE(manifest->icons_localized->Contains(icu::Locale("es")));
-    EXPECT_FALSE(manifest->icons_localized->Contains(icu::Locale("en")));
-    EXPECT_EQ(manifest->icons_localized->find(icu::Locale("es"))->value.size(),
-              1u);
+    EXPECT_TRUE(manifest->icons_localized->Contains(
+        base::i18n::GetKnownLanguageTag("es")));
+    EXPECT_FALSE(manifest->icons_localized->Contains(
+        base::i18n::GetKnownLanguageTag("en")));
+    EXPECT_EQ(
+        manifest->icons_localized->find(base::i18n::GetKnownLanguageTag("es"))
+            ->value.size(),
+        1u);
     EXPECT_EQ(0u, GetErrorCount());
   }
 
@@ -7516,10 +7665,14 @@ TEST_F(ManifestParserTest, IconsLocalizedParseRules) {
     EXPECT_FALSE(
         (!manifest->icons_localized || manifest->icons_localized->empty()));
     EXPECT_EQ(manifest->icons_localized->size(), 1u);
-    EXPECT_TRUE(manifest->icons_localized->Contains(icu::Locale("es")));
-    EXPECT_FALSE(manifest->icons_localized->Contains(icu::Locale("en")));
-    EXPECT_EQ(manifest->icons_localized->find(icu::Locale("es"))->value.size(),
-              1u);
+    EXPECT_TRUE(manifest->icons_localized->Contains(
+        base::i18n::GetKnownLanguageTag("es")));
+    EXPECT_FALSE(manifest->icons_localized->Contains(
+        base::i18n::GetKnownLanguageTag("en")));
+    EXPECT_EQ(
+        manifest->icons_localized->find(base::i18n::GetKnownLanguageTag("es"))
+            ->value.size(),
+        1u);
     EXPECT_EQ(0u, GetErrorCount());
   }
 
@@ -7536,12 +7689,15 @@ TEST_F(ManifestParserTest, IconsLocalizedParseRules) {
     EXPECT_FALSE(
         (!manifest->icons_localized || manifest->icons_localized->empty()));
     EXPECT_EQ(manifest->icons_localized->size(), 1u);
-    EXPECT_EQ(manifest->icons_localized->find(icu::Locale("en"))->value.size(),
-              1u);
-    EXPECT_EQ(manifest->icons_localized->find(icu::Locale("en"))
-                  ->value[0]
-                  ->src.GetString(),
-              "http://foo.com/valid-icon.png");
+    EXPECT_EQ(
+        manifest->icons_localized->find(base::i18n::GetKnownLanguageTag("en"))
+            ->value.size(),
+        1u);
+    EXPECT_EQ(
+        manifest->icons_localized->find(base::i18n::GetKnownLanguageTag("en"))
+            ->value[0]
+            ->src.GetString(),
+        "http://foo.com/valid-icon.png");
     EXPECT_EQ(0u, GetErrorCount());
   }
 
@@ -7555,12 +7711,15 @@ TEST_F(ManifestParserTest, IconsLocalizedParseRules) {
     EXPECT_FALSE(
         (!manifest->icons_localized || manifest->icons_localized->empty()));
     EXPECT_EQ(manifest->icons_localized->size(), 1u);
-    EXPECT_EQ(manifest->icons_localized->find(icu::Locale("en"))->value.size(),
-              1u);
-    EXPECT_EQ(manifest->icons_localized->find(icu::Locale("en"))
-                  ->value[0]
-                  ->src.GetString(),
-              "http://foo.com/manifest.json");
+    EXPECT_EQ(
+        manifest->icons_localized->find(base::i18n::GetKnownLanguageTag("en"))
+            ->value.size(),
+        1u);
+    EXPECT_EQ(
+        manifest->icons_localized->find(base::i18n::GetKnownLanguageTag("en"))
+            ->value[0]
+            ->src.GetString(),
+        "http://foo.com/manifest.json");
     EXPECT_EQ(0u, GetErrorCount());
   }
 
@@ -7578,12 +7737,15 @@ TEST_F(ManifestParserTest, IconsLocalizedParseRules) {
     EXPECT_FALSE(
         (!manifest->icons_localized || manifest->icons_localized->empty()));
     EXPECT_EQ(manifest->icons_localized->size(), 1u);
-    EXPECT_EQ(manifest->icons_localized->find(icu::Locale("en"))->value.size(),
-              1u);
-    EXPECT_EQ(manifest->icons_localized->find(icu::Locale("en"))
-                  ->value[0]
-                  ->src.GetString(),
-              "http://foo.com/valid-icon.png");
+    EXPECT_EQ(
+        manifest->icons_localized->find(base::i18n::GetKnownLanguageTag("en"))
+            ->value.size(),
+        1u);
+    EXPECT_EQ(
+        manifest->icons_localized->find(base::i18n::GetKnownLanguageTag("en"))
+            ->value[0]
+            ->src.GetString(),
+        "http://foo.com/valid-icon.png");
     EXPECT_EQ(1u, GetErrorCount());
     EXPECT_EQ("property 'src' ignored, type string expected.", errors()[0]);
   }
@@ -7611,46 +7773,64 @@ TEST_F(ManifestParserTest, IconsLocalizedParseRules) {
     EXPECT_FALSE(
         (!manifest->icons_localized || manifest->icons_localized->empty()));
     EXPECT_EQ(manifest->icons_localized->size(), 1u);
-    EXPECT_EQ(manifest->icons_localized->find(icu::Locale("en"))->value.size(),
-              2u);
-    EXPECT_EQ(manifest->icons_localized->find(icu::Locale("en"))->value[0]->src,
-              KURL(DefaultDocumentUrl(), "foo.webp"));
     EXPECT_EQ(
-        manifest->icons_localized->find(icu::Locale("en"))->value[0]->type,
+        manifest->icons_localized->find(base::i18n::GetKnownLanguageTag("en"))
+            ->value.size(),
+        2u);
+    EXPECT_EQ(
+        manifest->icons_localized->find(base::i18n::GetKnownLanguageTag("en"))
+            ->value[0]
+            ->src,
+        KURL(DefaultDocumentUrl(), "foo.webp"));
+    EXPECT_EQ(
+        manifest->icons_localized->find(base::i18n::GetKnownLanguageTag("en"))
+            ->value[0]
+            ->type,
         "image/webp");
-    EXPECT_EQ(manifest->icons_localized->find(icu::Locale("en"))
-                  ->value[0]
-                  ->sizes.size(),
-              1u);
-    EXPECT_EQ(manifest->icons_localized->find(icu::Locale("en"))
-                  ->value[0]
-                  ->sizes[0]
-                  .width(),
-              192);
-    EXPECT_EQ(manifest->icons_localized->find(icu::Locale("en"))
-                  ->value[0]
-                  ->sizes[0]
-                  .height(),
-              192);
-    EXPECT_EQ(manifest->icons_localized->find(icu::Locale("en"))->value[1]->src,
-              KURL(DefaultDocumentUrl(), "foo.svg"));
     EXPECT_EQ(
-        manifest->icons_localized->find(icu::Locale("en"))->value[1]->type,
+        manifest->icons_localized->find(base::i18n::GetKnownLanguageTag("en"))
+            ->value[0]
+            ->sizes.size(),
+        1u);
+    EXPECT_EQ(
+        manifest->icons_localized->find(base::i18n::GetKnownLanguageTag("en"))
+            ->value[0]
+            ->sizes[0]
+            .width(),
+        192);
+    EXPECT_EQ(
+        manifest->icons_localized->find(base::i18n::GetKnownLanguageTag("en"))
+            ->value[0]
+            ->sizes[0]
+            .height(),
+        192);
+    EXPECT_EQ(
+        manifest->icons_localized->find(base::i18n::GetKnownLanguageTag("en"))
+            ->value[1]
+            ->src,
+        KURL(DefaultDocumentUrl(), "foo.svg"));
+    EXPECT_EQ(
+        manifest->icons_localized->find(base::i18n::GetKnownLanguageTag("en"))
+            ->value[1]
+            ->type,
         "image/svg+xml");
-    EXPECT_EQ(manifest->icons_localized->find(icu::Locale("en"))
-                  ->value[1]
-                  ->sizes.size(),
-              1u);
-    EXPECT_EQ(manifest->icons_localized->find(icu::Locale("en"))
-                  ->value[1]
-                  ->sizes[0]
-                  .width(),
-              144);
-    EXPECT_EQ(manifest->icons_localized->find(icu::Locale("en"))
-                  ->value[1]
-                  ->sizes[0]
-                  .height(),
-              144);
+    EXPECT_EQ(
+        manifest->icons_localized->find(base::i18n::GetKnownLanguageTag("en"))
+            ->value[1]
+            ->sizes.size(),
+        1u);
+    EXPECT_EQ(
+        manifest->icons_localized->find(base::i18n::GetKnownLanguageTag("en"))
+            ->value[1]
+            ->sizes[0]
+            .width(),
+        144);
+    EXPECT_EQ(
+        manifest->icons_localized->find(base::i18n::GetKnownLanguageTag("en"))
+            ->value[1]
+            ->sizes[0]
+            .height(),
+        144);
     EXPECT_EQ(0u, GetErrorCount());
   }
 
@@ -7667,12 +7847,15 @@ TEST_F(ManifestParserTest, IconsLocalizedParseRules) {
     EXPECT_FALSE(
         (!manifest->icons_localized || manifest->icons_localized->empty()));
     EXPECT_EQ(manifest->icons_localized->size(), 1u);
-    EXPECT_EQ(manifest->icons_localized->find(icu::Locale("en"))->value.size(),
-              1u);
-    EXPECT_EQ(manifest->icons_localized->find(icu::Locale("en"))
-                  ->value[0]
-                  ->src.GetString(),
-              "http://foo.com/valid-icon.png");
+    EXPECT_EQ(
+        manifest->icons_localized->find(base::i18n::GetKnownLanguageTag("en"))
+            ->value.size(),
+        1u);
+    EXPECT_EQ(
+        manifest->icons_localized->find(base::i18n::GetKnownLanguageTag("en"))
+            ->value[0]
+            ->src.GetString(),
+        "http://foo.com/valid-icon.png");
     EXPECT_EQ(0u, GetErrorCount());
   }
 
@@ -7710,8 +7893,10 @@ TEST_F(ManifestParserTest, IconsLocalizedParseRules) {
     EXPECT_FALSE(
         (!manifest->icons_localized || manifest->icons_localized->empty()));
     EXPECT_EQ(manifest->icons_localized->size(), 1u);
-    EXPECT_TRUE(manifest->icons_localized->Contains(icu::Locale("es")));
-    EXPECT_FALSE(manifest->icons_localized->Contains(icu::Locale("en")));
+    EXPECT_TRUE(manifest->icons_localized->Contains(
+        base::i18n::GetKnownLanguageTag("es")));
+    EXPECT_FALSE(manifest->icons_localized->Contains(
+        base::i18n::GetKnownLanguageTag("en")));
     EXPECT_EQ(1u, GetErrorCount());
   }
 
@@ -7730,9 +7915,8 @@ TEST_F(ManifestParserTest, IconsLocalizedParseRules) {
     EXPECT_FALSE(
         (!manifest->icons_localized || manifest->icons_localized->empty()));
     EXPECT_EQ(manifest->icons_localized->size(), 1u);
-    EXPECT_TRUE(manifest->icons_localized->Contains(icu::Locale("en")));
-    EXPECT_FALSE(
-        manifest->icons_localized->Contains(icu::Locale("invalid@locale")));
+    EXPECT_TRUE(manifest->icons_localized->Contains(
+        base::i18n::GetKnownLanguageTag("en")));
     EXPECT_EQ(1u, GetErrorCount());
     EXPECT_EQ(
         "property 'icons_localized' entry for 'invalid@locale' ignored, "
@@ -7755,7 +7939,8 @@ TEST_F(ManifestParserTest, IconsLocalizedParseRules) {
     EXPECT_FALSE(
         (!manifest->icons_localized || manifest->icons_localized->empty()));
     EXPECT_EQ(manifest->icons_localized->size(), 1u);
-    EXPECT_TRUE(manifest->icons_localized->Contains(icu::Locale("fr")));
+    EXPECT_TRUE(manifest->icons_localized->Contains(
+        base::i18n::GetKnownLanguageTag("fr")));
     EXPECT_EQ(1u, GetErrorCount());
     EXPECT_EQ(
         "property 'icons_localized' entry for '' ignored, invalid locale key.",
@@ -7777,7 +7962,8 @@ TEST_F(ManifestParserTest, IconsLocalizedParseRules) {
     EXPECT_FALSE(
         (!manifest->icons_localized || manifest->icons_localized->empty()));
     EXPECT_EQ(manifest->icons_localized->size(), 1u);
-    EXPECT_TRUE(manifest->icons_localized->Contains(icu::Locale("de")));
+    EXPECT_TRUE(manifest->icons_localized->Contains(
+        base::i18n::GetKnownLanguageTag("de")));
     EXPECT_EQ(1u, GetErrorCount());
     EXPECT_EQ(
         "property 'icons_localized' entry for '!!!' ignored, invalid locale "
@@ -7787,9 +7973,6 @@ TEST_F(ManifestParserTest, IconsLocalizedParseRules) {
 }
 
 TEST_F(ManifestParserTest, ManifestLocalizationUseCounter) {
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitAndEnableFeature(features::kWebAppManifestLocalization);
-
   const auto kFeature = blink::mojom::WebDXFeature::kManifestLocalization;
   UseCounterImpl& use_counter = GetDocument().Loader()->GetUseCounter();
 

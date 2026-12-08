@@ -14,7 +14,10 @@ export function getHtml(this: ProfileCardElement) {
       ?disabled="${this.disabled}"
       aria-label="${this.profileState.profileCardButtonLabel}">
     <div id="avatarContainer">
-      <img class="profile-avatar" alt="" .src="${this.profileState.avatarIcon}">
+      <img
+          class="profile-avatar ${
+              this.profileState.hasAvatarRing ? 'with-avatar-ring' : ''}"
+          alt="" .src="${this.profileState.avatarIcon}">
       <div id="iconContainer"
           ?hidden="${!this.profileState.avatarBadge.length}">
         <cr-icon icon="${this.profileState.avatarBadge}"></cr-icon>
@@ -27,7 +30,10 @@ export function getHtml(this: ProfileCardElement) {
     <div id="forceSigninContainer" class="profile-card-info secondary-text"
         ?hidden="${!this.profileState.needsSignin}">
       <div>$i18n{needsSigninPrompt}</div>
-      <cr-icon id="forceSigninIcon" icon="profiles:lock"></cr-icon>
+      <cr-icon id="forceSigninIcon"
+          icon="${this.webuiRoundedIconsEnabled_ ? 'profiles:lock-filled' :
+                                                   'profiles:lock-old'}">
+      </cr-icon>
     </div>
   </cr-button>
   <div id="profileNameInputWrapper">
@@ -40,14 +46,16 @@ export function getHtml(this: ProfileCardElement) {
         auto-validate spellcheck="false"
         @pointerenter="${this.onNameInputPointerenter_}"
         @pointerleave="${this.onNameInputPointerleave_}"
-        ?disabled="${
-      isGlicVersion() || this.profileState.hasEnterpriseLabel}" required>
+        ?disabled="${isGlicVersion() || this.profileState.hasEnterpriseLabel}"
+        required>
     </cr-input>
-    <div id="hoverUnderline" ?hidden="${
-      isGlicVersion() || this.profileState.hasEnterpriseLabel}"></div>
+    <div id="hoverUnderline"
+        ?hidden="${isGlicVersion() || this.profileState.hasEnterpriseLabel}">
+    </div>
   </div>
   <profile-card-menu .profileState="${this.profileState}"
-      ?hidden="${isGlicVersion()}">
+      .profileIndex="${this.profileIndex}"
+      .profilesCount="${this.profilesCount}" ?hidden="${isGlicVersion()}">
   </profile-card-menu>
 </div>
 <cr-tooltip id="gaiaNameTooltip" for="gaiaName" manual-mode offset="0"

@@ -33,7 +33,6 @@
 #include "net/cookies/cookie_setting_override.h"
 #include "net/cookies/cookie_util.h"
 #include "net/disk_cache/disk_cache.h"
-#include "net/first_party_sets/first_party_set_metadata.h"
 #include "net/http/http_auth_handler_factory.h"
 #include "net/http/http_cache.h"
 #include "net/http/http_network_layer.h"
@@ -95,6 +94,12 @@ class TestURLRequestContextGetter : public URLRequestContextGetter {
 
 class TestDelegate : public URLRequest::Delegate {
  public:
+  enum class PlatformNetworkAccessBehavior {
+    kDefault,
+    kGrant,
+    kDeny,
+  };
+
   TestDelegate();
   ~TestDelegate() override;
 
@@ -126,6 +131,13 @@ class TestDelegate : public URLRequest::Delegate {
   }
   void set_credentials(const AuthCredentials& credentials) {
     credentials_ = credentials;
+  }
+  void set_platform_network_access_behavior(
+      PlatformNetworkAccessBehavior behavior) {
+    platform_network_access_behavior_ = behavior;
+  }
+  void set_async_platform_local_network_access_decision(bool val) {
+    async_platform_local_network_access_decision_ = val;
   }
 
   // If true, the delegate will asynchronously run the callback passed in from
@@ -175,6 +187,8 @@ class TestDelegate : public URLRequest::Delegate {
                              int net_error,
                              const SSLInfo& ssl_info,
                              bool fatal) override;
+  void OnPlatformLocalNetworkAccessPermissionRequired(
+      URLRequest* request) override;
   void OnResponseStarted(URLRequest* request, int net_error) override;
   void OnReadCompleted(URLRequest* request, int bytes_read) override;
 
@@ -191,6 +205,9 @@ class TestDelegate : public URLRequest::Delegate {
   bool cancel_in_rd_pending_ = false;
   bool allow_certificate_errors_ = false;
   AuthCredentials credentials_;
+  PlatformNetworkAccessBehavior platform_network_access_behavior_ =
+      PlatformNetworkAccessBehavior::kDefault;
+  bool async_platform_local_network_access_decision_ = false;
 
   // Used to register RunLoop quit closures, to implement the Until*() closures.
   base::OnceClosure on_complete_;
@@ -321,7 +338,6 @@ class TestNetworkDelegate : public NetworkDelegateImpl {
   void OnURLRequestDestroyed(URLRequest* request) override;
   bool OnAnnotateAndMoveUserBlockedCookies(
       const URLRequest& request,
-      const net::FirstPartySetMetadata& first_party_set_metadata,
       net::CookieAccessResultList& maybe_included_cookies,
       net::CookieAccessResultList& excluded_cookies) override;
   NetworkDelegate::PrivacySetting OnForcePrivacyMode(
@@ -330,7 +346,6 @@ class TestNetworkDelegate : public NetworkDelegateImpl {
       const URLRequest& request,
       const net::CanonicalCookie& cookie,
       CookieOptions* options,
-      const net::FirstPartySetMetadata& first_party_set_metadata,
       CookieInclusionStatus* inclusion_status) override;
   bool OnCancelURLRequestWithPolicyViolatingReferrerHeader(
       const URLRequest& request,
@@ -404,7 +419,6 @@ class FilteringTestNetworkDelegate : public TestNetworkDelegate {
       const URLRequest& request,
       const net::CanonicalCookie& cookie,
       CookieOptions* options,
-      const net::FirstPartySetMetadata& first_party_set_metadata,
       CookieInclusionStatus* inclusion_status) override;
 
   void SetCookieFilter(std::string filter) {
@@ -421,7 +435,6 @@ class FilteringTestNetworkDelegate : public TestNetworkDelegate {
 
   bool OnAnnotateAndMoveUserBlockedCookies(
       const URLRequest& request,
-      const net::FirstPartySetMetadata& first_party_set_metadata,
       net::CookieAccessResultList& maybe_included_cookies,
       net::CookieAccessResultList& excluded_cookies) override;
 

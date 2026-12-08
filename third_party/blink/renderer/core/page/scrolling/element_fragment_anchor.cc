@@ -4,6 +4,7 @@
 
 #include "third_party/blink/renderer/core/page/scrolling/element_fragment_anchor.h"
 
+#include "base/feature_list.h"
 #include "base/trace_event/typed_macros.h"
 #include "third_party/blink/renderer/bindings/core/v8/v8_scroll_into_view_options.h"
 #include "third_party/blink/renderer/core/accessibility/ax_object_cache.h"
@@ -15,6 +16,7 @@
 #include "third_party/blink/renderer/core/dom/node.h"
 #include "third_party/blink/renderer/core/editing/frame_selection.h"
 #include "third_party/blink/renderer/core/execution_context/execution_context.h"
+#include "third_party/blink/renderer/core/fragment_directive/text_fragment_anchor.h"
 #include "third_party/blink/renderer/core/frame/local_frame.h"
 #include "third_party/blink/renderer/core/html/html_details_element.h"
 #include "third_party/blink/renderer/core/svg/svg_svg_element.h"
@@ -26,12 +28,8 @@ namespace blink {
 namespace {
 // TODO(bokan): Move this into FragmentDirective after
 // https://crrev.com/c/3216206 lands.
-String RemoveFragmentDirectives(const String& url_fragment) {
-  wtf_size_t directive_delimiter_ix = url_fragment.find(":~:");
-  if (directive_delimiter_ix == kNotFound)
-    return url_fragment;
-
-  return url_fragment.Substring(0, directive_delimiter_ix);
+StringView RemoveFragmentDirectives(const StringView& url_fragment) {
+  return url_fragment.substr(0, url_fragment.find(":~:"));
 }
 
 }  // namespace
@@ -41,6 +39,8 @@ ElementFragmentAnchor* ElementFragmentAnchor::TryCreate(const KURL& url,
                                                         bool should_scroll) {
   DCHECK(frame.GetDocument());
   Document& doc = *frame.GetDocument();
+  DCHECK(doc.IsSVGDocument() || !ScriptForbiddenScope::IsScriptForbidden() ||
+         !base::FeatureList::IsEnabled(kTextFragmentFallbackInFinalizeAnchor));
 
   // If our URL has no ref, then we have no place we need to jump to.
   // OTOH If CSS target was set previously, we want to set it to 0, recalc
@@ -51,9 +51,8 @@ ElementFragmentAnchor* ElementFragmentAnchor::TryCreate(const KURL& url,
   if (!url.HasFragmentIdentifier() && !doc.CssTarget() && !doc.IsSVGDocument())
     return nullptr;
 
-  String fragment =
-      RemoveFragmentDirectives(url.FragmentIdentifier().ToString());
-  Node* anchor_node = doc.FindAnchor(fragment);
+  StringView fragment = RemoveFragmentDirectives(url.FragmentIdentifier());
+  Node* anchor_node = doc.FindAnchor(fragment.ToString());
 
   // Setting to null will clear the current target.
   auto* target = DynamicTo<Element>(anchor_node);
@@ -82,6 +81,11 @@ ElementFragmentAnchor* ElementFragmentAnchor::TryCreate(const KURL& url,
     return nullptr;
 
   DisplayLockUtilities::RevealAutoExpandableAncestors(*anchor_node);
+  // RevealAutoExpandableAncestors() synchronously dispatches `beforematch`,
+  // which can detach the frame.
+  if (!frame.View()) {
+    return nullptr;
+  }
 
   return MakeGarbageCollected<ElementFragmentAnchor>(*anchor_node, frame);
 }
@@ -113,10 +117,8 @@ bool ElementFragmentAnchor::Invoke() {
     element_to_scroll = doc.documentElement();
 
   if (element_to_scroll) {
-    ScrollIntoViewOptions* options = ScrollIntoViewOptions::Create();
-    options->setBlock(V8ScrollLogicalPosition::Enum::kStart);
-    options->setInlinePosition(V8ScrollLogicalPosition::Enum::kNearest);
-    ScrollElementIntoViewWithOptions(element_to_scroll, options);
+    ScrollElementIntoViewWithOptions(element_to_scroll,
+                                     ScrollIntoViewOptions::Create());
   }
 
   if (AXObjectCache* cache = doc.ExistingAXObjectCache())
@@ -191,7 +193,7 @@ void ElementFragmentAnchor::ApplyFocusIfNeeded() {
     const Position& pos = Position::FirstPositionInOrBeforeNode(*anchor_node_);
     if (pos.IsConnected()) {
       frame_->Selection().SetSelection(
-          SelectionInDOMTree::Builder().Collapse(pos).Build(),
+          SelectionInDomTree::Builder().Collapse(pos).Build(),
           SetSelectionOptions::Builder()
               .SetShouldCloseTyping(true)
               .SetShouldClearTypingStyle(true)

@@ -4,6 +4,9 @@
 
 #include "components/update_client/delta_patch_operation.h"
 
+#include <stdint.h>
+
+#include <optional>
 #include <string>
 #include <utility>
 
@@ -40,6 +43,7 @@ DeltaPatchOperation::DeltaPatchOperation(
     int expected_success_result,
     const base::FilePath& patch_file,
     int event_type,
+    bool is_foreground,
     base::OnceCallback<void(base::expected<base::FilePath, CategorizedError>)>
         callback)
     : crx_cache_(crx_cache),
@@ -51,6 +55,7 @@ DeltaPatchOperation::DeltaPatchOperation(
       expected_success_result_(expected_success_result),
       patch_file_(patch_file),
       event_type_(event_type),
+      is_foreground_(is_foreground),
       callback_(std::move(callback)) {}
 
 DeltaPatchOperation::~DeltaPatchOperation() = default;
@@ -87,7 +92,8 @@ void DeltaPatchOperation::CacheLookupDone(
     return;
   }
 
-  base::ThreadPool::CreateSequencedTaskRunner(kTaskTraits)
+  base::ThreadPool::CreateSequencedTaskRunner(
+      is_foreground_ ? kTaskTraits : kTaskTraitsBackgroundDecompression)
       ->PostTask(FROM_HERE, base::BindOnce(&DeltaPatchOperation::Patch, this,
                                            result.value()));
 }
@@ -97,8 +103,10 @@ void DeltaPatchOperation::Patch(const base::FilePath& old_file) {
       patch_file_.DirName().Append(FILE_PATH_LITERAL("delta_patch_out"));
 
   std::move(strategy_).Run(
-      base::File(old_file, base::File::FLAG_OPEN | base::File::FLAG_READ),
-      base::File(patch_file_, base::File::FLAG_OPEN | base::File::FLAG_READ),
+      base::File(old_file, base::File::FLAG_OPEN | base::File::FLAG_READ |
+                               base::File::FLAG_NO_FOLLOW),
+      base::File(patch_file_, base::File::FLAG_OPEN | base::File::FLAG_READ |
+                                  base::File::FLAG_NO_FOLLOW),
       base::File(new_file, new_file_flags_),
       base::BindOnce(&DeltaPatchOperation::VerifyAndCleanUp, this, new_file));
 }

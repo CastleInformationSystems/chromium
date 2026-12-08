@@ -17,6 +17,7 @@
 #include "content/common/content_navigation_policy.h"
 #include "content/common/features.h"
 #include "content/public/browser/back_forward_cache.h"
+#include "content/public/browser/security_principal.h"
 #include "content/public/browser/site_isolation_policy.h"
 #include "content/public/browser/web_exposed_isolation_level.h"
 #include "content/public/test/back_forward_cache_util.h"
@@ -80,6 +81,8 @@ class UnassignedSiteInstanceBrowserTest
                                        std::get<0>(GetParam()));
     InitBackForwardCacheFeature(&feature_list_for_back_forward_cache_,
                                 std::get<1>(GetParam()));
+    feature_list_.InitAndEnableFeature(
+        features::kKeepUnassignedSiteInstanceInOriginalBrowsingInstance);
     url::AddEmptyDocumentScheme(kEmptySchemeForTesting.c_str());
   }
 
@@ -193,6 +196,7 @@ class UnassignedSiteInstanceBrowserTest
 
   base::test::ScopedFeatureList feature_list_for_render_document_;
   base::test::ScopedFeatureList feature_list_for_back_forward_cache_;
+  base::test::ScopedFeatureList feature_list_;
   url::ScopedSchemeRegistryForTests scheme_registry_;
 };
 
@@ -683,7 +687,7 @@ IN_PROC_BROWSER_TEST_P(UnassignedSiteInstanceBrowserTest,
   scoped_refptr<SiteInstanceImpl> instance1(
       web_contents()->GetPrimaryMainFrame()->GetSiteInstance());
   RenderProcessHost* process1 = instance1->GetProcess();
-  EXPECT_EQ(GURL(), instance1->GetSiteURL());
+  EXPECT_EQ(GURL(), instance1->GetSecurityPrincipal().GetDeprecatedSiteURL());
 
   // Navigate to page that uses up the site. It should reuse the previous
   // SiteInstance and set its site URL.
@@ -692,7 +696,8 @@ IN_PROC_BROWSER_TEST_P(UnassignedSiteInstanceBrowserTest,
             web_contents()->GetPrimaryMainFrame()->GetSiteInstance());
   EXPECT_TRUE(instance1->HasSite());
   if (AreStrictSiteInstancesEnabled()) {
-    EXPECT_EQ(RegularUrlOriginMaybeWithPort(), instance1->GetSiteURL());
+    EXPECT_EQ(RegularUrlOriginMaybeWithPort(),
+              instance1->GetSecurityPrincipal().GetDeprecatedSiteURL());
   } else {
     EXPECT_TRUE(instance1->IsDefaultSiteInstance());
   }
@@ -709,7 +714,8 @@ IN_PROC_BROWSER_TEST_P(UnassignedSiteInstanceBrowserTest,
   EXPECT_NE(prev_entry_instance, instance1);
   EXPECT_NE(prev_entry_instance, nullptr);
   EXPECT_TRUE(prev_entry_instance->IsRelatedSiteInstance(instance1.get()));
-  EXPECT_EQ(GURL(), prev_entry_instance->GetSiteURL());
+  EXPECT_EQ(GURL(),
+            prev_entry_instance->GetSecurityPrincipal().GetDeprecatedSiteURL());
 
   // Navigate to bar.com, which destroys the previous RenderProcessHost.
   GURL other_regular_url(
@@ -772,7 +778,8 @@ IN_PROC_BROWSER_TEST_P(UnassignedSiteInstanceBrowserTest,
   EXPECT_EQ(embedder_defined_unassigned_url(),
             web_contents()->GetLastCommittedURL());
   EXPECT_NE(instance1, new_instance);
-  EXPECT_EQ(GURL(), new_instance->GetSiteURL());
+  EXPECT_EQ(GURL(),
+            new_instance->GetSecurityPrincipal().GetDeprecatedSiteURL());
   EXPECT_TRUE(new_instance->HasProcess());
 
   // Because embedder_defined_unassigned_url does not set a site URL, it should
@@ -780,13 +787,71 @@ IN_PROC_BROWSER_TEST_P(UnassignedSiteInstanceBrowserTest,
   // navigations.
   RenderProcessHost* new_process = new_instance->GetProcess();
   auto* policy = ChildProcessSecurityPolicyImpl::GetInstance();
-  EXPECT_TRUE(policy->CanAccessOrigin(
-      new_process->GetDeprecatedID(),
-      url::Origin::Create(embedder_defined_unassigned_url()),
-      ChildProcessSecurityPolicyImpl::AccessType::kCanCommitNewOrigin));
-  EXPECT_TRUE(policy->CanAccessOrigin(
-      new_process->GetDeprecatedID(), url::Origin::Create(regular_url()),
-      ChildProcessSecurityPolicyImpl::AccessType::kCanCommitNewOrigin));
+  EXPECT_TRUE(policy->CanCommitNewOrigin(
+      new_process->GetID(),
+      url::Origin::Create(embedder_defined_unassigned_url())));
+  EXPECT_TRUE(policy->CanCommitNewOrigin(new_process->GetID(),
+                                         url::Origin::Create(regular_url())));
+}
+
+// Ensure that when navigating from a URL with an unassigned SiteInstance to a
+// page that swaps to a different SiteInstance (such as a
+// Cross-Origin-Opener-Policy: same-origin page), the previous NavigationEntry's
+// unassigned SiteInstance is kept in place in its original BrowsingInstance
+// rather than replaced with one in the new BrowsingInstance. This allows a
+// subsequent back navigation to reuse the destination entry's SiteInstance
+// without replacing the NavigationEntry. See https://crbug.com/493236843.
+IN_PROC_BROWSER_TEST_P(UnassignedSiteInstanceBrowserTest,
+                       BackFromCoopPageToUnassignedSiteInstance) {
+  // 1. Navigate to an embedder-defined URL that does not assign a site URL
+  // (similar to chrome-native://newtab/ on Android).
+  EXPECT_TRUE(NavigateToURL(shell(), embedder_defined_unassigned_url()));
+  EXPECT_EQ(embedder_defined_unassigned_url(),
+            web_contents()->GetLastCommittedURL());
+  scoped_refptr<SiteInstanceImpl> instance1(
+      web_contents()->GetPrimaryMainFrame()->GetSiteInstance());
+  EXPECT_FALSE(instance1->HasSite());
+  int initial_nav_entry_id =
+      web_contents()->GetController().GetLastCommittedEntry()->GetUniqueID();
+
+  // 2. Navigate to a page with Cross-Origin-Opener-Policy: same-origin, which
+  // forces a BrowsingInstance swap.
+  GURL coop_url(https_server()->GetURL(
+      "a.test", "/set-header?Cross-Origin-Opener-Policy: same-origin"));
+  EXPECT_TRUE(NavigateToURL(shell(), coop_url));
+  scoped_refptr<SiteInstanceImpl> coop_instance(
+      web_contents()->GetPrimaryMainFrame()->GetSiteInstance());
+  EXPECT_TRUE(coop_instance->HasSite());
+  EXPECT_FALSE(coop_instance->IsRelatedSiteInstance(instance1.get()));
+
+  // Because the COOP navigation swapped to |coop_instance| instead of reusing
+  // |instance1|, the previous entry's SiteInstance should remain |instance1|
+  // (unassigned and in its original BrowsingInstance), unrelated to
+  // |coop_instance|.
+  scoped_refptr<SiteInstanceImpl> prev_entry_instance =
+      web_contents()
+          ->GetController()
+          .GetEntryAtIndex(0)
+          ->root_node()
+          ->frame_entry->site_instance();
+  EXPECT_EQ(prev_entry_instance, instance1);
+  EXPECT_FALSE(prev_entry_instance->IsRelatedSiteInstance(coop_instance.get()));
+  EXPECT_FALSE(prev_entry_instance->HasSite());
+
+  // 3. Navigate back to the unassigned URL and verify that
+  // |prev_entry_instance| can be used directly without replacing the
+  // NavigationEntry.
+  TestNavigationObserver back_observer(web_contents());
+  web_contents()->GetController().GoBack();
+  back_observer.Wait();
+
+  EXPECT_EQ(embedder_defined_unassigned_url(),
+            web_contents()->GetLastCommittedURL());
+  EXPECT_EQ(prev_entry_instance,
+            web_contents()->GetPrimaryMainFrame()->GetSiteInstance());
+  EXPECT_EQ(
+      initial_nav_entry_id,
+      web_contents()->GetController().GetLastCommittedEntry()->GetUniqueID());
 }
 
 // Check that when a navigation to a URL that doesn't require assigning a site
@@ -908,12 +973,13 @@ IN_PROC_BROWSER_TEST_P(UnassignedSiteInstanceBrowserTest,
   RenderProcessHost* process2 =
       web_contents->GetPrimaryMainFrame()->GetProcess();
   EXPECT_NE(process1, process2);
-  EXPECT_EQ(
-      RegularUrlOriginMaybeWithPort(),
-      web_contents->GetPrimaryMainFrame()->GetSiteInstance()->GetSiteURL());
+  EXPECT_EQ(RegularUrlOriginMaybeWithPort(), web_contents->GetPrimaryMainFrame()
+                                                 ->GetSiteInstance()
+                                                 ->GetSecurityPrincipal()
+                                                 .GetDeprecatedSiteURL());
   EXPECT_EQ(ProcessLock::FromSiteInfo(SiteInfo::CreateForTesting(
                 IsolationContext(browser_context), regular_url())),
-            policy->GetProcessLock(process2->GetDeprecatedID()));
+            policy->GetProcessLock(process2->GetID()));
 
   // Ensure also that the regular url process didn't change midway through the
   // navigation.

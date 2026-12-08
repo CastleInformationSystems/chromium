@@ -27,9 +27,15 @@
 
 #include <algorithm>
 #include <memory>
+#include <ranges>
 
+#include "third_party/blink/public/common/dom/dom_node_id.h"
 #include "third_party/blink/renderer/core/css/css_container_rule.h"
+#include "third_party/blink/renderer/core/css/css_counter_style_rule.h"
 #include "third_party/blink/renderer/core/css/css_font_palette_values_rule.h"
+#include "third_party/blink/renderer/core/css/css_function_declarations_rule.h"
+#include "third_party/blink/renderer/core/css/css_function_descriptors.h"
+#include "third_party/blink/renderer/core/css/css_function_rule.h"
 #include "third_party/blink/renderer/core/css/css_grouping_rule.h"
 #include "third_party/blink/renderer/core/css/css_import_rule.h"
 #include "third_party/blink/renderer/core/css/css_keyframe_rule.h"
@@ -97,12 +103,12 @@ static const CSSParserContext* ParserContextForDocument(
                   : StrictCSSParserContext(SecureContextMode::kInsecureContext);
 }
 
-String FindMagicComment(const String& content, const String& name) {
-  DCHECK(!name.contains("="));
+String FindMagicComment(const String& content, const StringView& name) {
+  DCHECK(!name.contains('='));
 
   wtf_size_t length = content.length();
   wtf_size_t name_length = name.length();
-  const bool kMultiline = true;
+  constexpr bool kMultiline = true;
 
   wtf_size_t pos = length;
   wtf_size_t equal_sign_pos = 0;
@@ -148,21 +154,22 @@ String FindMagicComment(const String& content, const String& name) {
   DCHECK(equal_sign_pos);
   DCHECK(!kMultiline || closing_comment_pos);
   wtf_size_t url_pos = equal_sign_pos + 1;
-  String match = kMultiline
-                     ? content.Substring(url_pos, closing_comment_pos - url_pos)
-                     : content.Substring(url_pos);
+  StringView match =
+      kMultiline ? content.subview(url_pos, closing_comment_pos - url_pos)
+                 : content.subview(url_pos);
 
   match = match.substr(0, match.find('\n'));
   match = match.StripWhiteSpace();
 
   const StringView disallowed_chars("\"' \t");
   for (uint32_t i = 0; i < match.length(); ++i) {
-    if (disallowed_chars.contains(match[i])) {
+    // SAFETY: index checked against length in loop condition.
+    if (disallowed_chars.contains(UNSAFE_BUFFERS(match[i]))) {
       return g_empty_string;
     }
   }
 
-  return match;
+  return match.ToString();
 }
 
 void GetClassNamesFromRule(CSSStyleRule* rule, HashSet<String>& unique_names) {
@@ -178,13 +185,69 @@ void GetClassNamesFromRule(CSSStyleRule* rule, HashSet<String>& unique_names) {
   }
 }
 
+std::unique_ptr<protocol::Array<protocol::CSS::SpecificityComponent>>
+BuildSpecificityComponents(const CSSSelector* selector) {
+  // Walk the selector chain once and group simple selectors into compounds
+  // (split on a non-`kSubSelector` relation). Compounds are stored
+  // right-to-left, so iterate them reversed to emit source order; within a
+  // compound the chain is already in source order.
+  Vector<Vector<const CSSSelector*>> compounds;
+  Vector<const CSSSelector*> current_compound;
+  for (const CSSSelector* simple_selector = selector; simple_selector;
+       simple_selector = simple_selector->NextSimpleSelector()) {
+    current_compound.push_back(simple_selector);
+    if (simple_selector->Relation() != CSSSelector::kSubSelector) {
+      compounds.push_back(std::move(current_compound));
+      current_compound = Vector<const CSSSelector*>();
+    }
+  }
+  if (!current_compound.empty()) {
+    compounds.push_back(std::move(current_compound));
+  }
+  auto components =
+      std::make_unique<protocol::Array<protocol::CSS::SpecificityComponent>>();
+  for (const Vector<const CSSSelector*>& compound :
+       std::views::reverse(compounds)) {
+    for (const CSSSelector* simple_selector : compound) {
+      std::array<uint8_t, 3> tuple =
+          simple_selector->SimpleSelectorSpecificityTuple();
+      if (tuple[0] == 0 && tuple[1] == 0 && tuple[2] == 0) {
+        continue;
+      }
+      components->emplace_back(
+          protocol::CSS::SpecificityComponent::create()
+              .setText(simple_selector->SimpleSelectorTextForDebug())
+              .setA(tuple[0])
+              .setB(tuple[1])
+              .setC(tuple[2])
+              .build());
+    }
+  }
+  return components;
+}
+
+std::unique_ptr<protocol::CSS::Specificity> BuildSpecificity(
+    const CSSSelector* selector) {
+  DCHECK(selector);
+
+  std::array<uint8_t, 3> specificity_tuple = selector->SpecificityTuple();
+  std::unique_ptr<protocol::CSS::Specificity> specificity =
+      protocol::CSS::Specificity::create()
+          .setA(specificity_tuple[0])
+          .setB(specificity_tuple[1])
+          .setC(specificity_tuple[2])
+          .build();
+  specificity->setComponents(BuildSpecificityComponents(selector));
+  return specificity;
+}
+
 bool VerifyRuleText(Document* document, const String& rule_text) {
-  DEFINE_STATIC_LOCAL(String, bogus_property_name, ("-webkit-boguz-propertee"));
+  const String kBogusPropertyName =
+      String::FromLiteral<"-webkit-boguz-propertee">();
   auto* style_sheet = MakeGarbageCollected<StyleSheetContents>(
       ParserContextForDocument(document));
   CSSRuleSourceDataList source_data;
-  String text =
-      StrCat({rule_text, " div { ", bogus_property_name, ": none; }"});
+  String text = StrCat({rule_text, " div { ", kBogusPropertyName, ": none; }"});
   InspectorCSSParserObserver observer(text, document, &source_data);
   CSSParser::ParseSheetForInspector(ParserContextForDocument(document),
                                     style_sheet, text, observer);
@@ -210,7 +273,7 @@ bool VerifyRuleText(Document* document, const String& rule_text) {
   }
 
   // Check for the property name.
-  if (property_data.at(0).name != bogus_property_name) {
+  if (property_data.at(0).name != kBogusPropertyName) {
     return false;
   }
 
@@ -246,11 +309,40 @@ bool VerifyNestedDeclarations(Document* document, const String& rule_text) {
   }
   // It is not allowed to create a CSSNestedDeclarations rule without
   // any valid properties.
-  // TODO(crbug.com/363985597): List this restriction.
+  // TODO(crbug.com/363985597): Lift this restriction.
   auto is_valid = [](const CSSPropertySourceData& data) {
     return data.parsed_ok && !data.disabled;
   };
   if (!std::ranges::any_of(rule_data.child_rules[1]->property_data, is_valid)) {
+    return false;
+  }
+  return true;
+}
+
+bool VerifyFunctionDeclarations(Document* document, const String& rule_text) {
+  auto* style_sheet = MakeGarbageCollected<StyleSheetContents>(
+      ParserContextForDocument(document));
+  CSSRuleSourceDataList source_data;
+  String text = StrCat({"@function --func() { ", rule_text, " }"});
+  InspectorCSSParserObserver observer(text, document, &source_data);
+  CSSParser::ParseSheetForInspector(ParserContextForDocument(document),
+                                    style_sheet, text, observer);
+
+  unsigned rule_count = source_data.size();
+  if (rule_count != 1 || source_data.at(0)->type != StyleRule::kFunction) {
+    return false;
+  }
+  const CSSRuleSourceData& rule_data = *source_data.front();
+  if (rule_data.child_rules.size() != 1) {
+    return false;
+  }
+  // It is not allowed to create a CSSFunctionDeclarations rule without
+  // any valid properties.
+  // TODO(crbug.com/363985597): Lift this restriction.
+  auto is_valid = [](const CSSPropertySourceData& data) {
+    return data.parsed_ok && !data.disabled;
+  };
+  if (!std::ranges::any_of(rule_data.child_rules[0]->property_data, is_valid)) {
     return false;
   }
   return true;
@@ -312,12 +404,12 @@ bool VerifyKeyframeKeyText(Document* document, const String& key_text) {
 }
 
 bool VerifySelectorText(Document* document, const String& selector_text) {
-  DEFINE_STATIC_LOCAL(String, bogus_property_name, ("-webkit-boguz-propertee"));
+  const String kBogusPropertyName =
+      String::FromLiteral<"-webkit-boguz-propertee">();
   auto* style_sheet = MakeGarbageCollected<StyleSheetContents>(
       ParserContextForDocument(document));
   CSSRuleSourceDataList source_data;
-  String text =
-      StrCat({selector_text, " { ", bogus_property_name, ": none; }"});
+  String text = StrCat({selector_text, " { ", kBogusPropertyName, ": none; }"});
   InspectorCSSParserObserver observer(text, document, &source_data);
   CSSParser::ParseSheetForInspector(ParserContextForDocument(document),
                                     style_sheet, text, observer);
@@ -337,7 +429,7 @@ bool VerifySelectorText(Document* document, const String& selector_text) {
   }
 
   // Check for the property name.
-  if (property_data.at(0).name != bogus_property_name) {
+  if (property_data.at(0).name != kBogusPropertyName) {
     return false;
   }
 
@@ -345,12 +437,13 @@ bool VerifySelectorText(Document* document, const String& selector_text) {
 }
 
 bool VerifyMediaText(Document* document, const String& media_text) {
-  DEFINE_STATIC_LOCAL(String, bogus_property_name, ("-webkit-boguz-propertee"));
+  const String kBogusPropertyName =
+      String::FromLiteral<"-webkit-boguz-propertee">();
   auto* style_sheet = MakeGarbageCollected<StyleSheetContents>(
       ParserContextForDocument(document));
   CSSRuleSourceDataList source_data;
   String text = StrCat(
-      {"@media ", media_text, " { div { ", bogus_property_name, ": none; } }"});
+      {"@media ", media_text, " { div { ", kBogusPropertyName, ": none; } }"});
   InspectorCSSParserObserver observer(text, document, &source_data);
   CSSParser::ParseSheetForInspector(ParserContextForDocument(document),
                                     style_sheet, text, observer);
@@ -377,7 +470,7 @@ bool VerifyMediaText(Document* document, const String& media_text) {
   }
 
   // Check for the property name.
-  if (property_data.at(0).name != bogus_property_name) {
+  if (property_data.at(0).name != kBogusPropertyName) {
     return false;
   }
 
@@ -386,12 +479,13 @@ bool VerifyMediaText(Document* document, const String& media_text) {
 
 bool VerifyContainerQueryText(Document* document,
                               const String& container_query_text) {
-  DEFINE_STATIC_LOCAL(String, bogus_property_name, ("-webkit-boguz-propertee"));
+  const String kBogusPropertyName =
+      String::FromLiteral<"-webkit-boguz-propertee">();
   auto* style_sheet = MakeGarbageCollected<StyleSheetContents>(
       ParserContextForDocument(document));
   CSSRuleSourceDataList source_data;
   String text = StrCat({"@container ", container_query_text, " { div { ",
-                        bogus_property_name, ": none; } }"});
+                        kBogusPropertyName, ": none; } }"});
   InspectorCSSParserObserver observer(text, document, &source_data);
   CSSParser::ParseSheetForInspector(ParserContextForDocument(document),
                                     style_sheet, text, observer);
@@ -421,7 +515,7 @@ bool VerifyContainerQueryText(Document* document,
   }
 
   // Check for the property name.
-  if (property_data.at(0).name != bogus_property_name) {
+  if (property_data.at(0).name != kBogusPropertyName) {
     return false;
   }
 
@@ -429,12 +523,13 @@ bool VerifyContainerQueryText(Document* document,
 }
 
 bool VerifySupportsText(Document* document, const String& supports_text) {
-  DEFINE_STATIC_LOCAL(String, bogus_property_name, ("-webkit-boguz-propertee"));
+  const String kBogusPropertyName =
+      String::FromLiteral<"-webkit-boguz-propertee">();
   auto* style_sheet = MakeGarbageCollected<StyleSheetContents>(
       ParserContextForDocument(document));
   CSSRuleSourceDataList source_data;
   String text = StrCat({"@supports ", supports_text, " { div { ",
-                        bogus_property_name, ": none; } }"});
+                        kBogusPropertyName, ": none; } }"});
   InspectorCSSParserObserver observer(text, document, &source_data);
   CSSParser::ParseSheetForInspector(ParserContextForDocument(document),
                                     style_sheet, text, observer);
@@ -461,7 +556,7 @@ bool VerifySupportsText(Document* document, const String& supports_text) {
   }
 
   // Check for the property name.
-  if (property_data.at(0).name != bogus_property_name) {
+  if (property_data.at(0).name != kBogusPropertyName) {
     return false;
   }
 
@@ -469,12 +564,13 @@ bool VerifySupportsText(Document* document, const String& supports_text) {
 }
 
 bool VerifyNavigationText(Document* document, const String& navigation_text) {
-  DEFINE_STATIC_LOCAL(String, bogus_property_name, ("-webkit-boguz-propertee"));
+  const String kBogusPropertyName =
+      String::FromLiteral<"-webkit-boguz-propertee">();
   auto* style_sheet = MakeGarbageCollected<StyleSheetContents>(
       ParserContextForDocument(document));
   CSSRuleSourceDataList source_data;
   String text = StrCat({"@navigation ", navigation_text, " { div { ",
-                        bogus_property_name, ": none; } }"});
+                        kBogusPropertyName, ": none; } }"});
   InspectorCSSParserObserver observer(text, document, &source_data);
   CSSParser::ParseSheetForInspector(ParserContextForDocument(document),
                                     style_sheet, text, observer);
@@ -501,7 +597,7 @@ bool VerifyNavigationText(Document* document, const String& navigation_text) {
   }
 
   // Check for the property name.
-  if (property_data.at(0).name != bogus_property_name) {
+  if (property_data.at(0).name != kBogusPropertyName) {
     return false;
   }
 
@@ -509,12 +605,13 @@ bool VerifyNavigationText(Document* document, const String& navigation_text) {
 }
 
 bool VerifyScopeText(Document* document, const String& scope_text) {
-  DEFINE_STATIC_LOCAL(String, bogus_property_name, ("-webkit-boguz-propertee"));
+  const String kBogusPropertyName =
+      String::FromLiteral<"-webkit-boguz-propertee">();
   auto* style_sheet = MakeGarbageCollected<StyleSheetContents>(
       ParserContextForDocument(document));
   CSSRuleSourceDataList source_data;
   String text =
-      StrCat({"@scope ", scope_text, " { ", bogus_property_name, ": none; }"});
+      StrCat({"@scope ", scope_text, " { ", kBogusPropertyName, ": none; }"});
   InspectorCSSParserObserver observer(text, document, &source_data);
   CSSParser::ParseSheetForInspector(ParserContextForDocument(document),
                                     style_sheet, text, observer);
@@ -541,7 +638,7 @@ bool VerifyScopeText(Document* document, const String& scope_text) {
   }
 
   // Check for the property name.
-  if (property_data.at(0).name != bogus_property_name) {
+  if (property_data.at(0).name != kBogusPropertyName) {
     return false;
   }
 
@@ -562,6 +659,8 @@ void FlattenSourceData(const CSSRuleSourceDataList& data_list,
       case StyleRule::kViewTransition:
       case StyleRule::kFontPaletteValues:
       case StyleRule::kFontFeatureValues:
+      case StyleRule::kCounterStyle:
+      case StyleRule::kFunctionDeclarations:
         result->push_back(data);
         break;
       case StyleRule::kStyle:
@@ -574,6 +673,7 @@ void FlattenSourceData(const CSSRuleSourceDataList& data_list,
       case StyleRule::kProperty:
       case StyleRule::kStartingStyle:
       case StyleRule::kNavigation:
+      case StyleRule::kFunction:
         result->push_back(data);
         FlattenSourceData(data->child_rules, result);
         break;
@@ -638,6 +738,14 @@ CSSRuleList* AsCSSRuleList(CSSRule* rule) {
     return navigation_rule->cssRules();
   }
 
+  if (auto* counter_style_rule = DynamicTo<CSSCounterStyleRule>(rule)) {
+    return counter_style_rule->cssRules();
+  }
+
+  if (auto* function_rule = DynamicTo<CSSFunctionRule>(rule)) {
+    return function_rule->cssRules();
+  }
+
   return nullptr;
 }
 
@@ -661,6 +769,8 @@ void CollectFlatRules(RuleList rule_list, CSSRuleVector* result) {
       case CSSRule::kViewTransitionRule:
       case CSSRule::kFontPaletteValuesRule:
       case CSSRule::kFontFeatureValuesRule:
+      case CSSRule::kCounterStyleRule:
+      case CSSRule::kFunctionDeclarationsRule:
         result->push_back(rule);
         break;
       case CSSRule::kStyleRule:
@@ -673,6 +783,7 @@ void CollectFlatRules(RuleList rule_list, CSSRuleVector* result) {
       case CSSRule::kPropertyRule:
       case CSSRule::kStartingStyleRule:
       case CSSRule::kNavigationRule:
+      case CSSRule::kFunctionRule:
         result->push_back(rule);
         CollectFlatRules(AsCSSRuleList(rule), result);
         break;
@@ -779,7 +890,7 @@ std::unique_ptr<protocol::CSS::CSSStyle> InspectorStyle::BuildObjectForStyle(
     if (success) {
       const SourceRange& declarations_range =
           source_data_->rule_declarations_range;
-      result->setCssText(sheet_text.Substring(
+      result->setCssText(sheet_text.DeprecatedSubstring(
           declarations_range.start,
           declarations_range.end - declarations_range.start));
     }
@@ -806,7 +917,8 @@ bool InspectorStyle::TextForRange(const SourceRange& range, String* result) {
   DCHECK(0 <= range.start);
   DCHECK_LE(range.start, range.end);
   DCHECK_LE(range.end, style_sheet_text.length());
-  *result = style_sheet_text.Substring(range.start, range.end - range.start);
+  *result = style_sheet_text.DeprecatedSubstring(range.start,
+                                                 range.end - range.start);
   return true;
 }
 
@@ -872,7 +984,7 @@ bool InspectorStyle::CheckRegisteredPropertySyntaxWithVarSubstitution(
   }
 
   PropertyRegistry* empty_registry = MakeGarbageCollected<PropertyRegistry>();
-  CustomProperty p(atomic_name, empty_registry);
+  CustomProperty p(&atomic_name, empty_registry);
 
   const CSSParserContext* parser_context = ParserContextForDocument(document);
   CSSParserLocalContext local_context =
@@ -1023,10 +1135,9 @@ std::unique_ptr<protocol::Array<protocol::CSS::CSSProperty>>
 InspectorStyle::LonghandProperties(
     const CSSPropertySourceData& property_entry) {
   DCHECK(style_);
-  String property_value = property_entry.value;
+  StringView property_value = property_entry.value;
   if (property_entry.important) {
-    property_value = property_value.Substring(
-        0, property_value.length() - 10 /* length of "!important" */);
+    property_value.remove_suffix(10 /* length of "!important" */);
   }
   CSSParserTokenStream stream(property_value);
   stream.EnsureLookAhead();  // Several parsers expect this.
@@ -1318,7 +1429,6 @@ CSSRule* InspectorStyleSheet::SetStyleText(
     String* old_text,
     StyleRuleFontFeature::FeatureType* font_feature_type,
     ExceptionState& exception_state) {
-
   CSSRuleSourceData* source_data = FindRuleByDeclarationsRange(range);
   if (!source_data ||
       !(source_data->HasProperties() ||
@@ -1336,9 +1446,14 @@ CSSRule* InspectorStyleSheet::SetStyleText(
     return nullptr;
   }
 
+  CSSRule* rule = RuleForSourceData(source_data);
   if (source_data->type == StyleRule::RuleType::kStyle &&
       source_data->rule_header_range.length() == 0u &&
-      !VerifyNestedDeclarations(page_style_sheet_->OwnerDocument(), text)) {
+      !(IsA<CSSFunctionDeclarationsRule>(rule)
+            ? VerifyFunctionDeclarations(page_style_sheet_->OwnerDocument(),
+                                         text)
+            : VerifyNestedDeclarations(page_style_sheet_->OwnerDocument(),
+                                       text))) {
     exception_state.ThrowDOMException(
         DOMExceptionCode::kSyntaxError,
         "Style text would cause rule to disappear");
@@ -1347,12 +1462,12 @@ CSSRule* InspectorStyleSheet::SetStyleText(
     return nullptr;
   }
 
-  CSSRule* rule = RuleForSourceData(source_data);
   if (!rule || !rule->parentStyleSheet() ||
       (!IsA<CSSStyleRule>(rule) && !IsA<CSSKeyframeRule>(rule) &&
        !IsA<CSSPropertyRule>(rule) && !IsA<CSSFontPaletteValuesRule>(rule) &&
        !IsA<CSSPositionTryRule>(rule) && !IsA<CSSFontFeatureValuesRule>(rule) &&
-       !IsA<CSSFontFaceRule>(rule))) {
+       !IsA<CSSFontFaceRule>(rule) && !IsA<CSSCounterStyleRule>(rule) &&
+       !IsA<CSSFunctionDeclarationsRule>(rule))) {
     exception_state.ThrowDOMException(
         DOMExceptionCode::kNotFoundError,
         "Source range didn't match existing style source range");
@@ -1380,10 +1495,10 @@ CSSRule* InspectorStyleSheet::SetStyleText(
     // so if we extract the text from the start of the header to the end of the
     // body, we only need to add `@font-feature-values ` and `}` to have the
     // full rule text.
-    auto old_prefix = text_.Substring(
+    auto old_prefix = text_.DeprecatedSubstring(
         parent_source_data->rule_header_range.start,
         range.start - parent_source_data->rule_header_range.start);
-    auto old_suffix = text_.Substring(
+    auto old_suffix = text_.DeprecatedSubstring(
         range.end, parent_source_data->rule_body_range.end - range.end);
 
     if (!(old_prefix.ends_with('{') && old_suffix.starts_with('}'))) {
@@ -1436,6 +1551,12 @@ CSSRule* InspectorStyleSheet::SetStyleText(
       style = position_try_rule->style();
     } else if (auto* font_face_rule = DynamicTo<CSSFontFaceRule>(rule)) {
       style = font_face_rule->style();
+    } else if (auto* counter_style_rule =
+                   DynamicTo<CSSCounterStyleRule>(rule)) {
+      style = counter_style_rule->MutableStyleForInspector();
+    } else if (auto* function_declarations_rule =
+                   DynamicTo<CSSFunctionDeclarationsRule>(rule)) {
+      style = function_declarations_rule->style();
     } else {
       style = To<CSSKeyframeRule>(rule)->style();
     }
@@ -1492,20 +1613,18 @@ CSSMediaRule* InspectorStyleSheet::SetMediaRuleText(
   return media_rule;
 }
 
-CSSContainerRule* InspectorStyleSheet::SetContainerRuleText(
-    const SourceRange& range,
-    const String& text,
-    SourceRange* new_range,
-    String* old_text,
+CSSContainerRule* InspectorStyleSheet::ContainerRuleFromSourceData(
+    const String& query_text,
+    CSSRuleSourceData* source_data,
     ExceptionState& exception_state) {
-  if (!VerifyContainerQueryText(page_style_sheet_->OwnerDocument(), text)) {
+  if (!VerifyContainerQueryText(page_style_sheet_->OwnerDocument(),
+                                query_text)) {
     exception_state.ThrowDOMException(
         DOMExceptionCode::kSyntaxError,
         "Selector or container query text is not valid.");
     return nullptr;
   }
 
-  CSSRuleSourceData* source_data = FindRuleByHeaderRange(range);
   if (!source_data || !source_data->HasContainer()) {
     exception_state.ThrowDOMException(
         DOMExceptionCode::kNotFoundError,
@@ -1522,15 +1641,43 @@ CSSContainerRule* InspectorStyleSheet::SetContainerRuleText(
     return nullptr;
   }
 
-  CSSContainerRule* container_rule =
-      InspectorCSSAgent::AsCSSContainerRule(rule);
-  container_rule->SetConditionText(
-      page_style_sheet_->OwnerDocument()->GetExecutionContext(), text);
+  return InspectorCSSAgent::AsCSSContainerRule(rule);
+}
 
-  ReplaceText(source_data->rule_header_range, text, new_range, old_text);
-  OnStyleSheetTextChanged();
+CSSContainerRule* InspectorStyleSheet::SetContainerRuleText(
+    const SourceRange& range,
+    const String& text,
+    SourceRange* new_range,
+    String* old_text,
+    ExceptionState& exception_state) {
+  CSSRuleSourceData* source_data = FindRuleByHeaderRange(range);
+  if (CSSContainerRule* container_rule =
+          ContainerRuleFromSourceData(text, source_data, exception_state)) {
+    container_rule->SetQueryText(
+        page_style_sheet_->OwnerDocument()->GetExecutionContext(), text);
+    ReplaceText(source_data->rule_header_range, text, new_range, old_text);
+    OnStyleSheetTextChanged();
+    return container_rule;
+  }
+  return nullptr;
+}
 
-  return container_rule;
+CSSContainerRule* InspectorStyleSheet::SetContainerRuleConditionText(
+    const SourceRange& range,
+    const String& text,
+    SourceRange* new_range,
+    String* old_text,
+    ExceptionState& exception_state) {
+  CSSRuleSourceData* source_data = FindRuleByHeaderRange(range);
+  if (CSSContainerRule* container_rule =
+          ContainerRuleFromSourceData(text, source_data, exception_state)) {
+    container_rule->SetConditionText(
+        page_style_sheet_->OwnerDocument()->GetExecutionContext(), text);
+    ReplaceText(source_data->rule_header_range, text, new_range, old_text);
+    OnStyleSheetTextChanged();
+    return container_rule;
+  }
+  return nullptr;
 }
 
 CSSSupportsRule* InspectorStyleSheet::SetSupportsRuleText(
@@ -1903,7 +2050,7 @@ void InspectorStyleSheet::ReplaceText(const SourceRange& range,
                                       String* old_text) {
   String sheet_text = text_;
   if (old_text) {
-    *old_text = sheet_text.Substring(range.start, range.length());
+    *old_text = sheet_text.DeprecatedSubstring(range.start, range.length());
   }
   sheet_text.replace(range.start, range.length(), text);
   if (new_range) {
@@ -2031,11 +2178,12 @@ void InspectorStyleSheet::InnerSetText(const String& text,
   if (mark_as_locally_modified) {
     Element* element = OwnerStyleElement();
     if (element) {
-      resource_container_->StoreStyleElementContent(element->GetDomNodeId(),
-                                                    text);
+      resource_container_->StoreStyleElementContent(
+          DOMNodeIdType(element->GetDomNodeId()), text);
     } else if (origin_ == protocol::CSS::StyleSheetOriginEnum::Inspector) {
       resource_container_->StoreStyleElementContent(
-          page_style_sheet_->OwnerDocument()->GetDomNodeId(), text);
+          DOMNodeIdType(page_style_sheet_->OwnerDocument()->GetDomNodeId()),
+          text);
     } else {
       resource_container_->StoreStyleSheetContent(FinalURL(), text);
     }
@@ -2107,7 +2255,8 @@ InspectorStyleSheet::BuildObjectForStyleSheetInfo() {
           .setFrameId(frame ? IdentifiersFactory::FrameId(frame) : "")
           .setIsInline(style_sheet->IsInline() && !StartsAtZero())
           .setIsConstructed(style_sheet->IsConstructed())
-          .setIsMutable(style_sheet->Contents()->IsMutable())
+          .setIsMutable(style_sheet->IsConstructed() ||
+                        style_sheet->Contents()->IsMutable())
           .setStartLine(start.line_.ZeroBasedInt())
           .setStartColumn(start.column_.ZeroBasedInt())
           .setLength(text_length)
@@ -2152,7 +2301,8 @@ InspectorStyleSheet::SelectorsFromSource(CSSRuleSourceData* source_data,
   for (wtf_size_t i = 0, size = ranges.size(); i < size && obj_selector;
        ++i, obj_selector = CSSSelectorList::Next(*obj_selector)) {
     const SourceRange& range = ranges.at(i);
-    String selector = sheet_text.Substring(range.start, range.length());
+    String selector =
+        sheet_text.DeprecatedSubstring(range.start, range.length());
 
     if (comment) {
       // We don't want to see any comments in the selector components, only the
@@ -2170,12 +2320,7 @@ InspectorStyleSheet::SelectorsFromSource(CSSRuleSourceData* source_data,
             .build();
     simple_selector->setRange(BuildSourceRangeObject(range));
 
-    std::array<uint8_t, 3> specificity_tuple = obj_selector->SpecificityTuple();
-    simple_selector->setSpecificity(protocol::CSS::Specificity::create()
-                                        .setA(specificity_tuple[0])
-                                        .setB(specificity_tuple[1])
-                                        .setC(specificity_tuple[2])
-                                        .build());
+    simple_selector->setSpecificity(BuildSpecificity(obj_selector));
 
     result->emplace_back(std::move(simple_selector));
   }
@@ -2197,19 +2342,10 @@ InspectorStyleSheet::BuildObjectForSelectorList(CSSStyleRule* rule) {
     selectors = std::make_unique<protocol::Array<protocol::CSS::Value>>();
     for (const CSSSelector* selector = rule->GetStyleRule()->FirstSelector();
          selector; selector = CSSSelectorList::Next(*selector)) {
-      std::array<uint8_t, 3> specificity_tuple = selector->SpecificityTuple();
-
-      std::unique_ptr<protocol::CSS::Specificity> reworked_specificity =
-          protocol::CSS::Specificity::create()
-              .setA(specificity_tuple[0])
-              .setB(specificity_tuple[1])
-              .setC(specificity_tuple[2])
-              .build();
-
       std::unique_ptr<protocol::CSS::Value> simple_selector =
           protocol::CSS::Value::create()
               .setText(selector->SelectorText())
-              .setSpecificity(std::move(reworked_specificity))
+              .setSpecificity(BuildSpecificity(selector))
               .build();
 
       selectors->emplace_back(std::move(simple_selector));
@@ -2264,6 +2400,16 @@ InspectorStyleSheet::BuildObjectForRuleUsage(CSSRule* rule, bool was_used) {
       type == CSSRule::kScopeRule || type == CSSRule::kContainerRule ||
       type == CSSRule::kStartingStyleRule || type == CSSRule::kNavigationRule) {
     whole_rule_range.end = source_data->rule_header_range.end + 1;
+  } else if (type == CSSRule::kStyleRule) {
+    if (!source_data->child_rules.empty()) {
+      whole_rule_range.end = source_data->property_data.empty()
+                                 ? source_data->rule_header_range.end + 1
+                                 : source_data->rule_declarations_range.end;
+    } else if (source_data->rule_header_range.length() == 0) {
+      // CSSNestedDeclarations rules have no prelude or `{}` braces, so
+      // `rule_declarations_range.end` is already the exclusive end offset.
+      whole_rule_range.end = source_data->rule_declarations_range.end;
+    }
   }
 
   std::unique_ptr<protocol::CSS::RuleUsage> result =
@@ -2314,6 +2460,30 @@ InspectorStyleSheet::BuildAtRuleObjectForFontPaletteValuesRule(
           .setName(std::move(name_text))
           .setOrigin(origin_)
           .setStyle(BuildObjectForStyle(values_rule->Style(), nullptr))
+          .build();
+  if (CanBindOrigin() && !Id().empty()) {
+    result->setStyleSheetId(Id());
+  }
+  return result;
+}
+
+std::unique_ptr<protocol::CSS::CSSAtRule>
+InspectorStyleSheet::BuildAtRuleObjectForCounterStyleRule(
+    CSSCounterStyleRule* counter_style_rule) {
+  std::unique_ptr<protocol::CSS::Value> name_text =
+      protocol::CSS::Value::create()
+          .setText(counter_style_rule->name())
+          .build();
+  CSSRuleSourceData* source_data = SourceDataForRule(counter_style_rule);
+  if (source_data) {
+    name_text->setRange(BuildSourceRangeObject(source_data->rule_header_range));
+  }
+  std::unique_ptr<protocol::CSS::CSSAtRule> result =
+      protocol::CSS::CSSAtRule::create()
+          .setType(protocol::CSS::CSSAtRule::TypeEnum::CounterStyle)
+          .setName(std::move(name_text))
+          .setOrigin(origin_)
+          .setStyle(BuildObjectForStyle(counter_style_rule->Style(), nullptr))
           .build();
   if (CanBindOrigin() && !Id().empty()) {
     result->setStyleSheetId(Id());
@@ -2523,9 +2693,7 @@ String InspectorStyleSheet::SourceURL() {
     return source_url_;
   }
 
-  String style_sheet_text;
-  bool success = GetText(&style_sheet_text);
-  if (success) {
+  if (String style_sheet_text; GetText(&style_sheet_text)) {
     String comment_value = FindMagicComment(style_sheet_text, "sourceURL");
     if (!comment_value.empty()) {
       source_url_ = comment_value;
@@ -2578,16 +2746,15 @@ String InspectorStyleSheet::SourceMapURL() {
     return String();
   }
 
-  String style_sheet_text;
-  bool success = GetText(&style_sheet_text);
-  if (success) {
-    String comment_value =
-        FindMagicComment(style_sheet_text, "sourceMappingURL");
-    if (!comment_value.empty()) {
-      return comment_value;
-    }
+  String header_source_map_url = page_style_sheet_->Contents()->SourceMapURL();
+  if (!header_source_map_url.empty()) {
+    return header_source_map_url;
   }
-  return page_style_sheet_->Contents()->SourceMapURL();
+
+  if (String style_sheet_text; GetText(&style_sheet_text)) {
+    return FindMagicComment(style_sheet_text, "sourceMappingURL");
+  }
+  return String();
 }
 
 const Document* InspectorStyleSheet::GetDocument() {
@@ -2868,7 +3035,7 @@ bool InspectorStyleSheet::InlineStyleSheetText(String* out) {
   }
 
   result = resource_container_->LoadStyleElementContent(
-      owner_element->GetDomNodeId(), out);
+      DOMNodeIdType(owner_element->GetDomNodeId()), out);
 
   if (!result) {
     *out = owner_element->textContent();
@@ -2891,7 +3058,8 @@ bool InspectorStyleSheet::InspectorStyleSheetText(String* result) {
     return false;
   }
   if (resource_container_->LoadStyleElementContent(
-          page_style_sheet_->OwnerDocument()->GetDomNodeId(), result)) {
+          DOMNodeIdType(page_style_sheet_->OwnerDocument()->GetDomNodeId()),
+          result)) {
     return true;
   }
   *result = "";

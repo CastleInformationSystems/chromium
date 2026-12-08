@@ -7,20 +7,22 @@
 #include <memory>
 #include <vector>
 
+#include "base/check.h"
 #include "chrome/browser/password_manager/chrome_password_manager_client.h"
-#include "chrome/browser/plus_addresses/plus_address_service_factory.h"
 #include "chrome/browser/profiles/profile.h"
-#include "chrome/browser/safe_browsing/chrome_password_reuse_detection_manager_client.h"
+#include "chrome/browser/safe_browsing/password_protection/chrome_password_reuse_detection_manager_client.h"
 #include "chrome/browser/ui/android/passwords/all_passwords_bottom_sheet_view.h"
 #include "chrome/browser/ui/android/passwords/all_passwords_bottom_sheet_view_impl.h"
+#include "components/device_reauth/device_auth_availability_checker.h"
 #include "components/device_reauth/device_authenticator.h"
 #include "components/password_manager/content/browser/content_password_manager_driver.h"
+#include "components/password_manager/core/browser/features/password_features.h"
 #include "components/password_manager/core/browser/password_form.h"
 #include "components/password_manager/core/browser/password_manager_client.h"
 #include "components/password_manager/core/browser/password_manager_driver.h"
 #include "components/password_manager/core/browser/password_manager_metrics_util.h"
+#include "components/password_manager/core/browser/password_store/password_form_converters.h"
 #include "components/password_manager/core/browser/password_store/password_store_interface.h"
-#include "components/plus_addresses/core/browser/plus_address_service.h"
 #include "content/public/browser/web_contents.h"
 #include "ui/gfx/native_ui_types.h"
 
@@ -50,9 +52,10 @@ AllPasswordsBottomSheetController::AllPasswordsBottomSheetController(
       focused_field_type_(focused_field_type),
       client_(client),
       password_reuse_detection_manager_client_(
-          password_reuse_detection_manager_client),
-      plus_address_service_(PlusAddressServiceFactory::GetForBrowserContext(
-          web_contents_->GetBrowserContext())) {}
+          password_reuse_detection_manager_client) {
+  CHECK(driver_);
+  frame_origin_ = driver_->GetLastCommittedOrigin();
+}
 
 AllPasswordsBottomSheetController::AllPasswordsBottomSheetController(
     content::WebContents* web_contents,
@@ -65,9 +68,7 @@ AllPasswordsBottomSheetController::AllPasswordsBottomSheetController(
       profile_store_(profile_store),
       account_store_(account_store),
       dismissal_callback_(std::move(dismissal_callback)),
-      focused_field_type_(focused_field_type),
-      plus_address_service_(PlusAddressServiceFactory::GetForBrowserContext(
-          web_contents_->GetBrowserContext())) {
+      focused_field_type_(focused_field_type) {
   CHECK(web_contents_);
   CHECK(profile_store);
   CHECK(dismissal_callback_);
@@ -77,6 +78,7 @@ AllPasswordsBottomSheetController::AllPasswordsBottomSheetController(
       password_manager::ContentPasswordManagerDriver::GetForRenderFrameHost(
           focused_frame);
   driver_ = driver->AsWeakPtr();
+  frame_origin_ = driver_->GetLastCommittedOrigin();
   client_ = ChromePasswordManagerClient::FromWebContents(web_contents_);
   password_reuse_detection_manager_client_ =
       ChromePasswordReuseDetectionManagerClient::FromWebContents(web_contents_);
@@ -94,12 +96,12 @@ void AllPasswordsBottomSheetController::Show() {
   }
 
   int awaiting_calls = account_store_ ? 2 : 1;
-  on_password_forms_received_barrier_callback_ = base::BarrierCallback<
-      std::vector<std::unique_ptr<password_manager::PasswordForm>>>(
-      awaiting_calls,
-      base::BindOnce(
-          &AllPasswordsBottomSheetController::OnResultFromAllStoresReceived,
-          weak_ptr_factory_.GetWeakPtr()));
+  on_password_forms_received_barrier_callback_ =
+      base::BarrierCallback<std::vector<password_manager::PasswordForm>>(
+          awaiting_calls,
+          base::BindOnce(
+              &AllPasswordsBottomSheetController::OnResultFromAllStoresReceived,
+              weak_ptr_factory_.GetWeakPtr()));
 
   profile_store_->GetAllLoginsWithAffiliationAndBrandingInformation(
       weak_ptr_factory_.GetWeakPtr());
@@ -109,12 +111,22 @@ void AllPasswordsBottomSheetController::Show() {
   }
 }
 
-void AllPasswordsBottomSheetController::OnGetPasswordStoreResults(
-    std::vector<std::unique_ptr<password_manager::PasswordForm>> results) {
+void AllPasswordsBottomSheetController::OnGetPasswordStoreResultsOrErrorFrom(
+    password_manager::PasswordStoreInterface* store,
+    base::expected<std::vector<password_manager::StoredCredential>,
+                   password_manager::PasswordStoreBackendError>
+        results_or_error) {
   CHECK(on_password_forms_received_barrier_callback_);
-  std::erase_if(results,
-                [](const auto& form_ptr) { return form_ptr->blocked_by_user; });
-  on_password_forms_received_barrier_callback_.Run(std::move(results));
+  if (!results_or_error) {
+    on_password_forms_received_barrier_callback_.Run({});
+    return;
+  }
+  std::vector<password_manager::StoredCredential> results =
+      std::move(*results_or_error);
+  std::erase_if(results, [](const auto& form) { return form.blocked_by_user; });
+
+  on_password_forms_received_barrier_callback_.Run(
+      password_manager::ToPasswordForms(std::move(results)));
 }
 
 Profile* AllPasswordsBottomSheetController::GetProfile() {
@@ -131,7 +143,8 @@ void AllPasswordsBottomSheetController::OnCredentialSelected(
     RequestsToFillPassword requests_to_fill_password) {
   const bool is_password_field =
       focused_field_type_ == FocusedFieldType::kFillablePasswordField;
-  if (!driver_) {
+  if (!driver_ ||
+      !driver_->GetLastCommittedOrigin().IsSameOriginWith(frame_origin_)) {
     OnDismiss();
     return;
   }
@@ -141,11 +154,28 @@ void AllPasswordsBottomSheetController::OnCredentialSelected(
     // Both the `client_` and `PasswordAccessoryController` are attached to
     // WebContents. And AllPasswordBottomSheetController is owned by
     // PasswordAccessoryController.
-    DCHECK(client_);
-    std::unique_ptr<device_reauth::DeviceAuthenticator> authenticator =
-        client_->GetDeviceAuthenticator();
-    if (client_->IsReauthBeforeFillingRequired(authenticator.get())) {
-      authenticator_ = std::move(authenticator);
+    CHECK(client_, base::NotFatalUntil::M161);
+    bool should_reauth = false;
+    if (!base::FeatureList::IsEnabled(
+            password_manager::features::kDeviceReauthRefactor)) {
+      std::unique_ptr<device_reauth::DeviceAuthenticator> authenticator =
+          client_->GetDeviceAuthenticator();
+      should_reauth =
+          client_->IsReauthBeforeFillingRequiredLegacy(authenticator.get());
+      if (should_reauth) {
+        authenticator_ = std::move(authenticator);
+      }
+    } else {
+      std::unique_ptr<device_reauth::DeviceAuthAvailabilityChecker> checker =
+          client_->GetDeviceAuthAvailabilityChecker();
+      should_reauth = client_->IsReauthBeforeFillingRequired(checker.get());
+      if (should_reauth) {
+        authenticator_ = client_->GetDeviceAuthenticator();
+      }
+    }
+
+    if (should_reauth) {
+      CHECK(authenticator_);
       authenticator_->AuthenticateWithMessage(
           u"",
           base::BindOnce(&AllPasswordsBottomSheetController::OnReauthCompleted,
@@ -164,17 +194,13 @@ void AllPasswordsBottomSheetController::OnCredentialSelected(
 }
 
 void AllPasswordsBottomSheetController::OnDismiss() {
-  std::move(dismissal_callback_).Run();
+  if (dismissal_callback_) {
+    std::move(dismissal_callback_).Run();
+  }
 }
 
-const GURL& AllPasswordsBottomSheetController::GetFrameUrl() {
-  return driver_->GetLastCommittedURL();
-}
-
-bool AllPasswordsBottomSheetController::IsPlusAddress(
-    const std::string& potential_plus_address) const {
-  return plus_address_service_ &&
-         plus_address_service_->IsPlusAddress(potential_plus_address);
+GURL AllPasswordsBottomSheetController::GetFrameOriginUrl() {
+  return frame_origin_.GetURL();
 }
 
 void AllPasswordsBottomSheetController::OnReauthCompleted(
@@ -193,7 +219,8 @@ void AllPasswordsBottomSheetController::OnReauthCompleted(
 
 void AllPasswordsBottomSheetController::FillPassword(
     const std::u16string& password) {
-  if (!driver_) {
+  if (!driver_ ||
+      !driver_->GetLastCommittedOrigin().IsSameOriginWith(frame_origin_)) {
     return;
   }
   driver_->FillIntoFocusedField(true, password);
@@ -201,11 +228,16 @@ void AllPasswordsBottomSheetController::FillPassword(
 }
 
 void AllPasswordsBottomSheetController::OnResultFromAllStoresReceived(
-    std::vector<std::vector<std::unique_ptr<password_manager::PasswordForm>>>
-        results) {
+    std::vector<std::vector<password_manager::PasswordForm>> results) {
   CHECK(on_password_forms_received_barrier_callback_);
   CHECK(!results.empty());
   on_password_forms_received_barrier_callback_.Reset();
+
+  if (!driver_ || !driver_->CanShowAutofillUi() ||
+      !driver_->GetLastCommittedOrigin().IsSameOriginWith(frame_origin_)) {
+    OnDismiss();
+    return;
+  }
 
   if (results.size() > 1) {
     std::move(results[1].begin(), results[1].end(),

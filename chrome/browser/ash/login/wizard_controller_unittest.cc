@@ -7,22 +7,31 @@
 #include <memory>
 #include <utility>
 
+#include "ash/constants/ash_features.h"
+#include "ash/constants/ash_pref_names.h"
 #include "ash/constants/ash_switches.h"
+#include "ash/public/cpp/keyboard/keyboard_controller.h"
 #include "ash/shell.h"
 #include "ash/test/ash_test_helper.h"
 #include "ash/wm/tablet_mode/tablet_mode_controller.h"
 #include "base/check_deref.h"
 #include "base/functional/callback.h"
+#include "base/i18n/language_tag.h"
+#include "base/metrics/user_metrics.h"
 #include "base/strings/strcat.h"
 #include "base/strings/utf_string_conversions.h"
+#include "base/test/scoped_chromeos_version_info.h"
+#include "base/test/scoped_feature_list.h"
 #include "base/test/task_environment.h"
 #include "base/test/test_future.h"
 #include "build/config/chromebox_for_meetings/buildflags.h"
 #include "chrome/browser/ash/app_mode/kiosk_chrome_app_manager.h"
 #include "chrome/browser/ash/app_mode/kiosk_cryptohome_remover.h"
 #include "chrome/browser/ash/browser_delegate/browser_controller_impl.h"
+#include "chrome/browser/ash/customization/customization_document.h"
 #include "chrome/browser/ash/input_method/input_method_configuration.h"
 #include "chrome/browser/ash/login/enrollment/mock_enrollment_launcher.h"
+#include "chrome/browser/ash/login/quick_unlock/pin_backend.h"
 #include "chrome/browser/ash/login/startup_utils.h"
 #include "chrome/browser/ash/login/wizard_context.h"
 #include "chrome/browser/ash/net/rollback_network_config/fake_rollback_network_config.h"
@@ -34,11 +43,13 @@
 #include "chrome/browser/ash/settings/scoped_testing_cros_settings.h"
 #include "chrome/browser/ash/settings/stats_reporting_controller.h"
 #include "chrome/browser/ash/wallpaper_handlers/test_wallpaper_fetcher_delegate.h"
+#include "chrome/browser/browser_process_platform_part.h"
 #include "chrome/browser/extensions/extension_service.h"
 #include "chrome/browser/extensions/test_extension_system.h"
 #include "chrome/browser/global_features.h"
 #include "chrome/browser/prefs/browser_prefs.h"
-#include "chrome/browser/ui/ash/keyboard/chrome_keyboard_controller_client_test_helper.h"
+#include "chrome/browser/profiles/profile_manager.h"
+#include "chrome/browser/ui/ash/keyboard/chrome_keyboard_controller_client.h"
 #include "chrome/browser/ui/ash/login/fake_login_display_host.h"
 #include "chrome/browser/ui/ash/wallpaper/test_wallpaper_controller.h"
 #include "chrome/browser/ui/ash/wallpaper/wallpaper_controller_client_impl.h"
@@ -49,17 +60,18 @@
 #include "chrome/browser/ui/webui/ash/login/update_screen_handler.h"
 #include "chrome/browser/ui/webui/ash/login/user_creation_screen_handler.h"
 #include "chrome/browser/ui/webui/ash/login/welcome_screen_handler.h"
-#include "chrome/common/chrome_constants.h"
 #include "chrome/test/base/testing_browser_process.h"
 #include "chrome/test/base/testing_profile_manager.h"
 #include "chromeos/ash/components/browser_context_helper/browser_context_helper.h"
 #include "chromeos/ash/components/browser_context_helper/browser_context_types.h"
 #include "chromeos/ash/components/dbus/biod/biod_client.h"
 #include "chromeos/ash/components/dbus/dbus_thread_manager.h"
+#include "chromeos/ash/components/dbus/dlcservice/dlcservice_client.h"
 #include "chromeos/ash/components/dbus/oobe_config/fake_oobe_configuration_client.h"
 #include "chromeos/ash/components/dbus/oobe_config/oobe_configuration_client.h"
 #include "chromeos/ash/components/dbus/session_manager/session_manager_client.h"
 #include "chromeos/ash/components/dbus/update_engine/fake_update_engine_client.h"
+#include "chromeos/ash/components/hid_detection/hid_detection_manager_impl.h"
 #include "chromeos/ash/components/install_attributes/stub_install_attributes.h"
 #include "chromeos/ash/components/login/auth/auth_events_recorder.h"
 #include "chromeos/ash/components/login/session/session_termination_manager.h"
@@ -68,14 +80,24 @@
 #include "chromeos/ash/components/settings/device_settings_cache.h"
 #include "chromeos/ash/components/system/fake_statistics_provider.h"
 #include "chromeos/ash/services/network_config/public/cpp/cros_network_config_test_helper.h"
+#include "components/application_locale_storage/application_locale_storage.h"
+#include "components/language/core/browser/pref_names.h"
+#include "components/metrics/metrics_service.h"
+#include "components/metrics/metrics_state_manager.h"
+#include "components/metrics/test/test_enabled_state_provider.h"
+#include "components/metrics/test/test_metrics_service_client.h"
 #include "components/ownership/mock_owner_key_util.h"
 #include "components/prefs/testing_pref_service.h"
+#include "components/session_manager/core/fake_session_manager_delegate.h"
+#include "components/session_manager/core/session_manager.h"
 #include "components/sync_preferences/testing_pref_service_syncable.h"
 #include "components/user_manager/fake_user_manager.h"
+#include "components/user_manager/multi_user/multi_user_sign_in_policy_controller.h"
 #include "components/user_manager/scoped_user_manager.h"
 #include "content/public/test/browser_task_environment.h"
 #include "content/public/test/test_web_contents_factory.h"
 #include "content/public/test/test_web_ui.h"
+#include "services/device/public/cpp/hid/fake_input_service_linux.h"
 #include "services/network/public/cpp/shared_url_loader_factory.h"
 #include "services/network/public/cpp/weak_wrapper_shared_url_loader_factory.h"
 #include "services/network/test/test_url_loader_factory.h"
@@ -152,8 +174,9 @@ class ScreenWaiter : public WizardController::ScreenObserver {
     base::ScopedObservation<WizardController, ScreenWaiter> observation(this);
     observation.Observe(&wizard_controller_.get());
 
-    if (wizard_controller_->current_screen()->screen_id().name ==
-        screen_id_.name) {
+    if (wizard_controller_->current_screen() &&
+        wizard_controller_->current_screen()->screen_id().name ==
+            screen_id_.name) {
       return true;
     }
     return screen_reached.Wait();
@@ -162,7 +185,8 @@ class ScreenWaiter : public WizardController::ScreenObserver {
  private:
   // WizardController::ScreenObserver:
   void OnCurrentScreenChanged(BaseScreen* new_screen) override {
-    if (new_screen->screen_id().name == screen_id_.name && screen_reached_) {
+    if (new_screen && new_screen->screen_id().name == screen_id_.name &&
+        screen_reached_) {
       std::move(screen_reached_).Run();
     }
   }
@@ -195,37 +219,133 @@ class WizardControllerTestBase : public ::testing::Test {
   }
 
   void SetUp() override {
+    enrollment_launcher_factory_ =
+        std::make_unique<ScopedEnrollmentLauncherFactoryOverrideForTesting>(
+            base::BindRepeating(FakeEnrollmentLauncher::Create,
+                                &mock_enrollment_launcher_));
+
+    // PostEarlyInitialization:
+    DBusThreadManager::Initialize();
+    BiodClient::InitializeFake();
+    InstallAttributesClient::InitializeFake();
+    OobeConfigurationClient::InitializeFake();
+    SessionManagerClient::InitializeFake();
+    chromeos::TpmManagerClient::InitializeFake();
+    UserDataAuthClient::InitializeFake();
+    device_settings_service_ =
+        std::make_unique<ash::ScopedTestDeviceSettingsService>();
+    scoped_stub_install_attributes_ =
+        std::make_unique<ScopedStubInstallAttributes>();
+
+    // PreCreateMainMessageLoop:
+    session_manager_ = std::make_unique<session_manager::SessionManager>(
+        std::make_unique<session_manager::FakeSessionManagerDelegate>());
+
+    task_environment_ = std::make_unique<content::BrowserTaskEnvironment>(
+        base::test::TaskEnvironment::ThreadingMode::MULTIPLE_THREADS,
+        base::test::TaskEnvironment::TimeSource::MOCK_TIME);
+
     TestingBrowserProcess::GetGlobal()->SetSharedURLLoaderFactory(
         test_url_loader_factory_.GetSafeWeakWrapper());
 
-    SessionManagerClient::InitializeFake();
-
+    // PostCreateMainMessageLoop:
+    TestingBrowserProcess::GetGlobal()
+        ->platform_part()
+        ->InitializeComponentManager();
+    network_handler_test_helper_ = std::make_unique<NetworkHandlerTestHelper>();
     DeviceSettingsService::Get()->StartProcessing(
         TestingBrowserProcess::GetGlobal()->local_state(),
         SessionManagerClient::Get(), new ownership::MockOwnerKeyUtil());
     DeviceSettingsService::Get()->Load();
 
+    // PreCreateThreads:
+    cros_settings_ = std::make_unique<ScopedTestingCrosSettings>();
+    StatsReportingController::Initialize(
+        TestingBrowserProcess::GetGlobal()->local_state());
+
+    // Needed for WizardController and ShowLoginWizard().
+    base::SetRecordActionTaskRunner(
+        task_environment_->GetMainThreadTaskRunner());
+    metrics_state_manager_ = metrics::MetricsStateManager::Create(
+        TestingBrowserProcess::GetGlobal()->local_state(),
+        &enabled_state_provider_, std::wstring(), base::FilePath());
+    metrics_service_ = std::make_unique<metrics::MetricsService>(
+        metrics_state_manager_.get(), &metrics_service_client_,
+        TestingBrowserProcess::GetGlobal()->local_state());
+    TestingBrowserProcess::GetGlobal()->SetMetricsService(
+        metrics_service_.get());
+
+    // PreMainMessageLoopRun:
+    session_termination_manager_ =
+        std::make_unique<ash::SessionTerminationManager>();
+    auth_events_recorder_ = AuthEventsRecorder::CreateForTesting();
+
+    // PreProfileInit:
+    fake_user_manager_.Reset(std::make_unique<user_manager::FakeUserManager>());
+    // Needed by WizardController.
+    multi_user_sign_in_policy_controller_ =
+        std::make_unique<user_manager::MultiUserSignInPolicyController>(
+            TestingBrowserProcess::GetGlobal()->local_state(),
+            fake_user_manager_.Get());
+    session_manager_->OnUserManagerCreated(fake_user_manager_.Get());
+    quick_unlock::PinBackend::Initialize(
+        TestingBrowserProcess::GetGlobal()->local_state());
     profile_manager_ = std::make_unique<TestingProfileManager>(
         TestingBrowserProcess::GetGlobal());
+    CHECK(profile_manager_->SetUp());
 
-    browser_controller_ = std::make_unique<ash::BrowserControllerImpl>();
-    network_handler_test_helper_ = std::make_unique<NetworkHandlerTestHelper>();
+    services_customization_document_ =
+        std::make_unique<ServicesCustomizationDocument>(
+            TestingBrowserProcess::GetGlobal()->local_state(),
+            TestingBrowserProcess::GetGlobal()
+                ->GetFeatures()
+                ->application_locale_storage(),
+            TestingBrowserProcess::GetGlobal()->shared_url_loader_factory());
+
     input_method::Initialize(TestingBrowserProcess::GetGlobal()->local_state(),
                              TestingBrowserProcess::GetGlobal()
                                  ->GetFeatures()
                                  ->application_locale_storage());
-    AshTestHelper::InitParams params;
-    params.start_session = false;
-    params.local_state = TestingBrowserProcess::GetGlobal()->local_state();
+
+    chrome_keyboard_controller_client_ =
+        ChromeKeyboardControllerClient::CreateForTest();
+
+    kiosk_cryptohome_remover_ = std::make_unique<KioskCryptohomeRemover>(
+        TestingBrowserProcess::GetGlobal()->local_state());
+    kiosk_chrome_app_manager_ = std::make_unique<KioskChromeAppManager>(
+        TestingBrowserProcess::GetGlobal()->local_state(),
+        TestingBrowserProcess::GetGlobal()->shared_url_loader_factory(),
+        kiosk_cryptohome_remover_.get());
+
+    browser_controller_ = std::make_unique<ash::BrowserControllerImpl>();
+
     test_context_factories_ = std::make_unique<ui::TestContextFactories>(
         /*enable_pixel_output=*/false);
     ash_test_helper_ = std::make_unique<AshTestHelper>(
         test_context_factories_->GetContextFactory());
-    ash_test_helper_->SetUp(std::move(params));
-    ash::UserDataAuthClient::InitializeFake();
-    chrome_keyboard_controller_client_test_helper_ =
-        ChromeKeyboardControllerClientTestHelper::InitializeForAsh();
-    CHECK(profile_manager_->SetUp());
+    ash_test_helper_->SetUp(
+        {.local_state = TestingBrowserProcess::GetGlobal()->local_state()});
+
+    // Initialize TimezoneResolverManager here because it depends on
+    // SystemLocationProvider, which is initialized in AshTestHelper::SetUp.
+    TestingBrowserProcess::GetGlobal()
+        ->platform_part()
+        ->InitializeTimezoneResolverManager();
+    TestingBrowserProcess::GetGlobal()
+        ->platform_part()
+        ->InitializeDeviceRestrictionScheduleController();
+    TestingBrowserProcess::GetGlobal()
+        ->platform_part()
+        ->InitializeDeviceDisablingManager();
+
+    wallpaper_controller_client_ = std::make_unique<
+        WallpaperControllerClientImpl>(
+        CHECK_DEREF(TestingBrowserProcess::GetGlobal()->local_state()),
+        std::make_unique<wallpaper_handlers::TestWallpaperFetcherDelegate>());
+    wallpaper_controller_client_->InitForTesting(WallpaperController::Get());
+
+    chrome_keyboard_controller_client_->Init(KeyboardController::Get());
+
     auto prefs =
         std::make_unique<sync_preferences::TestingPrefServiceSyncable>();
     prefs->SetInitializationCompleted();
@@ -234,107 +354,144 @@ class WizardControllerTestBase : public ::testing::Test {
         ash::kSigninBrowserContextBaseName, std::move(prefs),
         base::UTF8ToUTF16(ash::kSigninBrowserContextBaseName), 0,
         TestingProfile::TestingFactories());
+
     auto* input_method_manager = input_method::InputMethodManager::Get();
     input_method_manager->SetState(
         input_method_manager->CreateNewState(profile_));
-    ash::BiodClient::InitializeFake();
-    ash::InstallAttributesClient::InitializeFake();
-    DBusThreadManager::Initialize();
-    OobeConfigurationClient::InitializeFake();
-    enrollment_launcher_factory_ =
-        std::make_unique<ScopedEnrollmentLauncherFactoryOverrideForTesting>(
-            base::BindRepeating(FakeEnrollmentLauncher::Create,
-                                &mock_enrollment_launcher_));
-    chromeos::TpmManagerClient::InitializeFake();
-    StatsReportingController::Initialize(
-        TestingBrowserProcess::GetGlobal()->local_state());
+
     CreateExtensionServiceFor(profile_.get());
     CreateExtensionServiceFor(
         profile_->GetPrimaryOTRProfile(/*create_if_needed=*/true));
-    auth_events_recorder_ = AuthEventsRecorder::CreateForTesting();
-    wallpaper_controller_client_ = std::make_unique<
-        WallpaperControllerClientImpl>(
-        CHECK_DEREF(TestingBrowserProcess::GetGlobal()->local_state()),
-        std::make_unique<wallpaper_handlers::TestWallpaperFetcherDelegate>());
-    wallpaper_controller_client_->InitForTesting(WallpaperController::Get());
   }
 
   void TearDown() override {
-    wallpaper_controller_client_.reset();
+    // PostMainMessageLoopRun:
+    DeviceSettingsService::Get()->StopProcessing();
+
+    TestingBrowserProcess::GetGlobal()
+        ->platform_part()
+        ->ShutdownDeviceDisablingManager();
+    TestingBrowserProcess::GetGlobal()
+        ->platform_part()
+        ->ShutdownDeviceRestrictionScheduleController();
+
     auth_events_recorder_.reset();
-    StatsReportingController::Shutdown();
-    chromeos::TpmManagerClient::Shutdown();
-    enrollment_launcher_factory_.reset();
-    OobeConfigurationClient::Shutdown();
-    DBusThreadManager::Shutdown();
-    ash::InstallAttributesClient::Shutdown();
-    ash::BiodClient::Shutdown();
-    chrome_keyboard_controller_client_test_helper_.reset();
-    ash::UserDataAuthClient::Shutdown();
-    ash_test_helper_->TearDown();
-    test_context_factories_.reset();
-    input_method::Shutdown();
-    network_handler_test_helper_.reset();
-    // Need to call `StartTearDown` otherwise timezone resolver still registered
-    // with prefs when we delete profile manager.
+    kiosk_chrome_app_manager_.reset();
+    kiosk_cryptohome_remover_.reset();
+    wallpaper_controller_client_.reset();
+    chrome_keyboard_controller_client_.reset();
+
+    // Need to call `StartTearDown` before `AshTestHelper::TearDown` because
+    // `TimeZoneResolverManager` depends on the profile PrefService and
+    // `SystemLocationProvider` which is destroyed in `AshTestHelper::TearDown`.
     TestingBrowserProcess::GetGlobal()->platform_part()->StartTearDown();
 
-    browser_controller_.reset();
+    ash_test_helper_->TearDown();
+    ash_test_helper_.reset();
+    test_context_factories_.reset();
+    input_method::Shutdown();
     profile_ = nullptr;
     profile_manager_.reset();
+    services_customization_document_.reset();
+    session_manager_.reset();
+    multi_user_sign_in_policy_controller_.reset();
+    fake_user_manager_.Reset();
 
-    DeviceSettingsService::Get()->StopProcessing();
+    TestingBrowserProcess::GetGlobal()->SetMetricsService(nullptr);
+    metrics_service_.reset();
+    metrics_state_manager_.reset();
+
+    task_environment_.reset();
+
+    // PostDestroyThreads:
+    network_handler_test_helper_.reset();
+    TestingBrowserProcess::GetGlobal()
+        ->platform_part()
+        ->ShutdownComponentManager();
+    browser_controller_.reset();
+    UserDataAuthClient::Shutdown();
     SessionManagerClient::Shutdown();
+    chromeos::TpmManagerClient::Shutdown();
+    OobeConfigurationClient::Shutdown();
+    InstallAttributesClient::Shutdown();
+    BiodClient::Shutdown();
+    DBusThreadManager::Shutdown();
 
-    TestingBrowserProcess::GetGlobal()->SetSharedURLLoaderFactory(nullptr);
+    // TODO(crbug.com/498416395): We should refactor PinBackend and
+    // shutdown/destroy it in the reverse order of initialization.
+    quick_unlock::PinBackend::Shutdown();
+
+    StatsReportingController::Shutdown();
+    cros_settings_.reset();
+
+    // TestingBrowserProcess::DeleteInstance() is needed here because
+    // InstallAttributes must outlive DeviceCloudPolicyStoreAsh, which is
+    // transitively owned by TestingBrowserProcess.
+    //
+    // DeviceCloudPolicyStoreAsh is created with BrowserPolicyConnectorAsh.
+    // In this test fixture, this happens when a TestingProfile is
+    // created.
+    TestingBrowserProcess::DeleteInstance();
+
+    scoped_stub_install_attributes_.reset();
+    device_settings_service_.reset();
+
+    enrollment_launcher_factory_.reset();
   }
 
   void FakeInstallAttributesForDemoMode() {
-    scoped_stub_install_attributes_.Get()->set_device_locked(true);
-    scoped_stub_install_attributes_.Get()->SetDemoMode();
+    scoped_stub_install_attributes_->Get()->set_device_locked(true);
+    scoped_stub_install_attributes_->Get()->SetDemoMode();
   }
 
  protected:
   testing::NiceMock<MockEnrollmentLauncher> mock_enrollment_launcher_;
+  std::unique_ptr<user_manager::MultiUserSignInPolicyController>
+      multi_user_sign_in_policy_controller_;
 
  private:
   base::test::ScopedCommandLine command_line_;
+  std::unique_ptr<ScopedEnrollmentLauncherFactoryOverrideForTesting>
+      enrollment_launcher_factory_;
 
-  std::unique_ptr<base::test::TaskEnvironment> task_environment_ =
-      std::make_unique<content::BrowserTaskEnvironment>(
-          base::test::TaskEnvironment::ThreadingMode::MULTIPLE_THREADS,
-          base::test::TaskEnvironment::TimeSource::MOCK_TIME);
+  std::unique_ptr<ash::ScopedTestDeviceSettingsService>
+      device_settings_service_;
+  std::unique_ptr<ScopedStubInstallAttributes> scoped_stub_install_attributes_;
+  std::unique_ptr<NetworkHandlerTestHelper> network_handler_test_helper_;
+  std::unique_ptr<session_manager::SessionManager> session_manager_;
+
+  std::unique_ptr<base::test::TaskEnvironment> task_environment_;
   network::TestURLLoaderFactory test_url_loader_factory_;
+  std::unique_ptr<ServicesCustomizationDocument>
+      services_customization_document_;
 
-  ash::SessionTerminationManager session_termination_manager_;
+  std::unique_ptr<ScopedTestingCrosSettings> cros_settings_;
+  metrics::TestEnabledStateProvider enabled_state_provider_{/*consent=*/false,
+                                                            /*enabled=*/false};
+  metrics::TestMetricsServiceClient metrics_service_client_;
+  std::unique_ptr<metrics::MetricsStateManager> metrics_state_manager_;
+  std::unique_ptr<metrics::MetricsService> metrics_service_;
+  std::unique_ptr<ash::SessionTerminationManager> session_termination_manager_;
+  std::unique_ptr<AuthEventsRecorder> auth_events_recorder_;
   user_manager::TypedScopedUserManager<user_manager::FakeUserManager>
-      fake_user_manager_{std::make_unique<user_manager::FakeUserManager>()};
+      fake_user_manager_;
   std::unique_ptr<TestingProfileManager> profile_manager_;
+  std::unique_ptr<ChromeKeyboardControllerClient>
+      chrome_keyboard_controller_client_;
+  std::unique_ptr<KioskChromeAppManager> kiosk_chrome_app_manager_;
   std::unique_ptr<ash::BrowserControllerImpl> browser_controller_;
-  raw_ptr<Profile> profile_ = nullptr;
   std::unique_ptr<ui::TestContextFactories> test_context_factories_;
   std::unique_ptr<AshTestHelper> ash_test_helper_;
+  std::unique_ptr<WallpaperControllerClientImpl> wallpaper_controller_client_;
+  raw_ptr<Profile> profile_ = nullptr;
 
   input_method::FakeInputMethodDelegate delegate_;
   input_method::InputMethodUtil util_{&delegate_};
   OobeConfiguration oobe_configuration_;
-  std::unique_ptr<NetworkHandlerTestHelper> network_handler_test_helper_;
-  std::unique_ptr<ChromeKeyboardControllerClientTestHelper>
-      chrome_keyboard_controller_client_test_helper_;
-  ash::ScopedTestDeviceSettingsService device_settings_service_;
-  ScopedTestingCrosSettings settings_;
-  KioskCryptohomeRemover kiosk_cryptohome_remover_{
-      TestingBrowserProcess::GetGlobal()->local_state()};
-  KioskChromeAppManager kiosk_chrome_app_manager_{
-      TestingBrowserProcess::GetGlobal()->local_state(),
-      TestingBrowserProcess::GetGlobal()->shared_url_loader_factory(),
-      &kiosk_cryptohome_remover_};
-  ScopedStubInstallAttributes scoped_stub_install_attributes_;
+  std::unique_ptr<KioskCryptohomeRemover> kiosk_cryptohome_remover_;
+
+  // Note: StatisticsProvider is created with base::Singleton in production.
   ash::system::ScopedFakeStatisticsProvider statistics_provider_;
-  std::unique_ptr<ScopedEnrollmentLauncherFactoryOverrideForTesting>
-      enrollment_launcher_factory_;
-  std::unique_ptr<AuthEventsRecorder> auth_events_recorder_;
-  std::unique_ptr<WallpaperControllerClientImpl> wallpaper_controller_client_;
 };
 
 }  // namespace
@@ -343,15 +500,28 @@ class WizardControllerTest : public WizardControllerTestBase {
  public:
   void SetUp() override {
     WizardControllerTestBase::SetUp();
+    cros_network_config_test_helper_ =
+        std::make_unique<network_config::CrosNetworkConfigTestHelper>();
+
     auto* web_ui_profile = ProfileManager::GetActiveUserProfile();
     web_contents_factory_ = std::make_unique<content::TestWebContentsFactory>();
     test_web_ui_ = std::make_unique<content::TestWebUI>();
     test_web_ui_->set_web_contents(
         web_contents_factory_->CreateWebContents(web_ui_profile));
 
-    fake_login_display_host_ = std::make_unique<FakeLoginDisplayHost>();
-    auto oobe_ui = std::make_unique<OobeUI>(test_web_ui_.get(),
-                                            GURL("chrome://oobe/oobe"));
+    fake_login_display_host_ = std::make_unique<FakeLoginDisplayHost>(
+        TestingBrowserProcess::GetGlobal()->local_state(),
+        multi_user_sign_in_policy_controller_.get());
+    auto oobe_ui = std::make_unique<OobeUI>(
+        TestingBrowserProcess::GetGlobal()->local_state(),
+        TestingBrowserProcess::GetGlobal()
+            ->GetFeatures()
+            ->application_locale_storage(),
+        TestingBrowserProcess::GetGlobal()
+            ->platform_part()
+            ->browser_policy_connector_ash(),
+        TestingBrowserProcess::GetGlobal()->shared_url_loader_factory(),
+        test_web_ui_.get(), GURL("chrome://oobe/oobe"));
     fake_login_display_host_->SetOobeUI(oobe_ui.get());
     test_web_ui_->SetController(std::move(oobe_ui));
 
@@ -359,10 +529,22 @@ class WizardControllerTest : public WizardControllerTestBase {
 
     auto wizard_controller = std::make_unique<WizardController>(
         TestingBrowserProcess::GetGlobal()->local_state(),
+        TestingBrowserProcess::GetGlobal()->metrics_service(),
         TestingBrowserProcess::GetGlobal()
             ->GetFeatures()
             ->application_locale_storage(),
         TestingBrowserProcess::GetGlobal()->shared_url_loader_factory(),
+        TestingBrowserProcess::GetGlobal()
+            ->platform_part()
+            ->browser_policy_connector_ash(),
+        TestingBrowserProcess::GetGlobal()
+            ->platform_part()
+            ->component_manager_ash(),
+        TestingBrowserProcess::GetGlobal()
+            ->platform_part()
+            ->device_restriction_schedule_controller(),
+        multi_user_sign_in_policy_controller_.get(),
+        TestingBrowserProcess::GetGlobal()->platform_part()->GetSystemClock(),
         fake_login_display_host_->GetWizardContext());
     wizard_controller_ = wizard_controller.get();
     fake_login_display_host_->SetWizardController(std::move(wizard_controller));
@@ -372,7 +554,7 @@ class WizardControllerTest : public WizardControllerTestBase {
   }
 
   void TearDown() override {
-    cros_network_config_test_helper_.network_state_helper()
+    cros_network_config_test_helper_->network_state_helper()
         .ResetDevicesAndServices();
 
     wizard_controller_ = nullptr;
@@ -381,6 +563,7 @@ class WizardControllerTest : public WizardControllerTestBase {
     UpdateEngineClient::Shutdown();
     test_web_ui_.reset();
     web_contents_factory_.reset();
+    cros_network_config_test_helper_.reset();
     WizardControllerTestBase::TearDown();
   }
 
@@ -408,10 +591,10 @@ class WizardControllerTest : public WizardControllerTestBase {
 
   // Starts network connection asynchronously.
   void StartNetworkConnection() {
-    cros_network_config_test_helper_.network_state_helper().AddDevice(
+    cros_network_config_test_helper_->network_state_helper().AddDevice(
         kEthDevicePath, shill::kTypeEthernet, kEthName);
 
-    cros_network_config_test_helper_.network_state_helper()
+    cros_network_config_test_helper_->network_state_helper()
         .service_test()
         ->AddService(kEthServicePath, kEthGuid, kEthServiceName,
                      shill::kTypeEthernet, shill::kStateOnline, true);
@@ -434,7 +617,8 @@ class WizardControllerTest : public WizardControllerTestBase {
  private:
   raw_ptr<FakeUpdateEngineClient> fake_update_engine_client_;
   std::unique_ptr<content::TestWebUI> test_web_ui_;
-  network_config::CrosNetworkConfigTestHelper cros_network_config_test_helper_;
+  std::unique_ptr<network_config::CrosNetworkConfigTestHelper>
+      cros_network_config_test_helper_;
   std::unique_ptr<FakeLoginDisplayHost> fake_login_display_host_;
   std::unique_ptr<content::TestWebContentsFactory> web_contents_factory_;
   SigninProfileHandler signing_profile_handler_;
@@ -456,6 +640,46 @@ TEST_F(WizardControllerTest,
 
   MakeNonCriticalUpdateAvailable();
   ASSERT_TRUE(AwaitScreen(kUserCreationScreen));
+}
+
+TEST_F(WizardControllerTest,
+       ConsumerOobeFlowInstallsRegionalLanguagePackFromLocalState) {
+  session_manager::SessionManager::Get()->SetSessionState(
+      session_manager::SessionState::OOBE);
+
+  wizard_controller_->Init(/*first_screen=*/ash::OOBE_SCREEN_UNKNOWN);
+  ASSERT_TRUE(AwaitScreen(kWelcomeScreen));
+
+  // Simulate selecting a regional locale (`en-AU`) on the Welcome screen whose
+  // UI resource bundle falls back to a sibling locale (`en-GB`).
+  TestingBrowserProcess::GetGlobal()
+      ->GetFeatures()
+      ->application_locale_storage()
+      ->SetTag(base::i18n::GetKnownLanguageTag("en-GB"));
+  TestingBrowserProcess::GetGlobal()->local_state()->SetString(
+      language::prefs::kApplicationLocale, "en-AU");
+
+  PerformUserAction(kActionContinue);
+  ASSERT_TRUE(AwaitScreen(kNetworkScreen));
+
+  StartNetworkConnection();
+  ASSERT_TRUE(AwaitScreen(kUpdateScreen));
+
+  MakeNonCriticalUpdateAvailable();
+  ASSERT_TRUE(AwaitScreen(kUserCreationScreen));
+
+  base::test::TestFuture<std::string_view, const dlcservice::DlcsWithContent&>
+      dlcs_future;
+  DlcserviceClient::Get()->GetExistingDlcs(dlcs_future.GetCallback());
+  const dlcservice::DlcsWithContent& dlcs = dlcs_future.Get<1>();
+  std::vector<std::string> installed_dlc_ids;
+  for (const dlcservice::DlcsWithContent::DlcInfo& dlc_info :
+       dlcs.dlc_infos()) {
+    installed_dlc_ids.push_back(dlc_info.id());
+  }
+  EXPECT_THAT(installed_dlc_ids, testing::Contains("tts-en-au-c"));
+  EXPECT_THAT(installed_dlc_ids,
+              testing::Not(testing::Contains("tts-en-gb-c")));
 }
 
 TEST_F(WizardControllerTest, DemoModeOobeFlowEndsOnGaiaScreenAndCompletesOobe) {
@@ -487,18 +711,19 @@ TEST_F(WizardControllerTest, DemoModeOobeFlowEndsOnGaiaScreenAndCompletesOobe) {
 
   base::test::TestFuture<void> enrollment_signal;
   EXPECT_CALL(mock_enrollment_launcher_, EnrollUsingAttestation())
-      .WillOnce(testing::InvokeWithoutArgs([&]() {
+      .WillOnce([&]() {
         FakeInstallAttributesForDemoMode();
         mock_enrollment_launcher_.status_consumer()->OnDeviceEnrolled();
         (enrollment_signal.GetCallback()).Run();
-      }));
+      });
 
   PerformUserAction(kActionStartSetup);
 
   ASSERT_TRUE(enrollment_signal.Wait());
 
   ASSERT_TRUE(AwaitScreen(kGaiaSigninScreen));
-  EXPECT_TRUE(StartupUtils::IsOobeCompleted());
+  EXPECT_TRUE(StartupUtils::IsOobeCompleted(
+      CHECK_DEREF(TestingBrowserProcess::GetGlobal()->local_state())));
   EXPECT_FALSE(DemoSetupController::IsOobeDemoSetupFlowInProgress());
 }
 
@@ -513,7 +738,8 @@ TEST_F(WizardControllerTest, BackOnNetworkScreenCancelsDemoMode) {
 
   PerformUserAction(kActionBack);
   ASSERT_TRUE(AwaitScreen(kWelcomeScreen));
-  EXPECT_FALSE(StartupUtils::IsOobeCompleted());
+  EXPECT_FALSE(StartupUtils::IsOobeCompleted(
+      CHECK_DEREF(TestingBrowserProcess::GetGlobal()->local_state())));
   EXPECT_FALSE(DemoSetupController::IsOobeDemoSetupFlowInProgress());
 }
 #endif  // !BUILDFLAG(PLATFORM_CFM)
@@ -599,6 +825,119 @@ TEST_F(WizardControllerAfterRollbackTest, ImportNetworkConfigAfterRollback) {
   const std::string* guid = network.GetDict().FindString("GUID");
   ASSERT_TRUE(guid);
   EXPECT_EQ(*guid, "wpa-psk-network-guid");
+}
+
+class WizardControllerDeviceMigrationTest : public WizardControllerTest {
+ public:
+  WizardControllerDeviceMigrationTest() {
+    feature_list_.InitAndEnableFeature(ash::features::kDeviceMoveConfigSave);
+  }
+
+  void SetUp() override {
+    WizardControllerTest::SetUp();
+    rollback_network_config::OverrideInProcessInstanceForTesting(
+        std::make_unique<FakeRollbackNetworkConfig>());
+    // Set an EU timezone so that the update opt-out notice would be shown if
+    // not skipped by `skipUpdateOptOutScreen`.
+    TestingBrowserProcess::GetGlobal()->local_state()->SetString(
+        ash::prefs::kSigninScreenTimezone, "Europe/Berlin");
+    SetOobeConfiguration(kDeviceMigrationOobeConfig);
+  }
+
+  void TearDown() override {
+    rollback_network_config::Shutdown();
+    WizardControllerTest::TearDown();
+  }
+
+ private:
+  static constexpr char kDeviceMigrationOobeConfig[] = R"({
+    "eulaAutoAccept": false,
+    "eulaSendStatistics": false,
+    "networkUseConnected": true,
+    "welcomeNext": true,
+    "skipHidScreen": true,
+    "skipUpdateOptOutScreen": true,
+    "skipEnrollmentSuccessScreen": true,
+    "networkConfig": "{\"NetworkConfigurations\":[{
+     \"GUID\":\"wpa-psk-network-guid\",
+     \"Type\": \"WiFi\",
+     \"Name\": \"WiFi\",
+     \"WiFi\": {
+       \"Security\": \"WPA-PSK\",
+       \"Passphrase\": \"wpa-psk-network-passphrase\"
+    }}]}"
+  })";
+
+  base::test::ScopedFeatureList feature_list_;
+};
+
+#if !BUILDFLAG(PLATFORM_CFM)
+TEST_F(WizardControllerDeviceMigrationTest,
+       DeviceMigrationOobeFlowAdvancesToUserCreation) {
+  wizard_controller_->Init(/*first_screen=*/ash::OOBE_SCREEN_UNKNOWN);
+  ASSERT_TRUE(AwaitScreen(kWelcomeScreen));
+
+  // `welcomeNext` is handled in WebUI JS, which doesn't run under `TestWebUI`,
+  // so trigger it manually.
+  PerformUserAction(kActionContinue);
+  ASSERT_TRUE(AwaitScreen(kNetworkScreen));
+
+  // `FakeRollbackNetworkConfig` doesn't connect a network in Shill, so connect
+  // manually to advance past `NetworkScreen`.
+  StartNetworkConnection();
+  ASSERT_TRUE(AwaitScreen(kUpdateScreen));
+
+  MakeNonCriticalUpdateAvailable();
+  ASSERT_TRUE(AwaitScreen(kUserCreationScreen));
+}
+#endif  // !BUILDFLAG(PLATFORM_CFM)
+
+#if BUILDFLAG(PLATFORM_CFM)
+TEST_F(WizardControllerDeviceMigrationTest,
+       CfMDeviceMigrationOobeFlowAdvancesToEnrollment) {
+  wizard_controller_->Init(/*first_screen=*/ash::OOBE_SCREEN_UNKNOWN);
+  ASSERT_TRUE(AwaitScreen(kWelcomeScreen));
+
+  // `welcomeNext` is handled in WebUI JS, which doesn't run under `TestWebUI`,
+  // so trigger it manually.
+  PerformUserAction(kActionContinue);
+  ASSERT_TRUE(AwaitScreen(kNetworkScreen));
+
+  // `FakeRollbackNetworkConfig` doesn't connect a network in Shill, so connect
+  // manually to advance past `NetworkScreen`.
+  StartNetworkConnection();
+  ASSERT_TRUE(AwaitScreen(kUpdateScreen));
+
+  MakeNonCriticalUpdateAvailable();
+  ASSERT_TRUE(AwaitScreen(kEnrollmentScreen));
+}
+#endif  // BUILDFLAG(PLATFORM_CFM)
+
+class WizardControllerDeviceMigrationChromeboxTest
+    : public WizardControllerDeviceMigrationTest {
+ public:
+  void SetUp() override {
+    hid_detection::HidDetectionManagerImpl::SetInputDeviceManagerBinderForTest(
+        base::BindRepeating(&device::FakeInputServiceLinux::Bind,
+                            base::Unretained(&fake_input_service_)));
+    WizardControllerDeviceMigrationTest::SetUp();
+  }
+
+  void TearDown() override {
+    WizardControllerDeviceMigrationTest::TearDown();
+    hid_detection::HidDetectionManagerImpl::SetInputDeviceManagerBinderForTest(
+        base::NullCallback());
+  }
+
+ private:
+  base::test::ScopedChromeOSVersionInfo version_{"DEVICETYPE=CHROMEBOX",
+                                                 base::Time::Now()};
+  device::FakeInputServiceLinux fake_input_service_;
+};
+
+TEST_F(WizardControllerDeviceMigrationChromeboxTest, SkipsHidDetectionScreen) {
+  wizard_controller_->Init(/*first_screen=*/ash::OOBE_SCREEN_UNKNOWN);
+  ASSERT_TRUE(AwaitScreen(kWelcomeScreen));
 }
 
 }  // namespace ash

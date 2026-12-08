@@ -7,11 +7,13 @@
 #include <memory>
 #include <optional>
 
+#include "base/base_paths.h"
 #include "base/files/file_path.h"
 #include "base/functional/callback.h"
 #include "base/logging.h"
 #include "base/memory/ref_counted_memory.h"
 #include "base/memory/scoped_refptr.h"
+#include "base/path_service.h"
 #include "components/update_client/configurator.h"
 #include "components/update_client/update_client.h"
 #include "content/public/browser/browser_context.h"
@@ -21,6 +23,7 @@
 #include "extensions/browser/extension_api_frame_id_map.h"
 #include "extensions/browser/extension_assets_manager.h"
 #include "extensions/browser/extension_error.h"
+#include "extensions/browser/install_prompt_data.h"
 #include "extensions/browser/scoped_extension_keep_alive.h"
 #include "extensions/common/constants.h"
 #include "extensions/common/extension_id.h"
@@ -48,8 +51,9 @@ void ExtensionsBrowserClient::Set(ExtensionsBrowserClient* client) {
 
 void ExtensionsBrowserClient::RegisterExtensionFunctions(
     ExtensionFunctionRegistry* registry) {
-  for (const auto& provider : providers_)
+  for (const auto& provider : providers_) {
     provider->RegisterExtensionFunctions(registry);
+  }
 }
 
 void ExtensionsBrowserClient::AddAPIProvider(
@@ -58,6 +62,11 @@ void ExtensionsBrowserClient::AddAPIProvider(
 }
 
 void ExtensionsBrowserClient::StartTearDown() {}
+
+bool ExtensionsBrowserClient::IsolatedModeReplacesIncognito(
+    content::BrowserContext* context) const {
+  return false;
+}
 
 scoped_refptr<update_client::UpdateClient>
 ExtensionsBrowserClient::CreateUpdateClient(
@@ -90,6 +99,11 @@ void ExtensionsBrowserClient::ReportError(
 }
 
 bool ExtensionsBrowserClient::IsActivityLoggingEnabled(
+    content::BrowserContext* context) {
+  return false;
+}
+
+bool ExtensionsBrowserClient::IsTelemetryLoggingEnabled(
     content::BrowserContext* context) {
   return false;
 }
@@ -130,6 +144,14 @@ bool ExtensionsBrowserClient::ShouldSchemeBypassNavigationChecks(
   return false;
 }
 
+bool ExtensionsBrowserClient::IsDefaultSearchEngineRedirect(
+    content::BrowserContext* context,
+    const ExtensionId& extension_id,
+    const GURL& request_url,
+    const GURL& redirect_url) const {
+  return false;
+}
+
 base::FilePath ExtensionsBrowserClient::GetSaveFilePath(
     content::BrowserContext* context) {
   return base::FilePath();
@@ -145,9 +167,10 @@ bool ExtensionsBrowserClient::HasIsolatedStorage(
   return false;
 }
 
-bool ExtensionsBrowserClient::IsScreenshotRestricted(
+base::expected<void, ScreenshotAccessError>
+ExtensionsBrowserClient::IsScreenshotRestricted(
     content::WebContents* web_contents) const {
-  return false;
+  return base::ok();
 }
 
 bool ExtensionsBrowserClient::IsValidTabId(
@@ -220,11 +243,12 @@ void ExtensionsBrowserClient::GetWebViewStoragePartitionConfig(
     bool in_memory,
     base::OnceCallback<void(std::optional<content::StoragePartitionConfig>)>
         callback) {
-  const GURL& owner_site_url = owner_site_instance->GetSiteURL();
   auto partition_config = content::StoragePartitionConfig::Create(
-      browser_context, owner_site_url.GetHost(), partition_name, in_memory);
+      browser_context, owner_site_instance->GetSecurityPrincipal().GetHost(),
+      partition_name, in_memory);
 
-  if (owner_site_url.SchemeIs(extensions::kExtensionScheme)) {
+  if (owner_site_instance->GetSecurityPrincipal().SchemeIs(
+          extensions::kExtensionScheme)) {
     const auto& owner_config =
         owner_site_instance->GetSecurityPrincipal().GetStoragePartitionConfig();
 #if DCHECK_IS_ON()
@@ -272,8 +296,8 @@ ExtensionsBrowserClient::GetSafeBrowsingDatabaseManager() const {
   return nullptr;
 }
 
-std::optional<safe_browsing::V4ProtocolConfig>
-ExtensionsBrowserClient::GetV4ProtocolConfig() const {
+std::optional<safe_browsing::SBProtocolConfig>
+ExtensionsBrowserClient::GetSBProtocolConfig() const {
   return std::nullopt;
 }
 
@@ -331,6 +355,84 @@ InstallStageTracker* ExtensionsBrowserClient::GetInstallStageTracker(
 InstallTracker* ExtensionsBrowserClient::GetInstallTracker(
     content::BrowserContext* context) {
   return nullptr;
+}
+
+InstallVerifier* ExtensionsBrowserClient::GetInstallVerifier(
+    content::BrowserContext* context) {
+  return nullptr;
+}
+
+SharedModuleService* ExtensionsBrowserClient::GetSharedModuleService(
+    content::BrowserContext* context) {
+  return nullptr;
+}
+
+scoped_refptr<CrxInstaller>
+ExtensionsBrowserClient::CreateCrxInstallerFromDownloadItem(
+    content::BrowserContext* context,
+    const download::DownloadItem& download) {
+  return nullptr;
+}
+
+void ExtensionsBrowserClient::UpdateCheckIfEnabled(
+    content::BrowserContext* context) {}
+
+base::FilePath ExtensionsBrowserClient::GetUserDataDir() {
+  base::FilePath temp_dir;
+  base::PathService::Get(base::DIR_TEMP, &temp_dir);
+  return temp_dir;
+}
+
+std::unique_ptr<image_fetcher::ImageDecoder>
+ExtensionsBrowserClient::CreateImageDecoder() {
+  return nullptr;
+}
+
+bool ExtensionsBrowserClient::CanUseNonComponentExtensions(
+    content::BrowserContext* context) {
+  return true;
+}
+
+void ExtensionsBrowserClient::CanInstallExtensionByPolicy(
+    content::BrowserContext* context,
+    const ExtensionId& extension_id,
+    const base::Version& extension_version,
+    base::OnceCallback<void(bool, std::u16string)> callback) {
+  std::move(callback).Run(/*can_install=*/true, std::u16string());
+}
+
+std::unique_ptr<ExtensionInstallPromptClient>
+ExtensionsBrowserClient::CreateInstallPrompt(
+    content::WebContents* web_contents,
+    std::unique_ptr<InstallPromptData> prompt) {
+  return nullptr;
+}
+
+std::unique_ptr<ExtensionInstallPromptClient>
+ExtensionsBrowserClient::CreateInstallPromptForNativeWindow(
+    gfx::NativeWindow native_window,
+    content::BrowserContext& browser_context,
+    std::unique_ptr<InstallPromptData> prompt) {
+  return nullptr;
+}
+
+gfx::NativeWindow ExtensionsBrowserClient::GetNativeWindowForFunction(
+    ExtensionFunction& function) {
+  return gfx::NativeWindow();
+}
+
+bool ExtensionsBrowserClient::IsLazyKeyedServiceInstantiationEnabled() const {
+  return false;
+}
+
+bool ExtensionsBrowserClient::
+    IsLazySocketAndUsbKeyedServiceInstantiationEnabled() const {
+  return false;
+}
+
+bool ExtensionsBrowserClient::
+    IsLazyChromeOSResourceKeyedServiceInstantiationEnabled() const {
+  return false;
 }
 
 }  // namespace extensions

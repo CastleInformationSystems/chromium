@@ -11,28 +11,21 @@
 #import "ios/chrome/app/application_delegate/app_state.h"
 #import "ios/chrome/app/profile/profile_init_stage.h"
 #import "ios/chrome/app/profile/profile_state.h"
-#import "ios/chrome/browser/authentication/ui_bundled/enterprise/managed_profile_creation/managed_profile_creation_coordinator.h"
 #import "ios/chrome/browser/shared/coordinator/scene/scene_state.h"
 #import "ios/chrome/browser/shared/model/application_context/application_context.h"
 #import "ios/chrome/browser/shared/model/browser/browser.h"
-#import "ios/chrome/browser/shared/model/browser/browser_provider.h"
 #import "ios/chrome/browser/shared/model/browser/browser_provider_interface.h"
 #import "ios/chrome/browser/shared/model/prefs/pref_names.h"
-#import "ios/chrome/browser/shared/model/profile/features.h"
 #import "ios/chrome/browser/shared/model/profile/profile_ios.h"
+#import "ios/chrome/browser/shared/public/commands/command_dispatcher.h"
+#import "ios/chrome/browser/shared/public/commands/scene_commands.h"
 #import "ios/chrome/browser/shared/public/features/features.h"
+#import "ios/chrome/browser/shared/public/features/system_flags.h"
 #import "ios/chrome/browser/signin/model/authentication_service.h"
 #import "ios/chrome/browser/signin/model/authentication_service_factory.h"
 #import "ios/chrome/browser/signin/model/system_identity_manager.h"
 
-@interface MultiProfileForcedMigrationProfileAgent () <
-    ManagedProfileCreationCoordinatorDelegate>
-@end
-
-@implementation MultiProfileForcedMigrationProfileAgent {
-  // Dialog for the managed confirmation screen.
-  ManagedProfileCreationCoordinator* _managedConfirmationScreenCoordinator;
-}
+@implementation MultiProfileForcedMigrationProfileAgent
 
 #pragma mark - SceneObservingProfileAgent
 
@@ -74,71 +67,39 @@
   [self maybeShowMultiProfileForceMigrationScreen];
 }
 
-#pragma mark - ManagedProfileCreationCoordinatorDelegate
-
-- (void)managedProfileCreationCoordinator:
-            (ManagedProfileCreationCoordinator*)coordinator
-                                didAccept:(BOOL)accepted
-                     browsingDataSeparate:(BOOL)browsingDataSeparate {
-  CHECK_EQ(_managedConfirmationScreenCoordinator, coordinator);
-  base::RecordAction(base::UserMetricsAction(
-      "Signin_MultiProfileForcedMigration_DialogAcknowleged"));
-  _managedConfirmationScreenCoordinator.delegate = nil;
-  [_managedConfirmationScreenCoordinator stop];
-  _managedConfirmationScreenCoordinator = nil;
-}
-
 #pragma mark - Private
 
 // Checks if multi-profile force migration screen should be presented to the
 // user or not, and presents it if so.
 - (void)maybeShowMultiProfileForceMigrationScreen {
-  id<BrowserProvider> presentingInterface =
-      self.profileState.foregroundActiveScene.browserProviderInterface
-          .currentBrowserProvider;
-  Browser* browser = presentingInterface.browser;
+  Browser* browser = self.profileState.foregroundActiveScene
+                         .browserProviderInterface.currentBrowser;
   // Sign-in related work should be done on regular browser.
-  CHECK_EQ(browser->type(), Browser::Type::kRegular, base::NotFatalUntil::M145);
+  CHECK_EQ(browser->type(), Browser::Type::kRegular);
 
   ProfileIOS* profile = browser->GetProfile();
   AuthenticationService* authenticationService =
       AuthenticationServiceFactory::GetForProfile(profile);
 
   PrefService* localState = GetApplicationContext()->GetLocalState();
-  if (!localState->GetBoolean(prefs::kMultiProfileForcedMigrationDone)) {
+  BOOL force = experimental_flags::ShouldForceMultiProfileForcedMigrationDone();
+  if (!localState->GetBoolean(prefs::kMultiProfileForcedMigrationDone) &&
+      !force) {
     return;
   }
 
-  CHECK(AreSeparateProfilesForManagedAccountsEnabled(),
-        base::NotFatalUntil::M148);
-
+  localState->SetBoolean(prefs::kMultiProfileForcedMigrationDone, false);
   id<SystemIdentity> systemIdentity =
-      authenticationService->GetPrimaryIdentity(signin::ConsentLevel::kSignin);
+      authenticationService->GetPrimaryIdentity();
   if (!systemIdentity) {
     // If the migrated account signs out before the confirmation dialog is shown
     // (a rare case), skip showing the dialog.
-    localState->SetBoolean(prefs::kMultiProfileForcedMigrationDone, false);
     return;
   }
 
-  SystemIdentityManager* systemIdentityManager =
-      GetApplicationContext()->GetSystemIdentityManager();
-  _managedConfirmationScreenCoordinator = [[ManagedProfileCreationCoordinator
-      alloc] initWithBaseViewController:presentingInterface.viewController
-                                   identity:systemIdentity
-                               hostedDomain:
-                                   systemIdentityManager
-                                       ->GetCachedHostedDomainForIdentity(
-                                           systemIdentity)
-                                    browser:browser
-                  skipBrowsingDataMigration:YES
-                 mergeBrowsingDataByDefault:NO
-      browsingDataMigrationDisabledByPolicy:NO
-                 multiProfileForceMigration:YES];
-  _managedConfirmationScreenCoordinator.delegate = self;
-
-  [_managedConfirmationScreenCoordinator start];
-  localState->SetBoolean(prefs::kMultiProfileForcedMigrationDone, false);
+  id<SceneCommands> sceneCommandHandler =
+      HandlerForProtocol(browser->GetCommandDispatcher(), SceneCommands);
+  [sceneCommandHandler showManagedProfileCreation];
   base::RecordAction(base::UserMetricsAction(
       "Signin_MultiProfileForcedMigration_DialogShown"));
 }
@@ -147,9 +108,8 @@
 - (BOOL)isIncognitoBrowserProvider {
   id<BrowserProviderInterface> providerInterface =
       self.profileState.foregroundActiveScene.browserProviderInterface;
-  id<BrowserProvider> presentingInterface =
-      providerInterface.currentBrowserProvider;
-  if (presentingInterface == providerInterface.incognitoBrowserProvider) {
+  Browser* presentingBrowser = providerInterface.currentBrowser;
+  if (presentingBrowser == providerInterface.incognitoBrowser) {
     return YES;
   }
   return NO;

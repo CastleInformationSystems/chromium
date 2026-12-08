@@ -14,10 +14,13 @@
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/synchronization/lock.h"
+#include "base/thread_annotations.h"
+#include "base/time/tick_clock.h"
 #include "media/base/cross_origin_data_source.h"
 #include "media/base/data_source.h"
 #include "media/base/ranges.h"
 #include "media/base/tuneable.h"
+#include "third_party/blink/renderer/platform/media/buffered_data_source_host_impl.h"
 #include "third_party/blink/renderer/platform/media/url_index.h"
 #include "third_party/blink/renderer/platform/platform_export.h"
 #include "third_party/blink/renderer/platform/wtf/vector.h"
@@ -44,7 +47,52 @@ class PLATFORM_EXPORT MultiBufferDataSource
     : public media::CrossOriginDataSource {
  public:
   using DownloadingCB = base::RepeatingCallback<void(bool)>;
-  using RedirectCB = base::RepeatingCallback<void()>;
+
+  class PLATFORM_EXPORT Factory : public media::CrossOriginDataSource::Factory {
+   public:
+    using UrlDataCb = base::RepeatingCallback<void(
+        const GURL& url,
+        media::DataSource::CacheMode cache_mode,
+        media::DataSource::EncodingMode encoding_mode,
+        base::OnceCallback<void(scoped_refptr<UrlData>)>)>;
+
+    ~Factory() override;
+    Factory(std::unique_ptr<media::MediaLog> media_log,
+            UrlDataCb get_url_data,
+            bool is_audio_element,
+            Preload preload,
+            EventCb data_source_tainted_cb,
+            const base::TickClock* tick_clock,
+            scoped_refptr<base::SingleThreadTaskRunner> main_task_runner);
+
+    void Create(
+        const GURL& uri,
+        media::DataSource::CacheMode cache_mode,
+        media::DataSource::EncodingMode encoding_mode,
+        base::OnceCallback<void(std::unique_ptr<media::CrossOriginDataSource>)>
+            cb) override;
+
+   private:
+    void OnUrlData(base::OnceCallback<
+                       void(std::unique_ptr<media::CrossOriginDataSource>)> cb,
+                   base::RepeatingCallback<void(bool)> download_cb,
+                   scoped_refptr<UrlData> data);
+
+    // Flags & Options passed to the created MultiBufferDataSources in `Create`.
+    const bool is_audio_element_;
+    const Preload preload_;
+    std::unique_ptr<media::MediaLog> media_log_;
+
+    EventCb tainted_source_cb_;
+
+    UrlDataCb get_url_data_;
+
+    scoped_refptr<base::SingleThreadTaskRunner> main_task_runner_;
+
+    std::unique_ptr<BufferedDataSourceHostImpl> buffered_data_source_host_;
+
+    base::WeakPtrFactory<Factory> weak_factory_{this};
+  };
 
   // |url| and |cors_mode| are passed to the object. Buffered byte range changes
   // will be reported to |host|. |downloading_cb| will be called whenever the
@@ -71,18 +119,13 @@ class PLATFORM_EXPORT MultiBufferDataSource
   // Adjusts the buffering algorithm based on the given preload value.
   void SetPreload(media::DataSource::Preload preload) override;
 
-  // Returns true if the media resource has a single origin, false otherwise.
-  // Only valid to call after Initialize() has completed.
-  //
-  // Method called on the render thread.
-  bool HasSingleOrigin();
-
-  // Provides a callback to be run when the underlying url is redirected.
-  void OnRedirect(RedirectCB callback);
+  // Provides a callback to be run when the request becomes CORS tainted via
+  // redirection or some other mechanism.
+  void SetTaintedCallback(media::DataSource::EventCb callback);
 
   bool PassedTimingAllowOriginCheck() override;
 
-  bool WouldTaintOrigin() override;
+  bool WouldTaintOrigin() const override;
 
   // Returns the CorsMode of the underlying UrlData.
   UrlData::CorsMode cors_mode() const;
@@ -100,7 +143,10 @@ class PLATFORM_EXPORT MultiBufferDataSource
 
   int64_t GetMemoryUsage() override;
 
+  bool DidRedirect() const override { return did_redirect_; }
+
   GURL GetUrlAfterRedirects() const override;
+  GURL GetUrlDataOrigin() const override;
 
   // media::DataSource implementation.
   // Called from demuxer thread.
@@ -111,13 +157,11 @@ class PLATFORM_EXPORT MultiBufferDataSource
             base::span<uint8_t> data,
             media::DataSource::ReadCB read_cb) override;
   [[nodiscard]] bool GetSize(int64_t* size_out) override;
-  bool IsStreaming() override;
+  bool IsStreaming() const override;
   void SetBitrate(int bitrate) override;
   void SetIsClientAudioElement(bool is_client_audio_element) {
     is_client_audio_element_ = is_client_audio_element;
   }
-
-  CrossOriginDataSource* GetAsCrossOriginDataSource() override { return this; }
 
   bool cancel_on_defer_for_testing() const { return cancel_on_defer_; }
 
@@ -125,13 +169,10 @@ class PLATFORM_EXPORT MultiBufferDataSource
   void OnRedirected(const scoped_refptr<UrlData>& new_destination);
 
   // A factory method to create a BufferedResourceLoader based on the read
-  // parameters.
-  void CreateResourceLoader(int64_t first_byte_position,
-                            int64_t last_byte_position);
-
-  // Same as above, but called with |lock_| held.
+  // parameters. Called with |lock_| held.
   void CreateResourceLoader_Locked(int64_t first_byte_position,
-                                   int64_t last_byte_position);
+                                   int64_t last_byte_position)
+      EXCLUSIVE_LOCKS_REQUIRED(lock_);
 
   // Set reader_ while asserting proper locking.
   void SetReader(std::unique_ptr<MultiBufferReader> reader);
@@ -144,7 +185,7 @@ class PLATFORM_EXPORT MultiBufferDataSource
   // After a read, this function updates the read position.
   // It's in a separate function because the read itself can either happen
   // in ReadTask() or in Read(), both of which call this function afterwards.
-  void SeekTask_Locked();
+  void SeekTask_Locked() EXCLUSIVE_LOCKS_REQUIRED(lock_);
 
   // Lock |lock_| lock and call SeekTask_Locked().
   // Called with PostTask when read() complets on the demuxer thread.
@@ -152,7 +193,7 @@ class PLATFORM_EXPORT MultiBufferDataSource
 
   // Cancels oustanding callbacks and sets |stop_signal_received_|. Safe to call
   // from any thread.
-  void StopInternal_Locked();
+  void StopInternal_Locked() EXCLUSIVE_LOCKS_REQUIRED(lock_);
 
   // Stops |reader_| if present. Used by Abort() and Stop().
   void StopLoader();
@@ -164,8 +205,6 @@ class PLATFORM_EXPORT MultiBufferDataSource
   void StartCallback();
 
   // Check if we've moved to a new url and update has_signgle_origin_.
-  void UpdateSingleOrigin();
-
   // MultiBufferReader progress callback.
   void ProgressCallback(int64_t begin, int64_t end);
 
@@ -176,7 +215,8 @@ class PLATFORM_EXPORT MultiBufferDataSource
   // If |force_loading| is true, we call downloading_cb_ and tell it that
   // we are currently loading, regardless of what reader_->IsLoading() says.
   // Caller must hold |lock_|.
-  void UpdateLoadingState_Locked(bool force_loading);
+  void UpdateLoadingState_Locked(bool force_loading)
+      EXCLUSIVE_LOCKS_REQUIRED(lock_);
 
   // Update |reader_|'s preload and buffer settings.
   void UpdateBufferSizes();
@@ -206,6 +246,11 @@ class PLATFORM_EXPORT MultiBufferDataSource
   // True if a failure has occured.
   bool failed_ = false;
 
+  // Records whether this DataSource had a redirect, minimizing the need to
+  // call `GetUrlAfterRedirects` in some cases. It must never be set to false
+  // once true.
+  bool did_redirect_ = false;
+
   // The task runner of the render thread.
   const scoped_refptr<base::SingleThreadTaskRunner> render_task_runner_;
 
@@ -218,13 +263,13 @@ class PLATFORM_EXPORT MultiBufferDataSource
   // Callback method from the pipeline for initialization.
   InitializeCB init_cb_;
 
+  // Protects |stop_signal_received_|, |read_op_|, |reader_| and |total_bytes_|.
+  base::Lock lock_;
+
   // Read parameters received from the Read() method call. Must be accessed
   // under |lock_|.
   class ReadOperation;
-  std::unique_ptr<ReadOperation> read_op_;
-
-  // Protects |stop_signal_received_|, |read_op_|, |reader_| and |total_bytes_|.
-  base::Lock lock_;
+  std::unique_ptr<ReadOperation> read_op_ GUARDED_BY(lock_);
 
   // Whether we've been told to stop via Abort() or Stop().
   bool stop_signal_received_ = false;
@@ -233,12 +278,8 @@ class PLATFORM_EXPORT MultiBufferDataSource
   // least once.
   bool media_has_played_ = false;
 
-  // As we follow redirects, we set this variable to false if redirects
-  // go between different origins.
-  bool single_origin_ = true;
-
-  // Callback used when a redirect occurs.
-  RedirectCB redirect_cb_;
+  // Callback used when a data source becomes tainted.
+  media::DataSource::EventCb notify_tainted_cb_;
 
   // Stops preloading and closes the connection when we have enough data.
   bool cancel_on_defer_ = false;

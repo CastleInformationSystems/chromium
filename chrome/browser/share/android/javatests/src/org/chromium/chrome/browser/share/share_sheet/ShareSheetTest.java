@@ -6,16 +6,13 @@ package org.chromium.chrome.browser.share.share_sheet;
 
 import static com.google.common.truth.Truth.assertThat;
 
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.when;
-
 import android.content.Context;
 import android.content.ContextWrapper;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.ResolveInfo;
+import android.graphics.drawable.Drawable;
 import android.os.Build;
 import android.view.View;
 import android.view.ViewGroup;
@@ -33,16 +30,14 @@ import org.junit.runner.RunWith;
 import org.chromium.base.ContextUtils;
 import org.chromium.base.ThreadUtils;
 import org.chromium.base.test.util.Batch;
-import org.chromium.base.test.util.CommandLineFlags;
 import org.chromium.base.test.util.DisableIf;
 import org.chromium.base.test.util.PackageManagerWrapper;
 import org.chromium.base.test.util.Restriction;
-import org.chromium.chrome.browser.flags.ChromeSwitches;
+import org.chromium.chrome.R;
 import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.profiles.ProfileManager;
 import org.chromium.chrome.browser.share.ShareHistoryBridge;
 import org.chromium.chrome.test.ChromeJUnit4ClassRunner;
-import org.chromium.chrome.test.R;
 import org.chromium.chrome.test.transit.ChromeTransitTestRules;
 import org.chromium.chrome.test.transit.FreshCtaTransitTestRule;
 import org.chromium.chrome.test.transit.page.WebPageStation;
@@ -62,11 +57,10 @@ import java.util.Map;
  * methods for writing these tests.
  */
 @RunWith(ChromeJUnit4ClassRunner.class)
-@CommandLineFlags.Add(ChromeSwitches.DISABLE_FIRST_RUN_EXPERIENCE)
 @Batch(Batch.PER_CLASS)
 public class ShareSheetTest {
     @Rule
-    public FreshCtaTransitTestRule mActivityTestRule =
+    public final FreshCtaTransitTestRule mActivityTestRule =
             ChromeTransitTestRules.freshChromeTabbedActivityRule();
 
     private Profile mProfile;
@@ -98,8 +92,19 @@ public class ShareSheetTest {
         assertThat(packageName).doesNotContain("/");
         assertThat(packageName).contains(".");
 
-        ResolveInfo resolveInfo = mock(ResolveInfo.class);
-        ActivityInfo activityInfo = mock(ActivityInfo.class);
+        ResolveInfo resolveInfo =
+                new ResolveInfo() {
+                    @Override
+                    public CharSequence loadLabel(PackageManager pm) {
+                        return labelFromPackageName(packageName);
+                    }
+
+                    @Override
+                    public Drawable loadIcon(PackageManager pm) {
+                        return null;
+                    }
+                };
+        ActivityInfo activityInfo = new ActivityInfo();
 
         activityInfo.packageName = packageName;
         activityInfo.name = packageName;
@@ -111,11 +116,6 @@ public class ShareSheetTest {
         // because the ResolveInfo is a stub.
         resolveInfo.activityInfo.icon = R.drawable.sharing_more;
         resolveInfo.icon = R.drawable.sharing_more;
-
-        // We need to mock these two methods out so that they don't try to invoke
-        // platform APIs - the stub object isn't complete enough.
-        when(resolveInfo.loadLabel(any())).thenReturn(labelFromPackageName(packageName));
-        when(resolveInfo.loadIcon(any())).thenReturn(null);
 
         return resolveInfo;
     }

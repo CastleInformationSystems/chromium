@@ -215,12 +215,6 @@ SavedTabGroup& SavedTabGroup::SetPosition(size_t position) {
   return *this;
 }
 
-SavedTabGroup& SavedTabGroup::SetPinnedPositionForMigration(
-    std::optional<size_t> pinned_position) {
-  pinned_position_for_migration_ = pinned_position;
-  return *this;
-}
-
 SavedTabGroup& SavedTabGroup::SetPinned(bool pinned) {
   if (pinned && position_ != 0) {
     position_ = 0;
@@ -501,9 +495,8 @@ void SavedTabGroup::RemoveTabImpl(const base::Uuid& saved_tab_guid,
   CHECK_LT(index.value(), saved_tabs_.size());
   saved_tabs_.erase(saved_tabs_.begin() + index.value());
 
-  base::UmaHistogramBoolean(
-      "TabGroups.SavedTabGroups.TabRemovedFromGroupWasLastTab",
-      saved_tabs_.empty());
+  base::UmaHistogramBoolean("TabGroups.Sync.TabRemovedFromGroupWasLastTab",
+                            saved_tabs_.empty());
   CHECK(allow_empty_groups || !saved_tabs_.empty());
 }
 

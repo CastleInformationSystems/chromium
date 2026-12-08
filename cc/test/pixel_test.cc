@@ -8,6 +8,7 @@
 #include <utility>
 
 #include "base/command_line.h"
+#include "base/containers/span.h"
 #include "base/feature_list.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
@@ -36,6 +37,7 @@
 #include "gpu/config/gpu_finch_features.h"
 #include "skia/buildflags.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "ui/gl/gl_switches.h"
 
 #if BUILDFLAG(SKIA_USE_DAWN)
 #include "third_party/dawn/include/dawn/dawn_proc.h"
@@ -134,7 +136,8 @@ void PixelTest::RenderReadbackTargetAndAreaToResultBitmap(
   float device_scale_factor = 1.f;
   renderer_->DrawFrame(pass_list, device_scale_factor, device_viewport_size_,
                        display_color_spaces_,
-                       std::move(surface_damage_rect_list_));
+                       std::move(surface_damage_rect_list_),
+                       initial_tracked_element_rects_);
 
   if (use_copy_request) {
     // Call SwapBuffersSkipped(), so the renderer can have a chance to release
@@ -208,15 +211,8 @@ bool PixelTest::RunPixelTest(viz::AggregatedRenderPassList* pass_list,
       SkImageInfo::MakeN32Premul(result_bitmap_->width(),
                                  result_bitmap_->height()),
       ref_pixels->data(), result_bitmap_->width() * sizeof(SkColor));
-  bool result = comparator.Compare(*result_bitmap_, ref_pixels_bitmap);
-  if (!result) {
-    std::string res_bmp_data_url = GetPNGDataUrl(*result_bitmap_);
-    std::string ref_bmp_data_url = GetPNGDataUrl(ref_pixels_bitmap);
-    LOG(ERROR) << "Pixels do not match!";
-    LOG(ERROR) << "Actual: " << res_bmp_data_url;
-    LOG(ERROR) << "Expected: " << ref_bmp_data_url;
-  }
-  return result;
+
+  return MatchesBitmap(*result_bitmap_, ref_pixels_bitmap, comparator);
 }
 
 bool PixelTest::RunPixelTest(viz::AggregatedRenderPassList* pass_list,
@@ -225,15 +221,7 @@ bool PixelTest::RunPixelTest(viz::AggregatedRenderPassList* pass_list,
   RenderReadbackTargetAndAreaToResultBitmap(pass_list, pass_list->back().get(),
                                             nullptr);
 
-  bool result = comparator.Compare(*result_bitmap_, ref_bitmap);
-  if (!result) {
-    std::string res_bmp_data_url = GetPNGDataUrl(*result_bitmap_);
-    std::string ref_bmp_data_url = GetPNGDataUrl(ref_bitmap);
-    LOG(ERROR) << "Pixels do not match!";
-    LOG(ERROR) << "Actual: " << res_bmp_data_url;
-    LOG(ERROR) << "Expected: " << ref_bmp_data_url;
-  }
-  return result;
+  return MatchesBitmap(*result_bitmap_, ref_bitmap, comparator);
 }
 
 bool PixelTest::RunPixelTest(viz::AggregatedRenderPassList* pass_list,
@@ -251,9 +239,13 @@ void PixelTest::ReadbackResult(base::OnceClosure quit_run_loop,
   EXPECT_EQ(result->format(), viz::CopyOutputResult::Format::RGBA);
   EXPECT_EQ(result->destination(),
             viz::CopyOutputResult::Destination::kSystemMemory);
-  auto scoped_sk_bitmap = result->ScopedAccessSkBitmap();
+  auto scoped_sk_bitmap_and_metadata =
+      result->ScopedAccessSkBitmap().GetOutScopedBitmapAndMetadata();
+  ASSERT_TRUE(scoped_sk_bitmap_and_metadata.has_value());
   result_bitmap_ =
-      std::make_unique<SkBitmap>(scoped_sk_bitmap.GetOutScopedBitmap());
+      std::make_unique<SkBitmap>(scoped_sk_bitmap_and_metadata->bitmap);
+  result_tracked_element_rects_ =
+      std::move(scoped_sk_bitmap_and_metadata->tracked_element_rects);
   EXPECT_TRUE(result_bitmap_->readyToDraw());
   std::move(quit_run_loop).Run();
 }
@@ -314,16 +306,18 @@ void PixelTest::SetUpSkiaRenderer(gfx::SurfaceOrigin output_surface_origin) {
 }
 
 void PixelTest::TearDown() {
-  // Tear down the client side context provider, etc.
+  // Tear down the client side resource provider.
   child_resource_provider_->ShutdownAndReleaseAllResources();
   child_resource_provider_.reset();
-  child_context_provider_.reset();
 
   // Tear down the skia renderer.
   software_renderer_ = nullptr;
   renderer_.reset();
   resource_provider_.reset();
   output_surface_.reset();
+
+  // Tear down the client side context provider.
+  child_context_provider_.reset();
 }
 
 void PixelTest::SetUpSoftwareRenderer() {
@@ -353,7 +347,7 @@ void PixelTest::SetUpSoftwareRenderer() {
 void PixelTest::FinishSetup() {
   CHECK(renderer_);
   renderer_->Initialize();
-  renderer_->SetVisible(true);
+  renderer_->SetHasBackBuffers(true);
 
   child_context_provider_ =
       base::MakeRefCounted<viz::TestInProcessContextProvider>(

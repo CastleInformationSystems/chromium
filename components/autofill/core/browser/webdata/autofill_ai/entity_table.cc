@@ -4,36 +4,37 @@
 
 #include "components/autofill/core/browser/webdata/autofill_ai/entity_table.h"
 
+#include <stdint.h>
+
 #include <algorithm>
 #include <map>
 #include <optional>
-#include <ranges>
 #include <string>
+#include <string_view>
 #include <type_traits>
 #include <utility>
+#include <vector>
 
-#include "base/command_line.h"
+#include "base/check.h"
+#include "base/containers/span.h"
 #include "base/feature_list.h"
 #include "base/metrics/histogram_functions.h"
-#include "base/notreached.h"
 #include "base/strings/strcat.h"
-#include "base/strings/string_number_conversions.h"
 #include "base/strings/string_util.h"
-#include "base/strings/utf_string_conversions.h"
 #include "base/time/time.h"
-#include "base/uuid.h"
-#include "components/autofill/core/browser/autofill_field.h"
-#include "components/autofill/core/browser/autofill_format_string.h"
 #include "components/autofill/core/browser/data_model/addresses/autofill_structured_address_component.h"
 #include "components/autofill/core/browser/data_model/autofill_ai/entity_instance.h"
-#include "components/autofill/core/browser/field_type_utils.h"
+#include "components/autofill/core/browser/data_model/autofill_ai/entity_type.h"
 #include "components/autofill/core/browser/field_types.h"
-#include "components/autofill/core/browser/proto/server.pb.h"
-#include "components/autofill/core/browser/webdata/autofill_table_utils.h"
+#include "components/autofill/core/browser/webdata/autofill_table_util.h"
 #include "components/autofill/core/common/autofill_features.h"
+#include "components/autofill/core/common/dense_set.h"
 #include "components/os_crypt/async/common/encryptor.h"
 #include "components/webdata/common/web_database.h"
+#include "components/webdata/common/web_database_table.h"
 #include "sql/statement.h"
+#include "sql/statement_id.h"
+#include "sql/table_management_helpers.h"
 #include "sql/transaction.h"
 
 namespace autofill {
@@ -72,100 +73,12 @@ constexpr char kUseDate[] = "use_date";
 constexpr char kDateModified[] = "date_modified";
 }  // namespace entities_metadata
 
-// If "--autofill-wipe-entities" is present, drops the tables and creates
-// new ones.
-//
-// If "--autofill-add-test-entities" is present, adds two example entities.
-//
-// TODO(crbug.com/388590912): Remove when test data is no longer needed.
-void HandleTestSwitchesIfNeeded(sql::Database* db, EntityTable& table) {
-  const bool wipe = base::CommandLine::ForCurrentProcess()->HasSwitch(
-      "autofill-wipe-entities");
-  const bool add = base::CommandLine::ForCurrentProcess()->HasSwitch(
-      "autofill-add-test-entities");
-  if (!wipe && !add) {
-    return;
-  }
-
-  // Handle the switches only once.
-  static bool has_been_called = false;
-  if (has_been_called) {
-    return;
-  }
-  has_been_called = true;
-
-  if (wipe) {
-    DropTableIfExists(db, autofill::attributes::kTableName);
-    DropTableIfExists(db, autofill::entities::kTableName);
-    DropTableIfExists(db, autofill::entities_metadata::kTableName);
-    table.CreateTablesIfNecessary();
-  }
-
-  if (add) {
-    auto create_attribute = [](AttributeTypeName type_name,
-                               std::u16string value) -> AttributeInstance {
-      auto type = AttributeType(type_name);
-      auto instance = AttributeInstance(AttributeType(type));
-      instance.SetInfo(
-          instance.type().field_type(), value, /*app_locale=*/"",
-          /*format_string=*/
-          IsDateFieldType(type.field_type())
-              ? AutofillFormatString(u"YYYY-MM-DD", FormatString_Type_DATE)
-              : base::optional_ref<const AutofillFormatString>(),
-          VerificationStatus::kNoStatus);
-      return instance;
-    };
-
-    using enum AttributeTypeName;
-
-    table.AddOrUpdateEntityInstance(EntityInstance(
-        EntityType(EntityTypeName::kPassport),
-        {create_attribute(kPassportNumber, u"123"),
-         create_attribute(kPassportName, u"Pippi Långstrump"),
-         create_attribute(kPassportCountry, u"Sweden"),
-         create_attribute(kPassportExpirationDate, u"2035-03-31"),
-         create_attribute(kPassportIssueDate, u"1998-10-11")},
-        EntityInstance::EntityId(
-            base::Uuid::ParseLowercase("00000000-0000-4000-8000-123000000000")),
-        "My passport", /*date_modified=*/base::Time::Now(), /*use_count=*/0,
-        /*use_date=*/base::Time::FromTimeT(0),
-        EntityInstance::RecordType::kLocal,
-        EntityInstance::AreAttributesReadOnly(false),
-        /*frecency_override=*/""));
-
-    table.AddOrUpdateEntityInstance(EntityInstance(
-        EntityType(EntityTypeName::kDriversLicense),
-        {create_attribute(kDriversLicenseNumber, u"456"),
-         create_attribute(kDriversLicenseName, u"Jim Hacker"),
-         create_attribute(kDriversLicenseState, u"California"),
-         create_attribute(kDriversLicenseExpirationDate, u"2069-12-31"),
-         create_attribute(kDriversLicenseIssueDate, u"1969-12-24")},
-        EntityInstance::EntityId(
-            base::Uuid::ParseLowercase("00000000-0000-4000-8000-456000000000")),
-        "My license", /*date_modified=*/base::Time::Now(), /*use_count=*/0,
-        /*use_date=*/base::Time::FromTimeT(0),
-        EntityInstance::RecordType::kLocal,
-        EntityInstance::AreAttributesReadOnly(false),
-        /*frecency_override=*/""));
-
-    table.AddOrUpdateEntityInstance(EntityInstance(
-        EntityType(EntityTypeName::kVehicle),
-        {create_attribute(kVehicleMake, u"BMW"),
-         create_attribute(kVehicleModel, u"3 series"),
-         create_attribute(kVehicleYear, u"2024"),
-         create_attribute(kVehicleOwner, u"Humphrey Appleby"),
-         create_attribute(kVehiclePlateNumber, u"SUNNY1133"),
-         create_attribute(kVehiclePlateState, u"California"),
-         create_attribute(kVehicleVin, u"3D73Y4CL2AG194665")},
-        EntityInstance::EntityId(
-            base::Uuid::ParseLowercase("00000000-0000-4000-8000-789000000000")),
-        "My wroom wroom car", /*date_modified=*/base::Time::Now(),
-        /*use_count=*/0, /*use_date=*/base::Time::FromTimeT(0),
-        EntityInstance::RecordType::kLocal,
-        EntityInstance::AreAttributesReadOnly(false),
-        /*frecency_override=*/""));
-  }
-}
+namespace wallet_metadata {
+constexpr char kTableName[] = "autofill_ai_entities_metadata_wallet";
+constexpr char kEntityGuid[] = "entity_guid";
+constexpr char kManagementUrl[] = "management_url";
+constexpr char kLegalMessageToken[] = "legal_message_token";
+}  // namespace wallet_metadata
 
 std::optional<EntityInstance::RecordType> ToSafeRecordType(
     std::underlying_type_t<EntityInstance::RecordType> underlying_record_type) {
@@ -173,7 +86,7 @@ std::optional<EntityInstance::RecordType> ToSafeRecordType(
               static_cast<EntityInstance::RecordType>(underlying_record_type)) {
     case EntityInstance::RecordType::kLocal:
     case EntityInstance::RecordType::kServerWallet:
-    case EntityInstance::RecordType::kAccessibilityAnnotator:
+    case EntityInstance::RecordType::kPersonalContext:
       return record_type;
   }
   return std::nullopt;
@@ -221,17 +134,24 @@ bool EntityTable::CreateTablesIfNecessary() {
   };
   auto create_entities_metadata_table = [&] {
     return CreateTableIfNotExists(
-        db(), /*table_name=*/autofill::entities_metadata::kTableName,
+        db(), /*table_name=*/entities_metadata::kTableName,
         /*column_names_and_types=*/
-        {{autofill::entities_metadata::kEntityGuid,
-          "TEXT NOT NULL PRIMARY KEY"},
+        {{entities_metadata::kEntityGuid, "TEXT NOT NULL PRIMARY KEY"},
          // TODO(crbug.com/450685388): Make all columns not null.
-         {autofill::entities_metadata::kUseCount, "INTEGER DEFAULT 0"},
-         {autofill::entities_metadata::kUseDate, "INTEGER DEFAULT 0"},
-         {autofill::entities_metadata::kDateModified, "INTEGER NOT NULL"}});
+         {entities_metadata::kUseCount, "INTEGER DEFAULT 0"},
+         {entities_metadata::kUseDate, "INTEGER DEFAULT 0"},
+         {entities_metadata::kDateModified, "INTEGER NOT NULL"}});
+  };
+  auto create_wallet_metadata_table = [&] {
+    return CreateTableIfNotExists(
+        db(), /*table_name=*/wallet_metadata::kTableName,
+        /*column_names_and_types=*/
+        {{wallet_metadata::kEntityGuid, "TEXT NOT NULL PRIMARY KEY"},
+         {wallet_metadata::kManagementUrl, "TEXT NOT NULL"},
+         {wallet_metadata::kLegalMessageToken, "TEXT NOT NULL DEFAULT ''"}});
   };
   return create_attributes_table() && create_entities_table() &&
-         create_entities_metadata_table();
+         create_entities_metadata_table() && create_wallet_metadata_table();
 }
 
 // There are two types of migration:
@@ -239,7 +159,8 @@ bool EntityTable::CreateTablesIfNecessary() {
 // 2. When the entity schema changes (e.g., an attribute is added or deleted).
 //
 // Type 1 migration can usually be handled with the functions from
-// autofill_table_utils.h (e.g., AddColumn() or DropColumn()).
+// sql/table_management_helpers.h (e.g., sql::AddColumn() or sql::DropColumn())
+// or autofill_table_util.h.
 //
 // Type 2 migration may need to migrate the database's tuples. This can follow
 // the pattern
@@ -280,28 +201,62 @@ bool EntityTable::MigrateToVersion(int version,
     }
     case 140: {
       // In this version use count and use date information was added.
-      AddColumn(db(), "autofill_ai_entities", "use_count", "INTEGER DEFAULT 0");
-      AddColumn(db(), "autofill_ai_entities", "use_date", "INTEGER DEFAULT 0");
+      sql::AddColumn(*db(), "autofill_ai_entities", "use_count",
+                     /*type=*/"INTEGER DEFAULT 0");
+      sql::AddColumn(*db(), "autofill_ai_entities", "use_date",
+                     /*type=*/"INTEGER DEFAULT 0");
       break;
     }
     case 142: {
       // In this version the record type was added.
-      return AddColumn(db(), "autofill_ai_entities", "record_type",
-                       "INTEGER DEFAULT 0");
+      return sql::AddColumn(*db(), "autofill_ai_entities", "record_type",
+                            /*type=*/"INTEGER DEFAULT 0");
     }
     case 143: {
       // In this version `attributes_read_only` flag was added.
-      return AddColumn(db(), "autofill_ai_entities", "attributes_read_only",
-                       "INTEGER DEFAULT 0");
+      return sql::AddColumn(*db(), "autofill_ai_entities",
+                            "attributes_read_only",
+                            /*type=*/"INTEGER DEFAULT 0");
     }
     case 146: {
       // In this version `frecency_override` was added.
-      return AddColumn(db(), "autofill_ai_entities", "frecency_override",
-                       "TEXT NOT NULL DEFAULT ''");
+      return sql::AddColumn(*db(), "autofill_ai_entities", "frecency_override",
+                            /*type=*/"TEXT NOT NULL DEFAULT ''");
     }
     case 147: {
       *update_compatible_version = true;
       return MigrateToVersion147AddEntitiesMetadataTable();
+    }
+    case 151: {
+      // Since this version, the serialized FieldType may be UNKNOWN_TYPE.
+      // In older versions, ValidateInstance() ignored records with
+      // UNKNOWN_TYPE.
+      *update_compatible_version = true;
+      return true;
+    }
+    case 157: {
+      // In this version, orphaned entries in child tables
+      // (`autofill_ai_attributes` and `autofill_ai_entities_metadata`)
+      // left behind by previous non-cascading deletions are cleaned up.
+      // `*update_compatible_version` is not set because this data cleanup
+      // does not introduce any backwards-incompatible schema changes.
+      return MigrateToVersion157CleanupOrphanedEntityChildData();
+    }
+    case 159: {
+      // In this version, `autofill_ai_entities_metadata_wallet` table was added
+      // to store Wallet-specific metadata such as `management_url`.
+      return CreateTableIfNotExists(
+          db(), /*table_name=*/"autofill_ai_entities_metadata_wallet",
+          /*column_names_and_types=*/
+          {{"entity_guid", "TEXT NOT NULL PRIMARY KEY"},
+           {"management_url", "TEXT NOT NULL"}});
+    }
+    case 161: {
+      // In this version, `legal_message_token` was added to
+      // `autofill_ai_entities_metadata_wallet`.
+      return sql::AddColumn(*db(), "autofill_ai_entities_metadata_wallet",
+                            "legal_message_token",
+                            /*type=*/"TEXT NOT NULL DEFAULT ''");
     }
   }
   return true;
@@ -318,27 +273,46 @@ bool EntityTable::MigrateToVersion147AddEntitiesMetadataTable() {
               {entities_metadata::kUseDate, "INTEGER DEFAULT 0"},
               {entities_metadata::kDateModified, "INTEGER NOT NULL"}}) &&
          db()->Execute(base::StrCat(
-             {"INSERT INTO ", autofill::entities_metadata::kTableName,
-              " SELECT ", autofill::entities::kGuid, ", ",
-              entities_metadata::kUseCount, ", ", entities_metadata::kUseDate,
-              ", ", entities_metadata::kDateModified, " FROM ",
-              autofill::entities::kTableName})) &&
-         DropColumn(db(), entities::kTableName, entities_metadata::kUseCount) &&
-         DropColumn(db(), entities::kTableName, entities_metadata::kUseDate) &&
-         DropColumn(db(), entities::kTableName,
-                    entities_metadata::kDateModified) &&
+             {"INSERT INTO ", entities_metadata::kTableName, " SELECT ",
+              entities::kGuid, ", ", entities_metadata::kUseCount, ", ",
+              entities_metadata::kUseDate, ", ",
+              entities_metadata::kDateModified, " FROM ",
+              entities::kTableName})) &&
+         sql::DropColumn(*db(), entities::kTableName,
+                         entities_metadata::kUseCount) &&
+         sql::DropColumn(*db(), entities::kTableName,
+                         entities_metadata::kUseDate) &&
+         sql::DropColumn(*db(), entities::kTableName,
+                         entities_metadata::kDateModified) &&
+         transaction.Commit();
+}
+
+bool EntityTable::MigrateToVersion157CleanupOrphanedEntityChildData() {
+  sql::Transaction transaction(db());
+  return transaction.Begin() &&
+         sql::DeleteFromTable(
+             *db(), attributes::kTableName,
+             base::StrCat({attributes::kEntityGuid, " NOT IN (SELECT ",
+                           entities::kGuid, " FROM ", entities::kTableName,
+                           ")"})) &&
+         sql::DeleteFromTable(
+             *db(), entities_metadata::kTableName,
+             base::StrCat({entities_metadata::kEntityGuid, " NOT IN (SELECT ",
+                           entities::kGuid, " FROM ", entities::kTableName,
+                           ")"})) &&
          transaction.Commit();
 }
 
 bool EntityTable::AddAttribute(const EntityInstance& entity,
                                const AttributeInstance& attribute) {
+  sql::Statement s;
+  sql::CachedInsertBuilder(SQL_FROM_HERE, *db(), s, attributes::kTableName,
+                           {attributes::kEntityGuid, attributes::kAttributeType,
+                            attributes::kFieldType, attributes::kValueEncrypted,
+                            attributes::kVerificationStatus});
+
   for (FieldType type :
        attribute.type().storable_field_types(/*pass_key=*/{})) {
-    sql::Statement s;
-    InsertBuilder(db(), s, attributes::kTableName,
-                  {attributes::kEntityGuid, attributes::kAttributeType,
-                   attributes::kFieldType, attributes::kValueEncrypted,
-                   attributes::kVerificationStatus});
     s.BindString(0, *entity.guid());
     s.BindString(1, attribute.type().name_as_string());
     s.BindInt(2, type);
@@ -350,10 +324,11 @@ bool EntityTable::AddAttribute(const EntityInstance& entity,
       base::UmaHistogramBoolean("Autofill.Ai.EntityTable.EncryptStatus", false);
       return false;
     }
-    s.BindInt(4, static_cast<int>(attribute.GetVerificationStatus(type)));
+    s.BindInt(4, std::to_underlying(attribute.GetVerificationStatus(type)));
     if (!s.Run()) {
       return false;
     }
+    s.Reset(/*clear_bound_vars=*/true);
   }
   return true;
 }
@@ -361,8 +336,8 @@ bool EntityTable::AddAttribute(const EntityInstance& entity,
 bool EntityTable::AddEntityMetadata(
     const EntityInstance::EntityMetadata& metadata) {
   sql::Statement s;
-  InsertBuilder(
-      db(), s, entities_metadata::kTableName,
+  sql::CachedInsertBuilder(
+      SQL_FROM_HERE, *db(), s, entities_metadata::kTableName,
       {entities_metadata::kEntityGuid, entities_metadata::kUseCount,
        entities_metadata::kUseDate, entities_metadata::kDateModified});
   s.BindString(0, *metadata.guid);
@@ -372,9 +347,26 @@ bool EntityTable::AddEntityMetadata(
   return s.Run();
 }
 
+bool EntityTable::AddWalletMetadata(
+    const EntityInstance::EntityId& guid,
+    const EntityInstance::WalletRecordTypePayload& payload,
+    std::string_view legal_message_token) {
+  sql::Statement s;
+  sql::CachedInsertBuilder(
+      SQL_FROM_HERE, *db(), s, wallet_metadata::kTableName,
+      {wallet_metadata::kEntityGuid, wallet_metadata::kManagementUrl,
+       wallet_metadata::kLegalMessageToken});
+  s.BindString(0, *guid);
+  // Note that this will store an empty URL and create a non-fatal dump
+  // if the payload is corrupted for some reason.
+  s.BindString(1, payload.management_url.spec());
+  s.BindString(2, legal_message_token);
+  return s.Run();
+}
+
 bool EntityTable::RemoveEntityMetadata(const EntityInstance::EntityId& guid) {
-  return DeleteWhereColumnEq(db(), entities_metadata::kTableName,
-                             entities_metadata::kEntityGuid, *guid);
+  return sql::DeleteWhereColumnEq(*db(), entities_metadata::kTableName,
+                                  entities_metadata::kEntityGuid, *guid);
 }
 
 bool EntityTable::AddOrUpdateEntityMetadata(
@@ -384,11 +376,10 @@ bool EntityTable::AddOrUpdateEntityMetadata(
          AddEntityMetadata(metadata) && transaction.Commit();
 }
 
-bool EntityTable::AddEntityInstance(const EntityInstance& entity) {
-  // Unmasked server entities must never be persisted on disk.
-  CHECK(!entity.IsUnmaskedServerEntity());
-
-  HandleTestSwitchesIfNeeded(db(), *this);
+bool EntityTable::AddEntityInstance(const EntityInstance& entity,
+                                    std::string_view legal_message_token) {
+  // Unmasked entities must never be persisted on disk.
+  CHECK(!entity.IsUnmaskedEntity());
 
   sql::Transaction transaction(db());
   if (!transaction.Begin()) {
@@ -405,10 +396,11 @@ bool EntityTable::AddEntityInstance(const EntityInstance& entity) {
 
   // Add the entity.
   sql::Statement s;
-  InsertBuilder(db(), s, entities::kTableName,
-                {entities::kGuid, entities::kEntityType, entities::kNickname,
-                 entities::kRecordType, entities::kAttributesReadOnly,
-                 entities::kFrecencyOverride});
+  sql::CachedInsertBuilder(
+      SQL_FROM_HERE, *db(), s, entities::kTableName,
+      {entities::kGuid, entities::kEntityType, entities::kNickname,
+       entities::kRecordType, entities::kAttributesReadOnly,
+       entities::kFrecencyOverride});
   s.BindString(0, *entity.guid());
   s.BindString(1, entity.type().name_as_string());
   s.BindString(2, entity.nickname());
@@ -423,44 +415,76 @@ bool EntityTable::AddEntityInstance(const EntityInstance& entity) {
   if (!AddEntityMetadata(entity.metadata())) {
     return false;
   }
+  if (const auto* wallet_payload =
+          std::get_if<EntityInstance::WalletRecordTypePayload>(
+              &entity.record_type_data())) {
+    if (!AddWalletMetadata(entity.guid(), *wallet_payload,
+                           legal_message_token)) {
+      return false;
+    }
+  }
   return transaction.Commit();
 }
 
-bool EntityTable::AddOrUpdateEntityInstance(const EntityInstance& entity) {
-  HandleTestSwitchesIfNeeded(db(), *this);
-
+bool EntityTable::AddOrUpdateEntityInstance(
+    const EntityInstance& entity,
+    std::optional<std::string_view> legal_message_token) {
   sql::Transaction transaction(db());
-  return transaction.Begin() && RemoveEntityInstance(entity.guid()) &&
-         AddEntityInstance(entity) && transaction.Commit();
+  if (!transaction.Begin()) {
+    return false;
+  }
+  std::string existing_token;
+  if (!legal_message_token.has_value() &&
+      entity.record_type() == EntityInstance::RecordType::kServerWallet &&
+      base::FeatureList::IsEnabled(
+          features::kAutofillEnableWalletDisclosureNoticePublicPass)) {
+    existing_token = GetLegalMessageToken(entity.guid()).value_or("");
+  }
+  return RemoveEntityInstance(entity.guid()) &&
+         AddEntityInstance(entity,
+                           legal_message_token.value_or(existing_token)) &&
+         transaction.Commit();
 }
 
 bool EntityTable::DeleteEntityInstances(
     EntityInstance::RecordType record_type) {
+  sql::Statement s;
+  sql::SelectBuilder(*db(), s, entities::kTableName, {entities::kGuid},
+                     /*modifiers=*/"WHERE record_type = ?");
+  s.BindInt(0, std::to_underlying(record_type));
+  std::vector<EntityInstance::EntityId> guids;
+  while (s.Step()) {
+    guids.emplace_back(s.ColumnString(0));
+  }
+  if (!s.Succeeded()) {
+    return false;
+  }
+
   sql::Transaction transaction(db());
   return transaction.Begin() &&
-         DeleteWhereColumnEq(db(), entities::kTableName, entities::kRecordType,
-                             static_cast<int>(record_type)) &&
+         std::ranges::all_of(guids,
+                             [this](const EntityInstance::EntityId& guid) {
+                               return RemoveEntityInstance(guid);
+                             }) &&
          transaction.Commit();
 }
 
 bool EntityTable::RemoveEntityInstance(const EntityInstance::EntityId& guid) {
-  HandleTestSwitchesIfNeeded(db(), *this);
-
   sql::Transaction transaction(db());
   return transaction.Begin() &&
-         DeleteWhereColumnEq(db(), attributes::kTableName,
-                             attributes::kEntityGuid, *guid) &&
-         DeleteWhereColumnEq(db(), entities::kTableName, entities::kGuid,
-                             *guid) &&
-         DeleteWhereColumnEq(db(), autofill::entities_metadata::kTableName,
-                             autofill::entities_metadata::kEntityGuid, *guid) &&
+         sql::DeleteWhereColumnEq(*db(), attributes::kTableName,
+                                  attributes::kEntityGuid, *guid) &&
+         sql::DeleteWhereColumnEq(*db(), entities::kTableName, entities::kGuid,
+                                  *guid) &&
+         sql::DeleteWhereColumnEq(*db(), entities_metadata::kTableName,
+                                  entities_metadata::kEntityGuid, *guid) &&
+         sql::DeleteWhereColumnEq(*db(), wallet_metadata::kTableName,
+                                  wallet_metadata::kEntityGuid, *guid) &&
          transaction.Commit();
 }
 
 bool EntityTable::RemoveEntityInstancesModifiedBetween(base::Time delete_begin,
                                                        base::Time delete_end) {
-  HandleTestSwitchesIfNeeded(db(), *this);
-
   if (delete_begin.is_null()) {
     delete_begin = base::Time::Min();
   }
@@ -469,9 +493,9 @@ bool EntityTable::RemoveEntityInstancesModifiedBetween(base::Time delete_begin,
   }
 
   sql::Statement s;
-  SelectBuilder(db(), s, entities_metadata::kTableName,
-                {entities_metadata::kEntityGuid},
-                "WHERE date_modified >= ? AND date_modified < ?");
+  sql::SelectBuilder(
+      *db(), s, entities_metadata::kTableName, {entities_metadata::kEntityGuid},
+      /*modifiers=*/"WHERE date_modified >= ? AND date_modified < ?");
   s.BindInt64(0, delete_begin.ToTimeT());
   s.BindInt64(1, delete_end.ToTimeT());
   std::vector<EntityInstance::EntityId> guids;
@@ -502,10 +526,11 @@ bool EntityTable::EntityInstanceExists(
 std::optional<EntityInstance::EntityMetadata> EntityTable::GetEntityMetadata(
     const EntityInstance::EntityId& guid) const {
   sql::Statement s;
-  SelectBuilder(db(), s, entities_metadata::kTableName,
-                {entities_metadata::kEntityGuid, entities_metadata::kUseCount,
-                 entities_metadata::kUseDate, entities_metadata::kDateModified},
-                "WHERE entity_guid = ?");
+  sql::CachedSelectBuilder(
+      SQL_FROM_HERE, *db(), s, entities_metadata::kTableName,
+      {entities_metadata::kEntityGuid, entities_metadata::kUseCount,
+       entities_metadata::kUseDate, entities_metadata::kDateModified},
+      /*modifiers=*/"WHERE entity_guid = ?");
   s.BindString(0, *guid);
 
   if (!s.Step()) {
@@ -530,13 +555,66 @@ std::optional<EntityInstance::EntityMetadata> EntityTable::GetEntityMetadata(
 std::optional<EntityType> EntityTable::GetEntityType(
     const EntityInstance::EntityId& guid) const {
   sql::Statement s;
-  SelectBuilder(db(), s, entities::kTableName, {entities::kEntityType},
-                "WHERE guid = ?");
+  sql::CachedSelectBuilder(SQL_FROM_HERE, *db(), s, entities::kTableName,
+                           {entities::kEntityType},
+                           /*modifiers=*/"WHERE guid = ?");
   s.BindString(0, *guid);
   if (!s.Step()) {
     return std::nullopt;
   }
   return StringToEntityType(s.ColumnString(0));
+}
+
+std::optional<std::string> EntityTable::GetLegalMessageToken(
+    const EntityInstance::EntityId& guid) const {
+  sql::Statement s;
+  sql::CachedSelectBuilder(SQL_FROM_HERE, *db(), s, wallet_metadata::kTableName,
+                           {wallet_metadata::kLegalMessageToken},
+                           /*modifiers=*/"WHERE entity_guid = ?");
+  s.BindString(0, *guid);
+  if (!s.Step() || !s.Succeeded()) {
+    return std::nullopt;
+  }
+  std::string token = s.ColumnString(0);
+  if (token.empty()) {
+    return std::nullopt;
+  }
+  return token;
+}
+
+std::vector<EntityInstance::EntityId>
+EntityTable::GetEntityGuidsWithLegalMessageToken() const {
+  sql::Statement s;
+  sql::CachedSelectBuilder(SQL_FROM_HERE, *db(), s, wallet_metadata::kTableName,
+                           {wallet_metadata::kEntityGuid},
+                           /*modifiers=*/"WHERE legal_message_token != ''");
+  std::vector<EntityInstance::EntityId> guids;
+  while (s.Step()) {
+    guids.emplace_back(s.ColumnString(0));
+  }
+  if (!s.Succeeded()) {
+    return {};
+  }
+  return guids;
+}
+
+bool EntityTable::ClearLegalMessageTokens(
+    base::span<const EntityInstance::EntityId> guids) {
+  if (guids.empty()) {
+    return true;
+  }
+  std::string placeholders = base::JoinString(
+      std::vector<std::string_view>(guids.size(), sql::kPlaceholder), ", ");
+  sql::Statement s;
+  sql::UpdateBuilder(
+      *db(), s, wallet_metadata::kTableName,
+      {wallet_metadata::kLegalMessageToken},
+      /*where_clause=*/base::StrCat({"entity_guid IN (", placeholders, ")"}));
+  s.BindString(0, "");
+  for (size_t i = 0; i < guids.size(); ++i) {
+    s.BindString(i + 1, *guids[i]);
+  }
+  return s.Run();
 }
 
 std::map<EntityInstance::EntityId, EntityInstance::EntityMetadata>
@@ -558,11 +636,10 @@ EntityTable::LoadMetadata() const {
   std::map<EntityInstance::EntityId, EntityInstance::EntityMetadata>
       metadata_records;
   sql::Statement s;
-  SelectBuilder(db(), s, autofill::entities_metadata::kTableName,
-                {autofill::entities_metadata::kEntityGuid,
-                 autofill::entities_metadata::kUseCount,
-                 autofill::entities_metadata::kUseDate,
-                 autofill::entities_metadata::kDateModified});
+  sql::CachedSelectBuilder(
+      SQL_FROM_HERE, *db(), s, entities_metadata::kTableName,
+      {entities_metadata::kEntityGuid, entities_metadata::kUseCount,
+       entities_metadata::kUseDate, entities_metadata::kDateModified});
 
   while (s.Step()) {
     EntityInstance::EntityId entity_guid(s.ColumnString(0));
@@ -581,6 +658,28 @@ EntityTable::LoadMetadata() const {
   return metadata_records;
 }
 
+std::map<EntityInstance::EntityId, EntityInstance::WalletRecordTypePayload>
+EntityTable::LoadWalletMetadata() const {
+  std::map<EntityInstance::EntityId, EntityInstance::WalletRecordTypePayload>
+      wallet_metadata_records;
+  sql::Statement s;
+  sql::CachedSelectBuilder(
+      SQL_FROM_HERE, *db(), s, wallet_metadata::kTableName,
+      {wallet_metadata::kEntityGuid, wallet_metadata::kManagementUrl});
+
+  while (s.Step()) {
+    EntityInstance::EntityId entity_guid(s.ColumnString(0));
+    wallet_metadata_records.emplace(
+        std::move(entity_guid),
+        EntityInstance::WalletRecordTypePayload{
+            .management_url = GURL(s.ColumnStringView(1))});
+  }
+  if (!s.Succeeded()) {
+    return {};
+  }
+  return wallet_metadata_records;
+}
+
 std::map<EntityInstance::EntityId,
          std::map<std::string, std::vector<EntityTable::AttributeRecord>>>
 EntityTable::LoadAttributes() const {
@@ -588,10 +687,10 @@ EntityTable::LoadAttributes() const {
            std::map<std::string, std::vector<AttributeRecord>>>
       attribute_records;
   sql::Statement s;
-  SelectBuilder(db(), s, attributes::kTableName,
-                {attributes::kEntityGuid, attributes::kAttributeType,
-                 attributes::kFieldType, attributes::kValueEncrypted,
-                 attributes::kVerificationStatus});
+  sql::CachedSelectBuilder(SQL_FROM_HERE, *db(), s, attributes::kTableName,
+                           {attributes::kEntityGuid, attributes::kAttributeType,
+                            attributes::kFieldType, attributes::kValueEncrypted,
+                            attributes::kVerificationStatus});
 
   // LINT.IfChange(DecryptionStatus)
   enum class DecryptionStatus {
@@ -641,8 +740,6 @@ EntityTable::LoadAttributes() const {
 
 std::vector<EntityInstance> EntityTable::GetEntityInstances(
     std::optional<EntityInstance::RecordType> record_type) const {
-  HandleTestSwitchesIfNeeded(db(), const_cast<EntityTable&>(*this));
-
   // Collects all attributes, keyed by the owning entity's GUID and the
   // `AttributeTypeName` of the attribute.
   std::map<EntityInstance::EntityId,
@@ -653,22 +750,34 @@ std::vector<EntityInstance> EntityTable::GetEntityInstances(
   std::map<EntityInstance::EntityId, EntityInstance::EntityMetadata>
       metadata_records = LoadMetadata();
 
-  const std::string where =
-      record_type.has_value()
-          ? base::StrCat(
-                {"WHERE ", entities::kRecordType, "= ",
-                 base::NumberToString(std::to_underlying(*record_type))})
-          : "";
+  // Collects all Wallet-specific metadata, keyed by the owning entity's GUID.
+  std::map<EntityInstance::EntityId, EntityInstance::WalletRecordTypePayload>
+      wallet_metadata_records = LoadWalletMetadata();
+
+  // These statement builders must be kept separate in order to take advantage
+  // of the SQL statement cache.
+  sql::Statement s;
+  if (record_type.has_value()) {
+    const std::string where = base::StrCat(
+        {"WHERE ", entities::kRecordType, "= ", sql::kPlaceholder});
+    sql::CachedSelectBuilder(
+        SQL_FROM_HERE, *db(), s, entities::kTableName,
+        {entities::kGuid, entities::kEntityType, entities::kNickname,
+         entities::kRecordType, entities::kAttributesReadOnly,
+         entities::kFrecencyOverride},
+        where);
+    s.BindInt(0, std::to_underlying(*record_type));
+  } else {
+    sql::CachedSelectBuilder(
+        SQL_FROM_HERE, *db(), s, entities::kTableName,
+        {entities::kGuid, entities::kEntityType, entities::kNickname,
+         entities::kRecordType, entities::kAttributesReadOnly,
+         entities::kFrecencyOverride});
+  }
+
   // Collects all entities and populates them with the attributes from the
   // previous query.
   std::vector<EntityInstance> entities;
-  sql::Statement s;
-  SelectBuilder(db(), s, entities::kTableName,
-                {entities::kGuid, entities::kEntityType, entities::kNickname,
-                 entities::kRecordType, entities::kAttributesReadOnly,
-                 entities::kFrecencyOverride},
-                where);
-
   while (s.Step()) {
     EntityInstance::EntityId guid(s.ColumnString(0));
     std::string type_name = s.ColumnString(1);
@@ -684,12 +793,18 @@ std::vector<EntityInstance> EntityTable::GetEntityInstances(
     if (!attributes || !metadata) {
       continue;
     }
+    auto wallet_metadata = wallet_metadata_records.extract(guid);
+    // Note that `ValidateInstance` drops the Wallet data if the entity type
+    // does not match. This can only occur if the data in the DB is corrupted.
+    std::optional<EntityInstance::WalletRecordTypePayload> wallet_payload =
+        wallet_metadata ? std::optional(std::move(wallet_metadata.mapped()))
+                        : std::nullopt;
     if (std::optional<EntityInstance> e = ValidateInstance(
             type_name, std::move(guid), std::move(nickname),
             metadata.mapped().date_modified, metadata.mapped().use_count,
             metadata.mapped().use_date, underlying_record_type,
-            std::move(attributes.mapped()), are_attributes_read_only,
-            std::move(frecency_override))) {
+            std::move(wallet_payload), std::move(attributes.mapped()),
+            are_attributes_read_only, std::move(frecency_override))) {
       entities.push_back(*std::move(e));
     }
   }
@@ -707,14 +822,16 @@ std::optional<EntityInstance> EntityTable::ValidateInstance(
     int64_t use_count,
     base::Time use_date,
     std::underlying_type_t<EntityInstance::RecordType> underlying_record_type,
+    std::optional<EntityInstance::WalletRecordTypePayload> wallet_payload,
     std::map<std::string, std::vector<AttributeRecord>> attribute_records,
     EntityInstance::AreAttributesReadOnly are_attributes_read_only,
     std::string frecency_override) const {
-  // An attribute's field type must never be UNKNOWN_TYPE - otherwise we will
+  // An attribute's field type must never be NO_SERVER_DATA - otherwise we will
   // discard its value here.
   static_assert(
-      !FieldTypeSet(DenseSet<AttributeType>::all(), &AttributeType::field_type)
-           .contains(UNKNOWN_TYPE));
+      !FieldTypeSet(DenseSet<AttributeType>::all(), [](AttributeType at) {
+         return at.field_type().value_or(UNKNOWN_TYPE);
+       }).contains(NO_SERVER_DATA));
 
   std::optional<EntityType> entity_type = StringToEntityType(type_name);
   std::optional<EntityInstance::RecordType> record_type =
@@ -731,22 +848,27 @@ std::optional<EntityInstance> EntityTable::ValidateInstance(
       AttributeInstance& attribute = attributes.emplace_back(*attribute_type);
       for (const auto& [underlying_field_type, value,
                         underlying_verification_status] : records) {
-        FieldType field_type =
-            ToSafeFieldType(underlying_field_type, UNKNOWN_TYPE);
+        std::optional<FieldType> field_type =
+            ToSafeFieldType(underlying_field_type);
         std::optional<VerificationStatus> verification_status =
             ToSafeVerificationStatus(underlying_verification_status);
-        if (field_type != UNKNOWN_TYPE && verification_status) {
+        if (field_type && verification_status) {
           attribute.SetRawInfo(field_type, value, *verification_status);
         }
       }
     }
   }
 
-  const bool mask_obfuscated_attributes =
-      IsMaskedStorageSupported(*entity_type, *record_type);
+  const bool is_wallet_private_pass =
+      GetWalletPassType(*entity_type, *record_type) ==
+      EntityInstance::WalletPassType::kPrivate;
+  if (is_wallet_private_pass &&
+      !base::FeatureList::IsEnabled(features::kAutofillAiWalletPrivatePasses)) {
+    return std::nullopt;
+  }
   for (AttributeInstance& attribute : attributes) {
     attribute.FinalizeInfo();
-    if (mask_obfuscated_attributes && attribute.type().is_obfuscated()) {
+    if (is_wallet_private_pass && attribute.type().is_obfuscated()) {
       attribute.mark_as_masked({});
     }
   }
@@ -761,9 +883,26 @@ std::optional<EntityInstance> EntityTable::ValidateInstance(
     return std::nullopt;
   }
 
+  // Construct a `RecordTypeData` object which matches the given entity type.
+  // If inconsistent `RecordTypeData` has been read from disk, it is ignored
+  // (e.g. if a `wallet_payload` is provided for a non-Wallet entity).
+  auto record_type_data = [&] -> EntityInstance::RecordTypeData {
+    switch (*record_type) {
+      case EntityInstance::RecordType::kLocal:
+        return EntityInstance::LocalRecordTypePayload{};
+      case EntityInstance::RecordType::kServerWallet:
+        return std::move(wallet_payload)
+            .value_or(EntityInstance::WalletRecordTypePayload{.management_url =
+                                                                  GURL()});
+      case EntityInstance::RecordType::kPersonalContext:
+        // pContext entities are not stored in `EntityTable`.
+        NOTREACHED();
+    }
+    NOTREACHED();
+  }();
   return EntityInstance(*entity_type, std::move(attributes), std::move(guid),
                         std::move(nickname), date_modified, use_count, use_date,
-                        *record_type, are_attributes_read_only,
+                        std::move(record_type_data), are_attributes_read_only,
                         frecency_override);
 }
 

@@ -21,17 +21,13 @@
 #include "testing/gtest/include/gtest/gtest.h"
 #include "third_party/blink/public/common/input/synthetic_web_input_event_builders.h"
 #include "third_party/blink/public/common/input/web_input_event.h"
-#include "third_party/blink/public/mojom/fenced_frame/fenced_frame.mojom.h"
+#include "third_party/blink/public/mojom/hid/hid.mojom-forward.h"
 #include "third_party/blink/public/mojom/usb/web_usb_service.mojom-forward.h"
 #include "ui/base/page_transition_types.h"
 
 #if defined(USE_AURA)
 #include "ui/aura/test/aura_test_helper.h"
 #endif
-
-#if !BUILDFLAG(IS_ANDROID)
-#include "third_party/blink/public/mojom/hid/hid.mojom-forward.h"
-#endif  // !BUILDFLAG(IS_ANDROID)
 
 namespace aura {
 namespace test {
@@ -138,6 +134,11 @@ class RenderFrameHostTester {
   // Simulates the frame receiving a user activation.
   virtual void SimulateUserActivation() = 0;
 
+  // Simulates a change of the focused element and its editability state.
+  virtual void SimulateFocusedElementChanged(
+      bool is_editable_element,
+      bool is_richly_editable_element) = 0;
+
   // Gets all the console messages requested via
   // RenderFrameHost::AddMessageToConsole in this frame.
   virtual const std::vector<std::string>& GetConsoleMessages() = 0;
@@ -154,11 +155,9 @@ class RenderFrameHostTester {
   // Creates and appends a fenced frame.
   virtual RenderFrameHost* AppendFencedFrame() = 0;
 
-#if !BUILDFLAG(IS_ANDROID)
   // Creates the HidService and binds `receiver`.
   virtual void CreateHidServiceForTesting(
       mojo::PendingReceiver<blink::mojom::HidService> receiever) = 0;
-#endif  // !BUILDFLAG(IS_ANDROID)
 
   // Creates the WebUsbService and binds `receiver`.
   virtual void CreateWebUsbServiceForTesting(
@@ -310,14 +309,24 @@ class RenderViewHostTestHarness : public ::testing::Test {
   // Derived classes should override this method to use a custom BrowserContext.
   // It is invoked by SetUp after threads were started.
   // RenderViewHostTestHarness will take ownership of the returned
-  // BrowserContext.
+  // BrowserContext. Derived classes whose BrowserContext is not managed by this
+  // class can initialize it here, return nullptr, and override
+  // GetBrowserContext() and DestroyBrowserContext().
   virtual std::unique_ptr<BrowserContext> CreateBrowserContext();
 
   // Derived classes can override this method to have the test harness use a
-  // different BrowserContext than the one owned by this class. This is most
+  // different BrowserContext than the one managed by this class. This is most
   // useful for off-the-record contexts, which are usually owned by the original
-  // context.
+  // context, or for contexts not managed by this class.
   virtual BrowserContext* GetBrowserContext();
+
+  // Releases the BrowserContext used by the harness. Called by TearDown() after
+  // the WebContents and RenderProcessHosts are gone and before the task
+  // environment is destroyed. By default, posts the deletion of the
+  // BrowserContext returned by CreateBrowserContext(). Derived classes whose
+  // BrowserContext is not managed by this class can override this to tear down
+  // their BrowserContext at the same point in TearDown().
+  virtual void DestroyBrowserContext();
 
   BrowserTaskEnvironment* task_environment() { return task_environment_.get(); }
 

@@ -6,7 +6,6 @@
 
 #include <memory>
 
-#include "ash/constants/ash_features.h"
 #include "ash/quick_pair/common/pair_failure.h"
 #include "ash/quick_pair/common/protocol.h"
 #include "ash/quick_pair/fast_pair_handshake/fake_fast_pair_data_encryptor.h"
@@ -67,8 +66,8 @@ class FakeFastPairGattServiceClientImplFactory
     return fake_fast_pair_gatt_service_client;
   }
 
-  raw_ptr<FakeFastPairGattServiceClient, DanglingUntriaged>
-      fake_fast_pair_gatt_service_client_ = nullptr;
+  raw_ptr<FakeFastPairGattServiceClient> fake_fast_pair_gatt_service_client_ =
+      nullptr;
 };
 
 class FastPairFakeDataEncryptorImplFactory
@@ -95,8 +94,7 @@ class FastPairFakeDataEncryptorImplFactory
   void SetFailedRetrieval() { successful_retrieval_ = false; }
 
  private:
-  raw_ptr<FakeFastPairDataEncryptor, DanglingUntriaged> data_encryptor_ =
-      nullptr;
+  raw_ptr<FakeFastPairDataEncryptor> data_encryptor_ = nullptr;
   bool successful_retrieval_ = true;
 };
 
@@ -121,8 +119,8 @@ const char kHandshakeFailureReason[] =
 namespace ash {
 namespace quick_pair {
 
-const std::string kMetadataId = "test_id";
-const std::string kAddress = "test_address";
+constexpr char kMetadataId[] = "test_id";
+constexpr char kAddress[] = "test_address";
 
 class FastPairHandshakeImplTest : public testing::Test {
  public:
@@ -172,8 +170,11 @@ class FastPairHandshakeImplTest : public testing::Test {
   base::HistogramTester histogram_tester_;
   scoped_refptr<Device> device_;
   FakeFastPairGattServiceClientImplFactory gatt_service_client_factory_;
-  FastPairFakeDataEncryptorImplFactory data_encryptor_factory_;
   std::unique_ptr<FastPairHandshake> handshake_;
+  // Must be destroyed before `handshake_`: `data_encryptor_factory_` has a raw
+  // pointer to the last-created `DataEncryptor`, which is owned by
+  // `handshake_`.
+  FastPairFakeDataEncryptorImplFactory data_encryptor_factory_;
   std::optional<PairFailure> failure_ = std::nullopt;
 };
 
@@ -300,10 +301,7 @@ TEST_F(FastPairHandshakeImplTest, Success) {
 
 TEST_F(FastPairHandshakeImplTest, SuccessWithExtendedResponse) {
   base::test::ScopedFeatureList feature_list;
-  feature_list.InitWithFeatures(
-      /*enabled_features=*/{features::kFastPairKeyboards,
-                            floss::features::kFlossEnabled},
-      /*disabled_features=*/{});
+  feature_list.InitAndEnableFeature(floss::features::kFlossEnabled);
   histogram_tester().ExpectTotalCount(kHandshakeResult, 0);
   histogram_tester().ExpectTotalCount(kHandshakeFailureReason, 0);
   histogram_tester().ExpectTotalCount(kKeyBasedCharacteristicDecryptTime, 0);

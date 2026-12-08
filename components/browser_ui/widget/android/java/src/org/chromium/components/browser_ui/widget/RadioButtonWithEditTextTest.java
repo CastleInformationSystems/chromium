@@ -37,7 +37,6 @@ import org.chromium.base.test.util.Batch;
 import org.chromium.base.test.util.Criteria;
 import org.chromium.base.test.util.CriteriaHelper;
 import org.chromium.base.test.util.DisabledTest;
-import org.chromium.components.browser_ui.widget.test.R;
 import org.chromium.ui.KeyboardVisibilityDelegate;
 import org.chromium.ui.test.util.BlankUiTestActivity;
 
@@ -357,7 +356,7 @@ public class RadioButtonWithEditTextTest {
                 () -> {
                     Criteria.checkThat(
                             "Keyboard visibility does not consist with test setting.",
-                            KeyboardVisibilityDelegate.getInstance().isKeyboardShowing(mEditText),
+                            KeyboardVisibilityDelegate.getInstance().isKeyboardObscuring(mEditText),
                             Matchers.is(isVisible));
                 });
     }

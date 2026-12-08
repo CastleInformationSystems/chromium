@@ -7,14 +7,12 @@
 #include "base/functional/bind.h"
 #include "chrome/browser/glic/common/future_browser_features.h"
 #include "chrome/browser/glic/host/context/glic_sharing_utils.h"
-#include "chrome/browser/glic/widget/glic_window_controller_impl.h"
-#include "chrome/browser/ui/browser_finder.h"
-#include "chrome/browser/ui/browser_window.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
 #include "chrome/browser/ui/browser_window/public/desktop_browser_window_capabilities.h"
 #include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
 #include "chrome/browser/ui/views/interaction/browser_elements_views.h"
+#include "ui/base/base_window.h"
 #include "ui/views/widget/widget.h"
 
 #if BUILDFLAG(IS_MAC)
@@ -46,30 +44,21 @@ void GlicFocusedBrowserManagerImpl::SetTestingModeForTesting(
 }
 
 GlicFocusedBrowserManagerImpl::GlicFocusedBrowserManagerImpl(
-    GlicInstance::UIDelegate* window_controller,
+    GlicInstance* glic_instance,
     Profile* profile)
-    : window_controller_(*window_controller), profile_(profile) {
-  if (!GlicEnabling::IsMultiInstanceEnabled()) {
-    GlicWindowControllerImpl* window_controller_impl =
-        static_cast<GlicWindowControllerImpl*>(window_controller);
-    window_activation_subscription_ =
-        window_controller_impl->AddWindowActivationChangedCallback(
-            base::BindRepeating(
-                &GlicFocusedBrowserManagerImpl::OnGlicWindowActivationChanged,
-                base::Unretained(this)));
-  }
-}
+    : glic_instance_(*glic_instance), profile_(profile) {}
 
 GlicFocusedBrowserManagerImpl::~GlicFocusedBrowserManagerImpl() {
   browser_subscriptions_.clear();
   widget_observation_.Reset();
-  window_controller_->RemoveStateObserver(this);
 }
 
 void GlicFocusedBrowserManagerImpl::Initialize() {
   browser_collection_observation_.Observe(
       GlobalBrowserCollection::GetInstance());
-  window_controller_->AddStateObserver(this);
+  panel_state_subscription_ = glic_instance_->GetPanelState().AddObserver(
+      base::BindRepeating(&GlicFocusedBrowserManagerImpl::PanelStateChanged,
+                          base::Unretained(this)));
   GlobalBrowserCollection::GetInstance()->ForEach(
       [this](BrowserWindowInterface* browser) {
         OnBrowserCreated(browser);
@@ -186,8 +175,7 @@ void GlicFocusedBrowserManagerImpl::OnWidgetDestroyed(views::Widget* widget) {
 }
 
 void GlicFocusedBrowserManagerImpl::PanelStateChanged(
-    const mojom::PanelState&,
-    const GlicWindowController::PanelStateContext& context) {
+    const mojom::PanelState& panel_state) {
   MaybeUpdateFocusedBrowser();
 }
 
@@ -268,9 +256,8 @@ BrowserWindowInterface* GlicFocusedBrowserManagerImpl::ComputeActiveBrowser() {
     VLOG(1) << "ActiveBrowserCalc: No active browser";
     return nullptr;
   }
-  if (!(window_controller_->IsActive() &&
-        window_controller_->GetPanelState().kind ==
-            mojom::PanelStateKind::kDetached) &&
+  if (!(glic_instance_->IsActive() && glic_instance_->GetPanelState()->kind ==
+                                          mojom::PanelStateKind::kDetached) &&
       !bwi->IsActive()) {
     VLOG(1) << "ActiveBrowserCalc: !IsActive()";
     return nullptr;

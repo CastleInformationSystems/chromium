@@ -14,6 +14,8 @@ namespace storage {
 //
 // The numeric values are not guaranteed to be stable across Chrome versions.
 // Do not save them to persistent logs, preferences, etc.
+// TODO(crbug.com/522247731): Add linter here to ensure that when this is
+// modified the rust enum is modified as well.
 enum FileSystemType {
   // Indicates uninitialized or invalid filesystem type.
   kFileSystemTypeUnknown = -1,
@@ -97,13 +99,6 @@ enum FileSystemType {
   // the handlers of kFileSystemTypeExternal.
   kFileSystemTypeLocalForPlatformApp = 108,
 
-  // Indicates an isolated filesystem which is supposed to contain one
-  // temporary which is supposed to go away when the last reference of
-  // its snapshot is dropped.
-  // This type is useful for creating a blob reference for a temporary
-  // file which must go away when the blob's last reference is dropped.
-  kFileSystemTypeForTransientFile = 109,
-
   // A filesystem that is mounted via the FileSystemProvider API.
   kFileSystemTypeProvided = 110,
 
@@ -126,7 +121,13 @@ enum FileSystemType {
   // Indicates a FUSE filesystem which provides access to virtual files.
   kFileSystemTypeFuseBox = 116,
 
-  kFileSystemTypeLast = kFileSystemTypeFuseBox,
+  // A filesystem whose file contents live only in browser process memory and
+  // are never written to disk. Files of this type are registered with
+  // IsolatedContext and are therefore only reachable through
+  // kFileSystemTypeIsolated URLs.
+  kFileSystemTypeInMemory = 117,
+
+  kFileSystemTypeLast = kFileSystemTypeInMemory,
 
   // --------------------------------------------------------------------
   // Marks the end of internal type enum. (This is not the actual fs type)

@@ -17,12 +17,12 @@
 #include "base/metrics/histogram_macros.h"
 #include "base/synchronization/lock.h"
 #include "base/win/windows_version.h"
+#include "third_party/microsoft_dxheaders/src/include/experimental-composition/experimental-dcomp.h"
 #include "ui/gfx/geometry/rect.h"
 #include "ui/gfx/win/d3d_shared_fence.h"
 #include "ui/gl/gl_features.h"
 #include "ui/gl/gl_switches.h"
 #include "ui/gl/gl_utils.h"
-#include "ui/gl/gpu_switching_manager.h"
 
 namespace gl {
 namespace {
@@ -37,8 +37,6 @@ bool g_supports_hardware_overlays = false;
 bool g_supports_vp_auto_hdr = false;
 // Whether the DecodeSwapChain is disabled or not.
 bool g_disable_decode_swap_chain = false;
-// Whether to force the nv12 overlay support.
-bool g_force_nv12_overlay_support = false;
 // Whether software overlays have been disabled.
 bool g_disable_sw_overlays = false;
 
@@ -112,18 +110,18 @@ void SetOverlayCapsValid(bool valid) {
 }
 
 // A wrapper of IDXGIOutput4::CheckOverlayColorSpaceSupport()
-bool CheckOverlayColorSpaceSupport(
-    DXGI_FORMAT dxgi_format,
-    DXGI_COLOR_SPACE_TYPE dxgi_color_space,
-    Microsoft::WRL::ComPtr<IDXGIOutput> output,
-    Microsoft::WRL::ComPtr<ID3D11Device> d3d11_device) {
+bool CheckOverlayColorSpaceSupport(DXGI_FORMAT dxgi_format,
+                                   DXGI_COLOR_SPACE_TYPE dxgi_color_space,
+                                   IDXGIOutput* output,
+                                   ID3D11Device* d3d11_device) {
   UINT color_space_support_flags = 0;
   Microsoft::WRL::ComPtr<IDXGIOutput4> output4;
-  if (FAILED(output.As(&output4)) ||
+  if (FAILED(output->QueryInterface(IID_PPV_ARGS(&output4))) ||
       FAILED(output4->CheckOverlayColorSpaceSupport(
-          dxgi_format, dxgi_color_space, d3d11_device.Get(),
-          &color_space_support_flags)))
+          dxgi_format, dxgi_color_space, d3d11_device,
+          &color_space_support_flags))) {
     return false;
+  }
   return (color_space_support_flags &
           DXGI_OVERLAY_COLOR_SPACE_SUPPORT_FLAG_PRESENT);
 }
@@ -147,6 +145,16 @@ std::set<HMONITOR>* GetHDRMonitors() {
 IDCompositionDevice3* g_dcomp_device = nullptr;
 // Global d3d11 device used by direct composition.
 ID3D11Device* g_d3d11_device = nullptr;
+// Global d3d12 command queue created by Chromium's Dawn instance and used by
+// SharedImage code to queue work when it runs in D3D12 mode.
+ID3D12CommandQueue* g_d3d12_command_queue = nullptr;
+
+// Factory that produces a `SolidColorPoolBase` matching the active
+// GPU backend.
+SolidColorPoolFactory& GetSolidColorPoolFactoryRef() {
+  static base::NoDestructor<SolidColorPoolFactory> factory;
+  return *factory;
+}
 
 // Preferred overlay format set when detecting overlay support during
 // initialization.  Set to NV12 by default so that it's used when enabling
@@ -237,8 +245,9 @@ void GetGpuDriverOverlayInfo(bool* supports_overlays,
   Microsoft::WRL::ComPtr<IDXGIAdapter> dxgi_adapter;
   CHECK_EQ(dxgi_device->GetAdapter(&dxgi_adapter), S_OK);
 
-  // This will fail if the D3D device is "Microsoft Basic Display Adapter".
-  Microsoft::WRL::ComPtr<ID3D11VideoDevice> video_device;
+  // This will fail for software devices such as WARP or Microsoft Basic
+  // Display Adapter.
+  Microsoft::WRL::ComPtr<ID3D11VideoDevice1> video_device;
   if (FAILED(d3d11_device.As(&video_device))) {
     LOG(ERROR) << __func__ << ": Failed to retrieve video device";
     return;
@@ -275,7 +284,7 @@ void GetGpuDriverOverlayInfo(bool* supports_overlays,
       if (g_check_ycbcr_studio_g22_left_p709_for_nv12_support &&
           !CheckOverlayColorSpaceSupport(
               DXGI_FORMAT_NV12, DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709,
-              output, d3d11_device)) {
+              output.Get(), d3d11_device.Get())) {
         // Some new Intel drivers only claim to support unscaled overlays, but
         // scaled overlays still work. It's possible DWM works around it by
         // performing an extra scaling Blt before calling the driver. Even when
@@ -303,8 +312,10 @@ void GetGpuDriverOverlayInfo(bool* supports_overlays,
     if (FlagsSupportsOverlays(*rgb10a2_overlay_support_flags)) {
       if (!CheckOverlayColorSpaceSupport(
               DXGI_FORMAT_R10G10B10A2_UNORM,
-              DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020, output, d3d11_device))
+              DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020, output.Get(),
+              d3d11_device.Get())) {
         *rgb10a2_overlay_support_flags = 0;
+      }
     }
     if (g_force_rgb10a2_overlay_support) {
       *rgb10a2_overlay_support_flags = DXGI_OVERLAY_SUPPORT_FLAG_SCALING;
@@ -358,13 +369,6 @@ void UpdateOverlaySupport() {
       &overlay_format_used_hdr, &nv12_overlay_support_flags,
       &yuy2_overlay_support_flags, &bgra8_overlay_support_flags,
       &rgb10a2_overlay_support_flags, &p010_overlay_support_flags);
-
-  if (g_force_nv12_overlay_support) {
-    supports_overlays = true;
-    supports_hardware_overlays = true;
-    nv12_overlay_support_flags = DXGI_OVERLAY_SUPPORT_FLAG_SCALING;
-    overlay_format_used = DXGI_FORMAT_NV12;
-  }
 
   if (base::CommandLine::ForCurrentProcess()->HasSwitch(
           switches::kDirectCompositionVideoSwapChainFormat)) {
@@ -543,17 +547,16 @@ void QueryVideoProcessorCustomExtForHDR() {
     return;
   }
 
-  Microsoft::WRL::ComPtr<ID3D11VideoContext> d3d11_video_context;
-  if (FAILED(d3d11_context.As(&d3d11_video_context))) {
-    LOG(ERROR) << __func__ << ": Failed to retrieve video context";
-    return;
-  }
-
-  Microsoft::WRL::ComPtr<ID3D11VideoDevice> d3d11_video_device;
+  Microsoft::WRL::ComPtr<ID3D11VideoDevice1> d3d11_video_device;
   if (FAILED(d3d11_device.As(&d3d11_video_device))) {
     LOG(ERROR) << __func__ << ": Failed to retrieve video device";
     return;
   }
+
+  // QueryInterface for ID3D11VideoContext1 always succeeds on all Windows
+  // versions supported by Chrome if ID3D11VideoDevice1 QueryInterface succeeds.
+  Microsoft::WRL::ComPtr<ID3D11VideoContext1> d3d11_video_context;
+  CHECK_EQ(d3d11_context.As(&d3d11_video_context), S_OK);
 
   D3D11_VIDEO_PROCESSOR_CONTENT_DESC desc = {};
   desc.InputFrameFormat = D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE;
@@ -695,8 +698,12 @@ HRESULT DCompositionGetStatistics(COMPOSITION_FRAME_ID frameId,
 }
 
 void InitializeDirectComposition(
-    Microsoft::WRL::ComPtr<ID3D11Device> d3d11_device) {
+    Microsoft::WRL::ComPtr<ID3D11Device> d3d11_device,
+    Microsoft::WRL::ComPtr<ID3D12CommandQueue> d3d12_command_queue,
+    SolidColorPoolFactory solid_color_content_provider_factory) {
   CHECK(!g_dcomp_device);
+  CHECK(!GetSolidColorPoolFactoryRef());
+
   if (!d3d11_device) {
     return;
   }
@@ -741,6 +748,8 @@ void InitializeDirectComposition(
   HRESULT hr = d3d11_device.As(&dxgi_device);
   CHECK_EQ(hr, S_OK);
 
+  // TODO(crbug.com/487755329) Create the DComp device without DXGI device when
+  // the Graphite Dawn backend is D3D12 since DComp surface will not be used.
   Microsoft::WRL::ComPtr<IDCompositionDesktopDevice> desktop_device;
   hr =
       create_device3_function(dxgi_device.Get(), IID_PPV_ARGS(&desktop_device));
@@ -762,6 +771,15 @@ void InitializeDirectComposition(
   DCHECK(g_dcomp_device);
 
   g_d3d11_device = d3d11_device.Detach();
+
+  GetSolidColorPoolFactoryRef() =
+      std::move(solid_color_content_provider_factory);
+
+  Microsoft::WRL::ComPtr<EXPERIMENTAL_IDCompositionDevice6> dcomp_device6;
+  hr = g_dcomp_device->QueryInterface(IID_PPV_ARGS(&dcomp_device6));
+  if (SUCCEEDED(hr)) {
+    g_d3d12_command_queue = d3d12_command_queue.Detach();
+  }
 
   if (features::UseCompositorClockVSyncInterval()) {
     using PFN_DXGI_DISABLE_VBLANK_VIRTUALIZATION = HRESULT(WINAPI*)();
@@ -800,7 +818,16 @@ void ShutdownDirectComposition() {
     g_dcomp_device = nullptr;
     g_d3d11_device->Release();
     g_d3d11_device = nullptr;
+    if (g_d3d12_command_queue) {
+      g_d3d12_command_queue->Release();
+      g_d3d12_command_queue = nullptr;
+    }
+    GetSolidColorPoolFactoryRef().Reset();
   }
+}
+
+SolidColorPoolFactory GetDirectCompositionSolidColorPoolFactory() {
+  return GetSolidColorPoolFactoryRef();
 }
 
 IDCompositionDevice3* GetDirectCompositionDevice() {
@@ -809,6 +836,10 @@ IDCompositionDevice3* GetDirectCompositionDevice() {
 
 ID3D11Device* GetDirectCompositionD3D11Device() {
   return g_d3d11_device;
+}
+
+ID3D12CommandQueue* GetDirectCompositionD3D12CommandQueue() {
+  return g_d3d12_command_queue;
 }
 
 bool DirectCompositionSupported() {
@@ -847,6 +878,20 @@ bool DirectCompositionDecodeSwapChainSupported() {
   return false;
 }
 
+// Returns true if |color_space| is supported by the IHV overlay hardware for
+// |format| on |output|. The caller (DCLayerTree) is responsible for finding
+// the correct IDXGIOutput by enumerating all adapters, so this works even when
+// the window is on a monitor driven by a different adapter than the rendering
+// device.
+bool DirectCompositionColorSpaceOverlaySupported(
+    DXGI_FORMAT format,
+    DXGI_COLOR_SPACE_TYPE color_space,
+    IDXGIOutput* output) {
+  DCHECK(output);
+  return CheckOverlayColorSpaceSupport(format, color_space, output,
+                                       GetDirectCompositionD3D11Device());
+}
+
 void DisableDirectCompositionOverlays() {
   SetSupportsOverlays(false);
   DirectCompositionOverlayCapsMonitor::GetInstance()
@@ -880,7 +925,7 @@ bool CheckVideoProcessorFormatSupport(DXGI_FORMAT dxgi_format) {
     return false;
   }
 
-  Microsoft::WRL::ComPtr<ID3D11VideoDevice> video_device;
+  Microsoft::WRL::ComPtr<ID3D11VideoDevice1> video_device;
   if (FAILED(d3d11_device.As(&video_device))) {
     LOG(ERROR) << __func__ << ": Failed to retrieve video device";
     return false;
@@ -1134,7 +1179,6 @@ void SetDirectCompositionOverlayWorkarounds(
   g_disable_decode_swap_chain = workarounds.disable_decode_swap_chain;
   g_enable_bgra8_overlays_with_yuv_overlay_support =
       workarounds.enable_bgra8_overlays_with_yuv_overlay_support;
-  g_force_nv12_overlay_support = workarounds.force_nv12_overlay_support;
   g_force_rgb10a2_overlay_support = workarounds.force_rgb10a2_overlay_support;
   g_check_ycbcr_studio_g22_left_p709_for_nv12_support =
       workarounds.check_ycbcr_studio_g22_left_p709_for_nv12_support;
@@ -1142,10 +1186,6 @@ void SetDirectCompositionOverlayWorkarounds(
   if (workarounds.disable_dcomp_texture) {
     g_direct_composition_texture_supported = false;
   }
-}
-
-bool IsSwapChainYuvFormatForced() {
-  return g_force_nv12_overlay_support;
 }
 
 void SetDirectCompositionMonitorInfoForTesting(
@@ -1207,9 +1247,14 @@ bool DirectCompositionTextureSupported() {
   }
 
   Microsoft::WRL::ComPtr<ID3D11On12Device> d3d11on12_device;
-  if (SUCCEEDED(d3d11_device.As(&d3d11on12_device))) {
+  if (SUCCEEDED(d3d11_device.As(&d3d11on12_device)) &&
+      !base::FeatureList::IsEnabled(features::kDCompOnD3D12)) {
     // IDCompositionTexture is not implemented on an 11on12, even though the
-    // device will claim support for it.
+    // device will claim support for it. It is however implemented on D3D12,
+    // and if the feature is enabled,
+    // IDCompositionDevice6::PresentCompositionTextures will be used for D3D12
+    // backed composition textures. D3D11On12 is needed in that case for all
+    // SharedImage features to work correctly.
     LOG(WARNING) << "IDCompositionTexture is not supported on 11on12 devices.";
     return false;
   }
@@ -1221,13 +1266,10 @@ bool DirectCompositionTextureSupported() {
 // For DirectComposition Display Monitor.
 DirectCompositionOverlayCapsMonitor::DirectCompositionOverlayCapsMonitor()
     : observer_list_(new base::ObserverListThreadSafe<
-                     DirectCompositionOverlayCapsObserver>()) {
-  ui::GpuSwitchingManager::GetInstance()->AddObserver(this);
-}
+                     DirectCompositionOverlayCapsObserver>()) {}
 
-DirectCompositionOverlayCapsMonitor::~DirectCompositionOverlayCapsMonitor() {
-  ui::GpuSwitchingManager::GetInstance()->RemoveObserver(this);
-}
+DirectCompositionOverlayCapsMonitor::~DirectCompositionOverlayCapsMonitor() =
+    default;
 
 // static
 DirectCompositionOverlayCapsMonitor*
@@ -1252,7 +1294,7 @@ void DirectCompositionOverlayCapsMonitor::NotifyOverlayCapsChanged() {
       FROM_HERE, &DirectCompositionOverlayCapsObserver::OnOverlayCapsChanged);
 }
 
-// Called from GpuSwitchingObserver on the GPU main thread.
+// Called from GpuServiceImpl on the GPU main thread.
 void DirectCompositionOverlayCapsMonitor::OnDisplayAdded() {
   SetOverlayCapsValid(false);
   UpdateOverlaySupport();
@@ -1262,7 +1304,7 @@ void DirectCompositionOverlayCapsMonitor::OnDisplayAdded() {
   NotifyOverlayCapsChanged();
 }
 
-// Called from GpuSwitchingObserver on the GPU main thread.
+// Called from GpuServiceImpl on the GPU main thread.
 void DirectCompositionOverlayCapsMonitor::OnDisplayRemoved() {
   SetOverlayCapsValid(false);
   UpdateOverlaySupport();
@@ -1272,7 +1314,7 @@ void DirectCompositionOverlayCapsMonitor::OnDisplayRemoved() {
   NotifyOverlayCapsChanged();
 }
 
-// Called from GpuSwitchingObserver on the GPU main thread.
+// Called from GpuServiceImpl on the GPU main thread.
 void DirectCompositionOverlayCapsMonitor::OnDisplayMetricsChanged() {
   UpdateMonitorInfo();
 

@@ -7,6 +7,7 @@
 #import "base/command_line.h"
 #import "base/functional/callback_helpers.h"
 #import "base/ios/block_types.h"
+#import "base/strings/sys_string_conversions.h"
 #import "base/time/time.h"
 #import "components/infobars/core/infobar.h"
 #import "components/infobars/core/infobar_manager.h"
@@ -16,14 +17,12 @@
 #import "components/translate/core/browser/translate_infobar_delegate.h"
 #import "components/translate/core/browser/translate_manager.h"
 #import "components/translate/core/browser/translate_prefs.h"
-#import "ios/chrome/browser/dom_distiller/model/offline_page_distiller_viewer.h"
 #import "ios/chrome/browser/flags/chrome_switches.h"
 #import "ios/chrome/browser/infobars/model/infobar_ios.h"
 #import "ios/chrome/browser/infobars/model/infobar_manager_impl.h"
 #import "ios/chrome/browser/infobars/model/overlays/infobar_overlay_request_inserter.h"
 #import "ios/chrome/browser/intelligence/features/features.h"
 #import "ios/chrome/browser/language/model/language_model_manager_factory.h"
-#import "ios/chrome/browser/reader_mode/model/features.h"
 #import "ios/chrome/browser/reader_mode/model/reader_mode_content_tab_helper.h"
 #import "ios/chrome/browser/reader_mode/model/reader_mode_distiller_page.h"
 #import "ios/chrome/browser/reader_mode/model/reader_mode_distiller_viewer.h"
@@ -36,12 +35,12 @@
 #import "ios/chrome/browser/snapshots/model/snapshot_tab_helper.h"
 #import "ios/chrome/browser/translate/model/chrome_ios_translate_client.h"
 #import "ios/chrome/browser/web/model/web_view_proxy/web_view_proxy_tab_helper.h"
-#import "ios/web/navigation/wk_navigation_util.h"
 #import "ios/web/public/js_messaging/web_frame.h"
 #import "ios/web/public/js_messaging/web_frames_manager.h"
 #import "ios/web/public/navigation/navigation_context.h"
 #import "ios/web/public/navigation/navigation_manager.h"
 #import "net/base/apple/url_conversions.h"
+#import "net/http/http_request_headers.h"
 
 namespace {
 
@@ -116,7 +115,7 @@ bool IsAutomaticTranslationType(translate::TranslationType type) {
          type == translate::TranslationType::kAutomaticTranslationByPref ||
          type == translate::TranslationType::
                      kAutomaticTranslationToPredefinedTarget ||
-         type == translate::TranslationType::kAutomaticTranslationByCommandline;
+         type == translate::TranslationType::kForcedTranslationByCommandline;
 }
 
 // Returns the state of the translation for the specified client.
@@ -297,12 +296,6 @@ void ReaderModeTabHelper::ReaderModeContentDidLoadData(
   }
   metrics_helper_.RecordDataLoadCompleted();
 
-  reader_mode_web_state_content_loaded_ = true;
-  for (auto& observer : observers_) {
-    observer.ReaderModeWebStateDidLoadContent(this,
-                                              reader_mode_web_state_.get());
-  }
-
   // Create the Reader Mode infobar.
   infobars::InfoBarManager* info_bar_manager =
       InfoBarManagerImpl::FromWebState(web_state_);
@@ -314,6 +307,12 @@ void ReaderModeTabHelper::ReaderModeContentDidLoadData(
         /* skip_banner= */ true);
     reader_mode_infobar->set_accepted(true);
     info_bar_manager->AddInfoBar(std::move(reader_mode_infobar));
+  }
+
+  reader_mode_web_state_content_loaded_ = true;
+  for (auto& observer : observers_) {
+    observer.ReaderModeWebStateDidLoadContent(this,
+                                              reader_mode_web_state_.get());
   }
 
   // Ensure that any infobars created outside Reading Mode state are removed
@@ -341,8 +340,12 @@ void ReaderModeTabHelper::ReaderModeContentDidLoadData(
   WebViewProxyTabHelper* tab_helper =
       WebViewProxyTabHelper::FromWebState(web_state_);
   if (tab_helper) {
-    tab_helper->SetOverridingWebViewProxy(
-        reader_mode_web_state_->GetWebViewProxy());
+    id<CRWWebViewProxy> reader_mode_web_view_proxy =
+        reader_mode_web_state_->GetWebViewProxy();
+    // Ensure the web view ignores the obscured insets, as the Reader mode web
+    // view is instead constrained to the content area.
+    reader_mode_web_view_proxy.ignoreObscuredInsets = YES;
+    tab_helper->SetOverridingWebViewProxy(reader_mode_web_view_proxy);
   }
   metrics_helper_.RecordReaderShown();
 
@@ -373,14 +376,16 @@ void ReaderModeTabHelper::ReaderModeContentDidCancelRequest(
   // When the Reader mode content cancels a request to navigate, load the
   // requested URL in the host WebState instead.
   web::NavigationManager::WebLoadParams params(net::GURLWithNSURL(request.URL));
-  NSString* referrer_value = [request
-      valueForHTTPHeaderField:web::wk_navigation_util::kReferrerHeaderName];
+  NSString* referrer_value =
+      [request valueForHTTPHeaderField:base::SysUTF8ToNSString(
+                                           net::HttpRequestHeaders::kReferer)];
   if (referrer_value) {
     NSURL* referrer_url = [NSURL URLWithString:referrer_value];
     params.referrer.url = net::GURLWithNSURL(referrer_url);
-    params.referrer.policy = web::ReferrerPolicyDefault;
+    params.referrer.policy = web::ReferrerPolicyStrictOriginWhenCrossOrigin;
   }
   params.transition_type = request_info.transition_type;
+  params.is_renderer_initiated = true;
   web_state_->GetNavigationManager()->LoadURLWithParams(params);
 }
 
@@ -401,7 +406,6 @@ void ReaderModeTabHelper::PageDistillationCompleted(
     ReaderModeAccessPoint access_point,
     const GURL& page_url,
     const std::string& html,
-    const std::vector<DistillerViewerInterface::ImageInfo>& images,
     const std::string& title,
     const std::string& csp_nonce) {
   // Cancel the distillation timeout request if page distillation completes.
@@ -419,20 +423,18 @@ void ReaderModeTabHelper::PageDistillationCompleted(
                         ? ReaderModeDistillerResult::kPageIsDistillable
                         : ReaderModeDistillerResult::kPageIsNotDistillable);
 
-  if (IsReaderModeAvailable()) {
-    if (is_distillable_page) {
-      // Load the Reader mode content in the Reader mode content WebState.
-      NSData* content_data = [NSData dataWithBytes:html.data()
-                                            length:html.length()];
-      metrics_helper_.RecordDataLoadTriggered();
-      ReaderModeContentTabHelper::FromWebState(reader_mode_web_state_.get())
-          ->LoadContent(page_url, content_data);
-    } else {
-      RecordDistillationFailure();
-      // If the page could not be distilled, deactivate Reader mode in this tab.
-      DeactivateReader(
-          ReaderModeDeactivationReason::kDistillationFailureDeactivated);
-    }
+  if (is_distillable_page) {
+    // Load the Reader mode content in the Reader mode content WebState.
+    NSData* content_data = [NSData dataWithBytes:html.data()
+                                          length:html.length()];
+    metrics_helper_.RecordDataLoadTriggered();
+    ReaderModeContentTabHelper::FromWebState(reader_mode_web_state_.get())
+        ->LoadContent(page_url, content_data);
+  } else {
+    RecordDistillationFailure();
+    // If the page could not be distilled, deactivate Reader mode in this tab.
+    DeactivateReader(
+        ReaderModeDeactivationReason::kDistillationFailureDeactivated);
   }
 }
 
@@ -453,21 +455,23 @@ void ReaderModeTabHelper::CreateReaderModeContent(
     content_tab_helper->AttachSupportedTabHelpers(web_state_.get());
   }
 
+  // Prepare the scroll anchor before any translation changes are reverted so
+  // that the anchor element and progress match the layout currently visible to
+  // the user.
   web::WebFramesManager* web_frames_manager =
       ReaderModeScrollAnchorJavaScriptFeature::GetInstance()
           ->GetWebFramesManager(web_state_);
   if (web_frames_manager) {
     web::WebFrame* main_frame = web_frames_manager->GetMainWebFrame();
     if (main_frame) {
-      ReaderModeScrollAnchorJavaScriptFeature::GetInstance()->FindScrollAnchor(
-          main_frame);
+      ReaderModeScrollAnchorJavaScriptFeature::GetInstance()
+          ->PrepareScrollAnchor(main_frame);
     }
   }
 
   // Apply a blurring effect to the original web page as part of the translation
   // settings experiment.
-  if (reader_mode_handler_ &&
-      base::FeatureList::IsEnabled(kEnableReaderModeTranslationWithInfobar)) {
+  if (reader_mode_handler_) {
     [reader_mode_handler_
         showReaderModeBlurOverlay:
             base::CallbackToBlock(
@@ -476,7 +480,7 @@ void ReaderModeTabHelper::CreateReaderModeContent(
     // If Reading Mode distillation has not completed by the expected timeout,
     // remove the blur overlay to avoid blocking the app UI.
     reader_mode_blur_timer_.Start(
-        FROM_HERE, base::Seconds(0),
+        FROM_HERE, ReaderModeDistillationTimeout(),
         base::BindOnce(&ReaderModeTabHelper::HideBlurOverlay,
                        weak_ptr_factory_.GetWeakPtr()));
   } else {
@@ -625,9 +629,21 @@ void ReaderModeTabHelper::CompleteDistillation(
       ChromeIOSTranslateClient::FromWebState(web_state_.get());
   source_translation_state_ =
       GenerateTranslationState(translate_client, web_state_.get());
-  if (source_translation_state_.is_page_translated &&
-      base::FeatureList::IsEnabled(kEnableReaderModeTranslationWithInfobar)) {
+  if (source_translation_state_.is_page_translated) {
     translate_client->GetTranslateManager()->RevertTranslation();
+  }
+
+  // Find the scroll anchor after any translation changes have been reverted so
+  // that the anchor text matches the distilled content.
+  web::WebFramesManager* web_frames_manager =
+      ReaderModeScrollAnchorJavaScriptFeature::GetInstance()
+          ->GetWebFramesManager(web_state_);
+  if (web_frames_manager) {
+    web::WebFrame* main_frame = web_frames_manager->GetMainWebFrame();
+    if (main_frame) {
+      ReaderModeScrollAnchorJavaScriptFeature::GetInstance()->FindScrollAnchor(
+          main_frame);
+    }
   }
 
   std::unique_ptr<ReaderModeDistillerPage> distiller_page =

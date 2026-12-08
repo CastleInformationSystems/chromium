@@ -4,8 +4,6 @@
 
 package org.chromium.chrome.browser.customtabs.features.toolbar;
 
-import static androidx.browser.customtabs.CustomTabsIntent.CLOSE_BUTTON_POSITION_DEFAULT;
-
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotNull;
@@ -13,50 +11,28 @@ import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
-import static org.mockito.ArgumentMatchers.anyInt;
-import static org.mockito.ArgumentMatchers.eq;
-import static org.mockito.Mockito.atLeastOnce;
-import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.reset;
-import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
-import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
-import static org.chromium.chrome.browser.flags.ActivityType.CUSTOM_TAB;
-import static org.chromium.chrome.browser.toolbar.adaptive.AdaptiveToolbarButtonVariant.PRICE_INSIGHTS;
-import static org.chromium.chrome.browser.toolbar.adaptive.AdaptiveToolbarButtonVariant.READER_MODE;
-import static org.chromium.chrome.browser.toolbar.adaptive.AdaptiveToolbarButtonVariant.TRANSLATE;
-import static org.chromium.chrome.browser.toolbar.adaptive.AdaptiveToolbarButtonVariant.UNKNOWN;
-
 import android.app.Activity;
-import android.content.res.Resources;
 import android.graphics.Color;
-import android.graphics.drawable.Drawable;
 import android.os.Looper;
 import android.view.ActionMode;
 import android.view.LayoutInflater;
 import android.view.View;
-import android.view.View.MeasureSpec;
-import android.view.View.OnClickListener;
-import android.view.View.OnLongClickListener;
-import android.widget.FrameLayout;
-import android.widget.FrameLayout.LayoutParams;
 import android.widget.ImageButton;
 import android.widget.TextView;
 
-import androidx.appcompat.content.res.AppCompatResources;
-import androidx.browser.customtabs.CustomTabsIntent;
+import androidx.core.widget.ImageViewCompat;
 
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
-import org.mockito.ArgumentCaptor;
-import org.mockito.Captor;
 import org.mockito.Mock;
 import org.mockito.Mockito;
 import org.mockito.junit.MockitoJUnit;
@@ -67,50 +43,38 @@ import org.robolectric.annotation.Config;
 import org.robolectric.shadows.ShadowLooper;
 
 import org.chromium.base.Callback;
-import org.chromium.base.FeatureOverrides;
+import org.chromium.base.ContextUtils;
 import org.chromium.base.UserDataHost;
 import org.chromium.base.supplier.ObservableSuppliers;
 import org.chromium.base.supplier.SettableMonotonicObservableSupplier;
+import org.chromium.base.supplier.SupplierUtils;
 import org.chromium.base.test.BaseRobolectricTestRunner;
 import org.chromium.base.test.RobolectricUtil;
-import org.chromium.base.test.util.Features.DisableFeatures;
-import org.chromium.base.test.util.Features.EnableFeatures;
-import org.chromium.base.test.util.HistogramWatcher;
 import org.chromium.cc.input.BrowserControlsState;
 import org.chromium.chrome.R;
 import org.chromium.chrome.browser.browser_controls.BrowserStateBrowserControlsVisibilityDelegate;
-import org.chromium.chrome.browser.browserservices.intents.BrowserServicesIntentDataProvider;
-import org.chromium.chrome.browser.browserservices.intents.CustomButtonParams.ButtonType;
-import org.chromium.chrome.browser.customtabs.CustomButtonParamsImpl;
-import org.chromium.chrome.browser.customtabs.CustomTabsConnection;
 import org.chromium.chrome.browser.customtabs.features.minimizedcustomtab.MinimizedFeatureUtils;
 import org.chromium.chrome.browser.customtabs.features.toolbar.CustomTabToolbar.CustomTabLocationBar;
-import org.chromium.chrome.browser.dom_distiller.ReaderModeManager;
-import org.chromium.chrome.browser.flags.ChromeFeatureList;
-import org.chromium.chrome.browser.flags.CustomTabProfileType;
-import org.chromium.chrome.browser.multiwindow.MultiWindowUtils;
+import org.chromium.chrome.browser.customtabs.features.toolbar.CustomTabToolbar.OnColorSchemeChangedObserver;
 import org.chromium.chrome.browser.omnibox.UrlBarData;
 import org.chromium.chrome.browser.omnibox.status.PageInfoIphController;
+import org.chromium.chrome.browser.omnibox.styles.OmniboxResourceProvider;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tabmodel.IncognitoStateProvider;
 import org.chromium.chrome.browser.theme.ThemeColorProvider;
+import org.chromium.chrome.browser.theme.ThemeUtils;
 import org.chromium.chrome.browser.toolbar.LocationBarModel;
 import org.chromium.chrome.browser.toolbar.ToolbarDataProvider;
 import org.chromium.chrome.browser.toolbar.ToolbarProgressBar;
 import org.chromium.chrome.browser.toolbar.ToolbarTabController;
-import org.chromium.chrome.browser.toolbar.adaptive.AdaptiveToolbarButtonVariant;
 import org.chromium.chrome.browser.toolbar.menu_button.MenuButtonCoordinator;
-import org.chromium.chrome.browser.toolbar.optional_button.ButtonData;
-import org.chromium.chrome.browser.toolbar.optional_button.ButtonData.ButtonSpec;
-import org.chromium.chrome.browser.toolbar.optional_button.ButtonDataImpl;
 import org.chromium.chrome.browser.toolbar.top.CaptureReadinessResult;
 import org.chromium.chrome.browser.toolbar.top.NavigationPopup.HistoryDelegate;
 import org.chromium.chrome.browser.toolbar.top.ToggleTabStackButtonCoordinator;
 import org.chromium.chrome.browser.toolbar.top.ToolbarSnapshotDifference;
-import org.chromium.chrome.browser.ui.appmenu.AppMenuHandler;
-import org.chromium.chrome.browser.ui.appmenu.AppMenuObserver;
+import org.chromium.chrome.browser.ui.theme.BrandedColorScheme;
 import org.chromium.chrome.browser.user_education.UserEducationHelper;
-import org.chromium.components.content_settings.CookieControlsState;
+import org.chromium.components.embedder_support.util.UrlUtilities;
 import org.chromium.components.feature_engagement.Tracker;
 import org.chromium.components.security_state.ConnectionSecurityLevel;
 import org.chromium.content_public.common.ContentUrlConstants;
@@ -120,16 +84,11 @@ import org.chromium.url.GURL;
 import org.chromium.url.JUnitTestGURLs;
 
 import java.lang.ref.WeakReference;
-import java.util.List;
 import java.util.concurrent.TimeUnit;
-import java.util.function.BooleanSupplier;
 
 /** Tests AMP url handling in the CustomTab Toolbar. */
 @RunWith(BaseRobolectricTestRunner.class)
-@Config(
-        manifest = Config.NONE,
-        shadows = {ShadowLooper.class})
-@DisableFeatures(ChromeFeatureList.CCT_TOOLBAR_REFACTOR)
+@Config(shadows = {ShadowLooper.class})
 public class CustomTabToolbarUnitTest {
     private static final GURL TEST_URL = JUnitTestGURLs.INITIAL_URL;
     private static final GURL AMP_URL =
@@ -147,27 +106,24 @@ public class CustomTabToolbarUnitTest {
     @Mock MenuButtonCoordinator mMenuButtonCoordinator;
     @Mock private ToggleTabStackButtonCoordinator mTabSwitcherButtonCoordinator;
     @Mock HistoryDelegate mHistoryDelegate;
-    @Mock BooleanSupplier mPartnerHomepageEnabledSupplier;
     @Mock UserEducationHelper mUserEducationHelper;
     @Mock Tracker mTracker;
     @Mock Tab mTab;
     @Mock Callback<Integer> mContainerVisibilityChangeObserver;
-    @Mock View mParentView;
     @Mock WindowAndroid mWindowAndroid;
-    @Mock AppMenuHandler mAppMenuHandler;
     private @Mock PageInfoIphController mPageInfoIphController;
-    @Mock private BrowserServicesIntentDataProvider mIntentDataProvider;
     @Mock private ThemeColorProvider mThemeColorProvider;
     @Mock private IncognitoStateProvider mIncognitoStateProvider;
-    @Captor ArgumentCaptor<AppMenuObserver> mAppMenuObserverCaptor;
+    @Mock private OnColorSchemeChangedObserver mColorSchemeChangedObserver;
 
+    private final View mParentView = new View(ContextUtils.getApplicationContext());
     private BrowserStateBrowserControlsVisibilityDelegate mControlsVisibleDelegate;
     private Activity mActivity;
+    private OmniboxResourceProvider mOmniboxResourceProvider;
     private CustomTabToolbar mToolbar;
     private CustomTabLocationBar mLocationBar;
     private TextView mTitleBar;
     private TextView mUrlBar;
-    private ImageButton mSecurityButton;
     private ImageButton mSecurityIcon;
     private ToolbarProgressBar mToolbarProgressBar;
 
@@ -190,25 +146,14 @@ public class CustomTabToolbarUnitTest {
                         ObservableSuppliers.alwaysFalse());
 
         MinimizedFeatureUtils.setDeviceEligibleForMinimizedCustomTabForTesting(true);
-        when(mIntentDataProvider.getCustomTabMode()).thenReturn(CustomTabProfileType.REGULAR);
-        when(mIntentDataProvider.getCloseButtonPosition())
-                .thenReturn(CLOSE_BUTTON_POSITION_DEFAULT);
-        when(mIntentDataProvider.isCloseButtonEnabled()).thenReturn(true);
-        when(mIntentDataProvider.getActivityType()).thenReturn(CUSTOM_TAB);
-        when(mIntentDataProvider.isOptionalButtonSupported())
-                .thenReturn(ChromeFeatureList.sCctAdaptiveButton.isEnabled());
 
         mActivity = Robolectric.buildActivity(TestActivity.class).get();
-        var shareButtonParams = CustomButtonParamsImpl.createShareButton(mActivity, Color.WHITE);
-        var actionButtons = List.of(shareButtonParams);
-        when(mIntentDataProvider.getCustomButtonsOnToolbar()).thenReturn(actionButtons);
-        int toolbarLayout =
-                ChromeFeatureList.sCctToolbarRefactor.isEnabled()
-                        ? R.layout.new_custom_tab_toolbar
-                        : R.layout.custom_tabs_toolbar;
+        mOmniboxResourceProvider =
+                new OmniboxResourceProvider(mActivity, BrandedColorScheme.APP_DEFAULT);
         mToolbar =
                 (CustomTabToolbar)
-                        LayoutInflater.from(mActivity).inflate(toolbarLayout, null, false);
+                        LayoutInflater.from(mActivity)
+                                .inflate(R.layout.new_custom_tab_toolbar, null, false);
         SettableMonotonicObservableSupplier<Tracker> trackerSupplier =
                 ObservableSuppliers.createMonotonic();
         trackerSupplier.set(mTracker);
@@ -226,26 +171,26 @@ public class CustomTabToolbarUnitTest {
                 null,
                 null,
                 /* homeButtonCoordinator= */ null,
+                /* signinButtonCoordinator= */ null,
+                /* downloadButtonCoordinator= */ null,
                 mThemeColorProvider,
                 mIncognitoStateProvider,
-                /* incognitoWindowCountSupplier= */ null);
-        if (!ChromeFeatureList.sCctToolbarRefactor.isEnabled()) {
-            mToolbar.initVisibilityRule(mActivity, () -> mAppMenuHandler, mIntentDataProvider);
-        }
+                /* incognitoWindowCountSupplier= */ null,
+                mWindowAndroid,
+                mOmniboxResourceProvider);
         mLocationBar =
                 (CustomTabLocationBar)
                         mToolbar.createLocationBar(
                                 mLocationBarModel,
                                 mActionModeCallback,
-                                () -> null,
-                                () -> null,
+                                SupplierUtils.ofNull(),
+                                SupplierUtils.ofNull(),
                                 mControlsVisibleDelegate,
                                 null);
         mUrlBar = mToolbar.findViewById(R.id.url_bar);
         mTitleBar = mToolbar.findViewById(R.id.title_bar);
         mLocationBar.setAnimDelegateForTesting(mAnimationDelegate);
         mLocationBar.setIphControllerForTesting(mPageInfoIphController);
-        mSecurityButton = mToolbar.findViewById(R.id.security_button);
         mSecurityIcon = mToolbar.findViewById(R.id.security_icon);
     }
 
@@ -280,40 +225,7 @@ public class CustomTabToolbarUnitTest {
         verify(mLocationBarModel).notifySecurityStateChanged();
         verifyBrowserControlVisibleForRequiredDuration();
         // URL bar truncates trailing /.
-        assertUrlBarShowingText(TEST_URL.getSpec().replaceAll("/$", ""));
-    }
-
-    @Test
-    public void testToolbarBrandingDelegateImpl_EmptyToBranding() {
-        if (ChromeFeatureList.sCctNestedSecurityIcon.isEnabled()) return;
-
-        assertUrlAndTitleVisible(/* titleVisible= */ false, /* urlVisible= */ true);
-        mLocationBar.showEmptyLocationBar();
-        assertUrlAndTitleVisible(/* titleVisible= */ false, /* urlVisible= */ false);
-
-        // Attempt to update title and URL, should noop since location bar is still in empty state.
-        mLocationBar.setShowTitle(true);
-        mLocationBar.setUrlBarHidden(false);
-        verify(mLocationBarModel, never()).notifySecurityStateChanged();
-
-        mLocationBar.showBrandingLocationBar();
-        assertUrlAndTitleVisible(/* titleVisible= */ false, /* urlVisible= */ true);
-        verify(mAnimationDelegate).updateSecurityButton(anyInt());
-        assertBrandingTextShowingOnUrlBar();
-
-        // Attempt to update title and URL to show Title only - should be ignored during branding.
-        reset(mLocationBarModel);
-        setUpForUrl(TEST_URL);
-        mLocationBar.setShowTitle(true);
-        mLocationBar.setUrlBarHidden(true);
-        verifyNoMoreInteractions(mLocationBarModel);
-
-        // After getting back to regular toolbar, title should become visible now.
-        mLocationBar.showRegularToolbar();
-        assertUrlAndTitleVisible(/* titleVisible= */ true, /* urlVisible= */ false);
-        verify(mLocationBarModel, atLeastOnce()).notifyTitleChanged();
-        verify(mLocationBarModel, atLeastOnce()).notifySecurityStateChanged();
-        verifyBrowserControlVisibleForRequiredDuration();
+        assertUrlBarShowingText(UrlUtilities.stripTrailingSlash(TEST_URL.getSpec()));
     }
 
     @Test
@@ -410,105 +322,7 @@ public class CustomTabToolbarUnitTest {
     }
 
     @Test
-    public void testMaximizeButton() {
-        assertFalse(mToolbar.isMaximizeButtonEnabledForTesting());
-        mToolbar.initSideSheetMaximizeButton(/* maximizedOnInit= */ false, () -> true);
-        assertTrue(mToolbar.isMaximizeButtonEnabledForTesting());
-        var maximizeButton = mToolbar.findViewById(R.id.custom_tabs_sidepanel_maximize);
-
-        mToolbar.onFinishInflate();
-        View titleUrlContainer = Mockito.mock(View.class);
-        mLocationBar.setTitleUrlContainerForTesting(titleUrlContainer);
-        int maximizeButtonWidth =
-                mActivity
-                        .getResources()
-                        .getDimensionPixelSize(R.dimen.location_bar_action_icon_width);
-        int titleUrlPaddingEnd =
-                mActivity.getResources().getDimensionPixelSize(R.dimen.toolbar_edge_padding);
-        int threshold = maximizeButtonWidth * 2 - titleUrlPaddingEnd;
-
-        when(titleUrlContainer.getWidth()).thenReturn(threshold + 10);
-        when(titleUrlContainer.getLayoutParams())
-                .thenReturn(
-                        new FrameLayout.LayoutParams(
-                                LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
-        mToolbar.onMeasure(MeasureSpec.UNSPECIFIED, MeasureSpec.UNSPECIFIED);
-
-        when(titleUrlContainer.getWidth()).thenReturn(threshold - 10);
-        mToolbar.onMeasure(MeasureSpec.UNSPECIFIED, MeasureSpec.UNSPECIFIED);
-        mToolbar.setToolbarWidthForTesting(48 * 2 + 68);
-        assertEquals("Maximize button should be hidden", View.GONE, maximizeButton.getVisibility());
-
-        mToolbar.removeSideSheetMaximizeButton();
-        assertEquals("Maximize button should be hidden", View.GONE, maximizeButton.getVisibility());
-
-        mToolbar.removeSideSheetMaximizeButton();
-        assertFalse(mToolbar.isMaximizeButtonEnabledForTesting());
-    }
-
-    @Test
-    public void testMinimizeButtonEnabled() {
-        MinimizedFeatureUtils.setDeviceEligibleForMinimizedCustomTabForTesting(true);
-        setup();
-        ImageButton minimizeButton = mToolbar.findViewById(R.id.custom_tabs_minimize_button);
-        View titleUrlContainer = Mockito.mock(View.class);
-        when(titleUrlContainer.getLayoutParams())
-                .thenReturn(
-                        new FrameLayout.LayoutParams(
-                                LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
-        mLocationBar.setTitleUrlContainerForTesting(titleUrlContainer);
-        // Button on left side
-        assertEquals(
-                "Minimize button should be visible", View.VISIBLE, minimizeButton.getVisibility());
-        assertEquals(
-                "Minimize button should be on the left side of the toolbar",
-                mToolbar.getChildAt(1),
-                minimizeButton);
-
-        // Button on right side
-        mToolbar.setCloseButtonPosition(CustomTabsIntent.CLOSE_BUTTON_POSITION_END);
-        mToolbar.onMeasure(MeasureSpec.UNSPECIFIED, MeasureSpec.UNSPECIFIED);
-        assertEquals(
-                "Minimize button should be visible", View.VISIBLE, minimizeButton.getVisibility());
-        assertEquals(
-                "Minimize button should still be on the left side of the toolbar",
-                mToolbar.getChildAt(1),
-                minimizeButton);
-
-        // No space for minimize button
-        when(titleUrlContainer.getWidth()).thenReturn(60);
-        mToolbar.onMeasure(MeasureSpec.UNSPECIFIED, MeasureSpec.UNSPECIFIED);
-        mToolbar.setToolbarWidthForTesting(48 + 68);
-        assertEquals("Minimize button should be hidden", View.GONE, minimizeButton.getVisibility());
-    }
-
-    @Test
-    public void testMinimizeButtonEnabled_MultiWindowMode() {
-        MinimizedFeatureUtils.setDeviceEligibleForMinimizedCustomTabForTesting(true);
-        setup();
-        // Not in multi-window, show minimize button.
-        MultiWindowUtils.getInstance().setIsInMultiWindowModeForTesting(false);
-        ImageButton minimizeButton = mToolbar.findViewById(R.id.custom_tabs_minimize_button);
-        ImageButton closeButton = mToolbar.findViewById(R.id.close_button);
-
-        mToolbar.onMeasure(MeasureSpec.UNSPECIFIED, MeasureSpec.UNSPECIFIED);
-        assertEquals("Close button should be visible", View.VISIBLE, closeButton.getVisibility());
-        assertEquals(
-                "Minimize button should be visible", View.VISIBLE, minimizeButton.getVisibility());
-
-        MinimizedFeatureUtils.setDeviceEligibleForMinimizedCustomTabForTesting(true);
-        setup();
-        minimizeButton = mToolbar.findViewById(R.id.custom_tabs_minimize_button);
-        closeButton = mToolbar.findViewById(R.id.close_button);
-        // In multi-window, hide minimize button visibility.
-        MultiWindowUtils.getInstance().setIsInMultiWindowModeForTesting(true);
-        mToolbar.onMeasure(MeasureSpec.UNSPECIFIED, MeasureSpec.UNSPECIFIED);
-        assertEquals(
-                "Minimize button should NOT be visible", View.GONE, minimizeButton.getVisibility());
-        assertEquals("Close button should be visible", View.VISIBLE, closeButton.getVisibility());
-    }
-
-    @Test
+    @SuppressWarnings("unchecked") // reset() is a generic-varargs method.
     public void testContainerVisibilityChange() {
         // Self changes should be ignored.
         mToolbar.addContainerVisibilityChangeObserver(mContainerVisibilityChangeObserver);
@@ -526,46 +340,11 @@ public class CustomTabToolbarUnitTest {
     }
 
     @Test
-    public void testCookieControlsIcon_onHighlightCookieControl_animateOnPageStoppedLoading() {
-        verify(mAnimationDelegate, never()).updateSecurityButton(anyInt());
-
-        mLocationBar.onHighlightCookieControl(true);
-
-        verify(mAnimationDelegate, never()).updateSecurityButton(anyInt());
-        verify(mPageInfoIphController, never()).showCookieControlsIph(anyInt(), anyInt());
-
-        mLocationBar.onPageLoadStopped();
-        verify(mAnimationDelegate, times(1)).updateSecurityButton(R.drawable.ic_eye_crossed);
-        verify(mPageInfoIphController, times(1)).showCookieControlsIph(anyInt(), anyInt());
-
-        mLocationBar.onHighlightCookieControl(false);
-        mLocationBar.onPageLoadStopped();
-        verify(mAnimationDelegate, times(1)).updateSecurityButton(R.drawable.ic_eye_crossed);
-        verify(mPageInfoIphController, times(1)).showCookieControlsIph(anyInt(), anyInt());
+    public void testSecurityIconVisibility() {
+        assertEquals(View.GONE, mSecurityIcon.getVisibility());
     }
 
     @Test
-    public void testCookieControlsIcon_cookieBlockingEnabled_displaysCookieControlsIph() {
-        verify(mAnimationDelegate, never()).updateSecurityButton(anyInt());
-
-        mLocationBar.onHighlightCookieControl(true);
-        mLocationBar.onStatusChanged(
-                CookieControlsState.BLOCKED3PC, /* enforcement= */ 0, /* expiration= */ 0);
-
-        // Should show only the Cookie controls IPH.
-        mLocationBar.onPageLoadStopped();
-        verify(mPageInfoIphController, times(1)).showCookieControlsIph(anyInt(), anyInt());
-    }
-
-    @Test
-    @EnableFeatures({ChromeFeatureList.CCT_NESTED_SECURITY_ICON})
-    public void testSecurityIconVisibility_nestedIcon() {
-        assertEquals(View.GONE, mSecurityButton.getVisibility());
-        assertEquals(View.INVISIBLE, mSecurityIcon.getVisibility());
-    }
-
-    @Test
-    @EnableFeatures({ChromeFeatureList.CCT_NESTED_SECURITY_ICON})
     public void testSecurityIconHidden() {
         when(mLocationBarModel.getSecurityIconResource(anyBoolean()))
                 .thenReturn(R.drawable.omnibox_https_valid_page_info);
@@ -577,7 +356,6 @@ public class CustomTabToolbarUnitTest {
     }
 
     @Test
-    @EnableFeatures({ChromeFeatureList.CCT_NESTED_SECURITY_ICON})
     public void testSecurityIconShown() {
         when(mLocationBarModel.getSecurityIconResource(anyBoolean()))
                 .thenReturn(R.drawable.omnibox_not_secure_warning);
@@ -589,7 +367,6 @@ public class CustomTabToolbarUnitTest {
     }
 
     @Test
-    @EnableFeatures({ChromeFeatureList.CCT_TOOLBAR_REFACTOR})
     public void testInflatesButtons() {
         assertNull(mToolbar.getMenuButton());
         assertNotNull(mToolbar.ensureMenuButtonInflated());
@@ -612,126 +389,33 @@ public class CustomTabToolbarUnitTest {
     }
 
     @Test
-    @EnableFeatures(ChromeFeatureList.CCT_ADAPTIVE_BUTTON)
-    public void testOptionalButton_notEnabledForSearchInCct() {
-        var connection = spy(CustomTabsConnection.getInstance());
-        Mockito.doReturn(true).when(connection).shouldEnableOmniboxForIntent(any());
-        CustomTabsConnection.setInstanceForTesting(connection);
-        mToolbar.updateOptionalButton(getDataForPriceInsightsIconButton());
-        assertNull(mToolbar.getOptionalButtonCoordinatorForTesting());
-        assertEquals(View.GONE, mToolbar.findViewById(R.id.menu_dot).getVisibility());
+    public void testOnTintChanged_NotifiesColorSchemeChanged() {
+        mToolbar.setOnColorSchemeChangedObserver(mColorSchemeChangedObserver);
+
+        int initialColor = mToolbar.getBackground().getColor();
+        var tint =
+                ThemeUtils.getThemedToolbarIconTint(
+                        mActivity, BrandedColorScheme.LIGHT_BRANDED_THEME);
+        mToolbar.onTintChanged(tint, tint, BrandedColorScheme.LIGHT_BRANDED_THEME);
+
+        assertEquals(BrandedColorScheme.LIGHT_BRANDED_THEME, mToolbar.getBrandedColorScheme());
+        assertEquals(
+                BrandedColorScheme.LIGHT_BRANDED_THEME,
+                mOmniboxResourceProvider.getBrandedColorScheme());
+        assertEquals(tint, ImageViewCompat.getImageTintList(mSecurityIcon));
+        verify(mColorSchemeChangedObserver)
+                .onColorSchemeChanged(initialColor, BrandedColorScheme.LIGHT_BRANDED_THEME);
     }
 
     @Test
-    @EnableFeatures(ChromeFeatureList.CCT_ADAPTIVE_BUTTON)
-    public void testOptionalButton_notEnabledForMultipleDevButtons() {
-        mToolbar.addCustomActionButton(
-                AppCompatResources.getDrawable(mActivity, R.drawable.ic_share_white_24dp),
-                "share",
-                mock(OnClickListener.class),
-                ButtonType.CCT_SHARE_BUTTON);
-        mToolbar.addCustomActionButton(
-                AppCompatResources.getDrawable(mActivity, R.drawable.ic_book_round),
-                "bookmark",
-                mock(OnClickListener.class),
-                ButtonType.OTHER);
-        mToolbar.updateOptionalButton(getDataForPriceInsightsIconButton());
-        assertNull(mToolbar.getOptionalButtonCoordinatorForTesting());
-        assertEquals(View.VISIBLE, mToolbar.findViewById(R.id.menu_dot).getVisibility());
-        verify(mAppMenuHandler).addObserver(mAppMenuObserverCaptor.capture());
+    public void testOnPrimaryColorChanged_UpdatesOmniboxResourceProviderScheme() {
+        when(mToolbarDataProvider.getPrimaryColor()).thenReturn(Color.BLACK);
+        mToolbar.onPrimaryColorChanged(/* shouldAnimate= */ false);
 
-        // Verify that the corresponding menu item gets highlighted.
-        verify(mAppMenuHandler).setMenuHighlight(eq(R.id.price_insights_menu_id), eq(false));
-
-        // Verify the menu dot disappears as the overflow menu show up.
-        mAppMenuObserverCaptor.getValue().onMenuVisibilityChanged(/* isVisible= */ true);
-        assertEquals(View.GONE, mToolbar.findViewById(R.id.menu_dot).getVisibility());
-    }
-
-    @Test
-    @EnableFeatures(ChromeFeatureList.CCT_ADAPTIVE_BUTTON)
-    public void testOptionalButton_readerMode_notEnabledForWidthConstraint() {
-        FeatureOverrides.overrideParam(
-                ChromeFeatureList.CCT_ADAPTIVE_BUTTON,
-                ReaderModeManager.CPA_FALLBACK_MENU_PARAM,
-                true);
-        testOptionalButton_notEnabledForWidthConstraint(
-                READER_MODE, getDataForReaderModeIconButton());
-    }
-
-    @Test
-    @EnableFeatures(ChromeFeatureList.CCT_ADAPTIVE_BUTTON)
-    public void testOptionalButton_priceInsights_notEnabledForWidthConstraint() {
-        testOptionalButton_notEnabledForWidthConstraint(
-                PRICE_INSIGHTS, getDataForPriceInsightsIconButton());
-    }
-
-    private void testOptionalButton_notEnabledForWidthConstraint(
-            @AdaptiveToolbarButtonVariant int variant, ButtonData buttonData) {
-        int urlBarWidth =
-                mActivity.getResources().getDimensionPixelSize(R.dimen.location_bar_min_url_width);
-        int buttonWidth =
-                mActivity.getResources().getDimensionPixelSize(R.dimen.toolbar_button_width);
-        // Set the toolbar width small enough (just a single button and the url bar will fit) to
-        // have MTB hidden.
-        mToolbar.setToolbarWidthForTesting(urlBarWidth + buttonWidth);
-        mToolbar.updateOptionalButton(buttonData);
-
-        // For MTB hidden due to width constraint, |OptionButtonCoordinator| is instantiated
-        // since the button visibility rule needs to be applied after the MTB is added to
-        // the toolbar. If toolbar width changes dynamically later, it lets the optional button
-        // start showing.
-        assertNotNull(mToolbar.getOptionalButtonCoordinatorForTesting());
-        assertEquals(View.VISIBLE, mToolbar.findViewById(R.id.menu_dot).getVisibility());
+        assertEquals(BrandedColorScheme.DARK_BRANDED_THEME, mToolbar.getBrandedColorScheme());
         assertEquals(
-                "Fallback UI should be set",
-                variant,
-                mToolbar.getVariantForFallbackMenuForTesting());
-
-        // Tapping non-fallback menu item like 'Translate...' has no effect.
-        var watcher =
-                HistogramWatcher.newBuilder()
-                        .expectNoRecords("CustomTab.AdaptiveToolbarButton.FallbackUi")
-                        .build();
-        mToolbar.maybeRecordHistogramForAdaptiveToolbarButtonFallbackUi(TRANSLATE);
-        watcher.assertExpected();
-
-        // Tapping the matching menu item leads to logging the histogram.
-        watcher =
-                HistogramWatcher.newSingleRecordWatcher(
-                        "CustomTab.AdaptiveToolbarButton.FallbackUi", variant);
-        mToolbar.maybeRecordHistogramForAdaptiveToolbarButtonFallbackUi(variant);
-        watcher.assertExpected();
-        assertEquals(
-                "Fallback UI should be reset",
-                UNKNOWN,
-                mToolbar.getVariantForFallbackMenuForTesting());
-    }
-
-    @Test
-    @EnableFeatures(ChromeFeatureList.CCT_ADAPTIVE_BUTTON)
-    public void testOptionalButton_resetsOptionalButtonState() {
-        int urlBarWidth =
-                mActivity.getResources().getDimensionPixelSize(R.dimen.location_bar_min_url_width);
-        int buttonWidth =
-                mActivity.getResources().getDimensionPixelSize(R.dimen.toolbar_button_width);
-        // Set the toolbar width small enough (just a single button and the url bar will fit) to
-        // have MTB hidden.
-        mToolbar.setToolbarWidthForTesting(urlBarWidth + buttonWidth);
-        mToolbar.updateOptionalButton(getDataForPriceInsightsIconButton());
-
-        assertNotNull(mToolbar.getOptionalButtonCoordinatorForTesting());
-        assertEquals(View.VISIBLE, mToolbar.findViewById(R.id.menu_dot).getVisibility());
-        assertEquals(
-                "Fallback UI should be set",
-                PRICE_INSIGHTS,
-                mToolbar.getVariantForFallbackMenuForTesting());
-        mToolbar.resetOptionalButtonState();
-        assertEquals(
-                "Fallback UI should be reset",
-                UNKNOWN,
-                mToolbar.getVariantForFallbackMenuForTesting());
-        assertEquals(View.GONE, mToolbar.findViewById(R.id.menu_dot).getVisibility());
+                BrandedColorScheme.DARK_BRANDED_THEME,
+                mOmniboxResourceProvider.getBrandedColorScheme());
     }
 
     private void assertUrlAndTitleVisible(boolean titleVisible, boolean urlVisible) {
@@ -746,10 +430,6 @@ public class CustomTabToolbarUnitTest {
     private void assertUrlBarShowingText(String expectedString) {
         assertEquals("URL bar is not visible.", View.VISIBLE, mUrlBar.getVisibility());
         assertEquals("URL bar text does not match.", expectedString, mUrlBar.getText().toString());
-    }
-
-    private void assertBrandingTextShowingOnUrlBar() {
-        assertUrlBarShowingText(mActivity.getResources().getString(R.string.twa_running_in_chrome));
     }
 
     private void verifyBrowserControlVisibleForRequiredDuration() {
@@ -788,57 +468,4 @@ public class CustomTabToolbarUnitTest {
         Mockito.doReturn(UrlBarData.forUrl(url)).when(mLocationBarModel).getUrlBarData();
     }
 
-    private ButtonData getDataForPriceInsightsIconButton() {
-        Drawable iconDrawable =
-                AppCompatResources.getDrawable(mActivity, R.drawable.ic_trending_down_24dp);
-        OnClickListener clickListener = mock(OnClickListener.class);
-        OnLongClickListener longClickListener = mock(OnLongClickListener.class);
-        String contentDescription = mActivity.getString(R.string.price_insights_title);
-
-        // Whether a button is static or dynamic is determined by the button variant.
-        ButtonSpec buttonSpec =
-                new ButtonSpec(
-                        iconDrawable,
-                        clickListener,
-                        longClickListener,
-                        contentDescription,
-                        true,
-                        null,
-                        /* buttonVariant= */ AdaptiveToolbarButtonVariant.PRICE_INSIGHTS,
-                        /* actionChipLabelResId= */ Resources.ID_NULL,
-                        /* tooltipTextResId= */ Resources.ID_NULL,
-                        /* hasErrorBadge= */ false);
-        ButtonDataImpl buttonData = new ButtonDataImpl();
-        buttonData.setButtonSpec(buttonSpec);
-        buttonData.setCanShow(true);
-        buttonData.setEnabled(true);
-        return buttonData;
-    }
-
-    private ButtonData getDataForReaderModeIconButton() {
-        Drawable iconDrawable =
-                AppCompatResources.getDrawable(mActivity, R.drawable.ic_mobile_friendly_24dp);
-        OnClickListener clickListener = mock(OnClickListener.class);
-        OnLongClickListener longClickListener = mock(OnLongClickListener.class);
-        String contentDescription = mActivity.getString(R.string.reader_mode_cpa_button_text);
-
-        // Whether a button is static or dynamic is determined by the button variant.
-        ButtonSpec buttonSpec =
-                new ButtonSpec(
-                        iconDrawable,
-                        clickListener,
-                        longClickListener,
-                        contentDescription,
-                        true,
-                        null,
-                        /* buttonVariant= */ READER_MODE,
-                        /* actionChipLabelResId= */ Resources.ID_NULL,
-                        /* tooltipTextResId= */ Resources.ID_NULL,
-                        /* hasErrorBadge= */ false);
-        ButtonDataImpl buttonData = new ButtonDataImpl();
-        buttonData.setButtonSpec(buttonSpec);
-        buttonData.setCanShow(true);
-        buttonData.setEnabled(true);
-        return buttonData;
-    }
 }

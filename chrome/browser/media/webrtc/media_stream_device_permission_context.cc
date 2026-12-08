@@ -10,14 +10,19 @@
 #include "chrome/common/pref_names.h"
 #include "components/content_settings/core/browser/host_content_settings_map.h"
 #include "components/content_settings/core/common/content_settings.h"
+#include "components/content_settings/core/common/content_settings_pattern.h"
 #include "components/content_settings/core/common/content_settings_utils.h"
 #include "components/permissions/permission_decision.h"
+#include "components/permissions/permission_request_data.h"
 #include "components/permissions/permission_util.h"
 #include "content/public/browser/permission_descriptor_util.h"
 #include "content/public/browser/permission_request_description.h"
+#include "content/public/browser/permission_result.h"
+#include "content/public/browser/render_process_host.h"
 #include "content/public/common/content_features.h"
 #include "content/public/common/content_switches.h"
 #include "content/public/common/url_constants.h"
+#include "extensions/buildflags/buildflags.h"
 #include "extensions/common/constants.h"
 #include "services/network/public/mojom/permissions_policy/permissions_policy_feature.mojom.h"
 
@@ -31,6 +36,15 @@
 #include "content/public/browser/web_contents.h"
 #endif
 
+#if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
+#include "extensions/browser/extension_registry.h"
+#include "extensions/browser/guest_view/web_view/web_view_permission_helper.h"
+#include "extensions/browser/process_map.h"
+#include "extensions/browser/suggest_permission_util.h"
+#include "extensions/common/extension.h"
+#include "extensions/common/permissions/permissions_data.h"
+#endif
+
 namespace {
 
 network::mojom::PermissionsPolicyFeature GetPermissionsPolicyFeature(
@@ -39,7 +53,8 @@ network::mojom::PermissionsPolicyFeature GetPermissionsPolicyFeature(
     return network::mojom::PermissionsPolicyFeature::kMicrophone;
   }
 
-  DCHECK_EQ(ContentSettingsType::MEDIASTREAM_CAMERA, type);
+  CHECK_EQ(ContentSettingsType::MEDIASTREAM_CAMERA, type,
+           base::NotFatalUntil::M161);
   return network::mojom::PermissionsPolicyFeature::kCamera;
 }
 
@@ -53,8 +68,9 @@ MediaStreamDevicePermissionContext::MediaStreamDevicePermissionContext(
           content_settings_type,
           GetPermissionsPolicyFeature(content_settings_type)),
       content_settings_type_(content_settings_type) {
-  DCHECK(content_settings_type_ == ContentSettingsType::MEDIASTREAM_MIC ||
-         content_settings_type_ == ContentSettingsType::MEDIASTREAM_CAMERA);
+  CHECK(content_settings_type_ == ContentSettingsType::MEDIASTREAM_MIC ||
+            content_settings_type_ == ContentSettingsType::MEDIASTREAM_CAMERA,
+        base::NotFatalUntil::M161);
 }
 
 MediaStreamDevicePermissionContext::~MediaStreamDevicePermissionContext() =
@@ -73,7 +89,8 @@ MediaStreamDevicePermissionContext::GetContentSettingStatusInternal(
     policy_name = prefs::kAudioCaptureAllowed;
     urls_policy_name = prefs::kAudioCaptureAllowedUrls;
   } else {
-    DCHECK(content_settings_type_ == ContentSettingsType::MEDIASTREAM_CAMERA);
+    CHECK(content_settings_type_ == ContentSettingsType::MEDIASTREAM_CAMERA,
+          base::NotFatalUntil::M161);
     policy_name = prefs::kVideoCaptureAllowed;
     urls_policy_name = prefs::kVideoCaptureAllowedUrls;
   }
@@ -95,7 +112,7 @@ MediaStreamDevicePermissionContext::GetContentSettingStatusInternal(
     case ALWAYS_ALLOW:
       return CONTENT_SETTING_ALLOW;
     default:
-      DCHECK_EQ(POLICY_NOT_SET, policy);
+      CHECK_EQ(POLICY_NOT_SET, policy, base::NotFatalUntil::M161);
   }
 
   // Check the content setting. TODO(raymes): currently mic/camera permission
@@ -121,7 +138,10 @@ void MediaStreamDevicePermissionContext::NotifyPermissionSet(
     const permissions::PermissionRequestData& request_data,
     permissions::BrowserPermissionCallback callback,
     bool persist,
+    const content::PermissionResult* permission_result,
     const permissions::PermissionPromptDecision& decision) {
+  // TODO(crbug.com/577382000): CHECK-exclusion: Convert to a CHECK once we are
+  // confident it won't be triggered.
   DCHECK(decision.is_final);
 
   // For Android, we need to customize the ContentSettingPermissionContextBase's
@@ -149,20 +169,22 @@ void MediaStreamDevicePermissionContext::NotifyPermissionSet(
   // implementation for `UpdateTabContext()` - if it did, we'd need to stop
   // calling into base class with the parameter not matching user's answer.
 
-  DCHECK(content_settings_type_ == ContentSettingsType::MEDIASTREAM_CAMERA ||
-         content_settings_type_ == ContentSettingsType::MEDIASTREAM_MIC);
+  CHECK(content_settings_type_ == ContentSettingsType::MEDIASTREAM_CAMERA ||
+            content_settings_type_ == ContentSettingsType::MEDIASTREAM_MIC,
+        base::NotFatalUntil::M161);
 
   // Camera and Microphone need to check for additional permissions, but only if
   // they were actually allowed:
   if (decision.overall_decision != PermissionDecision::kAllow) {
     ContentSettingPermissionContextBase::NotifyPermissionSet(
-        request_data, std::move(callback), persist, decision);
+        request_data, std::move(callback), persist, permission_result,
+        decision);
     return;
   }
 
-  // Must exist since permission requests must be initiated from an RFH
-  auto* rfh = content::RenderFrameHost::FromID(
-      request_data.id.global_render_frame_host_id());
+  content::PermissionResult new_permission_result =
+      permission_result ? *permission_result
+                        : ComputeNewPermissionResult(request_data, decision);
 
   // Whether or not the user will ultimately accept the OS permissions, we want
   // to save the content_setting here if we should. This is done here because we
@@ -170,18 +192,17 @@ void MediaStreamDevicePermissionContext::NotifyPermissionSet(
   // `ContentSettingPermissionContextBase::NotifyPermissionSet()` after this
   // point.
   if (persist) {
-    // Need to reretrieve the persisted value, since the underlying permission
-    // status may have changed in the meantime.
-    auto previous_content_setting = GetContentSettingStatusInternal(
-        rfh, request_data.requesting_origin, request_data.embedding_origin);
-    auto new_content_setting = std::get<ContentSetting>(
-        request_data.resolver->ComputePermissionDecisionResult(
-            previous_content_setting, decision));
+    CHECK(new_permission_result.retrieved_permission_setting.has_value());
 
-    UpdateContentSetting(
-        request_data, new_content_setting,
+    UpdateSetting(
+        request_data,
+        new_permission_result.retrieved_permission_setting.value(),
         decision.overall_decision == PermissionDecision::kAllowThisTime);
   }
+
+  // Must exist since permission requests must be initiated from an RFH
+  auto* rfh = content::RenderFrameHost::FromID(
+      request_data.id.global_render_frame_host_id());
 
   content::WebContents* web_contents =
       content::WebContents::FromRenderFrameHost(rfh);
@@ -189,10 +210,9 @@ void MediaStreamDevicePermissionContext::NotifyPermissionSet(
   if (!web_contents) {
     // If we can't get the web contents, we don't know the state of the OS
     // permission, so assume we don't have it.
-    OnAndroidPermissionDecided(request_data.id, request_data.requesting_origin,
-                               request_data.embedding_origin, decision,
+    OnAndroidPermissionDecided(request_data, new_permission_result,
                                std::move(callback),
-                               false /*permission_granted*/);
+                               /*permission_granted=*/false);
     return;
   }
 
@@ -205,7 +225,8 @@ void MediaStreamDevicePermissionContext::NotifyPermissionSet(
   const auto* request = FindPermissionRequest(request_data.id);
   if (request && request->IsEmbeddedPermissionElementInitiated()) {
     ContentSettingPermissionContextBase::NotifyPermissionSet(
-        request_data, std::move(callback), persist, decision);
+        request_data, std::move(callback), persist, &new_permission_result,
+        decision);
     return;
   }
 
@@ -216,19 +237,17 @@ void MediaStreamDevicePermissionContext::NotifyPermissionSet(
     case permissions::PermissionRepromptState::kNoNeed:
       // We would have already returned if permission was denied by the user,
       // and this result indicates that we have all the OS permissions we need.
-      OnAndroidPermissionDecided(
-          request_data.id, request_data.requesting_origin,
-          request_data.embedding_origin, decision, std::move(callback),
-          true /*permission_granted*/);
+      OnAndroidPermissionDecided(request_data, new_permission_result,
+                                 std::move(callback),
+                                 /*permission_granted=*/true);
       return;
 
     case permissions::PermissionRepromptState::kCannotShow:
       // If we cannot show the info bar, then we have to assume we don't have
       // the permissions we need.
-      OnAndroidPermissionDecided(
-          request_data.id, request_data.requesting_origin,
-          request_data.embedding_origin, decision, std::move(callback),
-          false /*permission_granted*/);
+      OnAndroidPermissionDecided(request_data, new_permission_result,
+                                 std::move(callback),
+                                 /*permission_granted=*/false);
       return;
 
     case permissions::PermissionRepromptState::kShow:
@@ -241,19 +260,16 @@ void MediaStreamDevicePermissionContext::NotifyPermissionSet(
               permission_type, content_settings_type_,
               base::BindOnce(&MediaStreamDevicePermissionContext::
                                  OnAndroidPermissionDecided,
-                             weak_ptr_factory_.GetWeakPtr(), request_data.id,
-                             request_data.requesting_origin,
-                             request_data.embedding_origin, decision,
+                             weak_ptr_factory_.GetWeakPtr(),
+                             request_data.Clone(), new_permission_result,
                              std::move(callback)));
       return;
   }
 }
 
 void MediaStreamDevicePermissionContext::OnAndroidPermissionDecided(
-    const permissions::PermissionRequestID& id,
-    const GURL& requesting_origin,
-    const GURL& embedding_origin,
-    const permissions::PermissionPromptDecision& website_permission_decision,
+    const permissions::PermissionRequestData& request_data,
+    const content::PermissionResult& website_permission_result,
     permissions::BrowserPermissionCallback callback,
     bool permission_granted) {
   // If we were supposed to persist the setting we've already done so in the
@@ -267,20 +283,13 @@ void MediaStreamDevicePermissionContext::OnAndroidPermissionDecided(
   // already persisted, and `is_one_time=false` because it is only relevant when
   // persisting permission.
   ContentSettingPermissionContextBase::NotifyPermissionSet(
-      permissions::PermissionRequestData(
-          this, id,
-          content::PermissionRequestDescription(
-              content::PermissionDescriptorUtil::
-                  CreatePermissionDescriptorForPermissionType(
-                      permissions::PermissionUtil::
-                          ContentSettingsTypeToPermissionType(
-                              content_settings_type_))),
-          requesting_origin, embedding_origin),
-      std::move(callback), false /*persist*/,
-      permissions::PermissionPromptDecision{
-          .overall_decision = result_decision,
-          .prompt_options = website_permission_decision.prompt_options,
-          .is_final = true});
+      request_data, std::move(callback), /*persist=*/false,
+      // If the OS-level setting was denied, force recomputing the final
+      // PermissionResult.
+      /*permission_result=*/
+      permission_granted ? &website_permission_result : nullptr,
+      permissions::PermissionPromptDecision{.overall_decision = result_decision,
+                                            .is_final = true});
 }
 
 void MediaStreamDevicePermissionContext::UpdateTabContext(
@@ -290,6 +299,79 @@ void MediaStreamDevicePermissionContext::UpdateTabContext(
   // should be empty.
 }
 #endif
+
+void MediaStreamDevicePermissionContext::DecidePermission(
+    std::unique_ptr<permissions::PermissionRequestData> request_data,
+    permissions::BrowserPermissionCallback callback) {
+#if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
+  content::RenderFrameHost* rfh = content::RenderFrameHost::FromID(
+      request_data->id.global_render_frame_host_id());
+  if (rfh) {
+    url::Origin requesting_origin = rfh->GetLastCommittedOrigin();
+    extensions::WebViewPermissionHelper* web_view_permission_helper =
+        extensions::WebViewPermissionHelper::FromRenderFrameHost(rfh);
+    if (web_view_permission_helper) {
+      // TODO(crbug.com/521370750): This is part of the plumbing to support
+      // PEPC inside <webview> guests. Track full support/enablement here.
+      web_view_permission_helper->RequestMediaPermission(
+          content_settings_type_, requesting_origin.GetURL(),
+          request_data->user_gesture,
+          base::BindOnce(
+              [](base::WeakPtr<MediaStreamDevicePermissionContext> context,
+                 const GURL& requesting_origin, bool allowed) {
+                if (context) {
+                  context->NotifyObservers(
+                      ContentSettingsPattern::FromURLNoWildcard(
+                          requesting_origin),
+                      ContentSettingsPattern::Wildcard(),
+                      ContentSettingsTypeSet(context->content_settings_type_));
+                }
+                return content::PermissionResult(
+                    allowed ? blink::mojom::PermissionStatus::GRANTED
+                            : blink::mojom::PermissionStatus::DENIED,
+                    content::PermissionStatusSource::UNSPECIFIED);
+              },
+              weak_ptr_factory_.GetWeakPtr(), requesting_origin.GetURL())
+              .Then(std::move(callback)));
+      return;
+    }
+
+    extensions::ExtensionRegistry* extension_registry =
+        extensions::ExtensionRegistry::Get(browser_context());
+    const extensions::Extension* extension =
+        extension_registry->enabled_extensions().GetExtensionOrAppByURL(
+            requesting_origin.GetURL());
+    if (extension) {
+      extensions::mojom::APIPermissionID permission_id =
+          (content_settings_type_ == ContentSettingsType::MEDIASTREAM_MIC)
+              ? extensions::mojom::APIPermissionID::kAudioCapture
+              : extensions::mojom::APIPermissionID::kVideoCapture;
+      bool has_permission = false;
+      if (extension->is_platform_app()) {
+        has_permission =
+            extensions::IsExtensionWithPermissionOrSuggestInConsole(
+                permission_id, extension, rfh->GetMainFrame());
+      } else {
+        has_permission =
+            extension->permissions_data()->HasAPIPermission(permission_id);
+      }
+      if (has_permission) {
+        if (extensions::ProcessMap::Get(browser_context())
+                ->Contains(
+                    extension->id(),
+                    request_data->id.global_render_frame_host_id().child_id)) {
+          std::move(callback).Run(content::PermissionResult(
+              blink::mojom::PermissionStatus::GRANTED,
+              content::PermissionStatusSource::UNSPECIFIED));
+          return;
+        }
+      }
+    }
+  }
+#endif  // BUILDFLAG(ENABLE_EXTENSIONS_CORE)
+  permissions::ContentSettingPermissionContextBase::DecidePermission(
+      std::move(request_data), std::move(callback));
+}
 
 void MediaStreamDevicePermissionContext::ResetPermission(
     const GURL& requesting_origin,

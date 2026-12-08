@@ -4,11 +4,16 @@
 
 #include "components/enterprise/browser/reporting/report_util.h"
 
+#include <optional>
+
 #include "base/files/file_path.h"
 #include "base/json/json_writer.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/strings/string_number_conversions.h"
+#include "base/strings/stringprintf.h"
 #include "base/values.h"
+#include "build/build_config.h"
+#include "components/device_signals/core/common/signals_features.h"
 #include "components/enterprise/connectors/core/reporting_constants.h"
 #include "crypto/sha2.h"
 
@@ -63,6 +68,18 @@ base::DictValue AvProductToDict(
 }  // namespace
 
 namespace enterprise_reporting {
+
+// Retry starts with 2 minute delay and is doubled with every failure.
+const net::BackoffEntry::Policy kDefaultReportUploadBackoffPolicy = {
+    0,  // Number of initial errors to ignore before applying
+        // exponential back-off rules.
+    base::Minutes(2).InMilliseconds(),  // Initial delay
+    2,     // Factor by which the waiting time will be multiplied.
+    0.1,   // Fuzzing percentage.
+    -1,    // No maximum delay.
+    -1,    // It's up to the caller to reset the backoff time.
+    false  // Do not always use initial delay.
+};
 
 namespace em = enterprise_management;
 
@@ -150,10 +167,15 @@ std::unique_ptr<em::AntiVirusProduct> TranslateAvProduct(
 }
 #endif  // BUILDFLAG(IS_WIN)
 
-std::string GetSecuritySignalsInReport(
-    const em::ChromeProfileReportRequest& chrome_profile_report_request) {
-  base::DictValue signals_dict;
-  std::string signals_json;
+namespace {
+
+// Populates `signals_dict` with the security signals in
+// `chrome_profile_report_request`. Returns false if the report doesn't contain
+// a browser report for exactly one profile, in which case only the
+// device-level signals are populated.
+bool PopulateSecuritySignalsDict(
+    const em::ChromeProfileReportRequest& chrome_profile_report_request,
+    base::DictValue& signals_dict) {
   signals_dict.Set("Error", "No error found in report");
 
   if (chrome_profile_report_request.has_browser_device_identifier()) {
@@ -212,22 +234,24 @@ std::string GetSecuritySignalsInReport(
                      os_report.verified_apps_enabled());
     signals_dict.Set("security_patch_ms",
                      base::NumberToString(os_report.security_patch_ms()));
+#elif BUILDFLAG(IS_IOS)
+    if (os_report.has_ios_specific_attributes() &&
+        os_report.ios_specific_attributes().has_vendor_id()) {
+      signals_dict.Set("vendor_id",
+                       os_report.ios_specific_attributes().vendor_id());
+    }
 #endif
   }
 
   if (!chrome_profile_report_request.has_browser_report()) {
-    base::JSONWriter::WriteWithOptions(
-        signals_dict, base::JSONWriter::OPTIONS_PRETTY_PRINT, &signals_json);
-    return signals_json;
+    return false;
   }
 
   auto browser_report = chrome_profile_report_request.browser_report();
   signals_dict.Set("browser_version", browser_report.browser_version());
 
   if (browser_report.chrome_user_profile_infos_size() != 1) {
-    base::JSONWriter::WriteWithOptions(
-        signals_dict, base::JSONWriter::OPTIONS_PRETTY_PRINT, &signals_json);
-    return signals_json;
+    return false;
   }
 
   auto chrome_user_profile_info = browser_report.chrome_user_profile_infos(0);
@@ -274,6 +298,11 @@ std::string GetSecuritySignalsInReport(
                      RepeatedFieldptrToList(
                          profile_signals_report.security_event_providers()));
 
+    signals_dict.Set("certificates_count",
+                     chrome_user_profile_info.certificates_size());
+    signals_dict.Set("certificates_were_truncated",
+                     chrome_user_profile_info.certificates_were_truncated());
+
     if (chrome_profile_report_request.has_attestation_payload()) {
       auto attestation_payload =
           chrome_profile_report_request.attestation_payload();
@@ -287,10 +316,53 @@ std::string GetSecuritySignalsInReport(
     }
   }
 
-  base::JSONWriter::WriteWithOptions(
-      signals_dict, base::JSONWriter::OPTIONS_PRETTY_PRINT, &signals_json);
+  return true;
+}
 
+}  // namespace
+
+std::string GetSecuritySignalsInReport(
+    const em::ChromeProfileReportRequest& chrome_profile_report_request) {
+  base::DictValue signals_dict;
+  bool is_complete =
+      PopulateSecuritySignalsDict(chrome_profile_report_request, signals_dict);
+  // Incomplete reports are serialized compactly. This format is part of the
+  // attestation content binding, so it must not change.
+  int options = is_complete ? base::JSONWriter::OPTIONS_PRETTY_PRINT : 0;
+
+  std::string signals_json;
+  base::JSONWriter::WriteWithOptions(signals_dict, options, &signals_json);
   return signals_json;
+}
+
+base::DictValue GetSecuritySignalsDictInReport(
+    const em::ChromeProfileReportRequest& chrome_profile_report_request,
+    bool include_policy_summary) {
+  base::DictValue signals_dict;
+  PopulateSecuritySignalsDict(chrome_profile_report_request, signals_dict);
+
+  if (include_policy_summary &&
+      chrome_profile_report_request.has_browser_report()) {
+    int policy_count = 0;
+    for (const auto& profile_info :
+         chrome_profile_report_request.browser_report()
+             .chrome_user_profile_infos()) {
+      policy_count += profile_info.chrome_policies_size();
+    }
+    if (policy_count > 0) {
+      signals_dict.Set(
+          "chrome_policies",
+          base::StringPrintf("[%d %s collected but omitted for readability]",
+                             policy_count,
+                             policy_count == 1 ? "policy" : "policies"));
+    }
+  }
+
+  return signals_dict;
+}
+
+int GetCurrentContentBindingsVersion() {
+  return 1;
 }
 
 void RecordReportGenerationErrorMetric(ReportGenerationError error) {

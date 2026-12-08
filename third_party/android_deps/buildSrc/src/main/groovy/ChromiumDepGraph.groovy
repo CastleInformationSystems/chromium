@@ -4,7 +4,8 @@
 
 
 import groovy.transform.AutoClone
-import groovy.util.slurpersupport.GPathResult
+import groovy.xml.XmlSlurper
+import groovy.xml.slurpersupport.GPathResult
 import org.gradle.api.Project
 import org.gradle.api.artifacts.*
 import org.gradle.api.artifacts.component.ComponentIdentifier
@@ -22,6 +23,10 @@ import java.nio.file.Paths
  */
 class ChromiumDepGraph {
 
+    // Limit concurrent HTTP requests to avoid bursting hundreds of connections
+    // and exhausting the 512MB Gradle daemon heap.
+    static final int CONCURRENT_HTTP_TASKS = 32
+    static final int HTTP_TIMEOUT_MS = 15000
     private static final String DEFAULT_CIPD_SUFFIX = 'cr2'
 
     // Some libraries don't properly fill their POM with the appropriate licensing information. It is provided here from
@@ -33,6 +38,9 @@ class ChromiumDepGraph {
             com_android_extensions_xr_extensions_xr: new PropertyOverride(
                     licenseUrl: 'https://www.apache.org/licenses/LICENSE-2.0.txt',
                     licenseName: 'Apache-2.0'),
+            com_github_kevinstern_software_and_algorithms: new PropertyOverride(
+                    licenseUrl: 'https://raw.githubusercontent.com/KevinStern/software-and-algorithms/master/LICENSE',
+                    licenseName: 'MIT'),
             com_google_android_datatransport_transport_api: new PropertyOverride(
                     description: 'Interfaces for data logging in gmscore SDKs.'),
             com_google_android_gms_play_services_cloud_messaging: new PropertyOverride(
@@ -49,11 +57,6 @@ class ChromiumDepGraph {
                     licenseName: 'Apache 2.0'),
             com_google_auto_value_auto_value_annotations: new PropertyOverride(
                     licenseUrl: 'https://www.apache.org/licenses/LICENSE-2.0.txt',
-                    licenseName: 'Apache 2.0'),
-            com_google_code_gson_gson: new PropertyOverride(
-                    cpePrefix: 'cpe:/a:google:gson',
-                    description: 'A Java serialization/deserialization library to convert Java Objects into JSON and back',
-                    licenseUrl: 'https://raw.githubusercontent.com/google/gson/master/LICENSE',
                     licenseName: 'Apache 2.0'),
             com_google_errorprone_error_prone_annotation: new PropertyOverride(
                     // Robolectric has a (seemingly unnecessary) dep on this. It's meant to be needed
@@ -87,12 +90,18 @@ class ChromiumDepGraph {
                     description: 'Bridge interfaces for Firebase analytics into gmscore.'),
             com_google_firebase_firebase_messaging: new PropertyOverride(
                     description: 'Firebase Cloud Messaging SDK to send and receive push messages via FCM.'),
+            com_google_googlejavaformat_google_java_format: new PropertyOverride(
+                    licenseUrl: 'https://www.apache.org/licenses/LICENSE-2.0.txt',
+                    licenseName: 'Apache-2.0'),
             com_google_guava_failureaccess: new PropertyOverride(
                     licenseUrl: 'https://www.apache.org/licenses/LICENSE-2.0.txt',
                     licenseName: 'Apache 2.0'),
             com_google_guava_guava: new PropertyOverride(
                     cpePrefix: 'cpe:/a:google:guava',
                     licenseUrl: 'https://www.apache.org/licenses/LICENSE-2.0.txt',
+                    licenseName: 'Apache 2.0'),
+            com_google_jimfs_jimfs: new PropertyOverride(
+                    licenseUrl: 'https://raw.githubusercontent.com/google/jimfs/refs/heads/master/LICENSE',
                     licenseName: 'Apache 2.0'),
             com_google_mlkit_common: new PropertyOverride(
                     licenseUrl: 'https://www.apache.org/licenses/LICENSE-2.0.txt',
@@ -119,21 +128,18 @@ class ChromiumDepGraph {
                     licenseUrl: 'https://raw.githubusercontent.com/mojohaus/animal-sniffer/master/animal-sniffer-annotations/pom.xml',
                     licensePath: 'licenses/Codehaus_License-2009.txt',
                     licenseName: 'MIT'),
-            com_google_protobuf_protobuf_lite: new PropertyOverride(
-                    exclude: true, // There is a phantom dep on this target, but this is deprecated and not used in chrome.
-                    licenseUrl: 'https://raw.githubusercontent.com/protocolbuffers/protobuf/master/LICENSE',
-                    licenseName: 'BSD'),
+            com_google_truth_truth: new PropertyOverride(
+                    licenseUrl: 'https://raw.githubusercontent.com/google/truth/master/LICENSE',
+                    licenseName: 'Apache 2.0'),
             com_google_protobuf_protobuf_javalite: new PropertyOverride(
                     cpePrefix: 'cpe:/a:google:protobuf-javalite',
                     licenseUrl: 'https://raw.githubusercontent.com/protocolbuffers/protobuf/master/LICENSE',
                     licenseName: 'BSD'),
-            io_grpc_grpc_android: new PropertyOverride(
-                    cpePrefix: 'cpe:/a:grpc:grpc',
-                    licenseUrl: 'https://raw.githubusercontent.com/grpc/grpc-java/refs/heads/master/LICENSE',
-                    licenseName: 'Apache 2.0'),
-            io_grpc_grpc_binder: new PropertyOverride(
-                    cpePrefix: 'cpe:/a:grpc:grpc',
-                    licenseUrl: 'https://raw.githubusercontent.com/grpc/grpc-java/refs/heads/master/LICENSE',
+            io_github_eisop_dataflow_errorprone: new PropertyOverride(
+                    licenseName: 'GPL-2.0-with-classpath-exception',
+                    licenseUrl: 'https://www.gnu.org/software/classpath/license.html'),
+            io_github_java_diff_utils_java_diff_utils: new PropertyOverride(
+                    licenseUrl: 'https://raw.githubusercontent.com/java-diff-utils/java-diff-utils/refs/heads/master/LICENSE',
                     licenseName: 'Apache 2.0'),
             io_grpc_grpc_api: new PropertyOverride(
                     cpePrefix: 'cpe:/a:grpc:grpc',
@@ -147,32 +153,13 @@ class ChromiumDepGraph {
                     cpePrefix: 'cpe:/a:grpc:grpc',
                     licenseUrl: 'https://raw.githubusercontent.com/grpc/grpc-java/refs/heads/master/LICENSE',
                     licenseName: 'Apache 2.0'),
-            io_grpc_grpc_protobuf_lite: new PropertyOverride(
-                    cpePrefix: 'cpe:/a:grpc:grpc',
-                    licenseUrl: 'https://raw.githubusercontent.com/grpc/grpc-java/refs/heads/master/LICENSE',
-                    licenseName: 'Apache 2.0'),
             io_grpc_grpc_stub: new PropertyOverride(
-                    cpePrefix: 'cpe:/a:grpc:grpc',
-                    licenseUrl: 'https://raw.githubusercontent.com/grpc/grpc-java/refs/heads/master/LICENSE',
-                    licenseName: 'Apache 2.0'),
-            io_grpc_grpc_testing: new PropertyOverride(
-                    cpePrefix: 'cpe:/a:grpc:grpc',
-                    licenseUrl: 'https://raw.githubusercontent.com/grpc/grpc-java/refs/heads/master/LICENSE',
-                    licenseName: 'Apache 2.0'),
-            io_grpc_grpc_inprocess: new PropertyOverride(
-                    cpePrefix: 'cpe:/a:grpc:grpc',
-                    licenseUrl: 'https://raw.githubusercontent.com/grpc/grpc-java/refs/heads/master/LICENSE',
-                    licenseName: 'Apache 2.0'),
-            io_grpc_grpc_util: new PropertyOverride(
                     cpePrefix: 'cpe:/a:grpc:grpc',
                     licenseUrl: 'https://raw.githubusercontent.com/grpc/grpc-java/refs/heads/master/LICENSE',
                     licenseName: 'Apache 2.0'),
             io_perfmark_perfmark_api: new PropertyOverride(
                     licenseUrl: 'https://raw.githubusercontent.com/perfmark/perfmark/refs/heads/master/LICENSE',
                     licenseName: 'Apache 2.0'),
-            jakarta_inject_jakarta_inject_api: new PropertyOverride(
-                    // Help gradle resolve the same version that our 3pp script does.
-                    versionFilter: '\\d+\\.\\d+\\.\\d+$'),
             javax_annotation_javax_annotation_api: new PropertyOverride(
                     isShipped: false,  // Annotations are stripped by R8.
                     licenseName: 'CDDL-1.1, GPL-2.0-with-classpath-exception',
@@ -199,12 +186,20 @@ class ChromiumDepGraph {
             org_checkerframework_checker_util: new PropertyOverride(
                     licenseUrl: 'https://raw.githubusercontent.com/typetools/checker-framework/master/checker-util/LICENSE.txt',
                     licenseName: 'MIT'),
+            org_commonmark_commonmark: new PropertyOverride(
+                    licenseUrl: 'https://raw.githubusercontent.com/commonmark/commonmark-java/main/LICENSE.txt',
+                    licenseName: 'BSD-2-Clause'),
+            org_commonmark_commonmark_ext_gfm_tables: new PropertyOverride(
+                    licenseUrl: 'https://raw.githubusercontent.com/commonmark/commonmark-java/main/LICENSE.txt',
+                    licenseName: 'BSD-2-Clause'),
             org_conscrypt_conscrypt_openjdk_uber: new PropertyOverride(
                     licenseUrl: 'https://raw.githubusercontent.com/google/conscrypt/master/LICENSE',
                     licenseName: 'Apache 2.0'),
             org_hamcrest_hamcrest: new PropertyOverride(
                     licenseUrl: 'https://raw.githubusercontent.com/hamcrest/JavaHamcrest/master/LICENSE',
                     licenseName: 'BSD'),
+            org_jetbrains_kotlin_kotlin_stdlib: new PropertyOverride(
+                    cpePrefix: 'cpe:/a:jetbrains:kotlin'),
             org_jsoup_jsoup: new PropertyOverride(
                     cpePrefix: 'cpe:/a:jsoup:jsoup:1.14.3',
                     licenseUrl: 'https://raw.githubusercontent.com/jhy/jsoup/master/LICENSE',
@@ -222,19 +217,19 @@ class ChromiumDepGraph {
                     licenseUrl: 'https://www.apache.org/licenses/LICENSE-2.0.txt',
                     licenseName: 'Apache 2.0'),
             org_ow2_asm_asm: new PropertyOverride(
-                    licenseUrl: 'https://gitlab.ow2.org/asm/asm/raw/master/LICENSE.txt',
+                    licenseUrl: 'https://raw.githubusercontent.com/llbit/ow2-asm/f83ab1a894ba4d369dd18c318da0ae35a7ec114a/LICENSE.txt',
                     licenseName: 'BSD'),
             org_ow2_asm_asm_analysis: new PropertyOverride(
-                    licenseUrl: 'https://gitlab.ow2.org/asm/asm/raw/master/LICENSE.txt',
+                    licenseUrl: 'https://raw.githubusercontent.com/llbit/ow2-asm/f83ab1a894ba4d369dd18c318da0ae35a7ec114a/LICENSE.txt',
                     licenseName: 'BSD'),
             org_ow2_asm_asm_commons: new PropertyOverride(
-                    licenseUrl: 'https://gitlab.ow2.org/asm/asm/raw/master/LICENSE.txt',
+                    licenseUrl: 'https://raw.githubusercontent.com/llbit/ow2-asm/f83ab1a894ba4d369dd18c318da0ae35a7ec114a/LICENSE.txt',
                     licenseName: 'BSD'),
             org_ow2_asm_asm_tree: new PropertyOverride(
-                    licenseUrl: 'https://gitlab.ow2.org/asm/asm/raw/master/LICENSE.txt',
+                    licenseUrl: 'https://raw.githubusercontent.com/llbit/ow2-asm/f83ab1a894ba4d369dd18c318da0ae35a7ec114a/LICENSE.txt',
                     licenseName: 'BSD'),
             org_ow2_asm_asm_util: new PropertyOverride(
-                    licenseUrl: 'https://gitlab.ow2.org/asm/asm/raw/master/LICENSE.txt',
+                    licenseUrl: 'https://raw.githubusercontent.com/llbit/ow2-asm/f83ab1a894ba4d369dd18c318da0ae35a7ec114a/LICENSE.txt',
                     licenseName: 'BSD'),
             org_robolectric_annotations: new PropertyOverride(
                     licenseName: 'Apache-2.0, MIT',
@@ -245,9 +240,9 @@ class ChromiumDepGraph {
             org_robolectric_nativeruntime: new PropertyOverride(
                     licenseName: 'Apache-2.0, MIT',
                     licenseUrl: 'https://raw.githubusercontent.com/robolectric/robolectric/master/LICENSE'),
+            // Managed by //third_party/robolectric.
             org_robolectric_nativeruntime_dist_compat: new PropertyOverride(
-                    licenseName: 'Apache-2.0, MIT',
-                    licenseUrl: 'https://raw.githubusercontent.com/robolectric/robolectric/master/LICENSE'),
+                    exclude: true),
             org_robolectric_pluginapi: new PropertyOverride(
                     licenseName: 'Apache-2.0, MIT',
                     licenseUrl: 'https://raw.githubusercontent.com/robolectric/robolectric/master/LICENSE'),
@@ -275,19 +270,9 @@ class ChromiumDepGraph {
             org_robolectric_utils_reflector: new PropertyOverride(
                     licenseName: 'Apache-2.0, MIT',
                     licenseUrl: 'https://raw.githubusercontent.com/robolectric/robolectric/master/LICENSE'),
-            // Prevent version changing ~weekly. https://crbug.com/1257197
-            org_jetbrains_kotlinx_kotlinx_coroutines_core_jvm: new PropertyOverride(
-                    resolveVersion: '1.8.1'),
-            org_jetbrains_kotlinx_kotlinx_coroutines_android: new PropertyOverride(
-                    resolveVersion: '1.8.1'),
-            org_jetbrains_kotlinx_kotlinx_coroutines_guava: new PropertyOverride(
-                    resolveVersion: '1.8.1'),
-            org_jetbrains_kotlinx_kotlinx_serialization_core_jvm: new PropertyOverride(
-                    resolveVersion: '1.7.2'),
-            org_jetbrains_kotlinx_kotlinx_serialization_json: new PropertyOverride(
-                    resolveVersion: '1.7.2', overrideLatest: true),
-            org_jetbrains_kotlinx_kotlinx_coroutines_test_jvm: new PropertyOverride(
-                    resolveVersion: '1.7.3'),
+            org_safere_safere: new PropertyOverride(
+                    licenseUrl: 'https://raw.githubusercontent.com/eaftan/safere/main/LICENSE',
+                    licenseName: 'BSD'),
             io_reactivex_rxjava3_rxjava: new PropertyOverride(
                     exclude: true),  // An unnecessary dep of androidx.xr.runtime.
             org_jetbrains_kotlinx_kotlinx_coroutines_reactive: new PropertyOverride(
@@ -309,6 +294,7 @@ class ChromiumDepGraph {
             'https://scripts.sil.org/cms/scripts/page.php?item_id=OFL_web': 'licenses/SIL_Open_Font.txt',
             'https://www.unicode.org/copyright.html#License': 'licenses/Unicode.txt',
             'https://www.unicode.org/license.html': 'licenses/Unicode.txt',
+            'https://www.gnu.org/software/classpath/license.html': 'licenses/GNU_v2_with_Classpath_Exception_1991.txt',
     ]
 
     final Map<String, DependencyDescription> dependencies = [:] as ConcurrentHashMap<String, DependencyDescription>
@@ -316,9 +302,7 @@ class ChromiumDepGraph {
     Logger logger
     boolean skipLicenses
     boolean warnOnStaleDeps
-
-    // TODO: remove (set to true) when AUTOROLL_MIGRATION_IN_PROGRESS = false
-    boolean tagTargetsAsAutorolled
+    String currentProjectPath
 
     private static String makeModuleIdInner(String group, String module, String version) {
         // Does not include version because by default the resolution strategy for gradle is to use the newest version
@@ -353,8 +337,6 @@ class ChromiumDepGraph {
     void collectDependencies() {
         Set<ResolvedDependency> deps = [] as Set
         Map<String, SortedSet<String>> resolvedDeps = [:]
-        ExecutorService downloadExecutor = Executors.newCachedThreadPool()
-        List<Future> futures = []
         String[] configNames = [
                 'compile',
                 'compileLatest',
@@ -366,7 +348,8 @@ class ChromiumDepGraph {
                 'testCompileLatest',
                 'androidTestCompile',
                 'androidTestCompileLatest',
-                'buildCompileNoDeps'
+                'buildCompileNoDeps',
+                'buildCompileNoDepsLatest'
         ]
         timeIt('** Resolving all deps') {
             for (Project project : projects) {
@@ -396,13 +379,6 @@ class ChromiumDepGraph {
             topLevelIds.add(makeModuleId(dependency.module))
             resolveVersionRecursive(dependency, resolvedVersions)
         }
-        ExecutorService taskExecutor = Executors.newCachedThreadPool()
-        List<Future> taskList = []
-        timeIt("** Parse all pom files") {
-            buildDepDescriptionsAsync(resolvedVersions, taskExecutor, taskList)
-            taskExecutor.shutdown()
-            taskList.each { task -> task.get() }
-        }
 
         // Collect these using prefix match to allow variants "Latest", "NoDeps", "Autorolled".
         Set<String> compileIds = [] as Set
@@ -425,10 +401,12 @@ class ChromiumDepGraph {
             } else {
                 assert false : 'Unknown config ' + key
             }
-            if (tagTargetsAsAutorolled && key.endsWith("Latest")) {
+            if (key.endsWith("Latest")) {
                 autorolledIds.addAll(values)
             }
         }
+
+        buildDepDescriptions(resolvedVersions)
 
         dependencies.each { id, dep ->
             dep.visible = topLevelIds.contains(id)
@@ -468,6 +446,14 @@ class ChromiumDepGraph {
           }
         }
 
+        ExecutorService taskExecutor = Executors.newFixedThreadPool(CONCURRENT_HTTP_TASKS)
+        List<Future> taskList = []
+        timeIt("** Parse all pom files") {
+            fetchPomsAsync(taskExecutor, taskList)
+            taskExecutor.shutdown()
+            taskList.each { task -> task.get() }
+        }
+
         PROPERTY_OVERRIDES.each { id, overrides ->
             DependencyDescription dep = dependencies.get(id)
             if (dep) {
@@ -479,12 +465,6 @@ class ChromiumDepGraph {
                 if (overrides.supportsAndroid != null) {
                     dep.supportsAndroid = overrides.supportsAndroid
                 }
-                // If overrideLatest is true, set it recursively on the dep and all its children. This is convenient
-                // since you do not have to set it on a whole set of old deps.
-                if (overrides.overrideLatest) {
-                    recursivelyOverrideLatestVersion(dep)
-                }
-                dep.versionFilter = overrides.versionFilter
             } else {
                 if (warnOnStaleDeps) {
                     logger.warn('PROPERTY_OVERRIDES has stale dep: ' + id)
@@ -510,17 +490,6 @@ class ChromiumDepGraph {
 
     private static String sanitize(String input) {
         return input.replaceAll('[:.-]', '_')
-    }
-
-    private void recursivelyOverrideLatestVersion(DependencyDescription dep) {
-        dep.overrideLatest = true
-        dep.children.each { childID ->
-            PropertyOverride overrides = PROPERTY_OVERRIDES.get(childID)
-            if (!overrides?.resolveVersion) {
-                DependencyDescription child = dependencies.get(childID)
-                recursivelyOverrideLatestVersion(child)
-            }
-        }
     }
 
     private static boolean areAllModuleArtifactsSameFile(Set<ResolvedArtifact> artifacts) {
@@ -558,7 +527,7 @@ class ChromiumDepGraph {
         dependency.children.each { it -> resolveVersionRecursive(it, resolvedVersions) }
     }
 
-    private void buildDepDescriptionsAsync(Map<String, ResolvedDependency> resolvedDeps, ExecutorService taskExecutor, List<Future> taskList) {
+    private void buildDepDescriptions(Map<String, ResolvedDependency> resolvedDeps) {
         resolvedDeps.each { String id, ResolvedDependency dependency ->
             List<String> childModules = []
 
@@ -567,9 +536,7 @@ class ChromiumDepGraph {
             }
 
             if (dependency.moduleArtifacts.empty) {
-                taskList.add(taskExecutor.submit {
-                    dependencies.put(id, buildDepDescriptionNoArtifact(id, dependency, childModules))
-                })
+                dependencies.put(id, buildDepDescriptionNoArtifact(id, dependency, childModules))
             } else if (!areAllModuleArtifactsSameFile(dependency.moduleArtifacts)) {
                 throw new IllegalStateException("The dependency ${id} has multiple different artifacts: " +
                         "${dependency.moduleArtifacts}")
@@ -578,17 +545,30 @@ class ChromiumDepGraph {
                 if (artifact.extension != 'jar' && artifact.extension != 'aar') {
                     throw new IllegalStateException("Type ${artifact.extension} of ${id} not supported.")
                 }
-                taskList.add(taskExecutor.submit {
-                    dependencies.put(id, buildDepDescription(id, dependency, artifact, childModules))
-                })
+                dependencies.put(id, buildDepDescription(id, dependency, artifact, childModules))
             }
+        }
+    }
+
+    private void fetchPomsAsync(ExecutorService taskExecutor, List<Future> taskList) {
+        // Subprojects are loaded for cross-project Gradle version resolution,
+        // but POM metadata and artifact URL checks are only needed for deps
+        // generated by the current project (skipping deps owned by another
+        // project, excluded deps, and EXISTING_LIBS deps).
+        dependencies.values().each { DependencyDescription dep ->
+            if (!dep.artifact || BuildConfigGenerator.ignoreForCurrentProject(dep, currentProjectPath)) {
+                return
+            }
+            taskList.add(taskExecutor.submit {
+                populateFromPom(dep)
+            })
         }
     }
 
     private DependencyDescription buildDepDescriptionNoArtifact(
             String id, ResolvedDependency dependency, List<String> childModules) {
 
-        return customizeDep(new DependencyDescription(
+        return applyExclusions(new DependencyDescription(
                 id: id,
                 group: dependency.module.id.group,
                 name: dependency.module.id.name,
@@ -604,37 +584,7 @@ class ChromiumDepGraph {
 
     private DependencyDescription buildDepDescription(
             String id, ResolvedDependency dependency, ResolvedArtifact artifact, List<String> childModules) {
-        String pomUrl, repoUrl, fileUrl, description, displayName
-        GPathResult pomContent
-        List<LicenseSpec> licenses = []
-        (repoUrl, pomUrl, pomContent) = computePomFromArtifact(artifact)
-
-        if (!skipLicenses) {
-            licenses = resolveLicenseInformation(pomContent)
-        }
-
-        // Build |fileUrl| by swapping '.pom' file extension with artifact file extension.
-        fileUrl = pomUrl[0..-4] + artifact.extension
-        // Check that the URL is correct explicitly here. Otherwise, we won't
-        // find out until 3pp bot runs.
-        checkDownloadable(fileUrl)
-
-        // Get rid of irrelevant indent that might be present in the XML file.
-        description = pomContent.description?.text()?.trim()?.replaceAll(/\s+/, ' ')
-        displayName = pomContent.name?.text()
-        displayName = displayName ?: dependency.module.id.name
-
-        String url = pomContent.url?.text()
-        if (url) {
-          if (description) {
-            description += "\n\n"
-          } else {
-            description = ""
-          }
-          description += "See also: " + url + "\n"
-        }
-
-        return customizeDep(new DependencyDescription(
+        return applyExclusions(new DependencyDescription(
                 id: id,
                 artifact: artifact,
                 group: dependency.module.id.group,
@@ -643,31 +593,72 @@ class ChromiumDepGraph {
                 extension: artifact.extension,
                 componentId: artifact.id.componentIdentifier,
                 children: Collections.unmodifiableList(new ArrayList<>(childModules)),
-                licenses: licenses,
+                licenses: [],
                 directoryName: id.toLowerCase(),
                 fileName: dependency.module.id.name + "." + artifact.extension,
-                fileUrl: fileUrl,
-                repoUrl: repoUrl,
-                description: description,
-                displayName: displayName,
+                fileUrl: '',
+                repoUrl: '',
+                description: '',
+                displayName: dependency.module.id.name,
                 exclude: false,
                 cipdSuffix: DEFAULT_CIPD_SUFFIX,
         ))
     }
 
-    private void customizeLicenses(DependencyDescription dep, PropertyOverride overrides) {
-        for (LicenseSpec license : dep.licenses) {
-            if (!license.url) {
-                continue
-            }
-            String normalizedLicenseUrl = license.url.replace('http://', 'https://')
-            String licenseOverridePath = LICENSE_OVERRIDES[normalizedLicenseUrl]
-            if (licenseOverridePath) {
-                license.url = ''
-                license.path = licenseOverridePath
-            }
+    private void populateFromPom(DependencyDescription dep) {
+        String repoUrl
+        String pomUrl
+        GPathResult pomContent
+        (repoUrl, pomUrl, pomContent) = computePomFromArtifact(dep.artifact)
+
+        if (!skipLicenses) {
+            dep.licenses = resolveLicenseInformation(pomContent)
         }
 
+        // Build |fileUrl| by swapping '.pom' file extension with artifact file extension.
+        String fileUrl = pomUrl[0..-4] + dep.extension
+        // Check that the URL is correct explicitly here. Otherwise, we won't
+        // find out until 3pp bot runs.
+        checkDownloadable(fileUrl)
+
+        // Get rid of irrelevant indent that might be present in the XML file.
+        String description = pomContent.description?.text()?.trim()?.replaceAll(/\s+/, ' ')
+        String displayName = pomContent.name?.text()
+        displayName = displayName ?: dep.name
+
+        String url = pomContent.url?.text()
+        if (url) {
+            if (description) {
+                description += "\n\n"
+            } else {
+                description = ""
+            }
+            description += "See also: " + url + "\n"
+        }
+
+        dep.repoUrl = repoUrl
+        dep.fileUrl = fileUrl
+        dep.description = description
+        dep.displayName = displayName
+
+        customizeDep(dep)
+    }
+
+    // Exclusions feed the reachability pass and the POM fetch filter in
+    // collectDependencies(), so they are applied when each
+    // DependencyDescription is created, before any POM is fetched.
+    private DependencyDescription applyExclusions(DependencyDescription dep) {
+        Boolean overrideExclude = PROPERTY_OVERRIDES.get(dep.id)?.exclude
+        if (overrideExclude != null) {
+            dep.exclude = overrideExclude
+        }
+        if (skipLicenses && dep.id?.endsWith('license')) {
+            dep.exclude = true
+        }
+        return dep
+    }
+
+    private void customizeLicenses(DependencyDescription dep, PropertyOverride overrides) {
         if (dep.id?.startsWith('com_google_android_')) {
             logger.debug("Using Android license for $dep.id")
             dep.licenses.clear()
@@ -692,9 +683,26 @@ class ChromiumDepGraph {
                 }
             }
         }
+
+        for (LicenseSpec license : dep.licenses) {
+            if (license.path) {
+                continue
+            }
+            if (!license.url) {
+                continue
+            }
+            String normalizedLicenseUrl = license.url.replace('http://', 'https://')
+            String licenseOverridePath = LICENSE_OVERRIDES[normalizedLicenseUrl]
+            if (licenseOverridePath) {
+                license.url = ''
+                license.path = licenseOverridePath
+            }
+        }
     }
 
-    private DependencyDescription customizeDep(DependencyDescription dep) {
+    // Applies description fallbacks, overrides, and license overrides to the
+    // POM metadata of a dep that the current project generates.
+    private void customizeDep(DependencyDescription dep) {
         if (dep.id?.startsWith('androidx_')) {
             // By default androidx dependencies' licenses are compatible with android.
             dep.licenseAndroidCompatible = true
@@ -730,22 +738,14 @@ class ChromiumDepGraph {
                 description = overrides.description ?: description
                 cipdSuffix = overrides.cipdSuffix ?: cipdSuffix
                 cpePrefix = overrides.cpePrefix ?: cpePrefix
-                if (overrides.exclude != null) {
-                    exclude = overrides.exclude
-                }
             }
         }
 
         if (skipLicenses) {
             dep.licenses = []
-            if (dep.id?.endsWith('license')) {
-                dep.exclude = true
-            }
         } else {
             customizeLicenses(dep, overrides)
         }
-
-        return dep
     }
 
     private static List<LicenseSpec> resolveLicenseInformation(GPathResult pomContent) {
@@ -808,13 +808,30 @@ class ChromiumDepGraph {
             //
             // The file url will be: https://maven.google.com/android/arch/core/common/1.1.1/common-1.1.1.pom
             String fileUrl = String.format('%s/%s', repoUrl, componentPomSubPath)
-            try {
-                GPathResult content = new XmlSlurper(
-                        false /* validating */, false /* namespaceAware */).parse(fileUrl)
-                logger.debug("Succeeded in resolving url $fileUrl")
-                return [repoUrl, fileUrl, content]
-            } catch (ignored) {
-                logger.debug("Failed in resolving url $fileUrl")
+            int maxRetries = 3
+            int delayMs = 1000
+            for (int retry = 0; retry <= maxRetries; retry++) {
+                try {
+                    URLConnection connection = new URL(fileUrl).openConnection()
+                    connection.connectTimeout = HTTP_TIMEOUT_MS
+                    connection.readTimeout = HTTP_TIMEOUT_MS
+                    GPathResult content = connection.inputStream.withCloseable { stream ->
+                        new XmlSlurper(false /* validating */, false /* namespaceAware */).parse(stream)
+                    }
+                    logger.debug("Succeeded in resolving url $fileUrl")
+                    return [repoUrl, fileUrl, content]
+                } catch (java.io.FileNotFoundException fnfe) {
+                    logger.debug("FileNotFoundException for url $fileUrl: " + fnfe.getMessage())
+                    break
+                } catch (Throwable e) {
+                    if (retry == maxRetries) {
+                        logger.warn("Failed in resolving url $fileUrl after $maxRetries retries: " + e.getMessage(), e)
+                        e.printStackTrace()
+                    } else {
+                        logger.warn("Transient failure for url $fileUrl (retry ${retry + 1}/${maxRetries}): " + e.getMessage())
+                        Thread.sleep(delayMs * (retry + 1))
+                    }
+                }
             }
         }
         throw new RuntimeException("Could not find pom from artifact $componentPomSubPath in $repoUrls")
@@ -828,18 +845,39 @@ class ChromiumDepGraph {
             }
             return
         }
-        // Use a background thread to avoid slowing down main thread.
-        // Saves about 80 seconds currently.
-        new Thread().start(() -> {
-            HttpURLConnection http = new URL(url).openConnection()
-            http.requestMethod = 'HEAD'
-            if (http.responseCode != 200) {
-                new RuntimeException("Resolved POM but could not resolve $url").printStackTrace()
-                // Exception is logged and ignored if thrown, so explicitly exit.
-                System.exit(1)
+        int maxRetries = 3
+        int delayMs = 1000
+        for (int retry = 0; retry <= maxRetries; retry++) {
+            HttpURLConnection http = null
+            int code = -1
+            try {
+                http = (HttpURLConnection) new URL(url).openConnection()
+                http.requestMethod = 'HEAD'
+                http.connectTimeout = HTTP_TIMEOUT_MS
+                http.readTimeout = HTTP_TIMEOUT_MS
+                code = http.responseCode
+            } catch (Throwable t) {
+                if (retry == maxRetries) {
+                    throw new RuntimeException(
+                            "Resolved POM but failed to connect to $url: " + t.getMessage(), t)
+                }
+            } finally {
+                if (http != null) {
+                    http.disconnect()
+                }
             }
-            http.disconnect()
-        })
+            if (code == 200) {
+                return
+            }
+            if (code == 404) {
+                throw new RuntimeException("Resolved POM but got 404 for $url")
+            }
+            if (code != -1 && retry == maxRetries) {
+                throw new RuntimeException(
+                        "Resolved POM but got response code $code for $url after $maxRetries retries")
+            }
+            Thread.sleep(delayMs * (retry + 1))
+        }
     }
 
     // Checks if currentVersion is lower than versionInQuestion.
@@ -895,13 +933,6 @@ class ChromiumDepGraph {
         List<String> children
         String cipdSuffix
         String cpePrefix
-        // The fetch_all.py normally fetches the latest version instead of the declared version in build.gradle. When
-        // overrideLatest is set to true, the actual version resolved by gradle (based on what is declared in
-        // build.gradle as well as the version other dependencies need) will be used.
-        Boolean overrideLatest
-        // When set, //third_party/android_deps/fetch_common.py will only versions that contain this string to be valid.
-        // This variable is not used in groovy code.
-        String versionFilter
 
         String getDirectoryPath() {
             return BuildConfigGenerator.LIBS_DIRECTORY + '/' + directoryName
@@ -939,9 +970,8 @@ class ChromiumDepGraph {
             return Paths.get(basePath).relativize(Paths.get(this.projectPath)).toString()
         }
 
-        // When writing the BUILD.gn, the paths of autorolled deps is rebased
-        // with respect to the main project path since the autorolled BUILD.gn
-        // is imported to the main BUILD.gn
+        // Autorolled deps (including androidx) write paths relative to
+        // MAIN_PROJECT_PATH, e.g. "../androidx/cipd/..." in androidx's BUILD.gn.
         String getRebasedCommittedDirectoryPath(String currentProjectPath) {
             if (currentProjectPath == this.projectPath) {
                 return this.committedDirectoryPath
@@ -968,9 +998,6 @@ class ChromiumDepGraph {
             if (isAndroidx) {
                 return BuildConfigGenerator.ANDROIDX_PROJECT_PATH
             }
-            if (isAutorolled) {
-                return BuildConfigGenerator.AUTOROLLED_PROJECT_PATH
-            }
             return BuildConfigGenerator.MAIN_PROJECT_PATH
         }
 
@@ -979,9 +1006,6 @@ class ChromiumDepGraph {
             if (isAndroidx) {
                 return BuildConfigGenerator.ANDROIDX_PROJECT_PATH
             }
-            // While autorolled targets are generated as part of
-            // AUTOROLLED_PROJECT_PATH's BUILD.gn, it is declared inside a gn
-            // template to be imported into the MAIN_PROJECT_PATH's BUILD.gn.
             return BuildConfigGenerator.MAIN_PROJECT_PATH
         }
     }
@@ -1000,7 +1024,5 @@ class ChromiumDepGraph {
         Boolean supportsAndroid
         // Set to true if this dependency is not needed.
         Boolean exclude
-        Boolean overrideLatest
-        String versionFilter
     }
 }

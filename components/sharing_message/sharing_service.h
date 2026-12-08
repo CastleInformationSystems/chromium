@@ -24,7 +24,6 @@
 #include "components/sharing_message/sharing_device_registration.h"
 #include "components/sharing_message/sharing_message_sender.h"
 #include "components/sharing_message/sharing_send_message_result.h"
-#include "components/sync/protocol/device_info_specifics.pb.h"
 #include "components/sync/service/sync_service_observer.h"
 #include "net/base/backoff_entry.h"
 
@@ -86,7 +85,7 @@ class SharingService : public KeyedService,
   // Returns a list of devices that is available to receive messages.
   // All returned devices have the specified |required_feature|.
   virtual SharingDeviceList GetDeviceCandidates(
-      sync_pb::SharingSpecificFields::EnabledFeatures required_feature) const;
+      syncer::DeviceInfo::SharingFeature required_feature) const;
 
   // Sends a Sharing message to remote device.
   // |device|: The receiver device.
@@ -105,7 +104,7 @@ class SharingService : public KeyedService,
       SharingMessageSender::ResponseCallback callback);
 
   // Unencrypted message counterpart to the above function.
-  virtual base::OnceClosure SendUnencryptedMessageToDevice(
+  virtual base::OnceClosure SendIosPushMessageToDevice(
       const SharingTargetDeviceInfo& device,
       sync_pb::UnencryptedSharingMessage message,
       SharingMessageSender::ResponseCallback callback);
@@ -133,7 +132,7 @@ class SharingService : public KeyedService,
 
   // Used to register devices with required capabilities in tests.
   void RegisterDeviceInTesting(
-      std::set<sync_pb::SharingSpecificFields_EnabledFeatures> enabled_features,
+      std::set<syncer::DeviceInfo::SharingFeature> enabled_features,
       SharingDeviceRegistration::RegistrationCallback callback);
 
   SharingDeviceSource* GetDeviceSource() const;
@@ -156,25 +155,21 @@ class SharingService : public KeyedService,
       const;
 
   // SendTabToSelfModelObserver implementation.
-  void EntriesAddedRemotely(
-      const std::vector<const send_tab_to_self::SendTabToSelfEntry*>&
-          new_entries) override {}
-  void EntriesRemovedRemotely(const std::vector<std::string>& guids) override {}
-  void SendTabToSelfModelLoaded() override {}
-  void EntryAddedLocally(
+  void OnEntryAddedLocally(
       const send_tab_to_self::SendTabToSelfEntry* entry) override;
-
- private:
-  void ResetConnectionToSyncService();
 
   // Overrides for KeyedService
   void Shutdown() override;
+
+ private:
+  void ResetConnectionToSyncService();
 
   // Overrides for syncer::SyncServiceObserver.
   void OnSyncShutdown(syncer::SyncService* sync) override;
   void OnStateChanged(syncer::SyncService* sync) override;
 
   void RegisterDevice();
+  void RetryRegisterDevice();
   void UnregisterDevice();
 
   void OnDeviceRegistered(SharingDeviceRegistrationResult result);
@@ -198,6 +193,10 @@ class SharingService : public KeyedService,
 
   net::BackoffEntry backoff_entry_;
   State state_;
+
+  // True if the previous browser session had a persisted FCM registration
+  // that has not yet been unregistered in this session.
+  bool should_unregister_previous_session_ = false;
 
   base::CancelableTaskTracker task_tracker_;
 

@@ -6,7 +6,8 @@
 
 #include "build/build_config.h"
 #include "chrome/browser/apps/link_capturing/link_capturing_feature_test_support.h"
-#include "chrome/browser/ui/browser.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/web_applications/test/web_app_install_test_utils.h"
 #include "chrome/browser/web_applications/web_app_install_info.h"
 #include "chrome/browser/web_applications/web_app_navigation_capturing_browsertest_base.h"
@@ -27,7 +28,8 @@ class WebAppNavigationCapturingAuxContentFocusBrowserTest
       public testing::WithParamInterface<ManifestLaunchHandler_ClientMode> {
  protected:
   GURL GetAppUrl() {
-    return https_server()->GetURL("/web_apps/aux_content_no_focus/index.html");
+    return embedded_https_test_server().GetURL(
+        "/web_apps/aux_content_no_focus/index.html");
   }
 };
 
@@ -39,10 +41,10 @@ class WebAppNavigationCapturingAuxContentFocusBrowserTest
 #endif
 IN_PROC_BROWSER_TEST_P(WebAppNavigationCapturingAuxContentFocusBrowserTest,
                        MAYBE_NoFocusForAuxContent) {
-  webapps::AppId app_id = test::InstallWebApp(
-      profile(), WebAppInstallInfo::CreateForTesting(
-                     GetAppUrl(), blink::mojom::DisplayMode::kMinimalUi,
-                     mojom::UserDisplayMode::kStandalone, GetParam()));
+  test::InstallWebApp(profile(),
+                      WebAppInstallInfo::CreateForTesting(
+                          GetAppUrl(), blink::mojom::DisplayMode::kMinimalUi,
+                          mojom::UserDisplayMode::kStandalone, GetParam()));
 
   // Launch the app in an auxiliary browsing context (opener = true).
   content::WebContents* intermediary_tab =
@@ -59,12 +61,12 @@ IN_PROC_BROWSER_TEST_P(WebAppNavigationCapturingAuxContentFocusBrowserTest,
   // inspect that the aux_content tab isn't brought into focus again.
   intermediary_tab->Focus();
 
-  Browser* app_browser = CallWindowOpenExpectNewBrowser(
+  BrowserWindowInterface* app_browser = CallWindowOpenExpectNewBrowser(
       intermediary_tab, GetAppUrl(), /* with_opener= */ false);
   ASSERT_TRUE(app_browser);
   content::WebContents* app_contents =
       app_browser->tab_strip_model()->GetWebContentsAt(0);
-  EXPECT_EQ(Browser::Type::TYPE_APP, app_browser->type());
+  EXPECT_EQ(BrowserWindowInterface::Type::TYPE_APP, app_browser->GetType());
 
   WaitForLaunchParams(app_contents, /* min_launch_params_to_wait_for= */ 1);
   std::vector<GURL> launch_params = apps::test::GetLaunchParamUrlsInContents(

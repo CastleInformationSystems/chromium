@@ -6,13 +6,16 @@
 #define COMPONENTS_VIZ_SERVICE_DISPLAY_SKIA_RENDERER_H_
 
 #include <memory>
+#include <optional>
 #include <tuple>
 #include <unordered_set>
 #include <utility>
 #include <vector>
 
 #include "base/containers/flat_map.h"
+#include "base/containers/flat_set.h"
 #include "base/memory/raw_ptr.h"
+#include "base/trace_event/memory_dump_provider.h"
 #include "build/build_config.h"
 #include "components/viz/common/resources/transferable_resource.h"
 #include "components/viz/service/display/direct_renderer.h"
@@ -43,7 +46,9 @@ class TileDrawQuad;
 // TODO(crbug.com/40554816): SkColorSpace is only a subset comparing to
 // gfx::ColorSpace. Need to figure out support for color space that is not
 // covered by SkColorSpace.
-class VIZ_SERVICE_EXPORT SkiaRenderer : public DirectRenderer {
+class VIZ_SERVICE_EXPORT SkiaRenderer
+    : public DirectRenderer,
+      public base::trace_event::MemoryDumpProvider {
  public:
   // TODO(penghuang): Remove skia_output_surface when DDL is used everywhere.
   SkiaRenderer(const RendererSettings* settings,
@@ -58,6 +63,12 @@ class VIZ_SERVICE_EXPORT SkiaRenderer : public DirectRenderer {
 
   ~SkiaRenderer() override;
 
+  // base::trace_event::MemoryDumpProvider implementation. Dumps all the
+  // BufferQueues owned by this renderer, since registering each BufferQueue
+  // individually would take the MemoryDumpManager lock once per render pass.
+  bool OnMemoryDump(const base::trace_event::MemoryDumpArgs& args,
+                    base::trace_event::ProcessMemoryDump* pmd) override;
+
   void SwapBuffers(SwapFrameData swap_frame_data) override;
   void SwapBuffersSkipped() override;
   void SwapBuffersComplete(const gpu::SwapBuffersCompleteParams& params,
@@ -70,9 +81,11 @@ class VIZ_SERVICE_EXPORT SkiaRenderer : public DirectRenderer {
       bool create_if_necessary) override;
   void SetDelegatedInkMetadata(
       std::unique_ptr<gfx::DelegatedInkMetadata> metadata) override;
-  gfx::Rect GetCurrentFramebufferDamage() const override;
+  gfx::Rect GetCurrentFramebufferDamage(
+      const AggregatedRenderPassId& render_pass_id) const override;
   void Reshape(const OutputSurface::ReshapeParams& reshape_params) override;
   void EnsureMinNumberOfBuffers(int n) override;
+  int GetCurrentAllocatedBuffers() const override;
 #if BUILDFLAG(IS_OZONE)
   gpu::Mailbox GetPrimaryPlaneOverlayTestingMailbox() override;
 #endif
@@ -109,7 +122,7 @@ class VIZ_SERVICE_EXPORT SkiaRenderer : public DirectRenderer {
   void EnsureScissorTestDisabled() override;
   void CopyDrawnRenderPass(const copy_output::RenderPassGeometry& geometry,
                            std::unique_ptr<CopyOutputRequest> request) override;
-  void DidChangeVisibility() override;
+  void DidChangeHasBackBuffers() override;
   void SetDelegatedInkPointRendererSkiaForTest(
       std::unique_ptr<DelegatedInkPointRendererSkia> renderer) override;
   bool SupportsBGRA() const override;
@@ -181,6 +194,8 @@ class VIZ_SERVICE_EXPORT SkiaRenderer : public DirectRenderer {
       const SkImage* image,
       const gfx::RectF& valid_texel_bounds,
       DrawQuadParams* params) const;
+  gfx::RectF GetRenderPassLogicalBounds(
+      AggregatedRenderPassId render_pass_id) const;
 
   bool MustFlushBatchedQuads(const DrawQuad* new_quad,
                              const DrawRPDQParams* rpdq_params,
@@ -210,11 +225,6 @@ class VIZ_SERVICE_EXPORT SkiaRenderer : public DirectRenderer {
                        const DrawRPDQParams* rpdq_params,
                        SkPaint* paint,
                        DrawQuadParams* params);
-
-  void DrawPaintOpBuffer(const cc::PaintOpBuffer* buffer,
-                         const std::optional<SkColor4f>& clear_color,
-                         const TileDrawQuad* quad,
-                         const DrawQuadParams* params);
 
   // RenderPass draw quads can only be batch when they aren't bypassed and
   // don't have any advanced effects (eg. filter).
@@ -275,9 +285,14 @@ class VIZ_SERVICE_EXPORT SkiaRenderer : public DirectRenderer {
                       gpu::Mailbox mailbox,
                       bool is_root,
                       bool is_scanout,
-                      bool scanout_dcomp_surface);
-    RenderPassBacking(const RenderPassBacking&);
-    RenderPassBacking& operator=(const RenderPassBacking&);
+                      bool scanout_dcomp_surface,
+                      std::unique_ptr<BufferQueue> buffer_queue);
+    RenderPassBacking(RenderPassBacking&&);
+    RenderPassBacking& operator=(RenderPassBacking&&);
+    ~RenderPassBacking();
+
+    bool IsSufficientForRequirements(
+        const RenderPassRequirements& requirements) const;
 
     gfx::Size size;
     bool generate_mipmap = false;
@@ -291,6 +306,9 @@ class VIZ_SERVICE_EXPORT SkiaRenderer : public DirectRenderer {
     // This is the rect that has been drawn to this backing. It starts out as
     // empty and is expanded as drawing operations are made to this backing.
     gfx::Rect drawn_rect;
+    // BufferQueue used to allocate and manage buffers for this render pass.
+    // It is only used when the render pass is eligible for scanout.
+    std::unique_ptr<BufferQueue> buffer_queue;
   };
 
 #if BUILDFLAG(IS_APPLE) || BUILDFLAG(IS_OZONE) || BUILDFLAG(IS_WIN)
@@ -301,8 +319,7 @@ class VIZ_SERVICE_EXPORT SkiaRenderer : public DirectRenderer {
 
   // Returns a |RenderPassBacking| whose mailbox can be scheduled directly as an
   // overlay.
-  std::optional<SkiaRenderer::RenderPassBacking>
-  GetRenderPassBackingForDirectScanout(
+  const SkiaRenderer::RenderPassBacking* GetRenderPassBackingForDirectScanout(
       const AggregatedRenderPassId& render_pass_id) const;
 
   RenderPassOverlayParams* GetOrCreateRenderPassOverlayBacking(
@@ -362,6 +379,11 @@ class VIZ_SERVICE_EXPORT SkiaRenderer : public DirectRenderer {
   // In the current render pass' backing's buffer space, contained by
   // |current_viewport_rect_|.
   gfx::Rect current_render_pass_update_rect_;
+
+  // When content with the sRGB transfer function must be drawn as gamma 2.2
+  // into the current render pass, sRGB primaries with the gamma 2.2 transfer
+  // function. Null otherwise, including outside of render passes.
+  sk_sp<SkColorSpace> srgb_as_gamma22_color_space_;
 
   // The scissor rect for the current draw. In the same coordinate space as and
   // contained by |current_render_pass_update_rect_|.
@@ -469,9 +491,9 @@ class VIZ_SERVICE_EXPORT SkiaRenderer : public DirectRenderer {
       return resource_lock->mailbox();
     }
 
-    const gpu::SyncToken& sync_token() const {
+    std::vector<gpu::SyncToken> GetSyncTokens() const {
       DCHECK(resource_lock.has_value());
-      return resource_lock->sync_token();
+      return resource_lock->GetSyncTokens();
     }
 
     void MaybeCopyReleaseFence(const gfx::GpuFenceHandle& release_fence) {
@@ -530,8 +552,6 @@ class VIZ_SERVICE_EXPORT SkiaRenderer : public DirectRenderer {
       awaiting_release_overlay_locks_;
 #endif  // BUILDFLAG(IS_APPLE)
 
-  const bool is_using_raw_draw_;
-
   // Returns true if we need to push a color conversion layer to correctly draw
   // |render_pass|'s contents.
   bool NeedsLayerForColorConversion(const AggregatedRenderPass* render_pass);
@@ -539,6 +559,19 @@ class VIZ_SERVICE_EXPORT SkiaRenderer : public DirectRenderer {
   // Returns the color space of the current draw layer, which may differ from
   // the render pass' color space.
   gfx::ColorSpace CurrentDrawLayerColorSpace() const;
+
+  // Returns the color space as which SDR content in `color_space` must be
+  // drawn into the current render pass, or null if it can be drawn as is. When
+  // the display system decodes sRGB as gamma 2.2 (see
+  // gfx::DisplayColorSpaces::srgb_is_gamma22()), content with the sRGB
+  // transfer function is decoded with gamma 2.2 when it is converted to an HDR
+  // output color space.
+  sk_sp<SkColorSpace> GetSrgbAsGamma22ColorSpace(
+      const gfx::ColorSpace& color_space) const;
+
+  // Computes `srgb_as_gamma22_color_space_` for `render_pass`, which is about
+  // to be drawn.
+  void UpdateSrgbAsGamma22ColorSpace(const AggregatedRenderPass* render_pass);
 
   // A layer that may be pushed at the start of |BeginDrawingRenderPass| that is
   // the size of the pass' update rect. Drawing done inside this layer is in a
@@ -548,9 +581,39 @@ class VIZ_SERVICE_EXPORT SkiaRenderer : public DirectRenderer {
   bool UsingSkiaForDelegatedInk() const;
   uint32_t debug_tint_modulate_count_ = 0;
 
-  // Used to get mailboxes for the root render pass when
-  // capabilities().renderer_allocates_images = true.
-  std::unique_ptr<BufferQueue> buffer_queue_;
+  std::unique_ptr<BufferQueue> CreateBufferQueue();
+
+  // Returns the BufferQueue for the given render pass, or nullptr if none
+  // exists. For root render passes this returns root_buffer_queue_; for
+  // non-root passes it returns the backing's buffer_queue.
+  BufferQueue* GetRenderPassBufferQueue(
+      const AggregatedRenderPassId& render_pass_id) const;
+
+  // Whether the renderer allocates BufferQueue-backed images for all scanout
+  // render passes, not just the root.
+  bool use_buffer_queue_for_non_root_passes_ = false;
+
+  // The BufferQueue used to allocate and manage buffers for the root render
+  // pass when |use_buffer_queue_for_root_| is true. Non-root render passes
+  // store their own BufferQueue in RenderPassBacking::buffer_queue instead.
+  // This is omitted from the render pass backing because Display expects
+  // the root framebuffer to live longer than the root render pass - for
+  // example, when the root render pass is changing and `SwapBuffersComplete`
+  // is called.
+  std::unique_ptr<BufferQueue> root_buffer_queue_;
+
+  // Tracks which non-root render pass buffer queues had SwapBuffers() called
+  // for each frame, so that SwapBuffersComplete() can be called on exactly
+  // the right queues. This is necessary because SwapBuffers and
+  // SwapBuffersComplete ordering is independent: a render pass backing may not
+  // exist during one frame's SwapBuffers but be created before that frame's
+  // SwapBuffersComplete arrives. The root buffer queue lives on the
+  // SkiaRenderer directly and does not require tracking in this manner.
+  base::circular_deque<base::flat_set<AggregatedRenderPassId>>
+      pending_render_pass_buffer_queue_swaps_;
+
+  // Single-entry reuse pool for scanout backings.
+  std::optional<RenderPassBacking> scanout_backing_for_reuse_;
 
 #if BUILDFLAG(ENABLE_VULKAN) && BUILDFLAG(IS_CHROMEOS) && \
     BUILDFLAG(USE_V4L2_CODEC)

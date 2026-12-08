@@ -5,11 +5,20 @@
 #ifndef CHROME_BROWSER_RENDERER_CONTEXT_MENU_LINK_TO_TEXT_MENU_OBSERVER_H_
 #define CHROME_BROWSER_RENDERER_CONTEXT_MENU_LINK_TO_TEXT_MENU_OBSERVER_H_
 
+#include <stddef.h>
+
+#include <memory>
+#include <optional>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
 #include "base/memory/raw_ptr.h"
+#include "base/memory/weak_ptr.h"
 #include "components/renderer_context_menu/render_view_context_menu_observer.h"
 #include "components/shared_highlighting/core/common/shared_highlighting_metrics.h"
 #include "content/public/browser/render_frame_host.h"
-#include "services/service_manager/public/cpp/interface_provider.h"
+#include "mojo/public/cpp/bindings/remote.h"
 #include "third_party/blink/public/mojom/annotation/annotation.mojom-shared.h"
 #include "third_party/blink/public/mojom/link_to_text/link_to_text.mojom.h"
 #include "url/gurl.h"
@@ -89,6 +98,9 @@ class LinkToTextMenuObserver : public RenderViewContextMenuObserver {
   // Copies given text to clipboard.
   void CopyTextToClipboard(const std::string& text);
 
+  // Returns the label for the "Copy link to text" context menu item.
+  std::u16string GetCopyLinkToTextLabel() const;
+
   // Returns |remote_|, for the frame in which the context menu was opened.
   mojo::Remote<blink::mojom::TextFragmentReceiver>& GetRemote();
 
@@ -112,6 +124,8 @@ class LinkToTextMenuObserver : public RenderViewContextMenuObserver {
 
   // True when the context menu was opened with text selected.
   bool open_from_new_selection_ = false;
+
+  std::u16string selected_text_;
 
   std::optional<std::string> generated_link_;
 

@@ -6,8 +6,10 @@
 
 #include <string>
 
+#include "base/test/gtest_util.h"
 #include "base/test/metrics/histogram_tester.h"
 #include "base/test/metrics/user_action_tester.h"
+#include "components/metrics/profile_metrics_service.h"
 #include "testing/gtest/include/gtest/gtest.h"
 
 namespace signin_metrics {
@@ -23,7 +25,6 @@ const AccessPoint kAccessPointsThatSupportUserAction[] = {
     AccessPoint::kExtensions,
     AccessPoint::kBookmarkBubble,
     AccessPoint::kBookmarkManager,
-    AccessPoint::kAvatarBubbleSignIn,
     AccessPoint::kUserManager,
     AccessPoint::kFullscreenSigninPromo,
     AccessPoint::kRecentTabs,
@@ -39,17 +40,23 @@ const AccessPoint kAccessPointsThatSupportUserAction[] = {
     AccessPoint::kReadingList,
     AccessPoint::kSetUpList,
     AccessPoint::kChromeSigninInterceptBubble,
-    AccessPoint::kTabOrganization,
     AccessPoint::kNotificationsOptInScreenContentToggle,
-    AccessPoint::kAvatarBubbleSignInWithSyncPromo,
+    AccessPoint::kProfileMenuPrimaryButton,
     AccessPoint::kProductSpecifications,
     AccessPoint::kAddressBubble,
     AccessPoint::kGlicLaunchButton,
+    AccessPoint::kHistoryPage,
     AccessPoint::kNonModalSigninPasswordPromo,
     AccessPoint::kNonModalSigninBookmarkPromo,
     AccessPoint::kUserManagerWithPrefilledEmail,
     AccessPoint::kEnterpriseDialogAfterSigninInterception,
     AccessPoint::kCredentialExchangeImport,
+    AccessPoint::kIosPageActionMenu,
+    AccessPoint::kIosGeminiButtonToolbar,
+    AccessPoint::kSettingsAutofillAndPasswords,
+    AccessPoint::kIndigo,
+    AccessPoint::kSkills,
+    AccessPoint::kPasswordManagerCard,
 };
 
 const AccessPoint kAccessPointsThatSupportImpression[] = {
@@ -60,7 +67,6 @@ const AccessPoint kAccessPointsThatSupportImpression[] = {
     AccessPoint::kExtensionInstallBubble,
     AccessPoint::kBookmarkBubble,
     AccessPoint::kBookmarkManager,
-    AccessPoint::kAvatarBubbleSignIn,
     AccessPoint::kFullscreenSigninPromo,
     AccessPoint::kRecentTabs,
     AccessPoint::kPasswordBubble,
@@ -78,6 +84,9 @@ const AccessPoint kAccessPointsThatSupportImpression[] = {
     AccessPoint::kAddressBubble,
     AccessPoint::kEnterpriseDialogAfterSigninInterception,
     AccessPoint::kCredentialExchangeImport,
+    AccessPoint::kIosGeminiButtonToolbar,
+    AccessPoint::kSettingsAutofillAndPasswords,
+    AccessPoint::kPasswordManagerCard,
 };
 
 class SigninMetricsTest : public ::testing::Test {
@@ -100,8 +109,6 @@ class SigninMetricsTest : public ::testing::Test {
         return "BookmarkBubble";
       case AccessPoint::kBookmarkManager:
         return "BookmarkManager";
-      case AccessPoint::kAvatarBubbleSignIn:
-        return "AvatarBubbleSignin";
       case AccessPoint::kUserManager:
         return "UserManager";
       case AccessPoint::kFullscreenSigninPromo:
@@ -162,8 +169,6 @@ class SigninMetricsTest : public ::testing::Test {
         return "ChromeSigninInterceptBubble";
       case AccessPoint::kRestorePrimaryAccountOnProfileLoad:
         return "RestorePrimaryAccountinfoOnProfileLoad";
-      case AccessPoint::kTabOrganization:
-        return "TabOrganization";
       case AccessPoint::kTipsNotification:
         return "TipsNotification";
       case AccessPoint::kNotificationsOptInScreenContentToggle:
@@ -178,8 +183,8 @@ class SigninMetricsTest : public ::testing::Test {
         return "OidcRedirectionInterception";
       case AccessPoint::kWebauthnModalDialog:
         return "WebAuthnModalDialog";
-      case AccessPoint::kAvatarBubbleSignInWithSyncPromo:
-        return "AvatarBubbleSigninWithSyncPromo";
+      case AccessPoint::kProfileMenuPrimaryButton:
+        return "ProfileMenuPrimaryButton";
       case AccessPoint::kAccountMenuSwitchAccount:
         return "AccountMenu";
       case AccessPoint::kAccountMenuSwitchAccountFailed:
@@ -240,6 +245,40 @@ class SigninMetricsTest : public ::testing::Test {
         return "AvatarPillExpandPromo";
       case AccessPoint::kSearchAIModeBubble:
         return "SearchAIModeBubble";
+      case AccessPoint::kIosAppBar:
+        return "IOSAppBar";
+      case AccessPoint::kIosGeminiButtonToolbar:
+        return "IOSGeminiButtonToolbar";
+      case AccessPoint::kIosPageActionMenu:
+        return "PageActionMenu";
+      case AccessPoint::kSettingsAutofillAndPasswords:
+        return "SettingsAutofillAndPasswords";
+      case AccessPoint::kDeepLinkDefault:
+        return "DeepLinkDefault";
+      case AccessPoint::kAgeMismatchSignout:
+        return "AgeMismatchSignout";
+      case AccessPoint::kIndigo:
+        return "Indigo";
+      case AccessPoint::kOverflowMenu:
+        return "OverflowMenu";
+      case AccessPoint::kLevelUp:
+        return "LevelUp";
+      case AccessPoint::kSignoutUndoSnackbar:
+        return "SignoutUndoSnackbar";
+      case AccessPoint::kComposeboxDriveContextMenuOptionBubble:
+        return "ComposeboxDriveContextMenuOptionBubble";
+      case AccessPoint::kSkills:
+        return "Skills";
+      case AccessPoint::kAccountMenuSignedOutState:
+        return "AccountMenuSignedOutState";
+      case AccessPoint::kAppSwitcherAISummarization:
+        return "AppSwitcherAISummarization";
+      case AccessPoint::kGeminiExternalAppStoreEvent:
+        return "GeminiExternalAppStoreEvent";
+      case AccessPoint::kPasswordManagerCard:
+        return "PasswordManagerCard";
+      case AccessPoint::kEnterpriseProxy:
+        return "EnterpriseProxy";
     }
   }
 };
@@ -277,6 +316,79 @@ TEST(LogSyncOptInOfferedTest, RecordsHistogram) {
   LogSyncOptInOffered(access_point);
   histogram_tester.ExpectUniqueSample("Signin.SyncOptIn.Offered", access_point,
                                       /*expected_bucket_count=*/2);
+}
+
+TEST(LogSignInStarted, RecordWithNoProfileContext) {
+  base::HistogramTester histogram_tester;
+  const AccessPoint access_point = AccessPoint::kUserManager;
+
+  metrics::ProfileMetricsService metrics_service;
+  LogSignInStarted(access_point, metrics_service);
+
+  histogram_tester.ExpectUniqueSample("Signin.SignIn.Started", access_point,
+                                      /*expected_bucket_count=*/1);
+  EXPECT_EQ(1,
+            histogram_tester.GetTotalCountForPrefix("Signin.SignIn.Started"));
+}
+
+TEST(LogSignInStarted, RecordWithProfileContext) {
+  base::HistogramTester histogram_tester;
+  const AccessPoint access_point = AccessPoint::kUserManager;
+
+  // Recording for first context.
+  {
+    metrics::ProfileMetricsService metrics_service{1};
+    LogSignInStarted(access_point, metrics_service);
+
+    histogram_tester.ExpectUniqueSample("Signin.SignIn.Started", access_point,
+                                        /*expected_bucket_count=*/1);
+    // Logs separate profile as well.
+    histogram_tester.ExpectUniqueSample("Signin.SignIn.Started.Profile1",
+                                        access_point,
+                                        /*expected_bucket_count=*/1);
+    EXPECT_EQ(2,
+              histogram_tester.GetTotalCountForPrefix("Signin.SignIn.Started"));
+  }
+
+  // Recording for second context.
+  {
+    metrics::ProfileMetricsService metrics_service{2};
+    LogSignInStarted(access_point, metrics_service);
+
+    // Contains previous context logging.
+    histogram_tester.ExpectUniqueSample("Signin.SignIn.Started", access_point,
+                                        /*expected_bucket_count=*/2);
+    // Logs separate profile as well.
+    histogram_tester.ExpectUniqueSample("Signin.SignIn.Started.Profile2",
+                                        access_point,
+                                        /*expected_bucket_count=*/1);
+    // Contains previous context logging.
+    EXPECT_EQ(4,
+              histogram_tester.GetTotalCountForPrefix("Signin.SignIn.Started"));
+  }
+}
+
+TEST(LogSigninFunnelEventTest, RecordsHistogramForSupportedAccessPoint) {
+  base::HistogramTester histogram_tester;
+
+  LogSigninFunnelEvent(AccessPoint::kStartPage,
+                       SigninFunnelEvent::kPromoShownWithAccount);
+  LogSigninFunnelEvent(AccessPoint::kFullscreenSigninPromo,
+                       SigninFunnelEvent::kPromoShownNoAccount);
+
+  histogram_tester.ExpectUniqueSample("Signin.SigninFunnel.StartPage",
+                                      SigninFunnelEvent::kPromoShownWithAccount,
+                                      /*expected_bucket_count=*/1);
+  histogram_tester.ExpectUniqueSample(
+      "Signin.SigninFunnel.FullscreenSigninPromo",
+      SigninFunnelEvent::kPromoShownNoAccount,
+      /*expected_bucket_count=*/1);
+  EXPECT_EQ(2, histogram_tester.GetTotalCountForPrefix("Signin.SigninFunnel."));
+}
+
+TEST(LogSigninFunnelEventTest, ChecksForUnsupportedAccessPoint) {
+  EXPECT_CHECK_DEATH(LogSigninFunnelEvent(
+      AccessPoint::kSettings, SigninFunnelEvent::kPromoShownWithAccount));
 }
 
 }  // namespace

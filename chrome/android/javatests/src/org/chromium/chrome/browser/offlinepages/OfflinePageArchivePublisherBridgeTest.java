@@ -17,9 +17,7 @@ import org.chromium.base.ThreadUtils;
 import org.chromium.base.task.PostTask;
 import org.chromium.base.task.TaskTraits;
 import org.chromium.base.test.util.Batch;
-import org.chromium.base.test.util.CommandLineFlags;
 import org.chromium.base.test.util.DisabledTest;
-import org.chromium.chrome.browser.flags.ChromeSwitches;
 import org.chromium.chrome.browser.offlinepages.OfflinePageBridge.OfflinePageModelObserver;
 import org.chromium.chrome.browser.offlinepages.OfflinePageBridge.SavePageCallback;
 import org.chromium.chrome.browser.profiles.Profile;
@@ -38,7 +36,6 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 /** Unit tests for {@link OfflinePageArchivePublisherBridge}. */
 @RunWith(ChromeJUnit4ClassRunner.class)
-@CommandLineFlags.Add({ChromeSwitches.DISABLE_FIRST_RUN_EXPERIENCE})
 @Batch(Batch.PER_CLASS)
 public class OfflinePageArchivePublisherBridgeTest {
     @Rule
@@ -105,7 +102,7 @@ public class OfflinePageArchivePublisherBridgeTest {
      */
     @Test
     @SmallTest
-    @DisabledTest(message = "https://crbug.com/1068408")
+    @DisabledTest(message = "https://crbug.com/40683443")
     public void testPublishArchiveToDownloadsCollection()
             throws InterruptedException, TimeoutException {
         // Save a page and publish.
@@ -123,14 +120,14 @@ public class OfflinePageArchivePublisherBridgeTest {
 
     /**
      * Tests that Chrome will gracefully handle Android not being able to generate unique filenames
-     * with a large enough unique number. See https://crbug.com/1010916#c2 for context.
+     * with a large enough unique number. See https://crbug.com/40651389#comment3 for context.
      *
      * <p>TODO(crbug.com/40683443): This test fails on Android Q/10 (SDK 29). Leaving it enabled for
      * now as there's currently no bot running tests with that OS version.
      */
     @Test
     @SmallTest
-    @DisabledTest(message = "https://crbug.com/1068408")
+    @DisabledTest(message = "https://crbug.com/40683443")
     public void
             testPublishArchiveToDownloadsCollection_NoCrashWhenAndroidCantGenerateUniqueFilename()
                     throws InterruptedException, TimeoutException {

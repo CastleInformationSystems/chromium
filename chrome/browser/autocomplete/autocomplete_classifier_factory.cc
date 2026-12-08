@@ -19,7 +19,7 @@
 #include "components/omnibox/browser/autocomplete_provider.h"  // JATTER(omnibox-ask)
 #include "extensions/buildflags/buildflags.h"
 
-#if BUILDFLAG(ENABLE_EXTENSIONS)
+#if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
 #include "extensions/browser/extension_system_provider.h"
 #include "extensions/browser/extensions_browser_client.h"
 #endif
@@ -49,7 +49,7 @@ std::unique_ptr<KeyedService> AutocompleteClassifierFactory::BuildInstanceFor(
               // dropped text is classified as upstream classifies it.
               .provider_types =
                   AutocompleteClassifier::DefaultOmniboxProviders() &
-                  ~AutocompleteProvider::TYPE_JATTER}),
+                  ~static_cast<int>(AutocompleteProvider::Type::kJatter)}),
       std::make_unique<ChromeAutocompleteSchemeClassifier>(profile));
 }
 
@@ -63,7 +63,7 @@ AutocompleteClassifierFactory::AutocompleteClassifierFactory()
               // Ash Internals.
               .WithAshInternals(ProfileSelection::kRedirectedToOriginal)
               .Build()) {
-#if BUILDFLAG(ENABLE_EXTENSIONS)
+#if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
   DependsOn(
       extensions::ExtensionsBrowserClient::Get()->GetExtensionSystemFactory());
 #endif

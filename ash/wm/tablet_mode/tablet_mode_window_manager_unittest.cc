@@ -22,6 +22,7 @@
 #include "ash/test/ash_test_base.h"
 #include "ash/wm/mru_window_tracker.h"
 #include "ash/wm/overview/overview_controller.h"
+#include "ash/wm/snap_group/snap_group_controller.h"
 #include "ash/wm/splitview/split_view_constants.h"
 #include "ash/wm/splitview/split_view_controller.h"
 #include "ash/wm/splitview/split_view_divider.h"
@@ -52,13 +53,17 @@
 #include "ui/base/hit_test.h"
 #include "ui/base/mojom/window_show_state.mojom.h"
 #include "ui/compositor/layer.h"
+#include "ui/compositor/layer_animator.h"
 #include "ui/events/test/event_generator.h"
+#include "ui/gfx/scoped_animation_duration_scale_mode.h"
 #include "ui/views/widget/widget.h"
 #include "ui/wm/core/ime_util_chromeos.h"
 #include "ui/wm/core/transient_window_manager.h"
 #include "ui/wm/core/window_util.h"
 
 namespace ash {
+
+using chromeos::AppType;
 
 using ::chromeos::WindowStateType;
 
@@ -952,7 +957,8 @@ TEST_F(TabletModeWindowManagerTest, UnminimizeInTabletMode) {
 // Tests that if we minimize a snapped window, it is snapped upon unminimizing.
 TEST_F(TabletModeWindowManagerTest, UnminimizeSnapInTabletMode) {
   Shell::Get()->tablet_mode_controller()->SetEnabledForTest(true);
-  std::unique_ptr<aura::Window> window = CreateAppWindow();
+  std::unique_ptr<aura::Window> window =
+      CreateWindowWithAppType(AppType::SYSTEM_APP);
   auto* window_state = WindowState::Get(window.get());
   WindowSnapWMEvent event(WM_EVENT_SNAP_PRIMARY);
   window_state->OnWMEvent(&event);
@@ -1178,6 +1184,43 @@ TEST_F(TabletModeWindowManagerTest, KeepPinnedModeOn_Case5) {
   // Exit tablet mode.
   DestroyTabletModeWindowManager();
   EXPECT_FALSE(window_state->IsPinned());
+}
+
+TEST_F(TabletModeWindowManagerTest, TrustedPinnedWindowCannotMinimize) {
+  std::unique_ptr<aura::Window> window(CreateWindow(
+      aura::client::WINDOW_TYPE_NORMAL, gfx::Rect(20, 140, 100, 100)));
+  WindowState* window_state = WindowState::Get(window.get());
+  EXPECT_FALSE(window_state->IsPinned());
+
+  // Enter tablet mode.
+  CreateTabletModeWindowManager();
+
+  // Pin the window (standard pin).
+  {
+    WMEvent event(WM_EVENT_PIN);
+    window_state->OnWMEvent(&event);
+  }
+  EXPECT_TRUE(window_state->IsPinned());
+  EXPECT_FALSE(window_state->IsTrustedPinned());
+
+  // Standard pinned window should allow minimize event in tablet mode.
+  window_state->Minimize();
+  EXPECT_TRUE(window_state->IsMinimized());
+
+  // Trusted pinned window should ignore minimize event.
+  window_state->Restore();
+  {
+    WMEvent event(WM_EVENT_TRUSTED_PIN);
+    window_state->OnWMEvent(&event);
+  }
+  EXPECT_TRUE(window_state->IsTrustedPinned());
+
+  window_state->Minimize();
+  EXPECT_TRUE(window_state->IsTrustedPinned());
+  EXPECT_FALSE(window_state->IsMinimized());
+
+  // Exit tablet mode.
+  DestroyTabletModeWindowManager();
 }
 
 // Verifies that if a window is un-full-screened while in tablet mode,
@@ -1835,7 +1878,7 @@ TEST_F(TabletModeWindowManagerTest,
 // Tests partial split clamshell <-> tablet transition.
 TEST_F(TabletModeWindowManagerTest, PartialClamshellTabletTransitionTest) {
   // 1. Create a window and snap to primary 2/3.
-  auto window1 = CreateTestWindow();
+  auto window1 = CreateWindowWithAppType();
   OverviewController* overview_controller = OverviewController::Get();
   const WindowSnapWMEvent snap_primary_two_third(WM_EVENT_SNAP_PRIMARY,
                                                  chromeos::kTwoThirdSnapRatio);
@@ -1863,7 +1906,7 @@ TEST_F(TabletModeWindowManagerTest, PartialClamshellTabletTransitionTest) {
             window1->bounds().width());
 
   // 2. Create another window and snap to secondary at 1/3.
-  auto window2 = CreateTestWindow();
+  auto window2 = CreateWindowWithAppType();
   const WindowSnapWMEvent snap_secondary_one_third(
       WM_EVENT_SNAP_SECONDARY, chromeos::kOneThirdSnapRatio);
   WindowState::Get(window2.get())->OnWMEvent(&snap_secondary_one_third);
@@ -1929,18 +1972,10 @@ TEST_F(TabletModeWindowManagerTest, HomeLauncherVisibilityTest) {
       Shell::Get()->app_list_controller()->GetHomeScreenWindow();
   EXPECT_FALSE(home_screen_window->TargetVisibility());
 
-  base::HistogramTester tester;
-  tester.ExpectBucketCount(
-      kHotseatGestureHistogramName,
-      InAppShelfGestures::kHotseatHiddenDueToInteractionOutsideOfShelf, 0);
-
   // Tap at window to leave the overview mode.
   GetEventGenerator()->GestureTapAt(window->GetBoundsInScreen().CenterPoint());
   ShellTestApi().WaitForOverviewAnimationState(
       OverviewAnimationState::kExitAnimationComplete);
-  tester.ExpectBucketCount(
-      kHotseatGestureHistogramName,
-      InAppShelfGestures::kHotseatHiddenDueToInteractionOutsideOfShelf, 0);
 
   EXPECT_FALSE(overview_controller->InOverviewSession());
   EXPECT_TRUE(home_screen_window->TargetVisibility());
@@ -2035,16 +2070,16 @@ TEST_F(TabletModeWindowManagerTest, StateTypeOnAttachNewDragWindow) {
   // Simulate tab drag out of maximized window.
   {
     std::unique_ptr<aura::Window> source_window =
-        CreateAppWindow(gfx::Rect(), chromeos::AppType::BROWSER);
+        CreateWindowWithAppType(AppType::BROWSER);
     WindowState* source_window_state = WindowState::Get(source_window.get());
 
-    std::unique_ptr<aura::Window> drag_window = CreateAppWindow(
-        gfx::Rect(), chromeos::AppType::BROWSER, kShellWindowId_Invalid,
-        /*delegate=*/nullptr, /*show=*/false);
+    std::unique_ptr<aura::Window> drag_window =
+        CreateWindowWithAppType(AppType::BROWSER, {}, kShellWindowId_Invalid,
+                                /*delegate=*/nullptr, /*show=*/false);
     WindowState* drag_window_state = WindowState::Get(drag_window.get());
     drag_window->SetProperty(ash::kIsDraggingTabsKey, true);
     drag_window->SetProperty(ash::kTabDraggingSourceWindowKey,
-                             source_window.get());
+                             source_window->GetWeakPtrAsWindow());
 
     EXPECT_EQ(source_window_state->GetStateType(), WindowStateType::kMaximized);
     EXPECT_EQ(drag_window_state->GetStateType(), WindowStateType::kDefault);
@@ -2055,18 +2090,18 @@ TEST_F(TabletModeWindowManagerTest, StateTypeOnAttachNewDragWindow) {
   // Simulate tab drag out of snapped window.
   {
     std::unique_ptr<aura::Window> source_window =
-        CreateAppWindow(gfx::Rect(), chromeos::AppType::BROWSER);
+        CreateWindowWithAppType(AppType::BROWSER);
     WindowState* source_window_state = WindowState::Get(source_window.get());
     const WindowSnapWMEvent primary_snap_event(WM_EVENT_SNAP_PRIMARY);
     source_window_state->OnWMEvent(&primary_snap_event);
 
-    std::unique_ptr<aura::Window> drag_window = CreateAppWindow(
-        gfx::Rect(), chromeos::AppType::BROWSER, kShellWindowId_Invalid,
-        /*delegate=*/nullptr, /*show=*/false);
+    std::unique_ptr<aura::Window> drag_window =
+        CreateWindowWithAppType(AppType::BROWSER, {}, kShellWindowId_Invalid,
+                                /*delegate=*/nullptr, /*show=*/false);
     WindowState* drag_window_state = WindowState::Get(drag_window.get());
     drag_window->SetProperty(ash::kIsDraggingTabsKey, true);
     drag_window->SetProperty(ash::kTabDraggingSourceWindowKey,
-                             source_window.get());
+                             source_window->GetWeakPtrAsWindow());
 
     EXPECT_EQ(source_window_state->GetStateType(),
               WindowStateType::kPrimarySnapped);
@@ -2077,6 +2112,69 @@ TEST_F(TabletModeWindowManagerTest, StateTypeOnAttachNewDragWindow) {
   }
 
   DestroyTabletModeWindowManager();
+}
+
+// Tests that windows that are occluded in tablet mode do not animate when
+// leaving tablet mode, even if they have a snapped window state.
+TEST_F(TabletModeWindowManagerTest, NoAnimationForOccludedWindowsOnExit) {
+  std::unique_ptr<aura::Window> window1 = CreateToplevelTestWindow({400, 400});
+  std::unique_ptr<aura::Window> window2 = CreateToplevelTestWindow({400, 400});
+  std::unique_ptr<aura::Window> window3 = CreateToplevelTestWindow({400, 400});
+  CreateTabletModeWindowManager();
+
+  split_view_controller()->SnapWindow(window1.get(), SnapPosition::kPrimary);
+  split_view_controller()->SnapWindow(window2.get(), SnapPosition::kSecondary);
+  // `window3` replaces `window2` in split view, but `window2` keeps its snapped
+  // window state behind `window3`.
+  split_view_controller()->SnapWindow(window3.get(), SnapPosition::kSecondary);
+  ASSERT_EQ(window3.get(), split_view_controller()->secondary_window());
+  ASSERT_TRUE(WindowState::Get(window2.get())->IsSnapped());
+
+  gfx::ScopedAnimationDurationScaleMode animation_scale(
+      gfx::ScopedAnimationDurationScaleMode::NON_ZERO_DURATION);
+  DestroyTabletModeWindowManager();
+
+  EXPECT_TRUE(window1->layer()->GetAnimator()->is_animating());
+  EXPECT_FALSE(window2->layer()->GetAnimator()->is_animating());
+  EXPECT_TRUE(window3->layer()->GetAnimator()->is_animating());
+}
+
+// Tests that a normal window occluded behind two snapped windows in split view
+// (which form a snap group in clamshell mode) does not animate when leaving
+// tablet mode.
+TEST_F(TabletModeWindowManagerTest,
+       NoAnimationForNormalWindowBehindSplitViewOnExit) {
+  std::unique_ptr<aura::Window> normal_window =
+      CreateWindowWithAppType(chromeos::AppType::BROWSER, {400, 400});
+  std::unique_ptr<aura::Window> window1 =
+      CreateWindowWithAppType(chromeos::AppType::BROWSER, {400, 400});
+  std::unique_ptr<aura::Window> window2 =
+      CreateWindowWithAppType(chromeos::AppType::BROWSER, {400, 400});
+  CreateTabletModeWindowManager();
+  ASSERT_TRUE(WindowState::Get(normal_window.get())->IsMaximized());
+
+  split_view_controller()->SnapWindow(
+      window1.get(), SnapPosition::kPrimary,
+      WindowSnapActionSource::kDragOrSelectOverviewWindowToSnap,
+      /*activate_window=*/true);
+  split_view_controller()->SnapWindow(
+      window2.get(), SnapPosition::kSecondary,
+      WindowSnapActionSource::kDragOrSelectOverviewWindowToSnap,
+      /*activate_window=*/true);
+  ASSERT_EQ(split_view_controller()->state(),
+            SplitViewController::State::kBothSnapped);
+  ASSERT_TRUE(split_view_controller()->split_view_divider()->divider_widget());
+
+  gfx::ScopedAnimationDurationScaleMode animation_scale(
+      gfx::ScopedAnimationDurationScaleMode::NON_ZERO_DURATION);
+  DestroyTabletModeWindowManager();
+
+  EXPECT_TRUE(SnapGroupController::Get()->AreWindowsInSnapGroup(window1.get(),
+                                                                window2.get()));
+  EXPECT_TRUE(WindowState::Get(normal_window.get())->IsNormalStateType());
+  EXPECT_FALSE(normal_window->layer()->GetAnimator()->is_animating());
+  EXPECT_TRUE(window1->layer()->GetAnimator()->is_animating());
+  EXPECT_TRUE(window2->layer()->GetAnimator()->is_animating());
 }
 
 }  // namespace ash

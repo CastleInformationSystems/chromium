@@ -23,6 +23,7 @@
 #include "extensions/common/extension_features.h"
 #include "extensions/common/extensions_client.h"
 #include "extensions/common/mojom/host_id.mojom.h"
+#include "extensions/common/mojom/injection_type.mojom-shared.h"
 #include "extensions/renderer/extension_injection_host.h"
 #include "extensions/renderer/extensions_renderer_client.h"
 #include "extensions/renderer/injection_host.h"
@@ -63,9 +64,9 @@ blink::WebString GetWebStringFromScriptContent(std::string_view script_content,
   if (emulate_greasemonkey) {
     std::string content_with_wrapper =
         base::StrCat({kUserScriptHead, script_content, kUserScriptTail});
-    return blink::WebString::FromUTF8(content_with_wrapper);
+    return blink::WebString::FromUtf8(content_with_wrapper);
   }
-  return blink::WebString::FromUTF8(script_content);
+  return blink::WebString::FromUtf8(script_content);
 }
 
 }  // namespace
@@ -156,10 +157,17 @@ bool UserScriptSet::UpdateUserScripts(
   bool only_inject_incognito =
       ExtensionsRendererClient::Get()->IsIncognitoProcess();
 
+  // Clear out the references in `scripts_` and `script_sources_`. These
+  // internally depend on the contents of `shared_memory_mapping_`, so we
+  // ensure these references are removed before releasing the memory.
+  scripts_.clear();
+  script_sources_.clear();
+
   // Create the shared memory mapping.
   shared_memory_mapping_ = shared_memory.Map();
-  if (!shared_memory.IsValid())
+  if (!shared_memory_mapping_.IsValid()) {
     return false;
+  }
 
   // First get the size of the memory block.
   const base::Pickle::Header* pickle_header =
@@ -186,8 +194,6 @@ bool UserScriptSet::UpdateUserScripts(
   // scripts so that we don't add OOM noise to crash reports.
   CHECK_LT(num_scripts, kNumScriptsArbitraryMax);
 
-  scripts_.clear();
-  script_sources_.clear();
   scripts_.reserve(num_scripts);
   for (uint32_t i = 0; i < num_scripts; ++i) {
     std::unique_ptr<UserScript> script(new UserScript());
@@ -282,8 +288,18 @@ std::unique_ptr<ScriptInjection> UserScriptSet::GetInjectionForScript(
       (host_id_.type == mojom::HostID::HostType::kExtensions) &&
       (script->GetSource() == UserScript::Source::kDynamicContentScript ||
        script->GetSource() == UserScript::Source::kDynamicUserScript);
+  // Only scripts injected via the `RequestContentScript` action of the
+  // `chrome.declarativeContent` API are reported as `kDeclarativeScript`.
+  // Extension dynamic scripts are still reported as `kContentScript` so that
+  // they keep content script behavior (e.g. asynchronous execution at
+  // `document_end` and `document_idle`).
+  mojom::InjectionType script_type =
+      is_declarative ? mojom::InjectionType::kDeclarativeScript
+                     : mojom::InjectionType::kContentScript;
   std::unique_ptr<ScriptInjector> injector(new UserScriptInjector(
-      script, this, is_declarative || is_extension_dynamic_script));
+      script, /*user_script_set=*/this,
+      /*is_declarative=*/is_declarative || is_extension_dynamic_script,
+      script_type));
 
   if (injector->CanExecuteOnFrame(injection_host.get(), web_frame, tab_id) ==
       PermissionsData::PageAccess::kDenied) {
@@ -324,7 +340,7 @@ blink::WebString UserScriptSet::GetCssSource(const UserScript::Content& file) {
 
   std::string_view script_content = file.GetContent();
   return script_sources_
-      .insert(std::make_pair(url, blink::WebString::FromUTF8(script_content)))
+      .insert(std::make_pair(url, blink::WebString::FromUtf8(script_content)))
       .first->second;
 }
 

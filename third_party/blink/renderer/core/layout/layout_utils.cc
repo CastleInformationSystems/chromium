@@ -5,12 +5,13 @@
 #include "third_party/blink/renderer/core/layout/layout_utils.h"
 
 #include "third_party/blink/renderer/core/html/html_element.h"
+#include "third_party/blink/renderer/core/layout/block_layout_algorithm_utils.h"
 #include "third_party/blink/renderer/core/layout/constraint_space.h"
 #include "third_party/blink/renderer/core/layout/layout_result.h"
-#include "third_party/blink/renderer/core/layout/logical_box_fragment.h"
-#include "third_party/blink/renderer/core/layout/block_layout_algorithm_utils.h"
 #include "third_party/blink/renderer/core/layout/length_utils.h"
+#include "third_party/blink/renderer/core/layout/logical_box_fragment.h"
 #include "third_party/blink/renderer/core/layout/physical_box_fragment.h"
+#include "third_party/blink/renderer/core/layout/svg/layout_svg_root.h"
 
 namespace blink {
 
@@ -120,6 +121,13 @@ bool SizeMayChange(const BlockNode& node,
   DCHECK_EQ(new_space.IsFixedInlineSize(), old_space.IsFixedInlineSize());
   DCHECK_EQ(new_space.BlockAutoBehavior(), old_space.BlockAutoBehavior());
 
+  // The root of an SVG document embedded through a frame takes the size of
+  // the frame instead of its own width and height (see ComputeReplacedSize).
+  if (const auto* svg_root = DynamicTo<LayoutSVGRoot>(node.GetLayoutBox());
+      svg_root && svg_root->IsEmbeddedThroughFrameContainingSVGDocument()) {
+    return true;
+  }
+
   const ComputedStyle& style = node.Style();
 
   // Go through all length properties, and, depending on length type
@@ -207,71 +215,83 @@ LayoutCacheStatus CalculateSizeBasedLayoutCacheStatusWithGeometry(
   LayoutUnit block_size = fragment_geometry.border_box_size.block_size;
   bool is_initial_block_size_indefinite = block_size == kIndefiniteSize;
   if (is_initial_block_size_indefinite) {
-    LayoutUnit intrinsic_block_size;
-    // Intrinsic block-size is only defined if the node is unfragmented.
-    if (!physical_fragment.IsFirstForNode() ||
-        physical_fragment.GetBreakToken()) {
-      intrinsic_block_size = kIndefiniteSize;
-    } else {
-      intrinsic_block_size = layout_result.IntrinsicBlockSize();
-    }
-
-    // Grid/flex/fieldset/grid-lanes can have their children calculate their
-    // size based on their parent's final block-size. E.g.
-    //
-    // <div style="display: flex;">
-    //   <div style="display: flex;"> <!-- or "display: grid;" -->
-    //     <!-- Child will stretch to the parent's block-size -->
-    //     <div></div>
-    //   </div>
-    // </div>
-    // <div style="display: flex;">
-    //   <div style="display: flex; flex-direction: column;">
-    //     <!-- Child will grow to the parent's fixed block-size -->
-    //     <div style="flex: 1;"></div>
-    //   </div>
-    // </div>
-    //
-    // If the previous |layout_result| was produced by a space which had a
-    // fixed block-size we can't use |intrinsic_block_size| for determining
-    // the new block-size.
-    //
-    // TODO(ikilpatrick): Similar to %-block-size descendants we could store a
-    // bit on the |LayoutResult| which indicates if it had a child which
-    // sized itself based on the parent's block-size.
-    // We should consider this optimization if we are missing this cache often
-    // within this branch (and could have re-used the result).
-    // TODO(ikilaptrick): This may occur for other layout modes, e.g.
-    // custom-layout.
-    if (old_space.IsFixedBlockSize() ||
-        (old_space.IsBlockAutoBehaviorStretch() &&
-         style.LogicalHeight().HasAuto())) {
-      if (node.IsFlexibleBox() || node.IsGrid() || node.IsGridLanes() ||
-          node.IsFieldsetContainer()) {
-        intrinsic_block_size = kIndefiniteSize;
+    LayoutUnit intrinsic_block_size = [&]() {
+      // Intrinsic block-size is only defined if the node is unfragmented.
+      if (!physical_fragment.IsFirstForNode() ||
+          physical_fragment.GetBreakToken()) {
+        return kIndefiniteSize;
       }
-    }
 
-    // Grid/flex/grid-lanes can have their intrinsic block-size depend on the
-    // %-block-size. This occurs when:
-    //  - A column flex-box has "max-height: 100%" (or similar) on itself.
-    //  - A row flex-box has "height: 100%" (or similar) and children which
-    //    stretch to this size.
-    //  - A grid/grid-lanes with "grid-template-rows: repeat(auto-fill, 50px)"
-    //  or similar.
-    //
-    // Similar to above we can't use the |intrinsic_block_size| for determining
-    // the new block-size.
-    //
-    // TODO(dgrogan): We can hit the cache here for row flexboxes when they
-    // don't have stretchy children.
-    if (physical_fragment.DependsOnPercentageBlockSize() &&
-        new_space.PercentageResolutionBlockSize() !=
-            old_space.PercentageResolutionBlockSize()) {
-      if (node.IsFlexibleBox() || node.IsGrid() || node.IsGridLanes()) {
-        intrinsic_block_size = kIndefiniteSize;
+      if (physical_fragment.IsFragmentationContextRoot() &&
+          style.LogicalMaxHeight().HasPercentOrStretch() &&
+          style.LogicalHeight().HasAuto()) {
+        // If this is a multicol container, and `block-size` is auto,
+        // `max-block-size:stretch` (or a percentage value) may have caused the
+        // block-size of the multicol container to shrink. This affects the
+        // so-called "intrinsic" block-size, so that it's unusable for cache
+        // hitting in this case.
+        return kIndefiniteSize;
       }
-    }
+
+      // Grid/flex/fieldset/grid-lanes can have their children calculate their
+      // size based on their parent's final block-size. E.g.
+      //
+      // <div style="display: flex;">
+      //   <div style="display: flex;"> <!-- or "display: grid;" -->
+      //     <!-- Child will stretch to the parent's block-size -->
+      //     <div></div>
+      //   </div>
+      // </div>
+      // <div style="display: flex;">
+      //   <div style="display: flex; flex-direction: column;">
+      //     <!-- Child will grow to the parent's fixed block-size -->
+      //     <div style="flex: 1;"></div>
+      //   </div>
+      // </div>
+      //
+      // If the previous |layout_result| was produced by a space which had a
+      // fixed block-size we can't use |intrinsic_block_size| for determining
+      // the new block-size.
+      //
+      // TODO(ikilpatrick): Similar to %-block-size descendants we could store a
+      // bit on the |LayoutResult| which indicates if it had a child which
+      // sized itself based on the parent's block-size.
+      // We should consider this optimization if we are missing this cache often
+      // within this branch (and could have re-used the result).
+      // TODO(ikilaptrick): This may occur for other layout modes, e.g.
+      // custom-layout.
+      if (old_space.IsFixedBlockSize() ||
+          (old_space.IsBlockAutoBehaviorStretch() &&
+           style.LogicalHeight().HasAuto())) {
+        if (node.IsFlexibleBox() || node.IsGrid() || node.IsGridLanes() ||
+            node.IsFieldsetContainer()) {
+          return kIndefiniteSize;
+        }
+      }
+
+      // Grid/flex/grid-lanes can have their intrinsic block-size depend on the
+      // %-block-size. This occurs when:
+      //  - A column flex-box has "max-height: 100%" (or similar) on itself.
+      //  - A row flex-box has "height: 100%" (or similar) and children which
+      //    stretch to this size.
+      //  - A grid/grid-lanes with "grid-template-rows: repeat(auto-fill, 50px)"
+      //  or similar.
+      //
+      // Similar to above we can't use the |intrinsic_block_size| for
+      // determining the new block-size.
+      //
+      // TODO(dgrogan): We can hit the cache here for row flexboxes when they
+      // don't have stretchy children.
+      if (physical_fragment.DependsOnPercentageBlockSize() &&
+          new_space.PercentageResolutionBlockSize() !=
+              old_space.PercentageResolutionBlockSize()) {
+        if (node.IsFlexibleBox() || node.IsGrid() || node.IsGridLanes()) {
+          return kIndefiniteSize;
+        }
+      }
+
+      return layout_result.IntrinsicBlockSize();
+    }();
 
     block_size = ComputeBlockSizeForFragment(
         new_space, node, fragment_geometry.border + fragment_geometry.padding,
@@ -301,10 +321,7 @@ LayoutCacheStatus CalculateSizeBasedLayoutCacheStatusWithGeometry(
   // etc.
   if (is_old_initial_block_size_indefinite !=
       is_initial_block_size_indefinite) {
-    const bool is_flexbox =
-        RuntimeEnabledFeatures::LayoutFlexCacheFixEnabled() &&
-        node.IsFlexibleBox();
-    if (is_flexbox || node.IsGrid() || node.IsGridLanes() ||
+    if (node.IsFlexibleBox() || node.IsGrid() || node.IsGridLanes() ||
         has_descendant_that_depends_on_percentage_block_size) {
       return LayoutCacheStatus::kNeedsLayout;
     }

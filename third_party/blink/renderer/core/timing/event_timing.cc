@@ -20,43 +20,12 @@
 #include "third_party/blink/renderer/core/timing/dom_window_performance.h"
 #include "third_party/blink/renderer/core/timing/performance_event_timing.h"
 #include "third_party/blink/renderer/core/timing/soft_navigation_heuristics.h"
-#include "third_party/blink/renderer/platform/runtime_enabled_features.h"
 
 namespace blink {
+
+BASE_FEATURE(kEventTimingUseTargetFrame, base::FEATURE_ENABLED_BY_DEFAULT);
+
 namespace {
-const base::TickClock* g_clock_for_testing = nullptr;
-
-static base::TimeTicks Now() {
-  return g_clock_for_testing ? g_clock_for_testing->NowTicks()
-                             : base::TimeTicks::Now();
-}
-
-bool ShouldLogEvent(const Event& event) {
-  return event.type() == event_type_names::kPointerdown ||
-         event.type() == event_type_names::kPointerup ||
-         event.type() == event_type_names::kClick ||
-         event.type() == event_type_names::kKeydown ||
-         event.type() == event_type_names::kMousedown ||
-         event.type() == event_type_names::kMouseup;
-}
-
-void HandleInputDelay(LocalDOMWindow* window,
-                      const Event& event,
-                      base::TimeTicks processing_start) {
-  auto* pointer_event = DynamicTo<PointerEvent>(&event);
-  base::TimeTicks event_timestamp =
-      pointer_event ? pointer_event->OldestPlatformTimeStamp()
-                    : event.PlatformTimeStamp();
-
-  if (ShouldLogEvent(event) && event.isTrusted()) {
-    InteractiveDetector* interactive_detector =
-        InteractiveDetector::From(*window->document());
-    if (interactive_detector) {
-      interactive_detector->HandleForInputDelay(event, event_timestamp,
-                                                processing_start);
-    }
-  }
-}
 
 // Returns true when the type of the event is one of the standard input events
 // measured by Event Timing (e.g. keyboard, mouse, touch, etc.).
@@ -120,47 +89,58 @@ bool IsNavigationEventType(const Event& event) {
 
 }  // namespace
 
-UIEventTiming::UIEventTiming(LocalFrame* frame,
-                             const Event& event,
-                             EventTarget* hit_test_target) {
+UIEventTiming::UIEventTiming(LocalFrame* frame, const Event& event) {
   if (IsStandardEventType(event)) {
-    timing_.emplace(base::PassKey<UIEventTiming>(), frame, event,
-                    hit_test_target);
+    timing_.emplace(base::PassKey<UIEventTiming>(), frame, event);
+  }
+}
+
+UIEventTiming::UIEventTiming(LocalFrame* handling_frame,
+                             LocalFrame* target_frame,
+                             const Event& event)
+    : UIEventTiming(base::FeatureList::IsEnabled(kEventTimingUseTargetFrame)
+                        ? target_frame
+                        : handling_frame,
+                    event) {
+  if (PerformanceEventTiming* entry = GetEntry()) {
+    entry->GetEventTimingReportingInfo()->is_cross_frame_target =
+        handling_frame != target_frame;
   }
 }
 
 NavigationEventTiming::NavigationEventTiming(LocalFrame* frame,
-                                             const Event& event,
-                                             EventTarget* hit_test_target) {
+                                             const Event& event) {
   if (IsNavigationEventType(event)) {
-    timing_.emplace(base::PassKey<NavigationEventTiming>(), frame, event,
-                    hit_test_target);
+    timing_.emplace(base::PassKey<NavigationEventTiming>(), frame, event);
   }
 }
 
 EventTiming::EventTiming(base::PassKey<UIEventTiming>,
                          LocalFrame* frame,
-                         const Event& event,
-                         EventTarget* hit_test_target)
-    : EventTiming(frame, event, hit_test_target) {}
+                         const Event& event)
+    : EventTiming(frame, event) {}
 
 EventTiming::EventTiming(base::PassKey<NavigationEventTiming>,
                          LocalFrame* frame,
-                         const Event& event,
-                         EventTarget* hit_test_target)
-    : EventTiming(frame, event, hit_test_target) {}
+                         const Event& event)
+    : EventTiming(frame, event) {}
 
-EventTiming::EventTiming(LocalFrame* frame,
-                         const Event& event,
-                         EventTarget* hit_test_target) {
+EventTiming::EventTiming(LocalFrame* frame, const Event& event) {
   if (!frame) {
     return;
   }
   LocalDOMWindow* window = frame->DomWindow();
   // The context is needed for performance->EventTimingProcessingStart.
-  if (!window || window->IsContextDestroyed()) {
+  //
+  // Note: It's possible that we try to dispatch an input event while the
+  // context is paused, e.g. if a pending input is queued during a task that
+  // calls window.print(), the input task still runs since input tasks aren't
+  // paused during nested event loops. We end up dropping the event later on, so
+  // ignore such events here. See also crbug.com/500983020.
+  if (!window || window->IsContextDestroyed() || window->IsContextPaused()) {
     return;
   }
+
   WindowPerformance* performance = DOMWindowPerformance::performance(*window);
   if (!performance) {
     return;
@@ -173,14 +153,9 @@ EventTiming::EventTiming(LocalFrame* frame,
   if (performance->GetCurrentEventTimingEvent() == &event) {
     return;
   }
-  base::TimeTicks processing_start = Now();
-
-  HandleInputDelay(window, event, processing_start);
-
   performance_ = performance;
   event_ = &event;
-  entry_ = performance->EventTimingProcessingStart(event, processing_start,
-                                                   hit_test_target);
+  entry_ = performance->EventTimingProcessingStart(event);
   CHECK(entry_);
 
   if (auto* heuristics = window->GetSoftNavigationHeuristics()) {
@@ -192,13 +167,25 @@ EventTiming::~EventTiming() {
   if (entry_) {
     CHECK(event_);
     CHECK(performance_);
-    performance_->EventTimingProcessingEnd(entry_, *event_, Now());
+    performance_->EventTimingProcessingEnd(entry_, *event_);
   }
 }
 
+base::TimeTicks EventQueuedTimestampScope::g_current_queued_time_;
+
+EventQueuedTimestampScope::EventQueuedTimestampScope(
+    base::TimeTicks queued_time)
+    : previous_queued_time_(g_current_queued_time_) {
+  g_current_queued_time_ = queued_time;
+}
+
+EventQueuedTimestampScope::~EventQueuedTimestampScope() {
+  g_current_queued_time_ = previous_queued_time_;
+}
+
 // static
-void EventTiming::SetTickClockForTesting(const base::TickClock* clock) {
-  g_clock_for_testing = clock;
+base::TimeTicks EventQueuedTimestampScope::CurrentQueuedTimestamp() {
+  return g_current_queued_time_;
 }
 
 }  // namespace blink

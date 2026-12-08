@@ -82,10 +82,11 @@ class LensOverlayRequestIdGenerator {
       lens::LensOverlayRequestId::MediaType media_type);
 
   // Updates the request id based on the given update mode and returns the
-  // request id proto. Uses the mime type to determine the media type.
+  // request id proto. Uses both the mime type and the media type.
   std::unique_ptr<lens::LensOverlayRequestId> GetNextRequestId(
       RequestIdUpdateMode update_mode,
-      std::string mime_type);
+      std::string mime_type,
+      lens::LensOverlayRequestId::MediaType media_type);
 
   // Creates a new request id based on the previous request id and update mode.
   // This does not modify the generator's internal state.
@@ -110,6 +111,11 @@ class LensOverlayRequestIdGenerator {
   // Updates the is_implicit_upload field in future request ids.
   void SetIsImplicitUpload(bool is_implicit_upload) {
     is_implicit_upload_ = is_implicit_upload;
+  }
+
+  // Updates the drive id returned in future request ids.
+  void SetDriveId(std::optional<std::string> drive_id) {
+    drive_id_ = std::move(drive_id);
   }
 
   // Sets the routing info to be included in the request id and returns the new
@@ -167,6 +173,9 @@ class LensOverlayRequestIdGenerator {
 
   // The mime type string.
   std::optional<std::string> mime_type_;
+
+  // The drive id of the file in the request, if any.
+  std::optional<std::string> drive_id_;
 
   // The current routing info. Not guaranteed to exist if not returned from the
   // server.

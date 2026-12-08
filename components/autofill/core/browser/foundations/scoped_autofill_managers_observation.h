@@ -7,6 +7,7 @@
 
 #include "base/scoped_multi_source_observation.h"
 #include "base/scoped_observation.h"
+#include "components/autofill/core/browser/foundations/autofill_client.h"
 #include "components/autofill/core/browser/foundations/autofill_driver_factory.h"
 #include "components/autofill/core/browser/foundations/autofill_manager.h"
 
@@ -29,7 +30,9 @@ class AutofillDriver;
 //   }
 //
 //   // AutofillManager::Observer:
-//   void OnAfterLanguageDetermined(AutofillManager& manager) {
+//   void OnAfterFormsSeen(AutofillManager& manager,
+//                         base::span<const FormGlobalId> updated_forms,
+//                         base::span<const FormGlobalId> removed_forms) {
 //     // Do something.
 //   }
 //

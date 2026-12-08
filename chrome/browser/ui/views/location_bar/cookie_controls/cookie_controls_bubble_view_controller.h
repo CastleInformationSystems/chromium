@@ -17,6 +17,7 @@
 #include "components/favicon_base/favicon_types.h"
 
 class CookieControlsBubbleView;
+class CookieControlsContentView;
 
 class CookieControlsBubbleViewController
     : public content_settings::CookieControlsObserver {
@@ -44,15 +45,17 @@ class CookieControlsBubbleViewController
   void SetCallbacks();
   void OnUserClosedContentView();
   void OnToggleButtonPressed(bool toggled_on);
-  void OnFeedbackButtonPressed();
 
   void OnFaviconFetched(const favicon_base::FaviconImageResult& result) const;
 
   void OnReloadingUiTimeout();
 
-  void ApplyThirdPartyCookiesAllowedState(CookieControlsEnforcement enforcement,
-                                          base::Time expiration);
-  void ApplyThirdPartyCookiesBlockedState();
+  void ApplyThirdPartyCookiesAllowedState(
+      CookieControlsContentView* content_view,
+      CookieControlsEnforcement enforcement,
+      base::Time expiration);
+  void ApplyThirdPartyCookiesBlockedState(
+      CookieControlsContentView* content_view);
 
   void FillDescriptionAndToggle(CookieControlsEnforcement enforcement,
                                 base::Time expiration);
@@ -79,7 +82,6 @@ class CookieControlsBubbleViewController
 
   base::CallbackListSubscription on_user_triggered_reloading_action_callback_;
   base::CallbackListSubscription toggle_button_callback_;
-  base::CallbackListSubscription feedback_button_callback_;
   base::WeakPtr<content_settings::CookieControlsController> controller_;
   base::WeakPtr<content::WebContents> web_contents_;
   base::ScopedObservation<content_settings::CookieControlsController,

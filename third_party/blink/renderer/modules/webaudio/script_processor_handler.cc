@@ -25,8 +25,8 @@
 #include "third_party/blink/renderer/modules/webaudio/script_processor_node.h"
 #include "third_party/blink/renderer/platform/bindings/exception_state.h"
 #include "third_party/blink/renderer/platform/scheduler/public/post_cross_thread_task.h"
-#include "third_party/blink/renderer/platform/wtf/cross_thread_copier_base.h"
 #include "third_party/blink/renderer/platform/wtf/cross_thread_functional.h"
+#include "third_party/blink/renderer/platform/wtf/text/format.h"
 #include "third_party/blink/renderer/platform/wtf/text/strcat.h"
 
 namespace blink {
@@ -70,6 +70,7 @@ ScriptProcessorHandler::ScriptProcessorHandler(
   }
 
   Initialize();
+  weak_this_ = weak_ptr_factory_.GetWeakPtr();
 
   LocalDOMWindow* window = To<LocalDOMWindow>(Context()->GetExecutionContext());
   if (window) {
@@ -106,8 +107,8 @@ void ScriptProcessorHandler::Initialize() {
 }
 
 void ScriptProcessorHandler::Process(uint32_t frames_to_process) {
-  TRACE_EVENT_BEGIN0(TRACE_DISABLED_BY_DEFAULT("webaudio.audionode"),
-                     "ScriptProcessorHandler::Process");
+  TRACE_EVENT_BEGIN(TRACE_DISABLED_BY_DEFAULT("webaudio.audionode"),
+                    "ScriptProcessorHandler::Process");
 
   // As in other AudioNodes, ScriptProcessorNode uses an AudioBus for its input
   // and output (i.e. `input_bus` and `output_bus`). Additionally, there is a
@@ -124,12 +125,10 @@ void ScriptProcessorHandler::Process(uint32_t frames_to_process) {
     base::AutoTryLock try_locker(buffer_lock_);
     if (!try_locker.is_acquired()) {
       // Failed to acquire the output buffer, so output silence.
-      TRACE_EVENT_INSTANT0(
+      TRACE_EVENT_INSTANT(
           TRACE_DISABLED_BY_DEFAULT("webaudio.audionode"),
-          "ScriptProcessorHandler::Process - tryLock failed (output)",
-          TRACE_EVENT_SCOPE_THREAD);
-      TRACE_EVENT_END0(TRACE_DISABLED_BY_DEFAULT("webaudio.audionode"),
-                       "ScriptProcessorHandler::Process");
+          "ScriptProcessorHandler::Process - tryLock failed (output)");
+      TRACE_EVENT_END(TRACE_DISABLED_BY_DEFAULT("webaudio.audionode"));
       Output(0).Bus()->Zero();
       return;
     }
@@ -169,14 +168,8 @@ void ScriptProcessorHandler::Process(uint32_t frames_to_process) {
     // `input_bus` can be different. See crbug.com/1189528.
     for (uint32_t i = 0; i < number_of_input_channels_; ++i) {
       internal_input_bus_->SetChannelMemory(
-          i,
-          reinterpret_cast<float*>(
-              shared_input_buffer->channels()[i]
-                  .ByteSpan()
-                  .subspan(buffer_read_write_index_ * sizeof(float),
-                           frames_to_process * sizeof(float))
-                  .data()),
-          frames_to_process);
+          i, shared_input_buffer->ChannelSpan(i).subspan(
+                 buffer_read_write_index_, frames_to_process));
     }
 
     if (number_of_input_channels_) {
@@ -196,10 +189,9 @@ void ScriptProcessorHandler::Process(uint32_t frames_to_process) {
   // Update the buffer index for wrap-around.
   buffer_read_write_index_ =
       (buffer_read_write_index_ + frames_to_process) % BufferSize();
-  TRACE_EVENT_INSTANT1(TRACE_DISABLED_BY_DEFAULT("webaudio.audionode"),
-                       "ScriptProcessorHandler::Process",
-                       TRACE_EVENT_SCOPE_THREAD, "buffer_read_write_index_",
-                       buffer_read_write_index_);
+  TRACE_EVENT_INSTANT(TRACE_DISABLED_BY_DEFAULT("webaudio.audionode"),
+                      "ScriptProcessorHandler::Process",
+                      "buffer_read_write_index_", buffer_read_write_index_);
 
   // Fire an event and swap buffers when `buffer_read_write_index_` wraps back
   // around to 0. It means the current input and output buffers are full.
@@ -209,8 +201,7 @@ void ScriptProcessorHandler::Process(uint32_t frames_to_process) {
       PostCrossThreadTask(
           *task_runner_, FROM_HERE,
           CrossThreadBindOnce(&ScriptProcessorHandler::FireProcessEvent,
-                              weak_ptr_factory_.GetWeakPtr(),
-                              double_buffer_index_));
+                              weak_this_, double_buffer_index_));
     } else {
       // For an offline context, wait until the script execution is finished.
       std::unique_ptr<base::WaitableEvent> waitable_event =
@@ -219,7 +210,7 @@ void ScriptProcessorHandler::Process(uint32_t frames_to_process) {
           *task_runner_, FROM_HERE,
           CrossThreadBindOnce(
               &ScriptProcessorHandler::FireProcessEventForOfflineAudioContext,
-              weak_ptr_factory_.GetWeakPtr(), double_buffer_index_,
+              weak_this_, double_buffer_index_,
               CrossThreadUnretained(waitable_event.get())));
       waitable_event->Wait();
     }
@@ -228,8 +219,7 @@ void ScriptProcessorHandler::Process(uint32_t frames_to_process) {
     SwapBuffers();
   }
 
-  TRACE_EVENT_END0(TRACE_DISABLED_BY_DEFAULT("webaudio.audionode"),
-                   "ScriptProcessorHandler::Process");
+  TRACE_EVENT_END(TRACE_DISABLED_BY_DEFAULT("webaudio.audionode"));
 }
 
 void ScriptProcessorHandler::FireProcessEvent(uint32_t double_buffer_index) {
@@ -297,14 +287,14 @@ double ScriptProcessorHandler::LatencyTime() const {
 void ScriptProcessorHandler::SetChannelCount(uint32_t channel_count,
                                              ExceptionState& exception_state) {
   CHECK(IsMainThread());
-  DeferredTaskHandler::GraphAutoLocker locker(Context());
+  DeferredTaskHandler::GraphAutoLocker locker(
+      Context()->GetDeferredTaskHandler());
 
   if (channel_count != channel_count_) {
     exception_state.ThrowDOMException(
         DOMExceptionCode::kNotSupportedError,
-        StrCat({"channelCount cannot be changed from ",
-                String::Number(channel_count_), " to ",
-                String::Number(channel_count)}));
+        Format("channelCount cannot be changed from {} to {}", channel_count_,
+               channel_count));
   }
 }
 
@@ -312,7 +302,8 @@ void ScriptProcessorHandler::SetChannelCountMode(
     V8ChannelCountMode::Enum mode,
     ExceptionState& exception_state) {
   CHECK(IsMainThread());
-  DeferredTaskHandler::GraphAutoLocker locker(Context());
+  DeferredTaskHandler::GraphAutoLocker locker(
+      Context()->GetDeferredTaskHandler());
 
   if ((mode == V8ChannelCountMode::Enum::kMax) ||
       (mode == V8ChannelCountMode::Enum::kClampedMax)) {

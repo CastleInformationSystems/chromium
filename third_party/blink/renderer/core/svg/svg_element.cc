@@ -30,6 +30,7 @@
 #include "third_party/blink/renderer/core/css/css_property_value_set.h"
 #include "third_party/blink/renderer/core/css/parser/css_parser_context.h"
 #include "third_party/blink/renderer/core/css/post_style_update_scope.h"
+#include "third_party/blink/renderer/core/css/properties/css_property.h"
 #include "third_party/blink/renderer/core/css/resolver/style_resolver.h"
 #include "third_party/blink/renderer/core/css/style_change_reason.h"
 #include "third_party/blink/renderer/core/css/style_engine.h"
@@ -48,6 +49,7 @@
 #include "third_party/blink/renderer/core/inspector/console_message.h"
 #include "third_party/blink/renderer/core/layout/layout_object.h"
 #include "third_party/blink/renderer/core/layout/svg/layout_svg_resource_container.h"
+#include "third_party/blink/renderer/core/layout/svg/svg_resources.h"
 #include "third_party/blink/renderer/core/layout/svg/transform_helper.h"
 #include "third_party/blink/renderer/core/svg/animation/element_smil_animations.h"
 #include "third_party/blink/renderer/core/svg/properties/svg_animated_property.h"
@@ -68,6 +70,7 @@
 #include "third_party/blink/renderer/core/xml_names.h"
 #include "third_party/blink/renderer/platform/heap/disallow_new_wrapper.h"
 #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
+#include "third_party/blink/renderer/platform/runtime_enabled_features.h"
 #include "third_party/blink/renderer/platform/wtf/hash_map.h"
 #include "third_party/blink/renderer/platform/wtf/threading.h"
 
@@ -76,13 +79,17 @@ namespace blink {
 SVGElement::SVGElement(const QualifiedName& tag_name,
                        Document& document,
                        ConstructionType construction_type)
-    : Element(tag_name, &document, construction_type),
-      svg_rare_data_(nullptr),
-      class_name_(
-          MakeGarbageCollected<SVGAnimatedString>(this,
-                                                  html_names::kClassAttr)) {
+    : Element(tag_name, &document, construction_type), svg_rare_data_(nullptr) {
   // For WillRecalcStyle()
   SetHasCustomStyleCallbacks();
+}
+
+SVGAnimatedString& SVGElement::EnsureClassName() const {
+  if (!class_name_) {
+    class_name_ = MakeGarbageCollected<SVGAnimatedString>(
+        const_cast<SVGElement*>(this), html_names::kClassAttr);
+  }
+  return *class_name_;
 }
 
 void SVGElement::DetachLayoutTree(bool performing_reattach) {
@@ -175,6 +182,11 @@ String SVGElement::title() const {
 template <typename T>
 static void ForSelfAndInstances(SVGElement* element, T callback) {
   callback(element);
+  // Animations cloned into the <use> shadow tree apply their results to the
+  // instance elements directly.
+  if (RuntimeEnabledFeatures::SvgUseInstanceAnimationsEnabled()) {
+    return;
+  }
   for (SVGElement* instance : element->InstancesForElement())
     callback(instance);
 }
@@ -263,7 +275,7 @@ AffineTransform SVGElement::CalculateTransform(
     const gfx::RectF reference_box =
         TransformHelper::ComputeReferenceBox(*layout_object);
     matrix = TransformHelper::ComputeTransform(
-        GetDocument(), layout_object->StyleRef(), reference_box,
+        GetDocument(), layout_object->Style(), reference_box,
         ComputedStyle::kIncludeTransformOrigin);
   }
 
@@ -308,6 +320,14 @@ void SVGElement::ChildrenChanged(const ChildrenChange& change) {
 
   // Invalidate all instances associated with us.
   InvalidateInstances();
+}
+
+void SVGElement::DidChangeIsInCanvasSubtree(
+    CanvasSubtreePropagation propagation_behavior) {
+  Element::DidChangeIsInCanvasSubtree(propagation_behavior);
+  if (SVGElementResourceClient* client = GetSVGResourceClient()) {
+    client->InvalidateFilterData();
+  }
 }
 
 CSSPropertyID SVGElement::CssPropertyIdForSVGAttributeName(
@@ -373,6 +393,7 @@ CSSPropertyID SVGElement::CssPropertyIdForSVGAttributeName(
         &svg_names::kStrokeWidthAttr,
         &svg_names::kTextAnchorAttr,
         &svg_names::kTextDecorationAttr,
+        &svg_names::kTextOverflowAttr,
         &svg_names::kTextRenderingAttr,
         &svg_names::kTransformOriginAttr,
         &svg_names::kUnicodeBidiAttr,
@@ -493,7 +514,7 @@ bool SVGElement::InUseShadowTree() const {
 }
 
 void SVGElement::ParseAttribute(const AttributeModificationParams& params) {
-  // SVGElement and HTMLElement are handling "nonce" the same way.
+  // SVGElement, HTMLElement and MathMLElement handle "nonce" the same way.
   if (params.name == html_names::kNonceAttr) {
     if (params.new_value != g_empty_atom)
       setNonce(params.new_value);
@@ -504,9 +525,8 @@ void SVGElement::ParseAttribute(const AttributeModificationParams& params) {
   const AtomicString& event_name =
       HTMLElement::EventNameForAttributeName(params.name);
   if (!event_name.IsNull()) {
-    SetAttributeEventListener(
-        event_name, JSEventHandlerForContentAttribute::Create(
-                        GetExecutionContext(), params.name, params.new_value));
+    SetElementAttributeEventListenerFromScriptBody(
+        event_name, params.name, params.new_value, params.reason);
     return;
   }
 
@@ -516,7 +536,7 @@ void SVGElement::ParseAttribute(const AttributeModificationParams& params) {
 SVGAnimatedPropertyBase* SVGElement::PropertyFromAttribute(
     const QualifiedName& attribute_name) const {
   if (attribute_name == html_names::kClassAttr) {
-    return class_name_.Get();
+    return &EnsureClassName();
   } else {
     return nullptr;
   }
@@ -607,26 +627,23 @@ bool SVGElement::HaveLoadedRequiredResources() {
   return true;
 }
 
-static inline void CollectInstancesForSVGElement(
-    SVGElement* element,
-    HeapHashSet<WeakMember<SVGElement>>& instances) {
-  DCHECK(element);
-  if (element->ContainingShadowRoot())
-    return;
-
-  instances = element->InstancesForElement();
-}
-
 void SVGElement::AddedEventListener(
     const AtomicString& event_type,
     RegisteredEventListener& registered_listener) {
   // Add event listener to regular DOM element
   Node::AddedEventListener(event_type, registered_listener);
 
+  if (ContainingShadowRoot()) {
+    return;
+  }
+  if (RuntimeEnabledFeatures::SvgInstanceSyncOptimizationEnabled() &&
+      !MayHaveInstances()) {
+    return;
+  }
+
   // Add event listener to all shadow tree DOM element instances
-  HeapHashSet<WeakMember<SVGElement>> instances;
-  CollectInstancesForSVGElement(this, instances);
-  AddEventListenerOptionsResolved* options = registered_listener.Options();
+  HeapHashSet<WeakMember<SVGElement>> instances = InstancesForElement();
+  AddEventListenerOptionsResolved options = registered_listener.Options();
   EventListener* listener = registered_listener.Callback();
   for (SVGElement* element : instances) {
     bool result =
@@ -640,10 +657,18 @@ void SVGElement::RemovedEventListener(
     const RegisteredEventListener& registered_listener) {
   Node::RemovedEventListener(event_type, registered_listener);
 
+  if (ContainingShadowRoot()) {
+    return;
+  }
+  if (RuntimeEnabledFeatures::SvgInstanceSyncOptimizationEnabled() &&
+      !MayHaveInstances()) {
+    return;
+  }
+
   // Remove event listener from all shadow tree DOM element instances
-  HeapHashSet<WeakMember<SVGElement>> instances;
-  CollectInstancesForSVGElement(this, instances);
-  EventListenerOptions* options = registered_listener.Options();
+  HeapHashSet<WeakMember<SVGElement>> instances = InstancesForElement();
+  RegisteredEventListener::OptionsForMatching options =
+      registered_listener.GetOptionsForMatching();
   const EventListener* listener = registered_listener.Callback();
   for (SVGElement* shadow_tree_element : instances) {
     DCHECK(shadow_tree_element);
@@ -743,9 +768,15 @@ void SVGElement::SvgAttributeChanged(const SvgAttributeChangedParams& params) {
 
 void SVGElement::BaseValueChanged(const SVGAnimatedPropertyBase& property) {
   EnsureUniqueElementData().SetSvgAttributesAreDirty(true);
+  // baseVal bypasses attribute notifications. Presentation-attribute updates
+  // rematch selectors via full recalc when incremental SVG style is disabled.
+  if (RuntimeEnabledFeatures::SvgIncrementalStyleEnabled()) {
+    GetDocument().GetStyleEngine().AttributeChangedForElement(
+        property.AttributeName(), *this);
+  }
   SvgAttributeChanged({property, property.AttributeName(),
                        AttributeModificationReason::kDirectly});
-  if (class_name_ == &property) {
+  if (class_name_ && class_name_ == &property) {
     UpdateClassList(g_null_atom,
                     AtomicString(class_name_->BaseValue()->Value()));
   }
@@ -764,7 +795,7 @@ void SVGElement::SynchronizeSVGAttribute(const QualifiedName& name) const {
 void SVGElement::SynchronizeAllSVGAttributes() const {
   DCHECK(HasElementData());
   DCHECK(GetElementData()->svg_attributes_are_dirty());
-  if (class_name_->NeedsSynchronizeAttribute()) {
+  if (class_name_ && class_name_->NeedsSynchronizeAttribute()) {
     class_name_->SynchronizeAttribute();
   }
   GetElementData()->SetSvgAttributesAreDirty(false);
@@ -802,11 +833,24 @@ SVGElement::GetPresentationAttributeStyleForDirectUpdate() {
 void SVGElement::UpdatePresentationAttributeStyle(
     const SVGAnimatedPropertyBase& property) {
   DCHECK(property.HasPresentationAttributeMapping());
-  if (auto* mutable_style = GetPresentationAttributeStyleForDirectUpdate()) {
-    const CSSPropertyID property_id = property.CssPropertyId();
+  const bool incremental_style_enabled =
+      RuntimeEnabledFeatures::SvgIncrementalStyleEnabled();
+  const CSSPropertyID property_id = property.CssPropertyId();
+  MutableCSSPropertyValueSet* mutable_style =
+      GetPresentationAttributeStyleForDirectUpdate();
+  bool modified_existing_property = false;
+  if (mutable_style) {
     if (property.IsSpecified()) {
       if (const CSSValue* value = property.CssValue()) {
-        mutable_style->SetProperty(property_id, *value);
+        if (incremental_style_enabled) {
+          const auto set_result = mutable_style->SetLonghandProperty(
+              CSSPropertyValue(CSSPropertyName(property_id), *value));
+          modified_existing_property =
+              set_result == MutableCSSPropertyValueSet::kModifiedExisting ||
+              set_result == MutableCSSPropertyValueSet::kUnchanged;
+        } else {
+          mutable_style->SetProperty(property_id, *value);
+        }
       } else {
         mutable_style->RemoveProperty(property_id);
       }
@@ -817,7 +861,10 @@ void SVGElement::UpdatePresentationAttributeStyle(
     InvalidateSVGPresentationAttributeStyle();
   }
   SetNeedsStyleRecalc(
-      kLocalStyleChange,
+      modified_existing_property &&
+              CSSProperty::Get(property_id).SupportsIncrementalStyle()
+          ? kIndependentStyleChange
+          : kLocalStyleChange,
       StyleChangeReasonForTracing::FromAttribute(property.AttributeName()));
 }
 
@@ -825,8 +872,14 @@ void SVGElement::UpdatePresentationAttributeStyle(
     CSSPropertyID property_id,
     const QualifiedName& attr_name,
     const AtomicString& value) {
-  auto set_result = MutableCSSPropertyValueSet::kModifiedExisting;
-  if (auto* mutable_style = GetPresentationAttributeStyleForDirectUpdate()) {
+  const bool incremental_style_enabled =
+      RuntimeEnabledFeatures::SvgIncrementalStyleEnabled();
+  auto set_result = incremental_style_enabled
+                        ? MutableCSSPropertyValueSet::kChangedPropertySet
+                        : MutableCSSPropertyValueSet::kModifiedExisting;
+  MutableCSSPropertyValueSet* mutable_style =
+      GetPresentationAttributeStyleForDirectUpdate();
+  if (mutable_style) {
     auto* execution_context = GetExecutionContext();
     set_result = mutable_style->ParseAndSetProperty(
         property_id, value, false,
@@ -844,8 +897,13 @@ void SVGElement::UpdatePresentationAttributeStyle(
     InvalidateSVGPresentationAttributeStyle();
   }
   if (set_result >= MutableCSSPropertyValueSet::kModifiedExisting) {
-    SetNeedsStyleRecalc(kLocalStyleChange,
-                        StyleChangeReasonForTracing::FromAttribute(attr_name));
+    SetNeedsStyleRecalc(
+        incremental_style_enabled &&
+                set_result == MutableCSSPropertyValueSet::kModifiedExisting &&
+                CSSProperty::Get(property_id).SupportsIncrementalStyle()
+            ? kIndependentStyleChange
+            : kLocalStyleChange,
+        StyleChangeReasonForTracing::FromAttribute(attr_name));
   }
 }
 
@@ -909,10 +967,14 @@ void SVGElement::MarkForLayoutAndParentResourceInvalidation(
 }
 
 void SVGElement::NotifyResourceClients() const {
+  SVGTreeScopeResources* scope_resources =
+      GetTreeScope().ExistingSVGTreeScopedResources();
+  if (!scope_resources) {
+    return;
+  }
   LocalSVGResource* resource =
-      GetTreeScope().EnsureSVGTreeScopedResources().ExistingResourceForId(
-          GetIdAttribute());
-  if (!resource || resource->Target() != this) {
+      scope_resources->ExistingResourceForId(GetIdAttribute());
+  if (!resource || resource->Target(SVGResource::Usage::kElement) != this) {
     return;
   }
   resource->NotifyContentChanged();
@@ -922,8 +984,11 @@ void SVGElement::InvalidateStyleAttribute(
     bool only_changed_independent_properties) {
   Element::InvalidateStyleAttribute(only_changed_independent_properties);
   if (!InstancesForElement().empty()) {
-    SynchronizeAttributeInShadowInstances(html_names::kStyleAttr,
-                                          getAttribute(html_names::kStyleAttr));
+    // construct a new AtomicString (reference-counting its internals) rather
+    // than pass a reference to the element's attribute storage that might not
+    // live long enough.
+    AtomicString style_value = getAttribute(html_names::kStyleAttr);
+    SynchronizeAttributeInShadowInstances(html_names::kStyleAttr, style_value);
   }
 }
 
@@ -1068,6 +1133,13 @@ SVGElementSet* SVGElement::SetOfIncomingReferences() const {
   return &SvgRareData()->IncomingReferences();
 }
 
+const SVGElementSet* SVGElement::SetOfOutgoingReferences() const {
+  if (!HasSVGRareData()) {
+    return nullptr;
+  }
+  return &SvgRareData()->OutgoingReferences();
+}
+
 void SVGElement::AddReferenceTo(SVGElement* target_element) {
   DCHECK(target_element);
 
@@ -1165,9 +1237,19 @@ SMILTimeContainer* SVGElement::GetTimeContainer() const {
 
 void SVGElement::SynchronizeAttributeInShadowInstances(
     const QualifiedName& name,
-    const AtomicString& value) {
-  const HeapHashSet<WeakMember<SVGElement>>& set = InstancesForElement();
-  for (SVGElement* instance : set) {
+    AtomicString value) {
+  // `value` is passed by value because it may be a reference to an attribute
+  // in this element's attribute vector (e.g. from InvalidateStyleAttribute()).
+  // Setting attributes on shadow instances can trigger script or mutations
+  // that reallocate this element's attributes. Hold our own reference for the
+  // duration of the loop.
+  if (RuntimeEnabledFeatures::SvgInstanceSyncOptimizationEnabled() &&
+      !MayHaveInstances()) {
+    return;
+  }
+
+  HeapHashSet<WeakMember<SVGElement>> instances = InstancesForElement();
+  for (SVGElement* instance : instances) {
     instance->SetAttributeWithoutValidation(name, value);
   }
 }

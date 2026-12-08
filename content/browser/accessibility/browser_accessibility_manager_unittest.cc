@@ -8,12 +8,15 @@
 #include <stdint.h>
 
 #include <string>
+#include <vector>
 
 #include "base/scoped_observation.h"
 #include "base/strings/utf_string_conversions.h"
+#include "base/test/bind.h"
 #include "build/build_config.h"
 #include "build/buildflag.h"
 #include "ui/accessibility/ax_tree_observer.h"
+#include "ui/accessibility/platform/ax_platform_tree_manager.h"
 #include "ui/accessibility/platform/browser_accessibility.h"
 #if BUILDFLAG(IS_WIN)
 #include "ui/accessibility/platform/browser_accessibility_win.h"
@@ -28,12 +31,28 @@
 #include "ui/accessibility/test_ax_tree_update.h"
 
 #if BUILDFLAG(IS_ANDROID)
+#include "content/browser/accessibility/browser_accessibility_android.h"
 #include "content/browser/accessibility/browser_accessibility_manager_android.h"
 #endif
 
 namespace content {
 
 namespace {
+
+struct FiredGeneratedEvent {
+  ui::AXEventGenerator::Event event_type;
+  ui::AXNodeID node_id;
+};
+
+#if !BUILDFLAG(IS_ANDROID)
+gfx::AcceleratedWidget MakeAcceleratedWidget(uintptr_t value) {
+#if BUILDFLAG(IS_WIN)
+  return reinterpret_cast<gfx::AcceleratedWidget>(value);
+#else
+  return static_cast<gfx::AcceleratedWidget>(value);
+#endif
+}
+#endif  // !BUILDFLAG(IS_ANDROID)
 
 class CountingAXTreeObserver : public ui::AXTreeObserver {
  public:
@@ -61,6 +80,23 @@ class CountingAXTreeObserver : public ui::AXTreeObserver {
   int reparent_count_ = 0;
   int update_count_ = 0;
   int node_count_ = 0;
+};
+
+class TestAXPlatformTreeManager : public ui::AXPlatformTreeManager {
+ public:
+  explicit TestAXPlatformTreeManager(const ui::AXTreeUpdate& initial_tree)
+      : ui::AXPlatformTreeManager(std::make_unique<ui::AXTree>(initial_tree)) {}
+  ~TestAXPlatformTreeManager() override = default;
+
+  ui::AXPlatformNode* GetPlatformNodeFromTree(
+      ui::AXNodeID node_id) const override {
+    return nullptr;
+  }
+  ui::AXPlatformNode* GetPlatformNodeFromTree(
+      const ui::AXNode& node) const override {
+    return nullptr;
+  }
+  ui::AXPlatformNodeDelegate* RootDelegate() const override { return nullptr; }
 };
 
 ui::BrowserAccessibilityManager* CreateBrowserAccessibilityManager(
@@ -1417,6 +1453,58 @@ TEST_F(BrowserAccessibilityManagerTest, TestShouldFireEventForNode) {
 #endif
 }
 
+// Desktop keeps MENU_POPUP_END on the menu that just became ignored. Android
+// retargets generated events, so it does not use this exact path.
+#if !BUILDFLAG(IS_ANDROID)
+TEST_F(BrowserAccessibilityManagerTest,
+       MenuPopupEndFiresWhenMenuBecomesIgnored) {
+  ui::AXNodeData root;
+  root.id = 1;
+  root.role = ax::mojom::Role::kRootWebArea;
+  root.child_ids = {2};
+
+  ui::AXNodeData menu;
+  menu.id = 2;
+  menu.role = ax::mojom::Role::kMenu;
+
+  ui::AXTreeUpdate initial_tree = MakeAXTreeUpdateForTesting(root, menu);
+  test_browser_accessibility_delegate_->accelerated_widget_ =
+      MakeAcceleratedWidget(1);
+  std::unique_ptr<ui::BrowserAccessibilityManager> manager(
+      CreateBrowserAccessibilityManager(
+          initial_tree, node_id_delegate_,
+          test_browser_accessibility_delegate_.get()));
+
+  std::vector<FiredGeneratedEvent> fired_events;
+  manager->SetGeneratedEventCallbackForTesting(base::BindLambdaForTesting(
+      [&](ui::BrowserAccessibilityManager*,
+          ui::AXEventGenerator::Event event_type,
+          ui::AXNodeID node_id) {
+        fired_events.push_back({event_type, node_id});
+      }));
+
+  menu.AddState(ax::mojom::State::kIgnored);
+  ui::AXTreeUpdate hide_menu_update = MakeAXTreeUpdateForTesting(root, menu);
+  hide_menu_update.tree_data.tree_id = manager->GetTreeID();
+  hide_menu_update.tree_data.focused_tree_id = manager->GetTreeID();
+
+  ui::AXUpdatesAndEvents events;
+  events.updates = {hide_menu_update};
+  ASSERT_TRUE(manager->OnAccessibilityEvents(events));
+
+  const ui::AXNodeID expected_menu_popup_end_node_id = menu.id;
+
+  bool found_menu_popup_end = false;
+  for (const FiredGeneratedEvent& event : fired_events) {
+    if (event.event_type == ui::AXEventGenerator::Event::MENU_POPUP_END &&
+        event.node_id == expected_menu_popup_end_node_id) {
+      found_menu_popup_end = true;
+    }
+  }
+  EXPECT_TRUE(found_menu_popup_end);
+}
+#endif  // !BUILDFLAG(IS_ANDROID)
+
 TEST_F(BrowserAccessibilityManagerTest, NestedChildRoot) {
   ui::AXNodeData root;
   root.id = 1;
@@ -1546,6 +1634,274 @@ TEST_F(BrowserAccessibilityManagerTest, TestOnNodeReparented) {
   // We avoid checking the observer on purpose, since reparenting a non-existent
   // node should not trigger any tree observers. The node is not in the tree,
   // hence the normal tree update process cannot be followed.
+}
+
+#if BUILDFLAG(IS_ANDROID)
+// On Android, the Selection API only allows character offsets
+// (`OFFSET_TYPE_TEXT`) on nodes where
+// `BrowserAccessibilityAndroid::IsTextSelectable()` is true (text nodes,
+// Android TextView candidates, and text fields). For unignored leaf nodes that
+// are not text-selectable on Android (such as `kButton` or `kImage`),
+// `ConvertChromeSelectionPositionToAndroid` performs an Android-specific
+// adjustment: it converts text positions at the start and end of the leaf into
+// tree positions (`BEFORE_TEXT` and child index 0 with `anchor_child_count ==
+// 0`) and represents them as child-offset positions (`OFFSET_TYPE_CHILD`)
+// before and after the node on its unignored parent.
+TEST_F(BrowserAccessibilityManagerTest,
+       GetSelectionRangeOnNonTextSelectableLeaf) {
+  ui::AXNodeData root;
+  root.id = 1;
+  root.role = ax::mojom::Role::kRootWebArea;
+  root.child_ids = {2};
+
+  ui::AXNodeData button;
+  button.id = 2;
+  button.role = ax::mojom::Role::kButton;
+  button.SetNameFrom(ax::mojom::NameFrom::kValue);
+  button.SetName("Submit");
+
+  ui::AXTreeUpdate update = MakeAXTreeUpdateForTesting(root, button);
+  update.tree_data.sel_is_backward = false;
+  update.tree_data.sel_anchor_object_id = button.id;
+  update.tree_data.sel_anchor_offset = 0;
+  update.tree_data.sel_anchor_affinity = ax::mojom::TextAffinity::kDownstream;
+  update.tree_data.sel_focus_object_id = button.id;
+  update.tree_data.sel_focus_offset = 6;
+  update.tree_data.sel_focus_affinity = ax::mojom::TextAffinity::kDownstream;
+
+  std::unique_ptr<ui::BrowserAccessibilityManager> manager(
+      CreateBrowserAccessibilityManager(
+          update, node_id_delegate_,
+          test_browser_accessibility_delegate_.get()));
+  auto* android_manager =
+      static_cast<BrowserAccessibilityManagerAndroid*>(manager.get());
+
+  std::optional<BrowserAccessibilityManagerAndroid::SelectionRange> range =
+      android_manager->GetSelectionRange();
+  ASSERT_TRUE(range.has_value());
+
+  ASSERT_NE(nullptr, range->anchor.node);
+  EXPECT_EQ(root.id, range->anchor.node->GetId());
+  EXPECT_EQ(0, range->anchor.offset);
+  EXPECT_EQ(ExtendedSelectionOffsetType::OFFSET_TYPE_CHILD,
+            range->anchor.offset_type);
+
+  ASSERT_NE(nullptr, range->focus.node);
+  EXPECT_EQ(root.id, range->focus.node->GetId());
+  EXPECT_EQ(1, range->focus.offset);
+  EXPECT_EQ(ExtendedSelectionOffsetType::OFFSET_TYPE_CHILD,
+            range->focus.offset_type);
+}
+
+// Verifies that tree positions directly on a container with children resolve
+// to child-offset positions before the target child when
+// `child_index < anchor_child_count` and after the last child when
+// `child_index == anchor_child_count`.
+TEST_F(BrowserAccessibilityManagerTest,
+       GetSelectionRangeOnContainerTreePositions) {
+  ui::AXNodeData root;
+  root.id = 1;
+  root.role = ax::mojom::Role::kRootWebArea;
+  root.child_ids = {2};
+
+  ui::AXNodeData image;
+  image.id = 2;
+  image.role = ax::mojom::Role::kImage;
+
+  ui::AXTreeUpdate update = MakeAXTreeUpdateForTesting(root, image);
+  update.tree_data.sel_is_backward = false;
+  update.tree_data.sel_anchor_object_id = root.id;
+  update.tree_data.sel_anchor_offset = 0;
+  update.tree_data.sel_anchor_affinity = ax::mojom::TextAffinity::kDownstream;
+  update.tree_data.sel_focus_object_id = root.id;
+  update.tree_data.sel_focus_offset = 1;
+  update.tree_data.sel_focus_affinity = ax::mojom::TextAffinity::kDownstream;
+
+  std::unique_ptr<ui::BrowserAccessibilityManager> manager(
+      CreateBrowserAccessibilityManager(
+          update, node_id_delegate_,
+          test_browser_accessibility_delegate_.get()));
+  auto* android_manager =
+      static_cast<BrowserAccessibilityManagerAndroid*>(manager.get());
+
+  std::optional<BrowserAccessibilityManagerAndroid::SelectionRange> range =
+      android_manager->GetSelectionRange();
+  ASSERT_TRUE(range.has_value());
+
+  ASSERT_NE(nullptr, range->anchor.node);
+  EXPECT_EQ(root.id, range->anchor.node->GetId());
+  EXPECT_EQ(0, range->anchor.offset);
+  EXPECT_EQ(ExtendedSelectionOffsetType::OFFSET_TYPE_CHILD,
+            range->anchor.offset_type);
+
+  ASSERT_NE(nullptr, range->focus.node);
+  EXPECT_EQ(root.id, range->focus.node->GetId());
+  EXPECT_EQ(1, range->focus.offset);
+  EXPECT_EQ(ExtendedSelectionOffsetType::OFFSET_TYPE_CHILD,
+            range->focus.offset_type);
+}
+#endif  // BUILDFLAG(IS_ANDROID)
+
+// Regression test for b/560514888: non-BrowserAccessibilityManager
+// AXPlatformTreeManager instances (such as views::AtomicViewAXTreeManager) have
+// `is_platform_tree_manager() == true` and are registered in AXTreeManagerMap.
+// Ensure BrowserAccessibilityManager never downcasts them via FromID,
+// GetFromAXNode, GetParentNodeFromParentTreeAsBrowserAccessibility, or
+// GetManagerForRootFrame.
+TEST_F(BrowserAccessibilityManagerTest,
+       DoesNotDowncastNonBrowserAccessibilityPlatformTreeManager) {
+  ui::AXNodeData leaf_child_tree_root;
+  leaf_child_tree_root.id = 1;
+  leaf_child_tree_root.role = ax::mojom::Role::kRootWebArea;
+  TestAXPlatformTreeManager leaf_child_platform_manager(
+      MakeAXTreeUpdateForTesting(leaf_child_tree_root));
+
+  ui::AXNodeData menu_child_tree_root;
+  menu_child_tree_root.id = 1;
+  menu_child_tree_root.role = ax::mojom::Role::kRootWebArea;
+  TestAXPlatformTreeManager menu_child_platform_manager(
+      MakeAXTreeUpdateForTesting(menu_child_tree_root));
+
+  ui::AXNodeData group_child_tree_root;
+  group_child_tree_root.id = 1;
+  group_child_tree_root.role = ax::mojom::Role::kRootWebArea;
+  TestAXPlatformTreeManager group_child_platform_manager(
+      MakeAXTreeUpdateForTesting(group_child_tree_root));
+
+  ui::AXNodeData iframe_child_tree_root;
+  iframe_child_tree_root.id = 1;
+  iframe_child_tree_root.role = ax::mojom::Role::kRootWebArea;
+  TestAXPlatformTreeManager iframe_child_platform_manager(
+      MakeAXTreeUpdateForTesting(iframe_child_tree_root));
+
+  ASSERT_TRUE(leaf_child_platform_manager.is_platform_tree_manager());
+  ASSERT_EQ(&leaf_child_platform_manager,
+            ui::AXTreeManager::FromID(leaf_child_platform_manager.GetTreeID()));
+  EXPECT_EQ(nullptr, ui::BrowserAccessibilityManager::FromAXTreeManager(
+                         &leaf_child_platform_manager));
+  EXPECT_EQ(
+      nullptr,
+      ui::BrowserAccessibilityManager::FromAXTreeManager(
+          static_cast<const ui::AXTreeManager*>(&leaf_child_platform_manager)));
+  EXPECT_EQ(nullptr, ui::BrowserAccessibilityManager::FromID(
+                         leaf_child_platform_manager.GetTreeID()));
+
+  ui::AXNodeData initial_root;
+  initial_root.id = 1;
+  initial_root.role = ax::mojom::Role::kRootWebArea;
+  std::unique_ptr<ui::BrowserAccessibilityManager> manager(
+      CreateBrowserAccessibilityManager(
+          MakeAXTreeUpdateForTesting(initial_root), node_id_delegate_,
+          test_browser_accessibility_delegate_.get()));
+
+  EXPECT_EQ(manager.get(),
+            ui::BrowserAccessibilityManager::FromAXTreeManager(manager.get()));
+  EXPECT_EQ(manager.get(),
+            ui::BrowserAccessibilityManager::FromID(manager->GetTreeID()));
+  EXPECT_EQ(nullptr,
+            manager->GetFromAXNode(leaf_child_platform_manager.GetRoot()));
+
+  // Simulate an incremental renderer update attaching non-BAM
+  // AXPlatformTreeManager trees via kChildTreeId on a leaf host role
+  // (kTextField, where AXNode::IsLeaf() is true), a menu host role (kMenu), a
+  // container host role (kGroup), and an iframe host role (kIframe, which is
+  // never a leaf on any platform including Android).
+  ui::AXNodeData updated_root = initial_root;
+  updated_root.child_ids = {2, 3, 4, 5};
+
+  ui::AXNodeData text_field_host;
+  text_field_host.id = 2;
+  text_field_host.role = ax::mojom::Role::kTextField;
+  text_field_host.AddChildTreeId(leaf_child_platform_manager.GetTreeID());
+
+  ui::AXNodeData menu_host;
+  menu_host.id = 3;
+  menu_host.role = ax::mojom::Role::kMenu;
+  menu_host.AddChildTreeId(menu_child_platform_manager.GetTreeID());
+
+  ui::AXNodeData group_host;
+  group_host.id = 4;
+  group_host.role = ax::mojom::Role::kGroup;
+  group_host.AddChildTreeId(group_child_platform_manager.GetTreeID());
+
+  ui::AXNodeData iframe_host;
+  iframe_host.id = 5;
+  iframe_host.role = ax::mojom::Role::kIframe;
+  iframe_host.AddChildTreeId(iframe_child_platform_manager.GetTreeID());
+
+  ui::AXTreeUpdate incremental_update;
+  incremental_update.root_id = updated_root.id;
+  incremental_update.nodes = {updated_root, text_field_host, menu_host,
+                              group_host, iframe_host};
+
+  ui::AXUpdatesAndEvents events;
+  events.ax_tree_id = manager->GetTreeID();
+  events.updates.push_back(std::move(incremental_update));
+  ASSERT_TRUE(manager->OnAccessibilityEvents(events));
+
+  ui::BrowserAccessibility* text_field_node =
+      manager->GetFromID(text_field_host.id);
+  ASSERT_NE(nullptr, text_field_node);
+  EXPECT_TRUE(text_field_node->IsLeaf());
+  EXPECT_EQ(0u, text_field_node->PlatformChildCount());
+  EXPECT_EQ(nullptr, text_field_node->PlatformGetFirstChild());
+
+  ui::BrowserAccessibility* menu_node = manager->GetFromID(menu_host.id);
+  ASSERT_NE(nullptr, menu_node);
+#if BUILDFLAG(IS_ANDROID)
+  // On Android, BrowserAccessibilityAndroid::ComputeIsLeaf() treats nodes with
+  // zero internal children as leaves via HasOnlyTextChildren().
+  EXPECT_TRUE(menu_node->IsLeaf());
+#else
+  EXPECT_FALSE(menu_node->IsLeaf());
+#endif
+  EXPECT_EQ(0u, menu_node->PlatformChildCount());
+  EXPECT_EQ(nullptr, menu_node->PlatformGetFirstChild());
+
+  ui::BrowserAccessibility* group_node = manager->GetFromID(group_host.id);
+  ASSERT_NE(nullptr, group_node);
+#if BUILDFLAG(IS_ANDROID)
+  EXPECT_TRUE(group_node->IsLeaf());
+#else
+  EXPECT_FALSE(group_node->IsLeaf());
+#endif
+  EXPECT_EQ(0u, group_node->PlatformChildCount());
+  EXPECT_EQ(nullptr, group_node->PlatformGetFirstChild());
+
+  ui::BrowserAccessibility* iframe_node = manager->GetFromID(iframe_host.id);
+  ASSERT_NE(nullptr, iframe_node);
+  EXPECT_FALSE(iframe_node->IsLeaf());
+  EXPECT_EQ(0u, iframe_node->PlatformChildCount());
+  EXPECT_EQ(nullptr, iframe_node->PlatformGetFirstChild());
+
+  // Also verify child-to-parent resolution when a child tree's parent_tree_id
+  // points to a non-BrowserAccessibilityManager AXPlatformTreeManager.
+  ui::AXNodeData child_root;
+  child_root.id = 1;
+  child_root.role = ax::mojom::Role::kRootWebArea;
+  ui::AXTreeUpdate child_update = MakeAXTreeUpdateForTesting(child_root);
+
+  ui::AXNodeData parent_platform_root;
+  parent_platform_root.id = 1;
+  parent_platform_root.role = ax::mojom::Role::kRootWebArea;
+  parent_platform_root.child_ids = {2};
+
+  ui::AXNodeData parent_platform_host;
+  parent_platform_host.id = 2;
+  parent_platform_host.role = ax::mojom::Role::kGroup;
+  parent_platform_host.AddChildTreeId(child_update.tree_data.tree_id);
+
+  TestAXPlatformTreeManager parent_platform_manager(
+      MakeAXTreeUpdateForTesting(parent_platform_root, parent_platform_host));
+
+  child_update.tree_data.parent_tree_id = parent_platform_manager.GetTreeID();
+  std::unique_ptr<ui::BrowserAccessibilityManager> child_manager(
+      CreateBrowserAccessibilityManager(child_update, node_id_delegate_,
+                                        nullptr));
+
+  EXPECT_EQ(nullptr, child_manager->GetManagerForRootFrame());
+  EXPECT_EQ(nullptr,
+            child_manager->GetParentNodeFromParentTreeAsBrowserAccessibility());
 }
 
 }  // namespace content

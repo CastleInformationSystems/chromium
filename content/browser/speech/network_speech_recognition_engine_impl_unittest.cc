@@ -11,6 +11,7 @@
 #include <array>
 #include <memory>
 
+#include "base/byte_size.h"
 #include "base/containers/queue.h"
 #include "base/containers/span.h"
 #include "base/numerics/byte_conversions.h"
@@ -26,6 +27,7 @@
 #include "media/mojo/mojom/speech_recognition_result.mojom.h"
 #include "mojo/public/cpp/bindings/remote.h"
 #include "net/base/net_errors.h"
+#include "net/base/url_util.h"
 #include "net/http/http_response_headers.h"
 #include "net/http/http_util.h"
 #include "services/network/public/cpp/url_loader_completion_status.h"
@@ -489,6 +491,65 @@ TEST_F(NetworkSpeechRecognitionEngineImplTest, SendPreamble) {
   ASSERT_EQ(0U, results_.size());
 }
 
+TEST_F(NetworkSpeechRecognitionEngineImplTest, SendsRoutingParams) {
+  NetworkSpeechRecognitionEngineImpl::Config config;
+  config.routing_params = {
+      {"client", "chrome-ntp"},
+      {"condition", "search"},
+  };
+  engine_under_test_->SetConfig(config);
+
+  StartMockRecognition();
+  const network::TestURLLoaderFactory::PendingRequest* upstream_request =
+      GetUpstreamRequest();
+  ASSERT_TRUE(upstream_request);
+  std::string value;
+  EXPECT_TRUE(net::GetValueForKeyInQuery(upstream_request->request.url,
+                                         "client", &value));
+  EXPECT_EQ("chrome-ntp", value);
+  EXPECT_TRUE(net::GetValueForKeyInQuery(upstream_request->request.url,
+                                         "condition", &value));
+  EXPECT_EQ("search", value);
+  EndMockRecognition();
+}
+
+TEST_F(NetworkSpeechRecognitionEngineImplTest, NoRoutingParamsByDefault) {
+  engine_under_test_->SetConfig(NetworkSpeechRecognitionEngineImpl::Config());
+
+  StartMockRecognition();
+  const network::TestURLLoaderFactory::PendingRequest* upstream_request =
+      GetUpstreamRequest();
+  ASSERT_TRUE(upstream_request);
+  std::string value;
+  EXPECT_FALSE(net::GetValueForKeyInQuery(upstream_request->request.url,
+                                          "client", &value));
+  EXPECT_FALSE(net::GetValueForKeyInQuery(upstream_request->request.url,
+                                          "condition", &value));
+  EndMockRecognition();
+}
+
+TEST_F(NetworkSpeechRecognitionEngineImplTest, OwnParamsOverrideRoutingParams) {
+  NetworkSpeechRecognitionEngineImpl::Config config;
+  config.language = "en-US";
+  config.routing_params = {{"lang", "fr-FR"}};
+  engine_under_test_->SetConfig(config);
+
+  StartMockRecognition();
+  const network::TestURLLoaderFactory::PendingRequest* upstream_request =
+      GetUpstreamRequest();
+  ASSERT_TRUE(upstream_request);
+  std::vector<std::string> languages;
+  for (net::QueryIterator it(upstream_request->request.url); !it.IsAtEnd();
+       it.Advance()) {
+    if (it.GetKey() == "lang") {
+      languages.push_back(it.GetUnescapedValue());
+    }
+  }
+  ASSERT_EQ(1u, languages.size());
+  EXPECT_EQ("en-US", languages[0]);
+  EndMockRecognition();
+}
+
 void NetworkSpeechRecognitionEngineImplTest::SetUp() {
   engine_under_test_ = std::make_unique<NetworkSpeechRecognitionEngineImpl>(
       base::MakeRefCounted<network::WeakWrapperSharedURLLoaderFactory>(
@@ -652,7 +713,7 @@ void NetworkSpeechRecognitionEngineImplTest::CloseMockDownstream(
   ASSERT_TRUE(downstream_request);
 
   network::URLLoaderCompletionStatus status;
-  status.decoded_body_length = response_buffer_.size();
+  status.decoded_body_length = base::ByteSize(response_buffer_.size());
   status.error_code =
       (error == DOWNSTREAM_ERROR_NETWORK) ? net::ERR_FAILED : net::OK;
   downstream_request->client->OnComplete(status);
@@ -706,7 +767,6 @@ void NetworkSpeechRecognitionEngineImplTest::ExpectFramedChunk(
 }
 
 std::string NetworkSpeechRecognitionEngineImplTest::ConsumeChunkedUploadData() {
-  std::string result;
   base::RunLoop().RunUntilIdle();
 
   if (!upstream_data_pipe_.get()) {
@@ -763,9 +823,9 @@ std::string NetworkSpeechRecognitionEngineImplTest::SerializeProtobufResponse(
 
   // Prepend 4 byte prefix length indication to the protobuf message as
   // envisaged by the google streaming recognition webservice protocol.
-  msg_string.insert(0u, base::as_string_view(base::U32ToBigEndian(
-                            base::checked_cast<uint32_t>(msg_string.size()))));
-
+  auto msg_size_bytes =
+      base::U32ToBigEndian(base::checked_cast<uint32_t>(msg_string.size()));
+  msg_string.insert(0u, base::as_string_view(msg_size_bytes));
   return msg_string;
 }
 

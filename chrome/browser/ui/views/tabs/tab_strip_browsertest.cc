@@ -10,19 +10,20 @@
 
 #include "base/byte_size.h"
 #include "base/strings/string_util.h"
+#include "base/test/metrics/user_action_tester.h"
 #include "base/test/scoped_feature_list.h"
-#include "base/test/task_environment.h"
 #include "chrome/app/chrome_command_ids.h"
-#include "chrome/browser/ui/browser.h"
+#include "chrome/browser/browser_process.h"
 #include "chrome/browser/ui/browser_command_controller.h"
 #include "chrome/browser/ui/browser_tabstrip.h"
+#include "chrome/browser/ui/browser_ui_controller/browser_ui_controller.h"
 #include "chrome/browser/ui/performance_controls/tab_resource_usage_tab_helper.h"
 #include "chrome/browser/ui/recently_audible_helper.h"
-#include "chrome/browser/ui/tabs/alert/tab_alert.h"
 #include "chrome/browser/ui/tabs/features.h"
 #include "chrome/browser/ui/tabs/saved_tab_groups/saved_tab_group_utils.h"
 #include "chrome/browser/ui/tabs/split_tab_metrics.h"
 #include "chrome/browser/ui/tabs/tab_data.h"
+#include "chrome/browser/ui/tabs/tab_enums.h"
 #include "chrome/browser/ui/tabs/tab_group_attention_indicator.h"
 #include "chrome/browser/ui/tabs/tab_group_features.h"
 #include "chrome/browser/ui/tabs/tab_group_model.h"
@@ -30,26 +31,33 @@
 #include "chrome/browser/ui/ui_features.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
 #include "chrome/browser/ui/views/frame/horizontal_tab_strip_region_view.h"
+#include "chrome/browser/ui/window_metadata/window_metadata_controller.h"
+#include "chrome/common/pref_names.h"
 #include "chrome/grit/generated_resources.h"
 #include "chrome/test/base/in_process_browser_test.h"
 #include "chrome/test/base/ui_test_utils.h"
 #include "components/data_sharing/public/features.h"
-#include "components/saved_tab_groups/public/features.h"
+#include "components/prefs/pref_service.h"
 #include "components/tab_groups/tab_group_id.h"
 #include "components/tabs/public/tab_group.h"
 #include "components/ukm/test_ukm_recorder.h"
+#include "content/public/browser/navigation_controller.h"
+#include "content/public/browser/navigation_entry.h"
 #include "content/public/test/browser_test.h"
 #include "services/metrics/public/cpp/ukm_builders.h"
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/base/text/bytes_formatting.h"
 #include "ui/events/base_event_utils.h"
 #include "ui/events/event_constants.h"
-#include "ui/gfx/scoped_animation_duration_scale_mode.h"
+#include "ui/views/controls/image_view.h"
 #include "ui/views/test/ax_event_counter.h"
+#include "ui/views/test/mock_activation_controller.h"
 #include "url/gurl.h"
 
 #if BUILDFLAG(IS_CHROMEOS)
 #include "chrome/browser/ash/boca/on_task/on_task_locked_controller.h"
+#include "chrome/browser/ui/chromeos/locked_state/locked_state_controller.h"
+#include "chrome/common/chrome_features.h"
 #endif
 
 namespace {
@@ -65,14 +73,30 @@ class TabStripBrowsertest : public InProcessBrowserTest {
   TabStripBrowsertest() {
     // The TabStrip is not used in Vertical Tabs. Ensure this suite is not run
     // which would end up testing behavior that is not part of the browser.
-    feature_list_.InitAndDisableFeature(tabs::kVerticalTabs);
+    feature_list_.InitWithFeatures({}, {tabs::kTabStripUnification});
   }
 
-  TabStripModel* tab_strip_model() { return browser()->tab_strip_model(); }
+  void SetUp() override {
+#if defined(USE_MOCK_ACTIVATION_CONTROLLER)
+    activation_controller_ =
+        std::make_unique<views::test::MockActivationController>();
+#endif
+    InProcessBrowserTest::SetUp();
+  }
+
+  void TearDownOnMainThread() override {
+#if defined(USE_MOCK_ACTIVATION_CONTROLLER)
+    activation_controller_.reset();
+#endif
+    InProcessBrowserTest::TearDownOnMainThread();
+  }
+
+  TabStripModel* tab_strip_model() { return browser()->GetTabStripModel(); }
 
   TabStrip* tab_strip() {
     return views::AsViewClass<HorizontalTabStripRegionView>(
-               browser()->GetBrowserView().tab_strip_view())
+               BrowserView::GetBrowserViewForBrowser(browser())
+                   ->tab_strip_view())
         ->tab_strip();
   }
 
@@ -120,9 +144,14 @@ class TabStripBrowsertest : public InProcessBrowserTest {
 
  private:
   base::test::ScopedFeatureList feature_list_;
+#if defined(USE_MOCK_ACTIVATION_CONTROLLER)
+  // Emulates widget activation in-process via RAII so parallel browser_tests
+  // shards cannot steal OS window activation and clobber FocusManager focus.
+  std::unique_ptr<views::test::MockActivationController> activation_controller_;
+#endif
 };
 
-// Regression test for crbug.com/983961.
+// Regression test for crbug.com/40636026.
 IN_PROC_BROWSER_TEST_F(TabStripBrowsertest, MoveTabAndDeleteGroup) {
   ASSERT_TRUE(tab_strip_model()->SupportsTabGroups());
 
@@ -989,7 +1018,9 @@ IN_PROC_BROWSER_TEST_F(TabStripBrowsertest, AccessibleName) {
 
   // AccessibleName should update when tab group is changed
   tab_groups::TabGroupId group = AddTabToNewGroup(1);
-  std::u16string tab_title = browser()->GetTitleForTab(1);
+  std::u16string tab_title =
+      WindowMetadataController::From(browser())->GetTitleForTab(
+          browser()->GetTabStripModel()->GetTabAtIndex(1)->GetHandle());
   std::u16string group_title = tab_strip()->GetGroupTitle(group);
   std::u16string title =
       group_title.empty()
@@ -1005,7 +1036,7 @@ IN_PROC_BROWSER_TEST_F(TabStripBrowsertest, AccessibleName) {
   // AccessibleName should update with crashedstatus
   tabs::TabData tab_data = tab_strip()->tab_at(1)->data();
   tab_data.is_crashed = true;
-  tab_strip()->tab_at(1)->SetData(tab_data);
+  tab_strip()->tab_at(1)->SetDataForTesting(tab_data);
   data = ui::AXNodeData();
   tab_strip()->tab_at(1)->GetViewAccessibility().GetAccessibleNodeData(&data);
   EXPECT_EQ(l10n_util::GetStringFUTF16(IDS_TAB_AX_LABEL_CRASHED_FORMAT, title),
@@ -1015,8 +1046,8 @@ IN_PROC_BROWSER_TEST_F(TabStripBrowsertest, AccessibleName) {
   int new_index = tab_strip_model()->SetTabPinned(1, true);
   title = l10n_util::GetStringFUTF16(IDS_TAB_AX_LABEL_PINNED_FORMAT, tab_title);
   tab_data = tab_strip()->tab_at(new_index)->data();
-  tab_data.network_state = TabNetworkState::kError;
-  tab_strip()->tab_at(new_index)->SetData(tab_data);
+  tab_data.network_state = tabs::TabNetworkState::kError;
+  tab_strip()->tab_at(new_index)->SetDataForTesting(tab_data);
   data = ui::AXNodeData();
   tab_strip()->tab_at(new_index)->GetViewAccessibility().GetAccessibleNodeData(
       &data);
@@ -1026,11 +1057,11 @@ IN_PROC_BROWSER_TEST_F(TabStripBrowsertest, AccessibleName) {
 
   // AccessibleName update with alert on tab
   tab_data = tab_strip()->tab_at(new_index)->data();
-  tab_data.network_state = TabNetworkState::kLoading;
+  tab_data.network_state = tabs::TabNetworkState::kLoading;
   RecentlyAudibleHelper::FromWebContents(
       tab_strip_model()->GetWebContentsAt(new_index))
       ->SetCurrentlyAudibleForTesting();
-  tab_strip()->tab_at(new_index)->SetData(tab_data);
+  tab_strip()->tab_at(new_index)->SetDataForTesting(tab_data);
   data = ui::AXNodeData();
   tab_strip()->tab_at(new_index)->GetViewAccessibility().GetAccessibleNodeData(
       &data);
@@ -1039,11 +1070,13 @@ IN_PROC_BROWSER_TEST_F(TabStripBrowsertest, AccessibleName) {
       data.GetString16Attribute(ax::mojom::StringAttribute::kName));
 
   // AccessibleName update with tab resource usage update
+  g_browser_process->local_state()->SetBoolean(
+      prefs::kHoverCardMemoryUsageEnabled, true);
   tab_data = tab_strip()->tab_at(new_index)->data();
   auto tab_resource_usage = base::MakeRefCounted<TabResourceUsage>();
   tab_resource_usage->SetMemoryUsage(base::ByteSize(100));
   tab_data.tab_resource_usage = std::move(tab_resource_usage);
-  tab_strip()->tab_at(new_index)->SetData(tab_data);
+  tab_strip()->tab_at(new_index)->SetDataForTesting(tab_data);
   data = ui::AXNodeData();
   tab_strip()->tab_at(new_index)->GetViewAccessibility().GetAccessibleNodeData(
       &data);
@@ -1055,191 +1088,52 @@ IN_PROC_BROWSER_TEST_F(TabStripBrowsertest, AccessibleName) {
             data.GetString16Attribute(ax::mojom::StringAttribute::kName));
 }
 
-IN_PROC_BROWSER_TEST_F(TabStripBrowsertest,
-                       DISABLED_TabGroupHeaderAccessibleProperties) {
-  browser()->set_update_ui_immediately_for_testing();
+IN_PROC_BROWSER_TEST_F(TabStripBrowsertest, AccessibleNameUpdatesOnTabFocus) {
+  g_browser_process->local_state()->SetBoolean(
+      prefs::kHoverCardMemoryUsageEnabled, false);
   AppendTab();
-  AppendTab();
-  AppendTab();
+  Tab* tab = tab_strip()->tab_at(1);
+  tabs::TabInterface* tab_interface = tab->tab_handle().Get();
+  ASSERT_TRUE(tab_interface);
 
-  tab_groups::TabGroupId group = AddTabToNewGroup(1);
-  tab_strip()->tab_at(1)->SetGroup(group);
-  tab_strip_model()->ChangeTabGroupVisuals(
-      group, tab_groups::TabGroupVisualData(
-                 u"Test title", tab_groups::TabGroupColorId::kBlue));
+  auto* helper = TabResourceUsageTabHelper::From(tab_interface);
+  ASSERT_TRUE(helper);
 
-  auto* group_header = tab_strip()->group_header(group);
-  std::u16string group_title = tab_strip_model()
-                                   ->group_model()
-                                   ->GetTabGroup(group)
-                                   ->visual_data()
-                                   ->title();
-
-  EXPECT_FALSE(tab_strip()->IsGroupCollapsed(group));
-  std::u16string collapsed_state = GetCollapsedState(group);
-  EXPECT_FALSE(group_title.empty());
+  // Initially, the accessible name should be just the tab title.
   ui::AXNodeData data;
-  group_header->GetViewAccessibility().GetAccessibleNodeData(&data);
-  EXPECT_EQ(data.GetString16Attribute(ax::mojom::StringAttribute::kName),
-            l10n_util::GetStringFUTF16(IDS_GROUP_AX_LABEL_NAMED_GROUP_FORMAT,
-                                       u"Test title", u"\"New Tab\"",
-                                       collapsed_state));
+  tab->GetViewAccessibility().GetAccessibleNodeData(&data);
+  std::u16string initial_name =
+      data.GetString16Attribute(ax::mojom::StringAttribute::kName);
+  EXPECT_EQ(u"New Tab", initial_name);
 
-  // Validating tab_group name update & collapsed state change should update the
-  // accessible name.
-  tab_strip_model()->ChangeTabGroupVisuals(
-      group,
-      tab_groups::TabGroupVisualData(u"", tab_groups::TabGroupColorId::kBlue));
-  group_title = tab_strip_model()
-                    ->group_model()
-                    ->GetTabGroup(group)
-                    ->visual_data()
-                    ->title();
-  EXPECT_TRUE(group_title.empty());
-  tab_strip()->ToggleTabGroupCollapsedState(group);
-  EXPECT_TRUE(tab_strip()->IsGroupCollapsed(group));
-  collapsed_state = GetCollapsedState(group);
-  data = ui::AXNodeData();
-  group_header->GetViewAccessibility().GetAccessibleNodeData(&data);
-  EXPECT_EQ(data.GetString16Attribute(ax::mojom::StringAttribute::kName),
-            l10n_util::GetStringFUTF16(IDS_GROUP_AX_LABEL_UNNAMED_GROUP_FORMAT,
-                                       u"\"New Tab\"", collapsed_state));
+  // Set memory usage.
+  base::ByteSize memory_usage = base::ByteSize(1024 * 1024);  // 1 MiB
+  helper->SetMemoryUsage(memory_usage);
 
-  tab_strip_model()->ChangeTabGroupVisuals(
-      group, tab_groups::TabGroupVisualData(
-                 u"New test title", tab_groups::TabGroupColorId::kBlue));
-  collapsed_state = GetCollapsedState(group);
-  EXPECT_FALSE(tab_strip()->IsGroupCollapsed(group));
-  group_title = tab_strip_model()
-                    ->group_model()
-                    ->GetTabGroup(group)
-                    ->visual_data()
-                    ->title();
-  EXPECT_FALSE(group_title.empty());
-  data = ui::AXNodeData();
-  group_header->GetViewAccessibility().GetAccessibleNodeData(&data);
-  EXPECT_EQ(data.GetString16Attribute(ax::mojom::StringAttribute::kName),
-            l10n_util::GetStringFUTF16(IDS_GROUP_AX_LABEL_NAMED_GROUP_FORMAT,
-                                       u"New test title", u"\"New Tab\"",
-                                       collapsed_state));
-
-  // Validating tab's title update in a tab_group should update accessible name.
-  AppendTab();
-  AppendTab();
-  AppendTab();
-  group = AddTabToNewGroup(3);
-  AddTabToExistingGroup(4, group);
-  AddTabToExistingGroup(5, group);
-  base::RunLoop run_loop;
-  run_loop.RunUntilIdle();
-  auto* tab_group = tab_strip_model()->group_model()->GetTabGroup(group);
-
-  gfx::Range tabs_in_group = tab_group->ListTabs();
-  auto* web_contents =
-      tab_strip_model()->GetWebContentsAt(tabs_in_group.start());
-  content::NavigationEntry* entry =
-      web_contents->GetController().GetVisibleEntry();
-  std::u16string new_title = u"New Tab Title For Test";
-  web_contents->UpdateTitleForEntry(entry, new_title);
-  run_loop.RunUntilIdle();
-  EXPECT_EQ(web_contents->GetTitle(), new_title);
-
-  collapsed_state = GetCollapsedState(group);
-  group_header = tab_strip()->group_header(group);
-  data = ui::AXNodeData();
-  group_header->GetViewAccessibility().GetAccessibleNodeData(&data);
-  std::u16string group_header_contents = base::ReplaceStringPlaceholders(
-      l10n_util::GetPluralStringFUTF16(IDS_TAB_CXMENU_PLACEHOLDER_GROUP_TITLE,
-                                       2),
-      std::vector<std::u16string>{u"New Tab Title For Test"}, nullptr);
-  EXPECT_EQ(data.GetString16Attribute(ax::mojom::StringAttribute::kName),
-            l10n_util::GetStringFUTF16(IDS_GROUP_AX_LABEL_UNNAMED_GROUP_FORMAT,
-                                       group_header_contents, collapsed_state));
-
-  // Other than first tab in a group, if any tab's title is updated, it should
-  // not update the accessible name.
-  web_contents = tab_strip_model()->GetWebContentsAt(tabs_in_group.start() + 1);
-  entry = web_contents->GetController().GetVisibleEntry();
-  new_title = u"New Tab Title For Test 2";
-  web_contents->UpdateTitleForEntry(entry, new_title);
-  run_loop.RunUntilIdle();
-  EXPECT_EQ(web_contents->GetTitle(), new_title);
-  data = ui::AXNodeData();
-  group_header->GetViewAccessibility().GetAccessibleNodeData(&data);
-  group_header_contents = base::ReplaceStringPlaceholders(
-      l10n_util::GetPluralStringFUTF16(IDS_TAB_CXMENU_PLACEHOLDER_GROUP_TITLE,
-                                       2),
-      std::vector<std::u16string>{u"New Tab Title For Test"}, nullptr);
-  EXPECT_EQ(data.GetString16Attribute(ax::mojom::StringAttribute::kName),
-            l10n_util::GetStringFUTF16(IDS_GROUP_AX_LABEL_UNNAMED_GROUP_FORMAT,
-                                       group_header_contents, collapsed_state));
-
-  // Validate accessible name update with tab move.
-  gfx::Range initial_tabs_in_group(3, 6);
-  EXPECT_EQ(initial_tabs_in_group, tab_group->ListTabs());
-  tab_strip()->MoveTabFirst(tab_strip()->tab_at(3));
-  gfx::Range updated_tabs_in_group(4, 6);
-  EXPECT_EQ(updated_tabs_in_group, tab_group->ListTabs());
-  EXPECT_EQ(new_title, tab_strip_model()->GetWebContentsAt(4)->GetTitle());
+  // Focus the tab via FocusManager. Gaining focus should update the accessible
+  // name.
+  tab->GetFocusManager()->SetFocusedView(tab);
 
   data = ui::AXNodeData();
-  group_header->GetViewAccessibility().GetAccessibleNodeData(&data);
-  group_header_contents = base::ReplaceStringPlaceholders(
-      l10n_util::GetPluralStringFUTF16(IDS_TAB_CXMENU_PLACEHOLDER_GROUP_TITLE,
-                                       1),
-      std::vector<std::u16string>{u"New Tab Title For Test 2"}, nullptr);
+  tab->GetViewAccessibility().GetAccessibleNodeData(&data);
+  std::u16string updated_name =
+      data.GetString16Attribute(ax::mojom::StringAttribute::kName);
 
-  EXPECT_EQ(data.GetString16Attribute(ax::mojom::StringAttribute::kName),
-            l10n_util::GetStringFUTF16(IDS_GROUP_AX_LABEL_UNNAMED_GROUP_FORMAT,
-                                       group_header_contents, collapsed_state));
+  // The updated name should not contain the memory usage because the hover card
+  // doesn't show tab memory usage by default.
+  std::u16string expected_memory_string = ui::FormatBytes(memory_usage);
+  EXPECT_EQ(std::u16string::npos, updated_name.find(expected_memory_string));
 
-  // Rearrange tabs in a group should update the accessible name.
-  initial_tabs_in_group = gfx::Range(4, 6);
-  EXPECT_EQ(initial_tabs_in_group, tab_group->ListTabs());
-
-  tabs_in_group = tab_group->ListTabs();
-  web_contents = tab_strip_model()->GetWebContentsAt(tabs_in_group.start() + 1);
-  entry = web_contents->GetController().GetVisibleEntry();
-  new_title = u"Middle Tab Title";
-  web_contents->UpdateTitleForEntry(entry, new_title);
-  run_loop.RunUntilIdle();
-  EXPECT_EQ(web_contents->GetTitle(), new_title);
-
-  // tab_strip_model()->MoveTabToIndexImpl(6, 4, group, false, false);
-  tab_strip()->SelectTab(tab_strip()->tab_at(5), GetDummyEvent());
-  tab_strip_model()->MoveTabPrevious();
-  updated_tabs_in_group = gfx::Range(4, 6);
-  EXPECT_EQ(updated_tabs_in_group, tab_group->ListTabs());
-  EXPECT_EQ(new_title, tab_strip_model()->GetWebContentsAt(4)->GetTitle());
+  // Enabling the hover card memory usage pref and refreshing the accessible
+  // name should include the tab memory usage value in the accessible name.
+  g_browser_process->local_state()->SetBoolean(
+      prefs::kHoverCardMemoryUsageEnabled, true);
+  tab->UpdateAccessibleName();
 
   data = ui::AXNodeData();
-  group_header->GetViewAccessibility().GetAccessibleNodeData(&data);
-  group_header_contents = base::ReplaceStringPlaceholders(
-      l10n_util::GetPluralStringFUTF16(IDS_TAB_CXMENU_PLACEHOLDER_GROUP_TITLE,
-                                       1),
-      std::vector<std::u16string>{new_title}, nullptr);
-
-  EXPECT_EQ(data.GetString16Attribute(ax::mojom::StringAttribute::kName),
-            l10n_util::GetStringFUTF16(IDS_GROUP_AX_LABEL_UNNAMED_GROUP_FORMAT,
-                                       group_header_contents, collapsed_state));
-
-  // Moving out all tabs in a tab group to another group
-  tab_strip()->SelectTab(tab_strip()->tab_at(4), GetDummyEvent());
-  tab_strip()->ExtendSelectionTo(tab_strip()->tab_at(6));
-  tab_groups::TabGroupId new_group = tab_strip_model()->AddToNewGroup({0});
-  tab_strip_model()->MoveSelectedTabsTo(0, new_group);
-  collapsed_state = GetCollapsedState(new_group);
-  group_header = tab_strip()->group_header(new_group);
-  data = ui::AXNodeData();
-  group_header->GetViewAccessibility().GetAccessibleNodeData(&data);
-  group_header_contents = base::ReplaceStringPlaceholders(
-      l10n_util::GetPluralStringFUTF16(IDS_TAB_CXMENU_PLACEHOLDER_GROUP_TITLE,
-                                       3),
-      std::vector<std::u16string>{new_title}, nullptr);
-
-  EXPECT_EQ(data.GetString16Attribute(ax::mojom::StringAttribute::kName),
-            l10n_util::GetStringFUTF16(IDS_GROUP_AX_LABEL_UNNAMED_GROUP_FORMAT,
-                                       group_header_contents, collapsed_state));
+  tab->GetViewAccessibility().GetAccessibleNodeData(&data);
+  updated_name = data.GetString16Attribute(ax::mojom::StringAttribute::kName);
+  EXPECT_NE(std::u16string::npos, updated_name.find(expected_memory_string));
 }
 
 IN_PROC_BROWSER_TEST_F(
@@ -1257,81 +1151,6 @@ IN_PROC_BROWSER_TEST_F(
 
   EXPECT_TRUE(tab_strip()->IsGroupCollapsed(group));
   EXPECT_EQ(1, tab_strip()->GetActiveIndex());
-}
-
-IN_PROC_BROWSER_TEST_F(TabStripBrowsertest, TabGroupHeaderTooltipText) {
-  browser()->set_update_ui_immediately_for_testing();
-  AppendTab();
-  AppendTab();
-  AppendTab();
-
-  tab_groups::TabGroupId group = AddTabToNewGroup(1);
-  tab_strip()->tab_at(1)->SetGroup(group);
-  tab_strip_model()->ChangeTabGroupVisuals(
-      group, tab_groups::TabGroupVisualData(
-                 u"Non empty title text", tab_groups::TabGroupColorId::kBlue));
-
-  auto* group_header = tab_strip()->group_header(group);
-  std::u16string group_title = tab_strip_model()
-                                   ->group_model()
-                                   ->GetTabGroup(group)
-                                   ->visual_data()
-                                   ->title();
-
-  EXPECT_EQ(group_title, group_header->GetTitleTextForTesting());
-  EXPECT_EQ(
-      group_header->GetRenderedTooltipText(gfx::Point()),
-      l10n_util::GetStringFUTF16(
-          IDS_TAB_GROUPS_NAMED_GROUP_TOOLTIP,
-          std::u16string(group_header->GetTitleTextForTesting()),
-          tab_strip()->GetGroupContentString(group_header->group().value())));
-
-  tab_strip_model()->ChangeTabGroupVisuals(
-      group, tab_groups::TabGroupVisualData(
-                 std::u16string(), tab_groups::TabGroupColorId::kBlue));
-
-  EXPECT_EQ(group_header->GetRenderedTooltipText(gfx::Point()),
-            l10n_util::GetStringFUTF16(IDS_TAB_GROUPS_UNNAMED_GROUP_TOOLTIP,
-                                       tab_strip()->GetGroupContentString(
-                                           group_header->group().value())));
-}
-
-IN_PROC_BROWSER_TEST_F(TabStripBrowsertest,
-                       TabGroupHeaderTooltipTextAccessibility) {
-  browser()->set_update_ui_immediately_for_testing();
-  AppendTab();
-  AppendTab();
-  AppendTab();
-
-  tab_groups::TabGroupId group = AddTabToNewGroup(1);
-  tab_strip()->tab_at(1)->SetGroup(group);
-  tab_strip_model()->ChangeTabGroupVisuals(
-      group, tab_groups::TabGroupVisualData(
-                 u"Non empty title text", tab_groups::TabGroupColorId::kBlue));
-
-  auto* group_header = tab_strip()->group_header(group);
-  std::u16string group_title = tab_strip_model()
-                                   ->group_model()
-                                   ->GetTabGroup(group)
-                                   ->visual_data()
-                                   ->title();
-
-  EXPECT_EQ(group_title, group_header->GetTitleTextForTesting());
-
-  EXPECT_EQ(
-      group_header->GetRenderedTooltipText(gfx::Point()),
-      l10n_util::GetStringFUTF16(
-          IDS_TAB_GROUPS_NAMED_GROUP_TOOLTIP,
-          std::u16string(group_header->GetTitleTextForTesting()),
-          tab_strip()->GetGroupContentString(group_header->group().value())));
-
-  ui::AXNodeData data;
-
-  group_header->GetViewAccessibility().GetAccessibleNodeData(&data);
-  EXPECT_NE(data.GetString16Attribute(ax::mojom::StringAttribute::kName),
-            group_header->GetRenderedTooltipText(gfx::Point()));
-  EXPECT_EQ(data.GetString16Attribute(ax::mojom::StringAttribute::kDescription),
-            group_header->GetRenderedTooltipText(gfx::Point()));
 }
 
 IN_PROC_BROWSER_TEST_F(TabStripBrowsertest, CollapseGroup_CreatesNewTab) {
@@ -1371,7 +1190,7 @@ IN_PROC_BROWSER_TEST_F(TabStripBrowsertest,
 // IDC_SELECT_LAST_TAB. The tab navigation accelerators should ignore tabs in
 // collapsed groups.
 IN_PROC_BROWSER_TEST_F(TabStripBrowsertest, TabGroupTabNavigationAccelerators) {
-  ASSERT_TRUE(browser()->tab_strip_model()->SupportsTabGroups());
+  ASSERT_TRUE(browser()->GetTabStripModel()->SupportsTabGroups());
   // Create five tabs.
   for (int i = 0; i < 4; i++) {
     AppendTab();
@@ -1390,7 +1209,7 @@ IN_PROC_BROWSER_TEST_F(TabStripBrowsertest, TabGroupTabNavigationAccelerators) {
   // Select the fourth tab.
   tab_strip_model()->ActivateTabAt(3);
 
-  CommandUpdater* updater = browser()->command_controller();
+  CommandUpdater* updater = chrome::BrowserCommandController::From(browser());
 
   // Navigate to the first tab using an accelerator.
   updater->ExecuteCommand(IDC_SELECT_TAB_0);
@@ -1429,7 +1248,7 @@ IN_PROC_BROWSER_TEST_F(TabStripBrowsertest,
   EXPECT_FALSE(tab1->IsSelected());
   EXPECT_FALSE(
       ax_node_data_1.GetBoolAttribute(ax::mojom::BoolAttribute::kSelected));
-  EXPECT_EQ(counter.GetCount(ax::mojom::Event::kSelection), 1);
+  EXPECT_EQ(counter.GetCount(ax::mojom::Event::kSelection), 2);
 
   tab_strip()->SelectTab(tab_strip()->tab_at(1), GetDummyEvent());
   ax_node_data_0 = ui::AXNodeData();
@@ -1442,7 +1261,7 @@ IN_PROC_BROWSER_TEST_F(TabStripBrowsertest,
   EXPECT_TRUE(tab1->IsSelected());
   EXPECT_TRUE(
       ax_node_data_1.GetBoolAttribute(ax::mojom::BoolAttribute::kSelected));
-  EXPECT_EQ(counter.GetCount(ax::mojom::Event::kSelection), 2);
+  EXPECT_EQ(counter.GetCount(ax::mojom::Event::kSelection), 4);
 }
 
 IN_PROC_BROWSER_TEST_F(TabStripBrowsertest, TabGroupHeaderAccessibleState) {
@@ -1458,6 +1277,7 @@ IN_PROC_BROWSER_TEST_F(TabStripBrowsertest, TabGroupHeaderAccessibleState) {
 }
 
 IN_PROC_BROWSER_TEST_F(TabStripBrowsertest, ToggleTabSelection) {
+  base::UserActionTester user_action_tester;
   AppendTab();
   AppendTab();
   tab_strip()->SelectTab(tab_strip()->tab_at(0), GetDummyEvent());
@@ -1475,9 +1295,12 @@ IN_PROC_BROWSER_TEST_F(TabStripBrowsertest, ToggleTabSelection) {
   tab_strip()->tab_at(1)->OnMousePressed(click);
   EXPECT_TRUE(tab_strip()->IsTabSelected(tab_strip()->tab_at(0)));
   EXPECT_TRUE(tab_strip()->IsTabSelected(tab_strip()->tab_at(1)));
+  EXPECT_EQ(1,
+            user_action_tester.GetActionCount("TabMultiSelect_ToggleSelected"));
 }
 
 IN_PROC_BROWSER_TEST_F(TabStripBrowsertest, ExtendTabSelection) {
+  base::UserActionTester user_action_tester;
   AppendTab();
   AppendTab();
   AppendTab();
@@ -1493,6 +1316,189 @@ IN_PROC_BROWSER_TEST_F(TabStripBrowsertest, ExtendTabSelection) {
   EXPECT_TRUE(tab_strip()->IsTabSelected(tab_strip()->tab_at(1)));
   EXPECT_TRUE(tab_strip()->IsTabSelected(tab_strip()->tab_at(2)));
   EXPECT_TRUE(tab_strip()->IsTabSelected(tab_strip()->tab_at(3)));
+  EXPECT_EQ(
+      1, user_action_tester.GetActionCount("TabMultiSelect_ExtendSelectionTo"));
+}
+
+IN_PROC_BROWSER_TEST_F(TabStripBrowsertest, AddSelectionFromAnchorTo) {
+  base::UserActionTester user_action_tester;
+  AppendTab();
+  AppendTab();
+  AppendTab();
+  AppendTab();
+  tab_strip()->SelectTab(tab_strip()->tab_at(0), GetDummyEvent());
+
+  const ui::EventFlags modifier =
+#if BUILDFLAG(IS_MAC)
+      ui::EF_COMMAND_DOWN;
+#else
+      ui::EF_CONTROL_DOWN;
+#endif
+  ui::MouseEvent click(ui::EventType::kMousePressed, gfx::Point(0, 0),
+                       gfx::Point(0, 0), ui::EventTimeForNow(),
+                       ui::EF_LEFT_MOUSE_BUTTON | ui::EF_SHIFT_DOWN | modifier,
+                       ui::EF_LEFT_MOUSE_BUTTON);
+  tab_strip()->tab_at(2)->OnMousePressed(click);
+  EXPECT_TRUE(tab_strip()->IsTabSelected(tab_strip()->tab_at(0)));
+  EXPECT_TRUE(tab_strip()->IsTabSelected(tab_strip()->tab_at(1)));
+  EXPECT_TRUE(tab_strip()->IsTabSelected(tab_strip()->tab_at(2)));
+  EXPECT_EQ(1, user_action_tester.GetActionCount(
+                   "TabMultiSelect_AddSelectionFromAnchorTo"));
+}
+
+IN_PROC_BROWSER_TEST_F(TabStripBrowsertest, KeyboardExtendTabSelection_Right) {
+  base::UserActionTester user_action_tester;
+  AppendTab();
+  AppendTab();
+  AppendTab();
+  AppendTab();
+  tab_strip()->SelectTab(tab_strip()->tab_at(1), GetDummyEvent());
+  tab_strip()->GetFocusManager()->SetFocusedView(tab_strip()->tab_at(1));
+
+  // Shift + Right should extend selection to tab 2 and advance focus.
+  ui::KeyEvent shift_right(ui::EventType::kKeyPressed, ui::VKEY_RIGHT,
+                           ui::EF_SHIFT_DOWN);
+  EXPECT_TRUE(tab_strip()->tab_at(1)->OnKeyPressed(shift_right));
+  EXPECT_FALSE(tab_strip()->IsTabSelected(tab_strip()->tab_at(0)));
+  EXPECT_TRUE(tab_strip()->IsTabSelected(tab_strip()->tab_at(1)));
+  EXPECT_TRUE(tab_strip()->IsTabSelected(tab_strip()->tab_at(2)));
+  EXPECT_FALSE(tab_strip()->IsTabSelected(tab_strip()->tab_at(3)));
+  EXPECT_TRUE(tab_strip()->tab_at(2)->HasFocus());
+  EXPECT_EQ(
+      1, user_action_tester.GetActionCount("TabMultiSelect_ExtendSelectionTo"));
+
+  // Sequential Shift + Right from newly focused tab 2 should extend to tab 3.
+  EXPECT_TRUE(tab_strip()->tab_at(2)->OnKeyPressed(shift_right));
+  EXPECT_TRUE(tab_strip()->IsTabSelected(tab_strip()->tab_at(1)));
+  EXPECT_TRUE(tab_strip()->IsTabSelected(tab_strip()->tab_at(2)));
+  EXPECT_TRUE(tab_strip()->IsTabSelected(tab_strip()->tab_at(3)));
+  EXPECT_TRUE(tab_strip()->tab_at(3)->HasFocus());
+  EXPECT_EQ(
+      2, user_action_tester.GetActionCount("TabMultiSelect_ExtendSelectionTo"));
+}
+
+IN_PROC_BROWSER_TEST_F(TabStripBrowsertest, KeyboardContractTabSelection_Left) {
+  base::UserActionTester user_action_tester;
+  AppendTab();
+  AppendTab();
+  AppendTab();
+  AppendTab();
+  // Anchor at tab 1 and extend right to tab 2.
+  tab_strip()->SelectTab(tab_strip()->tab_at(1), GetDummyEvent());
+  tab_strip()->GetFocusManager()->SetFocusedView(tab_strip()->tab_at(1));
+  ui::KeyEvent shift_right(ui::EventType::kKeyPressed, ui::VKEY_RIGHT,
+                           ui::EF_SHIFT_DOWN);
+  EXPECT_TRUE(tab_strip()->tab_at(1)->OnKeyPressed(shift_right));
+  EXPECT_TRUE(tab_strip()->IsTabSelected(tab_strip()->tab_at(1)));
+  EXPECT_TRUE(tab_strip()->IsTabSelected(tab_strip()->tab_at(2)));
+  EXPECT_TRUE(tab_strip()->tab_at(2)->HasFocus());
+  EXPECT_EQ(
+      1, user_action_tester.GetActionCount("TabMultiSelect_ExtendSelectionTo"));
+
+  // Contracting: Shift + Left from tab 2 back towards anchor tab 1 contracts
+  // the selection.
+  ui::KeyEvent shift_left(ui::EventType::kKeyPressed, ui::VKEY_LEFT,
+                          ui::EF_SHIFT_DOWN);
+  EXPECT_TRUE(tab_strip()->tab_at(2)->OnKeyPressed(shift_left));
+  EXPECT_TRUE(tab_strip()->IsTabSelected(tab_strip()->tab_at(1)));
+  EXPECT_FALSE(tab_strip()->IsTabSelected(tab_strip()->tab_at(2)));
+  EXPECT_TRUE(tab_strip()->tab_at(1)->HasFocus());
+  EXPECT_EQ(
+      2, user_action_tester.GetActionCount("TabMultiSelect_ExtendSelectionTo"));
+}
+
+IN_PROC_BROWSER_TEST_F(TabStripBrowsertest,
+                       KeyboardExtendTabSelection_Boundary) {
+  AppendTab();
+  AppendTab();
+  tab_strip()->SelectTab(tab_strip()->tab_at(0), GetDummyEvent());
+  tab_strip()->GetFocusManager()->SetFocusedView(tab_strip()->tab_at(0));
+
+  // Pressing Shift + Left at index 0 should be consumed without crash, out of
+  // bounds, or wrapping around to the last tab.
+  ui::KeyEvent shift_left(ui::EventType::kKeyPressed, ui::VKEY_LEFT,
+                          ui::EF_SHIFT_DOWN);
+  EXPECT_TRUE(tab_strip()->tab_at(0)->OnKeyPressed(shift_left));
+  EXPECT_TRUE(tab_strip()->IsTabSelected(tab_strip()->tab_at(0)));
+  EXPECT_FALSE(tab_strip()->IsTabSelected(tab_strip()->tab_at(1)));
+  EXPECT_FALSE(tab_strip()->IsTabSelected(tab_strip()->tab_at(2)));
+  EXPECT_TRUE(tab_strip()->tab_at(0)->HasFocus());
+
+  // Pressing Shift + Right at the last tab should also be consumed without
+  // wrapping around to index 0.
+  tab_strip()->SelectTab(tab_strip()->tab_at(2), GetDummyEvent());
+  tab_strip()->GetFocusManager()->SetFocusedView(tab_strip()->tab_at(2));
+  ui::KeyEvent shift_right(ui::EventType::kKeyPressed, ui::VKEY_RIGHT,
+                           ui::EF_SHIFT_DOWN);
+  EXPECT_TRUE(tab_strip()->tab_at(2)->OnKeyPressed(shift_right));
+  EXPECT_FALSE(tab_strip()->IsTabSelected(tab_strip()->tab_at(0)));
+  EXPECT_FALSE(tab_strip()->IsTabSelected(tab_strip()->tab_at(1)));
+  EXPECT_TRUE(tab_strip()->IsTabSelected(tab_strip()->tab_at(2)));
+  EXPECT_TRUE(tab_strip()->tab_at(2)->HasFocus());
+}
+
+IN_PROC_BROWSER_TEST_F(TabStripBrowsertest,
+                       KeyboardExtendTabSelection_AfterFocusTraversal) {
+  AppendTab();
+  AppendTab();
+  AppendTab();
+  AppendTab();
+  // Select and anchor at tab 0.
+  tab_strip()->SelectTab(tab_strip()->tab_at(0), GetDummyEvent());
+  ASSERT_TRUE(tab_strip()->IsTabSelected(tab_strip()->tab_at(0)));
+  ASSERT_FALSE(tab_strip()->IsTabSelected(tab_strip()->tab_at(2)));
+
+  // Simulate plain arrow-key focus traversal to tab 2 without updating
+  // selection.
+  tab_strip()->GetFocusManager()->SetFocusedView(tab_strip()->tab_at(2));
+  ASSERT_TRUE(tab_strip()->tab_at(2)->HasFocus());
+  ASSERT_TRUE(tab_strip()->IsTabSelected(tab_strip()->tab_at(0)));
+  ASSERT_FALSE(tab_strip()->IsTabSelected(tab_strip()->tab_at(2)));
+
+  // Pressing Shift + Right on unfocused tab 2 should re-anchor at tab 2 and
+  // select tabs 2 and 3 rather than extending from the old anchor (tab 0).
+  ui::KeyEvent shift_right(ui::EventType::kKeyPressed, ui::VKEY_RIGHT,
+                           ui::EF_SHIFT_DOWN);
+  EXPECT_TRUE(tab_strip()->tab_at(2)->OnKeyPressed(shift_right));
+  EXPECT_FALSE(tab_strip()->IsTabSelected(tab_strip()->tab_at(0)));
+  EXPECT_FALSE(tab_strip()->IsTabSelected(tab_strip()->tab_at(1)));
+  EXPECT_TRUE(tab_strip()->IsTabSelected(tab_strip()->tab_at(2)));
+  EXPECT_TRUE(tab_strip()->IsTabSelected(tab_strip()->tab_at(3)));
+  EXPECT_FALSE(tab_strip()->IsTabSelected(tab_strip()->tab_at(4)));
+  EXPECT_TRUE(tab_strip()->tab_at(3)->HasFocus());
+}
+
+IN_PROC_BROWSER_TEST_F(TabStripBrowsertest,
+                       KeyboardExtendTabSelection_CollapsedGroupAndPinned) {
+  AppendTab();
+  AppendTab();
+  AppendTab();
+  // Tab 0 is pinned; Tab 1 is unpinned; Tabs 2 and 3 are in a collapsed group.
+  tab_strip_model()->SetTabPinned(0, true);
+  tab_groups::TabGroupId group = tab_strip_model()->AddToNewGroup({2, 3});
+  tab_strip()->ToggleTabGroupCollapsedState(group);
+  ASSERT_TRUE(tab_strip()->IsGroupCollapsed(group));
+
+  // Select and focus pinned tab 0, then extend right across the pinned/unpinned
+  // boundary to tab 1.
+  tab_strip()->SelectTab(tab_strip()->tab_at(0), GetDummyEvent());
+  tab_strip()->GetFocusManager()->SetFocusedView(tab_strip()->tab_at(0));
+  ui::KeyEvent shift_right(ui::EventType::kKeyPressed, ui::VKEY_RIGHT,
+                           ui::EF_SHIFT_DOWN);
+  EXPECT_TRUE(tab_strip()->tab_at(0)->OnKeyPressed(shift_right));
+  EXPECT_TRUE(tab_strip()->IsTabSelected(tab_strip()->tab_at(0)));
+  EXPECT_TRUE(tab_strip()->IsTabSelected(tab_strip()->tab_at(1)));
+  EXPECT_TRUE(tab_strip()->tab_at(1)->HasFocus());
+
+  // Extend right from tab 1 into tab 2 (inside the collapsed group). The group
+  // should auto-expand so focus lands on a visible tab view.
+  EXPECT_TRUE(tab_strip()->tab_at(1)->OnKeyPressed(shift_right));
+  EXPECT_FALSE(tab_strip()->IsGroupCollapsed(group));
+  EXPECT_TRUE(tab_strip()->IsTabSelected(tab_strip()->tab_at(0)));
+  EXPECT_TRUE(tab_strip()->IsTabSelected(tab_strip()->tab_at(1)));
+  EXPECT_TRUE(tab_strip()->IsTabSelected(tab_strip()->tab_at(2)));
+  EXPECT_TRUE(tab_strip()->tab_at(2)->GetVisible());
+  EXPECT_TRUE(tab_strip()->tab_at(2)->HasFocus());
 }
 
 IN_PROC_BROWSER_TEST_F(TabStripBrowsertest, CreateSplitUKMLogged) {
@@ -1542,8 +1548,10 @@ IN_PROC_BROWSER_TEST_F(TabStripBrowsertest, SwapTabIntoSplitUKMLogged) {
       split_tabs::SplitTabCreatedSource::kTabContextMenu);
 
   // Swap the first tab with the last.
-  tab_strip_model()->UpdateTabInSplit(tab_strip_model()->GetTabAtIndex(0), 2,
-                                      TabStripModel::SplitUpdateType::kSwap);
+  tab_strip_model()->UpdateTabInSplit(
+      tab_strip_model()->GetTabAtIndex(0)->GetHandle(),
+      tab_strip_model()->GetTabAtIndex(2)->GetHandle(),
+      TabStripModel::SplitUpdateType::kSwap);
 
   // Ensure UKM is recorded.
   auto entries = ukm_recorder_->GetEntriesByName(
@@ -1591,10 +1599,27 @@ IN_PROC_BROWSER_TEST_F(TabStripBrowsertest, NavigateSplitTabUKMLogged) {
 }
 
 #if BUILDFLAG(IS_CHROMEOS)
-IN_PROC_BROWSER_TEST_F(TabStripBrowsertest,
+class TabStripOnTaskBrowsertest : public TabStripBrowsertest,
+                                  public testing::WithParamInterface<bool> {
+ public:
+  TabStripOnTaskBrowsertest() {
+    scoped_feature_list_.InitWithFeatureState(
+        features::kUseUnifiedLockedStateController, GetParam());
+  }
+
+ private:
+  base::test::ScopedFeatureList scoped_feature_list_;
+};
+
+IN_PROC_BROWSER_TEST_P(TabStripOnTaskBrowsertest,
                        CloseButtonHiddenWhenLockedForOnTask) {
-  ash::boca::OnTaskLockedController::From(browser())->set_locked_for_on_task(
-      true);
+  if (features::IsUseUnifiedLockedStateControllerEnabled()) {
+    chromeos::LockedStateController::From(browser())->Lock(
+        chromeos::LockedState::kOnTaskPrepared);
+  } else {
+    ash::boca::OnTaskLockedController::From(browser())->set_locked_for_on_task(
+        true);
+  }
 
   AppendTab();
   AppendTab();
@@ -1629,6 +1654,8 @@ IN_PROC_BROWSER_TEST_F(TabStripBrowsertest,
   EXPECT_FALSE(tab0->showing_close_button_for_testing());
   EXPECT_FALSE(tab1->showing_close_button_for_testing());
 }
+
+INSTANTIATE_TEST_SUITE_P(All, TabStripOnTaskBrowsertest, testing::Bool());
 #endif
 
 class TabStripSaveBrowsertest : public TabStripBrowsertest {
@@ -1653,7 +1680,7 @@ IN_PROC_BROWSER_TEST_F(TabStripSaveBrowsertest, AttentionIndicatorIsShown) {
   auto* group_header = tab_strip()->group_header(group);
 
   TabGroup* tab_group =
-      browser()->tab_strip_model()->group_model()->GetTabGroup(group);
+      browser()->GetTabStripModel()->group_model()->GetTabGroup(group);
 
   TabGroupAttentionIndicator* attention_indicator =
       tab_group->GetTabGroupFeatures()->attention_indicator();

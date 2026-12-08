@@ -23,6 +23,7 @@ namespace gpu {
 
 const uint32_t ImplementationBase::kMaxSizeOfSimpleResult;
 const uint32_t ImplementationBase::kStartingOffset;
+const unsigned int ImplementationBase::kAlignment;
 
 ImplementationBase::ImplementationBase(CommandBufferHelper* helper,
                                        TransferBufferInterface* transfer_buffer,
@@ -80,6 +81,10 @@ bool ImplementationBase::IsSyncTokenSignaled(const SyncToken& sync_token) {
   DCHECK_EQ(gpu_control_->GetNamespaceID(), sync_token.namespace_id());
   DCHECK_EQ(gpu_control_->GetCommandBufferID(), sync_token.command_buffer_id());
   return gpu_control_->IsFenceSyncReleased(sync_token.release_count());
+}
+
+SyncPointClientId ImplementationBase::GetSyncPointClientId() const {
+  return {gpu_control_->GetNamespaceID(), gpu_control_->GetCommandBufferID()};
 }
 
 void ImplementationBase::GenSyncToken(GLbyte* sync_token) {
@@ -424,6 +429,27 @@ bool ImplementationBase::GetVerifiedSyncTokenForIPC(
 void ImplementationBase::RunIfContextNotLost(base::OnceClosure callback) {
   if (!lost_context_callback_run_) {
     std::move(callback).Run();
+  }
+}
+
+void RelaxedAtomicWriteMemcpyImageRowsSkippingPadding(base::span<uint8_t> dst,
+                                                      base::span<uint8_t> src,
+                                                      size_t row_bytes,
+                                                      size_t height,
+                                                      size_t dst_stride,
+                                                      size_t src_stride) {
+  // We need to use `RelaxedAtomicWriteMemcpy` because we might be writing into
+  // memory observed by JS at the same time.
+  if (row_bytes == dst_stride && row_bytes == src_stride) {
+    base::subtle::RelaxedAtomicWriteMemcpy(dst, src);
+  } else {
+    // If there's padding between rows, copy each row separately to leave
+    // padding untouched
+    for (size_t y = 0; y < height; ++y) {
+      base::subtle::RelaxedAtomicWriteMemcpy(
+          dst.subspan(y * dst_stride, row_bytes),
+          src.subspan(y * src_stride, row_bytes));
+    }
   }
 }
 

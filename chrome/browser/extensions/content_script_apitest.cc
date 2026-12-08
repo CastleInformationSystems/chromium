@@ -4,6 +4,9 @@
 
 #include <stddef.h>
 
+#include <memory>
+#include <string>
+
 #include "base/feature_list.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
@@ -19,7 +22,6 @@
 #include "base/threading/platform_thread.h"
 #include "build/build_config.h"
 #include "build/chromeos_buildflags.h"
-#include "chrome/browser/extensions/api/permissions/permissions_api.h"
 #include "chrome/browser/extensions/extension_apitest.h"
 #include "chrome/browser/extensions/extension_management_test_util.h"
 #include "chrome/browser/extensions/extension_service.h"
@@ -28,11 +30,13 @@
 #include "chrome/browser/search/search.h"
 #include "chrome/browser/ssl/https_upgrades_interceptor.h"
 #include "chrome/browser/ssl/https_upgrades_util.h"
+#include "chrome/browser/ui/navigator/browser_navigator.h"
+#include "chrome/browser/ui/navigator/browser_navigator_params.h"
 #include "chrome/common/chrome_features.h"
 #include "chrome/common/chrome_switches.h"
 #include "chrome/common/pref_names.h"
 #include "chrome/common/webui_url_constants.h"
-#include "chrome/test/base/chrome_test_utils.h"
+#include "chrome/test/base/chrome_test_path_utils.h"
 #include "components/javascript_dialogs/tab_modal_dialog_manager.h"
 #include "components/metrics/content/subprocess_metrics_provider.h"
 #include "components/policy/core/browser/browser_policy_connector.h"
@@ -49,6 +53,7 @@
 #include "content/public/test/prerender_test_util.h"
 #include "content/public/test/test_navigation_observer.h"
 #include "content/public/test/test_utils.h"
+#include "extensions/browser/api/permissions/permissions_api.h"
 #include "extensions/browser/browsertest_util.h"
 #include "extensions/browser/extension_registry.h"
 #include "extensions/browser/script_injection_tracker.h"
@@ -65,6 +70,8 @@
 #include "extensions/test/result_catcher.h"
 #include "extensions/test/test_extension_dir.h"
 #include "net/dns/mock_host_resolver.h"
+#include "net/http/http_status_code.h"
+#include "net/test/embedded_test_server/controllable_http_response.h"
 #include "net/test/embedded_test_server/embedded_test_server.h"
 #include "net/test/embedded_test_server/http_request.h"
 #include "net/test/embedded_test_server/http_response.h"
@@ -73,6 +80,7 @@
 #include "testing/gtest/include/gtest/gtest.h"
 #include "third_party/blink/public/common/features.h"
 #include "ui/base/l10n/l10n_util.h"
+#include "ui/base/mojom/window_open_disposition.mojom.h"
 #include "ui/base/page_transition_types.h"
 #include "url/gurl.h"
 
@@ -82,8 +90,7 @@
 #endif  // BUILDFLAG(ENABLE_PDF)
 
 #if BUILDFLAG(ENABLE_EXTENSIONS)
-#include "chrome/browser/ui/browser.h"
-#include "chrome/browser/ui/browser_navigator.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/search/ntp_test_utils.h"
 #endif  // BUILDFLAG(ENABLE_EXTENSIONS)
 
@@ -200,6 +207,10 @@ class ContentScriptApiTest : public ExtensionApiTest {
     mock_cert_verifier_.TearDownInProcessBrowserTestFixture();
   }
 
+  net::EmbeddedTestServer* https_test_server() {
+    return https_test_server_.get();
+  }
+
  private:
   content::ContentMockCertVerifier mock_cert_verifier_;
   std::unique_ptr<net::EmbeddedTestServer> https_test_server_;
@@ -239,9 +250,6 @@ IN_PROC_BROWSER_TEST_P(ContentScriptApiTestWithContextType, AboutBlankIframes) {
       << message_;
 }
 
-#if BUILDFLAG(ENABLE_EXTENSIONS)
-// TODO(crbug.com/371432155): Port to desktop Android when the chrome.tabs API
-// is supported.
 IN_PROC_BROWSER_TEST_P(ContentScriptApiTestWithContextType,
                        AboutBlankAndSrcdoc) {
   // The optional "*://*/*" permission is requested after verifying that
@@ -256,7 +264,6 @@ IN_PROC_BROWSER_TEST_P(ContentScriptApiTestWithContextType,
   ASSERT_TRUE(RunExtensionTest("content_scripts/about_blank_srcdoc"))
       << message_;
 }
-#endif  // BUILDFLAG(ENABLE_EXTENSIONS)
 
 IN_PROC_BROWSER_TEST_P(ContentScriptApiTestWithContextType, ExtensionIframe) {
   ASSERT_TRUE(StartEmbeddedTestServer());
@@ -271,9 +278,6 @@ IN_PROC_BROWSER_TEST_F(ContentScriptApiTest,
       << message_;
 }
 
-#if BUILDFLAG(ENABLE_EXTENSIONS)
-// TODO(crbug.com/371432155): Port to desktop Android when the chrome.tabs API
-// is supported.
 IN_PROC_BROWSER_TEST_P(ContentScriptApiTestWithContextType,
                        FragmentNavigation) {
   ASSERT_TRUE(StartEmbeddedTestServer());
@@ -281,8 +285,6 @@ IN_PROC_BROWSER_TEST_P(ContentScriptApiTestWithContextType,
   ASSERT_TRUE(RunExtensionTest(extension_name)) << message_;
 }
 
-// TODO(crbug.com/371432155): Port to desktop Android when the chrome.tabs API
-// is supported.
 IN_PROC_BROWSER_TEST_P(ContentScriptApiTestWithContextType, IsolatedWorlds) {
   // This extension runs various bits of script and tests that they all run in
   // the same isolated world.
@@ -293,7 +295,6 @@ IN_PROC_BROWSER_TEST_P(ContentScriptApiTestWithContextType, IsolatedWorlds) {
   // shared.
   ASSERT_TRUE(RunExtensionTest("content_scripts/isolated_world2")) << message_;
 }
-#endif  // BUILDFLAG(ENABLE_EXTENSIONS)
 
 IN_PROC_BROWSER_TEST_P(ContentScriptApiTestWithContextType,
                        IgnoreHostPermissions) {
@@ -302,7 +303,7 @@ IN_PROC_BROWSER_TEST_P(ContentScriptApiTestWithContextType,
       << message_;
 }
 
-// crbug.com/39249 -- content scripts js should not run on view source.
+// crbug.com/40373984 -- content scripts js should not run on view source.
 IN_PROC_BROWSER_TEST_P(ContentScriptApiTestWithContextType, ViewSource) {
   ASSERT_TRUE(StartEmbeddedTestServer());
   ASSERT_TRUE(RunExtensionTest("content_scripts/view_source")) << message_;
@@ -362,7 +363,7 @@ IN_PROC_BROWSER_TEST_F(ContentScriptApiTest, RunAtTimingsAllFire) {
     EXPECT_TRUE(listener_idle.WaitUntilSatisfied());
 
     // Load the page a second time to check for any issues with cached XSL
-    // resources. See: crbug.com/1041916. Note that test_xsl.xsl has
+    // resources. See: crbug.com/40668194. Note that test_xsl.xsl has
     // mock-http-headers to make sure it is cached.
     listener_start.Reset();
     listener_end.Reset();
@@ -404,8 +405,37 @@ IN_PROC_BROWSER_TEST_F(ContentScriptApiTest,
                             ".length == 2"));
 }
 
+// An extension content script matching <all_urls> injects into an ordinary tab
+// but never into a privileged WebContents (see //chrome's
+// PrivilegedWebContents) at the same URL, because user scripts are not
+// delivered to the privileged renderer process.
+IN_PROC_BROWSER_TEST_F(ContentScriptApiTest,
+                       NoInjectionIntoPrivilegedWebContents) {
+  ASSERT_TRUE(StartEmbeddedTestServer());
+  ASSERT_TRUE(LoadExtension(
+      test_data_dir_.AppendASCII("content_scripts/privileged_web_contents")));
+
+  const GURL url = embedded_test_server()->GetURL("/title1.html");
+
+  // Ordinary tab: the content script injects and sets the title.
+  content::WebContents* ordinary = GetActiveWebContents();
+  ASSERT_TRUE(NavigateToURL(ordinary, url));
+  EXPECT_EQ("INJECTED", content::EvalJs(ordinary, "document.title"));
+
+  // Privileged WebContents at the same URL: the content script is not injected,
+  // so the title is unchanged.
+  content::WebContents::CreateParams params(profile());
+  content::WebContents::PrivilegedParams privileged_params;
+  privileged_params.feature_id = 42;
+  params.privileged_params = privileged_params;
+  std::unique_ptr<content::WebContents> privileged =
+      content::WebContents::Create(params);
+  ASSERT_TRUE(content::NavigateToURL(privileged.get(), url));
+  EXPECT_NE("INJECTED", content::EvalJs(privileged.get(), "document.title"));
+}
+
 // Tests that content scripts detaching its Window during evaluation shouldn't
-// crash. Regression test for https://crbug.com/1220761.
+// crash. Regression test for https://crbug.com/40773121.
 IN_PROC_BROWSER_TEST_F(ContentScriptApiTest, DetachDuringEvaluation) {
   ASSERT_TRUE(StartEmbeddedTestServer());
 
@@ -628,7 +658,7 @@ IN_PROC_BROWSER_TEST_F(ContentScriptCssInjectionTest,
   EXPECT_EQ(0, get_style_sheet_count());
 
   // Check extensions override page styles if they have more specific rules.
-  // Regression test for https://crbug.com/1175506.
+  // Regression test for https://crbug.com/40167984.
   // This page has four divs (with ids div1, div2, div3, and div4). The page
   // specifies styles for them, but the extension has more specific styles for
   // divs 1, 2, and 3.
@@ -737,15 +767,11 @@ IN_PROC_BROWSER_TEST_F(ContentScriptApiTest, LocalizedWithDynamicUrl) {
 
 #endif  // !BUILDFLAG(IS_ANDROID)
 
-#if BUILDFLAG(ENABLE_EXTENSIONS)
-// TODO(crbug.com/371432155): Port to desktop Android when the chrome.tabs API
-// is supported.
 IN_PROC_BROWSER_TEST_P(ContentScriptApiTestWithContextType,
                        ContentScriptCSSLocalization) {
   ASSERT_TRUE(StartEmbeddedTestServer());
   ASSERT_TRUE(RunExtensionTest("content_scripts/css_l10n")) << message_;
 }
-#endif  // BUILDFLAG(ENABLE_EXTENSIONS)
 
 IN_PROC_BROWSER_TEST_F(ContentScriptApiTest, ContentScriptExtensionAPIs) {
   ASSERT_TRUE(StartEmbeddedTestServer());
@@ -773,9 +799,6 @@ IN_PROC_BROWSER_TEST_F(ContentScriptApiTest, ContentScriptExtensionAPIs) {
   EXPECT_TRUE(catcher.GetNextResult());
 }
 
-#if BUILDFLAG(ENABLE_EXTENSIONS)
-// TODO(crbug.com/371432155): Port to desktop Android when the chrome.tabs API
-// is supported.
 IN_PROC_BROWSER_TEST_F(ContentScriptApiTest, ContentScriptPermissionsApi) {
   base::AutoReset<PermissionsRequestFunction::DialogAction> dialog_action =
       PermissionsRequestFunction::SetDialogActionForTests(
@@ -784,7 +807,6 @@ IN_PROC_BROWSER_TEST_F(ContentScriptApiTest, ContentScriptPermissionsApi) {
   ASSERT_TRUE(StartEmbeddedTestServer());
   ASSERT_TRUE(RunExtensionTest("content_scripts/permissions")) << message_;
 }
-#endif  // BUILDFLAG(ENABLE_EXTENSIONS)
 
 // TODO(crbug.com/40698663): Maybe push the ContextType into
 // ExtensionApiTestWithManagementPolicy depending on how the conversions
@@ -927,6 +949,70 @@ IN_PROC_BROWSER_TEST_P(ContentScriptApiTestWithContextType,
   EXPECT_TRUE(catcher.GetNextResult()) << catcher.message();
 }
 
+// Tests that WebAssembly code generation in a content script is checked
+// against the isolated world's CSP (which, for MV3 extensions, includes
+// 'wasm-unsafe-eval') rather than the page's CSP. Regression test for a bug
+// where V8Initializer::WasmCodeGenerationCheckCallback consulted the main
+// world CSP regardless of the world the code was being generated in.
+IN_PROC_BROWSER_TEST_F(ContentScriptApiTest, BypassPageCSPForWasm) {
+  ASSERT_TRUE(StartEmbeddedTestServer());
+
+  static constexpr char kWasmManifest[] = R"(
+      {
+        "name": "Wasm in content script on a page with a restrictive CSP",
+        "version": "0.1",
+        "manifest_version": 3,
+        "host_permissions": ["http://*/*"],
+        "content_scripts": [{
+          "matches": ["http://*/*/test_file_with_csp.html"],
+          "js": ["content_script.js"]
+        }]
+      })";
+  // Instantiate the smallest possible wasm module: the magic header
+  // (0, "A", "S", "M") followed by the version (0x1).
+  static constexpr char kContentScript[] = R"(
+      (async () => {
+        const bytes = new Uint8Array([0, 0x61, 0x73, 0x6d, 0x1, 0, 0, 0]);
+        try {
+          await WebAssembly.instantiate(bytes);
+          chrome.test.sendMessage('wasm allowed');
+        } catch (e) {
+          chrome.test.sendMessage('wasm blocked: ' + e.message);
+        }
+      })();)";
+
+  TestExtensionDir dir;
+  dir.WriteManifest(kWasmManifest);
+  dir.WriteFile(FILE_PATH_LITERAL("content_script.js"), kContentScript);
+  ASSERT_TRUE(LoadExtension(dir.UnpackedPath()));
+
+  // test_file_with_csp.html declares `default-src 'none'`, which disallows
+  // wasm code generation in the main world.
+  ExtensionTestMessageListener listener;
+  GURL url =
+      embedded_test_server()->GetURL("/extensions/test_file_with_csp.html");
+  content::WebContents* web_contents = GetActiveWebContents();
+  ASSERT_TRUE(NavigateToURL(web_contents, url));
+
+  ASSERT_TRUE(listener.WaitUntilSatisfied());
+  EXPECT_EQ("wasm allowed", listener.message());
+
+  // Sanity check: the page's CSP does block wasm in the main world, so the
+  // content script above only succeeded because the isolated world's CSP was
+  // applied.
+  static constexpr char kMainWorldScript[] = R"(
+      (async () => {
+        const bytes = new Uint8Array([0, 0x61, 0x73, 0x6d, 0x1, 0, 0, 0]);
+        try {
+          await WebAssembly.instantiate(bytes);
+          return 'wasm allowed';
+        } catch (e) {
+          return 'wasm blocked';
+        }
+      })();)";
+  EXPECT_EQ("wasm blocked", content::EvalJs(web_contents, kMainWorldScript));
+}
+
 // Test that when injecting a blocking content script, other scripts don't run
 // until the blocking script finishes.
 IN_PROC_BROWSER_TEST_F(ContentScriptApiTest, ContentScriptBlockingScript) {
@@ -958,10 +1044,11 @@ IN_PROC_BROWSER_TEST_F(ContentScriptApiTest, ContentScriptBlockingScript) {
 
   // Navigate! Both extensions will try to inject. Use WebContents::OpenURL() to
   // avoid waits on navigation/load, which cause the test to time out.
-  content::OpenURLParams params(
-      embedded_test_server()->GetURL("/empty.html"), content::Referrer(),
-      WindowOpenDisposition::CURRENT_TAB, ui::PAGE_TRANSITION_TYPED,
-      /*is_renderer_initiated=*/false);
+  content::OpenURLParams params =
+      content::OpenURLParams::CreateBrowserInitiated(
+          embedded_test_server()->GetURL("/empty.html"),
+          ui::mojom::WindowOpenDisposition::kCurrentTab,
+          ui::PAGE_TRANSITION_TYPED);
   web_contents->OpenURL(params,
                         /*navigation_handle_callback=*/{});
 
@@ -1012,10 +1099,11 @@ IN_PROC_BROWSER_TEST_F(ContentScriptApiTest,
 
   // Navigate! Use WebContents::OpenURL() to avoid waits that can cause the
   // test to time out.
-  content::OpenURLParams params(
-      embedded_test_server()->GetURL("/empty.html"), content::Referrer(),
-      WindowOpenDisposition::CURRENT_TAB, ui::PAGE_TRANSITION_TYPED,
-      /*is_renderer_initiated=*/false);
+  content::OpenURLParams params =
+      content::OpenURLParams::CreateBrowserInitiated(
+          embedded_test_server()->GetURL("/empty.html"),
+          ui::mojom::WindowOpenDisposition::kCurrentTab,
+          ui::PAGE_TRANSITION_TYPED);
   web_contents->OpenURL(params,
                         /*navigation_handle_callback=*/{});
 
@@ -1053,10 +1141,11 @@ IN_PROC_BROWSER_TEST_F(ContentScriptApiTest,
 
   // Navigate! Use WebContents::OpenURL() to avoid waits that can cause the
   // test to time out.
-  content::OpenURLParams params(
-      embedded_test_server()->GetURL("/empty.html"), content::Referrer(),
-      WindowOpenDisposition::CURRENT_TAB, ui::PAGE_TRANSITION_TYPED,
-      /*is_renderer_initiated=*/false);
+  content::OpenURLParams params =
+      content::OpenURLParams::CreateBrowserInitiated(
+          embedded_test_server()->GetURL("/empty.html"),
+          ui::mojom::WindowOpenDisposition::kCurrentTab,
+          ui::PAGE_TRANSITION_TYPED);
   web_contents->OpenURL(params,
                         /*navigation_handle_callback=*/{});
 
@@ -1148,7 +1237,7 @@ IN_PROC_BROWSER_TEST_P(ContentScriptApiTestWithContextType,
 
   // There are different possible NTP URLs.
   std::vector<GURL> possible_ntp_urls = {
-      GURL(chrome::kChromeUINewTabURL),
+      chrome::ChromeUINewTabURLAsGURL(),
 #if BUILDFLAG(IS_ANDROID)
       GURL(chrome::kChromeUINativeNewTabURL),
 #endif
@@ -1199,9 +1288,6 @@ IN_PROC_BROWSER_TEST_P(ContentScriptApiTestWithContextType, SameSiteCookies) {
   EXPECT_TRUE(catcher.GetNextResult()) << catcher.message();
 }
 
-#if BUILDFLAG(ENABLE_EXTENSIONS)
-// TODO(crbug.com/371432155): Port to desktop Android when the chrome.tabs API
-// is supported.
 IN_PROC_BROWSER_TEST_P(ContentScriptApiTestWithContextType,
                        ExecuteScriptFileSameSiteCookies) {
   ASSERT_TRUE(StartEmbeddedTestServer());
@@ -1230,8 +1316,6 @@ IN_PROC_BROWSER_TEST_P(ContentScriptApiTestWithContextType,
   EXPECT_TRUE(catcher.GetNextResult()) << catcher.message();
 }
 
-// TODO(crbug.com/371432155): Port to desktop Android when the chrome.tabs API
-// is supported.
 IN_PROC_BROWSER_TEST_P(ContentScriptApiTestWithContextType,
                        ExecuteScriptCodeSameSiteCookies) {
   ASSERT_TRUE(StartEmbeddedTestServer());
@@ -1265,7 +1349,6 @@ IN_PROC_BROWSER_TEST_P(ContentScriptApiTestWithContextType,
   EXPECT_EQ("success", result);
   EXPECT_TRUE(catcher.GetNextResult()) << catcher.message();
 }
-#endif  // BUILDFLAG(ENABLE_EXTENSIONS)
 
 // Tests that extension content scripts can execute (including asynchronously
 // through timeouts) in pages with Content-Security-Policy: sandbox.
@@ -1299,10 +1382,6 @@ IN_PROC_BROWSER_TEST_F(ContentScriptApiTest, ExecuteScriptBypassingSandbox) {
   ASSERT_TRUE(catcher.GetNextResult()) << catcher.message();
 }
 
-#if BUILDFLAG(ENABLE_EXTENSIONS)
-// Regression test for https://crbug.com/1407986.
-// TODO(crbug.com/371432155): Port to desktop Android when the chrome.tabs API
-// is supported.
 IN_PROC_BROWSER_TEST_F(ContentScriptApiTest, ExecuteScriptForSandboxFrame) {
   ASSERT_TRUE(StartEmbeddedTestServer());
 
@@ -1347,7 +1426,6 @@ chrome.tabs.onUpdated.addListener(function(tabId, changeInfo, tab) {
   ASSERT_TRUE(NavigateToURL(GetActiveWebContents(), url));
   ASSERT_TRUE(catcher.GetNextResult()) << catcher.message();
 }
-#endif  // BUILDFLAG(ENABLE_EXTENSIONS)
 
 // Regression test for https://crbug.com/40593463.
 IN_PROC_BROWSER_TEST_F(ContentScriptApiTest, InifiniteLoopInGetEffectiveURL) {
@@ -1417,13 +1495,10 @@ IN_PROC_BROWSER_TEST_P(ContentScriptApiTestWithContextType, Messaging) {
   ASSERT_TRUE(RunExtensionTest("content_scripts/messaging")) << message_;
 }
 
-#if BUILDFLAG(ENABLE_EXTENSIONS)
 // Tests that the URLs of content scripts are set to the extension URL
 // (chrome-extension://<id>/<path_to_script>) rather than the local file
 // path.
 // Regression test for https://crbug.com/40087440.
-// TODO(crbug.com/371432155): Port to desktop Android when the chrome.tabs API
-// is supported.
 IN_PROC_BROWSER_TEST_P(ContentScriptApiTestWithContextType, ContentScriptUrls) {
   ASSERT_TRUE(StartEmbeddedTestServer());
   TestExtensionDir test_dir;
@@ -1484,7 +1559,6 @@ IN_PROC_BROWSER_TEST_P(ContentScriptApiTestWithContextType, ContentScriptUrls) {
   load_page_and_check_error("content-script.example");
   load_page_and_check_error("inject-script.example");
 }
-#endif  // BUILDFLAG(ENABLE_EXTENSIONS)
 
 // Verifies how the storage API works with content scripts with default access
 // level.
@@ -1542,7 +1616,7 @@ IN_PROC_BROWSER_TEST_F(ContentScriptApiTest, StorageApiAllowMixedAccessTest) {
   ASSERT_TRUE(catcher.GetNextResult()) << catcher.message();
 }
 
-// Regression test for https://crbug.com/1449796 - verifying that the IPC
+// Regression test for https://crbug.com/40915015 - verifying that the IPC
 // verification doesn't incorrectly think that an IPC from a content script
 // running in an MHTML frame is malicious (in this scenario the `source_url`
 // field of the IPC may be a bit unusual and doesn't necessarily match the
@@ -1959,19 +2033,17 @@ IN_PROC_BROWSER_TEST_F(ContentScriptRelatedFrameTest,
   EXPECT_FALSE(DidScriptRunInFrame(tab->GetPrimaryMainFrame()));
 }
 
-#if BUILDFLAG(ENABLE_EXTENSIONS)
 // Tests injecting a content script when the iframe rewrites the parent to be
 // null. This re-write causes the parent to itself become an about:blank frame
 // without a parent. Regression test for https://crbug.com/40627511 and
 // https://crbug.com/41459000.
-// TODO(crbug.com/371432155): Port to desktop Android when we have cross
-// platform utilities for Navigate/NavigateParams. Attempting to use
-// NavigateToURLInNewTab() causes crashes in the navigation stack.
 IN_PROC_BROWSER_TEST_F(ContentScriptRelatedFrameTest,
                        MatchAboutBlank_NullParent) {
-  NavigateParams navigate_params(browser(), null_document_url(),
+  NavigateParams navigate_params(browser_window_interface(),
+                                 null_document_url(),
                                  ui::PAGE_TRANSITION_TYPED);
-  navigate_params.disposition = WindowOpenDisposition::NEW_FOREGROUND_TAB;
+  navigate_params.disposition =
+      ui::mojom::WindowOpenDisposition::kNewForegroundTab;
 
   // Save the WebContents instance that will be created by this navigation, as
   // the dom message that we later wait for is sent in this instance.
@@ -2001,7 +2073,6 @@ IN_PROC_BROWSER_TEST_F(ContentScriptRelatedFrameTest,
   // no-parent about:blank case well when there was a non-about:blank
   // precursor origin, which caused a crash during the document writing.
 }
-#endif  // BUILDFLAG(ENABLE_EXTENSIONS)
 
 // Tests that match_about_blank does not allow extensions to inject into blob:
 // URLs.
@@ -2291,7 +2362,7 @@ IN_PROC_BROWSER_TEST_F(ContentScriptMatchOriginAsFallbackTest,
     EXPECT_TRUE(data_url_host->GetParent());
     EXPECT_EQ(data_url(), data_url_host->GetLastCommittedURL());
     // The extension should be allowed to inject since it has access to the
-    // related frame. https://crbug.com/1111028.
+    // related frame. https://crbug.com/40142417.
     EXPECT_TRUE(DidScriptRunInFrame(data_url_host));
   }
 }
@@ -2346,13 +2417,13 @@ IN_PROC_BROWSER_TEST_P(NTPInterceptionTest, ContentScript) {
   // Create a corresponding off the record profile for the current profile. This
   // is necessary to reproduce crbug.com/40091421, which occurs in part due to
   // incorrect handling of multiple profiles by the NTP code.
-  Browser* incognito_browser = CreateIncognitoBrowser(profile());
+  BrowserWindowInterface* incognito_browser = CreateIncognitoBrowser(profile());
   ASSERT_TRUE(incognito_browser);
 
   // Ensure that the extension isn't able to inject the script into the New Tab
   // Page.
   content::WebContents* web_contents = GetActiveWebContents();
-  ASSERT_TRUE(NavigateToURL(web_contents, GURL(chrome::kChromeUINewTabURL)));
+  ASSERT_TRUE(NavigateToURL(web_contents, chrome::ChromeUINewTabURLAsGURL()));
   ASSERT_TRUE(search::IsInstantNTP(web_contents));
 
   EXPECT_EQ(false, EvalJs(web_contents, "document.title !== 'Fake NTP';"));
@@ -2394,8 +2465,7 @@ IN_PROC_BROWSER_TEST_F(ContentScriptApiTest, CoepFrameTest) {
 }
 
 #if BUILDFLAG(ENABLE_EXTENSIONS)
-// TODO(crbug.com/371432155): Port to desktop Android when the chrome.tabs API
-// is supported.
+// TODO(crbug.com/441557607): These tests time out on desktop Android.
 class ContentScriptApiPrerenderingTest
     : public ContentScriptApiTestWithContextType {
  private:
@@ -2411,8 +2481,7 @@ INSTANTIATE_TEST_SUITE_P(ServiceWorker,
                          ContentScriptApiPrerenderingTest,
                          ::testing::Values(ContextType::kServiceWorkerMV2));
 
-// TODO(crbug.com/371432155): Port to desktop Android when the chrome.tabs API
-// is supported.
+// TODO(crbug.com/441557607): Times out on desktop Android.
 IN_PROC_BROWSER_TEST_P(ContentScriptApiPrerenderingTest, Prerendering) {
   ASSERT_TRUE(StartEmbeddedTestServer());
   ASSERT_TRUE(RunExtensionTest("content_scripts/prerendering")) << message_;
@@ -2427,115 +2496,13 @@ INSTANTIATE_TEST_SUITE_P(ServiceWorker,
 
 // Checks if injecting inline speculation rules are permitted in the manifest v3
 // content_scripts.
-// TODO(crbug.com/371432155): Port to desktop Android when the chrome.tabs API
-// is supported.
+// TODO(crbug.com/441557607): Times out on desktop Android.
 IN_PROC_BROWSER_TEST_P(ContentScriptApiPrerenderingMV3Test, SpeculationRules) {
   ASSERT_TRUE(StartEmbeddedTestServer());
   ASSERT_TRUE(RunExtensionTest("content_scripts/speculation_rules"))
       << message_;
 }
 #endif  // BUILDFLAG(ENABLE_EXTENSIONS)
-
-class ContentScriptApiFencedFrameTest : public ContentScriptApiTest {
- protected:
-  ContentScriptApiFencedFrameTest() {
-    feature_list_.InitWithFeaturesAndParameters(
-        {{blink::features::kFencedFrames, {{"implementation_type", "mparch"}}},
-         {features::kPrivacySandboxAdsAPIsOverride, {}},
-         {blink::features::kFencedFramesAPIChanges, {}},
-         {blink::features::kFencedFramesDefaultMode, {}}},
-        {/* disabled_features */});
-    UseHttpsTestServer();
-  }
-  ~ContentScriptApiFencedFrameTest() override = default;
-
- private:
-  base::test::ScopedFeatureList feature_list_;
-};
-
-// Inject two extensions with matching rules. Only the extension
-// that matches the outermost extension's content_scripts should
-// get injected.
-// The documentIdle extension should execute (sending 'done').
-// The documentStart extension should not-execute (sending 'fail') since it
-// isn't the parent extension of the fenced frame.
-IN_PROC_BROWSER_TEST_F(ContentScriptApiFencedFrameTest,
-                       InjectionMatchesCorrectExtension) {
-  ASSERT_TRUE(StartEmbeddedTestServer());
-
-  const char kDocumentIdleExtensionManifest[] =
-      R"MANIFEST({
-        "name": "Document Idle Extesnsion",
-        "version": "0.1",
-        "manifest_version": 3,
-        "content_scripts": [{
-          "matches": ["https://*/fenced_frames/title1.html"],
-          "js": ["script.js"],
-          "run_at": "document_idle",
-          "all_frames": true
-        }]
-      })MANIFEST";
-
-  const char kDocumentStartExtensionManifest[] =
-      R"MANIFEST({
-        "name": "Document Start extension",
-        "version": "0.1",
-        "manifest_version": 3,
-        "content_scripts": [{
-          "matches": ["https://*/fenced_frames/title1.html"],
-          "js": ["script.js"],
-          "run_at": "document_start",
-          "all_frames": true
-        }]
-      })MANIFEST";
-
-  GURL fenced_frame_url =
-      embedded_test_server()->GetURL("a.test", "/fenced_frames/title1.html");
-
-  TestExtensionDir document_idle_extension_dir;
-  document_idle_extension_dir.WriteManifest(kDocumentIdleExtensionManifest);
-
-  document_idle_extension_dir.WriteFile(FILE_PATH_LITERAL("test.html"), R"HTML(
-    <html>
-      Fenced Frame Test!
-      <fencedframe></fencedframe>
-      <script src="navigation.js"></script>
-    </html>
-  )HTML");
-
-  document_idle_extension_dir.WriteFile(
-      FILE_PATH_LITERAL("navigation.js"),
-      content::JsReplace(
-          "const fencedframe = document.querySelector('fencedframe');"
-          "fencedframe.config = new FencedFrameConfig($1);",
-          fenced_frame_url));
-
-  document_idle_extension_dir.WriteFile(FILE_PATH_LITERAL("script.js"),
-                                        kNonBlockingScript);
-  const Extension* extension =
-      LoadExtension(document_idle_extension_dir.UnpackedPath());
-  ASSERT_TRUE(extension);
-
-  TestExtensionDir document_start_extension_dir;
-  const char kFailureScript[] = "chrome.test.sendMessage('fail');";
-
-  document_start_extension_dir.WriteManifest(kDocumentStartExtensionManifest);
-  document_start_extension_dir.WriteFile(FILE_PATH_LITERAL("script.js"),
-                                         kFailureScript);
-
-  ASSERT_TRUE(LoadExtension(document_start_extension_dir.UnpackedPath()));
-
-  ExtensionTestMessageListener listener;
-  content::WebContents* tab_contents = GetActiveWebContents();
-
-  GURL extension_test_url = extension->GetResourceURL("test.html");
-  ASSERT_TRUE(NavigateToURL(tab_contents, extension_test_url));
-
-  EXPECT_EQ(extension_test_url,
-            tab_contents->GetPrimaryMainFrame()->GetLastCommittedURL());
-  EXPECT_TRUE(listener.WaitUntilSatisfied());
-  EXPECT_EQ("done", listener.message());
-}
 
 class ContentScriptApiTestWithActivityLog : public ContentScriptApiTest {
   void SetUpCommandLine(base::CommandLine* command_line) override {
@@ -2545,7 +2512,7 @@ class ContentScriptApiTestWithActivityLog : public ContentScriptApiTest {
 };
 
 // Tests Activity Log for content script executions.
-// Regression test for https://crbug.com/1519380.
+// Regression test for https://crbug.com/41492360.
 IN_PROC_BROWSER_TEST_F(ContentScriptApiTestWithActivityLog,
                        ActivityLogRecorded) {
   ASSERT_TRUE(StartEmbeddedTestServer());
@@ -2720,10 +2687,11 @@ IN_PROC_BROWSER_TEST_P(ContentScriptApiTestWithBackgroundCompilation,
 
   // Navigate, the script will be injected.
   content::WebContents* web_contents = GetActiveWebContents();
-  content::OpenURLParams params(
-      embedded_test_server()->GetURL("/empty.html"), content::Referrer(),
-      WindowOpenDisposition::CURRENT_TAB, ui::PAGE_TRANSITION_TYPED,
-      /*is_renderer_initiated=*/false);
+  content::OpenURLParams params =
+      content::OpenURLParams::CreateBrowserInitiated(
+          embedded_test_server()->GetURL("/empty.html"),
+          ui::mojom::WindowOpenDisposition::kCurrentTab,
+          ui::PAGE_TRANSITION_TYPED);
   web_contents->OpenURL(params,
                         /*navigation_handle_callback=*/{});
 
@@ -2753,6 +2721,795 @@ IN_PROC_BROWSER_TEST_P(ContentScriptApiTestWithBackgroundCompilation,
   // is done to emit the histograms. Wait for that task to be executed before
   // finishing the test.
   WaitForBackgroundCompilationTimeHistograms();
+}
+
+// Tests that extension resources requested by content scripts are correctly
+// attributed and not blocked or mismatched by the browser. Regression test for
+// crbug.com/461167648.
+IN_PROC_BROWSER_TEST_F(ContentScriptApiTest,
+                       CrossWorldExtensionResourceMismatch) {
+  ASSERT_TRUE(StartEmbeddedTestServer());
+
+  // Created an extension with a content script that will fetch `injected.js`
+  // and report back the contents of that fetch.
+  static constexpr char kCrossWorldManifest[] =
+      R"({
+        "name": "Cross World Mismatch test",
+        "version": "1.0",
+        "manifest_version": 2,
+        "content_scripts": [
+          {
+            "matches": ["*://*/*"],
+            "js": ["content_script.js"],
+            "run_at": "document_start"
+          }
+        ],
+        "web_accessible_resources": ["injected.js"]
+      })";
+
+  static constexpr char kContentScript[] = R"(
+    window.addEventListener('message', function(e) {
+      if (e.data === 'INJECT_NOW') {
+        fetch(chrome.runtime.getURL('injected.js'))
+          .then(r => r.text())
+          .then(text => {
+            if (text.includes('REPLACEMENT')) {
+              chrome.test.sendMessage('REPLACEMENT_SCRIPT');
+            } else {
+              chrome.test.sendMessage('ORIGINAL_SCRIPT');
+            }
+          });
+      }
+    });
+  )";
+
+  static constexpr char kInjectedScript[] = R"(
+    window.postMessage('ORIGINAL_SCRIPT', '*');
+  )";
+  TestExtensionDir test_dir;
+  test_dir.WriteManifest(kCrossWorldManifest);
+  test_dir.WriteFile(FILE_PATH_LITERAL("content_script.js"), kContentScript);
+  test_dir.WriteFile(FILE_PATH_LITERAL("injected.js"), kInjectedScript);
+  const Extension* extension = LoadExtension(test_dir.UnpackedPath());
+  ASSERT_TRUE(extension);
+
+  ExtensionTestMessageListener listener("ORIGINAL_SCRIPT");
+
+  // Navigate to `cross_world_mismatch.html`'s which will initiate the resource
+  // fetch.
+  GURL url = embedded_test_server()->GetURL(
+      "127.0.0.1",
+      "/extensions/api_test/content_scripts/cross_world_mismatch.html?id=" +
+          extension->id());
+  auto* web_contents = GetActiveWebContents();
+  ASSERT_TRUE(NavigateToURL(web_contents, url));
+
+  // Confirms the original extension content script was injected, and not the
+  // replacement script provided by `cross_world_mismatch.html`'s service
+  // worker. This ensures that the resource from a different world is not
+  // reused.
+  EXPECT_TRUE(listener.WaitUntilSatisfied());
+}
+
+class ContentScriptSkipServiceWorkerTest : public ContentScriptApiTest {
+ protected:
+  base::test::ScopedFeatureList feature_list_{
+      blink::features::kIsolatedWorldEventSourceAndBeaconsSkipServiceWorker};
+};
+
+// Tests that requests issued from a content script's isolated world bypass the
+// page's service worker. Regression test for https://crbug.com/501419037
+// (EventSource and sendBeacon) and https://crbug.com/371011220 (import()).
+IN_PROC_BROWSER_TEST_F(ContentScriptSkipServiceWorkerTest,
+                       IsolatedWorldRequestsSkipPageServiceWorker) {
+  // Answers every request under `/sw-probe/` itself, so a probe can only reach
+  // the embedded test server if the worker was skipped.
+  static constexpr char kServiceWorker[] = R"(
+    self.addEventListener('install', () => self.skipWaiting());
+    self.addEventListener('activate', e => e.waitUntil(self.clients.claim()));
+    self.addEventListener('fetch', e => {
+      const probe = new URL(e.request.url).pathname.split('/sw-probe/')[1];
+      if (probe === undefined) {
+        return;
+      }
+      const responses = {
+        'module.js': ['text/javascript', "export default 'INTERCEPTED';"],
+        'events': ['text/event-stream', 'data: INTERCEPTED\n\n'],
+      };
+      const [type, body] = responses[probe] ?? ['text/plain', 'INTERCEPTED'];
+      e.respondWith(new Response(body, {headers: {'Content-Type': type}}));
+    });
+  )";
+
+  // Registers the worker and, once it controls the page, issues one request
+  // per API. `navigator.serviceWorker.ready` is unavailable in isolated
+  // worlds, hence the `controllerchange` listener.
+  static constexpr char kContentScript[] = R"(
+    const url = probe => location.origin + '/sw-probe/' + probe;
+    navigator.serviceWorker.register('/sw.js');
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      chrome.test.runTests([
+        async function fetchProbe() {
+          const response = await fetch(url('text'));
+          chrome.test.assertEq('REAL_SERVER', await response.text());
+          chrome.test.succeed();
+        },
+        async function xhrProbe() {
+          const text = await new Promise((resolve, reject) => {
+            const xhr = new XMLHttpRequest();
+            xhr.open('GET', url('text'));
+            xhr.onload = () => resolve(xhr.responseText);
+            xhr.onerror = () => reject(new Error('XHR failed'));
+            xhr.send();
+          });
+          chrome.test.assertEq('REAL_SERVER', text);
+          chrome.test.succeed();
+        },
+        async function importProbe() {
+          const module = await import(url('module.js'));
+          chrome.test.assertEq('REAL_SERVER', module.default);
+          chrome.test.succeed();
+        },
+        async function eventSourceProbe() {
+          const data = await new Promise((resolve, reject) => {
+            const source = new EventSource(url('events'));
+            source.onmessage = e => { source.close(); resolve(e.data); };
+            source.onerror = () => reject(new Error('EventSource failed'));
+          });
+          chrome.test.assertEq('REAL_SERVER', data);
+          chrome.test.succeed();
+        },
+        function beaconProbe() {
+          // Only the server can tell what a beacon carried; see the test.
+          chrome.test.assertTrue(
+              navigator.sendBeacon(url('beacon'), 'BEACON_PAYLOAD'));
+          chrome.test.succeed();
+        },
+      ]);
+    });
+  )";
+
+  static constexpr char kProbeManifest[] = R"({
+    "name": "Isolated world service worker test",
+    "version": "1.0",
+    "manifest_version": 3,
+    "content_scripts": [{
+      "matches": ["*://*/*"],
+      "js": ["content_script.js"]
+    }]
+  })";
+
+  net::test_server::ControllableHttpResponse beacon(embedded_test_server(),
+                                                    "/sw-probe/beacon");
+  // Serves the worker, and the probes that make it to the network.
+  embedded_test_server()->RegisterRequestHandler(base::BindRepeating(
+      [](const net::test_server::HttpRequest& request)
+          -> std::unique_ptr<net::test_server::HttpResponse> {
+        auto response = std::make_unique<net::test_server::BasicHttpResponse>();
+        if (request.relative_url == "/sw.js") {
+          response->set_content_type("text/javascript");
+          response->set_content(kServiceWorker);
+        } else if (request.relative_url == "/sw-probe/text") {
+          response->set_content("REAL_SERVER");
+        } else if (request.relative_url == "/sw-probe/module.js") {
+          response->set_content_type("text/javascript");
+          response->set_content("export default 'REAL_SERVER';");
+        } else if (request.relative_url == "/sw-probe/events") {
+          response->set_content_type("text/event-stream");
+          response->set_content("data: REAL_SERVER\n\n");
+        } else {
+          return nullptr;
+        }
+        return response;
+      }));
+  ASSERT_TRUE(StartEmbeddedTestServer());
+
+  TestExtensionDir test_dir;
+  test_dir.WriteManifest(kProbeManifest);
+  test_dir.WriteFile(FILE_PATH_LITERAL("content_script.js"), kContentScript);
+  ASSERT_TRUE(LoadExtension(test_dir.UnpackedPath()));
+
+  ResultCatcher catcher;
+  ASSERT_TRUE(NavigateToURL(GetActiveWebContents(),
+                            embedded_test_server()->GetURL("/empty.html")));
+  ASSERT_TRUE(catcher.GetNextResult()) << catcher.message();
+
+  // A beacon's response is not observable by its sender, so check on the server
+  // side that the payload arrived unaltered.
+  {
+    SCOPED_TRACE("waiting for beacon request to reach the server");
+    beacon.WaitForRequest();
+  }
+  EXPECT_EQ("BEACON_PAYLOAD", beacon.http_request()->content);
+}
+
+// Test fixture for verifying service worker registration behaviors when
+// initiated from scripts injected by extensions into web pages.
+class InjectedScriptServiceWorkerBrowserTest : public ContentScriptApiTest {
+ public:
+  InjectedScriptServiceWorkerBrowserTest() = default;
+  ~InjectedScriptServiceWorkerBrowserTest() override = default;
+  InjectedScriptServiceWorkerBrowserTest(
+      const InjectedScriptServiceWorkerBrowserTest&) = delete;
+  InjectedScriptServiceWorkerBrowserTest& operator=(
+      const InjectedScriptServiceWorkerBrowserTest&) = delete;
+
+  void SetUpOnMainThread() override {
+    ContentScriptApiTest::SetUpOnMainThread();
+    UseHttpsTestServer();
+  }
+};
+
+// Tests that when an extension injects a script into `example.com` and attempts
+// to register a service worker from an external webpage (`evil.com/script.js`),
+// from an extension resource
+// (`chrome-extension://<id>/extension_war_sw_to_register.js`), or from a
+// same-origin `blob:` URL, registration is rejected in both the isolated
+// content script world and the main page world (`SecurityError` for
+// cross-origin and extension-resource scripts; `TypeError` for unsupported
+// `blob:` scheme).
+IN_PROC_BROWSER_TEST_F(InjectedScriptServiceWorkerBrowserTest,
+                       RegisterCrossOriginExtensionResourceOrBlobWorkerFails) {
+  // Start the embedded HTTPS test server to serve web origins.
+  ASSERT_TRUE(embedded_test_server()->Start());
+
+  const GURL evil_sw_url = embedded_test_server()->GetURL(
+      /*hostname=*/"evil.com", /*relative_url=*/"/script.js");
+
+  // Configure an extension that injects a content script into `example.com` and
+  // exposes an extension service worker file and a main-world helper script in
+  // `web_accessible_resources`.
+  TestExtensionDir test_dir;
+  test_dir.WriteManifest(R"({
+    "name": "Cross Origin SW Registration Tester",
+    "version": "1.0",
+    "manifest_version": 3,
+    "content_scripts": [{
+      "matches": ["*://example.com/*"],
+      "js": ["content_script.js"],
+      "run_at": "document_idle"
+    }],
+    "web_accessible_resources": [{
+      "resources": ["extension_war_sw_to_register.js", "main_world.js"],
+      "matches": ["*://example.com/*"]
+    }]
+  })");
+
+  // Write a valid extension resource to disk so the test exercises a real
+  // web-accessible file rather than encountering a 404 error. The service
+  // worker event listeners should not execute if the tests passes because
+  // registration is rejected synchronously. If run then they ensure the worker
+  // activates immediately and the test fails.
+  test_dir.WriteFile(FILE_PATH_LITERAL("extension_war_sw_to_register.js"), R"(
+    self.addEventListener('install', () => self.skipWaiting());
+    self.addEventListener('activate', event => {
+      event.waitUntil(self.clients.claim());
+    });
+  )");
+
+  // Script injected into the page's main world by `content_script.js`. It
+  // attempts service worker registrations using a same-origin `blob:` URL, a
+  // cross-origin web script URL, and an extension resource URL, and posts the
+  // results back to the content script via `window.postMessage()`.
+  std::string main_world_script = content::JsReplace(
+      R"(
+        // Injected into the page's main world to attempt service worker
+        // registrations from the web origin context and post the results back
+        // to the content script.
+        (async () => {
+          const evilWebSwUrl = $1;
+          const extSwUrl = document.currentScript.dataset.extSwUrl;
+
+          // Helper to register a service worker URL and return either
+          // 'REGISTERED' or the resulting error name and message string.
+          async function tryRegister(url) {
+            try {
+              await navigator.serviceWorker.register(url);
+              return 'REGISTERED';
+            } catch (err) {
+              return err.name + ': ' + err.message;
+            }
+          }
+
+          // Test registration with a same-origin `blob:` URL.
+          const blob = new Blob(
+              ["self.addEventListener('install', () => self.skipWaiting());"],
+              {type: 'text/javascript'});
+          const blobUrl = URL.createObjectURL(blob);
+          let mainBlob;
+          try {
+            mainBlob = await tryRegister(blobUrl);
+          } finally {
+            URL.revokeObjectURL(blobUrl);
+          }
+
+          // Test registration with a cross-origin web script URL.
+          const mainEvil = await tryRegister(evilWebSwUrl);
+
+          // Test registration with an extension resource URL.
+          const mainExt = await tryRegister(extSwUrl);
+
+          // Post all main-world registration results to the content script.
+          window.postMessage({
+            type: 'MAIN_WORLD_SW_RESULTS',
+            mainEvil,
+            mainExt,
+            mainBlob
+          }, window.location.origin);
+        })();
+      )",
+      evil_sw_url);
+  test_dir.WriteFile(FILE_PATH_LITERAL("main_world.js"), main_world_script);
+
+  // The injected content script attempts service worker registrations directly
+  // from its isolated world (using a same-origin `blob:` URL, a cross-origin
+  // web script URL, and an extension resource URL), injects `main_world.js`
+  // into the page's DOM to attempt the same registrations in the main world,
+  // and sends all combined results to the C++ test runner via
+  // `chrome.test.sendMessage()`.
+  std::string content_script = content::JsReplace(
+      R"(
+        // Injected content script that attempts service worker registrations
+        // from the isolated world, injects `main_world.js` to test the main
+        // world, and forwards all registration outcomes to the C++ test runner.
+        (async () => {
+          const evilWebSwUrl = $1;
+          const extSwUrl = chrome.runtime.getURL(
+            'extension_war_sw_to_register.js');
+
+          // Helper to register a service worker URL and return either
+          // 'REGISTERED' or the resulting error name and message string.
+          async function tryRegister(url) {
+            try {
+              await navigator.serviceWorker.register(url);
+              return 'REGISTERED';
+            } catch (err) {
+              return err.name + ': ' + err.message;
+            }
+          }
+
+          // Test registration from the isolated world with a same-origin
+          // `blob:` URL.
+          const blob = new Blob(
+              ["self.addEventListener('install', () => self.skipWaiting());"],
+              {type: 'text/javascript'});
+          const blobUrl = URL.createObjectURL(blob);
+          let isolatedBlob;
+          try {
+            isolatedBlob = await tryRegister(blobUrl);
+          } finally {
+            URL.revokeObjectURL(blobUrl);
+          }
+
+          // Test registration from the isolated world with a cross-origin
+          // web script URL.
+          const isolatedEvil = await tryRegister(evilWebSwUrl);
+
+          // Test registration from the isolated world with an extension
+          // resource URL.
+          const isolatedExt = await tryRegister(extSwUrl);
+
+          // Inject `main_world.js` into the DOM and await its registration
+          // results received via `window.postMessage()`.
+          const mainWorldResults = await new Promise(resolve => {
+            window.addEventListener('message', function onMsg(event) {
+              if (event.source === window &&
+                  event.origin === window.location.origin &&
+                  event.data &&
+                  event.data.type === 'MAIN_WORLD_SW_RESULTS') {
+                window.removeEventListener('message', onMsg);
+                resolve(event.data);
+              }
+            });
+            const script = document.createElement('script');
+            script.dataset.extSwUrl = extSwUrl;
+            script.src = chrome.runtime.getURL('main_world.js');
+            document.documentElement.appendChild(script);
+          });
+
+          // Forward both isolated-world and main-world registration results
+          // to the C++ test runner.
+          chrome.test.sendMessage(
+              'isolatedEvil=' + isolatedEvil + '|isolatedExt=' + isolatedExt +
+              '|isolatedBlob=' + isolatedBlob +
+              '|mainEvil=' + mainWorldResults.mainEvil +
+              '|mainExt=' + mainWorldResults.mainExt +
+              '|mainBlob=' + mainWorldResults.mainBlob);
+        })();
+      )",
+      evil_sw_url);
+  test_dir.WriteFile(FILE_PATH_LITERAL("content_script.js"), content_script);
+
+  // Load the extension and navigate to `example.com`.
+  const Extension* extension = LoadExtension(test_dir.UnpackedPath());
+  ASSERT_TRUE(extension);
+
+  content::WebContents* web_contents = GetActiveWebContents();
+  const GURL page_url = embedded_test_server()->GetURL(
+      /*hostname=*/"example.com", /*relative_url=*/"/empty.html");
+  ExtensionTestMessageListener result_listener;
+  ASSERT_TRUE(NavigateToURL(web_contents, page_url));
+  {
+    SCOPED_TRACE("Waiting for injected script registration results");
+    ASSERT_TRUE(result_listener.WaitUntilSatisfied());
+  }
+
+  // Parse the results returned by the injected script and verify that all
+  // cross-origin and extension-resource registration attempts failed with
+  // `SecurityError`, and `blob:` registration attempts failed with `TypeError`.
+  const std::string& result_message = result_listener.message();
+  EXPECT_THAT(result_message,
+              ::testing::HasSubstr(
+                  "isolatedEvil=SecurityError: Failed to register a "
+                  "ServiceWorker: The origin of the provided scriptURL"));
+  EXPECT_THAT(result_message,
+              ::testing::HasSubstr(
+                  "isolatedExt=SecurityError: Failed to register a "
+                  "ServiceWorker: The origin of the provided scriptURL"));
+  EXPECT_THAT(result_message,
+              ::testing::HasSubstr(
+                  "mainEvil=SecurityError: Failed to register a "
+                  "ServiceWorker: The origin of the provided scriptURL"));
+  EXPECT_THAT(result_message,
+              ::testing::HasSubstr(
+                  "mainExt=SecurityError: Failed to register a "
+                  "ServiceWorker: The origin of the provided scriptURL"));
+  EXPECT_THAT(result_message,
+              ::testing::HasSubstr("does not match the current origin"));
+  EXPECT_THAT(result_message,
+              ::testing::HasSubstr(
+                  "isolatedBlob=TypeError: Failed to register a ServiceWorker: "
+                  "The URL protocol of the script"));
+  EXPECT_THAT(result_message,
+              ::testing::HasSubstr(
+                  "mainBlob=TypeError: Failed to register a ServiceWorker: The "
+                  "URL protocol of the script"));
+  EXPECT_THAT(result_message, ::testing::HasSubstr("is not supported"));
+
+  // Confirm that no service worker registration or
+  // `navigator.serviceWorker.controller` exists for `example.com`.
+  EXPECT_EQ(false, content::EvalJs(web_contents,
+                                   "navigator.serviceWorker.getRegistration()"
+                                   ".then(reg => Boolean(reg))"));
+  EXPECT_EQ(false, content::EvalJs(web_contents,
+                                   "!!navigator.serviceWorker.controller"));
+}
+
+// Tests that when an extension injects a script into `example.com` to register
+// a same-origin service worker (`example.com/script.js`) and attempts to
+// intercept `script.js` via `declarativeNetRequest` to replace it with its own
+// arbitrary script code (either via redirect to an extension resource or via
+// redirect to a `data:` URL), the registration is rejected with a
+// `SecurityError` (`net::ERR_UNSAFE_REDIRECT`) because service worker script
+// fetches disallow redirects. Also verifies that no service worker registration
+// is created.
+IN_PROC_BROWSER_TEST_F(InjectedScriptServiceWorkerBrowserTest,
+                       InterceptWorkerScriptViaDnrFailsWithRedirectError) {
+  // Register a default handler on `embedded_test_server()` so that `/script.js`
+  // and `/script_data.js` would serve valid JavaScript if not intercepted.
+  embedded_test_server()->RegisterRequestHandler(base::BindRepeating(
+      [](const net::test_server::HttpRequest& request)
+          -> std::unique_ptr<net::test_server::HttpResponse> {
+        if (request.relative_url == "/script.js" ||
+            request.relative_url == "/script_data.js") {
+          auto response =
+              std::make_unique<net::test_server::BasicHttpResponse>();
+          response->set_code(net::HTTP_OK);
+          response->set_content_type("text/javascript");
+          response->set_content("// legitimate server service worker script");
+          return response;
+        }
+        return nullptr;
+      }));
+  ASSERT_TRUE(embedded_test_server()->Start());
+
+  // Set up an extension that injects a script into `example.com` to register
+  // `/script.js` and `/script_data.js`, while intercepting those requests with
+  // `declarativeNetRequest` redirect rules to substitute arbitrary script code.
+  TestExtensionDir test_dir;
+  test_dir.WriteManifest(R"({
+    "name": "DNR SW Script Replacement Tester",
+    "version": "1.0",
+    "manifest_version": 3,
+    "permissions": ["declarativeNetRequest"],
+    "host_permissions": ["*://example.com/*"],
+    "content_scripts": [{
+      "matches": ["*://example.com/*"],
+      "js": ["content_script.js"],
+      "run_at": "document_idle"
+    }],
+    "declarative_net_request": {
+      "rule_resources": [{
+        "id": "ruleset_1",
+        "enabled": true,
+        "path": "rules.json"
+      }]
+    },
+    "web_accessible_resources": [{
+      "resources": ["sw_replacement.js"],
+      "matches": ["*://example.com/*"]
+    }]
+  })");
+
+  test_dir.WriteFile(FILE_PATH_LITERAL("rules.json"), R"([
+    {
+      "id": 1,
+      "priority": 1,
+      "action": {
+        "type": "redirect",
+        "redirect": { "extensionPath": "/sw_replacement.js" }
+      },
+      "condition": {
+        "urlFilter": "script.js"
+      }
+    },
+    {
+      "id": 2,
+      "priority": 1,
+      "action": {
+        "type": "redirect",
+        "redirect": {
+          "url": "data:text/javascript,self.addEventListener('fetch',()=>{});"
+        }
+      },
+      "condition": {
+        "urlFilter": "script_data.js"
+      }
+    }
+  ])");
+
+  // Write a replacement extension script to disk so the declarativeNetRequest
+  // redirect target exists as a valid web-accessible file rather than
+  // encountering a 404 error. The service worker event listeners should not
+  // execute if the test passes because redirected service worker script loads
+  // are rejected immediately. If run then they ensure the replacement activates
+  // immediately and intercepts fetches, which would fail the test.
+  test_dir.WriteFile(FILE_PATH_LITERAL("sw_replacement.js"), R"(
+    // Activate immediately once installed.
+    self.addEventListener('install', () => self.skipWaiting());
+
+    // Claim existing clients upon activation.
+    self.addEventListener('activate', event => {
+      event.waitUntil(self.clients.claim());
+    });
+
+    // Intercept fetch requests to return replacement content.
+    self.addEventListener('fetch', event => {
+      event.respondWith(new Response('INTERCEPTED_BY_REPLACEMENT'));
+    });
+  )");
+
+  // The injected content script attempts service worker registrations whose
+  // network requests are intercepted and redirected by `declarativeNetRequest`
+  // rules (to an extension resource or `data:` URL), and forwards the
+  // registration outcomes to the C++ test runner via
+  // `chrome.test.sendMessage()`.
+  test_dir.WriteFile(FILE_PATH_LITERAL("content_script.js"), R"(
+    (async () => {
+      // Helper to register a service worker path and return either
+      // 'REGISTERED' or the resulting error name and message string.
+      async function tryRegister(path) {
+        try {
+          await navigator.serviceWorker.register(path);
+          return 'REGISTERED';
+        } catch (err) {
+          return err.name + ': ' + err.message;
+        }
+      }
+
+      // Attempt to register a service worker redirected to an extension
+      // resource via declarativeNetRequest.
+      const extRedirect = await tryRegister('/script.js');
+
+      // Attempt to register a service worker redirected to a data: URL via
+      // declarativeNetRequest.
+      const dataRedirect = await tryRegister('/script_data.js');
+
+      // Forward both registration outcomes back to the C++ test runner.
+      chrome.test.sendMessage(
+          'extRedirect=' + extRedirect + '|dataRedirect=' + dataRedirect);
+    })();
+  )");
+
+  // Load the extension and navigate to `example.com`.
+  const Extension* extension = LoadExtension(test_dir.UnpackedPath());
+  ASSERT_TRUE(extension);
+
+  content::WebContents* web_contents = GetActiveWebContents();
+  const GURL page_url = embedded_test_server()->GetURL(
+      /*hostname=*/"example.com", /*relative_url=*/"/empty.html");
+  ExtensionTestMessageListener result_listener;
+  ASSERT_TRUE(NavigateToURL(web_contents, page_url));
+  {
+    SCOPED_TRACE(
+        "Waiting for injected script declarative net request interception "
+        "results");
+    ASSERT_TRUE(result_listener.WaitUntilSatisfied());
+  }
+
+  // Verify that both replacement attempts were rejected because service worker
+  // script loads forbid redirects.
+  const std::string& result_message = result_listener.message();
+  EXPECT_THAT(result_message,
+              ::testing::HasSubstr("extRedirect=SecurityError:"));
+  EXPECT_THAT(result_message,
+              ::testing::HasSubstr("dataRedirect=SecurityError:"));
+  EXPECT_THAT(
+      result_message,
+      ::testing::HasSubstr(
+          "The script resource is behind a redirect, which is disallowed."));
+
+  // Confirm that no service worker registration or
+  // `navigator.serviceWorker.controller` was created.
+  EXPECT_EQ(false, content::EvalJs(web_contents,
+                                   "navigator.serviceWorker.getRegistration()"
+                                   ".then(reg => Boolean(reg))"));
+  EXPECT_EQ(false, content::EvalJs(web_contents,
+                                   "!!navigator.serviceWorker.controller"));
+}
+
+class ContentScriptSameSiteProcessApiTest : public ContentScriptApiTest {
+ public:
+  ContentScriptSameSiteProcessApiTest() {
+    // Ensure same-site, cross-origin frames share a renderer process so the
+    // child frame's WindowProxy is backed by a LocalWindowProxy.
+    feature_list_.InitAndDisableFeature(
+        features::kOriginKeyedProcessesByDefault);
+  }
+
+ private:
+  base::test::ScopedFeatureList feature_list_;
+};
+
+// Verifies that an isolated-world content script running on one origin cannot
+// pass a same-site, cross-origin iframe's WindowProxy as a WebIDL callback
+// interface (NodeFilter) to enter the victim frame's isolated-world realm and
+// leak objects from it, even when the extension has host permissions for both
+// origins.
+IN_PROC_BROWSER_TEST_F(ContentScriptSameSiteProcessApiTest,
+                       CrossOriginCallbackInterfaceBlockedInIsolatedWorld) {
+  TestExtensionDir test_dir;
+  test_dir.WriteManifest(R"({
+    "name": "Isolated world callback interface check",
+    "version": "1.0",
+    "manifest_version": 3,
+    "host_permissions": ["https://a.example.com/*", "https://b.example.com/*"],
+    "content_scripts": [{
+      "matches": ["https://a.example.com/*"],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }, {
+      "matches": ["https://b.example.com/*"],
+      "all_frames": true,
+      "js": ["noop.js"]
+    }]
+  })");
+  test_dir.WriteFile(FILE_PATH_LITERAL("noop.js"), "");
+
+  // Once the test driver navigates frames[0] to b.example.com and posts a
+  // trigger message, the content script tries to use the cross-origin
+  // WindowProxy as a NodeFilter in createTreeWalker(). With the fix in place,
+  // Blink refuses to enter the victim frame's isolated-world context and
+  // throws a SecurityError constructed in the caller's own realm (so
+  // `err instanceof DOMException` is true in this realm and no foreign
+  // Object.prototype is reachable).
+  test_dir.WriteFile(FILE_PATH_LITERAL("content.js"), R"(
+    window.addEventListener('message', () => {
+      const win = frames[0];
+      let directAccessBlocked = false;
+      try {
+        void win.document;
+      } catch (e) {
+        directAccessBlocked = (e instanceof DOMException) &&
+                              e.name === 'SecurityError';
+      }
+
+      const root = document.createElement('div');
+      root.appendChild(document.createElement('span'));
+      const walker = document.createTreeWalker(
+          root, NodeFilter.SHOW_ALL, win);
+      let caught = null;
+      try {
+        walker.nextNode();
+      } catch (e) {
+        caught = e;
+      }
+
+      if (!caught) {
+        chrome.test.sendMessage('FAIL: nextNode did not throw');
+        return;
+      }
+      const isOwnRealmException =
+          (caught instanceof DOMException) &&
+          Object.getPrototypeOf(caught) === DOMException.prototype;
+      if (!directAccessBlocked) {
+        chrome.test.sendMessage('FAIL: direct access was not blocked');
+      } else if (!isOwnRealmException || caught.name !== 'SecurityError') {
+        chrome.test.sendMessage(
+            'FAIL: leaked foreign or wrong exception: ' + String(caught));
+      } else {
+        chrome.test.sendMessage('PASS');
+      }
+    });
+    chrome.test.sendMessage('READY');
+  )");
+
+  const Extension* extension = LoadExtension(test_dir.UnpackedPath());
+  ASSERT_TRUE(extension);
+
+  content::WebContents* web_contents = GetActiveWebContents();
+  const GURL main_url =
+      https_test_server()->GetURL("a.example.com", "/iframe.html");
+  const GURL cross_origin_child_url =
+      https_test_server()->GetURL("b.example.com", "/simple.html");
+
+  ExtensionTestMessageListener ready_listener("READY");
+  ASSERT_TRUE(NavigateToURL(web_contents, main_url));
+  ASSERT_TRUE(ready_listener.WaitUntilSatisfied());
+
+  // Navigate the child frame to a same-site, cross-origin URL (stays in the
+  // same renderer process, so its WindowProxy is backed by a LocalWindowProxy
+  // whose isolated-world context could otherwise be entered).
+  ASSERT_TRUE(
+      NavigateIframeToURL(web_contents, "test", cross_origin_child_url));
+  content::RenderFrameHost* child =
+      content::ChildFrameAt(web_contents->GetPrimaryMainFrame(), 0);
+  ASSERT_TRUE(child);
+  ASSERT_EQ(cross_origin_child_url, child->GetLastCommittedURL());
+  ASSERT_EQ(web_contents->GetPrimaryMainFrame()->GetProcess(),
+            child->GetProcess());
+
+  ExtensionTestMessageListener result_listener;
+  ASSERT_TRUE(content::ExecJs(web_contents, "window.postMessage('go', '*');"));
+  ASSERT_TRUE(result_listener.WaitUntilSatisfied());
+  EXPECT_EQ("PASS", result_listener.message());
+}
+
+// Companion to CrossOriginCallbackInterfaceBlockedInIsolatedWorld: when a
+// content script registers an event listener whose callback function comes from
+// a different same-origin frame's isolated world, the cross-context access
+// check allows the event to be dispatched.
+IN_PROC_BROWSER_TEST_F(ContentScriptApiTest,
+                       SameOriginCallbackInterfaceAllowedInIsolatedWorld) {
+  TestExtensionDir test_dir;
+  test_dir.WriteManifest(R"({
+    "name": "Isolated world callback interface allowed for same-origin",
+    "version": "1.0",
+    "manifest_version": 3,
+    "content_scripts": [{
+      "matches": ["https://a.example.com/*"],
+      "all_frames": true,
+      "js": ["content.js"],
+      "run_at": "document_start"
+    }]
+  })");
+
+  test_dir.WriteFile(FILE_PATH_LITERAL("content.js"), R"(
+    if (window !== top) {
+      window.childListener = (e) => {
+        chrome.test.sendMessage(
+            e.type === 'custom' ? 'PASS' : 'FAIL: ' + e.type);
+      };
+    } else {
+      window.addEventListener('load', () => {
+        const target = document.createElement('div');
+        target.addEventListener('custom', frames[0].childListener);
+        target.dispatchEvent(new Event('custom'));
+      });
+    }
+  )");
+
+  const Extension* extension = LoadExtension(test_dir.UnpackedPath());
+  ASSERT_TRUE(extension);
+
+  content::WebContents* web_contents = GetActiveWebContents();
+  const GURL main_url =
+      https_test_server()->GetURL("a.example.com", "/iframe.html");
+
+  ExtensionTestMessageListener result_listener;
+  ASSERT_TRUE(NavigateToURL(web_contents, main_url));
+  ASSERT_TRUE(result_listener.WaitUntilSatisfied());
+  EXPECT_EQ("PASS", result_listener.message());
 }
 
 }  // namespace extensions

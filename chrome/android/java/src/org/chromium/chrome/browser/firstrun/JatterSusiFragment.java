@@ -20,6 +20,7 @@ import org.chromium.chrome.browser.content.WebContentsFactory;
 import org.chromium.components.embedder_support.delegate.WebContentsDelegateAndroid;
 import org.chromium.components.embedder_support.view.ContentView;
 import org.chromium.components.thinwebview.ThinWebView;
+import org.chromium.components.thinwebview.ThinWebViewAttachParams;
 import org.chromium.components.thinwebview.ThinWebViewConstraints;
 import org.chromium.components.thinwebview.ThinWebViewFactory;
 import org.chromium.content_public.browser.LoadUrlParams;
@@ -94,13 +95,21 @@ public class JatterSusiFragment extends Fragment implements FirstRunFragment {
                 WebContents.createDefaultInternalsHolder()
         );
 
+        // 159 added enablePermissionRequests to this overload; M147's had no permission support.
         mThinWebView = ThinWebViewFactory.create(
                 getContext(),
                 new ThinWebViewConstraints(),
-                window != null ? window.getIntentRequestTracker() : null
+                window != null ? window.getIntentRequestTracker() : null,
+                /* enablePermissionRequests= */ false
         );
 
-        mThinWebView.attachWebContents(mWebContents, mContentView, new WebContentsDelegateAndroid() {});
+        // 159: attachWebContents() takes ThinWebViewAttachParams instead of the delegate.
+        mThinWebView.attachWebContents(
+                mWebContents,
+                mContentView,
+                new ThinWebViewAttachParams.Builder()
+                        .setWebContentsDelegate(new WebContentsDelegateAndroid() {})
+                        .build());
 
         mWebContainer.addView(mThinWebView.getView(), new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,

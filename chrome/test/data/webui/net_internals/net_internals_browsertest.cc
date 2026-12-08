@@ -142,3 +142,65 @@ IN_PROC_BROWSER_TEST_F(NetInternalsSharedDictionaryViewTest,
 IN_PROC_BROWSER_TEST_F(NetInternalsSharedDictionaryViewTest, ClearAll) {
   RunTestCase("ClearAll");
 }
+
+class NetInternalsUtilitiesViewTest : public NetInternalsBrowserTest {
+ protected:
+  void RunTestCase(const std::string& testCase) {
+    RunTestWithoutTestLoader(
+        "net_internals/utilities_view_test.js",
+        base::StringPrintf("runMochaTest('UtilitiesViewTest', '%s');",
+                           testCase.c_str()));
+  }
+};
+
+IN_PROC_BROWSER_TEST_F(NetInternalsUtilitiesViewTest, MatchSuccess) {
+  RunTestCase("MatchSuccess");
+}
+
+IN_PROC_BROWSER_TEST_F(NetInternalsUtilitiesViewTest, MatchFailure) {
+  RunTestCase("MatchFailure");
+}
+
+IN_PROC_BROWSER_TEST_F(NetInternalsUtilitiesViewTest, InvalidMatcher) {
+  RunTestCase("InvalidMatcher");
+}
+
+IN_PROC_BROWSER_TEST_F(NetInternalsUtilitiesViewTest, InvalidUrl) {
+  RunTestCase("InvalidUrl");
+}
+
+class NetInternalsProxyViewTest : public NetInternalsBrowserTest {
+ protected:
+  void RunTestCase(const std::string& testCase) {
+    RunTestWithoutTestLoader(
+        "net_internals/proxy_view_test.js",
+        base::StringPrintf("runMochaTest('NetInternalsProxyViewTest', '%s');",
+                           testCase.c_str()));
+  }
+};
+
+IN_PROC_BROWSER_TEST_F(NetInternalsProxyViewTest, DirectSettings) {
+  RunTestCase("DirectSettings");
+}
+
+IN_PROC_BROWSER_TEST_F(NetInternalsProxyViewTest, ManualSingleProxyAndBypass) {
+  RunTestCase("ManualSingleProxyAndBypass");
+}
+
+IN_PROC_BROWSER_TEST_F(NetInternalsProxyViewTest, ProxyPerScheme) {
+  RunTestCase("ProxyPerScheme");
+}
+
+IN_PROC_BROWSER_TEST_F(NetInternalsProxyViewTest,
+                       AutoDetectAndPacUrlWithOriginalDifferentFromEffective) {
+  RunTestCase("AutoDetectAndPacUrlWithOriginalDifferentFromEffective");
+}
+
+IN_PROC_BROWSER_TEST_F(NetInternalsProxyViewTest,
+                       OverrideRulesAndDynamicRouting) {
+  RunTestCase("OverrideRulesAndDynamicRouting");
+}
+
+IN_PROC_BROWSER_TEST_F(NetInternalsProxyViewTest, BadProxies) {
+  RunTestCase("BadProxies");
+}

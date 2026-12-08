@@ -1,11 +1,6 @@
 # accessibility
 evliu@google.com
 jonross@chromium.org
-# accessibility_annotator
-sophiechang@chromium.org
-wittman@chromium.org
-holte@chromium.org
-nyquist@chromium.org
 # account_manager
 sinhak@chromium.org
 # android
@@ -20,6 +15,9 @@ wenyufu@chromium.org
 peter@chromium.org
 ashleynewson@chromium.org
 mklw@google.com
+mschillaci@google.com
+aishwaryarj@google.com
+agazal@google.com
 # apps
 nancylingwang@chromium.org
 tby@chromium.org
@@ -27,7 +25,6 @@ mek@chromium.org
 dibyapal@chromium.org
 # arc
 batoon@google.com
-youkichihosoi@chromium.org
 lingyufeng@chromium.org
 # ash_clipboard
 dmblack@google.com
@@ -35,9 +32,9 @@ dmblack@google.com
 angusmclean@google.com
 dmblack@google.com
 # ash
+achuith@chromium.org
 tby@chromium.org
 jimmyxgong@chromium.org
-michelefan@chromium.org
 junis@google.com
 # ash_growth
 wutao@chromium.com
@@ -64,18 +61,19 @@ schenney@chromium.org
 mlippautz@chromium.org
 toyoshim@chromium.org
 yigu@chromium.org
-npm@chromium.org
 gjc@google.com
 # bluetooth
-chadduffin@chromium.org
+chadduffin@google.com
 crisrael@google.com
 jiajunz@google.com
-julietlevesque@google.com
 khorimoto@chromium.org
+mattreynolds@chromium.org
 nikhilcn@google.com
 reillyg@chromium.org
 # bookmarks
 emshack@chromium.org
+mastiz@chromium.org
+mschillaci@google.com
 # borealis
 # see crostini
 # browser
@@ -83,23 +81,19 @@ ckitagawa@chromium.org
 joenotcharles@google.com
 gjc@google.com
 koretadaniel@chromium.org
-# browsing_topics
+# cbor
+zgroza@chromium.org
 # chromeos_hps
-chadduffin@chromium.org
+chadduffin@google.com
 crisrael@google.com
-jorgelo@chromium.org
-julietlevesque@google.com
 khorimoto@chromium.org
 tby@chromium.org
 jimmyxgong@chromium.org
-gavinwill@chromium.org
 # chromeos
-chadduffin@chromium.org
+achuith@chromium.org
+chadduffin@google.com
 crisrael@google.com
-enlightened@chromium.org
 jiajunz@google.com
-jorgelo@chromium.org
-julietlevesque@google.com
 khorimoto@chromium.org
 nikhilcn@google.com
 # chromeos_settings
@@ -115,6 +109,7 @@ tbansal@chromium.org
 # compositing
 schenney@chromium.org
 jonross@chromium.org
+vmpstr@chromium.org
 # content_creation
 sebsg@chromium.org
 # content
@@ -123,6 +118,8 @@ harrisonsean@chromium.org
 jeffreycohen@chromium.org
 tbansal@chromium.org
 guiperez@google.com
+# content_settings
+dullweber@chromium.org
 # contextual_tasks
 nyquist@chromium.org
 qinmin@chromium.org
@@ -139,13 +136,11 @@ nigeltao@chromium.org
 crisrael@google.com
 dclasson@google.com
 hansberry@chromium.org
-julietlevesque@google.com
 bhartmire@google.com
 # crostini
 drmasquatch@google.com
 uekawa@chromium.org
 # cryptohome
-jorgelo@chromium.org
 hcyang@google.com
 # custom_tabs
 eirage@chromium.org
@@ -158,7 +153,6 @@ erikchen@chromium.org
 changhaohan@chromium.org
 # diagnostics
 jimmyxgong@chromium.org
-gavinwill@chromium.org
 # direct
 schenney@chromium.org
 # download
@@ -170,7 +164,6 @@ poromov@chromium.org
 zmin@chromium.org
 seblalancette@chromium.org
 igorruvinov@chromium.org
-vsavu@google.com
 hendrich@chromium.org
 # event
 jonross@chromium.org
@@ -182,9 +175,11 @@ courtneywong@chromium.org
 ljjlee@google.com
 # fastpair
 jackshira@google.com
-julietlevesque@google.com
 dclasson@google.com
+# favicons
+mastiz@chromium.org
 # feature_engagement
+mschillaci@google.com
 nyquist@chromium.org
 shaktisahu@chromium.org
 dfried@chromium.org
@@ -199,6 +194,7 @@ thesalsa@google.com
 peter@chromium.org
 rushans@google.com
 # geolocation
+mattreynolds@chromium.org
 reillyg@chromium.org
 # glic
 dewittj@chromium.org
@@ -211,6 +207,7 @@ iwells@google.com
 bryantchandler@chromium.org
 sanaakbani@google.com
 birnie@google.com
+carlosk@chromium.org
 # gpu
 jonross@chromium.org
 # hang_watcher
@@ -225,17 +222,19 @@ treib@chromium.org
 dmblack@google.com
 # image
 schenney@chromium.org
+# indigo
+baranerf@google.com
 # input
 shend@chromium.org
 # interstitial
 cthomp@chromium.org
 # ios
 ginnyhuang@chromium.org
-ajuma@chromium.org
 guiperez@google.com
 olivierrobin@chromium.org
 sebsg@chromium.org
 rkgibson@google.com
+adamta@google.com
 # language
 perrier@chromium.org
 curranmax@chromium.org
@@ -244,8 +243,6 @@ mcrouse@chromium.org
 nyquist@chromium.org
 # local
 tby@chromium.org
-# login
-jorgelo@chromium.org
 # mac
 avi@chromium.org
 mek@chromium.org
@@ -269,6 +266,7 @@ dschuff@chromium.org
 fabiansommer@chromium.org
 # navigation
 cthomp@chromium.org
+nhiroki@chromium.org
 tbansal@chromium.org
 toyoshim@chromium.org
 gjc@google.com
@@ -276,14 +274,13 @@ gjc@google.com
 crisrael@google.com
 dclasson@google.com
 hansberry@chromium.org
-julietlevesque@google.com
 # net
 csharrison@chromium.org
 dschinazi@chromium.org
 nidhijaju@chromium.org
 toyoshim@chromium.org
 # network
-chadduffin@chromium.org
+chadduffin@google.com
 jiajunz@google.com
 khorimoto@chromium.org
 matthewmwang@chromium.org
@@ -304,12 +301,18 @@ tbansal@chromium.org
 # omnibox
 ender@google.com
 jdonnelly@chromium.org
+julietlevesque@google.com
 mahmadi@chromium.org
 manukh@chromium.org
+mfacey@chromium.org
+niharm@google.com
 toyoshim@chromium.org
 # on_device_model
 cduvall@chromium.org
 xinghuilu@chromium.org
+# one_time_tokens
+kazinova@google.com
+salmaabdelaziz@google.com
 # oobe
 bohdanty@google.com
 ziegltrum@google.com
@@ -322,7 +325,6 @@ tbansal@chromium.org
 wittman@chromium.org
 # others
 jimmyxgong@chromium.org
-gavinwill@chromium.org
 jonross@chromium.org
 dullweber@chromium.org
 olivierli@chromium.org
@@ -336,13 +338,15 @@ koretadaniel@chromium.org
 # password
 ioanap@chromium.org
 mamir@chromium.org
-vasilii@chromium.org
 vsemeniuk@google.com
 drubery@chromium.org
 thefrog@chromium.org
 xinghuilu@chromium.org
 # payment
+darwinyang@chromium.org
 smcgruer@chromium.org
+# pdf
+andyphan@chromium.org
 # performance_controls
 agale@chromium.org
 # performance_manager
@@ -354,29 +358,31 @@ joenotcharles@google.com
 andypaicu@chromium.org
 ravjit@chromium.org
 hempjudith@google.com
+# personal_context
+sophiechang@chromium.org
 # phonehub
 crisrael@google.com
 hansberry@chromium.org
-julietlevesque@google.com
 # platform
 iby@chromium.org
 hcyang@google.com
-# plugin_vm
-# see crostini
 # power
 olivierli@chromium.org
 tby@chromium.org
 # prefetch
 curranmax@chromium.org
+nhiroki@chromium.org
 spelchat@chromium.org
 tbansal@chromium.org
 toyoshim@chromium.org
 # preloading
 curranmax@chromium.org
+nhiroki@chromium.org
 spelchat@chromium.org
 # printing
+andyphan@chromium.org
 jimmyxgong@chromium.org
-gavinwill@chromium.org
+pmoy@chromium.org
 # privacy_budget
 antoniosartori@chromium.org
 # privacy
@@ -384,7 +390,6 @@ andzaytsev@google.com
 dullweber@chromium.org
 harrisonsean@chromium.org
 csharrison@chromium.org
-boujane@google.com
 xiaochenzh@chromium.org
 liu@chromium.org
 svend@chromium.org
@@ -393,12 +398,9 @@ alexilin@chromium.org
 rsult@google.com
 # private_metrics
 kjarosz@google.com
-# puma
-kjarosz@google.com
 # quick_answers
 xiaohuic@chromium.org
 # quota
-ayui@chromium.org
 leimy@chromium.org
 # readaloud
 andreaxg@google.com
@@ -410,6 +412,7 @@ schenney@chromium.org
 schenney@chromium.org
 # safe_browsing
 bcb@chromium.org
+bcl@google.com
 andysjlim@chromium.org
 drubery@chromium.org
 jacastro@chromium.org
@@ -423,12 +426,11 @@ thefrog@chromium.org
 xinghuilu@chromium.org
 # scanning
 jimmyxgong@chromium.org
-gavinwill@chromium.org
+pmoy@chromium.org
 # scheduler
-spvw@chromium.org
+spvm@chromium.org
 # search
 ender@google.com
-gangwu@chromium.org
 # security
 cthomp@chromium.org
 dullweber@chromium.org
@@ -441,7 +443,6 @@ ritikagup@google.com
 jkeitel@google.com
 schwering@google.com
 # service
-ayui@chromium.org
 yyanagisawa@chromium.org
 # session
 alexilin@chromium.org
@@ -463,21 +464,24 @@ myuu@google.com
 rsult@google.com
 # skia
 robertphillips@google.com
+# smart_card
+zgroza@chromium.org
 # software
 drubery@chromium.org
 thefrog@chromium.org
 xinghuilu@chromium.org
+# stability and Windows
+wfh@chromium.org
 # startup
 fdoray@chromium.org
-spvw@chromium.org
+spvm@chromium.org
 # storage
-ayui@chromium.org
 leimy@chromium.org
 # subresource
 csharrison@chromium.org
 tbansal@chromium.org
 # sync
-mmoskvitin@google.com
+mastiz@chromium.org
 rushans@google.com
 treib@chromium.org
 # tab
@@ -486,13 +490,15 @@ joenotcharles@google.com
 olivierli@chromium.org
 dfried@chromium.org
 dljames@chromium.org
-#toasts
+# toasts
 agale@chromium.org
 # translate
 perrier@chromium.org
 curranmax@chromium.org
 tbansal@chromium.org
 toyoshim@chromium.org
+# trusted_vault
+mastiz@chromium.org
 # ui
 koretadaniel@chromium.org
 # update_engine
@@ -501,7 +507,10 @@ poromov@chromium.org
 dfried@chromium.org
 mickeyburks@chromium.org
 # v8
+emaxx@google.com
 mlippautz@chromium.org
+# voice_typing
+amyasinghal@google.com
 # web_apk
 eirage@chromium.org
 hartmanng@chromium.org

@@ -19,13 +19,12 @@ import org.mockito.junit.MockitoRule;
 import org.robolectric.annotation.Config;
 
 import org.chromium.base.test.BaseRobolectricTestRunner;
-import org.chromium.base.test.util.DisabledTest;
 import org.chromium.chrome.browser.compositor.layouts.components.CompositorButton;
 import org.chromium.ui.base.LocalizationUtils;
 
 /** Tests for {@link StripStacker}. */
 @RunWith(BaseRobolectricTestRunner.class)
-@Config(manifest = Config.NONE, qualifiers = "sw600dp")
+@Config(qualifiers = "sw600dp")
 public class StripStackerUnitTest {
     @Rule public MockitoRule mMockitoRule = MockitoJUnit.rule();
 
@@ -61,7 +60,6 @@ public class StripStackerUnitTest {
     }
 
     @Test
-    @DisabledTest(message = "https://crbug.com/1385702")
     public void testComputeNewTabButtonIdealX() {
         float result =
                 mTarget.computeNewTabButtonIdealX(
@@ -72,7 +70,7 @@ public class StripStackerUnitTest {
                         STRIP_WIDTH,
                         BUTTON_WIDTH,
                         /* tabStripFull= */ false);
-        assertThat("New Tab button offset does not match", result, is(35f));
+        assertThat("New Tab button offset does not match", result, is(121f));
     }
 
     @Test
@@ -120,6 +118,8 @@ public class StripStackerUnitTest {
 
         @Override
         public void pushDrawPropertiesToViews(
-                StripLayoutView[] indexOrderedViews, float leftBound, float rightBound) {}
+                StripLayoutView[] indexOrderedViews,
+                float visibleLeftBound,
+                float visibleRightBound) {}
     }
 }

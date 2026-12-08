@@ -13,9 +13,11 @@
 #include <string>
 #include <vector>
 
+#include "base/byte_size.h"
 #include "base/gtest_prod_util.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/scoped_refptr.h"
+#include "base/memory/weak_ptr.h"
 #include "base/time/time.h"
 #include "base/trace_event/trace_event.h"
 #include "build/buildflag.h"
@@ -54,6 +56,25 @@ class NET_EXPORT_PRIVATE HttpNetworkTransaction
     : public HttpTransaction,
       public HttpStreamRequest::Delegate {
  public:
+  // These values are persisted to logs. Entries should not be renumbered and
+  // numeric values should never be reused.
+  //
+  // LINT.IfChange(TerminalState)
+  enum class TerminalState : uint8_t {
+    kAborted = 0,
+    kNetworkChangedBeforeSendingRequest = 1,
+    kOtherErrorBeforeSendingRequest = 2,
+    kNetworkChangedAfterSendingRequest = 3,
+    kOtherErrorAfterSendingRequest = 4,
+    kResponseOk = 5,
+    kSuccess = 6,
+    kMaxValue = kSuccess,
+  };
+  // LINT.ThenChange(//tools/metrics/histograms/metadata/net/enums.xml:HttpNetworkTransactionTerminalState)
+
+  static constexpr char kAsyncRetryOnTooManyConnectionErrorsFirstHistogram[] =
+      "Net.NetworkTransaction.AsyncRetryOnTooManyConnectionErrors.First";
+
   HttpNetworkTransaction(RequestPriority priority, HttpNetworkSession* session);
 
   HttpNetworkTransaction(const HttpNetworkTransaction&) = delete;
@@ -77,9 +98,9 @@ class NET_EXPORT_PRIVATE HttpNetworkTransaction
            int buf_len,
            CompletionOnceCallback callback) override;
   void StopCaching() override;
-  int64_t GetTotalReceivedBytes() const override;
-  int64_t GetTotalSentBytes() const override;
-  int64_t GetReceivedBodyBytes() const override;
+  base::ByteSize GetTotalReceivedBytes() const override;
+  base::ByteSize GetTotalSentBytes() const override;
+  base::ByteSize GetReceivedBodyBytes() const override;
   void DoneReading() override;
   const HttpResponseInfo* GetResponseInfo() const override;
   LoadState GetLoadState() const override;
@@ -130,15 +151,13 @@ class NET_EXPORT_PRIVATE HttpNetworkTransaction
   FRIEND_TEST_ALL_PREFIXES(HttpNetworkTransactionTest,
                            CreateWebSocketHandshakeStream);
   FRIEND_TEST_ALL_PREFIXES(HttpNetworkTransactionTest,
+                           WebSocketFallbackResultUsesHttp3ConnectionInfo);
+  FRIEND_TEST_ALL_PREFIXES(HttpNetworkTransactionTest,
                            SetProxyInfoInResponse_Direct);
   FRIEND_TEST_ALL_PREFIXES(HttpNetworkTransactionTest,
                            SetProxyInfoInResponse_Proxied);
   FRIEND_TEST_ALL_PREFIXES(HttpNetworkTransactionTest,
                            SetProxyInfoInResponse_Empty);
-  FRIEND_TEST_ALL_PREFIXES(HttpNetworkTransactionTest,
-                           SetProxyInfoInResponse_IpProtectionProxied);
-  FRIEND_TEST_ALL_PREFIXES(HttpNetworkTransactionTest,
-                           SetProxyInfoInResponse_IpProtectionDirect);
   FRIEND_TEST_ALL_PREFIXES(SpdyNetworkTransactionTest, WindowUpdateReceived);
   FRIEND_TEST_ALL_PREFIXES(SpdyNetworkTransactionTest, WindowUpdateSent);
   FRIEND_TEST_ALL_PREFIXES(SpdyNetworkTransactionTest, WindowUpdateOverflow);
@@ -148,6 +167,10 @@ class NET_EXPORT_PRIVATE HttpNetworkTransaction
   FRIEND_TEST_ALL_PREFIXES(SpdyNetworkTransactionTest,
                            FlowControlNegativeSendWindowSize);
 
+  // Note: The declaration order of states is load-bearing. States from
+  // STATE_SEND_REQUEST_COMPLETE onward must remain after STATE_SEND_REQUEST, as
+  // DoLoop() relies on `state >= STATE_SEND_REQUEST_COMPLETE` to determine if
+  // the HTTP request has been sent when recording terminal metrics.
   enum State {
     STATE_CREATE_STREAM,
     STATE_CREATE_STREAM_COMPLETE,
@@ -179,6 +202,24 @@ class NET_EXPORT_PRIVATE HttpNetworkTransaction
   // Returns true if the request is using an HTTP(S) proxy without being
   // tunneled via the CONNECT method.
   bool UsingHttpProxyWithoutTunnel() const;
+
+  // Returns the SSLInfo of the destination server's connection. This is the
+  // sole source of certificate information for *server* authentication, used
+  // by both HandleAuthChallenge() and MaybeGenerateAuthToken(), so the two are
+  // guaranteed to observe the same value for a given `stream_`. Proxy
+  // authentication never uses this; it is always passed an empty SSLInfo.
+  //
+  // Returns an empty SSLInfo for non-secure requests, even if the connection
+  // uses TLS: an "http" request through an HTTPS proxy runs over TLS to that
+  // proxy, but that certificate belongs to the proxy rather than to the
+  // destination server, so server auth must not observe it.
+  //
+  // Consequently this never returns a proxy's certificate. When
+  // `IsSecureRequest()` is true the connection is either direct or tunneled
+  // through CONNECT -- a GET-to-proxy connection is impossible, because
+  // `UsingHttpProxyWithoutTunnel()` requires an "http" scheme -- so in both
+  // cases the top of the socket stack terminates at the destination server.
+  SSLInfo GetStreamSSLInfo();
 
   void DoCallback(int result);
   void OnIOComplete(int result);
@@ -256,6 +297,14 @@ class NET_EXPORT_PRIVATE HttpNetworkTransaction
   // Gets the response headers from the HttpStream.
   HttpResponseHeaders* GetResponseHeaders() const;
 
+  // Returns true if any response, including an informational (1xx) one which
+  // may no longer be included in `response_.headers`, has been received for the
+  // current request. Used to decide whether a network error may be retried,
+  // since once the server has sent a response, the error is unlikely to be the
+  // result of a race with the server timing out an idle socket without having
+  // ever seen the request.
+  bool HasReceivedResponse() const;
+
   // Called when the socket is unexpectedly closed.  Returns true if the request
   // should be resent in case of a socket reuse/close race.
   bool ShouldResendRequest() const;
@@ -320,6 +369,13 @@ class NET_EXPORT_PRIVATE HttpNetworkTransaction
 
   // Returns true if we should try to add an Authorization header.
   bool ShouldApplyServerAuth() const;
+
+  // Updates `proxy_info_`. If kClearAuthControllersOnProxyChange is enabled
+  // and the proxy chain changed, discards auth state that may no longer be
+  // valid. Returns ERR_TOO_MANY_RETRIES if that has happened more than
+  // kMaxAuthControllerResetsOnProxyChange times, and OK otherwise.
+  // `proxy_info_` is updated in either case.
+  [[nodiscard]] int SetProxyInfo(const ProxyInfo& used_proxy_info);
 
   // Handles HTTP status code 401 or 407.
   // HandleAuthChallenge() returns a network error code, or OK on success.
@@ -394,8 +450,18 @@ class NET_EXPORT_PRIVATE HttpNetworkTransaction
   // read.
   NetworkAnonymizationKey network_anonymization_key_;
 
-  // |proxy_info_| is the ProxyInfo used by the HttpStreamRequest.
+  // |proxy_info_| is the ProxyInfo used by the HttpStreamRequest. This must
+  // only be modified via calls to SetProxyInfo(), which updates
+  // `auth_controllers_` as well.
   ProxyInfo proxy_info_;
+
+  // Number of times auth controllers that have received auth challenges (and
+  // thus likely been used as part of an auth-related retry) have been discarded
+  // by SetProxyInfo() because of a proxy chain change. Used to prevent infinite
+  // auth loops, where we keep on seeing auth challenges, we then try to provide
+  // auth credentials, and then the proxy changes, forcing us to throw away auth
+  // state, and then restart the request.
+  size_t auth_controller_resets_on_proxy_change_ = 0;
 
   std::unique_ptr<HttpStreamRequest> stream_request_;
   std::optional<HttpStreamRequest::CompletionDetails>
@@ -404,6 +470,13 @@ class NET_EXPORT_PRIVATE HttpNetworkTransaction
 
   // True if we've validated the headers that the stream parser has returned.
   bool headers_valid_ = false;
+
+  // True if an informational (1xx) response was received for the current
+  // request. `response_.headers` is cleared after 1xx responses, so that a
+  // connection close before the final response isn't treated as success. This
+  // is used to continue treating such requests as having received a response
+  // for the purposes of retry logic. See HasReceivedResponse().
+  bool received_informational_response_ = false;
 
   // True if we can send the request over early data.
   bool can_send_early_data_ = false;
@@ -441,11 +514,11 @@ class NET_EXPORT_PRIVATE HttpNetworkTransaction
 
   // Total number of bytes received on all destroyed HttpStreams for this
   // transaction.
-  int64_t total_received_bytes_ = 0;
+  base::ByteSize total_received_bytes_;
 
   // Total number of bytes sent on all destroyed HttpStreams for this
   // transaction.
-  int64_t total_sent_bytes_ = 0;
+  base::ByteSize total_sent_bytes_;
 
   // When the transaction started / finished creating a stream.
   base::TimeTicks create_stream_start_time_;
@@ -515,6 +588,10 @@ class NET_EXPORT_PRIVATE HttpNetworkTransaction
   // NOTREACHED() as it indicates a potential infinite retry loop.
   size_t retry_attempts_on_connection_errors_ = 0;
 
+  // The initial connection error encountered by this transaction. Stored on the
+  // first retry attempt.
+  int initial_connection_error_ = 0;
+
   // Number of times the transaction was restarted via a RestartWith* call.
   size_t num_restarts_ = 0;
 
@@ -522,6 +599,12 @@ class NET_EXPORT_PRIVATE HttpNetworkTransaction
 
   // Set to true when the server required HTTP/1.1 fallback.
   bool http_1_1_was_required_ = false;
+
+  // Records whether a network change error or some other error happened, and if
+  // so whether it happened before or after sending the request. May be set
+  // multiple times if the transaction is restarted. The destructor records the
+  // final value to a histogram.
+  TerminalState terminal_state_ = TerminalState::kAborted;
 
   // If set, these values are used as DNS resolution times, rather than
   // using DNS times coming from the established stream.
@@ -539,7 +622,9 @@ class NET_EXPORT_PRIVATE HttpNetworkTransaction
   base::TimeTicks connected_callback_end_time_;
 
   // The number of bytes of the body received from network.
-  int64_t received_body_bytes_ = 0;
+  base::ByteSize received_body_bytes_;
+
+  base::WeakPtrFactory<HttpNetworkTransaction> weak_ptr_factory_{this};
 };
 
 }  // namespace net

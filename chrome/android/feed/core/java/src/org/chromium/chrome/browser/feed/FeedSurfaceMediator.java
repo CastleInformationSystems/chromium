@@ -8,18 +8,20 @@ import static org.chromium.build.NullUtil.assertNonNull;
 import static org.chromium.build.NullUtil.assumeNonNull;
 
 import android.content.Context;
-import android.content.Intent;
 import android.content.res.Resources;
 import android.os.Handler;
 import android.view.View;
-import android.view.ViewGroup;
+import android.view.View.OnLayoutChangeListener;
 
 import androidx.annotation.VisibleForTesting;
 import androidx.recyclerview.widget.RecyclerView;
 import androidx.recyclerview.widget.RecyclerView.LayoutManager;
+import androidx.recyclerview.widget.RecyclerView.OnScrollListener;
 
 import org.chromium.base.ApplicationStatus;
 import org.chromium.base.Callback;
+import org.chromium.base.DeviceInfo;
+import org.chromium.base.MemoryPressureLevel;
 import org.chromium.base.MemoryPressureListener;
 import org.chromium.base.ObserverList;
 import org.chromium.base.memory.MemoryPressureCallback;
@@ -29,62 +31,29 @@ import org.chromium.base.supplier.SettableNonNullObservableSupplier;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.R;
-import org.chromium.chrome.browser.app.feed.feedmanagement.FeedManagementActivity;
 import org.chromium.chrome.browser.feed.FeedSurfaceProvider.RestoringState;
 import org.chromium.chrome.browser.feed.Stream.ContentChangedListener;
-import org.chromium.chrome.browser.feed.componentinterfaces.SurfaceCoordinator;
-import org.chromium.chrome.browser.feed.sections.OnSectionHeaderSelectedListener;
-import org.chromium.chrome.browser.feed.sections.SectionHeaderListProperties;
-import org.chromium.chrome.browser.feed.sections.SectionHeaderProperties;
-import org.chromium.chrome.browser.feed.sections.ViewVisibility;
-import org.chromium.chrome.browser.feed.sort_ui.FeedOptionsCoordinator;
-import org.chromium.chrome.browser.feed.sort_ui.FeedOptionsCoordinator.OptionChangedListener;
-import org.chromium.chrome.browser.feed.v2.ContentOrder;
-import org.chromium.chrome.browser.feed.v2.FeedUserActionType;
-import org.chromium.chrome.browser.feed.webfeed.WebFeedBridge;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
-import org.chromium.chrome.browser.gesturenav.GestureNavigationUtils;
-import org.chromium.chrome.browser.new_tab_url.DseNewTabUrlManager;
-import org.chromium.chrome.browser.ntp.cards.SignInPromo;
 import org.chromium.chrome.browser.preferences.Pref;
 import org.chromium.chrome.browser.preferences.PrefServiceUtil;
 import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.search_engines.TemplateUrlServiceFactory;
-import org.chromium.chrome.browser.setup_list.SetupListModuleUtils;
-import org.chromium.chrome.browser.signin.SigninAndHistorySyncActivityLauncherImpl;
 import org.chromium.chrome.browser.signin.services.IdentityServicesProvider;
 import org.chromium.chrome.browser.signin.services.SigninManager;
 import org.chromium.chrome.browser.ui.native_page.TouchEnabledDelegate;
-import org.chromium.chrome.browser.ui.signin.signin_promo.NtpSigninPromoDelegate;
-import org.chromium.chrome.browser.ui.signin.signin_promo.SigninPromoCoordinator;
 import org.chromium.chrome.browser.xsurface.ListLayoutHelper;
 import org.chromium.chrome.browser.xsurface.feed.FeedUserInteractionReliabilityLogger.ClosedReason;
-import org.chromium.chrome.browser.xsurface.feed.StreamType;
-import org.chromium.components.browser_ui.widget.displaystyle.DisplayStyleObserver;
-import org.chromium.components.browser_ui.widget.displaystyle.HorizontalDisplayStyle;
-import org.chromium.components.browser_ui.widget.displaystyle.UiConfig;
 import org.chromium.components.prefs.PrefChangeRegistrar;
 import org.chromium.components.prefs.PrefService;
 import org.chromium.components.search_engines.TemplateUrlService;
 import org.chromium.components.search_engines.TemplateUrlService.TemplateUrlServiceObserver;
-import org.chromium.components.signin.SigninFeatureMap;
-import org.chromium.components.signin.SigninFeatures;
 import org.chromium.components.signin.identitymanager.IdentityManager;
 import org.chromium.components.signin.identitymanager.PrimaryAccountChangeEvent;
-import org.chromium.components.user_prefs.UserPrefs;
-import org.chromium.content_public.browser.LoadUrlParams;
+import org.chromium.content_public.browser.BackForwardTransitionAnimationManager;
 import org.chromium.ui.base.DeviceFormFactor;
-import org.chromium.ui.listmenu.ListMenu;
-import org.chromium.ui.listmenu.ListMenuItemProperties;
-import org.chromium.ui.modelutil.PropertyKey;
-import org.chromium.ui.modelutil.PropertyListModel;
-import org.chromium.ui.modelutil.PropertyModel;
-import org.chromium.ui.mojom.WindowOpenDisposition;
 
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Objects;
 
 /**
@@ -97,135 +66,11 @@ public class FeedSurfaceMediator
         implements FeedSurfaceScrollDelegate,
                 TouchEnabledDelegate,
                 TemplateUrlServiceObserver,
-                ListMenu.Delegate,
-                IdentityManager.Observer,
-                OptionChangedListener {
-
-    // Position of the in-feed header for the for-you feed.
-    private static final int PRIMARY_FEED_HEADER_POSITION = 0;
-
-    private class FeedSurfaceHeaderSelectedCallback implements OnSectionHeaderSelectedListener {
-        @Override
-        public void onSectionHeaderSelected(int index) {
-            switchToStream(index);
-        }
-
-        @Override
-        public void onSectionHeaderUnselected(int index) {
-            assumeNonNull(mSectionHeaderModel);
-            PropertyListModel<PropertyModel, PropertyKey> headerList =
-                    mSectionHeaderModel.get(SectionHeaderListProperties.SECTION_HEADERS_KEY);
-            PropertyModel headerModel = headerList.get(index);
-            if (mTabToStreamMap.containsKey(index)
-                    && mTabToStreamMap.get(index).supportsOptions()) {
-                headerModel.set(
-                        SectionHeaderProperties.OPTIONS_INDICATOR_VISIBILITY_KEY,
-                        ViewVisibility.INVISIBLE);
-                headerModel.set(SectionHeaderProperties.OPTIONS_INDICATOR_IS_OPEN_KEY, false);
-            }
-            mOptionsCoordinator.ensureGone();
-        }
-
-        @Override
-        public void onSectionHeaderReselected(int index) {
-            Stream stream = assumeNonNull(mTabToStreamMap.get(index));
-            if (!stream.supportsOptions()) return;
-
-            assumeNonNull(mSectionHeaderModel);
-            PropertyListModel<PropertyModel, PropertyKey> headerList =
-                    mSectionHeaderModel.get(SectionHeaderListProperties.SECTION_HEADERS_KEY);
-            PropertyModel headerModel = headerList.get(index);
-            headerModel.set(
-                    SectionHeaderProperties.OPTIONS_INDICATOR_IS_OPEN_KEY,
-                    !headerModel.get(SectionHeaderProperties.OPTIONS_INDICATOR_IS_OPEN_KEY));
-            // Reselected toggles the visibility of the options view.
-            mOptionsCoordinator.toggleVisibility();
-        }
-    }
-
-    /**
-     * Wrapper class on top of {@link SigninPromoCoordinator} to also account for suggestions
-     * available signal. TODO(crbug.com/448227402): remove this class once Seamless Sign-in is
-     * launched.
-     */
-    private class FeedSigninPromo {
-        private final SigninPromoCoordinator mSigninPromoCoordinator;
-        private @Nullable View mPromoView;
-        private boolean mCanShowPersonalizedSuggestions;
-        private boolean mCanShowPromo;
-
-        FeedSigninPromo(boolean canShowPersonalizedSuggestions) {
-            mSigninPromoCoordinator =
-                    new SigninPromoCoordinator(
-                            mContext,
-                            mProfile,
-                            new NtpSigninPromoDelegate(
-                                    mContext,
-                                    mProfile,
-                                    SigninAndHistorySyncActivityLauncherImpl.get(),
-                                    this::onPromoStateChange,
-                                    SetupListModuleUtils::isSetupListActive));
-            mCanShowPersonalizedSuggestions = canShowPersonalizedSuggestions;
-            mCanShowPromo =
-                    mSigninPromoCoordinator.canShowPromo() && mCanShowPersonalizedSuggestions;
-
-            if (mCanShowPromo) {
-                // The view is created lazily to avoid increasing the browser memory footprint by
-                // keeping the view in memory even when it's never shown to the user.
-                initializePromoView();
-            }
-        }
-
-        boolean canShowPromo() {
-            return mCanShowPromo;
-        }
-
-        @Nullable View getPromoView() {
-            return mPromoView;
-        }
-
-        void setCanShowPersonalizedSuggestions(boolean canShow) {
-            mCanShowPersonalizedSuggestions = canShow;
-            onPromoStateChange();
-        }
-
-        void destroy() {
-            mSigninPromoCoordinator.destroy();
-            mCoordinator.updateHeaderViews(/* signinPromoView= */ null);
-        }
-
-        void onPromoStateChange() {
-            boolean canShowPromo =
-                    mSigninPromoCoordinator.canShowPromo() && mCanShowPersonalizedSuggestions;
-            if (mCanShowPromo == canShowPromo) {
-                return;
-            }
-
-            mCanShowPromo = canShowPromo;
-            if (mPromoView == null && mCanShowPromo) {
-                initializePromoView();
-            }
-            mCoordinator.updateHeaderViews(mCanShowPromo ? mPromoView : null);
-        }
-
-        private void initializePromoView() {
-            mPromoView = mSigninPromoCoordinator.buildPromoView((ViewGroup) mCoordinator.getView());
-            mSigninPromoCoordinator.setView(mPromoView);
-        }
-    }
+                IdentityManager.Observer {
 
     /** Internal implementation of Stream.StreamsMediator. */
     @VisibleForTesting
     public class StreamsMediatorImpl implements Stream.StreamsMediator {
-        @Override
-        public void switchToStreamKind(@StreamKind int streamKind) {
-            int headerIndex = getTabIdForSection(streamKind);
-            assert headerIndex != -1 : "Invalid header index for streamKind=" + streamKind;
-            if (headerIndex != -1) {
-                FeedSurfaceMediator.this.switchToStream(headerIndex);
-            }
-        }
-
         @Override
         public void refreshStream() {
             mCoordinator.nonSwipeRefresh();
@@ -235,40 +80,34 @@ public class FeedSurfaceMediator
     public static void setPrefForTest(
             PrefChangeRegistrar prefChangeRegistrar, PrefService prefService) {
         sTestPrefChangeRegistar = prefChangeRegistrar;
-        sPrefServiceForTest = prefService;
+        FeedFeatures.setFakePrefsForTest(prefService);
     }
 
     private static @Nullable PrefChangeRegistrar sTestPrefChangeRegistar;
-    private static @Nullable PrefService sPrefServiceForTest;
     private static final int SPAN_COUNT_SMALL_WIDTH = 1;
     private static final int SPAN_COUNT_LARGE_WIDTH = 2;
+    private static final int SPAN_COUNT_RESPONSIVE_LAYOUT = 1;
     private static final int SMALL_WIDTH_DP = 700;
 
     private final FeedSurfaceCoordinator mCoordinator;
     private final Context mContext;
-    private final @Nullable SnapScrollHelper mSnapScrollHelper;
     private final Profile mProfile;
     private final PrefChangeRegistrar mPrefChangeRegistrar;
     private final SigninManager mSigninManager;
     private final TemplateUrlService mTemplateUrlService;
-    private final @Nullable PropertyModel mSectionHeaderModel;
     private final FeedActionDelegate mActionDelegate;
-    private final FeedOptionsCoordinator mOptionsCoordinator;
+    private @Nullable OnLayoutChangeListener mOnLayoutChangeListener;
+    private @Nullable SnapScrollHelper mSnapScrollHelper;
 
-    // It is non-null for NTP on tablets.
-    private @Nullable final UiConfig mUiConfig;
-    private final DisplayStyleObserver mDisplayStyleObserver = this::onDisplayStyleChanged;
     private final SettableNonNullObservableSupplier<Integer> mGetRestoringStateSupplier =
             ObservableSuppliers.createNonNull(RestoringState.WAITING_TO_RESTORE);
 
-    private RecyclerView.@Nullable OnScrollListener mStreamScrollListener;
+    private @Nullable OnScrollListener mStreamScrollListener;
+    private @Nullable RecyclerViewAnimationFinishDetector mStreamScrollAnimationFinishDetector;
     private final ObserverList<ScrollListener> mScrollListeners = new ObserverList<>();
-    private final HasContentListener mHasContentListener;
     private @Nullable ContentChangedListener mStreamContentChangedListener;
     private @Nullable MemoryPressureCallback mMemoryPressureCallback;
-    private @Nullable FeedSigninPromo mSigninPromo;
-    private final RecyclerViewAnimationFinishDetector mRecyclerViewAnimationFinishDetector =
-            new RecyclerViewAnimationFinishDetector();
+    private @Nullable RecyclerViewAnimationFinishDetector mRecyclerViewAnimationFinishDetector;
 
     private boolean mFeedEnabled;
     private boolean mTouchEnabled = true;
@@ -276,7 +115,6 @@ public class FeedSurfaceMediator
     private int mThumbnailWidth;
     private int mThumbnailHeight;
     private int mThumbnailScrollY;
-    private int mRestoreTabId;
     private int mHeaderCount;
 
     /** Whether the Feed content is loading. */
@@ -285,15 +123,13 @@ public class FeedSurfaceMediator
     private @Nullable FeedScrollState mRestoreScrollState;
     private int mPositionToRestore = RecyclerView.NO_POSITION;
 
-    // Track multiple streams when section header is supported.
-    private final HashMap<Integer, Stream> mTabToStreamMap = new HashMap<>();
-    // Track single main stream when section header is not supported.
+    // Track single main stream.
     private @Nullable Stream mStreamHolder;
     private @Nullable Stream mCurrentStream;
     // Whether we're currently adding the streams. If this is true, streams should not be bound yet.
     // This avoids automatically binding the first stream when it's added.
     private boolean mSettingUpStreams;
-    private final boolean mIsNewTabSearchEngineUrlAndroidEnabled;
+    private final boolean mUseResponsiveLayoutForFoldables;
     private boolean mIsPropertiesInitializedForStream;
     private @ClosedReason int mClosedReason = ClosedReason.SUSPEND_APP;
 
@@ -301,44 +137,32 @@ public class FeedSurfaceMediator
      * @param coordinator The {@link FeedSurfaceCoordinator} that interacts with this class.
      * @param context The current context.
      * @param snapScrollHelper The {@link SnapScrollHelper} that handles snap scrolling.
-     * @param headerModel The {@link PropertyModel} that contains this mediator should work with.
-     * @param openingTabId The {@link FeedSurfaceCoordinator.StreamTabId} the feed should open to.
-     * @param optionsCoordinator The {@link FeedOptionsCoordinator} for the feed.
-     * @param uiConfig The {@link UiConfig} for screen display.
      * @param profile The {@link Profile} for the current user.
      */
     FeedSurfaceMediator(
             FeedSurfaceCoordinator coordinator,
             Context context,
             @Nullable SnapScrollHelper snapScrollHelper,
-            @Nullable PropertyModel headerModel,
-            @SurfaceCoordinator.StreamTabId int openingTabId,
             FeedActionDelegate actionDelegate,
-            FeedOptionsCoordinator optionsCoordinator,
-            @Nullable UiConfig uiConfig,
             Profile profile) {
         mCoordinator = coordinator;
-        mHasContentListener = coordinator;
         mContext = context;
         mSnapScrollHelper = snapScrollHelper;
-        mSectionHeaderModel = headerModel;
         mProfile = profile;
         var signinManager = IdentityServicesProvider.get().getSigninManager(mProfile);
         assertNonNull(signinManager);
         mSigninManager = signinManager;
         mTemplateUrlService = TemplateUrlServiceFactory.getForProfile(mProfile);
         mActionDelegate = actionDelegate;
-        mOptionsCoordinator = optionsCoordinator;
-        mOptionsCoordinator.setOptionsListener(this);
-        mIsNewTabSearchEngineUrlAndroidEnabled =
-                DseNewTabUrlManager.isNewTabSearchEngineUrlAndroidEnabled();
-        mUiConfig = uiConfig;
+        mUseResponsiveLayoutForFoldables =
+                DeviceInfo.isFoldable()
+                        && ChromeFeatureList.isEnabled(
+                                ChromeFeatureList.WIDE_SCREEN_FEED_FOR_FOLDABLES);
 
         /*
-         * When feature flag isNewTabSearchEngineUrlAndroidEnabled is enabled, the Feeds may be
-         * hidden without showing its header. Therefore, FeedSurfaceMediator needs to observe
-         * whether the DSE is changed and update Pref.ENABLE_SNIPPETS_BY_DSE even when Feeds isn't
-         * visible.
+         * The Feeds may be hidden without showing its header when the DSE isn't Google. Therefore,
+         * FeedSurfaceMediator needs to observe whether the DSE is changed and update
+         * Pref.ENABLE_SNIPPETS_BY_DSE even when Feeds isn't visible.
          */
         mTemplateUrlService.addObserver(this);
         // It is possible that the default search engine has been changed before any NTP or
@@ -348,8 +172,7 @@ public class FeedSurfaceMediator
         getPrefService()
                 .setBoolean(
                         Pref.ENABLE_SNIPPETS_BY_DSE,
-                        !mIsNewTabSearchEngineUrlAndroidEnabled
-                                || mTemplateUrlService.isDefaultSearchEngineGoogle());
+                        mTemplateUrlService.isDefaultSearchEngineGoogle());
 
         if (sTestPrefChangeRegistar != null) {
             mPrefChangeRegistrar = sTestPrefChangeRegistar;
@@ -359,32 +182,23 @@ public class FeedSurfaceMediator
         mPrefChangeRegistrar.addObserver(Pref.ENABLE_SNIPPETS, this::updateContent);
         mPrefChangeRegistrar.addObserver(Pref.ENABLE_SNIPPETS_BY_DSE, this::updateContent);
 
-        if (openingTabId == FeedSurfaceCoordinator.StreamTabId.DEFAULT) {
-            mRestoreTabId = FeedFeatures.getFeedTabIdToRestore(mProfile);
-        } else {
-            mRestoreTabId = openingTabId;
-        }
-
+        mRecyclerViewAnimationFinishDetector = new RecyclerViewAnimationFinishDetector();
         // This works around the bug that the out-of-screen toolbar is not brought back together
         // with the new tab page view when it slides down. This is because the RecyclerView
         // animation may not finish when content changed event is triggered and thus the new tab
         // page layout view may still be partially off screen.
         mStreamContentChangedListener =
                 contents ->
-                        mRecyclerViewAnimationFinishDetector.runWhenAnimationComplete(
-                                this::onContentsChanged);
+                        assumeNonNull(mRecyclerViewAnimationFinishDetector)
+                                .runWhenAnimationComplete(this::onContentsChanged);
 
-        if (mUiConfig != null) {
-            mUiConfig.addObserver(mDisplayStyleObserver);
-            onDisplayStyleChanged(mUiConfig.getCurrentDisplayStyle());
+        mStreamScrollListener = createScrollListener();
+        RecyclerView recyclerView = mCoordinator.getRecyclerView();
+        if (recyclerView != null) {
+            recyclerView.addOnScrollListener(mStreamScrollListener);
         }
 
         initialize();
-    }
-
-    @Override
-    public void onOptionChanged() {
-        updateLayout(false);
     }
 
     private void updateLayout(boolean isSmallLayoutWidth) {
@@ -395,69 +209,58 @@ public class FeedSurfaceMediator
                 || mCurrentStream == null) {
             return;
         }
-        int spanCount =
-                shouldUseSingleSpan(isSmallLayoutWidth)
-                        ? SPAN_COUNT_SMALL_WIDTH
-                        : SPAN_COUNT_LARGE_WIDTH;
+        int spanCount;
+        if (mUseResponsiveLayoutForFoldables) {
+            spanCount = SPAN_COUNT_RESPONSIVE_LAYOUT;
+        } else {
+            spanCount = isSmallLayoutWidth ? SPAN_COUNT_SMALL_WIDTH : SPAN_COUNT_LARGE_WIDTH;
+        }
         boolean res = listLayoutHelper.setColumnCount(spanCount);
         assert res : "Failed to set column count on Feed";
     }
 
-    private boolean shouldUseSingleSpan(boolean isSmallLayoutWidth) {
-        assumeNonNull(mCurrentStream);
-        boolean supportsOptions = mCurrentStream.supportsOptions();
-        boolean isFollowingFeedSortDisabled =
-                (!ChromeFeatureList.isEnabled(ChromeFeatureList.WEB_FEED_SORT)
-                        && mCurrentStream.getStreamKind() == StreamKind.FOLLOWING);
-        boolean isFeedSortedBySite = false;
-        if (supportsOptions) {
-            @ContentOrder int selectedOption = mOptionsCoordinator.getSelectedOptionId();
-            // Use single span count when showing following feed sorted by site.
-            isFeedSortedBySite = (ContentOrder.GROUPED == selectedOption);
-        }
-        return isFollowingFeedSortDisabled || isSmallLayoutWidth || isFeedSortedBySite;
-    }
-
-    private void switchToStream(int headerIndex) {
-        assert mSectionHeaderModel != null;
-        PropertyListModel<PropertyModel, PropertyKey> headerList =
-                mSectionHeaderModel.get(SectionHeaderListProperties.SECTION_HEADERS_KEY);
-        mSectionHeaderModel.set(SectionHeaderListProperties.CURRENT_TAB_INDEX_KEY, headerIndex);
-
-        // Proactively disable the unread content. Waiting for observers is too slow.
-        headerList.get(headerIndex).set(SectionHeaderProperties.UNREAD_CONTENT_KEY, false);
-
-        FeedFeatures.setLastSeenFeedTabId(mProfile, headerIndex);
-
-        Stream newStream = assumeNonNull(mTabToStreamMap.get(headerIndex));
-        if (newStream.supportsOptions()) {
-            headerList
-                    .get(headerIndex)
-                    .set(
-                            SectionHeaderProperties.OPTIONS_INDICATOR_VISIBILITY_KEY,
-                            ViewVisibility.VISIBLE);
-        }
-        if (!mSettingUpStreams) {
-            logSwitchedFeeds(newStream);
-            bindStream(newStream);
-            if (newStream.getStreamKind() == StreamKind.FOLLOWING) {
-                FeedFeatures.updateFollowingFeedSeen(mProfile);
-            }
-        }
-    }
-
     /** Clears any dependencies. */
     void destroy() {
-        destroyPropertiesForStream();
-        mPrefChangeRegistrar.destroy();
+        // 1. Remove all observers first to stop all incoming events.
         mTemplateUrlService.removeObserver(this);
-        if (mUiConfig != null) {
-            mUiConfig.removeObserver(mDisplayStyleObserver);
-        }
-    }
 
-    public void destroyForTesting() {
-        destroy();
+        // 2. Clean up Mediator-owned UI listeners.
+        if (mOnLayoutChangeListener != null) {
+            mCoordinator.getView().removeOnLayoutChangeListener(mOnLayoutChangeListener);
+            mOnLayoutChangeListener = null;
+        }
+
+        if (mStreamScrollListener != null) {
+            mCoordinator.getRecyclerView().removeOnScrollListener(mStreamScrollListener);
+            mStreamScrollListener = null;
+        }
+
+        if (mSnapScrollHelper != null) {
+            mSnapScrollHelper.destroy();
+            mSnapScrollHelper = null;
+        }
+
+        // 3. Clear the internal observer list.
+        mScrollListeners.clear();
+
+        // 4. Destroy properties and streams.
+        destroyPropertiesForStream();
+        // Only removes mPrefChangeRegistrar's observers when Feeds is destroyed. They can't be
+        // removed in destroyPropertiesForStream() which is called in updateContent() and may cause
+        // Feeds doesn't load when it is turned on after DSE is changed.
+        mPrefChangeRegistrar.removeObserver(Pref.ENABLE_SNIPPETS);
+        mPrefChangeRegistrar.removeObserver(Pref.ENABLE_SNIPPETS_BY_DSE);
+        mPrefChangeRegistrar.destroy();
+
+        // 5. Null out large references.
+        mStreamHolder = null;
+        mCurrentStream = null;
+        mStreamContentChangedListener = null;
+        if (mRecyclerViewAnimationFinishDetector != null) {
+            mRecyclerViewAnimationFinishDetector.destroy();
+            mRecyclerViewAnimationFinishDetector = null;
+        }
+        mRestoreScrollState = null;
     }
 
     private void initialize() {
@@ -466,15 +269,16 @@ public class FeedSurfaceMediator
         // Listen for layout changes on the NewTabPageView itself to catch changes in scroll
         // position that are due to layout changes after e.g. device rotation. This contrasts with
         // regular scrolling, which is observed through an OnScrollListener.
-        mCoordinator
-                .getView()
-                .addOnLayoutChangeListener(
-                        (v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
-                            mCoordinator.getView().postOnAnimation(mSnapScrollHelper::handleScroll);
-                            float pixelToDp = mContext.getResources().getDisplayMetrics().density;
-                            int widthDp = (int) ((right - left) / pixelToDp);
-                            updateLayout(widthDp < SMALL_WIDTH_DP);
-                        });
+        mOnLayoutChangeListener =
+                (view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
+                    if (mSnapScrollHelper == null) return;
+
+                    mCoordinator.getView().postOnAnimation(mSnapScrollHelper::handleScroll);
+                    float pixelToDp = mContext.getResources().getDisplayMetrics().density;
+                    int widthDp = (int) ((right - left) / pixelToDp);
+                    updateLayout(widthDp < SMALL_WIDTH_DP);
+                };
+        mCoordinator.getView().addOnLayoutChangeListener(mOnLayoutChangeListener);
     }
 
     /**
@@ -482,11 +286,11 @@ public class FeedSurfaceMediator
      * When the feed is disabled, the feed content is completely gone.
      */
     void updateContent() {
-        // See https://crbug.com/1498004.
+        // See https://crbug.com/40075985.
         if (ApplicationStatus.isEveryActivityDestroyed()) return;
 
         mFeedEnabled = FeedFeatures.isFeedEnabled(mProfile);
-        if (mFeedEnabled && (mStreamHolder != null || !mTabToStreamMap.isEmpty())) {
+        if (mFeedEnabled && mStreamHolder != null) {
             return;
         }
 
@@ -512,10 +316,6 @@ public class FeedSurfaceMediator
     /** Gets the current state, for restoring later. */
     String getSavedInstanceString() {
         FeedScrollState state = new FeedScrollState();
-        if (mSectionHeaderModel != null) {
-            int tabId = mSectionHeaderModel.get(SectionHeaderListProperties.CURRENT_TAB_INDEX_KEY);
-            state.tabId = tabId;
-        }
         LayoutManager layoutManager = null;
         if (mCoordinator.getRecyclerView() != null) {
             layoutManager = mCoordinator.getRecyclerView().getLayoutManager();
@@ -542,16 +342,16 @@ public class FeedSurfaceMediator
     /** Restores a previously saved state. */
     void restoreSavedInstanceState(@Nullable String json) {
         FeedScrollState state = FeedScrollState.fromJson(json);
-        if (state == null) {
+        if (state == null
+                || state.position == RecyclerView.NO_POSITION
+                || (state.position == 0 && state.offset == 0)) {
             mPositionToRestore = RecyclerView.NO_POSITION;
+            mRestoreScrollState = null;
             mGetRestoringStateSupplier.set(RestoringState.NO_STATE_TO_RESTORE);
             return;
         }
-        if (mSectionHeaderModel != null) {
-            mRestoreTabId = state.tabId;
-            mSectionHeaderModel.set(SectionHeaderListProperties.CURRENT_TAB_INDEX_KEY, state.tabId);
-        }
         mPositionToRestore = state.position;
+        mGetRestoringStateSupplier.set(RestoringState.WAITING_TO_RESTORE);
         if (mCurrentStream == null) {
             mRestoreScrollState = state;
         } else {
@@ -576,110 +376,23 @@ public class FeedSurfaceMediator
         mSigninManager.getIdentityManager().addObserver(this);
 
         String headerText = getHeaderText(suggestionsVisible);
-        if (mSectionHeaderModel != null) {
-            addHeaderAndStream(headerText, mainStream);
-            setHeaderIndicatorState(suggestionsVisible);
-
-            mSectionHeaderModel.set(
-                    SectionHeaderListProperties.ON_TAB_SELECTED_CALLBACK_KEY,
-                    new FeedSurfaceHeaderSelectedCallback());
-
-            setUpWebFeedTab();
-
-            // Set the current tab index to what restoreSavedInstanceState had.
-            if (mTabToStreamMap.size() <= mRestoreTabId) mRestoreTabId = 0;
-            mSectionHeaderModel.set(
-                    SectionHeaderListProperties.CURRENT_TAB_INDEX_KEY, mRestoreTabId);
-
-            if (mSectionHeaderModel.get(SectionHeaderListProperties.IS_SECTION_ENABLED_KEY)) {
-                bindStream(
-                        mTabToStreamMap.get(
-                                mSectionHeaderModel.get(
-                                        SectionHeaderListProperties.CURRENT_TAB_INDEX_KEY)));
-            } else {
-                unbindStream();
-            }
-        } else {
-            mCoordinator.updateHeaderText(headerText);
-            mStreamHolder = mainStream;
-            bindStream(mStreamHolder);
-        }
+        mCoordinator.updateHeaderText(headerText);
+        mStreamHolder = mainStream;
+        bindStream(mStreamHolder);
 
         mSettingUpStreams = false;
 
-        mStreamScrollListener =
-                new RecyclerView.OnScrollListener() {
-                    private final RecyclerViewAnimationFinishDetector mAnimationFinishDetector =
-                            new RecyclerViewAnimationFinishDetector();
-
-                    @Override
-                    public void onScrollStateChanged(RecyclerView recyclerView, int newState) {
-                        for (ScrollListener listener : mScrollListeners) {
-                            listener.onScrollStateChanged(newState);
-                        }
-                    }
-
-                    @Override
-                    public void onScrolled(RecyclerView v, int dx, int dy) {
-                        final Runnable callback =
-                                () -> {
-                                    if (mSnapScrollHelper != null) {
-                                        mSnapScrollHelper.handleScroll();
-                                    }
-                                    for (ScrollListener listener : mScrollListeners) {
-                                        listener.onScrolled(dx, dy);
-                                    }
-                                    // Null if the stream has not been binded yet.
-                                    if (GestureNavigationUtils.shouldAnimateBackForwardTransitions()
-                                            && mCoordinator.getHybridListRenderer() != null
-                                            && mCoordinator
-                                                            .getHybridListRenderer()
-                                                            .getListLayoutHelper()
-                                                    != null
-                                            && mPositionToRestore != RecyclerView.NO_POSITION
-                                            && Objects.equals(
-                                                    mGetRestoringStateSupplier.get(),
-                                                    RestoringState.WAITING_TO_RESTORE)) {
-                                        final boolean restored =
-                                                mCoordinator
-                                                                .getHybridListRenderer()
-                                                                .getListLayoutHelper()
-                                                                .findFirstVisibleItemPosition()
-                                                        >= mPositionToRestore;
-                                        if (restored) {
-                                            mPositionToRestore = RecyclerView.NO_POSITION;
-                                            final var originalAnimator =
-                                                    mCoordinator
-                                                            .getRecyclerView()
-                                                            .getItemAnimator();
-                                            mCoordinator
-                                                    .getRecyclerView()
-                                                    .setItemAnimator(
-                                                            new ItemAnimatorWithoutAnimation());
-                                            final Runnable onComplete =
-                                                    () -> {
-                                                        mGetRestoringStateSupplier.set(
-                                                                RestoringState.RESTORED);
-                                                        mCoordinator
-                                                                .getRecyclerView()
-                                                                .setItemAnimator(originalAnimator);
-                                                        mAnimationFinishDetector
-                                                                .runWhenAnimationComplete(null);
-                                                    };
-                                            mAnimationFinishDetector.runWhenAnimationComplete(
-                                                    onComplete);
-                                        }
-                                    }
-                                };
-                        mCoordinator.getView().postOnAnimation(callback);
-                    }
-                };
+        mStreamScrollAnimationFinishDetector = new RecyclerViewAnimationFinishDetector();
         var view = mCoordinator.getRecyclerView();
-        view.addOnScrollListener(mStreamScrollListener);
 
         initStreamHeaderViews();
 
-        mMemoryPressureCallback = pressure -> view.getRecycledViewPool().clear();
+        mMemoryPressureCallback =
+                pressure -> {
+                    if (pressure != MemoryPressureLevel.NONE) {
+                        view.getRecycledViewPool().clear();
+                    }
+                };
         MemoryPressureListener.addCallback(mMemoryPressureCallback);
 
         mIsPropertiesInitializedForStream = true;
@@ -693,94 +406,6 @@ public class FeedSurfaceMediator
         mScrollListeners.removeObserver(listener);
     }
 
-    private void addHeaderAndStream(@Nullable String headerText, Stream stream) {
-        assumeNonNull(mSectionHeaderModel);
-        int tabId = mSectionHeaderModel.get(SectionHeaderListProperties.SECTION_HEADERS_KEY).size();
-        mTabToStreamMap.put(tabId, stream);
-
-        PropertyModel headerModel = SectionHeaderProperties.createSectionHeader(headerText);
-        ViewVisibility indicatorVisibility;
-        // Keeping the indicator in place for the "Following" header, so it allows a fixed width of
-        // the "Following" header.
-        if (stream.supportsOptions() || stream.getStreamKind() == StreamKind.FOLLOWING) {
-            indicatorVisibility = ViewVisibility.INVISIBLE;
-        } else {
-            indicatorVisibility = ViewVisibility.GONE;
-        }
-        headerModel.set(
-                SectionHeaderProperties.OPTIONS_INDICATOR_VISIBILITY_KEY, indicatorVisibility);
-        headerModel.set(SectionHeaderProperties.OPTIONS_INDICATOR_IS_OPEN_KEY, false);
-        mSectionHeaderModel.get(SectionHeaderListProperties.SECTION_HEADERS_KEY).add(headerModel);
-
-        // Update UNREAD_CONTENT_KEY and HEADER_ACCESSIBILITY_TEXT_KEY now, and any time
-        // hasUnreadContent() changes.
-        Callback<Boolean> callback =
-                hasUnreadContent -> {
-                    headerModel.set(SectionHeaderProperties.UNREAD_CONTENT_KEY, hasUnreadContent);
-                    mHasContentListener.hasContentChanged(stream.getStreamKind(), hasUnreadContent);
-                };
-        Boolean hasUnreadContent =
-                stream.hasUnreadContent().addSyncObserverAndPostIfNonNull(callback);
-        callback.onResult(hasUnreadContent);
-    }
-
-    private int getTabIdForSection(@StreamKind int streamKind) {
-        for (int tabId : mTabToStreamMap.keySet()) {
-            Stream stream = assumeNonNull(mTabToStreamMap.get(tabId));
-            if (stream.getStreamKind() == streamKind) {
-                return tabId;
-            }
-        }
-        return -1;
-    }
-
-    /** Adds WebFeed tab if we need it. */
-    private void setUpWebFeedTab() {
-        // Skip if the for-you tab hasn't been added yet.
-        if (getTabIdForSection(StreamKind.FOR_YOU) == -1) {
-            return;
-        }
-        int tabId = getTabIdForSection(StreamKind.FOLLOWING);
-        boolean hasWebFeedTab = tabId != -1;
-        boolean shouldHaveWebFeedTab = FeedFeatures.isWebFeedUIEnabled(mProfile);
-        if (hasWebFeedTab == shouldHaveWebFeedTab) return;
-        if (shouldHaveWebFeedTab) {
-            addHeaderAndStream(
-                    mContext.getString(R.string.ntp_following),
-                    mCoordinator.createFeedStream(StreamKind.FOLLOWING, new StreamsMediatorImpl()));
-            if (FeedFeatures.shouldUseNewIndicator(mProfile)) {
-                assumeNonNull(mSectionHeaderModel);
-                PropertyModel followingHeaderModel =
-                        mSectionHeaderModel
-                                .get(SectionHeaderListProperties.SECTION_HEADERS_KEY)
-                                .get(getTabIdForSection(StreamKind.FOLLOWING));
-                followingHeaderModel.set(
-                        SectionHeaderProperties.BADGE_TEXT_KEY,
-                        mContext.getString(R.string.ntp_new));
-
-                // Set up a content changed listener on the main feed to start animation
-                // after main feed loads more than 1 feed card.
-                Stream mainFeedStream = mTabToStreamMap.get(getTabIdForSection(StreamKind.FOR_YOU));
-                assumeNonNull(mainFeedStream);
-                mainFeedStream.addOnContentChangedListener(
-                        new ContentChangedListener() {
-                            @Override
-                            public void onContentChanged(
-                                    @Nullable List<FeedListContentManager.FeedContent>
-                                            feedContents) {
-                                if (feedContents != null
-                                        && feedContents.size() > mHeaderCount + 1) {
-                                    followingHeaderModel.set(
-                                            SectionHeaderProperties.ANIMATION_START_KEY, true);
-                                    FeedFeatures.updateNewIndicatorTimestamp(mProfile);
-                                    mainFeedStream.removeOnContentChangedListener(this);
-                                }
-                            }
-                        });
-            }
-        }
-    }
-
     /**
      * Binds a stream to the {@link FeedListContentManager}. Unbinds currently active stream if
      * different from new stream. Once bound, the stream can add/remove contents.
@@ -792,11 +417,7 @@ public class FeedSurfaceMediator
             unbindStream(/* shouldPlaceSpacer= */ true, /* switchingStream= */ true);
         }
         // Don't bind before the coordinator is active, or when the feed should not show.
-        if (!mCoordinator.isActive()
-                || (mSectionHeaderModel != null
-                        && !mSectionHeaderModel.get(
-                                SectionHeaderListProperties.IS_SECTION_ENABLED_KEY))
-                || !isSuggestionsVisible()) {
+        if (!mCoordinator.isActive() || !isSuggestionsVisible()) {
             return;
         }
         mCurrentStream = stream;
@@ -805,7 +426,11 @@ public class FeedSurfaceMediator
         assumeNonNull(mStreamContentChangedListener);
         mCurrentStream.addOnContentChangedListener(mStreamContentChangedListener);
 
-        mGetRestoringStateSupplier.set(RestoringState.WAITING_TO_RESTORE);
+        if (mRestoreScrollState != null || mPositionToRestore != RecyclerView.NO_POSITION) {
+            mGetRestoringStateSupplier.set(RestoringState.WAITING_TO_RESTORE);
+        } else {
+            mGetRestoringStateSupplier.set(RestoringState.NO_STATE_TO_RESTORE);
+        }
         FeedReliabilityLogger reliabilityLogger = mCoordinator.getReliabilityLogger();
         mCurrentStream.bind(
                 mCoordinator.getRecyclerView(),
@@ -864,7 +489,7 @@ public class FeedSurfaceMediator
      * @return The stream that represents the 1st tab.
      */
     boolean hasStreams() {
-        return mStreamHolder != null || !mTabToStreamMap.isEmpty();
+        return mStreamHolder != null;
     }
 
     long getLastFetchTimeMsForCurrentStream() {
@@ -879,20 +504,11 @@ public class FeedSurfaceMediator
     private void rebindStream() {
         // If a stream is already bound, then do nothing.
         if (mCurrentStream != null) return;
+
         // Find the stream that should be bound and bind it. If no stream matches, then we haven't
         // fully set up yet. This will be taken care of by setup.
-        Stream stream = null;
-        if (mSectionHeaderModel != null) {
-            stream =
-                    mTabToStreamMap.get(
-                            mSectionHeaderModel.get(
-                                    SectionHeaderListProperties.CURRENT_TAB_INDEX_KEY));
-
-        } else if (mStreamHolder != null) {
-            stream = mStreamHolder;
-        }
-        if (stream != null) {
-            bindStream(stream);
+        if (mStreamHolder != null) {
+            bindStream(mStreamHolder);
         }
     }
 
@@ -909,41 +525,15 @@ public class FeedSurfaceMediator
     }
 
     private void initStreamHeaderViews() {
-        boolean signInPromoVisible = shouldShowSigninPromo();
-        if (signInPromoVisible && mSigninPromo != null) {
-            mCoordinator.updateHeaderViews(mSigninPromo.getPromoView());
-        } else {
-            mCoordinator.updateHeaderViews(/* signinPromoView= */ null);
-        }
-    }
-
-    /**
-     * Determines whether a signin promo should be shown.
-     *
-     * @return Whether the SignPromo should be visible.
-     */
-    private boolean shouldShowSigninPromo() {
-        if (SigninFeatureMap.isEnabled(SigninFeatures.ENABLE_SEAMLESS_SIGNIN)) {
-            return false;
-        }
-        // TODO(crbug.com/352735671): Move SignInPromo.shouldCreatePromo inside FeedSigninPromo
-        //  after phase 2 follow-up launch.§
-        boolean shouldCreatePromo = SignInPromo.shouldCreatePromo();
-        if (!shouldCreatePromo) {
-            return false;
-        }
-        if (mSigninPromo == null) {
-            mSigninPromo = new FeedSigninPromo(isSuggestionsVisible());
-        }
-        return mSigninPromo.canShowPromo();
+        mCoordinator.updateHeaderViews();
     }
 
     /** Clear any dependencies related to the {@link Stream}. */
     @VisibleForTesting
     void destroyPropertiesForStream() {
-        if (mStreamScrollListener != null) {
-            mCoordinator.getRecyclerView().removeOnScrollListener(mStreamScrollListener);
-            mStreamScrollListener = null;
+        if (mStreamScrollAnimationFinishDetector != null) {
+            mStreamScrollAnimationFinishDetector.destroy();
+            mStreamScrollAnimationFinishDetector = null;
         }
 
         if (mMemoryPressureCallback != null) {
@@ -951,30 +541,13 @@ public class FeedSurfaceMediator
             mMemoryPressureCallback = null;
         }
 
-        if (mSigninPromo != null) {
-            mSigninPromo.destroy();
-            mSigninPromo = null;
+        if (mStreamHolder != null) {
+            assumeNonNull(mStreamContentChangedListener);
+            mStreamHolder.removeOnContentChangedListener(mStreamContentChangedListener);
+            mStreamHolder.destroy();
+            mStreamHolder = null;
         }
 
-        if (mSectionHeaderModel != null) {
-            if (!mTabToStreamMap.isEmpty()) {
-                mSectionHeaderModel.get(SectionHeaderListProperties.SECTION_HEADERS_KEY).clear();
-                assumeNonNull(mStreamContentChangedListener);
-                for (Stream s : mTabToStreamMap.values()) {
-                    s.removeOnContentChangedListener(mStreamContentChangedListener);
-                    s.destroy();
-                }
-                mTabToStreamMap.clear();
-            }
-        } else {
-            if (mStreamHolder != null) {
-                assumeNonNull(mStreamContentChangedListener);
-                mStreamHolder.removeOnContentChangedListener(mStreamContentChangedListener);
-                mStreamHolder.destroy();
-                mStreamHolder = null;
-            }
-        }
-        mStreamContentChangedListener = null;
         unbindStream();
 
         mPrefChangeRegistrar.removeObserver(Pref.ARTICLES_LIST_VISIBLE);
@@ -987,54 +560,6 @@ public class FeedSurfaceMediator
         }
     }
 
-    private void setHeaderIndicatorState(boolean suggestionsVisible) {
-        assert mSectionHeaderModel != null;
-        boolean isSignedIn = FeedServiceBridge.isSignedIn();
-        boolean isTabMode =
-                isSignedIn && FeedFeatures.isWebFeedUIEnabled(mProfile) && suggestionsVisible;
-        // If we're in tab mode now, make sure webfeed tab is set up.
-        if (isTabMode) {
-            setUpWebFeedTab();
-        }
-        mSectionHeaderModel.set(SectionHeaderListProperties.IS_TAB_MODE_KEY, isTabMode);
-
-        // If not in tab mode, make sure we are on the for-you feed.
-        if (!isTabMode) {
-            mSectionHeaderModel.set(
-                    SectionHeaderListProperties.CURRENT_TAB_INDEX_KEY,
-                    PRIMARY_FEED_HEADER_POSITION);
-        }
-
-        boolean isGoogleSearchEngine = mTemplateUrlService.isDefaultSearchEngineGoogle();
-        // When Google is not the default search engine, we need to show the Logo.
-        mSectionHeaderModel.set(
-                SectionHeaderListProperties.IS_LOGO_KEY,
-                !isGoogleSearchEngine && isSignedIn && suggestionsVisible);
-        ViewVisibility indicatorState;
-        if (!isTabMode) {
-            // Gone when the following/for you tab switcher header is not shown
-            indicatorState = ViewVisibility.GONE;
-        } else if (!isGoogleSearchEngine) {
-            // Visible when Google is not the search engine (show logo).
-            indicatorState = ViewVisibility.VISIBLE;
-        } else {
-            // Invisible when we have centered text (signed in and not shown). This
-            // counterbalances the gear icon so text is properly centered.
-            indicatorState = ViewVisibility.INVISIBLE;
-        }
-        mSectionHeaderModel.set(
-                SectionHeaderListProperties.INDICATOR_VIEW_VISIBILITY_KEY, indicatorState);
-
-        // Make sure to collapse option panel if not shown.
-        if (!suggestionsVisible) {
-            mOptionsCoordinator.ensureGone();
-        }
-
-        // Set enabled last because it makes the animation smoother.
-        mSectionHeaderModel.set(
-                SectionHeaderListProperties.IS_SECTION_ENABLED_KEY, suggestionsVisible);
-    }
-
     /**
      * Show or hide the feed. When the feed is hidden, the discover off message will be shown.
      *
@@ -1043,58 +568,20 @@ public class FeedSurfaceMediator
     void showOrHideFeed() {
         // It is possible that showOrHideFeed() is called when the surface which contains the
         // Feeds isn't visible or headers of streams haven't been added, returns here.
-        // See https://crbug.com/1485070 and https://crbug.com/1488210.
-        // TODO(crbug.com/40934702): Figure out the root cause of setting
-        // SectionHeaderListProperties.CURRENT_TAB_INDEX_KEY to -1 and fix it.
-        if (!mIsPropertiesInitializedForStream
-                || (mSectionHeaderModel != null
-                        && mSectionHeaderModel.get(
-                                        SectionHeaderListProperties.CURRENT_TAB_INDEX_KEY)
-                                < 0)) {
+        // See https://crbug.com/40072900 and https://crbug.com/40073830.
+        if (!mIsPropertiesInitializedForStream) {
             return;
         }
 
         boolean suggestionsVisible = isSuggestionsVisible();
 
-        if (mSigninPromo != null) {
-            mSigninPromo.setCanShowPersonalizedSuggestions(suggestionsVisible);
-        }
         if (suggestionsVisible) {
             assumeNonNull(mCoordinator.getSurfaceLifecycleManager()).show();
         }
         mStreamContentChanged = true;
 
         String headerText = getHeaderText(suggestionsVisible);
-        if (mSectionHeaderModel != null) {
-            mSectionHeaderModel
-                    .get(SectionHeaderListProperties.SECTION_HEADERS_KEY)
-                    .get(PRIMARY_FEED_HEADER_POSITION)
-                    .set(SectionHeaderProperties.HEADER_TEXT_KEY, headerText);
-
-            setHeaderIndicatorState(suggestionsVisible);
-
-            PropertyModel currentStreamHeaderModel =
-                    mSectionHeaderModel
-                            .get(SectionHeaderListProperties.SECTION_HEADERS_KEY)
-                            .get(
-                                    mSectionHeaderModel.get(
-                                            SectionHeaderListProperties.CURRENT_TAB_INDEX_KEY));
-            Stream currentStream =
-                    mTabToStreamMap.get(
-                            mSectionHeaderModel.get(
-                                    SectionHeaderListProperties.CURRENT_TAB_INDEX_KEY));
-            if (currentStream != null && currentStream.supportsOptions()) {
-                currentStreamHeaderModel.set(
-                        SectionHeaderProperties.OPTIONS_INDICATOR_VISIBILITY_KEY,
-                        suggestionsVisible ? ViewVisibility.VISIBLE : ViewVisibility.INVISIBLE);
-                if (!suggestionsVisible) {
-                    currentStreamHeaderModel.set(
-                            SectionHeaderProperties.OPTIONS_INDICATOR_IS_OPEN_KEY, false);
-                }
-            }
-        } else {
-            mCoordinator.updateHeaderText(headerText);
-        }
+        mCoordinator.updateHeaderText(headerText);
 
         // If feed turned on, we bind the last stream that was visible. Else unbind it.
         if (suggestionsVisible) {
@@ -1104,57 +591,17 @@ public class FeedSurfaceMediator
         }
     }
 
-    /**
-     * Callback on section header toggled. This will update the visibility of the Feed and the
-     * expand icon on the section header view.
-     */
-    private void onSectionHeaderToggled() {
-        assert mSectionHeaderModel != null;
-        boolean isExpanded =
-                !mSectionHeaderModel.get(SectionHeaderListProperties.IS_SECTION_ENABLED_KEY);
-
-        // Record in prefs and UMA.
-        // Model and stream visibility set in {@link #showOrHideFeed}
-        // which is called by the prefService observer.
-        getPrefService().setBoolean(Pref.ARTICLES_LIST_VISIBLE, isExpanded);
-
-        int streamType =
-                assumeNonNull(
-                                mTabToStreamMap.get(
-                                        mSectionHeaderModel.get(
-                                                SectionHeaderListProperties.CURRENT_TAB_INDEX_KEY)))
-                        .getStreamKind();
-        FeedServiceBridge.reportOtherUserAction(
-                streamType,
-                isExpanded
-                        ? FeedUserActionType.TAPPED_TURN_ON
-                        : FeedUserActionType.TAPPED_TURN_OFF);
-    }
-
     /** Returns the feed header text. */
     private @Nullable String getHeaderText(boolean isExpanded) {
-        if (isExpanded && ChromeFeatureList.isEnabled(ChromeFeatureList.FEED_HEADER_REMOVAL)) {
-            String treatment =
-                    ChromeFeatureList.getFieldTrialParamByFeature(
-                            ChromeFeatureList.FEED_HEADER_REMOVAL, "treatment");
+        if (isExpanded) {
             // Returns null to indicate that no feed header is shown.
-            if (!treatment.equals("label")) return null;
+            return null;
         }
-
         Resources res = mContext.getResources();
-        if (mSectionHeaderModel != null
-                && WebFeedBridge.isWebFeedEnabled()
-                && FeedServiceBridge.isSignedIn()
-                && isExpanded) {
-            return res.getString(R.string.ntp_discover_on);
-        } else if (mTemplateUrlService.isDefaultSearchEngineGoogle()) {
-            return isExpanded
-                    ? res.getString(R.string.ntp_discover_on)
-                    : res.getString(R.string.ntp_discover_off);
+        if (mTemplateUrlService.isDefaultSearchEngineGoogle()) {
+            return res.getString(R.string.ntp_discover_off);
         }
-        return isExpanded
-                ? res.getString(R.string.ntp_discover_on_branded)
-                : res.getString(R.string.ntp_discover_off_branded);
+        return res.getString(R.string.ntp_discover_off_branded);
     }
 
     /** Whether a new thumbnail should be captured. */
@@ -1181,10 +628,8 @@ public class FeedSurfaceMediator
         return mTouchEnabled;
     }
 
-    // TODO(carlosk): replace with FeedFeatures.getPrefService().
     private PrefService getPrefService() {
-        if (sPrefServiceForTest != null) return sPrefServiceForTest;
-        return UserPrefs.get(mProfile);
+        return FeedFeatures.getPrefService(mProfile);
     }
 
     // TouchEnabledDelegate interface.
@@ -1197,7 +642,12 @@ public class FeedSurfaceMediator
     @Override
     public boolean isScrollViewInitialized() {
         RecyclerView recyclerView = mCoordinator.getRecyclerView();
-        return recyclerView != null && (!mFeedEnabled || recyclerView.getHeight() > 0);
+        if (!mFeedEnabled) return true;
+        if (recyclerView.getHeight() <= 0) return false;
+        // The Litho/xsurface renderer binds item layouts asynchronously. A RecyclerView with
+        // height but no laid-out children must not be considered initialized (otherwise it is
+        // treated as 'scrolled past the header' incorrectly).
+        return recyclerView.getChildCount() > 0;
     }
 
     @Override
@@ -1277,62 +727,10 @@ public class FeedSurfaceMediator
 
     @Override
     public void onTemplateURLServiceChanged() {
-        if (mIsNewTabSearchEngineUrlAndroidEnabled) {
-            getPrefService()
-                    .setBoolean(
-                            Pref.ENABLE_SNIPPETS_BY_DSE,
-                            mTemplateUrlService.isDefaultSearchEngineGoogle());
-            return;
-        }
-        showOrHideFeed();
-    }
-
-    // TODO(crbug.com/376238770): Remove the feed menu related code
-    @Override
-    public void onItemSelected(PropertyModel item, View view) {
-        assert mSectionHeaderModel != null;
-        int itemId = item.get(ListMenuItemProperties.MENU_ITEM_ID);
-        int feedType =
-                assumeNonNull(
-                                mTabToStreamMap.get(
-                                        mSectionHeaderModel.get(
-                                                SectionHeaderListProperties.CURRENT_TAB_INDEX_KEY)))
-                        .getStreamKind();
-        if (itemId == R.id.ntp_feed_header_menu_item_manage) {
-            Intent intent = new Intent(mContext, FeedManagementActivity.class);
-            intent.putExtra(FeedManagementActivity.INITIATING_STREAM_TYPE_EXTRA, feedType);
-            FeedServiceBridge.reportOtherUserAction(feedType, FeedUserActionType.TAPPED_MANAGE);
-            mContext.startActivity(intent);
-        } else if (itemId == R.id.ntp_feed_header_menu_item_activity) {
-            mActionDelegate.openUrl(
-                    WindowOpenDisposition.CURRENT_TAB,
-                    new LoadUrlParams("https://myactivity.google.com/myactivity?product=50"));
-            FeedServiceBridge.reportOtherUserAction(
-                    feedType, FeedUserActionType.TAPPED_MANAGE_ACTIVITY);
-        } else if (itemId == R.id.ntp_feed_header_menu_item_interest) {
-            mActionDelegate.openUrl(
-                    WindowOpenDisposition.CURRENT_TAB,
-                    new LoadUrlParams("https://www.google.com/preferences/interests"));
-            FeedServiceBridge.reportOtherUserAction(
-                    feedType, FeedUserActionType.TAPPED_MANAGE_INTERESTS);
-        } else if (itemId == R.id.ntp_feed_header_menu_item_reactions) {
-            mActionDelegate.openUrl(
-                    WindowOpenDisposition.CURRENT_TAB,
-                    new LoadUrlParams("https://www.google.com/search/contributions/reactions"));
-            FeedServiceBridge.reportOtherUserAction(
-                    feedType, FeedUserActionType.TAPPED_MANAGE_REACTIONS);
-        } else if (itemId == R.id.ntp_feed_header_menu_item_learn) {
-            mActionDelegate.openHelpPage();
-            FeedServiceBridge.reportOtherUserAction(feedType, FeedUserActionType.TAPPED_LEARN_MORE);
-        } else if (itemId == R.id.ntp_feed_header_menu_item_toggle_switch) {
-            onSectionHeaderToggled();
-        } else {
-            assert false
-                    : String.format(
-                            Locale.ENGLISH,
-                            "Cannot handle action for item in the menu with id %d",
-                            itemId);
-        }
+        getPrefService()
+                .setBoolean(
+                        Pref.ENABLE_SNIPPETS_BY_DSE,
+                        mTemplateUrlService.isDefaultSearchEngineGoogle());
     }
 
     // IdentityManager.Observer interface.
@@ -1402,6 +800,12 @@ public class FeedSurfaceMediator
             }
         }
 
+        void destroy() {
+            if (mFinishedCallback != null) {
+                mFinishedCallback = null;
+            }
+        }
+
         @Override
         public void onAnimationsFinished() {
             // There might still be more items that will be animated after this one.
@@ -1460,25 +864,6 @@ public class FeedSurfaceMediator
         }
     }
 
-    private @StreamType int getStreamType(Stream stream) {
-        switch (stream.getStreamKind()) {
-            case StreamKind.FOR_YOU:
-                return StreamType.FOR_YOU;
-            case StreamKind.FOLLOWING:
-                return StreamType.WEB_FEED;
-            default:
-                return StreamType.UNSPECIFIED;
-        }
-    }
-
-    private void logSwitchedFeeds(Stream switchedToStream) {
-        // Log the end of an ongoing launch and the beginning of a new one.
-        FeedReliabilityLogger reliabilityLogger = mCoordinator.getReliabilityLogger();
-        if (reliabilityLogger != null) {
-            reliabilityLogger.onSwitchStream(getStreamType(switchedToStream));
-        }
-    }
-
     public boolean isSuggestionsVisible() {
         return getPrefService().getBoolean(Pref.ARTICLES_LIST_VISIBLE);
     }
@@ -1487,33 +872,85 @@ public class FeedSurfaceMediator
         return mFeedEnabled;
     }
 
-    OnSectionHeaderSelectedListener getOrCreateSectionHeaderListenerForTesting() {
-        OnSectionHeaderSelectedListener listener =
-                assumeNonNull(mSectionHeaderModel)
-                        .get(SectionHeaderListProperties.ON_TAB_SELECTED_CALLBACK_KEY);
-        if (listener == null) {
-            listener = new FeedSurfaceHeaderSelectedCallback();
-        }
-        return listener;
-    }
-
-    void setStreamForTesting(int key, Stream stream) {
-        mTabToStreamMap.put(key, stream);
-    }
-
-    int getTabToStreamSizeForTesting() {
-        return mTabToStreamMap.size();
-    }
-
-    private void onDisplayStyleChanged(UiConfig.DisplayStyle newDisplayStyle) {
-        if (mSectionHeaderModel != null) {
-            mSectionHeaderModel.set(
-                    SectionHeaderListProperties.IS_NARROW_WINDOW_ON_TABLET_KEY,
-                    newDisplayStyle.horizontal < HorizontalDisplayStyle.WIDE);
-        }
-    }
-
     public @ClosedReason int getClosedReason() {
         return mClosedReason;
+    }
+
+    private OnScrollListener createScrollListener() {
+        return new OnScrollListener() {
+            @Override
+            public void onScrollStateChanged(RecyclerView recyclerView, int newState) {
+                if (!mFeedEnabled) return;
+
+                for (ScrollListener listener : mScrollListeners) {
+                    listener.onScrollStateChanged(newState);
+                }
+            }
+
+            @Override
+            public void onScrolled(RecyclerView v, int dx, int dy) {
+                final Runnable callback =
+                        () -> {
+                            if (mSnapScrollHelper != null) {
+                                mSnapScrollHelper.handleScroll();
+                            }
+                            if (!mFeedEnabled) return;
+
+                            for (ScrollListener listener : mScrollListeners) {
+                                listener.onScrolled(dx, dy);
+                            }
+                            // Null if the stream has not been binded yet.
+                            if (BackForwardTransitionAnimationManager
+                                            .shouldAnimateBackForwardTransitions()
+                                    && mCoordinator.getHybridListRenderer() != null
+                                    && mCoordinator.getHybridListRenderer().getListLayoutHelper()
+                                            != null
+                                    && mPositionToRestore != RecyclerView.NO_POSITION
+                                    && Objects.equals(
+                                            mGetRestoringStateSupplier.get(),
+                                            RestoringState.WAITING_TO_RESTORE)) {
+                                final boolean restored =
+                                        mCoordinator
+                                                        .getHybridListRenderer()
+                                                        .getListLayoutHelper()
+                                                        .findFirstVisibleItemPosition()
+                                                >= mPositionToRestore;
+                                if (restored) {
+                                    mPositionToRestore = RecyclerView.NO_POSITION;
+                                    final var originalAnimator =
+                                            mCoordinator.getRecyclerView().getItemAnimator();
+                                    // Skip item animations until the restore completes. With a
+                                    // null ItemAnimator, RecyclerView skips its animation steps,
+                                    // so removed items can't be left behind as stale views, as
+                                    // happens with ItemAnimatorWithoutAnimation, which never
+                                    // reports its items as finished. See b/517926260.
+                                    if (ChromeFeatureList.isEnabled(
+                                            ChromeFeatureList
+                                                    .FEED_NULL_ITEM_ANIMATOR_ON_SCROLL_RESTORE)) {
+                                        mCoordinator.getRecyclerView().setItemAnimator(null);
+                                    } else {
+                                        mCoordinator
+                                                .getRecyclerView()
+                                                .setItemAnimator(
+                                                        new ItemAnimatorWithoutAnimation());
+                                    }
+                                    final Runnable onComplete =
+                                            () -> {
+                                                mGetRestoringStateSupplier.set(
+                                                        RestoringState.RESTORED);
+                                                mCoordinator
+                                                        .getRecyclerView()
+                                                        .setItemAnimator(originalAnimator);
+                                                assumeNonNull(mStreamScrollAnimationFinishDetector)
+                                                        .runWhenAnimationComplete(null);
+                                            };
+                                    assumeNonNull(mStreamScrollAnimationFinishDetector)
+                                            .runWhenAnimationComplete(onComplete);
+                                }
+                            }
+                        };
+                mCoordinator.getView().postOnAnimation(callback);
+            }
+        };
     }
 }

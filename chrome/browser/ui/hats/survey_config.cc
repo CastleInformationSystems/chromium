@@ -2,7 +2,7 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#include "survey_config.h"
+#include "chrome/browser/ui/hats/survey_config.h"
 
 #include <optional>
 #include <vector>
@@ -18,22 +18,25 @@
 #include "components/lens/lens_features.h"
 #include "components/omnibox/common/omnibox_feature_configs.h"
 #include "components/page_info/core/features.h"
+#include "components/password_manager/core/browser/features/password_features.h"
 #include "components/permissions/features.h"
 #include "components/permissions/permission_hats_trigger_helper.h"
-#include "components/plus_addresses/core/browser/plus_address_hats_utils.h"
-#include "components/plus_addresses/core/common/features.h"
 #include "components/privacy_sandbox/privacy_sandbox_features.h"
+#include "components/safe_browsing/core/common/features.h"
+#include "components/safe_browsing/core/common/safebrowsing_constants.h"
 #include "components/signin/public/base/signin_switches.h"
 #include "components/variations/service/google_groups_manager.h"
+#include "extensions/common/extension_features.h"
+#include "media/base/media_switches.h"
+#include "ui/accessibility/accessibility_features.h"
 
 #if !BUILDFLAG(IS_ANDROID)
+#include "chrome/browser/contextual_cueing/features.h"  // nogncheck
 #include "chrome/browser/download/download_warning_desktop_hats_utils.h"
-#include "components/password_manager/core/browser/features/password_features.h"  // nogncheck
-#include "components/password_manager/core/browser/features/password_manager_features_util.h"  // nogncheck
+#include "chrome/browser/metrics/critical_user_journeys/critical_user_journey.h"
+#include "chrome/browser/metrics/critical_user_journeys/features.h"
 #include "components/performance_manager/public/features.h"  // nogncheck
 #include "components/permissions/constants.h"                // nogncheck
-#include "components/safe_browsing/core/common/features.h"   // nogncheck
-#include "components/safe_browsing/core/common/safebrowsing_constants.h"  // nogncheck
 #else
 #include "chrome/browser/flags/android/chrome_feature_list.h"
 #endif  // #if !BUILDFLAG(IS_ANDROID)
@@ -46,181 +49,9 @@
 #include "pdf/pdf_features.h"  // nogncheck
 #endif                         // BUILDFLAG(ENABLE_PDF_SAVE_TO_DRIVE)
 
-#if !BUILDFLAG(IS_ANDROID)
-constexpr char kHatsSurveyTriggerAutofillAddress[] = "autofill-address";
-constexpr char kHatsSurveyTriggerAutofillAddressUserPerception[] =
-    "autofill-address-users-perception";
-constexpr char kHatsSurveyTriggerAutofillAiFilling[] =
-    "autofill-ai-walletable-entity-filled";
-constexpr char kHatsSurveyTriggerAutofillAiSavePrompt[] =
-    "autofill-ai-walletable-entity-save-prompt";
-constexpr char kHatsSurveyTriggerAutofillAddressUserDeclinedSuggestion[] =
-    "autofill-address-users-perception";
-constexpr char kHatsSurveyTriggerAutofillAddressUserDeclinedSave[] =
-    "autofill-address-user-declined-save";
-constexpr char kHatsSurveyTriggerAutofillCreditCardUserPerception[] =
-    "autofill-credit-card-users-perception";
-constexpr char kHatsSurveyTriggerAutofillPasswordUserPerception[] =
-    "autofill-password-users-perception";
-constexpr char kHatsSurveyTriggerManageYourSavedInfoPerception[] =
-    "autofill-manage-your-saved-info-perception";
-constexpr char kHatsSurveyTriggerManagePasswordsPerception[] =
-    "autofill-manage-passwords-perception";
-constexpr char kHatsSurveyTriggerManagePaymentsPerception[] =
-    "autofill-manage-payments-perception";
-constexpr char kHatsSurveyTriggerManageContactInfoPerception[] =
-    "autofill-manage-contact-info-perception";
-constexpr char kHatsSurveyTriggerManageIdentityDocsPerception[] =
-    "autofill-manage-identity-docs-perception";
-constexpr char kHatsSurveyTriggerManageTravelPerception[] =
-    "autofill-manage-travel-perception";
-constexpr char kHatsSurveyTriggerAutofillCard[] = "autofill-card";
-constexpr char kHatsSurveyTriggerAutofillPassword[] = "autofill-password";
-constexpr char kHatsSurveyTriggerDownloadWarningBubbleBypass[] =
-    "download-warning-bubble-bypass";
-constexpr char kHatsSurveyTriggerDownloadWarningBubbleHeed[] =
-    "download-warning-bubble-heed";
-constexpr char kHatsSurveyTriggerDownloadWarningBubbleIgnore[] =
-    "download-warning-bubble-ignore";
-constexpr char kHatsSurveyTriggerDownloadWarningPageBypass[] =
-    "download-warning-page-bypass";
-constexpr char kHatsSurveyTriggerDownloadWarningPageHeed[] =
-    "download-warning-page-heed";
-constexpr char kHatsSurveyTriggerDownloadWarningPageIgnore[] =
-    "download-warning-page-ignore";
-constexpr char kHatsSurveyTriggerHistoryEmbeddings[] = "history-embeddings";
-constexpr char kHatsSurveyTriggerHistoryPageExperiment[] =
-    "history-page-experiment";
-constexpr char kHatsSurveyTriggerHistoryPageControl[] = "history-page-control";
-constexpr char kHatsSurveyTriggerIdentityAddressBubbleSignin[] =
-    "identity-address-bubble-signin";
-constexpr char kHatsSurveyTriggerIdentityDiceWebSigninAccepted[] =
-    "identity-dice-web-signin-accepted";
-constexpr char kHatsSurveyTriggerIdentityDiceWebSigninDeclined[] =
-    "identity-dice-web-signin-declined";
-constexpr char kHatsSurveyTriggerIdentityFirstRunSignin[] =
-    "identity-first-run-signin";
-constexpr char kHatsSurveyTriggerIdentityFirstRunCompleted[] =
-    "identity-first-run-completed";
-constexpr char kHatsSurveyTriggerIdentityPasswordBubbleSignin[] =
-    "identity-password-bubble-signin";
-constexpr char kHatsSurveyTriggerIdentityProfileMenuDismissed[] =
-    "identity-profile-menu-dismissed";
-constexpr char kHatsSurveyTriggerIdentityProfileMenuSignin[] =
-    "identity-profile-menu-signin";
-constexpr char kHatsSurveyTriggerIdentityProfilePickerAddProfileSignin[] =
-    "identity-profile-picker-add-profile-signin";
-constexpr char kHatsSurveyTriggerIdentitySigninInterceptProfileSeparation[] =
-    "identity-signin-intercept-profile-separation";
-constexpr char kHatsSurveyTriggerIdentitySigninPromoBubbleDismissed[] =
-    "identity-signin-promo-bubble-dismissed";
-constexpr char kHatsSurveyTriggerIdentitySwitchProfileFromProfileMenu[] =
-    "identity-switch-profile-profile-menu";
-constexpr char kHatsSurveyTriggerIdentitySwitchProfileFromProfilePicker[] =
-    "identity-switch-profile-profile-picker";
-constexpr char kHatsSurveyTriggerLensOverlayResults[] = "lens-overlay-results";
-constexpr char kHatsSurveyTriggerNtpModules[] = "ntp-modules";
-constexpr char kHatsSurveyTriggerNextPanel[] = "next-panel";
-constexpr char kHatsSurveyTriggerNtpPhotosModuleOptOut[] =
-    "ntp-photos-module-opt-out";
-constexpr char kHatsSurveyTriggerPerformanceControlsPPM[] = "performance-ppm";
-// The permission prompt trigger permits configuring multiple triggers
-// simultaneously. Each trigger increments a counter at the end -->
-// "permission-prompt0", "permission-prompt1", ...
-constexpr char kHatsSurveyTriggerPrivacyGuide[] = "privacy-guide";
-constexpr char kHatsSurveyTriggerRedWarning[] = "red-warning";
-constexpr char kHatsSurveyTriggerSettings[] = "settings";
-constexpr char kHatsSurveyTriggerSEHijacking[] = "search-engine-hijacking";
-constexpr char kHatsSurveyTriggerSettingsPrivacy[] = "settings-privacy";
-constexpr char kHatsSurveyTriggerSettingsSecurity[] = "settings-security-v2";
-constexpr char kHatsSurveyTriggerTrustSafetyPrivacySettings[] =
-    "ts-privacy-settings";
-constexpr char kHatsSurveyTriggerTrustSafetyTrustedSurface[] =
-    "ts-trusted-surface";
-constexpr char kHatsSurveyTriggerTrustSafetyTransactions[] = "ts-transactions";
-constexpr char kHatsSurveyTriggerWhatsNew[] = "whats-new";
-constexpr char kHatsSurveyTriggerTrustSafetyV2BrowsingData[] =
-    "ts-v2-browsing-data";
-constexpr char kHatsSurveyTriggerTrustSafetyV2ControlGroup[] =
-    "ts-v2-control-group";
-constexpr char kHatsSurveyTriggerTrustSafetyV2DownloadWarningUI[] =
-    "ts-v2-download-warning-ui";
-constexpr char kHatsSurveyTriggerTrustSafetyV2PasswordCheck[] =
-    "ts-v2-password-check";
-constexpr char kHatsSurveyTriggerTrustSafetyV2PasswordProtectionUI[] =
-    "ts-v2-password-protection-ui";
-constexpr char kHatsSurveyTriggerTrustSafetyV2SafetyCheck[] =
-    "ts-v2-safety-check";
-constexpr char kHatsSurveyTriggerTrustSafetyV2SafetyHubNotification[] =
-    "ts-v2-safety-hub-notification";
-constexpr char kHatsSurveyTriggerTrustSafetyV2SafetyHubInteraction[] =
-    "ts-v2-safety-hub-interaction";
-constexpr char kHatsSurveyTriggerTrustSafetyV2TrustedSurface[] =
-    "ts-v2-trusted-surface";
-constexpr char kHatsSurveyTriggerTrustSafetyV2PrivacyGuide[] =
-    "ts-v2-privacy-guide";
-constexpr char kHatsSurveyTriggerTrustSafetyV2SafeBrowsingInterstitial[] =
-    "ts-v2-safe-browsing-interstitial";
-constexpr char kHatsSurveyTriggerWallpaperSearch[] = "wallpaper-search";
-
-#else   // BUILDFLAG(IS_ANDROID)
-constexpr char kHatsSurveyTriggerAndroidStartupSurvey[] = "startup_survey";
-constexpr char kHatsSurveyTriggerSigninFirstRun[] = "signin-first-run";
-constexpr char kHatsSurveyTriggerSigninWeb[] = "signin-web";
-constexpr char kHatsSurveyTriggerSigninNtpSigninButton[] =
-    "signin-ntp-signin-button";
-constexpr char kHatsSurveyTriggerSigninNtpAccountAvatarTap[] =
-    "signin-ntp-account-avatar-tap";
-constexpr char kHatsSurveyTriggerSigninNtpPromo[] = "signin-ntp-promo";
-constexpr char kHatsSurveyTriggerSigninBookmarkPromo[] =
-    "signin-bookmark-promo";
-#endif  // #if !BUILDFLAG(IS_ANDROID)
-
-#if BUILDFLAG(ENABLE_COMPOSE)
-constexpr char kHatsSurveyTriggerComposeAcceptance[] = "compose-acceptance";
-constexpr char kHatsSurveyTriggerComposeClose[] = "compose-close";
-constexpr char kHatsSurveyTriggerComposeNudgeClose[] = "compose-nudge-close";
-#endif  // BUILDFLAG(ENABLE_COMPOSE)
-
-constexpr char kHatsHistogramPrefix[] = "Feedback.HappinessTrackingSurvey.";
-
-constexpr char kHatsSurveyTriggerTesting[] = "testing";
-constexpr char kHatsNextSurveyTriggerIDTesting[] =
-    "HLpeYy5Av0ugnJ3q1cK0XzzA8UHv";
-
-constexpr char kHatsSurveyTriggerPermissionsPrompt[] = "permissions-prompt";
-constexpr char kHatsSurveyTriggerPlusAddressAcceptedFirstTimeCreate[] =
-    "plus-address-accepted-first-time-create";
-constexpr char kHatsSurveyTriggerPlusAddressCreatedMultiplePlusAddresses[] =
-    "plus-address-created-multiple-plus_addresses";
-constexpr char
-    kHatsSurveyTriggerPlusAddressCreatedPlusAddressViaManualFallback[] =
-        "plus-address-created-plus-address-via-manual-fallback";
-constexpr char kHatsSurveyTriggerPlusAddressDeclinedFirstTimeCreate[] =
-    "plus-address-declined-first-time-create";
-constexpr char
-    kHatsSurveyTriggerPlusAddressDidChooseEmailOverPlusAddressSurvey[] =
-        "plus-address-did-choose-email-over-plus-address";
-constexpr char
-    kHatsSurveyTriggerPlusAddressDidChoosePlusAddressOverEmailSurvey[] =
-        "plus-address-did-choose-plus-address-over-email";
-constexpr char
-    kHatsSurveyTriggerPlusAddressFilledPlusAddressViaManualFallback[] =
-        "plus-address-filled-plus-address-via-manual-fallback";
-constexpr char kHatsSurveyTriggerOnFocusZpsSuggestionsHappiness[] =
-    "omnibox-on-focus-happiness";
-constexpr char kHatsSurveyTriggerOnFocusZpsSuggestionsUtility[] =
-    "omnibox-on-focus-utility";
-
-#if BUILDFLAG(ENABLE_PDF_SAVE_TO_DRIVE)
-constexpr char kHatsSurveyConsumerTriggerPdfSaveToDrive[] =
-    "save-to-drive-consumer";
-constexpr char kHatsSurveyEnterpriseTriggerPdfSaveToDrive[] =
-    "save-to-drive-enterprise";
-#endif  // BUILDFLAG(ENABLE_PDF_SAVE_TO_DRIVE)
-
 namespace {
 
+constexpr char kHatsHistogramPrefix[] = "Feedback.HappinessTrackingSurvey.";
 constexpr char kHatsSurveyProbability[] = "probability";
 constexpr char kHatsSurveyEnSiteID[] = "en_site_id";
 constexpr char kHatsSurveyHistogramName[] = "hats_histogram_name";
@@ -299,15 +130,10 @@ std::vector<hats::SurveyConfig> GetAllSurveyConfigs() {
       /*presupplied_trigger_id=*/
       features::kHappinessTrackingSurveysForSecurityPageTriggerId.Get(),
       std::vector<std::string>{},
-      std::vector<std::string>{
-          "Security page user actions",
-          "Safe browsing setting when security page opened",
-          "Security settings bundle setting when security "
-          "page opened",
-          "Safe browsing setting when security page closed",
-          "Security settings bundle setting when security "
-          "page closed",
-          "Client channel", "Time on page (bucketed seconds)"});
+      std::vector<std::string>{"Security Page User Action",
+                               "Safe Browsing Setting Before Trigger",
+                               "Safe Browsing Setting After Trigger",
+                               "Client Channel", "Time On Page"});
   survey_configs.emplace_back(
       &features::kHappinessTrackingSurveysForDesktopPrivacyGuide,
       kHatsSurveyTriggerPrivacyGuide);
@@ -322,7 +148,16 @@ std::vector<hats::SurveyConfig> GetAllSurveyConfigs() {
 
   survey_configs.emplace_back(
       &features::kHappinessTrackingSurveysForDesktopSEHijacking,
-      kHatsSurveyTriggerSEHijacking, "e4BYNZZ5u0ugnJ3q1cK0Q9A3oP6L");
+      kHatsSurveyTriggerSEHijacking,
+      base::FeatureList::IsEnabled(
+          extensions_features::kSearchEngineExplicitChoiceDialog)
+          ? "e4BYNZZ5u0ugnJ3q1cK0Q9A3oP6L"
+          : "9yoU8xqnq0ugnJ3q1cK0WjmeXHFn",
+      /*product_specific_bits_data_fields=*/std::vector<std::string>{},
+      /*product_specific_string_data_fields=*/
+      std::vector<std::string>{"Channel", "User choice",
+                               "Duration dialog was visible",
+                               "New extension name", "New extension ID"});
 
   // NTP modules survey.
   survey_configs.emplace_back(
@@ -336,17 +171,10 @@ std::vector<hats::SurveyConfig> GetAllSurveyConfigs() {
       /*presupplied_trigger_id=*/"XWXw3UM1k0ugnJ3q1cK0PKSCtgF3",
       /*product_specific_bits_data_fields=*/std::vector<std::string>{},
       /*product_specific_string_data_fields=*/
-      std::vector<std::string>{"Experiment ID"});
-
-  // History embeddings survey.
-  survey_configs.emplace_back(
-      &features::kHappinessTrackingSurveysForHistoryEmbeddings,
-      kHatsSurveyTriggerHistoryEmbeddings,
-      /*presupplied_trigger_id=*/std::nullopt,
-      std::vector<std::string>{"non empty results",
-                               "best matches result clicked", "result clicked",
-                               "answer shown", "answer citation clicked"},
-      std::vector<std::string>{"query word count"});
+      std::vector<std::string>{"Experiment ID",
+                               "ContextualTasksExpandButtonOptions",
+                               "ContextualTasksEnableLensInContextualTasks",
+                               "ContextualTasksTabAutoSuggestionChipEnabled"});
 
   // NTP Photos module opt-out survey.
   survey_configs.emplace_back(
@@ -453,27 +281,6 @@ std::vector<hats::SurveyConfig> GetAllSurveyConfigs() {
 
   // Autofill surveys.
   survey_configs.emplace_back(
-      &::autofill::features::kAutofillAddressUserPerceptionSurvey,
-      kHatsSurveyTriggerAutofillAddressUserPerception,
-      /*presupplied_trigger_id=*/std::nullopt, std::vector<std::string>{},
-      std::vector<std::string>{
-          "Accepted fields", "Corrected to same type",
-          "Corrected to a different type", "Corrected to an unknown type",
-          "Corrected to empty", "Manually filled to same type",
-          "Manually filled to a different type",
-          "Manually filled to an unknown type", "Total corrected",
-          "Total filled", "Total unfilled", "Total manually filled",
-          "Total number of fields"});
-
-  survey_configs.emplace_back(
-      &::autofill::features::kAutofillAiFillingSurvey,
-      kHatsSurveyTriggerAutofillAiFilling,
-      /*presupplied_trigger_id=*/std::nullopt,
-      std::vector<std::string>{"User accepted suggestion"},
-      std::vector<std::string>{"Entity type", "Triggering field types",
-                               "Saved entities"});
-
-  survey_configs.emplace_back(
       &::autofill::features::kAutofillAiSavePromptSurvey,
       kHatsSurveyTriggerAutofillAiSavePrompt,
       /*presupplied_trigger_id=*/std::nullopt, std::vector<std::string>{},
@@ -488,23 +295,6 @@ std::vector<hats::SurveyConfig> GetAllSurveyConfigs() {
       &::autofill::features::kAutofillAddressUserDeclinedSaveSurvey,
       kHatsSurveyTriggerAutofillAddressUserDeclinedSave);
 
-  survey_configs.emplace_back(
-      &::autofill::features::kAutofillCreditCardUserPerceptionSurvey,
-      kHatsSurveyTriggerAutofillCreditCardUserPerception,
-      /*presupplied_trigger_id=*/std::nullopt, std::vector<std::string>{},
-      std::vector<std::string>{
-          "Accepted fields", "Corrected to same type",
-          "Corrected to a different type", "Corrected to an unknown type",
-          "Corrected to empty", "Manually filled to same type",
-          "Manually filled to a different type",
-          "Manually filled to an unknown type", "Total corrected",
-          "Total filled", "Total unfilled", "Total manually filled",
-          "Total number of fields"});
-  survey_configs.emplace_back(
-      &password_manager::features::kAutofillPasswordUserPerceptionSurvey,
-      kHatsSurveyTriggerAutofillPasswordUserPerception,
-      /*presupplied_trigger_id=*/std::nullopt, std::vector<std::string>{},
-      std::vector<std::string>{"Filling assistance"});
   survey_configs.emplace_back(&features::kAutofillAddressSurvey,
                               kHatsSurveyTriggerAutofillAddress);
   survey_configs.emplace_back(&features::kAutofillCardSurvey,
@@ -539,12 +329,65 @@ std::vector<hats::SurveyConfig> GetAllSurveyConfigs() {
       kHatsSurveyTriggerManageTravelPerception, std::nullopt,
       data_management_psd_bits_fields);
 
+  std::vector<std::string> autopip_string_psd_fields{
+      "AutoPip Reason", "Opener site domain", "Pip window duration"};
+  survey_configs.emplace_back(&media::kAutoPictureInPictureSurveys,
+                              kHatsSurveyTriggerAutoPipPermissionPromptIgnored,
+                              /*presupplied_trigger_id=*/std::nullopt,
+                              std::vector<std::string>{},
+                              autopip_string_psd_fields);
+
+  survey_configs.emplace_back(
+      &media::kAutoPictureInPictureSurveys, kHatsSurveyTriggerAutoPipBlocked,
+      /*presupplied_trigger_id=*/std::nullopt, std::vector<std::string>{},
+      autopip_string_psd_fields);
+
+  std::vector<std::string> autopip_allowed_string_psd_fields =
+      autopip_string_psd_fields;
+  autopip_allowed_string_psd_fields.push_back("Prompt Result");
+  survey_configs.emplace_back(
+      &media::kAutoPictureInPictureSurveys, kHatsSurveyTriggerAutoPipAllowed,
+      /*presupplied_trigger_id=*/std::nullopt, std::vector<std::string>{},
+      autopip_allowed_string_psd_fields);
+
   // Wallpaper Search survey.
   survey_configs.emplace_back(
       &features::kHappinessTrackingSurveysForWallpaperSearch,
       kHatsSurveyTriggerWallpaperSearch);
 
 #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
+  // Scheduled Restart survey.
+  // LINT.IfChange(ScheduledRestartHatsPsdFields)
+  survey_configs.emplace_back(
+      &features::kHappinessTrackingSurveysForDesktopScheduledRestart,
+      kHatsSurveyTriggerScheduledRestart,
+      /*presupplied_trigger_id=*/std::nullopt,
+      /*product_specific_bits_data_fields=*/
+      std::vector<std::string>{
+          // Whether any incognito window is currently open (excludes Guest).
+          "Incognito window present",
+      },
+      /*product_specific_string_data_fields=*/
+      std::vector<std::string>{
+          "Client channel",
+          // Exponentially bucketed duration in seconds the prompt was visible.
+          "Seconds the prompt was visible",
+          // User action: "restart now", "restart when idle", or "dismiss".
+          "User choice",
+          // Elapsed days since update became available (capped at 90 days).
+          "Days since update became available",
+          // Tab and window counts across all normal browser windows.
+          "Number of open tabs and windows",
+          // Whether the dialog was triggered automatically or manually:
+          // "automatic" or "manual".
+          "Trigger type",
+          // Configured first nudge delay in days.
+          "First nudge delay in days",
+          // Configured nudge cooldown in days.
+          "Nudge cooldown in days",
+      });
+  // LINT.ThenChange(//chrome/browser/ui/views/scheduled_restart/scheduled_restart_hats.h:ScheduledRestartHatsPsdFields)
+
   std::vector<std::string> identity_string_psd_fields{
       "Channel", "Chrome Version", "Number of Chrome Profiles",
       "Number of Google Accounts", "Sign-in Status"};
@@ -637,6 +480,61 @@ std::vector<hats::SurveyConfig> GetAllSurveyConfigs() {
       /*log_responses_to_ukm=*/false,
       hats::SurveyConfig::ProfileAgeRequirement::kAnyAge);
 
+  survey_configs.emplace_back(
+      &switches::kFirstRunDesktopRefreshSurvey,
+      kHatsSurveyTriggerIdentityRefreshedFirstRunCompleted,
+      "o8AU42wsG0ugnJ3q1cK0PBwPwK1J",
+      /*product_specific_bits_data_fields=*/std::vector<std::string>{},
+      /*product_specific_string_data_fields=*/
+      std::vector<std::string>{"Channel"},
+      /*log_responses_to_uma=*/true,
+      /*log_responses_to_ukm=*/false,
+      hats::SurveyConfig::ProfileAgeRequirement::kAnyAge);
+
+  survey_configs.emplace_back(
+      &switches::kFirstRunDesktopRevampSurvey,
+      kHatsSurveyTriggerFirstRunDesktopRevampCompleted,
+      "VDqYHs99T0ugnJ3q1cK0Woy3NNEL",
+      /*product_specific_bits_data_fields=*/std::vector<std::string>{},
+      /*product_specific_string_data_fields=*/
+      std::vector<std::string>{"Channel"},
+      /*log_responses_to_uma=*/false,
+      /*log_responses_to_ukm=*/false,
+      hats::SurveyConfig::ProfileAgeRequirement::kAnyAge);
+
+  survey_configs.emplace_back(
+      &switches::kFirstRunDesktopRevampNoFeatureShowcaseSurvey,
+      kHatsSurveyTriggerFirstRunDesktopRevampNoFeatureShowcaseCompleted,
+      "o1LKfYgQ60ugnJ3q1cK0Ny2XhLRU",
+      /*product_specific_bits_data_fields=*/std::vector<std::string>{},
+      /*product_specific_string_data_fields=*/
+      std::vector<std::string>{"Channel"},
+      /*log_responses_to_uma=*/false,
+      /*log_responses_to_ukm=*/false,
+      hats::SurveyConfig::ProfileAgeRequirement::kAnyAge);
+
+  survey_configs.emplace_back(
+      &switches::kPreFirstRunDesktopRefreshSurvey,
+      kHatsSurveyTriggerPreFirstRunDesktopRefreshCompleted,
+      "rgsmp9eR40ugnJ3q1cK0W7736JPw",
+      /*product_specific_bits_data_fields=*/std::vector<std::string>{},
+      /*product_specific_string_data_fields=*/
+      std::vector<std::string>{"Channel"},
+      /*log_responses_to_uma=*/false,
+      /*log_responses_to_ukm=*/false,
+      hats::SurveyConfig::ProfileAgeRequirement::kAnyAge);
+
+  survey_configs.emplace_back(
+      &switches::kPreFirstRunDesktopRefreshNoFeatureShowcaseSurvey,
+      kHatsSurveyTriggerPreFirstRunDesktopRefreshNoFeatureShowcaseCompleted,
+      "ogAXyULef0ugnJ3q1cK0PYjDMTYs",
+      /*product_specific_bits_data_fields=*/std::vector<std::string>{},
+      /*product_specific_string_data_fields=*/
+      std::vector<std::string>{"Channel"},
+      /*log_responses_to_uma=*/false,
+      /*log_responses_to_ukm=*/false,
+      hats::SurveyConfig::ProfileAgeRequirement::kAnyAge);
+
 #endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
 
 #if BUILDFLAG(ENABLE_COMPOSE)
@@ -677,7 +575,18 @@ std::vector<hats::SurveyConfig> GetAllSurveyConfigs() {
       &features::kHappinessTrackingSurveysForDesktopWhatsNew,
       kHatsSurveyTriggerWhatsNew);
 
+  // Reading Mode survey.
+  survey_configs.emplace_back(&features::kHatsReadingModeSurvey,
+                              kHatsSurveyTriggerReadingModeExit);
+
   // Performance Controls surveys.
+  survey_configs.emplace_back(
+      &performance_manager::features::kPerformanceControlsPerformanceSurvey,
+      kHatsSurveyTriggerPerformanceControlsPerformance,
+      /*presupplied_trigger_id=*/std::nullopt,
+      std::vector<std::string>{"Memory Saver Mode Enabled",
+                               "Battery Saver Mode Enabled"},
+      std::vector<std::string>{});
   survey_configs.emplace_back(
       &performance_manager::features::kPerformanceControlsPPMSurvey,
       kHatsSurveyTriggerPerformanceControlsPPM,
@@ -691,6 +600,22 @@ std::vector<hats::SurveyConfig> GetAllSurveyConfigs() {
           "Performance Characteristics (OS and Total Memory)"},
       /*log_responses_to_uma=*/true,
       /*log_responses_to_ukm=*/true);
+  survey_configs.emplace_back(
+      &performance_manager::features::
+          kPerformanceControlsBatteryPerformanceSurvey,
+      kHatsSurveyTriggerPerformanceControlsBatteryPerformance,
+      /*presupplied_trigger_id=*/std::nullopt,
+      std::vector<std::string>{"Memory Saver Mode Enabled",
+                               "Battery Saver Mode Enabled"},
+      std::vector<std::string>{});
+  survey_configs.emplace_back(
+      &performance_manager::features::
+          kPerformanceControlsMemorySaverOptOutSurvey,
+      kHatsSurveyTriggerPerformanceControlsMemorySaverOptOut);
+  survey_configs.emplace_back(
+      &performance_manager::features::
+          kPerformanceControlsBatterySaverOptOutSurvey,
+      kHatsSurveyTriggerPerformanceControlsBatterySaverOptOut);
 
   // Red Warning surveys.
   survey_configs.emplace_back(
@@ -751,11 +676,65 @@ std::vector<hats::SurveyConfig> GetAllSurveyConfigs() {
       DownloadWarningHatsProductSpecificData::GetStringDataFields(
           DownloadWarningHatsType::kDownloadsPageIgnore));
 
+  std::vector<std::string> cuj_string_psd_fields{
+      metrics::kCujJourneyOutcomeKey, metrics::kCujJourneyNameKey,
+      metrics::kCujEntryStepKey, metrics::kCujJourneyDurationKey};
+  survey_configs.emplace_back(
+      &metrics::kHappinessTrackingSurveysForDownloadJourney,
+      metrics::kHatsSurveyTriggerDownloadJourney,
+      /*presupplied_trigger_id=*/"mL46CjHkE0ugnJ3q1cK0NsAQJpTP",
+      /*product_specific_bits_data_fields=*/std::vector<std::string>{},
+      /*product_specific_string_data_fields=*/cuj_string_psd_fields);
+
+  survey_configs.emplace_back(
+      &metrics::kHappinessTrackingSurveysForPinExtensionJourney,
+      metrics::kHatsSurveyTriggerPinExtensionJourney,
+      /*presupplied_trigger_id=*/"8RJXcn5t20ugnJ3q1cK0VLDGHPAz",
+      /*product_specific_bits_data_fields=*/std::vector<std::string>{},
+      /*product_specific_string_data_fields=*/cuj_string_psd_fields);
+
+  survey_configs.emplace_back(
+      &metrics::kHappinessTrackingSurveysForClearBrowsingHistory,
+      metrics::kHatsSurveyTriggerClearBrowsingHistory,
+      /*presupplied_trigger_id=*/"R8iDTcjjT0ugnJ3q1cK0TiRRjjy4",
+      /*product_specific_bits_data_fields=*/std::vector<std::string>{},
+      /*product_specific_string_data_fields=*/cuj_string_psd_fields);
+
+  survey_configs.emplace_back(
+      &metrics::kHappinessTrackingSurveysForCustomizeChromeJourney,
+      metrics::kHatsSurveyTriggerCustomizeChromeJourney,
+      /*presupplied_trigger_id=*/"nJLJ12m7C0ugnJ3q1cK0VCq4ZXpB",
+      /*product_specific_bits_data_fields=*/std::vector<std::string>{},
+      /*product_specific_string_data_fields=*/cuj_string_psd_fields);
+
+  survey_configs.emplace_back(
+      &metrics::kHappinessTrackingSurveysForReadAnythingJourney,
+      metrics::kHatsSurveyTriggerReadAnythingJourney,
+      /*presupplied_trigger_id=*/"rmkq5NvrA0ugnJ3q1cK0SNirMLq1",
+      /*product_specific_bits_data_fields=*/std::vector<std::string>{},
+      /*product_specific_string_data_fields=*/cuj_string_psd_fields);
+
+  survey_configs.emplace_back(
+      &metrics::kHappinessTrackingSurveysForTabSearchJourney,
+      metrics::kHatsSurveyTriggerTabSearchJourney,
+      /*presupplied_trigger_id=*/"AD85aHvUu0ugnJ3q1cK0UCSRt6XZ",
+      /*product_specific_bits_data_fields=*/std::vector<std::string>{},
+      /*product_specific_string_data_fields=*/cuj_string_psd_fields);
+
   // Lens overlay surveys.
   survey_configs.emplace_back(
       &lens::features::kLensOverlaySurvey, kHatsSurveyTriggerLensOverlayResults,
       /*presupplied_trigger_id=*/std::nullopt, std::vector<std::string>{},
       std::vector<std::string>{"ID that's tied to your Google Lens session"});
+
+  // Contextual cueing surveys.
+  survey_configs.emplace_back(
+      &contextual_cueing::kHappinessTrackingSurveysForContextualCueingDismissed,
+      kHatsSurveyTriggerContextualCueingDismissed,
+      /*presupplied_trigger_id=*/std::nullopt,
+      /*product_specific_bits_data_fields=*/std::vector<std::string>{},
+      /*product_specific_string_data_fields=*/
+      std::vector<std::string>{"CUJ", "hostname"});
 
 #else  // BUILDFLAG(IS_ANDROID)
   survey_configs.emplace_back(&chrome::android::kChromeSurveyNextAndroid,
@@ -763,149 +742,233 @@ std::vector<hats::SurveyConfig> GetAllSurveyConfigs() {
 
   std::vector<std::string> signin_string_psd_fields{"Number of Google Accounts",
                                                     "Sign-in Status"};
-  survey_configs.emplace_back(&switches::kChromeAndroidIdentitySurveyFirstRun,
-                              kHatsSurveyTriggerSigninFirstRun, std::nullopt,
-                              std::vector<std::string>{},
-                              signin_string_psd_fields);
+  // This survey is for the First Run Experience, so it must run on new
+  // profiles.
+  survey_configs.emplace_back(
+      &switches::kChromeAndroidIdentitySurveyFirstRun,
+      kHatsSurveyTriggerSigninFirstRun, "HhgAhQYhw0tK1KeaPYj0NeTaRKBh",
+      std::vector<std::string>{}, signin_string_psd_fields,
+      /*log_responses_to_uma=*/false,
+      /*log_responses_to_ukm=*/false,
+      hats::SurveyConfig::ProfileAgeRequirement::kAnyAge);
   survey_configs.emplace_back(
       &switches::kChromeAndroidIdentitySurveyWeb, kHatsSurveyTriggerSigninWeb,
-      std::nullopt, std::vector<std::string>{}, signin_string_psd_fields);
+      "36F2N72TP0tK1KeaPYj0SdXcHEJ4", std::vector<std::string>{},
+      signin_string_psd_fields);
   survey_configs.emplace_back(
       &switches::kChromeAndroidIdentitySurveyNtpSigninButton,
-      kHatsSurveyTriggerSigninNtpSigninButton, std::nullopt,
+      kHatsSurveyTriggerSigninNtpSigninButton, "yirfCKnhD0tK1KeaPYj0P9BTzPNw",
       std::vector<std::string>{}, signin_string_psd_fields);
   survey_configs.emplace_back(
       &switches::kChromeAndroidIdentitySurveyNtpAccountAvatarTap,
-      kHatsSurveyTriggerSigninNtpAccountAvatarTap, std::nullopt,
+      kHatsSurveyTriggerSigninNtpAccountAvatarTap,
+      "DujcsCGkZ0tK1KeaPYj0RGm9FgKX", std::vector<std::string>{},
+      signin_string_psd_fields);
+  survey_configs.emplace_back(
+      &switches::kChromeAndroidIdentitySurveyNtpPromo,
+      kHatsSurveyTriggerSigninNtpPromo, "15CWgMniG0tK1KeaPYj0RkWoZ4B9",
       std::vector<std::string>{}, signin_string_psd_fields);
-  survey_configs.emplace_back(&switches::kChromeAndroidIdentitySurveyNtpPromo,
-                              kHatsSurveyTriggerSigninNtpPromo, std::nullopt,
-                              std::vector<std::string>{},
-                              signin_string_psd_fields);
   survey_configs.emplace_back(
       &switches::kChromeAndroidIdentitySurveyBookmarkPromo,
-      kHatsSurveyTriggerSigninBookmarkPromo, std::nullopt,
+      kHatsSurveyTriggerSigninBookmarkPromo, "o2YBX3ZJc0tK1KeaPYj0UveLWhmf",
       std::vector<std::string>{}, signin_string_psd_fields);
+
+  // Red Warning Android surveys.
+  survey_configs.emplace_back(
+      &safe_browsing::kRedWarningSurveyAndroid,
+      kHatsSurveyTriggerRedWarningAndroid,
+      safe_browsing::kRedWarningSurveyAndroidTriggerId.Get(),
+      std::vector<std::string>{safe_browsing::kLearnMoreClicked,
+                               safe_browsing::kOpenDiagnostic,
+                               safe_browsing::kRepeatVisit,
+                               safe_browsing::kReportPhishingErrorClicked,
+                               safe_browsing::kShowMoreClicked},
+      std::vector<std::string>{
+          safe_browsing::kFlaggedUrl, safe_browsing::kMainFrameUrl,
+          safe_browsing::kReferrerUrl, safe_browsing::kReferringApp,
+          safe_browsing::kReportType, safe_browsing::kTimeWarningVisible,
+          safe_browsing::kUserAction, safe_browsing::kUserActivityWithUrls});
 
 #endif  // #if !BUILDFLAG(IS_ANDROID)
 
+  // Suspicious Site Warning surveys.
   survey_configs.emplace_back(
-      &autofill::features::kPlusAddressAcceptedFirstTimeCreateSurvey,
-      kHatsSurveyTriggerPlusAddressAcceptedFirstTimeCreate,
-      /*presupplied_trigger_id=*/std::nullopt,
-      /*product_specific_bits_data_fields=*/std::vector<std::string>{},
-      /*product_specific_string_data_fields=*/
+      &safe_browsing::kSuspiciousSiteWarningSurvey,
+      kHatsSurveyTriggerSuspiciousSiteWarning,
+      safe_browsing::kSuspiciousSiteWarningSurveyTriggerId.Get(),
+      std::vector<std::string>{"Did proceed", "Learn more clicked",
+                               "Repeat visit"},
       std::vector<std::string>{
-          plus_addresses::hats::kPlusAddressesCount,
-          plus_addresses::hats::kFirstPlusAddressCreationTime,
-          plus_addresses::hats::kLastPlusAddressFillingTime});
-  survey_configs.back().SetCooldownPeriodOverride(base::Days(
-      base::FeatureParam<int>(
-          &autofill::features::kPlusAddressAcceptedFirstTimeCreateSurvey,
-          plus_addresses::hats::kCooldownOverrideDays, 0)
-          .Get()));
+          // TODO(crbug.com/516759212): Coarsen site origin and referrer origin
+          // to eTLD+1.
+          "Site origin",
+          "User choice",
+          "Time prompt visible",
+          "Referrer origin",
+#if BUILDFLAG(IS_ANDROID)
+          "Referring app",
+#endif
+      });
 
-  survey_configs.emplace_back(
-      &autofill::features::kPlusAddressDeclinedFirstTimeCreateSurvey,
-      kHatsSurveyTriggerPlusAddressDeclinedFirstTimeCreate,
-      /*presupplied_trigger_id=*/std::nullopt,
-      /*product_specific_bits_data_fields=*/std::vector<std::string>{},
-      /*product_specific_string_data_fields=*/
-      std::vector<std::string>{
-          plus_addresses::hats::kPlusAddressesCount,
-          plus_addresses::hats::kFirstPlusAddressCreationTime,
-          plus_addresses::hats::kLastPlusAddressFillingTime});
-  survey_configs.back().SetCooldownPeriodOverride(base::Days(
-      base::FeatureParam<int>(
-          &autofill::features::kPlusAddressDeclinedFirstTimeCreateSurvey,
-          plus_addresses::hats::kCooldownOverrideDays, 0)
-          .Get()));
+  auto with_client_context_psd_fields = [](std::vector<std::string> fields) {
+    fields.insert(
+        fields.end(),
+        {
+            // Whether the user has accepted the Gemini in Chrome opt-in.
+            "GIC opt-in accepted",
+            // Whether Personal Intelligence is available for the user.
+            "Personal Intelligence available",
+            // eTLD+1 of the origin of the primary main frame where the survey
+            // was triggered.
+            "Origin of the website (eTLD+1)",
+        });
+    return fields;
+  };
+  const std::vector<std::string>
+      autofill_personalization_and_trust_product_specific_data =
+          with_client_context_psd_fields({
+              // Comma-separated list of all field types in the submitted form.
+              // The types are sent in canonical order with duplicates removed.
+              "All field types",
 
-  survey_configs.emplace_back(
-      &autofill::features::kPlusAddressUserCreatedMultiplePlusAddressesSurvey,
-      kHatsSurveyTriggerPlusAddressCreatedMultiplePlusAddresses,
-      /*presupplied_trigger_id=*/std::nullopt,
-      /*product_specific_bits_data_fields=*/std::vector<std::string>{},
-      /*product_specific_string_data_fields=*/
-      std::vector<std::string>{
-          plus_addresses::hats::kPlusAddressesCount,
-          plus_addresses::hats::kFirstPlusAddressCreationTime,
-          plus_addresses::hats::kLastPlusAddressFillingTime});
-  survey_configs.back().SetCooldownPeriodOverride(
-      base::Days(base::FeatureParam<int>(
-                     &autofill::features::
-                         kPlusAddressUserCreatedMultiplePlusAddressesSurvey,
-                     plus_addresses::hats::kCooldownOverrideDays, 0)
-                     .Get()));
+              // Due to privacy constraints, these counts are only accurately
+              // recorded until 20. For higher values, "20+" is stored instead.
+              "Total number of fields in form",
+              "Number of correctly filled fields",
+              "Number of fields that were submitted empty without filling",
+              "Number of fields that were modified after filling",
+              "Number of fields that were cleared after filling",
+              "Number of fields that were manually filled without filling",
 
+              // Comma-separated list of the filling products that were used on
+              // the fields of the submitted form. The list is in canonical
+              // order with duplicates removed.
+              "Filling products used",
+              // For each filling using AutofillAi, the kind of record that was
+              // used (local, wallet, personal context).
+              "AutofillAi entity record types used",
+              // For each filling using AutofillAi, the entity type that was
+              // filled.
+              "AutofillAi entity types used",
+              // Indicates whether a BNPL virtual card was used to fill any
+              // field.
+              "BNPL used",
+              // Time between form submission and the last Autofill use, in
+              // seconds.
+              "Time since last Autofill use",
+          });
   survey_configs.emplace_back(
-      &autofill::features::
-          kPlusAddressUserCreatedPlusAddressViaManualFallbackSurvey,
-      kHatsSurveyTriggerPlusAddressCreatedPlusAddressViaManualFallback,
+      &::autofill::features::kAutofillPersonalizationAndTrustAddressSurvey,
+      kHatsSurveyTriggerAutofillPersonalizationAndTrustAddressFilled,
+      /*presupplied_trigger_id=*/std::nullopt,
+      /*product_specific_bits_data_fields=*/std::vector<std::string>{},
+      autofill_personalization_and_trust_product_specific_data);
+  survey_configs.emplace_back(
+      &::autofill::features::kAutofillPersonalizationAndTrustAutofillAiSurvey,
+      kHatsSurveyTriggerAutofillPersonalizationAndTrustAutofillAiFilled,
+      /*presupplied_trigger_id=*/std::nullopt,
+      /*product_specific_bits_data_fields=*/std::vector<std::string>{},
+      autofill_personalization_and_trust_product_specific_data);
+  survey_configs.emplace_back(
+      &::autofill::features::kAutofillPersonalizationAndTrustCreditCardSurvey,
+      kHatsSurveyTriggerAutofillPersonalizationAndTrustCreditCardFilled,
+      /*presupplied_trigger_id=*/std::nullopt,
+      /*product_specific_bits_data_fields=*/std::vector<std::string>{},
+      autofill_personalization_and_trust_product_specific_data);
+  survey_configs.emplace_back(
+      &::autofill::features::
+          kAutofillPersonalizationAndTrustOneTimePasswordSurvey,
+      kHatsSurveyTriggerAutofillPersonalizationAndTrustOneTimePasswordFilled,
+      /*presupplied_trigger_id=*/
+      ::autofill::features::
+          kAutofillPersonalizationAndTrustOneTimePasswordSurveyFilledTriggerId
+              .Get(),
+      /*product_specific_bits_data_fields=*/std::vector<std::string>{},
+      autofill_personalization_and_trust_product_specific_data);
+  survey_configs.emplace_back(
+      &::autofill::features::
+          kAutofillPersonalizationAndTrustOneTimePasswordSurvey,
+      kHatsSurveyTriggerAutofillPersonalizationAndTrustOneTimePasswordDismissed,
+      /*presupplied_trigger_id=*/
+      ::autofill::features::
+          kAutofillPersonalizationAndTrustOneTimePasswordSurveyDismissedTriggerId
+              .Get(),
+      /*product_specific_bits_data_fields=*/std::vector<std::string>{},
+      /*product_specific_string_data_fields=*/
+      with_client_context_psd_fields({
+          // Description of how the OTP suggestion popup was dismissed.
+          "Type of dismissal",
+          // Source of the OTP offer that was dismissed (e.g. Gmail, SMS).
+          "OTP type",
+      }));
+  survey_configs.emplace_back(
+      &password_manager::features::
+          kAutofillPersonalizationAndTrustPasswordSurvey,
+      kHatsSurveyTriggerAutofillPersonalizationAndTrustPasswordFilled,
       /*presupplied_trigger_id=*/std::nullopt,
       /*product_specific_bits_data_fields=*/std::vector<std::string>{},
       /*product_specific_string_data_fields=*/
-      std::vector<std::string>{
-          plus_addresses::hats::kPlusAddressesCount,
-          plus_addresses::hats::kFirstPlusAddressCreationTime,
-          plus_addresses::hats::kLastPlusAddressFillingTime});
-  survey_configs.back().SetCooldownPeriodOverride(base::Days(
-      base::FeatureParam<int>(
-          &autofill::features::
-              kPlusAddressUserCreatedPlusAddressViaManualFallbackSurvey,
-          plus_addresses::hats::kCooldownOverrideDays, 0)
-          .Get()));
-
+      std::vector<std::string>{"Filling assistance"});
   survey_configs.emplace_back(
-      &autofill::features::kPlusAddressUserDidChoosePlusAddressOverEmailSurvey,
-      kHatsSurveyTriggerPlusAddressDidChoosePlusAddressOverEmailSurvey,
+      &::autofill::features::kAutofillPersonalizationAndTrustAtMemorySurvey,
+      kHatsSurveyTriggerAutofillPersonalizationAndTrustAtMemoryFilled,
       /*presupplied_trigger_id=*/std::nullopt,
       /*product_specific_bits_data_fields=*/std::vector<std::string>{},
       /*product_specific_string_data_fields=*/
-      std::vector<std::string>{
-          plus_addresses::hats::kPlusAddressesCount,
-          plus_addresses::hats::kFirstPlusAddressCreationTime,
-          plus_addresses::hats::kLastPlusAddressFillingTime});
-  survey_configs.back().SetCooldownPeriodOverride(
-      base::Days(base::FeatureParam<int>(
-                     &autofill::features::
-                         kPlusAddressUserDidChoosePlusAddressOverEmailSurvey,
-                     plus_addresses::hats::kCooldownOverrideDays, 0)
-                     .Get()));
-
+      with_client_context_psd_fields({}));
   survey_configs.emplace_back(
-      &autofill::features::kPlusAddressUserDidChooseEmailOverPlusAddressSurvey,
-      kHatsSurveyTriggerPlusAddressDidChooseEmailOverPlusAddressSurvey,
+      &::autofill::features::kAutofillPersonalizationAndTrustAtMemorySurvey,
+      kHatsSurveyTriggerAutofillPersonalizationAndTrustAtMemoryDismissed,
       /*presupplied_trigger_id=*/std::nullopt,
       /*product_specific_bits_data_fields=*/std::vector<std::string>{},
       /*product_specific_string_data_fields=*/
-      std::vector<std::string>{
-          plus_addresses::hats::kPlusAddressesCount,
-          plus_addresses::hats::kFirstPlusAddressCreationTime,
-          plus_addresses::hats::kLastPlusAddressFillingTime});
-  survey_configs.back().SetCooldownPeriodOverride(
-      base::Days(base::FeatureParam<int>(
-                     &autofill::features::
-                         kPlusAddressUserDidChooseEmailOverPlusAddressSurvey,
-                     plus_addresses::hats::kCooldownOverrideDays, 0)
-                     .Get()));
-
+      with_client_context_psd_fields({
+          // Description of how the AtMemory popup was dismissed.
+          "Type of dismissal",
+          // Number of queries during AtMemory session.
+          "Query count",
+          // Number of results that were found for the last query.
+          "Query results count",
+      }));
+  const std::vector<std::string>
+      autofill_personalization_and_trust_fedcm_product_specific_data{
+          // Whether the FedCM request was triggered using active or
+          // passive mode.
+          "FedCM UI mode",
+          // Whether the FedCM interaction was a sign-in or sign-up.
+          "FedCM interaction type",
+          // Number of accounts offered to the user. Due to privacy
+          // constraints, counts are only accurately recorded until 5 ("5+"
+          // for higher values).
+          "Number of accounts shown",
+          // eTLD+1 of the origin of the primary main frame where the survey
+          // was triggered.
+          "Origin of the website (eTLD+1)",
+      };
   survey_configs.emplace_back(
-      &autofill::features::kPlusAddressFilledPlusAddressViaManualFallbackSurvey,
-      kHatsSurveyTriggerPlusAddressFilledPlusAddressViaManualFallback,
-      /*presupplied_trigger_id=*/std::nullopt,
+      &::autofill::features::kAutofillPersonalizationAndTrustFedCmSurvey,
+      kHatsSurveyTriggerAutofillPersonalizationAndTrustFedCmAccepted,
+      /*presupplied_trigger_id=*/
+      ::autofill::features::
+          kAutofillPersonalizationAndTrustFedCmSurveyAcceptedTriggerId.Get(),
       /*product_specific_bits_data_fields=*/std::vector<std::string>{},
-      /*product_specific_string_data_fields=*/
-      std::vector<std::string>{
-          plus_addresses::hats::kPlusAddressesCount,
-          plus_addresses::hats::kFirstPlusAddressCreationTime,
-          plus_addresses::hats::kLastPlusAddressFillingTime});
-  survey_configs.back().SetCooldownPeriodOverride(
-      base::Days(base::FeatureParam<int>(
-                     &autofill::features::
-                         kPlusAddressFilledPlusAddressViaManualFallbackSurvey,
-                     plus_addresses::hats::kCooldownOverrideDays, 0)
-                     .Get()));
+      autofill_personalization_and_trust_fedcm_product_specific_data);
+  survey_configs.emplace_back(
+      &::autofill::features::kAutofillPersonalizationAndTrustFedCmSurvey,
+      kHatsSurveyTriggerAutofillPersonalizationAndTrustFedCmAutoReauthn,
+      /*presupplied_trigger_id=*/
+      ::autofill::features::
+          kAutofillPersonalizationAndTrustFedCmSurveyAutoReauthnTriggerId.Get(),
+      /*product_specific_bits_data_fields=*/std::vector<std::string>{},
+      autofill_personalization_and_trust_fedcm_product_specific_data);
+  survey_configs.emplace_back(
+      &::autofill::features::kAutofillPersonalizationAndTrustFedCmSurvey,
+      kHatsSurveyTriggerAutofillPersonalizationAndTrustFedCmDismissed,
+      /*presupplied_trigger_id=*/
+      ::autofill::features::
+          kAutofillPersonalizationAndTrustFedCmSurveyDismissedTriggerId.Get(),
+      /*product_specific_bits_data_fields=*/std::vector<std::string>{},
+      autofill_personalization_and_trust_fedcm_product_specific_data);
 
   survey_configs.emplace_back(
       &omnibox_feature_configs::HappinessTrackingSurveyForOmniboxOnFocusZps::
@@ -1023,38 +1086,6 @@ std::optional<uint64_t> SurveyConfig::ValidateHatsSurveyUkmId(
              : std::nullopt;
 }
 
-void SurveyConfig::SetCooldownPeriodOverride(
-    const base::TimeDelta& cooldown_period_override) {
-  if (!cooldown_period_override.is_zero()) {
-    cooldown_period_override_ = cooldown_period_override;
-  }
-}
-
-std::optional<base::TimeDelta> SurveyConfig::GetCooldownPeriodOverride(
-    Profile* profile) const {
-  if (!cooldown_period_override_) {
-    return std::nullopt;
-  }
-
-  GoogleGroupsManager* groups_manager =
-      GoogleGroupsManagerFactory::GetForBrowserContext(profile);
-
-  if (!groups_manager) {
-    return std::nullopt;
-  }
-
-  if (!groups_manager->IsFeatureEnabledForProfile(*survey_feature) ||
-      !groups_manager->IsFeatureGroupControlled(*survey_feature)) {
-    return std::nullopt;
-  }
-
-  return cooldown_period_override_;
-}
-
-bool SurveyConfig::IsCooldownOverrideEnabled(Profile* profile) const {
-  return GetCooldownPeriodOverride(profile).has_value();
-}
-
 void GetActiveSurveyConfigs(SurveyConfigs& survey_configs_by_triggers_) {
   auto surveys = GetAllSurveyConfigs();
 
@@ -1069,6 +1100,10 @@ void GetActiveSurveyConfigs(SurveyConfigs& survey_configs_by_triggers_) {
 
     survey_configs_by_triggers_.emplace(survey.trigger, survey);
   }
+}
+
+std::vector<SurveyConfig> GetAllSurveyConfigsForTesting() {
+  return GetAllSurveyConfigs();
 }
 
 }  // namespace hats

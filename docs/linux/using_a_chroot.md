@@ -27,10 +27,10 @@ home directory is inaccessible by root (typically because it is mounted on NFS),
 then move this directory onto your local disk and change the corresponding entry
 in `/etc/schroot/mount-lucid64bit`.
 
-### Reclient builds
+### Remote execution builds
 
 If you get mysterious compile errors (glibconfig.h or dbus header error), don't
-use reclient for builds inside the chroot.
+use remote execution for builds inside the chroot.
 
 ### Different color prompt
 
@@ -69,7 +69,7 @@ number may vary (`echo $DISPLAY` outside the chroot to see what your display
 number is).
 
 You can also use `Xvfb` if you only want to
-[run tests headless](web_tests_linux.md#Using-an-embedded-X-server).
+[run tests headless](../testing/web_tests_linux.md#Using-an-embedded-X-server).
 
 ### Having web test results open in a browser
 

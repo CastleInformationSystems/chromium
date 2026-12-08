@@ -17,7 +17,6 @@
 #include "base/functional/callback_helpers.h"
 #include "base/location.h"
 #include "base/logging.h"
-#include "base/metrics/histogram_macros.h"
 #include "base/numerics/byte_conversions.h"
 #include "base/task/bind_post_task.h"
 #include "base/trace_event/trace_event.h"
@@ -76,6 +75,15 @@ static std::unique_ptr<vpx_codec_ctx> InitializeVpxContext(
   return nullptr;
 }
 
+// libvpx may decode a corrupted VP8 delta frame with error and still return
+// VPX_CODEC_OK; the corruption is only reported via VP8D_GET_FRAME_CORRUPTED.
+static bool IsVp8FrameCorrupted(vpx_codec_ctx* context) {
+  int corrupted = 0;
+  return vpx_codec_control(context, VP8D_GET_FRAME_CORRUPTED, &corrupted) !=
+             VPX_CODEC_OK ||
+         corrupted != 0;
+}
+
 static int32_t GetVP9FrameBuffer(void* user_priv,
                                  size_t min_size,
                                  vpx_codec_frame_buffer* fb) {
@@ -98,25 +106,6 @@ static int32_t ReleaseVP9FrameBuffer(void* user_priv,
   FrameBufferPool* pool = static_cast<FrameBufferPool*>(user_priv);
   pool->ReleaseFrameBuffer(fb->priv);
   return 0;
-}
-
-// static
-SupportedVideoDecoderConfigs VpxVideoDecoder::SupportedConfigs() {
-  SupportedVideoDecoderConfigs supported_configs;
-  supported_configs.emplace_back(/*profile_min=*/VP8PROFILE_ANY,
-                                 /*profile_max=*/VP8PROFILE_ANY,
-                                 /*coded_size_min=*/kDefaultSwDecodeSizeMin,
-                                 /*coded_size_max=*/kDefaultSwDecodeSizeMax,
-                                 /*allow_encrypted=*/false,
-                                 /*require_encrypted=*/false);
-
-  supported_configs.emplace_back(/*profile_min=*/VP9PROFILE_PROFILE0,
-                                 /*profile_max=*/VP9PROFILE_PROFILE2,
-                                 /*coded_size_min=*/kDefaultSwDecodeSizeMin,
-                                 /*coded_size_max=*/kDefaultSwDecodeSizeMax,
-                                 /*allow_encrypted=*/false,
-                                 /*require_encrypted=*/false);
-  return supported_configs;
 }
 
 VpxVideoDecoder::VpxVideoDecoder(OffloadState offload_state)
@@ -270,7 +259,21 @@ bool VpxVideoDecoder::ConfigureDecoder(const VideoDecoderConfig& config) {
 
   DCHECK(!vpx_codec_alpha_);
   vpx_codec_alpha_ = InitializeVpxContext(config);
-  return !!vpx_codec_alpha_;
+  if (!vpx_codec_alpha_) {
+    return false;
+  }
+
+  if (config.codec() == VideoCodec::kVP9) {
+    if (vpx_codec_set_frame_buffer_functions(
+            vpx_codec_alpha_.get(), &GetVP9FrameBuffer, &ReleaseVP9FrameBuffer,
+            memory_pool_.get())) {
+      DLOG(ERROR) << "Failed to configure external buffers for alpha. "
+                  << vpx_codec_error(vpx_codec_alpha_.get());
+      return false;
+    }
+  }
+
+  return true;
 }
 
 void VpxVideoDecoder::CloseDecoder() {
@@ -323,6 +326,12 @@ bool VpxVideoDecoder::VpxDecode(const DecoderBuffer* buffer,
                   << vpx_codec_err_to_string(status);
       return false;
     }
+    if (config_.codec() == VideoCodec::kVP8 &&
+        IsVp8FrameCorrupted(vpx_codec_.get())) {
+      error_status_ = DecoderStatus::Codes::kMalformedBitstream;
+      DLOG(ERROR) << "Corrupted VP8 frame.";
+      return false;
+    }
   }
 
   // Gets pointer to decoded data.
@@ -333,20 +342,9 @@ bool VpxVideoDecoder::VpxDecode(const DecoderBuffer* buffer,
     return true;
   }
 
-  static constexpr size_t kItut35HeaderSize = 7;
-  if (buffer->side_data() &&
-      buffer->side_data()->itu_t35_data.size() >= kItut35HeaderSize) {
-    auto side_data = buffer->side_data()->itu_t35_data.as_span();
-    static constexpr uint8_t kItut35CountryCodeExtensionMarker = 0xFF;
-    if (side_data.data()[0] == kItut35CountryCodeExtensionMarker) {
-      side_data = side_data.subspan(1u);
-    }
-    auto [country_code, payload] = side_data.split_at<1u>();
-    if (auto agtm = GetSerializedAgtmItutT35(country_code.data()[0], payload)) {
-      gfx::HDRMetadata hdr_metadata = config_.hdr_metadata();
-      hdr_metadata.setSerializedAgtm(agtm);
-      config_.set_hdr_metadata(hdr_metadata);
-    }
+  gfx::HDRMetadata hdr_metadata = config_.hdr_metadata();
+  if (buffer->side_data()) {
+    hdr_metadata.MergeMetadataFrom(buffer->side_data()->hdr_metadata);
   }
 
   const vpx_image_t* vpx_image_alpha = nullptr;
@@ -373,7 +371,7 @@ bool VpxVideoDecoder::VpxDecode(const DecoderBuffer* buffer,
   }
 
   (*video_frame)->set_timestamp(buffer->timestamp());
-  (*video_frame)->set_hdr_metadata(config_.hdr_metadata());
+  (*video_frame)->set_hdr_metadata(hdr_metadata);
 
   // Prefer the color space from the config if available. It generally comes
   // from the color tag which is more expressive than the vp8 and vp9 bitstream.
@@ -459,6 +457,12 @@ VpxVideoDecoder::AlphaDecodeStatus VpxVideoDecoder::DecodeAlphaPlane(
                   << vpx_codec_error(vpx_codec_alpha_.get());
       return kAlphaPlaneError;
     }
+    if (config_.codec() == VideoCodec::kVP8 &&
+        IsVp8FrameCorrupted(vpx_codec_alpha_.get())) {
+      error_status_ = DecoderStatus::Codes::kMalformedBitstream;
+      DLOG(ERROR) << "Corrupted VP8 frame (alpha).";
+      return kAlphaPlaneError;
+    }
   }
 
   vpx_codec_iter_t iter_alpha = nullptr;
@@ -468,9 +472,10 @@ VpxVideoDecoder::AlphaDecodeStatus VpxVideoDecoder::DecodeAlphaPlane(
   }
 
   if ((*vpx_image_alpha)->d_h != vpx_image->d_h ||
-      (*vpx_image_alpha)->d_w != vpx_image->d_w) {
-    DLOG(ERROR) << "The alpha plane dimensions are not the same as the "
-                   "image dimensions.";
+      (*vpx_image_alpha)->d_w != vpx_image->d_w ||
+      (*vpx_image_alpha)->bit_depth != vpx_image->bit_depth) {
+    DLOG(ERROR) << "The alpha plane dimensions/bit depth are not the same as "
+                   "the image dimensions/bit depth.";
     return kAlphaPlaneError;
   }
 
@@ -501,7 +506,8 @@ bool VpxVideoDecoder::CopyVpxImageToVideoFrame(
     case VPX_IMG_FMT_I42016:
       switch (vpx_image->bit_depth) {
         case 10:
-          codec_format = PIXEL_FORMAT_YUV420P10;
+          codec_format = vpx_image_alpha ? PIXEL_FORMAT_YUV420AP10
+                                         : PIXEL_FORMAT_YUV420P10;
           break;
         case 12:
           codec_format = PIXEL_FORMAT_YUV420P12;
@@ -515,7 +521,8 @@ bool VpxVideoDecoder::CopyVpxImageToVideoFrame(
     case VPX_IMG_FMT_I42216:
       switch (vpx_image->bit_depth) {
         case 10:
-          codec_format = PIXEL_FORMAT_YUV422P10;
+          codec_format = vpx_image_alpha ? PIXEL_FORMAT_YUV422AP10
+                                         : PIXEL_FORMAT_YUV422P10;
           break;
         case 12:
           codec_format = PIXEL_FORMAT_YUV422P12;
@@ -529,7 +536,8 @@ bool VpxVideoDecoder::CopyVpxImageToVideoFrame(
     case VPX_IMG_FMT_I44416:
       switch (vpx_image->bit_depth) {
         case 10:
-          codec_format = PIXEL_FORMAT_YUV444P10;
+          codec_format = vpx_image_alpha ? PIXEL_FORMAT_YUV444AP10
+                                         : PIXEL_FORMAT_YUV444P10;
           break;
         case 12:
           codec_format = PIXEL_FORMAT_YUV444P12;
@@ -545,11 +553,14 @@ bool VpxVideoDecoder::CopyVpxImageToVideoFrame(
       return false;
   }
 
-  // The mixed |w|/|d_h| in |coded_size| is intentional. Setting the correct
-  // coded width is necessary to allow coalesced memory access, which may avoid
-  // frame copies. Setting the correct coded height however does not have any
-  // benefit, and only risk copying too much data.
-  const gfx::Size coded_size(vpx_image->w, vpx_image->d_h);
+  // The mixed |full_width|/|d_h| in |coded_size| is intentional. Setting the
+  // correct buffer width is necessary to allow coalesced memory access, which
+  // may avoid frame copies. Setting the correct coded height however does not
+  // have any benefit, and only risks copying too much data.
+  const unsigned int full_width = (vpx_image->fmt & VPX_IMG_FMT_HIGHBITDEPTH)
+                                      ? vpx_image->stride[VPX_PLANE_Y] / 2
+                                      : vpx_image->stride[VPX_PLANE_Y];
+  const gfx::Size coded_size(full_width, vpx_image->d_h);
   const gfx::Size visible_size(vpx_image->d_w, vpx_image->d_h);
   // Compute natural size by scaling visible size by *pixel* aspect ratio. Note
   // that we could instead use vpx_image r_w and r_h, but doing so would allow
@@ -577,20 +588,13 @@ bool VpxVideoDecoder::CopyVpxImageToVideoFrame(
   if (memory_pool_) {
     DCHECK_EQ(VideoCodec::kVP9, config_.codec());
     if (vpx_image_alpha) {
+      CHECK_GT(vpx_image_alpha->stride[VPX_PLANE_Y], 0);
       size_t alpha_plane_size =
           vpx_image_alpha->stride[VPX_PLANE_Y] * vpx_image_alpha->d_h;
-      auto alpha_plane = memory_pool_->AllocateAlphaPlaneForFrameBuffer(
-          alpha_plane_size, vpx_image->fb_priv);
-      if (alpha_plane.empty()) {
-        error_status_ = DecoderStatus::Codes::kOutOfMemory;
-        // In case of OOM, abort copy.
-        return false;
-      }
-      libyuv::CopyPlane(vpx_image_alpha->planes[VPX_PLANE_Y],
-                        vpx_image_alpha->stride[VPX_PLANE_Y],
-                        alpha_plane.data(),
-                        vpx_image_alpha->stride[VPX_PLANE_Y],
-                        vpx_image_alpha->d_w, vpx_image_alpha->d_h);
+      // SAFETY: libvpx guarantees that the Y plane has at least `stride * d_h`
+      // bytes available.
+      auto alpha_plane = UNSAFE_BUFFERS(base::span<uint8_t>(
+          vpx_image_alpha->planes[VPX_PLANE_Y], alpha_plane_size));
       *video_frame = VideoFrame::WrapExternalYuvaData(
           codec_format, coded_size, gfx::Rect(visible_size), natural_size,
           vpx_image->stride[VPX_PLANE_Y], vpx_image->stride[VPX_PLANE_U],
@@ -606,8 +610,14 @@ bool VpxVideoDecoder::CopyVpxImageToVideoFrame(
     if (!(*video_frame))
       return false;
 
-    video_frame->get()->AddDestructionObserver(
-        memory_pool_->CreateFrameCallback(vpx_image->fb_priv));
+    (*video_frame)
+        ->AddDestructionObserver(
+            memory_pool_->CreateFrameCallback(vpx_image->fb_priv));
+    if (vpx_image_alpha) {
+      (*video_frame)
+          ->AddDestructionObserver(
+              memory_pool_->CreateFrameCallback(vpx_image_alpha->fb_priv));
+    }
     return true;
   }
 

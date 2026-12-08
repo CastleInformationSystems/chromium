@@ -4,8 +4,12 @@
 
 #include "third_party/blink/renderer/core/css/style_environment_variables.h"
 
+#include "base/check.h"
 #include "third_party/blink/renderer/core/css/parser/css_tokenizer.h"
 #include "third_party/blink/renderer/platform/runtime_enabled_features.h"
+#include "third_party/blink/renderer/platform/wtf/text/format.h"
+#include "third_party/blink/renderer/platform/wtf/wtf.h"
+
 namespace blink {
 
 namespace {
@@ -61,6 +65,7 @@ StyleEnvironmentVariables::StyleEnvironmentVariables() : parent_(nullptr) {
 StyleEnvironmentVariables& StyleEnvironmentVariables::GetRootInstance() {
   DEFINE_STATIC_LOCAL(Persistent<StyleEnvironmentVariables>, instance,
                       (MakeGarbageCollected<StyleEnvironmentVariables>()));
+  CHECK(IsMainThread());
   return *instance;
 }
 
@@ -145,10 +150,16 @@ const AtomicString StyleEnvironmentVariables::GetVariableName(
 
 void StyleEnvironmentVariables::SetVariable(const AtomicString& name,
                                             const String& value) {
-  data_.Set(name,
-            CSSVariableData::Create(value, false /* is_animation_tainted */,
-                                    false /* is_attr_tainted */,
-                                    false /* needs_variable_resolution */));
+  SetVariable(name,
+              CSSVariableData::Create(value, false /* is_animation_tainted */,
+                                      false /* is_attr_tainted */,
+                                      CSSVariableData::HasReferences(false)));
+}
+
+void StyleEnvironmentVariables::SetVariable(const AtomicString& name,
+                                            CSSVariableData* value) {
+  CHECK(value);
+  data_.Set(name, value);
   InvalidateVariable(name);
 }
 
@@ -170,7 +181,7 @@ void StyleEnvironmentVariables::SetVariable(const AtomicString& name,
 
   CSSVariableData* variable_data = CSSVariableData::Create(
       value, false /* is_animation_tainted */, false /* is_attr_tainted */,
-      false /* needs_variable_resolution */);
+      CSSVariableData::HasReferences(false));
 
   TwoDimensionVariableValues* values_to_set = nullptr;
   auto it = two_dimension_data_.find(name);
@@ -274,11 +285,11 @@ void StyleEnvironmentVariables::DetachFromParent() {
 }
 
 String StyleEnvironmentVariables::FormatFloatPx(float value) {
-  return String::Format("%gpx", value);
+  return Format("{:g}px", value);
 }
 
 String StyleEnvironmentVariables::FormatPx(int value) {
-  return String::Format("%dpx", value);
+  return Format("{}px", value);
 }
 
 const FeatureContext* StyleEnvironmentVariables::GetFeatureContext() const {

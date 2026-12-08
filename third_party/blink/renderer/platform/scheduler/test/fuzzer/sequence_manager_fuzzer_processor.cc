@@ -1,3 +1,7 @@
+// Copyright 2026 The Chromium Authors
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
+
 #include "third_party/blink/renderer/platform/scheduler/test/fuzzer/sequence_manager_fuzzer_processor.h"
 
 #include "third_party/blink/renderer/platform/scheduler/test/fuzzer/simple_thread_impl.h"
@@ -20,9 +24,9 @@ SequenceManagerFuzzerProcessor::SequenceManagerFuzzerProcessor(
     bool log_for_testing)
     : log_for_testing_(log_for_testing),
       initial_time_(base::TimeTicks() + base::Milliseconds(1)),
-      thread_pool_manager_(std::make_unique<ThreadPoolManager>(this)),
-      main_thread_manager_(
-          std::make_unique<ThreadManager>(initial_time_, this)) {}
+      thread_pool_manager_(
+          std::make_unique<ThreadPoolManager>(this, initial_time_)),
+      main_thread_manager_(std::make_unique<ThreadManager>(this)) {}
 
 SequenceManagerFuzzerProcessor::~SequenceManagerFuzzerProcessor() = default;
 

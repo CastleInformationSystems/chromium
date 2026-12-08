@@ -5,7 +5,6 @@
 package org.chromium.net.impl;
 
 import android.content.Context;
-import android.content.pm.ApplicationInfo;
 import android.os.ConditionVariable;
 import android.os.Handler;
 import android.os.HandlerThread;
@@ -21,6 +20,7 @@ import org.jni_zero.NativeMethods;
 
 import org.chromium.base.CommandLine;
 import org.chromium.base.ContextUtils;
+import org.chromium.base.JniAndroid;
 import org.chromium.base.Log;
 import org.chromium.base.TraceEvent;
 import org.chromium.base.metrics.ScopedSysTraceEvent;
@@ -29,6 +29,9 @@ import org.chromium.net.NetLogCaptureMode;
 import org.chromium.net.NetworkChangeNotifier;
 import org.chromium.net.RegistrationPolicyAlwaysRegister;
 import org.chromium.net.httpflags.BaseFeature;
+import org.chromium.net.httpflags.ResolvedFlags;
+import org.chromium.net.httpflags.ResolvedFlags.Value;
+import org.chromium.net.impl.CronetLogger.CronetSource;
 
 import javax.annotation.concurrent.GuardedBy;
 
@@ -42,37 +45,32 @@ public class CronetLibraryLoader {
     @GuardedBy("sLoadLock")
     private static boolean sInitialized;
 
-    private static final String LIBRARY_NAME =
-            (BuildConfig.CRONET_FOR_AOSP_BUILD
-                    ? "httpengine"
-                    : "cronet." + ImplVersion.getCronetVersion());
-    private static final String TESTING_LIBRARY_NAME = LIBRARY_NAME + "_for_testing";
+    private static final String LIBRARY_NAME_HTTPENGINE = "httpengine";
+    // Library name used to include a version number. We will support this legacy path until all
+    // releases converge, at which point the LIBRARY_NAME_CRONET will be used exclusively.
+    private static final String LIBRARY_NAME_CRONET_VERSIONED =
+            "cronet." + ImplVersion.getCronetVersion();
+    private static final String LIBRARY_NAME_CRONET = "cronet";
+    private static final String TESTING_LIBRARY_SUFFIX = "_for_testing";
     private static boolean sSwitchToTestLibrary;
+    // HttpEngine is preloaded in Zygote. Re-loading should be a no-op, but System.loadLibrary is
+    // synchronized across threads, blocking concurrent native library loads.
+    // See b/539400536 for more details.
+    private static boolean sLibAlreadyLoaded;
     @VisibleForTesting public static final String TAG = CronetLibraryLoader.class.getSimpleName();
     // Thread used for initialization work and processing callbacks for
     // long-lived global singletons. This thread lives forever as things like
     // the global singleton NetworkChangeNotifier live on it and are never killed.
     private static final HandlerThread sInitThread = new HandlerThread("CronetInit");
+
+    // Flag containing a comma-separated list of UMA histogram name hashes allowed to be recorded.
+    // If empty or null, UMA recording is disabled. "*" allows all histograms.
+    static final String CRONET_UMA_ALLOWLIST_FLAG = "Cronet_CronetUmaAllowList";
     // Block calling native methods until this ConditionVariable opens to indicate loadLibrary()
     // is completed and native methods have been registered.
     private static final ConditionVariable sWaitForLibLoad = new ConditionVariable();
 
     private static final ConditionVariable sHttpFlagsLoaded = new ConditionVariable();
-
-    @VisibleForTesting
-    public static final String TRACE_NET_LOG_SYSTEM_PROPERTY_KEY = "debug.cronet.trace_netlog";
-
-    /**
-     * Ensure that native library is loaded and initialized. Can be called from any thread, the load
-     * and initialization is performed on init thread.
-     *
-     * @return True if the library was initialized as part of this call, false if it was already
-     *     initialized.
-     */
-    public static boolean ensureInitialized(
-            Context applicationContext, final CronetEngineBuilderImpl builder) {
-        return ensureInitialized(applicationContext, builder, /* libAlreadyLoaded= */ false);
-    }
 
     /**
      * This method will be called by the Zygote pre-fork to preload the native code. Which means
@@ -96,16 +94,43 @@ public class CronetLibraryLoader {
         }
     }
 
+    private static String getLibraryName(String libraryNamePrefix) {
+        return sSwitchToTestLibrary
+                ? libraryNamePrefix + TESTING_LIBRARY_SUFFIX
+                : libraryNamePrefix;
+    }
+
     @VisibleForTesting
     public static void loadLibrary() {
+        sLibAlreadyLoaded = true;
+
+        // Ensure this code contains a reference to JniAndroid. This makes it so that when ProGuard
+        // runs, it will correctly catch issues where the JniAndroid class is missing from the APK.
+        // This is especially relevant for the cronet_package_with_nativejava_apk test. If we didn't
+        // have this, we run a high risk of the absence of this class going unnoticed because:
+        //  - It has no other Java references to it (it is only called from native code);
+        //  - It is only used for crash handling, which is not easy to test;
+        //  - The consequences of the class being missing are only visible when Cronet crashes - it
+        //    will not affect normal operation.
+        var unused = JniAndroid.class;
+
+        if (BuildConfig.CRONET_FOR_AOSP_BUILD) {
+            // For AOSP we have only one library name, and exceptions should propagate.
+            System.loadLibrary(getLibraryName(LIBRARY_NAME_HTTPENGINE));
+        } else {
+            // For NON_AOSP, try the legacy versioned library name first, then the uniform name.
+            try {
+                System.loadLibrary(getLibraryName(LIBRARY_NAME_CRONET_VERSIONED));
+            } catch (UnsatisfiedLinkError e) {
+                // TODO(sporeba): This is a fallback supporting the new name pattern.
+                System.loadLibrary(getLibraryName(LIBRARY_NAME_CRONET));
+            }
+        }
         if (sSwitchToTestLibrary) {
-            System.loadLibrary(TESTING_LIBRARY_NAME);
             // Enable VLOG(2) unconditionally, as we want to get as much logging as possible when
             // running tests. Also, do this as early as possible so that early logs are not dropped.
             // See also https://crbug.com/433957945.
             CronetLibraryLoaderJni.get().setMinLogLevel(-2);
-        } else {
-            System.loadLibrary(LIBRARY_NAME);
         }
     }
 
@@ -114,10 +139,7 @@ public class CronetLibraryLoader {
         sSwitchToTestLibrary = true;
     }
 
-    public static boolean ensureInitialized(
-            Context applicationContext,
-            final CronetEngineBuilderImpl builder,
-            boolean libAlreadyLoaded) {
+    public static boolean ensureInitialized(Context applicationContext) {
         try (var traceEvent = ScopedSysTraceEvent.scoped("CronetLibraryLoader#ensureInitialized")) {
             synchronized (sLoadLock) {
                 if (sInitialized) return false;
@@ -146,16 +168,12 @@ public class CronetLibraryLoader {
                                 });
                     }
                 }
-                if (!libAlreadyLoaded) {
+                if (!sLibAlreadyLoaded) {
                     try (var loadLibTraceEvent =
                             ScopedSysTraceEvent.scoped(
                                     "CronetLibraryLoader#ensureInitialized loading native"
                                             + " library")) {
-                        if (builder.libraryLoader() != null) {
-                            builder.libraryLoader().loadLibrary(LIBRARY_NAME);
-                        } else {
-                            loadLibrary();
-                        }
+                        loadLibrary();
                     }
                 }
                 try (var nativeInitTraceEvent =
@@ -164,6 +182,18 @@ public class CronetLibraryLoader {
                     CommandLine.getInstance().switchToNativeImpl();
                     CronetLibraryLoaderJni.get()
                             .nativeInit(CronetManifest.shouldUsePerfetto(applicationContext));
+                }
+                try (var nativeUmaRecorderTraceEvent =
+                        ScopedSysTraceEvent.scoped(
+                                "CronetLibraryLoader#ensureInitialized calling "
+                                        + "CronetUmaRecorder#initialize")) {
+                    CronetSource source = NativeCronetEngineBuilderImpl.getCronetSource();
+                    ResolvedFlags flags = HttpFlagsForImpl.getHttpFlags(applicationContext, source);
+                    Value allowlistValue = flags.flags().get(CRONET_UMA_ALLOWLIST_FLAG);
+                    if (allowlistValue != null) {
+                        CronetUmaRecorder.initialize(
+                                applicationContext, allowlistValue.getStringValue(), source);
+                    }
                 }
                 String implVersion = ImplVersion.getCronetVersion();
                 if (!implVersion.equals(CronetLibraryLoaderJni.get().getCronetVersion())) {
@@ -175,9 +205,10 @@ public class CronetLibraryLoader {
                 }
                 Log.i(
                         TAG,
-                        "Cronet version: %s, arch: %s",
+                        "Cronet version: %s, arch: %s, source: %s",
                         implVersion,
-                        System.getProperty("os.arch"));
+                        System.getProperty("os.arch"),
+                        NativeCronetEngineBuilderImpl.getCronetSource());
                 setNativeLoggingLevel();
                 TraceEvent.onNativeTracingReady();
                 sWaitForLibLoad.open();
@@ -217,49 +248,6 @@ public class CronetLibraryLoader {
         return sInitThread.getLooper() == Looper.myLooper();
     }
 
-    private static @NetLogCaptureMode int getTraceNetLogCaptureMode() {
-        @NetLogCaptureMode int traceNetLogCaptureMode = NetLogCaptureMode.HEAVILY_REDACTED;
-        var requestedTraceNetLogCaptureMode =
-                AndroidOsSystemProperties.get(
-                        TRACE_NET_LOG_SYSTEM_PROPERTY_KEY, "heavily_redacted");
-        if (requestedTraceNetLogCaptureMode.equals("heavily_redacted")) {
-            traceNetLogCaptureMode = NetLogCaptureMode.HEAVILY_REDACTED;
-        } else if (requestedTraceNetLogCaptureMode.equals("on")) {
-            // Note DEFAULT is mapped to "on", not "default", to avoid confusion with regard to
-            // the default value of the system property.
-            traceNetLogCaptureMode = NetLogCaptureMode.DEFAULT;
-        } else if (requestedTraceNetLogCaptureMode.equals("include_sensitive")) {
-            traceNetLogCaptureMode = NetLogCaptureMode.INCLUDE_SENSITIVE;
-        } else if (requestedTraceNetLogCaptureMode.equals("everything")) {
-            traceNetLogCaptureMode = NetLogCaptureMode.EVERYTHING;
-        } else {
-            Log.w(
-                    TAG,
-                    "Unknown value for %s system property, ignoring: %s",
-                    TRACE_NET_LOG_SYSTEM_PROPERTY_KEY,
-                    requestedTraceNetLogCaptureMode);
-        }
-
-        if (traceNetLogCaptureMode > NetLogCaptureMode.HEAVILY_REDACTED) {
-            final var buildType = AndroidOsBuild.get().getType();
-            if (!buildType.equals("userdebug")
-                    && !buildType.equals("eng")
-                    && (ContextUtils.getApplicationContext().getApplicationInfo().flags
-                                    & ApplicationInfo.FLAG_DEBUGGABLE)
-                            == 0) {
-                Log.w(
-                        TAG,
-                        "Ignoring requested Cronet trace netlog capture mode (%s=%s) because"
-                                + " neither the device nor app are debuggable",
-                        TRACE_NET_LOG_SYSTEM_PROPERTY_KEY,
-                        requestedTraceNetLogCaptureMode);
-                traceNetLogCaptureMode = NetLogCaptureMode.HEAVILY_REDACTED;
-            }
-        }
-
-        return traceNetLogCaptureMode;
-    }
-
     /**
      * Runs Cronet initialization tasks on the init thread. Ensures that HTTP flags are loaded, the
      * NetworkChangeNotifier is initialzied and the init thread native MessageLoop is initialized.
@@ -279,9 +267,10 @@ public class CronetLibraryLoader {
             sHttpFlagsLoaded.open();
             NetworkChangeNotifier.init();
             NetworkChangeNotifier.setAutoDetectConnectivityState(
-                    new RegistrationPolicyAlwaysRegister(), /* forceUpdateNetworkState= */ false);
+                    new RegistrationPolicyAlwaysRegister());
 
-            final var traceNetLogCaptureMode = getTraceNetLogCaptureMode();
+            CronetPccAuditLogger.initialize();
+            final var traceNetLogCaptureMode = DebugFlags.getTraceNetLogCaptureMode();
 
             try (var libLoadTraceEvent =
                     ScopedSysTraceEvent.scoped(
@@ -370,12 +359,12 @@ public class CronetLibraryLoader {
         // using ContextUtils.initApplicationContext().
         Context applicationContext = ContextUtils.getApplicationContext();
         assert applicationContext != null;
-        ensureInitialized(applicationContext, null, /* libAlreadyLoaded= */ true);
+        ensureInitialized(applicationContext);
     }
 
     @CalledByNative
     private static void setNetworkThreadPriorityOnNetworkThread(int priority) {
-        Log.d(TAG, "Setting network thread priority to " + priority);
+        Log.d(TAG, "Setting network thread priority to %d", priority);
         Process.setThreadPriority(priority);
     }
 

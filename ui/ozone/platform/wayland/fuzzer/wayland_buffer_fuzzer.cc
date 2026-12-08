@@ -9,6 +9,7 @@
 #include <fuzzer/FuzzedDataProvider.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <unistd.h>
 
 #include <memory>
 #include <vector>
@@ -18,8 +19,10 @@
 #include "base/files/file_path.h"
 #include "base/files/file_util.h"
 #include "base/functional/bind.h"
+#include "base/logging.h"
 #include "base/message_loop/message_pump_type.h"
 #include "base/no_destructor.h"
+#include "base/posix/eintr_wrapper.h"
 #include "base/task/single_thread_task_executor.h"
 #include "base/test/bind.h"
 #include "base/test/icu_test_util.h"
@@ -88,7 +91,7 @@ struct Environment {
   }
 
   void SetTerminateGpuCallback(ui::WaylandBufferManagerHost* host) {
-    DCHECK(host);
+    CHECK(host, base::NotFatalUntil::M163);
     host->SetTerminateGpuCallback(base::BindOnce(
         &Environment::OnTerminateCallbackFired, base::Unretained(this)));
   }
@@ -103,7 +106,7 @@ struct Environment {
 
 extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
   static Environment env;
-  DCHECK(!env.terminated);
+  CHECK(!env.terminated, base::NotFatalUntil::M163);
 
   // Required for ICU initialization.
   static base::NoDestructor<base::AtExitManager> exit_manager;
@@ -151,8 +154,8 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
   test_api.SyncDisplay();
 
   base::FilePath temp_dir, temp_path;
-  base::ScopedFD fd =
-      base::CreateAndOpenFdForTemporaryFileInDir(temp_dir, &temp_path);
+  base::ScopedFD fd = base::CreateAndOpenFdForTemporaryFileInDir(
+      temp_dir, /*name_prefix=*/{}, &temp_path);
   EXPECT_TRUE(fd.is_valid());
 
   // 10K screens are reality these days.
@@ -183,10 +186,13 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
 
   auto* manager_host = connection->buffer_manager_host();
   env.SetTerminateGpuCallback(manager_host);
+  std::vector<mojo::PlatformHandle> fds;
+  for (uint32_t i = 0; i < kPlaneCount; ++i) {
+    fds.emplace_back(base::ScopedFD(HANDLE_EINTR(dup(fd.get()))));
+  }
   manager_host->CreateDmabufBasedBuffer(
-      mojo::PlatformHandle(std::move(fd)), buffer_size, strides, offsets,
-      modifiers, kFormat, kPlaneCount, gfx::ColorSpace(), gfx::HDRMetadata(),
-      kBufferId);
+      std::move(fds), buffer_size, strides, offsets, modifiers, kFormat,
+      kPlaneCount, gfx::ColorSpace(), gfx::HDRMetadata(), kBufferId);
 
   // Wait until the buffers are created.
   test_api.SyncDisplay();

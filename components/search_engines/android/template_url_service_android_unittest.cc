@@ -10,12 +10,16 @@
 #include "base/android/jni_android.h"
 #include "base/android/jni_string.h"
 #include "base/command_line.h"
+#include "base/containers/contains.h"  // JATTER(omnibox-ask)
 #include "base/strings/utf_string_conversions.h"
 #include "base/test/metrics/histogram_tester.h"
 #include "base/test/scoped_feature_list.h"
 #include "components/jatter/core/jatter_features.h"  // JATTER(omnibox-ask)
+#include "components/omnibox/common/omnibox_feature_configs.h"
+#include "components/omnibox/common/omnibox_features.h"
 #include "components/regional_capabilities/regional_capabilities_switches.h"
 #include "components/search_engines/search_engine_choice/search_engine_choice_utils.h"
+#include "components/search_engines/search_engine_settings_data_provider.h"
 #include "components/search_engines/search_engines_pref_names.h"
 #include "components/search_engines/search_terms_data.h"
 #include "components/search_engines/template_url_prepopulate_data.h"
@@ -26,6 +30,7 @@
 #include "components/signin/public/base/signin_switches.h"
 #include "components/sync_preferences/testing_pref_service_syncable.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "third_party/jni_zero/jni_zero.h"
 
 class TemplateUrlServiceAndroidUnitTest
     : public LoadedTemplateURLServiceUnitTestBase {
@@ -164,16 +169,19 @@ TEST_F(TemplateUrlServiceAndroidUnitTest, EditSearchEngine) {
 TEST_F(TemplateUrlServiceAndroidUnitTest, AddSearchEngine) {
   const std::u16string keyword = u"chromium";
   const std::u16string short_name = u"Add Test";
-  const std::string search_url = "http://chromium.org/search/add";
+  const std::string search_url_user = "http://chromium.org/search?q=%s";
+  const std::string search_url_internal =
+      "http://chromium.org/search?q={searchTerms}";
 
   EXPECT_TRUE(template_url_service_android().AddSearchEngine(
-      env(), short_name, keyword, search_url));
+      env(), short_name, keyword, search_url_user));
 
   TemplateURL* t_url = template_url_service().GetTemplateURLForKeyword(keyword);
   ASSERT_TRUE(t_url);
   EXPECT_EQ(t_url->short_name(), short_name);
-  EXPECT_EQ(t_url->url(), search_url);
+  EXPECT_EQ(t_url->url(), search_url_internal);
   EXPECT_FALSE(t_url->safe_for_autoreplace());
+  EXPECT_EQ(t_url->is_active(), TemplateURLData::ActiveStatus::kTrue);
 }
 
 TEST_F(TemplateUrlServiceAndroidUnitTest, AddSearchEngineFailed_KeywordExists) {
@@ -275,117 +283,22 @@ TEST_F(TemplateUrlServiceAndroidUnitTest, FilterUserSelectableTemplateUrls) {
   }
 }
 
-TEST_F(TemplateUrlServiceAndroidUnitTest, FilterTemplateUrlsByCategory) {
-  using Category = TemplateUrlServiceAndroid::TemplateUrlCategory;
-
-  TemplateURLData dse_data;
-  dse_data.SetShortName(u"dse");
-  dse_data.SetKeyword(u"dse");
-  dse_data.SetURL("http://dse.com/q={searchTerms}");
-  dse_data.is_active = TemplateURLData::ActiveStatus::kTrue;
-  dse_data.safe_for_autoreplace = false;
-  TemplateURL* t_dse =
-      template_url_service().Add(std::make_unique<TemplateURL>(dse_data));
-  template_url_service().SetUserSelectedDefaultSearchProvider(t_dse);
-
-  TemplateURLData prepop_data;
-  prepop_data.SetShortName(u"prepop");
-  prepop_data.SetKeyword(u"prepop");
-  prepop_data.SetURL("http://prepop.com/q={searchTerms}");
-  prepop_data.prepopulate_id = 1;
-  TemplateURL* t_prepop =
-      template_url_service().Add(std::make_unique<TemplateURL>(prepop_data));
-
-  TemplateURLData active_data;
-  active_data.SetShortName(u"active");
-  active_data.SetKeyword(u"active");
-  active_data.SetURL("http://active.com/q={searchTerms}");
-  active_data.is_active = TemplateURLData::ActiveStatus::kTrue;
-  active_data.safe_for_autoreplace = false;
-  TemplateURL* t_active =
-      template_url_service().Add(std::make_unique<TemplateURL>(active_data));
-
-  TemplateURLData inactive_data;
-  inactive_data.SetShortName(u"inactive");
-  inactive_data.SetKeyword(u"inactive");
-  inactive_data.SetURL("http://inactive.com/q={searchTerms}");
-  inactive_data.is_active = TemplateURLData::ActiveStatus::kFalse;
-  inactive_data.safe_for_autoreplace = false;
-  TemplateURL* t_inactive =
-      template_url_service().Add(std::make_unique<TemplateURL>(inactive_data));
-
-  TemplateURLData extension_data;
-  extension_data.SetShortName(u"extension");
-  extension_data.SetKeyword(u"extension");
-  extension_data.SetURL("http://extension.com/q={searchTerms}");
-  TemplateURL* t_extension =
-      template_url_service().Add(std::make_unique<TemplateURL>(
-          extension_data, TemplateURL::OMNIBOX_API_EXTENSION));
-
-  // Create two engines with the same keyword. One will be hidden.
-  TemplateURLData visible_data;
-  visible_data.SetShortName(u"visible");
-  visible_data.SetKeyword(u"duplicate");
-  visible_data.SetURL("http://visible.com/q={searchTerms}");
-  visible_data.safe_for_autoreplace = false;
-  TemplateURL* t_visible =
-      template_url_service().Add(std::make_unique<TemplateURL>(visible_data));
-
-  TemplateURLData hidden_data;
-  hidden_data.SetShortName(u"hidden");
-  hidden_data.SetKeyword(u"duplicate");
-  hidden_data.SetURL("http://hidden.com/q={searchTerms}");
-  hidden_data.safe_for_autoreplace = false;
-  TemplateURL* t_hidden_candidate =
-      template_url_service().Add(std::make_unique<TemplateURL>(hidden_data));
-  TemplateURL* t_best =
-      template_url_service().GetTemplateURLForKeyword(u"duplicate");
-
-  TemplateURL* t_hidden =
-      (t_best == t_visible) ? t_hidden_candidate : t_visible;
-
-  std::vector<raw_ptr<TemplateURL, VectorExperimental>> input_urls;
-  input_urls.push_back(t_dse);
-  input_urls.push_back(t_prepop);
-  input_urls.push_back(t_active);
-  input_urls.push_back(t_inactive);
-  input_urls.push_back(t_extension);
-  input_urls.push_back(t_hidden);
-
-  {
-    auto result = template_url_service_android().FilterTemplateUrlsByCategory(
-        input_urls, Category::kDefault);
-    EXPECT_EQ(result.size(), 2u);
-    EXPECT_EQ(result[0], t_dse);
-    EXPECT_EQ(result[1], t_prepop);
-  }
-
-  {
-    auto result = template_url_service_android().FilterTemplateUrlsByCategory(
-        input_urls, Category::kActiveSiteSearch);
-    EXPECT_EQ(result.size(), 1u);
-    EXPECT_EQ(result[0], t_active);
-  }
-
-  {
-    auto result = template_url_service_android().FilterTemplateUrlsByCategory(
-        input_urls, Category::kInactiveSiteSearch);
-    EXPECT_EQ(result.size(), 1u);
-    EXPECT_EQ(result[0], t_inactive);
-  }
-
-  {
-    auto result = template_url_service_android().FilterTemplateUrlsByCategory(
-        input_urls, Category::kExtension);
-    EXPECT_EQ(result.size(), 1u);
-    EXPECT_EQ(result[0], t_extension);
-  }
+TEST_F(TemplateUrlServiceAndroidUnitTest, CreateSettingsDataProvider) {
+  jni_zero::JniUniquePtr<search_engines::SearchEngineSettingsDataProvider>
+      provider =
+          template_url_service_android().CreateSettingsDataProvider(env());
+  EXPECT_NE(provider.get(), nullptr);
 }
 
 // --- JATTER(omnibox-ask): @jatter's place in Site search follows its feature,
-// as on desktop. ---
+// as on desktop. 159 moved Site search filtering from
+// TemplateUrlServiceAndroid::FilterTemplateUrlsByCategory() to
+// SearchEngineSettingsDataProvider, which skips the starter pack IDs that
+// GetDisabledStarterPackIdsForAndroid() returns.
+// TODO(jatter-m159): ported without a build; run on an Android host.
 TEST_F(TemplateUrlServiceAndroidUnitTest, JatterSiteSearchFollowsItsFeature) {
-  using Category = TemplateUrlServiceAndroid::TemplateUrlCategory;
+  using search_engines::SearchEngineSettingsDataProvider;
+  using search_engines::TemplateUrlCategory;
   using template_url_starter_pack_data::StarterPackId;
 
   TemplateURL* t_jatter =
@@ -400,24 +313,34 @@ TEST_F(TemplateUrlServiceAndroidUnitTest, JatterSiteSearchFollowsItsFeature) {
   }
   ASSERT_TRUE(t_jatter);
   ASSERT_EQ(t_jatter->is_active(), TemplateURLData::ActiveStatus::kTrue);
-  std::vector<raw_ptr<TemplateURL, VectorExperimental>> input_urls = {t_jatter};
+
+  jni_zero::JniUniquePtr<SearchEngineSettingsDataProvider> provider =
+      template_url_service_android().CreateSettingsDataProvider(env());
+  ASSERT_NE(provider.get(), nullptr);
 
   {
     base::test::ScopedFeatureList features(jatter::kJatterOmniboxAskRow);
-    auto result = template_url_service_android().FilterTemplateUrlsByCategory(
-        input_urls, Category::kActiveSiteSearch);
-    ASSERT_EQ(result.size(), 1u);
-    EXPECT_EQ(result[0], t_jatter);
+    auto disabled_ids =
+        SearchEngineSettingsDataProvider::GetDisabledStarterPackIdsForAndroid();
+    EXPECT_FALSE(disabled_ids.Has(StarterPackId::kJatter));
+    EXPECT_TRUE(base::Contains(
+        provider->GetTemplateUrlsByCategory(
+            TemplateUrlCategory::kActiveSiteSearch, disabled_ids),
+        t_jatter));
   }
   {
     base::test::ScopedFeatureList features;
     features.InitAndDisableFeature(jatter::kJatterOmniboxAskRow);
-    for (Category category :
-         {Category::kDefault, Category::kActiveSiteSearch,
-          Category::kInactiveSiteSearch, Category::kExtension}) {
-      EXPECT_TRUE(template_url_service_android()
-                      .FilterTemplateUrlsByCategory(input_urls, category)
-                      .empty());
+    auto disabled_ids =
+        SearchEngineSettingsDataProvider::GetDisabledStarterPackIdsForAndroid();
+    EXPECT_TRUE(disabled_ids.Has(StarterPackId::kJatter));
+    for (TemplateUrlCategory category :
+         {TemplateUrlCategory::kDefault, TemplateUrlCategory::kActiveSiteSearch,
+          TemplateUrlCategory::kInactiveSiteSearch,
+          TemplateUrlCategory::kExtension}) {
+      EXPECT_FALSE(base::Contains(
+          provider->GetTemplateUrlsByCategory(category, disabled_ids),
+          t_jatter));
     }
   }
 }
@@ -443,4 +366,28 @@ TEST_F(TemplateUrlServiceAndroidUnitTest, ActivateAndDeactivateSearchEngine) {
   EXPECT_EQ(
       template_url_service().GetTemplateURLForKeyword(keyword)->is_active(),
       TemplateURLData::ActiveStatus::kFalse);
+}
+
+TEST_F(TemplateUrlServiceAndroidUnitTest, GetDisplayUrl) {
+  const std::u16string keyword = u"chromium";
+  TemplateURLData data;
+  data.SetShortName(u"Display Test");
+  data.SetKeyword(keyword);
+  data.SetURL("http://chromium.org/search?q={searchTerms}");
+  TemplateURL* t_url =
+      template_url_service().Add(std::make_unique<TemplateURL>(data));
+
+  ASSERT_TRUE(t_url);
+
+  const std::u16string display_url =
+      template_url_service_android().GetDisplayUrl(
+          env(), reinterpret_cast<intptr_t>(t_url));
+
+  EXPECT_EQ(display_url, u"http://chromium.org/search?q=%s");
+}
+
+TEST_F(TemplateUrlServiceAndroidUnitTest, ExpandUrlTemplate) {
+  EXPECT_EQ(template_url_service_android().ExpandUrlTemplate(
+                "https://example.com/search?q={searchTerms}", u"cat pictures"),
+            GURL("https://example.com/search?q=cat+pictures"));
 }

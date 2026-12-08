@@ -12,6 +12,7 @@
 #include "base/android/jni_android.h"
 #include "base/android/jni_string.h"
 #include "base/android/scoped_java_ref.h"
+#include "base/check.h"
 #include "base/feature_list.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
@@ -19,6 +20,7 @@
 #include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/types/expected.h"
+#include "components/tabs/public/tab_interface.h"
 #include "components/version_info/android/channel_getter.h"
 #include "components/version_info/channel.h"
 #include "components/version_info/version_info.h"
@@ -42,7 +44,6 @@
 #include "components/webapps/common/web_page_metadata.mojom.h"
 #include "content/public/browser/manifest_icon_downloader.h"
 #include "content/public/browser/web_contents.h"
-#include "content/public/browser/web_contents_user_data.h"
 #include "net/base/url_util.h"
 #include "skia/ext/skia_utils_base.h"
 #include "third_party/blink/public/mojom/manifest/manifest.mojom.h"
@@ -51,10 +52,7 @@
 // Must come after all headers that specialize FromJniType() / ToJniType().
 #include "components/webapps/browser/android/webapps_jni_headers/AppBannerManager_jni.h"
 
-using base::android::ConvertJavaStringToUTF16;
-using base::android::ConvertJavaStringToUTF8;
-using base::android::ConvertUTF16ToJavaString;
-using base::android::ConvertUTF8ToJavaString;
+using base::android::AttachCurrentThread;
 using base::android::JavaRef;
 
 namespace webapps {
@@ -77,24 +75,38 @@ std::string ExtractQueryValueForName(const GURL& url, const std::string& name) {
 
 }  // anonymous namespace
 
+DEFINE_USER_DATA(AppBannerManagerAndroid);
+
 // static
-void AppBannerManagerAndroid::CreateForWebContents(
-    content::WebContents* web_contents,
-    std::unique_ptr<ChromeDelegate> delegate) {
-  if (FromWebContents(web_contents)) {
-    return;
+AppBannerManagerAndroid* AppBannerManagerAndroid::From(
+    tabs::TabInterface* tab) {
+  return tab ? Get(tab->GetUnownedUserDataHost()) : nullptr;
+}
+
+// static
+AppBannerManagerAndroid* AppBannerManagerAndroid::FromWebContents(
+    content::WebContents* web_contents) {
+  if (!web_contents) {
+    return nullptr;
   }
-  web_contents->SetUserData(UserDataKey(),
-                            base::WrapUnique(new AppBannerManagerAndroid(
-                                web_contents, std::move(delegate))));
+  return From(tabs::TabInterface::MaybeGetFromContents(web_contents));
+}
+
+AppBannerManagerAndroid::AppBannerManagerAndroid(
+    tabs::TabInterface& tab,
+    content::WebContents* web_contents,
+    std::unique_ptr<ChromeDelegate> delegate)
+    : AppBannerManagerAndroid(web_contents, std::move(delegate)) {
+  scoped_unowned_user_data_.emplace(tab.GetUnownedUserDataHost(), *this);
 }
 
 AppBannerManagerAndroid::AppBannerManagerAndroid(
     content::WebContents* web_contents,
     std::unique_ptr<ChromeDelegate> delegate)
-    : content::WebContentsUserData<AppBannerManagerAndroid>(*web_contents),
-      app_banner_manager_(AppBannerManager::Create(this, web_contents)),
+    : app_banner_manager_(AppBannerManager::Create(this, web_contents)),
       delegate_(std::move(delegate)) {
+  CHECK(web_contents);
+  CHECK(delegate_);
   CreateJavaBannerManager(web_contents);
 }
 
@@ -105,9 +117,9 @@ AppBannerManagerAndroid::~AppBannerManagerAndroid() {
 }
 
 AppBannerManagerAndroid::QueryNativeAppConfig::QueryNativeAppConfig(
-    const base::android::ScopedJavaLocalRef<jstring>& url,
-    const base::android::ScopedJavaLocalRef<jstring>& package,
-    const base::android::ScopedJavaLocalRef<jstring>& referrer)
+    const std::string& url,
+    const std::string& package,
+    const std::string& referrer)
     : url(url), package(package), referrer(referrer) {}
 
 AppBannerManagerAndroid::QueryNativeAppConfig::QueryNativeAppConfig(
@@ -124,8 +136,12 @@ bool AppBannerManagerAndroid::IsRunningForTesting(JNIEnv* env) {
   return app_banner_manager_->IsRunningForTesting();
 }
 
+void AppBannerManagerAndroid::RecheckInstallability(JNIEnv* env) {
+  app_banner_manager_->RecheckInstallabilityForLoadedPage();
+}
+
 int AppBannerManagerAndroid::GetPipelineStatusForTesting(JNIEnv* env) {
-  return static_cast<int>(app_banner_manager_->state());
+  return static_cast<int>(app_banner_manager_->state_for_testing());
 }
 
 int AppBannerManagerAndroid::GetBadgeStatusForTesting(JNIEnv* env) {
@@ -139,13 +155,12 @@ void AppBannerManagerAndroid::OnAppDetailsRetrieved(
     JNIEnv* env,
     int request_id,
     const JavaRef<jobject>& japp_data,
-    const JavaRef<jstring>& japp_title,
-    const JavaRef<jstring>& japp_package,
-    const JavaRef<jstring>& jicon_url) {
+    std::u16string&& app_title,
+    std::string&& app_package,
+    std::string&& icon_url) {
   // If the state isn't fetching native data, that means the page must have
   // navigated or reset in some way.
-  if (app_banner_manager_->state() !=
-      AppBannerManager::State::FETCHING_NATIVE_DATA) {
+  if (!app_banner_manager_->IsFetchingNativeData()) {
     return;
   }
   if (request_id != current_native_request_id_) {
@@ -156,9 +171,7 @@ void AppBannerManagerAndroid::OnAppDetailsRetrieved(
   }
   current_native_request_id_ = std::nullopt;
   native_java_app_data_.Reset(japp_data);
-  std::string app_package = ConvertJavaStringToUTF8(env, japp_package);
-  std::u16string app_title = ConvertJavaStringToUTF16(env, japp_title);
-  GURL primary_icon_url = GURL(ConvertJavaStringToUTF8(env, jicon_url));
+  GURL primary_icon_url = GURL(icon_url);
 
   if (app_package.empty()) {
     std::move(native_check_callback_storage_)
@@ -168,7 +181,7 @@ void AppBannerManagerAndroid::OnAppDetailsRetrieved(
   }
 
   bool icon_download_initiated = content::ManifestIconDownloader::Download(
-      &GetWebContents(), primary_icon_url,
+      app_banner_manager_->web_contents(), primary_icon_url,
       WebappsIconUtils::GetIdealHomescreenIconSizeInPx(),
       WebappsIconUtils::GetMinimumHomescreenIconSizeInPx(),
       /* maximum_icon_size_in_px= */ std::numeric_limits<int>::max(),
@@ -191,7 +204,7 @@ void AppBannerManagerAndroid::ShowBannerFromBadge(
   // Close our bindings to ensure that any existing beforeinstallprompt events
   // cannot trigger add to home screen (which would cause a crash). If the
   // banner is dismissed, the event will be resent.
-  app_banner_manager_->ResetBindings();
+  app_banner_manager_->PrepareForBannerPromptReplacement();
 }
 
 // static
@@ -228,7 +241,8 @@ bool AppBannerManagerAndroid::CanRequestAppBanner() const {
   // Note: This check is actually for "A2HS" aka add shortcuts. It doesn't
   // really belongs here.
   if (!Java_AppBannerManager_isSupported(env) ||
-      !WebappsClient::Get()->CanShowAppBanners(&GetWebContents())) {
+      !WebappsClient::Get()->CanShowAppBanners(
+          app_banner_manager_->web_contents())) {
     return false;
   }
   return true;
@@ -247,13 +261,14 @@ AppBannerManagerAndroid::ParamsToPerformInstallableWebAppCheck() {
 }
 
 bool AppBannerManagerAndroid::ShouldDoNativeAppCheck(
-    const blink::mojom::Manifest& manifest) const {
-  if (!manifest.prefer_related_applications || java_banner_manager_.is_null()) {
+    const blink::Manifest& manifest) const {
+  if (!manifest.prefer_related_applications() ||
+      java_banner_manager_.is_null()) {
     return false;
   }
   // Ensure there is at least one related app specified that is supported on
   // the current platform.
-  for (const auto& application : manifest.related_applications) {
+  for (const auto& application : manifest.related_applications()) {
     if (base::EqualsASCII(application.platform.value_or(std::u16string()),
                           kPlatformPlay)) {
       return true;
@@ -265,22 +280,22 @@ bool AppBannerManagerAndroid::ShouldDoNativeAppCheck(
 void AppBannerManagerAndroid::DoNativeAppInstallableCheck(
     content::WebContents* web_contents,
     const GURL& validated_url,
-    const blink::mojom::Manifest& manifest,
+    const blink::Manifest& manifest,
     NativeCheckCallback callback) {
-  CHECK(manifest.prefer_related_applications &&
+  CHECK(manifest.prefer_related_applications() &&
         !java_banner_manager_.is_null());
 
   InstallableStatusCode code = InstallableStatusCode::NO_ERROR_DETECTED;
-  for (const auto& application : manifest.related_applications) {
-    JNIEnv* env = base::android::AttachCurrentThread();
+  for (const auto& application : manifest.related_applications()) {
     base::expected<QueryNativeAppConfig, InstallableStatusCode> result =
-        GetNativeAppFetchRequestConfig(validated_url, env, application);
+        GetNativeAppFetchRequestConfig(validated_url, application);
 
     if (!result.has_value()) {
       code = result.error();
       continue;
     }
 
+    JNIEnv* env = AttachCurrentThread();
     TrackDisplayEvent(DISPLAY_EVENT_NATIVE_APP_BANNER_REQUESTED);
     // Send the info to the Java side to get info about the app.
     // This async call will run OnAppDetailsRetrieved() when completed.
@@ -304,7 +319,7 @@ void AppBannerManagerAndroid::OnWebAppInstallableCheckedNoErrors(
 
 base::expected<void, InstallableStatusCode>
 AppBannerManagerAndroid::CanRunWebAppInstallableChecks(
-    const blink::mojom::Manifest& manifest) {
+    const blink::Manifest& manifest) {
   if (!webapps::WebappsUtils::AreWebManifestUrlsWebApkCompatible(manifest)) {
     return base::unexpected(
         InstallableStatusCode::URL_NOT_SUPPORTED_FOR_WEBAPK);
@@ -323,10 +338,8 @@ bool AppBannerManagerAndroid::IsRelatedNonWebAppInstalled(
     return false;
   }
 
-  JNIEnv* env = base::android::AttachCurrentThread();
-  base::android::ScopedJavaLocalRef<jstring> java_id(
-      ConvertUTF16ToJavaString(env, related_app.id.value()));
-  return Java_AppBannerManager_isRelatedNonWebAppInstalled(env, java_id);
+  return Java_AppBannerManager_isRelatedNonWebAppInstalled(
+      AttachCurrentThread(), related_app.id.value());
 }
 
 void AppBannerManagerAndroid::MaybeShowAmbientBadge(
@@ -338,19 +351,22 @@ void AppBannerManagerAndroid::MaybeShowAmbientBadge(
                              current_config->web_app_data.manifest_id) {
     // TODO(https://crbug.com/324322110): remove once crash understood.
     DUMP_WILL_BE_CHECK(false)
-        << "Pipeline state:" << static_cast<int>(app_banner_manager_->state());
+        << "Pipeline state:"
+        << static_cast<int>(app_banner_manager_->state_for_testing());
     return;
   }
 
   ambient_badge_manager_ = std::make_unique<AmbientBadgeManager>(
-      GetWebContents(), delegate_->GetSegmentationPlatformService(),
+      *app_banner_manager_->web_contents(),
+      delegate_->GetSegmentationPlatformService(),
       *delegate_->GetPrefService());
 
   std::unique_ptr<AddToHomescreenParams> a2hs_params =
       AppBannerManagerAndroid::CreateAddToHomescreenParams(
           install_config, native_java_app_data_,
-          InstallableMetrics::GetInstallSource(&GetWebContents(),
-                                               InstallTrigger::AMBIENT_BADGE));
+          InstallableMetrics::GetInstallSource(
+              app_banner_manager_->web_contents(),
+              InstallTrigger::AMBIENT_BADGE));
 
   ambient_badge_manager_->MaybeShow(
       install_config.validated_url, install_config.GetWebOrNativeAppName(),
@@ -371,8 +387,9 @@ void AppBannerManagerAndroid::MaybeShowAmbientBadge(
                                   install_config.validated_url))));
 }
 
-void AppBannerManagerAndroid::ShowBannerUi(WebappInstallSource install_source,
-                                           const InstallBannerConfig& config) {
+AppBannerManager::ShowBannerUiResult AppBannerManagerAndroid::ShowBannerUi(
+    WebappInstallSource install_source,
+    const InstallBannerConfig& config) {
   content::WebContents* contents = app_banner_manager_->web_contents();
   DCHECK(contents);
 
@@ -400,15 +417,12 @@ void AppBannerManagerAndroid::ShowBannerUi(WebappInstallSource install_source,
 
   if (was_shown) {
     if (native_java_app_data_.is_null()) {
-      app_banner_manager_->ReportStatus(
-          InstallableStatusCode::SHOWING_WEB_APP_BANNER);
+      return AppBannerManager::ShowBannerUiResult::kShownWebApp;
     } else {
-      app_banner_manager_->ReportStatus(
-          InstallableStatusCode::SHOWING_NATIVE_APP_BANNER);
+      return AppBannerManager::ShowBannerUiResult::kShownNativeApp;
     }
   } else {
-    app_banner_manager_->ReportStatus(
-        InstallableStatusCode::FAILED_TO_CREATE_BANNER);
+    return AppBannerManager::ShowBannerUiResult::kFailed;
   }
 }
 
@@ -574,7 +588,6 @@ base::expected<AppBannerManagerAndroid::QueryNativeAppConfig,
                InstallableStatusCode>
 AppBannerManagerAndroid::GetNativeAppFetchRequestConfig(
     const GURL& validated_url,
-    JNIEnv* env,
     const blink::Manifest::RelatedApplication& related_application) const {
   if (!related_application.platform.has_value() ||
       !base::EqualsASCII(related_application.platform.value(), kPlatformPlay)) {
@@ -621,14 +634,7 @@ AppBannerManagerAndroid::GetNativeAppFetchRequestConfig(
   }
   referrer += "playinline=chrome_inline";
 
-  base::android::ScopedJavaLocalRef<jstring> jurl(
-      ConvertUTF8ToJavaString(env, validated_url.spec()));
-  base::android::ScopedJavaLocalRef<jstring> jpackage(
-      ConvertUTF8ToJavaString(env, id));
-  base::android::ScopedJavaLocalRef<jstring> jreferrer(
-      ConvertUTF8ToJavaString(env, referrer));
-
-  return QueryNativeAppConfig(jurl, jpackage, jreferrer);
+  return QueryNativeAppConfig(validated_url.spec(), id, referrer);
 }
 
 void AppBannerManagerAndroid::OnNativeAppIconFetched(std::string app_package,
@@ -668,10 +674,11 @@ bool AppBannerManagerAndroid::MaybeShowPwaBottomSheetController(
   const WebAppBannerData& web_app_data = config.web_app_data;
 
   // Do not show the peeked bottom sheet if it was recently dismissed.
-  if (!expand_sheet && AppBannerSettingsHelper::WasBannerRecentlyBlocked(
-                           &GetWebContents(), config.validated_url,
-                           web_app_data.manifest_id.spec(),
-                           AppBannerManager::GetCurrentTime())) {
+  if (!expand_sheet &&
+      AppBannerSettingsHelper::WasBannerRecentlyBlocked(
+          app_banner_manager_->web_contents(), config.validated_url,
+          web_app_data.manifest_id.spec(),
+          AppBannerManager::GetCurrentTime())) {
     return false;
   }
 
@@ -699,35 +706,28 @@ void AppBannerManagerAndroid::InvalidateWeakPtrsForThisNavigation() {
   weak_factory_.InvalidateWeakPtrs();
 }
 
-WEB_CONTENTS_USER_DATA_KEY_IMPL(AppBannerManagerAndroid);
-
 // static
 static base::android::ScopedJavaLocalRef<jobject>
 JNI_AppBannerManager_GetJavaBannerManagerForWebContents(
     JNIEnv* env,
-    const JavaRef<jobject>& java_web_contents) {
-  auto* manager = AppBannerManagerAndroid::FromWebContents(
-      content::WebContents::FromJavaWebContents(java_web_contents));
+    content::WebContents* web_contents) {
+  auto* manager = AppBannerManagerAndroid::FromWebContents(web_contents);
   return manager ? manager->GetJavaBannerManager()
                  : base::android::ScopedJavaLocalRef<jobject>();
 }
 
 // static
-static base::android::ScopedJavaLocalRef<jstring>
-JNI_AppBannerManager_GetInstallableWebAppManifestId(
+static std::string JNI_AppBannerManager_GetInstallableWebAppManifestId(
     JNIEnv* env,
-    const base::android::JavaRef<jobject>& java_web_contents) {
-  return base::android::ConvertUTF8ToJavaString(
-      env, AppBannerManager::GetInstallableWebAppManifestId(
-               content::WebContents::FromJavaWebContents(java_web_contents)));
+    content::WebContents* web_contents) {
+  return AppBannerManager::GetInstallableWebAppManifestId(web_contents);
 }
 
 // static
 static bool JNI_AppBannerManager_IsProbablyPromotable(
     JNIEnv* env,
-    const base::android::JavaRef<jobject>& java_web_contents) {
-  auto* manager = AppBannerManager::FromWebContents(
-      content::WebContents::FromJavaWebContents(java_web_contents));
+    content::WebContents* web_contents) {
+  auto* manager = AppBannerManager::FromWebContents(web_contents);
   if (!manager) {
     return false;
   }

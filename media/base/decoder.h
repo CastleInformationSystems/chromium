@@ -10,11 +10,13 @@
 
 #include "media/base/media_export.h"
 #include "media/base/status.h"
+#include "media/gpu/buildflags.h"
 
 namespace media {
 
 // List of known AudioDecoder implementations; recorded to UKM, always add new
 // values to the end and do not reorder or delete values from this list.
+// LINT.IfChange(AudioDecoderType)
 enum class AudioDecoderType : int {
   kUnknown = 0,          // Decoder name string is not recognized or n/a.
   kFFmpeg = 1,           // FFmpegAudioDecoder
@@ -27,13 +29,17 @@ enum class AudioDecoderType : int {
   kMediaFoundation = 8,  // MediaFoundationAudioDecoder
   kPassthroughDTS = 9,   // Passthrough DTS audio
   kSymphonia = 10,       // Symphonia Rust-backed SymphoniaAudioDecoder.
+  kOpus = 11,            // OpusAudioDecoder
+  kIamf = 12,            // IAMFDecoder
 
   // Keep this at the end and equal to the last entry.
-  kMaxValue = kSymphonia,
+  kMaxValue = kIamf,
 };
+// LINT.ThenChange(//tools/metrics/histograms/enums.xml:AudioDecoderType)
 
 // List of known VideoDecoder implementations; recorded to UKM, always add new
 // values to the end and do not reorder or delete values from this list.
+// LINT.IfChange(VideoDecoderType)
 enum class VideoDecoderType : int {
   kUnknown = 0,  // Decoder name string is not recognized or n/a.
   // kGpu = 1,      // GpuVideoDecoder (DEPRECATED)
@@ -56,15 +62,27 @@ enum class VideoDecoderType : int {
   kTesting = 17,       // Never send this to UKM, for tests only.
   kOutOfProcess = 18,  // OOPVideoDecoder (Linux and ChromeOS)
   kVideoToolbox = 19,  // VideoToolboxVideoDecoder (Mac)
+  kDav2d = 20,         // Dav2dVideoDecoder
 
   // Keep this at the end and equal to the last entry.
-  kMaxValue = kVideoToolbox
+  kMaxValue = kDav2d
 };
+// LINT.ThenChange(//tools/metrics/histograms/enums.xml:VideoDecoderType)
 
 MEDIA_EXPORT const char* GetDecoderName(AudioDecoderType type);
 MEDIA_EXPORT const char* GetDecoderName(VideoDecoderType type);
 MEDIA_EXPORT std::ostream& operator<<(std::ostream& out, AudioDecoderType type);
 MEDIA_EXPORT std::ostream& operator<<(std::ostream& out, VideoDecoderType type);
+
+#if BUILDFLAG(USE_VAAPI) || BUILDFLAG(USE_V4L2_CODEC)
+// Returns the active hardware video acceleration backend for Linux. Used by the
+// decoder, encoder, image processor and mojo media clients so they share a
+// consistent backend. When both USE_VAAPI and USE_V4L2_CODEC are compiled in,
+// this consults the kPreferV4L2VideoAcceleration feature (default: VA-API).
+// Otherwise, it returns whichever backend is compiled in. Never returns
+// kOutOfProcess; OOP selection is layered on top by the caller.
+MEDIA_EXPORT VideoDecoderType ActiveLinuxVideoDecoderType();
+#endif  // BUILDFLAG(USE_VAAPI) || BUILDFLAG(USE_V4L2_CODEC)
 
 class MEDIA_EXPORT Decoder {
  public:

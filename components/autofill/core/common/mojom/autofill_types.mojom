@@ -12,16 +12,16 @@ import "ui/gfx/geometry/mojom/geometry.mojom";
 import "url/mojom/url.mojom";
 
 // The form control types supported by Autofill: a subset of
-// blink::mojom::FormControlType plus kContentEditable.
+// blink::mojom::FormControlType plus kContentEditable and kSyntheticSelectOne.
 // Do not modify the integer values because they are used UKM metrics.
 enum FormControlType {
   kContentEditable = 0,
-  kInputCheckbox = 1,
+  // deprecated: kInputCheckbox = 1,
   kInputEmail = 2,
   kInputMonth = 3,
   kInputNumber = 4,
   kInputPassword = 5,
-  kInputRadio = 6,
+  // deprecated: kInputRadio = 6,
   kInputSearch = 7,
   kInputTelephone = 8,
   kInputText = 9,
@@ -31,6 +31,10 @@ enum FormControlType {
   // deprecated: kSelectList = 13
   kTextArea = 14,
   kInputDate = 15,
+  // deprecated: kInputHiddenEmailVerification = 16,
+  // A form control behaving like select-one, but is not implemented using
+  // <select> (often implemented through divs and click handlers).
+  kSyntheticSelectOne = 17,
 };
 
 // The list of all HTML autocomplete field mode hints supported by Chrome.
@@ -183,6 +187,7 @@ enum FocusedFieldType {
   kFillableWebauthnTaggedField,
   kFillableUsernameField,
   kFillablePasswordField,
+  kContenteditableField,
 };
 
 // Describes how a form button is implemented in HTML source. Should be
@@ -197,54 +202,6 @@ enum ButtonTitleType {
   HYPERLINK = 5,                   // e.g. <a class='button'>
   DIV = 6,                         // e.g. <div id='submit'>
   SPAN = 7                         // e.g. <span name='btn'>
-};
-
-// Describes various criteria (e.g. there are empty fields in the form) that
-// affect whether a form is ready for submission. Don't change IDs as they are
-// used for metrics.
-// TODO(crbug.com/40209736): Basically, the browser needs just a boolean: submit
-// or not. Once related projects (crbug.com/1393043, crbug.com/1319364) are
-// done or archived, this enum can be removed.
-enum SubmissionReadinessState {
-  // No information received. Supposed to be unused on Android.
-  kNoInformation = 0,
-  // Error occurred while assessing submission readiness. Ideally, Chrome
-  // should not report such votes. Otherwise, |CalculateSubmissionReadiness|
-  // should be corrected.
-  kError = 1,
-
-  // Various blockers of forms submission.
-  // There is only a sole password field.
-  // TODO(crbug.com/40223173): For now this entry doesn't trigger submission,
-  // but ideally Touch-To-Fill should be able to log a user in with just one
-  // tap, i.e. TTF should submit both single username and single password
-  // forms.
-  kNoUsernameField = 2,
-  // There are fields between username and password fields.
-  kFieldBetweenUsernameAndPassword = 3,
-  // There is a field right after the password field by focus traversal.
-  kFieldAfterPasswordField = 4,
-  // There are other empty fields. If the |kFieldBetweenUsernameAndPassword| or
-  // |kFieldAfterPasswordField| criteria are matched, they should be reported,
-  // not this one.
-  kEmptyFields = 5,
-  // No empty fields and there are more than two visible fields.
-  kMoreThanTwoFields = 6,
-
-  // The most conservative criterion for submission.
-  // There are only two visible fields: username and password.
-  kTwoFields = 7,
-
-  // There is only a sole username field.
-  // TODO(crbug.com/40223173): For now this entry doesn't trigger submission,
-  // but ideally Touch-To-Fill should be able to log a user in with just one
-  // tap, i.e. TTF should submit both single username and single password
-  // forms.
-  kNoPasswordField = 8,
-
-  // A child frame which is likely to be CAPTCHA was detected within the
-  // password form. Do not trigger submission in this case.
-  kLikelyHasCaptcha = 9,
 };
 
 // autofill::FrameToken (components/autofill/core/common/unique_ids.h)
@@ -285,22 +242,19 @@ struct SelectOption {
 
 // autofill::AutocompleteParsingResult
 // (components/autofill/core/common/autocomplete_parsing_util.h)
+// LINT.IfChange(AutocompleteParsingResult)
 struct AutocompleteParsingResult {
   string section;
   HtmlFieldMode mode;
   HtmlFieldType field_type;
   bool webauthn;
   bool webidentity;
+  bool email_verification_token;
 };
+// LINT.ThenChange(//components/autofill/core/common/autocomplete_parsing_util.h)
 
 // autofill::FormFieldData (components/autofill/core/common/form_field_data.h)
 struct FormFieldData {
-  enum CheckStatus {
-    kNotCheckable,
-    kCheckableButUnchecked,
-    kChecked,
-  };
-
   // Copied to components/autofill/ios/browser/resources/autofill_controller.js.
   enum RoleAttribute {
     // "presentation"
@@ -311,26 +265,23 @@ struct FormFieldData {
 
   // From which source the label is inferred.
   enum LabelSource {
-    kUnknown,           // No label.
-    kLabelTag,          // <label> sibling/ancestor.
-    kPTag,              // <p> sibling.
-    kDivTable,          // <div> ancestor.
-    kTdTag,             // <td> sibling.
-    kDdTag,             // <dd> sibling.
-    kLiTag,             // <li> ancestor.
-    kPlaceHolder,       // placeholder attribute.
-    kAriaLabel,         // aria-label attribute.
-    kCombined,          // Text node sibling (includes <b>, etc).
-    kValue,             // value attribute.
-    kForId,             // <label> for-attribute that links to an control
-                        // via its id attribute.
-    kForName,           // <label> for-attribute that links to an control
-                        // via its name attribute.
-    kForShadowHostId,   // <label> for-attribute that links to an control
-                        // (inside a shadow DOM) via its id attribute.
-    kForShadowHostName, // <label> for-attribute that links to an control
-                        // (inside a shadow DOM) via its name attribute.
-    kOverlayingLabel,   // Succeeding DOM node overlaying the input.
+    kUnknown,                  // No label.
+    kLabelTag,                 // <label> sibling/ancestor.
+    kPTag,                     // <p> sibling.
+    kDivTable,                 // <div> ancestor.
+    kTdTag,                    // <td> sibling.
+    kDdTag,                    // <dd> sibling.
+    kLiTag,                    // <li> ancestor.
+    kPlaceHolder,              // placeholder attribute.
+    kAriaLabel,                // aria-label attribute.
+    kCombined,                 // Text node sibling (includes <b>, etc).
+    kValue,                    // value attribute.
+    kForId,                    // <label> for-attribute that links to an control
+                               // via its id attribute.
+    kForName,                  // <label> for-attribute that links to an control
+                               // via its name attribute.
+    kOverlayingLabel,          // Succeeding DOM node overlaying the input.
+    kCustomFormControlScript,  // Provided by a custom form control script.
   };
 
   mojo_base.mojom.String16 label;
@@ -345,6 +296,7 @@ struct FormFieldData {
   AutocompleteParsingResult? parsed_autocomplete;
   mojo_base.mojom.String16 pattern;
   mojo_base.mojom.String16 placeholder;
+  mojo_base.mojom.String16 placeholder_attribute;
   mojo_base.mojom.String16 css_classes;
   mojo_base.mojom.String16 aria_label;
   mojo_base.mojom.String16 aria_description;
@@ -356,7 +308,6 @@ struct FormFieldData {
 
   uint64 max_length;
   bool is_autofilled_according_to_renderer;
-  CheckStatus check_status;
   bool is_focusable;
   bool is_visible;
   bool should_autocomplete;
@@ -416,6 +367,7 @@ struct FormData {
 // (components/autofill/core/common/form_field_data_predictions.h)
 struct FormFieldDataPredictions {
   string host_form_signature;
+  string host_form_structural_signature;
   string signature;
   string heuristic_type;
   // The type predicted by the Password Manager's ML model.
@@ -427,13 +379,13 @@ struct FormFieldDataPredictions {
   string attribute_types;
   string format_string;
   string parseable_name;
-  string parseable_label;
   string section;
   // See AutofillField for information on the ranks.
   uint32 rank;
   uint32 rank_in_signature_group;
   uint32 rank_in_host_form;
   uint32 rank_in_host_form_signature_group;
+  bool did_trigger_javascript_autofill;
 };
 
 // autofill::FormDataPredictions
@@ -519,8 +471,8 @@ struct TriggeringField {
 struct PasswordSuggestionRequest {
   TriggeringField field;
   FormData form_data;
-  uint64 username_field_index;
-  uint64 password_field_index;
+  FieldRendererId username_field_id;
+  FieldRendererId password_field_id;
 };
 
 // autofill::ParsingResult
@@ -560,12 +512,20 @@ enum FormActionType {
 
 // The possible actions that Autofill can perform on fields.
 enum FieldActionType {
-  kReplaceAll,              // Replace the field's current value.
-  kReplaceSelection,        // Replace only the currently selected text.
-  kSelectAll,               // Selects all the text within this field.
-  kReplaceAtMemoryTrigger,  // Replaces the "@@" trigger preceding the cursor.
+  // Replace the field's current value.
+  kReplaceAll,
+  // Replace only the currently selected text. This may use smart replace, which
+  // may insert spaces around the value.
+  kReplaceSelection,
+  // Replaces the text that was selected at the time AtMemory was triggered
+  // according to AutofillAgent's bookkeeping. This may use smart replace, which
+  // may insert spaces around the value.
+  kReplaceSelectionForAtMemory,
+  // Selects all the text within this field.
+  kSelectAll,
 };
 
+// LINT.IfChange(AutofillSuggestionTriggerSource)
 // Describes which action triggered Autofill suggestions. This has implications
 // how the suggestions behave, as described below.
 // Some further properties of suggestions are implied by the source. See
@@ -622,7 +582,7 @@ enum AutofillSuggestionTriggerSource {
   kManualFallbackPasswords = 12,
   // Suggestions triggered by selecting the Plus Address manual fallback entry
   // from the Chrome context menu.
-  kManualFallbackPlusAddresses = 13,
+  // 13 is deprecated.
   // Suggestions are triggered after the user the user closed a dialog. For
   // example, this can be profile edit or delete dialog. This trigger source
   // is used only if the suggestions were triggered manually via the Chrome
@@ -638,37 +598,62 @@ enum AutofillSuggestionTriggerSource {
   // after the field was focused (likely due to autofocus on the page load).
   kPasswordManagerProcessedFocusedField = 17,
   // kAutofillAi = 18 is deprecated
-  // An update to the suggestions is triggered, e.g. because a user decided
-  // to refresh a plus address suggestion or because a network request for a
-  // plus address suggestion terminated and its result needs to be shown.
-  // This value is not allowed to be sent from the renderer to the browser since
-  // it disables some of the click-jacking protections in the browser.
-  kPlusAddressUpdatedInBrowserProcess = 19,
+  // kPlusAddressUpdatedInBrowserProcess = 19 is deprecated
   // Suggestion triggered when Password Manager detects a potentially failed
   // login attempt that used a credential with a recovery password.
   kProactivePasswordRecovery = 20,
   // Suggestions triggered by the GLIC service.
   kGlic = 21,
-  // Suggestions triggered by the @memory feature (typing "@@").
-  kAtMemory = 22,
+  // Suggestions triggered by the AtMemory feature (typing "@@").
+  // kAtMemoryTriggerString = 22 is deprecated
+  // Suggestions triggered by the AtMemory feature via context menu.
+  kAtMemoryContextMenu = 23,
+  // Suggestions triggered by the inactivity timer.
+  kAtMemoryInactivityNudge = 24,
+  // Suggestions triggered by the AtMemory keyboard shortcut.
+  kAtMemoryKeyboardShortcut = 25,
+  // Suggestions triggered by the AtMemory double Ctrl press.
+  kAtMemoryDoubleCtrl = 26,
+  // Suggestions triggered when a Gmail one-time password becomes available.
+  kGmailOneTimePasswordAvailable = 27,
+};
+// LINT.ThenChange(/tools/metrics/histograms/metadata/autofill/enums.xml:AutofillSuggestionTriggerSource)
+
+// Represents the type of modification made by JavaScript to a form field's
+// value.
+enum JavaScriptModificationType {
+  // The value did not change at all (i.e. JS tried setting the value to X but
+  // the field value was already X).
+  kTrivial = 0,
+  // The value changed in no particular way.
+  kReassignment = 1,
+  // The field was empty and a non-empty value was set by JavaScript.
+  kEmptyToNonEmpty = 2,
+  // The field was non-empty and cleared by JavaScript.
+  kClearing = 3,
+  // The field was non-empty and the old value is a prefix of the new value.
+  kPrefixCompletion = 4,
+  // The field was non-empty and the old value is a non-prefix substring of the
+  // new value.
+  kSubstringCompletion = 5,
 };
 
-// Encapsulates the data for a potential "Sign in with Google" button.
-struct SiwgButtonData {
-  // The DOM node ID of the button element.
-  int64 dom_node_id;
-  // The visible text of the button.
-  mojo_base.mojom.String16 text;
-  // The HTML id attribute of the button.
-  mojo_base.mojom.String16 id_attribute;
-  // The HTML class attribute of the button.
-  mojo_base.mojom.String16 class_attribute;
-  // The ARIA label of the button.
-  mojo_base.mojom.String16 aria_label;
-  // The HTML href attribute of the button.
-  mojo_base.mojom.String16 href_attribute;
-  // The HTML role attribute of the button.
-  mojo_base.mojom.String16 role;
-  // The HTML tag name of the button.
-  mojo_base.mojom.String16 tag_name;
+// Represents a form field modification performed by custom JavaScript autofill
+// during a detection window.
+struct JavaScriptFieldModification {
+  FieldRendererId field_id;
+  // The net modification type comparing the field's value prior to the first
+  // JavaScript modification in the window against its final value at the end of
+  // the window.
+  JavaScriptModificationType modification_type;
+  // The timestamp of the first JavaScript modification to this field during the
+  // window.
+  mojo_base.mojom.TimeTicks timestamp;
+};
+
+// Observer interface to receive visibility notifications for a field.
+interface AutofillVisibilityObserver {
+  // Called when the observed field meets the visibility criteria (e.g., visible
+  // in the viewport for 800ms).
+  OnFieldBecameVisible();
 };

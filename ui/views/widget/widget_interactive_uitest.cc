@@ -19,6 +19,8 @@
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/task/single_thread_task_runner.h"
+#include "base/test/run_until.h"
+#include "base/test/scoped_feature_list.h"
 #include "base/time/time.h"
 #include "base/timer/timer.h"
 #include "build/build_config.h"
@@ -44,12 +46,13 @@
 #include "ui/views/focus/focus_manager.h"
 #include "ui/views/test/focus_manager_test.h"
 #include "ui/views/test/native_widget_factory.h"
+#include "ui/views/test/views_test_utils.h"
 #include "ui/views/test/widget_activation_waiter.h"
 #include "ui/views/test/widget_test.h"
 #include "ui/views/touchui/touch_selection_controller_impl.h"
+#include "ui/views/views_features.h"
 #include "ui/views/widget/root_view.h"
 #include "ui/views/widget/widget.h"
-#include "ui/views/widget/widget_interactive_uitest_utils.h"
 #include "ui/views/widget/widget_utils.h"
 #include "ui/views/window/dialog_delegate.h"
 #include "ui/wm/public/activation_client.h"
@@ -67,6 +70,10 @@
 #include "ui/views/win/hwnd_util.h"
 #endif
 
+#if BUILDFLAG(IS_OZONE)
+#include "ui/ozone/public/ozone_platform.h"
+#endif
+
 namespace views::test {
 
 namespace {
@@ -79,7 +86,7 @@ class ExitLoopOnRelease : public View {
  public:
   explicit ExitLoopOnRelease(base::OnceClosure quit_closure)
       : quit_closure_(std::move(quit_closure)) {
-    DCHECK(quit_closure_);
+    CHECK(quit_closure_, base::NotFatalUntil::M163);
   }
 
   ExitLoopOnRelease(const ExitLoopOnRelease&) = delete;
@@ -706,6 +713,83 @@ TEST_F(WidgetTestInteractive, ViewFocusOnWidgetActivationChanges) {
   EXPECT_EQ(nullptr, widget1->GetFocusManager()->GetFocusedView());
 }
 
+#if BUILDFLAG(IS_MAC)
+// Tests that requesting focus on a View in an inactive widget activates the
+// widget, like on Aura (see
+// NativeWidgetAuraTest.NonActiveWindowRequestImeFocus).
+TEST_F(WidgetTestInteractive, RequestFocusActivatesInactiveWidget) {
+  base::test::ScopedFeatureList feature_list(
+      features::kMacActivateWidgetOnFocusRequest);
+
+  std::unique_ptr<Widget> widget1 = base::WrapUnique(
+      CreateTopLevelPlatformWidget(Widget::InitParams::CLIENT_OWNS_WIDGET));
+  View* view1 =
+      widget1->GetContentsView()->AddChildView(std::make_unique<View>());
+  view1->SetFocusBehavior(View::FocusBehavior::ALWAYS);
+
+  std::unique_ptr<Widget> widget2 = base::WrapUnique(
+      CreateTopLevelPlatformWidget(Widget::InitParams::CLIENT_OWNS_WIDGET));
+
+  ShowSync(widget1.get());
+  ShowSync(widget2.get());
+  ASSERT_FALSE(widget1->IsActive());
+  ASSERT_TRUE(widget2->IsActive());
+
+  view1->RequestFocus();
+  views::test::WaitForWidgetActive(widget1.get(), true);
+  EXPECT_FALSE(widget2->IsActive());
+  EXPECT_EQ(view1, widget1->GetFocusManager()->GetFocusedView());
+}
+
+// Tests the legacy Mac behavior when the kill switch is disabled: the View is
+// focused without activating the widget.
+TEST_F(WidgetTestInteractive, RequestFocusDoesNotActivateWithKillSwitch) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndDisableFeature(
+      features::kMacActivateWidgetOnFocusRequest);
+
+  std::unique_ptr<Widget> widget1 = base::WrapUnique(
+      CreateTopLevelPlatformWidget(Widget::InitParams::CLIENT_OWNS_WIDGET));
+  View* view1 =
+      widget1->GetContentsView()->AddChildView(std::make_unique<View>());
+  view1->SetFocusBehavior(View::FocusBehavior::ALWAYS);
+
+  std::unique_ptr<Widget> widget2 = base::WrapUnique(
+      CreateTopLevelPlatformWidget(Widget::InitParams::CLIENT_OWNS_WIDGET));
+
+  ShowSync(widget1.get());
+  ShowSync(widget2.get());
+  ASSERT_FALSE(widget1->IsActive());
+  ASSERT_TRUE(widget2->IsActive());
+
+  view1->RequestFocus();
+  EXPECT_EQ(view1, widget1->GetFocusManager()->GetFocusedView());
+  EXPECT_FALSE(widget1->IsActive());
+  EXPECT_TRUE(widget2->IsActive());
+}
+
+// Tests that requesting focus in a hidden widget does not show it.
+TEST_F(WidgetTestInteractive, RequestFocusDoesNotShowHiddenWidget) {
+  base::test::ScopedFeatureList feature_list(
+      features::kMacActivateWidgetOnFocusRequest);
+
+  std::unique_ptr<Widget> widget1 = base::WrapUnique(
+      CreateTopLevelPlatformWidget(Widget::InitParams::CLIENT_OWNS_WIDGET));
+  View* view1 =
+      widget1->GetContentsView()->AddChildView(std::make_unique<View>());
+  view1->SetFocusBehavior(View::FocusBehavior::ALWAYS);
+
+  std::unique_ptr<Widget> widget2 = base::WrapUnique(
+      CreateTopLevelPlatformWidget(Widget::InitParams::CLIENT_OWNS_WIDGET));
+  ShowSync(widget2.get());
+
+  view1->RequestFocus();
+  EXPECT_FALSE(widget1->IsVisible());
+  EXPECT_FALSE(widget1->IsActive());
+  EXPECT_TRUE(widget2->IsActive());
+}
+#endif  // BUILDFLAG(IS_MAC)
+
 TEST_F(WidgetTestInteractive, ZOrderCheckBetweenTopWindows) {
   std::unique_ptr<Widget> w1 = base::WrapUnique(
       CreateTopLevelPlatformWidget(Widget::InitParams::CLIENT_OWNS_WIDGET));
@@ -1088,8 +1172,7 @@ TEST_F(WidgetTestInteractive, FullscreenMaximizedWindowBounds) {
 TEST_F(DesktopWidgetTestInteractive, WindowModalWindowDestroyedActivationTest) {
   TestNativeViewFocusChangeListener focus_listener;
   NativeViewFocusManager::GetInstance()->AddFocusChangeListener(&focus_listener);
-  const std::vector<gfx::NativeView>& focus_changes =
-      focus_listener.focus_changes();
+  const auto& focus_changes = focus_listener.focus_changes();
 
   // Create a top level widget.
   auto top_level_widget = std::make_unique<Widget>();
@@ -1115,15 +1198,15 @@ TEST_F(DesktopWidgetTestInteractive, WindowModalWindowDestroyedActivationTest) {
       dialog_delegate.release(), gfx::NativeWindow(),
       top_level_widget->GetNativeView());
   modal_dialog_widget->SetBounds(gfx::Rect(100, 100, 200, 200));
-
-  // Note the dialog widget doesn't need a ShowSync. Since it is modal, it gains
-  // active status synchronously, even on Mac.
   modal_dialog_widget->Show();
+  ASSERT_TRUE(
+      base::test::RunUntil([&]() { return focus_changes.size() == 3u; }));
 
   gfx::NativeView modal_native_view = modal_dialog_widget->GetNativeView();
-  ASSERT_EQ(3u, focus_changes.size());
   EXPECT_EQ(gfx::NativeView(), focus_changes[1]);
   EXPECT_EQ(modal_native_view, focus_changes[2]);
+
+  focus_listener.ClearFocusChanges();
 
 #if BUILDFLAG(IS_MAC)
   // Window modal dialogs on Mac are "sheets", which animate to close before
@@ -1136,14 +1219,93 @@ TEST_F(DesktopWidgetTestInteractive, WindowModalWindowDestroyedActivationTest) {
   waiter.Wait();
 #endif
 
-  ASSERT_EQ(5u, focus_changes.size());
-  EXPECT_EQ(gfx::NativeView(), focus_changes[3]);
-  EXPECT_EQ(top_level_native_view, focus_changes[4]);
+  ASSERT_EQ(2u, focus_changes.size());
+  EXPECT_EQ(gfx::NativeView(), focus_changes[0]);
+  EXPECT_EQ(top_level_native_view, focus_changes[1]);
+
+  NativeViewFocusManager::GetInstance()->RemoveFocusChangeListener(
+      &focus_listener);
+  focus_listener.ClearFocusChanges();
 
   top_level_widget->Close();
-  NativeViewFocusManager::GetInstance()->RemoveFocusChangeListener(&focus_listener);
 }
 #endif
+
+#if BUILDFLAG(ENABLE_DESKTOP_AURA)
+namespace {
+
+// Focuses `view` when its widget is first notified that it's active, like a
+// browser window restoring its initial focus (see
+// `BrowserView::OnWidgetActivationChanged()`).
+class FocusOnFirstActivationObserver : public WidgetObserver {
+ public:
+  explicit FocusOnFirstActivationObserver(View* view) : view_(view) {
+    widget_observation_.Observe(view->GetWidget());
+  }
+
+  // WidgetObserver:
+  void OnWidgetActivationChanged(Widget* widget, bool active) override {
+    if (active && !activation_observed_) {
+      activation_observed_ = true;
+      widget->GetFocusManager()->SetFocusedView(view_);
+    }
+  }
+  void OnWidgetDestroying(Widget* widget) override {
+    widget_observation_.Reset();
+  }
+
+  bool activation_observed() const { return activation_observed_; }
+
+ private:
+  raw_ptr<View> view_;
+  bool activation_observed_ = false;
+  base::ScopedObservation<Widget, WidgetObserver> widget_observation_{this};
+};
+
+}  // namespace
+
+// Tests that if a window-modal dialog is shown before its owner is first
+// activated, so that the dialog takes activation from the owner, a view that
+// the owner focuses when it's first activated gets focus once the dialog
+// closes.
+TEST_F(DesktopWidgetTestInteractive,
+       FocusRestoredWhenModalShownBeforeFirstActivationCloses) {
+  auto top_level_widget = std::make_unique<Widget>();
+  Widget::InitParams init_params = CreateParams(
+      Widget::InitParams::CLIENT_OWNS_WIDGET, Widget::InitParams::TYPE_WINDOW);
+  init_params.bounds = gfx::Rect(0, 0, 500, 500);
+  top_level_widget->Init(std::move(init_params));
+  View* const focusable_view =
+      top_level_widget->GetContentsView()->AddChildView(
+          std::make_unique<View>());
+  focusable_view->SetFocusBehavior(View::FocusBehavior::ALWAYS);
+  FocusOnFirstActivationObserver observer(focusable_view);
+
+  // Show the owner and, in the same task, before the platform activates it,
+  // a window-modal dialog.
+  top_level_widget->Show();
+  // Declared here so that it outlives the dialog widget, which doesn't own it.
+  auto dialog_delegate = std::make_unique<DialogDelegate>();
+  dialog_delegate->SetModalType(ui::mojom::ModalType::kWindow);
+  Widget* const modal_dialog_widget = views::DialogDelegate::CreateDialogWidget(
+      dialog_delegate.get(), gfx::NativeWindow(),
+      top_level_widget->GetNativeView());
+  modal_dialog_widget->SetBounds(gfx::Rect(100, 100, 200, 200));
+  modal_dialog_widget->Show();
+  views::test::WaitForWidgetActive(modal_dialog_widget, true);
+  ASSERT_TRUE(base::test::RunUntil(
+      [&observer]() { return observer.activation_observed(); }));
+  EXPECT_FALSE(focusable_view->HasFocus());
+
+  views::test::WidgetDestroyedWaiter waiter(modal_dialog_widget);
+  modal_dialog_widget->Close();
+  waiter.Wait();
+  views::test::WaitForWidgetActive(top_level_widget.get(), true);
+  EXPECT_TRUE(focusable_view->HasFocus());
+
+  top_level_widget->CloseNow();
+}
+#endif  // BUILDFLAG(ENABLE_DESKTOP_AURA)
 
 TEST_F(DesktopWidgetTestInteractive, CanActivateFlagIsHonored) {
   auto widget = std::make_unique<Widget>();
@@ -1994,7 +2156,7 @@ TEST_F(WidgetCaptureTest, ResetCaptureOnGestureEnd) {
 TEST_F(WidgetCaptureTest, DisableCaptureWidgetFromMousePress) {
   // The test creates two widgets: |first| and |second|.
   // The View in |first| makes |second| visible, sets capture on it, and starts
-  // a nested loop (like a menu does). The View in |second| terminates the
+  // a nested loop. The View in |second| terminates the
   // nested loop and closes the widget.
   // The test sends a mouse-press event to |first|, and posts a task to send a
   // release event to |second|, to make sure that the release event is
@@ -2584,13 +2746,12 @@ TEST_F(WidgetInputMethodInteractiveTest, AcceleratorInTextfield) {
   ui::KeyEvent key_event(ui::EventType::kKeyPressed, ui::VKEY_F,
                          ui::EF_ALT_DOWN);
   ui::Accelerator accelerator(key_event);
-  widget->GetFocusManager()->RegisterAccelerator(
-      accelerator, ui::AcceleratorManager::kNormalPriority, textfield);
+  textfield->AddAccelerator(accelerator);
 
   widget->OnKeyEvent(&key_event);
   EXPECT_TRUE(key_event.stopped_propagation());
 
-  widget->GetFocusManager()->UnregisterAccelerators(textfield);
+  textfield->RemoveAccelerator(accelerator);
 
   ui::KeyEvent key_event2(key_event);
   widget->OnKeyEvent(&key_event2);
@@ -2681,26 +2842,28 @@ class DesktopWidgetDragTestInteractive : public DesktopWidgetTestInteractive,
 
  private:
   // WidgetObserver:
-  void OnWidgetDragComplete(Widget* widget) override { drag_wait_loop_.Quit(); }
+  void OnWidgetDragDropCompleted(Widget* widget) override {
+    drag_wait_loop_.Quit();
+  }
 
   base::RunLoop drag_wait_loop_;
 };
 
-// Cancels a DnD session started by `RunShellDrag()`.
+// Cancels a DnD session started by `RunDragDropLoop()`.
 //
 // TODO(crbug.com/332944429): Re-enable on Windows AMR64.
 #if BUILDFLAG(IS_WIN) && defined(ARCH_CPU_ARM64)
-#define MAYBE_CancelShellDrag DISABLED_CancelShellDrag
+#define MAYBE_CancelDragDropLoop DISABLED_CancelDragDropLoop
 #else
-#define MAYBE_CancelShellDrag CancelShellDrag
+#define MAYBE_CancelDragDropLoop CancelDragDropLoop
 #endif
-TEST_F(DesktopWidgetDragTestInteractive, MAYBE_CancelShellDrag) {
+TEST_F(DesktopWidgetDragTestInteractive, MAYBE_CancelDragDropLoop) {
   auto widget = std::make_unique<Widget>();
 
   auto cancel = [&]() {
     drag_entered_ = true;
 
-    widget->CancelShellDrag(widget->client_view());
+    widget->CancelDragDropLoop(widget->client_view());
 
 #if BUILDFLAG(IS_WIN)
     // On Windows we can't just cancel the drag when we want, only the next time
@@ -2733,17 +2896,16 @@ TEST_F(DesktopWidgetDragTestInteractive, MAYBE_CancelShellDrag) {
 
 // Tests that mouse movements made after a drag ends will be handled as
 // moves instead of drags.
-// TODO(crbug.com/375959961): On X11, the native widget's mouse button state is
-// not updated when the mouse button is released to end a drag.
-#if BUILDFLAG(SUPPORTS_OZONE_X11)
-#define MAYBE_RunShellDragUpdatesMouseButtonState \
-  DISABLED_RunShellDragUpdatesMouseButtonState
-#else
-#define MAYBE_RunShellDragUpdatesMouseButtonState \
-  RunShellDragUpdatesMouseButtonState
-#endif
 TEST_F(DesktopWidgetDragTestInteractive,
-       MAYBE_RunShellDragUpdatesMouseButtonState) {
+       RunDragDropLoopUpdatesMouseButtonState) {
+#if BUILDFLAG(IS_OZONE)
+  if (::ui::OzonePlatform::RunningOnX11ForTest()) {
+    // TODO(crbug.com/375959961): On X11, the native widget's mouse button state
+    // is not updated when the mouse button is released to end a drag.
+    GTEST_SKIP() << "On X11, the native widget's mouse button state is not "
+                    "updated when the mouse button is released to end a drag.";
+  }
+#endif
 #if BUILDFLAG(IS_WIN)
   // The test base (views::ViewsTestBase) removes input state lookup.
   // Windows depends on it for getting the correct mouse button state during

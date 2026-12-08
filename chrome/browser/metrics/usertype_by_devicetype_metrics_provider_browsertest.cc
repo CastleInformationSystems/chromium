@@ -342,7 +342,8 @@ class UserTypeByDeviceTypeMetricsProviderTest
     ash::test::LockDemoDeviceInstallAttributes();
     ash::DemoSession::StartIfInDemoMode(
         g_browser_process->local_state(),
-        g_browser_process->GetFeatures()->application_locale_storage());
+        g_browser_process->GetFeatures()->application_locale_storage(),
+        g_browser_process->platform_part()->component_manager_ash());
 
     // Start the public session, Demo Mode is a special public session.
     StartPublicSession();
@@ -410,7 +411,7 @@ class UserTypeByDeviceTypeMetricsProviderTest
   std::unique_ptr<ScopedDeviceSettings> settings_;
 };
 
-// Flaky on CrOS (http://crbug.com/1248669).
+// Flaky on CrOS (http://crbug.com/40790701).
 #if BUILDFLAG(IS_CHROMEOS)
 #define MAYBE_Uma DISABLED_Uma
 #else

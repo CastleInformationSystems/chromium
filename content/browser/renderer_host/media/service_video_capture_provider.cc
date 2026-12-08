@@ -4,6 +4,7 @@
 
 #include "content/browser/renderer_host/media/service_video_capture_provider.h"
 
+#include <algorithm>
 #include <utility>
 
 #include "base/functional/bind.h"
@@ -14,13 +15,13 @@
 #include "content/browser/child_process_host_impl.h"
 #include "content/browser/renderer_host/media/service_video_capture_device_launcher.h"
 #include "content/browser/renderer_host/media/virtual_video_capture_devices_changed_observer.h"
-#include "content/browser/video_capture_service_impl.h"
 #include "content/public/browser/browser_task_traits.h"
 #include "content/public/browser/browser_thread.h"
 #include "content/public/browser/gpu_data_manager.h"
 #include "content/public/browser/video_capture_service.h"
 #include "content/public/common/content_features.h"
 #include "gpu/config/gpu_info.h"
+#include "media/capture/video/video_capture_device_enumeration_mode_util.h"
 #include "mojo/public/cpp/bindings/callback_helpers.h"
 #include "mojo/public/cpp/bindings/pending_remote.h"
 #include "mojo/public/cpp/bindings/remote.h"
@@ -44,31 +45,6 @@ CreateAcceleratorFactory() {
 }
 #endif  // BUILDFLAG(IS_CHROMEOS)
 
-// Do not reorder, used for UMA Media.VideoCapture.GetDeviceInfosResult
-enum class GetDeviceInfosResult {
-  kSucessNoRetry = 0,
-  kFailureNoRetry = 1,
-  kSucessAfterRetry = 2,
-  kFailureAfterRetry = 3,
-  kMaxValue = kFailureAfterRetry,
-};
-
-void LogGetDeviceInfosResult(
-    std::optional<GetSourceInfosResult> get_source_infos_result,
-    bool get_device_infos_retried) {
-  GetDeviceInfosResult result;
-  if (get_source_infos_result &&
-      *get_source_infos_result == GetSourceInfosResult::kSuccess) {
-    result = get_device_infos_retried ? GetDeviceInfosResult::kSucessAfterRetry
-                                      : GetDeviceInfosResult::kSucessNoRetry;
-  } else {
-    result = get_device_infos_retried ? GetDeviceInfosResult::kFailureAfterRetry
-                                      : GetDeviceInfosResult::kFailureNoRetry;
-  }
-  base::UmaHistogramEnumeration("Media.VideoCapture.GetDeviceInfosResult",
-                                result);
-}
-
 }  // anonymous namespace
 
 namespace content {
@@ -81,7 +57,7 @@ class ServiceVideoCaptureProvider::ServiceProcessObserver
       : io_task_runner_(GetIOThreadTaskRunner({})),
         start_callback_(std::move(start_callback)),
         stop_callback_(std::move(stop_callback)) {
-    DCHECK_CURRENTLY_ON(BrowserThread::UI);
+    CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M154);
     ServiceProcessHost::AddObserver(this);
   }
 
@@ -89,7 +65,7 @@ class ServiceVideoCaptureProvider::ServiceProcessObserver
   ServiceProcessObserver& operator=(const ServiceProcessObserver&) = delete;
 
   ~ServiceProcessObserver() override {
-    DCHECK_CURRENTLY_ON(BrowserThread::UI);
+    CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M154);
     ServiceProcessHost::RemoveObserver(this);
   }
 
@@ -160,23 +136,24 @@ ServiceVideoCaptureProvider::ServiceVideoCaptureProvider(
 }
 
 ServiceVideoCaptureProvider::~ServiceVideoCaptureProvider() {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::IO);
+  CHECK_CURRENTLY_ON(content::BrowserThread::IO, base::NotFatalUntil::M154);
   OnServiceConnectionClosed(ReasonForDisconnect::kShutdown);
   content::GpuDataManager::GetInstance()->RemoveObserver(this);
 }
 
 void ServiceVideoCaptureProvider::GetDeviceInfosAsync(
+    media::mojom::VideoCaptureDeviceEnumerationMode enumeration_mode,
     GetDeviceInfosCallback result_callback) {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::IO);
+  CHECK_CURRENTLY_ON(content::BrowserThread::IO, base::NotFatalUntil::M154);
   emit_log_message_cb_.Run("ServiceVideoCaptureProvider::GetDeviceInfosAsync");
-  get_device_infos_retried_ = false;
-  get_device_infos_pending_callbacks_.push_back(std::move(result_callback));
-  GetDeviceInfosAsyncForRetry();
+  pending_device_infos_requests_.push_back(
+      PendingDeviceInfosRequest{enumeration_mode, std::move(result_callback)});
+  GetDeviceInfosAsyncForRetry(enumeration_mode);
 }
 
 std::unique_ptr<VideoCaptureDeviceLauncher>
 ServiceVideoCaptureProvider::CreateDeviceLauncher() {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::IO);
+  CHECK_CURRENTLY_ON(content::BrowserThread::IO, base::NotFatalUntil::M152);
   return std::make_unique<ServiceVideoCaptureDeviceLauncher>(
       base::BindRepeating(
           &ServiceVideoCaptureProvider::OnLauncherConnectingToSourceProvider,
@@ -188,7 +165,8 @@ void ServiceVideoCaptureProvider::OpenNativeScreenCapturePicker(
     base::OnceCallback<void(DesktopMediaID::Id)> created_callback,
     base::OnceCallback<void(webrtc::DesktopCapturer::Source)> picker_callback,
     base::OnceCallback<void()> cancel_callback,
-    base::OnceCallback<void()> error_callback) {
+    base::OnceCallback<void()> error_callback,
+    base::OnceCallback<void(DesktopMediaID::Id)> stop_audio_callback) {
   NOTREACHED();
 }
 
@@ -197,8 +175,18 @@ void ServiceVideoCaptureProvider::CloseNativeScreenCapturePicker(
   NOTREACHED();
 }
 
+#if BUILDFLAG(IS_MAC)
+void ServiceVideoCaptureProvider::GetApplicationAudioCaptureId(
+    DesktopMediaID::Id session_id,
+    base::OnceCallback<
+        void(const std::optional<desktop_capture::ApplicationAudioCaptureId>&)>
+        callback) {
+  std::move(callback).Run(std::nullopt);
+}
+#endif
+
 void ServiceVideoCaptureProvider::OnServiceStarted() {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::IO);
+  CHECK_CURRENTLY_ON(content::BrowserThread::IO, base::NotFatalUntil::M152);
   // Whenever the video capture service starts, we register a
   // VirtualVideoCaptureDevicesChangedObserver in order to propagate device
   // change events when virtual devices are added to or removed from the
@@ -214,32 +202,44 @@ void ServiceVideoCaptureProvider::OnServiceStarted() {
 }
 
 void ServiceVideoCaptureProvider::OnServiceStopped() {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::IO);
-  if (!get_device_infos_pending_callbacks_.empty()) {
+  CHECK_CURRENTLY_ON(content::BrowserThread::IO, base::NotFatalUntil::M152);
+  if (!pending_device_infos_requests_.empty()) {
     // The service stopped during a device info query.
     TRACE_EVENT_INSTANT0(
         TRACE_DISABLED_BY_DEFAULT("video_and_image_capture"),
         "Video capture service has shut down. Retrying GetDeviceInfos.",
         TRACE_EVENT_SCOPE_PROCESS);
-    GetDeviceInfosAsyncForRetry();
+    media::mojom::VideoCaptureDeviceEnumerationMode enumeration_mode =
+        media::GetDefaultVideoEnumerationMode();
+    if (std::ranges::any_of(
+            pending_device_infos_requests_,
+            [](const PendingDeviceInfosRequest& request) {
+              return request.enumeration_mode ==
+                     media::mojom::VideoCaptureDeviceEnumerationMode::
+                         kDevicesWithCapabilities;
+            })) {
+      enumeration_mode = media::mojom::VideoCaptureDeviceEnumerationMode::
+          kDevicesWithCapabilities;
+    }
+    GetDeviceInfosAsyncForRetry(enumeration_mode);
   }
 }
 
 void ServiceVideoCaptureProvider::OnLauncherConnectingToSourceProvider(
     scoped_refptr<RefCountedVideoSourceProvider>* out_provider) {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::IO);
+  CHECK_CURRENTLY_ON(content::BrowserThread::IO, base::NotFatalUntil::M152);
   launcher_has_connected_to_source_provider_ = true;
   *out_provider = LazyConnectToService();
 }
 
 void ServiceVideoCaptureProvider::RegisterWithGpuDataManager() {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::IO);
+  CHECK_CURRENTLY_ON(content::BrowserThread::IO, base::NotFatalUntil::M152);
   content::GpuDataManager::GetInstance()->AddObserver(this);
 }
 
 scoped_refptr<RefCountedVideoSourceProvider>
 ServiceVideoCaptureProvider::LazyConnectToService() {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::IO);
+  CHECK_CURRENTLY_ON(content::BrowserThread::IO, base::NotFatalUntil::M152);
 
   if (weak_service_connection_) {
     // There already is a connection.
@@ -270,13 +270,6 @@ ServiceVideoCaptureProvider::LazyConnectToService() {
 #endif
 
   mojo::Remote<video_capture::mojom::VideoSourceProvider> source_provider;
-#if BUILDFLAG(IS_MAC)
-  if (get_device_infos_retried_) {
-    // If the service crashed once during a device info query, enable the
-    // safe-mode VideoCaptureService.
-    EnableVideoCaptureServiceSafeMode();
-  }
-#endif
   GetVideoCaptureService().ConnectToVideoSourceProvider(
       source_provider.BindNewPipeAndPassReceiver());
   source_provider.set_disconnect_handler(base::BindOnce(
@@ -291,75 +284,72 @@ ServiceVideoCaptureProvider::LazyConnectToService() {
   return result;
 }
 
-void ServiceVideoCaptureProvider::GetDeviceInfosAsyncForRetry() {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::IO);
+void ServiceVideoCaptureProvider::GetDeviceInfosAsyncForRetry(
+    media::mojom::VideoCaptureDeviceEnumerationMode enumeration_mode) {
+  CHECK_CURRENTLY_ON(content::BrowserThread::IO, base::NotFatalUntil::M152);
   auto service_connection = LazyConnectToService();
   // Make sure that the callback gets invoked with an empty result in case
   // that the service drops the request.
   service_connection->source_provider()->GetSourceInfos(
+      enumeration_mode,
       mojo::WrapCallbackWithDropHandler(
           base::BindOnce(&ServiceVideoCaptureProvider::OnDeviceInfosReceived,
-                         weak_ptr_factory_.GetWeakPtr(), service_connection),
+                         weak_ptr_factory_.GetWeakPtr(), enumeration_mode,
+                         service_connection),
           base::BindOnce(
               &ServiceVideoCaptureProvider::OnDeviceInfosRequestDropped,
               weak_ptr_factory_.GetWeakPtr(), service_connection)));
 }
 
 void ServiceVideoCaptureProvider::OnDeviceInfosReceived(
+    media::mojom::VideoCaptureDeviceEnumerationMode enumeration_mode,
     scoped_refptr<RefCountedVideoSourceProvider> service_connection,
     GetSourceInfosResult result,
     const std::vector<media::VideoCaptureDeviceInfo>& infos) {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::IO);
-  LogGetDeviceInfosResult(result, get_device_infos_retried_);
-  for (GetDeviceInfosCallback& callback : get_device_infos_pending_callbacks_) {
-    media::mojom::DeviceEnumerationResult callback_result;
-    switch (result) {
-      case GetSourceInfosResult::kSuccess:
-        callback_result = media::mojom::DeviceEnumerationResult::kSuccess;
-        break;
-      case GetSourceInfosResult::kErrorDroppedRequest:
-        callback_result = media::mojom::DeviceEnumerationResult::
-            kErrorCaptureServiceDroppedRequest;
-        break;
-      default:
-        NOTREACHED() << "Invalid GetSourceInfosResult result " << result;
+  CHECK_CURRENTLY_ON(content::BrowserThread::IO, base::NotFatalUntil::M152);
+  media::mojom::DeviceEnumerationResult callback_result;
+  switch (result) {
+    case GetSourceInfosResult::kSuccess:
+      callback_result = media::mojom::DeviceEnumerationResult::kSuccess;
+      break;
+    case GetSourceInfosResult::kErrorDroppedRequest:
+      callback_result = media::mojom::DeviceEnumerationResult::
+          kErrorCaptureServiceDroppedRequest;
+      break;
+    default:
+      NOTREACHED() << "Invalid GetSourceInfosResult result " << result;
+  }
+
+  std::vector<GetDeviceInfosCallback> satisfied_callbacks;
+  std::vector<PendingDeviceInfosRequest> remaining_requests;
+  for (PendingDeviceInfosRequest& request : pending_device_infos_requests_) {
+    if (media::CanEnumerationResultSatisfyRequest(enumeration_mode,
+                                                  request.enumeration_mode)) {
+      satisfied_callbacks.push_back(std::move(request.callback));
+    } else {
+      remaining_requests.push_back(std::move(request));
     }
+  }
+  pending_device_infos_requests_ = std::move(remaining_requests);
+  for (GetDeviceInfosCallback& callback : satisfied_callbacks) {
     std::move(callback).Run(callback_result, infos);
   }
-  get_device_infos_pending_callbacks_.clear();
 }
 
 void ServiceVideoCaptureProvider::OnDeviceInfosRequestDropped(
     scoped_refptr<RefCountedVideoSourceProvider> service_connection) {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::IO);
-  if (base::FeatureList::IsEnabled(
-          features::kRetryGetVideoCaptureDeviceInfos)) {
-    if (!get_device_infos_retried_) {
-      get_device_infos_retried_ = true;
-      // Do nothing, OnServiceStopped will retry the query automatically when
-      // the service has been torn down.
-      return;
-    }
-    LOG(WARNING) << "Too many GetDeviceInfos() retries";
-    emit_log_message_cb_.Run(
-        "ServiceVideoCaptureProvider::OnDeviceInfosRequestDropped: Too many "
-        "retries");
-  }
-
-  LogGetDeviceInfosResult(/*get_source_infos_result=*/std::nullopt,
-                          get_device_infos_retried_);
-
+  CHECK_CURRENTLY_ON(content::BrowserThread::IO, base::NotFatalUntil::M152);
   // After too many retries, we just return an empty list
-  for (GetDeviceInfosCallback& callback : get_device_infos_pending_callbacks_) {
-    std::move(callback).Run(
-        media::mojom::DeviceEnumerationResult::kErrorCaptureServiceCrash,
-        std::vector<media::VideoCaptureDeviceInfo>());
+  for (PendingDeviceInfosRequest& request : pending_device_infos_requests_) {
+    std::move(request.callback)
+        .Run(media::mojom::DeviceEnumerationResult::kErrorCaptureServiceCrash,
+             std::vector<media::VideoCaptureDeviceInfo>());
   }
-  get_device_infos_pending_callbacks_.clear();
+  pending_device_infos_requests_.clear();
 }
 
 void ServiceVideoCaptureProvider::OnLostConnectionToSourceProvider() {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::IO);
+  CHECK_CURRENTLY_ON(content::BrowserThread::IO, base::NotFatalUntil::M152);
   emit_log_message_cb_.Run(
       "ServiceVideoCaptureProvider::OnLostConnectionToSourceProvider");
   // This may indicate that the video capture service has crashed. Uninitialize
@@ -370,13 +360,13 @@ void ServiceVideoCaptureProvider::OnLostConnectionToSourceProvider() {
 
 void ServiceVideoCaptureProvider::OnServiceConnectionClosed(
     ReasonForDisconnect reason) {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::IO);
+  CHECK_CURRENTLY_ON(content::BrowserThread::IO, base::NotFatalUntil::M152);
 
   time_of_last_uninitialize_ = base::TimeTicks::Now();
 }
 
 void ServiceVideoCaptureProvider::OnGpuInfoUpdate() {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::IO);
+  CHECK_CURRENTLY_ON(content::BrowserThread::IO, base::NotFatalUntil::M152);
   if (!weak_service_connection_) {
     // Only need to notify the service if it's already running.
     return;

@@ -9,6 +9,7 @@
 
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -51,9 +52,10 @@ class SessionStorageImpl : public base::trace_event::MemoryDumpProvider,
     // Use an in-memory database to store our state.
     kNoDisk,
     // Use disk for the database, but clear its contents before we open
-    // it. This is used for platforms like Android where the session restore
-    // code is never used, ScavengeUnusedNamespace is never called, and old
-    // session storage data will never be reused.
+    // it. Always set on Android where session restore is never used. On
+    // Desktop, this is set when the browser determines that all session
+    // storage data is stale (e.g., fresh non-recovery startup with no
+    // session restore needed).
     kClearDiskStateOnOpen,
     // Use disk for the database, restore all saved namespaces from
     // disk. This assumes that ScavengeUnusedNamespace will eventually be called
@@ -128,14 +130,8 @@ class SessionStorageImpl : public base::trace_event::MemoryDumpProvider,
 
  private:
   friend class DOMStorageBrowserTest;
-
-  // Constructs an absolute path to the database using
-  // `storage_partition_directory_`.
-  base::FilePath GetDatabasePath() const;
-
-  scoped_refptr<DomStorageDatabase::SharedMapLocator> RegisterNewAreaMap(
-      const std::string& namespace_id,
-      const blink::StorageKey& storage_key);
+  FRIEND_TEST_ALL_PREFIXES(SessionStorageImplTest,
+                           ClearDiskStateOnOpenWithEmptyPathUsesInMemory);
 
   // SessionStorageAreaImpl::Listener implementation:
   void OnDataMapCreation(int64_t map_id, SessionStorageDataMap* map) override;
@@ -168,14 +164,16 @@ class SessionStorageImpl : public base::trace_event::MemoryDumpProvider,
   // Part of asynchronous database opening called from `RunWhenConnected()`. If
   // opening the database on disk fails twice, falls back to in memory. If
   // opening the database in memory fails, runs without a database.
-  void InitiateConnection(bool in_memory_only = false);
-  void OnDatabaseOpened(DbStatus status);
+  // For `BackingMode::kClearDiskStateOnOpen`, the on-disk database is
+  // unconditionally destroyed on open.
+  void InitiateConnection(bool in_memory_only = false,
+                          bool destroy_existing_db_for_recovery = false);
+  void OnDatabaseOpened(AsyncDomStorageDatabase::OpenOutcome outcome);
   void OnGotDatabaseMetadata(
       StatusOr<DomStorageDatabase::Metadata> all_metadata);
   void OnConnectionFinished();
-  void PurgeAllNamespaces();
-  void DeleteAndRecreateDatabase();
-  void OnDBDestroyed(bool recreate_in_memory, DbStatus status);
+  void PurgeAllNamespaceDataMaps();
+  void DeleteAndRecreateDatabase(DomStorageRecoveryReason reason);
 
   void GetStatistics(size_t* total_cache_size, size_t* unused_areas_count);
 
@@ -240,6 +238,11 @@ class SessionStorageImpl : public base::trace_event::MemoryDumpProvider,
   // whole database is thrown away.
   int commit_error_count_ = 0;
   bool tried_to_recover_from_commit_errors_ = false;
+
+  // Tracks the state of the current recovery cycle, including what triggered
+  // it and the outcome of each Destroy() attempt. Populated in
+  // DeleteAndRecreateDatabase() and consumed in OnConnectionFinished().
+  std::optional<DomStorageRecoveryState> recovery_state_;
 
   base::WeakPtrFactory<SessionStorageImpl> weak_ptr_factory_{this};
 };

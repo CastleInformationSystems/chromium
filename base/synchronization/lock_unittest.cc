@@ -10,6 +10,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <utility>
 
@@ -25,8 +26,11 @@
 #include "base/memory/raw_ref.h"
 #include "base/profiler/thread_delegate.h"
 #include "base/rand_util.h"
+#include "base/strings/string_number_conversions.h"
 #include "base/synchronization/lock_impl.h"
+#include "base/synchronization/lock_metrics_recorder.h"
 #include "base/synchronization/lock_subtle.h"
+#include "base/synchronization/waitable_event.h"
 #include "base/system/sys_info.h"
 #include "base/test/bind.h"
 #include "base/test/gtest_util.h"
@@ -34,6 +38,7 @@
 #include "base/threading/platform_thread.h"
 #include "base/time/time.h"
 #include "base/timer/elapsed_timer.h"
+#include "build/build_config.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
 
@@ -261,7 +266,9 @@ TEST(LockTest, AutoLockMaybe) {
     AutoLockMaybe auto_lock(&lock);
     lock.AssertAcquired();
   }
+#if EXPENSIVE_DCHECKS_ARE_ON()
   EXPECT_DCHECK_DEATH(lock.AssertAcquired());
+#endif
 }
 
 TEST(LockTest, AutoLockMaybeNull) {
@@ -273,7 +280,9 @@ TEST(LockTest, ReleasableAutoLockExplicitRelease) {
   ReleasableAutoLock auto_lock(&lock);
   lock.AssertAcquired();
   auto_lock.Release();
+#if EXPENSIVE_DCHECKS_ARE_ON()
   EXPECT_DCHECK_DEATH(lock.AssertAcquired());
+#endif
 }
 
 TEST(LockTest, ReleasableAutoLockImplicitRelease) {
@@ -282,7 +291,9 @@ TEST(LockTest, ReleasableAutoLockImplicitRelease) {
     ReleasableAutoLock auto_lock(&lock);
     lock.AssertAcquired();
   }
+#if EXPENSIVE_DCHECKS_ARE_ON()
   EXPECT_DCHECK_DEATH(lock.AssertAcquired());
+#endif
 }
 
 class TryLockTest : public testing::Test {
@@ -589,5 +600,120 @@ TEST(LockTest, PriorityIsInherited) {
 #endif  // BUILDFLAG(ENABLE_MUTEX_PRIORITY_INHERITANCE)
 
 #endif  // DCHECK_IS_ON()
+
+#if BUILDFLAG(IS_POSIX)
+class LockTrySpinTest : public testing::Test {
+ public:
+  void SetUp() override {
+    scoped_feature_list_.InitAndEnableFeature(
+        base::features::kRecordLockAcquisitionTime);
+    LockMetricsRecorder::SetAllowedThreadsForTesting({"LockTrySpinTest"});
+    LockMetricsRecorder::EnableRecordingOnCurrentThread("LockTrySpinTest");
+  }
+
+  void TearDown() override {
+    LockMetricsRecorder::DisableRecordingOnCurrentThreadForTesting();
+  }
+
+ protected:
+  class TestThread : public PlatformThread::Delegate {
+   public:
+    TestThread() { EXPECT_TRUE(PlatformThread::Create(0, this, &handle_)); }
+
+    ~TestThread() override { PlatformThread::Join(handle_); }
+
+    void ThreadMain() override {
+      AutoLock auto_lock(lock_);
+      event_.Signal();
+      PlatformThread::Sleep(Seconds(1));
+    }
+
+    // Wait for the thread to signal that it has acquired the lock and then
+    // acquire the lock on the main thread to create contention.
+    void CreateLockContention() {
+      event_.Wait();
+      {
+        AutoLock auto_lock(lock_);
+      }
+    }
+
+   private:
+    Lock lock_;
+    base::WaitableEvent event_;
+    PlatformThreadHandle handle_;
+  };
+
+  bool DidRecordLockMetricsSample() {
+    bool sample_recorded = false;
+    auto* recorder = LockMetricsRecorder::GetForCurrentThread();
+    if (recorder) {
+      recorder->ForEachSample(
+          [&sample_recorded](const LockMetricsRecorder::LockMetricSample&) {
+            sample_recorded = true;
+          });
+    }
+    return sample_recorded;
+  }
+
+  void ClearLockMetricsSamples() {
+    // Clear any samples that may have been recorded.
+    auto* recorder = LockMetricsRecorder::GetForCurrentThread();
+    if (recorder) {
+      recorder->ForEachSample(
+          [](const LockMetricsRecorder::LockMetricSample&) {});
+    }
+  }
+
+ private:
+  base::test::ScopedFeatureList scoped_feature_list_;
+  MetricsSubSampler::ScopedAlwaysSampleForTesting always_sample_;
+};
+
+TEST_F(LockTrySpinTest, TrySpinAvoidsSyscall) {
+#if !defined(ARCH_CPU_X86_FAMILY) && !defined(ARCH_CPU_ARM_FAMILY)
+  GTEST_SKIP() << "Skipping test on platforms that don't support spinning in "
+                  "base::Lock.";
+#endif
+
+  // Verify that Lock::InitializeFeatures() applies the feature parameter.
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeatureWithParameters(
+      base::features::kBaseLockTrySpin,
+      {
+#if defined(ARCH_CPU_X86_FAMILY)
+          {base::features::kSpinCountX86.name,
+           base::NumberToString(std::numeric_limits<int>::max())}
+#elif defined(ARCH_CPU_ARM_FAMILY)
+          {base::features::kSpinCountArm.name,
+           base::NumberToString(std::numeric_limits<int>::max())}
+#endif
+      });
+  base::Lock::InitializeFeatures();
+  EXPECT_EQ(internal::LockImpl::GetTrySpinCountForTesting(),
+            std::numeric_limits<int>::max());
+
+  // Set the try-spin count to an absurdly large 64-bit value (exceeding the
+  // 32-bit int limit of FeatureParam) to ensure that the thread never waits for
+  // the lock in the kernel.
+  internal::LockImpl::SetTrySpinCount(std::numeric_limits<int64_t>::max());
+
+  ClearLockMetricsSamples();
+  {
+    TestThread thread;
+    thread.CreateLockContention();
+  }
+  EXPECT_FALSE(DidRecordLockMetricsSample());
+
+  // Set the try-spin count to zero to ensure that the thread always waits for
+  // the lock in the kernel.
+  internal::LockImpl::SetTrySpinCount(0);
+  ClearLockMetricsSamples();
+  {
+    TestThread thread;
+    thread.CreateLockContention();
+  }
+  EXPECT_TRUE(DidRecordLockMetricsSample());
+}
+#endif  // BUILDFLAG(IS_POSIX)
 
 }  // namespace base

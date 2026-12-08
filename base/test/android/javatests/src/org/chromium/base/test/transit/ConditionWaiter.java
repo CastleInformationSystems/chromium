@@ -12,16 +12,16 @@ import androidx.annotation.IntDef;
 
 import org.chromium.base.Log;
 import org.chromium.base.ThreadUtils;
-import org.chromium.base.TimeUtils;
 import org.chromium.base.test.transit.StatusStore.StatusRegion;
 import org.chromium.base.test.transit.Transition.TransitionOptions;
-import org.chromium.base.test.util.CriteriaHelper;
 import org.chromium.base.test.util.CriteriaNotSatisfiedException;
+import org.chromium.base.test.util.ScalableTimeout;
 import org.chromium.base.test.util.TimeoutTimer;
 import org.chromium.build.annotations.EnsuresNonNull;
 import org.chromium.build.annotations.EnsuresNonNullIf;
 import org.chromium.build.annotations.MonotonicNonNull;
 import org.chromium.build.annotations.NullMarked;
+import org.chromium.build.annotations.Nullable;
 
 import java.io.PrintWriter;
 import java.io.StringWriter;
@@ -30,13 +30,38 @@ import java.lang.annotation.RetentionPolicy;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.Supplier;
 
 /** Polls multiple {@link Condition}s in parallel. */
 @NullMarked
 public class ConditionWaiter {
+    /** Returns the current time in milliseconds, based on System.nanoTime(). */
+    public static long getNow() {
+        return System.nanoTime() / 1_000_000;
+    }
+
+    /** Calculate the timeout for the transition based on options and conditions. */
+    public static long calculateTimeoutMs(TransitionOptions options, List<Condition> conditions) {
+        boolean hasDefaultConditions = false;
+        long maxExplicitTimeout = 0;
+        for (Condition condition : conditions) {
+            Integer timeoutMs = condition.getTimeoutMs();
+            if (timeoutMs == null) {
+                hasDefaultConditions = true;
+            } else {
+                maxExplicitTimeout = Math.max(maxExplicitTimeout, timeoutMs.longValue());
+            }
+        }
+        long defaultTimeout = hasDefaultConditions ? MAX_TIME_TO_POLL : 0;
+        long baseTimeout = options.mTimeoutMs != null ? options.mTimeoutMs : defaultTimeout;
+        return Math.max(baseTimeout, maxExplicitTimeout);
+    }
+
     /**
      * The process of waiting for a {@link Condition} to be fulfilled.
      *
@@ -47,13 +72,32 @@ public class ConditionWaiter {
      */
     protected static class ConditionWait {
 
+        /** The condition being waited for. */
         private final Condition mCondition;
+
+        /** The origin of the condition (e.g., ENTER, EXIT). */
         private final @ConditionOrigin int mOrigin;
+
+        /** True if this is the initial wait for the condition, false if it's a delayed wait. */
         private boolean mIsInitialWait = true;
+
+        /** The time when we started waiting for this condition in ConditionWaiter. */
         private long mTimeStarted;
+
+        /** The timestamp of the latest check where the condition was unfulfilled. */
         private long mTimeUnfulfilled;
+
+        /** The timestamp of the first check where the condition was fulfilled. */
         private long mTimeFulfilled;
+
+        /** Store of the condition's status history. */
         private final StatusStore mStatusStore = new StatusStore();
+
+        /** True if this condition has timed out. */
+        private boolean mTimedOut;
+
+        /** The scaled timeout for this condition in milliseconds, or null if not yet calculated. */
+        private @Nullable Long mScaledTimeoutMs;
 
         /**
          * Constructor.
@@ -84,6 +128,38 @@ public class ConditionWaiter {
             return mIsInitialWait;
         }
 
+        boolean isTimedOut() {
+            return mTimedOut;
+        }
+
+        long getScaledTimeoutMs() {
+            assert mScaledTimeoutMs != null;
+            return mScaledTimeoutMs;
+        }
+
+        boolean hasCustomTimeout() {
+            return mCondition.getTimeoutMs() != null;
+        }
+
+        /**
+         * Starts the timer and calculates the scaled timeout.
+         *
+         * @param transitionTimeoutMs the timeout of the transition, used if the condition does not
+         *     have a custom timeout.
+         */
+        void start(long transitionTimeoutMs) {
+            ensureTimerStarted();
+            calculateScaledTimeout(transitionTimeoutMs);
+        }
+
+        private void calculateScaledTimeout(long transitionTimeoutMs) {
+            long conditionTimeout =
+                    mCondition.getTimeoutMs() != null
+                            ? mCondition.getTimeoutMs().longValue()
+                            : transitionTimeoutMs;
+            mScaledTimeoutMs = ScalableTimeout.scaleTimeout(conditionTimeout);
+        }
+
         private void ensureTimerStarted() {
             if (mTimeStarted > 0) {
                 return;
@@ -112,14 +188,17 @@ public class ConditionWaiter {
             }
 
             mStatusStore.report(status);
-            if (status.isError()) {
-                return true;
-            } else if (status.isFulfilled()) {
+            if (status.isFulfilled()) {
                 reportFulfilledWait(status);
                 return false;
             } else {
                 reportUnfulfilledWait(status);
-                return true;
+                if (!isPreCheck) {
+                    if (getTimeUnfulfilled() >= getScaledTimeoutMs()) {
+                        mTimedOut = true;
+                    }
+                }
+                return !mTimedOut;
             }
         }
 
@@ -173,12 +252,6 @@ public class ConditionWaiter {
             return Pair.create(minTimeToFulfill, maxTimeToFulfill);
         }
 
-        private static long getNow() {
-            long now = TimeUtils.currentTimeMillis();
-            assert now > 0;
-            return now;
-        }
-
         /**
          * @return an aggregation of the statuses reported while checking a Condition.
          */
@@ -195,16 +268,23 @@ public class ConditionWaiter {
 
     private static final String TAG = "Transit";
 
+    // Emoji make the blocks easy to tell apart when scanning; the word keeps them readable without.
+    private static final String FAILED_HEADER_PREFIX = "❌ FAILED ";
+    private static final String BLOCKED_HEADER_PREFIX = "⏳ BLOCKED ";
+    private static final String OK_HEADER_PREFIX = "✅ OK ";
+
     protected final Transition mTransition;
     protected @MonotonicNonNull List<ConditionWait> mWaits;
     protected @MonotonicNonNull Map<Condition, ElementFactory> mConditionsGuardingFactories;
     protected final Map<String, ConditionWait> mExitWaitsByElementId = new HashMap<>();
     private boolean mPreCheckFulfilledConditions;
+    private long mTimeoutMs;
 
     ConditionWaiter(Transition transition) {
         mTransition = transition;
     }
 
+    @EnsuresNonNull({"mWaits", "mConditionsGuardingFactories"})
     protected void onBeforeTransition(boolean failOnAlreadyFulfilled) {
         preCheck(failOnAlreadyFulfilled);
         for (ConditionWait wait : mWaits) {
@@ -235,6 +315,11 @@ public class ConditionWaiter {
     @EnsuresNonNull({"mWaits", "mConditionsGuardingFactories"})
     void preCheck(boolean failOnAlreadyFulfilled) {
         createWaits();
+        List<Condition> conditions = new ArrayList<>();
+        for (ConditionWait wait : mWaits) {
+            conditions.add(wait.getCondition());
+        }
+        mTimeoutMs = calculateTimeoutMs(mTransition.getOptions(), conditions);
         createFactories();
 
         if (mWaits.isEmpty()) {
@@ -247,12 +332,12 @@ public class ConditionWaiter {
         }
 
         for (ConditionWait wait : mWaits) {
-            wait.ensureTimerStarted();
+            wait.start(mTimeoutMs);
         }
-        TimeoutTimer timeoutTimer = new TimeoutTimer(mTransition.getOptions().getTimeoutMs());
-        boolean anyCriteriaMissing = processWaits(/* isPreCheck= */ true, timeoutTimer);
+        processWaits(/* isPreCheck= */ true, /* timeoutTimer= */ null);
+        boolean allConditionsFulfilled = areAllConditionsFulfilled();
 
-        if (!anyCriteriaMissing && failOnAlreadyFulfilled) {
+        if (allConditionsFulfilled && failOnAlreadyFulfilled) {
             throw new CriteriaNotSatisfiedException(
                     "All Conditions already fulfilled before running Trigger. If this is expected,"
                         + " use a null Trigger. If this is possible but not necessarily expected,"
@@ -263,7 +348,7 @@ public class ConditionWaiter {
 
         // If the preCheck already saw all Conditions fulfilled and there is no trigger which might
         // cause state changes, avoid checking Conditions a second time.
-        if (!mTransition.hasTrigger() && !anyCriteriaMissing) {
+        if (!mTransition.hasTrigger() && allConditionsFulfilled) {
             mPreCheckFulfilledConditions = true;
 
             Log.i(
@@ -281,26 +366,51 @@ public class ConditionWaiter {
      * @throws TravelException if not all {@link Condition}s are fulfilled before timing out.
      */
     void waitFor() throws TravelException {
+        assert !ThreadUtils.runningOnUiThread();
         assert isPreCheckDone();
 
         if (!mPreCheckFulfilledConditions) {
-            TransitionOptions options = mTransition.getOptions();
-            long timeoutMs = options.getTimeoutMs();
+            long timeoutMs = mTimeoutMs;
             TimeoutTimer timeoutTimer = new TimeoutTimer(timeoutMs);
-
-            try {
-                CriteriaHelper.pollInstrumentationThread(
-                        new CheckConditionsOnce(timeoutTimer), timeoutMs, POLLING_INTERVAL);
-            } catch (CriteriaHelper.TimeoutException timeoutException) {
-                // Unwrap the TimeoutException and CriteriaNotSatisfiedException parts of the stack
-                // to reduce the error message.
-                if (timeoutException.getCause()
-                        instanceof CriteriaNotSatisfiedException criteriaNotSatisfiedException) {
-                    throw TravelException.newTravelException(
-                            criteriaNotSatisfiedException.getMessage());
-                } else {
-                    throw timeoutException;
+            while (!timeoutTimer.isTimedOut()) {
+                processWaits(/* isPreCheck= */ false, timeoutTimer);
+                if (shouldStopWaiting()) {
+                    break;
                 }
+                try {
+                    Thread.sleep(POLLING_INTERVAL);
+                } catch (InterruptedException e) {
+                    // ignore
+                }
+            }
+
+            if (!shouldStopWaiting()) {
+                // Run one last time after timeout to ensure the total time has been given
+                // and that every Condition has been checked at least once.
+                processWaits(/* isPreCheck= */ false, null);
+            }
+
+            boolean hasFailures = false;
+            for (ConditionWait wait : mWaits) {
+                if (!wait.isFulfilled() || wait.isTimedOut()) {
+                    hasFailures = true;
+                    break;
+                }
+            }
+
+            if (hasFailures) {
+                throw TravelException.newTravelException(
+                        "Did not complete "
+                                + mTransition.toDebugString()
+                                + ", "
+                                + createWaitConditionsSummary(
+                                        mWaits, /* generateMainMessage= */ true));
+            } else {
+                Log.i(
+                        TAG,
+                        "%s: Conditions fulfilled:\n%s",
+                        mTransition.toDebugString(),
+                        createWaitConditionsSummary(mWaits, /* generateMainMessage= */ false));
             }
         }
 
@@ -313,6 +423,26 @@ public class ConditionWaiter {
             }
             throw TravelException.newTravelException(failureMessage.toString());
         }
+    }
+
+    private boolean areAllConditionsFulfilled() {
+        assumeNonNull(mWaits);
+        for (ConditionWait wait : mWaits) {
+            if (!wait.isFulfilled()) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private boolean shouldStopWaiting() {
+        assumeNonNull(mWaits);
+        for (ConditionWait wait : mWaits) {
+            if (!wait.isFulfilled() && !wait.isTimedOut()) {
+                return false;
+            }
+        }
+        return true;
     }
 
     @EnsuresNonNull("mWaits")
@@ -415,10 +545,9 @@ public class ConditionWaiter {
         return newWaits;
     }
 
-    private boolean processWaits(boolean isPreCheck, TimeoutTimer timeoutTimer) {
+    private void processWaits(boolean isPreCheck, @Nullable TimeoutTimer timeoutTimer) {
         assert isPreCheckDone();
 
-        boolean anyCriteriaMissing = false;
         Set<String> newElementIds = new HashSet<>();
 
         // We process waits in batches because if a wait that guards a factory is
@@ -435,16 +564,18 @@ public class ConditionWaiter {
             for (ConditionWait wait : nextBatch) {
                 // Check timeout before each Condition check; if multiple Conditions are taking
                 // long, the Transition can take too long to time out.
-                if (timeoutTimer.isTimedOut()) {
-                    anyCriteriaMissing = true;
+                if (timeoutTimer != null && timeoutTimer.isTimedOut()) {
                     mWaits.addAll(nextBatch);
-                    return anyCriteriaMissing;
+                    return;
                 }
 
                 boolean stillNeedsWait = wait.update(isPreCheck);
-                anyCriteriaMissing |= stillNeedsWait;
                 ElementFactory generator = mConditionsGuardingFactories.get(wait.mCondition);
-                if (!stillNeedsWait && generator != null) {
+                // update() also returns false when the Condition times out, so check that it was
+                // actually fulfilled. Fabricating elements from a Condition that never produced a
+                // result makes the factory read a value-less Element, which throws and masks the
+                // real reason the Transition failed.
+                if (!stillNeedsWait && wait.isFulfilled() && generator != null) {
                     // Remove from the map so that next time we check this wait
                     // we dont rerun the factory.
                     conditionsToRemoveFromFactoryMap.add(wait.mCondition);
@@ -478,7 +609,7 @@ public class ConditionWaiter {
 
             for (ConditionWait wait : nextBatch) {
                 wait.markAsDelayedWait();
-                wait.ensureTimerStarted();
+                wait.start(mTimeoutMs);
                 // We do not want to start monitoring conditions (even newly
                 // created ones) during the first update cycle (aka preCheck)
                 // since we already do that after.
@@ -503,8 +634,6 @@ public class ConditionWaiter {
                 mWaits.remove(removedExitWait);
             }
         }
-
-        return anyCriteriaMissing;
     }
 
     private BaseElements fabricateElements(List<ElementFactory> factories) {
@@ -515,84 +644,134 @@ public class ConditionWaiter {
         return newElements;
     }
 
+    /**
+     * Creates a summary of the status of all {@link ConditionWait}s, grouped by the
+     * ConditionalState entered/exited or the Transition. Failed Conditions are listed first, then
+     * Conditions blocked on inputs, then OK ones.
+     */
     private static String createWaitConditionsSummary(
-            List<ConditionWait> conditionStatuses, boolean generateMainMessage) {
-        String firstUnfulfilledConditionString = null;
-        int unfulfilledConditionCount = 0;
-        StringBuilder detailsString = new StringBuilder();
+            List<ConditionWait> conditionWaits, boolean generateMainMessage) {
+        String firstFailedConditionString = null;
+        String firstBlockedConditionString = null;
+        int failedConditionCount = 0;
+        int blockedConditionCount = 0;
+        Map<String, ConditionGroup> groups = new LinkedHashMap<>();
+
+        // Index Conditions to reference which Condition blocks another.
+        IdentityHashMap<Condition, Integer> conditionIndices = new IdentityHashMap<>();
         int i = 1;
-        for (ConditionWait conditionStatus : conditionStatuses) {
-            String conditionDescription = conditionStatus.mCondition.getDescription();
+        for (ConditionWait conditionWait : conditionWaits) {
+            conditionIndices.put(conditionWait.mCondition, i);
+            i++;
+        }
+
+        i = 1;
+        for (ConditionWait conditionWait : conditionWaits) {
+            String conditionDescription = conditionWait.mCondition.getDescription();
 
             String indexString = "[" + i + "]";
 
-            String marker = "  ";
-            String originString = "";
-            switch (conditionStatus.mOrigin) {
-                case ConditionOrigin.ENTER:
-                    if (conditionStatus.isInitialWait()) {
-                        originString = "[ENTER ]";
-                    } else {
-                        originString = "[+ENTER]";
-                    }
-                    break;
-                case ConditionOrigin.EXIT:
-                    originString = "[EXIT  ]";
-                    break;
-                case ConditionOrigin.TRANSITION:
-                    originString = "[TRSTN ]";
-                    break;
-            }
+            // "+" marks Conditions added after the wait started.
+            String delayedString = conditionWait.isInitialWait() ? " " : "+";
 
+            boolean failed = false;
+            Map<String, Supplier<?>> blockingSuppliers = null;
             String verdictString;
-            if (conditionStatus.isFulfilled()) {
-                if (conditionStatus.getStatusStore().anyErrorsReported()) {
+            if (conditionWait.isFulfilled()) {
+                if (conditionWait.isTimedOut()) {
+                    verdictString = "[LATE]";
+                    failed = true;
+                } else if (conditionWait.getStatusStore().anyErrorsReported()) {
                     verdictString = "[OK* ]";
                 } else {
                     verdictString = "[OK  ]";
                 }
             } else {
-                if (conditionStatus.getStatusStore().anyErrorsReported()) {
+                blockingSuppliers = conditionWait.getStatusStore().getLastBlockingSuppliers();
+                if (conditionWait.getStatusStore().anyErrorsReported()) {
                     verdictString = "[ERR*]";
+                    blockingSuppliers = null;
+                } else if (blockingSuppliers != null) {
+                    verdictString = "[BLKD]";
                 } else {
                     verdictString = "[FAIL]";
                 }
-                marker = "->";
-                if (firstUnfulfilledConditionString == null) {
-                    firstUnfulfilledConditionString = indexString + " " + conditionDescription;
+                failed = true;
+            }
+            boolean blocked = blockingSuppliers != null;
+            if (blocked) {
+                if (firstBlockedConditionString == null) {
+                    firstBlockedConditionString = indexString + " " + conditionDescription;
                 }
-                unfulfilledConditionCount++;
+                blockedConditionCount++;
+            } else if (failed) {
+                if (firstFailedConditionString == null) {
+                    firstFailedConditionString = indexString + " " + conditionDescription;
+                }
+                failedConditionCount++;
             }
 
             StringBuilder historyString = new StringBuilder();
-            if (conditionStatus.getStatusStore().shouldPrintRegions()) {
+            // Blocked Conditions only waited for their inputs, which "blocked on" already says.
+            if (!blocked && conditionWait.getStatusStore().shouldPrintRegions()) {
                 List<StatusRegion> statusRegions =
-                        conditionStatus.getStatusStore().getStatusRegions();
+                        conditionWait.getStatusStore().getStatusRegions();
                 for (StatusRegion r : statusRegions) {
                     historyString.append("\n        ");
-                    historyString.append(r.getLogString(conditionStatus.mTimeStarted));
+                    historyString.append(r.getLogString(conditionWait.mTimeStarted));
                 }
             }
 
             String fulfilledString;
-            if (conditionStatus.isFulfilled()) {
-                Pair<Long, Long> timeToFulfill = conditionStatus.getTimeToFulfill();
-                fulfilledString =
-                        String.format(
-                                "{fulfilled after %d~%d ms}",
-                                timeToFulfill.first, timeToFulfill.second);
+            if (conditionWait.isFulfilled()) {
+                Pair<Long, Long> timeToFulfill = conditionWait.getTimeToFulfill();
+                if (conditionWait.isTimedOut()) {
+                    if (conditionWait.hasCustomTimeout()) {
+                        fulfilledString =
+                                String.format(
+                                        "{fulfilled LATE after %d~%d ms, timeout was %d ms}",
+                                        timeToFulfill.first,
+                                        timeToFulfill.second,
+                                        conditionWait.getScaledTimeoutMs());
+                    } else {
+                        fulfilledString =
+                                String.format(
+                                        "{fulfilled LATE after %d~%d ms}",
+                                        timeToFulfill.first, timeToFulfill.second);
+                    }
+                } else {
+                    fulfilledString =
+                            String.format(
+                                    "{fulfilled after %d~%d ms}",
+                                    timeToFulfill.first, timeToFulfill.second);
+                }
             } else {
-                fulfilledString =
-                        String.format(
-                                "{unfulfilled after %d ms}", conditionStatus.getTimeUnfulfilled());
+                String unfulfilledPrefix =
+                        blockingSuppliers != null
+                                ? "blocked on "
+                                        + describeBlockers(blockingSuppliers, conditionIndices)
+                                        + " for"
+                                : "unfulfilled after";
+                if (conditionWait.hasCustomTimeout()) {
+                    fulfilledString =
+                            String.format(
+                                    "{%s %d ms, timeout was %d ms}",
+                                    unfulfilledPrefix,
+                                    conditionWait.getTimeUnfulfilled(),
+                                    conditionWait.getScaledTimeoutMs());
+                } else {
+                    fulfilledString =
+                            String.format(
+                                    "{%s %d ms}",
+                                    unfulfilledPrefix, conditionWait.getTimeUnfulfilled());
+                }
             }
 
-            detailsString
-                    .append(marker)
-                    .append("  ")
+            StringBuilder rowString = new StringBuilder();
+            rowString
+                    .append("   ")
+                    .append(delayedString)
                     .append(indexString)
-                    .append(" ")
-                    .append(originString)
                     .append(" ")
                     .append(verdictString)
                     .append(" ")
@@ -600,29 +779,121 @@ public class ConditionWaiter {
                     .append(" ")
                     .append(fulfilledString);
             if (historyString.length() > 0) {
-                detailsString.append(historyString);
+                rowString.append(historyString);
             }
-            detailsString.append('\n');
+            rowString.append('\n');
+
+            ConditionGroup group =
+                    groups.computeIfAbsent(getGroupHeader(conditionWait), ConditionGroup::new);
+            StringBuilder rows;
+            if (blocked) {
+                rows = group.mBlockedRows;
+            } else if (failed) {
+                rows = group.mFailedRows;
+            } else {
+                rows = group.mOkRows;
+            }
+            rows.append(rowString);
             i++;
         }
 
+        StringBuilder failedBlock = new StringBuilder();
+        StringBuilder blockedBlock = new StringBuilder();
+        StringBuilder okBlock = new StringBuilder();
+        for (ConditionGroup group : groups.values()) {
+            appendGroup(failedBlock, FAILED_HEADER_PREFIX, group.mHeader, group.mFailedRows);
+            appendGroup(blockedBlock, BLOCKED_HEADER_PREFIX, group.mHeader, group.mBlockedRows);
+            appendGroup(okBlock, OK_HEADER_PREFIX, group.mHeader, group.mOkRows);
+        }
+        StringBuilder detailsString = new StringBuilder();
+        for (StringBuilder block : List.of(failedBlock, blockedBlock, okBlock)) {
+            if (block.length() == 0) {
+                continue;
+            }
+            if (detailsString.length() > 0) {
+                detailsString.append('\n');
+            }
+            detailsString.append(block);
+        }
+
         if (generateMainMessage) {
-            if (unfulfilledConditionCount == 0) {
-                return String.format("all Conditions fulfilled:\n%s", detailsString);
-            } else if (unfulfilledConditionCount == 1) {
+            if (failedConditionCount == 0 && blockedConditionCount == 0) {
+                return String.format("all Conditions fulfilled:\n\n%s", detailsString);
+            } else if (failedConditionCount == 0) {
+                // Only blocked Conditions, e.g. a Supplier from outside this Transition never
+                // supplied a value.
                 return String.format(
-                        "missing 1 Condition :%s\n%s",
-                        firstUnfulfilledConditionString, detailsString);
+                        "%d Condition%s blocked: %s\n\n%s",
+                        blockedConditionCount,
+                        blockedConditionCount == 1 ? "" : "s",
+                        firstBlockedConditionString,
+                        detailsString);
+            } else if (failedConditionCount == 1) {
+                return String.format(
+                        "failed 1 Condition: %s\n\n%s", firstFailedConditionString, detailsString);
             } else {
                 return String.format(
-                        "missing %d Conditions: %s (+%d more)\n%s",
-                        unfulfilledConditionCount,
-                        firstUnfulfilledConditionString,
-                        unfulfilledConditionCount - 1,
+                        "failed %d Conditions: %s (+%d more)\n\n%s",
+                        failedConditionCount,
+                        firstFailedConditionString,
+                        failedConditionCount - 1,
                         detailsString);
             }
         } else {
             return detailsString.toString();
+        }
+    }
+
+    private static void appendGroup(
+            StringBuilder block, String prefix, String header, StringBuilder rows) {
+        if (rows.length() > 0) {
+            block.append(prefix).append(header).append(":\n").append(rows);
+        }
+    }
+
+    /**
+     * Describes the Suppliers blocking a Condition, referencing the Condition that provides each
+     * Supplier's value by index when it is part of this Transition, e.g. "[5]", or by the input
+     * name given to {@link Condition#dependOnSupplier(Supplier, String)} otherwise.
+     */
+    private static String describeBlockers(
+            Map<String, Supplier<?>> blockingSuppliers,
+            IdentityHashMap<Condition, Integer> conditionIndices) {
+        List<String> blockers = new ArrayList<>();
+        for (Map.Entry<String, Supplier<?>> entry : blockingSuppliers.entrySet()) {
+            Supplier<?> supplier = entry.getValue();
+            Condition producer = null;
+            if (supplier instanceof Element<?> element) {
+                producer = element.getEnterCondition();
+            } else if (supplier instanceof Condition condition) {
+                producer = condition;
+            }
+            Integer index = producer != null ? conditionIndices.get(producer) : null;
+            blockers.add(index != null ? "[" + index + "]" : entry.getKey());
+        }
+        return String.join(", ", blockers);
+    }
+
+    /** Returns e.g. "ENTER <S1: SomeStation>", "EXIT <C2: SomeFacility>" or "TRANSITION". */
+    private static String getGroupHeader(ConditionWait conditionWait) {
+        if (conditionWait.mOrigin == ConditionOrigin.TRANSITION) {
+            return "TRANSITION";
+        }
+        String originString = conditionWait.mOrigin == ConditionOrigin.ENTER ? "ENTER" : "EXIT";
+        ConditionalState ownerState = conditionWait.mCondition.mOwnerState;
+        String stateName = ownerState != null ? ownerState.getName() : "<unknown state>";
+        return originString + " " + stateName;
+    }
+
+    /** Summary rows of the Conditions with the same header. */
+    private static class ConditionGroup {
+        final String mHeader;
+        final StringBuilder mFailedRows = new StringBuilder();
+        final StringBuilder mBlockedRows = new StringBuilder();
+        final StringBuilder mOkRows = new StringBuilder();
+
+        ConditionGroup(String header) {
+            mHeader = header;
         }
     }
 
@@ -637,36 +908,5 @@ public class ConditionWaiter {
         int ENTER = 0;
         int EXIT = 1;
         int TRANSITION = 2;
-    }
-
-    private class CheckConditionsOnce implements Runnable {
-        private final TimeoutTimer mTimeoutTimer;
-
-        private CheckConditionsOnce(TimeoutTimer timeoutTimer) {
-            mTimeoutTimer = timeoutTimer;
-        }
-
-        @Override
-        public void run() {
-            assert isPreCheckDone();
-
-            boolean anyCriteriaMissing =
-                    ConditionWaiter.this.processWaits(/* isPreCheck= */ false, mTimeoutTimer);
-
-            if (anyCriteriaMissing) {
-                throw new CriteriaNotSatisfiedException(
-                        "Did not complete "
-                                + mTransition.toDebugString()
-                                + ", "
-                                + createWaitConditionsSummary(
-                                        mWaits, /* generateMainMessage= */ true));
-            } else {
-                Log.i(
-                        TAG,
-                        "%s: Conditions fulfilled:\n%s",
-                        mTransition.toDebugString(),
-                        createWaitConditionsSummary(mWaits, /* generateMainMessage= */ false));
-            }
-        }
     }
 }

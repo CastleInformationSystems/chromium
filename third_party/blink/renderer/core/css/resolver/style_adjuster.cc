@@ -40,6 +40,7 @@
 #include "third_party/blink/renderer/core/dom/document.h"
 #include "third_party/blink/renderer/core/dom/element.h"
 #include "third_party/blink/renderer/core/dom/flat_tree_traversal.h"
+#include "third_party/blink/renderer/core/dom/layout_tree_builder_traversal.h"
 #include "third_party/blink/renderer/core/dom/pseudo_element.h"
 #include "third_party/blink/renderer/core/dom/shadow_root.h"
 #include "third_party/blink/renderer/core/frame/event_handler_registry.h"
@@ -57,6 +58,7 @@
 #include "third_party/blink/renderer/core/html/forms/html_text_area_element.h"
 #include "third_party/blink/renderer/core/html/html_body_element.h"
 #include "third_party/blink/renderer/core/html/html_br_element.h"
+#include "third_party/blink/renderer/core/html/html_dialog_element.h"
 #include "third_party/blink/renderer/core/html/html_frame_element.h"
 #include "third_party/blink/renderer/core/html/html_frame_set_element.h"
 #include "third_party/blink/renderer/core/html/html_html_element.h"
@@ -75,7 +77,9 @@
 #include "third_party/blink/renderer/core/html/html_ulist_element.h"
 #include "third_party/blink/renderer/core/html/html_wbr_element.h"
 #include "third_party/blink/renderer/core/html/media/html_media_element.h"
+#include "third_party/blink/renderer/core/html/media/html_video_element.h"
 #include "third_party/blink/renderer/core/html/shadow/shadow_element_names.h"
+#include "third_party/blink/renderer/core/html/shadow/shadow_element_utils.h"
 #include "third_party/blink/renderer/core/html_names.h"
 #include "third_party/blink/renderer/core/input_type_names.h"
 #include "third_party/blink/renderer/core/inspector/console_message.h"
@@ -83,6 +87,8 @@
 #include "third_party/blink/renderer/core/layout/layout_theme.h"
 #include "third_party/blink/renderer/core/layout/list/list_marker.h"
 #include "third_party/blink/renderer/core/mathml/mathml_element.h"
+#include "third_party/blink/renderer/core/mathml/mathml_table_cell_element.h"
+#include "third_party/blink/renderer/core/overscroll/overscroll_area_tracker.h"
 #include "third_party/blink/renderer/core/style/computed_style.h"
 #include "third_party/blink/renderer/core/style/computed_style_base_constants.h"
 #include "third_party/blink/renderer/core/style/computed_style_constants.h"
@@ -95,6 +101,7 @@
 #include "third_party/blink/renderer/core/svg/svg_use_element.h"
 #include "third_party/blink/renderer/core/svg_names.h"
 #include "third_party/blink/renderer/core/view_transition/view_transition.h"
+#include "third_party/blink/renderer/core/view_transition/view_transition_utils.h"
 #include "third_party/blink/renderer/platform/geometry/length.h"
 #include "third_party/blink/renderer/platform/instrumentation/use_counter.h"
 #include "third_party/blink/renderer/platform/runtime_enabled_features.h"
@@ -132,8 +139,19 @@ TouchAction AdjustTouchActionForElement(TouchAction touch_action,
   bool is_child_document =
       element == document_element && element->GetDocument().LocalOwner();
   if (scrolls_overflow || is_child_document) {
-    return touch_action | TouchAction::kPan |
-           TouchAction::kInternalPanXScrolls |
+    // Only re-enable panning along axes the user can actually scroll:
+    // overflow: hidden is a scroll container, but is not user scrollable.
+    TouchAction enabled_touch_action = TouchAction::kNone;
+    if (is_child_document ||
+        ComputedStyle::ScrollsOverflow(builder.OverflowX())) {
+      enabled_touch_action |=
+          TouchAction::kPanX | TouchAction::kInternalPanXScrolls;
+    }
+    if (is_child_document ||
+        ComputedStyle::ScrollsOverflow(builder.OverflowY())) {
+      enabled_touch_action |= TouchAction::kPanY;
+    }
+    return touch_action | enabled_touch_action |
            TouchAction::kInternalNotWritable;
   }
   return touch_action;
@@ -184,23 +202,12 @@ void StyleAdjuster::AdjustStyleForSvgElement(
       builder.SetTextDecorationStyle(
           ETextDecorationStyle::kSolid);  // crbug.com/1246719
     }
-    builder.SetTextDecorationThickness(TextDecorationThickness(Length::Auto()));
     builder.SetTextEmphasisMark(TextEmphasisMark::kNone);
     builder.SetTextUnderlineOffset(Length());  // crbug.com/1247912
     builder.SetTextUnderlinePosition(TextUnderlinePosition::kAuto);
   }
 
-  // Only the root <svg> element in an SVG document fragment tree, honors the
-  // CSS position, all other inner <svg> elements has to have position as static
-  // as they don't follow CSS box model. This also includes when a <use> element
-  // refers an <svg> root element, in that case, we need to consider the
-  // styled_element itself to set its position CSS property.
   bool is_svg_root = styled_element->IsOutermostSVGSVGElement();
-  if (!is_svg_root) {
-    // Only the root <svg> element in an SVG document fragment tree honors css
-    // position.
-    builder.SetPosition(ComputedStyleInitialValues::InitialPosition());
-  }
 
   if (builder.Display() == EDisplay::kContents &&
       (is_svg_root ||
@@ -379,16 +386,11 @@ static bool IsAtMediaUAShadowBoundary(const Element* element) {
 // to manually stop text-decorations to apply to text inside media controls.
 static bool StopPropagateTextDecorations(const ComputedStyleBuilder& builder,
                                          const Element* element) {
-  return builder.IsDisplayReplacedType() ||
+  return builder.IsAtomicInlineDisplayType() ||
+         IsA<HTMLCanvasElement>(element) ||
          IsAtMediaUAShadowBoundary(element) || builder.IsFloating() ||
          builder.HasOutOfFlowPosition() || IsOutermostSVGElement(element) ||
          builder.Display() == EDisplay::kRubyText;
-}
-
-static bool LayoutParentStyleForcesZIndexToCreateStackingContext(
-    const ComputedStyle& layout_parent_style) {
-  return layout_parent_style.IsDisplayFlexibleOrGridBox() ||
-         layout_parent_style.IsDisplayGridLanesBox();
 }
 
 void StyleAdjuster::AdjustStyleForEditing(ComputedStyleBuilder& builder,
@@ -508,143 +510,154 @@ static void AdjustStyleForMarker(ComputedStyleBuilder& builder,
   }
 }
 
+void StyleAdjuster::AdjustSliderContainerStyle(const Element& element,
+                                               ComputedStyleBuilder& builder) {
+  if (!IsHorizontalWritingMode(builder.GetWritingMode())) {
+    builder.SetTouchAction(TouchAction::kPanX);
+  } else if (RuntimeEnabledFeatures::
+                 NonStandardAppearanceValueSliderVerticalEnabled() &&
+             builder.Appearance() == AppearanceValue::kSliderVertical) {
+    builder.SetTouchAction(TouchAction::kPanX);
+    builder.SetWritingMode(WritingMode::kVerticalRl);
+    // It's always in RTL because the slider value increases up even in LTR.
+    builder.SetDirection(TextDirection::kRtl);
+  } else {
+    builder.SetTouchAction(TouchAction::kPanY);
+    builder.SetWritingMode(WritingMode::kHorizontalTb);
+    if (To<HTMLInputElement>(element.OwnerShadowHost())->DataList()) {
+      builder.SetAlignSelf(StyleSelfAlignmentData(ItemPosition::kCenter,
+                                                  OverflowAlignment::kUnsafe));
+    }
+  }
+}
+
 // static
 void StyleAdjuster::AdjustStyleForHTMLElement(ComputedStyleBuilder& builder,
                                               HTMLElement& element) {
-  if (builder.HasBaseAppearance() &&
-      element.SupportsBaseAppearance(builder.Appearance())) {
-    builder.SetInBaseAppearance(true);
-  }
-  if (builder.InBaseAppearance() && !builder.HasBaseAppearance()) {
-    // Don't allow base appearance to be inherited to elements which actually
-    // support the appearance property.
-    if (element.SupportsBaseAppearance(AppearanceValue::kBase) ||
-        element.SupportsBaseAppearance(AppearanceValue::kBaseSelect)) {
-      builder.SetInBaseAppearance(false);
+  switch (element.GetElementType()) {
+    case ElementType::kHTMLImageElement: {
+      auto& image = To<HTMLImageElement>(element);
+      if (image.IsCollapsed() || builder.Display() == EDisplay::kContents) {
+        builder.SetDisplay(EDisplay::kNone);
+      }
+      break;
     }
-  }
 
-  // <div> and <span> are the most common elements on the web, we skip all the
-  // work for them.
-  if (IsA<HTMLDivElement>(element) || IsA<HTMLSpanElement>(element)) {
-    return;
-  }
+    case ElementType::kHTMLTableElement:
+      // Tables never support the -webkit-* values for text-align and will reset
+      // back to the default.
+      if (builder.GetTextAlign() == ETextAlign::kWebkitLeft ||
+          builder.GetTextAlign() == ETextAlign::kWebkitCenter ||
+          builder.GetTextAlign() == ETextAlign::kWebkitRight) {
+        builder.SetTextAlign(ETextAlign::kStart);
+      }
+      break;
 
-  if (auto* image = DynamicTo<HTMLImageElement>(element)) {
-    if (image->IsCollapsed() || builder.Display() == EDisplay::kContents) {
-      builder.SetDisplay(EDisplay::kNone);
+    case ElementType::kHTMLFrameElement:
+    case ElementType::kHTMLFrameSetElement:
+      // Frames and framesets never honor position:relative or
+      // position:absolute. This is necessary to fix a crash where a site tries
+      // to position these objects. They also never honor display nor floating.
+      builder.SetPosition(EPosition::kStatic);
+      builder.SetDisplay(EDisplay::kBlock);
+      builder.SetFloating(EFloat::kNone);
+      break;
+
+    case ElementType::kHTMLFencedFrameElement:
+      // Force the CSS style `zoom` property to 1 so that the embedder cannot
+      // communicate into the fenced frame by adjusting it, but still include
+      // the page zoom factor in the effective zoom, which is safe because it
+      // comes from user intervention. crbug.com/1285327
+      builder.SetEffectiveZoom(
+          element.GetDocument().GetStyleResolver().InitialZoom());
+      break;
+
+    case ElementType::kHTMLLegendElement:
+      if (builder.Display() != EDisplay::kContents) {
+        // Allow any blockified display value for legends. Note that according
+        // to the spec, this shouldn't affect computed style (like we do here).
+        // Instead, the display override should be determined during box
+        // creation, and even then only be applied to the rendered legend inside
+        // a fieldset. However, Blink determines the rendered legend during
+        // layout instead of during layout object creation, and also generally
+        // makes assumptions that the computed display value is the one to use.
+        builder.SetDisplay(EquivalentBlockDisplay(builder.Display()));
+      }
+      break;
+
+    case ElementType::kHTMLMarqueeElement:
+      // For now, <marquee> requires an overflow clip to work properly.
+      builder.SetOverflowX(EOverflow::kHidden);
+      builder.SetOverflowY(EOverflow::kHidden);
+      break;
+
+    case ElementType::kHTMLTextAreaElement:
+      // Textarea considers overflow visible as auto.
+      builder.SetOverflowX(builder.OverflowX() == EOverflow::kVisible
+                               ? EOverflow::kAuto
+                               : builder.OverflowX());
+      builder.SetOverflowY(builder.OverflowY() == EOverflow::kVisible
+                               ? EOverflow::kAuto
+                               : builder.OverflowY());
+
+      // See https://drafts.csswg.org/css-display/#unbox-html
+      if (builder.Display() == EDisplay::kContents) {
+        builder.SetDisplay(EDisplay::kNone);
+      }
+
+      break;
+
+    case ElementType::kHTMLEmbedElement:
+    case ElementType::kHTMLObjectElement: {
+      auto& html_plugin_element = To<HTMLPlugInElement>(element);
+      builder.SetRequiresAcceleratedCompositingForExternalReasons(
+          html_plugin_element.ShouldAccelerate());
+      if (builder.Display() == EDisplay::kContents) {
+        builder.SetDisplay(EDisplay::kNone);
+      }
+      break;
     }
-    return;
-  }
 
-  if (IsA<HTMLTableElement>(element)) {
-    // Tables never support the -webkit-* values for text-align and will reset
-    // back to the default.
-    if (builder.GetTextAlign() == ETextAlign::kWebkitLeft ||
-        builder.GetTextAlign() == ETextAlign::kWebkitCenter ||
-        builder.GetTextAlign() == ETextAlign::kWebkitRight) {
-      builder.SetTextAlign(ETextAlign::kStart);
-    }
-    return;
-  }
+    case ElementType::kHTMLBodyElement:
+      if (element.GetDocument().FirstBodyElement() != element) {
+        builder.SetIsSecondaryBodyElement();
+      }
+      break;
 
-  if (IsA<HTMLFrameElement>(element) || IsA<HTMLFrameSetElement>(element)) {
-    // Frames and framesets never honor position:relative or position:absolute.
-    // This is necessary to fix a crash where a site tries to position these
-    // objects. They also never honor display nor floating.
-    builder.SetPosition(EPosition::kStatic);
-    builder.SetDisplay(EDisplay::kBlock);
-    builder.SetFloating(EFloat::kNone);
-    return;
-  }
+    case ElementType::kHTMLBRElement:
+    case ElementType::kHTMLWBRElement:
+    case ElementType::kHTMLMeterElement:
+    case ElementType::kHTMLProgressElement:
+    case ElementType::kHTMLCanvasElement:
+    case ElementType::kHTMLAudioElement:
+    case ElementType::kHTMLVideoElement:
+    case ElementType::kHTMLInputElement:
+    case ElementType::kHTMLSelectElement:
+    case ElementType::kHTMLIFrameElement:
+      // See https://drafts.csswg.org/css-display/#unbox-html
+      if (builder.Display() == EDisplay::kContents) {
+        builder.SetDisplay(EDisplay::kNone);
+      }
+      break;
 
-  if (IsA<HTMLFrameElementBase>(element)) {
-    if (builder.Display() == EDisplay::kContents) {
-      builder.SetDisplay(EDisplay::kNone);
-      return;
-    }
-    return;
-  }
-
-  if (IsA<HTMLFencedFrameElement>(element)) {
-    // Force the CSS style `zoom` property to 1 so that the embedder cannot
-    // communicate into the fenced frame by adjusting it, but still include
-    // the page zoom factor in the effective zoom, which is safe because it
-    // comes from user intervention. crbug.com/1285327
-    builder.SetEffectiveZoom(
-        element.GetDocument().GetStyleResolver().InitialZoom());
-  }
-
-  if (IsA<HTMLLegendElement>(element) &&
-      builder.Display() != EDisplay::kContents) {
-    // Allow any blockified display value for legends. Note that according to
-    // the spec, this shouldn't affect computed style (like we do here).
-    // Instead, the display override should be determined during box creation,
-    // and even then only be applied to the rendered legend inside a
-    // fieldset. However, Blink determines the rendered legend during layout
-    // instead of during layout object creation, and also generally makes
-    // assumptions that the computed display value is the one to use.
-    builder.SetDisplay(EquivalentBlockDisplay(builder.Display()));
-    return;
-  }
-
-  if (IsA<HTMLMarqueeElement>(element)) {
-    // For now, <marquee> requires an overflow clip to work properly.
-    builder.SetOverflowX(EOverflow::kHidden);
-    builder.SetOverflowY(EOverflow::kHidden);
-    return;
-  }
-
-  if (IsA<HTMLTextAreaElement>(element)) {
-    // Textarea considers overflow visible as auto.
-    builder.SetOverflowX(builder.OverflowX() == EOverflow::kVisible
-                             ? EOverflow::kAuto
-                             : builder.OverflowX());
-    builder.SetOverflowY(builder.OverflowY() == EOverflow::kVisible
-                             ? EOverflow::kAuto
-                             : builder.OverflowY());
-    if (builder.Display() == EDisplay::kContents) {
-      builder.SetDisplay(EDisplay::kNone);
-    }
-    return;
-  }
-
-  if (auto* html_plugin_element = DynamicTo<HTMLPlugInElement>(element)) {
-    builder.SetRequiresAcceleratedCompositingForExternalReasons(
-        html_plugin_element->ShouldAccelerate());
-    if (builder.Display() == EDisplay::kContents) {
-      builder.SetDisplay(EDisplay::kNone);
-    }
-    return;
-  }
-
-  if (builder.Display() == EDisplay::kContents) {
-    // See https://drafts.csswg.org/css-display/#unbox-html
-    // Some of these elements are handled with other adjustments above.
-    if (IsA<HTMLBRElement>(element) || IsA<HTMLWBRElement>(element) ||
-        IsA<HTMLMeterElement>(element) || IsA<HTMLProgressElement>(element) ||
-        IsA<HTMLCanvasElement>(element) || IsA<HTMLMediaElement>(element) ||
-        IsA<HTMLInputElement>(element) || IsA<HTMLTextAreaElement>(element) ||
-        IsA<HTMLSelectElement>(element)) {
-      builder.SetDisplay(EDisplay::kNone);
-    }
-  }
-
-  if (IsA<HTMLBodyElement>(element) &&
-      element.GetDocument().FirstBodyElement() != element) {
-    builder.SetIsSecondaryBodyElement();
+    default:
+      break;
   }
 }
 
 void StyleAdjuster::AdjustOverflow(ComputedStyleBuilder& builder,
-                                   Element* element) {
+                                   Element* element,
+                                   Document& document) {
   DCHECK(builder.OverflowX() != EOverflow::kVisible ||
          builder.OverflowY() != EOverflow::kVisible);
+
+  bool single_axis_scroller = false;
+  bool single_axis_scroller_overscroll_behavior = false;
 
   bool overflow_is_clip_or_visible =
       IsOverflowClipOrVisible(builder.OverflowY()) &&
       IsOverflowClipOrVisible(builder.OverflowX());
-  if (!overflow_is_clip_or_visible && builder.IsDisplayTableBox()) {
+  if (!overflow_is_clip_or_visible && builder.IsDisplayTable()) {
     // Tables only support overflow:hidden and overflow:visible and ignore
     // anything else, see https://drafts.csswg.org/css2/visufx.html#overflow. As
     // a table is not a block container box the rules for resolving conflicting
@@ -664,31 +677,49 @@ void StyleAdjuster::AdjustOverflow(ComputedStyleBuilder& builder,
     } else if (builder.OverflowY() == EOverflow::kVisible) {
       builder.SetOverflowX(EOverflow::kVisible);
     }
-  } else if (!RuntimeEnabledFeatures::SingleAxisScrollContainersEnabled() &&
-             !IsOverflowClipOrVisible(builder.OverflowY())) {
+  } else if (!IsOverflowClipOrVisible(builder.OverflowY())) {
     // Values of 'clip' and 'visible' can only be used with 'clip' and
     // 'visible.' If they aren't, 'clip' and 'visible' is reset.
     if (builder.OverflowX() == EOverflow::kVisible) {
       builder.SetOverflowX(EOverflow::kAuto);
     } else if (builder.OverflowX() == EOverflow::kClip) {
-      builder.SetOverflowX(EOverflow::kHidden);
+      single_axis_scroller = true;
+      single_axis_scroller_overscroll_behavior =
+          builder.OverscrollBehaviorX() != EOverscrollBehavior::kAuto;
+      if (!RuntimeEnabledFeatures::SingleAxisScrollContainersEnabled()) {
+        builder.SetOverflowX(EOverflow::kHidden);
+      }
     }
-  } else if (!RuntimeEnabledFeatures::SingleAxisScrollContainersEnabled() &&
-             !IsOverflowClipOrVisible(builder.OverflowX())) {
+  } else if (!IsOverflowClipOrVisible(builder.OverflowX())) {
     // Values of 'clip' and 'visible' can only be used with 'clip' and
     // 'visible.' If they aren't, 'clip' and 'visible' is reset.
     if (builder.OverflowY() == EOverflow::kVisible) {
       builder.SetOverflowY(EOverflow::kAuto);
     } else if (builder.OverflowY() == EOverflow::kClip) {
-      builder.SetOverflowY(EOverflow::kHidden);
+      single_axis_scroller = true;
+      single_axis_scroller_overscroll_behavior =
+          builder.OverscrollBehaviorY() != EOverscrollBehavior::kAuto;
+      if (!RuntimeEnabledFeatures::SingleAxisScrollContainersEnabled()) {
+        builder.SetOverflowY(EOverflow::kHidden);
+      }
+    }
+  }
+
+  if (single_axis_scroller) {
+    UseCounter::Count(document, WebFeature::kSingleAxisScroller);
+
+    // Count when an overscroll-behavior that is not `auto` overlaps the axis
+    // set to `clip` of a single-axis scroll container.
+    if (single_axis_scroller_overscroll_behavior) {
+      UseCounter::Count(document,
+                        WebFeature::kSingleAxisScrollerOverscrollBehavior);
     }
   }
 
   if (element && !element->IsPseudoElement() &&
       (builder.OverflowX() == EOverflow::kClip ||
        builder.OverflowY() == EOverflow::kClip)) {
-    UseCounter::Count(element->GetDocument(),
-                      WebFeature::kOverflowClipAlongEitherAxis);
+    UseCounter::Count(document, WebFeature::kOverflowClipAlongEitherAxis);
   }
 
   // overlay is a legacy alias of auto.
@@ -701,32 +732,28 @@ void StyleAdjuster::AdjustOverflow(ComputedStyleBuilder& builder,
   }
 }
 
-// https://github.com/WICG/html-in-canvas
-// The `layoutsubtree` attribute ... causes the direct children of the <canvas>
-// to have a stacking context and become a containing block for all descendants.
-static bool ForceStackingAndContainingBlockForCanvasLayoutSubtree(
-    const Element* element) {
-  if (RuntimeEnabledFeatures::CanvasDrawElementEnabled() && element &&
-      element->IsCanvasOrInCanvasSubtree()) {
-    if (const auto* canvas =
-            DynamicTo<HTMLCanvasElement>(element->parentElement())) {
-      return canvas->layoutSubtree();
-    }
+static bool IsCanvasWithContentDrawable(const Element* element) {
+  if (!element || !element->IsCanvasOrInCanvasSubtree()) {
+    return false;
+  }
+
+  if (const auto* canvas = DynamicTo<HTMLCanvasElement>(element)) {
+    return canvas->IsContentDrawable();
   }
 
   return false;
 }
 
-static bool IsCanvasWithDrawElements(const Element* element) {
-  if (!RuntimeEnabledFeatures::CanvasDrawElementEnabled() || !element) {
+// Direct children of a <canvas content=drawable> element have their style
+// adjusted to be blockified and have static position.
+// See: https://github.com/WICG/html-in-canvas
+static bool IsContentDrawableCanvasChild(const Element* element) {
+  if (!element || !element->IsInCanvasSubtree()) {
     return false;
   }
-
-  if (const auto* canvas = DynamicTo<HTMLCanvasElement>(element)) {
-    return canvas->layoutSubtree();
-  }
-
-  return false;
+  const auto* parent_canvas = DynamicTo<HTMLCanvasElement>(
+      LayoutTreeBuilderTraversal::LayoutParentElement(*element));
+  return parent_canvas && parent_canvas->IsContentDrawable();
 }
 
 void StyleAdjuster::AdjustStyleForDisplay(
@@ -734,11 +761,10 @@ void StyleAdjuster::AdjustStyleForDisplay(
     const ComputedStyle& layout_parent_style,
     const Element* element,
     Document* document) {
-  bool force_canvas_child_layout_subtree_styles =
-      ForceStackingAndContainingBlockForCanvasLayoutSubtree(element);
+  bool is_immediate_canvas_child = IsContentDrawableCanvasChild(element);
 
   if ((layout_parent_style.BlockifiesChildren() && !HostIsInputFile(element)) ||
-      force_canvas_child_layout_subtree_styles) {
+      is_immediate_canvas_child) {
     builder.SetIsInBlockifyingDisplay();
     if (builder.Display() != EDisplay::kContents) {
       builder.SetDisplay(EquivalentBlockDisplay(builder.Display()));
@@ -746,22 +772,23 @@ void StyleAdjuster::AdjustStyleForDisplay(
         builder.SetIsFlexOrGridOrCustomItem();
       }
     }
-    if (layout_parent_style.IsDisplayFlexibleOrGridBox() ||
-        layout_parent_style.IsDisplayGridLanesBox() ||
-        layout_parent_style.IsDisplayMathType() ||
-        force_canvas_child_layout_subtree_styles) {
+    if (layout_parent_style.IsDisplayFlex() ||
+        layout_parent_style.IsDisplayWebkitBox() ||
+        layout_parent_style.IsDisplayGrid() ||
+        layout_parent_style.IsDisplayGridLanes() ||
+        layout_parent_style.IsDisplayMath() || is_immediate_canvas_child) {
       builder.SetIsInsideDisplayIgnoringFloatingChildren();
     }
 
-    if (force_canvas_child_layout_subtree_styles) {
+    if (is_immediate_canvas_child) {
+      builder.SetIsContentDrawableCanvasChild();
       builder.SetPosition(EPosition::kStatic);
-      builder.SetContain(builder.Contain() | kContainsPaint);
     }
   }
 
   if (layout_parent_style.InlinifiesChildren() &&
       !builder.HasOutOfFlowPosition() && ShouldBeInlinified(element) &&
-      !force_canvas_child_layout_subtree_styles) {
+      !is_immediate_canvas_child) {
     if (builder.IsFloating()) {
       builder.SetFloating(EFloat::kNone);
       if (document) {
@@ -774,10 +801,9 @@ void StyleAdjuster::AdjustStyleForDisplay(
             true);
       }
     }
-    if (!builder.IsFloating()) {
-      builder.SetIsInInlinifyingDisplay();
-      builder.SetDisplay(EquivalentInlineDisplay(builder.Display()));
-    }
+    DCHECK(!builder.IsFloating());
+    builder.SetIsInInlinifyingDisplay();
+    builder.SetDisplay(EquivalentInlineDisplay(builder.Display()));
   }
 
   if (builder.StyleType() == kPseudoIdScrollMarkerGroup) {
@@ -880,25 +906,56 @@ void StyleAdjuster::AdjustEffectiveTouchAction(
     return;
   }
 
-  bool is_replaced_canvas = IsA<HTMLCanvasElement>(element) &&
-                            element->GetExecutionContext() &&
-                            element->GetExecutionContext()->CanExecuteScripts(
-                                kNotAboutToExecuteScript);
-  bool is_non_replaced_inline_elements =
-      builder.IsDisplayInlineType() &&
-      !(builder.IsDisplayReplacedType() || is_svg_root ||
-        IsA<HTMLImageElement>(element) || is_replaced_canvas);
-  bool is_table_row_or_column = builder.IsDisplayTableRowOrColumnType();
-  bool is_layout_object_needed =
-      element->LayoutObjectIsNeeded(builder.GetDisplayStyle());
-
-  TouchAction element_touch_action = TouchAction::kAuto;
   // Touch actions are only supported by elements that support both the CSS
   // width and height properties.
   // See https://www.w3.org/TR/pointerevents/#the-touch-action-css-property.
-  if (!is_non_replaced_inline_elements && !is_table_row_or_column &&
-      is_layout_object_needed) {
-    element_touch_action = builder.GetTouchAction();
+  TouchAction element_touch_action = builder.GetTouchAction();
+  bool ignore_touch_action_property;
+  if (element_touch_action == TouchAction::kAuto) {
+    // Fast path; the desired touch-action is already auto,
+    // so don't go through all the checks below.
+    ignore_touch_action_property = true;
+  } else if (builder.IsDisplayTableRowOrColumnType()) {
+    ignore_touch_action_property = true;
+  } else if (IsA<HTMLImageElement>(element) || is_svg_root) {
+    // Images and SVG roots support touch-action,
+    // so leave the value alone.
+    ignore_touch_action_property = false;
+  } else if (IsA<HTMLCanvasElement>(element) &&
+             element->GetExecutionContext() &&
+             element->GetExecutionContext()->CanExecuteScripts(
+                 kNotAboutToExecuteScript)) {
+    // Replaced <canvas>, too.
+    ignore_touch_action_property = false;
+  } else {
+    ignore_touch_action_property = builder.IsNonAtomicInlineDisplayType();
+  }
+
+  if (ignore_touch_action_property ||
+      !element->LayoutObjectIsNeeded(builder.GetDisplayStyle())) {
+    element_touch_action = TouchAction::kAuto;
+
+    if (inherited_action == TouchAction::kAuto &&
+        element != element->GetDocument().documentElement() &&
+        !IsA<HTMLFrameOwnerElement>(element) &&
+        !::features::IsSwipeToMoveCursorEnabled() &&
+        !RuntimeEnabledFeatures::StylusHandwritingEnabled()) {
+      // Fast path; both inherited and current value allow everything
+      // (so no bits can be added), and none of the features that would
+      // remove bits from inherited_action are active. Also, we don't
+      // need to propagate any bits across frames. (We need to set it
+      // explicitly even though kAuto is the default, in case StyleAdjuster
+      // is called twice with different parameters.)
+      //
+      // If needed, we could loosen up this fast path (e.g., by moving
+      // it to below the else and testing for element_touch_action == kAuto,
+      // moving it further to below the is_child_document check, etc.),
+      // but it seems that Clang is happier optimizing it this way
+      // and it is hit in the vast majority of cases anyway.
+      builder.SetEffectiveTouchAction(TouchAction::kAuto);
+      return;
+    }
+  } else {
     // kInternalPanXScrolls is only for internal usage, GetTouchAction()
     // doesn't contain this bit. We set this bit when kPanX is set so it can be
     // cleared for eligible editable areas later on.
@@ -990,9 +1047,12 @@ void StyleAdjuster::AdjustForForcedColorsMode(ComputedStyleBuilder& builder,
       mojom::blink::PreferredColorScheme::kDark) {
     color_scheme = mojom::blink::ColorScheme::kDark;
   }
-  const ui::ColorProvider* color_provider =
-      document.GetColorProviderForPainting(color_scheme);
-  auto is_in_web_app_scope = document.IsInWebAppScope();
+  const ColorThemeInfo theme_info{
+      .color_provider = document.GetColorProviderForPainting(color_scheme),
+      .color_scheme = color_scheme,
+      .accent_color = builder.ResolveMirroredAccentColor(color_scheme),
+      .can_expose_system_accent_color =
+          document.IsInWebAppScope() && document.IsInitialProfile()};
 
   // Re-resolve some internal forced color properties whose initial
   // values are system colors. This is necessary to ensure we get
@@ -1000,8 +1060,7 @@ void StyleAdjuster::AdjustForForcedColorsMode(ComputedStyleBuilder& builder,
   // system color when the theme changes.
   if (builder.InternalForcedBackgroundColor().IsSystemColor()) {
     builder.SetInternalForcedBackgroundColor(
-        builder.InternalForcedBackgroundColor().ResolveSystemColor(
-            color_scheme, color_provider, is_in_web_app_scope));
+        builder.InternalForcedBackgroundColor().ResolveSystemColor(theme_info));
   }
   // Per the CSS Color Adjustment specification [1]:
   // In forced-colors mode, if 'font-variant-emoji' computes to 'normal' or
@@ -1010,19 +1069,17 @@ void StyleAdjuster::AdjustForForcedColorsMode(ComputedStyleBuilder& builder,
   //
   // [1] https://www.w3.org/TR/css-color-adjust-1/#forced-colors-properties
   FontVariantEmoji variant = builder.GetFontDescription().VariantEmoji();
-  if (RuntimeEnabledFeatures::EmojiMonochromeRenderingEnabled() &&
-      (variant == kNormalVariantEmoji || variant == kUnicodeVariantEmoji)) {
-    builder.SetFontVariantEmoji(kTextVariantEmoji);
+  if (variant == FontVariantEmoji::kNormal ||
+      variant == FontVariantEmoji::kUnicode) {
+    builder.SetFontVariantEmoji(FontVariantEmoji::kText);
   }
   if (builder.InternalForcedColor().IsSystemColor()) {
     builder.SetInternalForcedColor(
-        builder.InternalForcedColor().ResolveSystemColor(
-            color_scheme, color_provider, is_in_web_app_scope));
+        builder.InternalForcedColor().ResolveSystemColor(theme_info));
   }
   if (builder.InternalForcedVisitedColor().IsSystemColor()) {
     builder.SetInternalForcedVisitedColor(
-        builder.InternalForcedVisitedColor().ResolveSystemColor(
-            color_scheme, color_provider, is_in_web_app_scope));
+        builder.InternalForcedVisitedColor().ResolveSystemColor(theme_info));
   }
 }
 
@@ -1064,6 +1121,9 @@ void StyleAdjuster::AdjustComputedStyle(StyleResolverState& state,
   ComputedStyleBuilder& builder = state.StyleBuilder();
   const ComputedStyle& parent_style = *state.ParentStyle();
   const ComputedStyle& layout_parent_style = *state.LayoutParentStyle();
+  const auto* svg_element = DynamicTo<SVGElement>(element);
+  const auto* styled_svg_element =
+      svg_element ? To<SVGElement>(state.GetStyledElement()) : nullptr;
 
   auto* html_element = DynamicTo<HTMLElement>(element);
   if (html_element &&
@@ -1072,31 +1132,21 @@ void StyleAdjuster::AdjustComputedStyle(StyleResolverState& state,
     AdjustStyleForHTMLElement(builder, *html_element);
   }
 
-  bool is_transition_scope = false;
-  if (element) {
-    if (const ViewTransition* view_transition =
-            ViewTransitionUtils::GetTransition(*element)) {
-      is_transition_scope = (view_transition->Scope() == element);
-    }
-  }
-
   bool is_document_element =
       element && element->GetDocument().documentElement() == element;
-  bool is_video_element = element && IsA<HTMLMediaElement>(*element) &&
-                          To<HTMLMediaElement>(*element).IsHTMLVideoElement();
   bool is_in_top_layer = false;
-  if (RuntimeEnabledFeatures::OverlayPropertyEnabled()) {
-    if (RuntimeEnabledFeatures::OverlayGlobalRuleRemovalEnabled()) {
-      is_in_top_layer = !is_document_element &&
-                        builder.Overlay() == EOverlay::kAuto && element &&
-                        element->IsInTopLayer();
+  if (!is_document_element && element) {
+    if (RuntimeEnabledFeatures::OverlayPropertyEnabled()) {
+      if (builder.Overlay() == EOverlay::kAuto) {
+        if (RuntimeEnabledFeatures::OverlayGlobalRuleRemovalEnabled()) {
+          is_in_top_layer = element->IsInTopLayer();
+        } else {
+          is_in_top_layer = true;
+        }
+      }
     } else {
-      is_in_top_layer =
-          !is_document_element && builder.Overlay() == EOverlay::kAuto;
+      is_in_top_layer = element->IsRenderedInTopLayer();
     }
-  } else {
-    is_in_top_layer =
-        !is_document_element && (element && element->IsRenderedInTopLayer());
   }
 
   if (builder.Display() != EDisplay::kNone) {
@@ -1105,11 +1155,9 @@ void StyleAdjuster::AdjustComputedStyle(StyleResolverState& state,
     // Root elements that are in the top layer should just be left alone
     // because the fullscreen.css doesn't apply any style to them.
     //
-    // Similarly, overscroll-position elements must be out of flow positioned
-    // with a box.
+    // Similarly, overscroll areas must be out of flow positioned with a box.
     if (is_in_top_layer || builder.StyleType() == kPseudoIdBackdrop ||
-        builder.InternalOverscrollPosition() ==
-            EInternalOverscrollPosition::kAuto) {
+        (element && element->IsValidOverscrollArea())) {
       if (!builder.HasOutOfFlowPosition()) {
         builder.SetPosition(EPosition::kAbsolute);
       }
@@ -1120,7 +1168,16 @@ void StyleAdjuster::AdjustComputedStyle(StyleResolverState& state,
         builder.SetDisplay(EDisplay::kBlock);
       }
     }
+  }
 
+  // Top-layer positioning must precede the SVG override, which in turn must
+  // precede blockification and the other position-dependent adjustments.
+  if (styled_svg_element && !styled_svg_element->IsOutermostSVGSVGElement()) {
+    // Only an outermost <svg> honors CSS positioning.
+    builder.SetPosition(ComputedStyleInitialValues::InitialPosition());
+  }
+
+  if (builder.Display() != EDisplay::kNone) {
     // Absolute/fixed positioned elements, floating elements and the document
     // element need block-like outside display.
     if (is_document_element ||
@@ -1129,17 +1186,20 @@ void StyleAdjuster::AdjustComputedStyle(StyleResolverState& state,
       builder.SetDisplay(EquivalentBlockDisplay(builder.Display()));
     }
 
-    // math display values on non-MathML elements compute to flow display
+    // A <mtd> element creates an anonymous mrow. All children within MahtML
+    // objects must be blockified.
+    if (IsA<MathMLTableCellElement>(element) &&
+        builder.Display() == EDisplay::kTableCell) {
+      builder.SetForcesBlockifiesChildren();
+    }
+    // "math" display values on non-MathML elements compute to flow display
     // values.
-    if (!IsA<MathMLElement>(element) && builder.IsDisplayMathType()) {
+    if (!IsA<MathMLElement>(element) && builder.IsDisplayMath()) {
       builder.SetDisplay(builder.Display() == EDisplay::kBlockMath
                              ? EDisplay::kBlock
                              : EDisplay::kInline);
     }
 
-    // We don't adjust the first letter style earlier because we may change the
-    // display setting in AdjustStyleForHTMLElement() above.
-    AdjustStyleForFirstLetter(builder, parent_style);
     AdjustStyleForMarker(builder, parent_style, &state.GetElement());
 
     if (builder.StyleType() != kPseudoIdScrollMarker) {
@@ -1163,65 +1223,72 @@ void StyleAdjuster::AdjustComputedStyle(StyleResolverState& state,
 
     // If this is a child of a LayoutCustom, we need the name of the parent
     // layout function for invalidation purposes.
-    if (layout_parent_style.IsDisplayLayoutCustomBox()) {
+    if (layout_parent_style.IsDisplayLayoutCustom()) {
       builder.SetDisplayLayoutCustomParentName(
           layout_parent_style.DisplayLayoutCustomName());
     }
 
-    bool is_in_main_frame = element && element->GetDocument().IsInMainFrame();
     // The root element of the main frame has no backdrop, so don't allow
     // it to have a backdrop filter either.
-    if (is_document_element && is_in_main_frame &&
-        builder.HasBackdropFilter()) {
+    if (is_document_element && builder.HasBackdropFilter() &&
+        element->GetDocument().IsInMainFrame()) {
       builder.SetBackdropFilter(FilterOperations());
+      builder.ClearAnimatedSource(CSSPropertyID::kBackdropFilter);
     }
+  }
 
-    if (is_transition_scope && !is_document_element) {
-      builder.SetContain(builder.Contain() | kContainsLayout);
-      builder.SetViewTransitionScope(EViewTransitionScope::kAll);
-    } else if (builder.InternalOverscrollArea() ==
-               EInternalOverscrollArea::kAuto) {
-      // TODO(crbug.com/467112943): Layout containment is currently forced to
-      // ensure that the container of the overscroll areas actually contains
-      // the overscroll areas. However, requiring layout containment is
-      // overly restrictive to the child content that can be used within
-      // the scroller. We should remove this requirement while ensure they are
-      // layout children of the container element.
-      builder.SetContain(builder.Contain() | kContainsLayout);
-    }
-  } else {
-    AdjustStyleForFirstLetter(builder, parent_style);
+  // We don't adjust the first letter style earlier because we may change the
+  // display setting above (including in AdjustStyleForHTMLElement()),
+  // and this needs to override those changes.
+  AdjustStyleForFirstLetter(builder, parent_style);
+
+  // Apply SVG display constraints after generic display conversions, before
+  // stacking-context decisions and decoration propagation consume display.
+  if (svg_element) {
+    AdjustStyleForSvgElement(*svg_element, styled_svg_element, builder,
+                             layout_parent_style);
   }
 
   builder.SetForcesStackingContext(false);
 
-  // Make sure our z-index value is only applied if the object is positioned.
-  if (!builder.HasAutoZIndex()) {
-    if (builder.GetPosition() == EPosition::kStatic &&
-        !LayoutParentStyleForcesZIndexToCreateStackingContext(
-            layout_parent_style)) {
-      builder.SetEffectiveZIndexZero(true);
-    } else {
+  // https://github.com/WICG/html-in-canvas
+  // The `content=drawable` attribute ... causes descendants of the <canvas>
+  // with the `drawable` attribute to imply `isolation: isolate`.
+  if (element && element->CanvasForDrawing()) {
+    builder.SetIsolation(EIsolation::kIsolate);
+  }
+
+  if (layout_parent_style.AllowsZIndexOnChildren()) {
+    builder.SetIsInZIndexAllowingDisplay();
+  }
+  // z-index is only applicable if positioned, or if a flex/grid/etc item.
+  if (builder.GetPosition() != EPosition::kStatic ||
+      layout_parent_style.AllowsZIndexOnChildren()) {
+    builder.SetAllowsZIndex(true);
+    if (!builder.HasAutoZIndex()) {
       builder.SetForcesStackingContext(true);
     }
   }
 
   bool is_replaced_normal_flow_video =
       RuntimeEnabledFeatures::StackingContextIsNotStackedEnabled() &&
-      is_video_element && builder.GetPosition() == EPosition::kStatic &&
+      IsA<HTMLVideoElement>(element) &&
+      builder.GetPosition() == EPosition::kStatic &&
       element->FastHasAttribute(html_names::kControlsAttr);
 
   if (is_document_element || is_replaced_normal_flow_video ||
       (element && IsA<SVGForeignObjectElement>(*element)) || is_in_top_layer ||
       builder.StyleType() == kPseudoIdBackdrop ||
       builder.StyleType() == kPseudoIdViewTransition ||
-      IsCanvasWithDrawElements(element) || is_transition_scope) {
+      IsCanvasWithContentDrawable(element) ||
+      builder.IsUnboundedElementActive()) {
     builder.SetForcesStackingContext(true);
   }
 
   if (builder.OverflowX() != EOverflow::kVisible ||
       builder.OverflowY() != EOverflow::kVisible) {
-    AdjustOverflow(builder, element ? element : state.GetPseudoElement());
+    AdjustOverflow(builder, element ? element : state.GetPseudoElement(),
+                   state.GetDocument());
   }
 
   // Highlight pseudos propagate decorations with inheritance only.
@@ -1256,17 +1323,14 @@ void StyleAdjuster::AdjustComputedStyle(StyleResolverState& state,
   // https://drafts.csswg.org/css-color-adjust-1/#forced-colors-properties.
   AdjustForForcedColorsMode(builder, state.GetDocument());
 
-  // Let the theme also have a crack at adjusting the style.
-  LayoutTheme::GetTheme().AdjustStyle(
-      element ? element : state.GetPseudoElement(), builder);
+  if (element && IsSliderContainer(*element)) {
+    // NOTE: This needs to come before AdjustEffectiveTouchAction().
+    AdjustSliderContainerStyle(*element, builder);
+  }
 
   AdjustStyleForEditing(builder, element);
 
-  if (auto* svg_element = DynamicTo<SVGElement>(element); svg_element) {
-    auto* styled_element = DynamicTo<SVGElement>(state.GetStyledElement());
-    AdjustStyleForSvgElement(*svg_element, styled_element, builder,
-                             layout_parent_style);
-  } else if (IsA<MathMLElement>(element)) {
+  if (IsA<MathMLElement>(element)) {
     if (builder.Display() == EDisplay::kContents) {
       // https://drafts.csswg.org/css-display/#unbox-mathml
       builder.SetDisplay(EDisplay::kNone);
@@ -1283,57 +1347,572 @@ void StyleAdjuster::AdjustComputedStyle(StyleResolverState& state,
     builder.SetSubtreeIsSticky(true);
   }
 
+  // If this node is an overscroll container, it marks the creation of an
+  // overscroll container subtree for overscroll gestures and inertness.
+  // Descendants will inherit this bit so they can quickly identify whether
+  // they have an ancestor overscroll container.
+  if (builder.EffectiveOverscrollContainerType() !=
+      EOverscrollContainerType::kNone) {
+    builder.SetIsInOverscrollContainer(true);
+  }
+
   // If the inherited value of justify-items includes the 'legacy'
   // keyword (plus 'left', 'right' or 'center'), 'legacy' computes to
   // the the inherited value.  Otherwise, 'auto' computes to 'normal'.
   if (parent_style.JustifyItems().PositionType() == ItemPositionType::kLegacy &&
-      builder.JustifyItems().GetPosition() == ItemPosition::kLegacy) {
+      builder.JustifyItems().GetComputedPosition() == ItemPosition::kLegacy) {
     builder.SetJustifyItems(parent_style.JustifyItems());
   }
 
   AdjustEffectiveTouchAction(builder, parent_style, element,
                              IsOutermostSVGElement(element));
 
-  bool is_media_control = element && element->ShadowPseudoId().starts_with(
-                                         "-webkit-media-controls");
+  if (element && element->IsInShadowTree()) {
+    const AtomicString& pseudo_id = element->ShadowPseudoId();
+    if (!pseudo_id.IsNull()) {
+      if (!builder.TextOverflow().IsClip() &&
+          (pseudo_id == shadow_element_names::kPseudoInputPlaceholder ||
+           pseudo_id == shadow_element_names::kPseudoInternalInputSuggested)) {
+        TextControlElement* text_control =
+            ToTextControl(element->OwnerShadowHost());
+        DCHECK(text_control);
+        // TODO(futhark@chromium.org): We force clipping text overflow for
+        // focused input elements since we don't want to render ellipsis
+        // during editing. We should do this as a general solution which also
+        // includes contenteditable elements being edited. The computed style
+        // should not change, but
+        // LayoutBlockFlow::ShouldTruncateOverflowingText() should instead
+        // return false when text is being edited inside that block.
+        // https://crbug.com/814954
+        builder.SetTextOverflow(text_control->ValueForTextOverflow());
+      }
+    }
+  }
+
+  if (builder.ContentVisibility() == EContentVisibility::kAuto) {
+    builder.SetContainIntrinsicSizeAuto();
+  }
+}
+
+bool StyleAdjuster::MayAdjustStyleForTheme(const ComputedStyle& style) {
+  return style.HasAppearance();
+}
+
+void StyleAdjuster::RunUncacheableStyleAdjustment(
+    ComputedStyleBuilder& builder,
+    Element& element,
+    const Element* element_or_pseudo_element,
+    const Element* styled_element,
+    const ComputedStyle* parent_style) {
+  // Elements are almost never view transition scopes (i.e., we get an
+  // early-out), so it's just as cheap to do the logic here as in
+  // AdjustComputedStyle().
+  if (element.GetDocument().GetViewTransitionsIfExists()) {
+    if (const ViewTransition* view_transition =
+            ViewTransitionUtils::GetTransition(element);
+        view_transition && view_transition->Scope() == &element) {
+      bool is_document_element =
+          element.GetDocument().documentElement() == element;
+      if (!is_document_element) {
+        builder.SetHasLayoutContainmentForViewTransitionScope(true);
+        if (view_transition->NeedsContainmentForDurationOfCapture() &&
+            RuntimeEnabledFeatures::
+                ScopedViewTransitionSizeContainmentEnabled()) {
+          builder.SetHasSizeContainmentForViewTransitionScope(true);
+        }
+        builder.SetViewTransitionScope(EViewTransitionScope::kAll);
+      }
+      builder.SetForcesStackingContext(true);
+    }
+
+    // We need to use styled element here to ensure coverage for
+    // pseudo-elements.
+    if (styled_element &&
+        ViewTransitionUtils::IsViewTransitionElementExcludingRootFromSupplement(
+            *styled_element)) {
+      builder.SetElementIsViewTransitionParticipant();
+    }
+  }
+
+  // File selector buttons must inherent appearance base from
+  // their parents. This cannot be done via a UA style rule
+  // because both auto and none appearance file inputs must
+  // have auto appearance buttons.
+  if (RuntimeEnabledFeatures::AppearanceBaseEnabled()) {
+    const AtomicString& pseudo_id = element.ShadowPseudoId();
+
+    if (pseudo_id == shadow_element_names::kPseudoFileUploadButton &&
+        builder.Appearance() == AppearanceValue::kAuto) {
+      if (parent_style) {
+        AppearanceValue parent_appearance = parent_style->EffectiveAppearance();
+
+        if (parent_appearance == AppearanceValue::kNone ||
+            parent_appearance == AppearanceValue::kAuto) {
+          builder.SetAppearance(AppearanceValue::kAuto);
+        } else if (parent_appearance == AppearanceValue::kBase) {
+          builder.SetAppearance(AppearanceValue::kBase);
+        }
+      }
+    }
+  }
+
+  // The layout theme has its own style adjustment, mostly related to
+  // the appearance property (although it can also modify display,
+  // seemingly for historical reasons).
+  // A late display override can make repeated adjustment non-idempotent:
+  // decoration propagation above sees a different display on the next pass.
+  // SVG styles with appearance therefore cannot be reused incrementally.
+  // TODO: Make appearance adjustment safe for incremental style reuse by
+  // normalizing display before dependent adjustments.
+  if (builder.Appearance() == AppearanceValue::kNone ||
+      !element_or_pseudo_element) {
+    builder.SetEffectiveAppearance(AppearanceValue::kNone);
+  } else {
+    LayoutTheme::GetTheme().AdjustStyle(*element_or_pseudo_element, builder);
+  }
+
+  bool is_media_control =
+      element.ShadowPseudoId().starts_with("-webkit-media-controls");
   if (is_media_control && !builder.HasEffectiveAppearance()) {
     // For compatibility reasons if the element is a media control and the
     // -webkit-appearance is none then we should clear the background image.
     builder.MutableBackgroundInternal().ClearImage();
   }
 
-  if (element && !builder.TextOverflow().IsClip()) {
-    const AtomicString& pseudo_id = element->ShadowPseudoId();
-    if (pseudo_id == shadow_element_names::kPseudoInputPlaceholder ||
-        pseudo_id == shadow_element_names::kPseudoInternalInputSuggested) {
-      TextControlElement* text_control =
-          ToTextControl(element->OwnerShadowHost());
-      DCHECK(text_control);
-      // TODO(futhark@chromium.org): We force clipping text overflow for focused
-      // input elements since we don't want to render ellipsis during editing.
-      // We should do this as a general solution which also includes
-      // contenteditable elements being edited. The computed style should not
-      // change, but LayoutBlockFlow::ShouldTruncateOverflowingText() should
-      // instead return false when text is being edited inside that block.
-      // https://crbug.com/814954
-      builder.SetTextOverflow(text_control->ValueForTextOverflow());
+  if (builder.HasBaseAppearance() &&
+      element.SupportsBaseAppearance(builder.Appearance())) {
+    builder.SetInBaseAppearance(true);
+  }
+  if (builder.InBaseAppearance() && !builder.HasBaseAppearance()) {
+    // Don't allow base appearance to be inherited to elements which actually
+    // support the appearance property, other than for file selector buttons
+    // which must inherit base appearance from the input element.
+    if ((element.SupportsBaseAppearance(AppearanceValue::kBase) ||
+         element.SupportsBaseAppearance(AppearanceValue::kBaseSelect)) &&
+        element.ShadowPseudoId() !=
+            shadow_element_names::kPseudoFileUploadButton) {
+      builder.SetInBaseAppearance(false);
     }
   }
 
-  if (element && element->HasCustomStyleCallbacks()) {
-    element->AdjustStyle(base::PassKey<StyleAdjuster>(), builder);
+  if (element.HasCustomStyleCallbacks()) {
+    element.AdjustStyle(base::PassKey<StyleAdjuster>(), builder);
+  }
+}
+
+bool StyleAdjuster::IsCacheCompatible(
+    const ComputedStyle& parent_style_a,
+    const ComputedStyle& layout_parent_style_a,
+    const ComputedStyle& parent_style_b,
+    const ComputedStyle& layout_parent_style_b) {
+  if (parent_style_a.JustifyItems() != parent_style_b.JustifyItems()) {
+    // There are special inheritance rules for justify-items
+    // that can affect the computed values in the child.
+    return false;
+  }
+  if (&layout_parent_style_a == &layout_parent_style_b) {
+    // Short-circuit the rest below.
+    return true;
+  }
+  if (layout_parent_style_a.Display() != layout_parent_style_b.Display() ||
+      layout_parent_style_a.IsInBlockifyingDisplay() !=
+          layout_parent_style_b.IsInBlockifyingDisplay() ||
+      layout_parent_style_a.IsInInlinifyingDisplay() !=
+          layout_parent_style_b.IsInInlinifyingDisplay() ||
+      layout_parent_style_a.IsInZIndexAllowingDisplay() !=
+          layout_parent_style_b.IsInZIndexAllowingDisplay()) {
+    // The layout parent style's display style affects blockification,
+    // stacking context, and many other things.
+    return false;
+  }
+  if (layout_parent_style_a.GetWritingMode() !=
+      layout_parent_style_b.GetWritingMode()) {
+    // Changing writing-mode from the layout parent can move
+    // inline to inline-block. Also, it can be simply copied down
+    // to the element.
+    return false;
+  }
+  if (layout_parent_style_a.GetTextOrientation() !=
+      layout_parent_style_b.GetTextOrientation()) {
+    // text-orientation can also be copied from the layout parent
+    // to the element.
+    return false;
+  }
+  if (layout_parent_style_a.CssDominantBaseline() !=
+      layout_parent_style_b.CssDominantBaseline()) {
+    // And similarly, CssDominantBaseline().
+    return false;
+  }
+  if (!base::ValuesEquivalent(
+          layout_parent_style_a.AppliedTextDecorationData(),
+          layout_parent_style_b.AppliedTextDecorationData())) {
+    // Applied text decorations are normally (but not always)
+    // copied down from the layout parent.
+    return false;
+  }
+  return true;
+}
+
+StyleAdjuster::ElementTypeForCache StyleAdjuster::GetElementTypeCacheKey(
+    const ComputedStyle& layout_parent_style,
+    const Element& element) {
+  // NOTE: As described in the .h file, kIsNotElement is a special value
+  // for “cannot cache style adjustment for this element”.
+
+  // Has special handling for top-layer, blockification, stacking context
+  // and many other things.
+  bool is_document_element = element.GetDocument().documentElement() == element;
+  if (is_document_element) {
+    return {ElementType::kIsNotElement};
   }
 
-  // We need to use styled element here to ensure coverage for pseudo-elements.
-  if (state.GetStyledElement() &&
-      ViewTransitionUtils::IsViewTransitionElementExcludingRootFromSupplement(
-          *state.GetStyledElement())) {
-    builder.SetElementIsViewTransitionParticipant();
+  // Has special handling in AdjustStyleForEditing().
+  if (element.editContext()) {
+    return {ElementType::kIsNotElement};
   }
 
-  if (builder.ContentVisibility() == EContentVisibility::kAuto) {
-    builder.SetContainIntrinsicSizeAuto();
+  // Has special handling in a number of places (including depending on
+  // parents' IsContentDrawable() status).
+  if (element.IsCanvasOrInCanvasSubtree()) {
+    return {ElementType::kIsNotElement};
   }
+
+  // Some UA shadow elements have special handling of background and
+  // text-overflow, as well as special slider container style.
+  // (It is possible that we could loosen this check a bit.)
+  if (!element.ShadowPseudoId().IsNull()) {
+    return {ElementType::kIsNotElement};
+  }
+
+  // If the layout parent style inlinifies children, we need to do a tree walk
+  // to find out if our (non-replaced) parent is a field set of media element
+  // (see ShouldBeInlinified()).
+  if (layout_parent_style.InlinifiesChildren()) {
+    return {ElementType::kIsNotElement};
+  }
+
+  // UA media shadow boundaries have special rules around blockification
+  // and text decorations.
+  if (IsAtMediaUAShadowBoundary(&element)) {
+    return {ElementType::kIsNotElement};
+  }
+
+  // Depending on feature flags, these could make IsRenderedInTopLayer()
+  // return true, which influences display and others.
+  if (element.FastHasAttribute(html_names::kPopoverAttr) ||
+      IsA<HTMLDialogElement>(element)) {
+    return {ElementType::kIsNotElement};
+  }
+
+  // Depending on feature flags, can affect a bunch of things like
+  // display and position.
+  if (element.IsInTopLayer()) {
+    return {ElementType::kIsNotElement};
+  }
+
+  // Overscroll areas are forced to be out of flow positioned.
+  if (element.IsValidOverscrollArea()) {
+    return {ElementType::kIsNotElement};
+  }
+
+  switch (element.GetElementType()) {
+    case ElementType::kHTMLCanvasElement:
+      // <canvas> has special handling for touch-action and stacking contexts
+      // depending on whether it has IsContentDrawable() or not, and also
+      // CanExecuteScripts(). It seems rare enough that we don't bother checking
+      // the properties on the elements, and just exclude all canvas elements.
+      return {ElementType::kIsNotElement};
+
+    case ElementType::kHTMLTextAreaElement:
+      // Have special handling based on HTML attributes setting them to disabled
+      // or read-only. Also, special handling of overflow and display, but this
+      // is moot, as we exclude them anyway.
+      return {ElementType::kIsNotElement};
+
+    case ElementType::kHTMLVideoElement:
+      // <video> can have special stacking behavior depending on the
+      // controls="" attribute.
+      return {ElementType::kIsNotElement};
+
+    case ElementType::kHTMLBodyElement:
+      // The first <body> element is treated differently from the others,
+      // both for touch-action and for setting a ComputedStyle flag
+      // (forcing style invalidation).
+      if (element.GetDocument().FirstBodyElement() != element) {
+        return {ElementType::kIsNotElement};
+      }
+      return {element.GetElementType()};
+
+    case ElementType::kHTMLImageElement:
+      if (To<HTMLImageElement>(element).IsCollapsed()) {
+        // Has special display handling.
+        return {ElementType::kIsNotElement};
+      }
+      return {element.GetElementType()};
+
+    case ElementType::kHTMLFrameElement:
+    case ElementType::kHTMLIFrameElement:
+    case ElementType::kHTMLFencedFrameElement:
+    case ElementType::kHTMLPersistentWidgetElement:
+      // HTMLFrameOwnerElement descendants have special touch-action behavior.
+      // There is also special handling of position and zoom, but this is moot,
+      // as we exclude them anyway.
+      return {ElementType::kIsNotElement};
+
+    case ElementType::kHTMLFrameSetElement:
+      // Special handling of position.
+      return {element.GetElementType()};
+
+    case ElementType::kHTMLInputElement: {
+      // Text fields have special handling based on HTML attributes setting them
+      // to disabled or read-only (and also unrevealed passwords).
+      // <input type="file"> also has special handling. But we cannot take out
+      // all inputs; they are so common (e.g. <input type="hidden">).
+      const HTMLInputElement& input = To<HTMLInputElement>(element);
+      if (input.FormControlType() == FormControlType::kInputFile ||
+          input.FormControlType() == FormControlType::kInputPassword) {
+        return {ElementType::kIsNotElement};
+      }
+      if (input.IsDisabledOrReadOnly()) {
+        return {ElementType::kIsNotElement};
+      }
+
+      // There's various other handling of <input> that is different from
+      // other types, but none that distinguish different inputs from each
+      // other, so we can cache these.
+      return {ElementType::kHTMLInputElement};
+    }
+
+    case ElementType::kHTMLTableElement:
+      // Special handling of text-align.
+      return {element.GetElementType()};
+
+    case ElementType::kHTMLLegendElement:
+      // Special handling of display.
+      return {element.GetElementType()};
+
+    case ElementType::kHTMLMarqueeElement:
+      // Special handling of overflow.
+      return {element.GetElementType()};
+
+    case ElementType::kHTMLEmbedElement:
+    case ElementType::kHTMLObjectElement:
+      // Special handling of display, and sets an acceleration flag.
+      return {ElementType::kHTMLEmbedElement};
+
+    case ElementType::kHTMLBRElement:
+    case ElementType::kHTMLWBRElement:
+    case ElementType::kHTMLMeterElement:
+    case ElementType::kHTMLProgressElement:
+    case ElementType::kHTMLAudioElement:
+    case ElementType::kHTMLSelectElement:
+      // Special handling of display: contents. (Shared with a couple
+      // of others, like kHTMLCanvasElement, that are already handled
+      // specially.)
+      return {ElementType::kHTMLBRElement};
+
+    // SVG and MathML have special handling.
+    case ElementType::kMathMLAnchorElement:
+    case ElementType::kMathMLElement:
+    case ElementType::kMathMLFractionElement:
+    case ElementType::kMathMLOperatorElement:
+    case ElementType::kMathMLPaddedElement:
+    case ElementType::kMathMLRadicalElement:
+    case ElementType::kMathMLRowElement:
+    case ElementType::kMathMLScriptsElement:
+    case ElementType::kMathMLSpaceElement:
+    case ElementType::kMathMLTableCellElement:
+    case ElementType::kMathMLTokenElement:
+    case ElementType::kMathMLUnderOverElement:
+      return {ElementType::kMathMLElement};
+
+    case ElementType::kSVGSVGElement:
+      if (!To<SVGSVGElement>(element).IsOutermostSVGSVGElement()) {
+        // <svg> within <svg> has special handling, and as this seems
+        // to be rare, we simply exclude them as a special case.
+        return {ElementType::kIsNotElement};
+      } else {
+        // Even outermost SVG elements have special display handling.
+        return {element.GetElementType()};
+      }
+
+    // SVG <use> elements can refer to other SVG elements (so they can e.g.
+    // behave as a non-outermost <svg> element), and generally have
+    // unpredictable behavior. (It is possible that this is too conservative.)
+    case ElementType::kSVGUseElement:
+      return {ElementType::kIsNotElement};
+
+    // <g> and <tspan> have special display handling (but the same one).
+    case ElementType::kSVGGElement:
+    case ElementType::kSVGTSpanElement:
+      return {ElementType::kSVGGElement};
+
+    // <foreignObject> has special (different) display handling,
+    // and forces a stacking context.
+    case ElementType::kSVGForeignObjectElement:
+      return {element.GetElementType()};
+
+    // <text>, too, and its own special rules about columns.
+    case ElementType::kSVGTextElement:
+      return {element.GetElementType()};
+
+    // The rest of the SVG elements are generally handled the same;
+    // they're SVG elements, but not different from each other.
+    case ElementType::kSVGAElement:
+    case ElementType::kSVGAnimateElement:
+    case ElementType::kSVGAnimateMotionElement:
+    case ElementType::kSVGAnimateTransformElement:
+    case ElementType::kSVGCircleElement:
+    case ElementType::kSVGClipPathElement:
+    case ElementType::kSVGDefsElement:
+    case ElementType::kSVGDescElement:
+    case ElementType::kSVGEllipseElement:
+    case ElementType::kSVGFEBlendElement:
+    case ElementType::kSVGFEColorMatrixElement:
+    case ElementType::kSVGFEComponentTransferElement:
+    case ElementType::kSVGFECompositeElement:
+    case ElementType::kSVGFEConvolveMatrixElement:
+    case ElementType::kSVGFEDiffuseLightingElement:
+    case ElementType::kSVGFEDisplacementMapElement:
+    case ElementType::kSVGFEDistantLightElement:
+    case ElementType::kSVGFEDropShadowElement:
+    case ElementType::kSVGFEFloodElement:
+    case ElementType::kSVGFEFuncAElement:
+    case ElementType::kSVGFEFuncBElement:
+    case ElementType::kSVGFEFuncGElement:
+    case ElementType::kSVGFEFuncRElement:
+    case ElementType::kSVGFEGaussianBlurElement:
+    case ElementType::kSVGFEImageElement:
+    case ElementType::kSVGFEMergeElement:
+    case ElementType::kSVGFEMergeNodeElement:
+    case ElementType::kSVGFEMorphologyElement:
+    case ElementType::kSVGFEOffsetElement:
+    case ElementType::kSVGFEPointLightElement:
+    case ElementType::kSVGFESpecularLightingElement:
+    case ElementType::kSVGFESpotLightElement:
+    case ElementType::kSVGFETileElement:
+    case ElementType::kSVGFETurbulenceElement:
+    case ElementType::kSVGFilterElement:
+    case ElementType::kSVGImageElement:
+    case ElementType::kSVGLinearGradientElement:
+    case ElementType::kSVGLineElement:
+    case ElementType::kSVGMarkerElement:
+    case ElementType::kSVGMaskElement:
+    case ElementType::kSVGMetadataElement:
+    case ElementType::kSVGMPathElement:
+    case ElementType::kSVGPathElement:
+    case ElementType::kSVGPatternElement:
+    case ElementType::kSVGPolygonElement:
+    case ElementType::kSVGPolylineElement:
+    case ElementType::kSVGRadialGradientElement:
+    case ElementType::kSVGRectElement:
+    case ElementType::kSVGScriptElement:
+    case ElementType::kSVGSetElement:
+    case ElementType::kSVGStopElement:
+    case ElementType::kSVGStyleElement:
+    case ElementType::kSVGSwitchElement:
+    case ElementType::kSVGSymbolElement:
+    case ElementType::kSVGTextPathElement:
+    case ElementType::kSVGTitleElement:
+    case ElementType::kSVGUnknownElement:
+    case ElementType::kSVGViewElement:
+      return {ElementType::kSVGAElement};
+
+    // None of the others are treated differently from each other,
+    // so we can collapse them into one for better caching.
+    case ElementType::kIsNotElement:
+    case ElementType::kHTMLAnchorElement:
+    case ElementType::kHTMLAreaElement:
+    case ElementType::kHTMLBaseElement:
+    case ElementType::kHTMLBDIElement:
+    case ElementType::kHTMLButtonElement:
+    case ElementType::kHTMLCredentialElement:
+    case ElementType::kHTMLDataElement:
+    case ElementType::kHTMLDataListElement:
+    case ElementType::kHTMLDetailsElement:
+    case ElementType::kHTMLDialogElement:
+    case ElementType::kHTMLDirectoryElement:
+    case ElementType::kHTMLDivElement:
+    case ElementType::kHTMLDListElement:
+    case ElementType::kHTMLElement:
+    case ElementType::kHTMLFieldSetElement:
+    case ElementType::kHTMLFontElement:
+    case ElementType::kHTMLFormElement:
+    case ElementType::kHTMLGeolocationElement:
+    case ElementType::kHTMLHeadElement:
+    case ElementType::kHTMLHeadingElement:
+    case ElementType::kHTMLHRElement:
+    case ElementType::kHTMLHtmlElement:
+    case ElementType::kHTMLInstallElement:
+    case ElementType::kHTMLLabelElement:
+    case ElementType::kHTMLLIElement:
+    case ElementType::kHTMLLinkElement:
+    case ElementType::kHTMLLoginElement:
+    case ElementType::kHTMLMapElement:
+    case ElementType::kHTMLMenuBarElement:
+    case ElementType::kHTMLMenuElement:
+    case ElementType::kHTMLMenuItemCheckboxElement:
+    case ElementType::kHTMLMenuItemElement:
+    case ElementType::kHTMLMenuItemRadioElement:
+    case ElementType::kHTMLMenuListElement:
+    case ElementType::kHTMLMetaElement:
+    case ElementType::kHTMLModElement:
+    case ElementType::kHTMLNoEmbedElement:
+    case ElementType::kHTMLNoScriptElement:
+    case ElementType::kHTMLOListElement:
+    case ElementType::kHTMLOptGroupElement:
+    case ElementType::kHTMLOptionElement:
+    case ElementType::kHTMLOutputElement:
+    case ElementType::kHTMLParagraphElement:
+    case ElementType::kHTMLParamElement:
+    case ElementType::kHTMLPictureElement:
+    case ElementType::kHTMLPreElement:
+    case ElementType::kHTMLQuoteElement:
+    case ElementType::kHTMLScriptElement:
+    case ElementType::kHTMLSearchElement:
+    case ElementType::kHTMLSelectedContentElement:
+    case ElementType::kHTMLSlotElement:
+    case ElementType::kHTMLSourceElement:
+    case ElementType::kHTMLSpanElement:
+    case ElementType::kHTMLStyleElement:
+    case ElementType::kHTMLSubMenuElement:
+    case ElementType::kHTMLSummaryElement:
+    case ElementType::kHTMLTableCaptionElement:
+    case ElementType::kHTMLTableCellElement:
+    case ElementType::kHTMLTableColElement:
+    case ElementType::kHTMLTableRowElement:
+    case ElementType::kHTMLTableSectionElement:
+    case ElementType::kHTMLTemplateElement:
+    case ElementType::kHTMLTimeElement:
+    case ElementType::kHTMLTitleElement:
+    case ElementType::kHTMLTrackElement:
+    case ElementType::kHTMLUListElement:
+    case ElementType::kHTMLUnknownElement:
+    case ElementType::kHTMLUserMediaElement:
+    case ElementType::kHTMLCameraElement:
+    case ElementType::kHTMLMicrophoneElement:
+      return {ElementType::kHTMLDivElement};
+
+      // Don't add a default here; new SVG/MathML elements need to be different
+      // from new HTML elements, even if the StyleAdjuster does not otherwise
+      // care about them.
+  }
+}
+
+void StyleAdjuster::AdjustOverscrollInertness(
+    const StyleResolverState& state,
+    std::optional<bool>& html_inert,
+    bool& can_escape_overscroll_inertness) {
+  DCHECK(state.HasOverscrollContainerAncestor());
+  if (!RuntimeEnabledFeatures::OverscrollAreasEnabled(
+          state.GetDocument().GetExecutionContext()) ||
+      state.IsForPseudoElement() || html_inert.has_value()) {
+    return;
+  }
+
+  OverscrollAreaTracker::AdjustInertness(state.GetElement(),
+                                         *state.ParentStyle(), html_inert,
+                                         can_escape_overscroll_inertness);
 }
 
 }  // namespace blink

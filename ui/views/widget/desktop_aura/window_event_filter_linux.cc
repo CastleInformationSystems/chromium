@@ -17,6 +17,7 @@
 #include "ui/display/display.h"
 #include "ui/display/screen.h"
 #include "ui/events/event.h"
+#include "ui/events/event_target.h"
 #include "ui/events/event_utils.h"
 #include "ui/gfx/geometry/vector2d.h"
 #include "ui/linux/linux_ui.h"
@@ -32,12 +33,10 @@ WindowEventFilterLinux::WindowEventFilterLinux(
     DesktopWindowTreeHostPlatform* desktop_window_tree_host,
     ui::WmMoveResizeHandler* handler)
     : desktop_window_tree_host_(desktop_window_tree_host), handler_(handler) {
-  desktop_window_tree_host_->window()->AddPreTargetHandler(this);
+  window_observation_.Observe(desktop_window_tree_host_->window());
 }
 
-WindowEventFilterLinux::~WindowEventFilterLinux() {
-  desktop_window_tree_host_->window()->RemovePreTargetHandler(this);
-}
+WindowEventFilterLinux::~WindowEventFilterLinux() = default;
 
 void WindowEventFilterLinux::HandleLocatedEventWithHitTest(
     int hit_test,
@@ -157,27 +156,38 @@ void WindowEventFilterLinux::OnClickedCaption(ui::MouseEvent* event,
       MaybeToggleMaximizedState(content_window);
       event->SetHandled();
       break;
-    case ui::LinuxUi::WindowFrameAction::kMenu:
+    case ui::LinuxUi::WindowFrameAction::kMenu: {
+      // Prefer the view's context menu when one is installed so that
+      // app-specific actions are available on right-click.
       views::Widget* widget =
           views::Widget::GetWidgetForNativeView(content_window);
-      if (!widget) {
-        break;
+      if (widget) {
+        views::View* view = widget->GetContentsView();
+        if (view && view->context_menu_controller()) {
+          // Controller requires locations to be in DIP, while |this| receives
+          // the location in px.
+          gfx::PointF location = desktop_window_tree_host_->GetRootTransform()
+                                     .InverseMapPoint(event->location_f())
+                                     .value_or(event->location_f());
+          gfx::Point location_in_screen = gfx::ToRoundedPoint(location);
+          views::View::ConvertPointToScreen(view, &location_in_screen);
+          view->ShowContextMenu(location_in_screen,
+                                ui::mojom::MenuSourceType::kMouse);
+          event->SetHandled();
+          break;
+        }
       }
-      views::View* view = widget->GetContentsView();
-      if (!view || !view->context_menu_controller()) {
-        break;
+      // Fall back to the compositor's window menu when no view context menu
+      // is available.
+      if (ui::OzonePlatform::GetInstance()
+              ->GetPlatformRuntimeProperties()
+              .supports_server_window_menus) {
+        desktop_window_tree_host_->ShowWindowControlsMenu(
+            display::Screen::Get()->GetCursorScreenPoint());
+        event->SetHandled();
       }
-      // Controller requires locations to be in DIP, while |this| receives the
-      // location in px.
-      gfx::PointF location = desktop_window_tree_host_->GetRootTransform()
-                                 .InverseMapPoint(event->location_f())
-                                 .value_or(event->location_f());
-      gfx::Point location_in_screen = gfx::ToRoundedPoint(location);
-      views::View::ConvertPointToScreen(view, &location_in_screen);
-      view->ShowContextMenu(location_in_screen,
-                            ui::mojom::MenuSourceType::kMouse);
-      event->SetHandled();
       break;
+    }
   }
 }
 
@@ -229,6 +239,11 @@ void WindowEventFilterLinux::MaybeDispatchHostWindowDragMovement(
   // breaking gestures including tapping, double tapping, show press and
   // long press.
   if (event->IsMouseEvent()) {
+    // The window manager now owns the pointer and may consume the terminating
+    // button release (e.g. X11 _NET_WM_MOVERESIZE), which would otherwise
+    // leave aura::Env reporting the button as held indefinitely. Wayland
+    // already synthesizes a release, in which case this is a no-op.
+    aura::Env::GetInstance()->set_mouse_button_flags(0);
     event->StopPropagation();
   }
 }

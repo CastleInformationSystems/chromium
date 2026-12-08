@@ -37,8 +37,9 @@ class SVGFEDisplacementMapElement final
 
  public:
   explicit SVGFEDisplacementMapElement(Document&);
-
-  static ChannelSelectorType StringToChannel(const String&);
+  ElementType GetElementType() const final {
+    return ElementType::kSVGFEDisplacementMapElement;
+  }
 
   SVGAnimatedNumber* scale() { return scale_.Get(); }
   SVGAnimatedString* in1() { return in1_.Get(); }

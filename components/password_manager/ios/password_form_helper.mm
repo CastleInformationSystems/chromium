@@ -8,6 +8,7 @@
 
 #import "base/debug/crash_logging.h"
 #import "base/debug/dump_without_crashing.h"
+#import "base/feature_list.h"
 #import "base/functional/bind.h"
 #import "base/memory/raw_ptr.h"
 #import "base/metrics/histogram_functions.h"
@@ -21,6 +22,7 @@
 #import "components/autofill/core/common/password_form_fill_data.h"
 #import "components/autofill/core/common/unique_ids.h"
 #import "components/autofill/ios/browser/autofill_util.h"
+#import "components/autofill/ios/common/features.h"
 #import "components/autofill/ios/common/field_data_manager_factory_ios.h"
 #import "components/password_manager/ios/account_select_fill_data.h"
 #import "components/password_manager/ios/ios_password_manager_driver.h"
@@ -131,6 +133,12 @@ const char kHostFrameKey[] = "host_frame";
                           inFrame:(web::WebFrame*)frame
                    perfectFilling:(BOOL)perfectFilling {
   DCHECK_EQ(_webState, webState);
+  if (!hasUserGesture &&
+      base::FeatureList::IsEnabled(
+          kAutofillRejectFormSubmissionsWithoutUserGesture)) {
+    return;
+  }
+
   GURL pageURL = webState->GetLastCommittedURL();
   if (!frame->GetSecurityOrigin().IsSameOriginWith(pageURL)) {
     // Passwords is only supported on main frame and iframes with the same
@@ -181,11 +189,13 @@ const char kHostFrameKey[] = "host_frame";
                completionHandler:
                    (void (^)(const std::vector<FormData>&))completionHandler {
   if (!_webState) {
+    completionHandler({});
     return;
   }
 
   std::optional<GURL> pageURL = _webState->GetLastCommittedURLIfTrusted();
   if (!pageURL) {
+    completionHandler({});
     return;
   }
 
@@ -293,6 +303,7 @@ const char kHostFrameKey[] = "host_frame";
 - (void)fillPasswordFormWithFillData:(password_manager::FillData)fillData
                              inFrame:(web::WebFrame*)frame
                     triggeredOnField:(FieldRendererId)fieldRendererID
+                   triggerSubmission:(BOOL)triggerSubmission
                    completionHandler:
                        (nullable void (^)(BOOL))completionHandler {
   const scoped_refptr<autofill::FieldDataManager> fieldDataManager =
@@ -306,21 +317,23 @@ const char kHostFrameKey[] = "host_frame";
       fieldRendererID == fillData.username_element_id ||
       !fieldDataManager->DidUserType(fillData.username_element_id);
   __weak PasswordFormHelper* weakSelf = self;
+
+  auto callback = base::BindOnce(^(const base::Value* result) {
+    const BOOL success = [weakSelf handleFillResult:result
+                                       fromFillData:fillData
+                               withFieldDataManager:fieldDataManager.get()
+                                             driver:driver.get()];
+
+    if (completionHandler) {
+      completionHandler(success);
+    }
+  });
+
   password_manager::PasswordManagerJavaScriptFeature::GetInstance()
       ->FillPasswordForm(frame, fillData, fillUsername,
                          UTF16ToUTF8(fillData.username_value),
                          UTF16ToUTF8(fillData.password_value),
-                         base::BindOnce(^(const base::Value* result) {
-                           const BOOL success =
-                               [weakSelf handleFillResult:result
-                                             fromFillData:fillData
-                                     withFieldDataManager:fieldDataManager.get()
-                                                   driver:driver.get()];
-
-                           if (completionHandler) {
-                             completionHandler(success);
-                           }
-                         }));
+                         std::move(callback), triggerSubmission);
 }
 
 // Finds the password form named |formName| and calls
@@ -382,13 +395,17 @@ const char kHostFrameKey[] = "host_frame";
     return HandleSubmittedFormStatus::kRejectedNoDelegate;
   }
 
+  if (!message.is_user_interacting()) {
+    return HandleSubmittedFormStatus::kRejectedNoUserInteraction;
+  }
+
   std::optional<GURL> pageURL = _webState->GetLastCommittedURLIfTrusted();
   if (!pageURL) {
     return HandleSubmittedFormStatus::kRejectedNoTrustedUrl;
   }
 
   web::WebFrame* frame = nullptr;
-  base::Value* body = message.body();
+  base::Value* body = message.legacy_body();
 
   if (!body->is_dict()) {
     // Don't handle the message if it isn't of dictionary type. The renderer

@@ -20,7 +20,9 @@ android_library("java") {
   sources = [
     "java/src/org/chromium/components/thinwebview/CompositorView.java",
     "java/src/org/chromium/components/thinwebview/ThinWebView.java",
+    "java/src/org/chromium/components/thinwebview/ThinWebViewAttachParams.java",
     "java/src/org/chromium/components/thinwebview/ThinWebViewConstraints.java",
+    "java/src/org/chromium/components/thinwebview/ThinWebViewPrintingController.java",
   ]
 
   deps = [
@@ -41,6 +43,7 @@ android_library("factory_java") {
   deps = [
     ":java",
     "internal:internal_java",
+    "//base:resetters_java",
     "//content/public/android:content_java",
     "//ui/android:ui_java",
   ]

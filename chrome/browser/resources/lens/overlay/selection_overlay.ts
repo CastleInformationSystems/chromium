@@ -20,9 +20,10 @@ import {assert} from '//resources/js/assert.js';
 import {loadTimeData} from '//resources/js/load_time_data.js';
 
 import {BrowserProxyImpl} from './browser_proxy.js';
-import type {BrowserProxy} from './browser_proxy.js';
-import {type CursorTooltipData, CursorTooltipType} from './cursor_tooltip.js';
+import {CursorTooltipType} from './cursor_tooltip.js';
+import type {CursorTooltipData} from './cursor_tooltip.js';
 import type {CenterRotatedBox} from './geometry.mojom-webui.js';
+import type {BrowserProxy} from './lens.mojom-webui.js';
 import {UserAction} from './lens.mojom-webui.js';
 import {INVOCATION_SOURCE} from './lens_overlay_app.js';
 import {ContextMenuOption, recordContextMenuOptionShown, recordLensOverlayInteraction, recordLensOverlaySelectionCloseButtonShown, recordLensOverlaySelectionCloseButtonUsed} from './metrics_utils.js';
@@ -31,7 +32,7 @@ import type {OverlayShimmerCanvasElement} from './overlay_shimmer_canvas.js';
 import type {PostSelectionRendererElement} from './post_selection_renderer.js';
 import type {RegionSelectionElement} from './region_selection.js';
 import {getTemplate} from './selection_overlay.html.js';
-import {CURSOR_IMG_URL, SelectionOverlayBaseElement} from './selection_overlay_base_element.js';
+import {CURSOR_IMG_URL, SelectionOverlayBaseElement} from './selection_overlay_base.js';
 import {DragFeature, GestureState} from './selection_utils.js';
 import type {SimplifiedTextLayerElement} from './simplified_text_layer.js';
 import type {TranslateState} from './translate_button.js';
@@ -199,6 +200,9 @@ export class SelectionOverlayElement extends SelectionOverlayBaseElement {
   // Whether the close button used metric was recorded in this session.
   private closeButtonUsedRecorded = false;
 
+  // Whether the region context menu was shown for the current selection.
+  private menuWasShownForCurrentSelection = false;
+
   // Whether or not translate mode is enabled. If true, only text should
   // be selectable, and it should be selectable from any point in the
   // overlay.
@@ -288,15 +292,25 @@ export class SelectionOverlayElement extends SelectionOverlayBaseElement {
         (e: CustomEvent<SelectedRegionContextMenuData>) => {
           this.updateSelectedRegionContextMenu(e.detail);
           this.positionSelectedRegionContextMenu();
+
+          if (!this.menuWasShownForCurrentSelection &&
+              this.showDetectedTextContextMenuOptions) {
+            this.setShowSelectedRegionContextMenu(true);
+            this.menuWasShownForCurrentSelection = true;
+          }
         });
     this.eventTracker_.add(
         document, 'show-selected-region-context-menu',
         (e: CustomEvent<SelectedRegionContextMenuData>) => {
           this.updateSelectedRegionContextMenu(e.detail);
-          this.setShowSelectedRegionContextMenu(
+          const shouldShow =
               (!this.suppressCopyAndSaveAsImage &&
                (this.enableCopyAsImage || this.enableSaveAsImage)) ||
-              this.showDetectedTextContextMenuOptions);
+              this.showDetectedTextContextMenuOptions;
+          this.setShowSelectedRegionContextMenu(shouldShow);
+          if (shouldShow) {
+            this.menuWasShownForCurrentSelection = true;
+          }
           this.positionSelectedRegionContextMenu();
 
           // Send an event to the post selection renderer to darken the scrim if
@@ -318,6 +332,7 @@ export class SelectionOverlayElement extends SelectionOverlayBaseElement {
                 (!this.suppressCopyAndSaveAsImage &&
                  (this.enableCopyAsImage || this.enableSaveAsImage)) ||
                 this.showDetectedTextContextMenuOptions);
+            this.positionSelectedRegionContextMenu();
           }
         });
     this.eventTracker_.add(
@@ -326,16 +341,16 @@ export class SelectionOverlayElement extends SelectionOverlayBaseElement {
           this.detectedTextStartIndex = -1;
           this.detectedTextEndIndex = -1;
         });
-      this.eventTracker_.add(
-          document, 'post-selection-updated', (e: CustomEvent) => {
-            this.selectedRegionContextMenuBox = e.detail.centerRotatedBox;
-            this.selectedRegionContextMenuX =
-                this.selectedRegionContextMenuBox.box.x -
-                this.selectedRegionContextMenuBox.box.width / 2;
-            this.selectedRegionContextMenuY =
-                this.selectedRegionContextMenuBox.box.y +
-                this.selectedRegionContextMenuBox.box.height / 2;
-          });
+    this.eventTracker_.add(
+        document, 'post-selection-updated', (e: CustomEvent) => {
+          this.selectedRegionContextMenuBox = e.detail.centerRotatedBox;
+          this.selectedRegionContextMenuX =
+              this.selectedRegionContextMenuBox.box.x -
+              this.selectedRegionContextMenuBox.box.width / 2;
+          this.selectedRegionContextMenuY =
+              this.selectedRegionContextMenuBox.box.y +
+              this.selectedRegionContextMenuBox.box.height / 2;
+        });
   }
 
   protected override shouldIgnoreEvent(event: PointerEvent) {
@@ -418,11 +433,6 @@ export class SelectionOverlayElement extends SelectionOverlayBaseElement {
   // LINT.ThenChange(//chrome/browser/resources/lens/overlay/cursor_tooltip.ts:CursorOffsetValues)
 
   protected override pointerDownHandled() {
-    // Try to close the translate feature promo if it is currently active. No-op
-    // if it is not active.
-    this.browserProxy.handler.maybeCloseTranslateFeaturePromo(
-        /*featureEngaged=*/ false);
-
     // If searchbox is stealing focus, we only want to respond to drag gestures,
     // so wait to send gesture started until a drag has happened. This is also
     // the case if the language pickers are currently open.
@@ -443,6 +453,7 @@ export class SelectionOverlayElement extends SelectionOverlayBaseElement {
     this.detectedTextStartIndex = -1;
     this.detectedTextEndIndex = -1;
     this.showDetectedTextContextMenuOptions = false;
+    this.menuWasShownForCurrentSelection = false;
 
     this.$.textLayer.onSelectionStart();
 
@@ -548,7 +559,6 @@ export class SelectionOverlayElement extends SelectionOverlayBaseElement {
 
   protected override setSidePanelOpened() {
     super.setSidePanelOpened();
-    this.$.textLayer.disableHighlights();
   }
 
   // Repositions the context menu to keep it inside the viewport.
@@ -703,7 +713,8 @@ export class SelectionOverlayElement extends SelectionOverlayBaseElement {
     recordLensOverlayInteraction(INVOCATION_SOURCE, UserAction.kSaveAsImage);
   }
 
-  // Make the cursor disappear when entering selectable buttons, as if leaving the overlay.
+  // Make the cursor disappear when entering selectable buttons, as if leaving
+  // the overlay.
   private handlePointerEnterButton() {
     this.isPointerInside = false;
     this.isPointerInsideButton = true;

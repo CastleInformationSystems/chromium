@@ -17,7 +17,8 @@
 #include "build/build_config.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/glic/public/glic_enabling.h"
-#include "chrome/browser/pdf/pdf_viewer_stream_manager.h"
+#include "chrome/browser/glic/public/glic_provider_spec.h"
+#include "chrome/browser/profiles/profile.h"
 #include "chrome/common/chrome_features.h"
 #include "chrome/common/extensions/api/pdf_viewer_private.h"
 #include "chrome/common/url_constants.h"
@@ -25,6 +26,7 @@
 #include "chrome/grit/generated_resources.h"
 #include "chrome/grit/pdf_resources_map.h"
 #include "components/strings/grit/components_strings.h"
+#include "components/tabs/public/tab_interface.h"
 #include "components/zoom/page_zoom_constants.h"
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/render_frame_host.h"
@@ -32,11 +34,14 @@
 #include "extensions/browser/event_router.h"
 #include "extensions/browser/extension_event_histogram_value.h"
 #include "extensions/browser/guest_view/mime_handler_view/mime_handler_view_guest.h"
+#include "extensions/browser/mime_handler/mime_handler_stream_manager.h"
+#include "extensions/browser/mime_handler/stream_container.h"
 #include "extensions/common/api/mime_handler_private.h"
 #include "pdf/buildflags.h"
 #include "pdf/pdf_features.h"
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/base/resource/resource_bundle.h"
+#include "ui/base/ui_base_features.h"
 #include "ui/base/webui/web_ui_util.h"
 #include "url/gurl.h"
 
@@ -51,10 +56,6 @@
 #include "components/prefs/pref_service.h"
 #endif  // BUILDFLAG(ENABLE_PDF_INK2)
 
-#if BUILDFLAG(ENABLE_PDF_INK2) || BUILDFLAG(ENABLE_PDF_SAVE_TO_DRIVE)
-#include "chrome/browser/profiles/profile.h"
-#endif  // BUILDFLAG(ENABLE_PDF_INK2) || BUILDFLAG(ENABLE_PDF_SAVE_TO_DRIVE)
-
 namespace pdf_extension_util {
 
 namespace {
@@ -68,7 +69,6 @@ base::DictValue GetCommonStrings() {
   static constexpr webui::LocalizedString kPdfResources[] = {
       {"errorDialogTitle", IDS_PDF_ERROR_DIALOG_TITLE},
       {"pageLoadFailed", IDS_PDF_PAGE_LOAD_FAILED},
-      {"pageLoading", IDS_PDF_PAGE_LOADING},
       {"pageReload", IDS_PDF_PAGE_RELOAD_BUTTON},
       {"tooltipFitToPage", IDS_PDF_TOOLTIP_FIT_PAGE},
       {"tooltipFitToWidth", IDS_PDF_TOOLTIP_FIT_WIDTH},
@@ -84,6 +84,9 @@ base::DictValue GetCommonStrings() {
   dict.Set("presetZoomFactors", zoom::GetPresetZoomFactorsAsJSON());
   dict.Set("pdfOopifEnabled",
            chrome_pdf::features::IsOopifPdfEnabled() ? "pdfOopifEnabled" : "");
+  dict.Set(
+      "webuiRoundedIconsAttribute",
+      features::IsWebUIRoundedIconsEnabled() ? "webui-rounded-icons" : "");
   return dict;
 }
 
@@ -97,6 +100,7 @@ base::DictValue GetPdfViewerStrings() {
       {"downloadOriginal", IDS_PDF_DOWNLOAD_ORIGINAL},
       {"glicSummarize", IDS_PDF_GLIC_SUMMARIZE},
       {"glicSummarizeTooltip", IDS_PDF_GLIC_SUMMARIZE_TOOLTIP},
+      {"glicSummarizeWithGemini", IDS_PDF_GLIC_SUMMARIZE_WITH_GEMINI},
       {"labelPageNumber", IDS_PDF_LABEL_PAGE_NUMBER},
       {"moreActions", IDS_DOWNLOAD_MORE_ACTIONS},
       {"oversizeAttachmentWarning", IDS_PDF_OVERSIZE_ATTACHMENT_WARNING},
@@ -156,7 +160,8 @@ base::DictValue GetPdfViewerStrings() {
       {"annotationPen", IDS_PDF_ANNOTATION_PEN},
       {"annotationRedo", IDS_PDF_ANNOTATION_REDO},
       {"annotationUndo", IDS_PDF_ANNOTATION_UNDO},
-      {"cancelButton", IDS_CANCEL},
+      {"ink2AnnotationRedone", IDS_PDF_INK2_ANNOTATION_REDONE},
+      {"ink2AnnotationUndone", IDS_PDF_INK2_ANNOTATION_UNDONE},
       {"ink2BrushColorBlue1", IDS_PDF_INK2_ANNOTATION_COLOR_BLUE_1},
       {"ink2BrushColorBlue2", IDS_PDF_INK2_ANNOTATION_COLOR_BLUE_2},
       {"ink2BrushColorBlue3", IDS_PDF_INK2_ANNOTATION_COLOR_BLUE_3},
@@ -183,12 +188,21 @@ base::DictValue GetPdfViewerStrings() {
       {"ink2BrushSizeThin", IDS_PDF_INK2_ANNOTATION_SIZE_THIN},
       {"ink2Color", IDS_PDF_INK2_ANNOTATION_COLOR},
       {"ink2Draw", IDS_PDF_INK2_DRAW},
+      {"ink2Signature", IDS_PDF_INK2_SIGNATURE},
       {"ink2Size", IDS_PDF_INK2_ANNOTATION_SIZE},
+      {"ink2TextAnnotationsAxLabel", IDS_PDF_INK2_TEXT_ANNOTATIONS_AX_LABEL},
       {"ink2TextAlignCenter", IDS_PDF_INK2_TEXT_ALIGN_CENTER},
       {"ink2TextAlignLeft", IDS_PDF_INK2_TEXT_ALIGN_LEFT},
       {"ink2TextAlignRight", IDS_PDF_INK2_TEXT_ALIGN_RIGHT},
       {"ink2TextAlignment", IDS_PDF_INK2_TEXT_ALIGNMENT},
       {"ink2TextAnnotation", IDS_PDF_INK2_TEXT_ANNOTATION},
+      {"ink2TextAnnotationDeleted", IDS_PDF_INK2_TEXT_ANNOTATION_DELETED},
+      {"ink2TextAnnotationMovedDown", IDS_PDF_INK2_TEXT_ANNOTATION_MOVED_DOWN},
+      {"ink2TextAnnotationMovedLeft", IDS_PDF_INK2_TEXT_ANNOTATION_MOVED_LEFT},
+      {"ink2TextAnnotationMovedRight",
+       IDS_PDF_INK2_TEXT_ANNOTATION_MOVED_RIGHT},
+      {"ink2TextAnnotationMovedUp", IDS_PDF_INK2_TEXT_ANNOTATION_MOVED_UP},
+      {"ink2TextAnnotationResized", IDS_PDF_INK2_TEXT_ANNOTATION_RESIZED},
       {"ink2TextColor", IDS_PDF_INK2_TEXT_COLOR},
       {"ink2TextColorCyan1", IDS_PDF_INK2_ANNOTATION_COLOR_CYAN_1},
       {"ink2TextColorCyan2", IDS_PDF_INK2_ANNOTATION_COLOR_CYAN_2},
@@ -200,6 +214,8 @@ base::DictValue GetPdfViewerStrings() {
       {"ink2TextFontSize", IDS_PDF_INK2_TEXT_FONT_SIZE},
       {"ink2TextStyleBold", IDS_PDF_INK2_TEXT_STYLE_BOLD},
       {"ink2TextStyleItalic", IDS_PDF_INK2_TEXT_STYLE_ITALIC},
+      {"ink2TextStyleStrikethrough", IDS_PDF_INK2_TEXT_STYLE_STRIKETHROUGH},
+      {"ink2TextStyleUnderline", IDS_PDF_INK2_TEXT_STYLE_UNDERLINE},
       {"ink2TextStyles", IDS_PDF_INK2_TEXT_STYLES},
       {"ink2Tool", IDS_PDF_INK2_ANNOTATION_TOOL},
 #endif  // BUILDFLAG(ENABLE_PDF_INK2)
@@ -235,12 +251,6 @@ base::DictValue GetPdfViewerStrings() {
     dict.Set(resource.name, l10n_util::GetStringUTF16(resource.id));
   }
 
-#if BUILDFLAG(ENABLE_PDF_INK2)
-  std::u16string edit_string = l10n_util::GetStringUTF16(IDS_EDIT);
-  std::erase(edit_string, '&');
-  dict.Set("editButton", edit_string);
-#endif  // BUILDFLAG(ENABLE_PDF_INK2)
-
   webui::SetLoadTimeDataDefaults(g_browser_process->GetApplicationLocale(),
                                  &dict);
   return dict;
@@ -271,7 +281,6 @@ bool IsPdfInk2AnnotationsEnabled(content::BrowserContext* context) {
 #if BUILDFLAG(ENABLE_PDF_SAVE_TO_DRIVE)
 bool IsPdfSaveToDriveEnabled(content::BrowserContext* context) {
 #if BUILDFLAG(IS_CHROMEOS)
-  // TODO(crbug.com/488428177): Write unit test for this logic.
   // On ChromeOS, only regular user session has accounts associated with the
   // browser.
 
@@ -302,6 +311,34 @@ bool IsPdfSaveToDriveEnabled(content::BrowserContext* context) {
 }
 #endif  // BUILDFLAG(ENABLE_PDF_SAVE_TO_DRIVE)
 
+// Returns the `StreamContainer` for the PDF viewer embedded in
+// `embedder_host`, or null if there is none.
+base::WeakPtr<extensions::StreamContainer> GetStreamContainerForEmbedder(
+    content::RenderFrameHost* embedder_host) {
+  if (chrome_pdf::features::IsOopifPdfEnabled()) {
+    auto* mime_handler_stream_manager =
+        extensions::mime_handler::MimeHandlerStreamManager::
+            FromRenderFrameHost(embedder_host);
+    return mime_handler_stream_manager
+               ? mime_handler_stream_manager->GetStreamContainer(embedder_host)
+               : nullptr;
+  }
+
+  // For GuestView, the stream is owned by the `MimeHandlerViewGuest` that
+  // `embedder_host` embeds.
+  content::WebContents* embedder_contents =
+      content::WebContents::FromRenderFrameHost(embedder_host);
+  for (content::WebContents* inner_contents :
+       embedder_contents->GetInnerWebContents()) {
+    auto* guest = extensions::MimeHandlerViewGuest::FromWebContents(
+        inner_contents);
+    if (guest && guest->GetEmbedderFrame() == embedder_host) {
+      return guest->GetStreamWeakPtr();
+    }
+  }
+  return nullptr;
+}
+
 }  // namespace
 
 std::string GetManifest() {
@@ -314,6 +351,8 @@ std::string GetManifest() {
   std::string manifest_contents(
       ui::ResourceBundle::GetSharedInstance().LoadDataResourceString(
           IDR_PDF_MANIFEST));
+  // TODO(crbug.com/580493958): CHECK-exclusion: Convert to a CHECK once we are
+  // confident it won't be triggered.
   DCHECK(manifest_contents.find(kNameTag) != std::string::npos);
   base::ReplaceFirstSubstringAfterOffset(&manifest_contents, 0, kNameTag,
                                          kExtensionName);
@@ -334,7 +373,9 @@ base::DictValue GetStrings(PdfViewerContext context) {
   return dict;
 }
 
-base::DictValue GetAdditionalData(content::BrowserContext* context) {
+base::DictValue GetAdditionalData(content::WebContents* web_contents) {
+  content::BrowserContext* context = web_contents->GetBrowserContext();
+  Profile* profile = Profile::FromBrowserContext(context);
   // NOTE: This function should not include any data used for $i18n{}
   // replacements. The i18n string resources should be added using GetStrings()
   // above instead.
@@ -342,7 +383,12 @@ base::DictValue GetAdditionalData(content::BrowserContext* context) {
   dict.Set("pdfGetSaveDataInBlocks",
            base::FeatureList::IsEnabled(
                chrome_pdf::features::kPdfGetSaveDataInBlocks));
-  dict.Set("pdfGlicSummarizeEnabled", ShouldShowGlicSummarizeButton(context));
+  dict.Set("pdfGlicSummarizeEnabled",
+           ShouldShowGlicSummarizeButton(web_contents));
+  dict.Set("pdfGlicSummarizeUseLongButtonText",
+           glic::GetGlicProviderSpec(profile)
+               .GetPdfSummarizeFeatureParams()
+               .use_long_button_text);
   dict.Set(
       "pdfSearchifySaveEnabled",
       base::FeatureList::IsEnabled(chrome_pdf::features::kPdfSearchifySave));
@@ -354,8 +400,14 @@ base::DictValue GetAdditionalData(content::BrowserContext* context) {
 #if BUILDFLAG(ENABLE_PDF_INK2)
   const bool use_ink2 = IsPdfInk2AnnotationsEnabled(context);
   dict.Set("pdfInk2Enabled", use_ink2);
-  dict.Set("pdfTextAnnotationsEnabled",
-           use_ink2 && chrome_pdf::features::kPdfInk2TextAnnotations.Get());
+  dict.Set("pdfSignaturesEnabled",
+           use_ink2 && chrome_pdf::features::kPdfInk2Signatures.Get());
+  const bool text_annotations_enabled =
+      use_ink2 && chrome_pdf::features::kPdfInk2TextAnnotations.Get();
+  dict.Set("pdfTextAnnotationsEnabled", text_annotations_enabled);
+  dict.Set("pdfTextAnnotationsExtraStylesEnabled",
+           text_annotations_enabled &&
+               chrome_pdf::features::kPdfInk2TextAnnotationsExtraStyles.Get());
 #endif  // BUILDFLAG(ENABLE_PDF_INK2)
 
 #if BUILDFLAG(ENABLE_PDF_SAVE_TO_DRIVE)
@@ -408,22 +460,23 @@ std::vector<webui::ResourcePath> GetResources(PdfViewerContext context) {
 bool MaybeDispatchSaveEvent(content::RenderFrameHost* embedder_host) {
   CHECK(chrome_pdf::features::IsOopifPdfEnabled());
 
-  auto* pdf_viewer_stream_manager =
-      pdf::PdfViewerStreamManager::FromRenderFrameHost(embedder_host);
-  if (!pdf_viewer_stream_manager) {
+  auto* mime_handler_stream_manager =
+      extensions::mime_handler::MimeHandlerStreamManager::FromRenderFrameHost(
+          embedder_host);
+  if (!mime_handler_stream_manager) {
     return false;
   }
 
   // Continue only if the PDF plugin should handle the save event.
-  if (!pdf_viewer_stream_manager->PluginCanSave(embedder_host)) {
+  if (!mime_handler_stream_manager->PluginCanSave(embedder_host)) {
     return false;
   }
 
   base::WeakPtr<extensions::StreamContainer> stream =
-      pdf_viewer_stream_manager->GetStreamContainer(embedder_host);
+      mime_handler_stream_manager->GetStreamContainer(embedder_host);
 
-  base::ListValue args;
-  args.Append(stream->stream_url().spec());
+  auto args = base::MakeRefCounted<extensions::EventArgs>();
+  args->data.Append(stream->stream_url().spec());
 
   content::BrowserContext* context = embedder_host->GetBrowserContext();
   auto event = std::make_unique<extensions::Event>(
@@ -438,8 +491,17 @@ bool MaybeDispatchSaveEvent(content::RenderFrameHost* embedder_host) {
 
 void DispatchShouldUpdateViewportEvent(content::RenderFrameHost* embedder_host,
                                        const GURL& new_pdf_url) {
-  base::ListValue args;
-  args.Append(new_pdf_url.spec());
+  // The event is delivered to every PDF viewer in the profile, so include the
+  // stream URL, which uniquely identifies the target viewer instance.
+  base::WeakPtr<extensions::StreamContainer> stream =
+      GetStreamContainerForEmbedder(embedder_host);
+  if (!stream) {
+    return;
+  }
+
+  auto args = base::MakeRefCounted<extensions::EventArgs>();
+  args->data.Append(stream->stream_url().spec());
+  args->data.Append(new_pdf_url.spec());
 
   content::BrowserContext* context = embedder_host->GetBrowserContext();
   auto event = std::make_unique<extensions::Event>(
@@ -451,20 +513,38 @@ void DispatchShouldUpdateViewportEvent(content::RenderFrameHost* embedder_host,
                                          std::move(event));
 }
 
-bool ShouldShowGlicSummarizeButton(content::BrowserContext* context) {
-  Profile* profile = Profile::FromBrowserContext(context);
-  if (!glic::GlicEnabling::IsEnabledForProfile(profile)) {
+bool ShouldShowGlicSummarizeButton(content::WebContents* web_contents) {
+  if (!web_contents) {
     return false;
   }
 
-  // If the user has not passed FRE, and `kPdfGlicSummarizeFre` is false, then
-  // don't show the button.
-  if (!base::FeatureList::IsEnabled(features::kPdfGlicSummarizeFre) &&
-      !glic::GlicEnabling::HasConsentedForProfile(profile)) {
+  // When the PDF viewer is hosted in a MimeHandlerViewGuest (legacy GuestView,
+  // e.g. on ChromeOS where kPdfOopif is disabled), `web_contents` is the inner
+  // guest contents which has no TabInterface attached. Walk up to the embedder
+  // so the tab lookup below matches the click handler in
+  // PdfViewerPrivateGlicSummarizeFunction::Run().
+  if (!chrome_pdf::features::IsOopifPdfEnabled()) {
+    if (auto* guest =
+            extensions::MimeHandlerViewGuest::FromWebContents(web_contents)) {
+      web_contents = guest->embedder_web_contents();
+      if (!web_contents) {
+        return false;
+      }
+    }
+  }
+
+  Profile* profile =
+      Profile::FromBrowserContext(web_contents->GetBrowserContext());
+  if (!glic::GlicEnabling::IsPdfSummarizeEnabled(profile)) {
     return false;
   }
 
-  return base::FeatureList::IsEnabled(features::kPdfGlicSummarize);
+  auto* tab_interface = tabs::TabInterface::MaybeGetFromContents(web_contents);
+  if (tab_interface && !tab_interface->IsInNormalWindow()) {
+    return false;
+  }
+
+  return true;
 }
 
 }  // namespace pdf_extension_util

@@ -4,8 +4,6 @@
 
 #include "components/omnibox/browser/zero_suggest_provider.h"
 
-#include <stddef.h>
-
 #include <optional>
 #include <string>
 #include <utility>
@@ -46,17 +44,20 @@
 #include "components/search/ntp_features.h"
 #include "components/search_engines/search_engine_type.h"
 #include "components/search_engines/template_url_service.h"
-#include "components/strings/grit/components_strings.h"
 #include "components/url_formatter/url_formatter.h"
 #include "services/network/public/cpp/simple_url_loader.h"
 #include "services/network/public/mojom/url_response_head.mojom.h"
 #include "third_party/metrics_proto/omnibox_event.pb.h"
 #include "third_party/metrics_proto/omnibox_focus_type.pb.h"
 #include "third_party/metrics_proto/omnibox_input_type.pb.h"
-#include "ui/base/l10n/l10n_util.h"
+#include "ui/webui/buildflags.h"
 #include "url/gurl.h"
 #include "url/url_canon.h"
 #include "url/url_util.h"
+
+#if BUILDFLAG(ENABLE_WEBUI_NTP)
+#include "components/omnibox/browser/suggest_inventory_fallback_utils.h"
+#endif
 
 using OEP = metrics::OmniboxEventProto;
 using OFT = metrics::OmniboxFocusType;
@@ -144,14 +145,30 @@ void LogOmniboxZeroSuggestRequest(const RemoteRequestEvent request_event,
 // zero suggest cache is being used to store ZPS responses received from the
 // remote Suggest service for the given |result_type|.
 bool ShouldCacheResultTypeInContext(const ResultType result_type,
-                                    const bool has_contextual_input,
-                                    const OEP::PageClassification page_class) {
+                                    const AutocompleteInput& input) {
+  const auto page_class = input.current_page_classification();
+  const bool has_contextual_input =
+      input.lens_overlay_suggest_inputs().has_value();
+  const auto& input_state = input.input_state();
+
   switch (result_type) {
     case ResultType::kRemoteNoURL:
       // Only cache results for the NTP realbox if there is no contextual input.
-      if (omnibox::IsNTPRealbox(page_class)) {
+      if (page_class == OEP::NTP_REALBOX) {
         return !has_contextual_input;
       }
+      // Composebox requests can't have contextual inputs and must not have any
+      // tools or suggest inventory enabled to use stored response.
+      if (omnibox::IsNTPComposebox(page_class)) {
+        return base::FeatureList::IsEnabled(
+                   omnibox::kZeroSuggestPrefetchingForComposebox) &&
+               !has_contextual_input &&
+               input_state.active_tool ==
+                   omnibox::ToolMode::TOOL_MODE_UNSPECIFIED &&
+               input.suggest_inventory() ==
+                   omnibox::SuggestInventory::SUGGEST_INVENTORY_DEFAULT;
+      }
+      // All other composebox's should not be using cached zps results.
       return !(omnibox::IsLensSearchbox(page_class) ||
                omnibox::IsComposebox(page_class));
     case ResultType::kRemoteSendURL:
@@ -197,15 +214,14 @@ bool StoreRemoteResponse(const std::string& response_json,
           /*default_result_relevance=*/
           omnibox::kDefaultRemoteZeroSuggestRelevance,
           /*is_keyword_result=*/false,
-          {.allow_empty_suggestion = omnibox::IsOmniboxComposebox(page_class)},
+          {.allow_empty_suggestion =
+               (omnibox::IsOmniboxComposebox(page_class) ||
+                omnibox::IsNTPComposebox(page_class))},
           results)) {
     return false;
   }
 
-  const bool has_contextual_input =
-      input.lens_overlay_suggest_inputs().has_value();
-  if (!ShouldCacheResultTypeInContext(result_type, has_contextual_input,
-                                      page_class)) {
+  if (!ShouldCacheResultTypeInContext(result_type, input)) {
     return true;
   }
 
@@ -213,8 +229,9 @@ bool StoreRemoteResponse(const std::string& response_json,
   const std::string page_url = result_type != ResultType::kRemoteNoURL
                                    ? input.current_url().spec()
                                    : std::string();
-  client->GetZeroSuggestCacheService()->StoreZeroSuggestResponse(page_url,
-                                                                 response_json);
+  const bool is_composebox = omnibox::IsNTPComposebox(page_class);
+  client->GetZeroSuggestCacheService()->StoreZeroSuggestResponse(
+      page_url, response_json, is_composebox);
   LogOmniboxZeroSuggestRequest(RemoteRequestEvent::kResponseCached, result_type,
                                is_prefetch);
   return true;
@@ -233,10 +250,7 @@ bool ReadStoredResponse(const AutocompleteProviderClient* client,
   DCHECK_NE(ResultType::kNone, result_type);
 
   const auto page_class = input.current_page_classification();
-  const bool has_contextual_input =
-      input.lens_overlay_suggest_inputs().has_value();
-  if (!ShouldCacheResultTypeInContext(result_type, has_contextual_input,
-                                      page_class)) {
+  if (!ShouldCacheResultTypeInContext(result_type, input)) {
     return false;
   }
 
@@ -244,9 +258,11 @@ bool ReadStoredResponse(const AutocompleteProviderClient* client,
   const std::string page_url = result_type != ResultType::kRemoteNoURL
                                    ? input.current_url().spec()
                                    : std::string();
-  std::string response_json = client->GetZeroSuggestCacheService()
-                                  ->ReadZeroSuggestResponse(page_url)
-                                  .response_json;
+  const bool is_composebox = omnibox::IsNTPComposebox(page_class);
+  std::string response_json =
+      client->GetZeroSuggestCacheService()
+          ->ReadZeroSuggestResponse(page_url, is_composebox)
+          .response_json;
   if (response_json.empty()) {
     return false;
   }
@@ -262,7 +278,9 @@ bool ReadStoredResponse(const AutocompleteProviderClient* client,
           /*default_result_relevance=*/
           omnibox::kDefaultRemoteZeroSuggestRelevance,
           /*is_keyword_result=*/false,
-          {.allow_empty_suggestion = omnibox::IsOmniboxComposebox(page_class)},
+          {.allow_empty_suggestion =
+               (omnibox::IsOmniboxComposebox(page_class) ||
+                omnibox::IsNTPComposebox(page_class))},
           results)) {
     return false;
   }
@@ -288,6 +306,13 @@ ResultType ResultTypeForInput(const AutocompleteInput& input) {
 
   // New Tab Page.
   if (omnibox::IsNTPPage(page_class)) {
+    if (input.type() == OIT::EMPTY) {
+      return ResultType::kRemoteNoURL;
+    }
+  }
+
+  // Omnibox Everywhere / Loomnibox.
+  if (page_class == OEP::OMNIBOX_EVERYWHERE) {
     if (input.type() == OIT::EMPTY) {
       return ResultType::kRemoteNoURL;
     }
@@ -353,8 +378,10 @@ void MaybeAddContextualSuggestParams(
     TemplateURLRef::SearchTermsArgs& search_terms_args) {
   // Do not add the contextual suggest params if Lens is not enabled to fulfill
   // the suggestion, unless the input contains context data, in which case lens
-  // will not be used to fulfill the suggestion.
-  if (!client->IsLensEnabled() && input.context_tab_title().empty()) {
+  // will not be used to fulfill the suggestion, or the client can fulfill
+  // contextual suggestions without Lens (e.g. on desktop Android).
+  if (!client->IsLensEnabled() && input.context_tab_title().empty() &&
+      !client->CanFulfillContextualSuggestionsWithoutLens()) {
     return;
   }
 
@@ -390,8 +417,7 @@ void MaybeAddContextualSuggestParams(
       if (!input.context_tab_url().is_empty()) {
         search_terms_args.current_page_url = input.context_tab_url().spec();
       }
-    } else if (search_terms_args.page_classification ==
-                   metrics::OmniboxEventProto::NTP_COMPOSEBOX &&
+    } else if (search_terms_args.page_classification == OEP::NTP_COMPOSEBOX &&
                !client->IsPersonalizedUrlDataCollectionActive() &&
                !input.context_tab_title().empty()) {
       // Set `lens_overlay_suggest_inputs` when history sync is disabled, but
@@ -456,6 +482,8 @@ void ZeroSuggestProvider::RegisterProfilePrefs(PrefRegistrySimple* registry) {
   registry->RegisterStringPref(omnibox::kZeroSuggestCachedResults,
                                std::string());
   registry->RegisterDictionaryPref(omnibox::kZeroSuggestCachedResultsWithURL);
+  registry->RegisterStringPref(omnibox::kZeroSuggestCachedResultsComposebox,
+                               std::string());
 }
 
 // static
@@ -523,30 +551,28 @@ void ZeroSuggestProvider::StartPrefetch(const AutocompleteInput& input) {
   } else {
     RunZeroSuggestPrefetch(input, result_type);
   }
+
+  // Make a composebox prefetch request when the NTP zero suggest prefetch is
+  // requested.
+  if (input.current_page_classification() == OEP::NTP_ZPS_PREFETCH &&
+      base::FeatureList::IsEnabled(
+          omnibox::kZeroSuggestPrefetchingForComposebox)) {
+    if (base::FeatureList::IsEnabled(omnibox::kZeroSuggestPrefetchDebouncing)) {
+      composebox_debouncer_->RequestRun(
+          base::BindOnce(&ZeroSuggestProvider::RunComposeboxPrefetch,
+                         base::Unretained(this), input));
+    } else {
+      RunComposeboxPrefetch(input);
+    }
+  }
 }
 
-void ZeroSuggestProvider::RunZeroSuggestPrefetch(const AutocompleteInput& input,
-                                                 const ResultType result_type) {
-  TemplateURLRef::SearchTermsArgs search_terms_args;
-  search_terms_args.page_classification = input.current_page_classification();
-  search_terms_args.request_source = input.request_source();
-  search_terms_args.focus_type = input.focus_type();
-  search_terms_args.current_page_url = result_type == ResultType::kRemoteSendURL
-                                           ? input.current_url().spec()
-                                           : std::string();
-  search_terms_args.lens_overlay_suggest_inputs =
-      input.lens_overlay_suggest_inputs();
-
+void ZeroSuggestProvider::StartZeroSuggestPrefetchRequest(
+    const AutocompleteInput& input,
+    const ResultType result_type,
+    TemplateURLRef::SearchTermsArgs search_terms_args,
+    std::unique_ptr<network::SimpleURLLoader>* prefetch_loader) {
   MaybeAddContextualSuggestParams(client(), input, search_terms_args);
-
-  std::unique_ptr<network::SimpleURLLoader>* prefetch_loader = nullptr;
-  if (result_type == ResultType::kRemoteNoURL) {
-    prefetch_loader = &ntp_prefetch_loader_;
-  } else if (result_type == ResultType::kRemoteSendURL) {
-    prefetch_loader = &srp_web_prefetch_loader_;
-  } else {
-    NOTREACHED();
-  }
 
   // If the app is currently in the background state, do not initiate ZPS
   // prefetch requests. This helps to conserve CPU cycles on iOS while
@@ -579,6 +605,60 @@ void ZeroSuggestProvider::RunZeroSuggestPrefetch(const AutocompleteInput& input,
 
   LogOmniboxZeroSuggestRequest(RemoteRequestEvent::kRequestSent, result_type,
                                /*is_prefetch=*/true);
+}
+
+void ZeroSuggestProvider::RunZeroSuggestPrefetch(const AutocompleteInput& input,
+                                                 const ResultType result_type) {
+  TemplateURLRef::SearchTermsArgs search_terms_args;
+  search_terms_args.page_classification = input.current_page_classification();
+  search_terms_args.request_source = input.request_source();
+  search_terms_args.focus_type = input.focus_type();
+  search_terms_args.current_page_url = result_type == ResultType::kRemoteSendURL
+                                           ? input.current_url().spec()
+                                           : std::string();
+  search_terms_args.lens_overlay_suggest_inputs =
+      input.lens_overlay_suggest_inputs();
+
+  std::unique_ptr<network::SimpleURLLoader>* prefetch_loader = nullptr;
+  if (result_type == ResultType::kRemoteNoURL) {
+    prefetch_loader = &ntp_prefetch_loader_;
+  } else if (result_type == ResultType::kRemoteSendURL) {
+    prefetch_loader = &srp_web_prefetch_loader_;
+  } else {
+    NOTREACHED();
+  }
+
+  StartZeroSuggestPrefetchRequest(input, result_type, search_terms_args,
+                                  prefetch_loader);
+}
+
+void ZeroSuggestProvider::RunComposeboxPrefetch(
+    const AutocompleteInput& input) {
+  auto* aim_eligibility_service = client()->GetAimEligibilityService();
+  if (!aim_eligibility_service ||
+      !aim_eligibility_service->IsFuseboxEligible()) {
+    return;
+  }
+
+  TemplateURLRef::SearchTermsArgs search_terms_args;
+  search_terms_args.page_classification = OEP::NTP_COMPOSEBOX_PREFETCH;
+  search_terms_args.request_source = TemplateURLRef::RequestSource::COMPOSEBOX;
+  search_terms_args.focus_type = input.focus_type();
+  search_terms_args.current_page_url = std::string();
+  search_terms_args.lens_overlay_suggest_inputs =
+      input.lens_overlay_suggest_inputs();
+  search_terms_args.input_state = input.input_state();
+  search_terms_args.suggest_inventory = input.suggest_inventory();
+
+  AutocompleteInput composebox_input(input.text(), OEP::NTP_COMPOSEBOX_PREFETCH,
+                                     client()->GetSchemeClassifier());
+  composebox_input.set_current_url(input.current_url());
+  composebox_input.set_current_title(input.current_title());
+  composebox_input.set_focus_type(input.focus_type());
+
+  StartZeroSuggestPrefetchRequest(composebox_input, ResultType::kRemoteNoURL,
+                                  search_terms_args,
+                                  &composebox_prefetch_loader_);
 }
 
 void ZeroSuggestProvider::Start(const AutocompleteInput& input,
@@ -622,6 +702,7 @@ void ZeroSuggestProvider::Start(const AutocompleteInput& input,
   search_terms_args.lens_overlay_suggest_inputs =
       input.lens_overlay_suggest_inputs();
   search_terms_args.input_state = input.input_state();
+  search_terms_args.suggest_inventory = input.suggest_inventory();
 
   MaybeAddContextualSuggestParams(client(), input, search_terms_args);
 
@@ -679,17 +760,21 @@ void ZeroSuggestProvider::DeleteMatch(const AutocompleteMatch& match) {
 
 void ZeroSuggestProvider::AddProviderInfo(ProvidersInfo* provider_info) const {
   BaseSearchProvider::AddProviderInfo(provider_info);
-  if (!matches().empty())
+  if (!matches().empty()) {
     provider_info->back().set_times_returned_results_in_session(1);
+  }
 }
 
 ZeroSuggestProvider::ZeroSuggestProvider(AutocompleteProviderClient* client,
                                          AutocompleteProviderListener* listener)
-    : BaseSearchProvider(AutocompleteProvider::TYPE_ZERO_SUGGEST, client) {
+    : BaseSearchProvider(AutocompleteProvider::Type::kZeroSuggest, client) {
   AddListener(listener);
 
   if (base::FeatureList::IsEnabled(omnibox::kZeroSuggestPrefetchDebouncing)) {
     debouncer_ = std::make_unique<AutocompleteProviderDebouncer>(
+        OmniboxFieldTrial::kZeroSuggestPrefetchDebounceFromLastRun.Get(),
+        OmniboxFieldTrial::kZeroSuggestPrefetchDebounceDelay.Get());
+    composebox_debouncer_ = std::make_unique<AutocompleteProviderDebouncer>(
         OmniboxFieldTrial::kZeroSuggestPrefetchDebounceFromLastRun.Get(),
         OmniboxFieldTrial::kZeroSuggestPrefetchDebounceDelay.Get());
   }
@@ -727,6 +812,7 @@ void ZeroSuggestProvider::OnURLLoadComplete(
   if (response_code != 200) {
     loader_.reset();
     done_ = true;
+    MaybePopulateFallbackMatches(input);
     return;
   }
 
@@ -742,6 +828,7 @@ void ZeroSuggestProvider::OnURLLoadComplete(
   if (!response_parsed) {
     loader_.reset();
     done_ = true;
+    MaybePopulateFallbackMatches(input);
     return;
   }
 
@@ -751,8 +838,7 @@ void ZeroSuggestProvider::OnURLLoadComplete(
   // The Contextual Search in Omnibox experience, which is only active on Web
   // page context, intentionally updates the cache with latest received results,
   // but does not publish the matches asynchronously.
-  if (input.current_page_classification() ==
-          metrics::OmniboxEventProto::OTHER &&
+  if (input.current_page_classification() == OEP::OTHER &&
       omnibox_feature_configs::ContextualSearch::Get()
           .IsEnabledWithPrefetch()) {
     return;
@@ -773,6 +859,11 @@ void ZeroSuggestProvider::OnURLLoadComplete(
   LogOmniboxZeroSuggestRequest(RemoteRequestEvent::kResponseConvertedToMatches,
                                result_type,
                                /*is_prefetch=*/false);
+
+  if (empty_results) {
+    MaybePopulateFallbackMatches(input);
+  }
+
   NotifyListeners(/*updated_matches=*/true);
 }
 
@@ -785,10 +876,12 @@ void ZeroSuggestProvider::OnPrefetchURLLoadComplete(
   TRACE_EVENT0("omnibox", "ZeroSuggestProvider::OnPrefetchURLLoadComplete");
 
   std::unique_ptr<network::SimpleURLLoader>* prefetch_loader = nullptr;
-  if (result_type == ResultType::kRemoteNoURL) {
+  if (source == ntp_prefetch_loader_.get()) {
     prefetch_loader = &ntp_prefetch_loader_;
-  } else if (result_type == ResultType::kRemoteSendURL) {
+  } else if (source == srp_web_prefetch_loader_.get()) {
     prefetch_loader = &srp_web_prefetch_loader_;
+  } else if (source == composebox_prefetch_loader_.get()) {
+    prefetch_loader = &composebox_prefetch_loader_;
   } else {
     NOTREACHED();
   }
@@ -808,8 +901,7 @@ void ZeroSuggestProvider::OnPrefetchURLLoadComplete(
     // is essentially a no-op in this case.
     if (!client()->in_background_state() &&
         !(OmniboxFieldTrial::kZeroSuggestPrefetchingOnSRPCounterfactual.Get() &&
-          input.current_page_classification() ==
-              metrics::OmniboxEventProto::SRP_ZPS_PREFETCH &&
+          input.current_page_classification() == OEP::SRP_ZPS_PREFETCH &&
           result_type == ResultType::kRemoteSendURL)) {
       SearchSuggestionParser::Results unused_results;
       StoreRemoteResponse(SearchSuggestionParser::ExtractJsonData(
@@ -820,6 +912,19 @@ void ZeroSuggestProvider::OnPrefetchURLLoadComplete(
   }
 
   prefetch_loader->reset();
+}
+
+void ZeroSuggestProvider::MaybePopulateFallbackMatches(
+    const AutocompleteInput& input) {
+  matches_.clear();
+#if BUILDFLAG(ENABLE_WEBUI_NTP)
+  matches_ = omnibox::MaybeCreateFallbackMatchesForSuggestInventory(
+      this, client(), input,
+      /*num_suggestions=*/omnibox::kDefaultFallbackNumSuggestions);
+  if (!matches_.empty()) {
+    NotifyListeners(/*updated_matches=*/true);
+  }
+#endif
 }
 
 void ZeroSuggestProvider::ConvertSuggestResultsToAutocompleteMatches(

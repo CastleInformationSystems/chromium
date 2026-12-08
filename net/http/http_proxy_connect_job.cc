@@ -10,6 +10,7 @@
 #include <utility>
 #include <variant>
 
+#include "base/containers/flat_set.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
 #include "base/metrics/field_trial.h"
@@ -156,7 +157,8 @@ HttpProxySocketParams::HttpProxySocketParams(
     bool tunnel,
     const NetworkTrafficAnnotationTag traffic_annotation,
     const NetworkAnonymizationKey& network_anonymization_key,
-    SecureDnsPolicy secure_dns_policy)
+    SecureDnsPolicy secure_dns_policy,
+    handles::NetworkHandle target_network)
     : HttpProxySocketParams(std::move(nested_params),
                             std::nullopt,
                             endpoint,
@@ -165,7 +167,8 @@ HttpProxySocketParams::HttpProxySocketParams(
                             tunnel,
                             std::move(traffic_annotation),
                             network_anonymization_key,
-                            secure_dns_policy) {}
+                            secure_dns_policy,
+                            target_network) {}
 
 HttpProxySocketParams::HttpProxySocketParams(
     SSLConfig quic_ssl_config,
@@ -175,7 +178,8 @@ HttpProxySocketParams::HttpProxySocketParams(
     bool tunnel,
     const NetworkTrafficAnnotationTag traffic_annotation,
     const NetworkAnonymizationKey& network_anonymization_key,
-    SecureDnsPolicy secure_dns_policy)
+    SecureDnsPolicy secure_dns_policy,
+    handles::NetworkHandle target_network)
     : HttpProxySocketParams(std::nullopt,
                             std::move(quic_ssl_config),
                             endpoint,
@@ -184,7 +188,8 @@ HttpProxySocketParams::HttpProxySocketParams(
                             tunnel,
                             std::move(traffic_annotation),
                             network_anonymization_key,
-                            secure_dns_policy) {}
+                            secure_dns_policy,
+                            target_network) {}
 
 HttpProxySocketParams::HttpProxySocketParams(
     std::optional<ConnectJobParams> nested_params,
@@ -195,7 +200,8 @@ HttpProxySocketParams::HttpProxySocketParams(
     bool tunnel,
     const NetworkTrafficAnnotationTag traffic_annotation,
     const NetworkAnonymizationKey& network_anonymization_key,
-    SecureDnsPolicy secure_dns_policy)
+    SecureDnsPolicy secure_dns_policy,
+    handles::NetworkHandle target_network)
     : nested_params_(std::move(nested_params)),
       quic_ssl_config_(std::move(quic_ssl_config)),
       endpoint_(endpoint),
@@ -204,7 +210,8 @@ HttpProxySocketParams::HttpProxySocketParams(
       tunnel_(tunnel),
       network_anonymization_key_(network_anonymization_key),
       traffic_annotation_(traffic_annotation),
-      secure_dns_policy_(secure_dns_policy) {
+      secure_dns_policy_(secure_dns_policy),
+      target_network_(target_network) {
   DCHECK(!proxy_chain_.is_direct());
   DCHECK(proxy_chain_.IsValid());
   CHECK(proxy_chain_index_ < proxy_chain_.length());
@@ -595,7 +602,7 @@ int HttpProxyConnectJob::DoTransportConnectComplete(int result) {
     // ALPN protocol, etc., from here. Clear the DNS aliases to match the other
     // proxy codepaths.
     SetSocket(nested_connect_job_->PassSocket(),
-              /*dns_aliases=*/std::set<std::string>());
+              /*dns_aliases=*/base::flat_set<std::string>());
     return result;
   }
 
@@ -769,8 +776,9 @@ int HttpProxyConnectJob::DoQuicProxyCreateSession() {
       kH2QuicTunnelPriority, socket_tag(), params_->network_anonymization_key(),
       params_->secure_dns_policy(),
       /*require_dns_https_alpn=*/false, ssl_config.GetCertVerifyFlags(),
-      GURL("https://" + proxy_server.ToString()), net_log(),
-      &quic_net_error_details_, MultiplexedSessionCreationInitiator::kUnknown,
+      GURL("https://" + proxy_server.ToString()), params_->target_network(),
+      net_log(), &quic_net_error_details_,
+      MultiplexedSessionCreationInitiator::kUnknown,
       /*management_config=*/std::nullopt,
       /*failed_on_default_network_callback=*/CompletionOnceCallback(),
       base::BindOnce(&HttpProxyConnectJob::OnIOComplete,
@@ -930,7 +938,8 @@ SpdySessionKey HttpProxyConnectJob::CreateSpdySessionKey() const {
       params_->proxy_server().host_port_pair(), PRIVACY_MODE_DISABLED,
       session_key_proxy_chain, SessionUsage::kProxy, socket_tag(),
       params_->network_anonymization_key(), params_->secure_dns_policy(),
-      /*disable_cert_verification_network_fetches=*/true);
+      /*disable_cert_verification_network_fetches=*/true,
+      params_->target_network());
 }
 
 // static

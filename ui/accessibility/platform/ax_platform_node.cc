@@ -36,9 +36,6 @@ gfx::NativeViewAccessible& GetPopupFocusOverrideValue() {
 }
 
 // static
-bool AXPlatformNode::allow_ax_mode_changes_ = true;
-
-// static
 AXPlatformNode* AXPlatformNode::FromNativeWindow(
     gfx::NativeWindow native_window) {
   if (GetNativeWindowHandlerCallbackValue()) {
@@ -61,11 +58,6 @@ void AXPlatformNode::RegisterNativeWindowHandler(
   GetNativeWindowHandlerCallbackValue() = handler;
 }
 
-// static
-void AXPlatformNode::SetAXModeChangeAllowed(bool allow) {
-  allow_ax_mode_changes_ = allow;
-}
-
 AXPlatformNodeId AXPlatformNode::GetUniqueId() const {
   // Must not be called before `Init()` or after `Destroy()`.
   return GetDelegate()->GetUniqueId();
@@ -76,9 +68,9 @@ std::string AXPlatformNode::ToString() const {
   return GetDelegate()->ToString();
 }
 
-std::string AXPlatformNode::SubtreeToString() const {
+std::string AXPlatformNode::SubtreeToString(bool stop_at_document) const {
   // Must not be called before `Init()` or after `Destroy()`.
-  return GetDelegate()->SubtreeToString();
+  return GetDelegate()->SubtreeToString(stop_at_document);
 }
 
 std::ostream& operator<<(std::ostream& stream, AXPlatformNode& node) {

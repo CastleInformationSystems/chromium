@@ -20,7 +20,6 @@
 #include "base/time/time.h"
 #include "base/version.h"
 #include "chrome/browser/ash/cryptauth/cryptauth_device_id_provider.h"
-#include "chrome/common/pref_names.h"
 #include "chromeos/ash/components/multidevice/logging/logging.h"
 #include "chromeos/ash/components/network/network_state_handler.h"
 #include "chromeos/ash/components/network/network_type_pattern.h"
@@ -77,19 +76,13 @@ const cryptauthv2::FeatureMetadata& GenerateFeatureMetadata() {
                   BetterTogetherFeatureMetadata_FeatureName_WIFI_SYNC_CLIENT);
         }
 
-        // Eche is only supported if the associated flag is enabled.
-        if (features::IsEcheSWAEnabled()) {
-          inner_metadata.add_supported_features(
-              cryptauthv2::
-                  BetterTogetherFeatureMetadata_FeatureName_ECHE_CLIENT);
-        }
+        inner_metadata.add_supported_features(
+            cryptauthv2::BetterTogetherFeatureMetadata_FeatureName_ECHE_CLIENT);
 
-        // Camera Roll is only supported if the associated flag is enabled.
-        if (features::IsPhoneHubCameraRollEnabled()) {
-          inner_metadata.add_supported_features(
-              cryptauthv2::
-                  BetterTogetherFeatureMetadata_FeatureName_PHONE_HUB_CAMERA_ROLL_CLIENT);
-        }
+        // Camera Roll is enabled by default.
+        inner_metadata.add_supported_features(
+            cryptauthv2::
+                BetterTogetherFeatureMetadata_FeatureName_PHONE_HUB_CAMERA_ROLL_CLIENT);
 
         // Note: |inner_metadata|'s enabled_features field is deprecated and
         // left unset here (the server ignores this value when processing the
@@ -129,8 +122,8 @@ void LogInstanceIdTokenFetchRetries(int count) {
 // static
 void ClientAppMetadataProviderService::RegisterProfilePrefs(
     PrefRegistrySimple* registry) {
-  registry->RegisterStringPref(::prefs::kCryptAuthInstanceId, std::string());
-  registry->RegisterStringPref(::prefs::kCryptAuthInstanceIdToken,
+  registry->RegisterStringPref(ash::prefs::kCryptAuthInstanceId, std::string());
+  registry->RegisterStringPref(ash::prefs::kCryptAuthInstanceIdToken,
                                std::string());
 }
 
@@ -189,7 +182,8 @@ void ClientAppMetadataProviderService::GetClientAppMetadata(
   if (client_app_metadata_) {
     // If |gcm_registration_id| is different from a previously-supplied ID,
     // replace the ID with this new one.
-    DCHECK_EQ(1, client_app_metadata_->application_specific_metadata_size());
+    CHECK_EQ(1, client_app_metadata_->application_specific_metadata_size(),
+             base::NotFatalUntil::M160);
     client_app_metadata_->mutable_application_specific_metadata(0 /* index */)
         ->set_gcm_registration_id(gcm_registration_id);
 
@@ -252,14 +246,14 @@ void ClientAppMetadataProviderService::OnInstanceIdFetched(
     scoped_refptr<device::BluetoothAdapter> bluetooth_adapter,
     const base::SysInfo::HardwareInfo& hardware_info,
     const std::string& instance_id) {
-  DCHECK(!instance_id.empty());
+  CHECK(!instance_id.empty(), base::NotFatalUntil::M160);
   std::string previous_instance_id =
-      pref_service_->GetString(::prefs::kCryptAuthInstanceId);
+      pref_service_->GetString(ash::prefs::kCryptAuthInstanceId);
   if (!previous_instance_id.empty()) {
     base::UmaHistogramBoolean("CryptAuth.InstanceId.DidInstanceIdChange",
                               previous_instance_id != instance_id);
   }
-  pref_service_->SetString(::prefs::kCryptAuthInstanceId, instance_id);
+  pref_service_->SetString(ash::prefs::kCryptAuthInstanceId, instance_id);
 
   GetInstanceId()->GetToken(
       device_sync::
@@ -307,14 +301,14 @@ void ClientAppMetadataProviderService::OnInstanceIdTokenFetched(
     return;
   }
 
-  DCHECK(!token.empty());
+  CHECK(!token.empty(), base::NotFatalUntil::M160);
   std::string previous_instance_id_token =
-      pref_service_->GetString(::prefs::kCryptAuthInstanceIdToken);
+      pref_service_->GetString(ash::prefs::kCryptAuthInstanceIdToken);
   if (!previous_instance_id_token.empty()) {
     base::UmaHistogramBoolean("CryptAuth.InstanceId.DidInstanceIdTokenChange",
                               previous_instance_id_token != token);
   }
-  pref_service_->SetString(::prefs::kCryptAuthInstanceIdToken, token);
+  pref_service_->SetString(ash::prefs::kCryptAuthInstanceIdToken, token);
 
   cryptauthv2::ClientAppMetadata metadata;
 
@@ -326,7 +320,7 @@ void ClientAppMetadataProviderService::OnInstanceIdTokenFetched(
   metadata.set_long_device_id(
       cryptauth_device_id::GetDeviceID(local_state_.get()));
 
-  metadata.set_locale(application_locale_storage_->Get());
+  metadata.set_locale(application_locale_storage_->GetTag().tag_string());
   metadata.set_device_os_version(base::GetLinuxDistro());
   metadata.set_device_os_version_code(SoftwareVersionCodeAsInt64());
   metadata.set_device_os_release(std::string(version_info::GetVersionNumber()));
@@ -412,8 +406,8 @@ void ClientAppMetadataProviderService::OnInstanceIdDeleted(
 }
 
 instance_id::InstanceID* ClientAppMetadataProviderService::GetInstanceId() {
-  DCHECK(instance_id_profile_service_);
-  DCHECK(instance_id_profile_service_->driver());
+  CHECK(instance_id_profile_service_, base::NotFatalUntil::M160);
+  CHECK(instance_id_profile_service_->driver(), base::NotFatalUntil::M160);
   return instance_id_profile_service_->driver()->GetInstanceID(
       device_sync::kCryptAuthGcmAppId);
 }

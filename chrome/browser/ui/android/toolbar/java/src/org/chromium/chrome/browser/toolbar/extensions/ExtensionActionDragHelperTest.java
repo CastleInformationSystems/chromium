@@ -4,16 +4,17 @@
 
 package org.chromium.chrome.browser.toolbar.extensions;
 
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
-import static org.mockito.Mockito.when;
 
 import android.app.Activity;
 import android.os.SystemClock;
 import android.view.InputDevice;
 import android.view.MotionEvent;
-import android.view.View;
 import android.view.ViewConfiguration;
 
 import androidx.recyclerview.widget.ItemTouchHelper;
@@ -27,18 +28,21 @@ import org.junit.runner.RunWith;
 import org.mockito.Mock;
 import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
-import org.robolectric.annotation.Config;
 import org.robolectric.shadows.ShadowLooper;
 
 import org.chromium.base.test.BaseRobolectricTestRunner;
+import org.chromium.base.test.RobolectricUtil;
 import org.chromium.components.browser_ui.util.motion.MotionEventTestUtils;
+import org.chromium.components.browser_ui.widget.BrowserUiListMenuUtils;
 import org.chromium.ui.base.TestActivity;
+import org.chromium.ui.listmenu.ListMenuButton;
+import org.chromium.ui.modelutil.MVCListAdapter.ModelList;
+import org.chromium.ui.widget.AnchoredPopupWindow;
 
 import java.util.concurrent.TimeUnit;
 
 /** Unit tests for {@link ExtensionActionDragHelper}. */
 @RunWith(BaseRobolectricTestRunner.class)
-@Config(manifest = Config.NONE)
 public class ExtensionActionDragHelperTest {
     @Rule public MockitoRule mMockitoRule = MockitoJUnit.rule();
 
@@ -47,9 +51,11 @@ public class ExtensionActionDragHelperTest {
             new ActivityScenarioRule<>(TestActivity.class);
 
     @Mock ItemTouchHelper mItemTouchHelper;
-    @Mock View mItemView;
 
-    RecyclerView.ViewHolder mViewHolder;
+    private ListMenuButton mItemView;
+    private RecyclerView.ViewHolder mViewHolder;
+    private int mClickCount;
+    private int mLongClickCount;
     private Activity mActivity;
     private ExtensionActionDragHelper mDragHelper;
     private int mTouchSlop;
@@ -58,9 +64,14 @@ public class ExtensionActionDragHelperTest {
     public void setUp() {
         mActivityScenarioRule.getScenario().onActivity((activity) -> mActivity = activity);
 
+        mItemView = new ListMenuButton(mActivity, null);
+        mItemView.setOnClickListener(v -> mClickCount++);
+        mItemView.setOnLongClickListener(
+                v -> {
+                    mLongClickCount++;
+                    return true;
+                });
         mViewHolder = new RecyclerView.ViewHolder(mItemView) {};
-
-        when(mItemView.getContext()).thenReturn(mActivity);
 
         mTouchSlop = ViewConfiguration.get(mActivity).getScaledTouchSlop();
 
@@ -70,91 +81,137 @@ public class ExtensionActionDragHelperTest {
     @Test
     public void testTouch_Click() {
         mDragHelper.onTouch(
-                mItemView, obtainEvent(MotionEvent.ACTION_DOWN, /* x= */ 50f, /* y= */ 50f));
+                mItemView, obtainTouchEvent(MotionEvent.ACTION_DOWN, /* x= */ 50f, /* y= */ 50f));
 
-        verify(mItemView).setPressed(true);
+        assertTrue(mItemView.isPressed());
 
         // Advance time less than long press threshold (e.g., 100ms).
         ShadowLooper.idleMainLooper(100, TimeUnit.MILLISECONDS);
 
         mDragHelper.onTouch(
-                mItemView, obtainEvent(MotionEvent.ACTION_UP, /* x= */ 50f, /* y= */ 50f));
+                mItemView, obtainTouchEvent(MotionEvent.ACTION_UP, /* x= */ 50f, /* y= */ 50f));
 
         // Verify click performed and pressed state cleared.
-        verify(mItemView).performClick();
-        verify(mItemView).setPressed(false);
+        assertEquals(1, mClickCount);
+        assertFalse(mItemView.isPressed());
 
         // Verify no drag or long click occurred.
         verify(mItemTouchHelper, never()).startDrag(any());
-        verify(mItemView, never()).performLongClick();
+        assertEquals(0, mLongClickCount);
     }
 
     @Test
     public void testTouch_LongPress() {
         mDragHelper.onTouch(
-                mItemView, obtainEvent(MotionEvent.ACTION_DOWN, /* x= */ 50f, /* y= */ 50f));
+                mItemView, obtainTouchEvent(MotionEvent.ACTION_DOWN, /* x= */ 50f, /* y= */ 50f));
 
         // Advance time past the system long press threshold.
-        ShadowLooper.idleMainLooper(ViewConfiguration.getLongPressTimeout(), TimeUnit.MILLISECONDS);
+        RobolectricUtil.runAllBackgroundAndUiIncludingDelayed();
 
         // Verify Long Click triggered.
-        verify(mItemView).performLongClick();
+        assertEquals(1, mLongClickCount);
 
         mDragHelper.onTouch(
-                mItemView, obtainEvent(MotionEvent.ACTION_UP, /* x= */ 50f, /* y= */ 50f));
+                mItemView, obtainTouchEvent(MotionEvent.ACTION_UP, /* x= */ 50f, /* y= */ 50f));
 
-        verify(mItemView, never()).performClick();
-        verify(mItemView).setPressed(false);
+        assertEquals(0, mClickCount);
+        assertFalse(mItemView.isPressed());
     }
 
     @Test
-    public void testTouch_Drag() {
+    public void testTouch_TouchDrag() {
+        // Like production, show the context menu on long press.
+        AnchoredPopupWindow.setShowHookForTesting(() -> {});
+        mActivity.setContentView(mItemView);
+        mItemView.setDelegate(
+                () ->
+                        BrowserUiListMenuUtils.getBasicListMenu(
+                                mActivity, new ModelList(), /* delegate= */ null),
+                /* overrideOnClickListener= */ false);
+        mItemView.setOnLongClickListener(
+                v -> {
+                    mItemView.showMenu();
+                    return true;
+                });
+
         mDragHelper.onTouch(
-                mItemView, obtainEvent(MotionEvent.ACTION_DOWN, /* x= */ 50f, /* y= */ 50f));
+                mItemView, obtainTouchEvent(MotionEvent.ACTION_DOWN, /* x= */ 50f, /* y= */ 50f));
+
+        // Move before the longpress threshold. Nothing should happen, because on touch drag should
+        // require longpress.
+        float bigMove = mTouchSlop + 10.0f;
+        mDragHelper.onTouch(
+                mItemView,
+                obtainTouchEvent(MotionEvent.ACTION_MOVE, /* x= */ 50f + bigMove, /* y= */ 50f));
+        verify(mItemTouchHelper, never()).startDrag(any());
+
+        // Advance time past the system longpress threshold.
+        RobolectricUtil.runAllBackgroundAndUiIncludingDelayed();
+        assertTrue(mItemView.getHost().isMenuShowing());
 
         // Move slightly (within slop). Nothing should happen.
         float smallMove = mTouchSlop / 2.0f;
         mDragHelper.onTouch(
                 mItemView,
-                obtainEvent(MotionEvent.ACTION_MOVE, /* x= */ 50f + smallMove, /* y= */ 50f));
-
+                obtainTouchEvent(MotionEvent.ACTION_MOVE, /* x= */ 50f + smallMove, /* y= */ 50f));
         verify(mItemTouchHelper, never()).startDrag(any());
 
-        float bigMove = mTouchSlop + 10.0f;
+        // Move beyond the touch slop.
         mDragHelper.onTouch(
                 mItemView,
-                obtainEvent(MotionEvent.ACTION_MOVE, /* x= */ 50f + bigMove, /* y= */ 50f));
+                obtainTouchEvent(MotionEvent.ACTION_MOVE, /* x= */ 50f + bigMove, /* y= */ 50f));
 
         // Verify drag started and pressed state cleared.
         verify(mItemTouchHelper).startDrag(mViewHolder);
-        verify(mItemView).setPressed(false);
+        RobolectricUtil.runAllBackgroundAndUi();
+        assertFalse(mItemView.isPressed());
 
-        // Verify drag cancels the long press timer (advance time to check).
-        ShadowLooper.idleMainLooper(
-                ViewConfiguration.getLongPressTimeout() * 2, TimeUnit.MILLISECONDS);
-        verify(mItemView, never()).performLongClick();
+        // Verify that starting a drag dismisses the context menu.
+        assertFalse(mItemView.getHost().isMenuShowing());
+    }
+
+    @Test
+    public void testTouch_MouseDrag() {
+        mDragHelper.onTouch(
+                mItemView, obtainMouseEvent(MotionEvent.ACTION_DOWN, /* x= */ 50f, /* y= */ 50f));
+
+        // Move slightly (within slop). Nothing should happen.
+        float smallMove = mTouchSlop / 2.0f;
+        mDragHelper.onTouch(
+                mItemView,
+                obtainMouseEvent(MotionEvent.ACTION_MOVE, /* x= */ 50f + smallMove, /* y= */ 50f));
+        verify(mItemTouchHelper, never()).startDrag(any());
+
+        // Move beyond the touch slop.
+        float bigMove = mTouchSlop + 10.0f;
+        mDragHelper.onTouch(
+                mItemView,
+                obtainMouseEvent(MotionEvent.ACTION_MOVE, /* x= */ 50f + bigMove, /* y= */ 50f));
+
+        // Verify drag started and pressed state cleared even without longpress.
+        verify(mItemTouchHelper).startDrag(mViewHolder);
+        assertFalse(mItemView.isPressed());
     }
 
     @Test
     public void testTouch_Cancel() {
         mDragHelper.onTouch(
-                mItemView, obtainEvent(MotionEvent.ACTION_DOWN, /* x= */ 50f, /* y= */ 50f));
+                mItemView, obtainTouchEvent(MotionEvent.ACTION_DOWN, /* x= */ 50f, /* y= */ 50f));
 
         mDragHelper.onTouch(
-                mItemView, obtainEvent(MotionEvent.ACTION_CANCEL, /* x= */ 50f, /* y= */ 50f));
+                mItemView, obtainTouchEvent(MotionEvent.ACTION_CANCEL, /* x= */ 50f, /* y= */ 50f));
 
-        verify(mItemView).setPressed(false);
-        verify(mItemView, never()).performClick();
+        assertFalse(mItemView.isPressed());
+        assertEquals(0, mClickCount);
 
         // Ensure timer is killed.
-        ShadowLooper.idleMainLooper(
-                ViewConfiguration.getLongPressTimeout() * 2, TimeUnit.MILLISECONDS);
-        verify(mItemView, never()).performLongClick();
+        RobolectricUtil.runAllBackgroundAndUiIncludingDelayed();
+        assertEquals(0, mLongClickCount);
     }
 
     @Test
     public void testSecondaryClick_Ignored() {
-        MotionEvent event = obtainEvent(MotionEvent.ACTION_DOWN, /* x= */ 50f, /* y= */ 50f);
+        MotionEvent event = obtainTouchEvent(MotionEvent.ACTION_DOWN, /* x= */ 50f, /* y= */ 50f);
 
         // Create and send a fake context click event.
         long downTime = SystemClock.uptimeMillis();
@@ -189,18 +246,20 @@ public class ExtensionActionDragHelperTest {
 
         // The event should be process by Android, not the helper.
         assert !consumed;
-        verify(mItemView, never()).setPressed(true);
+        assertFalse(mItemView.isPressed());
     }
 
-    private MotionEvent obtainEvent(int action, float x, float y) {
+    private MotionEvent obtainTouchEvent(int action, float x, float y) {
+        return obtainEvent(
+                action, x, y, InputDevice.SOURCE_TOUCHSCREEN, MotionEvent.TOOL_TYPE_FINGER);
+    }
+
+    private MotionEvent obtainMouseEvent(int action, float x, float y) {
+        return obtainEvent(action, x, y, InputDevice.SOURCE_MOUSE, MotionEvent.TOOL_TYPE_MOUSE);
+    }
+
+    private MotionEvent obtainEvent(int action, float x, float y, int source, int toolType) {
         long time = SystemClock.uptimeMillis();
-        return MotionEventTestUtils.createMotionEvent(
-                time,
-                time,
-                action,
-                x,
-                y,
-                InputDevice.SOURCE_TOUCHSCREEN,
-                MotionEvent.TOOL_TYPE_FINGER);
+        return MotionEventTestUtils.createMotionEvent(time, time, action, x, y, source, toolType);
     }
 }

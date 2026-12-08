@@ -16,7 +16,6 @@ import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.browser_controls.BrowserStateBrowserControlsVisibilityDelegate;
 import org.chromium.chrome.browser.paint_preview.StartupPaintPreviewMetrics.ExitCause;
 import org.chromium.chrome.browser.paint_preview.StartupPaintPreviewMetrics.PaintPreviewMetricsObserver;
-import org.chromium.chrome.browser.tab.EmptyTabObserver;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tab.TabHidingType;
 import org.chromium.chrome.browser.tab.TabObserver;
@@ -24,12 +23,14 @@ import org.chromium.chrome.browser.ui.messages.snackbar.Snackbar;
 import org.chromium.chrome.browser.ui.messages.snackbar.SnackbarManager;
 import org.chromium.chrome.browser.ui.messages.snackbar.SnackbarManagerProvider;
 import org.chromium.chrome.browser.util.ChromeAccessibilityUtil;
+import org.chromium.components.embedder_support.util.UrlUtilities;
 import org.chromium.components.paintpreview.player.PlayerManager;
 import org.chromium.content_public.browser.LoadUrlParams;
 import org.chromium.content_public.browser.NavigationHandle;
 import org.chromium.content_public.browser.WebContents;
 import org.chromium.ui.widget.Toast;
 import org.chromium.url.GURL;
+import org.chromium.url.Origin;
 
 import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
@@ -99,6 +100,7 @@ public class StartupPaintPreview implements PlayerManager.Listener {
 
     /**
      * Shows a Paint Preview for the provided tab if it exists. Should only be called once.
+     *
      * @param onDismissed The callback for when the Paint Preview is dismissed.
      */
     public void show(@Nullable Runnable onDismissed) {
@@ -280,9 +282,12 @@ public class StartupPaintPreview implements PlayerManager.Listener {
 
     @Override
     public void onLinkClick(GURL url) {
-        if (!url.isValid() || url.isEmpty()) return;
+        if (!url.isValid() || !UrlUtilities.isHttpOrHttps(url)) return;
 
-        mTab.loadUrl(new LoadUrlParams(url.getSpec()));
+        LoadUrlParams loadUrlParams = new LoadUrlParams(url);
+        loadUrlParams.setIsRendererInitiated(true);
+        loadUrlParams.setInitiatorOrigin(Origin.createOpaqueOrigin());
+        mTab.loadUrl(loadUrlParams);
         remove(ExitCause.LINK_CLICKED);
     }
 
@@ -303,7 +308,7 @@ public class StartupPaintPreview implements PlayerManager.Listener {
         return mStartupTabObserver;
     }
 
-    private class StartupPaintPreviewTabObserver extends EmptyTabObserver {
+    private class StartupPaintPreviewTabObserver implements TabObserver {
         @Override
         public void onPageLoadFinished(Tab tab, GURL url) {
             // onWebContentsFirstMeaningfulPaint won't be called if we're loading an offline page,

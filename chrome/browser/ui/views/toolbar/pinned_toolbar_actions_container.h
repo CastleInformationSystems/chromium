@@ -13,7 +13,7 @@
 #include "base/memory/raw_ptr.h"
 #include "chrome/browser/ui/toolbar/pinned_toolbar/pinned_toolbar_actions_model.h"
 #include "chrome/browser/ui/views/toolbar/pinned_action_toolbar_button.h"
-#include "chrome/browser/ui/views/toolbar/toolbar_controller.h"
+#include "chrome/browser/ui/views/toolbar/pinned_toolbar_actions.h"
 #include "chrome/browser/ui/views/toolbar/toolbar_icon_container_view.h"
 #include "ui/actions/action_id.h"
 #include "ui/actions/actions.h"
@@ -21,6 +21,7 @@
 #include "ui/views/drag_controller.h"
 
 class BrowserView;
+class DownloadButtonViews;
 class ToolbarButtonProvider;
 class ToolbarDivider;
 
@@ -41,7 +42,7 @@ class PinnedToolbarActionsContainer
     : public ToolbarIconContainerView,
       public PinnedToolbarActionsModel::Observer,
       public views::DragController,
-      public ToolbarController::PinnedActionsDelegate {
+      public PinnedToolbarActions {
   METADATA_HEADER(PinnedToolbarActionsContainer, ToolbarIconContainerView)
 
  public:
@@ -52,17 +53,6 @@ class PinnedToolbarActionsContainer
   PinnedToolbarActionsContainer& operator=(
       const PinnedToolbarActionsContainer&) = delete;
   ~PinnedToolbarActionsContainer() override;
-
-  // TODO(https://crbug.com/363743077): This method is almost but not quite
-  // identical to ShowActionEphemerallyInToolbar(). This doesn't make sense and
-  // one should be removed.
-  void UpdateActionState(actions::ActionId id, bool is_active);
-  // Updates whether the button is shown ephemerally in the toolbar (in the
-  // popped out region unless also pinned) regardless of whether it is active.
-  void ShowActionEphemerallyInToolbar(actions::ActionId id, bool show);
-  void UpdatePinnedStateAndAnnounce(actions::ActionId id, bool pin);
-
-  void MovePinnedActionBy(actions::ActionId action_id, int delta);
 
   // ToolbarIconContainerView:
   void UpdateAllIcons() override;
@@ -99,9 +89,23 @@ class PinnedToolbarActionsContainer
   views::View* GetContainerView() override;
   bool ShouldAnyButtonsOverflow(gfx::Size available_size) const override;
 
-  bool IsActionPinned(actions::ActionId id);
-  bool IsActionPoppedOut(actions::ActionId id);
-  bool IsActionPinnedOrPoppedOut(actions::ActionId id);
+  // PinnedToolbarActions:
+  void UpdateActionState(actions::ActionId id, bool is_active) override;
+  void ShowActionEphemerallyInToolbar(actions::ActionId id, bool show) override;
+  bool IsActionPinned(actions::ActionId id) override;
+  bool IsActionPoppedOut(actions::ActionId id) override;
+  bool IsActionPinnedOrPoppedOut(actions::ActionId id) override;
+  bool IsActionHighlighted(actions::ActionId id) override;
+  void PostOrQueueActionAfterAnimation(base::OnceClosure action) override;
+  DownloadButton* GetDownloadButton() override;
+  views::BubbleAnchor GetBubbleAnchor(actions::ActionId action_id) override;
+  void GetBubbleAnchorAsync(
+      actions::ActionId action_id,
+      base::OnceCallback<void(BubbleAnchorResult)> callback) override;
+  PinnedActionToolbarButton* GetChromeLabsButton() override;
+  void UpdatePinnedStateAndAnnounce(actions::ActionId id, bool pin) override;
+  void MovePinnedAction(actions::ActionId action_id, int target_index) override;
+  void MovePinnedActionBy(actions::ActionId action_id, int delta) override;
 
   // Returns the button associated with `id`. This does not return permanent
   // buttons which are currently invisible, an accessor for these can be
@@ -154,7 +158,7 @@ class PinnedToolbarActionsContainer
   void SetActionButtonIconVisibility(actions::ActionId id, bool visible);
 
   // Moves the dragged action `action_id`.
-  void MovePinnedAction(
+  void MovePinnedActionOnDrop(
       actions::ActionId action_id,
       size_t index,
       base::ScopedClosureRunner cleanup,
@@ -183,6 +187,10 @@ class PinnedToolbarActionsContainer
   std::vector<std::unique_ptr<PinnedActionToolbarButton>> permanent_buttons_;
   raw_ptr<ToolbarDivider> toolbar_divider_;
   raw_ptr<PinnedToolbarActionsModel> model_;
+
+  // Implements DownloadButton on top of the downloads button, when there is
+  // one.
+  const std::unique_ptr<DownloadButtonViews> download_button_;
 
   base::ScopedObservation<PinnedToolbarActionsModel,
                           PinnedToolbarActionsModel::Observer>

@@ -7,7 +7,6 @@ package org.chromium.chrome.browser.tabmodel;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
-import static org.mockito.Mockito.when;
 
 import android.content.Context;
 
@@ -20,13 +19,13 @@ import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
-import org.mockito.Mock;
 import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
 
 import org.chromium.base.ContextUtils;
 import org.chromium.base.FileUtils;
 import org.chromium.base.ThreadUtils;
+import org.chromium.base.supplier.ObservableSuppliers;
 import org.chromium.base.test.util.AdvancedMockContext;
 import org.chromium.base.test.util.Batch;
 import org.chromium.base.test.util.Feature;
@@ -34,7 +33,7 @@ import org.chromium.chrome.browser.app.tabwindow.TabWindowManagerSingleton;
 import org.chromium.chrome.browser.crypto.CipherFactory;
 import org.chromium.chrome.browser.preferences.ChromePreferenceKeys;
 import org.chromium.chrome.browser.preferences.ChromeSharedPreferences;
-import org.chromium.chrome.browser.profiles.Profile;
+import org.chromium.chrome.browser.profiles.TestProfile;
 import org.chromium.chrome.browser.tabpersistence.TabStateDirectory;
 import org.chromium.chrome.browser.tabpersistence.TabStateFileManager;
 import org.chromium.chrome.browser.tabwindow.TabWindowManager;
@@ -53,16 +52,15 @@ import java.io.IOException;
 @Batch(Batch.PER_CLASS)
 public class MultiInstanceMigrationTest {
     @Rule public final MockitoRule mMockitoRule = MockitoJUnit.rule();
-    @Mock private Profile mProfile;
-    @Mock private Profile mIncognitoProfile;
+
+    private final TestProfile mProfile = TestProfile.createRegular();
+    private final TestProfile mIncognitoProfile = TestProfile.createIncognito(mProfile);
 
     private Context mAppContext;
     private CipherFactory mCipherFactory;
 
     @Before
     public void setUp() {
-
-        when(mIncognitoProfile.isOffTheRecord()).thenReturn(true);
 
         mAppContext =
                 new AdvancedMockContext(
@@ -91,7 +89,8 @@ public class MultiInstanceMigrationTest {
         FileUtils.recursivelyDeleteFile(
                 TabStateDirectory.getOrCreateBaseStateDirectory(), FileUtils.DELETE_ALL);
         TabbedModeTabPersistencePolicy.resetMigrationTaskForTesting();
-        TabWindowManagerSingleton.resetTabModelSelectorFactoryForTesting();
+        ThreadUtils.runOnUiThreadBlocking(
+                TabWindowManagerSingleton::resetTabModelSelectorFactoryForTesting);
     }
 
     private void buildPersistentStoreAndWaitForMigration() {
@@ -100,15 +99,17 @@ public class MultiInstanceMigrationTest {
                     MockTabModelSelector selector =
                             new MockTabModelSelector(mProfile, mIncognitoProfile, 0, 0, null);
                     TabbedModeTabPersistencePolicy persistencePolicy =
-                            new TabbedModeTabPersistencePolicy(0, false, true);
+                            new TabbedModeTabPersistencePolicy(
+                                    0, false, true, ObservableSuppliers.createNonNull(false));
                     TabPersistentStoreImpl store =
                             new TabPersistentStoreImpl(
-                                    TabPersistentStoreImpl.CLIENT_TAG_REGULAR,
+                                    TabOrchestratorType.TABBED,
                                     persistencePolicy,
                                     selector,
                                     null,
                                     TabWindowManagerSingleton.getInstance(),
                                     mCipherFactory,
+                                    /* isAuthoritative= */ true,
                                     /* recordLegacyTabCountMetrics= */ true);
                     store.waitForMigrationToFinish();
                 });

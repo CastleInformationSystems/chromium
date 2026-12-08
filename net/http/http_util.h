@@ -21,12 +21,13 @@
 #include "net/base/net_export.h"
 #include "net/http/http_byte_range.h"
 #include "net/http/http_version.h"
-#include "url/gurl.h"
 #include "url/origin.h"
 
 // This is a macro to support extending this string literal at compile time.
 // Please excuse me polluting your global namespace!
 #define HTTP_LWS " \t"
+
+class GURL;
 
 namespace net {
 
@@ -71,6 +72,16 @@ class NET_EXPORT HttpUtil {
   // Returns false on failure.
   static bool ParseRangeHeader(std::string_view range_specifier,
                                std::vector<HttpByteRange>* ranges);
+
+  // Parses the Fetch Standard's "single range header value" for the
+  // "bytes" range unit. Optional HTTP tab/space around '=' and '-' is
+  // accepted only when |allow_whitespace| is true. At least one side of
+  // the range must contain digits. Returns the parsed range on success
+  // and std::nullopt on failure.
+  // https://fetch.spec.whatwg.org/#simple-range-header-value
+  static std::optional<HttpByteRange> ParseFetchSingleRange(
+      std::string_view range_header_value,
+      bool allow_whitespace);
 
   // Extracts the values in a Content-Range header and returns true if all three
   // values are present and valid for a 206 response; otherwise returns false.
@@ -243,7 +254,7 @@ class NET_EXPORT HttpUtil {
   // of them as having q=1.0 and pick one of them even though it may not
   // be at the beginning of the list (see http://crbug.com/5899).
   static std::string GenerateAcceptLanguageHeader(
-      const std::string& raw_language_list);
+      std::string_view raw_language_list);
 
   // Returns true if the parameters describe a response with a strong etag or
   // last-modified header.  See section 13.3.3 of RFC 2616.
@@ -270,12 +281,12 @@ class NET_EXPORT HttpUtil {
       std::optional<std::string_view> etag_header,
       std::optional<std::string_view> last_modified_header);
 
-  // Gets a vector of common HTTP status codes for histograms of status
+  // Gets a span of common HTTP status codes for histograms of status
   // codes.  Currently returns everything in the range [100, 600), plus 0
   // (for invalid responses/status codes).
-  static std::vector<int> GetStatusCodesForHistogram();
+  static base::span<const int> GetStatusCodesForHistogram();
 
-  // Maps an HTTP status code to one of the status codes in the vector
+  // Maps an HTTP status code to one of the status codes in the span
   // returned by GetStatusCodesForHistogram.
   static int MapStatusCodeForHistogram(int code);
 

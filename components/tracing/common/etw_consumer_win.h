@@ -7,9 +7,14 @@
 
 #include <stdint.h>
 
+#include <atomic>
 #include <memory>
+#include <string>
+#include <unordered_map>
 
+#include "absl/container/flat_hash_map.h"
 #include "base/containers/span.h"
+#include "base/files/file_path.h"
 #include "base/memory/raw_ptr.h"
 #include "base/process/process_handle.h"
 #include "base/sequence_checker.h"
@@ -18,8 +23,10 @@
 #include "components/tracing/common/active_processes_win.h"
 #include "components/tracing/common/inclusion_policy_win.h"
 #include "components/tracing/tracing_export.h"
+#include "services/tracing/public/cpp/perfetto/interning_index.h"
 #include "third_party/perfetto/include/perfetto/ext/tracing/core/trace_writer.h"
 #include "third_party/perfetto/include/perfetto/tracing/trace_writer_base.h"
+#include "third_party/perfetto/protos/perfetto/trace/interned_data/interned_data.pbzero.h"
 
 namespace perfetto::protos::pbzero {
 class EtwTraceEvent;
@@ -44,9 +51,11 @@ class TRACING_EXPORT EtwConsumer
   // process identified by `client_pid` and emit Perfetto events via
   // `trace_writer`. If `privacy_filtering_enabled` is true, omits strings from
   // the trace.
-  EtwConsumer(base::ProcessId client_pid,
-              std::unique_ptr<perfetto::TraceWriterBase> trace_writer,
-              bool privacy_filtering_enabled);
+  EtwConsumer(
+      base::ProcessId client_pid,
+      std::unique_ptr<perfetto::TraceWriterBase> trace_writer,
+      bool privacy_filtering_enabled,
+      absl::flat_hash_map<base::FilePath, std::string> known_debug_ids = {});
   EtwConsumer(const EtwConsumer&) = delete;
   EtwConsumer& operator=(const EtwConsumer&) = delete;
   ~EtwConsumer();
@@ -60,6 +69,10 @@ class TRACING_EXPORT EtwConsumer
   // service to ACK the flush and will be invoked after the service has
   // acknowledged it.
   void Flush(std::function<void()> callback);
+
+  // When called, any interned data emitted so far will be reset before the next
+  // time data is interned.
+  void WillClearIncrementalState();
 
   // base::win::EtwTraceConsumerBase<>:
   static void ProcessEventRecord(EVENT_RECORD* event_record);
@@ -97,6 +110,11 @@ class TRACING_EXPORT EtwConsumer
                          size_t pointer_size,
                          base::span<const uint8_t> packet_data)
       VALID_CONTEXT_REQUIRED(sequence_checker_);
+  void HandleDiskIoEvent(const EVENT_HEADER& header,
+                         const ETW_BUFFER_CONTEXT& buffer_context,
+                         size_t pointer_size,
+                         base::span<const uint8_t> packet_data)
+      VALID_CONTEXT_REQUIRED(sequence_checker_);
   void HandleLostEvent(const EVENT_HEADER& header,
                        const ETW_BUFFER_CONTEXT& buffer_context,
                        size_t pointer_size,
@@ -106,6 +124,16 @@ class TRACING_EXPORT EtwConsumer
                           const ETW_BUFFER_CONTEXT& buffer_context,
                           size_t pointer_size,
                           base::span<const uint8_t> packet_data)
+      VALID_CONTEXT_REQUIRED(sequence_checker_);
+  void HandleImageLoadEvent(const EVENT_HEADER& header,
+                            const ETW_BUFFER_CONTEXT& buffer_context,
+                            size_t pointer_size,
+                            base::span<const uint8_t> packet_data)
+      VALID_CONTEXT_REQUIRED(sequence_checker_);
+  void HandleStackWalkEvent(const EVENT_HEADER& header,
+                            const ETW_BUFFER_CONTEXT& buffer_context,
+                            size_t pointer_size,
+                            base::span<const uint8_t> packet_data)
       VALID_CONTEXT_REQUIRED(sequence_checker_);
 
   void OnProcessStart(const EVENT_HEADER& header,
@@ -178,7 +206,24 @@ class TRACING_EXPORT EtwConsumer
                              base::span<const uint8_t> packet_data)
       VALID_CONTEXT_REQUIRED(sequence_checker_);
 
-  // Decodes a `FileIo_ReadWrite` event and emits a Perfetto trace event.
+  // Decodes a `FileIo_PathOperation` event and emits a Perfetto trace event.
+  // Returns true on success, or false if `packet_data` is invalid.
+  bool DecodeFileIoPathOperationEvent(const EVENT_HEADER& header,
+                                      const ETW_BUFFER_CONTEXT& buffer_context,
+                                      size_t pointer_size,
+                                      base::span<const uint8_t> packet_data)
+      VALID_CONTEXT_REQUIRED(sequence_checker_);
+
+  // Decodes a FileIo_FltOp event and emits a Perfetto trace event.
+  // Returns true on success, or false if `packet_data` is invalid.
+  bool DecodeFileIoFltOpEvent(const EVENT_HEADER& header,
+                              const ETW_BUFFER_CONTEXT& buffer_context,
+                              size_t pointer_size,
+                              base::span<const uint8_t> packet_data)
+      VALID_CONTEXT_REQUIRED(sequence_checker_);
+
+  // Decodes a `FileIo_ReadWrite` event
+  // and emits a Perfetto trace event.
   // Returns true on success, or false if `packet_data` is invalid.
   bool DecodeFileIoReadWriteEvent(const EVENT_HEADER& header,
                                   const ETW_BUFFER_CONTEXT& buffer_context,
@@ -199,15 +244,77 @@ class TRACING_EXPORT EtwConsumer
   bool DecodeFileIoOpEndEvent(const EVENT_HEADER& header,
                               const ETW_BUFFER_CONTEXT& buffer_context,
                               size_t pointer_size,
-                              base::span<const uint8_t> packet_data)
+                              base::span<const uint8_t> packet_data,
+                              bool should_record)
+      VALID_CONTEXT_REQUIRED(sequence_checker_);
+
+  // Registers a File I/O start event, tracking active IRPs for Chrome threads.
+  // Populates `active_irps_from_chrome_threads_`, which is used when an OpEnd
+  // event for a Chrome event is run on a non-Chrome thread.
+  // Returns the irp_ptr passed in.
+  uint64_t RegisterFileIoStart(const EVENT_HEADER& header,
+                               uint64_t irp_ptr,
+                               size_t pointer_size)
+      VALID_CONTEXT_REQUIRED(sequence_checker_);
+
+  // Decodes a `DiskIo_TypeGroup1` event and emits a Perfetto trace event if
+  // the event comes from Chrome and `packet_data` is valid.
+  void DecodeDiskIoEventTypeGroup1(const EVENT_HEADER& header,
+                                   const ETW_BUFFER_CONTEXT& buffer_context,
+                                   size_t pointer_size,
+                                   base::span<const uint8_t> packet_data)
+      VALID_CONTEXT_REQUIRED(sequence_checker_);
+
+  // Decodes a `DiskIo_TypeGroup2` event and emits a Perfetto trace event if
+  // the event comes from Chrome and `packet_data` is valid.
+  void DecodeDiskIoEventTypeGroup2(const EVENT_HEADER& header,
+                                   const ETW_BUFFER_CONTEXT& buffer_context,
+                                   size_t pointer_size,
+                                   base::span<const uint8_t> packet_data)
+      VALID_CONTEXT_REQUIRED(sequence_checker_);
+
+  // Decodes a `DiskIo_TypeGroup3` event and emits a Perfetto trace event if
+  // the event comes from Chrome and `packet_data` is valid.
+  void DecodeDiskIoEventTypeGroup3(const EVENT_HEADER& header,
+                                   const ETW_BUFFER_CONTEXT& buffer_context,
+                                   size_t pointer_size,
+                                   base::span<const uint8_t> packet_data)
       VALID_CONTEXT_REQUIRED(sequence_checker_);
 
   // Returns a new perfetto trace event to be emitted for an ETW event with a
   // given event header. The timestamp and cpu fields of the returned event are
-  // prepopulated.
+  // prepopulated. Clears interned data and starts a new packet first if needed.
   perfetto::protos::pbzero::EtwTraceEvent* MakeNextEvent(
       const EVENT_HEADER& header,
       const ETW_BUFFER_CONTEXT& buffer_context)
+      VALID_CONTEXT_REQUIRED(sequence_checker_);
+
+  // Determines whether either `header_thread id` or `issuing_thread_id`
+  // are Chrome threads and thus the disk io event should be included in the
+  // trace. If so, sets `event_thread_id` to the thread_id to set on the event,
+  // and returns true, false otherwise.
+  bool CalculateDiskIoEventInclusionAndThreadId(uint32_t header_thread_id,
+                                                uint32_t issuing_thread_id,
+                                                int32_t& event_thread_id)
+      VALID_CONTEXT_REQUIRED(sequence_checker_);
+
+  // Returns a new perfetto trace event to be emitted for an ETW event with a
+  // given `QueryPerformanceCounter` (QPC) timestamp.
+  perfetto::protos::pbzero::EtwTraceEvent* AppendEvent(
+      uint64_t qpc_timestamp,
+      const ETW_BUFFER_CONTEXT& buffer_context)
+      VALID_CONTEXT_REQUIRED(sequence_checker_);
+
+  // Finalizes the previous event bundle so that a new packet can be started.
+  void FinalizePreviousData() VALID_CONTEXT_REQUIRED(sequence_checker_);
+
+  // Finalizes previous data and starts a new packet, i.e., event bundle.
+  void StartNewPacket(uint64_t qpc_timestamp, uint32_t sequence_flags)
+      VALID_CONTEXT_REQUIRED(sequence_checker_);
+
+  // If incremental state needs to be reset, clears interned data and starts a
+  // new packet. Returns whether incremental state was reset.
+  bool MaybeClearInternedDataAndStartNewPacket(uint64_t qpc_timestamp)
       VALID_CONTEXT_REQUIRED(sequence_checker_);
 
   const ActiveProcesses& active_processes() const { return active_processes_; }
@@ -223,6 +330,27 @@ class TRACING_EXPORT EtwConsumer
       GUARDED_BY_CONTEXT(sequence_checker_) = nullptr;
   // Whether to omit sensitive fields, like strings, from the trace.
   bool privacy_filtering_enabled_;
+
+  // Call stacks, each interned by a hash of the entire call stack.
+  InterningIndex<TypeList<size_t>, SizeList<1024>> interned_callstacks_;
+  // Stack frames, each interned by a [process ID, address] pair.
+  InterningIndex<TypeList<std::pair<uint32_t, uint64_t>>, SizeList<1024>>
+      interned_frames_;
+  // Filenames for loaded modules.
+  InterningIndex<TypeList<std::wstring>, SizeList<1024>> interned_module_names_;
+  // Debug IDs for loaded modules.
+  InterningIndex<TypeList<std::string>, SizeList<1024>>
+      interned_module_debug_ids_;
+  // Loaded modules, each interned by a [process ID, base address] pair.
+  InterningIndex<TypeList<std::pair<uint32_t, uint64_t>>, SizeList<1024>>
+      interned_modules_;
+
+  // If true, interned data will be reset before the next event is processed.
+  std::atomic<bool> reset_emitted_state_{true};
+
+  // Outstanding IRP pointers initiated by Chrome (kClient) threads.
+  std::unordered_map<uint64_t, uint32_t> active_irps_from_chrome_threads_
+      GUARDED_BY_CONTEXT(sequence_checker_);
 
   SEQUENCE_CHECKER(sequence_checker_);
 };

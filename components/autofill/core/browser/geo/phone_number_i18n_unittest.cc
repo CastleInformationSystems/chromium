@@ -7,6 +7,7 @@
 #include <stddef.h>
 
 #include <string>
+#include <utility>
 
 #include "base/feature_list.h"
 #include "base/strings/strcat.h"
@@ -71,10 +72,10 @@ TEST_P(ParseNumberTest, ParsePhoneNumber) {
   std::u16string country_code, city_code, number;
   std::string deduced_region;
   ::i18n::phonenumbers::PhoneNumber unused_i18n_number;
-  EXPECT_EQ(test_case.is_possible_number,
-            ParsePhoneNumber(test_case.input, test_case.assumed_region,
+  EXPECT_EQ(ParsePhoneNumber(test_case.input, test_case.assumed_region,
                              &country_code, &city_code, &number,
-                             &deduced_region, &unused_i18n_number));
+                             &deduced_region, &unused_i18n_number),
+            test_case.is_possible_number);
   EXPECT_EQ(test_case.number, number);
   EXPECT_EQ(test_case.city_code, city_code);
   EXPECT_EQ(test_case.country_code, country_code);
@@ -177,31 +178,31 @@ INSTANTIATE_TEST_SUITE_P(
 TEST(PhoneNumberI18NTest, ConstructPhoneNumber) {
   std::u16string number;
   EXPECT_TRUE(ConstructPhoneNumber(u"16502345678", "US", &number));
-  EXPECT_EQ(u"+1 650-234-5678", number);
+  EXPECT_EQ(number, u"+1 650-234-5678");
   EXPECT_TRUE(ConstructPhoneNumber(u"6502345678", "US", &number));
-  EXPECT_EQ(u"(650) 234-5678", number);
+  EXPECT_EQ(number, u"(650) 234-5678");
 
   // Invalid number, too long.
   EXPECT_FALSE(ConstructPhoneNumber(u"650234567890", "US", &number));
-  EXPECT_EQ(std::u16string(), number);
+  EXPECT_EQ(number, std::u16string());
   // Italian number
   EXPECT_TRUE(ConstructPhoneNumber(base::StrCat({u"39", u"347", u"2345678"}),
                                    "IT", &number));
-  EXPECT_EQ(u"+39 347 234 5678", number);
+  EXPECT_EQ(number, u"+39 347 234 5678");
   EXPECT_TRUE(ConstructPhoneNumber(u"39 347 2345678", "IT", &number));
-  EXPECT_EQ(u"+39 347 234 5678", number);
+  EXPECT_EQ(number, u"+39 347 234 5678");
   EXPECT_TRUE(
       ConstructPhoneNumber(base::StrCat({u"347", u"2345678"}), "IT", &number));
-  EXPECT_EQ(u"347 234 5678", number);
+  EXPECT_EQ(number, u"347 234 5678");
   // German number.
   // Not a strictly correct number, because the zero trunk prefix in 024 does
   // not belong there.
   EXPECT_TRUE(ConstructPhoneNumber(base::StrCat({u"49", u"024", u"2345678901"}),
                                    "DE", &number));
-  EXPECT_EQ(u"+49 2423 45678901", number);
+  EXPECT_EQ(number, u"+49 2423 45678901");
   EXPECT_TRUE(ConstructPhoneNumber(base::StrCat({u"024", u"2345678901"}), "DE",
                                    &number));
-  EXPECT_EQ(u"02423 45678901", number);
+  EXPECT_EQ(number, u"02423 45678901");
 }
 
 TEST(PhoneNumberI18NTest, PhoneNumbersMatch) {
@@ -223,8 +224,10 @@ TEST(PhoneNumberI18NTest, PhoneNumbersMatch) {
   EXPECT_TRUE(
       PhoneNumbersMatch(u"1(415)888-99-99", u"+14158889999", "US", "en-US"));
 
-  // Partial matches don't count.
+  // Partial matches don't count by default.
   EXPECT_FALSE(PhoneNumbersMatch(u"14158889999", u"8889999", "US", "en-US"));
+  EXPECT_TRUE(PhoneNumbersMatch(u"14158889999", u"8889999", "US", "en-US",
+                                /*support_short_nsn_match=*/true));
 
   // Different numbers don't match.
   EXPECT_FALSE(PhoneNumbersMatch(u"14158889999", u"1415888", "US", "en-US"));
@@ -238,62 +241,120 @@ TEST(PhoneNumberI18NTest, PhoneNumbersMatch) {
       PhoneNumbersMatch(std::u16string(), u"5088585123", "US", "en-US"));
 }
 
+// Tests that PhoneNumbersMatch correctly matches PhoneNumber protos including
+// short NSN matches when support_short_nsn_match is enabled.
+TEST(PhoneNumberI18NTest, PhoneNumbersMatchProto) {
+  ::i18n::phonenumbers::PhoneNumberUtil* phone_util =
+      ::i18n::phonenumbers::PhoneNumberUtil::GetInstance();
+  ::i18n::phonenumbers::PhoneNumber number1;
+  ASSERT_EQ(phone_util->Parse("14158889999", "US", &number1),
+            ::i18n::phonenumbers::PhoneNumberUtil::NO_PARSING_ERROR);
+  ::i18n::phonenumbers::PhoneNumber number2;
+  ASSERT_EQ(phone_util->Parse("8889999", "US", &number2),
+            ::i18n::phonenumbers::PhoneNumberUtil::NO_PARSING_ERROR);
+  ::i18n::phonenumbers::PhoneNumber number3;
+  ASSERT_EQ(phone_util->Parse("14151112222", "US", &number3),
+            ::i18n::phonenumbers::PhoneNumberUtil::NO_PARSING_ERROR);
+
+  EXPECT_FALSE(PhoneNumbersMatch(number1, number2));
+  EXPECT_TRUE(
+      PhoneNumbersMatch(number1, number2, /*support_short_nsn_match=*/true));
+  EXPECT_FALSE(PhoneNumbersMatch(number1, number3));
+  EXPECT_FALSE(
+      PhoneNumbersMatch(number1, number3, /*support_short_nsn_match=*/true));
+}
+
 // Tests that the phone numbers are correctly formatted for the Payment
 // Response.
 TEST(PhoneNumberUtilTest, FormatPhoneForResponse) {
-  EXPECT_EQ("+15152231234",
-            i18n::FormatPhoneForResponse("(515) 223-1234", "US"));
-  EXPECT_EQ("+15152231234",
-            i18n::FormatPhoneForResponse("(1) 515-223-1234", "US"));
-  EXPECT_EQ("+33142685300",
-            i18n::FormatPhoneForResponse("1 42 68 53 00", "FR"));
+  EXPECT_EQ(i18n::FormatPhoneForResponse("(515) 223-1234", "US"),
+            "+15152231234");
+  EXPECT_EQ(i18n::FormatPhoneForResponse("(1) 515-223-1234", "US"),
+            "+15152231234");
+  EXPECT_EQ(i18n::FormatPhoneForResponse("1 42 68 53 00", "FR"),
+            "+33142685300");
 
   // Invalid numbers are not formatted.
-  EXPECT_EQ("(515) 123-1234",
-            i18n::FormatPhoneForResponse("(515) 123-1234", "US"));
-  EXPECT_EQ("(1) 515-123-1234",
-            i18n::FormatPhoneForResponse("(1) 515-123-1234", "US"));
+  EXPECT_EQ(i18n::FormatPhoneForResponse("(515) 123-1234", "US"),
+            "(515) 123-1234");
+  EXPECT_EQ(i18n::FormatPhoneForResponse("(1) 515-123-1234", "US"),
+            "(1) 515-123-1234");
 }
 
 // Tests that phone numbers are correctly formatted in a national format.
 TEST(PhoneNumberUtilTest, FormatPhoneNationallyForDisplay) {
   // Invalid US and Brazilian numbers are not formatted.
-  EXPECT_EQ("1234567890",
-            i18n::FormatPhoneNationallyForDisplay("1234567890", "US"));
-  EXPECT_EQ("(11) 13333-4444",
-            i18n::FormatPhoneNationallyForDisplay("(11) 13333-4444", "BR"));
-  EXPECT_EQ("(11) 13333-4444",
-            i18n::FormatPhoneNationallyForDisplay("(11) 13333-4444", "IN"));
+  EXPECT_EQ(i18n::FormatPhoneNationallyForDisplay("1234567890", "US",
+                                                  PHONE_HOME_CITY_AND_NUMBER),
+            "1234567890");
+  EXPECT_EQ(i18n::FormatPhoneNationallyForDisplay("(11) 13333-4444", "BR",
+                                                  PHONE_HOME_CITY_AND_NUMBER),
+            "(11) 13333-4444");
+  EXPECT_EQ(i18n::FormatPhoneNationallyForDisplay("(11) 13333-4444", "IN",
+                                                  PHONE_HOME_CITY_AND_NUMBER),
+            "(11) 13333-4444");
 
   // Valid US, Canadian, UK, and Brazilian numbers are nationally formatted.
-  EXPECT_EQ("(202) 444-0000",
-            i18n::FormatPhoneNationallyForDisplay("2024440000", "US"));
-  EXPECT_EQ("(202) 444-0000",
-            i18n::FormatPhoneNationallyForDisplay("+1(202)4440000", "US"));
-  EXPECT_EQ("(202) 444-0000",
-            i18n::FormatPhoneNationallyForDisplay("12024440000", "US"));
-  EXPECT_EQ("(202) 444-0000",
-            i18n::FormatPhoneNationallyForDisplay("(202)4440000", "US"));
-  EXPECT_EQ("(202) 444-0000",
-            i18n::FormatPhoneNationallyForDisplay("202-444-0000", "US"));
-  EXPECT_EQ("(819) 555-9999",
-            i18n::FormatPhoneNationallyForDisplay("+1(819)555 9999", "CA"));
-  EXPECT_EQ("(819) 555-9999",
-            i18n::FormatPhoneNationallyForDisplay("18195559999", "CA"));
-  EXPECT_EQ("020 7601 4444",
-            i18n::FormatPhoneNationallyForDisplay("+4402076014444", "UK"));
-  EXPECT_EQ("(21) 3883-5600",
-            i18n::FormatPhoneNationallyForDisplay("2138835600", "BR"));
+  EXPECT_EQ(i18n::FormatPhoneNationallyForDisplay("2024440000", "US",
+                                                  PHONE_HOME_CITY_AND_NUMBER),
+            "(202) 444-0000");
+  EXPECT_EQ(i18n::FormatPhoneNationallyForDisplay("+1(202)4440000", "US",
+                                                  PHONE_HOME_CITY_AND_NUMBER),
+            "(202) 444-0000");
+  EXPECT_EQ(i18n::FormatPhoneNationallyForDisplay("12024440000", "US",
+                                                  PHONE_HOME_CITY_AND_NUMBER),
+            "(202) 444-0000");
+  EXPECT_EQ(i18n::FormatPhoneNationallyForDisplay("(202)4440000", "US",
+                                                  PHONE_HOME_CITY_AND_NUMBER),
+            "(202) 444-0000");
+  EXPECT_EQ(i18n::FormatPhoneNationallyForDisplay("202-444-0000", "US",
+                                                  PHONE_HOME_CITY_AND_NUMBER),
+            "(202) 444-0000");
+  EXPECT_EQ(i18n::FormatPhoneNationallyForDisplay("+1(819)555 9999", "CA",
+                                                  PHONE_HOME_CITY_AND_NUMBER),
+            "(819) 555-9999");
+  EXPECT_EQ(i18n::FormatPhoneNationallyForDisplay("18195559999", "CA",
+                                                  PHONE_HOME_CITY_AND_NUMBER),
+            "(819) 555-9999");
+  EXPECT_EQ(i18n::FormatPhoneNationallyForDisplay("+4402076014444", "UK",
+                                                  PHONE_HOME_CITY_AND_NUMBER),
+            "020 7601 4444");
+  EXPECT_EQ(i18n::FormatPhoneNationallyForDisplay("2138835600", "BR",
+                                                  PHONE_HOME_CITY_AND_NUMBER),
+            "(21) 3883-5600");
+}
+
+// Tests that phone numbers are correctly formatted in a national format
+// without trunk prefix.
+TEST(PhoneNumberUtilTest, FormatPhoneNationallyForDisplayWithoutTrunkPrefix) {
+  // Invalid number is not formatted.
+  EXPECT_EQ(
+      i18n::FormatPhoneNationallyForDisplay(
+          "5151231234", "US", PHONE_HOME_CITY_AND_NUMBER_WITHOUT_TRUNK_PREFIX),
+      "5151231234");
+  // Valid numbers are formatted without trunk prefix.
+  EXPECT_EQ(
+      i18n::FormatPhoneNationallyForDisplay(
+          "5152231234", "US", PHONE_HOME_CITY_AND_NUMBER_WITHOUT_TRUNK_PREFIX),
+      "(515) 223-1234");
+  EXPECT_EQ(i18n::FormatPhoneNationallyForDisplay(
+                "+4402076014444", "UK",
+                PHONE_HOME_CITY_AND_NUMBER_WITHOUT_TRUNK_PREFIX),
+            "20 7601 4444");
+  EXPECT_EQ(
+      i18n::FormatPhoneNationallyForDisplay(
+          "+4930123456", "DE", PHONE_HOME_CITY_AND_NUMBER_WITHOUT_TRUNK_PREFIX),
+      "30 123456");
 }
 
 // Tests that the phone numbers are correctly formatted to display to the user.
 TEST(PhoneNumberUtilTest, FormatPhoneForDisplay) {
   // Invalid number is not formatted.
-  EXPECT_EQ("5151231234", i18n::FormatPhoneForDisplay("5151231234", "US"));
+  EXPECT_EQ(i18n::FormatPhoneForDisplay("5151231234", "US"), "5151231234");
   // Valid number is formatted.
-  EXPECT_EQ("+1 515-223-1234", i18n::FormatPhoneForDisplay("5152231234", "US"));
-  EXPECT_EQ("+33 1 42 68 53 00",
-            i18n::FormatPhoneForDisplay("142685300", "FR"));
+  EXPECT_EQ(i18n::FormatPhoneForDisplay("5152231234", "US"), "+1 515-223-1234");
+  EXPECT_EQ(i18n::FormatPhoneForDisplay("142685300", "FR"),
+            "+33 1 42 68 53 00");
 }
 
 // Test for the GetFormattedPhoneNumberForDisplay method.
@@ -321,8 +382,8 @@ TEST_P(GetFormattedPhoneNumberForDisplayTest,
   AutofillProfile profile(
       AddressCountryCode(base::UTF16ToUTF8(GetParam().country)));
   profile.SetRawInfo(PHONE_HOME_WHOLE_NUMBER, GetParam().phone);
-  EXPECT_EQ(GetParam().expected_format, i18n::GetFormattedPhoneNumberForDisplay(
-                                            profile, GetParam().locale));
+  EXPECT_EQ(i18n::GetFormattedPhoneNumberForDisplay(profile, GetParam().locale),
+            GetParam().expected_format);
 }
 
 INSTANTIATE_TEST_SUITE_P(
@@ -473,6 +534,47 @@ INSTANTIATE_TEST_SUITE_P(
         PhoneNumberFormatCase(u"1 415 555 5555", u"", u"+1 415-555-5555"),
         // If no country code is found, formats for US.
         PhoneNumberFormatCase(u"415-555-5555", u"", u"+1 415-555-5555")));
+
+// `PhoneObject` keeps the region hint and `infer_country_code` value it was
+// created with, even when parsing fails or infers a different region, so that
+// callers can use them as a cache key.
+TEST(PhoneNumberI18NTest, PhoneObjectKeepsCreationArguments) {
+  i18n::PhoneObject unparseable(u"1234", "US", /*infer_country_code=*/false);
+  EXPECT_FALSE(unparseable.IsValidNumber());
+  EXPECT_EQ(unparseable.region(), "");
+  EXPECT_EQ(unparseable.creation_region_hint(), "US");
+  EXPECT_FALSE(unparseable.infer_country_code_from_region_hint());
+
+  i18n::PhoneObject unknown_region(u"6501567890", "US",
+                                   /*infer_country_code=*/false);
+  EXPECT_TRUE(unknown_region.IsValidNumber());
+  EXPECT_EQ(unknown_region.region(), "ZZ");
+  EXPECT_EQ(unknown_region.creation_region_hint(), "US");
+
+  i18n::PhoneObject cross_region(u"+420 27-89.10.112", "US",
+                                 /*infer_country_code=*/true);
+  EXPECT_TRUE(cross_region.IsValidNumber());
+  EXPECT_EQ(cross_region.region(), "CZ");
+  EXPECT_EQ(cross_region.creation_region_hint(), "US");
+  EXPECT_TRUE(cross_region.infer_country_code_from_region_hint());
+
+  i18n::PhoneObject copy(cross_region);
+  EXPECT_EQ(copy.creation_region_hint(), "US");
+  EXPECT_TRUE(copy.infer_country_code_from_region_hint());
+
+  i18n::PhoneObject assigned;
+  assigned = unparseable;
+  EXPECT_EQ(assigned.creation_region_hint(), "US");
+  EXPECT_FALSE(assigned.infer_country_code_from_region_hint());
+
+  i18n::PhoneObject moved(std::move(copy));
+  EXPECT_EQ(moved.creation_region_hint(), "US");
+  EXPECT_TRUE(moved.infer_country_code_from_region_hint());
+
+  i18n::PhoneObject empty;
+  EXPECT_EQ(empty.creation_region_hint(), "");
+  EXPECT_FALSE(empty.infer_country_code_from_region_hint());
+}
 
 }  // namespace
 }  // namespace autofill

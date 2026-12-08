@@ -18,7 +18,6 @@ dljames@chromium.org      #{LAST_RESORT_SUGGESTION}
 dpenning@chromium.org     #{LAST_RESORT_SUGGESTION}
 ellyjones@chromium.org    #{LAST_RESORT_SUGGESTION}
 emshack@chromium.org      #{LAST_RESORT_SUGGESTION}
-kylixrd@chromium.org      #{LAST_RESORT_SUGGESTION}
 msw@chromium.org          #{LAST_RESORT_SUGGESTION}
 
 per-file content_settings*=file://components/content_settings/OWNERS
@@ -28,6 +27,6 @@ per-file drag_and_drop_interactive_uitest.*=file://content/OWNERS
 
 per-file hung_renderer*=file://chrome/browser/ui/hung_renderer/OWNERS
 
-per-file intent_picker_*test*=file://chrome/browser/apps/intent_helper/OWNERS
+per-file intent_picker_*test*=file://chrome/browser/web_applications/OWNERS
 
 per-file incognito_clear_browsing_data_dialog*=file://chrome/browser/incognito/OWNERS

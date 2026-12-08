@@ -22,7 +22,6 @@
 #include "base/functional/callback.h"
 #include "base/location.h"
 #include "base/metrics/histogram_functions.h"
-#include "base/metrics/histogram_macros.h"
 #include "base/observer_list.h"
 #include "base/one_shot_event.h"
 #include "base/stl_util.h"
@@ -42,8 +41,8 @@
 #include "chrome/browser/extensions/chrome_extension_registrar_delegate.h"
 #include "chrome/browser/extensions/component_loader.h"
 #include "chrome/browser/extensions/corrupted_extension_reinstaller.h"
-#include "chrome/browser/extensions/extension_action_storage_manager.h"
-#include "chrome/browser/extensions/extension_allowlist.h"
+#include "chrome/browser/extensions/cws_info_service_factory.h"
+#include "chrome/browser/extensions/extension_allowlist_factory.h"
 #include "chrome/browser/extensions/extension_disabled_ui.h"
 #include "chrome/browser/extensions/extension_error_controller.h"
 #include "chrome/browser/extensions/extension_special_storage_policy.h"
@@ -52,8 +51,6 @@
 #include "chrome/browser/extensions/external_provider_manager.h"
 #include "chrome/browser/extensions/install_verifier_factory.h"
 #include "chrome/browser/extensions/installed_loader.h"
-#include "chrome/browser/extensions/manifest_v2_experiment_manager.h"
-#include "chrome/browser/extensions/mv2_experiment_stage.h"
 #include "chrome/browser/extensions/omaha_attributes_handler.h"
 #include "chrome/browser/extensions/profile_util.h"
 #include "chrome/browser/extensions/sync/extension_sync_service.h"
@@ -77,11 +74,14 @@
 #include "content/public/browser/browser_thread.h"
 #include "content/public/browser/render_process_host.h"
 #include "content/public/browser/storage_partition.h"
+#include "content/public/common/child_process_id.h"
 #include "extensions/browser/blocklist_extension_prefs.h"
 #include "extensions/browser/blocklist_state.h"
+#include "extensions/browser/cws_info_service.h"
 #include "extensions/browser/delayed_install_manager.h"
 #include "extensions/browser/disable_reason.h"
 #include "extensions/browser/event_router.h"
+#include "extensions/browser/extension_allowlist.h"
 #include "extensions/browser/extension_file_task_runner.h"
 #include "extensions/browser/extension_host.h"
 #include "extensions/browser/extension_registrar.h"
@@ -94,6 +94,7 @@
 #include "extensions/browser/install_flag.h"
 #include "extensions/browser/install_verifier.h"
 #include "extensions/browser/management_policy.h"
+#include "extensions/browser/manifest_v2_handler.h"
 #include "extensions/browser/pending_extension_manager.h"
 #include "extensions/browser/permissions/permissions_updater.h"
 #include "extensions/browser/pref_names.h"
@@ -111,11 +112,15 @@
 #include "extensions/common/extension_features.h"
 #include "extensions/common/features/feature_developer_mode_only.h"
 #include "extensions/common/manifest_constants.h"
+#include "extensions/common/manifest_handlers/manifest_url_handlers.h"
 #include "extensions/common/manifest_handlers/shared_module_info.h"
-#include "extensions/common/manifest_url_handlers.h"
 #include "extensions/common/permissions/api_permission.h"
 #include "extensions/common/permissions/permissions_data.h"
 #include "extensions/common/switches.h"
+
+#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
+#include "chrome/browser/extensions/policy_dse_ntp_override_metrics_reporter.h"
+#endif
 
 #if BUILDFLAG(IS_CHROMEOS)
 #include "base/system/sys_info.h"
@@ -202,7 +207,7 @@ ExtensionService::ExtensionService(
       system_(ExtensionSystem::Get(profile)),
       extension_prefs_(extension_prefs),
       blocklist_(blocklist),
-      allowlist_(ExtensionAllowlist::Get(profile)),
+      allowlist_(ExtensionAllowlistFactory::GetForBrowserContext(profile)),
       registry_(ExtensionRegistry::Get(profile)),
       pending_extension_manager_(PendingExtensionManager::Get(profile)),
       external_provider_manager_(ExternalProviderManager::Get(profile)),
@@ -249,7 +254,8 @@ ExtensionService::ExtensionService(
   UpgradeDetector::GetInstance()->AddObserver(this);
 #endif
 
-  cws_info_service_observation_.Observe(CWSInfoService::Get(profile_));
+  cws_info_service_observation_.Observe(
+      CWSInfoServiceFactory::GetForProfile(profile_));
 
   ExtensionManagementFactory::GetForBrowserContext(profile_)->AddObserver(this);
 
@@ -279,9 +285,6 @@ ExtensionService::ExtensionService(
 
   error_controller_->set_is_first_run(is_first_run_);
   external_install_manager_->set_is_first_run(is_first_run_);
-
-  extension_action_storage_manager_ =
-      std::make_unique<ExtensionActionStorageManager>(profile_);
 
   SetCurrentDeveloperMode(
       util::GetBrowserContextId(profile),
@@ -338,8 +341,9 @@ void ExtensionService::Init() {
   CHECK(BrowserThread::CurrentlyOn(BrowserThread::UI));
   TRACE_EVENT0("browser,startup", "ExtensionService::Init");
 
-  DCHECK(!system_->is_ready());  // Can't redo init.
-  DCHECK_EQ(registry_->enabled_extensions().size(), 0u);
+  CHECK(!system_->is_ready(), base::NotFatalUntil::M161);  // Can't redo init.
+  CHECK_EQ(registry_->enabled_extensions().size(), 0u,
+           base::NotFatalUntil::M161);
 
   component_loader_->LoadAll();
   bool load_saved_extensions = true;
@@ -361,6 +365,13 @@ void ExtensionService::Init() {
 #endif
   if (load_saved_extensions) {
     InstalledLoader(profile_).LoadAllExtensions();
+  }
+
+  // Start the updater before CheckManagementPolicy(), which can call
+  // ExtensionUpdater::CheckNow() for extensions that are disabled only because
+  // they fail minimum_version_required.
+  if (updater_ && updater_->enabled()) {
+    updater_->Start();
   }
 
   CheckManagementPolicy();
@@ -434,7 +445,8 @@ void ExtensionService::LoadExtensionsFromCommandLineFlag(
   } else if (base::FeatureList::IsEnabled(
                  extensions_features::
                      kDisableDisableExtensionsExceptCommandLineSwitch)) {
-    DCHECK_EQ(switch_name, switches::kDisableExtensionsExcept);
+    CHECK_EQ(switch_name, switches::kDisableExtensionsExcept,
+             base::NotFatalUntil::M161);
     LOG(WARNING) << "--disable-extensions-except is not allowed in Google "
                     "Chrome, ignoring.";
     return;
@@ -480,7 +492,7 @@ void ExtensionService::LoadSigninProfileTestExtension(const std::string& path) {
 void ExtensionService::PerformActionBasedOnOmahaAttributes(
     const std::string& extension_id,
     const base::DictValue& attributes) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M161);
   omaha_attributes_handler_.PerformActionBasedOnOmahaAttributes(extension_id,
                                                                 attributes);
   allowlist_->PerformActionBasedOnOmahaAttributes(extension_id, attributes);
@@ -490,7 +502,7 @@ void ExtensionService::PerformActionBasedOnOmahaAttributes(
 
 void ExtensionService::PerformActionBasedOnExtensionTelemetryServiceVerdicts(
     const Blocklist::BlocklistStateMap& blocklist_state_map) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M161);
 
   extension_telemetry_service_verdict_handler_.PerformActionBasedOnVerdicts(
       blocklist_state_map);
@@ -544,7 +556,8 @@ void ExtensionService::CheckManagementPolicy() {
     disable_reason::DisableReason disable_reason = disable_reason::DISABLE_NONE;
     if (system_->management_policy()->MustRemainDisabled(extension.get(),
                                                          &disable_reason)) {
-      DCHECK_NE(disable_reason, disable_reason::DISABLE_NONE);
+      CHECK_NE(disable_reason, disable_reason::DISABLE_NONE,
+               base::NotFatalUntil::M161);
       to_disable[extension->id()] = disable_reason;
     }
   }
@@ -560,8 +573,7 @@ void ExtensionService::CheckManagementPolicy() {
     PermissionsUpdater(profile()).ApplyPolicyHostRestrictions(*extension);
   }
 
-  ManifestV2ExperimentManager* mv2_experiment_manager =
-      ManifestV2ExperimentManager::Get(profile_);
+  ManifestV2Handler* mv2_handler = ManifestV2Handler::Get(profile_);
 
   // Loop through the disabled extension list, find extensions to re-enable
   // automatically. These extensions are exclusive from the |to_disable| list
@@ -614,16 +626,13 @@ void ExtensionService::CheckManagementPolicy() {
       to_remove.insert(disable_reason::DISABLE_BLOCKED_BY_POLICY);
     }
 
-    // Note: `mv2_experiment_manager` may be null for certain types of profiles
+    // Note: `mv2_handler` may be null for certain types of profiles
     // (such as the sign-in profile). We can ignore this check in this case,
     // since users can't install extensions in these profiles.
     // TODO(https://crbug.com/362756477): As above, this is effectively
     // fragmenting logic between the policy provider and here to ensure that
     // the extension gets properly re-enabled when appropriate.
-    if (mv2_experiment_manager &&
-        mv2_experiment_manager->GetCurrentExperimentStage() ==
-            MV2ExperimentStage::kUnsupported &&
-        !mv2_experiment_manager->ShouldBlockExtensionEnable(*extension)) {
+    if (mv2_handler && !mv2_handler->ShouldBlockExtensionEnable(*extension)) {
       to_remove.insert(disable_reason::DISABLE_UNSUPPORTED_MANIFEST_VERSION);
     }
 
@@ -632,18 +641,6 @@ void ExtensionService::CheckManagementPolicy() {
     bool is_supervised = profile() && profile()->IsChild();
     if (!is_supervised) {
       to_remove.insert(disable_reason::DISABLE_CUSTODIAN_APPROVAL_REQUIRED);
-    }
-
-    if (system_->management_policy()->MustRemainEnabled(extension.get(),
-                                                        nullptr)) {
-      // Extensions installed from the Windows Registry should re-enable when
-      // they become force-installed. Normally this is handled in
-      // OnExternalExtensionUpdateUrlFound(), but already-broken browsers (from
-      // previous Chromium versions) also need to be fixed here.
-      //
-      // TODO(crbug.com/40144051): This won't be needed after a few milestones.
-      // It should be safe to remove in M107.
-      to_remove.insert(disable_reason::DISABLE_EXTERNAL_EXTENSION);
     }
 
     DisableReasonSet shared_disable_reasons =
@@ -718,6 +715,11 @@ void ExtensionService::CheckForUpdatesSoon() {
     return;
   }
 
+  // Avoid scheduling a redundant check if a full update check is in progress.
+  if (updater_->HasFullCheckInProgress()) {
+    return;
+  }
+
   updater_->CheckSoon();
 }
 
@@ -776,7 +778,7 @@ void ExtensionService::OnExtensionManagementSettingsChanged() {
   if (profile_->GetPrefs()->GetInteger(
           pref_names::kExtensionUnpublishedAvailability) !=
       kAllowUnpublishedExtensions) {
-    CWSInfoService::Get(profile_)->CheckAndMaybeFetchInfo();
+    CWSInfoServiceFactory::GetForProfile(profile_)->CheckAndMaybeFetchInfo();
   }
 }
 
@@ -799,8 +801,8 @@ const Extension* ExtensionService::GetPendingExtensionUpdate(
 void ExtensionService::OnExtensionHostRenderProcessGone(
     content::BrowserContext* browser_context,
     ExtensionHost* extension_host) {
-  DCHECK(
-      profile_->IsSameOrParent(Profile::FromBrowserContext(browser_context)));
+  CHECK(profile_->IsSameOrParent(Profile::FromBrowserContext(browser_context)),
+        base::NotFatalUntil::M161);
 
   // Mark the extension as terminated and deactivated. We want it to
   // be in a consistent state: either fully working or not loaded
@@ -839,7 +841,7 @@ void ExtensionService::RenderProcessHostDestroyed(
   // An extension process was terminated, this might have resulted in an
   // app or extension becoming idle.
   if (std::optional<std::string> extension_id =
-          process_map->GetExtensionIdForProcess(host->GetDeprecatedID())) {
+          process_map->GetExtensionIdForProcess(host->GetID())) {
     // The extension running in this process might also be referencing a shared
     // module which is waiting for idle to update. Check all imports of this
     // extension too.
@@ -867,14 +869,22 @@ void ExtensionService::RenderProcessHostDestroyed(
       }
     }
   }
-  process_map->Remove(host->GetDeprecatedID());
+  process_map->Remove(host->GetID());
 }
 
 void ExtensionService::OnBlocklistUpdated() {
+  ExtensionIdSet ids;
+  for (const auto& extension : registry_->GenerateInstalledExtensionsSet()) {
+    // Component extensions (built-in kComponent and allowlisted Web Store
+    // kExternalComponent) are not expected to be blocklisted. Skipping them
+    // avoids a Safe Browsing database lookup when no others are installed.
+    if (!Manifest::IsComponentLocation(extension->location())) {
+      ids.insert(extension->id());
+    }
+  }
   blocklist_->GetBlocklistedIDs(
-      registry_->GenerateInstalledExtensionsSet().GetIDs(),
-      base::BindOnce(&ExtensionService::ManageBlocklist,
-                     AsExtensionServiceWeakPtr()));
+      ids, base::BindOnce(&ExtensionService::ManageBlocklist,
+                          AsExtensionServiceWeakPtr()));
 }
 
 void ExtensionService::OnCWSInfoChanged() {
@@ -900,7 +910,7 @@ void ExtensionService::OnProfileMarkedForPermanentDeletion(Profile* profile) {
 
 void ExtensionService::ManageBlocklist(
     const Blocklist::BlocklistStateMap& state_map) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M161);
 
   safe_browsing_verdict_handler_.ManageBlocklist(state_map);
   error_controller_->ShowErrorIfNeeded();
@@ -931,10 +941,6 @@ void ExtensionService::UnloadAllExtensionsInternal() {
 }
 
 void ExtensionService::OnInstalledExtensionsLoaded() {
-  if (updater_ && updater_->enabled()) {
-    updater_->Start();
-  }
-
   // Enable any Shared Modules that incorrectly got disabled previously.
   // This is temporary code to fix incorrect behavior from previous versions of
   // Chrome and can be removed after several releases (perhaps M60).
@@ -954,7 +960,8 @@ void ExtensionService::OnInstalledExtensionsLoaded() {
 
   blocklist_->IsDatabaseReady(base::BindOnce(
       [](base::WeakPtr<ExtensionService> service, bool is_ready) {
-        DCHECK(BrowserThread::CurrentlyOn(BrowserThread::UI));
+        CHECK(BrowserThread::CurrentlyOn(BrowserThread::UI),
+              base::NotFatalUntil::M161);
         if (!service || !is_ready) {
           // Either the service was torn down or the database isn't
           // ready yet (and is effectively empty). Either way, no need
@@ -964,6 +971,10 @@ void ExtensionService::OnInstalledExtensionsLoaded() {
         service->OnBlocklistUpdated();
       },
       AsExtensionServiceWeakPtr()));
+
+#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
+  PolicyDseNtpOverrideMetricsReporter::ReportMetrics(profile_);
+#endif
 }
 
 void ExtensionService::OnDeveloperModePrefChanged() {

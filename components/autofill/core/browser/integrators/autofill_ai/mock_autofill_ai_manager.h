@@ -8,6 +8,7 @@
 #include "components/autofill/core/browser/form_structure.h"
 #include "components/autofill/core/browser/integrators/autofill_ai/autofill_ai_manager.h"
 #include "components/autofill/core/browser/suggestions/suggestion.h"
+#include "components/autofill/core/browser/ui/autofill_suggestion_delegate.h"
 #include "components/autofill/core/common/form_data.h"
 #include "components/autofill/core/common/form_field_data.h"
 #include "components/autofill/core/common/unique_ids.h"
@@ -18,28 +19,26 @@ namespace autofill {
 
 class MockAutofillAiManager : public AutofillAiManager {
  public:
-  MockAutofillAiManager(autofill::AutofillClient* client,
+  MockAutofillAiManager(AutofillClient* client,
                         strike_database::StrikeDatabaseBase* strike_database);
   ~MockAutofillAiManager() override;
 
-  MOCK_METHOD(std::vector<autofill::Suggestion>,
+  MOCK_METHOD(std::vector<Suggestion>,
               GetSuggestions,
-              (const autofill::FormStructure&, const autofill::FormFieldData&),
+              (const FormStructure&, const FormFieldData&),
               (override));
   MOCK_METHOD(bool,
               OnFormSubmitted,
               (const FormStructure&, ukm::SourceId),
               (override));
-  MOCK_METHOD(bool,
-              ShouldDisplayIph,
-              (const autofill::FormStructure&, autofill::FieldGlobalId),
-              (const override));
   MOCK_METHOD(void,
-              OnSuggestionsShown,
+              OnAutofillAiSuggestionsShown,
               (const FormStructure&,
                const AutofillField&,
                base::span<const Suggestion> shown_suggestions,
-               ukm::SourceId),
+               const AutofillSuggestionDelegate::SuggestionUiMetadata&,
+               ukm::SourceId,
+               UpdateSuggestionsCallback),
               (override));
   MOCK_METHOD(void, OnFormSeen, (const FormStructure&), (override));
   MOCK_METHOD(void,
@@ -47,7 +46,7 @@ class MockAutofillAiManager : public AutofillAiManager {
               (const EntityInstance&,
                const FormStructure&,
                const AutofillField&,
-               base::span<const autofill::AutofillField* const>,
+               base::span<const AutofillField* const>,
                ukm::SourceId),
               (override));
   MOCK_METHOD(void,

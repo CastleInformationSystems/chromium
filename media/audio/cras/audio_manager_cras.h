@@ -32,8 +32,8 @@ class MEDIA_EXPORT AudioManagerCras : public AudioManagerCrasBase {
   // AudioManager implementation.
   bool HasAudioOutputDevices() override;
   bool HasAudioInputDevices() override;
-  void GetAudioInputDeviceNames(AudioDeviceNames* device_names) override;
-  void GetAudioOutputDeviceNames(AudioDeviceNames* device_names) override;
+  bool GetAudioInputDeviceNames(AudioDeviceNames* device_names) override;
+  bool GetAudioOutputDeviceNames(AudioDeviceNames* device_names) override;
   AudioParameters GetInputStreamParameters(
       const std::string& device_id) override;
   std::string GetDefaultInputDeviceID() override;
@@ -62,12 +62,6 @@ class MEDIA_EXPORT AudioManagerCras : public AudioManagerCrasBase {
  private:
   uint64_t GetPrimaryActiveInputNode();
   uint64_t GetPrimaryActiveOutputNode();
-  void GetPrimaryActiveInputNodeOnMainThread(uint64_t* active_input_node_id,
-                                             base::WaitableEvent* event);
-  void GetPrimaryActiveOutputNodeOnMainThread(uint64_t* active_output_node_id,
-                                              base::WaitableEvent* event);
-  void GetDefaultOutputBufferSizeOnMainThread(int32_t* buffer_size,
-                                              base::WaitableEvent* event);
 
   // Task runner of browser main thread. CrasAudioHandler should be only
   // accessed on this thread.

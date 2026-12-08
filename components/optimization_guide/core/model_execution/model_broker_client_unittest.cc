@@ -5,17 +5,11 @@
 #include "components/optimization_guide/core/model_execution/model_broker_client.h"
 
 #include "base/task/current_thread.h"
+#include "base/test/bind.h"
 #include "base/test/task_environment.h"
 #include "base/test/test_future.h"
-#include "components/optimization_guide/core/delivery/model_provider_registry.h"
-#include "components/optimization_guide/core/model_execution/model_execution_prefs.h"
-#include "components/optimization_guide/core/model_execution/on_device_features.h"
-#include "components/optimization_guide/core/model_execution/test/fake_model_assets.h"
-#include "components/optimization_guide/core/model_execution/test/fake_model_broker.h"
-#include "components/optimization_guide/core/model_execution/test/feature_config_builder.h"
-#include "components/optimization_guide/core/model_execution/test/request_builder.h"
-#include "components/optimization_guide/core/model_execution/test/response_holder.h"
-#include "components/optimization_guide/proto/model_execution.pb.h"
+#include "components/optimization_guide/core/model_execution/manifest_broker/test/fake_manifest_broker.h"
+#include "components/optimization_guide/core/model_execution/manifest_broker/test/scenario_builder.h"
 #include "components/optimization_guide/public/mojom/model_broker.mojom-shared.h"
 #include "testing/gtest/include/gtest/gtest.h"
 
@@ -40,51 +34,133 @@ TEST(ModelBrokerClientTest, DisconnectedClient) {
   ASSERT_FALSE(future.Get());
 }
 
+TEST(ModelBrokerClientTest, DisconnectedClientCanCreateSession) {
+  base::test::TaskEnvironment task_environment_;
+  OptimizationGuideLogger logger;
+
+  mojo::PendingReceiver<mojom::ModelBroker> receiver;
+  ModelBrokerClient client(receiver.InitWithNewPipeAndPassRemote(),
+                           logger.GetWeakPtr());
+
+  base::test::TestFuture<std::optional<mojom::ModelUnavailableReason>,
+                         std::optional<mojom::ModelNotSupportedDetailedReason>>
+      future;
+  client.GetSubscriber(mojom::OnDeviceFeature::kTest)
+      .CanCreateSession({}, future.GetCallback());
+  receiver.reset();
+
+  EXPECT_EQ(future.Get<0>(), mojom::ModelUnavailableReason::kNotSupported);
+}
+
+TEST(ModelBrokerClientTest, ReentrantDestructionInCanCreateSessionCallback) {
+  base::test::TaskEnvironment task_environment_;
+  mojo::Remote<mojom::ModelSubscriber> remote;
+  auto subscriber =
+      std::make_unique<ModelSubscriber>(remote.BindNewPipeAndPassReceiver());
+
+  bool first_called = false;
+  bool second_called = false;
+  subscriber->CanCreateSession(
+      {}, base::BindLambdaForTesting(
+              [&](std::optional<mojom::ModelUnavailableReason> reason,
+                  std::optional<mojom::ModelNotSupportedDetailedReason>) {
+                first_called = true;
+                EXPECT_EQ(reason,
+                          mojom::ModelUnavailableReason::kPendingAssets);
+                subscriber.reset();
+              }));
+  subscriber->CanCreateSession(
+      {}, base::BindLambdaForTesting(
+              [&](std::optional<mojom::ModelUnavailableReason> reason,
+                  std::optional<mojom::ModelNotSupportedDetailedReason>) {
+                second_called = true;
+                EXPECT_EQ(reason,
+                          mojom::ModelUnavailableReason::kPendingAssets);
+              }));
+
+  remote->CapabilitiesUpdated(on_device_model::Capabilities());
+  remote->Unavailable(mojom::ModelUnavailableReason::kPendingAssets,
+                      std::nullopt);
+  remote.FlushForTesting();
+  EXPECT_TRUE(first_called);
+  EXPECT_TRUE(second_called);
+}
+
+TEST(ModelBrokerClientTest,
+     ReentrantDestructionAcrossWaitForClientAndCanCreateSession) {
+  base::test::TaskEnvironment task_environment_;
+  mojo::Remote<mojom::ModelSubscriber> remote;
+  auto subscriber =
+      std::make_unique<ModelSubscriber>(remote.BindNewPipeAndPassReceiver());
+
+  bool wait_called = false;
+  bool can_create_called = false;
+  subscriber->WaitForClient(
+      base::BindLambdaForTesting([&](base::WeakPtr<ModelClient> client) {
+        wait_called = true;
+        EXPECT_FALSE(client);
+        subscriber.reset();
+      }));
+  subscriber->CanCreateSession(
+      {}, base::BindLambdaForTesting(
+              [&](std::optional<mojom::ModelUnavailableReason> reason,
+                  std::optional<mojom::ModelNotSupportedDetailedReason>) {
+                can_create_called = true;
+                EXPECT_EQ(reason, mojom::ModelUnavailableReason::kNotSupported);
+              }));
+
+  remote->CapabilitiesUpdated(on_device_model::Capabilities());
+  remote->Unavailable(mojom::ModelUnavailableReason::kNotSupported,
+                      std::nullopt);
+  remote.FlushForTesting();
+  EXPECT_TRUE(wait_called);
+  EXPECT_TRUE(can_create_called);
+}
+
 // Verify that when requesting a session while assets are still pending, the
 // client will wait for the assets before resolving the callback.
 TEST(ModelBrokerClientTest, PendingClient) {
+  ScopedModelBrokerFeatureList scoped_feature_list;
   base::test::TaskEnvironment task_environment_;
   OptimizationGuideLogger logger;
-  FakeAdaptationAsset fake_asset({.config = SimpleComposeConfig()});
-  FakeModelBroker fake_broker({});
-  fake_broker.UpdateModelAdaptation(fake_asset);
+  FakeManifestBroker broker;
+  ScenarioBuilder::MinimalTestScenario(broker.component_state());
+  broker.component_state().SetDownloadScenario(
+      TestManifestAssetManagerComponentState::DownloadScenario::kOffline);
+  broker.Startup();
 
-  ModelBrokerClient client(fake_broker.BindAndPassRemote(),
-                           logger.GetWeakPtr());
+  auto& client = broker.client();
   EXPECT_FALSE(client.HasSubscriber(mojom::OnDeviceFeature::kTest));
 
   base::test::TestFuture<ModelBrokerClient::CreateSessionResult> future;
-  // Requesting test feature, but only compose has assets.
   client.CreateSession(mojom::OnDeviceFeature::kTest, SessionConfigParams{},
                        future.GetCallback());
 
-  base::test::RunUntil([&]() {
+  EXPECT_TRUE(base::test::RunUntil([&]() {
     return client.GetSubscriber(mojom::OnDeviceFeature::kTest)
                .unavailable_reason() ==
            mojom::ModelUnavailableReason::kPendingAssets;
-  });
+  }));
   EXPECT_FALSE(future.IsReady());
   EXPECT_TRUE(client.HasSubscriber(mojom::OnDeviceFeature::kTest));
+
+  broker.component_state().SetDownloadScenario(
+      TestManifestAssetManagerComponentState::DownloadScenario::kHealthy);
+  ASSERT_TRUE(future.Take());
 }
 
 // Verify that CreateSession works when all the assets are provided.
 TEST(ModelBrokerClientTest, ReadyWithSetupClient) {
+  ScopedModelBrokerFeatureList scoped_feature_list;
   base::test::TaskEnvironment task_environment_;
   OptimizationGuideLogger logger;
-  FakeAdaptationAsset fake_asset({
-      .config =
-          []() {
-            auto config = SimpleComposeConfig();
-            config.set_feature(proto::MODEL_EXECUTION_FEATURE_TEST);
-            config.set_can_skip_text_safety(true);
-            return config;
-          }(),
-  });
-  FakeModelBroker fake_broker({});
-  fake_broker.UpdateModelAdaptation(fake_asset);
+  FakeManifestBroker broker;
+  ScenarioBuilder::MinimalTestScenario(broker.component_state());
+  broker.Startup();
+  broker.client().RequestAssetsFor("test");
+  task_environment_.RunUntilIdle();
 
-  ModelBrokerClient client(fake_broker.BindAndPassRemote(),
-                           logger.GetWeakPtr());
+  auto& client = broker.client();
   base::test::TestFuture<ModelBrokerClient::CreateSessionResult> future;
 
   // Requesting the feature we've provided assets for should succeed.
@@ -93,41 +169,60 @@ TEST(ModelBrokerClientTest, ReadyWithSetupClient) {
   ASSERT_TRUE(future.Take());
 }
 
+// Verify that CreateSession works when all the assets are provided using a
+// custom use case string.
+TEST(ModelBrokerClientTest, ReadyWithUseCaseClient) {
+  ScopedModelBrokerFeatureList scoped_feature_list;
+  base::test::TaskEnvironment task_environment_;
+  OptimizationGuideLogger logger;
+  FakeManifestBroker broker;
+  ScenarioBuilder::MinimalTestScenario(broker.component_state());
+  broker.Startup();
+  broker.client().RequestAssetsFor("test");
+  task_environment_.RunUntilIdle();
+
+  auto& client = broker.client();
+  base::test::TestFuture<ModelBrokerClient::CreateSessionResult> future;
+
+  // Requesting the feature via its use case name "test" should succeed.
+  client.CreateSession("test", SessionConfigParams{}, future.GetCallback());
+  ASSERT_TRUE(future.Take());
+}
+
+TEST(ModelBrokerClientTest, GetConfigNulloptWhenNotSet) {
+  ScopedModelBrokerFeatureList scoped_feature_list;
+  base::test::TaskEnvironment task_environment_{
+      base::test::TaskEnvironment::TimeSource::MOCK_TIME};
+  FakeManifestBroker broker;
+  ScenarioBuilder(broker.component_state()).Finish();
+  broker.Startup();
+
+  auto& client = broker.client();
+  base::test::TestFuture<std::optional<mojo_base::ProtoWrapper>> future;
+  client.GetConfig(mojom::OnDeviceFeature::kTest, future.GetCallback());
+
+  auto result = future.Take();
+  EXPECT_FALSE(result.has_value());
+}
+
 // Sometimes a feature is not supported for certain base models (e.g. EE model).
 // Attempts to create a Session for such features should fully resolve as
 // unavailable.
 TEST(ModelBrokerClientTest, UnavailableAdaptationRejectsSession) {
+  ScopedModelBrokerFeatureList scoped_feature_list;
   base::test::TaskEnvironment task_environment{
       base::test::TaskEnvironment::TimeSource::MOCK_TIME};
-  OptimizationGuideLogger logger;
-  // Note: We pass a compose asset here, so the kTest feature will still be in
-  // kPendingAsset status.
-  FakeAdaptationAsset fake_asset{{
-      .config = SimpleComposeConfig(),
-  }};
-  FakeModelBroker broker({});
-  broker.UpdateModelAdaptation(fake_asset);
+  FakeManifestBroker broker;
+  // Start up with no test solution in manifest.
+  ScenarioBuilder(broker.component_state()).Finish();
+  broker.Startup();
 
-  mojo::PendingReceiver<mojom::ModelBroker> pending_broker;
-  ModelBrokerClient broker_client(broker.BindAndPassRemote(),
-                                  logger.GetWeakPtr());
-
+  auto& client = broker.client();
   base::test::TestFuture<std::unique_ptr<OnDeviceSession>> session_future;
-  broker_client.CreateSession(mojom::OnDeviceFeature::kTest,
-                              SessionConfigParams{},
-                              session_future.GetCallback());
+  client.CreateSession(mojom::OnDeviceFeature::kTest, SessionConfigParams{},
+                       session_future.GetCallback());
 
-  // Session should not resolve yet, because test adaptation asset has a
-  // kUpdatePending status.
-  task_environment.FastForwardBy(base::Hours(1));
-  ASSERT_FALSE(session_future.IsReady());
-
-  // Emulate receiving info that a adaptation is not available from server.
-  // Provider removes the target when the server says no matching model is
-  // available.
-  broker.model_provider().RemoveModel(
-      GetOptimizationTargetForFeature(mojom::OnDeviceFeature::kTest));
-
+  task_environment.RunUntilIdle();
   // Session should resolve to unavailable.
   auto session = session_future.Take();
   ASSERT_FALSE(session);

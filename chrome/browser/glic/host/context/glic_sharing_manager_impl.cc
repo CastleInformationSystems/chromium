@@ -4,6 +4,14 @@
 
 #include "chrome/browser/glic/host/context/glic_sharing_manager_impl.h"
 
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <utility>
+
+#include "base/check.h"
+#include "base/functional/bind.h"
+#include "base/types/expected.h"
 #include "chrome/browser/glic/common/future_browser_features.h"
 #include "chrome/browser/glic/glic_metrics.h"
 #include "chrome/browser/glic/glic_pref_names.h"
@@ -18,10 +26,12 @@
 #include "chrome/browser/page_content_annotations/multi_source_page_context_fetcher.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/common/webui_url_constants.h"
+#include "components/optimization_guide/content/browser/page_content_image_extractor.h"
 #include "components/prefs/pref_service.h"
 #include "content/public/common/url_constants.h"
 #include "glic_pinned_tab_manager.h"
 #include "third_party/abseil-cpp/absl/functional/overload.h"
+#include "third_party/blink/public/mojom/content_extraction/ai_page_content.mojom.h"
 
 #if !BUILDFLAG(IS_ANDROID)
 #include "chrome/browser/glic/host/context/glic_focused_browser_manager.h"
@@ -68,25 +78,16 @@ GlicGetContextResult TransformFetcherResult(
   return base::unexpected(
       GlicGetContextError{glic_error_code, result.error().message});
 }
-}  // namespace
 
-#if !BUILDFLAG(IS_ANDROID)
-GlicSharingManagerImpl::GlicSharingManagerImpl(
-    Profile* profile,
-    GlicWindowControllerInterface* window_controller,
-    GlicMetrics* metrics)
-    : focused_browser_manager_(
-          std::make_unique<GlicFocusedBrowserManagerImpl>(window_controller,
-                                                          profile)),
-      focused_tab_manager_(std::make_unique<GlicFocusedTabManager>(
-          focused_browser_manager_.get())),
-      pinned_tab_manager_(
-          std::make_unique<GlicPinnedTabManagerImpl>(profile,
-                                                     window_controller,
-                                                     metrics)),
-      profile_(profile),
-      metrics_(metrics) {}
-#endif
+GlicGetImageBytesResult TransformImageBytesResult(
+    blink::mojom::AIPageContentImageBytesResultPtr result) {
+  if (!result) {
+    return base::unexpected(GlicGetContextError{
+        GlicGetContextFromTabError::kUnknown, "failed to get image bytes"});
+  }
+  return result;
+}
+}  // namespace
 
 GlicSharingManagerImpl::GlicSharingManagerImpl(
     std::unique_ptr<GlicFocusedTabManagerInterface> focused_tab_manager,
@@ -142,14 +143,17 @@ GlicSharingManagerImpl::AddTabPinningStatusEventCallback(
 bool GlicSharingManagerImpl::PinTabs(
     base::span<const tabs::TabHandle> tab_handles,
     GlicPinTrigger trigger) {
-  CHECK(base::FeatureList::IsEnabled(mojom::features::kGlicMultiTab));
   return pinned_tab_manager()->PinTabs(tab_handles, trigger);
+}
+
+void GlicSharingManagerImpl::SetPinTrigger(tabs::TabHandle tab_handle,
+                                           GlicPinTrigger trigger) {
+  pinned_tab_manager()->SetPinTrigger(tab_handle, trigger);
 }
 
 bool GlicSharingManagerImpl::UnpinTabs(
     base::span<const tabs::TabHandle> tab_handles,
     GlicUnpinTrigger trigger) {
-  CHECK(base::FeatureList::IsEnabled(mojom::features::kGlicMultiTab));
   return pinned_tab_manager()->UnpinTabs(tab_handles, trigger);
 }
 
@@ -172,6 +176,20 @@ int32_t GlicSharingManagerImpl::GetNumPinnedTabs() const {
 
 bool GlicSharingManagerImpl::IsTabPinned(tabs::TabHandle tab_handle) const {
   return pinned_tab_manager()->IsTabPinned(tab_handle);
+}
+
+bool GlicSharingManagerImpl::IsTabShared(tabs::TabInterface* tab) const {
+  if (!tab) {
+    return false;
+  }
+  if (IsTabPinned(tab->GetHandle())) {
+    return true;
+  }
+  return IsTabFocused(tab->GetHandle()) && IsTabValidForSharing(tab);
+}
+
+bool GlicSharingManagerImpl::IsTabFocused(tabs::TabHandle tab_handle) const {
+  return focused_tab_manager_->IsTabFocused(tab_handle);
 }
 
 namespace {
@@ -223,10 +241,6 @@ BrowserWindowInterface* GlicSharingManagerImpl::GetFocusedBrowser() const {
   return focused_browser_manager_->GetFocusedBrowser();
 }
 
-GlicFocusedBrowserManager& GlicSharingManagerImpl::focused_browser_manager() {
-  return *focused_browser_manager_;
-}
-
 base::CallbackListSubscription
 GlicSharingManagerImpl::AddFocusedTabDataChangedCallback(
     FocusedTabDataChangedCallback callback) {
@@ -252,48 +266,50 @@ int32_t GlicSharingManagerImpl::SetMaxPinnedTabs(uint32_t max_pinned_tabs) {
   return pinned_tab_manager()->SetMaxPinnedTabs(max_pinned_tabs);
 }
 
-void GlicSharingManagerImpl::GetContextFromTab(
-    tabs::TabHandle tab_handle,
-    const mojom::GetTabContextOptions& options,
-    base::OnceCallback<void(GlicGetContextResult)> callback) {
+std::optional<GlicGetContextError>
+GlicSharingManagerImpl::CheckPreliminaryContextSharingEligibility(
+    tabs::TabHandle tab_handle) const {
   tabs::TabInterface* tab = tab_handle.Get();
   if (!tab) {
-    std::move(callback).Run(base::unexpected(GlicGetContextError{
-        GlicGetContextFromTabError::kTabNotFound, "tab not found"}));
-    return;
+    return GlicGetContextError{GlicGetContextFromTabError::kTabNotFound,
+                               "tab not found"};
   }
 
-  const bool is_pinned = pinned_tab_manager()->IsTabPinned(tab_handle);
+  const bool is_pinned = IsTabPinned(tab_handle);
   if (!is_pinned && !IsGlicTabContextEnabled(profile_->GetPrefs())) {
-    std::move(callback).Run(base::unexpected(GlicGetContextError{
+    return GlicGetContextError{
         GlicGetContextFromTabError::
             kPermissionDeniedContextPermissionNotEnabled,
-        "permission denied: context permission not enabled"}));
-    return;
+        "permission denied: context permission not enabled"};
   }
 
   const bool is_focused = focused_tab_manager_->IsTabFocused(tab_handle);
   const bool is_shared = is_focused || is_pinned;
   if (!is_shared || !IsTabValidForSharing(tab->GetContents())) {
-    std::move(callback).Run(base::unexpected(GlicGetContextError{
-        GlicGetContextFromTabError::kPermissionDenied, "permission denied"}));
+    return GlicGetContextError{GlicGetContextFromTabError::kPermissionDenied,
+                               "permission denied"};
+  }
+
+  return std::nullopt;
+}
+
+void GlicSharingManagerImpl::GetContextFromTab(
+    tabs::TabHandle tab_handle,
+    const mojom::TabContextOptions& options,
+    base::OnceCallback<void(GlicGetContextResult)> callback) {
+  if (auto error = CheckPreliminaryContextSharingEligibility(tab_handle)) {
+    std::move(callback).Run(base::unexpected(*error));
     return;
   }
 
-  // If tab context was allowed to be extracted, report to metrics.
-  // Instance-level metrics for context requests are recorded by the caller
-  // (e.g., GlicPageHandler) to ensure correct attribution in multi-instance
-  // mode.
-  if (!GlicEnabling::IsMultiInstanceEnabled()) {
-    metrics_->DidRequestContextFromTab(*tab);
-  }
-
+  tabs::TabInterface* tab = tab_handle.Get();
+  CHECK(tab);
   GetContextFromTabImpl(tab, options, std::move(callback));
 }
 
 void GlicSharingManagerImpl::GetContextForActorFromTab(
     tabs::TabHandle tab_handle,
-    const mojom::GetTabContextOptions& options,
+    const mojom::TabContextOptions& options,
     base::OnceCallback<void(GlicGetContextResult)> callback) {
   auto* tab = tab_handle.Get();
   if (!tab) {
@@ -301,11 +317,48 @@ void GlicSharingManagerImpl::GetContextForActorFromTab(
         GlicGetContextFromTabError::kTabNotFound, "tab not found"}));
     return;
   }
-
+  if (tab->GetProfile() != profile_) {
+    std::move(callback).Run(base::unexpected(GlicGetContextError{
+        GlicGetContextFromTabError::kPermissionDenied, "profile mismatch"}));
+    return;
+  }
+  if (!IsTabValidForSharing(tab)) {
+    std::move(callback).Run(base::unexpected(GlicGetContextError{
+        GlicGetContextFromTabError::kPermissionDenied, "permission denied"}));
+    return;
+  }
   GetContextFromTabImpl(tab, options, std::move(callback));
 }
 
-std::vector<content::WebContents*> GlicSharingManagerImpl::GetPinnedTabs()
+void GlicSharingManagerImpl::GetImageBytes(
+    tabs::TabHandle tab_handle,
+    const std::string& document_id,
+    int32_t dom_node_id,
+    base::OnceCallback<void(GlicGetImageBytesResult)> callback) {
+  if (std::optional<GlicGetContextError> error =
+          CheckPreliminaryContextSharingEligibility(tab_handle)) {
+    std::move(callback).Run(base::unexpected(std::move(*error)));
+    return;
+  }
+
+  // CheckPreliminaryContextSharingEligibility ensures that the tab exists.
+  tabs::TabInterface* tab = tab_handle.Get();
+  CHECK(tab);
+
+  content::WebContents* web_contents = tab->GetContents();
+  if (!web_contents) {
+    std::move(callback).Run(base::unexpected(
+        GlicGetContextError{GlicGetContextFromTabError::kTabNotFound,
+                            "tab web contents not found"}));
+    return;
+  }
+
+  optimization_guide::GetImageBytes(
+      web_contents, document_id, dom_node_id,
+      base::BindOnce(&TransformImageBytesResult).Then(std::move(callback)));
+}
+
+std::vector<raw_ptr<tabs::TabInterface>> GlicSharingManagerImpl::GetPinnedTabs()
     const {
   return pinned_tab_manager()->GetPinnedTabs();
 }
@@ -322,13 +375,13 @@ void GlicSharingManagerImpl::OnConversationTurnSubmitted() {
       GlicPinnedTabContextEventType::kConversationTurnSubmitted));
 }
 
-base::WeakPtr<GlicSharingManager> GlicSharingManagerImpl::GetWeakPtr() {
+base::WeakPtr<GlicSharingManagerInternal> GlicSharingManagerImpl::GetWeakPtr() {
   return weak_ptr_factory_.GetWeakPtr();
 }
 
 void GlicSharingManagerImpl::GetContextFromTabImpl(
     tabs::TabInterface* tab,
-    const mojom::GetTabContextOptions& options,
+    const mojom::TabContextOptions& options,
     base::OnceCallback<void(GlicGetContextResult)> callback) {
   FetchPageContext(
       tab, options,

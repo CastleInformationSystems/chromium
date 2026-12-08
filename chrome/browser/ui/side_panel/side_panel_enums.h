@@ -5,10 +5,14 @@
 #ifndef CHROME_BROWSER_UI_SIDE_PANEL_SIDE_PANEL_ENUMS_H_
 #define CHROME_BROWSER_UI_SIDE_PANEL_SIDE_PANEL_ENUMS_H_
 
+#include "base/containers/enum_set.h"
+#include "build/build_config.h"
+
 // These values are persisted to logs. Entries should not be renumbered and
 // numeric values should never be reused. SidePanelOpenTrigger in
 // tools/metrics/histograms/enums.xml should also be updated when changed
 // here.
+// LINT.IfChange(SidePanelOpenTrigger)
 enum class SidePanelOpenTrigger {
   kToolbarButton = 0,
   kMinValue = kToolbarButton,
@@ -36,8 +40,19 @@ enum class SidePanelOpenTrigger {
   kNewTabPageAutomaticCustomizeChrome = 23,
   kReadAnythingOmniboxChip = 24,
   kReadAnythingTogglePresentationButton = 25,
-  kMaxValue = kReadAnythingTogglePresentationButton,
+  kReadAnythingKeyboardShortcut = 26,
+#if BUILDFLAG(IS_ANDROID)
+  kWindowResized = 27,
+#endif
+  kGlicOpened = 28,
+  kContextualTasks = 29,
+  kReadAnythingListenToThisPageContextMenu = 30,
+  kReadAnythingUnknown = 31,
+  kUnknown = 32,
+  kPdfTranslation = 33,
+  kMaxValue = kPdfTranslation,
 };
+// LINT.ThenChange(//tools/metrics/histograms/enums.xml:SidePanelOpenTrigger)
 
 enum class SidePanelContentState {
   // Content is ready to show and will influence side panel visibility.
@@ -62,14 +77,35 @@ enum class SidePanelEntryHideReason {
   // Side panel entry was hidden because it is tab-scoped and the user switched
   // tabs.
   kBackgrounded = 2,
+#if BUILDFLAG(IS_ANDROID)
+  // SidePanel entry was hidden because the window resize resulted in too small
+  // of a range to have it visible.
+  kWindowResized = 3,
+#endif
 };
 
-// LINT.IfChange(SidePanelAnimationType)
-enum class SidePanelAnimationType {
-  kOpen = 0,
-  kOpenWithContentTransition = 1,
-  kClose = 2,
+// Specifies which UI component the panel height is aligned with (e.g. primary
+// web contents or toolbar).
+//
+// As of Sep 1, 2026, Android has its own UX rules and doesn't respect this enum
+// (see https://crbug.com/515153523#comment2).
+enum class SidePanelType {
+  kMinValue,
+  // Panel aligned with the primary web contents.
+  kContent = kMinValue,
+  // Panel aligned with the toolbar.
+  kToolbar,
+  kMaxValue = kToolbar,
 };
-// LINT.ThenChange(//tools/metrics/histograms/metadata/browser/enums.xml:SidePanelAnimationType)
+
+using SidePanelTypes = base::
+    EnumSet<SidePanelType, SidePanelType::kMinValue, SidePanelType::kMaxValue>;
+
+enum class SidePanelState {
+  kClosed = 0,
+  kOpening = 1,
+  kShown = 2,
+  kClosing = 3,
+};
 
 #endif  // CHROME_BROWSER_UI_SIDE_PANEL_SIDE_PANEL_ENUMS_H_

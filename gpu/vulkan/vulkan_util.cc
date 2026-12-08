@@ -5,14 +5,11 @@
 #include "gpu/vulkan/vulkan_util.h"
 
 #include <algorithm>
-#include <string_view>
 
 #include "base/compiler_specific.h"
 #include "base/logging.h"
 #include "base/metrics/histogram_macros.h"
-#include "base/strings/pattern.h"
-#include "base/strings/string_split.h"
-#include "base/strings/string_util.h"
+#include "base/rand_util.h"
 #include "base/strings/stringprintf.h"
 #include "base/trace_event/trace_event.h"
 #include "build/build_config.h"
@@ -20,13 +17,7 @@
 #include "gpu/vulkan/vulkan_function_pointers.h"
 #include "gpu/vulkan/vulkan_info.h"
 #include "third_party/abseil-cpp/absl/cleanup/cleanup.h"
-#include "third_party/re2/src/re2/re2.h"
 #include "ui/gl/gl_switches.h"
-
-#if BUILDFLAG(IS_ANDROID)
-#include "base/android/android_info.h"
-#include "base/android/device_info.h"
-#endif
 
 #if BUILDFLAG(IS_CHROMEOS)
 #include "ui/gfx/linux/drm_util_linux.h"  //nogncheck
@@ -45,285 +36,15 @@
 
 namespace gpu {
 
-namespace {
-
-#if BUILDFLAG(IS_ANDROID)
-
-bool IsDeviceBlocked(std::string_view field, std::string_view block_list) {
-  auto disable_patterns = base::SplitString(
-      block_list, "|", base::TRIM_WHITESPACE, base::SPLIT_WANT_ALL);
-  for (const auto& disable_pattern : disable_patterns) {
-    if (base::MatchPattern(field, disable_pattern)) {
-      return true;
-    }
-  }
-  return false;
+VulkanPhysicalDeviceProperties MakeVulkanPhysicalDeviceProperties(
+    const VkPhysicalDeviceProperties& properties) {
+  VulkanPhysicalDeviceProperties result;
+  result.driver_version = properties.driverVersion;
+  result.vendor_id = properties.vendorID;
+  result.device_id = properties.deviceID;
+  result.device_name = properties.deviceName;
+  return result;
 }
-
-int GetEMUIVersion() {
-  // TODO(crbug.com/40136096): check Honor devices as well.
-  if (base::android::android_info::manufacturer() != "HUAWEI") {
-    return -1;
-  }
-
-  // Huawei puts EMUI version in the build version incremental.
-  // Example: 11.0.0.130C00
-  int version = 0;
-  if (UNSAFE_TODO(
-          sscanf(base::android::android_info::version_incremental().c_str(),
-                 "%d.", &version)) != 1) {
-    return -1;
-  }
-
-  return version;
-}
-
-bool IsBlockedByBuildInfo() {
-  const char* kBlockListByHardware = "mt*";
-  const char* kBlockListByBrand = "HONOR";
-  const char* kBlockListByDevice = "OP4863|OP4883";
-  const char* kBlockListByBoard =
-      "RM67*|RM68*|k68*|mt6*|oppo67*|oppo68*|QM215|rk30sdk";
-
-  if (IsDeviceBlocked(base::android::android_info::hardware(),
-                      kBlockListByHardware)) {
-    return true;
-  }
-  if (IsDeviceBlocked(base::android::android_info::brand(),
-                      kBlockListByBrand)) {
-    return true;
-  }
-  if (IsDeviceBlocked(base::android::android_info::device(),
-                      kBlockListByDevice)) {
-    return true;
-  }
-  if (IsDeviceBlocked(base::android::android_info::board(),
-                      kBlockListByBoard)) {
-    return true;
-  }
-
-  return false;
-}
-
-BASE_FEATURE(kVulkanV2, base::FEATURE_ENABLED_BY_DEFAULT);
-BASE_FEATURE(kVulkanV3, base::FEATURE_DISABLED_BY_DEFAULT);
-
-bool IsDeviceBlockedByFeatureParams(const GPUInfo& gpu_info,
-                                    const base::Feature* feature) {
-  const base::FeatureParam<std::string> kBlockListByHardware{
-      feature, "BlockListByHardware", ""};
-
-  const base::FeatureParam<std::string> kBlockListByBrand{
-      feature, "BlockListByBrand", ""};
-
-  const base::FeatureParam<std::string> kBlockListByDevice{
-      feature, "BlockListByDevice", ""};
-
-  const base::FeatureParam<std::string> kBlockListByAndroidBuildId{
-      feature, "BlockListByAndroidBuildId", ""};
-
-  const base::FeatureParam<std::string> kBlockListByManufacturer{
-      feature, "BlockListByManufacturer", ""};
-
-  const base::FeatureParam<std::string> kBlockListByModel{
-      feature, "BlockListByModel", ""};
-
-  const base::FeatureParam<std::string> kBlockListByBoard{
-      feature, "BlockListByBoard", ""};
-
-  const base::FeatureParam<std::string> kBlockListByAndroidBuildFP{
-      feature, "BlockListByAndroidBuildFP", ""};
-
-  const base::FeatureParam<std::string> kBlockListByGLDriver{
-      feature, "BlockListByGLDriver", ""};
-
-  const base::FeatureParam<std::string> kBlockListByGLRenderer{
-      feature, "BlockListByGLRenderer", ""};
-
-  // Check block list against build info.
-  if (IsDeviceBlocked(base::android::android_info::hardware(),
-                      kBlockListByHardware.Get())) {
-    return true;
-  }
-  if (IsDeviceBlocked(base::android::android_info::brand(),
-                      kBlockListByBrand.Get())) {
-    return true;
-  }
-  if (IsDeviceBlocked(base::android::android_info::device(),
-                      kBlockListByDevice.Get())) {
-    return true;
-  }
-  if (IsDeviceBlocked(base::android::android_info::android_build_id(),
-                      kBlockListByAndroidBuildId.Get())) {
-    return true;
-  }
-  if (IsDeviceBlocked(base::android::android_info::manufacturer(),
-                      kBlockListByManufacturer.Get())) {
-    return true;
-  }
-  if (IsDeviceBlocked(base::android::android_info::model(),
-                      kBlockListByModel.Get())) {
-    return true;
-  }
-  if (IsDeviceBlocked(base::android::android_info::board(),
-                      kBlockListByBoard.Get())) {
-    return true;
-  }
-  if (IsDeviceBlocked(base::android::android_info::android_build_fp(),
-                      kBlockListByAndroidBuildFP.Get())) {
-    return true;
-  }
-
-  if (IsDeviceBlocked(gpu_info.gl_renderer, kBlockListByGLRenderer.Get())) {
-    return true;
-  }
-
-  if (IsDeviceBlocked(gpu_info.gpu.driver_version,
-                      kBlockListByGLDriver.Get())) {
-    return true;
-  }
-
-  return false;
-}
-
-bool IsVulkanV2Allowed() {
-  // We require at least android V deqp test to pass for v2.
-  constexpr int32_t kVulkanDEQPAndroidV = 0x7e80301;
-  if (base::android::device_info::vulkan_deqp_level() < kVulkanDEQPAndroidV) {
-    return false;
-  }
-
-  return true;
-}
-
-bool IsVulkanV2Enabled(const GPUInfo& gpu_info,
-                       std::string_view experiment_arm) {
-  if (!IsVulkanV2Allowed()) {
-    return false;
-  }
-
-  if (!base::FeatureList::IsEnabled(kVulkanV2)) {
-    return false;
-  }
-
-  if (IsDeviceBlockedByFeatureParams(gpu_info, &kVulkanV2)) {
-    return false;
-  }
-
-  const base::FeatureParam<std::string> kBlockListByExperimentArm{
-      &kVulkanV2, "BlockListByExperimentArm", ""};
-
-  if (IsDeviceBlocked(experiment_arm, kBlockListByExperimentArm.Get())) {
-    return false;
-  }
-
-  return true;
-}
-
-bool ShouldBypassMediatekBlock(const GPUInfo& gpu_info) {
-  return IsVulkanV2Enabled(gpu_info, "Mediatek");
-}
-
-// Everything except MediaTek.
-bool IsVulkanV1EnabledForMali(const GPUInfo& gpu_info) {
-  // https://crbug.com/1183702
-  if (IsDeviceBlocked(gpu_info.gl_renderer, "*Mali-G?? M*")) {
-    return false;
-  }
-  return true;
-}
-
-// Everything that passed 2022 deQP tests.
-bool IsVulkanV2EnabledForMali(
-    const GPUInfo& gpu_info,
-    const VulkanPhysicalDeviceProperties& device_properties) {
-  // Mali-G57 have problems initializing Vulkan even with 2022 deQP tests
-  // passed, devices that init successfully show performance regression.
-  if (base::StartsWith(device_properties.device_name, "Mali-G57")) {
-    return false;
-  }
-
-  // For V2 we MediaTek is allowed.
-  return ShouldBypassMediatekBlock(gpu_info);
-}
-
-// Only Adreno 630 with drivers newer than 444.0
-bool IsVulkanV1EnabledForAdreno(
-    const GPUInfo& gpu_info,
-    const VulkanPhysicalDeviceProperties& device_properties) {
-  // https://crbug.com/1246857
-  if (IsDeviceBlocked(gpu_info.gpu.driver_version,
-                      "324.0|331.0|334.0|378.0|415.0|420.0|444.0")) {
-    return false;
-  }
-
-  // https:://crbug.com/1165783: Performance is not yet as good as GL.
-  return device_properties.device_name == std::string_view("Adreno (TM) 630");
-}
-
-bool IsVulkanV2EnabledForAdreno(
-    const GPUInfo& gpu_info,
-    const VulkanPhysicalDeviceProperties& device_properties) {
-  // Adreno shows regression even with 2022 deQP tests.
-  return false;
-}
-
-// Adreno 610+ and drivers 502+.
-bool IsVulkanV3EnabledForAdreno(
-    const GPUInfo& gpu_info,
-    const VulkanPhysicalDeviceProperties& device_properties) {
-  // If IsVulkanV2Allowed(), this device is part of VulkanV2 finch and we should
-  // not make decision again. This is to prevent VulkanV2 control group to get
-  // Vulkan enabled by getting into VulkanV3 enabled group.
-  if (IsVulkanV2Allowed()) {
-    return false;
-  }
-
-  std::vector<const char*> slow_gpus_for_v3 = {
-      "Adreno (TM) 2??",
-      "Adreno (TM) 3??",
-      "Adreno (TM) 4??",
-      "Adreno (TM) 5??",
-  };
-
-  const bool is_slow_gpu_for_v3 =
-      std::ranges::any_of(slow_gpus_for_v3, [&](const char* pattern) {
-        return base::MatchPattern(device_properties.device_name, pattern);
-      });
-
-  if (is_slow_gpu_for_v3) {
-    return false;
-  }
-
-  constexpr uint32_t kMinVersion = 0x801F6000;  // 502.0
-  if (device_properties.driver_version < kMinVersion) {
-    return false;
-  }
-
-  if (!base::FeatureList::IsEnabled(kVulkanV3)) {
-    return false;
-  }
-
-  if (IsDeviceBlockedByFeatureParams(gpu_info, &kVulkanV3)) {
-    return false;
-  }
-
-  return true;
-}
-
-#endif
-}  // namespace
-
-VulkanPhysicalDeviceProperties::VulkanPhysicalDeviceProperties() = default;
-
-VulkanPhysicalDeviceProperties::VulkanPhysicalDeviceProperties(
-    const VkPhysicalDeviceProperties& properties)
-    : driver_version(properties.driverVersion),
-      vendor_id(properties.vendorID),
-      device_id(properties.deviceID),
-      device_name(properties.deviceName) {}
-
-VulkanPhysicalDeviceProperties::~VulkanPhysicalDeviceProperties() = default;
 
 bool SubmitSignalVkSemaphores(VkQueue vk_queue,
                               const base::span<VkSemaphore>& vk_semaphores,
@@ -409,10 +130,9 @@ VkResult CreateGraphicsPipelinesHook(
     const VkAllocationCallbacks* pAllocator,
     VkPipeline* pPipelines) {
   absl::Cleanup uma_runner = [start_time = base::TimeTicks::Now()] {
-    UMA_HISTOGRAM_CUSTOM_MICROSECONDS_TIMES(
-        "GPU.Vulkan.PipelineCache.vkCreateGraphicsPipelines",
-        base::TimeTicks::Now() - start_time, base::Microseconds(100),
-        base::Microseconds(50000), 50);
+    base::TimeDelta elapsed = base::TimeTicks::Now() - start_time;
+    // Also emitted from DawnPlatform.
+    EmitVkCreateGraphicsPipelinesUMA(elapsed);
   };
   TRACE_EVENT0("gpu", "VulkanCreateGraphicsPipelines");
   return vkCreateGraphicsPipelines(device, pipelineCache, createInfoCount,
@@ -423,6 +143,11 @@ VkResult VulkanQueueSubmitHook(VkQueue queue,
                                uint32_t submitCount,
                                const VkSubmitInfo* pSubmits,
                                VkFence fence) {
+  absl::Cleanup uma_runner = [start_time = base::TimeTicks::Now()] {
+    base::TimeDelta elapsed = base::TimeTicks::Now() - start_time;
+    // Also emitted from DawnPlatform.
+    EmitVkQueueSubmitUMA(elapsed);
+  };
   TRACE_EVENT0("gpu", "VulkanQueueSubmitHook");
   return vkQueueSubmit(queue, submitCount, pSubmits, fence);
 }
@@ -463,99 +188,14 @@ bool CheckVulkanCompatibilities(
     const auto extensions = gfx::MakeExtensionSet(gpu_info.gl_extensions);
     if (!gfx::HasExtension(extensions, kMemoryObjectExtension) ||
         !gfx::HasExtension(extensions, kSemaphoreExtension)) {
-        DLOG(ERROR) << kMemoryObjectExtension << " or " << kSemaphoreExtension
-                    << " is not supported.";
-        return false;
-    }
-  }
-
-#if BUILDFLAG(IS_LINUX) && !defined(OZONE_PLATFORM_IS_X11)
-  // Vulkan is only supported with X11 on Linux for now.
-  return false;
-#else
-  return true;
-#endif
-#else   // BUILDFLAG(IS_ANDROID)
-   if (base::FeatureList::IsEnabled(features::kSkipVulkanBlocklist)) {
-    return true;
-  }
-
-  if (IsBlockedByBuildInfo() && !ShouldBypassMediatekBlock(gpu_info)) {
-    return false;
-  }
-
-  if (device_properties.vendor_id == kVendorARM) {
-    int emui_version = GetEMUIVersion();
-    // TODO(crbug.com/40136096) Display problem with Huawei EMUI < 11 and Honor
-    // devices with Mali GPU. The Mali driver version is < 19.0.0.
-    if (device_properties.driver_version < VK_MAKE_VERSION(19, 0, 0) &&
-        emui_version < 11) {
+      DLOG(ERROR) << kMemoryObjectExtension << " or " << kSemaphoreExtension
+                  << " is not supported.";
       return false;
     }
-
-    // Remove "Mali-" prefix.
-    std::string_view device_name(device_properties.device_name);
-    if (!base::StartsWith(device_name, "Mali-")) {
-      LOG(ERROR) << "Unexpected device_name " << device_name;
-      return false;
-    }
-    device_name.remove_prefix(5);
-
-    // Remove anything trailing a space (e.g. "G76 MC4" => "G76").
-    device_name = device_name.substr(0, device_name.find(" "));
-
-    // Older Mali GPUs are not performant with Vulkan -- this blocks all Utgard
-    // gen, Midgard gen, and some Bifrost 1st & 2nd gen.
-    std::vector<const char*> slow_gpus = {"2??", "3??", "4??", "T???",
-                                          "G31", "G51", "G52"};
-    for (std::string_view slow_gpu : slow_gpus) {
-      if (base::MatchPattern(device_name, slow_gpu)) {
-        return false;
-      }
-    }
-
-    // Most Mali-G57 devices had vkCreateInstance() fail and would use GL. Add
-    // them to the blocklist to keep these devices from using Vulkan with
-    // Graphite. The exception is devices with driver version >= 41 had
-    // vkCreateInstance() pass and were running Vulkan. See
-    // https://crbug.com/384531040 for more info.
-    if (device_name == "G57" &&
-        device_properties.driver_version < VK_MAKE_VERSION(41, 0, 0)) {
-      return false;
-    }
-
-    return IsVulkanV1EnabledForMali(gpu_info) ||
-           IsVulkanV2EnabledForMali(gpu_info, device_properties);
   }
+#endif  // !BUILDFLAG(IS_ANDROID)
 
-  if (device_properties.vendor_id == kVendorQualcomm) {
-    return IsVulkanV1EnabledForAdreno(gpu_info, device_properties) ||
-           IsVulkanV2EnabledForAdreno(gpu_info, device_properties) ||
-           IsVulkanV3EnabledForAdreno(gpu_info, device_properties);
-  }
-
-  if (device_properties.vendor_id == kVendorImagination) {
-    // Only newer PowerVR GPU series allowed. Older PowerVR GPUs showed poor
-    // performance and stability problems, see https://crbug.com/1122650.
-    return RE2::FullMatch(device_properties.device_name,
-                          "PowerVR ([CDE]-Series)? [CDE]X.*");
-  }
-
-  // Some devices implement Vulkan using Swiftshader. We do not want those,
-  // because of performance, and stability (crbug.com/1479335).
-  if (device_properties.vendor_id == kVendorGoogle &&
-      device_properties.device_id == kDeviceSwiftShader) {
-    return false;
-  }
-
-  // Some android x86 devices (e.g older gpu on auto devices) don't report
-  // format support correctly. See crbug.com/379205391
-  if (device_properties.vendor_id == kVendorIntel) {
-    return false;
-  }
-
-  return true;
-#endif  // BUILDFLAG(IS_ANDROID)
+  return features::CheckVulkanCompatibilities(device_properties);
 }
 
 VkImageLayout GLImageLayoutToVkImageLayout(uint32_t layout) {
@@ -726,6 +366,22 @@ QueryVkDrmFormatModifierPropertiesEXT(VkPhysicalDevice physical_device,
   }
 
   return modifier_props;
+}
+
+void EmitVkCreateGraphicsPipelinesUMA(base::TimeDelta sample) {
+  UMA_HISTOGRAM_CUSTOM_MICROSECONDS_TIMES(
+      "GPU.Vulkan.SkiaContext.vkCreateGraphicsPipelinesUS", sample,
+      base::Microseconds(50), base::Microseconds(1'000'000), 50);
+}
+
+void EmitVkQueueSubmitUMA(base::TimeDelta sample) {
+  // Subsample this metric as it is on critical path and can be called a lot per
+  // frame.
+  if (base::ShouldRecordSubsampledMetric(0.01)) {
+    UMA_HISTOGRAM_CUSTOM_MICROSECONDS_TIMES(
+        "GPU.Vulkan.SkiaContext.vkQueueSubmitUS", sample,
+        base::Microseconds(50), base::Microseconds(1'000'000), 50);
+  }
 }
 
 }  // namespace gpu

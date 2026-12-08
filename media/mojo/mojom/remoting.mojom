@@ -47,10 +47,6 @@ interface Remoter {
   // messages from the remote via RemotingSource.OnMessageFromSink().
   Start();
 
-  // Same as `Start()` except that Remoting will start without asking for users'
-  // permission.
-  StartWithPermissionAlreadyGranted();
-
   // Starts remoting the media data streams. This is called after Start() to
   // provide data pipes from which the audio/video bitstream data is consumed
   // and then transported to the remote device. RemotingDataStreamSenders are
@@ -69,10 +65,6 @@ interface Remoter {
   // Sends |message| to the sink. |message| is a serialized protobuf from
   // src/media/remoting/proto.
   SendMessageToSink(array<uint8> message);
-
-  // Estimates the transmission capacity. Returns the result in
-  // bytes per second.
-  EstimateTransmissionCapacity() => (double rate);
 };
 
 // Interface used for sending notifications back to the local source's control

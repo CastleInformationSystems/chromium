@@ -14,10 +14,12 @@
 #include <new>
 
 #include "partition_alloc/build_config.h"
+#include "partition_alloc/buildflags.h"
 #include "partition_alloc/partition_alloc_base/compiler_specific.h"
 #include "partition_alloc/partition_alloc_check.h"
 #include "partition_alloc/shim/allocator_dispatch.h"
 #include "partition_alloc/shim/allocator_shim.h"
+#include "partition_alloc/shim/allocator_shim_default_dispatch_to_partition_alloc.h"
 #include "partition_alloc/shim/allocator_shim_internals.h"
 
 #if PA_BUILDFLAG(IS_WIN)
@@ -25,6 +27,7 @@
 #endif
 
 namespace allocator_shim {
+
 namespace internal {
 
 std::atomic<const allocator_shim::AllocatorDispatch*> g_chain_head{
@@ -49,7 +52,7 @@ bool CallNewHandler(size_t size) {
 #endif
 }
 
-#if !(PA_BUILDFLAG(IS_WIN) && defined(COMPONENT_BUILD))
+#if !(PA_BUILDFLAG(IS_WIN) && PA_BUILDFLAG(IS_COMPONENT_BUILD))
 PA_ALWAYS_INLINE
 #endif
 const allocator_shim::AllocatorDispatch* GetChainHead() {
@@ -89,6 +92,12 @@ void* UncheckedAlignedAlloc(size_t size, size_t align) {
   const AllocatorDispatch* const chain_head = internal::GetChainHead();
   return chain_head->aligned_malloc_unchecked_function(
       size, align, kDefaultAllocToken, nullptr);
+}
+
+void* UncheckedAlignedCalloc(size_t n, size_t size, size_t align) {
+  const AllocatorDispatch* const chain_head = internal::GetChainHead();
+  return chain_head->aligned_calloc_unchecked_function(
+      n, size, align, kDefaultAllocToken, nullptr);
 }
 
 void* UncheckedAlignedRealloc(void* ptr, size_t size, size_t align) {

@@ -111,9 +111,9 @@ bool IsInPasswordFieldWithUnrevealedPassword(const Position& position) {
 
 // When an event handler has moved the selection outside of a text control
 // we should use the target control's selection for this editing operation.
-SelectionInDOMTree Editor::SelectionForCommand(Event* event) {
-  const SelectionInDOMTree selection =
-      GetFrameSelection().GetSelectionInDOMTree();
+SelectionInDomTree Editor::SelectionForCommand(Event* event) {
+  const SelectionInDomTree selection =
+      GetFrameSelection().GetSelectionInDomTree();
   if (!event)
     return selection;
   // If the target is a text control, and the current selection is outside of
@@ -127,7 +127,7 @@ SelectionInDOMTree Editor::SelectionForCommand(Event* event) {
   if (!selection.IsNone() &&
       text_control_of_target == text_control_of_selection_start)
     return selection;
-  const SelectionInDOMTree& select = text_control_of_target->Selection();
+  const SelectionInDomTree& select = text_control_of_target->Selection();
   if (select.IsNone())
     return selection;
   return select;
@@ -140,30 +140,6 @@ EditingBehavior Editor::Behavior() const {
     return EditingBehavior(mojom::blink::EditingBehavior::kEditingMacBehavior);
 
   return EditingBehavior(GetFrame().GetSettings()->GetEditingBehaviorType());
-}
-
-static bool IsCaretAtStartOfWrappedLine(const FrameSelection& selection) {
-  if (!selection.ComputeVisibleSelectionInDOMTree().IsCaret())
-    return false;
-  if (selection.GetSelectionInDOMTree().Affinity() != TextAffinity::kDownstream)
-    return false;
-  const Position& position =
-      selection.ComputeVisibleSelectionInDOMTree().Start();
-  if (InSameLine(PositionWithAffinity(position, TextAffinity::kUpstream),
-                 PositionWithAffinity(position, TextAffinity::kDownstream)))
-    return false;
-
-  // Only when the previous character is a space to avoid undesired side
-  // effects. There are cases where a new line is desired even if the previous
-  // character is not a space, but typing another space will do.
-  Position prev =
-      PreviousPositionOf(position, PositionMoveType::kGraphemeCluster);
-  const auto* prev_node = DynamicTo<Text>(prev.ComputeContainerNode());
-  if (!prev_node)
-    return false;
-  int prev_offset = prev.ComputeOffsetInContainerNode();
-  UChar prev_char = prev_node->data()[prev_offset];
-  return prev_char == uchar::kSpace;
 }
 
 bool Editor::HandleTextEvent(TextEvent* event) {
@@ -204,18 +180,6 @@ bool Editor::HandleTextEvent(TextEvent* event) {
     return InsertParagraphSeparator();
   }
 
-  // Typing spaces at the beginning of wrapped line is confusing, because
-  // inserted spaces would appear in the previous line.
-  // Insert a line break automatically so that the spaces appear at the caret.
-  // TODO(kojii): rich editing has the same issue, but has more options and
-  // needs coordination with JS. Enable for plaintext only for now and collect
-  // feedback.
-  if (!RuntimeEnabledFeatures::CaretWithTextAffinityUpstreamEnabled() &&
-      data == " " && !CanEditRichly() &&
-      IsCaretAtStartOfWrappedLine(GetFrameSelection())) {
-    InsertLineBreak();
-  }
-
   EditCommand::PasswordEchoBehavior password_echo_behavior =
       EditCommand::PasswordEchoBehavior::kEchoIfPasswordEchoPhysicalEnabled;
 #if BUILDFLAG(IS_ANDROID)
@@ -237,17 +201,15 @@ bool Editor::HandleTextEvent(TextEvent* event) {
 }
 
 bool Editor::CanEdit() const {
-  return GetFrame()
-      .Selection()
-      .ComputeVisibleSelectionInDOMTreeDeprecated()
+  return GetFrameSelection()
+      .ComputeVisibleSelectionInDomTreeDeprecated()
       .RootEditableElement();
 }
 
 bool Editor::CanEditRichly() const {
   return IsRichlyEditablePosition(
-      GetFrame()
-          .Selection()
-          .ComputeVisibleSelectionInDOMTreeDeprecated()
+      GetFrameSelection()
+          .ComputeVisibleSelectionInDomTreeDeprecated()
           .Anchor());
 }
 
@@ -266,7 +228,7 @@ bool Editor::CanCopy() const {
       selection.ComputeVisibleSelectionInFlatTree();
   return visible_selection.IsRange() &&
          !IsInPasswordFieldWithUnrevealedPassword(
-             ToPositionInDOMTree(visible_selection.Start()));
+             ToPositionInDomTree(visible_selection.Start()));
 }
 
 bool Editor::CanPaste() const {
@@ -275,8 +237,8 @@ bool Editor::CanPaste() const {
 
 bool Editor::CanDelete() const {
   FrameSelection& selection = GetFrameSelection();
-  return selection.ComputeVisibleSelectionInDOMTreeDeprecated().IsRange() &&
-         selection.ComputeVisibleSelectionInDOMTree().RootEditableElement();
+  return selection.ComputeVisibleSelectionInDomTreeDeprecated().IsRange() &&
+         selection.ComputeVisibleSelectionInDomTree().RootEditableElement();
 }
 
 bool Editor::SmartInsertDeleteEnabled() const {
@@ -295,11 +257,11 @@ void Editor::DeleteSelectionWithSmartDelete(
     DeleteMode delete_mode,
     InputEvent::InputType input_type,
     const Position& reference_move_position) {
-  if (GetFrame()
-          .Selection()
-          .ComputeVisibleSelectionInDOMTreeDeprecated()
-          .IsNone())
+  if (GetFrameSelection()
+          .ComputeVisibleSelectionInDomTreeDeprecated()
+          .IsNone()) {
     return;
+  }
 
   DCHECK(GetFrame().GetDocument());
   MakeGarbageCollected<DeleteSelectionCommand>(
@@ -324,7 +286,7 @@ void Editor::ReplaceSelectionWithFragment(
     DataTransfer* data_transfer) {
   DCHECK(!GetFrame().GetDocument()->NeedsLayoutTreeUpdate());
   const VisibleSelection& selection =
-      GetFrameSelection().ComputeVisibleSelectionInDOMTree();
+      GetFrameSelection().ComputeVisibleSelectionInDomTree();
   if (selection.IsNone() || !selection.IsContentEditable() || !fragment)
     return;
 
@@ -421,7 +383,13 @@ bool Editor::ReplaceSelectionAfterDraggingWithEvents(
   DataTransfer* data_transfer = DataTransfer::Create(
       DataTransfer::kDragAndDrop, DataTransferAccessPolicy::kReadable,
       drag_data->PlatformData());
-  data_transfer->SetSourceOperation(drag_data->DraggingSourceOperationMask());
+  const String& source_effect_allowed =
+      drag_data->PlatformData()->SourceEffectAllowed();
+  if (!source_effect_allowed.empty()) {
+    data_transfer->SetSourceEffectAllowed(AtomicString(source_effect_allowed));
+  } else {
+    data_transfer->SetSourceOperation(drag_data->DraggingSourceOperationMask());
+  }
   const bool should_insert =
       DispatchBeforeInputDataTransfer(
           drop_target, InputEvent::InputType::kInsertFromDrop, data_transfer) ==
@@ -437,20 +405,15 @@ bool Editor::ReplaceSelectionAfterDraggingWithEvents(
     return true;
 
   if (should_insert && drop_target->isConnected()) {
-    if (RuntimeEnabledFeatures::InputEventDataTransferForInsertCmdEnabled()) {
-      ReplaceSelectionAfterDragging(fragment, insert_mode, drag_source_type,
-                                    data_transfer);
-    } else {
-      ReplaceSelectionAfterDragging(fragment, insert_mode, drag_source_type);
-    }
+    ReplaceSelectionAfterDragging(fragment, insert_mode, drag_source_type,
+                                  data_transfer);
   }
   return true;
 }
 
 EphemeralRange Editor::SelectedRange() {
-  return GetFrame()
-      .Selection()
-      .ComputeVisibleSelectionInDOMTreeDeprecated()
+  return GetFrameSelection()
+      .ComputeVisibleSelectionInDomTreeDeprecated()
       .ToNormalizedEphemeralRange();
 }
 
@@ -485,12 +448,12 @@ void Editor::RegisterCommandGroup(CompositeEditCommand* command_group_wrapper) {
 
 void Editor::ApplyParagraphStyle(CSSPropertyValueSet* style,
                                  InputEvent::InputType input_type) {
-  if (GetFrame()
-          .Selection()
-          .ComputeVisibleSelectionInDOMTreeDeprecated()
+  if (GetFrameSelection()
+          .ComputeVisibleSelectionInDomTreeDeprecated()
           .IsNone() ||
-      !style)
+      !style) {
     return;
+  }
   DCHECK(GetFrame().GetDocument());
   MakeGarbageCollected<ApplyStyleCommand>(
       *GetFrame().GetDocument(), MakeGarbageCollected<EditingStyle>(style),
@@ -509,13 +472,7 @@ void Editor::ApplyParagraphStyleToSelection(CSSPropertyValueSet* style,
 Editor::Editor(LocalFrame& frame)
     : frame_(&frame),
       undo_stack_(MakeGarbageCollected<UndoStack>()),
-      prevent_reveal_selection_(0),
-      should_start_new_kill_ring_sequence_(false),
-      // This is off by default, since most editors want this behavior (this
-      // matches IE but not FF).
-      should_style_with_css_(false),
-      kill_ring_(std::make_unique<KillRing>()),
-      default_paragraph_separator_(EditorParagraphSeparator::kIsDiv) {}
+      kill_ring_(std::make_unique<KillRing>()) {}
 
 Editor::~Editor() = default;
 
@@ -574,7 +531,7 @@ bool Editor::InsertLineBreak() {
     return false;
 
   VisiblePosition caret =
-      GetFrameSelection().ComputeVisibleSelectionInDOMTree().VisibleStart();
+      GetFrameSelection().ComputeVisibleSelectionInDomTree().VisibleStart();
   DCHECK(GetFrame().GetDocument());
   if (!TypingCommand::InsertLineBreak(*GetFrame().GetDocument()))
     return false;
@@ -591,7 +548,7 @@ bool Editor::InsertParagraphSeparator() {
     return InsertLineBreak();
 
   VisiblePosition caret =
-      GetFrameSelection().ComputeVisibleSelectionInDOMTree().VisibleStart();
+      GetFrameSelection().ComputeVisibleSelectionInDomTree().VisibleStart();
   DCHECK(GetFrame().GetDocument());
   EditingState editing_state;
   if (!TypingCommand::InsertParagraphSeparator(*GetFrame().GetDocument()))
@@ -820,9 +777,8 @@ void Editor::ComputeAndSetTypingStyle(CSSPropertyValueSet* style,
   else
     typing_style_ = MakeGarbageCollected<EditingStyle>(style);
 
-  const Position& position = GetFrame()
-                                 .Selection()
-                                 .ComputeVisibleSelectionInDOMTreeDeprecated()
+  const Position& position = GetFrameSelection()
+                                 .ComputeVisibleSelectionInDomTreeDeprecated()
                                  .VisibleStart()
                                  .DeepEquivalent();
   if (position.IsNull())
@@ -851,14 +807,13 @@ bool Editor::FindString(LocalFrame& frame,
   // |EphemeralRange| rather than|Range| object.
   Range* const result_range = FindRangeOfString(
       *frame.GetDocument(), target,
-      EphemeralRangeInFlatTree(selection.Start(), selection.End()),
-      options.SetFindApiCall(true));
+      EphemeralRangeInFlatTree(selection.Start(), selection.End()), options);
 
   if (!result_range)
     return false;
 
   frame.Selection().SetSelectionAndEndTyping(
-      SelectionInDOMTree::Builder()
+      SelectionInDomTree::Builder()
           .SetBaseAndExtent(EphemeralRange(result_range))
           .Build());
   frame.Selection().RevealSelection();
@@ -884,8 +839,8 @@ static Range* FindStringBetweenPositions(
 
     auto* range_object = MakeGarbageCollected<Range>(
         result_range.GetDocument(),
-        ToPositionInDOMTree(result_range.StartPosition()),
-        ToPositionInDOMTree(result_range.EndPosition()));
+        ToPositionInDomTree(result_range.StartPosition()),
+        ToPositionInDomTree(result_range.EndPosition()));
     if (!range_object->collapsed())
       return range_object;
 
@@ -992,7 +947,7 @@ void Editor::SyncSelection(SyncCondition force_sync) {
   // https://crbug.com/459123383 .
   if (frame_->Client()) {
     frame_->Client()->DidChangeSelection(
-        !GetFrameSelection().GetSelectionInDOMTree().IsRange(), force_sync);
+        !GetFrameSelection().GetSelectionInDomTree().IsRange(), force_sync);
   }
 }
 
@@ -1005,7 +960,7 @@ FrameSelection& Editor::GetFrameSelection() const {
 }
 
 void Editor::SetMark() {
-  mark_ = GetFrameSelection().ComputeVisibleSelectionInDOMTree();
+  mark_ = GetFrameSelection().ComputeVisibleSelectionInDomTree();
   mark_is_directional_ = GetFrameSelection().IsDirectional();
 }
 

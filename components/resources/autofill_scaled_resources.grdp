@@ -18,8 +18,6 @@
   <structure type="chrome_scaled_image" name="IDR_AUTOFILL_CC_TROY" file="autofill/troy.png" />
   <structure type="chrome_scaled_image" name="IDR_AUTOFILL_IBAN" file="autofill/iban.png" />
   <structure type="chrome_scaled_image" name="IDR_AUTOFILL_BNPL_GENERIC" file="autofill/pay_over_time.png" />
-  <structure type="chrome_scaled_image" name="IDR_AUTOFILL_VIRTUAL_CARD_ENROLL_DIALOG" file="autofill/virtual_card_enroll.png" />
-  <structure type="chrome_scaled_image" name="IDR_AUTOFILL_VIRTUAL_CARD_ENROLL_DIALOG_DARK" file="autofill/virtual_card_enroll_dark.png" />
   <structure type="chrome_scaled_image" name="IDR_AUTOFILL_METADATA_CC_AMEX" file="autofill/metadata/amex.png" />
   <structure type="chrome_scaled_image" name="IDR_AUTOFILL_METADATA_CC_DINERS" file="autofill/metadata/diners.png" />
   <structure type="chrome_scaled_image" name="IDR_AUTOFILL_METADATA_CC_DISCOVER" file="autofill/metadata/discover.png" />
@@ -65,9 +63,15 @@
   <if expr="_google_chrome">
     <then>
       <structure type="chrome_scaled_image" name="IDR_AUTOFILL_GOOGLE_PAY" file="google_chrome/autofill/googlepay.png" />
+      <structure type="chrome_scaled_image" name="IDR_AUTOFILL_GOOGLE_PAY_WITH_GRADIENT" file="google_chrome/autofill/googlepay_with_gradient.png" />
       <structure type="chrome_scaled_image" name="IDR_AUTOFILL_GOOGLE_PAY_DARK" file="google_chrome/autofill/googlepay_dark.png" />
+      <structure type="chrome_scaled_image" name="IDR_AUTOFILL_GOOGLE_PAY_WITH_GRADIENT_DARK" file="google_chrome/autofill/googlepay_with_gradient_dark.png" />
       <structure type="chrome_scaled_image" name="IDR_AUTOFILL_GOOGLE_PAY_SMALL" file="google_chrome/autofill/googlepay_28.png" />
+      <structure type="chrome_scaled_image" name="IDR_AUTOFILL_GOOGLE_PAY_WITH_GRADIENT_SMALL" file="google_chrome/autofill/googlepay_with_gradient_small.png" />
       <structure type="chrome_scaled_image" name="IDR_AUTOFILL_GOOGLE_PAY_DARK_SMALL" file="google_chrome/autofill/googlepay_28_dark.png" />
+      <structure type="chrome_scaled_image" name="IDR_AUTOFILL_GOOGLE_PAY_WITH_GRADIENT_DARK_SMALL" file="google_chrome/autofill/googlepay_with_gradient_dark_small.png" />
+      <structure type="chrome_scaled_image" name="IDR_AUTOFILL_GOOGLE_PAY_PILL" file="google_chrome/autofill/googlepay_pill.png" />
+      <structure type="chrome_scaled_image" name="IDR_AUTOFILL_GOOGLE_PAY_PILL_WITH_GRADIENT" file="google_chrome/autofill/googlepay_pill_with_gradient.png" />
       <structure type="chrome_scaled_image" name="IDR_AUTOFILL_GOOGLE_PAY_AFFIRM" file="google_chrome/autofill/googlepay_affirm.png" />
       <structure type="chrome_scaled_image" name="IDR_AUTOFILL_GOOGLE_PAY_AFFIRM_DARK" file="google_chrome/autofill/googlepay_affirm_dark.png" />
       <structure type="chrome_scaled_image" name="IDR_AUTOFILL_GOOGLE_PAY_AFTERPAY" file="google_chrome/autofill/googlepay_afterpay.png" />
@@ -77,7 +81,11 @@
       <structure type="chrome_scaled_image" name="IDR_AUTOFILL_GOOGLE_PAY_ZIP" file="google_chrome/autofill/googlepay_zip.png" />
       <structure type="chrome_scaled_image" name="IDR_AUTOFILL_GOOGLE_PAY_ZIP_DARK" file="google_chrome/autofill/googlepay_zip_dark.png" />
       <structure type="chrome_scaled_image" name="IDR_AUTOFILL_GOOGLE_WALLET" file="google_chrome/autofill/googlewallet.png" />
+      <structure type="chrome_scaled_image" name="IDR_AUTOFILL_GOOGLE_WALLET_DARK" file="google_chrome/autofill/googlewallet_dark.png" />
       <structure type="chrome_scaled_image" name="IDR_AUTOFILL_GOOGLE_WALLET_ICON" file="google_chrome/autofill/googlewallet_icon.png" />
+      <structure type="chrome_scaled_image" name="IDR_AUTOFILL_GOOGLE_WALLET_ICON_WITH_GRADIENT" file="google_chrome/autofill/googlewallet_icon_with_gradient.png" />
+      <structure type="chrome_scaled_image" name="IDR_AUTOFILL_GOOGLE_WALLET_WITH_GRADIENT" file="google_chrome/autofill/googlewallet_with_gradient.png" />
+      <structure type="chrome_scaled_image" name="IDR_AUTOFILL_GOOGLE_WALLET_WITH_GRADIENT_DARK" file="google_chrome/autofill/googlewallet_with_gradient_dark.png" />
       <structure type="chrome_scaled_image" name="IDR_AUTOFILL_AFFIRM" file="google_chrome/autofill/affirm.png" />
       <structure type="chrome_scaled_image" name="IDR_AUTOFILL_AFFIRM_DARK" file="google_chrome/autofill/affirm_dark.png" />
       <structure type="chrome_scaled_image" name="IDR_AUTOFILL_AFFIRM_LINKED" file="google_chrome/autofill/affirm_linked.png" />
@@ -102,20 +110,24 @@
       <structure type="chrome_scaled_image" name="IDR_AUTOFILL_ZIP_LINKED_DARK" file="google_chrome/autofill/zip_linked_dark.png" />
       <structure type="chrome_scaled_image" name="IDR_AUTOFILL_ZIP_UNLINKED" file="google_chrome/autofill/zip_unlinked.png" />
       <structure type="chrome_scaled_image" name="IDR_AUTOFILL_ZIP_UNLINKED_DARK" file="google_chrome/autofill/zip_unlinked_dark.png" />
-      <structure type="chrome_scaled_image" name="IDR_AUTOFILL_METADATA_AFFIRM_LINKED" file="google_chrome/autofill/metadata_affirm_linked.png" />
-      <structure type="chrome_scaled_image" name="IDR_AUTOFILL_METADATA_AFFIRM_UNLINKED" file="google_chrome/autofill/metadata_affirm_unlinked.png" />
-      <structure type="chrome_scaled_image" name="IDR_AUTOFILL_METADATA_AFTERPAY_LINKED" file="google_chrome/autofill/metadata_afterpay_linked.png" />
-      <structure type="chrome_scaled_image" name="IDR_AUTOFILL_METADATA_AFTERPAY_UNLINKED" file="google_chrome/autofill/metadata_afterpay_unlinked.png" />
-      <structure type="chrome_scaled_image" name="IDR_AUTOFILL_METADATA_KLARNA_LINKED" file="google_chrome/autofill/metadata_klarna_linked.png" />
-      <structure type="chrome_scaled_image" name="IDR_AUTOFILL_METADATA_KLARNA_UNLINKED" file="google_chrome/autofill/metadata_klarna_unlinked.png" />
-      <structure type="chrome_scaled_image" name="IDR_AUTOFILL_METADATA_ZIP_LINKED" file="google_chrome/autofill/metadata_zip_linked.png" />
-      <structure type="chrome_scaled_image" name="IDR_AUTOFILL_METADATA_ZIP_UNLINKED" file="google_chrome/autofill/metadata_zip_unlinked.png" />
+      <!-- TODO(crbug.com/477689220): Remove `metadata_[issuer]_unlinked.png` from Chrome internal and rename `metadata_[issuer]_linked.png` to
+      `metadata_[issuer].png` since both linked and unlinked issuers will use the linked logo design. -->
+      <structure type="chrome_scaled_image" name="IDR_AUTOFILL_METADATA_AFFIRM" file="google_chrome/autofill/metadata_affirm_linked.png" />
+      <structure type="chrome_scaled_image" name="IDR_AUTOFILL_METADATA_AFTERPAY" file="google_chrome/autofill/metadata_afterpay_linked.png" />
+      <structure type="chrome_scaled_image" name="IDR_AUTOFILL_METADATA_KLARNA" file="google_chrome/autofill/metadata_klarna_linked.png" />
+      <structure type="chrome_scaled_image" name="IDR_AUTOFILL_METADATA_ZIP" file="google_chrome/autofill/metadata_zip_linked.png" />
     </then>
     <else>
       <structure type="chrome_scaled_image" name="IDR_AUTOFILL_GOOGLE_PAY" file="autofill/cc-generic.png" />
+      <structure type="chrome_scaled_image" name="IDR_AUTOFILL_GOOGLE_PAY_WITH_GRADIENT" file="autofill/cc-generic.png" />
       <structure type="chrome_scaled_image" name="IDR_AUTOFILL_GOOGLE_PAY_DARK" file="autofill/cc-generic.png" />
+      <structure type="chrome_scaled_image" name="IDR_AUTOFILL_GOOGLE_PAY_WITH_GRADIENT_DARK" file="autofill/cc-generic.png" />
       <structure type="chrome_scaled_image" name="IDR_AUTOFILL_GOOGLE_PAY_SMALL" file="autofill/cc-generic.png" />
+      <structure type="chrome_scaled_image" name="IDR_AUTOFILL_GOOGLE_PAY_WITH_GRADIENT_SMALL" file="autofill/cc-generic.png" />
       <structure type="chrome_scaled_image" name="IDR_AUTOFILL_GOOGLE_PAY_DARK_SMALL" file="autofill/cc-generic.png" />
+      <structure type="chrome_scaled_image" name="IDR_AUTOFILL_GOOGLE_PAY_WITH_GRADIENT_DARK_SMALL" file="autofill/cc-generic.png" />
+      <structure type="chrome_scaled_image" name="IDR_AUTOFILL_GOOGLE_PAY_PILL" file="autofill/cc-generic.png" />
+      <structure type="chrome_scaled_image" name="IDR_AUTOFILL_GOOGLE_PAY_PILL_WITH_GRADIENT" file="autofill/cc-generic.png" />
       <structure type="chrome_scaled_image" name="IDR_AUTOFILL_GOOGLE_PAY_AFFIRM" file="autofill/pay_over_time.png" />
       <structure type="chrome_scaled_image" name="IDR_AUTOFILL_GOOGLE_PAY_AFFIRM_DARK" file="autofill/pay_over_time.png" />
       <structure type="chrome_scaled_image" name="IDR_AUTOFILL_GOOGLE_PAY_AFTERPAY" file="autofill/pay_over_time.png" />
@@ -125,7 +137,11 @@
       <structure type="chrome_scaled_image" name="IDR_AUTOFILL_GOOGLE_PAY_KLARNA" file="autofill/pay_over_time.png" />
       <structure type="chrome_scaled_image" name="IDR_AUTOFILL_GOOGLE_PAY_KLARNA_DARK" file="autofill/pay_over_time.png" />
       <structure type="chrome_scaled_image" name="IDR_AUTOFILL_GOOGLE_WALLET" file="autofill/cc-generic.png" />
+      <structure type="chrome_scaled_image" name="IDR_AUTOFILL_GOOGLE_WALLET_DARK" file="autofill/cc-generic.png" />
       <structure type="chrome_scaled_image" name="IDR_AUTOFILL_GOOGLE_WALLET_ICON" file="autofill/cc-generic.png" />
+      <structure type="chrome_scaled_image" name="IDR_AUTOFILL_GOOGLE_WALLET_ICON_WITH_GRADIENT" file="autofill/cc-generic.png" />
+      <structure type="chrome_scaled_image" name="IDR_AUTOFILL_GOOGLE_WALLET_WITH_GRADIENT" file="autofill/cc-generic.png" />
+      <structure type="chrome_scaled_image" name="IDR_AUTOFILL_GOOGLE_WALLET_WITH_GRADIENT_DARK" file="autofill/cc-generic.png" />
       <structure type="chrome_scaled_image" name="IDR_AUTOFILL_AFFIRM" file="autofill/metadata/pay_over_time.png" />
       <structure type="chrome_scaled_image" name="IDR_AUTOFILL_AFFIRM_DARK" file="autofill/metadata/pay_over_time.png" />
       <structure type="chrome_scaled_image" name="IDR_AUTOFILL_AFFIRM_LINKED" file="autofill/metadata/pay_over_time.png" />
@@ -150,14 +166,10 @@
       <structure type="chrome_scaled_image" name="IDR_AUTOFILL_ZIP_LINKED_DARK" file="autofill/metadata/pay_over_time.png" />
       <structure type="chrome_scaled_image" name="IDR_AUTOFILL_ZIP_UNLINKED" file="autofill/metadata/pay_over_time.png" />
       <structure type="chrome_scaled_image" name="IDR_AUTOFILL_ZIP_UNLINKED_DARK" file="autofill/metadata/pay_over_time.png" />
-      <structure type="chrome_scaled_image" name="IDR_AUTOFILL_METADATA_AFFIRM_LINKED" file="autofill/metadata/pay_over_time.png" />
-      <structure type="chrome_scaled_image" name="IDR_AUTOFILL_METADATA_AFFIRM_UNLINKED" file="autofill/metadata/pay_over_time.png" />
-      <structure type="chrome_scaled_image" name="IDR_AUTOFILL_METADATA_AFTERPAY_LINKED" file="autofill/metadata/pay_over_time.png" />
-      <structure type="chrome_scaled_image" name="IDR_AUTOFILL_METADATA_AFTERPAY_UNLINKED" file="autofill/metadata/pay_over_time.png" />
-      <structure type="chrome_scaled_image" name="IDR_AUTOFILL_METADATA_KLARNA_LINKED" file="autofill/metadata/pay_over_time.png" />
-      <structure type="chrome_scaled_image" name="IDR_AUTOFILL_METADATA_KLARNA_UNLINKED" file="autofill/metadata/pay_over_time.png" />
-      <structure type="chrome_scaled_image" name="IDR_AUTOFILL_METADATA_ZIP_LINKED" file="autofill/metadata/pay_over_time.png" />
-      <structure type="chrome_scaled_image" name="IDR_AUTOFILL_METADATA_ZIP_UNLINKED" file="autofill/metadata/pay_over_time.png" />
+      <structure type="chrome_scaled_image" name="IDR_AUTOFILL_METADATA_AFFIRM" file="autofill/metadata/pay_over_time.png" />
+      <structure type="chrome_scaled_image" name="IDR_AUTOFILL_METADATA_AFTERPAY" file="autofill/metadata/pay_over_time.png" />
+      <structure type="chrome_scaled_image" name="IDR_AUTOFILL_METADATA_KLARNA" file="autofill/metadata/pay_over_time.png" />
+      <structure type="chrome_scaled_image" name="IDR_AUTOFILL_METADATA_ZIP" file="autofill/metadata/pay_over_time.png" />
     </else>
   </if>
   <if expr="is_android">

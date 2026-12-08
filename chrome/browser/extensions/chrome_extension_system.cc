@@ -27,7 +27,7 @@
 #include "chrome/browser/extensions/extension_management.h"
 #include "chrome/browser/extensions/extension_service.h"
 #include "chrome/browser/extensions/install_verifier_factory.h"
-#include "chrome/browser/extensions/shared_module_service.h"
+#include "chrome/browser/extensions/shared_module_service_factory.h"
 #include "chrome/browser/extensions/sync/extension_sync_service.h"
 #include "chrome/browser/notifications/notifier_state_tracker.h"
 #include "chrome/browser/notifications/notifier_state_tracker_factory.h"
@@ -56,6 +56,7 @@
 #include "extensions/browser/load_error_reporter.h"
 #include "extensions/browser/quota_service.h"
 #include "extensions/browser/service_worker_manager.h"
+#include "extensions/browser/shared_module_service.h"
 #include "extensions/browser/state_store.h"
 #include "extensions/browser/unpacked_installer.h"
 #include "extensions/browser/update_install_gate.h"
@@ -64,7 +65,7 @@
 #include "extensions/buildflags/buildflags.h"
 #include "extensions/common/constants.h"
 #include "extensions/common/features/feature_channel.h"
-#include "extensions/common/manifest_url_handlers.h"
+#include "extensions/common/manifest_handlers/manifest_url_handlers.h"
 #include "ui/message_center/public/cpp/notifier_id.h"
 
 #if BUILDFLAG(ENABLE_EXTENSIONS)
@@ -83,6 +84,7 @@
 #include "chrome/browser/ash/extensions/signin_screen_policy_provider.h"
 #include "chrome/browser/ash/policy/core/device_local_account.h"
 #include "chrome/browser/ash/profiles/profile_helper.h"
+#include "chromeos/ash/components/browser_context_helper/browser_context_types.h"
 #include "chromeos/ash/components/login/login_state/login_state.h"
 #include "chromeos/components/mgs/managed_guest_session_utils.h"
 #include "components/user_manager/user_manager.h"
@@ -159,9 +161,12 @@ void ChromeExtensionSystem::Shared::RegisterManagementPolicyProviders() {
           ->GetProviders());
 
 #if BUILDFLAG(IS_CHROMEOS)
-  // Lazy creation of SigninScreenPolicyProvider.
+  // Lazy creation of SigninScreenPolicyProvider. Both the sign-in profile and
+  // lock screen profile use this provider to enforce allowed login-screen
+  // extension restrictions.
   if (!signin_screen_policy_provider_) {
-    if (ash::ProfileHelper::IsSigninProfile(profile_)) {
+    if (ash::IsSigninBrowserContext(profile_) ||
+        ash::IsLockScreenBrowserContext(profile_)) {
       signin_screen_policy_provider_ =
           std::make_unique<chromeos::SigninScreenPolicyProvider>();
     }
@@ -195,7 +200,7 @@ void ChromeExtensionSystem::Shared::InitInstallGates() {
       ExtensionPrefs::DelayReason::kWaitForIdle, update_install_gate_.get());
   delayed_install_manager->RegisterInstallGate(
       ExtensionPrefs::DelayReason::kWaitForImports,
-      SharedModuleService::Get(profile_));
+      SharedModuleServiceFactory::GetForBrowserContext(profile_));
 #if BUILDFLAG(IS_CHROMEOS)
   if (IsRunningInForcedAppMode()) {
     kiosk_app_update_install_gate_ =
@@ -453,18 +458,13 @@ ContentVerifier* ChromeExtensionSystem::content_verifier() {
   return shared_->content_verifier();
 }
 
-std::unique_ptr<ExtensionSet> ChromeExtensionSystem::GetDependentExtensions(
-    const Extension* extension) {
-  return SharedModuleService::Get(profile_)->GetDependentExtensions(extension);
-}
-
 void ChromeExtensionSystem::InstallUpdate(
     const std::string& extension_id,
     const std::string& public_key,
     const base::FilePath& unpacked_dir,
     bool install_immediately,
     InstallUpdateCallback install_update_callback) {
-  DCHECK(!install_update_callback.is_null());
+  CHECK(!install_update_callback.is_null(), base::NotFatalUntil::M161);
 
   scoped_refptr<CrxInstaller> installer =
       CrxInstaller::CreateSilent(profile_->GetOriginalProfile());

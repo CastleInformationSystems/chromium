@@ -14,30 +14,38 @@ import android.graphics.Color;
 import android.graphics.Paint;
 import android.graphics.PorterDuff;
 import android.graphics.PorterDuffXfermode;
+import android.graphics.Rect;
+import android.graphics.RectF;
 import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.Drawable;
 
 import androidx.annotation.DimenRes;
-import androidx.annotation.DrawableRes;
 import androidx.annotation.MainThread;
 import androidx.annotation.Px;
 import androidx.annotation.VisibleForTesting;
 import androidx.appcompat.content.res.AppCompatResources;
 
-import org.chromium.base.Callback;
 import org.chromium.base.ObserverList;
 import org.chromium.base.Promise;
+import org.chromium.base.ServiceLoaderUtil;
 import org.chromium.base.ThreadUtils;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
+import org.chromium.chrome.browser.subscription_eligibility.AiSubscriptionTierNames;
+import org.chromium.chrome.browser.subscription_eligibility.SubscriptionEligibilityService;
 import org.chromium.components.browser_ui.util.AvatarGenerator;
-import org.chromium.components.signin.AccountEmailDisplayHook;
 import org.chromium.components.signin.AccountManagerFacade;
 import org.chromium.components.signin.AccountManagerFacadeProvider;
 import org.chromium.components.signin.AccountsChangeObserver;
+import org.chromium.components.signin.SigninFeatureMap;
+import org.chromium.components.signin.SigninFeatures;
 import org.chromium.components.signin.base.AccountInfo;
 import org.chromium.components.signin.base.CoreAccountInfo;
 import org.chromium.components.signin.identitymanager.IdentityManager;
+import org.chromium.components.signin.identitymanager.IdentityManager.RefreshTokensLoadingState;
+import org.chromium.components.signin.identitymanager.PrimaryAccountChangeEvent;
+import org.chromium.components.sync.SyncService;
+import org.chromium.components.sync.UserActionableError;
 import org.chromium.google_apis.gaia.CoreAccountId;
 
 import java.util.ArrayList;
@@ -46,14 +54,16 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import java.util.function.Function;
 
 /**
  * Fetches and caches Google Account profile images and full names for the accounts on the device.
  */
 @MainThread
 @NullMarked
-public class ProfileDataCache implements IdentityManager.Observer, AccountsChangeObserver {
+public class ProfileDataCache
+        implements IdentityManager.Observer,
+                SubscriptionEligibilityService.Observer,
+                SyncService.SyncStateChangedListener {
     /** Observer to get notifications about changes in profile data. */
     public interface Observer {
 
@@ -68,6 +78,9 @@ public class ProfileDataCache implements IdentityManager.Observer, AccountsChang
         /**
          * Notifies that an account's profile data has been updated.
          *
+         * <p>Note: This may be called for the primary account before the full account list is
+         * loaded, i.e. before the {@link ProfileDataCache#getAccounts()} Promise is fulfilled.
+         *
          * @param profileData The profile data that has been updated.
          */
         void onProfileDataUpdated(DisplayableProfileData profileData);
@@ -75,81 +88,206 @@ public class ProfileDataCache implements IdentityManager.Observer, AccountsChang
 
     private final Context mContext;
     private final AccountManagerFacade mAccountManagerFacade;
+    private final @Nullable AccountManagerAccountsChangeObserver
+            mAccountManagerAccountsChangeObserver;
     private final IdentityManager mIdentityManager;
+    private final @Nullable IdentityManagerAccountsChangeObserver
+            mIdentityManagerAccountsChangeObserver;
     private final int mImageSize;
-    // The badge for a given account is selected as follows:
-    // * If there is a config for that specific account, use that
-    // * Else if there is a default config, use that
-    // * Else do not display a badge.
-    private @Nullable BadgeConfig mDefaultBadgeConfig;
+    private final int mAvatarSize;
+    private final int mTotalPadding;
     private final Map<CoreAccountId, BadgeConfig> mPerAccountBadgeConfig = new HashMap<>();
     private final Drawable mPlaceholderImage;
     private final ObserverList<Observer> mObservers = new ObserverList<>();
-    private final AccountsCache mAccountsCache = new AccountsCache();
+    private final Map<CoreAccountId, DisplayableProfileData> mAccountsCache = new LinkedHashMap<>();
+    private Promise<List<DisplayableProfileData>> mAccountsPromise = new Promise<>();
+    private final boolean mAiTierRingEnabled;
+    private final @Nullable SubscriptionEligibilityService mSubscriptionEligibilityService;
+    private final @Nullable SyncService mSyncService;
+    private final @Px int mRingThicknessPx;
+    private final @Nullable SubscriptionTierBrandingDelegate mBrandingDelegate;
+    private @Nullable Drawable mAccountCirclePlaceholderImage;
+    // Whether the primary account has an identity error.
+    private boolean mHasIdentityError;
 
     @VisibleForTesting
     ProfileDataCache(
             Context context,
             AccountManagerFacade accountManagerFacade,
             IdentityManager identityManager,
+            @Nullable SubscriptionEligibilityService subscriptionEligibilityService,
+            @Nullable SyncService syncService,
             @Px int imageSize,
-            @Nullable BadgeConfig badgeConfig) {
+            @Px int ringThicknessPx,
+            boolean aiTierRingEnabled,
+            @Nullable SubscriptionTierBrandingDelegate brandingDelegate) {
         assert identityManager != null;
+        // TODO(crbug.com/578866423): Remove once the NTP gets its identity error from the cache.
+        assert syncService == null || aiTierRingEnabled
+                : "Only caches with the AI tier ring track identity errors";
+        assert subscriptionEligibilityService == null || aiTierRingEnabled
+                : "Only caches with the AI tier ring know the AI subscription tier";
         mContext = context;
         mAccountManagerFacade = accountManagerFacade;
         mIdentityManager = identityManager;
+        if (SigninFeatureMap.isEnabled(SigninFeatures.MAKE_IDENTITY_MANAGER_SOURCE_OF_ACCOUNTS)) {
+            mAccountManagerAccountsChangeObserver = null;
+            mIdentityManagerAccountsChangeObserver = new IdentityManagerAccountsChangeObserver();
+        } else {
+            mAccountManagerAccountsChangeObserver = new AccountManagerAccountsChangeObserver();
+            mIdentityManagerAccountsChangeObserver = null;
+        }
         mImageSize = imageSize;
-        mDefaultBadgeConfig = badgeConfig;
-        mPlaceholderImage = getScaledPlaceholderImage(context, imageSize);
+        mRingThicknessPx = ringThicknessPx;
+        mAiTierRingEnabled = aiTierRingEnabled;
+        mBrandingDelegate = brandingDelegate;
+        mSubscriptionEligibilityService = subscriptionEligibilityService;
+        mSyncService = syncService;
+
+        if (mAiTierRingEnabled) {
+            int ringSpacingPx =
+                    context.getResources().getDimensionPixelSize(R.dimen.ai_tier_ring_spacing);
+            mTotalPadding = mRingThicknessPx + ringSpacingPx;
+            mAvatarSize = mImageSize - 2 * mTotalPadding;
+        } else {
+            mTotalPadding = 0;
+            mAvatarSize = mImageSize;
+        }
+
+        mPlaceholderImage = getScaledPlaceholderImage(context, mAvatarSize);
+        // The cache is still empty, so this only sets mHasIdentityError.
+        refreshIdentityError();
         updateCache();
     }
 
     /**
      * @param context Context of the application to extract resources from.
-     * @return A {@link ProfileDataCache} object with default image size(R.dimen.user_picture_size)
-     *     and no badge.
+     * @param identityManager IdentityManager to use.
+     * @param subscriptionEligibilityService SubscriptionEligibilityService to observe.
+     * @param syncService Used to hide the AI tier ring while there is an identity error, see {@link
+     *     #hasIdentityError()}. Null for screens that set an error badge themselves: the ring is
+     *     never drawn on a badged avatar.
+     * @param imageSize Size of the image.
+     * @param ringThicknessPx The thickness of the AI tier ring in pixels.
+     * @return A {@link ProfileDataCache} object configured to draw the AI tier ring. Note that the
+     *     final generated image size will strictly be `imageSize`. The inner avatar will be shrunk
+     *     to accommodate the ring.
      */
-    public static ProfileDataCache createWithDefaultImageSizeAndNoBadge(
+    public static ProfileDataCache createWithAiTierRing(
+            Context context,
+            IdentityManager identityManager,
+            SubscriptionEligibilityService subscriptionEligibilityService,
+            @Nullable SyncService syncService,
+            @Px int imageSize,
+            @Px int ringThicknessPx) {
+        SubscriptionTierBrandingDelegate brandingDelegate =
+                ServiceLoaderUtil.maybeCreate(SubscriptionTierBrandingDelegate.class);
+        return new ProfileDataCache(
+                context,
+                AccountManagerFacadeProvider.getInstance(),
+                identityManager,
+                subscriptionEligibilityService,
+                syncService,
+                imageSize,
+                ringThicknessPx,
+                /* aiTierRingEnabled= */ true,
+                brandingDelegate);
+    }
+
+    /**
+     * Creates a {@link ProfileDataCache} with default image size (R.dimen.user_picture_size).
+     *
+     * @param context Context of the application to extract resources from.
+     * @param identityManager IdentityManager to use.
+     * @return A {@link ProfileDataCache} object with default image size.
+     */
+    public static ProfileDataCache createWithDefaultImageSize(
             Context context, IdentityManager identityManager) {
         return new ProfileDataCache(
                 context,
                 AccountManagerFacadeProvider.getInstance(),
                 identityManager,
+                /* subscriptionEligibilityService= */ null,
+                /* syncService= */ null,
                 context.getResources().getDimensionPixelSize(R.dimen.user_picture_size),
-                /* badgeConfig= */ null);
+                /* ringThicknessPx= */ 0,
+                /* aiTierRingEnabled= */ false,
+                /* brandingDelegate= */ null);
     }
 
     /**
+     * Creates a {@link ProfileDataCache} with the given image size.
+     *
      * @param context Context of the application to extract resources from.
-     * @param badgeResId Resource id of the badge to be attached.
-     * @return A {@link ProfileDataCache} object with default image size(R.dimen.user_picture_size)
-     *     and a badge of given badgeResId provided
-     *     <p>TODO(crbug.com/40798208): remove this method and instead migrate users to set
-     *     per-account badges?
+     * @param identityManager IdentityManager to use.
+     * @param imageSizeResId Resource id of the image size.
+     * @return A {@link ProfileDataCache} object with the given image size.
      */
-    public static ProfileDataCache createWithDefaultImageSize(
-            Context context, IdentityManager identityManager, @DrawableRes int badgeResId) {
+    public static ProfileDataCache create(
+            Context context, IdentityManager identityManager, @DimenRes int imageSizeResId) {
         return new ProfileDataCache(
                 context,
                 AccountManagerFacadeProvider.getInstance(),
                 identityManager,
-                context.getResources().getDimensionPixelSize(R.dimen.user_picture_size),
-                BadgeConfig.create(badgeResId).withDefaultSizeChildAccountConfig().build(context));
+                /* subscriptionEligibilityService= */ null,
+                /* syncService= */ null,
+                context.getResources().getDimensionPixelSize(imageSizeResId),
+                /* ringThicknessPx= */ 0,
+                /* aiTierRingEnabled= */ false,
+                /* brandingDelegate= */ null);
     }
 
     /**
-     * @param context Context of the application to extract resources from.
-     * @param imageSizeRedId Resource id of the image size.
-     * @return A {@link ProfileDataCache} object with the given image size and no badge.
+     * @return A {@link Drawable} containing the placeholder image. Note that the generated image
+     *     size will strictly be the image size this cache was created with.
      */
-    public static ProfileDataCache createWithoutBadge(
-            Context context, IdentityManager identityManager, @DimenRes int imageSizeRedId) {
-        return new ProfileDataCache(
-                context,
-                AccountManagerFacadeProvider.getInstance(),
-                identityManager,
-                context.getResources().getDimensionPixelSize(imageSizeRedId),
-                /* badgeConfig= */ null);
+    public Drawable getPlaceholderImage() {
+        // TODO(crbug.com/543773382): Consider deduplicating with getScaledPlaceholderImage().
+        if (mAccountCirclePlaceholderImage == null) {
+            Drawable accountCircle =
+                    AppCompatResources.getDrawable(mContext, R.drawable.account_circle);
+            assert accountCircle != null;
+            Bitmap output = Bitmap.createBitmap(mImageSize, mImageSize, Bitmap.Config.ARGB_8888);
+            output.setDensity(mContext.getResources().getDisplayMetrics().densityDpi);
+            Canvas canvas = new Canvas(output);
+
+            accountCircle.setBounds(
+                    mTotalPadding,
+                    mTotalPadding,
+                    mImageSize - mTotalPadding,
+                    mImageSize - mTotalPadding);
+            accountCircle.draw(canvas);
+            mAccountCirclePlaceholderImage = new BitmapDrawable(mContext.getResources(), output);
+        }
+        return mAccountCirclePlaceholderImage;
+    }
+
+    /**
+     * @return Whether this cache was created with the AI tier ring enabled. If so, the generated
+     *     images include the space for the ring, even when no ring is drawn.
+     */
+    public boolean isAiTierRingEnabled() {
+        return mAiTierRingEnabled;
+    }
+
+    /**
+     * Creates the background of the AI tier pill shown next to the AI tier ring. Like the ring, the
+     * pill is plain in builds without branding.
+     *
+     * <p>Must only be called on caches created with {@link #createWithAiTierRing}.
+     */
+    public Drawable createAiTierPillDrawable() {
+        assert mAiTierRingEnabled : "Only caches with the AI tier ring draw the AI tier pill";
+        return new AiTierPillDrawable(mContext, mBrandingDelegate);
+    }
+
+    /**
+     * @return The space, in pixels, between each edge of the generated images and the avatar, which
+     *     is left for the AI tier ring and its spacing, or 0 if this cache was created without the
+     *     AI tier ring. Views can use it to keep the avatar where it would be without the ring.
+     */
+    public @Px int getAiTierRingPadding() {
+        return mTotalPadding;
     }
 
     /**
@@ -158,105 +296,91 @@ public class ProfileDataCache implements IdentityManager.Observer, AccountsChang
      * <p>Accounts data are populated from {@link IdentityManager}. To observe changes to accounts,
      * implement {@link Observer#onAccountsUpdated}.
      *
+     * <p>Note: {@link #getById} may return cached profile data for an already-known account (such
+     * as the primary account) before this Promise is fulfilled. Once fulfilled, the returned
+     * Promise holds a snapshot of the accounts at the time of the call.
+     *
      * @return A {@link Promise} containing the list of cached {@link DisplayableProfileData}
      *     accounts.
      */
     public Promise<List<DisplayableProfileData>> getAccounts() {
-        return mAccountsCache.getAll();
-    }
-
-    /**
-     * @return The {@link DisplayableProfileData} containing the profile data corresponding to the
-     *     given account or a {@link DisplayableProfileData} with a placeholder image and null full
-     *     and given name.
-     */
-    public DisplayableProfileData getProfileDataOrDefault(@Nullable String accountEmail) {
-        DisplayableProfileData profileData =
-                accountEmail != null ? mAccountsCache.getByEmail(accountEmail) : null;
-        if (profileData == null) {
-            return createDefaultProfileData(assumeNonNull(accountEmail));
-        }
-        return profileData;
+        return mAccountsPromise;
     }
 
     /**
      * Returns cached {@link DisplayableProfileData} for the given account ID.
      *
      * <p>Method is synchronous and does not trigger any account info fetches. First it checks if
-     * the {@link DisplayableProfileData} is in the cache, then it falls back to the {@link
-     * AccountManagerFacade} to find an email value and create a limited {@link
-     * DisplayableProfileData} object. Throws an exception if the account is not found.
+     * the {@link DisplayableProfileData} is in the cache. If the cache hasn't been populated yet,
+     * or doesn't know the account, the cache is refreshed from the current source of accounts. If
+     * the account still cannot be found afterwards, an {@link IllegalArgumentException} is thrown -
+     * this means data for this account is not available.
+     *
+     * <p>Note: This method may succeed for an already-known account (such as the primary account)
+     * even before the {@link #getAccounts()} Promise is fulfilled.
      *
      * @param accountId The account ID for which to get the profile data.
      * @throws IllegalArgumentException if the account is not found.
      * @return The {@link DisplayableProfileData} for the given account ID.
      */
     public DisplayableProfileData getById(CoreAccountId accountId) {
-        var profileData = mAccountsCache.getByAccountId(accountId);
-        if (profileData != null) {
-            return profileData;
+        // The error is only observed while the cache has observers, so it may be out of date.
+        if (mObservers.isEmpty()) refreshIdentityError();
+        if (!mAccountsCache.containsKey(accountId)) {
+            updateCache();
         }
 
-        // TODO(https://crbug.com/483627535): Remove that fallback to AccountManagerFacade after
-        // full migration to IdentityManager.
-        var accounts = mAccountManagerFacade.getAccounts();
-        if (accounts.isFulfilled()) {
-            for (var account : accounts.getResult()) {
-                if (account.getId().equals(accountId)) {
-                    return createDefaultProfileData(account.getEmail());
-                }
-            }
+        var profileData = mAccountsCache.get(accountId);
+        if (profileData == null) {
+            throw new IllegalArgumentException("Account not found");
         }
 
-        throw new IllegalArgumentException("Account not found");
-    }
-
-    private DisplayableProfileData createDefaultProfileData(String accountEmail) {
-        return new DisplayableProfileData(
-                accountEmail,
-                mPlaceholderImage,
-                null,
-                null,
-                AccountEmailDisplayHook.canHaveEmailAddressDisplayed(accountEmail));
+        return profileData;
     }
 
     /**
-     * Sets a default {@link BadgeConfig} and then populates the cache with the new Badge.
+     * Sets a {@link BadgeConfig} for a given account and refreshes its cached profile data, if any.
+     * Otherwise, the badge is applied once the account's profile data is built.
      *
+     * @param accountId The account id for which to set this badge.
      * @param badgeConfig The badge configuration. If null then the current badge is removed.
-     *     <p>If both a per-account and default badge are set, the per-account badge takes
-     *     precedence.
-     *     <p>TODO(crbug.com/40798208): replace usages of this method with the per-account config
-     *     below.
-     */
-    public void setBadge(@Nullable BadgeConfig badgeConfig) {
-        if (Objects.equals(mDefaultBadgeConfig, badgeConfig)) {
-            return;
-        }
-
-        mDefaultBadgeConfig = badgeConfig;
-        updateCache();
-    }
-
-    /**
-     * Sets a {@link BadgeConfig} for a given account, and then populates the cache with the new
-     * Badge.
-     *
-     * @param coreAccountId The account id for which to set this badge.
-     * @param badgeConfig The badge configuration. If null then the current badge is removed.
-     *     <p>If both a per-account and default badge are set, the per-account badge takes
-     *     precedence.
      */
     public void setBadge(CoreAccountId accountId, @Nullable BadgeConfig badgeConfig) {
-        if (mPerAccountBadgeConfig.containsKey(accountId)
-                && Objects.equals(mPerAccountBadgeConfig.get(accountId), badgeConfig)) {
-            // Update is a no-op. The per-account badge set to accountEmail is the same as the
-            // badgeResId.
+        if (Objects.equals(mPerAccountBadgeConfig.get(accountId), badgeConfig)) {
+            // Update is a no-op. The per-account badge set to accountId is the same as the
+            // badgeConfig.
             return;
         }
-        mPerAccountBadgeConfig.put(accountId, badgeConfig);
-        var accountInfo = mIdentityManager.findExtendedAccountInfoByAccountId(accountId);
-        onExtendedAccountInfoUpdated(accountInfo);
+        if (badgeConfig != null) {
+            mPerAccountBadgeConfig.put(accountId, badgeConfig);
+        } else {
+            mPerAccountBadgeConfig.remove(accountId);
+        }
+        if (SigninFeatureMap.isEnabled(SigninFeatures.MAKE_IDENTITY_MANAGER_SOURCE_OF_ACCOUNTS)) {
+            if (!mAccountsCache.containsKey(accountId)) return;
+        }
+        var accountInfo = findAccountInfo(accountId);
+        if (accountInfo != null) updateCache(accountInfo);
+    }
+
+    /**
+     * Returns whether there is an identity error, i.e. whether the {@link SyncService} passed to
+     * {@link #createWithAiTierRing} reported a user-actionable error. The AI tier ring isn't drawn
+     * while there is one. When it changes, the primary account's profile data is rebuilt and
+     * observers get {@link Observer#onProfileDataUpdated} for it.
+     *
+     * <p>Must only be called on caches created with {@link #createWithAiTierRing}. Without a
+     * SyncService, e.g. when sync isn't allowed, there is no error to track and this returns false.
+     */
+    public boolean hasIdentityError() {
+        assert mAiTierRingEnabled : "Caches without the AI tier ring don't track identity errors";
+        // The error is only observed while the cache has observers, so it may be out of date.
+        if (mObservers.isEmpty()) refreshIdentityError();
+        return mHasIdentityError;
+    }
+
+    public @Nullable BadgeConfig getBadgeConfigForTesting(CoreAccountId accountId) {
+        return mPerAccountBadgeConfig.get(accountId);
     }
 
     /**
@@ -264,11 +388,31 @@ public class ProfileDataCache implements IdentityManager.Observer, AccountsChang
      */
     public void addObserver(Observer observer) {
         ThreadUtils.assertOnUiThread();
-        if (mObservers.isEmpty()) {
-            mAccountManagerFacade.addObserver(this);
-            mIdentityManager.addObserver(this);
+        if (!mObservers.isEmpty()) {
+            mObservers.addObserver(observer);
+            return;
+        }
+
+        if (SigninFeatureMap.isEnabled(SigninFeatures.MAKE_IDENTITY_MANAGER_SOURCE_OF_ACCOUNTS)) {
+            mIdentityManager.addObserver(assumeNonNull(mIdentityManagerAccountsChangeObserver));
+        } else {
+            mAccountManagerFacade.addObserver(assumeNonNull(mAccountManagerAccountsChangeObserver));
+        }
+        mIdentityManager.addObserver(this);
+        if (mAiTierRingEnabled && mSubscriptionEligibilityService != null) {
+            mSubscriptionEligibilityService.addObserver(this);
+        }
+        if (mSyncService != null) {
+            mSyncService.addSyncStateChangedListener(this);
         }
         mObservers.addObserver(observer);
+        // The error isn't observed without observers, so it may have changed. This is checked after
+        // adding the observer, so that the observer is notified of the change.
+        refreshIdentityError();
+        if (SigninFeatureMap.isEnabled(SigninFeatures.MAKE_IDENTITY_MANAGER_SOURCE_OF_ACCOUNTS)
+                && !mAccountsPromise.isFulfilled()) {
+            updateCache();
+        }
     }
 
     /**
@@ -278,85 +422,272 @@ public class ProfileDataCache implements IdentityManager.Observer, AccountsChang
         ThreadUtils.assertOnUiThread();
         mObservers.removeObserver(observer);
         if (mObservers.isEmpty()) {
-            mAccountManagerFacade.removeObserver(this);
             mIdentityManager.removeObserver(this);
+            if (mAiTierRingEnabled && mSubscriptionEligibilityService != null) {
+                mSubscriptionEligibilityService.removeObserver(this);
+            }
+            if (mSyncService != null) {
+                mSyncService.removeSyncStateChangedListener(this);
+            }
+            if (SigninFeatureMap.isEnabled(
+                    SigninFeatures.MAKE_IDENTITY_MANAGER_SOURCE_OF_ACCOUNTS)) {
+                mIdentityManager.removeObserver(
+                        assumeNonNull(mIdentityManagerAccountsChangeObserver));
+            } else {
+                mAccountManagerFacade.removeObserver(
+                        assumeNonNull(mAccountManagerAccountsChangeObserver));
+            }
         }
     }
 
+    /** Implements {@link SubscriptionEligibilityService.Observer}. */
     @Override
-    public void onCoreAccountInfosChanged() {
+    public void onAiSubscriptionTierChanged() {
+        // AI tier rings are only displayed for eligible tiers. We must update the cache
+        // when the tier changes so that the ring is applied (or removed) accordingly.
+        if (!mAiTierRingEnabled) return;
+        updateCache();
+    }
+
+    /** Implements {@link SubscriptionEligibilityService.Observer}. */
+    @Override
+    public void onSubscriptionBenefitsChanged() {
+        // Subscription benefits ring is only displayed for eligible tiers. We must update the cache
+        // when benefits change so that the ring is applied (or removed) accordingly.
+        if (!mAiTierRingEnabled) return;
         updateCache();
     }
 
     /** Implements {@link IdentityManager.Observer}. */
     @Override
-    public void onExtendedAccountInfoUpdated(@Nullable AccountInfo accountInfo) {
-        // We don't update the cache if the account information and ProfileDataCache config mean
-        // that we would just be returning the default profile data.
-        if (accountInfo != null
-                && (accountInfo.hasDisplayableInfo()
-                        || getBadgeConfigForAccount(accountInfo.getId()) != null)) {
-            var displayableProfileData = toDisplayableProfileData(accountInfo);
-            mAccountsCache.putAccount(
-                    new AccountsCache.AccountEntry(accountInfo.getId(), displayableProfileData));
-            fireOnProfileDataUpdated(displayableProfileData);
-        }
+    public void onPrimaryAccountChanged(PrimaryAccountChangeEvent eventDetails) {
+        // AI tier rings are only displayed for the primary account. We must update the cache
+        // when the primary account changes so that the ring is applied (or removed) accordingly.
+        if (!mAiTierRingEnabled) return;
+        updateCache();
     }
 
-    /**
-     * @return Whether the cache contains non-default profile data for the given account.
-     */
-    public boolean hasProfileDataForTesting(String accountEmail) {
-        return mAccountsCache.getByEmail(accountEmail) != null;
+    /** Implements {@link IdentityManager.Observer}. */
+    @Override
+    public void onExtendedAccountInfoUpdated(AccountInfo accountInfo) {
+        if (mIdentityManager.findExtendedAccountInfoByAccountId(accountInfo.getId()) == null) {
+            // Account was removed from the IdentityManager.
+            // Cache will be updated by onRefreshTokenRemovedForAccount() callback.
+            return;
+        }
+        if (SigninFeatureMap.isEnabled(SigninFeatures.MAKE_IDENTITY_MANAGER_SOURCE_OF_ACCOUNTS)) {
+            // Only known accounts are updated here. New accounts are added by
+            // onRefreshTokenUpdatedForAccount() once they have a refresh token, as observers rely
+            // on the accounts with refresh tokens.
+            if (!mAccountsCache.containsKey(accountInfo.getId())) return;
+        }
+        updateCache(accountInfo);
+    }
+
+    /** Implements {@link SyncService.SyncStateChangedListener}. */
+    @Override
+    public void syncStateChanged() {
+        refreshIdentityError();
+    }
+
+    /** Checks if the cache contains profile data for the given account ID. */
+    public boolean hasProfileDataForTesting(CoreAccountId accountId) {
+        return mAccountsCache.containsKey(accountId);
     }
 
     private void updateCache() {
-        var accounts = mAccountManagerFacade.getAccounts();
-        if (!accounts.isFulfilled()) {
-            // When the list of accounts is ready - onCoreAccountInfosChanged will call
-            // updateCache again.
+        final @Nullable List<AccountInfo> coreAccounts = getCoreAccountsIfLoaded();
+        final @Nullable AccountInfo primaryAccountInfo = mIdentityManager.getPrimaryAccountInfo();
+
+        // If the full account list is not loaded yet, cache the primary account (if present)
+        // for getById() lookups, but do not fulfill the getAccounts() Promise.
+        if (coreAccounts == null) {
+            if (primaryAccountInfo != null) {
+                var profileData = toDisplayableProfileData(primaryAccountInfo);
+                mAccountsCache.put(primaryAccountInfo.getId(), profileData);
+                fireOnProfileDataUpdated(profileData);
+            }
             return;
         }
 
-        List<AccountsCache.AccountEntry> displayableAccounts = new ArrayList<>();
-        for (CoreAccountInfo account : accounts.getResult()) {
-            var accountInfo = mIdentityManager.findExtendedAccountInfoByAccountId(account.getId());
-            if (accountInfo != null
-                    && (accountInfo.hasDisplayableInfo()
-                            || getBadgeConfigForAccount(accountInfo.getId()) != null)) {
-                displayableAccounts.add(
-                        new AccountsCache.AccountEntry(
-                                accountInfo.getId(), toDisplayableProfileData(accountInfo)));
-            }
+        // The primary account can be set before it appears in the loaded coreAccounts list.
+        final var allAccounts = new ArrayList<>(coreAccounts);
+        if (primaryAccountInfo != null) {
+            allAccounts.add(primaryAccountInfo);
         }
-        mAccountsCache.setAccounts(displayableAccounts);
+        updateCache(allAccounts);
+    }
 
-        mAccountsCache
-                .getAll()
-                .then((Callback<List<DisplayableProfileData>>) this::fireOnAccountsUpdated);
+    /**
+     * Updates the cached profile data of a single account and notifies the observers about it.
+     * onAccountsUpdated() is only called if MAKE_IDENTITY_MANAGER_SOURCE_OF_ACCOUNTS flag is
+     * enabled and the {@link #getAccounts()} Promise is fulfilled. onProfileDataUpdated() is always
+     * called.
+     *
+     * <p>TODO(crbug.com/571803558): updateCache() and addToCache() methods have similar logic and
+     * should be unified after the MAKE_IDENTITY_MANAGER_SOURCE_OF_ACCOUNTS flag cleanup.
+     */
+    private void updateCache(final AccountInfo accountInfo) {
+        if (SigninFeatureMap.isEnabled(SigninFeatures.MAKE_IDENTITY_MANAGER_SOURCE_OF_ACCOUNTS)) {
+            assert mAccountsCache.containsKey(accountInfo.getId());
+        }
+        var profileData = toDisplayableProfileData(accountInfo);
+        mAccountsCache.put(accountInfo.getId(), profileData);
+        refreshAccountsPromiseIfFulfilled();
+        if (SigninFeatureMap.isEnabled(SigninFeatures.MAKE_IDENTITY_MANAGER_SOURCE_OF_ACCOUNTS)
+                && mAccountsPromise.isFulfilled()) {
+            fireOnAccountsUpdated(mAccountsPromise.getResult());
+        }
+        fireOnProfileDataUpdated(profileData);
+    }
+
+    /**
+     * Adds a new account to the cache and notifies the observers about the updated account list and
+     * the profile data of the added account. Must only be called once the account list has been
+     * loaded, i.e. the {@link #getAccounts()} Promise is fulfilled.
+     *
+     * <p>TODO(crbug.com/571803558): updateCache() and addToCache() methods have similar logic and
+     * should be unified after the MAKE_IDENTITY_MANAGER_SOURCE_OF_ACCOUNTS flag cleanup.
+     */
+    private void addToCache(final AccountInfo accountInfo) {
+        assert !mAccountsCache.containsKey(accountInfo.getId());
+        assert mAccountsPromise.isFulfilled();
+        var profileData = toDisplayableProfileData(accountInfo);
+        mAccountsCache.put(accountInfo.getId(), profileData);
+        mAccountsPromise = Promise.fulfilled(new ArrayList<>(mAccountsCache.values()));
+        fireOnAccountsUpdated(mAccountsPromise.getResult());
+        fireOnProfileDataUpdated(profileData);
+    }
+
+    private void updateCache(List<AccountInfo> accounts) {
+        var displayableAccounts = new LinkedHashMap<CoreAccountId, DisplayableProfileData>();
+        for (AccountInfo account : accounts) {
+            // Use computeIfAbsent to avoid overriding existing entries and redundant avatar
+            // generation.
+            displayableAccounts.computeIfAbsent(
+                    account.getId(),
+                    id -> {
+                        var extendedAccountInfo =
+                                mIdentityManager.findExtendedAccountInfoByAccountId(id);
+                        return toDisplayableProfileData(
+                                extendedAccountInfo != null ? extendedAccountInfo : account);
+                    });
+        }
+        mAccountsCache.clear();
+        mAccountsCache.putAll(displayableAccounts);
+        List<DisplayableProfileData> allAccounts = new ArrayList<>(mAccountsCache.values());
+        if (!mAccountsPromise.isFulfilled()) {
+            mAccountsPromise.fulfill(allAccounts);
+        } else {
+            mAccountsPromise = Promise.fulfilled(allAccounts);
+        }
+
+        fireOnAccountsUpdated(allAccounts);
         // TODO(crbug.com/485130949): Remove that callback after implementation of
         // onAccountsUpdated() in all UIs. (Blocked by crbug.com/480239119)
-        mAccountsCache
-                .getAll()
-                .then((Callback<List<DisplayableProfileData>>) this::fireOnProfileDataUpdated);
+        fireOnProfileDataUpdated(allAccounts);
+    }
+
+    /**
+     * Keeps the {@link #getAccounts()} Promise in sync after a single cache entry changes. Does
+     * nothing until the full account list has been loaded.
+     */
+    private void refreshAccountsPromiseIfFulfilled() {
+        if (mAccountsPromise.isFulfilled()) {
+            mAccountsPromise = Promise.fulfilled(new ArrayList<>(mAccountsCache.values()));
+        }
     }
 
     private DisplayableProfileData toDisplayableProfileData(AccountInfo accountInfo) {
         Drawable croppedAvatar =
                 accountInfo.getAccountImage() != null
                         ? AvatarGenerator.makeRoundAvatar(
-                                mContext.getResources(), accountInfo.getAccountImage(), mImageSize)
+                                mContext.getResources(), accountInfo.getAccountImage(), mAvatarSize)
                         : mPlaceholderImage;
-        BadgeConfig badgeConfig = getBadgeConfigForAccount(accountInfo.getId());
-        if (badgeConfig != null) {
-            croppedAvatar = overlayBadgeOnUserPicture(badgeConfig, croppedAvatar);
+        BadgeConfig badgeConfig = mPerAccountBadgeConfig.get(accountInfo.getId());
+        // Only the primary account can have a tier; the others' isn't known.
+        int aiSubscriptionTier =
+                isPrimaryAccount(accountInfo) ? getPrimaryAccountAiSubscriptionTier() : 0;
+        boolean hasAiTierRing = false;
+
+        if (mAiTierRingEnabled) {
+            croppedAvatar = padAvatarForAiTierRing(croppedAvatar);
         }
-        return new DisplayableProfileData(
-                accountInfo.getEmail(),
-                croppedAvatar,
-                accountInfo.getFullName(),
-                accountInfo.getGivenName(),
-                accountInfo.canHaveEmailAddressDisplayed());
+
+        if (badgeConfig != null) {
+            croppedAvatar =
+                    overlayBadgeOnUserPicture(badgeConfig, croppedAvatar, mAiTierRingEnabled);
+        } else {
+            hasAiTierRing = isEligibleForAiTierRing(aiSubscriptionTier);
+            if (hasAiTierRing) {
+                croppedAvatar = overlayAiRingOnAvatar(croppedAvatar);
+            }
+        }
+
+        if (SigninFeatureMap.isEnabled(SigninFeatures.MAKE_IDENTITY_MANAGER_SOURCE_OF_ACCOUNTS)) {
+            return new DisplayableProfileData(
+                    accountInfo.getId(),
+                    accountInfo.getEmail(),
+                    croppedAvatar,
+                    accountInfo.getFullName(),
+                    accountInfo.getGivenName(),
+                    accountInfo.canHaveEmailAddressDisplayed(),
+                    hasAiTierRing,
+                    aiSubscriptionTier);
+        } else {
+            final var shouldPopulateNames = accountInfo.hasDisplayableInfo() || badgeConfig != null;
+            return new DisplayableProfileData(
+                    accountInfo.getId(),
+                    accountInfo.getEmail(),
+                    croppedAvatar,
+                    shouldPopulateNames ? accountInfo.getFullName() : null,
+                    shouldPopulateNames ? accountInfo.getGivenName() : null,
+                    accountInfo.canHaveEmailAddressDisplayed(),
+                    hasAiTierRing,
+                    aiSubscriptionTier);
+        }
+    }
+
+    private boolean isPrimaryAccount(AccountInfo accountInfo) {
+        AccountInfo primaryAccount = mIdentityManager.getPrimaryAccountInfo();
+        return primaryAccount != null && primaryAccount.getId().equals(accountInfo.getId());
+    }
+
+    /**
+     * Returns the AI subscription tier of the primary account, or 0 if it has none or if this cache
+     * doesn't know it. Only the SubscriptionEligibilityService passed to {@link
+     * #createWithAiTierRing} knows the tier.
+     */
+    private int getPrimaryAccountAiSubscriptionTier() {
+        if (mSubscriptionEligibilityService == null) return 0;
+        return mSubscriptionEligibilityService.getAiSubscriptionTier();
+    }
+
+    private boolean isEligibleForAiTierRing(int aiSubscriptionTier) {
+        // Identity errors take precedence over the ring. The server can also exclude tiers. The
+        // tier is checked first so that accounts without one, the vast majority, don't call into
+        // native code.
+        return aiSubscriptionTier > 0
+                && !mHasIdentityError
+                && AiSubscriptionTierNames.shouldShowDecoration(aiSubscriptionTier);
+    }
+
+    /**
+     * Updates {@link #hasIdentityError()}. If it changed, rebuilds the profile data of the primary
+     * account, the only one that can have the AI tier ring, and notifies the observers.
+     */
+    private void refreshIdentityError() {
+        boolean hasIdentityError =
+                mSyncService != null
+                        && mSyncService.getUserActionableError() != UserActionableError.NONE;
+        if (hasIdentityError == mHasIdentityError) return;
+        mHasIdentityError = hasIdentityError;
+
+        // Profile data that isn't cached yet uses the new value once it's built.
+        AccountInfo primaryAccount = mIdentityManager.getPrimaryAccountInfo();
+        if (primaryAccount == null || !mAccountsCache.containsKey(primaryAccount.getId())) return;
+        var accountInfo = findAccountInfo(primaryAccount.getId());
+        if (accountInfo != null) updateCache(accountInfo);
     }
 
     private void fireOnAccountsUpdated(List<DisplayableProfileData> accounts) {
@@ -377,11 +708,58 @@ public class ProfileDataCache implements IdentityManager.Observer, AccountsChang
         }
     }
 
+    private @Nullable AccountInfo findAccountInfo(CoreAccountId accountId) {
+        var accountInfo = mIdentityManager.findExtendedAccountInfoByAccountId(accountId);
+        if (accountInfo != null) {
+            return accountInfo;
+        }
+        var coreAccounts = getCoreAccountsIfLoaded();
+        if (coreAccounts != null) {
+            for (var coreAccountInfo : coreAccounts) {
+                if (coreAccountInfo.getId().equals(accountId)) {
+                    return coreAccountInfo;
+                }
+            }
+        }
+        var primaryAccountInfo = mIdentityManager.getPrimaryAccountInfo();
+        if (primaryAccountInfo != null && primaryAccountInfo.getId().equals(accountId)) {
+            return primaryAccountInfo;
+        }
+        return null;
+    }
+
+    private @Nullable List<AccountInfo> getCoreAccountsIfLoaded() {
+        if (SigninFeatureMap.isEnabled(SigninFeatures.MAKE_IDENTITY_MANAGER_SOURCE_OF_ACCOUNTS)) {
+            switch (mIdentityManager.getRefreshTokensLoadingState()) {
+                case RefreshTokensLoadingState.SUCCEEDED:
+                    return mIdentityManager.getExtendedAccountInfoForAccountsWithRefreshToken();
+                case RefreshTokensLoadingState.FAILED:
+                    return List.of();
+                default:
+                    return null;
+            }
+        } else {
+            var accounts = mAccountManagerFacade.getAccounts();
+            if (accounts.isFulfilled()) {
+                return accounts.getResult();
+            }
+            return null;
+        }
+    }
+
     // TODO(crbug.com/40944114): Consider using UiUtils.drawIconWithBadge instead.
-    private Drawable overlayBadgeOnUserPicture(BadgeConfig badgeConfig, Drawable userPicture) {
+    private Drawable overlayBadgeOnUserPicture(
+            BadgeConfig badgeConfig, Drawable userPicture, boolean isPadded) {
+        int padding = isPadded ? mTotalPadding : 0;
+
         int badgeSize = badgeConfig.getBadgeSize();
-        int badgedPictureWidth = Math.max(badgeConfig.getPosition().x + badgeSize, mImageSize);
-        int badgedPictureHeight = Math.max(badgeConfig.getPosition().y + badgeSize, mImageSize);
+        int badgeX = badgeConfig.getPosition().x + padding;
+        int badgeY = badgeConfig.getPosition().y + padding;
+        int borderSize = badgeConfig.getBorderSize();
+
+        int badgedPictureWidth = isPadded ? mImageSize : Math.max(badgeX + badgeSize, mImageSize);
+        int badgedPictureHeight = isPadded ? mImageSize : Math.max(badgeY + badgeSize, mImageSize);
+
         Bitmap badgedPicture =
                 Bitmap.createBitmap(
                         badgedPictureWidth, badgedPictureHeight, Bitmap.Config.ARGB_8888);
@@ -391,24 +769,58 @@ public class ProfileDataCache implements IdentityManager.Observer, AccountsChang
 
         // Cut a transparent hole through the background image.
         // This will serve as a border to the badge being overlaid.
-        Paint paint = new Paint();
-        paint.setAntiAlias(true);
+        Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         paint.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.CLEAR));
         float badgeRadius = (float) badgeSize / 2;
-        float badgeCenterX = badgeConfig.getPosition().x + badgeRadius;
-        float badgeCenterY = badgeConfig.getPosition().y + badgeRadius;
-        canvas.drawCircle(
-                badgeCenterX, badgeCenterY, badgeRadius + badgeConfig.getBorderSize(), paint);
+        float badgeCenterX = badgeX + badgeRadius;
+        float badgeCenterY = badgeY + badgeRadius;
+        canvas.drawCircle(badgeCenterX, badgeCenterY, badgeRadius + borderSize, paint);
 
         // Draw the badge
         Drawable badge = badgeConfig.getBadge();
-        badge.setBounds(
-                badgeConfig.getPosition().x,
-                badgeConfig.getPosition().y,
-                badgeConfig.getPosition().x + badgeSize,
-                badgeConfig.getPosition().y + badgeSize);
+        badge.setBounds(badgeX, badgeY, badgeX + badgeSize, badgeY + badgeSize);
         badge.draw(canvas);
         return new BitmapDrawable(mContext.getResources(), badgedPicture);
+    }
+
+    private Drawable padAvatarForAiTierRing(Drawable userPicture) {
+        Bitmap badgedPicture = Bitmap.createBitmap(mImageSize, mImageSize, Bitmap.Config.ARGB_8888);
+        Canvas canvas = new Canvas(badgedPicture);
+
+        Rect oldBounds = userPicture.getBounds();
+        userPicture.setBounds(
+                mTotalPadding,
+                mTotalPadding,
+                mImageSize - mTotalPadding,
+                mImageSize - mTotalPadding);
+        userPicture.draw(canvas);
+        userPicture.setBounds(oldBounds);
+
+        return new BitmapDrawable(mContext.getResources(), badgedPicture);
+    }
+
+    private Drawable overlayAiRingOnAvatar(Drawable paddedPicture) {
+        Bitmap badgedPicture = ((BitmapDrawable) paddedPicture).getBitmap();
+        Canvas canvas = new Canvas(badgedPicture);
+
+        Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        paint.setStyle(Paint.Style.STROKE);
+        paint.setStrokeWidth(mRingThicknessPx);
+
+        RectF bounds = new RectF(0, 0, badgedPicture.getWidth(), badgedPicture.getHeight());
+        float strokeInset = mRingThicknessPx / 2f;
+        bounds.inset(strokeInset, strokeInset);
+
+        if (mBrandingDelegate != null && !bounds.isEmpty()) {
+            paint.setShader(mBrandingDelegate.getRingShader(bounds));
+        } else {
+            // Fall back to the default solid blue color if no delegate or shader is provided.
+            paint.setColor(Color.BLUE);
+            paint.setShader(null);
+        }
+
+        canvas.drawOval(bounds, paint);
+        return paddedPicture;
     }
 
     private static Drawable getScaledPlaceholderImage(Context context, int imageSize) {
@@ -425,78 +837,61 @@ public class ProfileDataCache implements IdentityManager.Observer, AccountsChang
         return new BitmapDrawable(context.getResources(), output);
     }
 
-    private @Nullable BadgeConfig getBadgeConfigForAccount(CoreAccountId accountId) {
-        return mPerAccountBadgeConfig.get(accountId) != null
-                ? mPerAccountBadgeConfig.get(accountId)
-                : mDefaultBadgeConfig;
+    private class AccountManagerAccountsChangeObserver implements AccountsChangeObserver {
+
+        /** Implements {@link AccountsChangeObserver}. */
+        @Override
+        public void onAccountsChanged() {
+            assert !SigninFeatureMap.isEnabled(
+                    SigninFeatures.MAKE_IDENTITY_MANAGER_SOURCE_OF_ACCOUNTS);
+            updateCache(mAccountManagerFacade.getAccounts().getResult());
+        }
     }
 
-    private static final class AccountsCache {
+    private class IdentityManagerAccountsChangeObserver implements IdentityManager.Observer {
 
-        private Promise<Map<CoreAccountId, DisplayableProfileData>> mAccounts = new Promise<>();
-
-        private Promise<List<DisplayableProfileData>> getAll() {
-            if (mAccounts.isFulfilled()) {
-                return Promise.fulfilled(new ArrayList<>(mAccounts.getResult().values()));
-            } else {
-                return mAccounts.then(
-                        (Function<
-                                        Map<CoreAccountId, DisplayableProfileData>,
-                                        List<DisplayableProfileData>>)
-                                accounts -> new ArrayList<>(accounts.values()));
-            }
+        /** Implements {@link IdentityManager.Observer}. */
+        @Override
+        public void onRefreshTokensLoaded(@RefreshTokensLoadingState int state) {
+            assert SigninFeatureMap.isEnabled(
+                    SigninFeatures.MAKE_IDENTITY_MANAGER_SOURCE_OF_ACCOUNTS);
+            updateCache();
         }
 
-        private void setAccounts(List<AccountEntry> accounts) {
-            var accountsMap = new LinkedHashMap<CoreAccountId, DisplayableProfileData>();
-            for (var account : accounts) {
-                accountsMap.put(account.mAccountId, account.mProfileData);
-            }
-
-            if (mAccounts.isFulfilled()) {
-                mAccounts = Promise.fulfilled(accountsMap);
-            } else {
-                mAccounts.fulfill(accountsMap);
-            }
+        /**
+         * Implements {@link IdentityManager.Observer}.
+         *
+         * <p>TODO(crbug.com/569915868): Observe OnExtendedAccountInfoUpdated instead.
+         */
+        @Override
+        public void onRefreshTokenUpdatedForAccount(CoreAccountInfo coreAccountInfo) {
+            assert SigninFeatureMap.isEnabled(
+                    SigninFeatures.MAKE_IDENTITY_MANAGER_SOURCE_OF_ACCOUNTS);
+            if (mIdentityManager.getRefreshTokensLoadingState()
+                    != RefreshTokensLoadingState.SUCCEEDED) return;
+            // Refresh token updates are sent for all accounts on every reload of accounts. Profile
+            // data changes of known accounts are handled by onExtendedAccountInfoUpdated(), so only
+            // newly added accounts have to be handled here. This is the first point where
+            // getExtendedAccountInfoForAccountsWithRefreshToken() returns the new account, which
+            // observers of onAccountsUpdated() rely on.
+            if (mAccountsCache.containsKey(coreAccountInfo.getId())) return;
+            var accountInfo =
+                    mIdentityManager.findExtendedAccountInfoByAccountId(coreAccountInfo.getId());
+            addToCache(assumeNonNull(accountInfo));
         }
 
-        private void putAccount(AccountEntry account) {
-            if (mAccounts.isFulfilled()) {
-                final var accounts = mAccounts.getResult();
-                accounts.put(account.mAccountId, account.mProfileData);
-                mAccounts = Promise.fulfilled(accounts);
-            } else {
-                final var accounts = new LinkedHashMap<CoreAccountId, DisplayableProfileData>();
-                accounts.put(account.mAccountId, account.mProfileData);
-                mAccounts.fulfill(accounts);
-            }
-        }
-
-        private @Nullable DisplayableProfileData getByEmail(String email) {
-            if (mAccounts.isFulfilled()) {
-                for (var account : mAccounts.getResult().values()) {
-                    if (account.getAccountEmail().equals(email)) {
-                        return account;
-                    }
-                }
-            }
-            return null;
-        }
-
-        private @Nullable DisplayableProfileData getByAccountId(CoreAccountId accountId) {
-            if (mAccounts.isFulfilled()) {
-                return mAccounts.getResult().get(accountId);
-            }
-            return null;
-        }
-
-        private static final class AccountEntry {
-            private final CoreAccountId mAccountId;
-            private final DisplayableProfileData mProfileData;
-
-            private AccountEntry(CoreAccountId accountId, DisplayableProfileData profileData) {
-                mAccountId = accountId;
-                mProfileData = profileData;
+        /**
+         * Implements {@link IdentityManager.Observer}.
+         *
+         * <p>TODO(crbug.com/569915868): Observe OnExtendedAccountInfoRemoved instead.
+         */
+        @Override
+        public void onRefreshTokenRemovedForAccount(CoreAccountId accountId) {
+            assert SigninFeatureMap.isEnabled(
+                    SigninFeatures.MAKE_IDENTITY_MANAGER_SOURCE_OF_ACCOUNTS);
+            if (mIdentityManager.getRefreshTokensLoadingState()
+                    == RefreshTokensLoadingState.SUCCEEDED) {
+                updateCache(mIdentityManager.getExtendedAccountInfoForAccountsWithRefreshToken());
             }
         }
     }

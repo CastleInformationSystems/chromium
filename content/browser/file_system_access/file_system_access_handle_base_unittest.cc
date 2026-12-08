@@ -4,18 +4,23 @@
 
 #include "content/browser/file_system_access/file_system_access_handle_base.h"
 
+#include "base/files/file_util.h"
 #include "base/files/scoped_temp_dir.h"
+#include "base/path_service.h"
 #include "base/strings/strcat.h"
 #include "base/test/bind.h"
 #include "base/test/gmock_callback_support.h"
 #include "base/test/scoped_feature_list.h"
+#include "base/test/scoped_path_override.h"
 #include "base/test/task_environment.h"
 #include "base/test/test_future.h"
 #include "components/services/storage/public/cpp/buckets/bucket_locator.h"
 #include "content/browser/blob_storage/chrome_blob_storage_context.h"
 #include "content/browser/file_system_access/features.h"
+#include "content/browser/file_system_access/mock_file_system_access_permission_context.h"
 #include "content/browser/file_system_access/mock_file_system_access_permission_grant.h"
 #include "content/public/test/browser_task_environment.h"
+#include "net/base/schemeful_site.h"
 #include "storage/browser/blob/blob_storage_context.h"
 #include "storage/browser/quota/quota_manager_proxy.h"
 #include "storage/browser/test/test_file_system_context.h"
@@ -45,6 +50,7 @@ using FileSystemAccessPermissionMode =
 using FileSystemAccessStatus = blink::mojom::FileSystemAccessStatus;
 using UserActivationState =
     FileSystemAccessPermissionGrant::UserActivationState;
+using HandleType = FileSystemAccessPermissionContext::HandleType;
 
 // Verifies that the `FileSystemAccessStatus` and `PermissionStatus` returned by
 // `DoRequestPermission()` match the expected values.
@@ -91,8 +97,12 @@ MATCHER_P2(PermissionStatusIs,
 
 }  // namespace
 
-class TestFileSystemAccessHandle : public FileSystemAccessHandleBase {
+class TestFileSystemAccessHandle final : public FileSystemAccessHandleBase {
  public:
+  using FileSystemAccessHandleBase::DoGetCloudIdentifiers;
+  using FileSystemAccessHandleBase::GetRenamePermission;
+  using FileSystemAccessHandleBase::RenamePermission;
+
   TestFileSystemAccessHandle(FileSystemAccessManagerImpl* manager,
                              const BindingContext& context,
                              const storage::FileSystemURL& url,
@@ -103,6 +113,8 @@ class TestFileSystemAccessHandle : public FileSystemAccessHandleBase {
   base::WeakPtr<FileSystemAccessHandleBase> AsWeakPtr() override {
     return weak_factory_.GetWeakPtr();
   }
+  // Returns `HandleType::kFile` for test handle instances.
+  HandleType GetHandleType() const override { return HandleType::kFile; }
   base::WeakPtrFactory<TestFileSystemAccessHandle> weak_factory_{this};
 };
 
@@ -144,12 +156,12 @@ class FileSystemAccessHandleTestBase : public testing::Test {
     }
     EXPECT_CALL(grant,
                 RequestPermission_(kFrameId, UserActivationState::kRequired, _))
-        .WillOnce(
-            testing::DoAll(testing::InvokeWithoutArgs([&grant, new_status]() {
-                             EXPECT_CALL(grant, GetStatus())
-                                 .WillRepeatedly(testing::Return(new_status));
-                           }),
-                           RunOnceCallback<2>(outcome)));
+        .WillOnce(testing::DoAll(
+            [&grant, new_status]() {
+              EXPECT_CALL(grant, GetStatus())
+                  .WillRepeatedly(testing::Return(new_status));
+            },
+            RunOnceCallback<2>(outcome)));
   }
 
   // Creates a `TestFileSystemAccessHandle` in a frame or worker context with a
@@ -157,7 +169,8 @@ class FileSystemAccessHandleTestBase : public testing::Test {
   TestFileSystemAccessHandle CreateTestHandle() {
     auto context = is_worker()
                        ? FileSystemAccessManagerImpl::BindingContext(
-                             kTestStorageKey, kTestURL, kWorkerProcessId)
+                             kTestStorageKey, kTestURL, kWorkerProcessId,
+                             /*is_third_party_context=*/false)
                        : FileSystemAccessManagerImpl::BindingContext(
                              kTestStorageKey, kTestURL, kFrameId);
     return TestFileSystemAccessHandle(
@@ -221,9 +234,101 @@ TEST_P(FileSystemAccessHandleGetReadPermissionStatusTest, DoesReturnStatus) {
   EXPECT_EQ(PermissionStatus::GRANTED, handle.GetReadPermissionStatus());
 }
 
+// Verifies that `GetReadPermissionStatus()` reports `GRANTED` in a third-party
+// context when the underlying read grant holds `GRANTED` (e.g. from user drop
+// or transfer).
+TEST_P(FileSystemAccessHandleGetReadPermissionStatusTest,
+       ThirdPartyContext_GrantedWhenGrantIsGranted) {
+  const blink::StorageKey kThirdPartyStorageKey = blink::StorageKey::Create(
+      url::Origin::Create(GURL("https://example.com/")),
+      net::SchemefulSite(GURL("https://other.com/")),
+      blink::mojom::AncestorChainBit::kCrossSite);
+
+  auto context = is_worker()
+                     ? FileSystemAccessManagerImpl::BindingContext(
+                           kThirdPartyStorageKey, kTestURL, kWorkerProcessId,
+                           /*is_third_party_context=*/true)
+                     : FileSystemAccessManagerImpl::BindingContext(
+                           kThirdPartyStorageKey, kTestURL, kFrameId);
+  TestFileSystemAccessHandle handle(
+      manager_.get(), context,
+      FileSystemURL::CreateForTest(kThirdPartyStorageKey,
+                                   storage::kFileSystemTypeLocal,
+                                   base::FilePath::FromUTF8Unsafe("/test")),
+      handle_state_);
+
+  EXPECT_CALL(*read_grant_, GetStatus())
+      .WillRepeatedly(testing::Return(PermissionStatus::GRANTED));
+  EXPECT_EQ(handle.GetReadPermissionStatus(), PermissionStatus::GRANTED);
+}
+
+// Verifies that `GetReadPermissionStatus()` reports `DENIED` in a third-party
+// context when the underlying read grant is `ASK` or `DENIED`.
+TEST_P(FileSystemAccessHandleGetReadPermissionStatusTest,
+       ThirdPartyContext_DeniedWhenGrantNotGranted) {
+  const blink::StorageKey kThirdPartyStorageKey = blink::StorageKey::Create(
+      url::Origin::Create(GURL("https://example.com/")),
+      net::SchemefulSite(GURL("https://other.com/")),
+      blink::mojom::AncestorChainBit::kCrossSite);
+
+  auto context = is_worker()
+                     ? FileSystemAccessManagerImpl::BindingContext(
+                           kThirdPartyStorageKey, kTestURL, kWorkerProcessId,
+                           /*is_third_party_context=*/true)
+                     : FileSystemAccessManagerImpl::BindingContext(
+                           kThirdPartyStorageKey, kTestURL, kFrameId);
+  TestFileSystemAccessHandle handle(
+      manager_.get(), context,
+      FileSystemURL::CreateForTest(kThirdPartyStorageKey,
+                                   storage::kFileSystemTypeLocal,
+                                   base::FilePath::FromUTF8Unsafe("/test")),
+      handle_state_);
+
+  EXPECT_CALL(*read_grant_, GetStatus())
+      .WillOnce(testing::Return(PermissionStatus::ASK))
+      .WillOnce(testing::Return(PermissionStatus::DENIED));
+  EXPECT_EQ(handle.GetReadPermissionStatus(), PermissionStatus::DENIED);
+  EXPECT_EQ(handle.GetReadPermissionStatus(), PermissionStatus::DENIED);
+}
+
 INSTANTIATE_TEST_SUITE_P(
     All,
     FileSystemAccessHandleGetReadPermissionStatusTest,
+    testing::ValuesIn(kTestContextParams),
+    [](const testing::TestParamInfo<TestContextParam>& info) {
+      return info.param.test_name;
+    });
+
+class FileSystemAccessHandleCheckReadAccessTest
+    : public FileSystemAccessHandleParamTestBase {};
+
+TEST_P(FileSystemAccessHandleCheckReadAccessTest, AllowedWhenGranted) {
+  auto handle = CreateTestHandle();
+
+  EXPECT_CALL(*read_grant_, GetStatus())
+      .WillOnce(testing::Return(PermissionStatus::GRANTED));
+  EXPECT_TRUE(handle.CheckReadAccess().has_value());
+}
+
+TEST_P(FileSystemAccessHandleCheckReadAccessTest, DeniedWhenNotGranted) {
+  auto handle = CreateTestHandle();
+
+  EXPECT_CALL(*read_grant_, GetStatus())
+      .WillOnce(testing::Return(PermissionStatus::ASK));
+  auto result = handle.CheckReadAccess();
+  ASSERT_FALSE(result.has_value());
+  EXPECT_EQ(result.error()->status, FileSystemAccessStatus::kPermissionDenied);
+
+  EXPECT_CALL(*read_grant_, GetStatus())
+      .WillOnce(testing::Return(PermissionStatus::DENIED));
+  result = handle.CheckReadAccess();
+  ASSERT_FALSE(result.has_value());
+  EXPECT_EQ(result.error()->status, FileSystemAccessStatus::kPermissionDenied);
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    All,
+    FileSystemAccessHandleCheckReadAccessTest,
     testing::ValuesIn(kTestContextParams),
     [](const testing::TestParamInfo<TestContextParam>& info) {
       return info.param.test_name;
@@ -412,6 +517,158 @@ TEST_P(FileSystemAccessDoRequestReadPermissionTest, AlreadyDenied) {
       DoRequestPermission(handle, FileSystemAccessPermissionMode::kRead),
       PermissionStatusIs(FileSystemAccessStatus::kOk,
                          PermissionStatus::DENIED));
+}
+
+// Verifies that `DoRequestPermission()` rejects read access requests for a
+// handle bound to a third-party context, even when the underlying permission
+// grant holds status `GRANTED`. Dispatches no permission prompt requests to the
+// frame and returns status `PermissionStatus::DENIED` with error
+// `kSecurityError`.
+TEST_P(FileSystemAccessDoRequestReadPermissionTest,
+       ThirdPartyContext_ReadPermissionBlocked) {
+  const blink::StorageKey kThirdPartyStorageKey = blink::StorageKey::Create(
+      url::Origin::Create(GURL("https://example.com/")),
+      net::SchemefulSite(GURL("https://other.com/")),
+      blink::mojom::AncestorChainBit::kCrossSite);
+
+  auto context = is_worker()
+                     ? FileSystemAccessManagerImpl::BindingContext(
+                           kThirdPartyStorageKey, kTestURL, kWorkerProcessId,
+                           /*is_third_party_context=*/true)
+                     : FileSystemAccessManagerImpl::BindingContext(
+                           kThirdPartyStorageKey, kTestURL, kFrameId);
+  TestFileSystemAccessHandle handle(
+      manager_.get(), context,
+      FileSystemURL::CreateForTest(kThirdPartyStorageKey,
+                                   storage::kFileSystemTypeLocal,
+                                   base::FilePath::FromUTF8Unsafe("/test")),
+      handle_state_);
+
+  EXPECT_CALL(*read_grant_, GetStatus())
+      .WillRepeatedly(testing::Return(PermissionStatus::GRANTED));
+
+  // No permission prompt requests should be dispatched to the frame.
+  EXPECT_CALL(*read_grant_,
+              RequestPermission_(testing::_, testing::_, testing::_))
+      .Times(0);
+  EXPECT_CALL(*write_grant_,
+              RequestPermission_(testing::_, testing::_, testing::_))
+      .Times(0);
+
+  // In an unfixed state, `DoRequestPermission()` checks only whether the active
+  // grant status differs from `ASK`. When the status is `GRANTED` (inherited
+  // from a first-party origin), read access is permitted without evaluating the
+  // third-party embedding hierarchy.
+  EXPECT_THAT(
+      DoRequestPermission(handle, FileSystemAccessPermissionMode::kRead),
+      PermissionStatusIs(FileSystemAccessStatus::kSecurityError,
+                         PermissionStatus::DENIED));
+}
+
+// Verifies that `GetReadPermissionStatus()` returns `PermissionStatus::DENIED`
+// for a non-drag-and-drop handle in a third-party context holding a denied
+// grant.
+TEST_P(FileSystemAccessDoRequestReadPermissionTest,
+       GetReadPermissionStatus_ThirdPartyContext_Blocked) {
+  const blink::StorageKey kThirdPartyStorageKey = blink::StorageKey::Create(
+      url::Origin::Create(GURL("https://example.com/")),
+      net::SchemefulSite(GURL("https://other.com/")),
+      blink::mojom::AncestorChainBit::kCrossSite);
+
+  auto context = is_worker()
+                     ? FileSystemAccessManagerImpl::BindingContext(
+                           kThirdPartyStorageKey, kTestURL, kWorkerProcessId,
+                           /*is_third_party_context=*/true)
+                     : FileSystemAccessManagerImpl::BindingContext(
+                           kThirdPartyStorageKey, kTestURL, kFrameId);
+  auto deny_grant = base::MakeRefCounted<
+      testing::StrictMock<MockFileSystemAccessPermissionGrant>>();
+  FileSystemAccessManagerImpl::SharedHandleState deny_state(deny_grant,
+                                                            write_grant_);
+  TestFileSystemAccessHandle handle(
+      manager_.get(), context,
+      FileSystemURL::CreateForTest(kThirdPartyStorageKey,
+                                   storage::kFileSystemTypeLocal,
+                                   base::FilePath::FromUTF8Unsafe("/test")),
+      deny_state);
+
+  EXPECT_CALL(*deny_grant, GetStatus())
+      .WillRepeatedly(testing::Return(PermissionStatus::DENIED));
+
+  EXPECT_EQ(handle.GetReadPermissionStatus(), PermissionStatus::DENIED);
+}
+
+// Verifies that `GetReadPermissionStatus()` returns `GRANTED` in a third-party
+// context if the handle originated from a drag-and-drop operation.
+TEST_P(FileSystemAccessDoRequestReadPermissionTest,
+       GetReadPermissionStatus_ThirdPartyContext_DragAndDrop_Allowed) {
+  const blink::StorageKey kThirdPartyStorageKey = blink::StorageKey::Create(
+      url::Origin::Create(GURL("https://example.com/")),
+      net::SchemefulSite(GURL("https://other.com/")),
+      blink::mojom::AncestorChainBit::kCrossSite);
+
+  auto context = is_worker()
+                     ? FileSystemAccessManagerImpl::BindingContext(
+                           kThirdPartyStorageKey, kTestURL, kWorkerProcessId,
+                           /*is_third_party_context=*/true)
+                     : FileSystemAccessManagerImpl::BindingContext(
+                           kThirdPartyStorageKey, kTestURL, kFrameId);
+  TestFileSystemAccessHandle handle(
+      manager_.get(), context,
+      FileSystemURL::CreateForTest(kThirdPartyStorageKey,
+                                   storage::kFileSystemTypeLocal,
+                                   base::FilePath::FromUTF8Unsafe("/test")),
+      FileSystemAccessManagerImpl::SharedHandleState(read_grant_,
+                                                     write_grant_));
+
+  EXPECT_CALL(*read_grant_, GetStatus())
+      .WillRepeatedly(testing::Return(PermissionStatus::GRANTED));
+
+  EXPECT_EQ(handle.GetReadPermissionStatus(), PermissionStatus::GRANTED);
+}
+
+// Verifies that `DoGetCloudIdentifiers()` returns `kSecurityError` for a
+// handle bound to a third-party context without active read grant.
+TEST_P(FileSystemAccessDoRequestReadPermissionTest,
+       DoGetCloudIdentifiers_ThirdPartyContext_SecurityError) {
+  base::test::ScopedFeatureList features;
+  features.InitAndEnableFeature(
+      blink::features::kFileSystemAccessGetCloudIdentifiers);
+
+  const blink::StorageKey kThirdPartyStorageKey = blink::StorageKey::Create(
+      url::Origin::Create(GURL("https://example.com/")),
+      net::SchemefulSite(GURL("https://other.com/")),
+      blink::mojom::AncestorChainBit::kCrossSite);
+
+  auto context = is_worker()
+                     ? FileSystemAccessManagerImpl::BindingContext(
+                           kThirdPartyStorageKey, kTestURL, kWorkerProcessId,
+                           /*is_third_party_context=*/true)
+                     : FileSystemAccessManagerImpl::BindingContext(
+                           kThirdPartyStorageKey, kTestURL, kFrameId);
+  auto deny_grant = base::MakeRefCounted<
+      testing::StrictMock<MockFileSystemAccessPermissionGrant>>();
+  FileSystemAccessManagerImpl::SharedHandleState deny_state(deny_grant,
+                                                            write_grant_);
+  TestFileSystemAccessHandle handle(
+      manager_.get(), context,
+      FileSystemURL::CreateForTest(kThirdPartyStorageKey,
+                                   storage::kFileSystemTypeLocal,
+                                   base::FilePath::FromUTF8Unsafe("/test")),
+      deny_state);
+
+  EXPECT_CALL(*deny_grant, GetStatus())
+      .WillRepeatedly(testing::Return(PermissionStatus::DENIED));
+
+  base::test::TestFuture<
+      blink::mojom::FileSystemAccessErrorPtr,
+      std::vector<blink::mojom::FileSystemAccessCloudIdentifierPtr>>
+      future;
+  handle.DoGetCloudIdentifiers(
+      FileSystemAccessPermissionContext::HandleType::kFile,
+      future.GetCallback());
+  EXPECT_EQ(future.Get<0>()->status,
+            blink::mojom::FileSystemAccessStatus::kSecurityError);
 }
 
 class FileSystemAccessDoRequestReadWritePermissionTest
@@ -1086,6 +1343,168 @@ TEST_P(FileSystemAccessDoRequestWritePermissionTest, AlreadyDenied) {
                          PermissionStatus::DENIED));
 }
 
+// Verifies that `DoRequestPermission()` rejects write access requests for a
+// handle bound to a third-party context, even when the underlying permission
+// grant holds status `GRANTED`. Dispatches no permission prompt requests to the
+// frame and returns status `PermissionStatus::DENIED` with error
+// `kSecurityError`.
+TEST_P(FileSystemAccessDoRequestWritePermissionTest, ThirdPartyContextBlocked) {
+  base::test::ScopedFeatureList features;
+  features.InitAndEnableFeature(blink::features::kFileSystemAccessWriteMode);
+
+  const blink::StorageKey kThirdPartyStorageKey = blink::StorageKey::Create(
+      url::Origin::Create(GURL("https://example.com/")),
+      net::SchemefulSite(GURL("https://other.com/")),
+      blink::mojom::AncestorChainBit::kCrossSite);
+
+  auto context = is_worker()
+                     ? FileSystemAccessManagerImpl::BindingContext(
+                           kThirdPartyStorageKey, kTestURL, kWorkerProcessId,
+                           /*is_third_party_context=*/true)
+                     : FileSystemAccessManagerImpl::BindingContext(
+                           kThirdPartyStorageKey, kTestURL, kFrameId);
+  TestFileSystemAccessHandle handle(
+      manager_.get(), context,
+      FileSystemURL::CreateForTest(kThirdPartyStorageKey,
+                                   storage::kFileSystemTypeLocal,
+                                   base::FilePath::FromUTF8Unsafe("/test")),
+      handle_state_);
+
+  EXPECT_CALL(*write_grant_, GetStatus())
+      .WillRepeatedly(testing::Return(PermissionStatus::GRANTED));
+
+  // No permission prompt requests should be dispatched to the frame.
+  EXPECT_CALL(*read_grant_,
+              RequestPermission_(testing::_, testing::_, testing::_))
+      .Times(0);
+  EXPECT_CALL(*write_grant_,
+              RequestPermission_(testing::_, testing::_, testing::_))
+      .Times(0);
+
+  // In an unfixed state, `DoRequestPermission()` checks only whether the active
+  // write grant status differs from `ASK`, skipping third-party ancestor checks
+  // and allowing cross-origin frames to modify local files.
+  EXPECT_THAT(
+      DoRequestPermission(handle, FileSystemAccessPermissionMode::kWrite),
+      PermissionStatusIs(FileSystemAccessStatus::kSecurityError,
+                         PermissionStatus::DENIED));
+}
+
+// Verifies that operational handle write operations invoked via
+// `RunWithPermission()` are blocked for a handle bound to a third-party
+// context, routing to the failure callback with `kSecurityError` instead of
+// executing the success callback.
+TEST_P(FileSystemAccessDoRequestWritePermissionTest,
+       RunWithPermission_ThirdPartyContext_Blocked) {
+  base::test::ScopedFeatureList features;
+  features.InitAndEnableFeature(blink::features::kFileSystemAccessWriteMode);
+
+  const blink::StorageKey kThirdPartyStorageKey = blink::StorageKey::Create(
+      url::Origin::Create(GURL("https://example.com/")),
+      net::SchemefulSite(GURL("https://other.com/")),
+      blink::mojom::AncestorChainBit::kCrossSite);
+
+  auto context = is_worker()
+                     ? FileSystemAccessManagerImpl::BindingContext(
+                           kThirdPartyStorageKey, kTestURL, kWorkerProcessId,
+                           /*is_third_party_context=*/true)
+                     : FileSystemAccessManagerImpl::BindingContext(
+                           kThirdPartyStorageKey, kTestURL, kFrameId);
+  TestFileSystemAccessHandle handle(
+      manager_.get(), context,
+      FileSystemURL::CreateForTest(kThirdPartyStorageKey,
+                                   storage::kFileSystemTypeLocal,
+                                   base::FilePath::FromUTF8Unsafe("/test")),
+      handle_state_);
+
+  EXPECT_CALL(*write_grant_, GetStatus())
+      .WillRepeatedly(testing::Return(PermissionStatus::GRANTED));
+
+  base::test::TestFuture<bool> success_future;
+  base::test::TestFuture<blink::mojom::FileSystemAccessErrorPtr, bool>
+      failure_future;
+
+  handle.RunWithPermission(blink::mojom::FileSystemAccessPermissionMode::kWrite,
+                           success_future.GetCallback(),
+                           failure_future.GetCallback(), true);
+
+  // In an unfixed state, `RunWithPermission()` checks only whether the write
+  // grant status differs from `ASK`. When `GRANTED`, it directly invokes the
+  // success callback, allowing third-party contexts to write without
+  // validation.
+  EXPECT_FALSE(success_future.IsReady())
+      << "RunWithPermission unexpectedly executed success callback in "
+         "third-party context";
+  ASSERT_TRUE(failure_future.IsReady())
+      << "RunWithPermission did not invoke failure callback in third-party "
+         "context";
+  EXPECT_EQ(failure_future.Get<0>()->status,
+            blink::mojom::FileSystemAccessStatus::kSecurityError);
+}
+
+// Verifies that `GetWritePermissionStatus()` returns `DENIED` in a third-party
+// context, even when the underlying permission grant holds status `GRANTED`.
+TEST_P(FileSystemAccessDoRequestWritePermissionTest,
+       GetWritePermissionStatus_ThirdPartyContext_Blocked) {
+  base::test::ScopedFeatureList features;
+  features.InitAndEnableFeature(blink::features::kFileSystemAccessWriteMode);
+
+  const blink::StorageKey kThirdPartyStorageKey = blink::StorageKey::Create(
+      url::Origin::Create(GURL("https://example.com/")),
+      net::SchemefulSite(GURL("https://other.com/")),
+      blink::mojom::AncestorChainBit::kCrossSite);
+
+  auto context = is_worker()
+                     ? FileSystemAccessManagerImpl::BindingContext(
+                           kThirdPartyStorageKey, kTestURL, kWorkerProcessId,
+                           /*is_third_party_context=*/true)
+                     : FileSystemAccessManagerImpl::BindingContext(
+                           kThirdPartyStorageKey, kTestURL, kFrameId);
+  TestFileSystemAccessHandle handle(
+      manager_.get(), context,
+      FileSystemURL::CreateForTest(kThirdPartyStorageKey,
+                                   storage::kFileSystemTypeLocal,
+                                   base::FilePath::FromUTF8Unsafe("/test")),
+      handle_state_);
+
+  EXPECT_CALL(*write_grant_, GetStatus())
+      .WillRepeatedly(testing::Return(PermissionStatus::GRANTED));
+
+  EXPECT_EQ(handle.GetWritePermissionStatus(), PermissionStatus::DENIED);
+}
+
+// Verifies that `GetWritePermissionStatus()` returns `DENIED` in a third-party
+// context even if the handle originated from a drag-and-drop operation.
+TEST_P(FileSystemAccessDoRequestWritePermissionTest,
+       GetWritePermissionStatus_ThirdPartyContext_DragAndDrop_Blocked) {
+  base::test::ScopedFeatureList features;
+  features.InitAndEnableFeature(blink::features::kFileSystemAccessWriteMode);
+
+  const blink::StorageKey kThirdPartyStorageKey = blink::StorageKey::Create(
+      url::Origin::Create(GURL("https://example.com/")),
+      net::SchemefulSite(GURL("https://other.com/")),
+      blink::mojom::AncestorChainBit::kCrossSite);
+
+  auto context = is_worker()
+                     ? FileSystemAccessManagerImpl::BindingContext(
+                           kThirdPartyStorageKey, kTestURL, kWorkerProcessId,
+                           /*is_third_party_context=*/true)
+                     : FileSystemAccessManagerImpl::BindingContext(
+                           kThirdPartyStorageKey, kTestURL, kFrameId);
+  TestFileSystemAccessHandle handle(
+      manager_.get(), context,
+      FileSystemURL::CreateForTest(kThirdPartyStorageKey,
+                                   storage::kFileSystemTypeLocal,
+                                   base::FilePath::FromUTF8Unsafe("/test")),
+      FileSystemAccessManagerImpl::SharedHandleState(read_grant_,
+                                                     write_grant_));
+
+  EXPECT_CALL(*write_grant_, GetStatus())
+      .WillRepeatedly(testing::Return(PermissionStatus::GRANTED));
+
+  EXPECT_EQ(handle.GetWritePermissionStatus(), PermissionStatus::DENIED);
+}
+
 class FileSystemAccessDoGetPermissionStatusTest
     : public FileSystemAccessHandleParamTestBase {
  public:
@@ -1143,8 +1562,9 @@ TEST_P(FileSystemAccessHandleGetParentURLTest, CustomBucketLocator) {
       base::FilePath::FromUTF8Unsafe("/test"));
   TestFileSystemAccessHandle default_handle(
       manager_.get(),
-      FileSystemAccessManagerImpl::BindingContext(kTestStorageKey, kTestURL,
-                                                  /*worker_process_id=*/1),
+      FileSystemAccessManagerImpl::BindingContext(
+          kTestStorageKey, kTestURL,
+          /*worker_process_id=*/1, /*is_third_party_context=*/false),
       default_bucket_url, handle_state_);
   EXPECT_FALSE(default_handle.GetParentURLForTesting().bucket());
 
@@ -1158,8 +1578,9 @@ TEST_P(FileSystemAccessHandleGetParentURLTest, CustomBucketLocator) {
   custom_bucket_url.SetBucket(custom_bucket);
   TestFileSystemAccessHandle custom_handle(
       manager_.get(),
-      FileSystemAccessManagerImpl::BindingContext(kTestStorageKey, kTestURL,
-                                                  /*worker_process_id=*/1),
+      FileSystemAccessManagerImpl::BindingContext(
+          kTestStorageKey, kTestURL,
+          /*worker_process_id=*/1, /*is_third_party_context=*/false),
       custom_bucket_url, handle_state_);
   EXPECT_TRUE(custom_handle.GetParentURLForTesting().bucket());
   EXPECT_EQ(custom_handle.GetParentURLForTesting().bucket().value(),
@@ -1563,5 +1984,463 @@ INSTANTIATE_TEST_SUITE_P(
     [](const testing::TestParamInfo<TestContextParam>& info) {
       return info.param.test_name;
     });
+
+class FileSystemAccessHandleGetRenamePermissionTest
+    : public FileSystemAccessHandleTestBase {
+ public:
+  void SetUp() override {
+    FileSystemAccessHandleTestBase::SetUp();
+    manager_->SetPermissionContextForTesting(&permission_context_);
+
+    dummy_read_grant_ = base::MakeRefCounted<
+        testing::NiceMock<MockFileSystemAccessPermissionGrant>>();
+    ON_CALL(permission_context_, GetReadPermissionGrant(_, _, _, _))
+        .WillByDefault(testing::Return(dummy_read_grant_));
+
+    dummy_write_grant_ = base::MakeRefCounted<
+        testing::NiceMock<MockFileSystemAccessPermissionGrant>>();
+    ON_CALL(*dummy_write_grant_, GetStatus())
+        .WillByDefault(testing::Return(PermissionStatus::ASK));
+    ON_CALL(permission_context_, GetWritePermissionGrant(_, _, _, _))
+        .WillByDefault(testing::Return(dummy_write_grant_));
+  }
+
+  void TearDown() override {
+    manager_->SetPermissionContextForTesting(nullptr);
+    FileSystemAccessHandleTestBase::TearDown();
+  }
+
+ protected:
+  bool is_worker() const override { return false; }
+
+  void SetUpMockGrants(
+      const storage::FileSystemURL& dest_url,
+      PermissionStatus target_status,
+      std::optional<PermissionStatus> parent_status = std::nullopt) {
+    auto target_write_grant = base::MakeRefCounted<
+        testing::NiceMock<MockFileSystemAccessPermissionGrant>>();
+    ON_CALL(*target_write_grant, GetStatus())
+        .WillByDefault(testing::Return(target_status));
+    EXPECT_CALL(permission_context_,
+                GetWritePermissionGrant(
+                    kTestStorageKey.origin(),
+                    testing::Field(&content::PathInfo::path, dest_url.path()),
+                    HandleType::kFile,
+                    FileSystemAccessPermissionContext::AccessTrigger::
+                        kProgrammaticRead))
+        .WillOnce(testing::Return(target_write_grant));
+
+    if (parent_status.has_value()) {
+      auto parent_write_grant = base::MakeRefCounted<
+          testing::NiceMock<MockFileSystemAccessPermissionGrant>>();
+      ON_CALL(*parent_write_grant, GetStatus())
+          .WillByDefault(testing::Return(*parent_status));
+      EXPECT_CALL(
+          permission_context_,
+          GetWritePermissionGrant(kTestStorageKey.origin(),
+                                  testing::Field(&content::PathInfo::path,
+                                                 dest_url.path().DirName()),
+                                  HandleType::kDirectory,
+                                  FileSystemAccessPermissionContext::
+                                      AccessTrigger::kProgrammaticRead))
+          .WillOnce(testing::Return(parent_write_grant));
+    } else {
+      EXPECT_CALL(permission_context_,
+                  GetWritePermissionGrant(_, _, HandleType::kDirectory, _))
+          .Times(0);
+    }
+  }
+
+  testing::NiceMock<MockFileSystemAccessPermissionContext> permission_context_;
+  scoped_refptr<MockFileSystemAccessPermissionGrant> dummy_read_grant_;
+  scoped_refptr<MockFileSystemAccessPermissionGrant> dummy_write_grant_;
+};
+
+TEST_F(FileSystemAccessHandleGetRenamePermissionTest, OPFSDestination) {
+  auto handle = CreateTestHandle();
+  storage::FileSystemURL dest_url = FileSystemURL::CreateForTest(
+      kTestStorageKey, storage::kFileSystemTypeTemporary,
+      base::FilePath::FromUTF8Unsafe("dest"));
+
+  EXPECT_EQ(handle.GetRenamePermission("dest",
+                                       /*has_transient_user_activation=*/false,
+                                       dest_url),
+            TestFileSystemAccessHandle::RenamePermission::kAllowOverwrite);
+}
+
+TEST_F(FileSystemAccessHandleGetRenamePermissionTest,
+       TargetFileHasWriteAccess) {
+  auto handle = CreateTestHandle();
+  storage::FileSystemURL dest_url = FileSystemURL::CreateForTest(
+      kTestStorageKey, storage::kFileSystemTypeLocal,
+      base::FilePath::FromUTF8Unsafe("/test/dest"));
+
+  SetUpMockGrants(dest_url, PermissionStatus::GRANTED);
+
+  EXPECT_EQ(handle.GetRenamePermission("dest",
+                                       /*has_transient_user_activation=*/false,
+                                       dest_url),
+            TestFileSystemAccessHandle::RenamePermission::kAllowOverwrite);
+}
+
+TEST_F(FileSystemAccessHandleGetRenamePermissionTest, FlagOff_WithGesture) {
+  base::test::ScopedFeatureList features;
+  features.InitAndDisableFeature(
+      features::kFileSystemAccessRenameRequiresParentWritePermission);
+
+  auto handle = CreateTestHandle();
+  storage::FileSystemURL dest_url = FileSystemURL::CreateForTest(
+      kTestStorageKey, storage::kFileSystemTypeLocal,
+      base::FilePath::FromUTF8Unsafe("/test/dest"));
+
+  SetUpMockGrants(dest_url, PermissionStatus::ASK);
+
+  EXPECT_EQ(handle.GetRenamePermission("dest",
+                                       /*has_transient_user_activation=*/true,
+                                       dest_url),
+            TestFileSystemAccessHandle::RenamePermission::
+                kAllowRenameWithoutOverwrite);
+}
+
+TEST_F(FileSystemAccessHandleGetRenamePermissionTest, FlagOff_NoGesture) {
+  base::test::ScopedFeatureList features;
+  features.InitAndDisableFeature(
+      features::kFileSystemAccessRenameRequiresParentWritePermission);
+
+  auto handle = CreateTestHandle();
+  storage::FileSystemURL dest_url = FileSystemURL::CreateForTest(
+      kTestStorageKey, storage::kFileSystemTypeLocal,
+      base::FilePath::FromUTF8Unsafe("/test/dest"));
+
+  SetUpMockGrants(dest_url, PermissionStatus::ASK);
+
+  EXPECT_EQ(handle.GetRenamePermission("dest",
+                                       /*has_transient_user_activation=*/false,
+                                       dest_url),
+            TestFileSystemAccessHandle::RenamePermission::kDeny);
+}
+
+TEST_F(FileSystemAccessHandleGetRenamePermissionTest,
+       FlagOn_ParentHasWriteAccess) {
+  base::test::ScopedFeatureList features;
+  features.InitAndEnableFeatureWithParameters(
+      features::kFileSystemAccessRenameRequiresParentWritePermission,
+      {{features::kOnlyInHomedir.name, "false"}});
+
+  auto handle = CreateTestHandle();
+  storage::FileSystemURL dest_url = FileSystemURL::CreateForTest(
+      kTestStorageKey, storage::kFileSystemTypeLocal,
+      base::FilePath::FromUTF8Unsafe("/test/dest"));
+
+  SetUpMockGrants(dest_url, PermissionStatus::ASK, PermissionStatus::GRANTED);
+
+  EXPECT_EQ(handle.GetRenamePermission("dest",
+                                       /*has_transient_user_activation=*/false,
+                                       dest_url),
+            TestFileSystemAccessHandle::RenamePermission::kAllowOverwrite);
+}
+
+TEST_F(FileSystemAccessHandleGetRenamePermissionTest,
+       FlagOn_ParentNoWriteAccess) {
+  base::test::ScopedFeatureList features;
+  features.InitAndEnableFeatureWithParameters(
+      features::kFileSystemAccessRenameRequiresParentWritePermission,
+      {{features::kOnlyInHomedir.name, "false"}});
+
+  auto handle = CreateTestHandle();
+  storage::FileSystemURL dest_url = FileSystemURL::CreateForTest(
+      kTestStorageKey, storage::kFileSystemTypeLocal,
+      base::FilePath::FromUTF8Unsafe("/test/dest"));
+
+  SetUpMockGrants(dest_url, PermissionStatus::ASK, PermissionStatus::ASK);
+
+  EXPECT_EQ(
+      handle.GetRenamePermission(
+          "dest",
+          /*has_transient_user_activation=*/true,  // gesture shouldn't bypass
+          dest_url),
+      TestFileSystemAccessHandle::RenamePermission::kDeny);
+}
+
+TEST_F(FileSystemAccessHandleGetRenamePermissionTest, OnlyInHomedir_InHomeDir) {
+  base::test::ScopedFeatureList features;
+  features.InitAndEnableFeatureWithParameters(
+      features::kFileSystemAccessRenameRequiresParentWritePermission,
+      {{features::kOnlyInHomedir.name, "true"}});
+
+  base::FilePath home_dir = dir_.GetPath().AppendASCII("home");
+  ASSERT_TRUE(base::CreateDirectory(home_dir));
+  home_dir = base::MakeAbsoluteFilePath(home_dir);
+  ASSERT_FALSE(home_dir.empty());
+  base::ScopedPathOverride home_override(base::DIR_HOME, home_dir);
+
+  auto handle = CreateTestHandle();
+  // Destination is inside the home directory: /home/test/dest
+  storage::FileSystemURL dest_url = FileSystemURL::CreateForTest(
+      kTestStorageKey, storage::kFileSystemTypeLocal,
+      home_dir.AppendASCII("test").AppendASCII("dest"));
+
+  SetUpMockGrants(dest_url, PermissionStatus::ASK, PermissionStatus::ASK);
+
+  EXPECT_EQ(handle.GetRenamePermission("dest",
+                                       /*has_transient_user_activation=*/true,
+                                       dest_url),
+            TestFileSystemAccessHandle::RenamePermission::kDeny);
+}
+
+TEST_F(FileSystemAccessHandleGetRenamePermissionTest,
+       OnlyInHomedir_OutsideHomeDir) {
+  base::test::ScopedFeatureList features;
+  features.InitAndEnableFeatureWithParameters(
+      features::kFileSystemAccessRenameRequiresParentWritePermission,
+      {{features::kOnlyInHomedir.name, "true"}});
+
+  base::FilePath home_dir = dir_.GetPath().AppendASCII("home");
+  ASSERT_TRUE(base::CreateDirectory(home_dir));
+  home_dir = base::MakeAbsoluteFilePath(home_dir);
+  ASSERT_FALSE(home_dir.empty());
+  base::ScopedPathOverride home_override(base::DIR_HOME, home_dir);
+
+  auto handle = CreateTestHandle();
+  // Destination is outside the home directory: /other/dest
+  base::FilePath other_dir = dir_.GetPath().AppendASCII("other");
+  ASSERT_TRUE(base::CreateDirectory(other_dir));
+  other_dir = base::MakeAbsoluteFilePath(other_dir);
+  ASSERT_FALSE(other_dir.empty());
+  storage::FileSystemURL dest_url = FileSystemURL::CreateForTest(
+      kTestStorageKey, storage::kFileSystemTypeLocal,
+      other_dir.AppendASCII("dest"));
+
+  SetUpMockGrants(dest_url, PermissionStatus::ASK, std::nullopt);
+
+  EXPECT_EQ(handle.GetRenamePermission("dest",
+                                       /*has_transient_user_activation=*/true,
+                                       dest_url),
+            TestFileSystemAccessHandle::RenamePermission::
+                kAllowRenameWithoutOverwrite);
+}
+
+
+class FileSystemAccessHandleDoRequestPermissionLifecycleTest
+    : public FileSystemAccessDoRequestPermissionTestBase {
+ protected:
+  bool is_worker() const override { return false; }
+};
+
+// Tests that `DoRequestPermission()` does not encounter a UAF when
+// `kFileSystemAccessWriteMode` is enabled and the handle is destroyed during
+// the first grant's `RequestPermission()` call. Verifies that the second grant
+// request is not invoked and the completion callback is dropped without
+// executing.
+TEST_F(FileSystemAccessHandleDoRequestPermissionLifecycleTest,
+       HandleDestroyedDuringFirstGrantRequest_WriteModeEnabled) {
+  base::test::ScopedFeatureList features;
+  features.InitAndEnableFeature(blink::features::kFileSystemAccessWriteMode);
+
+  auto handle = std::make_unique<TestFileSystemAccessHandle>(
+      manager_.get(),
+      FileSystemAccessManagerImpl::BindingContext(kTestStorageKey, kTestURL,
+                                                  kFrameId),
+      FileSystemURL::CreateForTest(kTestStorageKey,
+                                   storage::kFileSystemTypeTest,
+                                   base::FilePath::FromUTF8Unsafe("/test")),
+      handle_state_);
+
+  EXPECT_CALL(*read_grant_, GetStatus())
+      .WillRepeatedly(testing::Return(PermissionStatus::ASK));
+  EXPECT_CALL(*write_grant_, GetStatus())
+      .WillRepeatedly(testing::Return(PermissionStatus::ASK));
+
+  // Simulates the handle being destroyed (e.g. pipe disconnect) during the
+  // first grant request.
+  EXPECT_CALL(*read_grant_,
+              RequestPermission_(kFrameId, UserActivationState::kRequired, _))
+      .WillOnce(
+          [&](GlobalRenderFrameHostId, UserActivationState,
+              base::OnceCallback<void(
+                  FileSystemAccessPermissionGrant::PermissionRequestOutcome)>&
+                  cb) {
+            handle.reset();
+            std::move(cb).Run(FileSystemAccessPermissionGrant::
+                                  PermissionRequestOutcome::kUserGranted);
+          });
+
+  // Because the handle is destroyed, the subsequent write grant request should
+  // not be invoked on a dangling handle.
+  EXPECT_CALL(*write_grant_,
+              RequestPermission_(testing::_, testing::_, testing::_))
+      .Times(0);
+
+  base::test::TestFuture<blink::mojom::FileSystemAccessErrorPtr,
+                         PermissionStatus>
+      future;
+  handle->DoRequestPermission(FileSystemAccessPermissionMode::kReadWrite,
+                              future.GetCallback());
+  EXPECT_FALSE(future.IsReady());
+}
+
+// Tests that `DoRequestPermission()` does not encounter a UAF when
+// `kFileSystemAccessWriteMode` is disabled and the handle is destroyed during
+// the first grant's `RequestPermission()` call. Verifies that the second grant
+// request is not invoked and the completion callback is dropped without
+// executing.
+TEST_F(FileSystemAccessHandleDoRequestPermissionLifecycleTest,
+       HandleDestroyedDuringFirstGrantRequest_WriteModeDisabled) {
+  base::test::ScopedFeatureList features;
+  features.InitAndDisableFeature(blink::features::kFileSystemAccessWriteMode);
+
+  auto handle = std::make_unique<TestFileSystemAccessHandle>(
+      manager_.get(),
+      FileSystemAccessManagerImpl::BindingContext(kTestStorageKey, kTestURL,
+                                                  kFrameId),
+      FileSystemURL::CreateForTest(kTestStorageKey,
+                                   storage::kFileSystemTypeTest,
+                                   base::FilePath::FromUTF8Unsafe("/test")),
+      handle_state_);
+
+  EXPECT_CALL(*read_grant_, GetStatus())
+      .WillRepeatedly(testing::Return(PermissionStatus::ASK));
+  EXPECT_CALL(*write_grant_, GetStatus())
+      .WillRepeatedly(testing::Return(PermissionStatus::ASK));
+
+  // Simulates the handle being destroyed (e.g. pipe disconnect) during the
+  // first grant request.
+  EXPECT_CALL(*read_grant_,
+              RequestPermission_(kFrameId, UserActivationState::kRequired, _))
+      .WillOnce(
+          [&](GlobalRenderFrameHostId, UserActivationState,
+              base::OnceCallback<void(
+                  FileSystemAccessPermissionGrant::PermissionRequestOutcome)>&
+                  cb) {
+            handle.reset();
+            std::move(cb).Run(FileSystemAccessPermissionGrant::
+                                  PermissionRequestOutcome::kUserGranted);
+          });
+
+  // Because the handle is destroyed, the subsequent write grant request should
+  // not be invoked on a dangling handle.
+  EXPECT_CALL(*write_grant_,
+              RequestPermission_(testing::_, testing::_, testing::_))
+      .Times(0);
+
+  base::test::TestFuture<blink::mojom::FileSystemAccessErrorPtr,
+                         PermissionStatus>
+      future;
+  handle->DoRequestPermission(FileSystemAccessPermissionMode::kReadWrite,
+                              future.GetCallback());
+  EXPECT_FALSE(future.IsReady());
+}
+
+// Tests that `DoRequestPermission()` does not encounter a UAF when
+// `kFileSystemAccessWriteMode` is enabled and the handle is destroyed during
+// the second grant's `RequestPermission()` call. Verifies that the completion
+// callback is dropped without executing.
+TEST_F(FileSystemAccessHandleDoRequestPermissionLifecycleTest,
+       HandleDestroyedDuringSecondGrantRequest_WriteModeEnabled) {
+  base::test::ScopedFeatureList features;
+  features.InitAndEnableFeature(blink::features::kFileSystemAccessWriteMode);
+
+  auto handle = std::make_unique<TestFileSystemAccessHandle>(
+      manager_.get(),
+      FileSystemAccessManagerImpl::BindingContext(kTestStorageKey, kTestURL,
+                                                  kFrameId),
+      FileSystemURL::CreateForTest(kTestStorageKey,
+                                   storage::kFileSystemTypeTest,
+                                   base::FilePath::FromUTF8Unsafe("/test")),
+      handle_state_);
+
+  EXPECT_CALL(*read_grant_, GetStatus())
+      .WillRepeatedly(testing::Return(PermissionStatus::ASK));
+  EXPECT_CALL(*write_grant_, GetStatus())
+      .WillRepeatedly(testing::Return(PermissionStatus::ASK));
+
+  EXPECT_CALL(*read_grant_,
+              RequestPermission_(kFrameId, UserActivationState::kRequired, _))
+      .WillOnce(
+          [](GlobalRenderFrameHostId, UserActivationState,
+             base::OnceCallback<void(
+                 FileSystemAccessPermissionGrant::PermissionRequestOutcome)>&
+                 cb) {
+            std::move(cb).Run(FileSystemAccessPermissionGrant::
+                                  PermissionRequestOutcome::kUserGranted);
+          });
+
+  // Simulates the handle being destroyed (e.g. pipe disconnect) during the
+  // second grant request.
+  EXPECT_CALL(*write_grant_,
+              RequestPermission_(kFrameId, UserActivationState::kRequired, _))
+      .WillOnce(
+          [&](GlobalRenderFrameHostId, UserActivationState,
+              base::OnceCallback<void(
+                  FileSystemAccessPermissionGrant::PermissionRequestOutcome)>&
+                  cb) {
+            handle.reset();
+            std::move(cb).Run(FileSystemAccessPermissionGrant::
+                                  PermissionRequestOutcome::kUserGranted);
+          });
+
+  base::test::TestFuture<blink::mojom::FileSystemAccessErrorPtr,
+                         PermissionStatus>
+      future;
+  handle->DoRequestPermission(FileSystemAccessPermissionMode::kReadWrite,
+                              future.GetCallback());
+  EXPECT_FALSE(future.IsReady());
+}
+
+// Tests that `DoRequestPermission()` does not encounter a UAF when
+// `kFileSystemAccessWriteMode` is disabled and the handle is destroyed during
+// the second grant's `RequestPermission()` call. Verifies that the completion
+// callback is dropped without executing.
+TEST_F(FileSystemAccessHandleDoRequestPermissionLifecycleTest,
+       HandleDestroyedDuringSecondGrantRequest_WriteModeDisabled) {
+  base::test::ScopedFeatureList features;
+  features.InitAndDisableFeature(blink::features::kFileSystemAccessWriteMode);
+
+  auto handle = std::make_unique<TestFileSystemAccessHandle>(
+      manager_.get(),
+      FileSystemAccessManagerImpl::BindingContext(kTestStorageKey, kTestURL,
+                                                  kFrameId),
+      FileSystemURL::CreateForTest(kTestStorageKey,
+                                   storage::kFileSystemTypeTest,
+                                   base::FilePath::FromUTF8Unsafe("/test")),
+      handle_state_);
+
+  EXPECT_CALL(*read_grant_, GetStatus())
+      .WillRepeatedly(testing::Return(PermissionStatus::ASK));
+  EXPECT_CALL(*write_grant_, GetStatus())
+      .WillRepeatedly(testing::Return(PermissionStatus::ASK));
+
+  EXPECT_CALL(*read_grant_,
+              RequestPermission_(kFrameId, UserActivationState::kRequired, _))
+      .WillOnce(
+          [](GlobalRenderFrameHostId, UserActivationState,
+             base::OnceCallback<void(
+                 FileSystemAccessPermissionGrant::PermissionRequestOutcome)>&
+                 cb) {
+            std::move(cb).Run(FileSystemAccessPermissionGrant::
+                                  PermissionRequestOutcome::kUserGranted);
+          });
+
+  // Simulates the handle being destroyed (e.g. pipe disconnect) during the
+  // second grant request.
+  EXPECT_CALL(*write_grant_,
+              RequestPermission_(kFrameId, UserActivationState::kRequired, _))
+      .WillOnce(
+          [&](GlobalRenderFrameHostId, UserActivationState,
+              base::OnceCallback<void(
+                  FileSystemAccessPermissionGrant::PermissionRequestOutcome)>&
+                  cb) {
+            handle.reset();
+            std::move(cb).Run(FileSystemAccessPermissionGrant::
+                                  PermissionRequestOutcome::kUserGranted);
+          });
+
+  base::test::TestFuture<blink::mojom::FileSystemAccessErrorPtr,
+                         PermissionStatus>
+      future;
+  handle->DoRequestPermission(FileSystemAccessPermissionMode::kReadWrite,
+                              future.GetCallback());
+  EXPECT_FALSE(future.IsReady());
+}
 
 }  // namespace content

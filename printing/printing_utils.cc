@@ -9,6 +9,7 @@
 #include <string>
 #include <string_view>
 
+#include "base/i18n/file_util_icu.h"
 #include "base/logging.h"
 #include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
@@ -29,8 +30,6 @@
 
 #if BUILDFLAG(IS_WIN)
 #include <windows.h>
-
-#include "printing/printing_features.h"
 #endif
 
 namespace printing {
@@ -43,17 +42,15 @@ constexpr size_t kMaxDocumentTitleLength = 80;
 constexpr gfx::Size kIsoA4Microns = gfx::Size(210000, 297000);
 #endif
 
-}  // namespace
-
 std::u16string SimplifyDocumentTitleWithLength(const std::u16string& title,
                                                size_t length) {
   std::u16string no_controls(title);
-  no_controls.erase(
-      std::remove_if(no_controls.begin(), no_controls.end(), &u_iscntrl),
-      no_controls.end());
+  std::erase_if(no_controls, &u_iscntrl);
+
+  base::i18n::ReplaceIllegalCharacters(&no_controls, '_');
 
   static constexpr const char* kCharsToReplace[] = {
-      "\\", "/", "<", ">", ":", "\"", "'", "|", "?", "*", "~",
+      "'", "~", "(", ")", "{", "}",
   };
   for (const char* c : kCharsToReplace) {
     base::ReplaceChars(no_controls, base::ASCIIToUTF16(c), u"_", &no_controls);
@@ -64,32 +61,16 @@ std::u16string SimplifyDocumentTitleWithLength(const std::u16string& title,
   return result;
 }
 
-std::u16string FormatDocumentTitleWithOwnerAndLength(
-    const std::u16string& owner,
-    const std::u16string& title,
-    size_t length) {
-  const std::u16string separator = u": ";
-  DCHECK_LT(separator.size(), length);
-
-  std::u16string short_title =
-      SimplifyDocumentTitleWithLength(owner, length - separator.size());
-  short_title += separator;
-  if (short_title.size() < length) {
-    short_title +=
-        SimplifyDocumentTitleWithLength(title, length - short_title.size());
-  }
-
-  return short_title;
-}
+}  // namespace
 
 std::u16string SimplifyDocumentTitle(const std::u16string& title) {
   return SimplifyDocumentTitleWithLength(title, kMaxDocumentTitleLength);
 }
 
-std::u16string FormatDocumentTitleWithOwner(const std::u16string& owner,
-                                            const std::u16string& title) {
-  return FormatDocumentTitleWithOwnerAndLength(owner, title,
-                                               kMaxDocumentTitleLength);
+std::u16string SimplifyDocumentTitleWithLengthForTesting(
+    const std::u16string& title,
+    size_t length) {
+  return SimplifyDocumentTitleWithLength(title, length);
 }
 
 #if BUILDFLAG(USE_CUPS)
@@ -159,22 +140,6 @@ gfx::Rect GetPrintableAreaDeviceUnits(HDC hdc) {
   }
 
   return printable_area_device_units;
-}
-
-DocumentDataType DetermineDocumentDataType(base::span<const uint8_t> data) {
-  if (LooksLikePdf(data)) {
-    return DocumentDataType::kPdf;
-  }
-  if (LooksLikeXps(data)) {
-    return DocumentDataType::kXps;
-  }
-  return DocumentDataType::kUnknown;
-}
-
-bool LooksLikeXps(base::span<const uint8_t> maybe_xps_data) {
-  constexpr auto kXpsStartsWith = base::span_from_cstring("PK\x03\x04");
-  return maybe_xps_data.size() >= 2000u &&
-         maybe_xps_data.first(kXpsStartsWith.size()) == kXpsStartsWith;
 }
 #endif  // BUILDFLAG(IS_WIN)
 

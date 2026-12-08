@@ -14,7 +14,8 @@
 #include "crypto/aead.h"
 #include "crypto/aes_ctr.h"
 #include "crypto/hmac.h"
-#include "crypto/signature_verifier.h"
+#include "crypto/keypair.h"
+#include "crypto/sign.h"
 
 namespace {
 
@@ -51,19 +52,12 @@ std::optional<std::vector<uint8_t>> DecryptMetadataPayload(
     base::span<const uint8_t> encrypted_metadata,
     base::span<const uint8_t> metadata_encryption_key,
     base::span<const uint8_t, kNearbyShareNumBytesSecretKey> secret_key) {
-  // Init() keeps a reference to the input key, so that reference must outlive
-  // the lifetime of |aead|.
-  auto derived_key = DeriveNearbyShareKey<kNearbyShareNumBytesAesGcmKey>(
+  const auto key = DeriveNearbyShareKey<kNearbyShareNumBytesAesGcmKey>(
       metadata_encryption_key);
-
-  crypto::Aead aead(crypto::Aead::AeadAlgorithm::AES_256_GCM);
-  aead.Init(derived_key);
-
-  return aead.Open(
-      encrypted_metadata,
-      /*nonce=*/
-      DeriveNearbyShareKey<kNearbyShareNumBytesAesGcmIv>(secret_key),
-      /*additional_data=*/base::span<const uint8_t>());
+  const auto nonce =
+      DeriveNearbyShareKey<kNearbyShareNumBytesAesGcmIv>(secret_key);
+  return crypto::aead::Open(crypto::aead::AES_256_GCM, key, encrypted_metadata,
+                            nonce, /*associated_data=*/{});
 }
 
 // Returns true if the HMAC of |decrypted_metadata_key| is
@@ -211,17 +205,16 @@ NearbyShareDecryptedPublicCertificate::
 bool NearbyShareDecryptedPublicCertificate::VerifySignature(
     base::span<const uint8_t> payload,
     base::span<const uint8_t> signature) const {
-  crypto::SignatureVerifier verifier;
-  if (!verifier.VerifyInit(crypto::SignatureVerifier::ECDSA_SHA256, signature,
-                           public_key_)) {
+  std::optional<crypto::keypair::PublicKey> public_key =
+      crypto::keypair::PublicKey::FromSubjectPublicKeyInfo(public_key_);
+  if (!public_key || !public_key->IsEc()) {
     CD_LOG(ERROR, Feature::NS)
         << "Verification failed: Initialization unsuccessful.";
     return false;
   }
 
-  verifier.VerifyUpdate(payload);
-
-  return verifier.VerifyFinal();
+  return crypto::sign::Verify(crypto::sign::ECDSA_SHA256, *public_key, payload,
+                              signature);
 }
 
 std::array<uint8_t, kNearbyShareNumBytesAuthenticationTokenHash>

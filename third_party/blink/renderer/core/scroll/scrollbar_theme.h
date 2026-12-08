@@ -28,6 +28,7 @@
 
 #include "base/check_op.h"
 #include "base/notreached.h"
+#include "third_party/blink/public/platform/web_theme_engine.h"
 #include "third_party/blink/renderer/core/core_export.h"
 #include "third_party/blink/renderer/core/scroll/scroll_types.h"
 #include "third_party/blink/renderer/core/scroll/scrollbar.h"
@@ -37,8 +38,8 @@
 #include "ui/gfx/geometry/rect.h"
 
 namespace blink {
+struct PaintInfo;
 
-class GraphicsContext;
 class ScrollableArea;
 class WebMouseEvent;
 class WebViewImpl;
@@ -97,21 +98,20 @@ class CORE_EXPORT ScrollbarTheme {
 
   // Returns parts of the scrollbar which must be repainted following a change
   // in the thumb position, given scroll positions before and after.
-  virtual ScrollbarPart PartsToInvalidateOnThumbPositionChange(
-      const Scrollbar&,
-      float old_position,
-      float new_position) const {
+  virtual int PartsToInvalidateOnThumbPositionChange(const Scrollbar&,
+                                                     float old_position,
+                                                     float new_position) const {
     return kAllParts;
   }
 
-  virtual void PaintScrollCorner(GraphicsContext&,
+  virtual void PaintScrollCorner(const PaintInfo&,
                                  const ScrollableArea&,
                                  const DisplayItemClient&,
                                  const gfx::Rect& corner_rect);
-  virtual void PaintTickmarks(GraphicsContext&,
+  virtual void PaintTickmarks(const PaintInfo&,
                               const Scrollbar&,
                               const gfx::Rect&);
-  virtual SkColor4f ThumbColor(const Scrollbar&) const { NOTREACHED(); }
+  virtual SkColor4f ThumbColor(const Scrollbar&) const;
 
   virtual bool ShouldCenterOnThumb(const Scrollbar&,
                                    const WebMouseEvent&) const {
@@ -172,12 +172,12 @@ class CORE_EXPORT ScrollbarTheme {
                           gfx::Rect& thumb,
                           gfx::Rect& end_track) const;
 
-  virtual void PaintThumb(GraphicsContext&,
+  virtual void PaintThumb(const PaintInfo&,
                           const Scrollbar&,
                           const gfx::Rect&) {}
 
   // Paints the track (including tickmarks if present) and the buttons.
-  void PaintTrackAndButtons(GraphicsContext&,
+  void PaintTrackAndButtons(const PaintInfo&,
                             const Scrollbar&,
                             const gfx::Rect&);
 
@@ -190,7 +190,10 @@ class CORE_EXPORT ScrollbarTheme {
     return rect;
   }
 
+  // Register a scrollbar to be updated if the native theme changes.
+  // This is currently only implemented by ScrollbarThemeMac.
   virtual void RegisterScrollbar(Scrollbar&) {}
+  virtual bool IsScrollbarRegistered(Scrollbar&) const { return false; }
 
   virtual bool IsMockTheme() const { return false; }
 
@@ -249,17 +252,19 @@ class CORE_EXPORT ScrollbarTheme {
 
   virtual int TickmarkBorderWidth() const { return 0; }
   // Paints the background of the track, not including tickmarks.
-  virtual void PaintTrackBackground(GraphicsContext&,
+  virtual void PaintTrackBackground(const PaintInfo&,
                                     const Scrollbar&,
                                     const gfx::Rect&) {}
-  virtual void PaintButton(GraphicsContext&,
+  virtual void PaintButton(const PaintInfo&,
                            const Scrollbar&,
                            const gfx::Rect&,
                            ScrollbarPart) {}
 
-  virtual void PaintTrackBackgroundAndButtons(GraphicsContext& context,
+  virtual void PaintTrackBackgroundAndButtons(const PaintInfo&,
                                               const Scrollbar&,
                                               const gfx::Rect&);
+  WebThemeEngine::ScrollbarThumbExtraParams BuildScrollbarThumbExtraParams(
+      const Scrollbar&) const;
 
  protected:
   // For GetTheme().

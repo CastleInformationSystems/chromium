@@ -31,12 +31,16 @@ inspector_protocol_generate("protocol_sources") {
   outputs = [
     "inspector/protocol/accessibility.cc",
     "inspector/protocol/accessibility.h",
+    "inspector/protocol/ads.cc",
+    "inspector/protocol/ads.h",
     "inspector/protocol/animation.cc",
     "inspector/protocol/animation.h",
     "inspector/protocol/audits.cc",
     "inspector/protocol/audits.h",
     "inspector/protocol/cache_storage.cc",
     "inspector/protocol/cache_storage.h",
+    "inspector/protocol/crash_report_context.cc",
+    "inspector/protocol/crash_report_context.h",
     "inspector/protocol/css.cc",
     "inspector/protocol/css.h",
     "inspector/protocol/debugger.h",
@@ -126,5 +130,6 @@ source_set("generated") {
   public_deps = [
     "//third_party/inspector_protocol:crdtp",
     "//v8:v8_internal_headers",
+    "//v8/src/inspector:inspector_headers",
   ]
 }

@@ -6,11 +6,11 @@
 
 #include <optional>
 
+#include "ash/accessibility/accessibility_controller.h"
 #include "ash/accessibility/magnifier/fullscreen_magnifier_controller.h"
 #include "ash/capture_mode/capture_mode_camera_controller.h"
 #include "ash/capture_mode/capture_mode_controller.h"
 #include "ash/capture_mode/capture_mode_session.h"
-#include "ash/constants/ash_constants.h"
 #include "ash/constants/ash_features.h"
 #include "ash/constants/ash_pref_names.h"
 #include "ash/constants/ash_switches.h"
@@ -22,16 +22,16 @@
 #include "ash/session/session_controller_impl.h"
 #include "ash/shell.h"
 #include "base/command_line.h"
-#include "base/metrics/histogram_macros.h"
 #include "components/prefs/pref_service.h"
 #include "third_party/skia/include/core/SkColor.h"
-#include "ui/accessibility/accessibility_features.h"
 #include "ui/aura/env.h"
 #include "ui/aura/window.h"
 #include "ui/aura/window_delegate.h"
 #include "ui/base/hit_test.h"
 #include "ui/base/resource/resource_bundle.h"
 #include "ui/base/resource/resource_scale_factor.h"
+#include "ui/compositor/layer_solid_color.h"
+#include "ui/compositor/layer_textured.h"
 #include "ui/compositor/paint_recorder.h"
 #include "ui/display/display.h"
 #include "ui/display/manager/display_manager.h"
@@ -51,12 +51,17 @@ namespace ash {
 
 namespace {
 
+// A color used to set the cursor fill. Assume that no pixels exist in this
+// color in the original cursor. If this is changed, checking logic in
+// `SeparateCursorBitmap` must also be updated.
+constexpr SkColor kFillColorForInvert = SK_ColorMAGENTA;
+
 std::vector<gfx::ImageSkia> GetCursorImages(
-    ui::CursorSize cursor_size,
     ui::mojom::CursorType type,
-    int target_cursor_size_in_dip,
+    std::optional<int> custom_cursor_size,
     float dsf,
     SkColor cursor_color,
+    std::optional<SkColor> outline_color,
     gfx::Point* out_hotspot_in_physical_pixels) {
   std::vector<gfx::ImageSkia> images;
   // Rotation is handled in viz (for aura::Window based cursor)
@@ -64,10 +69,9 @@ std::vector<gfx::ImageSkia> GetCursorImages(
   // rotation here.
   std::optional<ui::CursorData> cursor_data = wm::GetCursorData(
       type, dsf,
-      cursor_size == ui::CursorSize::kLarge
-          ? std::make_optional(target_cursor_size_in_dip * dsf)
-          : std::nullopt,
-      display::Display::ROTATE_0, cursor_color);
+      custom_cursor_size ? std::make_optional(*custom_cursor_size * dsf)
+                         : std::nullopt,
+      display::Display::ROTATE_0, cursor_color, outline_color);
   if (!cursor_data) {
     return images;
   }
@@ -78,7 +82,96 @@ std::vector<gfx::ImageSkia> GetCursorImages(
   return images;
 }
 
+// Separates a cursor bitmap into a mask for backdrop inversion and an overlay
+// for normal rendering. This function assumes the "fill" area of the cursor
+// has been chroma-keyed to SK_ColorMAGENTA.
+void SeparateCursorBitmap(const SkBitmap& original,
+                          SkBitmap* mask,
+                          SkBitmap* overlay) {
+  mask->allocPixels(original.info());
+  mask->eraseColor(SK_ColorTRANSPARENT);
+  overlay->allocPixels(original.info());
+  overlay->eraseColor(SK_ColorTRANSPARENT);
+
+  for (int y = 0; y < original.height(); ++y) {
+    for (int x = 0; x < original.width(); ++x) {
+      SkColor color = original.getColor(x, y);
+      int alpha = SkColorGetA(color);
+      if (alpha == 0) {
+        continue;
+      }
+
+      int r = SkColorGetR(color);
+      int g = SkColorGetG(color);
+      int b = SkColorGetB(color);
+
+      // Magenta weight calculation: we look for pixels where red and blue are
+      // high and green is low.
+      int magenta_amount = std::clamp(std::min(r, b) - g, 0, 255);
+      float w = magenta_amount / 255.0f;
+
+      int mask_alpha = std::clamp(static_cast<int>(alpha * w), 0, 255);
+      int overlay_alpha =
+          std::clamp(static_cast<int>(alpha * (1.0f - w)), 0, 255);
+
+      // If the pixel is partially or fully magenta, it contributes to the mask.
+      if (mask_alpha > 0) {
+        *mask->getAddr32(x, y) = SkPreMultiplyARGB(mask_alpha, 0, 0, 0);
+      }
+
+      // If the pixel has a non-magenta component (like an outline or a colored
+      // accent), we keep it in the overlay. We mathematically un-blend the
+      // flattened RGB values to strip away the magenta and recover the exact
+      // original outline colors.
+      if (overlay_alpha > 0) {
+        int r_orig = 0, g_orig = 0, b_orig = 0;
+        if (w < 1.0f) {
+          float inv_w = 1.0f - w;
+          r_orig =
+              std::clamp(static_cast<int>((r - w * 255.0f) / inv_w), 0, 255);
+          g_orig = std::clamp(static_cast<int>(g / inv_w), 0, 255);
+          b_orig =
+              std::clamp(static_cast<int>((b - w * 255.0f) / inv_w), 0, 255);
+        }
+        *overlay->getAddr32(x, y) =
+            SkPreMultiplyARGB(overlay_alpha, r_orig, g_orig, b_orig);
+      }
+    }
+  }
+}
+
 }  // namespace
+
+class CursorLayerDelegate : public ui::LayerDelegate {
+ public:
+  CursorLayerDelegate() {}
+  CursorLayerDelegate(const CursorLayerDelegate&) = delete;
+  CursorLayerDelegate& operator=(const CursorLayerDelegate&) = delete;
+  ~CursorLayerDelegate() override {}
+
+  void set_images(const std::vector<gfx::ImageSkia>& images) {
+    images_ = images;
+  }
+  void set_size(const gfx::Size& size) { size_ = size; }
+  void set_paint_image_index(int index) { paint_image_index_ = index; }
+
+  // ui::LayerDelegate:
+  void OnPaintLayer(const ui::PaintContext& context) override {
+    if (images_.empty() ||
+        paint_image_index_ >= static_cast<int>(images_.size())) {
+      return;
+    }
+    ui::PaintRecorder recorder(context, size_);
+    recorder.canvas()->DrawImageInt(images_[paint_image_index_], 0, 0);
+  }
+  void OnDeviceScaleFactorChanged(float old_device_scale_factor,
+                                  float new_device_scale_factor) override {}
+
+ private:
+  std::vector<gfx::ImageSkia> images_;
+  int paint_image_index_ = 0;
+  gfx::Size size_;
+};
 
 class CursorWindowDelegate : public aura::WindowDelegate {
  public:
@@ -113,6 +206,10 @@ class CursorWindowDelegate : public aura::WindowDelegate {
   bool CanFocus() override { return false; }
   void OnCaptureLost() override {}
   void OnPaint(const ui::PaintContext& context) override {
+    if (use_inverted_cursor_) {
+      // We will use CursorLayerDelegates to draw instead.
+      return;
+    }
     // No need to cache the output here, the CursorWindow is not invalidated.
     ui::PaintRecorder recorder(context, size_);
     recorder.canvas()->DrawImageInt(cursor_images_[paint_image_index_], 0, 0);
@@ -135,6 +232,18 @@ class CursorWindowDelegate : public aura::WindowDelegate {
       }
       return;
     }
+
+    if (use_inverted_cursor_) {
+      mask_delegate_.set_paint_image_index(paint_image_index_);
+      overlay_delegate_.set_paint_image_index(paint_image_index_);
+      if (mask_layer_) {
+        mask_layer_->SchedulePaint(gfx::Rect(size_));
+      }
+      if (overlay_layer_) {
+        overlay_layer_->SchedulePaint(gfx::Rect(size_));
+      }
+    }
+
     if (cursor_images_.size() == 1) {
       animated_cursor_timer_.Stop();
     } else if (cursor_images_.size() > 1) {
@@ -148,6 +257,18 @@ class CursorWindowDelegate : public aura::WindowDelegate {
   // Schedules to paint the next frame.
   void AdvanceFrame() {
     paint_image_index_ = (paint_image_index_ + 1) % cursor_images_.size();
+
+    if (use_inverted_cursor_) {
+      mask_delegate_.set_paint_image_index(paint_image_index_);
+      overlay_delegate_.set_paint_image_index(paint_image_index_);
+      if (mask_layer_) {
+        mask_layer_->SchedulePaint(gfx::Rect(size_));
+      }
+      if (overlay_layer_) {
+        overlay_layer_->SchedulePaint(gfx::Rect(size_));
+      }
+    }
+
     cursor_window_->SchedulePaintInRect(gfx::Rect(size_));
   }
 
@@ -156,11 +277,85 @@ class CursorWindowDelegate : public aura::WindowDelegate {
                       const std::vector<gfx::ImageSkia>& images) {
     size_ = size;
     cursor_images_ = images;
+
+    if (use_inverted_cursor_) {
+      std::vector<gfx::ImageSkia> mask_images;
+      std::vector<gfx::ImageSkia> overlay_images;
+
+      for (const auto& image : images) {
+        const SkBitmap* bitmap = image.bitmap();
+        if (!bitmap) {
+          continue;
+        }
+        SkBitmap mask_bitmap, overlay_bitmap;
+        SeparateCursorBitmap(*bitmap, &mask_bitmap, &overlay_bitmap);
+        float scale = image.GetRepresentation(1.0f).scale();
+        mask_images.push_back(
+            gfx::ImageSkia::CreateFromBitmap(mask_bitmap, scale));
+        overlay_images.push_back(
+            gfx::ImageSkia::CreateFromBitmap(overlay_bitmap, scale));
+      }
+
+      mask_delegate_.set_images(mask_images);
+      mask_delegate_.set_size(size);
+      overlay_delegate_.set_images(overlay_images);
+      overlay_delegate_.set_size(size);
+
+      if (invert_layer_) {
+        invert_layer_->SetBounds(gfx::Rect(size_));
+      }
+      if (mask_layer_) {
+        mask_layer_->SetBounds(gfx::Rect(size_));
+      }
+      if (overlay_layer_) {
+        overlay_layer_->SetBounds(gfx::Rect(size_));
+      }
+    }
+
     UpdateAnimation();
   }
 
   void SetCursorWindow(aura::Window* window) {
+    if (cursor_window_) {
+      if (invert_layer_) {
+        cursor_window_->layer()->Remove(invert_layer_.get());
+      }
+      if (overlay_layer_) {
+        cursor_window_->layer()->Remove(overlay_layer_.get());
+      }
+    }
+
     cursor_window_ = window;
+
+    if (cursor_window_ && use_inverted_cursor_) {
+      invert_layer_ = std::make_unique<ui::LayerSolidColor>();
+      invert_layer_->SetName("CursorWindowController:Invert");
+      invert_layer_->SetColor(SkColors::kTransparent);
+      invert_layer_->SetBackgroundInverted(true);
+      invert_layer_->SetBounds(gfx::Rect(size_));
+
+      mask_layer_ = std::make_unique<ui::LayerTextured>();
+      mask_layer_->SetName("CursorWindowController:Mask");
+      mask_layer_->set_delegate(&mask_delegate_);
+      mask_layer_->SetFillsBoundsOpaquely(false);
+      mask_layer_->SetBounds(gfx::Rect(size_));
+      invert_layer_->SetMaskLayer(mask_layer_.get());
+
+      overlay_layer_ = std::make_unique<ui::LayerTextured>();
+      overlay_layer_->SetName("CursorWindowController:Overlay");
+      overlay_layer_->set_delegate(&overlay_delegate_);
+      overlay_layer_->SetFillsBoundsOpaquely(false);
+      overlay_layer_->SetBounds(gfx::Rect(size_));
+
+      cursor_window_->layer()->Add(invert_layer_.get());
+      cursor_window_->layer()->Add(overlay_layer_.get());
+
+    } else {
+      invert_layer_.reset();
+      mask_layer_.reset();
+      overlay_layer_.reset();
+    }
+
     UpdateAnimation();
   }
 
@@ -169,19 +364,42 @@ class CursorWindowDelegate : public aura::WindowDelegate {
     return cursor_images_;
   }
 
+  void set_use_inverted_cursor(bool use) {
+    if (use_inverted_cursor_ == use) {
+      return;
+    }
+    use_inverted_cursor_ = use;
+    if (cursor_window_) {
+      SetCursorWindow(cursor_window_);
+    }
+  }
+
  private:
   std::vector<gfx::ImageSkia> cursor_images_;
   int paint_image_index_ = 0;
   raw_ptr<aura::Window> cursor_window_;
   base::RepeatingTimer animated_cursor_timer_;
   gfx::Size size_;
+  bool use_inverted_cursor_ = false;
+
+  // A layer that inverts what is underneath itself.
+  std::unique_ptr<ui::LayerSolidColor> invert_layer_;
+
+  // A layer that masks the inversion to a certain shape.
+  std::unique_ptr<ui::LayerTextured> mask_layer_;
+
+  // An overlay to draw an outline or edges over the masked inversion layer.
+  std::unique_ptr<ui::LayerTextured> overlay_layer_;
+
+  CursorLayerDelegate mask_delegate_;
+  CursorLayerDelegate overlay_delegate_;
 };
 
 CursorWindowController::CursorWindowController()
     : delegate_(new CursorWindowDelegate()) {}
 
 CursorWindowController::~CursorWindowController() {
-  SetContainer(NULL);
+  SetContainer(nullptr);
 }
 
 void CursorWindowController::AddObserver(Observer* observer) {
@@ -192,17 +410,13 @@ void CursorWindowController::RemoveObserver(Observer* observer) {
   observers_.RemoveObserver(observer);
 }
 
-void CursorWindowController::SetLargeCursorSizeInDip(
-    int large_cursor_size_in_dip) {
-  large_cursor_size_in_dip =
-      std::min(large_cursor_size_in_dip, kMaxLargeCursorSize);
-  large_cursor_size_in_dip =
-      std::max(large_cursor_size_in_dip, kMinLargeCursorSize);
-
-  if (large_cursor_size_in_dip_ == large_cursor_size_in_dip)
+void CursorWindowController::SetCustomCursorSize(
+    std::optional<int> custom_cursor_size) {
+  if (custom_cursor_size_ == custom_cursor_size) {
     return;
+  }
 
-  large_cursor_size_in_dip_ = large_cursor_size_in_dip;
+  custom_cursor_size_ = custom_cursor_size;
 
   if (display_.is_valid())
     UpdateCursorImage();
@@ -221,7 +435,24 @@ void CursorWindowController::SetCursorColor(SkColor cursor_color) {
     UpdateCursorImage();
 }
 
+void CursorWindowController::SetCursorInverted(bool inverted) {
+  if (is_inverted_ == inverted) {
+    return;
+  }
+
+  is_inverted_ = inverted;
+
+  // Reset cursor lottie animation cache when new color needs to be applied.
+  wm::ClearCursorAnimationCache();
+
+  UpdateCursorMode();
+}
+
 bool CursorWindowController::ShouldEnableCursorCompositing() {
+  if (is_inverted_) {
+    return true;
+  }
+
   if (base::CommandLine::ForCurrentProcess()->HasSwitch(
           switches::kForceShowCursor)) {
     return false;
@@ -273,14 +504,15 @@ bool CursorWindowController::ShouldEnableCursorCompositing() {
     }
   }
 
-  if (prefs->GetBoolean(prefs::kAccessibilityLargeCursorEnabled)) {
+  if (prefs->GetBoolean(prefs::kAccessibilityLargeCursorEnabled) &&
+      custom_cursor_size_) {
     // If current display's cursor plane size (i.e. maximum cursor size) is
     // larger than the large cursor size, then large cursor can be drawn
     // using hardware plane. Otherwise, software compositing is needed
     // for cursor.
     if (gfx::ConvertSizeToDips(display_.maximum_cursor_size(),
                                display_.device_scale_factor())
-            .height() < large_cursor_size_in_dip_) {
+            .height() < *custom_cursor_size_) {
       return true;
     }
   }
@@ -296,6 +528,7 @@ void CursorWindowController::SetCursorCompositingEnabled(bool enabled) {
   is_cursor_compositing_enabled_ = enabled;
   if (display_.is_valid())
     UpdateCursorImage();
+
   UpdateContainer();
   for (auto& obs : observers_)
     obs.OnCursorCompositingStateChanged(is_cursor_compositing_enabled_);
@@ -357,8 +590,8 @@ void CursorWindowController::OnDockedMagnifierResizingStateChanged(
   }
   const int container_id = is_active ? kShellWindowId_DockedMagnifierContainer
                                      : kShellWindowId_MouseCursorContainer;
-  SetContainer(
-      RootWindowController::ForWindow(container_)->GetContainer(container_id));
+  SetContainer(RootWindowController::ForWindow(container_.get())
+                   ->GetContainer(container_id));
 }
 
 void CursorWindowController::OnFullscreenMagnifierEnabled(bool enabled) {
@@ -409,11 +642,6 @@ void CursorWindowController::SetCursor(gfx::NativeCursor cursor) {
   UpdateCursorVisibility();
 }
 
-void CursorWindowController::SetCursorSize(ui::CursorSize cursor_size) {
-  cursor_size_ = cursor_size;
-  UpdateCursorImage();
-}
-
 void CursorWindowController::SetVisibility(bool visible) {
   visible_ = visible;
   UpdateCursorVisibility();
@@ -424,7 +652,7 @@ void CursorWindowController::OnWindowBoundsChanged(
     const gfx::Rect& old_bounds,
     const gfx::Rect& new_bounds,
     ui::PropertyChangeReason reason) {
-  DCHECK_EQ(container_, window);
+  DCHECK_EQ(container_.get(), window);
 
   if (cursor_view_widget_) {
     UpdateCursorView();
@@ -432,17 +660,21 @@ void CursorWindowController::OnWindowBoundsChanged(
 }
 
 void CursorWindowController::OnWindowDestroying(aura::Window* window) {
-  DCHECK_EQ(container_, window);
-
+  DCHECK_EQ(container_.get(), window);
+  SetContainer(nullptr);
   scoped_container_observer_.Reset();
 }
 
 const aura::Window* CursorWindowController::GetContainerForTest() const {
-  return container_;
+  return container_.get();
 }
 
 SkColor CursorWindowController::GetCursorColorForTest() const {
   return cursor_color_;
+}
+
+bool CursorWindowController::IsCursorInvertedForTest() const {
+  return is_inverted_;
 }
 
 gfx::Rect CursorWindowController::GetCursorBoundsInScreenForTest() const {
@@ -466,7 +698,7 @@ const aura::Window* CursorWindowController::GetCursorHostWindowForTest() const {
 }
 
 void CursorWindowController::SetContainer(aura::Window* container) {
-  if (container_ == container) {
+  if (container_ && container_.get() == container) {
     return;
   }
 
@@ -480,7 +712,7 @@ void CursorWindowController::SetContainer(aura::Window* container) {
     return;
   }
 
-  scoped_container_observer_.Observe(container_);
+  scoped_container_observer_.Observe(container_.get());
 
   bounds_in_screen_ = display_.bounds();
   rotation_ = display_.rotation();
@@ -512,6 +744,9 @@ void CursorWindowController::UpdateCursorImage() {
   std::vector<gfx::ImageSkia> images;
   gfx::Point hot_point_in_physical_pixels;
 
+  // Only use inverted mode if no other cursor color was set.
+  SkColor fill_color = is_inverted_ ? kFillColorForInvert : cursor_color_;
+
   if (cursor_.type() == ui::mojom::CursorType::kCustom) {
     // Custom cursor.
     SkBitmap bitmap = cursor_.custom_bitmap();
@@ -531,7 +766,7 @@ void CursorWindowController::UpdateCursorImage() {
     wm::ScaleAndRotateCursorBitmapAndHotpoint(1.0f, inverted_rotation, &bitmap,
                                               &hotspot);
     images.push_back(gfx::ImageSkia::CreateFromBitmap(
-        wm::GetColorAdjustedBitmap(bitmap, cursor_color_), cursor_scale));
+        wm::GetColorAdjustedBitmap(bitmap, fill_color), cursor_scale));
     hot_point_in_physical_pixels = hotspot;
 
     // Use `gfx::ToFlooredPoint` as `ImageSkiaRep::GetWidth` is implemented as
@@ -543,9 +778,9 @@ void CursorWindowController::UpdateCursorImage() {
     // large cursor. We don't need to care about the case where cursor
     // compositing is disabled as we always use cursor compositing if
     // accessibility large cursor is enabled.
-    if (cursor_size_ == ui::CursorSize::kLarge &&
-        large_cursor_size_in_dip_ != images[0].size().height()) {
-      const float rescale = static_cast<float>(large_cursor_size_in_dip_) /
+    if (custom_cursor_size_ &&
+        *custom_cursor_size_ != images[0].size().height()) {
+      const float rescale = static_cast<float>(*custom_cursor_size_) /
                             static_cast<float>(images[0].size().height());
       hot_point_ = gfx::ScaleToCeiledPoint(hot_point_, rescale);
       for (size_t i = 0; i < images.size(); ++i) {
@@ -558,15 +793,22 @@ void CursorWindowController::UpdateCursorImage() {
     // Standard cursor.
     const float dsf = display_.device_scale_factor();
 
+    std::optional<SkColor> outline_color;
+    if (is_inverted_) {
+      outline_color = SK_ColorWHITE;
+    }
+
     images =
-        GetCursorImages(cursor_size_, cursor_.type(), large_cursor_size_in_dip_,
-                        dsf, cursor_color_, &hot_point_in_physical_pixels);
+        GetCursorImages(cursor_.type(), custom_cursor_size_, dsf, fill_color,
+                        outline_color, &hot_point_in_physical_pixels);
     if (images.empty()) {
       return;
     }
     hot_point_ = gfx::ToFlooredPoint(
         gfx::ConvertPointToDips(hot_point_in_physical_pixels, dsf));
   }
+
+  delegate_->set_use_inverted_cursor(is_inverted_);
 
   delegate_->SetCursorImage(images[0].size(), images);
 
@@ -607,7 +849,7 @@ void CursorWindowController::UpdateCursorView() {
   }
 
   cursor_view_widget_ = CursorView::Create(
-      aura::Env::GetInstance()->last_mouse_location(), container_);
+      aura::Env::GetInstance()->last_mouse_location(), container_.get());
   UpdateCursorImage();
 }
 
@@ -631,8 +873,13 @@ const gfx::ImageSkia& CursorWindowController::GetCursorImageForTest() const {
 }
 
 bool CursorWindowController::ShouldUseFastInk() const {
-  return features::IsFastInkForSoftwareCursorEnabled() &&
-         !Shell::Get()->fullscreen_magnifier_controller()->IsEnabled();
+  // If inverted cursor is enabled, we want to use the aura::Window path to
+  // support the inverted cursor feature.
+  if (is_inverted_) {
+    return false;
+  }
+
+  return !Shell::Get()->fullscreen_magnifier_controller()->IsEnabled();
 }
 
 void CursorWindowController::UpdateCursorMode() {
@@ -648,6 +895,13 @@ void CursorWindowController::UpdateCursorMode() {
     cursor_view_widget_.reset();
     UpdateCursorWindow();
   }
+}
+
+void CursorWindowController::SeparateCursorBitmapForTest(  // IN-TEST
+    const SkBitmap& original,
+    SkBitmap* mask,
+    SkBitmap* overlay) const {
+  SeparateCursorBitmap(original, mask, overlay);
 }
 
 }  // namespace ash

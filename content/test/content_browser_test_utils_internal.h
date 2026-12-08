@@ -19,8 +19,8 @@
 #include "base/memory/raw_ptr.h"
 #include "base/run_loop.h"
 #include "build/build_config.h"
+#include "content/browser/back_forward_cache/back_forward_cache_metrics.h"
 #include "content/browser/bad_message.h"
-#include "content/browser/renderer_host/back_forward_cache_metrics.h"
 #include "content/browser/renderer_host/navigation_type.h"
 #include "content/browser/web_contents/web_contents_impl.h"
 #include "content/public/browser/javascript_dialog_manager.h"
@@ -68,6 +68,12 @@ RenderFrameHost* ConvertToRenderFrameHost(FrameTreeNode* frame_tree_node);
 // --site-per-process) while staying in the same BrowsingInstance.
 [[nodiscard]] bool NavigateToURLInSameBrowsingInstance(Shell* window,
                                                        const GURL& url);
+
+// Navigates `web_contents` to `url` with `is_pdf` set on the LoadURLParams,
+// simulating a navigation to PDF content so that the resulting frame commits
+// in a PDF-isolated SiteInstance and process.
+[[nodiscard]] bool NavigateToURLWithPdf(WebContents* web_contents,
+                                        const GURL& url);
 
 // Helper function to checks for a subframe navigation starting  in
 // `start_site_instance` and results in an error page correctly transitions to
@@ -762,6 +768,11 @@ class LoadFinishObserver : public WebContentsObserver {
 
   Callback callback_;
 };
+
+#if BUILDFLAG(IS_MAC)
+void RouteMouseEventToPopupViewMacForTesting(RenderWidgetHostView* rwhv,
+                                             const blink::WebMouseEvent& event);
+#endif  // BUILDFLAG(IS_MAC)
 
 }  // namespace content
 

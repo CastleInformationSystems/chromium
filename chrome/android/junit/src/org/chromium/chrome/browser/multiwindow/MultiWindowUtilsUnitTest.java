@@ -6,13 +6,11 @@ package org.chromium.chrome.browser.multiwindow;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.never;
-import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -30,6 +28,8 @@ import android.content.Intent;
 import android.content.res.Resources;
 import android.os.Build.VERSION_CODES;
 import android.os.PersistableBundle;
+import android.widget.TextView;
+import android.widget.Toast;
 
 import androidx.test.core.app.ApplicationProvider;
 
@@ -42,16 +42,21 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
+import org.robolectric.Robolectric;
+import org.robolectric.Shadows;
 import org.robolectric.annotation.Config;
+import org.robolectric.shadows.ShadowBuild;
+import org.robolectric.shadows.ShadowToast;
 
 import org.chromium.base.ActivityState;
 import org.chromium.base.ApplicationStatus;
+import org.chromium.base.DeviceInfo;
+import org.chromium.base.FakeTimeTestRule;
 import org.chromium.base.SysUtils;
 import org.chromium.base.supplier.ObservableSuppliers;
 import org.chromium.base.supplier.SettableMonotonicObservableSupplier;
 import org.chromium.base.test.BaseRobolectricTestRunner;
 import org.chromium.base.test.util.CallbackHelper;
-import org.chromium.base.test.util.DisabledTest;
 import org.chromium.base.test.util.Features.DisableFeatures;
 import org.chromium.base.test.util.Features.EnableFeatures;
 import org.chromium.base.test.util.HistogramWatcher;
@@ -59,16 +64,12 @@ import org.chromium.chrome.browser.ChromeTabbedActivity;
 import org.chromium.chrome.browser.IntentHandler;
 import org.chromium.chrome.browser.app.tabwindow.TabWindowManagerSingleton;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
-import org.chromium.chrome.browser.homepage.HomepageManager;
 import org.chromium.chrome.browser.incognito.IncognitoUtils;
-import org.chromium.chrome.browser.multiwindow.MultiInstanceManager.InstanceAllocationType;
+import org.chromium.chrome.browser.multiwindow.MultiInstanceManager.NewWindowAppSource;
 import org.chromium.chrome.browser.multiwindow.MultiInstanceManager.PersistedInstanceType;
 import org.chromium.chrome.browser.multiwindow.MultiWindowUtils.PersistentStateIdVerification;
-import org.chromium.chrome.browser.preferences.ChromePreferenceKeys;
-import org.chromium.chrome.browser.preferences.ChromeSharedPreferences;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tabmodel.SupportedProfileType;
-import org.chromium.chrome.browser.tabmodel.TabGroupModelFilter;
 import org.chromium.chrome.browser.tabmodel.TabModel;
 import org.chromium.chrome.browser.tabmodel.TabModelSelector;
 import org.chromium.chrome.browser.tabwindow.TabWindowManager;
@@ -76,6 +77,7 @@ import org.chromium.chrome.test.OverrideContextWrapperTestRule;
 import org.chromium.components.browser_ui.desktop_windowing.AppHeaderState;
 import org.chromium.components.browser_ui.desktop_windowing.DesktopWindowStateManager;
 import org.chromium.components.browser_ui.util.ConversionUtils;
+import org.chromium.components.messages.DismissReason;
 import org.chromium.components.messages.MessageBannerProperties;
 import org.chromium.components.messages.MessageDispatcher;
 import org.chromium.components.messages.MessageIdentifier;
@@ -86,20 +88,57 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 /** Unit tests for {@link MultiWindowUtils}. */
 @RunWith(BaseRobolectricTestRunner.class)
-@Config(manifest = Config.NONE, sdk = 31)
-@EnableFeatures({
-    ChromeFeatureList.ROBUST_WINDOW_MANAGEMENT,
-    ChromeFeatureList.RECENTLY_CLOSED_TABS_AND_WINDOWS
-})
+@Config(sdk = 31)
 public class MultiWindowUtilsUnitTest {
+    /**
+     * Minimal subclass to control methods that require native/window initialization or have no
+     * Robolectric setter ({@link Activity#getTaskId()}).
+     */
+    private static class TestChromeTabbedActivity extends ChromeTabbedActivity {
+        int mWindowId;
+        boolean mIsIncognitoWindow;
+        @SupportedProfileType int mSupportedProfileType = SupportedProfileType.UNSET;
+        Intent mLastNewIntent;
+
+        @Override
+        public int getTaskId() {
+            return mWindowId;
+        }
+
+        @Override
+        public int getWindowId() {
+            return mWindowId;
+        }
+
+        @Override
+        public boolean isIncognitoWindow() {
+            return mIsIncognitoWindow
+                    || mSupportedProfileType == SupportedProfileType.OFF_THE_RECORD;
+        }
+
+        @Override
+        public @SupportedProfileType int getSupportedProfileType() {
+            return mSupportedProfileType;
+        }
+
+        @Override
+        @SuppressWarnings("MissingSuperCall")
+        public void onNewIntent(Intent intent) {
+            mLastNewIntent = intent;
+        }
+    }
+
     @Rule public final MockitoRule mMockitoRule = MockitoJUnit.rule();
 
     @Rule
     public OverrideContextWrapperTestRule mOverrideContextWrapperTestRule =
             new OverrideContextWrapperTestRule();
+
+    @Rule public FakeTimeTestRule mFakeTimeTestRule = new FakeTimeTestRule();
 
     private static final int INSTANCE_ID_0 = 0;
     private static final int INSTANCE_ID_1 = 1;
@@ -114,18 +153,11 @@ public class MultiWindowUtilsUnitTest {
     private static final GURL TEST_GURL = new GURL("https://youtube.com/");
 
     private MultiWindowUtils mUtils;
-    private boolean mIsInMultiWindowMode;
     private boolean mIsInMultiDisplayMode;
-    private boolean mIsMultipleInstanceRunning;
-    private boolean mIsAutosplitSupported;
-    private boolean mCustomMultiWindowSupported;
-    private Boolean mOverrideOpenInNewWindowSupported;
 
     @Mock TabModelSelector mTabModelSelector;
-    @Mock TabGroupModelFilter mTabGroupModelFilter;
     @Mock TabModel mNormalTabModel;
     @Mock TabModel mIncognitoTabModel;
-    @Mock HomepageManager mHomepageManager;
     @Mock DesktopWindowStateManager mDesktopWindowStateManager;
     @Mock AppHeaderState mAppHeaderState;
     @Mock Tab mTab1;
@@ -137,54 +169,18 @@ public class MultiWindowUtilsUnitTest {
 
     @Before
     public void setUp() {
+        MultiInstancePersistentStore.resetForTesting();
+        MultiInstancePersistentStore.ensureInitialized();
         mTabModelSupplier = ObservableSuppliers.createMonotonic(mNormalTabModel);
         TabWindowManagerSingleton.setTabWindowManagerForTesting(mTabWindowManager);
 
         mUtils =
                 new MultiWindowUtils() {
                     @Override
-                    public boolean isInMultiWindowMode(Activity activity) {
-                        return mIsInMultiWindowMode;
-                    }
-
-                    @Override
                     public boolean isInMultiDisplayMode(Activity activity) {
                         return mIsInMultiDisplayMode;
                     }
-
-                    @Override
-                    public boolean areMultipleChromeInstancesRunning(Context context) {
-                        return mIsMultipleInstanceRunning;
-                    }
-
-                    @Override
-                    public boolean aospMultiWindowModeSupported() {
-                        return mIsAutosplitSupported;
-                    }
-
-                    @Override
-                    public boolean customMultiWindowModeSupported() {
-                        return mCustomMultiWindowSupported;
-                    }
-
-                    @Override
-                    public Class<? extends Activity> getOpenInOtherWindowActivity(
-                            Activity current) {
-                        return Activity.class;
-                    }
-
-                    @Override
-                    public boolean isOpenInOtherWindowSupported(Activity activity) {
-                        if (mOverrideOpenInNewWindowSupported != null) {
-                            return mOverrideOpenInNewWindowSupported;
-                        }
-                        return super.isOpenInOtherWindowSupported(activity);
-                    }
                 };
-
-        when(mHomepageManager.isHomepageEnabled()).thenReturn(true);
-        when(mHomepageManager.getHomepageGurl(/* isIncognito= */ false)).thenReturn(NTP_GURL);
-        HomepageManager.setInstanceForTesting(mHomepageManager);
 
         when(mDesktopWindowStateManager.getAppHeaderState()).thenReturn(mAppHeaderState);
         when(mAppHeaderState.isInDesktopWindow()).thenReturn(false);
@@ -194,17 +190,132 @@ public class MultiWindowUtilsUnitTest {
                 7000 * ConversionUtils.KILOBYTES_PER_MEGABYTE);
     }
 
-    private Activity addRunningTabbedActivity(int windowId) {
-        return addActivity(windowId, /* tabbedActivity= */ true);
+    private TestChromeTabbedActivity addRunningTabbedActivity(int windowId) {
+        return (TestChromeTabbedActivity) addActivity(windowId, /* tabbedActivity= */ true);
     }
 
     private Activity addActivity(int windowId, boolean tabbedActivity) {
-        Activity activity =
-                tabbedActivity ? mock(ChromeTabbedActivity.class) : mock(Activity.class);
+        Activity activity;
+        if (tabbedActivity) {
+            TestChromeTabbedActivity cta = createActivity();
+            cta.mWindowId = windowId;
+            activity = cta;
+        } else {
+            activity = Robolectric.buildActivity(Activity.class).get();
+        }
         when(mTabWindowManager.getIdForWindow(activity)).thenReturn(windowId);
         ApplicationStatus.onStateChangeForTesting(activity, ActivityState.CREATED);
         ApplicationStatus.onStateChangeForTesting(activity, ActivityState.RESUMED);
         return activity;
+    }
+
+    private TestChromeTabbedActivity createActivity() {
+        return Robolectric.buildActivity(TestChromeTabbedActivity.class).get();
+    }
+
+    @Test
+    public void testCreateNewWindowIntent_incognito_addsIncognitoIntentExtra() {
+        MultiWindowUtils.setMultiInstanceApi31EnabledForTesting(true);
+        Activity activity = createActivity();
+        Intent intent =
+                MultiWindowUtils.createNewWindowIntent(
+                        activity,
+                        /* isIncognito= */ true,
+                        NewWindowAppSource.BROWSER_WINDOW_CREATOR);
+
+        assertNotNull(intent);
+        assertTrue(
+                intent.getBooleanExtra(
+                        IntentHandler.EXTRA_OPEN_NEW_INCOGNITO_WINDOW, /* defaultValue= */ false));
+    }
+
+    @Test
+    public void testCreateNewWindowIntent_notIncognito_skipsIncognitoIntentExtra() {
+        MultiWindowUtils.setMultiInstanceApi31EnabledForTesting(true);
+        Activity activity = createActivity();
+        Intent intent =
+                MultiWindowUtils.createNewWindowIntent(
+                        activity,
+                        /* isIncognito= */ false,
+                        NewWindowAppSource.BROWSER_WINDOW_CREATOR);
+        assertNotNull(intent);
+        assertFalse(
+                intent.getBooleanExtra(
+                        IntentHandler.EXTRA_OPEN_NEW_INCOGNITO_WINDOW, /* defaultValue= */ true));
+    }
+
+    @Test
+    @Config(sdk = 32)
+    public void testCreateNewWindowIntent_nonMultiWindowMode_opensAdjacently() {
+        MultiWindowUtils.setMultiInstanceApi31EnabledForTesting(true);
+        Activity activity = createActivity();
+        Shadows.shadowOf(activity).setInMultiWindowMode(false);
+
+        Intent intent =
+                MultiWindowUtils.createNewWindowIntent(
+                        activity,
+                        /* isIncognito= */ false,
+                        NewWindowAppSource.BROWSER_WINDOW_CREATOR);
+
+        assertNotNull(intent);
+        assertTrue((intent.getFlags() & Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT) != 0);
+    }
+
+    @Test
+    public void testCreateNewWindowIntent_multiWindowMode_opensAdjacently() {
+        MultiWindowUtils.setMultiInstanceApi31EnabledForTesting(true);
+        Activity activity = createActivity();
+        Shadows.shadowOf(activity).setInMultiWindowMode(true);
+
+        Intent intent =
+                MultiWindowUtils.createNewWindowIntent(
+                        activity,
+                        /* isIncognito= */ false,
+                        NewWindowAppSource.BROWSER_WINDOW_CREATOR);
+
+        assertNotNull(intent);
+        assertTrue((intent.getFlags() & Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT) != 0);
+    }
+
+    @Test
+    public void testCreateNewWindowIntent_incognito_throwsException_preApi31() {
+        MultiWindowUtils.setMultiInstanceApi31EnabledForTesting(false);
+        Activity activity = createActivity();
+        assertThrows(
+                AssertionError.class,
+                () ->
+                        MultiWindowUtils.createNewWindowIntent(
+                                activity, /* isIncognito= */ true, NewWindowAppSource.MENU));
+    }
+
+    @Test
+    public void testCreateNewWindowIntent_unsupportedWindowingMode_throwsException_preApi31() {
+        MultiWindowUtils.setMultiInstanceApi31EnabledForTesting(false);
+        Activity activity = createActivity();
+        Shadows.shadowOf(activity).setInMultiWindowMode(false);
+        mIsInMultiDisplayMode = false;
+
+        assertThrows(
+                AssertionError.class,
+                () ->
+                        MultiWindowUtils.createNewWindowIntent(
+                                activity, /* isIncognito= */ false, NewWindowAppSource.MENU));
+    }
+
+    @Test
+    public void testCreateNewWindowIntent_multiWindowMode_launchesAdjacently_preApi31() {
+        MultiWindowUtils.setMultiInstanceApi31EnabledForTesting(false);
+        Activity activity = createActivity();
+
+        // Multi-window mode.
+        Shadows.shadowOf(activity).setInMultiWindowMode(true);
+
+        Intent intent =
+                MultiWindowUtils.createNewWindowIntent(
+                        activity, /* isIncognito= */ false, NewWindowAppSource.MENU);
+
+        assertNotNull(intent);
+        assertTrue((intent.getFlags() & Intent.FLAG_ACTIVITY_LAUNCH_ADJACENT) != 0);
     }
 
     @Test
@@ -236,7 +347,6 @@ public class MultiWindowUtilsUnitTest {
 
     @Test
     @Config(sdk = 37)
-    @DisabledTest(message = "crbug.com/440643534: Enable when SDK support is available.")
     public void testGetExtraPreferNewFromIntent_UpdatedDefaultValue() {
         // EXTRA_PREFER_NEW is not present, conditions for preferNew are met.
         Intent intent = new Intent();
@@ -270,45 +380,286 @@ public class MultiWindowUtilsUnitTest {
     }
 
     @Test
-    public void testCanEnterMultiWindowMode() {
-        // Chrome can enter multi-window mode through menu on the platform that supports it
-        // (Android S or certain vendor-customized platform).
-        for (int i = 0; i < 32; ++i) {
-            mIsInMultiWindowMode = ((i >> 0) & 1) == 1;
-            mIsInMultiDisplayMode = ((i >> 1) & 1) == 1;
-            mIsMultipleInstanceRunning = ((i >> 2) & 1) == 1;
-            mIsAutosplitSupported = ((i >> 3) & 1) == 1;
-            mCustomMultiWindowSupported = ((i >> 4) & 1) == 1;
-
-            boolean canEnter = mIsAutosplitSupported || mCustomMultiWindowSupported;
-            assertEquals(
-                    " api-s: " + mIsAutosplitSupported + " vendor: " + mCustomMultiWindowSupported,
-                    canEnter,
-                    mUtils.canEnterMultiWindowMode());
-        }
+    public void testCanEnterMultiWindowMode_isAutomotive_returnsFalse() {
+        mOverrideContextWrapperTestRule.setIsAutomotive(true);
+        assertFalse(MultiWindowUtils.canEnterMultiWindowMode());
     }
 
     @Test
-    public void testIsOpenInOtherWindowEnabled() {
-        for (int i = 0; i < 32; ++i) {
-            mIsInMultiWindowMode = ((i >> 0) & 1) == 1;
-            mIsInMultiDisplayMode = ((i >> 1) & 1) == 1;
-            mIsMultipleInstanceRunning = ((i >> 2) & 1) == 1;
-            mIsAutosplitSupported = ((i >> 3) & 1) == 1;
-            mCustomMultiWindowSupported = ((i >> 4) & 1) == 1;
+    @Config(sdk = VERSION_CODES.R)
+    public void testCanEnterMultiWindowMode_withCustomOemSupport_returnsTrue() {
+        mOverrideContextWrapperTestRule.setIsAutomotive(false);
+        ShadowBuild.setManufacturer("samsung");
+        assertTrue(MultiWindowUtils.canEnterMultiWindowMode());
+    }
 
-            // 'openInOtherWindow' is supported if we are already in multi-window/display mode.
-            boolean openInOtherWindow = (mIsInMultiWindowMode || mIsInMultiDisplayMode);
-            assertEquals(
-                    "multi-window: "
-                            + mIsInMultiWindowMode
-                            + " multi-display: "
-                            + mIsInMultiDisplayMode
-                            + " multi-instance: "
-                            + mIsMultipleInstanceRunning,
-                    openInOtherWindow,
-                    mUtils.isOpenInOtherWindowSupported(mock(Activity.class)));
-        }
+    @Test
+    @Config(sdk = VERSION_CODES.S)
+    public void testCanEnterMultiWindowMode_withoutAutoSplitSupport_returnsFalse() {
+        mOverrideContextWrapperTestRule.setIsAutomotive(false);
+        assertFalse(MultiWindowUtils.canEnterMultiWindowMode());
+    }
+
+    @Test
+    @Config(sdk = VERSION_CODES.S_V2)
+    public void testCanEnterMultiWindowMode_withAutoSplitSupport_returnsTrue() {
+        mOverrideContextWrapperTestRule.setIsAutomotive(false);
+        assertTrue(MultiWindowUtils.canEnterMultiWindowMode());
+    }
+
+    @Test
+    public void testIsLinkNavigationToNewWindowSupported_invalidParams() {
+        // No support on automotive devices.
+        mOverrideContextWrapperTestRule.setIsAutomotive(true);
+        assertFalse(MultiWindowUtils.isLinkNavigationToNewWindowSupported());
+
+        // No support when multi-instance Api31 feature is disabled.
+        mOverrideContextWrapperTestRule.setIsAutomotive(false);
+        MultiWindowUtils.setMultiInstanceApi31EnabledForTesting(false);
+        assertFalse(MultiWindowUtils.isLinkNavigationToNewWindowSupported());
+    }
+
+    @Test
+    public void testIsLinkNavigationToNewWindowSupported_withinInstanceLimit() {
+        MultiWindowUtils.setMultiInstanceApi31EnabledForTesting(true);
+        MultiWindowUtils.setMaxInstancesForTesting(3);
+        // Create 1 active regular window, and 1 active incognito window.
+        MultiWindowTestUtils.createInstances(
+                /* numActive= */ 1,
+                /* numInactive= */ 0,
+                SupportedProfileType.REGULAR,
+                /* startId= */ INSTANCE_ID_0);
+        MultiWindowTestUtils.createInstances(
+                /* numActive= */ 1,
+                /* numInactive= */ 0,
+                SupportedProfileType.OFF_THE_RECORD,
+                /* startId= */ INSTANCE_ID_1);
+
+        assertTrue(MultiWindowUtils.isLinkNavigationToNewWindowSupported());
+    }
+
+    @Test
+    public void testIsLinkNavigationToNewWindowSupported_atInstanceLimit() {
+        MultiWindowUtils.setMultiInstanceApi31EnabledForTesting(true);
+        MultiWindowUtils.setMaxInstancesForTesting(2);
+        // Create 1 active regular window, and 1 active incognito window.
+        MultiWindowTestUtils.createInstances(
+                /* numActive= */ 1,
+                /* numInactive= */ 0,
+                SupportedProfileType.REGULAR,
+                /* startId= */ INSTANCE_ID_0);
+        MultiWindowTestUtils.createInstances(
+                /* numActive= */ 1,
+                /* numInactive= */ 0,
+                SupportedProfileType.OFF_THE_RECORD,
+                /* startId= */ INSTANCE_ID_1);
+
+        assertFalse(MultiWindowUtils.isLinkNavigationToNewWindowSupported());
+    }
+
+    @Test
+    public void testIsLinkNavigationToIncognitoWindowSupported_invalidParams() {
+        // No support on automotive devices.
+        mOverrideContextWrapperTestRule.setIsAutomotive(true);
+        assertFalse(MultiWindowUtils.isLinkNavigationToIncognitoWindowSupported());
+
+        // No support when incognito windowing is disabled.
+        mOverrideContextWrapperTestRule.setIsAutomotive(false);
+        IncognitoUtils.setShouldOpenIncognitoAsWindowForTesting(false);
+        assertFalse(MultiWindowUtils.isLinkNavigationToIncognitoWindowSupported());
+
+        // No support when multi-instance Api31 feature is disabled.
+        mOverrideContextWrapperTestRule.setIsAutomotive(false);
+        IncognitoUtils.setShouldOpenIncognitoAsWindowForTesting(true);
+        MultiWindowUtils.setMultiInstanceApi31EnabledForTesting(false);
+        assertFalse(MultiWindowUtils.isLinkNavigationToIncognitoWindowSupported());
+    }
+
+    @Test
+    public void testIsLinkNavigationToIncognitoWindowSupported_withinInstanceLimit() {
+        IncognitoUtils.setShouldOpenIncognitoAsWindowForTesting(true);
+        MultiWindowUtils.setMultiInstanceApi31EnabledForTesting(true);
+        MultiWindowUtils.setMaxInstancesForTesting(3);
+        // Create 1 active regular window, 1 inactive regular window, and 1 active incognito window.
+        MultiWindowTestUtils.createInstances(
+                /* numActive= */ 1,
+                /* numInactive= */ 1,
+                SupportedProfileType.REGULAR,
+                /* startId= */ INSTANCE_ID_0);
+        MultiWindowTestUtils.createInstances(
+                /* numActive= */ 1,
+                /* numInactive= */ 0,
+                SupportedProfileType.OFF_THE_RECORD,
+                /* startId= */ INSTANCE_ID_2);
+
+        assertTrue(MultiWindowUtils.isLinkNavigationToIncognitoWindowSupported());
+    }
+
+    @Test
+    public void
+            testIsLinkNavigationToIncognitoWindowSupported_atInstanceLimitWithOtherActiveIncognitoWindow() {
+        IncognitoUtils.setShouldOpenIncognitoAsWindowForTesting(true);
+        MultiWindowUtils.setMultiInstanceApi31EnabledForTesting(true);
+        MultiWindowUtils.setMaxInstancesForTesting(3);
+        // Create 2 active regular windows, and 1 active incognito window.
+        MultiWindowTestUtils.createInstances(
+                /* numActive= */ 2,
+                /* numInactive= */ 0,
+                SupportedProfileType.REGULAR,
+                /* startId= */ INSTANCE_ID_0);
+        MultiWindowTestUtils.createInstances(
+                /* numActive= */ 1,
+                /* numInactive= */ 0,
+                SupportedProfileType.OFF_THE_RECORD,
+                /* startId= */ INSTANCE_ID_2);
+
+        assertTrue(MultiWindowUtils.isLinkNavigationToIncognitoWindowSupported());
+    }
+
+    @Test
+    public void
+            testIsLinkNavigationToIncognitoWindowSupported_atInstanceLimitWithNoOtherActiveIncognitoWindow() {
+        IncognitoUtils.setShouldOpenIncognitoAsWindowForTesting(true);
+        MultiWindowUtils.setMultiInstanceApi31EnabledForTesting(true);
+        MultiWindowUtils.setMaxInstancesForTesting(2);
+        // Create 2 active regular windows, and 1 inactive incognito window.
+        MultiWindowTestUtils.createInstances(
+                /* numActive= */ 2,
+                /* numInactive= */ 0,
+                SupportedProfileType.REGULAR,
+                /* startId= */ INSTANCE_ID_0);
+        MultiWindowTestUtils.createInstances(
+                /* numActive= */ 0,
+                /* numInactive= */ 1,
+                SupportedProfileType.OFF_THE_RECORD,
+                /* startId= */ INSTANCE_ID_2);
+
+        assertFalse(MultiWindowUtils.isLinkNavigationToIncognitoWindowSupported());
+    }
+
+    @Test
+    public void testIsLinkNavigationToOtherWindowSupported_automotiveDevice() {
+        Activity activity = addActivity(/* windowId= */ INSTANCE_ID_0, /* tabbedActivity= */ true);
+        mOverrideContextWrapperTestRule.setIsAutomotive(true);
+        assertFalse(mUtils.isLinkNavigationToOtherWindowSupported(activity));
+    }
+
+    @Test
+    public void testIsLinkNavigationToOtherWindowSupported_withinInstanceLimit() {
+        MultiWindowUtils.setMultiInstanceApi31EnabledForTesting(true);
+        Activity activity = addActivity(/* windowId= */ INSTANCE_ID_0, /* tabbedActivity= */ true);
+        MultiWindowUtils.setMaxInstancesForTesting(3);
+        // Create 1 active regular window, and 1 active incognito window.
+        MultiWindowTestUtils.createInstances(
+                /* numActive= */ 1,
+                /* numInactive= */ 0,
+                SupportedProfileType.REGULAR,
+                /* startId= */ INSTANCE_ID_0);
+        MultiWindowTestUtils.createInstances(
+                /* numActive= */ 1,
+                /* numInactive= */ 0,
+                SupportedProfileType.OFF_THE_RECORD,
+                /* startId= */ INSTANCE_ID_1);
+
+        assertFalse(mUtils.isLinkNavigationToOtherWindowSupported(activity));
+    }
+
+    @Test
+    public void testIsLinkNavigationToOtherWindowSupported_atInstanceLimit_regularWindow() {
+        MultiWindowUtils.setMultiInstanceApi31EnabledForTesting(true);
+        IncognitoUtils.setShouldOpenIncognitoAsWindowForTesting(true);
+        Activity activity = addActivity(/* windowId= */ INSTANCE_ID_0, /* tabbedActivity= */ true);
+        MultiWindowUtils.setMaxInstancesForTesting(3);
+        // Create 2 active regular windows, and 1 active incognito window.
+        MultiWindowTestUtils.createInstances(
+                /* numActive= */ 2,
+                /* numInactive= */ 0,
+                SupportedProfileType.REGULAR,
+                /* startId= */ INSTANCE_ID_0);
+        MultiWindowTestUtils.createInstances(
+                /* numActive= */ 1,
+                /* numInactive= */ 0,
+                SupportedProfileType.OFF_THE_RECORD,
+                /* startId= */ INSTANCE_ID_2);
+
+        assertTrue(mUtils.isLinkNavigationToOtherWindowSupported(activity));
+    }
+
+    @Test
+    public void
+            testIsLinkNavigationToOtherWindowSupported_atInstanceLimit_regularWindow_noOtherWindow() {
+        MultiWindowUtils.setMultiInstanceApi31EnabledForTesting(true);
+        IncognitoUtils.setShouldOpenIncognitoAsWindowForTesting(true);
+        Activity activity = addActivity(/* windowId= */ INSTANCE_ID_0, /* tabbedActivity= */ true);
+        MultiWindowUtils.setMaxInstancesForTesting(2);
+        // Create 1 active regular window, and 1 active incognito window.
+        MultiWindowTestUtils.createInstances(
+                /* numActive= */ 1,
+                /* numInactive= */ 0,
+                SupportedProfileType.REGULAR,
+                /* startId= */ INSTANCE_ID_0);
+        MultiWindowTestUtils.createInstances(
+                /* numActive= */ 1,
+                /* numInactive= */ 0,
+                SupportedProfileType.OFF_THE_RECORD,
+                /* startId= */ INSTANCE_ID_1);
+
+        assertFalse(mUtils.isLinkNavigationToOtherWindowSupported(activity));
+    }
+
+    @Test
+    public void testIsLinkNavigationToOtherWindowSupported_atInstanceLimit_incognitoWindow() {
+        MultiWindowUtils.setMultiInstanceApi31EnabledForTesting(true);
+        IncognitoUtils.setShouldOpenIncognitoAsWindowForTesting(true);
+        var activity = addRunningTabbedActivity(/* windowId= */ INSTANCE_ID_0);
+        activity.mIsIncognitoWindow = true;
+        MultiWindowUtils.setMaxInstancesForTesting(3);
+        // Create 1 active regular window, and 2 active incognito windows.
+        MultiWindowTestUtils.createInstances(
+                /* numActive= */ 2,
+                /* numInactive= */ 0,
+                SupportedProfileType.OFF_THE_RECORD,
+                /* startId= */ INSTANCE_ID_0);
+        MultiWindowTestUtils.createInstances(
+                /* numActive= */ 1,
+                /* numInactive= */ 0,
+                SupportedProfileType.REGULAR,
+                /* startId= */ INSTANCE_ID_2);
+
+        assertFalse(mUtils.isLinkNavigationToOtherWindowSupported(activity));
+    }
+
+    @Test
+    public void testIsLinkNavigationToOtherWindowSupported_preApi31_invalidParams() {
+        MultiWindowUtils.setMultiInstanceApi31EnabledForTesting(false);
+        ChromeTabbedActivity tabbedActivity = createActivity();
+
+        // No support when not in multi-window or multi-display mode.
+        Shadows.shadowOf(tabbedActivity).setInMultiWindowMode(false);
+        mIsInMultiDisplayMode = false;
+        assertFalse(mUtils.isLinkNavigationToOtherWindowSupported(tabbedActivity));
+
+        // No support when other window activity is null.
+        Activity nonTabbedActivity = Robolectric.buildActivity(Activity.class).get();
+        Shadows.shadowOf(nonTabbedActivity).setInMultiWindowMode(true);
+        assertFalse(mUtils.isLinkNavigationToOtherWindowSupported(nonTabbedActivity));
+    }
+
+    @Test
+    public void testIsLinkNavigationToOtherWindowSupported_preApi31_inMultiWindowMode() {
+        MultiWindowUtils.setMultiInstanceApi31EnabledForTesting(false);
+        ChromeTabbedActivity tabbedActivity = createActivity();
+        Shadows.shadowOf(tabbedActivity).setInMultiWindowMode(true);
+        assertTrue(mUtils.isLinkNavigationToOtherWindowSupported(tabbedActivity));
+    }
+
+    @Test
+    public void testIsLinkNavigationToOtherWindowSupported_preApi31_inMultiDisplayMode() {
+        MultiWindowUtils.setMultiInstanceApi31EnabledForTesting(false);
+        ChromeTabbedActivity tabbedActivity = createActivity();
+        Shadows.shadowOf(tabbedActivity).setInMultiWindowMode(false);
+        mIsInMultiDisplayMode = true;
+        assertTrue(mUtils.isLinkNavigationToOtherWindowSupported(tabbedActivity));
     }
 
     @Test
@@ -455,44 +806,25 @@ public class MultiWindowUtilsUnitTest {
     }
 
     @Test
-    @Config(sdk = VERSION_CODES.Q)
+    @Config(sdk = BaseRobolectricTestRunner.MIN_SDK)
     public void
-            testIsMoveOtherWindowSupported_InstanceSwitcherDisabledAndOpenInOtherWindowAllowed_ReturnsTrue() {
-        mOverrideOpenInNewWindowSupported = true;
+            testIsMoveOtherWindowSupported_InstanceSwitcherDisabledAndInMultiWindowMode_ReturnsTrue() {
+        ChromeTabbedActivity tabbedActivity = createActivity();
         when(mTabModelSelector.getTotalTabCount()).thenReturn(2);
+        Shadows.shadowOf(tabbedActivity).setInMultiWindowMode(true);
         assertTrue(
                 "Should return true on Android Q with multiple tabs.",
-                mUtils.isMoveToOtherWindowSupported(null, mTabModelSelector));
+                mUtils.isMoveToOtherWindowSupported(tabbedActivity, mTabModelSelector));
     }
 
     @Test
-    public void testIsMoveOtherWindowSupported_HasOneTabWithHomePageDisabled_ReturnsTrue() {
-        when(mHomepageManager.isHomepageEnabled()).thenReturn(false);
+    public void testIsMoveOtherWindowSupported_HasOneTab_ReturnsTrue() {
+        ChromeTabbedActivity tabbedActivity = createActivity();
         when(mTabModelSelector.getTotalTabCount()).thenReturn(1);
-        mOverrideOpenInNewWindowSupported = true;
+        Shadows.shadowOf(tabbedActivity).setInMultiWindowMode(true);
         assertTrue(
-                "Should return true when called for last tab with homepage disabled.",
-                mUtils.isMoveToOtherWindowSupported(null, mTabModelSelector));
-    }
-
-    @Test
-    public void testIsMoveOtherWindowSupported_HasOneTabWithHomePageEnabledAsNtp_ReturnsTrue() {
-        mOverrideOpenInNewWindowSupported = true;
-        when(mTabModelSelector.getTotalTabCount()).thenReturn(1);
-        assertTrue(
-                "Should return true when called for last tab with homepage enabled as NTP.",
-                mUtils.isMoveToOtherWindowSupported(null, mTabModelSelector));
-    }
-
-    @Test
-    public void
-            testIsMoveOtherWindowSupported_HasOneTabWithHomePageEnabledAsCustomUrl_ReturnsFalse() {
-        when(mHomepageManager.getHomepageGurl(/* isIncognito= */ false)).thenReturn(TEST_GURL);
-        when(mHomepageManager.isHomepageEnabled()).thenReturn(true);
-        when(mTabModelSelector.getTotalTabCount()).thenReturn(1);
-        assertFalse(
-                "Should return false when called for last tab with homepage set as a custom url.",
-                mUtils.isMoveToOtherWindowSupported(null, mTabModelSelector));
+                "Should return true when called for last tab in multi-window mode.",
+                mUtils.isMoveToOtherWindowSupported(tabbedActivity, mTabModelSelector));
     }
 
     @Test
@@ -502,92 +834,6 @@ public class MultiWindowUtilsUnitTest {
         assertFalse(
                 "Should return false for automotive.",
                 mUtils.isMoveToOtherWindowSupported(null, mTabModelSelector));
-    }
-
-    @Test
-    public void testHasAtMostOneTabWithHomepageEnabled_OneTab_HasCustomHomepage() {
-        when(mHomepageManager.shouldCloseAppWithZeroTabs()).thenReturn(true);
-        when(mTabModelSelector.getTotalTabCount()).thenReturn(1);
-        assertTrue(
-                "Should return true with one tab and custom homepage.",
-                mUtils.hasAtMostOneTabWithHomepageEnabled(mTabModelSelector));
-    }
-
-    @Test
-    public void testHasAtMostOneTabWithHomepageEnabled_OneTab_NoCustomHomepage() {
-        when(mHomepageManager.shouldCloseAppWithZeroTabs()).thenReturn(false);
-        when(mTabModelSelector.getTotalTabCount()).thenReturn(1);
-        assertFalse(
-                "Should return false with one tab and no custom homepage.",
-                mUtils.hasAtMostOneTabWithHomepageEnabled(mTabModelSelector));
-    }
-
-    @Test
-    public void testHasAtMostOneTabWithHomepageEnabled_WithMoreThanOneTab_HasCustomHomepage() {
-        when(mHomepageManager.shouldCloseAppWithZeroTabs()).thenReturn(true);
-        when(mTabModelSelector.getTotalTabCount()).thenReturn(2);
-        assertFalse(
-                "Should return false for multiple tabs.",
-                mUtils.hasAtMostOneTabWithHomepageEnabled(mTabModelSelector));
-    }
-
-    @Test
-    public void testHasAtMostOneTabWithHomepageEnabled_WithMoreThanOneTab_NoCustomHomepage() {
-        when(mHomepageManager.shouldCloseAppWithZeroTabs()).thenReturn(false);
-        when(mTabModelSelector.getTotalTabCount()).thenReturn(2);
-        assertFalse(
-                "Should return false for multiple tabs.",
-                mUtils.hasAtMostOneTabWithHomepageEnabled(mTabModelSelector));
-    }
-
-    @Test
-    public void
-            testHasAtMostOneTabGroupWithHomepageEnabled_OneTabGroupAndNoOtherTabs_HasCustomHomepage() {
-        when(mHomepageManager.shouldCloseAppWithZeroTabs()).thenReturn(true);
-        when(mTabModelSelector.getTotalTabCount()).thenReturn(3);
-        when(mTabGroupModelFilter.getTabCountForGroup(any())).thenReturn(3);
-        when(mNormalTabModel.getTabAt(0)).thenReturn(mTab1);
-        assertTrue(
-                "Should return true with one tab group and custom homepage.",
-                mUtils.hasAtMostOneTabGroupWithHomepageEnabled(
-                        mTabModelSelector, mTabGroupModelFilter));
-    }
-
-    @Test
-    public void
-            testHasAtMostOneTabWithHomepageEnabled_OneTabGroupAndNoOtherTabs_NoCustomHomepage() {
-        when(mHomepageManager.shouldCloseAppWithZeroTabs()).thenReturn(false);
-        when(mTabModelSelector.getTotalTabCount()).thenReturn(3);
-        when(mTabGroupModelFilter.getTabCountForGroup(any())).thenReturn(3);
-        when(mNormalTabModel.getTabAt(0)).thenReturn(mTab1);
-        assertFalse(
-                "Should return true with one tab group and custom homepage.",
-                mUtils.hasAtMostOneTabGroupWithHomepageEnabled(
-                        mTabModelSelector, mTabGroupModelFilter));
-    }
-
-    @Test
-    public void testHasAtMostOneTabWithHomepageEnabled_WithMoreThanOneTabGroup_HasCustomHomepage() {
-        when(mHomepageManager.shouldCloseAppWithZeroTabs()).thenReturn(true);
-        when(mTabModelSelector.getTotalTabCount()).thenReturn(4);
-        when(mTabGroupModelFilter.getTabCountForGroup(any())).thenReturn(3);
-        when(mNormalTabModel.getTabAt(0)).thenReturn(mTab1);
-        assertFalse(
-                "Should return false for multiple tabs.",
-                mUtils.hasAtMostOneTabGroupWithHomepageEnabled(
-                        mTabModelSelector, mTabGroupModelFilter));
-    }
-
-    @Test
-    public void testHasAtMostOneTabWithHomepageEnabled_WithMoreThanOneTabGroup_NoCustomHomepage() {
-        when(mHomepageManager.shouldCloseAppWithZeroTabs()).thenReturn(false);
-        when(mTabModelSelector.getTotalTabCount()).thenReturn(4);
-        when(mTabGroupModelFilter.getTabCountForGroup(any())).thenReturn(3);
-        when(mNormalTabModel.getTabAt(0)).thenReturn(mTab1);
-        assertFalse(
-                "Should return false for multiple tabs.",
-                mUtils.hasAtMostOneTabGroupWithHomepageEnabled(
-                        mTabModelSelector, mTabGroupModelFilter));
     }
 
     @Test
@@ -609,12 +855,46 @@ public class MultiWindowUtilsUnitTest {
     }
 
     @Test
+    public void testGetVisibleTabbedTaskCount() {
+        addActivity(/* windowId= */ INSTANCE_ID_0, /* tabbedActivity= */ false);
+        TestChromeTabbedActivity activity1 =
+                addRunningTabbedActivity(/* windowId= */ INSTANCE_ID_1);
+        TestChromeTabbedActivity activity2 =
+                addRunningTabbedActivity(/* windowId= */ INSTANCE_ID_2);
+        activity1.mSupportedProfileType = SupportedProfileType.REGULAR;
+        activity2.mSupportedProfileType = SupportedProfileType.OFF_THE_RECORD;
+        ApplicationStatus.onStateChangeForTesting(activity2, ActivityState.PAUSED);
+
+        TestChromeTabbedActivity stoppedActivity =
+                addRunningTabbedActivity(/* windowId= */ TASK_ID_5);
+        stoppedActivity.mSupportedProfileType = SupportedProfileType.REGULAR;
+        ApplicationStatus.onStateChangeForTesting(stoppedActivity, ActivityState.STOPPED);
+
+        assertEquals(
+                "Expected 2 visible ChromeTabbedActivity tasks.",
+                2,
+                MultiWindowUtils.getVisibleTabbedTaskCount());
+        assertEquals(
+                "Expected 1 visible regular ChromeTabbedActivity task.",
+                1,
+                MultiWindowUtils.getVisibleTabbedTaskCount(SupportedProfileType.REGULAR));
+        assertEquals(
+                "Expected 1 visible incognito ChromeTabbedActivity task.",
+                1,
+                MultiWindowUtils.getVisibleTabbedTaskCount(SupportedProfileType.OFF_THE_RECORD));
+        assertEquals(
+                "Expected 0 visible mixed ChromeTabbedActivity tasks.",
+                0,
+                MultiWindowUtils.getVisibleTabbedTaskCount(SupportedProfileType.MIXED));
+    }
+
+    @Test
     public void launchIntentInMaybeClosedWindow_NewWindow() {
         MultiWindowTestUtils.enableMultiInstance();
         Intent intent = new Intent();
-        ChromeTabbedActivity activity = mock(ChromeTabbedActivity.class);
+        ChromeTabbedActivity activity = createActivity();
         MultiWindowUtils.launchIntentInMaybeClosedWindow(activity, intent, INSTANCE_ID_0);
-        verify(activity).startActivity(intent, null);
+        assertEquals(intent, Shadows.shadowOf(activity).getNextStartedActivity());
         assertEquals(
                 INSTANCE_ID_0,
                 intent.getIntExtra(IntentHandler.EXTRA_WINDOW_ID, INVALID_WINDOW_ID));
@@ -623,18 +903,17 @@ public class MultiWindowUtilsUnitTest {
     @Test
     public void launchIntentInMaybeClosedWindow_ExistingWindow() {
         MultiWindowTestUtils.enableMultiInstance();
-        ChromeTabbedActivity activity1 =
-                (ChromeTabbedActivity)
-                        addActivity(/* windowId= */ INSTANCE_ID_0, /* tabbedActivity= */ true);
+        TestChromeTabbedActivity activity1 =
+                addRunningTabbedActivity(/* windowId= */ INSTANCE_ID_0);
 
         Intent intent = new Intent();
-        ChromeTabbedActivity activity2 = mock(ChromeTabbedActivity.class);
+        ChromeTabbedActivity activity2 = createActivity();
         MultiWindowUtils.launchIntentInMaybeClosedWindow(activity2, intent, INSTANCE_ID_0);
-        verify(activity1).onNewIntent(intent);
+        assertEquals(intent, activity1.mLastNewIntent);
     }
 
     @Test
-    public void testGetInstanceCountWithFallback() {
+    public void testGetInstanceCount() {
         MultiWindowTestUtils.enableMultiInstance();
         when(mTabModelSelector.getModel(false)).thenReturn(mNormalTabModel);
         when(mTabModelSelector.getModel(true)).thenReturn(mIncognitoTabModel);
@@ -660,24 +939,237 @@ public class MultiWindowUtilsUnitTest {
                 new HashSet<>(Arrays.asList(TASK_ID_5, TASK_ID_6)));
 
         assertEquals(
-                "getInstanceCountWithFallback should only count active instances.",
+                "getInstanceCount should only count active instances.",
                 2,
-                MultiWindowUtils.getInstanceCountWithFallback(
+                MultiWindowUtils.getInstanceCount(
                         MultiInstanceManagerApi31.PersistedInstanceType.ACTIVE));
 
         assertEquals(
-                "getInstanceCountWithFallback should count all instances.",
+                "getInstanceCount should count all instances.",
                 3,
-                MultiWindowUtils.getInstanceCountWithFallback(
+                MultiWindowUtils.getInstanceCount(
                         MultiInstanceManagerApi31.PersistedInstanceType.ANY));
 
         // Mark the inactive instance for deletion.
-        MultiInstancePersistentStore.writeMarkedForDeletion(INSTANCE_ID_2, true);
+        ChromeMultiInstancePersistentStore.writeMarkedForDeletion(INSTANCE_ID_2, true);
         assertEquals(
-                "getInstanceCountWithFallback should exclude instances marked for deletion.",
+                "getInstanceCount should exclude instances marked for deletion.",
                 2,
-                MultiWindowUtils.getInstanceCountWithFallback(
+                MultiWindowUtils.getInstanceCount(
                         MultiInstanceManagerApi31.PersistedInstanceType.ANY));
+    }
+
+    @Test
+    public void testGetInstanceCount_WithPreFetchedAppTaskIds() {
+        MultiWindowTestUtils.enableMultiInstance();
+        when(mTabModelSelector.getModel(false)).thenReturn(mNormalTabModel);
+        when(mTabModelSelector.getModel(true)).thenReturn(mIncognitoTabModel);
+        when(mTabModelSelector.isTabStateInitialized()).thenReturn(true);
+
+        // Create 2 active instances and 1 inactive instance.
+        writeInstanceInfo(
+                INSTANCE_ID_0, URL_1, /* tabCount= */ 3, /* incognitoTabCount= */ 2, TASK_ID_5);
+        writeInstanceInfo(
+                INSTANCE_ID_1, URL_2, /* tabCount= */ 1, /* incognitoTabCount= */ 0, TASK_ID_6);
+        writeInstanceInfo(
+                INSTANCE_ID_2,
+                URL_3,
+                /* tabCount= */ 5,
+                /* incognitoTabCount= */ 0,
+                MultiWindowUtils.INVALID_TASK_ID);
+
+        MultiWindowUtils.setAppTaskIdsForTesting(
+                new HashSet<>(Arrays.asList(TASK_ID_5, TASK_ID_6)));
+
+        // Pre-fetch appTaskIds.
+        Set<Integer> appTaskIds = new HashSet<>(Arrays.asList(TASK_ID_5, TASK_ID_6));
+
+        // Verify the overload with pre-fetched appTaskIds matches the no-arg version.
+        assertEquals(
+                "getInstanceCount overload should match no-arg version for ACTIVE type.",
+                MultiWindowUtils.getInstanceCount(
+                        MultiInstanceManagerApi31.PersistedInstanceType.ACTIVE),
+                MultiWindowUtils.getInstanceCount(
+                        MultiInstanceManagerApi31.PersistedInstanceType.ACTIVE, appTaskIds));
+
+        assertEquals(
+                "getInstanceCount overload should match no-arg version for ANY type.",
+                MultiWindowUtils.getInstanceCount(
+                        MultiInstanceManagerApi31.PersistedInstanceType.ANY),
+                MultiWindowUtils.getInstanceCount(
+                        MultiInstanceManagerApi31.PersistedInstanceType.ANY, appTaskIds));
+
+        MultiWindowUtils.setMaxInstancesForTesting(3);
+        assertTrue(MultiWindowUtils.isWithinInstanceLimit(appTaskIds));
+        MultiWindowUtils.setMaxInstancesForTesting(2);
+        assertFalse(MultiWindowUtils.isWithinInstanceLimit(appTaskIds));
+    }
+
+    @Test
+    public void testGetPersistedInstanceIds_WithPreFetchedAppTaskIds() {
+        MultiWindowTestUtils.enableMultiInstance();
+
+        // Create 2 active instances and 1 inactive instance.
+        writeInstanceInfo(
+                INSTANCE_ID_0, URL_1, /* tabCount= */ 3, /* incognitoTabCount= */ 0, TASK_ID_5);
+        writeInstanceInfo(
+                INSTANCE_ID_1, URL_2, /* tabCount= */ 1, /* incognitoTabCount= */ 0, TASK_ID_6);
+        writeInstanceInfo(
+                INSTANCE_ID_2,
+                URL_3,
+                /* tabCount= */ 5,
+                /* incognitoTabCount= */ 0,
+                MultiWindowUtils.INVALID_TASK_ID);
+
+        MultiWindowUtils.setAppTaskIdsForTesting(
+                new HashSet<>(Arrays.asList(TASK_ID_5, TASK_ID_6)));
+
+        Set<Integer> appTaskIds = new HashSet<>(Arrays.asList(TASK_ID_5, TASK_ID_6));
+
+        // Verify ACTIVE type returns same result with both overloads.
+        assertEquals(
+                "getPersistedInstanceIds overload should match no-arg version for ACTIVE type.",
+                MultiWindowUtils.getPersistedInstanceIds(PersistedInstanceType.ACTIVE),
+                MultiWindowUtils.getPersistedInstanceIds(
+                        PersistedInstanceType.ACTIVE, appTaskIds));
+
+        // Verify ANY type returns same result with both overloads.
+        assertEquals(
+                "getPersistedInstanceIds overload should match no-arg version for ANY type.",
+                MultiWindowUtils.getPersistedInstanceIds(PersistedInstanceType.ANY),
+                MultiWindowUtils.getPersistedInstanceIds(PersistedInstanceType.ANY, appTaskIds));
+
+        // Verify INACTIVE type returns same result with both overloads.
+        assertEquals(
+                "getPersistedInstanceIds overload should match no-arg version for INACTIVE type.",
+                MultiWindowUtils.getPersistedInstanceIds(PersistedInstanceType.INACTIVE),
+                MultiWindowUtils.getPersistedInstanceIds(
+                        PersistedInstanceType.INACTIVE, appTaskIds));
+    }
+
+    @Test
+    public void testGetPersistedInstanceIds_AnyTypeSkipsIpc() {
+        MultiWindowTestUtils.enableMultiInstance();
+
+        writeInstanceInfo(
+                INSTANCE_ID_0, URL_1, /* tabCount= */ 3, /* incognitoTabCount= */ 0, TASK_ID_5);
+        writeInstanceInfo(
+                INSTANCE_ID_1, URL_2, /* tabCount= */ 1, /* incognitoTabCount= */ 0, TASK_ID_6);
+
+        // Do not set appTaskIds for testing - this means getAllAppTaskIds() would return empty set.
+        // If getPersistedInstanceIds(ANY) correctly skips the IPC call, it should still return
+        // all persisted instance IDs regardless.
+        MultiWindowUtils.setAppTaskIdsForTesting(new HashSet<>());
+
+        Set<Integer> ids = MultiWindowUtils.getPersistedInstanceIds(PersistedInstanceType.ANY);
+        assertEquals(
+                "ANY type should return all persisted IDs without needing appTaskIds.",
+                2,
+                ids.size());
+        assertTrue("Should contain INSTANCE_ID_0.", ids.contains(INSTANCE_ID_0));
+        assertTrue("Should contain INSTANCE_ID_1.", ids.contains(INSTANCE_ID_1));
+    }
+
+    @Test
+    @DisableFeatures(ChromeFeatureList.IN_APP_WINDOW_MANAGER_DEPRECATION)
+    public void testShouldShowInstanceSwitcherIph_NonDesktop() {
+        DeviceInfo.setIsDesktopForTesting(false);
+        MultiWindowTestUtils.enableMultiInstance();
+
+        // 0 instances -> should return false
+        assertFalse(MultiWindowUtils.shouldShowInstanceSwitcherIph());
+
+        // 1 instance -> should return false
+        writeInstanceInfo(
+                INSTANCE_ID_0, URL_1, /* tabCount= */ 3, /* incognitoTabCount= */ 2, TASK_ID_5);
+        assertFalse(MultiWindowUtils.shouldShowInstanceSwitcherIph());
+
+        // 2 instances -> should return true
+        writeInstanceInfo(
+                INSTANCE_ID_1, URL_2, /* tabCount= */ 1, /* incognitoTabCount= */ 0, TASK_ID_6);
+        assertTrue(MultiWindowUtils.shouldShowInstanceSwitcherIph());
+    }
+
+    @Test
+    @EnableFeatures(ChromeFeatureList.IN_APP_WINDOW_MANAGER_DEPRECATION)
+    public void testShouldShowInstanceSwitcherIph_DeprecationEnabled() {
+        MultiWindowTestUtils.enableMultiInstance();
+
+        // 2 instances, flag enabled -> should return false.
+        writeInstanceInfo(
+                INSTANCE_ID_0, URL_1, /* tabCount= */ 3, /* incognitoTabCount= */ 2, TASK_ID_5);
+        writeInstanceInfo(
+                INSTANCE_ID_1, URL_2, /* tabCount= */ 1, /* incognitoTabCount= */ 0, TASK_ID_6);
+        assertFalse(MultiWindowUtils.shouldShowInstanceSwitcherIph());
+    }
+
+    @Test
+    @DisableFeatures(ChromeFeatureList.IN_APP_WINDOW_MANAGER_DEPRECATION)
+    public void testShouldShowRecentTabsIph_DeprecationDisabled() {
+        MultiWindowTestUtils.enableMultiInstance();
+
+        // Inactive instances present, but flag disabled -> should return false.
+        writeInstanceInfo(
+                INSTANCE_ID_0,
+                URL_1,
+                /* tabCount= */ 3,
+                /* incognitoTabCount= */ 2,
+                INVALID_TASK_ID);
+        assertFalse(MultiWindowUtils.shouldShowRecentTabsIph());
+    }
+
+    @Test
+    @EnableFeatures(ChromeFeatureList.IN_APP_WINDOW_MANAGER_DEPRECATION)
+    public void testShouldShowRecentTabsIph_DeprecationEnabled() {
+        MultiWindowUtils.setAppTaskIdsForTesting(new HashSet<>());
+        MultiWindowTestUtils.enableMultiInstance();
+
+        // 0 inactive instances -> should return false
+        assertFalse(MultiWindowUtils.shouldShowRecentTabsIph());
+
+        // 1 active instance (TASK_ID_5 is in appTaskIds, so active) -> should return false
+        Set<Integer> appTaskIds = new HashSet<>();
+        appTaskIds.add(TASK_ID_5);
+        MultiWindowUtils.setAppTaskIdsForTesting(appTaskIds);
+        writeInstanceInfo(
+                INSTANCE_ID_0, URL_1, /* tabCount= */ 3, /* incognitoTabCount= */ 2, TASK_ID_5);
+        assertFalse(MultiWindowUtils.shouldShowRecentTabsIph());
+
+        // 1 active instance + 1 inactive instance (INVALID_TASK_ID is NOT in appTaskIds, so
+        // inactive) -> should return true
+        writeInstanceInfo(
+                INSTANCE_ID_1,
+                URL_2,
+                /* tabCount= */ 1,
+                /* incognitoTabCount= */ 0,
+                INVALID_TASK_ID);
+        assertTrue(MultiWindowUtils.shouldShowRecentTabsIph());
+    }
+
+    @Test
+    @EnableFeatures(ChromeFeatureList.IN_APP_WINDOW_MANAGER_DEPRECATION)
+    public void testShouldShowManageWindowsMenu_FlagEnabled() {
+        MultiWindowTestUtils.enableMultiInstance();
+
+        // 2 instances, flag enabled -> should return false.
+        writeInstanceInfo(
+                INSTANCE_ID_0, URL_1, /* tabCount= */ 3, /* incognitoTabCount= */ 2, TASK_ID_5);
+        writeInstanceInfo(
+                INSTANCE_ID_1, URL_2, /* tabCount= */ 1, /* incognitoTabCount= */ 0, TASK_ID_6);
+        assertFalse(MultiWindowUtils.shouldShowManageWindowsMenu());
+    }
+
+    @Test
+    @DisableFeatures(ChromeFeatureList.IN_APP_WINDOW_MANAGER_DEPRECATION)
+    public void testShouldShowManageWindowsMenu_FlagDisabled() {
+        MultiWindowTestUtils.enableMultiInstance();
+
+        // 2 instances, flag disabled -> should return true.
+        writeInstanceInfo(
+                INSTANCE_ID_0, URL_1, /* tabCount= */ 3, /* incognitoTabCount= */ 2, TASK_ID_5);
+        writeInstanceInfo(
+                INSTANCE_ID_1, URL_2, /* tabCount= */ 1, /* incognitoTabCount= */ 0, TASK_ID_6);
+        assertTrue(MultiWindowUtils.shouldShowManageWindowsMenu());
     }
 
     @Test
@@ -689,6 +1181,8 @@ public class MultiWindowUtilsUnitTest {
         MultiWindowUtils.setMaxInstancesForTesting(maxInstances);
 
         // Simulate persistence of instance state for max instances = 3.
+        MultiWindowUtils.setAppTaskIdsForTesting(
+                new HashSet<>(List.of(TASK_ID_5, TASK_ID_6, TASK_ID_7)));
         writeInstanceInfo(
                 INSTANCE_ID_0, URL_1, /* tabCount= */ 3, /* incognitoTabCount= */ 2, TASK_ID_5);
         writeInstanceInfo(
@@ -700,13 +1194,11 @@ public class MultiWindowUtilsUnitTest {
         MultiWindowUtils.setMaxInstancesForTesting(maxInstances - 1);
 
         // Verify instance count.
-        assertEquals(
-                3, MultiWindowUtils.getInstanceCountWithFallback(PersistedInstanceType.ANY));
+        assertEquals(3, MultiWindowUtils.getInstanceCount(PersistedInstanceType.ANY));
     }
 
     @Test
     @Config(sdk = 31)
-    @DisabledTest(message = "https://crbug.com/423920653")
     public void testGetInstanceIdForViewIntent_LessThanMaxInstancesOpen() {
         MultiWindowTestUtils.enableMultiInstance();
         when(mTabModelSelector.getModel(false)).thenReturn(mNormalTabModel);
@@ -730,7 +1222,6 @@ public class MultiWindowUtilsUnitTest {
 
     @Test
     @Config(sdk = 31)
-    @DisabledTest(message = "https://crbug.com/423920653")
     public void testGetInstanceIdForViewIntent_MaxInstancesOpen_MaxRunningActivities() {
         MultiWindowTestUtils.enableMultiInstance();
         when(mTabModelSelector.getModel(false)).thenReturn(mNormalTabModel);
@@ -761,11 +1252,11 @@ public class MultiWindowUtilsUnitTest {
         int maxInstances = MultiWindowUtils.getMaxInstances();
         // Simulate opening of max number of instances. #writeInstanceInfo will update the access
         // time for IDs 0 -> |maxInstances - 1| in increasing order of recency.
-        Activity firstMockActivity = null;
+        Activity firstActivity = null;
         for (int i = 0; i < maxInstances; i++) {
-            Activity mockActivity = addRunningTabbedActivity(i);
+            Activity activity = addRunningTabbedActivity(i);
             if (i == 0) {
-                firstMockActivity = mockActivity;
+                firstActivity = activity;
             }
             writeInstanceInfo(i, URL_1, /* tabCount= */ 3, /* incognitoTabCount= */ 0, i);
         }
@@ -773,7 +1264,7 @@ public class MultiWindowUtilsUnitTest {
         // Simulate last access of instance ID 0.
         writeInstanceInfo(0, URL_1, /* tabCount= */ 3, /* incognitoTabCount= */ 0, 0);
         // Simulate destruction of the activity represented by instance ID 0.
-        ApplicationStatus.onStateChangeForTesting(firstMockActivity, ActivityState.DESTROYED);
+        ApplicationStatus.onStateChangeForTesting(firstActivity, ActivityState.DESTROYED);
 
         int instanceId = MultiWindowUtils.getInstanceIdForViewIntent();
         assertEquals(
@@ -813,7 +1304,9 @@ public class MultiWindowUtilsUnitTest {
 
         // Total instances is maxInstances + 1. Active instances is maxInstances - 1. Returns
         // INVALID_WINDOW_ID to allow for new window creation.
-        int instanceId = MultiWindowUtils.getInstanceIdForLinkIntent(mock(Activity.class));
+        int instanceId =
+                MultiWindowUtils.getInstanceIdForLinkIntent(
+                        Robolectric.buildActivity(Activity.class).get());
         assertEquals(
                 "Should return INVALID_WINDOW_ID to allow for new window creation.",
                 TabWindowManager.INVALID_WINDOW_ID,
@@ -827,6 +1320,7 @@ public class MultiWindowUtilsUnitTest {
         when(mAppHeaderState.isInDesktopWindow()).thenReturn(true);
 
         // Simulate persistence of 2 instances, running of 1.
+        MultiWindowUtils.setAppTaskIdsForTesting(new HashSet<>(List.of(TASK_ID_5, TASK_ID_6)));
         writeInstanceInfo(
                 INSTANCE_ID_0, URL_1, /* tabCount= */ 3, /* incognitoTabCount= */ 2, TASK_ID_5);
         writeInstanceInfo(
@@ -844,13 +1338,11 @@ public class MultiWindowUtilsUnitTest {
         // Assume that the histograms are attempted to be recorded on a cold start of the app.
         MultiWindowUtils.maybeRecordDesktopWindowCountHistograms(
                 mDesktopWindowStateManager,
-                InstanceAllocationType.NEW_INSTANCE_NEW_TASK,
                 /* isColdStart= */ true);
 
         // Assume that the histograms are attempted to be recorded on a subsequent warm start.
         MultiWindowUtils.maybeRecordDesktopWindowCountHistograms(
                 mDesktopWindowStateManager,
-                InstanceAllocationType.NEW_INSTANCE_NEW_TASK,
                 /* isColdStart= */ false);
 
         // Each histogram should be emitted only once.
@@ -864,6 +1356,7 @@ public class MultiWindowUtilsUnitTest {
         when(mAppHeaderState.isInDesktopWindow()).thenReturn(true);
 
         // Simulate persistence of 2 instances, running of 1.
+        MultiWindowUtils.setAppTaskIdsForTesting(new HashSet<>(List.of(TASK_ID_5, TASK_ID_6)));
         writeInstanceInfo(
                 INSTANCE_ID_0, URL_1, /* tabCount= */ 3, /* incognitoTabCount= */ 2, TASK_ID_5);
         writeInstanceInfo(
@@ -871,29 +1364,16 @@ public class MultiWindowUtilsUnitTest {
         int runningActivityCount = 1;
         addRunningTabbedActivity(INSTANCE_ID_0);
 
-        int[] instanceAllocationTypes =
-                new int[] {
-                    InstanceAllocationType.DEFAULT,
-                    InstanceAllocationType.EXISTING_INSTANCE_MAPPED_TASK,
-                    InstanceAllocationType.EXISTING_INSTANCE_UNMAPPED_TASK,
-                    InstanceAllocationType.EXISTING_INSTANCE_NEW_TASK,
-                    InstanceAllocationType.NEW_INSTANCE_NEW_TASK,
-                    InstanceAllocationType.PREFER_NEW_INSTANCE_NEW_TASK
-                };
-
-        // Assume that the histograms are attempted to be recorded on a cold start of an instance,
-        // for different instance allocation types.
-        for (int type : instanceAllocationTypes) {
-            var watcher =
-                    HistogramWatcher.newBuilder()
-                            .expectIntRecord(
-                                    HISTOGRAM_NUM_ACTIVITIES_DESKTOP_WINDOW, runningActivityCount)
-                            .expectIntRecord(HISTOGRAM_NUM_INSTANCES_DESKTOP_WINDOW, 2)
-                            .build();
-            MultiWindowUtils.maybeRecordDesktopWindowCountHistograms(
-                    mDesktopWindowStateManager, type, /* isColdStart= */ true);
-            watcher.assertExpected();
-        }
+        // Assume that the histograms are attempted to be recorded on a cold start of an instance.
+        var watcher =
+                HistogramWatcher.newBuilder()
+                        .expectIntRecord(
+                                HISTOGRAM_NUM_ACTIVITIES_DESKTOP_WINDOW, runningActivityCount)
+                        .expectIntRecord(HISTOGRAM_NUM_INSTANCES_DESKTOP_WINDOW, 2)
+                        .build();
+        MultiWindowUtils.maybeRecordDesktopWindowCountHistograms(
+                mDesktopWindowStateManager, /* isColdStart= */ true);
+        watcher.assertExpected();
     }
 
     @Test
@@ -909,7 +1389,6 @@ public class MultiWindowUtilsUnitTest {
         // in a desktop window.
         MultiWindowUtils.maybeRecordDesktopWindowCountHistograms(
                 mDesktopWindowStateManager,
-                InstanceAllocationType.NEW_INSTANCE_NEW_TASK,
                 /* isColdStart= */ true);
 
         // Histograms should not be emitted.
@@ -920,8 +1399,10 @@ public class MultiWindowUtilsUnitTest {
     public void testGetTabCountForRelaunchFromSharedPrefs() {
         int windowId1 = 0;
         int windowId2 = 1;
-        MultiInstancePersistentStore.writeTabCountForRelaunchSync(windowId1, /* tabCount= */ 10);
-        MultiInstancePersistentStore.writeTabCountForRelaunchSync(windowId2, /* tabCount= */ 15);
+        ChromeMultiInstancePersistentStore.writeLastAccessedTime(windowId1);
+        ChromeMultiInstancePersistentStore.writeLastAccessedTime(windowId2);
+        ChromeMultiInstancePersistentStore.writeTabCountForRelaunch(windowId1, /* tabCount= */ 10);
+        ChromeMultiInstancePersistentStore.writeTabCountForRelaunch(windowId2, /* tabCount= */ 15);
         assertEquals(
                 10, MultiWindowUtils.getTabCountForRelaunchFromPersistentStore(windowId1), 0.01);
         assertEquals(
@@ -950,7 +1431,7 @@ public class MultiWindowUtilsUnitTest {
 
         writeInstanceInfo(oldestId, URL_1, 3, 0, TASK_ID_5);
         writeInstanceInfo(midId, URL_3, 1, 0, TASK_ID_6);
-        writeInstanceInfo(newestId, null, 0, 0, INVALID_TASK_ID);
+        writeInstanceInfo(newestId, "", 0, 0, INVALID_TASK_ID);
 
         Assert.assertEquals(
                 "The last accessed window ID should be returned.",
@@ -959,110 +1440,34 @@ public class MultiWindowUtilsUnitTest {
     }
 
     @Test
-    @DisableFeatures(ChromeFeatureList.ROBUST_WINDOW_MANAGEMENT)
-    public void testInstanceRestorationMessage() {
+    public void testGetLastAccessedWindowIdExcludingSelf() {
         MultiWindowTestUtils.enableMultiInstance();
-        MultiWindowUtils.setInstanceCountForTesting(5);
-        MultiWindowUtils.setMaxInstancesForTesting(3);
-        MessageDispatcher messageDispatcher = mock(MessageDispatcher.class);
-        Context context = ApplicationProvider.getApplicationContext();
-        CallbackHelper primaryActionCallbackHelper = new CallbackHelper();
-        int primaryActionClickCount = primaryActionCallbackHelper.getCallCount();
+        writeInstanceInfo(INSTANCE_ID_0, URL_1, 3, 0, TASK_ID_5);
+        writeInstanceInfo(INSTANCE_ID_1, URL_2, 2, 0, TASK_ID_6);
+        writeInstanceInfo(INSTANCE_ID_2, URL_3, 1, 0, INVALID_TASK_ID);
 
-        boolean shown =
-                MultiWindowUtils.maybeShowInstanceRestorationMessage(
-                        messageDispatcher, context, primaryActionCallbackHelper::notifyCalled);
-
-        assertTrue("Message should be enqueued.", shown);
-        assertTrue(
-                "SharedPreferences should be updated.",
-                ChromeSharedPreferences.getInstance()
-                        .readBoolean(
-                                ChromePreferenceKeys.MULTI_INSTANCE_RESTORATION_MESSAGE_SHOWN,
-                                false));
-        ArgumentCaptor<PropertyModel> message = ArgumentCaptor.forClass(PropertyModel.class);
-        verify(messageDispatcher).enqueueWindowScopedMessage(message.capture(), eq(false));
-
-        Resources resources = context.getResources();
         Assert.assertEquals(
-                "Message identifier should match.",
-                MessageIdentifier.MULTI_INSTANCE_RESTORATION_ON_DOWNGRADED_LIMIT,
-                message.getValue().get(MessageBannerProperties.MESSAGE_IDENTIFIER));
-        Assert.assertEquals(
-                "Message title should match.",
-                resources.getString(R.string.multi_instance_restoration_message_title, 3),
-                message.getValue().get(MessageBannerProperties.TITLE));
-        Assert.assertEquals(
-                "Message description should match.",
-                resources.getString(R.string.multi_instance_restoration_message_description),
-                message.getValue().get(MessageBannerProperties.DESCRIPTION));
-        Assert.assertEquals(
-                "Message primary button text should match.",
-                resources.getString(R.string.multi_instance_message_button),
-                message.getValue().get(MessageBannerProperties.PRIMARY_BUTTON_TEXT));
-        Assert.assertEquals(
-                "Message icon resource ID should match.",
-                R.drawable.ic_chrome,
-                message.getValue().get(MessageBannerProperties.ICON_RESOURCE_ID));
-
-        // Simulate and verify primary button click.
-        var unused = message.getValue().get(MessageBannerProperties.ON_PRIMARY_ACTION).get();
-        assertEquals(
-                "Primary action callback was not called.",
-                primaryActionClickCount + 1,
-                primaryActionCallbackHelper.getCallCount());
+                "The last accessed active window ID excluding the current id should be returned.",
+                INSTANCE_ID_1,
+                MultiWindowUtils.getLastAccessedWindowIdExcludingSelf(
+                        INSTANCE_ID_0, PersistedInstanceType.ACTIVE));
     }
 
     @Test
-    @DisableFeatures(ChromeFeatureList.ROBUST_WINDOW_MANAGEMENT)
-    public void testInstanceRestorationMessage_InstanceCountWithinLimit() {
-        MultiWindowUtils.setInstanceCountForTesting(2);
+    @Config(shadows = {ShadowToast.class})
+    public void testShowInstanceCreationLimitToast() {
         MultiWindowUtils.setMaxInstancesForTesting(3);
-        MessageDispatcher messageDispatcher = mock(MessageDispatcher.class);
         Context context = ApplicationProvider.getApplicationContext();
-        CallbackHelper primaryActionCallbackHelper = new CallbackHelper();
+        MultiWindowUtils.showInstanceCreationLimitToast(context);
 
-        boolean shown =
-                MultiWindowUtils.maybeShowInstanceRestorationMessage(
-                        messageDispatcher, context, primaryActionCallbackHelper::notifyCalled);
-        assertFalse("Message should not be enqueued.", shown);
-        assertFalse(
-                "SharedPreferences should not be updated.",
-                ChromeSharedPreferences.getInstance()
-                        .readBoolean(
-                                ChromePreferenceKeys.MULTI_INSTANCE_RESTORATION_MESSAGE_SHOWN,
-                                false));
-        verify(messageDispatcher, never()).enqueueWindowScopedMessage(any(), anyBoolean());
-    }
+        Toast toast = ShadowToast.getLatestToast();
+        Assert.assertNotNull("Toast should have been shown.", toast);
+        TextView textView = (TextView) toast.getView();
 
-    @Test
-    @DisableFeatures(ChromeFeatureList.ROBUST_WINDOW_MANAGEMENT)
-    public void testInstanceRestorationMessage_ShownExactlyOnce() {
-        MultiWindowTestUtils.enableMultiInstance();
-        MultiWindowUtils.setInstanceCountForTesting(5);
-        MultiWindowUtils.setMaxInstancesForTesting(3);
-        MessageDispatcher messageDispatcher = mock(MessageDispatcher.class);
-        Context context = ApplicationProvider.getApplicationContext();
-        CallbackHelper primaryActionCallbackHelper = new CallbackHelper();
-
-        boolean shown =
-                MultiWindowUtils.maybeShowInstanceRestorationMessage(
-                        messageDispatcher, context, primaryActionCallbackHelper::notifyCalled);
-        assertTrue("Message should be enqueued.", shown);
-        assertTrue(
-                "SharedPreferences should be updated.",
-                ChromeSharedPreferences.getInstance()
-                        .readBoolean(
-                                ChromePreferenceKeys.MULTI_INSTANCE_RESTORATION_MESSAGE_SHOWN,
-                                false));
-
-        // Simulate second request to show message.
-        shown =
-                MultiWindowUtils.maybeShowInstanceRestorationMessage(
-                        messageDispatcher, context, primaryActionCallbackHelper::notifyCalled);
-        assertFalse("Message should not be enqueued.", shown);
-
-        verify(messageDispatcher, times(1)).enqueueWindowScopedMessage(any(), anyBoolean());
+        String expectedText =
+                context.getString(R.string.multi_instance_creation_limit_message_toast, 3);
+        Assert.assertEquals(
+                "Toast text should match.", expectedText, textView.getText().toString());
     }
 
     @Test
@@ -1072,9 +1477,14 @@ public class MultiWindowUtilsUnitTest {
         Context context = ApplicationProvider.getApplicationContext();
         CallbackHelper primaryActionCallbackHelper = new CallbackHelper();
         int primaryActionClickCount = primaryActionCallbackHelper.getCallCount();
+        CallbackHelper dismissCallbackHelper = new CallbackHelper();
+        int dismissClickCount = dismissCallbackHelper.getCallCount();
 
         MultiWindowUtils.showInstanceCreationLimitMessage(
-                messageDispatcher, context, primaryActionCallbackHelper::notifyCalled);
+                messageDispatcher,
+                context,
+                primaryActionCallbackHelper::notifyCalled,
+                dismissCallbackHelper::notifyCalled);
 
         ArgumentCaptor<PropertyModel> message = ArgumentCaptor.forClass(PropertyModel.class);
         verify(messageDispatcher).enqueueWindowScopedMessage(message.capture(), eq(false));
@@ -1102,11 +1512,20 @@ public class MultiWindowUtilsUnitTest {
                 message.getValue().get(MessageBannerProperties.ICON_RESOURCE_ID));
 
         // Simulate and verify primary button click.
-        var unused = message.getValue().get(MessageBannerProperties.ON_PRIMARY_ACTION).get();
+        var _ = message.getValue().get(MessageBannerProperties.ON_PRIMARY_ACTION).get();
         assertEquals(
                 "Primary action callback was not called.",
                 primaryActionClickCount + 1,
                 primaryActionCallbackHelper.getCallCount());
+
+        // Simulate and verify dismiss.
+        message.getValue()
+                .get(MessageBannerProperties.ON_DISMISSED)
+                .onResult(DismissReason.GESTURE);
+        assertEquals(
+                "Dismiss callback was not called.",
+                dismissClickCount + 1,
+                dismissCallbackHelper.getCallCount());
     }
 
     @Test
@@ -1154,7 +1573,7 @@ public class MultiWindowUtilsUnitTest {
     public void testVerifyLatestPersistentStateId_NoPersistentStateNorId() {
         int windowId = INSTANCE_ID_0;
         // Ensure no id is stored.
-        MultiInstancePersistentStore.deleteInstanceState(windowId);
+        ChromeMultiInstancePersistentStore.deleteInstanceState(windowId);
 
         var watcher =
                 HistogramWatcher.newSingleRecordWatcher(
@@ -1167,7 +1586,8 @@ public class MultiWindowUtilsUnitTest {
     @Test
     public void testVerifyLatestPersistentStateId_MissingPersistentState() {
         int windowId = INSTANCE_ID_0;
-        MultiInstancePersistentStore.writeLatestPersistentStateId(windowId, 123);
+        ChromeMultiInstancePersistentStore.writeLastAccessedTime(windowId);
+        ChromeMultiInstancePersistentStore.writeLatestPersistentStateId(windowId, 123);
 
         var watcher =
                 HistogramWatcher.newSingleRecordWatcher(
@@ -1180,7 +1600,7 @@ public class MultiWindowUtilsUnitTest {
     @Test
     public void testVerifyLatestPersistentStateId_MissingPersistentStateId() {
         int windowId = INSTANCE_ID_0;
-        MultiInstancePersistentStore.deleteInstanceState(windowId);
+        ChromeMultiInstancePersistentStore.deleteInstanceState(windowId);
 
         var watcher =
                 HistogramWatcher.newSingleRecordWatcher(
@@ -1193,10 +1613,12 @@ public class MultiWindowUtilsUnitTest {
     @Test
     public void testVerifyLatestPersistentStateId_Match() {
         int windowId = INSTANCE_ID_0;
+        ChromeMultiInstancePersistentStore.writeLastAccessedTime(windowId);
         PersistableBundle bundle = new PersistableBundle();
         int persistentStateId = bundle.hashCode();
         bundle.putInt(PERSISTENT_STATE_ID, persistentStateId);
-        MultiInstancePersistentStore.writeLatestPersistentStateId(windowId, persistentStateId);
+        ChromeMultiInstancePersistentStore.writeLatestPersistentStateId(
+                windowId, persistentStateId);
 
         var watcher =
                 HistogramWatcher.newSingleRecordWatcher(
@@ -1209,10 +1631,12 @@ public class MultiWindowUtilsUnitTest {
     @Test
     public void testVerifyLatestPersistentStateId_Mismatch() {
         int windowId = INSTANCE_ID_0;
+        ChromeMultiInstancePersistentStore.writeLastAccessedTime(windowId);
         PersistableBundle bundle = new PersistableBundle();
         int persistentStateId = bundle.hashCode();
         bundle.putInt(PERSISTENT_STATE_ID, persistentStateId + 1);
-        MultiInstancePersistentStore.writeLatestPersistentStateId(windowId, persistentStateId);
+        ChromeMultiInstancePersistentStore.writeLatestPersistentStateId(
+                windowId, persistentStateId);
 
         var watcher =
                 HistogramWatcher.newSingleRecordWatcher(
@@ -1222,11 +1646,54 @@ public class MultiWindowUtilsUnitTest {
         watcher.assertExpected();
     }
 
+    @Test
+    public void testGetForegroundWindowActivity() {
+        // Create running tabbed activities. A larger instance id is for an instance with a more
+        // recent lastAccessedTime.
+        ChromeTabbedActivity activity0 = addRunningTabbedActivity(INSTANCE_ID_0);
+        writeInstanceInfo(
+                INSTANCE_ID_0, URL_1, /* tabCount= */ 3, /* incognitoTabCount= */ 0, INSTANCE_ID_0);
+        ChromeTabbedActivity activity1 = addRunningTabbedActivity(INSTANCE_ID_1);
+        writeInstanceInfo(
+                INSTANCE_ID_1, URL_1, /* tabCount= */ 3, /* incognitoTabCount= */ 0, INSTANCE_ID_1);
+        ChromeTabbedActivity activity2 = addRunningTabbedActivity(INSTANCE_ID_2);
+        writeInstanceInfo(
+                INSTANCE_ID_2, URL_1, /* tabCount= */ 3, /* incognitoTabCount= */ 0, INSTANCE_ID_2);
+
+        assertEquals(
+                "Expected activity with more recent lastAccessedTime.",
+                activity2,
+                MultiWindowUtils.getForegroundWindowActivity(activity0));
+    }
+
+    @Test
+    @EnableFeatures(ChromeFeatureList.ON_STARTUP_WINDOW_POLICY)
+    public void testIsNewStartupWindowPolicyEnabled_Desktop() {
+        DeviceInfo.setIsDesktopForTesting(/* isDesktop= */ true);
+        assertTrue(MultiWindowUtils.isNewStartupWindowPolicyEnabled());
+    }
+
+    @Test
+    @EnableFeatures(ChromeFeatureList.ON_STARTUP_WINDOW_POLICY)
+    public void testIsNewStartupWindowPolicyEnabled_NonDesktop() {
+        DeviceInfo.setIsDesktopForTesting(/* isDesktop= */ false);
+        assertFalse(MultiWindowUtils.isNewStartupWindowPolicyEnabled());
+    }
+
+    @Test
+    @DisableFeatures(ChromeFeatureList.ON_STARTUP_WINDOW_POLICY)
+    public void testIsNewStartupWindowPolicyEnabled_FlagDisabled() {
+        DeviceInfo.setIsDesktopForTesting(/* isDesktop= */ true);
+        assertFalse(MultiWindowUtils.isNewStartupWindowPolicyEnabled());
+    }
+
     private void testRecordTabCountForRelaunchWhenActivityPausedImpl(int windowId) {
         List<TabModel> models = Arrays.asList(mNormalTabModel, mIncognitoTabModel);
         when(mTabModelSelector.getModels()).thenReturn(models);
         when(mIncognitoTabModel.getCount()).thenReturn(0);
         when(mIncognitoTabModel.iterator()).thenAnswer(inv -> Collections.emptyList().iterator());
+
+        ChromeMultiInstancePersistentStore.writeLastAccessedTime(windowId);
 
         // Test if recordTabCountForRelaunchWhenActivityPaused() returns the correct value for
         // standard tabs.
@@ -1238,9 +1705,11 @@ public class MultiWindowUtilsUnitTest {
         when(mTab2.isNativePage()).thenReturn(false);
         when(mTab2.getUrl()).thenReturn(TEST_GURL);
         when(mNormalTabModel.iterator()).thenAnswer(inv -> List.of(mTab1, mTab2).iterator());
-        MultiWindowUtils.recordTabCountForRelaunchWhenActivityPaused(mTabModelSelector, windowId);
+        MultiWindowUtils.recordTabCountForRelaunchWhenActivityPaused(
+                mTabModelSelector, windowId, /* isRecreating= */ false);
         Assert.assertEquals(
-                /* expected= */ 2, MultiInstancePersistentStore.readTabCountForRelaunch(windowId));
+                /* expected= */ 2,
+                ChromeMultiInstancePersistentStore.readTabCountForRelaunch(windowId));
 
         // Test the case of adding a non-NTP tab to the tab model.
         when(mNormalTabModel.getCount()).thenReturn(3);
@@ -1248,16 +1717,29 @@ public class MultiWindowUtilsUnitTest {
         when(mNormalTabModel.getTabAtChecked(2)).thenReturn(mTab3);
         when(mTab3.isNativePage()).thenReturn(false);
         when(mTab3.getUrl()).thenReturn(TEST_GURL);
-        MultiWindowUtils.recordTabCountForRelaunchWhenActivityPaused(mTabModelSelector, windowId);
+        MultiWindowUtils.recordTabCountForRelaunchWhenActivityPaused(
+                mTabModelSelector, windowId, /* isRecreating= */ false);
         Assert.assertEquals(
-                /* expected= */ 3, MultiInstancePersistentStore.readTabCountForRelaunch(windowId));
+                /* expected= */ 3,
+                ChromeMultiInstancePersistentStore.readTabCountForRelaunch(windowId));
 
         // Test the case of adding a NTP tab to the tab model.
         when(mTab3.isNativePage()).thenReturn(true);
         when(mTab3.getUrl()).thenReturn(NTP_GURL);
-        MultiWindowUtils.recordTabCountForRelaunchWhenActivityPaused(mTabModelSelector, windowId);
+        MultiWindowUtils.recordTabCountForRelaunchWhenActivityPaused(
+                mTabModelSelector, windowId, /* isRecreating= */ false);
         Assert.assertEquals(
-                /* expected= */ 2, MultiInstancePersistentStore.readTabCountForRelaunch(windowId));
+                /* expected= */ 2,
+                ChromeMultiInstancePersistentStore.readTabCountForRelaunch(windowId));
+
+        // Test the case of adding a NTP tab to the tab model when the activity is recreating.
+        when(mTab3.isNativePage()).thenReturn(true);
+        when(mTab3.getUrl()).thenReturn(NTP_GURL);
+        MultiWindowUtils.recordTabCountForRelaunchWhenActivityPaused(
+                mTabModelSelector, windowId, /* isRecreating= */ true);
+        Assert.assertEquals(
+                /* expected= */ 3,
+                ChromeMultiInstancePersistentStore.readTabCountForRelaunch(windowId));
     }
 
     private void writeInstanceInfo(
@@ -1267,11 +1749,16 @@ public class MultiWindowUtilsUnitTest {
             int incognitoTabCount,
             int taskId,
             @SupportedProfileType int profileType) {
-        MultiInstancePersistentStore.writeActiveTabUrl(instanceId, url);
-        MultiInstancePersistentStore.writeLastAccessedTime(instanceId);
-        MultiInstancePersistentStore.writeTabCount(instanceId, tabCount, incognitoTabCount);
-        MultiInstancePersistentStore.writeTaskId(instanceId, taskId);
-        MultiInstancePersistentStore.writeProfileType(instanceId, profileType);
+        // Advance the timestamp for each instance to update its last-accessed time, so the instance
+        // list is in chronological order.
+        mFakeTimeTestRule.advanceMillis(1);
+
+        ChromeMultiInstancePersistentStore.writeLastAccessedTime(instanceId);
+        ChromeMultiInstancePersistentStore.writeActiveTabUrl(instanceId, url);
+        ChromeMultiInstancePersistentStore.writeTabCount(instanceId, tabCount, incognitoTabCount);
+        ChromeMultiInstancePersistentStore.writeTaskId(instanceId, taskId);
+        if (taskId != -1) MultiWindowUtils.addAppTaskIdForTesting(taskId);
+        ChromeMultiInstancePersistentStore.writeProfileType(instanceId, profileType);
     }
 
     private void writeInstanceInfo(

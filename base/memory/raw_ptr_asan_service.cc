@@ -32,13 +32,17 @@
 #include "base/process/process.h"
 #include "base/strings/stringprintf.h"
 #include "base/task/thread_pool/thread_group.h"
+#include "partition_alloc/partition_alloc_allocation_data.h"
+#include "partition_alloc/partition_alloc_hooks.h"
 
 #if PA_BUILDFLAG(USE_ASAN_BACKUP_REF_PTR_V2)
 #include "base/debug/leak_annotations.h"
 #include "base/debug/stack_trace.h"
+#include "base/memory/reentrancy_guard.h"
 #include "base/no_destructor.h"
 #include "build/sanitizers/sanitizer_shared_hooks.h"  // nogncheck
 #include "partition_alloc/partition_alloc_check.h"
+#include "partition_alloc/partition_alloc_constants.h"
 #include "partition_alloc/partition_lock.h"
 #endif  // PA_BUILDFLAG(USE_ASAN_BACKUP_REF_PTR_V2)
 
@@ -94,11 +98,13 @@ using AllocationMetadataMapArray =
                      RawPtrAsanService::AllocationMetadata,
                      RawPtrAsanService::kSizeOfMapWithLockArray>;
 
+NO_SANITIZE("address")
 AllocationMetadataMapArray& GetAllocationMetadataMapArray() {
   static base::NoDestructor<AllocationMetadataMapArray> s_map;
   return *s_map.get();
 }
 
+NO_SANITIZE("address")
 internal::RawPtrAsanEventLog& GetEventLog() {
   static base::NoDestructor<internal::RawPtrAsanEventLog> s_event_log;
   return *s_event_log.get();
@@ -107,6 +113,7 @@ internal::RawPtrAsanEventLog& GetEventLog() {
 }  // namespace
 
 // static
+NO_SANITIZE("address")
 RawPtrAsanService::AllocationMetadataMap&
 RawPtrAsanService::GetAllocationMetadataMap(uintptr_t address) {
   return GetAllocationMetadataMapArray().Get(address);
@@ -151,6 +158,7 @@ void RawPtrAsanService::ClearLogForTesting() {
 NO_SANITIZE("address")
 void RawPtrAsanService::Reset() {
   internal::ResetRawPtrHooks();
+  partition_alloc::PartitionAllocHooks::SetObserverHooks(nullptr, nullptr);
   build_sanitizers::UninstallSanitizerHooks();
 
   // We have to free all quarantined and early-allocated objects because
@@ -202,13 +210,49 @@ constinit thread_local RawPtrAsanService::PendingReport pending_report;
 
 // static
 NO_SANITIZE("address")
+void RawPtrAsanService::PartitionAllocHook(
+    const partition_alloc::AllocationNotificationData& notification_data) {
+  if (notification_data.brp_enabled() || !notification_data.address() ||
+      partition_alloc::internal::ContainsFlags(
+          notification_data.flags(),
+          partition_alloc::AllocFlags::kNoMemoryToolOverride)) {
+    return;
+  }
+
+  // We should not mark the memory region as miracle-ptr protected.
+  {
+#if PA_BUILDFLAG(USE_ASAN_BACKUP_REF_PTR_V2)
+    uintptr_t address =
+        reinterpret_cast<uintptr_t>(notification_data.address());
+    // Note: Do not clear *GetShadow(header) in V2. IgnoreFreeHook() treats
+    // *GetShadow(header) != kAsanUserPoisonedMemoryMagic as an early
+    // allocation; clearing it would cause non-BRP allocations to be quarantined
+    // and leaked on free.
+    auto& map = GetAllocationMetadataMap(address);
+    internal::PartitionAutoLock guard(map.GetLock());
+    map.GetMap().erase(address);
+#else
+    uint8_t* header = UNSAFE_BUFFERS(
+        static_cast<uint8_t*>(notification_data.address()) - kChunkHeaderSize);
+    CHECK_EQ(*RawPtrAsanService::GetInstance().GetShadow(header),
+             kAsanUserPoisonedMemoryMagic);
+    *RawPtrAsanService::GetInstance().GetShadow(header) =
+        kAsanHeapLeftRedzoneMagic;
+#endif
+  }
+}
+
+// static
+NO_SANITIZE("address")
 void RawPtrAsanService::MallocHook(const volatile void* ptr, size_t size) {
   uint8_t* header = UNSAFE_TODO(static_cast<uint8_t*>(const_cast<void*>(ptr)) -
                                 kChunkHeaderSize);
+#if PA_BUILDFLAG(USE_ASAN_BACKUP_REF_PTR_V2)
+  ALLOC_REENTRANCY_GUARD();
+
   *RawPtrAsanService::GetInstance().GetShadow(header) =
       kAsanUserPoisonedMemoryMagic;
 
-#if PA_BUILDFLAG(USE_ASAN_BACKUP_REF_PTR_V2)
   auto alloc_thread_id = internal::GetCurrentRawPtrAsanThreadId();
   {
     auto& map = GetAllocationMetadataMap(reinterpret_cast<uintptr_t>(ptr));
@@ -219,6 +263,9 @@ void RawPtrAsanService::MallocHook(const volatile void* ptr, size_t size) {
           internal::RawPtrAsanThreadId()}});
     PA_DCHECK(result.second);
   }
+#else
+  *RawPtrAsanService::GetInstance().GetShadow(header) =
+      kAsanUserPoisonedMemoryMagic;
 #endif  // PA_BUILDFLAG(USE_ASAN_BACKUP_REF_PTR_V2)
 }
 
@@ -234,6 +281,8 @@ bool RawPtrAsanService::IsSupportedAllocation(
 // static
 NO_SANITIZE("address")
 int RawPtrAsanService::IgnoreFreeHook(const volatile void* ptr) {
+  IGNORE_FREE_REENTRANCY_GUARD();
+
   uint8_t* header = UNSAFE_TODO(static_cast<uint8_t*>(const_cast<void*>(ptr)) -
                                 kChunkHeaderSize);
 
@@ -287,11 +336,16 @@ int RawPtrAsanService::IgnoreFreeHook(const volatile void* ptr) {
     auto& map = GetAllocationMetadataMap(reinterpret_cast<uintptr_t>(ptr));
     internal::PartitionAutoLock guard(map.GetLock());
     auto it = map.GetMap().find(reinterpret_cast<uintptr_t>(ptr));
-    PA_DCHECK(it != map.GetMap().end());
-    if (it == map.GetMap().end()) {
+    // If the memory was allocated from non-BRP root, the memory will not be
+    // found in AllocationMetadataMap.
+    if (it == map.GetMap().end()) [[unlikely]] {
       return 0;
     }
-    if (it->second.count == 0) {
+    // Quarantine the allocation if it is kept alive by any raw_ptr ref,
+    // including unprotected-in-release ones: those don't provide protection in
+    // release, but quarantining here lets the dangling access still be detected
+    // and reported as unprotected-in-release.
+    if (it->second.count == 0 && it->second.unprotected_in_release_count == 0) {
       map.GetMap().erase(it);
       return 0;
     }
@@ -360,7 +414,23 @@ void RawPtrAsanService::Configure(
     delete dummy_alloc;
 
     debug::AsanService* asan_service = debug::AsanService::GetInstance();
+
+    // This disables observer hooks registered by other components,
+    // e.g. base::allocator::Dispatcher. Historically, observer hooks were
+    // never invoked if `MEMORY_TOOL_REPLACES_ALLOCATOR=1`, so other components
+    // did not rely on them. While PartitionAlloc now supports observer hooks
+    // under `MEMORY_TOOL_REPLACES_ALLOCATOR=1` for BRP-ASan, it is safe for
+    // ASan binaries to override them here.
+    // TODO(crbug.com/553120509): add
+    // !PA_BUILDFLAG(MEMORY_TOOL_REPLACES_ALLOCATOR) to the other components
+    // which use SetObserverHooks().
+    partition_alloc::PartitionAllocHooks::SetObserverHooks(nullptr, nullptr);
+    partition_alloc::PartitionAllocHooks::SetObserverHooks(
+        RawPtrAsanService::PartitionAllocHook, nullptr);
+
 #if PA_BUILDFLAG(USE_ASAN_BACKUP_REF_PTR_V2)
+    internal::ReentrancyState::InitializeKey();
+
     // There is no way to see `asan::flags()->halt_on_error`.
     asan_service->AddErrorCallback(ErrorReportCallback);
     AtExitManager::RegisterCallback(ExitCallback, nullptr);
@@ -405,7 +475,8 @@ const uint8_t* RawPtrAsanService::GetShadow(const void* ptr) const {
 #if !PA_BUILDFLAG(USE_ASAN_BACKUP_REF_PTR_V2)
 // static
 void RawPtrAsanService::SetPendingReport(ReportType type,
-                                         const volatile void* ptr) {
+                                         const volatile void* ptr,
+                                         bool unprotected_in_release) {
   // The actual ASan crash may occur at an offset from the pointer passed
   // here, so track the whole region.
   void* region_base;
@@ -413,8 +484,8 @@ void RawPtrAsanService::SetPendingReport(ReportType type,
   __asan_locate_address(const_cast<void*>(ptr), nullptr, 0, &region_base,
                         &region_size);
 
-  pending_report = {type, reinterpret_cast<uintptr_t>(region_base),
-                    region_size};
+  pending_report = {type, reinterpret_cast<uintptr_t>(region_base), region_size,
+                    unprotected_in_release};
 }
 #endif  // !PA_BUILDFLAG(USE_ASAN_BACKUP_REF_PTR_V2)
 
@@ -424,6 +495,11 @@ enum class ProtectionStatus {
   kNotProtected,
   kManualAnalysisRequired,
   kProtected,
+  // The crash involves a raw_ptr<T> marked UnprotectedInRelease. It is
+  // instrumented in this build, but in a release build it uses the no-op
+  // implementation and provides no protection, so the crash remains
+  // exploitable in release.
+  kUnprotectedInRelease,
 };
 
 NO_SANITIZE("address")
@@ -437,6 +513,8 @@ const char* ProtectionStatusToString(ProtectionStatus status) {
       return "MANUAL ANALYSIS REQUIRED";
     case ProtectionStatus::kProtected:
       return "PROTECTED";
+    case ProtectionStatus::kUnprotectedInRelease:
+      return "NOT PROTECTED IN RELEASE BUILD";
   }
 }
 
@@ -486,6 +564,15 @@ bool CheckLog(uintptr_t fault_address, CrashInfo& crash_info) {
     // We're now at a quarantine-entry event. We want to scan through the rest
     // of the events for this allocation, and determine whether the accesses
     // to this particular quarantined allocation were safe.
+    //
+    // If the allocation is currently kept alive only by
+    // raw_ptr<T, UnprotectedInRelease> references (no protective refs), its
+    // accesses are reported as unprotected-in-release rather than protected:
+    // such fields use the no-op impl (no protection) in a release build. This
+    // is what the exit-time report (read by the automatic bug classifier) uses.
+    const bool unprotected_in_release_only =
+        RawPtrAsanService::GetInstance().IsUnprotectedInReleaseOnly(
+            events[i].address);
     for (size_t j = i + 1; j < events.size(); ++j) {
       if (!events[i].IsSameAllocation(events[j])) {
         continue;
@@ -509,21 +596,43 @@ bool CheckLog(uintptr_t fault_address, CrashInfo& crash_info) {
             fault_address && fault_address == events[j].fault_address) {
           fault_address_matched = true;
         }
-        SetCrashInfo(
-            crash_info, ProtectionStatus::kProtected,
-            "This crash is an access to an allocation quarantined by "
-            "MiraclePtr, which did not result in a memory safety error that "
-            "would be observed in production builds.",
-            "This crash is not exploitable with MiraclePtr.");
+        if (unprotected_in_release_only) {
+          SetCrashInfo(
+              crash_info, ProtectionStatus::kUnprotectedInRelease,
+              "This crash is an access to an allocation that was only kept "
+              "quarantined by raw_ptr<T> objects marked UnprotectedInRelease. "
+              "Such pointers use the no-op implementation (no protection) in "
+              "release builds.",
+              "This crash is still exploitable with MiraclePtr in release "
+              "builds, where these raw_ptr<T> objects are unprotected.");
+        } else {
+          SetCrashInfo(
+              crash_info, ProtectionStatus::kProtected,
+              "This crash is an access to an allocation quarantined by "
+              "MiraclePtr, which did not result in a memory safety error that "
+              "would be observed in production builds.",
+              "This crash is not exploitable with MiraclePtr.");
+        }
       } else if (events[j].type ==
                  internal::RawPtrAsanEvent::Type::kQuarantineAssignment) {
-        SetCrashInfo(
-            crash_info, ProtectionStatus::kProtected,
-            "This crash is an assignment to a raw_ptr<T> of a pointer to a "
-            "dangling (quarantined) allocation. This is a bug, but it did "
-            "not result in a memory safety error that would be observed in "
-            "production builds.",
-            "This crash is not exploitable with MiraclePtr.");
+        if (unprotected_in_release_only) {
+          SetCrashInfo(
+              crash_info, ProtectionStatus::kUnprotectedInRelease,
+              "This crash is an assignment to a raw_ptr<T> of a pointer to an "
+              "allocation that was only kept quarantined by raw_ptr<T> objects "
+              "marked UnprotectedInRelease. Such pointers use the no-op "
+              "implementation (no protection) in release builds.",
+              "This crash is still exploitable with MiraclePtr in release "
+              "builds, where these raw_ptr<T> objects are unprotected.");
+        } else {
+          SetCrashInfo(
+              crash_info, ProtectionStatus::kProtected,
+              "This crash is an assignment to a raw_ptr<T> of a pointer to a "
+              "dangling (quarantined) allocation. This is a bug, but it did "
+              "not result in a memory safety error that would be observed in "
+              "production builds.",
+              "This crash is not exploitable with MiraclePtr.");
+        }
       }
     }
   }
@@ -605,7 +714,24 @@ bool RawPtrAsanService::CheckFaultAddress(uintptr_t fault_address,
         fault_address_matched = true;
       }
     }
-    if (fault_address_matched) {
+    if (fault_address_matched && (crash_info.protection_status ==
+                                      ProtectionStatus::kUnprotectedInRelease ||
+                                  IsUnprotectedInReleaseOnly(fault_address))) {
+      // The allocation was only kept quarantined by
+      // raw_ptr<T, UnprotectedInRelease> references (as determined here, or
+      // already by CheckLog). Those use the no-op impl (no protection) in
+      // release builds, so this access would not be protected there. The
+      // `crash_info` check also prevents downgrading CheckLog's verdict back to
+      // kProtected.
+      SetCrashInfo(
+          crash_info, ProtectionStatus::kUnprotectedInRelease,
+          "This crash is an access through a zapped pointer to an allocation "
+          "that was only kept alive by raw_ptr<T> objects marked "
+          "UnprotectedInRelease. Such pointers use the no-op implementation "
+          "(no protection) in release builds.",
+          "This crash is still exploitable with MiraclePtr in release builds, "
+          "where these raw_ptr<T> objects are unprotected.");
+    } else if (fault_address_matched) {
       SetCrashInfo(
           crash_info, ProtectionStatus::kProtected,
           "This crash is an access through a zapped pointer, resulting from a "
@@ -674,7 +800,16 @@ void RawPtrAsanService::ErrorReportCallback(const char* reason,
             reinterpret_cast<void*>(pending_report.allocation_base));
     switch (pending_report.type) {
       case ReportType::kDereference: {
-        if (is_supported_allocation) {
+        if (pending_report.unprotected_in_release) {
+          crash_info = {
+              ProtectionStatus::kUnprotectedInRelease,
+              "This crash occurred while dereferencing a raw_ptr<T> marked "
+              "UnprotectedInRelease. Such pointers are instrumented in this "
+              "build, but use the no-op implementation (no protection) in "
+              "release builds.",
+              "This crash is still exploitable with MiraclePtr in release "
+              "builds, where this raw_ptr<T> is unprotected."};
+        } else if (is_supported_allocation) {
           crash_info = {ProtectionStatus::kProtected,
                         "This crash occurred while a raw_ptr<T> object "
                         "containing a dangling pointer was being dereferenced.",
@@ -689,7 +824,16 @@ void RawPtrAsanService::ErrorReportCallback(const char* reason,
         break;
       }
       case ReportType::kExtraction: {
-        if (is_supported_allocation && bound_arg_ptr) {
+        if (pending_report.unprotected_in_release) {
+          crash_info = {
+              ProtectionStatus::kUnprotectedInRelease,
+              "A pointer was extracted from a raw_ptr<T> marked "
+              "UnprotectedInRelease prior to this crash. Such pointers are "
+              "instrumented in this build, but use the no-op implementation "
+              "(no protection) in release builds.",
+              "This crash is still exploitable with MiraclePtr in release "
+              "builds, where this raw_ptr<T> is unprotected."};
+        } else if (is_supported_allocation && bound_arg_ptr) {
           crash_info = {
               ProtectionStatus::kProtected,
               "This crash occurred inside a callback where a raw_ptr<T> "
@@ -746,8 +890,11 @@ void RawPtrAsanService::ErrorReportCallback(const char* reason,
         "This crash is still exploitable with MiraclePtr."};
   }
 
-  // The race condition check below may override the protection status.
-  if (crash_info.protection_status != ProtectionStatus::kNotProtected) {
+  // The race condition check below may override the protection status. It's
+  // skipped for UnprotectedInRelease, whose verdict (no protection in release)
+  // holds regardless of whether the use-after-free is actually a race.
+  if (crash_info.protection_status != ProtectionStatus::kNotProtected &&
+      crash_info.protection_status != ProtectionStatus::kUnprotectedInRelease) {
     int free_thread_id = -1;
     __asan_get_free_stack(reinterpret_cast<void*>(ptr), nullptr, 0,
                           &free_thread_id);

@@ -17,6 +17,7 @@
 #include "ui/base/metadata/metadata_impl_macros.h"
 #include "ui/base/models/image_model.h"
 #include "ui/color/color_provider.h"
+#include "ui/gfx/geometry/size.h"
 #include "ui/gfx/image/image_skia.h"
 #include "ui/views/accessibility/view_accessibility.h"
 #include "ui/views/background.h"
@@ -43,11 +44,16 @@ AuthenticatorQrCenteredView::AuthenticatorQrCenteredView(
   qr_code_image_ = AddChildViewAt(std::make_unique<views::ImageView>(), 0);
   qr_code_image_->SetHorizontalAlignment(views::ImageView::Alignment::kCenter);
   qr_code_image_->SetVerticalAlignment(views::ImageView::Alignment::kCenter);
-  qr_code_image_->SetImageSize(qrCodeImageSize());
-  qr_code_image_->SetPreferredSize(qrCodeImageSize() +
-                                   gfx::Size(kQrCodeMargin, kQrCodeMargin));
+  qr_code_image_->SetImageSize(gfx::Size(kQrCodeImageSize, kQrCodeImageSize));
+  qr_code_image_->SetPreferredSize(
+      gfx::Size(kQrCodeImageSize, kQrCodeImageSize) +
+      gfx::Size(kQrCodeMargin, kQrCodeMargin));
   qr_code_image_->GetViewAccessibility().SetName(
       l10n_util::GetStringUTF16(IDS_WEBAUTHN_QR_CODE_ALT_TEXT));
+  const int border_radius = views::LayoutProvider::Get()->GetCornerRadiusMetric(
+      views::Emphasis::kHigh);
+  qr_code_image_->SetBackground(views::CreateRoundedRectBackground(
+      kColorQrCodeBackground, border_radius, 2));
 
   // TODO(https://crbug.com/325664342): Audit if `QuietZone::kIncluded`
   // can/should be used instead (this may require testing if the different
@@ -70,19 +76,6 @@ AuthenticatorQrCenteredView::AuthenticatorQrCenteredView(
 }
 
 AuthenticatorQrCenteredView::~AuthenticatorQrCenteredView() = default;
-
-void AuthenticatorQrCenteredView::OnThemeChanged() {
-  views::View::OnThemeChanged();
-
-  const int border_radius = views::LayoutProvider::Get()->GetCornerRadiusMetric(
-      views::Emphasis::kHigh);
-  qr_code_image_->SetBackground(views::CreateRoundedRectBackground(
-      GetColorProvider()->GetColor(kColorQrCodeBackground), border_radius, 2));
-}
-
-gfx::Size AuthenticatorQrCenteredView::qrCodeImageSize() const {
-  return gfx::Size(kQrCodeImageSize, kQrCodeImageSize);
-}
 
 BEGIN_METADATA(AuthenticatorQrCenteredView)
 END_METADATA

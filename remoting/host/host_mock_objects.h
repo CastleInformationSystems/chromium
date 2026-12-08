@@ -11,21 +11,26 @@
 #include <optional>
 #include <string>
 
+#include "base/callback_list.h"
 #include "base/functional/callback.h"
+#include "base/memory/raw_ptr.h"
+#include "base/memory/raw_ptr_exclusion.h"
 #include "base/memory/weak_ptr.h"
 #include "build/build_config.h"
 #include "mojo/public/cpp/bindings/pending_receiver.h"
 #include "remoting/base/errors.h"
+#include "remoting/base/ipc_fifo_buffer.h"
 #include "remoting/base/session_policies.h"
 #include "remoting/host/action_executor.h"
 #include "remoting/host/active_display_monitor.h"
+#include "remoting/host/agent_integration_configurator.h"
 #include "remoting/host/audio_capturer.h"
+#include "remoting/host/audio_injector.h"
 #include "remoting/host/base/desktop_environment_options.h"
 #include "remoting/host/base/screen_controls.h"
 #include "remoting/host/chromoting_host_services_provider.h"
 #include "remoting/host/client_session.h"
 #include "remoting/host/client_session_control.h"
-#include "remoting/host/client_session_details.h"
 #include "remoting/host/client_session_events.h"
 #include "remoting/host/desktop_display_info_monitor.h"
 #include "remoting/host/desktop_environment.h"
@@ -34,13 +39,14 @@
 #include "remoting/host/input_injector.h"
 #include "remoting/host/keyboard_layout_monitor.h"
 #include "remoting/host/mojom/chromoting_host_services.mojom.h"
-#include "remoting/host/mojom/remote_url_opener.mojom.h"
-#include "remoting/host/mojom/webauthn_proxy.mojom.h"
+#include "remoting/host/mojom/remote_url_opener.mojom-forward.h"
+#include "remoting/host/mojom/webauthn_proxy.mojom-forward.h"
+#include "remoting/host/peer_session.h"
 #include "remoting/host/remote_open_url/url_forwarder_configurator.h"
 #include "remoting/host/security_key/security_key_auth_handler.h"
 #include "remoting/host/webauthn/remote_webauthn_state_change_notifier.h"
-#include "remoting/proto/control.pb.h"
 #include "remoting/proto/event.pb.h"
+#include "remoting/proto/terminal.pb.h"
 #include "remoting/protocol/clipboard_stub.h"
 #include "remoting/protocol/mouse_cursor_monitor.h"
 #include "testing/gmock/include/gmock/gmock.h"
@@ -50,6 +56,10 @@
 namespace base {
 class TimeDelta;
 }  // namespace base
+
+namespace remoting::protocol {
+class MicrophoneControl;
+}  // namespace remoting::protocol
 
 namespace remoting {
 
@@ -102,13 +112,20 @@ class MockDesktopEnvironment : public DesktopEnvironment {
               CreateUrlForwarderConfigurator,
               (),
               (override));
+  MOCK_METHOD(std::unique_ptr<AgentIntegrationConfigurator>,
+              CreateAgentIntegrationConfigurator,
+              (),
+              (override));
   MOCK_METHOD(std::unique_ptr<RemoteWebAuthnStateChangeNotifier>,
               CreateRemoteWebAuthnStateChangeNotifier,
               (),
               (override));
+  MOCK_METHOD(std::unique_ptr<AudioInjector>,
+              CreateAudioInjector,
+              (std::unique_ptr<IpcFifoBufferReader>),
+              (override));
   MOCK_METHOD(std::string, GetCapabilities, (), (const, override));
   MOCK_METHOD(void, SetCapabilities, (const std::string&), (override));
-  MOCK_METHOD(std::uint32_t, GetDesktopSessionId, (), (const, override));
 };
 
 class MockClientSessionControl : public ClientSessionControl {
@@ -137,19 +154,10 @@ class MockClientSessionControl : public ClientSessionControl {
               OnDesktopDisplayChanged,
               (std::unique_ptr<protocol::VideoLayout>),
               (override));
-};
-
-class MockClientSessionDetails : public ClientSessionDetails {
- public:
-  MockClientSessionDetails();
-
-  MockClientSessionDetails(const MockClientSessionDetails&) = delete;
-  MockClientSessionDetails& operator=(const MockClientSessionDetails&) = delete;
-
-  ~MockClientSessionDetails() override;
-
-  MOCK_METHOD(ClientSessionControl*, session_control, (), (override));
-  MOCK_METHOD(std::uint32_t, desktop_session_id, (), (const, override));
+  MOCK_METHOD(void,
+              OnMicrophoneControl,
+              (const protocol::MicrophoneControl&),
+              (override));
 };
 
 class MockClientSessionEvents : public ClientSessionEvents {
@@ -157,8 +165,16 @@ class MockClientSessionEvents : public ClientSessionEvents {
   MockClientSessionEvents();
   ~MockClientSessionEvents() override;
 
-  MOCK_METHOD(void, OnDesktopAttached, (std::uint32_t session_id), (override));
+  MOCK_METHOD(void, OnDesktopAttached, (), (override));
   MOCK_METHOD(void, OnDesktopDetached, (), (override));
+  MOCK_METHOD(void,
+              OnSecurityKeyConnection,
+              (mojo::PendingReceiver<mojom::SecurityKeyForwarder>),
+              (override));
+  MOCK_METHOD(void,
+              OnSessionServicesClientConnected,
+              (mojo::PendingReceiver<mojom::ChromotingSessionServices>),
+              (override));
 };
 
 class MockClientSessionEventHandler : public ClientSession::EventHandler {
@@ -290,19 +306,25 @@ class MockSecurityKeyAuthHandler : public SecurityKeyAuthHandler {
               (),
               (const, override));
   MOCK_METHOD(void, SetRequestTimeoutForTest, (base::TimeDelta), (override));
-#if BUILDFLAG(IS_WIN)
   MOCK_METHOD(void,
               BindSecurityKeyForwarder,
               (mojo::PendingReceiver<mojom::SecurityKeyForwarder>),
               (override));
-#endif
 
   void SetSendMessageCallback(
-      const SecurityKeyAuthHandler::SendMessageCallback& callback) override;
+      const SecurityKeyAuthHandler::SendMessageCallback& callback,
+      const void* client_id) override;
+  void ClearSendMessageCallback(const void* client_id) override;
+
   const SecurityKeyAuthHandler::SendMessageCallback& GetSendMessageCallback();
 
+  base::WeakPtr<SecurityKeyAuthHandler> GetWeakPtr() override;
+
  private:
-  SecurityKeyAuthHandler::SendMessageCallback callback_;
+  RAW_PTR_EXCLUSION const void* active_client_id_ = nullptr;
+  SecurityKeyAuthHandler::SendMessageCallback send_message_callback_;
+
+  base::WeakPtrFactory<MockSecurityKeyAuthHandler> weak_factory_{this};
 };
 
 class MockMouseCursorMonitor : public protocol::MouseCursorMonitor {
@@ -341,6 +363,28 @@ class MockUrlForwarderConfigurator final : public UrlForwarderConfigurator {
               (override));
 };
 
+class MockAgentIntegrationConfigurator final
+    : public AgentIntegrationConfigurator {
+ public:
+  MockAgentIntegrationConfigurator();
+
+  MockAgentIntegrationConfigurator(const MockAgentIntegrationConfigurator&) =
+      delete;
+  MockAgentIntegrationConfigurator& operator=(
+      const MockAgentIntegrationConfigurator&) = delete;
+
+  ~MockAgentIntegrationConfigurator() override;
+
+  MOCK_METHOD(void,
+              IsAgentIntegrationEnabled,
+              (IsAgentIntegrationEnabledCallback callback),
+              (override));
+  MOCK_METHOD(void,
+              SetAgentIntegrationEnabled,
+              (bool enabled, SetAgentIntegrationEnabledCallback callback),
+              (override));
+};
+
 class MockChromotingSessionServices : public mojom::ChromotingSessionServices {
  public:
   MockChromotingSessionServices();
@@ -365,6 +409,12 @@ class MockChromotingSessionServices : public mojom::ChromotingSessionServices {
               (mojo::PendingReceiver<mojom::SecurityKeyForwarder> receiver),
               (override));
 #endif
+  MOCK_METHOD(void,
+              SetAgentStatus,
+              (int32_t terminal_id,
+               const protocol::TerminalControl::AgentInfo& agent_status,
+               SetAgentStatusCallback callback),
+              (override));
 };
 
 class MockChromotingHostServicesProvider
@@ -386,6 +436,53 @@ class MockChromotingHostServicesProvider
   MOCK_METHOD(void,
               set_disconnect_handler,
               (base::OnceClosure disconnect_handler),
+              (override));
+};
+
+class MockPeerSession : public PeerSession {
+ public:
+  MockPeerSession();
+
+  MockPeerSession(const MockPeerSession&) = delete;
+  MockPeerSession& operator=(const MockPeerSession&) = delete;
+
+  ~MockPeerSession() override;
+
+  MOCK_METHOD(void,
+              Start,
+              (EventHandler * event_handler,
+               std::string_view client_jid,
+               const DesktopEnvironmentOptions& desktop_environment_options,
+               const SessionPolicies& session_policies,
+               const SessionOptions& session_options),
+              (override));
+  MOCK_METHOD(void,
+              DisconnectSession,
+              (protocol::ErrorCode error,
+               std::string_view error_details,
+               const SourceLocation& error_location),
+              (override));
+  MOCK_METHOD(
+      void,
+      OnSessionServicesClientConnected,
+      (mojo::PendingReceiver<mojom::ChromotingSessionServices> receiver),
+      (override));
+  MOCK_METHOD(protocol::Transport*, transport, (), (override));
+};
+
+class MockPeerSessionFactory : public PeerSessionFactory {
+ public:
+  MockPeerSessionFactory();
+
+  MockPeerSessionFactory(const MockPeerSessionFactory&) = delete;
+  MockPeerSessionFactory& operator=(const MockPeerSessionFactory&) = delete;
+
+  ~MockPeerSessionFactory() override;
+
+  MOCK_METHOD(std::unique_ptr<PeerSession>, Create, (), (override));
+  MOCK_METHOD(void,
+              set_request_pairing_callback,
+              (const RequestPairingCallback&),
               (override));
 };
 

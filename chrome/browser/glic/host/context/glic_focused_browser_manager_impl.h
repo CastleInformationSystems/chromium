@@ -15,7 +15,7 @@
 #include "base/timer/timer.h"
 #include "chrome/browser/glic/host/context/glic_focused_browser_manager.h"
 #include "chrome/browser/glic/public/glic_instance.h"
-#include "chrome/browser/glic/widget/glic_window_controller.h"
+#include "chrome/browser/glic/public/service/glic_instance_coordinator.h"
 #include "chrome/browser/ui/browser_window/public/browser_collection_observer.h"
 #include "ui/views/widget/widget_observer.h"
 
@@ -30,15 +30,12 @@ class Widget;
 namespace glic {
 
 // Responsible for managing which browser window is considered "focused".
-class GlicFocusedBrowserManagerImpl
-    : public GlicFocusedBrowserManager,
-      public BrowserCollectionObserver,
-      public views::WidgetObserver,
-      public GlicWindowController::StateObserver {
+class GlicFocusedBrowserManagerImpl : public GlicFocusedBrowserManager,
+                                      public BrowserCollectionObserver,
+                                      public views::WidgetObserver {
  public:
-  explicit GlicFocusedBrowserManagerImpl(
-      GlicInstance::UIDelegate* window_controller,
-      Profile* profile);
+  explicit GlicFocusedBrowserManagerImpl(GlicInstance* glic_instance,
+                                         Profile* profile);
   ~GlicFocusedBrowserManagerImpl() override;
 
   GlicFocusedBrowserManagerImpl(const GlicFocusedBrowserManagerImpl&) = delete;
@@ -78,11 +75,6 @@ class GlicFocusedBrowserManagerImpl
   void OnWidgetVisibilityOnScreenChanged(views::Widget* widget,
                                          bool visible) override;
   void OnWidgetDestroyed(views::Widget* widget) override;
-
-  // GlicWindowController::StateObserver:
-  void PanelStateChanged(
-      const mojom::PanelState&,
-      const GlicWindowController::PanelStateContext& context) override;
 
   // Sets whether the manager is in testing mode. When in testing mode, logic
   // for determining the active browser is modified to be more deterministic.
@@ -127,11 +119,13 @@ class GlicFocusedBrowserManagerImpl
   void OnBrowserBecameActive(BrowserWindowInterface* browser_interface);
   void OnBrowserBecameInactive(BrowserWindowInterface* browser_interface);
 
+  void PanelStateChanged(const mojom::PanelState& panel_state);
+
   void Initialize();
 
   bool is_initialized_ = false;
 
-  raw_ref<GlicInstance::UIDelegate> window_controller_;
+  raw_ref<GlicInstance> glic_instance_;
 
   BrowserState browser_state_;
 
@@ -142,6 +136,7 @@ class GlicFocusedBrowserManagerImpl
       widget_observation_{this};
   base::ScopedObservation<BrowserCollection, BrowserCollectionObserver>
       browser_collection_observation_{this};
+  base::CallbackListSubscription panel_state_subscription_;
 
   base::OneShotTimer debouncer_;
 

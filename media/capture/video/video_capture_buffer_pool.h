@@ -9,6 +9,7 @@
 #include "media/capture/capture_export.h"
 #include "media/capture/mojom/video_capture_buffer.mojom.h"
 #include "media/capture/mojom/video_capture_types.mojom.h"
+#include "media/capture/video/video_capture_buffer_pool_constants.h"
 #include "media/capture/video/video_capture_device.h"
 #include "media/capture/video_capture_types.h"
 #include "mojo/public/cpp/system/buffer.h"
@@ -44,7 +45,7 @@ class CAPTURE_EXPORT VideoCaptureBufferPool
  public:
   REQUIRE_ADOPTION_FOR_REFCOUNTED_TYPE();
 
-  static constexpr int kInvalidId = -1;
+  static constexpr int kInvalidId = VideoCaptureBufferPoolConstants::kInvalidId;
 
   // Provides a duplicate region referring to the buffer. Destruction of this
   // duplicate does not result in releasing the shared memory held by the
@@ -80,13 +81,27 @@ class CAPTURE_EXPORT VideoCaptureBufferPool
   // On occasion, this call will decide to free an old buffer to make room for a
   // new allocation at a larger size. If so, the ID of the destroyed buffer is
   // returned via |buffer_id_to_drop|.
+  // Convenience overload with a default color space. Default arguments are
+  // not allowed on virtual functions, so the virtual method below takes the
+  // color space explicitly.
+  VideoCaptureDevice::Client::ReserveResult ReserveForProducer(
+      const gfx::Size& dimensions,
+      VideoPixelFormat format,
+      const mojom::PlaneStridesPtr& strides,
+      int frame_feedback_id,
+      int* buffer_id,
+      int* buffer_id_to_drop) {
+    return ReserveForProducer(dimensions, format, strides, frame_feedback_id,
+                              buffer_id, buffer_id_to_drop, gfx::ColorSpace());
+  }
   virtual VideoCaptureDevice::Client::ReserveResult ReserveForProducer(
       const gfx::Size& dimensions,
       VideoPixelFormat format,
       const mojom::PlaneStridesPtr& strides,
       int frame_feedback_id,
       int* buffer_id,
-      int* buffer_id_to_drop) = 0;
+      int* buffer_id_to_drop,
+      const gfx::ColorSpace& color_space) = 0;
 
   // Indicate that a buffer held for the producer should be returned back to the
   // pool without passing on to the consumer. This effectively is the opposite
@@ -127,6 +142,9 @@ class CAPTURE_EXPORT VideoCaptureBufferPool
   // effectively is the opposite of HoldForConsumers(). Once the consumers are
   // done, a buffer is returned to the pool for reuse.
   virtual void RelinquishConsumerHold(int buffer_id, int num_clients) = 0;
+
+  // Drop all buffers currently in the pool.
+  virtual void InvalidateBuffers() = 0;
 
  protected:
   friend class base::RefCountedThreadSafe<VideoCaptureBufferPool>;

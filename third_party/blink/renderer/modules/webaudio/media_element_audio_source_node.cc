@@ -25,8 +25,6 @@
 
 #include "third_party/blink/renderer/modules/webaudio/media_element_audio_source_node.h"
 
-#include <memory>
-
 #include "third_party/blink/public/platform/task_type.h"
 #include "third_party/blink/renderer/bindings/modules/v8/v8_media_element_audio_source_options.h"
 #include "third_party/blink/renderer/core/frame/deprecation/deprecation.h"
@@ -72,8 +70,6 @@ MediaElementAudioSourceNode* MediaElementAudioSourceNode::Create(
 
   if (node) {
     media_element.SetAudioSourceNode(node);
-    // context keeps reference until node is disconnected
-    context.NotifySourceNodeStartedProcessing(node);
     if (!context.HasRealtimeConstraint()) {
       Deprecation::CountDeprecation(
           node->GetExecutionContext(),
@@ -100,10 +96,6 @@ HTMLMediaElement* MediaElementAudioSourceNode::mediaElement() const {
   return media_element_.Get();
 }
 
-void MediaElementAudioSourceNode::ConnectToDestinationReady() {
-  media_element_->ConnectToDestinationReady();
-}
-
 void MediaElementAudioSourceNode::SetFormat(uint32_t number_of_channels,
                                             float sample_rate) {
   GetMediaElementAudioSourceHandler().SetFormat(number_of_channels,
@@ -118,6 +110,10 @@ void MediaElementAudioSourceNode::unlock() {
   GetMediaElementAudioSourceHandler().unlock();
 }
 
+void MediaElementAudioSourceNode::OnCurrentSrcChanged(const KURL& current_src) {
+  GetMediaElementAudioSourceHandler().OnCurrentSrcChanged(current_src);
+}
+
 void MediaElementAudioSourceNode::ReportDidCreate() {
   GraphTracer().DidCreateAudioNode(this);
 }
@@ -127,8 +123,13 @@ void MediaElementAudioSourceNode::ReportWillBeDestroyed() {
 }
 
 bool MediaElementAudioSourceNode::HasPendingActivity() const {
-  // The node stays alive as long as the context is running.
-  return context()->ContextState() == V8AudioContextState::Enum::kRunning;
+  if (context()->ContextState() != V8AudioContextState::Enum::kRunning) {
+    return false;
+  }
+  if (media_element_->paused()) {
+    return false;
+  }
+  return HasOutputsConnected();
 }
 
 void MediaElementAudioSourceNode::Trace(Visitor* visitor) const {

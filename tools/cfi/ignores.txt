@@ -16,6 +16,20 @@
 # Chromium), e.g.
 #
 # [[clang::no_sanitize("cfi-unrelated-cast")]]
+#
+# However, an ignorelist entry IS the right approach when:
+# - The indirect call (cfi-icall) happens inside a third-party header function
+#   declared static inline. The compiler may emit a non-inlined copy, placing
+#   the indirect call outside any caller's NO_SANITIZE scope.
+#
+# - The code calls through function pointers obtained via dlopen()/dlsym()
+#   into shared libraries that are not built with CFI. This is common for
+#   system libraries loaded at runtime (e.g. PipeWire, PulseAudio, VA-API,
+#   Vulkan, EGL/GL). In these cases the target function has no CFI type
+#   information, so the check will always fail.
+#
+# - Auto-generated stub files (from generate_stubs.py, generate_bindings.py,
+#   etc.) where adding per-function attributes is impractical.
 
 [cfi-{unrelated,derived}-cast]
 
@@ -39,6 +53,10 @@ type:*SkBlockComRef*
 type:*RemoveIUnknown*
 src:*atlcomcli.h
 
+# TODO(crbug.com/504680934): Remove once we rolled in
+# https://github.com/llvm/llvm-project/pull/220296
+fun:*__assume_aligned*
+
 # src/base/win/event_trace_provider_unittest.cc
 type:*EtwTraceProvider*
 
@@ -48,9 +66,10 @@ fun:*internal_default_instance*
 # CAtlArray<T> casts to uninitialized T*.
 src:*atlcoll.h
 
-# Temporarily disable CFI check in std::__allocate_unique_temporary_buffer
-# until upstream adds an annotation, crbug.com/367439556
-fun:*__allocate_unique_temporary_buffer*
+# Temporarily disable CFI unrelated/derived cast in std::shared_ptr
+# until upstream restores _LIBCPP_NO_CFI on __get_elem, see
+# https://github.com/llvm/llvm-project/pull/200401#pullrequestreview-5155315035
+src:*third_party/libc*/*shared_ptr.h
 
 # https://github.com/grpc/grpc/issues/19375
 src:*third_party/grpc/src/src/core/lib/gprpp/inlined_vector.h
@@ -153,11 +172,16 @@ type:sandbox::TargetServices
 
 ######### Cross-DSO icalls using dynamically resolved symbols crbug.com/771365
 
+# Dawn wire client calling dynamically loaded GPU accelerator callbacks
+src:*third_party/dawn/src/dawn/wire/client/Buffer.cpp
+
 # ANGLE
 src:*third_party/angle/src/common/vulkan/vulkan_icd.cpp
 src:*third_party/angle/src/libANGLE/*
 src:*third_party/angle/src/libEGL/*
+# TODO(crbug.com/502790555): Remove after rename
 src:*third_party/angle/src/third_party/libXNVCtrl/NVCtrl.c
+src:*third_party/angle/src/third_party/libxnvctrl/src/NVCtrl.c
 # third_party/angle/src/gpu_info_util/SystemInfo_libpci.cpp
 fun:*GetPCIDevicesWithLibPCI*
 # third_party/angle/src/common/event_tracer.cpp
@@ -193,9 +217,6 @@ fun:*FunctorTraits*
 src:*audio/pulse/pulse_stubs.cc
 src:*media/gpu/vaapi/va_stubs.cc
 
-# Calls to auto-generated stubs by generate_library_loader.py
-src:*content/browser/speech/tts_linux.cc
-
 # Calls to auto-generated stubs by ui/gl/generate_bindings.py
 src:*ui/gl/gl_bindings_autogen_*
 
@@ -206,13 +227,38 @@ src:*third_party/vulkan-loader/src/loader*
 src:*third_party/vulkan-validation-layers/src/layers/*
 src:*third_party/angle/src/common/vulkan/vulkan_icd.cpp
 
+# The OpenXR loader and Chromium's OpenXR code call into the dlopen'd OpenXR
+# runtime through function pointers, like the vulkan loader above: the loader
+# and its generated dispatch table, and the Chromium files that call extension
+# entry points resolved with xrGetInstanceProcAddr (directly, through the
+# destroy function an OpenXrExtensionHandle/ScopedOpenXrObject stores, or as a
+# PFN parameter in openxr_spatial_utils.cc). The unittests' mock runtime and
+# its trampoline dispatch through the same kind of pointers, and the mock's
+# Vulkan calls go through vkGetInstanceProcAddr.
+src:*third_party/openxr/src/src/*
+src:*device/vr/openxr/linux/openxr_vulkan_context.cc
+src:*device/vr/openxr/msft/openxr_anchor_manager_msft.cc
+src:*device/vr/openxr/msft/openxr_scene_msft.cc
+src:*device/vr/openxr/msft/openxr_scene_observer_msft.cc
+src:*device/vr/openxr/openxr_api_wrapper.cc
+src:*device/vr/openxr/openxr_extension_handle.h
+src:*device/vr/openxr/openxr_hand_tracker.cc
+src:*device/vr/openxr/openxr_spatial_anchor_manager.cc
+src:*device/vr/openxr/openxr_spatial_framework_manager.cc
+src:*device/vr/openxr/openxr_spatial_hit_test_manager.cc
+src:*device/vr/openxr/openxr_spatial_plane_manager.cc
+src:*device/vr/openxr/openxr_spatial_utils.cc
+src:*device/vr/openxr/openxr_visibility_mask_handler.cc
+src:*device/vr/openxr/scoped_openxr_object.h
+src:*device/vr/openxr/test/fake_openxr_impl_api.cc
+src:*device/vr/openxr/test/openxr_mock_helper.cc
+src:*device/vr/openxr/test/openxr_test_helper.cc
+
 # Calls to TFLiteDelegate functions in a shared library.
 src:*services/webnn/tflite/graph_impl_tflite.cc
 src:*third_party/tflite/src/tensorflow/lite/c/common_internal.cc
 src:*third_party/tflite/src/tensorflow/lite/core/subgraph.cc
 src:*third_party/tflite/src/tensorflow/lite/delegates/utils.cc
-
-src:*components/os_crypt/sync/*
 
 src:*ui/accessibility/platform/browser_accessibility_auralinux.cc
 src:*ui/accessibility/platform/ax_platform_node_auralinux.cc
@@ -268,6 +314,7 @@ fun:*pw_loop_add_event*
 fun:*pw_loop_signal_event*
 fun:*pw_registry_add_listener*
 fun:*pw_registry_bind*
+fun:*spa_hook_remove*
 fun:*spa_loop_utils*
 
 ######### Function pointers cast to incorrect type signatures
@@ -296,6 +343,15 @@ fun:*InvokeAccessorGetterCallback*
 # XNNPACK casts incorrect function signature to pthreadpool task type.
 src:*third_party/pthreadpool/src/src/fastpath.c
 src:*third_party/pthreadpool/src/src/portable-api.c
+
+# Destructor of std::unique_ptr<TfLiteDelegate> calls deleter in dynamically
+# loaded shared library.
+fun:*unique_ptr*TfLiteDelegate*
+
+# LiteRT: Indirect calls to dynamically loaded LiteRT runtime and accelerators.
+src:*third_party/litert/*
+src:*services/webnn/tflite/*
+src:*third_party/dawn/src/dawn/common/WGPUDeviceCallbackInfos.cpp
 
 ######### Uncategorized
 

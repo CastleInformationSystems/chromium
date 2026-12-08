@@ -27,11 +27,12 @@
 #include "base/test/mock_callback.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/test/task_environment.h"
+#include "base/test/test_future.h"
 #include "base/time/time.h"
 #include "base/uuid.h"
 #include "components/autofill/core/browser/data_manager/payments/payments_data_manager_test_api.h"
 #include "components/autofill/core/browser/data_manager/payments/payments_data_manager_test_base.h"
-#include "components/autofill/core/browser/data_manager/personal_data_manager_test_utils.h"
+#include "components/autofill/core/browser/data_manager/personal_data_manager_test_util.h"
 #include "components/autofill/core/browser/data_model/payments/bank_account.h"
 #include "components/autofill/core/browser/data_model/payments/bnpl_issuer.h"
 #include "components/autofill/core/browser/data_model/payments/credit_card_benefit_test_api.h"
@@ -46,7 +47,7 @@
 #include "components/autofill/core/browser/studies/autofill_experiments.h"
 #include "components/autofill/core/browser/suggestions/payments/payments_suggestion_generator_util.h"
 #include "components/autofill/core/browser/suggestions/suggestion.h"
-#include "components/autofill/core/browser/test_utils/autofill_test_utils.h"
+#include "components/autofill/core/browser/test_utils/autofill_test_util.h"
 #include "components/autofill/core/browser/ui/autofill_image_fetcher_base.h"
 #include "components/autofill/core/browser/ui/mock_autofill_image_fetcher.h"
 #include "components/autofill/core/common/autofill_clock.h"
@@ -56,6 +57,8 @@
 #include "components/autofill/core/common/autofill_switches.h"
 #include "components/autofill/core/common/credit_card_network_identifiers.h"
 #include "components/autofill/core/common/form_data.h"
+#include "components/facilitated_payments/core/features/features.h"
+#include "components/prefs/testing_pref_service.h"
 #include "components/signin/public/base/signin_pref_names.h"
 #include "components/signin/public/base/signin_switches.h"
 #include "components/signin/public/identity_manager/account_managed_status_finder.h"
@@ -134,10 +137,9 @@ class PaymentsDataManagerHelper : public PaymentsDataManagerTestBase {
                                 sync_service_);
     payments_data_manager_ = std::make_unique<PaymentsDataManager>(
         profile_database_service_, account_database_service_,
-        /*image_fetcher=*/nullptr, /*shared_storage_handler=*/nullptr,
-        prefs_.get(), &sync_service_, identity_test_env_.identity_manager(),
-        GeoIpCountryCode(country_code), app_locale,
-        autofill_client()->GetAutofillOptimizationGuideDecider());
+        /*image_fetcher=*/nullptr, prefs_.get(), &sync_service_,
+        identity_test_env_.identity_manager(), GeoIpCountryCode(country_code),
+        app_locale, autofill_client()->GetAutofillOptimizationGuideDecider());
     payments_data_manager_->Refresh();
     WaitForOnPaymentsDataChanged();
   }
@@ -164,10 +166,9 @@ class PaymentsDataManagerHelper : public PaymentsDataManagerTestBase {
   // number. All three have different owners and credit card number. This allows
   // to test the suggestions based on name as well as on credit card number.
   void SetUpReferenceLocalCreditCards() {
-    ASSERT_EQ(0U, payments_data_manager().GetCreditCards().size());
+    ASSERT_EQ(payments_data_manager().GetCreditCards().size(), 0U);
 
-    CreditCard credit_card0("287151C8-6AB1-487C-9095-28E80BE5DA15",
-                            test::kEmptyOrigin);
+    CreditCard credit_card0("287151C8-6AB1-487C-9095-28E80BE5DA15");
     test::SetCreditCardInfo(&credit_card0, "Clyde Barrow",
                             "378282246310005" /* American Express */, "04",
                             "2999", "1");
@@ -176,8 +177,7 @@ class PaymentsDataManagerHelper : public PaymentsDataManagerTestBase {
                                               base::Days(1));
     payments_data_manager().AddCreditCard(credit_card0);
 
-    CreditCard credit_card1("1141084B-72D7-4B73-90CF-3D6AC154673B",
-                            test::kEmptyOrigin);
+    CreditCard credit_card1("1141084B-72D7-4B73-90CF-3D6AC154673B");
     credit_card1.usage_history().set_use_count(300);
     credit_card1.usage_history().set_use_date(AutofillClock::Now() -
                                               base::Days(10));
@@ -185,8 +185,7 @@ class PaymentsDataManagerHelper : public PaymentsDataManagerTestBase {
                             "4234567890123456" /* Visa */, "01", "2999", "1");
     payments_data_manager().AddCreditCard(credit_card1);
 
-    CreditCard credit_card2("002149C1-EE28-4213-A3B9-DA243FFF021B",
-                            test::kEmptyOrigin);
+    CreditCard credit_card2("002149C1-EE28-4213-A3B9-DA243FFF021B");
     credit_card2.usage_history().set_use_count(1);
     credit_card2.usage_history().set_use_date(AutofillClock::Now() -
                                               base::Days(1));
@@ -195,12 +194,12 @@ class PaymentsDataManagerHelper : public PaymentsDataManagerTestBase {
                             "1");
     payments_data_manager().AddCreditCard(credit_card2);
     WaitForOnPaymentsDataChanged();
-    ASSERT_EQ(3U, payments_data_manager().GetCreditCards().size());
+    ASSERT_EQ(payments_data_manager().GetCreditCards().size(), 3U);
   }
 
   // Add 2 credit cards. One local, one masked.
   void SetUpTwoCardTypes() {
-    EXPECT_EQ(0U, payments_data_manager().GetCreditCards().size());
+    EXPECT_EQ(payments_data_manager().GetCreditCards().size(), 0U);
     CreditCard masked_server_card;
     test::SetCreditCardInfo(&masked_server_card, "Elvis Presley", "3456", "04",
                             "2999", "1");
@@ -212,7 +211,7 @@ class PaymentsDataManagerHelper : public PaymentsDataManagerTestBase {
     masked_server_card.usage_history().set_use_count(15);
     test_api(payments_data_manager()).AddServerCreditCard(masked_server_card);
     WaitForOnPaymentsDataChanged();
-    ASSERT_EQ(1U, payments_data_manager().GetCreditCards().size());
+    ASSERT_EQ(payments_data_manager().GetCreditCards().size(), 1U);
 
     CreditCard local_card;
     test::SetCreditCardInfo(&local_card, "Freddy Mercury",
@@ -223,7 +222,7 @@ class PaymentsDataManagerHelper : public PaymentsDataManagerTestBase {
     local_card.usage_history().set_use_count(5);
     payments_data_manager().AddCreditCard(local_card);
     WaitForOnPaymentsDataChanged();
-    ASSERT_EQ(2U, payments_data_manager().GetCreditCards().size());
+    ASSERT_EQ(payments_data_manager().GetCreditCards().size(), 2U);
   }
 
   PaymentsAutofillTable* GetServerDataTable() {
@@ -271,8 +270,6 @@ class PaymentsDataManagerHelper : public PaymentsDataManagerTestBase {
 class PaymentsDataManagerTest : public PaymentsDataManagerHelper,
                                 public testing::Test {
  public:
-  long kClearTimestampForLocalCvcs = 1747828800;  // May 21, 2025.
-
   PaymentsDataManagerTest() {
     scoped_feature_list_.InitWithFeatures(
         /*enabled_features=*/{features::kAutofillEnableBuyNowPayLaterSyncing,
@@ -400,6 +397,42 @@ TEST_F(PaymentsDataManagerTest, OnPaymentsDataLoaded) {
   WaitForOnPaymentsDataChanged();
 }
 
+// Verifies that `AddCallbackAfterRefreshCompleted` immediately triggers
+// the callback if no `Refresh()` operation is pending.
+TEST_F(PaymentsDataManagerTest, AddCallbackAfterRefreshCompleted_NoRefresh) {
+  base::test::TestFuture<void> future;
+  payments_data_manager().AddCallbackAfterRefreshCompleted(
+      future.GetCallback());
+  EXPECT_TRUE(future.IsReady());
+}
+
+// Verifies that `AddCallbackAfterRefreshCompleted` triggers the callback after
+// a `Refresh()` operation concluded.
+TEST_F(PaymentsDataManagerTest,
+       AddCallbackAfterRefreshCompleted_DuringRefresh) {
+  base::test::TestFuture<void> future;
+  payments_data_manager().Refresh();
+  payments_data_manager().AddCallbackAfterRefreshCompleted(
+      future.GetCallback());
+  EXPECT_FALSE(future.IsReady());
+  // Check that the callback is called eventually.
+  EXPECT_TRUE(future.Wait());
+}
+
+// Verifies that a `syncer::AUTOFILL_VALUABLE` change triggers a `Refresh()`,
+// which reloads the offers written by the `ValuableSyncBridge`. The bridge
+// writes them into the profile database.
+TEST_F(PaymentsDataManagerTest, OnAutofillChangedBySync_AutofillValuable) {
+  ASSERT_TRUE(payments_data_manager().GetAutofillOffers().empty());
+  profile_autofill_table_->SetAutofillOffers(
+      {test::GetPromoCodeOfferData(GURL("https://www.example.com"))});
+
+  payments_data_manager().OnAutofillChangedBySync(syncer::AUTOFILL_VALUABLE);
+  WaitForOnPaymentsDataChanged();
+
+  EXPECT_EQ(payments_data_manager().GetAutofillOffers().size(), 1u);
+}
+
 // Test that a local IBAN is removed from suggestions when it has a matching
 // prefix and suffix (either equal or starting with) and the same length as a
 // server IBAN.
@@ -498,7 +531,7 @@ TEST_F(PaymentsDataManagerTest, NoIbansAddedIfDisabled) {
   payments_data_manager().AddAsLocalIban(iban);
   payments_data_manager().AddAsLocalIban(iban1);
 
-  EXPECT_EQ(0U, payments_data_manager().GetLocalIbans().size());
+  EXPECT_EQ(payments_data_manager().GetLocalIbans().size(), 0U);
 }
 
 TEST_F(PaymentsDataManagerTest, AddingIbanUpdatesPref) {
@@ -612,20 +645,17 @@ TEST_P(PaymentsDataManagerServerTest, RecordIbanUsage_ServerIban) {
 }
 
 TEST_F(PaymentsDataManagerTest, AddUpdateRemoveCreditCards) {
-  CreditCard credit_card0(base::Uuid::GenerateRandomV4().AsLowercaseString(),
-                          test::kEmptyOrigin);
+  CreditCard credit_card0(base::Uuid::GenerateRandomV4().AsLowercaseString());
   test::SetCreditCardInfo(&credit_card0, "John Dillinger",
                           "4234567890123456" /* Visa */, "01", "2999", "1");
   credit_card0.SetNickname(u"card zero");
 
-  CreditCard credit_card1(base::Uuid::GenerateRandomV4().AsLowercaseString(),
-                          test::kEmptyOrigin);
+  CreditCard credit_card1(base::Uuid::GenerateRandomV4().AsLowercaseString());
   test::SetCreditCardInfo(&credit_card1, "Bonnie Parker",
                           "5105105105105100" /* Mastercard */, "12", "2999",
                           "1");
 
-  CreditCard credit_card2(base::Uuid::GenerateRandomV4().AsLowercaseString(),
-                          test::kEmptyOrigin);
+  CreditCard credit_card2(base::Uuid::GenerateRandomV4().AsLowercaseString());
   test::SetCreditCardInfo(&credit_card2, "Clyde Barrow",
                           "378282246310005" /* American Express */, "04",
                           "2999", "1");
@@ -665,8 +695,7 @@ TEST_F(PaymentsDataManagerTest, AddUpdateRemoveCreditCards) {
       UnorderedElementsAre(Pointee(credit_card0), Pointee(credit_card2)));
 
   // Add a server card.
-  CreditCard credit_card3(base::Uuid::GenerateRandomV4().AsLowercaseString(),
-                          test::kEmptyOrigin);
+  CreditCard credit_card3(base::Uuid::GenerateRandomV4().AsLowercaseString());
   test::SetCreditCardInfo(&credit_card3, "Jane Doe", "1111", "04", "2999", "1");
   credit_card3.set_record_type(CreditCard::RecordType::kMaskedServerCard);
   credit_card3.set_server_id("server_id");
@@ -705,9 +734,6 @@ TEST_F(PaymentsDataManagerTest, AddUpdateRemoveCreditCards) {
 // - `local_card2`'s and `server_card`'s modification dates fall in the removal
 //   range. Expect that only the local card is removed.
 TEST_F(PaymentsDataManagerTest, RemoveLocalDataModifiedBetween) {
-  base::test::ScopedFeatureList features(
-      features::kAutofillEnableCvcStorageAndFilling);
-
   AdvanceClock(kArbitraryTime - base::Time::Now());
   CreditCard local_card1 = test::GetCreditCard();
   // PaymentsAutofillTable sets modification dates when adding/updating.
@@ -764,8 +790,6 @@ TEST_F(PaymentsDataManagerTest, RecordUseOfCard) {
 
 // Test that UpdateLocalCvc function working as expected.
 TEST_F(PaymentsDataManagerTest, UpdateLocalCvc) {
-  base::test::ScopedFeatureList features(
-      features::kAutofillEnableCvcStorageAndFilling);
   CreditCard credit_card = test::GetCreditCard();
   const std::u16string kCvc = u"111";
   credit_card.set_cvc(kCvc);
@@ -781,58 +805,8 @@ TEST_F(PaymentsDataManagerTest, UpdateLocalCvc) {
   EXPECT_EQ(payments_data_manager().GetLocalCreditCards()[0]->cvc(), kNewCvc);
 }
 
-#if !BUILDFLAG(IS_IOS)
-// Test that cleanup for crbug.com/411681430 is working as expected.
-TEST_F(PaymentsDataManagerTest, ClearLocalCvcsUpToMay2025) {
-  base::test::ScopedFeatureList features(
-      features::kAutofillEnableCvcStorageAndFilling);
-
-  AdvanceClock(kArbitraryTime - base::Time::Now());
-  // Add a credit card with older timestamp to the database.
-  CreditCard credit_card_1(base::Uuid::GenerateRandomV4().AsLowercaseString(),
-                           test::kEmptyOrigin);
-  test::SetCreditCardInfo(&credit_card_1, "John Doe",
-                          "4111111111111111" /* Visa */, "01", "2999", "1",
-                          u"123");
-  payments_data_manager().AddCreditCard(credit_card_1);
-  WaitForOnPaymentsDataChanged();
-
-  AdvanceClock(
-      (base::Time::FromSecondsSinceUnixEpoch(kClearTimestampForLocalCvcs + 1)) -
-      base::Time::Now());
-  // Add another credit card with timestamp later than
-  // `kClearTimestampForLocalCvcs` timestamp to the database.
-  CreditCard credit_card_2(base::Uuid::GenerateRandomV4().AsLowercaseString(),
-                           test::kEmptyOrigin);
-  test::SetCreditCardInfo(&credit_card_2, "John Doe",
-                          "378282246310005" /* AmEx */, "01", "2999", "1",
-                          u"0000");
-  payments_data_manager().AddCreditCard(credit_card_2);
-  WaitForOnPaymentsDataChanged();
-
-  ASSERT_EQ(payments_data_manager().GetLocalCreditCards().size(), 2U);
-  EXPECT_FALSE(payments_data_manager().GetLocalCreditCards()[0]->cvc().empty());
-  EXPECT_FALSE(payments_data_manager().GetLocalCreditCards()[1]->cvc().empty());
-
-  prefs::SetPaymentCvcStorage(prefs_.get(), false);
-  ResetPaymentsDataManager();
-
-  ASSERT_EQ(payments_data_manager().GetLocalCreditCards().size(), 2U);
-  EXPECT_TRUE(payments_data_manager()
-                  .GetCreditCardByGUID(credit_card_1.guid())
-                  ->cvc()
-                  .empty());
-  EXPECT_FALSE(payments_data_manager()
-                   .GetCreditCardByGUID(credit_card_2.guid())
-                   ->cvc()
-                   .empty());
-}
-#endif  // !BUILDFLAG(IS_IOS)
-
 // Test that verify add, update, remove server cvc function working as expected.
 TEST_P(PaymentsDataManagerServerTest, ServerCvc) {
-  base::test::ScopedFeatureList features(
-      features::kAutofillEnableCvcStorageAndFilling);
   const std::u16string kCvc = u"111";
   CreditCard credit_card = test::GetMaskedServerCard();
   SetServerCards({credit_card});
@@ -866,8 +840,6 @@ TEST_P(PaymentsDataManagerServerTest, ServerCvc) {
 
 // Test that verify clear server cvc function working as expected.
 TEST_P(PaymentsDataManagerServerTest, ClearServerCvc) {
-  base::test::ScopedFeatureList features(
-      features::kAutofillEnableCvcStorageAndFilling);
   // Add a server card cvc.
   const std::u16string kCvc = u"111";
   CreditCard credit_card = test::GetMaskedServerCard();
@@ -889,8 +861,7 @@ TEST_F(PaymentsDataManagerTest, AddCreditCard_BasicInformation) {
   AdvanceClock(kArbitraryTime - base::Time::Now());
 
   // Add a credit card to the database.
-  CreditCard credit_card(base::Uuid::GenerateRandomV4().AsLowercaseString(),
-                         test::kEmptyOrigin);
+  CreditCard credit_card(base::Uuid::GenerateRandomV4().AsLowercaseString());
   test::SetCreditCardInfo(&credit_card, "John Dillinger",
                           "4234567890123456" /* Visa */, "01", "2999", "1");
   payments_data_manager().AddCreditCard(credit_card);
@@ -901,13 +872,13 @@ TEST_F(PaymentsDataManagerTest, AddCreditCard_BasicInformation) {
   // Verify the addition.
   const std::vector<const CreditCard*>& results =
       payments_data_manager().GetCreditCards();
-  ASSERT_EQ(1U, results.size());
-  EXPECT_EQ(0, credit_card.Compare(*results[0]));
+  ASSERT_EQ(results.size(), 1U);
+  EXPECT_EQ(credit_card.Compare(*results[0]), 0);
 
   // Make sure the use count and use date were set.
-  EXPECT_EQ(1U, results[0]->usage_history().use_count());
-  EXPECT_EQ(kArbitraryTime, results[0]->usage_history().use_date());
-  EXPECT_EQ(kArbitraryTime, results[0]->usage_history().modification_date());
+  EXPECT_EQ(results[0]->usage_history().use_count(), 1U);
+  EXPECT_EQ(results[0]->usage_history().use_date(), kArbitraryTime);
+  EXPECT_EQ(results[0]->usage_history().modification_date(), kArbitraryTime);
 }
 
 // Test filling credit cards with unicode strings and crazy characters.
@@ -958,7 +929,9 @@ TEST_F(PaymentsDataManagerTest, AddCreditCard_CrazyCharacters) {
   card4.SetRawInfo(CREDIT_CARD_EXP_4_DIGIT_YEAR, u"2016");
   cards.push_back(card4);
 
-  payments_data_manager().SetCreditCards(&cards);
+  for (const CreditCard& card : cards) {
+    payments_data_manager().AddCreditCard(card);
+  }
 
   WaitForOnPaymentsDataChanged();
 
@@ -973,12 +946,11 @@ TEST_F(PaymentsDataManagerTest, AddCreditCard_CrazyCharacters) {
 TEST_F(PaymentsDataManagerTest, AddCreditCard_Invalid) {
   CreditCard card;
   card.SetRawInfo(CREDIT_CARD_NUMBER, u"Not_0123-5Checked");
+  payments_data_manager().AddCreditCard(card);
 
-  std::vector<CreditCard> cards;
-  cards.push_back(card);
-  payments_data_manager().SetCreditCards(&cards);
+  WaitForOnPaymentsDataChanged();
 
-  ASSERT_EQ(1u, payments_data_manager().GetCreditCards().size());
+  ASSERT_EQ(payments_data_manager().GetCreditCards().size(), 1u);
   ASSERT_EQ(card, *payments_data_manager().GetCreditCards()[0]);
 }
 
@@ -988,7 +960,7 @@ TEST_P(PaymentsDataManagerServerTest, GetCreditCardByServerId) {
   test_api(payments_data_manager()).AddServerCreditCard(card);
   WaitForOnPaymentsDataChanged();
 
-  ASSERT_EQ(1u, payments_data_manager().GetCreditCards().size());
+  ASSERT_EQ(payments_data_manager().GetCreditCards().size(), 1u);
   EXPECT_TRUE(payments_data_manager().GetCreditCardByServerId("server id"));
   EXPECT_FALSE(
       payments_data_manager().GetCreditCardByServerId("non-existing id"));
@@ -997,7 +969,7 @@ TEST_P(PaymentsDataManagerServerTest, GetCreditCardByServerId) {
 TEST_F(PaymentsDataManagerTest, UpdateUnverifiedCreditCards) {
   // Start with unverified data.
   CreditCard credit_card = test::GetCreditCard();
-  EXPECT_FALSE(credit_card.IsVerified());
+  EXPECT_FALSE(credit_card.is_user_confirmed());
 
   // Add the data to the database.
   payments_data_manager().AddCreditCard(credit_card);
@@ -1008,8 +980,8 @@ TEST_F(PaymentsDataManagerTest, UpdateUnverifiedCreditCards) {
 
   // Try to update with just the origin changed.
   CreditCard original_credit_card(credit_card);
-  credit_card.set_origin(kSettingsOrigin);
-  EXPECT_TRUE(credit_card.IsVerified());
+  credit_card.set_is_user_confirmed(true);
+  EXPECT_TRUE(credit_card.is_user_confirmed());
   payments_data_manager().UpdateCreditCard(credit_card);
 
   // Credit Card origin should not be overwritten.
@@ -1026,23 +998,17 @@ TEST_F(PaymentsDataManagerTest, UpdateUnverifiedCreditCards) {
 }
 
 TEST_F(PaymentsDataManagerTest, SetUniqueCreditCardLabels) {
-  CreditCard credit_card0(base::Uuid::GenerateRandomV4().AsLowercaseString(),
-                          test::kEmptyOrigin);
+  CreditCard credit_card0(base::Uuid::GenerateRandomV4().AsLowercaseString());
   credit_card0.SetRawInfo(CREDIT_CARD_NAME_FULL, u"John");
-  CreditCard credit_card1(base::Uuid::GenerateRandomV4().AsLowercaseString(),
-                          test::kEmptyOrigin);
+  CreditCard credit_card1(base::Uuid::GenerateRandomV4().AsLowercaseString());
   credit_card1.SetRawInfo(CREDIT_CARD_NAME_FULL, u"Paul");
-  CreditCard credit_card2(base::Uuid::GenerateRandomV4().AsLowercaseString(),
-                          test::kEmptyOrigin);
+  CreditCard credit_card2(base::Uuid::GenerateRandomV4().AsLowercaseString());
   credit_card2.SetRawInfo(CREDIT_CARD_NAME_FULL, u"Ringo");
-  CreditCard credit_card3(base::Uuid::GenerateRandomV4().AsLowercaseString(),
-                          test::kEmptyOrigin);
+  CreditCard credit_card3(base::Uuid::GenerateRandomV4().AsLowercaseString());
   credit_card3.SetRawInfo(CREDIT_CARD_NAME_FULL, u"Other");
-  CreditCard credit_card4(base::Uuid::GenerateRandomV4().AsLowercaseString(),
-                          test::kEmptyOrigin);
+  CreditCard credit_card4(base::Uuid::GenerateRandomV4().AsLowercaseString());
   credit_card4.SetRawInfo(CREDIT_CARD_NAME_FULL, u"Ozzy");
-  CreditCard credit_card5(base::Uuid::GenerateRandomV4().AsLowercaseString(),
-                          test::kEmptyOrigin);
+  CreditCard credit_card5(base::Uuid::GenerateRandomV4().AsLowercaseString());
   credit_card5.SetRawInfo(CREDIT_CARD_NAME_FULL, u"Dio");
 
   // Add the test credit cards to the database.
@@ -1066,8 +1032,7 @@ TEST_F(PaymentsDataManagerTest, SetUniqueCreditCardLabels) {
 }
 
 TEST_F(PaymentsDataManagerTest, SetEmptyCreditCard) {
-  CreditCard credit_card0(base::Uuid::GenerateRandomV4().AsLowercaseString(),
-                          test::kEmptyOrigin);
+  CreditCard credit_card0(base::Uuid::GenerateRandomV4().AsLowercaseString());
   test::SetCreditCardInfo(&credit_card0, "", "", "", "", "");
 
   // Add the empty credit card to the database.
@@ -1081,26 +1046,43 @@ TEST_F(PaymentsDataManagerTest, SetEmptyCreditCard) {
   ResetPaymentsDataManager();
 
   // Verify that we've loaded the credit cards from the web database.
-  ASSERT_EQ(0U, payments_data_manager().GetCreditCards().size());
+  ASSERT_EQ(payments_data_manager().GetCreditCards().size(), 0U);
 }
 
 // Tests that GetAutofillOffers returns all available offers.
 TEST_P(PaymentsDataManagerServerTest, GetAutofillOffers) {
-  // Add two card-linked offers and one promo code offer.
-  AddOfferDataForTest(test::GetCardLinkedOfferData1());
-  AddOfferDataForTest(test::GetCardLinkedOfferData2());
+  // Add three offers.
+  AddOfferDataForTest(test::GetPromoCodeOfferData(
+      GURL("http://www.example1.com"), /*is_expired=*/false, "111"));
+  AddOfferDataForTest(test::GetPromoCodeOfferData(
+      GURL("http://www.example2.com"), /*is_expired=*/false, "222"));
   AddOfferDataForTest(test::GetPromoCodeOfferData());
 
   // Should return all three.
-  EXPECT_EQ(3U, payments_data_manager().GetAutofillOffers().size());
+  EXPECT_EQ(payments_data_manager().GetAutofillOffers().size(), 3U);
+}
+
+// Tests that offers are loaded from the profile database, which is where the
+// `ValuableSyncBridge` persists them. This must hold in sync transport mode
+// too, where the other server data lives in the ephemeral account database.
+TEST_P(PaymentsDataManagerServerTest, OffersAreLoadedFromProfileDatabase) {
+  ASSERT_TRUE(payments_data_manager().GetAutofillOffers().empty());
+  profile_autofill_table_->SetAutofillOffers(
+      {test::GetPromoCodeOfferData(GURL("https://www.example.com"))});
+
+  payments_data_manager().Refresh();
+  WaitForOnPaymentsDataChanged();
+
+  EXPECT_EQ(payments_data_manager().GetAutofillOffers().size(), 1U);
 }
 
 // Tests that GetActiveAutofillPromoCodeOffersForOrigin returns only active and
 // site-relevant promo code offers.
 TEST_P(PaymentsDataManagerServerTest,
        GetActiveAutofillPromoCodeOffersForOrigin) {
-  // Card-linked offers should not be returned.
-  AddOfferDataForTest(test::GetCardLinkedOfferData1());
+  base::test::ScopedFeatureList scoped_feature_list(
+      features::kAutofillEnableWalletDirectOffers);
+
   // Expired promo code offers should not be returned.
   AddOfferDataForTest(test::GetPromoCodeOfferData(
       /*origin=*/GURL("http://www.example.com"), /*is_expired=*/true));
@@ -1113,70 +1095,81 @@ TEST_P(PaymentsDataManagerServerTest,
       /*is_expired=*/false));
 
   // Only the active offer for example.com should be returned.
-  EXPECT_EQ(1U, payments_data_manager()
-                    .GetActiveAutofillPromoCodeOffersForOrigin(
-                        GURL("http://www.example.com"))
-                    .size());
+  EXPECT_EQ(payments_data_manager()
+                .GetActiveAutofillPromoCodeOffersForOrigin(
+                    GURL("http://www.example.com"))
+                .size(),
+            1U);
 }
 
 // Tests that GetAutofillOffers does not return any offers if
 // |IsAutofillWalletImportEnabled()| returns |false|.
 TEST_P(PaymentsDataManagerServerTest, GetAutofillOffers_WalletImportDisabled) {
-  // Add a card-linked offer and a promo code offer.
-  AddOfferDataForTest(test::GetCardLinkedOfferData1());
+  // Add two offers.
+  AddOfferDataForTest(test::GetPromoCodeOfferData(
+      GURL("http://www.example1.com"), /*is_expired=*/false, "111"));
   AddOfferDataForTest(test::GetPromoCodeOfferData());
 
-  ASSERT_EQ(2U, payments_data_manager().GetAutofillOffers().size());
+  ASSERT_EQ(payments_data_manager().GetAutofillOffers().size(), 2U);
 
   sync_service_.GetUserSettings()->SetSelectedTypes(
       /*sync_everything=*/false, syncer::UserSelectableTypeSet());
 
   // Should return neither of them as the wallet import pref is disabled.
-  EXPECT_EQ(0U, payments_data_manager().GetAutofillOffers().size());
+  EXPECT_EQ(payments_data_manager().GetAutofillOffers().size(), 0U);
 }
 
 // Tests that GetAutofillOffers does not return any offers if
 // `IsAutofillPaymentMethodsEnabled()` returns `false`.
 TEST_P(PaymentsDataManagerServerTest,
        GetAutofillOffers_AutofillCreditCardDisabled) {
-  // Add a card-linked offer and a promo code offer.
-  AddOfferDataForTest(test::GetCardLinkedOfferData1());
+  // Add two offers.
+  AddOfferDataForTest(test::GetPromoCodeOfferData(
+      GURL("http://www.example1.com"), /*is_expired=*/false, "111"));
   AddOfferDataForTest(test::GetPromoCodeOfferData());
 
   prefs::SetAutofillPaymentMethodsEnabled(prefs_.get(), false);
 
   // Should return neither of the offers as the autofill credit card import pref
   // is disabled.
-  EXPECT_EQ(0U, payments_data_manager().GetAutofillOffers().size());
+  EXPECT_EQ(payments_data_manager().GetAutofillOffers().size(), 0U);
 }
 
 // Tests that GetActiveAutofillPromoCodeOffersForOrigin does not return any
 // promo code offers if |IsAutofillWalletImportEnabled()| returns |false|.
 TEST_P(PaymentsDataManagerServerTest,
        GetActiveAutofillPromoCodeOffersForOrigin_WalletImportDisabled) {
+  base::test::ScopedFeatureList scoped_feature_list(
+      features::kAutofillEnableWalletDirectOffers);
+
   // Add an active promo code offer.
   AddOfferDataForTest(test::GetPromoCodeOfferData(
       /*origin=*/GURL("http://www.example.com")));
 
-  ASSERT_EQ(1U, payments_data_manager()
-                    .GetActiveAutofillPromoCodeOffersForOrigin(
-                        GURL("http://www.example.com"))
-                    .size());
+  ASSERT_EQ(payments_data_manager()
+                .GetActiveAutofillPromoCodeOffersForOrigin(
+                    GURL("http://www.example.com"))
+                .size(),
+            1U);
 
   sync_service_.GetUserSettings()->SetSelectedTypes(
       /*sync_everything=*/false, syncer::UserSelectableTypeSet());
 
   // Should not return the offer as the wallet import pref is disabled.
-  EXPECT_EQ(0U, payments_data_manager()
-                    .GetActiveAutofillPromoCodeOffersForOrigin(
-                        GURL("http://www.example.com"))
-                    .size());
+  EXPECT_EQ(payments_data_manager()
+                .GetActiveAutofillPromoCodeOffersForOrigin(
+                    GURL("http://www.example.com"))
+                .size(),
+            0U);
 }
 
 // Tests that GetActiveAutofillPromoCodeOffersForOrigin does not return any
 // promo code offers if `IsAutofillPaymentMethodsEnabled()` returns `false`.
 TEST_P(PaymentsDataManagerServerTest,
        GetActiveAutofillPromoCodeOffersForOrigin_AutofillCreditCardDisabled) {
+  base::test::ScopedFeatureList scoped_feature_list(
+      features::kAutofillEnableWalletDirectOffers);
+
   // Add an active promo code offer.
   AddOfferDataForTest(test::GetPromoCodeOfferData(
       /*origin=*/GURL("http://www.example.com")));
@@ -1184,10 +1177,103 @@ TEST_P(PaymentsDataManagerServerTest,
   prefs::SetAutofillPaymentMethodsEnabled(prefs_.get(), false);
 
   // Should not return the offer as the autofill credit card pref is disabled.
-  EXPECT_EQ(0U, payments_data_manager()
-                    .GetActiveAutofillPromoCodeOffersForOrigin(
-                        GURL("http://www.example.com"))
-                    .size());
+  EXPECT_TRUE(payments_data_manager()
+                  .GetActiveAutofillPromoCodeOffersForOrigin(
+                      GURL("http://www.example.com"))
+                  .empty());
+}
+
+// Tests that GetActiveAutofillPromoCodeOffersForOrigin does not return any
+// promo code offers if the locale and country are not supported.
+TEST_P(PaymentsDataManagerServerTest,
+       GetActiveAutofillPromoCodeOffersForOrigin_LocaleAndCountryNotSupported) {
+  base::test::ScopedFeatureList scoped_feature_list(
+      features::kAutofillEnableWalletDirectOffers);
+  ResetPaymentsDataManager(UseSyncTransportMode(), "fr-FR", "FR");
+
+  AddOfferDataForTest(test::GetPromoCodeOfferData(
+      /*origin=*/GURL("http://www.example.com")));
+
+  EXPECT_TRUE(payments_data_manager()
+                  .GetActiveAutofillPromoCodeOffersForOrigin(
+                      GURL("http://www.example.com"))
+                  .empty());
+}
+
+// Tests that GetActiveAutofillPromoCodeOffersForOrigin returns only active
+// and site-relevant wallet direct offers.
+TEST_P(PaymentsDataManagerServerTest,
+       GetActiveAutofillPromoCodeOffersForOrigin_WalletDirectOffers) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndEnableFeature(
+      features::kAutofillEnableWalletDirectOffers);
+
+
+  DisplayStrings display_strings;
+  display_strings.value_prop_text = "5% off on shoes";
+
+  // Expired wallet direct offers should not be returned.
+  AddOfferDataForTest(AutofillOfferData(
+      /*offer_id=*/"111", AutofillClock::Now() - base::Days(1),
+      {GURL("http://www.example.com")}, GURL("https://pay.google.com"),
+      display_strings, "CODE111", /*offer_short_title=*/"",
+      /*issue_time=*/base::Time()));
+
+  // Active wallet direct offers for a different site should not be returned.
+  AddOfferDataForTest(AutofillOfferData(
+      /*offer_id=*/"222", AutofillClock::Now() + base::Days(35),
+      {GURL("http://www.some-other-merchant.com")},
+      GURL("https://pay.google.com"), display_strings, "CODE222",
+      /*offer_short_title=*/"",
+      /*issue_time=*/base::Time()));
+
+  // Active wallet direct offers with empty value prop should still be returned.
+  DisplayStrings empty_display_strings;
+  AddOfferDataForTest(AutofillOfferData(
+      /*offer_id=*/"333", AutofillClock::Now() + base::Days(35),
+      {GURL("http://www.example.com")}, GURL("https://pay.google.com"),
+      empty_display_strings, "CODE333", /*offer_short_title=*/"",
+      /*issue_time=*/base::Time()));
+
+  // Invalid wallet direct offers (empty promo code) should not be returned.
+  AddOfferDataForTest(AutofillOfferData(
+      /*offer_id=*/"444", AutofillClock::Now() + base::Days(35),
+      {GURL("http://www.example.com")}, GURL("https://pay.google.com"),
+      display_strings, "", /*offer_short_title=*/"",
+      /*issue_time=*/base::Time()));
+
+  // Active wallet direct offers for example.com should be returned.
+  AddOfferDataForTest(AutofillOfferData(
+      /*offer_id=*/"555", AutofillClock::Now() + base::Days(35),
+      {GURL("http://www.example.com")}, GURL("https://pay.google.com"),
+      display_strings, "CODE555", /*offer_short_title=*/"",
+      /*issue_time=*/base::Time()));
+
+  // Active matching offers for example.com should be returned.
+  auto offers =
+      payments_data_manager().GetActiveAutofillPromoCodeOffersForOrigin(
+          GURL("http://www.example.com"));
+  ASSERT_EQ(offers.size(), 2U);
+  EXPECT_EQ(offers[0]->GetOfferId(), "333");
+  EXPECT_EQ(offers[1]->GetOfferId(), "555");
+}
+
+// Tests that GetActiveAutofillPromoCodeOffersForOrigin does not return any
+// promo code offers if `kAutofillEnableWalletDirectOffers` is disabled.
+TEST_P(PaymentsDataManagerServerTest,
+       GetActiveAutofillPromoCodeOffersForOrigin_FeatureDisabled) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndDisableFeature(
+      features::kAutofillEnableWalletDirectOffers);
+
+  // Add an active promo code offer.
+  AddOfferDataForTest(test::GetPromoCodeOfferData(
+      /*origin=*/GURL("http://www.example.com")));
+
+  EXPECT_TRUE(payments_data_manager()
+                  .GetActiveAutofillPromoCodeOffersForOrigin(
+                      GURL("http://www.example.com"))
+                  .empty());
 }
 
 // Test that local credit cards are ordered as expected.
@@ -1198,15 +1284,15 @@ TEST_F(PaymentsDataManagerTest, GetCreditCardsToSuggest_LocalCardsRanking) {
   // the platform, but the last 4 digits should appear).
   std::vector<const CreditCard*> card_to_suggest =
       GetCreditCardsToSuggest(payments_data_manager());
-  ASSERT_EQ(3U, card_to_suggest.size());
+  ASSERT_EQ(card_to_suggest.size(), 3U);
 
   // Ordered as expected.
-  EXPECT_EQ(u"John Dillinger",
-            card_to_suggest[0]->GetRawInfo(CREDIT_CARD_NAME_FULL));
-  EXPECT_EQ(u"Clyde Barrow",
-            card_to_suggest[1]->GetRawInfo(CREDIT_CARD_NAME_FULL));
-  EXPECT_EQ(u"Bonnie Parker",
-            card_to_suggest[2]->GetRawInfo(CREDIT_CARD_NAME_FULL));
+  EXPECT_EQ(card_to_suggest[0]->GetRawInfo(CREDIT_CARD_NAME_FULL),
+            u"John Dillinger");
+  EXPECT_EQ(card_to_suggest[1]->GetRawInfo(CREDIT_CARD_NAME_FULL),
+            u"Clyde Barrow");
+  EXPECT_EQ(card_to_suggest[2]->GetRawInfo(CREDIT_CARD_NAME_FULL),
+            u"Bonnie Parker");
 }
 
 // Test that local and server cards are ordered as expected.
@@ -1237,23 +1323,23 @@ TEST_F(PaymentsDataManagerTest,
   // Make sure everything is set up correctly.
   payments_data_manager().Refresh();
   WaitForOnPaymentsDataChanged();
-  EXPECT_EQ(5U, payments_data_manager().GetCreditCards().size());
+  EXPECT_EQ(payments_data_manager().GetCreditCards().size(), 5U);
 
   std::vector<const CreditCard*> card_to_suggest =
       GetCreditCardsToSuggest(payments_data_manager());
-  ASSERT_EQ(5U, card_to_suggest.size());
+  ASSERT_EQ(card_to_suggest.size(), 5U);
 
   // All cards should be ordered as expected.
-  EXPECT_EQ(u"John Dillinger",
-            card_to_suggest[0]->GetRawInfo(CREDIT_CARD_NAME_FULL));
-  EXPECT_EQ(u"Jesse James",
-            card_to_suggest[1]->GetRawInfo(CREDIT_CARD_NAME_FULL));
-  EXPECT_EQ(u"Clyde Barrow",
-            card_to_suggest[2]->GetRawInfo(CREDIT_CARD_NAME_FULL));
-  EXPECT_EQ(u"Emmet Dalton",
-            card_to_suggest[3]->GetRawInfo(CREDIT_CARD_NAME_FULL));
-  EXPECT_EQ(u"Bonnie Parker",
-            card_to_suggest[4]->GetRawInfo(CREDIT_CARD_NAME_FULL));
+  EXPECT_EQ(card_to_suggest[0]->GetRawInfo(CREDIT_CARD_NAME_FULL),
+            u"John Dillinger");
+  EXPECT_EQ(card_to_suggest[1]->GetRawInfo(CREDIT_CARD_NAME_FULL),
+            u"Jesse James");
+  EXPECT_EQ(card_to_suggest[2]->GetRawInfo(CREDIT_CARD_NAME_FULL),
+            u"Clyde Barrow");
+  EXPECT_EQ(card_to_suggest[3]->GetRawInfo(CREDIT_CARD_NAME_FULL),
+            u"Emmet Dalton");
+  EXPECT_EQ(card_to_suggest[4]->GetRawInfo(CREDIT_CARD_NAME_FULL),
+            u"Bonnie Parker");
 }
 
 // Test that local and server cards are not shown if
@@ -1289,13 +1375,13 @@ TEST_F(PaymentsDataManagerTest,
   WaitForOnPaymentsDataChanged();
 
   // Check that profiles were saved.
-  EXPECT_EQ(5U, payments_data_manager().GetCreditCards().size());
+  EXPECT_EQ(payments_data_manager().GetCreditCards().size(), 5U);
   // Expect no autofilled values or suggestions.
-  EXPECT_EQ(0U, GetCreditCardsToSuggest(payments_data_manager()).size());
+  EXPECT_EQ(GetCreditCardsToSuggest(payments_data_manager()).size(), 0U);
 
   std::vector<const CreditCard*> card_to_suggest =
       GetCreditCardsToSuggest(payments_data_manager());
-  ASSERT_EQ(0U, card_to_suggest.size());
+  ASSERT_EQ(card_to_suggest.size(), 0U);
 }
 
 // Test that local and server cards are not loaded into memory on start-up if
@@ -1328,7 +1414,7 @@ TEST_F(PaymentsDataManagerTest,
   WaitForOnPaymentsDataChanged();
 
   // Expect 5 autofilled values or suggestions.
-  EXPECT_EQ(5U, payments_data_manager().GetCreditCards().size());
+  EXPECT_EQ(payments_data_manager().GetCreditCards().size(), 5U);
 
   // Disable Credit card autofill.
   prefs::SetAutofillPaymentMethodsEnabled(prefs_.get(), false);
@@ -1336,11 +1422,11 @@ TEST_F(PaymentsDataManagerTest,
   ResetPaymentsDataManager();
 
   // Expect no credit card values or suggestions were loaded.
-  EXPECT_EQ(0U, GetCreditCardsToSuggest(payments_data_manager()).size());
+  EXPECT_EQ(GetCreditCardsToSuggest(payments_data_manager()).size(), 0U);
 
   std::vector<const CreditCard*> card_to_suggest =
       GetCreditCardsToSuggest(payments_data_manager());
-  ASSERT_EQ(0U, card_to_suggest.size());
+  ASSERT_EQ(card_to_suggest.size(), 0U);
 }
 
 // Test that local credit cards are not added if |kAutofillCreditCardEnabled| is
@@ -1351,15 +1437,14 @@ TEST_F(PaymentsDataManagerTest,
   prefs::SetAutofillPaymentMethodsEnabled(prefs_.get(), false);
 
   // Add a local credit card.
-  CreditCard credit_card("002149C1-EE28-4213-A3B9-DA243FFF021B",
-                         "https://www.example.com");
+  CreditCard credit_card("002149C1-EE28-4213-A3B9-DA243FFF021B");
   test::SetCreditCardInfo(&credit_card, "Bonnie Parker",
                           "5105105105105100" /* Mastercard */, "04", "2999",
                           "1");
   payments_data_manager().AddCreditCard(credit_card);
 
   // Expect no credit card values or suggestions were added.
-  EXPECT_EQ(0U, payments_data_manager().GetCreditCards().size());
+  EXPECT_EQ(payments_data_manager().GetCreditCards().size(), 0U);
 }
 
 // Tests that only the masked card is kept when deduping with a local duplicate
@@ -1367,8 +1452,7 @@ TEST_F(PaymentsDataManagerTest,
 // for loop.
 TEST_P(PaymentsDataManagerServerTest,
        GetCreditCardsToSuggest_Deduplication_MaskedIsKept) {
-  CreditCard local_card("1141084B-72D7-4B73-90CF-3D6AC154673B",
-                        test::kEmptyOrigin);
+  CreditCard local_card("1141084B-72D7-4B73-90CF-3D6AC154673B");
   test::SetCreditCardInfo(&local_card, "Homer Simpson",
                           "4234567890123456" /* Visa */, "01", "2999", "1");
   payments_data_manager().AddCreditCard(local_card);
@@ -1383,15 +1467,14 @@ TEST_P(PaymentsDataManagerServerTest,
 
   std::vector<const CreditCard*> credit_cards =
       GetCreditCardsToSuggest(payments_data_manager());
-  ASSERT_EQ(1U, credit_cards.size());
-  EXPECT_EQ(0, credit_cards.front()->Compare(masked_card));
+  ASSERT_EQ(credit_cards.size(), 1U);
+  EXPECT_EQ(credit_cards.front()->Compare(masked_card), 0);
 }
 
 // Tests that different local and server credit cards are not deduped.
 TEST_P(PaymentsDataManagerServerTest,
        GetCreditCardsToSuggest_Deduplication_DifferentCards) {
-  CreditCard local_card("002149C1-EE28-4213-A3B9-DA243FFF021B",
-                        test::kEmptyOrigin);
+  CreditCard local_card("002149C1-EE28-4213-A3B9-DA243FFF021B");
   test::SetCreditCardInfo(&local_card, "Homer Simpson",
                           "5105105105105100" /* Mastercard */, "", "", "");
   payments_data_manager().AddCreditCard(local_card);
@@ -1405,15 +1488,14 @@ TEST_P(PaymentsDataManagerServerTest,
 
   std::vector<const CreditCard*> credit_cards =
       GetCreditCardsToSuggest(payments_data_manager());
-  EXPECT_EQ(2U, credit_cards.size());
+  EXPECT_EQ(credit_cards.size(), 2U);
 }
 
 // Tests case-insensitive deduping of the name field, i.e. the server card is
 // kept for duplicate cards except different name casing.
 TEST_P(PaymentsDataManagerServerTest,
        GetCreditCardsToSuggest_Deduplication_CaseInsensitiveName) {
-  CreditCard local_card("1141084B-72D7-4B73-90CF-3D6AC154673B",
-                        test::kEmptyOrigin);
+  CreditCard local_card("1141084B-72D7-4B73-90CF-3D6AC154673B");
   test::SetCreditCardInfo(&local_card, "homer simpson",
                           "4234567890123456" /* Visa */, "01", "2999", "1");
   payments_data_manager().AddCreditCard(local_card);
@@ -1429,25 +1511,22 @@ TEST_P(PaymentsDataManagerServerTest,
 
   std::vector<const CreditCard*> credit_cards =
       GetCreditCardsToSuggest(payments_data_manager());
-  ASSERT_EQ(1U, credit_cards.size());
+  ASSERT_EQ(credit_cards.size(), 1U);
 
   // Verify `masked_card` is returned after deduping `credit_cards` list.
-  EXPECT_EQ(0, credit_cards.front()->Compare(masked_card));
+  EXPECT_EQ(credit_cards.front()->Compare(masked_card), 0);
 }
 
 TEST_F(PaymentsDataManagerTest, DeleteLocalCreditCards) {
-  CreditCard credit_card1(base::Uuid::GenerateRandomV4().AsLowercaseString(),
-                          test::kEmptyOrigin);
+  CreditCard credit_card1(base::Uuid::GenerateRandomV4().AsLowercaseString());
   test::SetCreditCardInfo(&credit_card1, "Alice",
                           "378282246310005" /* American Express */, "04",
                           "2020", "1");
-  CreditCard credit_card2(base::Uuid::GenerateRandomV4().AsLowercaseString(),
-                          test::kEmptyOrigin);
+  CreditCard credit_card2(base::Uuid::GenerateRandomV4().AsLowercaseString());
   test::SetCreditCardInfo(&credit_card2, "Ben",
                           "378282246310006" /* American Express */, "04",
                           "2021", "1");
-  CreditCard credit_card3(base::Uuid::GenerateRandomV4().AsLowercaseString(),
-                          test::kEmptyOrigin);
+  CreditCard credit_card3(base::Uuid::GenerateRandomV4().AsLowercaseString());
   test::SetCreditCardInfo(&credit_card3, "Clyde",
                           "5105105105105100" /* Mastercard */, "04", "2022",
                           "1");
@@ -1475,7 +1554,7 @@ TEST_F(PaymentsDataManagerTest, DeleteAllLocalCreditCards) {
   SetUpReferenceLocalCreditCards();
 
   // Expect 3 local credit cards.
-  EXPECT_EQ(3U, payments_data_manager().GetLocalCreditCards().size());
+  EXPECT_EQ(payments_data_manager().GetLocalCreditCards().size(), 3U);
 
   payments_data_manager().DeleteAllLocalCreditCards();
 
@@ -1483,7 +1562,7 @@ TEST_F(PaymentsDataManagerTest, DeleteAllLocalCreditCards) {
   WaitForOnPaymentsDataChanged();
 
   // Expect the local credit cards to have been deleted.
-  EXPECT_EQ(0U, payments_data_manager().GetLocalCreditCards().size());
+  EXPECT_EQ(payments_data_manager().GetLocalCreditCards().size(), 0U);
 }
 
 TEST_F(PaymentsDataManagerTest, HasAllLocalCreditCards_LocalCreditCardsOnly) {
@@ -1500,7 +1579,7 @@ TEST_F(PaymentsDataManagerTest, HasAllLocalCreditCards_WithServerCard) {
 }
 
 TEST_F(PaymentsDataManagerTest, LogStoredCreditCardMetrics) {
-  ASSERT_EQ(0U, payments_data_manager().GetCreditCards().size());
+  ASSERT_EQ(payments_data_manager().GetCreditCards().size(), 0U);
 
   // Helper timestamps for setting up the test data.
   base::Time now = AutofillClock::Now();
@@ -1548,13 +1627,13 @@ TEST_F(PaymentsDataManagerTest, LogStoredCreditCardMetrics) {
   payments_data_manager().Refresh();
   WaitForOnPaymentsDataChanged();
 
-  ASSERT_EQ(4U, payments_data_manager().GetCreditCards().size());
+  ASSERT_EQ(payments_data_manager().GetCreditCards().size(), 4U);
 
   // Reload the database, which will log the stored profile counts.
   base::HistogramTester histogram_tester;
   ResetPaymentsDataManager();
 
-  ASSERT_EQ(4U, payments_data_manager().GetCreditCards().size());
+  ASSERT_EQ(payments_data_manager().GetCreditCards().size(), 4U);
 
   // Validate the basic count metrics for both local and server cards. Deep
   // validation of the metrics is done in:
@@ -1573,6 +1652,54 @@ TEST_F(PaymentsDataManagerTest, LogStoredCreditCardMetrics) {
       "Autofill.StoredCreditCardCount.Server.WithCardArtImage", 1, 1);
 }
 
+// Tests that the number of stored promo codes, in total and split by valid and
+// expired, is logged when payments data is loaded and Wallet direct offers are
+// enabled.
+TEST_F(PaymentsDataManagerTest,
+       LogStoredPaymentsDataMetrics_PromoCodes_WalletDirectOffersEnabled) {
+  base::test::ScopedFeatureList scoped_feature_list(
+      features::kAutofillEnableWalletDirectOffers);
+  profile_autofill_table_->SetAutofillOffers(
+      {test::GetPromoCodeOfferData(GURL("https://www.example.com"),
+                                   /*is_expired=*/false, /*offer_id=*/"333"),
+       test::GetPromoCodeOfferData(GURL("https://www.example.com"),
+                                   /*is_expired=*/true, /*offer_id=*/"444")});
+
+  // Reload the database, which will log the stored promo code counts.
+  base::HistogramTester histogram_tester;
+  ResetPaymentsDataManager();
+
+  ASSERT_EQ(payments_data_manager().GetAutofillOffers().size(), 2U);
+  histogram_tester.ExpectUniqueSample("Autofill.StoredPromoCodeCount", 2, 1);
+  histogram_tester.ExpectUniqueSample("Autofill.StoredPromoCodeCount.ValidCode",
+                                      1, 1);
+  histogram_tester.ExpectUniqueSample(
+      "Autofill.StoredPromoCodeCount.ExpiredCode", 1, 1);
+}
+
+// Tests that the number of stored promo codes is not logged when Wallet direct
+// offers are disabled.
+TEST_F(PaymentsDataManagerTest,
+       LogStoredPaymentsDataMetrics_PromoCodes_WalletDirectOffersDisabled) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndDisableFeature(
+      features::kAutofillEnableWalletDirectOffers);
+  profile_autofill_table_->SetAutofillOffers(
+      {test::GetPromoCodeOfferData(GURL("https://www.example.com"))});
+
+  // Reload the database, which would log the stored promo code counts if Wallet
+  // direct offers were enabled.
+  base::HistogramTester histogram_tester;
+  ResetPaymentsDataManager();
+
+  ASSERT_EQ(payments_data_manager().GetAutofillOffers().size(), 1U);
+  histogram_tester.ExpectTotalCount("Autofill.StoredPromoCodeCount", 0);
+  histogram_tester.ExpectTotalCount("Autofill.StoredPromoCodeCount.ValidCode",
+                                    0);
+  histogram_tester.ExpectTotalCount("Autofill.StoredPromoCodeCount.ExpiredCode",
+                                    0);
+}
+
 // Test that setting a null sync service returns only local credit cards.
 TEST_F(PaymentsDataManagerTest, GetCreditCards_NoSyncService) {
   SetUpTwoCardTypes();
@@ -1585,8 +1712,8 @@ TEST_F(PaymentsDataManagerTest, GetCreditCards_NoSyncService) {
   // No sync service is the same as payments integration being disabled, i.e.
   // IsAutofillWalletImportEnabled() returning false. Only local credit
   // cards are shown.
-  EXPECT_EQ(0U, payments_data_manager().GetServerCreditCards().size());
-  EXPECT_EQ(1U, payments_data_manager().GetCreditCards().size());
+  EXPECT_EQ(payments_data_manager().GetServerCreditCards().size(), 0U);
+  EXPECT_EQ(payments_data_manager().GetCreditCards().size(), 1U);
 }
 
 // Sanity check that the mode where we use the regular, persistent storage for
@@ -1597,10 +1724,10 @@ TEST_F(PaymentsDataManagerTest, UsePersistentServerStorage) {
   ASSERT_TRUE(sync_service_.HasSyncConsent());
   SetUpTwoCardTypes();
 
-  EXPECT_EQ(2U, payments_data_manager().GetCreditCards().size());
-  EXPECT_EQ(2U, GetCreditCardsToSuggest(payments_data_manager()).size());
-  EXPECT_EQ(1U, payments_data_manager().GetLocalCreditCards().size());
-  EXPECT_EQ(1U, payments_data_manager().GetServerCreditCards().size());
+  EXPECT_EQ(payments_data_manager().GetCreditCards().size(), 2U);
+  EXPECT_EQ(GetCreditCardsToSuggest(payments_data_manager()).size(), 2U);
+  EXPECT_EQ(payments_data_manager().GetLocalCreditCards().size(), 1U);
+  EXPECT_EQ(payments_data_manager().GetServerCreditCards().size(), 1U);
 }
 
 // Verify that PDM can switch at runtime between the different storages.
@@ -1609,14 +1736,14 @@ TEST_F(PaymentsDataManagerSyncTransportModeTest, SwitchServerStorages) {
   SetUpTwoCardTypes();
 
   // Check that we do have a server card, as expected.
-  ASSERT_EQ(1U, payments_data_manager().GetServerCreditCards().size());
+  ASSERT_EQ(payments_data_manager().GetServerCreditCards().size(), 1U);
 
   // Switch to persistent storage.
   sync_service_.SetSignedIn(signin::ConsentLevel::kSync);
   payments_data_manager().OnStateChanged(&sync_service_);
   WaitForOnPaymentsDataChanged();
 
-  EXPECT_EQ(0U, payments_data_manager().GetServerCreditCards().size());
+  EXPECT_EQ(payments_data_manager().GetServerCreditCards().size(), 0U);
 
   // Add a new card to the persistent storage.
   CreditCard server_card;
@@ -1629,7 +1756,7 @@ TEST_F(PaymentsDataManagerSyncTransportModeTest, SwitchServerStorages) {
   test_api(payments_data_manager()).AddServerCreditCard(server_card);
   WaitForOnPaymentsDataChanged();
 
-  EXPECT_EQ(1U, payments_data_manager().GetServerCreditCards().size());
+  EXPECT_EQ(payments_data_manager().GetServerCreditCards().size(), 1U);
 
   // Switch back to the account storage, and verify that we are back to the
   // original card.
@@ -1637,9 +1764,9 @@ TEST_F(PaymentsDataManagerSyncTransportModeTest, SwitchServerStorages) {
   payments_data_manager().OnStateChanged(&sync_service_);
   WaitForOnPaymentsDataChanged();
 
-  ASSERT_EQ(1U, payments_data_manager().GetServerCreditCards().size());
-  EXPECT_EQ(u"3456",
-            payments_data_manager().GetServerCreditCards()[0]->number());
+  ASSERT_EQ(payments_data_manager().GetServerCreditCards().size(), 1U);
+  EXPECT_EQ(payments_data_manager().GetServerCreditCards()[0]->number(),
+            u"3456");
 }
 
 TEST_F(PaymentsDataManagerSyncTransportModeTest, TransitionToTransportMode) {
@@ -1681,7 +1808,7 @@ TEST_F(PaymentsDataManagerSyncTransportModeTest, TransitionToTransportMode) {
 
   // Since we switched storage, the profile server card is gone, and account
   // storage is empty (unless we migrated, which this test implies we didn't).
-  EXPECT_EQ(0U, payments_data_manager().GetServerCreditCards().size());
+  EXPECT_EQ(payments_data_manager().GetServerCreditCards().size(), 0U);
 }
 
 // Sanity check that the mode where we use the regular, persistent storage for
@@ -1707,7 +1834,7 @@ TEST_F(PaymentsDataManagerSyncTransportModeTest,
   // Expect that the server card is stored in the account autofill table.
   std::vector<std::unique_ptr<CreditCard>> cards;
   account_autofill_table_->GetServerCreditCards(cards);
-  EXPECT_EQ(1U, cards.size());
+  EXPECT_EQ(cards.size(), 1U);
   EXPECT_EQ(server_card.LastFourDigits(), cards[0]->LastFourDigits());
 
   // Add a local card.
@@ -1724,7 +1851,7 @@ TEST_F(PaymentsDataManagerSyncTransportModeTest,
 
   // Expect that the local card is stored in the profile autofill table.
   profile_autofill_table_->GetCreditCards(&cards);
-  EXPECT_EQ(1U, cards.size());
+  EXPECT_EQ(cards.size(), 1U);
   EXPECT_EQ(local_card.LastFourDigits(), cards[0]->LastFourDigits());
 }
 
@@ -1740,10 +1867,10 @@ TEST_F(PaymentsDataManagerSyncTransportModeTest,
           signin::ConsentLevel::kSignin);
 
   // Check that the server card is available for suggestion.
-  EXPECT_EQ(2U, payments_data_manager().GetCreditCards().size());
-  EXPECT_EQ(2U, GetCreditCardsToSuggest(payments_data_manager()).size());
-  EXPECT_EQ(1U, payments_data_manager().GetLocalCreditCards().size());
-  EXPECT_EQ(1U, payments_data_manager().GetServerCreditCards().size());
+  EXPECT_EQ(payments_data_manager().GetCreditCards().size(), 2U);
+  EXPECT_EQ(GetCreditCardsToSuggest(payments_data_manager()).size(), 2U);
+  EXPECT_EQ(payments_data_manager().GetLocalCreditCards().size(), 1U);
+  EXPECT_EQ(payments_data_manager().GetServerCreditCards().size(), 1U);
 
   // Stop Wallet sync.
   sync_service_.GetUserSettings()->SetSelectedTypes(
@@ -1751,10 +1878,10 @@ TEST_F(PaymentsDataManagerSyncTransportModeTest,
       /*types=*/syncer::UserSelectableTypeSet());
 
   // Check that server cards are unavailable.
-  EXPECT_EQ(1U, payments_data_manager().GetCreditCards().size());
-  EXPECT_EQ(1U, GetCreditCardsToSuggest(payments_data_manager()).size());
-  EXPECT_EQ(1U, payments_data_manager().GetLocalCreditCards().size());
-  EXPECT_EQ(0U, payments_data_manager().GetServerCreditCards().size());
+  EXPECT_EQ(payments_data_manager().GetCreditCards().size(), 1U);
+  EXPECT_EQ(GetCreditCardsToSuggest(payments_data_manager()).size(), 1U);
+  EXPECT_EQ(payments_data_manager().GetLocalCreditCards().size(), 1U);
+  EXPECT_EQ(payments_data_manager().GetServerCreditCards().size(), 0U);
 }
 #endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) ||
         // BUILDFLAG(IS_CHROMEOS)
@@ -1767,7 +1894,7 @@ TEST_F(PaymentsDataManagerTest, KeepExistingLocalDataOnSignIn) {
   identity_test_env_.ClearPrimaryAccount();
   sync_service_.SetSignedOut();
   EXPECT_TRUE(sync_service_.GetAccountInfo().IsEmpty());
-  EXPECT_EQ(0U, payments_data_manager().GetCreditCards().size());
+  EXPECT_EQ(payments_data_manager().GetCreditCards().size(), 0U);
 
   // Add local card.
   CreditCard local_card;
@@ -1779,12 +1906,13 @@ TEST_F(PaymentsDataManagerTest, KeepExistingLocalDataOnSignIn) {
   local_card.usage_history().set_use_count(5);
   payments_data_manager().AddCreditCard(local_card);
   WaitForOnPaymentsDataChanged();
-  EXPECT_EQ(1U, payments_data_manager().GetCreditCards().size());
+  EXPECT_EQ(payments_data_manager().GetCreditCards().size(), 1U);
 
   // Sign in.
   AccountInfo account = identity_test_env_.MakePrimaryAccountAvailable(
       "test@gmail.com", signin::ConsentLevel::kSync);
-  sync_service_.SetSignedIn(signin::ConsentLevel::kSync, account);
+  sync_service_.SetSignedIn(signin::ConsentLevel::kSync,
+                            account.GetCoreAccountInfo());
   EXPECT_TRUE(
       sync_service_.IsSyncFeatureEnabled() &&
       sync_service_.GetActiveDataTypes().Has(syncer::AUTOFILL_WALLET_DATA));
@@ -1793,9 +1921,9 @@ TEST_F(PaymentsDataManagerTest, KeepExistingLocalDataOnSignIn) {
       payments_data_manager().IsSyncFeatureEnabledForPaymentsServerMetrics());
 
   // Check saved local card should be not lost.
-  EXPECT_EQ(1U, payments_data_manager().GetCreditCards().size());
-  EXPECT_EQ(0,
-            local_card.Compare(*payments_data_manager().GetCreditCards()[0]));
+  EXPECT_EQ(payments_data_manager().GetCreditCards().size(), 1U);
+  EXPECT_EQ(local_card.Compare(*payments_data_manager().GetCreditCards()[0]),
+            0);
 }
 #endif
 
@@ -1805,8 +1933,7 @@ TEST_F(
     PaymentsDataManagerTest,
     SyncServiceInitializedWithAutofillDisabled_ClearCreditCardNonSettingsOrigins) {
   // Create a card with a non-settings, non-empty origin.
-  CreditCard credit_card(base::Uuid::GenerateRandomV4().AsLowercaseString(),
-                         "https://www.example.com");
+  CreditCard credit_card(base::Uuid::GenerateRandomV4().AsLowercaseString());
   test::SetCreditCardInfo(&credit_card, "Bob0",
                           "5105105105105100" /* Mastercard */, "04", "1999",
                           "1");
@@ -1822,21 +1949,20 @@ TEST_F(
       /*types=*/user_selectable_type_set);
 
   // The credit card should still exist.
-  ASSERT_EQ(1U, payments_data_manager().GetCreditCards().size());
+  ASSERT_EQ(payments_data_manager().GetCreditCards().size(), 1U);
 
   // Reload the personal data manager.
   ResetPaymentsDataManager();
 
   // The credit card should still exist.
-  ASSERT_EQ(1U, payments_data_manager().GetCreditCards().size());
+  ASSERT_EQ(payments_data_manager().GetCreditCards().size(), 1U);
 
   // The card's origin should be cleared
-  EXPECT_TRUE(payments_data_manager().GetCreditCards()[0]->origin().empty());
+  EXPECT_FALSE(
+      payments_data_manager().GetCreditCards()[0]->is_user_confirmed());
 }
 
 TEST_F(PaymentsDataManagerTest, ClearAllCvcs) {
-  base::test::ScopedFeatureList features(
-      features::kAutofillEnableCvcStorageAndFilling);
   // Add a server card and its CVC.
   CreditCard server_card = test::GetMaskedServerCard();
   const std::u16string server_cvc = u"111";
@@ -2107,7 +2233,7 @@ TEST_F(PaymentsDataManagerTest, GetMaskedBankAccounts_DatabaseUpdated) {
   // an empty list.
   base::span<const BankAccount> bank_accounts =
       payments_data_manager().GetMaskedBankAccounts();
-  EXPECT_EQ(0u, bank_accounts.size());
+  EXPECT_EQ(bank_accounts.size(), 0u);
 
   // We need to call `Refresh()` to ensure that the BankAccounts are loaded
   // again from the WebDatabase.
@@ -2115,7 +2241,7 @@ TEST_F(PaymentsDataManagerTest, GetMaskedBankAccounts_DatabaseUpdated) {
   WaitForOnPaymentsDataChanged();
 
   bank_accounts = payments_data_manager().GetMaskedBankAccounts();
-  EXPECT_EQ(2u, bank_accounts.size());
+  EXPECT_EQ(bank_accounts.size(), 2u);
 }
 
 TEST_F(PaymentsDataManagerTest,
@@ -2230,7 +2356,7 @@ TEST_F(PaymentsDataManagerTest, GetEwalletAccounts_ExpOff) {
   // Since the PaymentsDataManager was initialized before adding the eWallet
   // payment instruments to the WebDatabase, we expect GetEwalletAccounts to
   // return an empty list.
-  EXPECT_EQ(0u, ewallet_accounts.size());
+  EXPECT_EQ(ewallet_accounts.size(), 0u);
 
   // Refresh the PaymentsDataManager. Under normal circumstances with the flag
   // on, this step would load the bank accounts from the WebDatabase.
@@ -2240,7 +2366,7 @@ TEST_F(PaymentsDataManagerTest, GetEwalletAccounts_ExpOff) {
   // Verify that no eWallet accounts are loaded into PaymentsDataManager because
   // the experiment is turned off.
   ewallet_accounts = payments_data_manager().GetEwalletAccounts();
-  EXPECT_EQ(0u, ewallet_accounts.size());
+  EXPECT_EQ(ewallet_accounts.size(), 0u);
 }
 
 TEST_F(PaymentsDataManagerTest, GetEwalletAccounts_PaymentMethodsDisabled) {
@@ -2281,7 +2407,7 @@ TEST_F(PaymentsDataManagerTest, GetEwalletAccounts_DatabaseUpdated) {
   // return an empty list.
   base::span<const Ewallet> ewallet_accounts =
       payments_data_manager().GetEwalletAccounts();
-  EXPECT_EQ(0u, ewallet_accounts.size());
+  EXPECT_EQ(ewallet_accounts.size(), 0u);
 
   // We need to call `Refresh()` to ensure that the eWallet payment instruments
   // are loaded again from the WebDatabase.
@@ -2289,7 +2415,7 @@ TEST_F(PaymentsDataManagerTest, GetEwalletAccounts_DatabaseUpdated) {
   WaitForOnPaymentsDataChanged();
 
   ewallet_accounts = payments_data_manager().GetEwalletAccounts();
-  EXPECT_EQ(2u, ewallet_accounts.size());
+  EXPECT_EQ(ewallet_accounts.size(), 2u);
 }
 
 TEST_F(PaymentsDataManagerTest, GetEwalletAccounts_VerifyFields) {
@@ -2307,7 +2433,7 @@ TEST_F(PaymentsDataManagerTest, GetEwalletAccounts_VerifyFields) {
   // return an empty list.
   base::span<const Ewallet> ewallet_accounts =
       payments_data_manager().GetEwalletAccounts();
-  EXPECT_EQ(0u, ewallet_accounts.size());
+  EXPECT_EQ(ewallet_accounts.size(), 0u);
 
   // We need to call `Refresh()` to ensure that the eWallet payment instruments
   // are loaded again from the WebDatabase.
@@ -2315,7 +2441,7 @@ TEST_F(PaymentsDataManagerTest, GetEwalletAccounts_VerifyFields) {
   WaitForOnPaymentsDataChanged();
 
   ewallet_accounts = payments_data_manager().GetEwalletAccounts();
-  EXPECT_EQ(1u, ewallet_accounts.size());
+  EXPECT_EQ(ewallet_accounts.size(), 1u);
 
   const Ewallet ewallet_account = ewallet_accounts.front();
   EXPECT_EQ(ewallet_account.payment_instrument().instrument_id(),
@@ -2379,7 +2505,7 @@ TEST_F(
   // return an empty list.
   base::span<const Ewallet> ewallet_accounts =
       payments_data_manager().GetEwalletAccounts();
-  EXPECT_EQ(0u, ewallet_accounts.size());
+  EXPECT_EQ(ewallet_accounts.size(), 0u);
 
   // We need to call `Refresh()` to ensure that the eWallet payment instruments
   // are loaded again from the WebDatabase.
@@ -2387,14 +2513,14 @@ TEST_F(
   WaitForOnPaymentsDataChanged();
 
   ewallet_accounts = payments_data_manager().GetEwalletAccounts();
-  EXPECT_EQ(2u, ewallet_accounts.size());
+  EXPECT_EQ(ewallet_accounts.size(), 2u);
 
   // Invoke `Refresh()` again.
   payments_data_manager().Refresh();
   WaitForOnPaymentsDataChanged();
 
   ewallet_accounts = payments_data_manager().GetEwalletAccounts();
-  EXPECT_EQ(2u, ewallet_accounts.size());
+  EXPECT_EQ(ewallet_accounts.size(), 2u);
 }
 
 // Tests that eWallet data is unchanged when the `kAutofillBnplEnabled` pref
@@ -2424,18 +2550,18 @@ TEST_F(
   // Since the PaymentsDataManager was initialized before adding the
   // payment instruments to the WebDatabase, we expect `GetEwalletAccounts()`
   // and `GetBnplIssuers()` to return an empty list.
-  EXPECT_EQ(0U, payments_data_manager().GetEwalletAccounts().size());
-  EXPECT_EQ(0U, payments_data_manager().GetBnplIssuers().size());
+  EXPECT_EQ(payments_data_manager().GetEwalletAccounts().size(), 0U);
+  EXPECT_EQ(payments_data_manager().GetBnplIssuers().size(), 0U);
 
   // We need to call `Refresh()` to ensure that the payment instruments
   // are loaded again from the WebDatabase.
   payments_data_manager().Refresh();
   WaitForOnPaymentsDataChanged();
 
-  EXPECT_EQ(2U, payments_data_manager().GetBnplIssuers().size());
-  EXPECT_EQ(1U, payments_data_manager().GetUnlinkedBnplIssuers().size());
-  EXPECT_EQ(1U, payments_data_manager().GetLinkedBnplIssuers().size());
-  EXPECT_EQ(2U, payments_data_manager().GetEwalletAccounts().size());
+  EXPECT_EQ(payments_data_manager().GetBnplIssuers().size(), 2U);
+  EXPECT_EQ(payments_data_manager().GetUnlinkedBnplIssuers().size(), 1U);
+  EXPECT_EQ(payments_data_manager().GetLinkedBnplIssuers().size(), 1U);
+  EXPECT_EQ(payments_data_manager().GetEwalletAccounts().size(), 2U);
 
   ASSERT_TRUE(prefs::IsAutofillBnplEnabled(prefs_.get()));
   prefs::SetAutofillBnplEnabled(prefs_.get(), false);
@@ -2444,15 +2570,15 @@ TEST_F(
   EXPECT_TRUE(payments_data_manager().GetBnplIssuers().empty());
   EXPECT_TRUE(payments_data_manager().GetUnlinkedBnplIssuers().empty());
   EXPECT_TRUE(payments_data_manager().GetLinkedBnplIssuers().empty());
-  EXPECT_EQ(2U, payments_data_manager().GetEwalletAccounts().size());
+  EXPECT_EQ(payments_data_manager().GetEwalletAccounts().size(), 2U);
 
   prefs::SetAutofillBnplEnabled(prefs_.get(), true);
   WaitForOnPaymentsDataChanged();
 
-  EXPECT_EQ(2U, payments_data_manager().GetBnplIssuers().size());
-  EXPECT_EQ(1U, payments_data_manager().GetUnlinkedBnplIssuers().size());
-  EXPECT_EQ(1U, payments_data_manager().GetLinkedBnplIssuers().size());
-  EXPECT_EQ(2U, payments_data_manager().GetEwalletAccounts().size());
+  EXPECT_EQ(payments_data_manager().GetBnplIssuers().size(), 2U);
+  EXPECT_EQ(payments_data_manager().GetUnlinkedBnplIssuers().size(), 1U);
+  EXPECT_EQ(payments_data_manager().GetLinkedBnplIssuers().size(), 1U);
+  EXPECT_EQ(payments_data_manager().GetEwalletAccounts().size(), 2U);
 }
 #endif  // BUILDFLAG(IS_ANDROID)
 
@@ -2765,7 +2891,7 @@ TEST_F(PaymentsDataManagerTest,
   SetCreditCardBenefits(card_benefits);
 
   // Verify that the card benefits are not loaded from the web database.
-  ASSERT_EQ(0U, test_api(payments_data_manager()).GetCreditCardBenefitsCount());
+  ASSERT_EQ(test_api(payments_data_manager()).GetCreditCardBenefitsCount(), 0U);
 
   prefs::SetPaymentCardBenefits(prefs_.get(), true);
   WaitForOnPaymentsDataChanged();
@@ -2797,7 +2923,7 @@ TEST_F(PaymentsDataManagerTest,
   // Disable autofill payment card benefits pref and check that no benefits
   // are returned.
   prefs::SetPaymentCardBenefits(prefs_.get(), false);
-  ASSERT_EQ(0U, test_api(payments_data_manager()).GetCreditCardBenefitsCount());
+  ASSERT_EQ(test_api(payments_data_manager()).GetCreditCardBenefitsCount(), 0U);
 }
 
 // Tests that card benefits are not saved in PaymentsDataManager if the card
@@ -2826,7 +2952,7 @@ TEST_F(PaymentsDataManagerTest,
   // benefits are saved to PaymentsDataManager.
   payments_data_manager().Refresh();
   WaitForOnPaymentsDataChanged();
-  ASSERT_EQ(0u, test_api(payments_data_manager()).GetCreditCardBenefitsCount());
+  ASSERT_EQ(test_api(payments_data_manager()).GetCreditCardBenefitsCount(), 0u);
 
   // Ensure no card benefits are returned.
   EXPECT_EQ(std::nullopt,
@@ -2870,7 +2996,7 @@ TEST_F(PaymentsDataManagerTest,
   // benefits are saved to PaymentsDataManager.
   payments_data_manager().Refresh();
   WaitForOnPaymentsDataChanged();
-  ASSERT_EQ(0u, test_api(payments_data_manager()).GetCreditCardBenefitsCount());
+  ASSERT_EQ(test_api(payments_data_manager()).GetCreditCardBenefitsCount(), 0u);
 
   // Ensure no card benefits are returned.
   EXPECT_EQ(std::nullopt,
@@ -2894,7 +3020,7 @@ TEST_F(PaymentsDataManagerTest,
   const gfx::Image* actual_image =
       payments_data_manager().GetCreditCardArtImageForUrl(GURL());
   EXPECT_FALSE(actual_image);
-  EXPECT_EQ(0, histogram_tester.GetTotalSum("Autofill.ImageFetcher.Result"));
+  EXPECT_EQ(histogram_tester.GetTotalSum("Autofill.ImageFetcher.Result"), 0);
 }
 
 TEST_F(PaymentsDataManagerTest, ProcessCardArtUrlChanges) {
@@ -2927,50 +3053,24 @@ TEST_F(PaymentsDataManagerTest, ProcessCardArtUrlChanges) {
   test_api(payments_data_manager()).AddServerCreditCard(card);
   wait_for_fetch_images_for_url();
 }
-#endif
 
 // Params:
 // 1. Whether the benefits toggle is turned on or off.
-// 2. Whether the American Express benefits flag is enabled.
-// 3. Whether the BMO benefits flag is enabled.
-// 4. Whether the Curinos flat rate benefits flag is enabled.
 class PaymentsDataManagerStartupBenefitsTest
     : public PaymentsDataManagerHelper,
       public testing::Test,
-      public testing::WithParamInterface<std::tuple<bool, bool, bool, bool>> {
+      public testing::WithParamInterface<bool> {
  public:
-  PaymentsDataManagerStartupBenefitsTest() {
-    feature_list_.InitWithFeatureStates(
-        /*feature_states=*/
-        {{features::kAutofillEnableCardBenefitsForAmericanExpress,
-          AreAmericanExpressBenefitsEnabled()},
-         {features::kAutofillEnableCardBenefitsForBmo, AreBmoBenefitsEnabled()},
-         {features::kAutofillEnableFlatRateCardBenefitsFromCurinos,
-          AreCurinosFlatRateBenefitsEnabled()}});
-    SetUpTest();
-  }
+  PaymentsDataManagerStartupBenefitsTest() { SetUpTest(); }
 
   ~PaymentsDataManagerStartupBenefitsTest() override = default;
 
-  bool IsBenefitsPrefTurnedOn() const { return std::get<0>(GetParam()); }
-  bool AreAmericanExpressBenefitsEnabled() const {
-    return std::get<1>(GetParam());
-  }
-  bool AreBmoBenefitsEnabled() const { return std::get<2>(GetParam()); }
-  bool AreCurinosFlatRateBenefitsEnabled() const {
-    return std::get<3>(GetParam());
-  }
-
- private:
-  base::test::ScopedFeatureList feature_list_;
+  bool IsBenefitsPrefTurnedOn() const { return GetParam(); }
 };
 
 INSTANTIATE_TEST_SUITE_P(,
                          PaymentsDataManagerStartupBenefitsTest,
-                         testing::Combine(testing::Bool(),
-                                          testing::Bool(),
-                                          testing::Bool(),
-                                          testing::Bool()));
+                         testing::Bool());
 
 // Tests that on startup we log the value of the card benefits pref.
 TEST_P(PaymentsDataManagerStartupBenefitsTest,
@@ -2979,16 +3079,11 @@ TEST_P(PaymentsDataManagerStartupBenefitsTest,
   prefs::SetPaymentCardBenefits(prefs_.get(), IsBenefitsPrefTurnedOn());
   base::HistogramTester histogram_tester;
   ResetPaymentsDataManager();
-  if (!AreAmericanExpressBenefitsEnabled() && !AreBmoBenefitsEnabled() &&
-      !AreCurinosFlatRateBenefitsEnabled()) {
-    histogram_tester.ExpectTotalCount(
-        "Autofill.PaymentMethods.CardBenefitsIsEnabled.Startup", 0);
-  } else {
-    histogram_tester.ExpectUniqueSample(
-        "Autofill.PaymentMethods.CardBenefitsIsEnabled.Startup",
-        IsBenefitsPrefTurnedOn(), 1);
-  }
+  histogram_tester.ExpectUniqueSample(
+      "Autofill.PaymentMethods.CardBenefitsIsEnabled.Startup",
+      IsBenefitsPrefTurnedOn(), 1);
 }
+#endif  // !BUILDFLAG(IS_IOS)
 
 // Tests that on startup if payment methods are disabled we don't log if
 // benefits are enabled/disabled.
@@ -3010,7 +3105,6 @@ TEST_F(PaymentsDataManagerTest,
       /*profile_database=*/nullptr,
       /*account_database=*/nullptr,
       /*image_fetcher=*/nullptr,
-      /*shared_storage_handler=*/nullptr,
       /*pref_service=*/nullptr,
       /*sync_service=*/nullptr,
       /*identity_manager=*/nullptr,
@@ -3021,6 +3115,240 @@ TEST_F(PaymentsDataManagerTest,
   histogram_tester.ExpectTotalCount(
       "Autofill.PaymentMethods.CardBenefitsIsEnabled.Startup", 0);
 }
+
+// Params:
+// 1. Benefit source.
+// 2. Whether the travel category and merchant benefits experiment is enabled.
+class PaymentsDataManagerIsCardEligibleForBenefitsTest
+    : public PaymentsDataManagerHelper,
+      public testing::Test {
+ public:
+  void SetUp() override {
+    SetUpTest();
+    ResetPaymentsDataManager();
+  }
+  void TearDown() override { TearDownTest(); }
+};
+
+#if BUILDFLAG(IS_IOS)
+
+// Tests that `IsCardEligibleForBenefits` returns `false` for iOS platforms.
+TEST_F(PaymentsDataManagerIsCardEligibleForBenefitsTest, UnsupportedPlatform) {
+  CreditCard card = test::GetMaskedServerCard();
+  card.set_benefit_source(kAmexCardBenefitSource);
+  EXPECT_FALSE(payments_data_manager().IsCardEligibleForBenefits(card));
+}
+
+#endif  // BUILDFLAG(IS_IOS)
+
+#if !BUILDFLAG(IS_IOS)
+
+// Tests that `IsCardEligibleForBenefits` returns `false` when the benefit
+// source is invalid.
+TEST_F(PaymentsDataManagerIsCardEligibleForBenefitsTest, InvalidBenefitSource) {
+  CreditCard card = test::GetMaskedServerCard();
+  card.set_benefit_source("invalid");
+  EXPECT_FALSE(payments_data_manager().IsCardEligibleForBenefits(card));
+}
+
+// Tests that `IsCardEligibleForBenefits` returns `true` when the benefit
+// source is `kAmexCardBenefitSource`.
+TEST_F(PaymentsDataManagerIsCardEligibleForBenefitsTest, AmexBenefitSource) {
+  CreditCard card = test::GetMaskedServerCard();
+  card.set_benefit_source(std::string(kAmexCardBenefitSource));
+  EXPECT_TRUE(payments_data_manager().IsCardEligibleForBenefits(card));
+}
+
+// Tests that `IsCardEligibleForBenefits` returns `true` when the benefit
+// source is `kBmoCardBenefitSource`.
+TEST_F(PaymentsDataManagerIsCardEligibleForBenefitsTest, BmoBenefitSource) {
+  CreditCard card = test::GetMaskedServerCard();
+  card.set_benefit_source(std::string(kBmoCardBenefitSource));
+  EXPECT_TRUE(payments_data_manager().IsCardEligibleForBenefits(card));
+}
+
+// Tests that `IsCardEligibleForBenefits` returns `true` for flat rate benefits
+// sourced from `kCurinosCardBenefitSource`.
+TEST_F(PaymentsDataManagerIsCardEligibleForBenefitsTest,
+       CurinosBenefitSource_FlatRateBenefit) {
+  CreditCard card = test::GetMaskedServerCard();
+  card.set_benefit_source(std::string(kCurinosCardBenefitSource));
+
+  // Add a flat rate benefit to the card.
+  CreditCardFlatRateBenefit flat_rate_benefit =
+      test::GetActiveCreditCardFlatRateBenefit();
+  card.set_instrument_id(*flat_rate_benefit.linked_card_instrument_id());
+  payments_data_manager().AddCreditCardBenefitForTest(
+      std::move(flat_rate_benefit));
+
+  EXPECT_TRUE(payments_data_manager().IsCardEligibleForBenefits(card));
+}
+
+// Tests that `IsCardEligibleForBenefits` returns `true` for merchant benefits
+// sourced from `kCurinosCardBenefitSource`.
+TEST_F(PaymentsDataManagerIsCardEligibleForBenefitsTest,
+       CurinosBenefitSource_MerchantBenefit) {
+  base::test::ScopedFeatureList feature_list(
+      features::kAutofillEnableTravelCategoryAndMerchantBenefitsFromCurinos);
+
+  CreditCard card = test::GetMaskedServerCard();
+  card.set_benefit_source(std::string(kCurinosCardBenefitSource));
+
+  // Add a merchant benefit to the card.
+  CreditCardMerchantBenefit merchant_benefit =
+      test::GetActiveCreditCardMerchantBenefit();
+  card.set_instrument_id(*merchant_benefit.linked_card_instrument_id());
+  payments_data_manager().AddCreditCardBenefitForTest(
+      std::move(merchant_benefit));
+
+  EXPECT_TRUE(payments_data_manager().IsCardEligibleForBenefits(card));
+}
+
+// Tests that `IsCardEligibleForBenefits` returns `false` for merchant benefits
+// sourced from `kCurinosCardBenefitSource` when the flag is disabled.
+TEST_F(PaymentsDataManagerIsCardEligibleForBenefitsTest,
+       CurinosBenefitSource_MerchantBenefit_FlagDisabled) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndDisableFeature(
+      features::kAutofillEnableTravelCategoryAndMerchantBenefitsFromCurinos);
+
+  CreditCard card = test::GetMaskedServerCard();
+  card.set_benefit_source(std::string(kCurinosCardBenefitSource));
+
+  // Add a merchant benefit to the card.
+  CreditCardMerchantBenefit merchant_benefit =
+      test::GetActiveCreditCardMerchantBenefit();
+  card.set_instrument_id(*merchant_benefit.linked_card_instrument_id());
+  payments_data_manager().AddCreditCardBenefitForTest(
+      std::move(merchant_benefit));
+
+  EXPECT_FALSE(payments_data_manager().IsCardEligibleForBenefits(card));
+}
+
+// Tests that `IsCardEligibleForBenefits` returns `true` for travel category
+// benefits sourced from `kCurinosCardBenefitSource`.
+TEST_F(PaymentsDataManagerIsCardEligibleForBenefitsTest,
+       CurinosBenefitSource_TravelCategoryBenefit) {
+  base::test::ScopedFeatureList feature_list(
+      features::kAutofillEnableTravelCategoryAndMerchantBenefitsFromCurinos);
+
+  CreditCard card = test::GetMaskedServerCard();
+  card.set_benefit_source(std::string(kCurinosCardBenefitSource));
+
+  // Add a travel category benefit to the card.
+  CreditCardCategoryBenefit category_benefit =
+      test::GetActiveCreditCardCategoryBenefit();
+  test_api(category_benefit)
+      .SetLinkedCardInstrumentId(
+          CreditCardBenefitBase::LinkedCardInstrumentId(card.instrument_id()));
+  test_api(category_benefit)
+      .SetBenefitCategory(CreditCardCategoryBenefit::BenefitCategory::kTravel);
+  payments_data_manager().AddCreditCardBenefitForTest(
+      std::move(category_benefit));
+
+  EXPECT_TRUE(payments_data_manager().IsCardEligibleForBenefits(card));
+}
+
+// Tests that `IsCardEligibleForBenefits` returns `false` for travel category
+// benefits sourced from `kCurinosCardBenefitSource` when the flag is disabled.
+TEST_F(PaymentsDataManagerIsCardEligibleForBenefitsTest,
+       CurinosBenefitSource_TravelCategoryBenefit_FlagDisabled) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndDisableFeature(
+      features::kAutofillEnableTravelCategoryAndMerchantBenefitsFromCurinos);
+
+  CreditCard card = test::GetMaskedServerCard();
+  card.set_benefit_source(std::string(kCurinosCardBenefitSource));
+
+  // Add a travel category benefit to the card.
+  CreditCardCategoryBenefit category_benefit =
+      test::GetActiveCreditCardCategoryBenefit();
+  test_api(category_benefit)
+      .SetLinkedCardInstrumentId(
+          CreditCardBenefitBase::LinkedCardInstrumentId(card.instrument_id()));
+  test_api(category_benefit)
+      .SetBenefitCategory(CreditCardCategoryBenefit::BenefitCategory::kTravel);
+  payments_data_manager().AddCreditCardBenefitForTest(
+      std::move(category_benefit));
+
+  EXPECT_FALSE(payments_data_manager().IsCardEligibleForBenefits(card));
+}
+
+// Tests that `IsCardEligibleForBenefits` returns `false` for non-travel
+// category benefits sourced from `kCurinosCardBenefitSource`.
+TEST_F(PaymentsDataManagerIsCardEligibleForBenefitsTest,
+       CurinosBenefitSource_NonTravelCategoryBenefit) {
+  base::test::ScopedFeatureList feature_list(
+      features::kAutofillEnableTravelCategoryAndMerchantBenefitsFromCurinos);
+
+  CreditCard card = test::GetMaskedServerCard();
+  card.set_benefit_source(std::string(kCurinosCardBenefitSource));
+
+  // Add a non-travel category benefit to the card.
+  CreditCardCategoryBenefit category_benefit =
+      test::GetActiveCreditCardCategoryBenefit();
+  test_api(category_benefit)
+      .SetLinkedCardInstrumentId(
+          CreditCardBenefitBase::LinkedCardInstrumentId(card.instrument_id()));
+  test_api(category_benefit)
+      .SetBenefitCategory(
+          CreditCardCategoryBenefit::BenefitCategory::kOfficeSupplies);
+  payments_data_manager().AddCreditCardBenefitForTest(
+      std::move(category_benefit));
+
+  EXPECT_FALSE(payments_data_manager().IsCardEligibleForBenefits(card));
+}
+
+// Tests that `IsCardEligibleForBenefits` returns `true` for travel subcategory
+// benefits sourced from `kCurinosCardBenefitSource`.
+TEST_F(PaymentsDataManagerIsCardEligibleForBenefitsTest,
+       CurinosBenefitSource_TravelSubcategoryBenefit) {
+  base::test::ScopedFeatureList feature_list(
+      features::kAutofillEnableTravelCategoryAndMerchantBenefitsFromCurinos);
+
+  CreditCard card = test::GetMaskedServerCard();
+  card.set_benefit_source(std::string(kCurinosCardBenefitSource));
+
+  // Add travel subcategory benefit to the card.
+  CreditCardCategoryBenefit category_benefit =
+      test::GetActiveCreditCardCategoryBenefit();
+  test_api(category_benefit)
+      .SetLinkedCardInstrumentId(
+          CreditCardBenefitBase::LinkedCardInstrumentId(card.instrument_id()));
+  test_api(category_benefit)
+      .SetBenefitCategory(CreditCardCategoryBenefit::BenefitCategory::kFlights);
+  payments_data_manager().AddCreditCardBenefitForTest(
+      std::move(category_benefit));
+
+  EXPECT_TRUE(payments_data_manager().IsCardEligibleForBenefits(card));
+}
+
+// Tests that `IsCardEligibleForBenefits` returns `false` for travel subcategory
+// benefits sourced from `kCurinosCardBenefitSource` when the flag is disabled.
+TEST_F(PaymentsDataManagerIsCardEligibleForBenefitsTest,
+       CurinosBenefitSource_TravelSubcategoryBenefit_FlagDisabled) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndDisableFeature(
+      features::kAutofillEnableTravelCategoryAndMerchantBenefitsFromCurinos);
+
+  CreditCard card = test::GetMaskedServerCard();
+  card.set_benefit_source(std::string(kCurinosCardBenefitSource));
+
+  // Add travel subcategory benefit to the card.
+  CreditCardCategoryBenefit category_benefit =
+      test::GetActiveCreditCardCategoryBenefit();
+  test_api(category_benefit)
+      .SetLinkedCardInstrumentId(
+          CreditCardBenefitBase::LinkedCardInstrumentId(card.instrument_id()));
+  test_api(category_benefit)
+      .SetBenefitCategory(CreditCardCategoryBenefit::BenefitCategory::kFlights);
+  payments_data_manager().AddCreditCardBenefitForTest(
+      std::move(category_benefit));
+
+  EXPECT_FALSE(payments_data_manager().IsCardEligibleForBenefits(card));
+}
+
+#endif  // !BUILDFLAG(IS_IOS)
 
 // Params:
 // 1. App Locale.
@@ -3053,7 +3381,7 @@ TEST_P(PaymentsDataManagerShouldBlockBenefitsTest, NonSupportedAppLocale) {
 TEST_P(PaymentsDataManagerShouldBlockBenefitsTest,
        BlockedUrlForFlateRateBenefit) {
   if (app_locale() != "en-US" && app_locale() != "en-GB") {
-    GTEST_SKIP() << "This test should not run for not supported app locale.";
+    GTEST_SKIP() << "This test should not run for unsupported app locales.";
   }
 
   const url::Origin origin =
@@ -3074,11 +3402,11 @@ TEST_P(PaymentsDataManagerShouldBlockBenefitsTest,
   payments_data_manager().AddCreditCardBenefitForTest(
       std::move(flat_rate_benefit));
 
-  EXPECT_TRUE(payments_data_manager()
-                  .GetApplicableBenefitDescriptionForCardAndOrigin(
-                      test::GetMaskedServerCard(), origin,
-                      autofill_client()->GetAutofillOptimizationGuideDecider())
-                  .empty());
+  EXPECT_FALSE(payments_data_manager()
+                   .GetApplicableBenefitForCardAndOrigin(
+                       test::GetMaskedServerCard(), origin,
+                       autofill_client()->GetAutofillOptimizationGuideDecider())
+                   .has_value());
 
   // Add other benefit.
   CreditCardMerchantBenefit merchant_benefit =
@@ -3089,11 +3417,14 @@ TEST_P(PaymentsDataManagerShouldBlockBenefitsTest,
   test_api(merchant_benefit).SetMerchantDomains({origin});
   payments_data_manager().AddCreditCardBenefitForTest(merchant_benefit);
 
-  EXPECT_EQ(
-      payments_data_manager().GetApplicableBenefitDescriptionForCardAndOrigin(
+  std::optional<CreditCardBenefit> benefit =
+      payments_data_manager().GetApplicableBenefitForCardAndOrigin(
           card, origin,
-          autofill_client()->GetAutofillOptimizationGuideDecider()),
-      merchant_benefit.benefit_description());
+          autofill_client()->GetAutofillOptimizationGuideDecider());
+  ASSERT_TRUE(benefit.has_value());
+  EXPECT_EQ(std::get<CreditCardMerchantBenefit>(benefit.value())
+                .benefit_description(),
+            merchant_benefit.benefit_description());
 }
 
 // Tests that card flat rate benefits should not be blocked if the given url is
@@ -3102,7 +3433,7 @@ TEST_P(PaymentsDataManagerShouldBlockBenefitsTest,
 TEST_P(PaymentsDataManagerShouldBlockBenefitsTest,
        BlockedUrlForFlateRateBenefit_BlocklistDisabled) {
   if (app_locale() != "en-US" && app_locale() != "en-GB") {
-    GTEST_SKIP() << "This test should not run for not supported app locale.";
+    GTEST_SKIP() << "This test should not run for unsupported app locales.";
   }
 
   base::test::ScopedFeatureList scoped_feature_list;
@@ -3126,11 +3457,135 @@ TEST_P(PaymentsDataManagerShouldBlockBenefitsTest,
   test_api(payments_data_manager()).AddServerCreditCard(card);
   payments_data_manager().AddCreditCardBenefitForTest(flat_rate_benefit);
 
-  EXPECT_EQ(
-      payments_data_manager().GetApplicableBenefitDescriptionForCardAndOrigin(
+  std::optional<CreditCardBenefit> benefit =
+      payments_data_manager().GetApplicableBenefitForCardAndOrigin(
           card, origin,
-          autofill_client()->GetAutofillOptimizationGuideDecider()),
-      flat_rate_benefit.benefit_description());
+          autofill_client()->GetAutofillOptimizationGuideDecider());
+  ASSERT_TRUE(benefit.has_value());
+  EXPECT_EQ(std::get<CreditCardFlatRateBenefit>(benefit.value())
+                .benefit_description(),
+            flat_rate_benefit.benefit_description());
+}
+
+// Tests that parent category travel benefit is returned when optimization guide
+// suggests a travel subcategory (e.g. flights) but no direct subcategory
+// benefit is available. Also verifies that direct subcategory benefits take
+// precedence if both are available.
+TEST_P(PaymentsDataManagerShouldBlockBenefitsTest,
+       ApplicableBenefitDescriptionForTravelSubcategoryFallback) {
+  if (app_locale() != "en-US" && app_locale() != "en-GB") {
+    GTEST_SKIP() << "This test should not run for unsupported app locales.";
+  }
+
+  base::test::ScopedFeatureList scoped_feature_list(
+      features::kAutofillEnableTravelCategoryAndMerchantBenefitsFromCurinos);
+
+  const url::Origin origin =
+      url::Origin::Create(GURL("https://example-travel.com/"));
+  ON_CALL(*static_cast<MockAutofillOptimizationGuideDecider*>(
+              autofill_client()->GetAutofillOptimizationGuideDecider()),
+          AttemptToGetEligibleCreditCardBenefitCategory)
+      .WillByDefault(testing::Return(
+          CreditCardCategoryBenefit::BenefitCategory::kFlights));
+
+  // Create a card and a generic travel category benefit.
+  CreditCard card = test::GetMaskedServerCard();
+  test_api(payments_data_manager()).AddServerCreditCard(card);
+
+  CreditCardCategoryBenefit travel_benefit =
+      test::GetActiveCreditCardCategoryBenefit();
+  test_api(travel_benefit)
+      .SetLinkedCardInstrumentId(
+          CreditCardBenefitBase::LinkedCardInstrumentId(card.instrument_id()));
+  test_api(travel_benefit)
+      .SetBenefitCategory(CreditCardCategoryBenefit::BenefitCategory::kTravel);
+  std::u16string travel_description = u"5% back on Travel";
+  test_api(travel_benefit).SetBenefitDescription(travel_description);
+
+  payments_data_manager().AddCreditCardBenefitForTest(travel_benefit);
+
+  // Fallback path: returns broad travel benefit description when flight benefit
+  // is missing.
+  std::optional<CreditCardBenefit> benefit =
+      payments_data_manager().GetApplicableBenefitForCardAndOrigin(
+          card, origin,
+          autofill_client()->GetAutofillOptimizationGuideDecider());
+  ASSERT_TRUE(benefit.has_value());
+  EXPECT_EQ(std::get<CreditCardCategoryBenefit>(benefit.value())
+                .benefit_description(),
+            travel_description);
+
+  // Now add a specific flight benefit to the same card.
+  CreditCardCategoryBenefit flight_benefit =
+      test::GetActiveCreditCardCategoryBenefit();
+  test_api(flight_benefit)
+      .SetLinkedCardInstrumentId(
+          CreditCardBenefitBase::LinkedCardInstrumentId(card.instrument_id()));
+  test_api(flight_benefit)
+      .SetBenefitCategory(CreditCardCategoryBenefit::BenefitCategory::kFlights);
+  std::u16string flight_description = u"10% back on Flights";
+  test_api(flight_benefit).SetBenefitDescription(flight_description);
+  // Ensure unique benefit id to avoid overwriting or map collisions.
+  test_api(flight_benefit)
+      .SetBenefitId(CreditCardBenefitBase::BenefitId("flight_benefit_id"));
+
+  payments_data_manager().AddCreditCardBenefitForTest(flight_benefit);
+
+  // Direct path precedence: returns specific flight benefit description.
+  benefit = payments_data_manager().GetApplicableBenefitForCardAndOrigin(
+      card, origin, autofill_client()->GetAutofillOptimizationGuideDecider());
+  ASSERT_TRUE(benefit.has_value());
+  EXPECT_EQ(std::get<CreditCardCategoryBenefit>(benefit.value())
+                .benefit_description(),
+            flight_description);
+}
+
+// Tests that no category benefit is returned when optimization guide
+// suggests a travel subcategory (e.g. flights) but no direct subcategory
+// benefit is available when the Curinos category and merchant benefit flag is
+// disabled.
+TEST_P(
+    PaymentsDataManagerShouldBlockBenefitsTest,
+    ApplicableBenefitDescriptionForTravelSubcategoryFallback_CurinosCategoryBenefitDisabled) {
+  if (app_locale() != "en-US" && app_locale() != "en-GB") {
+    GTEST_SKIP() << "This test should not run for unsupported app locales.";
+  }
+
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndDisableFeature(
+      features::kAutofillEnableTravelCategoryAndMerchantBenefitsFromCurinos);
+
+  const url::Origin origin =
+      url::Origin::Create(GURL("https://example-travel.com/"));
+  ON_CALL(*static_cast<MockAutofillOptimizationGuideDecider*>(
+              autofill_client()->GetAutofillOptimizationGuideDecider()),
+          AttemptToGetEligibleCreditCardBenefitCategory)
+      .WillByDefault(testing::Return(
+          CreditCardCategoryBenefit::BenefitCategory::kFlights));
+
+  // Create a card and a generic travel category benefit.
+  CreditCard card = test::GetMaskedServerCard();
+  test_api(payments_data_manager()).AddServerCreditCard(card);
+
+  CreditCardCategoryBenefit travel_benefit =
+      test::GetActiveCreditCardCategoryBenefit();
+  test_api(travel_benefit)
+      .SetLinkedCardInstrumentId(
+          CreditCardBenefitBase::LinkedCardInstrumentId(card.instrument_id()));
+  test_api(travel_benefit)
+      .SetBenefitCategory(CreditCardCategoryBenefit::BenefitCategory::kTravel);
+  std::u16string travel_description = u"5% back on Travel";
+  test_api(travel_benefit).SetBenefitDescription(travel_description);
+
+  payments_data_manager().AddCreditCardBenefitForTest(travel_benefit);
+
+  // Fallback path: returns std::nullopt when flight benefit is missing and
+  // Curinos travel benefits are disabled.
+  std::optional<CreditCardBenefit> benefit =
+      payments_data_manager().GetApplicableBenefitForCardAndOrigin(
+          card, origin,
+          autofill_client()->GetAutofillOptimizationGuideDecider());
+  EXPECT_FALSE(benefit.has_value());
 }
 
 INSTANTIATE_TEST_SUITE_P(
@@ -3142,24 +3597,24 @@ INSTANTIATE_TEST_SUITE_P(
 // OnAcceptedLocalCreditCardSave.
 TEST_F(PaymentsDataManagerTest, OnAcceptedLocalCreditCardSaveWithVerifiedData) {
   // Start with a verified credit card.
-  CreditCard credit_card(base::Uuid::GenerateRandomV4().AsLowercaseString(),
-                         kSettingsOrigin);
+  CreditCard credit_card(base::Uuid::GenerateRandomV4().AsLowercaseString());
+  credit_card.set_is_user_confirmed(true);
   test::SetCreditCardInfo(&credit_card, "Biggie Smalls",
                           "4111 1111 1111 1111" /* Visa */, "01", "2999", "");
-  EXPECT_TRUE(credit_card.IsVerified());
+  EXPECT_TRUE(credit_card.is_user_confirmed());
 
   // Add the credit card to the database.
   payments_data_manager().AddCreditCard(credit_card);
 
   // Make sure everything is set up correctly.
   WaitForOnPaymentsDataChanged();
-  EXPECT_EQ(1U, payments_data_manager().GetCreditCards().size());
+  EXPECT_EQ(payments_data_manager().GetCreditCards().size(), 1U);
 
   CreditCard new_verified_card = credit_card;
   new_verified_card.set_guid(
       base::Uuid::GenerateRandomV4().AsLowercaseString());
   new_verified_card.SetRawInfo(CREDIT_CARD_NAME_FULL, u"B. Small");
-  EXPECT_TRUE(new_verified_card.IsVerified());
+  EXPECT_TRUE(new_verified_card.is_user_confirmed());
 
   payments_data_manager().OnAcceptedLocalCreditCardSave(new_verified_card);
 
@@ -3168,8 +3623,8 @@ TEST_F(PaymentsDataManagerTest, OnAcceptedLocalCreditCardSaveWithVerifiedData) {
   // Expect that the saved credit card is updated.
   const std::vector<const CreditCard*>& results =
       payments_data_manager().GetCreditCards();
-  ASSERT_EQ(1U, results.size());
-  EXPECT_EQ(u"B. Small", results[0]->GetRawInfo(CREDIT_CARD_NAME_FULL));
+  ASSERT_EQ(results.size(), 1U);
+  EXPECT_EQ(results[0]->GetRawInfo(CREDIT_CARD_NAME_FULL), u"B. Small");
 }
 
 // Ensure that new IBANs can be updated and saved via
@@ -3185,7 +3640,7 @@ TEST_F(PaymentsDataManagerTest, OnAcceptedLocalIbanSave) {
 
   // Make sure everything is set up correctly.
   WaitForOnPaymentsDataChanged();
-  EXPECT_EQ(1U, payments_data_manager().GetLocalIbans().size());
+  EXPECT_EQ(payments_data_manager().GetLocalIbans().size(), 1U);
 
   // Creates a new IBAN and call `OnAcceptedLocalIbanSave()` and verify that
   // the new IBAN is saved.
@@ -3197,7 +3652,7 @@ TEST_F(PaymentsDataManagerTest, OnAcceptedLocalIbanSave) {
   iban1.set_record_type(Iban::kLocalIban);
 
   // Expect that the new IBAN is added.
-  ASSERT_EQ(2U, payments_data_manager().GetLocalIbans().size());
+  ASSERT_EQ(payments_data_manager().GetLocalIbans().size(), 2U);
 
   std::vector<const Iban*> ibans;
   ibans.push_back(&iban0);
@@ -3220,7 +3675,7 @@ TEST_F(PaymentsDataManagerTest, OnAcceptedLocalIbanSave) {
   ibans.push_back(&iban1);
   ibans.push_back(&iban2);
   // Expect that the existing IBANs are updated.
-  ASSERT_EQ(2U, payments_data_manager().GetLocalIbans().size());
+  ASSERT_EQ(payments_data_manager().GetLocalIbans().size(), 2U);
 
   // Verify that we've loaded the IBANs from the web database.
   ExpectSameElements(ibans, payments_data_manager().GetLocalIbans());
@@ -3250,7 +3705,7 @@ TEST_F(PaymentsDataManagerTest, IsKnownCard_MatchesMaskedServerCard) {
   // Make sure everything is set up correctly.
   payments_data_manager().Refresh();
   WaitForOnPaymentsDataChanged();
-  EXPECT_EQ(1U, payments_data_manager().GetCreditCards().size());
+  EXPECT_EQ(payments_data_manager().GetCreditCards().size(), 1U);
 
   CreditCard card_to_compare;
   card_to_compare.SetNumber(u"4234 5678 9012 2110" /* Visa */);
@@ -3259,8 +3714,7 @@ TEST_F(PaymentsDataManagerTest, IsKnownCard_MatchesMaskedServerCard) {
 
 TEST_F(PaymentsDataManagerTest, IsKnownCard_MatchesLocalCard) {
   // Add a local card.
-  CreditCard credit_card0("287151C8-6AB1-487C-9095-28E80BE5DA15",
-                          test::kEmptyOrigin);
+  CreditCard credit_card0("287151C8-6AB1-487C-9095-28E80BE5DA15");
   test::SetCreditCardInfo(&credit_card0, "Clyde Barrow",
                           "4234 5678 9012 2110" /* Visa */, "04", "2999", "1");
   payments_data_manager().AddCreditCard(credit_card0);
@@ -3268,7 +3722,7 @@ TEST_F(PaymentsDataManagerTest, IsKnownCard_MatchesLocalCard) {
   // Make sure everything is set up correctly.
   payments_data_manager().Refresh();
   WaitForOnPaymentsDataChanged();
-  EXPECT_EQ(1U, payments_data_manager().GetCreditCards().size());
+  EXPECT_EQ(payments_data_manager().GetCreditCards().size(), 1U);
 
   CreditCard card_to_compare;
   card_to_compare.SetNumber(u"4234567890122110" /* Visa */);
@@ -3277,8 +3731,7 @@ TEST_F(PaymentsDataManagerTest, IsKnownCard_MatchesLocalCard) {
 
 TEST_F(PaymentsDataManagerTest, IsKnownCard_TypeDoesNotMatch) {
   // Add a local card.
-  CreditCard credit_card0("287151C8-6AB1-487C-9095-28E80BE5DA15",
-                          test::kEmptyOrigin);
+  CreditCard credit_card0("287151C8-6AB1-487C-9095-28E80BE5DA15");
   test::SetCreditCardInfo(&credit_card0, "Clyde Barrow",
                           "4234 5678 9012 2110" /* Visa */, "04", "2999", "1");
   payments_data_manager().AddCreditCard(credit_card0);
@@ -3286,7 +3739,7 @@ TEST_F(PaymentsDataManagerTest, IsKnownCard_TypeDoesNotMatch) {
   // Make sure everything is set up correctly.
   payments_data_manager().Refresh();
   WaitForOnPaymentsDataChanged();
-  EXPECT_EQ(1U, payments_data_manager().GetCreditCards().size());
+  EXPECT_EQ(payments_data_manager().GetCreditCards().size(), 1U);
 
   CreditCard card_to_compare;
   card_to_compare.SetNumber(u"5105 1051 0510 2110" /* American Express */);
@@ -3295,8 +3748,7 @@ TEST_F(PaymentsDataManagerTest, IsKnownCard_TypeDoesNotMatch) {
 
 TEST_F(PaymentsDataManagerTest, IsKnownCard_LastFourDoesNotMatch) {
   // Add a local card.
-  CreditCard credit_card0("287151C8-6AB1-487C-9095-28E80BE5DA15",
-                          test::kEmptyOrigin);
+  CreditCard credit_card0("287151C8-6AB1-487C-9095-28E80BE5DA15");
   test::SetCreditCardInfo(&credit_card0, "Clyde Barrow",
                           "4234 5678 9012 2110" /* Visa */, "04", "2999", "1");
   payments_data_manager().AddCreditCard(credit_card0);
@@ -3304,7 +3756,7 @@ TEST_F(PaymentsDataManagerTest, IsKnownCard_LastFourDoesNotMatch) {
   // Make sure everything is set up correctly.
   payments_data_manager().Refresh();
   WaitForOnPaymentsDataChanged();
-  EXPECT_EQ(1U, payments_data_manager().GetCreditCards().size());
+  EXPECT_EQ(payments_data_manager().GetCreditCards().size(), 1U);
 
   CreditCard card_to_compare;
   card_to_compare.SetNumber(u"4234 5678 9012 0000" /* Visa */);
@@ -3322,8 +3774,7 @@ TEST_F(PaymentsDataManagerTest, IsServerCard_DuplicateOfMaskedServerCard) {
   SetServerCards(server_cards);
 
   // Add a dupe local card of the masked server card.
-  CreditCard local_card("287151C8-6AB1-487C-9095-28E80BE5DA15",
-                        test::kEmptyOrigin);
+  CreditCard local_card("287151C8-6AB1-487C-9095-28E80BE5DA15");
   test::SetCreditCardInfo(&local_card, "Emmet Dalton",
                           "4234 5678 9012 2110" /* Visa */, "12", "2999", "1");
   payments_data_manager().AddCreditCard(local_card);
@@ -3331,7 +3782,7 @@ TEST_F(PaymentsDataManagerTest, IsServerCard_DuplicateOfMaskedServerCard) {
   // Make sure everything is set up correctly.
   payments_data_manager().Refresh();
   WaitForOnPaymentsDataChanged();
-  EXPECT_EQ(2U, payments_data_manager().GetCreditCards().size());
+  EXPECT_EQ(payments_data_manager().GetCreditCards().size(), 2U);
 
   CreditCard card_to_compare;
   card_to_compare.SetNumber(u"4234 5678 9012 2110" /* Visa */);
@@ -3353,15 +3804,14 @@ TEST_F(PaymentsDataManagerTest, IsServerCard_AlreadyServerCard) {
   // Make sure everything is set up correctly.
   payments_data_manager().Refresh();
   WaitForOnPaymentsDataChanged();
-  EXPECT_EQ(1U, payments_data_manager().GetCreditCards().size());
+  EXPECT_EQ(payments_data_manager().GetCreditCards().size(), 1U);
 
   ASSERT_TRUE(payments_data_manager().IsServerCard(&masked_card));
 }
 
 TEST_F(PaymentsDataManagerTest, IsServerCard_UniqueLocalCard) {
   // Add a unique local card.
-  CreditCard local_card("1141084B-72D7-4B73-90CF-3D6AC154673B",
-                        test::kEmptyOrigin);
+  CreditCard local_card("1141084B-72D7-4B73-90CF-3D6AC154673B");
   test::SetCreditCardInfo(&local_card, "Homer Simpson",
                           "4234567890123456" /* Visa */, "01", "2999", "1");
   payments_data_manager().AddCreditCard(local_card);
@@ -3369,7 +3819,7 @@ TEST_F(PaymentsDataManagerTest, IsServerCard_UniqueLocalCard) {
   // Make sure everything is set up correctly.
   payments_data_manager().Refresh();
   WaitForOnPaymentsDataChanged();
-  EXPECT_EQ(1U, payments_data_manager().GetCreditCards().size());
+  EXPECT_EQ(payments_data_manager().GetCreditCards().size(), 1U);
 
   ASSERT_FALSE(payments_data_manager().IsServerCard(&local_card));
 }
@@ -3411,15 +3861,15 @@ TEST_F(PaymentsDataManagerSyncTransportModeTest,
       /*sync_everything=*/false,
       /*types=*/syncer::UserSelectableTypeSet(
           {syncer::UserSelectableType::kAutofill}));
-  EXPECT_EQ(AutofillMetrics::PaymentsSigninState::kSignedIn,
-            payments_data_manager().GetPaymentsSigninStateForMetrics());
+  EXPECT_EQ(payments_data_manager().GetPaymentsSigninStateForMetrics(),
+            AutofillMetrics::PaymentsSigninState::kSignedIn);
 
   // Nothing should change if |kAutofill| is also removed.
   sync_service_.GetUserSettings()->SetSelectedTypes(
       /*sync_everything=*/false,
       /*types=*/syncer::UserSelectableTypeSet());
-  EXPECT_EQ(AutofillMetrics::PaymentsSigninState::kSignedIn,
-            payments_data_manager().GetPaymentsSigninStateForMetrics());
+  EXPECT_EQ(payments_data_manager().GetPaymentsSigninStateForMetrics(),
+            AutofillMetrics::PaymentsSigninState::kSignedIn);
 
 // ClearPrimaryAccount is not supported on CrOS.
 #if !BUILDFLAG(IS_CHROMEOS)
@@ -3427,8 +3877,8 @@ TEST_F(PaymentsDataManagerSyncTransportModeTest,
   {
     identity_test_env_.ClearPrimaryAccount();
     sync_service_.SetSignedOut();
-    EXPECT_EQ(AutofillMetrics::PaymentsSigninState::kSignedOut,
-              payments_data_manager().GetPaymentsSigninStateForMetrics());
+    EXPECT_EQ(payments_data_manager().GetPaymentsSigninStateForMetrics(),
+              AutofillMetrics::PaymentsSigninState::kSignedOut);
   }
 #endif
 
@@ -3439,14 +3889,15 @@ TEST_F(PaymentsDataManagerSyncTransportModeTest,
 #else
   AccountInfo account_info = identity_test_env_.MakePrimaryAccountAvailable(
       "syncuser@example.com", signin::ConsentLevel::kSync);
-  sync_service_.SetSignedIn(signin::ConsentLevel::kSync, account_info);
+  sync_service_.SetSignedIn(signin::ConsentLevel::kSync,
+                            account_info.GetCoreAccountInfo());
 #endif
 
   // Check that the sync state is |SignedInAndSyncFeature| if the sync feature
   // is enabled.
   EXPECT_EQ(
-      AutofillMetrics::PaymentsSigninState::kSignedInAndSyncFeatureEnabled,
-      payments_data_manager().GetPaymentsSigninStateForMetrics());
+      payments_data_manager().GetPaymentsSigninStateForMetrics(),
+      AutofillMetrics::PaymentsSigninState::kSignedInAndSyncFeatureEnabled);
 }
 
 #if BUILDFLAG(IS_ANDROID)
@@ -3503,10 +3954,6 @@ TEST_F(
     GTEST_SKIP() << "This test should not run on automotive.";
   }
 #endif  // BUILDFLAG(IS_ANDROID)
-#if BUILDFLAG(IS_CHROMEOS)
-  base::test::ScopedFeatureList scoped_feature_list(
-      features::kAutofillEnablePaymentsMandatoryReauthChromeOs);
-#endif  // BUILDFLAG(IS_CHROMEOS)
 
   base::HistogramTester histogram_tester;
   for (int i = 0; i < prefs::kMaxValueForMandatoryReauthPromoShownCounter;
@@ -3541,12 +3988,9 @@ TEST_F(PaymentsDataManagerTest,
     GTEST_SKIP() << "This test should not run on automotive.";
   }
 #endif  // BUILDFLAG(IS_ANDROID)
-#if BUILDFLAG(IS_CHROMEOS)
-  base::test::ScopedFeatureList scoped_feature_list(
-      features::kAutofillEnablePaymentsMandatoryReauthChromeOs);
-#endif  // BUILDFLAG(IS_CHROMEOS)
 
   base::HistogramTester histogram_tester;
+
   // Simulate user is already opted in.
   payments_data_manager().SetPaymentMethodsMandatoryReauthEnabled(true);
 
@@ -3568,10 +4012,6 @@ TEST_F(PaymentsDataManagerTest,
     GTEST_SKIP() << "This test should not run on automotive.";
   }
 #endif  // BUILDFLAG(IS_ANDROID)
-#if BUILDFLAG(IS_CHROMEOS)
-  base::test::ScopedFeatureList scoped_feature_list(
-      features::kAutofillEnablePaymentsMandatoryReauthChromeOs);
-#endif  // BUILDFLAG(IS_CHROMEOS)
 
   base::HistogramTester histogram_tester;
   // Simulate user is already opted out.
@@ -3584,68 +4024,16 @@ TEST_F(PaymentsDataManagerTest,
       "ReauthOfferOptInDecision2",
       autofill_metrics::MandatoryReauthOfferOptInDecision::kAlreadyOptedOut, 1);
 }
-
-#if BUILDFLAG(IS_CHROMEOS)
-// Test that
-// `PaymentsDataManager::ShouldShowPaymentMethodsMandatoryReauthPromo()`
-// returns false if the `kAutofillEnablePaymentsMandatoryReauthChromeOs` flag is
-// disabled, even if the user is otherwise eligible (below the show limit).
-TEST_F(PaymentsDataManagerTest,
-       ShouldShowPaymentMethodsMandatoryReauthPromo_ChromeOSFlagDisabled) {
-  base::test::ScopedFeatureList scoped_feature_list;
-  scoped_feature_list.InitAndDisableFeature(
-      features::kAutofillEnablePaymentsMandatoryReauthChromeOs);
-
-  EXPECT_FALSE(
-      payments_data_manager().ShouldShowPaymentMethodsMandatoryReauthPromo());
-}
-
-// Test that
-// `PaymentsDataManager::ShouldShowPaymentMethodsMandatoryReauthPromo()`
-// returns false if the `kAutofillEnablePaymentsMandatoryReauthChromeOs` flag is
-// disabled, when the user is already opted in.
-TEST_F(
-    PaymentsDataManagerTest,
-    ShouldShowPaymentMethodsMandatoryReauthPromo_ChromeOSFlagDisabled_UserOptedIn) {
-  base::test::ScopedFeatureList scoped_feature_list;
-  scoped_feature_list.InitAndDisableFeature(
-      features::kAutofillEnablePaymentsMandatoryReauthChromeOs);
-
-  // Simulate user is already opted in.
-  payments_data_manager().SetPaymentMethodsMandatoryReauthEnabled(true);
-
-  EXPECT_FALSE(
-      payments_data_manager().ShouldShowPaymentMethodsMandatoryReauthPromo());
-}
-
-// Test that
-// `PaymentsDataManager::ShouldShowPaymentMethodsMandatoryReauthPromo()`
-// returns false if the `kAutofillEnablePaymentsMandatoryReauthChromeOs` flag is
-// disabled, when the user has already opted out.
-TEST_F(
-    PaymentsDataManagerTest,
-    ShouldShowPaymentMethodsMandatoryReauthPromo_ChromeOSFlagDisabled_UserOptedOut) {
-  base::test::ScopedFeatureList scoped_feature_list;
-  scoped_feature_list.InitAndDisableFeature(
-      features::kAutofillEnablePaymentsMandatoryReauthChromeOs);
-
-  // Simulate user is already opted out.
-  payments_data_manager().SetPaymentMethodsMandatoryReauthEnabled(false);
-
-  EXPECT_FALSE(
-      payments_data_manager().ShouldShowPaymentMethodsMandatoryReauthPromo());
-}
-#endif  // BUILDFLAG(IS_CHROMEOS)
 #endif  // BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN) || BUILDFLAG(IS_ANDROID) ||
         // BUILDFLAG(IS_CHROMEOS)
 
 TEST_F(PaymentsDataManagerTest, SaveCardLocallyIfNewWithNewCard) {
-  CreditCard credit_card(base::Uuid::GenerateRandomV4().AsLowercaseString(),
-                         kSettingsOrigin);
+  CreditCard credit_card(base::Uuid::GenerateRandomV4().AsLowercaseString());
+  credit_card.set_is_user_confirmed(true);
   test::SetCreditCardInfo(&credit_card, "Sunraku Emul",
                           "4111 1111 1111 1111" /* Visa */, "01", "2999", "");
 
-  EXPECT_EQ(0U, payments_data_manager().GetCreditCards().size());
+  EXPECT_EQ(payments_data_manager().GetCreditCards().size(), 0U);
 
   // Add the credit card to the database.
   bool is_saved = payments_data_manager().SaveCardLocallyIfNew(credit_card);
@@ -3663,20 +4051,21 @@ TEST_F(PaymentsDataManagerTest, SaveCardLocallyIfNewWithNewCard) {
 
 TEST_F(PaymentsDataManagerTest, SaveCardLocallyIfNewWithExistingCard) {
   const char* credit_card_number = "4111 1111 1111 1111" /* Visa */;
-  CreditCard credit_card(base::Uuid::GenerateRandomV4().AsLowercaseString(),
-                         kSettingsOrigin);
+  CreditCard credit_card(base::Uuid::GenerateRandomV4().AsLowercaseString());
+  credit_card.set_is_user_confirmed(true);
   test::SetCreditCardInfo(&credit_card, "Sunraku Emul", credit_card_number,
                           "01", "2999", "");
 
   // Add the credit card to the database.
   payments_data_manager().AddCreditCard(credit_card);
   WaitForOnPaymentsDataChanged();
-  EXPECT_EQ(1U, payments_data_manager().GetCreditCards().size());
+  EXPECT_EQ(payments_data_manager().GetCreditCards().size(), 1U);
 
   // Create a new credit card with the same card number but different detailed
   // information.
   CreditCard similar_credit_card(
-      base::Uuid::GenerateRandomV4().AsLowercaseString(), kSettingsOrigin);
+      base::Uuid::GenerateRandomV4().AsLowercaseString());
+  similar_credit_card.set_is_user_confirmed(true);
   test::SetCreditCardInfo(&similar_credit_card, "Sunraku Emul",
                           credit_card_number, "02", "3999",
                           "Different billing address");
@@ -3695,8 +4084,8 @@ TEST_F(PaymentsDataManagerTest, SaveCardLocallyIfNewWithExistingCard) {
 }
 
 TEST_F(PaymentsDataManagerTest, SaveCardLocallyIfNewWithDisallowedCvcStripped) {
-  CreditCard credit_card(base::Uuid::GenerateRandomV4().AsLowercaseString(),
-                         kSettingsOrigin);
+  CreditCard credit_card(base::Uuid::GenerateRandomV4().AsLowercaseString());
+  credit_card.set_is_user_confirmed(true);
   test::SetCreditCardInfo(&credit_card, "Sunraku Emul",
                           /*card_number=*/"4111 1111 1111 1111" /* Visa */,
                           /*expiration_month=*/"01", /*expiration_year=*/"2999",
@@ -3704,7 +4093,7 @@ TEST_F(PaymentsDataManagerTest, SaveCardLocallyIfNewWithDisallowedCvcStripped) {
   prefs::SetPaymentCvcStorage(prefs_.get(), false);
   ResetPaymentsDataManager();
 
-  EXPECT_EQ(0U, payments_data_manager().GetCreditCards().size());
+  EXPECT_EQ(payments_data_manager().GetCreditCards().size(), 0U);
 
   // Add the credit card to the database.
   bool is_saved = payments_data_manager().SaveCardLocallyIfNew(credit_card);
@@ -3712,7 +4101,7 @@ TEST_F(PaymentsDataManagerTest, SaveCardLocallyIfNewWithDisallowedCvcStripped) {
 
   // Expect that the credit card was saved.
   EXPECT_TRUE(is_saved);
-  ASSERT_EQ(1U, payments_data_manager().GetCreditCards().size());
+  ASSERT_EQ(payments_data_manager().GetCreditCards().size(), 1U);
   EXPECT_TRUE(payments_data_manager().GetCreditCards()[0]->cvc().empty());
 }
 
@@ -3750,8 +4139,7 @@ TEST_F(PaymentsDataManagerTest, OnAccountsCookieDeletedByUserAction) {
 TEST_F(PaymentsDataManagerTest, RecordLocalCardAdded) {
   base::HistogramTester histogram_tester;
   // Add a local card.
-  CreditCard credit_card0("287151C8-6AB1-487C-9095-28E80BE5DA15",
-                          test::kEmptyOrigin);
+  CreditCard credit_card0("287151C8-6AB1-487C-9095-28E80BE5DA15");
   test::SetCreditCardInfo(&credit_card0, "Clyde Barrow",
                           "4234 5678 9012 2110" /* Visa */, "04", "2999", "1");
   payments_data_manager().AddCreditCard(credit_card0);
@@ -3759,12 +4147,163 @@ TEST_F(PaymentsDataManagerTest, RecordLocalCardAdded) {
   // Make sure everything is set up correctly.
   payments_data_manager().Refresh();
   WaitForOnPaymentsDataChanged();
-  EXPECT_EQ(1U, payments_data_manager().GetCreditCards().size());
+  EXPECT_EQ(payments_data_manager().GetCreditCards().size(), 1U);
 
   histogram_tester.ExpectUniqueSample(
       "Autofill.PaymentsDataManager.LocalCardAdded", true, 1);
 }
 
+#if BUILDFLAG(IS_ANDROID)
+// Tests that unlinked eWallet creation options are successfully loaded from the
+// WebDatabase and cached in the PaymentsDataManager when Refresh() is called.
+TEST_P(PaymentsDataManagerServerTest,
+       GetEwalletCreationOptions_EwalletCreationOptionsCacheUpdated) {
+  base::test::ScopedFeatureList scoped_feature_list(
+      ::payments::facilitated::kEnableEwalletNewAccountLinking);
+
+  // Create an eWallet payment creation option.
+  sync_pb::PaymentInstrumentCreationOption creation_option;
+  creation_option.set_id("1234");
+
+  sync_pb::EwalletCreationOption* ewallet_option =
+      creation_option.mutable_ewallet_creation_option();
+  ewallet_option->set_issuer_id("shopeepay");
+  ewallet_option->set_issuer_display_name("ShopeePay");
+  ewallet_option->add_supported_payment_link_uris("shopeepay://.*");
+
+  ASSERT_TRUE(GetServerDataTable()->SetPaymentInstrumentCreationOptions(
+      {creation_option}));
+
+  EXPECT_THAT(payments_data_manager().GetEwalletCreationOptions(),
+              testing::IsEmpty());
+
+  // We need to call `Refresh()` to ensure that the eWallet creation options
+  // are loaded again from the WebDatabase.
+  payments_data_manager().Refresh();
+  WaitForOnPaymentsDataChanged();
+
+  EXPECT_THAT(payments_data_manager().GetEwalletCreationOptions(),
+              testing::UnorderedElementsAre(Ewallet(
+                  /*instrument_id=*/0, /*nickname=*/u"",
+                  /*display_icon_url=*/GURL(), /*ewallet_name=*/u"shopeepay",
+                  /*account_display_name=*/u"ShopeePay",
+                  /*supported_payment_link_uris=*/{u"shopeepay://.*"},
+                  /*is_fido_enrolled=*/false)));
+}
+
+// Tests that no unlinked eWallet creation options are cached in the
+// PaymentsDataManager if the eWallet sync/caching feature is disabled.
+TEST_P(PaymentsDataManagerServerTest,
+       GetEwalletCreationOptions_FlagDisabled_EwalletCreationOptionsNotCached) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndDisableFeature(
+      ::payments::facilitated::kEnableEwalletNewAccountLinking);
+
+  sync_pb::PaymentInstrumentCreationOption creation_option;
+  creation_option.set_id("1234");
+  creation_option.mutable_ewallet_creation_option()->set_issuer_display_name(
+      "ShopeePay");
+
+  ASSERT_TRUE(GetServerDataTable()->SetPaymentInstrumentCreationOptions(
+      {creation_option}));
+
+  payments_data_manager().Refresh();
+  WaitForOnPaymentsDataChanged();
+
+  EXPECT_THAT(payments_data_manager().GetEwalletCreationOptions(),
+              testing::IsEmpty());
+}
+
+// Tests that calling ClearAllServerDataForTesting() clears all cached unlinked
+// eWallet creation options.
+TEST_P(PaymentsDataManagerServerTest,
+       ClearAllServerData_ClearsEwalletCreationOptions) {
+  base::test::ScopedFeatureList scoped_feature_list(
+      ::payments::facilitated::kEnableEwalletNewAccountLinking);
+
+  sync_pb::PaymentInstrumentCreationOption creation_option;
+  creation_option.set_id("1234");
+  creation_option.mutable_ewallet_creation_option()->set_issuer_display_name(
+      "ShopeePay");
+
+  ASSERT_TRUE(GetServerDataTable()->SetPaymentInstrumentCreationOptions(
+      {creation_option}));
+
+  payments_data_manager().Refresh();
+  WaitForOnPaymentsDataChanged();
+
+  ASSERT_THAT(payments_data_manager().GetEwalletCreationOptions(),
+              testing::Not(testing::IsEmpty()));
+
+  payments_data_manager().ClearAllServerDataForTesting();
+
+  EXPECT_THAT(payments_data_manager().GetEwalletCreationOptions(),
+              testing::IsEmpty());
+}
+
+// This test ensures that if the server accidentally returns duplicate unlinked
+// eWallet issuers it is handled gracefully in Chrome.
+TEST_P(PaymentsDataManagerServerTest,
+       GetEwalletCreationOptions_DuplicateIssuers) {
+  base::test::ScopedFeatureList scoped_feature_list(
+      ::payments::facilitated::kEnableEwalletNewAccountLinking);
+
+  // Create an eWallet payment creation option.
+  sync_pb::PaymentInstrumentCreationOption creation_option;
+  creation_option.set_id("1234");
+
+  sync_pb::EwalletCreationOption* ewallet_option =
+      creation_option.mutable_ewallet_creation_option();
+  ewallet_option->set_issuer_id("shopeepay");
+  ewallet_option->set_issuer_display_name("ShopeePay");
+  ewallet_option->add_supported_payment_link_uris("shopeepay://.*");
+
+  sync_pb::PaymentInstrumentCreationOption creation_option_2 = creation_option;
+  creation_option_2.set_id("5678");
+
+  ASSERT_TRUE(GetServerDataTable()->SetPaymentInstrumentCreationOptions(
+      {creation_option, creation_option_2}));
+
+  payments_data_manager().Refresh();
+  WaitForOnPaymentsDataChanged();
+
+  EXPECT_THAT(payments_data_manager().GetEwalletCreationOptions(),
+              testing::UnorderedElementsAre(Ewallet(
+                  /*instrument_id=*/0, /*nickname=*/u"",
+                  /*display_icon_url=*/GURL(), /*ewallet_name=*/u"shopeepay",
+                  /*account_display_name=*/u"ShopeePay",
+                  /*supported_payment_link_uris=*/{u"shopeepay://.*"},
+                  /*is_fido_enrolled=*/false)));
+}
+
+// Tests that eWallet creation options are not returned if the
+// overall payment methods preference is disabled.
+TEST_P(PaymentsDataManagerServerTest,
+       GetEwalletCreationOptions_PaymentMethodsDisabled) {
+  base::test::ScopedFeatureList scoped_feature_list(
+      ::payments::facilitated::kEnableEwalletNewAccountLinking);
+
+  sync_pb::PaymentInstrumentCreationOption creation_option;
+  creation_option.set_id("1234");
+  creation_option.mutable_ewallet_creation_option()->set_issuer_display_name(
+      "ShopeePay");
+
+  ASSERT_TRUE(GetServerDataTable()->SetPaymentInstrumentCreationOptions(
+      {creation_option}));
+
+  payments_data_manager().Refresh();
+  WaitForOnPaymentsDataChanged();
+
+  ASSERT_THAT(payments_data_manager().GetEwalletCreationOptions(),
+              testing::Not(testing::IsEmpty()));
+
+  // Disable overall payment methods pref.
+  prefs::SetAutofillPaymentMethodsEnabled(prefs_.get(), false);
+
+  EXPECT_THAT(payments_data_manager().GetEwalletCreationOptions(),
+              testing::IsEmpty());
+}
+#endif  // BUILDFLAG(IS_ANDROID)
 #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) || \
     BUILDFLAG(IS_CHROMEOS)
 TEST_P(
@@ -4017,9 +4556,9 @@ TEST_P(PaymentsDataManagerServerTest,
   test_api(payments_data_manager())
       .AddBnplIssuer(test::GetTestUnlinkedBnplIssuer());
 
-  ASSERT_EQ(2U, payments_data_manager().GetBnplIssuers().size());
-  ASSERT_EQ(1U, payments_data_manager().GetUnlinkedBnplIssuers().size());
-  ASSERT_EQ(1U, payments_data_manager().GetLinkedBnplIssuers().size());
+  ASSERT_EQ(payments_data_manager().GetBnplIssuers().size(), 2U);
+  ASSERT_EQ(payments_data_manager().GetUnlinkedBnplIssuers().size(), 1U);
+  ASSERT_EQ(payments_data_manager().GetLinkedBnplIssuers().size(), 1U);
 
   prefs::SetAutofillPaymentMethodsEnabled(prefs_.get(), false);
 
@@ -4037,9 +4576,9 @@ TEST_P(PaymentsDataManagerServerTest,
   test_api(payments_data_manager())
       .AddBnplIssuer(test::GetTestUnlinkedBnplIssuer());
 
-  ASSERT_EQ(2U, payments_data_manager().GetBnplIssuers().size());
-  ASSERT_EQ(1U, payments_data_manager().GetUnlinkedBnplIssuers().size());
-  ASSERT_EQ(1U, payments_data_manager().GetLinkedBnplIssuers().size());
+  ASSERT_EQ(payments_data_manager().GetBnplIssuers().size(), 2U);
+  ASSERT_EQ(payments_data_manager().GetUnlinkedBnplIssuers().size(), 1U);
+  ASSERT_EQ(payments_data_manager().GetLinkedBnplIssuers().size(), 1U);
 
   prefs::SetAutofillBnplEnabled(prefs_.get(), false);
 
@@ -4057,9 +4596,9 @@ TEST_P(PaymentsDataManagerServerTest,
   test_api(payments_data_manager())
       .AddBnplIssuer(test::GetTestUnlinkedBnplIssuer());
 
-  ASSERT_EQ(2U, payments_data_manager().GetBnplIssuers().size());
-  ASSERT_EQ(1U, payments_data_manager().GetUnlinkedBnplIssuers().size());
-  ASSERT_EQ(1U, payments_data_manager().GetLinkedBnplIssuers().size());
+  ASSERT_EQ(payments_data_manager().GetBnplIssuers().size(), 2U);
+  ASSERT_EQ(payments_data_manager().GetUnlinkedBnplIssuers().size(), 1U);
+  ASSERT_EQ(payments_data_manager().GetLinkedBnplIssuers().size(), 1U);
 
   base::test::ScopedFeatureList scoped_feature_list;
   scoped_feature_list.InitAndDisableFeature(
@@ -4076,24 +4615,58 @@ TEST_P(PaymentsDataManagerServerTest, AreBnplIssuersSupported_LocaleIsEnUS) {
   EXPECT_TRUE(test_api(payments_data_manager()).AreBnplIssuersSupported());
 }
 
-// Tests that BNPL issuers are not supported for "es-US" app locales.
-TEST_P(PaymentsDataManagerServerTest, AreBnplIssuersSupported_LocaleIsEsUS) {
+// Tests that BNPL issuers are not supported for "es-US" app locales when
+// internationalization flags are all disabled.
+TEST_P(PaymentsDataManagerServerTest,
+       AreBnplIssuersSupported_InternationalizationDisabled) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitWithFeatures(
+      /*enabled_features=*/
+      {features::kAutofillEnableBuyNowPayLaterSyncing},
+      /*disabled_features=*/{
+          features::kAutofillEnableBnplAffirmInternationalization,
+          features::kAutofillEnableBnplKlarnaInternationalization});
   ResetPaymentsDataManager(UseSyncTransportMode(), "es-US", "US");
   EXPECT_FALSE(test_api(payments_data_manager()).AreBnplIssuersSupported());
 }
 
+// Tests that app locale and country checks in `AreBnplIssuersSupported` are
+// skipped when internationalization flags are enabled.
+TEST_P(
+    PaymentsDataManagerServerTest,
+    AreBnplIssuersSupported_LocaleIsEsUS_CountryIsCa_WithInternationalization) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitWithFeatures(
+      /*enabled_features=*/
+      {features::kAutofillEnableBuyNowPayLaterSyncing,
+       features::kAutofillEnableBnplAffirmInternationalization,
+       features::kAutofillEnableBnplKlarnaInternationalization},
+      /*disabled_features=*/{});
+  ResetPaymentsDataManager(UseSyncTransportMode(), "es-US", "CA");
+  EXPECT_TRUE(test_api(payments_data_manager()).AreBnplIssuersSupported());
+}
+
 // Tests that Buy-now-pay-later issuer getters does not return any issuers if
-// `experiment_country_code` is not "US".
+// `experiment_country_code` is not "US" when internationalization flags are all
+// disabled.
 TEST_P(PaymentsDataManagerServerTest,
        BnplIssuerGetters_AutofillBnplCountryNotSupported) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitWithFeatures(
+      /*enabled_features=*/
+      {features::kAutofillEnableBuyNowPayLaterSyncing},
+      /*disabled_features=*/{
+          features::kAutofillEnableBnplAffirmInternationalization,
+          features::kAutofillEnableBnplKlarnaInternationalization});
+
   test_api(payments_data_manager())
       .AddBnplIssuer(test::GetTestLinkedBnplIssuer());
   test_api(payments_data_manager())
       .AddBnplIssuer(test::GetTestUnlinkedBnplIssuer());
 
-  ASSERT_EQ(2U, payments_data_manager().GetBnplIssuers().size());
-  ASSERT_EQ(1U, payments_data_manager().GetUnlinkedBnplIssuers().size());
-  ASSERT_EQ(1U, payments_data_manager().GetLinkedBnplIssuers().size());
+  ASSERT_EQ(payments_data_manager().GetBnplIssuers().size(), 2U);
+  ASSERT_EQ(payments_data_manager().GetUnlinkedBnplIssuers().size(), 1U);
+  ASSERT_EQ(payments_data_manager().GetLinkedBnplIssuers().size(), 1U);
 
   ResetPaymentsDataManager(UseSyncTransportMode(), "en-US", "CA");
 
@@ -4195,9 +4768,9 @@ TEST_P(
   prefs::SetAutofillBnplEnabled(prefs_.get(), true);
   WaitForOnPaymentsDataChanged();
 
-  EXPECT_EQ(2U, payments_data_manager().GetBnplIssuers().size());
-  EXPECT_EQ(1U, payments_data_manager().GetUnlinkedBnplIssuers().size());
-  EXPECT_EQ(1U, payments_data_manager().GetLinkedBnplIssuers().size());
+  EXPECT_EQ(payments_data_manager().GetBnplIssuers().size(), 2U);
+  EXPECT_EQ(payments_data_manager().GetUnlinkedBnplIssuers().size(), 1U);
+  EXPECT_EQ(payments_data_manager().GetLinkedBnplIssuers().size(), 1U);
 }
 
 // Tests that Buy-now-pay-later issuers are cleared when the
@@ -4212,9 +4785,9 @@ TEST_P(
   test_api(payments_data_manager())
       .AddBnplIssuer(test::GetTestUnlinkedBnplIssuer());
 
-  ASSERT_EQ(2U, payments_data_manager().GetBnplIssuers().size());
-  ASSERT_EQ(1U, payments_data_manager().GetUnlinkedBnplIssuers().size());
-  ASSERT_EQ(1U, payments_data_manager().GetLinkedBnplIssuers().size());
+  ASSERT_EQ(payments_data_manager().GetBnplIssuers().size(), 2U);
+  ASSERT_EQ(payments_data_manager().GetUnlinkedBnplIssuers().size(), 1U);
+  ASSERT_EQ(payments_data_manager().GetLinkedBnplIssuers().size(), 1U);
 
   prefs::SetAutofillBnplEnabled(prefs_.get(), false);
   WaitForOnPaymentsDataChanged();
@@ -4265,6 +4838,26 @@ TEST_F(PaymentsDataManagerTest, GetWeakPtr_InvalidatedAfterManagerDestroyed) {
 
   ResetPaymentsDataManager();
   EXPECT_FALSE(weak_ptr_local);
+}
+
+TEST_F(PaymentsDataManagerTest,
+       IsAutofillPaymentMethodsEnabled_EnterprisePolicy) {
+  base::test::ScopedFeatureList feature_list{
+      features::kAutofillEnableAutofillSettingsEnterprisePolicy};
+
+  EXPECT_TRUE(payments_data_manager().IsAutofillPaymentMethodsEnabled());
+
+  base::ListValue blocked_list;
+  base::DictValue entry;
+  entry.Set("url_pattern", "*");
+  base::ListValue blocked_types;
+  blocked_types.Append("payments");
+  entry.Set("blocked_types", std::move(blocked_types));
+  blocked_list.Append(std::move(entry));
+  static_cast<test::AutofillTestingPrefService*>(prefs_.get())
+      ->SetManagedPref(prefs::kAutofillTypesBlocked, std::move(blocked_list));
+
+  EXPECT_FALSE(payments_data_manager().IsAutofillPaymentMethodsEnabled());
 }
 
 }  // namespace

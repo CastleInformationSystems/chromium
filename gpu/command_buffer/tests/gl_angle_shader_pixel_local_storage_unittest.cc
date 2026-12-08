@@ -2,7 +2,7 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-#include <GLES2/gl2.h>
+#include <GLES2/gl2chromium.h>
 #include <GLES2/gl2ext.h>
 #include <GLES2/gl2extchromium.h>
 #include <GLES3/gl3.h>
@@ -23,14 +23,6 @@ class ANGLEShaderPixelLocalStorageTest : public testing::Test {
 
  protected:
   void SetUp() override {
-#if BUILDFLAG(IS_ANDROID)
-    auto* command_line = base::CommandLine::ForCurrentProcess();
-    if (gles2::UsePassthroughCommandDecoder(command_line)) {
-      // TODO(crbug.com/40278644): fix the test for passthrough.
-      GTEST_SKIP();
-    }
-#endif
-
     GLManager::Options options;
     options.context_type = CONTEXT_TYPE_OPENGLES3;
     gl_.Initialize(options);
@@ -69,6 +61,13 @@ TEST_F(ANGLEShaderPixelLocalStorageTest, GetIntegerv) {
     GLint value = -1;                                                        \
     glGetFramebufferPixelLocalStorageParameterivANGLE(plane, pname, &value); \
     EXPECT_EQ(value, GLint(expected));                                       \
+  }
+
+#define EXPECT_PLS_UINTEGER(plane, pname, expected)                           \
+  {                                                                           \
+    GLuint value = 0;                                                         \
+    glGetFramebufferPixelLocalStorageParameteruivANGLE(plane, pname, &value); \
+    EXPECT_EQ(value, GLuint(expected));                                       \
   }
 
 #define EXPECT_PLS_CLEAR_VALUE_FLOAT(plane, rgba)                     \
@@ -111,7 +110,7 @@ TEST_F(ANGLEShaderPixelLocalStorageTest,
        GetFramebufferPixelLocalStorageParameter) {
   if (!gl_.IsInitialized() ||
       !GLTestHelper::HasExtension("GL_ANGLE_shader_pixel_local_storage")) {
-    return;
+    GTEST_SKIP();
   }
 
   GLuint fbo;
@@ -125,20 +124,21 @@ TEST_F(ANGLEShaderPixelLocalStorageTest,
 
   GLint maxPLSPlanes = gl_get_integer(GL_MAX_PIXEL_LOCAL_STORAGE_PLANES_ANGLE);
   for (GLint plane : {0, maxPLSPlanes - 1}) {
-    EXPECT_PLS_INTEGER(plane, GL_PIXEL_LOCAL_INTERNAL_FORMAT_ANGLE, GL_NONE);
+    EXPECT_PLS_UINTEGER(plane, GL_PIXEL_LOCAL_INTERNAL_FORMAT_ANGLE, GL_NONE);
     EXPECT_PLS_INTEGER(plane, GL_PIXEL_LOCAL_TEXTURE_NAME_ANGLE, 0);
     EXPECT_PLS_INTEGER(plane, GL_PIXEL_LOCAL_TEXTURE_LEVEL_ANGLE, 0);
     EXPECT_PLS_INTEGER(plane, GL_PIXEL_LOCAL_TEXTURE_LAYER_ANGLE, 0);
 
     glFramebufferTexturePixelLocalStorageANGLE(plane, tex, 1, 0, 0);
-    EXPECT_PLS_INTEGER(plane, GL_PIXEL_LOCAL_INTERNAL_FORMAT_ANGLE, GL_RGBA8UI);
+    EXPECT_PLS_UINTEGER(plane, GL_PIXEL_LOCAL_INTERNAL_FORMAT_ANGLE,
+                        GL_RGBA8UI);
     EXPECT_PLS_INTEGER(plane, GL_PIXEL_LOCAL_TEXTURE_NAME_ANGLE, tex);
     EXPECT_PLS_INTEGER(plane, GL_PIXEL_LOCAL_TEXTURE_LEVEL_ANGLE, 1);
     EXPECT_PLS_INTEGER(plane, GL_PIXEL_LOCAL_TEXTURE_LAYER_ANGLE, 0);
 
     // Using texture name 0 deinitializes the entire plane.
     glFramebufferTexturePixelLocalStorageANGLE(plane, 0, 1, 2, 0);
-    EXPECT_PLS_INTEGER(plane, GL_PIXEL_LOCAL_INTERNAL_FORMAT_ANGLE, GL_NONE);
+    EXPECT_PLS_UINTEGER(plane, GL_PIXEL_LOCAL_INTERNAL_FORMAT_ANGLE, GL_NONE);
     EXPECT_PLS_INTEGER(plane, GL_PIXEL_LOCAL_TEXTURE_NAME_ANGLE, 0);
     EXPECT_PLS_INTEGER(plane, GL_PIXEL_LOCAL_TEXTURE_LEVEL_ANGLE, 0);
     EXPECT_PLS_INTEGER(plane, GL_PIXEL_LOCAL_TEXTURE_LAYER_ANGLE, 0);
@@ -169,7 +169,7 @@ TEST_F(ANGLEShaderPixelLocalStorageTest,
 TEST_F(ANGLEShaderPixelLocalStorageTest, LoadStoreTokens) {
   if (!gl_.IsInitialized() ||
       !GLTestHelper::HasExtension("GL_ANGLE_shader_pixel_local_storage")) {
-    return;
+    GTEST_SKIP();
   }
 
 // Test skipped on Intel-based Macs when running Metal. crbug.com/326278125
@@ -218,7 +218,7 @@ TEST_F(ANGLEShaderPixelLocalStorageTest, LoadStoreTokens) {
 TEST_F(ANGLEShaderPixelLocalStorageTest, DrawAPI) {
   if (!gl_.IsInitialized() ||
       !GLTestHelper::HasExtension("GL_ANGLE_shader_pixel_local_storage")) {
-    return;
+    GTEST_SKIP();
   }
 
 // Test skipped on Intel-based Macs when running Metal. crbug.com/326278125
@@ -298,7 +298,7 @@ void main() {
 TEST_F(ANGLEShaderPixelLocalStorageTest, BlockEmulatedDefaultFramebuffer) {
   if (!gl_.IsInitialized() ||
       !GLTestHelper::HasExtension("GL_ANGLE_shader_pixel_local_storage")) {
-    return;
+    GTEST_SKIP();
   }
 
   glBindFramebuffer(GL_FRAMEBUFFER, 0);
@@ -347,9 +347,9 @@ TEST_F(ANGLEShaderPixelLocalStorageTest, BlockEmulatedDefaultFramebuffer) {
   EXPECT_GL_ERROR(GL_INVALID_OPERATION);
   EXPECT_GL_ERROR(GL_NO_ERROR);
 
-  GLint valuei = -1;
-  glGetFramebufferPixelLocalStorageParameterivANGLE(
-      0, GL_PIXEL_LOCAL_INTERNAL_FORMAT_ANGLE, &valuei);
+  GLuint valueui = 0;
+  glGetFramebufferPixelLocalStorageParameteruivANGLE(
+      0, GL_PIXEL_LOCAL_INTERNAL_FORMAT_ANGLE, &valueui);
   EXPECT_GL_ERROR(GL_INVALID_OPERATION);
   EXPECT_GL_ERROR(GL_NO_ERROR);
 }

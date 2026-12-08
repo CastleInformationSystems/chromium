@@ -11,7 +11,6 @@
 #import "base/apple/foundation_util.h"
 #import "base/metrics/histogram_macros.h"
 #import "base/no_destructor.h"
-#import "base/strings/escape.h"
 #import "base/strings/strcat.h"
 #import "base/strings/string_number_conversions.h"
 #import "base/strings/string_split.h"
@@ -19,9 +18,11 @@
 #import "base/system/sys_info.h"
 #import "build/branding_buildflags.h"
 #import "components/variations/variations_crash_keys.h"
+#import "ios/web/js_features/window_error/features.h"
 #import "ios/web/js_features/window_error/ios_javascript_error_report.h"
 #import "ios/web/public/browser_state.h"
 #import "ios/web/public/web_client.h"
+#import "net/base/url_util.h"
 #import "services/network/public/cpp/resource_request.h"
 #import "services/network/public/cpp/shared_url_loader_factory.h"
 #import "services/network/public/cpp/simple_url_loader.h"
@@ -57,7 +58,9 @@ enum class IOSJavascriptErrorReportProcessorResult {
   kErrorReportUploadFailed = 3,
   // The error report upload succeeded.
   kErrorReportUploadSucceeded = 4,
-  kMaxValue = kErrorReportUploadSucceeded,
+  // The error report was not sent due to message filtering.
+  kErrorReportNotSentFiltered = 5,
+  kMaxValue = kErrorReportNotSentFiltered,
 };
 
 // Returns the OS version of the currently running application.
@@ -80,17 +83,6 @@ void AddExperimentIds(ParameterMap& params) {
   params[variations::kNumExperimentsKey] =
       base::NumberToString(experiment_info.num_experiments);
   params[variations::kExperimentListKey] = experiment_info.experiment_list;
-}
-
-// Returns a query string for the crash report upload given `params`.
-std::string BuildPostRequestQueryString(const ParameterMap& params) {
-  std::vector<std::string> query_parts;
-  for (const auto& kv : params) {
-    query_parts.push_back(base::StrCat(
-        {kv.first, "=",
-         base::EscapeQueryParamValue(kv.second, /*use_plus=*/false)}));
-  }
-  return base::JoinString(query_parts, "&");
 }
 
 // Adds the report parameters which remain consistent for this application run
@@ -151,6 +143,10 @@ std::string RedactStack(std::string stack) {
                               base::SPLIT_WANT_NONEMPTY)) {
     if (frame.find("@user-script:") != std::string::npos) {
       kept_frames.push_back(frame);
+    } else if (frame.find("@http") != std::string::npos) {
+      kept_frames.push_back("FRAME@HTTP_URL");
+    } else {
+      kept_frames.push_back("FRAME");
     }
   }
   return base::JoinString(kept_frames, kNewlineSeparator);
@@ -247,10 +243,20 @@ void WebJsErrorReportProcessor::SendErrorReport(
     return;
   }
 
+  std::string error_key =
+      base::StrCat({error_report.error_message, "(", error_report.api, ")"});
+
+  // Do not send reports which have been disabled via
+  // `kIOSJavaScriptErrorReportMessageFilter` flag.
+  if (!AllowUploadOfJavaScriptErrorReportWithSignature(error_key)) {
+    UMA_HISTOGRAM_ENUMERATION(
+        "IOS.JavaScript.ErrorReportProcessor",
+        IOSJavascriptErrorReportProcessorResult::kErrorReportNotSentFiltered);
+    return;
+  }
+
   // Do not send duplicate reports to prevent spamming the crash server with the
   // same errors.
-  std::string error_key =
-      base::StrCat({error_report.api, "+", error_report.error_message});
   if (!ShouldUploadErrorReport(error_key)) {
     UMA_HISTOGRAM_ENUMERATION(
         "IOS.JavaScript.ErrorReportProcessor",
@@ -305,8 +311,11 @@ void WebJsErrorReportProcessor::SendErrorReport(
 
   AddExperimentIds(params);
 
-  const GURL url(base::StrCat(
-      {kCrashEndpointUrl, "?", BuildPostRequestQueryString(params)}));
+  GURL url(kCrashEndpointUrl);
+  for (const auto& [key, value] : params) {
+    url = net::AppendQueryParameter(url, key, value);
+  }
+
   auto resource_request = std::make_unique<network::ResourceRequest>();
   resource_request->method = "POST";
   resource_request->url = url;
@@ -415,7 +424,7 @@ bool WebJsErrorReportProcessor::ShouldUploadErrorReport(
     return true;
   }
 
-  base::Time& last_error_report = insert_result.first->second;
+  base::Time last_error_report = insert_result.first->second;
   if (now - kTimeBetweenDuplicateReports > last_error_report ||
       now < last_error_report) {
     // It's been long enough, send the report. (Or, the clock has been adjusted

@@ -10,9 +10,7 @@
 #include "base/functional/bind.h"
 #include "chrome/browser/android/oom_intervention/oom_intervention_config.h"
 #include "chrome/browser/android/oom_intervention/oom_intervention_decider.h"
-#include "components/back_forward_cache/back_forward_cache_disable.h"
 #include "components/messages/android/messages_feature.h"
-#include "content/public/browser/back_forward_cache.h"
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/navigation_handle.h"
@@ -45,14 +43,17 @@ bool OomInterventionTabHelper::IsEnabled() {
 OomInterventionTabHelper::OomInterventionTabHelper(
     content::WebContents* web_contents)
     : content::WebContentsObserver(web_contents),
-      content::WebContentsUserData<OomInterventionTabHelper>(*web_contents),
       decider_(OomInterventionDecider::GetForBrowserContext(
           web_contents->GetBrowserContext())) {
   scoped_observation_.Observe(
       crash_reporter::CrashMetricsReporter::GetInstance());
 }
 
-OomInterventionTabHelper::~OomInterventionTabHelper() = default;
+OomInterventionTabHelper::~OomInterventionTabHelper() {
+  if (web_contents()) {
+    WebContentsDestroyed();
+  }
+}
 
 void OomInterventionTabHelper::OnHighMemoryUsage() {
   auto* config = OomInterventionConfig::GetInstance();
@@ -76,7 +77,6 @@ void OomInterventionTabHelper::DeclineIntervention() {
   intervention_state_ = InterventionState::DECLINED;
 
   if (decider_) {
-    DCHECK(!web_contents()->GetBrowserContext()->IsOffTheRecord());
     const std::string& host = web_contents()->GetVisibleURL().GetHost();
     decider_->OnInterventionDeclined(host);
   }
@@ -92,7 +92,11 @@ void OomInterventionTabHelper::DeclineInterventionSticky() {
 }
 
 void OomInterventionTabHelper::WebContentsDestroyed() {
+  if (IsLastVisibleWebContents(web_contents())) {
+    SetLastVisibleWebContents(nullptr);
+  }
   StopMonitoring();
+  Observe(nullptr);
 }
 
 void OomInterventionTabHelper::PrimaryMainFrameRenderProcessGone(
@@ -138,6 +142,36 @@ void OomInterventionTabHelper::DidStartNavigation(
   }
 }
 
+void OomInterventionTabHelper::DidFinishNavigation(
+    content::NavigationHandle* navigation_handle) {
+  // Only handle primary main frame navigations
+  if (!navigation_handle->IsInPrimaryMainFrame() ||
+      !navigation_handle->HasCommitted()) {
+    return;
+  }
+  // Check if this navigation was restored from BackForwardCache
+  if (navigation_handle->IsServedFromBackForwardCache()) {
+    // BFC restoration detected - we need to check and potentially rebuild Mojo
+    // connections
+    OnBackForwardCacheRestore(navigation_handle);
+  }
+}
+
+void OomInterventionTabHelper::OnBackForwardCacheRestore(
+    content::NavigationHandle* navigation_handle) {
+  // Check if our Mojo connections are still valid after BFC restore
+  if (intervention_.is_connected() || receiver_.is_bound()) {
+    // Reset existing connections since BFC restore may have invalidated them
+    ResetInterfaces();
+  }
+
+  // Always try to restart monitoring for BFC-restored pages if this is the
+  // visible tab
+  if (IsLastVisibleWebContents(web_contents())) {
+    StartMonitoringIfNeeded();
+  }
+}
+
 void OomInterventionTabHelper::PrimaryPageChanged(content::Page& page) {
   if (!page.GetMainDocument().IsDocumentOnLoadCompletedInMainFrame())
     return;
@@ -161,14 +195,14 @@ void OomInterventionTabHelper::DocumentOnLoadCompletedInPrimaryMainFrame() {
 }
 
 void OomInterventionTabHelper::OnCrashDumpProcessed(
-    int rph_id,
+    content::ChildProcessId rph_id,
     const crash_reporter::CrashMetricsReporter::ReportedCrashTypeSet&
         reported_counts) {
   if (rph_id != web_contents()
                     ->GetPrimaryPage()
                     .GetMainDocument()
                     .GetProcess()
-                    ->GetDeprecatedID()) {
+                    ->GetID()) {
     return;
   }
   if (!reported_counts.count(
@@ -177,13 +211,13 @@ void OomInterventionTabHelper::OnCrashDumpProcessed(
     return;
   }
 
+  // TODO(crbug.com/572186162): CHECK-exclusion: Convert to a CHECK once we are
+  // confident it won't be triggered.
   DCHECK(IsLastVisibleWebContents(web_contents()));
   if (near_oom_detected_time_) {
     ResetInterventionState();
   }
-
   if (decider_) {
-    DCHECK(!web_contents()->GetBrowserContext()->IsOffTheRecord());
     const std::string& host = web_contents()->GetVisibleURL().GetHost();
     decider_->OnOomDetected(host);
   }
@@ -227,7 +261,6 @@ void OomInterventionTabHelper::StartDetectionInRenderer() {
   if ((renderer_pause_enabled || navigate_ads_enabled ||
        purge_v8_memory_enabled) &&
       decider_) {
-    DCHECK(!web_contents()->GetBrowserContext()->IsOffTheRecord());
     const std::string& host = web_contents()->GetVisibleURL().GetHost();
     if (!decider_->CanTriggerIntervention(host)) {
       return;
@@ -237,17 +270,10 @@ void OomInterventionTabHelper::StartDetectionInRenderer() {
   content::RenderFrameHost& main_frame =
       web_contents()->GetPrimaryPage().GetMainDocument();
 
-  // Connections to the renderer will not be recreated when coming out of the
-  // cache so prevent us from getting in there in the first place.
-  content::BackForwardCache::DisableForRenderFrameHost(
-      &main_frame,
-      back_forward_cache::DisabledReason(
-          back_forward_cache::DisabledReasonId::kOomInterventionTabHelper));
-
   content::RenderProcessHost* render_process_host = main_frame.GetProcess();
-  DCHECK(render_process_host);
+  CHECK(render_process_host, base::NotFatalUntil::M161);
   render_process_host->BindReceiver(intervention_.BindNewPipeAndPassReceiver());
-  DCHECK(!receiver_.is_bound());
+  CHECK(!receiver_.is_bound(), base::NotFatalUntil::M161);
   blink::mojom::DetectionArgsPtr detection_args =
       config->GetRendererOomDetectionArgs();
   intervention_->StartDetection(
@@ -265,5 +291,3 @@ void OomInterventionTabHelper::ResetInterfaces() {
   intervention_.reset();
   receiver_.reset();
 }
-
-WEB_CONTENTS_USER_DATA_KEY_IMPL(OomInterventionTabHelper);

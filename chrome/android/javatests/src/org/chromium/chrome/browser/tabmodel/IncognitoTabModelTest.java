@@ -33,13 +33,11 @@ import org.chromium.base.Callback;
 import org.chromium.base.ThreadUtils;
 import org.chromium.base.test.util.ApplicationTestUtils;
 import org.chromium.base.test.util.CallbackHelper;
-import org.chromium.base.test.util.CommandLineFlags;
 import org.chromium.base.test.util.CriteriaHelper;
 import org.chromium.base.test.util.Feature;
 import org.chromium.base.test.util.Features.DisableFeatures;
 import org.chromium.chrome.browser.ChromeTabbedActivity;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
-import org.chromium.chrome.browser.flags.ChromeSwitches;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tab.TabCreationState;
 import org.chromium.chrome.browser.tab.TabLaunchType;
@@ -54,7 +52,6 @@ import java.util.concurrent.TimeoutException;
 
 /** Tests for IncognitoTabModel. */
 @RunWith(ChromeJUnit4ClassRunner.class)
-@CommandLineFlags.Add({ChromeSwitches.DISABLE_FIRST_RUN_EXPERIENCE})
 // TODO(crbug.com/439491767): Fix broken tests caused by desktop-like incognito window.
 @DisableFeatures(ChromeFeatureList.ANDROID_OPEN_INCOGNITO_AS_WINDOW)
 public class IncognitoTabModelTest {
@@ -114,7 +111,7 @@ public class IncognitoTabModelTest {
      * Verify that a close all operation that occurs while a tab is being added does not crash the
      * browser and results in 1 valid tab. This test simulates the case where the user selects
      * "Close all incognito tabs" then quickly clicks the "+" button to add a new incognito tab. See
-     * crbug.com/496651.
+     * crbug.com/41180542.
      */
     @Test
     @SmallTest
@@ -191,8 +188,6 @@ public class IncognitoTabModelTest {
     @Test
     @SmallTest
     public void testHideLastRegularTab_OnModelChange() {
-        mActivityTestRule.skipWindowAndTabStateCleanup();
-
         ThreadUtils.runOnUiThreadBlocking(
                 () -> {
                     assertThat(mRegularTabModel)
@@ -203,12 +198,14 @@ public class IncognitoTabModelTest {
 
                     Tab tab = mRegularTabModel.getTabAt(0);
                     assertFalse(tab.isHidden());
-                    mActivityTestRule
-                            .getActivity()
-                            .getTabModelSelectorSupplier()
-                            .get()
-                            .selectModel(true);
+                    TabModelSelector selector =
+                            mActivityTestRule.getActivity().getTabModelSelectorSupplier().get();
+                    selector.selectModel(true);
                     assertTrue(tab.isHidden());
+
+                    // Selecting the empty incognito model is not reachable through the UI and
+                    // breaks closing the window during teardown, so select the regular one again.
+                    selector.selectModel(false);
                 });
     }
 

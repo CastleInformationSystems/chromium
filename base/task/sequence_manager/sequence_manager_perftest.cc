@@ -152,16 +152,14 @@ class SequenceManagerWithMessagePumpPerfTestDelegate
       bool randomised_sampling_enabled = false)
       : name_(name) {
     auto settings = SequenceManager::Settings::Builder().Build();
-    SetSequenceManager(SequenceManagerForTest::Create(
-        std::make_unique<internal::ThreadControllerWithMessagePumpImpl>(
-            MessagePump::Create(type), settings),
-        std::move(settings)));
+    SetSequenceManager(CreateSequenceManagerOnCurrentThreadWithPump(
+        MessagePump::Create(type), std::move(settings)));
 
     // ThreadControllerWithMessagePumpImpl doesn't provide a default task
     // runner.
     default_task_queue_ =
         GetManager()->CreateTaskQueue(TaskQueue::Spec(QueueName::DEFAULT_TQ));
-    GetManager()->SetDefaultTaskRunner(default_task_queue_->task_runner());
+    GetManager()->SetDefaultTaskQueue(default_task_queue_.get());
   }
 
   ~SequenceManagerWithMessagePumpPerfTestDelegate() override { ShutDown(); }
@@ -252,6 +250,7 @@ class SameThreadTaskSource : public TaskSource {
     num_tasks_to_run_ = num_tasks_;
     // Post the initial task instead of running it synchronously to ensure that
     // all invocations happen on the same sequence.
+    --num_tasks_to_post_;
     PostTask(0);
   }
 

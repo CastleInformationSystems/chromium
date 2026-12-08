@@ -5,6 +5,7 @@
 #include "third_party/blink/renderer/modules/mediarecorder/media_recorder_handler.h"
 
 #include <algorithm>
+#include <cmath>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -47,6 +48,7 @@
 #include "third_party/blink/renderer/core/frame/local_dom_window.h"
 #include "third_party/blink/renderer/core/frame/local_frame.h"
 #include "third_party/blink/renderer/core/inspector/console_message.h"
+#include "third_party/blink/renderer/core/timing/performance.h"
 #include "third_party/blink/renderer/modules/mediarecorder/media_recorder.h"
 #include "third_party/blink/renderer/modules/mediarecorder/video_track_recorder.h"
 #include "third_party/blink/renderer/modules/mediastream/media_stream_video_track.h"
@@ -97,13 +99,9 @@ std::optional<VideoTrackRecorder::CodecProfile> VideoStringTagToCodecProfile(
   for (auto& codecs_tag : codecs_tags) {
     wtf_size_t codecs_start = codecs.find(codecs_tag);
     if (codecs_start != kNotFound) {
-      wtf_size_t codecs_end = codecs.find(",");
+      wtf_size_t codecs_end = codecs.find(',');
       auto codec_id =
-          codecs
-              .Substring(codecs_start,
-                         codecs_end == kNotFound ? UINT_MAX : codecs_end)
-              .StripWhiteSpace()
-              .Ascii();
+          codecs.substr(codecs_start, codecs_end).StripWhiteSpace().Ascii();
       // Do not use lowercase `codecId` here, as `codecId` is case sensitive
       // when parsing.
       if (auto result = media::ParseCodec(codec_id)) {
@@ -117,7 +115,7 @@ std::optional<VideoTrackRecorder::CodecProfile> VideoStringTagToCodecProfile(
 #endif
 
 media::AudioCodec AudioStringToAudioCodec(const String& codecs) {
-  String codecs_str = codecs.LowerASCII();
+  String codecs_str = codecs.ToAsciiLower();
 
   if (codecs_str.contains("opus")) {
     return media::AudioCodec::kOpus;
@@ -161,7 +159,7 @@ bool IsMp4MuxerRequired(const String& type) {
 bool ShouldAddParameterSetsToBitstream(const String& codecs) {
 #if BUILDFLAG(USE_PROPRIETARY_CODECS) || \
     BUILDFLAG(ENABLE_HEVC_PARSER_AND_HW_DECODER)
-  String codecs_str = codecs.LowerASCII();
+  String codecs_str = codecs.ToAsciiLower();
   return codecs_str.contains("hev1") || codecs_str.contains("avc3");
 #else
   return false;
@@ -176,7 +174,7 @@ bool ShouldAddParameterSetsToBitstream(const String& codecs) {
 // type is returned.
 VideoTrackRecorder::CodecProfile VideoStringToCodecProfile(
     const String& codecs) {
-  String codecs_str = codecs.LowerASCII();
+  String codecs_str = codecs.ToAsciiLower();
   media::VideoCodec codec = media::VideoCodec::kUnknown;
 
   if (codecs_str.contains("vp8")) {
@@ -214,8 +212,10 @@ VideoTrackRecorder::CodecProfile VideoStringToCodecProfile(
 
 MediaRecorderHandler::MediaRecorderHandler(
     scoped_refptr<base::SingleThreadTaskRunner> main_thread_task_runner,
-    KeyFrameRequestProcessor::Configuration key_frame_config)
+    KeyFrameRequestProcessor::Configuration key_frame_config,
+    bool cross_origin_isolated_capability)
     : key_frame_config_(key_frame_config),
+      cross_origin_isolated_capability_(cross_origin_isolated_capability),
       main_thread_task_runner_(std::move(main_thread_task_runner)),
       media_stream_observer_(std::make_unique<MediaStreamObserver>(this)) {}
 
@@ -247,7 +247,7 @@ bool MediaRecorderHandler::CanSupportMimeType(const String& type,
     builder.AppendRange(uma_key_vector, ".");
     String uma_handle = builder.ReleaseString();
     base::UmaHistogramEnumeration(
-        uma_handle.Ascii().c_str(),
+        uma_handle.Ascii(),
         VideoTrackRecorder::CodecHistogramFromCodec(profile.codec));
 
     if (!can_support) {
@@ -329,11 +329,11 @@ bool MediaRecorderHandler::CanSupportMimeTypeForCodec(const String& type,
   // after first '.' to do the case insensitive match based on historical
   // logic. For `video/mp4`, and `audio/mp4`, preserve the whole string to do
   // the case sensitive match.
-  String codec_string = String::FromUTF8(codec);
+  String codec_string = String::FromUtf8(codec);
   if (!mp4_mime_type) {
     auto str_index = codec.find_first_of('.');
     if (str_index != std::string::npos) {
-      codec_string = String::FromUTF8(codec.substr(0, str_index));
+      codec_string = String::FromUtf8(codec.substr(0, str_index));
     }
   }
 
@@ -526,36 +526,28 @@ bool MediaRecorderHandler::Start(int timeslice,
   DCHECK(media_stream_);
   DCHECK(timeslice_.is_zero());
   DCHECK(!muxer_adapter_);
-
   DCHECK(!is_media_stream_observer_);
-  media_stream_->AddObserver(media_stream_observer_->AsWeakPtr());
-  is_media_stream_observer_ = true;
-
-  timeslice_ = timeslice == std::numeric_limits<int>::max()
-                   ? base::TimeDelta::Max()
-                   : base::Milliseconds(timeslice);
-  slice_origin_timestamp_ = base::TimeTicks::Now();
-
-  audio_bits_per_second_ = audio_bits_per_second;
-  video_bits_per_second_ = video_bits_per_second;
 
   video_tracks_ = media_stream_->VideoComponents();
   audio_tracks_ = media_stream_->AudioComponents();
 
   if (video_tracks_.empty() && audio_tracks_.empty()) {
     LOG(WARNING) << __func__ << ": no media tracks.";
+    Stop();
     return false;
   }
 
   const bool use_video_tracks =
-      !video_tracks_.empty() &&
+      !video_tracks_.empty() && video_tracks_[0] &&
       video_tracks_[0]->GetReadyState() != MediaStreamSource::kReadyStateEnded;
   const bool use_audio_tracks =
-      !audio_tracks_.empty() && audio_tracks_[0]->GetPlatformTrack() &&
+      !audio_tracks_.empty() && audio_tracks_[0] &&
+      audio_tracks_[0]->GetPlatformTrack() &&
       audio_tracks_[0]->GetReadyState() != MediaStreamSource::kReadyStateEnded;
 
   if (!use_video_tracks && !use_audio_tracks) {
     LOG(WARNING) << __func__ << ": no tracks to be recorded.";
+    Stop();
     return false;
   }
 
@@ -568,12 +560,25 @@ bool MediaRecorderHandler::Start(int timeslice,
     const bool video_type_supported = CanSupportVideoType(type);
     const bool audio_type_supported = CanSupportAudioType(type);
     if (use_video_tracks && !video_type_supported) {
+      Stop();
       return false;
     }
     if (use_audio_tracks && !(video_type_supported || audio_type_supported)) {
+      Stop();
       return false;
     }
   }
+
+  media_stream_->AddObserver(media_stream_observer_->AsWeakPtr());
+  is_media_stream_observer_ = true;
+
+  timeslice_ = timeslice == std::numeric_limits<int>::max()
+                   ? base::TimeDelta::Max()
+                   : base::Milliseconds(timeslice);
+  slice_origin_timestamp_ = base::TimeTicks::Now();
+
+  audio_bits_per_second_ = audio_bits_per_second;
+  video_bits_per_second_ = video_bits_per_second;
 
   std::unique_ptr<media::Muxer> muxer;
   media::AudioCodec audio_codec = audio_codec_id_;
@@ -630,8 +635,7 @@ bool MediaRecorderHandler::Start(int timeslice,
     LOG_IF(WARNING, video_tracks_.size() > 1u)
         << "Recording multiple video tracks is not implemented. "
         << "Only recording first video track.";
-    if (!video_tracks_[0])
-      return false;
+    CHECK(video_tracks_[0]);
     UpdateTrackLiveAndEnabled(*video_tracks_[0], /*is_video=*/true);
 
     MediaStreamVideoTrack* const video_track =
@@ -644,12 +648,13 @@ bool MediaRecorderHandler::Start(int timeslice,
       video_recorders_.emplace_back(
           std::make_unique<VideoTrackRecorderPassthrough>(
               main_thread_task_runner_, video_tracks_[0],
-              weak_video_factory_.GetWeakCell(), key_frame_config_));
+              weak_video_factory_.GetWeakCell(), key_frame_config_,
+              cross_origin_isolated_capability_));
     } else {
       video_recorders_.emplace_back(std::make_unique<VideoTrackRecorderImpl>(
           main_thread_task_runner_, video_codec_profile_, video_tracks_[0],
           weak_video_factory_.GetWeakCell(), video_bits_per_second_,
-          key_frame_config_));
+          key_frame_config_, cross_origin_isolated_capability_));
     }
   }
 
@@ -659,8 +664,7 @@ bool MediaRecorderHandler::Start(int timeslice,
     LOG_IF(WARNING, audio_tracks_.size() > 1u)
         << "Recording multiple audio"
         << " tracks is not implemented.  Only recording first audio track.";
-    if (!audio_tracks_[0])
-      return false;
+    CHECK(audio_tracks_[0]);
     UpdateTrackLiveAndEnabled(*audio_tracks_[0], /*is_video=*/false);
 
     audio_recorders_.emplace_back(std::make_unique<AudioTrackRecorder>(
@@ -697,6 +701,8 @@ void MediaRecorderHandler::Stop() {
   timeslice_ = base::Milliseconds(0);
   video_recorders_.clear();
   audio_recorders_.clear();
+  video_tracks_.clear();
+  audio_tracks_.clear();
 }
 
 void MediaRecorderHandler::Pause() {
@@ -708,7 +714,7 @@ void MediaRecorderHandler::Pause() {
   for (const auto& audio_recorder : audio_recorders_)
     audio_recorder->Pause();
   if (muxer_adapter_) {
-    muxer_adapter_->Pause();
+    muxer_adapter_->Pause(CoarsenTimestamp(base::TimeTicks::Now()));
   }
 }
 
@@ -721,7 +727,7 @@ void MediaRecorderHandler::Resume() {
   for (const auto& audio_recorder : audio_recorders_)
     audio_recorder->Resume();
   if (muxer_adapter_) {
-    muxer_adapter_->Resume();
+    muxer_adapter_->Resume(CoarsenTimestamp(base::TimeTicks::Now()));
   }
 }
 
@@ -963,13 +969,15 @@ void MediaRecorderHandler::OnEncodedVideo(
         last_seen_codec_description_.size() &&
         last_seen_codec_description_ != codec_description.value() &&
         recorder_) {
-      const String& message = UNSAFE_TODO(String::Format(
-          "When using \"%s\" for mp4 encoding, the codec description is not "
-          "supposed to change during the entire recording. Normally, a change "
-          "in the encoding resolution may lead to this situation. "
-          "Consider switching to \"%s\" instead to resolve this problem",
-          video_codec == media::VideoCodec::kH264 ? "avc1" : "hvc1",
-          video_codec == media::VideoCodec::kH264 ? "avc3" : "hev1"));
+      const String& message =
+          StrCat({"When using \"",
+                  video_codec == media::VideoCodec::kH264 ? "avc1" : "hvc1",
+                  "\" for mp4 encoding, the codec description is not supposed "
+                  "to change during the entire recording. Normally, a change "
+                  "in the encoding resolution may lead to this situation. "
+                  "Consider switching to \"",
+                  video_codec == media::VideoCodec::kH264 ? "avc3" : "hev1",
+                  "\" instead to resolve this problem"});
       auto* context = recorder_->GetExecutionContext();
       if (context && !context->IsContextDestroyed()) {
         context->AddConsoleMessage(MakeGarbageCollected<ConsoleMessage>(
@@ -1015,9 +1023,9 @@ void MediaRecorderHandler::HandleEncodedVideo(
   if (*last_seen_codec_ != params.codec) {
     recorder_->OnError(
         DOMExceptionCode::kUnknownError,
-        String::Format("Video codec changed from %s to %s",
-                       media::GetCodecName(*last_seen_codec_).c_str(),
-                       media::GetCodecName(params.codec).c_str()));
+        StrCat({"Video codec changed from ",
+                media::GetCodecName(*last_seen_codec_).c_str(), " to ",
+                media::GetCodecName(params.codec).c_str()}));
     return;
   }
   if (!muxer_adapter_) {
@@ -1025,7 +1033,7 @@ void MediaRecorderHandler::HandleEncodedVideo(
   }
   if (!muxer_adapter_->OnEncodedVideo(params, std::move(encoded_data),
                                       std::move(codec_description),
-                                      timestamp)) {
+                                      CoarsenTimestamp(timestamp))) {
     recorder_->OnError(DOMExceptionCode::kUnknownError,
                        "Error muxing video data");
   }
@@ -1043,17 +1051,38 @@ void MediaRecorderHandler::OnEncodedAudio(
   }
   if (!muxer_adapter_->OnEncodedAudio(params, std::move(encoded_data),
                                       std::move(codec_description),
-                                      timestamp)) {
+                                      CoarsenTimestamp(timestamp))) {
     recorder_->OnError(DOMExceptionCode::kUnknownError,
                        "Error muxing audio data");
   }
+}
+
+base::TimeTicks MediaRecorderHandler::CoarsenTimestamp(
+    base::TimeTicks timestamp) const {
+  // The muxer serializes timestamps into the recorded bytes at a resolution
+  // that can be finer than what `performance.now()` exposes (e.g. 30 kHz for
+  // MP4 video), and the bytes are handed to the page. Apply the same clamping
+  // as `performance.now()` so that recordings can't be used as a
+  // high-resolution timer. Clamping absolute time keeps the same grid as
+  // `Performance::MonotonicTimeToDOMHighResTimeStamp()`, and using the
+  // clamper backing `performance.now()` avoids exposing a second, differently
+  // jittered clock that could be combined with it.
+  if (timestamp.is_null()) {
+    return timestamp;
+  }
+  const double clamped_ms = Performance::ClampTimeResolution(
+      timestamp.since_origin(), cross_origin_isolated_capability_);
+  return base::TimeTicks() +
+         base::Microseconds(
+             std::round(clamped_ms * base::Time::kMicrosecondsPerMillisecond));
 }
 
 void MediaRecorderHandler::OnAudioEncodingError(
     media::EncoderStatus error_status) {
   DCHECK(main_thread_task_runner_->RunsTasksInCurrentSequence());
   recorder_->OnError(DOMExceptionCode::kEncodingError,
-                     String(media::EncoderStatusCodeToString(error_status)));
+                     String(media::EncoderStatusTraits::ReadableCodeName(
+                         error_status.code())));
 }
 
 std::unique_ptr<media::VideoEncoderMetricsProvider>
@@ -1137,32 +1166,66 @@ void MediaRecorderHandler::OnSourceReadyStateChanged() {
 void MediaRecorderHandler::OnVideoFrameForTesting(
     scoped_refptr<media::VideoFrame> frame,
     const TimeTicks& timestamp) {
-  for (const auto& recorder : video_recorders_) {
+  if (video_recorders_.empty()) {
+    return;
+  }
+  Vector<std::unique_ptr<VideoTrackRecorder>> recorders;
+  recorders.swap(video_recorders_);
+  for (const auto& recorder : recorders) {
     recorder->OnVideoFrameForTesting(frame, timestamp,
                                      /*allow_vea_encoder=*/true);
+  }
+  if (recording_ && video_recorders_.empty()) {
+    video_recorders_.swap(recorders);
   }
 }
 
 void MediaRecorderHandler::OnEncodedVideoFrameForTesting(
     scoped_refptr<EncodedVideoFrame> frame,
     const base::TimeTicks& timestamp) {
-  for (const auto& recorder : video_recorders_) {
+  if (video_recorders_.empty()) {
+    return;
+  }
+  Vector<std::unique_ptr<VideoTrackRecorder>> recorders;
+  recorders.swap(video_recorders_);
+  for (const auto& recorder : recorders) {
     recorder->OnEncodedVideoFrameForTesting(base::TimeTicks::Now(), frame,
                                             timestamp);
+  }
+  if (recording_ && video_recorders_.empty()) {
+    video_recorders_.swap(recorders);
   }
 }
 
 void MediaRecorderHandler::OnAudioBusForTesting(
     const media::AudioBus& audio_bus,
     const base::TimeTicks& timestamp) {
-  for (const auto& recorder : audio_recorders_)
+  if (audio_recorders_.empty()) {
+    return;
+  }
+  Vector<std::unique_ptr<AudioTrackRecorder>> recorders;
+  recorders.swap(audio_recorders_);
+  for (const auto& recorder : recorders) {
     recorder->OnData(audio_bus, timestamp);
+  }
+  if (recording_ && audio_recorders_.empty()) {
+    audio_recorders_.swap(recorders);
+  }
 }
 
 void MediaRecorderHandler::SetAudioFormatForTesting(
     const media::AudioParameters& params) {
-  for (const auto& recorder : audio_recorders_)
+  if (audio_recorders_.empty()) {
+    return;
+  }
+  Vector<std::unique_ptr<AudioTrackRecorder>> recorders;
+  recorders.swap(audio_recorders_);
+  for (const auto& recorder : recorders) {
     recorder->OnSetFormat(params);
+  }
+  if (recording_ && audio_recorders_.empty()) {
+    audio_recorders_.swap(recorders);
+  }
 }
 
 void MediaRecorderHandler::Trace(Visitor* visitor) const {
@@ -1185,10 +1248,11 @@ void MediaRecorderHandler::OnVideoEncodingError(
     // See https://crbug.com/441921804 for more details.
     base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
         FROM_HERE,
-        blink::BindOnce(
-            &MediaRecorder::OnError, WrapWeakPersistent(recorder_.Get()),
-            DOMExceptionCode::kEncodingError,
-            String(media::EncoderStatusCodeToString(error_status))));
+        blink::BindOnce(&MediaRecorder::OnError,
+                        WrapWeakPersistent(recorder_.Get()),
+                        DOMExceptionCode::kEncodingError,
+                        String(media::EncoderStatusTraits::ReadableCodeName(
+                            error_status.code()))));
   }
 }
 

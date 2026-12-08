@@ -7,6 +7,7 @@
 #include "base/functional/callback_helpers.h"
 #include "components/vector_icons/vector_icons.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "ui/base/ui_base_features.h"
 #include "ui/gfx/vector_icon_types.h"
 
 namespace ash {
@@ -23,7 +24,6 @@ TEST(SystemNotificationBuilderTest, TrivialSetters) {
   EXPECT_EQ(notification.title(), u"");
   EXPECT_EQ(notification.message(), u"");
   EXPECT_EQ(notification.display_source(), u"");
-  EXPECT_FALSE(notification.origin_url().is_valid());
   EXPECT_EQ(notification.delegate(), nullptr);
   EXPECT_EQ(&notification.vector_small_image(), &gfx::VectorIcon::EmptyIcon());
   EXPECT_EQ(notification.rich_notification_data().progress, 0);
@@ -38,14 +38,15 @@ TEST(SystemNotificationBuilderTest, TrivialSetters) {
           .SetTitle(u"title")
           .SetMessage(u"message")
           .SetDisplaySource(u"test")
-          .SetOriginUrl(GURL("https://chromium.org"))
           .SetNotifierId(message_center::NotifierId(
               message_center::NotifierType::SYSTEM_COMPONENT, "notifier id",
               NotificationCatalogName::kTestCatalogName))
           .SetDelegate(base::MakeRefCounted<
                        message_center::HandleNotificationClickDelegate>(
               base::DoNothingAs<void()>()))
-          .SetSmallImage(vector_icons::kSettingsIcon)
+          .SetSmallImage(::features::IsRoundedIconsEnabled()
+                             ? vector_icons::kSettingsFilledIcon
+                             : vector_icons::kSettingsOldIcon)
           .SetOptionalFields(optional_data)
           .SetWarningLevel(
               message_center::SystemNotificationWarningLevel::WARNING)
@@ -56,9 +57,11 @@ TEST(SystemNotificationBuilderTest, TrivialSetters) {
   EXPECT_EQ(notification.title(), u"title");
   EXPECT_EQ(notification.message(), u"message");
   EXPECT_EQ(notification.display_source(), u"test");
-  EXPECT_TRUE(notification.origin_url().is_valid());
   EXPECT_NE(notification.delegate(), nullptr);
-  EXPECT_EQ(&notification.vector_small_image(), &vector_icons::kSettingsIcon);
+  EXPECT_EQ(
+      &notification.vector_small_image(),
+      &(::features::IsRoundedIconsEnabled() ? vector_icons::kSettingsFilledIcon
+                                            : vector_icons::kSettingsOldIcon));
   EXPECT_EQ(notification.rich_notification_data().progress, 1);
   EXPECT_EQ(notification.system_notification_warning_level(),
             message_center::SystemNotificationWarningLevel::WARNING);

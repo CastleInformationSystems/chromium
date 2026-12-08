@@ -22,6 +22,7 @@
 #include "components/exo/display.h"
 #include "components/exo/shell_surface.h"
 #include "components/exo/test/exo_test_base.h"
+#include "components/exo/test/mock_security_delegate.h"
 #include "components/exo/test/shell_surface_builder.h"
 #include "components/exo/wayland/server_util.h"
 #include "ui/aura/window_delegate.h"
@@ -60,9 +61,12 @@ using ScopedWlResource = std::unique_ptr<wl_resource, WlResourceDeleter>;
 class WaylandRemoteShellTest : public test::ExoTestBase {
  public:
   WaylandRemoteShellTest()
-      : test::ExoTestBase(base::test::TaskEnvironment::TimeSource::MOCK_TIME) {}
+      : test::ExoTestBase(base::test::TaskEnvironment::TimeSource::MOCK_TIME) {
+    current_ = this;
+  }
   WaylandRemoteShellTest(const WaylandRemoteShellTest&) = delete;
   WaylandRemoteShellTest& operator=(const WaylandRemoteShellTest&) = delete;
+  ~WaylandRemoteShellTest() override { current_ = nullptr; }
 
   // test::ExoTestBase:
   void SetUp() override {
@@ -117,16 +121,16 @@ class WaylandRemoteShellTest : public test::ExoTestBase {
 
   wl_resource* wl_remote_surface() { return wl_remote_surface_resource_.get(); }
 
-  static std::vector<RemoteShellEventType> remote_shell_event_sequence() {
+  std::vector<RemoteShellEventType> remote_shell_event_sequence() const {
     return remote_shell_event_sequence_;
   }
 
-  static std::vector<WaylandRemoteShell::BoundsChangeData>
-  remote_shell_requested_bounds_changes() {
+  std::vector<WaylandRemoteShell::BoundsChangeData>
+  remote_shell_requested_bounds_changes() const {
     return remote_shell_requested_bounds_changes_;
   }
 
-  static int last_desktop_focus_state() { return last_desktop_focus_state_; }
+  int last_desktop_focus_state() const { return last_desktop_focus_state_; }
 
  private:
   std::unique_ptr<Display> display_;
@@ -139,11 +143,14 @@ class WaylandRemoteShellTest : public test::ExoTestBase {
 
   std::unique_ptr<WaylandRemoteShell> shell_;
 
-  static std::vector<RemoteShellEventType> remote_shell_event_sequence_;
-  static std::vector<WaylandRemoteShell::BoundsChangeData>
+  // The event mapping callbacks are captureless, so they record through this.
+  static WaylandRemoteShellTest* current_;
+
+  std::vector<RemoteShellEventType> remote_shell_event_sequence_;
+  std::vector<WaylandRemoteShell::BoundsChangeData>
       remote_shell_requested_bounds_changes_;
 
-  static uint32_t last_desktop_focus_state_;
+  uint32_t last_desktop_focus_state_ = 0;
 
   const WaylandRemoteShellEventMapping test_event_mapping_ = {
       /*send_window_geometry_changed=*/+[](struct wl_resource*,
@@ -170,9 +177,9 @@ class WaylandRemoteShellTest : public test::ExoTestBase {
           int32_t width,
           int32_t height,
           uint32_t reason) {
-        remote_shell_event_sequence_.push_back(
+        current_->remote_shell_event_sequence_.push_back(
             RemoteShellEventType::kSendBoundsChanged);
-        remote_shell_requested_bounds_changes_.emplace_back(
+        current_->remote_shell_requested_bounds_changes_.emplace_back(
             (((int64_t)display_id_hi << 32) | display_id_lo),
             gfx::Rect(x, y, width, height),
             static_cast<zcr_remote_surface_v1_bounds_change_reason>(reason));
@@ -181,7 +188,7 @@ class WaylandRemoteShellTest : public test::ExoTestBase {
       +[](struct wl_resource*, struct wl_resource*, struct wl_resource*) {},
       /*send_desktop_focus_state_changed=*/
       +[](struct wl_resource*, uint32_t state) {
-        last_desktop_focus_state_ = state;
+        current_->last_desktop_focus_state_ = state;
       },
       /*send_workspace_info=*/
       +[](struct wl_resource*,
@@ -203,7 +210,7 @@ class WaylandRemoteShellTest : public test::ExoTestBase {
           int32_t,
           uint32_t,
           struct wl_array*) {
-        remote_shell_event_sequence_.push_back(
+        current_->remote_shell_event_sequence_.push_back(
             RemoteShellEventType::kSendWorkspaceInfo);
       },
       /*send_drag_finished=*/
@@ -222,11 +229,7 @@ class WaylandRemoteShellTest : public test::ExoTestBase {
       /*has_bounds_change_reason_float=*/true,
   };
 };
-std::vector<RemoteShellEventType>
-    WaylandRemoteShellTest::remote_shell_event_sequence_;
-std::vector<WaylandRemoteShell::BoundsChangeData>
-    WaylandRemoteShellTest::remote_shell_requested_bounds_changes_;
-uint32_t WaylandRemoteShellTest::last_desktop_focus_state_ = 0;
+WaylandRemoteShellTest* WaylandRemoteShellTest::current_ = nullptr;
 
 // Test that all bounds change requests are deferred while the tablet transition
 // is happening until it's finished.
@@ -697,6 +700,36 @@ TEST_F(WaylandRemoteShellTest, DeviceScaleFactorChange) {
   EXPECT_EQ(window->GetBoundsInRootWindow(), bounds_in_dp);
   EXPECT_EQ(window->delegate()->GetMinimumSize(), min_size_in_dp);
   EXPECT_EQ(window->delegate()->GetMaximumSize(), max_size_in_dp);
+}
+
+TEST_F(WaylandRemoteShellTest, ActivateRespectsSecurityDelegate) {
+  wl_resource* v1_remote_surface =
+      wl_resource_create(wl_client(), &zcr_remote_surface_v1_interface, 1, 0);
+
+  test::MockSecurityDelegate mock_security_delegate;
+
+  auto shell_surface =
+      exo::test::ShellSurfaceBuilder({256, 256})
+          .SetDelegate(shell()->CreateShellSurfaceDelegate(v1_remote_surface))
+          .SetSecurityDelegate(&mock_security_delegate)
+          .BuildClientControlledShellSurface();
+
+  wl_resource_set_user_data(v1_remote_surface, shell_surface.get());
+
+  // Expect CanSelfActivate to be called once and return false.
+  EXPECT_CALL(mock_security_delegate, CanSelfActivate(testing::_))
+      .WillOnce(testing::Return(false));
+
+  shell_surface->GetWidget()->Deactivate();
+  EXPECT_FALSE(shell_surface->GetWidget()->IsActive());
+
+  zcr_remote_shell::remote_surface_activate(wl_client(), v1_remote_surface, 0);
+
+  // Verify that the window is NOT active.
+  EXPECT_FALSE(shell_surface->GetWidget()->IsActive());
+
+  shell_surface.reset();
+  wl_resource_destroy(v1_remote_surface);
 }
 
 }  // namespace wayland

@@ -9,8 +9,6 @@ import android.animation.AnimatorSet;
 import android.animation.ObjectAnimator;
 import android.animation.TimeAnimator;
 import android.animation.TimeAnimator.TimeListener;
-import android.animation.ValueAnimator;
-import android.animation.ValueAnimator.AnimatorUpdateListener;
 import android.content.Context;
 import android.graphics.Color;
 import android.util.AttributeSet;
@@ -20,7 +18,6 @@ import android.view.animation.Interpolator;
 import android.widget.ProgressBar;
 
 import androidx.core.view.ViewCompat;
-import androidx.core.view.animation.PathInterpolatorCompat;
 
 import org.chromium.base.MathUtils;
 import org.chromium.base.ThreadUtils;
@@ -70,6 +67,7 @@ public class ToolbarProgressBar extends ClipDrawableProgressBar
     private static final long ANIMATION_START_THRESHOLD = 5000;
 
     private static final long HIDE_DELAY_MS = 100;
+    private static final long HIDE_DELAY_MS_WITH_JUMP_TO_END = 300;
 
     // Android progress bar animation constants
     private static final float THEMED_BACKGROUND_WHITE_FRACTION = 0.2f;
@@ -80,18 +78,19 @@ public class ToolbarProgressBar extends ClipDrawableProgressBar
 
     // Composited progress bar animation constants
     private static final long LOADING_ANIMATION_DURATION_MS = 3000;
-    private static final long FINISH_ANIMATION_DURATION_MS = 1000;
 
     @Nullable private Integer mCachedFpsCap;
 
     /** Whether or not the progress bar has started processing updates. */
     private boolean mIsStarted;
 
+    /** Whether the progress bar's window is currently visible. */
+    private boolean mIsWindowVisible = true;
+
     /** The target progress the smooth animation should move to (when animating smoothly). */
     private float mTargetProgress;
 
     private long mTimeSinceLastFrameMs;
-    private long mLastUpdateTimeMs;
 
     /** The current progress displayed by the animation. */
     private float mAnimatedProgress;
@@ -115,14 +114,12 @@ public class ToolbarProgressBar extends ClipDrawableProgressBar
             new Runnable() {
                 @Override
                 public void run() {
-                    if (!mIsStarted) {
+                    if (!mIsStarted || !isAttachedToWindow() || !isWindowVisibleForAnimation()) {
                         return;
                     }
                     mAnimationLogic.reset(getProgress());
 
-                    if (!shouldAnimateCompositedLayer()) {
-                        mSmoothProgressAnimator.start();
-                    }
+                    mSmoothProgressAnimator.start();
 
                     if (mAnimatingView != null) {
                         int width =
@@ -138,6 +135,20 @@ public class ToolbarProgressBar extends ClipDrawableProgressBar
                         }
                         mAnimatingView.startAnimation();
                     }
+                }
+            };
+
+    private final Runnable mHideProgressBarRunnable =
+            () -> {
+                if (isAttachedToWindow()) {
+                    hideProgressBar(true);
+                }
+            };
+
+    private final Runnable mHideProgressBarRunnableWithoutFade =
+            () -> {
+                if (isAttachedToWindow()) {
+                    hideProgressBar(false);
                 }
             };
 
@@ -207,39 +218,9 @@ public class ToolbarProgressBar extends ClipDrawableProgressBar
                 }
             };
 
-    private final ValueAnimator mProgressBarAnimationBc25 = ValueAnimator.ofFloat(0, 1);
-    AnimatorUpdateListener mProgressBarAnimationBc25Listener =
-            new AnimatorUpdateListener() {
-                @Override
-                public void onAnimationUpdate(ValueAnimator animation) {
-                    float progress = (float) animation.getAnimatedValue();
-                    mAnimatedProgress = progress;
-                    if (MathUtils.areFloatsEqual(mAnimatedProgress, 1.f)) {
-                        ToolbarProgressBar.super.setProgress(mAnimatedProgress);
-                        finish(true);
-                    } else {
-                        long currentTime = animation.getCurrentPlayTime();
-                        // currentTime is always 0 on the first frame
-                        if (currentTime != 0) {
-                            mTimeSinceLastFrameMs = currentTime - mLastUpdateTimeMs;
-                            long fps = (long) (1000 * 1.0f / mTimeSinceLastFrameMs);
-                            long fpsCap = getCompositedAnimationFpsCap();
-                            if (fpsCap > 0 && fps > fpsCap) {
-                                return;
-                            }
-                            mTimeSinceLastFrameMs = 0;
-                        }
-                        ToolbarProgressBar.super.setProgress(mAnimatedProgress);
-                        mLastUpdateTimeMs = currentTime;
-                    }
-                }
-            };
-
     {
-        // manually selected to look like bc25 mocks
-        mProgressBarAnimationBc25.setInterpolator(
-                PathInterpolatorCompat.create(0.57f, 0f, 0.12f, 1.0f));
-        mProgressBarAnimationBc25.setDuration(FINISH_ANIMATION_DURATION_MS);
+        mSmoothProgressAnimator.setTimeListener(mSmoothProgressAnimatorListener);
+        mCompositedProgressBarAnimation.setTimeListener(mCompositedProgressBarAnimationListener);
     }
 
     /**
@@ -296,30 +277,46 @@ public class ToolbarProgressBar extends ClipDrawableProgressBar
     }
 
     @Override
-    public void onAttachedToWindow() {
-        super.onAttachedToWindow();
-
-        mSmoothProgressAnimator.setTimeListener(mSmoothProgressAnimatorListener);
-
-        if (shouldAnimateCompositedLayer()) {
-            mCompositedProgressBarAnimation.setTimeListener(
-                    mCompositedProgressBarAnimationListener);
-            mProgressBarAnimationBc25.addUpdateListener(mProgressBarAnimationBc25Listener);
+    protected void onWindowVisibilityChanged(int visibility) {
+        super.onWindowVisibilityChanged(visibility);
+        mIsWindowVisible = (visibility == VISIBLE);
+        if (!ChromeFeatureList.sAndroidProgressBarCancelOnWindowInvisible.isEnabled()) {
+            return;
         }
+        if (!mIsWindowVisible) {
+            cancelProgressAnimations();
+            if (mIsStarted) {
+                if (MathUtils.areFloatsEqual(mTargetProgress, 1.0f) || mTargetProgress > 1.0f) {
+                    finish(false);
+                } else {
+                    super.setProgress(mTargetProgress);
+                }
+            }
+        } else if (mIsStarted) {
+            removeCallbacks(mStartSmoothIndeterminate);
+            postDelayed(mStartSmoothIndeterminate, ANIMATION_START_THRESHOLD);
+        }
+    }
+
+    private boolean isWindowVisibleForAnimation() {
+        return mIsWindowVisible
+                || !ChromeFeatureList.sAndroidProgressBarCancelOnWindowInvisible.isEnabled();
     }
 
     @Override
     public void onDetachedFromWindow() {
         super.onDetachedFromWindow();
 
+        removeCallbacks(mHideProgressBarRunnable);
+        removeCallbacks(mHideProgressBarRunnableWithoutFade);
         mSmoothProgressAnimator.setTimeListener(null);
-        mSmoothProgressAnimator.cancel();
+        cancelProgressAnimations();
 
         if (shouldAnimateCompositedLayer()) {
-            mCompositedProgressBarAnimation.setTimeListener(null);
-            mCompositedProgressBarAnimation.cancel();
-            mProgressBarAnimationBc25.removeAllUpdateListeners();
-            mProgressBarAnimationBc25.cancel();
+            if (ChromeFeatureList.sAndroidApb144Patch6.isEnabled()) {
+                mCompositedProgressBarAnimation.setTimeListener(null);
+                mCompositedProgressBarAnimation.cancel();
+            }
         }
     }
 
@@ -342,17 +339,17 @@ public class ToolbarProgressBar extends ClipDrawableProgressBar
 
         mIsStarted = true;
         mProgressStartCount++;
+        mTargetProgress = 0.0f;
 
-        removeCallbacks(mStartSmoothIndeterminate);
-        postDelayed(mStartSmoothIndeterminate, ANIMATION_START_THRESHOLD);
-
-        if (shouldAnimateCompositedLayer()) {
-            mProgressBarAnimationBc25.cancel();
-            mCompositedProgressBarAnimation.cancel();
+        cancelProgressAnimations();
+        if (isWindowVisibleForAnimation()) {
+            postDelayed(mStartSmoothIndeterminate, ANIMATION_START_THRESHOLD);
         }
 
         super.setProgress(0.0f);
-        mAnimatedProgress = 0.0f;
+        if (ChromeFeatureList.sAndroidApb144Patch6.isEnabled()) {
+            mAnimatedProgress = 0.0f;
+        }
         mAnimationLogic.reset(0.0f);
         animateAlphaTo(1.0f);
     }
@@ -376,37 +373,46 @@ public class ToolbarProgressBar extends ClipDrawableProgressBar
     public void finish(boolean fadeOut) {
         ThreadUtils.assertOnUiThread();
 
+        // If apb is enabled and we're jumping to the end, whether or not the progress bar fades out
+        // also depends on the feature param, not only the value of fadeOut. When fadeOut is false,
+        // the progress bar should disappear immediately. When fadeOut is true, we will fade if the
+        // feature param with fade is enabled.
+        // Here, we update the progress to 1.0 regardless of the value of fadeOut, so that it jumps
+        // to the end immediately. Afterwards, we check fadeOut and the feature param to fade.
+        boolean apbJumpToCompletionWithFade =
+                ChromeFeatureList.sAndroidApbJumpToCompletionWithFade.getValue();
+        boolean apbJumpToCompletionNoFade =
+                ChromeFeatureList.sAndroidApbJumpToCompletionNoFade.getValue();
         if (!MathUtils.areFloatsEqual(getProgress(), 1.0f)) {
-            // If any of the animators are running while this method is called, set the internal
-            // progress and wait for the animation to end.
-            setProgress(1.0f);
-            if (fadeOut
-                    && shouldAnimateCompositedLayer()
-                    && !mProgressBarAnimationBc25.isRunning()) {
-                mCompositedProgressBarAnimation.cancel();
-                mLastUpdateTimeMs = 0;
-                mProgressBarAnimationBc25.setFloatValues(mAnimatedProgress, 1.0f);
-                mProgressBarAnimationBc25.start();
-            }
-            if (areProgressAnimatorsRunning() && fadeOut) return;
-        }
+            if (apbJumpToCompletionWithFade || apbJumpToCompletionNoFade) {
+                super.setProgress(1.0f);
+            } else {
+                setProgress(1.0f);
 
-        if (shouldAnimateCompositedLayer()) {
-            mCompositedProgressBarAnimation.cancel();
-            mProgressBarAnimationBc25.cancel();
+                if (areProgressAnimatorsRunning() && fadeOut) return;
+            }
         }
 
         mIsStarted = false;
         mTargetProgress = 0;
 
-        removeCallbacks(mStartSmoothIndeterminate);
-        if (mAnimatingView != null) {
-            mAnimatingView.cancelAnimation();
+        cancelProgressAnimations();
+
+        if (shouldAnimateCompositedLayer() && ChromeFeatureList.sAndroidApb144Patch6.isEnabled()) {
+            mCompositedProgressBarAnimation.cancel();
         }
-        mSmoothProgressAnimator.cancel();
 
         if (fadeOut) {
-            postDelayed(() -> hideProgressBar(true), HIDE_DELAY_MS);
+            if (apbJumpToCompletionNoFade) {
+                postDelayed(mHideProgressBarRunnableWithoutFade, HIDE_DELAY_MS_WITH_JUMP_TO_END);
+            } else {
+                long hideDelay = HIDE_DELAY_MS;
+                if (apbJumpToCompletionWithFade) {
+                    hideDelay = HIDE_DELAY_MS_WITH_JUMP_TO_END;
+                }
+                removeCallbacks(mHideProgressBarRunnable);
+                postDelayed(mHideProgressBarRunnable, hideDelay);
+            }
         } else {
             hideProgressBar(false);
         }
@@ -421,9 +427,6 @@ public class ToolbarProgressBar extends ClipDrawableProgressBar
 
         if (mIsStarted) return;
         if (!animate) animate().cancel();
-        if (shouldAnimateCompositedLayer() && mAnimatingView != null) {
-            mAnimatingView.setVisibility(INVISIBLE);
-        }
 
         // Make invisible.
         if (animate) {
@@ -433,15 +436,24 @@ public class ToolbarProgressBar extends ClipDrawableProgressBar
         }
     }
 
+    private void cancelProgressAnimations() {
+        removeCallbacks(mStartSmoothIndeterminate);
+        if (mAnimatingView != null) {
+            mAnimatingView.cancelAnimation();
+        }
+        mSmoothProgressAnimator.cancel();
+    }
+
     /**
      * @return Whether any animator that delays the showing of progress is running.
      */
     private boolean areProgressAnimatorsRunning() {
-        boolean areCompositedAnimationsRunning =
-                shouldAnimateCompositedLayer()
-                        ? mCompositedProgressBarAnimation.isRunning()
-                                || mProgressBarAnimationBc25.isRunning()
-                        : false;
+        boolean areCompositedAnimationsRunning = false;
+        if (shouldAnimateCompositedLayer()) {
+            if (ChromeFeatureList.sAndroidApb144Patch6.isEnabled()) {
+                areCompositedAnimationsRunning = mCompositedProgressBarAnimation.isRunning();
+            }
+        }
         return mSmoothProgressAnimator.isRunning() || areCompositedAnimationsRunning;
     }
 
@@ -482,10 +494,17 @@ public class ToolbarProgressBar extends ClipDrawableProgressBar
 
     // ClipDrawableProgressBar implementation.
 
+    /**
+     * Sets the target progress of animations. This will change the final position the progress bar
+     * will animate to, but will not immediately update the location of the progress bar. If an
+     * immediate update is needed, call super.setProgress.
+     *
+     * @param targetProgress The new progress the progress bar should animate to.
+     */
     @Override
-    public void setProgress(float progress) {
+    public void setProgress(float targetProgress) {
         ThreadUtils.assertOnUiThread();
-        setProgressInternal(progress);
+        setProgressInternal(targetProgress);
     }
 
     /**
@@ -500,19 +519,20 @@ public class ToolbarProgressBar extends ClipDrawableProgressBar
         // smooth-indeterminate animation.
         removeCallbacks(mStartSmoothIndeterminate);
 
-        if (shouldAnimateCompositedLayer()) {
+        if (shouldAnimateCompositedLayer() && ChromeFeatureList.sAndroidApb144Patch6.isEnabled()) {
             if (mAnimatingView != null && !mAnimatingView.isRunning()) {
                 postDelayed(mStartSmoothIndeterminate, ANIMATION_START_THRESHOLD);
             }
+            if (!mCompositedProgressBarAnimation.isRunning()) {
+                mCompositedProgressBarAnimation.start();
+            }
         } else {
             if (!mSmoothProgressAnimator.isRunning()) {
-                postDelayed(mStartSmoothIndeterminate, ANIMATION_START_THRESHOLD);
+                if (isWindowVisibleForAnimation()) {
+                    postDelayed(mStartSmoothIndeterminate, ANIMATION_START_THRESHOLD);
+                }
                 super.setProgress(mTargetProgress);
             }
-        }
-
-        if (shouldAnimateCompositedLayer() && !mCompositedProgressBarAnimation.isRunning()) {
-            mCompositedProgressBarAnimation.start();
         }
 
         sendAccessibilityEvent(AccessibilityEvent.TYPE_VIEW_SELECTED);
@@ -543,7 +563,8 @@ public class ToolbarProgressBar extends ClipDrawableProgressBar
             boolean shouldUpdateAnimatingView = true;
             if (shouldAnimateCompositedLayer()
                     && visibility == VISIBLE
-                    && !mAnimatingView.isRunning()) {
+                    && !mAnimatingView.isRunning()
+                    && ChromeFeatureList.sAndroidApb144Patch8.isEnabled()) {
                 shouldUpdateAnimatingView = false;
             }
 

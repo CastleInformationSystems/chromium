@@ -123,6 +123,7 @@ source_set("vaapi_status") {
   sources = [ "vaapi_status.h" ]
 
   visibility = [
+    ":common",
     ":vaapi",
     "//media/mojo/mojom/stable:*",
   ]
@@ -144,13 +145,16 @@ source_set("common") {
     "//base",
     "//build/config/linux/libdrm",
     "//media",
+    "//media/gpu:buffer_validation",
     "//media/gpu:common",
     "//media/gpu/chromeos:fourcc",
     "//ui/gfx/geometry",
   ]
   deps = [
     ":libva_stubs",
+    "//gpu/config",
     "//media/gpu/chromeos:video_frame_resource",
+    "//media/gpu/vaapi:vaapi_status",
     "//third_party/libyuv",
     "//ui/base:features",
     "//ui/gfx:memory_buffer",
@@ -184,6 +188,7 @@ source_set("unit_test") {
   testonly = true
   sources = [
     "h264_vaapi_video_encoder_delegate_unittest.cc",
+    "test_utils_unittest.cc",
     "vaapi_video_encode_accelerator_unittest.cc",
     "vaapi_wrapper_unittest.cc",
     "vp9_vaapi_video_encoder_delegate_unittest.cc",
@@ -191,6 +196,7 @@ source_set("unit_test") {
   deps = [
     ":common",
     ":vaapi",
+    ":vaapi_test_utils",
     "//base",
     "//base/test:test_support",
     "//gpu:test_support",

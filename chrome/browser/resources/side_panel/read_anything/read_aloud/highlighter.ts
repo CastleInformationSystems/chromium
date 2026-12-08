@@ -4,14 +4,16 @@
 
 import {assert} from '//resources/js/assert.js';
 
+import type {AudioBrowserProxy} from './audio_browser_proxy.js';
+import {AudioBrowserProxyImpl} from './audio_browser_proxy.js';
 import {MovementGranularity, PhraseHighlight, SentenceHighlight, WordHighlight} from './movement.js';
 import type {Highlight} from './movement.js';
-import {getReadAloudModel} from './read_aloud_model_browser_proxy.js';
-import type {ReadAloudModelBrowserProxy} from './read_aloud_model_browser_proxy.js';
+import {getReadAloudModel} from './read_aloud_model.js';
+import type {ReadAloudModel} from './read_aloud_model.js';
 import type {Segment} from './read_aloud_types.js';
 import {getCurrentSpeechRate} from './speech_presentation_rules.js';
 import {VoiceLanguageController} from './voice_language_controller.js';
-import {isEspeak} from './voice_language_conversions.js';
+import {hasEspeakIdentifier} from './voice_language_conversions.js';
 import {WordBoundaries} from './word_boundaries.js';
 
 // Manages state and drawing of visual highlights for read aloud.
@@ -21,7 +23,9 @@ export class ReadAloudHighlighter {
   private wordBoundaries_: WordBoundaries = WordBoundaries.getInstance();
   private allowAutoScroll_ = true;
   private voiceLanguageController_ = VoiceLanguageController.getInstance();
-  private readAloudModel_: ReadAloudModelBrowserProxy = getReadAloudModel();
+  private readAloudModel_: ReadAloudModel = getReadAloudModel();
+  private audioBrowserProxy_: AudioBrowserProxy =
+      AudioBrowserProxyImpl.getInstance();
 
   hasCurrentGranularity(): boolean {
     return !!this.currentGranularity_;
@@ -32,12 +36,15 @@ export class ReadAloudHighlighter {
         !!this.currentGranularity_ && this.currentGranularity_.isVisible();
   }
 
+  // Highlights the current granularity. `sentenceSegments` is only used for
+  // sentence highlighting. Returns the current word's segments when word
+  // highlighting is used, or null otherwise.
   highlightCurrentGranularity(
-      segments: Segment[], scrollIntoView: boolean,
-      shouldUpdateSentenceHighlight: boolean): void {
+      sentenceSegments: Segment[], scrollIntoView: boolean,
+      shouldUpdateSentenceHighlight: boolean): Segment[]|null {
     const highlightGranularity = this.getEffectiveHighlightingGranularity_();
     switch (highlightGranularity) {
-      case chrome.readingMode.noHighlighting:
+      case this.audioBrowserProxy_.getNoHighlighting():
       // Even without highlighting, we may still need to calculate the sentence
       // highlight, so that it's visible as soon as the user turns on sentence
       // highlighting. The highlight will not be visible, since the highlight
@@ -45,18 +52,17 @@ export class ReadAloudHighlighter {
       // recalculate the sentence highlights sometimes, such as during word
       // boundary events when sentence highlighting is used, since these
       // highlights have already been calculated.
-      case chrome.readingMode.sentenceHighlighting:
+      case this.audioBrowserProxy_.getSentenceHighlighting():
         if (shouldUpdateSentenceHighlight) {
-          this.highlightCurrentSentence_(segments, scrollIntoView);
+          this.highlightCurrentSentence_(sentenceSegments, scrollIntoView);
         }
-        break;
-      case chrome.readingMode.wordHighlighting:
-        this.highlightCurrentWordOrPhrase_(/*highlightPhrases=*/ false);
-        break;
-      case chrome.readingMode.phraseHighlighting:
+        return null;
+      case this.audioBrowserProxy_.getWordHighlighting():
+        return this.highlightCurrentWordOrPhrase_(/*highlightPhrases=*/ false);
+      case this.audioBrowserProxy_.getPhraseHighlighting():
         this.highlightCurrentWordOrPhrase_(/*highlightPhrases=*/ true);
-        break;
-      case chrome.readingMode.autoHighlighting:
+        return null;
+      case this.audioBrowserProxy_.getAutoHighlighting():
       default:
         // This cannot happen, but ensures the switch statement is exhaustive.
         assert(false, 'invalid value for effective highlight');
@@ -65,7 +71,8 @@ export class ReadAloudHighlighter {
 
   onWillMoveToNextGranularity(segments: Segment[]) {
     const highlightGranularity = this.getEffectiveHighlightingGranularity_();
-    if (highlightGranularity !== chrome.readingMode.sentenceHighlighting) {
+    if (highlightGranularity !==
+        this.audioBrowserProxy_.getSentenceHighlighting()) {
       // When we're about to move to the next granularity, ensure the rest of
       // the sentence we are about to skip is still highlighted with previous
       // highlight formatting.
@@ -114,51 +121,53 @@ export class ReadAloudHighlighter {
     this.previousGranularities_ = [];
   }
 
+  // Returns whether phrases will be highlighted, after accounting for the
+  // selected granularity, whether phrase highlighting is enabled, and the
+  // speech rate, voice, and language.
+  willHighlightPhrases(): boolean {
+    return this.getEffectiveHighlightingGranularity_() ===
+        this.audioBrowserProxy_.getPhraseHighlighting();
+  }
+
   private getEffectiveHighlightingGranularity_(): number {
     // Parse all of the conditions that control highlighting and return the
     // effective highlighting granularity.
-    const highlight = chrome.readingMode.highlightGranularity;
-
-    if (highlight === chrome.readingMode.noHighlighting ||
-        highlight === chrome.readingMode.sentenceHighlighting) {
+    const highlight = this.audioBrowserProxy_.getHighlightGranularity();
+    if (highlight === this.audioBrowserProxy_.getNoHighlighting() ||
+        highlight === this.audioBrowserProxy_.getSentenceHighlighting()) {
       return highlight;
     }
 
     if (this.wordBoundaries_.notSupported() ||
-        isEspeak(this.voiceLanguageController_.getCurrentVoice())) {
+        hasEspeakIdentifier(this.voiceLanguageController_.getCurrentVoice())) {
       // Fall back where word highlighting is not possible. Since espeak
       // boundaries are different than Google TTS word boundaries, fall back
       // to sentence boundaries in that case too.
-      return chrome.readingMode.sentenceHighlighting;
+      return this.audioBrowserProxy_.getSentenceHighlighting();
     }
-
-    // Until ts_model_impl supports phrase highlighting, always fallback to
-    // sentence highlighting.
 
     const currentSpeechRate: number = getCurrentSpeechRate();
 
-    if (!chrome.readingMode.isPhraseHighlightingEnabled ||
-        chrome.readingMode.isTsTextSegmentationEnabled) {
+    if (!this.audioBrowserProxy_.isPhraseHighlightingEnabled() ||
+        !this.isPhraseHighlightingSupportedForLanguage_()) {
       // Choose sentence highlighting for fast voices.
       if (currentSpeechRate > 1.2 &&
-          highlight === chrome.readingMode.autoHighlighting) {
-        return chrome.readingMode.sentenceHighlighting;
+          highlight === this.audioBrowserProxy_.getAutoHighlighting()) {
+        return this.audioBrowserProxy_.getSentenceHighlighting();
       }
 
-      // In other cases where phrase highilghting is off, choose word
-      // highlighting.
-      return chrome.readingMode.wordHighlighting;
+      // In other cases where phrase highlighting is off or unsupported for the
+      // speech language, choose word highlighting.
+      return this.audioBrowserProxy_.getWordHighlighting();
     }
 
-    // TODO: crbug.com/364327601 - Check that the language of the page should
-    // be English for phrase highlighting.
-    if (highlight === chrome.readingMode.autoHighlighting) {
+    if (highlight === this.audioBrowserProxy_.getAutoHighlighting()) {
       if (currentSpeechRate <= 0.8) {
-        return chrome.readingMode.wordHighlighting;
+        return this.audioBrowserProxy_.getWordHighlighting();
       } else if (currentSpeechRate >= 2.0) {
-        return chrome.readingMode.sentenceHighlighting;
+        return this.audioBrowserProxy_.getSentenceHighlighting();
       } else {
-        return chrome.readingMode.phraseHighlighting;
+        return this.audioBrowserProxy_.getPhraseHighlighting();
       }
     }
 
@@ -166,7 +175,13 @@ export class ReadAloudHighlighter {
     return highlight;
   }
 
-  private highlightCurrentWordOrPhrase_(highlightPhrases: boolean): void {
+  // The phrase segmentation model is only trained on English text.
+  private isPhraseHighlightingSupportedForLanguage_(): boolean {
+    return this.audioBrowserProxy_.getBaseLanguageForSpeech().toLowerCase() ===
+        'en';
+  }
+
+  private highlightCurrentWordOrPhrase_(highlightPhrases: boolean): Segment[] {
     const {
       speechUtteranceStartIndex,
       previouslySpokenIndex,
@@ -187,6 +202,7 @@ export class ReadAloudHighlighter {
       this.addHighlightToCurrentGranularity_(highlight);
       this.scrollHighlightIntoView_();
     }
+    return highlightSegments;
   }
 
   private highlightCurrentSentence_(

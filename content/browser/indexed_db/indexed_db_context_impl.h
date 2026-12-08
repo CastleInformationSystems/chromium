@@ -17,14 +17,13 @@
 #include "base/gtest_prod_util.h"
 #include "base/memory/weak_ptr.h"
 #include "base/threading/sequence_bound.h"
-#include "components/services/storage/privileged/mojom/indexed_db_client_state_checker.mojom.h"
+#include "base/timer/elapsed_timer.h"
 #include "components/services/storage/privileged/mojom/indexed_db_control.mojom.h"
 #include "components/services/storage/privileged/mojom/indexed_db_control_test.mojom.h"
 #include "components/services/storage/public/cpp/quota_client_callback_wrapper.h"
 #include "components/services/storage/public/mojom/blob_storage_context.mojom.h"
 #include "components/services/storage/public/mojom/file_system_access_context.mojom.h"
 #include "components/services/storage/public/mojom/quota_client.mojom.h"
-#include "components/services/storage/public/mojom/storage_policy_update.mojom.h"
 #include "content/browser/indexed_db/instance/bucket_context.h"
 #include "content/common/content_export.h"
 #include "mojo/public/cpp/bindings/pending_remote.h"
@@ -66,7 +65,8 @@ class CONTENT_EXPORT IndexedDBContextImpl
           blob_storage_context,
       mojo::PendingRemote<storage::mojom::FileSystemAccessContext>
           file_system_access_context,
-      scoped_refptr<base::SequencedTaskRunner> custom_task_runner);
+      scoped_refptr<base::SequencedTaskRunner> custom_task_runner,
+      DisallowInactiveClientCallback client_state_checker);
 
   ~IndexedDBContextImpl() override;
 
@@ -83,11 +83,8 @@ class CONTENT_EXPORT IndexedDBContextImpl
   void BindIndexedDB(
       const storage::BucketLocator& bucket_locator,
       const storage::BucketClientInfo& client_info,
-      mojo::PendingRemote<storage::mojom::IndexedDBClientStateChecker>
-          client_state_checker_remote,
       mojo::PendingReceiver<blink::mojom::IDBFactory> receiver) override;
   void ForceClose(storage::BucketId bucket_id,
-                  storage::mojom::ForceCloseReason reason,
                   base::OnceClosure callback) override;
   void StartMetadataRecording(storage::BucketId bucket_id,
                               StartMetadataRecordingCallback callback) override;
@@ -127,6 +124,9 @@ class CONTENT_EXPORT IndexedDBContextImpl
   void FlushBucketSequenceForTesting(
       const storage::BucketLocator& bucket_locator,
       base::OnceClosure callback) override;
+  void PerformAndVerifySqliteMigrationForTesting(
+      const storage::BucketLocator& bucket_locator,
+      PerformAndVerifySqliteMigrationForTestingCallback callback) override;
   void GetUsageForTesting(GetUsageForTestingCallback) override;
   void BindMockFailureSingletonForTesting(
       mojo::PendingReceiver<storage::mojom::MockFailureInjector> receiver)
@@ -174,19 +174,17 @@ class CONTENT_EXPORT IndexedDBContextImpl
   // mojom::IndexedDBControl internal implementation:
   void BindIndexedDBImpl(
       const storage::BucketClientInfo& client_info,
-      mojo::PendingRemote<storage::mojom::IndexedDBClientStateChecker>
-          client_state_checker_remote,
       mojo::PendingReceiver<blink::mojom::IDBFactory> receiver,
       storage::QuotaErrorOr<storage::BucketInfo> bucket_info);
 
   void ForceClose(const storage::BucketLocator& bucket_locator,
-                  storage::mojom::ForceCloseReason reason,
+                  bool delete_bucket_data,
                   base::OnceClosure callback);
 
   // Always run immediately before destruction. `purge_origins` owns `this` and
   // should be run only if it's necessary to delete data for some origins before
   // destruction of `this`.
-  void ShutdownOnIDBSequence(base::TimeTicks start_time,
+  void ShutdownOnIDBSequence(base::ElapsedTimer shutdown_timer,
                              base::OnceClosure purge_origins);
   void PurgeOrigins();
 
@@ -194,7 +192,8 @@ class CONTENT_EXPORT IndexedDBContextImpl
       const storage::BucketLocator& bucket_locator) const;
   const base::FilePath GetLegacyDataPath() const;
 
-  void NotifyOfBucketModification(const storage::BucketLocator& bucket_locator);
+  void NotifyObserversBucketSizeChanged(
+      const storage::BucketLocator& bucket_locator);
   base::Time GetBucketLastModified(
       const storage::BucketLocator& bucket_locator);
 
@@ -239,8 +238,7 @@ class CONTENT_EXPORT IndexedDBContextImpl
       storage::mojom::IdbBucketMetadataPtr info,
       base::OnceCallback<void(storage::mojom::IdbBucketMetadataPtr)> result);
 
-  void EnsureBucketContext(const storage::BucketInfo& bucket,
-                           const base::FilePath& data_directory);
+  void EnsureBucketContext(const storage::BucketInfo& bucket);
 
   void CompactBackingStoreForTesting(
       const storage::BucketLocator& bucket_locator);
@@ -357,9 +355,10 @@ class CONTENT_EXPORT IndexedDBContextImpl
   // add it to a pending set and actually begin once the context is created.
   std::set<storage::BucketId> pending_bucket_recording_;
 
-  // When `Shutdown()` was called, or null if it's not been called. Used for
-  // UMA.
-  base::TimeTicks shutdown_start_time_;
+  // Timer started when `Shutdown()` was called. Used for UMA.
+  std::optional<base::ElapsedTimer> shutdown_timer_;
+
+  DisallowInactiveClientCallback client_state_checker_;
 
   // weak_factory_->GetWeakPtr() may be used on any thread, but the resulting
   // pointer must only be checked/used on idb_task_runner_.

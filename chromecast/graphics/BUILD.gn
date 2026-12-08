@@ -39,8 +39,6 @@ cast_source_set("graphics") {
       "gestures/cast_system_gesture_dispatcher.h",
       "gestures/cast_system_gesture_event_handler.cc",
       "gestures/cast_system_gesture_event_handler.h",
-      "gestures/multiple_tap_detector.cc",
-      "gestures/multiple_tap_detector.h",
       "gestures/side_swipe_detector.cc",
       "gestures/side_swipe_detector.h",
     ]
@@ -59,8 +57,10 @@ cast_source_set("graphics") {
 
     # These deps provide an implementation of UiEventSource::Create().
     if (enable_starboard_graphics && !remove_starboard_headers) {
-      deps +=
-          [ "//chromecast/starboard/chromecast/events:starboard_event_source" ]
+      deps += [
+        "//chromecast/starboard/chromecast/events:starboard_event_source",
+        "//chromecast/starboard/chromecast/starboard_adapter",
+      ]
     } else {
       deps +=
           [ "//chromecast/starboard/chromecast/events:dummy_ui_event_source" ]
@@ -117,7 +117,6 @@ cast_shared_library("libcast_graphics_1.0") {
   sources = [
     "cast_egl_platform_default.cc",
     "graphics_properties_default.cc",
-    "osd_plane_default.cc",
   ]
 
   public_deps = [ "//chromecast/public" ]
@@ -128,7 +127,7 @@ cast_shared_library("libcast_graphics_1.0") {
   # copies of //base in the same address space leads to hard-to-debug crashes.
 }
 
-if (use_aura && !is_cast_audio_only && !is_fuchsia) {
+if (use_aura && !is_fuchsia) {
   test("cast_graphics_unittests") {
     sources = [
       "cast_display_util_unittest.cc",
@@ -138,7 +137,6 @@ if (use_aura && !is_cast_audio_only && !is_fuchsia) {
       "cast_views_test.cc",
       "cast_window_manager_aura_test.cc",
       "gestures/cast_system_gesture_dispatcher_test.cc",
-      "gestures/multiple_tap_detector_test.cc",
       "gestures/side_swipe_detector_test.cc",
       "run_all_unittests.cc",
     ]
@@ -152,8 +150,10 @@ if (use_aura && !is_cast_audio_only && !is_fuchsia) {
       "//ui/aura",
       "//ui/aura:test_support",
       "//ui/base:test_support",
+      "//ui/display",
       "//ui/events:test_support",
       "//ui/gfx",
+      "//ui/gfx/geometry",
       "//ui/gl:test_support",
       "//ui/platform_window",
       "//ui/views",

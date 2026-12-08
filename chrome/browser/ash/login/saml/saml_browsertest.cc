@@ -13,6 +13,7 @@
 #include "ash/constants/ash_features.h"
 #include "ash/constants/ash_pref_names.h"
 #include "ash/constants/ash_switches.h"
+#include "ash/login/resources/grit/ash_login_strings.h"
 #include "ash/public/cpp/login_screen_test_api.h"
 #include "base/callback_list.h"
 #include "base/check.h"
@@ -30,6 +31,7 @@
 #include "base/test/run_until.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/test/test_future.h"
+#include "base/threading/thread_restrictions.h"
 #include "base/time/time.h"
 #include "base/values.h"
 #include "build/buildflag.h"
@@ -70,20 +72,19 @@
 #include "chrome/browser/ash/profiles/profile_helper.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/content_settings/host_content_settings_map_factory.h"
-#include "chrome/browser/enterprise/connectors/device_trust/common/metrics_utils.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_key.h"
 #include "chrome/browser/profiles/profile_manager.h"
 #include "chrome/browser/ui/ash/login/login_display_host.h"
-#include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/webui/ash/login/cryptohome_recovery_setup_screen_handler.h"
+#include "chrome/browser/ui/webui/ash/login/enter_old_password_screen_handler.h"
 #include "chrome/browser/ui/webui/ash/login/gaia_screen_handler.h"
+#include "chrome/browser/ui/webui/ash/login/osauth/local_data_loss_warning_screen_handler.h"
 #include "chrome/browser/ui/webui/ash/login/password_selection_screen_handler.h"
 #include "chrome/browser/ui/webui/ash/login/saml_challenge_key_handler.h"
 #include "chrome/browser/ui/webui/ash/login/saml_confirm_password_handler.h"
 #include "chrome/browser/ui/webui/ash/login/signin_fatal_error_screen_handler.h"
 #include "chrome/browser/ui/webui/signin/signin_utils.h"
-#include "chrome/grit/generated_resources.h"
 #include "chrome/test/base/fake_gaia_mixin.h"
 #include "chrome/test/base/in_process_browser_test.h"
 #include "chromeos/ash/components/attestation/attestation_flow.h"
@@ -104,13 +105,16 @@
 #include "chromeos/ash/components/login/auth/public/cryptohome_key_constants.h"
 #include "chromeos/ash/components/login/auth/public/key.h"
 #include "chromeos/ash/components/login/auth/public/saml_password_attributes.h"
+#include "chromeos/ash/components/login/session/session_termination_manager.h"
 #include "chromeos/ash/components/settings/cros_settings.h"
 #include "chromeos/ash/components/settings/cros_settings_names.h"
 #include "components/account_id/account_id.h"
 #include "components/content_settings/core/browser/host_content_settings_map.h"
 #include "components/content_settings/core/common/content_settings.h"
 #include "components/content_settings/core/common/content_settings_types.h"
+#include "components/enterprise/device_trust/core/metrics_utils.h"
 #include "components/policy/core/browser/browser_policy_connector.h"
+#include "components/policy/core/browser/url_list/url_list_policy_pref_names.h"
 #include "components/policy/core/common/cloud/test/policy_builder.h"
 #include "components/policy/core/common/mock_configuration_policy_provider.h"
 #include "components/policy/core/common/policy_map.h"
@@ -162,6 +166,10 @@ constexpr test::UIPath kPasswordConfirmInput = {"saml-confirm-password",
 constexpr test::UIPath kSamlConfirmPasswordLoading = {"saml-confirm-password",
                                                       "progress"};
 constexpr test::UIPath kPasswordSubmit = {"saml-confirm-password", "next"};
+constexpr test::UIPath kPasswordCancel = {"saml-confirm-password", "cancel"};
+constexpr test::UIPath kSamlConfirmPasswordCancelDialogCancelBtn = {
+    "saml-confirm-password", "cancelDlgCancelBtn"};
+
 constexpr test::UIPath kSigninFrameDialog = {"gaia-signin",
                                              "signin-frame-dialog"};
 constexpr test::UIPath kSamlNoticeMessage = {
@@ -263,6 +271,13 @@ WizardContext::GaiaPath GaiaPath() {
   return LoginDisplayHost::default_host()
       ->GetWizardContext()
       ->gaia_config.gaia_path;
+}
+
+void ExpectChromeExit() {
+  EXPECT_TRUE(base::test::RunUntil([]() {
+    return ash::SessionTerminationManager::
+        IsSendingStopRequestToSessionManager();
+  }));
 }
 
 }  // namespace
@@ -615,6 +630,43 @@ IN_PROC_BROWSER_TEST_P(SamlTestWithFeatures, CredentialPassingAPI) {
                                      1);
 }
 
+// Tests the credentials passing API usage from a subframe. Regression test
+// against b/577034455.
+IN_PROC_BROWSER_TEST_P(SamlTestWithFeatures, CredentialPassingApiFromSubframe) {
+  fake_saml_idp()->SetLoginHTMLTemplate("saml_api_login_with_subframe.html");
+  fake_saml_idp()->SetLoginAuthHTMLTemplate("saml_api_subframe.html");
+  StartSamlAndWaitForIdpPageLoad(
+      saml_test_users::kFirstUserCorpExampleComEmail);
+
+  // Wait for the subframe to load.
+  ASSERT_TRUE(content::WaitForLoadStop(SigninFrameJS().web_contents()));
+  content::RenderFrameHost* subframe = content::ChildFrameAt(
+      signin::GetAuthFrame(GetLoginUI()->GetWebContents(), gaia_frame_parent_),
+      0);
+  ASSERT_TRUE(subframe);
+
+  // Fill-in the SAML IdP form in the subframe and submit.
+  ASSERT_TRUE(
+      content::ExecJs(subframe,
+                      "document.getElementById('Email').value = 'fake_user';"
+                      "document.getElementById('Password').value = 'password';"
+                      "document.getElementById('Submit').click();"));
+
+  test::WaitForPrimaryUserSessionStart();
+
+  Key key("password");
+  key.Transform(Key::KEY_TYPE_SALTED_SHA256_TOP_HALF,
+                SystemSaltGetter::ConvertRawSaltToHexString(
+                    FakeCryptohomeMiscClient::GetStubSystemSalt()));
+  EXPECT_EQ(key.GetSecret(), cryptohome_client_->salted_hashed_secret());
+
+  // Verify that the password was passed via the credentials passing API.
+  EXPECT_TRUE(user_manager::KnownUser(g_browser_process->local_state())
+                  .GetIsUsingSAMLPrincipalsAPI(AccountId::FromUserEmailGaiaId(
+                      saml_test_users::kFirstUserCorpExampleComEmail,
+                      kFirstSAMLUserGaiaId)));
+}
+
 // Tests the sign-in flow when the credentials passing API is used w/o 'confirm'
 // call. The password from the last 'add' should be used.
 IN_PROC_BROWSER_TEST_P(SamlTestWithFeatures,
@@ -918,8 +970,11 @@ IN_PROC_BROWSER_TEST_P(SamlTestWithFeatures, PasswordConfirmFlow) {
       l10n_util::GetStringUTF8(IDS_LOGIN_FATAL_ERROR_PASSWORD_VERIFICATION));
 
   test::OobeJS().TapOnPath(kFatalErrorActionButton);
-  WaitForSigninScreen();
-
+  if (features::IsManagedLocalPinAndPasswordEnabled()) {
+    ExpectChromeExit();
+  } else {
+    WaitForSigninScreen();
+  }
   histogram_tester.ExpectUniqueSample("ChromeOS.SAML.APILogin", 2, 1);
   histogram_tester.ExpectUniqueSample("ChromeOS.SAML.Scraping.PasswordCountAll",
                                       2, 1);
@@ -1210,7 +1265,8 @@ class SAMLPolicyTest : public SamlTestBase {
                                   const std::string& auth_sid_cookie,
                                   const std::string& auth_lsid_cookie,
                                   const std::string& template_file,
-                                  bool use_password);
+                                  bool use_password,
+                                  bool submit);
   void AddSamlUserWithZeroOfflineTimeLimit();
 
   std::string GetCookieValue(const std::string& name);
@@ -1444,7 +1500,8 @@ void SAMLPolicyTest::LogInWithSAMLUsingTemplate(
     const std::string& auth_sid_cookie,
     const std::string& auth_lsid_cookie,
     const std::string& template_file,
-    bool use_password) {
+    bool use_password,
+    bool submit) {
   fake_saml_idp()->SetLoginHTMLTemplate(template_file);
   fake_gaia_.fake_gaia()->SetConfigurationHelper(user_id, auth_sid_cookie,
                                                  auth_lsid_cookie);
@@ -1461,8 +1518,9 @@ void SAMLPolicyTest::LogInWithSAMLUsingTemplate(
   if (use_password) {
     SigninFrameJS().TypeIntoPath("fake_password", {"Password"});
   }
-
-  SigninFrameJS().TapOn("Submit");
+  if (submit) {
+    SigninFrameJS().TapOn("Submit");
+  }
 }
 
 void SAMLPolicyTest::LogInWithSAML(const std::string& user_id,
@@ -1471,7 +1529,7 @@ void SAMLPolicyTest::LogInWithSAML(const std::string& user_id,
                                    const std::string& auth_lsid_cookie) {
   LogInWithSAMLUsingTemplate(user_id, gaia_id, auth_sid_cookie,
                              auth_lsid_cookie, "saml_login.html",
-                             /*use_password=*/true);
+                             /*use_password=*/true, /*submit=*/true);
   test::WaitForPrimaryUserSessionStart();
 }
 
@@ -2348,6 +2406,8 @@ IN_PROC_BROWSER_TEST_P(SAMLPasswordAttributesTest, DISABLED_LoginFailed) {
 
 INSTANTIATE_TEST_SUITE_P(All, SAMLPasswordAttributesTest, testing::Bool());
 
+namespace {
+
 void FakeGetCertificateCallbackTrue(
     attestation::AttestationFlow::CertificateCallback callback) {
   // In reality, attestation service holds the certificate after a successful
@@ -2360,12 +2420,44 @@ void FakeGetCertificateCallbackTrue(
   std::move(callback).Run(attestation::ATTESTATION_SUCCESS, "certificate");
 }
 
+// Makes `TpmChallengeKeyFactory::Create()` return a `TpmChallengeKeyImpl`
+// that uses the returned mocks while the returned override is alive.
+[[nodiscard]] std::tuple<
+    attestation::TpmChallengeKeyFactory::ScopedOneshotOverrideForTesting,
+    std::unique_ptr<NiceMock<attestation::MockAttestationFlow>>,
+    std::unique_ptr<attestation::MockMachineCertificateUploader>>
+InjectTpmChallengeKey() {
+  auto mock_attestation_flow =
+      std::make_unique<NiceMock<attestation::MockAttestationFlow>>();
+  ON_CALL(*mock_attestation_flow, GetCertificate)
+      .WillByDefault(WithArgs<7>(FakeGetCertificateCallbackTrue));
+
+  auto mock_cert_uploader =
+      std::make_unique<attestation::MockMachineCertificateUploader>();
+  // By default make it reply that the certificate is already uploaded.
+  ON_CALL(*mock_cert_uploader, WaitForUploadComplete)
+      .WillByDefault(base::test::RunOnceCallbackRepeatedly<0>(
+          /*certificate_uploaded=*/true));
+
+  auto challenge_key_impl = std::make_unique<attestation::TpmChallengeKeyImpl>(
+      mock_attestation_flow.get(), mock_cert_uploader.get());
+  // NOTE: ScopedOneshotOverrideForTesting is non-movable. Relying on C++17 RVO.
+  return std::tuple<
+      attestation::TpmChallengeKeyFactory::ScopedOneshotOverrideForTesting,
+      std::unique_ptr<NiceMock<attestation::MockAttestationFlow>>,
+      std::unique_ptr<attestation::MockMachineCertificateUploader>>(
+      std::move(challenge_key_impl), std::move(mock_attestation_flow),
+      std::move(mock_cert_uploader));
+}
+
 constexpr base::TimeDelta kTimeoutTaskDelay = base::Milliseconds(500);
 constexpr base::TimeDelta kBuildResponseTaskDelay = base::Seconds(3);
 static_assert(
     kTimeoutTaskDelay < kBuildResponseTaskDelay,
     "kTimeoutTaskDelay should be less than kBuildResponseTaskDelay to trigger "
     "timeout error in SAMLDeviceAttestationTest.TimeoutError test.");
+
+}  // namespace
 
 class SAMLDeviceAttestationTest : public SamlTestBase {
  public:
@@ -2384,27 +2476,11 @@ class SAMLDeviceAttestationTest : public SamlTestBase {
       const std::vector<std::string>& allowed_urls);
 
   policy::DevicePolicyCrosTestHelper policy_helper_;
-
-  attestation::MockMachineCertificateUploader mock_cert_uploader_;
-  NiceMock<attestation::MockAttestationFlow> mock_attestation_flow_;
   ScopedStubInstallAttributes stub_install_attributes_;
 };
 
 void SAMLDeviceAttestationTest::SetUpInProcessBrowserTestFixture() {
   SamlTestBase::SetUpInProcessBrowserTestFixture();
-
-  ON_CALL(mock_attestation_flow_, GetCertificate)
-      .WillByDefault(WithArgs<7>(FakeGetCertificateCallbackTrue));
-
-  // By default make it reply that the certificate is already uploaded.
-  ON_CALL(mock_cert_uploader_, WaitForUploadComplete)
-      .WillByDefault(base::test::RunOnceCallbackRepeatedly<0>(
-          /*certificate_uploaded=*/true));
-
-  attestation::TpmChallengeKeyFactory::SetForTesting(
-      std::make_unique<attestation::TpmChallengeKeyImpl>(
-          &mock_attestation_flow_, &mock_cert_uploader_));
-
   fake_saml_idp()->SetLoginHTMLTemplate("saml_login.html");
 }
 
@@ -2456,6 +2532,7 @@ class SAMLDeviceAttestationEnrolledTest : public SAMLDeviceAttestationTest {
 IN_PROC_BROWSER_TEST_F(SAMLDeviceAttestationTest, DefaultPolicy) {
   // Leave policy unset.
 
+  auto scoped_tpm_challenge_key_override = InjectTpmChallengeKey();
   StartSamlAndWaitForIdpPageLoad(
       saml_test_users::kFourthUserCorpExampleTestEmail);
 
@@ -2468,6 +2545,7 @@ IN_PROC_BROWSER_TEST_F(SAMLDeviceAttestationTest, DefaultPolicy) {
 IN_PROC_BROWSER_TEST_F(SAMLDeviceAttestationTest, EmptyPolicy) {
   SetAllowedUrlsPolicy({/* empty list */});
 
+  auto scoped_tpm_challenge_key_override = InjectTpmChallengeKey();
   StartSamlAndWaitForIdpPageLoad(
       saml_test_users::kFourthUserCorpExampleTestEmail);
 
@@ -2486,6 +2564,7 @@ IN_PROC_BROWSER_TEST_F(SAMLDeviceAttestationTest,
                        MAYBE_NotEnterpriseEnrolledError) {
   SetAllowedUrlsPolicy({fake_saml_idp()->GetIdpHost()});
 
+  auto scoped_tpm_challenge_key_override = InjectTpmChallengeKey();
   StartSamlAndWaitForIdpPageLoad(
       saml_test_users::kFourthUserCorpExampleTestEmail);
 
@@ -2500,6 +2579,7 @@ IN_PROC_BROWSER_TEST_F(SAMLDeviceAttestationTest,
 IN_PROC_BROWSER_TEST_F(SAMLDeviceAttestationEnrolledTest, Success) {
   SetAllowedUrlsPolicy({fake_saml_idp()->GetIdpHost()});
 
+  auto scoped_tpm_challenge_key_override = InjectTpmChallengeKey();
   StartSamlAndWaitForIdpPageLoad(
       saml_test_users::kFourthUserCorpExampleTestEmail);
 
@@ -2519,6 +2599,7 @@ IN_PROC_BROWSER_TEST_F(SAMLDeviceAttestationEnrolledTest, Success) {
 IN_PROC_BROWSER_TEST_F(SAMLDeviceAttestationEnrolledTest, PolicyNoMatchError) {
   SetAllowedUrlsPolicy({fake_saml_idp()->GetIdpDomain()});
 
+  auto scoped_tpm_challenge_key_override = InjectTpmChallengeKey();
   StartSamlAndWaitForIdpPageLoad(
       saml_test_users::kFourthUserCorpExampleTestEmail);
 
@@ -2536,6 +2617,7 @@ IN_PROC_BROWSER_TEST_F(SAMLDeviceAttestationEnrolledTest, PolicyNoMatchError) {
 IN_PROC_BROWSER_TEST_F(SAMLDeviceAttestationEnrolledTest, PolicyRegexSuccess) {
   SetAllowedUrlsPolicy({"[*.]" + fake_saml_idp()->GetIdpDomain()});
 
+  auto scoped_tpm_challenge_key_override = InjectTpmChallengeKey();
   StartSamlAndWaitForIdpPageLoad(
       saml_test_users::kFourthUserCorpExampleTestEmail);
 
@@ -2556,6 +2638,7 @@ IN_PROC_BROWSER_TEST_F(SAMLDeviceAttestationEnrolledTest,
                        PolicyTwoEntriesSuccess) {
   SetAllowedUrlsPolicy({"example2.com", fake_saml_idp()->GetIdpHost()});
 
+  auto scoped_tpm_challenge_key_override = InjectTpmChallengeKey();
   StartSamlAndWaitForIdpPageLoad(
       saml_test_users::kFourthUserCorpExampleTestEmail);
 
@@ -2579,6 +2662,7 @@ IN_PROC_BROWSER_TEST_F(SAMLDeviceAttestationEnrolledTest,
   SetDeviceContextAwareAccessSignalsAllowlistPolicy(
       {fake_saml_idp()->GetIdpHost()});
 
+  auto scoped_tpm_challenge_key_override = InjectTpmChallengeKey();
   StartSamlAndWaitForIdpPageLoad(
       saml_test_users::kFourthUserCorpExampleTestEmail);
 
@@ -2614,6 +2698,7 @@ IN_PROC_BROWSER_TEST_F(SAMLDeviceAttestationEnrolledTest, TimeoutError) {
       ->GetHandler<GaiaScreenHandler>()
       ->SetNextSamlChallengeKeyHandlerForTesting(std::move(handler));
 
+  auto scoped_tpm_challenge_key_override = InjectTpmChallengeKey();
   StartSamlAndWaitForIdpPageLoad(
       saml_test_users::kFourthUserCorpExampleTestEmail);
 
@@ -2661,6 +2746,7 @@ IN_PROC_BROWSER_TEST_F(SAMLDeviceTrustTest, NotEnterpriseEnrolledError) {
   SetDeviceContextAwareAccessSignalsAllowlistPolicy(
       {fake_saml_idp()->GetIdpHost()});
 
+  auto scoped_tpm_challenge_key_override = InjectTpmChallengeKey();
   StartSamlAndWaitForIdpPageLoad(
       saml_test_users::kSixthUserCorpExampleTestEmail);
 
@@ -2676,6 +2762,7 @@ IN_PROC_BROWSER_TEST_F(SAMLDeviceTrustTest, NotEnterpriseEnrolledError) {
 IN_PROC_BROWSER_TEST_F(SAMLDeviceTrustEnrolledTest, DefaultPolicy) {
   // Leave policy unset.
 
+  auto scoped_tpm_challenge_key_override = InjectTpmChallengeKey();
   StartSamlAndWaitForIdpPageLoad(
       saml_test_users::kSixthUserCorpExampleTestEmail);
 
@@ -2688,6 +2775,7 @@ IN_PROC_BROWSER_TEST_F(SAMLDeviceTrustEnrolledTest, DefaultPolicy) {
 IN_PROC_BROWSER_TEST_F(SAMLDeviceTrustEnrolledTest, EmptyPolicy) {
   SetDeviceContextAwareAccessSignalsAllowlistPolicy({/* empty list */});
 
+  auto scoped_tpm_challenge_key_override = InjectTpmChallengeKey();
   StartSamlAndWaitForIdpPageLoad(
       saml_test_users::kSixthUserCorpExampleTestEmail);
 
@@ -2700,6 +2788,7 @@ IN_PROC_BROWSER_TEST_F(SAMLDeviceTrustEnrolledTest, PolicyRegexSuccess) {
   SetDeviceContextAwareAccessSignalsAllowlistPolicy(
       {fake_saml_idp()->GetIdpDomain()});
 
+  auto scoped_tpm_challenge_key_override = InjectTpmChallengeKey();
   StartSamlAndWaitForIdpPageLoad(
       saml_test_users::kSixthUserCorpExampleTestEmail);
 
@@ -2715,6 +2804,7 @@ IN_PROC_BROWSER_TEST_F(SAMLDeviceTrustEnrolledTest, SendHeaderForMatchingURL) {
   SetDeviceContextAwareAccessSignalsAllowlistPolicy(
       {fake_saml_idp()->GetIdpHost()});
 
+  auto scoped_tpm_challenge_key_override = InjectTpmChallengeKey();
   StartSamlAndWaitForIdpPageLoad(
       saml_test_users::kSixthUserCorpExampleTestEmail);
 
@@ -2730,6 +2820,7 @@ IN_PROC_BROWSER_TEST_F(SAMLDeviceTrustEnrolledTest,
                        HeaderNotSentForNonMatchingURL) {
   SetDeviceContextAwareAccessSignalsAllowlistPolicy({"example2.com"});
 
+  auto scoped_tpm_challenge_key_override = InjectTpmChallengeKey();
   StartSamlAndWaitForIdpPageLoad(
       saml_test_users::kSixthUserCorpExampleTestEmail);
 
@@ -2745,6 +2836,7 @@ IN_PROC_BROWSER_TEST_F(SAMLDeviceTrustEnrolledTest, Success) {
   SetDeviceContextAwareAccessSignalsAllowlistPolicy(
       {fake_saml_idp()->GetIdpHost()});
 
+  auto scoped_tpm_challenge_key_override = InjectTpmChallengeKey();
   StartSamlAndWaitForIdpPageLoad(
       saml_test_users::kSixthUserCorpExampleTestEmail);
 
@@ -2761,6 +2853,7 @@ IN_PROC_BROWSER_TEST_F(SAMLDeviceTrustEnrolledTest, PolicyTwoEntriesSuccess) {
   SetDeviceContextAwareAccessSignalsAllowlistPolicy(
       {fake_saml_idp()->GetIdpHost()});
 
+  auto scoped_tpm_challenge_key_override = InjectTpmChallengeKey();
   StartSamlAndWaitForIdpPageLoad(
       saml_test_users::kSixthUserCorpExampleTestEmail);
 
@@ -2776,6 +2869,7 @@ class SamlTestWithManagedLocalPinAndPassword : public SAMLPolicyTest {
   SamlTestWithManagedLocalPinAndPassword() {
     scoped_feature_list_.InitAndEnableFeature(
         features::kManagedLocalPinAndPassword);
+    FakeUserDataAuthClient::TestApi::Get()->set_enable_auth_check(true);
   }
 
   void SetLoginAsOnlineReauthentication() {
@@ -2783,6 +2877,13 @@ class SamlTestWithManagedLocalPinAndPassword : public SAMLPolicyTest {
         ->GetWizardContext()
         ->knowledge_factor_setup.auth_setup_flow =
         WizardContext::AuthChangeFlow::kReauthentication;
+  }
+
+  void SetLoginAsRecovery() {
+    LoginDisplayHost::default_host()
+        ->GetWizardContext()
+        ->knowledge_factor_setup.auth_setup_flow =
+        WizardContext::AuthChangeFlow::kRecovery;
   }
 
   void SetSkipPostLoginScreens(bool skip) {
@@ -2819,10 +2920,12 @@ class SamlTestWithManagedLocalPinAndPassword : public SAMLPolicyTest {
     cryptohome_mixin_.AddLocalPassword(account_id, test::kLocalPassword);
   }
 
-  void SetGaiaPassword(std::string email, GaiaId::Literal gaia_id) {
+  void SetGaiaPassword(std::string email,
+                       GaiaId::Literal gaia_id,
+                       const std::string& password = test::kGaiaPassword) {
     auto account_id = AccountId::FromUserEmailGaiaId(email, gaia_id);
     cryptohome_mixin_.MarkUserAsExisting(account_id);
-    cryptohome_mixin_.AddGaiaPassword(account_id, test::kGaiaPassword);
+    cryptohome_mixin_.AddGaiaPassword(account_id, password);
   }
 
   void SetPin(std::string email, GaiaId::Literal gaia_id) {
@@ -2830,6 +2933,17 @@ class SamlTestWithManagedLocalPinAndPassword : public SAMLPolicyTest {
     cryptohome_mixin_.MarkUserAsExisting(account_id);
     cryptohome_mixin_.AddCryptohomePin(account_id, test::kAuthPin,
                                        test::kPinStubSalt);
+  }
+
+  void ExpectCanUnlockWithPassword(std::string email,
+                                   GaiaId::Literal gaia_id,
+                                   std::string password) {
+    auto account_id = AccountId::FromUserEmailGaiaId(email, gaia_id);
+    ash::ScreenLockerTester locker;
+    locker.Lock();
+    locker.WaitForLock();
+    locker.UnlockWithPassword(account_id, password);
+    locker.WaitForUnlock();
   }
 
  private:
@@ -2845,6 +2959,40 @@ class SamlTestWithManagedLocalPinAndPassword : public SAMLPolicyTest {
   base::test::ScopedFeatureList scoped_feature_list_;
 };
 
+class SamlTestWithEphemeralUser
+    : public SamlTestWithManagedLocalPinAndPassword {
+ public:
+  SamlTestWithEphemeralUser() = default;
+  ~SamlTestWithEphemeralUser() override = default;
+
+  void SetUpInProcessBrowserTestFixture() override {
+    std::unique_ptr<ScopedDevicePolicyUpdate> device_policy_update =
+        device_state_.RequestDevicePolicyUpdate();
+    device_policy_update->policy_payload()
+        ->mutable_ephemeral_users_enabled()
+        ->set_ephemeral_users_enabled(true);
+    device_policy_update.reset();
+    SamlTestWithManagedLocalPinAndPassword::SetUpInProcessBrowserTestFixture();
+  }
+};
+
+IN_PROC_BROWSER_TEST_F(
+    SamlTestWithEphemeralUser,
+    CompletesLoginOnSamlConfirmPasswordScreenForEphemeralUser) {
+  ShowGAIALoginForm();
+  LogInWithSAMLUsingTemplate(saml_test_users::kSixthUserCorpExampleTestEmail,
+                             kSixthSAMLUserGaiaId, kTestAuthSIDCookie1,
+                             kTestAuthLSIDCookie1, kSamlLoginNoPasswordTemplate,
+                             /*use_password=*/false, /*submit=*/true);
+
+  OobeScreenWaiter(SamlConfirmPasswordView::kScreenId).Wait();
+  SetManualPasswords(test::kGaiaPassword, test::kGaiaPassword);
+
+  test::WaitForPrimaryUserSessionStart();
+  ExpectCanUnlockWithPassword(saml_test_users::kSixthUserCorpExampleTestEmail,
+                              kSixthSAMLUserGaiaId, test::kGaiaPassword);
+}
+
 IN_PROC_BROWSER_TEST_F(SamlTestWithManagedLocalPinAndPassword,
                        SkipsSamlConfirmPasswordScreenOnPolicySet) {
   SetLocalPasswordAsAllowedAuthFactorsPolicy();
@@ -2857,7 +3005,7 @@ IN_PROC_BROWSER_TEST_F(SamlTestWithManagedLocalPinAndPassword,
   LogInWithSAMLUsingTemplate(saml_test_users::kFirstUserCorpExampleComEmail,
                              kFirstSAMLUserGaiaId, kTestAuthSIDCookie1,
                              kTestAuthLSIDCookie1, kSamlLoginNoPasswordTemplate,
-                             /*use_password=*/false);
+                             /*use_password=*/false, /*submit=*/true);
 
   // Wait for the Password selection screen, as the saml confirm password screen
   // will be skipped if local auth factors are enabled.
@@ -2870,7 +3018,7 @@ IN_PROC_BROWSER_TEST_F(SamlTestWithManagedLocalPinAndPassword,
   LogInWithSAMLUsingTemplate(saml_test_users::kSixthUserCorpExampleTestEmail,
                              kSixthSAMLUserGaiaId, kTestAuthSIDCookie1,
                              kTestAuthLSIDCookie1, kSamlLoginNoPasswordTemplate,
-                             /*use_password=*/false);
+                             /*use_password=*/false, /*submit=*/true);
 
   // When the policy is not set the SamlConfirmPassword screen will show up.
   OobeScreenWaiter(SamlConfirmPasswordView::kScreenId).Wait();
@@ -2885,7 +3033,7 @@ IN_PROC_BROWSER_TEST_F(SamlTestWithManagedLocalPinAndPassword,
   LogInWithSAMLUsingTemplate(saml_test_users::kSixthUserCorpExampleTestEmail,
                              kSixthSAMLUserGaiaId, kTestAuthSIDCookie1,
                              kTestAuthLSIDCookie1, kSamlLoginNoPasswordTemplate,
-                             /*use_password=*/false);
+                             /*use_password=*/false, /*submit=*/true);
 
   OobeScreenWaiter(SamlConfirmPasswordView::kScreenId).Wait();
   EXPECT_EQ(LoginDisplayHost::default_host()
@@ -2905,7 +3053,7 @@ IN_PROC_BROWSER_TEST_F(
   LogInWithSAMLUsingTemplate(saml_test_users::kSixthUserCorpExampleTestEmail,
                              kSixthSAMLUserGaiaId, kTestAuthSIDCookie1,
                              kTestAuthLSIDCookie1, kSamlLoginNoPasswordTemplate,
-                             /*use_password=*/false);
+                             /*use_password=*/false, /*submit=*/true);
 
   OobeScreenWaiter(SamlConfirmPasswordView::kScreenId).Wait();
   SetManualPasswords(test::kGaiaPassword, test::kGaiaPassword);
@@ -2923,7 +3071,7 @@ IN_PROC_BROWSER_TEST_F(
   LogInWithSAMLUsingTemplate(saml_test_users::kSixthUserCorpExampleTestEmail,
                              kSixthSAMLUserGaiaId, kTestAuthSIDCookie1,
                              kTestAuthLSIDCookie1, kSamlLoginNoPasswordTemplate,
-                             /*use_password=*/false);
+                             /*use_password=*/false, /*submit=*/true);
 
   auto local_authentication =
       test::OnLoginScreen()->WaitForLocalAuthenticationDialog();
@@ -2940,7 +3088,7 @@ IN_PROC_BROWSER_TEST_F(SamlTestWithManagedLocalPinAndPassword,
   LogInWithSAMLUsingTemplate(saml_test_users::kSixthUserCorpExampleTestEmail,
                              kSixthSAMLUserGaiaId, kTestAuthSIDCookie1,
                              kTestAuthLSIDCookie1, kSamlLoginNoPasswordTemplate,
-                             /*use_password=*/false);
+                             /*use_password=*/false, /*submit=*/true);
 
   test::OnLoginScreen()->WaitForLocalAuthenticationDialog();
 
@@ -2948,6 +3096,118 @@ IN_PROC_BROWSER_TEST_F(SamlTestWithManagedLocalPinAndPassword,
                 ->GetWizardContext()
                 ->knowledge_factor_setup.auth_setup_flow,
             WizardContext::AuthChangeFlow::kReauthentication);
+}
+
+IN_PROC_BROWSER_TEST_F(SamlTestWithManagedLocalPinAndPassword,
+                       CancelOnConfirmPasswordSignsOut) {
+  ShowGAIALoginForm();
+  LogInWithSAMLUsingTemplate(saml_test_users::kFirstUserCorpExampleComEmail,
+                             kFirstSAMLUserGaiaId, kTestAuthSIDCookie1,
+                             kTestAuthLSIDCookie1, kSamlLoginNoPasswordTemplate,
+                             /*use_password=*/false, /*submit=*/true);
+
+  OobeScreenWaiter(SamlConfirmPasswordView::kScreenId).Wait();
+
+  test::OobeJS().TapOnPath(kPasswordCancel);
+  test::OobeJS()
+      .CreateWaiter(
+          test::GetOobeElementPath(kSamlConfirmPasswordCancelDialogCancelBtn))
+      ->Wait();
+
+  test::OobeJS().TapOnPath(kSamlConfirmPasswordCancelDialogCancelBtn);
+  // Expect Session stop (logout)
+  ExpectChromeExit();
+}
+
+IN_PROC_BROWSER_TEST_F(SamlTestWithManagedLocalPinAndPassword,
+                       TooManyAttemptsOnConfirmPasswordSignsOut) {
+  ShowGAIALoginForm();
+  LogInWithSAMLUsingTemplate(saml_test_users::kFirstUserCorpExampleComEmail,
+                             kFirstSAMLUserGaiaId, kTestAuthSIDCookie1,
+                             kTestAuthLSIDCookie1,
+                             "saml_login_two_passwords.html",
+                             /*use_password=*/false, /*submit=*/false);
+
+  // Fill-in the SAML IdP form and submit.
+  SigninFrameJS().TypeIntoPath("fake_user", {"Email"});
+  SigninFrameJS().TypeIntoPath("fake_password", {"Password"});
+  SigninFrameJS().TypeIntoPath("password1", {"Password1"});
+  SigninFrameJS().TapOn("Submit");
+
+  OobeScreenWaiter(SamlConfirmPasswordView::kScreenId).Wait();
+
+  // Entering an unknown password twice should go to the fatal error screen.
+  SendConfirmPassword("wrong_password_1");
+  OobeScreenWaiter(SamlConfirmPasswordView::kScreenId).Wait();
+
+  SendConfirmPassword("wrong_password_2");
+
+  OobeScreenWaiter(SignInFatalErrorView::kScreenId).Wait();
+
+  // Dismiss the fatal error screen.
+  test::OobeJS().TapOnPath(kFatalErrorActionButton);
+
+  // Expect Session stop (logout)
+  ExpectChromeExit();
+}
+
+IN_PROC_BROWSER_TEST_F(
+    SamlTestWithManagedLocalPinAndPassword,
+    PasswordConfirmationAndLocalDataRemovalWithOnlinePassword) {
+  SetGaiaPassword(saml_test_users::kSixthUserCorpExampleTestEmail,
+                  kSixthSAMLUserGaiaId, "wrong_pw");
+  ShowGAIALoginForm();
+
+  LogInWithSAMLUsingTemplate(saml_test_users::kSixthUserCorpExampleTestEmail,
+                             kSixthSAMLUserGaiaId, kTestAuthSIDCookie1,
+                             kTestAuthLSIDCookie1, kSamlLoginNoPasswordTemplate,
+                             /*use_password=*/false, /*submit=*/true);
+
+  // Lands on confirm password screen.
+  OobeScreenWaiter(SamlConfirmPasswordView::kScreenId).Wait();
+  SetManualPasswords(test::kGaiaPassword, test::kGaiaPassword);
+
+  // After successful confirmation, it tries to mount. Since disk has a
+  // different password, it will show the `EnterOldPasswordScreen`.
+  test::CreateOldPasswordEnterPageWaiter()->Wait();
+  test::PasswordChangedForgotPasswordAction();
+
+  test::LocalDataLossWarningPageWaiter()->Wait();
+  test::LocalDataLossWarningPageRemoveAction();
+
+  // User enters the session directly (since `kOobeSkipPostLogin` is enabled and
+  // they already confirmed their password).
+  test::WaitForPrimaryUserSessionStart();
+  // Confirm that you can unlock the screen with the new password.
+  ExpectCanUnlockWithPassword(saml_test_users::kSixthUserCorpExampleTestEmail,
+                              kSixthSAMLUserGaiaId, test::kGaiaPassword);
+}
+
+IN_PROC_BROWSER_TEST_F(
+    SamlTestWithManagedLocalPinAndPassword,
+    PasswordConfirmationAndLocalDataRemovalWithoutOnlinePassword) {
+  // Use a local password on disk. This will cause `SamlConfirmPasswordScreen`
+  // to be skipped initially because it's not a Gaia password.
+  SetLocalPassword(saml_test_users::kSixthUserCorpExampleTestEmail,
+                   kSixthSAMLUserGaiaId);
+
+  ShowGAIALoginForm();
+  // Set Login as recovery, as with a local auth factor enabled, we only show
+  // the data loss screen for users without a recovery factor but a local auth
+  // factor.
+  SetLoginAsRecovery();
+  LogInWithSAMLUsingTemplate(saml_test_users::kSixthUserCorpExampleTestEmail,
+                             kSixthSAMLUserGaiaId, kTestAuthSIDCookie1,
+                             kTestAuthLSIDCookie1, kSamlLoginNoPasswordTemplate,
+                             /*use_password=*/false, /*submit=*/true);
+  // As the user doesn't remember their local password, we directly end up on
+  // the local data loss warning page
+  test::LocalDataLossWarningPageWaiter()->Wait();
+  test::LocalDataLossWarningPageRemoveAction();
+
+  // When the user has no online password in UserContext, the
+  // SamlConfirmPassword screen will show up after data loss.
+  OobeScreenWaiter(SamlConfirmPasswordView::kScreenId).Wait();
 }
 
 INSTANTIATE_TEST_SUITE_P(All, SamlTestWithFeatures, ::testing::Bool());

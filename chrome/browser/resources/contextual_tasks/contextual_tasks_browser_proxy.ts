@@ -2,35 +2,42 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-import {PageCallbackRouter, PageHandlerFactory, PageHandlerRemote} from './contextual_tasks.mojom-webui.js';
-import type {PageHandlerInterface} from './contextual_tasks.mojom-webui.js';
+import {ExtensionPageCallbackRouter, ExtensionPageHandlerFactory, ExtensionPageHandlerRemote} from './contextual_tasks.mojom-webui.js';
+import type {ExtensionPageHandlerInterface} from './contextual_tasks.mojom-webui.js';
 
-let instance: BrowserProxy|null = null;
-
-export interface BrowserProxy {
-  callbackRouter: PageCallbackRouter;
-  handler: PageHandlerInterface;
+export interface ExtensionBrowserProxy {
+  callbackRouter: ExtensionPageCallbackRouter;
+  handler: ExtensionPageHandlerInterface;
 }
 
-export class BrowserProxyImpl implements BrowserProxy {
-  callbackRouter: PageCallbackRouter;
-  handler: PageHandlerInterface;
+declare global {
+  interface Window {
+    __extensionBrowserProxyInstance?: ExtensionBrowserProxy;
+  }
+}
+
+export class ExtensionBrowserProxyImpl implements ExtensionBrowserProxy {
+  callbackRouter: ExtensionPageCallbackRouter;
+  handler: ExtensionPageHandlerInterface;
 
   constructor() {
-    this.callbackRouter = new PageCallbackRouter();
-    this.handler = new PageHandlerRemote();
+    this.callbackRouter = new ExtensionPageCallbackRouter();
+    this.handler = new ExtensionPageHandlerRemote();
 
-    const factory = PageHandlerFactory.getRemote();
-    factory.createPageHandler(
+    const factory = ExtensionPageHandlerFactory.getRemote();
+    factory.createExtensionPageHandler(
         this.callbackRouter.$.bindNewPipeAndPassRemote(),
-        (this.handler as PageHandlerRemote).$.bindNewPipeAndPassReceiver());
+        (this.handler as ExtensionPageHandlerRemote)
+            .$.bindNewPipeAndPassReceiver());
   }
 
-  static getInstance(): BrowserProxy {
-    return instance || (instance = new BrowserProxyImpl());
+  static getInstance(): ExtensionBrowserProxy {
+    return window.__extensionBrowserProxyInstance ||
+        (window.__extensionBrowserProxyInstance =
+             new ExtensionBrowserProxyImpl());
   }
 
-  static setInstance(proxy: BrowserProxy) {
-    instance = proxy;
+  static setInstance(proxy: ExtensionBrowserProxy) {
+    window.__extensionBrowserProxyInstance = proxy;
   }
 }

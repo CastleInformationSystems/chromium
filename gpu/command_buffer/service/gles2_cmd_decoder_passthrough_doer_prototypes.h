@@ -78,7 +78,6 @@ error::Error DoCompressedTexImage2D(GLenum target,
                                     GLsizei height,
                                     GLint border,
                                     GLsizei image_size,
-                                    GLsizei data_size,
                                     const void* data);
 error::Error DoCompressedTexSubImage2D(GLenum target,
                                        GLint level,
@@ -88,7 +87,6 @@ error::Error DoCompressedTexSubImage2D(GLenum target,
                                        GLsizei height,
                                        GLenum format,
                                        GLsizei image_size,
-                                       GLsizei data_size,
                                        const void* data);
 error::Error DoCompressedTexImage3D(GLenum target,
                                     GLint level,
@@ -98,7 +96,6 @@ error::Error DoCompressedTexImage3D(GLenum target,
                                     GLsizei depth,
                                     GLint border,
                                     GLsizei image_size,
-                                    GLsizei data_size,
                                     const void* data);
 error::Error DoCompressedTexSubImage3D(GLenum target,
                                        GLint level,
@@ -110,7 +107,6 @@ error::Error DoCompressedTexSubImage3D(GLenum target,
                                        GLsizei depth,
                                        GLenum format,
                                        GLsizei image_size,
-                                       GLsizei data_size,
                                        const void* data);
 error::Error DoContextVisibilityHintCHROMIUM(GLboolean visibility);
 error::Error DoCopyBufferSubData(GLenum readtarget,
@@ -173,9 +169,6 @@ error::Error DoEnableVertexAttribArray(GLuint index);
 error::Error DoFenceSync(GLenum condition, GLbitfield flags, GLuint client_id);
 error::Error DoFinish();
 error::Error DoFlush();
-error::Error DoFlushMappedBufferRange(GLenum target,
-                                      GLintptr offset,
-                                      GLsizeiptr size);
 error::Error DoFramebufferParameteri(GLenum target, GLenum pname, GLint param);
 error::Error DoFramebufferRenderbuffer(GLenum target,
                                        GLenum attachment,
@@ -252,6 +245,10 @@ error::Error DoGetBufferParameteriv(GLenum target,
                                     GLsizei bufsize,
                                     GLsizei* length,
                                     GLint* params);
+error::Error DoGetBufferSubDataCHROMIUM(GLenum target,
+                                        GLintptr offset,
+                                        GLsizeiptr size,
+                                        void* data);
 error::Error DoGetError(uint32_t* result);
 error::Error DoGetFloatv(GLenum pname,
                          GLsizei bufsize,
@@ -772,16 +769,6 @@ error::Error DoGetMaxValueInBufferCHROMIUM(GLuint buffer_id,
                                            GLenum type,
                                            GLuint offset,
                                            uint32_t* result);
-error::Error DoEnableFeatureCHROMIUM(const char* feature);
-error::Error DoMapBufferRange(GLenum target,
-                              GLintptr offset,
-                              GLsizeiptr size,
-                              GLbitfield access,
-                              void* ptr,
-                              int32_t data_shm_id,
-                              uint32_t data_shm_offset,
-                              uint32_t* result);
-error::Error DoUnmapBuffer(GLenum target);
 error::Error DoResizeCHROMIUM(GLuint width,
                               GLuint height,
                               GLfloat scale_factor,
@@ -1084,6 +1071,11 @@ error::Error DoGetFramebufferPixelLocalStorageParameterivANGLE(GLint plane,
                                                                GLsizei bufsize,
                                                                GLsizei* length,
                                                                GLint* params);
+error::Error DoGetFramebufferPixelLocalStorageParameteruivANGLE(GLint plane,
+                                                                GLenum pname,
+                                                                GLsizei bufsize,
+                                                                GLsizei* length,
+                                                                GLuint* params);
 error::Error DoProvokingVertexANGLE(GLenum provokeMode);
 error::Error DoClipControlEXT(GLenum origin, GLenum depth);
 error::Error DoPolygonModeANGLE(GLenum face, GLenum mode);

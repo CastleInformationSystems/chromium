@@ -10,11 +10,7 @@ import static org.chromium.build.NullUtil.assumeNonNull;
 import android.app.Activity;
 import android.content.Context;
 import android.graphics.Bitmap;
-import android.graphics.Rect;
 import android.graphics.drawable.Drawable;
-import android.net.Uri;
-import android.os.Handler;
-import android.os.Looper;
 import android.text.TextUtils;
 import android.view.LayoutInflater;
 import android.view.View;
@@ -35,30 +31,24 @@ import androidx.recyclerview.widget.RecyclerView;
 
 import org.chromium.base.ContextUtils;
 import org.chromium.base.DeviceInfo;
+import org.chromium.base.TriState;
 import org.chromium.base.metrics.RecordUserAction;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.R;
-import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.share.ChromeShareExtras.DetailedContentType;
 import org.chromium.chrome.browser.share.ShareContentTypeHelper.ContentType;
 import org.chromium.chrome.browser.share.link_to_text.LinkToTextCoordinator.LinkGeneration;
 import org.chromium.chrome.browser.share.share_sheet.ShareSheetLinkToggleCoordinator.LinkToggleState;
 import org.chromium.chrome.browser.share.share_sheet.ShareSheetLinkToggleMetricsHelper.LinkToggleMetricsDetails;
 import org.chromium.chrome.browser.ui.favicon.FaviconUtils;
-import org.chromium.chrome.browser.user_education.IphCommandBuilder;
-import org.chromium.chrome.browser.user_education.UserEducationHelper;
 import org.chromium.components.browser_ui.bottomsheet.BottomSheetContent;
-import org.chromium.components.browser_ui.share.ShareImageFileUtils;
+import org.chromium.components.browser_ui.bottomsheet.BottomSheetType;
 import org.chromium.components.browser_ui.share.ShareParams;
 import org.chromium.components.browser_ui.styles.SemanticColorUtils;
 import org.chromium.components.browser_ui.widget.RoundedCornerImageView;
-import org.chromium.components.browser_ui.widget.highlight.ViewHighlighter;
 import org.chromium.components.favicon.IconType;
 import org.chromium.components.favicon.LargeIconBridge;
-import org.chromium.components.feature_engagement.EventConstants;
-import org.chromium.components.feature_engagement.FeatureConstants;
-import org.chromium.components.feature_engagement.Tracker;
 import org.chromium.components.url_formatter.SchemeDisplay;
 import org.chromium.components.url_formatter.UrlFormatter;
 import org.chromium.ui.base.ViewUtils;
@@ -69,7 +59,6 @@ import org.chromium.ui.modelutil.PropertyKey;
 import org.chromium.ui.modelutil.PropertyModel;
 import org.chromium.ui.modelutil.PropertyModelChangeProcessor;
 import org.chromium.ui.modelutil.SimpleRecyclerViewAdapter;
-import org.chromium.ui.widget.AnchoredPopupWindow;
 import org.chromium.ui.widget.Toast;
 import org.chromium.url.GURL;
 
@@ -81,12 +70,12 @@ import java.util.Set;
 @NullMarked
 class ShareSheetBottomSheetContent implements BottomSheetContent, OnItemClickListener {
     private static final int SHARE_SHEET_ITEM = 0;
+    private static final BottomSheetType BOTTOM_SHEET_TYPE =
+            new BottomSheetType.Builder().setUserInitiated(true).build();
 
     private final Activity mActivity;
-    private final Profile mProfile;
     private final LargeIconBridge mIconBridge;
     private final ShareSheetCoordinator mShareSheetCoordinator;
-    private final Tracker mFeatureEngagementTracker;
     private ViewGroup mContentView;
     private ShareParams mParams;
     private ScrollView mContentScrollableView;
@@ -98,39 +87,31 @@ class ShareSheetBottomSheetContent implements BottomSheetContent, OnItemClickLis
      * Creates a ShareSheetBottomSheetContent (custom share sheet) opened from the given activity.
      *
      * @param activity The containing {@link Activity}.
-     * @param profile The active {@link Profile}.
      * @param iconBridge The {@link LargeIconBridge} to generate the icon in the preview.
      * @param shareSheetCoordinator The Coordinator that instantiated this BottomSheetContent.
      * @param params The {@link ShareParams} for the current share.
-     * @param featureEngagementTracker The {@link Tracker} for tracking feature engagement.
      */
     ShareSheetBottomSheetContent(
             Activity activity,
-            Profile profile,
             LargeIconBridge iconBridge,
             ShareSheetCoordinator shareSheetCoordinator,
-            ShareParams params,
-            Tracker featureEngagementTracker) {
+            ShareParams params) {
         mActivity = activity;
-        mProfile = profile;
         mIconBridge = iconBridge;
         mShareSheetCoordinator = shareSheetCoordinator;
         mParams = params;
-        mFeatureEngagementTracker = featureEngagementTracker;
 
-        // Set |mLinkGenerationState| to invalid value of |MAX| if |getLinkToTextSuccessful|
+        // Set |mLinkGenerationState| to invalid value of |COUNT| if |getLinkToTextSuccessful|
         // is not set in order to distinguish it from failure state. |getLinkToTextSuccessful| will
         // be set only for link to text.
-        if (mParams.getLinkToTextSuccessful() == null) {
-            mLinkGenerationState = LinkGeneration.MAX;
+        if (mParams.getLinkToTextSuccessful() == TriState.NOT_SET) {
+            mLinkGenerationState = LinkGeneration.COUNT;
+        } else if (mParams.getLinkToTextSuccessful() == TriState.TRUE) {
+            mLinkGenerationState = LinkGeneration.LINK;
+            mLinkToggleState = LinkToggleState.LINK;
         } else {
-            if (mParams.getLinkToTextSuccessful()) {
-                mLinkGenerationState = LinkGeneration.LINK;
-                mLinkToggleState = LinkToggleState.LINK;
-            } else {
-                mLinkGenerationState = LinkGeneration.FAILURE;
-                mLinkToggleState = LinkToggleState.NO_LINK;
-            }
+            mLinkGenerationState = LinkGeneration.FAILURE;
+            mLinkToggleState = LinkToggleState.NO_LINK;
         }
         createContentView();
     }
@@ -216,7 +197,7 @@ class ShareSheetBottomSheetContent implements BottomSheetContent, OnItemClickLis
                         ? ShareSheetBottomSheetContent::bindShareItem
                         : ShareSheetBottomSheetContent::bind3PShareItem;
         adapter.registerType(
-                SHARE_SHEET_ITEM, new LayoutViewBuilder(R.layout.share_sheet_item), viewBinder);
+                SHARE_SHEET_ITEM, new LayoutViewBuilder<>(R.layout.share_sheet_item), viewBinder);
         view.setAdapter(adapter);
         LinearLayoutManager layoutManager =
                 new LinearLayoutManager(mActivity, LinearLayoutManager.HORIZONTAL, false);
@@ -226,19 +207,19 @@ class ShareSheetBottomSheetContent implements BottomSheetContent, OnItemClickLis
     private static void bindShareItem(
             PropertyModel model, ViewGroup parent, PropertyKey propertyKey) {
         if (ShareSheetItemViewProperties.ICON.equals(propertyKey)) {
-            ImageView view = (ImageView) parent.findViewById(R.id.icon);
+            ImageView view = parent.findViewById(R.id.icon);
             view.setImageDrawable(model.get(ShareSheetItemViewProperties.ICON));
         } else if (ShareSheetItemViewProperties.LABEL.equals(propertyKey)) {
-            TextView view = (TextView) parent.findViewById(R.id.text);
+            TextView view = parent.findViewById(R.id.text);
             view.setText(model.get(ShareSheetItemViewProperties.LABEL));
         } else if (ShareSheetItemViewProperties.CONTENT_DESCRIPTION.equals(propertyKey)) {
-            TextView view = (TextView) parent.findViewById(R.id.text);
+            TextView view = parent.findViewById(R.id.text);
             view.setContentDescription(model.get(ShareSheetItemViewProperties.CONTENT_DESCRIPTION));
         } else if (ShareSheetItemViewProperties.CLICK_LISTENER.equals(propertyKey)) {
-            View layout = (View) parent.findViewById(R.id.layout);
+            View layout = parent.findViewById(R.id.layout);
             layout.setOnClickListener(model.get(ShareSheetItemViewProperties.CLICK_LISTENER));
         } else if (ShareSheetItemViewProperties.SHOW_NEW_BADGE.equals(propertyKey)) {
-            TextView newBadge = (TextView) parent.findViewById(R.id.display_new);
+            TextView newBadge = parent.findViewById(R.id.display_new);
             newBadge.setVisibility(
                     model.get(ShareSheetItemViewProperties.SHOW_NEW_BADGE)
                             ? View.VISIBLE
@@ -250,8 +231,8 @@ class ShareSheetBottomSheetContent implements BottomSheetContent, OnItemClickLis
             PropertyModel model, ViewGroup parent, PropertyKey propertyKey) {
         bindShareItem(model, parent, propertyKey);
         if (ShareSheetItemViewProperties.ICON.equals(propertyKey)) {
-            ImageView view = (ImageView) parent.findViewById(R.id.icon);
-            View layout = (View) parent.findViewById(R.id.layout);
+            ImageView view = parent.findViewById(R.id.icon);
+            View layout = parent.findViewById(R.id.layout);
 
             final int iconSize =
                     ContextUtils.getApplicationContext()
@@ -282,8 +263,12 @@ class ShareSheetBottomSheetContent implements BottomSheetContent, OnItemClickLis
 
         if (contentTypes.contains(ContentType.IMAGE)
                 || contentTypes.contains(ContentType.IMAGE_AND_LINK)) {
-            assert mParams.getImageUriToShare() != null;
-            setImageForPreviewFromUri(mParams.getImageUriToShare());
+            if (mParams.getPreviewImageBitmap() != null) {
+                setImageForPreviewFromBitmap(mParams.getPreviewImageBitmap());
+            } else {
+                setDefaultIconForPreview(
+                        AppCompatResources.getDrawable(mActivity, R.drawable.generic_file));
+            }
             if (TextUtils.isEmpty(subtitle)) {
                 subtitle = getFileType(fileContentType);
             }
@@ -325,11 +310,6 @@ class ShareSheetBottomSheetContent implements BottomSheetContent, OnItemClickLis
         }
 
         setTextForPreview(title, subtitle);
-    }
-
-    private void setImageForPreviewFromUri(Uri imageUri) {
-        ShareImageFileUtils.getBitmapFromUriAsync(
-                mActivity, imageUri, this::setImageForPreviewFromBitmap);
     }
 
     private void setImageForPreviewFromBitmap(@Nullable Bitmap bitmap) {
@@ -465,57 +445,23 @@ class ShareSheetBottomSheetContent implements BottomSheetContent, OnItemClickLis
         }
 
         ImageView linkToggleView = getContentView().findViewById(R.id.link_toggle_view);
-        linkToggleView.setColorFilter(
-                AppCompatResources.getColorStateList(mActivity, skillColor).getDefaultColor());
+        linkToggleView.setColorFilter(mActivity.getColorStateList(skillColor).getDefaultColor());
         linkToggleView.setVisibility(View.VISIBLE);
         linkToggleView.setImageDrawable(AppCompatResources.getDrawable(mActivity, drawable));
         // This is necessary in order to prevent voice over announcing the content description
-        // change. See https://crbug.com/1192666.
+        // change. See https://crbug.com/40757373.
         linkToggleView.setContentDescription(null);
         linkToggleView.setContentDescription(
                 mActivity.getResources().getString(contentDescription));
         centerIcon(linkToggleView);
-        if (Objects.equals(mLinkToggleState, LinkToggleState.NO_LINK)) {
-            maybeShowToggleIph();
-        }
-
         linkToggleView.setOnClickListener(
                 v -> {
-                    mFeatureEngagementTracker.notifyEvent(
-                            EventConstants.SHARING_HUB_LINK_TOGGLE_CLICKED);
                     if (detailedContentType == DetailedContentType.HIGHLIGHTED_TEXT) {
                         updateLinkGenerationState();
                     } else {
                         updateLinkToggleState(detailedContentType);
                     }
                 });
-    }
-
-    /**
-     * Shows the IPH for the toggle if the link is turned off by default and if it meets the feature
-     * engagement tracker requirements.
-     */
-    void maybeShowToggleIph() {
-        View anchorView = getContentView().findViewById(R.id.link_toggle_view);
-        int yInsetPx = mActivity.getResources().getDimensionPixelOffset(R.dimen.toggle_iph_y_inset);
-        Rect insetRect = new Rect(0, -yInsetPx, 0, -yInsetPx);
-
-        UserEducationHelper userEducationHelper =
-                new UserEducationHelper(mActivity, mProfile, new Handler(Looper.getMainLooper()));
-        userEducationHelper.requestShowIph(
-                new IphCommandBuilder(
-                                mActivity.getResources(),
-                                FeatureConstants.IPH_SHARING_HUB_LINK_TOGGLE_FEATURE,
-                                R.string.link_toggle_iph,
-                                R.string.link_toggle_iph)
-                        .setAnchorView(anchorView)
-                        .setHighlightParams(
-                                new ViewHighlighter.HighlightParams(
-                                        ViewHighlighter.HighlightShape.CIRCLE))
-                        .setInsetRect(insetRect)
-                        .setPreferredVerticalOrientation(
-                                AnchoredPopupWindow.VerticalOrientation.ABOVE)
-                        .build());
     }
 
     private void showToast(int resource) {
@@ -662,6 +608,11 @@ class ShareSheetBottomSheetContent implements BottomSheetContent, OnItemClickLis
             mToast.cancel();
         }
         mShareSheetCoordinator.destroy();
+    }
+
+    @Override
+    public BottomSheetType getSheetType() {
+        return BOTTOM_SHEET_TYPE;
     }
 
     @Override

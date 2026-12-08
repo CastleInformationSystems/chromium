@@ -56,7 +56,7 @@ enum class AccessorySuggestionType {
 
   // Plus address suggestion types are accessible from both address and
   // passwords manual filling sheets.
-  kPlusAddress = 20,
+  // kPlusAddress = 20,  // DEPRECATED
 
   // Google Wallet loyalty card suggestion accessing from the payments manual
   // filling sheet.
@@ -85,16 +85,17 @@ enum class AccessoryAction {
   USE_OTHER_PASSWORD = 7,
   CREDMAN_CONDITIONAL_UI_REENTRY = 8,
   CROSS_DEVICE_PASSKEY = 9,
-  // CREATE_PLUS_ADDRESS_FROM_ADDRESS_SHEET = 10, // DEPRECATED
-  SELECT_PLUS_ADDRESS_FROM_ADDRESS_SHEET = 11,
-  MANAGE_PLUS_ADDRESS_FROM_ADDRESS_SHEET = 12,
-  // CREATE_PLUS_ADDRESS_FROM_PASSWORD_SHEET = 13, // DEPRECATED
-  SELECT_PLUS_ADDRESS_FROM_PASSWORD_SHEET = 14,
-  MANAGE_PLUS_ADDRESS_FROM_PASSWORD_SHEET = 15,
+  // CREATE_PLUS_ADDRESS_FROM_ADDRESS_SHEET = 10,  // DEPRECATED
+  // SELECT_PLUS_ADDRESS_FROM_ADDRESS_SHEET = 11,  // DEPRECATED
+  // MANAGE_PLUS_ADDRESS_FROM_ADDRESS_SHEET = 12,  // DEPRECATED
+  // CREATE_PLUS_ADDRESS_FROM_PASSWORD_SHEET = 13,  // DEPRECATED
+  // SELECT_PLUS_ADDRESS_FROM_PASSWORD_SHEET = 14,  // DEPRECATED
+  // MANAGE_PLUS_ADDRESS_FROM_PASSWORD_SHEET = 15,  // DEPRECATED
   MANAGE_LOYALTY_CARDS = 16,
   RETRIEVE_TRUSTED_VAULT_KEY = 17,
   AUTOFILL_SUGGESTION_FROM_ACCESSORY_SHEET = 18,
   DISMISS = 19,
+  SHOW_AT_MEMORY_BOTTOMSHEET = 20,
   COUNT,
 };
 // LINT.ThenChange(/tools/metrics/histograms/metadata/password/enums.xml)
@@ -107,6 +108,18 @@ enum class AccessoryToggleType {
   SAVE_PASSWORDS_TOGGLE_ON = 0,
   SAVE_PASSWORDS_TOGGLE_OFF = 1,
   COUNT,
+};
+
+// Keyboard navigation action in the keyboard accessory bar.
+// GENERATED_JAVA_ENUM_PACKAGE: org.chromium.chrome.browser.keyboard_accessory
+enum class NavigationAction {
+  // Moves the selection to the next item.
+  kForward = 0,
+  // Moves the selection to the previous item.
+  kBackward = 1,
+  // Enters the navigation mode by selecting the first item, or exits it if it
+  // is active.
+  kToggle = 2,
 };
 
 }  // namespace autofill

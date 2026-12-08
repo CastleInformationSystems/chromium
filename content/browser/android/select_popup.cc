@@ -14,6 +14,8 @@
 
 // Must come after all headers that specialize FromJniType() / ToJniType().
 #include "content/public/android/content_jni_headers/SelectPopup_jni.h"
+#include "content/public/browser/content_browser_client.h"
+#include "content/public/common/content_client.h"
 
 using base::android::AttachCurrentThread;
 using base::android::JavaRef;
@@ -60,6 +62,7 @@ SelectPopup::~SelectPopup() {
 void SelectPopup::ShowMenu(
     mojo::PendingRemote<blink::mojom::PopupMenuClient> popup_client,
     const gfx::Rect& bounds,
+    double item_font_size,
     std::vector<blink::mojom::MenuItemPtr> items,
     int selected_item,
     bool multiple,
@@ -68,6 +71,11 @@ void SelectPopup::ShowMenu(
   ScopedJavaLocalRef<jobject> j_obj = java_obj_.get(env);
   if (j_obj.is_null())
     return;
+
+  if (!GetContentClient()->browser()->ShouldAllowSystemUiPopups(
+          web_contents_)) {
+    return;
+  }
 
   // Hide the popup menu if the mojo connection is still open.
   if (popup_client_)
@@ -86,19 +94,16 @@ void SelectPopup::ShowMenu(
         native_selected_array[selected_count++] = i;
     }
 
-    selected_array = ScopedJavaLocalRef<jintArray>::Adopt(
-        env, env->NewIntArray(selected_count));
+    selected_array = jni_zero::AdoptRef(env, env->NewIntArray(selected_count));
     env->SetIntArrayRegion(selected_array.obj(), 0, selected_count,
                            native_selected_array.data());
   } else {
-    selected_array =
-        ScopedJavaLocalRef<jintArray>::Adopt(env, env->NewIntArray(1));
+    selected_array = jni_zero::AdoptRef(env, env->NewIntArray(1));
     int32_t value = selected_item;
     env->SetIntArrayRegion(selected_array.obj(), 0, 1, &value);
   }
 
-  auto enabled_array =
-      ScopedJavaLocalRef<jintArray>::Adopt(env, env->NewIntArray(items.size()));
+  auto enabled_array = jni_zero::AdoptRef(env, env->NewIntArray(items.size()));
   std::vector<std::string> labels;
   labels.reserve(items.size());
   for (size_t i = 0; i < items.size(); ++i) {
@@ -121,13 +126,17 @@ void SelectPopup::ShowMenu(
   popup_client_.set_disconnect_handler(
       base::BindOnce(&SelectPopup::HideMenu, base::Unretained(this)));
 
-  // |bounds| is in physical pixels.
+  // |bounds| is in DIPs.
   gfx::RectF bounds_dip = gfx::RectF(bounds);
-  bounds_dip.Scale(1 / web_contents_->GetNativeView()->GetDipScale());
   view->SetAnchorRect(popup_view, bounds_dip);
-  Java_SelectPopup_show(
-      env, j_obj, popup_view, reinterpret_cast<int64_t>(popup_client_.get()),
-      items_array, enabled_array, multiple, selected_array, right_aligned);
+
+  float dip_scale = web_contents_->GetNativeView()->GetDipScale();
+  int item_height = std::round(bounds.height() * dip_scale);
+  double font_size_px = item_font_size * dip_scale;
+  Java_SelectPopup_show(env, j_obj, popup_view,
+                        reinterpret_cast<int64_t>(popup_client_.get()),
+                        items_array, enabled_array, multiple, selected_array,
+                        right_aligned, item_height, font_size_px);
 }
 
 void SelectPopup::HideMenu() {
@@ -142,18 +151,26 @@ void SelectPopup::HideMenu() {
 void SelectPopup::SelectMenuItems(JNIEnv* env,
                                   int64_t selectPopupDelegate,
                                   const JavaRef<jintArray>& indices) {
-  blink::mojom::PopupMenuClient* popup_client_raw_ptr =
-      reinterpret_cast<blink::mojom::PopupMenuClient*>(selectPopupDelegate);
-  DCHECK(popup_client_raw_ptr && popup_client_.get() == popup_client_raw_ptr);
-
-  if (indices.is_null()) {
-    popup_client_->DidCancel();
+  // Nothing to do if the popup has already been dismissed, e.g. if this is
+  // called more than once.
+  if (!popup_client_) {
     return;
   }
 
-  std::vector<int> selected_indices;
-  base::android::JavaIntArrayToIntVector(env, indices, &selected_indices);
-  popup_client_->DidAcceptIndices(selected_indices);
+  blink::mojom::PopupMenuClient* popup_client_raw_ptr =
+      reinterpret_cast<blink::mojom::PopupMenuClient*>(selectPopupDelegate);
+  CHECK(popup_client_raw_ptr && popup_client_.get() == popup_client_raw_ptr,
+        base::NotFatalUntil::M159);
+
+  if (indices.is_null()) {
+    popup_client_->DidCancel();
+  } else {
+    std::vector<int> selected_indices;
+    base::android::JavaIntArrayToIntVector(env, indices, &selected_indices);
+    popup_client_->DidAcceptIndices(selected_indices);
+  }
+  popup_view_.Reset();
+  popup_client_.reset();
 }
 
 }  // namespace content

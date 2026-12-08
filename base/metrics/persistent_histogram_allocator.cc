@@ -13,18 +13,17 @@
 #include "base/compiler_specific.h"
 #include "base/containers/span.h"
 #include "base/debug/crash_logging.h"
+#include "base/debug/leak_annotations.h"
 #include "base/files/file_path.h"
 #include "base/files/file_util.h"
 #include "base/files/important_file_writer.h"
 #include "base/files/memory_mapped_file.h"
-#include "base/lazy_instance.h"
 #include "base/logging.h"
 #include "base/memory/shared_memory_mapping.h"
 #include "base/memory/unsafe_shared_memory_region.h"
 #include "base/metrics/histogram.h"
 #include "base/metrics/histogram_base.h"
 #include "base/metrics/histogram_functions.h"
-#include "base/metrics/histogram_macros.h"
 #include "base/metrics/histogram_samples.h"
 #include "base/metrics/metrics_hashes.h"
 #include "base/metrics/persistent_sample_map.h"
@@ -37,6 +36,7 @@
 #include "base/strings/string_split.h"
 #include "base/strings/stringprintf.h"
 #include "base/synchronization/lock.h"
+#include "base/time/time.h"
 #include "build/build_config.h"
 
 namespace base {
@@ -245,33 +245,6 @@ PersistentMemoryAllocator::Reference PersistentSampleMapRecords::CreateNew(
                                                      sample_map_id_, value);
 }
 
-// This data will be held in persistent memory in order for processes to
-// locate and use histograms created elsewhere.
-struct PersistentHistogramAllocator::PersistentHistogramData {
-  // SHA1(Histogram): Increment this if structure changes!
-  static constexpr uint32_t kPersistentTypeId = 0xF1645910 + 3;
-
-  // Expected size for 32/64-bit check.
-  static constexpr size_t kExpectedInstanceSize =
-      40 + 2 * HistogramSamples::Metadata::kExpectedInstanceSize;
-
-  int32_t histogram_type;
-  int32_t flags;
-  int32_t minimum;
-  int32_t maximum;
-  uint32_t bucket_count;
-  PersistentMemoryAllocator::Reference ranges_ref;
-  uint32_t ranges_checksum;
-  std::atomic<PersistentMemoryAllocator::Reference> counts_ref;
-  HistogramSamples::Metadata samples_metadata;
-  HistogramSamples::Metadata logged_metadata;
-
-  // Space for the histogram name will be added during the actual allocation
-  // request. This must be the last field of the structure. A zero-size array
-  // or a "flexible" array would be preferred but is not (yet) valid C++.
-  char name[sizeof(uint64_t)];  // Force 64-bit alignment on 32-bit builds.
-};
-
 PersistentHistogramAllocator::Iterator::Iterator(
     PersistentHistogramAllocator* allocator)
     : allocator_(allocator), memory_iter_(allocator->memory_allocator()) {}
@@ -297,7 +270,7 @@ PersistentHistogramAllocator::~PersistentHistogramAllocator() = default;
 std::unique_ptr<HistogramBase> PersistentHistogramAllocator::GetHistogram(
     Reference ref) {
   // Unfortunately, the histogram "pickle" methods cannot be used as part of
-  // the persistance because the deserialization methods always create local
+  // the persistence because the deserialization methods always create local
   // count data (while these must reference the persistent counts) and always
   // add it to the local list of known histograms (while these may be simple
   // references to histograms in other processes).
@@ -320,11 +293,9 @@ std::unique_ptr<HistogramBase> PersistentHistogramAllocator::GetHistogram(
       UNSAFE_TODO(reinterpret_cast<const char*>(data)[alloc_size - 1]) !=
           '\0' ||
       data->samples_metadata.id == 0 || data->logged_metadata.id == 0 ||
-      // Note: Sparse histograms use `id + 1` in `logged_metadata`.
-      (data->histogram_type == SPARSE_HISTOGRAM
-           ? (data->logged_metadata.id != data->samples_metadata.id &&
-              data->logged_metadata.id != data->samples_metadata.id + 1)
-           : (data->logged_metadata.id != data->samples_metadata.id)) ||
+      data->logged_metadata.id != (data->histogram_type == SPARSE_HISTOGRAM
+                                       ? data->samples_metadata.id + 1
+                                       : data->samples_metadata.id) ||
       // Most non-matching values happen due to truncated names. Ideally, we
       // could just verify the name length based on the overall alloc length,
       // but that doesn't work because the allocated block may have been
@@ -443,7 +414,7 @@ std::unique_ptr<HistogramBase> PersistentHistogramAllocator::AllocateHistogram(
     // resolving the `ref` values stored in histogram_data instead of just
     // using what is already known above but avoids duplicating the switch
     // statement here and serves as a double-check that everything is
-    // correct before commiting the new histogram to persistent space.
+    // correct before committing the new histogram to persistent space.
     DurableStringView durable_name(
         std::string_view(histogram_data->name, name.size()));
     std::unique_ptr<HistogramBase> histogram =
@@ -670,33 +641,31 @@ std::unique_ptr<HistogramBase> PersistentHistogramAllocator::CreateHistogram(
 
   // Create the right type of histogram.
   std::unique_ptr<HistogramBase> histogram;
-  // TODO(crbug.com/394149163): We can pass the name_hash to the histogram
-  // constructors, and then use it here.
   switch (histogram_type) {
     case HISTOGRAM:
       histogram = Histogram::PersistentCreate(
-          durable_name, ranges, counts_data, logged_data,
+          durable_name, name_hash, ranges, counts_data, logged_data,
           &histogram_data_ptr->samples_metadata,
           &histogram_data_ptr->logged_metadata);
       DCHECK(histogram);
       break;
     case LINEAR_HISTOGRAM:
       histogram = LinearHistogram::PersistentCreate(
-          durable_name, ranges, counts_data, logged_data,
+          durable_name, name_hash, ranges, counts_data, logged_data,
           &histogram_data_ptr->samples_metadata,
           &histogram_data_ptr->logged_metadata);
       DCHECK(histogram);
       break;
     case BOOLEAN_HISTOGRAM:
       histogram = BooleanHistogram::PersistentCreate(
-          durable_name, ranges, counts_data, logged_data,
+          durable_name, name_hash, ranges, counts_data, logged_data,
           &histogram_data_ptr->samples_metadata,
           &histogram_data_ptr->logged_metadata);
       DCHECK(histogram);
       break;
     case CUSTOM_HISTOGRAM:
       histogram = CustomHistogram::PersistentCreate(
-          durable_name, ranges, counts_data, logged_data,
+          durable_name, name_hash, ranges, counts_data, logged_data,
           &histogram_data_ptr->samples_metadata,
           &histogram_data_ptr->logged_metadata);
       DCHECK(histogram);
@@ -725,6 +694,9 @@ PersistentHistogramAllocator::GetOrCreateStatisticsRecorderHistogram(
   std::string_view lookup_name =
       name_override.empty() ? histogram->histogram_name() : name_override;
 
+  // The histogram is coming from an external source, so the `name_hash()` may
+  // be wrong. We use StatisticsRecorder::FindHistogram() without the hash name
+  // for this reason.
   HistogramBase* existing = StatisticsRecorder::FindHistogram(lookup_name);
   if (existing) {
     return existing;
@@ -747,7 +719,7 @@ PersistentHistogramAllocator::GetOrCreateStatisticsRecorderHistogram(
         name_override);
   }
 
-  existing = DeserializeHistogramInfo(&iter, mapper);
+  existing = HistogramBase::DeserializeInfo(&iter, mapper);
   if (!existing) {
     return nullptr;
   }

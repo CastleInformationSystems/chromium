@@ -12,33 +12,45 @@
 #include "base/auto_reset.h"
 #include "base/feature_list.h"
 #include "base/memory/weak_ptr.h"
+#include "base/memory_coordinator/traits.h"
 #include "base/memory_coordinator/utils.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/no_destructor.h"
 #include "base/scoped_observation.h"
 #include "base/strings/strcat.h"
 #include "base/timer/timer.h"
+#include "chrome/browser/browser_process.h"
+#include "chrome/browser/lifetime/browser_shutdown.h"
 #include "chrome/browser/page_load_metrics/page_load_metrics_initialize.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/task_manager/web_contents_tags.h"
-#include "chrome/browser/ui/browser.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/browser_window/public/profile_browser_collection.h"
 #include "chrome/browser/ui/prefs/prefs_tab_helper.h"
+#include "chrome/browser/ui/tabs/organizer/organizer_panel_utils.h"
+#include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/ui_features.h"
+#include "chrome/browser/ui/views/frame/browser_view.h"
 #include "chrome/browser/ui/webui/log_web_ui_url.h"
 #include "chrome/browser/ui/webui/top_chrome/per_profile_webui_tracker.h"
 #include "chrome/browser/ui/webui/top_chrome/preload_context.h"
 #include "chrome/browser/ui/webui/top_chrome/profile_preload_candidate_selector.h"
 #include "chrome/browser/ui/webui/top_chrome/top_chrome_web_ui_controller.h"
 #include "chrome/browser/ui/webui/top_chrome/top_chrome_webui_config.h"
+#include "chrome/browser/ui/webui/top_chrome/top_chrome_webui_user_profile.h"
 #include "chrome/browser/ui/webui/top_chrome/webui_contents_preload_state.h"
 #include "chrome/common/webui_url_constants.h"
 #include "chrome/grit/generated_resources.h"
 #include "components/crash/core/common/crash_key.h"
+#include "components/web_modal/web_contents_modal_dialog_manager.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/render_widget_host_view.h"
+#include "content/public/browser/security_principal.h"
 #include "content/public/browser/web_contents_delegate.h"
 #include "content/public/browser/web_contents_user_data.h"
 #include "ui/base/models/menu_model.h"
+#include "ui/base/page_transition_types.h"
+#include "ui/views/controls/webview/web_contents_set_background_color.h"
 #include "url/gurl.h"
 #include "url/url_constants.h"
 
@@ -71,10 +83,11 @@ class FixedCandidateSelector : public webui::PreloadCandidateSelector {
 
   // webui::PreloadCandidateSelector:
   void Init(const std::vector<GURL>& preloadable_urls) override {
-    DCHECK(std::ranges::contains(preloadable_urls, webui_url_));
+    CHECK(std::ranges::contains(preloadable_urls, webui_url_),
+          base::NotFatalUntil::M162);
   }
   std::optional<GURL> GetURLToPreload(
-      const webui::PreloadContext& context) const override {
+      webui::PreloadContext context) const override {
     return IsUrlExcludedByFlag(webui_url_) ? std::nullopt
                                            : std::make_optional(webui_url_);
   }
@@ -119,8 +132,18 @@ content::WebUIController* GetWebUIController(
 }
 
 bool IsShowingErrorPage(content::WebContents* web_contents) {
-  return web_contents->GetSiteInstance()->GetSiteURL().SchemeIs(
+  return web_contents->GetSiteInstance()->GetSecurityPrincipal().SchemeIs(
       content::kChromeErrorScheme);
+}
+
+views::Widget* GetLastActiveBrowserWidget(
+    content::BrowserContext* browser_context) {
+  auto* collection = ProfileBrowserCollection::GetForProfile(
+      Profile::FromBrowserContext(browser_context));
+  auto* browser = collection ? collection->GetLastActiveBrowser() : nullptr;
+  auto* view =
+      browser ? BrowserView::GetBrowserViewForBrowser(browser) : nullptr;
+  return view ? view->GetWidget() : nullptr;
 }
 
 }  // namespace
@@ -140,6 +163,13 @@ class WebUIContentsPreloadManager::WebUIControllerEmbedderStub final
   void ShowUI() override {
     CHECK(preload_state_);
     preload_state_->ready_to_show = true;
+    // The contents is created visible so that it loads at full priority. Once
+    // it is ready, hide it until it is shown: while visible, it keeps the
+    // shared top-chrome renderer at foreground priority.
+    if (base::FeatureList::IsEnabled(
+            features::kPreloadTopChromeWebUIHideWhenReady)) {
+      web_contents_->WasHidden();
+    }
   }
 
   // Attach this stub as the embedder of `web_contents`, assuming that the
@@ -251,10 +281,22 @@ RequestResult::~RequestResult() = default;
 RequestResult::RequestResult(RequestResult&&) = default;
 RequestResult& RequestResult::operator=(RequestResult&&) = default;
 
+namespace {
+
+constexpr base::MemoryConsumerTraits kWebUIContentsPreloadManagerTraits(
+    base::MemoryConsumerTraits::ConsumerType::kPassive,
+    // Preloaded WebUI contents live in child renderer processes.
+    base::MemoryConsumerTraits::InProcess::kNo);
+
+}  // namespace
+
 WebUIContentsPreloadManager::WebUIContentsPreloadManager()
-    : memory_pressure_listener_registration_(
-          base::MemoryPressureListenerTag::kWebUIContentsPreloadManager,
-          this) {
+    : memory_consumer_registration_(
+          std::in_place,
+          /*consumer_name=*/"WebUIContentsPreloadManager",
+          kWebUIContentsPreloadManagerTraits,
+          this,
+          base::MemoryConsumerRegistration::CheckUnregister::kDisabled) {
   preload_mode_ =
       static_cast<PreloadMode>(features::kPreloadTopChromeWebUIMode.Get());
   webui_controller_embedder_stub_ =
@@ -269,10 +311,19 @@ WebUIContentsPreloadManager::WebUIContentsPreloadManager()
         std::make_unique<webui::ProfilePreloadCandidateSelector>(
             webui_tracker_.get()));
   } else {
-    // Old behavior always preloads Tab Search.
-    SetPreloadCandidateSelector(std::make_unique<FixedCandidateSelector>(
-        GURL(chrome::kChromeUITabSearchURL)));
+    const GURL default_url = organizer_panel::IsOrganizerPanelFeatureEnabled()
+                                 ? GURL(chrome::kChromeUIOrganizerPanelURL)
+                                 : GURL(chrome::kChromeUITabSearchURL);
+    SetPreloadCandidateSelector(
+        std::make_unique<FixedCandidateSelector>(default_url));
   }
+}
+
+void WebUIContentsPreloadManager::ReregisterMemoryConsumerForTesting() {
+  memory_consumer_registration_.emplace(
+      /*consumer_name=*/"WebUIContentsPreloadManager",
+      kWebUIContentsPreloadManagerTraits, this,
+      base::MemoryConsumerRegistration::CheckUnregister::kDisabled);
 }
 
 WebUIContentsPreloadManager::~WebUIContentsPreloadManager() = default;
@@ -283,10 +334,11 @@ WebUIContentsPreloadManager* WebUIContentsPreloadManager::GetInstance() {
   return s_instance.get();
 }
 
-void WebUIContentsPreloadManager::WarmupForBrowser(Browser* browser) {
+void WebUIContentsPreloadManager::WarmupForBrowser(
+    BrowserWindowInterface* browser) {
   // Most WebUIs, if not all, are hosted by a TYPE_NORMAL browser. This check
   // skips unnecessary preloading for the majority of WebUIs.
-  if (!browser->is_type_normal()) {
+  if (browser->GetType() != BrowserWindowInterface::Type::TYPE_NORMAL) {
     return;
   }
 
@@ -298,10 +350,11 @@ void WebUIContentsPreloadManager::WarmupForBrowser(Browser* browser) {
 
   if (IsDelayPreloadEnabled()) {
     MaybePreloadForBrowserContextLater(
-        browser->profile(), browser->tab_strip_model()->GetActiveWebContents(),
+        browser->GetProfile(),
+        browser->GetTabStripModel()->GetActiveWebContents(),
         PreloadReason::kBrowserWarmup);
   } else {
-    MaybePreloadForBrowserContext(browser->profile(),
+    MaybePreloadForBrowserContext(browser->GetProfile(),
                                   PreloadReason::kBrowserWarmup);
   }
 }
@@ -383,6 +436,10 @@ void WebUIContentsPreloadManager::MaybePreloadForBrowserContextLater(
     return;
   }
 
+  if (!ShouldPreloadForBrowserContext(browser_context)) {
+    return;
+  }
+
   pending_preload_ = std::make_unique<PendingPreload>(
       this, Profile::FromBrowserContext(browser_context),
       busy_web_contents_to_watch, preload_reason, deadline);
@@ -409,7 +466,8 @@ void WebUIContentsPreloadManager::SetPreloadedContents(
 
 RequestResult WebUIContentsPreloadManager::Request(
     const GURL& webui_url,
-    content::BrowserContext* browser_context) {
+    content::BrowserContext* browser_context,
+    Profile* user_profile) {
   const base::TimeTicks request_time = base::TimeTicks::Now();
   std::unique_ptr<content::WebContents> web_contents_ret;
   WebUIPreloadResult preload_result = preloaded_web_contents_
@@ -421,7 +479,7 @@ RequestResult WebUIContentsPreloadManager::Request(
   // TODO(325836830): allow navigations between WebUIs.
   if (preloaded_web_contents_ &&
       preloaded_web_contents_->GetBrowserContext() == browser_context &&
-      (preloaded_web_contents_->GetURL().GetHost() == webui_url.GetHost() ||
+      (preloaded_web_contents_->GetURL().host() == webui_url.host() ||
        preloaded_web_contents_->GetURL().IsAboutBlank() ||
        webui_url.IsAboutBlank())) {
     preload_result = WebUIPreloadResult::kHit;
@@ -433,12 +491,13 @@ RequestResult WebUIContentsPreloadManager::Request(
     web_contents_ret = std::move(preloaded_web_contents_);
     SetPreloadedContents(nullptr);
   } else {
-    web_contents_ret = CreateNewContents(browser_context, webui_url);
+    web_contents_ret =
+        CreateNewContents(browser_context, webui_url, user_profile);
   }
 
   // Navigate to path if the request URL has a different path.
   if (!is_navigation_disabled_for_test_ &&
-      webui_url.GetPath() != web_contents_ret->GetURL().GetPath()) {
+      webui_url.path() != web_contents_ret->GetURL().path()) {
     CHECK(url::IsSameOriginWith(webui_url, web_contents_ret->GetURL()));
     LoadURLForContents(web_contents_ret.get(), webui_url);
   }
@@ -464,7 +523,7 @@ RequestResult WebUIContentsPreloadManager::Request(
   preload_state->pending_request = false;
   // Non-preloaded WebUIs are logged by WebUIMainFrameObserver.
   if (preload_state->preloaded) {
-    webui::LogWebUIShown(web_contents_ret->GetSiteInstance()->GetSiteURL());
+    webui::LogWebUIShown(webui_url);
   }
 
   RequestResult result;
@@ -509,17 +568,42 @@ void WebUIContentsPreloadManager::DisableNavigationForTesting() {
   is_navigation_disabled_for_test_ = true;
 }
 
+void WebUIContentsPreloadManager::ReenableNavigationForTesting() {
+  is_navigation_disabled_for_test_ = false;
+}
+
 std::unique_ptr<content::WebContents>
 WebUIContentsPreloadManager::CreateNewContents(
     content::BrowserContext* browser_context,
-    GURL url) {
+    GURL url,
+    Profile* user_profile) {
   std::unique_ptr<content::WebContents> web_contents =
       content::WebContents::Create(
           GetWebContentsCreateParams(url, browser_context));
 
+  // In TopChromeWebUIProfile, which is shared by the windows of all profiles,
+  // set the user profile first, since the helpers below and the WebUI
+  // controller created by the navigation use it.
+  if (Profile::FromBrowserContext(browser_context)->IsTopChromeWebUIProfile()) {
+    CHECK(user_profile);
+    webui::SetUserProfile(web_contents.get(), user_profile);
+  }
+
+  views::WebContentsSetBackgroundColor::CreateForWebContentsWithColor(
+      web_contents.get(), SK_ColorTRANSPARENT);
+
+  // Link to the last active browser of the user profile to get the theme color
+  // provider during preload.
+  if (views::Widget* widget = GetLastActiveBrowserWidget(
+          webui::GetUserProfile(web_contents.get()))) {
+    web_contents->SetColorProviderSource(widget);
+  }
+
   // Propagates user prefs to web contents.
   // This is needed by, for example, text selection color on ChromeOS.
   PrefsTabHelper::CreateForWebContents(web_contents.get());
+  web_modal::WebContentsModalDialogManager::CreateForWebContents(
+      web_contents.get());
   WebUIContentsPreloadState::CreateForWebContents(web_contents.get());
   task_manager::WebContentsTags::CreateForToolContents(
       web_contents.get(), IDS_TASK_MANAGER_PRELOADED_RENDERER_FOR_UI);
@@ -550,7 +634,9 @@ bool WebUIContentsPreloadManager::ShouldPreloadForBrowserContext(
     return false;
   }
 
-  if (browser_context->ShutdownStarted()) {
+  if (browser_context->ShutdownStarted() || !g_browser_process ||
+      g_browser_process->IsShuttingDown() ||
+      browser_shutdown::HasShutdownStarted()) {
     return false;
   }
 
@@ -562,7 +648,7 @@ bool WebUIContentsPreloadManager::ShouldPreloadForBrowserContext(
   }
 
   // Don't preload if under heavy memory pressure.
-  if (GetMemoryLimit() <= base::kModerateMemoryPressureThreshold) {
+  if (memory_limit() <= base::MemoryLimit::ModeratePressureThreshold()) {
     return false;
   }
 
@@ -616,8 +702,10 @@ void WebUIContentsPreloadManager::OnWebContentsPrimaryPageChanged(
     visible_url.Set(web_contents->GetVisibleURL().possibly_invalid_spec());
     static crash_reporter::CrashKeyString<1024> site_instance_url(
         "webui-preload-site-instance-url");
-    site_instance_url.Set(
-        web_contents->GetSiteInstance()->GetSiteURL().possibly_invalid_spec());
+    site_instance_url.Set(web_contents->GetSiteInstance()
+                              ->GetSecurityPrincipal()
+                              .GetDeprecatedSiteURL()
+                              .possibly_invalid_spec());
 
     const bool should_auto_reisze_host =
         TopChromeWebUIConfig::From(web_contents->GetBrowserContext(),

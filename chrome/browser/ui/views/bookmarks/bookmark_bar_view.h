@@ -5,6 +5,7 @@
 #ifndef CHROME_BROWSER_UI_VIEWS_BOOKMARKS_BOOKMARK_BAR_VIEW_H_
 #define CHROME_BROWSER_UI_VIEWS_BOOKMARKS_BOOKMARK_BAR_VIEW_H_
 
+#include <map>
 #include <memory>
 #include <set>
 #include <string_view>
@@ -14,17 +15,18 @@
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/observer_list.h"
+#include "base/scoped_observation.h"
+#include "base/time/time.h"
+#include "base/timer/timer.h"
 #include "chrome/browser/bookmarks/bookmark_merged_surface_service.h"
 #include "chrome/browser/bookmarks/bookmark_merged_surface_service_observer.h"
 #include "chrome/browser/ui/bookmarks/bookmark_bar.h"
 #include "chrome/browser/ui/bookmarks/bookmark_stats.h"
 #include "chrome/browser/ui/tabs/tab_group_theme.h"
-#include "chrome/browser/ui/views/bookmarks/bookmark_context_menu.h"
 #include "chrome/browser/ui/views/bookmarks/bookmark_menu_controller_observer.h"
 #include "chrome/browser/ui/views/bookmarks/bookmark_menu_controller_views.h"
-#include "chrome/browser/ui/views/bookmarks/saved_tab_groups/saved_tab_group_bar.h"
 #include "components/bookmarks/browser/bookmark_node_data.h"
-#include "components/prefs/pref_change_registrar.h"
+#include "components/browser_apis/ui_controllers/bookmark_bar/bookmark_bar_ui_controller_observer.h"
 #include "ui/accessibility/ax_action_data.h"
 #include "ui/base/metadata/metadata_header_macros.h"
 #include "ui/base/mojom/menu_source_type.mojom-forward.h"
@@ -33,6 +35,7 @@
 #include "ui/views/accessible_pane_view.h"
 #include "ui/views/animation/animation_delegate_views.h"
 #include "ui/views/context_menu_controller.h"
+#include "ui/views/controls/button/button.h"
 #include "ui/views/controls/menu/menu_types.h"
 #include "ui/views/drag_controller.h"
 #include "ui/views/view.h"
@@ -40,21 +43,20 @@
 
 class BookmarkBarViewObserver;
 class BookmarkBarViewTestHelper;
-class BookmarkContextMenu;
 class BookmarkMergedSurfaceService;
 struct BookmarkParentFolder;
-class Browser;
 class BrowserView;
+class BrowserWindowInterface;
 class Profile;
+
+namespace bookmark_bar_api {
+class BookmarkBarUIController;
+}  // namespace bookmark_bar_api
 
 namespace bookmarks {
 class BookmarkNode;
 class ManagedBookmarkService;
 }  // namespace bookmarks
-
-namespace content {
-class PageNavigator;
-}
 
 namespace gfx {
 class FontList;
@@ -78,20 +80,28 @@ class LabelButton;
 // BookmarkBarView shows the bookmarks from a specific Profile. BookmarkBarView
 // waits until the HistoryService for the profile has been loaded before
 // creating the BookmarkModel.
-class BookmarkBarView : public views::AccessiblePaneView,
-                        public BookmarkMergedSurfaceServiceObserver,
-                        public views::ContextMenuController,
-                        public views::DragController,
-                        public views::AnimationDelegateViews,
-                        public BookmarkMenuControllerObserver,
-                        public BookmarkContextMenuObserver {
+class BookmarkBarView
+    : public views::AccessiblePaneView,
+      public bookmark_bar_api::BookmarkBarUIControllerObserver,
+      public BookmarkMergedSurfaceServiceObserver,
+      public views::ContextMenuController,
+      public views::DragController,
+      public views::AnimationDelegateViews,
+      public BookmarkMenuControllerObserver {
   METADATA_HEADER(BookmarkBarView, views::AccessiblePaneView)
 
  public:
   class ButtonSeparatorView;
 
-  // |browser_view| can be NULL during tests.
-  BookmarkBarView(Browser* browser, BrowserView* browser_view);
+  static constexpr base::TimeDelta kFaviconUpdateDelay =
+      base::Milliseconds(500);
+
+  // `controller` carries out the bar's browser actions. It must not be null;
+  // the view owns it. |browser_view| can be NULL during tests.
+  BookmarkBarView(
+      BrowserWindowInterface* browser,
+      std::unique_ptr<bookmark_bar_api::BookmarkBarUIController> controller,
+      BrowserView* browser_view);
   BookmarkBarView(const BookmarkBarView&) = delete;
   BookmarkBarView& operator=(const BookmarkBarView&) = delete;
   ~BookmarkBarView() override;
@@ -101,14 +111,10 @@ class BookmarkBarView : public views::AccessiblePaneView,
   static void DisableAnimationsForTesting(bool disabled);
 
   // Returns the current browser.
-  Browser* browser() const { return browser_; }
+  BrowserWindowInterface* browser() const { return browser_; }
 
   void AddObserver(BookmarkBarViewObserver* observer);
   void RemoveObserver(BookmarkBarViewObserver* observer);
-
-  // Sets the PageNavigator that is used when the user selects an entry on
-  // the bookmark bar.
-  void SetPageNavigator(content::PageNavigator* navigator);
 
   // Sets whether the containing browser is showing an infobar.  This affects
   // layout during animation.
@@ -197,10 +203,17 @@ class BookmarkBarView : public views::AccessiblePaneView,
   void VisibilityChanged(views::View* starting_from, bool is_visible) override;
   void ChildPreferredSizeChanged(views::View* child) override;
   void AddedToWidget() override;
+  bool OnKeyPressed(const ui::KeyEvent& event) override;
 
   // views::AnimationDelegateViews:
   void AnimationProgressed(const gfx::Animation* animation) override;
   void AnimationEnded(const gfx::Animation* animation) override;
+
+  // bookmark_bar_api::BookmarkBarUIControllerObserver:
+  void OnDisplayOptionsChanged(
+      const bookmark_bar_api::mojom::DisplayOptions& options) override;
+  void OnContextMenuClosed() override;
+  void ShowFolderMenu(const bookmark_bar_api::mojom::NodeId& folder) override;
 
   // BookmarkMenuControllerObserver:
   void BookmarkMenuControllerDeleted(
@@ -242,13 +255,6 @@ class BookmarkBarView : public views::AccessiblePaneView,
       const gfx::Point& point,
       ui::mojom::MenuSourceType source_type) override;
 
-  // BookmarkContextMenuObserver:
-  void WillRemoveBookmarks(
-      const std::vector<raw_ptr<const bookmarks::BookmarkNode,
-                                VectorExperimental>>& bookmarks) override {}
-  void DidRemoveBookmarks() override {}
-  void OnContextMenuClosed() override;
-
   // Calculate the available width for the saved tab group bar.
   // This is used in Tab Group v2 UI to allocate space for both saved tab groups
   // and bookmark buttons.
@@ -277,6 +283,19 @@ class BookmarkBarView : public views::AccessiblePaneView,
   // Creates recent bookmark button and when visible button as well as
   // calculating the preferred height.
   void Init();
+
+  // Visible buttons of the Pre-buttons (Apps shortcut and Managed Bookmarks)
+  // and Bookmarks areas, in visual order.
+  std::vector<views::View*> GetVisiblePreButtons() const;
+  std::vector<views::View*> GetVisibleBookmarkButtons() const;
+
+  // Visible buttons of the keyboard navigation area (Pre-buttons, Saved Tab
+  // Groups, or Bookmarks) containing `view`, in visual order.
+  std::vector<views::View*> GetAreaForView(const views::View* view) const;
+
+  // Sets focus behaviors for the Pre-buttons and Bookmarks areas. The Tab
+  // Groups area is handled in SavedTabGroupBar::Layout(), which runs later.
+  void UpdateAreaFocusBehaviors();
 
   void AppsPageShortcutPressed(const ui::Event& event);
   void OnButtonPressed(const bookmarks::BookmarkNode* node,
@@ -348,6 +367,9 @@ class BookmarkBarView : public views::AccessiblePaneView,
   // appropriately.
   void BookmarkNodeChangedImpl(const bookmarks::BookmarkNode* node);
 
+  void OnBookmarkButtonVisibilityChanged(views::LabelButton* button);
+  void OnFaviconUpdateTimerFired(const bookmarks::BookmarkNode* node);
+
   // Shows the menu used during drag and drop for the specified folder.
   void ShowDropFolderForNode(const BookmarkParentFolder& folder);
 
@@ -366,11 +388,13 @@ class BookmarkBarView : public views::AccessiblePaneView,
   // model is mutated and a drop is in progress.
   void InvalidateDrop();
 
-  // Shows a menu for the provided folder.
-  void ShowFolderMenuForFolder(const BookmarkParentFolder& folder);
-
   // Hides the folder menu for the provided folder (idempotent).
   void HideFolderMenuForFolder(const BookmarkParentFolder& folder);
+
+  // Apply the browser's display options, pushed by `controller_`.
+  void SetAppsPageShortcutVisibility(bool visible);
+  void SetSavedTabGroupsVisibility(bool visible);
+  void SetManagedBookmarksFolderVisibility(bool visible);
 
   // Returns the node corresponding to |sender|, which is one of the
   // |bookmark_buttons_|.
@@ -391,14 +415,6 @@ class BookmarkBarView : public views::AccessiblePaneView,
 
   // Updates the visibility of |bookmarks_separator_view_|.
   void UpdateBookmarksSeparatorVisibility();
-
-  // Updates the visibility of the apps shortcut based on the pref value.
-  void OnAppsPageShortcutVisibilityPrefChanged();
-
-  // Updates the visibility of the tab groups based on the pref value.
-  void OnTabGroupsVisibilityPrefChanged();
-
-  void OnShowManagedBookmarksPrefChanged();
 
   void LayoutAndPaint() {
     InvalidateLayout();
@@ -445,12 +461,7 @@ class BookmarkBarView : public views::AccessiblePaneView,
   bool extensive_bookmarks_changes_ongoing_ = false;
   bool needs_layout_update_after_extensive_changes_ = false;
 
-  // Needed to react to bookmark bar pref changes.
-  PrefChangeRegistrar profile_pref_registrar_;
-
-  // Used for opening urls.
-  raw_ptr<content::PageNavigator, AcrossTasksDanglingUntriaged>
-      page_navigator_ = nullptr;
+  bool managed_bookmarks_pref_visible_ = false;
 
   // `BookmarkMergedSurfaceService` that manages the entries and folders that
   // are shown in this view. This is owned by the Profile.
@@ -467,15 +478,6 @@ class BookmarkBarView : public views::AccessiblePaneView,
   // over a folder this becomes non-null and manages the menu showing the
   // contents of the node.
   raw_ptr<BookmarkMenuController> bookmark_drop_menu_ = nullptr;
-
-  // If non-NULL we're showing a context menu for one of the items on the
-  // bookmark bar.
-  std::unique_ptr<BookmarkContextMenu> context_menu_;
-
-  // Observe the context menu so that we know when it closes, in order to reset
-  // the anchor highlight.
-  base::ScopedObservation<BookmarkContextMenu, BookmarkContextMenuObserver>
-      context_menu_observation_{this};
 
   // Manages the lifetime of the highlight for the button that the context menu
   // is triggered for.
@@ -505,6 +507,9 @@ class BookmarkBarView : public views::AccessiblePaneView,
   std::map<raw_ptr<const views::LabelButton>, base::CallbackListSubscription>
       button_visibility_changed_callbacks_;
 
+  std::map<raw_ptr<const bookmarks::BookmarkNode>, base::OneShotTimer>
+      favicon_update_timers_;
+
   // The index of the bookmark bar's first hidden node.
   // This is used to populate the overflow bookmarks button.
   size_t first_hidden_node_idx_ = 0;
@@ -512,8 +517,12 @@ class BookmarkBarView : public views::AccessiblePaneView,
   raw_ptr<ButtonSeparatorView> bookmarks_separator_view_ = nullptr;
   raw_ptr<ButtonSeparatorView> saved_tab_groups_separator_view_ = nullptr;
 
-  const raw_ptr<Browser> browser_;
+  const raw_ptr<BrowserWindowInterface> browser_;
   raw_ptr<BrowserView> browser_view_;
+  // Owned by this view, since its actions are attributed to the bookmark bar.
+  // `~BookmarkBarView()` removes this view as its observer before it is
+  // destroyed.
+  const std::unique_ptr<bookmark_bar_api::BookmarkBarUIController> controller_;
 
   // True if the owning browser is showing an infobar.
   bool infobar_visible_ = false;
@@ -527,10 +536,6 @@ class BookmarkBarView : public views::AccessiblePaneView,
 
   // Factory used to delay showing of the drop menu.
   base::WeakPtrFactory<BookmarkBarView> show_folder_method_factory_{this};
-
-  // Returns WeakPtrs used in GetPageNavigatorGetter(). Used to ensure
-  // safety if BookmarkBarView is deleted after getting the callback.
-  base::WeakPtrFactory<BookmarkBarView> weak_ptr_factory_{this};
 
   // Returns WeakPtrs used in GetDropCallback(). Used to ensure
   // safety if `model_` is mutated after getting the callback.

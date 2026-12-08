@@ -5,6 +5,7 @@
 #include "third_party/blink/renderer/modules/clipboard/clipboard_change_event_controller.h"
 
 #include "third_party/blink/public/mojom/permissions/permission.mojom-blink.h"
+#include "third_party/blink/public/mojom/permissions/permission_status.mojom-blink.h"
 #include "third_party/blink/renderer/core/execution_context/execution_context.h"
 #include "third_party/blink/renderer/core/frame/local_dom_window.h"
 #include "third_party/blink/renderer/core/frame/local_frame.h"
@@ -93,8 +94,8 @@ void ClipboardChangeEventController::OnClipboardChanged() {
 }
 
 void ClipboardChangeEventController::OnPermissionResult(
-    mojom::blink::PermissionStatus status) {
-  if (status == mojom::blink::PermissionStatus::GRANTED) {
+    mojom::blink::PermissionStatusWithDetailsPtr status) {
+  if (status->status == mojom::blink::PermissionStatus::GRANTED) {
     // Note: There's a benign race condition where if the clipboard changes
     // again while waiting for permission, and the window gains sticky
     // activation, two events may fire (one from activation, one from this
@@ -145,10 +146,25 @@ void ClipboardChangeEventController::MaybeDispatchClipboardChangeEvent() {
   permission_service->HasPermission(
       std::move(permission_descriptor),
       BindOnce(&ClipboardChangeEventController::OnPermissionResult,
-               WrapWeakPersistent(this)));
+               WrapPersistent(this)));
 }
 
 void ClipboardChangeEventController::DispatchClipboardChangeEvent() {
+  ExecutionContext* context = GetExecutionContext();
+  if (!context) {
+    return;
+  }
+  LocalDOMWindow& window = *To<LocalDOMWindow>(context);
+
+  // Focus is re-checked here because this can be reached asynchronously from
+  // OnPermissionResult(), by which point the document may have lost focus. The
+  // spec requires the event to be deferred until the document regains focus.
+  // https://w3c.github.io/clipboard-apis/#clipboard-event-clipboardchange
+  if (!window.document()->hasFocus()) {
+    fire_clipboardchange_on_focus_ = true;
+    return;
+  }
+
   SystemClipboard* clipboard = GetSystemClipboard();
   if (!clipboard) {
     return;
@@ -158,8 +174,7 @@ void ClipboardChangeEventController::DispatchClipboardChangeEvent() {
   // available.
   event_target_->DispatchEvent(*ClipboardChangeEvent::Create(
       clipboardchange_data.types, clipboardchange_data.change_id));
-  UseCounter::Count(GetExecutionContext(),
-                    WebFeature::kClipboardChangeEventFired);
+  UseCounter::Count(context, WebFeature::kClipboardChangeEventFired);
 }
 
 }  // namespace blink

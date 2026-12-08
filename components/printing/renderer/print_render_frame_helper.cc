@@ -41,11 +41,13 @@
 #include "base/trace_event/trace_event.h"
 #include "base/types/expected.h"
 #include "base/types/fixed_array.h"
+#include "base/unguessable_token.h"
 #include "build/build_config.h"
 #include "components/grit/components_resources.h"
 #include "components/printing/common/print_params.h"
 #include "content/public/renderer/render_frame.h"
 #include "content/public/renderer/render_thread.h"
+#include "mojo/public/cpp/bindings/callback_helpers.h"
 #include "mojo/public/cpp/bindings/pending_associated_remote.h"
 #include "mojo/public/cpp/bindings/pending_remote.h"
 #include "printing/buildflags/buildflags.h"
@@ -62,7 +64,6 @@
 #include "third_party/blink/public/common/frame/frame_owner_element_type.h"
 #include "third_party/blink/public/common/tokens/tokens.h"
 #include "third_party/blink/public/common/web_preferences/web_preferences.h"
-#include "third_party/blink/public/mojom/fenced_frame/fenced_frame.mojom.h"
 #include "third_party/blink/public/mojom/page/prerender_page_param.mojom.h"
 #include "third_party/blink/public/mojom/page/widget.mojom.h"
 #include "third_party/blink/public/mojom/widget/platform_widget.mojom.h"
@@ -179,7 +180,7 @@ void ExecuteScript(blink::WebLocalFrame* frame,
                    std::string_view suffix) {
   std::string json = base::WriteJson(parameters).value_or("");
   frame->ExecuteScript(blink::WebScriptSource(
-      blink::WebString::FromUTF8(base::StrCat({prefix, json, suffix}))));
+      blink::WebString::FromUtf8(base::StrCat({prefix, json, suffix}))));
 }
 
 int GetDPI(const mojom::PrintParams& print_params) {
@@ -546,8 +547,9 @@ bool CopyMetafileDataToReadOnlySharedMem(
   if (!region_mapping.IsValid())
     return false;
 
-  if (!metafile.GetData(region_mapping.mapping.memory(), buf_size))
+  if (!metafile.GetData(region_mapping.mapping.data(), buf_size)) {
     return false;
+  }
 
   *region = std::move(region_mapping.region);
   return true;
@@ -691,7 +693,8 @@ class HeaderAndFooterContext {
   blink::WebLocalFrame* CreateFrame() {
     return blink::WebLocalFrame::CreateMainFrame(
         web_view_, &frame_client_, nullptr, mojo::NullRemote(),
-        blink::LocalFrameToken(), blink::DocumentToken(), nullptr);
+        blink::LocalFrameToken(), blink::DocumentToken(),
+        blink::InitiatorStateToken(), nullptr);
   }
 
   void InitWebView() {
@@ -980,7 +983,7 @@ void PrepareFrameAndViewForPrint::CopySelection(
   blink::WebView::ApplyWebPreferences(prefs, web_view);
   blink::WebLocalFrame* main_frame = blink::WebLocalFrame::CreateMainFrame(
       web_view, this, nullptr, mojo::NullRemote(), blink::LocalFrameToken(),
-      blink::DocumentToken(), nullptr);
+      blink::DocumentToken(), blink::InitiatorStateToken(), nullptr);
   frame_.Reset(main_frame);
   mojo::AssociatedRemote<blink::mojom::FrameWidget> frame_widget;
   mojo::PendingAssociatedReceiver<blink::mojom::FrameWidget>
@@ -1160,7 +1163,7 @@ PrintRenderFrameHelper::~PrintRenderFrameHelper() = default;
 const mojo::AssociatedRemote<mojom::PrintManagerHost>&
 PrintRenderFrameHelper::GetPrintManagerHost() {
   // We should not make calls back to the host while handling PrintWithParams().
-  DCHECK(!print_with_params_callback_);
+  CHECK(!print_with_params_callback_);
 
   if (!print_manager_host_) {
     render_frame()->GetRemoteAssociatedInterfaces()->GetInterface(
@@ -1225,6 +1228,10 @@ void PrintRenderFrameHelper::ScriptedPrint(bool user_initiated) {
   // diagnose latency.
   TRACE_EVENT("latency", "PrintRenderFrameHelper::ScriptedPrint");
 
+  if (print_in_progress_ || print_with_params_callback_) {
+    return;
+  }
+
   blink::WebLocalFrame* web_frame = render_frame()->GetWebFrame();
   if (!IsScriptInitiatedPrintAllowed(web_frame, user_initiated))
     return;
@@ -1236,7 +1243,10 @@ void PrintRenderFrameHelper::ScriptedPrint(bool user_initiated) {
   if (!web_frame->GetDocument().GetFrame())
     return;
 
-  if (print_in_progress_) {
+  // Re-check after `IsScriptInitiatedPrintAllowed()`, which sends a synchronous
+  // `IsPrintingEnabled()` IPC that can pump incoming print IPCs while waiting
+  // for a reply and mutate the state.
+  if (print_in_progress_ || print_with_params_callback_) {
     return;
   }
 
@@ -1262,17 +1272,81 @@ void PrintRenderFrameHelper::ScriptedPrint(bool user_initiated) {
     return;
   }
 
+#if BUILDFLAG(IS_ANDROID)
+  // On Android, the PDF rendering process is driven asynchronously by the
+  // system's PrintDocumentAdapter. The browser process shows the system print
+  // dialog, and the framework later requests the document's content.
+  // To ensure window.print() behaves synchronously from the web page's
+  // perspective, start a nested run loop. This blocks JS execution until the
+  // user completes the print dialog and the system signals the end of the
+  // print session.
+  // Since the actual printing is triggered later by the system, do not call
+  // Print() here directly.
+  base::RunLoop loop{base::RunLoop::Type::kNestableTasksAllowed};
+  base::OnceClosure quit_closure = loop.QuitClosure();
+  GetPrintManagerHost()->SetupScriptedPrintAndroid(
+      mojo::WrapCallbackWithDefaultInvokeIfNotRun(std::move(quit_closure)));
+  loop.Run();
+#else
   Print(web_frame, blink::WebNode(), PrintRequestType::kScripted);
   if (!weak_this) {
     return;
   }
 
   web_frame->DispatchAfterPrintEvent();
-  if (!weak_this)
+  // DispatchAfterPrintEvent() runs script, which may delete `this`.
+  if (!weak_this) {
     return;
+  }
+  print_in_progress_ = false;
+#endif
+}
+
+#if BUILDFLAG(IS_ANDROID)
+void PrintRenderFrameHelper::InitiatePrintAndroid() {
+  ScopedIPC scoped_ipc(weak_ptr_factory_.GetWeakPtr());
+  if (ipc_nesting_level_ > kAllowedIpcDepthForPrint) {
+    return;
+  }
+
+  if (print_in_progress_ || print_with_params_callback_ || render_frame_gone_) {
+    return;
+  }
+
+  // On Android, `print_in_progress_` remains true throughout the entire system
+  // print session until `FinishPrintAndroid()` is invoked, preventing duplicate
+  // `beforeprint` dispatches while allowing asynchronous rendering.
+  print_in_progress_ = true;
+  render_frame()->GetWebFrame()->DispatchBeforePrintEvent(
+      /*print_client=*/nullptr);
+}
+
+void PrintRenderFrameHelper::FinishPrintAndroid() {
+  ScopedIPC scoped_ipc(weak_ptr_factory_.GetWeakPtr());
+  if (ipc_nesting_level_ > kAllowedIpcDepthForPrint) {
+    return;
+  }
+
+  if (!print_in_progress_ || print_with_params_callback_) {
+    return;
+  }
+
+  on_stop_loading_closure_.Reset();
+  is_loading_ = false;
+  Reset();
+
+  if (!render_frame_gone_) {
+    auto weak_this = weak_ptr_factory_.GetWeakPtr();
+    render_frame()->GetWebFrame()->DispatchAfterPrintEvent();
+    // DispatchAfterPrintEvent() runs script, which may delete `this`.
+    if (!weak_this) {
+      return;
+    }
+  }
 
   print_in_progress_ = false;
 }
+#endif  // BUILDFLAG(IS_ANDROID)
 
 void PrintRenderFrameHelper::WillBeDestroyed() {
   // TODO(crbug.com/40094746): Handle unpausing here when PrintRenderFrameHelper
@@ -1300,19 +1374,32 @@ void PrintRenderFrameHelper::PrintRequestedPages() {
 void PrintRenderFrameHelper::PrintRequestedPagesInternal(
     bool already_notified_frame) {
   ScopedIPC scoped_ipc(weak_ptr_factory_.GetWeakPtr());
-  if (ipc_nesting_level_ > kAllowedIpcDepthForPrint) {
+  if (ipc_nesting_level_ > kAllowedIpcDepthForPrint ||
+      print_with_params_callback_) {
     return;
   }
 
   blink::WebLocalFrame* frame = render_frame()->GetWebFrame();
 
+#if BUILDFLAG(IS_ANDROID)
+  bool has_external_lifecycle = print_in_progress_;
+#else
+  constexpr bool has_external_lifecycle = false;
+#endif
+
   if (!already_notified_frame) {
-    frame->DispatchBeforePrintEvent(/*print_client=*/nullptr);
-    // Don't print if the RenderFrame is gone.
-    if (render_frame_gone_) {
-      return;
+    // `beforeprint` may already have been dispatched outside of this method:
+    // by `ScriptedPrint()` (nested run loop) or by `InitiatePrintAndroid()`.
+    if (!has_external_lifecycle) {
+      auto weak_this = weak_ptr_factory_.GetWeakPtr();
+      frame->DispatchBeforePrintEvent(/*print_client=*/nullptr);
+      // Don't print if the RenderFrame is gone.
+      if (!weak_this || render_frame_gone_) {
+        return;
+      }
     }
 
+    // Always give the document a chance to load print-only/lazy resources.
     is_loading_ = frame->WillPrintSoon();
     if (is_loading_) {
       on_stop_loading_closure_ = base::BindOnce(
@@ -1333,7 +1420,9 @@ void PrintRenderFrameHelper::PrintRequestedPagesInternal(
     return;
   }
 
-  frame->DispatchAfterPrintEvent();
+  if (!has_external_lifecycle) {
+    frame->DispatchAfterPrintEvent();
+  }
   // WARNING: `this` may be gone at this point. Do not do any more work here and
   // just return.
 }
@@ -1348,22 +1437,22 @@ void PrintRenderFrameHelper::PrintWithParams(
     return;
   }
 
-  if (print_with_params_callback_) {
+  if (print_in_progress_ || print_with_params_callback_) {
     std::move(callback).Run(
         base::unexpected(mojom::PrintFailureReason::kPrintingInProgress));
     return;
   }
 
+  print_with_params_callback_ = std::move(callback);
+
   blink::WebLocalFrame* frame = render_frame()->GetWebFrame();
   frame->DispatchBeforePrintEvent(/*print_client=*/nullptr);
   // Don't print if the RenderFrame is gone.
   if (render_frame_gone_) {
-    std::move(callback).Run(
-        base::unexpected(mojom::PrintFailureReason::kGeneralFailure));
+    std::move(print_with_params_callback_)
+        .Run(base::unexpected(mojom::PrintFailureReason::kGeneralFailure));
     return;
   }
-
-  print_with_params_callback_ = std::move(callback);
 
   // If we are printing a frame with an internal PDF plugin element, find the
   // plugin node and print that instead.
@@ -1379,29 +1468,65 @@ void PrintRenderFrameHelper::PrintWithParams(
                            mojom::SkiaDocumentType::kMSKP
                        ? DebugEvent::kSetPrintSettings1
                        : DebugEvent::kSetPrintSettings2);
-  SetPrintPagesParams(*settings);
-  prep_frame_view_ =
-      std::make_unique<PrepareFrameAndViewForPrint>(frame, plugin_node);
-  prep_frame_view_->EnterPrintMode(*settings->params,
-                                   /*ignore_css_margins=*/false);
+  SetPrintPagesParamsForPrinting(*settings);
 
-  PrintPages();
-  FinishFramePrinting();
-
-  if (render_frame_gone_) {
+  is_loading_ = frame->WillPrintSoon();
+  if (is_loading_) {
+    on_stop_loading_closure_ =
+        base::BindOnce(&PrintRenderFrameHelper::OnPrintWithParamsFinished,
+                       weak_ptr_factory_.GetWeakPtr());
+    SetupOnStopLoadingTimeout();
     return;
   }
 
-  frame->DispatchAfterPrintEvent();
-  // WARNING: `this` may be gone at this point. Do not do any more work here and
-  // just return.
+  OnPrintWithParamsFinished();
+}
+
+void PrintRenderFrameHelper::OnPrintWithParamsFinished() {
+  ScopedIPC scoped_ipc(weak_ptr_factory_.GetWeakPtr());
+  if (render_frame_gone_) {
+    if (print_with_params_callback_) {
+      std::move(print_with_params_callback_)
+          .Run(base::unexpected(mojom::PrintFailureReason::kGeneralFailure));
+    }
+    Reset();
+    return;
+  }
+
+  print_in_progress_ = true;
+
+  blink::WebLocalFrame* frame = render_frame()->GetWebFrame();
+  const blink::WebNode plugin_node = delegate_->GetPdfElement(frame);
+
+  prep_frame_view_ =
+      std::make_unique<PrepareFrameAndViewForPrint>(frame, plugin_node);
+  prep_frame_view_->EnterPrintMode(*print_pages_params_->params,
+                                   /*ignore_css_margins=*/false);
+
+  auto weak_this = weak_ptr_factory_.GetWeakPtr();
+  PrintPages();
+  FinishFramePrinting();
+  if (!weak_this) {
+    return;
+  }
+
+  if (!render_frame_gone_) {
+    frame->DispatchAfterPrintEvent();
+    if (!weak_this) {
+      return;
+    }
+  }
+
+  print_in_progress_ = false;
 }
 
 #if BUILDFLAG(ENABLE_PRINT_PREVIEW)
 void PrintRenderFrameHelper::PrintForSystemDialog() {
   ScopedIPC scoped_ipc(weak_ptr_factory_.GetWeakPtr());
-  if (ipc_nesting_level_ > kAllowedIpcDepthForPrint)
+  if (ipc_nesting_level_ > kAllowedIpcDepthForPrint ||
+      print_with_params_callback_) {
     return;
+  }
 
   if (closures_for_mojo_responses_->HasScriptedPrintPreviewQuitClosure()) {
     // If an in-progress print preview already created a nested loop, avoid
@@ -1447,7 +1572,7 @@ void PrintRenderFrameHelper::InitiatePrintPreview(
   if (ipc_nesting_level_ > kAllowedIpcDepthForPrint)
     return;
 
-  if (print_in_progress_) {
+  if (print_in_progress_ || print_with_params_callback_) {
     return;
   }
 
@@ -1480,8 +1605,10 @@ void PrintRenderFrameHelper::InitiatePrintPreview(
 
 void PrintRenderFrameHelper::PrintPreview(base::DictValue settings) {
   ScopedIPC scoped_ipc(weak_ptr_factory_.GetWeakPtr());
-  if (ipc_nesting_level_ > kAllowedIpcDepthForPrint)
+  if (ipc_nesting_level_ > kAllowedIpcDepthForPrint ||
+      print_with_params_callback_) {
     return;
+  }
 
   print_preview_context_.OnPrintPreview();
 
@@ -1548,7 +1675,7 @@ void PrintRenderFrameHelper::PrintFrameContent(
     return;
 
   // If the last request is not finished yet, do not proceed.
-  if (prep_frame_view_) {
+  if (prep_frame_view_ || print_with_params_callback_) {
     DLOG(ERROR) << "Previous request is still ongoing";
     return;
   }
@@ -1560,7 +1687,7 @@ void PrintRenderFrameHelper::PrintFrameContent(
     return;
 
   ContentProxySet typeface_content_info;
-  ContentProxySet image_content_info;
+  ImageSerializationContext image_content_info;
   MetafileSkia metafile(mojom::SkiaDocumentType::kMSKP,
                         params->document_cookie);
 
@@ -1719,7 +1846,12 @@ PrintRenderFrameHelper::CreatePreviewDocument() {
   }
 #endif
 
-  const mojom::PrintParams& print_params = *print_pages_params_->params;
+  // Clone `print_pages_params_->params` instead of holding a raw reference into
+  // `print_pages_params_`, which may be overwritten or reset if nested message
+  // loops or script execution re-enter `PrintRenderFrameHelper`.
+  const mojom::PrintParamsPtr print_params_clone =
+      print_pages_params_->params.Clone();
+  const mojom::PrintParams& print_params = *print_params_clone;
 
   bool require_document_metafile =
       print_params.printed_doc_type != mojom::SkiaDocumentType::kMSKP;
@@ -1796,20 +1928,18 @@ PrintRenderFrameHelper::CreatePreviewDocument() {
   }
 #endif
 
-  if (print_pages_params_->params->printed_doc_type ==
-      mojom::SkiaDocumentType::kMSKP) {
+  if (print_params.printed_doc_type == mojom::SkiaDocumentType::kMSKP) {
     // Want modifiable content of MSKP type to be collected into a document
     // during individual page preview generation (to avoid separate document
     // version for composition), notify to prepare to do this collection.
-    preview_ui_->DidPrepareDocumentForPreview(
-        print_pages_params_->params->document_cookie,
-        print_params.preview_request_id);
+    preview_ui_->DidPrepareDocumentForPreview(print_params.document_cookie,
+                                              print_params.preview_request_id);
   }
 
   {
     std::unique_ptr<HeaderAndFooterContext> header_footer_context;
     blink::WebLocalFrame* header_footer_frame = nullptr;
-    if (print_pages_params_->params->display_header_footer) {
+    if (print_params.display_header_footer) {
       header_footer_context = std::make_unique<HeaderAndFooterContext>(
           *print_preview_context_.prepared_frame());
       header_footer_frame = header_footer_context->frame();
@@ -1856,7 +1986,11 @@ bool PrintRenderFrameHelper::RenderPreviewPage(
   TRACE_EVENT1("print", "PrintRenderFrameHelper::RenderPreviewPage",
                "page_index", page_index);
 
-  const mojom::PrintParams& print_params = *print_pages_params_->params;
+  // Clone `print_pages_params_->params` across `PrintPageInternal()`, which can
+  // spin a nested loop or run script that resets `print_pages_params_`.
+  const mojom::PrintParamsPtr print_params_clone =
+      print_pages_params_->params.Clone();
+  const mojom::PrintParams& print_params = *print_params_clone;
   MetafileSkia* render_metafile = print_preview_context_.metafile();
   std::unique_ptr<MetafileSkia> page_render_metafile;
   if (!render_metafile) {
@@ -1895,7 +2029,8 @@ bool PrintRenderFrameHelper::RenderPreviewPage(
       // rendered.
       page_render_metafile = render_metafile->GetMetafileForCurrentPage(
           print_params.printed_doc_type);
-      return PreviewPageRendered(page_index, std::move(page_render_metafile));
+      return PreviewPageRendered(print_params, page_index,
+                                 std::move(page_render_metafile));
 
     case PrintPageInternalResult::kNoCanvas:
       print_preview_context_.set_error(PrintPreviewErrorBuckets::kNoCanvas);
@@ -2040,10 +2175,10 @@ void PrintRenderFrameHelper::PrintNode(const blink::WebNode& node) {
     return;
   }
 
-  if (print_in_progress_) {
+  if (print_in_progress_ || print_with_params_callback_) {
     // This can happen as a result of processing sync messages when printing
-    // from ppapi plugins. It's a rare case, so its OK to just fail here.
-    // See http://crbug.com/159165.
+    // from PDF plugins, or when `PrintWithParams()` is already in progress.
+    // It's a rare case, so it's OK to just fail here. See crbug.com/40076541.
     return;
   }
 
@@ -2150,7 +2285,7 @@ void PrintRenderFrameHelper::Print(blink::WebLocalFrame* frame,
                              mojom::SkiaDocumentType::kMSKP
                          ? DebugEvent::kSetPrintSettings3
                          : DebugEvent::kSetPrintSettings4);
-    SetPrintPagesParams(*print_settings);
+    SetPrintPagesParamsForPrinting(*print_settings);
   }
 
   // Render Pages for printing.
@@ -2228,6 +2363,9 @@ void PrintRenderFrameHelper::DidFinishPrinting(PrintingResult result) {
 void PrintRenderFrameHelper::Reset() {
   prep_frame_view_.reset();
   print_pages_params_.reset();
+#if BUILDFLAG(ENABLE_PRINT_PREVIEW)
+  preview_ui_id_ = base::UnguessableToken();
+#endif
   notify_browser_of_print_failure_ = true;
   snapshotter_.reset();
 
@@ -2276,13 +2414,16 @@ bool PrintRenderFrameHelper::PrintPagesNative(
     const std::vector<uint32_t>& printed_pages) {
   DCHECK(!printed_pages.empty());
 
-  const mojom::PrintPagesParams& params = *print_pages_params_;
-  const mojom::PrintParams& print_params = *params.params;
+  // Clone `print_pages_params_->params` across `PrintPageInternal()`, which can
+  // spin a nested loop or run script that resets `print_pages_params_`.
+  const mojom::PrintParamsPtr print_params_clone =
+      print_pages_params_->params.Clone();
+  const mojom::PrintParams& print_params = *print_params_clone;
 
   // Provide typeface and image context to use with serializing to the print
   // compositor.
   ContentProxySet typeface_content_info;
-  ContentProxySet image_content_info;
+  ImageSerializationContext image_content_info;
   MetafileSkia metafile(print_params.printed_doc_type,
                         print_params.document_cookie);
   CHECK(metafile.Init());
@@ -2416,7 +2557,7 @@ bool PrintRenderFrameHelper::InitPrintSettings(blink::WebLocalFrame* frame,
                            mojom::SkiaDocumentType::kMSKP
                        ? DebugEvent::kSetPrintSettings5
                        : DebugEvent::kSetPrintSettings6);
-  SetPrintPagesParams(settings);
+  SetPrintPagesParamsForPrinting(settings);
   return true;
 }
 
@@ -2451,48 +2592,40 @@ PrintRenderFrameHelper::SetOptionsFromPdfDocument() {
 bool PrintRenderFrameHelper::UpdatePrintSettings(
     blink::WebLocalFrame* frame,
     const blink::WebNode& node,
-    base::DictValue passed_job_settings) {
-  CHECK(!passed_job_settings.empty());
-
-  base::DictValue modified_job_settings;
-  const base::DictValue* job_settings;
-  bool source_is_html = !IsPrintingPdfFrame(frame, node);
-  if (source_is_html) {
-    job_settings = &passed_job_settings;
-  } else {
-    modified_job_settings.Merge(std::move(passed_job_settings));
-    modified_job_settings.Set(kSettingHeaderFooterEnabled, false);
-    modified_job_settings.Set(kSettingMarginsType,
-                              static_cast<int>(mojom::MarginType::kNoMargins));
-    job_settings = &modified_job_settings;
-  }
+    const base::DictValue& job_settings) {
+  CHECK(!job_settings.empty());
 
   mojom::PrintPagesParamsPtr settings;
-  GetPrintManagerHost()->UpdatePrintSettings(job_settings->Clone(), &settings);
+  GetPrintManagerHost()->GetPrintPreviewParams(&settings);
   if (!settings) {
     print_preview_context_.set_error(
         PrintPreviewErrorBuckets::kEmptyPrinterSettings);
     return false;
   }
 
-  settings->params->preview_ui_id = job_settings->FindInt(kPreviewUIID).value();
-
   // Validate expected print preview settings.
   settings->params->is_first_request =
-      job_settings->FindBool(kIsFirstRequest).value();
+      job_settings.FindBool(kIsFirstRequest).value();
   settings->params->preview_request_id =
-      job_settings->FindInt(kPreviewRequestID).value();
+      job_settings.FindInt(kPreviewRequestID).value();
 
-  settings->params->print_to_pdf = IsPrintToPdfRequested(*job_settings);
-  UpdateFrameMarginsCssInfo(*job_settings);
+  settings->params->print_to_pdf = IsPrintToPdfRequested(job_settings);
+  UpdateFrameMarginsCssInfo(job_settings);
+  const bool source_is_html = !IsPrintingPdfFrame(frame, node);
   settings->params->print_scaling_option = GetPrintScalingOption(
-      frame, node, source_is_html, *job_settings, *settings->params);
+      frame, node, source_is_html, job_settings, *settings->params);
 
   RecordDebugEvent(settings->params->printed_doc_type ==
                            mojom::SkiaDocumentType::kMSKP
                        ? DebugEvent::kSetPrintSettings7
                        : DebugEvent::kSetPrintSettings8);
-  SetPrintPagesParams(*settings);
+
+  const std::string* preview_ui_id_str = job_settings.FindString(kPreviewUIID);
+  CHECK(preview_ui_id_str);
+  std::optional<base::UnguessableToken> preview_ui_id =
+      base::UnguessableToken::DeserializeFromString(*preview_ui_id_str);
+  CHECK(preview_ui_id.has_value());
+  SetPrintPagesParamsForPrintPreview(*settings, preview_ui_id.value());
   return true;
 }
 #endif  // BUILDFLAG(ENABLE_PRINT_PREVIEW)
@@ -2518,6 +2651,9 @@ mojom::PrintPagesParamsPtr PrintRenderFrameHelper::GetPrintSettingsFromUser(
   GetPrintManagerHost()->DidShowPrintDialog();
 
   print_pages_params_.reset();
+#if BUILDFLAG(ENABLE_PRINT_PREVIEW)
+  preview_ui_id_ = base::UnguessableToken();
+#endif
 
   mojom::PrintPagesParamsPtr print_settings;
   GetPrintManagerHost()->ScriptedPrint(std::move(params), &print_settings);
@@ -2534,8 +2670,16 @@ bool PrintRenderFrameHelper::RenderPagesForPrint(blink::WebLocalFrame* frame,
   const mojom::PrintPagesParams& params = *print_pages_params_;
   const mojom::PrintParams& print_params = *params.params;
   prep_frame_view_ = std::make_unique<PrepareFrameAndViewForPrint>(frame, node);
+#if !BUILDFLAG(IS_ANDROID)
+  // On Desktop, the Print Preview WebUI explicitly prevents page range
+  // selection when "Selection only" is checked. Therefore, `pages` is always
+  // expected to be empty. However, on Android, Chrome relies on the standard
+  // Android Print Spooler UI. The spooler operates on the extracted
+  // selection-only document and allows users to specify a page range. Thus,
+  // `pages` can be non-empty.
   DCHECK(!print_pages_params_->params->selection_only ||
          print_pages_params_->pages.empty());
+#endif
   prep_frame_view_->BeginPrinting(
       render_frame()->GetBlinkPreferences(), print_params, ignore_css_margins_,
       base::BindOnce(&PrintRenderFrameHelper::OnFramePreparedForPrintPages,
@@ -2626,8 +2770,7 @@ void PrintRenderFrameHelper::SetupOnStopLoadingTimeout() {
 void PrintRenderFrameHelper::ShowScriptedPrintPreview() {
   if (is_scripted_preview_delayed_) {
     is_scripted_preview_delayed_ = false;
-    GetPrintManagerHost()->ShowScriptedPrintPreview(
-        print_preview_context_.IsModifiable());
+    GetPrintManagerHost()->ShowScriptedPrintPreview();
   }
 }
 
@@ -2678,14 +2821,12 @@ void PrintRenderFrameHelper::RequestPrintPreview(PrintPreviewRequestType type,
     }
   }
 
-  const bool is_modifiable = print_preview_context_.IsModifiable();
   const bool has_selection = print_preview_context_.HasSelection();
 
   auto params = mojom::RequestPrintPreviewParams::New();
 #if BUILDFLAG(IS_CHROMEOS)
   params->is_from_arc = print_preview_context_.IsForArc();
 #endif
-  params->is_modifiable = is_modifiable;
   params->has_selection = has_selection;
   switch (type) {
     case PrintPreviewRequestType::kScripted: {
@@ -2756,9 +2897,8 @@ bool PrintRenderFrameHelper::CheckForCancel() {
   const mojom::PrintParams& print_params = *print_pages_params_->params;
   bool cancel = false;
 
-  if (!GetPrintManagerHost()->CheckForCancel(print_params.preview_ui_id,
-                                             print_params.preview_request_id,
-                                             &cancel)) {
+  if (!GetPrintManagerHost()->CheckForCancel(
+          preview_ui_id_, print_params.preview_request_id, &cancel)) {
     cancel = true;
   }
 
@@ -2768,6 +2908,7 @@ bool PrintRenderFrameHelper::CheckForCancel() {
 }
 
 bool PrintRenderFrameHelper::PreviewPageRendered(
+    const mojom::PrintParams& print_params,
     uint32_t page_index,
     std::unique_ptr<MetafileSkia> metafile) {
   DCHECK_NE(page_index, kInvalidPageIndex);
@@ -2791,8 +2932,8 @@ bool PrintRenderFrameHelper::PreviewPageRendered(
     ui::AXTreeUpdate accessibility_tree;
     snapshotter_->Snapshot(/* max_node_count= */ 0,
                            /* timeout= */ {}, &accessibility_tree);
-    GetPrintManagerHost()->SetAccessibilityTree(
-        print_pages_params_->params->document_cookie, accessibility_tree);
+    GetPrintManagerHost()->SetAccessibilityTree(print_params.document_cookie,
+                                                accessibility_tree);
   }
 
   auto preview_page_params = mojom::DidPreviewPageParams::New();
@@ -2806,13 +2947,11 @@ bool PrintRenderFrameHelper::PreviewPageRendered(
   }
 
   preview_page_params->page_index = page_index;
-  preview_page_params->document_cookie =
-      print_pages_params_->params->document_cookie;
+  preview_page_params->document_cookie = print_params.document_cookie;
 
   if (preview_ui_) {
-    preview_ui_->DidPreviewPage(
-        std::move(preview_page_params),
-        print_pages_params_->params->preview_request_id);
+    preview_ui_->DidPreviewPage(std::move(preview_page_params),
+                                print_params.preview_request_id);
   }
   return true;
 }
@@ -3074,7 +3213,7 @@ PrintRenderFrameHelper::PrintPreviewContext::typeface_content_info() {
   return &typeface_content_info_;
 }
 
-ContentProxySet*
+ImageSerializationContext*
 PrintRenderFrameHelper::PrintPreviewContext::image_content_info() {
   DCHECK(IsRendering());
   return &image_content_info_;
@@ -3098,11 +3237,25 @@ void PrintRenderFrameHelper::PrintPreviewContext::CalculatePluginAttributes() {
                                   : DebugEvent::kPrintPreviewIsNotModifiable);
 }
 
-void PrintRenderFrameHelper::SetPrintPagesParams(
+void PrintRenderFrameHelper::SetPrintPagesParamsForPrinting(
     const mojom::PrintPagesParams& settings) {
   CHECK(PrintMsgPrintParamsIsValid(*settings.params));
   print_pages_params_ = settings.Clone();
+#if BUILDFLAG(ENABLE_PRINT_PREVIEW)
+  // Invalid ID since this is not for Print Preview.
+  preview_ui_id_ = base::UnguessableToken();
+#endif
 }
+
+#if BUILDFLAG(ENABLE_PRINT_PREVIEW)
+void PrintRenderFrameHelper::SetPrintPagesParamsForPrintPreview(
+    const mojom::PrintPagesParams& settings,
+    const base::UnguessableToken& preview_ui_id) {
+  CHECK(PrintMsgPrintParamsIsValid(*settings.params));
+  print_pages_params_ = settings.Clone();
+  preview_ui_id_ = preview_ui_id;
+}
+#endif
 
 void PrintRenderFrameHelper::QuitScriptedPrintPreviewRunLoop() {
   closures_for_mojo_responses_->RunScriptedPrintPreviewQuitClosure();
@@ -3154,7 +3307,7 @@ bool PrintRenderFrameHelper::ScriptingThrottler::IsAllowed(
   }
 
   blink::WebString message(
-      blink::WebString::FromASCII("Ignoring too frequent calls to print()."));
+      blink::WebString::FromAscii("Ignoring too frequent calls to print()."));
   frame->AddMessageToConsole(blink::WebConsoleMessage(
       blink::mojom::ConsoleMessageLevel::kWarning, message));
   return false;

@@ -4,6 +4,10 @@
 
 #include "net/extras/sqlite/sqlite_persistent_shared_dictionary_store.h"
 
+#include <utility>
+#include <vector>
+
+#include "base/byte_size.h"
 #include "base/containers/span.h"
 #include "base/debug/dump_without_crashing.h"
 #include "base/files/file_path.h"
@@ -19,6 +23,7 @@
 #include "sql/database.h"
 #include "sql/statement.h"
 #include "sql/transaction.h"
+#include "third_party/abseil-cpp/absl/container/flat_hash_set.h"
 
 namespace net {
 
@@ -181,7 +186,8 @@ SQLitePersistentSharedDictionaryStore::RegisterDictionaryResult::
     RegisterDictionaryResult(
         int64_t primary_key_in_database,
         std::optional<base::UnguessableToken> replaced_disk_cache_key_token,
-        std::set<base::UnguessableToken> evicted_disk_cache_key_tokens,
+        absl::flat_hash_set<base::UnguessableToken>
+            evicted_disk_cache_key_tokens,
         uint64_t total_dictionary_size,
         uint64_t total_dictionary_count)
     : primary_key_in_database_(primary_key_in_database),
@@ -225,24 +231,24 @@ class SQLitePersistentSharedDictionaryStore::Backend
   Backend(const Backend&) = delete;
   Backend& operator=(const Backend&) = delete;
 
-#define DEFINE_CROSS_SEQUENCE_CALL_METHOD(Name)                               \
-  template <typename ResultType, typename... Args>                            \
-  void Name(base::OnceCallback<void(ResultType)> callback, Args&&... args) {  \
-    CHECK(client_task_runner()->RunsTasksInCurrentSequence());                \
-    PostBackgroundTask(                                                       \
-        FROM_HERE,                                                            \
-        base::BindOnce(                                                       \
-            [](scoped_refptr<Backend> backend,                                \
-               base::OnceCallback<void(ResultType)> callback,                 \
-               Args&&... args) {                                              \
-              auto result = backend->Name##Impl(std::forward<Args>(args)...); \
-              RecordErrorHistogram(#Name, result);                            \
-              backend->PostClientTask(                                        \
-                  FROM_HERE,                                                  \
-                  base::BindOnce(std::move(callback), std::move(result)));    \
-            },                                                                \
-            scoped_refptr<Backend>(this), std::move(callback),                \
-            std::forward<Args>(args)...));                                    \
+#define DEFINE_CROSS_SEQUENCE_CALL_METHOD(Name)                              \
+  template <typename ResultType, typename... Args>                           \
+  void Name(base::OnceCallback<void(ResultType)> callback, Args&&... args) { \
+    CHECK(client_task_runner()->RunsTasksInCurrentSequence());               \
+    PostBackgroundTask(                                                      \
+        FROM_HERE,                                                           \
+        base::BindOnce(                                                      \
+            [](scoped_refptr<Backend> backend,                               \
+               base::OnceCallback<void(ResultType)> callback,                \
+               std::decay_t<Args>... args) {                                 \
+              auto result = backend->Name##Impl(std::move(args)...);         \
+              RecordErrorHistogram(#Name, result);                           \
+              backend->PostClientTask(                                       \
+                  FROM_HERE,                                                 \
+                  base::BindOnce(std::move(callback), std::move(result)));   \
+            },                                                               \
+            scoped_refptr<Backend>(this), std::move(callback),               \
+            std::forward<Args>(args)...));                                   \
   }
 
   // The following methods call *Impl() method in the background task runner,
@@ -277,7 +283,7 @@ class SQLitePersistentSharedDictionaryStore::Backend
   RegisterDictionaryResultOrError RegisterDictionaryImpl(
       const SharedDictionaryIsolationKey& isolation_key,
       const SharedDictionaryInfo& dictionary_info,
-      uint64_t max_size_per_site,
+      std::optional<base::ByteSize> max_size_per_site,
       uint64_t max_count_per_site);
   DictionaryListOrError GetDictionariesImpl(
       const SharedDictionaryIsolationKey& isolation_key);
@@ -293,13 +299,14 @@ class SQLitePersistentSharedDictionaryStore::Backend
   UnguessableTokenSetOrError ClearDictionariesForIsolationKeyImpl(
       const SharedDictionaryIsolationKey& isolation_key);
   UnguessableTokenSetOrError DeleteExpiredDictionariesImpl(base::Time now);
-  UnguessableTokenSetOrError ProcessEvictionImpl(uint64_t cache_max_size,
-                                                 uint64_t size_low_watermark,
-                                                 uint64_t cache_max_count,
-                                                 uint64_t count_low_watermark);
+  UnguessableTokenSetOrError ProcessEvictionImpl(
+      std::optional<base::ByteSize> cache_max_size,
+      std::optional<base::ByteSize> size_low_watermark,
+      uint64_t cache_max_count,
+      uint64_t count_low_watermark);
   UnguessableTokenSetOrError GetAllDiskCacheKeyTokensImpl();
   Error DeleteDictionariesByDiskCacheKeyTokensImpl(
-      const std::set<base::UnguessableToken>& disk_cache_key_tokens);
+      const absl::flat_hash_set<base::UnguessableToken>& disk_cache_key_tokens);
   Error UpdateDictionaryLastFetchTimeImpl(const int64_t primary_key_in_database,
                                           const base::Time last_fetch_time);
   Error UpdateDictionaryResponseTimeAndLastFetchTimeImpl(
@@ -341,7 +348,7 @@ class SQLitePersistentSharedDictionaryStore::Backend
       base::Time start_time,
       base::Time end_time,
       std::vector<int64_t>* primary_keys_out,
-      std::vector<base::UnguessableToken>* tokens_out,
+      absl::flat_hash_set<base::UnguessableToken>* tokens_out,
       int64_t* total_size_out);
   // Selects dictionaries which `res_time` is between `start_time` and
   // `end_time`, and which `frame_origin` or `top_frame_site` or `host` matches
@@ -351,21 +358,21 @@ class SQLitePersistentSharedDictionaryStore::Backend
       base::Time end_time,
       base::RepeatingCallback<bool(const GURL&)> url_matcher,
       std::vector<int64_t>* primary_keys_out,
-      std::vector<base::UnguessableToken>* tokens_out,
+      absl::flat_hash_set<base::UnguessableToken>* tokens_out,
       int64_t* total_size_out);
   // Selects dictionaries in order of `last_used_time` if the total size of all
-  // dictionaries exceeds `cache_max_size` or the total dictionary count exceeds
-  // `cache_max_count` until the total size reaches `size_low_watermark` and the
-  // total count reaches `count_low_watermark`, and fills their primary keys and
-  // tokens and total size. If `cache_max_size` is zero, the size limitation is
-  // ignored.
+  // dictionaries exceeds `cache_max_size` (if set) or the total dictionary
+  // count exceeds `cache_max_count` until the total size reaches
+  // `size_low_watermark` (if set) and the total count reaches
+  // `count_low_watermark`, and fills their primary keys and tokens and total
+  // size.
   Error SelectEvictionCandidates(
-      uint64_t cache_max_size,
-      uint64_t size_low_watermark,
+      std::optional<base::ByteSize> cache_max_size,
+      std::optional<base::ByteSize> size_low_watermark,
       uint64_t cache_max_count,
       uint64_t count_low_watermark,
       std::vector<int64_t>* primary_keys_out,
-      std::vector<base::UnguessableToken>* tokens_out,
+      absl::flat_hash_set<base::UnguessableToken>* tokens_out,
       int64_t* total_size_after_eviction_out);
   // Deletes a dictionary with `primary_key`.
   Error DeleteDictionaryByPrimaryKey(int64_t primary_key);
@@ -376,18 +383,19 @@ class SQLitePersistentSharedDictionaryStore::Backend
 
   Error MaybeEvictDictionariesForPerSiteLimit(
       const SchemefulSite& top_frame_site,
-      uint64_t max_size_per_site,
+      std::optional<base::ByteSize> max_size_per_site,
       uint64_t max_count_per_site,
-      std::vector<base::UnguessableToken>* evicted_disk_cache_key_tokens,
+      absl::flat_hash_set<base::UnguessableToken>*
+          evicted_disk_cache_key_tokens,
       uint64_t* total_dictionary_size_out);
   SizeOrError GetDictionaryCountPerSite(const SchemefulSite& top_frame_site);
   SizeOrError GetDictionarySizePerSite(const SchemefulSite& top_frame_site);
   Error SelectCandidatesForPerSiteEviction(
       const SchemefulSite& top_frame_site,
-      uint64_t max_size_per_site,
+      std::optional<base::ByteSize> max_size_per_site,
       uint64_t max_count_per_site,
       std::vector<int64_t>* primary_keys_out,
-      std::vector<base::UnguessableToken>* tokens_out,
+      absl::flat_hash_set<base::UnguessableToken>* tokens_out,
       int64_t* total_candidate_dictionary_size_out);
 
   // Total number of pending last used time update operations (may not match the
@@ -508,11 +516,12 @@ SQLitePersistentSharedDictionaryStore::RegisterDictionaryResultOrError
 SQLitePersistentSharedDictionaryStore::Backend::RegisterDictionaryImpl(
     const SharedDictionaryIsolationKey& isolation_key,
     const SharedDictionaryInfo& dictionary_info,
-    uint64_t max_size_per_site,
+    std::optional<base::ByteSize> max_size_per_site,
     uint64_t max_count_per_site) {
   CHECK(background_task_runner()->RunsTasksInCurrentSequence());
   CHECK_NE(0u, max_count_per_site);
-  if (max_size_per_site != 0 && dictionary_info.size() > max_size_per_site) {
+  if (max_size_per_site.has_value() &&
+      base::ByteSize(dictionary_info.size()) > *max_size_per_site) {
     return base::unexpected(Error::kTooBigDictionary);
   }
 
@@ -598,7 +607,7 @@ SQLitePersistentSharedDictionaryStore::Backend::RegisterDictionaryImpl(
     return base::unexpected(error);
   }
 
-  std::vector<base::UnguessableToken> evicted_disk_cache_key_tokens;
+  absl::flat_hash_set<base::UnguessableToken> evicted_disk_cache_key_tokens;
   error = MaybeEvictDictionariesForPerSiteLimit(
       isolation_key.top_frame_site(), max_size_per_site, max_count_per_site,
       &evicted_disk_cache_key_tokens, &total_dictionary_size);
@@ -611,20 +620,20 @@ SQLitePersistentSharedDictionaryStore::Backend::RegisterDictionaryImpl(
   if (!transaction.Commit()) {
     return base::unexpected(Error::kFailedToCommitTransaction);
   }
-  return base::ok(RegisterDictionaryResult{
-      primary_key, replaced_disk_cache_key_token,
-      std::set<base::UnguessableToken>(evicted_disk_cache_key_tokens.begin(),
-                                       evicted_disk_cache_key_tokens.end()),
-      total_dictionary_size, total_dictionary_count});
+  return base::ok(
+      RegisterDictionaryResult{primary_key, replaced_disk_cache_key_token,
+                               std::move(evicted_disk_cache_key_tokens),
+                               total_dictionary_size, total_dictionary_count});
 }
 
 SQLitePersistentSharedDictionaryStore::Error
 SQLitePersistentSharedDictionaryStore::Backend::
     MaybeEvictDictionariesForPerSiteLimit(
         const SchemefulSite& top_frame_site,
-        uint64_t max_size_per_site,
+        std::optional<base::ByteSize> max_size_per_site,
         uint64_t max_count_per_site,
-        std::vector<base::UnguessableToken>* evicted_disk_cache_key_tokens,
+        absl::flat_hash_set<base::UnguessableToken>*
+            evicted_disk_cache_key_tokens,
         uint64_t* total_dictionary_size_out) {
   std::vector<int64_t> primary_keys;
   int64_t total_candidate_dictionary_size = 0;
@@ -634,7 +643,7 @@ SQLitePersistentSharedDictionaryStore::Backend::
   if (error != Error::kOk) {
     return error;
   }
-  CHECK_EQ(primary_keys.size(), evicted_disk_cache_key_tokens->size());
+  CHECK_LE(evicted_disk_cache_key_tokens->size(), primary_keys.size());
   if (primary_keys.empty()) {
     return Error::kOk;
   }
@@ -656,28 +665,31 @@ SQLitePersistentSharedDictionaryStore::Error
 SQLitePersistentSharedDictionaryStore::Backend::
     SelectCandidatesForPerSiteEviction(
         const SchemefulSite& top_frame_site,
-        uint64_t max_size_per_site,
+        std::optional<base::ByteSize> max_size_per_site,
         uint64_t max_count_per_site,
         std::vector<int64_t>* primary_keys_out,
-        std::vector<base::UnguessableToken>* tokens_out,
+        absl::flat_hash_set<base::UnguessableToken>* tokens_out,
         int64_t* total_size_of_candidates_out) {
   CHECK(primary_keys_out->empty());
   CHECK(tokens_out->empty());
   CHECK_EQ(0, *total_size_of_candidates_out);
 
-  ASSIGN_OR_RETURN(uint64_t size_per_site,
+  ASSIGN_OR_RETURN(uint64_t size_per_site_raw,
                    GetDictionarySizePerSite(top_frame_site));
   ASSIGN_OR_RETURN(uint64_t count_per_site,
                    GetDictionaryCountPerSite(top_frame_site));
 
+  // Historical note: `size_per_site_raw` is in bytes, but
+  // `UmaHistogramMemoryKB` expects KB (or `base::ByteSize`).
   base::UmaHistogramMemoryKB(
       base::StrCat({kHistogramPrefix, "DictionarySizeKBPerSiteWhenAdded"}),
-      size_per_site);
+      size_per_site_raw);
   base::UmaHistogramCounts1000(
       base::StrCat({kHistogramPrefix, "DictionaryCountPerSiteWhenAdded"}),
       count_per_site);
 
-  if ((max_size_per_site == 0 || size_per_site <= max_size_per_site) &&
+  const base::ByteSize size_per_site(size_per_site_raw);
+  if ((!max_size_per_site.has_value() || size_per_site <= *max_size_per_site) &&
       count_per_site <= max_count_per_site) {
     return Error::kOk;
   }
@@ -687,9 +699,9 @@ SQLitePersistentSharedDictionaryStore::Backend::
     to_be_removed_count = count_per_site - max_count_per_site;
   }
 
-  int64_t to_be_removed_size = 0;
-  if (max_size_per_site != 0 && size_per_site > max_size_per_site) {
-    to_be_removed_size = size_per_site - max_size_per_site;
+  base::ByteSize to_be_removed_size;
+  if (max_size_per_site.has_value() && size_per_site > *max_size_per_site) {
+    to_be_removed_size = (size_per_site - *max_size_per_site).AsByteSize();
   }
   static constexpr char kQuery[] =
       // clang-format off
@@ -731,10 +743,11 @@ SQLitePersistentSharedDictionaryStore::Backend::
     *total_size_of_candidates_out =
         checked_total_size_of_candidates.ValueOrDie();
     primary_keys_out->emplace_back(primary_key_in_database);
-    tokens_out->emplace_back(*disk_cache_key_token);
+    tokens_out->insert(*disk_cache_key_token);
 
-    if (*total_size_of_candidates_out >= to_be_removed_size &&
-        tokens_out->size() >= to_be_removed_count) {
+    if (base::ByteSize(base::checked_cast<uint64_t>(
+            *total_size_of_candidates_out)) >= to_be_removed_size &&
+        primary_keys_out->size() >= to_be_removed_count) {
       break;
     }
   }
@@ -997,10 +1010,9 @@ SQLitePersistentSharedDictionaryStore::Backend::GetOriginsBetweenImpl(
 
   static constexpr char kQuery[] =
       // clang-format off
-      "SELECT "
+      "SELECT DISTINCT "
           "frame_origin FROM dictionaries "
-          "WHERE res_time>=? AND res_time<? "
-          "ORDER BY primary_key";
+          "WHERE res_time>=? AND res_time<?";
   // clang-format on
 
   if (!db()->IsSQLValid(kQuery)) {
@@ -1011,12 +1023,12 @@ SQLitePersistentSharedDictionaryStore::Backend::GetOriginsBetweenImpl(
   statement.BindTime(0, start_time);
   statement.BindTime(1, end_time);
 
-  std::set<url::Origin> origins;
+  std::vector<url::Origin> origins;
   while (statement.Step()) {
     const std::string_view frame_origin_string = statement.ColumnStringView(0);
-    origins.insert(url::Origin::Create(GURL(frame_origin_string)));
+    origins.emplace_back(url::Origin::Create(GURL(frame_origin_string)));
   }
-  return base::ok(std::vector<url::Origin>(origins.begin(), origins.end()));
+  return base::ok(std::move(origins));
 }
 
 SQLitePersistentSharedDictionaryStore::UnguessableTokenSetOrError
@@ -1039,7 +1051,7 @@ SQLitePersistentSharedDictionaryStore::Backend::ClearAllDictionariesImpl() {
   }
   sql::Statement statement(db()->GetCachedStatement(SQL_FROM_HERE, kQuery));
 
-  std::vector<base::UnguessableToken> tokens;
+  absl::flat_hash_set<base::UnguessableToken> tokens;
   while (statement.Step()) {
     const int64_t token_high = statement.ColumnInt64(0);
     const int64_t token_low = statement.ColumnInt64(1);
@@ -1048,7 +1060,7 @@ SQLitePersistentSharedDictionaryStore::Backend::ClearAllDictionariesImpl() {
     if (!disk_cache_key_token) {
       continue;
     }
-    tokens.emplace_back(*disk_cache_key_token);
+    tokens.insert(*disk_cache_key_token);
   }
 
   if (!meta_table()->SetValue(kTotalDictSizeKey, 0)) {
@@ -1058,8 +1070,7 @@ SQLitePersistentSharedDictionaryStore::Backend::ClearAllDictionariesImpl() {
   if (!transaction.Commit()) {
     return base::unexpected(Error::kFailedToCommitTransaction);
   }
-  return base::ok(
-      std::set<base::UnguessableToken>(tokens.begin(), tokens.end()));
+  return base::ok(std::move(tokens));
 }
 
 SQLitePersistentSharedDictionaryStore::UnguessableTokenSetOrError
@@ -1080,7 +1091,7 @@ SQLitePersistentSharedDictionaryStore::Backend::ClearDictionariesImpl(
     return base::unexpected(Error::kFailedToBeginTransaction);
   }
   std::vector<int64_t> primary_keys;
-  std::vector<base::UnguessableToken> tokens;
+  absl::flat_hash_set<base::UnguessableToken> tokens;
   int64_t total_size = 0;
   Error error = url_matcher ? SelectMatchingDictionariesWithUrlMatcher(
                                   start_time, end_time, std::move(url_matcher),
@@ -1107,8 +1118,7 @@ SQLitePersistentSharedDictionaryStore::Backend::ClearDictionariesImpl(
   }
 
   transaction.Commit();
-  return base::ok(
-      std::set<base::UnguessableToken>(tokens.begin(), tokens.end()));
+  return base::ok(std::move(tokens));
 }
 
 SQLitePersistentSharedDictionaryStore::Error
@@ -1116,7 +1126,7 @@ SQLitePersistentSharedDictionaryStore::Backend::SelectMatchingDictionaries(
     base::Time start_time,
     base::Time end_time,
     std::vector<int64_t>* primary_keys_out,
-    std::vector<base::UnguessableToken>* tokens_out,
+    absl::flat_hash_set<base::UnguessableToken>* tokens_out,
     int64_t* total_size_out) {
   CHECK(background_task_runner()->RunsTasksInCurrentSequence());
   static constexpr char kQuery[] =
@@ -1151,7 +1161,7 @@ SQLitePersistentSharedDictionaryStore::Backend::SelectMatchingDictionaries(
       continue;
     }
     primary_keys_out->emplace_back(primary_key_in_database);
-    tokens_out->emplace_back(*disk_cache_key_token);
+    tokens_out->insert(*disk_cache_key_token);
     checked_total_size += size;
   }
   *total_size_out = checked_total_size.ValueOrDie();
@@ -1165,7 +1175,7 @@ SQLitePersistentSharedDictionaryStore::Backend::
         base::Time end_time,
         base::RepeatingCallback<bool(const GURL&)> url_matcher,
         std::vector<int64_t>* primary_keys_out,
-        std::vector<base::UnguessableToken>* tokens_out,
+        absl::flat_hash_set<base::UnguessableToken>* tokens_out,
         int64_t* total_size_out) {
   CHECK(background_task_runner()->RunsTasksInCurrentSequence());
   static constexpr char kQuery[] =
@@ -1212,7 +1222,7 @@ SQLitePersistentSharedDictionaryStore::Backend::
       continue;
     }
     primary_keys_out->emplace_back(primary_key_in_database);
-    tokens_out->emplace_back(*disk_cache_key_token);
+    tokens_out->insert(*disk_cache_key_token);
     checked_total_size += size;
   }
   *total_size_out = checked_total_size.ValueOrDie();
@@ -1247,7 +1257,7 @@ SQLitePersistentSharedDictionaryStore::Backend::
   statement.BindString(0, isolation_key.frame_origin().Serialize());
   statement.BindString(1, isolation_key.top_frame_site().Serialize());
 
-  std::vector<base::UnguessableToken> tokens;
+  absl::flat_hash_set<base::UnguessableToken> tokens;
   base::CheckedNumeric<int64_t> checked_total_size = 0;
   while (statement.Step()) {
     const size_t size = statement.ColumnInt64(0);
@@ -1261,7 +1271,7 @@ SQLitePersistentSharedDictionaryStore::Backend::
     if (!disk_cache_key_token) {
       continue;
     }
-    tokens.emplace_back(*disk_cache_key_token);
+    tokens.insert(*disk_cache_key_token);
   }
 
   int64_t total_size = checked_total_size.ValueOrDie();
@@ -1274,8 +1284,7 @@ SQLitePersistentSharedDictionaryStore::Backend::
     }
   }
   transaction.Commit();
-  return base::ok(
-      std::set<base::UnguessableToken>(tokens.begin(), tokens.end()));
+  return base::ok(std::move(tokens));
 }
 
 SQLitePersistentSharedDictionaryStore::UnguessableTokenSetOrError
@@ -1303,7 +1312,7 @@ SQLitePersistentSharedDictionaryStore::Backend::DeleteExpiredDictionariesImpl(
   sql::Statement statement(db()->GetCachedStatement(SQL_FROM_HERE, kQuery));
   statement.BindTime(0, now);
 
-  std::vector<base::UnguessableToken> tokens;
+  absl::flat_hash_set<base::UnguessableToken> tokens;
   base::CheckedNumeric<int64_t> checked_total_size = 0;
   while (statement.Step()) {
     const size_t size = statement.ColumnInt64(0);
@@ -1318,7 +1327,7 @@ SQLitePersistentSharedDictionaryStore::Backend::DeleteExpiredDictionariesImpl(
       LOG(WARNING) << "Invalid token";
       continue;
     }
-    tokens.emplace_back(*disk_cache_key_token);
+    tokens.insert(*disk_cache_key_token);
   }
 
   int64_t total_size = checked_total_size.ValueOrDie();
@@ -1331,14 +1340,13 @@ SQLitePersistentSharedDictionaryStore::Backend::DeleteExpiredDictionariesImpl(
     }
   }
   transaction.Commit();
-  return base::ok(
-      std::set<base::UnguessableToken>(tokens.begin(), tokens.end()));
+  return base::ok(std::move(tokens));
 }
 
 SQLitePersistentSharedDictionaryStore::UnguessableTokenSetOrError
 SQLitePersistentSharedDictionaryStore::Backend::ProcessEvictionImpl(
-    uint64_t cache_max_size,
-    uint64_t size_low_watermark,
+    std::optional<base::ByteSize> cache_max_size,
+    std::optional<base::ByteSize> size_low_watermark,
     uint64_t cache_max_count,
     uint64_t count_low_watermark) {
   if (!InitializeDatabase()) {
@@ -1353,7 +1361,7 @@ SQLitePersistentSharedDictionaryStore::Backend::ProcessEvictionImpl(
     return base::unexpected(Error::kFailedToBeginTransaction);
   }
   std::vector<int64_t> primary_keys;
-  std::vector<base::UnguessableToken> tokens;
+  absl::flat_hash_set<base::UnguessableToken> tokens;
   int64_t total_size_after_eviction = 0;
   Error error = SelectEvictionCandidates(
       cache_max_size, size_low_watermark, cache_max_count, count_low_watermark,
@@ -1361,9 +1369,9 @@ SQLitePersistentSharedDictionaryStore::Backend::ProcessEvictionImpl(
   if (error != Error::kOk) {
     return base::unexpected(error);
   }
-  CHECK_EQ(primary_keys.size(), tokens.size());
+  CHECK_LE(tokens.size(), primary_keys.size());
   if (primary_keys.empty()) {
-    return base::ok(std::set<base::UnguessableToken>());
+    return base::ok(std::move(tokens));
   }
   for (int64_t primary_key : primary_keys) {
     error = DeleteDictionaryByPrimaryKey(primary_key);
@@ -1377,24 +1385,26 @@ SQLitePersistentSharedDictionaryStore::Backend::ProcessEvictionImpl(
   }
 
   transaction.Commit();
-  return base::ok(
-      std::set<base::UnguessableToken>(tokens.begin(), tokens.end()));
+  return base::ok(std::move(tokens));
 }
 
 SQLitePersistentSharedDictionaryStore::Error
 SQLitePersistentSharedDictionaryStore::Backend::SelectEvictionCandidates(
-    uint64_t cache_max_size,
-    uint64_t size_low_watermark,
+    std::optional<base::ByteSize> cache_max_size,
+    std::optional<base::ByteSize> size_low_watermark,
     uint64_t cache_max_count,
     uint64_t count_low_watermark,
     std::vector<int64_t>* primary_keys_out,
-    std::vector<base::UnguessableToken>* tokens_out,
+    absl::flat_hash_set<base::UnguessableToken>* tokens_out,
     int64_t* total_size_after_eviction_out) {
-  ASSIGN_OR_RETURN(uint64_t total_dictionary_size,
+  CHECK_EQ(cache_max_size.has_value(), size_low_watermark.has_value());
+  ASSIGN_OR_RETURN(uint64_t total_dictionary_size_raw,
                    GetTotalDictionarySizeImpl());
   ASSIGN_OR_RETURN(uint64_t total_dictionary_count, GetTotalDictionaryCount());
 
-  if ((cache_max_size == 0 || total_dictionary_size <= cache_max_size) &&
+  base::ByteSize total_dictionary_size(total_dictionary_size_raw);
+  if ((!cache_max_size.has_value() ||
+       total_dictionary_size <= *cache_max_size) &&
       total_dictionary_count <= cache_max_count) {
     return Error::kOk;
   }
@@ -1405,7 +1415,7 @@ SQLitePersistentSharedDictionaryStore::Backend::SelectEvictionCandidates(
   }
 
   base::CheckedNumeric<uint64_t> checked_total_dictionary_size =
-      total_dictionary_size;
+      total_dictionary_size_raw;
 
   static constexpr char kQuery[] =
       // clang-format off
@@ -1443,11 +1453,12 @@ SQLitePersistentSharedDictionaryStore::Backend::SelectEvictionCandidates(
     *total_size_after_eviction_out =
         base::checked_cast<int64_t>(checked_total_dictionary_size.ValueOrDie());
     primary_keys_out->emplace_back(primary_key_in_database);
-    tokens_out->emplace_back(*disk_cache_key_token);
+    tokens_out->insert(*disk_cache_key_token);
 
-    if ((cache_max_size == 0 ||
-         size_low_watermark >= checked_total_dictionary_size.ValueOrDie()) &&
-        tokens_out->size() >= to_be_removed_count) {
+    if ((!size_low_watermark.has_value() ||
+         checked_total_dictionary_size.ValueOrDie() <=
+             size_low_watermark->InBytes()) &&
+        primary_keys_out->size() >= to_be_removed_count) {
       break;
     }
   }
@@ -1475,7 +1486,8 @@ SQLitePersistentSharedDictionaryStore::Backend::DeleteDictionaryByPrimaryKey(
 SQLitePersistentSharedDictionaryStore::Error
 SQLitePersistentSharedDictionaryStore::Backend::
     DeleteDictionariesByDiskCacheKeyTokensImpl(
-        const std::set<base::UnguessableToken>& disk_cache_key_tokens) {
+        const absl::flat_hash_set<base::UnguessableToken>&
+            disk_cache_key_tokens) {
   if (!InitializeDatabase()) {
     return Error::kFailedToInitializeDatabase;
   }
@@ -1613,7 +1625,7 @@ SQLitePersistentSharedDictionaryStore::Backend::GetAllDiskCacheKeyTokensImpl() {
   }
 
   sql::Statement statement(db()->GetCachedStatement(SQL_FROM_HERE, kQuery));
-  std::vector<base::UnguessableToken> tokens;
+  absl::flat_hash_set<base::UnguessableToken> tokens;
   while (statement.Step()) {
     std::optional<base::UnguessableToken> disk_cache_key_token =
         ToUnguessableToken(statement.ColumnInt64(1), statement.ColumnInt64(2));
@@ -1621,10 +1633,9 @@ SQLitePersistentSharedDictionaryStore::Backend::GetAllDiskCacheKeyTokensImpl() {
       LOG(WARNING) << "Invalid token";
       continue;
     }
-    tokens.emplace_back(*disk_cache_key_token);
+    tokens.insert(*disk_cache_key_token);
   }
-  return base::ok(
-      std::set<base::UnguessableToken>(tokens.begin(), tokens.end()));
+  return base::ok(std::move(tokens));
 }
 
 void SQLitePersistentSharedDictionaryStore::Backend::
@@ -1762,8 +1773,8 @@ void SQLitePersistentSharedDictionaryStore::GetTotalDictionarySize(
 void SQLitePersistentSharedDictionaryStore::RegisterDictionary(
     const SharedDictionaryIsolationKey& isolation_key,
     SharedDictionaryInfo dictionary_info,
-    const uint64_t max_size_per_site,
-    const uint64_t max_count_per_site,
+    std::optional<base::ByteSize> max_size_per_site,
+    uint64_t max_count_per_site,
     base::OnceCallback<void(RegisterDictionaryResultOrError)> callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   backend_->RegisterDictionary(
@@ -1841,10 +1852,10 @@ void SQLitePersistentSharedDictionaryStore::DeleteExpiredDictionaries(
 }
 
 void SQLitePersistentSharedDictionaryStore::ProcessEviction(
-    const uint64_t cache_max_size,
-    const uint64_t size_low_watermark,
-    const uint64_t cache_max_count,
-    const uint64_t count_low_watermark,
+    std::optional<base::ByteSize> cache_max_size,
+    std::optional<base::ByteSize> size_low_watermark,
+    uint64_t cache_max_count,
+    uint64_t count_low_watermark,
     base::OnceCallback<void(UnguessableTokenSetOrError)> callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   backend_->ProcessEviction(
@@ -1861,7 +1872,7 @@ void SQLitePersistentSharedDictionaryStore::GetAllDiskCacheKeyTokens(
 
 void SQLitePersistentSharedDictionaryStore::
     DeleteDictionariesByDiskCacheKeyTokens(
-        std::set<base::UnguessableToken> disk_cache_key_tokens,
+        absl::flat_hash_set<base::UnguessableToken> disk_cache_key_tokens,
         base::OnceCallback<void(Error)> callback) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   backend_->DeleteDictionariesByDiskCacheKeyTokens(

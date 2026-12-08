@@ -147,6 +147,10 @@
       testRunner.log('Test resolveValues on custom property with cycle should ignore custom property');
       await testResolveValues('div', ["var(--prop)"], "--prop");
     },
+    async function testCustomProperty() {
+      testRunner.log('Test resolveValues ray() with random()');
+      await testResolveValues('div', ["ray(50deg closest-corner contain at 30px random(10px, 30px))"], "offset-path");
+    },
     async function testRegisterCustomProperty() {
       testRunner.log('Test resolveValues on register custom property');
       await testResolveValues('div', testValues, "--reg-prop");
@@ -262,6 +266,10 @@
     async function testResolveValuesWithVar() {
       testRunner.log('Test resolveValues with var() for width property');
       await testResolveValues('.inner', arbSubs, "width");
+    },
+    async function testNestedCalc() {
+      testRunner.log('Nested calc evaluation test');
+      await testResolveValues('.inner', ["calc(calc(10px))", "calc(calc(1em + 10px))", "calc(calc(calc(10px)))"], "width");
     }
   ]);
 });

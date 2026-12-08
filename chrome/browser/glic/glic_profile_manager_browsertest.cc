@@ -8,32 +8,31 @@
 #include <string>
 #include <type_traits>
 
-#include "base/memory/memory_pressure_level.h"
 #include "base/run_loop.h"
 #include "base/test/test_future.h"
+#include "build/build_config.h"
 #include "chrome/browser/actor/actor_keyed_service_factory.h"
 #include "chrome/browser/browser_features.h"
 #include "chrome/browser/browser_process.h"
-#include "chrome/browser/contextual_cueing/contextual_cueing_service.h"
 #include "chrome/browser/glic/glic_pref_names.h"
 #include "chrome/browser/glic/host/glic_features.mojom.h"
 #include "chrome/browser/glic/public/glic_enabling.h"
 #include "chrome/browser/glic/public/glic_keyed_service.h"
 #include "chrome/browser/glic/public/glic_keyed_service_factory.h"
-#include "chrome/browser/glic/service/glic_instance_coordinator_impl.h"
+#include "chrome/browser/glic/public/glic_provider.h"
+#include "chrome/browser/glic/public/glic_provider_latch.h"
+#include "chrome/browser/glic/suggestions/contextual_cueing_service.h"
 #include "chrome/browser/glic/test_support/glic_test_environment.h"
 #include "chrome/browser/glic/test_support/glic_test_util.h"
-#include "chrome/browser/glic/widget/glic_window_controller.h"
+#include "chrome/browser/glic/test_support/mock_glic_keyed_service.h"
+#include "chrome/browser/glic/test_support/scoped_glic_provider_override.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_manager.h"
 #include "chrome/browser/profiles/profile_test_util.h"
 #include "chrome/browser/signin/identity_manager_factory.h"
-#include "chrome/browser/ui/browser.h"
-#include "chrome/browser/ui/browser_list.h"
 #include "chrome/browser/ui/ui_features.h"
 #include "chrome/common/chrome_features.h"
 #include "chrome/test/base/in_process_browser_test.h"
-#include "chrome/test/base/test_browser_window.h"
 #include "chrome/test/base/testing_browser_process.h"
 #include "chrome/test/base/testing_profile.h"
 #include "chrome/test/base/ui_test_utils.h"
@@ -41,7 +40,12 @@
 #include "content/public/test/browser_test.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "ui/base/base_window.h"
 #include "ui/base/ozone_buildflags.h"
+
+#if BUILDFLAG(IS_OZONE)
+#include "ui/ozone/public/ozone_platform.h"
+#endif
 
 #if BUILDFLAG(IS_CHROMEOS)
 #include "ash/constants/ash_switches.h"
@@ -49,56 +53,17 @@
 #include "base/threading/thread_restrictions.h"
 #include "chrome/common/chrome_paths.h"
 #include "chromeos/ash/components/browser_context_helper/annotated_account_id.h"
-#include "chromeos/ash/components/browser_context_helper/browser_context_helper.h"
 #include "chromeos/ash/components/cryptohome/cryptohome_parameters.h"
 #include "components/account_id/account_id_literal.h"  // nogncheck
 #include "components/session_manager/core/session.h"
 #include "components/session_manager/core/session_manager.h"
 #include "components/user_manager/test_helper.h"
+#include "components/user_manager/user.h"
 #include "google_apis/gaia/gaia_id.h"
 #endif  // BUILDFLAG(IS_CHROMEOS)
 
 namespace glic {
 namespace {
-
-class MockGlicKeyedService : public GlicKeyedService {
- public:
-  MockGlicKeyedService(
-      content::BrowserContext* browser_context,
-      signin::IdentityManager* identity_manager,
-      ProfileManager* profile_manager,
-      GlicProfileManager* glic_profile_manager,
-      contextual_cueing::ContextualCueingService* contextual_cueing_service,
-      actor::ActorKeyedService* actor_keyed_service)
-      : GlicKeyedService(Profile::FromBrowserContext(browser_context),
-                         identity_manager,
-                         profile_manager,
-                         glic_profile_manager,
-                         contextual_cueing_service,
-                         actor_keyed_service) {}
-  MOCK_METHOD(void, CloseFloatingPanel, (), (override));
-  MOCK_METHOD(void,
-              OpenFreDialogInNewTab,
-              (BrowserWindowInterface*, mojom::InvocationSource),
-              (override));
-  MOCK_METHOD(void,
-              ToggleUI,
-              (BrowserWindowInterface*,
-               bool,
-               mojom::InvocationSource,
-               std::optional<std::string>),
-              (override));
-
-  bool IsWindowDetached() const override { return detached_; }
-  void SetWindowDetached() { detached_ = true; }
-
-  bool IsWindowShowing() const override { return showing_; }
-  void SetWindowShowing() { showing_ = true; }
-
- private:
-  bool detached_ = false;
-  bool showing_ = false;
-};
 
 class GlicProfileManagerBrowserTest : public InProcessBrowserTest {
  public:
@@ -121,8 +86,8 @@ class GlicProfileManagerBrowserTest : public InProcessBrowserTest {
     InProcessBrowserTest::SetUpOnMainThread();
 
     // Enable GLIC for the default profile.
-    SigninWithPrimaryAccount(browser()->profile());
-    SetGlicCapability(browser()->profile(), true);
+    SigninWithPrimaryAccount(browser()->GetProfile());
+    SetGlicCapability(browser()->GetProfile(), true);
   }
 
 #if BUILDFLAG(IS_CHROMEOS)
@@ -168,8 +133,8 @@ class GlicProfileManagerBrowserTest : public InProcessBrowserTest {
 
       base::FilePath user_data_dir =
           base::PathService::CheckedGet(chrome::DIR_USER_DATA);
-      base::FilePath profile_dir = user_data_dir.AppendASCII(
-          ash::BrowserContextHelper::GetUserBrowserContextDirName(userhash));
+      base::FilePath profile_dir =
+          user_data_dir.AppendASCII(user_manager::User::GetDirName(userhash));
       new_profile =
           g_browser_process->profile_manager()->GetProfile(profile_dir);
     }
@@ -238,50 +203,10 @@ class GlicProfileManagerBrowserTest : public InProcessBrowserTest {
   base::CallbackListSubscription create_services_subscription_;
 };
 
+// TODO(b/453696965): Broken in multi-instance.
 IN_PROC_BROWSER_TEST_F(GlicProfileManagerBrowserTest,
-                       SetActiveGlic_SameProfile) {
-  auto* service0 = GetMockGlicKeyedService(browser()->profile());
-  GlicProfileManager::GetInstance()->SetActiveGlic(service0);
-  // Opening glic twice for the same profile shouldn't cause it to close.
-  EXPECT_CALL(*service0, CloseFloatingPanel()).Times(0);
-  GlicProfileManager::GetInstance()->SetActiveGlic(service0);
-}
-
-// TODO(crbug.com/448406730): Re-enable after testing the logic of close panel
-// being now handled by EmbedderDelegate.
-IN_PROC_BROWSER_TEST_F(GlicProfileManagerBrowserTest,
-                       DISABLED_SetActiveGlic_DifferentProfiles) {
-  auto* service0 = GetMockGlicKeyedService(browser()->profile());
-
-  auto* profile1 =
-#if BUILDFLAG(IS_CHROMEOS)
-      CreateNewUserSessionAndProfile(kAccountId1, /*allow_glic=*/true);
-#else
-      CreateNewProfile(/*signin_and_allow_glic=*/true);
-#endif  // BUILDFLAG(IS_CHROMEOS)
-  auto* service1 = GetMockGlicKeyedService(profile1);
-
-  auto* profile_manager = GlicProfileManager::GetInstance();
-  profile_manager->SetActiveGlic(service0);
-
-  // Tell the mock glic to pretend that the window is open (otherwise, we won't
-  // attempt to close it).
-  service0->SetWindowShowing();
-
-  // Opening glic from a second profile should make the profile manager close
-  // the first one.
-  EXPECT_CALL(*service0, CloseFloatingPanel());
-  profile_manager->SetActiveGlic(service1);
-}
-
-IN_PROC_BROWSER_TEST_F(GlicProfileManagerBrowserTest,
-                       ProfileForLaunch_WithDetachedGlic) {
-  if (base::FeatureList::IsEnabled(features::kGlicMultiInstance)) {
-    // TODO(b/453696965): Broken in multi-instance.
-    GTEST_SKIP() << "Skipping for kGlicMultiInstance";
-  }
-
-  auto* profile0 = browser()->profile();
+                       DISABLED_ProfileForLaunch_WithDetachedGlic) {
+  auto* profile0 = browser()->GetProfile();
   auto* service0 = GetMockGlicKeyedService(profile0);
 
   // Setup Profile 1
@@ -296,19 +221,18 @@ IN_PROC_BROWSER_TEST_F(GlicProfileManagerBrowserTest,
   auto* profile_manager = GlicProfileManager::GetInstance();
   // Profile 0 is the last used Glic and Profile 1 is the last used window.
   // Profile 1 should be selected for launch.
-  profile_manager->SetActiveGlic(service0);
   CreateBrowser(profile1);
   EXPECT_EQ(profile1, profile_manager->GetProfileForLaunch());
 
   // Simulate showing detached for Profile 0.
   // Profile 0 should now be selected for launch.
-  service0->SetWindowDetached();
+  service0->SetWindowDetached(true);
   EXPECT_EQ(profile0, profile_manager->GetProfileForLaunch());
 }
 
 IN_PROC_BROWSER_TEST_F(GlicProfileManagerBrowserTest,
                        ProfileForLaunch_BasedOnActivationOrder) {
-  auto* profile0 = browser()->profile();
+  auto* profile0 = browser()->GetProfile();
   ASSERT_TRUE(GlicEnabling::IsEnabledAndConsentForProfile(profile0));
 
   // Setup Profile 1
@@ -350,243 +274,70 @@ IN_PROC_BROWSER_TEST_F(GlicProfileManagerBrowserTest,
   ui_test_utils::WaitForBrowserSetLastActive(browser2);
   EXPECT_EQ(profile1, profile_manager->GetProfileForLaunch());
 
-#if !BUILDFLAG(SUPPORTS_OZONE_WAYLAND)
-  // profile0 is the most recently used profile
+  bool is_wayland = false;
+#if BUILDFLAG(IS_OZONE)
+  is_wayland = ::ui::OzonePlatform::RunningOnWaylandForTest();
+#endif
+  if (!is_wayland) {
+    // profile0 is the most recently used profile
 #if BUILDFLAG(IS_CHROMEOS)
-  session_manager::SessionManager::Get()->SwitchActiveSession(kAccountId0);
+    session_manager::SessionManager::Get()->SwitchActiveSession(kAccountId0);
 #endif  //  BUILDFLAG(IS_CHROMEOS)
-  browser()->window()->Activate();
-  ui_test_utils::WaitForBrowserSetLastActive(browser());
-  EXPECT_EQ(profile0, profile_manager->GetProfileForLaunch());
-#endif  // !BUILDFLAG(SUPPORTS_OZONE_WAYLAND)
+    browser()->GetWindow()->Activate();
+    ui_test_utils::WaitForBrowserSetLastActive(browser());
+    EXPECT_EQ(profile0, profile_manager->GetProfileForLaunch());
+  }
 }
 
-class GlicProfileManagerPreloadingTest
-    : public InProcessBrowserTest,
-      public testing::WithParamInterface<bool> {
- public:
-  explicit GlicProfileManagerPreloadingTest(const std::string& delay_ms) {
-    if (IsPrewarmingEnabled()) {
-      scoped_feature_list_.InitWithFeaturesAndParameters(
-          /*enabled_features=*/{{features::kGlicWarming,
-                                 {{features::kGlicWarmingDelayMs.name,
-                                   delay_ms},
-                                  {features::kGlicWarmingJitterMs.name, "0"}}}},
-          /*disabled_features=*/{});
-    } else {
-      scoped_feature_list_.InitWithFeatures(
-          /*enabled_features=*/{},
-          /*disabled_features=*/{features::kGlicWarming});
-    }
+// ChromeOS does not support creating multiple profiles without user session
+// setup.
+#if !BUILDFLAG(IS_CHROMEOS)
+// Profiles whose provider doesn't support OS-level entry points, like Gemini
+// Enterprise, are never selected for launch, even if they are the most recently
+// used.
+IN_PROC_BROWSER_TEST_F(GlicProfileManagerBrowserTest,
+                       ProfileForLaunch_SkipsGeminiEnterpriseProfiles) {
+  auto* profile0 = browser()->GetProfile();
+  ASSERT_TRUE(GlicEnabling::IsOsEntryPointEnabledForProfile(profile0));
 
-    // We prevent any premature preloading by disabling it.
-    GlicProfileManager::SetPrewarmingEnabledForTesting(false);
-    GlicProfileManager::ForceConnectionTypeForTesting(
-        net::NetworkChangeNotifier::ConnectionType::CONNECTION_WIFI);
-  }
+  auto* profile_manager = g_browser_process->profile_manager();
+  const base::FilePath enterprise_profile_path =
+      profile_manager->GenerateNextProfileDirectoryPath();
+  ScopedGlicProviderOverride provider_override(GlicProvider::kGeminiEnterprise,
+                                               enterprise_profile_path);
+  Profile& enterprise_profile = profiles::testing::CreateProfileSync(
+      profile_manager, enterprise_profile_path);
+  ASSERT_EQ(GlicProviderLatch::GetProvider(enterprise_profile),
+            GlicProvider::kGeminiEnterprise);
+  ASSERT_TRUE(GlicEnabling::IsEnabledAndConsentForProfile(&enterprise_profile));
+  EXPECT_FALSE(
+      GlicEnabling::IsOsEntryPointEnabledForProfile(&enterprise_profile));
 
-  GlicProfileManagerPreloadingTest() : GlicProfileManagerPreloadingTest("0") {}
-
-  void SetUpOnMainThread() override {
-    InProcessBrowserTest::SetUpOnMainThread();
-    GlicProfileManager::ForceProfileForLaunchForTesting(browser()->profile());
-  }
-
-  void TearDown() override {
-    GlicProfileManager::SetPrewarmingEnabledForTesting(true);
-    GlicProfileManager::ForceProfileForLaunchForTesting(std::nullopt);
-    GlicProfileManager::ForceConnectionTypeForTesting(std::nullopt);
-    InProcessBrowserTest::TearDown();
-  }
-
-  bool IsPrewarmingEnabled() const { return GetParam(); }
-
-  void ResetPrewarming() {
-    GlicProfileManager::SetPrewarmingEnabledForTesting(true);
-  }
-
-  GlicPrewarmingChecksResult WaitForShouldPreload() {
-    base::test::TestFuture<GlicPrewarmingChecksResult> future;
-    GlicProfileManager::GetInstance()->ShouldPreloadForProfile(
-        browser()->profile(), future.GetCallback());
-    return future.Get();
-  }
-
-  void SetConnectionType(
-      net::NetworkChangeNotifier::ConnectionType connection_type) {
-    GlicProfileManager::ForceConnectionTypeForTesting(connection_type);
-  }
-
-  bool IsWarmed() {
-    auto* service =
-        GlicKeyedServiceFactory::GetGlicKeyedService(browser()->profile());
-    if (base::FeatureList::IsEnabled(features::kGlicMultiInstance)) {
-      auto& coordinator = static_cast<GlicInstanceCoordinatorImpl&>(
-          service->window_controller());
-      return coordinator.HasWarmedInstanceForTesting();
-    } else {
-      return service->GetSingleInstanceWindowController().IsWarmed();
-    }
-  }
-
- private:
-  GlicTestEnvironment glic_test_environment_;
-  base::test::ScopedFeatureList scoped_feature_list_;
-};
-
-IN_PROC_BROWSER_TEST_P(GlicProfileManagerPreloadingTest,
-                       ShouldPreloadForProfile_Success) {
-  ResetPrewarming();
-  const bool should_preload = IsPrewarmingEnabled();
-  EXPECT_EQ(WaitForShouldPreload(),
-            should_preload ? GlicPrewarmingChecksResult::kSuccess
-                           : GlicPrewarmingChecksResult::kWarmingDisabled);
+  // The Gemini Enterprise profile is the most recently used profile, but it
+  // isn't eligible, so profile0 is still selected.
+  auto* enterprise_browser = CreateBrowser(&enterprise_profile);
+  ui_test_utils::WaitForBrowserSetLastActive(enterprise_browser);
+  EXPECT_EQ(profile0, GlicProfileManager::GetInstance()->GetProfileForLaunch());
 }
-
-IN_PROC_BROWSER_TEST_P(GlicProfileManagerPreloadingTest,
-                       ShouldPreloadForProfile_NotSupportedProfile) {
-  if (!IsPrewarmingEnabled()) {
-    GTEST_SKIP() << "This test only applies if prewarming is enabled.";
-  }
-  ResetPrewarming();
-  GlicProfileManager::ForceProfileForLaunchForTesting(std::nullopt);
-  SetGlicCapability(browser()->profile(), false);
-  EXPECT_EQ(WaitForShouldPreload(),
-            GlicPrewarmingChecksResult::kProfileNotEligible);
-}
-
-IN_PROC_BROWSER_TEST_P(GlicProfileManagerPreloadingTest,
-                       ShouldPreloadForProfile_WillBeDestroyed) {
-  if (!IsPrewarmingEnabled()) {
-    GTEST_SKIP() << "This test only applies if prewarming is enabled.";
-  }
-  ResetPrewarming();
-  browser()->profile()->NotifyWillBeDestroyed();
-  EXPECT_EQ(WaitForShouldPreload(),
-            GlicPrewarmingChecksResult::kBrowserShuttingDown);
-}
-
-IN_PROC_BROWSER_TEST_P(GlicProfileManagerPreloadingTest,
-                       ShouldPreloadForProfile_MemoryPressure) {
-  if (!IsPrewarmingEnabled()) {
-    GTEST_SKIP() << "This test only applies if prewarming is enabled.";
-  }
-  ResetPrewarming();
-  base::RunLoop run_loop;
-  base::MemoryPressureListener::SimulatePressureNotificationAsync(
-      base::MEMORY_PRESSURE_LEVEL_MODERATE, run_loop.QuitClosure());
-  run_loop.Run();
-  EXPECT_EQ(WaitForShouldPreload(),
-            GlicPrewarmingChecksResult::kUnderMemoryPressure);
-}
-
-IN_PROC_BROWSER_TEST_P(GlicProfileManagerPreloadingTest,
-                       ShouldPreloadForProfile_Cellular) {
-  if (!IsPrewarmingEnabled()) {
-    GTEST_SKIP() << "This test only applies if prewarming is enabled.";
-  }
-  ResetPrewarming();
-  SetConnectionType(net::NetworkChangeNotifier::ConnectionType::CONNECTION_2G);
-  EXPECT_EQ(WaitForShouldPreload(),
-            GlicPrewarmingChecksResult::kCellularConnection);
-}
-
-// See *Deferred* below. Checks that we don't defer preloading when there's no
-// delay.
-IN_PROC_BROWSER_TEST_P(GlicProfileManagerPreloadingTest,
-                       ShouldPreloadForProfile_DoNotDefer) {
-  if (!IsPrewarmingEnabled()) {
-    GTEST_SKIP() << "This test only applies if prewarming is enabled.";
-  }
-  ResetPrewarming();
-  auto* service =
-      GlicKeyedServiceFactory::GetGlicKeyedService(browser()->profile());
-  service->TryPreload();
-  // Since we have no delay, running until idle should mean that we do warm
-  // (provided warming is enabled).
-  base::RunLoop().RunUntilIdle();
-  EXPECT_TRUE(IsWarmed());
-}
-
-INSTANTIATE_TEST_SUITE_P(All,
-                         GlicProfileManagerPreloadingTest,
-                         ::testing::Bool());
-
-class GlicProfileManagerDeferredPreloadingTest
-    : public GlicProfileManagerPreloadingTest {
- public:
-  // This sets the delay to 500 ms.
-  GlicProfileManagerDeferredPreloadingTest()
-      : GlicProfileManagerPreloadingTest(/*delay_ms=*/"500") {}
-  ~GlicProfileManagerDeferredPreloadingTest() override = default;
-
- private:
-  base::test::ScopedFeatureList scoped_feature_list_;
-};
-
-// This is really a keyed service test, but it is convenient to locate it here
-// for now. It just checks that if we have a preload delay, that we won't
-// preload immediately.
-IN_PROC_BROWSER_TEST_P(GlicProfileManagerDeferredPreloadingTest,
-                       ShouldPreloadForProfile_Defer) {
-  if (!IsPrewarmingEnabled()) {
-    GTEST_SKIP() << "This test only applies if prewarming is enabled.";
-  }
-  ResetPrewarming();
-  auto* service =
-      GlicKeyedServiceFactory::GetGlicKeyedService(browser()->profile());
-  service->TryPreload();
-  // Since we shouldn't preload until after the delay, we shouldn't be warmed
-  // after running until idle.
-  base::RunLoop().RunUntilIdle();
-  EXPECT_FALSE(IsWarmed());
-}
-
-IN_PROC_BROWSER_TEST_P(GlicProfileManagerDeferredPreloadingTest,
-                       ShouldPreloadForProfile_DeferWithProfileDeletion) {
-  if (!IsPrewarmingEnabled()) {
-    GTEST_SKIP() << "This test only applies if prewarming is enabled.";
-  }
-  ResetPrewarming();
-  auto* service =
-      GlicKeyedServiceFactory::GetGlicKeyedService(browser()->profile());
-  base::RunLoop run_loop;
-  service->AddPreloadCallback(run_loop.QuitClosure());
-  service->TryPreload();
-  service->reset_profile_for_test();
-  run_loop.Run();
-  EXPECT_FALSE(IsWarmed());
-}
-
-INSTANTIATE_TEST_SUITE_P(All,
-                         GlicProfileManagerDeferredPreloadingTest,
-                         ::testing::Bool());
+#endif  // !BUILDFLAG(IS_CHROMEOS)
 
 }  // namespace
 
 class GlicProfileManagerDidSelectProfileTest
-    : public GlicProfileManagerBrowserTest,
-      public testing::WithParamInterface<bool> {
+    : public GlicProfileManagerBrowserTest {
  public:
   GlicProfileManagerDidSelectProfileTest() {
-    if (IsTrustFREOnboardingEnabled()) {
-      scoped_feature_list_.InitWithFeatures(
-          {features::kGlicTrustFirstOnboarding, features::kGlicMultiInstance,
-           mojom::features::kGlicMultiTab, features::kGlicMultitabUnderlines},
-          {});
-    } else {
-      scoped_feature_list_.InitAndDisableFeature(
-          features::kGlicTrustFirstOnboarding);
-    }
+    scoped_feature_list_.InitWithFeatures(
+        {features::kGlicMultiInstance, mojom::features::kGlicMultiTab,
+         features::kGlicMultitabUnderlines},
+        {});
   }
-
-  bool IsTrustFREOnboardingEnabled() const { return GetParam(); }
 
  private:
   base::test::ScopedFeatureList scoped_feature_list_;
 };
 
-IN_PROC_BROWSER_TEST_P(GlicProfileManagerDidSelectProfileTest,
+IN_PROC_BROWSER_TEST_F(GlicProfileManagerDidSelectProfileTest,
                        DidSelectProfile_NoConsent) {
   // Create a profile that is eligible but has not consented.
   Profile* profile =
@@ -597,28 +348,20 @@ IN_PROC_BROWSER_TEST_P(GlicProfileManagerDidSelectProfileTest,
   SigninWithPrimaryAccount(profile);
 #endif  // BUILDFLAG(IS_CHROMEOS)
   SetGlicCapability(profile, true);
-  profile->GetPrefs()->SetInteger(
-      glic::prefs::kGlicCompletedFre,
-      static_cast<int>(glic::prefs::FreStatus::kNotStarted));
+  glic::GlicKeyedService::Get(profile)->enabling().SetCompletedFre(
+      glic::prefs::FreStatus::kNotStarted);
   ASSERT_TRUE(GlicEnabling::IsEnabledForProfile(profile));
   ASSERT_FALSE(GlicEnabling::HasConsentedForProfile(profile));
 
   auto* service = GetMockGlicKeyedService(profile);
 
-  if (IsTrustFREOnboardingEnabled()) {
-    EXPECT_CALL(*service, ToggleUI(testing::NotNull(), true,
-                                   mojom::InvocationSource::kProfilePicker,
-                                   testing::Eq(std::nullopt)));
-  } else {
-    EXPECT_CALL(*service,
-                OpenFreDialogInNewTab(testing::NotNull(),
-                                      mojom::InvocationSource::kProfilePicker));
-  }
+  EXPECT_CALL(*service,
+              ShowUI(nullptr, mojom::InvocationSource::kProfilePicker));
 
   GlicProfileManager::GetInstance()->DidSelectProfile(profile);
 }
 
-IN_PROC_BROWSER_TEST_P(GlicProfileManagerDidSelectProfileTest,
+IN_PROC_BROWSER_TEST_F(GlicProfileManagerDidSelectProfileTest,
                        DidSelectProfile_Consented) {
   // Create a profile that is eligible and has consented.
   Profile* profile =
@@ -627,21 +370,16 @@ IN_PROC_BROWSER_TEST_P(GlicProfileManagerDidSelectProfileTest,
 #else
       CreateNewProfile(/*signin_and_allow_glic=*/true);
 #endif  // BUILDFLAG(IS_CHROMEOS)
-  profile->GetPrefs()->SetInteger(
-      glic::prefs::kGlicCompletedFre,
-      static_cast<int>(glic::prefs::FreStatus::kCompleted));
+  glic::GlicKeyedService::Get(profile)->enabling().SetCompletedFre(
+      glic::prefs::FreStatus::kCompleted);
   ASSERT_TRUE(GlicEnabling::IsEnabledAndConsentForProfile(profile));
 
   auto* service = GetMockGlicKeyedService(profile);
 
-  EXPECT_CALL(*service, ToggleUI(testing::IsNull(), true,
-                                 mojom::InvocationSource::kProfilePicker,
-                                 testing::Eq(std::nullopt)));
+  EXPECT_CALL(*service, ShowUI(testing::IsNull(),
+                               mojom::InvocationSource::kProfilePicker));
 
   GlicProfileManager::GetInstance()->DidSelectProfile(profile);
 }
 
-INSTANTIATE_TEST_SUITE_P(All,
-                         GlicProfileManagerDidSelectProfileTest,
-                         testing::Bool());
 }  // namespace glic

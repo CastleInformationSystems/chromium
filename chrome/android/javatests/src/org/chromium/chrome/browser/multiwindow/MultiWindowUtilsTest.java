@@ -4,15 +4,11 @@
 
 package org.chromium.chrome.browser.multiwindow;
 
-import static org.junit.Assert.assertFalse;
-import static org.junit.Assert.assertTrue;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.Mockito.doReturn;
-
 import static org.chromium.chrome.browser.multiwindow.MultiWindowTestHelper.createSecondChromeTabbedActivity;
 
 import android.app.Activity;
 import android.content.Intent;
+import android.os.Build;
 
 import androidx.test.filters.SmallTest;
 
@@ -23,32 +19,25 @@ import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
-import org.mockito.Mock;
-import org.mockito.Mockito;
 
 import org.chromium.base.ActivityState;
 import org.chromium.base.ApplicationStatus;
 import org.chromium.base.ThreadUtils;
+import org.chromium.base.TriState;
 import org.chromium.base.test.util.CallbackHelper;
 import org.chromium.base.test.util.CommandLineFlags;
 import org.chromium.base.test.util.Criteria;
 import org.chromium.base.test.util.CriteriaHelper;
 import org.chromium.base.test.util.Feature;
-import org.chromium.base.test.util.Features;
-import org.chromium.base.test.util.Restriction;
+import org.chromium.base.test.util.MaxAndroidSdkLevel;
+import org.chromium.chrome.R;
 import org.chromium.chrome.browser.ChromeTabbedActivity;
 import org.chromium.chrome.browser.ChromeTabbedActivity2;
 import org.chromium.chrome.browser.IntentHandler;
-import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.flags.ChromeSwitches;
 import org.chromium.chrome.test.ChromeJUnit4ClassRunner;
-import org.chromium.chrome.test.OverrideContextWrapperTestRule;
-import org.chromium.chrome.test.R;
 import org.chromium.chrome.test.transit.ChromeTransitTestRules;
 import org.chromium.chrome.test.transit.FreshCtaTransitTestRule;
-import org.chromium.chrome.test.transit.page.WebPageStation;
-import org.chromium.ui.base.DeviceFormFactor;
-import org.chromium.ui.test.util.DeviceRestriction;
 
 import java.util.concurrent.TimeoutException;
 
@@ -56,21 +45,16 @@ import java.util.concurrent.TimeoutException;
 @RunWith(ChromeJUnit4ClassRunner.class)
 @CommandLineFlags.Add({ChromeSwitches.DISABLE_FIRST_RUN_EXPERIENCE})
 public class MultiWindowUtilsTest {
+    private static final String CTA2_REASON =
+            "Uses ChromeTabbedActivity2, which is only used before Android S multi-instance";
+
     @Rule
     public FreshCtaTransitTestRule mActivityTestRule =
             ChromeTransitTestRules.freshChromeTabbedActivityRule();
 
-    @Rule
-    public OverrideContextWrapperTestRule mAutomotiveContextWrapperTestRule =
-            new OverrideContextWrapperTestRule();
-
-    @Mock private MultiWindowUtils mMultiWindowUtils;
-    private WebPageStation mPage;
-
     @Before
     public void setUp() throws InterruptedException {
-        mPage = mActivityTestRule.startOnBlankPage();
-        mMultiWindowUtils = Mockito.spy(MultiWindowUtils.getInstance());
+        mActivityTestRule.startOnBlankPage();
     }
 
     @After
@@ -95,10 +79,8 @@ public class MultiWindowUtilsTest {
     @Test
     @SmallTest
     @Feature("MultiWindow")
+    @MaxAndroidSdkLevel(value = Build.VERSION_CODES.R, reason = CTA2_REASON)
     public void testTabbedActivityForIntentWithExtraWindowId() {
-        if (MultiWindowUtils.isMultiInstanceApi31Enabled()) {
-            return;
-        }
         ChromeTabbedActivity activity1 = mActivityTestRule.getActivity();
         createSecondChromeTabbedActivity(activity1);
 
@@ -118,10 +100,8 @@ public class MultiWindowUtilsTest {
     @Test
     @SmallTest
     @Feature("MultiWindow")
+    @MaxAndroidSdkLevel(value = Build.VERSION_CODES.R, reason = CTA2_REASON)
     public void testTabbedActivityForIntentLastResumedActivity() {
-        if (MultiWindowUtils.isMultiInstanceApi31Enabled()) {
-            return;
-        }
         ChromeTabbedActivity activity1 = mActivityTestRule.getActivity();
         final ChromeTabbedActivity2 activity2 = createSecondChromeTabbedActivity(activity1);
 
@@ -161,10 +141,8 @@ public class MultiWindowUtilsTest {
     @Test
     @SmallTest
     @Feature("MultiWindow")
+    @MaxAndroidSdkLevel(value = Build.VERSION_CODES.R, reason = CTA2_REASON)
     public void testTabbedActivityForIntentOnlyActivity1IsRunning() {
-        if (MultiWindowUtils.isMultiInstanceApi31Enabled()) {
-            return;
-        }
         ChromeTabbedActivity activity1 = mActivityTestRule.getActivity();
         ChromeTabbedActivity2 activity2 = createSecondChromeTabbedActivity(activity1);
         activity2.finishAndRemoveTask();
@@ -183,10 +161,8 @@ public class MultiWindowUtilsTest {
     @Test
     @SmallTest
     @Feature("MultiWindow")
+    @MaxAndroidSdkLevel(value = Build.VERSION_CODES.R, reason = CTA2_REASON)
     public void testTabbedActivityForIntentOnlyActivity2IsRunning() {
-        if (MultiWindowUtils.isMultiInstanceApi31Enabled()) {
-            return;
-        }
         ChromeTabbedActivity activity1 = mActivityTestRule.getActivity();
         createSecondChromeTabbedActivity(activity1);
         activity1.finishAndRemoveTask();
@@ -206,10 +182,8 @@ public class MultiWindowUtilsTest {
     @Test
     @SmallTest
     @Feature("MultiWindow")
+    @MaxAndroidSdkLevel(value = Build.VERSION_CODES.R, reason = CTA2_REASON)
     public void testTabbedActivityForIntentNoActivitiesAlive() {
-        if (MultiWindowUtils.isMultiInstanceApi31Enabled()) {
-            return;
-        }
         ChromeTabbedActivity activity1 = mActivityTestRule.getActivity();
         activity1.finishAndRemoveTask();
 
@@ -224,20 +198,20 @@ public class MultiWindowUtilsTest {
     @Test
     @SmallTest
     @Feature("MultiWindow")
+    @MaxAndroidSdkLevel(value = Build.VERSION_CODES.R, reason = CTA2_REASON)
     public void testTabbedActivity2TaskRunning() {
-        if (MultiWindowUtils.isMultiInstanceApi31Enabled()) {
-            return;
-        }
         ChromeTabbedActivity activity2 =
                 createSecondChromeTabbedActivity(mActivityTestRule.getActivity());
-        Assert.assertTrue(MultiWindowUtils.getInstance().getTabbedActivity2TaskRunning());
+        Assert.assertEquals(
+                TriState.TRUE, MultiWindowUtils.getInstance().getTabbedActivity2TaskRunning());
 
         activity2.finishAndRemoveTask();
         MultiWindowUtils.getInstance()
                 .getTabbedActivityForIntent(
                         mActivityTestRule.getActivity().getIntent(),
                         mActivityTestRule.getActivity());
-        Assert.assertFalse(MultiWindowUtils.getInstance().getTabbedActivity2TaskRunning());
+        Assert.assertEquals(
+                TriState.FALSE, MultiWindowUtils.getInstance().getTabbedActivity2TaskRunning());
     }
 
     /**
@@ -247,11 +221,9 @@ public class MultiWindowUtilsTest {
     @Test
     @SmallTest
     @Feature("MultiWindow")
+    @MaxAndroidSdkLevel(value = Build.VERSION_CODES.R, reason = CTA2_REASON)
     public void testAreMultipleChromeInstancesRunningSecondInstanceKilledFirst()
             throws TimeoutException {
-        if (MultiWindowUtils.isMultiInstanceApi31Enabled()) {
-            return;
-        }
         ChromeTabbedActivity activity1 = mActivityTestRule.getActivity();
         MultiWindowUtils.getInstance().setIsInMultiWindowModeForTesting(true);
         Assert.assertFalse(
@@ -342,11 +314,9 @@ public class MultiWindowUtilsTest {
     @Test
     @SmallTest
     @Feature("MultiWindow")
+    @MaxAndroidSdkLevel(value = Build.VERSION_CODES.R, reason = CTA2_REASON)
     public void testAreMultipleChromeInstancesRunningFirstInstanceKilledFirst()
             throws TimeoutException {
-        if (MultiWindowUtils.isMultiInstanceApi31Enabled()) {
-            return;
-        }
         ChromeTabbedActivity activity1 = mActivityTestRule.getActivity();
         MultiWindowUtils.getInstance().setIsInMultiWindowModeForTesting(true);
         Assert.assertFalse(
@@ -414,174 +384,5 @@ public class MultiWindowUtilsTest {
         Assert.assertFalse(
                 "No instances should be running as all instances are killed.",
                 MultiWindowUtils.getInstance().areMultipleChromeInstancesRunning(activity2));
-    }
-
-    /**
-     * These tests check that MultiWindowUtils properly checks whether opening tabs in other windows
-     * is supported.
-     */
-    @Test
-    @SmallTest
-    @Feature("MultiWindow")
-    public void testIsOpenInOtherWindowSupported_isNotInMultiWindowDisplayMode_returnsFalse() {
-        assertFalse(
-                doTestIsOpenInOtherWindowSupported(
-                        /* isAutomotive= */ false,
-                        /* isInMultiWindowMode= */ false,
-                        /* isInMultiDisplayMode= */ false,
-                        /* openInOtherWindowActivity= */ ChromeTabbedActivity.class));
-    }
-
-    @Test
-    @SmallTest
-    @Feature("MultiWindow")
-    public void testIsOpenInOtherWindowSupported_isAutomotive_returnsFalse() {
-        assertFalse(
-                doTestIsOpenInOtherWindowSupported(
-                        /* isAutomotive= */ true,
-                        /* isInMultiWindowMode= */ true,
-                        /* isInMultiDisplayMode= */ true,
-                        /* openInOtherWindowActivity= */ ChromeTabbedActivity.class));
-    }
-
-    @Test
-    @SmallTest
-    @Feature("MultiWindow")
-    public void testIsOpenInOtherWindowSupported_otherWindowActivityIsNull_returnsFalse() {
-        assertFalse(
-                doTestIsOpenInOtherWindowSupported(
-                        /* isAutomotive= */ false,
-                        /* isInMultiWindowMode= */ true,
-                        /* isInMultiDisplayMode= */ true,
-                        /* openInOtherWindowActivity= */ null));
-    }
-
-    @Test
-    @SmallTest
-    @Feature("MultiWindow")
-    @Features.DisableFeatures({ChromeFeatureList.ANDROID_OPEN_INCOGNITO_AS_WINDOW})
-    public void testIsOpenInOtherWindowSupported_otherWindowActivityIsNotNull_returnsTrue() {
-        assertTrue(
-                doTestIsOpenInOtherWindowSupported(
-                        /* isAutomotive= */ false,
-                        /* isInMultiWindowMode= */ true,
-                        /* isInMultiDisplayMode= */ true,
-                        /* openInOtherWindowActivity= */ ChromeTabbedActivity.class));
-    }
-
-    @Test
-    @SmallTest
-    @Feature("MultiWindow")
-    @Restriction({
-        DeviceFormFactor.TABLET_OR_DESKTOP,
-        DeviceRestriction.RESTRICTION_TYPE_NON_FOLDABLE
-    })
-    @Features.EnableFeatures({ChromeFeatureList.ANDROID_OPEN_INCOGNITO_AS_WINDOW})
-    public void
-            testIsOpenInOtherWindowSupported_noOtherActivity_incognitoWindowEnabled_returnsFalse() {
-        assertFalse(doTestIsOpenInOtherWindowSupportedIncognitoWindowing(/* instanceCount= */ 1));
-    }
-
-    @Test
-    @SmallTest
-    @Feature("MultiWindow")
-    @Restriction(DeviceFormFactor.TABLET_OR_DESKTOP)
-    @Features.EnableFeatures({ChromeFeatureList.ANDROID_OPEN_INCOGNITO_AS_WINDOW})
-    public void
-            testIsOpenInOtherWindowSupported_noOtherActivity_incognitoWindowEnabled_returnsTrue() {
-        assertTrue(doTestIsOpenInOtherWindowSupportedIncognitoWindowing(/* instanceCount= */ 3));
-    }
-
-    @SuppressWarnings("DirectInvocationOnMock")
-    public boolean doTestIsOpenInOtherWindowSupported(
-            boolean isAutomotive,
-            boolean isInMultiWindowMode,
-            boolean isInMultiDisplayMode,
-            Class<? extends Activity> openInOtherWindowActivity) {
-        mAutomotiveContextWrapperTestRule.setIsAutomotive(isAutomotive);
-
-        doReturn(isInMultiWindowMode).when(mMultiWindowUtils).isInMultiWindowMode(any());
-        doReturn(isInMultiDisplayMode).when(mMultiWindowUtils).isInMultiDisplayMode(any());
-        doReturn(openInOtherWindowActivity)
-                .when(mMultiWindowUtils)
-                .getOpenInOtherWindowActivity(any());
-
-        return mMultiWindowUtils.isOpenInOtherWindowSupported(mActivityTestRule.getActivity());
-    }
-
-    @SuppressWarnings("DirectInvocationOnMock")
-    public boolean doTestIsOpenInOtherWindowSupportedIncognitoWindowing(int instanceCount) {
-        mAutomotiveContextWrapperTestRule.setIsAutomotive(false);
-
-        doReturn(true).when(mMultiWindowUtils).isInMultiWindowMode(any());
-        doReturn(true).when(mMultiWindowUtils).isInMultiDisplayMode(any());
-        MultiWindowUtils.setInstanceCountForTesting(instanceCount);
-
-        return mMultiWindowUtils.isOpenInOtherWindowSupported(mActivityTestRule.getActivity());
-    }
-
-    /**
-     * These tests check that MultiWindowUtils properly checks whether Chrome can enter multi-window
-     * mode.
-     */
-    @Test
-    @SmallTest
-    @Feature("MultiWindow")
-    public void testCanEnterMultiWindowMode_isAutomotive_returnsFalse() {
-        assertFalse(
-                doTestCanEnterMultiWindowMode(
-                        /* isAutomotive= */ true,
-                        /* aospMultiWindowModeSupported= */ false,
-                        /* customMultiWindowModeSupported= */ false));
-    }
-
-    @Test
-    @SmallTest
-    @Feature("MultiWindow")
-    public void testCanEnterMultiWindowMode_noSupport_returnsFalse() {
-        assertFalse(
-                doTestCanEnterMultiWindowMode(
-                        /* isAutomotive= */ false,
-                        /* aospMultiWindowModeSupported= */ false,
-                        /* customMultiWindowModeSupported= */ false));
-    }
-
-    @Test
-    @SmallTest
-    @Feature("MultiWindow")
-    public void testCanEnterMultiWindowMode_aospMultiWindowModeSupported_returnsFalse() {
-        assertTrue(
-                doTestCanEnterMultiWindowMode(
-                        /* isAutomotive= */ false,
-                        /* aospMultiWindowModeSupported= */ true,
-                        /* customMultiWindowModeSupported= */ false));
-    }
-
-    @Test
-    @SmallTest
-    @Feature("MultiWindow")
-    public void testCanEnterMultiWindowMode_customMultiWindowModeSupported_returnsFalse() {
-        assertTrue(
-                doTestCanEnterMultiWindowMode(
-                        /* isAutomotive= */ false,
-                        /* aospMultiWindowModeSupported= */ false,
-                        /* customMultiWindowModeSupported= */ true));
-    }
-
-    @SuppressWarnings("DirectInvocationOnMock")
-    public boolean doTestCanEnterMultiWindowMode(
-            boolean isAutomotive,
-            boolean aospMultiWindowModeSupported,
-            boolean customMultiWindowModeSupported) {
-        mAutomotiveContextWrapperTestRule.setIsAutomotive(isAutomotive);
-
-        doReturn(aospMultiWindowModeSupported)
-                .when(mMultiWindowUtils)
-                .aospMultiWindowModeSupported();
-        doReturn(customMultiWindowModeSupported)
-                .when(mMultiWindowUtils)
-                .customMultiWindowModeSupported();
-
-        return mMultiWindowUtils.canEnterMultiWindowMode();
     }
 }

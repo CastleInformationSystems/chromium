@@ -117,7 +117,6 @@ const char kTopLevelDomainPlus1[] = "http://www.harvard.edu";
 const char kTopLevelDomainPlus2[] = "http://www.math.harvard.edu";
 const char kTopLevelDomainPlus2Secure[] = "https://www.math.harvard.edu";
 const char kTopLevelDomainPlus3[] = "http://www.bourbaki.math.harvard.edu";
-const char kOtherDomain[] = "http://www.mit.edu";
 
 struct CookieMonsterTestTraits {
   static std::unique_ptr<CookieStore> Create() {
@@ -221,10 +220,11 @@ class CookieMonsterTestBase : public CookieStoreTest<T> {
     DCHECK(!creation_time.is_null());
     ResultSavingCookieCallback<CookieAccessResult> callback;
     cm->SetCanonicalCookieAsync(
-        CanonicalCookie::CreateForTesting(url, cookie_line, creation_time,
-                                          std::nullopt /* server_time */,
-                                          cookie_partition_key),
-        url, CookieOptions::MakeAllInclusive(), callback.MakeCallback());
+        CanonicalCookie::CreateForTesting(
+            url, cookie_line, creation_time, CookieSourceType::kOther,
+            std::nullopt /* server_time */, cookie_partition_key),
+        url, CookieOptions::MakeAllInclusive(), callback.MakeCallback(),
+        /*cookie_access_result=*/std::nullopt);
     callback.WaitUntilDone();
     return callback.result().status.IsInclude();
   }
@@ -239,9 +239,9 @@ class CookieMonsterTestBase : public CookieStoreTest<T> {
     DCHECK(!creation_time.is_null());
     ResultSavingCookieCallback<CookieAccessResult> callback;
     cm->SetUnsafeCanonicalCookieForTestAsync(
-        CanonicalCookie::CreateForTesting(url, cookie_line, creation_time,
-                                          std::nullopt /* server_time */,
-                                          cookie_partition_key),
+        CanonicalCookie::CreateForTesting(
+            url, cookie_line, creation_time, CookieSourceType::kOther,
+            std::nullopt /* server_time */, cookie_partition_key),
         callback.MakeCallback());
     callback.WaitUntilDone();
     return callback.result().status.IsInclude();
@@ -289,7 +289,6 @@ class CookieMonsterTestBase : public CookieStoreTest<T> {
         GURL(kTopLevelDomainPlus3).GetHost());
     std::string url_top_level_domain_secure(
         GURL(kTopLevelDomainPlus2Secure).GetHost());
-    std::string url_other(GURL(kOtherDomain).GetHost());
 
     this->DeleteAll(cm);
 
@@ -309,82 +308,85 @@ class CookieMonsterTestBase : public CookieStoreTest<T> {
     cookies.push_back(CanonicalCookie::CreateUnsafeCookieForTesting(
         "dom_1", "A", ".harvard.edu", "/", now, base::Time(), base::Time(),
         base::Time(), false, false, CookieSameSite::LAX_MODE,
-        COOKIE_PRIORITY_DEFAULT));
+        COOKIE_PRIORITY_DEFAULT, CookieSourceType::kOther));
     cookies.push_back(CanonicalCookie::CreateUnsafeCookieForTesting(
         "dom_2", "B", ".math.harvard.edu", "/", now, base::Time(), base::Time(),
         base::Time(), false, false, CookieSameSite::LAX_MODE,
-        COOKIE_PRIORITY_DEFAULT));
+        COOKIE_PRIORITY_DEFAULT, CookieSourceType::kOther));
     cookies.push_back(CanonicalCookie::CreateUnsafeCookieForTesting(
         "dom_3", "C", ".bourbaki.math.harvard.edu", "/", now, base::Time(),
         base::Time(), base::Time(), false, false, CookieSameSite::LAX_MODE,
-        COOKIE_PRIORITY_DEFAULT));
+        COOKIE_PRIORITY_DEFAULT, CookieSourceType::kOther));
 
     // Host cookies
     cookies.push_back(CanonicalCookie::CreateUnsafeCookieForTesting(
         "host_1", "A", url_top_level_domain_plus_1, "/", now, base::Time(),
         base::Time(), base::Time(), false, false, CookieSameSite::LAX_MODE,
-        COOKIE_PRIORITY_DEFAULT));
+        COOKIE_PRIORITY_DEFAULT, CookieSourceType::kOther));
     cookies.push_back(CanonicalCookie::CreateUnsafeCookieForTesting(
         "host_2", "B", url_top_level_domain_plus_2, "/", now, base::Time(),
         base::Time(), base::Time(), false, false, CookieSameSite::LAX_MODE,
-        COOKIE_PRIORITY_DEFAULT));
+        COOKIE_PRIORITY_DEFAULT, CookieSourceType::kOther));
     cookies.push_back(CanonicalCookie::CreateUnsafeCookieForTesting(
         "host_3", "C", url_top_level_domain_plus_3, "/", now, base::Time(),
         base::Time(), base::Time(), false, false, CookieSameSite::LAX_MODE,
-        COOKIE_PRIORITY_DEFAULT));
+        COOKIE_PRIORITY_DEFAULT, CookieSourceType::kOther));
 
     // http_only cookie
     cookies.push_back(CanonicalCookie::CreateUnsafeCookieForTesting(
         "httpo_check", "A", url_top_level_domain_plus_2, "/", now, base::Time(),
         base::Time(), base::Time(), false, true, CookieSameSite::LAX_MODE,
-        COOKIE_PRIORITY_DEFAULT));
+        COOKIE_PRIORITY_DEFAULT, CookieSourceType::kOther));
 
     // same-site cookie
     cookies.push_back(CanonicalCookie::CreateUnsafeCookieForTesting(
         "same_site_check", "A", url_top_level_domain_plus_2, "/", now,
         base::Time(), base::Time(), base::Time(), false, false,
-        CookieSameSite::STRICT_MODE, COOKIE_PRIORITY_DEFAULT));
+        CookieSameSite::STRICT_MODE, COOKIE_PRIORITY_DEFAULT,
+        CookieSourceType::kOther));
 
     // Secure cookies
     cookies.push_back(CanonicalCookie::CreateUnsafeCookieForTesting(
         "sec_dom", "A", ".math.harvard.edu", "/", now, base::Time(),
         base::Time(), base::Time(), true, false, CookieSameSite::NO_RESTRICTION,
-        COOKIE_PRIORITY_DEFAULT));
+        COOKIE_PRIORITY_DEFAULT, CookieSourceType::kOther));
     cookies.push_back(CanonicalCookie::CreateUnsafeCookieForTesting(
         "sec_host", "B", url_top_level_domain_plus_2, "/", now, base::Time(),
         base::Time(), base::Time(), true, false, CookieSameSite::NO_RESTRICTION,
-        COOKIE_PRIORITY_DEFAULT));
+        COOKIE_PRIORITY_DEFAULT, CookieSourceType::kOther));
 
     // Domain path cookies
     cookies.push_back(CanonicalCookie::CreateUnsafeCookieForTesting(
         "dom_path_1", "A", ".math.harvard.edu", "/dir1", now, base::Time(),
         base::Time(), base::Time(), false, false, CookieSameSite::LAX_MODE,
-        COOKIE_PRIORITY_DEFAULT));
+        COOKIE_PRIORITY_DEFAULT, CookieSourceType::kOther));
     cookies.push_back(CanonicalCookie::CreateUnsafeCookieForTesting(
         "dom_path_2", "B", ".math.harvard.edu", "/dir1/dir2", now, base::Time(),
         base::Time(), base::Time(), false, false, CookieSameSite::LAX_MODE,
-        COOKIE_PRIORITY_DEFAULT));
+        COOKIE_PRIORITY_DEFAULT, CookieSourceType::kOther));
 
     // Host path cookies
     cookies.push_back(CanonicalCookie::CreateUnsafeCookieForTesting(
         "host_path_1", "A", url_top_level_domain_plus_2, "/dir1", now,
         base::Time(), base::Time(), base::Time(), false, false,
-        CookieSameSite::LAX_MODE, COOKIE_PRIORITY_DEFAULT));
+        CookieSameSite::LAX_MODE, COOKIE_PRIORITY_DEFAULT,
+        CookieSourceType::kOther));
     cookies.push_back(CanonicalCookie::CreateUnsafeCookieForTesting(
         "host_path_2", "B", url_top_level_domain_plus_2, "/dir1/dir2", now,
         base::Time(), base::Time(), base::Time(), false, false,
-        CookieSameSite::LAX_MODE, COOKIE_PRIORITY_DEFAULT));
+        CookieSameSite::LAX_MODE, COOKIE_PRIORITY_DEFAULT,
+        CookieSourceType::kOther));
 
     // Partitioned cookies
     cookies.push_back(CanonicalCookie::CreateUnsafeCookieForTesting(
         "__Host-pc_1", "A", url_top_level_domain_secure, "/", now, base::Time(),
         base::Time(), base::Time(), true, false, CookieSameSite::NO_RESTRICTION,
-        CookiePriority::COOKIE_PRIORITY_DEFAULT,
+        CookiePriority::COOKIE_PRIORITY_DEFAULT, CookieSourceType::kOther,
         CookiePartitionKey::FromURLForTesting(GURL(kTopLevelDomainPlus1))));
     cookies.push_back(CanonicalCookie::CreateUnsafeCookieForTesting(
         "__Host-pc_2", "B", url_top_level_domain_secure, "/", now, base::Time(),
         base::Time(), base::Time(), true, false, CookieSameSite::NO_RESTRICTION,
-        CookiePriority::COOKIE_PRIORITY_DEFAULT,
+        CookiePriority::COOKIE_PRIORITY_DEFAULT, CookieSourceType::kOther,
         CookiePartitionKey::FromURLForTesting(GURL(kTopLevelDomainPlus1))));
 
     for (auto& cookie : cookies) {
@@ -971,11 +973,12 @@ class CookieMonsterTestBase : public CookieStoreTest<T> {
               /*last_access=*/creation_time, /*last_update=*/creation_time,
               /*secure=*/true,
               /*httponly=*/false, CookieSameSite::NO_RESTRICTION,
-              COOKIE_PRIORITY_DEFAULT));
+              COOKIE_PRIORITY_DEFAULT, CookieSourceType::kOther));
       GURL source_url = cookie_util::SimulatedCookieSource(*cc, "https");
       cm->SetCanonicalCookieAsync(std::move(cc), source_url,
                                   CookieOptions::MakeAllInclusive(),
-                                  CookieStore::SetCookiesCallback());
+                                  CookieStore::SetCookiesCallback(),
+                                  /*cookie_access_result=*/std::nullopt);
     }
     return cm;
   }
@@ -1182,9 +1185,10 @@ TEST_F(DeferredCookieTaskTest, DeferredSetCookie) {
   ResultSavingCookieCallback<CookieAccessResult> call1;
   cookie_monster_->SetCanonicalCookieAsync(
       CanonicalCookie::CreateForTesting(http_www_foo_.url(), "A=B",
-                                        base::Time::Now()),
+                                        base::Time::Now(),
+                                        CookieSourceType::kOther),
       http_www_foo_.url(), CookieOptions::MakeAllInclusive(),
-      call1.MakeCallback());
+      call1.MakeCallback(), /*cookie_access_result=*/std::nullopt);
   base::RunLoop().RunUntilIdle();
   EXPECT_FALSE(call1.was_run());
 
@@ -1196,9 +1200,10 @@ TEST_F(DeferredCookieTaskTest, DeferredSetCookie) {
   ResultSavingCookieCallback<CookieAccessResult> call2;
   cookie_monster_->SetCanonicalCookieAsync(
       CanonicalCookie::CreateForTesting(http_www_foo_.url(), "X=Y",
-                                        base::Time::Now()),
+                                        base::Time::Now(),
+                                        CookieSourceType::kOther),
       http_www_foo_.url(), CookieOptions::MakeAllInclusive(),
-      call2.MakeCallback());
+      call2.MakeCallback(), /*cookie_access_result=*/std::nullopt);
   ASSERT_TRUE(call2.was_run());
   EXPECT_TRUE(call2.result().status.IsInclude());
   EXPECT_EQ("ADD; ", TakeCommandSummary());
@@ -1212,11 +1217,13 @@ TEST_F(DeferredCookieTaskTest, DeferredSetAllCookies) {
   list.push_back(*CanonicalCookie::CreateUnsafeCookieForTesting(
       "A", "B", "." + http_www_foo_.domain(), "/", base::Time::Now(),
       base::Time(), base::Time(), base::Time(), false, true,
-      CookieSameSite::NO_RESTRICTION, COOKIE_PRIORITY_DEFAULT));
+      CookieSameSite::NO_RESTRICTION, COOKIE_PRIORITY_DEFAULT,
+      CookieSourceType::kOther));
   list.push_back(*CanonicalCookie::CreateUnsafeCookieForTesting(
       "C", "D", "." + http_www_foo_.domain(), "/", base::Time::Now(),
       base::Time(), base::Time(), base::Time(), false, true,
-      CookieSameSite::NO_RESTRICTION, COOKIE_PRIORITY_DEFAULT));
+      CookieSameSite::NO_RESTRICTION, COOKIE_PRIORITY_DEFAULT,
+      CookieSourceType::kOther));
 
   ResultSavingCookieCallback<CookieAccessResult> call1;
   cookie_monster_->SetAllCookiesAsync(list, call1.MakeCallback());
@@ -1425,6 +1432,211 @@ TEST_F(DeferredCookieTaskTest, DeferredDeleteCanonicalCookie) {
   EXPECT_EQ("", TakeCommandSummary());
 }
 
+// Verifies that calling `DeleteCanonicalCookieAsync` or single-domain
+// `DeleteAllMatchingInfoAsync` while the persistent store is still loading
+// uses the per-key queue (`DoCookieCallbackForHostOrDomain`) and does NOT set
+// `seen_global_task_ = true`, allowing subsequent `SetCanonicalCookieAsync` and
+// `GetCookieListWithOptionsAsync` calls on other domains to complete via
+// `LOAD_COOKIES_FOR_KEY` without blocking on the full database `LOAD`.
+TEST_F(DeferredCookieTaskTest,
+       DeferredDeleteCanonicalCookieDoesNotBlockOtherDomainsOnGlobalLoad) {
+  base::test::ScopedFeatureList scoped_feature_list(
+      features::kCookieMonsterPerKeyDelete);
+  base::HistogramTester histogram_tester;
+  cookie_monster_->SetPersistSessionCookies(true);
+
+  // Pre-populate mock store with cookies for `foo.com` and `bar.com` to verify
+  // that deferred deletes actually remove stored cookies and issue REMOVE
+  // commands when key loading finishes. Note that `bar_delete_info` below
+  // matches a host cookie (`host`), so we insert a host cookie for `bar.com`
+  // (domain without a leading dot) into `loaded_cookies_`.
+  DeclareLoadedCookie(http_www_foo_.url(),
+                      "X=1; path=/" + FutureCookieExpirationString(),
+                      Time::Now() + base::Days(3));
+  loaded_cookies_.push_back(CanonicalCookie::CreateUnsafeCookieForTesting(
+      "Y", "2", http_www_bar_.host(), "/",
+      /*creation=*/Time::Now() + base::Days(3),
+      /*expiration=*/Time::Now() + base::Days(10),
+      /*last_access=*/base::Time(), /*last_update=*/base::Time(),
+      /*secure=*/false, /*httponly=*/false, CookieSameSite::NO_RESTRICTION,
+      CookiePriority::COOKIE_PRIORITY_DEFAULT, CookieSourceType::kOther));
+
+  // Sub-scenario 1: Queue `DeleteCanonicalCookieAsync` on `foo.com` before the
+  // persistent cookie store finishes loading.
+  std::unique_ptr<CanonicalCookie> foo_cookie = BuildCanonicalCookie(
+      http_www_foo_.url(), "X=1; path=/", base::Time::Now());
+  ResultSavingCookieCallback<uint32_t> delete_foo_call;
+  cookie_monster_->DeleteCanonicalCookieAsync(*foo_cookie,
+                                              delete_foo_call.MakeCallback());
+
+  // Sub-scenario 2: Queue single-domain `DeleteAllMatchingInfoAsync` (`host`)
+  // on `bar.com` while the store is still loading.
+  CookieDeletionInfo bar_delete_info;
+  bar_delete_info.host = http_www_bar_.host();
+  ResultSavingCookieCallback<uint32_t> delete_bar_info_call;
+  cookie_monster_->DeleteAllMatchingInfoAsync(
+      std::move(bar_delete_info), delete_bar_info_call.MakeCallback());
+
+  // Sub-scenario 3: Issue `SetCanonicalCookieAsync` on `bar.com` while the full
+  // store `LOAD` has not completed. Because neither deletion above poisoned
+  // `seen_global_task_`, `SetCanonicalCookieAsync` must complete as soon as
+  // `LOAD_COOKIES_FOR_KEY` finishes, without waiting for `LOAD`.
+  std::unique_ptr<CanonicalCookie> bar_cookie = BuildCanonicalCookie(
+      http_www_bar_.url(), "Z=3; path=/", base::Time::Now());
+  ResultSavingCookieCallback<CookieAccessResult> set_bar_call;
+  cookie_monster_->SetCanonicalCookieAsync(
+      std::move(bar_cookie), http_www_bar_.url(),
+      CookieOptions::MakeAllInclusive(), set_bar_call.MakeCallback(),
+      /*cookie_access_result=*/std::nullopt);
+
+  ExecuteLoads(CookieStoreCommand::LOAD_COOKIES_FOR_KEY);
+  delete_foo_call.WaitUntilDone();
+  delete_bar_info_call.WaitUntilDone();
+  set_bar_call.WaitUntilDone();
+
+  EXPECT_EQ(1u, delete_foo_call.result());
+  EXPECT_EQ(1u, delete_bar_info_call.result());
+  EXPECT_TRUE(set_bar_call.result().status.IsInclude());
+  EXPECT_EQ(
+      "LOAD; LOAD_FOR_KEY:foo.com; LOAD_FOR_KEY:bar.com; REMOVE; REMOVE; ADD; ",
+      TakeCommandSummary());
+
+  histogram_tester.ExpectTotalCount(
+      "Cookie.DeleteCanonicalCookie.Duration",
+      base::TimeTicks::IsHighResolution() ? 1 : 0);
+  histogram_tester.ExpectUniqueSample(
+      "Cookie.DeleteAllMatchingInfoAsync.HasSingleMatchingDomain", true, 1);
+}
+
+// Verifies that `DeleteAllMatchingInfoAsync` with a deferred store routes `url`
+// and single-eTLD+1 `domains_and_ips_to_delete` filters to per-key loading
+// without triggering or waiting for the full store `LOAD`.
+TEST_F(DeferredCookieTaskTest,
+       DeferredDeleteAllMatchingInfoPerKeyFastPathWithStore) {
+  base::test::ScopedFeatureList scoped_feature_list(
+      features::kCookieMonsterPerKeyDelete);
+  base::HistogramTester histogram_tester;
+  cookie_monster_->SetPersistSessionCookies(true);
+
+  DeclareLoadedCookie(http_www_foo_.url(),
+                      "X=1; path=/" + FutureCookieExpirationString(),
+                      Time::Now() + base::Days(3));
+  DeclareLoadedCookie(http_www_bar_.url(),
+                      "Y=2; path=/" + FutureCookieExpirationString(),
+                      Time::Now() + base::Days(3));
+
+  // Sub-scenario 1: Queue `DeleteAllMatchingInfoAsync` using `url` while the
+  // store is loading.
+  CookieDeletionInfo url_info;
+  url_info.url = http_www_foo_.url();
+  ResultSavingCookieCallback<uint32_t> delete_url_call;
+  cookie_monster_->DeleteAllMatchingInfoAsync(std::move(url_info),
+                                              delete_url_call.MakeCallback());
+
+  // Sub-scenario 2: Queue `DeleteAllMatchingInfoAsync` using
+  // `domains_and_ips_to_delete` (single canonical eTLD+1) while the store is
+  // loading.
+  CookieDeletionInfo domain_info;
+  domain_info.domains_and_ips_to_delete = std::set<std::string>{"bar.com"};
+  ResultSavingCookieCallback<uint32_t> delete_domain_call;
+  cookie_monster_->DeleteAllMatchingInfoAsync(
+      std::move(domain_info), delete_domain_call.MakeCallback());
+
+  ExecuteLoads(CookieStoreCommand::LOAD_COOKIES_FOR_KEY);
+  delete_url_call.WaitUntilDone();
+  delete_domain_call.WaitUntilDone();
+
+  EXPECT_EQ(1u, delete_url_call.result());
+  EXPECT_EQ(1u, delete_domain_call.result());
+  EXPECT_EQ(
+      "LOAD; LOAD_FOR_KEY:foo.com; LOAD_FOR_KEY:bar.com; REMOVE; REMOVE; ",
+      TakeCommandSummary());
+
+  histogram_tester.ExpectUniqueSample(
+      "Cookie.DeleteAllMatchingInfoAsync.HasSingleMatchingDomain", true, 2);
+}
+
+// Verifies that `DeleteAllMatchingInfoAsync` routes `url` and single-eTLD+1
+// `domains_and_ips_to_delete` filters through the per-key fast path (deleting
+// both unpartitioned and partitioned cookies for that key while preserving
+// other keys), and falls back to the global queue (`DoCookieCallback`) for
+// non-canonical subdomains or multi-domain filters.
+TEST_F(CookieMonsterTest, DeleteAllMatchingInfoPerKeyFastPathAndFallback) {
+  base::test::ScopedFeatureList scoped_feature_list(
+      features::kCookieMonsterPerKeyDelete);
+  auto cm = std::make_unique<CookieMonster>(nullptr, net::NetLog::Get());
+  Time now = Time::Now();
+  const auto partition_key =
+      CookiePartitionKey::FromURLForTesting(GURL("https://toplevelsite.com"));
+
+  // Populate unpartitioned and partitioned cookies across `a.com` and `b.com`.
+  EXPECT_TRUE(SetCookieWithCreationTime(cm.get(), GURL("https://www.a.com"),
+                                        "a_host=1;Secure", now));
+  EXPECT_TRUE(SetCookieWithCreationTime(
+      cm.get(), GURL("https://a.com"),
+      "__Host-a_part=1; path=/; secure; partitioned", now, partition_key));
+  EXPECT_TRUE(SetCookieWithCreationTime(cm.get(), GURL("https://www.b.com"),
+                                        "b_dom=1; domain=b.com; Secure", now));
+  EXPECT_TRUE(SetCookieWithCreationTime(
+      cm.get(), GURL("https://b.com"),
+      "__Host-b_part=1; path=/; secure; partitioned", now, partition_key));
+
+  // Sub-scenario 1: `delete_info.url` uses the per-key fast path (`a.com`) and
+  // deletes both unpartitioned and partitioned cookies matching `https://a.com`
+  // (plus `https://www.a.com` via a second URL delete) without touching
+  // `b.com`.
+  {
+    base::HistogramTester histogram_tester;
+    CookieDeletionInfo url_info;
+    url_info.url = GURL("https://a.com/");
+    EXPECT_EQ(1u, DeleteAllMatchingInfo(cm.get(), std::move(url_info)));
+
+    CookieDeletionInfo sub_url_info;
+    sub_url_info.url = GURL("https://www.a.com/");
+    EXPECT_EQ(1u, DeleteAllMatchingInfo(cm.get(), std::move(sub_url_info)));
+
+    histogram_tester.ExpectUniqueSample(
+        "Cookie.DeleteAllMatchingInfoAsync.HasSingleMatchingDomain", true, 2);
+    EXPECT_THAT(GetAllCookies(cm.get()),
+                ElementsAre(MatchesCookieNameDomain("b_dom", ".b.com"),
+                            MatchesCookieNameDomain("__Host-b_part", "b.com")));
+  }
+
+  // Sub-scenario 2: `domains_and_ips_to_delete` with a single canonical eTLD+1
+  // (`{"b.com"}`) uses the per-key fast path and deletes both the domain cookie
+  // and the last partitioned cookie in `partition_key`.
+  {
+    base::HistogramTester histogram_tester;
+    CookieDeletionInfo domain_info;
+    domain_info.domains_and_ips_to_delete = std::set<std::string>{"b.com"};
+    EXPECT_EQ(2u, DeleteAllMatchingInfo(cm.get(), std::move(domain_info)));
+
+    histogram_tester.ExpectUniqueSample(
+        "Cookie.DeleteAllMatchingInfoAsync.HasSingleMatchingDomain", true, 1);
+    EXPECT_TRUE(GetAllCookies(cm.get()).empty());
+  }
+
+  // Sub-scenario 3: Non-canonical subdomain in `domains_and_ips_to_delete`
+  // (`{"www.b.com"}`, where `GetKey("www.b.com") != "www.b.com"`) and
+  // multi-domain sets (`{"a.com", "b.com"}`) fall back to the global path.
+  {
+    base::HistogramTester histogram_tester;
+    CookieDeletionInfo subdomain_info;
+    subdomain_info.domains_and_ips_to_delete =
+        std::set<std::string>{"www.b.com"};
+    EXPECT_EQ(0u, DeleteAllMatchingInfo(cm.get(), std::move(subdomain_info)));
+
+    CookieDeletionInfo multi_domain_info;
+    multi_domain_info.domains_and_ips_to_delete =
+        std::set<std::string>{"a.com", "b.com"};
+    EXPECT_EQ(0u,
+              DeleteAllMatchingInfo(cm.get(), std::move(multi_domain_info)));
+
+    histogram_tester.ExpectUniqueSample(
+        "Cookie.DeleteAllMatchingInfoAsync.HasSingleMatchingDomain", false, 2);
+  }
+}
+
 TEST_F(DeferredCookieTaskTest, DeferredDeleteSessionCookies) {
   ResultSavingCookieCallback<uint32_t> call1;
   cookie_monster_->DeleteSessionCookiesAsync(call1.MakeCallback());
@@ -1483,9 +1695,11 @@ TEST_F(DeferredCookieTaskTest, DeferredTaskOrder) {
 
   cookie_monster_->SetCanonicalCookieAsync(
       CanonicalCookie::CreateForTesting(http_www_foo_.url(), "A=B",
-                                        base::Time::Now()),
+                                        base::Time::Now(),
+                                        CookieSourceType::kOther),
       http_www_foo_.url(), CookieOptions::MakeAllInclusive(),
-      set_cookies_callback.MakeCallback());
+      set_cookies_callback.MakeCallback(),
+      /*cookie_access_result=*/std::nullopt);
 
   // Nothing happened yet, before loads are done.
   base::RunLoop().RunUntilIdle();
@@ -1798,7 +2012,7 @@ static const base::TimeDelta kAccessDelay =
     kLastAccessThreshold + base::Milliseconds(20);
 
 TEST_F(CookieMonsterTest, TestLastAccess) {
-  auto cm = std::make_unique<CookieMonster>(
+  std::unique_ptr<CookieMonster> cm = CookieMonster::CreateForTesting(
       /*store=*/nullptr, kLastAccessThreshold, net::NetLog::Get(),
       /*pref_delegate=*/nullptr);
 
@@ -2196,7 +2410,6 @@ TEST_F(CookieMonsterTest, TestPartitionedCookiesGarbageCollection_MaxCookies) {
   EXPECT_THAT(cookies, CookieStringIs(
                            testing::Not(testing::Contains(testing::Key("0")))));
   for (size_t i = 1; i < 181; ++i) {
-    std::string cookie = base::StrCat({base::NumberToString(i), "=0"});
     EXPECT_THAT(cookies, CookieStringIs(testing::Contains(
                              testing::Key(base::NumberToString(i)))))
         << "Failed to find cookie " << i;
@@ -2226,7 +2439,8 @@ TEST_F(CookieMonsterTest, SetCookieableSchemes) {
   EXPECT_TRUE(
       SetCanonicalCookieReturnAccessResult(
           cm.get(),
-          CanonicalCookie::CreateForTesting(http_url, "y=1", now, server_time),
+          CanonicalCookie::CreateForTesting(
+              http_url, "y=1", now, CookieSourceType::kOther, server_time),
           http_url, false /*modify_httponly*/)
           .status.IsInclude());
 
@@ -2237,7 +2451,8 @@ TEST_F(CookieMonsterTest, SetCookieableSchemes) {
   EXPECT_TRUE(
       SetCanonicalCookieReturnAccessResult(
           cm.get(),
-          CanonicalCookie::CreateForTesting(foo_url, "y=1", now, server_time),
+          CanonicalCookie::CreateForTesting(
+              foo_url, "y=1", now, CookieSourceType::kOther, server_time),
           foo_url, false /*modify_httponly*/)
           .status.HasExactlyExclusionReasonsForTesting(
               {CookieInclusionStatus::ExclusionReason::
@@ -2248,7 +2463,8 @@ TEST_F(CookieMonsterTest, SetCookieableSchemes) {
   EXPECT_TRUE(
       SetCanonicalCookieReturnAccessResult(
           cm_foo.get(),
-          CanonicalCookie::CreateForTesting(foo_url, "y=1", now, server_time),
+          CanonicalCookie::CreateForTesting(
+              foo_url, "y=1", now, CookieSourceType::kOther, server_time),
           foo_url, false /*modify_httponly*/)
           .status.IsInclude());
 
@@ -2259,7 +2475,8 @@ TEST_F(CookieMonsterTest, SetCookieableSchemes) {
   EXPECT_TRUE(
       SetCanonicalCookieReturnAccessResult(
           cm_foo.get(),
-          CanonicalCookie::CreateForTesting(http_url, "y=1", now, server_time),
+          CanonicalCookie::CreateForTesting(
+              http_url, "y=1", now, CookieSourceType::kOther, server_time),
           http_url, false /*modify_httponly*/)
           .status.HasExactlyExclusionReasonsForTesting(
               {CookieInclusionStatus::ExclusionReason::
@@ -2285,7 +2502,8 @@ TEST_F(CookieMonsterTest, SetCookieableSchemes_StoreInitialized) {
   EXPECT_TRUE(
       SetCanonicalCookieReturnAccessResult(
           cm.get(),
-          CanonicalCookie::CreateForTesting(foo_url, "y=1", now, server_time),
+          CanonicalCookie::CreateForTesting(
+              foo_url, "y=1", now, CookieSourceType::kOther, server_time),
           foo_url, false /*modify_httponly*/)
           .status.HasExactlyExclusionReasonsForTesting(
               {CookieInclusionStatus::ExclusionReason::
@@ -2293,7 +2511,7 @@ TEST_F(CookieMonsterTest, SetCookieableSchemes_StoreInitialized) {
 }
 
 TEST_F(CookieMonsterTest, GetAllCookiesForURL) {
-  auto cm = std::make_unique<CookieMonster>(
+  std::unique_ptr<CookieMonster> cm = CookieMonster::CreateForTesting(
       /*store=*/nullptr, kLastAccessThreshold, net::NetLog::Get(),
       /*pref_delegate=*/nullptr);
 
@@ -2402,7 +2620,7 @@ TEST_F(CookieMonsterTest, GetAllCookiesForURL) {
 }
 
 TEST_F(CookieMonsterTest, GetExcludedCookiesForURL) {
-  auto cm = std::make_unique<CookieMonster>(
+  std::unique_ptr<CookieMonster> cm = CookieMonster::CreateForTesting(
       /*store=*/nullptr, kLastAccessThreshold, net::NetLog::Get(),
       /*pref_delegate=*/nullptr);
 
@@ -2621,11 +2839,11 @@ TEST_F(CookieMonsterTest, OverwriteSource) {
 
   // Set cookie with unknown source.
   EXPECT_TRUE(SetCookie(cm.get(), http_www_foo_.url(), "A=0", std::nullopt,
-                        CookieSourceType::kUnknown));
+                        CookieSourceType::kOther));
   CookieList cookies = GetAllCookies(cm.get());
   ASSERT_EQ(1u, cookies.size());
   EXPECT_EQ("0", cookies[0].Value());
-  EXPECT_EQ(CookieSourceType::kUnknown, cookies[0].SourceType());
+  EXPECT_EQ(CookieSourceType::kOther, cookies[0].SourceType());
 
   // Overwrite the cookie with the same value and an http source.
   EXPECT_TRUE(SetCookie(cm.get(), http_www_foo_.url(), "A=0", std::nullopt,
@@ -3015,7 +3233,7 @@ TEST_F(CookieMonsterLegacyScopeTest, CheckAndActivateLegacyScopeBehavior) {
   // CheckAndActivateLegacyScopeBehavior function.
   auto cookie = CanonicalCookie::CreateForTesting(
       example_with_https_port_value_80_, "B=D; Path=/withDomain", now,
-      server_time);
+      CookieSourceType::kOther, server_time);
 
   // Run the function for this domain.
   EXPECT_EQ(cm->CheckAndActivateLegacyScopeBehavior(cookie->Domain()),
@@ -3145,7 +3363,7 @@ TEST_F(CookieMonsterLegacyScopeTest,
   // CheckAndActivateLegacyScopeBehavior function.
   auto cookie = CanonicalCookie::CreateForTesting(
       example_with_https_port_value_80_, "B=D; Path=/withDomain", now,
-      server_time);
+      CookieSourceType::kOther, server_time);
 
   // Run the function for this domain.
   EXPECT_EQ(cm->CheckAndActivateLegacyScopeBehavior(cookie->Domain()),
@@ -3831,8 +4049,8 @@ TEST_F(CookieMonsterTest, DeletePartitionedCookie) {
 
   auto cookie = CanonicalCookie::CreateForTesting(
       https_www_bar_.url(), "__Host-A=B; secure; path=/; partitioned",
-      /*creation_time=*/Time::Now(), /*server_time=*/std::nullopt,
-      cookie_partition_key);
+      /*creation_time=*/Time::Now(), CookieSourceType::kOther,
+      /*server_time=*/std::nullopt, cookie_partition_key);
   ASSERT_TRUE(cookie);
 
   ResultSavingCookieCallback<unsigned int> delete_callback;
@@ -3934,17 +4152,20 @@ TEST_F(CookieMonsterTest, DontImportDuplicateCookies_PartitionedCookies) {
   // ===> This one is the WINNER (biggest creation time).  <====
   auto cc = CanonicalCookie::CreateForTesting(
       cookie_url, "__Host-Z=a; Secure; Path=/; Partitioned; Max-Age=3456000",
-      Time::Now() + base::Days(2), std::nullopt, cookie_partition_key);
+      Time::Now() + base::Days(2), CookieSourceType::kOther, std::nullopt,
+      cookie_partition_key);
   initial_cookies.push_back(std::move(cc));
 
   cc = CanonicalCookie::CreateForTesting(
       cookie_url, "__Host-Z=b; Secure; Path=/; Partitioned; Max-Age=3456000",
-      Time::Now(), std::nullopt, cookie_partition_key);
+      Time::Now(), CookieSourceType::kOther, std::nullopt,
+      cookie_partition_key);
   initial_cookies.push_back(std::move(cc));
 
   cc = CanonicalCookie::CreateForTesting(
       cookie_url, "__Host-Z=c; Secure; Path=/; Partitioned; Max-Age=3456000",
-      Time::Now() + base::Days(1), std::nullopt, cookie_partition_key);
+      Time::Now() + base::Days(1), CookieSourceType::kOther, std::nullopt,
+      cookie_partition_key);
   initial_cookies.push_back(std::move(cc));
 
   auto store = base::MakeRefCounted<MockPersistentCookieStore>();
@@ -4030,28 +4251,28 @@ TEST_F(CookieMonsterTest, ImportDuplicateCreationTimes_PartitionedCookies) {
   std::vector<std::unique_ptr<CanonicalCookie>> initial_cookies;
   auto cc = CanonicalCookie::CreateForTesting(
       cookie_url, "__Host-X=1; Secure; Path=/; Partitioned; Max-Age=3456000",
-      now, std::nullopt, cookie_partition_key);
+      now, CookieSourceType::kOther, std::nullopt, cookie_partition_key);
   initial_cookies.push_back(std::move(cc));
   cc = CanonicalCookie::CreateForTesting(
       cookie_url, "__Host-X=2; Secure; Path=/; Partitioned; Max-Age=3456000",
-      now, std::nullopt, cookie_partition_key);
+      now, CookieSourceType::kOther, std::nullopt, cookie_partition_key);
   initial_cookies.push_back(std::move(cc));
   cc = CanonicalCookie::CreateForTesting(
       cookie_url, "__Host-X=3; Secure; Path=/; Partitioned; Max-Age=3456000",
-      now, std::nullopt, cookie_partition_key);
+      now, CookieSourceType::kOther, std::nullopt, cookie_partition_key);
   initial_cookies.push_back(std::move(cc));
 
   cc = CanonicalCookie::CreateForTesting(
       cookie_url, "__Host-Y=1; Secure; Path=/; Partitioned; Max-Age=3456000",
-      earlier, std::nullopt, cookie_partition_key);
+      earlier, CookieSourceType::kOther, std::nullopt, cookie_partition_key);
   initial_cookies.push_back(std::move(cc));
   cc = CanonicalCookie::CreateForTesting(
       cookie_url, "__Host-Y=2; Secure; Path=/; Partitioned; Max-Age=3456000",
-      earlier, std::nullopt, cookie_partition_key);
+      earlier, CookieSourceType::kOther, std::nullopt, cookie_partition_key);
   initial_cookies.push_back(std::move(cc));
   cc = CanonicalCookie::CreateForTesting(
       cookie_url, "__Host-Y=3; Secure; Path=/; Partitioned; Max-Age=3456000",
-      earlier, std::nullopt, cookie_partition_key);
+      earlier, CookieSourceType::kOther, std::nullopt, cookie_partition_key);
   initial_cookies.push_back(std::move(cc));
 
   // Inject our initial cookies into the mock PersistentCookieStore.
@@ -4153,7 +4374,7 @@ TEST_F(CookieMonsterTest, BackingStoreCommunication) {
               cookie.name, cookie.value, cookie.domain, cookie.path,
               base::Time(), cookie.expiration_time, base::Time(), base::Time(),
               cookie.secure, cookie.http_only, cookie.same_site,
-              cookie.priority),
+              cookie.priority, CookieSourceType::kOther),
           cookie.url, true /*modify_httponly*/));
     }
 
@@ -4371,12 +4592,13 @@ TEST_F(CookieMonsterTest, WhileLoadingLoadCompletesBeforeKeyLoadCompletes) {
   store->set_store_load_commands(true);
   auto cm = std::make_unique<CookieMonster>(store.get(), net::NetLog::Get());
 
-  auto cookie =
-      CanonicalCookie::CreateForTesting(kUrl, "a=b", base::Time::Now());
+  auto cookie = CanonicalCookie::CreateForTesting(
+      kUrl, "a=b", base::Time::Now(), CookieSourceType::kOther);
   ResultSavingCookieCallback<CookieAccessResult> set_cookie_callback;
   cm->SetCanonicalCookieAsync(std::move(cookie), kUrl,
                               CookieOptions::MakeAllInclusive(),
-                              set_cookie_callback.MakeCallback());
+                              set_cookie_callback.MakeCallback(),
+                              /*cookie_access_result=*/std::nullopt);
 
   GetAllCookiesCallback get_cookies_callback1;
   cm->GetAllCookiesAsync(get_cookies_callback1.MakeCallback());
@@ -4434,8 +4656,8 @@ TEST_F(CookieMonsterTest, WhileLoadingDeleteAllGetForURL) {
   std::vector<std::unique_ptr<CanonicalCookie>> cookies;
   // When passed to the CookieMonster, it takes ownership of the pointed to
   // cookies.
-  cookies.push_back(
-      CanonicalCookie::CreateForTesting(kUrl, "a=b", base::Time::Now()));
+  cookies.push_back(CanonicalCookie::CreateForTesting(
+      kUrl, "a=b", base::Time::Now(), CookieSourceType::kOther));
   ASSERT_TRUE(cookies[0]);
   store->TakeCallbackAt(0).Run(std::move(cookies));
 
@@ -4460,12 +4682,13 @@ TEST_F(CookieMonsterTest, WhileLoadingGetAllSetGetAll) {
   GetAllCookiesCallback get_cookies_callback1;
   cm->GetAllCookiesAsync(get_cookies_callback1.MakeCallback());
 
-  auto cookie =
-      CanonicalCookie::CreateForTesting(kUrl, "a=b", base::Time::Now());
+  auto cookie = CanonicalCookie::CreateForTesting(
+      kUrl, "a=b", base::Time::Now(), CookieSourceType::kOther);
   ResultSavingCookieCallback<CookieAccessResult> set_cookie_callback;
   cm->SetCanonicalCookieAsync(std::move(cookie), kUrl,
                               CookieOptions::MakeAllInclusive(),
-                              set_cookie_callback.MakeCallback());
+                              set_cookie_callback.MakeCallback(),
+                              /*cookie_access_result=*/std::nullopt);
 
   GetAllCookiesCallback get_cookies_callback2;
   cm->GetAllCookiesAsync(get_cookies_callback2.MakeCallback());
@@ -4507,15 +4730,16 @@ TEST_F(CookieMonsterTest, CheckOrderOfCookieTaskQueueWhenLoadingCompletes) {
   auto cm = std::make_unique<CookieMonster>(store.get(), net::NetLog::Get());
 
   // Get all cookies task that queues a task to set a cookie when executed.
-  auto cookie =
-      CanonicalCookie::CreateForTesting(kUrl, "a=b", base::Time::Now());
+  auto cookie = CanonicalCookie::CreateForTesting(
+      kUrl, "a=b", base::Time::Now(), CookieSourceType::kOther);
   ResultSavingCookieCallback<CookieAccessResult> set_cookie_callback;
   cm->GetAllCookiesAsync(base::BindOnce(
       &RunClosureOnAllCookiesReceived,
       base::BindOnce(&CookieStore::SetCanonicalCookieAsync,
                      base::Unretained(cm.get()), std::move(cookie), kUrl,
                      CookieOptions::MakeAllInclusive(),
-                     set_cookie_callback.MakeCallback(), std::nullopt)));
+                     set_cookie_callback.MakeCallback(),
+                     /*cookie_access_result=*/std::nullopt)));
 
   // Get cookie task. Queued before the delete task is executed, so should not
   // see the set cookie.
@@ -4608,26 +4832,31 @@ TEST_F(CookieMonsterTest, SetAllCookies) {
   list.push_back(*CanonicalCookie::CreateUnsafeCookieForTesting(
       "A", "B", "." + http_www_foo_.url().GetHost(), "/", base::Time::Now(),
       base::Time(), base::Time(), base::Time(), false, false,
-      CookieSameSite::NO_RESTRICTION, COOKIE_PRIORITY_DEFAULT));
+      CookieSameSite::NO_RESTRICTION, COOKIE_PRIORITY_DEFAULT,
+      CookieSourceType::kOther));
   list.push_back(*CanonicalCookie::CreateUnsafeCookieForTesting(
       "C", "D", "." + http_www_foo_.url().GetHost(), "/bar", base::Time::Now(),
       base::Time(), base::Time(), base::Time(), false, false,
-      CookieSameSite::NO_RESTRICTION, COOKIE_PRIORITY_DEFAULT));
+      CookieSameSite::NO_RESTRICTION, COOKIE_PRIORITY_DEFAULT,
+      CookieSourceType::kOther));
   list.push_back(*CanonicalCookie::CreateUnsafeCookieForTesting(
       "W", "X", "." + http_www_foo_.url().GetHost(), "/", base::Time::Now(),
       base::Time(), base::Time(), base::Time(), false, false,
-      CookieSameSite::NO_RESTRICTION, COOKIE_PRIORITY_DEFAULT));
+      CookieSameSite::NO_RESTRICTION, COOKIE_PRIORITY_DEFAULT,
+      CookieSourceType::kOther));
   list.push_back(*CanonicalCookie::CreateUnsafeCookieForTesting(
       "__Host-Y", "Z", https_www_foo_.url().GetHost(), "/", base::Time::Now(),
       base::Time(), base::Time(), base::Time(), true, false,
       CookieSameSite::NO_RESTRICTION, CookiePriority::COOKIE_PRIORITY_DEFAULT,
+      CookieSourceType::kOther,
       CookiePartitionKey::FromURLForTesting(GURL("https://toplevelsite.com"))));
   // Expired cookie, should not be stored.
   list.push_back(*CanonicalCookie::CreateUnsafeCookieForTesting(
       "expired", "foobar", https_www_foo_.url().GetHost(), "/",
       base::Time::Now() - base::Days(1), base::Time::Now() - base::Days(2),
       base::Time(), base::Time(), /*secure=*/true, /*httponly=*/false,
-      CookieSameSite::NO_RESTRICTION, CookiePriority::COOKIE_PRIORITY_DEFAULT));
+      CookieSameSite::NO_RESTRICTION, CookiePriority::COOKIE_PRIORITY_DEFAULT,
+      CookieSourceType::kOther));
 
   // SetAllCookies must not flush.
   ASSERT_EQ(0, store->flush_count());
@@ -4723,7 +4952,7 @@ TEST_F(CookieMonsterTest, HistogramCheck) {
       base::Time::Now() + base::Minutes(59), base::Time(), base::Time(),
       /*secure=*/true,
       /*httponly=*/false, CookieSameSite::NO_RESTRICTION,
-      COOKIE_PRIORITY_DEFAULT);
+      COOKIE_PRIORITY_DEFAULT, CookieSourceType::kOther);
   GURL source_url = cookie_util::SimulatedCookieSource(*cookie, "https");
   ASSERT_TRUE(SetCanonicalCookie(cm.get(), std::move(cookie), source_url,
                                  /*modify_httponly=*/true));
@@ -4754,7 +4983,7 @@ TEST_F(CookieMonsterTest, InvalidExpiryTime) {
   std::string cookie_line =
       std::string(kValidCookieLine) + "; expires=Blarg arg arg";
   std::unique_ptr<CanonicalCookie> cookie(CanonicalCookie::CreateForTesting(
-      http_www_foo_.url(), cookie_line, Time::Now()));
+      http_www_foo_.url(), cookie_line, Time::Now(), CookieSourceType::kOther));
   ASSERT_FALSE(cookie->IsPersistent());
 }
 
@@ -4863,7 +5092,8 @@ TEST_F(CookieMonsterTest, ControlCharacterPurge) {
           "boo",
           "." + domain, path, now2, later, base::Time(), base::Time(),
           true /* secure */, false /* httponly */,
-          CookieSameSite::NO_RESTRICTION, COOKIE_PRIORITY_DEFAULT);
+          CookieSameSite::NO_RESTRICTION, COOKIE_PRIORITY_DEFAULT,
+          CookieSourceType::kOther);
   initial_cookies.push_back(std::move(cc));
 
   std::unique_ptr<CanonicalCookie> cc2 =
@@ -4873,7 +5103,8 @@ TEST_F(CookieMonsterTest, ControlCharacterPurge) {
           "boo",
           "." + domain, path, now3, later, base::Time(), base::Time(),
           true /* secure */, false /* httponly */,
-          CookieSameSite::NO_RESTRICTION, COOKIE_PRIORITY_DEFAULT);
+          CookieSameSite::NO_RESTRICTION, COOKIE_PRIORITY_DEFAULT,
+          CookieSourceType::kOther);
   initial_cookies.push_back(std::move(cc2));
 
   // Partitioned cookies with control characters should not be loaded.
@@ -4887,7 +5118,7 @@ TEST_F(CookieMonsterTest, ControlCharacterPurge) {
           domain, "/", now3, later, base::Time(), base::Time(),
           true /* secure */, false /* httponly */,
           CookieSameSite::NO_RESTRICTION, COOKIE_PRIORITY_DEFAULT,
-          cookie_partition_key);
+          CookieSourceType::kOther, cookie_partition_key);
   initial_cookies.push_back(std::move(cc3));
 
   AddCookieToList(url, "hello=world; path=" + path, now4, &initial_cookies);
@@ -4921,7 +5152,7 @@ TEST_F(CookieMonsterTest, CookieCount2Histogram) {
         base::Time::Now() + base::Minutes(59), base::Time(), base::Time(),
         /*secure=*/true,
         /*httponly=*/false, CookieSameSite::NO_RESTRICTION,
-        COOKIE_PRIORITY_DEFAULT);
+        COOKIE_PRIORITY_DEFAULT, CookieSourceType::kOther);
     GURL source_url = cookie_util::SimulatedCookieSource(*cookie, "https");
     ASSERT_TRUE(SetCanonicalCookie(cm.get(), std::move(cookie), source_url,
                                    /*modify_httponly=*/true));
@@ -4960,7 +5191,7 @@ TEST_F(CookieMonsterTest, CookieJarSizeHistograms) {
             base::Time(),
             /*secure=*/true,
             /*httponly=*/false, same_site, COOKIE_PRIORITY_DEFAULT,
-            partition_key);
+            CookieSourceType::kOther, partition_key);
         GURL source_url = cookie_util::SimulatedCookieSource(*cc, "https");
         ASSERT_TRUE(SetCanonicalCookie(cm.get(), std::move(cc), source_url,
                                        /*can_modify_httponly=*/true));
@@ -5064,7 +5295,7 @@ TEST_F(CookieMonsterTest, PartitionedCookieHistograms) {
         base::Time::Now() + base::Minutes(59), base::Time(), base::Time(),
         /*secure=*/true,
         /*httponly=*/false, CookieSameSite::NO_RESTRICTION,
-        COOKIE_PRIORITY_DEFAULT);
+        COOKIE_PRIORITY_DEFAULT, CookieSourceType::kOther);
     GURL source_url = cookie_util::SimulatedCookieSource(*cookie, "https");
     ASSERT_TRUE(SetCanonicalCookie(cm.get(), std::move(cookie), source_url,
                                    /*modify_httponly=*/true));
@@ -5108,7 +5339,7 @@ TEST_F(CookieMonsterTest, PartitionedCookieHistograms) {
         base::Time::Now() + base::Minutes(59), base::Time(), base::Time(),
         /*secure=*/true,
         /*httponly=*/false, CookieSameSite::NO_RESTRICTION,
-        COOKIE_PRIORITY_DEFAULT,
+        COOKIE_PRIORITY_DEFAULT, CookieSourceType::kOther,
         CookiePartitionKey::FromURLForTesting(GURL("https://example.com")));
     GURL source_url = cookie_util::SimulatedCookieSource(*cookie, "https");
     ASSERT_TRUE(SetCanonicalCookie(cm.get(), std::move(cookie), source_url,
@@ -5153,7 +5384,7 @@ TEST_F(CookieMonsterTest, PartitionedCookieHistograms) {
         base::Time::Now() + base::Minutes(59), base::Time(), base::Time(),
         /*secure=*/true,
         /*httponly=*/false, CookieSameSite::NO_RESTRICTION,
-        COOKIE_PRIORITY_DEFAULT,
+        COOKIE_PRIORITY_DEFAULT, CookieSourceType::kOther,
         CookiePartitionKey::FromURLForTesting(
             GURL("https://example.com"),
             CookiePartitionKey::AncestorChainBit::kCrossSite,
@@ -5261,7 +5492,7 @@ TEST_F(CookieMonsterTest, SecureCookieLocalhost) {
   {
     auto cookie = CanonicalCookie::CreateForTesting(
         insecure_localhost, "from_insecure_localhost=1; Secure",
-        base::Time::Now());
+        base::Time::Now(), CookieSourceType::kOther);
     ASSERT_TRUE(cookie);
     CookieInclusionStatus status =
         SetCanonicalCookieReturnAccessResult(cm.get(), std::move(cookie),
@@ -5277,7 +5508,8 @@ TEST_F(CookieMonsterTest, SecureCookieLocalhost) {
   // status.
   {
     auto cookie = CanonicalCookie::CreateForTesting(
-        secure_localhost, "from_secure_localhost=1; Secure", base::Time::Now());
+        secure_localhost, "from_secure_localhost=1; Secure", base::Time::Now(),
+        CookieSourceType::kOther);
     ASSERT_TRUE(cookie);
     CookieInclusionStatus status =
         SetCanonicalCookieReturnAccessResult(cm.get(), std::move(cookie),
@@ -5327,7 +5559,8 @@ TEST_F(CookieMonsterTest, MaybeDeleteEquivalentCookieAndUpdateStatus) {
 
   // Set a secure, httponly cookie from a secure origin
   auto preexisting_cookie = CanonicalCookie::CreateForTesting(
-      https_www_foo_.url(), "A=B;Secure;HttpOnly", base::Time::Now());
+      https_www_foo_.url(), "A=B;Secure;HttpOnly", base::Time::Now(),
+      CookieSourceType::kOther);
   CookieAccessResult access_result = SetCanonicalCookieReturnAccessResult(
       cm.get(), std::move(preexisting_cookie), https_www_foo_.url(),
       true /* can_modify_httponly */);
@@ -5343,8 +5576,8 @@ TEST_F(CookieMonsterTest, MaybeDeleteEquivalentCookieAndUpdateStatus) {
 
   // Set a non-Secure cookie from an insecure origin that is
   // equivalent to the pre-existing Secure cookie.
-  auto bad_cookie = CanonicalCookie::CreateForTesting(http_www_foo_.url(),
-                                                      "A=D", base::Time::Now());
+  auto bad_cookie = CanonicalCookie::CreateForTesting(
+      http_www_foo_.url(), "A=D", base::Time::Now(), CookieSourceType::kOther);
   // Allow modifying HttpOnly, so that we don't skip preexisting cookies for
   // being HttpOnly.
   access_result = SetCanonicalCookieReturnAccessResult(
@@ -5374,7 +5607,8 @@ TEST_F(CookieMonsterTest, MaybeDeleteEquivalentCookieAndUpdateStatus) {
   // already existing cookie but is not equivalent. This should fail since it's
   // trying to shadow a secure cookie.
   bad_cookie = CanonicalCookie::CreateForTesting(
-      http_www_foo_.url(), "A=E; path=/some/path", base::Time::Now());
+      http_www_foo_.url(), "A=E; path=/some/path", base::Time::Now(),
+      CookieSourceType::kOther);
   // Allow modifying HttpOnly, so that we don't skip preexisting cookies for
   // being HttpOnly.
   access_result = SetCanonicalCookieReturnAccessResult(
@@ -5403,7 +5637,8 @@ TEST_F(CookieMonsterTest, MaybeDeleteEquivalentCookieAndUpdateStatus) {
 
   // Test skipping equivalent cookie for HttpOnly only.
   bad_cookie = CanonicalCookie::CreateForTesting(
-      https_www_foo_.url(), "A=E; Secure", base::Time::Now());
+      https_www_foo_.url(), "A=E; Secure", base::Time::Now(),
+      CookieSourceType::kOther);
   access_result = SetCanonicalCookieReturnAccessResult(
       cm.get(), std::move(bad_cookie), https_www_foo_.url(),
       false /* can_modify_httponly */);
@@ -5430,7 +5665,8 @@ TEST_F(CookieMonsterTest,
 
   auto preexisting_cookie = CanonicalCookie::CreateForTesting(
       https_www_foo_.url(), "__Host-A=B; Secure; Path=/; Partitioned; HttpOnly",
-      base::Time::Now(), std::nullopt /* server_time */,
+      base::Time::Now(), CookieSourceType::kOther,
+      std::nullopt /* server_time */,
       cookie_partition_key1 /* cookie_partition_key */);
   CookieAccessResult access_result = SetCanonicalCookieReturnAccessResult(
       cm.get(), std::move(preexisting_cookie), https_www_foo_.url(),
@@ -5446,7 +5682,8 @@ TEST_F(CookieMonsterTest,
   // Should not overwrite HttpOnly cookie.
   auto bad_cookie = CanonicalCookie::CreateForTesting(
       https_www_foo_.url(), "__Host-A=D; Secure; Path=/; Partitioned",
-      base::Time::Now(), std::nullopt /* server_time */, cookie_partition_key1);
+      base::Time::Now(), CookieSourceType::kOther,
+      std::nullopt /* server_time */, cookie_partition_key1);
   access_result = SetCanonicalCookieReturnAccessResult(
       cm.get(), std::move(bad_cookie), https_www_foo_.url(),
       false /* can_modify_httponly */);
@@ -5472,7 +5709,8 @@ class CookieMonsterTest_MaybeDeleteEquivalentCookieAndUpdateStatus
     cm_ = std::make_unique<CookieMonster>(store_.get(), net::NetLog::Get());
 
     auto preexisting_cookie_https = CanonicalCookie::CreateForTesting(
-        https_www_foo_.url(), "A=PreexistingHttps443", base::Time::Now());
+        https_www_foo_.url(), "A=PreexistingHttps443", base::Time::Now(),
+        CookieSourceType::kOther);
 
     CookieAccessResult access_result = SetCanonicalCookieReturnAccessResult(
         cm_.get(), std::move(preexisting_cookie_https), https_www_foo_.url(),
@@ -5482,7 +5720,7 @@ class CookieMonsterTest_MaybeDeleteEquivalentCookieAndUpdateStatus
     auto preexisting_domain_cookie_https = CanonicalCookie::CreateForTesting(
         https_www_foo_.url(),
         "A=PreexistingDomainHttps443; Domain=" + https_www_foo_.domain(),
-        base::Time::Now());
+        base::Time::Now(), CookieSourceType::kOther);
 
     access_result = SetCanonicalCookieReturnAccessResult(
         cm_.get(), std::move(preexisting_domain_cookie_https),
@@ -5505,7 +5743,8 @@ class CookieMonsterTest_MaybeDeleteEquivalentCookieAndUpdateStatus
     GURL foo_made_http = https_www_foo_.url().ReplaceComponents(replace_scheme);
 
     auto differ_by_scheme_only = CanonicalCookie::CreateForTesting(
-        foo_made_http, "A=InsertedHttp443", base::Time::Now());
+        foo_made_http, "A=InsertedHttp443", base::Time::Now(),
+        CookieSourceType::kOther);
 
     CookieAccessResult access_result = SetCanonicalCookieReturnAccessResult(
         cm_.get(), std::move(differ_by_scheme_only), foo_made_http,
@@ -5521,7 +5760,8 @@ class CookieMonsterTest_MaybeDeleteEquivalentCookieAndUpdateStatus
     GURL foo_made_80 = https_www_foo_.url().ReplaceComponents(replace_port);
 
     auto differ_by_port_only = CanonicalCookie::CreateForTesting(
-        foo_made_80, "A=InsertedHttps80", base::Time::Now());
+        foo_made_80, "A=InsertedHttps80", base::Time::Now(),
+        CookieSourceType::kOther);
 
     CookieAccessResult access_result = SetCanonicalCookieReturnAccessResult(
         cm_.get(), std::move(differ_by_port_only), foo_made_80,
@@ -5539,7 +5779,7 @@ class CookieMonsterTest_MaybeDeleteEquivalentCookieAndUpdateStatus
     auto differ_by_port_only = CanonicalCookie::CreateForTesting(
         foo_made_80,
         "A=InsertedDomainHttps80; Domain=" + https_www_foo_.domain(),
-        base::Time::Now());
+        base::Time::Now(), CookieSourceType::kOther);
 
     CookieAccessResult access_result = SetCanonicalCookieReturnAccessResult(
         cm_.get(), std::move(differ_by_port_only), foo_made_80,
@@ -5726,7 +5966,8 @@ class CookieMonsterTest_StoreLoadedCookies : public CookieMonsterTest {
     base::Time least_recent_time = middle_time - base::Minutes(1);
 
     auto basic_cookie = CanonicalCookie::CreateForTesting(
-        https_www_foo_.url(), "A=basic", base::Time::Now());
+        https_www_foo_.url(), "A=basic", base::Time::Now(),
+        CookieSourceType::kOther);
 
     // When there are duplicate cookies the most recent one is kept. So, this
     // one.
@@ -5742,7 +5983,7 @@ class CookieMonsterTest_StoreLoadedCookies : public CookieMonsterTest {
     GURL foo_with_http = https_www_foo_.url().ReplaceComponents(replace_scheme);
 
     auto http_cookie = CanonicalCookie::CreateForTesting(
-        foo_with_http, "A=http", base::Time::Now());
+        foo_with_http, "A=http", base::Time::Now(), CookieSourceType::kOther);
 
     http_cookie->SetCreationDate(middle_time);
     starting_list_.push_back(std::move(http_cookie));
@@ -5752,13 +5993,14 @@ class CookieMonsterTest_StoreLoadedCookies : public CookieMonsterTest {
     GURL foo_with_450 = https_www_foo_.url().ReplaceComponents(replace_port);
 
     auto port_450_cookie = CanonicalCookie::CreateForTesting(
-        foo_with_450, "A=port450", base::Time::Now());
+        foo_with_450, "A=port450", base::Time::Now(), CookieSourceType::kOther);
     port_450_cookie->SetCreationDate(least_recent_time);
     starting_list_.push_back(std::move(port_450_cookie));
 
     auto basic_domain_cookie = CanonicalCookie::CreateForTesting(
         https_www_foo_.url(),
-        "A=basic_domain; Domain=" + https_www_foo_.domain(), base::Time::Now());
+        "A=basic_domain; Domain=" + https_www_foo_.domain(), base::Time::Now(),
+        CookieSourceType::kOther);
 
     // When there are duplicate domain cookies the most recent one is kept. So,
     // this one.
@@ -5767,7 +6009,7 @@ class CookieMonsterTest_StoreLoadedCookies : public CookieMonsterTest {
 
     auto http_domain_cookie = CanonicalCookie::CreateForTesting(
         foo_with_http, "A=http_domain; Domain=" + https_www_foo_.domain(),
-        base::Time::Now());
+        base::Time::Now(), CookieSourceType::kOther);
 
     http_domain_cookie->SetCreationDate(middle_time);
     starting_list_.push_back(std::move(http_domain_cookie));
@@ -5776,7 +6018,7 @@ class CookieMonsterTest_StoreLoadedCookies : public CookieMonsterTest {
     // considered a duplicate.
     auto port_450_domain_cookie = CanonicalCookie::CreateForTesting(
         foo_with_450, "A=port450_domain; Domain=" + https_www_foo_.domain(),
-        base::Time::Now());
+        base::Time::Now(), CookieSourceType::kOther);
     port_450_domain_cookie->SetCreationDate(least_recent_time);
     starting_list_.push_back(std::move(port_450_domain_cookie));
 
@@ -5873,7 +6115,8 @@ TEST_F(CookieMonsterTest, SkipDontOverwriteForMultipleReasons) {
 
   // Set a secure, httponly cookie from a secure origin
   auto preexisting_cookie = CanonicalCookie::CreateForTesting(
-      https_www_foo_.url(), "A=B;Secure;HttpOnly", base::Time::Now());
+      https_www_foo_.url(), "A=B;Secure;HttpOnly", base::Time::Now(),
+      CookieSourceType::kOther);
   CookieAccessResult access_result = SetCanonicalCookieReturnAccessResult(
       cm.get(), std::move(preexisting_cookie), https_www_foo_.url(),
       true /* can_modify_httponly */);
@@ -5881,8 +6124,8 @@ TEST_F(CookieMonsterTest, SkipDontOverwriteForMultipleReasons) {
 
   // Attempt to set a new cookie with the same name that is not Secure or
   // Httponly from an insecure scheme.
-  auto cookie = CanonicalCookie::CreateForTesting(http_www_foo_.url(), "A=B",
-                                                  base::Time::Now());
+  auto cookie = CanonicalCookie::CreateForTesting(
+      http_www_foo_.url(), "A=B", base::Time::Now(), CookieSourceType::kOther);
   access_result = SetCanonicalCookieReturnAccessResult(
       cm.get(), std::move(cookie), http_www_foo_.url(),
       false /* can_modify_httponly */);
@@ -5906,14 +6149,16 @@ TEST_F(CookieMonsterTest, DontDeleteEquivalentCookieIfSetIsRejected) {
   auto cm = std::make_unique<CookieMonster>(store.get(), net::NetLog::Get());
 
   auto preexisting_cookie = CanonicalCookie::CreateForTesting(
-      http_www_foo_.url(), "cookie=foo", base::Time::Now());
+      http_www_foo_.url(), "cookie=foo", base::Time::Now(),
+      CookieSourceType::kOther);
   CookieAccessResult access_result = SetCanonicalCookieReturnAccessResult(
       cm.get(), std::move(preexisting_cookie), http_www_foo_.url(),
       false /* can_modify_httponly */);
   ASSERT_TRUE(access_result.status.IsInclude());
 
   auto bad_cookie = CanonicalCookie::CreateForTesting(
-      http_www_foo_.url(), "cookie=bar;secure", base::Time::Now());
+      http_www_foo_.url(), "cookie=bar;secure", base::Time::Now(),
+      CookieSourceType::kOther);
   CookieAccessResult access_result2 = SetCanonicalCookieReturnAccessResult(
       cm.get(), std::move(bad_cookie), http_www_foo_.url(),
       false /* can_modify_httponly */);
@@ -6545,9 +6790,10 @@ TEST_F(CookieMonsterTest, SetCanonicalCookieDoesNotBlockForLoadAll) {
   ResultSavingCookieCallback<CookieAccessResult> callback_set;
   GURL cookie_url("http://a.com/");
   cm.SetCanonicalCookieAsync(
-      CanonicalCookie::CreateForTesting(cookie_url, "A=B", base::Time::Now()),
+      CanonicalCookie::CreateForTesting(cookie_url, "A=B", base::Time::Now(),
+                                        CookieSourceType::kOther),
       cookie_url, CookieOptions::MakeAllInclusive(),
-      callback_set.MakeCallback());
+      callback_set.MakeCallback(), /*cookie_access_result=*/std::nullopt);
 
   // Get cookies for a different URL.
   GetCookieListCallback callback_get;
@@ -6628,24 +6874,29 @@ TEST_F(CookieMonsterTest, DeleteCookieWithInheritedTimestamps) {
 
   // Write a cookie created at |t1|.
   auto cookie = CanonicalCookie::CreateForTesting(url, cookie_line, t1,
+                                                  CookieSourceType::kOther,
                                                   server_time, partition_key);
   ResultSavingCookieCallback<CookieAccessResult> set_callback_1;
   cm.SetCanonicalCookieAsync(std::move(cookie), url, options,
-                             set_callback_1.MakeCallback());
+                             set_callback_1.MakeCallback(),
+                             /*cookie_access_result=*/std::nullopt);
   set_callback_1.WaitUntilDone();
 
   // Overwrite the cookie at |t2|.
-  cookie = CanonicalCookie::CreateForTesting(url, cookie_line, t2, server_time,
-                                             partition_key);
+  cookie = CanonicalCookie::CreateForTesting(url, cookie_line, t2,
+                                             CookieSourceType::kOther,
+                                             server_time, partition_key);
   ResultSavingCookieCallback<CookieAccessResult> set_callback_2;
   cm.SetCanonicalCookieAsync(std::move(cookie), url, options,
-                             set_callback_2.MakeCallback());
+                             set_callback_2.MakeCallback(),
+                             /*cookie_access_result=*/std::nullopt);
   set_callback_2.WaitUntilDone();
 
   // The second cookie overwrites the first one but it will inherit the creation
   // timestamp |t1|. Test that deleting the new cookie still works.
-  cookie = CanonicalCookie::CreateForTesting(url, cookie_line, t2, server_time,
-                                             partition_key);
+  cookie = CanonicalCookie::CreateForTesting(url, cookie_line, t2,
+                                             CookieSourceType::kOther,
+                                             server_time, partition_key);
   ResultSavingCookieCallback<unsigned int> delete_callback;
   cm.DeleteCanonicalCookieAsync(*cookie, delete_callback.MakeCallback());
   delete_callback.WaitUntilDone();
@@ -6664,18 +6915,18 @@ TEST_F(CookieMonsterTest, RejectCreatedSameSiteCookieOnSet) {
 
   CookieInclusionStatus status;
   // Cookie can be created successfully; SameSite is not checked on Creation.
-  auto cookie =
-      CanonicalCookie::CreateForTesting(url, cookie_line, base::Time::Now(),
-                                        /*server_time=*/std::nullopt,
-                                        /*cookie_partition_key=*/std::nullopt,
-                                        CookieSourceType::kUnknown, &status);
+  auto cookie = CanonicalCookie::CreateForTesting(
+      url, cookie_line, base::Time::Now(), CookieSourceType::kOther,
+      /*server_time=*/std::nullopt,
+      /*cookie_partition_key=*/std::nullopt, &status);
   ASSERT_TRUE(cookie != nullptr);
   ASSERT_TRUE(status.IsInclude());
 
   // ... but the environment is checked on set, so this may be rejected then.
   ResultSavingCookieCallback<CookieAccessResult> callback;
   cm.SetCanonicalCookieAsync(std::move(cookie), url, env_cross_site,
-                             callback.MakeCallback());
+                             callback.MakeCallback(),
+                             /*cookie_access_result=*/std::nullopt);
   callback.WaitUntilDone();
   EXPECT_TRUE(callback.result().status.HasExactlyExclusionReasonsForTesting(
       {CookieInclusionStatus::ExclusionReason::EXCLUDE_SAMESITE_LAX}));
@@ -6690,18 +6941,18 @@ TEST_F(CookieMonsterTest, RejectCreatedSecureCookieOnSet) {
   // Cookie can be created successfully from an any url. Secure is not checked
   // on Create.
   auto cookie = CanonicalCookie::CreateForTesting(
-      http_url, cookie_line, base::Time::Now(), /*server_time=*/std::nullopt,
-      /*cookie_partition_key=*/std::nullopt, CookieSourceType::kUnknown,
-      &status);
+      http_url, cookie_line, base::Time::Now(), CookieSourceType::kOther,
+      /*server_time=*/std::nullopt,
+      /*cookie_partition_key=*/std::nullopt, &status);
 
   ASSERT_TRUE(cookie != nullptr);
   ASSERT_TRUE(status.IsInclude());
 
   // Cookie is rejected when attempting to set from a non-secure scheme.
   ResultSavingCookieCallback<CookieAccessResult> callback;
-  cm.SetCanonicalCookieAsync(std::move(cookie), http_url,
-                             CookieOptions::MakeAllInclusive(),
-                             callback.MakeCallback());
+  cm.SetCanonicalCookieAsync(
+      std::move(cookie), http_url, CookieOptions::MakeAllInclusive(),
+      callback.MakeCallback(), /*cookie_access_result=*/std::nullopt);
   callback.WaitUntilDone();
   EXPECT_TRUE(callback.result().status.HasExactlyExclusionReasonsForTesting(
       {CookieInclusionStatus::ExclusionReason::EXCLUDE_SECURE_ONLY}));
@@ -6714,11 +6965,10 @@ TEST_F(CookieMonsterTest, RejectCreatedHttpOnlyCookieOnSet) {
   CookieMonster cm(nullptr, nullptr);
   CookieInclusionStatus status;
   // Cookie can be created successfully; HttpOnly is not checked on Create.
-  auto cookie =
-      CanonicalCookie::CreateForTesting(url, cookie_line, base::Time::Now(),
-                                        /*server_time=*/std::nullopt,
-                                        /*cookie_partition_key=*/std::nullopt,
-                                        CookieSourceType::kUnknown, &status);
+  auto cookie = CanonicalCookie::CreateForTesting(
+      url, cookie_line, base::Time::Now(), CookieSourceType::kOther,
+      /*server_time=*/std::nullopt,
+      /*cookie_partition_key=*/std::nullopt, &status);
 
   ASSERT_TRUE(cookie != nullptr);
   ASSERT_TRUE(status.IsInclude());
@@ -6732,7 +6982,8 @@ TEST_F(CookieMonsterTest, RejectCreatedHttpOnlyCookieOnSet) {
   options_no_httponly.set_exclude_httponly();  // Default, but make it explicit.
   ResultSavingCookieCallback<CookieAccessResult> callback;
   cm.SetCanonicalCookieAsync(std::move(cookie), url, options_no_httponly,
-                             callback.MakeCallback());
+                             callback.MakeCallback(),
+                             /*cookie_access_result=*/std::nullopt);
   callback.WaitUntilDone();
   EXPECT_TRUE(callback.result().status.HasExactlyExclusionReasonsForTesting(
       {CookieInclusionStatus::ExclusionReason::EXCLUDE_HTTP_ONLY}));
@@ -6799,8 +7050,8 @@ TEST_F(CookieMonsterTest, CookiesWithoutSameSiteMustBeSecure) {
 
     GURL url = test.is_url_secure ? secure_url : insecure_url;
     base::Time creation_time = base::Time::Now() - test.creation_time_delta;
-    auto cookie =
-        CanonicalCookie::CreateForTesting(url, test.cookie_line, creation_time);
+    auto cookie = CanonicalCookie::CreateForTesting(
+        url, test.cookie_line, creation_time, CookieSourceType::kOther);
     // Make a copy so we can delete it after the test.
     CanonicalCookie cookie_copy = *cookie;
     CookieAccessResult result = SetCanonicalCookieReturnAccessResult(
@@ -6846,7 +7097,7 @@ TEST_F(CookieMonsterTest, CookieChangeCause) {
   // only one `CookieChangeCause::INSERTED`.
   auto cookie = CanonicalCookie::CreateForTesting(
       url, format_cookie_line(cookie_name, cookie_value, expiry),
-      base::Time::Now());
+      base::Time::Now(), CookieSourceType::kOther);
   ASSERT_TRUE(cookie);
   this->SetCanonicalCookie(cookie_monster.get(), std::move(cookie), url,
                            /*can_modify_httponly=*/true);
@@ -6863,7 +7114,7 @@ TEST_F(CookieMonsterTest, CookieChangeCause) {
   // `ISNERTED_NO_CHANGE_OVERWRITE`.
   cookie = CanonicalCookie::CreateForTesting(
       url, format_cookie_line(cookie_name, cookie_value, expiry),
-      base::Time::Now());
+      base::Time::Now(), CookieSourceType::kOther);
   ASSERT_TRUE(cookie);
   this->SetCanonicalCookie(cookie_monster.get(), std::move(cookie), url,
                            /*can_modify_httponly=*/true);
@@ -6883,7 +7134,7 @@ TEST_F(CookieMonsterTest, CookieChangeCause) {
   base::Time new_expiry = base::Time::Now() + base::Days(2);
   cookie = CanonicalCookie::CreateForTesting(
       url, format_cookie_line(cookie_name, cookie_value, new_expiry),
-      base::Time::Now());
+      base::Time::Now(), CookieSourceType::kOther);
   ASSERT_TRUE(cookie);
   this->SetCanonicalCookie(cookie_monster.get(), std::move(cookie), url,
                            /*can_modify_httponly=*/true);
@@ -6903,7 +7154,7 @@ TEST_F(CookieMonsterTest, CookieChangeCause) {
   std::string new_cookie_value = "C";
   cookie = CanonicalCookie::CreateForTesting(
       url, format_cookie_line(cookie_name, new_cookie_value, new_expiry),
-      base::Time::Now());
+      base::Time::Now(), CookieSourceType::kOther);
   ASSERT_TRUE(cookie);
   this->SetCanonicalCookie(cookie_monster.get(), std::move(cookie), url,
                            /*can_modify_httponly=*/true);
@@ -6972,12 +7223,13 @@ TEST_F(CookieMonsterNotificationTest, NoNotificationOnLoad) {
   // Set up some initial cookies, including duplicates.
   std::vector<std::unique_ptr<CanonicalCookie>> initial_cookies;
   GURL url("http://www.foo.com");
-  initial_cookies.push_back(
-      CanonicalCookie::CreateForTesting(url, "X=1; path=/", base::Time::Now()));
-  initial_cookies.push_back(
-      CanonicalCookie::CreateForTesting(url, "Y=1; path=/", base::Time::Now()));
   initial_cookies.push_back(CanonicalCookie::CreateForTesting(
-      url, "Y=2; path=/", base::Time::Now() + base::Days(1)));
+      url, "X=1; path=/", base::Time::Now(), CookieSourceType::kOther));
+  initial_cookies.push_back(CanonicalCookie::CreateForTesting(
+      url, "Y=1; path=/", base::Time::Now(), CookieSourceType::kOther));
+  initial_cookies.push_back(CanonicalCookie::CreateForTesting(
+      url, "Y=2; path=/", base::Time::Now() + base::Days(1),
+      CookieSourceType::kOther));
 
   // Execute the load
   store->TakeCallbackAt(0).Run(std::move(initial_cookies));
@@ -7355,7 +7607,7 @@ TEST_F(CookieMonsterTest, CookiePortReadDiffersFromSetHistogram) {
 
   auto unspecified_cookie = CanonicalCookie::CreateForTesting(
       GURL("https://www.foo.com/withoutport"), "C=D; Path=/withoutport",
-      base::Time::Now());
+      base::Time::Now(), CookieSourceType::kOther);
   // Force to be unspecified.
   unspecified_cookie->SetSourcePort(url::PORT_UNSPECIFIED);
   EXPECT_TRUE(SetCanonicalCookieReturnAccessResult(
@@ -7366,7 +7618,7 @@ TEST_F(CookieMonsterTest, CookiePortReadDiffersFromSetHistogram) {
 
   auto invalid_cookie = CanonicalCookie::CreateForTesting(
       GURL("https://www.foo.com/invalidport"), "E=F; Path=/invalidport",
-      base::Time::Now());
+      base::Time::Now(), CookieSourceType::kOther);
   // Force to be invalid.
   invalid_cookie->SetSourcePort(99999);
   EXPECT_TRUE(SetCanonicalCookieReturnAccessResult(
@@ -7496,68 +7748,6 @@ TEST_F(CookieMonsterTest, CookieSourceSchemeNameHistogram) {
   // rejected.
   EXPECT_FALSE(SetCookie(cm.get(), GURL("invalidscheme://foo.com"), "A=B"));
   histograms.ExpectTotalCount(kHistogramName, count);
-}
-
-class FirstPartySetEnabledCookieMonsterTest : public CookieMonsterTest {
- public:
-  FirstPartySetEnabledCookieMonsterTest()
-      : cm_(nullptr /* store */, nullptr /* netlog */
-        ) {
-    std::unique_ptr<TestCookieAccessDelegate> access_delegate =
-        std::make_unique<TestCookieAccessDelegate>();
-    access_delegate_ = access_delegate.get();
-    cm_.SetCookieAccessDelegate(std::move(access_delegate));
-  }
-
-  ~FirstPartySetEnabledCookieMonsterTest() override = default;
-
-  CookieMonster* cm() { return &cm_; }
-
- protected:
-  CookieMonster cm_;
-  raw_ptr<TestCookieAccessDelegate> access_delegate_;
-};
-
-TEST_F(FirstPartySetEnabledCookieMonsterTest, RecordsPeriodicFPSSizes) {
-  net::SchemefulSite owner1(GURL("https://owner1.test"));
-  net::SchemefulSite owner2(GURL("https://owner2.test"));
-  net::SchemefulSite member1(GURL("https://member1.test"));
-  net::SchemefulSite member2(GURL("https://member2.test"));
-  net::SchemefulSite member3(GURL("https://member3.test"));
-  net::SchemefulSite member4(GURL("https://member4.test"));
-
-  access_delegate_->SetFirstPartySets({
-      {owner1, net::FirstPartySetEntry(owner1, net::SiteType::kPrimary)},
-      {member1, net::FirstPartySetEntry(owner1, net::SiteType::kAssociated)},
-      {member2, net::FirstPartySetEntry(owner1, net::SiteType::kAssociated)},
-      {owner2, net::FirstPartySetEntry(owner2, net::SiteType::kPrimary)},
-      {member3, net::FirstPartySetEntry(owner2, net::SiteType::kAssociated)},
-      {member4, net::FirstPartySetEntry(owner2, net::SiteType::kAssociated)},
-  });
-
-  ASSERT_TRUE(SetCookie(cm(), GURL("https://owner1.test"), kValidCookieLine));
-  ASSERT_TRUE(SetCookie(cm(), GURL("https://subdomain.member1.test"),
-                        kValidCookieLine));
-  ASSERT_TRUE(SetCookie(cm(), GURL("https://member2.test"), kValidCookieLine));
-  ASSERT_TRUE(
-      SetCookie(cm(), GURL("https://subdomain.owner2.test"), kValidCookieLine));
-  ASSERT_TRUE(SetCookie(cm(), GURL("https://member3.test"), kValidCookieLine));
-  // No cookie set for member4.test.
-  ASSERT_TRUE(
-      SetCookie(cm(), GURL("https://unrelated1.test"), kValidCookieLine));
-  ASSERT_TRUE(
-      SetCookie(cm(), GURL("https://unrelated2.test"), kValidCookieLine));
-  ASSERT_TRUE(
-      SetCookie(cm(), GURL("https://unrelated3.test"), kValidCookieLine));
-
-  base::HistogramTester histogram_tester;
-  EXPECT_TRUE(cm()->DoRecordPeriodicStatsForTesting());
-  EXPECT_THAT(histogram_tester.GetAllSamples("Cookie.PerFirstPartySetCount"),
-              testing::ElementsAre(  //
-                                     // owner2.test & member3.test
-                  base::Bucket(2 /* min */, 1 /* samples */),
-                  // owner1.test, member1.test, & member2.test
-                  base::Bucket(3 /* min */, 1 /* samples */)));
 }
 
 TEST_F(CookieMonsterTest, GetAllCookiesForURLNonce) {
@@ -7722,13 +7912,15 @@ TEST_F(CookieMonsterTest, FilterCookiesWithOptionsExcludeShadowingDomains) {
   };
 
   auto origin_cookie1 = CanonicalCookie::CreateForTesting(
-      https_www_foo_.url(), "foo1=origin", creation_time, server_time);
+      https_www_foo_.url(), "foo1=origin", creation_time,
+      CookieSourceType::kOther, server_time);
   auto origin_cookie2 = CanonicalCookie::CreateForTesting(
-      https_www_foo_.url(), "foo2=origin", creation_time, server_time);
+      https_www_foo_.url(), "foo2=origin", creation_time,
+      CookieSourceType::kOther, server_time);
 
   auto domain_cookie1 = CanonicalCookie::CreateForTesting(
       https_www_foo_.url(), "foo1=domain; Domain=" + https_www_foo_.domain(),
-      creation_time, server_time);
+      creation_time, CookieSourceType::kOther, server_time);
 
   // Shadowing domain cookie after the origin cookie.
   cookie_ptrs = {origin_cookie1.get(), origin_cookie2.get(),
@@ -7752,7 +7944,7 @@ TEST_F(CookieMonsterTest, FilterCookiesWithOptionsExcludeShadowingDomains) {
 
   auto domain_cookie2 = CanonicalCookie::CreateForTesting(
       https_www_foo_.url(), "foo2=domain; Domain=" + https_www_foo_.domain(),
-      creation_time, server_time);
+      creation_time, CookieSourceType::kOther, server_time);
 
   // Multiple different shadowing domain cookies.
   cookie_ptrs = {domain_cookie1.get(), origin_cookie2.get(),
@@ -7766,7 +7958,7 @@ TEST_F(CookieMonsterTest, FilterCookiesWithOptionsExcludeShadowingDomains) {
 
   auto domain_cookie3 = CanonicalCookie::CreateForTesting(
       https_www_foo_.url(), "foo3=domain; Domain=" + https_www_foo_.domain(),
-      creation_time, server_time);
+      creation_time, CookieSourceType::kOther, server_time);
 
   // Non-shadowing domain cookie should be included.
   cookie_ptrs = {domain_cookie1.get(), origin_cookie2.get(),
@@ -7782,7 +7974,7 @@ TEST_F(CookieMonsterTest, FilterCookiesWithOptionsExcludeShadowingDomains) {
 
   auto sub_domain_cookie1 = CanonicalCookie::CreateForTesting(
       https_www_foo_.url(), "foo1=subdomain; Domain=" + https_www_foo_.host(),
-      creation_time, server_time);
+      creation_time, CookieSourceType::kOther, server_time);
 
   // If there are multiple domain cookies that shadow the same cookie, they
   // should all be excluded.
@@ -7808,7 +8000,7 @@ TEST_F(CookieMonsterTest, FilterCookiesWithOptionsExcludeShadowingDomains) {
 
   auto path_origin_cookie1 = CanonicalCookie::CreateForTesting(
       https_www_foo_.url(), "foo1=pathorigin; Path=/bar", creation_time,
-      server_time);
+      CookieSourceType::kOther, server_time);
 
   // Origin cookies on different paths may not be shadowed, even if the
   // origin cookie wouldn't be included on this request.
@@ -7822,7 +8014,8 @@ TEST_F(CookieMonsterTest, FilterCookiesWithOptionsExcludeShadowingDomains) {
   reset();
 
   auto insecure_origin_cookie1 = CanonicalCookie::CreateForTesting(
-      http_www_foo_.url(), "foo1=insecureorigin", creation_time, server_time);
+      http_www_foo_.url(), "foo1=insecureorigin", creation_time,
+      CookieSourceType::kOther, server_time);
   EXPECT_EQ(insecure_origin_cookie1->SourceScheme(),
             CookieSourceScheme::kNonSecure);
 
@@ -7842,7 +8035,7 @@ TEST_F(CookieMonsterTest, FilterCookiesWithOptionsExcludeShadowingDomains) {
   auto insecure_domain_cookie1 = CanonicalCookie::CreateForTesting(
       http_www_foo_.url(),
       "foo1=insecuredomain; Domain=" + http_www_foo_.domain(), creation_time,
-      server_time);
+      CookieSourceType::kOther, server_time);
 
   // Domain cookies that are excluded due to scheme binding shouldn't also be
   // exclude because of shadowing.
@@ -7880,16 +8073,16 @@ TEST_F(CookieMonsterTest, FilterCookiesWithOptionsExcludeShadowingDomains) {
 
   auto trust_origin_cookie1 = CanonicalCookie::CreateForTesting(
       http_www_trustworthy.url(), "foo1=trustorigin", creation_time,
-      server_time);
+      CookieSourceType::kOther, server_time);
 
   auto secure_trust_domain_cookie1 = CanonicalCookie::CreateForTesting(
       https_www_trustworthy.url(),
       "foo1=securetrustdomain; Domain=" + https_www_trustworthy.domain(),
-      creation_time, server_time);
+      creation_time, CookieSourceType::kOther, server_time);
   auto secure_trust_domain_cookie2 = CanonicalCookie::CreateForTesting(
       https_www_trustworthy.url(),
       "foo2=securetrustdomain; Domain=" + https_www_trustworthy.domain(),
-      creation_time, server_time);
+      creation_time, CookieSourceType::kOther, server_time);
 
   // Securely set domain cookies are excluded when shadowing trustworthy-ly set
   // origin cookies.
@@ -7906,14 +8099,14 @@ TEST_F(CookieMonsterTest, FilterCookiesWithOptionsExcludeShadowingDomains) {
   auto trust_domain_cookie1 = CanonicalCookie::CreateForTesting(
       http_www_trustworthy.url(),
       "foo1=trustdomain; Domain=" + http_www_trustworthy.domain(),
-      creation_time, server_time);
+      creation_time, CookieSourceType::kOther, server_time);
   auto trust_domain_cookie2 = CanonicalCookie::CreateForTesting(
       http_www_trustworthy.url(),
       "foo2=trustdomain; Domain=" + http_www_trustworthy.domain(),
-      creation_time, server_time);
+      creation_time, CookieSourceType::kOther, server_time);
   auto secure_trust_origin_cookie1 = CanonicalCookie::CreateForTesting(
       https_www_trustworthy.url(), "foo1=securetrustorigin", creation_time,
-      server_time);
+      CookieSourceType::kOther, server_time);
 
   // Trustworthy-ly set domain cookies are excluded when shadowing securely set
   // origin cookies.
@@ -7929,7 +8122,7 @@ TEST_F(CookieMonsterTest, FilterCookiesWithOptionsExcludeShadowingDomains) {
 
   auto port_origin_cookie1 = CanonicalCookie::CreateForTesting(
       https_www_foo_.url(), "foo1=differentportorigin", creation_time,
-      server_time);
+      CookieSourceType::kOther, server_time);
   port_origin_cookie1->SetSourcePort(123);
 
   // Origin cookies that have warnings due to port binding don't affect domain
@@ -8079,13 +8272,15 @@ TEST_F(CookieMonsterTest, FilterCookiesWithOptionsWarnShadowingDomains) {
   };
 
   auto origin_cookie1 = CanonicalCookie::CreateForTesting(
-      https_www_foo_.url(), "foo1=origin", creation_time, server_time);
+      https_www_foo_.url(), "foo1=origin", creation_time,
+      CookieSourceType::kOther, server_time);
   auto origin_cookie2 = CanonicalCookie::CreateForTesting(
-      https_www_foo_.url(), "foo2=origin", creation_time, server_time);
+      https_www_foo_.url(), "foo2=origin", creation_time,
+      CookieSourceType::kOther, server_time);
 
   auto domain_cookie1 = CanonicalCookie::CreateForTesting(
       https_www_foo_.url(), "foo1=domain; Domain=" + https_www_foo_.domain(),
-      creation_time, server_time);
+      creation_time, CookieSourceType::kOther, server_time);
 
   // Shadowing domain cookie after the origin cookie.
   cookie_ptrs = {origin_cookie1.get(), origin_cookie2.get(),
@@ -8109,7 +8304,7 @@ TEST_F(CookieMonsterTest, FilterCookiesWithOptionsWarnShadowingDomains) {
 
   auto domain_cookie2 = CanonicalCookie::CreateForTesting(
       https_www_foo_.url(), "foo2=domain; Domain=" + https_www_foo_.domain(),
-      creation_time, server_time);
+      creation_time, CookieSourceType::kOther, server_time);
 
   // Multiple different shadowing domain cookies.
   cookie_ptrs = {domain_cookie1.get(), origin_cookie2.get(),
@@ -8124,7 +8319,7 @@ TEST_F(CookieMonsterTest, FilterCookiesWithOptionsWarnShadowingDomains) {
 
   auto domain_cookie3 = CanonicalCookie::CreateForTesting(
       https_www_foo_.url(), "foo3=domain; Domain=" + https_www_foo_.domain(),
-      creation_time, server_time);
+      creation_time, CookieSourceType::kOther, server_time);
 
   // Non-shadowing domain cookie shouldn't have a warning.
   cookie_ptrs = {domain_cookie1.get(), origin_cookie2.get(),
@@ -8140,7 +8335,7 @@ TEST_F(CookieMonsterTest, FilterCookiesWithOptionsWarnShadowingDomains) {
 
   auto sub_domain_cookie1 = CanonicalCookie::CreateForTesting(
       https_www_foo_.url(), "foo1=subdomain; Domain=" + https_www_foo_.host(),
-      creation_time, server_time);
+      creation_time, CookieSourceType::kOther, server_time);
 
   // If there are multiple domain cookies that shadow the same cookie, they
   // should all have a warning.
@@ -8165,7 +8360,7 @@ TEST_F(CookieMonsterTest, FilterCookiesWithOptionsWarnShadowingDomains) {
 
   auto path_origin_cookie1 = CanonicalCookie::CreateForTesting(
       https_www_foo_.url(), "foo1=pathorigin; Path=/bar", creation_time,
-      server_time);
+      CookieSourceType::kOther, server_time);
 
   // Origin cookies on different paths may not be shadowed, even if the
   // origin cookie wouldn't be included on this request.
@@ -8178,7 +8373,8 @@ TEST_F(CookieMonsterTest, FilterCookiesWithOptionsWarnShadowingDomains) {
   reset();
 
   auto insecure_origin_cookie1 = CanonicalCookie::CreateForTesting(
-      http_www_foo_.url(), "foo1=insecureorigin", creation_time, server_time);
+      http_www_foo_.url(), "foo1=insecureorigin", creation_time,
+      CookieSourceType::kOther, server_time);
   EXPECT_EQ(insecure_origin_cookie1->SourceScheme(),
             CookieSourceScheme::kNonSecure);
 
@@ -8197,7 +8393,7 @@ TEST_F(CookieMonsterTest, FilterCookiesWithOptionsWarnShadowingDomains) {
   auto insecure_domain_cookie1 = CanonicalCookie::CreateForTesting(
       http_www_foo_.url(),
       "foo1=insecuredomain; Domain=" + http_www_foo_.domain(), creation_time,
-      server_time);
+      CookieSourceType::kOther, server_time);
 
   // Domain cookies that are excluded due to scheme binding shouldn't also get a
   // shadow warning.
@@ -8236,16 +8432,16 @@ TEST_F(CookieMonsterTest, FilterCookiesWithOptionsWarnShadowingDomains) {
 
   auto trust_origin_cookie1 = CanonicalCookie::CreateForTesting(
       http_www_trustworthy.url(), "foo1=trustorigin", creation_time,
-      server_time);
+      CookieSourceType::kOther, server_time);
 
   auto secure_trust_domain_cookie1 = CanonicalCookie::CreateForTesting(
       https_www_trustworthy.url(),
       "foo1=securetrustdomain; Domain=" + https_www_trustworthy.domain(),
-      creation_time, server_time);
+      creation_time, CookieSourceType::kOther, server_time);
   auto secure_trust_domain_cookie2 = CanonicalCookie::CreateForTesting(
       https_www_trustworthy.url(),
       "foo2=securetrustdomain; Domain=" + https_www_trustworthy.domain(),
-      creation_time, server_time);
+      creation_time, CookieSourceType::kOther, server_time);
 
   // Securely set domain cookie has warning when shadowing trustworthy-ly set
   // origin cookies.
@@ -8262,14 +8458,14 @@ TEST_F(CookieMonsterTest, FilterCookiesWithOptionsWarnShadowingDomains) {
   auto trust_domain_cookie1 = CanonicalCookie::CreateForTesting(
       http_www_trustworthy.url(),
       "foo1=trustdomain; Domain=" + http_www_trustworthy.domain(),
-      creation_time, server_time);
+      creation_time, CookieSourceType::kOther, server_time);
   auto trust_domain_cookie2 = CanonicalCookie::CreateForTesting(
       http_www_trustworthy.url(),
       "foo2=trustdomain; Domain=" + http_www_trustworthy.domain(),
-      creation_time, server_time);
+      creation_time, CookieSourceType::kOther, server_time);
   auto secure_trust_origin_cookie1 = CanonicalCookie::CreateForTesting(
       https_www_trustworthy.url(), "foo1=securetrustorigin", creation_time,
-      server_time);
+      CookieSourceType::kOther, server_time);
 
   // Trustworthy-ly set domain cookies are excluded when shadowing securely set
   // origin cookies.
@@ -8284,7 +8480,7 @@ TEST_F(CookieMonsterTest, FilterCookiesWithOptionsWarnShadowingDomains) {
 
   auto port_origin_cookie1 = CanonicalCookie::CreateForTesting(
       https_www_foo_.url(), "foo1=differentportorigin", creation_time,
-      server_time);
+      CookieSourceType::kOther, server_time);
   port_origin_cookie1->SetSourcePort(123);
 
   // Origin cookies that have warnings due to port binding don't affect domain
@@ -8372,7 +8568,8 @@ TEST_F(CookieMonsterTest, FromStorageCookieCreated300DaysAgoThenUpdatedNow) {
   list.push_back(*CanonicalCookie::CreateUnsafeCookieForTesting(
       "A", "B", "." + https_www_foo_.url().GetHost(), "/", original_creation,
       original_expiry, base::Time(), base::Time(), true, false,
-      CookieSameSite::NO_RESTRICTION, COOKIE_PRIORITY_DEFAULT));
+      CookieSameSite::NO_RESTRICTION, COOKIE_PRIORITY_DEFAULT,
+      CookieSourceType::kOther));
   EXPECT_TRUE(SetAllCookies(cookie_monster.get(), list));
 
   // Verify the cookie exists and was not clamped, even if clamping is on.
@@ -8415,7 +8612,8 @@ TEST_F(CookieMonsterTest, FromStorageCookieCreated500DaysAgoThenUpdatedNow) {
   list.push_back(*CanonicalCookie::CreateUnsafeCookieForTesting(
       "A", "B", "." + https_www_foo_.url().GetHost(), "/", original_creation,
       original_expiry, base::Time(), base::Time(), true, false,
-      CookieSameSite::NO_RESTRICTION, COOKIE_PRIORITY_DEFAULT));
+      CookieSameSite::NO_RESTRICTION, COOKIE_PRIORITY_DEFAULT,
+      CookieSourceType::kOther));
   EXPECT_TRUE(SetAllCookies(cookie_monster.get(), list));
 
   // Verify the cookie exists and was not clamped, even if clamping is on.
@@ -8544,6 +8742,7 @@ TEST_F(CookieMonsterTest, RejectsHttpPrefixCookie) {
   std::string cookie_line = "__Http-Test1=1; path=/; secure";
   std::unique_ptr<CanonicalCookie> cookie = CanonicalCookie::CreateForTesting(
       https_www_foo_.url(), cookie_line, base::Time::Now(),
+      CookieSourceType::kOther,
       /*server_time=*/std::nullopt,
       /*cookie_partition_key=*/std::nullopt);
   EXPECT_FALSE(cookie);
@@ -8558,6 +8757,7 @@ TEST_F(CookieMonsterTest, AcceptsHttpPrefixCookie) {
   std::string cookie_line = "__Http-Test2=1; path=/; secure; httponly";
   std::unique_ptr<CanonicalCookie> cookie = CanonicalCookie::CreateForTesting(
       https_www_foo_.url(), cookie_line, base::Time::Now(),
+      CookieSourceType::kOther,
       /*server_time=*/std::nullopt,
       /*cookie_partition_key=*/std::nullopt);
   SetCanonicalCookie(cookie_monster.get(), std::move(cookie),
@@ -8575,6 +8775,7 @@ TEST_F(CookieMonsterTest, RejectsHostHttpPrefixCookie) {
   std::string cookie_line = "__Host-Http-Test=1; path=/; secure";
   std::unique_ptr<CanonicalCookie> cookie = CanonicalCookie::CreateForTesting(
       https_www_foo_.url(), cookie_line, base::Time::Now(),
+      CookieSourceType::kOther,
       /*server_time=*/std::nullopt,
       /*cookie_partition_key=*/std::nullopt);
   EXPECT_FALSE(cookie);
@@ -8591,7 +8792,7 @@ TEST_F(CookieMonsterTest, RejectsHostHttpPrefixCookiePath) {
       "__Host-Http-Test=1; path=/cookies/; secure; httponly";
   std::string url = https_www_foo_.url().spec() + "cookies/";
   std::unique_ptr<CanonicalCookie> cookie = CanonicalCookie::CreateForTesting(
-      GURL(url), cookie_line, base::Time::Now(),
+      GURL(url), cookie_line, base::Time::Now(), CookieSourceType::kOther,
       /*server_time=*/std::nullopt,
       /*cookie_partition_key=*/std::nullopt);
   EXPECT_FALSE(cookie);
@@ -8607,6 +8808,7 @@ TEST_F(CookieMonsterTest, AcceptsHostHttpPrefixCookie) {
   std::string cookie_line = "__Host-Http-Test=1; path=/; secure; httponly";
   std::unique_ptr<CanonicalCookie> cookie = CanonicalCookie::CreateForTesting(
       https_www_foo_.url(), cookie_line, base::Time::Now(),
+      CookieSourceType::kOther,
       /*server_time=*/std::nullopt,
       /*cookie_partition_key=*/std::nullopt);
   SetCanonicalCookie(cookie_monster.get(), std::move(cookie),
@@ -8624,6 +8826,7 @@ TEST_F(CookieMonsterTest, RejectsHostHttpPrefixCookieWithDomain) {
       "__Host-Http-Test=1; path=/; secure; httponly; domain=foo.com";
   std::unique_ptr<CanonicalCookie> cookie = CanonicalCookie::CreateForTesting(
       https_www_foo_.url(), cookie_line, base::Time::Now(),
+      CookieSourceType::kOther,
       /*server_time=*/std::nullopt,
       /*cookie_partition_key=*/std::nullopt);
   EXPECT_FALSE(cookie);
@@ -8646,11 +8849,12 @@ TEST_F(CookieMonsterTest, RejectsHiddenHttpPrefix) {
   std::unique_ptr<CanonicalCookie> cookie = CanonicalCookie::Create(
       https_www_foo_.url(), cookie_line, base::Time::Now(),
       /*server_time=*/std::nullopt,
-      /*cookie_partition_key=*/std::nullopt, CookieSourceType::kUnknown,
-      &status);
+      /*cookie_partition_key=*/std::nullopt, CookieSourceType::kOther, &status);
   EXPECT_FALSE(cookie);
   EXPECT_TRUE(status.HasExactlyExclusionReasonsForTesting(
-      {CookieInclusionStatus::ExclusionReason::EXCLUDE_INVALID_PREFIX}));
+      {CookieInclusionStatus::ExclusionReason::EXCLUDE_INVALID_PREFIX,
+       CookieInclusionStatus::ExclusionReason::
+           EXCLUDE_AMBIGUOUS_SERIALIZATION}));
 }
 
 // Test that hidden __Host-Http- prefixes in cookie values are rejected.
@@ -8668,11 +8872,107 @@ TEST_F(CookieMonsterTest, RejectsHiddenHostHttpPrefix) {
   std::unique_ptr<CanonicalCookie> cookie = CanonicalCookie::Create(
       https_www_foo_.url(), cookie_line, base::Time::Now(),
       /*server_time=*/std::nullopt,
-      /*cookie_partition_key=*/std::nullopt, CookieSourceType::kUnknown,
-      &status);
+      /*cookie_partition_key=*/std::nullopt, CookieSourceType::kOther, &status);
   EXPECT_FALSE(cookie);
   EXPECT_TRUE(status.HasExactlyExclusionReasonsForTesting(
-      {CookieInclusionStatus::ExclusionReason::EXCLUDE_INVALID_PREFIX}));
+      {CookieInclusionStatus::ExclusionReason::EXCLUDE_INVALID_PREFIX,
+       CookieInclusionStatus::ExclusionReason::
+           EXCLUDE_AMBIGUOUS_SERIALIZATION}));
+}
+
+TEST_F(CookieMonsterTest, InvalidHostDoesNotReceiveDomainCookies) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeature(features::kCookieRequireCompliantHost);
+
+  auto cm = std::make_unique<CookieMonster>(nullptr, net::NetLog::Get());
+  CookieOptions options = CookieOptions::MakeAllInclusive();
+
+  // Set a domain cookie on x.example.com for .example.com.
+  EXPECT_TRUE(CreateAndSetCookie(
+      cm.get(), GURL("http://x.example.com/"),
+      "session=secret123; Domain=.example.com; HttpOnly", options));
+  EXPECT_EQ(
+      "session=secret123",
+      GetCookiesWithOptions(cm.get(), GURL("http://x.example.com/"), options));
+
+  // Non-compliant subdomain hosts (e.g., '!' or >63-byte labels) must NOT
+  // receive the .example.com cookie and must record EXCLUDE_INVALID_HOST.
+  for (const GURL& invalid_url :
+       {GURL("http://a!b.example.com/"),
+        GURL("http://" + std::string(64, 'a') + ".example.com/")}) {
+    SCOPED_TRACE(invalid_url.spec());
+    EXPECT_EQ("", GetCookiesWithOptions(cm.get(), invalid_url, options));
+
+    CookieAccessResultList excluded = GetExcludedCookiesForURL(
+        cm.get(), invalid_url, CookiePartitionKeyCollection());
+    ASSERT_EQ(1u, excluded.size());
+    EXPECT_TRUE(
+        excluded[0].access_result.status.HasExactlyExclusionReasonsForTesting(
+            {CookieInclusionStatus::ExclusionReason::EXCLUDE_INVALID_HOST}));
+  }
+}
+
+TEST_F(CookieMonsterTest, InvalidHostDoesNotSetCookies) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeature(features::kCookieRequireCompliantHost);
+
+  auto cm = std::make_unique<CookieMonster>(nullptr, net::NetLog::Get());
+  CookieOptions options = CookieOptions::MakeAllInclusive();
+  // Setting cookies from a non-compliant HTTP host must also be rejected.
+  EXPECT_FALSE(CreateAndSetCookie(cm.get(), GURL("http://a!b.example.com/"),
+                                  "evil=1; Domain=.example.com", options));
+  EXPECT_EQ("", GetCookiesWithOptions(cm.get(), GURL("http://x.example.com/"),
+                                      options));
+}
+
+TEST_F(CookieMonsterTest, InvalidHostWarnsWhenFeatureDisabled) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndDisableFeature(features::kCookieRequireCompliantHost);
+
+  auto cm = std::make_unique<CookieMonster>(nullptr, net::NetLog::Get());
+  CookieOptions options = CookieOptions::MakeAllInclusive();
+
+  EXPECT_TRUE(CreateAndSetCookie(
+      cm.get(), GURL("http://x.example.com/"),
+      "session=secret123; Domain=.example.com; HttpOnly", options));
+
+  base::test::TestFuture<const CookieAccessResultList&,
+                         const CookieAccessResultList&>
+      get_future;
+  cm->GetCookieListWithOptionsAsync(GURL("http://a!b.example.com/"), options,
+                                    CookiePartitionKeyCollection(),
+                                    get_future.GetCallback());
+  const CookieAccessResultList& included = get_future.Get<0>();
+  ASSERT_EQ(1u, included.size());
+  EXPECT_EQ("session", included[0].cookie.Name());
+  EXPECT_TRUE(included[0].access_result.status.HasWarningReason(
+      CookieInclusionStatus::WarningReason::WARN_INVALID_HOST));
+}
+
+TEST_F(CookieMonsterTest, ValidHostCheckPreservesNonWebAndIPv6Urls) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeature(features::kCookieRequireCompliantHost);
+
+  auto cm = std::make_unique<CookieMonster>(nullptr, net::NetLog::Get());
+  base::test::TestFuture<bool> scheme_future;
+  cm->SetCookieableSchemes(
+      {"http", "https", "ws", "wss", "file", "chrome-extension", "custom"},
+      scheme_future.GetCallback());
+  ASSERT_TRUE(scheme_future.Get());
+
+  CookieOptions options = CookieOptions::MakeAllInclusive();
+  for (const GURL& valid_edge_url : {
+           GURL("file:///tmp/index.html"),
+           GURL("http://[::1]/"),
+           GURL("chrome-extension://abcdefghijklmnopabcdefghijklmnop/bg.html"),
+           GURL("custom://a!b.custom.host/"),
+       }) {
+    SCOPED_TRACE(valid_edge_url.spec());
+    EXPECT_TRUE(
+        CreateAndSetCookie(cm.get(), valid_edge_url, "edge=ok", options));
+    EXPECT_EQ("edge=ok",
+              GetCookiesWithOptions(cm.get(), valid_edge_url, options));
+  }
 }
 
 }  // namespace net

@@ -32,7 +32,6 @@ std::unique_ptr<message_center::Notification> CreateBaseNotificationForMessage(
       notification_id,
       /*title=*/l10n_util::GetStringUTF16(IDS_BOCA_NOTIFICATION_TITLE), message,
       /*display_source=*/std::u16string(),
-      /*origin_url=*/GURL(),
       message_center::NotifierId(
           message_center::NotifierType::SYSTEM_COMPONENT,
           BocaNotificationHandler::kSessionNotificationId,
@@ -115,18 +114,30 @@ void BocaNotificationHandler::HandleScreenShareStartedNotification(
   if (!message_center) {
     return;
   }
+
+  std::u16string receiver_name_utf16;
   if (receiver_name.empty()) {
-    return;
+    receiver_name_utf16 = l10n_util::GetStringUTF16(IDS_BOCA_UNKNOWN_RECEIVER);
+  } else {
+    receiver_name_utf16 = base::UTF8ToUTF16(receiver_name);
   }
 
   if (message_center->FindNotificationById(kScreenShareNotificationId)) {
+    message_center->UpdateNotification(
+        kScreenShareNotificationId,
+        CreateBaseNotificationForMessage(
+            kScreenShareNotificationId,
+            l10n_util::GetStringFUTF16(
+                IDS_BOCA_SHARE_SCREEN_NOTIFICATION_MESSAGE,
+                receiver_name_utf16),
+            /*has_button=*/false));
     return;
   }
 
   message_center->AddNotification(CreateBaseNotificationForMessage(
       kScreenShareNotificationId,
       l10n_util::GetStringFUTF16(IDS_BOCA_SHARE_SCREEN_NOTIFICATION_MESSAGE,
-                                 base::UTF8ToUTF16(receiver_name)),
+                                 receiver_name_utf16),
       /*has_button=*/false));
 }
 

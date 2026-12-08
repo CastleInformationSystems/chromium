@@ -4,39 +4,18 @@
 
 #include "mojo/public/cpp/system/platform_handle.h"
 
-#include "base/check_op.h"
+#include <stdint.h>
+
 #include "base/logging.h"
 #include "base/memory/platform_shared_memory_region.h"
 #include "base/memory/read_only_shared_memory_region.h"
 #include "base/memory/unsafe_shared_memory_region.h"
 #include "base/memory/writable_shared_memory_region.h"
 #include "base/notreached.h"
-#include "base/numerics/safe_conversions.h"
 #include "build/build_config.h"
 #include "mojo/public/cpp/platform/platform_handle_internal.h"
 
 namespace mojo {
-
-namespace {
-
-uint64_t ReleasePlatformHandleValueFromPlatformFile(
-    base::ScopedPlatformFile file) {
-#if BUILDFLAG(IS_WIN)
-  return reinterpret_cast<uint64_t>(file.Take());
-#else
-  return static_cast<uint64_t>(file.release());
-#endif
-}
-
-base::ScopedPlatformFile PlatformFileFromPlatformHandleValue(uint64_t value) {
-#if BUILDFLAG(IS_WIN)
-  return base::ScopedPlatformFile(reinterpret_cast<base::PlatformFile>(value));
-#else
-  return base::ScopedPlatformFile(static_cast<base::PlatformFile>(value));
-#endif
-}
-
-}  // namespace
 
 ScopedSharedBufferHandle WrapPlatformSharedMemoryRegion(
     base::subtle::PlatformSharedMemoryRegion region) {
@@ -239,41 +218,6 @@ PlatformHandle UnwrapPlatformHandle(ScopedHandle handle) {
   return PlatformHandle::FromMojoPlatformHandle(&platform_handle);
 }
 
-ScopedHandle WrapPlatformFile(base::ScopedPlatformFile platform_file) {
-  MojoPlatformHandle platform_handle;
-  platform_handle.struct_size = sizeof(MojoPlatformHandle);
-  platform_handle.type = kPlatformFileHandleType;
-  platform_handle.value =
-      ReleasePlatformHandleValueFromPlatformFile(std::move(platform_file));
-
-  MojoHandle mojo_handle;
-  MojoResult result =
-      MojoWrapPlatformHandle(&platform_handle, nullptr, &mojo_handle);
-  CHECK_EQ(result, MOJO_RESULT_OK);
-
-  return ScopedHandle(Handle(mojo_handle));
-}
-
-MojoResult UnwrapPlatformFile(ScopedHandle handle,
-                              base::ScopedPlatformFile* file) {
-  MojoPlatformHandle platform_handle;
-  platform_handle.struct_size = sizeof(MojoPlatformHandle);
-  MojoResult result = MojoUnwrapPlatformHandle(handle.release().value(),
-                                               nullptr, &platform_handle);
-  if (result != MOJO_RESULT_OK) {
-    return result;
-  }
-
-  if (platform_handle.type == MOJO_PLATFORM_HANDLE_TYPE_INVALID) {
-    *file = base::ScopedPlatformFile();
-  } else {
-    CHECK_EQ(platform_handle.type, kPlatformFileHandleType);
-    *file = PlatformFileFromPlatformHandleValue(platform_handle.value);
-  }
-
-  return MOJO_RESULT_OK;
-}
-
 ScopedSharedBufferHandle WrapReadOnlySharedMemoryRegion(
     base::ReadOnlySharedMemoryRegion region) {
   return WrapPlatformSharedMemoryRegion(
@@ -297,20 +241,35 @@ ScopedSharedBufferHandle WrapWritableSharedMemoryRegion(
 
 base::ReadOnlySharedMemoryRegion UnwrapReadOnlySharedMemoryRegion(
     ScopedSharedBufferHandle handle) {
-  return base::ReadOnlySharedMemoryRegion::Deserialize(
-      UnwrapPlatformSharedMemoryRegion(std::move(handle)));
+  auto region = UnwrapPlatformSharedMemoryRegion(std::move(handle));
+  if (!region.IsValid() ||
+      region.GetMode() !=
+          base::subtle::PlatformSharedMemoryRegion::Mode::kReadOnly) {
+    return base::ReadOnlySharedMemoryRegion();
+  }
+  return base::ReadOnlySharedMemoryRegion::Deserialize(std::move(region));
 }
 
 base::UnsafeSharedMemoryRegion UnwrapUnsafeSharedMemoryRegion(
     ScopedSharedBufferHandle handle) {
-  return base::UnsafeSharedMemoryRegion::Deserialize(
-      UnwrapPlatformSharedMemoryRegion(std::move(handle)));
+  auto region = UnwrapPlatformSharedMemoryRegion(std::move(handle));
+  if (!region.IsValid() ||
+      region.GetMode() !=
+          base::subtle::PlatformSharedMemoryRegion::Mode::kUnsafe) {
+    return base::UnsafeSharedMemoryRegion();
+  }
+  return base::UnsafeSharedMemoryRegion::Deserialize(std::move(region));
 }
 
 base::WritableSharedMemoryRegion UnwrapWritableSharedMemoryRegion(
     ScopedSharedBufferHandle handle) {
-  return base::WritableSharedMemoryRegion::Deserialize(
-      UnwrapPlatformSharedMemoryRegion(std::move(handle)));
+  auto region = UnwrapPlatformSharedMemoryRegion(std::move(handle));
+  if (!region.IsValid() ||
+      region.GetMode() !=
+          base::subtle::PlatformSharedMemoryRegion::Mode::kWritable) {
+    return base::WritableSharedMemoryRegion();
+  }
+  return base::WritableSharedMemoryRegion::Deserialize(std::move(region));
 }
 
 }  // namespace mojo

@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <initializer_list>
+#include <map>
 #include <memory>
 #include <optional>
 #include <string>
@@ -19,12 +20,14 @@
 #include "base/memory/ptr_util.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/raw_ref.h"
+#include "base/memory/self_deleting.h"
 #include "base/path_service.h"
 #include "base/run_loop.h"
 #include "base/strings/strcat.h"
 #include "base/strings/string_util.h"
 #include "base/strings/stringprintf.h"
 #include "base/strings/utf_string_conversions.h"
+#include "base/task/sequenced_task_runner.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/test/bind.h"
 #include "base/test/gtest_util.h"
@@ -36,10 +39,14 @@
 #include "build/build_config.h"
 #include "components/input/timeout_monitor.h"
 #include "components/viz/common/features.h"
+#include "content/browser/back_forward_cache/back_forward_cache_impl.h"
+#include "content/browser/bad_message.h"
 #include "content/browser/browser_main_loop.h"
+#include "content/browser/renderer_host/initiator_navigation_state_impl.h"
 #include "content/browser/renderer_host/navigation_request.h"
 #include "content/browser/renderer_host/origin_trial_state_host_impl.h"
 #include "content/browser/renderer_host/render_process_host_impl.h"
+#include "content/browser/renderer_host/text_input_manager.h"
 #include "content/browser/sms/test/mock_sms_provider.h"
 #include "content/browser/web_contents/web_contents_impl.h"
 #include "content/common/content_navigation_policy.h"
@@ -48,13 +55,19 @@
 #include "content/common/frame.mojom-test-utils.h"
 #include "content/common/frame_messages.mojom.h"
 #include "content/public/browser/browser_context.h"
+#include "content/public/browser/browser_task_traits.h"
+#include "content/public/browser/browser_thread.h"
 #include "content/public/browser/cors_origin_pattern_setter.h"
 #include "content/public/browser/document_service.h"
 #include "content/public/browser/document_user_data.h"
+#include "content/public/browser/focused_node_details.h"
+#include "content/public/browser/global_routing_id.h"
 #include "content/public/browser/javascript_dialog_manager.h"
+#include "content/public/browser/network_service_util.h"
 #include "content/public/browser/origin_trials_controller_delegate.h"
 #include "content/public/browser/page_user_data.h"
 #include "content/public/browser/render_frame_host.h"
+#include "content/public/browser/storage_partition.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_contents_observer.h"
 #include "content/public/common/content_client.h"
@@ -79,6 +92,7 @@
 #include "content/public/test/test_navigation_throttle.h"
 #include "content/public/test/test_navigation_throttle_inserter.h"
 #include "content/public/test/test_utils.h"
+#include "content/public/test/update_user_activation_state_interceptor.h"
 #include "content/public/test/url_loader_interceptor.h"
 #include "content/shell/browser/shell.h"
 #include "content/test/content_browser_test_utils_internal.h"
@@ -95,17 +109,22 @@
 #include "net/test/embedded_test_server/controllable_http_response.h"
 #include "net/test/embedded_test_server/default_handlers.h"
 #include "net/test/embedded_test_server/embedded_test_server.h"
+#include "net/test/embedded_test_server/expectation_handler.h"
 #include "net/test/embedded_test_server/http_request.h"
 #include "net/test/embedded_test_server/request_handler_util.h"
 #include "net/traffic_annotation/network_traffic_annotation_test_helper.h"
 #include "services/metrics/public/cpp/ukm_source_id.h"
+#include "services/network/public/cpp/constants.h"
 #include "services/network/public/cpp/features.h"
 #include "services/network/public/cpp/network_switches.h"
 #include "services/network/public/cpp/resource_request.h"
 #include "services/network/public/cpp/simple_url_loader.h"
+#include "services/network/public/cpp/url_loader_factory_builder.h"
+#include "services/network/public/mojom/clear_data_filter.mojom.h"
 #include "services/network/public/mojom/connection_change_observer_client.mojom.h"
 #include "services/network/public/mojom/network_context.mojom.h"
 #include "services/network/public/mojom/url_loader_factory.mojom.h"
+#include "services/network/test/test_url_loader_client.h"
 #include "services/network/test/test_url_loader_factory.h"
 #include "services/service_manager/public/cpp/interface_provider.h"
 #include "testing/gtest/include/gtest/gtest.h"
@@ -115,6 +134,7 @@
 #include "third_party/blink/public/mojom/browser_interface_broker.mojom-test-utils.h"
 #include "third_party/blink/public/mojom/frame/frame.mojom-test-utils.h"
 #include "third_party/blink/public/mojom/navigation/navigation_params.mojom.h"
+#include "third_party/blink/public/mojom/use_counter/metrics/web_feature.mojom.h"
 #include "url/gurl.h"
 #include "url/origin.h"
 
@@ -173,12 +193,14 @@ class FirstPartySchemeContentBrowserClient
 
   ~FirstPartySchemeContentBrowserClient() override = default;
 
-  bool ShouldTreatURLSchemeAsFirstPartyWhenTopLevel(
-      std::string_view scheme,
+  bool ShouldTreatAsFirstPartyWhenTopLevel(
+      const url::Origin& top_frame_origin,
       bool is_embedded_origin_secure) override {
-    if (is_embedded_origin_secure && scheme == "trustmeifembeddingsecure")
+    if (is_embedded_origin_secure &&
+        top_frame_origin.scheme() == "trustmeifembeddingsecure") {
       return true;
-    return scheme == "trustme";
+    }
+    return top_frame_origin.scheme() == "trustme";
   }
 
   mojo::PendingRemote<network::mojom::URLLoaderFactory>
@@ -208,10 +230,36 @@ class FirstPartySchemeContentBrowserClient
       trustmeifembeddingsecure_factory_;
 };
 
+class BlockedNavigationDelegate : public WebContentsDelegate {
+ public:
+  explicit BlockedNavigationDelegate(WebContents* web_contents)
+      : web_contents_(web_contents) {
+    web_contents_->SetDelegate(this);
+  }
+
+  ~BlockedNavigationDelegate() override { web_contents_->SetDelegate(nullptr); }
+
+  void OnDidBlockNavigation(
+      WebContents* web_contents,
+      const GURL& blocked_url,
+      const GURL& initiator_url,
+      const url::Origin& initiator_origin,
+      scoped_refptr<InitiatorNavigationState> initiator_navigation_state,
+      blink::mojom::NavigationBlockedReason reason) override {
+    ++blocked_navigation_count_;
+  }
+
+  int blocked_navigation_count() const { return blocked_navigation_count_; }
+
+ private:
+  raw_ptr<WebContents> web_contents_;
+  int blocked_navigation_count_ = 0;
+};
+
 }  // namespace
 
 // TODO(mlamouri): part of these tests were removed because they were dependent
-// on an environment were focus is guaranteed. This is only for
+// on an environment where focus is guaranteed. This is only for
 // interactive_ui_tests so these bits need to move there.
 // See https://crbug.com/491535
 class RenderFrameHostImplBrowserTest : public ContentBrowserTest {
@@ -262,6 +310,21 @@ class RenderFrameHostImplBrowserTest : public ContentBrowserTest {
 
   RenderFrameHostImpl* root_frame_host() const {
     return web_contents()->GetPrimaryMainFrame();
+  }
+
+  // Focuses the element with `id` via script (simulated taps can miss on
+  // Android) and waits for its focus change and text input state to reach the
+  // browser.
+  void FocusAndWaitForTextInputState(const std::string& id) {
+    ASSERT_TRUE(ExecJs(web_contents(),
+                       JsReplace("document.getElementById($1).focus();", id)));
+    const int node_id = GetDOMNodeId(*root_frame_host(), "#" + id).value();
+    ASSERT_TRUE(base::test::RunUntil([&] {
+      auto* state = web_contents()->GetTextInputManager()->GetTextInputState();
+      return state && state->node_id == node_id &&
+             root_frame_host()->GetFocusedDOMNodeId().GetUnsafeValue() ==
+                 node_id;
+    })) << id;
   }
 
  private:
@@ -507,7 +570,8 @@ IN_PROC_BROWSER_TEST_F(RenderFrameHostImplBrowserTest, IsFocused_Change) {
         ExecJs(web_contents()->GetPrimaryMainFrame(), "focus" + frame + "()"));
 
     // The main frame is not the focused frame in the frame tree but the main
-    // frame is focused per RFHI rules because one of its descendant is focused.
+    // frame is focused per RFHI rules because one of its descendants is
+    // focused.
     // TODO(mlamouri): we should check the frame focus state per RFHI, see the
     // general comment at the beginning of this test file.
     EXPECT_NE(web_contents()->GetPrimaryMainFrame(),
@@ -564,6 +628,78 @@ IN_PROC_BROWSER_TEST_F(RenderFrameHostImplBrowserTest,
   web_contents()->WasHidden();
   EXPECT_EQ(PageVisibilityState::kHidden,
             web_contents()->GetPrimaryMainFrame()->GetVisibilityState());
+}
+
+// Test that a cross-process subframe reports the same visibility as the page
+// that embeds it. This is a regression test for a bug where the visibility
+// state was looked up through the subframe's RenderViewHost, whose widget never
+// gets a RenderWidgetHostView for out-of-process iframes, causing them to
+// always report kHidden.
+IN_PROC_BROWSER_TEST_F(RenderFrameHostImplBrowserTest,
+                       GetVisibilityState_CrossProcessIframe) {
+  IsolateAllSitesForTesting(base::CommandLine::ForCurrentProcess());
+  EXPECT_TRUE(NavigateToURL(
+      shell(), embedded_test_server()->GetURL(
+                   "a.com", "/cross_site_iframe_factory.html?a(b)")));
+  RenderFrameHostImpl* main_frame = web_contents()->GetPrimaryMainFrame();
+  RenderFrameHostImpl* child_frame =
+      main_frame->child_at(0)->current_frame_host();
+  ASSERT_TRUE(child_frame->IsCrossProcessSubframe());
+
+  web_contents()->WasShown();
+  EXPECT_EQ(PageVisibilityState::kVisible, main_frame->GetVisibilityState());
+  EXPECT_EQ(PageVisibilityState::kVisible, child_frame->GetVisibilityState());
+
+  web_contents()->WasHidden();
+  EXPECT_EQ(PageVisibilityState::kHidden, main_frame->GetVisibilityState());
+  EXPECT_EQ(PageVisibilityState::kHidden, child_frame->GetVisibilityState());
+
+  // A hidden page that is being captured keeps painting (kHiddenButPainting).
+  // A RenderWidgetHostViewChildFrame cannot tell this state apart from being
+  // visible on its own, so the subframe must defer to the root view and report
+  // the same state as the main frame, whatever the platform view reports.
+  base::ScopedClosureRunner capture_handle =
+      web_contents()->IncrementCapturerCount(gfx::Size(), /*stay_hidden=*/true,
+                                             /*stay_awake=*/false,
+                                             /*is_activity=*/false);
+  EXPECT_EQ(main_frame->GetVisibilityState(),
+            child_frame->GetVisibilityState());
+  capture_handle.RunAndReset();
+  EXPECT_EQ(PageVisibilityState::kHidden, main_frame->GetVisibilityState());
+  EXPECT_EQ(PageVisibilityState::kHidden, child_frame->GetVisibilityState());
+
+  web_contents()->WasShown();
+  EXPECT_EQ(PageVisibilityState::kVisible, main_frame->GetVisibilityState());
+  EXPECT_EQ(PageVisibilityState::kVisible, child_frame->GetVisibilityState());
+}
+
+// Test that a cross-process subframe whose view is no longer embedded in the
+// page reports kHidden. Here the subframe is swapped out by a cross-process
+// navigation and kept alive to run unload handlers: its widget was never
+// hidden, but its RenderWidgetHostViewChildFrame has been detached from the
+// frame connector, so it cannot be on screen.
+IN_PROC_BROWSER_TEST_F(RenderFrameHostImplBrowserTest,
+                       GetVisibilityState_SwappedOutCrossProcessIframe) {
+  IsolateAllSitesForTesting(base::CommandLine::ForCurrentProcess());
+  EXPECT_TRUE(NavigateToURL(
+      shell(), embedded_test_server()->GetURL(
+                   "a.com", "/cross_site_iframe_factory.html?a(b)")));
+  RenderFrameHostImpl* main_frame = web_contents()->GetPrimaryMainFrame();
+  RenderFrameHostImpl* rfh_b = main_frame->child_at(0)->current_frame_host();
+  ASSERT_TRUE(rfh_b->IsCrossProcessSubframe());
+  EXPECT_EQ(PageVisibilityState::kVisible, rfh_b->GetVisibilityState());
+
+  // Keep `rfh_b` alive after it is swapped out.
+  LeaveInPendingDeletionState(rfh_b);
+  EXPECT_TRUE(NavigateIframeToURL(
+      web_contents(), "child-0",
+      embedded_test_server()->GetURL("c.com", "/title1.html")));
+  RenderFrameHostImpl* rfh_c = main_frame->child_at(0)->current_frame_host();
+  ASSERT_NE(rfh_b, rfh_c);
+  ASSERT_TRUE(rfh_b->IsPendingDeletion());
+
+  EXPECT_EQ(PageVisibilityState::kHidden, rfh_b->GetVisibilityState());
+  EXPECT_EQ(PageVisibilityState::kVisible, rfh_c->GetVisibilityState());
 }
 
 // Check that the URLLoaderFactories created by RenderFrameHosts for renderers
@@ -713,9 +849,10 @@ class RenderFrameHostImplForBeforeUnloadInterceptor
   using RenderFrameHostImpl::RenderFrameHostImpl;
 
   void SendBeforeUnload(bool is_reload,
-                        base::WeakPtr<RenderFrameHostImpl> rfh,
-                        bool for_legacy) override {
-    rfh->GetAssociatedLocalFrame()->BeforeUnload(is_reload, base::DoNothing());
+                        bool should_run_before_unload_asynchronously,
+                        base::WeakPtr<RenderFrameHostImpl> rfh) override {
+    rfh->GetAssociatedLocalFrame()->BeforeUnload(
+        is_reload, /*force_to_proceed=*/false, base::DoNothing());
   }
 
  private:
@@ -736,14 +873,16 @@ class RenderFrameHostFactoryForBeforeUnloadInterceptor
       const blink::LocalFrameToken& frame_token,
       const blink::DocumentToken& document_token,
       base::UnguessableToken devtools_frame_token,
+      const blink::InitiatorStateToken& initiator_state_token,
       bool renderer_initiated_creation,
       RenderFrameHostImpl::LifecycleStateImpl lifecycle_state,
       scoped_refptr<BrowsingContextState> browsing_context_state) override {
     return base::WrapUnique(new RenderFrameHostImplForBeforeUnloadInterceptor(
         site_instance, std::move(render_view_host), delegate, frame_tree,
         frame_tree_node, routing_id, std::move(frame_remote), frame_token,
-        document_token, devtools_frame_token, renderer_initiated_creation,
-        lifecycle_state, std::move(browsing_context_state),
+        document_token, devtools_frame_token, initiator_state_token,
+        renderer_initiated_creation, lifecycle_state,
+        std::move(browsing_context_state),
         frame_tree_node->frame_owner_element_type(), frame_tree_node->parent(),
         frame_tree_node->fenced_frame_status()));
   }
@@ -918,6 +1057,105 @@ IN_PROC_BROWSER_TEST_F(RenderFrameHostImplBrowserTest,
   // there should be no beforeunload dialog.
   shell()->LoadURL(GURL("about:blank"));
   EXPECT_TRUE(WaitForLoadStop(web_contents()));
+
+  web_contents()->SetDelegate(nullptr);
+}
+
+// Tests that CouldDisplayBeforeUnloadDialog() correctly tracks both the
+// presence of a beforeunload handler and sticky user activation.
+IN_PROC_BROWSER_TEST_F(RenderFrameHostImplBrowserTest,
+                       CouldDisplayBeforeUnloadDialog) {
+  EXPECT_TRUE(
+      NavigateToURL(shell(), embedded_test_server()->GetURL("/title1.html")));
+  RenderFrameHostImpl* rfh = root_frame_host();
+
+  // Disable the hang monitor to avoid races, but do not trigger user activation
+  // yet as we need to test the state without activation first.
+  PrepContentsForBeforeUnloadTest(web_contents(),
+                                  /*trigger_user_activation=*/false);
+
+  // 1. Initially false (no handler, no activation).
+  EXPECT_FALSE(rfh->CouldDisplayBeforeUnloadDialog());
+
+  // 2. Add handler without user gesture, still false (no activation).
+  ASSERT_TRUE(ExecJs(rfh, "window.onbeforeunload = () => 'x';",
+                     EXECUTE_SCRIPT_NO_USER_GESTURE));
+  EXPECT_FALSE(rfh->CouldDisplayBeforeUnloadDialog());
+
+  // 3. Provide user activation, should be true.
+  rfh->ActivateUserActivation(
+      blink::mojom::UserActivationNotificationType::kTest);
+  EXPECT_TRUE(rfh->CouldDisplayBeforeUnloadDialog());
+
+  // 4. Remove handler, should be false again.
+  ASSERT_TRUE(ExecJs(rfh, "window.onbeforeunload = null;",
+                     EXECUTE_SCRIPT_NO_USER_GESTURE));
+  EXPECT_FALSE(rfh->CouldDisplayBeforeUnloadDialog());
+
+  // 5. Re-add handler, should be true (activation is sticky).
+  ASSERT_TRUE(ExecJs(rfh, "window.onbeforeunload = () => 'x';",
+                     EXECUTE_SCRIPT_NO_USER_GESTURE));
+  EXPECT_TRUE(rfh->CouldDisplayBeforeUnloadDialog());
+
+  // 6. Cleanup: Remove handler to allow navigation without a dialog.
+  ASSERT_TRUE(ExecJs(rfh, "window.onbeforeunload = null;",
+                     EXECUTE_SCRIPT_NO_USER_GESTURE));
+
+  // 7. Navigate away, should be false (activation reset for new document).
+  EXPECT_TRUE(
+      NavigateToURL(shell(), embedded_test_server()->GetURL("/title2.html")));
+  rfh = root_frame_host();
+
+  // Disable the hang monitor for the new document as well.
+  PrepContentsForBeforeUnloadTest(web_contents(),
+                                  /*trigger_user_activation=*/false);
+  EXPECT_FALSE(rfh->CouldDisplayBeforeUnloadDialog());
+}
+
+class RenderFrameHostImplUserActivationBeforeUnloadBrowserTest
+    : public RenderFrameHostImplBrowserTest {
+ public:
+  RenderFrameHostImplUserActivationBeforeUnloadBrowserTest() {
+    feature_list_.InitAndEnableFeature(
+        features::kEnforceUserActivationForBeforeUnload);
+  }
+
+ private:
+  base::test::ScopedFeatureList feature_list_;
+};
+
+// Tests that the browser process blocks a beforeunload dialog if the frame
+// does not have user activation, even if requested by the renderer.
+IN_PROC_BROWSER_TEST_F(RenderFrameHostImplUserActivationBeforeUnloadBrowserTest,
+                       BeforeUnloadDialogBlockedByBrowserActivationCheck) {
+  TestJavaScriptDialogManager dialog_manager;
+  web_contents()->SetDelegate(&dialog_manager);
+
+  EXPECT_TRUE(
+      NavigateToURL(shell(), embedded_test_server()->GetURL("/title1.html")));
+  RenderFrameHostImpl* rfh = root_frame_host();
+
+  // Disable the hang monitor to avoid races.
+  PrepContentsForBeforeUnloadTest(web_contents(),
+                                  /*trigger_user_activation=*/false);
+
+  // Add handler without user gesture.
+  ASSERT_TRUE(ExecJs(rfh, "window.onbeforeunload = () => 'x';",
+                     EXECUTE_SCRIPT_NO_USER_GESTURE));
+
+  // Call RunBeforeUnloadConfirm directly, bypassing renderer checks.
+  bool callback_ran = false;
+  rfh->RunBeforeUnloadConfirm(true,
+                              base::BindLambdaForTesting([&](bool success) {
+                                EXPECT_TRUE(success);
+                                callback_ran = true;
+                              }));
+
+  // Verify the callback was called synchronously.
+  EXPECT_TRUE(callback_ran);
+
+  // Verify no dialog was shown because browser-side check blocked it.
+  EXPECT_EQ(0, dialog_manager.num_beforeunload_dialogs_seen());
 
   web_contents()->SetDelegate(nullptr);
 }
@@ -1756,15 +1994,23 @@ class RenderFrameHostImplBeforeUnloadBrowserTest
     SHOW_DIALOG = 1,
     SEND_PING = 2,
   };
-  void InstallBeforeUnloadHandler(FrameTreeNode* ftn,
-                                  int before_unload_options) {
+  void InstallBeforeUnloadHandler(
+      FrameTreeNode* ftn,
+      int before_unload_options,
+      int options = EXECUTE_SCRIPT_DEFAULT_OPTIONS,
+      const base::TimeDelta delay = base::TimeDelta()) {
     std::string script = "window.onbeforeunload = () => { ";
+    if (!delay.is_zero()) {
+      script += "const until = Date.now() + " +
+                base::NumberToString(delay.InMilliseconds()) + "; " +
+                "while (Date.now() < until); ";
+    }
     if (before_unload_options & SEND_PING)
       script += "domAutomationController.send('ping'); ";
     if (before_unload_options & SHOW_DIALOG)
       script += "return 'x'; ";
     script += " }";
-    EXPECT_TRUE(ExecJs(ftn, script));
+    EXPECT_TRUE(ExecJs(ftn, script, options));
   }
 
   int RetrievePingsFromMessageQueue(DOMMessageQueue* msg_queue) {
@@ -1778,6 +2024,16 @@ class RenderFrameHostImplBeforeUnloadBrowserTest
         ++num_pings;
     }
     return num_pings;
+  }
+
+  void NotifyUserActivation(RenderFrameHostImpl* render_frame_host_impl) {
+    UpdateUserActivationStateInterceptor user_activation_interceptor(
+        render_frame_host_impl);
+    base::RunLoop run_loop;
+    user_activation_interceptor.set_quit_handler(run_loop.QuitClosure());
+    render_frame_host_impl->GetAssociatedLocalFrame()->NotifyUserActivation(
+        blink::mojom::UserActivationNotificationType::kTest);
+    run_loop.Run();
   }
 
  protected:
@@ -2222,12 +2478,13 @@ IN_PROC_BROWSER_TEST_F(RenderFrameHostImplBeforeUnloadBrowserTest,
 }
 
 // During a complex WebContents destruction, test resuming a navigation, due to
-// of a beforeunloader. This is a regersion test for: https://crbug.com/1147567.
+// of a beforeunloader. This is a regression test for:
+// https://crbug.com/1147567.
 // - Start from A(B(C))
 // - C adds a beforeunload handler.
 // - B starts a navigation, waiting for C.
 // - The WebContents is closed, which deletes C, then B, then A.
-// When deleting C, the navigations in B can begin, but this happen while B was
+// When deleting C, the navigations in B can begin, but this happens while B was
 // destructing itself.
 //
 // Note: This needs 3 nested documents instead of 2, because deletion of the
@@ -2797,7 +3054,6 @@ IN_PROC_BROWSER_TEST_F(RenderFrameHostImplBrowserTest, FastNavigationAbort) {
   // NavigationHandleGrabber::SendingNavigationCommitted(). The navigation
   // should get aborted because of the document.open() in the navigating RFH.
   NavigationHandleGrabber observer(web_contents());
-  const std::u16string title = u"done";
   EXPECT_TRUE(ExecJs(web_contents(), "window.location.href='/title2.html'"));
   observer.WaitForTitle2();
   // Flush IPCs to make sure the renderer didn't tell us to navigate. Need to
@@ -3952,25 +4208,11 @@ IN_PROC_BROWSER_TEST_F(
   EXPECT_FALSE(root_frame_host()->HasPendingCommitNavigation());
 }
 
-// TODO(japhet): Remove this helper class and use RenderFrameHostImplBrowserTest
-// when blink::features::kNavigateEventCommitBehavior is removed.
-class RenderFrameHostImplCommitBehaviorBrowserTest
-    : public RenderFrameHostImplBrowserTest {
- public:
-  RenderFrameHostImplCommitBehaviorBrowserTest() {
-    scoped_feature_list_.InitAndEnableFeature(
-        blink::features::kNavigateEventCommitBehavior);
-  }
-
- protected:
-  base::test::ScopedFeatureList scoped_feature_list_;
-};
-
 // Tests that when the navigation API intercepts and defers a commit, then
 // a second navigation preempts the deferred commit, no NavigationHandles are
 // leaked.
 IN_PROC_BROWSER_TEST_F(
-    RenderFrameHostImplCommitBehaviorBrowserTest,
+    RenderFrameHostImplBrowserTest,
     DeferredAndPreemptedSameDocumentNavigationsShouldNotLeakNavigationHandles) {
   GURL main_url(embedded_test_server()->GetURL("foo.com", "/title1.html"));
   ASSERT_TRUE(NavigateToURL(shell(), main_url));
@@ -4007,7 +4249,7 @@ IN_PROC_BROWSER_TEST_F(
 // Tests that when the navigation API intercepts and defers a commit, then
 // the commit is aborted by script, no NavigationHandles are leaked.
 IN_PROC_BROWSER_TEST_F(
-    RenderFrameHostImplCommitBehaviorBrowserTest,
+    RenderFrameHostImplBrowserTest,
     DeferredAndRejectedSameDocumentNavigationsShouldntLeakNavigationHandles) {
   GURL main_url(embedded_test_server()->GetURL("foo.com", "/title1.html"));
   ASSERT_TRUE(NavigateToURL(shell(), main_url));
@@ -4511,7 +4753,6 @@ IN_PROC_BROWSER_TEST_F(RenderFrameHostImplBrowserTest,
   EXPECT_TRUE(
       NavigateToURL(shell(), embedded_test_server()->GetURL("/title2.html")));
   main_frame = web_contents()->GetPrimaryMainFrame();
-  BackForwardCacheBlockingDetails empty_vector;
   main_frame->DidChangeBackForwardCacheDisablingFeatures(
       CreateBlockingDetails({}));
 }
@@ -5178,6 +5419,37 @@ IN_PROC_BROWSER_TEST_F(RenderFrameHostImplBrowserTest,
 }
 
 IN_PROC_BROWSER_TEST_F(RenderFrameHostImplBrowserTest,
+                       SandboxedFileFrameFragmentNavigation) {
+  GURL parent_url = GetFileURL(FILE_PATH_LITERAL("title1.html"));
+  GURL child_url = GetFileURL(FILE_PATH_LITERAL("title2.html"));
+  ASSERT_TRUE(NavigateToURL(shell(), parent_url));
+  ASSERT_TRUE(ExecJs(web_contents(), JsReplace(R"(
+      const frame = document.createElement('iframe');
+      frame.sandbox = 'allow-scripts';
+      frame.src = $1;
+      document.body.appendChild(frame);
+  )",
+                                               child_url)));
+  ASSERT_TRUE(WaitForLoadStop(web_contents()));
+
+  RenderFrameHost* child = ChildFrameAt(root_frame_host(), 0);
+  ASSERT_TRUE(child);
+  ASSERT_TRUE(child->GetLastCommittedOrigin().opaque());
+  ASSERT_EQ(child_url, child->GetLastCommittedURL());
+
+  EXPECT_TRUE(ExecJs(child, "location.hash = 'top'"));
+  EXPECT_EQ(child_url.Resolve("#top"), child->GetLastCommittedURL());
+  EXPECT_EQ(child, ChildFrameAt(root_frame_host(), 0));
+
+  WebContentsConsoleObserver console_observer(web_contents());
+  console_observer.SetPattern("Not allowed to load local resource: file:*");
+  GURL other_url = GetFileURL(FILE_PATH_LITERAL("title3.html"));
+  EXPECT_TRUE(ExecJs(child, JsReplace("location.href = $1", other_url)));
+  ASSERT_TRUE(console_observer.Wait());
+  EXPECT_EQ(child_url.Resolve("#top"), child->GetLastCommittedURL());
+}
+
+IN_PROC_BROWSER_TEST_F(RenderFrameHostImplBrowserTest,
                        ComputeSiteForCookiesParentNavigatedAway) {
   // Navigate to site with same-domain frame, save a RenderFrameHostImpl to
   // the child.
@@ -5807,8 +6079,9 @@ IN_PROC_BROWSER_TEST_F(ContentBrowserTest, LoadingStateResetOnNavigation) {
 
 IN_PROC_BROWSER_TEST_F(ContentBrowserTest,
                        LoadingStateIsNotResetOnFailedNavigation) {
-  net::test_server::ControllableHttpResponse document2_response(
-      embedded_test_server(), "/document2");
+  net::test_server::ExpectationHandler handler(embedded_test_server());
+  handler.OnRequest("/document2")
+      .RespondWith(net::HTTP_NO_CONTENT, "text/html; charset=utf-8", "");
 
   EXPECT_TRUE(embedded_test_server()->Start());
   GURL url1(embedded_test_server()->GetURL("/title1.html"));
@@ -5834,12 +6107,6 @@ IN_PROC_BROWSER_TEST_F(ContentBrowserTest,
   shell()->LoadURL(url2);
   EXPECT_TRUE(navigation_manager.WaitForRequestStart());
   navigation_manager.ResumeNavigation();
-  document2_response.WaitForRequest();
-
-  document2_response.Send(
-      "HTTP/1.1 204 No Content\r\n"
-      "Content-Type: text/html; charset=utf-8\r\n"
-      "\r\n");
   ASSERT_TRUE(navigation_manager.WaitForNavigationFinished());
 
   EXPECT_TRUE(rfhi->IsDOMContentLoaded());
@@ -6139,7 +6406,7 @@ IN_PROC_BROWSER_TEST_F(RenderFrameHostImplBrowserTest,
   SetupRemoteObjectInvocation(shell(), url);
 
   std::string kScript = "testObject.getInnerId();";
-  EXPECT_THAT(EvalJs(web_contents(), kScript), EvalJsResult::IsError());
+  EXPECT_FALSE(ExecJs(web_contents(), kScript));
 }
 
 // TODO(crbug.com/40236762): This test is flaky.
@@ -6163,7 +6430,7 @@ IN_PROC_BROWSER_TEST_F(RenderFrameHostImplBrowserTest,
   SetupRemoteObjectInvocation(shell(), url);
 
   std::string kScript = "testObject.readArray([6, 8, 2]);";
-  EXPECT_THAT(EvalJs(web_contents(), kScript), EvalJsResult::IsOk());
+  EXPECT_TRUE(ExecJs(web_contents(), kScript));
   EXPECT_EQ(
       3, injector.GetObjectHost().GetMockObject()->get_num_elements_received());
 }
@@ -7264,7 +7531,7 @@ IN_PROC_BROWSER_TEST_F(RenderFrameHostImplBrowserTest,
   }
 }
 
-IN_PROC_BROWSER_TEST_F(RenderFrameHostImplBrowserTest, GetSiblings) {
+IN_PROC_BROWSER_TEST_F(RenderFrameHostImplBrowserTest, PreviousSibling) {
   IsolateAllSitesForTesting(base::CommandLine::ForCurrentProcess());
   // Use actual FrameTreeNode id values in URL.
   GURL main_url(embedded_test_server()->GetURL(
@@ -7278,23 +7545,18 @@ IN_PROC_BROWSER_TEST_F(RenderFrameHostImplBrowserTest, GetSiblings) {
   FrameTreeNode* ftn5 = ftn3->child_at(0);
 
   // Check root node.
-  EXPECT_EQ(ftn1->current_frame_host()->NextSibling(), nullptr);
   EXPECT_EQ(ftn1->current_frame_host()->PreviousSibling(), nullptr);
 
   // Check first child of root (leaf node).
-  EXPECT_EQ(ftn2->current_frame_host()->NextSibling(), ftn3);
   EXPECT_EQ(ftn2->current_frame_host()->PreviousSibling(), nullptr);
 
   // Check second child of root (has child).
-  EXPECT_EQ(ftn3->current_frame_host()->NextSibling(), ftn4);
   EXPECT_EQ(ftn3->current_frame_host()->PreviousSibling(), ftn2);
 
   // Check third child of root (leaf).
-  EXPECT_EQ(ftn4->current_frame_host()->NextSibling(), nullptr);
   EXPECT_EQ(ftn4->current_frame_host()->PreviousSibling(), ftn3);
 
   // Check deepest node in tree (leaf with no siblings).
-  EXPECT_EQ(ftn5->current_frame_host()->NextSibling(), nullptr);
   EXPECT_EQ(ftn5->current_frame_host()->PreviousSibling(), nullptr);
 }
 
@@ -7307,12 +7569,16 @@ class DestructorLifetimeDocumentService
   DestructorLifetimeDocumentService(
       RenderFrameHostImpl& render_frame_host,
       mojo::PendingReceiver<blink::mojom::BrowserInterfaceBroker> receiver,
-      bool& was_destroyed)
-      : DocumentService(render_frame_host, std::move(receiver)),
+      bool& was_destroyed,
+      base::SelfDeletingPassKey key)
+      : DocumentService(render_frame_host, std::move(receiver), key),
         render_frame_host_(render_frame_host.GetWeakPtr()),
         page_(render_frame_host.GetPage().GetWeakPtr()),
         was_destroyed_(was_destroyed) {}
 
+  void GetInterface(mojo::GenericPendingReceiver pending_receiver) override {}
+
+ private:
   ~DestructorLifetimeDocumentService() override {
     *was_destroyed_ = true;
     // The destructor should run before SafeRef<RenderFrameHost> is invalidated.
@@ -7320,9 +7586,6 @@ class DestructorLifetimeDocumentService
     EXPECT_TRUE(page_);
   }
 
-  void GetInterface(mojo::GenericPendingReceiver pending_receiver) override {}
-
- private:
   // This should be a SafeRef but that is not yet exposed publicly.
   const base::WeakPtr<RenderFrameHostImpl> render_frame_host_;
   const base::WeakPtr<Page> page_;
@@ -7378,10 +7641,9 @@ IN_PROC_BROWSER_TEST_F(RenderFrameHostImplBrowserTest,
 
   bool document_service_was_destroyed = false;
   mojo::Remote<blink::mojom::BrowserInterfaceBroker> remote;
-  // This is self-owned so the bare new is OK.
-  new DestructorLifetimeDocumentService(*main_frame,
-                                        remote.BindNewPipeAndPassReceiver(),
-                                        document_service_was_destroyed);
+  base::MakeSelfDeleting<DestructorLifetimeDocumentService>(
+      *main_frame, remote.BindNewPipeAndPassReceiver(),
+      document_service_was_destroyed);
 
   bool document_user_data_was_destroyed = false;
   DestructorLifetimeDocumentUserData::CreateForCurrentDocument(
@@ -7427,10 +7689,9 @@ IN_PROC_BROWSER_TEST_F(RenderFrameHostImplBrowserTest,
 
   bool document_service_was_destroyed = false;
   mojo::Remote<blink::mojom::BrowserInterfaceBroker> remote;
-  // This is self-owned so the bare new is OK.
-  new DestructorLifetimeDocumentService(*main_frame,
-                                        remote.BindNewPipeAndPassReceiver(),
-                                        document_service_was_destroyed);
+  base::MakeSelfDeleting<DestructorLifetimeDocumentService>(
+      *main_frame, remote.BindNewPipeAndPassReceiver(),
+      document_service_was_destroyed);
 
   bool document_user_data_was_destroyed = false;
   DestructorLifetimeDocumentUserData::CreateForCurrentDocument(
@@ -7467,10 +7728,9 @@ IN_PROC_BROWSER_TEST_F(RenderFrameHostImplBrowserTest,
 
   bool document_service_was_destroyed = false;
   mojo::Remote<blink::mojom::BrowserInterfaceBroker> remote;
-  // This is self-owned so the bare new is OK.
-  new DestructorLifetimeDocumentService(*child_frame,
-                                        remote.BindNewPipeAndPassReceiver(),
-                                        document_service_was_destroyed);
+  base::MakeSelfDeleting<DestructorLifetimeDocumentService>(
+      *child_frame, remote.BindNewPipeAndPassReceiver(),
+      document_service_was_destroyed);
 
   bool document_user_data_was_destroyed = false;
   DestructorLifetimeDocumentUserData::CreateForCurrentDocument(
@@ -7514,10 +7774,9 @@ IN_PROC_BROWSER_TEST_F(RenderFrameHostImplBrowserTest,
 
   bool document_service_was_destroyed = false;
   mojo::Remote<blink::mojom::BrowserInterfaceBroker> remote;
-  // This is self-owned so the bare new is OK.
-  new DestructorLifetimeDocumentService(*child_frame,
-                                        remote.BindNewPipeAndPassReceiver(),
-                                        document_service_was_destroyed);
+  base::MakeSelfDeleting<DestructorLifetimeDocumentService>(
+      *child_frame, remote.BindNewPipeAndPassReceiver(),
+      document_service_was_destroyed);
 
   bool document_user_data_was_destroyed = false;
   DestructorLifetimeDocumentUserData::CreateForCurrentDocument(
@@ -7552,10 +7811,9 @@ IN_PROC_BROWSER_TEST_F(RenderFrameHostImplBrowserTest,
 
   bool document_service_was_destroyed = false;
   mojo::Remote<blink::mojom::BrowserInterfaceBroker> remote;
-  // This is self-owned so the bare new is OK.
-  new DestructorLifetimeDocumentService(*child_frame,
-                                        remote.BindNewPipeAndPassReceiver(),
-                                        document_service_was_destroyed);
+  base::MakeSelfDeleting<DestructorLifetimeDocumentService>(
+      *child_frame, remote.BindNewPipeAndPassReceiver(),
+      document_service_was_destroyed);
 
   bool document_user_data_was_destroyed = false;
   DestructorLifetimeDocumentUserData::CreateForCurrentDocument(
@@ -7821,7 +8079,7 @@ IN_PROC_BROWSER_TEST_F(RenderFrameHostImplCredentiallessIframeNikBrowserTest,
                             network::mojom::CredentialsMode::kInclude,
                             main_rfh->GetIsolationInfoForSubresources()
                                 .network_anonymization_key(),
-                            /*network_restrictions_id=*/std::nullopt,
+                            network::GetTestNetworkRestrictionsId(),
                             net::MutableNetworkTrafficAnnotationTag(
                                 TRAFFIC_ANNOTATION_FOR_TESTS),
                             std::nullopt, mojo::NullRemote());
@@ -8076,6 +8334,90 @@ IN_PROC_BROWSER_TEST_F(
   EXPECT_FALSE(delegate->did_show_loading_ui_values()[1]);
 }
 
+IN_PROC_BROWSER_TEST_F(
+    RenderFrameHostImplBrowserTest,
+    NavigationApiInterceptsRendererInitiatedSameDocumentRepeated) {
+  GURL main_url = embedded_test_server()->GetURL("a.com", "/title1.html");
+  ASSERT_TRUE(NavigateToURL(shell(), main_url));
+
+  std::unique_ptr<ShouldShowLoadingUIDelegate> delegate =
+      std::make_unique<ShouldShowLoadingUIDelegate>();
+  web_contents()->SetDelegate(delegate.get());
+
+  EXPECT_TRUE(ExecJs(web_contents(), R"(
+      (async () => {
+        navigation.onnavigate = e =>
+            e.intercept({handler: () => new Promise(r => setTimeout(r, 100))});
+        await navigation.navigate('#one').finished;
+        await navigation.navigate('#two').finished;
+      })();
+  )"));
+
+  EXPECT_THAT(delegate->is_loading_values(),
+              testing::ElementsAre(
+                  // First navigation: '#one'.
+                  true,   // Start renderer-initiated same-document navigation.
+                  true,   // Delayed commit requests visible loading UI.
+                  false,  // Navigation completes.
+
+                  // Second navigation: '#two'.
+                  true,  // Start renderer-initiated same-document navigation.
+                  true,  // Delayed commit requests visible loading UI.
+                  false  // Navigation completes.
+                  ));
+
+  EXPECT_THAT(delegate->did_show_loading_ui_values(),
+              testing::ElementsAre(
+                  // First navigation: '#one'.
+                  false,  // Start renderer-initiated same-document navigation.
+                  true,   // Delayed commit requests visible loading UI.
+                  false,  // Navigation completes.
+
+                  // Second navigation: '#two'.
+                  false,  // Start renderer-initiated same-document navigation.
+                  true,   // Delayed commit requests visible loading UI.
+                  false   // Navigation completes.
+                  ));
+}
+
+IN_PROC_BROWSER_TEST_F(RenderFrameHostImplBrowserTest,
+                       NavigationApiInterceptedPushStateAbortStopsLoading) {
+  GURL main_url = embedded_test_server()->GetURL("a.com", "/title1.html");
+  ASSERT_TRUE(NavigateToURL(shell(), main_url));
+
+  std::unique_ptr<ShouldShowLoadingUIDelegate> delegate =
+      std::make_unique<ShouldShowLoadingUIDelegate>();
+  web_contents()->SetDelegate(delegate.get());
+
+  EXPECT_TRUE(ExecJs(web_contents(), R"(
+      window.onunhandledrejection = e => e.preventDefault();
+      navigation.addEventListener('navigate', event => {
+        event.intercept({
+          precommitHandler() {
+            return new Promise((resolve, reject) => {
+              const timer = setTimeout(resolve, 1000);
+              event.signal.addEventListener('abort', () => {
+                clearTimeout(timer);
+                reject(event.signal.reason);
+              });
+            });
+          },
+        });
+      }, {once: true});
+
+      history.pushState(null, null, '?p=1');
+      setTimeout(() => history.pushState(null, null, '?p=2'), 100);
+      new Promise(resolve => setTimeout(resolve, 200));
+  )"));
+
+  EXPECT_FALSE(web_contents()->IsLoading());
+  EXPECT_EQ(main_url.Resolve("/title1.html?p=2"),
+            web_contents()->GetLastCommittedURL());
+  ASSERT_FALSE(delegate->is_loading_values().empty());
+  EXPECT_FALSE(delegate->is_loading_values().back());
+  EXPECT_FALSE(delegate->did_show_loading_ui_values().back());
+}
+
 // Ensure that navigating with a frame tree of A(B(A)) results in the right
 // number of beforeunload messages sent.
 IN_PROC_BROWSER_TEST_F(RenderFrameHostImplBeforeUnloadBrowserTest,
@@ -8096,7 +8438,7 @@ IN_PROC_BROWSER_TEST_F(RenderFrameHostImplBeforeUnloadBrowserTest,
   GURL new_url(embedded_test_server()->GetURL("c.com", "/title1.html"));
   EXPECT_TRUE(NavigateToURL(shell(), new_url));
 
-  // We should have received one pings (for the grandchild 'a').
+  // We should have received one ping (for the grandchild 'a').
   EXPECT_EQ(1, RetrievePingsFromMessageQueue(&msg_queue));
 
   // We shouldn't have seen any beforeunload dialogs.
@@ -8189,6 +8531,1495 @@ IN_PROC_BROWSER_TEST_F(RenderFrameHostImplBeforeUnloadBrowserTest,
   CloseDialogAndProceed();
   EXPECT_TRUE(WaitForLoadStop(web_contents()));
   EXPECT_EQ(cross_site_url, web_contents()->GetLastCommittedURL());
+}
+
+struct RenderFrameHostImplAsyncBeforeUnloadBrowserTestParam {
+  std::string test_name;
+  std::vector<base::test::FeatureRefAndParams> enabled_features;
+  std::vector<base::test::FeatureRef> disabled_features;
+};
+
+const RenderFrameHostImplAsyncBeforeUnloadBrowserTestParam
+    kRenderFrameHostImplAsyncBeforeUnloadBrowserTestParams[]{
+        {
+            .test_name = "AsyncBeforeUnloadDisabled",
+            .enabled_features = {},
+            .disabled_features = {features::kAsyncBeforeUnload},
+        },
+        {
+            .test_name = "AsyncBeforeUnloadEnabled",
+            .enabled_features = {{features::kAsyncBeforeUnload,
+                                  {{features::kAsyncBeforeUnloadTimeout.name,
+                                    "1s"}}}},
+            .disabled_features = {},
+        },
+    };
+
+class RenderFrameHostImplAsyncBeforeUnloadBrowserTest
+    : public RenderFrameHostImplBeforeUnloadBrowserTest,
+      public testing::WithParamInterface<
+          RenderFrameHostImplAsyncBeforeUnloadBrowserTestParam> {
+ public:
+  using BeforeUnloadExecutionMode = NavigationHandle::BeforeUnloadExecutionMode;
+  enum class OriginType { kSameOrigin, kCrossOrigin };
+  class AsyncBeforeUnloadObserver : public WebContentsObserver {
+   public:
+    AsyncBeforeUnloadObserver(WebContents* contents, const GURL& target_url)
+        : WebContentsObserver(contents), target_url_(target_url) {}
+
+    void DidStartNavigation(NavigationHandle* handle) override {
+      if (handle->GetURL() != target_url_) {
+        return;
+      }
+
+      NavigationRequest* navigation_request = NavigationRequest::From(handle);
+      is_async_before_unload_detected_ =
+          navigation_request->IsWaitingForAsyncBeforeUnload();
+    }
+
+    bool is_async_before_unload_detected() const {
+      return is_async_before_unload_detected_;
+    }
+
+   private:
+    const GURL target_url_;
+    bool is_async_before_unload_detected_ = false;
+  };
+
+  class BeforeUnloadExecutionModeMetricsObserver {
+   public:
+    BeforeUnloadExecutionModeMetricsObserver(
+        BeforeUnloadExecutionMode expected_mode,
+        OriginType expected_origin_type)
+        : expected_mode_(expected_mode),
+          expected_origin_type_(expected_origin_type) {}
+    void Wait(const base::Location& location = FROM_HERE) {
+      const char kBaseName[] =
+          "Navigation.BeforeUnloadExecutionMode.IsInOutermostMainFrame";
+      const std::string name = base::StrCat(
+          {kBaseName, expected_origin_type_ == OriginType::kSameOrigin
+                          ? ".SameOrigin"
+                          : ".CrossOrigin"});
+      EXPECT_TRUE(base::test::RunUntil([&]() {
+        return histogram_tester_.GetTotalCountForPrefix(kBaseName) >= 1 &&
+               histogram_tester_.GetTotalCountForPrefix(name) >= 1;
+      })) << location.ToString();
+      histogram_tester_.ExpectUniqueSample(kBaseName, expected_mode_, 1,
+                                           location);
+      histogram_tester_.ExpectUniqueSample(name, expected_mode_, 1, location);
+    }
+
+   private:
+    BeforeUnloadExecutionMode expected_mode_;
+    OriginType expected_origin_type_;
+    base::HistogramTester histogram_tester_;
+  };
+
+  RenderFrameHostImplAsyncBeforeUnloadBrowserTest() {
+    scoped_feature_list_.InitWithFeaturesAndParameters(
+        GetParam().enabled_features, GetParam().disabled_features);
+  }
+
+  bool IsAsyncBeforeUnloadEnabled() const {
+    return std::ranges::any_of(
+        GetParam().enabled_features, [](const auto& feature) {
+          return &feature.feature.get() == &features::kAsyncBeforeUnload;
+        });
+  }
+
+ private:
+  base::test::ScopedFeatureList scoped_feature_list_;
+};
+
+INSTANTIATE_TEST_SUITE_P(
+    All,
+    RenderFrameHostImplAsyncBeforeUnloadBrowserTest,
+    testing::ValuesIn(kRenderFrameHostImplAsyncBeforeUnloadBrowserTestParams),
+    [](const ::testing::TestParamInfo<
+        RenderFrameHostImplAsyncBeforeUnloadBrowserTestParam>& info) {
+      return info.param.test_name;
+    });
+
+// Tests that beforeunload handlers are executed asynchronously when no
+// beforeunload handler in the navigating subtree has sticky user activation.
+IN_PROC_BROWSER_TEST_P(RenderFrameHostImplAsyncBeforeUnloadBrowserTest,
+                       AsyncExecution) {
+  // Load a page with structure a(b, c).
+  EXPECT_TRUE(NavigateToURL(
+      shell(), embedded_test_server()->GetURL(
+                   "a.com", "/cross_site_iframe_factory.html?a(b,c)")));
+  FrameTreeNode* ftn_a = web_contents()->GetPrimaryFrameTree().root();
+  FrameTreeNode* ftn_b = ftn_a->child_at(0);
+  FrameTreeNode* ftn_c = ftn_a->child_at(1);
+  RenderFrameHostImpl* rfh_a = ftn_a->current_frame_host();
+  RenderFrameHostImpl* rfh_b = ftn_b->current_frame_host();
+  RenderFrameHostImpl* rfh_c = ftn_c->current_frame_host();
+
+  // Grant user activation to frame A. Even though frame A has user activation,
+  // it doesn't have a beforeunload handler. Therefore, the AsyncBeforeUnload
+  // optimization should still be applicable to the frames that DO have
+  // handlers (B and C) as long as they don't have user activation themselves.
+  NotifyUserActivation(rfh_a);
+
+  // Install beforeunload handlers in frames b and c without user activation.
+  InstallBeforeUnloadHandler(ftn_b, SEND_PING | SHOW_DIALOG,
+                             EXECUTE_SCRIPT_NO_USER_GESTURE,
+                             /*delay=*/base::Milliseconds(150));
+  InstallBeforeUnloadHandler(ftn_c, SEND_PING | SHOW_DIALOG,
+                             EXECUTE_SCRIPT_NO_USER_GESTURE,
+                             /*delay=*/base::Milliseconds(100));
+
+  // Disable beforeunload timer to prevent flakiness.
+  PrepContentsForBeforeUnloadTest(web_contents(),
+                                  /*trigger_user_activation=*/false);
+
+  EXPECT_TRUE(rfh_a->HasStickyUserActivation());
+  EXPECT_FALSE(rfh_b->HasStickyUserActivation());
+  EXPECT_FALSE(rfh_c->HasStickyUserActivation());
+
+  // Start a navigation in the main frame.
+  const GURL target_url =
+      embedded_test_server()->GetURL("d.com", "/title1.html");
+  AsyncBeforeUnloadObserver async_before_unload_observer(web_contents(),
+                                                         target_url);
+  BeforeUnloadExecutionModeMetricsObserver before_unload_mode_observer(
+      IsAsyncBeforeUnloadEnabled() ? BeforeUnloadExecutionMode::kAsync
+                                   : BeforeUnloadExecutionMode::kSync,
+      OriginType::kCrossOrigin);
+  DOMMessageQueue msg_queue(web_contents());
+  shell()->LoadURL(target_url);
+
+  before_unload_mode_observer.Wait();
+  EXPECT_TRUE(WaitForLoadStop(web_contents()));
+  EXPECT_EQ(0, dialog_manager()->num_beforeunload_dialogs_seen());
+  EXPECT_EQ(IsAsyncBeforeUnloadEnabled(),
+            async_before_unload_observer.is_async_before_unload_detected());
+  // Verify that both beforeunload handlers from b and c were executed.
+  ASSERT_TRUE(base::test::RunUntil(
+      [&]() { return RetrievePingsFromMessageQueue(&msg_queue) == 2; }));
+}
+
+// Tests that beforeunload handlers are executed asynchronously for same-origin
+// navigations and recorded correctly in metrics.
+IN_PROC_BROWSER_TEST_P(RenderFrameHostImplAsyncBeforeUnloadBrowserTest,
+                       SameOriginAsyncExecution) {
+  // Load a page with structure a(b).
+  EXPECT_TRUE(NavigateToURL(
+      shell(), embedded_test_server()->GetURL(
+                   "a.com", "/cross_site_iframe_factory.html?a(b)")));
+  FrameTreeNode* ftn_a = web_contents()->GetPrimaryFrameTree().root();
+  FrameTreeNode* ftn_b = ftn_a->child_at(0);
+
+  // Install a beforeunload handler in frame b without user activation.
+  InstallBeforeUnloadHandler(ftn_b, SEND_PING | SHOW_DIALOG,
+                             EXECUTE_SCRIPT_NO_USER_GESTURE,
+                             /*delay=*/base::Milliseconds(150));
+
+  // Disable beforeunload timer to prevent flakiness.
+  PrepContentsForBeforeUnloadTest(web_contents(),
+                                  /*trigger_user_activation=*/false);
+
+  // Start a same-origin navigation in the main frame.
+  const GURL target_url =
+      embedded_test_server()->GetURL("a.com", "/title1.html");
+  AsyncBeforeUnloadObserver async_before_unload_observer(web_contents(),
+                                                         target_url);
+  BeforeUnloadExecutionModeMetricsObserver before_unload_mode_observer(
+      IsAsyncBeforeUnloadEnabled() ? BeforeUnloadExecutionMode::kAsync
+                                   : BeforeUnloadExecutionMode::kSync,
+      OriginType::kSameOrigin);
+  DOMMessageQueue msg_queue(web_contents());
+  shell()->LoadURL(target_url);
+
+  before_unload_mode_observer.Wait();
+  EXPECT_TRUE(WaitForLoadStop(web_contents()));
+  EXPECT_EQ(0, dialog_manager()->num_beforeunload_dialogs_seen());
+  EXPECT_EQ(IsAsyncBeforeUnloadEnabled(),
+            async_before_unload_observer.is_async_before_unload_detected());
+  // Verify that beforeunload handler from b was executed.
+  ASSERT_TRUE(base::test::RunUntil(
+      [&]() { return RetrievePingsFromMessageQueue(&msg_queue) == 1; }));
+}
+
+// Tests that the AsyncBeforeUnload optimization is not triggered and falls back
+// to the synchronous (blocking) path if any frame in the navigating subtree has
+// both a beforeunload handler and sticky user activation.
+IN_PROC_BROWSER_TEST_P(RenderFrameHostImplAsyncBeforeUnloadBrowserTest,
+                       SyncFallbackWithUserActivation) {
+  EXPECT_TRUE(NavigateToURL(
+      shell(), embedded_test_server()->GetURL(
+                   "a.com", "/cross_site_iframe_factory.html?a(b,c)")));
+  FrameTreeNode* ftn_a = web_contents()->GetPrimaryFrameTree().root();
+  FrameTreeNode* ftn_b = ftn_a->child_at(0);
+  FrameTreeNode* ftn_c = ftn_a->child_at(1);
+  RenderFrameHostImpl* rfh_a = ftn_a->current_frame_host();
+  RenderFrameHostImpl* rfh_b = ftn_b->current_frame_host();
+  RenderFrameHostImpl* rfh_c = ftn_c->current_frame_host();
+
+  // Install beforeunload handlers in frames b and c, and grant user activation
+  // to b only.
+  InstallBeforeUnloadHandler(ftn_b, SEND_PING | SHOW_DIALOG);
+  InstallBeforeUnloadHandler(ftn_c, SEND_PING | SHOW_DIALOG,
+                             EXECUTE_SCRIPT_NO_USER_GESTURE);
+  NotifyUserActivation(rfh_a);
+  NotifyUserActivation(rfh_b);
+
+  EXPECT_TRUE(rfh_a->HasStickyUserActivation());
+  EXPECT_TRUE(rfh_b->HasStickyUserActivation());
+  EXPECT_FALSE(rfh_c->HasStickyUserActivation());
+
+  // Disable beforeunload timer to prevent flakiness.
+  PrepContentsForBeforeUnloadTest(web_contents(),
+                                  /*trigger_user_activation=*/false);
+
+  // Start a navigation in the main frame.
+  const GURL target_url =
+      embedded_test_server()->GetURL("d.com", "/title1.html");
+  AsyncBeforeUnloadObserver async_before_unload_observer(web_contents(),
+                                                         target_url);
+  BeforeUnloadExecutionModeMetricsObserver before_unload_mode_observer(
+      BeforeUnloadExecutionMode::kSync, OriginType::kCrossOrigin);
+  DOMMessageQueue msg_queue(web_contents());
+  shell()->LoadURL(target_url);
+
+  // Process the dialog (from frame b) and allow navigation to proceed.
+  dialog_manager()->Wait();
+
+  // Verify that the NavigationRequest is NOT in the async beforeunload state
+  // even if the feature is enabled, because frame b has user activation.
+  // The navigation should still be in the synchronous beforeunload phase.
+  NavigationRequest* navigation_request = ftn_a->navigation_request();
+  ASSERT_TRUE(navigation_request);
+  EXPECT_FALSE(navigation_request->IsWaitingForAsyncBeforeUnload());
+  EXPECT_LT(navigation_request->state(), NavigationRequest::WILL_START_REQUEST);
+
+  CloseDialogAndProceed();
+
+  before_unload_mode_observer.Wait();
+  EXPECT_TRUE(WaitForLoadStop(web_contents()));
+  EXPECT_EQ(1, dialog_manager()->num_beforeunload_dialogs_seen());
+  // Verify that the optimization is correctly disabled because frame b has both
+  // a beforeunload handler and user activation. Even if AsyncBeforeUnload is
+  // enabled.
+  EXPECT_FALSE(async_before_unload_observer.is_async_before_unload_detected());
+  // Verify that both beforeunload handlers from b and c were executed.
+  ASSERT_TRUE(base::test::RunUntil(
+      [&]() { return RetrievePingsFromMessageQueue(&msg_queue) == 2; }));
+}
+
+// Tests that when asynchronous beforeunload handlers take too long, the
+// navigation eventually proceeds due to a timeout.
+IN_PROC_BROWSER_TEST_P(RenderFrameHostImplAsyncBeforeUnloadBrowserTest,
+                       AsyncExecutionTimeout) {
+  if (!IsAsyncBeforeUnloadEnabled()) {
+    GTEST_SKIP();
+  }
+
+  // Load a page with structure a(b).
+  EXPECT_TRUE(NavigateToURL(
+      shell(), embedded_test_server()->GetURL(
+                   "a.com", "/cross_site_iframe_factory.html?a(b)")));
+  FrameTreeNode* ftn_a = web_contents()->GetPrimaryFrameTree().root();
+  FrameTreeNode* ftn_b = ftn_a->child_at(0);
+
+  // Install a very slow beforeunload handler in frame b (5 seconds).
+  // This is longer than the 1s timeout defined in the test parameters.
+  InstallBeforeUnloadHandler(ftn_b, SEND_PING, EXECUTE_SCRIPT_NO_USER_GESTURE,
+                             /*delay=*/base::Seconds(5));
+
+  // This test intentionally does not call `PrepContentsForBeforeUnloadTest()`
+  // to verify the timeout behavior.
+
+  // Start a navigation in the main frame.
+  const GURL target_url =
+      embedded_test_server()->GetURL("c.com", "/title1.html");
+  AsyncBeforeUnloadObserver async_before_unload_observer(web_contents(),
+                                                         target_url);
+  BeforeUnloadExecutionModeMetricsObserver before_unload_mode_observer(
+      BeforeUnloadExecutionMode::kAsync, OriginType::kCrossOrigin);
+  DOMMessageQueue msg_queue(web_contents());
+  shell()->LoadURL(target_url);
+
+  // The navigation should proceed and finish loading due to the 1s timeout.
+  before_unload_mode_observer.Wait();
+  EXPECT_TRUE(WaitForLoadStop(web_contents()));
+  // Verify that the optimization is triggered.
+  EXPECT_TRUE(async_before_unload_observer.is_async_before_unload_detected());
+  // The navigation must have finished before beforeunload completes to run.
+  EXPECT_EQ(0, RetrievePingsFromMessageQueue(&msg_queue));
+}
+
+// Tests that for renderer-initiated navigations, beforeunload handlers in the
+// initiator's renderer process are executed synchronously in the renderer
+// BEFORE the browser is notified, so the async beforeunload optimization
+// is not triggered for those.
+IN_PROC_BROWSER_TEST_P(RenderFrameHostImplAsyncBeforeUnloadBrowserTest,
+                       RendererInitiatedAsyncExecution) {
+  EXPECT_TRUE(NavigateToURL(
+      shell(), embedded_test_server()->GetURL("a.com", "/title1.html")));
+  FrameTreeNode* ftn = web_contents()->GetPrimaryFrameTree().root();
+  RenderFrameHostImpl* rfh = ftn->current_frame_host();
+
+  // Install a beforeunload handler without user activation.
+  InstallBeforeUnloadHandler(ftn, SEND_PING, EXECUTE_SCRIPT_NO_USER_GESTURE);
+  EXPECT_FALSE(rfh->HasStickyUserActivation());
+
+  // Disable beforeunload timer to prevent flakiness.
+  PrepContentsForBeforeUnloadTest(web_contents(),
+                                  /*trigger_user_activation=*/false);
+
+  // Start a renderer-initiated navigation in the main frame.
+  const GURL target_url =
+      embedded_test_server()->GetURL("b.com", "/title1.html");
+  AsyncBeforeUnloadObserver async_before_unload_observer(web_contents(),
+                                                         target_url);
+  BeforeUnloadExecutionModeMetricsObserver before_unload_mode_observer(
+      BeforeUnloadExecutionMode::kNotBlocked, OriginType::kCrossOrigin);
+  DOMMessageQueue msg_queue(web_contents());
+  EXPECT_TRUE(ExecJs(ftn, JsReplace("location.href = $1", target_url),
+                     EXECUTE_SCRIPT_NO_USER_GESTURE));
+  before_unload_mode_observer.Wait();
+  EXPECT_TRUE(WaitForLoadStop(web_contents()));
+
+  // For renderer-initiated navigations, beforeunload handlers in the
+  // initiator's renderer process are executed synchronously in the renderer
+  // BEFORE the browser is notified. Therefore, the async beforeunload
+  // optimization should not be triggered.
+  EXPECT_FALSE(async_before_unload_observer.is_async_before_unload_detected());
+  ASSERT_TRUE(base::test::RunUntil(
+      [&]() { return RetrievePingsFromMessageQueue(&msg_queue) == 1; }));
+}
+
+// Tests a scenario where a renderer-initiated navigation starts in frame A,
+// which runs its beforeunload handler synchronously in the renderer, while
+// the browser process runs the beforeunload handler for its cross-site
+// subframe B asynchronously.
+IN_PROC_BROWSER_TEST_P(RenderFrameHostImplAsyncBeforeUnloadBrowserTest,
+                       RendererInitiatedWithSubframeAsyncExecution) {
+  // This test requires site isolation to be enabled.
+  IsolateOriginsForTesting(embedded_test_server(), shell()->web_contents(),
+                           {"a.com", "b.com", "c.com"});
+  // Load a page with structure a(b) where a and b are in different processes.
+  EXPECT_TRUE(NavigateToURL(
+      shell(), embedded_test_server()->GetURL(
+                   "a.com", "/cross_site_iframe_factory.html?a(b)")));
+  FrameTreeNode* ftn_a = web_contents()->GetPrimaryFrameTree().root();
+  FrameTreeNode* ftn_b = ftn_a->child_at(0);
+  RenderFrameHostImpl* rfh_a = ftn_a->current_frame_host();
+  RenderFrameHostImpl* rfh_b = ftn_b->current_frame_host();
+
+  // Ensure that frames A and B are hosted in different processes. If they were
+  // in the same process, the renderer would handle beforeunload for both frames
+  // synchronously, preventing the AsyncBeforeUnload optimization from
+  // triggering in the browser process.
+  ASSERT_NE(rfh_a->GetProcess(), rfh_b->GetProcess());
+
+  // Install beforeunload handlers in both frames without user activation.
+  InstallBeforeUnloadHandler(ftn_a, SEND_PING, EXECUTE_SCRIPT_NO_USER_GESTURE);
+  InstallBeforeUnloadHandler(ftn_b, SEND_PING, EXECUTE_SCRIPT_NO_USER_GESTURE);
+
+  // Disable beforeunload timer to prevent flakiness.
+  PrepContentsForBeforeUnloadTest(web_contents(),
+                                  /*trigger_user_activation=*/false);
+
+  // Start a renderer-initiated navigation from frame A.
+  const GURL target_url =
+      embedded_test_server()->GetURL("c.com", "/title1.html");
+  AsyncBeforeUnloadObserver async_before_unload_observer(web_contents(),
+                                                         target_url);
+  BeforeUnloadExecutionModeMetricsObserver before_unload_mode_observer(
+      IsAsyncBeforeUnloadEnabled() ? BeforeUnloadExecutionMode::kAsync
+                                   : BeforeUnloadExecutionMode::kSync,
+      OriginType::kCrossOrigin);
+  DOMMessageQueue msg_queue(web_contents());
+
+  // Navigate A(B) -> C.
+  // Frame A will run its handler synchronously in the renderer before
+  // notifying the browser.
+  EXPECT_TRUE(ExecJs(ftn_a, JsReplace("location.href = $1", target_url),
+                     EXECUTE_SCRIPT_NO_USER_GESTURE));
+  before_unload_mode_observer.Wait();
+  EXPECT_TRUE(WaitForLoadStop(web_contents()));
+
+  // The browser should have detected the async beforeunload for the subframe B.
+  EXPECT_EQ(IsAsyncBeforeUnloadEnabled(),
+            async_before_unload_observer.is_async_before_unload_detected());
+
+  // Both handlers from A and B should have executed.
+  ASSERT_TRUE(base::test::RunUntil(
+      [&]() { return RetrievePingsFromMessageQueue(&msg_queue) == 2; }));
+}
+
+// Tests a race condition where an old RenderFrameHost for frame "A" (in pending
+// deletion state) is destroyed while a new navigation in the same FrameTreeNode
+// is waiting for an asynchronous beforeunload ACK. The destruction of the old
+// frame "A" should not incorrectly resume the navigation "B" to "C".
+IN_PROC_BROWSER_TEST_P(RenderFrameHostImplAsyncBeforeUnloadBrowserTest,
+                       RaceConditionDuringOldFrameDestruction) {
+  if (!IsAsyncBeforeUnloadEnabled()) {
+    GTEST_SKIP();
+  }
+
+  // Disable BackForwardCache to make the old RFH enters the pending deletion
+  // state instead of being cached.
+  web_contents()->GetController().GetBackForwardCache().DisableForTesting(
+      BackForwardCache::DisableForTestingReason::TEST_USES_UNLOAD_EVENT);
+
+  // 1. Navigate to A.com.
+  EXPECT_TRUE(NavigateToURL(
+      shell(), embedded_test_server()->GetURL("a.com", "/title1.html")));
+  RenderFrameHostImpl* rfh_a = root_frame_host();
+  // Use DoNotDeleteForTesting to keep A around.
+  rfh_a->DoNotDeleteForTesting();
+  rfh_a->DisableUnloadTimerForTesting();
+
+  // 2. Navigate A -> B.
+  EXPECT_TRUE(NavigateToURL(
+      shell(), embedded_test_server()->GetURL("b.com", "/title1.html")));
+  RenderFrameHostImpl* rfh_b = root_frame_host();
+
+  // At this point, rfh_a should be in pending deletion state.
+  ASSERT_TRUE(rfh_a->IsPendingDeletion());
+
+  // 3. Install a slow beforeunload handler on B.
+  InstallBeforeUnloadHandler(rfh_b->frame_tree_node(), SEND_PING,
+                             EXECUTE_SCRIPT_NO_USER_GESTURE,
+                             /*delay=*/base::Milliseconds(500));
+
+  // 4. Start navigation B -> C.
+  DOMMessageQueue msg_queue(web_contents());
+  GURL url_c(embedded_test_server()->GetURL("c.com", "/title1.html"));
+  BeforeUnloadExecutionModeMetricsObserver before_unload_mode_observer(
+      BeforeUnloadExecutionMode::kAsync, OriginType::kCrossOrigin);
+  shell()->LoadURL(url_c);
+
+  // Wait until B's async beforeunload is kicked off.
+  NavigationRequest* navigation_request =
+      rfh_b->frame_tree_node()->navigation_request();
+  ASSERT_TRUE(navigation_request);
+  ASSERT_TRUE(base::test::RunUntil(
+      [&]() { return navigation_request->IsWaitingForAsyncBeforeUnload(); }));
+
+  // 5. Destroy A.
+  {
+    RenderFrameDeletedObserver destruction_observer(rfh_a);
+    rfh_a->ResumeDeletionForTesting();
+    // This triggers ~RenderFrameHostImpl() for A.
+    rfh_a->OnUnloadACK();
+    destruction_observer.WaitUntilDeleted();
+  }
+
+  // 6. Verify that navigation B -> C is STILL waiting.
+  // If `rfh_a` was incorrectly included in the pending replies for the B->C
+  // navigation, the navigation B -> C would have been resumed incorrectly.
+  EXPECT_TRUE(navigation_request->IsWaitingForAsyncBeforeUnload());
+
+  // 7. Finally, wait for B -> C to complete.
+  before_unload_mode_observer.Wait();
+  EXPECT_TRUE(WaitForLoadStop(web_contents()));
+  EXPECT_EQ(url_c, web_contents()->GetLastCommittedURL());
+
+  // Verify that the beforeunload handler was executed.
+  ASSERT_TRUE(base::test::RunUntil(
+      [&]() { return RetrievePingsFromMessageQueue(&msg_queue) == 1; }));
+}
+
+// Tests that the AsyncBeforeUnload optimization is only for navigations
+// and does not apply to tab closure (TAB_CLOSE).
+IN_PROC_BROWSER_TEST_P(RenderFrameHostImplAsyncBeforeUnloadBrowserTest,
+                       TabCloseDoesNotUseOptimization) {
+  EXPECT_TRUE(NavigateToURL(
+      shell(), embedded_test_server()->GetURL("a.test", "/title1.html")));
+  FrameTreeNode* ftn = web_contents()->GetPrimaryFrameTree().root();
+  RenderFrameHostImpl* rfh = ftn->current_frame_host();
+
+  // Install a beforeunload handler without user activation.
+  InstallBeforeUnloadHandler(ftn, SEND_PING, EXECUTE_SCRIPT_NO_USER_GESTURE,
+                             base::Milliseconds(100));
+
+  // Prevent the RFH from being deleted immediately during the close sequence
+  // so that we can safely inspect its state and receive messages.
+  rfh->DoNotDeleteForTesting();
+
+  // Disable the sync beforeunload hang timer to ensure the test is
+  // deterministic.
+  PrepContentsForBeforeUnloadTest(web_contents(),
+                                  /*trigger_user_activation=*/false);
+
+  // Ensure the frame has no sticky user activation. This is the condition under
+  // which a navigation would trigger the AsyncBeforeUnload optimization.
+  EXPECT_FALSE(rfh->HasStickyUserActivation());
+
+  // Start the beforeunload sequence for a tab closure. This should NOT use the
+  // AsyncBeforeUnload optimization because it is a tab close operation, not a
+  // navigation.
+  DOMMessageQueue msg_queue(web_contents());
+  rfh->DispatchBeforeUnload(RenderFrameHostImpl::BeforeUnloadType::TAB_CLOSE,
+                            /*is_reload=*/false);
+
+  // The AsyncBeforeUnload optimization is strictly for navigations and does not
+  // apply to tab closure (TAB_CLOSE). Since tab close handlers are always
+  // handled in synchronous mode (blocking the close process), the RFH must
+  // stay in the `is_waiting_for_beforeunload_completion()` state.
+  // If the optimization were incorrectly applied, this would be false as the
+  // browser would have immediately moved to the background execution phase.
+  EXPECT_TRUE(rfh->is_waiting_for_beforeunload_completion());
+
+  // Verify that the beforeunload handler was executed. Note that while a dialog
+  // is suppressed without activation, the handler script itself still runs.
+  ASSERT_TRUE(base::test::RunUntil(
+      [&]() { return RetrievePingsFromMessageQueue(&msg_queue) == 1; }));
+}
+
+class RenderFrameHostImplRequireUserEditForBeforeUnloadBrowserTest
+    : public RenderFrameHostImplBeforeUnloadBrowserTest,
+      public testing::WithParamInterface<bool> {
+ public:
+  class UseCounterContentBrowserClient
+      : public ContentBrowserTestContentBrowserClient {
+   public:
+    void LogWebFeatureForCurrentPage(
+        RenderFrameHost* render_frame_host,
+        blink::mojom::WebFeature feature) override {
+      counted_features_[render_frame_host->GetGlobalId()].insert(feature);
+    }
+
+    bool IsUseCounted(RenderFrameHost* render_frame_host,
+                      blink::mojom::WebFeature feature) const {
+      auto it = counted_features_.find(render_frame_host->GetGlobalId());
+      if (it == counted_features_.end()) {
+        return false;
+      }
+      return it->second.contains(feature);
+    }
+
+    void Reset() { counted_features_.clear(); }
+
+   private:
+    std::map<GlobalRenderFrameHostId, std::set<blink::mojom::WebFeature>>
+        counted_features_;
+  };
+
+  RenderFrameHostImplRequireUserEditForBeforeUnloadBrowserTest() = default;
+
+  void SetUpCommandLine(base::CommandLine* command_line) override {
+    RenderFrameHostImplBeforeUnloadBrowserTest::SetUpCommandLine(command_line);
+    IsolateAllSitesForTesting(command_line);
+  }
+
+  void SetUpOnMainThread() override {
+    RenderFrameHostImplBeforeUnloadBrowserTest::SetUpOnMainThread();
+    browser_client_ = std::make_unique<UseCounterContentBrowserClient>();
+  }
+
+  void TearDownOnMainThread() override {
+    browser_client_.reset();
+    RenderFrameHostImplBeforeUnloadBrowserTest::TearDownOnMainThread();
+  }
+
+  void SimulateFormEdit(RenderFrameHostImpl* rfh) {
+    SimulateEndOfPaintHoldingOnPrimaryMainFrame(web_contents());
+    WaitForCopyableViewInFrame(rfh);
+    ASSERT_TRUE(ExecJs(rfh,
+                       "const input = document.createElement('input');"
+                       "input.type = 'text';"
+                       "input.id = 'test-input';"
+                       "document.body.appendChild(input);"
+                       "window.focus();"
+                       "input.focus();",
+                       EXECUTE_SCRIPT_NO_USER_GESTURE));
+    ASSERT_EQ(rfh, web_contents()->GetFocusedFrame());
+    SimulateCharTyped(web_contents(), 'a');
+    ASSERT_TRUE(ExecJs(rfh,
+                       "new Promise(resolve => {"
+                       "  const input = document.getElementById('test-input');"
+                       "  if (input.value === 'a') {"
+                       "    resolve();"
+                       "  } else {"
+                       "    input.addEventListener('input', () => resolve(), "
+                       "                           {once: true});"
+                       "  }"
+                       "});",
+                       EXECUTE_SCRIPT_NO_USER_GESTURE));
+  }
+
+  void SimulateDivEdit(RenderFrameHostImpl* rfh) {
+    SimulateEndOfPaintHoldingOnPrimaryMainFrame(web_contents());
+    WaitForCopyableViewInFrame(rfh);
+    ASSERT_TRUE(ExecJs(rfh,
+                       "const div = document.createElement('div');"
+                       "div.contentEditable = 'true';"
+                       "div.id = 'test-div';"
+                       "document.body.appendChild(div);"
+                       "window.focus();"
+                       "div.focus();",
+                       EXECUTE_SCRIPT_NO_USER_GESTURE));
+    ASSERT_EQ(rfh, web_contents()->GetFocusedFrame());
+    SimulateCharTyped(web_contents(), 'a');
+    ASSERT_TRUE(ExecJs(rfh,
+                       "new Promise(resolve => {"
+                       "  const div = document.getElementById('test-div');"
+                       "  if (div.textContent === 'a') {"
+                       "    resolve();"
+                       "  } else {"
+                       "    div.addEventListener('input', () => resolve(), "
+                       "                         {once: true});"
+                       "  }"
+                       "});",
+                       EXECUTE_SCRIPT_NO_USER_GESTURE));
+  }
+
+  void SimulateEdit(RenderFrameHostImpl* rfh) {
+    if (GetParam()) {
+      SimulateFormEdit(rfh);
+    } else {
+      SimulateDivEdit(rfh);
+    }
+  }
+
+  FrameTreeNode* AddSubframe(RenderFrameHostImpl* parent_rfh, const GURL& url) {
+    size_t initial_child_count = parent_rfh->child_count();
+    EXPECT_TRUE(
+        ExecJs(parent_rfh,
+               JsReplace("const child = document.createElement('iframe');"
+                         "child.src = $1;"
+                         "document.body.appendChild(child);",
+                         url),
+               EXECUTE_SCRIPT_NO_USER_GESTURE));
+    EXPECT_TRUE(WaitForLoadStop(web_contents()));
+    EXPECT_EQ(initial_child_count + 1, parent_rfh->child_count());
+    return parent_rfh->child_at(initial_child_count);
+  }
+
+  bool IsUseCounted(RenderFrameHostImpl* rfh,
+                    blink::mojom::WebFeature feature) {
+    return browser_client_->IsUseCounted(rfh, feature);
+  }
+
+  void CheckBeforeUnloadDialogRuns(
+      RenderFrameHostImpl* beforeunload_rfh,
+      PageImpl::UserEditScope expected_edit_scope) {
+    const PageImpl::UserEditScope expected_form_edit_scope =
+        GetParam() ? expected_edit_scope : PageImpl::UserEditScope::kNoEdit;
+    CheckBeforeUnloadDialogRuns(beforeunload_rfh, expected_form_edit_scope,
+                                expected_edit_scope);
+  }
+
+  void CheckBeforeUnloadDialogRuns(
+      RenderFrameHostImpl* beforeunload_rfh,
+      PageImpl::UserEditScope expected_form_edit_scope,
+      PageImpl::UserEditScope expected_user_edit_scope) {
+    browser_client_->Reset();
+    PrepContentsForBeforeUnloadTest(web_contents(),
+                                    /*trigger_user_activation=*/false);
+    // Navigate to a 204 URL and proceed through the beforeunload dialog so the
+    // document remains loaded and we can subsequently test blocking unload on
+    // the same page.
+    GURL nocontent_url(embedded_test_server()->GetURL("c.com", "/nocontent"));
+    shell()->LoadURL(nocontent_url);
+    dialog_manager()->Wait();
+    EXPECT_EQ(1, dialog_manager()->num_beforeunload_dialogs_seen());
+    CloseDialogAndProceed();
+    EXPECT_TRUE(WaitForLoadStop(web_contents()));
+
+    const bool expect_form_edit =
+        expected_form_edit_scope != PageImpl::UserEditScope::kNoEdit;
+    const bool expect_user_edit =
+        expected_user_edit_scope != PageImpl::UserEditScope::kNoEdit;
+    EXPECT_EQ(
+        expect_form_edit,
+        IsUseCounted(
+            beforeunload_rfh,
+            blink::mojom::WebFeature::kBeforeUnloadShowedDialogWithFormEdit));
+    EXPECT_EQ(!expect_form_edit,
+              IsUseCounted(beforeunload_rfh,
+                           blink::mojom::WebFeature::
+                               kBeforeUnloadShowedDialogWithoutFormEdit));
+    EXPECT_EQ(
+        expected_form_edit_scope == PageImpl::UserEditScope::kSameOrigin,
+        IsUseCounted(beforeunload_rfh,
+                     blink::mojom::WebFeature::
+                         kBeforeUnloadShowedDialogWithSameOriginFormEdit));
+    EXPECT_EQ(expected_form_edit_scope == PageImpl::UserEditScope::kSameSite,
+              IsUseCounted(beforeunload_rfh,
+                           blink::mojom::WebFeature::
+                               kBeforeUnloadShowedDialogWithSameSiteFormEdit));
+    EXPECT_EQ(expected_form_edit_scope == PageImpl::UserEditScope::kCrossSite,
+              IsUseCounted(beforeunload_rfh,
+                           blink::mojom::WebFeature::
+                               kBeforeUnloadShowedDialogWithCrossSiteFormEdit));
+    EXPECT_EQ(
+        expect_user_edit,
+        IsUseCounted(
+            beforeunload_rfh,
+            blink::mojom::WebFeature::kBeforeUnloadShowedDialogWithUserEdit));
+    EXPECT_EQ(!expect_user_edit,
+              IsUseCounted(beforeunload_rfh,
+                           blink::mojom::WebFeature::
+                               kBeforeUnloadShowedDialogWithoutUserEdit));
+    EXPECT_EQ(!expect_form_edit && !expect_user_edit,
+              IsUseCounted(beforeunload_rfh,
+                           blink::mojom::WebFeature::
+                               kBeforeUnloadShowedDialogWithoutUserOrFormEdit));
+    EXPECT_EQ(
+        expected_user_edit_scope == PageImpl::UserEditScope::kSameOrigin,
+        IsUseCounted(beforeunload_rfh,
+                     blink::mojom::WebFeature::
+                         kBeforeUnloadShowedDialogWithSameOriginUserEdit));
+    EXPECT_EQ(expected_user_edit_scope == PageImpl::UserEditScope::kSameSite,
+              IsUseCounted(beforeunload_rfh,
+                           blink::mojom::WebFeature::
+                               kBeforeUnloadShowedDialogWithSameSiteUserEdit));
+    EXPECT_EQ(expected_user_edit_scope == PageImpl::UserEditScope::kCrossSite,
+              IsUseCounted(beforeunload_rfh,
+                           blink::mojom::WebFeature::
+                               kBeforeUnloadShowedDialogWithCrossSiteUserEdit));
+    EXPECT_FALSE(IsUseCounted(
+        beforeunload_rfh, blink::mojom::WebFeature::
+                              kBeforeUnloadDialogBlockedUnloadWithFormEdit));
+    EXPECT_FALSE(IsUseCounted(
+        beforeunload_rfh, blink::mojom::WebFeature::
+                              kBeforeUnloadDialogBlockedUnloadWithoutFormEdit));
+    EXPECT_FALSE(IsUseCounted(
+        beforeunload_rfh,
+        blink::mojom::WebFeature::
+            kBeforeUnloadDialogBlockedUnloadWithSameOriginFormEdit));
+    EXPECT_FALSE(
+        IsUseCounted(beforeunload_rfh,
+                     blink::mojom::WebFeature::
+                         kBeforeUnloadDialogBlockedUnloadWithSameSiteFormEdit));
+    EXPECT_FALSE(IsUseCounted(
+        beforeunload_rfh,
+        blink::mojom::WebFeature::
+            kBeforeUnloadDialogBlockedUnloadWithCrossSiteFormEdit));
+    EXPECT_FALSE(IsUseCounted(
+        beforeunload_rfh, blink::mojom::WebFeature::
+                              kBeforeUnloadDialogBlockedUnloadWithUserEdit));
+    EXPECT_FALSE(IsUseCounted(
+        beforeunload_rfh, blink::mojom::WebFeature::
+                              kBeforeUnloadDialogBlockedUnloadWithoutUserEdit));
+    EXPECT_FALSE(IsUseCounted(
+        beforeunload_rfh,
+        blink::mojom::WebFeature::
+            kBeforeUnloadDialogBlockedUnloadWithoutUserOrFormEdit));
+    EXPECT_FALSE(IsUseCounted(
+        beforeunload_rfh,
+        blink::mojom::WebFeature::
+            kBeforeUnloadDialogBlockedUnloadWithSameOriginUserEdit));
+    EXPECT_FALSE(
+        IsUseCounted(beforeunload_rfh,
+                     blink::mojom::WebFeature::
+                         kBeforeUnloadDialogBlockedUnloadWithSameSiteUserEdit));
+    EXPECT_FALSE(IsUseCounted(
+        beforeunload_rfh,
+        blink::mojom::WebFeature::
+            kBeforeUnloadDialogBlockedUnloadWithCrossSiteUserEdit));
+
+    // Navigate again and cancel the dialog to verify the UseCounters for
+    // blocking unload.
+    GURL target_url(embedded_test_server()->GetURL("c.com", "/title1.html"));
+    shell()->LoadURL(target_url);
+    dialog_manager()->Wait();
+    EXPECT_EQ(2, dialog_manager()->num_beforeunload_dialogs_seen());
+    CloseDialogAndCancel();
+    EXPECT_TRUE(WaitForLoadStop(web_contents()));
+    ASSERT_TRUE(base::test::RunUntil([&]() {
+      return !web_contents()
+                  ->GetPrimaryMainFrame()
+                  ->is_waiting_for_beforeunload_completion();
+    }));
+
+    EXPECT_EQ(expect_form_edit,
+              IsUseCounted(beforeunload_rfh,
+                           blink::mojom::WebFeature::
+                               kBeforeUnloadDialogBlockedUnloadWithFormEdit));
+    EXPECT_EQ(
+        !expect_form_edit,
+        IsUseCounted(beforeunload_rfh,
+                     blink::mojom::WebFeature::
+                         kBeforeUnloadDialogBlockedUnloadWithoutFormEdit));
+    EXPECT_EQ(expected_form_edit_scope == PageImpl::UserEditScope::kSameOrigin,
+              IsUseCounted(
+                  beforeunload_rfh,
+                  blink::mojom::WebFeature::
+                      kBeforeUnloadDialogBlockedUnloadWithSameOriginFormEdit));
+    EXPECT_EQ(
+        expected_form_edit_scope == PageImpl::UserEditScope::kSameSite,
+        IsUseCounted(beforeunload_rfh,
+                     blink::mojom::WebFeature::
+                         kBeforeUnloadDialogBlockedUnloadWithSameSiteFormEdit));
+    EXPECT_EQ(expected_form_edit_scope == PageImpl::UserEditScope::kCrossSite,
+              IsUseCounted(
+                  beforeunload_rfh,
+                  blink::mojom::WebFeature::
+                      kBeforeUnloadDialogBlockedUnloadWithCrossSiteFormEdit));
+    EXPECT_EQ(expect_user_edit,
+              IsUseCounted(beforeunload_rfh,
+                           blink::mojom::WebFeature::
+                               kBeforeUnloadDialogBlockedUnloadWithUserEdit));
+    EXPECT_EQ(
+        !expect_user_edit,
+        IsUseCounted(beforeunload_rfh,
+                     blink::mojom::WebFeature::
+                         kBeforeUnloadDialogBlockedUnloadWithoutUserEdit));
+    EXPECT_EQ(!expect_form_edit && !expect_user_edit,
+              IsUseCounted(
+                  beforeunload_rfh,
+                  blink::mojom::WebFeature::
+                      kBeforeUnloadDialogBlockedUnloadWithoutUserOrFormEdit));
+    EXPECT_EQ(expected_user_edit_scope == PageImpl::UserEditScope::kSameOrigin,
+              IsUseCounted(
+                  beforeunload_rfh,
+                  blink::mojom::WebFeature::
+                      kBeforeUnloadDialogBlockedUnloadWithSameOriginUserEdit));
+    EXPECT_EQ(
+        expected_user_edit_scope == PageImpl::UserEditScope::kSameSite,
+        IsUseCounted(beforeunload_rfh,
+                     blink::mojom::WebFeature::
+                         kBeforeUnloadDialogBlockedUnloadWithSameSiteUserEdit));
+    EXPECT_EQ(expected_user_edit_scope == PageImpl::UserEditScope::kCrossSite,
+              IsUseCounted(
+                  beforeunload_rfh,
+                  blink::mojom::WebFeature::
+                      kBeforeUnloadDialogBlockedUnloadWithCrossSiteUserEdit));
+
+    // Finally, navigate and proceed.
+    shell()->LoadURL(target_url);
+    dialog_manager()->Wait();
+    EXPECT_EQ(3, dialog_manager()->num_beforeunload_dialogs_seen());
+    CloseDialogAndProceed();
+    EXPECT_TRUE(WaitForLoadStop(web_contents()));
+    EXPECT_EQ(target_url, web_contents()->GetLastCommittedURL());
+  }
+
+ private:
+  std::unique_ptr<UseCounterContentBrowserClient> browser_client_;
+};
+
+INSTANTIATE_TEST_SUITE_P(
+    All,
+    RenderFrameHostImplRequireUserEditForBeforeUnloadBrowserTest,
+    /*is_form_edit=*/testing::Bool(),
+    [](const testing::TestParamInfo<bool>& info) {
+      return info.param ? "FormEdit" : "DivEdit";
+    });
+
+IN_PROC_BROWSER_TEST_P(
+    RenderFrameHostImplRequireUserEditForBeforeUnloadBrowserTest,
+    MainFrameBeforeUnload_NoEdit) {
+  EXPECT_TRUE(NavigateToURL(
+      shell(), embedded_test_server()->GetURL("a.com", "/title1.html")));
+  FrameTreeNode* root = web_contents()->GetPrimaryFrameTree().root();
+  RenderFrameHostImpl* main_rfh = root->current_frame_host();
+
+  InstallBeforeUnloadHandler(root, SHOW_DIALOG, EXECUTE_SCRIPT_NO_USER_GESTURE);
+  NotifyUserActivation(main_rfh);
+  EXPECT_TRUE(main_rfh->HasStickyUserActivation());
+
+  CheckBeforeUnloadDialogRuns(main_rfh, PageImpl::UserEditScope::kNoEdit);
+}
+
+IN_PROC_BROWSER_TEST_P(
+    RenderFrameHostImplRequireUserEditForBeforeUnloadBrowserTest,
+    MainFrameBeforeUnload_ExecCommandDoesNotCountAsEdit) {
+  EXPECT_TRUE(NavigateToURL(
+      shell(), embedded_test_server()->GetURL("a.com", "/title1.html")));
+  FrameTreeNode* root = web_contents()->GetPrimaryFrameTree().root();
+  RenderFrameHostImpl* main_rfh = root->current_frame_host();
+
+  InstallBeforeUnloadHandler(root, SHOW_DIALOG, EXECUTE_SCRIPT_NO_USER_GESTURE);
+  NotifyUserActivation(main_rfh);
+  EXPECT_TRUE(main_rfh->HasStickyUserActivation());
+
+  if (GetParam()) {
+    ASSERT_TRUE(ExecJs(main_rfh,
+                       "const input = document.createElement('input');"
+                       "input.type = 'text';"
+                       "document.body.appendChild(input);"
+                       "window.focus();"
+                       "input.focus();"
+                       "document.execCommand('insertText', false, 'a');"
+                       "const textarea = document.createElement('textarea');"
+                       "document.body.appendChild(textarea);"
+                       "textarea.focus();"
+                       "document.execCommand('insertText', false, 'b');",
+                       EXECUTE_SCRIPT_NO_USER_GESTURE));
+  } else {
+    ASSERT_TRUE(ExecJs(main_rfh,
+                       "const div = document.createElement('div');"
+                       "div.contentEditable = 'true';"
+                       "document.body.appendChild(div);"
+                       "window.focus();"
+                       "div.focus();"
+                       "document.execCommand('insertText', false, 'a');",
+                       EXECUTE_SCRIPT_NO_USER_GESTURE));
+  }
+
+  CheckBeforeUnloadDialogRuns(main_rfh, PageImpl::UserEditScope::kNoEdit);
+}
+
+IN_PROC_BROWSER_TEST_P(
+    RenderFrameHostImplRequireUserEditForBeforeUnloadBrowserTest,
+    MainFrameBeforeUnload_EditInMainFrame) {
+  EXPECT_TRUE(NavigateToURL(
+      shell(), embedded_test_server()->GetURL("a.com", "/title1.html")));
+  FrameTreeNode* root = web_contents()->GetPrimaryFrameTree().root();
+  RenderFrameHostImpl* main_rfh = root->current_frame_host();
+
+  InstallBeforeUnloadHandler(root, SHOW_DIALOG, EXECUTE_SCRIPT_NO_USER_GESTURE);
+  NotifyUserActivation(main_rfh);
+  EXPECT_TRUE(main_rfh->HasStickyUserActivation());
+
+  SimulateEdit(main_rfh);
+  CheckBeforeUnloadDialogRuns(main_rfh, PageImpl::UserEditScope::kSameOrigin);
+}
+
+IN_PROC_BROWSER_TEST_P(
+    RenderFrameHostImplRequireUserEditForBeforeUnloadBrowserTest,
+    MainFrameBeforeUnload_FormEditWithoutUserEdit) {
+  EXPECT_TRUE(NavigateToURL(
+      shell(), embedded_test_server()->GetURL("a.com", "/title1.html")));
+  FrameTreeNode* root = web_contents()->GetPrimaryFrameTree().root();
+  RenderFrameHostImpl* main_rfh = root->current_frame_host();
+
+  InstallBeforeUnloadHandler(root, SHOW_DIALOG, EXECUTE_SCRIPT_NO_USER_GESTURE);
+  NotifyUserActivation(main_rfh);
+  EXPECT_TRUE(main_rfh->HasStickyUserActivation());
+
+  main_rfh->DidHaveFormEdit();
+  CheckBeforeUnloadDialogRuns(
+      main_rfh,
+      /*expected_form_edit_scope=*/PageImpl::UserEditScope::kSameOrigin,
+      /*expected_user_edit_scope=*/PageImpl::UserEditScope::kNoEdit);
+}
+
+IN_PROC_BROWSER_TEST_P(
+    RenderFrameHostImplRequireUserEditForBeforeUnloadBrowserTest,
+    MainFrameBeforeUnload_ReloadResetsEditState) {
+  EXPECT_TRUE(NavigateToURL(
+      shell(), embedded_test_server()->GetURL("a.com", "/title1.html")));
+  FrameTreeNode* root = web_contents()->GetPrimaryFrameTree().root();
+  SimulateEdit(root->current_frame_host());
+
+  ReloadBlockUntilNavigationsComplete(shell(), 1);
+  RenderFrameHostImpl* main_rfh = root->current_frame_host();
+
+  InstallBeforeUnloadHandler(root, SHOW_DIALOG, EXECUTE_SCRIPT_NO_USER_GESTURE);
+  NotifyUserActivation(main_rfh);
+  EXPECT_TRUE(main_rfh->HasStickyUserActivation());
+
+  CheckBeforeUnloadDialogRuns(main_rfh, PageImpl::UserEditScope::kNoEdit);
+}
+
+IN_PROC_BROWSER_TEST_P(
+    RenderFrameHostImplRequireUserEditForBeforeUnloadBrowserTest,
+    MainFrameBeforeUnload_EditAfterReload) {
+  EXPECT_TRUE(NavigateToURL(
+      shell(), embedded_test_server()->GetURL("a.com", "/title1.html")));
+  FrameTreeNode* root = web_contents()->GetPrimaryFrameTree().root();
+  SimulateEdit(root->current_frame_host());
+
+  ReloadBlockUntilNavigationsComplete(shell(), 1);
+  RenderFrameHostImpl* main_rfh = root->current_frame_host();
+
+  InstallBeforeUnloadHandler(root, SHOW_DIALOG, EXECUTE_SCRIPT_NO_USER_GESTURE);
+  NotifyUserActivation(main_rfh);
+  EXPECT_TRUE(main_rfh->HasStickyUserActivation());
+
+  SimulateEdit(main_rfh);
+  CheckBeforeUnloadDialogRuns(main_rfh, PageImpl::UserEditScope::kSameOrigin);
+}
+
+IN_PROC_BROWSER_TEST_P(
+    RenderFrameHostImplRequireUserEditForBeforeUnloadBrowserTest,
+    MainFrameBeforeUnload_EditInSameOriginSubframe) {
+  EXPECT_TRUE(NavigateToURL(
+      shell(), embedded_test_server()->GetURL(
+                   "a.com", "/cross_site_iframe_factory.html?a(a)")));
+  FrameTreeNode* root = web_contents()->GetPrimaryFrameTree().root();
+  RenderFrameHostImpl* main_rfh = root->current_frame_host();
+  RenderFrameHostImpl* subframe_rfh = root->child_at(0)->current_frame_host();
+  ASSERT_EQ(main_rfh->GetLastCommittedOrigin(),
+            subframe_rfh->GetLastCommittedOrigin());
+
+  InstallBeforeUnloadHandler(root, SHOW_DIALOG, EXECUTE_SCRIPT_NO_USER_GESTURE);
+  NotifyUserActivation(main_rfh);
+  EXPECT_TRUE(main_rfh->HasStickyUserActivation());
+
+  SimulateEdit(subframe_rfh);
+  CheckBeforeUnloadDialogRuns(main_rfh, PageImpl::UserEditScope::kSameOrigin);
+}
+
+IN_PROC_BROWSER_TEST_P(
+    RenderFrameHostImplRequireUserEditForBeforeUnloadBrowserTest,
+    MainFrameBeforeUnload_EditInSameSiteSubframe) {
+  EXPECT_TRUE(NavigateToURL(
+      shell(), embedded_test_server()->GetURL(
+                   "a.com", "/cross_site_iframe_factory.html?a(sub.a.com)")));
+  FrameTreeNode* root = web_contents()->GetPrimaryFrameTree().root();
+  RenderFrameHostImpl* main_rfh = root->current_frame_host();
+  RenderFrameHostImpl* subframe_rfh = root->child_at(0)->current_frame_host();
+  ASSERT_NE(main_rfh->GetLastCommittedOrigin(),
+            subframe_rfh->GetLastCommittedOrigin());
+  ASSERT_EQ(net::SchemefulSite(main_rfh->GetLastCommittedOrigin()),
+            net::SchemefulSite(subframe_rfh->GetLastCommittedOrigin()));
+
+  InstallBeforeUnloadHandler(root, SHOW_DIALOG, EXECUTE_SCRIPT_NO_USER_GESTURE);
+  NotifyUserActivation(main_rfh);
+  EXPECT_TRUE(main_rfh->HasStickyUserActivation());
+
+  SimulateEdit(subframe_rfh);
+  CheckBeforeUnloadDialogRuns(main_rfh, PageImpl::UserEditScope::kSameSite);
+}
+
+IN_PROC_BROWSER_TEST_P(
+    RenderFrameHostImplRequireUserEditForBeforeUnloadBrowserTest,
+    MainFrameBeforeUnload_EditInCrossOriginSubframe) {
+  EXPECT_TRUE(NavigateToURL(
+      shell(), embedded_test_server()->GetURL(
+                   "a.com", "/cross_site_iframe_factory.html?a(b)")));
+  FrameTreeNode* root = web_contents()->GetPrimaryFrameTree().root();
+  RenderFrameHostImpl* main_rfh = root->current_frame_host();
+  RenderFrameHostImpl* subframe_rfh = root->child_at(0)->current_frame_host();
+  ASSERT_NE(main_rfh->GetLastCommittedOrigin(),
+            subframe_rfh->GetLastCommittedOrigin());
+  ASSERT_NE(main_rfh->GetProcess(), subframe_rfh->GetProcess());
+
+  InstallBeforeUnloadHandler(root, SHOW_DIALOG, EXECUTE_SCRIPT_NO_USER_GESTURE);
+  NotifyUserActivation(main_rfh);
+  EXPECT_TRUE(main_rfh->HasStickyUserActivation());
+
+  SimulateEdit(subframe_rfh);
+  CheckBeforeUnloadDialogRuns(main_rfh, PageImpl::UserEditScope::kCrossSite);
+}
+
+IN_PROC_BROWSER_TEST_P(
+    RenderFrameHostImplRequireUserEditForBeforeUnloadBrowserTest,
+    SameOriginSubframeBeforeUnload_NoEdit) {
+  EXPECT_TRUE(NavigateToURL(
+      shell(), embedded_test_server()->GetURL(
+                   "a.com", "/cross_site_iframe_factory.html?a(a)")));
+  FrameTreeNode* root = web_contents()->GetPrimaryFrameTree().root();
+  FrameTreeNode* subframe = root->child_at(0);
+  RenderFrameHostImpl* main_rfh = root->current_frame_host();
+  RenderFrameHostImpl* subframe_rfh = subframe->current_frame_host();
+  ASSERT_EQ(main_rfh->GetLastCommittedOrigin(),
+            subframe_rfh->GetLastCommittedOrigin());
+
+  InstallBeforeUnloadHandler(subframe, SHOW_DIALOG,
+                             EXECUTE_SCRIPT_NO_USER_GESTURE);
+  NotifyUserActivation(main_rfh);
+  EXPECT_TRUE(subframe_rfh->HasStickyUserActivation());
+
+  CheckBeforeUnloadDialogRuns(subframe_rfh, PageImpl::UserEditScope::kNoEdit);
+}
+
+IN_PROC_BROWSER_TEST_P(
+    RenderFrameHostImplRequireUserEditForBeforeUnloadBrowserTest,
+    SameOriginSubframeBeforeUnload_EditInMainFrame) {
+  EXPECT_TRUE(NavigateToURL(
+      shell(), embedded_test_server()->GetURL(
+                   "a.com", "/cross_site_iframe_factory.html?a(a)")));
+  FrameTreeNode* root = web_contents()->GetPrimaryFrameTree().root();
+  FrameTreeNode* subframe = root->child_at(0);
+  RenderFrameHostImpl* main_rfh = root->current_frame_host();
+  RenderFrameHostImpl* subframe_rfh = subframe->current_frame_host();
+  ASSERT_EQ(main_rfh->GetLastCommittedOrigin(),
+            subframe_rfh->GetLastCommittedOrigin());
+
+  InstallBeforeUnloadHandler(subframe, SHOW_DIALOG,
+                             EXECUTE_SCRIPT_NO_USER_GESTURE);
+  NotifyUserActivation(main_rfh);
+  EXPECT_TRUE(subframe_rfh->HasStickyUserActivation());
+
+  SimulateEdit(main_rfh);
+  CheckBeforeUnloadDialogRuns(subframe_rfh,
+                              PageImpl::UserEditScope::kSameOrigin);
+}
+
+IN_PROC_BROWSER_TEST_P(
+    RenderFrameHostImplRequireUserEditForBeforeUnloadBrowserTest,
+    SameOriginSubframeBeforeUnload_EditInSameOriginSubframe) {
+  EXPECT_TRUE(NavigateToURL(
+      shell(), embedded_test_server()->GetURL(
+                   "a.com", "/cross_site_iframe_factory.html?a(a,a)")));
+  FrameTreeNode* root = web_contents()->GetPrimaryFrameTree().root();
+  FrameTreeNode* subframe = root->child_at(0);
+  FrameTreeNode* same_origin_subframe = root->child_at(1);
+  RenderFrameHostImpl* main_rfh = root->current_frame_host();
+  RenderFrameHostImpl* subframe_rfh = subframe->current_frame_host();
+  RenderFrameHostImpl* same_origin_subframe_rfh =
+      same_origin_subframe->current_frame_host();
+  ASSERT_EQ(main_rfh->GetLastCommittedOrigin(),
+            subframe_rfh->GetLastCommittedOrigin());
+
+  InstallBeforeUnloadHandler(subframe, SHOW_DIALOG,
+                             EXECUTE_SCRIPT_NO_USER_GESTURE);
+  NotifyUserActivation(main_rfh);
+  EXPECT_TRUE(subframe_rfh->HasStickyUserActivation());
+
+  SimulateEdit(same_origin_subframe_rfh);
+  CheckBeforeUnloadDialogRuns(subframe_rfh,
+                              PageImpl::UserEditScope::kSameOrigin);
+}
+
+IN_PROC_BROWSER_TEST_P(
+    RenderFrameHostImplRequireUserEditForBeforeUnloadBrowserTest,
+    SameOriginSubframeBeforeUnload_EditInSameSiteSubframe) {
+  EXPECT_TRUE(NavigateToURL(
+      shell(), embedded_test_server()->GetURL(
+                   "a.com", "/cross_site_iframe_factory.html?a(a,sub.a.com)")));
+  FrameTreeNode* root = web_contents()->GetPrimaryFrameTree().root();
+  FrameTreeNode* same_origin_subframe = root->child_at(0);
+  FrameTreeNode* same_site_subframe = root->child_at(1);
+  RenderFrameHostImpl* main_rfh = root->current_frame_host();
+  RenderFrameHostImpl* same_origin_rfh =
+      same_origin_subframe->current_frame_host();
+  RenderFrameHostImpl* same_site_rfh = same_site_subframe->current_frame_host();
+  ASSERT_EQ(main_rfh->GetLastCommittedOrigin(),
+            same_origin_rfh->GetLastCommittedOrigin());
+  ASSERT_NE(same_origin_rfh->GetLastCommittedOrigin(),
+            same_site_rfh->GetLastCommittedOrigin());
+  ASSERT_EQ(net::SchemefulSite(same_origin_rfh->GetLastCommittedOrigin()),
+            net::SchemefulSite(same_site_rfh->GetLastCommittedOrigin()));
+
+  InstallBeforeUnloadHandler(same_origin_subframe, SHOW_DIALOG,
+                             EXECUTE_SCRIPT_NO_USER_GESTURE);
+  NotifyUserActivation(main_rfh);
+  EXPECT_TRUE(same_origin_rfh->HasStickyUserActivation());
+
+  SimulateEdit(same_site_rfh);
+  CheckBeforeUnloadDialogRuns(same_origin_rfh,
+                              PageImpl::UserEditScope::kSameSite);
+}
+
+IN_PROC_BROWSER_TEST_P(
+    RenderFrameHostImplRequireUserEditForBeforeUnloadBrowserTest,
+    SameOriginSubframeBeforeUnload_EditInCrossOriginSubframe) {
+  EXPECT_TRUE(NavigateToURL(
+      shell(), embedded_test_server()->GetURL(
+                   "a.com", "/cross_site_iframe_factory.html?a(a,b)")));
+  FrameTreeNode* root = web_contents()->GetPrimaryFrameTree().root();
+  FrameTreeNode* same_origin_subframe = root->child_at(0);
+  FrameTreeNode* cross_origin_subframe = root->child_at(1);
+  RenderFrameHostImpl* main_rfh = root->current_frame_host();
+  RenderFrameHostImpl* same_origin_rfh =
+      same_origin_subframe->current_frame_host();
+  RenderFrameHostImpl* cross_origin_rfh =
+      cross_origin_subframe->current_frame_host();
+  ASSERT_EQ(main_rfh->GetLastCommittedOrigin(),
+            same_origin_rfh->GetLastCommittedOrigin());
+  ASSERT_NE(main_rfh->GetLastCommittedOrigin(),
+            cross_origin_rfh->GetLastCommittedOrigin());
+  ASSERT_NE(main_rfh->GetProcess(), cross_origin_rfh->GetProcess());
+
+  InstallBeforeUnloadHandler(same_origin_subframe, SHOW_DIALOG,
+                             EXECUTE_SCRIPT_NO_USER_GESTURE);
+  NotifyUserActivation(main_rfh);
+  EXPECT_TRUE(same_origin_rfh->HasStickyUserActivation());
+
+  SimulateEdit(cross_origin_rfh);
+  CheckBeforeUnloadDialogRuns(same_origin_rfh,
+                              PageImpl::UserEditScope::kCrossSite);
+}
+
+IN_PROC_BROWSER_TEST_P(
+    RenderFrameHostImplRequireUserEditForBeforeUnloadBrowserTest,
+    CrossOriginSubframeBeforeUnload_NoEdit) {
+  EXPECT_TRUE(NavigateToURL(
+      shell(), embedded_test_server()->GetURL(
+                   "a.com", "/cross_site_iframe_factory.html?a(b)")));
+  FrameTreeNode* root = web_contents()->GetPrimaryFrameTree().root();
+  FrameTreeNode* cross_origin_subframe = root->child_at(0);
+  RenderFrameHostImpl* main_rfh = root->current_frame_host();
+  RenderFrameHostImpl* cross_origin_rfh =
+      cross_origin_subframe->current_frame_host();
+  ASSERT_NE(main_rfh->GetLastCommittedOrigin(),
+            cross_origin_rfh->GetLastCommittedOrigin());
+  ASSERT_NE(main_rfh->GetProcess(), cross_origin_rfh->GetProcess());
+
+  InstallBeforeUnloadHandler(cross_origin_subframe, SHOW_DIALOG,
+                             EXECUTE_SCRIPT_NO_USER_GESTURE);
+  NotifyUserActivation(main_rfh);
+  NotifyUserActivation(cross_origin_rfh);
+  EXPECT_TRUE(cross_origin_rfh->HasStickyUserActivation());
+
+  CheckBeforeUnloadDialogRuns(cross_origin_rfh,
+                              PageImpl::UserEditScope::kNoEdit);
+}
+
+IN_PROC_BROWSER_TEST_P(
+    RenderFrameHostImplRequireUserEditForBeforeUnloadBrowserTest,
+    CrossOriginSubframeBeforeUnload_EditInMainFrame) {
+  EXPECT_TRUE(NavigateToURL(
+      shell(), embedded_test_server()->GetURL(
+                   "a.com", "/cross_site_iframe_factory.html?a(b)")));
+  FrameTreeNode* root = web_contents()->GetPrimaryFrameTree().root();
+  FrameTreeNode* cross_origin_subframe = root->child_at(0);
+  RenderFrameHostImpl* main_rfh = root->current_frame_host();
+  RenderFrameHostImpl* cross_origin_rfh =
+      cross_origin_subframe->current_frame_host();
+  ASSERT_NE(main_rfh->GetLastCommittedOrigin(),
+            cross_origin_rfh->GetLastCommittedOrigin());
+  ASSERT_NE(main_rfh->GetProcess(), cross_origin_rfh->GetProcess());
+
+  InstallBeforeUnloadHandler(cross_origin_subframe, SHOW_DIALOG,
+                             EXECUTE_SCRIPT_NO_USER_GESTURE);
+  NotifyUserActivation(main_rfh);
+  NotifyUserActivation(cross_origin_rfh);
+  EXPECT_TRUE(cross_origin_rfh->HasStickyUserActivation());
+
+  SimulateEdit(main_rfh);
+  CheckBeforeUnloadDialogRuns(cross_origin_rfh,
+                              PageImpl::UserEditScope::kCrossSite);
+}
+
+IN_PROC_BROWSER_TEST_P(
+    RenderFrameHostImplRequireUserEditForBeforeUnloadBrowserTest,
+    CrossOriginSubframeBeforeUnload_EditInSameOriginSubframe) {
+  EXPECT_TRUE(NavigateToURL(
+      shell(), embedded_test_server()->GetURL(
+                   "a.com", "/cross_site_iframe_factory.html?a(a,b)")));
+  FrameTreeNode* root = web_contents()->GetPrimaryFrameTree().root();
+  FrameTreeNode* same_origin_subframe = root->child_at(0);
+  FrameTreeNode* cross_origin_subframe = root->child_at(1);
+  RenderFrameHostImpl* main_rfh = root->current_frame_host();
+  RenderFrameHostImpl* same_origin_rfh =
+      same_origin_subframe->current_frame_host();
+  RenderFrameHostImpl* cross_origin_rfh =
+      cross_origin_subframe->current_frame_host();
+  ASSERT_EQ(main_rfh->GetLastCommittedOrigin(),
+            same_origin_rfh->GetLastCommittedOrigin());
+  ASSERT_NE(main_rfh->GetLastCommittedOrigin(),
+            cross_origin_rfh->GetLastCommittedOrigin());
+  ASSERT_NE(main_rfh->GetProcess(), cross_origin_rfh->GetProcess());
+
+  InstallBeforeUnloadHandler(cross_origin_subframe, SHOW_DIALOG,
+                             EXECUTE_SCRIPT_NO_USER_GESTURE);
+  NotifyUserActivation(main_rfh);
+  NotifyUserActivation(cross_origin_rfh);
+  EXPECT_TRUE(cross_origin_rfh->HasStickyUserActivation());
+
+  SimulateEdit(same_origin_rfh);
+  CheckBeforeUnloadDialogRuns(cross_origin_rfh,
+                              PageImpl::UserEditScope::kCrossSite);
+}
+
+IN_PROC_BROWSER_TEST_P(
+    RenderFrameHostImplRequireUserEditForBeforeUnloadBrowserTest,
+    CrossOriginSubframeBeforeUnload_EditInCrossOriginSubframe) {
+  EXPECT_TRUE(NavigateToURL(
+      shell(), embedded_test_server()->GetURL(
+                   "a.com", "/cross_site_iframe_factory.html?a(b,c)")));
+  FrameTreeNode* root = web_contents()->GetPrimaryFrameTree().root();
+  FrameTreeNode* cross_origin_subframe = root->child_at(0);
+  FrameTreeNode* cross_origin_subframe_2 = root->child_at(1);
+  RenderFrameHostImpl* main_rfh = root->current_frame_host();
+  RenderFrameHostImpl* cross_origin_rfh =
+      cross_origin_subframe->current_frame_host();
+  RenderFrameHostImpl* cross_origin_rfh_2 =
+      cross_origin_subframe_2->current_frame_host();
+  ASSERT_NE(main_rfh->GetLastCommittedOrigin(),
+            cross_origin_rfh->GetLastCommittedOrigin());
+  ASSERT_NE(main_rfh->GetProcess(), cross_origin_rfh->GetProcess());
+  ASSERT_NE(cross_origin_rfh_2->GetProcess(), cross_origin_rfh->GetProcess());
+
+  InstallBeforeUnloadHandler(cross_origin_subframe, SHOW_DIALOG,
+                             EXECUTE_SCRIPT_NO_USER_GESTURE);
+  NotifyUserActivation(main_rfh);
+  NotifyUserActivation(cross_origin_rfh);
+  EXPECT_TRUE(cross_origin_rfh->HasStickyUserActivation());
+
+  SimulateEdit(cross_origin_rfh_2);
+  CheckBeforeUnloadDialogRuns(cross_origin_rfh,
+                              PageImpl::UserEditScope::kCrossSite);
+}
+
+IN_PROC_BROWSER_TEST_P(
+    RenderFrameHostImplRequireUserEditForBeforeUnloadBrowserTest,
+    SameOriginSubframeCreatedAfterEditBeforeUnload_EditInMainFrame) {
+  EXPECT_TRUE(NavigateToURL(
+      shell(), embedded_test_server()->GetURL("a.com", "/title1.html")));
+  FrameTreeNode* root = web_contents()->GetPrimaryFrameTree().root();
+  RenderFrameHostImpl* main_rfh = root->current_frame_host();
+
+  SimulateEdit(main_rfh);
+
+  FrameTreeNode* subframe = AddSubframe(
+      main_rfh, embedded_test_server()->GetURL("a.com", "/title1.html"));
+  RenderFrameHostImpl* subframe_rfh = subframe->current_frame_host();
+  ASSERT_EQ(main_rfh->GetLastCommittedOrigin(),
+            subframe_rfh->GetLastCommittedOrigin());
+
+  InstallBeforeUnloadHandler(subframe, SHOW_DIALOG,
+                             EXECUTE_SCRIPT_NO_USER_GESTURE);
+  NotifyUserActivation(main_rfh);
+  EXPECT_TRUE(subframe_rfh->HasStickyUserActivation());
+
+  CheckBeforeUnloadDialogRuns(subframe_rfh,
+                              PageImpl::UserEditScope::kSameOrigin);
+}
+
+IN_PROC_BROWSER_TEST_P(
+    RenderFrameHostImplRequireUserEditForBeforeUnloadBrowserTest,
+    SameOriginSubframeCreatedAfterEditBeforeUnload_EditInSameOriginSubframe) {
+  EXPECT_TRUE(NavigateToURL(
+      shell(), embedded_test_server()->GetURL(
+                   "a.com", "/cross_site_iframe_factory.html?a(a)")));
+  FrameTreeNode* root = web_contents()->GetPrimaryFrameTree().root();
+  RenderFrameHostImpl* main_rfh = root->current_frame_host();
+  RenderFrameHostImpl* first_subframe_rfh =
+      root->child_at(0)->current_frame_host();
+  ASSERT_EQ(main_rfh->GetLastCommittedOrigin(),
+            first_subframe_rfh->GetLastCommittedOrigin());
+
+  SimulateEdit(first_subframe_rfh);
+
+  FrameTreeNode* second_subframe = AddSubframe(
+      main_rfh, embedded_test_server()->GetURL("a.com", "/title1.html"));
+  RenderFrameHostImpl* second_subframe_rfh =
+      second_subframe->current_frame_host();
+  ASSERT_EQ(main_rfh->GetLastCommittedOrigin(),
+            second_subframe_rfh->GetLastCommittedOrigin());
+
+  InstallBeforeUnloadHandler(second_subframe, SHOW_DIALOG,
+                             EXECUTE_SCRIPT_NO_USER_GESTURE);
+  NotifyUserActivation(main_rfh);
+  EXPECT_TRUE(second_subframe_rfh->HasStickyUserActivation());
+
+  CheckBeforeUnloadDialogRuns(second_subframe_rfh,
+                              PageImpl::UserEditScope::kSameOrigin);
+}
+
+IN_PROC_BROWSER_TEST_P(
+    RenderFrameHostImplRequireUserEditForBeforeUnloadBrowserTest,
+    SameOriginSubframeCreatedAfterEditBeforeUnload_EditInCrossOriginSubframe) {
+  EXPECT_TRUE(NavigateToURL(
+      shell(), embedded_test_server()->GetURL(
+                   "a.com", "/cross_site_iframe_factory.html?a(b)")));
+  FrameTreeNode* root = web_contents()->GetPrimaryFrameTree().root();
+  RenderFrameHostImpl* main_rfh = root->current_frame_host();
+  RenderFrameHostImpl* cross_origin_rfh =
+      root->child_at(0)->current_frame_host();
+  ASSERT_NE(main_rfh->GetLastCommittedOrigin(),
+            cross_origin_rfh->GetLastCommittedOrigin());
+  ASSERT_NE(main_rfh->GetProcess(), cross_origin_rfh->GetProcess());
+
+  SimulateEdit(cross_origin_rfh);
+
+  FrameTreeNode* same_origin_subframe = AddSubframe(
+      main_rfh, embedded_test_server()->GetURL("a.com", "/title1.html"));
+  RenderFrameHostImpl* same_origin_rfh =
+      same_origin_subframe->current_frame_host();
+  ASSERT_EQ(main_rfh->GetLastCommittedOrigin(),
+            same_origin_rfh->GetLastCommittedOrigin());
+
+  InstallBeforeUnloadHandler(same_origin_subframe, SHOW_DIALOG,
+                             EXECUTE_SCRIPT_NO_USER_GESTURE);
+  NotifyUserActivation(main_rfh);
+  EXPECT_TRUE(same_origin_rfh->HasStickyUserActivation());
+
+  CheckBeforeUnloadDialogRuns(same_origin_rfh,
+                              PageImpl::UserEditScope::kCrossSite);
+}
+
+IN_PROC_BROWSER_TEST_P(
+    RenderFrameHostImplRequireUserEditForBeforeUnloadBrowserTest,
+    CrossOriginSubframeCreatedAfterEditBeforeUnload_EditInMainFrame) {
+  EXPECT_TRUE(NavigateToURL(
+      shell(), embedded_test_server()->GetURL("a.com", "/title1.html")));
+  FrameTreeNode* root = web_contents()->GetPrimaryFrameTree().root();
+  RenderFrameHostImpl* main_rfh = root->current_frame_host();
+
+  SimulateEdit(main_rfh);
+
+  FrameTreeNode* cross_origin_subframe = AddSubframe(
+      main_rfh, embedded_test_server()->GetURL("b.com", "/title1.html"));
+  RenderFrameHostImpl* cross_origin_rfh =
+      cross_origin_subframe->current_frame_host();
+  ASSERT_NE(main_rfh->GetLastCommittedOrigin(),
+            cross_origin_rfh->GetLastCommittedOrigin());
+  ASSERT_NE(main_rfh->GetProcess(), cross_origin_rfh->GetProcess());
+
+  InstallBeforeUnloadHandler(cross_origin_subframe, SHOW_DIALOG,
+                             EXECUTE_SCRIPT_NO_USER_GESTURE);
+  NotifyUserActivation(main_rfh);
+  NotifyUserActivation(cross_origin_rfh);
+  EXPECT_TRUE(cross_origin_rfh->HasStickyUserActivation());
+
+  CheckBeforeUnloadDialogRuns(cross_origin_rfh,
+                              PageImpl::UserEditScope::kCrossSite);
+}
+
+IN_PROC_BROWSER_TEST_P(
+    RenderFrameHostImplRequireUserEditForBeforeUnloadBrowserTest,
+    CrossOriginSubframeCreatedAfterEditBeforeUnload_EditInSameOriginSubframe) {
+  EXPECT_TRUE(NavigateToURL(
+      shell(), embedded_test_server()->GetURL(
+                   "a.com", "/cross_site_iframe_factory.html?a(a)")));
+  FrameTreeNode* root = web_contents()->GetPrimaryFrameTree().root();
+  RenderFrameHostImpl* main_rfh = root->current_frame_host();
+  RenderFrameHostImpl* same_origin_rfh =
+      root->child_at(0)->current_frame_host();
+  ASSERT_EQ(main_rfh->GetLastCommittedOrigin(),
+            same_origin_rfh->GetLastCommittedOrigin());
+
+  SimulateEdit(same_origin_rfh);
+
+  FrameTreeNode* cross_origin_subframe = AddSubframe(
+      main_rfh, embedded_test_server()->GetURL("b.com", "/title1.html"));
+  RenderFrameHostImpl* cross_origin_rfh =
+      cross_origin_subframe->current_frame_host();
+  ASSERT_NE(main_rfh->GetLastCommittedOrigin(),
+            cross_origin_rfh->GetLastCommittedOrigin());
+  ASSERT_NE(main_rfh->GetProcess(), cross_origin_rfh->GetProcess());
+
+  InstallBeforeUnloadHandler(cross_origin_subframe, SHOW_DIALOG,
+                             EXECUTE_SCRIPT_NO_USER_GESTURE);
+  NotifyUserActivation(main_rfh);
+  NotifyUserActivation(cross_origin_rfh);
+  EXPECT_TRUE(cross_origin_rfh->HasStickyUserActivation());
+
+  CheckBeforeUnloadDialogRuns(cross_origin_rfh,
+                              PageImpl::UserEditScope::kCrossSite);
+}
+
+IN_PROC_BROWSER_TEST_P(
+    RenderFrameHostImplRequireUserEditForBeforeUnloadBrowserTest,
+    CrossOriginSubframeCreatedAfterEditBeforeUnload_EditInCrossOriginSubframe) {
+  EXPECT_TRUE(NavigateToURL(
+      shell(), embedded_test_server()->GetURL(
+                   "a.com", "/cross_site_iframe_factory.html?a(b)")));
+  FrameTreeNode* root = web_contents()->GetPrimaryFrameTree().root();
+  RenderFrameHostImpl* main_rfh = root->current_frame_host();
+  RenderFrameHostImpl* first_cross_origin_rfh =
+      root->child_at(0)->current_frame_host();
+  ASSERT_NE(main_rfh->GetLastCommittedOrigin(),
+            first_cross_origin_rfh->GetLastCommittedOrigin());
+  ASSERT_NE(main_rfh->GetProcess(), first_cross_origin_rfh->GetProcess());
+
+  SimulateEdit(first_cross_origin_rfh);
+
+  FrameTreeNode* second_cross_origin_subframe = AddSubframe(
+      main_rfh, embedded_test_server()->GetURL("d.com", "/title1.html"));
+  RenderFrameHostImpl* second_cross_origin_rfh =
+      second_cross_origin_subframe->current_frame_host();
+  ASSERT_NE(main_rfh->GetLastCommittedOrigin(),
+            second_cross_origin_rfh->GetLastCommittedOrigin());
+  ASSERT_NE(first_cross_origin_rfh->GetLastCommittedOrigin(),
+            second_cross_origin_rfh->GetLastCommittedOrigin());
+  ASSERT_NE(main_rfh->GetProcess(), second_cross_origin_rfh->GetProcess());
+  ASSERT_NE(first_cross_origin_rfh->GetProcess(),
+            second_cross_origin_rfh->GetProcess());
+
+  InstallBeforeUnloadHandler(second_cross_origin_subframe, SHOW_DIALOG,
+                             EXECUTE_SCRIPT_NO_USER_GESTURE);
+  NotifyUserActivation(main_rfh);
+  NotifyUserActivation(second_cross_origin_rfh);
+  EXPECT_TRUE(second_cross_origin_rfh->HasStickyUserActivation());
+
+  CheckBeforeUnloadDialogRuns(second_cross_origin_rfh,
+                              PageImpl::UserEditScope::kCrossSite);
 }
 
 class RenderFrameHostImplBrowserTestWithStoragePartitioning
@@ -8396,26 +10227,27 @@ IN_PROC_BROWSER_TEST_P(RenderFrameHostImplBrowsingContextStateNameTest,
             "");
 
   // Update the name using a pagehide handler to ensure that it occurs while the
-  // RenderFrameHost is in the BackForwardCache. This typically shouldn't occur
-  // and the name update should therefore be blocked.
+  // RenderFrameHost is in the BackForwardCache. The name update should be
+  // blocked, and the RenderFrameHost should be evicted from the
+  // BackForwardCache.
   EXPECT_TRUE(ExecJs(
       render_frame_host,
       "window.onpagehide = function() { window.name = 'unused_name'; }"));
 
-  // Navigate so that the current RenderFrameHost is cached.
-  EXPECT_TRUE(NavigateToURL(shell(), url_b));
-  EXPECT_TRUE(render_frame_host->IsInBackForwardCache());
+  scoped_refptr<BrowsingContextState> browsing_context_state =
+      render_frame_host->browsing_context_state();
+  RenderFrameDeletedObserver delete_observer(render_frame_host);
 
-  std::string frame_name =
-      render_frame_host->browsing_context_state()->frame_name();
-  std::string unique_name = render_frame_host->browsing_context_state()
-                                ->current_replication_state()
-                                .unique_name;
+  // Navigate so that the current RenderFrameHost is cached and subsequently
+  // evicted due to the name update in pagehide.
+  EXPECT_TRUE(NavigateToURL(shell(), url_b));
+  delete_observer.WaitUntilDeleted();
 
   // Verify that the frame name and unique name haven't been changed, even
   // though a name change was triggered by the Javascript.
-  EXPECT_EQ(frame_name, "page_name");
-  EXPECT_EQ(unique_name, "");
+  EXPECT_EQ(browsing_context_state->frame_name(), "page_name");
+  EXPECT_EQ(browsing_context_state->current_replication_state().unique_name,
+            "");
 }
 
 // Test that, when the RenderFrameHostImpl is in a pending delete state, the
@@ -8931,7 +10763,7 @@ IN_PROC_BROWSER_TEST_F(RenderFrameHostImplBrowserTestWithBFCache,
   EXPECT_TRUE(rfh_a->IsInBackForwardCache());
   RenderViewHostImpl* rvh_a =
       static_cast<RenderViewHostImpl*>(rfh_a->GetRenderViewHost());
-  std::vector<viz::SurfaceId> ids = rvh_a->CollectSurfaceIdsForEviction();
+  rvh_a->CollectSurfaceIdsForEviction();
 
   web_contents()->GetPrimaryMainFrame()->ActivateUserActivation(
       blink::mojom::UserActivationNotificationType::kInteraction,
@@ -8964,7 +10796,7 @@ IN_PROC_BROWSER_TEST_F(
   EXPECT_TRUE(rfh_a->IsInBackForwardCache());
   RenderViewHostImpl* rvh_a =
       static_cast<RenderViewHostImpl*>(rfh_a->GetRenderViewHost());
-  std::vector<viz::SurfaceId> ids = rvh_a->CollectSurfaceIdsForEviction();
+  rvh_a->CollectSurfaceIdsForEviction();
 
   // Navigate back to A.
   ASSERT_TRUE(HistoryGoBack(web_contents()));
@@ -8974,6 +10806,342 @@ IN_PROC_BROWSER_TEST_F(
   // Here we verify that the timeout is not running as a proxy to say that there
   // is no paint holding. It would be nice to directly check this instead.
   EXPECT_FALSE(rwhi_a->IsContentRenderingTimeoutRunning());
+}
+
+// Tests that paint holding is not used when an opener-created popup that is
+// still on its initial empty document navigates cross-origin without user
+// activation. The popup's initial empty document inherits the opener's origin,
+// so the opener can write content into it; that content should not remain on
+// screen as paint-holding fallback once the omnibox shows the new cross-origin
+// URL.
+IN_PROC_BROWSER_TEST_F(
+    RenderFrameHostImplBrowserTest,
+    NoPaintHoldingForCrossOriginNavigationFromOpenerCreatedInitialDocument) {
+  GURL url_a(embedded_test_server()->GetURL("a.com", "/title1.html"));
+  GURL url_b(embedded_test_server()->GetURL("b.com", "/title2.html"));
+
+  // Navigate the opener to a.com.
+  EXPECT_TRUE(NavigateToURL(shell(), url_a));
+
+  // Open a popup. Its initial empty document inherits a.com's origin and can
+  // be modified by the opener.
+  ShellAddedObserver new_shell_observer;
+  EXPECT_TRUE(ExecJs(
+      shell(), "window.w = window.open(); w.document.body.innerHTML = 'hi';"));
+  Shell* popup = new_shell_observer.GetShell();
+  WebContentsImpl* popup_contents =
+      static_cast<WebContentsImpl*>(popup->web_contents());
+  EXPECT_TRUE(WaitForLoadStop(popup_contents));
+
+  RenderFrameHostImpl* popup_rfh = popup_contents->GetPrimaryMainFrame();
+  EXPECT_TRUE(popup_rfh->frame_tree_node()->is_on_initial_empty_document());
+  EXPECT_FALSE(popup_rfh->GetLastCommittedOrigin().opaque());
+  EXPECT_FALSE(popup_rfh->HasStickyUserActivation());
+
+  // Navigate the popup cross-site from the opener, as a real page would.
+  TestNavigationObserver nav_observer(popup_contents);
+  EXPECT_TRUE(ExecJs(shell(), JsReplace("window.w.location = $1;", url_b),
+                     EXECUTE_SCRIPT_NO_USER_GESTURE));
+  nav_observer.Wait();
+  EXPECT_TRUE(WaitForLoadStop(popup_contents));
+  EXPECT_EQ(url_b, popup_contents->GetLastCommittedURL());
+
+  // Paint holding should not be used for this cross-origin, non-activated
+  // navigation, even though it started from the initial empty document. The
+  // content rendering timeout is used here as a proxy for paint holding.
+  RenderWidgetHostImpl* popup_rwhi =
+      popup_contents->GetPrimaryMainFrame()->GetRenderWidgetHost();
+  EXPECT_FALSE(popup_rwhi->IsContentRenderingTimeoutRunning());
+}
+
+class InitialEmptyDocumentInsecureRequestStateBrowserTest
+    : public RenderFrameHostImplBrowserTest {
+ public:
+  InitialEmptyDocumentInsecureRequestStateBrowserTest() {
+    feature_list_.InitAndEnableFeature(
+        features::kEnforceSameDocumentOriginInvariants);
+  }
+
+ protected:
+  void NavigateOpenerWithInsecureRequestState() {
+    GURL opener_url(embedded_test_server()->GetURL(
+        "a.com",
+        "/set-header?Content-Security-Policy: upgrade-insecure-requests; "
+        "block-all-mixed-content"));
+    ASSERT_TRUE(NavigateToURL(shell(), opener_url));
+
+    const blink::mojom::FrameReplicationState& opener_replication_state =
+        root_frame_host()->frame_tree_node()->current_replication_state();
+    EXPECT_EQ(blink::mojom::InsecureRequestPolicy::kMaxInsecureRequestPolicy,
+              opener_replication_state.insecure_request_policy);
+    ASSERT_FALSE(opener_replication_state.insecure_navigations_set.empty());
+  }
+
+  void ExpectDefaultInsecureRequestState(RenderFrameHostImpl* rfh) {
+    const blink::mojom::FrameReplicationState& replication_state =
+        rfh->frame_tree_node()->current_replication_state();
+    EXPECT_EQ(blink::mojom::InsecureRequestPolicy::kLeaveInsecureRequestsAlone,
+              replication_state.insecure_request_policy);
+    EXPECT_TRUE(replication_state.insecure_navigations_set.empty());
+  }
+
+  void ExpectSameInsecureRequestState(RenderFrameHostImpl* expected_rfh,
+                                      RenderFrameHostImpl* actual_rfh) {
+    const blink::mojom::FrameReplicationState& expected_state =
+        expected_rfh->frame_tree_node()->current_replication_state();
+    const blink::mojom::FrameReplicationState& actual_state =
+        actual_rfh->frame_tree_node()->current_replication_state();
+    EXPECT_EQ(expected_state.insecure_request_policy,
+              actual_state.insecure_request_policy);
+    EXPECT_EQ(expected_state.insecure_navigations_set,
+              actual_state.insecure_navigations_set);
+  }
+
+ private:
+  base::test::ScopedFeatureList feature_list_;
+};
+
+IN_PROC_BROWSER_TEST_F(InitialEmptyDocumentInsecureRequestStateBrowserTest,
+                       PopupInheritsInsecureRequestStateFromOpener) {
+  NavigateOpenerWithInsecureRequestState();
+
+  ShellAddedObserver new_shell_observer;
+  ASSERT_TRUE(ExecJs(shell(), "window.popup = window.open();"));
+  Shell* popup = new_shell_observer.GetShell();
+  WebContentsImpl* popup_contents =
+      static_cast<WebContentsImpl*>(popup->web_contents());
+  ASSERT_TRUE(WaitForLoadStop(popup_contents));
+
+  RenderFrameHostImpl* popup_rfh = popup_contents->GetPrimaryMainFrame();
+  ASSERT_TRUE(popup_rfh->frame_tree_node()->is_on_initial_empty_document());
+  ExpectSameInsecureRequestState(root_frame_host(), popup_rfh);
+
+  EXPECT_TRUE(
+      ExecJs(popup_rfh, "history.pushState({}, '', 'about:blank#same-doc')"));
+  EXPECT_TRUE(popup_rfh->IsRenderFrameLive());
+
+  GURL clean_url(embedded_test_server()->GetURL("b.com", "/title1.html"));
+  ASSERT_TRUE(NavigateToURL(popup, clean_url));
+  popup_rfh = popup_contents->GetPrimaryMainFrame();
+  EXPECT_FALSE(popup_rfh->frame_tree_node()->is_on_initial_empty_document());
+  ExpectDefaultInsecureRequestState(popup_rfh);
+}
+
+IN_PROC_BROWSER_TEST_F(InitialEmptyDocumentInsecureRequestStateBrowserTest,
+                       NoopenerPopupDoesNotInheritInsecureRequestState) {
+  NavigateOpenerWithInsecureRequestState();
+
+  ShellAddedObserver new_shell_observer;
+  ASSERT_TRUE(
+      ExecJs(shell(), "window.open('about:blank', '_blank', 'noopener');"));
+  Shell* popup = new_shell_observer.GetShell();
+  WebContentsImpl* popup_contents =
+      static_cast<WebContentsImpl*>(popup->web_contents());
+  ASSERT_TRUE(WaitForLoadStop(popup_contents));
+
+  RenderFrameHostImpl* popup_rfh = popup_contents->GetPrimaryMainFrame();
+  EXPECT_EQ(nullptr, popup_rfh->frame_tree_node()->opener());
+  ExpectDefaultInsecureRequestState(popup_rfh);
+}
+
+IN_PROC_BROWSER_TEST_F(InitialEmptyDocumentInsecureRequestStateBrowserTest,
+                       PopupInheritsInsecureRequestStateFromSubframeOpener) {
+  GURL main_url(embedded_test_server()->GetURL(
+      "a.com", "/frame_tree/page_with_one_frame.html"));
+  ASSERT_TRUE(NavigateToURL(shell(), main_url));
+  ExpectDefaultInsecureRequestState(root_frame_host());
+
+  GURL subframe_url(embedded_test_server()->GetURL(
+      "b.com",
+      "/set-header?Content-Security-Policy: upgrade-insecure-requests; "
+      "block-all-mixed-content"));
+  ASSERT_TRUE(NavigateIframeToURL(web_contents(), "child0", subframe_url));
+  RenderFrameHostImpl* subframe_rfh =
+      static_cast<RenderFrameHostImpl*>(ChildFrameAt(root_frame_host(), 0));
+  ASSERT_TRUE(subframe_rfh);
+  const blink::mojom::FrameReplicationState& subframe_replication_state =
+      subframe_rfh->frame_tree_node()->current_replication_state();
+  EXPECT_EQ(blink::mojom::InsecureRequestPolicy::kMaxInsecureRequestPolicy,
+            subframe_replication_state.insecure_request_policy);
+  ASSERT_FALSE(subframe_replication_state.insecure_navigations_set.empty());
+  ExpectDefaultInsecureRequestState(root_frame_host());
+
+  ShellAddedObserver new_shell_observer;
+  ASSERT_TRUE(ExecJs(subframe_rfh, "window.open();"));
+  Shell* popup = new_shell_observer.GetShell();
+  WebContentsImpl* popup_contents =
+      static_cast<WebContentsImpl*>(popup->web_contents());
+  ASSERT_TRUE(WaitForLoadStop(popup_contents));
+
+  RenderFrameHostImpl* popup_rfh = popup_contents->GetPrimaryMainFrame();
+  ASSERT_TRUE(popup_rfh->frame_tree_node()->is_on_initial_empty_document());
+  EXPECT_EQ(subframe_rfh->frame_tree_node(),
+            popup_rfh->frame_tree_node()->opener());
+  ExpectSameInsecureRequestState(subframe_rfh, popup_rfh);
+}
+
+// Regression test for https://crbug.com/574394862.
+//
+// Scenario:
+// 1. A document with "upgrade-insecure-requests" opens an about:blank popup.
+// 2. The popup replaces its document by navigating to a javascript: URL.
+// 3. The new document performs a same-document navigation.
+//
+// The same-document commit must be accepted and the renderer process must not
+// be killed.
+IN_PROC_BROWSER_TEST_F(
+    RenderFrameHostImplBrowserTest,
+    JavaScriptUrlReplacementInPopupPreservesInsecureNavigationsSet) {
+  GURL opener_url(embedded_test_server()->GetURL(
+      "a.com",
+      "/set-header?Content-Security-Policy: upgrade-insecure-requests; "
+      "block-all-mixed-content"));
+  ASSERT_TRUE(NavigateToURL(shell(), opener_url));
+
+  ShellAddedObserver new_shell_observer;
+  ASSERT_TRUE(ExecJs(shell(), "window.open('about:blank');"));
+  Shell* popup = new_shell_observer.GetShell();
+  WebContentsImpl* popup_contents =
+      static_cast<WebContentsImpl*>(popup->web_contents());
+  ASSERT_TRUE(WaitForLoadStop(popup_contents));
+
+  RenderFrameHostImpl* popup_rfh = popup_contents->GetPrimaryMainFrame();
+  ASSERT_TRUE(ExecJs(popup_rfh, R"(
+    location.href = "javascript:'<script>" +
+        "history.pushState({}, \"\", \"about:blank#same-doc\");" +
+        "</script>replaced'";
+  )"));
+
+  // Wait until the browser has either accepted the same-document commit or
+  // killed the renderer.
+  const GURL same_doc_url("about:blank#same-doc");
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return popup_rfh->GetLastCommittedURL() == same_doc_url ||
+           !popup_rfh->IsRenderFrameLive();
+  }));
+  EXPECT_EQ(same_doc_url, popup_rfh->GetLastCommittedURL());
+  EXPECT_TRUE(popup_rfh->IsRenderFrameLive());
+}
+
+// Regression test for https://crbug.com/574439684.
+//
+// Scenario:
+// 1. A main frame with "block-all-mixed-content" embeds a cross-site iframe.
+// 2. The iframe opens an about:blank popup.
+// 3. The popup replaces its document by navigating to a javascript: URL.
+// 4. The new document performs a same-document navigation.
+//
+// The same-document commit must be accepted and the renderer process must not
+// be killed.
+IN_PROC_BROWSER_TEST_F(
+    RenderFrameHostImplBrowserTest,
+    JavaScriptUrlReplacementInSubframePopupPreservesInsecureRequestPolicy) {
+  GURL main_url(embedded_test_server()->GetURL(
+      "a.com", "/set-header?Content-Security-Policy: block-all-mixed-content"));
+  ASSERT_TRUE(NavigateToURL(shell(), main_url));
+  ASSERT_TRUE(ExecJs(shell(), R"(
+    const iframe = document.createElement('iframe');
+    iframe.id = 'child0';
+    document.body.appendChild(iframe);
+  )"));
+
+  GURL subframe_url(embedded_test_server()->GetURL("b.com", "/title1.html"));
+  ASSERT_TRUE(NavigateIframeToURL(web_contents(), "child0", subframe_url));
+  RenderFrameHostImpl* subframe_rfh =
+      static_cast<RenderFrameHostImpl*>(ChildFrameAt(root_frame_host(), 0));
+  ASSERT_TRUE(subframe_rfh);
+
+  ShellAddedObserver new_shell_observer;
+  ASSERT_TRUE(ExecJs(subframe_rfh, "window.open('about:blank');"));
+  Shell* popup = new_shell_observer.GetShell();
+  WebContentsImpl* popup_contents =
+      static_cast<WebContentsImpl*>(popup->web_contents());
+  ASSERT_TRUE(WaitForLoadStop(popup_contents));
+
+  RenderFrameHostImpl* popup_rfh = popup_contents->GetPrimaryMainFrame();
+  auto insecure_request_policy = [&] {
+    return popup_rfh->frame_tree_node()
+        ->current_replication_state()
+        .insecure_request_policy;
+  };
+  EXPECT_EQ(blink::mojom::InsecureRequestPolicy::kBlockAllMixedContent,
+            insecure_request_policy());
+
+  ASSERT_TRUE(ExecJs(popup_rfh, R"(
+    location.href = "javascript:'<script>" +
+        "history.pushState({}, \"\", \"about:blank#same-doc\");" +
+        "</script>replaced'";
+  )"));
+  const GURL same_doc_url("about:blank#same-doc");
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return popup_rfh->GetLastCommittedURL() == same_doc_url; }));
+  EXPECT_TRUE(popup_rfh->IsRenderFrameLive());
+
+  // TODO(crbug.com/574439684): The renderer lost the insecure request policy
+  // and the browser picked it up from the same-document commit. Once fixed,
+  // this should remain kBlockAllMixedContent.
+  EXPECT_EQ(blink::mojom::InsecureRequestPolicy::kLeaveInsecureRequestsAlone,
+            insecure_request_policy());
+}
+
+// Tests that paint holding is not used when an opener-created popup that is
+// still on its initial empty document navigates cross-origin without user
+// activation. Similar to the test above, but checks the case where the opener
+// has an opaque origin.
+IN_PROC_BROWSER_TEST_F(
+    RenderFrameHostImplBrowserTest,
+    NoPaintHoldingForCrossOriginNavigationFromOpaqueOpenerCreatedInitialDocument) {
+  GURL url_a(embedded_test_server()->GetURL("a.com", "/title1.html"));
+  GURL url_b(embedded_test_server()->GetURL("b.com", "/title2.html"));
+
+  // Navigate the opener to a.com.
+  EXPECT_TRUE(NavigateToURL(shell(), url_a));
+
+  // Create a data: URL iframe to give the attacker an opaque origin.
+  TestNavigationObserver data_nav_observer(shell()->web_contents());
+  ShellAddedObserver new_shell_observer;
+  EXPECT_TRUE(ExecJs(shell(), R"(
+    let f = document.createElement('iframe');
+    f.src = 'data:text/html,<script>window.w = window.open(); ' +
+            'w.document.body.innerHTML = "hi";</script>';
+    document.body.appendChild(f);
+  )"));
+  data_nav_observer.Wait();
+
+  RenderFrameHostImpl* data_rfh = static_cast<RenderFrameHostImpl*>(
+      ChildFrameAt(shell()->web_contents()->GetPrimaryMainFrame(), 0));
+  EXPECT_TRUE(data_rfh->GetLastCommittedOrigin().opaque());
+
+  // Wait for the popup to be created and load.
+  Shell* popup = new_shell_observer.GetShell();
+  WebContentsImpl* popup_contents =
+      static_cast<WebContentsImpl*>(popup->web_contents());
+  EXPECT_TRUE(WaitForLoadStop(popup_contents));
+
+  RenderFrameHostImpl* popup_rfh = popup_contents->GetPrimaryMainFrame();
+  EXPECT_TRUE(popup_rfh->frame_tree_node()->is_on_initial_empty_document());
+  EXPECT_TRUE(popup_rfh->GetLastCommittedOrigin().opaque());
+  EXPECT_TRUE(data_rfh->GetLastCommittedOrigin()
+                  .GetTupleOrPrecursorTupleIfOpaque()
+                  .IsValid());
+  EXPECT_EQ(
+      data_rfh->GetLastCommittedOrigin().GetTupleOrPrecursorTupleIfOpaque(),
+      popup_rfh->GetLastCommittedOrigin().GetTupleOrPrecursorTupleIfOpaque());
+  EXPECT_FALSE(popup_rfh->HasStickyUserActivation());
+
+  // Navigate the popup cross-site from the opener, as a real page would.
+  TestNavigationObserver nav_observer(popup_contents);
+  EXPECT_TRUE(ExecJs(data_rfh, JsReplace("window.w.location = $1;", url_b),
+                     EXECUTE_SCRIPT_NO_USER_GESTURE));
+  nav_observer.Wait();
+  EXPECT_TRUE(WaitForLoadStop(popup_contents));
+  EXPECT_EQ(url_b, popup_contents->GetLastCommittedURL());
+
+  // Paint holding should not be used for this cross-origin, non-activated
+  // navigation.
+  RenderWidgetHostImpl* popup_rwhi =
+      popup_contents->GetPrimaryMainFrame()->GetRenderWidgetHost();
+  EXPECT_FALSE(popup_rwhi->IsContentRenderingTimeoutRunning());
 }
 
 namespace {
@@ -9252,6 +11420,36 @@ IN_PROC_BROWSER_TEST_F(RenderFrameHostImplBrowserTestWithBFCache,
   EXPECT_TRUE(ContainsSurfaceIdOrNewer(ids, id_b));
 }
 
+// Tests that DidBlockNavigation from a document that has been placed in the
+// back/forward cache does not surface blocked-redirect UI for the now-primary
+// page.
+IN_PROC_BROWSER_TEST_F(RenderFrameHostImplBrowserTestWithBFCache,
+                       DidBlockNavigationIgnoredFromBackForwardCache) {
+  GURL url_a(embedded_test_server()->GetURL("a.com", "/title1.html"));
+  GURL url_b(embedded_test_server()->GetURL("b.com", "/title2.html"));
+
+  // Navigate to A.
+  EXPECT_TRUE(NavigateToURL(shell(), url_a));
+  RenderFrameHostImpl* rfh_a = web_contents()->GetPrimaryMainFrame();
+
+  // Navigate to B, placing A in the back/forward cache.
+  EXPECT_TRUE(NavigateToURL(shell(), url_b));
+  ASSERT_TRUE(rfh_a->IsInBackForwardCache());
+
+  BlockedNavigationDelegate delegate(web_contents());
+
+  // Simulate the cached document reporting a blocked redirect after it has
+  // entered the back/forward cache.
+  rfh_a->DidBlockNavigation(
+      url_a, blink::mojom::NavigationBlockedReason::kRedirectWithNoUserGesture);
+  EXPECT_EQ(0, delegate.blocked_navigation_count());
+
+  // The active document should still be able to report blocked redirects.
+  web_contents()->GetPrimaryMainFrame()->DidBlockNavigation(
+      url_b, blink::mojom::NavigationBlockedReason::kRedirectWithNoUserGesture);
+  EXPECT_EQ(1, delegate.blocked_navigation_count());
+}
+
 class RenderFrameHostImplPrerenderBrowserTest
     : public RenderFrameHostImplBrowserTest {
  public:
@@ -9457,8 +11655,9 @@ class RenderFrameHostImplConnectionAllowlistBrowserTest
     : public RenderFrameHostImplBrowserTest {
  public:
   RenderFrameHostImplConnectionAllowlistBrowserTest() {
-    scoped_feature_list_.InitAndEnableFeature(
-        network::features::kConnectionAllowlists);
+    scoped_feature_list_.InitWithFeatures(
+        /*enabled_features=*/{network::features::kConnectionAllowlists},
+        /*disabled_features=*/{});
   }
 
   void SetUpCommandLine(base::CommandLine* command_line) override {
@@ -9477,57 +11676,67 @@ class RenderFrameHostImplConnectionAllowlistBrowserTest
   }
 
  protected:
-  void SetUpOnMainThread() override {
-    url_loader_interceptor_ = std::make_unique<
-        URLLoaderInterceptor>(base::BindRepeating(
-        &RenderFrameHostImplConnectionAllowlistBrowserTest::InterceptURLRequest,
-        base::Unretained(this)));
+  void SetUp() override {
+    // Force the network service to run in the same process as the browser test.
+    // This allows the mock host resolver to intercept the DNS requests.
+    ForceInProcessNetworkService();
+    RenderFrameHostImplBrowserTest::SetUp();
+  }
 
+  void SetUpOnMainThread() override {
+    // The mock host resolver tracks the DNS resolution by the matched rule's
+    // pattern string, not the requested hostname. So this is required to
+    // identify the DNS resolution count to each test hostname.
+    host_resolver()->AddRule("a.com", "127.0.0.1");
+    host_resolver()->AddRule("b.com", "127.0.0.1");
     host_resolver()->AddRule("*", "127.0.0.1");
     https_server()->SetSSLConfig(net::EmbeddedTestServer::CERT_TEST_NAMES);
     https_server()->ServeFilesFromSourceDirectory(GetTestDataFilePath());
     mock_cert_verifier_.mock_cert_verifier()->set_default_result(net::OK);
+    https_server()->RegisterRequestHandler(base::BindRepeating(
+        &RenderFrameHostImplConnectionAllowlistBrowserTest::HandleRequest,
+        base::Unretained(this)));
     net::test_server::RegisterDefaultHandlers(https_server());
     SetupCrossSiteRedirector(https_server());
     ASSERT_TRUE(https_server()->Start());
   }
 
-  void TearDownOnMainThread() override {
-    url_loader_interceptor_.reset();
-    RenderFrameHostImplBrowserTest::TearDownOnMainThread();
-  }
-
  private:
-  bool InterceptURLRequest(URLLoaderInterceptor::RequestParams* params) {
-    const std::string path = std::string(params->url_request.url.path());
+  std::unique_ptr<net::test_server::HttpResponse> HandleRequest(
+      const net::test_server::HttpRequest& request) {
+    const std::string path = std::string(request.GetURL().path());
     if (path == "/connection_allowlist_response_origin.html") {
-      std::string headers = "HTTP/1.1 200 OK\nContent-Type: text/html\n";
+      auto response = std::make_unique<net::test_server::BasicHttpResponse>();
+      response->set_code(net::HTTP_OK);
+      response->set_content_type("text/html");
       // The special value is `(response-origin)` which is a keyword.
-      base::StrAppend(&headers, {"Connection-Allowlist: (response-origin)\n"});
-      std::string body =
-          "<html>This is connection_allowlist_response_origin.html</html>";
-      URLLoaderInterceptor::WriteResponse(headers, body, params->client.get());
-      return true;
+      response->AddCustomHeader("Connection-Allowlist", "(response-origin)");
+      response->set_content(
+          "<html>This is connection_allowlist_response_origin.html</html>");
+      return response;
     }
     if (path == "/connection_allowlist_empty.html") {
-      std::string headers = "HTTP/1.1 200 OK\nContent-Type: text/html\n";
-      base::StrAppend(&headers, {"Connection-Allowlist: ()\n"});
-      std::string body = "<html>This is connection_allowlist_empty.html</html>";
-      URLLoaderInterceptor::WriteResponse(headers, body, params->client.get());
-      return true;
+      auto response = std::make_unique<net::test_server::BasicHttpResponse>();
+      response->set_code(net::HTTP_OK);
+      response->set_content_type("text/html");
+      response->AddCustomHeader("Connection-Allowlist", "()");
+      response->set_content(
+          "<html>This is connection_allowlist_empty.html</html>");
+      return response;
     }
     if (path == "/connection_allowlist.html") {
-      std::string headers = "HTTP/1.1 200 OK\nContent-Type: text/html\n";
-      base::StrAppend(&headers, {"Connection-Allowlist: (response-origin)\n"});
-      std::string body = "<html><body>connection allowlist</body></html>";
-      URLLoaderInterceptor::WriteResponse(headers, body, params->client.get());
-      return true;
+      auto response = std::make_unique<net::test_server::BasicHttpResponse>();
+      response->set_code(net::HTTP_OK);
+      response->set_content_type("text/html");
+      response->AddCustomHeader("Connection-Allowlist", "(response-origin)");
+      response->set_content("<html><body>connection allowlist</body></html>");
+      return response;
     }
-    return false;
+
+    return nullptr;
   }
 
   base::test::ScopedFeatureList scoped_feature_list_;
-  std::unique_ptr<URLLoaderInterceptor> url_loader_interceptor_;
   ContentMockCertVerifier mock_cert_verifier_;
 };
 
@@ -9668,9 +11877,9 @@ IN_PROC_BROWSER_TEST_F(RenderFrameHostImplConnectionAllowlistBrowserTest,
   EXPECT_TRUE(iframe->IsRenderFrameLive());
   std::optional<base::UnguessableToken> iframe_network_restrictions_id =
       iframe->GetNetworkRestrictionsID();
-  // We never navigated this frame, so it does not have a network restrictions
-  // ID set.
-  EXPECT_FALSE(iframe_network_restrictions_id.has_value());
+  // We never navigated this frame, so it inherits the network restrictions
+  // ID from its creator.
+  EXPECT_TRUE(iframe_network_restrictions_id.has_value());
 
   // Inject JavaScript into the iframe to fetch a cross-origin resource.
   GURL d_url = https_server()->GetURL("d.com", "/cors-ok.txt");
@@ -9831,16 +12040,16 @@ IN_PROC_BROWSER_TEST_F(RenderFrameHostImplConnectionAllowlistBrowserTest,
   )",
                                              cross_origin_url)));
 
-  RenderFrameHost* openee_rfh =
+  RenderFrameHostImpl* openee_rfh = static_cast<RenderFrameHostImpl*>(
       static_cast<WebContentsImpl*>(openee_shell->web_contents())
-          ->GetPrimaryMainFrame();
+          ->GetPrimaryMainFrame());
 
   // 5. Issue a KeepAlive for the navigation state so that the
   //    PolicyContainerHost will still exist after the initiator RenderFrameHost
   //    is gone.
   mojo::PendingRemote<blink::mojom::NavigationStateKeepAliveHandle> keep_alive;
-  static_cast<RenderFrameHostImpl*>(openee_rfh)
-      ->IssueKeepAliveHandle(keep_alive.InitWithNewPipeAndPassReceiver());
+  openee_rfh->IssueKeepAliveHandle(keep_alive.InitWithNewPipeAndPassReceiver(),
+                                   openee_rfh->current_initiator_state_token());
 
   // 6. Watch for the navigation in the opener.
   TestNavigationObserver navigation_observer(web_contents());
@@ -9891,16 +12100,16 @@ IN_PROC_BROWSER_TEST_F(
   )",
                                              GURL(url::kAboutBlankURL))));
 
-  RenderFrameHost* openee_rfh =
+  RenderFrameHostImpl* openee_rfh = static_cast<RenderFrameHostImpl*>(
       static_cast<WebContentsImpl*>(openee_shell->web_contents())
-          ->GetPrimaryMainFrame();
+          ->GetPrimaryMainFrame());
 
   // 5. Issue a KeepAlive for the navigation state so that the
   //    PolicyContainerHost will still exist after the initiator RenderFrameHost
   //    is gone.
   mojo::PendingRemote<blink::mojom::NavigationStateKeepAliveHandle> keep_alive;
-  static_cast<RenderFrameHostImpl*>(openee_rfh)
-      ->IssueKeepAliveHandle(keep_alive.InitWithNewPipeAndPassReceiver());
+  openee_rfh->IssueKeepAliveHandle(keep_alive.InitWithNewPipeAndPassReceiver(),
+                                   openee_rfh->current_initiator_state_token());
 
   // 6. Watch for the navigation in the opener.
   TestNavigationObserver navigation_observer(web_contents());
@@ -10061,6 +12270,1533 @@ IN_PROC_BROWSER_TEST_F(RenderFrameHostImplConnectionAllowlistBrowserTest,
   navigation_observer.Wait();
   EXPECT_FALSE(navigation_observer.last_navigation_succeeded());
   EXPECT_EQ(allowlist_url, web_contents()->GetLastCommittedURL());
+}
+
+IN_PROC_BROWSER_TEST_F(RenderFrameHostImplBrowserTest,
+                       DeferredPopupNavigationPreservesInitiatorPolicies) {
+  // 1. Force WebContents in a new Shell to defer new navigations until the
+  // delegate is set.
+  shell()->set_delay_popup_contents_delegate_for_testing(true);
+
+  // 2. Load a page with an iframe.
+  GURL url(embedded_test_server()->GetURL("a.com", "/title1.html"));
+  EXPECT_TRUE(NavigateToURL(shell(), url));
+
+  // 3. Navigate the iframe to a page with CSP form-action 'none'.
+  GURL iframe_url = embedded_test_server()->GetURL(
+      "a.com", "/set-header?Content-Security-Policy: form-action 'none'");
+  EXPECT_TRUE(ExecJs(shell(), JsReplace(R"(
+    let iframe = document.createElement('iframe');
+    iframe.id = 'initiator_iframe';
+    iframe.src = $1;
+    document.body.appendChild(iframe);
+  )",
+                                        iframe_url)));
+  EXPECT_TRUE(WaitForLoadStop(shell()->web_contents()));
+
+  RenderFrameHostImpl* iframe_rfh = static_cast<RenderFrameHostImpl*>(
+      ChildFrameAt(shell()->web_contents()->GetPrimaryMainFrame(), 0));
+  ASSERT_TRUE(iframe_rfh);
+
+  // 4. From the iframe, open a popup that will navigate to a same-site URL.
+  // The navigation should be deferred because of step 1.
+  GURL popup_url = embedded_test_server()->GetURL("a.com", "/title2.html");
+  ShellAddedObserver new_shell_observer;
+  EXPECT_TRUE(ExecJs(iframe_rfh, JsReplace("window.open($1);", popup_url)));
+  Shell* new_shell = new_shell_observer.GetShell();
+  WebContentsImpl* new_contents =
+      static_cast<WebContentsImpl*>(new_shell->web_contents());
+
+  // The navigation in the new popup should be deferred.
+  EXPECT_TRUE(WaitForLoadStop(new_contents));
+  EXPECT_TRUE(new_contents->GetController().IsInitialBlankNavigation());
+
+  // 5. Detach the initiator iframe.
+  EXPECT_TRUE(ExecJs(shell(), R"(
+    let iframe = document.getElementById('initiator_iframe');
+    iframe.remove();
+  )"));
+
+  // 6. Resume the deferred navigation.
+  new_contents->SetDelegate(new_shell);
+  new_contents->ResumeLoadingCreatedWebContents();
+
+  // 7. Verify that the navigation in the popup inherits the initiator's CSP.
+  // Since form-action is 'none', a form submission should be blocked.
+  EXPECT_TRUE(WaitForLoadStop(new_contents));
+  EXPECT_EQ(popup_url, new_contents->GetLastCommittedURL());
+
+  // Try to submit a form. It should be blocked by CSP if policies were
+  // preserved.
+  EXPECT_TRUE(ExecJs(new_contents, R"(
+    let form = document.createElement('form');
+    form.action = '/title3.html';
+    document.body.appendChild(form);
+    form.submit();
+  )"));
+
+  // If CSP form-action 'none' was preserved, the navigation to title3.html
+  // should not happen, and we should still be on popup_url (or about:blank if
+  // blocked early).
+  EXPECT_EQ(popup_url, new_contents->GetLastCommittedURL());
+}
+
+// Verify that window.open() to a non-allowlisted origin is blocked by
+// Connection-Allowlist. The opened window should not successfully navigate
+// to the non-allowlisted origin.
+// Bug: crbug.com/496096540, crbug.com/496907108
+IN_PROC_BROWSER_TEST_F(RenderFrameHostImplConnectionAllowlistBrowserTest,
+                       ConnectionAllowlistWindowOpenBlocked) {
+  GURL url(https_server()->GetURL("a.com", "/connection_allowlist.html"));
+  EXPECT_TRUE(NavigateToURL(shell(), url));
+
+  GURL blocked_url(https_server()->GetURL("b.com", "/title2.html"));
+
+  WebContentsAddedObserver new_tab_observer;
+  TestNavigationObserver nav_observer(blocked_url);
+  nav_observer.StartWatchingNewWebContents();
+
+  EXPECT_TRUE(ExecJs(web_contents()->GetPrimaryMainFrame(),
+                     JsReplace("window.open($1);", blocked_url)));
+
+  WebContents* new_contents = new_tab_observer.GetWebContents();
+  ASSERT_TRUE(new_contents);
+  nav_observer.Wait();
+
+  EXPECT_FALSE(nav_observer.last_navigation_succeeded());
+  EXPECT_EQ(net::ERR_NETWORK_ACCESS_REVOKED,
+            nav_observer.last_net_error_code());
+  EXPECT_TRUE(
+      new_contents->GetPrimaryMainFrame()->GetLastCommittedOrigin().opaque());
+}
+
+// Verify that direct click on an <a href> (without download attribute) to a
+// non-allowlisted origin is blocked by Connection-Allowlist, while direct click
+// to an allowlisted same-origin succeeds.
+// Bug: crbug.com/555145143
+IN_PROC_BROWSER_TEST_F(RenderFrameHostImplConnectionAllowlistBrowserTest,
+                       ConnectionAllowlistAnchorClickNavigation) {
+  GURL url(https_server()->GetURL("a.com", "/connection_allowlist.html"));
+  EXPECT_TRUE(NavigateToURL(shell(), url));
+
+  GURL same_origin_url(https_server()->GetURL("a.com", "/title1.html"));
+  GURL cross_origin_url(https_server()->GetURL("b.com", "/title2.html"));
+
+  // 1. Direct click on a same-origin <a href> in the same frame should succeed.
+  {
+    TestFrameNavigationObserver nav_observer(
+        web_contents()->GetPrimaryMainFrame());
+    ExecuteScriptAsync(web_contents()->GetPrimaryMainFrame(),
+                       JsReplace(R"(
+                         let a = document.createElement('a');
+                         a.id = 'same_origin_link';
+                         a.href = $1;
+                         a.textContent = 'Same Origin Link';
+                         document.body.appendChild(a);
+                         a.click();
+                       )",
+                                 same_origin_url));
+    nav_observer.Wait();
+    EXPECT_TRUE(nav_observer.last_navigation_succeeded());
+    EXPECT_EQ(net::OK, nav_observer.last_net_error_code());
+    EXPECT_EQ(same_origin_url,
+              web_contents()->GetPrimaryMainFrame()->GetLastCommittedURL());
+    EXPECT_TRUE(web_contents()
+                    ->GetPrimaryMainFrame()
+                    ->GetLastCommittedOrigin()
+                    .IsSameOriginWith(same_origin_url));
+  }
+
+  // Navigate back to the original document to apply the connection allowlist.
+  EXPECT_TRUE(NavigateToURL(shell(), url));
+
+  // 2. Direct click on a cross-origin (non-allowlisted) <a href> in the same
+  // frame should fail with net::ERR_NETWORK_ACCESS_REVOKED.
+  {
+    TestFrameNavigationObserver nav_observer(
+        web_contents()->GetPrimaryMainFrame());
+    ExecuteScriptAsync(web_contents()->GetPrimaryMainFrame(),
+                       JsReplace(R"(
+                         let a = document.createElement('a');
+                         a.id = 'cross_origin_link';
+                         a.href = $1;
+                         a.textContent = 'Cross Origin Link';
+                         document.body.appendChild(a);
+                         a.click();
+                       )",
+                                 cross_origin_url));
+    nav_observer.Wait();
+    EXPECT_FALSE(nav_observer.last_navigation_succeeded());
+    EXPECT_EQ(net::ERR_NETWORK_ACCESS_REVOKED,
+              nav_observer.last_net_error_code());
+    EXPECT_TRUE(web_contents()
+                    ->GetPrimaryMainFrame()
+                    ->GetLastCommittedOrigin()
+                    .opaque());
+  }
+
+  // Navigate back to the original document to apply the connection allowlist.
+  EXPECT_TRUE(NavigateToURL(shell(), url));
+
+  // 3. Direct click on a cross-origin <a href target="_blank"> should open a
+  // new tab and the navigation should be blocked with
+  // net::ERR_NETWORK_ACCESS_REVOKED.
+  {
+    WebContentsAddedObserver new_tab_observer;
+    TestNavigationObserver nav_observer(cross_origin_url);
+    nav_observer.StartWatchingNewWebContents();
+
+    EXPECT_TRUE(ExecJs(web_contents()->GetPrimaryMainFrame(),
+                       JsReplace(R"(
+                         let a = document.createElement('a');
+                         a.id = 'cross_origin_blank_link';
+                         a.href = $1;
+                         a.target = '_blank';
+                         a.textContent = 'Cross Origin Blank Link';
+                         document.body.appendChild(a);
+                         a.click();
+                       )",
+                                 cross_origin_url)));
+
+    WebContents* new_contents = new_tab_observer.GetWebContents();
+    ASSERT_TRUE(new_contents);
+    nav_observer.Wait();
+
+    EXPECT_FALSE(nav_observer.last_navigation_succeeded());
+    EXPECT_EQ(net::ERR_NETWORK_ACCESS_REVOKED,
+              nav_observer.last_net_error_code());
+    EXPECT_TRUE(
+        new_contents->GetPrimaryMainFrame()->GetLastCommittedOrigin().opaque());
+  }
+}
+
+// Verify that direct click on an <a href> link inside an iframe with an empty
+// Connection-Allowlist: () is blocked by Connection-Allowlist with
+// net::ERR_NETWORK_ACCESS_REVOKED and does not make any DNS requests.
+// Bug: crbug.com/555145143
+IN_PROC_BROWSER_TEST_F(RenderFrameHostImplConnectionAllowlistBrowserTest,
+                       ConnectionAllowlistIframeAnchorClickEmptyAllowlist) {
+  GURL parent_url(https_server()->GetURL("a.com", "/page_with_iframe.html"));
+  GURL child_url_empty_allowlist(
+      https_server()->GetURL("a.com", "/connection_allowlist_empty.html"));
+  GURL child_url_same_origin_allowed(https_server()->GetURL(
+      "a.com", "/connection_allowlist_response_origin.html"));
+
+  RenderFrameHostImpl* main_rfh = nullptr;
+  RenderFrameHostImpl* child_rfh = nullptr;
+
+  auto clear_dns_cache = [&]() {
+    network::mojom::NetworkContext* network_context =
+        web_contents()
+            ->GetBrowserContext()
+            ->GetDefaultStoragePartition()
+            ->GetNetworkContext();
+    base::test::TestFuture<void> clear_cache_future;
+    network_context->ClearHostCache(/*filter=*/nullptr,
+                                    clear_cache_future.GetCallback());
+    ASSERT_TRUE(clear_cache_future.Wait());
+
+    base::test::TestFuture<void> close_connections_future;
+    network_context->CloseIdleConnections(
+        close_connections_future.GetCallback());
+    ASSERT_TRUE(close_connections_future.Wait());
+  };
+
+  auto setup_iframe = [&](const GURL& child_url) {
+    size_t num_resolves_before =
+        host_resolver()->NumResolvesForHostPattern("a.com");
+    ASSERT_TRUE(NavigateToURL(shell(), parent_url));
+    size_t num_resolves_after_main_frame_nav =
+        host_resolver()->NumResolvesForHostPattern("a.com");
+    EXPECT_GT(num_resolves_after_main_frame_nav, num_resolves_before);
+
+    // Clear the host cache and close idle sockets so that the iframe
+    // navigation also requires a new DNS lookup.
+    clear_dns_cache();
+
+    ASSERT_TRUE(NavigateIframeToURL(web_contents(), "test_iframe", child_url));
+    size_t num_resolves_after_iframe_nav =
+        host_resolver()->NumResolvesForHostPattern("a.com");
+    EXPECT_GT(num_resolves_after_iframe_nav, num_resolves_after_main_frame_nav);
+
+    main_rfh = root_frame_host();
+    ASSERT_EQ(1u, main_rfh->child_count());
+    child_rfh = main_rfh->child_at(0)->current_frame_host();
+    ASSERT_TRUE(child_rfh);
+    EXPECT_EQ(child_url, child_rfh->GetLastCommittedURL());
+
+    // Clear the host cache and close idle sockets again so that any subsequent
+    // network request to a.com or b.com would require a new DNS lookup.
+    clear_dns_cache();
+  };
+
+  // 1. Base case test. Verify that clicking an anchor element inside the iframe
+  // to navigate to same-origin URL allowed by the Connection-Allowlist should
+  // succeed. There should be a DNS request.
+  {
+    clear_dns_cache();
+    setup_iframe(child_url_same_origin_allowed);
+    size_t num_resolves_before =
+        host_resolver()->NumResolvesForHostPattern("a.com");
+
+    GURL same_origin_url(https_server()->GetURL("a.com", "/title1.html"));
+    TestFrameNavigationObserver nav_observer(child_rfh);
+    ExecuteScriptAsync(child_rfh, JsReplace(R"(
+                         let a = document.createElement('a');
+                         a.id = 'link';
+                         a.href = $1;
+                         document.body.appendChild(a);
+                         a.click();
+                       )",
+                                            same_origin_url));
+    nav_observer.Wait();
+    EXPECT_TRUE(nav_observer.last_navigation_succeeded());
+    EXPECT_EQ(nav_observer.last_committed_url(), same_origin_url);
+    EXPECT_GT(host_resolver()->NumResolvesForHostPattern("a.com"),
+              num_resolves_before);
+  }
+
+  // 2. Click a link inside the iframe to navigate same-origin (/title1.html).
+  // Because Connection-Allowlist is empty (), even same-origin navigations
+  // initiated by the iframe must be blocked without making a DNS request.
+  {
+    clear_dns_cache();
+    setup_iframe(child_url_empty_allowlist);
+    size_t num_resolves_before =
+        host_resolver()->NumResolvesForHostPattern("a.com");
+
+    GURL same_origin_url(https_server()->GetURL("a.com", "/title1.html"));
+    TestFrameNavigationObserver nav_observer(child_rfh);
+    ExecuteScriptAsync(child_rfh, JsReplace(R"(
+                         let a = document.createElement('a');
+                         a.id = 'link';
+                         a.href = $1;
+                         document.body.appendChild(a);
+                         a.click();
+                       )",
+                                            same_origin_url));
+    nav_observer.Wait();
+    EXPECT_FALSE(nav_observer.last_navigation_succeeded());
+    EXPECT_EQ(net::ERR_NETWORK_ACCESS_REVOKED,
+              nav_observer.last_net_error_code());
+    EXPECT_TRUE(main_rfh->child_at(0)
+                    ->current_frame_host()
+                    ->GetLastCommittedOrigin()
+                    .opaque());
+    EXPECT_EQ(num_resolves_before,
+              host_resolver()->NumResolvesForHostPattern("a.com"));
+  }
+
+  // 3. Test when the link inside the iframe navigates to a cross-site URL.
+  GURL cross_site_url(https_server()->GetURL("b.com", "/title2.html"));
+  {
+    clear_dns_cache();
+    setup_iframe(child_url_empty_allowlist);
+    EXPECT_EQ(0u, host_resolver()->NumResolvesForHostPattern("b.com"));
+
+    TestFrameNavigationObserver nav_observer(child_rfh);
+    ExecuteScriptAsync(child_rfh, JsReplace(R"(
+                         let a = document.createElement('a');
+                         a.id = 'link';
+                         a.href = $1;
+                         document.body.appendChild(a);
+                         a.click();
+                       )",
+                                            cross_site_url));
+    nav_observer.Wait();
+    EXPECT_FALSE(nav_observer.last_navigation_succeeded());
+    EXPECT_EQ(net::ERR_NETWORK_ACCESS_REVOKED,
+              nav_observer.last_net_error_code());
+    EXPECT_TRUE(main_rfh->child_at(0)
+                    ->current_frame_host()
+                    ->GetLastCommittedOrigin()
+                    .opaque());
+    EXPECT_EQ(0u, host_resolver()->NumResolvesForHostPattern("b.com"));
+  }
+
+  // 4. Test when the link inside the iframe has target="_blank".
+  {
+    clear_dns_cache();
+    setup_iframe(child_url_empty_allowlist);
+    EXPECT_EQ(0u, host_resolver()->NumResolvesForHostPattern("b.com"));
+
+    WebContentsAddedObserver new_tab_observer;
+    TestNavigationObserver nav_observer(cross_site_url);
+    nav_observer.StartWatchingNewWebContents();
+
+    EXPECT_TRUE(ExecJs(child_rfh, JsReplace(R"(
+                         let a = document.createElement('a');
+                         a.id = 'blank_link';
+                         a.href = $1;
+                         a.target = '_blank';
+                         document.body.appendChild(a);
+                         a.click();
+                       )",
+                                            cross_site_url)));
+
+    WebContents* new_contents = new_tab_observer.GetWebContents();
+    ASSERT_TRUE(new_contents);
+    nav_observer.Wait();
+
+    EXPECT_FALSE(nav_observer.last_navigation_succeeded());
+    EXPECT_EQ(net::ERR_NETWORK_ACCESS_REVOKED,
+              nav_observer.last_net_error_code());
+    EXPECT_TRUE(
+        new_contents->GetPrimaryMainFrame()->GetLastCommittedOrigin().opaque());
+    EXPECT_EQ(0u, host_resolver()->NumResolvesForHostPattern("b.com"));
+  }
+
+  // 5. Test when the link inside the iframe has target="_top".
+  {
+    clear_dns_cache();
+    setup_iframe(child_url_empty_allowlist);
+    EXPECT_EQ(0u, host_resolver()->NumResolvesForHostPattern("b.com"));
+
+    TestFrameNavigationObserver nav_observer(main_rfh);
+    ExecuteScriptAsync(child_rfh, JsReplace(R"(
+                         let a = document.createElement('a');
+                         a.id = 'top_link';
+                         a.href = $1;
+                         a.target = '_top';
+                         document.body.appendChild(a);
+                         a.click();
+                       )",
+                                            cross_site_url));
+    nav_observer.Wait();
+    EXPECT_FALSE(nav_observer.last_navigation_succeeded());
+    EXPECT_EQ(net::ERR_NETWORK_ACCESS_REVOKED,
+              nav_observer.last_net_error_code());
+    EXPECT_TRUE(root_frame_host()->GetLastCommittedOrigin().opaque());
+    EXPECT_EQ(0u, host_resolver()->NumResolvesForHostPattern("b.com"));
+  }
+}
+
+// Verify that any navigation always creates a network restrictions token.
+IN_PROC_BROWSER_TEST_F(RenderFrameHostImplConnectionAllowlistBrowserTest,
+                       ConnectionAllowlistNavigationCreatesToken) {
+  GURL url(https_server()->GetURL("a.com", "/title1.html"));
+  EXPECT_TRUE(NavigateToURL(shell(), url));
+
+  base::UnguessableToken restrictions_id =
+      web_contents()->GetPrimaryMainFrame()->GetNetworkRestrictionsID();
+  EXPECT_FALSE(restrictions_id.is_empty());
+}
+
+// Verify that same-document navigation does not change the network restrictions
+// token, while cross-document same-site navigation does.
+IN_PROC_BROWSER_TEST_F(
+    RenderFrameHostImplConnectionAllowlistBrowserTest,
+    ConnectionAllowlistSameDocumentNavigationDoesNotChangeToken) {
+  GURL url(https_server()->GetURL("a.com", "/title1.html"));
+  EXPECT_TRUE(NavigateToURL(shell(), url));
+
+  base::UnguessableToken first_id =
+      web_contents()->GetPrimaryMainFrame()->GetNetworkRestrictionsID();
+  EXPECT_FALSE(first_id.is_empty());
+
+  // Perform same-document navigation.
+  GURL same_doc_url(https_server()->GetURL("a.com", "/title1.html#hash"));
+  EXPECT_TRUE(NavigateToURL(shell(), same_doc_url));
+
+  base::UnguessableToken second_id =
+      web_contents()->GetPrimaryMainFrame()->GetNetworkRestrictionsID();
+  EXPECT_EQ(first_id, second_id);
+
+  // Perform cross-document same-site navigation.
+  GURL cross_doc_url(https_server()->GetURL("a.com", "/title2.html"));
+  EXPECT_TRUE(NavigateToURL(shell(), cross_doc_url));
+
+  base::UnguessableToken third_id =
+      web_contents()->GetPrimaryMainFrame()->GetNetworkRestrictionsID();
+  EXPECT_NE(first_id, third_id);
+  EXPECT_FALSE(third_id.is_empty());
+}
+
+// Regression test for crbug.com/526541915. A page registers a navigate event
+// handler, then a same-origin navigation commits a new document. The browser
+// resets has_navigate_event_handler_ on commit. The new page has no navigate
+// handler, so the flag stays false. This must not crash.
+IN_PROC_BROWSER_TEST_F(RenderFrameHostImplBrowserTest,
+                       NavigateEventHandlerResetOnNewDocument) {
+  GURL url_a(embedded_test_server()->GetURL("a.com", "/title1.html"));
+  ASSERT_TRUE(NavigateToURL(shell(), url_a));
+
+  // Page registers a navigate event handler via JS.
+  EXPECT_TRUE(ExecJs(root_frame_host(),
+                     "navigation.addEventListener('navigate', () => {})"));
+  EXPECT_TRUE(root_frame_host()->has_navigate_event_handler());
+
+  // Same-origin navigation commits a new document (no navigate handler).
+  GURL url_a2(embedded_test_server()->GetURL("a.com", "/title2.html"));
+  ASSERT_TRUE(NavigateToURL(shell(), url_a2));
+
+  // Browser should have reset the flag on document commit. No crash.
+  EXPECT_FALSE(root_frame_host()->has_navigate_event_handler());
+}
+
+namespace {
+
+// Allows MojoJS enablement for every frame, standing in for an embedder that
+// sanctions a specific frame via ShouldAllowMojoJsBindingsForFrame().
+class AllowMojoJsContentBrowserClient
+    : public ContentBrowserTestContentBrowserClient {
+ public:
+  bool ShouldAllowMojoJsBindingsForFrame(
+      RenderFrameHost& render_frame_host) override {
+    return true;
+  }
+};
+
+// A BrowserInterfaceBroker that records the interface names requested through
+// it instead of binding anything.
+class RecordingInterfaceBroker : public blink::mojom::BrowserInterfaceBroker {
+ public:
+  mojo::PendingRemote<blink::mojom::BrowserInterfaceBroker> Bind() {
+    return receiver_.BindNewPipeAndPassRemote();
+  }
+
+  void GetInterface(mojo::GenericPendingReceiver receiver) override {
+    requested_names_.push_back(receiver.interface_name().value_or(""));
+    if (quit_) {
+      std::move(quit_).Run();
+    }
+  }
+
+  void WaitForRequest() {
+    if (!requested_names_.empty()) {
+      return;
+    }
+    base::RunLoop loop;
+    quit_ = loop.QuitClosure();
+    loop.Run();
+  }
+
+  const std::vector<std::string>& requested_names() const {
+    return requested_names_;
+  }
+
+ private:
+  std::vector<std::string> requested_names_;
+  base::OnceClosure quit_;
+  mojo::Receiver<blink::mojom::BrowserInterfaceBroker> receiver_{this};
+};
+
+// Enables MojoJS with the given broker for the next committing document.
+class EnableMojoJsWithBrokerOnCommit : public WebContentsObserver {
+ public:
+  EnableMojoJsWithBrokerOnCommit(WebContents* web_contents,
+                                 RecordingInterfaceBroker* broker)
+      : WebContentsObserver(web_contents), broker_(broker) {}
+
+  void ReadyToCommitNavigation(NavigationHandle* navigation_handle) override {
+    navigation_handle->GetRenderFrameHost()->EnableMojoJsBindingsWithBroker(
+        broker_->Bind());
+  }
+
+ private:
+  raw_ptr<RecordingInterfaceBroker> broker_;
+};
+
+}  // namespace
+
+// EnableMojoJsBindingsWithBroker() works for a non-WebUI frame sanctioned by
+// the embedder: the document gets the MojoJS API, and Mojo.bindInterface
+// requests are routed to the caller-supplied broker rather than the frame's
+// BrowserInterfaceBroker.
+IN_PROC_BROWSER_TEST_F(RenderFrameHostImplBrowserTest,
+                       MojoJsBindingsWithEmbedderOwnedBroker) {
+  AllowMojoJsContentBrowserClient client;
+  RecordingInterfaceBroker broker;
+  EnableMojoJsWithBrokerOnCommit enabler(web_contents(), &broker);
+
+  ASSERT_TRUE(NavigateToURL(
+      shell(), embedded_test_server()->GetURL("a.com", "/title1.html")));
+
+  // The document has MojoJS enabled.
+  EXPECT_EQ(true, EvalJs(web_contents(), "typeof Mojo !== 'undefined'"));
+
+  // A bindInterface call reaches the supplied broker, which chose not to bind
+  // it -- proving requests are scoped to the embedder's broker.
+  ASSERT_TRUE(ExecJs(web_contents(), R"(
+    const pipe = Mojo.createMessagePipe();
+    Mojo.bindInterface('test.mojom.NotServed', pipe.handle0);
+  )"));
+  broker.WaitForRequest();
+  ASSERT_EQ(1u, broker.requested_names().size());
+  EXPECT_EQ("test.mojom.NotServed", broker.requested_names()[0]);
+}
+
+// Verifies that a frame committed in a PDF-isolated process cannot bind
+// blink.mojom.WebSocketConnector.
+IN_PROC_BROWSER_TEST_F(RenderFrameHostImplBrowserTest,
+                       WebSocketBlockedForPdfProcess) {
+  const GURL url = embedded_test_server()->GetURL("a.com", "/title1.html");
+  ASSERT_TRUE(NavigateToURLWithPdf(web_contents(), url));
+
+  RenderFrameHostImpl* const main_document = root_frame_host();
+  RenderProcessHostBadMojoMessageWaiter kill_waiter(
+      main_document->GetProcess());
+
+  // Attempting to open a WebSocket from a PDF frame triggers the renderer to
+  // request blink.mojom.WebSocketConnector from RenderFrameHost. The browser
+  // must reject this and terminate the process.
+  ExecuteScriptAsync(main_document, "new WebSocket('ws://127.0.0.1');");
+
+  EXPECT_EQ(
+      "Received bad user message: WebSockets are not allowed in PDF "
+      "documents.",
+      kill_waiter.Wait());
+}
+
+// Regression test for crbug.com/557522042.
+// A browser-initiated same-document navigation finishes committing in the
+// renderer after the page starts closing. The commit should be ignored during
+// page close rather than treating the legitimate PAGE_TRANSITION_FORWARD_BACK
+// qualifier as disallowed and terminating the renderer process with
+// bad_message::RFH_COMMIT_NAVIGATION_DISALLOWED_QUALIFIER.
+IN_PROC_BROWSER_TEST_F(RenderFrameHostImplBrowserTest,
+                       DidCommitSameDocumentDisallowedQualifierAfterClosePage) {
+  GURL url_a(embedded_test_server()->GetURL("a.com", "/title1.html#a"));
+  EXPECT_TRUE(NavigateToURL(shell(), url_a));
+
+  EXPECT_TRUE(ExecJs(web_contents(), "history.pushState({}, '', '#b');"));
+
+  EXPECT_TRUE(ExecJs(web_contents(), R"(
+    window.intercepted = false;
+    window.resolvePrecommit = null;
+    navigation.addEventListener('navigate', (e) => {
+      if (e.navigationType === 'traverse') {
+        window.intercepted = true;
+        e.intercept({
+          precommitHandler: () => new Promise(r => {
+            window.resolvePrecommit = r;
+          })
+        });
+      }
+    });
+    window.addEventListener('pagehide', () => {
+      if (window.resolvePrecommit) {
+        window.resolvePrecommit();
+      }
+    });
+  )"));
+
+  web_contents()->GetController().GoBack();
+
+  EXPECT_TRUE(base::test::RunUntil([&]() {
+    return EvalJs(web_contents(), "window.intercepted === true").ExtractBool();
+  }));
+
+  base::HistogramTester histogram_tester;
+  WebContentsDestroyedWatcher destroyed_watcher(web_contents());
+
+  web_contents()->ClosePage();
+  destroyed_watcher.Wait();
+
+  histogram_tester.ExpectBucketCount(
+      "Stability.BadMessageTerminated.Content",
+      bad_message::RFH_COMMIT_NAVIGATION_DISALLOWED_QUALIFIER, 0);
+}
+
+namespace {
+
+// Records IsFocusedElementPasswordLike() at the moment focus changes, before
+// the text input state for the newly focused element has arrived.
+class PasswordLikeAtFocusChangeObserver : public WebContentsObserver {
+ public:
+  explicit PasswordLikeAtFocusChangeObserver(WebContents* web_contents)
+      : WebContentsObserver(web_contents) {}
+
+  int focus_change_count() const { return focus_change_count_; }
+  bool password_like_at_focus_change() const {
+    return password_like_at_focus_change_;
+  }
+
+  // WebContentsObserver:
+  void OnFocusChangedInPage(const FocusedNodeDetails& details) override {
+    ++focus_change_count_;
+    password_like_at_focus_change_ =
+        web_contents()->GetPrimaryMainFrame()->IsFocusedElementPasswordLike();
+  }
+
+ private:
+  int focus_change_count_ = 0;
+  bool password_like_at_focus_change_ = false;
+};
+
+}  // namespace
+
+class RenderFrameHostImplPasswordLikeBrowserTest
+    : public RenderFrameHostImplBrowserTest {
+ protected:
+  void SetUpOnMainThread() override {
+    RenderFrameHostImplBrowserTest::SetUpOnMainThread();
+    ASSERT_TRUE(
+        NavigateToURL(shell(), embedded_test_server()->GetURL(
+                                   "/textinput/ime_enable_disable_test.html")));
+    ASSERT_TRUE(ExecJs(web_contents(), R"(
+      document.body.insertAdjacentHTML('beforeend', `
+        <input id="revealed" type="password" value="abc">
+        <input id="js_masked" type="text" value="\u2022\u2022\u2022\u2022a">
+        <div id="masked_ce" contenteditable
+             style="-webkit-text-security: disc">secret</div>
+        <div id="empty_masked_ce" contenteditable
+             style="-webkit-text-security: disc; min-height: 24px"></div>
+        <div id="plain_ce" contenteditable>hello</div>`);
+    )"));
+  }
+};
+
+IN_PROC_BROWSER_TEST_F(RenderFrameHostImplPasswordLikeBrowserTest,
+                       DetectsPasswordLikeFields) {
+  FocusAndWaitForTextInputState("text01_id");
+  EXPECT_FALSE(root_frame_host()->IsFocusedElementPasswordLike());
+
+  FocusAndWaitForTextInputState("password01_id");
+  EXPECT_TRUE(root_frame_host()->IsFocusedElementPasswordLike());
+
+  FocusAndWaitForTextInputState("js_masked");
+  EXPECT_TRUE(root_frame_host()->IsFocusedElementPasswordLike());
+
+  FocusAndWaitForTextInputState("masked_ce");
+  EXPECT_TRUE(root_frame_host()->IsFocusedElementPasswordLike());
+
+  FocusAndWaitForTextInputState("plain_ce");
+  EXPECT_FALSE(root_frame_host()->IsFocusedElementPasswordLike());
+}
+
+IN_PROC_BROWSER_TEST_F(RenderFrameHostImplPasswordLikeBrowserTest,
+                       RevealedPasswordStaysPasswordLike) {
+  FocusAndWaitForTextInputState("revealed");
+  EXPECT_TRUE(root_frame_host()->IsFocusedElementPasswordLike());
+
+  // Simulate a "show password" toggle.
+  ASSERT_TRUE(ExecJs(web_contents(),
+                     "document.getElementById('revealed').type = 'text'"));
+  FocusAndWaitForTextInputState("text01_id");
+  FocusAndWaitForTextInputState("revealed");
+  EXPECT_TRUE(root_frame_host()->IsFocusedElementPasswordLike());
+}
+
+// An empty masked contenteditable is only detected once masked text exists.
+IN_PROC_BROWSER_TEST_F(RenderFrameHostImplPasswordLikeBrowserTest,
+                       EmptyMaskedContentEditableDetectedOnceTextExists) {
+  FocusAndWaitForTextInputState("empty_masked_ce");
+  EXPECT_FALSE(root_frame_host()->IsFocusedElementPasswordLike());
+
+  ASSERT_TRUE(ExecJs(web_contents(),
+                     "document.execCommand('insertText', false, 'x');"));
+  EXPECT_TRUE(base::test::RunUntil(
+      [&] { return root_frame_host()->IsFocusedElementPasswordLike(); }));
+}
+
+// The text input state arrives after the focus change. The previous field's
+// state must not be attributed to the newly focused element.
+IN_PROC_BROWSER_TEST_F(RenderFrameHostImplPasswordLikeBrowserTest,
+                       StaleStateIsNotUsedAtFocusChange) {
+  FocusAndWaitForTextInputState("password01_id");
+  ASSERT_TRUE(root_frame_host()->IsFocusedElementPasswordLike());
+
+  PasswordLikeAtFocusChangeObserver observer(web_contents());
+  FocusAndWaitForTextInputState("text01_id");
+  ASSERT_GE(observer.focus_change_count(), 1);
+  EXPECT_FALSE(observer.password_like_at_focus_change());
+  EXPECT_FALSE(root_frame_host()->IsFocusedElementPasswordLike());
+}
+
+IN_PROC_BROWSER_TEST_F(RenderFrameHostImplPasswordLikeBrowserTest,
+                       FalseAfterBlur) {
+  FocusAndWaitForTextInputState("password01_id");
+  ASSERT_TRUE(root_frame_host()->IsFocusedElementPasswordLike());
+
+  ASSERT_TRUE(ExecJs(web_contents(), "document.activeElement.blur()"));
+  EXPECT_TRUE(base::test::RunUntil(
+      [&] { return !root_frame_host()->IsFocusedElementPasswordLike(); }));
+}
+
+namespace {
+
+// Records GetFocusedElementTextInputType() at the moment focus changes, before
+// the text input state for the newly focused element has arrived.
+class TextInputTypeAtFocusChangeObserver : public WebContentsObserver {
+ public:
+  explicit TextInputTypeAtFocusChangeObserver(WebContents* web_contents)
+      : WebContentsObserver(web_contents) {}
+
+  int focus_change_count() const { return focus_change_count_; }
+  std::optional<ui::TextInputType> type_at_focus_change() const {
+    return type_at_focus_change_;
+  }
+
+  // WebContentsObserver:
+  void OnFocusChangedInPage(const FocusedNodeDetails& details) override {
+    ++focus_change_count_;
+    type_at_focus_change_ =
+        web_contents()->GetPrimaryMainFrame()->GetFocusedElementTextInputType();
+  }
+
+ private:
+  int focus_change_count_ = 0;
+  std::optional<ui::TextInputType> type_at_focus_change_;
+};
+
+}  // namespace
+
+class RenderFrameHostImplTextInputTypeBrowserTest
+    : public RenderFrameHostImplBrowserTest {
+ protected:
+  void SetUpOnMainThread() override {
+    RenderFrameHostImplBrowserTest::SetUpOnMainThread();
+    ASSERT_TRUE(
+        NavigateToURL(shell(), embedded_test_server()->GetURL("/title1.html")));
+    ASSERT_TRUE(ExecJs(web_contents(), R"(
+      document.body.innerHTML = `
+        <input id="text">
+        <input id="search" type="search">
+        <textarea id="textarea"></textarea>
+        <div id="editable" contenteditable>hello</div>`;
+    )"));
+  }
+};
+
+IN_PROC_BROWSER_TEST_F(RenderFrameHostImplTextInputTypeBrowserTest,
+                       ReportsTextInputType) {
+  ASSERT_NO_FATAL_FAILURE(FocusAndWaitForTextInputState("text"));
+  EXPECT_EQ(root_frame_host()->GetFocusedElementTextInputType(),
+            ui::TEXT_INPUT_TYPE_TEXT);
+
+  ASSERT_NO_FATAL_FAILURE(FocusAndWaitForTextInputState("search"));
+  EXPECT_EQ(root_frame_host()->GetFocusedElementTextInputType(),
+            ui::TEXT_INPUT_TYPE_SEARCH);
+
+  ASSERT_NO_FATAL_FAILURE(FocusAndWaitForTextInputState("textarea"));
+  EXPECT_EQ(root_frame_host()->GetFocusedElementTextInputType(),
+            ui::TEXT_INPUT_TYPE_TEXT_AREA);
+
+  ASSERT_NO_FATAL_FAILURE(FocusAndWaitForTextInputState("editable"));
+  EXPECT_EQ(root_frame_host()->GetFocusedElementTextInputType(),
+            ui::TEXT_INPUT_TYPE_CONTENT_EDITABLE);
+}
+
+// The text input state arrives after the focus change. The previous field's
+// type must not be attributed to the newly focused element.
+IN_PROC_BROWSER_TEST_F(RenderFrameHostImplTextInputTypeBrowserTest,
+                       StaleTypeIsNotUsedAtFocusChange) {
+  ASSERT_NO_FATAL_FAILURE(FocusAndWaitForTextInputState("textarea"));
+  ASSERT_EQ(root_frame_host()->GetFocusedElementTextInputType(),
+            ui::TEXT_INPUT_TYPE_TEXT_AREA);
+
+  TextInputTypeAtFocusChangeObserver observer(web_contents());
+  ASSERT_NO_FATAL_FAILURE(FocusAndWaitForTextInputState("search"));
+  ASSERT_GE(observer.focus_change_count(), 1);
+  EXPECT_EQ(observer.type_at_focus_change(), std::nullopt);
+  EXPECT_EQ(root_frame_host()->GetFocusedElementTextInputType(),
+            ui::TEXT_INPUT_TYPE_SEARCH);
+}
+
+IN_PROC_BROWSER_TEST_F(RenderFrameHostImplTextInputTypeBrowserTest,
+                       NoTextInputTypeAfterBlur) {
+  ASSERT_NO_FATAL_FAILURE(FocusAndWaitForTextInputState("textarea"));
+  ASSERT_TRUE(root_frame_host()->GetFocusedElementTextInputType());
+
+  ASSERT_TRUE(ExecJs(web_contents(), "document.activeElement.blur()"));
+  EXPECT_TRUE(base::test::RunUntil(
+      [&] { return !root_frame_host()->GetFocusedElementTextInputType(); }));
+}
+
+namespace {
+
+// Records whether `WillCreateURLLoaderFactory()` was given a task runner for
+// each frame's network-backed document subresource URLLoaderFactory.
+class SubresourceProxyTaskRunnerRecordingClient
+    : public ContentBrowserTestContentBrowserClient {
+ public:
+  // ContentBrowserClient:
+  void WillCreateURLLoaderFactory(
+      BrowserContext* browser_context,
+      RenderFrameHost* frame,
+      int render_process_id,
+      URLLoaderFactoryType type,
+      const url::Origin& request_initiator,
+      const net::IsolationInfo& isolation_info,
+      std::optional<int64_t> navigation_id,
+      ukm::SourceIdObj ukm_source_id,
+      network::URLLoaderFactoryBuilder& factory_builder,
+      mojo::PendingRemote<network::mojom::TrustedURLLoaderHeaderClient>*
+          header_client,
+      bool* bypass_redirect_checks,
+      bool* disable_secure_dns,
+      network::mojom::URLLoaderFactoryOverridePtr* factory_override,
+      scoped_refptr<base::SequencedTaskRunner> navigation_response_task_runner,
+      bool is_for_network_service) override {
+    if (frame && type == URLLoaderFactoryType::kDocumentSubResource &&
+        is_for_network_service) {
+      if (navigation_response_task_runner) {
+        EXPECT_TRUE(
+            navigation_response_task_runner->RunsTasksInCurrentSequence());
+      }
+      has_task_runner_[frame->GetGlobalId()] =
+          !!navigation_response_task_runner;
+      ++factory_creation_count_[frame->GetGlobalId()];
+    }
+    ContentBrowserTestContentBrowserClient::WillCreateURLLoaderFactory(
+        browser_context, frame, render_process_id, type, request_initiator,
+        isolation_info, std::move(navigation_id), ukm_source_id,
+        factory_builder, header_client, bypass_redirect_checks,
+        disable_secure_dns, factory_override,
+        std::move(navigation_response_task_runner), is_for_network_service);
+  }
+
+  std::optional<bool> HasTaskRunner(RenderFrameHost* rfh) const {
+    auto it = has_task_runner_.find(rfh->GetGlobalId());
+    if (it == has_task_runner_.end()) {
+      return std::nullopt;
+    }
+    return it->second;
+  }
+
+  size_t FactoryCreationCount(RenderFrameHost* rfh) const {
+    auto it = factory_creation_count_.find(rfh->GetGlobalId());
+    return it == factory_creation_count_.end() ? 0u : it->second;
+  }
+
+ private:
+  std::map<GlobalRenderFrameHostId, bool> has_task_runner_;
+  std::map<GlobalRenderFrameHostId, size_t> factory_creation_count_;
+};
+
+class RenderFrameHostImplSubresourceLoaderProxyTaskQueueBrowserTest
+    : public RenderFrameHostImplBrowserTest,
+      public testing::WithParamInterface<bool> {
+ public:
+  RenderFrameHostImplSubresourceLoaderProxyTaskQueueBrowserTest() {
+    feature_list_.InitWithFeatureState(
+        features::kSubresourceLoaderProxyTaskQueue, GetParam());
+  }
+
+ private:
+  base::test::ScopedFeatureList feature_list_;
+};
+
+}  // namespace
+
+INSTANTIATE_TEST_SUITE_P(
+    All,
+    RenderFrameHostImplSubresourceLoaderProxyTaskQueueBrowserTest,
+    testing::Bool());
+
+// With kSubresourceLoaderProxyTaskQueue enabled, the outermost main frame's
+// network subresource URLLoaderFactory is created with a task runner for
+// embedder proxies. Subframes never get one.
+IN_PROC_BROWSER_TEST_P(
+    RenderFrameHostImplSubresourceLoaderProxyTaskQueueBrowserTest,
+    TaskRunnerOnlyForOutermostMainFrame) {
+  SubresourceProxyTaskRunnerRecordingClient client;
+
+  ASSERT_TRUE(NavigateToURL(
+      shell(), embedded_test_server()->GetURL(
+                   "a.com", "/cross_site_iframe_factory.html?a.com(a.com)")));
+  RenderFrameHostImpl* main_frame = root_frame_host();
+  ASSERT_EQ(1u, main_frame->child_count());
+  RenderFrameHostImpl* child_frame =
+      main_frame->child_at(0)->current_frame_host();
+
+  EXPECT_EQ(client.HasTaskRunner(main_frame), std::optional<bool>(GetParam()));
+  EXPECT_EQ(client.HasTaskRunner(child_frame), std::optional<bool>(false));
+}
+
+namespace {
+
+// Parameterized on kSubresourceLoaderProxyTaskQueueVisibleOnly.
+class RenderFrameHostImplSubresourceLoaderProxyTaskQueueVisibilityBrowserTest
+    : public RenderFrameHostImplBrowserTest,
+      public testing::WithParamInterface<bool> {
+ public:
+  RenderFrameHostImplSubresourceLoaderProxyTaskQueueVisibilityBrowserTest() {
+    feature_list_.InitAndEnableFeatureWithParameters(
+        features::kSubresourceLoaderProxyTaskQueue,
+        {{features::kSubresourceLoaderProxyTaskQueueVisibleOnly.name,
+          GetParam() ? "true" : "false"}});
+  }
+
+ private:
+  base::test::ScopedFeatureList feature_list_;
+};
+
+}  // namespace
+
+INSTANTIATE_TEST_SUITE_P(
+    All,
+    RenderFrameHostImplSubresourceLoaderProxyTaskQueueVisibilityBrowserTest,
+    testing::Bool());
+
+// A main frame document that commits while its WebContents is hidden only gets
+// a task runner for embedder proxies if
+// kSubresourceLoaderProxyTaskQueueVisibleOnly is false.
+IN_PROC_BROWSER_TEST_P(
+    RenderFrameHostImplSubresourceLoaderProxyTaskQueueVisibilityBrowserTest,
+    HiddenWebContents) {
+  SubresourceProxyTaskRunnerRecordingClient client;
+
+  // Create a hidden WebContents detached from the native Shell window so that
+  // native window occlusion recalculations (e.g. on Aura) cannot flip its
+  // visibility back to VISIBLE during navigation.
+  WebContents::CreateParams create_params(web_contents()->GetBrowserContext());
+  create_params.initially_hidden = true;
+  std::unique_ptr<WebContents> hidden_contents =
+      WebContents::Create(create_params);
+  ASSERT_EQ(Visibility::HIDDEN, hidden_contents->GetVisibility());
+  ASSERT_TRUE(
+      NavigateToURL(hidden_contents.get(),
+                    embedded_test_server()->GetURL("a.com", "/title1.html")));
+
+  EXPECT_EQ(client.HasTaskRunner(hidden_contents->GetPrimaryMainFrame()),
+            std::optional<bool>(!GetParam()));
+}
+
+namespace {
+
+// Parameterized on `kSubresourceLoaderProxyTaskQueueIncludePrerendering`
+// (`std::nullopt` exercises the default parameter value).
+class RenderFrameHostImplSubresourceLoaderProxyTaskQueuePrerenderBrowserTest
+    : public RenderFrameHostImplBrowserTest,
+      public testing::WithParamInterface<std::optional<bool>> {
+ public:
+  RenderFrameHostImplSubresourceLoaderProxyTaskQueuePrerenderBrowserTest()
+      : prerender_helper_(base::BindLambdaForTesting(
+            [this]() { return shell()->web_contents(); })) {
+    if (GetParam().has_value()) {
+      feature_list_.InitAndEnableFeatureWithParameters(
+          features::kSubresourceLoaderProxyTaskQueue,
+          {{features::kSubresourceLoaderProxyTaskQueueIncludePrerendering.name,
+            *GetParam() ? "true" : "false"}});
+    } else {
+      feature_list_.InitAndEnableFeature(
+          features::kSubresourceLoaderProxyTaskQueue);
+    }
+  }
+
+  test::PrerenderTestHelper& prerender_helper() { return prerender_helper_; }
+
+ private:
+  test::PrerenderTestHelper prerender_helper_;
+  base::test::ScopedFeatureList feature_list_;
+};
+
+}  // namespace
+
+INSTANTIATE_TEST_SUITE_P(
+    All,
+    RenderFrameHostImplSubresourceLoaderProxyTaskQueuePrerenderBrowserTest,
+    testing::Values(std::nullopt, false, true));
+
+// Even when the hosting WebContents is visible, a prerendered main frame only
+// receives a high-priority task runner for embedder proxies if
+// `kSubresourceLoaderProxyTaskQueueIncludePrerendering` is true (false by
+// default), and keeps the factory created at prerender commit upon activation.
+IN_PROC_BROWSER_TEST_P(
+    RenderFrameHostImplSubresourceLoaderProxyTaskQueuePrerenderBrowserTest,
+    PrerenderedMainFrame) {
+  SubresourceProxyTaskRunnerRecordingClient client;
+
+  ASSERT_EQ(Visibility::VISIBLE, web_contents()->GetVisibility());
+  const GURL initial_url =
+      embedded_test_server()->GetURL("a.com", "/title1.html");
+  const GURL prerender_url =
+      embedded_test_server()->GetURL("a.com", "/title2.html");
+  ASSERT_TRUE(NavigateToURL(shell(), initial_url));
+  EXPECT_EQ(client.HasTaskRunner(web_contents()->GetPrimaryMainFrame()),
+            std::optional<bool>(true));
+
+  PrerenderHostId host_id = prerender_helper().AddPrerender(prerender_url);
+  RenderFrameHostImpl* prerender_rfh = static_cast<RenderFrameHostImpl*>(
+      prerender_helper().GetPrerenderedMainFrameHost(host_id));
+  ASSERT_TRUE(prerender_rfh);
+  EXPECT_TRUE(prerender_rfh->IsOutermostMainFrame());
+  EXPECT_TRUE(prerender_rfh->frame_tree()->is_prerendering());
+
+  const bool expect_prerender_task_runner = GetParam().value_or(false);
+  EXPECT_EQ(client.HasTaskRunner(prerender_rfh),
+            std::optional<bool>(expect_prerender_task_runner));
+  const size_t pre_activation_factory_count =
+      client.FactoryCreationCount(prerender_rfh);
+  EXPECT_GT(pre_activation_factory_count, 0u);
+
+  // Activating the prerendered page reuses the subresource URLLoaderFactory
+  // created at prerender commit time without recreating it.
+  prerender_helper().NavigatePrimaryPage(prerender_url);
+  EXPECT_EQ(prerender_rfh, web_contents()->GetPrimaryMainFrame());
+  EXPECT_EQ(pre_activation_factory_count,
+            client.FactoryCreationCount(prerender_rfh));
+  EXPECT_EQ(client.HasTaskRunner(prerender_rfh),
+            std::optional<bool>(expect_prerender_task_runner));
+}
+
+namespace {
+
+// Proxies a frame's subresource URLLoaderFactory on
+// `navigation_response_task_runner` (mirroring
+// extensions::WebRequestProxyingURLLoaderFactory) and records when
+// `CreateLoaderAndStart()` runs relative to navigation commit and default-queue
+// tasks.
+class SubresourceProxyCommitOrderingClient
+    : public ContentBrowserTestContentBrowserClient,
+      public network::mojom::URLLoaderFactory {
+ public:
+  explicit SubresourceProxyCommitOrderingClient(
+      std::vector<std::string>* execution_order,
+      base::RepeatingClosure on_event)
+      : execution_order_(execution_order), on_event_(std::move(on_event)) {}
+
+  // ContentBrowserClient:
+  void WillCreateURLLoaderFactory(
+      BrowserContext* browser_context,
+      RenderFrameHost* frame,
+      int render_process_id,
+      URLLoaderFactoryType type,
+      const url::Origin& request_initiator,
+      const net::IsolationInfo& isolation_info,
+      std::optional<int64_t> navigation_id,
+      ukm::SourceIdObj ukm_source_id,
+      network::URLLoaderFactoryBuilder& factory_builder,
+      mojo::PendingRemote<network::mojom::TrustedURLLoaderHeaderClient>*
+          header_client,
+      bool* bypass_redirect_checks,
+      bool* disable_secure_dns,
+      network::mojom::URLLoaderFactoryOverridePtr* factory_override,
+      scoped_refptr<base::SequencedTaskRunner> navigation_response_task_runner,
+      bool is_for_network_service) override {
+    if (frame && type == URLLoaderFactoryType::kDocumentSubResource &&
+        is_for_network_service && intercept_next_subresource_factory_) {
+      intercept_next_subresource_factory_ = false;
+      ASSERT_TRUE(navigation_response_task_runner);
+      frame_id_ = frame->GetGlobalId();
+      proxy_task_runner_ = navigation_response_task_runner;
+      auto [receiver, target_remote] = factory_builder.Append();
+      target_factory_.Bind(std::move(target_remote), proxy_task_runner_);
+      proxy_receivers_.Add(this, std::move(receiver), proxy_task_runner_);
+    }
+    ContentBrowserTestContentBrowserClient::WillCreateURLLoaderFactory(
+        browser_context, frame, render_process_id, type, request_initiator,
+        isolation_info, std::move(navigation_id), ukm_source_id,
+        factory_builder, header_client, bypass_redirect_checks,
+        disable_secure_dns, factory_override,
+        std::move(navigation_response_task_runner), is_for_network_service);
+  }
+
+  // network::mojom::URLLoaderFactory:
+  void CreateLoaderAndStart(
+      mojo::PendingReceiver<network::mojom::URLLoader> loader,
+      int32_t request_id,
+      uint32_t options,
+      const network::ResourceRequest& request,
+      mojo::PendingRemote<network::mojom::URLLoaderClient> client,
+      const net::MutableNetworkTrafficAnnotationTag& traffic_annotation)
+      override {
+    if (request.url.path() == "/subresource") {
+      RenderFrameHostImpl* rfh = RenderFrameHostImpl::FromID(frame_id_);
+      ASSERT_TRUE(rfh);
+      was_frame_active_at_request_start_ = rfh->IsActive();
+      committed_url_at_request_start_ = rfh->GetLastCommittedURL();
+      execution_order_->push_back("CreateLoaderAndStart");
+      on_event_.Run();
+    }
+    target_factory_->CreateLoaderAndStart(std::move(loader), request_id,
+                                          options, request, std::move(client),
+                                          traffic_annotation);
+  }
+
+  void Clone(mojo::PendingReceiver<network::mojom::URLLoaderFactory> receiver)
+      override {
+    proxy_receivers_.Add(this, std::move(receiver), proxy_task_runner_);
+  }
+
+  ShouldAllowSameSiteRenderFrameHostChangeResult
+  ShouldAllowSameSiteRenderFrameHostChange(
+      const RenderFrameHost& rfh) override {
+    if (disallow_same_site_rfh_change_) {
+      return ShouldAllowSameSiteRenderFrameHostChangeResult::kNotAllowed;
+    }
+    return ContentBrowserTestContentBrowserClient::
+        ShouldAllowSameSiteRenderFrameHostChange(rfh);
+  }
+
+  void set_disallow_same_site_rfh_change(bool disallow) {
+    disallow_same_site_rfh_change_ = disallow;
+  }
+
+  void set_intercept_next_subresource_factory(bool intercept) {
+    intercept_next_subresource_factory_ = intercept;
+  }
+
+  bool was_frame_active_at_request_start() const {
+    return was_frame_active_at_request_start_;
+  }
+
+  const GURL& committed_url_at_request_start() const {
+    return committed_url_at_request_start_;
+  }
+
+ private:
+  raw_ptr<std::vector<std::string>> execution_order_;
+  base::RepeatingClosure on_event_;
+  bool disallow_same_site_rfh_change_ = false;
+  bool intercept_next_subresource_factory_ = false;
+  GlobalRenderFrameHostId frame_id_;
+  scoped_refptr<base::SequencedTaskRunner> proxy_task_runner_;
+  mojo::ReceiverSet<network::mojom::URLLoaderFactory> proxy_receivers_;
+  mojo::Remote<network::mojom::URLLoaderFactory> target_factory_;
+  bool was_frame_active_at_request_start_ = false;
+  GURL committed_url_at_request_start_;
+};
+
+class ReadyToCommitPauserObserver : public WebContentsObserver {
+ public:
+  ReadyToCommitPauserObserver(WebContents* web_contents,
+                              const GURL& target_url,
+                              std::vector<std::string>* execution_order,
+                              base::RepeatingClosure on_event)
+      : WebContentsObserver(web_contents),
+        target_url_(target_url),
+        execution_order_(execution_order),
+        on_event_(std::move(on_event)) {}
+
+  void ReadyToCommitNavigation(NavigationHandle* navigation_handle) override {
+    if (navigation_handle->GetURL() == target_url_) {
+      navigation_request_ =
+          NavigationRequest::From(navigation_handle)->GetWeakPtr();
+      pauser_ = std::make_unique<CommitNavigationPauser>(
+          static_cast<RenderFrameHostImpl*>(
+              navigation_handle->GetRenderFrameHost()));
+      ready_to_commit_loop_.Quit();
+    }
+  }
+
+  void DidFinishNavigation(NavigationHandle* navigation_handle) override {
+    if (navigation_handle->GetURL() == target_url_ &&
+        navigation_handle->HasCommitted()) {
+      execution_order_->push_back("DidFinishNavigation");
+      on_event_.Run();
+    }
+  }
+
+  void WaitForCommitAndPause() {
+    ready_to_commit_loop_.Run();
+    ASSERT_TRUE(pauser_);
+    pauser_->WaitForCommitAndPause();
+  }
+
+  void ResumePausedCommit() {
+    ASSERT_TRUE(pauser_);
+    pauser_->ResumePausedCommit();
+  }
+
+  NavigationRequest* navigation_request() const {
+    return navigation_request_.get();
+  }
+
+ private:
+  const GURL target_url_;
+  raw_ptr<std::vector<std::string>> execution_order_;
+  base::RepeatingClosure on_event_;
+  base::RunLoop ready_to_commit_loop_;
+  base::WeakPtr<NavigationRequest> navigation_request_;
+  std::unique_ptr<CommitNavigationPauser> pauser_;
+};
+
+class RenderFrameHostImplSubresourceLoaderProxyCommitOrderingBrowserTest
+    : public RenderFrameHostImplBrowserTest {
+ public:
+  RenderFrameHostImplSubresourceLoaderProxyCommitOrderingBrowserTest() {
+    feature_list_.InitAndEnableFeature(
+        features::kSubresourceLoaderProxyTaskQueue);
+  }
+
+ private:
+  base::test::ScopedFeatureList feature_list_;
+};
+
+void RegisterPageWithSubresourceHandler(net::EmbeddedTestServer& server) {
+  server.RegisterRequestHandler(base::BindLambdaForTesting(
+      [](const net::test_server::HttpRequest& request)
+          -> std::unique_ptr<net::test_server::HttpResponse> {
+        auto response = std::make_unique<net::test_server::BasicHttpResponse>();
+        response->set_code(net::HTTP_OK);
+        if (request.relative_url == "/page_with_subresource.html") {
+          response->set_content_type("text/html");
+          response->set_content(R"(
+            <!DOCTYPE html>
+            <script>
+              fetch('/subresource', {method: 'POST'});
+              console.log('subresource_requested');
+            </script>
+          )");
+          return response;
+        }
+        if (request.relative_url == "/subresource") {
+          response->set_content_type("text/plain");
+          response->set_content("ok");
+          return response;
+        }
+        return nullptr;
+      }));
+}
+
+}  // namespace
+
+// Verifies that when `DidCommitNavigation` is still queued on the default UI
+// task queue while the new document issues its first subresource requests,
+// `CreateLoaderAndStart()` on the proxied subresource URLLoaderFactory does not
+// overtake `DidCommitNavigation` / `DidFinishNavigation`, and runs on the
+// high-priority `kSubresourceLoaderProxy` queue immediately after commit ahead
+// of subsequent default-queue tasks.
+IN_PROC_BROWSER_TEST_F(
+    RenderFrameHostImplSubresourceLoaderProxyCommitOrderingBrowserTest,
+    SubresourceRequestsDoNotOvertakePendingCommit) {
+  net::EmbeddedTestServer subresource_server;
+  RegisterPageWithSubresourceHandler(subresource_server);
+  ASSERT_TRUE(subresource_server.Start());
+
+  ASSERT_TRUE(NavigateToURL(
+      shell(), embedded_test_server()->GetURL("a.com", "/title1.html")));
+
+  const GURL target_url =
+      subresource_server.GetURL("b.com", "/page_with_subresource.html");
+
+  std::vector<std::string> execution_order;
+  base::RunLoop completion_loop;
+  auto on_event = base::BindLambdaForTesting([&]() {
+    if (execution_order.size() == 3u) {
+      completion_loop.Quit();
+    }
+  });
+
+  SubresourceProxyCommitOrderingClient proxy_client(&execution_order, on_event);
+  proxy_client.set_intercept_next_subresource_factory(true);
+
+  ReadyToCommitPauserObserver commit_pauser(web_contents(), target_url,
+                                            &execution_order, on_event);
+  WebContentsConsoleObserver console_observer(web_contents());
+  console_observer.SetPattern("subresource_requested");
+
+  shell()->LoadURL(target_url);
+
+  // Hold `DidCommitNavigation` on the browser side and wait until the renderer
+  // has committed the document and issued `fetch('/subresource')`.
+  commit_pauser.WaitForCommitAndPause();
+  ASSERT_TRUE(console_observer.Wait());
+  base::RunLoop flush_high_priority_queue;
+  GetUIThreadTaskRunner({BrowserTaskType::kSubresourceLoaderProxy})
+      ->PostTask(FROM_HERE, flush_high_priority_queue.QuitClosure());
+  flush_high_priority_queue.Run();
+
+  // Even though the renderer has already sent `CreateLoaderAndStart` for
+  // `/subresource`, the proxy task runner must keep it deferred while the
+  // navigation commit has not yet been processed on the UI thread.
+  EXPECT_TRUE(execution_order.empty());
+
+  // Queue the held `DidCommitNavigation` on the default UI queue followed by
+  // another default-queue task. Once `DidCommitNavigation` finishes, the
+  // deferred subresource `CreateLoaderAndStart` must be flushed to the
+  // high-priority `kSubresourceLoaderProxy` queue and run ahead of the trailing
+  // default-queue task.
+  auto default_task_runner = GetUIThreadTaskRunner({BrowserTaskType::kDefault});
+  default_task_runner->PostTask(FROM_HERE, base::BindLambdaForTesting([&]() {
+                                  commit_pauser.ResumePausedCommit();
+                                }));
+  default_task_runner->PostTask(
+      FROM_HERE, base::BindLambdaForTesting([&]() {
+        execution_order.push_back("TrailingDefaultTask");
+        on_event.Run();
+      }));
+  completion_loop.Run();
+
+  EXPECT_THAT(execution_order, testing::ElementsAre("DidFinishNavigation",
+                                                    "CreateLoaderAndStart",
+                                                    "TrailingDefaultTask"));
+  EXPECT_TRUE(proxy_client.was_frame_active_at_request_start());
+  EXPECT_EQ(target_url, proxy_client.committed_url_at_request_start());
+}
+
+// Verifies that creating a subresource URLLoaderFactory for the already
+// committed document (`CreateNetworkServiceDefaultFactory`) while a same-RFH
+// cross-document navigation is in `READY_TO_COMMIT` does not attach that
+// factory to the in-flight navigation's `DeferredSequencedTaskRunner`.
+IN_PROC_BROWSER_TEST_F(
+    RenderFrameHostImplSubresourceLoaderProxyCommitOrderingBrowserTest,
+    LastCommittedFactoryNotDeferredByPendingSameRfhCommit) {
+  const GURL initial_url =
+      embedded_test_server()->GetURL("a.com", "/title1.html");
+  const GURL target_url =
+      embedded_test_server()->GetURL("a.com", "/title2.html");
+  ASSERT_TRUE(NavigateToURL(shell(), initial_url));
+  RenderFrameHostImpl* main_rfh = root_frame_host();
+  main_rfh->DisableProactiveBrowsingInstanceSwapForTesting();
+
+  std::vector<std::string> execution_order;
+  base::RunLoop pre_commit_loop;
+  base::RunLoop finish_commit_loop;
+  auto on_event = base::BindLambdaForTesting([&]() {
+    if (execution_order.size() == 2u) {
+      pre_commit_loop.Quit();
+    } else if (execution_order.size() == 3u) {
+      finish_commit_loop.Quit();
+    }
+  });
+
+  // Disallow same-site RenderFrameHost swaps so `target_url` commits in-place
+  // on `main_rfh` while `initial_url` is still the last committed document.
+  SubresourceProxyCommitOrderingClient proxy_client(&execution_order, on_event);
+  proxy_client.set_disallow_same_site_rfh_change(true);
+  ReadyToCommitPauserObserver commit_pauser(web_contents(), target_url,
+                                            &execution_order, on_event);
+
+  shell()->LoadURL(target_url);
+  commit_pauser.WaitForCommitAndPause();
+  ASSERT_TRUE(main_rfh->HasPendingCommitForCrossDocumentNavigation());
+  ASSERT_NE(nullptr, commit_pauser.navigation_request());
+  ASSERT_EQ(NavigationRequest::READY_TO_COMMIT,
+            commit_pauser.navigation_request()->state());
+  ASSERT_EQ(main_rfh, commit_pauser.navigation_request()->GetRenderFrameHost());
+
+  // While `target_url` is paused in `READY_TO_COMMIT` on `main_rfh`, build a
+  // factory for the currently committed `initial_url` document. It must receive
+  // the direct `kSubresourceLoaderProxy` task runner rather than the pending
+  // navigation's deferred runner, running ahead of a default-queue task before
+  // `target_url` finishes committing.
+  auto proxy_task_runner =
+      GetUIThreadTaskRunner({BrowserTaskType::kSubresourceLoaderProxy});
+  auto default_task_runner = GetUIThreadTaskRunner({BrowserTaskType::kDefault});
+
+  proxy_client.set_intercept_next_subresource_factory(true);
+  mojo::Remote<network::mojom::URLLoaderFactory> last_committed_factory;
+  EXPECT_FALSE(main_rfh->CreateNetworkServiceDefaultFactory(
+      last_committed_factory.BindNewPipeAndPassReceiver(proxy_task_runner)));
+
+  network::ResourceRequest subresource_request;
+  subresource_request.url =
+      embedded_test_server()->GetURL("a.com", "/subresource");
+  subresource_request.request_initiator = main_rfh->GetLastCommittedOrigin();
+  mojo::Remote<network::mojom::URLLoader> loader;
+  network::TestURLLoaderClient loader_client;
+  last_committed_factory->CreateLoaderAndStart(
+      loader.BindNewPipeAndPassReceiver(proxy_task_runner), /*request_id=*/1,
+      network::mojom::kURLLoadOptionNone, subresource_request,
+      loader_client.CreateRemote(),
+      net::MutableNetworkTrafficAnnotationTag(TRAFFIC_ANNOTATION_FOR_TESTS));
+  default_task_runner->PostTask(FROM_HERE, base::BindLambdaForTesting([&]() {
+                                  execution_order.push_back("DefaultQueueTask");
+                                  on_event.Run();
+                                }));
+  pre_commit_loop.Run();
+
+  EXPECT_THAT(execution_order,
+              testing::ElementsAre("CreateLoaderAndStart", "DefaultQueueTask"));
+  EXPECT_EQ(initial_url, proxy_client.committed_url_at_request_start());
+
+  commit_pauser.ResumePausedCommit();
+  finish_commit_loop.Run();
+  EXPECT_THAT(execution_order,
+              testing::ElementsAre("CreateLoaderAndStart", "DefaultQueueTask",
+                                   "DidFinishNavigation"));
+}
+
+// Verifies that when two cross-document navigations are concurrently in
+// `READY_TO_COMMIT` on the same `RenderFrameHostImpl` and the earlier one has a
+// later `NavigationStart()`, the second navigation's subresource factory binds
+// to its own `DeferredSequencedTaskRunner` rather than the first navigation's
+// runner (which starts as soon as the first navigation finishes).
+IN_PROC_BROWSER_TEST_F(
+    RenderFrameHostImplSubresourceLoaderProxyCommitOrderingBrowserTest,
+    ConcurrentSameRfhCommitsUseOwnDeferredTaskRunner) {
+  net::EmbeddedTestServer subresource_server;
+  RegisterPageWithSubresourceHandler(subresource_server);
+  ASSERT_TRUE(subresource_server.Start());
+
+  ASSERT_TRUE(NavigateToURL(
+      shell(), embedded_test_server()->GetURL("a.com", "/title1.html")));
+  RenderFrameHostImpl* main_rfh = root_frame_host();
+  main_rfh->DisableProactiveBrowsingInstanceSwapForTesting();
+
+  const GURL first_url =
+      embedded_test_server()->GetURL("a.com", "/title2.html");
+  const GURL second_url =
+      subresource_server.GetURL("a.com", "/page_with_subresource.html");
+
+  std::vector<std::string> execution_order;
+  base::RunLoop completion_loop;
+  auto on_event = base::BindLambdaForTesting([&]() {
+    if (execution_order.size() == 3u) {
+      completion_loop.Quit();
+    }
+  });
+
+  // Disallow same-site RenderFrameHost swaps so both `first_url` and
+  // `second_url` commit in-place on `main_rfh`.
+  SubresourceProxyCommitOrderingClient proxy_client(&execution_order, on_event);
+  proxy_client.set_disallow_same_site_rfh_change(true);
+
+  // Start `first_url` on `main_rfh` and hold its `DidCommitNavigation` while
+  // advancing its `NavigationStart()` ahead of `second_url`.
+  std::vector<std::string> ignored_first_order;
+  ReadyToCommitPauserObserver first_pauser(
+      web_contents(), first_url, &ignored_first_order, base::DoNothing());
+  shell()->LoadURL(first_url);
+  first_pauser.WaitForCommitAndPause();
+
+  NavigationRequest* first_request = first_pauser.navigation_request();
+  ASSERT_NE(nullptr, first_request);
+  ASSERT_EQ(main_rfh, first_request->GetRenderFrameHost());
+  first_request->UpdateNavigationStartTime(
+      base::TimeTicks::Now() + base::Minutes(1),
+      /*for_legacy=*/false, /*showed_dialog=*/true);
+
+  // Now commit `second_url` on the same `main_rfh` while `first_request` is
+  // still in `READY_TO_COMMIT` with the latest `NavigationStart()`.
+  proxy_client.set_intercept_next_subresource_factory(true);
+  ReadyToCommitPauserObserver second_pauser(web_contents(), second_url,
+                                            &execution_order, on_event);
+  WebContentsConsoleObserver console_observer(web_contents());
+  console_observer.SetPattern("subresource_requested");
+
+  shell()->LoadURL(second_url);
+  second_pauser.WaitForCommitAndPause();
+  NavigationRequest* second_request = second_pauser.navigation_request();
+  ASSERT_NE(nullptr, second_request);
+  ASSERT_EQ(main_rfh, first_request->GetRenderFrameHost());
+  ASSERT_EQ(main_rfh, second_request->GetRenderFrameHost());
+  ASSERT_EQ(NavigationRequest::READY_TO_COMMIT, first_request->state());
+  ASSERT_EQ(NavigationRequest::READY_TO_COMMIT, second_request->state());
+  ASSERT_GT(first_request->NavigationStart(),
+            second_request->NavigationStart());
+  ASSERT_TRUE(console_observer.Wait());
+
+  // Finishing `first_request` destroys it and starts its deferred task runner,
+  // while `second_url`'s `DidCommitNavigation` is still paused. `second_url`'s
+  // subresource `CreateLoaderAndStart` must remain deferred.
+  first_pauser.ResumePausedCommit();
+  base::RunLoop flush_high_priority_queue;
+  GetUIThreadTaskRunner({BrowserTaskType::kSubresourceLoaderProxy})
+      ->PostTask(FROM_HERE, flush_high_priority_queue.QuitClosure());
+  flush_high_priority_queue.Run();
+  EXPECT_TRUE(execution_order.empty());
+
+  auto default_task_runner = GetUIThreadTaskRunner({BrowserTaskType::kDefault});
+  default_task_runner->PostTask(FROM_HERE, base::BindLambdaForTesting([&]() {
+                                  second_pauser.ResumePausedCommit();
+                                }));
+  default_task_runner->PostTask(
+      FROM_HERE, base::BindLambdaForTesting([&]() {
+        execution_order.push_back("TrailingDefaultTask");
+        on_event.Run();
+      }));
+  completion_loop.Run();
+
+  EXPECT_THAT(execution_order, testing::ElementsAre("DidFinishNavigation",
+                                                    "CreateLoaderAndStart",
+                                                    "TrailingDefaultTask"));
+  EXPECT_TRUE(proxy_client.was_frame_active_at_request_start());
+  EXPECT_EQ(second_url, proxy_client.committed_url_at_request_start());
 }
 
 }  // namespace content

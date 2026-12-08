@@ -73,7 +73,7 @@ public class DownloadSharedPreferenceEntry {
             String versionString = sharedPrefString.substring(0, sharedPrefString.indexOf(","));
             version = Integer.parseInt(versionString);
         } catch (NumberFormatException ex) {
-            Log.w(TAG, "Exception while parsing pending download:" + sharedPrefString);
+            Log.w(TAG, "Exception while parsing pending download:%s", sharedPrefString);
             return INVALID_ENTRY;
         }
 
@@ -473,10 +473,9 @@ public class DownloadSharedPreferenceEntry {
 
     @Override
     public boolean equals(Object object) {
-        if (!(object instanceof DownloadSharedPreferenceEntry)) {
+        if (!(object instanceof DownloadSharedPreferenceEntry other)) {
             return false;
         }
-        final DownloadSharedPreferenceEntry other = (DownloadSharedPreferenceEntry) object;
         return id.equals(other.id)
                 && TextUtils.equals(fileName, other.fileName)
                 && notificationId == other.notificationId

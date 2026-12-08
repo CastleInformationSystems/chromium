@@ -3,7 +3,7 @@
 // found in the LICENSE file.
 
 // clang-format off
-import type {SearchEngine, SearchEnginesBrowserProxy, SearchEnginesInfo, SearchEnginesInteractions, ChoiceMadeLocation} from 'chrome://settings/settings.js';
+import type {SearchEngine, SearchEngineId, SearchEnginesBrowserProxy, SearchEnginesInfo, DefaultSearchEnginePickerData, CategorizedTemplateUrls, SearchEnginesInteractions, ChoiceMadeLocation} from 'chrome://settings/settings.js';
 import {TestBrowserProxy} from 'chrome://webui-test/test_browser_proxy.js';
 
 // clang-format on
@@ -15,11 +15,29 @@ import {TestBrowserProxy} from 'chrome://webui-test/test_browser_proxy.js';
  */
 export class TestSearchEnginesBrowserProxy extends TestBrowserProxy implements
     SearchEnginesBrowserProxy {
-  private searchEnginesInfo_: SearchEnginesInfo;
-  private saveGuestChoice_: boolean|null;
+  private categorizedTemplateUrls_: CategorizedTemplateUrls = {
+    activeSiteShortcuts: [],
+    inactiveSiteShortcuts: [],
+    activeFeatureShortcuts: [],
+    inactiveFeatureShortcuts: [],
+  };
+
+  private defaultSearchEnginePickerData_: DefaultSearchEnginePickerData = {
+    primary: [],
+  };
+
+  private moreSearchEngines_: SearchEngine[] = [];
+
+  private searchEnginesInfo_: SearchEnginesInfo =
+      {defaults: [], actives: [], others: [], extensions: []};
+
+  private saveGuestChoice_: boolean|null = null;
 
   constructor() {
     super([
+      'getCategorizedTemplateUrls',
+      'getDefaultSearchEnginePickerData',
+      'getMoreSearchEngines',
       'getSearchEnginesList',
       'getSaveGuestChoice',
       'removeSearchEngine',
@@ -31,30 +49,25 @@ export class TestSearchEnginesBrowserProxy extends TestBrowserProxy implements
       'validateSearchEngineInput',
       'recordSearchEnginesPageHistogram',
     ]);
-
-    this.searchEnginesInfo_ =
-        {defaults: [], actives: [], others: [], extensions: []};
-    this.saveGuestChoice_ = null;
   }
 
   setDefaultSearchEngine(
-      modelIndex: number, choiceMadeLocation: ChoiceMadeLocation,
+      id: SearchEngineId, choiceMadeLocation: ChoiceMadeLocation,
       saveGuestChoice?: boolean|null) {
     this.methodCalled(
-        'setDefaultSearchEngine', modelIndex, choiceMadeLocation,
-        saveGuestChoice);
+        'setDefaultSearchEngine', id, choiceMadeLocation, saveGuestChoice);
   }
 
-  setIsActiveSearchEngine(modelIndex: number, isActive: boolean) {
-    this.methodCalled('setIsActiveSearchEngine', [modelIndex, isActive]);
+  setIsActiveSearchEngine(id: SearchEngineId, isActive: boolean) {
+    this.methodCalled('setIsActiveSearchEngine', [id, isActive]);
   }
 
-  removeSearchEngine(modelIndex: number) {
-    this.methodCalled('removeSearchEngine', modelIndex);
+  removeSearchEngine(id: SearchEngineId) {
+    this.methodCalled('removeSearchEngine', id);
   }
 
-  searchEngineEditStarted(modelIndex: number) {
-    this.methodCalled('searchEngineEditStarted', modelIndex);
+  searchEngineEditStarted(id: SearchEngineId|null) {
+    this.methodCalled('searchEngineEditStarted', id);
   }
 
   searchEngineEditCancelled() {
@@ -65,6 +78,21 @@ export class TestSearchEnginesBrowserProxy extends TestBrowserProxy implements
       searchEngine: string, keyword: string, queryUrl: string) {
     this.methodCalled(
         'searchEngineEditCompleted', [searchEngine, keyword, queryUrl]);
+  }
+
+  getCategorizedTemplateUrls() {
+    this.methodCalled('getCategorizedTemplateUrls');
+    return Promise.resolve(this.categorizedTemplateUrls_);
+  }
+
+  getDefaultSearchEnginePickerData() {
+    this.methodCalled('getDefaultSearchEnginePickerData');
+    return Promise.resolve(this.defaultSearchEnginePickerData_);
+  }
+
+  getMoreSearchEngines() {
+    this.methodCalled('getMoreSearchEngines');
+    return Promise.resolve(this.moreSearchEngines_);
   }
 
   getSearchEnginesList() {
@@ -87,7 +115,22 @@ export class TestSearchEnginesBrowserProxy extends TestBrowserProxy implements
   }
 
   /**
-   * Sets the response to be returned by |getSearchEnginesList|.
+   * Sets the response to be returned by `getCategorizedTemplateUrls`.
+   */
+  setCategorizedTemplateUrls(categorizedTemplateUrls: CategorizedTemplateUrls) {
+    this.categorizedTemplateUrls_ = categorizedTemplateUrls;
+  }
+
+  /**
+   * Sets the response to be returned by `getDefaultSearchEnginePickerData`.
+   */
+  setDefaultSearchEnginePickerData(
+      defaultSearchEnginePickerData: DefaultSearchEnginePickerData) {
+    this.defaultSearchEnginePickerData_ = defaultSearchEnginePickerData;
+  }
+
+  /**
+   * Sets the response to be returned by `getSearchEnginesList`.
    */
   setSearchEnginesInfo(searchEnginesInfo: SearchEnginesInfo) {
     this.searchEnginesInfo_ = searchEnginesInfo;
@@ -100,6 +143,18 @@ export class TestSearchEnginesBrowserProxy extends TestBrowserProxy implements
   setSaveGuestChoice(saveGuestChoice: boolean|null) {
     this.saveGuestChoice_ = saveGuestChoice;
   }
+
+  setMoreSearchEngines(moreSearchEngines: SearchEngine[]) {
+    this.moreSearchEngines_ = moreSearchEngines;
+  }
+}
+
+/**
+ * Creates a SearchEngineId for tests. In production, IDs are only ever
+ * generated by the backend.
+ */
+export function engineId(id: string): SearchEngineId {
+  return id as SearchEngineId;
 }
 
 export function createSampleSearchEngine(override?: Partial<SearchEngine>):
@@ -117,47 +172,50 @@ export function createSampleSearchEngine(override?: Partial<SearchEngine>):
         //                    are unified.
         iconURL: 'http://www.google.com/favicon.ico',
         iconPath: 'images/foo.png',
-        id: 0,
+        id: engineId('db:0'),
         isManaged: false,
+        isRecommendedFromPolicy: false,
         isOmniboxExtension: false,
         isPrepopulated: false,
         isStarterPack: false,
         keyword: 'google.com',
-        modelIndex: 0,
         name: 'Google',
-        shouldConfirmDeletion: false,
+        shouldConfirmRemoval: false,
         url: 'https://search.foo.com/search?p=%s',
         urlLocked: false,
       },
       override || {});
 }
 
-export function createSampleOmniboxExtension(): SearchEngine {
-  return {
-    canBeDefault: false,
-    canBeEdited: false,
-    canBeRemoved: false,
-    canBeActivated: false,
-    canBeDeactivated: false,
-    default: false,
-    displayName: 'Omnibox extension displayName',
-    iconPath: 'images/foo.png',
-    extension: {
-      icon: 'chrome://extension-icon/some-extension-icon',
-      id: 'dummyextensionid',
-      name: 'Omnibox extension',
-      canBeDisabled: false,
-    },
-    id: 0,
-    isManaged: false,
-    isOmniboxExtension: true,
-    isPrepopulated: false,
-    isStarterPack: false,
-    keyword: 'oe',
-    modelIndex: 6,
-    name: 'Omnibox extension',
-    shouldConfirmDeletion: false,
-    url: 'chrome-extension://dummyextensionid/?q=%s',
-    urlLocked: false,
-  };
+export function createSampleOmniboxExtension(override?: Partial<SearchEngine>):
+    SearchEngine {
+  return Object.assign(
+      {
+        canBeDefault: false,
+        canBeEdited: false,
+        canBeRemoved: false,
+        canBeActivated: false,
+        canBeDeactivated: true,
+        default: false,
+        displayName: 'Omnibox extension displayName',
+        iconPath: 'images/foo.png',
+        extension: {
+          icon: 'chrome://extension-icon/some-extension-icon',
+          id: 'dummyextensionid',
+          name: 'Omnibox extension',
+          canBeDisabled: true,
+        },
+        id: engineId('db:0'),
+        isManaged: false,
+        isRecommendedFromPolicy: false,
+        isOmniboxExtension: true,
+        isPrepopulated: false,
+        isStarterPack: false,
+        keyword: 'oe',
+        name: 'Omnibox extension',
+        shouldConfirmRemoval: false,
+        url: 'chrome-extension://dummyextensionid/?q=%s',
+        urlLocked: false,
+      },
+      override || {});
 }

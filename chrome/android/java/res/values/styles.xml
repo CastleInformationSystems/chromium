@@ -118,7 +118,7 @@ found in the LICENSE file.
         <item name="windowActionBar">true</item>
         <item name="windowNoTitle">false</item>
         <!-- Status bar color -->
-        <!-- Action bar color. This is intentionally a dark color. See crbug.com/871193.
+        <!-- Action bar color. This is intentionally a dark color. See crbug.com/41406168.
              The custom styling can be removed once Android N is deprecated. -->
         <item name="android:statusBarColor">@color/dark_action_bar_color</item>
         <item name="android:windowLightStatusBar">false</item>
@@ -156,6 +156,7 @@ found in the LICENSE file.
     <style name="Theme.Chromium.ClearDataDialogActivity"
         parent="Theme.Chromium.Activity.Fullscreen.Transparent">
         <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:windowDisablePreview">true</item>
         <item name="android:windowEnterAnimation">@null</item>
         <item name="android:windowExitAnimation">@null</item>
         <item name="android:windowAnimationStyle">@null</item>
@@ -187,10 +188,17 @@ found in the LICENSE file.
     <style name="Theme.Chromium.DialogWhenLarge" parent="Base.Theme.Chromium.DialogWhenLarge" />
     <style name="DimmingDialog" parent="Base.Theme.Chromium.DialogWhenLarge">
         <item name="isDialogFullscreen">true</item>
-        <item name="android:statusBarColor">@color/modal_dialog_scrim_color</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@macro/sheet_bg_color</item>
         <item name="android:navigationBarDividerColor">@null</item>
         <item name="android:windowLightNavigationBar">false</item>
+    </style>
+    <!-- Clears fixed-height constraints so dialog wraps content to spec. -->
+    <style
+        name="ThemeOverlay.Chromium.DialogWhenLarge.ContentWrapping"
+        parent="">
+        <item name="windowFixedHeightMajor">@null</item>
+        <item name="windowFixedHeightMinor">@null</item>
     </style>
 
     <!-- Theme variation for low-end devices.
@@ -225,11 +233,6 @@ found in the LICENSE file.
 
 
     <!-- Settings -->
-    <style name="SettingsToolbarStyle" parent="Widget.Material3Expressive.Toolbar">
-        <item name="titleTextAppearance">@style/TextAppearance.Headline.Primary</item>
-        <item name="titleTextColor">?attr/colorOnSurface</item>
-        <item name="navigationIconTint">?attr/colorOnSurface</item>
-    </style>
     <style name="TextAppearance.SettingsMainMenuItemTitle">
         <item name="android:textColor">?attr/colorOnBackground</item>
     </style>
@@ -243,7 +246,7 @@ found in the LICENSE file.
     <!-- Manage Space Activity styles -->
     <style name="ManageSpaceActionBarModern" parent="Widget.MaterialComponents.ActionBar.Primary">
         <item name="titleTextStyle">@style/TextAppearance.Headline.Primary.Baseline.Light</item>
-        <!-- Action bar color. This is intentionally a dark color. See crbug.com/871193.
+        <!-- Action bar color. This is intentionally a dark color. See crbug.com/41406168.
              The custom styling can be removed once Android N is deprecated. -->
         <item name="background">@color/dark_action_bar_color</item>
     </style>
@@ -438,10 +441,6 @@ found in the LICENSE file.
         <item name="android:textAppearance">@style/TextAppearance.TextMedium.Secondary</item>
         <item name="android:layout_gravity">start</item>
     </style>
-    <style name="SigninButtonBorderlessRegular" parent="@style/TextButton">
-        <item name="android:paddingStart">0dp</item>
-        <item name="android:paddingEnd">0dp</item>
-    </style>
 
     <!-- Misc text appearance styles -->
     <style name="TextAppearance.SearchEngineRecentTitle" parent="TextAppearance.MediumStyle">
@@ -465,6 +464,13 @@ found in the LICENSE file.
     <style name="TextAppearance.FakeSearchBoxText">
         <item name="android:textSize">@dimen/ntp_fake_search_box_text_size</item>
         <item name="android:textColorHint">@macro/ntp_search_box_hint</item>
+    </style>
+
+    <style name="TextAppearance.FakeSearchBoxTextNewStyle" parent="TextAppearance.MediumStyle">
+        <item name="android:textColorHint">?attr/colorOnSurfaceVariant</item>
+    </style>
+    <style name="TextAppearance.FakeSearchBoxTextNewStyleDark" parent="TextAppearance.FakeSearchBoxTextNewStyle">
+        <item name="android:textColorHint">@color/default_text_color_secondary_dark</item>
     </style>
 
     <!-- Similar to FakeSearchBoxText, but with text size 16sp, medium weight, Google Sans text font.
@@ -581,9 +587,45 @@ found in the LICENSE file.
         <!-- The same as the regular style, but using dp instead of sp. -->
         <item name="android:textSize">16dp</item>
     </style>
-        <style name="TextAppearance.RegularFolderChildCount" parent="TextAppearance.TextLarge.Primary" tools:ignore="SpUsage">
+    <style name="TextAppearance.RegularFolderChildCount" parent="TextAppearance.TextLarge.Primary" tools:ignore="SpUsage">
         <!-- The same as the regular style, but using dp instead of sp. -->
         <item name="android:textSize">16dp</item>
+    </style>
+
+    <!-- Corner radii of a bookmark row based on its position within a run of
+         consecutive rows. Applied when loading the
+         improved_bookmark_row_position_* backgrounds. -->
+    <style name="ThemeOverlay.BookmarkRow.ListPosition.Solo" parent="">
+        <item name="bookmarkRowTopRadius">
+            @dimen/improved_bookmark_row_outer_corner_radius
+        </item>
+        <item name="bookmarkRowBottomRadius">
+            @dimen/improved_bookmark_row_outer_corner_radius
+        </item>
+    </style>
+    <style name="ThemeOverlay.BookmarkRow.ListPosition.Top" parent="">
+        <item name="bookmarkRowTopRadius">
+            @dimen/improved_bookmark_row_outer_corner_radius
+        </item>
+        <item name="bookmarkRowBottomRadius">
+            @dimen/improved_bookmark_row_inner_corner_radius
+        </item>
+    </style>
+    <style name="ThemeOverlay.BookmarkRow.ListPosition.Middle" parent="">
+        <item name="bookmarkRowTopRadius">
+            @dimen/improved_bookmark_row_inner_corner_radius
+        </item>
+        <item name="bookmarkRowBottomRadius">
+            @dimen/improved_bookmark_row_inner_corner_radius
+        </item>
+    </style>
+    <style name="ThemeOverlay.BookmarkRow.ListPosition.Bottom" parent="">
+        <item name="bookmarkRowTopRadius">
+            @dimen/improved_bookmark_row_inner_corner_radius
+        </item>
+        <item name="bookmarkRowBottomRadius">
+            @dimen/improved_bookmark_row_outer_corner_radius
+        </item>
     </style>
 
      <!-- Magic Stack styles -->
@@ -598,6 +640,7 @@ found in the LICENSE file.
     -->
     <style name="ModernToolbarPopupTheme">
         <item name="android:listChoiceIndicatorSingle">@drawable/checkmark_selection_drawable</item>
+        <item name="android:listChoiceIndicatorMultiple">@drawable/checkmark_selection_drawable</item>
         <item name="android:itemTextAppearance">@style/TextAppearance.DensityAdaptive.TextLarge.Primary</item>
         <item name="android:letterSpacing">0</item>
         <item name="android:lineSpacingExtra">0dp</item>
@@ -608,5 +651,13 @@ found in the LICENSE file.
 
     <style name="TextAppearance.ReaderMode.Lexend" parent="">
         <item name="android:fontFamily">@font/reader_mode_lexend</item>
+    </style>
+
+    <!-- Gesture User Education IPH styles -->
+    <style name="TextAppearance.GestureUserEducationIphText" parent="TextAppearance.Headline2">
+        <item name="android:textColor">@color/baseline_primary_100</item>
+    </style>
+    <style name="GestureUserEducationIphDismissText">
+        <item name="android:layout_gravity">bottom|center_horizontal</item>
     </style>
 </resources>

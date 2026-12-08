@@ -19,6 +19,7 @@
 #include "chrome/browser/policy/value_provider/policy_value_provider.h"
 #include "chrome/browser/profiles/profile_observer.h"
 #include "components/policy/core/browser/webui/policy_status_provider.h"
+#include "components/policy/resources/webui/mojom/policy.mojom-forward.h"
 #include "extensions/buildflags/buildflags.h"
 
 class Profile;
@@ -57,12 +58,23 @@ class PolicyValueAndStatusAggregator : public PolicyValueProvider::Observer,
   // Returns the dictionary containing the policy metadata available for the
   // platform.
   base::DictValue GetAggregatedPolicyStatus();
+  // TODO(crbug.com/40897784): Remove the non-mojo version once the migration is
+  // complete.
+  base::flat_map<std::string, policy::mojom::StatusPtr>
+  GetAggregatedPolicyStatusMojo();
 
   // Returns the dictionary containing policy names.
   base::DictValue GetAggregatedPolicyNames();
+  // TODO(crbug.com/40897784): Remove the non-mojo version once the migration is
+  // complete.
+  base::flat_map<std::string, policy::mojom::PolicyGroupNamesPtr>
+  GetAggregatedPolicyNamesMojo();
 
   // Returns the available policy values.
   base::DictValue GetAggregatedPolicyValues();
+  // TODO(crbug.com/40897784): Remove the non-mojo version once the migration is
+  // complete.
+  policy::mojom::PolicyGroupsResponsePtr GetAggregatedPolicyValuesMojo();
 
   // Refreshes the policy values by calling Refresh() on all
   // PolicyValueProviders and notifies the observers about policy value and

@@ -13,10 +13,14 @@
 #include "third_party/blink/public/common/input/web_mouse_event.h"
 #include "third_party/blink/public/mojom/input/focus_type.mojom-blink.h"
 #include "third_party/blink/renderer/bindings/core/v8/v8_gc_controller.h"
+#include "third_party/blink/renderer/bindings/core/v8/v8_mouse_event_init.h"
 #include "third_party/blink/renderer/bindings/core/v8/v8_pointer_event_init.h"
 #include "third_party/blink/renderer/core/css/css_property_value_set.h"
+#include "third_party/blink/renderer/core/css/css_style_sheet.h"
 #include "third_party/blink/renderer/core/css/document_style_environment_variables.h"
+#include "third_party/blink/renderer/core/css/parser/css_parser_context.h"
 #include "third_party/blink/renderer/core/css/style_engine.h"
+#include "third_party/blink/renderer/core/css/style_sheet_contents.h"
 #include "third_party/blink/renderer/core/dom/document.h"
 #include "third_party/blink/renderer/core/dom/document_parser.h"
 #include "third_party/blink/renderer/core/dom/dom_token_list.h"
@@ -27,13 +31,18 @@
 #include "third_party/blink/renderer/core/frame/local_frame.h"
 #include "third_party/blink/renderer/core/frame/settings.h"
 #include "third_party/blink/renderer/core/geometry/dom_rect.h"
+#include "third_party/blink/renderer/core/html/html_head_element.h"
 #include "third_party/blink/renderer/core/html/media/html_media_element.h"
 #include "third_party/blink/renderer/core/html/media/html_video_element.h"
 #include "third_party/blink/renderer/core/html/shadow/shadow_element_names.h"
+#include "third_party/blink/renderer/core/html/track/text_track.h"
+#include "third_party/blink/renderer/core/html/track/vtt/vtt_cue.h"
 #include "third_party/blink/renderer/core/html_names.h"
 #include "third_party/blink/renderer/core/input/event_handler.h"
 #include "third_party/blink/renderer/core/layout/layout_object.h"
 #include "third_party/blink/renderer/core/loader/empty_clients.h"
+#include "third_party/blink/renderer/core/pointer_type_names.h"
+#include "third_party/blink/renderer/core/style/computed_style.h"
 #include "third_party/blink/renderer/core/testing/page_test_base.h"
 #include "third_party/blink/renderer/modules/media_controls/elements/media_control_cast_button_element.h"
 #include "third_party/blink/renderer/modules/media_controls/elements/media_control_current_time_display_element.h"
@@ -175,7 +184,7 @@ class MediaControlsImplTest
     SetupPageWithClients(MakeGarbageCollected<FakeChromeClient>(),
                          MakeGarbageCollected<StubLocalFrameClientForImpl>());
 
-    GetDocument().write("<video controls>");
+    GetDocument().write("<video controls></video>");
     auto& video = To<HTMLVideoElement>(
         *GetDocument().QuerySelector(AtomicString("video")));
     media_controls_ = static_cast<MediaControlsImpl*>(video.GetMediaControls());
@@ -217,6 +226,13 @@ class MediaControlsImplTest
   void SimulateOnSeeked() { media_controls_->OnSeeked(); }
   void SimulateOnWaiting() { media_controls_->OnWaiting(); }
   void SimulateOnPlaying() { media_controls_->OnPlaying(); }
+
+  void SetIsTouchInteraction(bool val) {
+    media_controls_->is_touch_interaction_ = val;
+  }
+  bool IsTouchInteraction() const {
+    return media_controls_->is_touch_interaction_;
+  }
 
   void SimulateMediaControlPlaying() {
     MediaControls().MediaElement().SetReadyState(
@@ -374,7 +390,30 @@ class MediaControlsImplTest
 
   PointerEvent* CreatePointerEvent(const AtomicString& name) {
     PointerEventInit* init = PointerEventInit::Create();
+    init->setPointerType(pointer_type_names::kMouse);
     return PointerEvent::Create(name, init);
+  }
+
+  PointerEvent* CreateTouchPointerEvent(const AtomicString& name) {
+    PointerEventInit* init = PointerEventInit::Create();
+    init->setPointerType(pointer_type_names::kTouch);
+    return PointerEvent::Create(name, init);
+  }
+
+  MouseEvent* CreateMouseEvent(const AtomicString& name) {
+    MouseEventInit* init = MouseEventInit::Create();
+    return MouseEvent::Create(name, init, base::TimeTicks::Now(),
+                              MouseEvent::kRealOrIndistinguishable,
+                              ui::mojom::blink::MenuSourceType::kNone);
+  }
+
+  void SimulateGestureTap(Element* element) {
+    element->DispatchEvent(
+        *CreateTouchPointerEvent(event_type_names::kGesturetap));
+  }
+
+  void SimulateClick(Element* element) {
+    element->DispatchEvent(*CreatePointerEvent(event_type_names::kClick));
   }
 
  private:
@@ -1583,6 +1622,55 @@ TEST_F(MediaControlsImplTest, DoubleTouchChangesTimeWhenZoomed) {
   EXPECT_EQ(30, MediaControls().MediaElement().currentTime());
 }
 
+TEST_F(MediaControlsImplTest, TimelineDoesNotSeekWhenNotSeekable) {
+  double duration = 60;
+  LoadMediaWithDuration(duration);
+  EnsureSizing();
+  MediaControls().MediaElement().setCurrentTime(30);
+  test::RunPendingTasks();
+  ASSERT_EQ(30, MediaControls().MediaElement().currentTime());
+
+  // Non-seekable finite streaming media returns [0.0, 0.0].
+  WebMediaPlayer()->seekable_ = WebTimeRanges(0.0, 0.0);
+
+  MediaControlTimelineElement* timeline = TimelineElement();
+  timeline->setValueAsNumber(15, ASSERT_NO_EXCEPTION);
+  timeline->DispatchInputEvent();
+  EXPECT_EQ(30, MediaControls().MediaElement().currentTime());
+
+  timeline->setValueAsNumber(0, ASSERT_NO_EXCEPTION);
+  timeline->DispatchInputEvent();
+  EXPECT_EQ(30, MediaControls().MediaElement().currentTime());
+}
+
+TEST_F(MediaControlsImplTest, DoubleTouchDoesNotChangeTimeWhenNotSeekable) {
+  double duration = 60;
+  LoadMediaWithDuration(duration);
+  EnsureSizing();
+  MediaControls().MediaElement().setCurrentTime(5);
+  test::RunPendingTasks();
+  ASSERT_EQ(5, MediaControls().MediaElement().currentTime());
+
+  // Non-seekable finite streaming media returns [0.0, 0.0].
+  WebMediaPlayer()->seekable_ = WebTimeRanges(0.0, 0.0);
+
+  DOMRect* videoRect = MediaControls().MediaElement().GetBoundingClientRect();
+  ASSERT_LT(0, videoRect->width());
+  gfx::PointF leftOfCenter(videoRect->left() + (videoRect->width() / 2) - 5,
+                           videoRect->top() + 5);
+  gfx::PointF rightOfCenter(videoRect->left() + (videoRect->width() / 2) + 5,
+                            videoRect->top() + 5);
+
+  // Double-tapping left at t=5s clamps to 0.0, which must still be ignored.
+  GestureDoubleTapAt(leftOfCenter);
+  test::RunPendingTasks();
+  EXPECT_EQ(5, MediaControls().MediaElement().currentTime());
+
+  GestureDoubleTapAt(rightOfCenter);
+  test::RunPendingTasks();
+  EXPECT_EQ(5, MediaControls().MediaElement().currentTime());
+}
+
 TEST_F(MediaControlsImplTest, HideControlsDefersStyleCalculationOnPlaying) {
   MediaControls().MediaElement().SetBooleanAttribute(html_names::kControlsAttr,
                                                      false);
@@ -1723,6 +1811,285 @@ TEST_F(MediaControlsImplTest, OverlayPlayButtonHidesWhenTooShort) {
   // Set the size to be large enough.
   SetElementHeight(min_height);
   EXPECT_TRUE(overlay_play_button->DoesFit());
+}
+
+TEST_F(MediaControlsImplTest, TouchInteractionResetsOnMouseEvents) {
+  // --- Positive Tests: Mouse/Pointer events should reset touch interaction ---
+  for (const AtomicString& event_name :
+       {event_type_names::kPointermove, event_type_names::kPointerover,
+        event_type_names::kPointerdown, event_type_names::kClick}) {
+    SetIsTouchInteraction(true);
+    MediaControls().DispatchEvent(*CreatePointerEvent(event_name));
+    EXPECT_FALSE(IsTouchInteraction())
+        << "Touch interaction should be reset by pointer event: " << event_name;
+  }
+
+  for (const AtomicString& event_name :
+       {event_type_names::kMousedown, event_type_names::kMousemove}) {
+    SetIsTouchInteraction(true);
+    MediaControls().DispatchEvent(*CreateMouseEvent(event_name));
+    EXPECT_FALSE(IsTouchInteraction())
+        << "Touch interaction should be reset by mouse event: " << event_name;
+  }
+
+  // --- Negative Tests: Touch pointer events should NOT reset touch interaction
+  // ---
+  for (const AtomicString& event_name :
+       {event_type_names::kPointermove, event_type_names::kPointerover,
+        event_type_names::kPointerdown}) {
+    Event* native_touch = CreateTouchPointerEvent(event_name);
+    EXPECT_TRUE(MediaControls().IsTouchEvent(native_touch))
+        << "IsTouchEvent should be true for native touch: " << event_name;
+
+    SetIsTouchInteraction(true);
+    MediaControls().DispatchEvent(*native_touch);
+    EXPECT_TRUE(IsTouchInteraction())
+        << "Touch interaction should NOT be reset by touch-type event: "
+        << event_name;
+  }
+}
+
+TEST_F(MediaControlsImplTest,
+       OverlayPlayButtonTogglesPlayPauseOnGestureTapAndClick) {
+  EnsureSizing();
+
+  auto* overlay_play_button = OverlayPlayButtonElement();
+  ASSERT_NE(nullptr, overlay_play_button);
+
+  MediaControls().MediaElement().SetSrc(
+      AtomicString("https://example.com/foo.mp4"));
+  test::RunPendingTasks();
+  SimulateLoadedMetadata();
+
+  // Initially paused.
+  EXPECT_TRUE(MediaControls().MediaElement().paused());
+
+  // Tap to play.
+  SimulateGestureTap(overlay_play_button);
+  EXPECT_FALSE(MediaControls().MediaElement().paused());
+
+  // Tap to pause.
+  SimulateGestureTap(overlay_play_button);
+  EXPECT_TRUE(MediaControls().MediaElement().paused());
+
+  // Click to play.
+  SimulateClick(overlay_play_button);
+  EXPECT_FALSE(MediaControls().MediaElement().paused());
+
+  // Click to pause.
+  SimulateClick(overlay_play_button);
+  EXPECT_TRUE(MediaControls().MediaElement().paused());
+}
+
+TEST_F(MediaControlsImplTest, InterstitialFontFamilyIsGeneric) {
+  auto& video =
+      To<HTMLVideoElement>(*GetDocument().QuerySelector(AtomicString("video")));
+  video.MediaRemotingStarted(WebString::FromUtf8("Living Room TV"));
+  UpdateAllLifecyclePhasesForTest();
+
+  ShadowRoot* shadow_root = video.UserAgentShadowRoot();
+  ASSERT_TRUE(shadow_root);
+
+  bool found_interstitial_message = false;
+  bool found_toast_message = false;
+
+  for (Element* child = ElementTraversal::FirstChild(*shadow_root); child;
+       child = ElementTraversal::Next(*child, shadow_root)) {
+    if (child->ShadowPseudoId() == "-internal-media-interstitial-message") {
+      found_interstitial_message = true;
+      const ComputedStyle* style = child->GetComputedStyle();
+      ASSERT_TRUE(style);
+      EXPECT_TRUE(style->GetFontDescription().Family().FamilyIsGeneric());
+    } else if (child->ShadowPseudoId() ==
+               "-internal-media-remoting-toast-message") {
+      found_toast_message = true;
+      const ComputedStyle* style = child->GetComputedStyle();
+      ASSERT_TRUE(style);
+      EXPECT_TRUE(style->GetFontDescription().Family().FamilyIsGeneric());
+    }
+  }
+
+  EXPECT_TRUE(found_interstitial_message);
+  EXPECT_TRUE(found_toast_message);
+}
+
+TEST_F(MediaControlsImplTest, TextTrackElementsAreReadOnly) {
+  GetDocument().head()->SetInnerHTMLWithoutTrustedTypes(R"HTML(
+    <style>
+      video::-webkit-media-text-track-container,
+      video::-webkit-media-text-track-region,
+      video::-webkit-media-text-track-region-container,
+      video::-webkit-media-text-track-display,
+      video::cue {
+        -webkit-user-modify: read-write;
+      }
+    </style>
+  )HTML");
+
+  auto& video = To<HTMLVideoElement>(*QuerySelector("video"));
+  LoadMediaWithDuration(10.0);
+  SetReady();
+  video.setCurrentTime(0.5);
+
+  TextTrack* track = video.addTextTrack(
+      V8TextTrackKind(V8TextTrackKind::Enum::kSubtitles), AtomicString("sub"),
+      AtomicString("en"), ASSERT_NO_EXCEPTION);
+  track->SetModeEnum(TextTrackMode::kShowing);
+
+  auto* vtt_sheet_contents = MakeGarbageCollected<StyleSheetContents>(
+      MakeGarbageCollected<CSSParserContext>(GetDocument()));
+  vtt_sheet_contents->ParseString("* div { -webkit-user-modify: read-write; }");
+  HeapVector<Member<CSSStyleSheet>> vtt_sheets;
+  vtt_sheets.push_back(MakeGarbageCollected<CSSStyleSheet>(vtt_sheet_contents));
+  track->SetCSSStyleSheets(std::move(vtt_sheets));
+
+  auto* cue = VTTCue::Create(GetDocument(), 0.0, 2.0, "cue text");
+  track->addCue(cue);
+  UpdateAllLifecyclePhasesForTest();
+
+  ShadowRoot* shadow_root = video.UserAgentShadowRoot();
+  ASSERT_TRUE(shadow_root);
+
+  Element* container = GetElementByShadowPseudoId(
+      *shadow_root, "-webkit-media-text-track-container");
+  ASSERT_TRUE(container);
+  auto* region = MakeGarbageCollected<HTMLDivElement>(GetDocument());
+  region->SetShadowPseudoId(AtomicString("-webkit-media-text-track-region"));
+  auto* region_container = MakeGarbageCollected<HTMLDivElement>(GetDocument());
+  region_container->SetShadowPseudoId(
+      AtomicString("-webkit-media-text-track-region-container"));
+  region->AppendChild(region_container);
+  container->AppendChild(region);
+  UpdateAllLifecyclePhasesForTest();
+
+  for (const char* pseudo_id :
+       {"-webkit-media-text-track-container", "-webkit-media-text-track-region",
+        "-webkit-media-text-track-region-container",
+        "-webkit-media-text-track-display", "cue"}) {
+    Element* element = GetElementByShadowPseudoId(*shadow_root, pseudo_id);
+    ASSERT_TRUE(element) << pseudo_id;
+    ASSERT_TRUE(element->GetComputedStyle()) << pseudo_id;
+    EXPECT_EQ(element->GetComputedStyle()->UsedUserModify(),
+              EUserModify::kReadOnly)
+        << pseudo_id;
+    EXPECT_FALSE(element->IsFocusable()) << pseudo_id;
+  }
+}
+
+TEST_F(MediaControlsImplTest, MediaControlElementsAreReadOnly) {
+  GetDocument().head()->SetInnerHTMLWithoutTrustedTypes(R"HTML(
+    <style>
+      audio::-webkit-media-controls,
+      video::-webkit-media-controls,
+      audio::-webkit-media-controls-enclosure,
+      video::-webkit-media-controls-enclosure,
+      audio::-webkit-media-controls-panel,
+      video::-webkit-media-controls-panel,
+      audio::-webkit-media-controls-overlay-enclosure,
+      video::-webkit-media-controls-overlay-enclosure,
+      video::-webkit-media-controls-overlay-play-button,
+      audio::-webkit-media-controls-play-button,
+      video::-webkit-media-controls-play-button,
+      audio::-webkit-media-controls-mute-button,
+      video::-webkit-media-controls-mute-button,
+      audio::-webkit-media-controls-fullscreen-button,
+      video::-webkit-media-controls-fullscreen-button,
+      audio::-webkit-media-controls-toggle-closed-captions-button,
+      video::-webkit-media-controls-toggle-closed-captions-button,
+      audio::-webkit-media-controls-timeline,
+      video::-webkit-media-controls-timeline,
+      audio::-webkit-media-controls-volume-control-container,
+      video::-webkit-media-controls-volume-control-container,
+      audio::-webkit-media-controls-volume-control-hover-background,
+      video::-webkit-media-controls-volume-control-hover-background,
+      audio::-webkit-media-controls-volume-slider,
+      video::-webkit-media-controls-volume-slider,
+      audio::-webkit-media-controls-current-time-display,
+      video::-webkit-media-controls-current-time-display,
+      audio::-webkit-media-controls-time-remaining-display,
+      video::-webkit-media-controls-time-remaining-display,
+      audio::-webkit-media-text-track-container,
+      audio::-internal-media-controls-overlay-cast-button,
+      video::-internal-media-controls-overlay-cast-button {
+        -webkit-user-modify: read-write;
+      }
+    </style>
+  )HTML");
+
+  GetDocument().body()->AppendChild(
+      GetDocument().CreateRawElement(html_names::kAudioTag));
+  auto& audio = To<HTMLMediaElement>(*QuerySelector("audio"));
+  audio.SetBooleanAttribute(html_names::kControlsAttr, true);
+  audio.UpdateTextTrackDisplay();
+
+  LoadMediaWithDuration(10.0);
+  SetReady();
+  UpdateAllLifecyclePhasesForTest();
+
+  ShadowRoot* video_shadow_root =
+      MediaControls().MediaElement().UserAgentShadowRoot();
+  ASSERT_TRUE(video_shadow_root);
+
+  for (const char* pseudo_id :
+       {"-webkit-media-controls", "-webkit-media-controls-enclosure",
+        "-webkit-media-controls-panel",
+        "-webkit-media-controls-overlay-enclosure",
+        "-webkit-media-controls-volume-control-container",
+        "-webkit-media-controls-volume-control-hover-background",
+        "-webkit-media-controls-current-time-display",
+        "-webkit-media-controls-time-remaining-display"}) {
+    Element* element =
+        GetElementByShadowPseudoId(*video_shadow_root, pseudo_id);
+    ASSERT_TRUE(element) << pseudo_id;
+    const ComputedStyle* style = element->EnsureComputedStyle();
+    ASSERT_TRUE(style) << pseudo_id;
+    EXPECT_EQ(style->UsedUserModify(), EUserModify::kReadOnly) << pseudo_id;
+    EXPECT_FALSE(element->IsFocusable()) << pseudo_id;
+  }
+
+  for (const char* pseudo_id :
+       {"-webkit-media-controls-overlay-play-button",
+        "-webkit-media-controls-play-button",
+        "-webkit-media-controls-mute-button",
+        "-webkit-media-controls-fullscreen-button",
+        "-webkit-media-controls-toggle-closed-captions-button",
+        "-webkit-media-controls-timeline",
+        "-webkit-media-controls-volume-slider",
+        "-internal-media-controls-overlay-cast-button"}) {
+    Element* element =
+        GetElementByShadowPseudoId(*video_shadow_root, pseudo_id);
+    ASSERT_TRUE(element) << pseudo_id;
+    const ComputedStyle* style = element->EnsureComputedStyle();
+    ASSERT_TRUE(style) << pseudo_id;
+    EXPECT_EQ(style->UsedUserModify(), EUserModify::kReadOnly) << pseudo_id;
+  }
+
+  ShadowRoot* audio_shadow_root = audio.UserAgentShadowRoot();
+  ASSERT_TRUE(audio_shadow_root);
+
+  for (const char* pseudo_id :
+       {"-webkit-media-controls", "-webkit-media-controls-enclosure",
+        "-webkit-media-controls-panel",
+        "-webkit-media-controls-overlay-enclosure",
+        "-webkit-media-controls-play-button",
+        "-webkit-media-controls-mute-button",
+        "-webkit-media-controls-fullscreen-button",
+        "-webkit-media-controls-toggle-closed-captions-button",
+        "-webkit-media-controls-timeline",
+        "-webkit-media-controls-volume-control-container",
+        "-webkit-media-controls-volume-control-hover-background",
+        "-webkit-media-controls-volume-slider",
+        "-webkit-media-controls-current-time-display",
+        "-webkit-media-controls-time-remaining-display",
+        "-webkit-media-text-track-container",
+        "-internal-media-controls-overlay-cast-button"}) {
+    Element* element =
+        GetElementByShadowPseudoId(*audio_shadow_root, pseudo_id);
+    ASSERT_TRUE(element) << pseudo_id;
+    const ComputedStyle* style = element->EnsureComputedStyle();
+    ASSERT_TRUE(style) << pseudo_id;
+    EXPECT_EQ(style->UsedUserModify(), EUserModify::kReadOnly) << pseudo_id;
+  }
 }
 
 }  // namespace blink

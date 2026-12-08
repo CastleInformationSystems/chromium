@@ -31,9 +31,9 @@
 #include "chrome/browser/download/download_target_determiner.h"
 #include "chrome/browser/download/trusted_sources_manager.h"
 #include "chrome/browser/profiles/profile.h"
-#include "chrome/common/chrome_features.h"
 #include "chrome/common/chrome_paths.h"
 #include "chrome/common/pref_names.h"
+#include "chrome/grit/generated_resources.h"
 #include "components/download/public/common/download_features.h"
 #include "components/download/public/common/download_item.h"
 #include "components/policy/core/browser/url_list/url_blocklist_manager.h"
@@ -43,23 +43,29 @@
 #include "content/public/browser/browser_thread.h"
 #include "content/public/browser/download_manager.h"
 #include "content/public/browser/save_page_type.h"
+#include "ui/base/l10n/l10n_util.h"
 
 #if BUILDFLAG(IS_CHROMEOS)
+#include "ash/constants/ash_features.h"
+#include "base/check_deref.h"
 #include "base/json/values_util.h"
+#include "base/scoped_observation.h"
 #include "chrome/browser/ash/drive/drive_integration_service.h"
 #include "chrome/browser/ash/drive/drive_integration_service_factory.h"
 #include "chrome/browser/ash/drive/file_system_util.h"
 #include "chrome/browser/ash/file_manager/path_util.h"
 #include "chrome/browser/ui/webui/ash/cloud_upload/cloud_upload_util.h"
+#include "chromeos/ash/components/browser_context_helper/annotated_account_id.h"
 #include "chromeos/ash/components/dbus/cros_disks/cros_disks_client.h"
 #endif
 
 #if BUILDFLAG(IS_ANDROID)
+#include "base/android/device_info.h"
 #include "chrome/browser/flags/android/chrome_feature_list.h"
 #endif
 
 #if BUILDFLAG(SAFE_BROWSING_AVAILABLE)
-#include "components/safe_browsing/content/common/file_type_policies.h"
+#include "components/safe_browsing/content/common/file_type_policies/file_type_policies.h"
 #endif
 
 using content::BrowserContext;
@@ -135,6 +141,65 @@ DefaultDownloadDirectory& GetDefaultDownloadDirectorySingleton() {
 
 }  // namespace
 
+#if BUILDFLAG(IS_CHROMEOS)
+
+// Handles DriveFS disabling event.
+class DownloadPrefs::DriveHandler
+    : public drive::DriveIntegrationService::Observer {
+ public:
+  DriveHandler(Profile* profile, drive::DriveIntegrationService* service)
+      : profile_(CHECK_DEREF(profile)), service_(service) {
+    CHECK(service);
+    // Initialize to the first state.
+    if (!drive::util::IsDriveEnabledForProfile(profile)) {
+      OnDriveWillBeDisabled();
+    }
+
+    observation_.Observe(service);
+  }
+
+  DriveHandler(const DriveHandler&) = delete;
+  const DriveHandler& operator=(const DriveHandler&) = delete;
+
+  ~DriveHandler() override = default;
+
+  void OnDriveIntegrationServiceDestroyed() override {
+    observation_.Reset();
+    service_ = nullptr;
+  }
+
+  void OnDriveWillBeDisabled() override {
+    auto* account_id = ash::AnnotatedAccountId::Get(&profile_.get());
+    if (!account_id || !account_id->HasAccountIdKey()) {
+      return;
+    }
+
+    auto* prefs = profile_->GetPrefs();
+    const auto download_path =
+        prefs->GetFilePath(prefs::kDownloadDefaultDirectory);
+    if (!service_->GetMountPointPath().IsParent(download_path)) {
+      // The download path is not under Drive.
+      return;
+    }
+
+    // Here, the download default path was somewhere in drivefs. As
+    // it is disabled, update it to avoid writing to disabled drivefs.
+    prefs->SetFilePath(
+        prefs::kDownloadDefaultDirectory,
+        file_manager::util::GetDownloadsFolderForProfile(&profile_.get()));
+  }
+
+ private:
+  const raw_ref<Profile> profile_;
+  raw_ptr<drive::DriveIntegrationService> service_;
+
+  base::ScopedObservation<drive::DriveIntegrationService,
+                          drive::DriveIntegrationService::Observer>
+      observation_{this};
+};
+
+#endif
+
 DownloadPrefs::DownloadPrefs(Profile* profile) : profile_(profile) {
   PrefService* prefs = profile->GetPrefs();
   pref_change_registrar_.Init(prefs);
@@ -172,6 +237,11 @@ DownloadPrefs::DownloadPrefs(Profile* profile) : profile_(profile) {
           path_pref,
           base::FilePathToValue(GetDefaultDownloadDirectoryForProfile()));
     }
+  }
+
+  if (auto* drive_service =
+          drive::DriveIntegrationServiceFactory::FindForProfile(profile_)) {
+    drive_handler_ = std::make_unique<DriveHandler>(profile_, drive_service);
   }
 
   // Ensure that the default download directory exists.
@@ -341,16 +411,21 @@ const base::FilePath& DownloadPrefs::GetDefaultDownloadDirectory() {
 }
 
 // static
+std::string DownloadPrefs::GetDefaultDownloadName() {
+  return l10n_util::GetStringUTF8(IDS_DEFAULT_DOWNLOAD_FILENAME);
+}
+
+// static
 DownloadPrefs* DownloadPrefs::FromDownloadManager(
     DownloadManager* download_manager) {
-  DCHECK(download_manager->GetBrowserContext());
+  CHECK(download_manager->GetBrowserContext(), base::NotFatalUntil::M161);
   DownloadCoreService* service =
       DownloadCoreServiceFactory::GetForBrowserContext(
           download_manager->GetBrowserContext());
-  DCHECK(service);
+  CHECK(service, base::NotFatalUntil::M161);
   ChromeDownloadManagerDelegate* delegate =
       service->GetDownloadManagerDelegate();
-  DCHECK(delegate);
+  CHECK(delegate, base::NotFatalUntil::M161);
   return delegate->download_prefs();
 }
 
@@ -390,16 +465,23 @@ void DownloadPrefs::SetSaveFileType(int type) {
 bool DownloadPrefs::PromptForDownload() const {
   // If the DownloadDirectory policy is set, then |prompt_for_download_| should
   // always be false.
-  DCHECK(!download_path_.IsManaged() || !prompt_for_download_.GetValue());
+  CHECK(!download_path_.IsManaged() || !prompt_for_download_.GetValue(),
+        base::NotFatalUntil::M161);
 
-// Return the Android prompt for download only.
 #if BUILDFLAG(IS_ANDROID)
+  if (base::android::device_info::is_desktop() &&
+      base::FeatureList::IsEnabled(
+          download::features::kEnableDownloadSaveAsSystemFileDialog)) {
+    return *prompt_for_download_;
+  }
+
   // Use |prompt_for_download_| preference for enterprise policy.
   if (prompt_for_download_.IsManaged())
     return prompt_for_download_.GetValue();
 
-  // As long as they haven't indicated in preferences they do not want the
-  // dialog shown, show the dialog.
+  // Return the Android prompt for download status when not using the OS file
+  // picker. As long as they haven't indicated in preferences they do not want
+  // the dialog shown, show the dialog.
   return *prompt_for_download_android_ !=
          static_cast<int>(DownloadPromptStatus::DONT_SHOW);
 #else
@@ -420,7 +502,8 @@ bool DownloadPrefs::IsAutoOpenEnabled(const GURL& url,
   base::FilePath::StringType extension = path.Extension();
   if (extension.empty())
     return false;
-  DCHECK(extension[0] == base::FilePath::kExtensionSeparator);
+  CHECK(extension[0] == base::FilePath::kExtensionSeparator,
+        base::NotFatalUntil::M161);
   extension.erase(0, 1);
   if (base::FilePath::CompareEqualIgnoreCase(extension,
                                              FILE_PATH_LITERAL("pdf")) &&
@@ -436,7 +519,8 @@ bool DownloadPrefs::IsAutoOpenByPolicy(const GURL& url,
   base::FilePath::StringType extension = path.Extension();
   if (extension.empty())
     return false;
-  DCHECK(extension[0] == base::FilePath::kExtensionSeparator);
+  CHECK(extension[0] == base::FilePath::kExtensionSeparator,
+        base::NotFatalUntil::M161);
   extension.erase(0, 1);
 
   // if |url| is a blob scheme, use the originating URL for policy evaluation.
@@ -456,7 +540,8 @@ bool DownloadPrefs::EnableAutoOpenByUserBasedOnExtension(
     return false;
   }
 
-  DCHECK(extension[0] == base::FilePath::kExtensionSeparator);
+  CHECK(extension[0] == base::FilePath::kExtensionSeparator,
+        base::NotFatalUntil::M161);
 #else
   if (extension[0] != base::FilePath::kExtensionSeparator) {
     return false;
@@ -474,7 +559,8 @@ void DownloadPrefs::DisableAutoOpenByUserBasedOnExtension(
   base::FilePath::StringType extension = file_name.Extension();
   if (extension.empty())
     return;
-  DCHECK(extension[0] == base::FilePath::kExtensionSeparator);
+  CHECK(extension[0] == base::FilePath::kExtensionSeparator,
+        base::NotFatalUntil::M161);
   extension.erase(0, 1);
   auto_open_by_user_.erase(extension);
   SaveAutoOpenState();
@@ -601,7 +687,7 @@ base::FilePath DownloadPrefs::SanitizeDownloadTargetPath(
 
   // Allow paths under /tmp if the feature flag is enabled.
   base::FilePath temp_path;
-  if (base::FeatureList::IsEnabled(features::kSkyVault) &&
+  if (base::FeatureList::IsEnabled(ash::features::kSkyVault) &&
       base::GetTempDir(&temp_path) &&
       ((temp_path == path) || temp_path.IsParent(path))) {
     return path;

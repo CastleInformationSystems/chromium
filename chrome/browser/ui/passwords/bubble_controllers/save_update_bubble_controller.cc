@@ -6,11 +6,14 @@
 
 #include <algorithm>
 
+#include "base/check.h"
+#include "base/check_op.h"
 #include "base/functional/bind.h"
 #include "base/metrics/field_trial_params.h"
+#include "base/strings/utf_ostream_operators.h"
 #include "base/time/default_clock.h"
 #include "chrome/browser/password_manager/factories/password_counter_factory.h"
-#include "chrome/browser/password_manager/profile_password_store_factory.h"
+#include "chrome/browser/password_manager/factories/profile_password_store_factory.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/sync/sync_service_factory.h"
 #include "chrome/browser/ui/passwords/passwords_model_delegate.h"
@@ -22,12 +25,15 @@
 #include "components/password_manager/core/browser/password_counter.h"
 #include "components/password_manager/core/browser/password_form_metrics_recorder.h"
 #include "components/password_manager/core/browser/password_manager_metrics_util.h"
+#include "components/password_manager/core/browser/password_store/actionable_error.h"
 #include "components/password_manager/core/browser/password_store/password_store_interface.h"
 #include "components/password_manager/core/browser/password_store/smart_bubble_stats_store.h"
 #include "components/password_manager/core/browser/password_sync_util.h"
 #include "components/password_manager/core/common/password_manager_pref_names.h"
 #include "components/prefs/pref_service.h"
+#include "components/url_formatter/elide_url.h"
 #include "content/public/browser/web_contents.h"
+#include "net/base/registry_controlled_domains/registry_controlled_domain.h"
 #include "ui/base/l10n/l10n_util.h"
 
 namespace {
@@ -78,9 +84,8 @@ std::vector<password_manager::PasswordForm> DeepCopyForms(
     const std::vector<std::unique_ptr<password_manager::PasswordForm>>& forms) {
   std::vector<password_manager::PasswordForm> result;
   result.reserve(forms.size());
-  std::ranges::transform(
-      forms, std::back_inserter(result),
-      &std::unique_ptr<password_manager::PasswordForm>::operator*);
+  std::ranges::transform(forms, std::back_inserter(result),
+                         [](const auto& form) -> const auto& { return *form; });
   return result;
 }
 
@@ -246,6 +251,11 @@ bool SaveUpdateBubbleController::IsUsingAccountStore() {
   return delegate_->GetPasswordFeatureManager()->IsAccountStorageActive();
 }
 
+bool SaveUpdateBubbleController::IsMaxDismissalCountReached() const {
+  const int kMaxDismissalCount = 3;
+  return interaction_stats_.dismissal_count >= kMaxDismissalCount;
+}
+
 std::u16string SaveUpdateBubbleController::GetTitle() const {
   PasswordTitleType type = IsCurrentStateUpdate()
                                ? PasswordTitleType::UPDATE_PASSWORD
@@ -254,6 +264,17 @@ std::u16string SaveUpdateBubbleController::GetTitle() const {
                                       : PasswordTitleType::SAVE_PASSWORD);
   return GetSavePasswordDialogTitleText(GetWebContents()->GetVisibleURL(),
                                         GetOrigin(), type);
+}
+
+std::optional<std::u16string> SaveUpdateBubbleController::GetDomainForSubhead()
+    const {
+  if (!net::registry_controlled_domains::SameDomainOrHost(
+          GetWebContents()->GetVisibleURL(), GetOrigin(),
+          net::registry_controlled_domains::INCLUDE_PRIVATE_REGISTRIES)) {
+    return url_formatter::FormatOriginForSecurityDisplay(
+        GetOrigin(), url_formatter::SchemeDisplay::OMIT_HTTP_AND_HTTPS);
+  }
+  return std::nullopt;
 }
 
 void SaveUpdateBubbleController::ReportInteractions() {
@@ -307,8 +328,14 @@ void SaveUpdateBubbleController::ReportInteractions() {
         profile && PasswordCounterFactory::GetForProfile(profile) &&
         PasswordCounterFactory::GetForProfile(profile)
                 ->autofillable_passwords() == 0;
+    std::optional<password_manager::ActionableError> saving_blocked_error;
+    const password_manager::ActionableError error = GetErrorBlockingSaving();
+    if (error != password_manager::ActionableError::kNoError) {
+      saving_blocked_error = error;
+    }
     metrics_util::LogSaveUIDismissalReason(GetDismissalReason(), user_state,
-                                           log_adoption_metric);
+                                           log_adoption_metric,
+                                           saving_blocked_error);
   }
 
   // Update the delegate so that it can send votes to the server.
@@ -322,5 +349,27 @@ void SaveUpdateBubbleController::ReportInteractions() {
   // Record UKM statistics on dismissal reason.
   if (metrics_recorder_) {
     metrics_recorder_->RecordUIDismissalReason(GetDismissalReason());
+  }
+}
+
+password_manager::ActionableError
+SaveUpdateBubbleController::GetErrorBlockingSaving() const {
+  return delegate_ ? delegate_->GetErrorBlockingSaving()
+                   : password_manager::ActionableError::kNoError;
+}
+
+void SaveUpdateBubbleController::OnErrorResolutionClicked() {
+  CHECK(GetState() == password_manager::ui::PENDING_PASSWORD_STATE ||
+        GetState() == password_manager::ui::PENDING_PASSWORD_UPDATE_STATE);
+  SetDismissalReason(metrics_util::CLICKED_RESOLVE_ERROR);
+  if (delegate_) {
+    const password_manager::ActionableError error = GetErrorBlockingSaving();
+    delegate_->SavePasswordAfterErrorResolution(
+        GetPendingPassword().username_value,
+        GetPendingPassword().password_value);
+    // Saving can synchronously close the bubble and reset `delegate_`.
+    if (delegate_) {
+      delegate_->StartErrorResolutionFlow(error);
+    }
   }
 }

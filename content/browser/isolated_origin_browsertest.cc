@@ -18,14 +18,15 @@
 #include "base/test/scoped_feature_list.h"
 #include "build/build_config.h"
 #include "content/browser/bad_message.h"
-#include "content/browser/child_process_security_policy_impl.h"
 #include "content/browser/origin_agent_cluster_isolation_state.h"
 #include "content/browser/process_lock.h"
 #include "content/browser/process_reuse_policy.h"
 #include "content/browser/renderer_host/navigation_request.h"
 #include "content/browser/renderer_host/navigator.h"
 #include "content/browser/renderer_host/render_process_host_impl.h"
+#include "content/browser/security/cpsp/child_process_security_policy_impl.h"
 #include "content/browser/site_info.h"
+#include "content/browser/site_shard.h"
 #include "content/browser/storage_partition_impl.h"
 #include "content/browser/web_contents/web_contents_impl.h"
 #include "content/common/content_navigation_policy.h"
@@ -33,6 +34,7 @@
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/render_process_host.h"
+#include "content/public/browser/security_principal.h"
 #include "content/public/browser/site_isolation_policy.h"
 #include "content/public/browser/storage_partition_config.h"
 #include "content/public/browser/web_exposed_isolation_level.h"
@@ -150,7 +152,8 @@ class IsolatedOriginTestBase : public ContentBrowserTest {
         WebExposedIsolationLevel::kNotIsolated, /*is_guest=*/false,
         /*does_site_request_dedicated_process_for_coop=*/false,
         /*is_jit_disabled=*/false, /*are_v8_optimizations_disabled=*/false,
-        /*is_pdf=*/false, /*is_fenced=*/false, browser_context->UniqueId()));
+        /*is_fenced=*/false, browser_context->UniqueToken(),
+        EmbedderIsolationInfo::CreateNone(), SiteShard::kDefault));
   }
 
   WebContentsImpl* web_contents() const {
@@ -180,7 +183,8 @@ class IsolatedOriginTestBase : public ContentBrowserTest {
         WebExposedIsolationLevel::kNotIsolated, /*is_guest=*/false,
         /*does_site_request_dedicated_process_for_coop=*/false,
         /*is_jit_disabled=*/false, /*are_v8_optimizations_disabled=*/false,
-        /*is_pdf=*/false, /*is_fenced=*/false, browser_context->UniqueId()));
+        /*is_fenced=*/false, browser_context->UniqueToken(),
+        EmbedderIsolationInfo::CreateNone(), SiteShard::kDefault));
   }
 
  protected:
@@ -638,9 +642,10 @@ IN_PROC_BROWSER_TEST_F(OriginIsolationOptInHeaderCommandLineTest,
   // Make sure the child (i.e. sub-origin) is not isolated.
   EXPECT_NE(root->current_frame_host()->GetSiteInstance(),
             child_frame_node->current_frame_host()->GetSiteInstance());
-  EXPECT_EQ(
-      GURL("https://foo.com"),
-      child_frame_node->current_frame_host()->GetSiteInstance()->GetSiteURL());
+  EXPECT_EQ(GURL("https://foo.com"), child_frame_node->current_frame_host()
+                                         ->GetSiteInstance()
+                                         ->GetSecurityPrincipal()
+                                         .GetDeprecatedSiteURL());
   // The following test passes because IsIsolatedOrigin doesn't distinguish
   // between command-line isolation and opt-in isolation.
   EXPECT_TRUE(policy->IsIsolatedOrigin(
@@ -1035,10 +1040,11 @@ IN_PROC_BROWSER_TEST_F(OriginKeyedProcessByDefaultTest,
       root_site_instance->GetIsolationContext();
   // Verify that we're not explicitly tracking the origin for
   // `default_isolated_url`.
-  EXPECT_EQ(static_cast<OriginAgentClusterIsolationState*>(nullptr),
-            policy->LookupOriginIsolationStateForTesting(
-                isolation_context.browsing_instance_id(),
-                url::Origin::Create(default_isolated_url)));
+  EXPECT_FALSE(policy
+                   ->LookupOriginAgentClusterStateForTesting(
+                       isolation_context.browsing_instance_id(),
+                       url::Origin::Create(default_isolated_url))
+                   .has_value());
 
   // Now trigger a global walk by attempting to create a non-isolated version of
   // the same origin.
@@ -1050,14 +1056,96 @@ IN_PROC_BROWSER_TEST_F(OriginKeyedProcessByDefaultTest,
   // Now the origin should be explicitly tracked, even though it continues to
   // have the default isolation state as defined for the current
   // BrowsingInstance.
-  OriginAgentClusterIsolationState* isolation_state2 =
-      policy->LookupOriginIsolationStateForTesting(
+  std::optional<OriginAgentClusterIsolationState> isolation_state2 =
+      policy->LookupOriginAgentClusterStateForTesting(
           isolation_context.browsing_instance_id(),
           url::Origin::Create(default_isolated_url));
-  ASSERT_NE(static_cast<OriginAgentClusterIsolationState*>(nullptr),
-            isolation_state2);
+  ASSERT_TRUE(isolation_state2.has_value());
   EXPECT_TRUE(isolation_state2->is_origin_agent_cluster());
   EXPECT_TRUE(isolation_state2->requires_origin_keyed_process());
+}
+
+// Page activations reach OnResponseStarted() before they have a
+// RenderFrameHost. The ad exclusion decision must not crash for them.
+class OriginKeyedProcessByDefaultExcludeAdsActivationTest
+    : public OriginKeyedProcessByDefaultTest {
+ public:
+  OriginKeyedProcessByDefaultExcludeAdsActivationTest()
+      : prerender_helper_(base::BindRepeating(
+            &OriginKeyedProcessByDefaultExcludeAdsActivationTest::
+                GetWebContents,
+            base::Unretained(this))) {
+    feature_list_.InitAndEnableFeature(
+        features::kExcludeAdsFromOriginIsolation);
+  }
+  ~OriginKeyedProcessByDefaultExcludeAdsActivationTest() override = default;
+
+  OriginKeyedProcessByDefaultExcludeAdsActivationTest(
+      const OriginKeyedProcessByDefaultExcludeAdsActivationTest&) = delete;
+  OriginKeyedProcessByDefaultExcludeAdsActivationTest& operator=(
+      const OriginKeyedProcessByDefaultExcludeAdsActivationTest&) = delete;
+
+  void SetUpCommandLine(base::CommandLine* command_line) override {
+    // Must run before the HTTPS server starts.
+    prerender_helper_.RegisterServerRequestMonitor(https_server());
+    OriginKeyedProcessByDefaultTest::SetUpCommandLine(command_line);
+  }
+
+  WebContents* GetWebContents() { return shell()->web_contents(); }
+
+ protected:
+  test::PrerenderTestHelper prerender_helper_;
+
+ private:
+  base::test::ScopedFeatureList feature_list_;
+};
+
+IN_PROC_BROWSER_TEST_F(OriginKeyedProcessByDefaultExcludeAdsActivationTest,
+                       PrerenderActivation) {
+  ASSERT_TRUE(SiteIsolationPolicy::AreOriginKeyedProcessesEnabledByDefault(
+      web_contents()->GetBrowserContext()));
+  ASSERT_TRUE(
+      base::FeatureList::IsEnabled(features::kExcludeAdsFromOriginIsolation));
+
+  GURL initial_url(https_server()->GetURL("foo.com", "/title1.html"));
+  GURL prerender_url(https_server()->GetURL("foo.com", "/title2.html"));
+  ASSERT_TRUE(NavigateToURL(shell(), initial_url));
+
+  PrerenderHostId host_id = prerender_helper_.AddPrerender(prerender_url);
+  ASSERT_FALSE(host_id.is_null());
+  test::PrerenderHostObserver prerender_observer(*web_contents(), host_id);
+
+  prerender_helper_.NavigatePrimaryPage(prerender_url);
+
+  EXPECT_TRUE(prerender_observer.was_activated());
+  EXPECT_EQ(prerender_url, web_contents()->GetLastCommittedURL());
+}
+
+IN_PROC_BROWSER_TEST_F(OriginKeyedProcessByDefaultExcludeAdsActivationTest,
+                       BackForwardCacheRestore) {
+  if (!base::FeatureList::IsEnabled(features::kBackForwardCache)) {
+    GTEST_SKIP() << "This test requires the back-forward cache.";
+  }
+  ASSERT_TRUE(SiteIsolationPolicy::AreOriginKeyedProcessesEnabledByDefault(
+      web_contents()->GetBrowserContext()));
+  ASSERT_TRUE(
+      base::FeatureList::IsEnabled(features::kExcludeAdsFromOriginIsolation));
+
+  GURL url_a(https_server()->GetURL("a.com", "/title1.html"));
+  GURL url_b(https_server()->GetURL("b.com", "/title1.html"));
+  ASSERT_TRUE(NavigateToURL(shell(), url_a));
+  RenderFrameHostWrapper rfh_a(web_contents()->GetPrimaryMainFrame());
+
+  ASSERT_TRUE(NavigateToURL(shell(), url_b));
+  ASSERT_FALSE(rfh_a.IsDestroyed());
+  ASSERT_EQ(RenderFrameHost::LifecycleState::kInBackForwardCache,
+            rfh_a->GetLifecycleState());
+
+  ASSERT_TRUE(HistoryGoBack(web_contents()));
+
+  // The page came from the back-forward cache.
+  EXPECT_EQ(rfh_a.get(), web_contents()->GetPrimaryMainFrame());
+  EXPECT_EQ(url_a, web_contents()->GetLastCommittedURL());
 }
 
 // The test ExplicitOptInRespected tests the speculative RFH created before
@@ -1127,12 +1215,11 @@ IN_PROC_BROWSER_TEST_F(
   auto* policy = ChildProcessSecurityPolicyImpl::GetInstance();
   IsolationContext isolation_context =
       root->current_frame_host()->GetSiteInstance()->GetIsolationContext();
-  OriginAgentClusterIsolationState* isolation_state2 =
-      policy->LookupOriginIsolationStateForTesting(
+  std::optional<OriginAgentClusterIsolationState> isolation_state2 =
+      policy->LookupOriginAgentClusterStateForTesting(
           isolation_context.browsing_instance_id(),
           url::Origin::Create(explicit_isolated_url));
-  ASSERT_NE(static_cast<OriginAgentClusterIsolationState*>(nullptr),
-            isolation_state2);
+  ASSERT_TRUE(isolation_state2.has_value());
   EXPECT_TRUE(isolation_state2->is_origin_agent_cluster());
   EXPECT_TRUE(isolation_state2->requires_origin_keyed_process());
 }
@@ -1181,12 +1268,11 @@ IN_PROC_BROWSER_TEST_F(OriginKeyedProcessByDefaultTest,
   auto* policy = ChildProcessSecurityPolicyImpl::GetInstance();
   IsolationContext isolation_context =
       root->current_frame_host()->GetSiteInstance()->GetIsolationContext();
-  OriginAgentClusterIsolationState* isolation_state2 =
-      policy->LookupOriginIsolationStateForTesting(
+  std::optional<OriginAgentClusterIsolationState> isolation_state2 =
+      policy->LookupOriginAgentClusterStateForTesting(
           isolation_context.browsing_instance_id(),
           url::Origin::Create(default_not_isolated_url));
-  ASSERT_NE(static_cast<OriginAgentClusterIsolationState*>(nullptr),
-            isolation_state2);
+  ASSERT_TRUE(isolation_state2.has_value());
   EXPECT_FALSE(isolation_state2->is_origin_agent_cluster());
   EXPECT_FALSE(isolation_state2->requires_origin_keyed_process());
 }
@@ -1218,10 +1304,11 @@ void TestDefaultIsolationForFrame(
   // Verify that we're not explicitly tracking the origin we isolated by
   // default.
   IsolationContext isolation_context = site_instance->GetIsolationContext();
-  EXPECT_EQ(static_cast<OriginAgentClusterIsolationState*>(nullptr),
-            policy->LookupOriginIsolationStateForTesting(
-                isolation_context.browsing_instance_id(),
-                url::Origin::Create(default_isolated_url)));
+  EXPECT_FALSE(policy
+                   ->LookupOriginAgentClusterStateForTesting(
+                       isolation_context.browsing_instance_id(),
+                       url::Origin::Create(default_isolated_url))
+                   .has_value());
 }
 
 }  // namespace
@@ -1623,8 +1710,8 @@ IN_PROC_BROWSER_TEST_F(OriginIsolationPrerenderOptInHeaderTest,
                    .IsOriginKeyed());
   EXPECT_EQ(AgentClusterKey::OACStatus::kSiteKeyedByDefault,
             new_prerender_site_instance_impl->GetSiteInfo().oac_status());
-  EXPECT_TRUE(new_prerender_site_instance_impl->GetSiteURL() ==
-                  GURL("https://foo.com") ||
+  EXPECT_TRUE(new_prerender_site_instance_impl->GetSecurityPrincipal()
+                      .GetDeprecatedSiteURL() == GURL("https://foo.com") ||
               new_prerender_site_instance_impl->IsDefaultSiteInstance());
 }
 
@@ -1738,7 +1825,8 @@ IN_PROC_BROWSER_TEST_F(OriginIsolationOptInHeaderTest,
       WebExposedIsolationLevel::kNotIsolated, /*is_guest=*/false,
       /*does_site_request_dedicated_process_for_coop=*/false,
       /*is_jit_disabled=*/false, /*are_v8_optimizations_disabled=*/false,
-      /*is_pdf=*/false, /*is_fenced=*/false, browser_context->UniqueId()));
+      /*is_fenced=*/false, browser_context->UniqueToken(),
+      EmbedderIsolationInfo::CreateNone(), SiteShard::kDefault));
   EXPECT_TRUE(NavigateToURL(shell(), test_url));
   EXPECT_EQ(2u, CollectAllRenderFrameHosts(shell()->web_contents()).size());
 
@@ -1753,9 +1841,10 @@ IN_PROC_BROWSER_TEST_F(OriginIsolationOptInHeaderTest,
                   ->RequiresDedicatedProcess());
   GURL expected_isolated_sub_origin =
       url::Origin::Create(isolated_suborigin_url).GetURL();
-  EXPECT_EQ(
-      expected_isolated_sub_origin,
-      child_frame_node->current_frame_host()->GetSiteInstance()->GetSiteURL());
+  EXPECT_EQ(expected_isolated_sub_origin, child_frame_node->current_frame_host()
+                                              ->GetSiteInstance()
+                                              ->GetSecurityPrincipal()
+                                              .GetDeprecatedSiteURL());
   EXPECT_EQ(expected_isolated_suborigin_lock,
             ProcessLock::FromSiteInfo(child_frame_node->current_frame_host()
                                           ->GetSiteInstance()
@@ -2212,7 +2301,7 @@ IN_PROC_BROWSER_TEST_F(OriginIsolationOptInHeaderTest, MainFrameNavigation) {
   // The site URL for isolated.foo.com should be the full origin rather than
   // scheme and eTLD+1.
   EXPECT_EQ(https_server()->GetURL("isolated.foo.com", "/"),
-            isolated_instance->GetSiteURL());
+            isolated_instance->GetSecurityPrincipal().GetDeprecatedSiteURL());
 
   // Now use a renderer-initiated navigation to go to an unisolated origin,
   // www.foo.com. This should end up back in the `popup`'s process.
@@ -2261,7 +2350,10 @@ IN_PROC_BROWSER_TEST_F(OriginIsolationOptInHeaderTest, MainFrameNavigation) {
       https_server()->GetURL("isolated.bar.com", "/isolate_origin"));
   EXPECT_TRUE(NavigateToURLFromRenderer(web_contents(), second_isolated_url));
   EXPECT_EQ(https_server()->GetURL("isolated.bar.com", "/"),
-            web_contents()->GetSiteInstance()->GetSiteURL());
+            web_contents()
+                ->GetSiteInstance()
+                ->GetSecurityPrincipal()
+                .GetDeprecatedSiteURL());
   EXPECT_NE(isolated_instance, web_contents()->GetSiteInstance());
   EXPECT_NE(unisolated_instance, web_contents()->GetSiteInstance());
 }
@@ -2782,9 +2874,10 @@ IN_PROC_BROWSER_TEST_F(OriginIsolationOptInHeaderTest, IsolatedBaseOrigin) {
   // Both non-isolated subdomains are in the same SiteInstance.
   EXPECT_EQ(child_frame_node1->current_frame_host()->GetSiteInstance(),
             child_frame_node2->current_frame_host()->GetSiteInstance());
-  EXPECT_EQ(
-      GURL("https://foo.com"),
-      child_frame_node1->current_frame_host()->GetSiteInstance()->GetSiteURL());
+  EXPECT_EQ(GURL("https://foo.com"), child_frame_node1->current_frame_host()
+                                         ->GetSiteInstance()
+                                         ->GetSecurityPrincipal()
+                                         .GetDeprecatedSiteURL());
 
   // The base-origin and the children are in different processes.
   EXPECT_NE(
@@ -2924,9 +3017,14 @@ IN_PROC_BROWSER_TEST_F(OriginIsolationOptInHeaderTest,
 
   // Both SiteInstances should have the same site URL, because they have no
   // port.
-  EXPECT_EQ(
-      root->current_frame_host()->GetSiteInstance()->GetSiteURL(),
-      child_frame_node1->current_frame_host()->GetSiteInstance()->GetSiteURL());
+  EXPECT_EQ(root->current_frame_host()
+                ->GetSiteInstance()
+                ->GetSecurityPrincipal()
+                .GetDeprecatedSiteURL(),
+            child_frame_node1->current_frame_host()
+                ->GetSiteInstance()
+                ->GetSecurityPrincipal()
+                .GetDeprecatedSiteURL());
   EXPECT_NE(root->current_frame_host()->GetSiteInstance()->GetSiteInfo(),
             child_frame_node1->current_frame_host()
                 ->GetSiteInstance()
@@ -3014,7 +3112,8 @@ IN_PROC_BROWSER_TEST_F(OriginIsolationOptInHeaderTest,
   // BrowserContext, so DetermineOriginAgentClusterIsolation will return true.
   // However, during the navigation by the OpenPopup call below that global walk
   // will be triggered before the url's isolation status is set. This walk is
-  // triggered by the call to CheckForIsolationOptIn() in
+  // triggered by the call to
+  // MaybeRegisterExistingOriginAsHavingDefaultIsolation() in
   // NavigationRequest::OnResponseStarted().
   EXPECT_TRUE(policy
                   ->DetermineOriginAgentClusterIsolation(
@@ -3559,8 +3658,9 @@ IN_PROC_BROWSER_TEST_F(StrictOriginIsolationTest, MainframesAreIsolated) {
             policy->GetProcessLock(sub_foo_process_id));
 
   EXPECT_NE(foo_process_id, sub_foo_process_id);
-  EXPECT_NE(foo_site_instance->GetSiteURL(),
-            sub_foo_site_instance->GetSiteURL());
+  EXPECT_NE(
+      foo_site_instance->GetSecurityPrincipal().GetDeprecatedSiteURL(),
+      sub_foo_site_instance->GetSecurityPrincipal().GetDeprecatedSiteURL());
 
   // Now verify with a renderer-initiated navigation.
   GURL another_foo_url(
@@ -3678,7 +3778,8 @@ IN_PROC_BROWSER_TEST_F(IsolatedOriginTest, MainFrameNavigation) {
 
   // The site URL for isolated.foo.com should be the full origin rather than
   // scheme and eTLD+1.
-  EXPECT_EQ(GURL("http://isolated.foo.com/"), isolated_instance->GetSiteURL());
+  EXPECT_EQ(GURL("http://isolated.foo.com/"),
+            isolated_instance->GetSecurityPrincipal().GetDeprecatedSiteURL());
 
   // Now use a renderer-initiated navigation to go to an unisolated origin,
   // www.foo.com. This should end up back in the `popup`'s process.
@@ -3722,8 +3823,10 @@ IN_PROC_BROWSER_TEST_F(IsolatedOriginTest, MainFrameNavigation) {
   GURL second_isolated_url(
       embedded_test_server()->GetURL("isolated.bar.com", "/title3.html"));
   EXPECT_TRUE(NavigateToURLFromRenderer(web_contents(), second_isolated_url));
-  EXPECT_EQ(GURL("http://isolated.bar.com/"),
-            web_contents()->GetSiteInstance()->GetSiteURL());
+  EXPECT_EQ(GURL("http://isolated.bar.com/"), web_contents()
+                                                  ->GetSiteInstance()
+                                                  ->GetSecurityPrincipal()
+                                                  .GetDeprecatedSiteURL());
   EXPECT_NE(isolated_instance, web_contents()->GetSiteInstance());
   EXPECT_NE(unisolated_instance, web_contents()->GetSiteInstance());
 }
@@ -3746,8 +3849,10 @@ IN_PROC_BROWSER_TEST_F(IsolatedOriginTest, Popup) {
             popup->web_contents()->GetSiteInstance());
 
   // The popup's site URL should match the full isolated origin.
-  EXPECT_EQ(GURL("http://isolated.foo.com/"),
-            popup->web_contents()->GetSiteInstance()->GetSiteURL());
+  EXPECT_EQ(GURL("http://isolated.foo.com/"), popup->web_contents()
+                                                  ->GetSiteInstance()
+                                                  ->GetSecurityPrincipal()
+                                                  .GetDeprecatedSiteURL());
 
   // Now open a second popup from an isolated origin to a URL with an
   // unisolated origin and ensure that there was another process swap.
@@ -3779,8 +3884,10 @@ IN_PROC_BROWSER_TEST_F(IsolatedOriginTest, Subframe) {
   EXPECT_NE(web_contents()->GetSiteInstance(),
             child->current_frame_host()->GetSiteInstance());
   EXPECT_TRUE(child->current_frame_host()->IsCrossProcessSubframe());
-  EXPECT_EQ(GURL("http://isolated.foo.com/"),
-            child->current_frame_host()->GetSiteInstance()->GetSiteURL());
+  EXPECT_EQ(GURL("http://isolated.foo.com/"), child->current_frame_host()
+                                                  ->GetSiteInstance()
+                                                  ->GetSecurityPrincipal()
+                                                  .GetDeprecatedSiteURL());
 
   // Verify that the isolated frame's subframe (which starts out at a relative
   // path) is kept in the isolated parent's SiteInstance.
@@ -3831,8 +3938,10 @@ IN_PROC_BROWSER_TEST_F(IsolatedOriginTest,
   EXPECT_NE(web_contents()->GetSiteInstance(),
             child->current_frame_host()->GetSiteInstance());
   EXPECT_TRUE(child->current_frame_host()->IsCrossProcessSubframe());
-  EXPECT_EQ(GURL("http://isolated.foo.com/"),
-            child->current_frame_host()->GetSiteInstance()->GetSiteURL());
+  EXPECT_EQ(GURL("http://isolated.foo.com/"), child->current_frame_host()
+                                                  ->GetSiteInstance()
+                                                  ->GetSecurityPrincipal()
+                                                  .GetDeprecatedSiteURL());
 
   // Navigate the child frame cross-site, but to a non-isolated origin. Without
   // full site isolation, this should bring the subframe back into the main
@@ -3893,8 +4002,10 @@ IN_PROC_BROWSER_TEST_F(IsolatedOriginTest, SubframeReusesExistingProcess) {
       child->current_frame_host()->GetSiteInstance()->process_reuse_policy());
 
   EXPECT_TRUE(child->current_frame_host()->IsCrossProcessSubframe());
-  EXPECT_EQ(GURL("http://isolated.foo.com/"),
-            child->current_frame_host()->GetSiteInstance()->GetSiteURL());
+  EXPECT_EQ(GURL("http://isolated.foo.com/"), child->current_frame_host()
+                                                  ->GetSiteInstance()
+                                                  ->GetSecurityPrincipal()
+                                                  .GetDeprecatedSiteURL());
 
   // The subframe's SiteInstance should still be different from second_shell's
   // SiteInstance, and they should be in separate BrowsingInstances.
@@ -4527,8 +4638,10 @@ IN_PROC_BROWSER_TEST_F(IsolatedOriginTest, IsolatedOriginWithSubdomain) {
 
   EXPECT_EQ(isolated_instance, child->current_frame_host()->GetSiteInstance());
   EXPECT_FALSE(child->current_frame_host()->IsCrossProcessSubframe());
-  EXPECT_EQ(GURL("http://isolated.foo.com/"),
-            child->current_frame_host()->GetSiteInstance()->GetSiteURL());
+  EXPECT_EQ(GURL("http://isolated.foo.com/"), child->current_frame_host()
+                                                  ->GetSiteInstance()
+                                                  ->GetSecurityPrincipal()
+                                                  .GetDeprecatedSiteURL());
 
   // Now try navigating the main frame (renderer-initiated) to the isolated
   // origin's subdomain.  This should not swap processes.
@@ -5122,8 +5235,10 @@ IN_PROC_BROWSER_TEST_F(IsolatedOriginTest, SubframeErrorPages) {
               child1->current_frame_host()->GetSiteInstance());
     if (!SiteIsolationPolicy::IsErrorPageIsolationEnabled(
             /*in_main_frame=*/false)) {
-      EXPECT_EQ(GURL("http://isolated.foo.com/"),
-                child1->current_frame_host()->GetSiteInstance()->GetSiteURL());
+      EXPECT_EQ(GURL("http://isolated.foo.com/"), child1->current_frame_host()
+                                                      ->GetSiteInstance()
+                                                      ->GetSecurityPrincipal()
+                                                      .GetDeprecatedSiteURL());
     } else {
       EXPECT_TRUE(child1->current_frame_host()
                       ->GetSiteInstance()
@@ -6003,20 +6118,15 @@ IN_PROC_BROWSER_TEST_F(DynamicIsolatedOriginTest,
   // considered isolated and cannot reuse the old process, it should lose access
   // to bar.com's data due to citadel enforcement in CanAccessDataForOrigin.
   //
-  // However, note that the access won't be revoked if
-  // ChildProcessSecurityPolicy uses new security enforcements based on lists of
-  // committed origins, since committed origins are currently never revoked from
+  // However, note that the access won't be revoked since
+  // ChildProcessSecurityPolicy uses security enforcements based on lists of
+  // committed origins, and committed origins are currently never revoked from
   // a process.
   // TODO(crbug.com/40148776): This may need to be revisited in the future,
   // e.g., by marking newly isolated origins as needing revocation when their
   // last instance goes away from a process.
-  if (base::FeatureList::IsEnabled(features::kCommittedOriginEnforcements)) {
-    EXPECT_TRUE(policy->CanAccessDataForOrigin(old_process_id,
-                                               url::Origin::Create(bar_url)));
-  } else {
-    EXPECT_FALSE(policy->CanAccessDataForOrigin(old_process_id,
-                                                url::Origin::Create(bar_url)));
-  }
+  EXPECT_TRUE(policy->CanAccessDataForOrigin(old_process_id,
+                                             url::Origin::Create(bar_url)));
 }
 
 // Verify that a process locked to foo.com is not reused for a navigation to
@@ -6461,8 +6571,10 @@ IN_PROC_BROWSER_TEST_P(IsolatedOriginTestWithDefaultSiteInstanceGroups,
   EXPECT_NE(web_contents()->GetSiteInstance(),
             child->current_frame_host()->GetSiteInstance());
   EXPECT_TRUE(child->current_frame_host()->IsCrossProcessSubframe());
-  EXPECT_EQ(GURL("http://isolated.foo.com/"),
-            child->current_frame_host()->GetSiteInstance()->GetSiteURL());
+  EXPECT_EQ(GURL("http://isolated.foo.com/"), child->current_frame_host()
+                                                  ->GetSiteInstance()
+                                                  ->GetSecurityPrincipal()
+                                                  .GetDeprecatedSiteURL());
 
   // Verify that the isolated frame's subframe (which starts out at a relative
   // path) is kept in the isolated parent's SiteInstance.

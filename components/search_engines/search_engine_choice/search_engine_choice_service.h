@@ -18,7 +18,7 @@
 namespace policy {
 class ManagementService;
 class PolicyService;
-}
+}  // namespace policy
 namespace signin {
 class IdentityManager;
 }
@@ -33,6 +33,10 @@ enum class SearchEngineChoiceScreenConditions;
 namespace TemplateURLPrepopulateData {
 class Resolver;
 }
+
+namespace metrics {
+class ProfileMetricsService;
+}  // namespace metrics
 
 namespace user_prefs {
 class PrefRegistrySyncable;
@@ -109,13 +113,22 @@ class SearchEngineChoiceService : public KeyedService {
       regional_capabilities::RegionalCapabilitiesService& regional_capabilities,
       TemplateURLPrepopulateData::Resolver& prepopulate_data_resolver,
       signin::IdentityManager& identity_manager,
-      policy::ManagementService& platform_management_service);
+      policy::ManagementService& platform_management_service,
+      metrics::ProfileMetricsService& profile_metrics_service);
   ~SearchEngineChoiceService() override;
 
   // Runs the initialisation step for this service, checking consistency in the
   // prefs and performing some tasks that might be needed following device state
   // changes.
   void Init();
+
+  // Additional call context for evaluating dynamic choice screen conditions.
+  struct DynamicConditionsCheckContext {
+    // Whether an unknown or invalid current location (variations latest
+    // country) should cause the evaluation to emit an ineligible
+    // condition, for cases where location filtering is enabled.
+    bool allow_unknown_current_location;
+  };
 
   // Returns the choice screen eligibility condition most relevant for the
   // profile associated with `profile_prefs` and `template_url_service`. Only
@@ -124,7 +137,8 @@ class SearchEngineChoiceService : public KeyedService {
   // choice screen.
   regional_capabilities::SearchEngineChoiceScreenConditions
   GetDynamicChoiceScreenConditions(
-      const TemplateURLService& template_url_service) const;
+      const TemplateURLService& template_url_service,
+      DynamicConditionsCheckContext context) const;
 
   // Returns the choice screen eligibility condition most relevant for the
   // profile described by `profile_properties`. Only checks static conditions,
@@ -228,8 +242,10 @@ class SearchEngineChoiceService : public KeyedService {
     // The current default search engine is not in the list of engines to be
     // offered on the choice screen, so it cannot be highlighted.
     kCurrentCannotBeHighlighted = 12,
+    // The choice was made on another device, but we decided to preserve it.
+    kValidAndImported = 13,
 
-    kMaxValue = kCurrentCannotBeHighlighted
+    kMaxValue = kValidAndImported
   };
   // LINT.ThenChange(/tools/metrics/histograms/metadata/search/enums.xml:SearchEngineChoiceStatus)
 
@@ -303,6 +319,7 @@ class SearchEngineChoiceService : public KeyedService {
       prepopulate_data_resolver_;
   const raw_ref<signin::IdentityManager> identity_manager_;
   const raw_ref<policy::ManagementService> platform_management_service_;
+  const raw_ref<metrics::ProfileMetricsService> profile_metrics_service_;
   base::ObserverList<Observer> observers_;
 
   std::optional<regional_capabilities::SearchEngineChoiceScreenConditions>

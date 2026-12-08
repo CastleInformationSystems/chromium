@@ -8,21 +8,27 @@ import static org.chromium.build.NullUtil.assumeNonNull;
 
 import android.annotation.SuppressLint;
 import android.content.Context;
+import android.view.InputDevice;
 import android.view.KeyEvent;
 import android.view.LayoutInflater;
 import android.view.MotionEvent;
+import android.view.SoundEffectConstants;
 import android.view.View;
-import android.view.ViewGroup;
 import android.view.accessibility.AccessibilityEvent;
 import android.widget.ImageView;
 
 import androidx.annotation.LayoutRes;
+import androidx.annotation.Px;
 import androidx.annotation.VisibleForTesting;
 
+import org.chromium.base.Callback;
 import org.chromium.build.annotations.CheckDiscard;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
+import org.chromium.chrome.browser.omnibox.suggestions.ActivatableSuggestionView;
+import org.chromium.chrome.browser.omnibox.suggestions.SelectionController.TraversalMode;
 import org.chromium.chrome.browser.omnibox.suggestions.SimpleSelectionController;
+import org.chromium.chrome.browser.omnibox.suggestions.base.SuggestionLayout.LayoutParams.SuggestionViewType;
 import org.chromium.components.browser_ui.widget.RoundedCornerOutlineProvider;
 import org.chromium.ui.base.KeyNavigationUtil;
 
@@ -36,21 +42,27 @@ import java.util.List;
  * @param <T> The type of View being wrapped by this container.
  */
 @NullMarked
-public class BaseSuggestionView<T extends View> extends SuggestionLayout {
+public class BaseSuggestionView<T extends View> extends SuggestionLayout
+        implements ActivatableSuggestionView {
     public final ImageView decorationIcon;
     public final T contentView;
-    public final ActionChipsView actionChipsView;
+    public @Nullable ActionChipsView actionChipsView;
+    public @Nullable ImageView endIcon;
     public final RoundedCornerOutlineProvider decorationIconOutline;
     private final List<ActionButtonView> mActionButtons;
     private final SimpleSelectionController mActionButtonsHighlighter;
     private final View.OnTouchListener mActionButtonTouchListener;
     private @Nullable Runnable mOnFocusViaSelectionListener;
+    private @Nullable Callback<Integer> mOnActivateListener;
+    private @Px int mActionChipLeadInSpacing;
+    private boolean mActionChipsHorizontalFadingEdgeEnabled;
     // Tracks whether the suggestion view is currently hovered during motion. This value diffs
     // from isHovered(), which stays active if the action button is hovered even when the suggestion
     // view itself is not hovered.
     private boolean mSelfMotionHovered;
     private boolean mAnyActionButtonHovered;
     private boolean mAnyActionButtonPressed;
+    private int mLastTouchMetaState;
 
     /**
      * Constructs a new suggestion view and inflates supplied layout as the contents view.
@@ -58,6 +70,7 @@ public class BaseSuggestionView<T extends View> extends SuggestionLayout {
      * @param context The context used to construct the suggestion view.
      * @param layoutId Layout ID to be inflated as the contents view.
      */
+    @SuppressWarnings("unchecked") // inflate() returns View, not T.
     public BaseSuggestionView(Context context, @LayoutRes int layoutId) {
         this((T) LayoutInflater.from(context).inflate(layoutId, null));
     }
@@ -78,26 +91,17 @@ public class BaseSuggestionView<T extends View> extends SuggestionLayout {
         decorationIcon = new ImageView(getContext());
         decorationIcon.setOutlineProvider(decorationIconOutline);
         decorationIcon.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        addView(
-                decorationIcon,
-                LayoutParams.forViewType(LayoutParams.SuggestionViewType.DECORATION));
-
-        actionChipsView = new ActionChipsView(getContext());
-        actionChipsView.setVisibility(GONE);
-        addView(actionChipsView, LayoutParams.forViewType(LayoutParams.SuggestionViewType.FOOTER));
+        addView(decorationIcon, LayoutParams.forViewType(SuggestionViewType.DECORATION));
 
         mActionButtons = new ArrayList<>();
 
         contentView = view;
-        contentView.setLayoutParams(
-                LayoutParams.forViewType(LayoutParams.SuggestionViewType.CONTENT));
+        contentView.setLayoutParams(LayoutParams.forViewType(SuggestionViewType.CONTENT));
         addView(contentView);
 
         mActionButtonsHighlighter =
                 new SimpleSelectionController(
-                        this::highlightActionButton,
-                        0,
-                        SimpleSelectionController.Mode.SATURATING_WITH_SENTINEL);
+                        this::highlightActionButton, 0, TraversalMode.SATURATING_WITH_SENTINEL);
 
         mActionButtonTouchListener =
                 new View.OnTouchListener() {
@@ -119,6 +123,34 @@ public class BaseSuggestionView<T extends View> extends SuggestionLayout {
     }
 
     /**
+     * Returns the {@link ActionChipsView} for this suggestion, lazily creating and attaching it if
+     * it does not yet exist.
+     */
+    public ActionChipsView ensureActionChipsView() {
+        if (actionChipsView == null) {
+            actionChipsView = new ActionChipsView(getContext());
+            actionChipsView.setVisibility(GONE);
+            actionChipsView.setLeadInSpacing(mActionChipLeadInSpacing);
+            actionChipsView.setHorizontalFadingEdgeEnabled(mActionChipsHorizontalFadingEdgeEnabled);
+            addView(actionChipsView, LayoutParams.forViewType(SuggestionViewType.FOOTER));
+        }
+        return actionChipsView;
+    }
+
+    /**
+     * Returns the view for {@link BaseSuggestionViewProperties#END_ICON}, lazily creating and
+     * attaching it if it does not yet exist.
+     */
+    public ImageView ensureEndIcon() {
+        if (endIcon == null) {
+            endIcon = new ImageView(getContext());
+            endIcon.setScaleType(ImageView.ScaleType.CENTER);
+            addView(endIcon, LayoutParams.forViewType(SuggestionViewType.ACTION_BUTTON));
+        }
+        return endIcon;
+    }
+
+    /**
      * Prepare (truncate or add) Action views for the Suggestion.
      *
      * @param desiredViewCount Number of action views for this suggestion.
@@ -128,16 +160,14 @@ public class BaseSuggestionView<T extends View> extends SuggestionLayout {
 
         if (currentViewCount < desiredViewCount) {
             increaseActionButtonsCount(desiredViewCount);
+            mActionButtonsHighlighter.setItemCount(desiredViewCount);
         } else if (currentViewCount > desiredViewCount) {
+            mActionButtonsHighlighter.setItemCount(desiredViewCount);
             decreaseActionButtonsCount(desiredViewCount);
         }
-
-        mActionButtonsHighlighter.setItemCount(desiredViewCount);
     }
 
-    /**
-     * @return List of Action views.
-     */
+    /** Returns the list of Action views. */
     public List<ActionButtonView> getActionButtons() {
         return mActionButtons;
     }
@@ -145,10 +175,11 @@ public class BaseSuggestionView<T extends View> extends SuggestionLayout {
     /**
      * Applies / removes selection hairline from action button.
      *
-     * @param buttonIndex the index of an action button
-     * @param isSelected whether to apply hairline
+     * @param buttonIndex The index of an action button.
+     * @param isSelected Whether to apply hairline.
      */
     private void highlightActionButton(int buttonIndex, boolean isSelected) {
+        if (buttonIndex < 0 || buttonIndex >= mActionButtons.size()) return;
         ActionButtonView actionButtonView = mActionButtons.get(buttonIndex);
         actionButtonView.setSelected(isSelected);
         if (isSelected) {
@@ -170,15 +201,6 @@ public class BaseSuggestionView<T extends View> extends SuggestionLayout {
                         int action = event.getActionMasked();
                         if (action == MotionEvent.ACTION_HOVER_ENTER
                                 || action == MotionEvent.ACTION_HOVER_EXIT) {
-                            // When the action button is pressed, HOVER_EXIT is emitted before the
-                            // touch event. We need to detect and set pressed state in advance in
-                            // order to avoid the premature hiding of the action button.
-                            boolean pressed =
-                                    (event.getButtonState() & MotionEvent.BUTTON_PRIMARY) != 0;
-                            if (pressed) {
-                                actionView.setPressed(true);
-                            }
-
                             boolean hovered = action == MotionEvent.ACTION_HOVER_ENTER;
                             actionView.setHovered(hovered);
                             mAnyActionButtonHovered = hovered;
@@ -193,7 +215,7 @@ public class BaseSuggestionView<T extends View> extends SuggestionLayout {
                             // * Move away from the suggestion view. The suggestion view will
                             //   not have a chance to clear its hover state drawing. To deal with
                             //   this, we force to clear its hover state.
-                            if (!mAnyActionButtonHovered && !mSelfMotionHovered && !pressed) {
+                            if (!mAnyActionButtonHovered && !mSelfMotionHovered) {
                                 setHovered(false);
                             }
                         }
@@ -201,16 +223,16 @@ public class BaseSuggestionView<T extends View> extends SuggestionLayout {
                     });
             actionView.setOnTouchListener(mActionButtonTouchListener);
 
-            actionView.setLayoutParams(
-                    LayoutParams.forViewType(LayoutParams.SuggestionViewType.ACTION_BUTTON));
+            actionView.setLayoutParams(LayoutParams.forViewType(SuggestionViewType.ACTION_BUTTON));
             mActionButtons.add(actionView);
-            addView(actionView);
+            // Keep the end icon after the action buttons, at the end of the suggestion.
+            addView(actionView, endIcon == null ? -1 : indexOfChild(endIcon));
         }
     }
 
     @Override
     public void setHovered(boolean hovered) {
-        // The suggestion view should remain in hovered drawing state when the action buttion is
+        // The suggestion view should remain in hovered drawing state when the action button is
         // hovered or pressed.
         hovered |= mAnyActionButtonHovered || mAnyActionButtonPressed;
         super.setHovered(hovered);
@@ -237,13 +259,13 @@ public class BaseSuggestionView<T extends View> extends SuggestionLayout {
     public boolean onKeyDown(int keyCode, KeyEvent event) {
         // Pass event to ActionChips first in case this key event is appropriate for ActionChip
         // navigation.
-        if (actionChipsView.onKeyDown(keyCode, event)) return true;
+        if (actionChipsView != null && actionChipsView.onKeyDown(keyCode, event)) return true;
         if (KeyNavigationUtil.isEnter(event)) {
             if (!mActionButtonsHighlighter.isParkedAtSentinel()) {
                 int selection = assumeNonNull(mActionButtonsHighlighter.getPosition());
                 return mActionButtons.get(selection).performClick();
             }
-            return performClick();
+            return activate(event.getMetaState());
         }
 
         // Allow browsing through right hand side buttons.
@@ -285,15 +307,49 @@ public class BaseSuggestionView<T extends View> extends SuggestionLayout {
 
     @Override
     public void setSelected(boolean selected) {
+        // TODO: fix RecyclerViewSelectionController so that it doesn't redundantly call setSelected
+        // when views are added and removed.
+        boolean wasSelected = isSelected();
         super.setSelected(selected);
         if (mActionButtonsHighlighter != null) mActionButtonsHighlighter.reset();
         for (ActionButtonView v : mActionButtons) {
             v.onParentViewSelected(selected);
         }
 
-        if (selected && mOnFocusViaSelectionListener != null) {
+        if (!selected && actionChipsView != null) {
+            actionChipsView.setSelected(false);
+        }
+
+        if (!wasSelected && selected && mOnFocusViaSelectionListener != null) {
             mOnFocusViaSelectionListener.run();
         }
+    }
+
+    @Override
+    public boolean dispatchTouchEvent(MotionEvent event) {
+        // Trackpad and mouse clicks trigger ACTION_HOVER_EXIT on action buttons which resets the
+        // hover state of the parent view. That hides the buttons before they receive ACTION_DOWN.
+        // We temporarily force the buttons to be VISIBLE so they can receive the click event.
+        boolean isDown = event.getActionMasked() == MotionEvent.ACTION_DOWN;
+        List<ActionButtonView> temporarilyVisibleButtons = new ArrayList<>();
+        if (isDown && event.getSource() == InputDevice.SOURCE_MOUSE) {
+            for (ActionButtonView button : mActionButtons) {
+                if (button.getVisibility() == View.INVISIBLE) {
+                    temporarilyVisibleButtons.add(button);
+                    button.setVisibility(View.VISIBLE);
+                }
+            }
+        }
+        // Deliver the touch event.
+        boolean handled = super.dispatchTouchEvent(event);
+
+        // Restore visibility.
+        if (isDown) {
+            for (ActionButtonView button : temporarilyVisibleButtons) {
+                button.setVisibility(View.INVISIBLE);
+            }
+        }
+        return handled;
     }
 
     /**
@@ -305,9 +361,59 @@ public class BaseSuggestionView<T extends View> extends SuggestionLayout {
         mOnFocusViaSelectionListener = listener;
     }
 
-    /** Set the lead-in spacing for the action chip carousel. */
-    public void setActionChipLeadInSpacing(int spacing) {
-        actionChipsView.setLeadInSpacing(spacing);
+    /**
+     * Specify the listener receiving a call when the user activates this Suggestion.
+     *
+     * @param listener The listener to be notified about activation.
+     */
+    void setOnActivateListener(@Nullable Callback<Integer> listener) {
+        mOnActivateListener = listener;
+    }
+
+    // ClickableViewAccessibility is suppressed because we delegate touch handling to
+    // super.onTouchEvent, which internally calls performClick() to handle clicks and accessibility.
+    @SuppressLint("ClickableViewAccessibility")
+    @Override
+    public boolean onTouchEvent(MotionEvent event) {
+        if (event.getActionMasked() == MotionEvent.ACTION_DOWN
+                || event.getActionMasked() == MotionEvent.ACTION_UP) {
+            mLastTouchMetaState = event.getMetaState();
+        }
+        return super.onTouchEvent(event);
+    }
+
+    @Override
+    public boolean performClick() {
+        boolean handled = activate(mLastTouchMetaState);
+        mLastTouchMetaState = 0;
+        return handled || super.performClick();
+    }
+
+    @Override
+    public boolean activate(int modifiers) {
+        if (mOnActivateListener != null) {
+            mOnActivateListener.onResult(modifiers);
+            playSoundEffect(SoundEffectConstants.CLICK);
+            sendAccessibilityEvent(AccessibilityEvent.TYPE_VIEW_CLICKED);
+            return true;
+        }
+        return false;
+    }
+
+    /** Sets the lead-in spacing for the action chip carousel. */
+    public void setActionChipLeadInSpacing(@Px int spacing) {
+        mActionChipLeadInSpacing = spacing;
+        if (actionChipsView != null) {
+            actionChipsView.setLeadInSpacing(spacing);
+        }
+    }
+
+    /** Sets whether the action chip carousel fades its horizontal edges. */
+    public void setActionChipsHorizontalFadingEdgeEnabled(boolean enabled) {
+        mActionChipsHorizontalFadingEdgeEnabled = enabled;
+        if (actionChipsView != null) {
+            actionChipsView.setHorizontalFadingEdgeEnabled(enabled);
+        }
     }
 
     /**
@@ -315,19 +421,20 @@ public class BaseSuggestionView<T extends View> extends SuggestionLayout {
      * SuggestionLayout#SuggestionLayout(Context)} for the exact size difference.
      */
     public void setUseLargeDecorationIcon(boolean useLargeDecorationIcon) {
-        ViewGroup.LayoutParams oldParams = decorationIcon.getLayoutParams();
+        LayoutParams oldParams = (LayoutParams) decorationIcon.getLayoutParams();
+        if (oldParams.isLargeDecoration() == useLargeDecorationIcon) return;
+
         if (useLargeDecorationIcon) {
             decorationIcon.setLayoutParams(SuggestionLayout.LayoutParams.forLargeDecorationIcon());
         } else {
-            decorationIcon.setLayoutParams(
-                    LayoutParams.forViewType(LayoutParams.SuggestionViewType.DECORATION));
+            decorationIcon.setLayoutParams(LayoutParams.forViewType(SuggestionViewType.DECORATION));
         }
 
         decorationIcon.getLayoutParams().width = oldParams.width;
         decorationIcon.getLayoutParams().height = oldParams.height;
     }
 
-    /** Control whether the decoration icon should be visible. */
+    /** Controls whether the decoration icon should be visible. */
     public void setShowDecorationIcon(boolean shouldShow) {
         decorationIcon.setVisibility(shouldShow ? VISIBLE : GONE);
     }

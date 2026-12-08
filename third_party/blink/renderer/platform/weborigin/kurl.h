@@ -33,7 +33,6 @@
 #include "base/compiler_specific.h"
 #include "third_party/blink/renderer/platform/platform_export.h"
 #include "third_party/blink/renderer/platform/wtf/allocator/allocator.h"
-#include "third_party/blink/renderer/platform/wtf/cross_thread_copier.h"
 #include "third_party/blink/renderer/platform/wtf/forward.h"
 #include "third_party/blink/renderer/platform/wtf/text/atomic_string.h"
 #include "third_party/perfetto/include/perfetto/tracing/traced_value_forward.h"
@@ -198,7 +197,7 @@ class PLATFORM_EXPORT KURL {
   bool IsAboutSrcdocUrl() const;  // Is about:srcdoc, ignoring query/ref
                                   // strings..
 
-  bool SetProtocol(const String&);
+  bool SetProtocol(const StringView&);
   void SetHost(const String&);
 
   void RemovePort();
@@ -242,6 +241,10 @@ class PLATFORM_EXPORT KURL {
 
   bool PotentiallyDanglingMarkup() const {
     return parsed_.potentially_dangling_markup;
+  }
+
+  void SetPotentiallyDanglingMarkup() {
+    parsed_.potentially_dangling_markup = true;
   }
 
   // Returns a GURL with the same properties. This can be used in platform/ and

@@ -34,6 +34,7 @@
 #include "mojo/public/cpp/bindings/remote.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "third_party/blink/public/common/dom_storage/session_storage_namespace_id.h"
 #include "third_party/blink/public/common/storage_key/storage_key.h"
 #include "url/gurl.h"
 
@@ -64,9 +65,8 @@ class SessionStorageAreaImplTest : public base::test::WithFeatureOverride,
  public:
   SessionStorageAreaImplTest()
       : base::test::WithFeatureOverride(kDomStorageSqlite),
-        test_namespace_id1_(base::Uuid::GenerateRandomV4().AsLowercaseString()),
-        test_namespace_id2_(
-            base::Uuid::GenerateRandomV4().AsLowercaseString()) {
+        test_namespace_id1_(blink::AllocateSessionStorageNamespaceId()),
+        test_namespace_id2_(blink::AllocateSessionStorageNamespaceId()) {
     // Match the state of `kDomStorageSqliteInMemory` to the top level
     // kDomStorageSqlite. That way in-memory databases will use the backend
     // expected by the param state.
@@ -247,7 +247,8 @@ TEST_P(SessionStorageAreaImplTest, Cloning) {
   EXPECT_CALL(listener_, OnCommitResult(OKStatus()))
       .Times(testing::AnyNumber());
   EXPECT_TRUE(test::PutSync(storage_area2.get(), StdStringToUint8Vector("key2"),
-                            StdStringToUint8Vector("data2"), std::nullopt, ""));
+                            StdStringToUint8Vector("data2"), std::nullopt,
+                            test::MakeStorageAreaSource()));
 
   // The maps were forked on the above put.
   EXPECT_NE(session_storage_area1->data_map(),
@@ -299,7 +300,7 @@ TEST_P(SessionStorageAreaImplTest, NotifyAllDeleted) {
   storage_area1.FlushForTesting();
 
   base::RunLoop loop;
-  EXPECT_CALL(mock_observer, AllDeleted(true, "\n"))
+  EXPECT_CALL(mock_observer, AllDeleted(true, testing::_))
       .WillOnce(base::test::RunClosure(loop.QuitClosure()));
   session_storage_area1->NotifyObserversAllDeleted();
   loop.Run();
@@ -351,7 +352,7 @@ TEST_P(SessionStorageAreaImplTest, DeleteAllOnShared) {
   // There should be no commits, as we don't actually have to change any data.
   // |session_storage_area1| should just switch to a new, empty map.
   EXPECT_CALL(listener_, OnCommitResult(OKStatus())).Times(0);
-  test::DeleteAllSync(storage_area1.get(), "source");
+  test::DeleteAllSync(storage_area1.get(), test::MakeStorageAreaSource());
 
   // The maps were forked on the above call.
   EXPECT_NE(session_storage_area1->data_map(),
@@ -379,7 +380,8 @@ TEST_P(SessionStorageAreaImplTest, DeleteAllWithoutBinding) {
   base::RunLoop loop;
   EXPECT_CALL(listener_, OnCommitResult(OKStatus()))
       .WillOnce(base::test::RunClosure(loop.QuitClosure()));
-  test::DeleteAllSync(session_storage_area1.get(), "source");
+  test::DeleteAllSync(session_storage_area1.get(),
+                      test::MakeStorageAreaSource());
   session_storage_area1->data_map()->storage_area()->ScheduleImmediateCommit();
   loop.Run();
 
@@ -421,7 +423,8 @@ TEST_P(SessionStorageAreaImplTest, DeleteAllWithoutBindingOnShared) {
   // There should be no commits, as we don't actually have to change any data.
   // |session_storage_area1| should just switch to a new, empty map.
   EXPECT_CALL(listener_, OnCommitResult(OKStatus())).Times(0);
-  test::DeleteAllSync(session_storage_area1.get(), "source");
+  test::DeleteAllSync(session_storage_area1.get(),
+                      test::MakeStorageAreaSource());
 
   // The maps were forked on the above call.
   EXPECT_NE(session_storage_area1->data_map(),

@@ -4,6 +4,7 @@
 
 #include "chrome/browser/ash/login/session/chrome_session_manager.h"
 
+#include <functional>
 #include <memory>
 
 #include "ash/constants/ash_features.h"
@@ -11,6 +12,7 @@
 #include "ash/constants/ash_switches.h"
 #include "ash/shell.h"
 #include "ash/webui/shimless_rma/shimless_rma.h"
+#include "base/check.h"
 #include "base/check_deref.h"
 #include "base/command_line.h"
 #include "base/functional/bind.h"
@@ -39,13 +41,9 @@
 #include "chrome/browser/ash/profiles/signin_profile_handler.h"
 #include "chrome/browser/policy/profile_policy_connector.h"
 #include "chrome/browser/profiles/profile.h"
-#include "chrome/browser/signin/identity_manager_factory.h"
 #include "chrome/browser/ui/ash/login/login_display_host_webui.h"
 #include "chrome/browser/ui/webui/ash/login/app_launch_splash_screen_handler.h"
-#include "chrome/browser/ui/webui/ash/login/arc_vm_data_migration_screen_handler.h"
 #include "chrome/browser/ui/webui/ash/shimless_rma_dialog/shimless_rma_dialog.h"
-#include "chrome/common/chrome_switches.h"
-#include "chrome/common/pref_names.h"
 #include "chromeos/ash/components/account_manager/account_manager_factory.h"
 #include "chromeos/ash/components/cryptohome/cryptohome_parameters.h"
 #include "chromeos/ash/components/dbus/rmad/rmad_client.h"
@@ -53,6 +51,7 @@
 #include "chromeos/ash/components/install_attributes/install_attributes.h"
 #include "chromeos/ash/components/login/integrity/misconfigured_user_cleaner.h"
 #include "chromeos/ash/components/osauth/public/auth_hub.h"
+#include "chromeos/ash/components/signin/identity_manager_provider.h"
 #include "chromeos/ash/experiences/arc/arc_features.h"
 #include "chromeos/ash/experiences/arc/arc_prefs.h"
 #include "chromeos/ash/experiences/arc/arc_util.h"
@@ -60,6 +59,8 @@
 #include "components/account_id/account_id.h"
 #include "components/account_manager_core/chromeos/account_manager.h"
 #include "components/prefs/pref_service.h"
+#include "components/signin/public/base/consent_level.h"
+#include "components/signin/public/base/signin_switches.h"
 #include "components/signin/public/identity_manager/accounts_mutator.h"
 #include "components/signin/public/identity_manager/identity_manager.h"
 #include "components/signin/public/identity_manager/primary_account_mutator.h"
@@ -81,13 +82,23 @@ void RemoveObsoleteKioskCryptohomes() {
 }
 
 // Starts kiosk app launch and shows the splash screen.
-// `local_state`, `application_locale_storage`, and
-// `browser_policy_connector_ash` must be non-null and must outlive
-// LoginDisplayHostWebUI.
+// `local_state`, `metrics_service`, `application_locale_storage`,
+// `browser_policy_connector_ash`, `device_restriction_schedule_controller`,
+// `multi_user_sign_in_policy_controller`, and `system_clock` must be non-null
+// and must outlive LoginDisplayHostWebUI.
+// `shared_url_loader_factory` and `component_manager_ash` must be non-null.
 void StartKioskSession(
     PrefService* local_state,
+    ::metrics::MetricsService* metrics_service,
     ApplicationLocaleStorage* application_locale_storage,
+    scoped_refptr<network::SharedURLLoaderFactory> shared_url_loader_factory,
     policy::BrowserPolicyConnectorAsh* browser_policy_connector_ash,
+    scoped_refptr<component_updater::ComponentManagerAsh> component_manager_ash,
+    policy::DeviceRestrictionScheduleController*
+        device_restriction_schedule_controller,
+    const user_manager::MultiUserSignInPolicyController*
+        multi_user_sign_in_policy_controller,
+    system::SystemClock* system_clock,
     KioskAppId app,
     bool is_auto_launch = false) {
   // Kiosk app launcher starts with login state.
@@ -100,7 +111,10 @@ void StartKioskSession(
 
   // Manages its own lifetime. See ShutdownDisplayHost().
   auto* display_host = new LoginDisplayHostWebUI(
-      local_state, application_locale_storage, browser_policy_connector_ash);
+      local_state, metrics_service, application_locale_storage,
+      std::move(shared_url_loader_factory), browser_policy_connector_ash,
+      std::move(component_manager_ash), device_restriction_schedule_controller,
+      multi_user_sign_in_policy_controller, system_clock);
   display_host->StartKiosk(app, is_auto_launch);
 
   // Login screen is skipped but 'login-prompt-visible' signal is still needed.
@@ -108,74 +122,126 @@ void StartKioskSession(
   SessionManagerClient::Get()->EmitLoginPromptVisible();
 }
 
-// `local_state`, `application_locale_storage`, and
-// `browser_policy_connector_ash` must be non-null and must outlive
-// LoginDisplayHostWebUI.
+// `local_state`, `metrics_service`, `application_locale_storage`,
+// `browser_policy_connector_ash`, `device_restriction_schedule_controller`,
+// `multi_user_sign_in_policy_controller`, and `system_clock` must be non-null
+// and must outlive LoginDisplayHostWebUI.
+// `shared_url_loader_factory` and `component_manager_ash` must be non-null.
 void StartAutoLaunchKioskSession(
     PrefService* local_state,
+    ::metrics::MetricsService* metrics_service,
     ApplicationLocaleStorage* application_locale_storage,
-    policy::BrowserPolicyConnectorAsh* browser_policy_connector_ash) {
+    scoped_refptr<network::SharedURLLoaderFactory> shared_url_loader_factory,
+    policy::BrowserPolicyConnectorAsh* browser_policy_connector_ash,
+    scoped_refptr<component_updater::ComponentManagerAsh> component_manager_ash,
+    policy::DeviceRestrictionScheduleController*
+        device_restriction_schedule_controller,
+    const user_manager::MultiUserSignInPolicyController*
+        multi_user_sign_in_policy_controller,
+    system::SystemClock* system_clock) {
   auto app = KioskController::Get().GetAutoLaunchApp();
   CHECK(app.has_value());
 
-  StartKioskSession(local_state, application_locale_storage,
-                    browser_policy_connector_ash, app.value().id(),
-                    /*is_auto_launch=*/true);
+  StartKioskSession(
+      local_state, metrics_service, application_locale_storage,
+      std::move(shared_url_loader_factory), browser_policy_connector_ash,
+      std::move(component_manager_ash), device_restriction_schedule_controller,
+      multi_user_sign_in_policy_controller, system_clock, app.value().id(),
+      /*is_auto_launch=*/true);
 }
 
 // Starts the login/oobe screen.
-void StartLoginOobeSession(PrefService& local_state) {
+// `local_state`, `metrics_service`, `application_locale_storage`,
+// `browser_policy_connector_ash`, `device_restriction_schedule_controller`,
+// `multi_user_sign_in_policy_controller`, and `system_clock` must be non-null
+// and must outlive the LoginDisplayHost created by ShowLoginWizard().
+// `shared_url_loader_factory` and `component_manager_ash` must be non-null.
+void StartLoginOobeSession(
+    PrefService* local_state,
+    ::metrics::MetricsService* metrics_service,
+    ApplicationLocaleStorage* application_locale_storage,
+    scoped_refptr<network::SharedURLLoaderFactory> shared_url_loader_factory,
+    policy::BrowserPolicyConnectorAsh* browser_policy_connector_ash,
+    scoped_refptr<component_updater::ComponentManagerAsh> component_manager_ash,
+    policy::DeviceRestrictionScheduleController*
+        device_restriction_schedule_controller,
+    const user_manager::MultiUserSignInPolicyController*
+        multi_user_sign_in_policy_controller,
+    system::SystemClock* system_clock) {
   // State will be defined once out-of-box/login branching is complete.
-  ShowLoginWizard(OOBE_SCREEN_UNKNOWN);
+  ShowLoginWizard(
+      local_state, metrics_service, application_locale_storage,
+      std::move(shared_url_loader_factory), browser_policy_connector_ash,
+      std::move(component_manager_ash), device_restriction_schedule_controller,
+      multi_user_sign_in_policy_controller, system_clock, OOBE_SCREEN_UNKNOWN);
 
   // Reset reboot after update flag when login screen is shown.
   if (!ash::InstallAttributes::Get()->IsEnterpriseManaged()) {
-    local_state.ClearPref(::prefs::kRebootAfterUpdate);
+    local_state->ClearPref(prefs::kRebootAfterUpdate);
   }
 }
 
 // Seed the stub user account in the same way as it's done in
 // `UserSessionManager::InitProfilePreferences` for regular users.
-void UpsertStubUserToAccountManager(Profile* user_profile,
-                                    const user_manager::User* user) {
+void UpsertStubUserToAccountManager(const user_manager::User& user,
+                                    const base::FilePath& profile_path) {
   // 1. Make sure that the account is present in
   // `account_manager::AccountManager`.
   account_manager::AccountManager* account_manager =
       ash::AccountManagerFactory::Get()->GetAccountManager(
-          user_profile->GetPath().value());
+          profile_path.value());
 
-  DCHECK(account_manager->IsInitialized());
+  CHECK(account_manager->IsInitialized(), base::NotFatalUntil::M161);
 
   const ::account_manager::AccountKey account_key =
       ::account_manager::AccountKey::FromGaiaId(
-          user->GetAccountId().GetGaiaId());
+          user.GetAccountId().GetGaiaId());
 
   account_manager->UpsertAccount(
-      account_key, /*raw_email=*/user->GetDisplayEmail(),
+      account_key, /*raw_email=*/user.GetDisplayEmail(),
       account_manager::AccountManager::kInvalidToken);
 
-  DCHECK(account_manager->IsTokenAvailable(account_key));
+  CHECK(account_manager->IsTokenAvailable(account_key),
+        base::NotFatalUntil::M161);
 
   // 2. Seed it into `IdentityManager`.
-  signin::IdentityManager* identity_manager =
-      IdentityManagerFactory::GetForProfile(user_profile);
+  // TODO(hidehiko): Consider to rework on user session management, and
+  // inject IdentityManager from callers.
+  auto* identity_manager =
+      ash::IdentityManagerProvider::Get().Find(user.GetAccountId());
   signin::AccountsMutator* accounts_mutator =
       identity_manager->GetAccountsMutator();
   CoreAccountId account_id = accounts_mutator->SeedAccountInfo(
-      user->GetAccountId().GetGaiaId(), user->GetDisplayEmail());
+      user.GetAccountId().GetGaiaId(), user.GetDisplayEmail());
 
   // 3. Set it as the Primary Account.
+  const signin::ConsentLevel consent_level = [&]() {
+    if (identity_manager->HasPrimaryAccount(signin::ConsentLevel::kSync) ||
+        base::FeatureList::IsEnabled(
+            ::switches::kUndoChromeOsUseConsentLevelSignin)) {
+      return signin::ConsentLevel::kSync;
+    }
+
+    if (identity_manager->HasPrimaryAccount(signin::ConsentLevel::kSignin) ||
+        base::FeatureList::IsEnabled(
+            ::switches::kChromeOsUseConsentLevelSigninForNewUsers)) {
+      return signin::ConsentLevel::kSignin;
+    }
+
+    return signin::ConsentLevel::kSync;
+  }();
+
   identity_manager->GetPrimaryAccountMutator()->SetPrimaryAccount(
-      account_id, signin::ConsentLevel::kSync,
+      account_id, consent_level,
       signin_metrics::AccessPoint::kAshChromeSessionManager);
 
-  CHECK(identity_manager->HasPrimaryAccount(signin::ConsentLevel::kSync));
-  CHECK_EQ(
-      identity_manager->GetPrimaryAccountInfo(signin::ConsentLevel::kSync).gaia,
-      user->GetAccountId().GetGaiaId());
+  CHECK(identity_manager->HasPrimaryAccount(consent_level));
+  CHECK_EQ(identity_manager->GetPrimaryAccountInfo(consent_level).gaia,
+           user.GetAccountId().GetGaiaId());
 
-  DCHECK_EQ(account_id, identity_manager->GetPrimaryAccountId(
-                            signin::ConsentLevel::kSignin));
+  CHECK_EQ(account_id,
+           identity_manager->GetPrimaryAccountId(signin::ConsentLevel::kSignin),
+           base::NotFatalUntil::M161);
   VLOG(1) << "Seed IdentityManager for stub account, "
           << "success=" << !account_id.empty();
 }
@@ -194,7 +260,7 @@ void StartUserSession(
     const std::string& login_user_id) {
   base::CommandLine* command_line = base::CommandLine::ForCurrentProcess();
 
-  bool is_running_test = command_line->HasSwitch(::switches::kTestName) ||
+  bool is_running_test = command_line->HasSwitch(ash::switches::kTestName) ||
                          command_line->HasSwitch(::switches::kTestType);
 
   if (command_line->HasSwitch(switches::kLoginUser)) {
@@ -206,7 +272,7 @@ void StartUserSession(
     UserSessionManager* user_session_mgr = UserSessionManager::GetInstance();
     const user_manager::User* user = user_manager->GetActiveUser();
     if (!user) {
-      // This is possible if crash occured after profile removal
+      // This is possible if crash occurred after profile removal
       // (see crbug.com/40303043 for some more info).
       LOG(ERROR) << "Could not get active user after crash.";
       return;
@@ -235,7 +301,8 @@ void StartUserSession(
       InitializeAccountManager(
           std::move(shared_url_loader_factory), user_profile->GetPath(),
           /*initialization_callback=*/
-          base::BindOnce(&UpsertStubUserToAccountManager, user_profile, user));
+          base::BindOnce(&UpsertStubUserToAccountManager, std::ref(*user),
+                         user_profile->GetPath()));
     }
 
     user_session_mgr->OnUserProfileLoaded(user_profile, user);
@@ -302,7 +369,7 @@ void LaunchShimlessRma() {
 }
 
 // The callback invoked when RmadClient determines that RMA is required.
-void OnRmaIsRequiredResponse() {
+void OnRmaIsRequiredResponse(PrefService& local_state) {
   VLOG(1) << "ChromeSessionManager::OnRmaIsRequiredResponse";
   switch (session_manager::SessionManager::Get()->session_state()) {
     case session_manager::SessionState::UNKNOWN:
@@ -331,33 +398,27 @@ void OnRmaIsRequiredResponse() {
             *base::CommandLine::ForCurrentProcess();
         base::CommandLine command_line(browser_command_line);
         command_line.AppendSwitch(switches::kLaunchRma);
-        RestartChrome(command_line, RestartChromeReason::kUserless);
+        RestartChrome(local_state, command_line,
+                      RestartChromeReason::kUserless);
         break;
       }
     }
   }
 }
 
-bool MaybeStartArcVmDataMigration(user_manager::UserManager* user_manager,
-                                  Profile* profile) {
-  // Migration should be performed only when the session is restarted with the
-  // primary user.
-  user_manager::User* user = ProfileHelper::Get()->GetUserByProfile(profile);
-  if (user && user_manager->GetPrimaryUser() == user) {
-    arc::ArcVmDataMigrationStatus data_migration_status =
-        arc::GetArcVmDataMigrationStatus(profile->GetPrefs());
-    if (data_migration_status == arc::ArcVmDataMigrationStatus::kConfirmed ||
-        data_migration_status == arc::ArcVmDataMigrationStatus::kStarted) {
-      ShowLoginWizard(ArcVmDataMigrationScreenView::kScreenId);
-      return true;
-    }
-  }
-  return false;
-}
-
 // NOTE: This has to be called before profile is initialized - so it is set up
 // when extension are loaded during profile initialization.
 void InitFeaturesSessionType(const user_manager::User* user) {
+  auto* command_line = base::CommandLine::ForCurrentProcess();
+
+  // Tests are allowed to set a session type early in startup. Don't override
+  // the session type if it's already set by a test.
+  if (extensions::GetCurrentFeatureSessionType() !=
+          extensions::mojom::FeatureSessionType::kInitial &&
+      command_line->HasSwitch(::switches::kTestType)) {
+    return;
+  }
+
   // Kiosk session should be set as part of kiosk user session initialization
   // in normal circumstances (to be able to properly determine whether kiosk
   // was auto-launched); in case of user session restore, feature session
@@ -365,14 +426,12 @@ void InitFeaturesSessionType(const user_manager::User* user) {
   // kiosk app profile would already be initialized - feature session type
   // should be set before that.
   if (user->IsKioskType()) {
-    if (base::CommandLine::ForCurrentProcess()->HasSwitch(
-            switches::kLoginUser)) {
+    if (command_line->HasSwitch(switches::kLoginUser)) {
       // For kiosk session crash recovery, feature session type has be set
       // before kiosk app controller takes over, as at that point iosk app
       // profile would already be initialized - feature session type
       // should be set before that.
-      bool auto_launched = base::CommandLine::ForCurrentProcess()->HasSwitch(
-          switches::kAppAutoLaunched);
+      bool auto_launched = command_line->HasSwitch(switches::kAppAutoLaunched);
       extensions::SetCurrentFeatureSessionType(
           auto_launched
               ? extensions::mojom::FeatureSessionType::kAutolaunchedKiosk
@@ -424,13 +483,25 @@ void ChromeSessionManager::OnUserManagerCreated(
 }
 
 void ChromeSessionManager::Initialize(
+    ::metrics::MetricsService* metrics_service,
     ApplicationLocaleStorage* application_locale_storage,
     scoped_refptr<network::SharedURLLoaderFactory> shared_url_loader_factory,
+    scoped_refptr<component_updater::ComponentManagerAsh> component_manager_ash,
+    policy::DeviceRestrictionScheduleController*
+        device_restriction_schedule_controller,
+    const user_manager::MultiUserSignInPolicyController*
+        multi_user_sign_in_policy_controller,
+    system::SystemClock* system_clock,
     const base::CommandLine& parsed_command_line,
     Profile* profile,
     bool is_running_test) {
+  CHECK(metrics_service);
   CHECK(application_locale_storage);
   CHECK(shared_url_loader_factory);
+  CHECK(component_manager_ash);
+  CHECK(device_restriction_schedule_controller);
+  CHECK(multi_user_sign_in_policy_controller);
+  CHECK(system_clock);
 
   // If a forced powerwash was triggered and no confirmation from the user is
   // necessary, we trigger the device wipe here before the user can log in again
@@ -451,14 +522,9 @@ void ChromeSessionManager::Initialize(
     // If the RMA state is detected later, OnRmaIsRequiredResponse() is invoked
     // to append the kLaunchRma switch and restart Chrome in RMA mode.
     RmadClient::Get()->SetRmaRequiredCallbackForSessionManager(
-        base::BindOnce(&OnRmaIsRequiredResponse));
+        base::BindOnce(&OnRmaIsRequiredResponse, std::ref(local_state_.get())));
   } else {
     VLOG(1) << "ChromeSessionManager::Initialize Shimless RMA is not allowed";
-  }
-
-  if (base::FeatureList::IsEnabled(arc::kEnableArcVmDataMigration) &&
-      MaybeStartArcVmDataMigration(user_manager_, profile)) {
-    return;
   }
 
   // Tests should be able to tune login manager before showing it. Thus only
@@ -477,15 +543,24 @@ void ChromeSessionManager::Initialize(
 
   if (ShouldAutoLaunchKioskApp(parsed_command_line, local_state_.get())) {
     VLOG(1) << "Starting Chrome with kiosk auto launch.";
-    StartAutoLaunchKioskSession(&local_state_.get(), application_locale_storage,
-                                &browser_policy_connector_ash_.get());
+    StartAutoLaunchKioskSession(
+        &local_state_.get(), metrics_service, application_locale_storage,
+        std::move(shared_url_loader_factory),
+        &browser_policy_connector_ash_.get(), std::move(component_manager_ash),
+        device_restriction_schedule_controller,
+        multi_user_sign_in_policy_controller, system_clock);
   } else if (parsed_command_line.HasSwitch(switches::kLoginManager)) {
     oobe_configuration_->CheckConfiguration();
     if (is_running_test && !force_login_screen_in_test) {
       return;
     }
     VLOG(1) << "Starting Chrome with login/oobe screen.";
-    StartLoginOobeSession(local_state_.get());
+    StartLoginOobeSession(
+        &local_state_.get(), metrics_service, application_locale_storage,
+        std::move(shared_url_loader_factory),
+        &browser_policy_connector_ash_.get(), std::move(component_manager_ash),
+        device_restriction_schedule_controller,
+        multi_user_sign_in_policy_controller, system_clock);
   } else {
     VLOG(1) << "Starting Chrome with a user session.";
     StartUserSession(std::move(shared_url_loader_factory), user_manager_,

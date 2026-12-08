@@ -7,11 +7,13 @@
 #include <utility>
 
 #include "base/memory/raw_ptr.h"
-#include "chrome/browser/ui/browser.h"
-#include "chrome/browser/ui/browser_finder.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
+#include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "components/media_router/common/providers/cast/cast_media_source.h"
 #include "content/public/browser/browser_task_traits.h"
 #include "content/public/browser/media_session.h"
+#include "content/public/browser/navigation_entry.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_contents_observer.h"
@@ -20,11 +22,12 @@ namespace {
 
 base::WeakPtr<media_router::WebContentsPresentationManager>
 GetActiveWebContentsPresentationManager() {
-  auto* browser = chrome::FindLastActive();
+  auto* browser =
+      GlobalBrowserCollection::GetInstance()->GetLastActiveBrowser();
   if (!browser) {
     return nullptr;
   }
-  auto* tab_strip = browser->tab_strip_model();
+  auto* tab_strip = browser->GetTabStripModel();
   if (!tab_strip) {
     return nullptr;
   }
@@ -51,7 +54,7 @@ class PresentationRequestNotificationProducer::
       PresentationRequestNotificationProducer* notification_producer)
       : content::WebContentsObserver(web_contents),
         notification_producer_(notification_producer) {
-    DCHECK(notification_producer_);
+    CHECK(notification_producer_, base::NotFatalUntil::M162);
   }
 
  private:
@@ -87,7 +90,7 @@ PresentationRequestNotificationProducer::
 
 void PresentationRequestNotificationProducer::OnStartPresentationContextCreated(
     std::unique_ptr<media_router::StartPresentationContext> context) {
-  DCHECK(context);
+  CHECK(context, base::NotFatalUntil::M162);
   const auto& request = context->presentation_request();
   CreateItemForPresentationRequest(request, std::move(context));
 }

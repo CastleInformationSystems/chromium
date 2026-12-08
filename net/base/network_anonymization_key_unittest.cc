@@ -11,6 +11,7 @@
 #include "base/unguessable_token.h"
 #include "base/values.h"
 #include "net/base/features.h"
+#include "net/base/isolation_info.h"
 #include "net/base/network_isolation_key.h"
 #include "net/base/network_isolation_partition.h"
 #include "net/base/schemeful_site.h"
@@ -30,6 +31,18 @@ class NetworkAnonymizationKeyTest : public testing::Test {
   const base::UnguessableToken kNonce = base::UnguessableToken::Create();
 };
 
+TEST_F(NetworkAnonymizationKeyTest, EmptyKeyProperties) {
+  NetworkAnonymizationKey empty_key;
+  EXPECT_TRUE(empty_key.IsEmpty());
+  EXPECT_FALSE(empty_key.GetTopFrameSite().has_value());
+  EXPECT_FALSE(empty_key.IsCrossSite());
+  EXPECT_FALSE(empty_key.GetNonce().has_value());
+  EXPECT_EQ(empty_key.network_isolation_partition(),
+            NetworkIsolationPartition::kGeneral);
+  EXPECT_EQ(empty_key, NetworkAnonymizationKey::CreateEmptyWithPartition(
+                           NetworkIsolationPartition::kGeneral));
+}
+
 TEST_F(NetworkAnonymizationKeyTest, CreateFromNetworkIsolationKey) {
   SchemefulSite site_a = SchemefulSite(GURL("http://a.test/"));
   SchemefulSite site_b = SchemefulSite(GURL("http://b.test/"));
@@ -41,7 +54,11 @@ TEST_F(NetworkAnonymizationKeyTest, CreateFromNetworkIsolationKey) {
   NetworkIsolationKey populated_same_site_opaque_nik(opaque, opaque, nik_nonce);
   NetworkIsolationKey populated_same_site_nik_network_partition(
       site_a, site_a, /*nonce=*/std::nullopt,
-      NetworkIsolationPartition::kProtectedAudienceSellerWorklet);
+      NetworkIsolationPartition::kFedCmUncredentialedRequests);
+  NetworkIsolationKey empty_nik_with_partition =
+      IsolationInfo::CreateEmptyWithPartition(
+          NetworkIsolationPartition::kDnsOverHttps)
+          .network_isolation_key();
   NetworkIsolationKey empty_nik;
 
   NetworkAnonymizationKey nak_from_same_site_nik =
@@ -56,12 +73,20 @@ TEST_F(NetworkAnonymizationKeyTest, CreateFromNetworkIsolationKey) {
   NetworkAnonymizationKey nak_from_same_site_nik_network_partition =
       NetworkAnonymizationKey::CreateFromNetworkIsolationKey(
           populated_same_site_nik_network_partition);
+  NetworkAnonymizationKey nak_from_empty_nik_with_partition =
+      NetworkAnonymizationKey::CreateFromNetworkIsolationKey(
+          empty_nik_with_partition);
   NetworkAnonymizationKey nak_from_empty_nik =
       NetworkAnonymizationKey::CreateFromNetworkIsolationKey(empty_nik);
 
   // NAKs created when there is no top frame site on the NIK should create an
   // empty NAK.
   EXPECT_TRUE(nak_from_empty_nik.IsEmpty());
+  EXPECT_FALSE(nak_from_empty_nik.IsCrossSite());
+  EXPECT_TRUE(nak_from_empty_nik_with_partition.IsEmpty());
+  EXPECT_FALSE(nak_from_empty_nik_with_partition.IsCrossSite());
+  EXPECT_EQ(nak_from_empty_nik_with_partition.network_isolation_partition(),
+            NetworkIsolationPartition::kDnsOverHttps);
 
   // Top site should be populated correctly.
   EXPECT_EQ(nak_from_same_site_nik.GetTopFrameSite(), site_a);
@@ -90,7 +115,7 @@ TEST_F(NetworkAnonymizationKeyTest, CreateFromNetworkIsolationKey) {
             NetworkIsolationPartition::kGeneral);
   EXPECT_EQ(
       nak_from_same_site_nik_network_partition.network_isolation_partition(),
-      NetworkIsolationPartition::kProtectedAudienceSellerWorklet);
+      NetworkIsolationPartition::kFedCmUncredentialedRequests);
 
   // Double-keyed + cross site bit NAKs created from different third party
   // cross site contexts should be the different.
@@ -139,11 +164,11 @@ TEST_F(NetworkAnonymizationKeyTest, CreateFromFrameSite) {
   NetworkAnonymizationKey nak_from_same_site =
       NetworkAnonymizationKey::CreateFromFrameSite(
           site_a, site_a, nonce,
-          NetworkIsolationPartition::kProtectedAudienceSellerWorklet);
+          NetworkIsolationPartition::kFedCmUncredentialedRequests);
   NetworkAnonymizationKey nak_from_cross_site =
       NetworkAnonymizationKey::CreateFromFrameSite(
           site_a, site_b, nonce,
-          NetworkIsolationPartition::kProtectedAudienceSellerWorklet);
+          NetworkIsolationPartition::kFedCmUncredentialedRequests);
   NetworkAnonymizationKey nak_from_same_site_opaque =
       NetworkAnonymizationKey::CreateFromFrameSite(opaque_1, opaque_1, nonce);
   NetworkAnonymizationKey nak_from_cross_site_opaque =
@@ -169,9 +194,9 @@ TEST_F(NetworkAnonymizationKeyTest, CreateFromFrameSite) {
 
   // NetworkIsolationPartition should be populated correctly.
   EXPECT_EQ(nak_from_same_site.network_isolation_partition(),
-            NetworkIsolationPartition::kProtectedAudienceSellerWorklet);
+            NetworkIsolationPartition::kFedCmUncredentialedRequests);
   EXPECT_EQ(nak_from_cross_site.network_isolation_partition(),
-            NetworkIsolationPartition::kProtectedAudienceSellerWorklet);
+            NetworkIsolationPartition::kFedCmUncredentialedRequests);
   EXPECT_EQ(nak_from_same_site_opaque.network_isolation_partition(),
             NetworkIsolationPartition::kGeneral);
   EXPECT_EQ(nak_from_cross_site_opaque.network_isolation_partition(),
@@ -192,6 +217,10 @@ TEST_F(NetworkAnonymizationKeyTest, IsEmpty) {
 
   EXPECT_TRUE(empty_key.IsEmpty());
   EXPECT_FALSE(populated_key.IsEmpty());
+
+  NetworkAnonymizationKey transient_key =
+      NetworkAnonymizationKey::CreateTransient();
+  EXPECT_FALSE(transient_key.IsEmpty());
 }
 
 TEST_F(NetworkAnonymizationKeyTest, CreateTransient) {
@@ -231,6 +260,10 @@ TEST_F(NetworkAnonymizationKeyTest, IsTransient) {
       NetworkAnonymizationKey::CreateTransient();
 
   EXPECT_TRUE(empty_key.IsTransient());
+  EXPECT_TRUE(IsolationInfo::CreateEmptyWithPartition(
+                  NetworkIsolationPartition::kDnsOverHttps)
+                  .network_anonymization_key()
+                  .IsTransient());
   EXPECT_FALSE(populated_key.IsTransient());
   EXPECT_TRUE(data_top_frame_key.IsTransient());
   EXPECT_TRUE(populated_key_with_nonce.IsTransient());
@@ -244,21 +277,6 @@ TEST_F(NetworkAnonymizationKeyTest, IsTransient) {
   EXPECT_FALSE(populated_double_key.IsTransient());
 }
 
-TEST_F(NetworkAnonymizationKeyTest, IsFullyPopulated) {
-  NetworkAnonymizationKey empty_key;
-  NetworkAnonymizationKey populated_key =
-      NetworkAnonymizationKey::CreateFromParts(/*top_frame_site=*/kTestSiteA,
-                                               /*is_cross_site=*/false,
-                                               /*nonce=*/std::nullopt);
-  EXPECT_TRUE(populated_key.IsFullyPopulated());
-  EXPECT_FALSE(empty_key.IsFullyPopulated());
-  NetworkAnonymizationKey empty_frame_site_key =
-      NetworkAnonymizationKey::CreateFromParts(/*top_frame_site=*/kTestSiteA,
-                                               /*is_cross_site=*/false,
-                                               /*nonce=*/std::nullopt);
-  EXPECT_TRUE(empty_frame_site_key.IsFullyPopulated());
-}
-
 TEST_F(NetworkAnonymizationKeyTest, Getters) {
   NetworkAnonymizationKey key = NetworkAnonymizationKey::CreateFromParts(
       /*top_frame_site=*/kTestSiteA,
@@ -270,6 +288,50 @@ TEST_F(NetworkAnonymizationKeyTest, Getters) {
             NetworkIsolationPartition::kGeneral);
 
   EXPECT_TRUE(key.IsCrossSite());
+}
+
+TEST_F(NetworkAnonymizationKeyTest, CreateEmptyWithPartition) {
+  NetworkAnonymizationKey key =
+      NetworkAnonymizationKey::CreateEmptyWithPartition(
+          NetworkIsolationPartition::kDnsOverHttps);
+  base::Value key_value;
+  ASSERT_TRUE(key.ToValue(&key_value));
+
+  EXPECT_TRUE(key.IsEmpty());
+  EXPECT_TRUE(key.IsTransient());
+  EXPECT_EQ(NetworkIsolationPartition::kDnsOverHttps,
+            key.network_isolation_partition());
+
+  // Create another NetworkAnonymizationKey with the same partition, and check
+  // that they're equal.
+  NetworkAnonymizationKey same_key =
+      NetworkAnonymizationKey::CreateEmptyWithPartition(
+          NetworkIsolationPartition::kDnsOverHttps);
+  base::Value same_key_value;
+  ASSERT_TRUE(same_key.ToValue(&same_key_value));
+
+  EXPECT_EQ(key, same_key);
+  EXPECT_EQ(key_value, same_key_value);
+
+  // Create another NetworkAnonymizationKey with a different partition, and
+  // check that they're different.
+  NetworkAnonymizationKey other_key =
+      NetworkAnonymizationKey::CreateEmptyWithPartition(
+          NetworkIsolationPartition::kFedCmUncredentialedRequests);
+  base::Value other_key_value;
+  ASSERT_TRUE(other_key.ToValue(&other_key_value));
+
+  EXPECT_NE(key, other_key);
+  EXPECT_NE(key_value, other_key_value);
+
+  // Check that it's also different from the general case empty
+  // NetworkAnonymizationKey.
+  NetworkAnonymizationKey empty_key;
+  base::Value empty_key_value;
+  ASSERT_TRUE(empty_key.ToValue(&empty_key_value));
+
+  EXPECT_NE(key, empty_key);
+  EXPECT_NE(key_value, empty_key_value);
 }
 
 TEST_F(NetworkAnonymizationKeyTest, ToDebugString) {
@@ -291,12 +353,12 @@ TEST_F(NetworkAnonymizationKeyTest,
   NetworkAnonymizationKey key = NetworkAnonymizationKey::CreateFromParts(
       /*top_frame_site=*/kTestSiteA,
       /*is_cross_site=*/true, kNonce,
-      NetworkIsolationPartition::kProtectedAudienceSellerWorklet);
+      NetworkIsolationPartition::kFedCmUncredentialedRequests);
 
   // `is_cross_site` holds the value the key is created with.
   std::string double_key_with_cross_site_flag_expected_string_value =
       kTestSiteA.GetDebugString() + " cross_site (with nonce " +
-      kNonce.ToString() + ") (protected audience seller worklet partition)";
+      kNonce.ToString() + ") (fedcm uncredentialed requests)";
   EXPECT_EQ(key.ToDebugString(),
             double_key_with_cross_site_flag_expected_string_value);
 }
@@ -420,7 +482,7 @@ TEST_F(NetworkAnonymizationKeyTest,
           /*top_frame_site=*/kTestSiteA,
           /*is_cross_site=*/true,
           /*nonce=*/std::nullopt,
-          NetworkIsolationPartition::kProtectedAudienceSellerWorklet);
+          NetworkIsolationPartition::kFedCmUncredentialedRequests);
   base::Value value;
   ASSERT_TRUE(original_key.ToValue(&value));
 
@@ -436,9 +498,30 @@ TEST_F(NetworkAnonymizationKeyTest,
       /*top_frame_site=*/kTestSiteA,
       /*is_cross_site=*/true,
       /*nonce=*/base::UnguessableToken::Create(),
-      NetworkIsolationPartition::kProtectedAudienceSellerWorklet);
+      NetworkIsolationPartition::kFedCmUncredentialedRequests);
   base::Value value;
   ASSERT_FALSE(key.ToValue(&value));
+}
+
+TEST_F(NetworkAnonymizationKeyTest,
+       EmptyValueSerializationWithNonGeneralNetworkPartition) {
+  NetworkAnonymizationKey original_key =
+      NetworkAnonymizationKey::CreateEmptyWithPartition(
+          NetworkIsolationPartition::kDnsOverHttps);
+  base::Value value;
+  ASSERT_TRUE(original_key.ToValue(&value));
+
+  // Verify it's a one-valued list.
+  ASSERT_TRUE(value.is_list());
+  EXPECT_EQ(value.GetList().size(), 1u);
+  EXPECT_TRUE(value.GetList()[0].is_int());
+  EXPECT_EQ(value.GetList()[0].GetInt(),
+            static_cast<int>(NetworkIsolationPartition::kDnsOverHttps));
+
+  // Verify it round-trips.
+  NetworkAnonymizationKey from_value_key;
+  EXPECT_TRUE(NetworkAnonymizationKey::FromValue(value, &from_value_key));
+  EXPECT_EQ(original_key, from_value_key);
 }
 
 TEST_F(NetworkAnonymizationKeyTest,
@@ -464,6 +547,14 @@ TEST_F(NetworkAnonymizationKeyTest,
   list[2] = base::Value(
       base::strict_cast<int32_t>(NetworkIsolationPartition::kMaxValue) + 1);
   EXPECT_FALSE(NetworkAnonymizationKey::FromValue(value, &new_nak));
+
+  // Don't accept a removed value (1 was kProtectedAudienceSellerWorklet).
+  list[2] = base::Value(1);
+  EXPECT_FALSE(NetworkAnonymizationKey::FromValue(value, &new_nak));
+  // Same for the single-element list format used by empty keys with a
+  // partition.
+  EXPECT_FALSE(NetworkAnonymizationKey::FromValue(
+      base::Value(base::ListValue().Append(1)), &new_nak));
 
   // Accept the max value of NetworkIsolationPartition.
   list[2] = base::Value(
@@ -496,7 +587,7 @@ TEST_F(NetworkAnonymizationKeyTest, SupportsAbslHash) {
       NetworkAnonymizationKey::CreateFromParts(kTestSiteA, true, kNonce),
       NetworkAnonymizationKey::CreateFromParts(
           kTestSiteA, false, std::nullopt,
-          NetworkIsolationPartition::kProtectedAudienceSellerWorklet),
+          NetworkIsolationPartition::kFedCmUncredentialedRequests),
   }));
 }
 

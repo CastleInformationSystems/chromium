@@ -45,11 +45,6 @@ namespace blink {
 
 namespace {
 
-bool CanAssignToOptGroupSlot(const Node& node) {
-  return node.HasTagName(html_names::kOptionTag) ||
-         node.HasTagName(html_names::kHrTag);
-}
-
 HTMLLegendElement* FirstChildLegend(const HTMLOptGroupElement& optgroup) {
   return Traversal<HTMLLegendElement>::FirstChild(optgroup);
 }
@@ -79,6 +74,12 @@ void HTMLOptGroupElement::ParseAttribute(
   if (params.name == html_names::kDisabledAttr) {
     PseudoStateChanged(CSSSelector::kPseudoDisabled);
     PseudoStateChanged(CSSSelector::kPseudoEnabled);
+    if (RuntimeEnabledFeatures::SelectedcontentSpec2Enabled() &&
+        params.old_value.IsNull() != params.new_value.IsNull()) {
+      if (HTMLSelectElement* select = OwnerSelectElement()) {
+        select->ResetSelectedness();
+      }
+    }
   } else if (params.name == html_names::kLabelAttr) {
     UpdateGroupLabel();
   }
@@ -92,8 +93,27 @@ FocusableState HTMLOptGroupElement::SupportsFocus(
   return HTMLElement::SupportsFocus(update_behavior);
 }
 
+// The :enabled and :disabled selectors have special behavior for option
+// elements which is separate from their normal disabledness state. The
+// selectors depend on whether the ancestor select is disabled, but the internal
+// state does not. See https://github.com/w3c/csswg-drafts/issues/13383
 bool HTMLOptGroupElement::MatchesEnabledPseudoClass() const {
-  return !IsDisabledFormControl();
+  if (!RuntimeEnabledFeatures::OptionDisablednessCheckAncestorsEnabled()) {
+    return !IsDisabledFormControl();
+  }
+  return !MatchesDisabledPseudoClass();
+}
+bool HTMLOptGroupElement::MatchesDisabledPseudoClass() const {
+  if (IsDisabledFormControl()) {
+    return true;
+  }
+  if (!RuntimeEnabledFeatures::OptionDisablednessCheckAncestorsEnabled()) {
+    return false;
+  }
+  if (owner_select_ && owner_select_->IsDisabledFormControl()) {
+    return true;
+  }
+  return false;
 }
 
 void HTMLOptGroupElement::ChildrenChanged(const ChildrenChange& change) {
@@ -128,18 +148,12 @@ bool HTMLOptGroupElement::ChildrenChangedAllChildrenRemovedNeedsList() const {
 
 Node::InsertionNotificationRequest HTMLOptGroupElement::InsertedInto(
     ContainerNode& insertion_point) {
-  customizable_select_rendering_ = false;
   HTMLElement::InsertedInto(insertion_point);
 
-  owner_select_ =
-      HTMLSelectElement::AssociatedSelectAndOptgroupAndDatalist(*this).select;
+  owner_select_ = HTMLSelectElement::WalkAncestorsForRelatedParts(*this).select;
   if (owner_select_) {
     owner_select_->OptGroupInsertedOrRemoved(*this);
   }
-  // TODO(crbug.com/1511354): This UsesMenuList check doesn't account for
-  // the case when the select's rendering is changed after insertion.
-  customizable_select_rendering_ =
-      owner_select_ && owner_select_->UsesMenuList();
   UpdateGroupLabel();
 
   if (HTMLSelectElement* select = OwnerSelectElement()) {
@@ -152,7 +166,7 @@ Node::InsertionNotificationRequest HTMLOptGroupElement::InsertedInto(
 
 void HTMLOptGroupElement::RemovedFrom(ContainerNode& insertion_point) {
   HTMLSelectElement* new_ancestor_select =
-      HTMLSelectElement::AssociatedSelectAndOptgroupAndDatalist(*this).select;
+      HTMLSelectElement::WalkAncestorsForRelatedParts(*this).select;
   if (owner_select_ != new_ancestor_select) {
     // When removing, we can only lose an associated <select>
     CHECK(owner_select_);
@@ -190,8 +204,7 @@ HTMLSelectElement* HTMLOptGroupElement::OwnerSelectElement(
     bool skip_check) const {
   if (!skip_check) {
     DCHECK_EQ(owner_select_,
-              HTMLSelectElement::AssociatedSelectAndOptgroupAndDatalist(*this)
-                  .select);
+              HTMLSelectElement::WalkAncestorsForRelatedParts(*this).select);
   }
   return owner_select_;
 }
@@ -226,10 +239,7 @@ void HTMLOptGroupElement::ManuallyAssignSlots() {
   for (Node& child : NodeTraversal::ChildrenOf(*this)) {
     if (!child.IsSlotable())
       continue;
-    if (RuntimeEnabledFeatures::CustomizableSelectListboxEnabled() ||
-        customizable_select_rendering_ || CanAssignToOptGroupSlot(child)) {
-      opt_group_nodes.push_back(child);
-    }
+    opt_group_nodes.push_back(child);
   }
   opt_group_slot_->Assign(opt_group_nodes);
 }
@@ -240,27 +250,16 @@ void HTMLOptGroupElement::UpdateGroupLabel() {
   label.setTextContent(label_text);
   label.setAttribute(html_names::kAriaLabelAttr, AtomicString(label_text));
 
-  // Empty or missing label attributes result in a blank line being rendered,
-  // see fast/forms/select/listbox-appearance-basic.html. If the author provides
-  // a <legend> element which replaces the label attribute, then set the label
-  // to display:none.
-  // The ContainsOnlyWhitespaceOrEmpty() check here was shortsightedly added for
-  // CustomizableSelect to remove the empty line behavior, but we want to remove
-  // it for CustomizableSelectListbox.
-  if ((!RuntimeEnabledFeatures::CustomizableSelectListboxEnabled() &&
-       label_text.ContainsOnlyWhitespaceOrEmpty()) ||
-      FirstChildLegend(*this)) {
-    if (customizable_select_rendering_ ||
-        RuntimeEnabledFeatures::CustomizableSelectListboxEnabled()) {
-      // If the author uses <legend> to label the <optgroup> instead of the
-      // label attribute, then we don't want extra space being taken up for the
-      // unused label attribute.
-      // TODO(crbug.com/383841336): Consider replacing this with UA style rules
-      // if we can make the label attribute become a part like pseudo-element,
-      // and add more tests for the label attribute with base appearance
-      // rendering.
-      label.SetInlineStyleProperty(CSSPropertyID::kDisplay, "none");
-    }
+  // If the author provides a <legend> element to replace the label attribute,
+  // then don't render the label element because it would result in an unwanted
+  // empty line. Otherwise, always render the label element, even if it results
+  // in an empty line. See fast/forms/select/listbox-appearance-basic.html.
+  if (FirstChildLegend(*this)) {
+    // TODO(crbug.com/383841336): Consider replacing this with UA style rules
+    // if we can make the label attribute become a part like pseudo-element,
+    // and add more tests for the label attribute with base appearance
+    // rendering.
+    label.SetInlineStyleProperty(CSSPropertyID::kDisplay, "none");
   } else {
     label.RemoveInlineStyleProperty(CSSPropertyID::kDisplay);
   }

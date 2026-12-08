@@ -16,7 +16,6 @@
 #include "base/files/scoped_temp_dir.h"
 #include "base/functional/bind.h"
 #include "base/run_loop.h"
-#include "base/task/sequenced_task_runner.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/task/thread_pool.h"
 #include "base/test/scoped_feature_list.h"
@@ -141,9 +140,8 @@ class SandboxFileSystemBackendTest : public testing::Test {
     base::test::TestFuture<QuotaErrorOr<BucketInfo>> custom_future;
     BucketInitParams params = BucketInitParams::ForDefaultBucket(storage_key);
     params.name = "non-default bucket";
-    quota_manager_->proxy()->UpdateOrCreateBucket(
-        params, base::SequencedTaskRunner::GetCurrentDefault(),
-        custom_future.GetCallback());
+    quota_manager_->proxy()->UpdateOrCreateBucket(params,
+                                                  custom_future.GetCallback());
     QuotaErrorOr<BucketInfo> custom_bucket = custom_future.Take();
     CHECK(custom_bucket.has_value());
     return custom_bucket.value().ToBucketLocator();
@@ -209,12 +207,12 @@ class SandboxFileSystemBackendTest : public testing::Test {
     return data_dir_.GetPath().Append(kWebStorageDirectory);
   }
 
+  base::test::ScopedFeatureList feature_list_;
+  base::test::TaskEnvironment task_environment_;
   std::unique_ptr<leveldb::Env> incognito_env_override_;
   base::ScopedTempDir data_dir_;
-  base::test::TaskEnvironment task_environment_;
   std::unique_ptr<SandboxFileSystemBackendDelegate> delegate_;
   std::unique_ptr<SandboxFileSystemBackend> backend_;
-  base::test::ScopedFeatureList feature_list_;
   scoped_refptr<QuotaManager> quota_manager_;
 };
 
@@ -317,7 +315,6 @@ TEST_F(SandboxFileSystemBackendTest, GetRootPathCreateAndExamine) {
 
 TEST_F(SandboxFileSystemBackendTest,
        GetRootPathCreateAndExamineWithNewBackend) {
-  std::vector<base::FilePath> returned_root_path(std::size(kRootPathTestCases));
   SetUpNewBackend(CreateAllowFileAccessOptions());
 
   base::FilePath root_path1;

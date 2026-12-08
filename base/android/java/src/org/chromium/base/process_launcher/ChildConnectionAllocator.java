@@ -43,9 +43,30 @@ import java.util.Queue;
  */
 @NullMarked
 public abstract class ChildConnectionAllocator {
+    // Max number of connections allocated for variable allocator.
+    // Android allocates 100 UIDs for a zygote, but unbinding and killing a service is not
+    // synchronous. So leave 2 to leave some time for ActivityManager to respond.
+    public static final int MAX_VARIABLE_ALLOCATED = 98;
+
     private static final String TAG = "ChildConnAllocator";
     private static final String ZYGOTE_SUFFIX = "0";
     private static final String NON_ZYGOTE_SUFFIX = "1";
+
+    // Use separate bool to track init state rather than null-ness of `sInitialAppInfoSplitNames`
+    // to allow the possibility of ApplicationInfo.splitNames being null.
+    private static boolean sRecordedSplitNames;
+    private static String @Nullable [] sInitialAppInfoSplitNames;
+
+    private static boolean haveSplitsChanged() {
+        String[] currentSplits =
+                ContextUtils.getApplicationContext().getApplicationInfo().splitNames;
+        if (!sRecordedSplitNames) {
+            sRecordedSplitNames = true;
+            sInitialAppInfoSplitNames = currentSplits;
+            return false;
+        }
+        return !Arrays.equals(sInitialAppInfoSplitNames, currentSplits);
+    }
 
     /** Factory interface. Used by tests to specialize created connections. */
     @VisibleForTesting
@@ -90,11 +111,6 @@ public abstract class ChildConnectionAllocator {
 
     // Delay between the call to freeConnection and the connection actually beeing freed.
     private static final long FREE_CONNECTION_DELAY_MILLIS = 1;
-
-    // Max number of connections allocated for variable allocator.
-    // Android allocates 100 UIDs for a zygote, but unbinding and killing a service is not
-    // synchronous. So leave 2 to leave some time for ActivityManager to respond.
-    private static final int MAX_VARIABLE_ALLOCATED = 98;
 
     // Runnable which will be called when allocator wants to allocate a new connection, but does
     // not have any more free slots. May be null.
@@ -185,10 +201,10 @@ public abstract class ChildConnectionAllocator {
             Runnable freeSlotCallback,
             String packageName,
             String serviceClassName,
-            @Nullable String fallbackServiceClassName,
             boolean bindToCaller,
             boolean bindAsExternalService,
-            boolean isSandboxedForHistograms) {
+            boolean isSandboxedForHistograms,
+            int maxAllocated) {
         checkServiceExists(context, packageName, serviceClassName);
 
         // OnePlus devices are having trouble with app zygote in combination with dynamic
@@ -210,7 +226,7 @@ public abstract class ChildConnectionAllocator {
                         serviceClassName,
                         bindToCaller,
                         bindAsExternalService,
-                        MAX_VARIABLE_ALLOCATED,
+                        maxAllocated,
                         isSandboxedForHistograms);
             }
         }
@@ -218,12 +234,12 @@ public abstract class ChildConnectionAllocator {
         // costs of the app zygote are not recovered. See https://crbug.com/1044579 for context and
         // experimental results.
         disableZygote = SysUtils.isLowEndDevice() || disableZygote;
-        String suffix = disableZygote ? NON_ZYGOTE_SUFFIX : ZYGOTE_SUFFIX;
-        if (fallbackServiceClassName != null) {
-            fallbackServiceClassName += suffix;
-        } else {
-            fallbackServiceClassName = disableZygote ? null : serviceClassName + NON_ZYGOTE_SUFFIX;
-        }
+
+        // WebView renderers are always spawned from WebView Zygote.
+        boolean forceZygote = !bindAsExternalService;
+        String suffix = (forceZygote || !disableZygote) ? ZYGOTE_SUFFIX : NON_ZYGOTE_SUFFIX;
+        String fallbackServiceClassName =
+                (forceZygote || disableZygote) ? null : serviceClassName + NON_ZYGOTE_SUFFIX;
         return new VariableSizeAllocatorImpl(
                 launcherHandler,
                 freeSlotCallback,
@@ -232,7 +248,7 @@ public abstract class ChildConnectionAllocator {
                 fallbackServiceClassName,
                 bindToCaller,
                 bindAsExternalService,
-                MAX_VARIABLE_ALLOCATED,
+                maxAllocated,
                 isSandboxedForHistograms);
     }
 
@@ -281,7 +297,7 @@ public abstract class ChildConnectionAllocator {
                 /* isSandboxedForHistograms= */ false);
     }
 
-    public static Android10WorkaroundAllocatorImpl createWorkaroundForTesting(
+    static Android10WorkaroundAllocatorImpl createWorkaroundForTesting(
             Handler launcherHandler,
             String packageName,
             @Nullable Runnable freeSlotCallback,
@@ -509,13 +525,13 @@ public abstract class ChildConnectionAllocator {
                 Log.w(TAG, "Ran out of services for fallback.");
                 return null;
             }
-            int slot = mFreeConnectionIndices.remove(0);
+            int slot = mFreeConnectionIndices.remove(/* index */ 0);
             assert mChildProcessConnections[slot] == null;
             ComponentName serviceName = new ComponentName(mPackageName, mServiceClassName + slot);
             int fallbackSlot = -1;
             ComponentName fallbackServiceName = null;
             if (mFallbackSlots != null) {
-                fallbackSlot = mFreeConnectionIndices.remove(0);
+                fallbackSlot = mFreeConnectionIndices.remove(/* index */ 0);
                 fallbackServiceName =
                         new ComponentName(mPackageName, mServiceClassName + fallbackSlot);
             }
@@ -609,6 +625,14 @@ public abstract class ChildConnectionAllocator {
 
     @VisibleForTesting
     /* package */ static class VariableSizeAllocatorImpl extends ChildConnectionAllocator {
+        // Downstream embedders can replace this constant to distinguish isolated service
+        // instances from another Chromium runtime in the same host application.
+        // Keep these three lines stable to reduce downstream merge conflicts.
+        private static final String INSTANCE_NAME_PREFIX = "";
+        // Downstream embedders can replace this constant to distinguish isolated service
+        // instances from another Chromium runtime in the same host application.
+        // Keep these three lines stable to reduce downstream merge conflicts.
+
         private final int mMaxAllocated;
         private final ArraySet<ChildProcessConnection> mAllocatedConnections = new ArraySet<>();
         private int mNextInstance;
@@ -673,7 +697,13 @@ public abstract class ChildConnectionAllocator {
             if (mFallbackServiceClassName != null) {
                 fallbackServiceName = new ComponentName(mPackageName, mFallbackServiceClassName);
             }
-            String instanceName = Integer.toString(mNextInstance);
+            // Workaround OS bug in app zygote after splits are installed, disable zygote for the
+            // rest of this process. See crbug.com/579027312 for details.
+            if (haveSplitsChanged() && fallbackServiceName != null) {
+                serviceName = fallbackServiceName;
+                fallbackServiceName = null;
+            }
+            String instanceName = INSTANCE_NAME_PREFIX + Integer.toString(mNextInstance);
             mNextInstance++;
             ChildProcessConnection connection =
                     mConnectionFactory.createConnection(
@@ -725,7 +755,8 @@ public abstract class ChildConnectionAllocator {
      * slightly delay until the device needs to be rebooted is to use up the app zygote pool first
      * before using the non-zygote global pool.
      */
-    private static class Android10WorkaroundAllocatorImpl extends ChildConnectionAllocator {
+    @VisibleForTesting
+    static class Android10WorkaroundAllocatorImpl extends ChildConnectionAllocator {
         private final VariableSizeAllocatorImpl mZygoteAllocator;
         private final VariableSizeAllocatorImpl mNonZygoteAllocator;
 

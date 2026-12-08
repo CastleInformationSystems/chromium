@@ -22,6 +22,7 @@
 #include "ui/base/class_property.h"
 #include "ui/base/models/image_model.h"
 #include "ui/base/models/menu_model.h"
+#include "url/gurl.h"
 
 class SidePanelEntryScope;
 class SidePanelEntryObserver;
@@ -31,18 +32,6 @@ enum class SidePanelEntryHideReason;
 // a SidePanelRegistry (either a per-tab or a per-window registry).
 class SidePanelEntry final : public ui::PropertyHandler {
  public:
-  enum class PanelType {
-    kMinValue,
-    // Panel aligned with the web contents.
-    kContent = kMinValue,
-    // Panel aligned with the toolbar.
-    kToolbar,
-    kMaxValue = kToolbar,
-  };
-
-  using PanelTypes =
-      base::EnumSet<PanelType, PanelType::kMinValue, PanelType::kMaxValue>;
-
   // The default and minimum acceptable side panel content width.
   static constexpr int kSidePanelDefaultContentWidth = 360;
   using CreateContentCallback =
@@ -61,8 +50,8 @@ class SidePanelEntry final : public ui::PropertyHandler {
                  base::RepeatingCallback<int()> default_content_width_callback);
 
   // This constructor should be primarily used for features that want a
-  // non-kContent PanelType.
-  SidePanelEntry(PanelType type,
+  // non-kContent SidePanelType.
+  SidePanelEntry(SidePanelType type,
                  Key key,
                  CreateContentCallback create_content_callback,
                  base::RepeatingCallback<int()> default_content_width_callback);
@@ -90,8 +79,15 @@ class SidePanelEntry final : public ui::PropertyHandler {
   void OnEntryWillHide(SidePanelEntryHideReason reason);
   void OnEntryHideCancelled();
   void OnEntryHidden();
+#if BUILDFLAG(IS_ANDROID)
+  void OnEntryShowDeferred();
 
-  PanelType type() const { return type_; }
+  // TODO(crbug.com/496962614): compile OnEntryHiddenWithReason() into all
+  // platforms.
+  void OnEntryHiddenWithReason(SidePanelEntryHideReason reason);
+#endif
+
+  SidePanelType type() const { return type_; }
   const Key& key() const { return key_; }
 
   void set_last_open_trigger(std::optional<SidePanelOpenTrigger> trigger) {
@@ -119,12 +115,6 @@ class SidePanelEntry final : public ui::PropertyHandler {
     should_show_header_ = should_show_header;
   }
   bool should_show_header() const { return should_show_header_; }
-
-  // Whether the outline should be visible when the entry is shown.
-  void set_should_show_outline(bool should_show_outline) {
-    should_show_outline_ = should_show_outline;
-  }
-  bool should_show_outline() const { return should_show_outline_; }
 
   void AddObserver(SidePanelEntryObserver* observer);
   void RemoveObserver(SidePanelEntryObserver* observer);
@@ -164,7 +154,7 @@ class SidePanelEntry final : public ui::PropertyHandler {
   }
 
  private:
-  const PanelType type_;
+  const SidePanelType type_;
   const Key key_;
   SidePanelNativeView content_view_;
 
@@ -175,9 +165,6 @@ class SidePanelEntry final : public ui::PropertyHandler {
 
   // Whether the side panel header will be visible when this entry is showing.
   bool should_show_header_ = true;
-
-  // Whether the side panel outline will be visible when this entry is showing.
-  bool should_show_outline_ = true;
 
   // Scope of this entry, will outlive the entry and its content.
   raw_ptr<SidePanelEntryScope> scope_ = nullptr;
@@ -201,7 +188,12 @@ class SidePanelEntry final : public ui::PropertyHandler {
 
   base::TimeTicks entry_shown_timestamp_;
 
-  base::ObserverList<SidePanelEntryObserver> observers_;
+  base::ObserverList<
+      SidePanelEntryObserver,
+      /*check_empty=*/false,
+      /*reentrancy=*/
+      base::ObserverListReentrancyPolicy::kAllowReentrancyUntriaged>
+      observers_;
 
   // The last trigger that caused this side panel entry to be shown. This is
   // used for metrics.
@@ -216,7 +208,12 @@ class SidePanelEntry final : public ui::PropertyHandler {
   base::WeakPtrFactory<SidePanelEntry> weak_factory_{this};
 };
 
+#if BUILDFLAG(IS_ANDROID)
+// Title is retrieved from SidePanelHelper::GetActionItem() on non-Android.
+extern const ui::ClassProperty<std::u16string*>* const kSidePanelTitleKey;
+#else
 extern const ui::ClassProperty<bool>* const
     kShouldShowTitleInSidePanelHeaderKey;
+#endif
 
 #endif  // CHROME_BROWSER_UI_SIDE_PANEL_SIDE_PANEL_ENTRY_H_

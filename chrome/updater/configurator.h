@@ -5,7 +5,8 @@
 #ifndef CHROME_UPDATER_CONFIGURATOR_H_
 #define CHROME_UPDATER_CONFIGURATOR_H_
 
-#include <cstdint>
+#include <stdint.h>
+
 #include <memory>
 #include <optional>
 #include <string>
@@ -15,6 +16,7 @@
 #include "base/memory/scoped_refptr.h"
 #include "base/sequence_checker.h"
 #include "base/time/time.h"
+#include "build/branding_buildflags.h"
 #include "chrome/updater/event_logger.h"
 #include "components/update_client/configurator.h"
 
@@ -64,6 +66,7 @@ class Configurator : public update_client::Configurator {
   std::string GetChannel() const override;
   std::string GetLang() const override;
   std::string GetOSLongName() const override;
+  std::string GetDeviceFormFactor() const override;
   base::flat_map<std::string, std::string> ExtraRequestParams() const override;
   std::string GetDownloadPreference() const override;
   scoped_refptr<update_client::NetworkFetcherFactory> GetNetworkFetcherFactory()
@@ -82,6 +85,9 @@ class Configurator : public update_client::Configurator {
   std::optional<bool> IsMachineExternallyManaged() const override;
   update_client::UpdaterStateProvider GetUpdaterStateProvider() const override;
   scoped_refptr<update_client::CrxCache> GetCrxCache() const override;
+#if BUILDFLAG(CHROME_FOR_TESTING)
+  std::vector<std::string> GetRequiredComponents() const override;
+#endif
   bool IsConnectionMetered() const override;
 
   scoped_refptr<PersistedData> GetUpdaterPersistedData() const;
@@ -94,9 +100,11 @@ class Configurator : public update_client::Configurator {
   std::optional<std::vector<uint8_t>> GetCrxPublicKeyHash() const;
   base::TimeDelta MinimumEventLoggingCooldown() const;
 
+ protected:
+  ~Configurator() override;
+
  private:
   friend class base::RefCountedThreadSafe<Configurator>;
-  ~Configurator() override;
 
   SEQUENCE_CHECKER(sequence_checker_);
   scoped_refptr<UpdaterPrefs> prefs_;

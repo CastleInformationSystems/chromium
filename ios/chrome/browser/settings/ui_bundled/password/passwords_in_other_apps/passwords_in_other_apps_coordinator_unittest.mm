@@ -6,15 +6,18 @@
 
 #import <UIKit/UIKit.h>
 
+#import "base/apple/foundation_util.h"
 #import "base/test/ios/wait_util.h"
-#import "ios/chrome/browser/settings/ui_bundled/password/password_settings/scoped_password_settings_reauth_module_override.h"
+#import "ios/chrome/browser/device_reauth/model/fake_reauthentication_service_util.h"
+#import "ios/chrome/browser/device_reauth/model/reauthentication_service.h"
+#import "ios/chrome/browser/device_reauth/model/reauthentication_service_factory.h"
 #import "ios/chrome/browser/settings/ui_bundled/password/passwords_in_other_apps/passwords_in_other_apps_view_controller.h"
 #import "ios/chrome/browser/settings/ui_bundled/password/reauthentication/local_reauthentication_view_controller.h"
 #import "ios/chrome/browser/shared/coordinator/scene/scene_state.h"
 #import "ios/chrome/browser/shared/model/browser/test/test_browser.h"
 #import "ios/chrome/browser/shared/model/profile/profile_ios.h"
 #import "ios/chrome/browser/shared/model/profile/test/test_profile_ios.h"
-#import "ios/chrome/common/ui/reauthentication/mock_reauthentication_module.h"
+#import "ios/chrome/common/ui/reauthentication/fake_reauthentication_module.h"
 #import "ios/chrome/test/scoped_key_window.h"
 #import "ios/web/public/test/web_task_environment.h"
 #import "testing/gtest/include/gtest/gtest.h"
@@ -29,22 +32,24 @@ class PasswordsInOtherAppsCoordinatorTest : public PlatformTest {
     PlatformTest::SetUp();
 
     // Create scene state for reauthentication coordinator.
-    scene_state_ = [[SceneState alloc] initWithAppState:nil];
+    scene_state_ = [[SceneState alloc] init];
     scene_state_.activationLevel = SceneActivationLevelForegroundActive;
 
     TestProfileIOS::Builder builder;
+    builder.AddTestingFactory(ReauthenticationServiceFactory::GetInstance(),
+                              base::BindOnce(&CreateFakeReauthService));
     profile_ = std::move(builder).Build();
     browser_ = std::make_unique<TestBrowser>(profile_.get(), scene_state_);
 
-    mock_reauth_module_ = [[MockReauthenticationModule alloc] init];
+    fake_reauth_module_ =
+        base::apple::ObjCCastStrict<FakeReauthenticationModule>(
+            ReauthenticationServiceFactory::GetForProfile(profile_.get())
+                ->GetReauthModule());
+
     // Delay auth result so auth doesn't pass right after starting coordinator.
     // Needed for verifying behavior when auth is required.
-    mock_reauth_module_.shouldSkipReAuth = NO;
-    mock_reauth_module_.expectedResult = ReauthenticationResult::kSuccess;
-    // Make coordinator use mock reauth module.
-    scoped_reauth_override_ =
-        ScopedPasswordSettingsReauthModuleOverride::MakeAndArmForTesting(
-            mock_reauth_module_);
+    fake_reauth_module_.shouldSkipReAuth = NO;
+    fake_reauth_module_.expectedResult = ReauthenticationResult::kSuccess;
 
     navigation_controller_ = [[UINavigationController alloc] init];
     scoped_window_.Get().rootViewController = navigation_controller_;
@@ -78,9 +83,7 @@ class PasswordsInOtherAppsCoordinatorTest : public PlatformTest {
   SceneState* scene_state_;
   UINavigationController* navigation_controller_ = nil;
   ScopedKeyWindow scoped_window_;
-  MockReauthenticationModule* mock_reauth_module_ = nil;
-  std::unique_ptr<ScopedPasswordSettingsReauthModuleOverride>
-      scoped_reauth_override_;
+  FakeReauthenticationModule* fake_reauth_module_ = nil;
   PasswordsInOtherAppsCoordinator* coordinator_ = nil;
 };
 
@@ -117,7 +120,7 @@ TEST_F(PasswordsInOtherAppsCoordinatorTest,
   ASSERT_FALSE(IsPasswordsInOtherAppPresented());
 
   // Successful auth should reveal passwords in other apps.
-  [mock_reauth_module_ returnMockedReauthenticationResult];
+  [fake_reauth_module_ returnMockedReauthenticationResult];
 
   ASSERT_TRUE(IsPasswordsInOtherAppPresented());
 }

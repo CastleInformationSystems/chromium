@@ -211,10 +211,10 @@ class PermissionMessageCombinationsUnittest : public testing::Test {
   SimpleFeature::ScopedThreadUnsafeAllowlistForTest allowlisted_extension_id_;
 };
 
-#if !BUILDFLAG(IS_ANDROID)
+#if BUILDFLAG(IS_CHROMEOS)
 // Test that the USB, Bluetooth and Serial permissions do not coalesce on their
 // own, but do coalesce when more than 1 is present.
-// NOTE: Android does not support the serial API, so does not run this test.
+// NOTE: Chrome Apps APIs are being removed from WML builds.
 TEST_F(PermissionMessageCombinationsUnittest, USBSerialBluetoothCoalescing) {
   // Test that the USB permission does not coalesce on its own.
   CreateAndInstall(
@@ -245,7 +245,6 @@ TEST_F(PermissionMessageCombinationsUnittest, USBSerialBluetoothCoalescing) {
   ASSERT_TRUE(CheckManifestProducesPermissions(
       "Access USB devices from an unknown vendor"));
 
-#if BUILDFLAG(IS_CHROMEOS)
   // Test that the serial permission does not coalesce on its own.
   CreateAndInstall(
       "{"
@@ -259,7 +258,6 @@ TEST_F(PermissionMessageCombinationsUnittest, USBSerialBluetoothCoalescing) {
       "  ]"
       "}");
   ASSERT_TRUE(CheckManifestProducesPermissions("Access your serial devices"));
-#endif
 
   // Test that the bluetooth permission does not coalesce on its own.
   CreateAndInstall(
@@ -292,7 +290,81 @@ TEST_F(PermissionMessageCombinationsUnittest, USBSerialBluetoothCoalescing) {
       "Access information about Bluetooth devices paired with your system and "
       "discover nearby Bluetooth devices."));
 
-#if BUILDFLAG(IS_CHROMEOS)
+  // Test that bluetooth with socket produces the devices warning.
+  CreateAndInstall(
+      "{"
+      "  'app': {"
+      "    'background': {"
+      "      'scripts': ['background.js']"
+      "    }"
+      "  },"
+      "  'bluetooth': {"
+      "    'socket': true"
+      "  }"
+      "}");
+  ASSERT_TRUE(CheckManifestProducesPermissions(
+      "Access information about Bluetooth devices paired with your system and "
+      "discover nearby Bluetooth devices.",
+      "Send messages to and receive messages from Bluetooth devices using "
+      "sockets."));
+
+  // Test that bluetooth with low_energy produces the devices warning.
+  CreateAndInstall(
+      "{"
+      "  'app': {"
+      "    'background': {"
+      "      'scripts': ['background.js']"
+      "    }"
+      "  },"
+      "  'bluetooth': {"
+      "    'low_energy': true"
+      "  }"
+      "}");
+  ASSERT_TRUE(CheckManifestProducesPermissions(
+      "Access information about Bluetooth devices paired with your system and "
+      "discover nearby Bluetooth devices.",
+      "Send messages to and receive messages from Bluetooth devices using Low "
+      "Energy."));
+
+  // Test that bluetooth with peripheral produces the devices warning.
+  CreateAndInstall(
+      "{"
+      "  'app': {"
+      "    'background': {"
+      "      'scripts': ['background.js']"
+      "    }"
+      "  },"
+      "  'bluetooth': {"
+      "    'peripheral': true"
+      "  }"
+      "}");
+  ASSERT_TRUE(CheckManifestProducesPermissions(
+      "Access information about Bluetooth devices paired with your system and "
+      "discover nearby Bluetooth devices.",
+      "Allow nearby Bluetooth devices to discover and connect to this "
+      "device."));
+
+  // Test that bluetooth with multiple sub-capabilities produces only one
+  // devices warning.
+  CreateAndInstall(
+      "{"
+      "  'app': {"
+      "    'background': {"
+      "      'scripts': ['background.js']"
+      "    }"
+      "  },"
+      "  'bluetooth': {"
+      "    'socket': true,"
+      "    'low_energy': true,"
+      "    'peripheral': true"
+      "  }"
+      "}");
+  ASSERT_TRUE(CheckManifestProducesPermissions(
+      "Access information about Bluetooth devices paired with your system and "
+      "discover nearby Bluetooth devices.",
+      "Send messages to and receive messages from Bluetooth devices using "
+      "sockets."));
+
   // Test that the USB and Serial permissions coalesce.
   CreateAndInstall(
       "{"
@@ -349,10 +421,11 @@ TEST_F(PermissionMessageCombinationsUnittest, USBSerialBluetoothCoalescing) {
       "}");
   ASSERT_TRUE(CheckManifestProducesPermissions(
       "Access USB devices from an unknown vendor",
-      "Access your Bluetooth and Serial devices"));
-#endif  // BUILDFLAG(IS_CHROMEOS)
+      "Access your Bluetooth and Serial devices",
+      "Send messages to and receive messages from Bluetooth devices using "
+      "sockets."));
 }
-#endif  // !BUILDFLAG(IS_ANDROID)
+#endif  // BUILDFLAG(IS_CHROMEOS)
 
 // Test that the History permission takes precedence over the Tabs permission,
 // and that the Sessions permission modifies the Tabs permission message.
@@ -1219,6 +1292,31 @@ TEST_F(PermissionMessageCombinationsUnittest, NewTabPagePermissionMessages) {
   CreateAndInstall(kManifest);
   ASSERT_TRUE(CheckManifestProducesPermissions(
       "Replace the page you see when opening a new tab"));
+}
+
+// Only access to all sites hides the MIME handler warning.
+TEST_F(PermissionMessageCombinationsUnittest,
+       MimeTypesHandlerPermissionMessages) {
+  static constexpr char kManifest[] = R"({
+    "permissions": [%s],
+    "mime_types_handler": {
+      "application/pdf": {
+        "handler_url": "viewer.html"
+      }
+    }
+  })";
+
+  CreateAndInstall(base::StringPrintf(kManifest, ""));
+  ASSERT_TRUE(CheckManifestProducesPermissions("Read and display PDF files"));
+
+  CreateAndInstall(base::StringPrintf(kManifest, "\"<all_urls>\""));
+  ASSERT_TRUE(CheckManifestProducesPermissions(
+      "Read and change all your data on all websites"));
+
+  CreateAndInstall(base::StringPrintf(kManifest, "\"https://example.com/*\""));
+  ASSERT_TRUE(CheckManifestProducesPermissions(
+      "Read and change your data on example.com",
+      "Read and display PDF files"));
 }
 
 TEST_F(PermissionMessageCombinationsUnittest,

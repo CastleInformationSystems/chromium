@@ -24,44 +24,36 @@ consoles.list_view(
 
 try_.builder(
     name = "3pp-linux-amd64-packager",
+    description_html = "Chromium 3PP packager on Linux AMD64 platform.",
     executable = "recipe:chromium_3pp",
     builderless = False,
     cores = 8,
     os = os.LINUX_DEFAULT,
+    cq_settings = try_.cq_settings(
+        location_filters = [
+            # Enable for CLs touching files under "3pp" directories which are
+            # two level deep or more from the repo root.
+            ".+/3pp/.+",
+        ],
+    ),
     execution_timeout = 6 * time.hour,
     properties = {
         "$build/chromium_3pp": {
             "platform": "linux-amd64",
             "package_prefix": "chromium_3pp",
-            "preprocess": [{
-                "name": "third_party/android_deps",
-                "cmd": [
-                    "{CHECKOUT}/src/third_party/android_deps/fetch_all.py",
-                    "-v",
-                ],
-            }],
             "gclient_config": "chromium",
             "gclient_apply_config": ["android"],
         },
     },
-    tryjob = try_.job(
-        location_filters = [
-            # Enable for CLs touching files under "3pp" directories which are
-            # two level deep or more from the repo root.
-            ".+/3pp/.+",
-            # Also enable for cls that affect fetch_all.py or the groovy scripts
-            # it runs unders buildSrc.
-            "third_party/android_deps/fetch_all.py",
-            "third_party/android_deps/buildSrc/src/main/groovy/.+",
-        ],
-    ),
 )
 
 try_.builder(
     name = "3pp-mac-amd64-packager",
+    description_html = "Chromium 3PP packager on Mac AMD64 platform.",
     executable = "recipe:chromium_3pp",
     builderless = True,
-    os = os.MAC_DEFAULT,
+    # TODO(crbug.com/543006750): Revert to MAC_DEFAULT after arm migration.
+    os = os.MAC_15,
     properties = {
         "$build/chromium_3pp": {
             "platform": "mac-amd64",
@@ -94,6 +86,7 @@ try_.builder(
     executable = "recipe:chromium_3pp",
     builderless = True,
     os = os.WINDOWS_DEFAULT,
+    ssd = None,
     contact_team_email = "chrome-browser-infra-team@google.com",
     properties = {
         "$build/chromium_3pp": {
@@ -114,11 +107,12 @@ try_.builder(
     cores = 2,
     os = os.LINUX_DEFAULT,
     contact_team_email = "chrome-browser-infra-team@google.com",
+    cq_settings = try_.cq_settings(
+        custom_cq_run_modes = [try_.MEGA_CQ_DRY_RUN_NAME, try_.MEGA_CQ_FULL_RUN_NAME],
+        on_default_cq = True,
+    ),
     execution_timeout = 36 * time.hour,  # We expect it can take a while.
     service_account = try_constants.DEFAULT_SERVICE_ACCOUNT,
-    tryjob = try_.job(
-        custom_cq_run_modes = [try_.MEGA_CQ_DRY_RUN_NAME, try_.MEGA_CQ_FULL_RUN_NAME],
-    ),
 )
 
 try_.builder(
@@ -150,7 +144,16 @@ try_.builder(
     builderless = True,
     cores = 8,
     os = os.LINUX_DEFAULT,
+    ssd = True,
     contact_team_email = "chrome-dev-infra-team@google.com",
+    cq_settings = try_.cq_settings(
+        location_filters = [
+            # Run on depot_tools for testing telemetry
+            "third_party/depot_tools/.+",
+            "tools/utr/.+",
+            "tools/mb/.+",
+        ],
+    ),
     execution_timeout = 2 * time.hour,
     properties = {
         "builder_suites": [
@@ -160,7 +163,6 @@ try_.builder(
                 "test_names": [
                     "url_unittests",
                 ],
-                "build_dir": "out/linux-rel",
             },
             {
                 "bucket": "ci",
@@ -168,21 +170,12 @@ try_.builder(
                 "test_names": [
                     "telemetry_gpu_unittests",
                 ],
-                "build_dir": "out/linux-rel",
             },
         ],
     },
     service_account = try_constants.DEFAULT_SERVICE_ACCOUNT,
     siso_keep_going = siso.KEEP_GOING,
     siso_project = siso.project.DEFAULT_UNTRUSTED,
-    tryjob = try_.job(
-        location_filters = [
-            # Run on depot_tools for testing telemetry
-            "third_party/depot_tools/.+",
-            "tools/utr/.+",
-            "tools/mb/.+",
-        ],
-    ),
 )
 
 try_.builder(
@@ -214,7 +207,16 @@ try_.builder(
     builderless = True,
     cores = 8,
     os = os.WINDOWS_DEFAULT,
+    ssd = None,
     contact_team_email = "chrome-dev-infra-team@google.com",
+    cq_settings = try_.cq_settings(
+        location_filters = [
+            # Run on depot_tools for testing telemetry
+            "third_party/depot_tools/.+",
+            "tools/utr/.+",
+            "tools/mb/.+",
+        ],
+    ),
     execution_timeout = 2 * time.hour,
     properties = {
         "builder_suites": [
@@ -224,7 +226,6 @@ try_.builder(
                 "test_names": [
                     "url_unittests",
                 ],
-                "build_dir": "out/win-rel",
             },
             {
                 "bucket": "ci",
@@ -232,21 +233,12 @@ try_.builder(
                 "test_names": [
                     "telemetry_gpu_unittests",
                 ],
-                "build_dir": "out/win-rel",
             },
         ],
     },
     service_account = try_constants.DEFAULT_SERVICE_ACCOUNT,
     siso_keep_going = siso.KEEP_GOING,
     siso_project = siso.project.DEFAULT_UNTRUSTED,
-    tryjob = try_.job(
-        location_filters = [
-            # Run on depot_tools for testing telemetry
-            "third_party/depot_tools/.+",
-            "tools/utr/.+",
-            "tools/mb/.+",
-        ],
-    ),
 )
 
 try_.builder(
@@ -302,7 +294,7 @@ try_.builder(
 try_.builder(
     name = "linux-autotest-tester",
     description_html = "Make sure tools/autotest.py remains functional on Linux",
-    executable = "recipe:chromium/generic_script_runner",
+    executable = "recipe:chromium/autotest_runner",
     builder_spec = builder_config.builder_spec(
         gclient_config = builder_config.gclient_config(
             config = "chromium",
@@ -313,41 +305,41 @@ try_.builder(
         ),
     ),
     builderless = True,
+    cores = 8,
     os = os.LINUX_DEFAULT,
+    ssd = True,
     contact_team_email = "pdeio-chrome-test-infra-mx@google.com",
     execution_timeout = 2 * time.hour,
     properties = {
-        "scripts": [
+        "tests": [
             {
-                "step_name": "Turn off telemetry",
-                "script": "vpython3",
-                "args": ["third_party/depot_tools/infra_lib/telemetry", "--disable"],
+                "step_name": "Run all tests in a directory",
+                "args": ["base/strings"],
             },
             {
-                "step_name": "Set up out/Default directory",
-                "script": "gn",
-                "args": ["gen", "out/Default"],
+                "step_name": "Run a specific file",
+                "args": ["base/pickle_unittest.cc"],
             },
             {
-                "step_name": "test directory",
-                "script": "vpython3",
-                "args": ["tools/autotest.py", "--output-dir", "out/Default", "--run-all", "base/strings"],
+                "step_name": "Run by test name",
+                "args": ["StringUtilTest.IsStringUTF8"],
             },
         ],
     },
     # TODO(crbug.com/479225938) Uncomment once we've confirmed these builders are stable
-    # tryjob = try_.job(
+    # cq_settings = try_.cq_settings(
     #     location_filters = [
     #         "tools/autotest/.+",
     #         "tools/autotest.py",
     #     ],
     # ),
+    service_account = try_constants.DEFAULT_SERVICE_ACCOUNT,
 )
 
 try_.builder(
     name = "win-autotest-tester",
     description_html = "Make sure tools/autotest.py remains functional on Windows",
-    executable = "recipe:chromium/generic_script_runner",
+    executable = "recipe:chromium/autotest_runner",
     builder_spec = builder_config.builder_spec(
         gclient_config = builder_config.gclient_config(
             config = "chromium",
@@ -359,40 +351,39 @@ try_.builder(
     ),
     builderless = True,
     os = os.WINDOWS_DEFAULT,
+    ssd = None,
     contact_team_email = "pdeio-chrome-test-infra-mx@google.com",
     execution_timeout = 2 * time.hour,
     properties = {
-        "scripts": [
+        "tests": [
             {
-                "step_name": "Turn off telemetry",
-                "script": "vpython3.bat",
-                "args": ["third_party/depot_tools/infra_lib/telemetry", "--disable"],
+                "step_name": "Run all tests in a directory",
+                "args": ["base/strings"],
             },
             {
-                "step_name": "Set up out/Default directory",
-                "script": "gn",
-                "args": ["gen", "out/Default"],
+                "step_name": "Run a specific file",
+                "args": ["base/pickle_unittest.cc"],
             },
             {
-                "step_name": "test directory",
-                "script": "vpython3.bat",
-                "args": ["tools/autotest.py", "--output-dir", "out/Default", "--run-all", "base/strings"],
+                "step_name": "Run by test name",
+                "args": ["StringUtilTest.IsStringUTF8"],
             },
         ],
     },
     # TODO(crbug.com/479225938) Uncomment once we've confirmed these builders are stable
-    # tryjob = try_.job(
+    # cq_settings = try_.cq_settings(
     #     location_filters = [
     #         "tools/autotest/.+",
     #         "tools/autotest.py",
     #     ],
     # ),
+    service_account = try_constants.DEFAULT_SERVICE_ACCOUNT,
 )
 
 try_.builder(
     name = "mac-autotest-tester",
     description_html = "Make sure tools/autotest.py remains functional on Mac",
-    executable = "recipe:chromium/generic_script_runner",
+    executable = "recipe:chromium/autotest_runner",
     builder_spec = builder_config.builder_spec(
         gclient_config = builder_config.gclient_config(
             config = "chromium",
@@ -408,29 +399,38 @@ try_.builder(
     contact_team_email = "pdeio-chrome-test-infra-mx@google.com",
     execution_timeout = 2 * time.hour,
     properties = {
-        "scripts": [
+        "tests": [
             {
-                "step_name": "Turn off telemetry",
-                "script": "vpython3",
-                "args": ["third_party/depot_tools/infra_lib/telemetry", "--disable"],
+                "step_name": "Run all tests in a directory",
+                "args": ["base/strings"],
             },
             {
-                "step_name": "Set up out/Default directory",
-                "script": "gn",
-                "args": ["gen", "out/Default"],
+                "step_name": "Run a specific file",
+                "args": ["base/pickle_unittest.cc"],
             },
             {
-                "step_name": "test directory",
-                "script": "vpython3",
-                "args": ["tools/autotest.py", "--output-dir", "out/Default", "--run-all", "base/strings"],
+                "step_name": "Run by test name",
+                "args": ["StringUtilTest.IsStringUTF8"],
             },
         ],
     },
     # TODO(crbug.com/479225938) Uncomment once we've confirmed these builders are stable
-    # tryjob = try_.job(
+    # cq_settings = try_.cq_settings(
     #     location_filters = [
     #         "tools/autotest/.+",
     #         "tools/autotest.py",
     #     ],
     # ),
+    service_account = try_constants.DEFAULT_SERVICE_ACCOUNT,
+)
+
+try_.builder(
+    name = "rts-complement-runner",
+    description_html = "Runs RTS-skipped (complement) test suites for a CQ build to measure post-submit RTS safety.",
+    executable = "recipe:chromium/rts_complement_runner",
+    builderless = True,
+    cores = 2,
+    os = os.LINUX_DEFAULT,
+    contact_team_email = "chrome-test-infra-mx@google.com",
+    service_account = "chromium-orchestrator@chops-service-accounts.iam.gserviceaccount.com",
 )

@@ -15,6 +15,7 @@
 
 #include "base/compiler_specific.h"
 #include "base/containers/span.h"
+#include "base/numerics/angle_conversions.h"
 #include "build/build_config.h"
 #include "third_party/blink/public/public_buildflags.h"
 #include "third_party/blink/renderer/core/css/css_color.h"
@@ -263,7 +264,10 @@ static inline bool IsColorPropertyID(CSSPropertyID property_id) {
       CSSPropertyID::kInternalVisitedBorderRightColor,
       CSSPropertyID::kInternalVisitedBorderTopColor,
       CSSPropertyID::kInternalVisitedFill,
+      CSSPropertyID::kInternalVisitedFloodColor,
+      CSSPropertyID::kInternalVisitedLightingColor,
       CSSPropertyID::kInternalVisitedOutlineColor,
+      CSSPropertyID::kInternalVisitedStopColor,
       CSSPropertyID::kInternalVisitedStroke,
       CSSPropertyID::kInternalVisitedBorderBlockEndColor,
       CSSPropertyID::kInternalVisitedBorderBlockStartColor,
@@ -296,7 +300,7 @@ static unsigned FindLengthOfValidDouble(base::span<const LChar> chars) {
   }
 
   bool decimal_mark_seen = false;
-  size_t valid_length = 0;
+  unsigned valid_length = 0;
 #if defined(__SSE2__) || defined(__ARM_NEON__)
   if (chars.size() >= 16) {
     uint8_t b __attribute__((vector_size(16)));
@@ -361,7 +365,7 @@ static unsigned FindLengthOfValidDouble(base::span<const LChar> chars) {
 #endif  // defined(__SSE2__) || defined(__ARM_NEON__)
 
   for (; valid_length < chars.size(); ++valid_length) {
-    if (!IsASCIIDigit(chars[valid_length])) {
+    if (!IsAsciiDigit(chars[valid_length])) {
       if (!decimal_mark_seen && chars[valid_length] == '.') {
         decimal_mark_seen = true;
       } else {
@@ -375,22 +379,6 @@ static unsigned FindLengthOfValidDouble(base::span<const LChar> chars) {
   }
 
   return valid_length;
-}
-
-// If also_accept_whitespace is true: Checks whether `chars[pos]` is the given
-// character, _or_ an HTML space.
-// Otherwise: Checks whether `chars[pos]` is the given character.
-// Returns false if `pos` is out of bounds of the `chars`.
-static bool ContainsCharAtPos(base::span<const LChar> chars,
-                              int pos,
-                              char ch,
-                              bool also_accept_whitespace) {
-  DCHECK_GE(pos, 0);
-  if (pos >= base::checked_cast<int>(chars.size())) {
-    return false;
-  }
-  return chars[pos] == ch ||
-         (also_accept_whitespace && IsHTMLSpace(chars[pos]));
 }
 
 // Like ParsePositiveDouble(), but also accepts initial whitespace and negative
@@ -588,16 +576,16 @@ ALWAYS_INLINE static bool ParseFloatWithMaxValue(base::span<const LChar>& chars,
   } else {
     negative = false;
   }
-  if (current.empty() || !IsASCIIDigit(current.front())) {
+  if (current.empty() || !IsAsciiDigit(current.front())) {
     return false;
   }
-  while (!current.empty() && IsASCIIDigit(current.front())) {
+  while (!current.empty() && IsAsciiDigit(current.front())) {
     double new_value = value * 10 + (current.front() - '0');
     current = current.subspan(1u);
     if (new_value >= max_value) {
       // Clamp values at 255 or 100 (depending on the caller).
       value = max_value;
-      while (!current.empty() && IsASCIIDigit(current.front())) {
+      while (!current.empty() && IsAsciiDigit(current.front())) {
         current = current.subspan(1u);
       }
       break;
@@ -755,12 +743,12 @@ ALWAYS_INLINE static bool ParsePercentage(base::span<const LChar>& chars,
 static inline bool IsTenthAlpha(base::span<const LChar> chars) {
   // "0.X"
   if (chars.size() == 3 && chars[0] == '0' && chars[1] == '.' &&
-      IsASCIIDigit(chars[2])) {
+      IsAsciiDigit(chars[2])) {
     return true;
   }
 
   // ".X"
-  if (chars.size() == 2 && chars[0] == '.' && IsASCIIDigit(chars[1])) {
+  if (chars.size() == 2 && chars[0] == '.' && IsAsciiDigit(chars[1])) {
     return true;
   }
 
@@ -788,15 +776,14 @@ ALWAYS_INLINE static bool ParseAlphaValue(base::span<const LChar>& chars,
     return false;
   }
 
-  if (chars[length - 1] != terminator || !IsASCIIDigit(chars[length - 2])) {
+  if (chars[length - 1] != terminator || !IsAsciiDigit(chars[length - 2])) {
     return false;
   }
 
   if (chars[0] != '0' && chars[0] != '1' && chars[0] != '.') {
     int double_length = FindLengthOfValidDouble(chars);
     if (double_length > 0 &&
-        ContainsCharAtPos(chars, double_length, terminator,
-                          /*also_accept_whitespace=*/false)) {
+        static_cast<wtf_size_t>(double_length) + 1 == length) {
       value = negative ? 0 : 255;
       chars = {};
       return true;
@@ -822,8 +809,7 @@ ALWAYS_INLINE static bool ParseAlphaValue(base::span<const LChar>& chars,
 
   double alpha = 0;
   int dbl_length = ParsePositiveDouble(chars, alpha);
-  if (dbl_length == 0 || !ContainsCharAtPos(chars, dbl_length, terminator,
-                                            /*also_accept_whitespace=*/false)) {
+  if (dbl_length == 0 || static_cast<wtf_size_t>(dbl_length) + 1 != length) {
     return false;
   }
   value = negative ? 0 : static_cast<int>(lround(std::min(alpha, 1.0) * 255.0));
@@ -1010,7 +996,7 @@ static bool FastParseColorInternal(Color& color,
         // Unitless numbers are to be treated as degrees.
         break;
       case CSSPrimitiveValue::UnitType::kRadians:
-        hue = Rad2deg(hue);
+        hue = base::RadToDeg(hue);
         break;
       case CSSPrimitiveValue::UnitType::kGradians:
         hue = Grad2deg(hue);
@@ -1160,6 +1146,9 @@ bool CSSParserFastPaths::IsValidKeywordPropertyAndValue(
               value_id <= CSSValueID::kMathematical);
     case CSSPropertyID::kAll:
       return false;  // Only accepts css-wide keywords
+    case CSSPropertyID::kAnimationNavigationBehavior:
+      return value_id == CSSValueID::kAbrupt ||
+             value_id == CSSValueID::kContinuous;
     case CSSPropertyID::kBaselineSource:
       return value_id == CSSValueID::kAuto || value_id == CSSValueID::kFirst ||
              value_id == CSSValueID::kLast;
@@ -1216,7 +1205,7 @@ bool CSSParserFastPaths::IsValidKeywordPropertyAndValue(
              value_id == CSSValueID::kIntersection;
     case CSSPropertyID::kColumnRuleVisibilityItems:
     case CSSPropertyID::kRowRuleVisibilityItems:
-      return value_id == CSSValueID::kAuto || value_id == CSSValueID::kAll ||
+      return value_id == CSSValueID::kNormal || value_id == CSSValueID::kAll ||
              value_id == CSSValueID::kAround ||
              value_id == CSSValueID::kBetween;
     case CSSPropertyID::kColumnSpan:
@@ -1252,11 +1241,14 @@ bool CSSParserFastPaths::IsValidKeywordPropertyAndValue(
       return value_id == CSSValueID::kNormal || value_id == CSSValueID::kDense;
     case CSSPropertyID::kImageAnimation:
       return value_id == CSSValueID::kRunning ||
-             value_id == CSSValueID::kPaused || value_id == CSSValueID::kNormal;
+             value_id == CSSValueID::kPaused ||
+             value_id == CSSValueID::kNormal ||
+             value_id == CSSValueID::kStopped;
     case CSSPropertyID::kImageRendering:
       return value_id == CSSValueID::kAuto ||
              value_id == CSSValueID::kWebkitOptimizeContrast ||
-             value_id == CSSValueID::kPixelated;
+             value_id == CSSValueID::kPixelated ||
+             value_id == CSSValueID::kCrispEdges;
     case CSSPropertyID::kInterpolateSize:
       return value_id == CSSValueID::kNumericOnly ||
              value_id == CSSValueID::kAllowKeywords;
@@ -1274,6 +1266,9 @@ bool CSSParserFastPaths::IsValidKeywordPropertyAndValue(
     case CSSPropertyID::kMathStyle:
       return value_id == CSSValueID::kNormal ||
              value_id == CSSValueID::kCompact;
+    case CSSPropertyID::kMaxContentSizing:
+      return value_id == CSSValueID::kAuto ||
+             value_id == CSSValueID::kShrinkToFit;
     case CSSPropertyID::kObjectFit:
       return value_id == CSSValueID::kFill ||
              value_id == CSSValueID::kContain ||
@@ -1342,7 +1337,11 @@ bool CSSParserFastPaths::IsValidKeywordPropertyAndValue(
              value_id == CSSValueID::kGridRows ||
              value_id == CSSValueID::kGridColumns ||
              value_id == CSSValueID::kGridOrder ||
-             value_id == CSSValueID::kSourceOrder;
+             value_id == CSSValueID::kSourceOrder ||
+             (RuntimeEnabledFeatures::CSSGridLanesLayoutEnabled() &&
+              (value_id == CSSValueID::kGridLanesFlow ||
+               value_id == CSSValueID::kGridLanesTrack ||
+               value_id == CSSValueID::kGridLanesOrder));
     case CSSPropertyID::kResize:
       return value_id == CSSValueID::kNone || value_id == CSSValueID::kBoth ||
              value_id == CSSValueID::kHorizontal ||
@@ -1352,6 +1351,8 @@ bool CSSParserFastPaths::IsValidKeywordPropertyAndValue(
              value_id == CSSValueID::kInternalTextareaAuto ||
              (RuntimeEnabledFeatures::CSSResizeAutoEnabled() &&
               value_id == CSSValueID::kAuto);
+    case CSSPropertyID::kScrollAxisLock:
+      return value_id == CSSValueID::kAuto || value_id == CSSValueID::kNone;
     case CSSPropertyID::kScrollTargetGroup:
       return value_id == CSSValueID::kNone || value_id == CSSValueID::kAuto;
     case CSSPropertyID::kScrollBehavior:
@@ -1454,6 +1455,8 @@ bool CSSParserFastPaths::IsValidKeywordPropertyAndValue(
       return (value_id >= CSSValueID::kDrag &&
               value_id <= CSSValueID::kNoDrag) ||
              value_id == CSSValueID::kNone;
+    case CSSPropertyID::kWindowDrag:
+      return value_id == CSSValueID::kNone || value_id == CSSValueID::kMove;
     case CSSPropertyID::kAppearance:
       return (value_id == CSSValueID::kCheckbox ||
               value_id == CSSValueID::kRadio ||
@@ -1617,8 +1620,6 @@ bool CSSParserFastPaths::IsValidKeywordPropertyAndValue(
              value_id == CSSValueID::kStart ||
              value_id == CSSValueID::kCenter ||
              value_id == CSSValueID::kSpaceBetween;
-    case CSSPropertyID::kRubyOverhang:
-      return value_id == CSSValueID::kAuto || value_id == CSSValueID::kNone;
     case CSSPropertyID::kWebkitRubyPosition:
       return value_id == CSSValueID::kBefore || value_id == CSSValueID::kAfter;
     case CSSPropertyID::kRubyPosition:
@@ -1694,13 +1695,17 @@ bool CSSParserFastPaths::IsValidKeywordPropertyAndValue(
       return value_id == CSSValueID::kAuto || value_id == CSSValueID::kThin ||
              value_id == CSSValueID::kNone;
     case CSSPropertyID::kScrollSnapStop:
-      return value_id == CSSValueID::kNormal || value_id == CSSValueID::kAlways;
+      return value_id == CSSValueID::kNormal ||
+             value_id == CSSValueID::kAlways ||
+             (value_id == CSSValueID::kBefore &&
+              RuntimeEnabledFeatures::CSSScrollSnapStopBeforeEnabled());
     case CSSPropertyID::kOverscrollBehaviorInline:
     case CSSPropertyID::kOverscrollBehaviorBlock:
     case CSSPropertyID::kOverscrollBehaviorX:
     case CSSPropertyID::kOverscrollBehaviorY:
       return value_id == CSSValueID::kAuto ||
-             value_id == CSSValueID::kContain || value_id == CSSValueID::kNone;
+             value_id == CSSValueID::kContain ||
+             value_id == CSSValueID::kNone || value_id == CSSValueID::kChain;
     case CSSPropertyID::kOriginTrialTestProperty:
       return value_id == CSSValueID::kNormal || value_id == CSSValueID::kNone;
     case CSSPropertyID::kTextBoxTrim:
@@ -1711,15 +1716,19 @@ bool CSSParserFastPaths::IsValidKeywordPropertyAndValue(
     case CSSPropertyID::kInteractivity:
       return value_id == CSSValueID::kAuto || value_id == CSSValueID::kInert;
     case CSSPropertyID::kContinue:
-      return value_id == CSSValueID::kAuto ||
+      return value_id == CSSValueID::kNormal ||
              value_id == CSSValueID::kCollapse ||
              value_id == CSSValueID::kWebkitLegacy;
     case CSSPropertyID::kBlockEllipsis:
-      return value_id == CSSValueID::kAuto ||
+      return value_id == CSSValueID::kEllipsis ||
              value_id == CSSValueID::kNoEllipsis;
-    case CSSPropertyID::kInternalOverscrollArea:
-    case CSSPropertyID::kInternalOverscrollPosition:
+    case CSSPropertyID::kOverscrollContainerType:
+      return value_id == CSSValueID::kNone || value_id == CSSValueID::kAuto ||
+             value_id == CSSValueID::kPush || value_id == CSSValueID::kOverlay;
+    case CSSPropertyID::kInternalOverscrollContainer:
       return value_id == CSSValueID::kNone || value_id == CSSValueID::kAuto;
+    case CSSPropertyID::kInternalUnbounded:
+      return value_id == CSSValueID::kNone || value_id == CSSValueID::kActive;
     default:
       NOTREACHED();
   }
@@ -1730,6 +1739,7 @@ bool CSSParserFastPaths::IsValidKeywordPropertyAndValue(
 CSSBitset CSSParserFastPaths::handled_by_keyword_fast_paths_properties_{{
     CSSPropertyID::kAlignmentBaseline,
     CSSPropertyID::kAll,
+    CSSPropertyID::kAnimationNavigationBehavior,
     CSSPropertyID::kAppearance,
     CSSPropertyID::kMixBlendMode,
     CSSPropertyID::kIsolation,
@@ -1774,6 +1784,7 @@ CSSBitset CSSParserFastPaths::handled_by_keyword_fast_paths_properties_{{
     CSSPropertyID::kMaskType,
     CSSPropertyID::kMathShift,
     CSSPropertyID::kMathStyle,
+    CSSPropertyID::kMaxContentSizing,
     CSSPropertyID::kObjectFit,
     CSSPropertyID::kOutlineStyle,
     CSSPropertyID::kOverflowAnchor,
@@ -1794,6 +1805,7 @@ CSSBitset CSSParserFastPaths::handled_by_keyword_fast_paths_properties_{{
     CSSPropertyID::kResize,
     CSSPropertyID::kRowRuleBreak,
     CSSPropertyID::kRowRuleVisibilityItems,
+    CSSPropertyID::kScrollAxisLock,
     CSSPropertyID::kScrollTargetGroup,
     CSSPropertyID::kScrollBehavior,
     CSSPropertyID::kOverscrollBehaviorInline,
@@ -1801,7 +1813,6 @@ CSSBitset CSSParserFastPaths::handled_by_keyword_fast_paths_properties_{{
     CSSPropertyID::kOverscrollBehaviorX,
     CSSPropertyID::kOverscrollBehaviorY,
     CSSPropertyID::kRubyAlign,
-    CSSPropertyID::kRubyOverhang,
     CSSPropertyID::kShapeRendering,
     CSSPropertyID::kSpeak,
     CSSPropertyID::kStrokeLinecap,
@@ -1823,6 +1834,7 @@ CSSBitset CSSParserFastPaths::handled_by_keyword_fast_paths_properties_{{
     CSSPropertyID::kViewTransitionScope,
     CSSPropertyID::kVisibility,
     CSSPropertyID::kAppRegion,
+    CSSPropertyID::kWindowDrag,
     CSSPropertyID::kBackfaceVisibility,
     CSSPropertyID::kBorderBlockEndStyle,
     CSSPropertyID::kBorderBlockStartStyle,
@@ -1869,8 +1881,9 @@ CSSBitset CSSParserFastPaths::handled_by_keyword_fast_paths_properties_{{
     CSSPropertyID::kTextBoxTrim,
     CSSPropertyID::kScrollInitialTarget,
     CSSPropertyID::kInteractivity,
-    CSSPropertyID::kInternalOverscrollArea,
-    CSSPropertyID::kInternalOverscrollPosition,
+    CSSPropertyID::kOverscrollContainerType,
+    CSSPropertyID::kInternalOverscrollContainer,
+    CSSPropertyID::kInternalUnbounded,
 }};
 
 bool CSSParserFastPaths::IsValidSystemFont(CSSValueID value_id) {
@@ -1890,7 +1903,7 @@ static inline CSSValue* ParseCSSWideKeywordValue(
     return CSSInheritedValue::Create();
   }
   if (length == 5 && MatchesCaseInsensitiveLiteral4(ptr, "unse") &&
-      IsASCIIAlphaCaselessEqual(UNSAFE_BUFFERS(ptr[4]), 't')) {
+      EqualIgnoringAsciiCase<'t'>(UNSAFE_BUFFERS(ptr[4]))) {
     return cssvalue::CSSUnsetValue::Create();
   }
   if (length == 6 && MatchesCaseInsensitiveLiteral4(ptr, "reve") &&
@@ -1905,7 +1918,7 @@ static inline CSSValue* ParseCSSWideKeywordValue(
   if (length == 11 && MatchesCaseInsensitiveLiteral4(ptr, "reve") &&
       MatchesCaseInsensitiveLiteral4(UNSAFE_BUFFERS(ptr + 4), "rt-r") &&
       MatchesCaseInsensitiveLiteral2(UNSAFE_BUFFERS(ptr + 8), "ul") &&
-      IsASCIIAlphaCaselessEqual(UNSAFE_BUFFERS(ptr[10]), 'e')) {
+      EqualIgnoringAsciiCase<'e'>(UNSAFE_BUFFERS(ptr[10]))) {
     if (RuntimeEnabledFeatures::CSSRevertRuleEnabled()) {
       return cssvalue::CSSRevertRuleValue::Create();
     }
@@ -2060,11 +2073,11 @@ static CSSFunctionValue* ParseSimpleTransformValue(
     CSSValueID transform_type;
     unsigned expected_argument_count = 1;
     unsigned argument_start = 11;
-    if (IsASCIIAlphaCaselessEqual(chars[9], 'x') && chars[10] == '(') {
+    if (EqualIgnoringAsciiCase<'x'>(chars[9]) && chars[10] == '(') {
       transform_type = CSSValueID::kTranslateX;
-    } else if (IsASCIIAlphaCaselessEqual(chars[9], 'y') && chars[10] == '(') {
+    } else if (EqualIgnoringAsciiCase<'y'>(chars[9]) && chars[10] == '(') {
       transform_type = CSSValueID::kTranslateY;
-    } else if (IsASCIIAlphaCaselessEqual(chars[9], 'z') && chars[10] == '(') {
+    } else if (EqualIgnoringAsciiCase<'z'>(chars[9]) && chars[10] == '(') {
       transform_type = CSSValueID::kTranslateZ;
     } else if (chars[9] == '(') {
       transform_type = CSSValueID::kTranslate;
@@ -2118,7 +2131,7 @@ static CSSFunctionValue* ParseSimpleTransformValue(
     if (chars[6] == '(') {
       chars = chars.subspan(7u);
       rotate_value_id = CSSValueID::kRotate;
-    } else if (IsASCIIAlphaCaselessEqual(chars[6], 'z') && chars[7] == '(') {
+    } else if (EqualIgnoringAsciiCase<'z'>(chars[6]) && chars[7] == '(') {
       chars = chars.subspan(8u);
       rotate_value_id = CSSValueID::kRotateZ;
     } else {

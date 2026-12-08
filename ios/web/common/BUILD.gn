@@ -11,9 +11,9 @@ source_set("common") {
     "annotations_utils.mm",
     "crw_edit_menu_builder.h",
     "crw_input_view_provider.h",
-    "crw_obscured_insets_controller.h",
     "crw_viewport_adjustment.h",
     "crw_viewport_adjustment_container.h",
+    "crw_viewport_controller.h",
     "referrer_util.cc",
     "referrer_util.h",
     "url_scheme_util.h",
@@ -60,6 +60,15 @@ if (!ios_is_app_extension) {
 source_set("crw_web_view_resizing_type") {
   sources = [ "crw_web_view_resizing_type.h" ]
   deps = [ "//base" ]
+}
+
+# Standalone so that consumers outside //ios/web can share the animation curve
+# without depending on the rest of the common web interfaces.
+source_set("critically_damped_spring") {
+  sources = [
+    "critically_damped_spring.h",
+    "critically_damped_spring.mm",
+  ]
 }
 
 source_set("web_view_creation_util") {

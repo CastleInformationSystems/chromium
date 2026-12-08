@@ -4,20 +4,20 @@
 
 #include "third_party/blink/renderer/core/geometry/dom_matrix.h"
 
+#include "base/numerics/angle_conversions.h"
 #include "third_party/blink/renderer/bindings/core/v8/v8_dom_matrix_init.h"
 #include "third_party/blink/renderer/bindings/core/v8/v8_union_string_unrestricteddoublesequence.h"
 #include "third_party/blink/renderer/core/execution_context/execution_context.h"
-#include "third_party/blink/renderer/platform/wtf/math_extras.h"
 
 namespace blink {
 
 DOMMatrix* DOMMatrix::Create() {
-  return MakeGarbageCollected<DOMMatrix>(gfx::Transform());
+  return MakeGarbageCollected<DOMMatrix>(gfx::Transform(), true);
 }
 
 DOMMatrix* DOMMatrix::Create(ExecutionContext* execution_context,
                              ExceptionState& exception_state) {
-  return MakeGarbageCollected<DOMMatrix>(gfx::Transform());
+  return MakeGarbageCollected<DOMMatrix>(gfx::Transform(), true);
 }
 
 DOMMatrix* DOMMatrix::Create(
@@ -34,7 +34,8 @@ DOMMatrix* DOMMatrix::Create(
         return nullptr;
       }
 
-      DOMMatrix* matrix = MakeGarbageCollected<DOMMatrix>(gfx::Transform());
+      DOMMatrix* matrix =
+          MakeGarbageCollected<DOMMatrix>(gfx::Transform(), true);
       matrix->SetMatrixValueFromString(execution_context, init->GetAsString(),
                                        exception_state);
       return matrix;
@@ -241,7 +242,7 @@ DOMMatrix* DOMMatrix::rotateSelf(double rot_x, double rot_y, double rot_z) {
 }
 
 DOMMatrix* DOMMatrix::rotateFromVectorSelf(double x, double y) {
-  matrix_.Rotate(Rad2deg(atan2(y, x)));
+  matrix_.Rotate(base::RadToDeg(atan2(y, x)));
   return this;
 }
 

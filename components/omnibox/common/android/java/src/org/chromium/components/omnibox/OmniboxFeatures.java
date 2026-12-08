@@ -4,124 +4,143 @@
 
 package org.chromium.components.omnibox;
 
-import android.content.SharedPreferences;
-import android.text.format.DateUtils;
+import android.content.Context;
+import android.os.Build;
 
 import androidx.annotation.IntDef;
 
-import com.google.android.gms.location.Priority;
-
-import org.chromium.base.BaseSwitches;
-import org.chromium.base.CommandLine;
-import org.chromium.base.ContextUtils;
 import org.chromium.base.ResettersForTesting;
-import org.chromium.base.SysUtils;
-import org.chromium.base.TimeUtils;
-import org.chromium.base.metrics.RecordHistogram;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.components.cached_flags.BooleanCachedFeatureParam;
 import org.chromium.components.cached_flags.CachedFeatureParam;
 import org.chromium.components.cached_flags.CachedFlag;
 import org.chromium.components.cached_flags.IntCachedFeatureParam;
-import org.chromium.ui.base.DeviceFormFactor;
-import org.chromium.ui.base.DeviceInput;
 
-import java.lang.annotation.ElementType;
 import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
-import java.lang.annotation.Target;
 import java.util.ArrayList;
 import java.util.List;
 
 /** This is the place where we define these: List of Omnibox features and parameters. */
 @NullMarked
 public class OmniboxFeatures {
-    @IntDef({FeatureState.DISABLED, FeatureState.ENABLED_IN_TEST, FeatureState.ENABLED_IN_PROD})
-    @Retention(RetentionPolicy.SOURCE)
-    @interface FeatureState {
-        int DISABLED = 0;
-        int ENABLED_IN_TEST = 1;
-        int ENABLED_IN_PROD = 2;
-    }
-
-    // LINT.IfChange(OmniboxJumpStartState)
-    // TODO(ender): move OmniboxMetrics to //components and relocate this code there.
+    /**
+     * Specifies the default state of a {@link CachedFlag} in production and in tests.
+     *
+     * <p>Because {@link CachedFlag} may be queried before native is initialized, it requires both
+     * the production default (matching {@code omnibox_features.cc}) and the test/developer-build
+     * default (matching {@code fieldtrial_testing_config.json}) to be known statically in Java.
+     */
     @IntDef({
-        OmniboxJumpStartState.NOT_ELIGIBLE,
-        OmniboxJumpStartState.ENABLED,
-        OmniboxJumpStartState.DISABLED_BY_USER,
-        OmniboxJumpStartState.COUNT
+        FeatureState.DISABLED_IN_PROD,
+        FeatureState.DISABLED_IN_TEST,
+        FeatureState.ENABLED_IN_TEST,
+        FeatureState.ENABLED_IN_PROD
     })
     @Retention(RetentionPolicy.SOURCE)
-    @Target(ElementType.TYPE_USE)
-    public @interface OmniboxJumpStartState {
-        int NOT_ELIGIBLE = 0;
-        int ENABLED = 1;
-        int DISABLED_BY_USER = 2;
-        int COUNT = 3;
+    @interface FeatureState {
+        /**
+         * Disabled in both production ({@code omnibox_features.cc}) and tests (not enabled in
+         * {@code fieldtrial_testing_config.json}).
+         */
+        int DISABLED_IN_PROD = 0;
+
+        /**
+         * Enabled by default in production ({@code omnibox_features.cc}), but disabled in tests via
+         * {@code fieldtrial_testing_config.json} (e.g. when evaluating a feature deprecation or
+         * holdback).
+         */
+        int DISABLED_IN_TEST = 1;
+
+        /**
+         * Disabled by default in production ({@code omnibox_features.cc}), but enabled in tests via
+         * {@code fieldtrial_testing_config.json} (e.g. when rolling out a new feature).
+         */
+        int ENABLED_IN_TEST = 2;
+
+        /**
+         * Enabled in both production ({@code omnibox_features.cc}) and tests (not disabled in
+         * {@code fieldtrial_testing_config.json}).
+         */
+        int ENABLED_IN_PROD = 3;
     }
-
-    // LINT.ThenChange(//tools/metrics/histograms/metadata/android/enums.xml:OmniboxJumpStartState)
-
-    private static final SharedPreferences sPrefs = ContextUtils.getAppSharedPreferences();
-
-    /** The state of the Jump Start Omnibox feature. */
-    public static final String KEY_JUMP_START_OMNIBOX = "jump_start_omnibox";
-
-    /** The timestamp representing the last time the user exited Chrome. */
-    public static final String KEY_LAST_EXIT_TIMESTAMP = "last_exit_timestamp";
-
-    // Threshold for low RAM devices. We won't be showing suggestion images
-    // on devices that have less RAM than this to avoid bloat and reduce user-visible
-    // slowdown while spinning up an image decompression process.
-    // We set the threshold to 1.5GB to reduce number of users affected by this restriction.
-    private static final int LOW_MEMORY_THRESHOLD_KB = (int) (1.5 * 1024 * 1024);
 
     // Maximum number of attempts to retrieve page behind the default match per Omnibox input
     // session.
     public static final int DEFAULT_MAX_PREFETCHES_PER_OMNIBOX_SESSION = 5;
 
-    // Timeout requests after 30 minutes if we somehow fail to remove our listener.
-    private static final int DEFAULT_GEOLOCATION_REQUEST_TIMEOUT_MIN = 10;
-
     // Minimum number of characters required to trigger rich inline autocomplete.
     private static final int DEFAULT_RICH_INLINE_MIN_CHAR = 3;
 
-    // Auto-populated list of Omnibox cached feature flags.
+    // Autopopulated list of Omnibox cached feature flags.
     // Each flag created via newFlag() will be automatically added to this list.
     private static final List<CachedFlag> sCachedFlags = new ArrayList<>();
     private static final List<CachedFeatureParam<?>> sCachedParams = new ArrayList<>();
-
-    /// Holds the information whether logic should focus on preserving memory on this device.
-    private static @Nullable Boolean sIsLowMemoryDevice;
+    private static @Nullable Boolean sUrlBarAimNaturalTextImeForTesting;
 
     public static final CachedFlag sTouchDownTriggerForPrefetch =
             newFlag(
                     OmniboxFeatureList.OMNIBOX_TOUCH_DOWN_TRIGGER_FOR_PREFETCH,
                     FeatureState.ENABLED_IN_PROD);
 
+    public static final CachedFlag sPrefetchSelectedSuggestionsOmtAndroid =
+            newFlag(
+                    OmniboxFeatureList.OMNIBOX_PREFETCH_SELECTED_SUGGESTIONS_OMT_ANDROID,
+                    FeatureState.ENABLED_IN_TEST);
+
+    public static final CachedFlag sOmniboxSearchPrefetchOnEnterKeyDown =
+            newFlag(
+                    OmniboxFeatureList.OMNIBOX_SEARCH_PREFETCH_ON_ENTER_KEY_DOWN,
+                    FeatureState.ENABLED_IN_TEST);
+
+    public static final CachedFlag sZeroSuggestPrefetchOnPageLoadAndTabSwitch =
+            newFlag(
+                    OmniboxFeatureList.ZERO_SUGGEST_PREFETCH_ON_PAGE_LOAD_AND_TAB_SWITCH,
+                    FeatureState.ENABLED_IN_TEST);
+
     public static final CachedFlag sUrlBarWithoutLigatures =
             newFlag(OmniboxFeatureList.URL_BAR_WITHOUT_LIGATURES, FeatureState.ENABLED_IN_PROD);
 
-    /**
-     * Whether GeolocationHeader should use {@link
-     * com.google.android.gms.location.FusedLocationProviderClient} to determine the location sent
-     * in omnibox requests.
-     */
-    public static final CachedFlag sUseFusedLocationProvider =
-            newFlag(OmniboxFeatureList.USE_FUSED_LOCATION_PROVIDER, FeatureState.ENABLED_IN_PROD);
-
-    public static final CachedFlag sOmniboxXGeoPermissionGranularity =
+    public static final CachedFlag sUrlBarNoHandwritingBoundsAbove =
             newFlag(
-                    OmniboxFeatureList.OMNIBOX_X_GEO_PERMISSION_GRANULARITY,
+                    OmniboxFeatureList.URL_BAR_NO_HANDWRITING_BOUNDS_ABOVE,
                     FeatureState.ENABLED_IN_PROD);
 
-    public static final CachedFlag sAsyncViewInflation =
-            newFlag(OmniboxFeatureList.OMNIBOX_ASYNC_VIEW_INFLATION, FeatureState.ENABLED_IN_TEST);
+    public static final CachedFlag sUrlBarAimNaturalTextIme =
+            newFlag(
+                    OmniboxFeatureList.OMNIBOX_URL_BAR_AIM_NATURAL_TEXT_IME,
+                    FeatureState.DISABLED_IN_PROD);
 
-    public static final CachedFlag sJumpStartOmnibox =
-            newFlag(OmniboxFeatureList.JUMP_START_OMNIBOX, FeatureState.ENABLED_IN_TEST);
+    public static final CachedFlag sXGeoFailClosedOnPreciseLeak =
+            newFlag(
+                    OmniboxFeatureList.OMNIBOX_X_GEO_FAIL_CLOSED_ON_PRECISE_LEAK,
+                    FeatureState.ENABLED_IN_PROD);
+
+    public static final CachedFlag sPlatformAgnosticXGeo =
+            newFlag(OmniboxFeatureList.PLATFORM_AGNOSTIC_X_GEO, FeatureState.ENABLED_IN_PROD);
+
+    public static final CachedFlag sInlineLocationSignaling =
+            newFlag(OmniboxFeatureList.INLINE_LOCATION_SIGNALING, FeatureState.ENABLED_IN_TEST);
+
+    public static final CachedFlag sFuseboxAsyncInflation =
+            newFlag(
+                    OmniboxFeatureList.OMNIBOX_FUSEBOX_ASYNC_INFLATION,
+                    FeatureState.ENABLED_IN_TEST);
+
+    public static final CachedFlag sEarlyInflation =
+            newFlag(OmniboxFeatureList.OMNIBOX_EARLY_INFLATION, FeatureState.ENABLED_IN_TEST);
+
+    public static final CachedFlag sOmniboxAimImageDownscaling =
+            newFlag(OmniboxFeatureList.OMNIBOX_AIM_IMAGE_DOWNSCALING, FeatureState.ENABLED_IN_PROD);
+
+    public static final CachedFlag sForceAndroidRealbox =
+            newFlag(OmniboxFeatureList.FORCE_ANDROID_REALBOX, FeatureState.DISABLED_IN_PROD);
+
+    public static final CachedFlag sDebounceKeyboardVisibility =
+            newFlag(
+                    OmniboxFeatureList.OMNIBOX_DEBOUNCE_KEYBOARD_VISIBILITY,
+                    FeatureState.ENABLED_IN_PROD);
 
     public static final CachedFlag sPostDelayedTaskFocusTab =
             newFlag(OmniboxFeatureList.POST_DELAYED_TASK_FOCUS_TAB, FeatureState.ENABLED_IN_PROD);
@@ -129,85 +148,181 @@ public class OmniboxFeatures {
     public static final CachedFlag sOmniboxSiteSearch =
             newFlag(OmniboxFeatureList.OMNIBOX_SITE_SEARCH, FeatureState.ENABLED_IN_TEST);
 
-    public static final CachedFlag sOmniboxMultimodalInput =
-            newFlag(OmniboxFeatureList.OMNIBOX_MULTIMODAL_INPUT, FeatureState.ENABLED_IN_TEST);
+    public static final CachedFlag sStarterPackExpansion =
+            newFlag(OmniboxFeatureList.STARTER_PACK_EXPANSION, FeatureState.ENABLED_IN_PROD);
 
-    public static final BooleanCachedFeatureParam sShowDedicatedModeButton =
-            newBooleanParam(sOmniboxMultimodalInput, "show_dedicated_mode_button", false);
+    /**
+     * Opens AI Mode queries submitted from the Omnibox while on a web page in a new tab, instead of
+     * navigating away from the current page.
+     */
+    private static final CachedFlag sOmniboxAimOpenInNewTab =
+            newFlag(OmniboxFeatureList.OMNIBOX_AIM_OPEN_IN_NEW_TAB, FeatureState.ENABLED_IN_TEST);
 
-    public static final BooleanCachedFeatureParam sShowTryAiModeHintInDedicatedModeButton =
-            newBooleanParam(sOmniboxMultimodalInput, "show_try_aimode_hint_in_mode_button", false);
+    public static final CachedFlag sOmniboxSessionlessVoiceSearch =
+            newFlag(
+                    OmniboxFeatureList.OMNIBOX_SESSIONLESS_VOICE_SEARCH,
+                    FeatureState.ENABLED_IN_PROD);
 
-    public static final BooleanCachedFeatureParam sShowImageGenerationButtonInIncognito =
-            newBooleanParam(sOmniboxMultimodalInput, "show_image_gen_button_in_incognito", true);
+    public static final CachedFlag sSuppressStatusIconDuringHttpNavigation =
+            newFlag(
+                    OmniboxFeatureList.SUPPRESS_STATUS_ICON_DURING_HTTP_NAVIGATION,
+                    FeatureState.ENABLED_IN_PROD);
 
-    public static final BooleanCachedFeatureParam sCompactFusebox =
-            newBooleanParam(sOmniboxMultimodalInput, "compact_fusebox", false);
+    private static final CachedFlag sOmniboxMultimodalInput =
+            newFlag(OmniboxFeatureList.OMNIBOX_MULTIMODAL_INPUT, FeatureState.ENABLED_IN_PROD);
 
-    public static final BooleanCachedFeatureParam sMultiattachmentFusebox =
-            newBooleanParam(sOmniboxMultimodalInput, "multi_context", false);
+    public static final CachedFlag sOmniboxFuseboxPopupVariations =
+            newFlag(
+                    OmniboxFeatureList.OMNIBOX_FUSEBOX_POPUP_VARIATIONS,
+                    FeatureState.ENABLED_IN_TEST);
+
+    public static final CachedFlag sFuseboxUserEdModelSubtitles =
+            newFlag(
+                    OmniboxFeatureList.OMNIBOX_FUSEBOX_USER_ED_MODEL_SUBTITLES,
+                    FeatureState.DISABLED_IN_PROD);
+
+    public static final CachedFlag sFuseboxUserEdPlusButtonIph =
+            newFlag(
+                    OmniboxFeatureList.OMNIBOX_FUSEBOX_USER_ED_PLUS_BUTTON_IPH,
+                    FeatureState.DISABLED_IN_PROD);
+
+    public static final CachedFlag sFuseboxUserEdTabPickerIph =
+            newFlag(
+                    OmniboxFeatureList.OMNIBOX_FUSEBOX_USER_ED_TAB_PICKER_IPH,
+                    FeatureState.DISABLED_IN_PROD);
+
+    public static final CachedFlag sFuseboxUserEdFakeboxAnimation =
+            newFlag(
+                    OmniboxFeatureList.OMNIBOX_FUSEBOX_USER_ED_FAKEBOX_ANIMATION,
+                    FeatureState.DISABLED_IN_PROD);
+
+    public static final CachedFlag sFuseboxUserEdGuidedTour =
+            newFlag(
+                    OmniboxFeatureList.OMNIBOX_FUSEBOX_USER_ED_GUIDED_TOUR,
+                    FeatureState.DISABLED_IN_PROD);
 
     public static final BooleanCachedFeatureParam sRedirectComposeplateButton =
-            newBooleanParam(sOmniboxMultimodalInput, "redirect_composeplate_button", true);
+            newBooleanParam(sOmniboxMultimodalInput, "redirect_composeplate_button", false);
 
     /** A necessary but not sufficient condition to show the current tab button. */
     public static final BooleanCachedFeatureParam sAllowCurrentTab =
             newBooleanParam(sOmniboxMultimodalInput, "allow_current_tab", true);
 
     /**
-     * If the expanded set of inputs (model picker as well as canvas tool) should be options. These
-     * new types, as well as all existing types, should be driven through PEC instead of hard coded
-     * into the client when this param is enabled.
+     * Whether the bottom sheet popup should be shown for multimodal input.
      */
-    public static final BooleanCachedFeatureParam sShowModelPicker =
-            newBooleanParam(sOmniboxMultimodalInput, "show_model_picker", false);
+    private static final BooleanCachedFeatureParam sMultimodalShowBottomSheetPopup =
+            newBooleanParam(sOmniboxMultimodalInput, "show_bottom_sheet_popup", false);
 
-    public static final CachedFlag sMultilineEditField =
-            newFlag(OmniboxFeatureList.MULTILINE_EDIT_FIELD, FeatureState.ENABLED_IN_PROD);
+    /**
+     * Whether the bottom sheet popup should be shown for fusebox popup variations.
+     *
+     * <p>Defaults to true: the bottom sheet is the pre-variations behavior on mobile, so it must
+     * remain in place both when {@link #sOmniboxFuseboxPopupVariations} is disabled and when an arm
+     * of that study leaves this param unset. Arms that want the anchored context menu must opt out
+     * explicitly. Desktop is unaffected, as {@link #shouldShowBottomSheetPopup()} returns early
+     * there and always shows the context menu.
+     */
+    private static final BooleanCachedFeatureParam sFuseboxPopupShowBottomSheet =
+            newBooleanParam(sOmniboxFuseboxPopupVariations, "show_bottom_sheet_popup", true);
 
-    public static final BooleanCachedFeatureParam sWrapAutocompleteText =
-            newBooleanParam(sOmniboxMultimodalInput, "wrap_autocomplete_text", false);
+    /**
+     * Whether the popup should use a horizontal carousel for attachments. This is private to ensure
+     * that callers use {@link #shouldUseCarousel()} which also checks if the platform is desktop.
+     *
+     * <p>Defaults to true: the carousel is the pre-variations behavior, so it must remain in place
+     * both when {@link #sOmniboxFuseboxPopupVariations} is disabled and when an arm of that study
+     * leaves this param unset. Arms that want the vertical list must opt out explicitly.
+     */
+    private static final BooleanCachedFeatureParam sFuseboxPopupCarousel =
+            newBooleanParam(sOmniboxFuseboxPopupVariations, "fusebox_popup_carousel", true);
 
-    public static final CachedFlag sAndroidHubSearchTabGroups =
-            newFlag(OmniboxFeatureList.ANDROID_HUB_SEARCH_TAB_GROUPS, FeatureState.ENABLED_IN_PROD);
+    /**
+     * Whether the horizontal attachments carousel should be scrollable. This is private to ensure
+     * that callers use {@link #shouldUseScrollableCarousel()}.
+     */
+    private static final BooleanCachedFeatureParam sFuseboxPopupScrollableCarousel =
+            newBooleanParam(
+                    sOmniboxFuseboxPopupVariations, "fusebox_popup_scrollable_carousel", false);
 
-    public static final CachedFlag sOmniboxImprovementForLFF =
-            newFlag(OmniboxFeatureList.OMNIBOX_IMPROVEMENT_FOR_LFF, FeatureState.DISABLED);
+    /**
+     * Whether the popup should use an accordion for tools. This is private to ensure that callers
+     * use {@link #hasAccordion()} which also checks if the platform is desktop.
+     */
+    private static final BooleanCachedFeatureParam sFuseboxPopupAccordion =
+            newBooleanParam(sOmniboxFuseboxPopupVariations, "fusebox_popup_use_accordion", false);
 
-    public static final CachedFlag sRemoveSearchReadyOmnibox =
-            newFlag(OmniboxFeatureList.REMOVE_SEARCH_READY_OMNIBOX, FeatureState.DISABLED);
+    /** Whether the "Ask about this page" item should be placed first, before attachments. */
+    private static final BooleanCachedFeatureParam sFuseboxPopupPutCurrentTabFirst =
+            newBooleanParam(
+                    sOmniboxFuseboxPopupVariations, "fusebox_popup_put_current_tab_first", false);
+
+    public static final BooleanCachedFeatureParam sUseAskHintForNtp =
+            newBooleanParam(sOmniboxMultimodalInput, "use_ask_hint_for_ntp", false);
+
+    public static final BooleanCachedFeatureParam sShowNtpPlusButton =
+            newBooleanParam(sOmniboxMultimodalInput, "show_ntp_plus_button", true);
+
+    public static final BooleanCachedFeatureParam sFocusFuseboxFromNtpPlusButton =
+            newBooleanParam(sOmniboxMultimodalInput, "focus_fusebox_from_ntp_plus_button", false);
+
+    public static final CachedFlag sAIMSuppressVerbatimMatch =
+            newFlag(OmniboxFeatureList.AIM_SUPPRESS_VERBATIM_MATCH, FeatureState.ENABLED_IN_PROD);
+
+    /**
+     * Gates the AI Mode entrypoint for third party search engines. Even when enabled, the
+     * entrypoint is additionally gated per search engine on whether that engine declares an {@code
+     * AiModeButtonUiConfig}.
+     */
+    public static final CachedFlag sAim3pEntrypoint =
+            newFlag(OmniboxFeatureList.AIM3P_ENTRYPOINT, FeatureState.ENABLED_IN_PROD);
+
+    // Shows the preview match's favicon in the status view. Originally and incorrectly called exact
+    // match. The feature string remains exact, but java code should be updated to the right name.
+    public static final CachedFlag sPreviewMatchFavicons =
+            newFlag(OmniboxFeatureList.EXACT_MATCH_FAVICONS, FeatureState.ENABLED_IN_PROD);
 
     public static final CachedFlag sServeJavaCachedZeroSuggest =
             newFlag(
                     OmniboxFeatureList.SERVE_JAVA_CACHED_ZERO_SUGGEST,
+                    FeatureState.DISABLED_IN_TEST);
+
+    public static final CachedFlag sResetSuggestionsScroll =
+            newFlag(OmniboxFeatureList.RESET_SUGGESTIONS_SCROLL, FeatureState.DISABLED_IN_PROD);
+
+    /**
+     * Starts the typed-text autocomplete request right after the next frame is drawn rather than
+     * after a fixed delay. See b/578525544.
+     */
+    private static final CachedFlag sOmniboxPostFrameAutocompleteStart =
+            newFlag(
+                    OmniboxFeatureList.OMNIBOX_POST_FRAME_AUTOCOMPLETE_START,
+                    FeatureState.ENABLED_IN_TEST);
+
+    public static final CachedFlag sOmniboxDisableTabsForCanvas =
+            newFlag(
+                    OmniboxFeatureList.OMNIBOX_DISABLE_TABS_FOR_CANVAS,
                     FeatureState.ENABLED_IN_PROD);
 
-    public static final BooleanCachedFeatureParam sRemoveSroIncludingVerbatimMatch =
-            newBooleanParam(
-                    sRemoveSearchReadyOmnibox, "remove_sro_including_verbatim_match", false);
-    public static final IntCachedFeatureParam sGeolocationRequestTimeoutMinutes =
-            newIntParam(
-                    sUseFusedLocationProvider,
-                    "geolocation_request_timeout_minutes",
-                    DEFAULT_GEOLOCATION_REQUEST_TIMEOUT_MIN);
+    /** Shows a close button on open tab suggestions in the Android Tab Search overlay. */
+    public static final CachedFlag sAndroidTabSearchCloseTabButton =
+            newFlag(
+                    OmniboxFeatureList.ANDROID_TAB_SEARCH_CLOSE_TAB_BUTTON,
+                    FeatureState.DISABLED_IN_PROD);
 
-    public static final IntCachedFeatureParam sGeolocationRequestMaxLocationAge =
-            newIntParam(
-                    sUseFusedLocationProvider,
-                    "geolocation_request_max_location_age_millis",
-                    (int) (5 * DateUtils.MINUTE_IN_MILLIS));
+    /**
+     * Delegates Omnibox, New Tab Page and toolbar mic voice capture and transcription to the Google
+     * app Voice Plate.
+     */
+    public static final CachedFlag sOmniboxVoicePlateIntent =
+            newFlag(OmniboxFeatureList.OMNIBOX_VOICE_PLATE_INTENT, FeatureState.ENABLED_IN_TEST);
 
-    public static final IntCachedFeatureParam sGeolocationRequestUpdateInterval =
-            newIntParam(
-                    sUseFusedLocationProvider,
-                    "geolocation_request_min_update_interval_millis",
-                    (int) (9 * DateUtils.MINUTE_IN_MILLIS));
-
-    public static final IntCachedFeatureParam sGeolocationRequestPriority =
-            newIntParam(
-                    sUseFusedLocationProvider,
-                    "geolocation_request_priority",
-                    Priority.PRIORITY_BALANCED_POWER_ACCURACY);
+    /**
+     * Sources Omnibox suggestion icons from native vector icon definitions (rasterized SkPaths,
+     * shared with desktop) instead of Android XML drawables.
+     */
+    private static final CachedFlag sOmniboxNativeVectorIcons =
+            newFlag(OmniboxFeatureList.OMNIBOX_NATIVE_VECTOR_ICONS, FeatureState.DISABLED_IN_PROD);
 
     public static final IntCachedFeatureParam sTouchDownTriggerMaxPrefetchesPerSession =
             newIntParam(
@@ -215,57 +330,14 @@ public class OmniboxFeatures {
                     "max_prefetches_per_omnibox_session",
                     DEFAULT_MAX_PREFETCHES_PER_OMNIBOX_SESSION);
 
-    public static final IntCachedFeatureParam sJumpStartOmniboxMemoryThresholdKb =
-            newIntParam(sJumpStartOmnibox, "jump_start_memory_threshold_kb", 2 * 1024 * 1024);
-
-    public static final IntCachedFeatureParam sJumpStartOmniboxMinAwayTimeMinutes =
-            newIntParam(sJumpStartOmnibox, "jump_start_min_away_time_minutes", 15);
-
-    public static final IntCachedFeatureParam sJumpStartOmniboxMaxAwayTimeMinutes =
-            newIntParam(sJumpStartOmnibox, "jump_start_max_away_time_minutes", 8 * 60);
-
     public static final IntCachedFeatureParam sPostDelayedTaskFocusTabTimeMillis =
             newIntParam(sPostDelayedTaskFocusTab, "post_delayed_task_focus_tab_time_millis", 0);
 
-    // This parameter permits JSO to include additional page classifications when caching/serving
-    // suggestions on SearchActivity.
-    public static final BooleanCachedFeatureParam sJumpStartOmniboxCoverRecentlyVisitedPage =
-            newBooleanParam(sJumpStartOmnibox, "jump_start_cover_recently_visited_page", false);
-
-    // This parameter enables the hub search entrypoints on the tab groups pane.
-    public static final BooleanCachedFeatureParam sAndroidHubSearchEnableOnTabGroupsPane =
-            newBooleanParam(sAndroidHubSearchTabGroups, "enable_hub_search_tab_groups_pane", true);
-
-    // This parameter enables the tab group string on the hub search box entrypoint.
-    public static final BooleanCachedFeatureParam sAndroidHubSearchEnableTabGroupStrings =
-            newBooleanParam(
-                    sAndroidHubSearchTabGroups, "enable_hub_search_tab_group_strings", false);
-
-    // This parameter enables showing the switch-to-tab chip on large form factors.
-    public static final BooleanCachedFeatureParam sOmniboxImprovementForLFFSwitchToTabChip =
-            newBooleanParam(sOmniboxImprovementForLFF, "switch_to_tab_chip", false);
-
-    // This parameter enables removing suggestion via "x" button.
-    public static final BooleanCachedFeatureParam
-            sOmniboxImprovementForLFFRemoveSuggestionViaButton =
-                    newBooleanParam(
-                            sOmniboxImprovementForLFF, "remove_suggestion_via_button", false);
-
-    // This parameter enables persisting editing state.
-    public static final BooleanCachedFeatureParam sOmniboxImprovementForLFFPersistEditingState =
-            newBooleanParam(sOmniboxImprovementForLFF, "persist_editing_state", false);
-
     // Omnibox Diagnostics
     private static final CachedFlag sDiagnostics =
-            newFlag(OmniboxFeatureList.DIAGNOSTICS, FeatureState.DISABLED);
+            newFlag(OmniboxFeatureList.DIAGNOSTICS, FeatureState.DISABLED_IN_PROD);
     public static final BooleanCachedFeatureParam sDiagInputConnection =
             newBooleanParam(sDiagnostics, "omnibox_diag_input_connection", false);
-
-    /** See {@link #setShouldRetainOmniboxOnFocusForTesting(boolean)}. */
-    private static @Nullable Boolean sShouldRetainOmniboxOnFocusForTesting;
-
-    /** When enabled, Jump Start Omnibox is activated and can engage if the feature is enabled. */
-    private static @Nullable Boolean sActivateJumpStartOmnibox;
 
     /**
      * Create an instance of a CachedFeatureFlag.
@@ -278,8 +350,10 @@ public class OmniboxFeatures {
                 new CachedFlag(
                         OmniboxFeatureMap.getInstance(),
                         featureName,
-                        /* defaultValue= */ state == FeatureState.ENABLED_IN_PROD,
-                        /* defaultValueInTests= */ state != FeatureState.DISABLED);
+                        /* defaultValue= */ state == FeatureState.ENABLED_IN_PROD
+                                || state == FeatureState.DISABLED_IN_TEST,
+                        /* defaultValueInTests= */ state == FeatureState.ENABLED_IN_PROD
+                                || state == FeatureState.ENABLED_IN_TEST);
         sCachedFlags.add(cachedFlag);
         return cachedFlag;
     }
@@ -337,31 +411,91 @@ public class OmniboxFeatures {
     }
 
     /**
-     * Returns whether the omnibox's recycler view pool should be pre-warmed prior to initial use.
-     */
-    public static boolean shouldPreWarmRecyclerViewPool() {
-        return !isLowMemoryDevice();
-    }
-
-    /**
-     * Returns whether the device is to be considered low-end for any memory intensive operations.
-     */
-    public static boolean isLowMemoryDevice() {
-        if (sIsLowMemoryDevice == null) {
-            sIsLowMemoryDevice =
-                    (SysUtils.amountOfPhysicalMemoryKB() < LOW_MEMORY_THRESHOLD_KB
-                            && !CommandLine.getInstance()
-                                    .hasSwitch(BaseSwitches.DISABLE_LOW_END_DEVICE_MODE));
-        }
-        return sIsLowMemoryDevice;
-    }
-
-    /**
-     * Returns whether a touch down event on a search suggestion should send a signal to prefetch
+     * Returns whether a touch-down event on a search suggestion should send a signal to prefetch
      * the corresponding page.
      */
     public static boolean isTouchDownTriggerForPrefetchEnabled() {
         return sTouchDownTriggerForPrefetch.isEnabled();
+    }
+
+    /**
+     * Returns whether off-main-thread (OMT) prefetch of search suggestions upon touch down is
+     * enabled on Android.
+     */
+    public static boolean isPrefetchSelectedSuggestionsOmtAndroidEnabled() {
+        return sPrefetchSelectedSuggestionsOmtAndroid.isEnabled()
+                && Build.VERSION.SDK_INT >= Build.VERSION_CODES.BAKLAVA;
+    }
+
+    /**
+     * Returns whether the AI Mode entrypoint is permitted for third party search engines. A true
+     * value does not imply the entrypoint is shown: the active search engine must also declare an
+     * {@code AiModeButtonUiConfig}.
+     */
+    public static boolean isAim3pEntrypointEnabled() {
+        return sAim3pEntrypoint.isEnabled();
+    }
+
+    /** Returns whether AI Mode queries submitted from a web page should open in a new tab. */
+    public static boolean isAimOpenInNewTabEnabled() {
+        return sOmniboxAimOpenInNewTab.isEnabled();
+    }
+
+    private static @Nullable Boolean sDebounceKeyboardVisibilityForTesting;
+
+    /** Returns whether keyboard visibility transitions should be debounced. */
+    public static boolean isDebounceKeyboardVisibilityEnabled() {
+        if (sDebounceKeyboardVisibilityForTesting != null) {
+            return sDebounceKeyboardVisibilityForTesting;
+        }
+        return sDebounceKeyboardVisibility.isEnabled();
+    }
+
+    /** Modifies the output of {@link #isDebounceKeyboardVisibilityEnabled()} for testing. */
+    public static void setDebounceKeyboardVisibilityForTesting(@Nullable Boolean value) {
+        sDebounceKeyboardVisibilityForTesting = value;
+        ResettersForTesting.register(() -> sDebounceKeyboardVisibilityForTesting = null);
+    }
+
+    /**
+     * Returns whether the UrlBar should switch IME configuration between URL entry and natural text
+     * composition based on the active request type.
+     */
+    public static boolean isUrlBarAimNaturalTextImeEnabled() {
+        if (sUrlBarAimNaturalTextImeForTesting != null) {
+            return sUrlBarAimNaturalTextImeForTesting;
+        }
+        return sUrlBarAimNaturalTextIme.isEnabled();
+    }
+
+    /** Modifies the output of {@link #isUrlBarAimNaturalTextImeEnabled()} for testing. */
+    public static void setUrlBarAimNaturalTextImeForTesting(@Nullable Boolean value) {
+        sUrlBarAimNaturalTextImeForTesting = value;
+        ResettersForTesting.register(() -> sUrlBarAimNaturalTextImeForTesting = null);
+    }
+
+    /**
+     * Returns whether zero-suggest prefetch should be triggered when a page finishes loading on
+     * Android, aligning with Desktop's page-load and tab-switch behavior.
+     */
+    public static boolean isZeroSuggestPrefetchOnPageLoadAndTabSwitchEnabled() {
+        return sZeroSuggestPrefetchOnPageLoadAndTabSwitch.isEnabled();
+    }
+
+    /**
+     * Returns whether the typed-text autocomplete request should be started right after the next
+     * frame is drawn, rather than after a fixed delay.
+     */
+    public static boolean isPostFrameAutocompleteStartEnabled() {
+        return sOmniboxPostFrameAutocompleteStart.isEnabled();
+    }
+
+    /**
+     * Returns whether suggestion icons should be sourced from native vector icon definitions
+     * (rasterized SkPaths) rather than Android XML drawables.
+     */
+    public static boolean isNativeVectorIconsEnabled() {
+        return sOmniboxNativeVectorIcons.isEnabled();
     }
 
     /**
@@ -370,12 +504,6 @@ public class OmniboxFeatures {
      */
     public static int getMaxPrefetchesPerOmniboxSession() {
         return sTouchDownTriggerMaxPrefetchesPerSession.getValue();
-    }
-
-    /** Indicate a low memory device for testing purposes. */
-    public static void setIsLowMemoryDeviceForTesting(boolean isLowMemDevice) {
-        sIsLowMemoryDevice = isLowMemDevice;
-        ResettersForTesting.register(() -> sIsLowMemoryDevice = null);
     }
 
     /**
@@ -388,86 +516,81 @@ public class OmniboxFeatures {
         return inputCount >= DEFAULT_RICH_INLINE_MIN_CHAR;
     }
 
-    /** Modifies the output of {@link #shouldRetainOmniboxOnFocus()} for testing. */
-    public static void setShouldRetainOmniboxOnFocusForTesting(Boolean shouldRetainOmniboxOnFocus) {
-        sShouldRetainOmniboxOnFocusForTesting = shouldRetainOmniboxOnFocus;
-        ResettersForTesting.register(() -> sShouldRetainOmniboxOnFocusForTesting = null);
+    /** Modifies the output of {@link #shouldShowBottomSheetPopup()} for testing. */
+    public static void setShowBottomSheetPopupForTesting(boolean value) {
+        sMultimodalShowBottomSheetPopup.setForTesting(value);
+        sFuseboxPopupShowBottomSheet.setForTesting(value);
+    }
+
+    /** Modifies the output of {@link #shouldUseCarousel()} for testing. */
+    public static void setUseCarouselForTesting(boolean value) {
+        sFuseboxPopupCarousel.setForTesting(value);
+    }
+
+    /** Modifies the output of {@link #shouldUseScrollableCarousel()} for testing. */
+    public static void setUseScrollableCarouselForTesting(boolean value) {
+        sFuseboxPopupScrollableCarousel.setForTesting(value);
+    }
+
+    /** Modifies the output of {@link #hasAccordion()} for testing. */
+    public static void setUseAccordionForTesting(boolean value) {
+        sFuseboxPopupAccordion.setForTesting(value);
+    }
+
+    /** Modifies the output of {@link #shouldPutCurrentTabFirst()} for testing. */
+    public static void setPutCurrentTabFirstForTesting(boolean value) {
+        sFuseboxPopupPutCurrentTabFirst.setForTesting(value);
+    }
+
+    /** Returns whether the bottom sheet popup should be shown. */
+    public static boolean shouldShowBottomSheetPopup() {
+        if (OmniboxCapabilities.isDesktopPlatform()) {
+            return false;
+        }
+        return sOmniboxFuseboxPopupVariations.isEnabled()
+                ? sFuseboxPopupShowBottomSheet.getValue()
+                : sMultimodalShowBottomSheetPopup.getValue();
+    }
+
+    /** Returns whether the popup should use a horizontal carousel for attachments. */
+    public static boolean shouldUseCarousel() {
+        return shouldShowBottomSheetPopup() && sFuseboxPopupCarousel.getValue();
+    }
+
+    /** Returns whether the popup should use a scrollable carousel for attachments. */
+    public static boolean shouldUseScrollableCarousel() {
+        return shouldUseCarousel() && sFuseboxPopupScrollableCarousel.getValue();
+    }
+
+    /** Returns whether the popup should use a collapsible accordion for tools. */
+    public static boolean hasAccordion() {
+        if (OmniboxCapabilities.isDesktopPlatform()) {
+            return false;
+        }
+        return sFuseboxPopupAccordion.getValue();
+    }
+
+    /** Returns whether "Ask about this page" should be placed first before attachments. */
+    public static boolean shouldPutCurrentTabFirst() {
+        return sFuseboxPopupPutCurrentTabFirst.getValue();
     }
 
     /**
-     * @return Whether the contents of the omnibox should be retained on focus as opposed to being
-     *     cleared. When {@code true} and the omnibox contents are retained, focus events will also
-     *     result in the omnibox contents being fully selected so as to allow for easy replacement
-     *     by the user. Note that only large screen devices with an attached keyboard and precision
-     *     pointer will exhibit a change in behavior when the feature flag is enabled.
+     * Returns whether the popup has a pinned section between the attachments and the "More options"
+     * button, which holds the pinned current tab and pinned tools.
      */
-    public static boolean shouldRetainOmniboxOnFocus() {
-        if (sShouldRetainOmniboxOnFocusForTesting != null) {
-            return sShouldRetainOmniboxOnFocusForTesting;
-        }
-        return DeviceFormFactor.isTablet()
-                && DeviceInput.supportsAlphabeticKeyboard()
-                && DeviceInput.supportsPrecisionPointer();
+    public static boolean hasFuseboxPinnedSection() {
+        return sOmniboxFuseboxPopupVariations.isEnabled() && !shouldUseScrollableCarousel();
     }
 
     /**
-     * Returns true if Jump-Start Omnibox should engage, redirecting the user to the SearchActivity.
+     * Checks whether the fusebox is enabled for the current combination of context, device and flag
+     * state, disabling the fusebox on unsupported device and experience configurations.
      */
-    public static boolean shouldJumpStartOmniboxEngage() {
-        long elapsedTimeSinceLastExit = getTimeSinceLastExit();
-        return isJumpStartOmniboxEnabled()
-                && (elapsedTimeSinceLastExit
-                        >= sJumpStartOmniboxMinAwayTimeMinutes.getValue()
-                                * TimeUtils.MILLISECONDS_PER_MINUTE)
-                && (elapsedTimeSinceLastExit
-                        < sJumpStartOmniboxMaxAwayTimeMinutes.getValue()
-                                * TimeUtils.MILLISECONDS_PER_MINUTE);
-    }
-
-    /** Returns the cached value of the Jump-Start settings toggle. */
-    public static boolean isJumpStartOmniboxEnabled() {
-        if (!OmniboxFeatures.sJumpStartOmnibox.isEnabled()) return false;
-        if (sActivateJumpStartOmnibox == null) {
-            boolean isEligibleDevice =
-                    !DeviceFormFactor.isTablet()
-                            && SysUtils.amountOfPhysicalMemoryKB()
-                                    <= sJumpStartOmniboxMemoryThresholdKb.getValue();
-            sActivateJumpStartOmnibox = sPrefs.getBoolean(KEY_JUMP_START_OMNIBOX, isEligibleDevice);
-            @OmniboxJumpStartState
-            int state =
-                    isEligibleDevice
-                            ? sActivateJumpStartOmnibox
-                                    ? OmniboxJumpStartState.ENABLED // Eligible and activated
-                                    : OmniboxJumpStartState.DISABLED_BY_USER // Eligible only
-                            : OmniboxJumpStartState.NOT_ELIGIBLE; // Not eligible.
-            RecordHistogram.recordEnumeratedHistogram(
-                    "Android.Omnibox.JumpStartState", state, OmniboxJumpStartState.COUNT);
+    public static boolean isMultimodalInputEnabled(Context context) {
+        if (!OmniboxCapabilities.isFuseboxSupportedDeviceType()) {
+            return false;
         }
-        return sActivateJumpStartOmnibox;
-    }
-
-    /** Updates the cached value of the Jump-Start settings toggle. */
-    public static void setJumpStartOmniboxEnabled(boolean isEnabled) {
-        assert OmniboxFeatures.sJumpStartOmnibox.isEnabled();
-        sActivateJumpStartOmnibox = isEnabled;
-        sPrefs.edit().putBoolean(KEY_JUMP_START_OMNIBOX, isEnabled).apply();
-    }
-
-    /** Returns the time elapsed since the user exited Chrome, expressed in milliseconds. */
-    public static long getTimeSinceLastExit() {
-        return TimeUtils.currentTimeMillis() - sPrefs.getLong(KEY_LAST_EXIT_TIMESTAMP, 0L);
-    }
-
-    /** Record the current time as the time the User exited Chrome. */
-    public static void updateLastExitTimestamp() {
-        sPrefs.edit().putLong(KEY_LAST_EXIT_TIMESTAMP, TimeUtils.currentTimeMillis()).apply();
-    }
-
-    public static boolean allowMultilineEditField() {
-        return (!DeviceFormFactor.isTablet() && sMultilineEditField.isEnabled());
-    }
-
-    public static boolean shouldJumpStartOmnibox() {
-        return isJumpStartOmniboxEnabled();
+        return sOmniboxMultimodalInput.isEnabled();
     }
 }

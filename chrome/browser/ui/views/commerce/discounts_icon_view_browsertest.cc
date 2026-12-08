@@ -3,21 +3,22 @@
 // found in the LICENSE file.
 
 #include "base/time/default_clock.h"
+#include "chrome/browser/ui/actions/chrome_action_id.h"
 #include "chrome/browser/ui/browser_element_identifiers.h"
+#include "chrome/browser/ui/commerce/commerce_ui_tab_helper.h"
 #include "chrome/browser/ui/commerce/mock_commerce_ui_tab_helper.h"
-#include "chrome/browser/ui/tabs/public/tab_features.h"
+#include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/test/test_browser_ui.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
-#include "chrome/browser/ui/views/location_bar/icon_label_bubble_view.h"
-#include "chrome/browser/ui/views/location_bar/location_bar_view.h"
+#include "chrome/browser/ui/views/frame/toolbar_button_provider.h"
+#include "chrome/browser/ui/views/page_action/page_action_view_interface.h"
+#include "chrome/browser/ui/views/page_action/test_support/page_action_test_accessor.h"
 #include "chrome/browser/ui/views/toolbar/toolbar_view.h"
 #include "chrome/test/base/ui_test_utils.h"
-#include "components/commerce/core/commerce_feature_list.h"
 #include "components/commerce/core/test_utils.h"
 #include "components/strings/grit/components_strings.h"
 #include "content/public/test/browser_test.h"
 #include "ui/base/interaction/element_identifier.h"
-#include "ui/base/interaction/element_tracker.h"
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/views/interaction/element_tracker_views.h"
 
@@ -49,10 +50,9 @@ class DiscountsIconViewBrowserTest : public UiBrowserTest {
 
     // Setup discount response in tab helper
     MockCommerceUiTabHelper* mock_tab_helper =
-        static_cast<MockCommerceUiTabHelper*>(browser()
-                                                  ->GetActiveTabInterface()
-                                                  ->GetTabFeatures()
-                                                  ->commerce_ui_tab_helper());
+        static_cast<MockCommerceUiTabHelper*>(
+            commerce::CommerceUiTabHelper::From(
+                browser()->GetActiveTabInterface()));
     ON_CALL(*mock_tab_helper, ShouldShowDiscountsIconView)
         .WillByDefault(testing::Return(true));
     ON_CALL(*mock_tab_helper, GetDiscounts)
@@ -68,33 +68,31 @@ class DiscountsIconViewBrowserTest : public UiBrowserTest {
       EXPECT_CALL(*mock_tab_helper, ShouldExpandPageActionIcon)
           .WillRepeatedly(testing::Return(false));
     }
-
-    // Manually trigger the discounts page action.
-    browser()
-        ->GetActiveTabInterface()
-        ->GetTabFeatures()
-        ->commerce_ui_tab_helper()
-        ->UpdateDiscountsIconView();
   }
 
   void ShowUi(const std::string& name) override {
     ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), GURL(kTestURL)));
+
+    // Manually trigger the discounts page action.
+    commerce::CommerceUiTabHelper::From(browser()->GetActiveTabInterface())
+        ->UpdateDiscountsIconView();
   }
 
   bool VerifyUi() override {
-    auto* icon = GetIcon();
-    if (!icon) {
+    page_actions::PageActionTestAccessor accessor(browser(),
+                                                  kActionCommerceDiscounts);
+    if (!accessor.GetVisible()) {
       return false;
     }
 
     std::string test_name =
         testing::UnitTest::GetInstance()->current_test_info()->name();
     if (test_name == "InvokeUi_show_discounts_icon_with_label") {
-      EXPECT_TRUE(icon->ShouldShowLabel());
-      EXPECT_EQ(icon->GetText(),
+      EXPECT_TRUE(accessor.ShouldShowSuggestionChip());
+      EXPECT_EQ(accessor.GetText(),
                 l10n_util::GetStringUTF16(IDS_DISCOUNT_ICON_EXPANDED_TEXT));
     } else if (test_name == "InvokeUi_show_discounts_icon_only") {
-      EXPECT_FALSE(icon->ShouldShowLabel());
+      EXPECT_FALSE(accessor.ShouldShowSuggestionChip());
     }
     return true;
   }
@@ -107,18 +105,7 @@ class DiscountsIconViewBrowserTest : public UiBrowserTest {
 
  protected:
   content::WebContents* GetWebContents() {
-    return browser()->tab_strip_model()->GetActiveWebContents();
-  }
-
-  IconLabelBubbleView* GetIcon() {
-    const ui::ElementContext context =
-        views::ElementTrackerViews::GetContextForView(GetLocationBarView());
-    views::View* matched_view =
-        views::ElementTrackerViews::GetInstance()->GetFirstMatchingView(
-            kDiscountsChipElementId, context);
-
-    return matched_view ? views::AsViewClass<IconLabelBubbleView>(matched_view)
-                        : nullptr;
+    return browser()->GetTabStripModel()->GetActiveWebContents();
   }
 
  private:
@@ -126,10 +113,6 @@ class DiscountsIconViewBrowserTest : public UiBrowserTest {
 
   BrowserView* GetBrowserView() {
     return BrowserView::GetBrowserViewForBrowser(browser());
-  }
-
-  LocationBarView* GetLocationBarView() {
-    return GetBrowserView()->toolbar()->location_bar_view();
   }
 
   std::vector<commerce::DiscountInfo> discount_infos_;

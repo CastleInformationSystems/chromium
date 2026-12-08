@@ -30,7 +30,9 @@ pkg.depend(
         ref = "refs/heads/main",
         path = "starlark-libs/chromium-luci",
         # Take revision from https://chromium.googlesource.com/infra/chromium/.
-        revision = "376cadab27aecfdf70a1eb1ae18d12ca03f3a65c",
+        # The @chromium-luci revision in targets/PACKAGE.star should also be
+        # kept in sync with the revision here.
+        revision = "1ac486c7d3604e72ef386ec198865877529c342b",
     ),
 )
 
@@ -45,6 +47,7 @@ pkg.resources([
     "autoshard_exceptions.json",
     "dev/chromium-header.textpb",
     "lib/linux-default.json",
+    "lib/windows-default.json",
     "luci-analysis-dev.cfg",
     "luci-analysis.cfg",
     "luci-bisection-dev.cfg",

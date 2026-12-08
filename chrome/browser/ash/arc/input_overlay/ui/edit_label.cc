@@ -6,12 +6,12 @@
 
 #include "ash/accessibility/accessibility_controller.h"
 #include "ash/bubble/bubble_utils.h"
+#include "ash/resources/vector_icons/vector_icons.h"
 #include "ash/shell.h"
 #include "ash/style/typography.h"
 #include "base/notreached.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/time/time.h"
-#include "chrome/app/vector_icons/vector_icons.h"
 #include "chrome/browser/ash/arc/input_overlay/actions/action.h"
 #include "chrome/browser/ash/arc/input_overlay/actions/input_element.h"
 #include "chrome/browser/ash/arc/input_overlay/arc_input_overlay_metrics.h"
@@ -108,17 +108,19 @@ void EditLabel::PerformPulseAnimation(int pulse_count) {
   }
 
   auto* widget = GetWidget();
-  DCHECK(widget);
+  CHECK(widget, base::NotFatalUntil::M160);
 
   // Initiate pulse layer if it starts to pulse for the first time.
   if (pulse_count == 0) {
-    pulse_layer_ = std::make_unique<ui::Layer>(ui::LAYER_SOLID_COLOR);
+    pulse_layer_ = std::make_unique<ui::LayerSolidColor>();
+    pulse_layer_->SetName("EditLabel:Pulse");
     widget->GetLayer()->Add(pulse_layer_.get());
-    pulse_layer_->SetColor(widget->GetColorProvider()->GetColor(
-        cros_tokens::kCrosSysHighlightText));
+    pulse_layer_->SetColor(
+        SkColor4f::FromColor(widget->GetColorProvider()->GetColor(
+            cros_tokens::kCrosSysHighlightText)));
   }
 
-  DCHECK(pulse_layer_);
+  CHECK(pulse_layer_, base::NotFatalUntil::M160);
 
   // Initial bounds in its widget coordinate.
   auto view_bounds = ConvertRectToWidget(gfx::Rect(size()));
@@ -165,9 +167,9 @@ void EditLabel::Init() {
 }
 
 void EditLabel::SetLabelContent() {
-  DCHECK(!action_->IsDeleted());
+  CHECK(!action_->IsDeleted(), base::NotFatalUntil::M160);
   const auto& keys = action_->GetCurrentDisplayedInput().keys();
-  DCHECK(size_t(direction_index_) < keys.size());
+  CHECK(size_t(direction_index_) < keys.size(), base::NotFatalUntil::M160);
   std::u16string output_string = GetDisplayText(keys[size_t(direction_index_)]);
   if (action_->is_new() && output_string == kUnknownBind) {
     output_string = u"";
@@ -176,8 +178,8 @@ void EditLabel::SetLabelContent() {
   // Clear icon if it is a valid key for new action.
   SetImageModel(views::Button::STATE_NORMAL,
                 output_string.empty()
-                    ? ui::ImageModel::FromVectorIcon(kGameControlsEditPenIcon,
-                                                     kPenIconColor)
+                    ? ui::ImageModel::FromVectorIcon(
+                          ash::kGameControlsEditPenIcon, kPenIconColor)
                     : ui::ImageModel());
   // Set text label by `output_string` even it is empty to clear the text label.
   SetTextLabel(output_string);
@@ -201,7 +203,7 @@ void EditLabel::SetTextLabel(const std::u16string& text) {
 
 void EditLabel::SetNameTagState(bool is_error,
                                 const std::u16string& error_tooltip) {
-  DCHECK(parent());
+  CHECK(parent(), base::NotFatalUntil::M160);
   auto* parent_view = views::AsViewClass<EditLabels>(parent());
   parent_view->SetNameTagState(is_error, error_tooltip);
 }
@@ -248,7 +250,7 @@ void EditLabel::UpdateAccessibleName() {
 }
 
 void EditLabel::ChangeFocusToNextLabel() {
-  DCHECK(parent());
+  CHECK(parent(), base::NotFatalUntil::M160);
   if (auto* parent_view = views::AsViewClass<EditLabels>(parent())) {
     parent_view->FocusLabel();
   }
@@ -299,7 +301,7 @@ void EditLabel::OnBlur() {
 
   if (action_->is_new() && GetText().empty()) {
     SetImageModel(views::Button::STATE_NORMAL,
-                  ui::ImageModel::FromVectorIcon(kGameControlsEditPenIcon,
+                  ui::ImageModel::FromVectorIcon(ash::kGameControlsEditPenIcon,
                                                  kPenIconColor));
   }
   SetToDefault();
@@ -372,7 +374,7 @@ bool EditLabel::OnKeyPressed(const ui::KeyEvent& event) {
     default:
       NOTREACHED();
   }
-  DCHECK(input);
+  CHECK(input, base::NotFatalUntil::M160);
   controller_->OnInputBindingChange(action_, std::move(input));
   ChangeFocusToNextLabel();
   return true;

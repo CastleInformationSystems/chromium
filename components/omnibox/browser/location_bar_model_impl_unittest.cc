@@ -9,13 +9,13 @@
 #include "base/test/task_environment.h"
 #include "build/build_config.h"
 #include "components/contextual_tasks/public/features.h"
-#include "components/dom_distiller/core/url_constants.h"
-#include "components/dom_distiller/core/url_utils.h"
 #include "components/omnibox/browser/location_bar_model_delegate.h"
 #include "components/omnibox/browser/test_omnibox_client.h"
 #include "components/omnibox/common/omnibox_features.h"
 #include "components/omnibox/common/omnibox_focus_state.h"
 #include "components/search_engines/template_url_service.h"
+#include "components/web_distiller/core/url_constants.h"
+#include "components/web_distiller/core/url_utils.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "ui/base/ui_base_features.h"
@@ -157,11 +157,11 @@ TEST_F(LocationBarModelImplTest, FormatsReaderModeUrls) {
   EXPECT_EQ(u"www.example.com/article.html/TestSuffix",
             originalFormattedFullUrl);
 
-  GURL distilled = dom_distiller::url_utils::GetDistillerViewUrlFromUrl(
-      dom_distiller::kDomDistillerScheme, http_url, "title");
+  GURL distilled = web_distiller::url_utils::GetDistillerViewUrlFromUrl(
+      web_distiller::kWebDistillerScheme, http_url, "title");
   // Ensure the test is set up properly by checking the reader mode URL has
   // the reader mode scheme.
-  EXPECT_EQ(dom_distiller::kDomDistillerScheme, distilled.GetScheme());
+  EXPECT_EQ(web_distiller::kWebDistillerScheme, distilled.GetScheme());
   delegate()->SetURL(distilled);
 
   // The user should see the same URL seen for the original article.
@@ -171,8 +171,8 @@ TEST_F(LocationBarModelImplTest, FormatsReaderModeUrls) {
   // Similarly, https scheme should also be hidden, except from
   // GetFormattedFullURL, because kFormatUrlOmitDefaults does not omit https.
   const GURL https_url("https://www.example.com/article.html");
-  distilled = dom_distiller::url_utils::GetDistillerViewUrlFromUrl(
-      dom_distiller::kDomDistillerScheme, https_url, "title");
+  distilled = web_distiller::url_utils::GetDistillerViewUrlFromUrl(
+      web_distiller::kWebDistillerScheme, https_url, "title");
   delegate()->SetURL(distilled);
   EXPECT_EQ(originalDisplayUrl, model()->GetURLForDisplay());
   EXPECT_EQ(u"https://www.example.com/article.html/TestSuffix",
@@ -216,9 +216,11 @@ TEST_F(LocationBarModelImplTest, MAYBE_PreventElisionWorks) {
 TEST_F(LocationBarModelImplTest, GetVectorIcon) {
   delegate()->SetSecurityLevel(security_state::SecurityLevel::WARNING);
 
-  gfx::ImageSkia expected_icon =
-      gfx::CreateVectorIcon(vector_icons::kNotSecureWarningChromeRefreshIcon,
-                            gfx::kFaviconSize, gfx::kPlaceholderColor);
+  gfx::ImageSkia expected_icon = gfx::CreateVectorIcon(
+      features::IsRoundedIconsEnabled()
+          ? vector_icons::kWarningIcon
+          : vector_icons::kNotSecureWarningChromeRefreshOldIcon,
+      gfx::kFaviconSize, gfx::kPlaceholderColor);
 
   gfx::ImageSkia icon = gfx::CreateVectorIcon(
       model()->GetVectorIcon(), gfx::kFaviconSize, gfx::kPlaceholderColor);
@@ -248,9 +250,6 @@ TEST_F(LocationBarModelImplTest, GetPageClassification) {
 
   // Verify the page classification for prefetch and non-prefetch requests.
   EXPECT_EQ(OmniboxEventProto::OTHER, model.GetPageClassification());
-  EXPECT_EQ(OmniboxEventProto::OTHER, model.GetPageClassification());
-  EXPECT_EQ(OmniboxEventProto::OTHER,
-            model.GetPageClassification(/*is_prefetch=*/true));
   EXPECT_EQ(OmniboxEventProto::OTHER,
             model.GetPageClassification(/*is_prefetch=*/true));
 
@@ -259,9 +258,6 @@ TEST_F(LocationBarModelImplTest, GetPageClassification) {
 
   // Verify the page classification for prefetch and non-prefetch requests.
   EXPECT_EQ(OmniboxEventProto::INVALID_SPEC, model.GetPageClassification());
-  EXPECT_EQ(OmniboxEventProto::INVALID_SPEC, model.GetPageClassification());
-  EXPECT_EQ(OmniboxEventProto::INVALID_SPEC,
-            model.GetPageClassification(/*is_prefetch=*/true));
   EXPECT_EQ(OmniboxEventProto::INVALID_SPEC,
             model.GetPageClassification(/*is_prefetch=*/true));
 
@@ -275,22 +271,16 @@ TEST_F(LocationBarModelImplTest, GetPageClassification) {
   // Verify the page classification for prefetch and non-prefetch requests.
   EXPECT_EQ(OmniboxEventProto::INSTANT_NTP_WITH_OMNIBOX_AS_STARTING_FOCUS,
             model.GetPageClassification());
-  EXPECT_EQ(OmniboxEventProto::INSTANT_NTP_WITH_OMNIBOX_AS_STARTING_FOCUS,
-            model.GetPageClassification());
   EXPECT_EQ(OmniboxEventProto::NTP_ZPS_PREFETCH,
             model.GetPageClassification(/*is_prefetch=*/true));
-  EXPECT_EQ(OmniboxEventProto::NTP_ZPS_PREFETCH, model.GetPageClassification(
-                                                     /*is_prefetch=*/true));
 
   // Simulate the page URL being chrome://newtab/.
   EXPECT_CALL(delegate, IsNewTabPage()).WillRepeatedly(Return(false));
   EXPECT_CALL(delegate, IsNewTabPageURL(_)).WillRepeatedly(Return(true));
 
   // Verify the page classification for prefetch and non-prefetch requests.
-  EXPECT_EQ(OmniboxEventProto::NTP, model.GetPageClassification());
-  EXPECT_EQ(OmniboxEventProto::NTP, model.GetPageClassification());
-  EXPECT_EQ(OmniboxEventProto::NTP_ZPS_PREFETCH, model.GetPageClassification(
-                                                     /*is_prefetch=*/true));
+  EXPECT_EQ(OmniboxEventProto::INSTANT_NTP_WITH_OMNIBOX_AS_STARTING_FOCUS,
+            model.GetPageClassification());
   EXPECT_EQ(OmniboxEventProto::NTP_ZPS_PREFETCH, model.GetPageClassification(
                                                      /*is_prefetch=*/true));
 
@@ -306,10 +296,6 @@ TEST_F(LocationBarModelImplTest, GetPageClassification) {
   // Verify the page classification for prefetch and non-prefetch requests.
   EXPECT_EQ(OmniboxEventProto::SEARCH_RESULT_PAGE_NO_SEARCH_TERM_REPLACEMENT,
             model.GetPageClassification());
-  EXPECT_EQ(OmniboxEventProto::SEARCH_RESULT_PAGE_NO_SEARCH_TERM_REPLACEMENT,
-            model.GetPageClassification());
-  EXPECT_EQ(OmniboxEventProto::SRP_ZPS_PREFETCH, model.GetPageClassification(
-                                                     /*is_prefetch=*/true));
   EXPECT_EQ(OmniboxEventProto::SRP_ZPS_PREFETCH, model.GetPageClassification(
                                                      /*is_prefetch=*/true));
 
@@ -321,9 +307,6 @@ TEST_F(LocationBarModelImplTest, GetPageClassification) {
 
   // Verify the page classification for prefetch and non-prefetch requests.
   EXPECT_EQ(OmniboxEventProto::OTHER, model.GetPageClassification());
-  EXPECT_EQ(OmniboxEventProto::OTHER, model.GetPageClassification());
-  EXPECT_EQ(OmniboxEventProto::OTHER_ZPS_PREFETCH, model.GetPageClassification(
-                                                       /*is_prefetch=*/true));
   EXPECT_EQ(OmniboxEventProto::OTHER_ZPS_PREFETCH, model.GetPageClassification(
                                                        /*is_prefetch=*/true));
 }

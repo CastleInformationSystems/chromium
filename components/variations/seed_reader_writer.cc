@@ -4,6 +4,8 @@
 
 #include "components/variations/seed_reader_writer.h"
 
+#include <memory>
+
 #include "base/base64.h"
 #include "base/files/file.h"
 #include "base/files/file_path.h"
@@ -66,13 +68,20 @@ bool Compress(std::string_view uncompressed_data,
               std::string* compressed_data) {
   CHECK(compressed_data) << "compressed_data is null";
 #if USE_ZSTD_FOR_SEEDS
-  auto buff_size = ZSTD_compressBound(uncompressed_data.size());
+  size_t buff_size = ZSTD_compressBound(uncompressed_data.size());
+  if (ZSTD_isError(buff_size)) {
+    return false;
+  }
   compressed_data->resize(buff_size);
-  auto seed_compressed_size = ZSTD_compress(
+  size_t seed_compressed_size = ZSTD_compress(
       /*dst=*/compressed_data->data(), /*dstCapacity=*/buff_size,
       /*src=*/uncompressed_data.data(),
       /*srcSize=*/uncompressed_data.size(), kZstdCompressionLevel);
-  return seed_compressed_size > 0;
+  if (ZSTD_isError(seed_compressed_size)) {
+    return false;
+  }
+  compressed_data->resize(seed_compressed_size);
+  return true;
 #else   // !USE_ZSTD_FOR_SEEDS
   // Android does not support ZSTD because of binary size increase, so use gzip
   // compression instead.
@@ -81,8 +90,10 @@ bool Compress(std::string_view uncompressed_data,
 }
 
 base::expected<std::string, LoadSeedResult> Uncompress(
-    std::string_view compressed_data) {
+    std::string_view compressed_data,
+    std::string_view histogram_suffix) {
   std::string uncompressed_contents;
+  const base::TimeTicks start_time = base::TimeTicks::Now();
 #if USE_ZSTD_FOR_SEEDS
   auto uncompressed_buff_size =
       ZSTD_getFrameContentSize(compressed_data.data(), compressed_data.size());
@@ -119,16 +130,69 @@ base::expected<std::string, LoadSeedResult> Uncompress(
     return base::unexpected(LoadSeedResult::kCorruptGzip);
   }
 #endif  // USE_ZSTD_FOR_SEEDS
+  base::UmaHistogramTimes(
+      base::StrCat(
+          {"Variations.SeedFile.DecompressionTime.", histogram_suffix}),
+      base::TimeTicks::Now() - start_time);
   return uncompressed_contents;
+}
+
+base::expected<StoredSeedInfo, LoadSeedResult> ReadSeedInfoFromFile(
+    base::FilePath file_path,
+    bool check_missing_seed_file,
+    std::string_view histogram_suffix) {
+  if (check_missing_seed_file && !base::PathExists(file_path)) {
+    return base::unexpected(LoadSeedResult::kFileNotFound);
+  }
+  std::string seed_file_data;
+  if (!base::ReadFileToString(file_path, &seed_file_data)) {
+    return base::unexpected(LoadSeedResult::kErrorReadingFile);
+  }
+  if (seed_file_data.empty()) {
+    return base::unexpected(LoadSeedResult::kEmpty);
+  }
+  auto uncompress_result = Uncompress(seed_file_data, histogram_suffix);
+  if (!uncompress_result.has_value()) {
+    return base::unexpected(uncompress_result.error());
+  }
+  StoredSeedInfo parsed_seed_info;
+  if (!parsed_seed_info.ParseFromString(uncompress_result.value())) {
+    return base::unexpected(LoadSeedResult::kSeedInfoParseToProtoError);
+  }
+  return parsed_seed_info;
 }
 
 // Serializes, compresses, and returns the compressed seed info used during
 // write to disk. Will be run asynchronously on a background thread.
-std::optional<std::string> DoSerialize(StoredSeedInfo seed_info) {
+std::optional<std::string> DoSerialize(
+    StoredSeedInfo seed_info,
+    base::FilePath file_path,
+    std::string histogram_suffix,
+    base::OnceClosure on_serialize_failed_callback) {
+  if (!seed_info.has_data()) {
+    // If the seed data was purged from memory, read it from the existing file
+    // first to preserve the seed data and signature.
+    auto read_result = ReadSeedInfoFromFile(
+        file_path, /*check_missing_seed_file=*/false, histogram_suffix);
+    if (!read_result.has_value()) {
+      // If we cannot read the existing seed file, we cannot safely write the
+      // update without destroying the seed data.
+      std::move(on_serialize_failed_callback).Run();
+      return std::nullopt;
+    }
+    seed_info.set_data(std::move(read_result.value().data()));
+  }
+
+  std::string uncompressed_data = seed_info.SerializeAsString();
   std::string compressed_seed_info;
-  if (!Compress(seed_info.SerializeAsString(), &compressed_seed_info)) {
+  const base::TimeTicks start_time = base::TimeTicks::Now();
+  if (!Compress(uncompressed_data, &compressed_seed_info)) {
+    std::move(on_serialize_failed_callback).Run();
     return std::nullopt;
   }
+  base::UmaHistogramTimes(
+      base::StrCat({"Variations.SeedFile.CompressionTime.", histogram_suffix}),
+      base::TimeTicks::Now() - start_time);
   return compressed_seed_info;
 }
 
@@ -167,17 +231,26 @@ void SetUpSeedFileTrial(
     return;
   }
 
-  // Only 1% of clients on stable should participate in the experiment.
-  base::FieldTrial::Probability group_probability =
-      channel == version_info::Channel::STABLE ? 1 : 50;
+  // Launch seed files on desktop. Continue the experiment on
+  // Android Chrome and iOS: 50% enabled on pre-Stable and 10%
+  // enabled on Stable.
+#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_IOS)
+  base::FieldTrial::Probability control_probability =
+      channel == version_info::Channel::STABLE ? 10 : 50;
+  base::FieldTrial::Probability seed_files_probability =
+      channel == version_info::Channel::STABLE ? 10 : 50;
+#else
+  base::FieldTrial::Probability control_probability = 0;
+  base::FieldTrial::Probability seed_files_probability = 100;
+#endif
 
   scoped_refptr<base::FieldTrial> trial(
       base::FieldTrialList::FactoryGetFieldTrial(
           kSeedFileTrial, /*total_probability=*/100, kDefaultGroup,
           entropy_provider, /*randomization_seed=*/1));
 
-  trial->AppendGroup(kControlGroup, group_probability);
-  trial->AppendGroup(kSeedFilesGroup, group_probability);
+  trial->AppendGroup(kControlGroup, control_probability);
+  trial->AppendGroup(kSeedFilesGroup, seed_files_probability);
 }
 
 // Returns the permanent country code and version. For the safe seed, version
@@ -237,34 +310,68 @@ bool ShouldStoreWithoutProcessing(std::string_view seed_data) {
   return seed_data.empty() || seed_data == kIdenticalToSafeSeedSentinel;
 }
 
-base::expected<StoredSeedInfo, LoadSeedResult> ReadSeedInfoFromFile(
-    base::FilePath file_path,
-    bool check_missing_seed_file) {
-  if (check_missing_seed_file && !base::PathExists(file_path)) {
-    return base::unexpected(LoadSeedResult::kFileNotFound);
-  }
-  std::string seed_file_data;
-  if (!base::ReadFileToString(file_path, &seed_file_data)) {
-    return base::unexpected(LoadSeedResult::kErrorReadingFile);
-  }
-  if (seed_file_data.empty()) {
-    return base::unexpected(LoadSeedResult::kEmpty);
-  }
-  auto uncompress_result = Uncompress(seed_file_data);
-  if (!uncompress_result.has_value()) {
-    return base::unexpected(uncompress_result.error());
-  }
-  StoredSeedInfo parsed_seed_info;
-  if (!parsed_seed_info.ParseFromString(uncompress_result.value())) {
-    return base::unexpected(LoadSeedResult::kSeedInfoParseToProtoError);
-  }
-  return parsed_seed_info;
-}
-
 bool ShouldCheckMissingSeedFile(version_info::Channel channel) {
   return channel == version_info::Channel::CANARY ||
          channel == version_info::Channel::DEV ||
          channel == version_info::Channel::BETA;
+}
+
+// Sets the Geo Level1 pref value if its pref name exists.
+void SetGeoLevel1Pref(const SeedFieldsPrefs& prefs,
+                      PrefService& local_state,
+                      std::string_view value) {
+  if (prefs.session_geo_level1) {
+    local_state.SetString(prefs.session_geo_level1, value);
+  }
+}
+
+// Sets the seed date pref value if `seed_date` is not null. Keeps the stored
+// value otherwise.
+void SetSeedDatePref(const SeedFieldsPrefs& prefs,
+                     PrefService& local_state,
+                     base::Time seed_date) {
+  if (!seed_date.is_null()) {
+    local_state.SetTime(prefs.seed_date, seed_date);
+  }
+}
+
+// Gets the Geo Level1 pref value if its pref name exists. Returns an empty
+// string otherwise.
+std::string GetGeoLevel1Pref(const SeedFieldsPrefs& prefs,
+                             PrefService& local_state) {
+  if (prefs.session_geo_level1) {
+    return local_state.GetString(prefs.session_geo_level1);
+  }
+  return "";
+}
+
+// Clears the data field and explicitly deallocates the underlying string
+// buffer. Standard clear_data() might retain the string's capacity for reuse.
+void ClearSeedDataField(StoredSeedInfo& stored_seed_info) {
+  std::unique_ptr<std::string> data(stored_seed_info.release_data());
+}
+
+std::string GetSeedDataFromLocalStatePref(PrefService* local_state,
+                                          std::string_view seed_data_pref) {
+  CHECK(local_state);
+  std::string_view stored_seed_data = local_state->GetString(seed_data_pref);
+  // If the seed is empty or the sentinel value, we don't need to decode it.
+  if (stored_seed_data == kIdenticalToSafeSeedSentinel ||
+      stored_seed_data.empty()) {
+    return std::string(stored_seed_data);
+  }
+  std::string decoded_data;
+  std::string uncompressed_data;
+  bool decoded_successfully =
+      base::Base64Decode(stored_seed_data, &decoded_data);
+  // If the seed is empty, compression::GzipUncompress() will return false.
+  // However, we still want to write an empty seed to the file.
+  if (decoded_successfully &&
+      (decoded_data.empty() ||
+       compression::GzipUncompress(decoded_data, &uncompressed_data))) {
+    return uncompressed_data;
+  }
+  return "";
 }
 
 }  // namespace
@@ -276,6 +383,7 @@ const SeedFieldsPrefs kRegularSeedFieldsPrefs = {
     .seed_date = prefs::kVariationsSeedDate,
     .client_fetch_time = prefs::kVariationsLastFetchTime,
     .session_country_code = prefs::kVariationsCountry,
+    .session_geo_level1 = prefs::kVariationsGeoLevel1,
     .permanent_country_code_version =
         prefs::kVariationsPermanentConsistencyCountry,
 };
@@ -287,6 +395,7 @@ const SeedFieldsPrefs kSafeSeedFieldsPrefs = {
     .seed_date = prefs::kVariationsSafeSeedDate,
     .client_fetch_time = prefs::kVariationsSafeSeedFetchTime,
     .session_country_code = prefs::kVariationsSafeSeedSessionConsistencyCountry,
+    .session_geo_level1 = nullptr,
     .permanent_country_code_version =
         prefs::kVariationsSafeSeedPermanentConsistencyCountry,
 };
@@ -296,6 +405,7 @@ SeedInfo::SeedInfo(std::string_view signature,
                    base::Time seed_date,
                    base::Time client_fetch_time,
                    std::string_view session_country_code,
+                   std::string_view session_geo_level1,
                    std::string_view permanent_country_code,
                    std::string_view permanent_country_version)
     : signature(signature),
@@ -303,6 +413,7 @@ SeedInfo::SeedInfo(std::string_view signature,
       seed_date(seed_date),
       client_fetch_time(client_fetch_time),
       session_country_code(session_country_code),
+      session_geo_level1(session_geo_level1),
       permanent_country_code(permanent_country_code),
       permanent_country_version(permanent_country_version) {}
 
@@ -314,7 +425,6 @@ SeedReaderWriter::SeedReaderWriter(
     PrefService* local_state,
     const base::FilePath& seed_file_dir,
     base::FilePath::StringViewType seed_filename,
-    base::FilePath::StringViewType old_seed_filename,
     const SeedFieldsPrefs& fields_prefs,
     version_info::Channel channel,
     const EntropyProviders* entropy_providers,
@@ -331,8 +441,7 @@ SeedReaderWriter::SeedReaderWriter(
   if (!seed_file_dir.empty()) {
     seed_writer_ = std::make_unique<base::ImportantFileWriter>(
         GetFilePath(seed_file_dir, seed_filename), file_task_runner_,
-        kSeedWriterHistogramSuffix);
-    old_seed_file_path_ = GetFilePath(seed_file_dir, old_seed_filename);
+        /*interval=*/base::Seconds(1), kSeedWriterHistogramSuffix);
   }
   if (IsEligibleForSeedFileTrial(channel, seed_file_dir, entropy_providers)) {
     SetUpSeedFileTrial(entropy_providers->default_entropy(), channel);
@@ -341,25 +450,13 @@ SeedReaderWriter::SeedReaderWriter(
       // reason for the error is that the seed file is missing.
       check_missing_seed_file_ = ShouldCheckMissingSeedFile(channel);
       ReadSeedFile();
-    } else if (ShouldMigrateToLocalState(channel)) {
-      // Because of the new group assignment, it is possible that a client that
-      // previously stored the seed data in the old seed file should now migrate
-      // back to local state.
-      MigrateToLocalState();
     }
-  } else if (ShouldMigrateToLocalState(channel)) {
-    // The old seed file experiment was affecting clients in stable and beta
-    // channels. Migrate if necessary the seed data from the old seed file to
-    // local state.
-    MigrateToLocalState();
   }
 }
 
 SeedReaderWriter::~SeedReaderWriter() {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  if (HasPendingWrite()) {
-    seed_writer_->DoScheduledWrite();
-  }
+  CommitPendingWrite();
 }
 
 StoreSeedResult SeedReaderWriter::StoreValidatedSeedInfo(
@@ -381,8 +478,6 @@ void SeedReaderWriter::ClearSeedInfo() {
     local_state_->ClearPref(fields_prefs_->seed);
     local_state_->ClearPref(fields_prefs_->signature);
     local_state_->ClearPref(fields_prefs_->milestone);
-    local_state_->ClearPref(fields_prefs_->seed_date);
-    local_state_->ClearPref(fields_prefs_->client_fetch_time);
     // Although only clients in the treatment group write seeds to dedicated
     // seed files, attempt to delete the seed file for clients with
     // Local-State-based seeds. If a client switches experiment groups or
@@ -391,14 +486,53 @@ void SeedReaderWriter::ClearSeedInfo() {
       DeleteSeedFile();
     }
   }
+  local_state_->ClearPref(fields_prefs_->seed_date);
+  local_state_->ClearPref(fields_prefs_->client_fetch_time);
 }
 
 void SeedReaderWriter::ClearSessionCountry() {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   if (ShouldUseSeedFile()) {
     stored_seed_info_.clear_session_country_code();
+    stored_seed_info_.clear_session_geo_level1();
+    seed_writer_->ScheduleWriteWithBackgroundDataSerializer(this);
   }
   local_state_->ClearPref(fields_prefs_->session_country_code);
+  if (fields_prefs_->session_geo_level1) {
+    local_state_->ClearPref(fields_prefs_->session_geo_level1);
+  }
+}
+
+bool SeedReaderWriter::SetSessionCountryAndGeoLevel1(
+    std::string_view country_code,
+    std::string_view geo_level1) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  if (country_code.empty()) {
+    return false;
+  }
+  SeedInfo current_info = GetSeedInfo();
+  const bool country_changed =
+      current_info.session_country_code != country_code;
+  // `session_geo_level1` is nullptr for safe seeds (`kSafeSeedFieldsPrefs`),
+  // which do not store geo level 1 in Local State or in the seed file.
+  const bool geo_level1_changed =
+      fields_prefs_->session_geo_level1 != nullptr &&
+      current_info.session_geo_level1 != geo_level1;
+  if (!country_changed && !geo_level1_changed) {
+    return false;
+  }
+  if (ShouldUseSeedFile()) {
+    stored_seed_info_.set_session_country_code(country_code);
+    stored_seed_info_.set_session_geo_level1(geo_level1);
+    seed_writer_->ScheduleWriteWithBackgroundDataSerializer(this);
+  }
+  // Always update Local State, even when using a seed file, as the session
+  // country code is still read directly from Local State by other features
+  // (and geo level 1 is kept in sync alongside it). See
+  // ScheduleSeedFileWrite() for details.
+  local_state_->SetString(fields_prefs_->session_country_code, country_code);
+  SetGeoLevel1Pref(*fields_prefs_, *local_state_, geo_level1);
+  return true;
 }
 
 SeedInfo SeedReaderWriter::GetSeedInfo() const {
@@ -407,10 +541,11 @@ SeedInfo SeedReaderWriter::GetSeedInfo() const {
     return SeedInfo(
         /*signature=*/stored_seed_info_.signature(),
         /*milestone=*/stored_seed_info_.milestone(),
-        /*seed_date=*/ProtoTimeToTime(stored_seed_info_.seed_date()),
+        /*seed_date=*/local_state_->GetTime(fields_prefs_->seed_date),
         /*client_fetch_time=*/
-        ProtoTimeToTime(stored_seed_info_.client_fetch_time()),
+        local_state_->GetTime(fields_prefs_->client_fetch_time),
         /*session_country_code=*/stored_seed_info_.session_country_code(),
+        /*session_geo_level1=*/stored_seed_info_.session_geo_level1(),
         /*permanent_country_code=*/stored_seed_info_.permanent_country_code(),
         /*permanent_country_version=*/stored_seed_info_.permanent_version());
   } else {
@@ -425,6 +560,8 @@ SeedInfo SeedReaderWriter::GetSeedInfo() const {
         local_state_->GetTime(fields_prefs_->client_fetch_time),
         /*session_country_code=*/
         local_state_->GetString(fields_prefs_->session_country_code),
+        /*session_geo_level1=*/
+        GetGeoLevel1Pref(*fields_prefs_, *local_state_),
         /*permanent_country_code=*/permanent_country_version.country,
         /*permanent_country_version=*/permanent_country_version.version);
   }
@@ -437,25 +574,19 @@ void SeedReaderWriter::SetTimerForTesting(base::OneShotTimer* timer_override) {
   }
 }
 
-void SeedReaderWriter::SetSeedDate(base::Time server_date_fetched) {
+void SeedReaderWriter::SetSeedDate(base::Time seed_date) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  // Both groups write the seed date to local state.
-  // TODO(crbug.com/380465790): Update seed date in seed files instead of local
-  // state if the client is in the treatment group.
-  if (ShouldUseSeedFile()) {
-    stored_seed_info_.set_seed_date(TimeToProtoTime(server_date_fetched));
-  }
-  local_state_->SetTime(fields_prefs_->seed_date, server_date_fetched);
+  // Both groups store the seed date in local state. It is updated after every
+  // successful seed fetch, including "HTTP 304 Not Modified" responses, so
+  // avoid rewriting the whole seed file just to refresh a timestamp.
+  SetSeedDatePref(*fields_prefs_, *local_state_, seed_date);
 }
 
 void SeedReaderWriter::SetFetchTime(base::Time fetch_time) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  // Both groups write the fetch time to local state.
-  // TODO(crbug.com/380465790): Update fetch time in seed files instead of local
-  // state if the client is in the treatment group.
-  if (ShouldUseSeedFile()) {
-    stored_seed_info_.set_client_fetch_time(TimeToProtoTime(fetch_time));
-  }
+  // Both groups store the fetch time in local state. It is updated after every
+  // successful seed fetch, including "HTTP 304 Not Modified" responses, so
+  // avoid rewriting the whole seed file just to refresh a timestamp.
   local_state_->SetTime(fields_prefs_->client_fetch_time, fetch_time);
 }
 
@@ -466,6 +597,7 @@ void SeedReaderWriter::ClearPermanentConsistencyCountryAndVersion() {
     // client is in the treatment group.
     stored_seed_info_.clear_permanent_country_code();
     stored_seed_info_.clear_permanent_version();
+    seed_writer_->ScheduleWriteWithBackgroundDataSerializer(this);
   }
   local_state_->ClearPref(fields_prefs_->permanent_country_code_version);
 }
@@ -477,6 +609,7 @@ void SeedReaderWriter::SetPermanentConsistencyCountryAndVersion(
   if (ShouldUseSeedFile()) {
     stored_seed_info_.set_permanent_country_code(country);
     stored_seed_info_.set_permanent_version(version);
+    seed_writer_->ScheduleWriteWithBackgroundDataSerializer(this);
   }
   SetPermanentCountryVersion(local_state_,
                              fields_prefs_->permanent_country_code_version,
@@ -515,13 +648,20 @@ void SeedReaderWriter::ReadSeedData(
   }
 }
 
+void SeedReaderWriter::CommitPendingWrite() {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  if (HasPendingWrite()) {
+    seed_writer_->DoScheduledWrite();
+  }
+}
+
 void SeedReaderWriter::StoreRawSeedForTesting(std::string seed_data) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   if (ShouldUseSeedFile()) {
     seed_writer_->WriteNow(seed_data);
     // Clear the stored seed data in memory so that it is read from the seed
     // file.
-    stored_seed_info_.clear_data();
+    ClearSeedDataField(stored_seed_info_);
   } else {
     local_state_->SetString(fields_prefs_->seed, std::move(seed_data));
   }
@@ -542,6 +682,17 @@ void SeedReaderWriter::StoreBase64EncodedSeedAndSignatureForTesting(
                         .signature = std::move(base64_signature)});
 }
 
+bool SeedReaderWriter::IsEmpty() const {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  if (ShouldUseSeedFile()) {
+    // Empty seeds are never purged from memory (see
+    // ShouldClearSeedDataFromMemory()), so `!stored_seed_info_.has_data()`
+    // means a non-empty seed was purged after being written to disk.
+    return stored_seed_info_.has_data() && stored_seed_info_.data().empty();
+  }
+  return local_state_->GetString(fields_prefs_->seed).empty();
+}
+
 bool SeedReaderWriter::IsIdenticalToSafeSeedSentinel() {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   if (ShouldUseSeedFile()) {
@@ -558,7 +709,7 @@ void SeedReaderWriter::AllowToPurgeSeedDataFromMemory() {
       << "AllowToPurgeSeedDataFromMemory() should only be called once.";
   seed_purgeable_from_memory_ = true;
   if (ShouldClearSeedDataFromMemory()) {
-    stored_seed_info_.clear_data();
+    ClearSeedDataField(stored_seed_info_);
   }
 }
 
@@ -602,7 +753,7 @@ std::string SeedReaderWriter::CompressForSeedFileForTesting(
 bool SeedReaderWriter::UncompressFromSeedFileForTesting(
     std::string_view compressed_contents,
     std::string* uncompressed_contents) {
-  auto result = Uncompress(compressed_contents);
+  auto result = Uncompress(compressed_contents, /*histogram_suffix=*/"Test");
   if (result.has_value()) {
     *uncompressed_contents = std::move(result.value());
   }
@@ -629,28 +780,46 @@ SeedReaderWriter::GetSerializedDataProducerForBackgroundSequence() {
   // use std::move here as we may attempt to read `seed_info_.data` from memory
   // after a write and before we modify `seed_info_.data` again, in which case
   // unexpected empty data would be read.
-  auto call_clear_seed_cb =
+  ++pending_background_writes_;
+  seed_writer_->RegisterOnNextWriteCallbacks(
+      base::OnceClosure(),
       base::BindPostTask(base::SequencedTaskRunner::GetCurrentDefault(),
                          base::BindOnce(&SeedReaderWriter::OnSeedWriteComplete,
-                                        weak_ptr_factory_.GetWeakPtr()));
-  seed_writer_->RegisterOnNextWriteCallbacks(base::OnceClosure(),
-                                             std::move(call_clear_seed_cb));
+                                        weak_ptr_factory_.GetWeakPtr())));
+  // ImportantFileWriter skips `after_write_callback` when the background data
+  // producer returns std::nullopt, so pass a failure callback to ensure
+  // OnSeedWriteComplete(/*write_success=*/false) still runs and decrements
+  // `pending_background_writes_`.
+  auto on_serialize_failed_cb = base::BindPostTask(
+      base::SequencedTaskRunner::GetCurrentDefault(),
+      base::BindOnce(&SeedReaderWriter::OnSeedWriteComplete,
+                     weak_ptr_factory_.GetWeakPtr(), /*write_success=*/false));
   // TODO(crbug.com/370539202): Potentially use std::move instead of copy if we
   // are able to move seed data out of memory before the write completes.
-  return base::BindOnce(&DoSerialize, stored_seed_info_);
+  return base::BindOnce(&DoSerialize, stored_seed_info_, seed_writer_->path(),
+                        histogram_suffix_, std::move(on_serialize_failed_cb));
 }
 
 bool SeedReaderWriter::ShouldClearSeedDataFromMemory() {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   return seed_purgeable_from_memory_ && !HasPendingWrite() &&
-         stored_seed_info_.has_data() && !stored_seed_info_.data().empty() &&
+         pending_background_writes_ == 0 && stored_seed_info_.has_data() &&
+         !stored_seed_info_.data().empty() &&
          stored_seed_info_.data() != kIdenticalToSafeSeedSentinel;
 }
 
 void SeedReaderWriter::OnSeedWriteComplete(bool write_success) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  CHECK_GT(pending_background_writes_, 0);
+  --pending_background_writes_;
+  if (migrating_from_old_source_ && write_success) {
+    // Clients using a seed file should clear seed from local state, as it will
+    // no longer be used.
+    local_state_->ClearPref(fields_prefs_->seed);
+    migrating_from_old_source_ = false;
+  }
   if (ShouldClearSeedDataFromMemory()) {
-    stored_seed_info_.clear_data();
+    ClearSeedDataField(stored_seed_info_);
   }
 }
 
@@ -664,12 +833,22 @@ StoreSeedResult SeedReaderWriter::ScheduleSeedFileWrite(
   stored_seed_info_.set_data(seed_info.seed_data);
   stored_seed_info_.set_signature(seed_info.signature);
   stored_seed_info_.set_milestone(seed_info.milestone);
-  stored_seed_info_.set_seed_date(TimeToProtoTime(seed_info.seed_date));
+
+  // The timestamps are read from local state, see SetSeedDate(). Keep the copy
+  // in the seed file up to date too, since it is written anyway.
+  SetSeedDatePref(*fields_prefs_, *local_state_, seed_info.seed_date);
+  stored_seed_info_.set_seed_date(
+      TimeToProtoTime(local_state_->GetTime(fields_prefs_->seed_date)));
   stored_seed_info_.set_client_fetch_time(
       TimeToProtoTime(seed_info.client_fetch_time));
-  // Only update the latest country code if it is not empty.
+  local_state_->SetTime(fields_prefs_->client_fetch_time,
+                        seed_info.client_fetch_time);
+
+  // Only update the latest country code and administrative area
+  // if country code is not empty.
   if (!seed_info.session_country_code.empty()) {
     stored_seed_info_.set_session_country_code(seed_info.session_country_code);
+    stored_seed_info_.set_session_geo_level1(seed_info.session_geo_level1);
   }
   if (!seed_info.permanent_country_code.empty()) {
     stored_seed_info_.set_permanent_country_code(
@@ -689,10 +868,17 @@ StoreSeedResult SeedReaderWriter::ScheduleSeedFileWrite(
   // being scheduled.
   seed_writer_->ScheduleWriteWithBackgroundDataSerializer(this);
   // We still need to update the session country code in local state as it is
-  // used by hash_realtime_utils::GetHashRealTimeSelectionConfiguringPrefs().
+  // used by hash_realtime_utils::GetHashRealTimeSelectionConfiguringPrefs() and
+  // for some platform experience features. Keep geo level 1 in local state in
+  // sync with the session country code as well.
+  // Note: It is possible for the country code to be empty, e.g. if the seed was
+  // fetched over HTTP (and hence untrusted). Keep the existing values in this
+  // case.
   if (!seed_info.session_country_code.empty()) {
     local_state_->SetString(fields_prefs_->session_country_code,
                             stored_seed_info_.session_country_code());
+    SetGeoLevel1Pref(*fields_prefs_, *local_state_,
+                     stored_seed_info_.session_geo_level1());
   }
   return StoreSeedResult::kSuccess;
 }
@@ -706,11 +892,15 @@ void SeedReaderWriter::ScheduleSeedFileClear() {
 
   // Set seed data to an empty string so we keep it in memory and don't read it
   // from disk.
+  // We call ClearSeedDataField() to ensure that the memory allocated for the
+  // seed data is freed.
+  ClearSeedDataField(stored_seed_info_);
   stored_seed_info_.set_data("");
   stored_seed_info_.clear_signature();
   stored_seed_info_.clear_milestone();
   stored_seed_info_.clear_seed_date();
   stored_seed_info_.clear_client_fetch_time();
+
   // `seed_writer_` will eventually call
   // GetSerializedDataProducerForBackgroundSequence() on *this* object to get
   // a callback that will be run asynchronously. This callback will be used to
@@ -728,17 +918,11 @@ void SeedReaderWriter::DeleteSeedFile() {
                                 seed_writer_->path()));
 }
 
-void SeedReaderWriter::DeleteOldSeedFile() {
-  file_task_runner_->PostTask(
-      FROM_HERE, base::BindOnce(base::IgnoreResult(&base::DeleteFile),
-                                old_seed_file_path_));
-}
-
 void SeedReaderWriter::ReadSeedFile() {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   SeedSource seed_source = SeedSource::kNoSource;
-  const auto read_seed_info_result =
-      ReadSeedInfoFromFile(seed_writer_->path(), check_missing_seed_file_);
+  const auto read_seed_info_result = ReadSeedInfoFromFile(
+      seed_writer_->path(), check_missing_seed_file_, histogram_suffix_);
   base::UmaHistogramEnumeration(
       base::StrCat({"Variations.SeedFileReadResult.", histogram_suffix_}),
       read_seed_info_result.error_or(LoadSeedResult::kSuccess));
@@ -746,6 +930,32 @@ void SeedReaderWriter::ReadSeedFile() {
     stored_seed_info_ = std::move(read_seed_info_result.value());
     // Record that the seed file was read successfully.
     seed_source = SeedSource::kSeedFile;
+    // If we're using the seed file, clear the seed from local state,
+    // as it will no longer be used. If it doesn't exist, this is a
+    // no-op.
+    local_state_->ClearPref(fields_prefs_->seed);
+    // Migrate the timestamps from the seed file to local state, which is now
+    // where they are read from and updated. Keep the most recent value: local
+    // state may be unset (in which case it reads back as a null base::Time) or
+    // stale, e.g. if the seed file was written by a more recent version of the
+    // browser.
+    if (stored_seed_info_.has_seed_date()) {
+      const base::Time seed_file_seed_date =
+          ProtoTimeToTime(stored_seed_info_.seed_date());
+      if (seed_file_seed_date >
+          local_state_->GetTime(fields_prefs_->seed_date)) {
+        local_state_->SetTime(fields_prefs_->seed_date, seed_file_seed_date);
+      }
+    }
+    if (stored_seed_info_.has_client_fetch_time()) {
+      const base::Time seed_file_client_fetch_time =
+          ProtoTimeToTime(stored_seed_info_.client_fetch_time());
+      if (seed_file_client_fetch_time >
+          local_state_->GetTime(fields_prefs_->client_fetch_time)) {
+        local_state_->SetTime(fields_prefs_->client_fetch_time,
+                              seed_file_client_fetch_time);
+      }
+    }
   } else if (read_seed_info_result.error() !=
                  LoadSeedResult::kErrorReadingFile &&
              read_seed_info_result.error() != LoadSeedResult::kFileNotFound) {
@@ -753,55 +963,12 @@ void SeedReaderWriter::ReadSeedFile() {
     // to an empty string so we keep it in memory and don't read it from
     // disk.
     stored_seed_info_.set_data("");
-  } else if (ReadOldSeedFile()) {
-    // When the file doesn't exist (kFileNotFound or kErrorReadingFile on
-    // stable), we can read from the old file instead. We only want to migrate
-    // the seed using the old Seed File or Local State the first time, when the
-    // Seed File doesn't exist yet. In posterior runs the file should exist. If
-    // there's an error for any other reason, we don't want to fallback, so we
-    // just initialize the seed data to empty. Note: base::ReadFileToString()
-    // doesn't provide info about why the read failed, but this is most probable
-    // due to the file not existing.
-
-    // Record that the seed file was read successfully.
-    seed_source = SeedSource::kOldSeedFile;
-  } else {
+  } else if (MigrateFromLocalStateToSeedFile()) {
     // Export seed data from Local State to a seed file in the following cases.
-    // 1. Seed file does not exist because this is the first run. For Windows,
-    // the first run seed may be stored in Local State, see
-    // https://crsrc.org/s?q=file:chrome_feature_list_creator.cc+symbol:SetupInitialPrefs.
-    // 2. Seed file does not exist because this is the first time a client is
+    // 1. Seed file does not exist because this is the first time a client is
     // in the seed file experiment's treatment group.
-    // 3. Seed file exists and read failed.
-    std::string decoded_data;
-    std::string uncompressed_data;
-    bool decoded_successfully = base::Base64Decode(
-        local_state_->GetString(fields_prefs_->seed), &decoded_data);
-    // If the seed is empty, compression::GzipUncompress() will return false.
-    // However, we still want to write an empty seed to the file.
-    if (decoded_successfully &&
-        (decoded_data.empty() ||
-         compression::GzipUncompress(decoded_data, &uncompressed_data))) {
-      PermanentCountryVersion permanent_country_version =
-          GetPermanentCountryVersion(
-              local_state_, fields_prefs_->permanent_country_code_version);
-      ScheduleSeedFileWrite(ValidatedSeedInfo{
-          .seed_data = uncompressed_data,
-          .signature = local_state_->GetString(fields_prefs_->signature),
-          .milestone = local_state_->GetInteger(fields_prefs_->milestone),
-          .seed_date = local_state_->GetTime(fields_prefs_->seed_date),
-          .client_fetch_time =
-              local_state_->GetTime(fields_prefs_->client_fetch_time),
-          .session_country_code =
-              local_state_->GetString(fields_prefs_->session_country_code),
-          .permanent_country_code = permanent_country_version.country,
-          .permanent_country_version = permanent_country_version.version,
-      });
-
-      if (!decoded_data.empty()) {
-        seed_source = SeedSource::kLocalState;
-      }
-    }
+    // 2. Seed file exists and read failed.
+    seed_source = SeedSource::kLocalState;
   }
 
   base::UmaHistogramEnumeration(
@@ -809,56 +976,36 @@ void SeedReaderWriter::ReadSeedFile() {
   base::UmaHistogramBoolean(
       base::StrCat({"Variations.SeedFileRead.", histogram_suffix_}),
       seed_source == SeedSource::kSeedFile);
-
-  // Clients using a seed file should clear seed from local state and the old
-  // seed file, as it will no longer be used.
-  local_state_->ClearPref(fields_prefs_->seed);
-  DeleteOldSeedFile();
 }
 
-bool SeedReaderWriter::ReadOldSeedFile() {
+bool SeedReaderWriter::MigrateFromLocalStateToSeedFile() {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  std::string seed_file_data;
-  const bool success =
-      base::ReadFileToString(old_seed_file_path_, &seed_file_data);
-  if (!success) {
-    return false;
-  }
-  std::string raw_seed_data;
-  // The seed will be stored raw in memory, so we need to process it before
-  // storing it. If the seed is invalid, we will store an empty seed in memory.
-  auto result =
-      ProcessStoredSeedData(SeedStorageFormat::kCompressed, seed_file_data,
-                            local_state_->GetString(fields_prefs_->signature),
-                            &raw_seed_data, /*signature=*/nullptr);
-  if (result == LoadSeedResult::kSuccess) {
-    stored_seed_info_.set_data(std::move(raw_seed_data));
-  } else {
-    // Set seed data to an empty string so we keep it in memory and don't read
-    // it from disk.
-    stored_seed_info_.set_data("");
-  }
-  stored_seed_info_.set_signature(
-      local_state_->GetString(fields_prefs_->signature));
-  stored_seed_info_.set_milestone(
-      local_state_->GetInteger(fields_prefs_->milestone));
-  stored_seed_info_.set_seed_date(
-      TimeToProtoTime(local_state_->GetTime(fields_prefs_->seed_date)));
-  stored_seed_info_.set_client_fetch_time(
-      TimeToProtoTime(local_state_->GetTime(fields_prefs_->client_fetch_time)));
-  stored_seed_info_.set_session_country_code(
-      local_state_->GetString(fields_prefs_->session_country_code));
+
+  std::string seed_data =
+      GetSeedDataFromLocalStatePref(local_state_, fields_prefs_->seed);
   PermanentCountryVersion permanent_country_version =
       GetPermanentCountryVersion(local_state_,
                                  fields_prefs_->permanent_country_code_version);
-  stored_seed_info_.set_permanent_country_code(
-      permanent_country_version.country);
-  stored_seed_info_.set_permanent_version(permanent_country_version.version);
-
-  // Schedule a write to the new seed file for future Chrome sessions.
-  seed_writer_->ScheduleWriteWithBackgroundDataSerializer(this);
-
-  return success;
+  // Schedule a write to the new seed file. If `seed_data` is empty, either
+  // because the Local State pref was empty or because it was corrupt and
+  // failed to decode/uncompress, this will result in an empty seed being
+  // written to the seed file, effectively resetting the seed file.
+  migrating_from_old_source_ = true;
+  ScheduleSeedFileWrite(ValidatedSeedInfo{
+      .seed_data = seed_data,
+      .signature = local_state_->GetString(fields_prefs_->signature),
+      .milestone = local_state_->GetInteger(fields_prefs_->milestone),
+      .seed_date = local_state_->GetTime(fields_prefs_->seed_date),
+      .client_fetch_time =
+          local_state_->GetTime(fields_prefs_->client_fetch_time),
+      .session_country_code =
+          local_state_->GetString(fields_prefs_->session_country_code),
+      .session_geo_level1 = GetGeoLevel1Pref(*fields_prefs_, *local_state_),
+      .permanent_country_code = permanent_country_version.country,
+      .permanent_country_version = permanent_country_version.version,
+  });
+  seed_writer_->DoScheduledWrite();
+  return !seed_data.empty();
 }
 
 StoreSeedResult SeedReaderWriter::ScheduleLocalStateWrite(
@@ -881,12 +1028,17 @@ StoreSeedResult SeedReaderWriter::ScheduleLocalStateWrite(
   local_state_->SetString(fields_prefs_->seed, seed_data);
   local_state_->SetString(fields_prefs_->signature, seed_info.signature);
   local_state_->SetInteger(fields_prefs_->milestone, seed_info.milestone);
-  local_state_->SetTime(fields_prefs_->seed_date, seed_info.seed_date);
+  SetSeedDatePref(*fields_prefs_, *local_state_, seed_info.seed_date);
   local_state_->SetTime(fields_prefs_->client_fetch_time,
                         seed_info.client_fetch_time);
+  // Note: It is possible for the country code to be empty, e.g. if the seed was
+  // fetched over HTTP (and hence untrusted). Keep the existing values in this
+  // case.
   if (!seed_info.session_country_code.empty()) {
     local_state_->SetString(fields_prefs_->session_country_code,
                             seed_info.session_country_code);
+    SetGeoLevel1Pref(*fields_prefs_, *local_state_,
+                     seed_info.session_geo_level1);
   }
   // Version could be empty in case of the SafeSeed.
   if (!seed_info.permanent_country_code.empty()) {
@@ -905,26 +1057,7 @@ bool SeedReaderWriter::ShouldUseSeedFile() const {
          base::FieldTrialList::FindFullName(kSeedFileTrial) == kSeedFilesGroup;
 }
 
-bool SeedReaderWriter::ShouldMigrateToLocalState(
-    version_info::Channel channel) const {
-  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  return seed_writer_ && base::PathExists(old_seed_file_path_);
-}
 
-void SeedReaderWriter::MigrateToLocalState() {
-  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  std::string seed_file_data;
-  const bool success =
-      base::ReadFileToString(old_seed_file_path_, &seed_file_data);
-  if (success && !seed_file_data.empty()) {
-    std::string seed_data = seed_file_data == kIdenticalToSafeSeedSentinel
-                                ? kIdenticalToSafeSeedSentinel
-                                : base::Base64EncodeEarlyStartup(
-                                      base::as_byte_span(seed_file_data));
-    local_state_->SetString(fields_prefs_->seed, seed_data);
-  }
-  DeleteOldSeedFile();
-}
 
 void SeedReaderWriter::ProcessStoredSeedDataAndRunCallback(
     ReadSeedDataCallback done_callback,
@@ -982,7 +1115,8 @@ void SeedReaderWriter::GetSeedDataFromSeedFile(
         }
         std::move(done_callback)
             .Run(ReadSeedDataResult{
-                .result = LoadSeedResult::kSuccess,
+                .result = result->data().empty() ? LoadSeedResult::kEmpty
+                                                 : LoadSeedResult::kSuccess,
                 .seed_data = std::move(result->data()),
                 .signature = std::move(result->signature())});
       },
@@ -990,7 +1124,7 @@ void SeedReaderWriter::GetSeedDataFromSeedFile(
   file_task_runner_->PostTaskAndReplyWithResult(
       FROM_HERE,
       base::BindOnce(&ReadSeedInfoFromFile, seed_writer_->path(),
-                     check_missing_seed_file_),
+                     check_missing_seed_file_, histogram_suffix_),
       std::move(read_file_cb));
 }
 

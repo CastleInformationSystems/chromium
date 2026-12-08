@@ -28,6 +28,7 @@
 #include "net/base/net_errors.h"
 #include "net/base/network_change_notifier.h"
 #include "net/base/network_delegate.h"
+#include "net/base/network_handle.h"
 #include "net/base/network_isolation_partition.h"
 #include "net/base/upload_data_stream.h"
 #include "net/cert/x509_certificate.h"
@@ -196,6 +197,11 @@ void URLRequest::Delegate::OnSSLCertificateError(URLRequest* request,
   request->Cancel();
 }
 
+void URLRequest::Delegate::OnPlatformLocalNetworkAccessPermissionRequired(
+    URLRequest* request) {
+  request->CancelWithError(ERR_LOCAL_NETWORK_PERMISSION_MISSING);
+}
+
 void URLRequest::Delegate::OnResponseStarted(URLRequest* request,
                                              int net_error) {
   NOTREACHED();
@@ -262,26 +268,28 @@ void URLRequest::SetExtraRequestHeaders(const HttpRequestHeaders& headers) {
   // for request headers are implemented.
 }
 
-int64_t URLRequest::GetTotalReceivedBytes() const {
-  if (!job_.get())
-    return 0;
+base::ByteSize URLRequest::GetTotalReceivedBytes() const {
+  if (!job_.get()) {
+    return base::ByteSize(0);
+  }
 
   return job_->GetTotalReceivedBytes();
 }
 
-int64_t URLRequest::GetTotalSentBytes() const {
-  if (!job_.get())
-    return 0;
+base::ByteSize URLRequest::GetTotalSentBytes() const {
+  if (!job_.get()) {
+    return base::ByteSize(0);
+  }
 
   return job_->GetTotalSentBytes();
 }
 
-int64_t URLRequest::GetRawBodyBytes() const {
+base::ByteSize URLRequest::GetRawBodyBytes() const {
   if (!job_.get()) {
-    return 0;
+    return base::ByteSize(0);
   }
 
-  if (int64_t bytes = job_->GetReceivedBodyBytes()) {
+  if (base::ByteSize bytes = job_->GetReceivedBodyBytes(); !bytes.is_zero()) {
     return bytes;
   }
 
@@ -325,10 +333,15 @@ base::DictValue URLRequest::GetStateAsValue(
 
   LoadStateWithParam load_state = GetLoadState();
   dict.Set("load_state", load_state.state);
-  if (!load_state.param.empty())
+  if (!load_state.param.empty()) {
     dict.Set("load_state_param", load_state.param);
-  if (!blocked_by_.empty())
+  }
+  if (!blocked_by_.empty()) {
     dict.Set("delegate_blocked_by", blocked_by_);
+  }
+  if (calling_delegate_) {
+    dict.Set("delegate_event", NetLogEventTypeToString(delegate_event_type_));
+  }
 
   dict.Set("method", method_);
   dict.Set("network_anonymization_key",
@@ -586,17 +599,33 @@ void URLRequest::set_disallow_credentials() {
 void URLRequest::Start() {
   DCHECK(delegate_);
 
-  // We do not support credentials with a non-general
-  // NetworkIsolationPartition.
-  CHECK(isolation_info_.GetNetworkIsolationPartition() ==
-            NetworkIsolationPartition::kGeneral ||
-        !allow_credentials());
+  switch (isolation_info_.GetNetworkIsolationPartition()) {
+    case NetworkIsolationPartition::kGeneral:
+      break;
+    case NetworkIsolationPartition::kSharedWorkerSameSiteCookiesNone:
+      // This partition is only used for SharedWorkers with SameSite=None cookie
+      // restrictions, so SiteForCookies must be null when credentials are
+      // allowed.
+      CHECK(!allow_credentials() ||
+            (isolation_info_.site_for_cookies().IsNull() &&
+             site_for_cookies_.IsNull()));
+      break;
+    case NetworkIsolationPartition::kFedCmUncredentialedRequests:
+    case NetworkIsolationPartition::kDnsOverHttps:
+      // Credentials are not supported with these non-general
+      // NetworkIsolationPartitions.
+      CHECK(!allow_credentials());
+      break;
+  }
 
-  if (status_ != OK)
+  if (status_ != OK) {
     return;
+  }
 
   if (context_->require_network_anonymization_key()) {
-    DCHECK(!isolation_info_.IsEmpty());
+    DCHECK(!isolation_info_.IsEmpty() ||
+           NetworkIsolationPartitionAlwaysAllowEmptyPartition(
+               isolation_info_.GetNetworkIsolationPartition()));
   }
 
   // Some values can be NULL, but the job factory must not be.
@@ -639,6 +668,7 @@ URLRequest::URLRequest(base::PassKey<URLRequestContext> pass_key,
                        const URLRequestContext* context,
                        NetworkTrafficAnnotationTag traffic_annotation,
                        bool is_for_websockets,
+                       handles::NetworkHandle target_network,
                        std::optional<net::NetLogSource> net_log_source)
     : context_(context),
       net_log_(CreateNetLogWithSource(context->net_log(), net_log_source)),
@@ -646,6 +676,7 @@ URLRequest::URLRequest(base::PassKey<URLRequestContext> pass_key,
       method_("GET"),
       delegate_(delegate),
       is_for_websockets_(is_for_websockets),
+      target_network_(target_network),
       redirect_limit_(kMaxRedirects),
       priority_(priority),
       creation_time_(base::TimeTicks::Now()),
@@ -1013,6 +1044,26 @@ void URLRequest::ContinueDespiteLastError() {
   job_->ContinueDespiteLastError();
 }
 
+void URLRequest::SetPlatformLocalNetworkAccessGranted() {
+  CHECK(job_.get());
+
+  // Matches the call in NotifyPlatformLocalNetworkAccessPermissionRequired.
+  OnCallToDelegateComplete();
+
+  status_ = ERR_IO_PENDING;
+  job_->SetPlatformLocalNetworkAccessGranted();
+}
+
+void URLRequest::CancelPlatformLocalNetworkAccessRequest() {
+  DCHECK(job_.get());
+
+  // Matches the call in NotifyPlatformLocalNetworkAccessPermissionRequired.
+  OnCallToDelegateComplete();
+
+  status_ = ERR_IO_PENDING;
+  job_->CancelPlatformLocalNetworkAccessRequest();
+}
+
 void URLRequest::AbortAndCloseConnection() {
   DCHECK_EQ(OK, status_);
   DCHECK(!has_notified_completion_);
@@ -1197,6 +1248,15 @@ void URLRequest::NotifyCertificateRequested(
   delegate_->OnCertificateRequested(this, cert_request_info);
 }
 
+void URLRequest::NotifyPlatformLocalNetworkAccessPermissionRequired() {
+  status_ = OK;
+
+  OnCallToDelegate(
+      NetLogEventType::
+          URL_REQUEST_DELEGATE_PLATFORM_LOCAL_NETWORK_ACCESS_PERMISSION_REQUIRED);
+  delegate_->OnPlatformLocalNetworkAccessPermissionRequired(this);
+}
+
 void URLRequest::NotifySSLCertificateError(int net_error,
                                            const SSLInfo& ssl_info,
                                            bool fatal) {
@@ -1208,13 +1268,12 @@ void URLRequest::NotifySSLCertificateError(int net_error,
 bool URLRequest::CanSetCookie(
     const net::CanonicalCookie& cookie,
     CookieOptions* options,
-    const net::FirstPartySetMetadata& first_party_set_metadata,
     CookieInclusionStatus* inclusion_status) const {
   DCHECK(!(load_flags() & LOAD_DO_NOT_SAVE_COOKIES));
   bool can_set_cookies = g_default_can_use_cookies;
   if (network_delegate()) {
-    can_set_cookies = network_delegate()->CanSetCookie(
-        *this, cookie, options, first_party_set_metadata, inclusion_status);
+    can_set_cookies = network_delegate()->CanSetCookie(*this, cookie, options,
+                                                       inclusion_status);
   }
   if (!can_set_cookies)
     net_log_.AddEvent(NetLogEventType::COOKIE_SET_BLOCKED_BY_NETWORK_DELEGATE);
@@ -1331,31 +1390,7 @@ void URLRequest::RecordReferrerGranularityMetrics(
 
 IsolationInfo URLRequest::CreateIsolationInfoFromNetworkAnonymizationKey(
     const NetworkAnonymizationKey& network_anonymization_key) {
-  if (!network_anonymization_key.IsFullyPopulated()) {
-    return IsolationInfo();
-  }
-
-  url::Origin top_frame_origin =
-      network_anonymization_key.GetTopFrameSite()->site_as_origin_;
-
-  std::optional<url::Origin> frame_origin;
-  if (network_anonymization_key.IsCrossSite()) {
-    // If we know that the origin is cross site to the top level site, create an
-    // empty origin to use as the frame origin for the isolation info. This
-    // should be cross site with the top level origin.
-    frame_origin = url::Origin();
-  } else {
-    // If we don't know that it's cross site to the top level site, use the top
-    // frame site to set the frame origin.
-    frame_origin = top_frame_origin;
-  }
-
-  auto isolation_info = IsolationInfo::Create(
-      IsolationInfo::RequestType::kOther, top_frame_origin,
-      frame_origin.value(), SiteForCookies(),
-      network_anonymization_key.GetNonce());
-  // TODO(crbug.com/40852603): DCHECK isolation info is fully populated.
-  return isolation_info;
+  return IsolationInfo::DoNotUseCreatePartialFromNak(network_anonymization_key);
 }
 
 ConnectionAttempts URLRequest::GetConnectionAttempts() const {

@@ -53,8 +53,6 @@ constinit thread_local GLContext* current_real_context = nullptr;
 
 // static
 std::atomic<int32_t> GLContext::total_gl_contexts_ = 0;
-// static
-bool GLContext::switchable_gpus_supported_ = false;
 
 GLContext::ScopedReleaseCurrent::ScopedReleaseCurrent() : canceled_(false) {}
 
@@ -100,17 +98,6 @@ GLContext::~GLContext() {
 // static
 int32_t GLContext::TotalGLContexts() {
   return total_gl_contexts_.load(std::memory_order_relaxed);
-}
-
-// static
-bool GLContext::SwitchableGPUsSupported() {
-  return switchable_gpus_supported_;
-}
-
-// static
-void GLContext::SetSwitchableGPUsSupported() {
-  DCHECK(!switchable_gpus_supported_);
-  switchable_gpus_supported_ = true;
 }
 
 bool GLContext::Initialize(GLSurface* compatible_surface,
@@ -442,12 +429,25 @@ bool GLContext::MakeVirtuallyCurrent(
 #endif
 
     // Set all state that is different from the real state
+    GLStateRestorer* current_state =
+        current_virtual_context_ && !current_virtual_context_->context_lost_
+            ? current_virtual_context_->GetGLStateRestorer()
+            : nullptr;
+
+    // Newly created virtual contexts call MakeVirtuallyCurrent before
+    // their command decoder and state restorer are fully initialized.
+    // Separately ensure that transform feedback is paused on the
+    // current context before switching to the newly created one.
+    // TransformFeedback::DoBindTransformFeedback will ensure it's
+    // resumed when coming back to the current context.
+    if (current_state &&
+        !virtual_context->GetGLStateRestorer()->IsInitialized()) {
+      current_state->PauseTransformFeedback();
+      current_state->PauseQueries();
+    }
+
     if (virtual_context->GetGLStateRestorer()->IsInitialized()) {
       GLStateRestorer* virtual_state = virtual_context->GetGLStateRestorer();
-      GLStateRestorer* current_state =
-          current_virtual_context_ && !current_virtual_context_->context_lost_
-              ? current_virtual_context_->GetGLStateRestorer()
-              : nullptr;
       if (current_state)
         current_state->PauseQueries();
       virtual_state->ResumeQueries();

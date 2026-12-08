@@ -14,6 +14,7 @@ import android.animation.Animator;
 import android.animation.AnimatorListenerAdapter;
 import android.animation.AnimatorSet;
 import android.animation.ObjectAnimator;
+import android.annotation.SuppressLint;
 import android.content.Context;
 import android.content.res.ColorStateList;
 import android.content.res.Resources;
@@ -38,29 +39,39 @@ import androidx.annotation.ColorInt;
 import androidx.annotation.Px;
 import androidx.annotation.StringRes;
 import androidx.appcompat.content.res.AppCompatResources;
-import androidx.core.widget.ImageViewCompat;
+import androidx.core.graphics.drawable.DrawableCompat;
 
 import com.google.android.material.tabs.TabLayout;
 import com.google.android.material.tabs.TabLayout.OnTabSelectedListener;
 import com.google.android.material.tabs.TabLayout.Tab;
 
 import org.chromium.base.Callback;
+import org.chromium.base.CallbackUtils;
 import org.chromium.base.supplier.NonNullObservableSupplier;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
-import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.hub.HubToolbarProperties.PaneButtonLookup;
 import org.chromium.chrome.browser.toolbar.menu_button.MenuButton;
-import org.chromium.components.omnibox.OmniboxFeatures;
+import org.chromium.chrome.browser.ui.actions.button.FullButtonData;
 import org.chromium.ui.animation.AnimationHandler;
 import org.chromium.ui.interpolators.Interpolators;
+import org.chromium.ui.util.ColorUtils;
 
 import java.util.List;
 
 /** Toolbar for the Hub. May contain a single or multiple rows, of which this view is the parent. */
 @NullMarked
 public class HubToolbarView extends LinearLayout {
+    private final HubColorMixerRegistrationHelper mColorMixerHelper =
+            new HubColorMixerRegistrationHelper();
+    private final HubToolbarBackgroundDrawable mBackgroundDrawable =
+            new HubToolbarBackgroundDrawable();
+    private final AnimationHandler mHubSearchAnimatorHandler;
+    private final Handler mHandler;
+    private final int mSearchBoxHeightPx;
+
     private TabLayout mPaneSwitcher;
+    private View mActionContainer;
     private LinearLayout mMenuButtonContainer;
     private ImageButton mMenuButton;
     private MenuButton mMenuButtonWrapper;
@@ -69,34 +80,36 @@ public class HubToolbarView extends LinearLayout {
     private ImageView mSearchLoupeView;
     private ImageView mHairline;
     private FrameLayout mPaneSwitcherCard;
-
+    private ImageButton mCloseButton;
     private Callback<Integer> mToolbarOverviewColorSetter;
     private @Nullable OnTabSelectedListener mOnTabSelectedListener;
     private boolean mBlockTabSelectionCallback;
     private boolean mApplyDelayForSearchBoxAnimation;
     private boolean mManualSearchBoxAnimation;
-    private final AnimationHandler mHubSearchAnimatorHandler;
-    private final Handler mHandler;
     private @Nullable NonNullObservableSupplier<Boolean> mXrSpaceModeObservableSupplier;
     private @Nullable List<FullButtonData> mCachedButtonDataList;
-    private final int mSearchBoxHeightPx;
-    private final boolean mIsSquishAnimationEnabled;
+    private @Nullable Drawable mTabIndicatorDrawable;
+    private @Nullable Float mSearchBoxTransitionOffset;
+    private @Nullable Boolean mSearchBoxTransitionIsIncognito;
+    private float mSearchBoxVisibilityFraction;
+    private boolean mSearchBoxVisible;
+    private boolean mIsIncognito;
 
     /** Default {@link LinearLayout} constructor called by inflation. */
     public HubToolbarView(Context context, AttributeSet attributeSet) {
         super(context, attributeSet);
         mHubSearchAnimatorHandler = new AnimationHandler();
         mHandler = new Handler();
-        mToolbarOverviewColorSetter = (color) -> {};
+        mToolbarOverviewColorSetter = CallbackUtils.emptyCallback();
         mSearchBoxHeightPx = getResources().getDimensionPixelSize(R.dimen.hub_search_box_height);
-        mIsSquishAnimationEnabled =
-                ChromeFeatureList.sAndroidPinnedTabs.isEnabled()
-                        && ChromeFeatureList.sAndroidPinnedTabsSearchBoxSquishAnimation.getValue();
     }
 
     @Override
     protected void onFinishInflate() {
         super.onFinishInflate();
+        // The color blends below update this background through setBackgroundColor().
+        setBackground(mBackgroundDrawable);
+        mActionContainer = findViewById(R.id.toolbar_action_container);
         mPaneSwitcher = findViewById(R.id.pane_switcher);
         ViewGroup slidingTabIndicator = (ViewGroup) mPaneSwitcher.getChildAt(0);
         // Unclip children here to get unbounded ripple to work.
@@ -112,15 +125,39 @@ public class HubToolbarView extends LinearLayout {
         mSearchBoxTextView = findViewById(R.id.search_box_text);
         mSearchLoupeView = findViewById(R.id.search_loupe);
         mHairline = findViewById(R.id.toolbar_bottom_hairline);
+        mCloseButton = mMenuButtonContainer.findViewById(R.id.toolbar_close_button);
+
+        registerColorBlends();
+        registerSearchBoxColorBlends();
     }
 
     void setMenuButtonVisible(boolean visible) {
-        if (OmniboxFeatures.sAndroidHubSearchTabGroups.isEnabled()
-                && OmniboxFeatures.sAndroidHubSearchEnableOnTabGroupsPane.getValue()) {
-            mMenuButtonWrapper.setVisibility(visible ? View.VISIBLE : View.INVISIBLE);
-        } else {
-            mMenuButtonContainer.setVisibility(visible ? View.VISIBLE : View.INVISIBLE);
+        mMenuButtonWrapper.setVisibility(visible ? View.VISIBLE : View.GONE);
+    }
+
+    void setCloseButtonVisible(boolean visible) {
+        if (mCloseButton != null) {
+            mCloseButton.setVisibility(visible ? View.VISIBLE : View.GONE);
         }
+    }
+
+    void setPaneSwitcherScrollPosition(int position, float positionOffset) {
+        mPaneSwitcher.setScrollPosition(
+                position,
+                positionOffset,
+                /* updateSelectedTabView= */ false,
+                /* updateIndicatorPosition= */ true);
+    }
+
+    /**
+     * Blocks or unblocks tab selection callbacks during active swipe-to-switch gestures to prevent
+     * intermediate scroll position changes or simultaneous taps from firing extra pane selection
+     * events while a gesture is active.
+     */
+    @SuppressLint("ClickableViewAccessibility") // Intentionally swallows touches mid-swipe.
+    void setBlockTabSelectionCallback(boolean block) {
+        mBlockTabSelectionCallback = block;
+        mPaneSwitcher.setOnTouchListener(block ? (v, event) -> true : null);
     }
 
     void setPaneSwitcherButtonData(
@@ -249,9 +286,10 @@ public class HubToolbarView extends LinearLayout {
                 mPaneSwitcher.setTabIndicatorAnimationMode(
                         TabLayout.INDICATOR_ANIMATION_MODE_LINEAR);
                 mPaneSwitcher.setSelectedTabIndicatorGravity(TabLayout.INDICATOR_GRAVITY_CENTER);
-                mPaneSwitcher.setSelectedTabIndicator(
+                mTabIndicatorDrawable =
                         AppCompatResources.getDrawable(
-                                context, R.drawable.hub_pane_switcher_item_selector));
+                                context, R.drawable.hub_pane_switcher_item_selector);
+                mPaneSwitcher.setSelectedTabIndicator(mTabIndicatorDrawable);
             }
         }
 
@@ -285,21 +323,20 @@ public class HubToolbarView extends LinearLayout {
     }
 
     void setColorMixer(HubColorMixer mixer) {
-        registerColorBlends(mixer);
-        registerSearchBoxColorBlends(mixer);
+        mColorMixerHelper.setColorMixer(mixer);
     }
 
-    private void registerColorBlends(HubColorMixer mixer) {
+    private void registerColorBlends() {
         Context context = getContext();
         boolean isGtsUpdateEnabled = HubUtils.isGtsUpdateEnabled();
 
-        mixer.registerBlend(
+        mColorMixerHelper.registerBlend(
                 new SingleHubViewColorBlend(
                         PANE_COLOR_BLEND_ANIMATION_DURATION_MS,
                         colorScheme -> getBackgroundColor(context, colorScheme),
                         this::setBackgroundColor));
 
-        mixer.registerBlend(
+        mColorMixerHelper.registerBlend(
                 new SingleHubViewColorBlend(
                         PANE_COLOR_BLEND_ANIMATION_DURATION_MS,
                         colorScheme -> {
@@ -310,63 +347,101 @@ public class HubToolbarView extends LinearLayout {
                                         context, colorScheme, /* isGtsUpdateEnabled= */ false);
                             }
                         },
-                        mPaneSwitcher::setSelectedTabIndicatorColor));
+                        this::updateSelectedTabIndicatorColor));
 
-        mixer.registerBlend(
+        mColorMixerHelper.registerBlend(
                 new SingleHubViewColorBlend(
                         PANE_COLOR_BLEND_ANIMATION_DURATION_MS,
                         colorScheme -> HubColors.getHairlineColor(context, colorScheme),
                         this::setHairlineColor));
 
         HubViewColorBlend multiColorBlend =
-                (prevColorScheme, newColorScheme) -> {
-                    @ColorInt int newIconColor = HubColors.getIconColor(context, newColorScheme);
-                    @ColorInt
-                    int newSelectedIconColor =
-                            HubColors.getSelectedIconColor(
-                                    context, newColorScheme, isGtsUpdateEnabled);
-                    @ColorInt int prevIconColor = HubColors.getIconColor(context, prevColorScheme);
-                    @ColorInt
-                    int prevSelectedIconColor =
-                            HubColors.getSelectedIconColor(
-                                    context, prevColorScheme, isGtsUpdateEnabled);
-                    Animator animation =
-                            createMultiColorBlendAnimation(
-                                    PANE_COLOR_BLEND_ANIMATION_DURATION_MS,
-                                    new int[] {prevIconColor, prevSelectedIconColor},
-                                    new int[] {newIconColor, newSelectedIconColor},
-                                    colorList -> {
-                                        @ColorInt int interpolatedIconColor = colorList[0];
-                                        @ColorInt int interpolatedSelectedIconColor = colorList[1];
-                                        updateTabIconTintInternal(
-                                                interpolatedIconColor,
-                                                interpolatedSelectedIconColor);
-                                    });
-                    animation.setInterpolator(Interpolators.LINEAR_INTERPOLATOR);
-                    return animation;
-                };
-        mixer.registerBlend(multiColorBlend);
+                new HubViewColorBlend() {
+                    @Override
+                    public Animator createAnimationForTransition(
+                            @HubColorScheme int prevColorScheme,
+                            @HubColorScheme int newColorScheme) {
+                        @ColorInt
+                        int newIconColor = HubColors.getIconColor(context, newColorScheme);
+                        @ColorInt
+                        int newSelectedIconColor =
+                                HubColors.getSelectedIconColor(
+                                        context, newColorScheme, isGtsUpdateEnabled);
+                        @ColorInt
+                        int prevIconColor = HubColors.getIconColor(context, prevColorScheme);
+                        @ColorInt
+                        int prevSelectedIconColor =
+                                HubColors.getSelectedIconColor(
+                                        context, prevColorScheme, isGtsUpdateEnabled);
+                        Animator animation =
+                                createMultiColorBlendAnimation(
+                                        PANE_COLOR_BLEND_ANIMATION_DURATION_MS,
+                                        new int[] {prevIconColor, prevSelectedIconColor},
+                                        new int[] {newIconColor, newSelectedIconColor},
+                                        colorList -> {
+                                            @ColorInt int interpolatedIconColor = colorList[0];
+                                            @ColorInt
+                                            int interpolatedSelectedIconColor = colorList[1];
+                                            updateTabIconTintInternal(
+                                                    interpolatedIconColor,
+                                                    interpolatedSelectedIconColor);
+                                        });
+                        animation.setInterpolator(Interpolators.LINEAR_INTERPOLATOR);
+                        return animation;
+                    }
 
-        mixer.registerBlend(
+                    @Override
+                    public void updateProgress(
+                            @HubColorScheme int startScheme,
+                            @HubColorScheme int endScheme,
+                            float fraction) {
+                        @ColorInt int startIconColor = HubColors.getIconColor(context, startScheme);
+                        @ColorInt
+                        int startSelectedIconColor =
+                                HubColors.getSelectedIconColor(
+                                        context, startScheme, isGtsUpdateEnabled);
+                        @ColorInt int endIconColor = HubColors.getIconColor(context, endScheme);
+                        @ColorInt
+                        int endSelectedIconColor =
+                                HubColors.getSelectedIconColor(
+                                        context, endScheme, isGtsUpdateEnabled);
+
+                        @ColorInt
+                        int interpolatedIconColor =
+                                ColorUtils.blendColorsMultiply(
+                                        startIconColor, endIconColor, fraction);
+                        @ColorInt
+                        int interpolatedSelectedIconColor =
+                                ColorUtils.blendColorsMultiply(
+                                        startSelectedIconColor, endSelectedIconColor, fraction);
+                        updateTabIconTintInternal(
+                                interpolatedIconColor, interpolatedSelectedIconColor);
+                    }
+                };
+        mColorMixerHelper.registerBlend(multiColorBlend);
+
+        mColorMixerHelper.registerBlend(
                 new SingleHubViewColorBlend(
                         PANE_COLOR_BLEND_ANIMATION_DURATION_MS,
                         colorScheme -> HubColors.getIconColor(context, colorScheme),
                         interpolatedColor -> {
-                            ColorStateList menuButtonColor =
-                                    ColorStateList.valueOf(interpolatedColor);
-                            ImageViewCompat.setImageTintList(mMenuButton, menuButtonColor);
+                            ColorStateList iconColor = ColorStateList.valueOf(interpolatedColor);
+                            mMenuButton.setImageTintList(iconColor);
+                            if (mCloseButton != null) {
+                                mCloseButton.setImageTintList(iconColor);
+                            }
                         }));
 
         // We don't want to pass a method reference. Lambdas will ensure we run the most recent
         // setter.
-        mixer.registerBlend(
+        mColorMixerHelper.registerBlend(
                 new SingleHubViewColorBlend(
                         PANE_COLOR_BLEND_ANIMATION_DURATION_MS,
                         colorScheme -> HubColors.getBackgroundColor(context, colorScheme),
                         color -> mToolbarOverviewColorSetter.onResult(color)));
 
         if (isGtsUpdateEnabled) {
-            mixer.registerBlend(
+            mColorMixerHelper.registerBlend(
                     new SingleHubViewColorBlend(
                             PANE_COLOR_BLEND_ANIMATION_DURATION_MS,
                             colorScheme ->
@@ -377,7 +452,7 @@ public class HubToolbarView extends LinearLayout {
                                 mPaneSwitcherCard.getBackground().setColorFilter(filter);
                             }));
 
-            mixer.registerBlend(
+            mColorMixerHelper.registerBlend(
                     new SingleHubViewColorBlend(
                             PANE_COLOR_BLEND_ANIMATION_DURATION_MS,
                             colorScheme ->
@@ -385,7 +460,7 @@ public class HubToolbarView extends LinearLayout {
                                             context, colorScheme),
                             color -> updateTabItemBackgroundColor(context, color)));
 
-            mixer.registerBlend(
+            mColorMixerHelper.registerBlend(
                     new SingleHubViewColorBlend(
                             PANE_COLOR_BLEND_ANIMATION_DURATION_MS,
                             colorScheme ->
@@ -395,10 +470,19 @@ public class HubToolbarView extends LinearLayout {
         }
     }
 
-    private void registerSearchBoxColorBlends(HubColorMixer mixer) {
+    private void updateSelectedTabIndicatorColor(@ColorInt int color) {
+        if (mTabIndicatorDrawable != null) {
+            DrawableCompat.setTint(mTabIndicatorDrawable.mutate(), color);
+            mPaneSwitcher.invalidate();
+        } else {
+            mPaneSwitcher.setSelectedTabIndicatorColor(color);
+        }
+    }
+
+    private void registerSearchBoxColorBlends() {
         Context context = getContext();
 
-        mixer.registerBlend(
+        mColorMixerHelper.registerBlend(
                 new SingleHubViewColorBlend(
                         PANE_COLOR_BLEND_ANIMATION_DURATION_MS,
                         colorScheme -> HubColors.getSearchBoxHintTextColor(context, colorScheme),
@@ -406,13 +490,13 @@ public class HubToolbarView extends LinearLayout {
 
         GradientDrawable backgroundDrawable =
                 (GradientDrawable) mSearchBoxLayout.getBackground().mutate();
-        mixer.registerBlend(
+        mColorMixerHelper.registerBlend(
                 new SingleHubViewColorBlend(
                         PANE_COLOR_BLEND_ANIMATION_DURATION_MS,
                         colorScheme -> HubColors.getSearchBoxBgColor(context, colorScheme),
                         backgroundDrawable::setColor));
 
-        mixer.registerBlend(
+        mColorMixerHelper.registerBlend(
                 new SingleHubViewColorBlend(
                         PANE_COLOR_BLEND_ANIMATION_DURATION_MS,
                         colorScheme -> HubColors.getIconColor(context, colorScheme),
@@ -462,6 +546,11 @@ public class HubToolbarView extends LinearLayout {
     }
 
     void setSearchBoxVisible(boolean visible) {
+        mSearchBoxVisible = visible;
+        // While the search box moves with a pane, the final visibility is applied without
+        // animation once the transition finishes.
+        if (mSearchBoxTransitionOffset != null) return;
+
         // When manual search box animation is enabled, the visibility is controlled directly
         // by the HubToolbarMediator and HubToolbarViewBinder via the
         // SEARCH_BOX_VISIBILITY_FRACTION property, and no animation is applied here.
@@ -498,12 +587,20 @@ public class HubToolbarView extends LinearLayout {
 
         // Manually apply disabled alpha since the color is applied programmatically and not through
         // a color state list.
-        TypedValue disabledAlpha = new TypedValue();
-        getResources().getValue(R.dimen.default_disabled_alpha, disabledAlpha, true);
-        float alpha = enabled ? 1.0f : disabledAlpha.getFloat();
+        float alpha = getSearchEnabledStateAlpha();
         mSearchBoxLayout.setAlpha(alpha);
         mSearchBoxTextView.setAlpha(alpha);
         mSearchLoupeView.setAlpha(alpha);
+    }
+
+    /** Returns the search box alpha for whether Hub search is enabled. */
+    private float getSearchEnabledStateAlpha() {
+        if (mSearchBoxLayout.isEnabled()) return 1.0f;
+
+        TypedValue disabledAlpha = new TypedValue();
+        getResources()
+                .getValue(R.dimen.default_disabled_alpha, disabledAlpha, /* resolveRefs= */ true);
+        return disabledAlpha.getFloat();
     }
 
     void setHairlineVisibility(boolean visible) {
@@ -523,17 +620,18 @@ public class HubToolbarView extends LinearLayout {
     }
 
     void setSearchBoxVisibilityFraction(float fraction) {
-        if (!mManualSearchBoxAnimation) return;
+        mSearchBoxVisibilityFraction = fraction;
+        // The search box stays fully open while it moves with a pane.
+        if (!mManualSearchBoxAnimation || mSearchBoxTransitionOffset != null) return;
 
-        mSearchBoxLayout.setAlpha(fraction);
-        if (mIsSquishAnimationEnabled) {
-            mSearchBoxLayout.setPivotY(0);
-            mSearchBoxLayout.setScaleY(fraction);
-            mSearchBoxLayout.setTranslationY(0);
-        } else {
-            mSearchBoxLayout.setTranslationY((fraction - 1) * mSearchBoxHeightPx);
-            mSearchBoxLayout.setScaleY(1.0f);
-        }
+        applySearchBoxCollapse(fraction);
+    }
+
+    private void applySearchBoxCollapse(float fraction) {
+        mSearchBoxLayout.setAlpha(fraction * getSearchEnabledStateAlpha());
+        mSearchBoxLayout.setPivotY(0);
+        mSearchBoxLayout.setScaleY(fraction);
+        mSearchBoxLayout.setTranslationY(0);
 
         // Physical Height Reduction (Reduces the Canvas size).
         int targetHeight =
@@ -574,7 +672,7 @@ public class HubToolbarView extends LinearLayout {
             @Override
             public void onTabSelected(Tab tab) {
                 if (!mBlockTabSelectionCallback) {
-                    assumeNonNull(buttonDataList.get(tab.getPosition()).getOnPressRunnable()).run();
+                    buttonDataList.get(tab.getPosition()).onPress(tab.view);
                 }
             }
 
@@ -587,26 +685,71 @@ public class HubToolbarView extends LinearLayout {
     }
 
     private void updateSearchBoxElements(boolean isIncognito) {
-        Context context = getContext();
-        @StringRes
-        int regularEmptyHintRes =
-                OmniboxFeatures.sAndroidHubSearchEnableTabGroupStrings.getValue()
-                        ? R.string.hub_search_empty_hint_with_tab_groups
-                        : R.string.hub_search_empty_hint;
-        @StringRes
-        int emptyHintRes =
-                isIncognito ? R.string.hub_search_empty_hint_incognito : regularEmptyHintRes;
+        mIsIncognito = isIncognito;
 
         // Delay the text from changing until the hub search animation is finished to prevent the
         // incorrect text from showing too early on pane toggles.
         if (mApplyDelayForSearchBoxAnimation) {
-            mHandler.postDelayed(
-                    () -> {
-                        mSearchBoxTextView.setHint(context.getString(emptyHintRes));
-                    },
-                    PANE_FADE_ANIMATION_DURATION_MS);
+            mHandler.postDelayed(this::updateSearchBoxHint, PANE_FADE_ANIMATION_DURATION_MS);
         } else {
-            mSearchBoxTextView.setHint(context.getString(emptyHintRes));
+            updateSearchBoxHint();
+        }
+    }
+
+    private void updateSearchBoxHint() {
+        // During a pane transition, the search box shows the hint of the pane it belongs to.
+        @Nullable Boolean transitionIsIncognito = mSearchBoxTransitionIsIncognito;
+        boolean isIncognito = transitionIsIncognito != null ? transitionIsIncognito : mIsIncognito;
+        @StringRes
+        int emptyHintRes =
+                isIncognito
+                        ? R.string.hub_search_empty_hint_incognito
+                        : R.string.hub_search_empty_hint;
+        mSearchBoxTextView.setHint(getContext().getString(emptyHintRes));
+    }
+
+    void setSearchBoxTransitionIsIncognito(@Nullable Boolean isIncognito) {
+        mSearchBoxTransitionIsIncognito = isIncognito;
+        updateSearchBoxHint();
+    }
+
+    void setSearchBoxTransitionOffset(@Nullable Float offset) {
+        boolean wasInTransition = mSearchBoxTransitionOffset != null;
+        mSearchBoxTransitionOffset = offset;
+        if (offset == null) {
+            if (wasInTransition) finishSearchBoxTransition();
+            return;
+        }
+
+        if (!wasInTransition) startSearchBoxTransition();
+        // Keep the search box in lockstep with the pane it belongs to.
+        int width = getWidth();
+        float translationX = offset * width;
+        mSearchBoxLayout.setTranslationX(translationX);
+        // The hairline closes the search row, so it moves with the pane that owns that row.
+        mHairline.setTranslationX(translationX);
+        // The toolbar grows to fit the search box. Only paint that extra row behind the pane that
+        // owns the search box, so the other pane's content stays visible underneath.
+        mBackgroundDrawable.clipSearchRow(
+                mActionContainer.getBottom(), translationX, translationX + width);
+    }
+
+    private void startSearchBoxTransition() {
+        // Snap the search box fully open, replacing any vertical animation or partial collapse.
+        mHubSearchAnimatorHandler.forceFinishAnimation();
+        applySearchBoxCollapse(1.0f);
+        mSearchBoxLayout.setVisibility(View.VISIBLE);
+    }
+
+    private void finishSearchBoxTransition() {
+        mSearchBoxLayout.setTranslationX(0);
+        mHairline.setTranslationX(0);
+        mBackgroundDrawable.clearSearchRowClip();
+        mSearchBoxLayout.setVisibility(mSearchBoxVisible ? View.VISIBLE : View.GONE);
+        // A pinned tabs reveal shows a hidden search box before its first fraction arrives, so a
+        // hidden search box must drop the snap open as well.
+        if (mManualSearchBoxAnimation || !mSearchBoxVisible) {
+            applySearchBoxCollapse(mSearchBoxVisibilityFraction);
         }
     }
 
@@ -625,11 +768,7 @@ public class HubToolbarView extends LinearLayout {
                 ObjectAnimator.ofFloat(mSearchBoxLayout, View.ALPHA, fadeAlphaFrom, fadeAlphaTo);
 
         Animator primaryAnimator;
-        if (mIsSquishAnimationEnabled) {
-            primaryAnimator = createSquishAnimation(visible);
-        } else {
-            primaryAnimator = createSlideAnimation(visible);
-        }
+        primaryAnimator = createSquishAnimation(visible);
 
         transitionAnimator.play(primaryAnimator).with(fade);
         transitionAnimator.setDuration(PANE_FADE_ANIMATION_DURATION_MS);
@@ -642,11 +781,6 @@ public class HubToolbarView extends LinearLayout {
         float scaleYFrom = visible ? 0f : 1f;
         float scaleYTo = visible ? 1f : 0f;
         return ObjectAnimator.ofFloat(mSearchBoxLayout, View.SCALE_Y, scaleYFrom, scaleYTo);
-    }
-
-    private Animator createSlideAnimation(boolean visible) {
-        float slideTransitionY = visible ? 0 : -mSearchBoxLayout.getHeight();
-        return ObjectAnimator.ofFloat(mSearchBoxLayout, View.TRANSLATION_Y, slideTransitionY);
     }
 
     private GradientDrawable buildBackgroundDrawableForTab() {
@@ -668,5 +802,15 @@ public class HubToolbarView extends LinearLayout {
             NonNullObservableSupplier<Boolean> xrSpaceModeObservableSupplier) {
         mXrSpaceModeObservableSupplier = xrSpaceModeObservableSupplier;
         HubColors.setXrSpaceModeObservableSupplier(xrSpaceModeObservableSupplier);
+    }
+
+    public void destroy() {
+        mHubSearchAnimatorHandler.forceFinishAnimation();
+        mColorMixerHelper.destroy();
+        mHandler.removeCallbacksAndMessages(null);
+        if (mOnTabSelectedListener != null) {
+            mPaneSwitcher.removeOnTabSelectedListener(mOnTabSelectedListener);
+            mOnTabSelectedListener = null;
+        }
     }
 }

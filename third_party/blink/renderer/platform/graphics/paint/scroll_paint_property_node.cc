@@ -7,6 +7,7 @@
 #include "third_party/blink/renderer/platform/geometry/infinite_int_rect.h"
 #include "third_party/blink/renderer/platform/graphics/paint/clip_paint_property_node.h"
 #include "third_party/blink/renderer/platform/heap/persistent.h"
+#include "third_party/blink/renderer/platform/wtf/text/format.h"
 
 namespace blink {
 
@@ -18,10 +19,10 @@ String OverscrollBehaviorTypeToString(cc::OverscrollBehavior::Type value) {
       return "none";
     case cc::OverscrollBehavior::Type::kAuto:
       return "auto";
+    case cc::OverscrollBehavior::Type::kChain:
+      return "chain";
     case cc::OverscrollBehavior::Type::kContain:
       return "contain";
-    default:
-      NOTREACHED();
   }
 }
 
@@ -43,8 +44,12 @@ PaintPropertyChangeType ScrollPaintPropertyNode::State::ComputeChange(
       main_thread_repaint_reasons != other.main_thread_repaint_reasons ||
       compositor_element_id != other.compositor_element_id ||
       overscroll_behavior != other.overscroll_behavior ||
-      snap_container_data != other.snap_container_data) {
+      snap_container_data != other.snap_container_data ||
+      prevent_scroll_axis_locking != other.prevent_scroll_axis_locking) {
     return PaintPropertyChangeType::kChangedOnlyValues;
+  }
+  if (scrolling_contents_cull_rect != other.scrolling_contents_cull_rect) {
+    return PaintPropertyChangeType::kChangedOnlySimpleValues;
   }
   return PaintPropertyChangeType::kUnchanged;
 }
@@ -79,7 +84,7 @@ std::unique_ptr<JSONObject> ScrollPaintPropertyNode::ToJSON() const {
   }
   if (state_.overflow_clip_node) {
     json->SetString("overflowClipNode",
-                    String::Format("%p", state_.overflow_clip_node.Get()));
+                    Format("{}", state_.overflow_clip_node.Get()));
   }
   if (state_.user_scrollable_horizontal || state_.user_scrollable_vertical) {
     json->SetString(
@@ -88,7 +93,7 @@ std::unique_ptr<JSONObject> ScrollPaintPropertyNode::ToJSON() const {
             ? (state_.user_scrollable_vertical ? "both" : "horizontal")
             : "vertical");
   }
-  if (state_.main_thread_repaint_reasons) {
+  if (!state_.main_thread_repaint_reasons.empty()) {
     json->SetString("mainThreadReasons", cc::MainThreadScrollingReason::AsText(
                                              state_.main_thread_repaint_reasons)
                                              .c_str());
@@ -108,6 +113,10 @@ std::unique_ptr<JSONObject> ScrollPaintPropertyNode::ToJSON() const {
                                                  state_.overscroll_behavior.y));
   }
 
+  if (state_.prevent_scroll_axis_locking) {
+    json->SetBoolean("preventScrollAxisLock", true);
+  }
+
   if (state_.snap_container_data) {
     json->SetString("snap_container_rect",
                     state_.snap_container_data->rect().ToString().c_str());
@@ -120,6 +129,10 @@ std::unique_ptr<JSONObject> ScrollPaintPropertyNode::ToJSON() const {
       json->SetArray("snap_area_rects", std::move(area_rects_json));
     }
   }
+
+  auto& rect = state_.scrolling_contents_cull_rect;
+  json->SetString("contents_cull_rect",
+                  rect == InfiniteIntRect() ? "Inf" : String(rect.ToString()));
 
   return json;
 }

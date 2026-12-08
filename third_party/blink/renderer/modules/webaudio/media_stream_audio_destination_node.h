@@ -37,7 +37,6 @@ namespace blink {
 class AudioContext;
 class AudioNodeOptions;
 class ExceptionState;
-class MediaStreamAudioDestinationHandler;
 
 // MediaStreamAudioDestinationNode is an AudioNode that represents an endpoint
 // in the Web Audio graph and also functions as an audio stream source for
@@ -46,7 +45,6 @@ class MODULES_EXPORT MediaStreamAudioDestinationNode final
     : public AudioNode,
       public ActiveScriptWrappable<MediaStreamAudioDestinationNode> {
   DEFINE_WRAPPERTYPEINFO();
-  USING_PRE_FINALIZER(MediaStreamAudioDestinationNode, Dispose);
 
  public:
   static MediaStreamAudioDestinationNode* Create(AudioContext&,
@@ -63,15 +61,12 @@ class MODULES_EXPORT MediaStreamAudioDestinationNode final
 
   bool HasPendingActivity() const final;
   void Trace(Visitor*) const final;
-  void Dispose();
 
   // InspectorHelperMixin
   void ReportDidCreate() final;
   void ReportWillBeDestroyed() final;
 
  private:
-  MediaStreamAudioDestinationHandler& GetOwnHandler() const;
-
   // https://chromium.googlesource.com/chromium/src/+/refs/heads/main/docs/media/capture/README.md#logs
   void SendLogMessage(const String& function_name, const String& message);
 

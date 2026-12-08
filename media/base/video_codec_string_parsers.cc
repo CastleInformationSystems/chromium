@@ -18,17 +18,15 @@
 namespace {
 
 bool IsDolbyVisionAVCCodecId(std::string_view codec_id) {
-  return base::StartsWith(codec_id, "dva1.", base::CompareCase::SENSITIVE) ||
-         base::StartsWith(codec_id, "dvav.", base::CompareCase::SENSITIVE);
+  return codec_id.starts_with("dva1.") || codec_id.starts_with("dvav.");
 }
 
 bool IsDolbyVisionHEVCCodecId(std::string_view codec_id) {
-  return base::StartsWith(codec_id, "dvh1.", base::CompareCase::SENSITIVE) ||
-         base::StartsWith(codec_id, "dvhe.", base::CompareCase::SENSITIVE);
+  return codec_id.starts_with("dvh1.") || codec_id.starts_with("dvhe.");
 }
 
 bool IsDolbyVisionAV1CodecId(std::string_view codec_id) {
-  return base::StartsWith(codec_id, "dav1.", base::CompareCase::SENSITIVE);
+  return codec_id.starts_with("dav1.");
 }
 
 }  // namespace
@@ -47,7 +45,7 @@ std::optional<VideoType> ParseNewStyleVp9CodecID(std::string_view codec_id) {
       .subsampling = VideoChromaSampling::k420,
   };
 
-  std::vector<std::string> fields = base::SplitString(
+  std::vector<std::string_view> fields = base::SplitStringPiece(
       codec_id, ".", base::KEEP_WHITESPACE, base::SPLIT_WANT_ALL);
 
   // First four fields are mandatory. No more than 9 fields are expected.
@@ -63,6 +61,7 @@ std::optional<VideoType> ParseNewStyleVp9CodecID(std::string_view codec_id) {
   }
 
   std::vector<int> values;
+  values.reserve(fields.size() - 1);
   for (size_t i = 1; i < fields.size(); ++i) {
     // Missing value is not allowed.
     if (fields[i] == "") {
@@ -163,37 +162,45 @@ std::optional<VideoType> ParseNewStyleVp9CodecID(std::string_view codec_id) {
   if (values.size() < 5) {
     return result;
   }
-  result.color_space.primaries = VideoColorSpace::GetPrimaryID(values[4]);
-  if (result.color_space.primaries == VideoColorSpace::PrimaryID::INVALID) {
+  auto primaries = VideoColorSpace::GetPrimaryID(values[4]);
+  if (primaries == VideoColorSpace::PrimaryID::INVALID) {
     DVLOG(3) << __func__ << " Invalid color primaries (" << values[4] << ")";
     return std::nullopt;
   }
 
   if (values.size() < 6) {
+    // Default missing transfer/matrix to BT709 (per REC709 initialization).
+    result.color_space = VideoColorSpace(
+        primaries, VideoColorSpace::TransferID::BT709,
+        VideoColorSpace::MatrixID::BT709, gfx::ColorSpace::RangeID::LIMITED);
     return result;
   }
-  result.color_space.transfer = VideoColorSpace::GetTransferID(values[5]);
-  if (result.color_space.transfer == VideoColorSpace::TransferID::INVALID) {
+  auto transfer = VideoColorSpace::GetTransferID(values[5]);
+  if (transfer == VideoColorSpace::TransferID::INVALID) {
     DVLOG(3) << __func__ << " Invalid transfer function (" << values[5] << ")";
     return std::nullopt;
   }
 
   if (values.size() < 7) {
+    result.color_space =
+        VideoColorSpace(primaries, transfer, VideoColorSpace::MatrixID::BT709,
+                        gfx::ColorSpace::RangeID::LIMITED);
     return result;
   }
-  result.color_space.matrix = VideoColorSpace::GetMatrixID(values[6]);
-  if (result.color_space.matrix == VideoColorSpace::MatrixID::INVALID) {
+  auto matrix = VideoColorSpace::GetMatrixID(values[6]);
+  if (matrix == VideoColorSpace::MatrixID::INVALID) {
     DVLOG(3) << __func__ << " Invalid matrix coefficients (" << values[6]
              << ")";
     return std::nullopt;
   }
-  if (result.color_space.matrix == VideoColorSpace::MatrixID::RGB &&
-      chroma_subsampling != 3) {
+  if (matrix == VideoColorSpace::MatrixID::RGB && chroma_subsampling != 3) {
     DVLOG(3) << __func__ << " Invalid combination of chroma_subsampling ("
              << ") and matrix coefficients (" << values[6] << ")";
   }
 
   if (values.size() < 8) {
+    result.color_space = VideoColorSpace(primaries, transfer, matrix,
+                                         gfx::ColorSpace::RangeID::LIMITED);
     return result;
   }
   const int video_full_range_flag = values[7];
@@ -202,9 +209,9 @@ std::optional<VideoType> ParseNewStyleVp9CodecID(std::string_view codec_id) {
              << video_full_range_flag << ")";
     return std::nullopt;
   }
-  result.color_space.range = video_full_range_flag == 1
-                                 ? gfx::ColorSpace::RangeID::FULL
-                                 : gfx::ColorSpace::RangeID::LIMITED;
+  auto range = video_full_range_flag == 1 ? gfx::ColorSpace::RangeID::FULL
+                                          : gfx::ColorSpace::RangeID::LIMITED;
+  result.color_space = VideoColorSpace(primaries, transfer, matrix, range);
 
   return result;
 }
@@ -231,7 +238,7 @@ std::optional<VideoType> ParseAv1CodecId(std::string_view codec_id) {
   // <chromaSubsampling>.<colorPrimaries>.<transferCharacteristics>.
   // <matrixCoefficients>.<videoFullRangeFlag>
 
-  std::vector<std::string> fields = base::SplitString(
+  std::vector<std::string_view> fields = base::SplitStringPiece(
       codec_id, ".", base::KEEP_WHITESPACE, base::SPLIT_WANT_ALL);
 
   // The parameters sample entry 4CC, profile, level, tier, and bitDepth are all
@@ -276,7 +283,7 @@ std::optional<VideoType> ParseAv1CodecId(std::string_view codec_id) {
 
   // Since tier has been validated, strip the trailing tier indicator to allow
   // int conversion below.
-  fields[2].resize(2);
+  fields[2] = fields[2].substr(0, 2);
 
   // Fill with dummy values to ensure parallel indices with fields.
   std::vector<int> values(fields.size(), 0);
@@ -406,31 +413,37 @@ std::optional<VideoType> ParseAv1CodecId(std::string_view codec_id) {
   // fields in the Sequence Header, if color_description_present_flag is set to
   // 1, otherwise they SHOULD not be set, defaulting to the values below. The
   // videoFullRangeFlag is represented by a single digit.
-  result.color_space.primaries = VideoColorSpace::GetPrimaryID(values[6]);
+  auto primaries = VideoColorSpace::GetPrimaryID(values[6]);
   if (fields[6].size() != 2 ||
-      result.color_space.primaries == VideoColorSpace::PrimaryID::INVALID) {
+      primaries == VideoColorSpace::PrimaryID::INVALID) {
     DVLOG(3) << __func__ << " Invalid color primaries (" << fields[6] << ")";
     return std::nullopt;
   }
 
   if (values.size() <= 7) {
+    // Default missing transfer/matrix to BT709 (AV1 ISOBMFF spec default).
+    result.color_space = VideoColorSpace(
+        primaries, VideoColorSpace::TransferID::BT709,
+        VideoColorSpace::MatrixID::BT709, gfx::ColorSpace::RangeID::LIMITED);
     return result;
   }
 
-  result.color_space.transfer = VideoColorSpace::GetTransferID(values[7]);
+  auto transfer = VideoColorSpace::GetTransferID(values[7]);
   if (fields[7].size() != 2 ||
-      result.color_space.transfer == VideoColorSpace::TransferID::INVALID) {
+      transfer == VideoColorSpace::TransferID::INVALID) {
     DVLOG(3) << __func__ << " Invalid transfer function (" << fields[7] << ")";
     return std::nullopt;
   }
 
   if (values.size() <= 8) {
+    result.color_space =
+        VideoColorSpace(primaries, transfer, VideoColorSpace::MatrixID::BT709,
+                        gfx::ColorSpace::RangeID::LIMITED);
     return result;
   }
 
-  result.color_space.matrix = VideoColorSpace::GetMatrixID(values[8]);
-  if (fields[8].size() != 2 ||
-      result.color_space.matrix == VideoColorSpace::MatrixID::INVALID) {
+  auto matrix = VideoColorSpace::GetMatrixID(values[8]);
+  if (fields[8].size() != 2 || matrix == VideoColorSpace::MatrixID::INVALID) {
     // TODO(dalecurtis): AV1 allows a few matrices we don't support yet.
     // https://crbug.com/854290
     if (values[8] == 12 || values[8] == 13 || values[8] == 14) {
@@ -444,6 +457,8 @@ std::optional<VideoType> ParseAv1CodecId(std::string_view codec_id) {
   }
 
   if (values.size() <= 9) {
+    result.color_space = VideoColorSpace(primaries, transfer, matrix,
+                                         gfx::ColorSpace::RangeID::LIMITED);
     return result;
   }
 
@@ -452,17 +467,33 @@ std::optional<VideoType> ParseAv1CodecId(std::string_view codec_id) {
     DVLOG(3) << __func__ << " Invalid full range flag (" << fields[9] << ")";
     return std::nullopt;
   }
-  result.color_space.range = video_full_range_flag == 1
-                                 ? gfx::ColorSpace::RangeID::FULL
-                                 : gfx::ColorSpace::RangeID::LIMITED;
+  gfx::ColorSpace::RangeID range = video_full_range_flag == 1
+                                       ? gfx::ColorSpace::RangeID::FULL
+                                       : gfx::ColorSpace::RangeID::LIMITED;
+  result.color_space = VideoColorSpace(primaries, transfer, matrix, range);
 
+  return result;
+}
+
+std::optional<VideoType> ParseAv2CodecId(std::string_view codec_id) {
+  if (!base::StartsWith(codec_id, "av02", base::CompareCase::SENSITIVE) &&
+      !base::StartsWith(codec_id, "av2", base::CompareCase::SENSITIVE)) {
+    return std::nullopt;
+  }
+  // TODO(crbug.com/576753051) Implement full codec string parsing
+  VideoType result = {
+      .codec = VideoCodec::kAV2,
+      .profile = AV2PROFILE_MAIN_420_10_IP0,
+      .level = kNoVideoCodecLevel,
+      .color_space = VideoColorSpace::REC709(),
+      .subsampling = VideoChromaSampling::k420,
+  };
   return result;
 }
 
 std::optional<VideoType> ParseAVCCodecId(std::string_view codec_id) {
   // Make sure we have avc1.xxxxxx or avc3.xxxxxx , where xxxxxx are hex digits
-  if (!base::StartsWith(codec_id, "avc1.", base::CompareCase::SENSITIVE) &&
-      !base::StartsWith(codec_id, "avc3.", base::CompareCase::SENSITIVE)) {
+  if (!codec_id.starts_with("avc1.") && !codec_id.starts_with("avc3.")) {
     return std::nullopt;
   }
   uint32_t elem = 0;
@@ -550,8 +581,7 @@ std::optional<VideoType> ParseAVCCodecId(std::string_view codec_id) {
 // The specification for HEVC codec id strings can be found in ISO IEC 14496-15
 // dated 2012 or newer in the Annex E.3
 std::optional<VideoType> ParseHEVCCodecId(std::string_view codec_id) {
-  if (!base::StartsWith(codec_id, "hev1.", base::CompareCase::SENSITIVE) &&
-      !base::StartsWith(codec_id, "hvc1.", base::CompareCase::SENSITIVE)) {
+  if (!codec_id.starts_with("hev1.") && !codec_id.starts_with("hvc1.")) {
     return std::nullopt;
   }
 
@@ -568,7 +598,7 @@ std::optional<VideoType> ParseHEVCCodecId(std::string_view codec_id) {
     return std::nullopt;
   }
 
-  std::vector<std::string> elem = base::SplitString(
+  std::vector<std::string_view> elem = base::SplitStringPiece(
       codec_id, ".", base::TRIM_WHITESPACE, base::SPLIT_WANT_ALL);
   DCHECK(elem[0] == "hev1" || elem[0] == "hvc1");
 
@@ -581,7 +611,7 @@ std::optional<VideoType> ParseHEVCCodecId(std::string_view codec_id) {
   if (elem[1].size() > 0 &&
       (elem[1][0] == 'A' || elem[1][0] == 'B' || elem[1][0] == 'C')) {
     general_profile_space = 1 + (elem[1][0] - 'A');
-    elem[1].erase(0, 1);
+    elem[1] = elem[1].substr(1);
   }
   DCHECK(general_profile_space >= 0 && general_profile_space <= 3);
 
@@ -663,7 +693,7 @@ std::optional<VideoType> ParseHEVCCodecId(std::string_view codec_id) {
   uint8_t general_tier_flag;
   if (elem[3].size() > 0 && (elem[3][0] == 'L' || elem[3][0] == 'H')) {
     general_tier_flag = (elem[3][0] == 'L') ? 0 : 1;
-    elem[3].erase(0, 1);
+    elem[3] = elem[3].substr(1);
   } else {
     DVLOG(4) << __func__ << ": invalid general_tier_flag=" << elem[3];
     return std::nullopt;
@@ -799,7 +829,7 @@ std::optional<VideoType> ParseDolbyVisionCodecId(std::string_view codec_id) {
     return std::nullopt;
   }
 
-  std::vector<std::string> elem = base::SplitString(
+  std::vector<std::string_view> elem = base::SplitStringPiece(
       codec_id, ".", base::TRIM_WHITESPACE, base::SPLIT_WANT_ALL);
   DCHECK(elem[0] == "dvh1" || elem[0] == "dvhe" || elem[0] == "dva1" ||
          elem[0] == "dvav" || elem[0] == "dav1");
@@ -886,7 +916,7 @@ std::optional<VideoType> ParseDolbyVisionCodecId(std::string_view codec_id) {
 }
 
 std::optional<VideoType> ParseCodec(std::string_view codec_id) {
-  std::vector<std::string> elem = base::SplitString(
+  std::vector<std::string_view> elem = base::SplitStringPiece(
       codec_id, ".", base::TRIM_WHITESPACE, base::SPLIT_WANT_ALL);
   if (elem.empty()) {
     return std::nullopt;
@@ -919,6 +949,10 @@ std::optional<VideoType> ParseCodec(std::string_view codec_id) {
   }
 
   if (auto result = ParseAv1CodecId(codec_id)) {
+    return result;
+  }
+
+  if (auto result = ParseAv2CodecId(codec_id)) {
     return result;
   }
 
@@ -955,15 +989,13 @@ std::string TranslateLegacyAvc1CodecIds(std::string_view codec_id) {
   // See, for example, http://qtdevseed.apple.com/qadrift/testcases/tc-0133.php
   uint32_t level_start = 0;
   std::string result;
-  if (base::StartsWith(codec_id, "avc1.66.", base::CompareCase::SENSITIVE)) {
+  if (codec_id.starts_with("avc1.66.")) {
     level_start = 8;
     result = "avc1.4200";
-  } else if (base::StartsWith(codec_id, "avc1.77.",
-                              base::CompareCase::SENSITIVE)) {
+  } else if (codec_id.starts_with("avc1.77.")) {
     level_start = 8;
     result = "avc1.4D00";
-  } else if (base::StartsWith(codec_id, "avc1.100.",
-                              base::CompareCase::SENSITIVE)) {
+  } else if (codec_id.starts_with("avc1.100.")) {
     level_start = 9;
     result = "avc1.6400";
   }
