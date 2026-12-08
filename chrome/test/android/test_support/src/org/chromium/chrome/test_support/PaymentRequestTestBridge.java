@@ -6,13 +6,12 @@ package org.chromium.chrome.test_support;
 
 import android.text.TextUtils;
 
-import androidx.annotation.Nullable;
-
 import org.jni_zero.CalledByNative;
 import org.jni_zero.JNINamespace;
+import org.jni_zero.JniType;
 import org.jni_zero.NativeMethods;
 
-import org.chromium.blink_public.common.BlinkFeatures;
+import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.payments.ChromePaymentRequestFactory;
 import org.chromium.chrome.browser.payments.ChromePaymentRequestService;
 import org.chromium.components.autofill.EditableOption;
@@ -21,10 +20,7 @@ import org.chromium.components.payments.PaymentApp;
 import org.chromium.components.payments.PaymentRequestService;
 import org.chromium.components.payments.PaymentRequestService.NativeObserverForTest;
 import org.chromium.components.payments.PaymentUiServiceTestInterface;
-import org.chromium.components.payments.secure_payment_confirmation.SecurePaymentConfirmationAuthnController;
 import org.chromium.components.payments.secure_payment_confirmation.SecurePaymentConfirmationController;
-import org.chromium.components.payments.secure_payment_confirmation.SecurePaymentConfirmationNoMatchingCredController;
-import org.chromium.content_public.browser.ContentFeatureMap;
 import org.chromium.content_public.browser.WebContents;
 import org.chromium.payments.mojom.PaymentItem;
 
@@ -96,9 +92,8 @@ public class PaymentRequestTestBridge {
             return mPrefsCanMakePayment;
         }
 
-        @Nullable
         @Override
-        public String getTwaPackageName() {
+        public @Nullable String getTwaPackageName() {
             return mTwaPackageName;
         }
     }
@@ -271,7 +266,7 @@ public class PaymentRequestTestBridge {
             boolean isOffTheRecord,
             boolean isValidSsl,
             boolean prefsCanMakePayment,
-            String twaPackageName) {
+            @JniType("std::string") String twaPackageName) {
         ChromePaymentRequestFactory.sDelegateForTest =
                 new ChromePaymentRequestDelegateForTest(
                         isOffTheRecord, isValidSsl, prefsCanMakePayment, twaPackageName);
@@ -312,7 +307,8 @@ public class PaymentRequestTestBridge {
     }
 
     @CalledByNative
-    private static WebContents getPaymentHandlerWebContentsForTest() {
+    private static @JniType("content::WebContents*") @Nullable WebContents
+            getPaymentHandlerWebContentsForTest() {
         return sUiService.getPaymentHandlerWebContentsForTest();
     }
 
@@ -328,65 +324,21 @@ public class PaymentRequestTestBridge {
 
     @CalledByNative
     private static boolean closeDialogForTest() {
-        if (ContentFeatureMap.isEnabled(BlinkFeatures.SECURE_PAYMENT_CONFIRMATION_UX_REFRESH)) {
-            SecurePaymentConfirmationController controller = getSecurePaymentConfirmation();
-            if (controller != null) return controller.cancelForTest();
-        } else {
-            SecurePaymentConfirmationAuthnController authnUi =
-                    getSecurePaymentConfirmationAuthnUi();
-            if (authnUi != null) return authnUi.cancelForTest();
-
-            SecurePaymentConfirmationNoMatchingCredController noMatchingUi =
-                    getSecurePaymentConfirmationNoMatchingCredUi();
-            if (noMatchingUi != null) {
-                noMatchingUi.closeForTest();
-                return true;
-            }
-        }
+        SecurePaymentConfirmationController controller = getSecurePaymentConfirmation();
+        if (controller != null) return controller.cancelForTest();
 
         return sUiService == null || sUiService.closeDialogForTest();
     }
 
     @CalledByNative
     private static boolean clickSecurePaymentConfirmationOptOutForTest() {
-        if (ContentFeatureMap.isEnabled(BlinkFeatures.SECURE_PAYMENT_CONFIRMATION_UX_REFRESH)) {
-            SecurePaymentConfirmationController controller = getSecurePaymentConfirmation();
-            if (controller != null) return controller.optOutForTest();
-        } else {
-            SecurePaymentConfirmationAuthnController authnUi =
-                    getSecurePaymentConfirmationAuthnUi();
-            if (authnUi != null) return authnUi.optOutForTest();
-            SecurePaymentConfirmationNoMatchingCredController noMatchingUi =
-                    getSecurePaymentConfirmationNoMatchingCredUi();
-            if (noMatchingUi != null) return noMatchingUi.optOutForTest();
-        }
+        SecurePaymentConfirmationController controller = getSecurePaymentConfirmation();
+        if (controller != null) return controller.optOutForTest();
 
         return false;
     }
 
-    @Nullable
-    private static SecurePaymentConfirmationAuthnController getSecurePaymentConfirmationAuthnUi() {
-        ChromePaymentRequestService chromeService =
-                (ChromePaymentRequestService)
-                        PaymentRequestService.getBrowserPaymentRequestForTesting();
-        return chromeService != null
-                ? chromeService.getSecurePaymentConfirmationAuthnUiForTesting()
-                : null;
-    }
-
-    @Nullable
-    private static SecurePaymentConfirmationNoMatchingCredController
-            getSecurePaymentConfirmationNoMatchingCredUi() {
-        ChromePaymentRequestService chromeService =
-                (ChromePaymentRequestService)
-                        PaymentRequestService.getBrowserPaymentRequestForTesting();
-        return chromeService != null
-                ? chromeService.getSecurePaymentConfirmationNoMatchingCredUiForTesting()
-                : null;
-    }
-
-    @Nullable
-    private static SecurePaymentConfirmationController getSecurePaymentConfirmation() {
+    private static @Nullable SecurePaymentConfirmationController getSecurePaymentConfirmation() {
         ChromePaymentRequestService chromeService =
                 (ChromePaymentRequestService)
                         PaymentRequestService.getBrowserPaymentRequestForTesting();
@@ -401,7 +353,10 @@ public class PaymentRequestTestBridge {
         void resolvePaymentRequestObserverCallback(long callbackPtr);
 
         void setAppDescriptions(
-                long callbackPtr, String[] appLabels, String[] appSublabels, String[] appTotals);
+                long callbackPtr,
+                @JniType("std::vector<std::string>") String[] appLabels,
+                @JniType("std::vector<std::string>") String[] appSublabels,
+                @JniType("std::vector<std::string>") String[] appTotals);
 
         /** The native method responsible for executing RepatingCallback<void(bool)> pointers. */
         void invokeBooleanCallback(long callbackPtr, boolean value);

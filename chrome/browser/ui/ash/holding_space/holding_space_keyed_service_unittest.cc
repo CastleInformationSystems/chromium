@@ -85,6 +85,7 @@
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "third_party/skia/include/core/SkBitmap.h"
+#include "ui/base/ui_base_features.h"
 #include "ui/chromeos/styles/cros_styles.h"
 #include "ui/gfx/image/image_skia.h"
 #include "ui/gfx/image/image_skia_operations.h"
@@ -147,6 +148,7 @@ std::unique_ptr<KeyedService> BuildArcFileSystemBridge(
 std::unique_ptr<KeyedService> BuildVolumeManager(
     content::BrowserContext* context) {
   return std::make_unique<file_manager::VolumeManager>(
+      TestingBrowserProcess::GetGlobal()->local_state(),
       Profile::FromBrowserContext(context),
       nullptr /* drive_integration_service */,
       nullptr /* power_manager_client */,
@@ -593,9 +595,6 @@ class HoldingSpaceKeyedServiceTest : public BrowserWithTestWindowTest {
             FileSuggestKeyedServiceFactory::GetInstance(),
             base::BindRepeating(
                 &MockFileSuggestKeyedService::BuildMockFileSuggestKeyedService,
-                TestingBrowserProcess::GetGlobal()
-                    ->GetFeatures()
-                    ->application_locale_storage(),
                 temp_dir_.GetPath())}};
   }
 
@@ -777,20 +776,6 @@ class HoldingSpaceKeyedServiceWithExperimentalFeatureForGuestTest
     profile_ =
         profile_manager()->CreateGuestProfile(std::move(guest_profile_builder));
     return profile_;
-  }
-
-  std::unique_ptr<BrowserWindow> CreateBrowserWindow() override {
-    // Do not create browser window.
-    return nullptr;
-  }
-
-  std::unique_ptr<Browser> CreateBrowser(
-      Profile* profile,
-      Browser::Type browser_type,
-      bool hosted_app,
-      BrowserWindow* browser_window) override {
-    // Do not create browser.
-    return nullptr;
   }
 
  private:
@@ -2436,7 +2421,9 @@ TEST_F(HoldingSpaceKeyedServiceTest, AddInProgressDownloadItem) {
                   gfx::ImageSkiaOperations::CreateSuperimposedImage(
                       image_util::CreateEmptyImage(kImageSize),
                       gfx::CreateVectorIcon(
-                          vector_icons::kErrorOutlineIcon,
+                          ::features::IsRoundedIconsEnabled()
+                              ? vector_icons::kErrorIcon
+                              : vector_icons::kErrorOutlineOldIcon,
                           kHoldingSpaceIconSize,
                           cros_styles::ResolveColor(
                               cros_styles::ColorName::kIconColorAlert,
@@ -2475,7 +2462,9 @@ TEST_F(HoldingSpaceKeyedServiceTest, AddInProgressDownloadItem) {
                   gfx::ImageSkiaOperations::CreateSuperimposedImage(
                       image_util::CreateEmptyImage(kImageSize),
                       gfx::CreateVectorIcon(
-                          vector_icons::kErrorOutlineIcon,
+                          ::features::IsRoundedIconsEnabled()
+                              ? vector_icons::kErrorIcon
+                              : vector_icons::kErrorOutlineOldIcon,
                           kHoldingSpaceIconSize,
                           cros_styles::ResolveColor(
                               cros_styles::ColorName::kIconColorWarning,
@@ -2850,7 +2839,7 @@ TEST_P(HoldingSpaceKeyedServiceAddAndRemoveItemTest, AddAndRemoveItem) {
   }
 
   // Attempt to add a holding space item of the same type and `file_path`.
-  const std::string& id2 = AddItem(profile, GetType(), file_path);
+  const std::string id2 = AddItem(profile, GetType(), file_path);
 
   ASSERT_EQ(model->items().size(), 1u);
 
@@ -3162,32 +3151,19 @@ class HoldingSpaceKeyedServicePrintToPdfIntegrationTest
     HoldingSpaceKeyedServiceTest::SetUp();
 
     // Create the PDF printer handler.
-    Browser* browser = GetBrowserForPdfPrinterHandler();
     pdf_printer_handler_ = std::make_unique<::printing::PdfPrinterHandler>(
-        browser->profile(), browser->tab_strip_model()->GetActiveWebContents(),
+        GetProfileForPdfPrinterHandler(),
+        /*preview_web_contents=*/nullptr,
         /*sticky_settings=*/nullptr);
   }
 
-  void TearDown() override {
-    incognito_browser_.reset();
-    HoldingSpaceKeyedServiceTest::TearDown();
-  }
-
-  Browser* GetBrowserForPdfPrinterHandler() {
-    if (!UseIncognitoBrowser()) {
-      return browser();
-    }
-    if (!incognito_browser_) {
-      incognito_browser_ =
-          CreateBrowserWithTestWindowForParams(Browser::CreateParams(
-              profile()->GetPrimaryOTRProfile(/*create_if_needed=*/true),
-              /*user_gesture=*/true));
-    }
-    return incognito_browser_.get();
+  Profile* GetProfileForPdfPrinterHandler() {
+    return UseIncognitoBrowser()
+               ? profile()->GetPrimaryOTRProfile(/*create_if_needed=*/true)
+               : profile();
   }
 
   std::unique_ptr<::printing::PdfPrinterHandler> pdf_printer_handler_;
-  std::unique_ptr<Browser> incognito_browser_;
 };
 
 INSTANTIATE_TEST_SUITE_P(All,

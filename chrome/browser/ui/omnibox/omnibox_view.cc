@@ -12,6 +12,8 @@
 #include <string>
 #include <utility>
 
+#include "base/feature_list.h"
+#include "base/metrics/histogram_functions.h"
 #include "base/strings/string_util.h"
 #include "base/trace_event/trace_event.h"
 #include "base/trace_event/typed_macros.h"
@@ -26,6 +28,7 @@
 #include "components/omnibox/browser/location_bar_model.h"
 #include "components/omnibox/browser/omnibox_field_trial.h"
 #include "components/omnibox/common/omnibox_feature_configs.h"
+#include "components/omnibox/common/omnibox_features.h"
 #include "components/search/search.h"
 #include "components/search_engines/template_url_service.h"
 #include "extensions/buildflags/buildflags.h"
@@ -45,8 +48,8 @@ namespace {
 #if !BUILDFLAG(IS_ANDROID)
 // Return true if the given match uses a vector icon with a background.
 bool HasVectorIconBackground(const AutocompleteMatch& match) {
-  return match.type == AutocompleteMatchType::HISTORY_CLUSTER ||
-         match.type == AutocompleteMatchType::PEDAL;
+  return match.type == omnibox::AutocompleteMatchType::kHistoryCluster ||
+         match.type == omnibox::AutocompleteMatchType::kPedal;
 }
 #endif
 
@@ -138,7 +141,7 @@ ui::ImageModel OmniboxView::GetIcon(int dip_size,
                    : controller()->client()->GetFaviconForDefaultSearchProvider(
                          std::move(on_icon_fetched));
 
-  } else if (match.type != AutocompleteMatchType::HISTORY_CLUSTER) {
+  } else if (match.type != omnibox::AutocompleteMatchType::kHistoryCluster) {
     // The starter pack suggestions are a unique case. These suggestions
     // normally use a favicon image that cannot be styled further by client
     // code. In order to apply custom styling to the icon (e.g. colors), we
@@ -179,7 +182,8 @@ ui::ImageModel OmniboxView::GetIcon(int dip_size,
                                 .use_action_icons_in_location_bar) {
     OmniboxPopupSelection selection =
         controller()->edit_model()->GetPopupSelection();
-    if (selection.state == OmniboxPopupSelection::FOCUSED_BUTTON_ACTION &&
+    if (selection.state ==
+            OmniboxPopupSelection::LineState::kFocusedButtonAction &&
         selection.action_index < match.actions.size()) {
       action = match.actions[selection.action_index].get();
     }
@@ -187,10 +191,11 @@ ui::ImageModel OmniboxView::GetIcon(int dip_size,
   const gfx::VectorIcon& vector_icon =
       action ? action->GetVectorIcon()
              : match.GetVectorIcon(is_bookmarked, turl);
-  const auto& color = (match.type == AutocompleteMatchType::HISTORY_CLUSTER ||
-                       match.type == AutocompleteMatchType::STARTER_PACK)
-                          ? color_bright_vectors
-                          : color_vectors;
+  const auto& color =
+      (match.type == omnibox::AutocompleteMatchType::kHistoryCluster ||
+       match.type == omnibox::AutocompleteMatchType::kStarterPack)
+          ? color_bright_vectors
+          : color_vectors;
   return ui::ImageModel::FromVectorIcon(
       vector_icon,
       HasVectorIconBackground(match) ? color_vectors_with_background : color,
@@ -211,7 +216,10 @@ void OmniboxView::RevertAll() {
   TRACE_EVENT("omnibox", "OmniboxView::RevertAll");
   // This will clear the model's `user_input_in_progress_`.
   controller()->edit_model()->Revert();
-  TextChanged();
+  if (!base::FeatureList::IsEnabled(
+          omnibox::kOmniboxSkipRedundantLocationBarUpdates)) {
+    TextChanged();
+  }
 }
 
 bool OmniboxView::IsImeShowingPopup() const {
@@ -224,6 +232,10 @@ bool OmniboxView::IsImeShowingPopup() const {
 void OmniboxView::ShowVirtualKeyboardIfEnabled() {}
 
 void OmniboxView::HideImeIfNeeded() {}
+
+bool OmniboxView::IsFullWebUIOmnibox() const {
+  return false;
+}
 
 OmniboxView::State OmniboxView::GetState() const {
   State state;
@@ -295,12 +307,14 @@ void OmniboxView::UpdateTextStyle(
     return;
   }
 
+  // LINT.IfChange(DemphasizeComponents)
   enum DemphasizeComponents {
     kEverything,
     kAllButScheme,
     kAllButHost,
     kNothing,
   } deemphasize = kNothing;
+  // LINT.ThenChange(//components/omnibox/browser/searchbox.mojom:UrlDeemphasisMode)
 
   url::Component scheme;
   url::Component host;
@@ -356,4 +370,49 @@ void OmniboxView::UpdateTextStyle(
       scheme_range.IsValid()) {
     UpdateSchemeStyle(scheme_range);
   }
+}
+
+bool OmniboxView::IsSuggestionNarrationOwnedByWebUIPopup() const {
+  return controller()->popup_state_manager()->popup_state() ==
+         OmniboxPopupState::kFull;
+}
+
+std::u16string OmniboxView::ComputeFriendlySuggestionTextForAccessibility(
+    const std::u16string& display_text,
+    const AutocompleteMatch& match,
+    int& suggestion_text_prefix_length) {
+  std::u16string friendly_suggestion_text;
+  suggestion_text_prefix_length = 0;
+
+  if (controller()->edit_model()->GetPopupSelection().state ==
+      OmniboxPopupSelection::LineState::kFocusedButtonAim) {
+    friendly_suggestion_text =
+        controller()->edit_model()->GetPopupAccessibilityLabelForAimButton();
+  } else if (controller()->edit_model()->GetPopupSelection().line ==
+             OmniboxPopupSelection::kNoMatch) {
+    // If nothing is selected in the popup, we are in the no-default-match edge
+    // case, and |match| is a synthetically generated match. In that case,
+    // bypass OmniboxPopupModel and get the label from our synthetic |match|.
+    friendly_suggestion_text = omnibox::AutocompleteMatchToAccessibilityLabel(
+        match, /*header_text=*/u"", display_text,
+        OmniboxPopupSelection::kNoMatch,
+        controller()->autocomplete_controller()->result().size(),
+        std::u16string(), &suggestion_text_prefix_length);
+  } else {
+    friendly_suggestion_text =
+        controller()
+            ->edit_model()
+            ->GetPopupAccessibilityLabelForCurrentSelection(
+                display_text, /*include_positional_info=*/true,
+                &suggestion_text_prefix_length);
+
+    // If the line immediately after the current selection is the
+    // informational IPH row, append its accessibility label at the end of
+    // this selection's accessibility label.
+    friendly_suggestion_text +=
+        controller()
+            ->edit_model()
+            ->MaybeGetPopupAccessibilityLabelForIPHSuggestion();
+  }
+  return friendly_suggestion_text;
 }

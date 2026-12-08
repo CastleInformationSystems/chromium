@@ -6,7 +6,9 @@
 
 #include <utility>
 
+#include "base/feature_list.h"
 #include "base/metrics/histogram_macros.h"
+#include "base/task/sequenced_task_runner.h"
 #include "components/autofill/content/browser/content_autofill_client.h"
 #include "components/autofill/content/browser/content_autofill_driver.h"
 #include "components/autofill/core/browser/logging/log_manager.h"
@@ -18,11 +20,14 @@
 #include "components/autofill/core/common/unique_ids.h"
 #include "components/password_manager/content/browser/bad_message.h"
 #include "components/password_manager/content/browser/content_password_manager_driver_factory.h"
+#include "components/password_manager/content/browser/content_password_manager_util.h"
 #include "components/password_manager/content/browser/form_meta_data.h"
 #include "components/password_manager/core/browser/browser_save_password_progress_logger.h"
+#include "components/password_manager/core/browser/features/password_features.h"
 #include "components/password_manager/core/browser/password_manager.h"
 #include "components/password_manager/core/browser/password_manager_client.h"
 #include "components/password_manager/core/browser/password_manager_metrics_recorder.h"
+#include "components/password_manager/core/browser/password_string.h"
 #include "components/password_manager/core/browser/password_suggestion_generator.h"
 #include "components/password_manager/core/common/password_manager_features.h"
 #include "components/safe_browsing/buildflags.h"
@@ -31,14 +36,13 @@
 #include "content/public/browser/context_menu_params.h"
 #include "content/public/browser/navigation_entry.h"
 #include "content/public/browser/navigation_handle.h"
+#include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/render_process_host.h"
-#include "content/public/browser/render_widget_host_view.h"
 #include "content/public/browser/site_instance.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/common/url_constants.h"
 #include "mojo/public/cpp/bindings/message.h"
 #include "third_party/blink/public/common/associated_interfaces/associated_interface_provider.h"
-#include "ui/gfx/geometry/rect_f.h"
 
 using autofill::mojom::FocusedFieldType;
 
@@ -53,50 +57,9 @@ void LogSiteIsolationMetricsForSubmittedForm(
       render_frame_host->GetSiteInstance()->RequiresDedicatedProcess());
 }
 
-bool HasValidURL(content::RenderFrameHost* render_frame_host) {
-  GURL url = GetURLFromRenderFrameHost(render_frame_host);
-
-  // URL might be invalid when GetLastCommittedOrigin is opaque.
-  if (!url.is_valid())
-    return false;
-
-  return password_manager::bad_message::CheckForIllegalURL(
-      render_frame_host, url,
-      password_manager::BadMessageReason::CPMD_BAD_ORIGIN_FORM_SUBMITTED);
-}
-
-bool IsRenderFrameHostSupported(content::RenderFrameHost* rfh) {
-  // Explanation of current PasswordManagerDriver limitations:
-  // * Currently, PasswordManagerDriver binding has RenderFrameHost lifetime,
-  //   not document lifetime. This can lead to premature binding in rare race
-  //   conditions (see https://crbug.com/329989911).
-  // * Due to this, we can't reliably determine if the document will be
-  //   credentialless at this stage. Returning 'false' speculatively would be
-  //   destructive.
-  // * Workaround: Temporarily return 'true'; the function will be re-evaluated
-  //   on commit via `DidNavigate`.
-  //
-  // TODO(https://crbug.com/40615943): After RenderDocument is enabled, consider
-  // simplifying by binding PasswordManagerDriver via `PopulateFrameBinders`
-  // instead of `RegisterAssociatedInterfaceBindersForRenderFrameHost`.
-  if (rfh->GetLifecycleState() ==
-      content::RenderFrameHost::LifecycleState::kPendingCommit) {
-    return true;
-  }
-
-  if (rfh->GetLifecycleState() ==
-      content::RenderFrameHost::LifecycleState::kPrerendering) {
-    return false;
-  }
-
-  // [spec] https://wicg.github.io/anonymous-iframe/#spec-autofill
-  // > Browsers that implement autofill or password manager functionalities
-  //   should make them unavailable in credentialless iframes.
-  if (rfh->IsCredentialless()) {
-    return false;
-  }
-
-  return true;
+DriverId GenerateDriverId() {
+  static DriverId::Generator id_generator;
+  return id_generator.GenerateNextId();
 }
 
 }  // namespace
@@ -112,8 +75,7 @@ ContentPasswordManagerDriver::ContentPasswordManagerDriver(
           autofill::ContentAutofillClient::FromWebContents(
               content::WebContents::FromRenderFrameHost(render_frame_host)),
           client) {
-  static unsigned next_free_id = 0;
-  id_ = next_free_id++;
+  id_ = GenerateDriverId();
 
   render_frame_host_->GetRemoteAssociatedInterfaces()->GetInterface(
       &password_autofill_agent_);
@@ -153,18 +115,84 @@ ContentPasswordManagerDriver::GetForRenderFrameHost(
 void ContentPasswordManagerDriver::BindPendingReceiver(
     mojo::PendingAssociatedReceiver<autofill::mojom::PasswordManagerDriver>
         pending_receiver) {
-  if (IsRenderFrameHostSupported(render_frame_host_)) {
+  if (IsRenderFrameHostSupported()) {
     password_manager_receiver_.Bind(std::move(pending_receiver));
   }
 }
 
 void ContentPasswordManagerDriver::DidNavigate() {
-  if (!IsRenderFrameHostSupported(render_frame_host_)) {
+  if (!IsRenderFrameHostSupported()) {
     password_manager_receiver_.reset();
   }
 }
 
-int ContentPasswordManagerDriver::GetId() const {
+void ContentPasswordManagerDriver::ResetForNewDocument() {
+  // Objects created for the previous document (most importantly
+  // `PasswordFormManager`s in the `PasswordManager`'s form cache) identify
+  // this driver by its weak pointers and its ID. Invalidate both, so they
+  // treat this driver as a different one, as if a new RenderFrameHost, and
+  // hence a new driver, had been created for the new document. Otherwise, e.g.
+  // a form manager with credentials fetched for the previous document's origin
+  // could be matched with a form of the new document (see crbug.com/561039723).
+  weak_factory_.InvalidateWeakPtrs();
+  id_ = GenerateDriverId();
+  password_generation_helper_.DidNavigateFrame();
+  password_autofill_manager_.DidNavigateFrame();
+}
+
+bool ContentPasswordManagerDriver::HasValidURL(bool may_kill_renderer) {
+  GURL url = GetURLFromRenderFrameHost(render_frame_host_);
+
+  // URL might be invalid when GetLastCommittedOrigin is opaque.
+  if (!url.is_valid()) {
+    return false;
+  }
+
+  return password_manager::bad_message::CheckChildProcessSecurityPolicyForURL(
+      render_frame_host_, url,
+      password_manager::BadMessageReason::CPMD_BAD_ORIGIN_FORM_SUBMITTED,
+      may_kill_renderer);
+}
+
+bool ContentPasswordManagerDriver::IsRenderFrameHostSupported() {
+  if (render_frame_host_->GetProcess()->IsPdf()) {
+    return false;
+  }
+
+  // Explanation of current PasswordManagerDriver limitations:
+  // * Currently, PasswordManagerDriver binding has RenderFrameHost lifetime,
+  //   not document lifetime. This can lead to premature binding in rare race
+  //   conditions (see https://crbug.com/329989911).
+  // * Due to this, we can't reliably determine if the document will be
+  //   credentialless at this stage. Returning 'false' speculatively would be
+  //   destructive.
+  // * Workaround: Temporarily return 'true'; the function will be re-evaluated
+  //   on commit via `DidNavigate`.
+  //
+  // TODO(https://crbug.com/40615943): After RenderDocument is enabled, consider
+  // simplifying by binding PasswordManagerDriver via `PopulateFrameBinders`
+  // instead of `RegisterAssociatedInterfaceBindersForRenderFrameHost`.
+  if (render_frame_host_->GetLifecycleState() ==
+      content::RenderFrameHost::LifecycleState::kPendingCommit) {
+    return true;
+  }
+
+  if (render_frame_host_->GetLifecycleState() ==
+      content::RenderFrameHost::LifecycleState::kPrerendering) {
+    return false;
+  }
+
+  // [spec] https://wicg.github.io/anonymous-iframe/#spec-autofill
+  // > Browsers that implement autofill or password manager functionalities
+  //   should make them unavailable in credentialless iframes.
+  if (render_frame_host_->IsCredentialless()) {
+    return false;
+  }
+
+  return true;
+}
+
+DriverId ContentPasswordManagerDriver::GetId() const {
   return id_;
 }
 
@@ -173,20 +201,22 @@ int ContentPasswordManagerDriver::GetFrameId() const {
   return render_frame_host_->GetFrameTreeNodeId().value();
 }
 
-gfx::RectF ContentPasswordManagerDriver::TransformToRootCoordinates(
-    const gfx::RectF& bounds_in_frame_coordinates) {
-  content::RenderWidgetHostView* rwhv = render_frame_host_->GetView();
-  if (!rwhv) {
-    return bounds_in_frame_coordinates;
-  }
-  return gfx::RectF(rwhv->TransformPointToRootCoordSpaceF(
-                        bounds_in_frame_coordinates.origin()),
-                    bounds_in_frame_coordinates.size());
-}
-
 void ContentPasswordManagerDriver::PropagateFillDataOnParsingCompletion(
     const autofill::PasswordFormFillData& form_data) {
-  password_autofill_manager_.OnAddPasswordFillData(form_data);
+  if (base::FeatureList::IsEnabled(
+          features::kCallOnAddPasswordFillDataAsynchronously)) {
+    // This asynchronous call is to avoid reentrant AutofillManager::Observer
+    // calls. See crbug.com/500883329 for details.
+    // While PasswordAutofillAgent::ApplyFillDataOnParsingCompletion() may call
+    // back into the browser process, those Mojo events are processed after this
+    // posted task.
+    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE,
+        base::BindOnce(&PasswordAutofillManager::OnAddPasswordFillData,
+                       password_autofill_manager_.GetWeakPtr(), form_data));
+  } else {
+    password_autofill_manager_.OnAddPasswordFillData(form_data);
+  }
   if (const auto& agent = GetPasswordAutofillAgent()) {
     agent->ApplyFillDataOnParsingCompletion(
         autofill::MaybeClearPasswordValues(form_data));
@@ -209,23 +239,25 @@ void ContentPasswordManagerDriver::FormEligibleForGenerationFound(
 }
 
 void ContentPasswordManagerDriver::GeneratedPasswordAccepted(
-    const std::u16string& password) {
+    const PasswordString& password) {
   // Same check as in PasswordGenerationAgent::GeneratedPasswordAccepted. The
   // generated password can't be too short.
   CHECK_LE(4u, password.size());
-  GetPasswordGenerationAgent()->GeneratedPasswordAccepted(password);
+  // Mojo boundary: serialize the password as plaintext for the renderer.
+  GetPasswordGenerationAgent()->GeneratedPasswordAccepted(password.value());
 }
 
 void ContentPasswordManagerDriver::GeneratedPasswordAccepted(
     const autofill::FormData& raw_form,
     autofill::FieldRendererId generation_element_id,
-    const std::u16string& password) {
+    const PasswordString& password) {
   // In case we can't obtain a valid URL or a frame isn't allowed to perform an
   // operation with generated URL, don't forward anything to password manager.
   // TODO(crbug.com/40191770): Test that PasswordManager doesn't receive url
   // and full_url from renderer.
-  if (!HasValidURL(render_frame_host_))
+  if (!HasValidURL(/*may_kill_renderer=*/true)) {
     return;
+  }
 
   GetPasswordManager()->OnGeneratedPasswordAccepted(
       this, GetFormWithFrameAndFormMetaData(render_frame_host_, raw_form),
@@ -269,14 +301,16 @@ void ContentPasswordManagerDriver::FillChangePasswordForm(
     autofill::FieldRendererId password_element_id,
     autofill::FieldRendererId new_password_element_id,
     autofill::FieldRendererId confirm_password_element_id,
-    const std::u16string& old_password,
-    const std::u16string& new_password,
+    const PasswordString& old_password,
+    const PasswordString& new_password,
     base::OnceCallback<void(const std::optional<autofill::FormData>&)>
         form_data_callback) {
   if (const auto& agent = GetPasswordAutofillAgent()) {
+    // Mojo boundary: send the old and new passwords as plaintext to the
+    // renderer so it can fill the form.
     agent->FillChangePasswordForm(
         password_element_id, new_password_element_id,
-        confirm_password_element_id, old_password, new_password,
+        confirm_password_element_id, old_password.value(), new_password.value(),
         base::BindOnce(
             &ContentPasswordManagerDriver::OnChangePasswordFormFilled,
             weak_factory_.GetWeakPtr(), std::move(form_data_callback)));
@@ -305,6 +339,9 @@ void ContentPasswordManagerDriver::FillSuggestionById(
 void ContentPasswordManagerDriver::FillIntoFocusedField(
     bool is_password,
     const std::u16string& credential) {
+  if (!render_frame_host_->IsActive()) {
+    return;
+  }
   if (const auto& agent = GetPasswordAutofillAgent()) {
     agent->FillIntoFocusedField(is_password, credential);
   }
@@ -340,8 +377,9 @@ void ContentPasswordManagerDriver::PreviewSuggestionById(
 }
 
 void ContentPasswordManagerDriver::PreviewGenerationSuggestion(
-    const std::u16string& password) {
-  GetAutofillAgent()->PreviewPasswordGenerationSuggestion(password);
+    const PasswordString& password) {
+  // Mojo boundary: serialize the password as plaintext for the renderer.
+  GetAutofillAgent()->PreviewPasswordGenerationSuggestion(password.value());
 }
 
 void ContentPasswordManagerDriver::ClearPreviewedForm() {
@@ -366,6 +404,11 @@ PasswordManagerInterface* ContentPasswordManagerDriver::GetPasswordManager() {
 
 PasswordAutofillManager*
 ContentPasswordManagerDriver::GetPasswordAutofillManager() {
+  return &password_autofill_manager_;
+}
+
+autofill::PasswordManagerDelegate*
+ContentPasswordManagerDriver::GetPasswordManagerDelegate() {
   return &password_autofill_manager_;
 }
 
@@ -404,6 +447,20 @@ const GURL& ContentPasswordManagerDriver::GetLastCommittedURL() const {
 const url::Origin& ContentPasswordManagerDriver::GetLastCommittedOrigin()
     const {
   return render_frame_host_->GetLastCommittedOrigin();
+}
+
+bool ContentPasswordManagerDriver::HasCrossOriginAncestor() const {
+  content::RenderFrameHost* parent =
+      render_frame_host_->GetParentOrOuterDocument();
+  const url::Origin& target_origin =
+      render_frame_host_->GetLastCommittedOrigin();
+  while (parent) {
+    if (!parent->GetLastCommittedOrigin().IsSameOriginWith(target_origin)) {
+      return true;
+    }
+    parent = parent->GetParentOrOuterDocument();
+  }
+  return false;
 }
 
 void ContentPasswordManagerDriver::CheckViewAreaVisible(
@@ -455,14 +512,15 @@ bool ContentPasswordManagerDriver::IsPasswordFieldForPasswordManager(
 
 void ContentPasswordManagerDriver::PasswordFormsParsed(
     const std::vector<autofill::FormData>& raw_forms) {
-  if (!password_manager::bad_message::CheckFrameNotPrerendering(
-          render_frame_host_))
+  if (!CheckFrameActiveAndNotPrerendering(render_frame_host_)) {
     return;
+  }
 
   // In case we can't obtain a valid URL or a frame isn't allowed to perform an
   // operation with generated URL, don't forward anything to password manager.
-  if (!HasValidURL(render_frame_host_))
+  if (!HasValidURL(/*may_kill_renderer=*/true)) {
     return;
+  }
 
   autofill::LogManager* log_manager = client_->GetCurrentLogManager();
   std::unique_ptr<BrowserSavePasswordProgressLogger> logger;
@@ -483,14 +541,15 @@ void ContentPasswordManagerDriver::PasswordFormsParsed(
 
 void ContentPasswordManagerDriver::PasswordFormsRendered(
     const std::vector<autofill::FormData>& raw_forms) {
-  if (!password_manager::bad_message::CheckFrameNotPrerendering(
-          render_frame_host_))
+  if (!CheckFrameActiveAndNotPrerendering(render_frame_host_)) {
     return;
+  }
 
   // In case we can't obtain a valid URL or a frame isn't allowed to perform an
   // operation with generated URL, don't forward anything to password manager.
-  if (!HasValidURL(render_frame_host_))
+  if (!HasValidURL(/*may_kill_renderer=*/true)) {
     return;
+  }
 
   std::vector<autofill::FormData> forms = raw_forms;
   for (auto& form : forms)
@@ -501,14 +560,17 @@ void ContentPasswordManagerDriver::PasswordFormsRendered(
 
 void ContentPasswordManagerDriver::PasswordFormSubmitted(
     const autofill::FormData& raw_form) {
+  // Don't check IsActive(): the submitting frame may have entered BFCache.
   if (!password_manager::bad_message::CheckFrameNotPrerendering(
-          render_frame_host_))
+          render_frame_host_)) {
     return;
+  }
 
   // In case we can't obtain a valid URL or a frame isn't allowed to perform an
   // operation with generated URL, don't forward anything to password manager.
-  if (!HasValidURL(render_frame_host_))
+  if (!HasValidURL(/*may_kill_renderer=*/true)) {
     return;
+  }
 
   GetPasswordManager()->OnPasswordFormSubmitted(
       this, GetFormWithFrameAndFormMetaData(render_frame_host_, raw_form));
@@ -518,16 +580,17 @@ void ContentPasswordManagerDriver::PasswordFormSubmitted(
 
 void ContentPasswordManagerDriver::InformAboutUserInput(
     const autofill::FormData& raw_form) {
-  if (!password_manager::bad_message::CheckFrameNotPrerendering(
-          render_frame_host_))
+  if (!CheckFrameActiveAndNotPrerendering(render_frame_host_)) {
     return;
+  }
 
   // In case we can't obtain a valid URL or a frame isn't allowed to perform an
   // operation with generated URL, don't forward anything to password manager.
   // TODO(crbug.com/40191770): Test that PasswordManager doesn't receive url
   // and full_url from renderer.
-  if (!HasValidURL(render_frame_host_))
+  if (!HasValidURL(/*may_kill_renderer=*/true)) {
     return;
+  }
 
   autofill::FormData form_data =
       GetFormWithFrameAndFormMetaData(render_frame_host_, raw_form);
@@ -550,9 +613,11 @@ void ContentPasswordManagerDriver::InformAboutUserInput(
 
 void ContentPasswordManagerDriver::DynamicFormSubmission(
     autofill::mojom::SubmissionIndicatorEvent submission_indication_event) {
+  // Don't check IsActive(): the submitting frame may have entered BFCache.
   if (!password_manager::bad_message::CheckFrameNotPrerendering(
-          render_frame_host_))
+          render_frame_host_)) {
     return;
+  }
   GetPasswordManager()->OnDynamicFormSubmission(this,
                                                 submission_indication_event);
   LogSiteIsolationMetricsForSubmittedForm(render_frame_host_);
@@ -560,14 +625,15 @@ void ContentPasswordManagerDriver::DynamicFormSubmission(
 
 void ContentPasswordManagerDriver::PasswordFormCleared(
     const autofill::FormData& raw_form) {
-  if (!password_manager::bad_message::CheckFrameNotPrerendering(
-          render_frame_host_))
+  if (!CheckFrameActiveAndNotPrerendering(render_frame_host_)) {
     return;
+  }
 
   // In case we can't obtain a valid URL or a frame isn't allowed to perform an
   // operation with generated URL, don't forward anything to password manager.
-  if (!HasValidURL(render_frame_host_))
+  if (!HasValidURL(/*may_kill_renderer=*/true)) {
     return;
+  }
 
   GetPasswordManager()->OnPasswordFormCleared(
       this, GetFormWithFrameAndFormMetaData(render_frame_host_, raw_form));
@@ -575,9 +641,9 @@ void ContentPasswordManagerDriver::PasswordFormCleared(
 
 void ContentPasswordManagerDriver::RecordSavePasswordProgress(
     const std::string& log) {
-  if (!password_manager::bad_message::CheckFrameNotPrerendering(
-          render_frame_host_))
+  if (!CheckFrameActiveAndNotPrerendering(render_frame_host_)) {
     return;
+  }
   // Skip messages from chrome:// URLs as they are just noise for
   // chrome://password-manager-internals based debugging.
   if (GetLastCommittedURL().SchemeIs(content::kChromeUIScheme))
@@ -589,9 +655,9 @@ void ContentPasswordManagerDriver::RecordSavePasswordProgress(
 }
 
 void ContentPasswordManagerDriver::UserModifiedPasswordField() {
-  if (!password_manager::bad_message::CheckFrameNotPrerendering(
-          render_frame_host_))
+  if (!CheckFrameActiveAndNotPrerendering(render_frame_host_)) {
     return;
+  }
   if (client_->GetMetricsRecorder())
     client_->GetMetricsRecorder()->RecordUserModifiedPasswordField();
   // A user has modified an input field, it wouldn't be a submission "after
@@ -604,9 +670,16 @@ void ContentPasswordManagerDriver::UserModifiedNonPasswordField(
     const std::u16string& value,
     bool autocomplete_attribute_has_username,
     bool is_likely_otp) {
-  if (!password_manager::bad_message::CheckFrameNotPrerendering(
-          render_frame_host_))
+  if (!CheckFrameActiveAndNotPrerendering(render_frame_host_)) {
     return;
+  }
+  // Frames that can't access password data for their URL's origin (e.g.
+  // sandboxed iframes, whose URL refers to the precursor origin) must not
+  // record username candidates. Legitimate renderers send this message from
+  // such frames too, so don't kill the renderer.
+  if (!HasValidURL(/*may_kill_renderer=*/false)) {
+    return;
+  }
   GetPasswordManager()->OnUserModifiedNonPasswordField(
       this, renderer_id, value, autocomplete_attribute_has_username,
       is_likely_otp);
@@ -615,32 +688,12 @@ void ContentPasswordManagerDriver::UserModifiedNonPasswordField(
   client_->ResetSubmissionTrackingAfterTouchToFill();
 }
 
-void ContentPasswordManagerDriver::ShowPasswordSuggestions(
-    const autofill::PasswordSuggestionRequest& request) {
-  if (!password_manager::bad_message::CheckFrameNotPrerendering(
-          render_frame_host_))
-    return;
-
-  if ((request.username_field_index > request.form_data.fields().size()) ||
-      (request.password_field_index > request.form_data.fields().size())) {
-    mojo::ReportBadMessage(
-        "username_field_index or password_field_index cannot be greater than "
-        "form.fields.size()!");
-  }
-
-#if !BUILDFLAG(IS_ANDROID)
-  GetPasswordAutofillManager()->ShowSuggestions(request.field);
-#else
-  GetPasswordAutofillManager()->ShowKeyboardReplacingSurface(request);
-#endif  // !BUILDFLAG(IS_ANDROID)
-}
-
 void ContentPasswordManagerDriver::CheckSafeBrowsingReputation(
     const GURL& form_action,
     const GURL& frame_url) {
-  if (!password_manager::bad_message::CheckFrameNotPrerendering(
-          render_frame_host_))
+  if (!CheckFrameActiveAndNotPrerendering(render_frame_host_)) {
     return;
+  }
 #if defined(ON_FOCUS_PING_ENABLED) && BUILDFLAG(SAFE_BROWSING_AVAILABLE)
   client_->CheckSafeBrowsingReputation(form_action, frame_url);
 #endif
@@ -649,8 +702,7 @@ void ContentPasswordManagerDriver::CheckSafeBrowsingReputation(
 void ContentPasswordManagerDriver::FocusedInputChanged(
     autofill::FieldRendererId focused_field_id,
     FocusedFieldType focused_field_type) {
-  if (!password_manager::bad_message::CheckFrameNotPrerendering(
-          render_frame_host_)) {
+  if (!CheckFrameActiveAndNotPrerendering(render_frame_host_)) {
     return;
   }
   GetPasswordAutofillManager()->FocusedInputChanged();
@@ -660,9 +712,9 @@ void ContentPasswordManagerDriver::FocusedInputChanged(
 void ContentPasswordManagerDriver::LogFirstFillingResult(
     autofill::FormRendererId form_renderer_id,
     int32_t result) {
-  if (!password_manager::bad_message::CheckFrameNotPrerendering(
-          render_frame_host_))
+  if (!CheckFrameActiveAndNotPrerendering(render_frame_host_)) {
     return;
+  }
   GetPasswordManager()->LogFirstFillingResult(this, form_renderer_id, result);
 }
 
@@ -672,7 +724,7 @@ ContentPasswordManagerDriver::GetAutofillAgent() {
       autofill::ContentAutofillDriver::GetForRenderFrameHost(
           render_frame_host_);
   DCHECK(autofill_driver);
-  return autofill_driver->GetAutofillAgent();
+  return autofill_driver->GetAutofillAgent(/*pass_key=*/{});
 }
 
 const mojo::AssociatedRemote<autofill::mojom::PasswordAutofillAgent>&
@@ -682,9 +734,8 @@ ContentPasswordManagerDriver::GetPasswordAutofillAgent() {
   CHECK_NE(render_frame_host_->GetLifecycleState(),
            content::RenderFrameHost::LifecycleState::kPendingCommit);
 
-  return IsRenderFrameHostSupported(render_frame_host_)
-             ? password_autofill_agent_
-             : password_autofill_agent_unbound_;
+  return IsRenderFrameHostSupported() ? password_autofill_agent_
+                                      : password_autofill_agent_unbound_;
 }
 
 const mojo::AssociatedRemote<autofill::mojom::PasswordGenerationAgent>&
@@ -704,14 +755,13 @@ void ContentPasswordManagerDriver::OnChangePasswordFormFilled(
     base::OnceCallback<void(const std::optional<autofill::FormData>&)>
         form_data_callback,
     const std::optional<autofill::FormData>& raw_form) {
-  if (!password_manager::bad_message::CheckFrameNotPrerendering(
-          render_frame_host_)) {
+  if (!CheckFrameActiveAndNotPrerendering(render_frame_host_)) {
     return;
   }
 
   // In case we can't obtain a valid URL or a frame isn't allowed to perform an
   // operation with generated URL, don't forward anything to password manager.
-  if (!HasValidURL(render_frame_host_)) {
+  if (!HasValidURL(/*may_kill_renderer=*/true)) {
     return;
   }
   std::move(form_data_callback)

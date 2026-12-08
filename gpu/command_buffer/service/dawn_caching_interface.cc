@@ -6,6 +6,7 @@
 
 #include <cstring>
 #include <string_view>
+#include <tuple>
 #include <variant>
 
 #include "base/compiler_specific.h"
@@ -19,48 +20,94 @@
 #include "gpu/config/gpu_preferences.h"
 #include "net/base/io_buffer.h"
 
+namespace wgpu::detail {
+namespace {
+
+using LoadCacheDataConverter =
+    CArgConverter<WGPUDawnLoadCacheDataCallbackInfo,
+                  std::tuple<std::string_view, base::span<uint8_t>>>;
+using StoreCacheDataConverter =
+    CArgConverter<WGPUDawnStoreCacheDataCallbackInfo,
+                  std::tuple<std::string_view, base::span<const uint8_t>>>;
+
+}  // namespace
+
+// static
+LoadCacheDataConverter::Result LoadCacheDataConverter::Convert(
+    size_t key_size,
+    const uint8_t* key,
+    size_t value_size,
+    uint8_t* value) {
+  return std::make_tuple(
+      std::string_view(reinterpret_cast<const char*>(key), key_size),
+      // SAFETY: `key` and `value` are provided by Dawn with valid sizes.
+      UNSAFE_BUFFERS(base::span<uint8_t>(value, value_size)));
+}
+
+// static
+StoreCacheDataConverter::Result StoreCacheDataConverter::Convert(
+    size_t key_size,
+    const uint8_t* key,
+    size_t value_size,
+    const uint8_t* value) {
+  return std::make_tuple(
+      std::string_view(reinterpret_cast<const char*>(key), key_size),
+      // SAFETY: `key` and `value` are provided by Dawn with valid sizes.
+      UNSAFE_BUFFERS(base::span<const uint8_t>(value, value_size)));
+}
+
+}  // namespace wgpu::detail
+
 namespace gpu::webgpu {
 
-DawnCachingInterface::DawnCachingInterface(scoped_refptr<MemoryCache> backend,
-                                           CacheBlobCallback callback)
+DawnInMemoryCache::DawnInMemoryCache(scoped_refptr<MemoryCache> backend,
+                                     CacheBlobCallback callback)
     : memory_cache_backend_(std::move(backend)),
       cache_blob_callback_(std::move(callback)) {}
 
-DawnCachingInterface::~DawnCachingInterface() = default;
+DawnInMemoryCache::~DawnInMemoryCache() = default;
 
-size_t DawnCachingInterface::LoadData(const void* key,
-                                      size_t key_size,
-                                      void* value_out,
-                                      size_t value_size) {
+size_t DawnInMemoryCache::FindKey(std::string_view key) {
   if (memory_cache() == nullptr) {
     return 0u;
   }
-
-  std::string_view key_str(static_cast<const char*>(key), key_size);
-  auto entry = memory_cache()->Find(key_str);
+  auto entry = memory_cache()->Find(key);
   if (!entry) {
     return 0u;
   }
-  return entry->ReadData(value_out, value_size);
+  return entry->DataSize();
 }
 
-void DawnCachingInterface::StoreData(const void* key,
-                                     size_t key_size,
-                                     const void* value,
-                                     size_t value_size) {
-  if (memory_cache() == nullptr || value == nullptr || value_size <= 0) {
-    return;
+size_t DawnInMemoryCache::LoadData(std::string_view key,
+                                   base::span<uint8_t> dst) {
+  if (memory_cache() == nullptr) {
+    return 0u;
+  }
+  auto entry = memory_cache()->Find(key);
+  if (!entry) {
+    return 0u;
   }
 
-  std::string key_str(static_cast<const char*>(key), key_size);
-  memory_cache()->Store(
-      key_str, UNSAFE_BUFFERS(
-                   base::span(static_cast<const uint8_t*>(value), value_size)));
+  auto src = entry->Data();
+  if (src.size() <= dst.size()) {
+    dst.copy_prefix_from(src);
+    return entry->DataSize();
+  }
+  return 0u;
+}
+
+void DawnInMemoryCache::StoreData(std::string_view key,
+                                  base::span<const uint8_t> src) {
+  if (memory_cache() == nullptr || src.empty()) {
+    return;
+  }
+  memory_cache()->Store(key, src);
 
   // Send the cache entry to be stored on the host-side if applicable.
   if (cache_blob_callback_) {
-    std::string value_str(static_cast<const char*>(value), value_size);
-    cache_blob_callback_.Run(key_str, value_str);
+    std::string key_str_copy(key);
+    std::string src_str(reinterpret_cast<const char*>(src.data()), src.size());
+    cache_blob_callback_.Run(key_str_copy, src_str);
   }
 }
 
@@ -81,17 +128,16 @@ DawnCachingInterfaceFactory::~DawnCachingInterfaceFactory() {
       this);
 }
 
-std::unique_ptr<DawnCachingInterface>
-DawnCachingInterfaceFactory::CreateInstance(
+std::unique_ptr<DawnInMemoryCache> DawnCachingInterfaceFactory::CreateInstance(
     const gpu::GpuDiskCacheHandle& handle,
-    DawnCachingInterface::CacheBlobCallback callback) {
-  return base::WrapUnique(new DawnCachingInterface(
-      GetOrCreateMemoryCache(handle), std::move(callback)));
+    DawnInMemoryCache::CacheBlobCallback callback) {
+  return base::WrapUnique(new DawnInMemoryCache(GetOrCreateMemoryCache(handle),
+                                                std::move(callback)));
 }
 
-std::unique_ptr<DawnCachingInterface>
+std::unique_ptr<DawnInMemoryCache>
 DawnCachingInterfaceFactory::CreateInstance() {
-  return base::WrapUnique(new DawnCachingInterface(backend_factory_.Run()));
+  return base::WrapUnique(new DawnInMemoryCache(backend_factory_.Run()));
 }
 
 scoped_refptr<MemoryCache> DawnCachingInterfaceFactory::GetOrCreateMemoryCache(
@@ -105,6 +151,7 @@ scoped_refptr<MemoryCache> DawnCachingInterfaceFactory::GetOrCreateMemoryCache(
 
   scoped_refptr<MemoryCache> backend = backend_factory_.Run();
   if (backend != nullptr) {
+    backend->OnUpdateMemoryLimit(current_memory_limit_);
     backends_[handle] = backend;
   }
 
@@ -119,12 +166,21 @@ void DawnCachingInterfaceFactory::ReleaseHandle(
   backends_.erase(handle);
 }
 
-void DawnCachingInterfaceFactory::PurgeMemory(
-    base::MemoryPressureLevel memory_pressure_level) {
+void DawnCachingInterfaceFactory::OnUpdateMemoryLimit(
+    base::MemoryLimit memory_limit) {
+  current_memory_limit_ = memory_limit;
+  for (auto& [key, backend] : backends_) {
+    backend->OnUpdateMemoryLimit(memory_limit);
+  }
+}
+
+void DawnCachingInterfaceFactory::OnReleaseMemory(
+    base::MemoryLimit memory_limit) {
+  current_memory_limit_ = memory_limit;
   for (auto& [key, backend] : backends_) {
     CHECK(std::holds_alternative<GpuDiskCacheDawnGraphiteHandle>(key) ||
           std::holds_alternative<GpuDiskCacheDawnWebGPUHandle>(key));
-    backend->PurgeMemory(memory_pressure_level);
+    backend->OnReleaseMemory(memory_limit);
   }
 }
 

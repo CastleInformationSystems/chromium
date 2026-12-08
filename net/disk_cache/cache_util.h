@@ -7,6 +7,9 @@
 
 #include <stdint.h>
 
+#include <optional>
+
+#include "base/byte_size.h"
 #include "base/feature_list.h"
 #include "base/functional/callback_forward.h"
 #include "net/base/net_export.h"
@@ -24,18 +27,27 @@ NET_EXPORT_PRIVATE BASE_DECLARE_FEATURE(
     kChangeGeneratedCodeCacheSizeExperiment);
 
 // Moves the cache files from the given path to another location.
-// Fails if the destination exists already, or if it doesn't have
-// permission for the operation.  This is basically a rename operation
-// for the cache directory.  Returns true if successful.  On ChromeOS,
-// this moves the cache contents, and leaves the empty cache
-// directory.
+// Fails if `from_path` is not a regular directory, if the destination exists
+// already, or if it doesn't have permission for the operation. This is a rename
+// operation for the cache directory without a copy fallback. Returns true if
+// successful. On ChromeOS, this moves the cache contents, and leaves the empty
+// cache directory.
 NET_EXPORT_PRIVATE bool MoveCache(const base::FilePath& from_path,
                                   const base::FilePath& to_path);
 
 // Deletes the cache files stored on |path|, and optionally also attempts to
-// delete the folder itself.
-NET_EXPORT_PRIVATE void DeleteCache(const base::FilePath& path,
+// delete the folder itself. Returns true if all targeted entries were deleted
+// or did not exist, and false on error.
+NET_EXPORT_PRIVATE bool DeleteCache(const base::FilePath& path,
                                     bool remove_folder);
+
+namespace internal {
+// Deletes all entries inside `path` without removing `path` itself. `path` must
+// already have trailing separators stripped. Returns true if `path` does not
+// exist or all entries were deleted, and false if `path` is a symlink, is not a
+// directory, or deletion fails.
+bool DeleteCacheContents(const base::FilePath& path);
+}  // namespace internal
 
 // Deletes the given directory recursively, asynchronously. `callback` will
 // called with whether the operation succeeded.
@@ -53,13 +65,18 @@ bool CleanupDirectorySync(const base::FilePath& path);
 
 // Returns the preferred max cache size given the available disk space and
 // cache type.
-NET_EXPORT_PRIVATE int PreferredCacheSize(
-    int64_t available,
+NET_EXPORT_PRIVATE base::ByteSize PreferredCacheSize(
+    std::optional<base::ByteSize> available,
+    net::CacheType type = net::DISK_CACHE);
+
+// Returns the preferred max cache size given a cache path and type.
+NET_EXPORT_PRIVATE base::ByteSize PreferredCacheSizeForPath(
+    const base::FilePath& path,
     net::CacheType type = net::DISK_CACHE);
 
 // The default cache size should not ideally be exposed, but the blockfile
 // backend uses it for reasons that include testing.
-NET_EXPORT_PRIVATE extern const int kDefaultCacheSize;
+NET_EXPORT_PRIVATE extern const base::ByteSize kDefaultCacheSize;
 
 }  // namespace disk_cache
 

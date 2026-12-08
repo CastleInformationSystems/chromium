@@ -372,9 +372,6 @@ TEST_F(MessageReceiverImplTest, OnFeatrueSetupResponseReceived) {
 
 TEST_F(MessageReceiverImplTest,
        OnFetchCameraRollItemsResponseReceivedWthFeatureEnabled) {
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitAndEnableFeature(features::kPhoneHubCameraRoll);
-
   proto::FetchCameraRollItemsResponse expected_response;
   proto::CameraRollItem* item_proto = expected_response.add_items();
   proto::CameraRollItemMetadata* metadata = item_proto->mutable_metadata();
@@ -401,33 +398,7 @@ TEST_F(MessageReceiverImplTest,
 }
 
 TEST_F(MessageReceiverImplTest,
-       OnFetchCameraRollItemsResponseReceivedWithFeatureDisabled) {
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitAndDisableFeature(features::kPhoneHubCameraRoll);
-
-  proto::FetchCameraRollItemsResponse expected_response;
-  proto::CameraRollItem* item_proto = expected_response.add_items();
-  proto::CameraRollItemMetadata* metadata = item_proto->mutable_metadata();
-  metadata->set_key("key");
-  proto::CameraRollItemThumbnail* thumbnail = item_proto->mutable_thumbnail();
-  thumbnail->set_data("encoded_thumbnail_data");
-
-  // Simulate receiving a message.
-  const std::string expected_message = SerializeMessage(
-      proto::FETCH_CAMERA_ROLL_ITEMS_RESPONSE, &expected_response);
-  fake_connection_manager_->NotifyMessageReceived(expected_message);
-
-  EXPECT_EQ(0u, GetNumPhoneStatusSnapshotCalls());
-  EXPECT_EQ(0u, GetNumPhoneStatusUpdatedCalls());
-  EXPECT_EQ(0u, GetNumFeatureSetupResponseCalls());
-  EXPECT_EQ(0u, GetNumFetchCameraRollItemsResponseCalls());
-}
-
-TEST_F(MessageReceiverImplTest,
        OnFetchCameraRollItemDataResponseReceivedWthFeatureEnabled) {
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitAndEnableFeature(features::kPhoneHubCameraRoll);
-
   proto::FetchCameraRollItemDataResponse expected_response;
   expected_response.mutable_metadata()->set_key("key");
   expected_response.set_file_availability(
@@ -453,29 +424,6 @@ TEST_F(MessageReceiverImplTest,
   EXPECT_EQ(1234, actual_response.payload_id());
 }
 
-TEST_F(MessageReceiverImplTest,
-       OnFetchCameraRollItemDataResponseReceivedWithFeatureDisabled) {
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitAndDisableFeature(features::kPhoneHubCameraRoll);
-
-  proto::FetchCameraRollItemDataResponse expected_response;
-  expected_response.mutable_metadata()->set_key("key");
-  expected_response.set_file_availability(
-      proto::FetchCameraRollItemDataResponse::AVAILABLE);
-  expected_response.set_payload_id(1234);
-
-  // Simulate receiving a message.
-  const std::string expected_message = SerializeMessage(
-      proto::FETCH_CAMERA_ROLL_ITEM_DATA_RESPONSE, &expected_response);
-  fake_connection_manager_->NotifyMessageReceived(expected_message);
-
-  EXPECT_EQ(0u, GetNumPhoneStatusSnapshotCalls());
-  EXPECT_EQ(0u, GetNumPhoneStatusUpdatedCalls());
-  EXPECT_EQ(0u, GetNumFeatureSetupResponseCalls());
-  EXPECT_EQ(0u, GetNumFetchCameraRollItemsResponseCalls());
-  EXPECT_EQ(0u, GetNumFetchCameraRollItemDataResponseCalls());
-}
-
 TEST_F(MessageReceiverImplTest, OnPingResponseReceived) {
   proto::PingResponse expected_response;
 
@@ -488,9 +436,6 @@ TEST_F(MessageReceiverImplTest, OnPingResponseReceived) {
 }
 
 TEST_F(MessageReceiverImplTest, OnAppStreamUpdateReceived) {
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitAndEnableFeature(features::kEcheSWA);
-
   proto::AppStreamUpdate expected_app_stream_update;
   auto* app = expected_app_stream_update.mutable_foreground_app();
   app->set_user_id(12);
@@ -513,9 +458,6 @@ TEST_F(MessageReceiverImplTest, OnAppStreamUpdateReceived) {
 }
 
 TEST_F(MessageReceiverImplTest, OnAppListUpdateReceived) {
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitAndEnableFeature(features::kEcheSWA);
-
   proto::AppListUpdate expected_app_list_update;
   auto* streamable_apps = expected_app_list_update.mutable_all_apps();
   streamable_apps->add_apps();
@@ -533,9 +475,6 @@ TEST_F(MessageReceiverImplTest, OnAppListUpdateReceived) {
 }
 
 TEST_F(MessageReceiverImplTest, OnAppListUpdateReceivedNoStreamableApps) {
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitAndEnableFeature(features::kEcheSWA);
-
   proto::AppListUpdate expected_app_list_update;
 
   // Simulate receiving a message.
@@ -549,26 +488,7 @@ TEST_F(MessageReceiverImplTest, OnAppListUpdateReceivedNoStreamableApps) {
   EXPECT_FALSE(actual_app_list_update.has_all_apps());
 }
 
-TEST_F(MessageReceiverImplTest, OnAppListUpdateReceivedFlagDisabled) {
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitAndDisableFeature(features::kEcheSWA);
-
-  proto::AppListUpdate expected_app_list_update;
-  auto* streamable_apps = expected_app_list_update.mutable_all_apps();
-  streamable_apps->add_apps();
-
-  // Simulate receiving a message.
-  const std::string expected_message =
-      SerializeMessage(proto::APP_LIST_UPDATE, &expected_app_list_update);
-  fake_connection_manager_->NotifyMessageReceived(expected_message);
-
-  EXPECT_EQ(0u, GetNumAppListUpdateCalls());
-}
-
 TEST_F(MessageReceiverImplTest, OnAppListIncremenatlUpdateReceived) {
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitAndEnableFeature(features::kEcheSWA);
-
   proto::AppListIncrementalUpdate expected_app_list_incremental_update;
   auto* installed_app =
       expected_app_list_incremental_update.mutable_installed_apps();
@@ -584,36 +504,13 @@ TEST_F(MessageReceiverImplTest, OnAppListIncremenatlUpdateReceived) {
       GetLastAppListIncrementalUpdate();
 
   EXPECT_EQ(1u, GetNumAppListIncrementalUpdateCalls());
-  EXPECT_TRUE(expected_app_list_incremental_update.has_installed_apps());
-  EXPECT_FALSE(expected_app_list_incremental_update.has_removed_apps());
+  EXPECT_TRUE(actual_app_list_incremental_update.has_installed_apps());
+  EXPECT_FALSE(actual_app_list_incremental_update.has_removed_apps());
   EXPECT_EQ(1,
-            expected_app_list_incremental_update.installed_apps().apps_size());
-}
-
-TEST_F(MessageReceiverImplTest,
-       OnAppListIncremenatlUpdateReceivedFlagDisabled) {
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitAndDisableFeature(features::kEcheSWA);
-
-  proto::AppListIncrementalUpdate expected_app_list_incremental_update;
-  auto* installed_app =
-      expected_app_list_incremental_update.mutable_installed_apps();
-  installed_app->add_apps();
-
-  // Simulate receiving a message.
-  const std::string expected_message =
-      SerializeMessage(proto::APP_LIST_INCREMENTAL_UPDATE,
-                       &expected_app_list_incremental_update);
-  fake_connection_manager_->NotifyMessageReceived(expected_message);
-
-  EXPECT_EQ(0u, GetNumAppListIncrementalUpdateCalls());
+            actual_app_list_incremental_update.installed_apps().apps_size());
 }
 
 TEST_F(MessageReceiverImplTest, OnMessageReceivedParseFailureStates) {
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitWithFeatures(
-      /*enabled_features=*/{features::kEcheSWA, features::kPhoneHubCameraRoll},
-      /*disabled_features=*/{});
 
   std::string expected_message;
 

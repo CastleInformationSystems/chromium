@@ -9,14 +9,15 @@
 import '../settings_shared.css.js';
 import '../controls/settings_dropdown_menu.js';
 
-import {PrefsMixin} from '/shared/settings/prefs/prefs_mixin.js';
-import {CrSettingsPrefs} from '/shared/settings/prefs/prefs_types.js';
 import {loadTimeData} from 'chrome://resources/js/load_time_data.js';
 import {PolymerElement} from 'chrome://resources/polymer/v3_0/polymer/polymer_bundled.min.js';
 
 import type {DropdownMenuOptionList} from '../controls/settings_dropdown_menu.js';
+import type {PageHandlerInterface as DateTimePageHandlerInterface} from '../mojom-webui/date_time_handler.mojom-webui.js';
+import {browserProxyFactory} from '../mojom-webui/date_time_handler.mojom-webui.js';
+import {PrefsMixin} from '../prefs/prefs_mixin.js';
+import {CrSettingsPrefs} from '../prefs/prefs_types.js';
 
-import {DateTimeBrowserProxy, type DateTimePageHandlerRemote} from './date_time_browser_proxy.js';
 import {getTemplate} from './timezone_selector.html.js';
 
 const TimezoneSelectorElementBase = PrefsMixin(PolymerElement);
@@ -80,16 +81,16 @@ export class TimezoneSelectorElement extends TimezoneSelectorElementBase {
     ];
   }
 
-  activeTimeZoneDisplayName: string;
-  shouldDisableTimeZoneGeoSelector: boolean;
-  private timeZoneList_: DropdownMenuOptionList;
+  declare activeTimeZoneDisplayName: string;
+  declare shouldDisableTimeZoneGeoSelector: boolean;
+  declare private timeZoneList_: DropdownMenuOptionList;
   private getTimeZonesRequestSent_: boolean;
 
   /**
    * Returns the browser proxy page handler (to invoke functions).
    */
-  get pageHandler(): DateTimePageHandlerRemote {
-    return DateTimeBrowserProxy.getInstance().handler;
+  get pageHandler(): DateTimePageHandlerInterface {
+    return browserProxyFactory.getInstance().handler;
   }
 
   constructor() {

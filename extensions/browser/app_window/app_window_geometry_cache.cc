@@ -10,6 +10,7 @@
 
 #include "base/functional/bind.h"
 #include "base/json/values_util.h"
+#include "base/no_destructor.h"
 #include "base/observer_list.h"
 #include "base/strings/string_number_conversions.h"
 #include "components/keyed_service/content/browser_context_dependency_manager.h"
@@ -215,8 +216,9 @@ void AppWindowGeometryCache::LoadGeometryFromStorage(
     // overwrite that information since it is probably the result of an
     // application starting up very quickly.
     const std::string& window_id = item.first;
-    if (extension_data.find(window_id) != extension_data.end())
+    if (extension_data.contains(window_id)) {
       continue;
+    }
 
     const base::DictValue* stored_window = item.second.GetIfDict();
     if (!stored_window)
@@ -272,7 +274,8 @@ AppWindowGeometryCache* AppWindowGeometryCache::Factory::GetForContext(
 
 AppWindowGeometryCache::Factory*
 AppWindowGeometryCache::Factory::GetInstance() {
-  return base::Singleton<AppWindowGeometryCache::Factory>::get();
+  static base::NoDestructor<AppWindowGeometryCache::Factory> instance;
+  return instance.get();
 }
 
 AppWindowGeometryCache::Factory::Factory()

@@ -22,9 +22,11 @@
 #include "chrome/grit/branded_strings.h"
 #include "chrome/grit/generated_resources.h"
 #include "chrome/test/base/testing_profile.h"
+#include "components/affiliations/core/browser/match_type.h"
 #include "components/password_manager/core/browser/leak_detection/bulk_leak_check_service.h"
-#include "components/password_manager/core/browser/leak_detection/leak_detection_delegate_interface.h"
+#include "components/password_manager/core/browser/password_manager_test_utils.h"
 #include "components/password_manager/core/browser/password_store/test_password_store.h"
+#include "components/password_manager/core/browser/password_string.h"
 #include "components/password_manager/core/common/password_manager_pref_names.h"
 #include "components/prefs/pref_service.h"
 #include "components/safety_check/features.h"
@@ -54,6 +56,7 @@ using password_manager::InsecureType;
 using password_manager::IsLeaked;
 using password_manager::LeakCheckCredential;
 using password_manager::PasswordForm;
+using password_manager::PasswordString;
 using password_manager::TestPasswordStore;
 using safety_hub::SafetyHubCardState;
 using safety_hub_test_util::MakeForm;
@@ -253,14 +256,14 @@ TEST_P(PasswordStatusCheckServiceParameterizedIssueTest,
        DetectIssuesDuringConstruction) {
   // Based on test parameters, add different credential issues to the store.
   if (include_weak()) {
-    profile_store().AddLogin(WeakForm());
+    profile_store().AddLogin(password_manager::FromPasswordForm(WeakForm()));
   }
   if (include_compromised()) {
-    profile_store().AddLogin(LeakedForm());
+    profile_store().AddLogin(password_manager::FromPasswordForm(LeakedForm()));
   }
   if (include_reused()) {
-    profile_store().AddLogin(ReusedForm1());
-    profile_store().AddLogin(ReusedForm2());
+    profile_store().AddLogin(password_manager::FromPasswordForm(ReusedForm1()));
+    profile_store().AddLogin(password_manager::FromPasswordForm(ReusedForm2()));
   }
 
   // Service is restarted and existing issues are found during construction.
@@ -276,14 +279,14 @@ TEST_P(PasswordStatusCheckServiceParameterizedIssueTest,
        DetectIssuesWhileActive) {
   // Based on test parameters, add different credential issues to the store.
   if (include_weak()) {
-    profile_store().AddLogin(WeakForm());
+    profile_store().AddLogin(password_manager::FromPasswordForm(WeakForm()));
   }
   if (include_compromised()) {
-    profile_store().AddLogin(LeakedForm());
+    profile_store().AddLogin(password_manager::FromPasswordForm(LeakedForm()));
   }
   if (include_reused()) {
-    profile_store().AddLogin(ReusedForm1());
-    profile_store().AddLogin(ReusedForm2());
+    profile_store().AddLogin(password_manager::FromPasswordForm(ReusedForm1()));
+    profile_store().AddLogin(password_manager::FromPasswordForm(ReusedForm2()));
   }
 
   // Expect to find credential issues that were added while service is active
@@ -305,14 +308,14 @@ TEST_P(PasswordStatusCheckServiceParameterizedIssueTest,
 
   // Based on test parameters, add different credential issues to the store.
   if (include_weak()) {
-    profile_store().AddLogin(weak_form);
+    profile_store().AddLogin(password_manager::FromPasswordForm(weak_form));
   }
   if (include_compromised()) {
-    profile_store().AddLogin(leaked_form);
+    profile_store().AddLogin(password_manager::FromPasswordForm(leaked_form));
   }
   if (include_reused()) {
-    profile_store().AddLogin(reused_form_1);
-    profile_store().AddLogin(reused_form_2);
+    profile_store().AddLogin(password_manager::FromPasswordForm(reused_form_1));
+    profile_store().AddLogin(password_manager::FromPasswordForm(reused_form_2));
   }
 
   AdvanceClockForWeakAndReusedChecks();
@@ -323,10 +326,14 @@ TEST_P(PasswordStatusCheckServiceParameterizedIssueTest,
   EXPECT_EQ(service()->reused_credential_count(), include_reused() ? 2UL : 0UL);
 
   // Removing the credentials with the issues is also detected.
-  profile_store().RemoveLogin(FROM_HERE, weak_form);
-  profile_store().RemoveLogin(FROM_HERE, leaked_form);
-  profile_store().RemoveLogin(FROM_HERE, reused_form_1);
-  profile_store().RemoveLogin(FROM_HERE, reused_form_2);
+  profile_store().RemoveLogin(FROM_HERE,
+                              password_manager::FromPasswordForm(weak_form));
+  profile_store().RemoveLogin(FROM_HERE,
+                              password_manager::FromPasswordForm(leaked_form));
+  profile_store().RemoveLogin(
+      FROM_HERE, password_manager::FromPasswordForm(reused_form_1));
+  profile_store().RemoveLogin(
+      FROM_HERE, password_manager::FromPasswordForm(reused_form_2));
 
   AdvanceClockForWeakAndReusedChecks();
   EXPECT_EQ(service()->weak_credential_count(), 0UL);
@@ -337,36 +344,41 @@ TEST_P(PasswordStatusCheckServiceParameterizedIssueTest,
 
 TEST_P(PasswordStatusCheckServiceParameterizedStoreTest,
        DetectChangingWeakPassword) {
-  password_store().AddLogin(MakeForm(kUsername1, kWeakPassword, kOrigin1));
+  password_store().AddLogin(password_manager::FromPasswordForm(
+      MakeForm(kUsername1, kWeakPassword, kOrigin1)));
   AdvanceClockForWeakAndReusedChecks();
   EXPECT_EQ(service()->weak_credential_count(), 1UL);
 
   // When changing the password for this credential from the weak password to a
   // stronger password, it is no longer counted as weak.
-  password_store().UpdateLogin(MakeForm(kUsername1, kPassword, kOrigin1));
+  password_store().UpdateLogin(password_manager::FromPasswordForm(
+      MakeForm(kUsername1, kPassword, kOrigin1)));
   AdvanceClockForWeakAndReusedChecks();
   EXPECT_EQ(service()->weak_credential_count(), 0UL);
 
   // When the strong password changes to a weak one is is counted as such.
-  password_store().UpdateLogin(MakeForm(kUsername1, kWeakPassword, kOrigin1));
+  password_store().UpdateLogin(password_manager::FromPasswordForm(
+      MakeForm(kUsername1, kWeakPassword, kOrigin1)));
   AdvanceClockForWeakAndReusedChecks();
   EXPECT_EQ(service()->weak_credential_count(), 1UL);
 }
 
 TEST_P(PasswordStatusCheckServiceParameterizedStoreTest,
        DetectChangingLeakedPassword) {
-  password_store().AddLogin(MakeForm(kUsername2, kPassword, kOrigin1, true));
+  password_store().AddLogin(password_manager::FromPasswordForm(
+      MakeForm(kUsername2, kPassword, kOrigin1, true)));
   RunUntilIdle();
   EXPECT_EQ(service()->compromised_credential_count(), 1UL);
 
   // When a leaked password is changed it is no longer leaked.
-  password_store().UpdateLogin(MakeForm(kUsername2, kPassword2, kOrigin1));
+  password_store().UpdateLogin(password_manager::FromPasswordForm(
+      MakeForm(kUsername2, kPassword2, kOrigin1)));
   RunUntilIdle();
   EXPECT_EQ(service()->compromised_credential_count(), 0UL);
 
   // If an existing credential get leaked again the service picks up on that.
-  password_store().UpdateLogin(
-      MakeForm(kUsername2, kPassword2, kOrigin1, true));
+  password_store().UpdateLogin(password_manager::FromPasswordForm(
+      MakeForm(kUsername2, kPassword2, kOrigin1, true)));
   RunUntilIdle();
   EXPECT_EQ(service()->compromised_credential_count(), 1UL);
 }
@@ -374,18 +386,22 @@ TEST_P(PasswordStatusCheckServiceParameterizedStoreTest,
 TEST_P(PasswordStatusCheckServiceParameterizedStoreTest,
        DetectChangingReusedPassword) {
   // Two credentials share the same password. The service counts them as reused.
-  password_store().AddLogin(MakeForm(kUsername3, kPassword, kOrigin1));
-  password_store().AddLogin(MakeForm(kUsername4, kPassword, kOrigin2));
+  password_store().AddLogin(password_manager::FromPasswordForm(
+      MakeForm(kUsername3, kPassword, kOrigin1)));
+  password_store().AddLogin(password_manager::FromPasswordForm(
+      MakeForm(kUsername4, kPassword, kOrigin2)));
   AdvanceClockForWeakAndReusedChecks();
   EXPECT_EQ(service()->reused_credential_count(), 2UL);
 
   // After changing one the reused passwords, there are now 0.
-  password_store().UpdateLogin(MakeForm(kUsername3, kPassword2, kOrigin1));
+  password_store().UpdateLogin(password_manager::FromPasswordForm(
+      MakeForm(kUsername3, kPassword2, kOrigin1)));
   AdvanceClockForWeakAndReusedChecks();
   EXPECT_EQ(service()->reused_credential_count(), 0UL);
 
   // Changing a password to be the same as an existing one should be picked up.
-  password_store().UpdateLogin(MakeForm(kUsername4, kPassword2, kOrigin2));
+  password_store().UpdateLogin(password_manager::FromPasswordForm(
+      MakeForm(kUsername4, kPassword2, kOrigin2)));
   AdvanceClockForWeakAndReusedChecks();
   EXPECT_EQ(service()->reused_credential_count(), 2UL);
 }
@@ -401,48 +417,57 @@ TEST_F(PasswordStatusCheckServiceBaseTest, RepeatedlyUpdatingDoesNotCrash) {
 TEST_F(PasswordStatusCheckServiceBaseTest, PasswordCheckNoPasswords) {
   ::testing::StrictMock<MockObserver> observer(bulk_leak_check_service());
 
+  // The initial password check is scheduled starting from tomorrow midnight, so
+  // it runs within GetScheduledPasswordCheckInterval() + 1 day.
   task_environment()->AdvanceClock(
-      service()->GetScheduledPasswordCheckInterval());
+      service()->GetScheduledPasswordCheckInterval() + base::Days(1));
   EXPECT_CALL(observer, OnStateChanged(BulkLeakCheckService::State::kRunning));
   EXPECT_CALL(observer, OnStateChanged(BulkLeakCheckService::State::kIdle));
   RunUntilIdle();
 }
 
-// TODO: sideyilmaz@chromium.org - Investigate why this test fails.
 TEST_F(PasswordStatusCheckServiceBaseTest,
-       DISABLED_PasswordCheckSignedOutWithPasswords) {
-  profile_store().AddLogin(MakeForm(kUsername1, kPassword, kOrigin1));
+       PasswordCheckSignedOutWithPasswords) {
+  profile_store().AddLogin(password_manager::FromPasswordForm(
+      MakeForm(kUsername1, kPassword, kOrigin1)));
+
+  service()->SetPasswordCheckSchedulePrefsWithInterval(base::Time::Now() +
+                                                       base::Minutes(10));
+  service()->StartRepeatedUpdates();
 
   ::testing::StrictMock<MockObserver> observer(bulk_leak_check_service());
 
-  task_environment()->AdvanceClock(
-      service()->GetScheduledPasswordCheckInterval());
   EXPECT_CALL(observer,
               OnStateChanged(BulkLeakCheckService::State::kSignedOut));
+  task_environment()->AdvanceClock(base::Minutes(10));
   RunUntilIdle();
 }
 
-TEST_F(PasswordStatusCheckServiceBaseTest,
-       DISABLED_PasswordCheck_FindCompromised) {
+TEST_F(PasswordStatusCheckServiceBaseTest, PasswordCheck_FindCompromised) {
   identity_test_env().MakePrimaryAccountAvailable(
       kTestEmail, signin::ConsentLevel::kSignin);
 
   // Store credential that has no issue associated with it.
-  profile_store().AddLogin(MakeForm(kUsername1, kPassword, kOrigin1));
+  profile_store().AddLogin(password_manager::FromPasswordForm(
+      MakeForm(kUsername1, kPassword, kOrigin1)));
   RunUntilIdle();
 
   EXPECT_EQ(service()->compromised_credential_count(), 0UL);
 
+  service()->SetPasswordCheckSchedulePrefsWithInterval(base::Time::Now() +
+                                                       base::Minutes(10));
+  service()->StartRepeatedUpdates();
+
   // When leak check runs, mock the result for this credential coming back
   // positive.
-  task_environment()->AdvanceClock(
-      service()->GetScheduledPasswordCheckInterval());
+  task_environment()->AdvanceClock(base::Minutes(10));
   RunUntilIdle();
 
-  // Enumlate response from leak check server.
+  // Emulate response from leak check server.
   static_cast<BulkLeakCheckDelegateInterface*>(bulk_leak_check_service())
-      ->OnFinishedCredential(LeakCheckCredential(kUsername1, kPassword),
-                             IsLeaked(true));
+      ->OnFinishedCredential(
+          LeakCheckCredential(kUsername1, PasswordString(kPassword)),
+          IsLeaked(true));
 
   bulk_leak_check_service()->set_state_and_notify(
       BulkLeakCheckService::State::kIdle);
@@ -452,24 +477,26 @@ TEST_F(PasswordStatusCheckServiceBaseTest,
   EXPECT_EQ(service()->compromised_credential_count(), 1UL);
 }
 
-TEST_F(PasswordStatusCheckServiceBaseTest, DISABLED_PasswordCheck_Error) {
+TEST_F(PasswordStatusCheckServiceBaseTest, PasswordCheck_Error) {
   identity_test_env().MakePrimaryAccountAvailable(
       kTestEmail, signin::ConsentLevel::kSignin);
-  profile_store().AddLogin(MakeForm(kUsername1, kPassword, kOrigin1));
+  profile_store().AddLogin(password_manager::FromPasswordForm(
+      MakeForm(kUsername1, kPassword, kOrigin1)));
 
   UpdateInsecureCredentials();
   EXPECT_EQ(service()->compromised_credential_count(), 0UL);
 
-  ::testing::StrictMock<MockObserver> observer(bulk_leak_check_service());
+  service()->SetPasswordCheckSchedulePrefsWithInterval(base::Time::Now() +
+                                                       base::Minutes(10));
+  service()->StartRepeatedUpdates();
 
-  task_environment()->AdvanceClock(
-      service()->GetScheduledPasswordCheckInterval());
-  RunUntilIdle();
+  ::testing::StrictMock<MockObserver> observer(bulk_leak_check_service());
 
   EXPECT_CALL(observer, OnStateChanged(BulkLeakCheckService::State::kRunning));
   EXPECT_CALL(observer,
               OnStateChanged(BulkLeakCheckService::State::kServiceError));
 
+  task_environment()->AdvanceClock(base::Minutes(10));
   RunUntilIdle();
 
   bulk_leak_check_service()->set_state_and_notify(
@@ -488,7 +515,8 @@ TEST_F(PasswordStatusCheckServiceBaseTest, PrefInitialized) {
 
   EXPECT_GE(service()->GetScheduledPasswordCheckTime(), base::Time::Now());
   EXPECT_LT(service()->GetScheduledPasswordCheckTime(),
-            base::Time::Now() + service()->GetScheduledPasswordCheckInterval());
+            base::Time::Now() + service()->GetScheduledPasswordCheckInterval() +
+                base::Days(1));
 }
 
 // If interval changes, the scheduled time at which the password check runs
@@ -532,10 +560,13 @@ TEST_F(PasswordStatusCheckServiceBaseTest,
       service()->GetScheduledPasswordCheckInterval();
   base::Time check_time_before = service()->GetScheduledPasswordCheckTime();
 
-  // Time passes in which the scheduled password check should have run (Password
-  // check is scheduled in the time window of [Now, Now + Interval]).
-  task_environment()->AdvanceClock(
-      service()->GetScheduledPasswordCheckInterval());
+  // Advance to the exact timestamp at which the initial check is scheduled to
+  // run (in [tomorrow midnight, tomorrow midnight + Interval)). Jumping past
+  // the end of the window (Now + Interval + 1 day) instead would move Now()
+  // past `check_time_before + interval_before - kMinTimeBetweenPasswordChecks`
+  // whenever `check_time_before` falls on the first day, causing
+  // ScheduleCheckAndStartRepeatedUpdates() to add `interval_before` twice.
+  task_environment()->AdvanceClock(check_time_before - base::Time::Now());
   EXPECT_CALL(observer, OnStateChanged(BulkLeakCheckService::State::kRunning));
   EXPECT_CALL(observer, OnStateChanged(BulkLeakCheckService::State::kIdle));
   RunUntilIdle();
@@ -617,8 +648,15 @@ TEST_F(PasswordStatusCheckServiceBaseTest, ScheduledCheckRunsRepeatedly) {
       .Times(runs);
 
   for (int i = 0; i < runs; ++i) {
-    task_environment()->AdvanceClock(
-        service()->GetScheduledPasswordCheckInterval());
+    // The initial password check is scheduled starting from tomorrow midnight
+    // (up to Now + Interval + 1 day); subsequent checks are scheduled one
+    // interval after the previous check time. Advance slightly past the
+    // scheduled time to avoid timer boundary rounding flakes.
+    base::TimeDelta delta =
+        (i == 0 ? service()->GetScheduledPasswordCheckTime() - base::Time::Now()
+                : service()->GetScheduledPasswordCheckInterval()) +
+        base::Microseconds(1);
+    task_environment()->AdvanceClock(delta);
     RunUntilIdle();
   }
 }
@@ -629,7 +667,7 @@ TEST_F(PasswordStatusCheckServiceBaseTest, WeakAndReusesCheckRunningDaily) {
   ASSERT_EQ(0UL, service()->reused_credential_count());
 
   // Add a weak password.
-  profile_store().AddLogin(WeakForm());
+  profile_store().AddLogin(password_manager::FromPasswordForm(WeakForm()));
 
   // Weak passwords should not be flagged yet, as the weak check did not run.
   ASSERT_EQ(0UL, service()->weak_credential_count());
@@ -641,8 +679,8 @@ TEST_F(PasswordStatusCheckServiceBaseTest, WeakAndReusesCheckRunningDaily) {
   ASSERT_EQ(0UL, service()->reused_credential_count());
 
   // Add two reused passwords.
-  profile_store().AddLogin(ReusedForm1());
-  profile_store().AddLogin(ReusedForm2());
+  profile_store().AddLogin(password_manager::FromPasswordForm(ReusedForm1()));
+  profile_store().AddLogin(password_manager::FromPasswordForm(ReusedForm2()));
 
   AdvanceClockForWeakAndReusedChecks();
   // Reused passwords should be detected.
@@ -655,7 +693,8 @@ TEST_F(PasswordStatusCheckServiceBaseTest, IgnoredCompromisedPasswords) {
   ASSERT_EQ(0UL, service()->compromised_credential_count());
 
   // Check a compromised password is detected.
-  profile_store().AddLogin(MakeForm(kUsername1, kPassword, kOrigin1, true));
+  profile_store().AddLogin(password_manager::FromPasswordForm(
+      MakeForm(kUsername1, kPassword, kOrigin1, true)));
   AdvanceClockForWeakAndReusedChecks();
   ASSERT_EQ(1UL, service()->compromised_credential_count());
 
@@ -666,7 +705,8 @@ TEST_F(PasswordStatusCheckServiceBaseTest, IgnoredCompromisedPasswords) {
       password_manager::InsecurityMetadata(
           base::Time::Now(), password_manager::IsMuted(true),
           password_manager::TriggerBackendNotification(false)));
-  profile_store().AddLogin(leaked_muted_form);
+  profile_store().AddLogin(
+      password_manager::FromPasswordForm(leaked_muted_form));
   AdvanceClockForWeakAndReusedChecks();
   ASSERT_EQ(1UL, service()->compromised_credential_count());
 
@@ -677,7 +717,8 @@ TEST_F(PasswordStatusCheckServiceBaseTest, IgnoredCompromisedPasswords) {
       password_manager::InsecurityMetadata(
           base::Time::Now(), password_manager::IsMuted(true),
           password_manager::TriggerBackendNotification(false)));
-  profile_store().AddLogin(phished_muted_form);
+  profile_store().AddLogin(
+      password_manager::FromPasswordForm(phished_muted_form));
   AdvanceClockForWeakAndReusedChecks();
   ASSERT_EQ(1UL, service()->compromised_credential_count());
 }
@@ -687,7 +728,8 @@ TEST_F(PasswordStatusCheckServiceBaseTest, IgnoredSavedPasswords) {
   ASSERT_EQ(0UL, service()->weak_credential_count());
 
   // Add a weak password.
-  profile_store().AddLogin(MakeForm(kUsername1, kWeakPassword, kOrigin1));
+  profile_store().AddLogin(password_manager::FromPasswordForm(
+      MakeForm(kUsername1, kWeakPassword, kOrigin1)));
   AdvanceClockForWeakAndReusedChecks();
   ASSERT_EQ(1UL, service()->weak_credential_count());
 
@@ -697,8 +739,8 @@ TEST_F(PasswordStatusCheckServiceBaseTest, IgnoredSavedPasswords) {
       url::SchemeHostPort(GURL("https://idp.com"));
   federated_from.password_value.clear();
   federated_from.signon_realm = "federation://example.com/accounts.com";
-  federated_from.match_type = PasswordForm::MatchType::kExact;
-  profile_store().AddLogin(federated_from);
+  federated_from.match_type = affiliations::MatchType::kExact;
+  profile_store().AddLogin(password_manager::FromPasswordForm(federated_from));
   AdvanceClockForWeakAndReusedChecks();
   ASSERT_EQ(1UL, service()->weak_credential_count());
 }
@@ -709,17 +751,18 @@ TEST_P(PasswordStatusCheckServiceParameterizedCardTest, PasswordCardState) {
       password_manager::prefs::kCredentialsEnableService,
       password_saving_allowed());
   if (include_safe_password()) {
-    profile_store().AddLogin(MakeForm(kUsername1, kPassword, kOrigin1));
+    profile_store().AddLogin(password_manager::FromPasswordForm(
+        MakeForm(kUsername1, kPassword, kOrigin1)));
   }
   if (include_weak()) {
-    profile_store().AddLogin(WeakForm());
+    profile_store().AddLogin(password_manager::FromPasswordForm(WeakForm()));
   }
   if (include_compromised()) {
-    profile_store().AddLogin(LeakedForm());
+    profile_store().AddLogin(password_manager::FromPasswordForm(LeakedForm()));
   }
   if (include_reused()) {
-    profile_store().AddLogin(ReusedForm1());
-    profile_store().AddLogin(ReusedForm2());
+    profile_store().AddLogin(password_manager::FromPasswordForm(ReusedForm1()));
+    profile_store().AddLogin(password_manager::FromPasswordForm(ReusedForm2()));
   }
   AdvanceClockForWeakAndReusedChecks();
   if (check_ran_previously()) {
@@ -780,7 +823,8 @@ TEST_P(PasswordStatusCheckServiceParameterizedCardTest, PasswordCardState) {
                   IDS_PASSWORD_MANAGER_UI_HAS_COMPROMISED_PASSWORDS, 1));
     // Check the subheader string (plural version) by adding one more
     // compromised password.
-    profile_store().AddLogin(MakeForm(kUsername3, kPassword, kOrigin2, true));
+    profile_store().AddLogin(password_manager::FromPasswordForm(
+        MakeForm(kUsername3, kPassword, kOrigin2, true)));
     RunUntilIdle();
     card = service()->GetPasswordCardData(signed_in());
     subheader =
@@ -876,7 +920,8 @@ TEST_P(PasswordStatusCheckServiceParameterizedCardTest, PasswordCardState) {
 
 TEST_F(PasswordStatusCheckServiceBaseTest, PasswordCardCheckTime) {
   // Add a password without issues to reach safe state.
-  profile_store().AddLogin(MakeForm(kUsername1, kPassword, kOrigin1));
+  profile_store().AddLogin(password_manager::FromPasswordForm(
+      MakeForm(kUsername1, kPassword, kOrigin1)));
   RunUntilIdle();
 
   SetLastCheckTime(base::TimeDelta(base::Seconds(0)));
@@ -920,7 +965,8 @@ TEST_P(PasswordStatusCheckServiceParameterizedStoreTest,
   EXPECT_THAT(old_result->GetCompromisedPasswords(), testing::IsEmpty());
 
   // When a leaked password is found, the result should be updated.
-  password_store().AddLogin(MakeForm(kUsername2, kPassword, kOrigin1, true));
+  password_store().AddLogin(password_manager::FromPasswordForm(
+      MakeForm(kUsername2, kPassword, kOrigin1, true)));
   RunUntilIdle();
 
   std::optional<std::unique_ptr<SafetyHubResult>> opt_new_result =
@@ -939,10 +985,13 @@ TEST_P(PasswordStatusCheckServiceParameterizedSchedulingTest,
   ::testing::StrictMock<MockObserver> observer(bulk_leak_check_service());
 
   // Make the probabality of all other days 0, except the current week day.
-  // Current week day should be selected to run the checks.
+  // Current week day should be selected to run the checks. The interval is set
+  // to 7 days so that every week day falls within the scheduling window.
   feature_list.InitAndEnableFeatureWithParameters(
       safety_check::features::kSafetyHub,
       {
+          {safety_check::features::kBackgroundPasswordCheckInterval.name,
+           "7d"},
           {"password-check-sun-weight", GetWeightForDay(0)},
           {"password-check-mon-weight", GetWeightForDay(1)},
           {"password-check-tue-weight", GetWeightForDay(2)},

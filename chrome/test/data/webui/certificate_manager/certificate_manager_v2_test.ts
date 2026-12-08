@@ -7,9 +7,9 @@
 import 'chrome://certificate-manager/certificate_manager.js';
 
 import type {CertificateManagerElement} from 'chrome://certificate-manager/certificate_manager.js';
-import type {CertManagementMetadata} from 'chrome://certificate-manager/certificate_manager.mojom-webui.js';
+import {browserProxyFactory} from 'chrome://certificate-manager/certificate_manager.mojom-webui.js';
+import type {CertificateManagerPageRemote, CertManagementMetadata} from 'chrome://certificate-manager/certificate_manager.mojom-webui.js';
 import type {CertificatePasswordDialogElement} from 'chrome://certificate-manager/certificate_password_dialog.js';
-import {CertificatesBrowserProxy} from 'chrome://certificate-manager/certificates_browser_proxy.js';
 import {assertDeepEquals, assertEquals, assertFalse, assertNull, assertTrue} from 'chrome://webui-test/chai_assert.js';
 import {microtasksFinished} from 'chrome://webui-test/test_util.js';
 
@@ -17,17 +17,20 @@ import {microtasksFinished} from 'chrome://webui-test/test_util.js';
 import {isVisible} from 'chrome://webui-test/test_util.js';
 // </if>
 
-import {TestCertificateManagerProxy} from './certificate_manager_test_support.js';
+import {FakePageHandler} from './certificate_manager_test_support.js';
 
 
 suite('CertificateManagerV2Test', () => {
   let certManager: CertificateManagerElement;
-  let testProxy: TestCertificateManagerProxy;
+  let testHandler: FakePageHandler;
+  let callbackRouterRemote: CertificateManagerPageRemote;
 
   setup(() => {
     document.body.innerHTML = window.trustedTypes!.emptyHTML;
-    testProxy = new TestCertificateManagerProxy();
-    CertificatesBrowserProxy.setInstance(testProxy);
+    testHandler = new FakePageHandler();
+    const {instance, remote} = browserProxyFactory.createForTest(testHandler);
+    browserProxyFactory.setInstance(instance);
+    callbackRouterRemote = remote;
   });
 
   function initializeElement() {
@@ -41,7 +44,7 @@ suite('CertificateManagerV2Test', () => {
     await microtasksFinished();
 
     const parentElement =
-        certManager.shadowRoot!.querySelector('#provisionedClientCerts');
+        certManager.shadowRoot.querySelector('#provisionedClientCerts');
     // The provisioned client certs section should not be present on other OSes.
     assertFalse(
         !!parentElement,
@@ -59,7 +62,7 @@ suite('CertificateManagerV2Test', () => {
         isVisible(certManager.$.manageOsImportedClientCerts),
         'imported os certs external link visibility wrong');
     certManager.$.manageOsImportedClientCerts.click();
-    await testProxy.handler.whenCalled('showNativeManageCertificates');
+    await testHandler.whenCalled('showNativeManageCertificates');
   });
   // </if>
 
@@ -75,13 +78,13 @@ suite('CertificateManagerV2Test', () => {
       numUserCerts: 0,
       showUserCertsUi: false,
     };
-    testProxy.handler.setCertManagementMetadata(metadata);
+    testHandler.setCertManagementMetadata(metadata);
     initializeElement();
 
-    await testProxy.handler.whenCalled('getCertManagementMetadata');
+    await testHandler.whenCalled('getCertManagementMetadata');
     await microtasksFinished();
     const customSection =
-        certManager.$.localCertSection.shadowRoot!.querySelector(
+        certManager.$.localCertSection.shadowRoot.querySelector(
             '#customCertsSection');
     const linkRow = customSection!.querySelector('cr-link-row');
     linkRow!.click();
@@ -101,13 +104,13 @@ suite('CertificateManagerV2Test', () => {
       showUserCertsUi: false,
 
     };
-    testProxy.handler.setCertManagementMetadata(metadata);
+    testHandler.setCertManagementMetadata(metadata);
     initializeElement();
 
-    await testProxy.handler.whenCalled('getCertManagementMetadata');
+    await testHandler.whenCalled('getCertManagementMetadata');
     await microtasksFinished();
     const customSection =
-        certManager.$.localCertSection.shadowRoot!.querySelector(
+        certManager.$.localCertSection.shadowRoot.querySelector(
             '#customCertsSection');
     const linkRow = customSection!.querySelector('cr-link-row');
     linkRow!.click();
@@ -205,13 +208,12 @@ suite('CertificateManagerV2Test', () => {
       numUserCerts: 1,
       showUserCertsUi: true,
     };
-    testProxy.handler.setCertManagementMetadata(metadata);
+    testHandler.setCertManagementMetadata(metadata);
     initializeElement();
     await microtasksFinished();
     assertFalse(certManager.$.userCertsSection.classList.contains('selected'));
-    const userSection =
-        certManager.$.localCertSection.shadowRoot!.querySelector(
-            '#userCertsSection');
+    const userSection = certManager.$.localCertSection.shadowRoot.querySelector(
+        '#userCertsSection');
     const linkRow = userSection!.querySelector('cr-link-row');
     linkRow!.click();
     await microtasksFinished();
@@ -229,12 +231,11 @@ suite('CertificateManagerV2Test', () => {
       numUserCerts: 1,
       showUserCertsUi: true,
     };
-    testProxy.handler.setCertManagementMetadata(metadata);
+    testHandler.setCertManagementMetadata(metadata);
     initializeElement();
     await microtasksFinished();
-    const userSection =
-        certManager.$.localCertSection.shadowRoot!.querySelector(
-            '#userCertsSection');
+    const userSection = certManager.$.localCertSection.shadowRoot.querySelector(
+        '#userCertsSection');
     const linkRow = userSection!.querySelector('cr-link-row');
     linkRow!.click();
     await microtasksFinished();
@@ -254,13 +255,13 @@ suite('CertificateManagerV2Test', () => {
 
     const doTest = async (expectedPassword: string) => {
       // The password dialog should not be present in the DOM initially.
-      assertNull(certManager.shadowRoot!.querySelector('#passwordDialog'));
+      assertNull(certManager.shadowRoot.querySelector('#passwordDialog'));
 
-      const promise = testProxy.callbackRouterRemote.askForImportPassword();
+      const promise = callbackRouterRemote.askForImportPassword();
       await microtasksFinished();
 
       const passwordDialog =
-          certManager.shadowRoot!
+          certManager.shadowRoot
               .querySelector<CertificatePasswordDialogElement>(
                   '#passwordDialog');
       assertTrue(!!passwordDialog);
@@ -280,7 +281,7 @@ suite('CertificateManagerV2Test', () => {
     await doTest('something different');
 
     // The password dialog should no longer be present in the DOM.
-    assertNull(certManager.shadowRoot!.querySelector('#passwordDialog'));
+    assertNull(certManager.shadowRoot.querySelector('#passwordDialog'));
   });
 
   // Tests that cancelling the password dialog is signalled through the mojo
@@ -290,14 +291,14 @@ suite('CertificateManagerV2Test', () => {
     await microtasksFinished();
 
     // The password dialog should not be present in the DOM initially.
-    assertNull(certManager.shadowRoot!.querySelector('#passwordDialog'));
+    assertNull(certManager.shadowRoot.querySelector('#passwordDialog'));
 
     {
-      const promise = testProxy.callbackRouterRemote.askForImportPassword();
+      const promise = callbackRouterRemote.askForImportPassword();
       await microtasksFinished();
 
       const passwordDialog =
-          certManager.shadowRoot!
+          certManager.shadowRoot
               .querySelector<CertificatePasswordDialogElement>(
                   '#passwordDialog');
       assertTrue(!!passwordDialog);
@@ -310,17 +311,17 @@ suite('CertificateManagerV2Test', () => {
     }
 
     // The password dialog should no longer be present in the DOM.
-    assertNull(certManager.shadowRoot!.querySelector('#passwordDialog'));
+    assertNull(certManager.shadowRoot.querySelector('#passwordDialog'));
 
     // Try showing the dialog again - the dialog should work multiple times,
     // and the password field should be cleared (not still containing the value
     // previously entered).
     {
-      const promise = testProxy.callbackRouterRemote.askForImportPassword();
+      const promise = callbackRouterRemote.askForImportPassword();
       await microtasksFinished();
 
       const passwordDialog =
-          certManager.shadowRoot!
+          certManager.shadowRoot
               .querySelector<CertificatePasswordDialogElement>(
                   '#passwordDialog');
       assertTrue(!!passwordDialog);
@@ -333,6 +334,6 @@ suite('CertificateManagerV2Test', () => {
     }
 
     // The password dialog should no longer be present in the DOM.
-    assertNull(certManager.shadowRoot!.querySelector('#passwordDialog'));
+    assertNull(certManager.shadowRoot.querySelector('#passwordDialog'));
   });
 });

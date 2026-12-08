@@ -4,6 +4,7 @@
 
 #include "components/facilitated_payments/core/browser/pix_account_linking_manager.h"
 
+#include <string_view>
 #include <utility>
 
 #include "base/check_deref.h"
@@ -16,19 +17,67 @@
 #include "components/autofill/core/browser/payments/payments_util.h"
 #include "components/facilitated_payments/core/browser/device_delegate.h"
 #include "components/facilitated_payments/core/browser/facilitated_payments_client.h"
+#include "components/facilitated_payments/core/features/features.h"
 #include "components/facilitated_payments/core/metrics/facilitated_payments_metrics.h"
 #include "url/origin.h"
 
 namespace payments::facilitated {
 
-// Delay before showing the account linking prompt.
-constexpr base::TimeDelta kShowPromptDelay = base::Seconds(3);
+constexpr std::string_view kPixFopSuffix = "Pix";
 
 PixAccountLinkingManager::PixAccountLinkingManager(
-    FacilitatedPaymentsClient* client)
-    : client_(CHECK_DEREF(client)) {}
+    FacilitatedPaymentsClient* client,
+    FacilitatedPaymentsApiClientCreator api_client_creator)
+    : NativeAccountLinkingHandler(client, std::move(api_client_creator)) {}
 
 PixAccountLinkingManager::~PixAccountLinkingManager() = default;
+
+std::string_view PixAccountLinkingManager::GetHistogramSuffix() const {
+  return kPixFopSuffix;
+}
+
+base::DictValue
+PixAccountLinkingManager::GetPayloadForGetDetailsForCreatePaymentInstrument() {
+  return base::DictValue().Set("pix_account_linking_info", base::DictValue());
+}
+
+base::WeakPtr<NativeAccountLinkingHandler>
+PixAccountLinkingManager::GetWeakPtr() {
+  return weak_ptr_factory_.GetWeakPtr();
+}
+
+std::optional<AccountLinkingParams>
+PixAccountLinkingManager::CreateAccountLinkingParams() {
+  return std::nullopt;
+}
+
+void PixAccountLinkingManager::DoOnClientTokenReceived(
+    const std::vector<uint8_t>& client_token) {
+  client_token_ = client_token;
+  InitiateAccountLinkingNetworkCall(client_token);
+}
+
+void PixAccountLinkingManager::DoOnAccountLinkingResult(
+    AccountLinkingResult result) {
+  switch (result.error_code) {
+    case AccountLinkingResultCode::kResultOk:
+      LogAccountLinkingResult(kPixFopSuffix, /*is_successful=*/true);
+      ui_state_ = UiState::kSuccessScreen;
+      client()->ShowPixAccountLinkingSuccessScreen();
+      break;
+    case AccountLinkingResultCode::kResultCanceled:
+    case AccountLinkingResultCode::kResultError:
+      DismissPrompt();
+      LogAccountLinkingResult(kPixFopSuffix, /*is_successful=*/false);
+      client()->ShowAccountLinkingFailureNotification(
+          FacilitatedPaymentsType::kPix);
+      break;
+    case AccountLinkingResultCode::kCouldNotInvoke:
+      DismissPrompt();
+      // Flow exited reason logged by base class. Don't log failure.
+      break;
+  }
+}
 
 void PixAccountLinkingManager::MaybeShowPixAccountLinkingPrompt(
     const url::Origin& pix_payment_page_origin) {
@@ -36,91 +85,76 @@ void PixAccountLinkingManager::MaybeShowPixAccountLinkingPrompt(
   Reset();
   pix_payment_page_origin_ = pix_payment_page_origin;
 
-  WalletEligibilityForPixAccountLinking wallet_eligibility =
-      client_->GetDeviceDelegate()->IsPixAccountLinkingSupported();
-  switch (wallet_eligibility) {
-    case WalletEligibilityForPixAccountLinking::kWalletNotInstalled:
-      LogPixAccountLinkingFlowExitedReason(
-          PixAccountLinkingFlowExitedReason::kWalletNotInstalled);
-      return;
-    case WalletEligibilityForPixAccountLinking::kWalletVersionNotSupported:
-      LogPixAccountLinkingFlowExitedReason(
-          PixAccountLinkingFlowExitedReason::kWalletVersionNotSupported);
-      return;
-    case WalletEligibilityForPixAccountLinking::kEligible:
-      break;
-  }
-
-  if (!client_->GetPaymentsDataManager()
-           ->IsFacilitatedPaymentsPixAccountLinkingUserPrefEnabled()) {
-    LogPixAccountLinkingFlowExitedReason(
-        PixAccountLinkingFlowExitedReason::kUserOptedOut);
+  if (!CanPromptUser()) {
     return;
   }
 
-  if (!client_->HasScreenlockOrBiometricSetup()) {
-    LogPixAccountLinkingFlowExitedReason(
-        PixAccountLinkingFlowExitedReason::kNoScreenlockOrBiometricSetup);
-    return;
-  }
-
-  // Make a request to payments backend to check if user is eligible for Pix
-  // account linking.
-  auto billing_customer_id = autofill::payments::GetBillingCustomerId(
-      CHECK_DEREF(client_->GetPaymentsDataManager()));
-  if (billing_customer_id == 0) {
-    // If the user is not a payments customer and has copied a Pix code, we
-    // automatically assume that they are eligible for account linking.
-    is_eligible_for_pix_account_linking_ = true;
-  } else {
-    // The user is an existing payments customer. Make a backend call to check
-    // eligibility for Pix account linking.
-    client_->GetFacilitatedPaymentsNetworkInterface()
-        ->GetDetailsForCreatePaymentInstrument(
-            billing_customer_id,
-            base::BindOnce(
-                &PixAccountLinkingManager::
-                    OnGetDetailsForCreatePaymentInstrumentResponseReceived,
-                weak_ptr_factory_.GetWeakPtr(), base::TimeTicks::Now()),
-            client_->GetPaymentsDataManager()->app_locale());
-  }
-  // TODO(crbug.com/417330610): Move this to after the user comes back to Chrome
-  // and GetDetailsForCreatePaymentInstrument is completed.
-  client_->GetDeviceDelegate()->SetOnReturnToChromeCallbackAndObserveAppState(
-      base::BindOnce(
-          &PixAccountLinkingManager::ShowPixAccountLinkingPromptIfEligible,
-          weak_ptr_factory_.GetWeakPtr()));
+  // Asynchronously fetch the GMSCore client token, which will automatically
+  // initiate the GetDetailsForCreatePaymentInstrument network call to check
+  // eligibility and retrieve the action token.
+  FetchClientToken();
+  client()->GetDeviceDelegate()->SetOnReturnToChromeCallbackAndObserveAppState(
+      base::BindOnce(&PixAccountLinkingManager::OnUserReturnedToChrome,
+                     weak_ptr_factory_.GetWeakPtr()));
 }
 
 void PixAccountLinkingManager::Reset() {
+  NativeAccountLinkingHandler::Reset();
+  has_user_returned_to_chrome_ = false;
+  has_post_return_delay_passed_ = false;
   is_eligible_for_pix_account_linking_ = std::nullopt;
-  if (is_prompt_showing_) {
+  if (ui_state_ != UiState::kHidden && ui_state_ != UiState::kSuccessScreen) {
     // This should NOT happen as the account linking flow cannot be triggered
     // when the bottom sheet is open.
-    // TODO(crbug.com/427597144): Replace with CHECK(!is_prompt_showing_) in
+    // TODO(crbug.com/427597144): Replace with CHECK(ui_state_ ==
+    // UiState::kHidden || ui_state_ == UiState::kSuccessScreen) in
     // MaybeShowPixAccountLinkingPrompt after M144.
     base::debug::DumpWithoutCrashing();
-    client_->DismissPrompt();
   }
-  is_prompt_showing_ = false;
+  DismissPrompt();
+  is_prompt_accepted_ = false;
   pix_payment_page_origin_ = url::Origin();
   weak_ptr_factory_.InvalidateWeakPtrs();
 }
 
+void PixAccountLinkingManager::OnUserReturnedToChrome() {
+  has_user_returned_to_chrome_ = true;
+  base::TimeDelta delay =
+      base::Seconds(kPixAccountLinkingNativeTriggerDelaySeconds.Get());
+  base::SequencedTaskRunner::GetCurrentDefault()->PostDelayedTask(
+      FROM_HERE,
+      base::BindOnce(&PixAccountLinkingManager::OnPostReturnDelayPassed,
+                     weak_ptr_factory_.GetWeakPtr()),
+      delay);
+}
+
+void PixAccountLinkingManager::OnPostReturnDelayPassed() {
+  has_post_return_delay_passed_ = true;
+  ShowPixAccountLinkingPromptIfEligible();
+}
+
 void PixAccountLinkingManager::ShowPixAccountLinkingPromptIfEligible() {
-  // If the server-side eligibility check is incomplete, or if ineligible for
-  // account linking, exit.
-  if (!is_eligible_for_pix_account_linking_.has_value() ||
-      !is_eligible_for_pix_account_linking_.value()) {
-    LogPixAccountLinkingFlowExitedReason(
-        PixAccountLinkingFlowExitedReason::kServerSideIneligible);
+  // Wait until all barriers are complete: user return AND delay passed AND
+  // server response.
+  if (!has_user_returned_to_chrome_ || !has_post_return_delay_passed_ ||
+      !is_eligible_for_pix_account_linking_.has_value()) {
+    return;
+  }
+
+  // If ineligible for account linking per payments backend, exit.
+  if (!is_eligible_for_pix_account_linking_.value()) {
+    return;
+  }
+
+  // Prevent showing the prompt multiple times if already showing.
+  if (ui_state_ != UiState::kHidden) {
     return;
   }
 
   // If the user has switched to a different tab, don't show the prompt.
-  if (!client_->IsWebContentsVisibleOrOccluded()) {
-    LogPixAccountLinkingFlowExitedReason(
-        PixAccountLinkingFlowExitedReason::kTabIsNotActive);
+  if (!client()->IsWebContentsVisibleOrOccluded()) {
+    LogAccountLinkingFlowExitedReason(
+        kPixFopSuffix, AccountLinkingFlowExitedReason::kTabIsNotActive);
     return;
   }
 
@@ -128,86 +162,87 @@ void PixAccountLinkingManager::ShowPixAccountLinkingPromptIfEligible() {
   // code was copied from, do NOT show the prompt. Same origin means the two
   // URLs have the same scheme, the same host, and the same port.
   if (!pix_payment_page_origin_.IsSameOriginWith(
-          client_->GetLastCommittedOrigin())) {
-    LogPixAccountLinkingFlowExitedReason(
-        PixAccountLinkingFlowExitedReason::kUserSwitchedWebsite);
+          client()->GetLastCommittedOrigin())) {
+    LogAccountLinkingFlowExitedReason(
+        kPixFopSuffix, AccountLinkingFlowExitedReason::kUserSwitchedWebsite);
     return;
   }
 
-  base::SequencedTaskRunner::GetCurrentDefault()->PostDelayedTask(
-      FROM_HERE,
-      base::BindOnce(
-          &PixAccountLinkingManager::ShowPixAccountLinkingPromptAfterDelay,
-          weak_ptr_factory_.GetWeakPtr()),
-      kShowPromptDelay);
+  ShowPixAccountLinkingPromptAfterDelay();
 }
 
 void PixAccountLinkingManager::ShowPixAccountLinkingPromptAfterDelay() {
-  client_->SetUiEventListener(
+  client()->SetUiEventListener(
       base::BindRepeating(&PixAccountLinkingManager::OnUiScreenEvent,
                           weak_ptr_factory_.GetWeakPtr()));
-  is_prompt_showing_ = true;
-  client_->ShowPixAccountLinkingPrompt(
+  ui_state_ = UiState::kPrompt;
+  int strike_count = 0;
+  if (auto* strike_database = GetOrCreateStrikeDatabase()) {
+    strike_count = strike_database->GetStrikes();
+  }
+  client()->ShowPixAccountLinkingPrompt(
+      strike_count,
       base::BindOnce(&PixAccountLinkingManager::OnAccepted,
                      weak_ptr_factory_.GetWeakPtr()),
       base::BindOnce(&PixAccountLinkingManager::OnDeclined,
                      weak_ptr_factory_.GetWeakPtr()));
 }
 
-void PixAccountLinkingManager::DismissPrompt() {
-  if (!is_prompt_showing_) {
-    return;
-  }
-  is_prompt_showing_ = false;
-  client_->DismissPrompt();
+strike_database::StrikeDatabaseIntegratorBase*
+PixAccountLinkingManager::GetStrikeDatabase() {
+  return GetOrCreateStrikeDatabase();
 }
 
-void PixAccountLinkingManager::OnAccepted() {
-  LogPixAccountLinkingPromptAccepted();
-  DismissPrompt();
-  auto account_info =
-      client_->GetPaymentsDataManager()->GetAccountInfoForPaymentsServer();
-  if (!account_info.IsEmpty() && !account_info.email.empty()) {
-    client_->GetDeviceDelegate()->LaunchPixAccountLinkingPage(
-        account_info.email);
-  }
+bool PixAccountLinkingManager::IsUserPrefEnabled() const {
+  return client()
+      ->GetPaymentsDataManager()
+      ->IsFacilitatedPaymentsPixAccountLinkingUserPrefEnabled();
 }
 
-void PixAccountLinkingManager::OnDeclined() {
-  LogPixAccountLinkingFlowExitedReason(
-      PixAccountLinkingFlowExitedReason::kUserDeclined);
-  DismissPrompt();
-  client_->GetPaymentsDataManager()
-      ->SetFacilitatedPaymentsPixAccountLinkingUserPref(/* enabled= */ false);
+void PixAccountLinkingManager::DoOnAccepted() {
+  is_prompt_accepted_ = true;
 }
 
 void PixAccountLinkingManager::OnUiScreenEvent(UiEvent ui_event_type) {
+  // UI events from the bottom sheet are delivered asynchronously. The account
+  // linking UI may already have been dismissed by Chrome (e.g.
+  // `DismissPrompt()` sets `ui_state_` to `kHidden` before the bottom sheet
+  // finishes closing), so late events for a hidden UI are expected and are
+  // ignored.
+  if (ui_state_ == UiState::kHidden) {
+    return;
+  }
+
   switch (ui_event_type) {
     case UiEvent::kNewScreenShown: {
-      CHECK(is_prompt_showing_);
-      LogPixAccountLinkingPromptShown();
+      if (ui_state_ == UiState::kPrompt) {
+        LogPixAccountLinkingPromptShown();
+      }
       break;
     }
     case UiEvent::kScreenCouldNotBeShown: {
-      CHECK(is_prompt_showing_);
-      LogPixAccountLinkingFlowExitedReason(
-          PixAccountLinkingFlowExitedReason::kScreenNotShown);
-      is_prompt_showing_ = false;
+      if (ui_state_ == UiState::kPrompt) {
+        LogAccountLinkingFlowExitedReason(
+            kPixFopSuffix, AccountLinkingFlowExitedReason::kScreenNotShown);
+      }
+      ui_state_ = UiState::kHidden;
       break;
     }
     case UiEvent::kScreenClosedNotByUser: {
-      if (is_prompt_showing_) {
-        LogPixAccountLinkingFlowExitedReason(
-            PixAccountLinkingFlowExitedReason::kScreenClosedNotByUser);
+      if (ui_state_ == UiState::kPrompt) {
+        LogAccountLinkingFlowExitedReason(
+            kPixFopSuffix,
+            AccountLinkingFlowExitedReason::kScreenClosedNotByUser);
       }
-      is_prompt_showing_ = false;
+      ui_state_ = UiState::kHidden;
       break;
     }
     case UiEvent::kScreenClosedByUser: {
-      CHECK(is_prompt_showing_);
-      LogPixAccountLinkingFlowExitedReason(
-          PixAccountLinkingFlowExitedReason::kScreenClosedByUser);
-      is_prompt_showing_ = false;
+      if (ui_state_ == UiState::kPrompt) {
+        LogAccountLinkingFlowExitedReason(
+            kPixFopSuffix, AccountLinkingFlowExitedReason::kScreenClosedByUser);
+      }
+      ui_state_ = UiState::kHidden;
       break;
     }
     default:
@@ -215,14 +250,26 @@ void PixAccountLinkingManager::OnUiScreenEvent(UiEvent ui_event_type) {
   }
 }
 
-void PixAccountLinkingManager::
-    OnGetDetailsForCreatePaymentInstrumentResponseReceived(
-        base::TimeTicks start_time,
-        autofill::payments::PaymentsAutofillClient::PaymentsRpcResult result,
-        bool is_eligible_for_pix_account_linking) {
-  LogGetDetailsForCreatePaymentInstrumentResultAndLatency(
-      is_eligible_for_pix_account_linking, base::TimeTicks::Now() - start_time);
-  is_eligible_for_pix_account_linking_ = is_eligible_for_pix_account_linking;
+void PixAccountLinkingManager::DoOnGetDetailsForCreatePaymentInstrumentResponse(
+    bool is_eligible) {
+  is_eligible_for_pix_account_linking_ = is_eligible;
+  // If the user has already returned to Chrome and the post-return delay has
+  // passed, trigger prompt display check now that server response is available.
+  if (has_user_returned_to_chrome_ && has_post_return_delay_passed_) {
+    ShowPixAccountLinkingPromptIfEligible();
+  }
+}
+
+PixAccountLinkingStrikeDatabase*
+PixAccountLinkingManager::GetOrCreateStrikeDatabase() {
+  if (!strike_database_) {
+    auto* strike_db_provider = client()->GetStrikeDatabase();
+    if (strike_db_provider) {
+      strike_database_ =
+          std::make_unique<PixAccountLinkingStrikeDatabase>(strike_db_provider);
+    }
+  }
+  return strike_database_.get();
 }
 
 }  // namespace payments::facilitated

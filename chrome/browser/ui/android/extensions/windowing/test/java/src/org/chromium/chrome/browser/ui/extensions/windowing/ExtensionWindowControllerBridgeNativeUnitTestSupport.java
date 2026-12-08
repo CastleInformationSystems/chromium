@@ -5,13 +5,16 @@
 package org.chromium.chrome.browser.ui.extensions.windowing;
 
 import android.graphics.Rect;
+import android.view.Display;
 
 import org.jni_zero.CalledByNative;
+import org.jni_zero.JniPtr;
 
 import org.chromium.build.annotations.NullMarked;
-import org.chromium.chrome.browser.profiles.Profile;
-import org.chromium.chrome.browser.ui.browser_window.ChromeAndroidTask;
-import org.chromium.chrome.browser.ui.browser_window.ChromeAndroidTaskUnitTestSupport;
+import org.chromium.build.annotations.Nullable;
+import org.chromium.chrome.browser.ui.browser_window.ChromeAndroidTask.NativeBrowserWindowInterface;
+import org.chromium.chrome.browser.ui.browser_window.ChromeAndroidTaskFeature.InitInfo;
+import org.chromium.chrome.browser.ui.extensions.windowing.ExtensionWindowControllerBridgeImpl.NativeExtensionWindowControllerBridge;
 
 /**
  * Supports {@code extension_window_controller_bridge_unittest.cc}.
@@ -26,39 +29,28 @@ import org.chromium.chrome.browser.ui.browser_window.ChromeAndroidTaskUnitTestSu
  */
 @NullMarked
 final class ExtensionWindowControllerBridgeNativeUnitTestSupport {
-    private static final int FAKE_CHROME_ANDROID_TASK_ID = 0;
-
-    private final ChromeAndroidTask mChromeAndroidTask;
     private final ExtensionWindowControllerBridgeImpl mExtensionWindowControllerBridge;
-    private final Profile mMockProfile;
 
     @CalledByNative
     private ExtensionWindowControllerBridgeNativeUnitTestSupport() {
-        // Create a real ChromeAndroidTask with mock dependencies, but don't mock @NativeMethods.
-        // This way we can have real ChromeAndroidTask internals, such as the native
-        // BrowserWindowInterface pointer that ExtensionWindowControllerBridge depends on.
-        var chromeAndroidTaskWithMockDeps =
-                ChromeAndroidTaskUnitTestSupport.createChromeAndroidTaskWithMockDeps(
-                        FAKE_CHROME_ANDROID_TASK_ID,
-                        /* mockNatives= */ false,
-                        /* isPendingTask= */ false,
-                        /* isDesktopMode= */ true);
-        mChromeAndroidTask = chromeAndroidTaskWithMockDeps.mChromeAndroidTask;
-        mMockProfile = chromeAndroidTaskWithMockDeps.mMockProfile;
-
-        mExtensionWindowControllerBridge =
-                new ExtensionWindowControllerBridgeImpl(mChromeAndroidTask, mMockProfile);
+        mExtensionWindowControllerBridge = new ExtensionWindowControllerBridgeImpl();
     }
 
     @CalledByNative
     private void tearDown() {
         mExtensionWindowControllerBridge.onFeatureRemoved();
-        mChromeAndroidTask.destroy();
     }
 
     @CalledByNative
-    private void invokeOnAddedToTask() {
-        mExtensionWindowControllerBridge.onAddedToTask();
+    private void invokeOnAddedToTask(JniPtr<NativeBrowserWindowInterface> browserWindow) {
+        mExtensionWindowControllerBridge.onAddedToTask(
+                new InitInfo(
+                        /* nativeBrowserWindowPtr= */ 0,
+                        browserWindow,
+                        /* isVisible= */ true,
+                        new Rect(),
+                        new Rect(),
+                        Display.DEFAULT_DISPLAY));
     }
 
     @CalledByNative
@@ -70,7 +62,7 @@ final class ExtensionWindowControllerBridgeNativeUnitTestSupport {
     private void invokeOnTaskBoundsChanged() {
         mExtensionWindowControllerBridge.onTaskBoundsChanged(
                 // Native code doesn't need the new bounds, so what we pass here doesn't matter.
-                new Rect());
+                0, new Rect(), new Rect());
     }
 
     @CalledByNative
@@ -79,12 +71,7 @@ final class ExtensionWindowControllerBridgeNativeUnitTestSupport {
     }
 
     @CalledByNative
-    private long invokeGetNativePtrForTesting() {
+    private @Nullable JniPtr<NativeExtensionWindowControllerBridge> invokeGetNativePtrForTesting() {
         return mExtensionWindowControllerBridge.getNativePtrForTesting();
-    }
-
-    @CalledByNative
-    private long getNativeBrowserWindowPtr() {
-        return mChromeAndroidTask.getOrCreateNativeBrowserWindowPtr(mMockProfile);
     }
 }

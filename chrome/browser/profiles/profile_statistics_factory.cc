@@ -6,10 +6,11 @@
 
 #include "base/no_destructor.h"
 #include "chrome/browser/autofill/autofill_entity_data_manager_factory.h"
+#include "chrome/browser/autofill/personal_context_entity_metadata_manager_factory.h"
 #include "chrome/browser/autofill/personal_data_manager_factory.h"
 #include "chrome/browser/bookmarks/bookmark_model_factory.h"
 #include "chrome/browser/history/history_service_factory.h"
-#include "chrome/browser/password_manager/profile_password_store_factory.h"
+#include "chrome/browser/password_manager/factories/profile_password_store_factory.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_statistics.h"
 #include "chrome/browser/webauthn/chrome_web_authentication_delegate.h"
@@ -49,6 +50,8 @@ ProfileStatisticsFactory::ProfileStatisticsFactory()
   DependsOn(WebDataServiceFactory::GetInstance());
   DependsOn(autofill::PersonalDataManagerFactory::GetInstance());
   DependsOn(autofill::AutofillEntityDataManagerFactory::GetInstance());
+  DependsOn(
+      autofill::PersonalContextEntityMetadataManagerFactory::GetInstance());
   DependsOn(BookmarkModelFactory::GetInstance());
   DependsOn(HistoryServiceFactory::GetInstance());
   DependsOn(ProfilePasswordStoreFactory::GetInstance());
@@ -75,6 +78,8 @@ ProfileStatisticsFactory::BuildServiceInstanceForBrowserContext(
           profile, ServiceAccessType::EXPLICIT_ACCESS),
       autofill::PersonalDataManagerFactory::GetForBrowserContext(profile),
       autofill::AutofillEntityDataManagerFactory::GetForProfile(profile),
+      autofill::PersonalContextEntityMetadataManagerFactory::GetForProfile(
+          profile),
       BookmarkModelFactory::GetForBrowserContext(profile),
       HistoryServiceFactory::GetForProfile(profile,
                                            ServiceAccessType::EXPLICIT_ACCESS),

@@ -5,14 +5,12 @@
 #include "chrome/common/controlled_frame/controlled_frame.h"
 
 #include <algorithm>
-#include <string>
+#include <string_view>
 
 #include "base/containers/span.h"
-#include "base/functional/bind.h"
-#include "base/functional/callback.h"
 #include "chrome/common/chrome_features.h"
-#include "chrome/common/initialize_extensions_client.h"
 #include "components/version_info/version_info.h"
+#include "extensions/buildflags/buildflags.h"
 #include "extensions/common/extension.h"
 #include "extensions/common/features/feature.h"
 #include "extensions/common/features/feature_channel.h"
@@ -25,6 +23,11 @@
 #endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX) ||
         // BUILDFLAG(IS_CHROMEOS)
 
+static_assert(BUILDFLAG(ENABLE_EXTENSIONS_CORE));
+
+namespace controlled_frame {
+namespace {
+
 base::span<const char* const> GetControlledFrameFeatureList() {
   static constexpr const char* feature_list[] = {
       // LINT.IfChange
@@ -35,7 +38,7 @@ base::span<const char* const> GetControlledFrameFeatureList() {
   return base::span(feature_list);
 }
 
-namespace controlled_frame {
+}  // namespace
 
 // |AvailabilityCheck()| inspects the current environment to determine whether
 // ControlledFrame or its dependencies should be made available to that
@@ -75,7 +78,7 @@ namespace controlled_frame {
 //    ControlledFrameAllowedForUrls, ControlledFrameBlockedForUrls).
 //    These checks need to happen in the browser context, so look for them in
 //    the BrowserFrameContextData::HasControlledFrameCapability method.
-bool AvailabilityCheck(const std::string& api_full_name,
+bool AvailabilityCheck(std::string_view api_full_name,
                        const extensions::Extension* extension,
                        extensions::mojom::ContextType context,
                        const GURL& url,
@@ -109,7 +112,7 @@ extensions::Feature::FeatureDelegatedAvailabilityCheckMap
 CreateAvailabilityCheckMap() {
   extensions::Feature::FeatureDelegatedAvailabilityCheckMap map;
   for (const auto* item : GetControlledFrameFeatureList()) {
-    map.emplace(item, base::BindRepeating(&AvailabilityCheck));
+    map.emplace(item, &AvailabilityCheck);
   }
   return map;
 }

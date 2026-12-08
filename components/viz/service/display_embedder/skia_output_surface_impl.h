@@ -49,7 +49,6 @@ class DelegatedInkPointRenderer;
 }  // namespace gfx
 
 namespace gpu {
-class SharedImageRepresentationFactory;
 struct SwapBuffersCompleteParams;
 }  // namespace gpu
 
@@ -104,7 +103,7 @@ class VIZ_SERVICE_EXPORT SkiaOutputSurfaceImpl : public SkiaOutputSurface {
   void Reshape(const ReshapeParams& params) override;
   void SetUpdateVSyncParametersCallback(
       UpdateVSyncParametersCallback callback) override;
-  void SetVSyncDisplayID(int64_t display_id) override;
+  void SetVSyncDisplayID(int64_t display_id, bool force_update) override;
   void SetDisplayTransformHint(gfx::OverlayTransform transform) override;
   gfx::OverlayTransform GetDisplayTransform() override;
   void SwapBuffers(OutputSurfaceFrame frame) override;
@@ -182,7 +181,6 @@ class VIZ_SERVICE_EXPORT SkiaOutputSurfaceImpl : public SkiaOutputSurface {
   std::unique_ptr<ExternalUseClient::ImageContext> CreateImageContext(
       const TransferableResource& resource,
       bool maybe_concurrent_reads,
-      bool raw_draw_if_possible,
       uint32_t client_id) override;
 
   void InitDelegatedInkPointRendererReceiver(
@@ -203,7 +201,7 @@ class VIZ_SERVICE_EXPORT SkiaOutputSurfaceImpl : public SkiaOutputSurface {
     BUILDFLAG(USE_V4L2_CODEC)
   void DetileOverlay(gpu::Mailbox input,
                      const gfx::Size& input_visible_size,
-                     gpu::SyncToken input_sync_token,
+                     std::vector<gpu::SyncToken> input_sync_tokens,
                      gpu::Mailbox output,
                      const gfx::RectF& display_rect,
                      const gfx::RectF& crop_rect,
@@ -219,8 +217,12 @@ class VIZ_SERVICE_EXPORT SkiaOutputSurfaceImpl : public SkiaOutputSurface {
  private:
   friend class SkiaOutputSurfaceSharedImageInterface;
 
+  struct InitializeOnGpuThreadResult;
   bool Initialize();
-  void InitializeOnGpuThread(bool* result);
+  // Sets `out_result` to null on failure.
+  void InitializeOnGpuThread(
+      std::optional<InitializeOnGpuThreadResult>* out_result);
+
   GrSurfaceCharacterization CreateGrSurfaceCharacterizationRenderPass(
       const gfx::Size& surface_size,
       SkColorType color_type,
@@ -295,7 +297,6 @@ class VIZ_SERVICE_EXPORT SkiaOutputSurfaceImpl : public SkiaOutputSurface {
 
   gfx::Size size_;
   SharedImageFormat format_;
-  int sample_count_ = 1;
   SkColorType color_type_ = kUnknown_SkColorType;
   SkAlphaType alpha_type_ = kUnknown_SkAlphaType;
   sk_sp<SkColorSpace> sk_color_space_;
@@ -393,12 +394,6 @@ class VIZ_SERVICE_EXPORT SkiaOutputSurfaceImpl : public SkiaOutputSurface {
   // gpu::SingleTaskSequence is implemented on top of WebView's task queue.
   const raw_ptr<gpu::GpuTaskSchedulerHelper> gpu_task_scheduler_;
 
-  // True if raw draw is being used.
-  const bool is_using_raw_draw_;
-
-  // True if raw draw is using MSAA output surface.
-  const bool is_raw_draw_using_msaa_;
-
   // The display transform relative to the hardware natural orientation,
   // applied to the frame content. The transform can be rotations in 90 degree
   // increments or flips.
@@ -415,6 +410,8 @@ class VIZ_SERVICE_EXPORT SkiaOutputSurfaceImpl : public SkiaOutputSurface {
   gpu::GrContextType gr_context_type_ = gpu::GrContextType::kGL;
   sk_sp<GrContextThreadSafeProxy> gr_context_thread_safe_;
   raw_ptr<skgpu::graphite::Recorder> graphite_recorder_ = nullptr;
+  raw_ptr<base::WeakPtr<gpu::raster::GraphiteCacheController>>
+      graphite_cache_controller_weak_ptr_;
   scoped_refptr<gpu::raster::GraphiteCacheController>
       graphite_cache_controller_;
   skgpu::graphite::Volatile graphite_use_volatile_promise_images_ =
@@ -434,9 +431,6 @@ class VIZ_SERVICE_EXPORT SkiaOutputSurfaceImpl : public SkiaOutputSurface {
   // Damage area of the current buffer. Differ to the last submit buffer.
   std::optional<gfx::Rect> damage_of_current_buffer_;
 
-  // For accessing tile shared image backings from compositor thread.
-  std::unique_ptr<gpu::SharedImageRepresentationFactory>
-      representation_factory_;
   // The refresh interval from presentation feedback.
   base::TimeDelta refresh_interval_;
   bool skip_draw_for_tests_;

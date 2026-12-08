@@ -32,8 +32,6 @@ import java.util.Set;
  * <p><b>NOTE:</b> This class is for advanced users that want to select a particular Cronet
  * implementation. Most users should simply use {@code new} {@link
  * CronetEngine.Builder#CronetEngine.Builder(android.content.Context)}.
- *
- * <p>{@hide}
  */
 public abstract class CronetProvider {
     @VisibleForTesting
@@ -391,10 +389,9 @@ public abstract class CronetProvider {
             if (Log.isLoggable(TAG, Log.DEBUG)) {
                 Log.d(
                         TAG,
-                        "Tried to load "
-                                + className
-                                + " provider class but it wasn't"
-                                + " included in the app classpath");
+                        "Tried to load %s provider class but it wasn't included in the app"
+                                + " classpath",
+                        className);
             }
         }
     }

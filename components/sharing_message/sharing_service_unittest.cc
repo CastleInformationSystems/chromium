@@ -19,24 +19,26 @@
 #include "base/uuid.h"
 #include "components/gcm_driver/crypto/gcm_encryption_provider.h"
 #include "components/gcm_driver/instance_id/instance_id_driver.h"
+#include "components/send_tab_to_self/fake_send_tab_to_self_model.h"
 #include "components/send_tab_to_self/features.h"
 #include "components/send_tab_to_self/page_context.h"
 #include "components/send_tab_to_self/send_tab_to_self_entry.h"
-#include "components/send_tab_to_self/test_send_tab_to_self_model.h"
 #include "components/sharing_message/features.h"
 #include "components/sharing_message/mock_sharing_device_source.h"
 #include "components/sharing_message/mock_sharing_message_sender.h"
 #include "components/sharing_message/proto/sharing_message.pb.h"
+#include "components/sharing_message/sharing_channel_sender.h"
 #include "components/sharing_message/sharing_constants.h"
 #include "components/sharing_message/sharing_device_registration.h"
 #include "components/sharing_message/sharing_device_registration_result.h"
 #include "components/sharing_message/sharing_fcm_handler.h"
-#include "components/sharing_message/sharing_fcm_sender.h"
 #include "components/sharing_message/sharing_handler_registry.h"
 #include "components/sharing_message/sharing_message_handler.h"
 #include "components/sharing_message/sharing_sync_preference.h"
 #include "components/strings/grit/components_strings.h"
+#include "components/sync/base/user_selectable_type.h"
 #include "components/sync/protocol/unencrypted_sharing_message.pb.h"
+#include "components/sync/service/sync_service.h"
 #include "components/sync/test/test_sync_service.h"
 #include "components/sync_device_info/device_info.h"
 #include "components/sync_device_info/fake_device_info_sync_service.h"
@@ -98,7 +100,7 @@ class MockSharingFCMHandler : public SharingFCMHandler {
   MockSharingFCMHandler()
       : SharingFCMHandler(/*gcm_driver=*/nullptr,
                           /*device_info_tracker=*/nullptr,
-                          /*sharing_fcm_sender=*/nullptr,
+                          /*sharing_channel_sender=*/nullptr,
                           /*handler_registry=*/nullptr) {}
   ~MockSharingFCMHandler() override = default;
 
@@ -127,10 +129,6 @@ class FakeSharingDeviceRegistration : public SharingDeviceRegistration {
     std::move(callback).Run(result_);
   }
 
-  bool IsClickToCallSupported() const override { return false; }
-
-  bool IsSharedClipboardSupported() const override { return false; }
-
   bool IsSmsFetcherSupported() const override { return false; }
 
   bool IsRemoteCopySupported() const override { return false; }
@@ -143,9 +141,12 @@ class FakeSharingDeviceRegistration : public SharingDeviceRegistration {
     return false;
   }
 
+  bool IsGlicExperimentalTriggeringSupported() const override { return false; }
+
+  bool IsBrowserActuatorSupported() const override { return false; }
+
   void SetEnabledFeaturesForTesting(
-      std::set<sync_pb::SharingSpecificFields_EnabledFeatures> enabled_features)
-      override {}
+      std::set<syncer::DeviceInfo::SharingFeature> enabled_features) override {}
 
   void SetResult(SharingDeviceRegistrationResult result) { result_ = result; }
 
@@ -162,18 +163,8 @@ class FakeSharingDeviceRegistration : public SharingDeviceRegistration {
 class SharingServiceTest : public testing::Test {
  public:
   SharingServiceTest() {
-    sync_prefs_ =
-        new SharingSyncPreference(&prefs_, &fake_device_info_sync_service);
-    sharing_device_registration_ = new FakeSharingDeviceRegistration(
-        /* pref_service= */ nullptr, sync_prefs_, &mock_instance_id_driver_,
-        &test_sync_service_);
-    handler_registry_ = new testing::NiceMock<MockSharingHandlerRegistry>();
-    fcm_handler_ = new testing::NiceMock<MockSharingFCMHandler>();
-    device_source_ = new testing::NiceMock<MockSharingDeviceSource>();
-    sharing_message_sender_ = new testing::NiceMock<MockSharingMessageSender>();
     SharingSyncPreference::RegisterProfilePrefs(prefs_.registry());
-
-    ON_CALL(*device_source_, IsReady()).WillByDefault(testing::Return(true));
+    ResetSharingService();
   }
 
   ~SharingServiceTest() override {
@@ -187,7 +178,7 @@ class SharingServiceTest : public testing::Test {
 
     // Go through the proper shutdown sequence to avoid hitting a `DCHECK` in
     // the destructor of the `SharingService`.
-    static_cast<KeyedService*>(sharing_service)->Shutdown();
+    sharing_service->Shutdown();
   }
 
   void OnMessageSent(
@@ -227,12 +218,29 @@ class SharingServiceTest : public testing::Test {
     return sharing_service_.get();
   }
 
+  void ResetSharingService() {
+    sync_prefs_ =
+        new SharingSyncPreference(&prefs_, &fake_device_info_sync_service);
+    sharing_device_registration_ = new FakeSharingDeviceRegistration(
+        /*pref_service=*/nullptr, sync_prefs_, &mock_instance_id_driver_,
+        &test_sync_service_);
+    handler_registry_ = new testing::NiceMock<MockSharingHandlerRegistry>();
+    fcm_handler_ = new testing::NiceMock<MockSharingFCMHandler>();
+    device_source_ = new testing::NiceMock<MockSharingDeviceSource>();
+    sharing_message_sender_ = new testing::NiceMock<MockSharingMessageSender>();
+    ON_CALL(*device_source_, IsReady()).WillByDefault(testing::Return(true));
+    if (sharing_service_) {
+      sharing_service_->Shutdown();
+      sharing_service_.reset();
+    }
+  }
+
   base::test::TaskEnvironment task_environment_{
       base::test::SingleThreadTaskEnvironment::MainThreadType::UI,
       base::test::TaskEnvironment::TimeSource::MOCK_TIME};
   syncer::FakeDeviceInfoSyncService fake_device_info_sync_service;
   syncer::TestSyncService test_sync_service_;
-  send_tab_to_self::TestSendTabToSelfModel send_tab_to_self_model_;
+  send_tab_to_self::FakeSendTabToSelfModel send_tab_to_self_model_;
   sync_preferences::TestingPrefServiceSyncable prefs_;
 
  private:
@@ -267,20 +275,19 @@ bool ProtoEquals(const google::protobuf::MessageLite& expected,
 
 TEST_F(SharingServiceTest, GetDeviceCandidates_Empty) {
   EXPECT_CALL(*device_source_, GetDeviceCandidates(::testing::_))
-      .WillOnce(
-          [](sync_pb::SharingSpecificFields::EnabledFeatures required_feature)
-              -> std::vector<SharingTargetDeviceInfo> { return {}; });
+      .WillOnce([](syncer::DeviceInfo::SharingFeature required_feature)
+                    -> std::vector<SharingTargetDeviceInfo> { return {}; });
 
   std::vector<SharingTargetDeviceInfo> candidates =
       GetSharingService()->GetDeviceCandidates(
-          sync_pb::SharingSpecificFields::CLICK_TO_CALL_V2);
+          syncer::DeviceInfo::SharingFeature::kRemoteCopy);
   EXPECT_TRUE(candidates.empty());
 }
 
 TEST_F(SharingServiceTest, GetDeviceCandidates_Tracked) {
   EXPECT_CALL(*device_source_, GetDeviceCandidates(::testing::_))
       .WillOnce(
-          [](sync_pb::SharingSpecificFields::EnabledFeatures required_feature) {
+          [](syncer::DeviceInfo::SharingFeature required_feature) {
             std::vector<SharingTargetDeviceInfo> device_candidates;
             device_candidates.push_back(CreateFakeSharingTargetDeviceInfo(
                 base::Uuid::GenerateRandomV4().AsLowercaseString(),
@@ -290,7 +297,7 @@ TEST_F(SharingServiceTest, GetDeviceCandidates_Tracked) {
 
   std::vector<SharingTargetDeviceInfo> candidates =
       GetSharingService()->GetDeviceCandidates(
-          sync_pb::SharingSpecificFields::CLICK_TO_CALL_V2);
+          syncer::DeviceInfo::SharingFeature::kRemoteCopy);
 
   ASSERT_EQ(1u, candidates.size());
 }
@@ -304,7 +311,6 @@ TEST_F(SharingServiceTest, SendMessageToDeviceSuccess) {
   auto run_callback = [&](const SharingTargetDeviceInfo& device_info,
                           base::TimeDelta response_timeout,
                           components_sharing_message::SharingMessage message,
-                          SharingMessageSender::DelegateType delegate_type,
                           SharingMessageSender::ResponseCallback callback) {
     std::unique_ptr<components_sharing_message::ResponseMessage>
         response_message =
@@ -316,8 +322,7 @@ TEST_F(SharingServiceTest, SendMessageToDeviceSuccess) {
   };
 
   ON_CALL(*sharing_message_sender_,
-          SendMessageToDevice(testing::_, testing::_, testing::_, testing::_,
-                              testing::_))
+          SendMessageToDevice(testing::_, testing::_, testing::_, testing::_))
       .WillByDefault(run_callback);
 
   GetSharingService()->SendMessageToDevice(
@@ -367,15 +372,15 @@ TEST_F(SharingServiceTest, SendTabEntryAddedLocally) {
   push_notification_entry->set_entry_unique_guid(guid);
 
   EXPECT_CALL(*sharing_message_sender_,
-              SendUnencryptedMessageToDevice(testing::_,
-                                             base::test::EqualsProto(message),
-                                             testing::_, testing::_));
+              SendIosPushMessageToDevice(
+                  testing::_, base::test::EqualsProto(message), testing::_));
 
   send_tab_to_self::SendTabToSelfEntry entry =
-      send_tab_to_self::SendTabToSelfEntry(guid, GURL(destination_url), title,
-                                           base::Time(), device_name, guid,
-                                           send_tab_to_self::PageContext());
-  GetSharingService()->EntryAddedLocally(&entry);
+      send_tab_to_self::SendTabToSelfEntry(
+          guid, GURL(destination_url), title, base::Time(), device_name, guid,
+          send_tab_to_self::PageContext(),
+          send_tab_to_self::NavigationHistory());
+  GetSharingService()->OnEntryAddedLocally(&entry);
 }
 
 TEST_F(SharingServiceTest, SendTabEntryAddedLocally_NonIOSDevice) {
@@ -392,14 +397,14 @@ TEST_F(SharingServiceTest, SendTabEntryAddedLocally_NonIOSDevice) {
                                        /*last_updated_timestamp=*/base::Time());
       });
 
-  EXPECT_CALL(*sharing_message_sender_, SendUnencryptedMessageToDevice)
-      .Times(0);
+  EXPECT_CALL(*sharing_message_sender_, SendIosPushMessageToDevice).Times(0);
 
   send_tab_to_self::SendTabToSelfEntry entry =
       send_tab_to_self::SendTabToSelfEntry(
           "guid", GURL("https://www.example.com"), "title", base::Time(),
-          "device name", guid, send_tab_to_self::PageContext());
-  GetSharingService()->EntryAddedLocally(&entry);
+          "device name", guid, send_tab_to_self::PageContext(),
+          send_tab_to_self::NavigationHistory());
+  GetSharingService()->OnEntryAddedLocally(&entry);
 }
 
 TEST_F(SharingServiceTest, DeviceRegistration) {
@@ -486,11 +491,97 @@ TEST_F(SharingServiceTest, DeviceRegistrationTransientError) {
             GetSharingService()->GetStateForTesting());
 }
 
+TEST_F(SharingServiceTest, DeviceRegistrationWhileSyncConfiguring) {
+  test_sync_service_.GetUserSettings()->SetSelectedTypes(
+      /*sync_everything=*/false,
+      /*types=*/{syncer::UserSelectableType::kPreferences});
+
+  ASSERT_EQ(SharingService::State::DISABLED,
+            GetSharingService()->GetStateForTesting());
+
+  // Put SharingService into REGISTERING state via a transient error.
+  sharing_device_registration_->SetResult(
+      SharingDeviceRegistrationResult::kFcmTransientError);
+  test_sync_service_.FireStateChanged();
+  ASSERT_EQ(1, sharing_device_registration_->registration_attempts());
+  ASSERT_EQ(SharingService::State::REGISTERING,
+            GetSharingService()->GetStateForTesting());
+
+  // Simulate SyncService transitioning to CONFIGURING while registration is in
+  // flight. When registration succeeds, SharingService should still transition
+  // to ACTIVE and start listening to FCM.
+  test_sync_service_.SetMaxTransportState(
+      syncer::SyncService::TransportState::CONFIGURING);
+  sharing_device_registration_->SetResult(
+      SharingDeviceRegistrationResult::kSuccess);
+  EXPECT_CALL(*fcm_handler_, StartListening());
+  task_environment_.FastForwardBy(
+      base::Milliseconds(kRetryBackoffPolicy.initial_delay_ms));
+  EXPECT_EQ(2, sharing_device_registration_->registration_attempts());
+  EXPECT_EQ(SharingService::State::ACTIVE,
+            GetSharingService()->GetStateForTesting());
+}
+
+TEST_F(SharingServiceTest, DeviceRegistrationFatalErrorResetsState) {
+  test_sync_service_.GetUserSettings()->SetSelectedTypes(
+      /*sync_everything=*/false,
+      /*types=*/{syncer::UserSelectableType::kPreferences});
+
+  ASSERT_EQ(SharingService::State::DISABLED,
+            GetSharingService()->GetStateForTesting());
+
+  // Fatal error should reset state back to DISABLED instead of wedging in
+  // REGISTERING.
+  sharing_device_registration_->SetResult(
+      SharingDeviceRegistrationResult::kFcmFatalError);
+  EXPECT_CALL(*fcm_handler_, StartListening()).Times(0);
+  test_sync_service_.FireStateChanged();
+  EXPECT_EQ(1, sharing_device_registration_->registration_attempts());
+  EXPECT_EQ(SharingService::State::DISABLED,
+            GetSharingService()->GetStateForTesting());
+
+  // Subsequent state change can retry registration and succeed.
+  sharing_device_registration_->SetResult(
+      SharingDeviceRegistrationResult::kSuccess);
+  EXPECT_CALL(*fcm_handler_, StartListening());
+  test_sync_service_.FireStateChanged();
+  EXPECT_EQ(2, sharing_device_registration_->registration_attempts());
+  EXPECT_EQ(SharingService::State::ACTIVE,
+            GetSharingService()->GetStateForTesting());
+}
+
 TEST_F(SharingServiceTest, DeviceUnregistrationSyncDisabled) {
   test_sync_service_.SetSignedOut();
 
   // Create new SharingService instance with sync disabled at constructor.
   GetSharingService();
+  EXPECT_EQ(1, sharing_device_registration_->unregistration_attempts());
+  EXPECT_EQ(SharingService::State::DISABLED,
+            GetSharingService()->GetStateForTesting());
+}
+
+TEST_F(SharingServiceTest, DeviceUnregistrationWhileRegistering) {
+  test_sync_service_.GetUserSettings()->SetSelectedTypes(
+      /*sync_everything=*/false,
+      /*types=*/{syncer::UserSelectableType::kPreferences});
+
+  ASSERT_EQ(SharingService::State::DISABLED,
+            GetSharingService()->GetStateForTesting());
+
+  // Put SharingService into REGISTERING state via a transient error.
+  sharing_device_registration_->SetResult(
+      SharingDeviceRegistrationResult::kFcmTransientError);
+  test_sync_service_.FireStateChanged();
+  ASSERT_EQ(1, sharing_device_registration_->registration_attempts());
+  ASSERT_EQ(SharingService::State::REGISTERING,
+            GetSharingService()->GetStateForTesting());
+
+  // Signing out while REGISTERING should unregister and transition to DISABLED.
+  sharing_device_registration_->SetResult(
+      SharingDeviceRegistrationResult::kSuccess);
+  test_sync_service_.SetSignedOut();
+  EXPECT_CALL(*fcm_handler_, StopListening());
+  test_sync_service_.FireStateChanged();
   EXPECT_EQ(1, sharing_device_registration_->unregistration_attempts());
   EXPECT_EQ(SharingService::State::DISABLED,
             GetSharingService()->GetStateForTesting());
@@ -587,6 +678,42 @@ TEST_F(SharingServiceTest, StartListeningToFCMAtConstructor) {
   GetSharingService();
 }
 
+TEST_F(SharingServiceTest, DeviceUnregistrationWhenAlreadyRegisteredAtStartup) {
+  test_sync_service_.GetUserSettings()->SetSelectedTypes(
+      /*sync_everything=*/false,
+      /*types=*/{syncer::UserSelectableType::kPreferences});
+
+  // Simulate an existing registration from a previous browser session.
+  sync_prefs_->SetFCMRegistration(
+      SharingSyncPreference::FCMRegistration(base::Time::Now()));
+  GetSharingService();
+
+  // Simulate a browser restart where `SyncService` is still `INITIALIZING`
+  // when the new `SharingService` is constructed.
+  test_sync_service_.SetMaxTransportState(
+      syncer::SyncService::TransportState::INITIALIZING);
+  ResetSharingService();
+  EXPECT_CALL(*fcm_handler_, StartListening());
+  GetSharingService();
+  ASSERT_EQ(SharingService::State::DISABLED,
+            GetSharingService()->GetStateForTesting());
+  EXPECT_EQ(0, sharing_device_registration_->unregistration_attempts());
+
+  // Signing out before `SyncService` transitions to `ACTIVE` should still
+  // trigger unregistration once and stop listening to FCM.
+  test_sync_service_.SetSignedOut();
+  EXPECT_CALL(*fcm_handler_, StopListening());
+  test_sync_service_.FireStateChanged();
+  EXPECT_EQ(1, sharing_device_registration_->unregistration_attempts());
+  EXPECT_EQ(SharingService::State::DISABLED,
+            GetSharingService()->GetStateForTesting());
+
+  // Subsequent `OnStateChanged()` calls should not unregister again.
+  EXPECT_CALL(*fcm_handler_, StopListening()).Times(0);
+  test_sync_service_.FireStateChanged();
+  EXPECT_EQ(1, sharing_device_registration_->unregistration_attempts());
+}
+
 TEST_F(SharingServiceTest, GetDeviceByGuid) {
   std::string guid = base::Uuid::GenerateRandomV4().AsLowercaseString();
   EXPECT_CALL(*device_source_, GetDeviceByGuid(guid))
@@ -607,12 +734,12 @@ TEST_F(SharingServiceTest, AddSharingHandler) {
       .Times(1);
   GetSharingService()->RegisterSharingHandler(
       nullptr,
-      components_sharing_message::SharingMessage::kSharedClipboardMessage);
+      components_sharing_message::SharingMessage::kSmsFetchRequest);
 }
 
 TEST_F(SharingServiceTest, RemoveSharingHandler) {
   EXPECT_CALL(*handler_registry_, UnregisterSharingHandler(testing::_))
       .Times(1);
   GetSharingService()->UnregisterSharingHandler(
-      components_sharing_message::SharingMessage::kSharedClipboardMessage);
+      components_sharing_message::SharingMessage::kSmsFetchRequest);
 }

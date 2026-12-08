@@ -37,15 +37,8 @@ std::unique_ptr<net::test_server::HttpResponse> GetLongResponseForFullscreen(
 
 // Returns the Contextual Panel's entrypoint view GREY matcher.
 id<GREYMatcher> ContextualPanelEntrypointImageViewMatcher() {
-  // TODO(crbug.com/457880049): Clean up when feature is enabled by default.
-  if ([ChromeEarlGrey isAskGeminiChipEnabled]) {
-    return grey_allOf(
-        grey_accessibilityID(kLocationBarBadgeImageViewIdentifier),
-        grey_interactable(), nil);
-  }
-  return grey_allOf(
-      grey_accessibilityID(@"ContextualPanelEntrypointImageViewAXID"),
-      grey_interactable(), nil);
+  return grey_allOf(grey_accessibilityID(kLocationBarBadgeImageViewIdentifier),
+                    grey_interactable(), nil);
 }
 
 }  // namespace
@@ -66,6 +59,10 @@ id<GREYMatcher> ContextualPanelEntrypointImageViewMatcher() {
 
   bool started = self.testServer->Start();
   GREYAssertTrue(started, @"Test server failed to start.");
+
+  if ([ChromeEarlGrey mainTabCount] == 0) {
+    [ChromeEarlGrey openNewTab];
+  }
 }
 
 - (void)tearDownHelper {
@@ -79,10 +76,8 @@ id<GREYMatcher> ContextualPanelEntrypointImageViewMatcher() {
 
   config.relaunch_policy = ForceRelaunchByCleanShutdown;
 
-  config.features_enabled_and_params.push_back(
-      {kContextualPanelForceShowEntrypoint, {}});
-  config.features_enabled_and_params.push_back({kPageActionMenu, {}});
-  config.features_enabled_and_params.push_back({kAskGeminiChip, {}});
+  config.features_enabled.push_back(kContextualPanelForceShowEntrypoint);
+  config.features_enabled.push_back(kPageActionMenu);
 
   if ([self isRunningTest:@selector(testOpenContextualPanelFromIPH)] ||
       [self isRunningTest:@selector(testOrientationChangeDismissesIPH)]) {
@@ -93,12 +88,13 @@ id<GREYMatcher> ContextualPanelEntrypointImageViewMatcher() {
   // TODO(crbug.com/467331873): Re-enable this when the test is updated for
   // PSF.
   config.features_disabled.push_back(kProactiveSuggestionsFramework);
-
   return config;
 }
 
-// Tests that the contextual panel opens correctly.
+// Tests that the contextual panel opens when tapping its entrypoint and can
+// then be closed.
 - (void)testOpenContextualPanel {
+
   [ChromeEarlGrey loadURL:self.testServer->GetURL("/defaultresponse")];
 
   [ChromeEarlGrey waitForUIElementToAppearWithMatcher:
@@ -119,7 +115,8 @@ id<GREYMatcher> ContextualPanelEntrypointImageViewMatcher() {
       performAction:grey_tap()];
 }
 
-// Tests that the contextual panel opens correctly from an IPH.
+// Tests that the contextual panel opens correctly when tapping on its
+// in-product help (IPH) bubble.
 - (void)testOpenContextualPanelFromIPH {
   [ChromeEarlGrey loadURL:self.testServer->GetURL("/defaultresponse")];
 
@@ -143,8 +140,8 @@ id<GREYMatcher> ContextualPanelEntrypointImageViewMatcher() {
       performAction:grey_tap()];
 }
 
-// Test that the Contextual Panel can still be closed after rotating to
-// landscape.
+// Tests that the contextual panel can still be closed after rotating the device
+// to landscape orientation.
 - (void)testContextualPanelLandscape {
   // This test is not relevant on iPads as iPads aren't compact height in
   // landscape.
@@ -178,7 +175,8 @@ id<GREYMatcher> ContextualPanelEntrypointImageViewMatcher() {
       performAction:grey_tap()];
 }
 
-// Tests that closing the last tab with the panel open doesn't crash.
+// Tests that closing the last tab while the contextual panel is open does not
+// crash.
 - (void)testCloseLastTabWithPanelOpen {
   [ChromeEarlGrey loadURL:self.testServer->GetURL("/defaultresponse")];
 
@@ -196,20 +194,40 @@ id<GREYMatcher> ContextualPanelEntrypointImageViewMatcher() {
 
   // Close the tab.
   [ChromeEarlGrey closeTabAtIndex:0];
+  [ChromeEarlGrey waitForMainTabCount:0];
+
+  // Re-open a tab via the Tab Grid new tab button to leave the browser in a
+  // clean state with an active web state.
+  [ChromeEarlGrey waitForUIElementToAppearWithMatcher:
+                      chrome_test_util::TabGridNewTabButton()];
+  [[EarlGrey selectElementWithMatcher:chrome_test_util::TabGridNewTabButton()]
+      performAction:grey_tap()];
+  [ChromeEarlGrey waitForMainTabCount:1];
+  [ChromeEarlGrey loadURL:self.testServer->GetURL("/defaultresponse")];
 }
 
-// Tests that closing the last tab before the large entrypoint callback is run
-// doesn't crash.
+// Tests that closing the last tab before the large entrypoint badge callback
+// executes does not crash.
 - (void)testCloseLastTabBeforeLargeEntrypointAppears {
   [ChromeEarlGrey loadURL:self.testServer->GetURL("/defaultresponse")];
 
   // Close the tab.
   [ChromeEarlGrey closeTabAtIndex:0];
+  [ChromeEarlGrey waitForMainTabCount:0];
+
+  // Re-open a tab via the Tab Grid new tab button to leave the browser in a
+  // clean state with an active web state.
+  [ChromeEarlGrey waitForUIElementToAppearWithMatcher:
+                      chrome_test_util::TabGridNewTabButton()];
+  [[EarlGrey selectElementWithMatcher:chrome_test_util::TabGridNewTabButton()]
+      performAction:grey_tap()];
+  [ChromeEarlGrey waitForMainTabCount:1];
+  [ChromeEarlGrey loadURL:self.testServer->GetURL("/defaultresponse")];
 }
 
-// Tests that the contextual panel transitions neatly between iOS sheet
-// controller (full iPad layout) and the panel's custom sheet component (other
-// window open/iPhone-style layout).
+// Tests that the contextual panel transitions cleanly between the iPad sheet
+// controller layout and the custom compact layout when multi-window states
+// change.
 - (void)testContexutalPaneliPadMultiwindow {
   if (@available(iOS 26.0, *)) {
     // TODO(crbug.com/427699033): Re-enable test on iOS 26.
@@ -260,8 +278,8 @@ id<GREYMatcher> ContextualPanelEntrypointImageViewMatcher() {
       performAction:grey_tap()];
 }
 
-// Tests that fullscreen is disabled when the omnibox switches to bottom
-// position.
+// Tests that fullscreen mode is disabled when the omnibox switches to the
+// bottom position while the contextual panel is open.
 - (void)testBottomOmniboxDisablesFullscreen {
   if (![ChromeEarlGrey isBottomOmniboxAvailable]) {
     EARL_GREY_TEST_SKIPPED(@"Test requires bottom omnibox");
@@ -298,32 +316,29 @@ id<GREYMatcher> ContextualPanelEntrypointImageViewMatcher() {
       performAction:grey_tap()];
 }
 
-// Test that the Contextual Panel entrypoint's large chip can be dismissed via
-// swipe.
+// Tests that the contextual panel entrypoint's expanded large chip can be
+// dismissed via a horizontal swipe gesture.
 - (void)testContextualPanelEntrypointLargeChipDismissable {
   [ChromeEarlGrey loadURL:self.testServer->GetURL("/defaultresponse")];
 
-  // Wait for large chip entrypoint to appear.
-  // TODO(crbug.com/457880049): Clean up when feature is enabled by default.
-  NSString* entryPointLabel = [ChromeEarlGrey isAskGeminiChipEnabled]
-                                  ? kLocationBarBadgeLabelIdentifier
-                                  : @"ContextualPanelEntrypointLabelAXID";
+  NSString* entryPointLabel = kLocationBarBadgeLabelIdentifier;
+  id<GREYMatcher> entryPointMatcher = grey_allOf(
+      grey_accessibilityID(entryPointLabel), grey_sufficientlyVisible(), nil);
   [ChromeEarlGrey
-      waitForSufficientlyVisibleElementWithMatcher:grey_accessibilityID(
-                                                       entryPointLabel)];
+      waitForSufficientlyVisibleElementWithMatcher:entryPointMatcher];
 
   // Side swipe on the entrypoint.
-  [[EarlGrey selectElementWithMatcher:grey_accessibilityID(entryPointLabel)]
+  [[EarlGrey selectElementWithMatcher:entryPointMatcher]
       performAction:grey_swipeSlowInDirectionWithStartPoint(kGREYDirectionLeft,
                                                             0.9, 0.5)];
 
   // Check that the entrypoint is now back to default size.
-  [[EarlGrey selectElementWithMatcher:grey_accessibilityID(entryPointLabel)]
+  [[EarlGrey selectElementWithMatcher:entryPointMatcher]
       assertWithMatcher:grey_notVisible()];
 }
 
-// Test that the Contextual Panel entrypoint IPH is dismissed when the device
-// orientation changes.
+// Tests that the contextual panel entrypoint in-product help (IPH) bubble is
+// automatically dismissed when the device orientation changes.
 - (void)testOrientationChangeDismissesIPH {
   [ChromeEarlGrey loadURL:self.testServer->GetURL("/defaultresponse")];
 
@@ -344,8 +359,8 @@ id<GREYMatcher> ContextualPanelEntrypointImageViewMatcher() {
                                                  @"BubbleViewLabelIdentifier")];
 }
 
-// Tests that opening the keyboard on iPhone closes the panel. On iPad, the
-// panel is presented modally, so the panel wouldn't close.
+// Tests that opening the software keyboard closes the contextual panel on
+// iPhone.
 - (void)testKeyboardOpenClosesPanelOniPhone {
   if ([ChromeEarlGrey isIPadIdiom]) {
     EARL_GREY_TEST_SKIPPED(@"Test conditions don't happen on iPad.");

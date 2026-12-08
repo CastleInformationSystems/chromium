@@ -6,8 +6,11 @@
 
 #include <variant>
 
+#include "base/feature_list.h"
+#include "content/browser/resource_broker/resource_broker_routing.h"
 #include "content/browser/storage_partition_impl.h"
 #include "content/public/browser/browser_thread.h"
+#include "content/public/common/content_features.h"
 #include "net/cookies/cookie_setting_override.h"
 
 namespace content {
@@ -58,7 +61,8 @@ TerminalParams::TerminalParams(
     DisableSecureDnsOption disable_secure_dns_option,
     StoragePartitionImpl* storage_partition,
     std::optional<URLLoaderFactoryTypes> url_loader_factory,
-    int process_id)
+    int process_id,
+    bool is_for_network_service)
     : network_context_(network_context),
       factory_params_(std::move(factory_params)),
       header_client_option_(header_client_option),
@@ -66,7 +70,8 @@ TerminalParams::TerminalParams(
       disable_secure_dns_option_(disable_secure_dns_option),
       storage_partition_(storage_partition),
       url_loader_factory_(std::move(url_loader_factory)),
-      process_id_(process_id) {}
+      process_id_(process_id),
+      is_for_network_service_(is_for_network_service) {}
 
 TerminalParams::~TerminalParams() = default;
 TerminalParams::TerminalParams(TerminalParams&&) = default;
@@ -87,7 +92,8 @@ TerminalParams TerminalParams::ForNetworkContext(
                         header_client_option, factory_override_option,
                         disable_secure_dns_option,
                         /*storage_partition=*/nullptr,
-                        /*url_loader_factory=*/std::nullopt, process_id);
+                        /*url_loader_factory=*/std::nullopt, process_id,
+                        /*is_for_network_service=*/true);
 }
 
 // static
@@ -100,7 +106,8 @@ TerminalParams TerminalParams::ForBrowserProcess(
                         header_client_option, FactoryOverrideOption::kDisallow,
                         DisableSecureDnsOption::kDisallow, storage_partition,
                         /*url_loader_factory=*/std::nullopt,
-                        network::mojom::kBrowserProcessId);
+                        network::mojom::kBrowserProcessId,
+                        /*is_for_network_service=*/true);
 }
 
 // static
@@ -111,7 +118,8 @@ TerminalParams TerminalParams::ForNonNetwork(
       /*network_context=*/nullptr, /*factory_params=*/nullptr,
       HeaderClientOption::kDisallow, FactoryOverrideOption::kDisallow,
       DisableSecureDnsOption::kDisallow,
-      /*storage_partition=*/nullptr, std::move(url_loader_factory), process_id);
+      /*storage_partition=*/nullptr, std::move(url_loader_factory), process_id,
+      /*is_for_network_service=*/false);
 }
 
 network::mojom::NetworkContext* TerminalParams::network_context() const {
@@ -132,12 +140,20 @@ StoragePartitionImpl* TerminalParams::storage_partition() const {
 int TerminalParams::process_id() const {
   return process_id_;
 }
+const network::mojom::URLLoaderFactoryParams* TerminalParams::factory_params()
+    const {
+  return factory_params_.get();
+}
 network::mojom::URLLoaderFactoryParamsPtr TerminalParams::TakeFactoryParams() {
   return std::move(factory_params_);
 }
 std::optional<TerminalParams::URLLoaderFactoryTypes>
 TerminalParams::TakeURLLoaderFactory() {
   return std::move(url_loader_factory_);
+}
+
+bool TerminalParams::is_for_network_service() const {
+  return is_for_network_service_;
 }
 
 ContentClientParams::ContentClientParams(
@@ -172,13 +188,15 @@ void ContentClientParams::Run(
     mojo::PendingRemote<network::mojom::TrustedURLLoaderHeaderClient>*
         header_client,
     bool* disable_secure_dns,
-    network::mojom::URLLoaderFactoryOverridePtr* factory_override) {
+    network::mojom::URLLoaderFactoryOverridePtr* factory_override,
+    bool is_for_network_service) {
   GetContentClient()->browser()->WillCreateURLLoaderFactory(
       browser_context_.get(), frame_.get(), render_process_id_, type,
       request_initiator_.get(), isolation_info_.get(),
       std::move(navigation_id_), std::move(ukm_source_id_), factory_builder,
       header_client, bypass_redirect_checks_.get(), disable_secure_dns,
-      factory_override, std::move(navigation_response_task_runner_));
+      factory_override, std::move(navigation_response_task_runner_),
+      is_for_network_service);
 }
 
 namespace {
@@ -210,10 +228,38 @@ std::tuple<bool, bool> GetIsNavigationAndDownload(
   }
 }
 
+// Records routing eligibility for network-backed renderer document subresource
+// factories. Browser-trusted factories (e.g. `CreateForPrefetch`) stay in the
+// browser process and supply per-request `trusted_params`, so they are not
+// renderer subresource factories.
+void MaybeRecordResourceBrokerRoutingDecision(
+    ContentBrowserClient::URLLoaderFactoryType type,
+    const TerminalParams& terminal_params,
+    const std::optional<ContentClientParams>& content_client_params) {
+  const network::mojom::URLLoaderFactoryParams* factory_params =
+      terminal_params.factory_params();
+  if (type ==
+          ContentBrowserClient::URLLoaderFactoryType::kDocumentSubResource &&
+      terminal_params.is_for_network_service() && factory_params &&
+      !factory_params->is_trusted && content_client_params &&
+      content_client_params->frame() &&
+      base::FeatureList::IsEnabled(features::kResourceBroker)) {
+    const url::Origin& origin =
+        factory_params->isolated_world_origin_lock.has_value()
+            ? *factory_params->isolated_world_origin_lock
+            : content_client_params->request_initiator();
+    RecordResourceBrokerRoutingDecision(
+        content_client_params->frame(), origin,
+        content_client_params->isolation_info());
+  }
+}
+
+}  // namespace
+
 // `FinishArgs...` is `mojo::PendingReceiver<network::mojom::URLLoaderFactory>`
 // when called from `CreateAndConnectToReceiver`, and empty otherwise.
 template <typename OutType, typename... FinishArgs>
-[[nodiscard]] OutType CreateInternal(
+[[nodiscard]] CONTENT_EXPORT OutType CreateInternal(
     ContentBrowserClient::URLLoaderFactoryType type,
     TerminalParams terminal_params,
     std::optional<ContentClientParams> content_client_params,
@@ -241,8 +287,11 @@ template <typename OutType, typename... FinishArgs>
                 DisableSecureDnsOption::kAllow
             ? &disable_secure_dns
             : nullptr,
-        factory_override_ptr);
+        factory_override_ptr, terminal_params.is_for_network_service());
   }
+
+  MaybeRecordResourceBrokerRoutingDecision(type, terminal_params,
+                                           content_client_params);
 
   if (devtools_params) {
     auto [is_navigation, is_download] = GetIsNavigationAndDownload(type);
@@ -270,7 +319,8 @@ template <typename OutType, typename... FinishArgs>
         std::move(*terminal_url_loader_factory));
   }
 
-  if (!header_client && terminal_params.storage_partition()) {
+  if (!header_client && terminal_params.storage_partition() &&
+      !factory_builder.RequiresFreshFactory()) {
     CHECK(!factory_override);
     CHECK(!disable_secure_dns);
     // `GetTestingInterceptor()` isn't used here because it is anyway used
@@ -302,8 +352,6 @@ template <typename OutType, typename... FinishArgs>
                                 terminal_params.network_context(),
                                 std::move(factory_params));
 }
-
-}  // namespace
 
 scoped_refptr<network::SharedURLLoaderFactory> Create(
     ContentBrowserClient::URLLoaderFactoryType type,

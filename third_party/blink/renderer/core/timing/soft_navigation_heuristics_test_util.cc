@@ -31,18 +31,14 @@ PerformanceEventTiming* CreatePerformanceEventTimingForTest(
   reporting_info.frame_index = 1;
 
   return PerformanceEventTiming::Create(
-      event_type, reporting_info, /*cancelable=*/true, target, source,
+      event_type, reporting_info, /*cancelable=*/true, source,
       /*navigation_id=*/1, PerformanceTimelineEntryIdInfo(1, 1));
 }
 
-TextRecord* CreateTextRecordForTest(Node* node,
-                                    int width,
-                                    int height,
-                                    SoftNavigationContext* context) {
+TextRecord* CreateTextRecordForTest(Node* node, int width, int height) {
   return MakeGarbageCollected<TextRecord>(
       node, width * height, gfx::RectF(width, height), gfx::Rect(width, height),
-      gfx::RectF(width, height),
-      /* is_needed_for_timing=*/false, context);
+      gfx::RectF(width, height));
 }
 
 }  // namespace blink

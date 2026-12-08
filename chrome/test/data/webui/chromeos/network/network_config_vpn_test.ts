@@ -16,9 +16,8 @@ import {VpnType} from 'chrome://resources/mojo/chromeos/services/network_config/
 import {NetworkType, PolicySource} from 'chrome://resources/mojo/chromeos/services/network_config/public/mojom/network_types.mojom-webui.js';
 import {flush} from 'chrome://resources/polymer/v3_0/polymer/polymer_bundled.min.js';
 import {assertEquals, assertFalse, assertTrue} from 'chrome://webui-test/chai_assert.js';
+import {FakeNetworkConfig} from 'chrome://webui-test/chromeos/fake_network_config_mojom.js';
 import {flushTasks} from 'chrome://webui-test/polymer_test_util.js';
-
-import {FakeNetworkConfig} from '../fake_network_config_mojom.js';
 
 import {clearBody, createNetworkConfigWithNetworkType, createNetworkConfigWithProperties} from './test_utils.js';
 
@@ -259,32 +258,32 @@ suite('network-config-vpn', function() {
       const peer = configProperties.typeConfig.vpn.wireguard.peers[0];
       peer.publicKey = 'KFhwdv4+jKpSXMW6xEUVtOe4Mo8l/xOvGmshmjiHx1Y=';
       networkConfig.notifyPath(
-          `configProperties_.typeConfig.vpn.wireguard.peers.0.publicKey`);
+          'configProperties_.typeConfig.vpn.wireguard.peers.0.publicKey');
       await flushTasks();
       assertFalse(networkConfig.enableConnect);
 
       peer.endpoint = '192.168.66.66:32000';
       peer.allowedIps = '0.0.0.0/0';
       networkConfig.notifyPath(
-          `configProperties_.typeConfig.vpn.wireguard.peers.0.endpoint`);
+          'configProperties_.typeConfig.vpn.wireguard.peers.0.endpoint');
       await flushTasks();
       assertTrue(networkConfig.enableConnect);
 
       peer.endpoint = '[fd01::1]:12345';
       networkConfig.notifyPath(
-          `configProperties_.typeConfig.vpn.wireguard.peers.0.endpoint`);
+          'configProperties_.typeConfig.vpn.wireguard.peers.0.endpoint');
       await flushTasks();
       assertTrue(networkConfig.enableConnect);
 
       peer.presharedKey = 'invalid_key';
       networkConfig.notifyPath(
-          `configProperties_.typeConfig.vpn.wireguard.peers.0.presharedKey`);
+          'configProperties_.typeConfig.vpn.wireguard.peers.0.presharedKey');
       await flushTasks();
       assertFalse(networkConfig.enableConnect);
 
       peer.presharedKey = '';
       networkConfig.notifyPath(
-          `configProperties_.typeConfig.vpn.wireguard.peers.0.presharedKey`);
+          'configProperties_.typeConfig.vpn.wireguard.peers.0.presharedKey');
       await flushTasks();
       assertTrue(networkConfig.enableConnect);
 
@@ -296,7 +295,7 @@ suite('network-config-vpn', function() {
       ];
       for (const input of badInputsForIp) {
         networkConfig.set('ipAddressInput_', input);
-        networkConfig.notifyPath(`configProperties_.ipAddressInput_`);
+        networkConfig.notifyPath('configProperties_.ipAddressInput_');
         await flushTasks();
         assertFalse(networkConfig.enableConnect);
       }
@@ -304,7 +303,7 @@ suite('network-config-vpn', function() {
       const goodInputsForIp = ['10.10.0.1', 'fd00::1', '10.10.10.1,fd00::1'];
       for (const input of goodInputsForIp) {
         networkConfig.set('ipAddressInput_', input);
-        networkConfig.notifyPath(`configProperties_.ipAddressInput_`);
+        networkConfig.notifyPath('configProperties_.ipAddressInput_');
         await flushTasks();
         assertTrue(networkConfig.enableConnect);
       }
@@ -313,7 +312,7 @@ suite('network-config-vpn', function() {
       for (const input of badInputsForAllowedIps) {
         peer.allowedIps = input;
         networkConfig.notifyPath(
-            `configProperties_.typeConfig.vpn.wireguard.peers.0.endpoint`);
+            'configProperties_.typeConfig.vpn.wireguard.peers.0.endpoint');
         await flushTasks();
         assertFalse(networkConfig.enableConnect);
       }
@@ -322,7 +321,7 @@ suite('network-config-vpn', function() {
       for (const input of goodInputsForAllowedIps) {
         peer.allowedIps = input;
         networkConfig.notifyPath(
-            `configProperties_.typeConfig.vpn.wireguard.peers.0.endpoint`);
+            'configProperties_.typeConfig.vpn.wireguard.peers.0.endpoint');
         await flushTasks();
         assertTrue(networkConfig.enableConnect);
       }

@@ -39,7 +39,10 @@ const char kContextualSearchQueryModality[] =
     "ContextualSearch.Query.Modality.V2";
 const char kContextualSearchQueryCount[] =
     "ContextualSearch.Session.QueryCount";
-const char kContextualSearchFileSizePerType[] = "ContextualSearch.File.Size.";
+const char kContextualSearchFileSizePerType[] =
+    "ContextualSearch.File.Size.V2.";
+constexpr int kMaxFileSizeBytes = 100 * 1024 * 1024;
+constexpr int kFileSizeBucketCount = 50;
 
 std::string UploadStatusToString(ContextUploadStatus status) {
   switch (status) {
@@ -61,6 +64,30 @@ std::string UploadStatusToString(ContextUploadStatus status) {
       return "Unknown";
   }
 }
+
+std::string AttachmentButtonTypeToString(
+    ContextualSearchAttachmentButtonType button_type) {
+  switch (button_type) {
+    case ContextualSearchAttachmentButtonType::kCurrentTab:
+      return "CurrentTab";
+    case ContextualSearchAttachmentButtonType::kTabPicker:
+      return "TabPicker";
+    case ContextualSearchAttachmentButtonType::kCamera:
+      return "Camera";
+    case ContextualSearchAttachmentButtonType::kGallery:
+      return "Gallery";
+    case ContextualSearchAttachmentButtonType::kFiles:
+      return "Files";
+    case ContextualSearchAttachmentButtonType::kClipboard:
+      return "Clipboard";
+    case ContextualSearchAttachmentButtonType::kSuggestedTab:
+      return "SuggestedTab";
+    case ContextualSearchAttachmentButtonType::kRecentTab:
+      return "RecentTab";
+    case ContextualSearchAttachmentButtonType::kDrive:
+      return "Drive";
+  }
+}
 }  // namespace
 
 SessionMetrics::SessionMetrics() = default;
@@ -71,6 +98,12 @@ ContextualSearchMetricsRecorder::ContextualSearchMetricsRecorder(
     : source_(source),
       metrics_suffix_(ContextualSearchSourceToString(source)),
       session_metrics_(std::make_unique<SessionMetrics>()) {}
+
+void ContextualSearchMetricsRecorder::UpdateContextualSearchSource(
+    ContextualSearchSource source) {
+  source_ = source;
+  metrics_suffix_ = ContextualSearchSourceToString(source);
+}
 
 ContextualSearchMetricsRecorder::~ContextualSearchMetricsRecorder() {
   // Record session abandonments and completions.
@@ -141,7 +174,8 @@ void ContextualSearchMetricsRecorder::RecordQueryMetrics(
     bool has_tab_context,
     bool has_non_tab_context,
     int text_length,
-    int file_count) {
+    int file_count,
+    bool has_drive_context) {
   // Query text length metric.
   base::UmaHistogramCounts1M(
       base::StrCat({kContextualSearchQueryTextLength, ".", metrics_suffix_}),
@@ -163,24 +197,52 @@ void ContextualSearchMetricsRecorder::RecordQueryMetrics(
       base::StrCat({kContextualSearchQueryFileCount, ".", metrics_suffix_}),
       file_count);
 
+  ContextualSearchContextState state =
+      ContextualSearchContextState::kWithoutContext;
   std::string context_state = "WithoutContext";
-  // It is possible for a query to have both, but in this case it is preferred
-  // to be recorded as including tab context.
   if (has_tab_context) {
+    state = ContextualSearchContextState::kWithTabContext;
     context_state = "WithTabContext";
   } else if (has_non_tab_context) {
+    state = ContextualSearchContextState::kWithNonTabContext;
     context_state = "WithNonTabContext";
   }
 
   base::RecordAction(base::UserMetricsAction(
-      base::StrCat({"ContextualSearch.UserAction.SubmitQuery.", context_state,
+      base::StrCat({"ContextualSearch.UserAction.SubmitQueryV2.", context_state,
                     ".", metrics_suffix_})
           .c_str()));
 
-  base::UmaHistogramBoolean(
-      base::StrCat({"ContextualSearch.UserAction.SubmitQuery.", context_state,
-                    ".", metrics_suffix_}),
-      true);
+  base::UmaHistogramEnumeration(
+      base::StrCat(
+          {"ContextualSearch.UserAction.SubmitQueryV2.", metrics_suffix_}),
+      state);
+
+  if (has_drive_context) {
+    base::RecordAction(base::UserMetricsAction(
+        base::StrCat(
+            {"ContextualSearch.UserAction.SubmitQueryV2.WithDriveContext.",
+             metrics_suffix_})
+            .c_str()));
+
+    base::UmaHistogramEnumeration(
+        base::StrCat(
+            {"ContextualSearch.UserAction.SubmitQueryV2.", metrics_suffix_}),
+        ContextualSearchContextState::kWithDriveContext);
+  }
+
+  if (text_length == 0 && file_count > 0) {
+    base::RecordAction(base::UserMetricsAction(
+        base::StrCat(
+            {"ContextualSearch.UserAction.SubmitQueryV2.WithContextNoText.",
+             metrics_suffix_})
+            .c_str()));
+
+    base::UmaHistogramEnumeration(
+        base::StrCat(
+            {"ContextualSearch.UserAction.SubmitQueryV2.", metrics_suffix_}),
+        ContextualSearchContextState::kWithContextNoText);
+  }
 
   // Query funnel metrics.
   for (const auto& funnel : session_metrics_->active_funnels) {
@@ -221,12 +283,30 @@ void ContextualSearchMetricsRecorder::RecordQueryMetrics(
 void ContextualSearchMetricsRecorder::RecordFileSizeMetric(
     lens::MimeType mime_type,
     uint64_t file_size_bytes) {
-  base::UmaHistogramCounts10M(kContextualSearchFileSizePerType +
-                                  MimeTypeToString(mime_type) + "." +
-                                  metrics_suffix_,
-                              file_size_bytes);
-  base::UmaHistogramCounts10M(
-      kContextualSearchFileSizePerType + metrics_suffix_, file_size_bytes);
+  base::UmaHistogramCustomCounts(
+      kContextualSearchFileSizePerType + MimeTypeToString(mime_type) + "." +
+          metrics_suffix_,
+      file_size_bytes, /*min=*/1, kMaxFileSizeBytes, kFileSizeBucketCount);
+  base::UmaHistogramCustomCounts(
+      kContextualSearchFileSizePerType + metrics_suffix_, file_size_bytes,
+      /*min=*/1, kMaxFileSizeBytes, kFileSizeBucketCount);
+}
+
+void ContextualSearchMetricsRecorder::RecordTabPartsSizes(
+    uint64_t viewport_screenshot_size_bytes,
+    uint64_t page_contents_size_bytes) {
+  std::string tab_mime_type =
+      MimeTypeToString(lens::MimeType::kAnnotatedPageContent);
+  base::UmaHistogramCustomCounts(
+      base::StrCat({kContextualSearchFileSizePerType, tab_mime_type,
+                    ".ViewportScreenshot.", metrics_suffix_}),
+      viewport_screenshot_size_bytes, /*min=*/1, kMaxFileSizeBytes,
+      kFileSizeBucketCount);
+  base::UmaHistogramCustomCounts(
+      base::StrCat({kContextualSearchFileSizePerType, tab_mime_type,
+                    ".PageContents.", metrics_suffix_}),
+      page_contents_size_bytes, /*min=*/1, kMaxFileSizeBytes,
+      kFileSizeBucketCount);
 }
 
 void ContextualSearchMetricsRecorder::RecordFileDeletedMetrics(
@@ -297,10 +377,14 @@ void ContextualSearchMetricsRecorder::NotifyQuerySubmitted(
     bool has_tab_context,
     bool has_non_tab_context,
     int query_text_length,
-    int file_count) {
+    int file_count,
+    bool has_drive_context) {
+  if (query_text_length == 0 && file_count == 0) {
+    return;
+  }
   NotifySessionStateChanged(SessionState::kQuerySubmitted);
   RecordQueryMetrics(has_tab_context, has_non_tab_context, query_text_length,
-                     file_count);
+                     file_count, has_drive_context);
 }
 
 void ContextualSearchMetricsRecorder::RecordSessionAbandonedMetrics() {
@@ -502,6 +586,20 @@ std::string ContextualSearchMetricsRecorder::FileErrorToString(
       return "AbortedError";
     case ContextUploadErrorType::kImageProcessingError:
       return "ImageProcessingError";
+    case ContextUploadErrorType::kBrowserProcessingFileTooLargeError:
+      return "BrowserProcessingFileTooLargeError";
+    case ContextUploadErrorType::kBrowserProcessingFileEmptyError:
+      return "BrowserProcessingFileEmptyError";
+    case ContextUploadErrorType::kBrowserProcessingMaxFilesExceededError:
+      return "BrowserProcessingMaxFilesExceededError";
+    case ContextUploadErrorType::kBrowserProcessingUnsupportedFileTypeError:
+      return "BrowserProcessingUnsupportedFileTypeError";
+    case ContextUploadErrorType::kBrowserProcessingFileUploadNotAllowedError:
+      return "BrowserProcessingFileUploadNotAllowedError";
+    case ContextUploadErrorType::kBrowserProcessingMaxImagesExceededError:
+      return "BrowserProcessingMaxImagesExceededError";
+    case ContextUploadErrorType::kBrowserProcessingMaxPdfsExceededError:
+      return "BrowserProcessingMaxPdfsExceededError";
   }
 }
 
@@ -529,8 +627,12 @@ std::string ContextualSearchMetricsRecorder::ContextualSearchSourceToString(
       return "Lens";
     case ContextualSearchSource::kOmnibox:
       return "Omnibox";
+    case ContextualSearchSource::kOmniboxEverywhere:
+      return "OmniboxEverywhere";
     case ContextualSearchSource::kNewTabPage:
       return "NewTabPage";
+    case ContextualSearchSource::kContextualCue:
+      return "ContextualCue";
     case ContextualSearchSource::kUnknown:
       return "Unknown";
   }
@@ -547,43 +649,210 @@ void ContextualSearchMetricsRecorder::RecordConfigParseSuccess(
 }
 
 void ContextualSearchMetricsRecorder::RecordToolMode(
-    composebox_query::mojom::ToolMode tool_mode) {
+    omnibox::ToolMode tool_mode) {
   base::UmaHistogramEnumeration(
-      base::StrCat({"ContextualSearch.Tools", ".", metrics_suffix_}),
-      tool_mode);
+      base::StrCat({"ContextualSearch.Tools", ".", metrics_suffix_}), tool_mode,
+      static_cast<omnibox::ToolMode>(omnibox::ToolMode_MAX + 1));
 }
 
 void ContextualSearchMetricsRecorder::RecordModelMode(
-    composebox_query::mojom::ModelMode model_mode) {
+    omnibox::ModelMode model_mode) {
   base::UmaHistogramEnumeration(
       base::StrCat({"ContextualSearch.Models", ".", metrics_suffix_}),
-      model_mode);
+      model_mode, static_cast<omnibox::ModelMode>(omnibox::ModelMode_MAX + 1));
+}
+
+void ContextualSearchMetricsRecorder::RecordToolChangedByAIM(
+    omnibox::ToolMode tool_mode) {
+  base::UmaHistogramEnumeration(
+      base::StrCat({"ContextualSearch.Tools.ChangedByAIM.", metrics_suffix_}),
+      tool_mode, static_cast<omnibox::ToolMode>(omnibox::ToolMode_MAX + 1));
+}
+
+void ContextualSearchMetricsRecorder::RecordModelChangedByAIM(
+    omnibox::ModelMode model_mode) {
+  base::UmaHistogramEnumeration(
+      base::StrCat({"ContextualSearch.Models.ChangedByAIM.", metrics_suffix_}),
+      model_mode, static_cast<omnibox::ModelMode>(omnibox::ModelMode_MAX + 1));
+}
+
+void ContextualSearchMetricsRecorder::RecordToolModeShown(
+    omnibox::ToolMode tool_mode) {
+  base::UmaHistogramEnumeration(
+      base::StrCat({"ContextualSearch.Tools.Shown", ".", metrics_suffix_}),
+      tool_mode, static_cast<omnibox::ToolMode>(omnibox::ToolMode_MAX + 1));
+}
+
+void ContextualSearchMetricsRecorder::RecordModelModeShown(
+    omnibox::ModelMode model_mode) {
+  base::UmaHistogramEnumeration(
+      base::StrCat({"ContextualSearch.Models.Shown", ".", metrics_suffix_}),
+      model_mode, static_cast<omnibox::ModelMode>(omnibox::ModelMode_MAX + 1));
+}
+
+void ContextualSearchMetricsRecorder::RecordFilePickedCount(
+    ContextualSearchAttachmentButtonType button_type,
+    int count) {
+  base::UmaHistogramCounts100(
+      base::StrCat({"ContextualSearch.File.PickedCount.",
+                    AttachmentButtonTypeToString(button_type), ".",
+                    metrics_suffix_}),
+      count);
+}
+
+void ContextualSearchMetricsRecorder::RecordAttachmentCountAtSubmission(
+    lens::MimeType mime_type,
+    int count) {
+  base::UmaHistogramCounts100(
+      base::StrCat({"ContextualSearch.Query.AttachmentCount.",
+                    MimeTypeToString(mime_type), ".", metrics_suffix_}),
+      count);
+}
+
+void ContextualSearchMetricsRecorder::RecordToolSelected(
+    omnibox::ToolMode tool_mode) {
+  base::UmaHistogramEnumeration(
+      base::StrCat({"ContextualSearch.Tools.Selected.", metrics_suffix_}),
+      tool_mode, static_cast<omnibox::ToolMode>(omnibox::ToolMode_MAX + 1));
+}
+
+void ContextualSearchMetricsRecorder::RecordModelSelected(
+    omnibox::ModelMode model_mode) {
+  base::UmaHistogramEnumeration(
+      base::StrCat({"ContextualSearch.Models.Selected.", metrics_suffix_}),
+      model_mode, static_cast<omnibox::ModelMode>(omnibox::ModelMode_MAX + 1));
+}
+
+void ContextualSearchMetricsRecorder::RecordAttachmentButtonShown(
+    ContextualSearchAttachmentButtonType button_type) {
+  base::UmaHistogramEnumeration(
+      base::StrCat(
+          {"ContextualSearch.AttachmentButtonShown.", metrics_suffix_}),
+      button_type);
+}
+
+void ContextualSearchMetricsRecorder::RecordAttachmentButtonUsed(
+    ContextualSearchAttachmentButtonType button_type) {
+  base::UmaHistogramEnumeration(
+      base::StrCat({"ContextualSearch.AttachmentButtonUsed.", metrics_suffix_}),
+      button_type);
+}
+
+void ContextualSearchMetricsRecorder::RecordAttachmentsMenuToggled(bool open) {
+  base::UmaHistogramBoolean(
+      base::StrCat(
+          {"ContextualSearch.AttachmentsMenuToggled.", metrics_suffix_}),
+      open);
+}
+
+void ContextualSearchMetricsRecorder::RecordFileTypesOnSessionEnd(
+    const std::vector<lens::MimeType>& types,
+    bool navigated) {
+  for (lens::MimeType type : types) {
+    base::UmaHistogramBoolean(
+        base::StrCat({"ContextualSearch.SessionEnd.NavigationResult.",
+                      MimeTypeToString(type), ".", metrics_suffix_}),
+        navigated);
+  }
+}
+
+void ContextualSearchMetricsRecorder::RecordActiveModesOnSessionEnd(
+    omnibox::ToolMode tool_mode,
+    omnibox::ModelMode model_mode,
+    bool navigated) {
+  std::string result_str = navigated ? "Navigated" : "Abandoned";
+
+  base::UmaHistogramEnumeration(
+      base::StrCat({"ContextualSearch.SessionEnd.", result_str, ".ToolMode",
+                    ".", metrics_suffix_}),
+      tool_mode, static_cast<omnibox::ToolMode>(omnibox::ToolMode_MAX + 1));
+
+  base::UmaHistogramEnumeration(
+      base::StrCat({"ContextualSearch.SessionEnd.", result_str, ".ModelMode",
+                    ".", metrics_suffix_}),
+      model_mode, static_cast<omnibox::ModelMode>(omnibox::ModelMode_MAX + 1));
+}
+
+void ContextualSearchMetricsRecorder::RecordNavigationResult(bool navigated) {
+  std::string result_str = navigated ? "Navigated" : "Abandoned";
+  base::UmaHistogramEnumeration(
+      base::StrCat({"ContextualSearch.Entrypoint.", result_str}), source_);
 }
 
 void ContextualSearchMetricsRecorder::RecordModesOnSubmission(
-    composebox_query::mojom::ToolMode tool_mode,
-    composebox_query::mojom::ModelMode model_mode) {
+    omnibox::ToolMode tool_mode,
+    omnibox::ModelMode model_mode,
+    const std::vector<omnibox::InputType>& input_types) {
   base::UmaHistogramEnumeration(
       base::StrCat(
           {"ContextualSearch.Tools.ModeOnSubmission", ".", metrics_suffix_}),
-      tool_mode);
+      tool_mode, static_cast<omnibox::ToolMode>(omnibox::ToolMode_MAX + 1));
   base::UmaHistogramEnumeration(
       base::StrCat(
           {"ContextualSearch.Models.ModeOnSubmission", ".", metrics_suffix_}),
-      model_mode);
+      model_mode, static_cast<omnibox::ModelMode>(omnibox::ModelMode_MAX + 1));
+
+  std::set<omnibox::InputType> unique_input_types(input_types.begin(),
+                                                  input_types.end());
+  for (const auto& input_type : unique_input_types) {
+    base::UmaHistogramEnumeration(
+        base::StrCat(
+            {"ContextualSearch.Inputs.TypeOnSubmission", ".", metrics_suffix_}),
+        input_type,
+        static_cast<omnibox::InputType>(omnibox::InputType_MAX + 1));
+  }
 }
 
 void ContextualSearchMetricsRecorder::RecordZeroSuggestClick(
     bool is_contextual) {
   std::string suffix = is_contextual ? "Contextual" : "NonContextual";
   base::RecordAction(base::UserMetricsAction(
-      base::StrCat(
-          {"ContextualSearch.ZeroSuggestClick.", suffix, ".", metrics_suffix_})
+      base::StrCat({"ContextualSearch.ZeroSuggestClickV2.", suffix, ".",
+                    metrics_suffix_})
           .c_str()));
   base::UmaHistogramBoolean(
-      base::StrCat(
-          {"ContextualSearch.ZeroSuggestClick.IsContextual.", metrics_suffix_}),
+      base::StrCat({"ContextualSearch.ZeroSuggestClickV2.IsContextual.",
+                    metrics_suffix_}),
       is_contextual);
+}
+
+void ContextualSearchMetricsRecorder::RecordTypedSuggestNavigation(
+    bool is_verbatim) {
+  std::string suffix = is_verbatim ? "Verbatim" : "SearchSuggest";
+  base::RecordAction(base::UserMetricsAction(
+      base::StrCat({"ContextualSearch.TypedSuggestNavigation.", suffix, ".",
+                    metrics_suffix_})
+          .c_str()));
+  base::UmaHistogramBoolean(
+      base::StrCat({"ContextualSearch.TypedSuggestNavigation.IsVerbatim.",
+                    metrics_suffix_}),
+      is_verbatim);
+}
+
+void ContextualSearchMetricsRecorder::RecordNoAcMatchSubmitQuery(
+    int text_length,
+    int file_count,
+    bool is_ac_match) {
+  ContextualSearchNoAcMatchState state;
+  if (is_ac_match) {
+    state = ContextualSearchNoAcMatchState::kAcMatch;
+  } else {
+    bool has_text = text_length > 0;
+    bool has_files = file_count > 0;
+    if (has_text && has_files) {
+      state = ContextualSearchNoAcMatchState::kTextAndContext;
+    } else if (has_text) {
+      state = ContextualSearchNoAcMatchState::kOnlyText;
+    } else if (has_files) {
+      state = ContextualSearchNoAcMatchState::kOnlyContext;
+    } else {
+      state = ContextualSearchNoAcMatchState::kNoTextOrContext;
+    }
+  }
+  base::UmaHistogramEnumeration(
+      base::StrCat(
+          {"ContextualSearch.NoAcMatch.SubmitQuery.", metrics_suffix_}),
+      state);
 }
 
 }  // namespace contextual_search

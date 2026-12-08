@@ -9,10 +9,10 @@
 #include <string>
 #include <utility>
 
+#include "base/byte_size.h"
 #include "base/location.h"
 #include "base/memory/ptr_util.h"
 #include "base/memory/read_only_shared_memory_region.h"
-#include "base/metrics/histogram_macros.h"
 #include "base/observer_list.h"
 #include "base/time/time.h"
 #include "base/trace_event/trace_event.h"
@@ -202,7 +202,6 @@ void MetricsWebContentsObserver::WebContentsDestroyed() {
   // access the current WebContents.
   primary_page_ = nullptr;
   active_pages_.clear();
-  ukm_dropped_frames_data_.clear();
   provisional_loads_.clear();
   aborted_provisional_loads_.clear();
 }
@@ -262,7 +261,6 @@ void MetricsWebContentsObserver::RenderFrameDeleted(
   }
   active_pages_.erase(rfh);
   inactive_pages_.erase(rfh);
-  ukm_dropped_frames_data_.erase(rfh);
 }
 
 void MetricsWebContentsObserver::MediaStartedPlaying(
@@ -351,20 +349,6 @@ void MetricsWebContentsObserver::DidStartNavigationImpl(
     // start with ukm::kInvalidSourceId and set a correct ukm::SourceId on
     // activation.
     CHECK_EQ(ukm::kInvalidSourceId, source_id);
-  } else if (navigation_handle->GetNavigatingFrameType() ==
-             content::FrameType::kFencedFrameRoot) {
-    // For FencedFrames, use the primary page's ukm::SourceId. `primary_page_`
-    // can be nullptr if the main frame is in data URL or so.
-    if (primary_page_) {
-      source_id = primary_page_->GetPageUkmSourceId();
-      parent_tracker = primary_page_->GetWeakPtr();
-    } else {
-      // Use ukm::NoURLSourceId() rather than kInvalidSourceId to avoid
-      // unexpected check failure. This happens on tests that create a
-      // FencedFrame via FencedFrameTestHelper directly without a correct setup
-      // being finished on the embedder frame.
-      source_id = ukm::NoURLSourceId();
-    }
   } else {
     NOTREACHED();
   }
@@ -476,6 +460,7 @@ PageLoadTracker* MetricsWebContentsObserver::GetTrackerOrNullForRequest(
 void MetricsWebContentsObserver::ResourceLoadComplete(
     content::RenderFrameHost* render_frame_host,
     const content::GlobalRequestID& request_id,
+    const GURL& original_url,
     const blink::mojom::ResourceLoadInfo& resource_load_info) {
   if (!ShouldTrackScheme(resource_load_info.final_url.scheme())) {
     return;
@@ -490,7 +475,7 @@ void MetricsWebContentsObserver::ResourceLoadComplete(
     //     was_cached ? 0
     //                : data_reduction_proxy::util::EstimateOriginalBodySize(
     //                      request, lofi_decider);
-    base::ByteCount original_content_length;
+    base::ByteSize original_content_length;
 
     const blink::mojom::CommonNetworkInfoPtr& network_info =
         resource_load_info.network_info;
@@ -503,6 +488,23 @@ void MetricsWebContentsObserver::ResourceLoadComplete(
         std::make_unique<net::LoadTimingInfo>(
             resource_load_info.load_timing_info));
     tracker->OnLoadedResource(extra_request_complete_info);
+  }
+}
+
+void MetricsWebContentsObserver::DidLoadResourceFromMemoryCache(
+    content::RenderFrameHost* render_frame_host,
+    const GURL& url,
+    const std::string& mime_type,
+    network::mojom::RequestDestination request_destination) {
+  if (!url.is_valid() || !ShouldTrackScheme(url.scheme())) {
+    return;
+  }
+
+  if (PageLoadTracker* tracker = GetPageLoadTracker(render_frame_host)) {
+    MemoryResourceLoadInfo memory_resource_load_info{
+        url::SchemeHostPort(url), request_destination,
+        render_frame_host->GetFrameTreeNodeId()};
+    tracker->DidLoadResourceFromMemoryCache(memory_resource_load_info);
   }
 }
 
@@ -585,14 +587,6 @@ void MetricsWebContentsObserver::OnCookiesAccessedImpl(
                                is_partitioned_access);
       }
       break;
-  }
-}
-
-void MetricsWebContentsObserver::DidActivatePreviewedPage(
-    base::TimeTicks activation_time) {
-  // TODO(b:334709645): Investigate how nullptr cases happen.
-  if (primary_page_) {
-    primary_page_->DidActivatePreviewedPage(activation_time);
   }
 }
 
@@ -695,7 +689,11 @@ void MetricsWebContentsObserver::DidFinishNavigation(
   // don't commit, such as HTTP 204 responses and downloads.
   if (!navigation_handle->HasCommitted() &&
       navigation_handle->GetNetErrorCode() == net::ERR_ABORTED &&
-      navigation_handle->GetResponseHeaders()) {
+      navigation_handle->GetResponseHeaders() &&
+      // WebUI navigations (e.g. chrome://) always receive headers synchronously
+      // on start (see InitialWebUINavigationURLLoader), but they are not
+      // downloads or 204s, so we should not ignore them if they are aborted.
+      !navigation_handle->GetURL().SchemeIs("chrome")) {
     if (navigation_handle_tracker) {
       navigation_handle_tracker->DidInternalNavigationAbort(navigation_handle);
       navigation_handle_tracker->StopTracking();
@@ -800,19 +798,7 @@ void MetricsWebContentsObserver::HandleCommittedNavigationForTrackedLoad(
     primary_page_ = std::move(tracker);
     active_pages_.clear();
   } else {
-    CHECK_EQ(navigation_handle->GetNavigatingFrameType(),
-             content::FrameType::kFencedFrameRoot);
-    // There may be an active tracker in the map if navigation happens on the
-    // non-primary page. `emplace` operation below doesn't overwrite it, but
-    // just fails. It results in destructing the moved tracker unexpectedly.
-    // To avoid this problem, we ensure destructing existing tracker beforehand.
-    auto it = active_pages_.find(navigation_handle->GetRenderFrameHost());
-    if (it != active_pages_.end()) {
-      active_pages_.erase(it);
-    }
-
-    active_pages_.emplace(navigation_handle->GetRenderFrameHost(),
-                          std::move(tracker));
+    NOTREACHED();
   }
   raw_tracker->Commit(navigation_handle);
   CHECK(raw_tracker->did_commit());
@@ -820,20 +806,6 @@ void MetricsWebContentsObserver::HandleCommittedNavigationForTrackedLoad(
   for (auto& observer : lifecycle_observers_) {
     observer.OnCommit(raw_tracker);
   }
-
-  auto* render_frame_host = navigation_handle->GetRenderFrameHost();
-  const bool is_main_frame =
-      render_frame_host && render_frame_host->GetParent() == nullptr;
-  if (is_main_frame) {
-    auto ukm_it = ukm_dropped_frames_data_.find(render_frame_host);
-    if (ukm_it != ukm_dropped_frames_data_.end()) {
-      raw_tracker->metrics_update_dispatcher()
-          ->SetUpSharedMemoryForDroppedFrames(render_frame_host,
-                                              std::move(ukm_it->second));
-      ukm_dropped_frames_data_.erase(ukm_it);
-    }
-  }
-
 }
 
 void MetricsWebContentsObserver::MaybeStorePageLoadTrackerForBackForwardCache(
@@ -1182,14 +1154,27 @@ void MetricsWebContentsObserver::OnTimingUpdated(
     std::vector<mojom::SoftNavigationMetricsPtr> soft_navigation_metrics,
     std::vector<mojom::LargestContentfulPaintTimingPtr>
         soft_largest_contentful_paint,
-    std::vector<mojom::CustomUserTimingMarkPtr> user_timings) {
+    std::vector<mojom::CustomUserTimingMarkPtr> user_timings,
+    mojom::FontLoadingMetricsPtr font_loading_metrics) {
+  if (metadata &&
+      (metadata->main_frame_rect || metadata->main_frame_viewport_rect ||
+       !metadata->main_frame_ad_rects.empty()) &&
+      render_frame_host &&
+      render_frame_host->GetOutermostMainFrame() != render_frame_host) {
+    mojo::ReportBadMessage(
+        "Unexpected outermost main frame metadata from a non-outermost main "
+        "frame.");
+    return;
+  }
+
   if (PageLoadTracker* tracker = GetPageLoadTrackerIfValid(render_frame_host)) {
     tracker->UpdateMetrics(
         render_frame_host, std::move(timing), std::move(metadata),
         std::move(new_features), resources, std::move(render_data),
         std::move(cpu_timing), std::move(event_timings),
         subresource_load_metrics, std::move(soft_navigation_metrics),
-        std::move(soft_largest_contentful_paint));
+        std::move(soft_largest_contentful_paint),
+        std::move(font_loading_metrics));
     tracker->AddCustomUserTimings(std::move(user_timings));
   }
 }
@@ -1197,11 +1182,12 @@ void MetricsWebContentsObserver::OnTimingUpdated(
 void MetricsWebContentsObserver::OnCustomUserTimingUpdated(
     content::RenderFrameHost* rfh,
     mojom::CustomUserTimingMarkPtr custom_timing) {
-  // Buffer timing data before seinding to the tracker as the tracker may not
-  // exist in some cases, in that case the buffered timings are sent next time.
-  page_load_custom_timings_.push_back(std::move(custom_timing));
+  TRACE_EVENT("loading",
+              "MetricsWebContentsObserver::OnCustomUserTimingUpdated");
   if (PageLoadTracker* tracker = GetPageLoadTrackerIfValid(rfh)) {
-    tracker->AddCustomUserTimings(std::move(page_load_custom_timings_));
+    std::vector<mojom::CustomUserTimingMarkPtr> custom_timings;
+    custom_timings.push_back(std::move(custom_timing));
+    tracker->AddCustomUserTimings(std::move(custom_timings));
   }
 }
 
@@ -1235,41 +1221,27 @@ void MetricsWebContentsObserver::UpdateTiming(
     std::vector<mojom::SoftNavigationMetricsPtr> soft_navigation_metrics,
     std::vector<mojom::LargestContentfulPaintTimingPtr>
         soft_largest_contentful_paint,
-    std::vector<mojom::CustomUserTimingMarkPtr> user_timings) {
-  content::RenderFrameHost* render_frame_host =
-      page_load_metrics_receivers_.GetCurrentTargetFrame();
-  OnTimingUpdated(render_frame_host, std::move(timing), std::move(metadata),
+    std::vector<mojom::CustomUserTimingMarkPtr> user_timings,
+    mojom::FontLoadingMetricsPtr font_loading_metrics) {
+  TRACE_EVENT("loading", "MetricsWebContentsObserver::UpdateTiming",
+              "custom_timings_count", user_timings.size());
+  content::RenderFrameHost& render_frame_host =
+      page_load_metrics_receivers_.CurrentTargetFrame();
+  OnTimingUpdated(&render_frame_host, std::move(timing), std::move(metadata),
                   new_features, resources, std::move(render_data),
                   std::move(cpu_timing), std::move(event_timings),
                   subresource_load_metrics, std::move(soft_navigation_metrics),
                   std::move(soft_largest_contentful_paint),
-                  std::move(user_timings));
+                  std::move(user_timings), std::move(font_loading_metrics));
 }
 
 void MetricsWebContentsObserver::AddCustomUserTiming(
     mojom::CustomUserTimingMarkPtr custom_timing) {
-  content::RenderFrameHost* render_frame_host =
-      page_load_metrics_receivers_.GetCurrentTargetFrame();
-  OnCustomUserTimingUpdated(render_frame_host, std::move(custom_timing));
-}
-
-void MetricsWebContentsObserver::SetUpSharedMemoryForDroppedFrames(
-    base::ReadOnlySharedMemoryRegion dropped_frames_memory) {
-  content::RenderFrameHost* render_frame_host =
-      page_load_metrics_receivers_.GetCurrentTargetFrame();
-  const bool is_outermost_main_frame =
-      render_frame_host->GetParentOrOuterDocument() == nullptr;
-  if (!is_outermost_main_frame) {
-    return;
-  }
-
-  if (PageLoadTracker* tracker = GetPageLoadTracker(render_frame_host)) {
-    tracker->metrics_update_dispatcher()->SetUpSharedMemoryForDroppedFrames(
-        render_frame_host, std::move(dropped_frames_memory));
-  } else {
-    ukm_dropped_frames_data_.emplace(render_frame_host,
-                                     std::move(dropped_frames_memory));
-  }
+  TRACE_EVENT("loading", "MetricsWebContentsObserver::AddCustomUserTiming",
+              "mark_name", custom_timing->mark_name);
+  content::RenderFrameHost& render_frame_host =
+      page_load_metrics_receivers_.CurrentTargetFrame();
+  OnCustomUserTimingUpdated(&render_frame_host, std::move(custom_timing));
 }
 
 bool MetricsWebContentsObserver::ShouldTrackMainFrameNavigation(
@@ -1354,54 +1326,19 @@ void MetricsWebContentsObserver::RemoveLifecycleObserver(
   lifecycle_observers_.RemoveObserver(observer);
 }
 
-void MetricsWebContentsObserver::OnPrefetchLikely() {
-  // Prefetching can be triggered by speculation rules (by SpeculationHostImpl::
-  // UpdateSpeculationCandidates()) or by NavigationPredictor, both of which
-  // work only on behalf of a primary page.
-  if (primary_page_) {
-    primary_page_->OnPrefetchLikely();
-  }
-}
-
-void MetricsWebContentsObserver::OnSharedStorageWorkletHostCreated(
-    content::RenderFrameHost* rfh) {
-  if (!rfh) {
-    return;
-  }
-
-  if (PageLoadTracker* tracker = GetPageLoadTracker(rfh)) {
-    tracker->OnSharedStorageWorkletHostCreated();
-  }
-}
-
-void MetricsWebContentsObserver::OnSharedStorageSelectURLCalled(
-    content::RenderFrameHost* main_rfh) {
-  if (!main_rfh) {
-    return;
-  }
-
-  if (PageLoadTracker* tracker = GetPageLoadTracker(main_rfh)) {
-    tracker->OnSharedStorageSelectURLCalled();
-  }
-}
-
-void MetricsWebContentsObserver::OnAdAuctionComplete(
-    content::RenderFrameHost* rfh,
-    bool is_server_auction,
-    bool is_on_device_auction,
-    content::AuctionResult result) {
-  if (!rfh) {
-    return;
-  }
-
-  if (PageLoadTracker* tracker = GetPageLoadTracker(rfh)) {
-    tracker->OnAdAuctionComplete(is_server_auction, is_on_device_auction,
-                                 result);
-  }
-}
-
 base::TimeTicks MetricsWebContentsObserver::GetCreated() {
   return created_;
+}
+
+base::WeakPtr<PageLoadMetricsObserverInterface>
+MetricsWebContentsObserver::GetMetricsObserver(
+    content::RenderFrameHost* render_frame_host,
+    const char* name) {
+  PageLoadTracker* tracker = GetPageLoadTrackerIfValid(render_frame_host);
+  if (tracker) {
+    return tracker->FindObserver(name);
+  }
+  return nullptr;
 }
 
 // This contains some bugs. RenderFrameHost::IsActive is not relevant to
@@ -1481,9 +1418,20 @@ PageLoadTracker* MetricsWebContentsObserver::GetPageLoadTrackerIfValid(
   // subframe's timing update.
   PageLoadTracker* tracker = GetPageLoadTrackerLegacy(render_frame_host);
   // We may receive notifications from frames that have been navigated away
-  // from. In that case the PageLoadTracker is already destroyed in
-  // DidFinishNavigation (unless it's stored in bfcache). We simply ignore them.
-  if (!tracker && !render_frame_host->GetMainFrame()->IsActive()) {
+  // from or have not yet committed. In that case the PageLoadTracker is
+  // already destroyed in DidFinishNavigation (unless it's stored in bfcache),
+  // or the frame itself is not active. We simply ignore them.
+  const bool is_prerendering_or_bfcached_or_unloading =
+      render_frame_host->IsInLifecycleState(
+          content::RenderFrameHost::LifecycleState::kPrerendering) ||
+      render_frame_host->IsInLifecycleState(
+          content::RenderFrameHost::LifecycleState::kInBackForwardCache) ||
+      render_frame_host->IsInLifecycleState(
+          content::RenderFrameHost::LifecycleState::kPendingDeletion);
+  const bool is_valid_frame =
+      render_frame_host->IsActive() ||
+      (tracker && is_prerendering_or_bfcached_or_unloading);
+  if (!is_valid_frame) {
     RecordInternalError(ERR_IPC_FROM_WRONG_FRAME);
     return nullptr;
   }

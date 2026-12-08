@@ -69,20 +69,21 @@ void ChromeAppListItemManager::UpdateChromeItem(
 
   // Remove `item` from the sorted children list then add it back to ensure that
   // `item` is placed in the sorted list correctly after position update.
-  DCHECK(old_position.IsValid());
+  CHECK(old_position.IsValid(), base::NotFatalUntil::M160);
   RemoveChildFromFolderItemMapping(item, new_folder);
   AddChildItemToFolderItemMapping(item, new_folder);
 }
 
 void ChromeAppListItemManager::RemoveChromeItem(const std::string& id) {
   auto* item = FindItem(id);
-  DCHECK(item);
+  CHECK(item, base::NotFatalUntil::M160);
 
   if (item->is_folder()) {
     auto iter = folder_item_mappings_.find(id);
-    DCHECK(iter != folder_item_mappings_.end());
-    DCHECK(iter->second.empty());
-    folder_item_mappings_.erase(iter);
+    if (iter != folder_item_mappings_.end()) {
+      CHECK(iter->second.empty(), base::NotFatalUntil::M160);
+      folder_item_mappings_.erase(iter);
+    }
   } else if (!item->folder_id().empty()) {
     RemoveChildFromFolderItemMapping(item, item->folder_id());
   }
@@ -135,7 +136,9 @@ syncer::StringOrdinal ChromeAppListItemManager::CreateChromePositionOnLast()
 ChromeAppListItem* ChromeAppListItemManager::FindLastChildInFolder(
     const std::string& folder_id) {
   auto iter = folder_item_mappings_.find(folder_id);
-  DCHECK(iter != folder_item_mappings_.end());
+  if (iter == folder_item_mappings_.end()) {
+    return nullptr;
+  }
   const std::vector<raw_ptr<ChromeAppListItem, VectorExperimental>>&
       sorted_children = iter->second;
 
@@ -148,11 +151,13 @@ ChromeAppListItem* ChromeAppListItemManager::FindLastChildInFolder(
 void ChromeAppListItemManager::AddChildItemToFolderItemMapping(
     ChromeAppListItem* child_item,
     const std::string& dst_folder) {
-  DCHECK(!dst_folder.empty());
+  CHECK(!dst_folder.empty(), base::NotFatalUntil::M160);
 
   // Find the target folder's children.
   auto iter = folder_item_mappings_.find(dst_folder);
-  DCHECK(iter != folder_item_mappings_.end());
+  if (iter == folder_item_mappings_.end()) {
+    return;
+  }
   std::vector<raw_ptr<ChromeAppListItem, VectorExperimental>>*
       sorted_children_ptr = &iter->second;
 
@@ -165,17 +170,21 @@ void ChromeAppListItemManager::AddChildItemToFolderItemMapping(
 void ChromeAppListItemManager::RemoveChildFromFolderItemMapping(
     ChromeAppListItem* child_item,
     const std::string& src_folder) {
-  DCHECK(!src_folder.empty());
+  CHECK(!src_folder.empty(), base::NotFatalUntil::M160);
 
   // Find the source folder's children.
   auto folder_item_mappings_iter = folder_item_mappings_.find(src_folder);
-  DCHECK(folder_item_mappings_iter != folder_item_mappings_.end());
+  if (folder_item_mappings_iter == folder_item_mappings_.end()) {
+    return;
+  }
   std::vector<raw_ptr<ChromeAppListItem, VectorExperimental>>*
       sorted_children_ptr = &folder_item_mappings_iter->second;
 
   auto children_array_iter =
       std::ranges::find(*sorted_children_ptr, child_item);
-  DCHECK(children_array_iter != sorted_children_ptr->cend());
+  if (children_array_iter == sorted_children_ptr->cend()) {
+    return;
+  }
 
   // Delete `child_item` from `src_folder`'s children list.
   sorted_children_ptr->erase(children_array_iter);
@@ -204,7 +213,7 @@ size_t ChromeAppListItemManager::GetItemSortOrderIndex(
   const syncer::StringOrdinal& position = child_item->position();
   const std::string& id = child_item->id();
 
-  DCHECK(position.IsValid());
+  CHECK(position.IsValid(), base::NotFatalUntil::M160);
   for (size_t index = 0; index < sorted_children.size(); ++index) {
     if (position.LessThan(sorted_children[index]->position()) ||
         (position.Equals(sorted_children[index]->position()) &&

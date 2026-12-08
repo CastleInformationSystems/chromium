@@ -9,6 +9,7 @@
 #include "base/debug/alias.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
+#include "base/metrics/histogram_functions.h"
 #include "base/threading/hang_watcher.h"
 #include "base/threading/thread_restrictions.h"
 #include "base/trace_event/memory_dump_manager.h"
@@ -16,6 +17,7 @@
 #include "content/browser/browser_child_process_host_impl.h"
 #include "content/browser/browser_thread_impl.h"
 #include "content/browser/child_process_host_impl.h"
+#include "content/browser/scheduler/browser_io_thread_delegate.h"
 #include "content/browser/service_host/utility_process_host.h"
 #include "content/public/browser/browser_child_process_host_iterator.h"
 #include "content/public/common/process_type.h"
@@ -31,8 +33,10 @@
 
 namespace content {
 
-BrowserProcessIOThread::BrowserProcessIOThread()
-    : base::Thread(BrowserThreadImpl::GetThreadName(BrowserThread::IO)) {
+BrowserProcessIOThread::BrowserProcessIOThread(
+    std::unique_ptr<BrowserIOThreadDelegate> delegate)
+    : base::Thread(BrowserThreadImpl::GetThreadName(BrowserThread::IO),
+                   std::move(delegate)) {
   // Not bound to creation thread.
   DETACH_FROM_THREAD(browser_thread_checker_);
 }
@@ -42,15 +46,15 @@ BrowserProcessIOThread::~BrowserProcessIOThread() {
 }
 
 void BrowserProcessIOThread::RegisterAsBrowserThread() {
-  DCHECK(IsRunning());
+  CHECK(IsRunning(), base::NotFatalUntil::M159);
 
-  DCHECK(!browser_thread_);
+  CHECK(!browser_thread_, base::NotFatalUntil::M159);
   browser_thread_.reset(
       new BrowserThreadImpl(BrowserThread::IO, task_runner()));
 }
 
 void BrowserProcessIOThread::AllowBlockingForTesting() {
-  DCHECK(!IsRunning());
+  CHECK(!IsRunning(), base::NotFatalUntil::M159);
   is_blocking_allowed_for_testing_ = true;
 }
 
@@ -127,10 +131,13 @@ void BrowserProcessIOThread::ProcessHostCleanUp() {
         continue;
       base::ScopedAllowBaseSyncPrimitives scoped_allow_base_sync_primitives;
       const base::TimeTicks start_time = base::TimeTicks::Now();
-      process.WaitForExitWithTimeout(
+      const bool exited = process.WaitForExitWithTimeout(
           base::Seconds(kMaxSecondsToWaitForNetworkProcess), nullptr);
       // Record time spent for the method call.
       base::TimeDelta network_wait_time = base::TimeTicks::Now() - start_time;
+      base::UmaHistogramTimes("Shutdown.NetworkService.WaitTime",
+                              network_wait_time);
+      base::UmaHistogramBoolean("Shutdown.NetworkService.TimedOut", !exited);
       DVLOG(1) << "Waited " << network_wait_time.InMilliseconds()
                << " ms for network service";
     }

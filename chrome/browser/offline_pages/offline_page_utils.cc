@@ -10,12 +10,9 @@
 
 #include "base/functional/bind.h"
 #include "base/location.h"
-#include "base/metrics/histogram_macros.h"
-#include "base/strings/string_number_conversions.h"
 #include "base/strings/string_util.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/time/time.h"
-#include "build/build_config.h"
 #include "chrome/browser/net/net_error_tab_helper.h"
 #include "chrome/browser/offline_pages/offline_page_mhtml_archiver.h"
 #include "chrome/browser/offline_pages/offline_page_model_factory.h"
@@ -32,17 +29,13 @@
 #include "components/offline_pages/core/offline_page_item_utils.h"
 #include "components/offline_pages/core/offline_page_model.h"
 #include "components/offline_pages/core/request_header/offline_page_header.h"
+#include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/navigation_entry.h"
 #include "content/public/browser/render_frame_host.h"
-#include "content/public/browser/render_process_host.h"
 #include "content/public/browser/web_contents.h"
 #include "net/base/mime_util.h"
-
-#if BUILDFLAG(IS_ANDROID)
-#include "chrome/browser/download/android/download_controller_base.h"
-#endif  // BUILDFLAG(IS_ANDROID)
 
 namespace offline_pages {
 namespace {
@@ -114,10 +107,6 @@ void DoCalculateSizeBetween(
 }  // namespace
 
 // static
-const base::FilePath::CharType OfflinePageUtils::kMHTMLExtension[] =
-    FILE_PATH_LITERAL("mhtml");
-
-// static
 void OfflinePageUtils::SelectPagesForURL(
     SimpleFactoryKey* key,
     const GURL& url,
@@ -187,8 +176,10 @@ bool OfflinePageUtils::IsShowingOfflinePreview(
 // static
 bool OfflinePageUtils::IsShowingDownloadButtonInErrorPage(
     content::WebContents* web_contents) {
+  tabs::TabInterface* const tab =
+      tabs::TabInterface::MaybeGetFromContents(web_contents);
   chrome_browser_net::NetErrorTabHelper* tab_helper =
-      chrome_browser_net::NetErrorTabHelper::FromWebContents(web_contents);
+      tab ? chrome_browser_net::NetErrorTabHelper::From(tab) : nullptr;
   return tab_helper && tab_helper->is_showing_download_button_in_error_page();
 }
 
@@ -199,7 +190,12 @@ GURL OfflinePageUtils::GetOriginalURLFromWebContents(
       web_contents->GetController().GetLastCommittedEntry();
   if (!entry || entry->GetRedirectChain().size() <= 1)
     return GURL();
-  return entry->GetRedirectChain().front();
+  const GURL& original_url = entry->GetRedirectChain().front();
+  if (!OfflinePageModel::CanSaveURL(original_url) ||
+      EqualsIgnoringFragment(original_url, entry->GetURL())) {
+    return GURL();
+  }
+  return original_url;
 }
 
 // static

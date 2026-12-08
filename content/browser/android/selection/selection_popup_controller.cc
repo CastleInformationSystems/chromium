@@ -12,6 +12,7 @@
 #include "base/feature_list.h"
 #include "content/browser/android/selection/composited_touch_handle_drawable.h"
 #include "content/browser/renderer_host/render_widget_host_view_android.h"
+#include "content/browser/renderer_host/text_input_manager.h"
 #include "content/browser/web_contents/web_contents_impl.h"
 #include "content/browser/web_contents/web_contents_view_android.h"
 #include "content/common/features.h"
@@ -19,8 +20,10 @@
 #include "content/public/browser/context_menu_params.h"
 #include "content/public/common/content_features.h"
 #include "third_party/blink/public/common/context_menu_data/edit_flags.h"
+#include "third_party/blink/public/common/features.h"
 #include "third_party/blink/public/mojom/context_menu/context_menu.mojom.h"
 #include "third_party/blink/public/mojom/input/input_handler.mojom.h"
+#include "ui/base/ime/text_input_flags.h"
 #include "ui/base/models/menu_model.h"
 #include "ui/base/mojom/menu_source_type.mojom.h"
 #include "ui/gfx/android/android_surface_control_compat.h"
@@ -75,13 +78,11 @@ JNI_SelectionPopupControllerImpl_IsMagnifierWithSurfaceControlSupported(
 
 static int64_t JNI_SelectionPopupControllerImpl_Init(
     JNIEnv* env,
-    const JavaRef<jobject>& obj,
-    const JavaRef<jobject>& jweb_contents) {
-  WebContents* web_contents = WebContents::FromJavaWebContents(jweb_contents);
-  DCHECK(web_contents);
+    WebContents* web_contents) {
+  CHECK(web_contents, base::NotFatalUntil::M159);
 
   // Owns itself and gets destroyed when |WebContentsDestroyed| is called.
-  auto* controller = new SelectionPopupController(env, obj, web_contents);
+  auto* controller = new SelectionPopupController(web_contents);
   controller->Initialize();
   return reinterpret_cast<intptr_t>(controller);
 }
@@ -106,26 +107,27 @@ SelectionPopupController* SelectionPopupController::FromWebContents(
       selection_popup_controller);
 }
 
-SelectionPopupController::SelectionPopupController(JNIEnv* env,
-                                                   const JavaRef<jobject>& obj,
-                                                   WebContents* web_contents)
-    : RenderWidgetHostConnector(web_contents) {
-  java_obj_ = JavaObjectWeakGlobalRef(env, obj);
-}
+SelectionPopupController::SelectionPopupController(WebContents* web_contents)
+    : RenderWidgetHostConnector(web_contents) {}
 
 SelectionPopupController::~SelectionPopupController() {
   JNIEnv* env = AttachCurrentThread();
-  ScopedJavaLocalRef<jobject> obj = java_obj_.get(env);
+  ScopedJavaLocalRef<jobject> obj = GetJavaObject(env);
   if (!obj.is_null()) {
-    Java_SelectionPopupControllerImpl_nativeSelectionPopupControllerDestroyed(
-        env, obj);
+    Java_SelectionPopupControllerImpl_destroyFromNative(env, obj);
   }
+}
+
+base::android::ScopedJavaLocalRef<jobject>
+SelectionPopupController::GetJavaObject(JNIEnv* env) const {
+  return Java_SelectionPopupControllerImpl_get(
+      env, reinterpret_cast<intptr_t>(this));
 }
 
 ScopedJavaLocalRef<jobject> SelectionPopupController::GetContext() const {
   JNIEnv* env = AttachCurrentThread();
 
-  ScopedJavaLocalRef<jobject> obj = java_obj_.get(env);
+  ScopedJavaLocalRef<jobject> obj = GetJavaObject(env);
   if (obj.is_null()) {
     return nullptr;
   }
@@ -219,7 +221,7 @@ void SelectionPopupController::UpdateRenderProcessConnection(
     return;
   }
   JNIEnv* env = AttachCurrentThread();
-  ScopedJavaLocalRef<jobject> obj = java_obj_.get(env);
+  ScopedJavaLocalRef<jobject> obj = GetJavaObject(env);
   if (obj.is_null()) {
     return;
   }
@@ -231,7 +233,7 @@ void SelectionPopupController::OnSelectionEvent(
     ui::SelectionEventType event,
     const gfx::RectF& selection_rect) {
   JNIEnv* env = AttachCurrentThread();
-  ScopedJavaLocalRef<jobject> obj = java_obj_.get(env);
+  ScopedJavaLocalRef<jobject> obj = GetJavaObject(env);
   if (obj.is_null()) {
     return;
   }
@@ -245,7 +247,7 @@ void SelectionPopupController::OnDragUpdate(
     const ui::TouchSelectionDraggable::Type type,
     const gfx::PointF& position) {
   JNIEnv* env = AttachCurrentThread();
-  ScopedJavaLocalRef<jobject> obj = java_obj_.get(env);
+  ScopedJavaLocalRef<jobject> obj = GetJavaObject(env);
   if (obj.is_null()) {
     return;
   }
@@ -256,7 +258,7 @@ void SelectionPopupController::OnDragUpdate(
 
 void SelectionPopupController::OnSelectionChanged(const std::string& text) {
   JNIEnv* env = AttachCurrentThread();
-  ScopedJavaLocalRef<jobject> obj = java_obj_.get(env);
+  ScopedJavaLocalRef<jobject> obj = GetJavaObject(env);
   if (obj.is_null()) {
     return;
   }
@@ -269,7 +271,7 @@ bool SelectionPopupController::ShowSelectionMenu(
     const ContextMenuParams& params,
     int handle_height) {
   JNIEnv* env = AttachCurrentThread();
-  ScopedJavaLocalRef<jobject> obj = java_obj_.get(env);
+  ScopedJavaLocalRef<jobject> obj = GetJavaObject(env);
   if (obj.is_null()) {
     return false;
   }
@@ -284,13 +286,20 @@ bool SelectionPopupController::ShowSelectionMenu(
   const bool from_mouse =
       params.source_type == ui::mojom::MenuSourceType::kMouse;
 
+  const bool from_keyboard =
+      params.source_type == ui::mojom::MenuSourceType::kKeyboard &&
+      base::FeatureList::IsEnabled(
+          blink::features::kAndroidKeyboardContextMenu);
+
   const bool from_selection_adjustment =
       params.source_type == ui::mojom::MenuSourceType::kAdjustSelection ||
       params.source_type == ui::mojom::MenuSourceType::kAdjustSelectionReset;
 
   // If source_type is not in the list then return.
-  if (!from_touch && !from_mouse && !from_selection_adjustment)
+  if (!from_touch && !from_mouse && !from_keyboard &&
+      !from_selection_adjustment) {
     return false;
+  }
 
   // Don't show paste pop-up for non-editable textarea.
   if (!params.is_editable && params.selection_text.empty()) {
@@ -301,34 +310,47 @@ bool SelectionPopupController::ShowSelectionMenu(
       !!(params.edit_flags & blink::ContextMenuDataEditFlags::kCanSelectAll);
   const bool can_edit_richly =
       !!(params.edit_flags & blink::ContextMenuDataEditFlags::kCanEditRichly);
-  const bool is_password_type =
+  bool is_password_type =
       params.form_control_type == blink::mojom::FormControlType::kInputPassword;
+  if (rwhva_) {
+    TextInputManager* text_input_manager = rwhva_->GetTextInputManager();
+    if (text_input_manager) {
+      const ui::mojom::TextInputState* state =
+          text_input_manager->GetTextInputState();
+      if (state &&
+          (state->flags & (ui::TEXT_INPUT_FLAG_HAS_BEEN_PASSWORD |
+                           ui::TEXT_INPUT_FLAG_HAS_BEEN_CUSTOM_PASSWORD))) {
+        is_password_type = true;
+      }
+    }
+  }
   const ScopedJavaLocalRef<jstring> jselected_text =
       ConvertUTF16ToJavaString(env, params.selection_text);
   const bool should_suggest =
       params.source_type == ui::mojom::MenuSourceType::kTouch ||
       params.source_type == ui::mojom::MenuSourceType::kLongPress;
 
-    extra_items_menu_model_.reset();
+  extra_items_menu_model_.reset();
+  if (selection_popup_delegate_) {
+    selection_popup_delegate_->OnShowSelectionPopup(*render_frame_host, params);
     extra_items_menu_model_ =
-        selection_popup_delegate_
-            ? selection_popup_delegate_->GetSelectionPopupExtraItems(
-                  *render_frame_host, params)
-            : nullptr;
-    ui::MenuModel* menu_model = extra_items_menu_model_.get();
-    menu_model_bridge_ = std::make_unique<ui::MenuModelBridge>(
-        menu_model ? menu_model->AsWeakPtr() : nullptr);
+        selection_popup_delegate_->GetSelectionPopupExtraItems(
+            *render_frame_host, params);
+  }
+  ui::MenuModel* menu_model = extra_items_menu_model_.get();
+  menu_model_bridge_ = std::make_unique<ui::MenuModelBridge>(
+      menu_model ? menu_model->AsWeakPtr() : nullptr);
 
-    Java_SelectionPopupControllerImpl_showSelectionMenu(
-        env, obj, params.x, params.y, params.selection_rect.x(),
-        params.selection_rect.y(), params.selection_rect.right(),
-        params.selection_rect.bottom(), handle_height, params.is_editable,
-        is_password_type, jselected_text, params.selection_start_offset,
-        can_select_all, can_edit_richly, should_suggest,
-        static_cast<int>(params.source_type),
-        render_frame_host->GetJavaRenderFrameHost(),
-        menu_model_bridge_->GetJavaObject());
-    return true;
+  Java_SelectionPopupControllerImpl_showSelectionMenu(
+      env, obj, params.x, params.y, params.selection_rect.x(),
+      params.selection_rect.y(), params.selection_rect.right(),
+      params.selection_rect.bottom(), handle_height, params.is_editable,
+      is_password_type, jselected_text, params.selection_start_offset,
+      can_select_all, can_edit_richly, should_suggest,
+      static_cast<int>(params.source_type),
+      render_frame_host->GetJavaRenderFrameHost(),
+      menu_model_bridge_->GetJavaObject());
+  return true;
 }
 
 void SelectionPopupController::OnSelectAroundCaretAck(
@@ -337,7 +359,7 @@ void SelectionPopupController::OnSelectAroundCaretAck(
     int surroundingTextLength,
     blink::mojom::SelectAroundCaretResultPtr result) {
   JNIEnv* env = AttachCurrentThread();
-  ScopedJavaLocalRef<jobject> obj = java_obj_.get(env);
+  ScopedJavaLocalRef<jobject> obj = GetJavaObject(env);
   if (obj.is_null()) {
     return;
   }
@@ -354,7 +376,7 @@ void SelectionPopupController::OnSelectAroundCaretAck(
 
 void SelectionPopupController::HidePopupsAndPreserveSelection() {
   JNIEnv* env = AttachCurrentThread();
-  ScopedJavaLocalRef<jobject> obj = java_obj_.get(env);
+  ScopedJavaLocalRef<jobject> obj = GetJavaObject(env);
   if (obj.is_null()) {
     return;
   }
@@ -366,7 +388,7 @@ void SelectionPopupController::HidePopupsAndPreserveSelection() {
 
 void SelectionPopupController::RestoreSelectionPopupsIfNecessary() {
   JNIEnv* env = AttachCurrentThread();
-  ScopedJavaLocalRef<jobject> obj = java_obj_.get(env);
+  ScopedJavaLocalRef<jobject> obj = GetJavaObject(env);
   if (obj.is_null()) {
     return;
   }
@@ -375,7 +397,7 @@ void SelectionPopupController::RestoreSelectionPopupsIfNecessary() {
 
 void SelectionPopupController::ChildLocalSurfaceIdChanged() {
   JNIEnv* env = AttachCurrentThread();
-  ScopedJavaLocalRef<jobject> obj = java_obj_.get(env);
+  ScopedJavaLocalRef<jobject> obj = GetJavaObject(env);
   if (obj.is_null()) {
     return;
   }

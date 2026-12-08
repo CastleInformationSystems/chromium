@@ -7,14 +7,18 @@ package org.chromium.chrome.browser.toolbar.bottom;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.cc.input.OffsetTag;
 import org.chromium.ui.modelutil.PropertyKey;
-import org.chromium.ui.modelutil.PropertyModel;
 import org.chromium.ui.modelutil.PropertyModel.WritableBooleanPropertyKey;
 import org.chromium.ui.modelutil.PropertyModel.WritableIntPropertyKey;
+import org.chromium.ui.modelutil.PropertyModel.WritableObjectPropertyKey;
 
 @NullMarked
 class BottomControlsProperties {
-    /** The height of the Android View in px. */
-    static final WritableIntPropertyKey ANDROID_VIEW_HEIGHT = new WritableIntPropertyKey();
+    /** The height of the Android View in px, not including padding. */
+    static final WritableIntPropertyKey ANDROID_VIEW_HEIGHT_NO_PADDING =
+            new WritableIntPropertyKey();
+
+    /** The bottom padding of the Android View in px, used for EdgeToEdge. */
+    static final WritableIntPropertyKey BOTTOM_PADDING = new WritableIntPropertyKey();
 
     /** The Y offset of the view in px. */
     static final WritableIntPropertyKey Y_OFFSET = new WritableIntPropertyKey();
@@ -33,21 +37,27 @@ class BottomControlsProperties {
             new WritableBooleanPropertyKey();
 
     /** Whether the view is obscured. */
-    static final PropertyModel.WritableBooleanPropertyKey IS_OBSCURED =
-            new PropertyModel.WritableBooleanPropertyKey();
+    static final WritableBooleanPropertyKey IS_OBSCURED = new WritableBooleanPropertyKey();
 
     /** The tag indicating that this layer should be moved by viz. */
-    static final PropertyModel.WritableObjectPropertyKey<OffsetTag> OFFSET_TAG =
-            new PropertyModel.WritableObjectPropertyKey<>();
+    static final WritableObjectPropertyKey<OffsetTag> OFFSET_TAG =
+            new WritableObjectPropertyKey<>();
+
+    /** Whether the top shadow should be visible. */
+    static final WritableBooleanPropertyKey SHOW_SHADOW = new WritableBooleanPropertyKey();
 
     static final PropertyKey[] ALL_KEYS =
             new PropertyKey[] {
-                ANDROID_VIEW_HEIGHT,
-                Y_OFFSET,
+                // go/keep-sorted start
+                ANDROID_VIEW_HEIGHT_NO_PADDING,
                 ANDROID_VIEW_TRANSLATE_Y,
                 ANDROID_VIEW_VISIBLE,
+                BOTTOM_PADDING,
                 COMPOSITED_VIEW_VISIBLE,
                 IS_OBSCURED,
-                OFFSET_TAG
+                OFFSET_TAG,
+                SHOW_SHADOW,
+                Y_OFFSET
+                // go/keep-sorted end
             };
 }

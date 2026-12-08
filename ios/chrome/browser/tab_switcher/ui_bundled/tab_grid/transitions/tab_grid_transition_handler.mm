@@ -6,6 +6,8 @@
 
 #import "base/check.h"
 #import "base/ios/block_types.h"
+#import "ios/chrome/browser/shared/coordinator/scene/state/browser_layout_state.h"
+#import "ios/chrome/browser/shared/public/commands/tab_grid_commands.h"
 #import "ios/chrome/browser/shared/public/features/features.h"
 #import "ios/chrome/browser/shared/ui/util/layout_guide_names.h"
 #import "ios/chrome/browser/shared/ui/util/named_guide.h"
@@ -60,10 +62,12 @@ enum class TabGridTransitionType {
 
   // Whether the transition is for an incognito tab.
   BOOL _incognito;
-
   // The top and bottom toolbar snapshot views.
   UIView* _topToolbarSnapshotView;
   UIView* _bottomToolbarSnapshotView;
+
+  // The browser layout state.
+  __weak BrowserLayoutState* _browserLayoutState;
 }
 
 #pragma mark - Public
@@ -75,7 +79,8 @@ enum class TabGridTransitionType {
             browserLayoutGuideCenter:
                 (LayoutGuideCenter*)browserLayoutGuideCenter
                  isRegularBrowserNTP:(BOOL)isRegularBrowserNTP
-                           incognito:(BOOL)incognito {
+                           incognito:(BOOL)incognito
+                  browserLayoutState:(BrowserLayoutState*)browserLayoutState {
   self = [super init];
   if (self) {
     _transitionType = TabGridTransitionType::kNormal;
@@ -92,6 +97,7 @@ enum class TabGridTransitionType {
     _browserLayoutGuideCenter = browserLayoutGuideCenter;
     _isRegularBrowserNTP = isRegularBrowserNTP;
     _incognito = incognito;
+    _browserLayoutState = browserLayoutState;
   }
   return self;
 }
@@ -154,9 +160,13 @@ enum class TabGridTransitionType {
                                   middleRect:contentAreaFrame];
   }
 
-  _bottomToolbarSnapshotView =
-      [self snapshotOfViewPortionBelowRect:browserLayout.view
-                                middleRect:contentAreaFrame];
+  CHECK(_browserLayoutState, base::NotFatalUntil::M155);
+  if (!IsChromeNextIaEnabled() ||
+      _browserLayoutState.toolbarPosition == ToolbarPosition::kBottom) {
+    _bottomToolbarSnapshotView =
+        [self snapshotOfViewPortionBelowRect:browserLayout.view
+                                  middleRect:contentAreaFrame];
+  }
 }
 
 // Performs the Browser to Tab Grid transition with a `completion` block.
@@ -193,6 +203,8 @@ enum class TabGridTransitionType {
 
 // Prepares items for the Browser to Tab Grid transition.
 - (void)prepareBrowserToTabGridTransition {
+  [_params->browser_layout_view_controller.view endEditing:YES];
+
   // Take the toolbar snapshots before adding the `_browserLayoutViewController`
   // to the hierarchy (since taking the snapshots forces a screen update). This
   // fixes some transition issues.
@@ -204,28 +216,79 @@ enum class TabGridTransitionType {
 // Prepares items for the Tab Grid to Browser transition.
 - (void)prepareTabGridToBrowserTransition {
   UIViewController* tabGrid = _params->tab_grid_view_controller;
+  UIViewController* parentViewController = _params->parent_view_controller;
   UIViewController* browserLayout = _params->browser_layout_view_controller;
+  UIView* appContentGuide = _params->app_content_view;
+
   if (IsChromeNextIaEnabled()) {
     // Remove from superview to ensure all constraints are gone.
     [browserLayout.view removeFromSuperview];
 
-    UIView* appContentGuide = _params->app_content_view;
-    browserLayout.view.frame = [tabGrid.view convertRect:appContentGuide.bounds
-                                                fromView:appContentGuide];
-    [tabGrid.view addSubview:browserLayout.view];
-    AddSameConstraints(browserLayout.view, appContentGuide);
+    if (IsFullscreenRefactoringEnabled()) {
+      browserLayout.view.frame =
+          [tabGrid.view convertRect:appContentGuide.bounds
+                           fromView:appContentGuide];
+    } else {
+      browserLayout.view.frame = appContentGuide.bounds;
+    }
   } else {
     browserLayout.view.frame = tabGrid.view.bounds;
-    [tabGrid.view addSubview:browserLayout.view];
   }
 
-  // Take the toolbar snapshots before adding the `_browserLayoutViewController`
-  // to the hierarchy (since taking the snapshots forces a screen update). This
-  // fixes some transition issues.
-  [self takeToolbarSnapshots];
+  if (_transitionType != TabGridTransitionType::kDisabledAnimation) {
+    // Taking a snapshot can take a few milliseconds during which a screen
+    // refresh can occur. If the browserLayout is added to the final position
+    // before taking the snapshot, it means that it will be visible in its final
+    // position before the animation starts. But it is also necessary to add it
+    // to the view hierarchy before taking a snapshot otherwise
+    // `-viewWillAppear` and
+    // `-viewDidDisappear` are called during the snapshot. The compromise is to
+    // add it below all the views so it is part of the view hierarchy but hidden
+    // by all the views.
+    CGRect browserLayoutOriginalFrame = browserLayout.view.frame;
+    UIView* sourceView = tabGrid.view;
+    if (IsChromeNextIaEnabled() && !IsFullscreenRefactoringEnabled()) {
+      sourceView = appContentGuide;
+    }
+    UIViewController* rootViewController =
+        tabGrid.view.window.rootViewController;
+    if (IsFullscreenRefactoringEnabled()) {
+      // Temporarily re-enable autoresizing so that the frame can be manually
+      // set for the snapshot.
+      browserLayout.view.translatesAutoresizingMaskIntoConstraints = YES;
+    }
+    browserLayout.view.frame =
+        [sourceView convertRect:browserLayoutOriginalFrame
+                         toView:rootViewController.view];
+    [rootViewController addChildViewController:browserLayout];
+    [rootViewController.view insertSubview:browserLayout.view atIndex:0];
+    if (IsFullscreenRefactoringEnabled()) {
+      // Running a layout here ensures that the toolbar frames are correct for
+      // the snapshots.
+      [browserLayout.view layoutIfNeeded];
+    }
+    [self takeToolbarSnapshots];
+    browserLayout.view.frame = browserLayoutOriginalFrame;
+  }
 
-  [tabGrid addChildViewController:browserLayout];
-  [tabGrid.view addSubview:browserLayout.view];
+  if (IsChromeNextIaEnabled()) {
+    [parentViewController addChildViewController:browserLayout];
+    [appContentGuide addSubview:browserLayout.view];
+    if (IsFullscreenRefactoringEnabled()) {
+      browserLayout.view.translatesAutoresizingMaskIntoConstraints = NO;
+      AddSameConstraints(browserLayout.view, appContentGuide);
+      [parentViewController.view layoutIfNeeded];
+    }
+  } else {
+    [tabGrid addChildViewController:browserLayout];
+    [tabGrid.view addSubview:browserLayout.view];
+    if (IsFullscreenRefactoringEnabled()) {
+      browserLayout.view.translatesAutoresizingMaskIntoConstraints = NO;
+      AddSameConstraints(browserLayout.view, tabGrid.view);
+      [tabGrid.view layoutIfNeeded];
+    }
+  }
+
   // `didMoveToParentViewController` is called in
   // `finalizeTabGridToBrowserTransition`, no need to call here.
   browserLayout.view.accessibilityViewIsModal = YES;
@@ -243,9 +306,13 @@ enum class TabGridTransitionType {
 
 // Takes all necessary actions to finish TabGrid to Browser transition.
 - (void)finalizeTabGridToBrowserTransition {
-  UIViewController* tabGrid = _params->tab_grid_view_controller;
   UIViewController* browserLayout = _params->browser_layout_view_controller;
-  [browserLayout didMoveToParentViewController:tabGrid];
+  UIViewController* parentViewController = _params->parent_view_controller;
+  [browserLayout didMoveToParentViewController:parentViewController];
+
+  if (_transitionType == TabGridTransitionType::kDisabledAnimation) {
+    [browserLayout.view layoutIfNeeded];
+  }
 
   [browserLayout setNeedsStatusBarAppearanceUpdate];
 }
@@ -354,7 +421,8 @@ enum class TabGridTransitionType {
       bottomToolbarSnapshotView:_bottomToolbarSnapshotView
           shouldScaleTopToolbar:scaleTopToolbar
                       incognito:_incognito
-               topToolbarHidden:topToolbarHidden];
+               topToolbarHidden:topToolbarHidden
+                 commandHandler:_params->handler];
 }
 
 // Returns a snapshot of the portion of the view that is above the given rect.

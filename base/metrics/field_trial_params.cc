@@ -19,6 +19,7 @@
 #include "base/metrics/field_trial_param_associator.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/metrics/metrics_hashes.h"
+#include "base/metrics/runtime_field_trial_overrides.h"
 #include "base/strings/escape.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/string_split.h"
@@ -72,9 +73,18 @@ void LogInvalidValue(const Feature& feature,
                      const std::string& param_name,
                      const std::string& value_as_string,
                      const std::string& default_value_as_string) {
+  std::string trial_name;
+  if (feature.IsRuntimeMutable()) {
+    if (auto* feature_list = FeatureList::GetInstance()) {
+      trial_name =
+          feature_list->GetControllingTrialInfoByFeatureName(feature.name)
+              .trial_name;
+    }
+  } else if (FieldTrial* trial = FeatureList::GetFieldTrial(feature)) {
+    trial_name = trial->trial_name();
+  }
   UmaHistogramSparse("Variations.FieldTriamParamsLogInvalidValue",
-                     static_cast<int>(base::HashFieldTrialName(
-                         FeatureList::GetFieldTrial(feature)->trial_name())));
+                     static_cast<int>(base::HashFieldTrialName(trial_name)));
   // To anyone noticing these crash dumps in the wild, these parameters come
   // from server-side experiment configuration. If you're seeing an increase it
   // is likely due to a bad experiment rollout rather than changes in the client
@@ -108,9 +118,9 @@ void LogInvalidEnumValue(const Feature& feature,
 
 bool AssociateFieldTrialParams(const std::string& trial_name,
                                const std::string& group_name,
-                               const FieldTrialParams& params) {
+                               FieldTrialParams params) {
   return FieldTrialParamAssociator::GetInstance()->AssociateFieldTrialParams(
-      trial_name, group_name, params);
+      trial_name, group_name, std::move(params));
 }
 
 bool AssociateFieldTrialParamsFromString(
@@ -142,21 +152,19 @@ bool AssociateFieldTrialParamsFromString(
     }
     std::string trial = decode_data_func(group_parts[0]);
     std::string group = decode_data_func(group_parts[1]);
-    auto trial_group = std::make_pair(trial, group);
-    if (trial_groups.find(trial_group) != trial_groups.end()) {
+    auto [_, inserted] = trial_groups.emplace(trial, group);
+    if (!inserted) {
       DLOG(ERROR) << StringPrintf(
           "A (trial, group) pair listed more than once. (%s, %s)",
           trial.c_str(), group.c_str());
       return false;
     }
-    trial_groups.insert(trial_group);
-    std::map<std::string, std::string> params;
+    FieldTrialParams params;
     for (size_t i = 0; i < key_values.size(); i += 2) {
-      std::string key = decode_data_func(key_values[i]);
-      std::string value = decode_data_func(key_values[i + 1]);
-      params[key] = value;
+      params[decode_data_func(key_values[i])] =
+          decode_data_func(key_values[i + 1]);
     }
-    bool result = AssociateFieldTrialParams(trial, group, params);
+    bool result = AssociateFieldTrialParams(trial, group, std::move(params));
     if (!result) {
       DLOG(ERROR) << "Failed to associate field trial params for group \""
                   << group << "\" in trial \"" << trial << "\"";
@@ -177,6 +185,22 @@ bool GetFieldTrialParamsByFeature(const Feature& feature,
                                   FieldTrialParams* params) {
   if (!FeatureList::IsEnabled(feature)) {
     return false;
+  }
+
+  if (feature.IsRuntimeMutable()) {
+    auto* feature_list = FeatureList::GetInstance();
+    if (feature_list) {
+      auto override_info =
+          feature_list->GetAssociatedRuntimeFieldTrialOverrideInfoByFeatureName(
+              feature.name);
+      if (override_info.has_value() && override_info.value()) {
+        if (override_info.value()->params().empty()) {
+          return false;
+        }
+        *params = override_info.value()->params();
+        return true;
+      }
+    }
   }
 
   FieldTrial* trial = FeatureList::GetFieldTrial(feature);

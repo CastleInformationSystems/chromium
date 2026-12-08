@@ -88,6 +88,8 @@ void MediaDevicesSelectionHandler::OnAudioDevicesChanged(
   PrefService* prefs = profile_->GetPrefs();
   audio_device_infos_ =
       devices.value_or(std::vector<media::AudioDeviceDescription>{});
+  media::AudioDeviceDescription::LocalizeDeviceDescriptions(
+      &audio_device_infos_);
   media_prefs::PreferenceRankAudioDeviceInfos(*prefs, audio_device_infos_);
   UpdateDevicesMenu(audio_device_infos_);
 }
@@ -107,12 +109,12 @@ void MediaDevicesSelectionHandler::SetWebUiForTest(content::WebUI* web_ui) {
 
 void MediaDevicesSelectionHandler::InitializeCaptureDevices(
     const base::ListValue& args) {
-  DCHECK_EQ(1U, args.size());
+  CHECK_EQ(1U, args.size(), base::NotFatalUntil::M162);
   if (!args[0].is_string()) {
     NOTREACHED();
   }
   const std::string& type = args[0].GetString();
-  DCHECK(!type.empty());
+  CHECK(!type.empty(), base::NotFatalUntil::M162);
 
   if (type == kAudio) {
     OnAudioDevicesChanged(

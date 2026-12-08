@@ -20,7 +20,7 @@ namespace {
 // Extracts the first 32 bits of a fingerprint string, excluding the fingerprint
 // format specifier - see the fingerprint format specification at
 // https://github.com/google/omaha/blob/master/doc/ServerProtocolV3.md
-uint32_t Trim(const std::string& fp) {
+uint32_t Trim(std::string_view fp) {
   const auto len_prefix = fp.find(".");
   if (len_prefix == std::string::npos) {
     return 0;
@@ -42,11 +42,13 @@ ComponentMetricsProvider::~ComponentMetricsProvider() = default;
 
 // static
 SystemProfileProto_ComponentId ComponentMetricsProvider::CrxIdToComponentId(
-    const std::string& app_id) {
+    std::string_view app_id) {
   static constexpr auto kComponentMap = base::MakeFixedFlatMap<
       std::string_view, SystemProfileProto_ComponentId>({
       {"aagaghndoahmfdbmfnajfklaomcanlnh",
        SystemProfileProto_ComponentId_REAL_TIME_URL_CHECKS_ALLOWLIST},
+      {"binbghhnflgglfabhjocbobkiignbgfh",
+       SystemProfileProto_ComponentId_DYNAMIC_RENDERER_PATCH_WINDOWS},
       {"bjbdkfoakgmkndalgpadobhgbhhoanho",
        SystemProfileProto_ComponentId_EPSON_INKJET_PRINTER_ESCPR},
       {"cdoopinbipdmaefofkedmagbfmdcjnaa",
@@ -95,8 +97,6 @@ SystemProfileProto_ComponentId ComponentMetricsProvider::CrxIdToComponentId(
        SystemProfileProto_ComponentId_STAR_CUPS_DRIVER},
       {"goaoclndmgofblfopkopecdpfhljclbd",
        SystemProfileProto_ComponentId_SODA_FR_FR},
-      {"gonpemdgkjcecdgbnaabipppbmgfggbe",
-       SystemProfileProto_ComponentId_FIRST_PARTY_SETS},
       {"hajigopbbjhghbfimgkfmpenfkclmohk",
        SystemProfileProto_ComponentId_AMOUNT_EXTRACTION_HEURISTIC_REGEXES},
       {"hfnkpimlhhgieaddgfemjhofmfblmnib",
@@ -150,8 +150,6 @@ SystemProfileProto_ComponentId ComponentMetricsProvider::CrxIdToComponentId(
        SystemProfileProto_ComponentId_PEPPER_FLASH},
       {"mjdmdobabdmfcbaakcaadileafkmifen",
        SystemProfileProto_ComponentId_RTANALYTICS_FULL},
-      {"neifaoindggfcjicffkgpmnlppeffabd",
-       SystemProfileProto_ComponentId_MEDIA_FOUNDATION_WIDEVINE_CDM},
       {"npdjjkjlcidkjlamlmmdelcjbcpdjocm",
        SystemProfileProto_ComponentId_RECOVERY},
       {"obedbbhbpmojnkanicioggnmelmoomoc",
@@ -174,6 +172,16 @@ SystemProfileProto_ComponentId ComponentMetricsProvider::CrxIdToComponentId(
        SystemProfileProto_ComponentId_FINGERPRINTING_PROTECTION_FILTER_RULES},
       {"lbimbicckdokpoicboneldipejkhjgdg",
        SystemProfileProto_ComponentId_TRANSLATE_KIT},
+      {"ceofaddefefcbblgcgnibnonglccbfja",
+       SystemProfileProto_ComponentId_MODEL_MANIFEST},
+      {"kpfeefaldebcckpkaeelpiecbjfpbmle",
+       SystemProfileProto_ComponentId_GEOLOCATION_PERMISSION_PREDICTIONS_MODEL},
+      {"omccndhloelimkeacgjfjaipjhnnogmb",
+       SystemProfileProto_ComponentId_CLIENT_SIDE_PHISHING_MODEL},
+      {"fmkegdflifakmolfcmpbohjhgpicfbol",
+       SystemProfileProto_ComponentId_NOTIFICATION_PERMISSION_PREDICTIONS_MODEL},
+      {"chjfeldfbijdbdeojjhodnibjnaohpdh",
+       SystemProfileProto_ComponentId_PHISHING_IMAGE_EMBEDDER_MODEL},
   });
 
   const auto result = kComponentMap.find(app_id);
@@ -184,7 +192,7 @@ SystemProfileProto_ComponentId ComponentMetricsProvider::CrxIdToComponentId(
 }
 
 // static
-uint32_t ComponentMetricsProvider::HashCohortId(const std::string& cohort_id) {
+uint32_t ComponentMetricsProvider::HashCohortId(std::string_view cohort_id) {
   return base::PersistentHash(cohort_id.substr(0, cohort_id.find_last_of(":")));
 }
 

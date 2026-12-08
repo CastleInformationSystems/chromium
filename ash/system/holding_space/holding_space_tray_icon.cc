@@ -11,14 +11,12 @@
 #include "ash/public/cpp/holding_space/holding_space_metrics.h"
 #include "ash/public/cpp/holding_space/holding_space_prefs.h"
 #include "ash/public/cpp/shelf_config.h"
-#include "ash/resources/vector_icons/vector_icons.h"
 #include "ash/shelf/shelf.h"
 #include "ash/shell.h"
 #include "ash/strings/grit/ash_strings.h"
 #include "ash/system/holding_space/holding_space_tray_icon_preview.h"
 #include "ash/system/tray/tray_constants.h"
 #include "base/barrier_closure.h"
-#include "base/containers/adapters.h"
 #include "base/containers/unique_ptr_adapters.h"
 #include "base/functional/bind.h"
 #include "base/i18n/rtl.h"
@@ -206,6 +204,8 @@ void HoldingSpaceTrayIcon::InitLayout() {
   // As holding space items are added to the model, child layers will be added
   // to `previews_container_` view's layer to represent them.
   previews_container_->SetPaintToLayer(ui::LAYER_NOT_DRAWN);
+  previews_container_->layer()->SetName(
+      "HoldingSpaceTrayIcon:PreviewsContainer");
 }
 
 void HoldingSpaceTrayIcon::UpdateDropTargetState(bool is_drop_target,
@@ -252,7 +252,7 @@ void HoldingSpaceTrayIcon::UpdateDropTargetState(bool is_drop_target,
 }
 
 void HoldingSpaceTrayIcon::UpdatePreviews(
-    const std::vector<const HoldingSpaceItem*> items) {
+    base::span<const HoldingSpaceItem* const> items) {
   // Cancel any in progress updates.
   previews_update_weak_factory_.InvalidateWeakPtrs();
 

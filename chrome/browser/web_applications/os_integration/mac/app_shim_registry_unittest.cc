@@ -4,15 +4,20 @@
 
 #include "chrome/browser/web_applications/os_integration/mac/app_shim_registry.h"
 
+#include <array>
+#include <string_view>
+
 #include "base/base64.h"
 #include "base/memory/raw_ptr.h"
+#include "base/memory/scoped_refptr.h"
+#include "base/strings/strcat.h"
 #include "base/strings/string_view_util.h"
 #include "base/test/metrics/histogram_tester.h"
 #include "base/test/test_future.h"
+#include "base/values.h"
 #include "chrome/browser/browser_process.h"
 #include "components/os_crypt/async/browser/os_crypt_async.h"
 #include "components/os_crypt/async/common/encryptor.h"
-#include "components/os_crypt/sync/os_crypt_mocker.h"
 #include "components/prefs/testing_pref_service.h"
 #include "content/public/test/browser_task_environment.h"
 #include "testing/gtest/include/gtest/gtest.h"
@@ -39,13 +44,11 @@ class AppShimRegistryTest : public testing::Test {
     local_state_ = std::make_unique<TestingPrefServiceSimple>();
     registry_ = std::make_unique<TestAppShimRegistry>(local_state_.get());
     registry_->RegisterLocalPrefs(local_state_->registry());
-    OSCryptMocker::SetUp();
   }
-  void TearDown() override { OSCryptMocker::TearDown(); }
 
  protected:
-  os_crypt_async::Encryptor GetEncryptor() {
-    base::test::TestFuture<os_crypt_async::Encryptor> future;
+  scoped_refptr<os_crypt_async::Encryptor> GetEncryptor() {
+    base::test::TestFuture<scoped_refptr<os_crypt_async::Encryptor>> future;
     g_browser_process->os_crypt_async()->GetInstance(future.GetCallback());
     return future.Take();
   }
@@ -365,27 +368,108 @@ TEST_F(AppShimRegistryTest, CodeDirectoryHashes) {
   const uint8_t other_cd_hash[] = {10, 11, 12, 13, 14, 15, 16, 17, 18, 19};
   base::FilePath profile_path("/x/y/z/Profile");
 
-  EXPECT_FALSE(VerifyCdHashForAppSync(app_id, cd_hash));
+  {
+    base::HistogramTester histogram_tester;
+    EXPECT_FALSE(VerifyCdHashForAppSync(app_id, cd_hash));
+    histogram_tester.ExpectUniqueSample(
+        "Apps.AppShimRegistry.VerifyCdHashResult",
+        AppShimRegistry::VerifyCdHashResult::kNoAppInfo, 1);
+  }
 
   // Saving code directory hash for an app that isn't in any profile should
   // be a noop.
   SaveCdHashForAppSync(app_id, cd_hash);
-  EXPECT_FALSE(VerifyCdHashForAppSync(app_id, cd_hash));
+  {
+    base::HistogramTester histogram_tester;
+    EXPECT_FALSE(VerifyCdHashForAppSync(app_id, cd_hash));
+    histogram_tester.ExpectUniqueSample(
+        "Apps.AppShimRegistry.VerifyCdHashResult",
+        AppShimRegistry::VerifyCdHashResult::kNoAppInfo, 1);
+  }
 
   // Install app in profile.
   registry_->OnAppInstalledForProfile(app_id, profile_path);
-  EXPECT_FALSE(VerifyCdHashForAppSync(app_id, cd_hash));
+  {
+    base::HistogramTester histogram_tester;
+    EXPECT_FALSE(VerifyCdHashForAppSync(app_id, cd_hash));
+    histogram_tester.ExpectUniqueSample(
+        "Apps.AppShimRegistry.VerifyCdHashResult",
+        AppShimRegistry::VerifyCdHashResult::kNoCdHash, 1);
+  }
 
   // Verify saving code directory hash.
   SaveCdHashForAppSync(app_id, cd_hash);
-  EXPECT_TRUE(VerifyCdHashForAppSync(app_id, cd_hash));
+  {
+    base::HistogramTester histogram_tester;
+    EXPECT_TRUE(VerifyCdHashForAppSync(app_id, cd_hash));
+    histogram_tester.ExpectUniqueSample(
+        "Apps.AppShimRegistry.VerifyCdHashResult",
+        AppShimRegistry::VerifyCdHashResult::kSuccess, 1);
+  }
 
   // Ensure that a different code directory hash is invalid for this app.
-  EXPECT_FALSE(VerifyCdHashForAppSync(app_id, other_cd_hash));
+  {
+    base::HistogramTester histogram_tester;
+    EXPECT_FALSE(VerifyCdHashForAppSync(app_id, other_cd_hash));
+    histogram_tester.ExpectUniqueSample(
+        "Apps.AppShimRegistry.VerifyCdHashResult",
+        AppShimRegistry::VerifyCdHashResult::kVerificationFailed, 1);
+  }
 
   // Verify uninstalling an app removes its code directory hash.
   EXPECT_TRUE(registry_->OnAppUninstalledForProfile(app_id, profile_path));
-  EXPECT_FALSE(VerifyCdHashForAppSync(app_id, cd_hash));
+  {
+    base::HistogramTester histogram_tester;
+    EXPECT_FALSE(VerifyCdHashForAppSync(app_id, cd_hash));
+    histogram_tester.ExpectUniqueSample(
+        "Apps.AppShimRegistry.VerifyCdHashResult",
+        AppShimRegistry::VerifyCdHashResult::kNoAppInfo, 1);
+  }
+}
+
+TEST_F(AppShimRegistryTest, CodeDirectoryHashesCorruptedRegistry) {
+  const std::string app_id("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+  const uint8_t cd_hash[] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9};
+  base::FilePath profile_path("/x/y/z/Profile");
+
+  // Install app in profile.
+  registry_->OnAppInstalledForProfile(app_id, profile_path);
+  SaveCdHashForAppSync(app_id, cd_hash);
+  EXPECT_TRUE(VerifyCdHashForAppSync(app_id, cd_hash));
+
+  // Corrupt the stored hash in prefs (not valid base64).
+  {
+    base::DictValue update = local_state_->GetDict("app_shims").Clone();
+    base::DictValue* app_info = update.FindDict(app_id);
+    ASSERT_TRUE(app_info);
+    app_info->Set("cdhash_hmac", "this-is-not-valid-base64");
+    local_state_->SetDict("app_shims", std::move(update));
+  }
+
+  {
+    base::HistogramTester histogram_tester;
+    EXPECT_FALSE(VerifyCdHashForAppSync(app_id, cd_hash));
+    histogram_tester.ExpectUniqueSample(
+        "Apps.AppShimRegistry.VerifyCdHashResult",
+        AppShimRegistry::VerifyCdHashResult::kDecodeFailure, 1);
+  }
+
+  // Corrupt the stored hash in prefs (valid base64 but wrong size).
+  {
+    base::DictValue update = local_state_->GetDict("app_shims").Clone();
+    base::DictValue* app_info = update.FindDict(app_id);
+    ASSERT_TRUE(app_info);
+    app_info->Set("cdhash_hmac", base::Base64Encode("short"));
+    local_state_->SetDict("app_shims", std::move(update));
+  }
+
+  {
+    base::HistogramTester histogram_tester;
+    EXPECT_FALSE(VerifyCdHashForAppSync(app_id, cd_hash));
+    histogram_tester.ExpectUniqueSample(
+        "Apps.AppShimRegistry.VerifyCdHashResult",
+        AppShimRegistry::VerifyCdHashResult::kUnexpectedSize, 1);
+  }
 }
 
 TEST_F(AppShimRegistryTest, CodeDirectoryHashesAsync) {
@@ -471,7 +555,7 @@ TEST_F(AppShimRegistryTest, CodeDirectoryHashesInvalidLength) {
   std::string encrypted_wrong_length_key;
   auto encryptor = GetEncryptor();
   EXPECT_TRUE(
-      encryptor.EncryptString(wrong_length_key, &encrypted_wrong_length_key));
+      encryptor->EncryptString(wrong_length_key, &encrypted_wrong_length_key));
   local_state_->SetString("app_shims_cdhash_hmac_key",
                           base::Base64Encode(encrypted_wrong_length_key));
 
@@ -536,14 +620,14 @@ TEST_F(AppShimRegistryTest, CdHashKnownAnswers) {
       0x16, 0x17, 0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e, 0x1f,
   });
 
-  const auto encrypted = *GetEncryptor().EncryptString(
+  const auto encrypted = *GetEncryptor()->EncryptString(
       std::string(base::as_string_view(fixed_key)));
   local_state_->SetString("app_shims_cdhash_hmac_key",
                           base::Base64Encode(encrypted));
 
   // Pull the HMAC key back out and ensure it matches; this is required for the
   // known answers below to be correct.
-  const auto decrypted = *GetEncryptor().DecryptData(*base::Base64Decode(
+  const auto decrypted = *GetEncryptor()->DecryptData(*base::Base64Decode(
       local_state_->GetString("app_shims_cdhash_hmac_key")));
   EXPECT_EQ(base::as_byte_span(fixed_key), base::as_byte_span(decrypted));
 
@@ -562,6 +646,103 @@ TEST_F(AppShimRegistryTest, CdHashKnownAnswers) {
   // is also fixed, the base64ed HMAC should always exactly match this, which is
   // just base64(HMAC(fixed_key, cd_hash)).
   EXPECT_EQ(*app_hmac, "Do/4zxXTbETfH7WtoKyq+ffhSfgFt1M61QNE/YLB+bk=");
+}
+
+TEST_F(AppShimRegistryTest, NotificationPermissionStatus) {
+  using PermissionStatus = AppShimRegistry::NotificationPermissionStatus;
+  constexpr char kTransitionPrefix[] =
+      "Notifications.Permissions.AppShim.StatusTransition.";
+  const std::string app_id("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+  base::FilePath profile_path("/x/y/z/Profile A");
+
+  EXPECT_EQ(PermissionStatus::kNotDetermined,
+            registry_->GetNotificationPermissionStatusForApp(app_id));
+
+  // Saving permission status for an uninstalled app should be a no-op.
+  {
+    base::HistogramTester histogram_tester;
+    registry_->SaveNotificationPermissionStatusForApp(
+        app_id, PermissionStatus::kGranted);
+    EXPECT_EQ(PermissionStatus::kNotDetermined,
+              registry_->GetNotificationPermissionStatusForApp(app_id));
+    EXPECT_EQ(0, histogram_tester.GetTotalCountForPrefix(kTransitionPrefix));
+  }
+
+  registry_->OnAppInstalledForProfile(app_id, profile_path);
+  EXPECT_EQ(PermissionStatus::kNotDetermined,
+            registry_->GetNotificationPermissionStatusForApp(app_id));
+
+  // Every status round-trips through the registry unchanged, and each change
+  // to a different status records a transition (while saving the same status
+  // again does not).
+  struct Step {
+    PermissionStatus status;
+    std::string_view expected_old_variant;
+  };
+  for (const Step& step : std::to_array<Step>({
+           {PermissionStatus::kNotDetermined, ""},
+           {PermissionStatus::kPromptPending, "NotDetermined"},
+           {PermissionStatus::kImplicitlyDenied, "PromptPending"},
+           {PermissionStatus::kGranted, "ImplicitlyDenied"},
+           {PermissionStatus::kExplicitlyDenied, "Granted"},
+           {PermissionStatus::kExplicitlyDenied, ""},
+           {PermissionStatus::kImplicitlyDenied, "ExplicitlyDenied"},
+           {PermissionStatus::kNotDetermined, "ImplicitlyDenied"},
+       })) {
+    base::HistogramTester histogram_tester;
+    registry_->SaveNotificationPermissionStatusForApp(app_id, step.status);
+    EXPECT_EQ(step.status,
+              registry_->GetNotificationPermissionStatusForApp(app_id));
+    if (step.expected_old_variant.empty()) {
+      EXPECT_EQ(0, histogram_tester.GetTotalCountForPrefix(kTransitionPrefix));
+    } else {
+      EXPECT_EQ(1, histogram_tester.GetTotalCountForPrefix(kTransitionPrefix));
+      histogram_tester.ExpectUniqueSample(
+          base::StrCat({kTransitionPrefix, step.expected_old_variant}),
+          step.status, 1);
+    }
+  }
+}
+
+TEST_F(AppShimRegistryTest, NotificationBubbleAutoOpenCount) {
+  using PermissionStatus = AppShimRegistry::NotificationPermissionStatus;
+  const std::string app_id("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+  base::FilePath profile_path("/x/y/z/Profile A");
+
+  EXPECT_EQ(0, registry_->GetNotificationBubbleAutoOpenCountForApp(app_id));
+
+  // Incrementing the counter for an uninstalled app should be a no-op.
+  registry_->IncrementNotificationBubbleAutoOpenCountForApp(app_id);
+  EXPECT_EQ(0, registry_->GetNotificationBubbleAutoOpenCountForApp(app_id));
+
+  registry_->OnAppInstalledForProfile(app_id, profile_path);
+  EXPECT_EQ(0, registry_->GetNotificationBubbleAutoOpenCountForApp(app_id));
+
+  registry_->IncrementNotificationBubbleAutoOpenCountForApp(app_id);
+  registry_->IncrementNotificationBubbleAutoOpenCountForApp(app_id);
+  EXPECT_EQ(2, registry_->GetNotificationBubbleAutoOpenCountForApp(app_id));
+
+  // Non-granted permission status updates preserve the counter.
+  registry_->SaveNotificationPermissionStatusForApp(
+      app_id, PermissionStatus::kPromptPending);
+  registry_->SaveNotificationPermissionStatusForApp(
+      app_id, PermissionStatus::kImplicitlyDenied);
+  registry_->SaveNotificationPermissionStatusForApp(
+      app_id, PermissionStatus::kExplicitlyDenied);
+  EXPECT_EQ(2, registry_->GetNotificationBubbleAutoOpenCountForApp(app_id));
+
+  // Granting notification permission resets the counter to 0.
+  registry_->SaveNotificationPermissionStatusForApp(app_id,
+                                                    PermissionStatus::kGranted);
+  EXPECT_EQ(0, registry_->GetNotificationBubbleAutoOpenCountForApp(app_id));
+
+  // Uninstalling the app from all profiles also clears the counter.
+  registry_->SaveNotificationPermissionStatusForApp(
+      app_id, PermissionStatus::kImplicitlyDenied);
+  registry_->IncrementNotificationBubbleAutoOpenCountForApp(app_id);
+  EXPECT_EQ(1, registry_->GetNotificationBubbleAutoOpenCountForApp(app_id));
+  EXPECT_TRUE(registry_->OnAppUninstalledForProfile(app_id, profile_path));
+  EXPECT_EQ(0, registry_->GetNotificationBubbleAutoOpenCountForApp(app_id));
 }
 
 }  // namespace

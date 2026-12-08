@@ -39,6 +39,7 @@
 #include "chrome/credential_provider/gaiacp/logging.h"
 #include "chrome/credential_provider/gaiacp/reg_utils.h"
 #include "chrome/credential_provider/gaiacp/win_http_url_fetcher.h"
+#include "url/gurl.h"
 
 namespace credential_provider {
 
@@ -51,7 +52,7 @@ namespace {
 // retrying would not be needed, but this notification does not exist.
 const int kWaitForProfileCreationRetryCount = 30;
 
-constexpr int kProfilePictureSizes[] = {32, 40, 48, 96, 192, 240, 448};
+constexpr size_t kProfilePictureSizes[] = {32, 40, 48, 96, 192, 240, 448};
 
 std::string GetEncryptedRefreshToken(
     base::win::ScopedHandle::Handle logon_handle,
@@ -109,7 +110,7 @@ HRESULT GetUserAccountPicturePath(const std::wstring& sid,
 
 base::FilePath GetUserSizedAccountPictureFilePath(
     const base::FilePath& account_picture_path,
-    int size,
+    size_t size,
     const std::wstring& picture_extension) {
   return account_picture_path.Append(
       base::StrCat({L"GoogleAccountPicture_", base::NumberToWString(size),
@@ -151,240 +152,6 @@ HRESULT SaveProcessedProfilePictureToDisk(
   }
 
   return hr;
-}
-
-HRESULT CreateDirectoryWithRestrictedAccess(const base::FilePath& path) {
-  if (base::PathExists(path))
-    return S_OK;
-
-  SECURITY_DESCRIPTOR sd;
-  if (!::InitializeSecurityDescriptor(&sd, SECURITY_DESCRIPTOR_REVISION)) {
-    HRESULT hr = HRESULT_FROM_WIN32(::GetLastError());
-    LOGFN(ERROR) << "Failed to initialize sd hr=" << hr;
-    return E_FAIL;
-  }
-
-  PSID everyone_sid = nullptr;
-  PSID creator_owner_sid = nullptr;
-  PSID administrators_sid = nullptr;
-  SID_IDENTIFIER_AUTHORITY everyone_sid_id = SECURITY_WORLD_SID_AUTHORITY;
-  SID_IDENTIFIER_AUTHORITY creator_owner_sid_id =
-      SECURITY_CREATOR_SID_AUTHORITY;
-  SID_IDENTIFIER_AUTHORITY administrators_sid_id = SECURITY_NT_AUTHORITY;
-  BYTE real_owner_sid[SECURITY_MAX_SID_SIZE];
-  DWORD size_owner_sid = std::size(real_owner_sid);
-
-  HRESULT hr = S_OK;
-
-  // Get SIDs for Administrators, everyone, creator owner and local system.
-  if (!::AllocateAndInitializeSid(&everyone_sid_id, 1, SECURITY_WORLD_RID, 0, 0,
-                                  0, 0, 0, 0, 0, &everyone_sid) ||
-      !::AllocateAndInitializeSid(&creator_owner_sid_id, 1,
-                                  SECURITY_CREATOR_OWNER_RID, 0, 0, 0, 0, 0, 0,
-                                  0, &creator_owner_sid) ||
-      !::AllocateAndInitializeSid(
-          &administrators_sid_id, 2, SECURITY_BUILTIN_DOMAIN_RID,
-          DOMAIN_ALIAS_RID_ADMINS, 0, 0, 0, 0, 0, 0, &administrators_sid) ||
-      !::CreateWellKnownSid(WinLocalSystemSid, nullptr, real_owner_sid,
-                            &size_owner_sid)) {
-    hr = HRESULT_FROM_WIN32(::GetLastError());
-    LOGFN(ERROR) << "Failed to get well known sids hr=" << putHR(hr);
-  } else {
-    std::vector<EXPLICIT_ACCESS> ea;
-
-    // Only apply read access to the contents of the folder and not the folder
-    // itself. If read access is given to the folder, then users will be able
-    // to rename the folder (even though they are not allowed to delete it).
-    ea.push_back({GENERIC_READ | STANDARD_RIGHTS_READ,
-                  SET_ACCESS,
-                  SUB_CONTAINERS_AND_OBJECTS_INHERIT | INHERIT_ONLY_ACE,
-                  {nullptr, NO_MULTIPLE_TRUSTEE, TRUSTEE_IS_SID,
-                   TRUSTEE_IS_WELL_KNOWN_GROUP,
-                   reinterpret_cast<wchar_t*>(everyone_sid)}});
-
-    // Allow full access for administrators and creator owners.
-    ea.push_back(
-        {GENERIC_ALL | STANDARD_RIGHTS_ALL,
-         SET_ACCESS,
-         SUB_CONTAINERS_AND_OBJECTS_INHERIT,
-         {nullptr, NO_MULTIPLE_TRUSTEE, TRUSTEE_IS_SID, TRUSTEE_IS_GROUP,
-          reinterpret_cast<wchar_t*>(administrators_sid)}});
-    ea.push_back(
-        {GENERIC_ALL | STANDARD_RIGHTS_ALL,
-         SET_ACCESS,
-         SUB_CONTAINERS_AND_OBJECTS_INHERIT,
-         {nullptr, NO_MULTIPLE_TRUSTEE, TRUSTEE_IS_SID, TRUSTEE_IS_USER,
-          reinterpret_cast<wchar_t*>(creator_owner_sid)}});
-
-    PACL acl = nullptr;
-    DWORD err = ::SetEntriesInAcl(std::size(ea), ea.data(), nullptr, &acl);
-    if (ERROR_SUCCESS != errno) {
-      hr = HRESULT_FROM_WIN32(err);
-      LOGFN(ERROR) << "Failed set sids in acl hr=" << putHR(hr);
-    } else {
-      // Add the ACL to the security descriptor.
-      if (!::SetSecurityDescriptorDacl(&sd, TRUE, acl, FALSE)) {
-        hr = HRESULT_FROM_WIN32(::GetLastError());
-        LOGFN(ERROR) << "Failed to set dacl=" << path << " hr=" << putHR(hr);
-      } else {
-        // Make SYSTEM be the owner of this folder and all its children.
-        if (!::SetSecurityDescriptorOwner(&sd, real_owner_sid, FALSE)) {
-          hr = HRESULT_FROM_WIN32(::GetLastError());
-          LOGFN(ERROR) << "Can't set owner sid hr=" << putHR(hr);
-        } else {
-          // Don't inherit ACE from parents.
-          if (!::SetSecurityDescriptorControl(&sd, SE_DACL_PROTECTED,
-                                              SE_DACL_PROTECTED)) {
-            hr = HRESULT_FROM_WIN32(::GetLastError());
-            LOGFN(ERROR) << "Failed to remove inheritance on descriptor hr="
-                         << putHR(hr);
-          } else {
-            // Finally create the directory with the correct permissions.
-            SECURITY_ATTRIBUTES sa{sizeof(SECURITY_ATTRIBUTES), &sd, FALSE};
-            if (!::CreateDirectory(path.value().c_str(), &sa)) {
-              hr = HRESULT_FROM_WIN32(::GetLastError());
-              LOGFN(ERROR) << "Failed to create profile picture directory="
-                           << path << " hr=" << putHR(hr);
-            }
-          }
-        }
-      }
-
-      if (acl)
-        ::LocalFree(acl);
-    }
-
-    if (everyone_sid)
-      ::FreeSid(everyone_sid);
-    if (creator_owner_sid)
-      ::FreeSid(creator_owner_sid);
-    if (administrators_sid)
-      ::FreeSid(administrators_sid);
-  }
-
-  return hr;
-}
-
-HRESULT UpdateProfilePictures(const std::wstring& sid,
-                              const std::wstring& picture_url,
-                              bool force_update) {
-  DCHECK(!sid.empty());
-  DCHECK(!picture_url.empty());
-
-  // Try to download profile pictures of all required sizes for windows.
-  // Needed profile picture sizes are in |kProfilePictureSizes|.
-  // The way Windows8+ stores profile pictures is the following:
-  // In |reg_utils.cc:kAccountPicturesRootRegKey| there is a registry key
-  // for each resolution of profile picture needed. The keys are names
-  // "Image[x]" where [x] is the resolution of the picture.
-  // Each key points to a profile picture of the correct resolution on disk.
-  // Generally the profile pictures are stored under:
-  // FOLDERID_PublicUserTiles\\{user sid}
-
-  std::wstring picture_url_path =
-      base::UTF8ToWide(GURL(base::AsStringPiece16(picture_url)).GetPath());
-  if (picture_url_path.size() <= 1) {
-    LOGFN(ERROR) << "Invalid picture url=" << picture_url;
-    return E_FAIL;
-  }
-
-  base::FilePath account_picture_path;
-  HRESULT hr = GetUserAccountPicturePath(sid, &account_picture_path);
-  if (FAILED(hr)) {
-    LOGFN(ERROR) << "Failed to get account picture known folder=" << putHR(hr);
-    return E_FAIL;
-  }
-
-  if (!base::PathExists(account_picture_path)) {
-    hr = CreateDirectoryWithRestrictedAccess(account_picture_path);
-    if (FAILED(hr)) {
-      LOGFN(ERROR) << "Failed to create profile picture directory="
-                   << account_picture_path << " hr=" << putHR(hr);
-      return hr;
-    }
-  }
-
-  std::wstring base_picture_extension = kDefaultProfilePictureFileExtension;
-
-  size_t last_period = picture_url_path.find_last_of('.');
-  if (last_period != std::string::npos)
-    base_picture_extension = picture_url_path.substr(last_period);
-
-  for (auto image_size : kProfilePictureSizes) {
-    base::FilePath target_picture_path = GetUserSizedAccountPictureFilePath(
-        account_picture_path, image_size, base_picture_extension);
-    bool needs_to_save_original =
-        force_update || !base::PathExists(target_picture_path);
-
-    // Skip if the file already exists and an update is not forced.
-    if (!needs_to_save_original) {
-      // Update the reg string for the image if it is not up to date.
-      wchar_t old_picture_path[MAX_PATH];
-      ULONG path_size = std::size(old_picture_path);
-      hr = GetAccountPictureRegString(sid, image_size, old_picture_path,
-                                      &path_size);
-      if (FAILED(hr) || target_picture_path.value() != old_picture_path) {
-        hr = SetAccountPictureRegString(sid, image_size,
-                                        target_picture_path.value());
-        if (FAILED(hr))
-          LOGFN(ERROR) << "SetAccountPictureRegString(pic) hr=" << putHR(hr);
-      }
-      continue;
-    }
-
-    std::size_t found = base::WideToUTF8(picture_url).rfind("=s");
-    std::string current_picture_url;
-    if (found != std::string::npos)
-      current_picture_url = base::WideToUTF8(picture_url).substr(0, found) +
-                            base::StringPrintf("=s%i", image_size);
-    else
-      // Fallback to default picture url if parsing fails.
-      current_picture_url = base::WideToUTF8(picture_url) +
-                            base::StringPrintf("=s%i", image_size);
-
-    auto fetcher = WinHttpUrlFetcher::Create(GURL(current_picture_url));
-    if (!fetcher) {
-      LOGFN(ERROR) << "Failed to create fetcher for=" << current_picture_url;
-      continue;
-    }
-
-    std::vector<char> response;
-    hr = fetcher->Fetch(&response);
-    if (FAILED(hr)) {
-      LOGFN(ERROR) << "fetcher.Fetch hr=" << putHR(hr);
-      continue;
-    }
-
-    if (needs_to_save_original) {
-      SaveProcessedProfilePictureToDisk(
-          target_picture_path, response,
-          base::BindOnce(
-              [](const std::wstring& sid, int image_size,
-                 const base::FilePath& picture_path,
-                 const std::vector<char>& picture_buffer) {
-                HRESULT hr = S_OK;
-                if (!base::WriteFile(picture_path,
-                                     std::string_view(picture_buffer.data(),
-                                                      picture_buffer.size()))) {
-                  LOGFN(ERROR) << "Failed to write profile picture to file="
-                               << picture_path;
-                  hr = HRESULT_FROM_WIN32(::GetLastError());
-                } else {
-                  // Finally update the registry to point to this profile
-                  // picture.
-                  HRESULT reg_hr = SetAccountPictureRegString(
-                      sid, image_size, picture_path.value());
-                  if (FAILED(reg_hr))
-                    LOGFN(ERROR) << "SetAccountPictureRegString(pic) hr="
-                                 << putHR(reg_hr);
-                }
-                return hr;
-              },
-              sid, image_size));
-    }
-  }
-
-  return S_OK;
 }
 
 }  // namespace
@@ -559,7 +326,7 @@ HRESULT ScopedUserProfile::SaveAccountInfo(const base::DictValue& properties) {
 
     // NOTE: |encrypted_data| is binary data, not null-terminate string.
     std::string encrypted_data =
-        GetEncryptedRefreshToken(token_.Get(), properties);
+        GetEncryptedRefreshToken(token_.get(), properties);
     if (encrypted_data.empty()) {
       LOGFN(ERROR) << "GetEncryptedRefreshToken returned empty string";
       return E_UNEXPECTED;
@@ -612,6 +379,153 @@ HRESULT ScopedUserProfile::SaveAccountInfo(const base::DictValue& properties) {
   return S_OK;
 }
 
+HRESULT ScopedUserProfile::UpdateProfilePictures(
+    const std::wstring& sid,
+    const std::wstring& picture_url,
+    bool force_update) {
+  DCHECK(!sid.empty());
+  DCHECK(!picture_url.empty());
+
+  // Try to download profile pictures of all required sizes for windows.
+  // Needed profile picture sizes are in |kProfilePictureSizes|.
+  // The way Windows8+ stores profile pictures is the following:
+  // In |reg_utils.cc:kAccountPicturesRootRegKey| there is a registry key
+  // for each resolution of profile picture needed. The keys are names
+  // "Image[x]" where [x] is the resolution of the picture.
+  // Each key points to a profile picture of the correct resolution on disk.
+  // Generally the profile pictures are stored under:
+  // FOLDERID_PublicUserTiles\\{user sid}
+
+  if (!ScopedUserProfile::IsValidPictureUrl(picture_url)) {
+    LOGFN(ERROR) << "Invalid picture url=" << picture_url;
+    return E_FAIL;
+  }
+
+  GURL gurl(base::AsStringPiece16(picture_url));
+  std::wstring picture_url_path = base::UTF8ToWide(gurl.GetPath());
+
+  base::FilePath account_picture_path;
+  HRESULT hr = GetUserAccountPicturePath(sid, &account_picture_path);
+  if (FAILED(hr)) {
+    LOGFN(ERROR) << "Failed to get account picture known folder=" << putHR(hr);
+    return E_FAIL;
+  }
+
+  if (!SecureCreateDirectory(account_picture_path,
+                             /*grant_read_on_children=*/true)) {
+    LOGFN(ERROR) << "Failed to create profile picture directory="
+                 << account_picture_path;
+    return E_FAIL;
+  }
+
+  std::wstring base_picture_extension = kDefaultProfilePictureFileExtension;
+
+  size_t last_period = picture_url_path.find_last_of('.');
+  if (last_period != std::string::npos) {
+    base_picture_extension = picture_url_path.substr(last_period);
+  }
+
+  for (auto image_size : kProfilePictureSizes) {
+    base::FilePath target_picture_path = GetUserSizedAccountPictureFilePath(
+        account_picture_path, image_size, base_picture_extension);
+    bool needs_to_save_original =
+        force_update || !base::PathExists(target_picture_path);
+
+    // Skip if the file already exists and an update is not forced.
+    if (!needs_to_save_original) {
+      // Update the reg string for the image if it is not up to date.
+      wchar_t old_picture_path[MAX_PATH];
+      ULONG path_size = std::size(old_picture_path);
+      hr = GetAccountPictureRegString(sid, image_size, old_picture_path,
+                                      &path_size);
+      if (FAILED(hr) || target_picture_path.value() != old_picture_path) {
+        hr = SetAccountPictureRegString(sid, image_size,
+                                        target_picture_path.value());
+        if (FAILED(hr)) {
+          LOGFN(ERROR) << "SetAccountPictureRegString(pic) hr=" << putHR(hr);
+        }
+      }
+      continue;
+    }
+
+    std::string current_picture_url =
+        ScopedUserProfile::BuildProfilePictureUrl(gurl, image_size);
+    if (current_picture_url.empty()) {
+      continue;
+    }
+
+    auto fetcher = WinHttpUrlFetcher::Create(GURL(current_picture_url));
+    if (!fetcher) {
+      LOGFN(ERROR) << "Failed to create fetcher for=" << current_picture_url;
+      continue;
+    }
+
+    std::vector<char> response;
+    hr = fetcher->Fetch(&response);
+    if (FAILED(hr)) {
+      LOGFN(ERROR) << "fetcher.Fetch hr=" << putHR(hr);
+      continue;
+    }
+
+    if (needs_to_save_original) {
+      SaveProcessedProfilePictureToDisk(
+          target_picture_path, response,
+          base::BindOnce(
+              [](const std::wstring& sid, size_t image_size,
+                 const base::FilePath& picture_path,
+                 const std::vector<char>& picture_buffer) {
+                HRESULT hr = S_OK;
+                if (!SecureCreateFile(
+                        picture_path,
+                        std::string_view(picture_buffer.data(),
+                                         picture_buffer.size()))) {
+                  LOGFN(ERROR) << "Failed to write profile picture to file="
+                               << picture_path;
+                  hr = HRESULT_FROM_WIN32(::GetLastError());
+                } else {
+                  // Finally update the registry to point to this profile
+                  // picture.
+                  HRESULT reg_hr = SetAccountPictureRegString(
+                      sid, image_size, picture_path.value());
+                  if (FAILED(reg_hr)) {
+                    LOGFN(ERROR) << "SetAccountPictureRegString(pic) hr="
+                                 << putHR(reg_hr);
+                  }
+                }
+                return hr;
+              },
+              sid, image_size));
+    }
+  }
+
+  return S_OK;
+}
+
+// static
+bool ScopedUserProfile::IsValidPictureUrl(const std::wstring& picture_url) {
+  GURL gurl(base::AsStringPiece16(picture_url));
+  if (!gurl.is_valid() || !gurl.DomainIs("googleusercontent.com")) {
+    return false;
+  }
+  return gurl.GetPath().size() > 1;
+}
+
+// static
+std::string ScopedUserProfile::BuildProfilePictureUrl(const GURL& url,
+                                                      size_t size) {
+  if (!url.is_valid()) {
+    return std::string();
+  }
+
+  std::string url_spec = url.spec();
+  std::size_t found = url_spec.rfind("=s");
+  if (found != std::string::npos) {
+    return base::StrCat(
+        {url_spec.substr(0, found), "=s", base::NumberToString(size)});
+  }
+  return base::StrCat({url_spec, "=s", base::NumberToString(size)});
+}
+
 ScopedUserProfile::ScopedUserProfile() = default;
 
 bool ScopedUserProfile::WaitForProfileCreation(const std::wstring& sid) {
@@ -622,7 +536,7 @@ bool ScopedUserProfile::WaitForProfileCreation(const std::wstring& sid) {
   for (int i = 0; i < kWaitForProfileCreationRetryCount; ++i) {
     ::Sleep(1000);
     DWORD length = std::size(profile_dir);
-    if (::GetUserProfileDirectoryW(token_.Get(), profile_dir, &length)) {
+    if (::GetUserProfileDirectoryW(token_.get(), profile_dir, &length)) {
       LOGFN(VERBOSE) << "GetUserProfileDirectoryW " << i << " " << profile_dir;
       created = true;
       break;

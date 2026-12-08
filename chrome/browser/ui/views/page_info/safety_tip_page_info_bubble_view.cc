@@ -7,9 +7,9 @@
 #include "base/functional/bind.h"
 #include "chrome/browser/lookalikes/safety_tip_ui_helper.h"
 #include "chrome/browser/platform_util.h"
-#include "chrome/browser/ui/browser.h"
-#include "chrome/browser/ui/browser_finder.h"
 #include "chrome/browser/ui/browser_window.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
 #include "chrome/browser/ui/views/accessibility/theme_tracking_non_accessible_image_view.h"
 #include "chrome/browser/ui/views/bubble_anchor_util_views.h"
 #include "chrome/browser/ui/views/chrome_layout_provider.h"
@@ -20,15 +20,12 @@
 #include "content/public/browser/navigation_handle.h"
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/base/resource/resource_bundle.h"
-#include "ui/gfx/color_utils.h"
 #include "ui/views/bubble/bubble_frame_view.h"
-#include "ui/views/controls/button/button.h"
 #include "ui/views/controls/button/md_text_button.h"
 #include "ui/views/controls/label.h"
 #include "ui/views/controls/styled_label.h"
 #include "ui/views/layout/box_layout.h"
 #include "ui/views/layout/box_layout_view.h"
-#include "ui/views/style/typography.h"
 #include "ui/views/widget/widget.h"
 #include "url/gurl.h"
 
@@ -91,8 +88,7 @@ SafetyTipPageInfoBubbleView::SafetyTipPageInfoBubbleView(
   auto header_view = std::make_unique<ThemeTrackingNonAccessibleImageView>(
       *bundle.GetImageSkiaNamed(IDR_SAFETY_TIP_ILLUSTRATION_LIGHT),
       *bundle.GetImageSkiaNamed(IDR_SAFETY_TIP_ILLUSTRATION_DARK),
-      base::BindRepeating(&views::BubbleDialogDelegate::background_color,
-                          base::Unretained(this)));
+      background_color());
   GetBubbleFrameView()->SetHeaderView(std::move(header_view));
 
   // Add text description.
@@ -190,9 +186,11 @@ void SafetyTipPageInfoBubbleView::RenderFrameDeleted(
     action_taken_ = SafetyTipInteraction::kCloseTab;
   }
 
-  // There's no great ClosedReason for this, so we use kUnspecified to signal
-  // that a more specific action_taken_ may have already been set.
-  GetWidget()->CloseWithReason(views::Widget::ClosedReason::kUnspecified);
+  if (!web_contents()->IsBeingDestroyed()) {
+    // There's no great ClosedReason for this, so we use kUnspecified to signal
+    // that a more specific action_taken_ may have already been set.
+    GetWidget()->CloseWithReason(views::Widget::ClosedReason::kUnspecified);
+  }
 }
 
 void SafetyTipPageInfoBubbleView::OnVisibilityChanged(
@@ -220,16 +218,13 @@ void SafetyTipPageInfoBubbleView::PrimaryPageChanged(content::Page& page) {
   GetWidget()->CloseWithReason(views::Widget::ClosedReason::kUnspecified);
 }
 
-void SafetyTipPageInfoBubbleView::DidChangeVisibleSecurityState() {
-  // Do nothing. (Base class closes the bubble.)
-}
-
 void ShowSafetyTipDialog(
     content::WebContents* web_contents,
     security_state::SafetyTipStatus safety_tip_status,
     const GURL& suggested_url,
     base::OnceCallback<void(SafetyTipInteraction)> close_callback) {
-  Browser* browser = chrome::FindBrowserWithTab(web_contents);
+  BrowserWindowInterface* browser =
+      GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(web_contents);
   if (!browser) {
     return;
   }
@@ -238,10 +233,10 @@ void ShowSafetyTipDialog(
       bubble_anchor_util::GetPageInfoAnchorConfiguration(
           browser, bubble_anchor_util::Anchor::kLocationBar);
   gfx::Rect anchor_rect =
-      std::holds_alternative<std::nullptr_t>(configuration.anchor)
+      configuration.anchor.IsNull()
           ? bubble_anchor_util::GetPageInfoAnchorRect(browser)
           : gfx::Rect();
-  gfx::NativeWindow parent_window = browser->window()->GetNativeWindow();
+  gfx::NativeWindow parent_window = browser->GetWindow()->GetNativeWindow();
   gfx::NativeView parent_view = platform_util::GetViewForWindow(parent_window);
 
   views::BubbleDialogDelegateView* bubble = new SafetyTipPageInfoBubbleView(
@@ -262,6 +257,6 @@ PageInfoBubbleViewBase* CreateSafetyTipBubbleForTesting(
     const GURL& suggested_url,
     base::OnceCallback<void(SafetyTipInteraction)> close_callback) {
   return new SafetyTipPageInfoBubbleView(
-      nullptr, gfx::Rect(), parent_view, web_contents, safety_tip_status,
-      suggested_url, std::move(close_callback));
+      views::BubbleAnchor(), gfx::Rect(), parent_view, web_contents,
+      safety_tip_status, suggested_url, std::move(close_callback));
 }

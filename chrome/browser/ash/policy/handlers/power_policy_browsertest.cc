@@ -25,7 +25,6 @@
 #include "chrome/browser/ash/profiles/profile_helper.h"
 #include "chrome/browser/policy/profile_policy_connector.h"
 #include "chrome/browser/profiles/profile.h"
-#include "chrome/browser/ui/browser.h"
 #include "chrome/test/base/testing_profile.h"
 #include "chromeos/ash/components/cryptohome/cryptohome_parameters.h"
 #include "chromeos/ash/components/dbus/dbus_thread_manager.h"
@@ -218,14 +217,14 @@ void PowerPolicyBrowserTestBase::StoreAndReloadUserPolicy() {
   session_manager_client()->set_user_policy(
       cryptohome::CreateAccountIdentifierFromAccountId(
           AccountId::FromUserEmail(user_policy_.policy_data().username())),
-      user_policy_.GetBlob());
+      login_manager::POLICY_DOMAIN_CHROME, user_policy_.GetBlob());
 
   // Reload user policy from session manager client and wait for the update to
   // take effect.
   RunClosureAndWaitForUserPolicyUpdate(
       base::BindOnce(&PowerPolicyBrowserTestBase::ReloadUserPolicy,
-                     base::Unretained(this), browser()->profile()),
-      browser()->profile());
+                     base::Unretained(this), browser()->GetProfile()),
+      browser()->GetProfile());
 }
 
 void PowerPolicyBrowserTestBase::
@@ -546,14 +545,13 @@ IN_PROC_BROWSER_TEST_F(PowerPolicyInSessionBrowserTest, AllowScreenWakeLocks) {
   pm::PowerManagementPolicy baseline_policy = power_manager_client()->policy();
 
   // Default settings should not report any wake locks.
-  pm::PowerManagementPolicy power_management_policy = baseline_policy;
   EXPECT_FALSE(baseline_policy.screen_wake_lock());
   EXPECT_FALSE(baseline_policy.dim_wake_lock());
   EXPECT_FALSE(baseline_policy.system_wake_lock());
 
   // Pretend an extension grabs a screen wake lock.
   const char kExtensionId[] = "abcdefghijklmnopabcdefghijlkmnop";
-  extensions::PowerAPI::Get(browser()->profile())
+  extensions::PowerAPI::Get(browser()->GetProfile())
       ->AddRequest(kExtensionId, extensions::api::power::Level::kDisplay);
 
   // The PowerAPI requests system wake lock asynchronously.

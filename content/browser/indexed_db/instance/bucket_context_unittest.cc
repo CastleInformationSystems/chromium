@@ -7,16 +7,15 @@
 #include <memory>
 #include <string>
 
-#include "base/files/scoped_temp_dir.h"
+#include "base/files/file_util.h"
 #include "base/run_loop.h"
+#include "base/strings/stringprintf.h"
+#include "base/test/gtest_util.h"
 #include "base/test/metrics/histogram_tester.h"
-#include "base/test/task_environment.h"
 #include "base/test/test_future.h"
 #include "components/services/storage/privileged/mojom/indexed_db_internals_types.mojom.h"
+#include "content/browser/indexed_db/indexed_db_test_base.h"
 #include "content/browser/indexed_db/instance/fake_transaction.h"
-#include "content/browser/indexed_db/instance/mock_blob_storage_context.h"
-#include "storage/browser/test/mock_quota_manager_proxy.h"
-#include "storage/browser/test/mock_special_storage_policy.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "third_party/blink/public/common/storage_key/storage_key.h"
 #include "url/gurl.h"
@@ -26,41 +25,15 @@ namespace content::indexed_db {
 using testing::SizeIs;
 using ITS = storage::mojom::IdbTransactionState;
 
-class BucketContextTest : public testing::Test {
+class BucketContextTest : public IndexedDBTestBase {
  public:
   BucketContextTest()
-      : task_environment_(base::test::TaskEnvironment::TimeSource::MOCK_TIME) {}
-
-  BucketContextTest(const BucketContextTest&) = delete;
-  BucketContextTest& operator=(const BucketContextTest&) = delete;
+      : IndexedDBTestBase(/*use_default_buckets=*/true, /*use_sqlite=*/false) {}
 
   void SetUp() override {
-    ASSERT_TRUE(temp_dir_.CreateUniqueTempDir());
-    quota_policy_ = base::MakeRefCounted<storage::MockSpecialStoragePolicy>();
-    quota_manager_ = base::MakeRefCounted<storage::MockQuotaManager>(
-        /*is_incognito=*/false, temp_dir_.GetPath(),
-        base::SingleThreadTaskRunner::GetCurrentDefault().get(),
-        quota_policy_.get());
-    quota_manager_proxy_ = base::MakeRefCounted<storage::MockQuotaManagerProxy>(
-        quota_manager_.get(),
-        base::SingleThreadTaskRunner::GetCurrentDefault().get());
-
-    bucket_context_ = CreateBucketContext();
-  }
-
-  std::unique_ptr<BucketContext> CreateBucketContext() {
-    storage::BucketInfo bucket_info = quota_manager_->CreateBucket(
-        storage::BucketInitParams::ForDefaultBucket(
-            blink::StorageKey::CreateFromStringForTesting(
-                "https://example.com")));
-    mojo::PendingRemote<storage::mojom::BlobStorageContext>
-        blob_storage_context;
-    mock_blob_storage_context_.Clone(
-        blob_storage_context.InitWithNewPipeAndPassReceiver());
-    return std::make_unique<BucketContext>(
-        bucket_info, base::FilePath(), BucketContext::Delegate(),
-        quota_manager_proxy_, std::move(blob_storage_context),
-        /*file_system_access_context=*/mojo::NullRemote());
+    IndexedDBTestBase::SetUp();
+    bucket_context_ = InitBucketContext(GetOrCreateBucket(GetTestStorageKey()),
+                                        /*create_backing_store=*/false);
   }
 
   void SetQuotaLeft(int64_t quota_manager_response) {
@@ -69,14 +42,7 @@ class BucketContextTest : public testing::Test {
   }
 
  protected:
-  base::test::TaskEnvironment task_environment_;
-
-  base::ScopedTempDir temp_dir_;
-  scoped_refptr<storage::MockSpecialStoragePolicy> quota_policy_;
-  scoped_refptr<storage::MockQuotaManager> quota_manager_;
-  scoped_refptr<storage::MockQuotaManagerProxy> quota_manager_proxy_;
-  MockBlobStorageContext mock_blob_storage_context_;
-  std::unique_ptr<BucketContext> bucket_context_;
+  base::WeakPtr<BucketContext> bucket_context_;
 };
 
 TEST_F(BucketContextTest, CanUseDiskSpaceQueuing) {
@@ -87,9 +53,12 @@ TEST_F(BucketContextTest, CanUseDiskSpaceQueuing) {
   base::test::TestFuture<bool> success_future;
   base::test::TestFuture<bool> success_future2;
   base::test::TestFuture<bool> success_future3;
-  bucket_context_->CheckCanUseDiskSpace(30, success_future.GetCallback());
-  bucket_context_->CheckCanUseDiskSpace(30, success_future2.GetCallback());
-  bucket_context_->CheckCanUseDiskSpace(50, success_future3.GetCallback());
+  bucket_context_->CheckCanUseDiskSpace(base::ByteSizeDelta(30),
+                                        success_future.GetCallback());
+  bucket_context_->CheckCanUseDiskSpace(base::ByteSizeDelta(30),
+                                        success_future2.GetCallback());
+  bucket_context_->CheckCanUseDiskSpace(base::ByteSizeDelta(50),
+                                        success_future3.GetCallback());
   ASSERT_FALSE(success_future.IsReady());
   ASSERT_FALSE(success_future2.IsReady());
   ASSERT_FALSE(success_future3.IsReady());
@@ -107,6 +76,43 @@ TEST_F(BucketContextTest, CanUseDiskSpaceQueuing) {
   tester.ExpectTotalCount("IndexedDB.QuotaCheckTime2.Success", 1);
 }
 
+TEST_F(BucketContextTest, CanUseZeroDiskSpaceWhenOverQuota) {
+  SetQuotaLeft(1);
+  base::test::TestFuture<void> usage_future;
+  quota_manager_proxy_->NotifyBucketModified(
+      storage::QuotaClientType::kIndexedDatabase,
+      bucket_context_->bucket_locator(), /*delta=*/2, base::Time::Now(),
+      usage_future.GetCallback());
+  ASSERT_TRUE(usage_future.Wait());
+
+  base::test::TestFuture<bool> success_future;
+  bucket_context_->CheckCanUseDiskSpace(base::ByteSizeDelta(),
+                                        success_future.GetCallback());
+  EXPECT_TRUE(success_future.Get());
+}
+
+TEST_F(BucketContextTest, CannotRequestNegativeDiskSpace) {
+  EXPECT_CHECK_DEATH(bucket_context_->CheckCanUseDiskSpace(
+      base::ByteSizeDelta(-1), base::DoNothing()));
+}
+
+TEST_F(BucketContextTest, ReadUsageFromDiskRecordsSizeHistograms) {
+  constexpr uint64_t kFileSize = base::MiB(2).InBytes();
+  const storage::BucketLocator& bucket_locator =
+      bucket_context_->bucket_locator();
+  const base::FilePath database_path = GetFilePathForTesting(bucket_locator);
+  ASSERT_TRUE(base::CreateDirectory(database_path));
+  ASSERT_TRUE(base::WriteFile(database_path.AppendASCII("data"),
+                              std::string(kFileSize, 'a')));
+
+  base::HistogramTester histogram_tester;
+  EXPECT_EQ(
+      BucketContext::ReadUsageFromDisk(bucket_locator, database_path.DirName()),
+      kFileSize);
+  histogram_tester.ExpectUniqueSample("IndexedDB.BackingStore.SizeOnDisk",
+                                      kFileSize / 1024, 1);
+}
+
 TEST_F(BucketContextTest, CanUseDiskSpaceCaching) {
   // Verify the limited authority that BucketContext has to approve
   // disk usage without checking the quota manager. First set the quota manager
@@ -116,7 +122,7 @@ TEST_F(BucketContextTest, CanUseDiskSpaceCaching) {
   SetQuotaLeft(kLargeSpace);
   {
     base::test::TestFuture<bool> success_future;
-    bucket_context_->CheckCanUseDiskSpace(kLargeSpace + 1,
+    bucket_context_->CheckCanUseDiskSpace(base::ByteSizeDelta(kLargeSpace + 1),
                                           success_future.GetCallback());
     EXPECT_FALSE(success_future.IsReady());
     EXPECT_FALSE(success_future.Get());
@@ -128,8 +134,8 @@ TEST_F(BucketContextTest, CanUseDiskSpaceCaching) {
   SetQuotaLeft(10);
   {
     base::test::TestFuture<bool> success_future;
-    bucket_context_->CheckCanUseDiskSpace(kLargeSpace / 2 + 1,
-                                          success_future.GetCallback());
+    bucket_context_->CheckCanUseDiskSpace(
+        base::ByteSizeDelta(kLargeSpace / 2 + 1), success_future.GetCallback());
     EXPECT_TRUE(success_future.IsReady());
     EXPECT_TRUE(success_future.Get());
   }
@@ -138,8 +144,8 @@ TEST_F(BucketContextTest, CanUseDiskSpaceCaching) {
   // authority has been exhausted, and hence this usage will not be approved.
   {
     base::test::TestFuture<bool> success_future;
-    bucket_context_->CheckCanUseDiskSpace(kLargeSpace / 2 + 1,
-                                          success_future.GetCallback());
+    bucket_context_->CheckCanUseDiskSpace(
+        base::ByteSizeDelta(kLargeSpace / 2 + 1), success_future.GetCallback());
     EXPECT_FALSE(success_future.IsReady());
     EXPECT_FALSE(success_future.Get());
   }
@@ -148,7 +154,7 @@ TEST_F(BucketContextTest, CanUseDiskSpaceCaching) {
   SetQuotaLeft(kLargeSpace);
   {
     base::test::TestFuture<bool> success_future;
-    bucket_context_->CheckCanUseDiskSpace(kLargeSpace / 4,
+    bucket_context_->CheckCanUseDiskSpace(base::ByteSizeDelta(kLargeSpace / 4),
                                           success_future.GetCallback());
     EXPECT_FALSE(success_future.IsReady());
     EXPECT_TRUE(success_future.Get());
@@ -159,7 +165,7 @@ TEST_F(BucketContextTest, CanUseDiskSpaceCaching) {
                                   2);
   {
     base::test::TestFuture<bool> success_future;
-    bucket_context_->CheckCanUseDiskSpace(kLargeSpace / 4,
+    bucket_context_->CheckCanUseDiskSpace(base::ByteSizeDelta(kLargeSpace / 4),
                                           success_future.GetCallback());
     EXPECT_FALSE(success_future.IsReady());
     EXPECT_TRUE(success_future.Get());
@@ -170,11 +176,12 @@ TEST_F(BucketContextTest, CanUseDiskSpaceWarmUp) {
   constexpr const int64_t kLargeSpace = 120;
   SetQuotaLeft(kLargeSpace);
 
-  bucket_context_->CheckCanUseDiskSpace(120, {});
+  bucket_context_->CheckCanUseDiskSpace(base::ByteSizeDelta(120), {});
   base::RunLoop().RunUntilIdle();
 
   base::test::TestFuture<bool> success_future;
-  bucket_context_->CheckCanUseDiskSpace(120, success_future.GetCallback());
+  bucket_context_->CheckCanUseDiskSpace(base::ByteSizeDelta(120),
+                                        success_future.GetCallback());
   EXPECT_TRUE(success_future.IsReady());
   EXPECT_TRUE(success_future.Get());
 }
@@ -184,7 +191,8 @@ TEST_F(BucketContextTest, BucketSpaceDecay) {
   SetQuotaLeft(kLargeSpace);
 
   base::test::TestFuture<bool> success_future;
-  bucket_context_->CheckCanUseDiskSpace(1, success_future.GetCallback());
+  bucket_context_->CheckCanUseDiskSpace(base::ByteSizeDelta(1),
+                                        success_future.GetCallback());
   EXPECT_TRUE(success_future.Get());
 
   const int64_t can_allot = bucket_context_->GetBucketSpaceToAllot();
@@ -321,23 +329,43 @@ TEST_F(BucketContextTest, MetadataRecordingStateHistory) {
 }
 
 TEST_F(BucketContextTest, OverrideShouldUseSqliteForTesting) {
-  auto is_sqlite_used_by_new_bucket = [this]() {
-    std::unique_ptr<BucketContext> bucket_context = CreateBucketContext();
-    std::ignore = bucket_context->InitBackingStore(/*create_if_missing=*/true);
-    return bucket_context->IsUsingSqlite();
+  {
+    // Toss out the override from the test fixture.
+    auto release = std::move(sqlite_override_);
+  }
+  int bucket_counter = 0;
+  auto create_new_bucket_context = [&]() {
+    storage::BucketInfo info =
+        GetOrCreateBucket(blink::StorageKey::CreateFromStringForTesting(
+            base::StringPrintf("https://test%d.example/", bucket_counter++)));
+    return InitBucketContext(info);
   };
-  bucket_context_->InitBackingStore(/*create_if_missing=*/true);
+  // `bucket_context_` was created before deleting `sqlite_override_`, so we
+  // have to make a new one to verify what happens without any override.
+  base::WeakPtr<BucketContext> bucket_context_no_override =
+      create_new_bucket_context();
   {
     base::AutoReset<std::optional<bool>> scoped_override =
         BucketContext::OverrideShouldUseSqliteForTesting(false);
-    EXPECT_FALSE(is_sqlite_used_by_new_bucket());
+    EXPECT_FALSE(create_new_bucket_context()->IsUsingSqlite());
   }
-  EXPECT_EQ(bucket_context_->IsUsingSqlite(), is_sqlite_used_by_new_bucket());
+  EXPECT_EQ(bucket_context_no_override->IsUsingSqlite(),
+            create_new_bucket_context()->IsUsingSqlite());
   {
     base::AutoReset<std::optional<bool>> scoped_override =
         BucketContext::OverrideShouldUseSqliteForTesting(true);
-    EXPECT_TRUE(is_sqlite_used_by_new_bucket());
+    EXPECT_TRUE(create_new_bucket_context()->IsUsingSqlite());
   }
+}
+
+TEST_F(BucketContextTest, InMemoryContextUsesSqliteByDefault) {
+  {
+    // Toss out the override from the test fixture.
+    auto release = std::move(sqlite_override_);
+  }
+  SetUpInMemoryContext();
+
+  EXPECT_TRUE(InitBucketContext()->IsUsingSqlite());
 }
 
 }  // namespace content::indexed_db

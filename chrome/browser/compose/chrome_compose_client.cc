@@ -15,6 +15,7 @@
 #include "base/strings/utf_string_conversion_utils.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/task/bind_post_task.h"
+#include "base/task/sequenced_task_runner.h"
 #include "base/task/thread_pool.h"
 #include "base/third_party/icu/icu_utf.h"
 #include "chrome/browser/compose/compose_enabling.h"
@@ -27,9 +28,9 @@
 #include "chrome/browser/segmentation_platform/segmentation_platform_service_factory.h"
 #include "chrome/browser/signin/identity_manager_factory.h"
 #include "chrome/browser/translate/chrome_translate_client.h"
-#include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_element_identifiers.h"
-#include "chrome/browser/ui/browser_finder.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
 #include "chrome/browser/ui/chrome_pages.h"
 #include "chrome/browser/ui/dialogs/browser_dialogs.h"
 #include "chrome/browser/ui/hats/hats_service_factory.h"
@@ -55,6 +56,7 @@
 #include "components/optimization_guide/core/optimization_guide_features.h"
 #include "components/optimization_guide/proto/features/compose.pb.h"
 #include "components/strings/grit/components_strings.h"
+#include "components/tabs/public/tab_interface.h"
 #include "components/unified_consent/pref_names.h"
 #include "components/unified_consent/url_keyed_data_collection_consent_helper.h"
 #include "content/public/browser/browser_thread.h"
@@ -63,7 +65,6 @@
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_contents_observer.h"
-#include "content/public/browser/web_contents_user_data.h"
 #include "mojo/public/cpp/bindings/callback_helpers.h"
 #include "services/metrics/public/cpp/ukm_recorder.h"
 #include "services/metrics/public/cpp/ukm_source_id.h"
@@ -126,7 +127,16 @@ void ChromeComposeClient::FieldChangeObserver::OnAfterTextFieldValueChanged(
   ++text_field_value_change_event_count_;
   if (text_field_value_change_event_count_ >=
       compose::GetComposeConfig().nudge_field_change_event_max) {
-    HideComposeNudges();
+    if (base::FeatureList::IsEnabled(
+            compose::features::kComposeHideComposeNudgesAsynchronously)) {
+      // This asynchronous call is to avoid reentrant AutofillManager::Observer
+      // calls. See crbug.com/501120730 for details.
+      base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+          FROM_HERE, base::BindOnce(&FieldChangeObserver::HideComposeNudges,
+                                    weak_ptr_factory_.GetWeakPtr()));
+    } else {
+      HideComposeNudges();
+    }
     text_field_value_change_event_count_ = 0;
   }
 }
@@ -141,8 +151,9 @@ void ChromeComposeClient::FieldChangeObserver::HideComposeNudges() {
          autofill::GetFillingProductFromSuggestionType(suggestions[0].type) ==
              autofill::FillingProduct::kCompose) ||
         skip_suggestion_type_for_test_) {
-      autofill_client->HideAutofillSuggestions(
-          autofill::SuggestionHidingReason::kFieldValueChanged);
+      autofill_client->HideSuggestions(
+          autofill::SuggestionHidingReason::kFieldValueChanged,
+          autofill::FillingProduct::kCompose);
     }
   }
 }
@@ -152,9 +163,16 @@ void ChromeComposeClient::FieldChangeObserver::SetSkipSuggestionTypeForTest(
   skip_suggestion_type_for_test_ = skip_suggestion_type;
 }
 
+DEFINE_USER_DATA(ChromeComposeClient);
+
+ChromeComposeClient::ChromeComposeClient(tabs::TabInterface& tab,
+                                         content::WebContents* web_contents)
+    : ChromeComposeClient(web_contents) {
+  scoped_unowned_user_data_.emplace(tab.GetUnownedUserDataHost(), *this);
+}
+
 ChromeComposeClient::ChromeComposeClient(content::WebContents* web_contents)
     : content::WebContentsObserver(web_contents),
-      content::WebContentsUserData<ChromeComposeClient>(*web_contents),
       profile_(
           Profile::FromBrowserContext(GetWebContents().GetBrowserContext())),
       nudge_tracker_(segmentation_platform::SegmentationPlatformServiceFactory::
@@ -195,6 +213,20 @@ ChromeComposeClient::~ChromeComposeClient() {
   // Let's ensure that happens before destroying anything else.
   sessions_.clear();
   debug_session_.reset();
+}
+
+// static
+ChromeComposeClient* ChromeComposeClient::From(tabs::TabInterface* tab) {
+  return tab ? Get(tab->GetUnownedUserDataHost()) : nullptr;
+}
+
+// static
+ChromeComposeClient* ChromeComposeClient::FromWebContents(
+    content::WebContents* web_contents) {
+  if (!web_contents) {
+    return nullptr;
+  }
+  return From(tabs::TabInterface::MaybeGetFromContents(web_contents));
 }
 
 void ChromeComposeClient::BindComposeDialog(
@@ -287,7 +319,7 @@ void ChromeComposeClient::ShowComposeDialog(
         GetWebContents().GetContainerBounds().OffsetFromOrigin());
 
     show_dialog_start_ = base::TimeTicks::Now();
-    DCHECK(active_compose_ids_.has_value());
+    CHECK(active_compose_ids_.has_value(), base::NotFatalUntil::M161);
     compose_dialog_controller_ = chrome::ShowComposeDialog(
         GetWebContents(), bounds_in_screen, active_compose_ids_.value());
   }
@@ -364,7 +396,9 @@ void ChromeComposeClient::CompleteFirstRun() {
 }
 
 void ChromeComposeClient::OpenComposeSettings() {
-  Browser* browser = chrome::FindBrowserWithTab(&GetWebContents());
+  BrowserWindowInterface* browser =
+      GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(
+          &GetWebContents());
   // `browser` should never be null here. This can only be triggered when there
   // is an active ComposeSession, which  is indirectly owned by the same
   // WebContents that holds the field that the Compose dialog is triggered from.
@@ -781,7 +815,9 @@ void ChromeComposeClient::DisableProactiveNudge() {
 }
 
 void ChromeComposeClient::OpenProactiveNudgeSettings() {
-  Browser* browser = chrome::FindBrowserWithTab(&GetWebContents());
+  BrowserWindowInterface* browser =
+      GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(
+          &GetWebContents());
   // `browser` should never be null here. This can only be triggered when there
   // is an active ComposeSession, which  is indirectly owned by the same
   // WebContents that holds the field that the Compose dialog is triggered from.
@@ -1019,5 +1055,3 @@ compose::ComposeHintMetadata ChromeComposeClient::GetComposeHintMetadata() {
 
   return compose::ComposeHintMetadata::default_instance();
 }
-
-WEB_CONTENTS_USER_DATA_KEY_IMPL(ChromeComposeClient);

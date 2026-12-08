@@ -19,13 +19,15 @@
 #include "components/autofill/core/browser/ml_model/autofill_ai/autofill_ai_model_cache.h"
 #include "components/autofill/core/browser/ml_model/autofill_ai/autofill_ai_model_executor.h"
 #include "components/autofill/core/browser/ml_model/autofill_ai/mock_autofill_ai_model_cache.h"
-#include "components/autofill/core/browser/test_utils/autofill_form_test_utils.h"
+#include "components/autofill/core/browser/test_utils/autofill_form_test_util.h"
 #include "components/autofill/core/common/autofill_features.h"
-#include "components/autofill/core/common/autofill_test_utils.h"
+#include "components/autofill/core/common/autofill_test_util.h"
 #include "components/autofill/core/common/form_data.h"
 #include "components/autofill/core/common/signatures.h"
 #include "components/optimization_guide/core/feature_registry/feature_registration.h"
 #include "components/optimization_guide/core/model_execution/test/mock_remote_model_executor.h"
+#include "components/optimization_guide/core/model_quality/model_quality_log_entry.h"
+#include "components/optimization_guide/core/model_quality/model_quality_prefs.h"
 #include "components/optimization_guide/core/model_quality/test_model_quality_logs_uploader_service.h"
 #include "components/optimization_guide/core/optimization_guide_proto_util.h"
 #include "components/optimization_guide/proto/features/common_quality_data.pb.h"
@@ -45,19 +47,40 @@ using optimization_guide::OptimizationGuideModelExecutionResultCallback;
 using optimization_guide::proto::AutofillAiTypeRequest;
 using optimization_guide::proto::AutofillAiTypeResponse;
 using ::testing::_;
+using ::testing::AllOf;
 using ::testing::An;
 using ::testing::ElementsAre;
+using ::testing::Field;
 using ::testing::IsEmpty;
+using ::testing::Pointee;
+using ::testing::Property;
 using MockOnModelExecutedCallback =
     base::MockCallback<base::OnceCallback<void(const FormGlobalId&)>>;
+
+// Creates a response populated with FieldTypeResponses described by the
+// provided pairs of (field_index, FieldType).
+AutofillAiTypeResponse CreateResponse(
+    std::vector<std::pair<int, FieldType>> response_descriptions) {
+  AutofillAiTypeResponse response;
+  for (auto [field_index, type] : response_descriptions) {
+    optimization_guide::proto::FieldTypeResponse* field_response =
+        response.add_field_responses();
+    field_response->set_field_index(field_index);
+    field_response->set_field_type(type);
+    field_response->add_all_field_types(type);
+  }
+  return response;
+}
 
 class AutofillAiModelExecutorImplTest : public testing::Test {
  public:
   AutofillAiModelExecutorImplTest() : mqls_uploader_(&local_state_) {
-    optimization_guide::model_execution::prefs::RegisterLocalStatePrefs(
+    // Disable PI shadow metrics by default, so no additional calls to the
+    // `model_executor()` are generated.
+    features.InitAndDisableFeature(features::kAutofillAiPrivateAiShadowMetric);
+    optimization_guide::RegisterModelQualityLocalStatePrefs(
         local_state_.registry());
-    optimization_guide::model_execution::prefs::RegisterProfilePrefs(
-        local_state_.registry());
+    optimization_guide::RegisterGenAiFeatures(local_state_.registry());
     engine_ = std::make_unique<AutofillAiModelExecutorImpl>(
         &model_cache_, &model_executor_, &mqls_uploader_);
   }
@@ -75,6 +98,7 @@ class AutofillAiModelExecutorImplTest : public testing::Test {
   }
 
  private:
+  base::test::ScopedFeatureList features;
   base::test::TaskEnvironment task_environment_;
   TestingPrefServiceSimple local_state_;
   test::AutofillUnitTestEnvironment autofill_test_env_;
@@ -89,12 +113,7 @@ TEST_F(AutofillAiModelExecutorImplTest, ValidResponse) {
   base::HistogramTester histogram_tester;
   const FormData form =
       test::GetFormData({.fields = {{.name = u"Passport number"}}});
-  AutofillAiTypeResponse response;
-  {
-    auto* field_response = response.add_field_responses();
-    field_response->set_field_type(PASSPORT_NUMBER);
-    field_response->set_field_index(0);
-  }
+  AutofillAiTypeResponse response = CreateResponse({{0, PASSPORT_NUMBER}});
 
   MockOnModelExecutedCallback on_model_executed;
   EXPECT_CALL(
@@ -121,18 +140,37 @@ TEST_F(AutofillAiModelExecutorImplTest, ValidResponse) {
       AutofillAiModelExecutionStatus::kSuccessNonEmptyResult, 1);
 }
 
+TEST_F(AutofillAiModelExecutorImplTest, PrivateAiServiceType) {
+  base::test::ScopedFeatureList scoped_feature_list(
+      features::kAutofillAiUsePrivateAi);
+
+  const FormData form =
+      test::GetFormData({.fields = {{.name = u"Passport number"}}});
+
+  EXPECT_CALL(
+      *model_executor(),
+      ExecuteModel(
+          optimization_guide::ModelBasedCapabilityKey::kFormsClassifications, _,
+          Field(&optimization_guide::ModelExecutionOptions::service_type,
+                optimization_guide::ModelExecutionServiceType::kPrivateAi),
+          An<OptimizationGuideModelExecutionResultCallback>()))
+      .WillOnce(base::test::RunOnceCallback<3>(
+          OptimizationGuideModelExecutionResult(),
+          /*log_entry=*/nullptr));
+
+  MockOnModelExecutedCallback on_model_executed;
+  EXPECT_CALL(on_model_executed, Run(form.global_id()));
+
+  engine()->GetPredictions(form, on_model_executed.Get(), std::nullopt);
+}
+
 // Tests that if the field index of a prediction is out of bounds of the
 // fields in the `FormData`, then nothing is written to the cache.
 TEST_F(AutofillAiModelExecutorImplTest, FieldIndexOutOfBounds) {
   base::HistogramTester histogram_tester;
   const FormData form =
       test::GetFormData({.fields = {{.name = u"Passport number"}}});
-  AutofillAiTypeResponse response;
-  {
-    auto* field_response = response.add_field_responses();
-    field_response->set_field_type(PASSPORT_NUMBER);
-    field_response->set_field_index(1);
-  }
+  AutofillAiTypeResponse response = CreateResponse({{1, PASSPORT_NUMBER}});
 
   MockOnModelExecutedCallback on_model_executed;
   EXPECT_CALL(
@@ -162,12 +200,7 @@ TEST_F(AutofillAiModelExecutorImplTest, FieldIndexNegative) {
   base::HistogramTester histogram_tester;
   const FormData form =
       test::GetFormData({.fields = {{.name = u"Passport number"}}});
-  AutofillAiTypeResponse response;
-  {
-    auto* field_response = response.add_field_responses();
-    field_response->set_field_type(PASSPORT_NUMBER);
-    field_response->set_field_index(-1);
-  }
+  AutofillAiTypeResponse response = CreateResponse({{-1, PASSPORT_NUMBER}});
 
   MockOnModelExecutedCallback on_model_executed;
   EXPECT_CALL(
@@ -198,17 +231,8 @@ TEST_F(AutofillAiModelExecutorImplTest, DuplicateFieldIndices) {
   const FormData form =
       test::GetFormData({.fields = {{.name = u"Passport number"},
                                     {.name = u"Passport issuing country"}}});
-  AutofillAiTypeResponse response;
-  {
-    auto* field_response = response.add_field_responses();
-    field_response->set_field_type(PASSPORT_NUMBER);
-    field_response->set_field_index(0);
-  }
-  {
-    auto* field_response = response.add_field_responses();
-    field_response->set_field_type(PASSPORT_ISSUING_COUNTRY);
-    field_response->set_field_index(0);
-  }
+  AutofillAiTypeResponse response =
+      CreateResponse({{0, PASSPORT_NUMBER}, {0, PASSPORT_ISSUING_COUNTRY}});
 
   MockOnModelExecutedCallback on_model_executed;
   EXPECT_CALL(
@@ -239,13 +263,11 @@ TEST_F(AutofillAiModelExecutorImplTest, OngoingRequestWithSameSignature) {
   // Two forms with different signatures and two different responses.
   const FormData form1 =
       test::GetFormData({.fields = {{.name = u"Passport number"}}});
-  AutofillAiTypeResponse response1;
-  response1.add_field_responses()->set_field_type(PASSPORT_NUMBER);
+  AutofillAiTypeResponse response1 = CreateResponse({{0, PASSPORT_NUMBER}});
 
   const FormData form2 =
       test::GetFormData({.fields = {{.name = u"First name"}}});
-  AutofillAiTypeResponse response2;
-  response2.add_field_responses()->set_field_type(NAME_FIRST);
+  AutofillAiTypeResponse response2 = CreateResponse({{0, NAME_FIRST}});
 
   ASSERT_NE(CalculateFormSignature(form1), CalculateFormSignature(form2));
 
@@ -366,11 +388,7 @@ TEST_F(AutofillAiModelExecutorImplTest, MqlsUpload) {
   stripped_form->set_form_signature(*CalculateFormSignature(form));
   stripped_form->add_fields()->set_field_signature(
       *CalculateFieldSignatureForField(form.fields()[0]));
-  AutofillAiTypeResponse response;
-  optimization_guide::proto::FieldTypeResponse* field_response =
-      response.add_field_responses();
-  field_response->set_field_type(PASSPORT_NUMBER);
-  field_response->set_field_index(0);
+  AutofillAiTypeResponse response = CreateResponse({{0, PASSPORT_NUMBER}});
 
   MockOnModelExecutedCallback on_model_executed;
   EXPECT_CALL(*model_executor(), ExecuteModel)
@@ -381,14 +399,16 @@ TEST_F(AutofillAiModelExecutorImplTest, MqlsUpload) {
           /*log_entry=*/nullptr));
   engine()->GetPredictions(form, on_model_executed.Get(), std::nullopt);
 
-  const std::vector<
-      std::unique_ptr<optimization_guide::proto::LogAiDataRequest>>&
-      uploaded_logs = mqls_uploader().uploaded_logs();
-  ASSERT_EQ(uploaded_logs.size(), 1u);
-  const optimization_guide::proto::FormsClassificationsLoggingData& log =
-      uploaded_logs[0]->forms_classifications();
-  EXPECT_THAT(log.request(), EqualsProto(expected_request));
-  EXPECT_THAT(log.response(), EqualsProto(response));
+  EXPECT_THAT(
+      mqls_uploader().uploaded_logs(),
+      ElementsAre(Pointee(Property(
+          &optimization_guide::proto::LogAiDataRequest::forms_classifications,
+          AllOf(Property(&optimization_guide::proto::
+                             FormsClassificationsLoggingData::request,
+                         EqualsProto(expected_request)),
+                Property(&optimization_guide::proto::
+                             FormsClassificationsLoggingData::response,
+                         EqualsProto(response)))))));
 }
 
 // Tests that no MQLS log is sent if the server returned with an error.
@@ -419,6 +439,97 @@ TEST_F(AutofillAiModelExecutorImplTest, NoMqlsUploadOnError) {
   engine()->GetPredictions(form, on_model_executed.Get(), std::nullopt);
 
   EXPECT_THAT(mqls_uploader().uploaded_logs(), IsEmpty());
+}
+
+// Tests that when PI and non-PI inference returns the same result, "true" is
+// emitted to `kUmaAutofillAiModelExecutionPiShadowPrediction`.
+TEST_F(AutofillAiModelExecutorImplTest, PiShadowPrediction_Equal) {
+  base::test::ScopedFeatureList features;
+  features.InitWithFeatures(
+      /*enabled_features=*/{features::kAutofillAiPrivateAiShadowMetric},
+      /*disabled_features=*/{features::kAutofillAiUsePrivateAi});
+
+  const FormData form =
+      test::GetFormData({.fields = {{.name = u"Passport number"}}});
+  AutofillAiTypeResponse response = CreateResponse({{0, PASSPORT_NUMBER}});
+
+  EXPECT_CALL(
+      *model_executor(),
+      ExecuteModel(
+          optimization_guide::ModelBasedCapabilityKey::kFormsClassifications, _,
+          Field(&optimization_guide::ModelExecutionOptions::service_type,
+                optimization_guide::ModelExecutionServiceType::kDefault),
+          An<OptimizationGuideModelExecutionResultCallback>()))
+      .WillOnce(base::test::RunOnceCallback<3>(
+          OptimizationGuideModelExecutionResult(
+              optimization_guide::AnyWrapProto(response),
+              /*execution_info=*/nullptr),
+          /*log_entry=*/nullptr));
+  EXPECT_CALL(
+      *model_executor(),
+      ExecuteModel(
+          optimization_guide::ModelBasedCapabilityKey::kFormsClassifications, _,
+          Field(&optimization_guide::ModelExecutionOptions::service_type,
+                optimization_guide::ModelExecutionServiceType::kPrivateAi),
+          An<OptimizationGuideModelExecutionResultCallback>()))
+      .WillOnce(base::test::RunOnceCallback<3>(
+          OptimizationGuideModelExecutionResult(
+              optimization_guide::AnyWrapProto(response),
+              /*execution_info=*/nullptr),
+          /*log_entry=*/nullptr));
+
+  MockOnModelExecutedCallback on_model_executed;
+  base::HistogramTester histogram_tester;
+  engine()->GetPredictions(form, on_model_executed.Get(), std::nullopt);
+  histogram_tester.ExpectUniqueSample(
+      kUmaAutofillAiModelExecutionPiShadowPrediction, true, 1);
+}
+
+// Tests that when PI and non-PI inference returns different results, "false" is
+// emitted to `kUmaAutofillAiModelExecutionPiShadowPrediction`.
+TEST_F(AutofillAiModelExecutorImplTest, PiShadowPrediction_NotEqual) {
+  base::test::ScopedFeatureList features;
+  features.InitWithFeatures(
+      /*enabled_features=*/{features::kAutofillAiPrivateAiShadowMetric},
+      /*disabled_features=*/{features::kAutofillAiUsePrivateAi});
+
+  const FormData form =
+      test::GetFormData({.fields = {{.name = u"Passport number"}}});
+  AutofillAiTypeResponse response_non_pi =
+      CreateResponse({{0, PASSPORT_NUMBER}});
+  AutofillAiTypeResponse response_pi =
+      CreateResponse({{0, PASSPORT_ISSUING_COUNTRY}});
+
+  EXPECT_CALL(
+      *model_executor(),
+      ExecuteModel(
+          optimization_guide::ModelBasedCapabilityKey::kFormsClassifications, _,
+          Field(&optimization_guide::ModelExecutionOptions::service_type,
+                optimization_guide::ModelExecutionServiceType::kDefault),
+          An<OptimizationGuideModelExecutionResultCallback>()))
+      .WillOnce(base::test::RunOnceCallback<3>(
+          OptimizationGuideModelExecutionResult(
+              optimization_guide::AnyWrapProto(response_non_pi),
+              /*execution_info=*/nullptr),
+          /*log_entry=*/nullptr));
+  EXPECT_CALL(
+      *model_executor(),
+      ExecuteModel(
+          optimization_guide::ModelBasedCapabilityKey::kFormsClassifications, _,
+          Field(&optimization_guide::ModelExecutionOptions::service_type,
+                optimization_guide::ModelExecutionServiceType::kPrivateAi),
+          An<OptimizationGuideModelExecutionResultCallback>()))
+      .WillOnce(base::test::RunOnceCallback<3>(
+          OptimizationGuideModelExecutionResult(
+              optimization_guide::AnyWrapProto(response_pi),
+              /*execution_info=*/nullptr),
+          /*log_entry=*/nullptr));
+
+  MockOnModelExecutedCallback on_model_executed;
+  base::HistogramTester histogram_tester;
+  engine()->GetPredictions(form, on_model_executed.Get(), std::nullopt);
+  histogram_tester.ExpectUniqueSample(
+      kUmaAutofillAiModelExecutionPiShadowPrediction, false, 1);
 }
 
 }  // namespace

@@ -5,6 +5,8 @@
 #include "components/safe_browsing/content/browser/client_side_detection_service.h"
 
 #include <optional>
+#include <utility>
+#include <vector>
 
 #include "base/path_service.h"
 #include "base/test/bind.h"
@@ -19,8 +21,8 @@
 #include "chrome/test/base/platform_browser_test.h"
 #include "components/metrics/content/subprocess_metrics_provider.h"
 #include "components/prefs/pref_service.h"
-#include "components/safe_browsing/content/browser/client_side_phishing_model.h"
 #include "components/safe_browsing/content/common/safe_browsing.mojom.h"
+#include "components/safe_browsing/core/browser/client_side_detection/client_side_phishing_model.h"
 #include "components/safe_browsing/core/common/features.h"
 #include "components/safe_browsing/core/common/proto/client_model.pb.h"
 #include "components/safe_browsing/core/common/safe_browsing_prefs.h"
@@ -38,7 +40,7 @@
 #include "chrome/browser/ui/android/tab_model/tab_model.h"
 #include "chrome/browser/ui/android/tab_model/tab_model_list.h"
 #else
-#include "chrome/browser/ui/browser.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/test/base/ui_test_utils.h"
 #endif  // defined (
 
@@ -191,11 +193,11 @@ IN_PROC_BROWSER_TEST_F(ClientSideDetectionServiceBrowserTest,
 
   // Setup TargetEmbeddings.
   float threshold = 0.95;
-  tflite::task::vision::FeatureVector target_fv;
+  std::vector<float> target_embedding;
   for (int i = 0; i < 64; ++i) {
-    target_fv.add_value_float(i / 100.0);
+    target_embedding.push_back(i / 100.0);
   }
-  TargetEmbedding target(target_fv, threshold);
+  TargetEmbedding target(std::move(target_embedding), threshold);
   std::vector<TargetEmbedding> test_targets;
   test_targets.push_back(std::move(target));
 
@@ -206,6 +208,8 @@ IN_PROC_BROWSER_TEST_F(ClientSideDetectionServiceBrowserTest,
 
   // Case 1: ClientPhishingRequest's image embedding doesn't meet threshold.
   ClientPhishingRequest request = CreateMinimumClientPhishingRequest();
+  request.set_client_side_detection_type(
+      ClientSideDetectionType::IMAGE_EMBEDDING_MATCH);
 
   // Add an image_feature_embedding that will match.
   auto* features = request.mutable_image_feature_embedding();
@@ -221,6 +225,8 @@ IN_PROC_BROWSER_TEST_F(ClientSideDetectionServiceBrowserTest,
 
   // Case 2: Visual TFLite already flagged the page phishy.
   ClientPhishingRequest request2 = CreateMinimumClientPhishingRequest();
+  request2.set_client_side_detection_type(
+      ClientSideDetectionType::IMAGE_EMBEDDING_MATCH);
 
   // Add an image_feature_embedding that will match.
   auto* features2 = request2.mutable_image_feature_embedding();
@@ -251,14 +257,13 @@ IN_PROC_BROWSER_TEST_F(ClientSideDetectionServiceBrowserTest,
   LoadVisualTfLiteModel();
 
   ClientPhishingRequest request = CreateMinimumClientPhishingRequest();
+  request.set_client_side_detection_type(
+      ClientSideDetectionType::IMAGE_EMBEDDING_MATCH);
 
   // Setup TargetEmbeddings.
   float threshold = 0.95;
-  tflite::task::vision::FeatureVector target_fv;
-  for (int i = 0; i < 64; ++i) {
-    target_fv.add_value_float(0.1);
-  }
-  TargetEmbedding target(target_fv, threshold);
+  std::vector<float> target_embedding(64, 0.1f);
+  TargetEmbedding target(std::move(target_embedding), threshold);
   std::vector<TargetEmbedding> test_targets;
   test_targets.push_back(std::move(target));
   csd_service->SetTargetImageEmbeddingsForTesting(std::move(test_targets));

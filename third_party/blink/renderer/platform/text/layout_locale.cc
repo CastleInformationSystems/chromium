@@ -149,6 +149,13 @@ inline const char* LbValueFromStrictness(LineBreakStrictness strictness) {
   NOTREACHED();
 }
 
+inline UScriptCode NormalizeStylishVariants(UScriptCode script) {
+  if (script == USCRIPT_ARABIC_NASTALIQ) [[unlikely]] {
+    return USCRIPT_ARABIC;
+  }
+  return script;
+}
+
 }  // namespace
 
 static hb_language_t ToHarfbuzzLanguage(const AtomicString& locale) {
@@ -170,6 +177,8 @@ static const char* ToSkFontMgrLocale(UScriptCode script) {
       return "zh-Hans";
     case USCRIPT_TRADITIONAL_HAN:
       return "zh-Hant";
+    case USCRIPT_ARABIC_NASTALIQ:
+      return "und-Aran";
     default:
       return nullptr;
   }
@@ -179,7 +188,7 @@ const char* LayoutLocale::LocaleForSkFontMgr() const {
   if (!string_for_sk_font_mgr_.empty())
     return string_for_sk_font_mgr_.c_str();
 
-  if (const char* sk_font_mgr_locale = ToSkFontMgrLocale(script_)) {
+  if (const char* sk_font_mgr_locale = ToSkFontMgrLocale(script_for_font_)) {
     string_for_sk_font_mgr_ = sk_font_mgr_locale;
     DCHECK(!string_for_sk_font_mgr_.empty());
     return string_for_sk_font_mgr_.c_str();
@@ -277,7 +286,8 @@ void LayoutLocale::ComputeCaseMapLocale() const {
 LayoutLocale::LayoutLocale(const AtomicString& locale)
     : string_(locale),
       harfbuzz_language_(ToHarfbuzzLanguage(locale)),
-      script_(LocaleToScriptCodeForFontSelection(locale)) {}
+      script_for_font_(LocaleToScriptCodeForFontSelection(locale)),
+      script_(NormalizeStylishVariants(script_for_font_)) {}
 
 // static
 const LayoutLocale* LayoutLocale::Get(const AtomicString& locale) {
@@ -346,17 +356,21 @@ scoped_refptr<QuotesData> LayoutLocale::GetQuotesData() const {
   String normalized_lang = LocaleString();
   normalized_lang.Replace('-', '_');
 
-  // Try to find exact match
-  quotes_data_ = GetQuotesDataForLanguage(normalized_lang);
-
-  if (!quotes_data_) {
-    // No exact match, try to find without subtags.
-    wtf_size_t hyphen_offset = normalized_lang.rfind('_');
-    if (hyphen_offset == kNotFound) {
-      return nullptr;
-    }
+  // Try the exact locale first, then remove subtags one at a time.
+  wtf_size_t locale_length = normalized_lang.length();
+  while (locale_length) {
     quotes_data_ =
-        GetQuotesDataForLanguage(StringView(normalized_lang, 0, hyphen_offset));
+        GetQuotesDataForLanguage(StringView(normalized_lang, 0, locale_length));
+    if (quotes_data_) {
+      break;
+    }
+
+    // No exact match, try again without the last subtag.
+    wtf_size_t separator_offset = normalized_lang.rfind('_', locale_length - 1);
+    if (separator_offset == kNotFound) {
+      break;
+    }
+    locale_length = separator_offset;
   }
   return quotes_data_;
 }
@@ -364,8 +378,9 @@ scoped_refptr<QuotesData> LayoutLocale::GetQuotesData() const {
 AtomicString LayoutLocale::LocaleWithBreakKeyword(
     LineBreakStrictness strictness,
     bool use_phrase) const {
-  if (string_.empty())
+  if (string_.empty() && strictness == LineBreakStrictness::kDefault) {
     return string_;
+  }
 
   // uloc_setKeywordValue_58 has a problem to handle "@" in the original
   // string. crbug.com/697859
@@ -389,7 +404,7 @@ AtomicString LayoutLocale::LocaleWithBreakKeyword(
         : ULocaleKeywordBuilder(locale.Utf8()) {}
 
     AtomicString ToAtomicString() const {
-      return AtomicString::FromUTF8(base::as_byte_span(buffer_).first(length_));
+      return AtomicString::FromUtf8(base::as_byte_span(buffer_).first(length_));
     }
 
     bool SetStrictness(LineBreakStrictness strictness) {
@@ -399,7 +414,7 @@ AtomicString LayoutLocale::LocaleWithBreakKeyword(
     }
 
     bool SetKeywordValue(const char* keyword_name, const char* value) {
-      ICUError status;
+      IcuError status;
       int32_t length_needed = uloc_setKeywordValue(
           keyword_name, value, buffer_.data(), buffer_.size(), &status);
       if (U_SUCCESS(status)) {

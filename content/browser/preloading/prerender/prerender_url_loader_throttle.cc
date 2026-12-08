@@ -4,12 +4,12 @@
 
 #include "content/browser/preloading/prerender/prerender_url_loader_throttle.h"
 
-#include "content/browser/preloading/prerender/prerender_features.h"
 #include "content/browser/preloading/prerender/prerender_final_status.h"
 #include "content/browser/preloading/prerender/prerender_host.h"
 #include "content/browser/preloading/prerender/prerender_host_registry.h"
 #include "content/browser/preloading/prerender/prerender_metrics.h"
 #include "content/browser/renderer_host/frame_tree_node.h"
+#include "content/browser/renderer_host/navigation_request.h"
 #include "content/browser/renderer_host/render_frame_host_delegate.h"
 
 namespace content {
@@ -21,10 +21,6 @@ PrerenderURLLoaderThrottle::PrerenderURLLoaderThrottle(
 // static
 std::unique_ptr<PrerenderURLLoaderThrottle>
 PrerenderURLLoaderThrottle::MaybeCreate(FrameTreeNodeId frame_tree_node_id) {
-  if (!features::UsePrefetchPrerenderIntegration()) {
-    return nullptr;
-  }
-
   auto* frame_tree_node = FrameTreeNode::GloballyFindByID(frame_tree_node_id);
   if (!frame_tree_node) {
     return nullptr;

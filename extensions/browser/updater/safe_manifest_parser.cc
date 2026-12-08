@@ -9,7 +9,6 @@
 #include <utility>
 
 #include "base/functional/bind.h"
-#include "base/metrics/histogram_macros.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/types/expected_macros.h"
 #include "base/values.h"
@@ -221,7 +220,6 @@ void ParseXmlDone(ParseUpdateManifestCallback callback,
   std::vector<const base::Value*> apps;
   data_decoder::GetAllXmlElementChildrenWithTag(
       root, GetXmlQualifiedName(gupdate_ns, "app"), &apps);
-  std::string error_msg;
   int prodversionmin_count = 0;
   for (const auto* app : apps) {
     UpdateManifestResult manifest_result;

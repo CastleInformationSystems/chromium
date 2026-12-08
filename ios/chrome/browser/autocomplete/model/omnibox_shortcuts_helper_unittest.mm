@@ -4,6 +4,8 @@
 
 #import "ios/chrome/browser/autocomplete/model/omnibox_shortcuts_helper.h"
 
+#import <iterator>
+
 #import "base/memory/scoped_refptr.h"
 #import "base/run_loop.h"
 #import "components/omnibox/browser/autocomplete_match.h"
@@ -152,9 +154,10 @@ TEST_F(OmniboxShortcutsHelperTest, SuccessfulNavigationAddsShortcut) {
   InitShortcutsBackend();
 
   scoped_refptr<FakeAutocompleteProvider> bookmark_provider =
-      new FakeAutocompleteProvider(AutocompleteProvider::Type::TYPE_BOOKMARK);
-  AutocompleteMatch bookmark_match(bookmark_provider.get(), 400, true,
-                                   AutocompleteMatchType::BOOKMARK_TITLE);
+      new FakeAutocompleteProvider(AutocompleteProvider::Type::kBookmark);
+  AutocompleteMatch bookmark_match(
+      bookmark_provider.get(), 400, true,
+      omnibox::AutocompleteMatchType::kBookmarkTitle);
 
   // Navigate to `bookmark_match` with `search_terms`.
   std::u16string search_terms = u"input";
@@ -175,9 +178,10 @@ TEST_F(OmniboxShortcutsHelperTest, UnsuccessfulNavigationDontAddShortcut) {
   InitShortcutsBackend();
 
   scoped_refptr<FakeAutocompleteProvider> bookmark_provider =
-      new FakeAutocompleteProvider(AutocompleteProvider::Type::TYPE_BOOKMARK);
-  AutocompleteMatch bookmark_match(bookmark_provider.get(), 400, true,
-                                   AutocompleteMatchType::BOOKMARK_TITLE);
+      new FakeAutocompleteProvider(AutocompleteProvider::Type::kBookmark);
+  AutocompleteMatch bookmark_match(
+      bookmark_provider.get(), 400, true,
+      omnibox::AutocompleteMatchType::kBookmarkTitle);
 
   // Navigate using `search_terms`.
   std::u16string search_terms = u"input";
@@ -214,9 +218,10 @@ TEST_F(OmniboxShortcutsHelperTest, SuccessfulNonOmniboxDontAddShortcut) {
   InitShortcutsBackend();
 
   scoped_refptr<FakeAutocompleteProvider> bookmark_provider =
-      new FakeAutocompleteProvider(AutocompleteProvider::Type::TYPE_BOOKMARK);
-  AutocompleteMatch bookmark_match(bookmark_provider.get(), 400, true,
-                                   AutocompleteMatchType::BOOKMARK_TITLE);
+      new FakeAutocompleteProvider(AutocompleteProvider::Type::kBookmark);
+  AutocompleteMatch bookmark_match(
+      bookmark_provider.get(), 400, true,
+      omnibox::AutocompleteMatchType::kBookmarkTitle);
 
   // Navigate to `bookmark_match` with `search_terms`.
   std::u16string search_terms = u"input";
@@ -233,4 +238,37 @@ TEST_F(OmniboxShortcutsHelperTest, SuccessfulNonOmniboxDontAddShortcut) {
   // Verify that the back button navigation is not added to the database.
   ASSERT_FALSE(ShortcutExists(search_terms));
   ASSERT_FALSE(changed_notified());
+}
+
+// Tests that search matches without search_terms_args (e.g. clipboard or voice
+// matches) do not cause a crash when added to the shortcuts database.
+TEST_F(OmniboxShortcutsHelperTest,
+       SearchMatchesWithoutSearchTermsArgsDoesNotCrash) {
+  InitShortcutsBackend();
+
+  omnibox::AutocompleteMatchType search_types[] = {
+      omnibox::AutocompleteMatchType::kClipboardText,
+      omnibox::AutocompleteMatchType::kClipboardImage,
+      omnibox::AutocompleteMatchType::kVoiceSuggest,
+  };
+
+  size_t i = 0;
+  for (auto type : search_types) {
+    scoped_refptr<FakeAutocompleteProvider> provider =
+        new FakeAutocompleteProvider(AutocompleteProvider::Type::kSearch);
+    AutocompleteMatch match(provider.get(), 400, true, type);
+    match.search_terms_args = nullptr;
+    match.destination_url = GURL("http://www.google.com/search?q=test");
+
+    std::u16string search_terms = u"input";
+    search_terms += (char16_t)('0' + i);
+    UseAutocompleteMatch(search_terms, match);
+
+    // This should not crash.
+    FinishCurrentNavigationSuccessfully();
+
+    // Verify that it was added.
+    ASSERT_TRUE(ShortcutExists(search_terms));
+    i++;
+  }
 }

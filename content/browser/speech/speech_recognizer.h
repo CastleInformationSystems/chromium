@@ -8,6 +8,7 @@
 #include "base/check.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/ref_counted.h"
+#include "base/memory/sanitized_object.h"
 #include "content/common/content_export.h"
 
 namespace media {
@@ -21,6 +22,9 @@ class SpeechRecognitionEventListener;
 // Handles speech recognition for a session (identified by |session_id|).
 class CONTENT_EXPORT SpeechRecognizer
     : public base::RefCountedThreadSafe<SpeechRecognizer> {
+  // TODO(b/495229724): Remove this once the bug is fixed.
+  SANITIZED_OBJECT();
+
  public:
   SpeechRecognizer(SpeechRecognitionEventListener* listener, int session_id);
 

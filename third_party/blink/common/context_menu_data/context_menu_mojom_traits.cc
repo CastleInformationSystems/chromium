@@ -9,21 +9,7 @@
 
 namespace mojo {
 
-// static
-bool StructTraits<blink::mojom::FormRendererIdDataView, uint64_t>::Read(
-    blink::mojom::FormRendererIdDataView data,
-    uint64_t* out) {
-  *out = data.id();
-  return true;
-}
 
-// static
-bool StructTraits<blink::mojom::FieldRendererIdDataView, uint64_t>::Read(
-    blink::mojom::FieldRendererIdDataView data,
-    uint64_t* out) {
-  *out = data.id();
-  return true;
-}
 
 // static
 bool StructTraits<blink::mojom::UntrustworthyContextMenuParamsDataView,
@@ -33,9 +19,9 @@ bool StructTraits<blink::mojom::UntrustworthyContextMenuParamsDataView,
   if (!data.ReadMediaType(&out->media_type) ||
       !data.ReadLinkUrl(&out->link_url) ||
       !data.ReadLinkText(&out->link_text) ||
-      !data.ReadImpression(&out->impression) ||
       !data.ReadUnfilteredLinkUrl(&out->unfiltered_link_url) ||
       !data.ReadSrcUrl(&out->src_url) ||
+      !data.ReadNodeBounds(&out->node_bounds) ||
       !data.ReadSelectionText(&out->selection_text) ||
       !data.ReadTitleText(&out->title_text) ||
       !data.ReadAltText(&out->alt_text) ||
@@ -50,7 +36,9 @@ bool StructTraits<blink::mojom::UntrustworthyContextMenuParamsDataView,
       !data.ReadSelectionRect(&out->selection_rect) ||
       !data.ReadFormControlType(&out->form_control_type) ||
       !data.ReadFormRendererId(&out->form_renderer_id) ||
-      !data.ReadFieldRendererId(&out->field_renderer_id)) {
+      !data.ReadFieldRendererId(&out->field_renderer_id) ||
+      !data.ReadImageReplacementFrameToken(
+          &out->image_replacement_frame_token)) {
     return false;
   }
 

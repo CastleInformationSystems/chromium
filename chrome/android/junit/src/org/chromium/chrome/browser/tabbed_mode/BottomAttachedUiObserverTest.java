@@ -17,6 +17,7 @@ import androidx.annotation.ColorInt;
 import androidx.annotation.Nullable;
 import androidx.core.graphics.Insets;
 import androidx.core.view.WindowInsetsCompat;
+import androidx.test.core.app.ApplicationProvider;
 
 import org.junit.Before;
 import org.junit.Rule;
@@ -36,21 +37,22 @@ import org.chromium.chrome.browser.browser_controls.BottomControlsStacker;
 import org.chromium.chrome.browser.browser_controls.BottomControlsStacker.LayerType;
 import org.chromium.chrome.browser.browser_controls.BrowserControlsStateProvider;
 import org.chromium.chrome.browser.browser_controls.BrowserControlsStateProvider.ControlsPosition;
-import org.chromium.chrome.browser.compositor.bottombar.OverlayPanel;
-import org.chromium.chrome.browser.compositor.bottombar.OverlayPanelStateProvider;
+import org.chromium.chrome.browser.compositor.overlay_panel.OverlayPanelStateProvider;
 import org.chromium.chrome.browser.contextualsearch.ContextualSearchManager;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.keyboard_accessory.AccessorySheetVisualStateProvider;
 import org.chromium.chrome.browser.keyboard_accessory.KeyboardAccessoryVisualStateProvider;
 import org.chromium.chrome.browser.keyboard_accessory.ManualFillingComponent;
 import org.chromium.chrome.browser.omnibox.suggestions.OmniboxSuggestionsVisualState;
+import org.chromium.chrome.browser.overlay_panel.PanelState;
 import org.chromium.components.browser_ui.bottomsheet.BottomSheetContent;
 import org.chromium.components.browser_ui.bottomsheet.BottomSheetController;
 import org.chromium.components.browser_ui.bottomsheet.BottomSheetController.SheetState;
 import org.chromium.ui.insets.InsetObserver;
 
+import java.util.Set;
+
 @RunWith(BaseRobolectricTestRunner.class)
-@DisableFeatures(ChromeFeatureList.NAV_BAR_COLOR_ANIMATION)
 public class BottomAttachedUiObserverTest {
     @Rule public MockitoRule mMockitoRule = MockitoJUnit.rule();
 
@@ -130,6 +132,7 @@ public class BottomAttachedUiObserverTest {
 
         mBottomAttachedUiObserver =
                 new BottomAttachedUiObserver(
+                        ApplicationProvider.getApplicationContext(),
                         mBottomControlsStacker,
                         mBrowserControlsStateProvider,
                         mContextualSearchManagerSupplier,
@@ -149,7 +152,7 @@ public class BottomAttachedUiObserverTest {
 
     @Test
     public void testAdaptsColorToBrowserControls() {
-        mColorChangeObserver.assertState(null, false, false);
+        mColorChangeObserver.assertState(null, false);
         when(mBottomControlsStacker.hasVisibleLayersOtherThan(
                         eq(BottomControlsStacker.LayerType.BOTTOM_CHIN)))
                 .thenReturn(true);
@@ -157,30 +160,33 @@ public class BottomAttachedUiObserverTest {
         // Show bottom controls.
         mBottomAttachedUiObserver.onBottomControlsBackgroundColorChanged(BROWSER_CONTROLS_COLOR);
         mBottomAttachedUiObserver.onBottomControlsHeightChanged(BOTTOM_CONTROLS_HEIGHT, 0);
-        mColorChangeObserver.assertState(BROWSER_CONTROLS_COLOR, false, false);
+        mColorChangeObserver.assertState(BROWSER_CONTROLS_COLOR, false);
 
         // Scroll off bottom controls partway.
         mBottomAttachedUiObserver.onControlsOffsetChanged(
                 0, 0, false, BOTTOM_CONTROLS_HEIGHT / 2, 0, false, false, false);
-        mColorChangeObserver.assertState(BROWSER_CONTROLS_COLOR, false, false);
+        mColorChangeObserver.assertState(BROWSER_CONTROLS_COLOR, false);
 
         // Scroll off bottom controls fully.
         mBottomAttachedUiObserver.onControlsOffsetChanged(
                 0, 0, false, BOTTOM_CONTROLS_HEIGHT, 0, false, false, false);
-        mColorChangeObserver.assertState(null, false, false);
+        mColorChangeObserver.assertState(null, false);
 
         // Scroll bottom controls back.
         mBottomAttachedUiObserver.onControlsOffsetChanged(0, 0, false, 0, 0, false, false, false);
-        mColorChangeObserver.assertState(BROWSER_CONTROLS_COLOR, false, false);
+        mColorChangeObserver.assertState(BROWSER_CONTROLS_COLOR, false);
 
         // Hide bottom controls.
+        when(mBottomControlsStacker.hasVisibleLayersOtherThan(
+                        eq(BottomControlsStacker.LayerType.BOTTOM_CHIN)))
+                .thenReturn(false);
         mBottomAttachedUiObserver.onBottomControlsHeightChanged(0, 0);
-        mColorChangeObserver.assertState(null, false, false);
+        mColorChangeObserver.assertState(null, false);
     }
 
     @Test
     public void testAdaptsColorToBrowserControls_ignoresBottomChin() {
-        mColorChangeObserver.assertState(null, false, false);
+        mColorChangeObserver.assertState(null, false);
         when(mBottomControlsStacker.hasVisibleLayersOtherThan(
                         eq(BottomControlsStacker.LayerType.BOTTOM_CHIN)))
                 .thenReturn(false);
@@ -188,12 +194,12 @@ public class BottomAttachedUiObserverTest {
         // Show bottom controls, but only with the bottom chin.
         mBottomAttachedUiObserver.onBottomControlsBackgroundColorChanged(BROWSER_CONTROLS_COLOR);
         mBottomAttachedUiObserver.onBottomControlsHeightChanged(BOTTOM_CHIN_HEIGHT, 0);
-        mColorChangeObserver.assertState(null, false, false);
+        mColorChangeObserver.assertState(null, false);
     }
 
     @Test
     public void testAdaptsColorToBrowserControls_bottomChinConstraint_bottomChinNonScrollable() {
-        mColorChangeObserver.assertState(null, false, false);
+        mColorChangeObserver.assertState(null, false);
         when(mBottomControlsStacker.hasVisibleLayersOtherThan(
                         eq(BottomControlsStacker.LayerType.BOTTOM_CHIN)))
                 .thenReturn(true);
@@ -201,13 +207,15 @@ public class BottomAttachedUiObserverTest {
         when(mBottomControlsStacker.isLayerNonScrollable(
                         eq(BottomControlsStacker.LayerType.BOTTOM_CHIN)))
                 .thenReturn(true);
-        when(mBottomControlsStacker.hasMultipleNonScrollableLayer()).thenReturn(false);
+        when(mBottomControlsStacker.hasNonScrollableLayersOtherThan(
+                        eq(BottomControlsStacker.LayerType.BOTTOM_CHIN)))
+                .thenReturn(false);
 
         // Show bottom controls, bottom chin is non-scrollable.
         mBottomAttachedUiObserver.onBottomControlsBackgroundColorChanged(BROWSER_CONTROLS_COLOR);
         mBottomAttachedUiObserver.onBottomControlsHeightChanged(
                 BOTTOM_CONTROLS_HEIGHT, BOTTOM_CHIN_HEIGHT);
-        mColorChangeObserver.assertState(BROWSER_CONTROLS_COLOR, false, false);
+        mColorChangeObserver.assertState(BROWSER_CONTROLS_COLOR, false);
 
         // Scroll off bottom controls fully. Browser controls should no longer be used.
         mBottomAttachedUiObserver.onControlsOffsetChanged(
@@ -219,12 +227,12 @@ public class BottomAttachedUiObserverTest {
                 false,
                 false,
                 false);
-        mColorChangeObserver.assertState(null, false, false);
+        mColorChangeObserver.assertState(null, false);
     }
 
     @Test
     public void testAdaptsColorToBrowserControls_bottomChinConstraint_multipleNonScrollableLayer() {
-        mColorChangeObserver.assertState(null, false, false);
+        mColorChangeObserver.assertState(null, false);
         when(mBottomControlsStacker.hasVisibleLayersOtherThan(
                         eq(BottomControlsStacker.LayerType.BOTTOM_CHIN)))
                 .thenReturn(true);
@@ -232,13 +240,15 @@ public class BottomAttachedUiObserverTest {
         when(mBottomControlsStacker.isLayerNonScrollable(
                         eq(BottomControlsStacker.LayerType.BOTTOM_CHIN)))
                 .thenReturn(true);
-        when(mBottomControlsStacker.hasMultipleNonScrollableLayer()).thenReturn(true);
+        when(mBottomControlsStacker.hasNonScrollableLayersOtherThan(
+                        eq(BottomControlsStacker.LayerType.BOTTOM_CHIN)))
+                .thenReturn(true);
 
         // Show bottom controls, but only with the bottom chin. Color should be null.
         mBottomAttachedUiObserver.onBottomControlsBackgroundColorChanged(BROWSER_CONTROLS_COLOR);
         mBottomAttachedUiObserver.onBottomControlsHeightChanged(
                 BOTTOM_CONTROLS_HEIGHT, BOTTOM_CONTROLS_MIN_HEIGHT_MULTIPLE_LAYER);
-        mColorChangeObserver.assertState(BROWSER_CONTROLS_COLOR, false, false);
+        mColorChangeObserver.assertState(BROWSER_CONTROLS_COLOR, false);
 
         // Scroll off bottom controls fully. Browser controls should still be used.
         mBottomAttachedUiObserver.onControlsOffsetChanged(
@@ -250,12 +260,12 @@ public class BottomAttachedUiObserverTest {
                 false,
                 false,
                 false);
-        mColorChangeObserver.assertState(BROWSER_CONTROLS_COLOR, false, false);
+        mColorChangeObserver.assertState(BROWSER_CONTROLS_COLOR, false);
     }
 
     @Test
     public void testAdaptsColorToBrowserControls_bottomChinConstraint_bottomChinScrollable() {
-        mColorChangeObserver.assertState(null, false, false);
+        mColorChangeObserver.assertState(null, false);
         when(mBottomControlsStacker.hasVisibleLayersOtherThan(
                         eq(BottomControlsStacker.LayerType.BOTTOM_CHIN)))
                 .thenReturn(true);
@@ -263,26 +273,30 @@ public class BottomAttachedUiObserverTest {
         when(mBottomControlsStacker.isLayerNonScrollable(
                         eq(BottomControlsStacker.LayerType.BOTTOM_CHIN)))
                 .thenReturn(false);
-        when(mBottomControlsStacker.hasMultipleNonScrollableLayer()).thenReturn(false);
+        when(mBottomControlsStacker.hasNonScrollableLayersOtherThan(
+                        eq(BottomControlsStacker.LayerType.BOTTOM_CHIN)))
+                .thenReturn(false);
 
         // Show bottom controls. Color should be BROWSER_CONTROLS_COLOR.
         mBottomAttachedUiObserver.onBottomControlsBackgroundColorChanged(BROWSER_CONTROLS_COLOR);
         mBottomAttachedUiObserver.onBottomControlsHeightChanged(BOTTOM_CONTROLS_HEIGHT, 0);
-        mColorChangeObserver.assertState(BROWSER_CONTROLS_COLOR, false, false);
+        mColorChangeObserver.assertState(BROWSER_CONTROLS_COLOR, false);
 
         // Scroll off bottom controls fully. Browser controls should no longer be used.
         mBottomAttachedUiObserver.onControlsOffsetChanged(
                 0, 0, false, BOTTOM_CONTROLS_HEIGHT, 0, false, false, false);
-        mColorChangeObserver.assertState(null, false, false);
+        mColorChangeObserver.assertState(null, false);
     }
 
     @Test
     public void testAdaptsColorToBrowserControls_bottomChinConstraint_bottomChinOnly() {
-        mColorChangeObserver.assertState(null, false, false);
+        mColorChangeObserver.assertState(null, false);
         when(mBottomControlsStacker.isLayerNonScrollable(
                         eq(BottomControlsStacker.LayerType.BOTTOM_CHIN)))
                 .thenReturn(true);
-        when(mBottomControlsStacker.hasMultipleNonScrollableLayer()).thenReturn(false);
+        when(mBottomControlsStacker.hasNonScrollableLayersOtherThan(
+                        eq(BottomControlsStacker.LayerType.BOTTOM_CHIN)))
+                .thenReturn(false);
 
         // Assume some other browser controls were visible, but then is removed.
         when(mBottomControlsStacker.hasVisibleLayersOtherThan(
@@ -291,7 +305,7 @@ public class BottomAttachedUiObserverTest {
         mBottomAttachedUiObserver.onBottomControlsBackgroundColorChanged(BROWSER_CONTROLS_COLOR);
         mBottomAttachedUiObserver.onBottomControlsHeightChanged(
                 BOTTOM_CONTROLS_HEIGHT, BOTTOM_CHIN_HEIGHT);
-        mColorChangeObserver.assertState(BROWSER_CONTROLS_COLOR, false, false);
+        mColorChangeObserver.assertState(BROWSER_CONTROLS_COLOR, false);
 
         // Then the control is removed, the chin is set as the only layer
         when(mBottomControlsStacker.hasVisibleLayersOtherThan(
@@ -299,7 +313,33 @@ public class BottomAttachedUiObserverTest {
                 .thenReturn(false);
         mBottomAttachedUiObserver.onBottomControlsHeightChanged(
                 BOTTOM_CHIN_HEIGHT, BOTTOM_CHIN_HEIGHT);
-        mColorChangeObserver.assertState(null, false, false);
+        mColorChangeObserver.assertState(null, false);
+    }
+
+    @Test
+    public void
+            testAdaptsColorToBrowserControls_bottomChinConstraint_otherNonScrollableLayerOnly() {
+        mColorChangeObserver.assertState(null, false);
+        when(mBottomControlsStacker.hasVisibleLayersOtherThan(
+                        eq(BottomControlsStacker.LayerType.BOTTOM_CHIN)))
+                .thenReturn(true);
+
+        when(mBottomControlsStacker.isLayerNonScrollable(
+                        eq(BottomControlsStacker.LayerType.BOTTOM_CHIN)))
+                .thenReturn(false);
+        when(mBottomControlsStacker.hasNonScrollableLayersOtherThan(
+                        eq(BottomControlsStacker.LayerType.BOTTOM_CHIN)))
+                .thenReturn(true);
+
+        // Show bottom controls. Color should be BROWSER_CONTROLS_COLOR.
+        mBottomAttachedUiObserver.onBottomControlsBackgroundColorChanged(BROWSER_CONTROLS_COLOR);
+        mBottomAttachedUiObserver.onBottomControlsHeightChanged(BOTTOM_CONTROLS_HEIGHT, 80);
+        mColorChangeObserver.assertState(BROWSER_CONTROLS_COLOR, false);
+
+        // Scroll off bottom controls fully (simulating offset change before height sync). Browser
+        // controls should still be used.
+        mBottomAttachedUiObserver.onControlsOffsetChanged(0, 0, false, 20, 80, false, false, false);
+        mColorChangeObserver.assertState(BROWSER_CONTROLS_COLOR, false);
     }
 
     @Test
@@ -314,75 +354,136 @@ public class BottomAttachedUiObserverTest {
     @Test
     public void testAdaptsColorToOverlayPanel() {
         mBottomAttachedUiObserver.onOverlayPanelStateChanged(
-                OverlayPanel.PanelState.CLOSED, OVERLAY_PANEL_COLOR);
-        mColorChangeObserver.assertState(null, false, false);
+                PanelState.CLOSED, OVERLAY_PANEL_COLOR);
+        mColorChangeObserver.assertState(null, false);
 
         mBottomAttachedUiObserver.onOverlayPanelStateChanged(
-                OverlayPanel.PanelState.PEEKED, OVERLAY_PANEL_COLOR);
-        mColorChangeObserver.assertState(OVERLAY_PANEL_COLOR, false, false);
+                PanelState.PEEKED, OVERLAY_PANEL_COLOR);
+        mColorChangeObserver.assertState(OVERLAY_PANEL_COLOR, false);
 
         mBottomAttachedUiObserver.onOverlayPanelStateChanged(
-                OverlayPanel.PanelState.EXPANDED, OVERLAY_PANEL_COLOR);
-        mColorChangeObserver.assertState(null, false, false);
+                PanelState.EXPANDED, OVERLAY_PANEL_COLOR);
+        mColorChangeObserver.assertState(null, false);
 
         mBottomAttachedUiObserver.onOverlayPanelStateChanged(
-                OverlayPanel.PanelState.MAXIMIZED, OVERLAY_PANEL_COLOR);
-        mColorChangeObserver.assertState(null, false, false);
+                PanelState.MAXIMIZED, OVERLAY_PANEL_COLOR);
+        mColorChangeObserver.assertState(null, false);
 
         mBottomAttachedUiObserver.onOverlayPanelStateChanged(
-                OverlayPanel.PanelState.PEEKED, OVERLAY_PANEL_COLOR);
-        mColorChangeObserver.assertState(OVERLAY_PANEL_COLOR, false, false);
+                PanelState.PEEKED, OVERLAY_PANEL_COLOR);
+        mColorChangeObserver.assertState(OVERLAY_PANEL_COLOR, false);
 
         mBottomAttachedUiObserver.onOverlayPanelStateChanged(
-                OverlayPanel.PanelState.CLOSED, OVERLAY_PANEL_COLOR);
-        mColorChangeObserver.assertState(null, false, false);
+                PanelState.CLOSED, OVERLAY_PANEL_COLOR);
+        mColorChangeObserver.assertState(null, false);
     }
 
     @Test
     public void testAdaptsColorToOverlayPanel_doesNotCoverFullWidth_drawingEdgeToEdge() {
         when(mOverlayPanelStateProvider.isFullWidthSizePanel()).thenReturn(false, false);
         mBottomAttachedUiObserver.onOverlayPanelStateChanged(
-                OverlayPanel.PanelState.CLOSED, OVERLAY_PANEL_COLOR);
-        mColorChangeObserver.assertState(null, false, false);
+                PanelState.CLOSED, OVERLAY_PANEL_COLOR);
+        mColorChangeObserver.assertState(null, false);
 
         mBottomAttachedUiObserver.onOverlayPanelStateChanged(
-                OverlayPanel.PanelState.PEEKED, OVERLAY_PANEL_COLOR);
-        mColorChangeObserver.assertState(null, false, false);
+                PanelState.PEEKED, OVERLAY_PANEL_COLOR);
+        mColorChangeObserver.assertState(null, false);
 
         mBottomAttachedUiObserver.onOverlayPanelStateChanged(
-                OverlayPanel.PanelState.CLOSED, OVERLAY_PANEL_COLOR);
-        mColorChangeObserver.assertState(null, false, false);
+                PanelState.CLOSED, OVERLAY_PANEL_COLOR);
+        mColorChangeObserver.assertState(null, false);
+    }
+
+    @Test
+    public void testOverlayPanelColor_overriddenByBottomControls() {
+        mColorChangeObserver.assertState(null, false);
+
+        // Show overlay panel.
+        mBottomAttachedUiObserver.onOverlayPanelStateChanged(
+                PanelState.PEEKED, OVERLAY_PANEL_COLOR);
+        mColorChangeObserver.assertState(OVERLAY_PANEL_COLOR, false);
+
+        // Show bottom controls with layers other than chin.
+        when(mBottomControlsStacker.hasVisibleLayersOtherThan(
+                        eq(BottomControlsStacker.LayerType.BOTTOM_CHIN)))
+                .thenReturn(true);
+        doReturn(ControlsPosition.BOTTOM).when(mBrowserControlsStateProvider).getControlsPosition();
+        mBottomAttachedUiObserver.onBottomControlsBackgroundColorChanged(BROWSER_CONTROLS_COLOR);
+        mBottomAttachedUiObserver.onBottomControlsHeightChanged(BOTTOM_CONTROLS_HEIGHT, 0);
+
+        // Overlay panel color is overridden by browser controls.
+        mColorChangeObserver.assertState(BROWSER_CONTROLS_COLOR, false);
+    }
+
+    @Test
+    public void testOverlayPanelColor_notOverriddenByBottomChinOnly() {
+        mColorChangeObserver.assertState(null, false);
+
+        // Show overlay panel.
+        mBottomAttachedUiObserver.onOverlayPanelStateChanged(
+                PanelState.PEEKED, OVERLAY_PANEL_COLOR);
+        mColorChangeObserver.assertState(OVERLAY_PANEL_COLOR, false);
+
+        // Show bottom controls with only chin.
+        when(mBottomControlsStacker.hasVisibleLayersOtherThan(
+                        eq(BottomControlsStacker.LayerType.BOTTOM_CHIN)))
+                .thenReturn(false);
+        doReturn(ControlsPosition.BOTTOM).when(mBrowserControlsStateProvider).getControlsPosition();
+        mBottomAttachedUiObserver.onBottomControlsBackgroundColorChanged(BROWSER_CONTROLS_COLOR);
+        mBottomAttachedUiObserver.onBottomControlsHeightChanged(BOTTOM_CHIN_HEIGHT, 0);
+
+        // Overlay panel color is NOT overridden because only chin is visible.
+        mColorChangeObserver.assertState(OVERLAY_PANEL_COLOR, false);
     }
 
     @Test
     public void testAdaptsColorToBottomSheet() {
         doReturn(null).when(mBottomSheetController).getSheetBackgroundColor();
         mBottomAttachedUiObserver.onSheetContentChanged(mSheetContent);
-        mColorChangeObserver.assertState(null, false, false);
+        mColorChangeObserver.assertState(null, false);
 
         openBottomSheet();
-        mColorChangeObserver.assertState(null, false, false);
+        mColorChangeObserver.assertState(null, false);
         dismissBottomSheet();
-        mColorChangeObserver.assertState(null, false, false);
+        mColorChangeObserver.assertState(null, false);
 
         doReturn(BOTTOM_SHEET_CYAN).when(mBottomSheetController).getSheetBackgroundColor();
         mBottomAttachedUiObserver.onSheetContentChanged(mSheetContent);
         openBottomSheet();
-        mColorChangeObserver.assertState(BOTTOM_SHEET_CYAN, false, false);
+        mColorChangeObserver.assertState(BOTTOM_SHEET_CYAN, false);
         dismissBottomSheet();
-        mColorChangeObserver.assertState(null, false, false);
+        mColorChangeObserver.assertState(null, false);
 
         doReturn(BOTTOM_SHEET_YELLOW).when(mBottomSheetController).getSheetBackgroundColor();
         mBottomAttachedUiObserver.onSheetContentChanged(mSheetContent);
-        mColorChangeObserver.assertState(null, false, false);
+        mColorChangeObserver.assertState(null, false);
 
         openBottomSheet();
-        mColorChangeObserver.assertState(BOTTOM_SHEET_YELLOW, false, false);
+        mColorChangeObserver.assertState(BOTTOM_SHEET_YELLOW, false);
         doReturn(BOTTOM_SHEET_CYAN).when(mBottomSheetController).getSheetBackgroundColor();
         mBottomAttachedUiObserver.onSheetContentChanged(mSheetContent);
-        mColorChangeObserver.assertState(BOTTOM_SHEET_CYAN, false, false);
+        mColorChangeObserver.assertState(BOTTOM_SHEET_CYAN, false);
         dismissBottomSheet();
-        mColorChangeObserver.assertState(null, false, false);
+        mColorChangeObserver.assertState(null, false);
+    }
+
+    @Test
+    public void testAdaptsColorToBottomSheet_anchorToBrowserControls_onlyChinAndSheet() {
+        when(mBottomSheetController.isFullWidth()).thenReturn(true);
+        when(mBottomControlsStacker.isLayerVisible(eq(LayerType.BOTTOM_CHIN))).thenReturn(true);
+        when(mBottomControlsStacker.hasVisibleLayersOtherThan(
+                        eq(Set.of(LayerType.BOTTOM_CHIN, LayerType.BOTTOM_SHEET))))
+                .thenReturn(false);
+        when(mBottomSheetController.isAnchoredToBottomControls()).thenReturn(true);
+
+        doReturn(BOTTOM_SHEET_YELLOW).when(mBottomSheetController).getSheetBackgroundColor();
+        mBottomAttachedUiObserver.onSheetContentChanged(mSheetContent);
+        mColorChangeObserver.assertColor(null).assertForceShowDivider(false);
+
+        peekBottomSheet();
+        mColorChangeObserver.assertColor(BOTTOM_SHEET_YELLOW).assertForceShowDivider(false);
+        dismissBottomSheet();
+        mColorChangeObserver.assertColor(null).assertForceShowDivider(false);
     }
 
     @Test
@@ -392,12 +493,12 @@ public class BottomAttachedUiObserverTest {
 
         doReturn(BOTTOM_SHEET_YELLOW).when(mBottomSheetController).getSheetBackgroundColor();
         mBottomAttachedUiObserver.onSheetContentChanged(mSheetContent);
-        mColorChangeObserver.assertState(null, false, false);
+        mColorChangeObserver.assertState(null, false);
 
         openBottomSheet();
-        mColorChangeObserver.assertState(BOTTOM_SHEET_YELLOW, true, false);
+        mColorChangeObserver.assertState(BOTTOM_SHEET_YELLOW, true);
         dismissBottomSheet();
-        mColorChangeObserver.assertState(null, false, false);
+        mColorChangeObserver.assertState(null, false);
     }
 
     @Test
@@ -407,12 +508,12 @@ public class BottomAttachedUiObserverTest {
 
         doReturn(BOTTOM_SHEET_YELLOW).when(mBottomSheetController).getSheetBackgroundColor();
         mBottomAttachedUiObserver.onSheetContentChanged(mSheetContent);
-        mColorChangeObserver.assertState(null, false, false);
+        mColorChangeObserver.assertState(null, false);
 
         openBottomSheet();
-        mColorChangeObserver.assertState(null, false, false);
+        mColorChangeObserver.assertState(null, false);
         dismissBottomSheet();
-        mColorChangeObserver.assertState(null, false, false);
+        mColorChangeObserver.assertState(null, false);
     }
 
     @Test
@@ -422,12 +523,12 @@ public class BottomAttachedUiObserverTest {
 
         doReturn(BOTTOM_SHEET_YELLOW).when(mBottomSheetController).getSheetBackgroundColor();
         mBottomAttachedUiObserver.onSheetContentChanged(mSheetContent);
-        mColorChangeObserver.assertState(null, false, false);
+        mColorChangeObserver.assertState(null, false);
 
         openBottomSheet();
-        mColorChangeObserver.assertState(BOTTOM_SHEET_YELLOW, true, false);
+        mColorChangeObserver.assertState(BOTTOM_SHEET_YELLOW, true);
         dismissBottomSheet();
-        mColorChangeObserver.assertState(null, false, false);
+        mColorChangeObserver.assertState(null, false);
     }
 
     @Test
@@ -445,6 +546,40 @@ public class BottomAttachedUiObserverTest {
         mColorChangeObserver.assertColor(BOTTOM_SHEET_YELLOW).assertForceShowDivider(false);
         dismissBottomSheet();
         mColorChangeObserver.assertColor(null).assertForceShowDivider(false);
+    }
+
+    @Test
+    @EnableFeatures(ChromeFeatureList.ANDROID_BOTTOM_BAR)
+    public void
+            testAdaptsColorToBottomSheet_anchorToBrowserControls_fullWidthExpandedWithControls() {
+        when(mBottomSheetController.isFullWidth()).thenReturn(true);
+        when(mBottomControlsStacker.isLayerVisible(eq(LayerType.BOTTOM_CHIN))).thenReturn(true);
+        when(mBottomControlsStacker.hasVisibleLayersOtherThan(
+                        eq(BottomControlsStacker.LayerType.BOTTOM_CHIN)))
+                .thenReturn(true);
+        when(mBottomControlsStacker.hasVisibleLayersOtherThan(
+                        eq(Set.of(LayerType.BOTTOM_CHIN, LayerType.BOTTOM_SHEET))))
+                .thenReturn(true);
+        when(mBottomSheetController.isAnchoredToBottomControls()).thenReturn(true);
+        doReturn(BOTTOM_SHEET_YELLOW).when(mBottomSheetController).getSheetBackgroundColor();
+        mBottomAttachedUiObserver.onBottomControlsBackgroundColorChanged(BROWSER_CONTROLS_COLOR);
+        mBottomAttachedUiObserver.onBottomControlsHeightChanged(BOTTOM_CONTROLS_HEIGHT, 0);
+        mBottomAttachedUiObserver.onSheetContentChanged(mSheetContent);
+
+        // Sheet is not visible yet. Bottom attached color defaults to bottom controls color.
+        mColorChangeObserver.assertColor(BROWSER_CONTROLS_COLOR).assertForceShowDivider(false);
+
+        doReturn(SheetState.FULL).when(mBottomSheetController).getSheetState();
+        mBottomAttachedUiObserver.onSheetStateChanged(SheetState.FULL, 0);
+
+        // Although the bottom sheet is fully expanded, it is anchored above other visible bottom
+        // controls (e.g., bottom toolbar). Therefore, the bottom sheet color (yellow) is ignored,
+        // and the observer falls back to the bottom controls color.
+        mColorChangeObserver.assertColor(BROWSER_CONTROLS_COLOR).assertForceShowDivider(false);
+        dismissBottomSheet();
+
+        // Sheet is dismissed. Color remains bottom controls color.
+        mColorChangeObserver.assertColor(BROWSER_CONTROLS_COLOR).assertForceShowDivider(false);
     }
 
     @Test
@@ -470,15 +605,20 @@ public class BottomAttachedUiObserverTest {
         when(mBottomControlsStacker.isLayerVisible(eq(LayerType.BOTTOM_CHIN))).thenReturn(true);
         when(mBottomControlsStacker.hasVisibleLayersOtherThan(eq(LayerType.BOTTOM_CHIN)))
                 .thenReturn(true);
+        when(mBottomControlsStacker.hasVisibleLayersOtherThan(
+                        eq(Set.of(LayerType.BOTTOM_CHIN, LayerType.BOTTOM_SHEET))))
+                .thenReturn(true);
 
         doReturn(BOTTOM_SHEET_YELLOW).when(mBottomSheetController).getSheetBackgroundColor();
+        mBottomAttachedUiObserver.onBottomControlsBackgroundColorChanged(BROWSER_CONTROLS_COLOR);
+        mBottomAttachedUiObserver.onBottomControlsHeightChanged(BOTTOM_CONTROLS_HEIGHT, 0);
         mBottomAttachedUiObserver.onSheetContentChanged(mSheetContent);
-        mColorChangeObserver.assertColor(null).assertForceShowDivider(false);
+        mColorChangeObserver.assertColor(BROWSER_CONTROLS_COLOR).assertForceShowDivider(false);
 
         peekBottomSheet();
-        mColorChangeObserver.assertColor(null).assertForceShowDivider(false);
+        mColorChangeObserver.assertColor(BROWSER_CONTROLS_COLOR).assertForceShowDivider(false);
         dismissBottomSheet();
-        mColorChangeObserver.assertColor(null).assertForceShowDivider(false);
+        mColorChangeObserver.assertColor(BROWSER_CONTROLS_COLOR).assertForceShowDivider(false);
     }
 
     @Test
@@ -521,15 +661,95 @@ public class BottomAttachedUiObserverTest {
         when(mBottomControlsStacker.isLayerVisible(eq(LayerType.BOTTOM_CHIN))).thenReturn(true);
         when(mBottomControlsStacker.hasVisibleLayersOtherThan(eq(LayerType.BOTTOM_CHIN)))
                 .thenReturn(true);
+        when(mBottomControlsStacker.hasVisibleLayersOtherThan(
+                        eq(Set.of(LayerType.BOTTOM_CHIN, LayerType.BOTTOM_SHEET))))
+                .thenReturn(true);
+
+        doReturn(BOTTOM_SHEET_YELLOW).when(mBottomSheetController).getSheetBackgroundColor();
+        mBottomAttachedUiObserver.onBottomControlsBackgroundColorChanged(BROWSER_CONTROLS_COLOR);
+        mBottomAttachedUiObserver.onBottomControlsHeightChanged(BOTTOM_CONTROLS_HEIGHT, 0);
+        mBottomAttachedUiObserver.onSheetContentChanged(mSheetContent);
+        mColorChangeObserver.assertColor(BROWSER_CONTROLS_COLOR).assertForceShowDivider(false);
+
+        peekBottomSheet();
+        mColorChangeObserver.assertColor(BROWSER_CONTROLS_COLOR).assertForceShowDivider(false);
+        dismissBottomSheet();
+        mColorChangeObserver.assertColor(BROWSER_CONTROLS_COLOR).assertForceShowDivider(false);
+    }
+
+    @Test
+    @EnableFeatures(ChromeFeatureList.ANDROID_BOTTOM_BAR)
+    public void testBugReproduction_stuckColor() {
+        // 1. AndroidBottomBar enabled (done via annotation)
+        // 2. Mock bottom controls (bottom bar) visible and colored.
+        when(mBottomControlsStacker.isLayerVisible(eq(LayerType.BOTTOM_CHIN))).thenReturn(true);
+        when(mBottomControlsStacker.hasVisibleLayersOtherThan(
+                        eq(BottomControlsStacker.LayerType.BOTTOM_CHIN)))
+                .thenReturn(true);
+        when(mBottomControlsStacker.hasVisibleLayersOtherThan(
+                        eq(Set.of(LayerType.BOTTOM_CHIN, LayerType.BOTTOM_SHEET))))
+                .thenReturn(true);
+
+        // Set bottom controls color (e.g. Red, representing the theme color).
+        mBottomAttachedUiObserver.onBottomControlsBackgroundColorChanged(Color.RED);
+        mBottomAttachedUiObserver.onBottomControlsHeightChanged(BOTTOM_CONTROLS_HEIGHT, 0);
+
+        // Initially, bottom controls are visible, so color should be Red.
+        mColorChangeObserver.assertColor(Color.RED);
+
+        // 3. Bottom sheet appears (peeked), colored (same color, Red).
+        when(mBottomSheetController.isFullWidth()).thenReturn(true);
+        when(mBottomSheetController.isAnchoredToBottomControls()).thenReturn(true);
+        doReturn(Color.RED).when(mBottomSheetController).getSheetBackgroundColor();
+        mBottomAttachedUiObserver.onSheetContentChanged(mSheetContent);
+        peekBottomSheet();
+
+        // Should still use bottom controls color (Red).
+        mColorChangeObserver.assertColor(Color.RED);
+
+        // 4. Navigate to a new page -> Bottom sheet dismissed.
+        dismissBottomSheet();
+
+        // Color should still be Red (because bottom controls are still visible).
+        mColorChangeObserver.assertColor(Color.RED);
+
+        // 5. Bottom controls scrolled off.
+        mBottomAttachedUiObserver.onControlsOffsetChanged(
+                0, 0, false, BOTTOM_CONTROLS_HEIGHT, 0, false, false, false);
+
+        // Now that bottom controls are scrolled off, and bottom sheet is dismissed,
+        // the color should become null.
+        mColorChangeObserver.assertColor(null);
+    }
+
+    @Test
+    public void testAdaptsColorToBottomSheet_anchorToBrowserControls_peekedWithOtherControls() {
+        when(mBottomSheetController.isFullWidth()).thenReturn(true);
+        when(mBottomControlsStacker.isLayerVisible(eq(LayerType.BOTTOM_CHIN))).thenReturn(true);
+        when(mBottomControlsStacker.hasVisibleLayersOtherThan(eq(LayerType.BOTTOM_CHIN)))
+                .thenReturn(true);
+        when(mBottomControlsStacker.hasVisibleLayersOtherThan(
+                        eq(Set.of(LayerType.BOTTOM_CHIN, LayerType.BOTTOM_SHEET))))
+                .thenReturn(true);
+
+        mBottomAttachedUiObserver.onBottomControlsBackgroundColorChanged(BROWSER_CONTROLS_COLOR);
+        mBottomAttachedUiObserver.onBottomControlsHeightChanged(BOTTOM_CONTROLS_HEIGHT, 0);
+        mBottomAttachedUiObserver.onControlsOffsetChanged(
+                0, 0, false, BOTTOM_CONTROLS_HEIGHT, 0, false, false, false);
+        mColorChangeObserver.assertColor(null).assertForceShowDivider(false);
 
         doReturn(BOTTOM_SHEET_YELLOW).when(mBottomSheetController).getSheetBackgroundColor();
         mBottomAttachedUiObserver.onSheetContentChanged(mSheetContent);
-        mColorChangeObserver.assertColor(null).assertForceShowDivider(false);
 
         peekBottomSheet();
-        mColorChangeObserver.assertColor(null).assertForceShowDivider(false);
+        mColorChangeObserver.assertColor(BROWSER_CONTROLS_COLOR).assertForceShowDivider(false);
+
+        openBottomSheet();
+        mColorChangeObserver.assertColor(BOTTOM_SHEET_YELLOW).assertForceShowDivider(false);
+
+        mBottomAttachedUiObserver.onControlsOffsetChanged(0, 0, false, 0, 0, false, false, false);
         dismissBottomSheet();
-        mColorChangeObserver.assertColor(null).assertForceShowDivider(false);
+        mColorChangeObserver.assertColor(BROWSER_CONTROLS_COLOR).assertForceShowDivider(false);
     }
 
     @Test
@@ -539,48 +759,48 @@ public class BottomAttachedUiObserverTest {
         // Navbar is present at the bottom.
         when(mInsetObserver.getLastRawWindowInsets()).thenReturn(BOTTOM_NAV_BAR_INSETS);
         mBottomAttachedUiObserver.onInsetChanged();
-        mColorChangeObserver.assertState(null, false, false);
+        mColorChangeObserver.assertState(null, false);
 
         // Show the keyboard accessory to set a color.
         mBottomAttachedUiObserver.onKeyboardAccessoryVisualStateChanged(
                 /* visible= */ true, KEYBOARD_ACCESSORY_COLOR);
-        mColorChangeObserver.assertState(KEYBOARD_ACCESSORY_COLOR, false, false);
+        mColorChangeObserver.assertState(KEYBOARD_ACCESSORY_COLOR, false);
 
         // Shift navbar to the side.
         when(mInsetObserver.getLastRawWindowInsets()).thenReturn(SIDE_NAV_BAR_INSETS);
         mBottomAttachedUiObserver.onInsetChanged();
-        mColorChangeObserver.assertState(null, false, false);
+        mColorChangeObserver.assertState(null, false);
 
         // Return navbar to the bottom.
         when(mInsetObserver.getLastRawWindowInsets()).thenReturn(BOTTOM_NAV_BAR_INSETS);
         mBottomAttachedUiObserver.onInsetChanged();
-        mColorChangeObserver.assertState(KEYBOARD_ACCESSORY_COLOR, false, false);
+        mColorChangeObserver.assertState(KEYBOARD_ACCESSORY_COLOR, false);
 
         // Hide the keyboard accessory.
         mBottomAttachedUiObserver.onKeyboardAccessoryVisualStateChanged(
                 /* visible= */ false, KEYBOARD_ACCESSORY_COLOR);
-        mColorChangeObserver.assertState(null, false, false);
+        mColorChangeObserver.assertState(null, false);
     }
 
     @Test
     public void testAdaptsColorToOmniboxSuggestions() {
-        mColorChangeObserver.assertState(null, false, false);
+        mColorChangeObserver.assertState(null, false);
 
         mBottomAttachedUiObserver.onOmniboxSuggestionsBackgroundColorChanged(
                 OMNIBOX_SUGGESTIONS_COLOR);
         mBottomAttachedUiObserver.onOmniboxSessionStateChange(true);
-        mColorChangeObserver.assertState(OMNIBOX_SUGGESTIONS_COLOR, false, false);
+        mColorChangeObserver.assertState(OMNIBOX_SUGGESTIONS_COLOR, false);
 
         mBottomAttachedUiObserver.onOmniboxSessionStateChange(false);
-        mColorChangeObserver.assertState(null, false, false);
+        mColorChangeObserver.assertState(null, false);
 
         mBottomAttachedUiObserver.onOmniboxSuggestionsBackgroundColorChanged(
                 OMNIBOX_SUGGESTIONS_COLOR_2);
         mBottomAttachedUiObserver.onOmniboxSessionStateChange(true);
-        mColorChangeObserver.assertState(OMNIBOX_SUGGESTIONS_COLOR_2, false, false);
+        mColorChangeObserver.assertState(OMNIBOX_SUGGESTIONS_COLOR_2, false);
 
         mBottomAttachedUiObserver.onOmniboxSessionStateChange(false);
-        mColorChangeObserver.assertState(null, false, false);
+        mColorChangeObserver.assertState(null, false);
     }
 
     @Test
@@ -594,13 +814,15 @@ public class BottomAttachedUiObserverTest {
 
     @Test
     public void testAdaptsColorToAccessorySheet() {
-        mColorChangeObserver.assertState(null, false, false);
+        mColorChangeObserver.assertState(null, false);
 
         mBottomAttachedUiObserver.onAccessorySheetStateChanged(true, ACCESSORY_SHEET_COLOR);
-        mColorChangeObserver.assertState(ACCESSORY_SHEET_COLOR, false, true);
+        mColorChangeObserver
+                .assertState(ACCESSORY_SHEET_COLOR, false)
+                .assertDisabledAnimation(true);
 
         mBottomAttachedUiObserver.onAccessorySheetStateChanged(false, ACCESSORY_SHEET_COLOR);
-        mColorChangeObserver.assertState(null, false, false);
+        mColorChangeObserver.assertState(null, false);
     }
 
     @Test
@@ -614,25 +836,25 @@ public class BottomAttachedUiObserverTest {
 
     @Test
     public void testAdaptsColorToKeyboardAccessory() {
-        mColorChangeObserver.assertState(null, false, false);
+        mColorChangeObserver.assertState(null, false);
 
         mBottomAttachedUiObserver.onKeyboardAccessoryVisualStateChanged(
                 true, KEYBOARD_ACCESSORY_COLOR);
-        mColorChangeObserver.assertState(KEYBOARD_ACCESSORY_COLOR, false, false);
+        mColorChangeObserver.assertState(KEYBOARD_ACCESSORY_COLOR, false);
 
         mBottomAttachedUiObserver.onKeyboardAccessoryVisualStateChanged(
                 false, KEYBOARD_ACCESSORY_COLOR);
-        mColorChangeObserver.assertState(null, false, false);
+        mColorChangeObserver.assertState(null, false);
     }
 
     @Test
     public void testColorPrioritization() {
-        mColorChangeObserver.assertState(null, false, false);
+        mColorChangeObserver.assertState(null, false);
 
         // Show the keyboard accessory.
         mBottomAttachedUiObserver.onKeyboardAccessoryVisualStateChanged(
                 /* visible= */ true, KEYBOARD_ACCESSORY_COLOR);
-        mColorChangeObserver.assertState(KEYBOARD_ACCESSORY_COLOR, false, false);
+        mColorChangeObserver.assertState(KEYBOARD_ACCESSORY_COLOR, false);
 
         // Show bottom controls.
         when(mBottomControlsStacker.hasVisibleLayersOtherThan(
@@ -640,153 +862,168 @@ public class BottomAttachedUiObserverTest {
                 .thenReturn(true);
         mBottomAttachedUiObserver.onBottomControlsBackgroundColorChanged(BROWSER_CONTROLS_COLOR);
         mBottomAttachedUiObserver.onBottomControlsHeightChanged(BOTTOM_CONTROLS_HEIGHT, 0);
-        mColorChangeObserver.assertState(BROWSER_CONTROLS_COLOR, false, false);
+        mColorChangeObserver.assertState(BROWSER_CONTROLS_COLOR, false);
 
         // Show overlay panel.
         mBottomAttachedUiObserver.onOverlayPanelStateChanged(
-                OverlayPanel.PanelState.PEEKED, OVERLAY_PANEL_COLOR);
-        mColorChangeObserver.assertState(OVERLAY_PANEL_COLOR, false, false);
+                PanelState.PEEKED, OVERLAY_PANEL_COLOR);
+        mColorChangeObserver.assertState(BROWSER_CONTROLS_COLOR, false);
 
         // Show bottom sheet.
         doReturn(BOTTOM_SHEET_YELLOW).when(mBottomSheetController).getSheetBackgroundColor();
         mBottomAttachedUiObserver.onSheetContentChanged(mSheetContent);
         openBottomSheet();
-        mColorChangeObserver.assertState(BOTTOM_SHEET_YELLOW, false, false);
+        mColorChangeObserver.assertState(BOTTOM_SHEET_YELLOW, false);
 
         // Show omnibox suggestions.
         mBottomAttachedUiObserver.onOmniboxSessionStateChange(true);
         mBottomAttachedUiObserver.onOmniboxSuggestionsBackgroundColorChanged(
                 OMNIBOX_SUGGESTIONS_COLOR);
-        mColorChangeObserver.assertState(OMNIBOX_SUGGESTIONS_COLOR, false, false);
+        mColorChangeObserver.assertState(OMNIBOX_SUGGESTIONS_COLOR, false);
 
         // Show accessory sheet.
         mBottomAttachedUiObserver.onAccessorySheetStateChanged(true, ACCESSORY_SHEET_COLOR);
-        mColorChangeObserver.assertState(ACCESSORY_SHEET_COLOR, false, true);
+        mColorChangeObserver
+                .assertState(ACCESSORY_SHEET_COLOR, false)
+                .assertDisabledAnimation(true);
 
         // Hide accessory sheet.
         mBottomAttachedUiObserver.onAccessorySheetStateChanged(false, ACCESSORY_SHEET_COLOR);
-        mColorChangeObserver.assertState(OMNIBOX_SUGGESTIONS_COLOR, false, false);
+        mColorChangeObserver.assertState(OMNIBOX_SUGGESTIONS_COLOR, false);
 
         // Hide omnibox suggestions.
         mBottomAttachedUiObserver.onOmniboxSessionStateChange(false);
-        mColorChangeObserver.assertState(BOTTOM_SHEET_YELLOW, false, false);
+        mColorChangeObserver.assertState(BOTTOM_SHEET_YELLOW, false);
 
         // Hide bottom sheet.
         dismissBottomSheet();
-        mColorChangeObserver.assertState(OVERLAY_PANEL_COLOR, false, false);
+        mColorChangeObserver.assertState(BROWSER_CONTROLS_COLOR, false);
 
         // Hide overlay panel.
         mBottomAttachedUiObserver.onOverlayPanelStateChanged(
-                OverlayPanel.PanelState.CLOSED, OVERLAY_PANEL_COLOR);
-        mColorChangeObserver.assertState(BROWSER_CONTROLS_COLOR, false, false);
+                PanelState.CLOSED, OVERLAY_PANEL_COLOR);
+        mColorChangeObserver.assertState(BROWSER_CONTROLS_COLOR, false);
 
         // Hide bottom controls.
+        when(mBottomControlsStacker.hasVisibleLayersOtherThan(
+                        eq(BottomControlsStacker.LayerType.BOTTOM_CHIN)))
+                .thenReturn(false);
         mBottomAttachedUiObserver.onBottomControlsHeightChanged(0, 0);
-        mColorChangeObserver.assertState(KEYBOARD_ACCESSORY_COLOR, false, false);
+        mColorChangeObserver.assertState(KEYBOARD_ACCESSORY_COLOR, false);
     }
 
     @Test
     public void testColorPrioritization_bottomToolbar() {
+        when(mOverlayPanelStateProvider.isFullWidthSizePanel()).thenReturn(true);
         doReturn(ControlsPosition.BOTTOM).when(mBrowserControlsStateProvider).getControlsPosition();
         doReturn(0.0f).when(mBrowserControlsStateProvider).getBrowserControlHiddenRatio();
 
         when(mBottomControlsStacker.hasVisibleLayersOtherThan(
                         eq(BottomControlsStacker.LayerType.BOTTOM_CHIN)))
                 .thenReturn(true);
+        when(mBottomControlsStacker.hasVisibleLayersOtherThan(
+                        eq(
+                                Set.of(
+                                        BottomControlsStacker.LayerType.BOTTOM_CHIN,
+                                        BottomControlsStacker.LayerType.BOTTOM_SHEET))))
+                .thenReturn(true);
         mBottomAttachedUiObserver.onBottomControlsBackgroundColorChanged(BROWSER_CONTROLS_COLOR);
         mBottomAttachedUiObserver.onBottomControlsHeightChanged(BOTTOM_CONTROLS_HEIGHT, 0);
-        mColorChangeObserver.assertState(BROWSER_CONTROLS_COLOR, false, false);
+        mColorChangeObserver.assertState(BROWSER_CONTROLS_COLOR, false);
 
         mBottomAttachedUiObserver.onOverlayPanelStateChanged(
-                OverlayPanel.PanelState.PEEKED, OVERLAY_PANEL_COLOR);
-        mColorChangeObserver.assertState(BROWSER_CONTROLS_COLOR, false, false);
+                PanelState.PEEKED, OVERLAY_PANEL_COLOR);
+        mColorChangeObserver.assertState(BROWSER_CONTROLS_COLOR, false);
 
         mBottomAttachedUiObserver.onOverlayPanelStateChanged(
-                OverlayPanel.PanelState.EXPANDED, OVERLAY_PANEL_COLOR);
-        mColorChangeObserver.assertState(null, false, false);
+                PanelState.EXPANDED, OVERLAY_PANEL_COLOR);
+        mColorChangeObserver.assertState(null, false);
 
         mBottomAttachedUiObserver.onOverlayPanelStateChanged(
-                OverlayPanel.PanelState.PEEKED, OVERLAY_PANEL_COLOR);
+                PanelState.PEEKED, OVERLAY_PANEL_COLOR);
 
         doReturn(BOTTOM_SHEET_YELLOW).when(mBottomSheetController).getSheetBackgroundColor();
         mBottomAttachedUiObserver.onSheetContentChanged(mSheetContent);
         peekBottomSheet();
-        mColorChangeObserver.assertState(BROWSER_CONTROLS_COLOR, false, false);
+        mColorChangeObserver.assertState(BROWSER_CONTROLS_COLOR, false);
 
         doReturn(1.0f).when(mBrowserControlsStateProvider).getBrowserControlHiddenRatio();
+        mBottomAttachedUiObserver.onControlsOffsetChanged(
+                0, 0, false, BOTTOM_CONTROLS_HEIGHT, 0, false, false, false);
 
         doReturn(BOTTOM_SHEET_YELLOW).when(mBottomSheetController).getSheetBackgroundColor();
         mBottomAttachedUiObserver.onSheetContentChanged(mSheetContent);
         openBottomSheet();
-        mColorChangeObserver.assertState(BOTTOM_SHEET_YELLOW, false, false);
+        mColorChangeObserver.assertState(BOTTOM_SHEET_YELLOW, false);
 
         doReturn(0.0f).when(mBrowserControlsStateProvider).getBrowserControlHiddenRatio();
         doReturn(ControlsPosition.TOP).when(mBrowserControlsStateProvider).getControlsPosition();
+        mBottomAttachedUiObserver.onControlsOffsetChanged(0, 0, false, 0, 0, false, false, false);
 
         dismissBottomSheet();
-        mColorChangeObserver.assertState(OVERLAY_PANEL_COLOR, false, false);
+        mColorChangeObserver.assertState(BROWSER_CONTROLS_COLOR, false);
 
         mBottomAttachedUiObserver.onOverlayPanelStateChanged(
-                OverlayPanel.PanelState.CLOSED, OVERLAY_PANEL_COLOR);
-        mColorChangeObserver.assertState(BROWSER_CONTROLS_COLOR, false, false);
+                PanelState.CLOSED, OVERLAY_PANEL_COLOR);
+        mColorChangeObserver.assertState(BROWSER_CONTROLS_COLOR, false);
     }
 
     @Test
-    @EnableFeatures({ChromeFeatureList.NAV_BAR_COLOR_ANIMATION})
+    @DisableFeatures(ChromeFeatureList.ANDROID_BOTTOM_BAR)
     public void testNavBarColorAnimationsOverlayPanel() {
         mBottomAttachedUiObserver.onOverlayPanelStateChanged(
-                OverlayPanel.PanelState.CLOSED, OVERLAY_PANEL_COLOR);
-        mColorChangeObserver.assertState(null, false, false);
+                PanelState.CLOSED, OVERLAY_PANEL_COLOR);
+        mColorChangeObserver.assertState(null, false);
 
         // Nav bar color animations disabled on appearance.
         mBottomAttachedUiObserver.onOverlayPanelStateChanged(
-                OverlayPanel.PanelState.PEEKED, OVERLAY_PANEL_COLOR);
-        mColorChangeObserver.assertState(OVERLAY_PANEL_COLOR, false, true);
+                PanelState.PEEKED, OVERLAY_PANEL_COLOR);
+        mColorChangeObserver.assertState(OVERLAY_PANEL_COLOR, false).assertDisabledAnimation(true);
 
         mBottomAttachedUiObserver.onOverlayPanelStateChanged(
-                OverlayPanel.PanelState.EXPANDED, OVERLAY_PANEL_COLOR);
-        mColorChangeObserver.assertState(null, false, true);
+                PanelState.EXPANDED, OVERLAY_PANEL_COLOR);
+        mColorChangeObserver.assertState(null, false).assertDisabledAnimation(true);
 
         mBottomAttachedUiObserver.onOverlayPanelStateChanged(
-                OverlayPanel.PanelState.MAXIMIZED, OVERLAY_PANEL_COLOR);
-        mColorChangeObserver.assertState(null, false, true);
+                PanelState.MAXIMIZED, OVERLAY_PANEL_COLOR);
+        mColorChangeObserver.assertState(null, false).assertDisabledAnimation(true);
 
         mBottomAttachedUiObserver.onOverlayPanelStateChanged(
-                OverlayPanel.PanelState.PEEKED, OVERLAY_PANEL_COLOR);
-        mColorChangeObserver.assertState(OVERLAY_PANEL_COLOR, false, true);
+                PanelState.PEEKED, OVERLAY_PANEL_COLOR);
+        mColorChangeObserver.assertState(OVERLAY_PANEL_COLOR, false).assertDisabledAnimation(true);
 
         // Nav bar color animations enabled on disappearance.
         mBottomAttachedUiObserver.onOverlayPanelStateChanged(
-                OverlayPanel.PanelState.CLOSED, OVERLAY_PANEL_COLOR);
-        mColorChangeObserver.assertState(null, false, false);
+                PanelState.CLOSED, OVERLAY_PANEL_COLOR);
+        mColorChangeObserver.assertState(null, false);
     }
 
     @Test
-    @EnableFeatures({ChromeFeatureList.NAV_BAR_COLOR_ANIMATION})
+    @DisableFeatures(ChromeFeatureList.ANDROID_BOTTOM_BAR)
     public void testNavBarColorAnimationsBottomSheet() {
         mBottomAttachedUiObserver.onSheetContentChanged(mSheetContent);
-        mColorChangeObserver.assertState(null, false, false);
+        mColorChangeObserver.assertState(null, false);
 
         openBottomSheet();
-        mColorChangeObserver.assertState(null, false, false);
+        mColorChangeObserver.assertState(null, false);
         dismissBottomSheet();
-        mColorChangeObserver.assertState(null, false, false);
+        mColorChangeObserver.assertState(null, false);
 
         doReturn(BOTTOM_SHEET_CYAN).when(mBottomSheetController).getSheetBackgroundColor();
         mBottomAttachedUiObserver.onSheetContentChanged(mSheetContent);
         openBottomSheet();
         // Nav bar color animations disabled on appearance.
-        mColorChangeObserver.assertState(BOTTOM_SHEET_CYAN, false, true);
+        mColorChangeObserver.assertState(BOTTOM_SHEET_CYAN, false).assertDisabledAnimation(true);
 
         dismissBottomSheet();
         // Nav bar color animations enabled on disappearance.
-        mColorChangeObserver.assertState(null, false, false);
+        mColorChangeObserver.assertState(null, false);
     }
 
     @Test
-    @EnableFeatures({ChromeFeatureList.NAV_BAR_COLOR_ANIMATION})
+    @DisableFeatures(ChromeFeatureList.ANDROID_BOTTOM_BAR)
     public void testNavBarColorAnimationsBrowserControls() {
-        mColorChangeObserver.assertState(null, false, false);
+        mColorChangeObserver.assertState(null, false);
         when(mBottomControlsStacker.hasVisibleLayersOtherThan(
                         eq(BottomControlsStacker.LayerType.BOTTOM_CHIN)))
                 .thenReturn(true);
@@ -795,32 +1032,38 @@ public class BottomAttachedUiObserverTest {
         mBottomAttachedUiObserver.onBottomControlsBackgroundColorChanged(BROWSER_CONTROLS_COLOR);
         mBottomAttachedUiObserver.onBottomControlsHeightChanged(BOTTOM_CONTROLS_HEIGHT, 0);
         // Nav bar color animations disabled on appearance.
-        mColorChangeObserver.assertState(BROWSER_CONTROLS_COLOR, false, true);
+        mColorChangeObserver
+                .assertState(BROWSER_CONTROLS_COLOR, false)
+                .assertDisabledAnimation(true);
 
         // Scroll off bottom controls partway.
         mBottomAttachedUiObserver.onControlsOffsetChanged(
                 0, 0, false, BOTTOM_CONTROLS_HEIGHT / 2, 0, false, false, false);
-        mColorChangeObserver.assertState(BROWSER_CONTROLS_COLOR, false, true);
+        mColorChangeObserver
+                .assertState(BROWSER_CONTROLS_COLOR, false)
+                .assertDisabledAnimation(true);
 
         // Scroll off bottom controls fully.
         mBottomAttachedUiObserver.onControlsOffsetChanged(
                 0, 0, false, BOTTOM_CONTROLS_HEIGHT, 0, false, false, false);
         // Nav bar color animations enabled when scrolling off.
-        mColorChangeObserver.assertState(null, false, false);
+        mColorChangeObserver.assertState(null, false);
 
         // Scroll bottom controls back.
         mBottomAttachedUiObserver.onControlsOffsetChanged(0, 0, false, 0, 0, false, false, false);
         // Nav bar color animations enabled when scrolling on.
-        mColorChangeObserver.assertState(BROWSER_CONTROLS_COLOR, false, false);
+        mColorChangeObserver.assertState(BROWSER_CONTROLS_COLOR, false);
 
         // Hide bottom controls.
+        when(mBottomControlsStacker.hasVisibleLayersOtherThan(
+                        eq(BottomControlsStacker.LayerType.BOTTOM_CHIN)))
+                .thenReturn(false);
         mBottomAttachedUiObserver.onBottomControlsHeightChanged(0, 0);
         // Nav bar color animations enabled on disappearance.
-        mColorChangeObserver.assertState(null, false, false);
+        mColorChangeObserver.assertState(null, false);
     }
 
     @Test
-    @EnableFeatures({ChromeFeatureList.NAV_BAR_COLOR_ANIMATION})
     public void testNavBarColorAnimationsBottomToolbar() {
         doReturn(ControlsPosition.BOTTOM).when(mBrowserControlsStateProvider).getControlsPosition();
         doReturn(0.0f).when(mBrowserControlsStateProvider).getBrowserControlHiddenRatio();
@@ -832,7 +1075,70 @@ public class BottomAttachedUiObserverTest {
         mBottomAttachedUiObserver.onBottomControlsHeightChanged(BOTTOM_CONTROLS_HEIGHT, 0);
 
         // Nav bar color animations disabled when the bottom toolbar is visible.
-        mColorChangeObserver.assertState(BROWSER_CONTROLS_COLOR, false, true);
+        mColorChangeObserver
+                .assertState(BROWSER_CONTROLS_COLOR, false)
+                .assertDisabledAnimation(true);
+    }
+
+    @Test
+    @EnableFeatures(ChromeFeatureList.BOTTOM_CONTROLS_JANK_IMPROVEMENT)
+    public void testNavBarColorAnimationsBottomToolbar_DisabledWhenOffScreenWithJankImprovement() {
+        doReturn(ControlsPosition.BOTTOM).when(mBrowserControlsStateProvider).getControlsPosition();
+        doReturn(0.0f).when(mBrowserControlsStateProvider).getBottomControlHiddenRatio();
+
+        when(mBottomControlsStacker.hasVisibleLayersOtherThan(
+                        eq(BottomControlsStacker.LayerType.BOTTOM_CHIN)))
+                .thenReturn(true);
+        mBottomAttachedUiObserver.onBottomControlsBackgroundColorChanged(BROWSER_CONTROLS_COLOR);
+        mBottomAttachedUiObserver.onBottomControlsHeightChanged(
+                BOTTOM_CONTROLS_HEIGHT, /* bottomControlsMinHeight= */ 0);
+        mColorChangeObserver
+                .assertState(BROWSER_CONTROLS_COLOR, /* expectedForceShowDivider= */ false)
+                .assertDisabledAnimation(true);
+
+        // Scroll off bottom controls completely: hidden ratio becomes 1.0f.
+        // With sBottomControlsJankImprovement enabled, animation should still be disabled.
+        doReturn(1.0f).when(mBrowserControlsStateProvider).getBottomControlHiddenRatio();
+        mBottomAttachedUiObserver.onControlsOffsetChanged(
+                /* topOffset= */ 0,
+                /* topControlsMinHeightOffset= */ 0,
+                /* topControlsMinHeightChanged= */ false,
+                BOTTOM_CONTROLS_HEIGHT,
+                /* bottomControlsMinHeightOffset= */ 0,
+                /* bottomControlsMinHeightChanged= */ false,
+                /* requestNewFrame= */ false,
+                /* isVisibilityForced= */ false);
+        mColorChangeObserver
+                .assertState(/* expectedColor= */ null, /* expectedForceShowDivider= */ false)
+                .assertDisabledAnimation(true);
+
+        // Subsequent color update while still off-screen: animation should no longer be disabled.
+        mBottomAttachedUiObserver.onOmniboxSuggestionsBackgroundColorChanged(
+                OMNIBOX_SUGGESTIONS_COLOR);
+        mBottomAttachedUiObserver.onOmniboxSessionStateChange(true);
+        mColorChangeObserver
+                .assertState(OMNIBOX_SUGGESTIONS_COLOR, /* expectedForceShowDivider= */ false)
+                .assertDisabledAnimation(false);
+    }
+
+    @Test
+    @EnableFeatures(ChromeFeatureList.BOTTOM_SHEET_AS_BROWSER_CONTROLS)
+    public void testAdaptsColorToBottomSheet_actsAsBrowserControls() {
+        doReturn(true)
+                .when(mBottomControlsStacker)
+                .hasVisibleLayersOtherThan(eq(BottomControlsStacker.LayerType.BOTTOM_CHIN));
+        doReturn(true).when(mSheetContent).actsAsBrowserControls();
+        doReturn(mSheetContent).when(mBottomSheetController).getCurrentSheetContent();
+        doReturn(BOTTOM_SHEET_YELLOW).when(mBottomSheetController).getSheetBackgroundColor();
+
+        mBottomAttachedUiObserver.onBottomControlsBackgroundColorChanged(BROWSER_CONTROLS_COLOR);
+        mBottomAttachedUiObserver.onBottomControlsHeightChanged(BOTTOM_CONTROLS_HEIGHT, 0);
+        mBottomAttachedUiObserver.onSheetContentChanged(mSheetContent);
+        peekBottomSheet();
+        mColorChangeObserver.assertState(BROWSER_CONTROLS_COLOR, false);
+
+        openBottomSheet();
+        mColorChangeObserver.assertState(BROWSER_CONTROLS_COLOR, false);
     }
 
     @Test
@@ -850,7 +1156,7 @@ public class BottomAttachedUiObserverTest {
         doReturn(SheetState.FULL).when(mBottomSheetController).getSheetState();
         when(mBottomSheetController.isAnchoredToBottomControls()).thenReturn(false);
 
-        mBottomAttachedUiObserver.onSheetStateChanged(SheetState.PEEK, 0);
+        mBottomAttachedUiObserver.onSheetStateChanged(SheetState.FULL, 0);
     }
 
     private void peekBottomSheet() {
@@ -880,13 +1186,9 @@ public class BottomAttachedUiObserverTest {
             mDisabledAnimation = disableAnimation;
         }
 
-        private void assertState(
-                @Nullable @ColorInt Integer expectedColor,
-                boolean expectedForceShowDivider,
-                boolean expectedDisabledAnimation) {
-            assertColor(expectedColor)
-                    .assertForceShowDivider(expectedForceShowDivider)
-                    .assertDisabledAnimation(expectedDisabledAnimation);
+        private TestBottomUiObserver assertState(
+                @Nullable @ColorInt Integer expectedColor, boolean expectedForceShowDivider) {
+            return assertColor(expectedColor).assertForceShowDivider(expectedForceShowDivider);
         }
 
         private TestBottomUiObserver assertColor(@Nullable @ColorInt Integer expectedColor) {

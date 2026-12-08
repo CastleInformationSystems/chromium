@@ -49,7 +49,7 @@ namespace blink {
 
 WebBlob WebBlob::CreateFromSerializedBlob(mojom::SerializedBlobPtr blob) {
   return MakeGarbageCollected<Blob>(BlobDataHandle::Create(
-      String::FromUTF8(blob->uuid), String::FromUTF8(blob->content_type),
+      String::FromUtf8(blob->uuid), String::FromUtf8(blob->content_type),
       blob->size, ToCrossVariantMojoType(std::move(blob->blob))));
 }
 
@@ -81,7 +81,7 @@ void WebBlob::Assign(const WebBlob& other) {
 WebString WebBlob::Uuid() {
   if (!private_.Get())
     return WebString();
-  return private_->Uuid();
+  return private_->GetBlobDataHandle()->GetUuidMayBlock();
 }
 
 v8::Local<v8::Value> WebBlob::ToV8Value(v8::Isolate* isolate) {

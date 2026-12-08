@@ -15,7 +15,6 @@
 #include "base/i18n/case_conversion.h"
 #include "base/logging.h"
 #include "base/memory/ref_counted.h"
-#include "base/metrics/histogram_macros.h"
 #include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/win/registry.h"
@@ -49,7 +48,7 @@ const std::array<RegistryKeyInfo, 1> kRegKeysToCollect = {{
 
 // Helper function to convert HKEYs to strings.
 std::wstring HKEYToString(HKEY key) {
-  DCHECK_EQ(HKEY_CURRENT_USER, key);
+  CHECK_EQ(HKEY_CURRENT_USER, key, base::NotFatalUntil::M162);
   return L"HKEY_CURRENT_USER";
 }
 

@@ -13,6 +13,7 @@
 #include "base/containers/heap_array.h"
 #include "base/functional/bind.h"
 #include "base/location.h"
+#include "base/logging.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/strings/stringprintf.h"
@@ -161,6 +162,7 @@ gfx::ColorSpace GetDefaultColorSpace(VideoPixelFormat format) {
     case PIXEL_FORMAT_YUV420AP10:
     case PIXEL_FORMAT_YUV422AP10:
     case PIXEL_FORMAT_YUV444AP10:
+    case PIXEL_FORMAT_Y410:
       return gfx::ColorSpace::CreateREC601();
     case PIXEL_FORMAT_ARGB:
     case PIXEL_FORMAT_XRGB:
@@ -215,6 +217,11 @@ class FrameDeliverer {
   }
   virtual void PaintAndDeliverNextFrame(base::TimeDelta timestamp_to_paint) = 0;
 
+  void InvalidateBuffers() {
+    CHECK(client_);
+    client_->InvalidateBuffers();
+  }
+
  protected:
   base::TimeDelta CalculateTimeSinceFirstInvocation(base::TimeTicks now) {
     if (first_ref_time_.is_null())
@@ -250,7 +257,7 @@ class OwnBufferFrameDeliverer : public FrameDeliverer {
 };
 
 // Delivers frames using buffers provided by the client via
-// OnIncomingCapturedBuffer().
+// OnIncomingCapturedBufferExt().
 class ClientBufferFrameDeliverer : public FrameDeliverer {
  public:
   ClientBufferFrameDeliverer(std::unique_ptr<PacmanFramePainter> frame_painter);
@@ -274,7 +281,7 @@ class JpegEncodingFrameDeliverer : public FrameDeliverer {
 };
 
 // Delivers frames using GpuMemoryBuffer buffers reserved from the client buffer
-// pool via OnIncomingCapturedBuffer();
+// pool via OnIncomingCapturedBufferExt();
 class GpuMemoryBufferFrameDeliverer : public FrameDeliverer {
  public:
   GpuMemoryBufferFrameDeliverer(
@@ -837,11 +844,11 @@ void OwnBufferFrameDeliverer::PaintAndDeliverNextFrame(
   base::TimeTicks now = base::TimeTicks::Now();
 
   VideoFrameMetadata metadata;
-  metadata.source_size = gfx::Size(frame_format.frame_size.width(),
-                                   frame_format.frame_size.height());
+  metadata.capture.source_size = gfx::Size(frame_format.frame_size.width(),
+                                           frame_format.frame_size.height());
   metadata.device_scale_factor = 1.0f;
   client()->OnIncomingCapturedData(
-      buffer_.data(), frame_size, device_state()->format,
+      buffer_, device_state()->format,
       GetDefaultColorSpace(device_state()->format.pixel_format),
       0 /* rotation */, false /* flip_y */, now,
       CalculateTimeSinceFirstInvocation(now),
@@ -880,10 +887,13 @@ void ClientBufferFrameDeliverer::PaintAndDeliverNextFrame(
   buffer_access.reset();  // Can't outlive `capture_buffer.handle_provider'.
 
   base::TimeTicks now = base::TimeTicks::Now();
-  client()->OnIncomingCapturedBuffer(
-      std::move(capture_buffer), device_state()->format, now,
+  client()->OnIncomingCapturedBufferExt(
+      std::move(capture_buffer), device_state()->format,
+      GetDefaultColorSpace(device_state()->format.pixel_format), now,
       CalculateTimeSinceFirstInvocation(now),
-      /*capture_begin_timestamp=*/std::nullopt, /*metadata=*/std::nullopt);
+      /*capture_begin_timestamp=*/std::nullopt,
+      gfx::Rect(device_state()->format.frame_size),
+      /*additional_metadata=*/std::nullopt);
 }
 
 JpegEncodingFrameDeliverer::JpegEncodingFrameDeliverer(
@@ -919,14 +929,13 @@ void JpegEncodingFrameDeliverer::PaintAndDeliverNextFrame(
   }
 
   jpeg_buffer_ = std::move(jpeg_buffer.value());
-  const size_t frame_size = jpeg_buffer_.size();
   base::TimeTicks now = base::TimeTicks::Now();
-  client()->OnIncomingCapturedData(
-      &jpeg_buffer_[0], frame_size, device_state()->format,
-      gfx::ColorSpace::CreateJpeg(), 0 /* rotation */, false /* flip_y */, now,
-      CalculateTimeSinceFirstInvocation(now),
-      /*capture_begin_timestamp=*/std::nullopt,
-      /*metadata=*/std::nullopt);
+  client()->OnIncomingCapturedData(jpeg_buffer_, device_state()->format,
+                                   gfx::ColorSpace::CreateJpeg(),
+                                   0 /* rotation */, false /* flip_y */, now,
+                                   CalculateTimeSinceFirstInvocation(now),
+                                   /*capture_begin_timestamp=*/std::nullopt,
+                                   /*metadata=*/std::nullopt);
 }
 
 GpuMemoryBufferFrameDeliverer::GpuMemoryBufferFrameDeliverer(
@@ -981,10 +990,19 @@ void GpuMemoryBufferFrameDeliverer::PaintAndDeliverNextFrame(
   // When GpuMemoryBuffer is used, the frame data is opaque to the CPU for most
   // of the time.  Currently the only supported underlying format is NV12.
   modified_format.pixel_format = PIXEL_FORMAT_NV12;
-  client()->OnIncomingCapturedBuffer(
-      std::move(capture_buffer), modified_format, now,
+  client()->OnIncomingCapturedBufferExt(
+      std::move(capture_buffer), modified_format,
+      GetDefaultColorSpace(modified_format.pixel_format), now,
       CalculateTimeSinceFirstInvocation(now),
-      /*capture_begin_timestamp=*/std::nullopt, /*metadata=*/std::nullopt);
+      /*capture_begin_timestamp=*/std::nullopt,
+      gfx::Rect(modified_format.frame_size),
+      /*additional_metadata=*/std::nullopt);
+}
+
+void FakeVideoCaptureDevice::InvalidateBuffers() {
+  if (frame_deliverer_) {
+    frame_deliverer_->InvalidateBuffers();
+  }
 }
 
 void FakeVideoCaptureDevice::BeepAndScheduleNextCapture(

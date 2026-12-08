@@ -19,6 +19,7 @@
 #include "base/functional/callback_helpers.h"
 #include "base/i18n/string_compare.h"
 #include "base/memory/raw_ptr.h"
+#include "base/memory/scoped_refptr.h"
 #include "base/notreached.h"
 #include "base/observer_list.h"
 #include "base/strings/string_util.h"
@@ -41,6 +42,7 @@
 #include "components/bookmarks/common/bookmark_features.h"
 #include "components/bookmarks/common/bookmark_metrics.h"
 #include "components/favicon_base/favicon_types.h"
+#include "components/os_crypt/async/common/encryptor.h"
 #include "components/signin/public/base/signin_switches.h"
 #include "components/strings/grit/components_strings.h"
 #include "ui/base/l10n/l10n_util.h"
@@ -109,8 +111,10 @@ class VisibilityComparator {
                   const std::unique_ptr<BookmarkNode>& n2) {
     DCHECK(n1->is_permanent_node());
     DCHECK(n2->is_permanent_node());
-    bool n1_visible = BookmarkPermanentNode::IsTypeVisibleWhenEmpty(n1->type());
-    bool n2_visible = BookmarkPermanentNode::IsTypeVisibleWhenEmpty(n2->type());
+    bool n1_visible = BookmarkPermanentNode::IsTypeVisibleWhenEmpty(
+        n1->type(), client_->GetBookmarkFormFactor());
+    bool n2_visible = BookmarkPermanentNode::IsTypeVisibleWhenEmpty(
+        n2->type(), client_->GetBookmarkFormFactor());
     return n1_visible != n2_visible && n1_visible;
   }
 
@@ -246,21 +250,18 @@ BookmarkModel::~BookmarkModel() {
 }
 
 void BookmarkModel::Load(const base::FilePath& profile_path) {
+  model_loader_ = ModelLoader::Create();
   if (base::FeatureList::IsEnabled(kEncryptBookmarks)) {
     client_->GetEncryptor(base::BindOnce(
         [](base::WeakPtr<BookmarkModel> model,
            const base::FilePath& profile_path,
-           os_crypt_async::Encryptor encryptor) {
+           scoped_refptr<os_crypt_async::Encryptor> encryptor) {
           // TODO(crbug.com/435317726): Verify the encryption/decryption is
           // available for the encryptor.
           if (!model) {
             return;
           }
-          model->ContinueLoadWithEncryptor(
-              profile_path,
-              base::MakeRefCounted<
-                  base::RefCountedData<const os_crypt_async::Encryptor>>(
-                  std::in_place, std::move(encryptor)));
+          model->ContinueLoadWithEncryptor(profile_path, encryptor);
         },
         AsWeakPtr(), profile_path));
   } else {
@@ -268,10 +269,12 @@ void BookmarkModel::Load(const base::FilePath& profile_path) {
   }
 }
 
+// This is a killswitch if we encounter issues.
+BASE_FEATURE(kDoBookmarkFileCleanup, base::FEATURE_ENABLED_BY_DEFAULT);
+
 void BookmarkModel::ContinueLoadWithEncryptor(
     const base::FilePath& profile_path,
-    const scoped_refptr<base::RefCountedData<const os_crypt_async::Encryptor>>
-        encryptor) {
+    scoped_refptr<const os_crypt_async::Encryptor> encryptor) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   // If the stores are non-null, it means Load was already invoked. Load should
   // only be invoked once.
@@ -302,27 +305,35 @@ void BookmarkModel::ContinueLoadWithEncryptor(
         account_file_path, encrypted_account_file_path);
   }
 
-  // Creating ModelLoader schedules the load on a backend task runner.
-  model_loader_ = ModelLoader::Create(
-      encryptor, local_or_syncable_file_path,
+  std::vector<base::FilePath> files_to_delete;
+  if (base::FeatureList::IsEnabled(kDoBookmarkFileCleanup)) {
+    // There was a rollback at one point and these files were abandoned.
+    files_to_delete.emplace_back(profile_path.Append(
+        kOBSOLETE_EncryptedLocalOrSyncableBookmarksFileName));
+    files_to_delete.emplace_back(
+        profile_path.Append(kOBSOLETE_EncryptedAccountBookmarksFileName));
+
+    if (!base::FeatureList::IsEnabled(kEncryptBookmarks)) {
+      // All encrypted files must be deleted if the experiment is disabled.
+      files_to_delete.emplace_back(
+          profile_path.Append(kEncryptedLocalOrSyncableBookmarksFileName));
+      files_to_delete.emplace_back(
+          profile_path.Append(kEncryptedAccountBookmarksFileName));
+    }
+  }
+
+  // Loading the ModelLoader schedules the load on a backend task runner.
+  model_loader_->Load(
+      std::move(encryptor), local_or_syncable_file_path,
       encrypted_local_or_syncable_file_path, account_file_path,
       encrypted_account_file_path, client_->GetLoadManagedNodeCallback(),
-      base::BindOnce(
-          [](/*arg_name=*/base::WeakPtr<BookmarkModel> model) {
-            if (!model) {
-              return;
-            }
-            model->local_or_syncable_store_->SaveBookmarksToSecondaryFile();
-          },
-          AsWeakPtr()),
-      base::BindOnce(
-          [](/*arg_name=*/base::WeakPtr<BookmarkModel> model) {
-            if (!model) {
-              return;
-            }
-            model->account_store_->SaveBookmarksToSecondaryFile();
-          },
-          AsWeakPtr()),
+      base::BindOnce(&BookmarkStorage::SaveSingleFileIfNoPreviousSave,
+                     local_or_syncable_store_->AsWeakPtr()),
+      account_store_
+          ? base::BindOnce(&BookmarkStorage::SaveSingleFileIfNoPreviousSave,
+                           account_store_->AsWeakPtr())
+          : base::DoNothing(),
+      files_to_delete,
       base::BindOnce(&BookmarkModel::DoneLoading, AsWeakPtr()));
 }
 
@@ -364,18 +375,18 @@ bool BookmarkModel::DetermineIfNodeShouldBeVisible(
     return true;
   }
 
-  if (!BookmarkPermanentNode::IsTypeVisibleWhenEmpty(node.type())) {
+  if (!BookmarkPermanentNode::IsTypeVisibleWhenEmpty(
+          node.type(), client()->GetBookmarkFormFactor())) {
     return false;
   }
 
-#if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
-  if (IsLocalOnlyNode(node) && account_folders_exist &&
+  if (client()->GetBookmarkFormFactor() == BookmarkFormFactor::kDesktop &&
+      IsLocalOnlyNode(node) && account_folders_exist &&
       !local_bookmarks_exist) {
     // Prune this local empty permanent node, since the user has account
     // permanent folders.
     return false;
   }
-#endif  // !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
 
   return true;
 }
@@ -562,7 +573,7 @@ void BookmarkModel::Move(const BookmarkNode* node,
   DCHECK(IsValidIndex(new_parent, index, true));
   DCHECK(!is_root_node(new_parent));
   DCHECK(!is_permanent_node(node));
-  DCHECK(!new_parent->HasAncestor(node));
+  CHECK(!new_parent->HasAncestor(node));
 
   SCOPED_CRASH_KEY_NUMBER("BookmarkModelMove", "newParentType",
                           new_parent->type());
@@ -1516,6 +1527,9 @@ void BookmarkModel::RemoveAccountPermanentFoldersImpl(bool notify_observers) {
                   FROM_HERE, /*source=*/std::nullopt, /*is_undoable=*/false,
                   notify_observers);
   }
+  // On flat hash containers, doing `rehash(0)` releases the allocated memory
+  // for an empty container faster than other methods.
+  uuid_index_[NodeTypeForUuidLookup::kAccountNodes].rehash(0);
 }
 
 void BookmarkModel::RemoveNodeFromIndicesRecursive(
@@ -1552,13 +1566,14 @@ void BookmarkModel::UpdateUuidIndexUponNodeMoveRecursive(
 
   uuid_index_[old_type_for_uuid_lookup].erase(node);
 
-  bool success = uuid_index_[new_type_for_uuid_lookup].insert(node).second;
+  UuidIndex& new_index = uuid_index_[new_type_for_uuid_lookup];
+  bool success = new_index.insert(node).second;
 
   if (!success) {
     // It is possible that the UUID exists in the new index. In this case, to
     // avoid the collision, it is necessary to assign a new UUID.
     AsMutable(node)->SetNewRandomUuid();
-    CHECK(uuid_index_[new_type_for_uuid_lookup].insert(node).second);
+    CHECK(new_index.insert(node).second);
   }
 
   // Recursively do the same for all descendants.

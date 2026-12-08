@@ -2,27 +2,33 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+#include "chrome/browser/ui/views/page_info/page_info_bubble_view.h"
+
 #include "build/build_config.h"
 #include "chrome/browser/content_settings/host_content_settings_map_factory.h"
 #include "chrome/browser/permissions/system/system_permission_settings.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser_element_identifiers.h"
-#include "chrome/browser/ui/browser_finder.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
+#include "chrome/browser/ui/location_bar/location_bar.h"
+#include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
-#include "chrome/browser/ui/views/location_bar/location_bar_view.h"
+#include "chrome/browser/ui/views/location_bar/location_icon_test_accessor.h"
 #include "chrome/browser/ui/views/location_bar/location_icon_view.h"
 #include "chrome/browser/ui/views/page_info/chosen_object_view.h"
-#include "chrome/browser/ui/views/page_info/page_info_bubble_view.h"
 #include "chrome/browser/ui/views/page_info/page_info_main_view.h"
+#include "chrome/browser/ui/views/page_info/page_info_permission_content_view.h"
+#include "chrome/browser/ui/views/page_info/page_info_view_factory.h"
 #include "chrome/browser/ui/views/page_info/permission_toggle_row_view.h"
 #include "chrome/browser/ui/views/toolbar/toolbar_view.h"
-#include "chrome/grit/generated_resources.h"
 #include "chrome/test/base/in_process_browser_test.h"
 #include "chrome/test/base/interactive_test_utils.h"
 #include "chrome/test/interaction/interactive_browser_test.h"
 #include "components/content_settings/core/browser/content_settings_registry.h"
 #include "components/content_settings/core/browser/host_content_settings_map.h"
 #include "components/content_settings/core/common/content_settings.h"
+#include "components/content_settings/core/common/content_settings_enums.mojom.h"
 #include "components/strings/grit/components_strings.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_contents_observer.h"
@@ -30,13 +36,16 @@
 #include "content/public/test/browser_test_utils.h"
 #include "net/dns/mock_host_resolver.h"
 #include "third_party/blink/public/common/features_generated.h"
+#include "third_party/blink/public/public_buildflags.h"
 #include "ui/events/test/test_event.h"
+#include "ui/views/bubble/bubble_dialog_delegate_view.h"
+#include "ui/views/controls/button/image_button.h"
 #include "ui/views/controls/button/toggle_button.h"
 #include "ui/views/controls/styled_label.h"
 #include "ui/views/interaction/interaction_test_util_views.h"
 #include "url/origin.h"
 
-#if BUILDFLAG(IS_CHROMEOS)
+#if BUILDFLAG(ENABLE_SMART_CARD)
 #include "chrome/browser/smart_card/smart_card_permission_context.h"
 #include "chrome/browser/smart_card/smart_card_permission_context_factory.h"
 #endif
@@ -45,20 +54,16 @@ namespace {
 
 DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kWebContentsElementId);
 const char kFirstPermissionRow[] = "FirstPermissionRow";
-#if BUILDFLAG(IS_CHROMEOS)
+#if BUILDFLAG(ENABLE_SMART_CARD)
 const char kSecondPermissionRow[] = "SecondPermissionRow";
 #endif
 
 // Clicks the location icon to open the page info bubble.
-void OpenPageInfoBubble(Browser* browser) {
-  BrowserView* browser_view = BrowserView::GetBrowserViewForBrowser(browser);
-  LocationIconView* location_icon_view =
-      browser_view->toolbar()->location_bar_view()->location_icon_view();
-  ASSERT_TRUE(location_icon_view);
-  ui::test::TestEvent event;
-  location_icon_view->ShowBubble(event);
+void OpenPageInfoBubble(BrowserWindowInterface* browser) {
+  LocationIconTestAccessor(browser).ShowBubble();
   views::BubbleDialogDelegateView* page_info =
-      PageInfoBubbleView::GetPageInfoBubbleForTesting();
+      PageInfoBubbleView::GetPageInfoBubbleForTesting(
+          browser->GetTabStripModel()->GetActiveWebContents());
   EXPECT_NE(nullptr, page_info);
   page_info->set_close_on_deactivate(false);
 }
@@ -130,34 +135,41 @@ class WebContentsFocusTracker : public FocusTracker,
 
  private:
   static bool IsWebContentsFocused(content::WebContents* web_contents) {
-    Browser* const browser = chrome::FindBrowserWithTab(web_contents);
+    BrowserWindowInterface* const browser =
+        GlobalBrowserCollection::GetInstance()->FindBrowserWithTab(
+            web_contents);
     if (!browser) {
       return false;
     }
-    if (browser->tab_strip_model()->GetActiveWebContents() != web_contents) {
+    if (browser->GetTabStripModel()->GetActiveWebContents() != web_contents) {
       return false;
     }
     return BrowserView::GetBrowserViewForBrowser(browser)
-        ->contents_web_view()
+        ->GetContentsView()
         ->HasFocus();
   }
 };
 
-// Watches a View for focus changes.
-class ViewFocusTracker : public FocusTracker, public views::ViewObserver {
+// Watches a LocationBar for focus changes.
+class LocationBarFocusTracker : public FocusTracker,
+                                public LocationBar::Observer {
  public:
-  explicit ViewFocusTracker(views::View* view)
-      : FocusTracker(view->HasFocus()) {
-    scoped_observation_.Observe(view);
+  explicit LocationBarFocusTracker(LocationBar* location_bar)
+      : FocusTracker(location_bar->IsFocusWithin()) {
+    scoped_observation_.Observe(location_bar);
   }
 
-  void OnViewFocused(views::View* observed_view) override { OnFocused(); }
-
-  void OnViewBlurred(views::View* observed_view) override { OnBlurred(); }
+  void OnLocationBarFocusChanged() override {
+    if (scoped_observation_.GetSource()->IsFocusWithin()) {
+      OnFocused();
+    } else {
+      OnBlurred();
+    }
+  }
 
  private:
-  base::ScopedObservation<views::View, views::ViewObserver> scoped_observation_{
-      this};
+  base::ScopedObservation<LocationBar, LocationBar::Observer>
+      scoped_observation_{this};
 };
 
 }  // namespace
@@ -171,7 +183,7 @@ class PageInfoBubbleViewFocusInteractiveUiTest : public InProcessBrowserTest {
       const PageInfoBubbleViewFocusInteractiveUiTest& test) = delete;
 
   content::WebContents* web_contents() {
-    return browser()->tab_strip_model()->GetActiveWebContents();
+    return browser()->GetTabStripModel()->GetActiveWebContents();
   }
 
   void TriggerReloadPromptOnClose() const {
@@ -183,9 +195,11 @@ class PageInfoBubbleViewFocusInteractiveUiTest : public InProcessBrowserTest {
     permission.default_setting = ContentSetting::CONTENT_SETTING_ASK;
     permission.source = content_settings::SettingSource::kUser;
 
-    PageInfo* presenter = static_cast<PageInfoBubbleView*>(
-                              PageInfoBubbleView::GetPageInfoBubbleForTesting())
-                              ->presenter_for_testing();
+    PageInfo* presenter =
+        static_cast<PageInfoBubbleView*>(
+            PageInfoBubbleView::GetPageInfoBubbleForTesting(
+                browser()->GetTabStripModel()->GetActiveWebContents()))
+            ->presenter_for_testing();
     presenter->OnSitePermissionChanged(permission.type, permission.setting,
                                        permission.requesting_origin,
                                        permission.is_one_time);
@@ -193,7 +207,7 @@ class PageInfoBubbleViewFocusInteractiveUiTest : public InProcessBrowserTest {
 };
 
 #if BUILDFLAG(IS_MAC)
-// https://crbug.com/1029882
+// https://crbug.com/40661590
 #define MAYBE_FocusReturnsToContentOnClose DISABLED_FocusReturnsToContentOnClose
 #else
 #define MAYBE_FocusReturnsToContentOnClose FocusReturnsToContentOnClose
@@ -211,7 +225,7 @@ IN_PROC_BROWSER_TEST_F(PageInfoBubbleViewFocusInteractiveUiTest,
   base::RunLoop().RunUntilIdle();
 
   auto* page_info_bubble_view =
-      PageInfoBubbleView::GetPageInfoBubbleForTesting();
+      PageInfoBubbleView::GetPageInfoBubbleForTesting(web_contents());
   EXPECT_FALSE(web_contents_focus_tracker.focused());
 
   page_info_bubble_view->GetWidget()->CloseWithReason(
@@ -221,7 +235,7 @@ IN_PROC_BROWSER_TEST_F(PageInfoBubbleViewFocusInteractiveUiTest,
 }
 
 #if BUILDFLAG(IS_MAC)
-// https://crbug.com/1029882
+// https://crbug.com/40661590
 #define MAYBE_FocusDoesNotReturnToContentsOnReloadPrompt \
   DISABLED_FocusDoesNotReturnToContentsOnReloadPrompt
 #else
@@ -232,12 +246,12 @@ IN_PROC_BROWSER_TEST_F(PageInfoBubbleViewFocusInteractiveUiTest,
 // Test that when the PageInfo bubble is closed and a reload prompt is
 // displayed, focus is NOT returned to the web contents pane, but rather returns
 // to the location bar so accessibility users must tab through the reload prompt
-// before getting back to web contents (see https://crbug.com/910067).
+// before getting back to web contents (see https://crbug.com/41428907).
 IN_PROC_BROWSER_TEST_F(PageInfoBubbleViewFocusInteractiveUiTest,
                        MAYBE_FocusDoesNotReturnToContentsOnReloadPrompt) {
   WebContentsFocusTracker web_contents_focus_tracker(web_contents());
-  ViewFocusTracker location_bar_focus_tracker(
-      BrowserView::GetBrowserViewForBrowser(browser())->GetLocationBarView());
+  LocationBarFocusTracker location_bar_focus_tracker(
+      BrowserView::GetBrowserViewForBrowser(browser())->GetLocationBar());
   web_contents()->Focus();
   web_contents_focus_tracker.WaitForFocus(true);
 
@@ -245,7 +259,7 @@ IN_PROC_BROWSER_TEST_F(PageInfoBubbleViewFocusInteractiveUiTest,
   base::RunLoop().RunUntilIdle();
 
   auto* page_info_bubble_view =
-      PageInfoBubbleView::GetPageInfoBubbleForTesting();
+      PageInfoBubbleView::GetPageInfoBubbleForTesting(web_contents());
   EXPECT_FALSE(web_contents_focus_tracker.focused());
 
   TriggerReloadPromptOnClose();
@@ -300,30 +314,28 @@ class PageInfoBubbleViewInteractiveUiTest : public InteractiveBrowserTest {
   }
 
   auto TogglePermission(ElementSpecifier row) {
-    return WithElement(
-        row, base::BindOnce([](ui::TrackedElement* el) {
-          views::test::InteractionTestUtilSimulatorViews::PressButton(
-              static_cast<views::Button*>(AsView<PermissionToggleRowView>(el)
-                                              ->toggle_button_for_testing()));
-        }));
+    return WithElement(row, [this](ui::TrackedElement* el) {
+      views::test::InteractionTestUtilSimulatorViews::PressButton(
+          static_cast<views::Button*>(AsView<PermissionToggleRowView>(el)
+                                          ->toggle_button_for_testing()));
+    });
   }
 
   auto DeleteGrant(ElementSpecifier row) {
-    return WithElement(
-        row, base::BindOnce([](ui::TrackedElement* el) {
-          views::test::InteractionTestUtilSimulatorViews::PressButton(
-              static_cast<views::Button*>(
-                  AsView<ChosenObjectView>(el)->GetDeleteButtonForTesting()));
-        }));
+    return WithElement(row, [this](ui::TrackedElement* el) {
+      views::test::InteractionTestUtilSimulatorViews::PressButton(
+          static_cast<views::Button*>(
+              AsView<ChosenObjectView>(el)->GetDeleteButtonForTesting()));
+    });
   }
 
-#if BUILDFLAG(IS_CHROMEOS)
+#if BUILDFLAG(ENABLE_SMART_CARD)
   auto EnsureSmartCardReaderGrantStatus(const std::string& reader_name,
                                         bool is_granted) {
     return CheckResult(
         base::BindLambdaForTesting([this, reader_name]() {
           return SmartCardPermissionContextFactory::GetForProfile(
-                     *browser()->profile())
+                     *browser()->GetProfile())
               .HasReaderPermission(url::Origin::Create(GetURL()), reader_name);
         }),
         is_granted,
@@ -341,13 +353,28 @@ class PageInfoBubbleViewInteractiveUiTest : public InteractiveBrowserTest {
         "Checking if the content setting value matches the expectation");
   }
 
+  auto CheckContentSettingIsOneTime(ContentSettingsType type,
+                                    bool is_one_time) {
+    return CheckResult(
+        base::BindLambdaForTesting([type, this]() {
+          content_settings::SettingInfo info;
+          host_content_settings_map()->GetContentSetting(GetURL(), GetURL(),
+                                                         type, &info);
+          return info.metadata.session_model() ==
+                 content_settings::mojom::SessionModel::ONE_TIME;
+        }),
+        is_one_time,
+        "Checking if the content setting is a one-time permission");
+  }
+
  protected:
   GURL GetURL() {
     return https_server()->GetURL("a.test", "/permissions/requests.html");
   }
 
   HostContentSettingsMap* host_content_settings_map() {
-    return HostContentSettingsMapFactory::GetForProfile(browser()->profile());
+    return HostContentSettingsMapFactory::GetForProfile(
+        browser()->GetProfile());
   }
 
   void SetPermission(ContentSettingsType type, ContentSetting setting) {
@@ -361,21 +388,21 @@ class PageInfoBubbleViewInteractiveUiTest : public InteractiveBrowserTest {
         ContentSettingsPattern::Wildcard(), type, setting);
   }
 
-#if BUILDFLAG(IS_CHROMEOS)
+#if BUILDFLAG(ENABLE_SMART_CARD)
   void GrantSmartCardReaderPermission(const std::string& reader_name) {
-    SmartCardPermissionContextFactory::GetForProfile(*browser()->profile())
+    SmartCardPermissionContextFactory::GetForProfile(*browser()->GetProfile())
         .GrantPersistentReaderPermission(url::Origin::Create(GetURL()),
                                          reader_name);
   }
 
   void ResetSmartCardReaderGrants() {
-    SmartCardPermissionContextFactory::GetForProfile(*browser()->profile())
+    SmartCardPermissionContextFactory::GetForProfile(*browser()->GetProfile())
         .RevokeAllPermissions();
   }
 #endif
 
   std::unique_ptr<net::EmbeddedTestServer> https_server_;
-#if BUILDFLAG(IS_CHROMEOS)
+#if BUILDFLAG(ENABLE_SMART_CARD)
   base::test::ScopedFeatureList feature_list_{blink::features::kSmartCard};
 #endif
 };
@@ -591,7 +618,7 @@ IN_PROC_BROWSER_TEST_F(PageInfoBubbleViewInteractiveUiTest,
                         u""));
 }
 
-#if BUILDFLAG(IS_CHROMEOS)
+#if BUILDFLAG(ENABLE_SMART_CARD)
 IN_PROC_BROWSER_TEST_F(PageInfoBubbleViewInteractiveUiTest,
                        SmartCardGrantsShowCorrectly) {
   GrantSmartCardReaderPermission("Reader 1");
@@ -678,3 +705,117 @@ IN_PROC_BROWSER_TEST_F(PageInfoBubbleViewInteractiveUiTest,
           u"To use your clipboard, give Chrome access in system settings."));
 }
 #endif  // BUILDFLAG(IS_MAC)
+
+IN_PROC_BROWSER_TEST_F(PageInfoBubbleViewInteractiveUiTest,
+                       MicrophoneAllowOnEveryVisitToggleTest) {
+  content_settings::ContentSettingConstraints constraints;
+  constraints.set_session_model(
+      content_settings::mojom::SessionModel::ONE_TIME);
+  host_content_settings_map()->SetPermissionSettingDefaultScope(
+      GetURL(), GetURL(), ContentSettingsType::MEDIASTREAM_MIC,
+      CONTENT_SETTING_ALLOW, constraints);
+
+  RunTestSequence(
+      NavigateAndOpenPageInfo(),
+      WaitForShow(PermissionToggleRowView::kRowSubTitleMicrophoneElementId),
+      CheckViewProperty(
+          PermissionToggleRowView::kRowSubTitleMicrophoneElementId,
+          &views::Label::GetText,
+          l10n_util::GetStringUTF16(IDS_PAGE_INFO_STATE_TEXT_ALLOWED_ONCE)),
+      NameChildView(PageInfoMainView::kPermissionsElementId,
+                    kFirstPermissionRow, 0u),
+      PressButton(PermissionToggleRowView::kSubpageButtonElementId),
+      WaitForShow(PageInfoPermissionContentView::kRememberCheckboxElementId),
+      CheckContentSettingIsOneTime(ContentSettingsType::MEDIASTREAM_MIC, true),
+      CheckViewProperty(
+          PageInfoPermissionContentView::kStateLabelElementId,
+          &views::Label::GetText,
+          l10n_util::GetStringUTF16(IDS_PAGE_INFO_STATE_TEXT_ALLOWED_ONCE)),
+      PressButton(PageInfoPermissionContentView::kRememberCheckboxElementId),
+      CheckContentSettingIsOneTime(ContentSettingsType::MEDIASTREAM_MIC, false),
+      CheckViewProperty(
+          PageInfoPermissionContentView::kStateLabelElementId,
+          &views::Label::GetText,
+          l10n_util::GetStringUTF16(IDS_PAGE_INFO_STATE_TEXT_ALLOWED)),
+      PressButton(PageInfoViewFactory::kBackButtonElementId),
+      WaitForShow(PageInfoMainView::kMainLayoutElementId),
+      // The main page is recreated, so we need to name the row again.
+      NameChildView(PageInfoMainView::kPermissionsElementId,
+                    kFirstPermissionRow, 0u),
+      // For permanent allow, subtitle is empty if not used recently.
+      CheckViewProperty(kFirstPermissionRow,
+                        &PermissionToggleRowView::GetRowSubTitleForTesting,
+                        u""),
+      PressButton(PermissionToggleRowView::kSubpageButtonElementId),
+      WaitForShow(PageInfoPermissionContentView::kRememberCheckboxElementId),
+      PressButton(PageInfoPermissionContentView::kRememberCheckboxElementId),
+      CheckContentSettingIsOneTime(ContentSettingsType::MEDIASTREAM_MIC, true),
+      CheckViewProperty(
+          PageInfoPermissionContentView::kStateLabelElementId,
+          &views::Label::GetText,
+          l10n_util::GetStringUTF16(IDS_PAGE_INFO_STATE_TEXT_ALLOWED_ONCE)),
+      PressButton(PageInfoViewFactory::kBackButtonElementId),
+      WaitForShow(PageInfoMainView::kMainLayoutElementId),
+      NameChildView(PageInfoMainView::kPermissionsElementId,
+                    kFirstPermissionRow, 0u),
+      CheckViewProperty(
+          kFirstPermissionRow,
+          &PermissionToggleRowView::GetRowSubTitleForTesting,
+          l10n_util::GetStringUTF16(IDS_PAGE_INFO_STATE_TEXT_ALLOWED_ONCE)));
+}
+
+IN_PROC_BROWSER_TEST_F(PageInfoBubbleViewInteractiveUiTest,
+                       ResetPermissionsHidesSystemDisabledSubtitle) {
+  system_permission_settings::ScopedSettingsForTesting mic_denied(
+      ContentSettingsType::MEDIASTREAM_MIC, /*blocked=*/true);
+
+  SetPermission(ContentSettingsType::MEDIASTREAM_MIC, CONTENT_SETTING_ALLOW);
+
+  RunTestSequence(
+      NavigateAndOpenPageInfo(),
+      WaitForShow(PageInfoMainView::kPermissionsElementId),
+      NameChildView(PageInfoMainView::kPermissionsElementId,
+                    kFirstPermissionRow, 0u),
+      CheckViewProperty(kFirstPermissionRow,
+                        &PermissionToggleRowView::GetRowTitleForTesting,
+                        l10n_util::GetStringUTF16(IDS_SITE_SETTINGS_TYPE_MIC)),
+      CheckViewProperty(
+          kFirstPermissionRow,
+          &PermissionToggleRowView::GetToggleButtonStateForTesting, true),
+      CheckContentSettings(ContentSettingsType::MEDIASTREAM_MIC,
+                           CONTENT_SETTING_ALLOW),
+      WaitForShow(
+          PermissionToggleRowView::kPermissionDisabledAtSystemLevelElementId),
+      PressButton(PageInfoMainView::kResetPermissionsButtonElementId),
+      WaitForHide(
+          PermissionToggleRowView::kPermissionDisabledAtSystemLevelElementId),
+      CheckViewProperty(
+          kFirstPermissionRow,
+          &PermissionToggleRowView::GetToggleButtonStateForTesting, false),
+      CheckContentSettings(ContentSettingsType::MEDIASTREAM_MIC,
+                           CONTENT_SETTING_ASK));
+}
+
+IN_PROC_BROWSER_TEST_F(PageInfoBubbleViewInteractiveUiTest,
+                       ResetMultiplePermissionsHidesSystemDisabledSubtitles) {
+  system_permission_settings::ScopedSettingsForTesting mic_denied(
+      ContentSettingsType::MEDIASTREAM_MIC, /*blocked=*/true);
+  system_permission_settings::ScopedSettingsForTesting camera_denied(
+      ContentSettingsType::MEDIASTREAM_CAMERA, /*blocked=*/true);
+
+  SetPermission(ContentSettingsType::MEDIASTREAM_MIC, CONTENT_SETTING_ALLOW);
+  SetPermission(ContentSettingsType::MEDIASTREAM_CAMERA, CONTENT_SETTING_ALLOW);
+
+  RunTestSequence(
+      NavigateAndOpenPageInfo(),
+      WaitForShow(PageInfoMainView::kPermissionsElementId),
+      WaitForShow(
+          PermissionToggleRowView::kPermissionDisabledAtSystemLevelElementId),
+      PressButton(PageInfoMainView::kResetPermissionsButtonElementId),
+      WaitForHide(
+          PermissionToggleRowView::kPermissionDisabledAtSystemLevelElementId),
+      CheckContentSettings(ContentSettingsType::MEDIASTREAM_MIC,
+                           CONTENT_SETTING_ASK),
+      CheckContentSettings(ContentSettingsType::MEDIASTREAM_CAMERA,
+                           CONTENT_SETTING_ASK));
+}

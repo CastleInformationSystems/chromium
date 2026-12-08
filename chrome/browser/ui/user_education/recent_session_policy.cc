@@ -17,20 +17,13 @@ namespace {
 
 constexpr int kMaxRecords = RecentSessionTracker::kMaxRecentSessionRecords;
 
-// Gets midnight at the start of the next local day.
-// Note: inaccurate if the time is *exactly* midnight, but this will happen so
-// rarely that it's not worth worrying about.
-base::Time GetEndOfDay(base::Time time) {
-  return (time + base::Days(1)).LocalMidnight();
-}
-
 // Counts the number of active days in `recent_sessions` going back `num_days`
 // from `last_day`. Returns null if session data recording does not go back far
 // enough to cover the whole span.
 std::optional<int> CountActiveDays(const RecentSessionData& recent_sessions,
                                    base::Time last_day,
                                    int num_days) {
-  const base::Time end = GetEndOfDay(last_day);
+  const base::Time end = last_day.NextLocalMidnight();
   const base::Time start = end - base::Days(num_days);
 
   if (recent_sessions.enabled_time > start) {
@@ -69,8 +62,8 @@ bool RecentSessionPolicyImpl::DailyConstraint::ShouldSkipRecording(
   // of, say, 16-hour separations between sessions and only the first one would
   // be recorded, no matter how long the sequence lasted.
   return recent_sessions.recent_session_start_times.size() > 1U &&
-         GetEndOfDay(recent_sessions.recent_session_start_times[0]) ==
-             GetEndOfDay(recent_sessions.recent_session_start_times[1]);
+         recent_sessions.recent_session_start_times[0].NextLocalMidnight() ==
+             recent_sessions.recent_session_start_times[1].NextLocalMidnight();
 }
 
 std::optional<int> RecentSessionPolicyImpl::SessionCountConstraint::GetCount(
@@ -175,20 +168,13 @@ RecentSessionPolicyImpl::GetDefaultConstraints() {
   static constexpr int kShortTermDays = 7;
   static constexpr int kLongTermWeeks = 4;
   static constexpr int kLongTermDays = kLongTermWeeks * 7;
-  const int max_active_weeks = base::GetFieldTrialParamByFeatureAsInt(
-      kAllowRecentSessionTracking, "max_active_weeks", 0);
-  const int max_active_days = base::GetFieldTrialParamByFeatureAsInt(
-      kAllowRecentSessionTracking, "max_active_days", 0);
-  const int super_active_days = base::GetFieldTrialParamByFeatureAsInt(
-      kAllowRecentSessionTracking, "super_active_days", 4);
-  const int max_monthly_active_days = base::GetFieldTrialParamByFeatureAsInt(
-      kAllowRecentSessionTracking, "max_monthly_active_days", 2);
-  const int max_super_active_weeks = base::GetFieldTrialParamByFeatureAsInt(
-      kAllowRecentSessionTracking, "max_super_active_weeks", 0);
-  const int max_weekly_sessions = base::GetFieldTrialParamByFeatureAsInt(
-      kAllowRecentSessionTracking, "max_weekly_sessions", 0);
-  const int max_monthly_sessions = base::GetFieldTrialParamByFeatureAsInt(
-      kAllowRecentSessionTracking, "max_monthly_sessions", 0);
+  const int max_active_weeks = 0;
+  const int max_active_days = 0;
+  const int super_active_days = 4;
+  const int max_monthly_active_days = 2;
+  const int max_super_active_weeks = 0;
+  const int max_weekly_sessions = 0;
+  const int max_monthly_sessions = 0;
   ConstraintInfos result;
   result.emplace_back(std::make_unique<ActiveDaysConstraint>(kShortTermDays),
                       "UserEducation.Session.RecentActiveDays", kShortTermDays,

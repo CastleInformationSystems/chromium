@@ -15,8 +15,6 @@ source_set("management") {
     "management_api_delegate.h",
   ]
 
-  configs += [ "//build/config/compiler:wexit_time_destructors" ]
-
   public_deps = [
     "//base",
     "//components/keyed_service/core",
@@ -24,7 +22,6 @@ source_set("management") {
     "//extensions/common",
     "//extensions/common:common_constants",
     "//extensions/common/api",
-    "//services/data_decoder/public/cpp",
     "//url",
   ]
 
@@ -33,6 +30,7 @@ source_set("management") {
     "//components/supervised_user/core/common:buildflags",
     "//components/supervised_user/core/common:features",
     "//content/public/browser",
+    "//content/public/common",
     "//extensions/browser/api:extensions_api_client",
     "//extensions/common:mojom",
   ]

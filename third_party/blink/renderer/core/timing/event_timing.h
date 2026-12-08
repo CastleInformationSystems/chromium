@@ -7,6 +7,7 @@
 
 #include <optional>
 
+#include "base/feature_list.h"
 #include "base/time/time.h"
 #include "base/types/pass_key.h"
 #include "third_party/blink/renderer/core/core_export.h"
@@ -14,14 +15,11 @@
 #include "third_party/blink/renderer/platform/scheduler/public/task_attribution_tracker.h"
 #include "third_party/blink/renderer/platform/wtf/allocator/allocator.h"
 
-namespace base {
-class TickClock;
-}
-
 namespace blink {
 
+CORE_EXPORT BASE_DECLARE_FEATURE(kEventTimingUseTargetFrame);
+
 class Event;
-class EventTarget;
 class LocalFrame;
 class PerformanceEventTiming;
 
@@ -38,28 +36,23 @@ class CORE_EXPORT EventTiming final {
  public:
   EventTiming(base::PassKey<UIEventTiming>,
               LocalFrame* frame,
-              const Event& event,
-              EventTarget* hit_test_target);
+              const Event& event);
   EventTiming(base::PassKey<NavigationEventTiming>,
               LocalFrame* frame,
-              const Event& event,
-              EventTarget* hit_test_target);
+              const Event& event);
   ~EventTiming();
 
   EventTiming(const EventTiming&) = delete;
   EventTiming& operator=(const EventTiming&) = delete;
 
-  // The caller owns the |clock| which must outlive the EventTiming.
-  static void SetTickClockForTesting(const base::TickClock* clock);
-
   std::optional<PerformanceTimelineEntryIdInfo> GetInteractionIdInfo() const {
     return entry_ ? entry_->GetInteractionIdInfo() : std::nullopt;
   }
 
+  PerformanceEventTiming* GetEntry() const { return entry_; }
+
  private:
-  EventTiming(LocalFrame* frame,
-              const Event& event,
-              EventTarget* hit_test_target);
+  EventTiming(LocalFrame* frame, const Event& event);
 
   WindowPerformance* performance_ = nullptr;
   const Event* event_ = nullptr;
@@ -71,12 +64,17 @@ class CORE_EXPORT UIEventTiming final {
   STACK_ALLOCATED();
 
  public:
-  UIEventTiming(LocalFrame* frame,
-                const Event& event,
-                EventTarget* hit_test_target);
+  UIEventTiming(LocalFrame* frame, const Event& event);
+  UIEventTiming(LocalFrame* handling_frame,
+                LocalFrame* target_frame,
+                const Event& event);
 
   std::optional<PerformanceTimelineEntryIdInfo> GetInteractionIdInfo() const {
     return timing_ ? timing_->GetInteractionIdInfo() : std::nullopt;
+  }
+
+  PerformanceEventTiming* GetEntry() const {
+    return timing_ ? timing_->GetEntry() : nullptr;
   }
 
  private:
@@ -87,16 +85,39 @@ class CORE_EXPORT NavigationEventTiming final {
   STACK_ALLOCATED();
 
  public:
-  NavigationEventTiming(LocalFrame* frame,
-                        const Event& event,
-                        EventTarget* hit_test_target);
+  NavigationEventTiming(LocalFrame* frame, const Event& event);
 
   std::optional<PerformanceTimelineEntryIdInfo> GetInteractionIdInfo() const {
     return timing_ ? timing_->GetInteractionIdInfo() : std::nullopt;
   }
 
+  PerformanceEventTiming* GetEntry() const {
+    return timing_ ? timing_->GetEntry() : nullptr;
+  }
+
  private:
   std::optional<EventTiming> timing_;
+};
+
+// Scoper to track the queued-to-main-thread timestamp of the WebInputEvent
+// currently being dispatched by WidgetEventHandler. This is used by
+// EventTiming to record accurate input delays even for events targeted at
+// child frames.
+class CORE_EXPORT EventQueuedTimestampScope {
+  STACK_ALLOCATED();
+
+ public:
+  explicit EventQueuedTimestampScope(base::TimeTicks queued_time);
+  ~EventQueuedTimestampScope();
+  EventQueuedTimestampScope(const EventQueuedTimestampScope&) = delete;
+  EventQueuedTimestampScope& operator=(const EventQueuedTimestampScope&) =
+      delete;
+
+  static base::TimeTicks CurrentQueuedTimestamp();
+
+ private:
+  base::TimeTicks previous_queued_time_;
+  static base::TimeTicks g_current_queued_time_;
 };
 
 }  // namespace blink

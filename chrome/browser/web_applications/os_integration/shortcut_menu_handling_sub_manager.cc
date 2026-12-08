@@ -70,7 +70,7 @@ void ShortcutMenuHandlingSubManager::Configure(
     const webapps::AppId& app_id,
     proto::os_state::WebAppOsIntegration& desired_state,
     base::OnceClosure configure_done) {
-  DCHECK(!desired_state.has_shortcut_menus());
+  CHECK(!desired_state.has_shortcut_menus(), base::NotFatalUntil::M162);
 
   if (provider_->registrar_unsafe().GetInstallState(app_id) !=
       proto::INSTALLED_WITH_OS_INTEGRATION) {
@@ -156,8 +156,8 @@ void ShortcutMenuHandlingSubManager::StoreShortcutMenuData(
                                     shortcut_menu_item_info.size());
 
   // Due to the bitmaps possibly being not populated (see
-  // https://crbug.com/1427444), we just have empty bitmap data in that case. We
-  // continue to check to make sure that there aren't MORE bitmaps than
+  // https://crbug.com/40899887), we just have empty bitmap data in that case.
+  // We continue to check to make sure that there aren't MORE bitmaps than
   // items.
   while (downloaded_shortcut_menu_items.size() <
          shortcut_menu_item_info.size()) {

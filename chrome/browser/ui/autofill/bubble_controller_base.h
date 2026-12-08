@@ -35,7 +35,15 @@ enum class BubbleType {
   kWalletablePassConsent = 9,
   // Denotes bubble for walletable pass save.
   kWalletablePassSave = 10,
-  kMaxValue = kWalletablePassSave
+  // Denotes bubble for omnibox autofill.
+  kOmniboxAutofill = 11,
+  // Denotes bubble for payments churned users.
+  kPaymentsChurnedUsers = 12,
+  // Denotes bubble for the Wallet reminder notice.
+  kWalletReminderNotice = 13,
+  // Denotes bubble for Gmail OTP opt-in.
+  kGmailOtpOptIn = 14,
+  kMaxValue = kGmailOtpOptIn
 };
 // LINT.ThenChange(/tools/metrics/histograms/metadata/autofill/enums.xml:AutofillBubbleType)
 
@@ -54,8 +62,9 @@ class BubbleControllerBase {
   // the bubble is still alive.
   virtual void HideBubble(bool initiated_by_bubble_manager) = 0;
 
-  // Instructs the controller that its pending request to show has been
-  // discarded and will not be shown. This can happen on timeout or teardown.
+  // Instructs the controller that its active or pending bubble has been
+  // discarded and will not be shown again (e.g., on timeout, when it can no
+  // longer be reshown, on tab discard, or on teardown).
   virtual void OnBubbleDiscarded() = 0;
 
   // Returns the corresponding `BubbleType` for the controller.

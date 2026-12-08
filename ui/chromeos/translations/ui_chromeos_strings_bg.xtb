@@ -7,7 +7,6 @@
 <translation id="1049926623896334335">Документ в Word</translation>
 <translation id="1056775291175587022">Няма мрежи</translation>
 <translation id="1056898198331236512">Предупреждение</translation>
-<translation id="1060368002126861100">За да отваряте файлове с(ъс) <ph name="APP_NAME" />, първо ги преместете в папката с файлове на Windows.</translation>
 <translation id="1062407476771304334">Замяна</translation>
 <translation id="1119383441774809183">Показване на текстовите съобщения</translation>
 <translation id="1119447706177454957">Вътрешна грешка</translation>
@@ -30,6 +29,7 @@
 <translation id="1209796539517632982">Автоматично избиране на сървъри за имена</translation>
 <translation id="1210831758834677569">Лаоски</translation>
 <translation id="1221555006497674479">Хранилището е почти пълно. Имате още <ph name="REMAINING_PERCENTAGE" />% от хранилището за споделения ви диск от <ph name="TOTAL_SPACE" />.</translation>
+<translation id="1239594683407221485">Прегледайте съдържанието на устройството в приложението „Файлове“.</translation>
 <translation id="1243314992276662751">Качване</translation>
 <translation id="1249250836236328755">Жанр</translation>
 <translation id="1254593899333212300">Директна връзка с интернет</translation>
@@ -41,6 +41,7 @@
 <translation id="1306130176943817227">Не може да се изтрие. Елементът се използва.</translation>
 <translation id="1307931752636661898">Файловете за Linux не могат да бъдат показани</translation>
 <translation id="1313405956111467313">Автоматична конфигурация на прокси сървър</translation>
+<translation id="1340527397989195812">Създаване на резервно копие на носителя от устройството с помощта на приложението Файлове.</translation>
 <translation id="134645005685694099">Мястото в хранилището на устройството ви не е достатъчно, за да остане включена функцията за синхронизиране на файловете. Новите файлове повече няма да се синхронизират автоматично.</translation>
 <translation id="1353686479385938207"><ph name="PROVIDER_NAME" />: „<ph name="NETWORK_NAME" />“</translation>
 <translation id="1358735829858566124">Файлът или директорията не могат да се използват.</translation>
@@ -53,10 +54,11 @@
 <translation id="1399511500114202393">Няма потребителски сертификат</translation>
 <translation id="1403008701842173542">Навсякъде</translation>
 <translation id="1404323374378969387">Норвежки</translation>
-<translation id="1433628812591023318">За да хванете и преместите файлове в Parallels Desktop, те трябва да бъдат преместени в папката с файлове на Windows.</translation>
-<translation id="1435838927755162558">Споделяне на папката с Parallels Desktop</translation>
+<translation id="1408504635543854729">Разгледайте съдържанието на устройството в приложението Файлове. Съдържанието е ограничено от администратор и не може да се променя.</translation>
+<translation id="1412476183660741812">Подписан уеб пакет</translation>
 <translation id="1439919885608649279">Човек с цветя</translation>
 <translation id="1458457385801829801">Деактивиране на <ph name="TARGET_NAME" /></translation>
+<translation id="1464781208867302907">За предпочитания за устройството отворете „Настройки“</translation>
 <translation id="146691674290220697"><ph name="NUMBER_OF_FILES" /> файла не бяха копирани, защото са шифровани.</translation>
 <translation id="1471718551822868769">Словашки</translation>
 <translation id="1482884275703521657">Финландски</translation>
@@ -71,6 +73,7 @@
 <translation id="1577977504532381335">Преглед на администраторското правило</translation>
 <translation id="158849752021629804">Необходима е собствена мрежа</translation>
 <translation id="1589128298353575783"><ph name="NUMBER_OF_PB" /> ПБ</translation>
+<translation id="1593594475886691512">Форматира се...</translation>
 <translation id="1601786938618212857">Архивиране</translation>
 <translation id="1620510694547887537">Камера</translation>
 <translation id="162175252992296058">Португалски с американската международна клавиатура</translation>
@@ -126,6 +129,7 @@
 <translation id="2001796770603320721">Управление в Диск</translation>
 <translation id="2004942826429452291">Файловете ще се съхраняват в облака и на този Chromebook.</translation>
 <translation id="2009067268969781306">При форматирането на устройство ще бъдат изтрити всички съхранявани на него данни. Това действие не може да бъде отменено.</translation>
+<translation id="2018352199541442911">За съжаление понастоящем външното ви устройство за съхранение не се поддържа.</translation>
 <translation id="2025955442973426285">Тигриня</translation>
 <translation id="2029385776150020336">американска разширена клавиатура</translation>
 <translation id="2037845485764049925">Руски</translation>
@@ -148,6 +152,7 @@
 <translation id="2142680004883808240">Руски с фонетична клавиатура (ЯЖЕРТЫ)</translation>
 <translation id="2143778271340628265">Ръчна конфигурация на прокси сървър</translation>
 <translation id="2148716181193084225">днес</translation>
+<translation id="2148756636027685713">Форматирането завърши</translation>
 <translation id="2161573825856688200">Проект в Google</translation>
 <translation id="2163152940313951844">Невалиден знак: <ph name="CHARACTER_NAME" /></translation>
 <translation id="2178056538281447670">Microsoft 365</translation>
@@ -193,6 +198,7 @@
 <translation id="2468402215065996499">Тамагочи</translation>
 <translation id="2468470447085858632">Осъществявайте офлайн достъп до файловете си в Google Диск, като ги синхронизирате</translation>
 <translation id="2470939964922472929">Въведохте грешен ПИН код твърде много пъти. За да настроите нов ПИН, въведете 8-цифрения PUK код, предоставен от оператора ви.</translation>
+<translation id="249113932447298600">За съжаление понастоящем устройството <ph name="DEVICE_LABEL" /> не се поддържа.</translation>
 <translation id="2500392669976258912">Гуджарати (фонетична клавиатура)</translation>
 <translation id="2515586267016047495">Alt</translation>
 <translation id="2517472476991765520">Сканиране</translation>
@@ -215,17 +221,19 @@
 <translation id="2653059201992392941">Остават ви <ph name="RETRIES" /> опита.</translation>
 <translation id="2663066752008346276">Бирмански с клавиатура Myansan</translation>
 <translation id="2664412712123763093">Местоположение на файла</translation>
+<translation id="2665919335226618153">Ужас! При форматирането възникна грешка.</translation>
 <translation id="2672394942808662069">канадска многоезична клавиатура</translation>
 <translation id="2707357721402813583">ирландски</translation>
 <translation id="2708477391501452176">френска (BÉPO) клавиатура</translation>
 <translation id="2719020180254996569">Мрежа <ph name="NETWORK_INDEX" /> от <ph name="NETWORK_COUNT" />, <ph name="NETWORK_NAME" />, <ph name="CONNECTION_STATUS" />, подробности</translation>
 <translation id="2724954091494693138">Турски с клавиатура от тип F</translation>
+<translation id="2727633948226935816">Без повторно напомняне</translation>
 <translation id="2728450421877450246">френски</translation>
 <translation id="2732288874651063549">Управление на споделянето с(ъс) <ph name="VM_NAME" /></translation>
 <translation id="2732839045120506979">Виетнамски (VNI)</translation>
-<translation id="2735623501230989521">Даване на Parallels Desktop на достъп до файловете в папката „<ph name="FOLDER_NAME" />“</translation>
 <translation id="2764206540577097904">Използвахте цялото си индивидуално хранилище в Google Workspace.</translation>
 <translation id="2771816809568414714">Сирене</translation>
+<translation id="2783909841122647548">Вече не се поддържат инсталирания на пакети за Debian. <ph name="BEGIN_LINK" />Научете повече<ph name="END_LINK" /></translation>
 <translation id="2802583107108007218">Научете повече за тези ограничения</translation>
 <translation id="2803375539583399270">Въведете ПИН кодa</translation>
 <translation id="2817444452774702982">грузински</translation>
@@ -255,7 +263,6 @@
 <translation id="303198083543495566">Географско положение</translation>
 <translation id="3044404008258011032">За да възстановите тези елементи, преместете ги с плъзгане в нова папка извън кошчето. Първоначалната им папка „<ph name="PARENT_FOLDER_NAME" />“ е изтрита.</translation>
 <translation id="3047197340186497470">Китайски (даи)</translation>
-<translation id="3067790092342515856">Файлове на Windows</translation>
 <translation id="3083975830683400843">Устройствата Chromebit</translation>
 <translation id="3085752524577180175">SOCKS хост</translation>
 <translation id="3091469289665833668">румънски</translation>
@@ -287,9 +294,11 @@
 <translation id="3293023191599135697">WEP мрежите не се поддържат</translation>
 <translation id="3295006446256079333">Този том</translation>
 <translation id="3295357220137379386">Устройството е заето</translation>
+<translation id="3305389145870741612">Форматирането може да отнеме няколко секунди. Моля, изчакайте.</translation>
 <translation id="3307875152560779385">Украински</translation>
 <translation id="3326821416087822643">„<ph name="FILE_NAME" />“ се компресира...</translation>
 <translation id="3335337277364016868">Година на записване</translation>
+<translation id="3348038390189153836">Установено бе изваждащо се устройство</translation>
 <translation id="3353984535370177728">Избиране на папка за качване</translation>
 <translation id="3356580349448036450">Завършено</translation>
 <translation id="3358452157379365236">Китара</translation>
@@ -315,7 +324,6 @@
 <translation id="3529424493985988200">За подробности се свържете с администратора си.</translation>
 <translation id="3548125359243647069">Въведохте грешен ПИН код твърде много пъти.</translation>
 <translation id="3549797760399244642">Към drive.google.com...</translation>
-<translation id="3553048479571901246">За да отваряте файлове с(ъс) <ph name="APP_NAME" />, първо ги копирайте в папката с файлове на Windows.</translation>
 <translation id="3556731189587832921">Английски (САЩ) с международна клавиатура (PC)</translation>
 <translation id="3557414470514932909">„<ph name="FILE_NAME" />“ се премества в кошчето</translation>
 <translation id="3560848236447534728">арменска фонетична клавиатура</translation>
@@ -369,6 +377,7 @@
 <translation id="3971140002794351170">Изтегляне на мобилния потребителски профил, мрежа <ph name="NETWORK_INDEX" /> от <ph name="NETWORK_COUNT" />, <ph name="NETWORK_NAME" />, <ph name="NETWORK_PROVIDER_NAME" /></translation>
 <translation id="3973925058222872294">Английски (ОК)</translation>
 <translation id="3975895378829046965">Бенгалски (фонетична клавиатура)</translation>
+<translation id="3983764759749072418">Приложенията от Google Play Магазин имат достъп до това устройство.</translation>
 <translation id="3999574733850440202">Наскоро отворените файлове в Microsoft са преместени в OneDrive</translation>
 <translation id="4002066346123236978">Заглавие</translation>
 <translation id="4017788180641807848">Английски (САЩ) с клавиатура „Уъркман“</translation>
@@ -394,6 +403,7 @@
 <translation id="421017592316736757">Трябва да сте онлайн, за да осъществите достъп до този файл.</translation>
 <translation id="4212740939091998969">Папката „<ph name="FOLDER_NAME" />“ вече съществува. Моля, изберете друго име.</translation>
 <translation id="4218274196133425560">Премахване на изключението за <ph name="HOST_NAME" /></translation>
+<translation id="4242533952199664413">Отваряне на настройките</translation>
 <translation id="4261901459838235729">Презентация в Google</translation>
 <translation id="4277536868133419688">Филтърът „<ph name="FILTER_NAME" />“ е включен.</translation>
 <translation id="4290535918735525311">1 папка е споделена с Linux</translation>
@@ -434,7 +444,6 @@
 <translation id="4477002475007461989">Румънски</translation>
 <translation id="4508265954913339219">Активирането не бе успешно</translation>
 <translation id="4509667233588080747">Английски (САЩ) с международна клавиатура (Уъркман)</translation>
-<translation id="4527800702232535228">Тази папка е споделена с Parallels Desktop</translation>
 <translation id="4552678318981539154">Купуване на още хранилище</translation>
 <translation id="4552759165874948005"><ph name="NETWORK_TYPE" /> мрежа, сила на сигнала <ph name="SIGNAL_STRENGTH" />%</translation>
 <translation id="4559767610552730302">Боке</translation>
@@ -468,8 +477,8 @@
 <translation id="4779136857077979611">Онигири</translation>
 <translation id="4784330909746505604">Презентация в PowerPoint</translation>
 <translation id="4788401404269709922"><ph name="NUMBER_OF_KB" /> КБ</translation>
-<translation id="4789067489790477934">Даване на Parallels Desktop на достъп до файловете в профила ви в Google Диск. Промените ще се синхронизират с другите ви устройства.</translation>
 <translation id="4790766916287588578">Хинди с клавиатура InScript</translation>
+<translation id="4798645114741131062">Скоро устройството ви с ChromeOS Flex ще спре да получава актуализации. Препоръчваме да надстроите до устройство с ChromeOS.</translation>
 <translation id="4801956050125744859">Запазванe на двете версии</translation>
 <translation id="4802185962157240723">унгарски</translation>
 <translation id="4804827417948292437">Авокадо</translation>
@@ -487,12 +496,10 @@
 <translation id="4880214202172289027">Плъзгач за силата на звука</translation>
 <translation id="4881695831933465202">Отваряне</translation>
 <translation id="4891091358278567964">За да възстановите тези елементи, преместете ги с плъзгане в нова папка извън кошчето. Първоначалните им папки са изтрити.</translation>
-<translation id="4900532980794411603">Споделяне с Parallels Desktop</translation>
 <translation id="4902546322522096650">Мрежа <ph name="NETWORK_INDEX" /> от <ph name="NETWORK_COUNT" />, <ph name="NETWORK_NAME" />, <ph name="SECURITY_STATUS" />, сила на сигнала <ph name="SIGNAL_STRENGTH" />%, свързване</translation>
 <translation id="4906580650526544301">Мрежа <ph name="NETWORK_INDEX" /> от <ph name="NETWORK_COUNT" />, <ph name="PHONE_NAME" />, <ph name="PROVIDER_NAME" />, <ph name="CONNECTION_STATUS" />, сила на сигнала <ph name="SIGNAL_STRENGTH" />%, батерия на телефона <ph name="BATTERY_STATUS" />%, подробности</translation>
 <translation id="4935975195727477204">Газания</translation>
 <translation id="4943368462779413526">Футболна топка</translation>
-<translation id="4961158930123534723">1 папка е споделена с Parallels Desktop</translation>
 <translation id="4965874878399872778">Файловете се проверяват за съответствие с правилата за сигурност на организацията ви...</translation>
 <translation id="496656650103537022">Възстановихте „<ph name="FILE_NAME" />“</translation>
 <translation id="4969785127455456148">Албум</translation>
@@ -507,16 +514,15 @@
 <translation id="5011233892417813670">Chromebook</translation>
 <translation id="5024856940085636730">Операция отнема повече време от очакваното. Искате ли да я прекратите?</translation>
 <translation id="5036141350290856713">руска фонетична клавиатура</translation>
-<translation id="5036159836254554629">Управление на споделянето с Parallels Desktop</translation>
 <translation id="5038625366300922036">Вижте още...</translation>
 <translation id="5044852990838351217">Арменски</translation>
 <translation id="5045550434625856497">Грешна парола</translation>
 <translation id="5059127710849015030">Непалски (транслитерация)</translation>
 <translation id="5068919226082848014">Пица</translation>
+<translation id="5075336522277785691"><ph name="EXTENSION_NAME" /> зададе правила за замяна на прокси сървъра</translation>
 <translation id="5081517858322016911">Ще бъдат изтрити файлове, заемащи <ph name="TOTAL_FILE_SIZE" /></translation>
 <translation id="508423945471810158"><ph name="NUMBER_OF_ITEMS" /> елемента се преместват в(ъв) „<ph name="FOLDER_NAME" />“</translation>
 <translation id="509429900233858213">Възникна грешка.</translation>
-<translation id="5102922915594634436">Управление на синхронизираните папки</translation>
 <translation id="5109254780565519649">Възникна грешка. Някои елементи може да не са възстановени.</translation>
 <translation id="5110329002213341433">Английски (Канада)</translation>
 <translation id="5119780910075847424">Синхронизирането е на пауза</translation>
@@ -547,6 +553,7 @@
 <translation id="5275973617553375938">Възстановени от Google Диск файлове</translation>
 <translation id="5278111733643988471">За да възстановите този елемент, преместете го с плъзгане в нова папка извън кошчето. Първоначалната му папка „<ph name="PARENT_FOLDER_NAME" />“ е изтрита.</translation>
 <translation id="5288441970121584418">Хамбургер</translation>
+<translation id="529175790091471945">Форматиране на това устройство</translation>
 <translation id="5293615890992542006">Преместването на този файл е блокирано чрез администраторско правило</translation>
 <translation id="5305688511332277257">Няма инсталирани</translation>
 <translation id="5317780077021120954">Запазване</translation>
@@ -562,6 +569,7 @@
 <translation id="5411472733320185105">Настройките за прокси сървър да не се използват за тези хостове или домейни:</translation>
 <translation id="541890217011173530">Кюрдски (сорани) с базирана на английски клавиатура</translation>
 <translation id="5422221874247253874">Точка за достъп</translation>
+<translation id="5422781158178868512">За съжаление външното ви устройство за съхранение не можа да бъде разпознато.</translation>
 <translation id="5438282218546237410">Няма резултати за <ph name="SEARCH_TERM" />.</translation>
 <translation id="5447680084201416734">Няма достатъчно място в хранилището.</translation>
 <translation id="5449551289610225147">Паролата е невалидна</translation>
@@ -582,6 +590,7 @@
 <translation id="5580591966435005537">виртуална машина</translation>
 <translation id="5583640892426849032">Backspace</translation>
 <translation id="5583664733673201137">Ширината на препинателните знаци е пълна</translation>
+<translation id="5585912436068747822">Форматирането не бе успешно</translation>
 <translation id="5596627076506792578">Още опции</translation>
 <translation id="5602622065581044566">Български с фонетична клавиатура</translation>
 <translation id="5604409170937514933">шведски</translation>
@@ -608,10 +617,12 @@
 <translation id="5760252553414789727"><ph name="SELECTED_FILES_COUNT" /> избрани елемента</translation>
 <translation id="5763377084591234761">Немски (Швейцария)</translation>
 <translation id="5769519078756170258">Хост или домейн, който да бъде изключен</translation>
+<translation id="5774295353725270860">Отваряне на приложението за файлове</translation>
 <translation id="5775750595919327203">Урду</translation>
 <translation id="5776325638577448643">Изтриване на данните и форматиране</translation>
 <translation id="57838592816432529">Заглушаване</translation>
 <translation id="5788127256798019331">Файлове от Google Play</translation>
+<translation id="5788367137662787332">За съжаление поне един дял на устройството <ph name="DEVICE_LABEL" /> не можа да бъде свързан.</translation>
 <translation id="5804245609861364054">Каннада (транслитерация)</translation>
 <translation id="5814126672212206791">Тип на връзката</translation>
 <translation id="5817397429773072584">китайски (традиционен)</translation>
@@ -619,6 +630,7 @@
 <translation id="5819442873484330149">Хангъл, 3 набора (окончателна)</translation>
 <translation id="5832976493438355584">Заключено</translation>
 <translation id="5833610766403489739">Този файл се е скрил някъде. Моля, проверете настройката си за местоположението на изтеглянията и опитайте отново.</translation>
+<translation id="5833859326857395309">Последна актуализация</translation>
 <translation id="5838451609423551646">Премахнахте избора на всички елементи.</translation>
 <translation id="5845721951356578987">Медицинска сестра</translation>
 <translation id="5858478190805449225">Режимът за запазване на батерията е включен. Опитайте отново, когато е изключен.</translation>
@@ -667,6 +679,7 @@
 <translation id="6220423280121890987">Пенджаби</translation>
 <translation id="6224240818060029162">Датски</translation>
 <translation id="6224253798271602650">Форматиране на <ph name="DRIVE_NAME" /></translation>
+<translation id="6224481128663248237">Форматирането завърши успешно!</translation>
 <translation id="6241349547798190358">Нидерландски (Белгия)</translation>
 <translation id="6267547857941397424">Мрежа <ph name="NETWORK_INDEX" /> от <ph name="NETWORK_COUNT" />, <ph name="PHONE_NAME" />, сила на сигнала <ph name="SIGNAL_STRENGTH" />%, батерия на телефона <ph name="BATTERY_STATUS" />%, свързване</translation>
 <translation id="6269630227984243955">Малайски</translation>
@@ -712,9 +725,7 @@
 <translation id="656398493051028875">„<ph name="FILENAME" />“ се изтрива...</translation>
 <translation id="6581162200855843583">Връзка към Google Диск</translation>
 <translation id="6588648400954570689">Настройки за синхронизирането на файлове</translation>
-<translation id="6594855146910089723">Тази папка е споделена с Linux и Parallels Desktop</translation>
 <translation id="6607272825297743757">Информация за файла</translation>
-<translation id="6609332149380188670"><ph name="NUMBER_OF_ITEMS" /> папки са споделени с Parallels Desktop</translation>
 <translation id="6629518321609546825">Въведете поне 4 цифри</translation>
 <translation id="6643016212128521049">Изчистване</translation>
 <translation id="6650726141019353908">Розова пеперуда</translation>
@@ -802,9 +813,11 @@
 <translation id="7224162581405244205">исландски</translation>
 <translation id="7229570126336867161">Необходим е EVDO</translation>
 <translation id="7230898482850090046">Администраторът ви поиска да изключите настройката за заключване на SIM картата</translation>
+<translation id="7232750842195536390">Преименуването не бе успешно</translation>
 <translation id="7238097264433196391">Име на устройството</translation>
 <translation id="7238643356913091553"><ph name="NETWORK_NAME" />, подробности</translation>
 <translation id="7246947237293279874">FTP прокси сървър</translation>
+<translation id="725109152065019550">За съжаление администраторът ви е деактивирал външното хранилище за профила ви.</translation>
 <translation id="7256405249507348194">Неразпозната грешка: <ph name="DESC" /></translation>
 <translation id="7268659760406822741">Налични услуги</translation>
 <translation id="7291818353625820805">Искате въвеждането да се повтаря при задържане на клавишите? Изключете диакритичните знаци от настройките на клавиатурата</translation>
@@ -827,9 +840,9 @@
 <translation id="7417705661718309329">Карта на Google</translation>
 <translation id="7419668828140929293">„<ph name="FILENAME" />“ се възстановява</translation>
 <translation id="7435577899926900307">американска (Дворак) клавиатура</translation>
+<translation id="7436921188514130341">Ужас! При преименуването възникна грешка.</translation>
 <translation id="7458955835361612701">Няма скорошни изображения</translation>
 <translation id="7469894403370665791">Автоматично свързване с тази мрежа</translation>
-<translation id="7486315294984620427">За да хванете и преместите файлове в Parallels Desktop, те трябва да бъдат копирани в папката с файлове на Windows.</translation>
 <translation id="749452993132003881">хирагана</translation>
 <translation id="7495372004724182530">Малаялам (фонетична клавиатура)</translation>
 <translation id="7505167922889582512">Показване на скритите файлове</translation>
@@ -842,6 +855,7 @@
 <translation id="7551643184018910560">Фиксиране в лавицата</translation>
 <translation id="7553492409867692754">Даване на приложенията за Linux на достъп до файловете в папката „<ph name="FOLDER_NAME" />“</translation>
 <translation id="7555339735447658365">Понастоящем сте офлайн. Синхронизирането на файловете ще се възобнови, когато имате връзка с интернет</translation>
+<translation id="7589461650300748890">Не бързайте! Внимавайте.</translation>
 <translation id="7589661784326793847">Изчакайте само секунда</translation>
 <translation id="7600126690270271294">Сръбски</translation>
 <translation id="7603724359189955920">Решетки</translation>
@@ -855,7 +869,6 @@
 <translation id="7663224033570512922">Хинди</translation>
 <translation id="7665680517722058469">Опитайте с друго търсене</translation>
 <translation id="7689532716264131859"><ph name="NUMBER_OF_ITEMS" /> елемента бяха преместени в кошчето</translation>
-<translation id="7693909743393669729">При форматирането на устройство ще бъдат изтрити всички съхранявани на него данни и всички негови дялове, включително тези, които не са видими. Това действие не може да бъде отменено.</translation>
 <translation id="7695430100978772476">Устройството „<ph name="DRIVE_NAME" />“ не бе форматирано</translation>
 <translation id="76959938259365003">Кошчето не бе изпразнено.</translation>
 <translation id="7705251383879779343">Копирахте „<ph name="FILE_NAME" />“.</translation>
@@ -887,6 +900,7 @@
 <translation id="7814857791038398352">Microsoft OneDrive</translation>
 <translation id="7827012282502221009"><ph name="NUMBER_OF_TB" /> ТБ</translation>
 <translation id="7831491651892296503">Грешка при конфигурирането на мрежата</translation>
+<translation id="7839051173341654115">Преглед/създаване на резервно копие на носителя</translation>
 <translation id="7839804798877833423">При извличането на тези файлове ще се използват приблизително <ph name="FILE_SIZE" /> мобилни данни.</translation>
 <translation id="7846076177841592234">Анулиране на избора</translation>
 <translation id="7857117644404132472">Добавяне на изключение</translation>
@@ -894,9 +908,10 @@
 <translation id="7868774406711971383">Полски</translation>
 <translation id="7874321682039004450">Филипински</translation>
 <translation id="78946041517601018">Споделени дискове</translation>
+<translation id="7897900149154324287">В бъдеще изваждайте премахващото се устройство от приложението Файлове, преди да го изключите. В противен случай може да загубите данни.</translation>
 <translation id="7901567919203965902">американска (Уъркман) международна клавиатура</translation>
 <translation id="7903984238293908205">катакана</translation>
-<translation id="7908793776359722643">При форматирането на даден дял ще бъдат изтрити всички съхранявани в него данни. Това действие не може да бъде отменено.</translation>
+<translation id="7908378463497120834">За съжаление поне един дял на външното ви устройство за съхранение не можа да бъде свързан.</translation>
 <translation id="7911118814695487383">Linux</translation>
 <translation id="7920501309908018401">Файловете в „Моят диск“ ще се синхронизират автоматично с вашия Chromebook, така че да можете да осъществявате достъп до тях без връзка с интернет.</translation>
 <translation id="7925247922861151263">Проверката за AAA не бе успешна</translation>
@@ -1029,6 +1044,7 @@
 <translation id="8873014196523807561">За да възстановите тези елементи, преместете ги с плъзгане в нова папка. Първоначалните папки на някои от тях са изтрити.</translation>
 <translation id="8874184842967597500">Няма връзка</translation>
 <translation id="8876368061475701452">На опашката</translation>
+<translation id="8893928184421379330">За съжаление устройството <ph name="DEVICE_LABEL" /> не можа да бъде разпознато.</translation>
 <translation id="8902208737522818687">американска международна (PC)</translation>
 <translation id="8903931173357132290">Абитуриент</translation>
 <translation id="8912078710089354287">Куче, което маха с опашка</translation>

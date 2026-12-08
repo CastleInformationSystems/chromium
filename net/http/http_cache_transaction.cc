@@ -4,7 +4,6 @@
 
 #include "net/http/http_cache_transaction.h"
 
-#include "base/byte_count.h"
 #include "build/build_config.h"  // For IS_POSIX
 
 #if BUILDFLAG(IS_POSIX)
@@ -14,12 +13,14 @@
 #include <algorithm>
 #include <array>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <type_traits>
 #include <utility>
 
 #include "base/auto_reset.h"
+#include "base/byte_size.h"
 #include "base/check.h"
 #include "base/check_op.h"
 #include "base/compiler_specific.h"
@@ -34,6 +35,7 @@
 #include "base/memory/stack_allocated.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/metrics/histogram_macros.h"
+#include "base/numerics/safe_conversions.h"
 #include "base/pickle.h"
 #include "base/strings/string_util.h"  // For EqualsCaseInsensitiveASCII.
 #include "base/task/single_thread_task_runner.h"
@@ -56,11 +58,13 @@
 #include "net/cert/x509_certificate.h"
 #include "net/disk_cache/disk_cache.h"
 #include "net/disk_cache/memory_entry_data_hints.h"
+#include "net/http/cache_body_decompressor.h"
 #include "net/http/http_cache.h"
 #include "net/http/http_cache_util.h"
 #include "net/http/http_cache_writers.h"
 #include "net/http/http_log_util.h"
 #include "net/http/http_network_session.h"
+#include "net/http/http_request_headers.h"
 #include "net/http/http_request_info.h"
 #include "net/http/http_response_headers.h"
 #include "net/http/http_status_code.h"
@@ -68,6 +72,7 @@
 #include "net/http/no_vary_search_cache.h"
 #include "net/log/net_log_event_type.h"
 #include "net/log/net_log_util.h"
+#include "net/log/net_log_values.h"
 #include "net/ssl/ssl_cert_request_info.h"
 #include "net/ssl/ssl_config_service.h"
 
@@ -96,14 +101,6 @@ enum ExternallyConditionalizedType {
   EXTERNALLY_CONDITIONALIZED_MISMATCHED_VALIDATORS,
   EXTERNALLY_CONDITIONALIZED_MAX
 };
-
-bool ShouldByPassCacheForFirstPartySets(
-    const std::optional<int64_t>& clear_at_run_id,
-    const std::optional<int64_t>& written_at_run_id) {
-  return clear_at_run_id.has_value() &&
-         (!written_at_run_id.has_value() ||
-          written_at_run_id.value() < clear_at_run_id.value());
-}
 
 // Methods other than "GET" or "HEAD" can have request bodies, which causes
 // problems for the request matching.
@@ -148,6 +145,9 @@ HttpCache::Transaction::~Transaction() {
     net_log_.EndEvent(
         NetLogEventType::HTTP_CACHE_USING_NO_VARY_SEARCH_CACHE_URL);
   }
+  // Close any in-flight HTTP_CACHE_DECOMPRESS phase before the unique_ptr
+  // destruction silently drops the decompressor.
+  TeardownDecompressor("transaction_destroyed");
   RecordHistograms();
 
   // We may have to issue another IO, but we should never invoke the callback_
@@ -394,7 +394,8 @@ int HttpCache::Transaction::TransitionToReadingState() {
   // offset is behind the current offset else from the network.
   int disk_entry_size = entry_->GetEntry()->GetDataSize(kResponseContentIndex);
   if (read_offset_ == disk_entry_size ||
-      entry_->writers()->network_read_only()) {
+      entry_->writers()->network_read_only() ||
+      entry_->writers()->compressing_for_cache()) {
     next_state_ = STATE_NETWORK_READ_CACHE_WRITE;
   } else {
     DCHECK_LT(read_offset_, disk_entry_size);
@@ -418,8 +419,9 @@ void HttpCache::Transaction::StopCaching() {
   }
 }
 
-int64_t HttpCache::Transaction::GetTotalReceivedBytes() const {
-  int64_t total_received_bytes = network_transaction_info_.total_received_bytes;
+base::ByteSize HttpCache::Transaction::GetTotalReceivedBytes() const {
+  base::ByteSize total_received_bytes =
+      network_transaction_info_.total_received_bytes;
   const HttpTransaction* transaction = GetOwnedOrMovedNetworkTransaction();
   if (transaction) {
     total_received_bytes += transaction->GetTotalReceivedBytes();
@@ -427,8 +429,8 @@ int64_t HttpCache::Transaction::GetTotalReceivedBytes() const {
   return total_received_bytes;
 }
 
-int64_t HttpCache::Transaction::GetTotalSentBytes() const {
-  int64_t total_sent_bytes = network_transaction_info_.total_sent_bytes;
+base::ByteSize HttpCache::Transaction::GetTotalSentBytes() const {
+  base::ByteSize total_sent_bytes = network_transaction_info_.total_sent_bytes;
   const HttpTransaction* transaction = GetOwnedOrMovedNetworkTransaction();
   if (transaction) {
     total_sent_bytes += transaction->GetTotalSentBytes();
@@ -436,8 +438,9 @@ int64_t HttpCache::Transaction::GetTotalSentBytes() const {
   return total_sent_bytes;
 }
 
-int64_t HttpCache::Transaction::GetReceivedBodyBytes() const {
-  int64_t received_body_bytes = network_transaction_info_.received_body_bytes;
+base::ByteSize HttpCache::Transaction::GetReceivedBodyBytes() const {
+  base::ByteSize received_body_bytes =
+      network_transaction_info_.received_body_bytes;
   const HttpTransaction* transaction = GetOwnedOrMovedNetworkTransaction();
   if (transaction) {
     received_body_bytes = transaction->GetReceivedBodyBytes();
@@ -555,14 +558,8 @@ void HttpCache::Transaction::SetPriority(RequestPriority priority) {
 
 void HttpCache::Transaction::SetWebSocketHandshakeStreamCreateHelper(
     WebSocketHandshakeStreamBase::CreateHelper* create_helper) {
+  CHECK(!network_transaction());
   websocket_handshake_stream_base_create_helper_ = create_helper;
-
-  // TODO(shivanisha). Since this function must be invoked before Start() as
-  // per the API header, a network transaction should not exist at that point.
-  HttpTransaction* transaction = network_transaction();
-  if (transaction) {
-    transaction->SetWebSocketHandshakeStreamCreateHelper(create_helper);
-  }
 }
 
 void HttpCache::Transaction::SetConnectedCallback(
@@ -665,7 +662,8 @@ void HttpCache::Transaction::WriteModeTransactionAboutToBecomeReader() {
 }
 
 void HttpCache::Transaction::AddDiskCacheWriteTime(base::TimeDelta elapsed) {
-  total_disk_cache_write_time_ += elapsed;
+  total_disk_cache_write_time_ =
+      total_disk_cache_write_time_.value_or(base::TimeDelta()) + elapsed;
 }
 
 //-----------------------------------------------------------------------------
@@ -986,7 +984,6 @@ int HttpCache::Transaction::DoLoop(int result) {
         NOTREACHED() << "bad state " << state;
     }
     DCHECK(next_state_ != STATE_UNSET) << "Previous state was " << state;
-
   } while (rv != ERR_IO_PENDING && next_state_ != STATE_NONE);
 
   // Assert Start() state machine's allowed last state in successful cases when
@@ -1061,9 +1058,8 @@ int HttpCache::Transaction::DoGetBackendComplete(int result) {
   }
 
   // Use PUT, DELETE, and PATCH only to invalidate existing stored entries.
-  if ((method_ == "PUT" || method_ == "DELETE" || method_ == "PATCH") &&
-      mode_ != READ_WRITE && mode_ != WRITE) {
-    mode_ = NONE;
+  if (method_ == "PUT" || method_ == "DELETE" || method_ == "PATCH") {
+    mode_ = (mode_ == READ_WRITE || mode_ == WRITE) ? READ_WRITE : NONE;
   }
 
   // Note that if mode_ == UPDATE (which is tied to external_validation_), the
@@ -1190,8 +1186,7 @@ int HttpCache::Transaction::DoOpenOrCreateEntry() {
     // If the URL was rewritten by the NoVarySearchCache we may want to use it
     // again. The transaction will be restarted with the unmodified URL, so we
     // don't need to delete the entry for correctness.
-    if (!(features::kHttpCacheNoVarySearchKeepNotSuitable.Get() &&
-          IsUsingURLFromNoVarySearchCache())) {
+    if (!IsUsingURLFromNoVarySearchCache()) {
       cache_->GetCurrentBackend()->DoomEntry(cache_key_, priority_,
                                              base::DoNothing());
     }
@@ -1310,9 +1305,7 @@ int HttpCache::Transaction::DoOpenOrCreateEntryComplete(int result) {
   if (IsUsingURLFromNoVarySearchCache()) {
     if (result == ERR_CACHE_ENTRY_NOT_SUITABLE) {
       return RestartWithoutNoVarySearchCache(
-          features::kHttpCacheNoVarySearchKeepNotSuitable.Get()
-              ? RestartCacheEntryAction::kDontErase
-              : RestartCacheEntryAction::kErase,
+          RestartCacheEntryAction::kDontErase,
           NoVarySearchUseResult::kNotSuitable);
     }
 
@@ -1349,6 +1342,7 @@ int HttpCache::Transaction::DoOpenOrCreateEntryComplete(int result) {
     case UPDATE:
       // There is no cache entry to update; proceed without caching.
       DCHECK(!partial_);
+      UpdateCacheEntryStatus(CacheEntryStatus::ENTRY_NOT_IN_CACHE);
       mode_ = NONE;
       TransitionToState(STATE_SEND_REQUEST);
       break;
@@ -1599,17 +1593,18 @@ int HttpCache::Transaction::DoDoneHeadersAddToEntryComplete(int result) {
   TRACE_EVENT_INSTANT(TRACE_DISABLED_BY_DEFAULT("net"),
                       "DoDoneHeadersAddToEntryComplete",
                       track_for_state_change_, "result", result);
+  net_log_.EndEventWithNetErrorCode(NetLogEventType::HTTP_CACHE_ADD_TO_ENTRY,
+                                    result);
   // This transaction's response headers did not match its ActiveEntry so it
   // created a new ActiveEntry (new_entry_) to write to (and doomed the old
   // one). Now that the new entry has been created, start writing the response.
 
-  DCHECK_EQ(result, OK);
+  CHECK(result == OK || result == ERR_CACHE_RACE);
   DCHECK_EQ(mode_, WRITE);
   DCHECK(new_entry_);
   DCHECK(response_.headers);
 
   cache_pending_ = false;
-  done_headers_create_new_entry_ = false;
 
   // It is unclear exactly how this state is reached with an ERR_CACHE_RACE, but
   // this check appears to fix a rare crash. See crbug.com/959194.
@@ -1618,6 +1613,7 @@ int HttpCache::Transaction::DoDoneHeadersAddToEntryComplete(int result) {
     return OK;
   }
 
+  done_headers_create_new_entry_ = false;
   entry_ = std::move(new_entry_);
   DCHECK_NE(response_.headers->response_code(), HTTP_NOT_MODIFIED);
   DCHECK(entry_->CanTransactionWriteResponseHeaders(this, partial_ != nullptr,
@@ -1633,18 +1629,18 @@ int HttpCache::Transaction::DoCacheReadResponse() {
   TransitionToState(STATE_CACHE_READ_RESPONSE_COMPLETE);
 
   io_buf_len_ = entry_->GetEntry()->GetDataSize(kResponseInfoIndex);
-  read_buf_ = base::MakeRefCounted<IOBufferWithSize>(io_buf_len_);
+  cache_buf_ = base::MakeRefCounted<IOBufferWithSize>(io_buf_len_);
 
   net_log_.BeginEvent(NetLogEventType::HTTP_CACHE_READ_INFO);
   BeginDiskCacheAccessTimeCount();
-  return entry_->GetEntry()->ReadData(kResponseInfoIndex, 0, read_buf_.get(),
+  return entry_->GetEntry()->ReadData(kResponseInfoIndex, 0, cache_buf_.get(),
                                       io_buf_len_, io_callback_);
 }
 
 int HttpCache::Transaction::DoCacheReadResponseComplete(int result) {
   TRACE_EVENT_INSTANT(TRACE_DISABLED_BY_DEFAULT("net"),
                       "DoCacheReadResponseComplete", track_for_state_change_,
-                      "result", result, "io_buf_len", read_buf_->size());
+                      "result", result, "io_buf_len", cache_buf_->size());
   net_log_.EndEventWithNetErrorCode(NetLogEventType::HTTP_CACHE_READ_INFO,
                                     result);
   EndDiskCacheAccessTimeCount(DiskCacheAccessType::kRead);
@@ -1652,18 +1648,116 @@ int HttpCache::Transaction::DoCacheReadResponseComplete(int result) {
   // Record the time immediately before the cached response is parsed.
   read_headers_since_ = TimeTicks::Now();
 
-  if (result != read_buf_->size() ||
-      !HttpCache::ParseResponseInfo(read_buf_->span(), &response_,
-                                    &truncated_)) {
+  bool cache_ok = (result == cache_buf_->size());
+
+  if (cache_ok) {
+    // Make sure we clear `response_` in case it has left over data;
+    // ParseResponseInfo expects a fresh object.
+    // See crbug.com/578664961
+    response_ = HttpResponseInfo();
+    cache_ok = HttpCache::ParseResponseInfo(cache_buf_->span(), &response_,
+                                            &truncated_);
+  }
+
+  if (!cache_ok) {
     return OnCacheReadError(result, true);
   }
 
-  // If the read response matches the clearing filter of FPS, doom the entry
-  // and restart transaction.
-  if (ShouldByPassCacheForFirstPartySets(initial_request_->fps_cache_filter,
-                                         response_.browser_run_id)) {
-    result = ERR_CACHE_ENTRY_NOT_SUITABLE;
-    return OnCacheReadError(result, true);
+  // Initialize decompression if the cached body is zstd-compressed.
+  if (response_.zstd_uncompressed_body_size.has_value()) {
+    if (!base::FeatureList::IsEnabled(features::kHttpCacheZstdDecompression)) {
+      // Feature not enabled — cannot decompress. Respect LOAD_ONLY_FROM_CACHE:
+      // never send a network request when the caller explicitly forbids it.
+      if (effective_load_flags_ & LOAD_ONLY_FROM_CACHE) {
+        TransitionToState(STATE_FINISH_HEADERS);
+        return ERR_CACHE_MISS;
+      }
+      if (IsUsingURLFromNoVarySearchCache()) {
+        return RestartWithoutNoVarySearchCache(
+            RestartCacheEntryAction::kErase,
+            NoVarySearchUseResult::kNotSuitable);
+      }
+      DoneWithEntry(false);
+      TransitionToState(STATE_SEND_REQUEST);
+      return OK;
+    }
+
+    // Compressed entries cannot serve partial/range requests because the byte
+    // ranges refer to uncompressed offsets, but the on-disk data is compressed.
+    // Doom the entry and let the range request go to the network.
+    //
+    // truncated_: the previous download was interrupted; the cache's resumption
+    // machinery would construct a range request using compressed byte offsets,
+    // but the origin server only understands uncompressed offsets.
+    //
+    // HTTP_PARTIAL_CONTENT: the stored response is itself a 206. The write path
+    // should never compress a partial response, but disk corruption could
+    // produce this state. Recover by re-fetching.
+    if (partial_ || range_requested_ || truncated_ ||
+        response_.headers->response_code() == HTTP_PARTIAL_CONTENT) {
+      DVLOG(1) << "Range/partial/truncated request on zstd-compressed cache "
+               << "entry; dooming entry and falling back to network";
+      if (effective_load_flags_ & LOAD_ONLY_FROM_CACHE) {
+        TransitionToState(STATE_FINISH_HEADERS);
+        return ERR_CACHE_MISS;
+      }
+      if (IsUsingURLFromNoVarySearchCache()) {
+        return RestartWithoutNoVarySearchCache(
+            RestartCacheEntryAction::kErase,
+            NoVarySearchUseResult::kIncompleteBody);
+      }
+      DoneWithEntry(false);
+      TransitionToState(STATE_SEND_REQUEST);
+      return OK;
+    }
+
+#if !defined(NET_DISABLE_ZSTD)
+    // TODO: Add UMA histograms for decompression
+    // throughput.
+    //
+    // Transactions are single-use: they're created for one request and
+    // destroyed, so the compressed disk offset should always be untouched
+    // here. Guard against future reuse patterns silently inheriting stale
+    // offsets from a prior read.
+    CHECK_EQ(compressed_disk_offset_, 0u);
+    decompressor_ = std::make_unique<CacheBodyDecompressor>();
+    if (!decompressor_->Init()) {
+      decompressor_.reset();
+      net_log_.AddEvent(NetLogEventType::HTTP_CACHE_DECOMPRESS, [&] {
+        base::DictValue params;
+        params.Set("reason", "init_failed");
+        return params;
+      });
+      return OnCacheReadError(ERR_CACHE_READ_FAILURE, true);
+    }
+    // Hand the stored uncompressed body size to the decompressor so it can
+    // fail fast on mid-stream over-decompression.
+    int64_t expected_size = *response_.zstd_uncompressed_body_size;
+    decompressor_->set_expected_content_length(expected_size);
+    net_log_.BeginEvent(NetLogEventType::HTTP_CACHE_DECOMPRESS, [&] {
+      base::DictValue params;
+      // Log as int64 — sizes can exceed INT_MAX for entries near the 2 GB
+      // cache cap, and a static_cast<int> would truncate to a wrong value.
+      params.Set("expected_content_length", NetLogNumberValue(expected_size));
+      return params;
+    });
+#else
+    // Zstd is disabled in this build — cannot decompress. Respect
+    // LOAD_ONLY_FROM_CACHE before falling back to network.
+    DVLOG(1) << "Cache entry is zstd-compressed but zstd is disabled; "
+             << "dooming entry and falling back to network";
+    if (effective_load_flags_ & LOAD_ONLY_FROM_CACHE) {
+      TransitionToState(STATE_FINISH_HEADERS);
+      return ERR_CACHE_MISS;
+    }
+    if (IsUsingURLFromNoVarySearchCache()) {
+      return RestartWithoutNoVarySearchCache(
+          RestartCacheEntryAction::kErase, NoVarySearchUseResult::kNotSuitable);
+    }
+    DoneWithEntry(false);
+    TransitionToState(STATE_SEND_REQUEST);
+    return OK;
+#endif  // !defined(NET_DISABLE_ZSTD)
   }
 
   // TODO(https://crbug.com/40516423): Only get data size if there is no other
@@ -1671,11 +1765,15 @@ int HttpCache::Transaction::DoCacheReadResponseComplete(int result) {
   // mentioned in the associated bug.
   if (!entry_->IsWritingInProgress()) {
     int current_size = entry_->GetEntry()->GetDataSize(kResponseContentIndex);
-    std::optional<base::ByteCount> content_length =
+    std::optional<base::ByteSize> content_length =
         response_.headers->GetContentLength();
 
     // Some resources may have slipped in as truncated when they're not.
-    if (content_length && content_length->InBytes() == current_size) {
+    // When body is zstd-compressed, disk size != content_length, so skip
+    // this check — the entry was marked complete at finalization time.
+    if (!response_.zstd_uncompressed_body_size.has_value() && content_length &&
+        current_size >= 0 &&
+        content_length->InBytes() == base::as_unsigned(current_size)) {
       truncated_ = false;
     }
 
@@ -1690,6 +1788,12 @@ int HttpCache::Transaction::DoCacheReadResponseComplete(int result) {
         !range_requested_ && content_length &&
         content_length->InBytes() > std::numeric_limits<int32_t>::max()) {
       DCHECK(!partial_);
+
+      if (IsUsingURLFromNoVarySearchCache()) {
+        return RestartWithoutNoVarySearchCache(
+            RestartCacheEntryAction::kErase,
+            NoVarySearchUseResult::kIncompleteBody);
+      }
 
       // Doom the entry so that no other transaction gets added to this entry
       // and avoid a race of not being able to check this condition because
@@ -1966,6 +2070,11 @@ int HttpCache::Transaction::DoSendRequestComplete(int result) {
     response_.cert_request_info = response->cert_request_info;
   } else if (result == ERR_INCONSISTENT_IP_ADDRESS_SPACE) {
     DoomInconsistentEntry();
+  } else if (entry_ && partial_ && truncated_) {
+    // Doom explicitly: `DoneWithEntry(false)` does not doom a partial
+    // transaction past the headers phase (see `DoomInconsistentEntry`).
+    cache_->DoomActiveEntry(cache_key_);
+    DoneWithEntry(/*entry_is_complete=*/false);
   } else if (response_.was_cached) {
     DoneWithEntry(/*entry_is_complete=*/true);
   }
@@ -2061,7 +2170,7 @@ int HttpCache::Transaction::DoSuccessfulSendRequest() {
   if (!(effective_load_flags_ & LOAD_DISABLE_CACHE) && method_ == "POST" &&
       NonErrorResponse(new_response_->headers->response_code()) &&
       (!HttpCache::IsSplitCacheEnabled() ||
-       request_->network_isolation_key.IsFullyPopulated())) {
+       !request_->network_isolation_key.IsEmpty())) {
     cache_->DoomMainEntryForUrl(request_->url, request_->network_isolation_key,
                                 request_->is_subframe_document_resource,
                                 request_->is_main_frame_navigation,
@@ -2071,8 +2180,13 @@ int HttpCache::Transaction::DoSuccessfulSendRequest() {
   if (new_response_->headers->response_code() ==
           HTTP_REQUESTED_RANGE_NOT_SATISFIABLE &&
       (method_ == "GET" || method_ == "POST")) {
-    // If there is an active entry it may be destroyed with this transaction.
+    // Detach from any active entry so the 416 response body is read from the
+    // network rather than from cached data. Doom a newly created empty entry
+    // (`mode_ == WRITE`), while preserving an existing valid entry.
+    DoneWithEntry(mode_ != WRITE);
+    mode_ = NONE;
     SetResponse(*new_response_);
+    new_response_ = nullptr;
     TransitionToState(STATE_FINISH_HEADERS);
     return OK;
   }
@@ -2103,7 +2217,11 @@ int HttpCache::Transaction::DoUpdateCachedResponse() {
   response_.headers->Update(*new_response_->headers.get());
   response_.stale_revalidate_timeout = base::Time();
   response_.response_time = new_response_->response_time;
-  if (new_response_->headers->response_code() != net::HTTP_NOT_MODIFIED) {
+  // For partial requests `original_response_time` always follows
+  // `response_time` (see DoPartialHeadersReceived()), so keep the stored value
+  // consistent with what is returned to the consumer.
+  if (new_response_->headers->response_code() != net::HTTP_NOT_MODIFIED ||
+      partial_) {
     response_.original_response_time = new_response_->response_time;
   }
   response_.request_time = new_response_->request_time;
@@ -2116,7 +2234,7 @@ int HttpCache::Transaction::DoUpdateCachedResponse() {
   // If the new response didn't have a vary header, we continue to use the
   // header from the stored response per the effect of headers->Update().
   // Update the data with the new/updated request headers.
-  response_.vary_data.Init(*request_, *response_.headers);
+  response_.vary_data.Init(request_->extra_headers, *response_.headers);
 
   if (UpdateAndReportCacheability(*response_.headers)) {
     if (!entry_->IsDoomed()) {
@@ -2226,10 +2344,6 @@ int HttpCache::Transaction::DoOverwriteCachedResponse() {
     TransitionToState(STATE_PARTIAL_HEADERS_RECEIVED);
     return OK;
   }
-  // Mark the response with browser_run_id before it gets written.
-  if (initial_request_->browser_run_id.has_value()) {
-    response_.browser_run_id = initial_request_->browser_run_id;
-  }
 
   TransitionToState(STATE_CACHE_WRITE_RESPONSE);
   return OK;
@@ -2305,6 +2419,16 @@ int HttpCache::Transaction::DoPartialHeadersReceived() {
                       "DoPartialHeadersReceived", track_for_state_change_);
   new_response_ = nullptr;
 
+  if (partial_) {
+    // Consumers may use `original_response_time` to detect whether the body
+    // is unchanged since a previous response. For partial requests, parts of
+    // the body may be fetched from the network after the headers have been
+    // returned, so this cannot be guaranteed. Set `original_response_time` to
+    // `response_time` unconditionally so that it changes on every validation
+    // and such consumers never see a stale value for a body that may differ.
+    response_.original_response_time = response_.response_time;
+  }
+
   if (partial_ && mode_ != NONE && !reading_) {
     // We are about to return the headers for a byte-range request to the user,
     // so let's fix them.
@@ -2319,18 +2443,42 @@ int HttpCache::Transaction::DoHeadersPhaseCannotProceed(int result) {
   // failure, restart this transaction.
   DCHECK(!reading_);
 
+  entry_.reset();
+  new_entry_.reset();
+  new_response_ = nullptr;
+
+  // If response headers were already received from the network during
+  // validation and we were only attempting to create a new replacement cache
+  // entry, do not restart the transaction over the network. Instead, fall back
+  // to un-cached pass-through (mode_ = NONE) and return the received response
+  // directly to the consumer without issuing a duplicate network fetch.
+  if (done_headers_create_new_entry_) {
+    base::UmaHistogramBoolean("HttpCache.RaceAfterHeadersHandled", true);
+    done_headers_create_new_entry_ = false;
+    mode_ = NONE;
+
+    // Safety invariant: Ensure the caller has a live network stream to read
+    // the response body from.
+    CHECK(network_trans_);
+
+    // Invariant: `done_headers_create_new_entry_` is only set when replacing an
+    // entry after validation mismatch. For range requests, a 206 response
+    // routes to STATE_PARTIAL_HEADERS_RECEIVED (bypassing entry replacement),
+    // and a 200 OK causes ValidatePartialResponse() to reset `partial_`.
+    CHECK(!partial_);
+
+    TransitionToState(STATE_NONE);
+    return OK;
+  }
+
   // Reset before invoking SetRequest() which can reset the request info sent to
   // network transaction.
   if (network_trans_) {
     network_trans_.reset();
   }
 
-  new_response_ = nullptr;
-
   SetRequest(net_log_);
 
-  entry_.reset();
-  new_entry_.reset();
   last_disk_cache_access_start_time_ = TimeTicks();
 
   // TODO(crbug.com/40772202): This should probably clear `response_`,
@@ -2453,6 +2601,10 @@ int HttpCache::Transaction::DoNetworkReadCacheWriteComplete(int result) {
 int HttpCache::Transaction::DoPartialNetworkReadCompleted(int result) {
   DCHECK(partial_);
 
+  if (result > 0 && handling_206_ && !partial_->IsNetworkReadOK(result)) {
+    result = ERR_CONTENT_LENGTH_MISMATCH;
+  }
+
   // Go to the next range if nothing returned or return the result.
   // TODO(shivanisha) Simplify this condition if possible. It was introduced
   // in https://codereview.chromium.org/545101
@@ -2534,6 +2686,32 @@ int HttpCache::Transaction::DoCacheReadData() {
 
   RecordEntrySizeHistograms(*entry_->GetEntry());
 
+  // If the cached body is zstd-compressed, read into the decompressor's
+  // intermediate buffer so we can decompress before returning to the consumer.
+  if (decompressor_) {
+    // If we have leftover compressed bytes from a previous disk read, skip
+    // disk I/O entirely and drain them on the next DoCacheReadDataComplete.
+    // DoLoop requires a non-negative, non-ERR_IO_PENDING return value to
+    // reach the _COMPLETE state synchronously, so we return a small positive
+    // sentinel. Use a hard-coded 1 (rather than e.g. leftover_len()) because
+    // the value is purely a control-flow signal — DoCacheReadDataComplete
+    // dispatches on has_leftover() and calls DecompressLeftover(), which
+    // reads its own state. A magic 1 lands in any future debugger / log
+    // grep and points back to this code path.
+    // BeginDiskCacheAccessTimeCount is intentionally not called here;
+    // EndDiskCacheAccessTimeCount is a no-op when Begin wasn't called.
+    if (decompressor_->has_leftover()) {
+      return 1;
+    }
+
+    decompressor_->EnsureInputBuffer(base::checked_cast<size_t>(read_buf_len_));
+    BeginDiskCacheAccessTimeCount();
+    // ReadData takes int for the disk offset; checked_cast at the boundary.
+    return entry_->GetEntry()->ReadData(
+        kResponseContentIndex, base::checked_cast<int>(compressed_disk_offset_),
+        decompressor_->input_buffer(), read_buf_len_, io_callback_);
+  }
+
   BeginDiskCacheAccessTimeCount();
   return entry_->GetEntry()->ReadData(kResponseContentIndex, read_offset_,
                                       read_buf_.get(), read_buf_len_,
@@ -2565,8 +2743,111 @@ int HttpCache::Transaction::DoCacheReadDataComplete(int result) {
   }
 
   if (result > 0) {
-    read_offset_ += result;
+    // If decompressing, decompress from decompressor's input buffer into
+    // read_buf_. The decompressor handles all zstd state internally.
+    //
+    // Disk-position bookkeeping on the decompressed path uses
+    // compressed_disk_offset_ (advanced by `bytes_consumed`, the compressed
+    // bytes zstd ate from disk). read_offset_ is intentionally NOT advanced:
+    // the compressed path does not share the "disk cursor" role of
+    // read_offset_ on the uncompressed path — compressed entries skip the
+    // writer/partial code paths that read read_offset_, and the only disk
+    // read on this path is keyed off compressed_disk_offset_ above. Keeping
+    // read_offset_ at 0 here avoids pretending it has a coherent meaning
+    // when it doesn't (mixing compressed and decompressed byte counts).
+    if (decompressor_) {
+      size_t bytes_consumed = 0;
+      int decompressed_bytes;
+
+      if (decompressor_->has_leftover()) {
+        // Processing leftovers from a previous disk read.
+        decompressed_bytes = decompressor_->DecompressLeftover(
+            read_buf_.get(), base::checked_cast<size_t>(read_buf_len_),
+            &bytes_consumed);
+      } else {
+        // Fresh disk read: decompress from input buffer.
+        decompressed_bytes = decompressor_->Decompress(
+            base::checked_cast<size_t>(result), read_buf_.get(),
+            base::checked_cast<size_t>(read_buf_len_), &bytes_consumed);
+      }
+
+      if (decompressed_bytes < 0) {
+        // Decompression error (includes the zero-output-limit trip and the
+        // absolute-size-cap trip, both enforced inside DoDecompress). The
+        // exact reason isn't surfaced separately by the decompressor, so we
+        // tag this with "zstd_error" here; mid-stream over-decompression
+        // overruns and the absolute cap are also subsumed by this branch
+        // since they all return ERR_CACHE_READ_FAILURE from DoDecompress.
+        decompressor_.reset();
+        net_log_.EndEvent(NetLogEventType::HTTP_CACHE_DECOMPRESS, [&] {
+          base::DictValue params;
+          params.Set("reason", "zstd_error");
+          return params;
+        });
+        return OnCacheReadError(ERR_CACHE_READ_FAILURE, false);
+      }
+
+      // Advance the compressed-side disk offset by the bytes zstd consumed.
+      compressed_disk_offset_ += bytes_consumed;
+
+      if (decompressed_bytes == 0) {
+        // zstd consumed input but produced no output (e.g., parsing a frame
+        // header). The decompressor enforces kMaxConsecutiveZeroOutputCount
+        // internally and returns an error above if it's exceeded, so here we
+        // just loop back to read more compressed data from disk.
+        TransitionToState(STATE_CACHE_READ_DATA);
+        return OK;
+      }
+
+      result = decompressed_bytes;
+    } else {
+      read_offset_ += result;
+    }
   } else if (result == 0) {  // End of file.
+    // If decompressing, validate that the full body was produced and the
+    // zstd frame reached a clean end.
+    if (decompressor_) {
+      // The frame must end cleanly (ZSTD_decompressStream returned 0 on the
+      // last call). This catches truncation even when no Content-Length is
+      // present.
+      if (!decompressor_->frame_complete()) {
+        DVLOG(1) << "zstd cache entry truncated: frame not complete "
+                 << "at EOF after " << decompressor_->total_output_bytes()
+                 << " output bytes";
+        decompressor_.reset();
+        net_log_.EndEvent(NetLogEventType::HTTP_CACHE_DECOMPRESS, [&] {
+          base::DictValue params;
+          params.Set("reason", "truncated_frame");
+          return params;
+        });
+        return OnCacheReadError(ERR_CACHE_READ_FAILURE, false);
+      }
+      int64_t expected_size = *response_.zstd_uncompressed_body_size;
+      if (expected_size != decompressor_->total_output_bytes()) {
+        DVLOG(1) << "Decompressed cache entry size mismatch: expected "
+                 << expected_size << " got "
+                 << decompressor_->total_output_bytes();
+        decompressor_.reset();
+        net_log_.EndEvent(NetLogEventType::HTTP_CACHE_DECOMPRESS, [&] {
+          base::DictValue params;
+          params.Set("reason", "size_mismatch");
+          return params;
+        });
+        return OnCacheReadError(ERR_CACHE_READ_FAILURE, false);
+      }
+      net_log_.EndEvent(NetLogEventType::HTTP_CACHE_DECOMPRESS, [&] {
+        base::DictValue params;
+        // Both counters can exceed INT_MAX for entries near the 2 GB cache
+        // cap; log via NetLogNumberValue to avoid silent truncation.
+        params.Set("compressed_bytes",
+                   NetLogNumberValue(
+                       base::checked_cast<uint64_t>(compressed_disk_offset_)));
+        params.Set("decompressed_bytes",
+                   NetLogNumberValue(decompressor_->total_output_bytes()));
+        return params;
+      });
+      decompressor_.reset();
+    }
     DoneWithEntry(true);
   } else {
     return OnCacheReadError(result, false);
@@ -2587,6 +2868,17 @@ void HttpCache::Transaction::SetRequest(const NetLogWithSource& net_log) {
   external_validation_.reset();
   range_requested_ = false;
   partial_.reset();
+  done_headers_create_new_entry_ = false;
+  // SetRequest() runs on transaction restarts via DoHeadersPhaseCannotProceed.
+  // That state is reachable from DoCacheDispatchValidation (line 1850) when
+  // the entry vanishes mid-flow — and crucially, that's *after* decompressor_
+  // was created in DoCacheReadResponseComplete (line 1701). Drop the stale
+  // decompressor before opening a new entry. compressed_disk_offset_ is
+  // always 0 here (it's only advanced in the data phase, which the
+  // DCHECK(!reading_) at the caller forbids), but TeardownDecompressor
+  // resets it for symmetry and emits the matching HTTP_CACHE_DECOMPRESS
+  // EndEvent so the open phase doesn't dangle into the new attempt.
+  TeardownDecompressor("restart");
 
   request_ = initial_request_;
   mutable_request_.reset();
@@ -2783,22 +3075,22 @@ int HttpCache::Transaction::BeginCacheValidation() {
   }
 
   // If this is the first request (!reading_) of a 206 entry (is_sparse_) that
-  // doesn't actually cover the entire file (which with !reading would require
-  // partial->IsLastRange()), and the user is requesting the whole thing
-  // (!partial_->range_requested()), make sure to validate the first chunk,
+  // doesn't cover the whole requested range (which with !reading_ would
+  // require partial->IsLastRange()), make sure to validate the first chunk,
   // since afterwards it will be too late if it's actually out-of-date (or the
-  // server bungles invalidation). This is limited to the whole-file request
-  // as a targeted fix for https://crbug.com/888742 while avoiding extra
-  // requests in other cases, but the problem can occur more generally as well;
-  // it's just a lot less likely with applications actively using ranges.
-  // See https://crbug.com/902724 for the more general case.
-  bool first_read_of_full_from_partial =
-      is_sparse_ && !reading_ &&
-      (partial_ && !partial_->range_requested() && !partial_->IsLastRange());
+  // server bungles invalidation). See https://crbug.com/888742 and
+  // https://crbug.com/902724.
+  //
+  // This also guarantees that whenever any part of the body may be fetched
+  // from the network, a network response (and so a new `response_time`, which
+  // DoPartialHeadersReceived() copies to `original_response_time`) is
+  // received and stored before the headers are returned to the consumer.
+  bool first_read_of_incomplete_sparse_entry =
+      is_sparse_ && !reading_ && partial_ && !partial_->IsLastRange();
 
   if (partial_ && (is_sparse_ || truncated_) &&
       (!partial_->IsCurrentRangeCached() || invalid_range_ ||
-       first_read_of_full_from_partial)) {
+       first_read_of_incomplete_sparse_entry)) {
     // Force revalidation for sparse or truncated entries. Note that we don't
     // want to ignore the regular validation logic just because a byte range was
     // part of the request.
@@ -2909,6 +3201,11 @@ int HttpCache::Transaction::BeginExternallyConditionalizedRequest() {
     // The externally conditionalized request is not a validation request
     // for our existing cache entry. Proceed with caching disabled.
     UpdateCacheEntryStatusToOther(OtherStatusReason::kPreConditionalized);
+    if (IsUsingURLFromNoVarySearchCache()) {
+      return RestartWithoutNoVarySearchCache(
+          RestartCacheEntryAction::kDontErase,
+          NoVarySearchUseResult::kCouldntConditionalize);
+    }
     DoneWithEntry(true);
   }
 
@@ -2965,7 +3262,7 @@ ValidationType HttpCache::Transaction::RequiresValidation() {
   //  - watch out for cached responses that depend on authentication
 
   if (response_.vary_data.is_valid() &&
-      !response_.vary_data.MatchesRequest(*request_,
+      !response_.vary_data.MatchesRequest(request_->extra_headers,
                                           *response_.headers.get())) {
     vary_mismatch_ = true;
     return VALIDATION_SYNCHRONOUS;
@@ -3605,13 +3902,15 @@ int HttpCache::Transaction::OnCacheReadError(int result, bool restart) {
                           partial_ != nullptr);
     entry_.reset();
     is_sparse_ = false;
-    // It's OK to use PartialData::RestoreHeaders here as |restart| is only set
-    // when the HttpResponseInfo couldn't even be read, at which point it's
-    // too early for range info in |partial_| to have changed.
-    if (partial_) {
-      partial_->RestoreHeaders(&mutable_request_->extra_headers);
-    }
-    partial_.reset();
+    truncated_ = false;
+    vary_mismatch_ = false;
+    invalid_range_ = false;
+    couldnt_conditionalize_request_ = false;
+    response_ = HttpResponseInfo();
+    // Re-initialize request state (including `partial_` for Range requests,
+    // `done_headers_create_new_entry_`, `decompressor_`, and any
+    // No-Vary-Search state) before restarting from STATE_GET_BACKEND.
+    SetRequest(net_log_);
     TransitionToState(STATE_GET_BACKEND);
     return OK;
   }
@@ -3766,7 +4065,7 @@ bool HttpCache::Transaction::CanResume(bool has_data) {
 
   // Note that if this is a 206, content-length was already fixed after calling
   // PartialData::ResponseHeadersOK().
-  std::optional<base::ByteCount> content_length =
+  std::optional<base::ByteSize> content_length =
       response_.headers->GetContentLength();
   if (!content_length.has_value() || content_length->is_zero() ||
       response_.headers->HasHeaderValue("Accept-Ranges", "none") ||
@@ -3782,8 +4081,19 @@ void HttpCache::Transaction::SetResponse(const HttpResponseInfo& response) {
 
   if (response_.headers) {
     DCHECK(request_);
-    response_.vary_data.Init(*request_, *response_.headers);
+    response_.vary_data.Init(request_->extra_headers, *response_.headers);
   }
+
+  // Clear zstd decompression state unconditionally. This covers:
+  //   - Compressed → uncompressed: old decompressor would feed plaintext
+  //     bytes into ZSTD_decompressStream and fail.
+  //   - Compressed → compressed: old decompressor has stale zstd context
+  //     from the previous frame; DoCacheReadResponseComplete will create a
+  //     fresh one for the new entry.
+  // In both cases, TeardownDecompressor pairs the HTTP_CACHE_DECOMPRESS
+  // BeginEvent (emitted when the old compressed entry was opened) with an
+  // EndEvent so the netlog phase doesn't dangle.
+  TeardownDecompressor("replaced");
 
   SyncCacheEntryStatusToResponse();
 }
@@ -3873,10 +4183,10 @@ void HttpCache::Transaction::RecordHistograms() {
       }
       CACHE_STATUS_HISTOGRAMS(".CSS");
     } else if (mime_type.starts_with("image/")) {
-      std::optional<base::ByteCount> content_length =
+      std::optional<base::ByteSize> content_length =
           response_headers->GetContentLength();
       if (content_length) {
-        if (content_length->InBytes() >= 0 && content_length->InBytes() < 100) {
+        if (content_length->InBytes() < 100) {
           CACHE_STATUS_HISTOGRAMS(".TinyImage");
         } else if (content_length->InBytes() >= 100) {
           CACHE_STATUS_HISTOGRAMS(".NonTinyImage");
@@ -3960,7 +4270,6 @@ void HttpCache::Transaction::RecordHistograms() {
        (cache_entry_status_ == CacheEntryStatus::ENTRY_USED ||
         cache_entry_status_ == CacheEntryStatus::ENTRY_CANT_CONDITIONALIZE)));
 
-
   if (!did_send_request) {
     if (cache_entry_status_ == CacheEntryStatus::ENTRY_USED) {
       UMA_HISTOGRAM_CUSTOM_TIMES("HttpCache.AccessToDone2.Used", total_time,
@@ -4006,13 +4315,13 @@ void HttpCache::Transaction::RecordHistograms() {
       break;
   }
 
-  if (!total_disk_cache_read_time_.is_zero()) {
-    base::UmaHistogramTimes("HttpCache.TotalDiskCacheTimePerTransaction.Read",
-                            total_disk_cache_read_time_);
+  if (total_disk_cache_read_time_.has_value()) {
+    base::UmaHistogramTimes("HttpCache.TotalDiskCacheTimePerTransaction.Read2",
+                            *total_disk_cache_read_time_);
   }
-  if (!total_disk_cache_write_time_.is_zero()) {
-    base::UmaHistogramTimes("HttpCache.TotalDiskCacheTimePerTransaction.Write",
-                            total_disk_cache_write_time_);
+  if (total_disk_cache_write_time_.has_value()) {
+    base::UmaHistogramTimes("HttpCache.TotalDiskCacheTimePerTransaction.Write2",
+                            *total_disk_cache_write_time_);
   }
 }
 
@@ -4146,10 +4455,12 @@ void HttpCache::Transaction::EndDiskCacheAccessTimeCount(
       TimeTicks::Now() - last_disk_cache_access_start_time_;
   switch (type) {
     case DiskCacheAccessType::kRead:
-      total_disk_cache_read_time_ += elapsed;
+      total_disk_cache_read_time_ =
+          total_disk_cache_read_time_.value_or(base::TimeDelta()) + elapsed;
       break;
     case DiskCacheAccessType::kWrite:
-      total_disk_cache_write_time_ += elapsed;
+      total_disk_cache_write_time_ =
+          total_disk_cache_write_time_.value_or(base::TimeDelta()) + elapsed;
       break;
   }
   last_disk_cache_access_start_time_ = TimeTicks();
@@ -4320,6 +4631,25 @@ std::string_view HttpCache::Transaction::NoVarySearchUseResultToString(
     case kCacheLockTimeout:
       return "CacheLockTimeout";
   }
+}
+
+void HttpCache::Transaction::TeardownDecompressor(std::string_view reason) {
+  if (!decompressor_) {
+    return;
+  }
+  // Pair the BeginEvent emitted in DoCacheReadResponseComplete with an
+  // EndEvent before destroying the decompressor. Without this, every
+  // mid-stream teardown (transaction destruction, restart, replacement
+  // response) leaves a dangling Begin in the netlog, which corrupts any
+  // tooling that pairs phase events to compute durations or reason
+  // distributions.
+  net_log_.EndEvent(NetLogEventType::HTTP_CACHE_DECOMPRESS, [&] {
+    base::DictValue params;
+    params.Set("reason", std::string(reason));
+    return params;
+  });
+  decompressor_.reset();
+  compressed_disk_offset_ = 0;
 }
 
 void HttpCache::Transaction::EnsureMutableRequest() {

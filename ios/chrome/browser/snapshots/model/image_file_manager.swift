@@ -10,8 +10,26 @@ enum ImageType {
   case kImageTypeColor, kImageTypeGrey
 }
 
-// Highest quality. No compression.
-let kJPEGImageQuality: CGFloat = 1.0
+// Default JPEG quality (no compression).
+let kJPEGImageQualityDefault: CGFloat = 1.0
+
+// Compressed JPEG quality. Provides visually lossless quality while reducing
+// file size by ~3-5x compared to 1.0.
+let kJPEGImageQualityCompressed: CGFloat = 0.97
+
+// Scale factor applied when downsampling snapshot images for storage.
+let kSnapshotDownsampleScaleFactor: CGFloat = 0.7
+
+// Wraps a main-thread completion so it can be transferred through the background queue.
+private final class ImageWriteCompletion: @unchecked Sendable {
+  let callback: (UIImage) -> Void
+
+  init(_ callback: @escaping (UIImage) -> Void) {
+    self.callback = callback
+  }
+}
+
+extension SnapshotReadImageTrace: @unchecked Sendable {}
 
 // A class to manage images stored in disk.
 // Tasks for handling disk (reading an image, writing an image, deleting images, renaming an image,
@@ -39,8 +57,10 @@ let kJPEGImageQuality: CGFloat = 1.0
     self.imageScale = SnapshotImageScale.imageScaleForDevice()
     self.mainTaskGroup = DispatchGroup()
     self.backgroundTaskGroup = DispatchGroup()
+    let attributes: DispatchQueue.Attributes =
+      IsSnapshotConcurrentAccessEnabled() ? .concurrent : []
     self.backgroundTaskQueue = DispatchQueue(
-      label: "org.chromium.image_file_manager", qos: .default)
+      label: "org.chromium.image_file_manager", qos: .default, attributes: attributes)
     super.init()
 
     createStorageDirectory(directory: storageDirectoryUrl)
@@ -68,25 +88,46 @@ let kJPEGImageQuality: CGFloat = 1.0
       return
     }
 
+    let trace = SnapshotReadImageTrace()
+
     backgroundTaskGroup.enter()
     backgroundTaskQueue.async(group: backgroundTaskGroup) { [weak self] in
       guard let self = self else { return }
-      let image = UIImage(contentsOfFile: imagePath.path)
-      // Call the callback on the main thread.
-      mainTaskGroup.enter()
-      DispatchQueue.main.async { [weak self, image] in
-        guard let self = self else { return }
-        completion(image)
-        // Do not call `backgroundTaskGroup.leave()` here. It causes a deadlock on the main thread
-        // if we call `backgroundTaskGroup.wait()` before reaching here.
-        mainTaskGroup.leave()
+      trace.backgroundTask {
+        var image = UIImage(contentsOfFile: imagePath.path)
+        if let ensuredImage = image,
+          IsSnapshotBackgroundDecodeEnabled()
+        {
+          image = trace.decode {
+            ensuredImage.preparingForDisplay() ?? ensuredImage
+          }
+        }
+        // Call the callback on the main thread.
+        self.mainTaskGroup.enter()
+        DispatchQueue.main.async { [weak self, image] in
+          guard let self = self else { return }
+          trace.completion {
+            completion(image)
+            // Do not call `backgroundTaskGroup.leave()` here. It causes a deadlock on the main thread
+            // if we call `backgroundTaskGroup.wait()` before reaching here.
+            self.mainTaskGroup.leave()
+          }
+        }
+        self.backgroundTaskGroup.leave()
       }
-      backgroundTaskGroup.leave()
     }
   }
 
   // Writes an image to disk.
   func write(image: UIImage?, snapshotID: SnapshotIDWrapper) {
+    write(image: image, snapshotID: snapshotID, completion: nil)
+  }
+
+  // Writes an image to disk and returns the image used for storage on the main thread.
+  func write(
+    image: UIImage?, snapshotID: SnapshotIDWrapper,
+    completion: ((_ optimizedImage: UIImage) -> Void)?
+  ) {
     guard let image = image,
       let imagePath = imagePath(
         snapshotID: snapshotID, imageType: ImageType.kImageTypeColor)
@@ -94,14 +135,36 @@ let kJPEGImageQuality: CGFloat = 1.0
       return
     }
 
+    let backgroundTaskGroup = self.backgroundTaskGroup
+    let mainTaskGroup = self.mainTaskGroup
+    let completion = completion.map(ImageWriteCompletion.init)
     backgroundTaskGroup.enter()
-    backgroundTaskQueue.async(group: backgroundTaskGroup) { [weak self] in
-      guard let self = self else { return }
-      guard let data = image.jpegData(compressionQuality: kJPEGImageQuality) else {
+    backgroundTaskQueue.async(group: backgroundTaskGroup) {
+      let imageToWrite = autoreleasepool {
+        IsSnapshotDownsampleImageEnabled()
+          ? Self.downsampledForStorage(image) : image
+      }
+      defer {
+        if let completion = completion {
+          mainTaskGroup.enter()
+          DispatchQueue.main.async { [imageToWrite] in
+            completion.callback(imageToWrite)
+            mainTaskGroup.leave()
+          }
+        }
         backgroundTaskGroup.leave()
+      }
+
+      let quality =
+        IsSnapshotCompressedJPEGQualityEnabled()
+        ? kJPEGImageQualityCompressed : kJPEGImageQualityDefault
+      guard let data = imageToWrite.jpegData(compressionQuality: quality) else {
         return
       }
       do {
+        HistogramUtils.recordHistogram(
+          "IOS.Snapshots.DowngradedQualityImageMemoryFootprint", withMemoryKB: data.count / 1024)
+
         try data.write(to: imagePath, options: [.atomic])
 
         // Encrypt the snapshot file (mostly for Incognito, but can't hurt to
@@ -113,7 +176,6 @@ let kJPEGImageQuality: CGFloat = 1.0
       } catch {
         print("Failed to store an image: \(error)")
       }
-      backgroundTaskGroup.leave()
     }
   }
 
@@ -143,7 +205,7 @@ let kJPEGImageQuality: CGFloat = 1.0
   // Removes all images from disk.
   func removeAllImages() {
     backgroundTaskGroup.enter()
-    backgroundTaskQueue.async(group: backgroundTaskGroup) { [weak self] in
+    backgroundTaskQueue.async(group: backgroundTaskGroup, flags: .barrier) { [weak self] in
       guard let self = self else { return }
       do {
         // Delete the directory storing all images and create a brand new directory with the same
@@ -168,7 +230,7 @@ let kJPEGImageQuality: CGFloat = 1.0
     }
 
     backgroundTaskGroup.enter()
-    backgroundTaskQueue.async(group: backgroundTaskGroup) { [self, filesToKeep] in
+    backgroundTaskQueue.async(group: backgroundTaskGroup, flags: .barrier) { [self, filesToKeep] in
       guard
         let enumerator = FileManager.default.enumerator(
           at: storageDirectory,
@@ -242,7 +304,7 @@ let kJPEGImageQuality: CGFloat = 1.0
   // Creates a directory that stores images.
   private func createStorageDirectory(directory: URL) {
     backgroundTaskGroup.enter()
-    backgroundTaskQueue.async(group: backgroundTaskGroup) { [weak self] in
+    backgroundTaskQueue.async(group: backgroundTaskGroup, flags: .barrier) { [weak self] in
       guard let self = self else { return }
       do {
         try FileManager.default.createDirectory(
@@ -255,14 +317,21 @@ let kJPEGImageQuality: CGFloat = 1.0
     }
   }
 
+  // Downsamples the pixel density of the image while keeping the same point dimensions.
+  private static func downsampledForStorage(_ image: UIImage) -> UIImage {
+    let targetSize = image.size
+    let format = UIGraphicsImageRendererFormat()
+    format.scale = image.scale * kSnapshotDownsampleScaleFactor
+    let renderer = UIGraphicsImageRenderer(size: targetSize, format: format)
+    return renderer.image { _ in
+      image.draw(in: CGRect(origin: .zero, size: targetSize))
+    }
+  }
+
   // Returns the path of the image for `snapshotID` of type `imageType`.
   private func imagePath(snapshotID: SnapshotIDWrapper, imageType: ImageType) -> URL? {
     let fileName = imageFileName(snapshotID: snapshotID, imageType: imageType)
-    if #available(iOS 16, *) {
-      return storageDirectory.appending(path: fileName)
-    } else {
-      return storageDirectory.appendingPathComponent(fileName)
-    }
+    return storageDirectory.appending(path: fileName)
   }
 
   // Returns the file name of the image for `snapshotID` of type `imageType`.
@@ -279,11 +348,7 @@ let kJPEGImageQuality: CGFloat = 1.0
     let path =
       snapshotID + suffixForImageType(imageType: imageType)
       + suffixForImageScale(imageScale: imageScale) + ".jpg"
-    if #available(iOS 16, *) {
-      return storageDirectory.appending(path: path)
-    } else {
-      return storageDirectory.appendingPathComponent(path)
-    }
+    return storageDirectory.appending(path: path)
   }
 
   // Returns the suffix to append to image filename for `image_type`.

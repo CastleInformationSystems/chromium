@@ -106,15 +106,6 @@ UINT g_last_interval_requested_ms = 0;
 bool g_high_res_timer_enabled = false;
 // How many times the high resolution timer has been called.
 uint32_t g_high_res_timer_count = 0;
-// Start time of the high resolution timer usage monitoring. This is needed
-// to calculate the usage as percentage of the total elapsed time.
-TimeTicks g_high_res_timer_usage_start;
-// The cumulative time the high resolution timer has been in use since
-// |g_high_res_timer_usage_start| moment.
-TimeDelta g_high_res_timer_usage;
-// Timestamp of the last activation change of the high resolution timer. This
-// is used to calculate the cumulative usage.
-TimeTicks g_high_res_timer_last_activation;
 // The lock to control access to the above set of variables.
 Lock* GetHighResLock() {
   static auto* lock = new Lock();
@@ -156,16 +147,11 @@ void UpdateTimerIntervalLocked() {
     return;
   }
   if (g_last_interval_requested_ms) {
-    // Record how long the timer interrupt frequency was raised.
-    g_high_res_timer_usage += subtle::TimeTicksNowIgnoringOverride() -
-                              g_high_res_timer_last_activation;
     // Reset the timer interrupt back to the default.
     timeEndPeriod(g_last_interval_requested_ms);
   }
   g_last_interval_requested_ms = new_interval;
   if (g_last_interval_requested_ms) {
-    // Record when the timer interrupt was raised.
-    g_high_res_timer_last_activation = subtle::TimeTicksNowIgnoringOverride();
     timeBeginPeriod(g_last_interval_requested_ms);
   }
 }
@@ -311,35 +297,7 @@ bool Time::IsHighResolutionTimerInUse() {
   return g_last_interval_requested_ms == kMinTimerIntervalHighResMs;
 }
 
-// static
-void Time::ResetHighResolutionTimerUsage() {
-  AutoLock lock(*GetHighResLock());
-  g_high_res_timer_usage = TimeDelta();
-  g_high_res_timer_usage_start = subtle::TimeTicksNowIgnoringOverride();
-  if (g_high_res_timer_count > 0) {
-    g_high_res_timer_last_activation = g_high_res_timer_usage_start;
-  }
-}
 
-// static
-double Time::GetHighResolutionTimerUsage() {
-  AutoLock lock(*GetHighResLock());
-  TimeTicks now = subtle::TimeTicksNowIgnoringOverride();
-  TimeDelta elapsed_time = now - g_high_res_timer_usage_start;
-  if (elapsed_time.is_zero()) {
-    // This is unexpected but possible if TimeTicks resolution is low and
-    // GetHighResolutionTimerUsage() is called promptly after
-    // ResetHighResolutionTimerUsage().
-    return 0.0;
-  }
-  TimeDelta used_time = g_high_res_timer_usage;
-  if (g_high_res_timer_count > 0) {
-    // If currently activated add the remainder of time since the last
-    // activation.
-    used_time += now - g_high_res_timer_last_activation;
-  }
-  return used_time / elapsed_time * 100;
-}
 
 // static
 bool Time::FromExploded(bool is_local, const Exploded& exploded, Time* time) {
@@ -573,15 +531,8 @@ void InitializeNowFunctionPointer() {
   // `QueryPerformanceFrequency` always succeeds and sets its out parameter to a
   // nonzero value on Windows versions more recent than Windows XP:
   // https://learn.microsoft.com/en-us/windows/win32/api/profileapi/nf-profileapi-queryperformancefrequency
-  // Once these `CHECK`s are shown to not trigger in the wild, this condition
-  // can be changed to a CHECK and `ticks_per_sec.QuadPart <= 0 ` can be removed
-  // from the ternary below that selects the function pointer.
-  if (!QueryPerformanceFrequency(&ticks_per_sec)) {
-    ticks_per_sec.QuadPart = 0;
-    NOTREACHED(base::NotFatalUntil::M138);
-  } else {
-    CHECK(ticks_per_sec.QuadPart > 0, base::NotFatalUntil::M138);
-  }
+  CHECK(QueryPerformanceFrequency(&ticks_per_sec));
+  CHECK_GT(ticks_per_sec.QuadPart, 0);
 
   // If the QPC implementation is expensive and/or unreliable, TimeTicks::Now()
   // will still use the low-resolution clock. A CPU lacking a non-stop time
@@ -803,6 +754,27 @@ LiveTicks LiveTicksNowIgnoringOverride() {
   // QueryUnbiasedInterruptTimePrecise gets the interrupt time in system time
   // units of 100 nanoseconds.
   return LiveTicks() + Nanoseconds(unbiased_interrupt_time * 100);
+}
+}  // namespace subtle
+
+// RealTicks ------------------------------------------------------------------
+
+namespace subtle {
+// On Windows, `QueryInterruptTimePrecise()` and
+// `QueryUnbiasedInterruptTimePrecise()` (which backs `LiveTicks`) read the same
+// kernel interrupt-time clock in system time units of 100 nanoseconds. The
+// biased version includes time spent in sleep or hibernation, whereas the
+// unbiased version excludes it. While the system is awake, the sleep bias is
+// constant, guaranteeing that `RealTicks` and `LiveTicks` advance in exact
+// lockstep. See:
+// https://learn.microsoft.com/en-us/windows/win32/api/realtimeapiset/nf-realtimeapiset-queryinterrupttimeprecise
+// https://learn.microsoft.com/en-us/windows/win32/api/realtimeapiset/nf-realtimeapiset-queryunbiasedinterrupttimeprecise
+time_internal::RealTicks RealTicksNowIgnoringOverride() {
+  ULONGLONG interrupt_time;
+  QueryInterruptTimePrecise(&interrupt_time);
+  // QueryInterruptTimePrecise gets the interrupt time in system time units of
+  // 100 nanoseconds.
+  return time_internal::RealTicks() + Nanoseconds(interrupt_time * 100);
 }
 }  // namespace subtle
 

@@ -38,6 +38,7 @@
 namespace blink {
 
 class ExceptionState;
+class HTMLBRElement;
 class V8SelectionMode;
 class OpaqueRange;
 
@@ -71,7 +72,8 @@ class CORE_EXPORT TextControlElement : public HTMLFormControlElementWithState {
 
   void ForwardEvent(Event&);
 
-  void SetFocused(bool, mojom::blink::FocusType) override;
+  using HTMLFormControlElementWithState::SetFocused;
+  void SetFocused(bool, mojom::blink::FocusType, BlurEventBehavior) override;
 
   bool IsRichlyEditableForAccessibility() const override { return false; }
 
@@ -111,7 +113,7 @@ class CORE_EXPORT TextControlElement : public HTMLFormControlElementWithState {
       unsigned start,
       unsigned end,
       TextFieldSelectionDirection = kSelectionHasNoDirection);
-  SelectionInDOMTree Selection() const;
+  SelectionInDomTree Selection() const;
 
   int maxLength() const;
   int minLength() const;
@@ -163,7 +165,13 @@ class CORE_EXPORT TextControlElement : public HTMLFormControlElementWithState {
   // Returns a selection index value for the specified position.
   unsigned IndexForPosition(const Position& editor_position) const;
 
-  Node* CreatePlaceholderBreakElement() const;
+  // Resolves a single value-string offset to a (Text*, local_offset) pair by
+  // walking the inner editor's shadow DOM children. Returns {nullptr, 0} when
+  // there is no inner editor or no Text node covers `target` (e.g. an empty
+  // value), meaning callers have no Text node to anchor geometry to.
+  std::pair<Text*, unsigned> ResolveValueOffset(unsigned target) const;
+
+  HTMLBRElement* CreatePlaceholderBreakElement() const;
   // Returns true if the specified node was created by
   // CreatePlaceholderBreakElement().
   static bool IsPlaceholderBreakElement(const Node* node);
@@ -174,11 +182,21 @@ class CORE_EXPORT TextControlElement : public HTMLFormControlElementWithState {
   // For example, when value contains a bidirectional character.
   virtual bool IsAutoDirectionalityFormAssociated() const = 0;
 
+  // Returns whether this element is or has ever been identified as a custom
+  // password field via JS masking heuristics.
+  // This is distinct from native passwords (<input type=password>).
+  bool HasBeenHeuristicCustomPasswordJS() const {
+    return has_been_heuristic_custom_password_js_;
+  }
+
   // Set the value trimmed to the max length of the field and dispatch the input
   // and change events. If |value| is empty, the autofill state is always
   // set to WebAutofillState::kNotFilled.
   void SetAutofillValue(const String& value,
                         WebAutofillState = WebAutofillState::kAutofilled);
+
+  void SetAutofillState(
+      WebAutofillState = WebAutofillState::kAutofilled) override;
 
   // A null value indicates that the suggested value should be hidden.
   virtual void SetSuggestedValue(const String& value);
@@ -234,6 +252,11 @@ class CORE_EXPORT TextControlElement : public HTMLFormControlElementWithState {
 
  protected:
   TextControlElement(const QualifiedName&, Document&);
+
+  // Element:
+  bool IsNativeOrHeuristicPassword() const override;
+  bool ShouldTrackPassword() const override;
+
   void RemovedFrom(ContainerNode&) override;
   void DisconnectAllOpaqueRanges();
   virtual HTMLElement* UpdatePlaceholderText() = 0;
@@ -247,10 +270,13 @@ class CORE_EXPORT TextControlElement : public HTMLFormControlElementWithState {
   void RestoreCachedSelection();
 
   void DefaultEventHandler(Event&) override;
+  void NotifyEditableContentChanged() override;
   virtual void SubtreeHasChanged() = 0;
 
   void SetLastChangeWasNotUserEdit() { last_change_was_user_edit_ = false; }
   void AdjustPlaceholderBreakElement();
+  // Updates aria-hidden of the placeholder break element for `value`.
+  void UpdatePlaceholderBreakAriaHidden(const String& value);
   String ValueWithHardLineBreaks() const;
 
   void CloneNonAttributePropertiesFrom(const Element&,
@@ -273,7 +299,19 @@ class CORE_EXPORT TextControlElement : public HTMLFormControlElementWithState {
   }
 
   // https://html.spec.whatwg.org/multipage/form-control-infrastructure.html#barred-from-constraint-validation
+  //
+  // While the 'readonly' attribute technically applies only to specific input
+  // types (e.g., text), Blink and other browsers bar validation for
+  // all input types when the 'readonly' attribute is present. This behavior is
+  // maintained for web compatibility.
+  // See: https://github.com/web-platform-tests/wpt/pull/35389
+  //      https://github.com/whatwg/html/issues/8133
+  //      https://github.com/whatwg/html/issues/8089
   bool ReadOnlyPreventsConstraintValidation() const final { return true; }
+
+  // Checks the current value and latches as a custom password field if it
+  // matches JS masking heuristics (e.g. "••••a").
+  void MaybeSetHasBeenHeuristicCustomPasswordJS();
 
  private:
   // Used by ComputeSelection() to specify which values are needed.
@@ -310,10 +348,6 @@ class CORE_EXPORT TextControlElement : public HTMLFormControlElementWithState {
   void ScheduleSelectionchangeEventOnThisOrDocument();
   void DisabledOrReadonlyAttributeChanged(const QualifiedName&);
 
-  // Called in dispatchFocusEvent(), after placeholder process, before calling
-  // parent's dispatchFocusEvent().
-  virtual void HandleFocusEvent(Element* /* oldFocusedNode */,
-                                mojom::blink::FocusType) {}
   // Called in dispatchBlurEvent(), after placeholder process, before calling
   // parent's dispatchBlurEvent().
   virtual void HandleBlurEvent() {}
@@ -343,14 +377,13 @@ class CORE_EXPORT TextControlElement : public HTMLFormControlElementWithState {
   // zero-length String. Null String means the field doesn't have any data yet,
   // and zero-length String is a valid data.
   String value_before_first_user_edit_;
-  bool last_change_was_user_edit_;
 
-  unsigned cached_selection_start_;
-  unsigned cached_selection_end_;
-  TextFieldSelectionDirection cached_selection_direction_;
-
+  // Value to display in the text element without actually changing its
+  // `Value()`. This is introduced to be able to display information on an
+  // element without leaking it to JavaScript. Reasons for that could be
+  // previewing a value to be filled before getting explicit user consent for
+  // filling.
   String suggested_value_;
-  String value_before_set_suggested_value_;
 
   // Snapshot taken at 'beforeinput' retained until the first observable change.
   // Selection defines the edit region; that change is treated as one replace
@@ -368,6 +401,11 @@ class CORE_EXPORT TextControlElement : public HTMLFormControlElementWithState {
 
   // Holds OpaqueRange instances that observe this text control.
   HeapVector<Member<OpaqueRange>> opaque_ranges_;
+
+  unsigned cached_selection_start_;
+  unsigned cached_selection_end_;
+  TextFieldSelectionDirection cached_selection_direction_;
+  bool last_change_was_user_edit_;
 
   // RAII helper that temporarily skips SetValue()'s automatic OpaqueRange
   // full-value diff for this scope. The flag is restored on destruction.
@@ -389,6 +427,8 @@ class CORE_EXPORT TextControlElement : public HTMLFormControlElementWithState {
 
   // Indicate whether there is one scheduled selectionchange event.
   bool has_scheduled_selectionchange_event_ = false;
+
+  bool has_been_heuristic_custom_password_js_ = false;
 
   FRIEND_TEST_ALL_PREFIXES(TextControlElementTest, IndexForPosition);
   FRIEND_TEST_ALL_PREFIXES(HTMLTextAreaElementTest, ValueWithHardLineBreaks);
@@ -432,8 +472,9 @@ DEFINE_TEXT_CONTROL_CASTS(const TextControlElement, const Node);
 template <>
 struct DowncastTraits<TextControlElement> {
   static bool AllowFrom(const Node& node) {
-    return node.HasTagName(html_names::kInputTag) ||
-           node.HasTagName(html_names::kTextareaTag);
+    const ElementType type = node.GetElementType();
+    return type == ElementType::kHTMLInputElement ||
+           type == ElementType::kHTMLTextAreaElement;
   }
 };
 

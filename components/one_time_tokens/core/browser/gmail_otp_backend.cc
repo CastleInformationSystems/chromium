@@ -4,59 +4,28 @@
 
 #include "components/one_time_tokens/core/browser/gmail_otp_backend.h"
 
-#include "base/functional/bind.h"
-#include "base/task/sequenced_task_runner.h"
-#include "base/time/time.h"
+#include <memory>
+#include <utility>
+
+#include "base/memory/scoped_refptr.h"
+#include "components/one_time_tokens/core/browser/gmail_otp_backend_impl.h"
+#include "services/network/public/cpp/shared_url_loader_factory.h"
+
+namespace signin {
+class IdentityManager;
+}  // namespace signin
 
 namespace one_time_tokens {
 
 GmailOtpBackend::~GmailOtpBackend() = default;
 
 // static
-std::unique_ptr<GmailOtpBackend> GmailOtpBackend::Create() {
-  return std::make_unique<GmailOtpBackendImpl>();
+std::unique_ptr<GmailOtpBackend> GmailOtpBackend::Create(
+    scoped_refptr<network::SharedURLLoaderFactory> url_loader_factory,
+    signin::IdentityManager& identity_manager,
+    OneTimeTokenLogSink::LogHandler log_handler) {
+  return std::make_unique<GmailOtpBackendImpl>(
+      std::move(url_loader_factory), identity_manager, std::move(log_handler));
 }
-
-GmailOtpBackendImpl::GmailOtpBackendImpl() = default;
-GmailOtpBackendImpl::~GmailOtpBackendImpl() = default;
-
-ExpiringSubscription GmailOtpBackendImpl::Subscribe(base::Time expiration,
-                                                    Callback callback) {
-  ExpiringSubscription subscription =
-      subscription_manager_.Subscribe(expiration, std::move(callback));
-  RetrieveGmailOtpIfNeeded();
-  return subscription;
-}
-
-void GmailOtpBackendImpl::RetrieveGmailOtpIfNeeded() {
-  if (has_pending_request_ || !subscription_manager_.GetNumberSubscribers()) {
-    return;
-  }
-
-  has_pending_request_ = true;
-  // TODO(crbug.com/463944653): Replace with a real implementation.
-  base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
-      FROM_HERE,
-      base::BindOnce(&GmailOtpBackendImpl::OnResponseFromGmailOtpBackend,
-                     weakptr_factory_.GetWeakPtr(),
-                     base::ok(OneTimeToken(OneTimeTokenType::kGmail, "123456",
-                                           base::Time::Now()))));
-}
-
-void GmailOtpBackendImpl::OnResponseFromGmailOtpBackend(
-    base::expected<OneTimeToken, OneTimeTokenRetrievalError> reply) {
-  has_pending_request_ = false;
-  if (!reply.has_value()) {
-    subscription_manager_.Notify(base::unexpected(reply.error()));
-    return;
-  }
-
-  const OneTimeToken& token = reply.value();
-  subscription_manager_.Notify(base::ok(token));
-}
-
-void GmailOtpBackendImpl::OnIncomingOneTimeTokenBackendTickle(
-    const GmailOtpBackendImpl::EncryptedMessageReference&
-        encrypted_message_reference) {}
 
 }  // namespace one_time_tokens

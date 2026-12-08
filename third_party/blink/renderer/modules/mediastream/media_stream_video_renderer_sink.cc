@@ -17,9 +17,9 @@
 #include "media/base/video_frame_metadata.h"
 #include "media/base/video_util.h"
 #include "third_party/blink/public/common/features.h"
+#include "third_party/blink/public/platform/modules/mediastream/web_media_stream_sink.h"
 #include "third_party/blink/renderer/platform/mediastream/media_stream_source.h"
 #include "third_party/blink/renderer/platform/scheduler/public/post_cross_thread_task.h"
-#include "third_party/blink/renderer/platform/wtf/cross_thread_copier_base.h"
 #include "third_party/blink/renderer/platform/wtf/cross_thread_functional.h"
 
 const int kMinFrameSize = 2;
@@ -59,11 +59,10 @@ class MediaStreamVideoRendererSink::FrameDeliverer {
                     base::TimeTicks /*current_time*/) {
     DCHECK_CALLED_ON_VALID_SEQUENCE(video_sequence_checker_);
     DCHECK(frame);
-    TRACE_EVENT_INSTANT1("webrtc",
-                         "MediaStreamVideoRendererSink::"
-                         "FrameDeliverer::OnVideoFrame",
-                         TRACE_EVENT_SCOPE_THREAD, "timestamp",
-                         frame->timestamp().InMilliseconds());
+    TRACE_EVENT_INSTANT("webrtc",
+                        "MediaStreamVideoRendererSink::"
+                        "FrameDeliverer::OnVideoFrame",
+                        "timestamp", frame->timestamp().InMilliseconds());
 
     if (state_ != kStarted) {
       if (emit_frame_drop_events_) {
@@ -150,6 +149,7 @@ MediaStreamVideoRendererSink::MediaStreamVideoRendererSink(
 
 MediaStreamVideoRendererSink::~MediaStreamVideoRendererSink() {
   DCHECK_CALLED_ON_VALID_THREAD(main_thread_checker_);
+  Stop();
 }
 
 void MediaStreamVideoRendererSink::Start() {
@@ -172,8 +172,8 @@ void MediaStreamVideoRendererSink::Start() {
           &FrameDeliverer::OnVideoFrame,
           CrossThreadUnretained(frame_deliverer_.get()))),
       // Local display video rendering is considered a secure link.
-      MediaStreamVideoSink::IsSecure::kYes,
-      MediaStreamVideoSink::UsesAlpha::kDependsOnOtherSinks);
+      WebMediaStreamSink::IsSecure::kYes,
+      WebMediaStreamSink::UsesAlpha::kDependsOnOtherSinks);
 
   if (video_component_->GetReadyState() ==
           MediaStreamSource::kReadyStateEnded ||

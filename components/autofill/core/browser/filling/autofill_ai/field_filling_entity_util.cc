@@ -4,77 +4,84 @@
 
 #include "components/autofill/core/browser/filling/autofill_ai/field_filling_entity_util.h"
 
-#include <string>
+#include <stddef.h>
+#include <stdint.h>
 
+#include <algorithm>
+#include <limits>
+#include <memory>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+#include "base/containers/flat_map.h"
 #include "base/containers/flat_set.h"
-#include "base/containers/to_vector.h"
+#include "base/containers/map_util.h"
+#include "base/containers/span.h"
+#include "base/feature_list.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/utf_string_conversions.h"
+#include "base/types/optional_ref.h"
 #include "components/autofill/core/browser/autofill_ai_form_rationalization.h"
 #include "components/autofill/core/browser/autofill_field.h"
 #include "components/autofill/core/browser/autofill_format_string.h"
 #include "components/autofill/core/browser/data_manager/autofill_ai/entity_data_manager.h"
 #include "components/autofill/core/browser/data_model/autofill_ai/entity_instance.h"
+#include "components/autofill/core/browser/data_model/autofill_ai/entity_type.h"
+#include "components/autofill/core/browser/data_model/autofill_ai/entity_type_names.h"
 #include "components/autofill/core/browser/data_quality/addresses/address_normalizer.h"
-#include "components/autofill/core/browser/field_type_utils.h"
+#include "components/autofill/core/browser/field_type_util.h"
 #include "components/autofill/core/browser/field_types.h"
 #include "components/autofill/core/browser/filling/autofill_ai/select_date_matching.h"
 #include "components/autofill/core/browser/filling/field_filling_util.h"
 #include "components/autofill/core/browser/form_processing/autofill_ai/determine_attribute_types.h"
 #include "components/autofill/core/browser/form_structure.h"
 #include "components/autofill/core/browser/foundations/autofill_client.h"
-#include "components/autofill/core/browser/permissions/autofill_ai/autofill_ai_permission_utils.h"
+#include "components/autofill/core/browser/permissions/autofill_ai/autofill_ai_permission_util.h"
 #include "components/autofill/core/browser/proto/server.pb.h"
 #include "components/autofill/core/common/autofill_features.h"
-#include "components/autofill/core/common/autofill_prefs.h"
+#include "components/autofill/core/common/dense_set.h"
 #include "components/autofill/core/common/form_field_data.h"
 #include "components/autofill/core/common/mojom/autofill_types.mojom-shared.h"
-#include "components/prefs/pref_service.h"
+#include "components/autofill/core/common/unique_ids.h"
+#include "components/strings/grit/components_strings.h"
+#include "ui/base/l10n/l10n_util.h"
 
 namespace autofill {
 
 namespace {
 
 // Returns the `AttributeType`, if any, that can be used to fill `field` using
-// `entity`. `section_to_entity_and_field_and_types` is the result of calling
-// `DetermineAttributeTypes()`. It is assumed that there is at most one such
-// type per entity for any given field.
+// `entity`. `entity_to_fields_and_types` is the result of calling
+// `RationalizeAndDetermineAttributeTypes()` for `field.section()`. It is
+// assumed that there is at most one such type per entity for any given field.
 std::optional<AttributeType> GetAttributeTypeForEntityAndField(
-    base::flat_map<
-        Section,
-        base::flat_map<EntityType, std::vector<AutofillFieldWithAttributeType>>>
-        section_to_entity_and_field_and_types,
+    const base::flat_map<EntityType,
+                         std::vector<AutofillFieldWithAttributeType>>&
+        entity_to_fields_and_types,
     const EntityInstance& entity,
     const AutofillField& field) {
-  auto it = section_to_entity_and_field_and_types.find(field.section());
-  if (it == section_to_entity_and_field_and_types.end()) {
-    // The whole section of the field does not contain a field fillable
-    // by AutofillAi, hence no appropriate `AttributeType` exists for `field`.
-    return std::nullopt;
-  }
-
-  const base::flat_map<EntityType, std::vector<AutofillFieldWithAttributeType>>&
-      entity_to_fields_and_types = it->second;
-  auto jt = entity_to_fields_and_types.find(entity.type());
-  if (jt == entity_to_fields_and_types.end()) {
+  const std::vector<AutofillFieldWithAttributeType>* field_and_types =
+      base::FindOrNull(entity_to_fields_and_types, entity.type());
+  if (!field_and_types) {
     // The section isn't fillable by the current entity, hence no appropriate
     // `AttributeType` exists for `field`.
     return std::nullopt;
   }
 
-  const std::vector<AutofillFieldWithAttributeType>& field_and_types =
-      jt->second;
-  auto kt = std::ranges::find(field_and_types, field.global_id(),
+  auto it = std::ranges::find(*field_and_types, field.global_id(),
                               [](const AutofillFieldWithAttributeType& f) {
                                 return f.field->global_id();
                               });
-  if (kt == field_and_types.end()) {
+  if (it == field_and_types->end()) {
     // The field isn't fillable by the current entity, hence no appropriate
     // `AttributeType` exists.
     return std::nullopt;
   }
 
-  return kt->type;
+  return it->type;
 }
 
 std::u16string MaybeStripPrefix(const std::u16string& value,
@@ -187,6 +194,35 @@ std::optional<SelectOption> GetOptionForSelect(
 
 }  // namespace
 
+DenseSet<EntityType> GetEntityTypesBeingFetched(
+    const base::flat_map<EntityType,
+                         std::vector<AutofillFieldWithAttributeType>>&
+        entity_to_fields_and_types,
+    const AutofillField& field,
+    const AutofillClient& client) {
+  const AutofillAiPersonalContextAccessManager* access_manager =
+      client.GetAutofillAiPersonalContextAccessManager();
+  if (!access_manager || field.Type().GetAutofillAiTypes().empty()) {
+    return {};
+  }
+  DenseSet<EntityType> types;
+  using RequestStatus = AutofillAiPersonalContextAccessManager::RequestStatus;
+
+  for (const auto& [entity_type, fields_and_types] :
+       entity_to_fields_and_types) {
+    if (access_manager->ServerHasSpiiPresenceSignal(entity_type) &&
+        access_manager->GetPrefetchStatusByEntityType(entity_type) ==
+            RequestStatus::kPending &&
+        std::ranges::contains(fields_and_types, field.global_id(),
+                              [](const AutofillFieldWithAttributeType& f) {
+                                return f.field->global_id();
+                              })) {
+      types.insert(entity_type);
+    }
+  }
+  return types;
+}
+
 std::vector<const EntityInstance*> GetFillableEntityInstances(
     const AutofillClient& client) {
   const EntityDataManager* const edm = client.GetEntityDataManager();
@@ -196,9 +232,11 @@ std::vector<const EntityInstance*> GetFillableEntityInstances(
 
   base::span<const EntityInstance> all_entities = edm->GetEntityInstances();
 
+  const GURL url = client.GetLastCommittedPrimaryMainFrameURL();
   DenseSet<EntityType> enabled_types;
   for (EntityType type : DenseSet(all_entities, &EntityInstance::type)) {
-    if (MayPerformAutofillAiAction(client, AutofillAiAction::kFilling, type)) {
+    if (!IsAutofillAiEntityTypeBlockedByPolicy(client, url, type) &&
+        MayPerformAutofillAiAction(client, AutofillAiAction::kFilling, type)) {
       enabled_types.insert(type);
     }
   }
@@ -218,9 +256,6 @@ base::flat_set<FieldGlobalId> GetFieldsFillableByAutofillAi(
     const AutofillClient& client) {
   std::vector<const EntityInstance*> entities =
       GetFillableEntityInstances(client);
-  if (entities.empty()) {
-    return {};
-  }
 
   base::flat_map<
       Section,
@@ -230,9 +265,23 @@ base::flat_set<FieldGlobalId> GetFieldsFillableByAutofillAi(
 
   // Returns true if there is data present that could fill the `field`.
   auto is_fillable = [&](const AutofillField& field) {
+    const base::flat_map<EntityType,
+                         std::vector<AutofillFieldWithAttributeType>>*
+        entity_to_fields_and_types = base::FindOrNull(
+            section_to_entity_and_field_and_types, field.section());
+    if (!entity_to_fields_and_types) {
+      return false;
+    }
+    // Return true if the `field` is of an entity type that is currently being
+    // prefetched.
+    if (!GetEntityTypesBeingFetched(*entity_to_fields_and_types, field, client)
+             .empty()) {
+      return true;
+    }
+
     return std::ranges::any_of(entities, [&](const EntityInstance* entity) {
       std::optional<AttributeType> type = GetAttributeTypeForEntityAndField(
-          section_to_entity_and_field_and_types, *entity, field);
+          *entity_to_fields_and_types, *entity, field);
       return type && entity->attribute(*type).has_value();
     });
   };
@@ -273,6 +322,13 @@ FillingValueAndType GetFillingValueAndTypeForEntity(
     return FillingValueAndType(u"", field_type);
   }
 
+  const bool should_obfuscate =
+      action_persistence != mojom::ActionPersistence::kFill &&
+      attribute->type().is_obfuscated();
+  if (should_obfuscate && field.IsSelectElement()) {
+    return FillingValueAndType(u"", field_type);
+  }
+
   if (field.IsSelectElement()) {
     std::optional<SelectOption> select_control_option =
         GetOptionForSelect(*attribute, field, app_locale, address_normalizer);
@@ -284,10 +340,6 @@ FillingValueAndType GetFillingValueAndTypeForEntity(
         field_type);
   } else {
     std::u16string fill_value = GetValueForInput(*attribute, field, app_locale);
-
-    const bool should_obfuscate =
-        action_persistence != mojom::ActionPersistence::kFill &&
-        attribute->type().is_obfuscated();
 
     return FillingValueAndType(should_obfuscate ? GetObfuscatedValue(fill_value)
                                                 : std::move(fill_value),
@@ -312,6 +364,47 @@ bool WillFillSensitiveAttributes(const EntityInstance& entity,
                               app_locale, f.field->format_string())
                     .empty();
       });
+}
+
+bool WillRequireServerFetch(const EntityInstance& entity,
+                            const FormStructure& form,
+                            const Section& section,
+                            std::string_view app_locale) {
+  if (!entity.IsMaskedEntity() || !entity.IsServerInstance() ||
+      !WillFillSensitiveAttributes(entity, form, section, app_locale)) {
+    return false;
+  }
+  const bool is_ambient_enabled =
+      entity.record_type() == EntityInstance::RecordType::kPersonalContext &&
+      base::FeatureList::IsEnabled(features::kAutofillAmbientAutofill);
+
+  const bool is_wallet_enabled =
+      entity.record_type() == EntityInstance::RecordType::kServerWallet &&
+      base::FeatureList::IsEnabled(features::kAutofillAiWalletPrivatePasses);
+
+  return is_ambient_enabled || is_wallet_enabled;
+}
+
+url::Origin GetTargetFieldOrigin(const url::Origin& origin,
+                                 const AutofillClient& client) {
+  return origin.opaque() ? client.GetLastCommittedPrimaryMainFrameOrigin()
+                         : origin;
+}
+
+std::u16string GetAuthenticationMessage(const url::Origin& origin) {
+  // Android is excluded here because the system biometric prompt does not
+  // support a custom message.
+#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN) || BUILDFLAG(IS_CHROMEOS) || \
+    BUILDFLAG(IS_IOS)
+  // TODO(crbug.com/492978632): Evaluate if the host should be accessed based
+  // on the field origin instead of using the last committed main frame origin
+  // and what should happen when `host` is empty.
+  return l10n_util::GetStringFUTF16(IDS_AUTOFILL_AI_FILLING_REAUTH,
+                                    base::UTF8ToUTF16(origin.host()));
+#else
+  return std::u16string();
+#endif  // BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN) || BUILDFLAG(IS_CHROMEOS) ||
+        // BUILDFLAG(IS_IOS)
 }
 
 }  // namespace autofill

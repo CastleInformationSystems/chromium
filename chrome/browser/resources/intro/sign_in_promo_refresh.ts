@@ -4,24 +4,29 @@
 
 import 'chrome://resources/cr_elements/cr_button/cr_button.js';
 import 'chrome://resources/cr_elements/cr_icon/cr_icon.js';
+import 'chrome://resources/cr_components/cr_lottie/cr_lottie.js';
 import 'chrome://resources/cr_elements/icons.html.js';
 import '/strings.m.js';
 
+import type {CrLottieElement} from 'chrome://resources/cr_components/cr_lottie/cr_lottie.js';
 import type {CrButtonElement} from 'chrome://resources/cr_elements/cr_button/cr_button.js';
 import {I18nMixinLit} from 'chrome://resources/cr_elements/i18n_mixin_lit.js';
-import {WebUiListenerMixinLit} from 'chrome://resources/cr_elements/web_ui_listener_mixin_lit.js';
 import {loadTimeData} from 'chrome://resources/js/load_time_data.js';
 import {CrLitElement} from 'chrome://resources/lit/v3_0/lit.rollup.js';
 
-import type {IntroBrowserProxy} from './browser_proxy.js';
-import {IntroBrowserProxyImpl} from './browser_proxy.js';
+import type {IntroBrowserProxy as IntroMojoBrowserProxy} from './intro_browser_proxy.js';
+import {IntroBrowserProxyImpl as IntroMojoBrowserProxyImpl} from './intro_browser_proxy.js';
+import type {SignInPromoBrowserProxy} from './sign_in_promo_browser_proxy.js';
+import {SignInPromoBrowserProxyImpl} from './sign_in_promo_browser_proxy.js';
 import {getCss} from './sign_in_promo_refresh.css.js';
 import {getHtml} from './sign_in_promo_refresh.html.js';
 
 export interface SignInPromoRefreshElement {
   $: {
+    leftAnimation: CrLottieElement,
+    rightAnimation: CrLottieElement,
+    bottomAnimation: CrLottieElement,
     acceptSignInButton: CrButtonElement,
-    buttonRow: HTMLElement,
     declineSignInButton: CrButtonElement,
     disclaimerText: HTMLElement,
     managedDeviceDisclaimer: HTMLElement,
@@ -34,8 +39,7 @@ export interface BenefitCard {
   iconId: string;
 }
 
-const SignInPromoRefreshElementBase =
-    WebUiListenerMixinLit(I18nMixinLit(CrLitElement));
+const SignInPromoRefreshElementBase = I18nMixinLit(CrLitElement);
 
 export class SignInPromoRefreshElement extends SignInPromoRefreshElementBase {
   static get is(): string {
@@ -60,22 +64,43 @@ export class SignInPromoRefreshElement extends SignInPromoRefreshElementBase {
       managedDeviceDisclaimer_: {type: String},
       isDeviceManaged_: {type: Boolean},
       anyButtonClicked_: {type: Boolean},
-      usePrimaryAndTonalButtonsForPromos_: {type: Boolean},
+      shouldDisableAnimations_: {type: Boolean},
+      // Exposed to CSS as 'is-pre-first-run-desktop-refresh-enabled_'.
+      isPreFirstRunDesktopRefreshEnabled_: {type: Boolean, reflect: true},
+      isDarkMode_: {type: Boolean},
     };
   }
 
-  private browserProxy_: IntroBrowserProxy =
-      IntroBrowserProxyImpl.getInstance();
   protected accessor benefitCards_: BenefitCard[];
   protected accessor managedDeviceDisclaimer_: string = '';
   protected accessor isDeviceManaged_: boolean =
       loadTimeData.getBoolean('isDeviceManaged');
-  protected accessor usePrimaryAndTonalButtonsForPromos_: boolean =
-      loadTimeData.getBoolean('usePrimaryAndTonalButtonsForPromos');
+  protected accessor isPreFirstRunDesktopRefreshEnabled_: boolean =
+      loadTimeData.getBoolean('isPreFirstRunDesktopRefreshEnabled');
+  // Animations are disabled if the feature is disabled (there is no mechanism
+  // to stop animations) or if we are using "disable animations" test flag.
+  protected accessor shouldDisableAnimations_: boolean =
+      loadTimeData.getBoolean('disableAnimations') ||
+      !loadTimeData.getBoolean('isFirstRunDesktopRevampEnabled');
+  private accessor isDarkMode_: boolean;
   private accessor anyButtonClicked_: boolean = false;
+  private introBrowserProxy_: IntroMojoBrowserProxy =
+      IntroMojoBrowserProxyImpl.getInstance();
+  private browserProxy_: SignInPromoBrowserProxy =
+      SignInPromoBrowserProxyImpl.getInstance();
+  private darkModeListener_: (e: MediaQueryListEvent) => void;
+  private matchMedia_: MediaQueryList;
+  private signInPromoListenerIds_: number[] = [];
+  private introListenerIds_: number[] = [];
 
   constructor() {
     super();
+    this.matchMedia_ =
+        this.browserProxy_.matchMedia('(prefers-color-scheme: dark)');
+    this.isDarkMode_ = this.matchMedia_.matches;
+    this.darkModeListener_ = (e) => {
+      this.isDarkMode_ = e.matches;
+    };
     this.benefitCards_ = [
       {
         title: this.i18n('devicesCardTitle'),
@@ -98,15 +123,35 @@ export class SignInPromoRefreshElement extends SignInPromoRefreshElementBase {
   override connectedCallback() {
     super.connectedCallback();
 
-    this.browserProxy_.initializeMainView();
-
     if (this.isDeviceManaged_) {
-      this.addWebUiListener(
-          'managed-device-disclaimer-updated',
-          this.onManagedDeviceDisclaimerUpdated_.bind(this));
+      this.browserProxy_.handler.getManagedDeviceDisclaimer().then(
+          (res: {disclaimer: string}) => {
+            this.onManagedDeviceDisclaimerUpdated_(res.disclaimer);
+          });
     }
 
-    this.addWebUiListener('reset-intro-buttons', this.resetButtons_.bind(this));
+    this.signInPromoListenerIds_.push(
+        this.browserProxy_.callbackRouter.onResetButtons.addListener(() => {
+          this.resetButtons_();
+        }));
+    this.matchMedia_.addEventListener('change', this.darkModeListener_);
+
+    this.introListenerIds_.push(
+        this.introBrowserProxy_.callbackRouter.toggleAnimations.addListener(
+            (active: boolean) => this.toggleAnimations_(active)));
+  }
+
+  override disconnectedCallback() {
+    super.disconnectedCallback();
+    this.matchMedia_.removeEventListener('change', this.darkModeListener_);
+
+    this.signInPromoListenerIds_.forEach(
+        id => this.browserProxy_.callbackRouter.removeListener(id));
+    this.signInPromoListenerIds_ = [];
+
+    this.introListenerIds_.forEach(
+        id => this.introBrowserProxy_.callbackRouter.removeListener(id));
+    this.introListenerIds_ = [];
   }
 
   private resetButtons_() {
@@ -129,12 +174,12 @@ export class SignInPromoRefreshElement extends SignInPromoRefreshElementBase {
 
   protected onAcceptSignInButtonClick_() {
     this.anyButtonClicked_ = true;
-    this.browserProxy_.continueWithAccount();
+    this.browserProxy_.handler.continueWithAccount();
   }
 
   protected onDeclineSignInButtonClick_() {
     this.anyButtonClicked_ = true;
-    this.browserProxy_.continueWithoutAccount();
+    this.browserProxy_.handler.continueWithoutAccount();
   }
 
   /**
@@ -144,6 +189,29 @@ export class SignInPromoRefreshElement extends SignInPromoRefreshElementBase {
   protected getDisclaimerVisibilityClass_(): string {
     return this.managedDeviceDisclaimer_.length === 0 ? 'temporarily-hidden' :
                                                         'fast-fade-in';
+  }
+
+  protected getAnimationUrl_(position: 'left'|'right'|'bottom'): string {
+    // If animations are disabled entirely (e.g. via revamp disabled or
+    // testing), we load static JSON files for the light theme that start from
+    // frame 180 (resting state) instead of frame 0. We don't need separate
+    // files for the dark theme because the dark JSON files starting from frame
+    // 0 are acceptable from UX point of view.
+    const staticSuffix =
+        !this.isDarkMode_ && this.shouldDisableAnimations_ ? '_static' : '';
+    const theme = this.isDarkMode_ ? 'dark' : 'light';
+    return `chrome://intro/animations/signin_benefits_${theme}_${position}${
+        staticSuffix}.json`;
+  }
+
+  private toggleAnimations_(active: boolean) {
+    if (this.shouldDisableAnimations_) {
+      return;
+    }
+
+    this.$.leftAnimation.setPlay(active);
+    this.$.rightAnimation.setPlay(active);
+    this.$.bottomAnimation.setPlay(active);
   }
 }
 

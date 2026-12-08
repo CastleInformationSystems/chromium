@@ -119,33 +119,23 @@ ReconcilingTemplateURLDataHolder::GetOrComputeKeyword() const {
 std::unique_ptr<TemplateURLData>
 ReconcilingTemplateURLDataHolder::FindMatchingBuiltInDefinitionsByKeyword(
     const std::u16string& keyword) const {
-  std::vector<std::unique_ptr<TemplateURLData>> prepopulated_urls =
-      prepopulate_data_resolver_->GetPrepopulatedEngines();
-
-  auto engine_iter =
-      std::ranges::find(prepopulated_urls, keyword, &TemplateURLData::keyword);
-
-  std::unique_ptr<TemplateURLData> result;
-  if (engine_iter != prepopulated_urls.end()) {
-    result = std::move(*engine_iter);
-  } else {
-    // Search the entire search engine database to find matching entry.
-    auto all_engines = regional_capabilities::GetAllPrepopulatedEngines();
-    for (const auto* engine : all_engines) {
-      if (engine->keyword == keyword) {
-        result = TemplateURLDataFromPrepopulatedEngine(*engine);
-        break;
-      }
-    }
-  }
-
-  return result;
+  return prepopulate_data_resolver_->GetEngineFromFullList(keyword);
 }
 
 std::pair<std::unique_ptr<TemplateURLData>,
           ReconcilingTemplateURLDataHolder::ReconciliationType>
 ReconcilingTemplateURLDataHolder::FindMatchingBuiltInDefinitionsById(
     const TemplateURLData& data_to_match) const {
+  // Search for potential migrations. It is prioritised over the regional
+  // engines, which can change across runs. That's a very strict check (see
+  // `Resolver::CompareEngineUnderMigration`), so there is no risk to  match the
+  // wrong engine.
+  if (std::unique_ptr<TemplateURLData> engine =
+          prepopulate_data_resolver_->TryGetMigratedEngine(data_to_match);
+      engine != nullptr) {
+    return {std::move(engine), ReconciliationType::kByMigrateToId};
+  }
+
   std::vector<std::unique_ptr<TemplateURLData>> prepopulated_urls =
       prepopulate_data_resolver_->GetPrepopulatedEngines();
 
@@ -157,20 +147,12 @@ ReconcilingTemplateURLDataHolder::FindMatchingBuiltInDefinitionsById(
             ReconciliationType::kByIdFromRegionalEngines};
   }
 
-  // Search for potential migrations
-  if (std::unique_ptr<TemplateURLData> engine =
-          prepopulate_data_resolver_->TryGetMigratedEngine(data_to_match);
-      engine != nullptr) {
-    return {std::move(engine), ReconciliationType::kByMigrateToId};
-  }
-
   // Search the entire search engine database to find matching entry.
-  auto all_engines = regional_capabilities::GetAllPrepopulatedEngines();
-  for (const auto* engine : all_engines) {
-    if (engine->id == data_to_match.prepopulate_id) {
-      return {TemplateURLDataFromPrepopulatedEngine(*engine),
-              ReconciliationType::kByIdFromAllEngines};
-    }
+  if (std::unique_ptr<TemplateURLData> engine =
+          prepopulate_data_resolver_->GetEngineFromFullList(
+              data_to_match.prepopulate_id);
+      engine != nullptr) {
+    return {std::move(engine), ReconciliationType::kByIdFromAllEngines};
   }
 
   return {nullptr, ReconciliationType::kByIdFallthrough};

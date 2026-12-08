@@ -26,6 +26,7 @@
 #include "chrome/browser/content_settings/cookie_settings_factory.h"
 #include "chrome/browser/content_settings/host_content_settings_map_factory.h"
 #include "chrome/browser/content_settings/mock_settings_observer.h"
+#include "chrome/browser/content_settings/one_time_permission_provider.h"
 #include "chrome/common/url_constants.h"
 #include "chrome/test/base/testing_profile.h"
 #include "components/client_hints/common/client_hints.h"
@@ -59,6 +60,7 @@
 #include "components/safe_browsing/core/common/features.h"
 #include "components/sync_preferences/testing_pref_service_syncable.h"
 #include "content/public/test/browser_task_environment.h"
+#include "extensions/buildflags/buildflags.h"
 #include "net/base/schemeful_site.h"
 #include "net/cookies/site_for_cookies.h"
 #include "net/cookies/static_cookie_policy.h"
@@ -67,6 +69,17 @@
 #include "testing/gtest/include/gtest/gtest.h"
 #include "third_party/blink/public/common/permissions/permission_utils.h"
 #include "url/gurl.h"
+
+#if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
+#include "extensions/browser/extension_registry.h"
+#include "extensions/common/extension.h"
+#include "extensions/common/extension_builder.h"
+#include "extensions/common/mojom/api_permission_id.mojom.h"
+#include "extensions/common/permissions/api_permission_set.h"
+#include "extensions/common/permissions/manifest_permission.h"
+#include "extensions/common/permissions/permissions_data.h"
+#include "extensions/common/url_pattern_set.h"
+#endif
 
 using content_settings::SettingSource;
 using content_settings::mojom::SessionModel;
@@ -77,6 +90,7 @@ using ::testing::MockFunction;
 using ::testing::Property;
 using ::testing::ResultOf;
 using ::testing::Return;
+using ::testing::SizeIs;
 using ::testing::UnorderedElementsAre;
 
 namespace {
@@ -104,7 +118,7 @@ class MockUserModifiableProvider
                bool(const ContentSettingsPattern&,
                     const ContentSettingsPattern&,
                     ContentSettingsType,
-                    base::Value&&,
+                    const base::Value&,
                     const content_settings::ContentSettingConstraints&));
 
   MOCK_METHOD1(ClearAllContentSettingsRules, void(ContentSettingsType));
@@ -120,7 +134,7 @@ class MockUserModifiableProvider
                bool(const ContentSettingsPattern& primary_pattern,
                     const ContentSettingsPattern& secondary_pattern,
                     ContentSettingsType content_type));
-  MOCK_METHOD3(ResetLastVisitTime,
+  MOCK_METHOD3(SetAutorevocationBypassedByUser,
                bool(const ContentSettingsPattern& primary_pattern,
                     const ContentSettingsPattern& secondary_pattern,
                     ContentSettingsType content_type));
@@ -252,8 +266,8 @@ TEST_F(HostContentSettingsMapTest, DefaultValues) {
             host_content_settings_map->GetDefaultContentSetting(
                 ContentSettingsType::JAVASCRIPT));
   EXPECT_EQ(CONTENT_SETTING_ALLOW, host_content_settings_map->GetContentSetting(
-                                       GURL(chrome::kChromeUINewTabURL),
-                                       GURL(chrome::kChromeUINewTabURL),
+                                       chrome::ChromeUINewTabURLAsGURL(),
+                                       chrome::ChromeUINewTabURLAsGURL(),
                                        ContentSettingsType::JAVASCRIPT));
 
   host_content_settings_map->SetDefaultContentSetting(
@@ -1146,6 +1160,145 @@ TEST_F(HostContentSettingsMapTest, SetOneTimeGeolocationSetting) {
   EXPECT_EQ(info.secondary_pattern.ToString(), "*");
 }
 
+TEST_F(HostContentSettingsMapTest, SetOneTimeAndPersistentGeolocationSetting) {
+  TestingProfile profile;
+  auto* map = HostContentSettingsMapFactory::GetForProfile(&profile);
+  GURL url("https://example.com");
+
+  // Set persistent approximate grant.
+  map->SetPermissionSettingDefaultScope(
+      url, url, ContentSettingsType::GEOLOCATION_WITH_OPTIONS,
+      GeolocationSetting(PermissionOption::kAllowed, PermissionOption::kAsk),
+      content_settings::ContentSettingConstraints());
+  {
+    content_settings::SettingInfo info;
+    EXPECT_EQ(
+        GeolocationSetting(PermissionOption::kAllowed, PermissionOption::kAsk),
+        std::get<GeolocationSetting>(map->GetPermissionSetting(
+            url, url, ContentSettingsType::GEOLOCATION_WITH_OPTIONS, &info)));
+    EXPECT_EQ(info.metadata.session_model(), SessionModel::DURABLE);
+    EXPECT_EQ(info.source, SettingSource::kUser);
+    EXPECT_EQ(info.primary_pattern.ToString(), "https://example.com:443");
+    EXPECT_EQ(info.secondary_pattern.ToString(), "*");
+  }
+
+  // Set one-time precise grant on top.
+  content_settings::ContentSettingConstraints constraints;
+  constraints.set_session_model(SessionModel::ONE_TIME);
+  map->SetPermissionSettingDefaultScope(
+      url, url, ContentSettingsType::GEOLOCATION_WITH_OPTIONS,
+      GeolocationSetting(PermissionOption::kAllowed,
+                         PermissionOption::kAllowed),
+      constraints);
+  {
+    content_settings::SettingInfo info;
+    EXPECT_EQ(
+        GeolocationSetting(PermissionOption::kAllowed,
+                           PermissionOption::kAllowed),
+        std::get<GeolocationSetting>(map->GetPermissionSetting(
+            url, url, ContentSettingsType::GEOLOCATION_WITH_OPTIONS, &info)));
+    EXPECT_EQ(info.metadata.session_model(), SessionModel::ONE_TIME);
+    EXPECT_EQ(info.source, SettingSource::kUser);
+    EXPECT_EQ(info.primary_pattern.ToString(), "https://example.com:443");
+    EXPECT_EQ(info.secondary_pattern.ToString(), "*");
+  }
+  std::vector<ContentSettingPatternSource> settings =
+      map->GetSettingsForOneType(ContentSettingsType::GEOLOCATION_WITH_OPTIONS);
+  EXPECT_THAT(settings, SizeIs(3));
+
+  // Simulate the one-time permission expiring.
+  static_cast<OneTimePermissionProvider*>(
+      map->content_settings_providers_
+          [content_settings::ProviderType::kOneTimePermissionProvider]
+              .get())
+      ->OnLastPageFromOriginClosed(
+          url::Origin::Create(GURL("https://example.com:443")));
+  EXPECT_THAT(
+      map->GetSettingsForOneType(ContentSettingsType::GEOLOCATION_WITH_OPTIONS),
+      SizeIs(2));
+  {
+    content_settings::SettingInfo info;
+    EXPECT_EQ(
+        GeolocationSetting(PermissionOption::kAllowed, PermissionOption::kAsk),
+        std::get<GeolocationSetting>(map->GetPermissionSetting(
+            url, url, ContentSettingsType::GEOLOCATION_WITH_OPTIONS, &info)));
+    EXPECT_EQ(info.metadata.session_model(), SessionModel::DURABLE);
+    EXPECT_EQ(info.source, SettingSource::kUser);
+    EXPECT_EQ(info.primary_pattern.ToString(), "https://example.com:443");
+    EXPECT_EQ(info.secondary_pattern.ToString(), "*");
+  }
+}
+
+TEST_F(HostContentSettingsMapTest,
+       SetOneTimeGeolocationGrantWithPersistentPermissionBlocked) {
+  TestingProfile profile;
+  auto* map = HostContentSettingsMapFactory::GetForProfile(&profile);
+  GURL url("https://example.com");
+
+  // Set persistent blocked state.
+  map->SetPermissionSettingDefaultScope(
+      url, url, ContentSettingsType::GEOLOCATION_WITH_OPTIONS,
+      GeolocationSetting(PermissionOption::kDenied, PermissionOption::kDenied),
+      content_settings::ContentSettingConstraints());
+  {
+    content_settings::SettingInfo info;
+    EXPECT_EQ(
+        GeolocationSetting(PermissionOption::kDenied,
+                           PermissionOption::kDenied),
+        std::get<GeolocationSetting>(map->GetPermissionSetting(
+            url, url, ContentSettingsType::GEOLOCATION_WITH_OPTIONS, &info)));
+    EXPECT_EQ(info.metadata.session_model(), SessionModel::DURABLE);
+    EXPECT_EQ(info.source, SettingSource::kUser);
+    EXPECT_EQ(info.primary_pattern.ToString(), "https://example.com:443");
+    EXPECT_EQ(info.secondary_pattern.ToString(), "*");
+  }
+
+  // Set one-time approximate grant.
+  content_settings::ContentSettingConstraints constraints;
+  constraints.set_session_model(SessionModel::ONE_TIME);
+  map->SetPermissionSettingDefaultScope(
+      url, url, ContentSettingsType::GEOLOCATION_WITH_OPTIONS,
+      GeolocationSetting(PermissionOption::kAllowed, PermissionOption::kDenied),
+      constraints);
+  {
+    content_settings::SettingInfo info;
+    EXPECT_EQ(
+        GeolocationSetting(PermissionOption::kAllowed,
+                           PermissionOption::kDenied),
+        std::get<GeolocationSetting>(map->GetPermissionSetting(
+            url, url, ContentSettingsType::GEOLOCATION_WITH_OPTIONS, &info)));
+    EXPECT_EQ(info.metadata.session_model(), SessionModel::ONE_TIME);
+    EXPECT_EQ(info.source, SettingSource::kUser);
+    EXPECT_EQ(info.primary_pattern.ToString(), "https://example.com:443");
+    EXPECT_EQ(info.secondary_pattern.ToString(), "*");
+  }
+  std::vector<ContentSettingPatternSource> settings =
+      map->GetSettingsForOneType(ContentSettingsType::GEOLOCATION_WITH_OPTIONS);
+  EXPECT_THAT(settings, SizeIs(3));
+
+  // Simulate the one-time permission expiring.
+  static_cast<OneTimePermissionProvider*>(
+      map->content_settings_providers_
+          [content_settings::ProviderType::kOneTimePermissionProvider]
+              .get())
+      ->OnLastPageFromOriginClosed(
+          url::Origin::Create(GURL("https://example.com:443")));
+  EXPECT_THAT(
+      map->GetSettingsForOneType(ContentSettingsType::GEOLOCATION_WITH_OPTIONS),
+      SizeIs(2));
+  {
+    content_settings::SettingInfo info;
+    EXPECT_EQ(
+        GeolocationSetting(PermissionOption::kAsk, PermissionOption::kDenied),
+        std::get<GeolocationSetting>(map->GetPermissionSetting(
+            url, url, ContentSettingsType::GEOLOCATION_WITH_OPTIONS, &info)));
+    EXPECT_EQ(info.metadata.session_model(), SessionModel::DURABLE);
+    EXPECT_EQ(info.source, SettingSource::kUser);
+    EXPECT_EQ(info.primary_pattern.ToString(), "https://example.com:443");
+    EXPECT_EQ(info.secondary_pattern.ToString(), "*");
+  }
+}
+
 TEST_F(HostContentSettingsMapTest,
        IncognitoInheritGeolocationWithOptionPartialBlocks) {
   // The cookie setting has an initial value of ALLOW, so all changes should be
@@ -1366,10 +1519,11 @@ TEST_F(HostContentSettingsMapTest, IncognitoDontInheritWebsiteSetting) {
   }
 }
 
+#if !BUILDFLAG(IS_ANDROID)
 TEST_F(HostContentSettingsMapTest, IncognitoDontInheritContentSetting) {
   // Content settings marked DONT_INHERIT_IN_INCOGNITO in
-  // ContentSettingsRegistry (e.g. Storage Access Header origin trial, which is
-  // a special case) don't inherit any values from from regular to incognito.
+  // ContentSettingsRegistry (e.g. DISPLAY_MEDIA_SYSTEM_AUDIO) don't inherit any
+  // values from regular to incognito.
   TestingProfile profile;
   Profile* otr_profile =
       profile.GetPrimaryOTRProfile(/*create_if_needed=*/true);
@@ -1380,30 +1534,27 @@ TEST_F(HostContentSettingsMapTest, IncognitoDontInheritContentSetting) {
 
   GURL host("https://example.com/");
 
-  // Storage Access Header origin trial content settings defaults to BLOCK.
-  EXPECT_EQ(
-      CONTENT_SETTING_BLOCK,
-      map->GetContentSetting(
-          host, host, ContentSettingsType::STORAGE_ACCESS_HEADER_ORIGIN_TRIAL));
-  EXPECT_EQ(
-      CONTENT_SETTING_BLOCK,
-      otr_map->GetContentSetting(
-          host, host, ContentSettingsType::STORAGE_ACCESS_HEADER_ORIGIN_TRIAL));
+  // Default is BLOCK.
+  EXPECT_EQ(CONTENT_SETTING_BLOCK,
+            map->GetContentSetting(
+                host, host, ContentSettingsType::DISPLAY_MEDIA_SYSTEM_AUDIO));
+  EXPECT_EQ(CONTENT_SETTING_BLOCK,
+            otr_map->GetContentSetting(
+                host, host, ContentSettingsType::DISPLAY_MEDIA_SYSTEM_AUDIO));
 
   map->SetContentSettingDefaultScope(
-      host, host, ContentSettingsType::STORAGE_ACCESS_HEADER_ORIGIN_TRIAL,
+      host, host, ContentSettingsType::DISPLAY_MEDIA_SYSTEM_AUDIO,
       CONTENT_SETTING_ALLOW);
 
   // The setting is not inherited by |otr_map|.
-  EXPECT_EQ(
-      CONTENT_SETTING_ALLOW,
-      map->GetContentSetting(
-          host, host, ContentSettingsType::STORAGE_ACCESS_HEADER_ORIGIN_TRIAL));
-  EXPECT_EQ(
-      CONTENT_SETTING_BLOCK,
-      otr_map->GetContentSetting(
-          host, host, ContentSettingsType::STORAGE_ACCESS_HEADER_ORIGIN_TRIAL));
+  EXPECT_EQ(CONTENT_SETTING_ALLOW,
+            map->GetContentSetting(
+                host, host, ContentSettingsType::DISPLAY_MEDIA_SYSTEM_AUDIO));
+  EXPECT_EQ(CONTENT_SETTING_BLOCK,
+            otr_map->GetContentSetting(
+                host, host, ContentSettingsType::DISPLAY_MEDIA_SYSTEM_AUDIO));
 }
+#endif
 
 TEST_F(HostContentSettingsMapTest, PrefExceptionsOperation) {
   const char kUrl1[] = "http://user_exception_allow.com";
@@ -2065,8 +2216,6 @@ TEST_F(HostContentSettingsMapTest, GetSettingLastModified) {
   test_clock.SetNow(base::Time::Now());
   map->SetClockForTesting(&test_clock);
 
-  ContentSettingsForOneType host_settings;
-
   GURL url("https://www.google.com/");
 
   // Last modified date for non existent settings should be base::Time().
@@ -2356,21 +2505,6 @@ TEST_F(HostContentSettingsMapTest, GetPatternsFromScopingType) {
   EXPECT_EQ(settings[0].secondary_pattern, ContentSettingsPattern::Wildcard());
 
   // Testing cases:
-  //   WebsiteSettingsInfo::REQUESTING_ORIGIN_AND_TOP_SCHEMEFUL_SITE_SCOPE,
-  host_content_settings_map->SetContentSettingDefaultScope(
-      primary_url, secondary_url, ContentSettingsType::TOP_LEVEL_STORAGE_ACCESS,
-      CONTENT_SETTING_ALLOW);
-
-  settings = host_content_settings_map->GetSettingsForOneType(
-      ContentSettingsType::TOP_LEVEL_STORAGE_ACCESS);
-
-  EXPECT_EQ(settings[0].primary_pattern,
-            ContentSettingsPattern::FromURLNoWildcard(primary_url));
-  EXPECT_EQ(
-      settings[0].secondary_pattern,
-      ContentSettingsPattern::FromURLToSchemefulSitePattern(secondary_url));
-
-  // Testing cases:
   //   WebsiteSettingsInfo::REQUESTING_ORIGIN_ONLY_SCOPE,
   //   WebsiteSettingsInfo::TOP_ORIGIN_ONLY_SCOPE,
   //   WebsiteSettingsInfo::GENERIC_SINGLE_ORIGIN_SCOPE.
@@ -2427,18 +2561,6 @@ TEST_F(HostContentSettingsMapTest, GetPatternsForContentSettingsType) {
   EXPECT_EQ(patterns.first,
             ContentSettingsPattern::FromURLToSchemefulSitePattern(primary_url));
   EXPECT_EQ(patterns.second, ContentSettingsPattern::Wildcard());
-
-  // Testing cases:
-  //   WebsiteSettingsInfo::REQUESTING_ORIGIN_AND_TOP_SCHEMEFUL_SITE_SCOPE,
-  patterns = HostContentSettingsMap::GetPatternsForContentSettingsType(
-      primary_url, secondary_url,
-      ContentSettingsType::TOP_LEVEL_STORAGE_ACCESS);
-
-  EXPECT_EQ(patterns.first,
-            ContentSettingsPattern::FromURLNoWildcard(primary_url));
-  EXPECT_EQ(
-      patterns.second,
-      ContentSettingsPattern::FromURLToSchemefulSitePattern(secondary_url));
 
   // Testing cases:
   //   WebsiteSettingsInfo::TOP_ORIGIN_WITH_RESOURCE_EXCEPTIONS_SCOPE,
@@ -2796,6 +2918,43 @@ TEST_P(HostContentSettingsMapActiveExpirationTest,
   ASSERT_EQ(1u, settings.size());
 }
 
+TEST_P(HostContentSettingsMapActiveExpirationTest, RecordsRevokedSettingType) {
+  constexpr char kHistogram[] =
+      "ContentSettings.ActiveExpiry.RevokedSettingType";
+  TestingProfile profile;
+  HostContentSettingsMap* map =
+      HostContentSettingsMapFactory::GetForProfile(&profile);
+  base::HistogramTester t;
+
+  const ContentSettingsType type = ContentSettingsType::MEDIASTREAM_CAMERA;
+  const GURL url1("https://example.com");
+  const GURL url2("https://other_site.example");
+
+  content_settings::ContentSettingConstraints constraints;
+  constraints.set_lifetime(base::Seconds(100));
+  map->SetContentSettingDefaultScope(url1, url1, type, CONTENT_SETTING_ALLOW,
+                                     constraints);
+  map->SetContentSettingDefaultScope(url2, url2, type, CONTENT_SETTING_ALLOW,
+                                     constraints);
+
+  // Nothing has expired yet, so nothing is recorded.
+  RunExpirationMechanismIfFeatureEnabled(map, type);
+  t.ExpectTotalCount(kHistogram, 0);
+
+  // Once the grants are about to expire, the enforcement timer fires and
+  // revokes both of them, recording one sample each.
+  FastForwardTime(base::Seconds(101));
+  EXPECT_EQ(CONTENT_SETTING_ASK, map->GetContentSetting(url1, url1, type));
+  EXPECT_EQ(CONTENT_SETTING_ASK, map->GetContentSetting(url2, url2, type));
+  if (GetParam()) {
+    t.ExpectUniqueSample(
+        kHistogram,
+        content_settings_uma_util::ContentSettingTypeToHistogramValue(type), 2);
+  } else {
+    t.ExpectTotalCount(kHistogram, 0);
+  }
+}
+
 TEST_F(HostContentSettingsMapTest, StorageAccessMetrics) {
   const ContentSettingsType type = ContentSettingsType::STORAGE_ACCESS;
   const GURL url1("https://example1.com");
@@ -2894,7 +3053,7 @@ TEST_F(HostContentSettingsMapTest, Increments3pcSettingsMetrics) {
   t.ExpectUniqueSample(base_histogram + ".DomainWildcardAllowThirdParty", 1, 1);
 }
 
-// Regression test for https://crbug.com/1497777.
+// Regression test for https://crbug.com/40075934.
 TEST_F(HostContentSettingsMapTest, IncognitoInheritSaaAndRenew) {
   TestingProfile profile;
   GURL host("https://example.com/");
@@ -2989,7 +3148,54 @@ TEST_F(HostContentSettingsMapTest, ExtensionContentSetting) {
             map->GetContentSetting(domain_url, domain_url,
                                    ContentSettingsType::SOUND));
 }
-#endif
+
+TEST_F(HostContentSettingsMapTest, ExtensionPermissionsProvider) {
+  TestingProfile profile;
+
+  scoped_refptr<const extensions::Extension> ext1 =
+      extensions::ExtensionBuilder("Test Extension 1").Build();
+  scoped_refptr<const extensions::Extension> ext2 =
+      extensions::ExtensionBuilder("Test Extension 2").Build();
+
+  // Add api permission geolocation for ext1.
+  extensions::APIPermissionSet apis;
+  apis.insert(extensions::mojom::APIPermissionID::kGeolocation);
+  ext1->permissions_data()->SetPermissions(
+      std::make_unique<extensions::PermissionSet>(
+          std::move(apis), extensions::ManifestPermissionSet(),
+          extensions::URLPatternSet(), extensions::URLPatternSet()),
+      std::make_unique<extensions::PermissionSet>());
+
+  auto* registry = extensions::ExtensionRegistry::Get(&profile);
+  registry->AddEnabled(ext1);
+  registry->AddEnabled(ext2);
+  registry->TriggerOnLoaded(ext1.get());
+  registry->TriggerOnLoaded(ext2.get());
+
+  // Validate ext1 is allowed, ext2 is ask.
+  HostContentSettingsMap* map =
+      HostContentSettingsMapFactory::GetForProfile(&profile);
+  EXPECT_EQ(CONTENT_SETTING_ALLOW,
+            map->GetContentSetting(ext1->url(), ext1->url(),
+                                   ContentSettingsType::GEOLOCATION));
+  EXPECT_EQ(CONTENT_SETTING_ASK,
+            map->GetContentSetting(ext2->url(), ext2->url(),
+                                   ContentSettingsType::GEOLOCATION));
+
+  // Override ext1 to block, ext2 still ask.
+  map->SetContentSettingCustomScope(
+      ContentSettingsPattern::FromURL(ext1->url()),
+      ContentSettingsPattern::Wildcard(), ContentSettingsType::GEOLOCATION,
+      CONTENT_SETTING_BLOCK);
+  EXPECT_EQ(CONTENT_SETTING_BLOCK,
+            map->GetContentSetting(ext1->url(), ext1->url(),
+                                   ContentSettingsType::GEOLOCATION));
+  EXPECT_EQ(CONTENT_SETTING_ASK,
+            map->GetContentSetting(ext2->url(), ext2->url(),
+                                   ContentSettingsType::GEOLOCATION));
+}
+
+#endif  // BUILDFLAG(ENABLE_EXTENSIONS_CORE)
 
 TEST_F(HostContentSettingsMapTest, RecordDefaultSensorsSetting) {
   TestingProfile profile;
@@ -3015,4 +3221,48 @@ TEST_F(HostContentSettingsMapTest, RecordDefaultSensorsSetting) {
 
     map->ShutdownOnUIThread();
   }
+}
+
+TEST_F(HostContentSettingsMapTest, DeleteStorageAccessRwsGrantsOnStartup) {
+  TestingProfile profile;
+
+  // Create map and inject grant.
+  scoped_refptr<HostContentSettingsMap> initial_map =
+      base::MakeRefCounted<HostContentSettingsMap>(
+          profile.GetPrefs(), /*is_off_the_record=*/false,
+          /*store_last_modified=*/false, /*restore_session=*/false,
+          /*should_record_metrics=*/false);
+
+  GURL requesting_url("https://requester.com");
+  GURL embedding_url("https://embedder.com");
+
+  content_settings::ContentSettingConstraints constraints;
+  constraints.set_decided_by_related_website_sets(true);
+
+  initial_map->SetContentSettingDefaultScope(
+      requesting_url, embedding_url, ContentSettingsType::STORAGE_ACCESS,
+      CONTENT_SETTING_ALLOW, constraints);
+
+  // Verify it is there.
+  EXPECT_EQ(CONTENT_SETTING_ALLOW, initial_map->GetContentSetting(
+                                       requesting_url, embedding_url,
+                                       ContentSettingsType::STORAGE_ACCESS));
+
+  // Shutdown initial_map to make sure it is not used anymore.
+  initial_map->ShutdownOnUIThread();
+  initial_map.reset();
+
+  // Create a new map with the same prefs.
+  scoped_refptr<HostContentSettingsMap> map_on_startup =
+      base::MakeRefCounted<HostContentSettingsMap>(
+          profile.GetPrefs(), /*is_off_the_record=*/false,
+          /*store_last_modified=*/false, /*restore_session=*/false,
+          /*should_record_metrics=*/false);
+
+  // Verify the grant is gone (deleted on startup).
+  EXPECT_EQ(CONTENT_SETTING_ASK, map_on_startup->GetContentSetting(
+                                     requesting_url, embedding_url,
+                                     ContentSettingsType::STORAGE_ACCESS));
+
+  map_on_startup->ShutdownOnUIThread();
 }

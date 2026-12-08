@@ -16,7 +16,7 @@
 #include "chrome/browser/net/storage_test_utils.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/tab_contents/navigation_metrics_recorder.h"
-#include "chrome/browser/ui/browser.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/common/pref_names.h"
 #include "chrome/test/base/in_process_browser_test.h"
@@ -36,7 +36,7 @@
 #include "net/test/embedded_test_server/embedded_test_server.h"
 #include "third_party/blink/public/common/features.h"
 #include "third_party/blink/public/common/features_generated.h"
-#include "ui/base/window_open_disposition.h"
+#include "ui/base/mojom/window_open_disposition.mojom.h"
 
 using content::BrowserThread;
 
@@ -48,14 +48,7 @@ const char* kHostC = "c.test";
 const char* kHostD = "d.test";
 const char* kEchoCookiesWithCorsPath = "/echocookieswithcors";
 
-bool ThirdPartyPartitionedStorageAllowedByDefault() {
-  return base::FeatureList::IsEnabled(
-             net::features::kThirdPartyPartitionedStorageAllowedByDefault) &&
-         base::FeatureList::IsEnabled(
-             net::features::kThirdPartyStoragePartitioning);
-}
-
-bool ThirdPartyPartitionedStorageAllowedByStorageAccessAPI() {
+bool IsThirdPartyStoragePartitioningEnabled() {
   return base::FeatureList::IsEnabled(
       net::features::kThirdPartyStoragePartitioning);
 }
@@ -66,7 +59,7 @@ class CookiePolicyBrowserTest : public InProcessBrowserTest {
   CookiePolicyBrowserTest& operator=(const CookiePolicyBrowserTest&) = delete;
 
   void SetBlockThirdPartyCookies() {
-    browser()->profile()->GetPrefs()->SetInteger(
+    browser()->GetProfile()->GetPrefs()->SetInteger(
         prefs::kCookieControlsMode,
         static_cast<int>(
             content_settings::CookieControlsMode::kBlockThirdParty));
@@ -107,12 +100,13 @@ class CookiePolicyBrowserTest : public InProcessBrowserTest {
   void NavigateToNewTabWithFrame(const std::string& host) {
     GURL main_url(https_server_.GetURL(host, "/iframe.html"));
     ui_test_utils::NavigateToURLWithDisposition(
-        browser(), main_url, WindowOpenDisposition::NEW_FOREGROUND_TAB,
+        browser(), main_url,
+        ui::mojom::WindowOpenDisposition::kNewForegroundTab,
         ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP);
   }
 
   content_settings::CookieSettings* cookie_settings() {
-    return CookieSettingsFactory::GetForProfile(browser()->profile()).get();
+    return CookieSettingsFactory::GetForProfile(browser()->GetProfile()).get();
   }
 
   void NavigateFrameTo(const std::string& host, const std::string& path) {
@@ -135,6 +129,13 @@ class CookiePolicyBrowserTest : public InProcessBrowserTest {
 
   std::string GetCookieViaJS(content::RenderFrameHost* frame) {
     return EvalJs(frame, "document.cookie;").ExtractString();
+  }
+
+  void ReloadFrame(content::RenderFrameHost* frame) {
+    content::TestNavigationObserver reload_observer(
+        browser()->tab_strip_model()->GetActiveWebContents());
+    ASSERT_TRUE(content::ExecJs(frame, "location.reload();"));
+    reload_observer.Wait();
   }
 
   void NavigateNestedFrameTo(const std::string& host, const std::string& path) {
@@ -173,11 +174,11 @@ IN_PROC_BROWSER_TEST_F(CookiePolicyBrowserTest, AllowFirstPartyCookies) {
   cookie_settings()->SetCookieSetting(url,
                                       ContentSetting::CONTENT_SETTING_ALLOW);
 
-  ASSERT_EQ("", content::GetCookies(browser()->profile(), url));
+  ASSERT_EQ("", content::GetCookies(browser()->GetProfile(), url));
 
   ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), url));
 
-  EXPECT_EQ("cookie1", content::GetCookies(browser()->profile(), url));
+  EXPECT_EQ("cookie1", content::GetCookies(browser()->GetProfile(), url));
 }
 
 // Visits a page that is a redirect across domain boundary to a page that sets
@@ -192,7 +193,7 @@ IN_PROC_BROWSER_TEST_F(CookiePolicyBrowserTest,
   // if the first party for cookies URL is not changed when we follow a
   // redirect.
 
-  ASSERT_EQ("", content::GetCookies(browser()->profile(), redirected_url));
+  ASSERT_EQ("", content::GetCookies(browser()->GetProfile(), redirected_url));
 
   // This cookie can be set even if it is Lax-by-default because the redirect
   // counts as a top-level navigation and therefore the context is lax.
@@ -201,7 +202,7 @@ IN_PROC_BROWSER_TEST_F(CookiePolicyBrowserTest,
                       redirected_url.spec())));
 
   EXPECT_EQ("cookie2",
-            content::GetCookies(browser()->profile(), redirected_url));
+            content::GetCookies(browser()->GetProfile(), redirected_url));
 }
 
 // Third-Party Frame Tests
@@ -211,12 +212,12 @@ IN_PROC_BROWSER_TEST_F(CookiePolicyBrowserTest,
   cookie_settings()->SetCookieSetting(GetURL(kHostB),
                                       ContentSetting::CONTENT_SETTING_ALLOW);
 
-  EXPECT_EQ(content::GetCookies(browser()->profile(), GetURL(kHostB)), "");
+  EXPECT_EQ(content::GetCookies(browser()->GetProfile(), GetURL(kHostB)), "");
 
   // Navigate iframe to a cross-site, cookie-setting endpoint, and verify that
   // the cookie is set:
   NavigateFrameTo(kHostB, "/set-cookie?thirdparty=1;SameSite=None;Secure");
-  EXPECT_EQ(content::GetCookies(browser()->profile(), GetURL(kHostB)),
+  EXPECT_EQ(content::GetCookies(browser()->GetProfile(), GetURL(kHostB)),
             "thirdparty=1");
 
   // Navigate iframe to a cross-site frame with a frame, and navigate _that_
@@ -227,7 +228,7 @@ IN_PROC_BROWSER_TEST_F(CookiePolicyBrowserTest,
   // is still cross-site.
   NavigateNestedFrameTo(kHostB,
                         "/set-cookie?thirdparty=2;SameSite=None;Secure");
-  EXPECT_EQ(content::GetCookies(browser()->profile(), GetURL(kHostB)),
+  EXPECT_EQ(content::GetCookies(browser()->GetProfile(), GetURL(kHostB)),
             "thirdparty=2");
 
   // Navigate iframe to a cross-site frame with a frame, and navigate _that_
@@ -236,7 +237,7 @@ IN_PROC_BROWSER_TEST_F(CookiePolicyBrowserTest,
   NavigateFrameTo(kHostC, "/iframe.html");
   NavigateNestedFrameTo(kHostB,
                         "/set-cookie?thirdparty=3;SameSite=None;Secure");
-  EXPECT_EQ(content::GetCookies(browser()->profile(), GetURL(kHostB)),
+  EXPECT_EQ(content::GetCookies(browser()->GetProfile(), GetURL(kHostB)),
             "thirdparty=3");
 }
 
@@ -253,7 +254,7 @@ IN_PROC_BROWSER_TEST_F(CookiePolicyBrowserTest,
   // Navigate iframe to a cross-site, cookie-setting endpoint, and verify that
   // the cookie is not set:
   NavigateFrameTo(kHostB, "/set-cookie?thirdparty=1;SameSite=None;Secure");
-  EXPECT_EQ(content::GetCookies(browser()->profile(), GetURL(kHostB)), "");
+  EXPECT_EQ(content::GetCookies(browser()->GetProfile(), GetURL(kHostB)), "");
 
   // Navigate iframe to a cross-site frame with a frame, and navigate _that_
   // frame to a cross-site, cookie-setting endpoint, and verify that the cookie
@@ -261,7 +262,7 @@ IN_PROC_BROWSER_TEST_F(CookiePolicyBrowserTest,
   NavigateFrameTo(kHostB, "/iframe.html");
   NavigateNestedFrameTo(kHostB,
                         "/set-cookie?thirdparty=2;SameSite=None;Secure");
-  EXPECT_EQ(content::GetCookies(browser()->profile(), GetURL(kHostB)), "");
+  EXPECT_EQ(content::GetCookies(browser()->GetProfile(), GetURL(kHostB)), "");
 
   // Navigate iframe to a cross-site frame with a frame, and navigate _that_
   // frame to a cross-site, cookie-setting endpoint, and verify that the cookie
@@ -269,7 +270,7 @@ IN_PROC_BROWSER_TEST_F(CookiePolicyBrowserTest,
   NavigateFrameTo(kHostC, "/iframe.html");
   NavigateNestedFrameTo(kHostB,
                         "/set-cookie?thirdparty=3;SameSite=None;Secure");
-  EXPECT_EQ(content::GetCookies(browser()->profile(), GetURL(kHostB)), "");
+  EXPECT_EQ(content::GetCookies(browser()->GetProfile(), GetURL(kHostB)), "");
 }
 
 IN_PROC_BROWSER_TEST_F(CookiePolicyBrowserTest,
@@ -277,10 +278,10 @@ IN_PROC_BROWSER_TEST_F(CookiePolicyBrowserTest,
   cookie_settings()->SetCookieSetting(GetURL(kHostB),
                                       ContentSetting::CONTENT_SETTING_ALLOW);
   // Set a cookie on `b.test`.
-  ASSERT_TRUE(content::SetCookie(browser()->profile(),
+  ASSERT_TRUE(content::SetCookie(browser()->GetProfile(),
                                  https_server_.GetURL(kHostB, "/"),
                                  "thirdparty=1;SameSite=None;Secure"));
-  EXPECT_EQ(content::GetCookies(browser()->profile(), GetURL(kHostB)),
+  EXPECT_EQ(content::GetCookies(browser()->GetProfile(), GetURL(kHostB)),
             "thirdparty=1");
 
   NavigateToPageWithFrame(kHostA);
@@ -314,10 +315,10 @@ IN_PROC_BROWSER_TEST_F(CookiePolicyBrowserTest,
   SetBlockThirdPartyCookies();
 
   // Set a cookie on `b.test`.
-  ASSERT_TRUE(content::SetCookie(browser()->profile(),
+  ASSERT_TRUE(content::SetCookie(browser()->GetProfile(),
                                  https_server_.GetURL(kHostB, "/"),
                                  "thirdparty=1;SameSite=None;Secure"));
-  EXPECT_EQ(content::GetCookies(browser()->profile(), GetURL(kHostB)),
+  EXPECT_EQ(content::GetCookies(browser()->GetProfile(), GetURL(kHostB)),
             "thirdparty=1");
 
   NavigateToPageWithFrame(kHostA);
@@ -347,17 +348,17 @@ IN_PROC_BROWSER_TEST_F(CookiePolicyBrowserTest,
   SetBlockThirdPartyCookies();
 
   // Set a cookie on `b.test`.
-  ASSERT_TRUE(content::SetCookie(browser()->profile(),
+  ASSERT_TRUE(content::SetCookie(browser()->GetProfile(),
                                  https_server_.GetURL(kHostB, "/"),
                                  "thirdparty=1;SameSite=None;Secure"));
-  EXPECT_EQ(content::GetCookies(browser()->profile(), GetURL(kHostB)),
+  EXPECT_EQ(content::GetCookies(browser()->GetProfile(), GetURL(kHostB)),
             "thirdparty=1");
 
   // Set a cookie on d.test.
-  ASSERT_TRUE(content::SetCookie(browser()->profile(),
+  ASSERT_TRUE(content::SetCookie(browser()->GetProfile(),
                                  https_server_.GetURL(kHostD, "/"),
                                  "thirdparty=other;SameSite=None;Secure"));
-  EXPECT_EQ(content::GetCookies(browser()->profile(), GetURL(kHostD)),
+  EXPECT_EQ(content::GetCookies(browser()->GetProfile(), GetURL(kHostD)),
             "thirdparty=other");
 
   // Allow all requests to b.test to have cookies.
@@ -404,10 +405,10 @@ IN_PROC_BROWSER_TEST_F(CookiePolicyBrowserTest,
   SetBlockThirdPartyCookies();
 
   // Set a cookie on `b.test`.
-  ASSERT_TRUE(content::SetCookie(browser()->profile(),
+  ASSERT_TRUE(content::SetCookie(browser()->GetProfile(),
                                  https_server_.GetURL(kHostB, "/"),
                                  "thirdparty=1;SameSite=None;Secure"));
-  EXPECT_EQ(content::GetCookies(browser()->profile(), GetURL(kHostB)),
+  EXPECT_EQ(content::GetCookies(browser()->GetProfile(), GetURL(kHostB)),
             "thirdparty=1");
 
   // Allow all requests on the top frame domain a.test to have cookies.
@@ -480,7 +481,7 @@ IN_PROC_BROWSER_TEST_F(CookiePolicyBrowserTest, MultiTabTest) {
   NavigateToPageWithFrame(kHostA);
   NavigateFrameTo(kHostB, "/browsing_data/site_data.html");
   storage::test::ExpectCrossTabInfoForFrame(
-      GetFrame(), ThirdPartyPartitionedStorageAllowedByDefault());
+      GetFrame(), IsThirdPartyStoragePartitioningEnabled());
 
   // Allow all requests to b.test to access cookies.
   GURL a_url = https_server_.GetURL(kHostA, "/");
@@ -498,7 +499,7 @@ IN_PROC_BROWSER_TEST_F(CookiePolicyBrowserTest, MultiTabTest) {
   NavigateToPageWithFrame(kHostA);
   NavigateFrameTo(kHostB, "/browsing_data/site_data.html");
   storage::test::ExpectCrossTabInfoForFrame(
-      GetFrame(), ThirdPartyPartitionedStorageAllowedByDefault());
+      GetFrame(), IsThirdPartyStoragePartitioningEnabled());
 
   // Allow all third-parties on a.test to access cookies.
   cookie_settings()->SetThirdPartyCookieSetting(
@@ -532,9 +533,7 @@ IN_PROC_BROWSER_TEST_F(CookiePolicyBrowserTest, MultiTabNestedTest) {
   NavigateToPageWithFrame(kHostA);
   NavigateFrameTo(kHostB, "/iframe.html");
   NavigateNestedFrameTo(kHostA, "/browsing_data/site_data.html");
-  bool expected_storage =
-      ThirdPartyPartitionedStorageAllowedByDefault() ||
-      ThirdPartyPartitionedStorageAllowedByStorageAccessAPI();
+  bool expected_storage = IsThirdPartyStoragePartitioningEnabled();
 
   storage::test::ExpectCrossTabInfoForFrame(GetNestedFrame(), expected_storage);
 
@@ -601,14 +600,20 @@ class CookiePolicyStorageBrowserTest
   ContextType ContextType() const { return GetParam(); }
 };
 
-// TODO(crbug.com/372780565): Test failing on Windows-asan
-#if BUILDFLAG(IS_WIN) && defined(ADDRESS_SANITIZER)
-#define MAYBE_ThirdPartyIFrameStorage DISABLED_ThirdPartyIFrameStorage
-#else
-#define MAYBE_ThirdPartyIFrameStorage ThirdPartyIFrameStorage
-#endif
 IN_PROC_BROWSER_TEST_P(CookiePolicyStorageBrowserTest,
-                       MAYBE_ThirdPartyIFrameStorage) {
+                       ThirdPartyIFrameStorage) {
+  NavigateToPageWithFrame(kHostA);
+  NavigateFrameTo(kHostB, "/browsing_data/site_data.html");
+
+  ExpectStorage(GetFrame(), /*expected_storage=*/false,
+                /*expected_cookie=*/false);
+  SetStorage(GetFrame());
+  ExpectStorage(GetFrame(), /*expected_storage=*/true,
+                /*expected_cookie=*/true);
+}
+
+IN_PROC_BROWSER_TEST_P(CookiePolicyStorageBrowserTest,
+                       ThirdPartyIFrameStorage_ThirdPartyCookiesBlocked) {
   NavigateToPageWithFrame(kHostA);
   NavigateFrameTo(kHostB, "/browsing_data/site_data.html");
 
@@ -620,44 +625,56 @@ IN_PROC_BROWSER_TEST_P(CookiePolicyStorageBrowserTest,
 
   SetBlockThirdPartyCookies();
 
-  NavigateToPageWithFrame(kHostA);
-  NavigateFrameTo(kHostB, "/browsing_data/site_data.html");
-
-  ExpectStorage(GetFrame(), ThirdPartyPartitionedStorageAllowedByDefault(),
+  ReloadFrame(GetFrame());
+  ExpectStorage(GetFrame(), IsThirdPartyStoragePartitioningEnabled(),
                 /*expected_cookie=*/false);
+}
 
-  // Allow all requests to b.test to access storage.
-  GURL a_url = https_server_.GetURL(kHostA, "/");
-  GURL b_url = https_server_.GetURL(kHostB, "/");
-  cookie_settings()->SetCookieSetting(b_url,
-                                      ContentSetting::CONTENT_SETTING_ALLOW);
-
+IN_PROC_BROWSER_TEST_P(CookiePolicyStorageBrowserTest,
+                       ThirdPartyIFrameStorage_ExplicitSetting) {
   NavigateToPageWithFrame(kHostA);
   NavigateFrameTo(kHostB, "/browsing_data/site_data.html");
+
+  SetStorage(GetFrame());
   ExpectStorage(GetFrame(), /*expected_storage=*/true,
                 /*expected_cookie=*/true);
 
-  // Remove ALLOW setting.
-  cookie_settings()->ResetCookieSetting(b_url);
+  SetBlockThirdPartyCookies();
 
-  NavigateToPageWithFrame(kHostA);
-  NavigateFrameTo(kHostB, "/browsing_data/site_data.html");
-  ExpectStorage(GetFrame(), ThirdPartyPartitionedStorageAllowedByDefault(),
-                /*expected_cookie=*/false);
+  // Allow all requests to b.test to access storage.
+  cookie_settings()->SetCookieSetting(https_server_.GetURL(kHostB, "/"),
+                                      ContentSetting::CONTENT_SETTING_ALLOW);
 
-  // Allow all third-parties on a.test to access storage.
-  cookie_settings()->SetThirdPartyCookieSetting(
-      a_url, ContentSetting::CONTENT_SETTING_ALLOW);
-
-  NavigateToPageWithFrame(kHostA);
-  NavigateFrameTo(kHostB, "/browsing_data/site_data.html");
+  ReloadFrame(GetFrame());
   ExpectStorage(GetFrame(), /*expected_storage=*/true,
                 /*expected_cookie=*/true);
 }
 
 IN_PROC_BROWSER_TEST_P(CookiePolicyStorageBrowserTest,
-                       // TODO(crbug.com/390648566): Re-enable this test
-                       DISABLED_NestedThirdPartyIFrameStorage) {
+                       ThirdPartyIFrameStorage_ThirdPartySetting) {
+  NavigateToPageWithFrame(kHostA);
+  NavigateFrameTo(kHostB, "/browsing_data/site_data.html");
+
+  SetStorage(GetFrame());
+  ExpectStorage(GetFrame(), /*expected_storage=*/true,
+                /*expected_cookie=*/true);
+
+  SetBlockThirdPartyCookies();
+
+  ExpectStorage(GetFrame(), IsThirdPartyStoragePartitioningEnabled(),
+                /*expected_cookie=*/false);
+
+  // Allow all third-parties on a.test to access storage.
+  cookie_settings()->SetThirdPartyCookieSetting(
+      https_server_.GetURL(kHostA, "/"), ContentSetting::CONTENT_SETTING_ALLOW);
+
+  ReloadFrame(GetFrame());
+  ExpectStorage(GetFrame(), /*expected_storage=*/true,
+                /*expected_cookie=*/true);
+}
+
+IN_PROC_BROWSER_TEST_P(CookiePolicyStorageBrowserTest,
+                       NestedThirdPartyIFrameStorage) {
   NavigateToPageWithFrame(kHostA);
   NavigateFrameTo(kHostB, "/iframe.html");
   NavigateNestedFrameTo(kHostC, "/browsing_data/site_data.html");
@@ -667,46 +684,54 @@ IN_PROC_BROWSER_TEST_P(CookiePolicyStorageBrowserTest,
   SetStorage(GetNestedFrame());
   ExpectStorage(GetNestedFrame(), /*expected_storage=*/true,
                 /*expected_cookie=*/true);
+}
 
+IN_PROC_BROWSER_TEST_P(CookiePolicyStorageBrowserTest,
+                       NestedThirdPartyIFrameStorage_ThirdPartyCookiesBlocked) {
+  NavigateToPageWithFrame(kHostA);
+  NavigateFrameTo(kHostB, "/iframe.html");
+  NavigateNestedFrameTo(kHostC, "/browsing_data/site_data.html");
+
+  SetStorage(GetNestedFrame());
   SetBlockThirdPartyCookies();
 
+  ReloadFrame(GetNestedFrame());
+  ExpectStorage(GetNestedFrame(), IsThirdPartyStoragePartitioningEnabled(),
+                /*expected_cookie=*/false);
+}
+
+IN_PROC_BROWSER_TEST_P(CookiePolicyStorageBrowserTest,
+                       NestedThirdPartyIFrameStorage_ExplicitSetting) {
   NavigateToPageWithFrame(kHostA);
   NavigateFrameTo(kHostB, "/iframe.html");
   NavigateNestedFrameTo(kHostC, "/browsing_data/site_data.html");
 
-  ExpectStorage(GetNestedFrame(),
-                ThirdPartyPartitionedStorageAllowedByDefault(),
-                /*expected_cookie=*/false);
+  SetStorage(GetNestedFrame());
+  SetBlockThirdPartyCookies();
 
-  // Allow all requests to b.test to access storage.
-  GURL a_url = https_server_.GetURL(kHostA, "/");
-  GURL c_url = https_server_.GetURL(kHostC, "/");
-  cookie_settings()->SetCookieSetting(c_url,
+  // Allow all requests to c.test to access storage.
+  cookie_settings()->SetCookieSetting(https_server_.GetURL(kHostC, "/"),
                                       ContentSetting::CONTENT_SETTING_ALLOW);
 
-  NavigateToPageWithFrame(kHostA);
-  NavigateFrameTo(kHostB, "/iframe.html");
-  NavigateNestedFrameTo(kHostC, "/browsing_data/site_data.html");
+  ReloadFrame(GetNestedFrame());
   ExpectStorage(GetNestedFrame(), /*expected_storage=*/true,
                 /*expected_cookie=*/true);
+}
 
-  // Remove ALLOW setting.
-  cookie_settings()->ResetCookieSetting(c_url);
-
+IN_PROC_BROWSER_TEST_P(CookiePolicyStorageBrowserTest,
+                       NestedThirdPartyIFrameStorage_ThirdPartySetting) {
   NavigateToPageWithFrame(kHostA);
   NavigateFrameTo(kHostB, "/iframe.html");
   NavigateNestedFrameTo(kHostC, "/browsing_data/site_data.html");
-  ExpectStorage(GetNestedFrame(),
-                ThirdPartyPartitionedStorageAllowedByDefault(),
-                /*expected_cookie=*/false);
+
+  SetStorage(GetNestedFrame());
+  SetBlockThirdPartyCookies();
 
   // Allow all third-parties on a.test to access storage.
   cookie_settings()->SetThirdPartyCookieSetting(
-      a_url, ContentSetting::CONTENT_SETTING_ALLOW);
+      https_server_.GetURL(kHostA, "/"), ContentSetting::CONTENT_SETTING_ALLOW);
 
-  NavigateToPageWithFrame(kHostA);
-  NavigateFrameTo(kHostB, "/iframe.html");
-  NavigateNestedFrameTo(kHostC, "/browsing_data/site_data.html");
+  ReloadFrame(GetNestedFrame());
   ExpectStorage(GetNestedFrame(), /*expected_storage=*/true,
                 /*expected_cookie=*/true);
 }
@@ -860,33 +885,6 @@ IN_PROC_BROWSER_TEST_P(
   storage::test::ExpectCrossTabInfoForFrame(GetFrame(), false);
 }
 
-class ThirdPartyPartitionedStorageAccessibilityCanBeDisabledTest
-    : public ThirdPartyPartitionedStorageAccessibilityTest {
- protected:
-  std::vector<base::test::FeatureRef> DisabledFeatures() override {
-    return {net::features::kThirdPartyPartitionedStorageAllowedByDefault};
-  }
-};
-
-// Tests that even if partitioned third-party storage would otherwise be
-// accessible, we can disable it with
-// kThirdPartyPartitionedStorageAllowedByDefault.
-IN_PROC_BROWSER_TEST_P(
-    ThirdPartyPartitionedStorageAccessibilityCanBeDisabledTest,
-    Basic) {
-  NavigateToPageWithFrame(kHostA);
-  NavigateFrameTo(kHostB, "/browsing_data/site_data.html");
-  SetStorage(GetFrame());
-  ExpectStorage(GetFrame(), true);
-
-  SetBlockThirdPartyCookies();
-  NavigateToPageWithFrame(kHostA);
-  NavigateFrameTo(kHostB, "/browsing_data/site_data.html");
-
-  // Third-party storage is now always inaccessible.
-  ExpectStorage(GetFrame(), false);
-}
-
 IN_PROC_BROWSER_TEST_P(CookiePolicyStorageBrowserTest,
                        NestedFirstPartyIFrameStorage) {
   NavigateToPageWithFrame(kHostA);
@@ -898,47 +896,57 @@ IN_PROC_BROWSER_TEST_P(CookiePolicyStorageBrowserTest,
   SetStorage(GetNestedFrame());
   ExpectStorage(GetNestedFrame(), /*expected_storage=*/true,
                 /*expected_cookie=*/true);
+}
 
-  SetBlockThirdPartyCookies();
-
+IN_PROC_BROWSER_TEST_P(CookiePolicyStorageBrowserTest,
+                       NestedFirstPartyIFrameStorage_ThirdPartyCookiesBlocked) {
   NavigateToPageWithFrame(kHostA);
   NavigateFrameTo(kHostB, "/iframe.html");
   NavigateNestedFrameTo(kHostA, "/browsing_data/site_data.html");
-  bool expected_storage =
-      ThirdPartyPartitionedStorageAllowedByDefault() ||
-      ThirdPartyPartitionedStorageAllowedByStorageAccessAPI();
+
+  ExpectStorage(GetNestedFrame(), /*expected_storage=*/false,
+                /*expected_cookie=*/false);
+  SetStorage(GetNestedFrame());
+
+  SetBlockThirdPartyCookies();
+
+  ReloadFrame(GetNestedFrame());
+
+  const bool expected_storage = IsThirdPartyStoragePartitioningEnabled();
 
   ExpectStorage(GetNestedFrame(), expected_storage,
                 /*expected_cookie=*/false);
+}
 
+IN_PROC_BROWSER_TEST_P(CookiePolicyStorageBrowserTest,
+                       NestedFirstPartyIFrameStorage_ExplicitSetting) {
+  SetBlockThirdPartyCookies();
   // Allow all requests to b.test to access storage.
   GURL a_url = https_server_.GetURL(kHostA, "/");
   cookie_settings()->SetCookieSetting(a_url,
                                       ContentSetting::CONTENT_SETTING_ALLOW);
-
   NavigateToPageWithFrame(kHostA);
   NavigateFrameTo(kHostB, "/iframe.html");
   NavigateNestedFrameTo(kHostA, "/browsing_data/site_data.html");
+
+  SetStorage(GetNestedFrame());
   ExpectStorage(GetNestedFrame(), /*expected_storage=*/true,
                 /*expected_cookie=*/true);
+}
 
-  // Remove ALLOW setting.
-  cookie_settings()->ResetCookieSetting(a_url);
-
-  NavigateToPageWithFrame(kHostA);
-  NavigateFrameTo(kHostB, "/iframe.html");
-  NavigateNestedFrameTo(kHostA, "/browsing_data/site_data.html");
-
-  ExpectStorage(GetNestedFrame(), expected_storage,
-                /*expected_cookie=*/false);
-
+IN_PROC_BROWSER_TEST_P(
+    CookiePolicyStorageBrowserTest,
+    NestedFirstPartyIFrameStorage_ExplicitThirdPartySetting) {
+  SetBlockThirdPartyCookies();
   // Allow all third-parties on a.test to access storage.
+  GURL a_url = https_server_.GetURL(kHostA, "/");
   cookie_settings()->SetThirdPartyCookieSetting(
       a_url, ContentSetting::CONTENT_SETTING_ALLOW);
-
   NavigateToPageWithFrame(kHostA);
   NavigateFrameTo(kHostB, "/iframe.html");
   NavigateNestedFrameTo(kHostA, "/browsing_data/site_data.html");
+
+  SetStorage(GetNestedFrame());
   ExpectStorage(GetNestedFrame(), /*expected_storage=*/true,
                 /*expected_cookie=*/true);
 }
@@ -1009,7 +1017,7 @@ IN_PROC_BROWSER_TEST_F(ThirdPartyCookiePhaseoutPolicyStorageBrowserTest,
 
 IN_PROC_BROWSER_TEST_F(ThirdPartyCookiePhaseoutPolicyStorageBrowserTest,
                        SandboxedTopLevelFrame) {
-  ASSERT_TRUE(content::SetCookie(browser()->profile(),
+  ASSERT_TRUE(content::SetCookie(browser()->GetProfile(),
                                  https_server_.GetURL(kHostB, "/"),
                                  "thirdparty=1;SameSite=None;Secure"));
 
@@ -1034,7 +1042,7 @@ IN_PROC_BROWSER_TEST_F(ThirdPartyCookiePhaseoutPolicyStorageBrowserTest,
   // Adding an explicit content setting should re-enable SameSite=None cookies
   // on sandboxed pages.
   auto* map =
-      HostContentSettingsMapFactory::GetForProfile(browser()->profile());
+      HostContentSettingsMapFactory::GetForProfile(browser()->GetProfile());
   map->SetContentSettingDefaultScope(
       https_server()->GetURL(kHostB, "/"), https_server()->GetURL(kHostA, "/"),
       ContentSettingsType::COOKIES, CONTENT_SETTING_ALLOW);
@@ -1068,10 +1076,5 @@ INSTANTIATE_TEST_SUITE_P(
     ThirdPartyPartitionedStorageAccessibilitySharedWorkerTest,
     testing::Combine(testing::Values(ContextType::kFrame), testing::Bool()));
 
-INSTANTIATE_TEST_SUITE_P(
-    ,
-    ThirdPartyPartitionedStorageAccessibilityCanBeDisabledTest,
-    testing::Combine(testing::Values(ContextType::kFrame, ContextType::kWorker),
-                     testing::Values(true)));
 
 }  // namespace

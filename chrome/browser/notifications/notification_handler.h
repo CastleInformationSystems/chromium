@@ -27,7 +27,7 @@ class NotificationHandler {
     WEB_PERSISTENT = 0,
     WEB_NON_PERSISTENT = 1,
     EXTENSION = 2,
-    SEND_TAB_TO_SELF = 3,
+    // SEND_TAB_TO_SELF = 3,  // Deprecated.
     TRANSIENT = 4,  // A generic type for any notification that does not outlive
                     // the browser instance and is controlled by a
                     // NotificationDelegate.
@@ -36,11 +36,13 @@ class NotificationHandler {
     //                          // user via a notification.
     SHARING = 6,
     ANNOUNCEMENT = 7,
-    NEARBY_SHARE = 8,
+    // NEARBY_SHARE = 8,  // Deprecated.
     NOTIFICATIONS_MUTED = 9,
     TAILORED_SECURITY = 10,
     DEFAULT_BROWSER_CHANGED = 11,
-    MAX = DEFAULT_BROWSER_CHANGED,
+    EXTENSION_REQUEST = 12,
+    GLIC_ACTOR_TASK = 13,
+    MAX = GLIC_ACTOR_TASK,
   };
 
   virtual ~NotificationHandler();

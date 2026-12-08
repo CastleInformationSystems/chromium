@@ -7,6 +7,7 @@
 
 #include <stdint.h>
 
+#include <algorithm>
 #include <optional>
 
 #include "base/functional/callback.h"
@@ -46,7 +47,7 @@ class MODULES_EXPORT IncomingStream final
   // OnIncomingStreamClosed() was called before the stream was aborted.
   IncomingStream(
       ScriptState*,
-      base::OnceCallback<void(std::optional<uint8_t>, bool)> on_abort,
+      base::OnceCallback<void(std::optional<uint32_t>, bool)> on_abort,
       mojo::ScopedDataPipeConsumerHandle);
   ~IncomingStream();
 
@@ -78,6 +79,14 @@ class MODULES_EXPORT IncomingStream final
   void ContextDestroyed();
 
   State GetState() const { return state_; }
+
+  uint64_t BytesReceived() const {
+    return std::max(bytes_received_, network_bytes_received_);
+  }
+
+  void UpdateNetworkBytesReceived(uint64_t bytes_received) {
+    network_bytes_received_ = std::max(network_bytes_received_, bytes_received);
+  }
 
   void Trace(Visitor*) const;
 
@@ -112,7 +121,7 @@ class MODULES_EXPORT IncomingStream final
   void ErrorStreamAbortAndReset(ScriptValue exception);
 
   // Resets the |data_pipe_|.
-  void AbortAndReset(std::optional<uint8_t> code);
+  void AbortAndReset(std::optional<uint32_t> code);
 
   // Resets |data_pipe_| and clears the watchers.
   // If the pipe is open it will be closed as a side-effect.
@@ -123,7 +132,7 @@ class MODULES_EXPORT IncomingStream final
 
   const Member<ScriptState> script_state_;
 
-  base::OnceCallback<void(std::optional<uint8_t>, bool)> on_abort_;
+  base::OnceCallback<void(std::optional<uint32_t>, bool)> on_abort_;
 
   mojo::ScopedDataPipeConsumerHandle data_pipe_;
 
@@ -149,6 +158,10 @@ class MODULES_EXPORT IncomingStream final
   // Indicates if we need to perform another read after the current one
   // completes.
   bool read_pending_ = false;
+
+  // Number of bytes received through |data_pipe_|.
+  uint64_t bytes_received_ = 0;
+  uint64_t network_bytes_received_ = 0;
 };
 
 }  // namespace blink

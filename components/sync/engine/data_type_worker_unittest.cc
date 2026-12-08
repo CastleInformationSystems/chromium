@@ -6,10 +6,12 @@
 
 #include <stdint.h>
 
+#include <limits>
 #include <string>
 #include <utility>
 #include <vector>
 
+#include "base/containers/span.h"
 #include "base/functional/bind.h"
 #include "base/memory/raw_ptr.h"
 #include "base/rand_util.h"
@@ -86,7 +88,7 @@ sync_pb::EntitySpecifics EncryptPasswordSpecificsWithNthKey(
     int n,
     const sync_pb::PasswordSpecificsData& unencrypted_password) {
   sync_pb::EntitySpecifics encrypted_specifics;
-  FakeCryptographer::FromSingleDefaultKey(GetNthKeyName(n))
+  FakeCryptographer::FromSinglePrimaryKey(GetNthKeyName(n))
       ->EncryptString(
           unencrypted_password.SerializeAsString(),
           encrypted_specifics.mutable_password()->mutable_encrypted());
@@ -94,11 +96,11 @@ sync_pb::EntitySpecifics EncryptPasswordSpecificsWithNthKey(
 }
 
 sync_pb::CrossUserSharingPublicKey PublicKeyToProto(
-    const CrossUserSharingPublicPrivateKeyPair& key_pair,
+    base::span<const uint8_t> raw_public_key,
     uint32_t version) {
   sync_pb::CrossUserSharingPublicKey output;
-  std::array<uint8_t, X25519_PUBLIC_VALUE_LEN> key = key_pair.GetRawPublicKey();
-  output.set_x25519_public_key(std::string(key.begin(), key.end()));
+  output.set_x25519_public_key(
+      std::string(raw_public_key.begin(), raw_public_key.end()));
   output.set_version(version);
   return output;
 }
@@ -133,18 +135,18 @@ CreateIncomingPasswordSharingInvitation(const std::string& invitation_guid,
   bool success = password_data.SerializeToString(&serialized_data);
   CHECK(success);
 
-  const CrossUserSharingPublicPrivateKeyPair& key_pair =
-      cryptographer->GetCrossUserSharingKeyPair(/*version=*/0);
+  std::array<uint8_t, 32> raw_public_key =
+      cryptographer->GetCrossUserSharingRawPublicKey();
   std::optional<std::vector<uint8_t>> encrypted_data =
       cryptographer->AuthEncryptForCrossUserSharing(
-          base::as_byte_span(serialized_data), key_pair.GetRawPublicKey());
+          base::as_byte_span(serialized_data), raw_public_key);
   CHECK(encrypted_data);
 
   invitation.set_encrypted_password_sharing_invitation_data(
       encrypted_data->data(), encrypted_data->size());
   invitation.mutable_sender_info()
       ->mutable_cross_user_sharing_public_key()
-      ->CopyFrom(PublicKeyToProto(key_pair, /*version=*/0));
+      ->CopyFrom(PublicKeyToProto(raw_public_key, /*version=*/0));
   return invitation;
 }
 
@@ -294,7 +296,7 @@ class DataTypeWorkerTest : public ::testing::Test {
   }
 
   // Mimic a Nigori update with a keybag that cannot be decrypted, which means
-  // the cryptographer becomes unusable (no default key until the issue gets
+  // the cryptographer becomes unusable (no primary key until the issue gets
   // resolved, via DecryptPendingKey()).
   void AddPendingKey() {
     AddPendingKeyWithoutEnablingEncryption();
@@ -306,10 +308,10 @@ class DataTypeWorkerTest : public ::testing::Test {
 
   void AddPendingKeyWithoutEnablingEncryption() {
     DCHECK(encryption_keys_count_ == 0 ||
-           cryptographer_.GetDefaultEncryptionKeyName() ==
+           cryptographer_.GetPrimaryEncryptionKeyName() ==
                GetNthKeyName(encryption_keys_count_));
     encryption_keys_count_++;
-    cryptographer_.ClearDefaultEncryptionKey();
+    cryptographer_.InvalidatePrimaryEncryptionKey();
     if (worker()) {
       worker()->OnCryptographerChange();
     }
@@ -319,10 +321,10 @@ class DataTypeWorkerTest : public ::testing::Test {
   // Decrypts the pending key and adds it to the cryptographer.
   void DecryptPendingKey() {
     DCHECK_GT(encryption_keys_count_, 0);
-    DCHECK(cryptographer_.GetDefaultEncryptionKeyName().empty());
+    DCHECK(cryptographer_.GetPrimaryEncryptionKeyName().empty());
     std::string last_key_name = GetNthKeyName(encryption_keys_count_);
     cryptographer_.AddEncryptionKey(last_key_name);
-    cryptographer_.SelectDefaultEncryptionKey(last_key_name);
+    cryptographer_.SelectPrimaryEncryptionKey(last_key_name);
 
     if (worker()) {
       worker()->OnCryptographerChange();
@@ -338,7 +340,7 @@ class DataTypeWorkerTest : public ::testing::Test {
 
     specifics->Clear();
     AddDefaultFieldValue(data_type_, specifics);
-    FakeCryptographer::FromSingleDefaultKey(GetNthKeyName(n))
+    FakeCryptographer::FromSinglePrimaryKey(GetNthKeyName(n))
         ->EncryptString(plaintext, specifics->mutable_encrypted());
   }
 
@@ -481,7 +483,12 @@ class DataTypeWorkerTest : public ::testing::Test {
   void PumpModelThread() { processor()->RunQueuedTasks(); }
 
   // Returns true if the `worker_` is ready to commit something.
-  bool WillCommit() { return worker()->GetContribution(INT_MAX) != nullptr; }
+  bool WillCommit() {
+    return worker()->GetContribution(
+               /*max_entries=*/std::numeric_limits<size_t>::max(),
+               /*max_target_specifics_bytes=*/std::numeric_limits<
+                   size_t>::max()) != nullptr;
+  }
 
   // Pretend to successfully commit all outstanding unsynced items.
   // It is safe to call this only if WillCommit() returns true.
@@ -490,7 +497,9 @@ class DataTypeWorkerTest : public ::testing::Test {
   // about other tasks being run between the time when the commit request is
   // issued and the time when the commit response is received.
   void DoSuccessfulCommit() {
-    DoSuccessfulCommit(worker()->GetContribution(INT_MAX));
+    DoSuccessfulCommit(worker()->GetContribution(
+        /*max_entries=*/std::numeric_limits<size_t>::max(),
+        /*max_target_specifics_bytes=*/std::numeric_limits<size_t>::max()));
   }
 
   void DoSuccessfulCommit(std::unique_ptr<CommitContribution> contribution) {
@@ -506,8 +515,9 @@ class DataTypeWorkerTest : public ::testing::Test {
   }
 
   void DoCommitFailure() {
-    std::unique_ptr<CommitContribution> contribution(
-        worker()->GetContribution(INT_MAX));
+    std::unique_ptr<CommitContribution> contribution(worker()->GetContribution(
+        /*max_entries=*/std::numeric_limits<size_t>::max(),
+        /*max_target_specifics_bytes=*/std::numeric_limits<size_t>::max()));
     DCHECK(contribution);
 
     contribution->ProcessCommitFailure(SyncCommitError::kNetworkError);
@@ -546,8 +556,8 @@ class DataTypeWorkerTest : public ::testing::Test {
   SingleTypeMockServer* server() { return mock_server_.get(); }
   MockNudgeHandler* nudge_handler() { return &mock_nudge_handler_; }
   StatusController* status_controller() { return &status_controller_; }
-  std::string default_encryption_key_name() {
-    return cryptographer_.GetDefaultEncryptionKeyName();
+  std::string primary_encryption_key_name() {
+    return cryptographer_.GetPrimaryEncryptionKeyName();
   }
 
  private:
@@ -607,7 +617,11 @@ TEST_F(DataTypeWorkerTest, SimpleCommit) {
   NormalInitialize();
 
   EXPECT_EQ(0, nudge_handler()->GetNumCommitNudges());
-  EXPECT_EQ(nullptr, worker()->GetContribution(INT_MAX));
+  EXPECT_EQ(
+      nullptr,
+      worker()->GetContribution(
+          /*max_entries=*/std::numeric_limits<size_t>::max(),
+          /*max_target_specifics_bytes=*/std::numeric_limits<size_t>::max()));
   EXPECT_EQ(0U, server()->GetNumCommitMessages());
   EXPECT_EQ(0U, processor()->GetNumCommitResponses());
   histogram_tester.ExpectBucketCount(
@@ -832,6 +846,27 @@ TEST_F(DataTypeWorkerTest,
   NormalInitialize();
   TriggerTombstoneFromServer(10, kTag1);
   EXPECT_EQ(status_controller()->get_updated_types(), DataTypeSet());
+}
+
+TEST_F(DataTypeWorkerTest, ReceiveUpdates_ShouldDropUncommittedVersion) {
+  NormalInitialize();
+
+  sync_pb::SyncEntity entity;
+  entity.set_id_string("SomeID");
+  entity.set_folder(false);
+  entity.set_version(kUncommittedVersion);
+  entity.set_client_tag_hash(GeneratePreferenceTagHash(kTag1).value());
+  entity.set_deleted(false);
+  *entity.mutable_specifics() = GenerateSpecifics(kTag1, kValue1);
+
+  worker()->ProcessGetUpdatesResponse(server()->GetProgress(),
+                                      server()->GetContext(), {&entity},
+                                      status_controller());
+  worker()->ApplyUpdates(status_controller(), /*cycle_done=*/true);
+
+  // The update should have been dropped.
+  ASSERT_EQ(1U, processor()->GetNumUpdateResponses());
+  EXPECT_EQ(0U, processor()->GetNthUpdateResponse(0).size());
 }
 
 TEST_F(DataTypeWorkerTest, ReceiveUpdates_NoDuplicateHash) {
@@ -1152,7 +1187,7 @@ TEST_F(DataTypeWorkerTest, EncryptedCommit) {
   AddPendingKey();
   DecryptPendingKey();
   ASSERT_EQ(1U, processor()->GetNumUpdateResponses());
-  EXPECT_EQ(default_encryption_key_name(),
+  EXPECT_EQ(primary_encryption_key_name(),
             processor()->GetNthUpdateState(0).encryption_key_name());
 
   // Normal commit request stuff.
@@ -1184,7 +1219,7 @@ TEST_F(DataTypeWorkerTest, EncryptedDelete) {
   AddPendingKey();
   DecryptPendingKey();
   ASSERT_EQ(1U, processor()->GetNumUpdateResponses());
-  EXPECT_EQ(default_encryption_key_name(),
+  EXPECT_EQ(primary_encryption_key_name(),
             processor()->GetNthUpdateState(0).encryption_key_name());
 
   // Normal commit request stuff.
@@ -1221,8 +1256,6 @@ TEST_F(DataTypeWorkerTest, EncryptionBlocksUpdates) {
   // Update local cryptographer, verify everything is pushed to processor.
   DecryptPendingKey();
   ASSERT_EQ(1U, processor()->GetNumUpdateResponses());
-  std::vector<const UpdateResponseData*> updates_list =
-      processor()->GetNthUpdateResponse(0);
   EXPECT_EQ(
       server()->GetProgress().SerializeAsString(),
       processor()->GetNthUpdateState(0).progress_marker().SerializeAsString());
@@ -1332,7 +1365,7 @@ TEST_F(DataTypeWorkerTest, InitializeWithCryptographer) {
   // possible, so that it will have the chance to re-encrypt local data if
   // necessary.
   ASSERT_EQ(1U, processor()->GetNumUpdateResponses());
-  EXPECT_EQ(default_encryption_key_name(),
+  EXPECT_EQ(primary_encryption_key_name(),
             processor()->GetNthUpdateState(0).encryption_key_name());
 }
 
@@ -1350,7 +1383,7 @@ TEST_F(DataTypeWorkerTest, InitializeWithPendingCryptographer) {
   // Init the cryptographer, it'll push the EKN.
   DecryptPendingKey();
   ASSERT_EQ(1U, processor()->GetNumUpdateResponses());
-  EXPECT_EQ(default_encryption_key_name(),
+  EXPECT_EQ(primary_encryption_key_name(),
             processor()->GetNthUpdateState(0).encryption_key_name());
 }
 
@@ -1369,7 +1402,7 @@ TEST_F(DataTypeWorkerTest, FirstInitializeWithCryptographer) {
   // Now perform first sync and make sure the EKN makes it.
   TriggerTypeRootUpdateFromServer();
   ASSERT_EQ(1U, processor()->GetNumUpdateResponses());
-  EXPECT_EQ(default_encryption_key_name(),
+  EXPECT_EQ(primary_encryption_key_name(),
             processor()->GetNthUpdateState(0).encryption_key_name());
 }
 
@@ -1387,7 +1420,7 @@ TEST_F(DataTypeWorkerTest, CryptographerDuringInitialization) {
   // Now perform first sync and make sure the EKN makes it.
   TriggerTypeRootUpdateFromServer();
   ASSERT_EQ(1U, processor()->GetNumUpdateResponses());
-  EXPECT_EQ(default_encryption_key_name(),
+  EXPECT_EQ(primary_encryption_key_name(),
             processor()->GetNthUpdateState(0).encryption_key_name());
 }
 
@@ -1415,7 +1448,7 @@ TEST_F(DataTypeWorkerTest, ReceiveUndecryptableEntries) {
   const UpdateResponseData& update = processor()->GetUpdateResponse(kHash1);
   EXPECT_EQ(kTag1, update.entity.specifics.preference().name());
   EXPECT_EQ(kValue1, update.entity.specifics.preference().value());
-  EXPECT_EQ(default_encryption_key_name(), update.encryption_key_name);
+  EXPECT_EQ(primary_encryption_key_name(), update.encryption_key_name);
 }
 
 TEST_F(DataTypeWorkerTest, OverwriteUndecryptableUpdateWithDecryptableOne) {
@@ -1729,7 +1762,6 @@ TEST(DataTypeWorkerPopulateUpdateResponseDataTest,
   sync_pb::SyncEntity entity;
   *entity.mutable_unique_position() = kUniquePosition.ToProto();
   entity.set_client_tag_hash("CLIENT_TAG");
-  entity.set_server_defined_unique_tag("SERVER_TAG");
   entity.mutable_specifics()->mutable_bookmark();
 
   UpdateResponseData response_data;
@@ -1748,7 +1780,6 @@ TEST(DataTypeWorkerPopulateUpdateResponseDataTest,
   sync_pb::SyncEntity entity;
   entity.set_position_in_parent(5);
   entity.set_client_tag_hash("CLIENT_TAG");
-  entity.set_server_defined_unique_tag("SERVER_TAG");
   entity.mutable_specifics()->mutable_bookmark();
 
   UpdateResponseData response_data;
@@ -1767,7 +1798,6 @@ TEST(DataTypeWorkerPopulateUpdateResponseDataTest,
   sync_pb::SyncEntity entity;
   entity.set_insert_after_item_id("ITEM_ID");
   entity.set_client_tag_hash("CLIENT_TAG");
-  entity.set_server_defined_unique_tag("SERVER_TAG");
   entity.mutable_specifics()->mutable_bookmark();
 
   UpdateResponseData response_data;
@@ -1785,7 +1815,6 @@ TEST(DataTypeWorkerPopulateUpdateResponseDataTest,
      BookmarkWithMissingPositionFallsBackToRandom) {
   sync_pb::SyncEntity entity;
   entity.set_client_tag_hash("CLIENT_TAG");
-  entity.set_server_defined_unique_tag("SERVER_TAG");
   entity.mutable_specifics()->mutable_bookmark();
 
   UpdateResponseData response_data;
@@ -1913,24 +1942,6 @@ TEST(DataTypeWorkerPopulateUpdateResponseDataTest,
   // The client tag hash makes it through.
   EXPECT_EQ(response_data.entity.client_tag_hash.value(),
             kTestClientTagHash.value());
-}
-
-TEST(DataTypeWorkerPopulateUpdateResponseDataTest,
-     OfferDataWithMissingClientTagHash) {
-  UpdateResponseData response_data;
-
-  // Set up the entity with an arbitrary value for an arbitrary field in the
-  // specifics (so that it _has_ autofill offer specifics).
-  sync_pb::SyncEntity entity;
-  entity.mutable_specifics()->mutable_autofill_offer()->set_id(1234567);
-
-  ASSERT_EQ(
-      DataTypeWorker::SUCCESS,
-      DataTypeWorker::PopulateUpdateResponseData(
-          FakeCryptographer(), AUTOFILL_WALLET_OFFER, entity, &response_data));
-
-  // The client tag hash gets filled in by the worker.
-  EXPECT_FALSE(response_data.entity.client_tag_hash.value().empty());
 }
 
 TEST(DataTypeWorkerPopulateUpdateResponseDataTest,
@@ -2066,12 +2077,13 @@ TEST_F(GetLocalChangesRequestTest, SuccessfulRequest) {
     CommitRequestDataList response;
     response.push_back(std::make_unique<CommitRequestData>());
     response.back()->specifics_hash = kHash1;
-    request->SetResponse(std::move(response));
+    request->SetResponse(std::move(response), /*has_more_local_changes=*/true);
   }
   done_event_.Wait();
   CommitRequestDataList response = request->ExtractResponse();
   EXPECT_EQ(1U, response.size());
   EXPECT_EQ(kHash1, response[0]->specifics_hash);
+  EXPECT_TRUE(request->has_more_local_changes());
 }
 
 // Analogous test fixture but uses PASSWORDS instead of PREFERENCES, in order
@@ -2095,7 +2107,7 @@ TEST_F(DataTypeWorkerPasswordsTest, PasswordCommit) {
   AddPendingKey();
   DecryptPendingKey();
   ASSERT_EQ(1U, processor()->GetNumUpdateResponses());
-  EXPECT_EQ(default_encryption_key_name(),
+  EXPECT_EQ(primary_encryption_key_name(),
             processor()->GetNthUpdateState(0).encryption_key_name());
 
   EntitySpecifics specifics;
@@ -2139,7 +2151,7 @@ TEST_F(DataTypeWorkerPasswordsTest, PasswordCommitWithCustomPassphrase) {
   AddPendingKey();
   DecryptPendingKey();
   ASSERT_EQ(1U, processor()->GetNumUpdateResponses());
-  EXPECT_EQ(default_encryption_key_name(),
+  EXPECT_EQ(primary_encryption_key_name(),
             processor()->GetNthUpdateState(0).encryption_key_name());
 
   EntitySpecifics specifics;
@@ -2199,6 +2211,46 @@ TEST_F(DataTypeWorkerPasswordsTest, ReceiveDecryptablePasswordEntities) {
   const UpdateResponseData& update = processor()->GetUpdateResponse(kHash1);
   EXPECT_FALSE(update.entity.specifics.password().has_encrypted());
   EXPECT_FALSE(update.entity.specifics.has_encrypted());
+  ASSERT_TRUE(
+      update.entity.specifics.password().has_client_only_encrypted_data());
+  EXPECT_EQ(kPassword, update.entity.specifics.password()
+                           .client_only_encrypted_data()
+                           .password_value());
+}
+
+// Verifies that if an incoming (encrypted) password entity has
+// `client_only_encrypted_data` already set on the wire, the wire value is
+// ignored and only the properly decrypted data is forwarded to the processor.
+TEST_F(DataTypeWorkerPasswordsTest,
+       ReceiveDecryptablePasswordWithClientOnlyEncryptedDataOnWire) {
+  NormalInitialize();
+
+  // Create a new Nigori and allow the cryptographer to decrypt it.
+  AddPendingKey();
+  DecryptPendingKey();
+
+  sync_pb::PasswordSpecificsData unencrypted_password;
+  unencrypted_password.set_password_value(kPassword);
+  sync_pb::EntitySpecifics encrypted_specifics =
+      EncryptPasswordSpecificsWithNthKey(1, unencrypted_password);
+
+  // Simulate a malicious/buggy server setting `client_only_encrypted_data` on
+  // the wire. This field should never be set in network communications.
+  encrypted_specifics.mutable_password()
+      ->mutable_client_only_encrypted_data()
+      ->set_password_value("BadPlaintextPassword");
+
+  SyncEntity entity = server()->UpdateFromServer(
+      /*version_offset=*/10, kHash1, encrypted_specifics);
+  worker()->ProcessGetUpdatesResponse(server()->GetProgress(),
+                                      server()->GetContext(), {&entity},
+                                      status_controller());
+  worker()->ApplyUpdates(status_controller(), /*cycle_done=*/true);
+
+  // The update should have been decrypted and forwarded to the processor,
+  // containing the properly decrypted password (not the bogus wire value).
+  ASSERT_TRUE(processor()->HasUpdateResponse(kHash1));
+  const UpdateResponseData& update = processor()->GetUpdateResponse(kHash1);
   ASSERT_TRUE(
       update.entity.specifics.password().has_client_only_encrypted_data());
   EXPECT_EQ(kPassword, update.entity.specifics.password()
@@ -2317,6 +2369,39 @@ TEST_F(DataTypeWorkerPasswordsTest, ReceiveCorruptedPasswordEntities) {
   // blocked for encryption anymore.
   EXPECT_FALSE(processor()->HasUpdateResponse(kHash1));
   EXPECT_FALSE(worker()->BlockForEncryption());
+}
+
+// Verifies that if an incoming password entity contains
+// `client_only_encrypted_data` but no `encrypted` field (an unusual but
+// possible malformed server response), the `client_only_encrypted_data` is
+// stripped and does not reach the processor.
+TEST_F(DataTypeWorkerPasswordsTest,
+       ReceivePasswordWithClientOnlyEncryptedDataButNoEncryptedField) {
+  NormalInitialize();
+
+  // Create a new Nigori and allow the cryptographer to decrypt it.
+  AddPendingKey();
+  DecryptPendingKey();
+
+  // Build specifics with only `client_only_encrypted_data` and no `encrypted`.
+  sync_pb::EntitySpecifics specifics;
+  specifics.mutable_password()
+      ->mutable_client_only_encrypted_data()
+      ->set_password_value("PlaintextOnWire");
+
+  SyncEntity entity = server()->UpdateFromServer(
+      /*version_offset=*/10, kHash1, specifics);
+  worker()->ProcessGetUpdatesResponse(server()->GetProgress(),
+                                      server()->GetContext(), {&entity},
+                                      status_controller());
+  worker()->ApplyUpdates(status_controller(), /*cycle_done=*/true);
+
+  // The update should reach the processor, but `client_only_encrypted_data`
+  // must have been cleared since it was set on the wire.
+  ASSERT_TRUE(processor()->HasUpdateResponse(kHash1));
+  const UpdateResponseData& update = processor()->GetUpdateResponse(kHash1);
+  EXPECT_FALSE(
+      update.entity.specifics.password().has_client_only_encrypted_data());
 }
 
 // Analogous test fixture but uses BOOKMARKS instead of PREFERENCES, in order
@@ -2522,8 +2607,9 @@ TEST_F(DataTypeWorkerTest, ShouldNotHaveLocalChangesOnSuccessfulLastCommit) {
   worker()->NudgeForCommit();
   ASSERT_TRUE(worker()->HasLocalChanges());
 
-  std::unique_ptr<CommitContribution> contribution(
-      worker()->GetContribution(kMaxEntities));
+  std::unique_ptr<CommitContribution> contribution(worker()->GetContribution(
+      kMaxEntities,
+      /*max_target_specifics_bytes=*/std::numeric_limits<size_t>::max()));
   ASSERT_THAT(contribution, NotNull());
   ASSERT_EQ(1u, contribution->GetNumEntries());
 
@@ -2561,8 +2647,9 @@ TEST_F(DataTypeWorkerTest, ShouldHaveLocalChangesOnSuccessfulNotLastCommit) {
   worker()->NudgeForCommit();
   ASSERT_TRUE(worker()->HasLocalChanges());
 
-  std::unique_ptr<CommitContribution> contribution(
-      worker()->GetContribution(kMaxEntities));
+  std::unique_ptr<CommitContribution> contribution(worker()->GetContribution(
+      kMaxEntities,
+      /*max_target_specifics_bytes=*/std::numeric_limits<size_t>::max()));
   ASSERT_THAT(contribution, NotNull());
   ASSERT_EQ(kMaxEntities, contribution->GetNumEntries());
   DoSuccessfulCommit(std::move(contribution));
@@ -2585,8 +2672,9 @@ TEST_F(DataTypeWorkerTest, ShouldHaveLocalChangesWhenNudgedWhileInFlight) {
   ASSERT_TRUE(worker()->HasLocalChanges());
 
   // Start a commit.
-  std::unique_ptr<CommitContribution> contribution(
-      worker()->GetContribution(kMaxEntities));
+  std::unique_ptr<CommitContribution> contribution(worker()->GetContribution(
+      kMaxEntities,
+      /*max_target_specifics_bytes=*/std::numeric_limits<size_t>::max()));
   ASSERT_THAT(contribution, NotNull());
   ASSERT_EQ(1u, contribution->GetNumEntries());
 
@@ -2606,7 +2694,8 @@ TEST_F(DataTypeWorkerTest, ShouldHaveLocalChangesWhenNudgedWhileInFlight) {
   EXPECT_FALSE(worker()->HasLocalChanges());
 }
 
-TEST_F(DataTypeWorkerTest, ShouldHaveLocalChangesWhenContributedMaxEntities) {
+TEST_F(DataTypeWorkerTest,
+       ShouldNotHaveLocalChangesWhenContributedMaxEntities) {
   const size_t kMaxEntities = 2;
   NormalInitialize();
   ASSERT_FALSE(worker()->HasLocalChanges());
@@ -2616,19 +2705,108 @@ TEST_F(DataTypeWorkerTest, ShouldHaveLocalChangesWhenContributedMaxEntities) {
   worker()->NudgeForCommit();
   ASSERT_TRUE(worker()->HasLocalChanges());
 
-  std::unique_ptr<CommitContribution> contribution(
-      worker()->GetContribution(kMaxEntities));
+  std::unique_ptr<CommitContribution> contribution(worker()->GetContribution(
+      kMaxEntities,
+      /*max_target_specifics_bytes=*/std::numeric_limits<size_t>::max()));
   ASSERT_THAT(contribution, NotNull());
   ASSERT_EQ(kMaxEntities, contribution->GetNumEntries());
   DoSuccessfulCommit(std::move(contribution));
+  EXPECT_FALSE(worker()->HasLocalChanges());
+}
 
-  // The worker is still not aware if there are more changes available. It is
-  // supposed that GetContribution() will be called until it returns less than
-  // `max_entities` items. This is not the intended behaviour, but this is how
-  // things currently work.
+TEST_F(DataTypeWorkerTest, ShouldLimitContributionByMaxBytes) {
+  NormalInitialize();
+
+  const sync_pb::EntitySpecifics specifics1 = GenerateSpecifics(kTag1, kValue1);
+  const sync_pb::EntitySpecifics specifics2 = GenerateSpecifics(kTag2, kValue2);
+  const sync_pb::EntitySpecifics specifics3 = GenerateSpecifics(kTag3, kValue3);
+  const size_t kTwoEntriesBytes =
+      specifics1.ByteSizeLong() + specifics2.ByteSizeLong();
+
+  processor()->AppendCommitRequest(kHash1, specifics1);
+  processor()->AppendCommitRequest(kHash2, specifics2);
+  processor()->AppendCommitRequest(kHash3, specifics3);
+  worker()->NudgeForCommit();
+
+  // Only the first two entries fit within `kTwoEntriesBytes`.
+  std::unique_ptr<CommitContribution> contribution =
+      worker()->GetContribution(/*max_entries=*/10, kTwoEntriesBytes);
+  ASSERT_THAT(contribution, NotNull());
+  EXPECT_EQ(2u, contribution->GetNumEntries());
+  EXPECT_EQ(kTwoEntriesBytes,
+            contribution->GetPostEncryptionSpecificsByteSize());
+  DoSuccessfulCommit(std::move(contribution));
   EXPECT_TRUE(worker()->HasLocalChanges());
-  contribution = worker()->GetContribution(kMaxEntities);
-  ASSERT_THAT(contribution, IsNull());
+
+  // The remaining entry is committed in the next contribution.
+  contribution =
+      worker()->GetContribution(/*max_entries=*/10, kTwoEntriesBytes);
+  ASSERT_THAT(contribution, NotNull());
+  EXPECT_EQ(1u, contribution->GetNumEntries());
+  EXPECT_EQ(specifics3.ByteSizeLong(),
+            contribution->GetPostEncryptionSpecificsByteSize());
+  DoSuccessfulCommit(std::move(contribution));
+  EXPECT_FALSE(worker()->HasLocalChanges());
+}
+
+TEST_F(DataTypeWorkerTest,
+       ShouldLimitContributionByMaxBytesWithEncryptionOverhead) {
+  NormalInitialize();
+  AddPendingKey();
+  DecryptPendingKey();
+
+  const sync_pb::EntitySpecifics specifics1 = GenerateSpecifics(kTag1, kValue1);
+  const sync_pb::EntitySpecifics specifics2 = GenerateSpecifics(kTag2, kValue2);
+  ASSERT_GE(specifics1.ByteSizeLong(), 3u);
+  const size_t kMaxBytes = specifics1.ByteSizeLong() + 1;
+
+  processor()->AppendCommitRequest(kHash1, specifics1);
+  processor()->AppendCommitRequest(kHash2, specifics2);
+  worker()->NudgeForCommit();
+
+  // Without encryption, `kMaxBytes` (> 1 entry's unencrypted size) would gather
+  // both entries. With encryption enabled, `max_target_specifics_bytes` is
+  // scaled down by 3/4 to account for Base64 overhead, so the first entry
+  // already reaches the scaled limit.
+  std::unique_ptr<CommitContribution> contribution =
+      worker()->GetContribution(/*max_entries=*/10, kMaxBytes);
+  ASSERT_THAT(contribution, NotNull());
+  EXPECT_EQ(1u, contribution->GetNumEntries());
+  DoSuccessfulCommit(std::move(contribution));
+  EXPECT_TRUE(worker()->HasLocalChanges());
+
+  contribution = worker()->GetContribution(/*max_entries=*/10, kMaxBytes);
+  ASSERT_THAT(contribution, NotNull());
+  EXPECT_EQ(1u, contribution->GetNumEntries());
+  DoSuccessfulCommit(std::move(contribution));
+  EXPECT_FALSE(worker()->HasLocalChanges());
+}
+
+TEST_F(DataTypeWorkerTest, ShouldCommitSingleOversizedEntry) {
+  NormalInitialize();
+
+  const sync_pb::EntitySpecifics specifics1 = GenerateSpecifics(kTag1, kValue1);
+  const sync_pb::EntitySpecifics specifics2 = GenerateSpecifics(kTag2, kValue2);
+  ASSERT_GT(specifics1.ByteSizeLong(), 1u);
+
+  processor()->AppendCommitRequest(kHash1, specifics1);
+  processor()->AppendCommitRequest(kHash2, specifics2);
+  worker()->NudgeForCommit();
+
+  // Even when `max_target_specifics_bytes` is smaller than a single entry, the
+  // first entry is still included so progress is made.
+  std::unique_ptr<CommitContribution> contribution = worker()->GetContribution(
+      /*max_entries=*/10, /*max_target_specifics_bytes=*/1);
+  ASSERT_THAT(contribution, NotNull());
+  EXPECT_EQ(1u, contribution->GetNumEntries());
+  DoSuccessfulCommit(std::move(contribution));
+  EXPECT_TRUE(worker()->HasLocalChanges());
+
+  contribution = worker()->GetContribution(
+      /*max_entries=*/10, /*max_target_specifics_bytes=*/1);
+  ASSERT_THAT(contribution, NotNull());
+  EXPECT_EQ(1u, contribution->GetNumEntries());
+  DoSuccessfulCommit(std::move(contribution));
   EXPECT_FALSE(worker()->HasLocalChanges());
 }
 
@@ -2654,7 +2832,7 @@ TEST_F(DataTypeWorkerPasswordsTest,
   sync_pb::PasswordSpecificsData_Notes notes_backup;
   notes_backup.add_note()->set_value(kPasswordNoteBackup);
 
-  FakeCryptographer::FromSingleDefaultKey(GetNthKeyName(1))
+  FakeCryptographer::FromSinglePrimaryKey(GetNthKeyName(1))
       ->EncryptString(notes_backup.SerializeAsString(),
                       encrypted_specifics.mutable_password()
                           ->mutable_encrypted_notes_backup());
@@ -2699,7 +2877,7 @@ TEST_F(DataTypeWorkerPasswordsTest,
   sync_pb::PasswordSpecificsData_Notes notes_backup;
   notes_backup.add_note()->set_value(kPasswordNoteBackup);
 
-  FakeCryptographer::FromSingleDefaultKey(GetNthKeyName(1))
+  FakeCryptographer::FromSinglePrimaryKey(GetNthKeyName(1))
       ->EncryptString(notes_backup.SerializeAsString(),
                       encrypted_specifics.mutable_password()
                           ->mutable_encrypted_notes_backup());
@@ -2770,7 +2948,7 @@ TEST_F(DataTypeWorkerPasswordsTest, ShouldEmitNotesBackupCorrupted) {
   sync_pb::PasswordSpecificsData_Notes notes_backup;
   notes_backup.add_note()->set_value(kPasswordNoteBackup);
 
-  FakeCryptographer::FromSingleDefaultKey(GetNthKeyName(1))
+  FakeCryptographer::FromSinglePrimaryKey(GetNthKeyName(1))
       ->EncryptString(notes_backup.SerializeAsString(),
                       encrypted_specifics.mutable_password()
                           ->mutable_encrypted_notes_backup());
@@ -2852,6 +3030,287 @@ TEST_F(DataTypeWorkerPasswordsTest,
   ASSERT_TRUE(entity.specifics().has_password());
   EXPECT_FALSE(
       entity.specifics().password().encrypted_notes_backup().blob().empty());
+}
+
+class DataTypeWorkerSendTabToSelfTest : public DataTypeWorkerTest {
+ protected:
+  DataTypeWorkerSendTabToSelfTest()
+      : DataTypeWorkerTest(SEND_TAB_TO_SELF, /*is_encrypted_type=*/false) {}
+
+  ClientTagHash GenerateSTTSHash(const std::string& guid) {
+    return ClientTagHash::FromUnhashed(SEND_TAB_TO_SELF, guid);
+  }
+};
+
+TEST_F(DataTypeWorkerSendTabToSelfTest, SendTabToSelfCommitWithPageContext) {
+  NormalInitialize();
+
+  // Init the Cryptographer with a key, but don't enable encryption for the
+  // whole type.
+  AddPendingKeyWithoutEnablingEncryption();
+  DecryptPendingKey();
+
+  EntitySpecifics specifics;
+  sync_pb::SendTabToSelfSpecifics* stts_specifics =
+      specifics.mutable_send_tab_to_self();
+  stts_specifics->set_guid("guid");
+  stts_specifics->set_url("https://example.com");
+  stts_specifics->mutable_page_context()
+      ->mutable_scroll_position()
+      ->mutable_text_fragment()
+      ->set_text_start("sensitive context");
+
+  // Normal commit request stuff.
+  const ClientTagHash hash = GenerateSTTSHash("guid");
+  processor()->SetCommitRequest(GenerateCommitRequest(hash, specifics));
+  std::unique_ptr<CommitContribution> contribution = worker()->GetContribution(
+      /*max_entries=*/std::numeric_limits<size_t>::max(),
+      /*max_target_specifics_bytes=*/std::numeric_limits<size_t>::max());
+  ASSERT_NE(nullptr, contribution);
+  DoSuccessfulCommit(std::move(contribution));
+
+  ASSERT_EQ(1U, server()->GetNumCommitMessages());
+  ASSERT_TRUE(server()->HasCommitEntity(hash));
+  const SyncEntity& entity = server()->GetLastCommittedEntity(hash);
+
+  EXPECT_TRUE(entity.specifics().has_send_tab_to_self());
+  const sync_pb::SendTabToSelfSpecifics& committed_stts =
+      entity.specifics().send_tab_to_self();
+
+  // URL and Title should remain in plaintext.
+  EXPECT_EQ(committed_stts.url(), "https://example.com");
+  // Page context should be encrypted and cleared from plaintext.
+  EXPECT_FALSE(committed_stts.has_page_context());
+  EXPECT_TRUE(committed_stts.has_encrypted_page_context());
+  EXPECT_FALSE(committed_stts.encrypted_page_context().blob().empty());
+}
+
+TEST_F(DataTypeWorkerSendTabToSelfTest,
+       SendTabToSelfReceiveWithEncryptedPageContext) {
+  NormalInitialize();
+
+  AddPendingKeyWithoutEnablingEncryption();
+  DecryptPendingKey();
+  worker()->OnCryptographerChange();
+
+  const std::string guid = "guid";
+  const ClientTagHash hash = GenerateSTTSHash(guid);
+
+  // Create an entity with field-level encryption.
+  sync_pb::PageContext page_context;
+  page_context.mutable_scroll_position()
+      ->mutable_text_fragment()
+      ->set_text_start("sensitive context");
+
+  EntitySpecifics specifics;
+  specifics.mutable_send_tab_to_self()->set_guid(guid);
+  specifics.mutable_send_tab_to_self()->set_url("https://example.com");
+  // Use a different cryptographer to encrypt, simulating another device.
+  auto other_cryptographer =
+      FakeCryptographer::FromSinglePrimaryKey(GetNthKeyName(1));
+  ASSERT_TRUE(other_cryptographer->Encrypt(
+      page_context,
+      specifics.mutable_send_tab_to_self()->mutable_encrypted_page_context()));
+
+  sync_pb::SyncEntity update = server()->UpdateFromServer(10, hash, specifics);
+  worker()->ProcessGetUpdatesResponse(server()->GetProgress(),
+                                      server()->GetContext(), {&update},
+                                      status_controller());
+  worker()->ApplyUpdates(status_controller(), /*cycle_done=*/true);
+
+  // Expect at least 1 update response. OnCryptographerChange might have been
+  // called multiple times during setup.
+  ASSERT_GE(processor()->GetNumUpdateResponses(), 1U);
+  const UpdateResponseData* response_ptr = nullptr;
+  for (size_t i = 0; i < processor()->GetNumUpdateResponses(); ++i) {
+    for (const auto* update_data : processor()->GetNthUpdateResponse(i)) {
+      if (update_data->entity.client_tag_hash == hash) {
+        response_ptr = update_data;
+      }
+    }
+  }
+  ASSERT_NE(response_ptr, nullptr);
+  const UpdateResponseData& response = *response_ptr;
+  // Note: Even though the `page_context` is encrypted, the encryption key name
+  // (used for full encryption) should not be set.
+  EXPECT_TRUE(response.encryption_key_name.empty());
+
+  const sync_pb::SendTabToSelfSpecifics& received_stts =
+      response.entity.specifics.send_tab_to_self();
+
+  EXPECT_EQ(received_stts.url(), "https://example.com");
+  // Page context should be decrypted.
+  EXPECT_TRUE(received_stts.has_page_context());
+  EXPECT_EQ(received_stts.page_context()
+                .scroll_position()
+                .text_fragment()
+                .text_start(),
+            "sensitive context");
+  EXPECT_FALSE(received_stts.has_encrypted_page_context());
+}
+
+TEST_F(DataTypeWorkerSendTabToSelfTest,
+       SendTabToSelfReceiveWithEncryptedPageContextButMissingKeys) {
+  NormalInitialize();
+
+  const std::string guid = "guid";
+  const ClientTagHash hash = GenerateSTTSHash(guid);
+
+  // Create an entity with field-level encryption.
+  sync_pb::PageContext page_context;
+  page_context.mutable_scroll_position()
+      ->mutable_text_fragment()
+      ->set_text_start("sensitive context");
+
+  EntitySpecifics specifics;
+  specifics.mutable_send_tab_to_self()->set_guid(guid);
+  specifics.mutable_send_tab_to_self()->set_url("https://example.com");
+  // Use a different cryptographer to encrypt, simulating another device, using
+  // a key that the worker does not have yet.
+  auto other_cryptographer =
+      FakeCryptographer::FromSinglePrimaryKey(GetNthKeyName(1));
+  ASSERT_TRUE(other_cryptographer->Encrypt(
+      page_context,
+      specifics.mutable_send_tab_to_self()->mutable_encrypted_page_context()));
+  ASSERT_FALSE(cryptographer()->CanDecrypt(
+      specifics.send_tab_to_self().encrypted_page_context()));
+
+  sync_pb::SyncEntity update = server()->UpdateFromServer(10, hash, specifics);
+  worker()->ProcessGetUpdatesResponse(server()->GetProgress(),
+                                      server()->GetContext(), {&update},
+                                      status_controller());
+  worker()->ApplyUpdates(status_controller(), /*cycle_done=*/true);
+
+  // Expect at least 1 update response. OnCryptographerChange might have been
+  // called multiple times during setup.
+  ASSERT_GE(processor()->GetNumUpdateResponses(), 1U);
+  const UpdateResponseData* response_ptr = nullptr;
+  for (size_t i = 0; i < processor()->GetNumUpdateResponses(); ++i) {
+    for (const auto* update_data : processor()->GetNthUpdateResponse(i)) {
+      if (update_data->entity.client_tag_hash == hash) {
+        response_ptr = update_data;
+      }
+    }
+  }
+  ASSERT_NE(response_ptr, nullptr);
+  const UpdateResponseData& response = *response_ptr;
+  const sync_pb::SendTabToSelfSpecifics& received_stts =
+      response.entity.specifics.send_tab_to_self();
+
+  EXPECT_EQ(received_stts.url(), "https://example.com");
+  // Page context should be absent, since it could not be decrypted.
+  EXPECT_FALSE(received_stts.has_page_context());
+  EXPECT_FALSE(received_stts.has_encrypted_page_context());
+}
+
+TEST_F(DataTypeWorkerSendTabToSelfTest,
+       SendTabToSelfCommitWithPageContextAndFullEncryption) {
+  NormalInitialize();
+  AddPendingKey();
+  DecryptPendingKey();
+  worker()->OnCryptographerChange();
+
+  EntitySpecifics specifics;
+  sync_pb::SendTabToSelfSpecifics* stts_specifics =
+      specifics.mutable_send_tab_to_self();
+  stts_specifics->set_guid("guid");
+  stts_specifics->set_url("https://example.com");
+  stts_specifics->mutable_page_context()
+      ->mutable_scroll_position()
+      ->mutable_text_fragment()
+      ->set_text_start("sensitive context");
+
+  const ClientTagHash hash = GenerateSTTSHash("guid");
+  processor()->SetCommitRequest(GenerateCommitRequest(hash, specifics));
+  std::unique_ptr<CommitContribution> contribution = worker()->GetContribution(
+      /*max_entries=*/std::numeric_limits<size_t>::max(),
+      /*max_target_specifics_bytes=*/std::numeric_limits<size_t>::max());
+  ASSERT_NE(nullptr, contribution);
+  DoSuccessfulCommit(std::move(contribution));
+
+  ASSERT_EQ(1U, server()->GetNumCommitMessages());
+  ASSERT_TRUE(server()->HasCommitEntity(hash));
+  const SyncEntity& entity = server()->GetLastCommittedEntity(hash);
+
+  // The entire specifics should be encrypted.
+  // AddDefaultFieldValue re-adds the SendTabToSelfSpecifics after encryption,
+  // but it should be empty.
+  EXPECT_TRUE(entity.specifics().has_send_tab_to_self());
+  EXPECT_TRUE(entity.specifics().send_tab_to_self().url().empty());
+  EXPECT_TRUE(entity.specifics().send_tab_to_self().guid().empty());
+  ASSERT_TRUE(entity.specifics().has_encrypted());
+
+  // Decrypt the whole thing to verify the contents.
+  EntitySpecifics decrypted_specifics;
+  ASSERT_TRUE(cryptographer()->Decrypt(entity.specifics().encrypted(),
+                                       &decrypted_specifics));
+
+  const sync_pb::SendTabToSelfSpecifics& stts =
+      decrypted_specifics.send_tab_to_self();
+  EXPECT_EQ(stts.url(), "https://example.com");
+  // Since the entire specifics was encrypted, the `page_context` field should
+  // not be encrypted again.
+  EXPECT_TRUE(stts.has_page_context());
+  EXPECT_FALSE(stts.has_encrypted_page_context());
+}
+
+TEST_F(DataTypeWorkerSendTabToSelfTest,
+       SendTabToSelfReceiveWithPageContextAndFullEncryption) {
+  NormalInitialize();
+  AddPendingKeyWithoutEnablingEncryption();
+  DecryptPendingKey();
+  worker()->EnableEncryption();
+  worker()->OnCryptographerChange();
+
+  const std::string guid = "guid";
+  const ClientTagHash hash = GenerateSTTSHash(guid);
+
+  // Create an entity with full encryption.
+  sync_pb::SendTabToSelfSpecifics stts;
+  stts.set_guid(guid);
+  stts.set_url("https://example.com");
+  stts.mutable_page_context()
+      ->mutable_scroll_position()
+      ->mutable_text_fragment()
+      ->set_text_start("sensitive context");
+
+  EntitySpecifics specifics;
+  *specifics.mutable_send_tab_to_self() = std::move(stts);
+
+  sync_pb::EntitySpecifics encrypted_specifics;
+  // Use a different cryptographer to encrypt, simulating another device.
+  auto other_cryptographer =
+      FakeCryptographer::FromSinglePrimaryKey(GetNthKeyName(1));
+  // Since the entire specifics is encrypted, the `page_context` field does not
+  // get encrypted separately.
+  ASSERT_TRUE(other_cryptographer->Encrypt(
+      specifics, encrypted_specifics.mutable_encrypted()));
+  ASSERT_TRUE(cryptographer()->CanDecrypt(encrypted_specifics.encrypted()));
+
+  sync_pb::SyncEntity update =
+      server()->UpdateFromServer(10, hash, encrypted_specifics);
+  worker()->ProcessGetUpdatesResponse(server()->GetProgress(),
+                                      server()->GetContext(), {&update},
+                                      status_controller());
+  worker()->ApplyUpdates(status_controller(), /*cycle_done=*/true);
+
+  ASSERT_GE(processor()->GetNumUpdateResponses(), 1U);
+  const UpdateResponseData& response = processor()->GetUpdateResponse(hash);
+  EXPECT_FALSE(response.encryption_key_name.empty());
+
+  const sync_pb::SendTabToSelfSpecifics& received_stts =
+      response.entity.specifics.send_tab_to_self();
+
+  // The worker should have decrypted the specifics, and both "regular" fields
+  // and the page context should be available.
+  EXPECT_EQ(received_stts.url(), "https://example.com");
+  EXPECT_TRUE(received_stts.has_page_context());
+  EXPECT_EQ(received_stts.page_context()
+                .scroll_position()
+                .text_fragment()
+                .text_start(),
+            "sensitive context");
+  EXPECT_FALSE(received_stts.has_encrypted_page_context());
 }
 
 TEST_F(DataTypeWorkerTest, LoadPersistedInvalidations) {

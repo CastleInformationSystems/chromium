@@ -6,6 +6,7 @@ package org.chromium.chrome.browser.ui;
 
 import static org.chromium.build.NullUtil.assertNonNull;
 import static org.chromium.build.NullUtil.assumeNonNull;
+import static org.chromium.chrome.browser.app.ChromeActivity.HANDOFF_SDK_VERSION;
 import static org.chromium.chrome.browser.ui.activity_recreation.ActivityRecreationController.IS_TAB_SWITCHER_SHOWN;
 import static org.chromium.chrome.browser.ui.activity_recreation.ActivityRecreationController.URL_BAR_EDIT_TEXT;
 
@@ -19,8 +20,6 @@ import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.PersistableBundle;
-import android.provider.Browser;
-import android.text.TextUtils;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewStub;
@@ -32,12 +31,14 @@ import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.graphics.Insets;
 import androidx.core.view.WindowInsetsCompat;
 
+import org.chromium.base.ApplicationStatus;
 import org.chromium.base.Callback;
 import org.chromium.base.CallbackController;
 import org.chromium.base.DeviceInfo;
 import org.chromium.base.TraceEvent;
 import org.chromium.base.lifetime.Destroyable;
 import org.chromium.base.metrics.RecordUserAction;
+import org.chromium.base.supplier.LazyOneshotSupplier;
 import org.chromium.base.supplier.MonotonicObservableSupplier;
 import org.chromium.base.supplier.NonNullObservableSupplier;
 import org.chromium.base.supplier.NullableObservableSupplier;
@@ -48,19 +49,26 @@ import org.chromium.base.supplier.OneshotSupplierImpl;
 import org.chromium.base.supplier.SettableMonotonicObservableSupplier;
 import org.chromium.base.supplier.SettableNonNullObservableSupplier;
 import org.chromium.base.supplier.SupplierUtils;
+import org.chromium.build.annotations.EnsuresNonNull;
+import org.chromium.build.annotations.MonotonicNonNull;
+import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.R;
 import org.chromium.chrome.browser.ActivityTabProvider;
 import org.chromium.chrome.browser.ActivityUtils;
 import org.chromium.chrome.browser.ChromeActionModeHandler;
 import org.chromium.chrome.browser.IntentHandler;
-import org.chromium.chrome.browser.IntentHandler.TabOpenType;
+import org.chromium.chrome.browser.WebSearchDelegate;
 import org.chromium.chrome.browser.app.tabmodel.ArchivedTabModelOrchestrator;
 import org.chromium.chrome.browser.app.tabwindow.TabWindowManagerSingleton;
+import org.chromium.chrome.browser.autofill.anchored_dialog.AnchoredDialogCoordinator;
+import org.chromium.chrome.browser.autofill.anchored_dialog.AnchoredDialogCoordinatorProvider;
 import org.chromium.chrome.browser.automotivetoolbar.AutomotiveBackButtonToolbarCoordinator;
 import org.chromium.chrome.browser.back_press.BackPressManager;
+import org.chromium.chrome.browser.bookmarks.BookmarkAllTabsHandler;
 import org.chromium.chrome.browser.bookmarks.BookmarkModel;
 import org.chromium.chrome.browser.bookmarks.TabBookmarker;
+import org.chromium.chrome.browser.browser_controls.BottomControlsLayer;
 import org.chromium.chrome.browser.browser_controls.BottomControlsStacker;
 import org.chromium.chrome.browser.browser_controls.BrowserControlsStateProvider;
 import org.chromium.chrome.browser.browser_controls.BrowserControlsUtils;
@@ -68,12 +76,13 @@ import org.chromium.chrome.browser.browser_controls.TopControlsStacker;
 import org.chromium.chrome.browser.browserservices.intents.WebappConstants;
 import org.chromium.chrome.browser.commerce.ShoppingServiceFactory;
 import org.chromium.chrome.browser.compositor.CompositorViewHolder;
-import org.chromium.chrome.browser.compositor.bottombar.OverlayPanel;
-import org.chromium.chrome.browser.compositor.bottombar.OverlayPanelManager;
 import org.chromium.chrome.browser.compositor.layouts.LayoutManagerImpl;
+import org.chromium.chrome.browser.compositor.overlay_panel.OverlayPanel;
+import org.chromium.chrome.browser.compositor.overlay_panel.OverlayPanelManager;
 import org.chromium.chrome.browser.compositor.overlays.strip.StripLayoutHelperManager;
 import org.chromium.chrome.browser.contextmenu.ChromeContextMenuPopulator;
 import org.chromium.chrome.browser.contextmenu.ChromeContextMenuPopulatorFactory;
+import org.chromium.chrome.browser.contextual_tasks.ContextualTasksUtils;
 import org.chromium.chrome.browser.contextualsearch.ContextualSearchManager;
 import org.chromium.chrome.browser.contextualsearch.ContextualSearchManager.ContextualSearchTabPromotionDelegate;
 import org.chromium.chrome.browser.contextualsearch.ContextualSearchManagerSupplier;
@@ -83,8 +92,6 @@ import org.chromium.chrome.browser.data_sharing.DataSharingTabManager;
 import org.chromium.chrome.browser.desktop_site.DesktopSiteUtils;
 import org.chromium.chrome.browser.device_lock.DeviceLockActivityLauncherImpl;
 import org.chromium.chrome.browser.document.ChromeLauncherActivity;
-import org.chromium.chrome.browser.dom_distiller.ReaderModeBottomSheetManager;
-import org.chromium.chrome.browser.dom_distiller.ReaderModeIphController;
 import org.chromium.chrome.browser.download.DownloadMetrics.OpenWithExternalAppsSource;
 import org.chromium.chrome.browser.download.DownloadUtils;
 import org.chromium.chrome.browser.ephemeraltab.EphemeralTabCoordinator;
@@ -94,10 +101,12 @@ import org.chromium.chrome.browser.findinpage.FindToolbarObserver;
 import org.chromium.chrome.browser.flags.ActivityType;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.fullscreen.BrowserControlsManager;
-import org.chromium.chrome.browser.fullscreen.FullscreenBackPressHandler;
 import org.chromium.chrome.browser.fullscreen.FullscreenManager;
 import org.chromium.chrome.browser.fullscreen.FullscreenOptions;
+import org.chromium.chrome.browser.glic.GlicKeyedService.GlicInvocationSource;
+import org.chromium.chrome.browser.handoff.HandoffController;
 import org.chromium.chrome.browser.host_zoom.HostZoomListenerFactory;
+import org.chromium.chrome.browser.hub.HubManager;
 import org.chromium.chrome.browser.image_descriptions.ImageDescriptionsController;
 import org.chromium.chrome.browser.incognito.reauth.IncognitoReauthController;
 import org.chromium.chrome.browser.incognito.reauth.IncognitoReauthControllerImpl;
@@ -105,12 +114,14 @@ import org.chromium.chrome.browser.incognito.reauth.IncognitoReauthCoordinatorFa
 import org.chromium.chrome.browser.incognito.reauth.IncognitoReauthManager;
 import org.chromium.chrome.browser.layouts.LayoutManager;
 import org.chromium.chrome.browser.layouts.LayoutStateProvider;
+import org.chromium.chrome.browser.layouts.LayoutStateProvider.LayoutStateObserver;
 import org.chromium.chrome.browser.layouts.LayoutType;
 import org.chromium.chrome.browser.lifecycle.ActivityLifecycleDispatcher;
 import org.chromium.chrome.browser.lifecycle.DestroyObserver;
 import org.chromium.chrome.browser.lifecycle.InflationObserver;
 import org.chromium.chrome.browser.lifecycle.NativeInitObserver;
 import org.chromium.chrome.browser.lifecycle.WindowFocusChangedObserver;
+import org.chromium.chrome.browser.media.TabSharingToolbarUiCoordinator;
 import org.chromium.chrome.browser.merchant_viewer.MerchantTrustMetrics;
 import org.chromium.chrome.browser.merchant_viewer.MerchantTrustSignalsCoordinator;
 import org.chromium.chrome.browser.messages.ChromeMessageAutodismissDurationProvider;
@@ -119,16 +130,16 @@ import org.chromium.chrome.browser.messages.MessageContainerCoordinator;
 import org.chromium.chrome.browser.messages.MessageContainerObserver;
 import org.chromium.chrome.browser.messages.MessagesResourceMapperInitializer;
 import org.chromium.chrome.browser.metrics.UmaSessionStats;
-import org.chromium.chrome.browser.multiwindow.MultiInstanceManager;
+import org.chromium.chrome.browser.multiwindow.MultiWindowModeStateDispatcher;
 import org.chromium.chrome.browser.multiwindow.MultiWindowUtils;
 import org.chromium.chrome.browser.ntp_customization.NtpCustomizationUtils;
 import org.chromium.chrome.browser.ntp_customization.edge_to_edge.TopInsetCoordinator;
 import org.chromium.chrome.browser.omnibox.OmniboxChipManager;
-import org.chromium.chrome.browser.omnibox.geo.GeolocationHeader;
 import org.chromium.chrome.browser.omnibox.suggestions.action.OmniboxActionDelegateImpl;
 import org.chromium.chrome.browser.omnibox.voice.VoiceRecognitionHandler;
 import org.chromium.chrome.browser.open_in_app.OpenInAppEntryPoint;
 import org.chromium.chrome.browser.open_in_app.OpenInAppMenuItemProvider;
+import org.chromium.chrome.browser.overlay_panel.PanelState;
 import org.chromium.chrome.browser.paint_preview.DemoPaintPreview;
 import org.chromium.chrome.browser.password_manager.ManagePasswordsReferrer;
 import org.chromium.chrome.browser.password_manager.PasswordManagerLauncher;
@@ -138,41 +149,49 @@ import org.chromium.chrome.browser.quick_delete.QuickDeleteController;
 import org.chromium.chrome.browser.quick_delete.QuickDeleteDelegateImpl;
 import org.chromium.chrome.browser.readaloud.ReadAloudController;
 import org.chromium.chrome.browser.readaloud.ReadAloudControllerSupplier;
+import org.chromium.chrome.browser.reader_mode.ReaderModeBottomSheetManager;
+import org.chromium.chrome.browser.reader_mode.ReaderModeIphController;
 import org.chromium.chrome.browser.recent_tabs.RestoreTabsFeatureHelper;
-import org.chromium.chrome.browser.search_engines.TemplateUrlServiceFactory;
+import org.chromium.chrome.browser.searchwidget.SearchActivityUtils;
 import org.chromium.chrome.browser.share.ShareDelegate;
 import org.chromium.chrome.browser.share.ShareDelegate.ShareOrigin;
 import org.chromium.chrome.browser.share.qrcode.QrCodeDialog;
 import org.chromium.chrome.browser.share.scroll_capture.ScrollCaptureManager;
 import org.chromium.chrome.browser.signin.SigninAndHistorySyncActivityLauncherImpl;
-import org.chromium.chrome.browser.signin.services.WebSigninBridge;
+import org.chromium.chrome.browser.signin.WebSigninRedirectCoordinator;
+import org.chromium.chrome.browser.signin.WebSigninRedirectCoordinatorSupplier;
+import org.chromium.chrome.browser.signin.services.WebSigninTrackerBridge;
 import org.chromium.chrome.browser.tab.AccessibilityVisibilityHandler;
 import org.chromium.chrome.browser.tab.AutofillSessionLifetimeController;
+import org.chromium.chrome.browser.tab.CurrentTabObserver;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tab.TabLaunchType;
-import org.chromium.chrome.browser.tab.TabLoadIfNeededCaller;
 import org.chromium.chrome.browser.tab.TabObscuringHandler;
 import org.chromium.chrome.browser.tab.TabObscuringHandlerSupplier;
+import org.chromium.chrome.browser.tab.TabObserver;
 import org.chromium.chrome.browser.tab.TabSelectionType;
 import org.chromium.chrome.browser.tab_ui.RecyclerViewPosition;
 import org.chromium.chrome.browser.tab_ui.TabContentManager;
 import org.chromium.chrome.browser.tab_ui.TabSwitcher;
+import org.chromium.chrome.browser.tabmodel.IncognitoStateProvider;
 import org.chromium.chrome.browser.tabmodel.TabCreator;
 import org.chromium.chrome.browser.tabmodel.TabCreatorManager;
-import org.chromium.chrome.browser.tabmodel.TabModel;
 import org.chromium.chrome.browser.tabmodel.TabModelSelector;
 import org.chromium.chrome.browser.tabmodel.TabModelSelectorBase;
-import org.chromium.chrome.browser.tabmodel.TabModelUtils;
 import org.chromium.chrome.browser.tabstrip.StripVisibilityState;
 import org.chromium.chrome.browser.tabwindow.TabWindowInfo;
 import org.chromium.chrome.browser.theme.AdjustedTopUiThemeColorProvider;
+import org.chromium.chrome.browser.theme.BottomUiThemeColorProvider;
+import org.chromium.chrome.browser.theme.ToolbarThemeColorProvider;
 import org.chromium.chrome.browser.theme.TopUiThemeColorProvider;
 import org.chromium.chrome.browser.toolbar.ToolbarIntentMetadata;
 import org.chromium.chrome.browser.toolbar.ToolbarManager;
 import org.chromium.chrome.browser.toolbar.adaptive.AdaptiveToolbarBehavior;
-import org.chromium.chrome.browser.toolbar.menu_button.MenuButtonCoordinator;
+import org.chromium.chrome.browser.toolbar.menu_button.MenuButtonCoordinator.VisibilityDelegate;
 import org.chromium.chrome.browser.toolbar.top.ToolbarActionModeCallback;
 import org.chromium.chrome.browser.toolbar.top.ToolbarControlContainer;
+import org.chromium.chrome.browser.ui.actions.ActionId;
+import org.chromium.chrome.browser.ui.actions.ActionRegistry;
 import org.chromium.chrome.browser.ui.activity_recreation.ActivityRecreationController;
 import org.chromium.chrome.browser.ui.appmenu.AppMenuBlocker;
 import org.chromium.chrome.browser.ui.appmenu.AppMenuCoordinator;
@@ -180,6 +199,7 @@ import org.chromium.chrome.browser.ui.appmenu.AppMenuCoordinatorFactory;
 import org.chromium.chrome.browser.ui.appmenu.AppMenuDelegate;
 import org.chromium.chrome.browser.ui.appmenu.AppMenuHandler;
 import org.chromium.chrome.browser.ui.appmenu.AppMenuObserver;
+import org.chromium.chrome.browser.ui.bottombar.BottomBarHostManager;
 import org.chromium.chrome.browser.ui.browser_window.ChromeAndroidTask;
 import org.chromium.chrome.browser.ui.desktop_windowing.AppHeaderUtils;
 import org.chromium.chrome.browser.ui.desktop_windowing.TopControlsLockCoordinator;
@@ -190,10 +210,15 @@ import org.chromium.chrome.browser.ui.edge_to_edge.EdgeToEdgeUtils;
 import org.chromium.chrome.browser.ui.edge_to_edge.EdgeToEdgeUtils.MissingNavbarInsetsReason;
 import org.chromium.chrome.browser.ui.edge_to_edge.TopInsetProvider;
 import org.chromium.chrome.browser.ui.edge_to_edge.TransitiveTopInsetProvider;
+import org.chromium.chrome.browser.ui.lens.LensOverlayCoordinator;
+import org.chromium.chrome.browser.ui.lens.LensOverlayInvocationSource;
 import org.chromium.chrome.browser.ui.messages.snackbar.SnackbarManager;
 import org.chromium.chrome.browser.ui.native_page.NativePage;
+import org.chromium.chrome.browser.ui.side_ui.SideUiStateProvider;
 import org.chromium.chrome.browser.ui.signin.BottomSheetSigninAndHistorySyncCoordinator;
-import org.chromium.chrome.browser.ui.signin.WebSigninAndHistorySyncCoordinatorSupplier;
+import org.chromium.chrome.browser.ui.signin.BottomSheetSigninAndHistorySyncCoordinatorSupplier;
+import org.chromium.chrome.browser.ui.signin.BottomSheetSigninAndHistorySyncCoordinatorSupplier.SupplierFlow;
+import org.chromium.chrome.browser.ui.signin.account_picker.ExtensionsSigninDelegate;
 import org.chromium.chrome.browser.ui.signin.account_picker.WebSigninAccountPickerDelegate;
 import org.chromium.chrome.browser.ui.system.StatusBarColorController;
 import org.chromium.chrome.browser.ui.system.StatusBarColorController.StatusBarColorProvider;
@@ -206,7 +231,7 @@ import org.chromium.components.browser_ui.bottomsheet.BottomSheetController;
 import org.chromium.components.browser_ui.bottomsheet.BottomSheetController.SheetState;
 import org.chromium.components.browser_ui.bottomsheet.BottomSheetControllerFactory;
 import org.chromium.components.browser_ui.bottomsheet.BottomSheetObserver;
-import org.chromium.components.browser_ui.bottomsheet.EmptyBottomSheetObserver;
+import org.chromium.components.browser_ui.bottomsheet.BottomSheetUtils;
 import org.chromium.components.browser_ui.bottomsheet.ExpandedSheetHelper;
 import org.chromium.components.browser_ui.bottomsheet.ManagedBottomSheetController;
 import org.chromium.components.browser_ui.desktop_windowing.DesktopWindowStateManager;
@@ -218,7 +243,6 @@ import org.chromium.components.browser_ui.widget.MenuOrKeyboardActionController;
 import org.chromium.components.browser_ui.widget.gesture.BackPressHandler;
 import org.chromium.components.browser_ui.widget.scrim.ScrimManager;
 import org.chromium.components.browser_ui.widget.scrim.ScrimManager.ScrimClient;
-import org.chromium.components.dom_distiller.core.DomDistillerFeatures;
 import org.chromium.components.embedder_support.contextmenu.ContextMenuPopulatorFactory;
 import org.chromium.components.feature_engagement.EventConstants;
 import org.chromium.components.feature_engagement.Tracker;
@@ -227,14 +251,13 @@ import org.chromium.components.messages.ManagedMessageDispatcher;
 import org.chromium.components.messages.MessageContainer;
 import org.chromium.components.messages.MessageDispatcherProvider;
 import org.chromium.components.messages.MessagesFactory;
-import org.chromium.components.omnibox.OmniboxFocusReason;
-import org.chromium.components.search_engines.TemplateUrlService;
 import org.chromium.components.signin.SigninFeatureMap;
 import org.chromium.components.signin.metrics.SigninAccessPoint;
 import org.chromium.components.ukm.UkmRecorder;
-import org.chromium.content_public.browser.ActionModeCallbackHelper;
+import org.chromium.components.web_distiller.core.WebDistillerUrlUtils;
 import org.chromium.content_public.browser.BrowserContextHandle;
 import org.chromium.content_public.browser.LoadUrlParams;
+import org.chromium.content_public.browser.NavigationHandle;
 import org.chromium.content_public.browser.WebContents;
 import org.chromium.content_public.browser.WebContentsAccessibility;
 import org.chromium.ui.base.ActivityResultTracker;
@@ -262,8 +285,9 @@ import java.util.function.Supplier;
  * lifecycle of the main UI components.
  *
  * <p>The specific things this component will manage and how it will hook into Chrome*Activity are
- * still being discussed See https://crbug.com/931496.
+ * still being discussed See https://crbug.com/40613711.
  */
+@NullMarked
 public class RootUiCoordinator
         implements DestroyObserver,
                 InflationObserver,
@@ -273,7 +297,6 @@ public class RootUiCoordinator
                 ContextualSearchTabPromotionDelegate,
                 WindowFocusChangedObserver {
     private static final String TAG = "RootUiCoordinator";
-
     protected final NonNullObservableSupplier<TabObscuringHandler> mTabObscuringHandlerSupplier;
 
     private final SettableMonotonicObservableSupplier<DeviceLockActivityLauncher>
@@ -285,28 +308,36 @@ public class RootUiCoordinator
     private final SettableMonotonicObservableSupplier<BottomSheetSigninAndHistorySyncCoordinator>
             mWebSigninAndHistorySyncCoordinatorSupplier = ObservableSuppliers.createMonotonic();
 
+    private final SettableMonotonicObservableSupplier<WebSigninRedirectCoordinator>
+            mWebSigninRedirectCoordinatorSupplier = ObservableSuppliers.createMonotonic();
+
+    private final SettableMonotonicObservableSupplier<BottomSheetSigninAndHistorySyncCoordinator>
+            mExtensionsSigninAndHistorySyncCoordinatorSupplier =
+                    ObservableSuppliers.createMonotonic();
+
     protected final SettableMonotonicObservableSupplier<ReadAloudController>
             mReadAloudControllerSupplier = ObservableSuppliers.createMonotonic();
 
     protected AppCompatActivity mActivity;
-    protected @Nullable AppMenuCoordinator mAppMenuCoordinator;
+    protected @MonotonicNonNull AppMenuCoordinator mAppMenuCoordinator;
     private final MenuOrKeyboardActionController mMenuOrKeyboardActionController;
     protected final ActivityWindowAndroid mWindowAndroid;
     protected final ActivityResultTracker mActivityResultTracker;
+    protected final MultiWindowModeStateDispatcher mMultiWindowModeStateDispatcher;
     protected final OneshotSupplier<ChromeAndroidTask> mChromeAndroidTaskSupplier;
 
     protected final ActivityTabProvider mActivityTabProvider;
     protected MonotonicObservableSupplier<ShareDelegate> mShareDelegateSupplier;
 
-    protected @Nullable FindToolbarManager mFindToolbarManager;
+    protected final LazyOneshotSupplier<FindToolbarManager> mFindToolbarManagerSupplier;
     private @Nullable FindToolbarObserver mFindToolbarObserver;
 
     private @Nullable OverlayPanelManager mOverlayPanelManager;
-    private OverlayPanelManager.@Nullable OverlayPanelManagerObserver mOverlayPanelManagerObserver;
+    private @Nullable Callback<Integer> mPanelStateCallback;
 
     protected OneshotSupplier<LayoutStateProvider> mLayoutStateProviderOneShotSupplier;
     protected @Nullable LayoutStateProvider mLayoutStateProvider;
-    private LayoutStateProvider.@Nullable LayoutStateObserver mLayoutStateObserver;
+    private @Nullable LayoutStateObserver mLayoutStateObserver;
 
     /**
      * A controller which is used to show an Incognito re-auth dialog when the feature is available.
@@ -320,21 +351,40 @@ public class RootUiCoordinator
     private final OneshotSupplierImpl<IncognitoReauthController>
             mIncognitoReauthControllerOneshotSupplier = new OneshotSupplierImpl<>();
 
-    /** A means of providing the theme color to different features. */
+    /** The color of the top UI (i.e. status bar or top positioned toolbar). */
     private TopUiThemeColorProvider mTopUiThemeColorProvider;
 
-    /** A subclass of TopUiThemeColorProvider to provide adjusted tint color. */
+    /**
+     * An adjusted version of {@link TopUiThemeColorProvider} that correctly handles theme colors
+     * for new tab page customization. A subset of toolbar controls use this provider instead of
+     * {@link mTopUiThemeColorProvider}.
+     */
     private @Nullable AdjustedTopUiThemeColorProvider mAdjustedTopUiThemeColorProvider;
+
+    /** The color of the bottom UI (i.e. bottom positioned toolbar or any other bottom bars). */
+    private BottomUiThemeColorProvider mBottomUiThemeColorProvider;
+
+    /**
+     * A wrapper around {@link TopUiThemeColorProvider} and {@link BottomUiThemeColorProvider} that
+     * is used to provide theme colors for the toolbar depending on its position.
+     */
+    private ToolbarThemeColorProvider mToolbarThemeColorProvider;
+
+    /**
+     * The same as {@link mToolbarThemeColorProvider} but uses the {@link
+     * mAdjustedTopUiThemeColorProvider} to handle new tab page customization.
+     */
+    private @Nullable ToolbarThemeColorProvider mAdjustedToolbarThemeColorProvider;
+
+    protected IncognitoStateProvider mIncognitoStateProvider;
 
     private final @Nullable Callback<Boolean> mOnOmniboxFocusChangedListener;
     protected @Nullable ToolbarManager mToolbarManager;
     private @Nullable ModalDialogManagerObserver mModalDialogManagerObserver;
 
     private @Nullable BottomSheetManager mBottomSheetManager;
-    private @Nullable ManagedBottomSheetController mBottomSheetController;
-    private final SettableMonotonicObservableSupplier<SnackbarManager>
-            mBottomSheetSnackbarManagerSupplier = ObservableSuppliers.createMonotonic();
-
+    private final SettableMonotonicObservableSupplier<ManagedBottomSheetController>
+            mBottomSheetControllerSupplier = ObservableSuppliers.createMonotonic();
     private final ToolbarActionModeCallback mActionModeControllerCallback;
     private final SettableNonNullObservableSupplier<Boolean> mOmniboxFocusStateSupplier =
             ObservableSuppliers.createNonNull(false);
@@ -354,7 +404,7 @@ public class RootUiCoordinator
     protected final OneshotSupplier<TabSwitcher> mTabSwitcherSupplier;
     protected final OneshotSupplier<TabSwitcher> mIncognitoTabSwitcherSupplier;
     protected @Nullable ManagedMessageDispatcher mMessageDispatcher;
-    private @Nullable MessageContainerCoordinator mMessageContainerCoordinator;
+    protected @Nullable MessageContainerCoordinator mMessageContainerCoordinator;
     private @Nullable MessageContainerObserver mMessageContainerObserver;
     private @Nullable ChromeMessageQueueMediator mMessageQueueMediator;
     private @Nullable LayoutManagerImpl mLayoutManager;
@@ -363,6 +413,7 @@ public class RootUiCoordinator
     private VoiceRecognitionHandler.@Nullable Observer mMicStateObserver;
     private @Nullable MediaCaptureOverlayController mCaptureController;
     private @Nullable ScrollCaptureManager mScrollCaptureManager;
+    private @Nullable HandoffController mHandoffController;
     protected final ActivityLifecycleDispatcher mActivityLifecycleDispatcher;
     protected final MonotonicObservableSupplier<LayoutManagerImpl> mLayoutManagerImplSupplier;
     protected final NullableObservableSupplier<@StripVisibilityState Integer>
@@ -372,19 +423,19 @@ public class RootUiCoordinator
     protected final NonNullObservableSupplier<ModalDialogManager> mModalDialogManagerSupplier;
     private final AppMenuBlocker mAppMenuBlocker;
     private final BooleanSupplier mSupportsAppMenuSupplier;
-    protected final BooleanSupplier mSupportsFindInPageSupplier;
-    protected final Supplier<TabCreatorManager> mTabCreatorManagerSupplier;
+    protected final MonotonicObservableSupplier<TabCreatorManager> mTabCreatorManagerSupplier;
     protected final FullscreenManager mFullscreenManager;
-    protected final Supplier<CompositorViewHolder> mCompositorViewHolderSupplier;
+    protected final MonotonicObservableSupplier<CompositorViewHolder> mCompositorViewHolderSupplier;
     protected StatusBarColorController mStatusBarColorController;
     protected final MonotonicObservableSupplier<SnackbarManager> mSnackbarManagerSupplier;
     protected final SettableMonotonicObservableSupplier<EdgeToEdgeController>
             mEdgeToEdgeControllerSupplier;
     protected @Nullable Destroyable mEdgeToEdgeBottomChin;
+    protected @Nullable Destroyable mEdgeToEdgeTopScalp;
     protected final @ActivityType int mActivityType;
     protected final Supplier<Boolean> mIsInOverviewModeSupplier;
     private final AppMenuDelegate mAppMenuDelegate;
-    private final Supplier<TabContentManager> mTabContentManagerSupplier;
+    protected final Supplier<@Nullable TabContentManager> mTabContentManagerSupplier;
     private final IntentRequestTracker mIntentRequestTracker;
     private final boolean mInitializeUiWithIncognitoColors;
     protected final SettableMonotonicObservableSupplier<EphemeralTabCoordinator>
@@ -399,15 +450,18 @@ public class RootUiCoordinator
     protected final NonNullObservableSupplier<Integer> mOverviewColorSupplier;
     private @Nullable ContextualSearchObserver mReadAloudContextualSearchObserver;
     private PageZoomBarCoordinator mPageZoomBarCoordinator;
+    private @Nullable CurrentTabObserver mReaderModeTabObserver;
     private @Nullable ReaderModeBottomSheetManager mReaderModeBottomSheetManager;
     private @Nullable AppMenuObserver mAppMenuObserver;
     private @Nullable LinkHoverStatusBarCoordinator mLinkHoverStatusBarCoordinator;
+    private @Nullable TabSharingToolbarUiCoordinator mTabSharingToolbarUiCoordinator;
+    private @Nullable BookmarkAllTabsHandler mBookmarkAllTabsHandler;
 
     private final OneshotSupplierImpl<ToolbarManager> mToolbarManagerOneshotSupplier =
             new OneshotSupplierImpl<>();
     private ActivityRecreationController mActivityRecreationController;
     private @Nullable RestoreTabsFeatureHelper mRestoreTabsFeatureHelper;
-    private @Nullable EdgeToEdgeController mEdgeToEdgeController;
+    protected @Nullable EdgeToEdgeController mEdgeToEdgeController;
     private @Nullable ComposedBrowserControlsVisibilityDelegate
             mAppBrowserControlsVisibilityDelegate;
     protected final EdgeToEdgeManager mEdgeToEdgeManager;
@@ -427,6 +481,9 @@ public class RootUiCoordinator
             mReaderModeIphControllerSupplier = ObservableSuppliers.createMonotonic();
     protected @Nullable OpenInAppEntryPoint mOpenInAppEntryPoint;
     protected @Nullable OmniboxChipManager mOmniboxChipManager;
+    protected @Nullable ActionRegistry mActionRegistry;
+    protected @Nullable BottomBarHostManager mBottomBarHostManager;
+    private @Nullable AnchoredDialogCoordinator mAnchoredDialogCoordinator;
 
     /**
      * Create a new {@link RootUiCoordinator} for the given activity.
@@ -445,19 +502,20 @@ public class RootUiCoordinator
      * @param layoutStateProviderOneshotSupplier Supplier of the {@link LayoutStateProvider}.
      * @param browserControlsManager Manages the browser controls.
      * @param windowAndroid The current {@link WindowAndroid}.
+     * @param activityResultTracker Tracker dispatching activity result callbacks.
      * @param chromeAndroidTaskSupplier Supplies an {@link ChromeAndroidTask}.
      * @param activityLifecycleDispatcher Allows observation of the activity lifecycle.
+     * @param multiWindowModeStateDispatcher Allows observation of the multi-window mode state.
      * @param layoutManagerSupplier Supplies the {@link LayoutManager}.
      * @param menuOrKeyboardActionController Controls the menu or keyboard action controller.
      * @param activityThemeColorSupplier Supplies the activity color theme.
      * @param modalDialogManagerSupplier Supplies the {@link ModalDialogManager}.
      * @param appMenuBlocker Controls the app menu blocking.
      * @param supportsAppMenuSupplier Supplies the support state for the app menu.
-     * @param supportsFindInPage Supplies the support state for find in page.
      * @param tabCreatorManagerSupplier Supplies the {@link TabCreatorManager}.
      * @param fullscreenManager Manages the fullscreen state.
      * @param compositorViewHolderSupplier Supplies the {@link CompositorViewHolder}.
-     * @param tabContentManagerSupplier Supplies the {@link TabContentManager}.
+     * @param tabContentManagerSupplier Supplier of the manager providing tab thumbnail snapshots.
      * @param snackbarManagerSupplier Supplies the {@link SnackbarManager}.
      * @param edgeToEdgeControllerSupplier Supplies an {@link EdgeToEdgeController}.
      * @param topInsetProvider The {@link TopInsetProvider} instance.
@@ -476,6 +534,7 @@ public class RootUiCoordinator
      * @param xrSpaceModeObservableSupplier Supplies current XR space mode status. True for XR full
      *     space mode, false otherwise.
      * @param desktopWindowStateManager Tracks whether in desktop windowing mode
+     * @param bottomBarHostManager Manager hosting and sizing the bottom bar container.
      */
     public RootUiCoordinator(
             AppCompatActivity activity,
@@ -495,17 +554,17 @@ public class RootUiCoordinator
             ActivityResultTracker activityResultTracker,
             OneshotSupplier<ChromeAndroidTask> chromeAndroidTaskSupplier,
             ActivityLifecycleDispatcher activityLifecycleDispatcher,
+            MultiWindowModeStateDispatcher multiWindowModeStateDispatcher,
             MonotonicObservableSupplier<LayoutManagerImpl> layoutManagerSupplier,
             MenuOrKeyboardActionController menuOrKeyboardActionController,
             Supplier<Integer> activityThemeColorSupplier,
             NonNullObservableSupplier<ModalDialogManager> modalDialogManagerSupplier,
             AppMenuBlocker appMenuBlocker,
             BooleanSupplier supportsAppMenuSupplier,
-            BooleanSupplier supportsFindInPage,
-            Supplier<TabCreatorManager> tabCreatorManagerSupplier,
+            MonotonicObservableSupplier<TabCreatorManager> tabCreatorManagerSupplier,
             FullscreenManager fullscreenManager,
-            Supplier<CompositorViewHolder> compositorViewHolderSupplier,
-            Supplier<TabContentManager> tabContentManagerSupplier,
+            MonotonicObservableSupplier<CompositorViewHolder> compositorViewHolderSupplier,
+            Supplier<@Nullable TabContentManager> tabContentManagerSupplier,
             MonotonicObservableSupplier<SnackbarManager> snackbarManagerSupplier,
             SettableMonotonicObservableSupplier<EdgeToEdgeController> edgeToEdgeControllerSupplier,
             TopInsetProvider topInsetProvider,
@@ -523,7 +582,8 @@ public class RootUiCoordinator
             NonNullObservableSupplier<Integer> overviewColorSupplier,
             EdgeToEdgeManager edgeToEdgeManager,
             NonNullObservableSupplier<Boolean> xrSpaceModeObservableSupplier,
-            @Nullable DesktopWindowStateManager desktopWindowStateManager) {
+            @Nullable DesktopWindowStateManager desktopWindowStateManager,
+            @Nullable BottomBarHostManager bottomBarHostManager) {
         mCallbackController = new CallbackController();
         mActivity = activity;
         mWindowAndroid = windowAndroid;
@@ -534,9 +594,9 @@ public class RootUiCoordinator
         mBrowserControlsManager = browserControlsManager;
         mModalDialogManagerSupplier = modalDialogManagerSupplier;
         mActivityLifecycleDispatcher = activityLifecycleDispatcher;
+        mMultiWindowModeStateDispatcher = multiWindowModeStateDispatcher;
         mAppMenuBlocker = appMenuBlocker;
         mSupportsAppMenuSupplier = supportsAppMenuSupplier;
-        mSupportsFindInPageSupplier = supportsFindInPage;
         mTabCreatorManagerSupplier = tabCreatorManagerSupplier;
         mFullscreenManager = fullscreenManager;
         mCompositorViewHolderSupplier = compositorViewHolderSupplier;
@@ -566,6 +626,7 @@ public class RootUiCoordinator
         mEdgeToEdgeManager = edgeToEdgeManager;
         mXrSpaceModeObservableSupplier = xrSpaceModeObservableSupplier;
         mDesktopWindowStateManager = desktopWindowStateManager;
+        mBottomBarHostManager = bottomBarHostManager;
         mAppMenuSupplier = new OneshotSupplierImpl<>();
         mIsTablet = DeviceFormFactor.isNonMultiDisplayContextOnTablet(activity);
         mActionModeControllerCallback = new ToolbarActionModeCallback();
@@ -579,6 +640,8 @@ public class RootUiCoordinator
                                     : null;
                         });
         mTabObscuringHandlerSupplier = ObservableSuppliers.createNonNull(new TabObscuringHandler());
+        mFindToolbarManagerSupplier =
+                LazyOneshotSupplier.fromSupplier(this::createFindToolbarManager);
 
         setupUnownedUserDataSuppliers();
         mActivityLifecycleDispatcher.register(this);
@@ -597,6 +660,12 @@ public class RootUiCoordinator
                 savedIncognitoReauthPending || persistedIncognitoReauthPending;
 
         mMenuOrKeyboardActionController.registerMenuOrKeyboardActionHandler(this);
+
+        mBookmarkAllTabsHandler =
+                new BookmarkAllTabsHandler(
+                        mTabModelSelectorSupplier, mSnackbarManagerSupplier, mWindowAndroid);
+        mMenuOrKeyboardActionController.registerMenuOrKeyboardActionHandler(
+                mBookmarkAllTabsHandler);
 
         // This little bit of arithmetic is necessary because of Java doesn't like accepting
         // Supplier<BaseImpl> where Supplier<Base> is expected. We should remove the need for
@@ -630,7 +699,7 @@ public class RootUiCoordinator
                         shouldAllowThemingInNightMode(),
                         shouldAllowBrightThemeColors(),
                         shouldAllowThemingOnTablets());
-        if (NtpCustomizationUtils.canEnableEdgeToEdgeForCustomizedTheme(mIsTablet)) {
+        if (NtpCustomizationUtils.supportsEnableEdgeToEdgeOnTop(mWindowAndroid, mIsTablet)) {
             mAdjustedTopUiThemeColorProvider =
                     new AdjustedTopUiThemeColorProvider(
                             mActivity,
@@ -653,7 +722,8 @@ public class RootUiCoordinator
                         mTopUiThemeColorProvider,
                         edgeToEdgeManager.getEdgeToEdgeSystemBarColorHelper(),
                         mDesktopWindowStateManager,
-                        mOverviewColorSupplier);
+                        mOverviewColorSupplier,
+                        mBrowserControlsManager);
         mPageZoomManager =
                 new PageZoomManager(
                         new PageZoomManagerDelegate() {
@@ -667,13 +737,16 @@ public class RootUiCoordinator
 
                             @Override
                             public BrowserContextHandle getBrowserContextHandle() {
-                                return mProfileSupplier.get().getOriginalProfile();
+                                Profile profile = mProfileSupplier.get();
+                                assumeNonNull(profile);
+                                return profile.getOriginalProfile();
                             }
 
                             @Override
                             public void addZoomEventsObserver(ZoomEventsObserver observer) {
-                                HostZoomListenerFactory.getForProfile(
-                                                mProfileSupplier.get().getOriginalProfile())
+                                Profile profile = mProfileSupplier.get();
+                                assumeNonNull(profile);
+                                HostZoomListenerFactory.getForProfile(profile.getOriginalProfile())
                                         .addObserver(observer);
                             }
 
@@ -682,9 +755,10 @@ public class RootUiCoordinator
                                 // HostZoomListenerFactory stores each HostZoomListener object in a
                                 // ProfileKeyedMap. When the profile is destroyed, each
                                 // HostZoomFactory will be destroyed, removing all observers stored.
-                                if (mProfileSupplier.get() != null) {
+                                Profile profile = mProfileSupplier.get();
+                                if (profile != null) {
                                     HostZoomListenerFactory.getForProfile(
-                                                    mProfileSupplier.get().getOriginalProfile())
+                                                    profile.getOriginalProfile())
                                             .removeObserver(observer);
                                 }
                             }
@@ -693,18 +767,52 @@ public class RootUiCoordinator
                             public void enterImmersiveMode() {
                                 DisplayAndroid display =
                                         DisplayAndroid.getNonMultiDisplay(mActivity);
+                                Tab tab = mActivityTabProvider.get();
+                                if (tab == null) {
+                                    return;
+                                }
+
                                 mFullscreenManager.onEnterFullscreen(
-                                        mActivityTabProvider.get(),
+                                        tab,
                                         new FullscreenOptions(
                                                 /* showNavigationBar= */ false,
                                                 /* showStatusBar= */ false,
                                                 /* displayId= */ display.getDisplayId()));
+                                assumeNonNull(mAppMenuCoordinator);
                                 mAppMenuCoordinator.getAppMenuHandler().hideAppMenu();
                             }
 
                             @Override
                             public boolean isCurrentTabNull() {
                                 return mActivityTabProvider.get() == null;
+                            }
+
+                            @Override
+                            public boolean isPageZoomSupported() {
+                                Tab tab = mActivityTabProvider.get();
+                                if (tab == null || tab.isNativePage()) {
+                                    return false;
+                                }
+                                return true;
+                            }
+
+                            @Override
+                            public boolean canShowPopupWindow() {
+                                if (ApplicationStatus.getLastTrackedFocusedActivity()
+                                        != mActivity) {
+                                    return false;
+                                }
+                                // The zoom indicator popup is only for web pages with zoomable
+                                // content. Native pages (such as SettingsPage) render native
+                                // Android UI and shouldn't display a zoom indicator popup.
+                                Tab tab = mActivityTabProvider.get();
+                                if (tab == null || tab.isNativePage()) {
+                                    return false;
+                                }
+                                return mAppMenuCoordinator == null
+                                        || !mAppMenuCoordinator
+                                                .getAppMenuHandler()
+                                                .isAppMenuShowing();
                             }
                         });
 
@@ -717,29 +825,30 @@ public class RootUiCoordinator
                                         mActivity.findViewById(R.id.page_zoom_container);
                                 return viewStub.inflate();
                             }
+
+                            @Override
+                            public boolean isSheetActingAsBrowserControls() {
+                                BottomSheetController controller =
+                                        mBottomSheetControllerSupplier.get();
+                                return controller != null
+                                        && BottomSheetUtils.isContentActingAsBrowserControls(
+                                                controller, isBottomSheetAsBrowserControlsEnabled())
+                                        && controller.isFullWidth();
+                            }
                         },
                         mPageZoomManager,
-                        /* useSlider= */ ChromeFeatureList.sAndroidSettingsContainment.isEnabled());
+                        getBottomSheetControllerSupplier());
 
-        if (ChromeFeatureList.sEnableExclusiveAccessManager.isEnabled()) {
-            mExclusiveAccessManager =
-                    new ExclusiveAccessManager(
-                            mFullscreenManager,
-                            mDesktopWindowStateManager);
-            mBackPressManager.addHandler(
-                    new ExclusiveAccessManagerBackPressHandler(mExclusiveAccessManager),
-                    BackPressHandler.Type.FULLSCREEN);
-            // Fullscreen manager state, not actual window state, has to be recreated as soon after
-            // RootUiCoordinator creations as possible. It is needed to keep renderer in the
-            // fullscreen state if recreation was caused by the window move to another display
-            // during full screen to another screen call
-            mExclusiveAccessManager.setFullscreenPendingState(savedInstanceState);
-        } else {
-            mExclusiveAccessManager = null;
-            mBackPressManager.addHandler(
-                    new FullscreenBackPressHandler(mBrowserControlsManager.getFullscreenManager()),
-                    BackPressHandler.Type.FULLSCREEN);
-        }
+        mExclusiveAccessManager =
+                new ExclusiveAccessManager(mFullscreenManager, mDesktopWindowStateManager);
+        mBackPressManager.addHandler(
+                new ExclusiveAccessManagerBackPressHandler(mExclusiveAccessManager),
+                BackPressHandler.Type.FULLSCREEN);
+        // Fullscreen manager state, not actual window state, has to be recreated as soon after
+        // RootUiCoordinator creations as possible. It is needed to keep renderer in the
+        // fullscreen state if recreation was caused by the window move to another display
+        // during full screen to another screen call
+        mExclusiveAccessManager.setFullscreenPendingState(savedInstanceState);
 
         mActivityRecreationController =
                 new ActivityRecreationController(
@@ -747,7 +856,8 @@ public class RootUiCoordinator
                         mLayoutManagerSupplier,
                         mActivityTabProvider,
                         new Handler(),
-                        mExclusiveAccessManager);
+                        mExclusiveAccessManager,
+                        this::getSidePanelContentView);
 
         mExpandedBottomSheetHelper =
                 new ExpandedSheetHelperImpl(
@@ -756,7 +866,34 @@ public class RootUiCoordinator
                 new BottomControlsStacker(mBrowserControlsManager, mActivity, mWindowAndroid);
         mTopControlsStacker =
                 new TopControlsStacker(
-                        mBrowserControlsManager, getAppBrowserControlsVisibilityDelegate());
+                        mBrowserControlsManager,
+                        getAppBrowserControlsVisibilityDelegate(),
+                        mActivity,
+                        mWindowAndroid);
+        mIncognitoStateProvider = new IncognitoStateProvider();
+        mBottomUiThemeColorProvider =
+                new BottomUiThemeColorProvider(
+                        mTopUiThemeColorProvider,
+                        mBrowserControlsManager,
+                        mBottomControlsStacker,
+                        mIncognitoStateProvider,
+                        mActivity);
+
+        mToolbarThemeColorProvider =
+                new ToolbarThemeColorProvider(
+                        mActivity,
+                        mTopUiThemeColorProvider,
+                        mBottomUiThemeColorProvider,
+                        mBrowserControlsManager);
+
+        if (mAdjustedTopUiThemeColorProvider != null) {
+            mAdjustedToolbarThemeColorProvider =
+                    new ToolbarThemeColorProvider(
+                            mActivity,
+                            mAdjustedTopUiThemeColorProvider,
+                            mBottomUiThemeColorProvider,
+                            mBrowserControlsManager);
+        }
 
         if (BrowserControlsUtils.doSyncMinHeightWithTotalHeightV2(mActivity)) {
             mTopControlsLockCoordinator =
@@ -770,9 +907,11 @@ public class RootUiCoordinator
         }
     }
 
-    // TODO(pnoland, crbug.com/865801): remove this in favor of wiring it directly.
-    public ToolbarManager getToolbarManager() {
-        return mToolbarManager;
+    /**
+     * @return The {@link OneshotSupplier} for the {@link ToolbarManager}.
+     */
+    public OneshotSupplier<ToolbarManager> getToolbarManagerSupplier() {
+        return mToolbarManagerOneshotSupplier;
     }
 
     public StatusBarColorController getStatusBarColorController() {
@@ -787,6 +926,10 @@ public class RootUiCoordinator
         return mTopUiThemeColorProvider;
     }
 
+    public ToolbarThemeColorProvider getToolbarThemeColorProvider() {
+        return mToolbarThemeColorProvider;
+    }
+
     /**
      * @return The {@link DesktopWindowStateManager} instance associated with the current activity.
      */
@@ -795,10 +938,30 @@ public class RootUiCoordinator
     }
 
     public void onAttachFragment(Fragment fragment) {
-        if (fragment instanceof QrCodeDialog) {
-            QrCodeDialog qrCodeDialog = (QrCodeDialog) fragment;
+        if (fragment instanceof QrCodeDialog qrCodeDialog) {
             qrCodeDialog.setWindowAndroid(mWindowAndroid);
         }
+    }
+
+    /**
+     * Toggles the Glic UI.
+     *
+     * @param preventClose whether to prevent closing the Glic UI if it's already open.
+     * @return whether the UI was successfully toggled.
+     */
+    public boolean toggleGlic(boolean preventClose) {
+        return toggleGlic(preventClose, GlicInvocationSource.UNSUPPORTED);
+    }
+
+    /**
+     * Toggles the Glic UI.
+     *
+     * @param preventClose whether to prevent closing the Glic UI if it's already open.
+     * @param invocationSource How the UI was triggered.
+     * @return whether the UI was successfully toggled.
+     */
+    public boolean toggleGlic(boolean preventClose, @GlicInvocationSource int invocationSource) {
+        return false;
     }
 
     @Override
@@ -808,6 +971,11 @@ public class RootUiCoordinator
         //  other than the mActivity. If the nulling calls are not necessary, we can remove them.
         mCallbackController.destroy();
         mMenuOrKeyboardActionController.unregisterMenuOrKeyboardActionHandler(this);
+        if (mBookmarkAllTabsHandler != null) {
+            mMenuOrKeyboardActionController.unregisterMenuOrKeyboardActionHandler(
+                    mBookmarkAllTabsHandler);
+            mBookmarkAllTabsHandler = null;
+        }
 
         destroyUnownedUserDataSuppliers();
         mActivityLifecycleDispatcher.unregister(this);
@@ -835,8 +1003,8 @@ public class RootUiCoordinator
             mMessageContainerCoordinator = null;
         }
 
-        if (mOverlayPanelManager != null) {
-            mOverlayPanelManager.removeObserver(mOverlayPanelManagerObserver);
+        if (mOverlayPanelManager != null && mPanelStateCallback != null) {
+            mOverlayPanelManager.getPanelStateSupplier().removeObserver(mPanelStateCallback);
         }
 
         if (mLayoutStateProvider != null) {
@@ -850,11 +1018,6 @@ public class RootUiCoordinator
             }
             mToolbarManager.destroy();
             mToolbarManager = null;
-        }
-
-        if (mOmniboxChipManager != null) {
-            mOmniboxChipManager.destroy();
-            mOmniboxChipManager = null;
         }
 
         if (mAdaptiveToolbarUiCoordinator != null) {
@@ -872,6 +1035,16 @@ public class RootUiCoordinator
             mAppMenuCoordinator.destroy();
         }
 
+        if (mToolbarThemeColorProvider != null) {
+            mToolbarThemeColorProvider.destroy();
+            mToolbarThemeColorProvider = null;
+        }
+
+        if (mAdjustedToolbarThemeColorProvider != null) {
+            mAdjustedToolbarThemeColorProvider.destroy();
+            mAdjustedToolbarThemeColorProvider = null;
+        }
+
         if (mTopUiThemeColorProvider != null) {
             mTopUiThemeColorProvider.destroy();
             mTopUiThemeColorProvider = null;
@@ -882,20 +1055,44 @@ public class RootUiCoordinator
             mAdjustedTopUiThemeColorProvider = null;
         }
 
-        if (mFindToolbarManager != null) mFindToolbarManager.removeObserver(mFindToolbarObserver);
+        if (mBottomUiThemeColorProvider != null) {
+            mBottomUiThemeColorProvider.destroy();
+            mBottomUiThemeColorProvider = null;
+        }
+
+        if (mIncognitoStateProvider != null) {
+            mIncognitoStateProvider.destroy();
+            mIncognitoStateProvider = null;
+        }
+
+        if (mFindToolbarManagerSupplier.hasValue()) {
+            FindToolbarManager manager = mFindToolbarManagerSupplier.get();
+            if (mFindToolbarObserver != null) {
+                manager.removeObserver(mFindToolbarObserver);
+                mFindToolbarObserver = null;
+            }
+            manager.destroy();
+        }
 
         var modalDialogManager = mModalDialogManagerSupplier.get();
         if (mModalDialogManagerObserver != null && modalDialogManager != null) {
             modalDialogManager.removeObserver(mModalDialogManagerObserver);
         }
 
+        EphemeralTabCoordinator ephemeralTabCoordinator = mEphemeralTabCoordinatorSupplier.get();
+        if (ephemeralTabCoordinator != null) {
+            ephemeralTabCoordinator.destroy();
+        }
+
         if (mBottomSheetManager != null) mBottomSheetManager.onDestroy();
-        if (mBottomSheetController != null) {
+
+        ManagedBottomSheetController bottomSheetController = getBottomSheetController();
+        if (bottomSheetController != null) {
             if (mBottomSheetObserver != null) {
-                mBottomSheetController.removeObserver(mBottomSheetObserver);
+                bottomSheetController.removeObserver(mBottomSheetObserver);
             }
-            BottomSheetControllerFactory.detach(mBottomSheetController);
-            mBottomSheetController.destroy();
+            BottomSheetControllerFactory.detach(bottomSheetController);
+            bottomSheetController.destroy();
         }
 
         ScrimManager scrimManager = mScrimManagerSupplier.get();
@@ -954,11 +1151,25 @@ public class RootUiCoordinator
             contextualSearchManager.destroy();
         }
 
-        BottomSheetSigninAndHistorySyncCoordinator signinAndHistorySyncCoordinator =
+        BottomSheetSigninAndHistorySyncCoordinator webSigninAndHistorySyncCoordinator =
                 mWebSigninAndHistorySyncCoordinatorSupplier.get();
         mWebSigninAndHistorySyncCoordinatorSupplier.destroy();
-        if (signinAndHistorySyncCoordinator != null) {
-            signinAndHistorySyncCoordinator.destroy();
+        if (webSigninAndHistorySyncCoordinator != null) {
+            webSigninAndHistorySyncCoordinator.destroy();
+        }
+
+        WebSigninRedirectCoordinator webSigninRedirectCoordinator =
+                mWebSigninRedirectCoordinatorSupplier.get();
+        mWebSigninRedirectCoordinatorSupplier.destroy();
+        if (webSigninRedirectCoordinator != null) {
+            webSigninRedirectCoordinator.destroy();
+        }
+
+        BottomSheetSigninAndHistorySyncCoordinator extensionsSigninAndHistorySyncCoordinator =
+                mExtensionsSigninAndHistorySyncCoordinatorSupplier.get();
+        mExtensionsSigninAndHistorySyncCoordinatorSupplier.destroy();
+        if (extensionsSigninAndHistorySyncCoordinator != null) {
+            extensionsSigninAndHistorySyncCoordinator.destroy();
         }
 
         if (mEdgeToEdgeController != null) {
@@ -974,18 +1185,40 @@ public class RootUiCoordinator
 
         if (mEdgeToEdgeBottomChin != null) {
             mEdgeToEdgeBottomChin.destroy();
+            mEdgeToEdgeBottomChin = null;
+        }
+
+        if (mEdgeToEdgeTopScalp != null) {
+            mEdgeToEdgeTopScalp.destroy();
+            mEdgeToEdgeTopScalp = null;
         }
 
         mTopInsetProvider.destroy();
+
+        if (mReaderModeTabObserver != null) {
+            mReaderModeTabObserver.destroy();
+            mReaderModeTabObserver = null;
+        }
 
         if (mReaderModeBottomSheetManager != null) {
             mReaderModeBottomSheetManager.destroy();
             mReaderModeBottomSheetManager = null;
         }
 
+        if (mAnchoredDialogCoordinator != null) {
+            AnchoredDialogCoordinatorProvider.detach(mAnchoredDialogCoordinator);
+            mAnchoredDialogCoordinator.destroy();
+            mAnchoredDialogCoordinator = null;
+        }
+
         if (mLinkHoverStatusBarCoordinator != null) {
             mLinkHoverStatusBarCoordinator.destroy();
             mLinkHoverStatusBarCoordinator = null;
+        }
+
+        if (mTabSharingToolbarUiCoordinator != null) {
+            mTabSharingToolbarUiCoordinator.destroy();
+            mTabSharingToolbarUiCoordinator = null;
         }
 
         if (mAutomotiveBackButtonToolbarCoordinator != null) {
@@ -1007,6 +1240,11 @@ public class RootUiCoordinator
             mDesktopWindowStateManager = null;
         }
 
+        if (mHandoffController != null) {
+            mHandoffController.destroy();
+            mHandoffController = null;
+        }
+
         mActivity = null;
     }
 
@@ -1017,8 +1255,14 @@ public class RootUiCoordinator
                 userDataHost, mDeviceLockActivityLauncherSupplier);
         ContextualSearchManagerSupplier.attach(userDataHost, mContextualSearchManagerSupplier);
         ReadAloudControllerSupplier.attach(userDataHost, mReadAloudControllerSupplier);
-        WebSigninAndHistorySyncCoordinatorSupplier.attach(
-                userDataHost, mWebSigninAndHistorySyncCoordinatorSupplier);
+        BottomSheetSigninAndHistorySyncCoordinatorSupplier.attachForFlow(
+                userDataHost, mWebSigninAndHistorySyncCoordinatorSupplier, SupplierFlow.WEB_SIGNIN);
+        WebSigninRedirectCoordinatorSupplier.attach(
+                userDataHost, mWebSigninRedirectCoordinatorSupplier);
+        BottomSheetSigninAndHistorySyncCoordinatorSupplier.attachForFlow(
+                userDataHost,
+                mExtensionsSigninAndHistorySyncCoordinatorSupplier,
+                SupplierFlow.EXTENSIONS);
     }
 
     private void destroyUnownedUserDataSuppliers() {
@@ -1027,8 +1271,11 @@ public class RootUiCoordinator
         DeviceLockActivityLauncherSupplier.destroy(mDeviceLockActivityLauncherSupplier);
         ContextualSearchManagerSupplier.destroy(mContextualSearchManagerSupplier);
         ReadAloudControllerSupplier.destroy(mReadAloudControllerSupplier);
-        WebSigninAndHistorySyncCoordinatorSupplier.destroy(
-                mWebSigninAndHistorySyncCoordinatorSupplier);
+        BottomSheetSigninAndHistorySyncCoordinatorSupplier.destroyForFlow(
+                mWebSigninAndHistorySyncCoordinatorSupplier, SupplierFlow.WEB_SIGNIN);
+        WebSigninRedirectCoordinatorSupplier.destroy(mWebSigninRedirectCoordinatorSupplier);
+        BottomSheetSigninAndHistorySyncCoordinatorSupplier.destroyForFlow(
+                mExtensionsSigninAndHistorySyncCoordinatorSupplier, SupplierFlow.EXTENSIONS);
     }
 
     @Override
@@ -1039,7 +1286,9 @@ public class RootUiCoordinator
     @Override
     public void onInflationComplete() {
         mScrimManagerSupplier.set(buildScrimWidget());
-        initFindToolbarManager();
+        if (!ChromeFeatureList.sAndroidStartupImprovements.isEnabled()) {
+            mFindToolbarManagerSupplier.get();
+        }
         initializeToolbar();
     }
 
@@ -1062,26 +1311,8 @@ public class RootUiCoordinator
         }
         new ChromeActionModeHandler(
                 mActivityTabProvider,
-                (searchText) -> {
-                    if (mTabModelSelectorSupplier.get() == null) return;
-
-                    String query =
-                            ActionModeCallbackHelper.sanitizeQuery(
-                                    searchText, ActionModeCallbackHelper.MAX_SEARCH_QUERY_LENGTH);
-                    if (TextUtils.isEmpty(query)) return;
-
-                    Tab tab = mActivityTabProvider.get();
-                    TrackerFactory.getTrackerForProfile(tab.getProfile())
-                            .notifyEvent(EventConstants.WEB_SEARCH_PERFORMED);
-
-                    mTabModelSelectorSupplier
-                            .get()
-                            .openNewTab(
-                                    generateUrlParamsForSearch(tab, query),
-                                    TabLaunchType.FROM_LONGPRESS_FOREGROUND,
-                                    tab,
-                                    tab.isIncognito());
-                },
+                new WebSearchDelegate(mActivityTabProvider, mTabModelSelectorSupplier)
+                        ::performSearch,
                 showWebSearchInActionMode(),
                 mShareDelegateSupplier,
                 mBrowserControlsManager,
@@ -1126,6 +1357,8 @@ public class RootUiCoordinator
     @Override
     @CallSuper
     public void onFinishNativeInitialization() {
+        TabModelSelector tabModelSelector = mTabModelSelectorSupplier.asNonNull().get();
+        mIncognitoStateProvider.setTabModelSelector(tabModelSelector);
         Profile profile = mProfileSupplier.get();
         if (profile != null) {
             initProfileDependentFeatures(profile);
@@ -1135,13 +1368,12 @@ public class RootUiCoordinator
                     mCallbackController.makeCancelable(this::initProfileDependentFeatures));
         }
 
-        if (ChromeFeatureList.sEnableExclusiveAccessManager.isEnabled()) {
-            mExclusiveAccessManager.initialize(
-                    mTabModelSelectorSupplier.get(), mActivity, mActivityTabProvider);
-        }
+        assumeNonNull(mExclusiveAccessManager);
+        mExclusiveAccessManager.initialize(tabModelSelector, mWindowAndroid, mActivityTabProvider);
 
         initMessagesInfra();
         initScrollCapture();
+        assumeNonNull(mAdaptiveToolbarUiCoordinator);
         mAdaptiveToolbarUiCoordinator.onFinishNativeInitialization();
 
         EdgeToEdgeUtils.recordEligibilityForEveryStart(mActivity);
@@ -1153,48 +1385,27 @@ public class RootUiCoordinator
                     new EdgeToEdgeControllerCreator(
                             new WeakReference<Activity>(mActivity),
                             mWindowAndroid.getInsetObserver(),
-                            this::initializeEdgeToEdgeController);
+                            this::initializeEdgeToEdgeController,
+                            supportsTopInset());
         } else {
             initializeEdgeToEdgeController();
         }
 
-        if (EphemeralTabCoordinator.isSupported()) {
-            Supplier<TabCreator> tabCreator =
-                    () ->
-                            mTabCreatorManagerSupplier
-                                    .get()
-                                    .getTabCreator(
-                                            mTabModelSelectorSupplier.get().isIncognitoSelected());
-            ContextMenuPopulatorFactory contextMenuPopulatorFactory =
-                    new ChromeContextMenuPopulatorFactory(
-                            /* itemDelegate= */ null,
-                            mShareDelegateSupplier,
-                            ChromeContextMenuPopulator.ContextMenuMode.THIN_WEB_VIEW,
-                            /* customContentActions= */ Collections.emptyList());
-            mEphemeralTabCoordinatorSupplier.set(
-                    new EphemeralTabCoordinator(
-                            mActivity,
-                            mWindowAndroid,
-                            mActivity.getWindow().getDecorView(),
-                            mActivityTabProvider,
-                            tabCreator,
-                            getBottomSheetController(),
-                            contextMenuPopulatorFactory));
-        }
-        TabModelSelector tabModelSelector = mTabModelSelectorSupplier.get();
+        initEphemeralTabCoordinator();
         ReadAloudController controller =
                 new ReadAloudController(
                         mActivity,
                         mProfileSupplier,
                         tabModelSelector.getModel(/* incognito= */ false),
                         tabModelSelector.getModel(/* incognito= */ true),
-                        getBottomSheetController(),
+                        assertNonNull(getBottomSheetController()),
                         mBottomControlsStacker,
                         mLayoutManagerSupplier,
                         mWindowAndroid,
                         mActivityLifecycleDispatcher,
                         mLayoutStateProviderOneShotSupplier,
-                        mFullscreenManager);
+                        mFullscreenManager,
+                        getSideUiStateProviderSupplier());
         mReadAloudControllerSupplier.set(controller);
         mReadAloudContextualSearchObserver =
                 new ContextualSearchObserver() {
@@ -1212,14 +1423,10 @@ public class RootUiCoordinator
         if (contextualSearchManager != null) {
             contextualSearchManager.addObserver(mReadAloudContextualSearchObserver);
         }
-        if (DomDistillerFeatures.sReaderModeDistillInApp.isEnabled()) {
-            mReaderModeBottomSheetManager =
-                    new ReaderModeBottomSheetManager(
-                            mActivity,
-                            getBottomSheetController(),
-                            mActivityTabProvider,
-                            mBrowserControlsManager,
-                            mTopUiThemeColorProvider);
+        if (!ChromeFeatureList.sAndroidStartupImprovements.isEnabled()) {
+            initReaderModeBottomSheetManager();
+        } else {
+            initReaderModeBottomSheetLazyObserver();
         }
 
         if (DeviceInfo.isAutomotive()) {
@@ -1228,13 +1435,16 @@ public class RootUiCoordinator
                             mActivity,
                             mActivity.findViewById(R.id.automotive_base_frame_layout),
                             mFullscreenManager,
-                            mCompositorViewHolderSupplier.get(),
+                            mCompositorViewHolderSupplier.asNonNull().get(),
                             mBackPressManager);
         }
 
-        if (mWindowAndroid.getInsetObserver() != null
-                && NtpCustomizationUtils.canEnableEdgeToEdgeForCustomizedTheme(
-                        mWindowAndroid, mIsTablet)) {
+        // TODO(crbug.com/498302496): Remove TopInsetCoordinator creation and
+        // TransitiveTopInsetProvider once sEdgeToEdgeTopInset is fully launched and
+        // TopInsetCoordinator is deleted.
+        if (!EdgeToEdgeUtils.isEdgeToEdgeRefactorEnabled()
+                && mWindowAndroid.getInsetObserver() != null
+                && NtpCustomizationUtils.supportsEnableEdgeToEdgeOnTop(mWindowAndroid, mIsTablet)) {
             // Only create TopInsetCoordinator if there's a valid TransitiveTopInsetProvider
             // available. TopInsetCoordinator registers a listener with the singleton
             // NtpCustomizationConfigManager, which must be removed via destroy(). The destroy()
@@ -1254,15 +1464,116 @@ public class RootUiCoordinator
                 transitiveTopInsetProvider.set(topInsetCoordinator);
             }
         }
-        if (ChromeFeatureList.isEnabled(ChromeFeatureList.LINK_HOVER_STATUS_BAR)) {
+
+        // Temporarily disable LinkHoverStatusBar on non-desktop devices.
+        // TODO(b/542488395): Enable this on non-desktop devices.
+        if (DeviceInfo.isDesktop()
+                && ChromeFeatureList.isEnabled(ChromeFeatureList.LINK_HOVER_STATUS_BAR)) {
             ViewStub statusBarStub = mActivity.findViewById(R.id.link_hover_status_bar_stub);
             mLinkHoverStatusBarCoordinator =
                     new LinkHoverStatusBarCoordinator(
                             mActivity, mActivityTabProvider.asObservable(), statusBarStub);
         }
+
+        mAnchoredDialogCoordinator =
+                new AnchoredDialogCoordinator(
+                        mActivity,
+                        mCompositorViewHolderSupplier.asNonNull().get(),
+                        () -> mBrowserControlsManager.getContentOffset());
+        AnchoredDialogCoordinatorProvider.attach(mWindowAndroid, mAnchoredDialogCoordinator);
+
+        ViewGroup controlContainer = (ViewGroup) mActivity.findViewById(R.id.control_container);
+        if (ChromeFeatureList.sTabSharingToolbarAndroid.isEnabled() && controlContainer != null) {
+            mTabSharingToolbarUiCoordinator =
+                    new TabSharingToolbarUiCoordinator(
+                            mActivity, controlContainer, mTopControlsStacker, mActivityTabProvider);
+        }
+    }
+
+    private void initReaderModeBottomSheetManager() {
+        if (mReaderModeBottomSheetManager != null) return;
+        mReaderModeBottomSheetManager =
+                new ReaderModeBottomSheetManager(
+                        mActivity,
+                        assertNonNull(getBottomSheetController()),
+                        mActivityTabProvider,
+                        mBrowserControlsManager,
+                        mTopUiThemeColorProvider);
+        if (mReaderModeTabObserver != null) {
+            mReaderModeTabObserver.destroy();
+            mReaderModeTabObserver = null;
+        }
+    }
+
+    private void initReaderModeBottomSheetLazyObserver() {
+        Tab currentTab = mActivityTabProvider.get();
+        if (currentTab != null && WebDistillerUrlUtils.isDistilledPage(currentTab.getUrl())) {
+            initReaderModeBottomSheetManager();
+            return;
+        }
+
+        CurrentTabObserver observer =
+                new CurrentTabObserver(
+                        mActivityTabProvider.asObservable(),
+                        new TabObserver() {
+                            @Override
+                            public void onDidFinishNavigationInPrimaryMainFrame(
+                                    Tab tab, NavigationHandle navigationHandle) {
+                                if (navigationHandle.hasCommitted()
+                                        && navigationHandle.isInPrimaryMainFrame()
+                                        && WebDistillerUrlUtils.isDistilledPage(tab.getUrl())) {
+                                    initReaderModeBottomSheetManager();
+                                }
+                            }
+                        },
+                        (@Nullable Tab tab) -> {
+                            if (tab != null && WebDistillerUrlUtils.isDistilledPage(tab.getUrl())) {
+                                initReaderModeBottomSheetManager();
+                            }
+                        });
+
+        if (mReaderModeBottomSheetManager != null) {
+            observer.destroy();
+        } else {
+            mReaderModeTabObserver = observer;
+        }
+    }
+
+    private void initEphemeralTabCoordinator() {
+        if (EphemeralTabCoordinator.isSupported()) {
+            Supplier<TabCreator> tabCreator =
+                    () ->
+                            mTabCreatorManagerSupplier
+                                    .asNonNull()
+                                    .get()
+                                    .getTabCreator(
+                                            mTabModelSelectorSupplier
+                                                    .asNonNull()
+                                                    .get()
+                                                    .isIncognitoSelected());
+            ContextMenuPopulatorFactory contextMenuPopulatorFactory =
+                    new ChromeContextMenuPopulatorFactory(
+                            /* itemDelegate= */ null,
+                            mShareDelegateSupplier,
+                            ChromeContextMenuPopulator.ContextMenuMode.THIN_WEB_VIEW,
+                            /* customContentActions= */ Collections.emptyList());
+            mEphemeralTabCoordinatorSupplier.set(
+                    new EphemeralTabCoordinator(
+                            mActivity,
+                            mWindowAndroid,
+                            mActivity.getWindow().getDecorView(),
+                            mActivityTabProvider,
+                            tabCreator,
+                            assertNonNull(getBottomSheetController()),
+                            contextMenuPopulatorFactory));
+        }
     }
 
     protected boolean isContextualSearchEnabled() {
+        // Caution: this cannot return anything else. A lot of code implicitly assumes the
+        // mContextualSearchManager is always available.
+        // Only special cases can currently override this value - ones where no logic ever
+        // calls `assumeNonNull` on `mContextualSearchManagerSupplier`.
         return true;
     }
 
@@ -1279,7 +1590,7 @@ public class RootUiCoordinator
                         mFullscreenManager,
                         mBrowserControlsManager,
                         mWindowAndroid,
-                        mTabModelSelectorSupplier.get(),
+                        mTabModelSelectorSupplier.asNonNull().get(),
                         mEdgeToEdgeControllerSupplier));
     }
 
@@ -1292,15 +1603,16 @@ public class RootUiCoordinator
                 controlContainerHeightId == ActivityUtils.NO_RESOURCE_ID
                         ? 0f
                         : mActivity.getResources().getDimension(controlContainerHeightId);
+
+        assert mLayoutManager != null;
+
         manager.initialize(
                 mActivity.findViewById(android.R.id.content),
                 mLayoutManager,
-                getBottomSheetController(),
-                mCompositorViewHolderSupplier.get(),
+                mCompositorViewHolderSupplier.asNonNull().get(),
                 toolbarHeightDp,
-                mToolbarManager,
+                assertNonNull(mToolbarManager),
                 canContextualSearchPromoteToNewTab(),
-                mIntentRequestTracker,
                 getDesktopWindowStateManager(),
                 mBottomControlsStacker);
     }
@@ -1320,9 +1632,7 @@ public class RootUiCoordinator
     public void hideContextualSearch() {
         var manager = mContextualSearchManagerSupplier.get();
         if (manager != null) {
-            mContextualSearchManagerSupplier
-                    .get()
-                    .hideContextualSearch(OverlayPanel.StateChangeReason.UNKNOWN);
+            manager.hideContextualSearch(OverlayPanel.StateChangeReason.UNKNOWN);
         }
     }
 
@@ -1343,7 +1653,10 @@ public class RootUiCoordinator
         if (currentTab == null) return;
 
         TabCreator tabCreator =
-                mTabCreatorManagerSupplier.get().getTabCreator(currentTab.isIncognito());
+                mTabCreatorManagerSupplier
+                        .asNonNull()
+                        .get()
+                        .getTabCreator(currentTab.isIncognito());
         if (tabCreator == null) return;
 
         tabCreator.createNewTab(
@@ -1357,9 +1670,17 @@ public class RootUiCoordinator
     protected void initProfileDependentFeatures(Profile currentlySelectedProfile) {
         Profile originalProfile = currentlySelectedProfile.getOriginalProfile();
 
-        if (SigninFeatureMap.getInstance().isActivitylessSigninAllEntryPointEnabled()) {
-            initBottomSheetSigninAndHistorySyncController(originalProfile);
+        if (ChromeFeatureList.isEnabled(ChromeFeatureList.CROSS_DEVICE_TASK_HANDOFF)
+                && Build.VERSION.SDK_INT >= HANDOFF_SDK_VERSION) {
+            // TODO(crbug.com/444503472) Verify handoff works in custom tabs.
+            mHandoffController =
+                    new HandoffController(
+                            mActivity,
+                            mTabModelSelectorSupplier.asNonNull().get(),
+                            mActivityTabProvider);
         }
+
+        initBottomSheetSigninAndHistorySyncControllers(originalProfile);
 
         // Setup IncognitoReauthController as early as possible, to show the re-auth screen.
         if (IncognitoReauthManager.isIncognitoReauthFeatureAvailable()) {
@@ -1371,9 +1692,7 @@ public class RootUiCoordinator
                         getPrimaryDisplaySizeInInches(), originalProfile, mActivity)) {
             // TODO(crbug.com/40856393): Remove this explicit load when this bug is addressed.
             if (mActivityTabProvider != null && mActivityTabProvider.get() != null) {
-                mActivityTabProvider
-                        .get()
-                        .loadIfNeeded(TabLoadIfNeededCaller.ON_FINISH_NATIVE_INITIALIZATION);
+                mActivityTabProvider.get().loadIfNeeded(/* forceBackingSize= */ false);
             }
         }
 
@@ -1458,31 +1777,50 @@ public class RootUiCoordinator
                         mActivityTabProvider,
                         mLayoutStateProviderOneShotSupplier,
                         mModalDialogManagerSupplier,
-                        getBottomSheetController(),
+                        assertNonNull(getBottomSheetController()),
                         mActivityLifecycleDispatcher,
                         mMessageDispatcher);
         mMessageDispatcher.setDelegate(mMessageQueueMediator);
         MessagesFactory.attachMessageDispatcher(mWindowAndroid, mMessageDispatcher);
     }
 
-    private void initBottomSheetSigninAndHistorySyncController(Profile profile) {
+    private void initBottomSheetSigninAndHistorySyncControllers(Profile profile) {
         // SigninAndHistorySyncActivityLauncher requires a OneshotSupplier<Profile>.
         // A local supplier is created here to wrap the provided profile and satisfy the API.
         OneshotSupplierImpl<Profile> profileSupplier = new OneshotSupplierImpl<>();
         profileSupplier.set(profile);
-        mWebSigninAndHistorySyncCoordinatorSupplier.set(
+        if (SigninFeatureMap.getInstance().isActivitylessSigninAllEntryPointEnabled()) {
+            mWebSigninAndHistorySyncCoordinatorSupplier.set(
+                    SigninAndHistorySyncActivityLauncherImpl.get()
+                            .createBottomSheetSigninCoordinatorAndObserveAddAccountResult(
+                                    mWindowAndroid,
+                                    mActivity,
+                                    mActivityResultTracker,
+                                    new WebSigninAccountPickerDelegate(
+                                            profile,
+                                            mTabModelSelectorSupplier.asNonNull().get(),
+                                            new WebSigninTrackerBridge.Factory()),
+                                    assertNonNull(mDeviceLockActivityLauncherSupplier.get()),
+                                    profileSupplier,
+                                    getBottomSheetControllerSupplier().asNonNull(),
+                                    mModalDialogManagerSupplier,
+                                    mSnackbarManagerSupplier,
+                                    SigninAccessPoint.WEB_SIGNIN));
+        }
+        mExtensionsSigninAndHistorySyncCoordinatorSupplier.set(
                 SigninAndHistorySyncActivityLauncherImpl.get()
                         .createBottomSheetSigninCoordinatorAndObserveAddAccountResult(
                                 mWindowAndroid,
                                 mActivity,
                                 mActivityResultTracker,
-                                new WebSigninAccountPickerDelegate(new WebSigninBridge.Factory()),
-                                mDeviceLockActivityLauncherSupplier.get(),
+                                new ExtensionsSigninDelegate(
+                                        profile, new WebSigninTrackerBridge.Factory()),
+                                assertNonNull(mDeviceLockActivityLauncherSupplier.get()),
                                 profileSupplier,
-                                this::getBottomSheetController,
-                                mModalDialogManagerSupplier.get(),
-                                mSnackbarManagerSupplier.get(),
-                                SigninAccessPoint.WEB_SIGNIN));
+                                getBottomSheetControllerSupplier().asNonNull(),
+                                mModalDialogManagerSupplier,
+                                mSnackbarManagerSupplier,
+                                SigninAccessPoint.EXTENSIONS));
     }
 
     private void initIncognitoReauthController(Profile profile) {
@@ -1492,7 +1830,7 @@ public class RootUiCoordinator
                 : "Sub-classes need to provide a valid factory instance.";
         mIncognitoReauthController =
                 new IncognitoReauthControllerImpl(
-                        mTabModelSelectorSupplier.get(),
+                        mTabModelSelectorSupplier.asNonNull().get(),
                         mActivityLifecycleDispatcher,
                         mLayoutStateProviderOneShotSupplier,
                         mProfileSupplier,
@@ -1514,11 +1852,12 @@ public class RootUiCoordinator
      * This method is meant to be overridden for sub-classes which needs to provide an incognito
      * re-auth view.
      *
+     * @param profile The current active profile.
      * @return {@link IncognitoReauthCoordinatorFactory} instance.
      */
     protected IncognitoReauthCoordinatorFactory getIncognitoReauthCoordinatorFactory(
             Profile profile) {
-        return null;
+        throw new UnsupportedOperationException();
     }
 
     private void initMerchantTrustSignals(Profile profile) {
@@ -1528,7 +1867,7 @@ public class RootUiCoordinator
                     new MerchantTrustSignalsCoordinator(
                             mActivity,
                             mWindowAndroid,
-                            getBottomSheetController(),
+                            assertNonNull(getBottomSheetController()),
                             mActivity.getWindow().getDecorView(),
                             MessageDispatcherProvider.from(mWindowAndroid),
                             mActivityTabProvider.asObservable(),
@@ -1554,21 +1893,9 @@ public class RootUiCoordinator
     }
 
     /** Returns the supplier of {@link MerchantTrustSignalsCoordinator}. */
-    public Supplier<MerchantTrustSignalsCoordinator> getMerchantTrustSignalsCoordinatorSupplier() {
+    public MonotonicObservableSupplier<MerchantTrustSignalsCoordinator>
+            getMerchantTrustSignalsCoordinatorSupplier() {
         return mMerchantTrustSignalsCoordinatorSupplier;
-    }
-
-    /** Generate the LoadUrlParams necessary to load the specified search query. */
-    private static LoadUrlParams generateUrlParamsForSearch(Tab tab, String query) {
-        Profile profile = tab.getProfile();
-        TemplateUrlService service = TemplateUrlServiceFactory.getForProfile(profile);
-        String url = service.getUrlForSearchQuery(query);
-        String headers = GeolocationHeader.getGeoHeader(url, profile, service);
-
-        LoadUrlParams loadUrlParams = new LoadUrlParams(url);
-        loadUrlParams.setVerbatimHeaders(headers);
-        loadUrlParams.setTransitionType(PageTransition.GENERATED);
-        return loadUrlParams;
     }
 
     /**
@@ -1611,18 +1938,25 @@ public class RootUiCoordinator
         } else if (id == R.id.find_in_page_id) {
             Tab tab = mActivityTabProvider.get();
             // PDF pages require Android pdf viewer API to "find in page".
-            if (tab != null && tab.isNativePage() && tab.getNativePage().isPdf()) {
-                NativePage pdfPage = tab.getNativePage();
-                assert pdfPage instanceof PdfPage;
-                return ((PdfPage) pdfPage).findInPage();
+            if (tab != null) {
+                NativePage nativePage = tab.getNativePage();
+                if (nativePage != null && nativePage.isPdf()) {
+                    assert nativePage instanceof PdfPage;
+                    return ((PdfPage) nativePage).findInPage();
+                }
             }
 
-            if (mFindToolbarManager == null) return false;
-
-            mFindToolbarManager.showToolbar();
+            FindToolbarManager findToolbarManager = getOrCreateFindToolbarManager();
+            // Null only after destroy(). Report the action as handled anyway: there is nothing to
+            // show, and no other (equally torn down) handler should get a chance to act on it.
+            if (findToolbarManager == null) return true;
+            findToolbarManager.showToolbar();
 
             if (fromMenu) {
                 RecordUserAction.record("MobileMenuFindInPage");
+                if (tab == null) {
+                    return true;
+                }
                 WebContents webContents = tab.getWebContents();
                 assert webContents != null;
                 new UkmRecorder(webContents, "MobileMenu.FindInPage")
@@ -1632,24 +1966,47 @@ public class RootUiCoordinator
                 RecordUserAction.record("MobileShortcutFindInPage");
             }
             return true;
+        } else if (id == R.id.lens_overlay_menu_id) {
+            Tab tab = mActivityTabProvider.get();
+            if (tab != null && tab.getWebContents() != null) {
+                LensOverlayCoordinator.getOrCreateForTab(tab)
+                        .start(LensOverlayInvocationSource.APP_MENU);
+                RecordUserAction.record("MobileMenuLensOverlay");
+            }
+            return true;
+        } else if (id == R.id.ask_google_about_page_menu_id) {
+            Tab tab = mActivityTabProvider.get();
+            if (tab != null && tab.getWebContents() != null) {
+                ContextualTasksUtils.openAskGoogleAboutThisPage(
+                        tab, LensOverlayInvocationSource.APP_MENU_ASK_GOOGLE);
+                RecordUserAction.record("MobileMenuAskGoogleAboutThisPage");
+            }
+            return true;
         } else if (id == R.id.share_menu_id || id == R.id.direct_share_menu_id) {
             onShareMenuItemSelected(id == R.id.direct_share_menu_id);
             return true;
         } else if (id == R.id.paint_preview_show_id) {
             DemoPaintPreview.showForTab(mActivityTabProvider.get());
+            RecordUserAction.record("MobileMenuPaintPreview");
             return true;
         } else if (id == R.id.get_image_descriptions_id) {
-            WebContents webContents = mActivityTabProvider.get().getWebContents();
-            assert webContents != null;
-            ImageDescriptionsController.getInstance()
-                    .onImageDescriptionsMenuItemSelected(
-                            mActivity, mModalDialogManagerSupplier.get(), webContents);
+            Tab tab = mActivityTabProvider.get();
+            if (tab != null) {
+                WebContents webContents = tab.getWebContents();
+                assert webContents != null;
+                ImageDescriptionsController.getInstance()
+                        .onImageDescriptionsMenuItemSelected(
+                                mActivity, mModalDialogManagerSupplier.get(), webContents);
+            }
             return true;
         } else if (id == R.id.page_zoom_id) {
             Tab tab = mActivityTabProvider.get();
+            assumeNonNull(tab);
             TrackerFactory.getTrackerForProfile(tab.getProfile())
                     .notifyEvent(EventConstants.PAGE_ZOOM_OPENED);
             mPageZoomBarCoordinator.show(tab.getWebContents());
+        } else if (id == R.id.fullscreen_button) {
+            mPageZoomManager.enterImmersiveMode();
         } else if (id == R.id.open_with_id) {
             Tab tab = mActivityTabProvider.get();
             assert tab != null && tab.isNativePage() && tab.getNativePage() instanceof PdfPage;
@@ -1682,6 +2039,18 @@ public class RootUiCoordinator
                     return result != null && result;
                 }
             }
+        } else if (id == R.id.focus_app_menu_button || id == R.id.focus_toolbar) {
+            if (mToolbarManager == null) return false;
+            if (id == R.id.focus_app_menu_button) {
+                View menuButtonView = mToolbarManager.getMenuButtonView();
+                if (menuButtonView != null) {
+                    menuButtonView.requestFocus();
+                    return true;
+                }
+                return false;
+            }
+            mToolbarManager.requestFocus();
+            return true;
         }
         return false;
     }
@@ -1690,7 +2059,7 @@ public class RootUiCoordinator
 
     @Override
     public boolean canShowAppMenu() {
-        // TODO(https:crbug.com/931496): Eventually the ContextualSearchManager,
+        // TODO(https:crbug.com/40613711): Eventually the ContextualSearchManager,
         // EphemeralTabCoordinator, and FindToolbarManager will all be owned by this class.
 
         // Do not show the menu if Contextual Search panel is opened.
@@ -1700,8 +2069,9 @@ public class RootUiCoordinator
         }
 
         // Do not show the menu if we are in find in page view.
-        if (mFindToolbarManager != null
-                && mFindToolbarManager.isShowing()
+        FindToolbarManager findToolbarManager = getFindToolbarManager();
+        if (findToolbarManager != null
+                && findToolbarManager.isShowing()
                 && !DeviceFormFactor.isNonMultiDisplayContextOnTablet(mActivity)) {
             return false;
         }
@@ -1709,8 +2079,8 @@ public class RootUiCoordinator
         return true;
     }
 
-    /** Returns the {@link MenuButtonCoordinator.VisibilityDelegate}. */
-    protected MenuButtonCoordinator.@Nullable VisibilityDelegate getMenuButtonVisibilityDelegate() {
+    /** Returns the {@link VisibilityDelegate}. */
+    protected @Nullable VisibilityDelegate getMenuButtonVisibilityDelegate() {
         return null;
     }
 
@@ -1734,17 +2104,18 @@ public class RootUiCoordinator
     protected void onLayoutManagerAvailable(LayoutManagerImpl layoutManager) {
         mLayoutManager = layoutManager;
         if (mOverlayPanelManager != null) {
-            mOverlayPanelManager.removeObserver(mOverlayPanelManagerObserver);
+            assumeNonNull(mPanelStateCallback);
+            mOverlayPanelManager.getPanelStateSupplier().removeObserver(mPanelStateCallback);
         }
         mOverlayPanelManager = layoutManager.getOverlayPanelManager();
 
-        if (mOverlayPanelManagerObserver == null) {
-            mOverlayPanelManagerObserver =
-                    new OverlayPanelManager.OverlayPanelManagerObserver() {
-                        @Override
-                        public void onOverlayPanelShown() {
-                            if (mFindToolbarManager != null) {
-                                mFindToolbarManager.hideToolbar(false);
+        if (mPanelStateCallback == null) {
+            mPanelStateCallback =
+                    state -> {
+                        if (state != PanelState.CLOSED) {
+                            FindToolbarManager findToolbarManager = getFindToolbarManager();
+                            if (findToolbarManager != null) {
+                                findToolbarManager.hideToolbar(false);
                             }
 
                             if (mPageZoomBarCoordinator != null) {
@@ -1752,13 +2123,12 @@ public class RootUiCoordinator
                                 mPageZoomBarCoordinator.hide();
                             }
                         }
-
-                        @Override
-                        public void onOverlayPanelHidden() {}
                     };
         }
 
-        mOverlayPanelManager.addObserver(mOverlayPanelManagerObserver);
+        mOverlayPanelManager
+                .getPanelStateSupplier()
+                .addSyncObserverAndCallIfNonNull(mPanelStateCallback);
     }
 
     protected AdaptiveToolbarBehavior createAdaptiveToolbarBehavior(
@@ -1770,6 +2140,7 @@ public class RootUiCoordinator
      * Constructs {@link ToolbarManager} and the handler necessary for controlling the menu on the
      * {@link Toolbar}.
      */
+    @EnsuresNonNull("mToolbarManager")
     protected void initializeToolbar() {
         try (TraceEvent te = TraceEvent.scoped("RootUiCoordinator.initializeToolbar")) {
             final View controlContainer = mActivity.findViewById(R.id.control_container);
@@ -1805,21 +2176,26 @@ public class RootUiCoordinator
                     createAdaptiveToolbarBehavior(trackerSupplier),
                     mActivityLifecycleDispatcher,
                     mTabModelSelectorSupplier,
-                    getBottomSheetController(),
+                    assertNonNull(getBottomSheetController()),
                     SupplierUtils.asNonNull(mSnackbarManagerSupplier),
-                    mTabBookmarkerSupplier,
+                    mTabBookmarkerSupplier.asNonNull(),
                     mProfileSupplier,
                     mBookmarkModelSupplier,
                     mReadAloudControllerSupplier,
                     mShareDelegateSupplier,
-                    /* onShareRunnable= */ () ->
-                            mToolbarManager.setUrlBarFocus(false, OmniboxFocusReason.UNFOCUS),
+                    /* onShareRunnable= */ () -> {
+                        assertNonNull(mToolbarManager).endFuseboxInput();
+                    },
+                    /* onSigninTapped= */ () -> {
+                        assertNonNull(mToolbarManager).endFuseboxInput();
+                    },
                     mWindowAndroid,
                     mActivityResultTracker,
-                    mDeviceLockActivityLauncherSupplier.get(),
+                    assertNonNull(mDeviceLockActivityLauncherSupplier.get()),
                     trackerSupplier,
                     mScrimManagerSupplier.asNonNull(),
-                    mReaderModeIphControllerSupplier);
+                    mReaderModeIphControllerSupplier,
+                    mToolbarContainer);
 
             var omniboxActionDelegate =
                     new OmniboxActionDelegateImpl(
@@ -1846,27 +2222,28 @@ public class RootUiCoordinator
                             () -> {
                                 PasswordManagerLauncher.showPasswordSettings(
                                         mActivity,
-                                        mProfileSupplier.get(),
+                                        mProfileSupplier.asNonNull().get(),
                                         ManagePasswordsReferrer.CHROME_SETTINGS,
                                         mModalDialogManagerSupplier.get(),
                                         /* managePasskeys= */ false);
                             },
                             // Open Quick Delete Dialog callback:
                             () -> {
+                                Profile profile = mProfileSupplier.asNonNull().get();
                                 TabModelSelectorBase tabModelSelector =
-                                        ArchivedTabModelOrchestrator.getForProfile(
-                                                        mProfileSupplier.get())
+                                        ArchivedTabModelOrchestrator.getForProfile(profile)
                                                 .getTabModelSelector();
                                 assert tabModelSelector != null;
                                 QuickDeleteController quickDeleteController =
                                         new QuickDeleteController(
                                                 mActivity,
                                                 new QuickDeleteDelegateImpl(
-                                                        mProfileSupplier, mTabSwitcherSupplier),
+                                                        profile.getOriginalProfile(),
+                                                        mTabSwitcherSupplier),
                                                 mModalDialogManagerSupplier.get(),
                                                 assertNonNull(mSnackbarManagerSupplier.get()),
                                                 mLayoutManager,
-                                                mTabModelSelectorSupplier.get(),
+                                                mTabModelSelectorSupplier.asNonNull().get(),
                                                 tabModelSelector);
                                 quickDeleteController.showDialog();
                             },
@@ -1881,17 +2258,19 @@ public class RootUiCoordinator
                             mFullscreenManager,
                             mEdgeToEdgeControllerSupplier,
                             mToolbarContainer,
-                            mCompositorViewHolderSupplier.get(),
+                            mCompositorViewHolderSupplier.asNonNull().get(),
                             urlFocusChangedCallback,
-                            mTopUiThemeColorProvider,
-                            mAdjustedTopUiThemeColorProvider,
+                            mToolbarThemeColorProvider,
+                            mAdjustedToolbarThemeColorProvider,
+                            mBottomUiThemeColorProvider,
+                            mIncognitoStateProvider,
                             mTabObscuringHandlerSupplier.get(),
                             mShareDelegateSupplier,
                             mAdaptiveToolbarUiCoordinator.getButtonDataProviders(),
                             mActivityTabProvider,
                             getScrimManager(),
                             mActionModeControllerCallback,
-                            mFindToolbarManager,
+                            mFindToolbarManagerSupplier,
                             mProfileSupplier,
                             mBookmarkModelSupplier,
                             mLayoutStateProviderOneShotSupplier,
@@ -1901,16 +2280,19 @@ public class RootUiCoordinator
                             mOmniboxFocusStateSupplier,
                             mPromoShownOneshotSupplier,
                             mWindowAndroid,
+                            mActivityResultTracker,
+                            assertNonNull(mDeviceLockActivityLauncherSupplier.get()),
                             mChromeAndroidTaskSupplier,
                             mIsInOverviewModeSupplier,
                             mModalDialogManagerSupplier,
                             mStatusBarColorController,
                             mAppMenuDelegate,
                             mActivityLifecycleDispatcher,
-                            mBottomSheetController,
+                            mMultiWindowModeStateDispatcher,
+                            assertNonNull(getBottomSheetController()),
                             getDataSharingTabManager(),
-                            mTabContentManagerSupplier.get(),
-                            mTabCreatorManagerSupplier.get(),
+                            assertNonNull(mTabContentManagerSupplier.get()),
+                            mTabCreatorManagerSupplier.asNonNull().get(),
                             getMerchantTrustSignalsCoordinatorSupplier(),
                             omniboxActionDelegate,
                             mEphemeralTabCoordinatorSupplier,
@@ -1921,7 +2303,6 @@ public class RootUiCoordinator
                             mTopControlsLockCoordinator != null
                                     ? mTopControlsLockCoordinator.getDeferredLockingTokenJar()
                                     : null,
-                            getMultiInstanceManager(),
                             mTabBookmarkerSupplier,
                             getMenuButtonVisibilityDelegate(),
                             mTopControlsStacker,
@@ -1929,7 +2310,13 @@ public class RootUiCoordinator
                             mXrSpaceModeObservableSupplier,
                             mPageZoomManager,
                             assertNonNull(mSnackbarManagerSupplier.get()),
-                            mOmniboxChipManager);
+                            mOmniboxChipManager,
+                            mBottomBarHostManager,
+                            mActionRegistry,
+                            (preventClose, invocationSource) ->
+                                    toggleGlic(preventClose, invocationSource),
+                            shouldSuppressTabStripAtStart(),
+                            getHubManagerSupplier());
             if (!mSupportsAppMenuSupplier.getAsBoolean()) {
                 mToolbarManager.getToolbar().disableMenuButton();
             }
@@ -1946,8 +2333,15 @@ public class RootUiCoordinator
     }
 
     protected void addVoiceSearchAdaptiveButton(Supplier<@Nullable Tracker> trackerSupplier) {
+        if (mAdaptiveToolbarUiCoordinator == null) {
+            assert mActivity == null
+                    : "mAdaptiveToolbarUiCoordinator was null but RootUiCoordinator was not"
+                            + " destroyed";
+            return;
+        }
+
         mAdaptiveToolbarUiCoordinator.addVoiceSearchAdaptiveButton(
-                () -> mToolbarManager.getVoiceRecognitionHandler(), trackerSupplier);
+                () -> assumeNonNull(mToolbarManager).getVoiceRecognitionHandler(), trackerSupplier);
     }
 
     /**
@@ -1966,6 +2360,9 @@ public class RootUiCoordinator
 
     protected void onScrimColorChanged(@ColorInt int scrimColor) {
         mStatusBarColorController.onScrimColorChanged(scrimColor);
+        if (mDesktopWindowStateManager != null) {
+            mDesktopWindowStateManager.onScrimColorChanged(scrimColor);
+        }
     }
 
     protected void setLayoutStateProvider(LayoutStateProvider layoutStateProvider) {
@@ -1974,7 +2371,7 @@ public class RootUiCoordinator
 
         mLayoutStateProvider = layoutStateProvider;
         mLayoutStateObserver =
-                new LayoutStateProvider.LayoutStateObserver() {
+                new LayoutStateObserver() {
                     @Override
                     public void onStartedShowing(int layoutType) {
                         if (layoutType != LayoutType.BROWSING
@@ -1987,13 +2384,19 @@ public class RootUiCoordinator
                             }
                         }
 
-                        if (layoutType == LayoutType.TAB_SWITCHER) {
+                        if (layoutType == LayoutType.HUB) {
                             // Hide find toolbar and app menu.
-                            if (mFindToolbarManager != null) mFindToolbarManager.hideToolbar();
+                            FindToolbarManager findToolbarManager = getFindToolbarManager();
+                            if (findToolbarManager != null) {
+                                findToolbarManager.hideToolbar();
+                            }
                             hideAppMenu();
                             // Attempt to show the promo sheet for the restore tabs feature.
                             // Do not attempt to show the promo if in incognito mode.
-                            if (!mTabModelSelectorSupplier.get().isIncognitoSelected()) {
+                            if (!mTabModelSelectorSupplier
+                                    .asNonNull()
+                                    .get()
+                                    .isIncognitoSelected()) {
                                 // TODO(crbug.com/40274033): Add support for triggering in incognito
                                 // mode.
                                 attemptToShowRestoreTabsPromo();
@@ -2003,11 +2406,11 @@ public class RootUiCoordinator
 
                     @Override
                     public void onFinishedShowing(int layoutType) {
-                        if (layoutType == LayoutType.TAB_SWITCHER) {
+                        if (layoutType == LayoutType.HUB) {
                             // Ideally we wouldn't allow the app menu to show while animating the
                             // overview mode. This is hard to track, however, because in some
                             // instances #onOverviewModeStartedShowing is called after
-                            // #onOverviewModeFinishedShowing (see https://crbug.com/969047).
+                            // #onOverviewModeFinishedShowing (see https://crbug.com/41462043).
                             // Once that bug is fixed, we can remove this call to hide in favor of
                             // disallowing app menu shows during animation. Alternatively, we
                             // could expose a way to query whether an animation is in progress.
@@ -2017,14 +2420,14 @@ public class RootUiCoordinator
 
                     @Override
                     public void onStartedHiding(int layoutType) {
-                        if (layoutType == LayoutType.TAB_SWITCHER) {
+                        if (layoutType == LayoutType.HUB) {
                             hideAppMenu();
                         }
                     }
 
                     @Override
                     public void onFinishedHiding(int layoutType) {
-                        if (layoutType != LayoutType.TAB_SWITCHER) {
+                        if (layoutType != LayoutType.HUB) {
                             hideAppMenu();
                         }
                     }
@@ -2058,6 +2461,10 @@ public class RootUiCoordinator
             mAppMenuCoordinator.registerAppMenuBlocker(mAppMenuBlocker);
 
             mAppMenuSupplier.set(mAppMenuCoordinator);
+
+            if (mActionRegistry != null) {
+                mAppMenuCoordinator.setActionModelSupplier(mActionRegistry.get(ActionId.APP_MENU));
+            }
 
             mAppMenuObserver =
                     new AppMenuObserver() {
@@ -2095,16 +2502,23 @@ public class RootUiCoordinator
         return stubId;
     }
 
-    private void initFindToolbarManager() {
-        if (!mSupportsFindInPageSupplier.getAsBoolean()) return;
+    private FindToolbarManager createFindToolbarManager() {
+        // This uses the activity, so it must not run after destroy(). The lazy supplier is
+        // triggered from onInflationComplete() (flag off, i.e. long before destroy()) and from
+        // getOrCreateFindToolbarManager(), which returns early once the activity is gone.
+        assert mActivity != null;
         int stubId = getFindToolbarStub();
-        mFindToolbarManager =
+        FindToolbarManager manager =
                 new FindToolbarManager(
                         mActivity.findViewById(stubId),
-                        mTabModelSelectorSupplier.get(),
+                        mTabModelSelectorSupplier.asNonNull().get(),
                         mWindowAndroid,
                         mActionModeControllerCallback,
-                        mBackPressManager);
+                        mBackPressManager,
+                        mActivity.findViewById(R.id.secondary_ui_container),
+                        mIsTablet ? mActivity.findViewById(R.id.control_container) : null,
+                        mBrowserControlsManager,
+                        getSideUiStateProviderSupplier());
 
         mFindToolbarObserver =
                 new FindToolbarObserver() {
@@ -2119,7 +2533,11 @@ public class RootUiCoordinator
                     }
                 };
 
-        mFindToolbarManager.addObserver(mFindToolbarObserver);
+        manager.addObserver(mFindToolbarObserver);
+        if (mToolbarManager != null) {
+            mToolbarManager.setFindToolbarManager(manager);
+        }
+        return manager;
     }
 
     /**
@@ -2173,19 +2591,6 @@ public class RootUiCoordinator
      * until content is requested in the sheet.
      */
     private void initializeBottomSheetController() {
-        // TODO(crbug.com/40135254): Componentize SnackbarManager so BottomSheetController can own
-        // this.
-        Callback<View> sheetInitializedCallback =
-                (view) -> {
-                    mBottomSheetSnackbarManagerSupplier.set(
-                            new SnackbarManager(
-                                    mActivity,
-                                    view.findViewById(R.id.bottom_sheet_snackbar_container),
-                                    mWindowAndroid,
-                                    mEdgeToEdgeControllerSupplier,
-                                    mModalDialogManagerSupplier.get()));
-                };
-
         Supplier<@Nullable OverlayPanelManager> panelManagerSupplier =
                 () -> {
                     var compositorViewHolder = mCompositorViewHolderSupplier.get();
@@ -2198,10 +2603,9 @@ public class RootUiCoordinator
 
         // TODO(crbug.com/40135255): Initialize after inflation so we don't need to pass in view
         // suppliers.
-        mBottomSheetController =
+        ManagedBottomSheetController bottomSheetController =
                 BottomSheetControllerFactory.createBottomSheetController(
                         mScrimManagerSupplier,
-                        sheetInitializedCallback,
                         mActivity.getWindow(),
                         mWindowAndroid.getKeyboardDelegate(),
                         () -> {
@@ -2216,27 +2620,33 @@ public class RootUiCoordinator
                                     ? 0
                                     : edgeToEdgeController.getBottomInset();
                         },
-                        getDesktopWindowStateManager());
+                        getDesktopWindowStateManager(),
+                        mWindowAndroid.getInsetObserver(),
+                        /* enableLargeFormFactorUi= */ ChromeFeatureList
+                                .sBottomSheetOnDesktopWindowing
+                                .isEnabled());
+        mBottomSheetControllerSupplier.set(bottomSheetController);
         BottomSheetControllerFactory.setExceptionReporter(
                 ChromePureJavaExceptionReporter::reportJavaException);
-        BottomSheetControllerFactory.attach(mWindowAndroid, mBottomSheetController);
+        BottomSheetControllerFactory.attach(mWindowAndroid, getBottomSheetController());
 
         mBottomSheetManager =
                 new BottomSheetManager(
-                        mBottomSheetController,
+                        bottomSheetController,
                         mActivityTabProvider,
                         mBrowserControlsManager,
                         mExpandedBottomSheetHelper,
-                        mBottomSheetSnackbarManagerSupplier,
                         mOmniboxFocusStateSupplier,
                         panelManagerSupplier,
-                        mLayoutStateProviderOneShotSupplier);
+                        mLayoutStateProviderOneShotSupplier,
+                        mBottomControlsStacker,
+                        isBottomSheetAsBrowserControlsEnabled());
 
         // TODO(crbug.com/40208738): Consider moving handler registration to feature code.
         assert mBackPressManager != null
                 && !mBackPressManager.has(BackPressHandler.Type.BOTTOM_SHEET);
         BackPressHandler bottomSheetBackPressHandler =
-                mBottomSheetController.getBottomSheetBackPressHandler();
+                bottomSheetController.getBottomSheetBackPressHandler();
         if (bottomSheetBackPressHandler != null) {
             mBackPressManager.addHandler(
                     bottomSheetBackPressHandler, BackPressHandler.Type.BOTTOM_SHEET);
@@ -2244,32 +2654,54 @@ public class RootUiCoordinator
     }
 
     /**
-     * @return whether the Android Edge To Edge Feature is supported for the current activity.
+     * Returns whether the bottom sheet acting as browser controls is enabled for the current
+     * activity.
      */
+    protected boolean isBottomSheetAsBrowserControlsEnabled() {
+        return false;
+    }
+
+    /** Returns whether the Android Edge To Edge Feature is supported for the current activity. */
     protected boolean supportsEdgeToEdge() {
+        return false;
+    }
+
+    /**
+     * Returns whether top inset edge-to-edge is supported for the current activity. Overridden in
+     * {@link TabbedRootUiCoordinator} to return true.
+     */
+    protected boolean supportsTopInset() {
+        return false;
+    }
+
+    /**
+     * Returns whether to suppress the tab strip when Chrome starts. Overridden by the subclass that
+     * needs the behavior.
+     */
+    protected boolean shouldSuppressTabStripAtStart() {
         return false;
     }
 
     /** Setup drawing using Android Edge-to-Edge. */
     @CallSuper
     protected void initializeEdgeToEdgeController() {
+        if (mEdgeToEdgeControllerCreator != null) {
+            // Clean up the creator before creating the controller to ensure the creator doesn't
+            // receive insets again when the EdgeToEdgeController gets created, as the
+            // controller re-triggers inset consumption during its initialization.
+            mEdgeToEdgeControllerCreator.destroy();
+            mEdgeToEdgeControllerCreator = null;
+        }
+
         boolean eligible = EdgeToEdgeUtils.recordEligibilityOnCreate(mActivity);
 
         UmaSessionStats.registerSyntheticFieldTrial(
                 "EdgeToEdgeChinEligibility", eligible ? "Eligible" : "Not Eligible");
 
         if (supportsEdgeToEdge()) {
-            assert eligible
+            assert eligible || EdgeToEdgeUtils.isEdgelessTopInsetSupported(mActivity)
                     : "The edge-to-edge controller is being initialized, though it should not be"
                             + " eligible!";
-            if (mEdgeToEdgeControllerCreator != null) {
-                // Clean up the creator before creating the controller to ensure the creator doesn't
-                // receive insets again when the EdgeToEdgeController gets created, as the
-                // controller
-                // re-triggers inset consumption during its initialization.
-                mEdgeToEdgeControllerCreator.destroy();
-                mEdgeToEdgeControllerCreator = null;
-            }
 
             mEdgeToEdgeController =
                     EdgeToEdgeControllerFactory.create(
@@ -2281,9 +2713,21 @@ public class RootUiCoordinator
                             mLayoutManagerSupplier,
                             mFullscreenManager);
             mEdgeToEdgeControllerSupplier.set(mEdgeToEdgeController);
-            mEdgeToEdgeBottomChin = createEdgeToEdgeBottomChin();
-
-            recordIfMissingNavigationBar();
+            // TODO(crbug.com/498302496): Pass mEdgeToEdgeController directly to downstream
+            // consumers (e.g. ToolbarManager, NewTabAnimationLayout) instead of using
+            // TransitiveTopInsetProvider.
+            if (EdgeToEdgeUtils.isEdgeToEdgeRefactorEnabled()
+                    && mTopInsetProvider
+                            instanceof TransitiveTopInsetProvider transitiveTopInsetProvider) {
+                transitiveTopInsetProvider.set(mEdgeToEdgeController);
+            }
+            if (EdgeToEdgeUtils.isEdgeToEdgeBottomChinSupportedByDevice(mActivity)) {
+                mEdgeToEdgeBottomChin = createEdgeToEdgeBottomChin();
+                // Only check for missing navbar insets when the bottom chin is enabled to avoid
+                // false positives when initialized solely for top edge-to-edge (e.g. 3-button nav).
+                recordIfMissingNavigationBar();
+            }
+            mEdgeToEdgeTopScalp = createEdgeToEdgeTopScalp();
         }
     }
 
@@ -2327,6 +2771,11 @@ public class RootUiCoordinator
         return null;
     }
 
+    /** Create a top scalp for Edge-to-Edge. */
+    protected @Nullable Destroyable createEdgeToEdgeTopScalp() {
+        return null;
+    }
+
     /**
      * TODO(jinsukkim): remove/hide this in favor of wiring it directly.
      *
@@ -2336,9 +2785,21 @@ public class RootUiCoordinator
         return mTabObscuringHandlerSupplier.get();
     }
 
-    /** @return The {@link BottomSheetController} for this activity. */
-    public ManagedBottomSheetController getBottomSheetController() {
-        return mBottomSheetController;
+    /** Returns the {@link BottomSheetController} for this activity. */
+    public @Nullable ManagedBottomSheetController getBottomSheetController() {
+        return mBottomSheetControllerSupplier.get();
+    }
+
+    /** Returns the {@link BottomSheetController} Supplier for this activity. */
+    public MonotonicObservableSupplier<BottomSheetController> getBottomSheetControllerSupplier() {
+        return SupplierUtils.upcast(mBottomSheetControllerSupplier, BottomSheetController.class);
+    }
+
+    /** Returns the {@link BottomControlsLayer} for the bottom sheet, or null if not available. */
+    public @Nullable BottomControlsLayer getBottomSheetControlsLayer() {
+        return mBottomSheetManager != null
+                ? mBottomSheetManager.getBottomSheetControlsLayer()
+                : null;
     }
 
     /**
@@ -2352,7 +2813,20 @@ public class RootUiCoordinator
      * @return The {@link FindToolbarManager} controlling find toolbar.
      */
     public @Nullable FindToolbarManager getFindToolbarManager() {
-        return mFindToolbarManager;
+        if (mActivity == null) return null;
+        return mFindToolbarManagerSupplier.hasValue() ? mFindToolbarManagerSupplier.get() : null;
+    }
+
+    /**
+     * Returns the {@link FindToolbarManager} controlling find toolbar, creating it if needed, or
+     * null if this coordinator has been destroyed.
+     */
+    public @Nullable FindToolbarManager getOrCreateFindToolbarManager() {
+        // Creating the manager requires the activity, so do not resurrect it after destroy().
+        // Any manager created earlier has already been destroyed by then (see destroy()), so it
+        // must not be handed out either.
+        if (mActivity == null) return null;
+        return mFindToolbarManagerSupplier.get();
     }
 
     /**
@@ -2382,13 +2856,6 @@ public class RootUiCoordinator
     }
 
     /**
-     * @return The {@link SnackbarManager} for the {@link BottomSheetController}.
-     */
-    public SnackbarManager getBottomSheetSnackbarManager() {
-        return mBottomSheetSnackbarManagerSupplier.asNonNull().get();
-    }
-
-    /**
      * @return The {@link TopControlsStacker} that handles all layers for this instance.
      */
     public TopControlsStacker getTopControlsStacker() {
@@ -2404,9 +2871,11 @@ public class RootUiCoordinator
      * while a Bottom Sheet feature is in action.
      */
     private void initBottomSheetObserver() {
-        if (mBottomSheetController == null) return;
+        ManagedBottomSheetController bottomSheetController = mBottomSheetControllerSupplier.get();
+        if (bottomSheetController == null) return;
+
         mBottomSheetObserver =
-                new EmptyBottomSheetObserver() {
+                new BottomSheetObserver() {
                     private boolean mOpened;
 
                     @Override
@@ -2421,9 +2890,6 @@ public class RootUiCoordinator
                                             mContextualSearchManagerSupplier.get();
                                     if (manager != null) manager.onBottomSheetVisible(true);
                                 }
-
-                                // On visible bottom sheet, hide page zoom dialog
-                                mPageZoomBarCoordinator.hide();
                                 break;
                             case SheetState.HIDDEN:
                                 mOpened = false;
@@ -2434,7 +2900,7 @@ public class RootUiCoordinator
                         }
                     }
                 };
-        mBottomSheetController.addObserver(mBottomSheetObserver);
+        bottomSheetController.addObserver(mBottomSheetObserver);
     }
 
     /** Initialize logic for hiding page zoom slider when snackbar is showing */
@@ -2485,9 +2951,19 @@ public class RootUiCoordinator
         return null;
     }
 
-    /** Saves the relevant UI state when the activity is recreated on a device fold transition. */
+    /**
+     * Saves the relevant UI state when the activity is recreated (e.g. due to device fold or dark
+     * mode).
+     *
+     * @see ActivityRecreationController#prepareUiState().
+     */
     public void prepareUiState() {
         mActivityRecreationController.prepareUiState();
+    }
+
+    /** Returns the content {@link View} currently shown in the side panel, if any. */
+    protected @Nullable View getSidePanelContentView() {
+        return null;
     }
 
     /**
@@ -2521,7 +2997,7 @@ public class RootUiCoordinator
         }
         if (mLayoutManager != null) {
             outPersistentState.putBoolean(
-                    IS_TAB_SWITCHER_SHOWN, mLayoutManager.isLayoutVisible(LayoutType.TAB_SWITCHER));
+                    IS_TAB_SWITCHER_SHOWN, mLayoutManager.isLayoutVisible(LayoutType.HUB));
         }
     }
 
@@ -2530,7 +3006,7 @@ public class RootUiCoordinator
      *
      * @param savedInstanceState The {@link Bundle} that is used to restore the UI state.
      */
-    public void restoreUiState(Bundle savedInstanceState) {
+    public void restoreUiState(@Nullable Bundle savedInstanceState) {
         mActivityRecreationController.restoreUiState(savedInstanceState);
     }
 
@@ -2570,34 +3046,21 @@ public class RootUiCoordinator
         mRestoreTabsFeatureHelper.maybeShowPromo(
                 mActivity,
                 mProfileSupplier.get(),
-                mTabCreatorManagerSupplier.get(),
-                getBottomSheetController(),
+                mTabCreatorManagerSupplier.asNonNull().get(),
+                assertNonNull(getBottomSheetController()),
                 gtsTabListModelSizeSupplier,
                 scrollGTSToRestoredTabsCallback,
                 mModalDialogManagerSupplier);
     }
 
     private void bringTabToFront(TabWindowInfo tabWindowInfo, GURL url) {
-        TabModel tabModel = tabWindowInfo.tabModel;
-        int tabId = tabWindowInfo.tab.getId();
-
-        // Switch to the tab directly if it is in same TabModel.
-        if (assumeNonNull(mTabModelSelectorSupplier.get()).getCurrentModel() == tabModel) {
-            int tabIndex = TabModelUtils.getTabIndexById(tabModel, tabId);
-            // In the event the user deleted the tab as part during the interaction with the
-            // Omnibox, reject the switch to tab action.
-            if (tabIndex == TabModel.INVALID_TAB_INDEX) return;
-            tabModel.setIndex(tabIndex, TabSelectionType.FROM_OMNIBOX);
-            return;
-        }
-
-        Intent intent = new Intent(mActivity, mActivity.getClass());
-        intent.setAction(Intent.ACTION_VIEW);
-        intent.setData(Uri.parse(url.getSpec()));
-        intent.putExtra(Browser.EXTRA_APPLICATION_ID, mActivity.getPackageName());
-        intent.putExtra(TabOpenType.REUSE_TAB_MATCHING_ID_STRING, tabId);
-        IntentHandler.setTabLaunchType(intent, TabLaunchType.FROM_OMNIBOX);
-        MultiWindowUtils.launchIntentInMaybeClosedWindow(mActivity, intent, tabWindowInfo.windowId);
+        SearchActivityUtils.bringTabToFront(
+                mActivity,
+                mTabModelSelectorSupplier.get(),
+                tabWindowInfo,
+                url,
+                TabSelectionType.FROM_OMNIBOX,
+                /* onTabSwitched= */ null);
     }
 
     // Testing methods
@@ -2621,6 +3084,10 @@ public class RootUiCoordinator
         return mAdaptiveToolbarUiCoordinator;
     }
 
+    public @Nullable ActionRegistry getActionRegistryForTesting() {
+        return mActionRegistry;
+    }
+
     public @Nullable DataSharingTabManager getDataSharingTabManager() {
         // TabbedRootUiCoordinator returns non-null.
         return null;
@@ -2636,8 +3103,9 @@ public class RootUiCoordinator
         return mShareDelegateSupplier;
     }
 
-    public @Nullable MultiInstanceManager getMultiInstanceManager() {
-        return null;
+    /** Returns the supplier of the omnibox focus state. */
+    public NonNullObservableSupplier<Boolean> getOmniboxFocusStateSupplier() {
+        return mOmniboxFocusStateSupplier;
     }
 
     public @Nullable ExclusiveAccessManager getExclusiveAccessManager() {
@@ -2646,5 +3114,38 @@ public class RootUiCoordinator
 
     public @Nullable OpenInAppMenuItemProvider getOpenInAppMenuItemProvider() {
         return mOpenInAppEntryPoint;
+    }
+
+    public @Nullable OmniboxChipManager getOmniboxChipManager() {
+        return mOmniboxChipManager;
+    }
+
+    public @Nullable HandoffController getHandoffController() {
+        return mHandoffController;
+    }
+
+    /**
+     * Returns the {@link OneshotSupplier} for the {@link SideUiStateProvider}. Can return null if
+     * the current activity does not support Side Panel.
+     */
+    protected @Nullable OneshotSupplier<SideUiStateProvider> getSideUiStateProviderSupplier() {
+        return null;
+    }
+
+    /**
+     * Returns the {@link OneshotSupplier} for {@link HubManager}, if supported by the current
+     * activity.
+     */
+    protected @Nullable OneshotSupplier<HubManager> getHubManagerSupplier() {
+        return null;
+    }
+
+    public void setScrimManagerForTesting(ScrimManager scrimManager) {
+        mScrimManagerSupplier.set(scrimManager);
+    }
+
+    public @Nullable ReaderModeBottomSheetManager initReaderModeBottomSheetManagerForTesting() {
+        initReaderModeBottomSheetManager();
+        return mReaderModeBottomSheetManager;
     }
 }

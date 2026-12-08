@@ -8,11 +8,6 @@
 //    clang-format -i -style=chromium filename
 // DO NOT EDIT!
 
-#ifdef UNSAFE_BUFFERS_BUILD
-// TODO(crbug.com/40285824): Remove this and convert code to safer constructs.
-#pragma allow_unsafe_buffers
-#endif
-
 #ifndef UI_GL_GL_STUB_AUTOGEN_GL_H_
 #define UI_GL_GL_STUB_AUTOGEN_GL_H_
 
@@ -154,15 +149,6 @@ void glCompressedTexImage2DFn(GLenum target,
                               GLint border,
                               GLsizei imageSize,
                               const void* data) override {}
-void glCompressedTexImage2DRobustANGLEFn(GLenum target,
-                                         GLint level,
-                                         GLenum internalformat,
-                                         GLsizei width,
-                                         GLsizei height,
-                                         GLint border,
-                                         GLsizei imageSize,
-                                         GLsizei dataSize,
-                                         const void* data) override {}
 void glCompressedTexImage3DFn(GLenum target,
                               GLint level,
                               GLenum internalformat,
@@ -172,16 +158,6 @@ void glCompressedTexImage3DFn(GLenum target,
                               GLint border,
                               GLsizei imageSize,
                               const void* data) override {}
-void glCompressedTexImage3DRobustANGLEFn(GLenum target,
-                                         GLint level,
-                                         GLenum internalformat,
-                                         GLsizei width,
-                                         GLsizei height,
-                                         GLsizei depth,
-                                         GLint border,
-                                         GLsizei imageSize,
-                                         GLsizei dataSize,
-                                         const void* data) override {}
 void glCompressedTexSubImage2DFn(GLenum target,
                                  GLint level,
                                  GLint xoffset,
@@ -191,16 +167,6 @@ void glCompressedTexSubImage2DFn(GLenum target,
                                  GLenum format,
                                  GLsizei imageSize,
                                  const void* data) override {}
-void glCompressedTexSubImage2DRobustANGLEFn(GLenum target,
-                                            GLint level,
-                                            GLint xoffset,
-                                            GLint yoffset,
-                                            GLsizei width,
-                                            GLsizei height,
-                                            GLenum format,
-                                            GLsizei imageSize,
-                                            GLsizei dataSize,
-                                            const void* data) override {}
 void glCompressedTexSubImage3DFn(GLenum target,
                                  GLint level,
                                  GLint xoffset,
@@ -212,18 +178,6 @@ void glCompressedTexSubImage3DFn(GLenum target,
                                  GLenum format,
                                  GLsizei imageSize,
                                  const void* data) override {}
-void glCompressedTexSubImage3DRobustANGLEFn(GLenum target,
-                                            GLint level,
-                                            GLint xoffset,
-                                            GLint yoffset,
-                                            GLint zoffset,
-                                            GLsizei width,
-                                            GLsizei height,
-                                            GLsizei depth,
-                                            GLenum format,
-                                            GLsizei imageSize,
-                                            GLsizei dataSize,
-                                            const void* data) override {}
 void glCopyBufferSubDataFn(GLenum readTarget,
                            GLenum writeTarget,
                            GLintptr readOffset,
@@ -319,7 +273,6 @@ void glDepthRangeFn(GLclampd zNear, GLclampd zFar) override {}
 void glDepthRangefFn(GLclampf zNear, GLclampf zFar) override {}
 void glDetachShaderFn(GLuint program, GLuint shader) override {}
 void glDisableFn(GLenum cap) override {}
-void glDisableExtensionANGLEFn(const char* name) override {}
 void glDisableiOESFn(GLenum target, GLuint index) override {}
 void glDisableVertexAttribArrayFn(GLuint index) override {}
 void glDiscardFramebufferEXTFn(GLenum target,
@@ -362,6 +315,9 @@ void glDrawRangeElementsFn(GLenum mode,
                            const void* indices) override {}
 void glEGLImageTargetRenderbufferStorageOESFn(GLenum target,
                                               GLeglImageOES image) override {}
+void glEGLImageTargetTexStorageEXTFn(GLenum target,
+                                     GLeglImageOES image,
+                                     const GLint* attrib_list) override {}
 void glEGLImageTargetTexture2DOESFn(GLenum target,
                                     GLeglImageOES image) override {}
 void glEnableFn(GLenum cap) override {}
@@ -530,26 +486,24 @@ void glGetFramebufferAttachmentParameterivRobustANGLEFn(
     GLsizei bufSize,
     GLsizei* length,
     GLint* params) override {}
-void glGetFramebufferPixelLocalStorageParameterfvANGLEFn(
-    GLint plane,
-    GLenum pname,
-    GLfloat* params) override {}
 void glGetFramebufferPixelLocalStorageParameterfvRobustANGLEFn(
     GLint plane,
     GLenum pname,
-    GLsizei bufSize,
+    GLsizei paramCount,
     GLsizei* length,
     GLfloat* params) override {}
-void glGetFramebufferPixelLocalStorageParameterivANGLEFn(
-    GLint plane,
-    GLenum pname,
-    GLint* params) override {}
 void glGetFramebufferPixelLocalStorageParameterivRobustANGLEFn(
     GLint plane,
     GLenum pname,
-    GLsizei bufSize,
+    GLsizei paramCount,
     GLsizei* length,
     GLint* params) override {}
+void glGetFramebufferPixelLocalStorageParameteruivRobustANGLEFn(
+    GLint plane,
+    GLenum pname,
+    GLsizei paramCount,
+    GLsizei* length,
+    GLuint* params) override {}
 GLenum glGetGraphicsResetStatusARBFn() override;
 void glGetInteger64i_vFn(GLenum target, GLuint index, GLint64* data) override {}
 void glGetInteger64i_vRobustANGLEFn(GLenum target,
@@ -1186,6 +1140,7 @@ void glTransformFeedbackVaryingsFn(GLuint program,
                                    GLsizei count,
                                    const char* const* varyings,
                                    GLenum bufferMode) override {}
+void glTrimMemoryANGLEFn(GLenum trimLevel) override {}
 void glUniform1fFn(GLint location, GLfloat x) override {}
 void glUniform1fvFn(GLint location, GLsizei count, const GLfloat* v) override {}
 void glUniform1iFn(GLint location, GLint x) override {}

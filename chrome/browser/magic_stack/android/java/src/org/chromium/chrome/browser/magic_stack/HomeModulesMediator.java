@@ -143,7 +143,7 @@ public class HomeModulesMediator {
 
         // 3. Create InputContext for segmentation, excluding manually ranked ones, to perform an
         // async fetch.
-        InputContext inputContext = createInputContextForSegmentation(enabledModuleSet);
+        InputContext inputContext = createInputContextForSegmentation();
 
         HomeModulesRankingHelper.fetchModulesRank(
                 profile,
@@ -201,13 +201,12 @@ public class HomeModulesMediator {
     /**
      * Creates an InputContext for the segmentation platform, excluding manually ranked modules.
      *
-     * @param enabledModuleSet The set of currently enabled (eligible) modules.
      * @return An {@link InputContext} containing signals from non-manually ranked modules.
      */
     @VisibleForTesting
-    InputContext createInputContextForSegmentation(Set<Integer> enabledModuleSet) {
+    InputContext createInputContextForSegmentation() {
         InputContext inputContext = new InputContext();
-        for (@ModuleType int moduleType : enabledModuleSet) {
+        for (@ModuleType int moduleType : mModuleRegistry.getAllRegisteredModuleTypes()) {
             ModuleProviderBuilder builder = mModuleRegistry.getModuleProviderBuilder(moduleType);
             if (builder.getManualRank() == null) {
                 inputContext.mergeFrom(builder.createInputContext());
@@ -654,6 +653,9 @@ public class HomeModulesMediator {
 
         assumeNonNull(mOnHomeModulesChangedCallback);
         mOnHomeModulesChangedCallback.run();
+        mOnHomeModulesChangedCallback = null;
+
+        mHandler.removeCallbacksAndMessages(null);
     }
 
     /** Returns the instance of a module {@link ModuleProvider} of the given type. */
@@ -759,7 +761,11 @@ public class HomeModulesMediator {
         ensureEnabledModuleSetCreated();
         Set<Integer> set = new HashSet<>(mEnabledModuleSet);
         assert !set.contains(ModuleType.DEPRECATED_EDUCATIONAL_TIP)
-                && !set.contains(ModuleType.DEPRECATED_TAB_RESUMPTION);
+                && !set.contains(ModuleType.DEPRECATED_TAB_RESUMPTION)
+                && !set.contains(ModuleType.DEPRECATED_TIPS_NOTIFICATIONS_PROMO)
+                && !set.contains(ModuleType.DEPRECATED_SIGN_IN_PROMO)
+                && !set.contains(ModuleType.DEPRECATED_SAVE_PASSWORDS_PROMO)
+                && !set.contains(ModuleType.DEPRECATED_PASSWORD_CHECKUP_PROMO);
 
         boolean isHomeSurface = mModuleDelegateHost.isHomeSurface();
 

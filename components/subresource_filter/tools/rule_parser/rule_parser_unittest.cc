@@ -4,11 +4,11 @@
 
 #include "components/subresource_filter/tools/rule_parser/rule_parser.h"
 
+#include <array>
 #include <string>
 #include <string_view>
 #include <vector>
 
-#include "base/compiler_specific.h"
 #include "components/subresource_filter/tools/rule_parser/rule.h"
 #include "components/subresource_filter/tools/rule_parser/rule_options.h"
 #include "components/url_pattern_index/proto/rules.pb.h"
@@ -34,9 +34,9 @@ void ParseAndExpectUrlRule(std::string_view line,
   EXPECT_EQ(canonicalized_rule, parser.url_rule());
 }
 
-void ParseAndExpectCssRule(std::string_view line,
-                           const CssRule& expected_rule) {
-  CssRule canonicalized_rule = expected_rule;
+void ParseAndExpectStyleRule(std::string_view line,
+                             const StyleRule& expected_rule) {
+  StyleRule canonicalized_rule = expected_rule;
   canonicalized_rule.Canonicalize();
 
   RuleParser parser;
@@ -46,8 +46,8 @@ void ParseAndExpectCssRule(std::string_view line,
   EXPECT_TRUE(parser.parse_error().line.empty());
   EXPECT_EQ(std::string::npos, parser.parse_error().error_index);
 
-  EXPECT_EQ(url_pattern_index::proto::RULE_TYPE_CSS, parser.rule_type());
-  EXPECT_EQ(canonicalized_rule, parser.css_rule());
+  EXPECT_EQ(url_pattern_index::proto::RULE_TYPE_STYLE, parser.rule_type());
+  EXPECT_EQ(canonicalized_rule, parser.style_rule());
 }
 
 }  // namespace
@@ -55,14 +55,14 @@ void ParseAndExpectCssRule(std::string_view line,
 TEST(RuleParserTest, ParseComment) {
   RuleParser parser;
 
-  static const char* kLines[] = {
+  static constexpr std::array<std::string_view, 4> kLines = {
       "! this is a comment",
       "   ! this is a comment too",
       "[ and this",
       "    [ as well as this",
   };
 
-  for (const char* line : kLines) {
+  for (std::string_view line : kLines) {
     EXPECT_EQ(url_pattern_index::proto::RULE_TYPE_COMMENT, parser.Parse(line));
     EXPECT_EQ(url_pattern_index::proto::RULE_TYPE_COMMENT, parser.rule_type());
   }
@@ -96,10 +96,10 @@ TEST(RuleParserTest, UrlRuleMatchCase) {
 }
 
 TEST(RuleParserTest, ParseAllowlistUrlRule) {
-  static const char* kLine = "@@?param=";
+  static constexpr std::string_view kLine = "@@?param=";
   UrlRule expected_rule;
   expected_rule.is_allowlist = true;
-  expected_rule.url_pattern = UNSAFE_TODO(kLine + 2);
+  expected_rule.url_pattern = kLine.substr(2);
   expected_rule.url_pattern_type =
       url_pattern_index::proto::URL_PATTERN_TYPE_SUBSTRING;
 
@@ -158,12 +158,12 @@ TEST(RuleParserTest, ParseMultipleTypeOptions) {
 }
 
 TEST(RuleParserTest, ParseContradictingTypeOptions) {
-  static const char* kLines[2] = {
+  static constexpr std::array<std::string_view, 2> kLines = {
       "?param=$image,~image",
       "?param=$popup,image,~image",
   };
 
-  for (size_t i = 0; i < 2; ++i) {
+  for (size_t i = 0; i < kLines.size(); ++i) {
     UrlRule expected_rule;
     expected_rule.url_pattern = "?param=";
     expected_rule.url_pattern_type =
@@ -173,7 +173,7 @@ TEST(RuleParserTest, ParseContradictingTypeOptions) {
       expected_rule.type_mask |=
           type_mask_for(url_pattern_index::proto::ELEMENT_TYPE_POPUP);
     }
-    ParseAndExpectUrlRule(UNSAFE_TODO(kLines[i]), expected_rule);
+    ParseAndExpectUrlRule(kLines[i], expected_rule);
   }
 }
 
@@ -314,33 +314,22 @@ TEST(RuleParserTest, ParseUrlRuleWithRegexp) {
   }
 }
 
-TEST(RuleParserTest, ParseCssRules) {
-  static const std::string kCssSelector = "div.blocked_class";
-  static const std::string kTestDomain = "example.com";
-  static const std::string kTestSubDomain = "however.example.com";
+TEST(RuleParserTest, ParseStyleRules) {
+  const std::string kCssSelector = "div.blocked_class";
+  const std::string kTestDomain = "example.com";
 
-  CssRule expected_rule;
-  expected_rule.css_selector = kCssSelector;
+  StyleRule expected_rule;
+  expected_rule.selector = kCssSelector;
 
-  ParseAndExpectCssRule("##" + kCssSelector, expected_rule);
-  ParseAndExpectCssRule(" ##" + kCssSelector, expected_rule);
-  ParseAndExpectCssRule(" \t\t##" + kCssSelector, expected_rule);
+  ParseAndExpectStyleRule("##" + kCssSelector, expected_rule);
+  ParseAndExpectStyleRule(" ##" + kCssSelector, expected_rule);
+  ParseAndExpectStyleRule(" \t\t##" + kCssSelector, expected_rule);
 
   expected_rule.domains.push_back(kTestDomain);
-  ParseAndExpectCssRule(kTestDomain + "##" + kCssSelector, expected_rule);
+  ParseAndExpectStyleRule(kTestDomain + "##" + kCssSelector, expected_rule);
 
   expected_rule.is_allowlist = true;
-  ParseAndExpectCssRule(kTestDomain + "#@#" + kCssSelector, expected_rule);
-
-  expected_rule.is_allowlist = false;
-  expected_rule.domains.push_back("~" + kTestSubDomain);
-  ParseAndExpectCssRule(
-      kTestDomain + ",~" + kTestSubDomain + "##" + kCssSelector, expected_rule);
-
-  expected_rule.is_allowlist = true;
-  ParseAndExpectCssRule(
-      kTestDomain + ",~" + kTestSubDomain + "#@#" + kCssSelector,
-      expected_rule);
+  ParseAndExpectStyleRule(kTestDomain + "#@#" + kCssSelector, expected_rule);
 }
 
 TEST(RuleParserTest, ParseErrors) {
@@ -368,6 +357,10 @@ TEST(RuleParserTest, ParseErrors) {
       {"#@!", RuleParser::ParseError::WRONG_CSS_RULE_DELIM, 2},
       {"#@#", RuleParser::ParseError::EMPTY_CSS_SELECTOR, 3},
       {"example.com##", RuleParser::ParseError::EMPTY_CSS_SELECTOR, 13},
+      {"example.com,~however.example.com##div.blocked_class",
+       RuleParser::ParseError::UNSUPPORTED_FEATURE, 12},
+      {"example.com,~however.example.com#@#div.blocked_class",
+       RuleParser::ParseError::UNSUPPORTED_FEATURE, 12},
   };
 
   for (const auto& rule_and_expectation : kRulesAndExpectations) {

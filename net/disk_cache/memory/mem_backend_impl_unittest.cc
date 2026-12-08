@@ -7,9 +7,11 @@
 #include <memory>
 #include <string>
 
-#include "base/memory/memory_pressure_listener.h"
-#include "base/memory/memory_pressure_listener_registry.h"
+#include "base/memory_coordinator/memory_coordinator_features.h"
+#include "base/memory_coordinator/test_memory_consumer_registry.h"
+#include "base/memory_coordinator/utils.h"
 #include "base/strings/string_number_conversions.h"
+#include "base/test/scoped_feature_list.h"
 #include "base/test/task_environment.h"
 #include "net/base/io_buffer.h"
 #include "net/base/net_errors.h"
@@ -36,9 +38,9 @@ class MemBackendImplTest : public testing::Test {
   }
 
  protected:
-  void SimulatePressureNotification(base::MemoryPressureLevel level) {
-    base::MemoryPressureListener::SimulatePressureNotificationAsync(
-        level, task_environment_.QuitClosure());
+  void SimulateMemoryLimitAndRelease(base::MemoryLimit memory_limit) {
+    test_memory_consumer_registry_.NotifyUpdateMemoryLimitAndReleaseAsync(
+        memory_limit, task_environment_.QuitClosure());
     task_environment_.RunUntilQuit();
   }
 
@@ -70,7 +72,7 @@ class MemBackendImplTest : public testing::Test {
   }
 
   base::test::TaskEnvironment task_environment_;
-  base::MemoryPressureListenerRegistry memory_pressure_listener_registry_;
+  base::TestMemoryConsumerRegistry test_memory_consumer_registry_;
   std::unique_ptr<MemBackendImpl> backend_;
 };
 
@@ -92,15 +94,17 @@ TEST_F(MemBackendImplTest, EvictionMargin) {
   }
 }
 
-TEST_F(MemBackendImplTest, MemoryPressure) {
+TEST_F(MemBackendImplTest, MemoryConsumer) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeature(base::kStatefulMemoryPressure);
+
   // 1. Fill the cache.
   for (int i = 0; i < kNumEntries; ++i) {
     CreateAndWriteEntry("key" + base::NumberToString(i));
   }
 
-  // 2. Simulate MODERATE memory pressure (50% limit).
-  // Memory pressure evicts exactly to the new limit (no 10% margin).
-  SimulatePressureNotification(base::MEMORY_PRESSURE_LEVEL_MODERATE);
+  // 2. Simulate moderate memory pressure (50% limit).
+  SimulateMemoryLimitAndRelease(base::kModerateMemoryPressureThreshold);
 
   // key0 to key4 should be evicted.
   for (int i = 0; i < 5; ++i) {
@@ -111,8 +115,8 @@ TEST_F(MemBackendImplTest, MemoryPressure) {
     EXPECT_TRUE(EntryExists("key" + base::NumberToString(i)));
   }
 
-  // 3. Simulate CRITICAL memory pressure (10% limit).
-  SimulatePressureNotification(base::MEMORY_PRESSURE_LEVEL_CRITICAL);
+  // 3. Simulate critical memory pressure (10% limit).
+  SimulateMemoryLimitAndRelease(base::MemoryLimit::FromPercent(10));
 
   // Only the most recent entry (key9) should remain.
   for (int i = 0; i < 9; ++i) {
@@ -120,11 +124,125 @@ TEST_F(MemBackendImplTest, MemoryPressure) {
   }
   EXPECT_TRUE(EntryExists("key9"));
 
-  // 4. Simulate NONE memory pressure.
-  SimulatePressureNotification(base::MEMORY_PRESSURE_LEVEL_NONE);
+  // 4. Simulate no memory pressure (100% limit).
+  SimulateMemoryLimitAndRelease(base::kNoMemoryPressureThreshold);
 
   // Should be able to add new entries.
   CreateAndWriteEntry("key10");
+}
+
+TEST_F(MemBackendImplTest, MemoryConsumerStateless) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndDisableFeature(base::kStatefulMemoryPressure);
+
+  // 1. Fill the cache.
+  for (int i = 0; i < kNumEntries; ++i) {
+    CreateAndWriteEntry("key" + base::NumberToString(i));
+  }
+
+  // 2. Simulate moderate memory pressure (50% limit).
+  SimulateMemoryLimitAndRelease(base::kModerateMemoryPressureThreshold);
+
+  // key0 to key4 should be evicted.
+  for (int i = 0; i < 5; ++i) {
+    EXPECT_FALSE(EntryExists("key" + base::NumberToString(i)));
+  }
+  // key5 to key9 should remain.
+  for (int i = 5; i < kNumEntries; ++i) {
+    EXPECT_TRUE(EntryExists("key" + base::NumberToString(i)));
+  }
+
+  // 3. Simulate critical memory pressure (0% limit).
+  SimulateMemoryLimitAndRelease(base::kCriticalMemoryPressureThreshold);
+
+  // Only the most recent entry (key9) should remain.
+  for (int i = 0; i < 9; ++i) {
+    EXPECT_FALSE(EntryExists("key" + base::NumberToString(i)));
+  }
+  EXPECT_TRUE(EntryExists("key9"));
+
+  // 4. Simulate no memory pressure (100% limit).
+  SimulateMemoryLimitAndRelease(base::kNoMemoryPressureThreshold);
+
+  // Should be able to add new entries.
+  CreateAndWriteEntry("key10");
+}
+
+TEST_F(MemBackendImplTest, UpdateMemoryLimitDoesNotEvict) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeature(base::kStatefulMemoryPressure);
+
+  // 1. Fill the cache.
+  for (int i = 0; i < kNumEntries; ++i) {
+    CreateAndWriteEntry("key" + base::NumberToString(i));
+  }
+
+  // 2. Notify about the new limit (50%), but DO NOT request memory release.
+  test_memory_consumer_registry_.NotifyUpdateMemoryLimitAsync(
+      base::kModerateMemoryPressureThreshold, task_environment_.QuitClosure());
+  task_environment_.RunUntilQuit();
+
+  // 3. Verify that no eviction has occurred yet. All entries should still
+  // exist.
+  for (int i = 0; i < kNumEntries; ++i) {
+    EXPECT_TRUE(EntryExists("key" + base::NumberToString(i)))
+        << "Entry " << i << " was prematurely evicted.";
+  }
+
+  // 4. Now explicitly ask the consumer to release memory.
+  test_memory_consumer_registry_.NotifyReleaseMemoryAsync(
+      task_environment_.QuitClosure());
+  task_environment_.RunUntilQuit();
+
+  // 5. Verify that eviction finally happened to reach the 50% target.
+  for (int i = 0; i < 5; ++i) {
+    EXPECT_FALSE(EntryExists("key" + base::NumberToString(i)));
+  }
+  for (int i = 5; i < kNumEntries; ++i) {
+    EXPECT_TRUE(EntryExists("key" + base::NumberToString(i)));
+  }
+}
+
+TEST_F(MemBackendImplTest, StatefulStickiness) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeature(base::kStatefulMemoryPressure);
+
+  // 1. Fill cache.
+  for (int i = 0; i < kNumEntries; ++i) {
+    CreateAndWriteEntry("key" + base::NumberToString(i));
+  }
+
+  // 2. Trigger moderate memory pressure (50%).
+  SimulateMemoryLimitAndRelease(base::kModerateMemoryPressureThreshold);
+
+  // 3. Add a new entry.
+  CreateAndWriteEntry("key10");
+
+  // Sticky: The limit is locked at 5 entries.
+  // Adding a 6th entry must evict the oldest one (key5).
+  EXPECT_FALSE(EntryExists("key5"));
+  EXPECT_TRUE(EntryExists("key10"));
+}
+
+TEST_F(MemBackendImplTest, StatelessStickiness) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndDisableFeature(base::kStatefulMemoryPressure);
+
+  // 1. Fill cache.
+  for (int i = 0; i < kNumEntries; ++i) {
+    CreateAndWriteEntry("key" + base::NumberToString(i));
+  }
+
+  // 2. Trigger moderate memory pressure (50%).
+  SimulateMemoryLimitAndRelease(base::kModerateMemoryPressureThreshold);
+
+  // 3. Add a new entry.
+  CreateAndWriteEntry("key10");
+
+  // One-shot: The limit reset back to 10 entries.
+  // Adding a 6th entry succeeds without evicting key5.
+  EXPECT_TRUE(EntryExists("key5"));
+  EXPECT_TRUE(EntryExists("key10"));
 }
 
 }  // namespace

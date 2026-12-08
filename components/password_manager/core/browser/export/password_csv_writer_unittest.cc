@@ -5,12 +5,17 @@
 #include "components/password_manager/core/browser/export/password_csv_writer.h"
 
 #include <memory>
+#include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "base/strings/utf_string_conversions.h"
+#include "base/test/gmock_expected_support.h"
+#include "base/types/expected.h"
 #include "components/password_manager/core/browser/import/csv_password.h"
 #include "components/password_manager/core/browser/import/csv_password_sequence.h"
+#include "components/password_manager/core/browser/password_string.h"
 #include "components/password_manager/core/browser/ui/credential_ui_entry.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
@@ -39,10 +44,12 @@ MATCHER_P3(FormHasOriginUsernamePassword, origin, username, password, "") {
 TEST(PasswordCSVWriterTest, SerializePasswords_ZeroPasswords) {
   std::vector<CredentialUIEntry> credentials;
 
-  CSVPasswordSequence seq(PasswordCSVWriter::SerializePasswords(credentials));
-  ASSERT_EQ(CSVPassword::Status::kOK, seq.result());
+  const std::string serialized =
+      PasswordCSVWriter::SerializePasswords(credentials);
+  ASSERT_OK_AND_ASSIGN(CSVPasswordSequence seq,
+                       CSVPasswordSequence::Create(serialized));
 
-  EXPECT_EQ(seq.begin(), seq.end());
+  EXPECT_EQ(seq.NextPassword(), std::nullopt);
 }
 
 TEST(PasswordCSVWriterTest, SerializePasswords_SinglePassword) {
@@ -53,16 +60,18 @@ TEST(PasswordCSVWriterTest, SerializePasswords_SinglePassword) {
   form.signon_realm = "https://example.com/";
   form.url = GURL("https://example.com");
   form.username_value = u"Someone";
-  form.password_value = u"Secret";
+  form.password_value = PasswordString(u"Secret");
   form.notes = {PasswordNote(kNoteValue, base::Time::Now())};
   credentials.emplace_back(form);
 
-  CSVPasswordSequence seq(PasswordCSVWriter::SerializePasswords(credentials));
-  ASSERT_EQ(seq.result(), CSVPassword::Status::kOK);
+  const std::string serialized =
+      PasswordCSVWriter::SerializePasswords(credentials);
+  ASSERT_OK_AND_ASSIGN(CSVPasswordSequence seq,
+                       CSVPasswordSequence::Create(serialized));
 
   std::vector<CredentialUIEntry> pwds;
-  for (const auto& pwd : seq) {
-    pwds.emplace_back(pwd);
+  while (std::optional<CSVPassword> pwd = seq.NextPassword()) {
+    pwds.emplace_back(*std::move(pwd));
   }
   EXPECT_THAT(pwds, ElementsAre(FormHasOriginUsernamePassword(
                         "https://example.com/", "Someone", "Secret")));
@@ -72,7 +81,7 @@ TEST(PasswordCSVWriterTest, SerializePasswords_SinglePassword) {
       "example.com,https://example.com/,Someone,Secret,\"Note Line "
       "1" +
       kLineEnding + "Note Line 2\"" + kLineEnding;
-  EXPECT_EQ(PasswordCSVWriter::SerializePasswords(credentials), expected);
+  EXPECT_EQ(serialized, expected);
 }
 
 TEST(PasswordCSVWriterTest, SerializePasswords_TwoPasswords) {
@@ -81,20 +90,22 @@ TEST(PasswordCSVWriterTest, SerializePasswords_TwoPasswords) {
   form.signon_realm = "https://example.com/";
   form.url = GURL("https://example.com");
   form.username_value = u"Someone";
-  form.password_value = u"Secret";
+  form.password_value = PasswordString(u"Secret");
   credentials.emplace_back(form);
   form.signon_realm = "https://other.org/";
   form.url = GURL("https://other.org");
   form.username_value = u"Anyone";
-  form.password_value = u"None";
+  form.password_value = PasswordString(u"None");
   credentials.emplace_back(form);
 
-  CSVPasswordSequence seq(PasswordCSVWriter::SerializePasswords(credentials));
-  ASSERT_EQ(seq.result(), CSVPassword::Status::kOK);
+  const std::string serialized =
+      PasswordCSVWriter::SerializePasswords(credentials);
+  ASSERT_OK_AND_ASSIGN(CSVPasswordSequence seq,
+                       CSVPasswordSequence::Create(serialized));
 
   std::vector<CredentialUIEntry> pwds;
-  for (const auto& pwd : seq) {
-    pwds.emplace_back(pwd);
+  while (std::optional<CSVPassword> pwd = seq.NextPassword()) {
+    pwds.emplace_back(*std::move(pwd));
   }
   EXPECT_THAT(pwds,
               ElementsAre(FormHasOriginUsernamePassword("https://example.com/",
@@ -109,7 +120,7 @@ TEST(PasswordCSVWriterTest, SerializePasswordsWritesNames) {
   form.signon_realm = "https://example.com/";
   form.url = GURL("https://example.com");
   form.username_value = u"a";
-  form.password_value = u"b";
+  form.password_value = PasswordString(u"b");
   credentials.emplace_back(form);
   form.url = GURL(
       "android://"
@@ -125,7 +136,7 @@ TEST(PasswordCSVWriterTest, SerializePasswordsWritesNames) {
       "com.netflix.mediaclient";
   form.app_display_name = "Netflix";
   form.username_value = u"a";
-  form.password_value = u"b";
+  form.password_value = PasswordString(u"b");
   credentials.emplace_back(form);
   std::string expected = "name,url,username,password,note" + kLineEnding +
                          "Netflix,android://Jzj5T2E45Hb33D-lk-"
@@ -142,22 +153,22 @@ TEST(PasswordCSVWriterTest, SerializePasswordsIsSorted) {
   form.signon_realm = "https://example.com/";
   form.url = GURL("https://example.com");
   form.username_value = u"a";
-  form.password_value = u"b";
+  form.password_value = PasswordString(u"b");
   credentials.emplace_back(form);
   form.signon_realm = "https://other.org/";
   form.url = GURL("https://other.org");
   form.username_value = u"a";
-  form.password_value = u"b";
+  form.password_value = PasswordString(u"b");
   credentials.emplace_back(form);
   form.signon_realm = "https://example.com/";
   form.url = GURL("https://example.com");
   form.username_value = u"someone";
-  form.password_value = u"secret";
+  form.password_value = PasswordString(u"secret");
   credentials.emplace_back(form);
   form.signon_realm = "https://example.org/";
   form.url = GURL("https://example.org");
   form.username_value = u"a";
-  form.password_value = u"b";
+  form.password_value = PasswordString(u"b");
   credentials.emplace_back(form);
   std::string expected = "name,url,username,password,note" + kLineEnding +
                          "example.com,https://example.com/,a,b," + kLineEnding +
@@ -174,7 +185,7 @@ TEST(PasswordCSVWriterTest, SerializeAffiliatedPasswords) {
   form1.signon_realm = "https://example.com/";
   form1.url = GURL("https://example.com");
   form1.username_value = u"username";
-  form1.password_value = u"Secret";
+  form1.password_value = PasswordString(u"Secret");
   PasswordForm form2;
   form2.signon_realm = "https://other.org/";
   form2.url = GURL("https://other.org");
@@ -182,12 +193,14 @@ TEST(PasswordCSVWriterTest, SerializeAffiliatedPasswords) {
   form2.password_value = form1.password_value;
   credentials.emplace_back(std::vector<PasswordForm>{form1, form2});
 
-  CSVPasswordSequence seq(PasswordCSVWriter::SerializePasswords(credentials));
-  ASSERT_EQ(seq.result(), CSVPassword::Status::kOK);
+  const std::string serialized =
+      PasswordCSVWriter::SerializePasswords(credentials);
+  ASSERT_OK_AND_ASSIGN(CSVPasswordSequence seq,
+                       CSVPasswordSequence::Create(serialized));
 
   std::vector<CredentialUIEntry> pwds;
-  for (const auto& pwd : seq) {
-    pwds.emplace_back(pwd);
+  while (std::optional<CSVPassword> pwd = seq.NextPassword()) {
+    pwds.emplace_back(*std::move(pwd));
   }
   EXPECT_THAT(pwds,
               ElementsAre(FormHasOriginUsernamePassword("https://example.com/",

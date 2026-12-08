@@ -7,20 +7,22 @@
 
 #import "components/signin/internal/identity_manager/account_capabilities_fetcher.h"
 #import "components/signin/public/identity_manager/account_info.h"
-#import "ios/chrome/browser/signin/model/system_identity.h"
 
 class ChromeAccountManagerService;
 
 namespace ios {
 
 // iOS implementation of `AccountCapabilitiesFetcher`.
+// This class respects the `kRestrictAccountsToPatterns` policy and only deals
+// with accounts on the device matching `kRestrictAccountsToPatterns`.
 class AccountCapabilitiesFetcherIOS : public AccountCapabilitiesFetcher {
  public:
   AccountCapabilitiesFetcherIOS(
       const CoreAccountInfo& account_info,
       AccountCapabilitiesFetcher::FetchPriority fetch_priority,
       ChromeAccountManagerService* account_manager_service,
-      OnCompleteCallback on_complete_callback);
+      OnSomeCapabilitiesFetchedCallback on_some_capabilities_fetched_callback,
+      OnAllFetchesCompleteCallback on_all_fetches_complete_callback);
   ~AccountCapabilitiesFetcherIOS() override;
 
   AccountCapabilitiesFetcherIOS(const AccountCapabilitiesFetcherIOS&) = delete;

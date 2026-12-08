@@ -9,6 +9,7 @@
 
 #include "base/component_export.h"
 #include "services/network/public/mojom/content_security_policy.mojom.h"
+#include "services/network/public/mojom/origin_or_wildcard_header_value.mojom.h"
 
 class GURL;
 
@@ -79,7 +80,7 @@ std::vector<mojom::ContentSecurityPolicyPtr> ParseContentSecurityPolicies(
 
 // Parse and return the Allow-CSP-From header value from |headers|.
 COMPONENT_EXPORT(NETWORK_CPP_WEB_PLATFORM)
-mojom::AllowCSPFromHeaderValuePtr ParseAllowCSPFromHeader(
+mojom::OriginOrWildcardHeaderValuePtr ParseAllowCSPFromHeader(
     const net::HttpResponseHeaders& headers);
 
 // Parses a CSP source expression.
@@ -94,6 +95,15 @@ bool ParseSource(mojom::CSPDirectiveName directive_name,
                  std::string_view expression,
                  mojom::CSPSource* csp_source,
                  std::vector<std::string>& parsing_errors);
+
+// Parse source-list grammar.
+// https://www.w3.org/TR/CSP3/#grammardef-serialized-source-list
+// Append parsing errors to |parsing_errors|.
+COMPONENT_EXPORT(NETWORK_CPP_WEB_PLATFORM)
+mojom::CSPSourceListPtr ParseSourceList(
+    mojom::CSPDirectiveName directive_name,
+    std::string_view directive_value,
+    std::vector<std::string>& parsing_errors);
 
 // Return a CSPCheckResult that allows when the |policy| allows a request to the
 // |url| in relation to the |directive| for a given |context|.
@@ -115,12 +125,6 @@ COMPONENT_EXPORT(NETWORK_CPP_WEB_PLATFORM)
 bool ShouldUpgradeInsecureRequest(
     const std::vector<mojom::ContentSecurityPolicyPtr>& policies);
 
-// Return true if the set of |policies| contains one "Treat-As-Public-Address"
-// directive.
-COMPONENT_EXPORT(NETWORK_CPP_WEB_PLATFORM)
-bool ShouldTreatAsPublicAddress(
-    const std::vector<mojom::ContentSecurityPolicyPtr>& policies);
-
 // Upgrade scheme of the |url| from HTTP to HTTPS and its port from 80 to 433
 // (if needed). This is a no-op on non-HTTP and on potentially trustworthy URL.
 COMPONENT_EXPORT(NETWORK_CPP_WEB_PLATFORM)
@@ -138,6 +142,13 @@ bool IsValidRequiredCSPAttr(
 
 // Checks whether |policy_a| subsumes the policy list |policies_b| according to
 // the algorithm https://w3c.github.io/webappsec-cspee/#subsume-policy-list.
+//
+// When network::features::kCSPEmbeddedEnforcementTrustedTypes is enabled,
+// this also checks the 'require-trusted-types-for' and 'trusted-types'
+// directives. See https://github.com/w3c/webappsec-csp/issues/628 and
+// https://github.com/w3c/webappsec-cspee/pull/36. When the feature is
+// disabled, Trusted Types directives are ignored, preserving the legacy
+// source-list-only subsumption behavior.
 COMPONENT_EXPORT(NETWORK_CPP_WEB_PLATFORM)
 bool Subsumes(const mojom::ContentSecurityPolicy& policy_a,
               const std::vector<mojom::ContentSecurityPolicyPtr>& policies_b);
@@ -145,12 +156,15 @@ bool Subsumes(const mojom::ContentSecurityPolicy& policy_a,
 COMPONENT_EXPORT(NETWORK_CPP_WEB_PLATFORM)
 std::string ToString(mojom::CSPDirectiveName name);
 
+COMPONENT_EXPORT(NETWORK_CPP_WEB_PLATFORM)
+std::string_view ToStringView(mojom::CSPDirectiveName name);
+
 // Return true if |request_origin| is allowed by Allow-CSP-From header. Note
 // that |allow_csp_from| can be a null pointer.
 COMPONENT_EXPORT(NETWORK_CPP_WEB_PLATFORM)
 bool AllowCspFromAllowOrigin(
     const url::Origin& request_origin,
-    const network::mojom::AllowCSPFromHeaderValue* allow_csp_from);
+    const network::mojom::OriginOrWildcardHeaderValue* allow_csp_from);
 
 // Return true if the response allows the embedder to enforce arbitrary policy
 // on its behalf. |required_csp| is modified so that its self_origin matches the
@@ -160,7 +174,7 @@ COMPONENT_EXPORT(NETWORK_CPP_WEB_PLATFORM)
 bool AllowsBlanketEnforcementOfRequiredCSP(
     const url::Origin& request_origin,
     const GURL& response_url,
-    const network::mojom::AllowCSPFromHeaderValue* allow_csp_from,
+    const network::mojom::OriginOrWildcardHeaderValue* allow_csp_from,
     network::mojom::ContentSecurityPolicyPtr& required_csp);
 
 }  // namespace network

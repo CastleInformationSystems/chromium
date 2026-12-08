@@ -6,6 +6,7 @@ source_set("internal") {
   visibility = [
     ":*",
     "//chrome/browser/contextual_tasks:*",
+    "//ios/chrome/browser/cobrowse/model:factory",
   ]
 
   sources = [
@@ -76,6 +77,7 @@ source_set("unit_tests") {
     "//base",
     "//base/test:test_support",
     "//components/contextual_search:impl",
+    "//components/contextual_search:prefs",
     "//components/contextual_search:public",
     "//components/contextual_search:test_support",
     "//components/contextual_tasks/public",

@@ -5,7 +5,8 @@
 #ifndef COMPONENTS_UPDATE_CLIENT_COMPONENT_H_
 #define COMPONENTS_UPDATE_CLIENT_COMPONENT_H_
 
-#include <cstdint>
+#include <stdint.h>
+
 #include <map>
 #include <memory>
 #include <optional>
@@ -18,6 +19,7 @@
 #include "base/gtest_prod_util.h"
 #include "base/memory/raw_ref.h"
 #include "base/memory/scoped_refptr.h"
+#include "base/memory/weak_ptr.h"
 #include "base/sequence_checker.h"
 #include "base/time/time.h"
 #include "base/types/expected.h"
@@ -97,7 +99,14 @@ class Component {
   // the update server has return a response containing an update.
   bool IsUpdateAvailable() const { return is_update_available_; }
 
-  void Cancel() { state_->Cancel(); }
+  // Cancels the update of this component. A component that is downloading or
+  // installing stops as soon as its pipeline can be interrupted. A component
+  // that has not started its update yet ends in `kUpdateError` with
+  // `ServiceError::CANCELLED` when it leaves `kChecking` or `kCanUpdate`.
+  void Cancel() {
+    is_cancelled_ = true;
+    state_->Cancel();
+  }
 
   base::TimeDelta GetUpdateDuration() const;
 
@@ -345,6 +354,9 @@ class Component {
   // True if the update check response for this component includes an update.
   bool is_update_available_ = false;
 
+  // True if `Cancel()` was called on this component.
+  bool is_cancelled_ = false;
+
   // The error reported by the update checker.
   int update_check_error_ = 0;
 
@@ -394,6 +406,8 @@ class Component {
   // True if this component has reached a final state because all its states
   // have been handled.
   bool is_handled_ = false;
+
+  base::WeakPtrFactory<Component> weak_ptr_factory_{this};
 };
 
 using IdToComponentPtrMap = std::map<std::string, std::unique_ptr<Component>>;

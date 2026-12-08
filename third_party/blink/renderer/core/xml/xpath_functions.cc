@@ -526,7 +526,7 @@ Value FunSubstringBefore::Evaluate(EvaluationContext& context) const {
   if (i == kNotFound)
     return "";
 
-  return s1.Left(i);
+  return s1.substr(0, i);
 }
 
 Value FunSubstringAfter::Evaluate(EvaluationContext& context) const {
@@ -538,7 +538,7 @@ Value FunSubstringAfter::Evaluate(EvaluationContext& context) const {
   if (i == kNotFound)
     return "";
 
-  return s1.Substring(i + s2.length());
+  return s1.substr(i + s2.length());
 }
 
 // Computes the 1-based start and end (exclusive) string indices for
@@ -579,8 +579,7 @@ Value FunSubstring::Evaluate(EvaluationContext& context) const {
       ComputeSubstringStartEnd(pos, len, source_string.length());
   if (bounds.second <= bounds.first)
     return "";
-  return source_string.Substring(bounds.first - 1,
-                                 bounds.second - bounds.first);
+  return source_string.substr(bounds.first - 1, bounds.second - bounds.first);
 }
 
 Value FunStringLength::Evaluate(EvaluationContext& context) const {

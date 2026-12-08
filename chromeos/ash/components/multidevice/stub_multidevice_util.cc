@@ -101,13 +101,10 @@ RemoteDevice CreateStubClientComputer() {
             : SoftwareFeatureState::kNotSupported;
 
     software_features[SoftwareFeature::kEcheClient] =
-        features::IsEcheSWAEnabled() ? SoftwareFeatureState::kSupported
-                                     : SoftwareFeatureState::kNotSupported;
+        SoftwareFeatureState::kSupported;
 
     software_features[SoftwareFeature::kPhoneHubCameraRollClient] =
-        features::IsPhoneHubCameraRollEnabled()
-            ? SoftwareFeatureState::kSupported
-            : SoftwareFeatureState::kNotSupported;
+        SoftwareFeatureState::kSupported;
 
     std::vector<BeaconSeed> beacon_seeds = {multidevice::BeaconSeed(
         kBeaconSeedData,

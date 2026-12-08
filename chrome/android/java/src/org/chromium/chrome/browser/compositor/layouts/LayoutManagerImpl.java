@@ -16,6 +16,7 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 
+import androidx.annotation.ColorInt;
 import androidx.annotation.Px;
 import androidx.annotation.VisibleForTesting;
 
@@ -35,10 +36,10 @@ import org.chromium.chrome.browser.bookmarks.bar.BookmarkBarSceneLayer;
 import org.chromium.chrome.browser.browser_controls.BrowserControlsStateProvider;
 import org.chromium.chrome.browser.browser_controls.BrowserControlsUtils;
 import org.chromium.chrome.browser.browser_controls.BrowserControlsVisibilityManager;
-import org.chromium.chrome.browser.compositor.bottombar.OverlayPanelManager;
-import org.chromium.chrome.browser.compositor.bottombar.contextualsearch.ContextualSearchPanel;
 import org.chromium.chrome.browser.compositor.layouts.Layout.Orientation;
 import org.chromium.chrome.browser.compositor.layouts.components.LayoutTab;
+import org.chromium.chrome.browser.compositor.overlay_panel.OverlayPanelManager;
+import org.chromium.chrome.browser.compositor.overlay_panel.contextualsearch.ContextualSearchPanel;
 import org.chromium.chrome.browser.compositor.overlays.strip.StripLayoutHelperManager;
 import org.chromium.chrome.browser.fullscreen.BrowserControlsManager;
 import org.chromium.chrome.browser.gesturenav.OverscrollGlowCoordinator;
@@ -59,6 +60,7 @@ import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tab.TabCreationState;
 import org.chromium.chrome.browser.tab.TabHidingType;
 import org.chromium.chrome.browser.tab.TabLaunchType;
+import org.chromium.chrome.browser.tab.TabLaunchTypeUtils;
 import org.chromium.chrome.browser.tab.TabSelectionType;
 import org.chromium.chrome.browser.tab_ui.TabContentManager;
 import org.chromium.chrome.browser.tabmodel.TabClosingSource;
@@ -69,11 +71,12 @@ import org.chromium.chrome.browser.tabmodel.TabModelSelector;
 import org.chromium.chrome.browser.tabmodel.TabModelSelectorTabObserver;
 import org.chromium.chrome.browser.tabmodel.TabModelUtils;
 import org.chromium.chrome.browser.theme.ThemeUtils;
-import org.chromium.chrome.browser.theme.TopUiThemeColorProvider;
+import org.chromium.chrome.browser.theme.ToolbarThemeColorProvider;
 import org.chromium.chrome.browser.toolbar.ControlContainer;
 import org.chromium.chrome.browser.toolbar.bottom.ScrollingBottomViewSceneLayer;
 import org.chromium.chrome.browser.toolbar.top.TopToolbarOverlayCoordinator;
 import org.chromium.chrome.browser.ui.edge_to_edge.EdgeToEdgeBottomChinSceneLayer;
+import org.chromium.chrome.browser.ui.edge_to_edge.EdgeToEdgeTopScalpSceneLayer;
 import org.chromium.components.browser_ui.widget.gesture.BackPressHandler;
 import org.chromium.components.browser_ui.widget.gesture.SwipeGestureListener.SwipeHandler;
 import org.chromium.components.embedder_support.util.UrlConstants;
@@ -132,13 +135,11 @@ public class LayoutManagerImpl
     private TabModelSelector mTabModelSelector;
 
     private final Callback<TabModel> mCurrentTabModelObserver =
-            (tabModel) -> {
-                tabModelSwitched(tabModel.isIncognitoBranded());
-            };
+            (tabModel) -> tabModelSwitched(tabModel.isIncognitoBranded());
     private TabModelSelectorTabObserver mTabModelSelectorTabObserver;
 
-    // An observer for watching TabGroupModelFilters changes events.
-    private TabModelObserver mTabGroupModelFilterObserver;
+    // An observer for watching TabModels changes events.
+    private TabModelObserver mTabGroupObserver;
 
     // External Observers
     private final ObserverList<LayoutStateObserver> mLayoutObservers = new ObserverList<>();
@@ -192,8 +193,8 @@ public class LayoutManagerImpl
     /** A map of {@link SceneOverlay} to its position relative to the others. */
     private Map<Class, Integer> mOverlayOrderMap = new HashMap<>();
 
-    /** The supplier of {@link ThemeColorProvider} for top UI. */
-    private final Supplier<TopUiThemeColorProvider> mTopUiThemeColorProvider;
+    /** The supplier of {@link ToolbarThemeColorProvider} for the toolbar. */
+    private final Supplier<ToolbarThemeColorProvider> mToolbarThemeColorProvider;
 
     /** The supplier of whether this is going to intercept back press gesture. */
     private final SettableNonNullObservableSupplier<Boolean> mHandleBackPressChangedSupplier =
@@ -217,14 +218,7 @@ public class LayoutManagerImpl
         @Override
         public void willAddTab(Tab tab, @TabLaunchType int type) {
             // Open the new tab
-            if (type == TabLaunchType.FROM_RESTORE
-                    || type == TabLaunchType.FROM_REPARENTING
-                    || type == TabLaunchType.FROM_REPARENTING_BACKGROUND
-                    || type == TabLaunchType.FROM_EXTERNAL_APP
-                    || type == TabLaunchType.FROM_LAUNCHER_SHORTCUT
-                    || type == TabLaunchType.FROM_STARTUP
-                    || type == TabLaunchType.FROM_APP_WIDGET
-                    || type == TabLaunchType.FROM_SYNC_BACKGROUND) {
+            if (TabLaunchTypeUtils.shouldSkipTabCreatingAnimation(type)) {
                 return;
             }
 
@@ -264,6 +258,14 @@ public class LayoutManagerImpl
         }
 
         @Override
+        public void willCloseTabs(List<Tab> tabs, boolean isAllTabs, boolean allowUndo) {
+            if (!isAllTabs) return;
+            assert !tabs.isEmpty();
+            boolean isIncognito = tabs.get(0).isIncognito();
+            tabsAllClosing(isIncognito);
+        }
+
+        @Override
         public void onFinishingTabClosure(Tab tab, @TabClosingSource int closingSource) {
             tabClosed(tab.getId(), tab.isIncognito(), false);
         }
@@ -289,24 +291,9 @@ public class LayoutManagerImpl
             tabClosed(tab.getId(), tab.isIncognito(), true);
         }
 
-        private boolean willAddedTabBeSelected(@TabLaunchType int launchType, boolean incognito) {
-            boolean isBackgroundLaunch;
-            switch (launchType) {
-                case TabLaunchType.FROM_LONGPRESS_BACKGROUND:
-                case TabLaunchType.FROM_LONGPRESS_BACKGROUND_IN_GROUP:
-                case TabLaunchType.FROM_RECENT_TABS:
-                case TabLaunchType.FROM_RESTORE_TABS_UI:
-                case TabLaunchType.FROM_SYNC_BACKGROUND:
-                case TabLaunchType.FROM_BROWSER_ACTIONS:
-                case TabLaunchType.FROM_COLLABORATION_BACKGROUND_IN_GROUP:
-                    isBackgroundLaunch = true;
-                    break;
-                default:
-                    isBackgroundLaunch = false;
-            }
-
-            return !isBackgroundLaunch
-                    || (!getTabModelSelector().isIncognitoSelected() && incognito);
+        boolean willAddedTabBeSelected(@TabLaunchType int launchType, boolean incognito) {
+            return TabLaunchTypeUtils.willAddedTabBeSelected(
+                    launchType, incognito, getTabModelSelector().isIncognitoSelected());
         }
     }
 
@@ -341,20 +328,21 @@ public class LayoutManagerImpl
 
     /**
      * Creates a {@link LayoutManagerImpl} instance.
+     *
      * @param host A {@link LayoutManagerHost} instance.
      * @param contentContainer A {@link ViewGroup} for Android views to be bound to.
-     * @param tabContentManagerSupplier Supplier of the {@link TabContentManager} instance.
-     * @param topUiThemeColorProvider {@link ThemeColorProvider} for top UI.
+     * @param tabContentManagerSupplier Supplier of the manager providing tab thumbnail snapshots.
+     * @param toolbarThemeColorProvider {@link ToolbarThemeColorProvider} for the toolbar.
      */
     public LayoutManagerImpl(
             LayoutManagerHost host,
             ViewGroup contentContainer,
             MonotonicObservableSupplier<TabContentManager> tabContentManagerSupplier,
-            Supplier<TopUiThemeColorProvider> topUiThemeColorProvider) {
+            Supplier<ToolbarThemeColorProvider> toolbarThemeColorProvider) {
         mHost = host;
         mPxToDp = 1.f / mHost.getContext().getResources().getDisplayMetrics().density;
         mTabContentManagerSupplier = tabContentManagerSupplier;
-        mTopUiThemeColorProvider = topUiThemeColorProvider;
+        mToolbarThemeColorProvider = toolbarThemeColorProvider;
         mContext = host.getContext();
 
         // Overlays are ordered back (closest to the web content) to front.
@@ -368,6 +356,7 @@ public class LayoutManagerImpl
                     StripLayoutHelperManager.class,
                     // The Bookmark Bar will appear to move behind the toolbar during animation.
                     BookmarkBarSceneLayer.class,
+                    ReadAloudMiniPlayerSceneLayer.class,
                     TopToolbarOverlayCoordinator.class,
                     // StripLayoutHelperManager should be updated before
                     // ScrollingBottomViewSceneLayer Since ScrollingBottomViewSceneLayer change
@@ -375,8 +364,8 @@ public class LayoutManagerImpl
                     ScrollingBottomViewSceneLayer.class,
                     ContextualSearchPanel.class,
                     EdgeToEdgeBottomChinSceneLayer.class,
-                    StatusIndicatorCoordinator.getSceneOverlayClass(),
-                    ReadAloudMiniPlayerSceneLayer.class
+                    EdgeToEdgeTopScalpSceneLayer.class,
+                    StatusIndicatorCoordinator.getSceneOverlayClass()
                 };
 
         for (int i = 0; i < overlayOrder.length; i++) mOverlayOrderMap.put(overlayOrder[i], i);
@@ -411,11 +400,12 @@ public class LayoutManagerImpl
     /**
      * Gives the {@link LayoutManagerImpl} a chance to intercept and process motion events from the
      * Android {@link View} system.
-     * @param e                 The {@link MotionEvent} that might be intercepted.
+     *
+     * @param e The {@link MotionEvent} that might be intercepted.
      * @param isKeyboardShowing Whether or not the keyboard is showing.
-     * @param eventType         The type of input event that is processed by an {@link EventFilter}.
-     * @return                  Whether or not this current motion event should be intercepted and
-     *                          continually forwarded to this class.
+     * @param eventType The type of input event that is processed by an {@link EventFilter}.
+     * @return Whether or not this current motion event should be intercepted and continually
+     *     forwarded to this class.
      */
     public boolean onInterceptMotionEvent(
             MotionEvent e, boolean isKeyboardShowing, @EventType int eventType) {
@@ -473,8 +463,9 @@ public class LayoutManagerImpl
     /**
      * Gives the {@link LayoutManagerImpl} a chance to process the touch events from the Android
      * {@link View} system.
+     *
      * @param e A {@link MotionEvent} instance.
-     * @return  Whether or not {@code e} was consumed.
+     * @return Whether or not {@code e} was consumed.
      */
     public boolean onTouchEvent(MotionEvent e) {
         if (mActiveEventFilter == null) return false;
@@ -583,7 +574,7 @@ public class LayoutManagerImpl
     }
 
     /**
-     * Updates the state of the active {@link Layout} if needed.  This updates the animations and
+     * Updates the state of the active {@link Layout} if needed. This updates the animations and
      * cascades the changes to the tabs.
      */
     public void onUpdate() {
@@ -644,7 +635,7 @@ public class LayoutManagerImpl
      * @param creator A {@link TabCreatorManager} instance.
      * @param controlContainer A {@link ControlContainer} for browser controls' layout.
      * @param dynamicResourceLoader A {@link DynamicResourceLoader} instance.
-     * @param topUiColorProvider A theme color provider for the top browser controls.
+     * @param toolbarColorProvider A theme color provider for the top browser controls.
      * @param bottomControlsOffsetSupplier Supplier of the offset, relative to the bottom of the
      *     viewport, of the bottom-anchored toolbar.
      */
@@ -654,7 +645,7 @@ public class LayoutManagerImpl
             TabCreatorManager creator,
             @Nullable ControlContainer controlContainer,
             DynamicResourceLoader dynamicResourceLoader,
-            TopUiThemeColorProvider topUiColorProvider,
+            ToolbarThemeColorProvider toolbarColorProvider,
             NonNullObservableSupplier<Integer> bottomControlsOffsetSupplier) {
         LayoutRenderHost renderHost = mHost.getLayoutRenderHost();
 
@@ -672,7 +663,7 @@ public class LayoutManagerImpl
                         selector,
                         assertNonNull(mTabContentManagerSupplier.get()),
                         mBrowserControlsStateProvider,
-                        mTopUiThemeColorProvider,
+                        mToolbarThemeColorProvider,
                         getLayoutNeedOffsetTagSupplier());
 
         setNextLayout(null, true);
@@ -682,7 +673,7 @@ public class LayoutManagerImpl
         mOverlayPanelManager.setContainerView(mContentContainer);
 
         // The {@link setTabModelSelector} should be called after all of the initialization above
-        // complete. See https://crbug.com/1132948.
+        // complete. See https://crbug.com/40150830.
         if (mTabModelSelector == null) {
             setTabModelSelector(selector);
         }
@@ -725,8 +716,8 @@ public class LayoutManagerImpl
 
         selector.getCurrentTabModelSupplier().addSyncObserver(mCurrentTabModelObserver);
 
-        mTabGroupModelFilterObserver = createTabModelObserver();
-        getTabModelSelector().addTabGroupModelFilterObserver(mTabGroupModelFilterObserver);
+        mTabGroupObserver = createTabModelObserver();
+        getTabModelSelector().addObserverToAllModels(mTabGroupObserver);
     }
 
     @Override
@@ -741,12 +732,14 @@ public class LayoutManagerImpl
                     .getCurrentTabModelSupplier()
                     .removeObserver(mCurrentTabModelObserver);
         }
-        if (mTabGroupModelFilterObserver != null) {
-            getTabModelSelector().removeTabGroupModelFilterObserver(mTabGroupModelFilterObserver);
+        if (mTabGroupObserver != null) {
+            getTabModelSelector().removeObserverFromAllModels(mTabGroupObserver);
         }
     }
 
-    /** @return A resource manager to pull textures from. */
+    /**
+     * @return A resource manager to pull textures from.
+     */
     public ResourceManager getResourceManager() {
         return mHost.getLayoutRenderHost().getResourceManager();
     }
@@ -925,13 +918,14 @@ public class LayoutManagerImpl
 
     /**
      * Should be called when a tab created event is triggered.
-     * @param id             The id of the tab that was created.
-     * @param sourceId       The id of the creating tab if any.
-     * @param launchType     How the tab was launched.
-     * @param incognito      Whether or not the created tab is incognito.
+     *
+     * @param id The id of the tab that was created.
+     * @param sourceId The id of the creating tab if any.
+     * @param launchType How the tab was launched.
+     * @param incognito Whether or not the created tab is incognito.
      * @param willBeSelected Whether or not the created tab will be selected.
-     * @param originX        The x coordinate of the action that created this tab in dp.
-     * @param originY        The y coordinate of the action that created this tab in dp.
+     * @param originX The x coordinate of the action that created this tab in dp.
+     * @param originY The y coordinate of the action that created this tab in dp.
      */
     protected void tabCreated(
             int id,
@@ -994,8 +988,8 @@ public class LayoutManagerImpl
      */
     protected void tabsAllClosing(boolean incognito) {}
 
-    protected Supplier<TopUiThemeColorProvider> getTopUiThemeColorProvider() {
-        return mTopUiThemeColorProvider;
+    protected Supplier<ToolbarThemeColorProvider> getTopUiThemeColorProvider() {
+        return mToolbarThemeColorProvider;
     }
 
     @Override
@@ -1019,13 +1013,14 @@ public class LayoutManagerImpl
                         && !isNativePage
                         && !tab.isHidden();
 
-        TopUiThemeColorProvider topUiTheme = mTopUiThemeColorProvider.get();
+        ToolbarThemeColorProvider toolbarTheme = mToolbarThemeColorProvider.get();
+        @ColorInt int toolbarBackgroundColor = toolbarTheme.getToolbarBackgroundColor(tab);
         layoutTab.initFromHost(
-                topUiTheme.getBackgroundColor(tab),
+                ThemeUtils.getBackgroundColor(tab),
                 canUseLiveTexture,
-                topUiTheme.getSceneLayerBackground(tab),
+                toolbarBackgroundColor,
                 ThemeUtils.getTextBoxColorForToolbarBackground(
-                        mContext, tab, topUiTheme.calculateColor(tab, tab.getThemeColor())));
+                        mContext, tab, toolbarBackgroundColor));
 
         mHost.requestRender();
     }
@@ -1040,8 +1035,7 @@ public class LayoutManagerImpl
         LayoutTab layoutTab = mTabCache.get(tabId);
         if (layoutTab == null) return;
 
-        layoutTab.set(
-                LayoutTab.BACKGROUND_COLOR, mTopUiThemeColorProvider.get().getBackgroundColor(tab));
+        layoutTab.set(LayoutTab.BACKGROUND_COLOR, ThemeUtils.getBackgroundColor(tab));
     }
 
     @Override
@@ -1072,15 +1066,17 @@ public class LayoutManagerImpl
     }
 
     /**
-     * @return The next {@link Layout} that will be shown.  If no {@link Layout} has been set
-     *         since the last time {@link #startShowing(Layout, boolean)} was called, this will be
-     *         {@link #getDefaultLayout()}.
+     * @return The next {@link Layout} that will be shown. If no {@link Layout} has been set since
+     *     the last time {@link #startShowing(Layout, boolean)} was called, this will be {@link
+     *     #getDefaultLayout()}.
      */
     protected Layout getNextLayout() {
         return mNextActiveLayout != null ? mNextActiveLayout : getDefaultLayout();
     }
 
-    /** @return Whether a next layout has been explicitly specified. */
+    /**
+     * @return Whether a next layout has been explicitly specified.
+     */
     protected boolean hasExplicitNextLayout() {
         return mNextActiveLayout != null;
     }
@@ -1322,6 +1318,7 @@ public class LayoutManagerImpl
 
     /**
      * Should be called when the user presses the back button on the phone.
+     *
      * @return Whether or not the back button was consumed by the active {@link Layout}.
      */
     public boolean onBackPressed() {
@@ -1403,6 +1400,7 @@ public class LayoutManagerImpl
 
     /**
      * Clears all content associated with {@code tabId} from the internal caches.
+     *
      * @param tabId The id of the tab to clear.
      */
     protected void emptyTabCachesExcept(int tabId) {

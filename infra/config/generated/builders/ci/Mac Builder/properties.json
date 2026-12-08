@@ -10,7 +10,7 @@
             "builder_id": {
               "bucket": "ci",
               "builder": "Mac Builder",
-              "project": "chromium-m147"
+              "project": "chromium-m159"
             },
             "builder_spec": {
               "builder_group": "chromium.mac",
@@ -37,36 +37,8 @@
           {
             "builder_id": {
               "bucket": "ci",
-              "builder": "Mac12 Tests",
-              "project": "chromium-m147"
-            },
-            "builder_spec": {
-              "builder_group": "chromium.mac",
-              "execution_mode": "TEST",
-              "legacy_chromium_config": {
-                "apply_configs": [
-                  "mb"
-                ],
-                "build_config": "Release",
-                "config": "chromium",
-                "target_bits": 64,
-                "target_platform": "mac"
-              },
-              "legacy_gclient_config": {
-                "config": "chromium"
-              },
-              "parent": {
-                "bucket": "ci",
-                "builder": "Mac Builder",
-                "project": "chromium-m147"
-              }
-            }
-          },
-          {
-            "builder_id": {
-              "bucket": "ci",
               "builder": "Mac13 Tests",
-              "project": "chromium-m147"
+              "project": "chromium-m159"
             },
             "builder_spec": {
               "builder_group": "chromium.mac",
@@ -86,7 +58,7 @@
               "parent": {
                 "bucket": "ci",
                 "builder": "Mac Builder",
-                "project": "chromium-m147"
+                "project": "chromium-m159"
               }
             }
           },
@@ -94,7 +66,7 @@
             "builder_id": {
               "bucket": "ci",
               "builder": "mac14-tests",
-              "project": "chromium-m147"
+              "project": "chromium-m159"
             },
             "builder_spec": {
               "builder_group": "chromium.mac",
@@ -114,7 +86,7 @@
               "parent": {
                 "bucket": "ci",
                 "builder": "Mac Builder",
-                "project": "chromium-m147"
+                "project": "chromium-m159"
               }
             }
           },
@@ -122,7 +94,7 @@
             "builder_id": {
               "bucket": "ci",
               "builder": "mac15-x64-rel-tests",
-              "project": "chromium-m147"
+              "project": "chromium-m159"
             },
             "builder_spec": {
               "builder_group": "chromium.mac",
@@ -142,7 +114,35 @@
               "parent": {
                 "bucket": "ci",
                 "builder": "Mac Builder",
-                "project": "chromium-m147"
+                "project": "chromium-m159"
+              }
+            }
+          },
+          {
+            "builder_id": {
+              "bucket": "ci",
+              "builder": "mac26-x64-rel-tests",
+              "project": "chromium-m159"
+            },
+            "builder_spec": {
+              "builder_group": "chromium.mac",
+              "execution_mode": "TEST",
+              "legacy_chromium_config": {
+                "apply_configs": [
+                  "mb"
+                ],
+                "build_config": "Release",
+                "config": "chromium",
+                "target_bits": 64,
+                "target_platform": "mac"
+              },
+              "legacy_gclient_config": {
+                "config": "chromium"
+              },
+              "parent": {
+                "bucket": "ci",
+                "builder": "Mac Builder",
+                "project": "chromium-m159"
               }
             }
           }
@@ -152,40 +152,32 @@
         {
           "bucket": "ci",
           "builder": "Mac Builder",
-          "project": "chromium-m147"
+          "project": "chromium-m159"
         }
       ],
       "builder_ids_in_scope_for_testing": [
         {
           "bucket": "ci",
-          "builder": "Mac12 Tests",
-          "project": "chromium-m147"
-        },
-        {
-          "bucket": "ci",
           "builder": "Mac13 Tests",
-          "project": "chromium-m147"
+          "project": "chromium-m159"
         },
         {
           "bucket": "ci",
           "builder": "mac14-tests",
-          "project": "chromium-m147"
+          "project": "chromium-m159"
         },
         {
           "bucket": "ci",
           "builder": "mac15-x64-rel-tests",
-          "project": "chromium-m147"
+          "project": "chromium-m159"
+        },
+        {
+          "bucket": "ci",
+          "builder": "mac26-x64-rel-tests",
+          "project": "chromium-m159"
         }
       ],
       "mirroring_builder_group_and_names": [
-        {
-          "builder": "mac-rel",
-          "group": "tryserver.chromium.mac"
-        },
-        {
-          "builder": "mac12-tests",
-          "group": "tryserver.chromium.mac"
-        },
         {
           "builder": "mac13-tests",
           "group": "tryserver.chromium.mac"
@@ -196,6 +188,10 @@
         },
         {
           "builder": "mac15-x64-rel-tests",
+          "group": "tryserver.chromium.mac"
+        },
+        {
+          "builder": "mac26-x64-rel-tests",
           "group": "tryserver.chromium.mac"
         }
       ],

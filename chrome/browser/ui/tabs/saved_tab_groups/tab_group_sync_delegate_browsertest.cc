@@ -8,26 +8,31 @@
 #include "base/callback_list.h"
 #include "base/functional/bind.h"
 #include "base/run_loop.h"
+#include "base/strings/string_number_conversions.h"
 #include "base/test/run_until.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/uuid.h"
 #include "chrome/browser/collaboration/messaging/messaging_backend_service_factory.h"
+#include "chrome/browser/prefs/session_startup_pref.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/sync/data_type_store_service_factory.h"
 #include "chrome/browser/sync/device_info_sync_service_factory.h"
 #include "chrome/browser/tab_group_sync/tab_group_sync_service_factory.h"
-#include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_tabstrip.h"
-#include "chrome/browser/ui/tabs/public/tab_features.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_features.h"
 #include "chrome/browser/ui/tabs/saved_tab_groups/saved_tab_group_utils.h"
 #include "chrome/browser/ui/tabs/saved_tab_groups/saved_tab_group_web_contents_listener.h"
 #include "chrome/browser/ui/tabs/saved_tab_groups/tab_group_action_context_desktop.h"
 #include "chrome/browser/ui/tabs/saved_tab_groups/tab_group_sync_delegate_desktop.h"
+#include "chrome/browser/ui/tabs/tab_group_deletion_dialog_controller.h"
 #include "chrome/browser/ui/tabs/tab_group_model.h"
+#include "chrome/browser/ui/tabs/tab_strip_model.h"
+#include "chrome/browser/ui/ui_features.h"
 #include "chrome/browser/ui/views/bookmarks/saved_tab_groups/saved_tab_group_bar.h"
 #include "chrome/common/channel_info.h"
 #include "chrome/common/webui_url_constants.h"
 #include "chrome/test/base/in_process_browser_test.h"
+#include "chrome/test/base/ui_test_utils.h"
 #include "components/collaboration/public/messaging/empty_messaging_backend_service.h"
 #include "components/collaboration/public/messaging/messaging_backend_service.h"
 #include "components/keyed_service/content/browser_context_dependency_manager.h"
@@ -46,12 +51,16 @@
 #include "components/sync_device_info/device_info_sync_service.h"
 #include "components/sync_device_info/device_info_tracker.h"
 #include "components/tab_groups/tab_group_color.h"
+#include "components/tab_groups/tab_group_id.h"
 #include "components/tabs/public/tab_group.h"
 #include "content/public/browser/browser_context.h"
+#include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/test/browser_test.h"
+#include "content/public/test/browser_test_utils.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "ui/base/mojom/window_open_disposition.mojom-shared.h"
 #include "ui/views/view_utils.h"
 #include "url/gurl.h"
 
@@ -66,8 +75,6 @@ class TabGroupSyncDelegateBrowserTest : public InProcessBrowserTest,
                                         public TabGroupSyncService::Observer {
  public:
   TabGroupSyncDelegateBrowserTest() {
-    features_.InitWithFeatures({}, {});
-
     dependency_manager_subscription_ =
         BrowserContextDependencyManager::GetInstance()
             ->RegisterCreateServicesCallbackForTesting(base::BindRepeating(
@@ -128,7 +135,7 @@ class TabGroupSyncDelegateBrowserTest : public InProcessBrowserTest,
 
     // `service_` is instantiated the first time GetForProfile() is called.
     TabGroupSyncService* service =
-        TabGroupSyncServiceFactory::GetForProfile(browser()->profile());
+        TabGroupSyncServiceFactory::GetForProfile(browser()->GetProfile());
     service->AddObserver(this);
   }
 
@@ -174,13 +181,22 @@ class TabGroupSyncDelegateBrowserTest : public InProcessBrowserTest,
     return std::move(service);
   }
 
-  base::test::ScopedFeatureList features_;
   base::CallbackListSubscription subscription_;
   raw_ptr<SavedTabGroupModel> model_;
   raw_ptr<TabGroupSyncService> service_;
   base::OnceClosure quit_;
   bool callback_received_ = false;
   base::CallbackListSubscription dependency_manager_subscription_;
+};
+
+class TabGroupSyncDelegateSessionRestoreBrowserTest
+    : public TabGroupSyncDelegateBrowserTest {
+ protected:
+  void SetUpOnMainThread() override {
+    TabGroupSyncDelegateBrowserTest::SetUpOnMainThread();
+    SessionStartupPref::SetStartupPref(
+        browser()->GetProfile(), SessionStartupPref(SessionStartupPref::LAST));
+  }
 };
 
 IN_PROC_BROWSER_TEST_F(TabGroupSyncDelegateBrowserTest,
@@ -200,11 +216,8 @@ IN_PROC_BROWSER_TEST_F(TabGroupSyncDelegateBrowserTest,
       browser()->tab_strip_model()->AddToNewGroup({0, 1});
 
   SavedTabGroupWebContentsListener* listener =
-      browser()
-          ->tab_strip_model()
-          ->GetTabAtIndex(0)
-          ->GetTabFeatures()
-          ->saved_tab_group_web_contents_listener();
+      SavedTabGroupWebContentsListener::From(
+          browser()->tab_strip_model()->GetTabAtIndex(0));
 
   ASSERT_TRUE(listener->saved_group());
   EXPECT_EQ(listener->saved_group()->local_group_id(), group_id);
@@ -226,11 +239,8 @@ IN_PROC_BROWSER_TEST_F(TabGroupSyncDelegateBrowserTest,
   LocalTabGroupID group_id = browser()->tab_strip_model()->AddToNewGroup({1});
 
   SavedTabGroupWebContentsListener* listener =
-      browser()
-          ->tab_strip_model()
-          ->GetTabAtIndex(0)
-          ->GetTabFeatures()
-          ->saved_tab_group_web_contents_listener();
+      SavedTabGroupWebContentsListener::From(
+          browser()->tab_strip_model()->GetTabAtIndex(0));
 
   EXPECT_FALSE(listener->saved_group());
   ASSERT_TRUE(model_->Contains(group_id));
@@ -242,6 +252,79 @@ IN_PROC_BROWSER_TEST_F(TabGroupSyncDelegateBrowserTest,
   ASSERT_TRUE(listener->saved_group());
   ASSERT_TRUE(model_->Contains(group_id));
   EXPECT_EQ(model_->Get(group_id)->saved_tabs().size(), 2u);
+}
+
+IN_PROC_BROWSER_TEST_F(TabGroupSyncDelegateSessionRestoreBrowserTest,
+                       PRE_TabsAddedToGroupFrontRestoreInOrder) {
+  ASSERT_TRUE(embedded_test_server()->Start());
+
+  std::vector<GURL> urls;
+  for (int i = 1; i <= 6; ++i) {
+    urls.emplace_back(embedded_test_server()->GetURL("/title1.html?number=" +
+                                                     base::NumberToString(i)));
+  }
+
+  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), urls[0]));
+  for (int i = 1; i < 6; ++i) {
+    ui_test_utils::NavigateToURLWithDisposition(
+        browser(), urls[i], ui::mojom::WindowOpenDisposition::kNewBackgroundTab,
+        ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP);
+  }
+
+  TabStripModel* tab_strip_model = browser()->tab_strip_model();
+  ASSERT_EQ(6, tab_strip_model->count());
+  const LocalTabGroupID group_id = tab_strip_model->AddToNewGroup({3, 4, 5});
+  ASSERT_TRUE(model_->Contains(group_id));
+
+  // This is the TabStripModel operation used by chrome.tabs.group() when
+  // adding several tabs to an existing group.
+  tab_strip_model->AddToExistingGroup({0, 1, 2}, group_id);
+
+  const TabGroup* group = tab_strip_model->group_model()->GetTabGroup(group_id);
+  ASSERT_TRUE(group);
+  tab_strip_model->ChangeTabGroupVisuals(
+      group_id,
+      TabGroupVisualData(group->visual_data()->title(),
+                         group->visual_data()->color(), /*is_collapsed=*/true));
+
+  ASSERT_TRUE(base::test::RunUntil([&]() {
+    const SavedTabGroup* saved_group = model_->Get(group_id);
+    return saved_group && saved_group->saved_tabs().size() == urls.size();
+  }));
+
+  const SavedTabGroup* saved_group = model_->Get(group_id);
+  ASSERT_TRUE(saved_group);
+  for (int i = 0; i < 6; ++i) {
+    EXPECT_EQ("number=" + base::NumberToString(i + 1),
+              tab_strip_model->GetWebContentsAt(i)->GetVisibleURL().query());
+    EXPECT_EQ("number=" + base::NumberToString(i + 1),
+              saved_group->saved_tabs()[i].url().query());
+  }
+}
+
+IN_PROC_BROWSER_TEST_F(TabGroupSyncDelegateSessionRestoreBrowserTest,
+                       TabsAddedToGroupFrontRestoreInOrder) {
+  TabStripModel* tab_strip_model = browser()->tab_strip_model();
+  ASSERT_EQ(1u, tab_strip_model->group_model()->ListTabGroups().size());
+  const LocalTabGroupID group_id =
+      tab_strip_model->group_model()->ListTabGroups().front();
+  const gfx::Range group_range =
+      tab_strip_model->group_model()->GetTabGroup(group_id)->ListTabs();
+  ASSERT_EQ(6u, group_range.length());
+
+  // Verify both the restored tab state and the loaded tabs preserve order.
+  for (int i = 0; i < 6; ++i) {
+    const int tab_index = group_range.start() + i;
+    EXPECT_EQ(
+        "number=" + base::NumberToString(i + 1),
+        tab_strip_model->GetWebContentsAt(tab_index)->GetVisibleURL().query())
+        << "before activation: " << i;
+    tab_strip_model->ActivateTabAt(tab_index);
+    content::WaitForLoadStop(tab_strip_model->GetWebContentsAt(tab_index));
+    EXPECT_EQ(
+        "number=" + base::NumberToString(i + 1),
+        tab_strip_model->GetWebContentsAt(tab_index)->GetVisibleURL().query());
+  }
 }
 
 IN_PROC_BROWSER_TEST_F(TabGroupSyncDelegateBrowserTest,
@@ -394,11 +477,8 @@ IN_PROC_BROWSER_TEST_F(TabGroupSyncDelegateBrowserTest,
 
   // Simulate a sync navigation.
   GURL url_to_navigate_to = GURL("https://www.google.com/1");
-  browser()
-      ->tab_strip_model()
-      ->GetTabAtIndex(0)
-      ->GetTabFeatures()
-      ->saved_tab_group_web_contents_listener()
+  SavedTabGroupWebContentsListener::From(
+      browser()->tab_strip_model()->GetTabAtIndex(0))
       ->NavigateToUrlForTest(url_to_navigate_to);
 
   EXPECT_EQ(browser()->tab_strip_model()->GetWebContentsAt(0)->GetURL(),
@@ -426,11 +506,8 @@ IN_PROC_BROWSER_TEST_F(TabGroupSyncDelegateBrowserTest,
 
   // Perform a sync navigation.
   GURL second_url_to_navigate_to = GURL("https://www.google.com/2");
-  browser()
-      ->tab_strip_model()
-      ->GetTabAtIndex(0)
-      ->GetTabFeatures()
-      ->saved_tab_group_web_contents_listener()
+  SavedTabGroupWebContentsListener::From(
+      browser()->tab_strip_model()->GetTabAtIndex(0))
       ->NavigateToUrlForTest(second_url_to_navigate_to);
   EXPECT_EQ(browser()->tab_strip_model()->GetWebContentsAt(0)->GetURL(),
             second_url_to_navigate_to);
@@ -446,11 +523,8 @@ IN_PROC_BROWSER_TEST_F(TabGroupSyncDelegateBrowserTest,
 
   // Perform a local navigation.
   GURL first_url_to_navigate_to = GURL("https://www.google.com/1");
-  browser()
-      ->tab_strip_model()
-      ->GetTabAtIndex(0)
-      ->GetTabFeatures()
-      ->saved_tab_group_web_contents_listener()
+  SavedTabGroupWebContentsListener::From(
+      browser()->tab_strip_model()->GetTabAtIndex(0))
       ->NavigateToUrlForTest(first_url_to_navigate_to);
   EXPECT_EQ(browser()->tab_strip_model()->GetWebContentsAt(0)->GetURL(),
             first_url_to_navigate_to);
@@ -621,9 +695,10 @@ IN_PROC_BROWSER_TEST_F(TabGroupSyncDelegateBrowserTest, ReorderDiscardedTab) {
   // Discard the first tab and move it to the right of the second tab.
   std::unique_ptr<content::WebContents> replacement_web_contents =
       content::WebContents::Create(
-          content::WebContents::CreateParams(browser()->profile()));
-  browser()->tab_strip_model()->DiscardWebContentsAt(
-      0, std::move(replacement_web_contents));
+          content::WebContents::CreateParams(browser()->GetProfile()));
+  browser()->tab_strip_model()->DiscardWebContents(
+      browser()->tab_strip_model()->GetWebContentsAt(0),
+      std::move(replacement_web_contents));
   browser()->tab_strip_model()->MoveWebContentsAt(0, 1, true, group_id);
 
   EXPECT_EQ(saved_group->saved_tabs()[0].local_tab_id().value(), second_tab_id);
@@ -958,10 +1033,10 @@ IN_PROC_BROWSER_TEST_F(TabGroupSyncDelegateBrowserTest,
   // the group locally. We send the addition first and removal next because this
   // is the order merges are sent from bridge. If removal is sent first, model
   // will delete the group instead for last tab closure.
-  const SavedTabGroupTab added_tab1(GURL(chrome::kChromeUINewTabURL),
+  const SavedTabGroupTab added_tab1(chrome::ChromeUINewTabURLAsGURL(),
                                     u"New Tab 1", saved_group_id,
                                     /*position=*/0);
-  const SavedTabGroupTab added_tab2(GURL(chrome::kChromeUINewTabURL),
+  const SavedTabGroupTab added_tab2(chrome::ChromeUINewTabURLAsGURL(),
                                     u"New Tab 2", saved_group_id,
                                     /*position=*/1);
   model_->AddTabToGroupFromSync(saved_group_id, added_tab1);
@@ -977,6 +1052,136 @@ IN_PROC_BROWSER_TEST_F(TabGroupSyncDelegateBrowserTest,
   // total.
   EXPECT_EQ(2u, SavedTabGroupUtils::GetTabsInGroup(local_id).size());
   EXPECT_EQ(3, browser()->tab_strip_model()->count());
+}
+
+IN_PROC_BROWSER_TEST_F(TabGroupSyncDelegateBrowserTest,
+                       UpdateFromSyncWithLocalTabMovedOutOfGroup) {
+  // Add a second tab at index 1. It starts ungrouped.
+  chrome::AddTabAt(browser(), GURL("chrome://newtab"), 1, false);
+  ASSERT_EQ(browser()->tab_strip_model()->count(), 2);
+
+  // Create a tab group containing ONLY the first tab (index 0).
+  LocalTabGroupID local_id = browser()->tab_strip_model()->AddToNewGroup({0});
+  WaitUntilCallbackReceived();
+
+  const SavedTabGroup* saved_group = model_->Get(local_id);
+  ASSERT_TRUE(saved_group);
+
+  LocalTabID second_tab_id =
+      browser()->tab_strip_model()->GetTabAtIndex(1)->GetHandle().raw_value();
+
+  // Create a new SavedTabGroupTab representing the second tab, and set its
+  // local_tab_id to the ungrouped tab's handle.
+  SavedTabGroupTab tab_2(GURL("chrome://newtab"), u"New Tab",
+                         saved_group->saved_guid(),
+                         /*position=*/1);
+  tab_2.SetLocalTabID(second_tab_id);
+
+  // Add the second tab to the saved group from sync.
+  // This triggers UpdateFromSync. It should not crash and should pull the
+  // ungrouped local tab into the group.
+  model_->AddTabToGroupFromSync(saved_group->saved_guid(), tab_2);
+  WaitUntilCallbackReceived();
+
+  // Verify that the tab was pulled into the group and the group now contains
+  // both tabs.
+  EXPECT_EQ(local_id, browser()->tab_strip_model()->GetTabGroupForTab(0));
+  EXPECT_EQ(local_id, browser()->tab_strip_model()->GetTabGroupForTab(1));
+  EXPECT_EQ(2u, SavedTabGroupUtils::GetTabsInGroup(local_id).size());
+}
+
+IN_PROC_BROWSER_TEST_F(TabGroupSyncDelegateBrowserTest,
+                       UpdateFromSyncWithLocalTabMovedToDifferentGroup) {
+  // Add a second tab at index 1. It starts ungrouped.
+  chrome::AddTabAt(browser(), GURL("chrome://newtab"), 1, false);
+  ASSERT_EQ(browser()->tab_strip_model()->count(), 2);
+
+  // Create a tab group containing ONLY the first tab (index 0).
+  LocalTabGroupID local_id_1 = browser()->tab_strip_model()->AddToNewGroup({0});
+  WaitUntilCallbackReceived();
+
+  // Create a tab group containing ONLY the second tab (index 1).
+  LocalTabGroupID local_id_2 = browser()->tab_strip_model()->AddToNewGroup({1});
+  WaitUntilCallbackReceived();
+
+  // Unsave the second group so that it is not tracked by the sync service,
+  // preventing re-entrancy crashes during local observations, while still
+  // keeping the local tab grouped in a different group locally.
+  service_->UnsaveGroup(local_id_2);
+
+  const SavedTabGroup* saved_group_1 = model_->Get(local_id_1);
+  ASSERT_TRUE(saved_group_1);
+
+  LocalTabID second_tab_id =
+      browser()->tab_strip_model()->GetTabAtIndex(1)->GetHandle().raw_value();
+
+  // Create a new SavedTabGroupTab representing the second tab, and set its
+  // local_tab_id to the second tab's handle.
+  SavedTabGroupTab tab_2(GURL("chrome://newtab"), u"New Tab",
+                         saved_group_1->saved_guid(),
+                         /*position=*/1);
+  tab_2.SetLocalTabID(second_tab_id);
+
+  // Add the second tab to the saved group 1 from sync.
+  // This triggers UpdateFromSync on local_id_1. It should not crash and should
+  // steal the local tab from local_id_2 and add it to local_id_1.
+  model_->AddTabToGroupFromSync(saved_group_1->saved_guid(), tab_2);
+  WaitUntilCallbackReceived();
+
+  // Verify that the tab was duplicated into the first group, preserving the
+  // second group! Tab 0 and Tab 1 should be in local_id_1. Tab 2 should remain
+  // in local_id_2.
+  EXPECT_EQ(3, browser()->tab_strip_model()->count());
+
+  EXPECT_EQ(local_id_1, browser()->tab_strip_model()->GetTabGroupForTab(0));
+  EXPECT_EQ(local_id_1, browser()->tab_strip_model()->GetTabGroupForTab(1));
+  EXPECT_EQ(local_id_2, browser()->tab_strip_model()->GetTabGroupForTab(2));
+
+  EXPECT_EQ(2u, SavedTabGroupUtils::GetTabsInGroup(local_id_1).size());
+  EXPECT_EQ(1u, SavedTabGroupUtils::GetTabsInGroup(local_id_2).size());
+
+  // Verify that local_id_2 still exists.
+  EXPECT_TRUE(browser()->tab_strip_model()->group_model()->ContainsTabGroup(
+      local_id_2));
+}
+
+class TabGroupSyncDelegateBrowserTestWithFocusing
+    : public TabGroupSyncDelegateBrowserTest {
+ public:
+  TabGroupSyncDelegateBrowserTestWithFocusing() {
+    feature_list_.InitAndEnableFeature(features::kTabGroupsFocusing);
+  }
+
+ private:
+  base::test::ScopedFeatureList feature_list_;
+};
+
+IN_PROC_BROWSER_TEST_F(TabGroupSyncDelegateBrowserTestWithFocusing,
+                       DeleteSavedGroupWhenAllTabsInWindowAreInGroupWithFocus) {
+  tab_groups::DeletionDialogController* deletion_dialog_controller =
+      tab_groups::DeletionDialogController::From(browser());
+  deletion_dialog_controller->SetPrefsPreventShowingDialogForTesting(true);
+
+  // Tab 0 is in the browser. Add to new group.
+  LocalTabGroupID local_id = browser()->tab_strip_model()->AddToNewGroup({0});
+  WaitUntilCallbackReceived();
+
+  const SavedTabGroup* saved_group = model_->Get(local_id);
+  ASSERT_TRUE(saved_group);
+  base::Uuid saved_guid = saved_group->saved_guid();
+
+  // Focus the group.
+  browser()->tab_strip_model()->EnterFocusMode(local_id);
+  ASSERT_EQ(local_id, browser()->tab_strip_model()->GetFocusedGroup());
+
+  // Delete the saved group.
+  SavedTabGroupUtils::DeleteSavedGroup(browser(), saved_guid);
+
+  // The browser window should not close, the group should be deleted, and a new
+  // ungrouped tab should be present.
+  EXPECT_EQ(1, browser()->tab_strip_model()->count());
+  EXPECT_EQ(std::nullopt, browser()->tab_strip_model()->GetTabGroupForTab(0));
+  EXPECT_EQ(std::nullopt, browser()->tab_strip_model()->GetFocusedGroup());
 }
 
 }  // namespace

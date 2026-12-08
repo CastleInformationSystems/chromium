@@ -8,17 +8,19 @@
 #include "partition_alloc/buildflags.h"
 
 #if PA_BUILDFLAG(ENABLE_PKEYS)
-
 #include <cstddef>
 #include <cstdint>
 
 #include "partition_alloc/partition_alloc_base/component_export.h"
 #include "partition_alloc/thread_isolation/alignment.h"
+#endif  // PA_BUILDFLAG(ENABLE_PKEYS)
 
 namespace partition_alloc::internal {
 
 constexpr int kDefaultPkey = 0;
 constexpr int kInvalidPkey = -1;
+
+#if PA_BUILDFLAG(ENABLE_PKEYS)
 
 // Check if the CPU supports pkeys.
 bool CPUHasPkeySupport();
@@ -38,9 +40,6 @@ uint32_t Rdpkru();
 // Write the pkru register (the current pkey state).
 void Wrpkru(uint32_t pkru);
 
-#if PA_BUILDFLAG(DCHECKS_ARE_ON) || \
-    PA_BUILDFLAG(ENABLE_PARTITION_LOCK_REENTRANCY_CHECK)
-
 class PA_COMPONENT_EXPORT(PARTITION_ALLOC) LiftPkeyRestrictionsScope {
  public:
   static constexpr uint32_t kDefaultPkeyValue = 0x55555554;
@@ -53,11 +52,8 @@ class PA_COMPONENT_EXPORT(PARTITION_ALLOC) LiftPkeyRestrictionsScope {
   uint32_t saved_pkey_value_;
 };
 
-#endif  // PA_BUILDFLAG(DCHECKS_ARE_ON) ||
-        // PA_BUILDFLAG(ENABLE_PARTITION_LOCK_REENTRANCY_CHECK)
+#endif  // PA_BUILDFLAG(ENABLE_PKEYS)
 
 }  // namespace partition_alloc::internal
-
-#endif  // PA_BUILDFLAG(ENABLE_PKEYS)
 
 #endif  // PARTITION_ALLOC_THREAD_ISOLATION_PKEY_H_

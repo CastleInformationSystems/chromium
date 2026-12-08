@@ -158,13 +158,14 @@ TEST_P(WebSocketStreamClientUseCookieTest, ClientUseCookie) {
   base::WeakPtrFactory<bool> weak_set_cookie_result(&set_cookie_result);
 
   base::RunLoop run_loop;
-  auto cookie = CanonicalCookie::CreateForTesting(cookie_url, cookie_line,
-                                                  base::Time::Now());
+  auto cookie = CanonicalCookie::CreateForTesting(
+      cookie_url, cookie_line, base::Time::Now(), CookieSourceType::kOther);
   store->SetCanonicalCookieAsync(
       std::move(cookie), cookie_url, net::CookieOptions::MakeAllInclusive(),
       base::BindOnce(&SetCookieHelperFunction, run_loop.QuitClosure(),
                      weak_is_called.GetWeakPtr(),
-                     weak_set_cookie_result.GetWeakPtr()));
+                     weak_set_cookie_result.GetWeakPtr()),
+      /*cookie_access_result=*/std::nullopt);
   run_loop.Run();
   ASSERT_TRUE(is_called);
   ASSERT_TRUE(set_cookie_result);

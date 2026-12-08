@@ -20,6 +20,7 @@
 #include "components/vector_icons/vector_icons.h"
 #include "third_party/cros_system_api/dbus/typecd/dbus-constants.h"
 #include "ui/base/l10n/l10n_util.h"
+#include "ui/base/ui_base_features.h"
 #include "ui/message_center/message_center.h"
 #include "ui/message_center/public/cpp/notification.h"
 #include "ui/message_center/public/cpp/notification_types.h"
@@ -123,7 +124,7 @@ void UsbPeripheralNotificationController::OnInvalidDpCableWarning() {
               IDS_ASH_USB_NOTIFICATION_V2_CABLE_WARNING_DISPLAY_TITLE),
           l10n_util::GetStringUTF16(
               IDS_ASH_USB_NOTIFICATION_V2_CABLE_WARNING_DISPLAY_BODY),
-          /*display_source=*/std::u16string(), GURL(),
+          /*display_source=*/std::u16string(),
           message_center::NotifierId(
               message_center::NotifierType::SYSTEM_COMPONENT,
               kNotifierUsbPeripheral,
@@ -156,7 +157,7 @@ void UsbPeripheralNotificationController::OnInvalidUSB4ValidTBTCableWarning() {
               IDS_ASH_USB_NOTIFICATION_V2_CABLE_WARNING_PERFORMANCE_TITLE),
           l10n_util::GetStringUTF16(
               IDS_ASH_USB_NOTIFICATION_V2_CABLE_WARNING_NO_USB4_SUPPORT_BODY),
-          /*display_source=*/std::u16string(), GURL(),
+          /*display_source=*/std::u16string(),
           message_center::NotifierId(
               message_center::NotifierType::SYSTEM_COMPONENT,
               kNotifierUsbPeripheral,
@@ -191,7 +192,7 @@ void UsbPeripheralNotificationController::OnInvalidUSB4CableWarning() {
               IDS_ASH_USB_NOTIFICATION_V2_CABLE_WARNING_PERFORMANCE_TITLE),
           l10n_util::GetStringUTF16(
               IDS_ASH_USB_NOTIFICATION_V2_CABLE_WARNING_NO_USB4_SUPPORT_BODY),
-          /*display_source=*/std::u16string(), GURL(),
+          /*display_source=*/std::u16string(),
           message_center::NotifierId(
               message_center::NotifierType::SYSTEM_COMPONENT,
               kNotifierUsbPeripheral,
@@ -225,7 +226,7 @@ void UsbPeripheralNotificationController::OnInvalidTBTCableWarning() {
               IDS_ASH_USB_NOTIFICATION_V2_CABLE_WARNING_PERFORMANCE_TITLE),
           l10n_util::GetStringUTF16(
               IDS_ASH_USB_NOTIFICATION_V2_CABLE_WARNING_NO_TBT_SUPPORT_BODY),
-          /*display_source=*/std::u16string(), GURL(),
+          /*display_source=*/std::u16string(),
           message_center::NotifierId(
               message_center::NotifierType::SYSTEM_COMPONENT,
               kNotifierUsbPeripheral,
@@ -258,7 +259,7 @@ void UsbPeripheralNotificationController::OnSpeedLimitingCableWarning() {
               IDS_ASH_USB_NOTIFICATION_V2_CABLE_WARNING_PERFORMANCE_TITLE),
           l10n_util::GetStringUTF16(
               IDS_ASH_USB_NOTIFICATION_V2_CABLE_WARNING_SPEED_LIMITED_BODY),
-          /*display_source=*/std::u16string(), GURL(),
+          /*display_source=*/std::u16string(),
           message_center::NotifierId(
               message_center::NotifierType::SYSTEM_COMPONENT,
               kNotifierUsbPeripheral,
@@ -291,7 +292,7 @@ void UsbPeripheralNotificationController::OnUsbDeviceOrEndpointLimit() {
               IDS_ASH_USB_NOTIFICATION_LIMIT_REACHED_TITLE),
           l10n_util::GetStringUTF16(
               IDS_ASH_USB_NOTIFICATION_LIMIT_REACHED_BODY),
-          /*display_source=*/std::u16string(), GURL(),
+          /*display_source=*/std::u16string(),
           message_center::NotifierId(
               message_center::NotifierType::SYSTEM_COMPONENT,
               kNotifierUsbPeripheral,
@@ -300,7 +301,8 @@ void UsbPeripheralNotificationController::OnUsbDeviceOrEndpointLimit() {
           base::MakeRefCounted<message_center::HandleNotificationClickDelegate>(
               message_center::HandleNotificationClickDelegate::
                   ButtonClickCallback(base::DoNothing())),
-          vector_icons::kUsbIcon,
+          ::features::IsRoundedIconsEnabled() ? vector_icons::kUsbIcon
+                                              : vector_icons::kUsbOldIcon,
           message_center::SystemNotificationWarningLevel::WARNING);
 
   message_center_->AddNotification(std::move(notification));

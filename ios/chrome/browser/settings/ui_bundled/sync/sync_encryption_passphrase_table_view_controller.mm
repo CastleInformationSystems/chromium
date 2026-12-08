@@ -7,7 +7,6 @@
 #import <memory>
 
 #import "base/apple/foundation_util.h"
-#import "base/feature_list.h"
 #import "base/i18n/time_formatting.h"
 #import "base/ios/ios_util.h"
 #import "base/metrics/user_metrics.h"
@@ -17,15 +16,14 @@
 #import "components/google/core/common/google_util.h"
 #import "components/signin/public/identity_manager/objc/identity_manager_observer_bridge.h"
 #import "components/strings/grit/components_strings.h"
-#import "components/sync/base/features.h"
 #import "components/sync/service/sync_service.h"
 #import "components/sync/service/sync_user_settings.h"
 #import "ios/chrome/browser/net/model/crurl.h"
 #import "ios/chrome/browser/scoped_ui_blocker/ui_bundled/scoped_ui_blocker.h"
+#import "ios/chrome/browser/settings/google_services/public/google_services_settings_constants.h"
 #import "ios/chrome/browser/settings/model/sync/utils/sync_util.h"
 #import "ios/chrome/browser/settings/ui_bundled/cells/byo_textfield_item.h"
 #import "ios/chrome/browser/settings/ui_bundled/cells/passphrase_error_item.h"
-#import "ios/chrome/browser/settings/ui_bundled/google_services/google_services_settings_constants.h"
 #import "ios/chrome/browser/settings/ui_bundled/settings_navigation_controller.h"
 #import "ios/chrome/browser/shared/coordinator/scene/scene_state.h"
 #import "ios/chrome/browser/shared/model/application_context/application_context.h"
@@ -62,7 +60,7 @@ const CGFloat kSpinnerButtonPadding = 18;
 }  // namespace
 
 @interface SyncEncryptionPassphraseTableViewController () <
-    IdentityManagerObserverBridgeDelegate> {
+    IdentityManagerObserving> {
   // Whether the decryption progress is currently being shown.
   BOOL _isDecryptionProgressShown;
   NSString* _savedTitle;
@@ -109,10 +107,9 @@ const CGFloat kSpinnerButtonPadding = 18;
       service->GetUserSettings()->IsUsingExplicitPassphrase()) {
     base::Time passphraseTime =
         service->GetUserSettings()->GetExplicitPassphraseTime();
-    NSString* userEmail =
-        AuthenticationServiceFactory::GetForProfile(profile)
-            ->GetPrimaryIdentity(signin::ConsentLevel::kSignin)
-            .userEmail;
+    NSString* userEmail = AuthenticationServiceFactory::GetForProfile(profile)
+                              ->GetPrimaryIdentity()
+                              .userEmail;
     DCHECK(userEmail);
     _headerMessage =
         passphraseTime.is_null()
@@ -164,7 +161,7 @@ const CGFloat kSpinnerButtonPadding = 18;
   [self setLeftNavBarItem];
 
   SceneState* sceneState = self.browser->GetSceneState();
-  _uiBlocker = std::make_unique<ScopedUIBlocker>(sceneState);
+  _uiBlocker = ScopedUIBlocker::ProfileScoped(sceneState);
   self.view.accessibilityIdentifier =
       kSyncEncryptionPassphraseTableViewAccessibilityIdentifier;
 }
@@ -269,13 +266,11 @@ const CGFloat kSpinnerButtonPadding = 18;
   footerItem.text = self.footerMessage;
   footerItem.urls = @[ [[CrURL alloc]
       initWithGURL:google_util::AppendGoogleLocaleParam(
-                       GURL(base::FeatureList::IsEnabled(
-                                syncer::kSyncEnableNewSyncDashboardUrl)
-                                ? kNewSyncGoogleDashboardURL
-                                : kLegacySyncGoogleDashboardURL),
-                       GetApplicationContext()
-                           ->GetApplicationLocaleStorage()
-                           ->Get())] ];
+                       GURL(kSyncGoogleDashboardURL),
+                       std::string(GetApplicationContext()
+                                       ->GetApplicationLocaleStorage()
+                                       ->GetTag()
+                                       .tag_string()))] ];
   return footerItem;
 }
 
@@ -560,13 +555,13 @@ const CGFloat kSpinnerButtonPadding = 18;
   [self reloadData];
 }
 
-#pragma mark - IdentityManagerObserverBridgeDelegate
+#pragma mark - IdentityManagerObserving
 
-- (void)onEndBatchOfRefreshTokenStateChanges {
+- (void)batchOfRefreshTokenStateChangesDidEnd {
   DCHECK(!_settingsAreDismissed);
   ProfileIOS* profile = self.browser->GetProfile();
-  if (AuthenticationServiceFactory::GetForProfile(profile)->HasPrimaryIdentity(
-          signin::ConsentLevel::kSignin)) {
+  if (AuthenticationServiceFactory::GetForProfile(profile)
+          ->HasPrimaryIdentity()) {
     return;
   }
   if (!self.presentModally) {

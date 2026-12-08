@@ -25,7 +25,7 @@ const char kDataUrl[] = "data:text/html,<body>Hello World</body>";
 
 TEST(NetworkIsolationKeyTest, EmptyKey) {
   NetworkIsolationKey key;
-  EXPECT_FALSE(key.IsFullyPopulated());
+  EXPECT_TRUE(key.IsEmpty());
   EXPECT_EQ(std::nullopt, key.ToCacheKeyString());
   EXPECT_TRUE(key.IsTransient());
   EXPECT_EQ("null null", key.ToDebugString());
@@ -34,7 +34,7 @@ TEST(NetworkIsolationKeyTest, EmptyKey) {
 TEST(NetworkIsolationKeyTest, NonEmptySameSiteKey) {
   SchemefulSite site1 = SchemefulSite(GURL("http://a.test/"));
   NetworkIsolationKey key(site1, site1);
-  EXPECT_TRUE(key.IsFullyPopulated());
+  EXPECT_FALSE(key.IsEmpty());
   EXPECT_EQ(site1.Serialize() + " " + site1.Serialize(),
             key.ToCacheKeyString());
   EXPECT_EQ(site1.GetDebugString() + " " + site1.GetDebugString(),
@@ -46,7 +46,7 @@ TEST(NetworkIsolationKeyTest, NonEmptyCrossSiteKey) {
   SchemefulSite site1 = SchemefulSite(GURL("http://a.test/"));
   SchemefulSite site2 = SchemefulSite(GURL("http://b.test/"));
   NetworkIsolationKey key(site1, site2);
-  EXPECT_TRUE(key.IsFullyPopulated());
+  EXPECT_FALSE(key.IsEmpty());
   EXPECT_EQ(site1.Serialize() + " " + site2.Serialize(),
             key.ToCacheKeyString());
   EXPECT_EQ(site1.GetDebugString() + " " + site2.GetDebugString(),
@@ -59,7 +59,7 @@ TEST(NetworkIsolationKeyTest, KeyWithNonce) {
   SchemefulSite site2 = SchemefulSite(GURL("http://b.test/"));
   base::UnguessableToken nonce = base::UnguessableToken::Create();
   NetworkIsolationKey key(site1, site2, nonce);
-  EXPECT_TRUE(key.IsFullyPopulated());
+  EXPECT_FALSE(key.IsEmpty());
   EXPECT_EQ(std::nullopt, key.ToCacheKeyString());
   EXPECT_TRUE(key.IsTransient());
   EXPECT_EQ(site1.GetDebugString() + " " + site2.GetDebugString() +
@@ -84,25 +84,25 @@ TEST(NetworkIsolationKeyTest, KeyWithNonGeneralNetworkPartition) {
   SchemefulSite site2 = SchemefulSite(GURL("http://b.test/"));
   NetworkIsolationKey key(
       site1, site2, /*nonce=*/std::nullopt,
-      NetworkIsolationPartition::kProtectedAudienceSellerWorklet);
-  EXPECT_TRUE(key.IsFullyPopulated());
-  EXPECT_EQ(NetworkIsolationPartition::kProtectedAudienceSellerWorklet,
+      NetworkIsolationPartition::kFedCmUncredentialedRequests);
+  EXPECT_FALSE(key.IsEmpty());
+  EXPECT_EQ(NetworkIsolationPartition::kFedCmUncredentialedRequests,
             key.GetNetworkIsolationPartition());
-  EXPECT_EQ(site1.Serialize() + " " + site2.Serialize() + " 1",
+  EXPECT_EQ(site1.Serialize() + " " + site2.Serialize() + " 2",
             key.ToCacheKeyString());
   EXPECT_FALSE(key.IsTransient());
   EXPECT_EQ(site1.GetDebugString() + " " + site2.GetDebugString() +
-                " (protected audience seller worklet partition)",
+                " (fedcm uncredentialed requests)",
             key.ToDebugString());
-  EXPECT_EQ(site1.Serialize() + " " + site2.Serialize() + " 1",
+  EXPECT_EQ(site1.Serialize() + " " + site2.Serialize() + " 2",
             key.ToCacheKeyString());
 
   // Create another NetworkIsolationKey with the same input parameters, and
   // check that it is equal.
   NetworkIsolationKey same_key(
       site1, site2, /*nonce=*/std::nullopt,
-      NetworkIsolationPartition::kProtectedAudienceSellerWorklet);
-  EXPECT_EQ(NetworkIsolationPartition::kProtectedAudienceSellerWorklet,
+      NetworkIsolationPartition::kFedCmUncredentialedRequests);
+  EXPECT_EQ(NetworkIsolationPartition::kFedCmUncredentialedRequests,
             same_key.GetNetworkIsolationPartition());
   EXPECT_EQ(key, same_key);
   EXPECT_EQ(key.ToCacheKeyString(), same_key.ToCacheKeyString());
@@ -123,20 +123,66 @@ TEST(NetworkIsolationKeyTest, KeyWithNonGeneralNetworkPartition) {
   auto nonce = base::UnguessableToken::Create();
   NetworkIsolationKey key3(
       site1, site2, /*nonce=*/nonce,
-      NetworkIsolationPartition::kProtectedAudienceSellerWorklet);
+      NetworkIsolationPartition::kFedCmUncredentialedRequests);
   EXPECT_TRUE(key3.IsTransient());
 
   // Make sure if there's an opaque origin, the NIK is still transient.
   NetworkIsolationKey key4(
       site1, SchemefulSite(GURL(kDataUrl)), /*nonce=*/std::nullopt,
-      NetworkIsolationPartition::kProtectedAudienceSellerWorklet);
+      NetworkIsolationPartition::kFedCmUncredentialedRequests);
   EXPECT_TRUE(key4.IsTransient());
+}
+
+TEST(NetworkIsolationKeyTest, SharedWorkerSameSiteCookiesNonePartition) {
+  SchemefulSite site1 = SchemefulSite(GURL("http://a.test/"));
+  SchemefulSite site2 = SchemefulSite(GURL("http://b.test/"));
+
+  NetworkIsolationKey general_key(site1, site2, /*nonce=*/std::nullopt,
+                                  NetworkIsolationPartition::kGeneral);
+
+  NetworkIsolationKey shared_worker_none_key(
+      site1, site2, /*nonce=*/std::nullopt,
+      NetworkIsolationPartition::kSharedWorkerSameSiteCookiesNone);
+
+  EXPECT_EQ(NetworkIsolationPartition::kSharedWorkerSameSiteCookiesNone,
+            shared_worker_none_key.GetNetworkIsolationPartition());
+  EXPECT_EQ(site1.Serialize() + " " + site2.Serialize() + " 4",
+            shared_worker_none_key.ToCacheKeyString());
+  EXPECT_NE(general_key, shared_worker_none_key);
+}
+
+TEST(NetworkIsolationKeyTest, CreateEmptyWithPartition) {
+  NetworkIsolationKey key = NetworkIsolationKey::CreateEmptyWithPartition(
+      NetworkIsolationPartition::kDnsOverHttps);
+  EXPECT_TRUE(key.IsEmpty());
+  EXPECT_TRUE(key.IsTransient());
+  EXPECT_EQ(NetworkIsolationPartition::kDnsOverHttps,
+            key.GetNetworkIsolationPartition());
+  EXPECT_EQ(std::nullopt, key.ToCacheKeyString());
+  EXPECT_EQ("null null (dns over https)", key.ToDebugString());
+
+  // Create another NetworkIsolationKey with the same partition, and check that
+  // they're equal.
+  NetworkIsolationKey same_key = NetworkIsolationKey::CreateEmptyWithPartition(
+      NetworkIsolationPartition::kDnsOverHttps);
+  EXPECT_EQ(key, same_key);
+
+  // Create another NetworkIsolationKey with a different partition, and check
+  // that they're different.
+  NetworkIsolationKey other_key = NetworkIsolationKey::CreateEmptyWithPartition(
+      NetworkIsolationPartition::kFedCmUncredentialedRequests);
+  EXPECT_NE(key, other_key);
+
+  // Check that it's also different from the general case empty
+  // NetworkIsolationKey.
+  NetworkIsolationKey empty_key;
+  EXPECT_NE(key, empty_key);
 }
 
 TEST(NetworkIsolationKeyTest, OpaqueOriginKey) {
   SchemefulSite site_data = SchemefulSite(GURL(kDataUrl));
   NetworkIsolationKey key(site_data, site_data);
-  EXPECT_TRUE(key.IsFullyPopulated());
+  EXPECT_FALSE(key.IsEmpty());
   EXPECT_EQ(std::nullopt, key.ToCacheKeyString());
   EXPECT_TRUE(key.IsTransient());
   EXPECT_EQ(site_data.GetDebugString() + " " + site_data.GetDebugString(),
@@ -156,7 +202,7 @@ TEST(NetworkIsolationKeyTest, OpaqueOriginTopLevelSiteKey) {
   SchemefulSite site1 = SchemefulSite(GURL("http://a.test/"));
   SchemefulSite site_data = SchemefulSite(GURL(kDataUrl));
   NetworkIsolationKey key(site_data, site1);
-  EXPECT_TRUE(key.IsFullyPopulated());
+  EXPECT_FALSE(key.IsEmpty());
   EXPECT_EQ(std::nullopt, key.ToCacheKeyString());
   EXPECT_TRUE(key.IsTransient());
   EXPECT_EQ(site_data.GetDebugString() + " " + site1.GetDebugString(),
@@ -176,7 +222,7 @@ TEST(NetworkIsolationKeyTest, OpaqueOriginIframeKey) {
   SchemefulSite site1 = SchemefulSite(GURL("http://a.test/"));
   SchemefulSite site_data = SchemefulSite(GURL(kDataUrl));
   NetworkIsolationKey key(site1, site_data);
-  EXPECT_TRUE(key.IsFullyPopulated());
+  EXPECT_FALSE(key.IsEmpty());
   EXPECT_EQ(std::nullopt, key.ToCacheKeyString());
   EXPECT_TRUE(key.IsTransient());
   EXPECT_EQ(site1.GetDebugString() + " " + site_data.GetDebugString(),
@@ -217,7 +263,7 @@ TEST(NetworkIsolationKeyTest, Operators) {
       NetworkIsolationKey(
           SchemefulSite(GURL("https://a.test/")),
           SchemefulSite(GURL("https://a.test/")), /*nonce=*/std::nullopt,
-          NetworkIsolationPartition::kProtectedAudienceSellerWorklet),
+          NetworkIsolationPartition::kFedCmUncredentialedRequests),
       NetworkIsolationKey(SchemefulSite(GURL("https://a.test/")),
                           SchemefulSite(GURL("https://a.test/")), nonce1),
       NetworkIsolationKey(SchemefulSite(GURL("https://a.test/")),
@@ -282,9 +328,9 @@ TEST(NetworkIsolationKeyTest, OpaqueSiteKeyBoth) {
   NetworkIsolationKey key3(site_data_1, site_data_3);
 
   // All the keys should be fully populated and transient.
-  EXPECT_TRUE(key1.IsFullyPopulated());
-  EXPECT_TRUE(key2.IsFullyPopulated());
-  EXPECT_TRUE(key3.IsFullyPopulated());
+  EXPECT_FALSE(key1.IsEmpty());
+  EXPECT_FALSE(key2.IsEmpty());
+  EXPECT_FALSE(key3.IsEmpty());
   EXPECT_TRUE(key1.IsTransient());
   EXPECT_TRUE(key2.IsTransient());
   EXPECT_TRUE(key3.IsTransient());
@@ -340,11 +386,11 @@ TEST(NetworkIsolationKeyTest, CreateWithNewFrameSite) {
   // NetworkIsolationPartition.
   NetworkIsolationKey key_with_partition(
       site_a, site_b, /*nonce=*/std::nullopt,
-      NetworkIsolationPartition::kProtectedAudienceSellerWorklet);
+      NetworkIsolationPartition::kFedCmUncredentialedRequests);
   NetworkIsolationKey key_with_partition_c =
       key_with_partition.CreateWithNewFrameSite(site_c);
   EXPECT_EQ(key_with_partition.GetNetworkIsolationPartition(),
-            NetworkIsolationPartition::kProtectedAudienceSellerWorklet);
+            NetworkIsolationPartition::kFedCmUncredentialedRequests);
   EXPECT_EQ(key_with_partition.GetNetworkIsolationPartition(),
             key_with_partition_c.GetNetworkIsolationPartition());
 }
@@ -352,7 +398,7 @@ TEST(NetworkIsolationKeyTest, CreateWithNewFrameSite) {
 TEST(NetworkIsolationKeyTest, CreateTransientForTesting) {
   NetworkIsolationKey transient_key =
       NetworkIsolationKey::CreateTransientForTesting();
-  EXPECT_TRUE(transient_key.IsFullyPopulated());
+  EXPECT_FALSE(transient_key.IsEmpty());
   EXPECT_TRUE(transient_key.IsTransient());
   EXPECT_FALSE(transient_key.IsEmpty());
   EXPECT_EQ(transient_key, transient_key);
@@ -389,7 +435,7 @@ TEST(NetworkIsolationKeyTest, SupportsAbslHash) {
       NetworkIsolationKey(site_a, site_b, different_nonce),
       NetworkIsolationKey(
           site_a, site_a, std::nullopt,
-          NetworkIsolationPartition::kProtectedAudienceSellerWorklet),
+          NetworkIsolationPartition::kSharedWorkerSameSiteCookiesNone),
       NetworkIsolationKey(
           site_a, site_a, std::nullopt,
           NetworkIsolationPartition::kFedCmUncredentialedRequests),

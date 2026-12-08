@@ -5,21 +5,23 @@
 #include "chrome/browser/ui/views/page_info/page_info_security_content_view.h"
 
 #include <string>
+#include <vector>
 
+#include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
 #include "chrome/browser/ui/color/chrome_color_id.h"
 #include "chrome/browser/ui/layout_constants.h"
-#include "chrome/browser/ui/ui_features.h"
 #include "chrome/browser/ui/views/chrome_layout_provider.h"
 #include "chrome/browser/ui/views/chrome_typography.h"
 #include "chrome/browser/ui/views/page_info/page_info_view_factory.h"
-#include "components/safe_browsing/core/common/features.h"
 #include "components/strings/grit/components_strings.h"
 #include "components/vector_icons/vector_icons.h"
 #include "net/base/features.h"
+#include "ui/accessibility/ax_enums.mojom.h"
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
 #include "ui/base/ui_base_features.h"
+#include "ui/views/accessibility/view_accessibility.h"
 #include "ui/views/layout/box_layout.h"
 #include "ui/views/view_class_properties.h"
 #include "ui/views/widget/widget.h"
@@ -64,12 +66,15 @@ void PageInfoSecurityContentView::SetIdentityInfo(
         identity_info.safe_browsing_status ==
             PageInfo::SAFE_BROWSING_STATUS_UNWANTED_SOFTWARE) {
       security_view_->SetIcon(ui::ImageModel::FromVectorIcon(
-          vector_icons::kDangerousIcon, ui::kColorAlertHighSeverity,
-          icon_size));
+          features::IsRoundedIconsEnabled() ? vector_icons::kDangerousFilledIcon
+                                            : vector_icons::kDangerousOldIcon,
+          ui::kColorAlertHighSeverity, icon_size));
     } else {
       security_view_->SetIcon(ui::ImageModel::FromVectorIcon(
-          vector_icons::kNotSecureWarningIcon, ui::kColorAlertHighSeverity,
-          icon_size));
+          features::IsRoundedIconsEnabled()
+              ? vector_icons::kWarningFilledIcon
+              : vector_icons::kNotSecureWarningOldIcon,
+          ui::kColorAlertHighSeverity, icon_size));
     }
     security_view_->SetSummary(security_description->summary, STYLE_RED);
   } else if (security_description->summary_style ==
@@ -78,8 +83,9 @@ void PageInfoSecurityContentView::SetIdentityInfo(
                   PageInfo::SAFE_BROWSING_STATUS_MANAGED_POLICY_WARN ||
               identity_info.safe_browsing_status ==
                   PageInfo::SAFE_BROWSING_STATUS_MANAGED_POLICY_BLOCK)) {
-    security_view_->SetIcon(
-        PageInfoViewFactory::GetImageModel(vector_icons::kBusinessIcon));
+    security_view_->SetIcon(PageInfoViewFactory::GetImageModel(
+        features::IsRoundedIconsEnabled() ? vector_icons::kDomainIcon
+                                          : vector_icons::kBusinessOldIcon));
     security_view_->SetSummary(security_description->summary,
                                views::style::STYLE_BODY_3_MEDIUM);
   } else {
@@ -101,9 +107,23 @@ void PageInfoSecurityContentView::SetIdentityInfo(
                             base::Unretained(this)));
   }
 
-  if (identity_info.certificate) {
-    certificate_ = identity_info.certificate;
+  // If QWAC info or certificate views have been added previously, remove the
+  // old ones before recreating them. Re-adding them bumps them to the bottom
+  // of the container, but it's unlikely that the user will notice, since other
+  // things are changing too.
+  if (one_qwac_view_) {
+    RemoveChildViewT(one_qwac_view_.ExtractAsDangling());
+  }
+  if (two_qwac_button_) {
+    RemoveChildViewT(two_qwac_button_.ExtractAsDangling());
+  }
+  if (certificate_button_) {
+    RemoveChildViewT(certificate_button_.ExtractAsDangling());
+  }
+  certificate_ = identity_info.certificate;
+  two_qwac_ = nullptr;
 
+  if (identity_info.certificate) {
     // Show information about the page's certificate.
     // The text of link to the Certificate Viewer varies depending on the
     // validity of the Certificate.
@@ -122,11 +142,19 @@ void PageInfoSecurityContentView::SetIdentityInfo(
     // Add the Certificate Section.
     const ui::ImageModel icon =
         base::FeatureList::IsEnabled(net::features::kVerifyQWACs)
-            ? PageInfoViewFactory::GetImageModel(vector_icons::kStickyNote2Icon)
-            : (valid_identity ? PageInfoViewFactory::GetImageModel(
-                                    vector_icons::kCertificateIcon)
-                              : PageInfoViewFactory::GetImageModel(
-                                    vector_icons::kCertificateOffIcon));
+            ? PageInfoViewFactory::GetImageModel(
+                  features::IsRoundedIconsEnabled()
+                      ? vector_icons::kStickyNote2Icon
+                      : vector_icons::kStickyNote2OldIcon)
+            : (valid_identity
+                   ? PageInfoViewFactory::GetImageModel(
+                         features::IsRoundedIconsEnabled()
+                             ? vector_icons::kDomainVerificationIcon
+                             : vector_icons::kCertificateOldIcon)
+                   : PageInfoViewFactory::GetImageModel(
+                         features::IsRoundedIconsEnabled()
+                             ? vector_icons::kDomainVerificationOffIcon
+                             : vector_icons::kCertificateOffOldIcon));
     const int title_id = (valid_identity && !base::FeatureList::IsEnabled(
                                                 net::features::kVerifyQWACs))
                              ? IDS_PAGE_INFO_CERTIFICATE_IS_VALID
@@ -152,15 +180,8 @@ void PageInfoSecurityContentView::SetIdentityInfo(
     if (base::FeatureList::IsEnabled(net::features::kVerifyQWACs)) {
       std::u16string qwac_title =
           l10n_util::GetStringUTF16(IDS_PAGE_INFO_QWAC_STATUS_TITLE);
-      const ui::ImageModel qwac_icon =
-          PageInfoViewFactory::GetImageModel(vector_icons::kQwacStatusIcon);
-      // If QWAC info line has been added previously, remove the old one before
-      // recreating it. Re-adding it bumps it to the bottom of the
-      // container, but its unlikely that the user will notice, since other
-      // things are changing too.
-      if (one_qwac_view_) {
-        RemoveChildViewT(one_qwac_view_.get());
-      }
+      const ui::ImageModel qwac_icon = PageInfoViewFactory::GetImageModel(
+          vector_icons::kQwacStatusCustomIcon);
       if (identity_info.identity_status ==
               PageInfo::SITE_IDENTITY_STATUS_1QWAC_CERT &&
           identity_info.connection_status ==
@@ -169,24 +190,34 @@ void PageInfoSecurityContentView::SetIdentityInfo(
             ChromeLayoutProvider::Get()
                 ->GetInsetsMetric(views::INSETS_DIALOG)
                 .left()));
+        one_qwac_view_->SetID(
+            PageInfoViewFactory::VIEW_ID_PAGE_INFO_ONE_QWAC_INFORMATION);
         one_qwac_view_->SetSummary(qwac_title,
                                    views::style::STYLE_BODY_3_MEDIUM);
         one_qwac_view_->SetIcon(qwac_icon);
+        std::vector<std::u16string> qwac_a11y_parts = {
+            l10n_util::GetStringUTF16(IDS_PAGE_INFO_QWAC_ICON_A11Y_LABEL),
+            qwac_title};
         if (certificate_ &&
             !certificate_->subject().organization_names.empty() &&
             !certificate_->subject().country_name.empty()) {
-          one_qwac_view_->SetDetails(l10n_util::GetStringFUTF16(
+          std::u16string qwac_details = l10n_util::GetStringFUTF16(
               IDS_PAGE_INFO_SECURITY_TAB_SECURE_IDENTITY_EV_VERIFIED,
               base::UTF8ToUTF16(certificate_->subject().organization_names[0]),
-              base::UTF8ToUTF16(certificate_->subject().country_name)));
+              base::UTF8ToUTF16(certificate_->subject().country_name));
+          one_qwac_view_->SetDetails(qwac_details);
+          qwac_a11y_parts.push_back(qwac_details);
         }
-      }
-      // If QWAC info line has been added previously, remove the old one before
-      // recreating it. Re-adding it bumps it to the bottom of the container,
-      // but its unlikely that the user will notice, since other things are
-      // changing too.
-      if (two_qwac_button_) {
-        RemoveChildViewT(two_qwac_button_.get());
+        // Unlike the 2-QWAC row, this row is not a button and contains no
+        // focusable controls, so a screen reader following keyboard focus
+        // skips it entirely. Expose it as an accessibility-only focus target
+        // naming its whole contents, so the EU qualified status is announced
+        // for 1-QWAC sites just as it is for 2-QWAC ones.
+        one_qwac_view_->SetFocusBehavior(
+            views::View::FocusBehavior::ACCESSIBLE_ONLY);
+        one_qwac_view_->GetViewAccessibility().SetRole(ax::mojom::Role::kGroup);
+        one_qwac_view_->GetViewAccessibility().SetName(
+            base::JoinString(qwac_a11y_parts, u"\n"));
       }
       if (identity_info.two_qwac) {
         two_qwac_ = identity_info.two_qwac;
@@ -207,6 +238,13 @@ void PageInfoSecurityContentView::SetIdentityInfo(
                 this),
             qwac_icon, qwac_title, qwac_subtitle,
             PageInfoViewFactory::GetLaunchIcon()));
+        two_qwac_button_->SetID(
+            PageInfoViewFactory::
+                VIEW_ID_PAGE_INFO_LINK_OR_BUTTON_TWO_QWAC_CERTIFICATE_VIEWER);
+        two_qwac_button_->SetIconAccessibleName(
+            l10n_util::GetStringUTF16(IDS_PAGE_INFO_QWAC_ICON_A11Y_LABEL));
+        two_qwac_button_->SetActionIconAccessibleName(
+            l10n_util::GetStringUTF16(IDS_PAGE_INFO_OPEN_QWAC_A11Y_LABEL));
         two_qwac_button_->SetTitleTextStyleAndColor(
             views::style::STYLE_BODY_3_MEDIUM, kColorPageInfoForeground);
         two_qwac_button_->SetSubtitleTextStyleAndColor(
@@ -214,13 +252,6 @@ void PageInfoSecurityContentView::SetIdentityInfo(
       }
     }
 
-    // If the certificate button has been added previously, remove the old one
-    // before recreating it. Re-adding it bumps it to the bottom of the
-    // container, but its unlikely that the user will notice, since other
-    // things are changing too.
-    if (certificate_button_) {
-      RemoveChildViewT(certificate_button_.get());
-    }
     certificate_button_ =
         AddChildViewRaw(std::make_unique<RichHoverButton>(
                             base::BindRepeating(
@@ -235,6 +266,8 @@ void PageInfoSecurityContentView::SetIdentityInfo(
     certificate_button_->SetID(
         PageInfoViewFactory::
             VIEW_ID_PAGE_INFO_LINK_OR_BUTTON_CERTIFICATE_VIEWER);
+    certificate_button_->SetActionIconAccessibleName(l10n_util::GetStringUTF16(
+        IDS_PAGE_INFO_OPEN_CERTIFICATE_DETAILS_A11Y_LABEL));
     certificate_button_->SetTooltipText(tooltip);
     certificate_button_->SetTitleTextStyleAndColor(
         views::style::STYLE_BODY_3_MEDIUM, kColorPageInfoForeground);
@@ -271,7 +304,7 @@ void PageInfoSecurityContentView::SecurityDetailsClicked(
     presenter_->OpenSafetyTipHelpCenterPage();
   } else if (security_description_type_ ==
              SecurityDescriptionType::SAFE_BROWSING) {
-    presenter_->OpenSafeBrowsingHelpCenterPage(event);
+    presenter_->OpenSafeBrowsingHelpCenterPage(&event);
   } else {
     presenter_->OpenConnectionHelpCenterPage(event);
   }

@@ -4,25 +4,29 @@
 
 #import "ios/chrome/browser/content_suggestions/magic_stack/ui/magic_stack_collection_view.h"
 
+#import <algorithm>
+
 #import "base/check.h"
 #import "base/debug/dump_without_crashing.h"
 #import "base/feature_list.h"
 #import "base/ios/block_types.h"
 #import "base/metrics/histogram_macros.h"
 #import "base/numerics/safe_conversions.h"
-#import "components/segmentation_platform/public/features.h"
 #import "ios/chrome/browser/content_suggestions/magic_stack/public/magic_stack_constants.h"
 #import "ios/chrome/browser/content_suggestions/magic_stack/public/magic_stack_utils.h"
 #import "ios/chrome/browser/content_suggestions/magic_stack/ui/edit_button_config.h"
 #import "ios/chrome/browser/content_suggestions/magic_stack/ui/magic_stack_collection_view_audience.h"
+#import "ios/chrome/browser/content_suggestions/magic_stack/ui/magic_stack_custom_layout.h"
 #import "ios/chrome/browser/content_suggestions/magic_stack/ui/magic_stack_edit_button_cell.h"
-#import "ios/chrome/browser/content_suggestions/magic_stack/ui/magic_stack_layout_configurator.h"
 #import "ios/chrome/browser/content_suggestions/magic_stack/ui/magic_stack_module_collection_view_cell.h"
 #import "ios/chrome/browser/content_suggestions/magic_stack/ui/magic_stack_module_container.h"
+#import "ios/chrome/browser/content_suggestions/magic_stack/ui/magic_stack_paging_layout_provider.h"
+#import "ios/chrome/browser/content_suggestions/magic_stack/ui/magic_stack_smart_stack_layout.h"
 #import "ios/chrome/browser/content_suggestions/magic_stack/ui/placeholder_config.h"
 #import "ios/chrome/browser/content_suggestions/public/content_suggestions_constants.h"
 #import "ios/chrome/browser/content_suggestions/shop_card/ui/shop_card_config.h"
 #import "ios/chrome/browser/ntp/shared/metrics/home_metrics.h"
+#import "ios/chrome/browser/ntp/ui_bundled/new_tab_page_feature.h"
 #import "ios/chrome/browser/shared/ui/util/uikit_ui_util.h"
 
 namespace {
@@ -48,7 +52,7 @@ typedef NSDiffableDataSourceSnapshot<NSString*, MagicStackModule*>
 @end
 
 @implementation MagicStackCollectionViewController {
-  MagicStackLayoutConfigurator* _magicStackCollectionViewLayoutConfigurator;
+  MagicStackLayoutType _layoutType;
   UICollectionView* _collectionView;
   UICollectionViewCellRegistration* _moduleCellRegistration;
   UICollectionViewCellRegistration* _editButtonRegistration;
@@ -56,6 +60,20 @@ typedef NSDiffableDataSourceSnapshot<NSString*, MagicStackModule*>
   NSUInteger _magicStackPage;
   BOOL _hasSeenEphemeralCard;
   NSLayoutConstraint* _heightConstraint;
+}
+
+#pragma mark - Initializers
+
+- (instancetype)initWithLayoutType:(MagicStackLayoutType)layoutType {
+  self = [super initWithNibName:nil bundle:nil];
+  if (self) {
+    _layoutType = layoutType;
+  }
+  return self;
+}
+
+- (instancetype)init {
+  return [self initWithLayoutType:MagicStackLayoutType::kClassic];
 }
 
 - (void)loadView {
@@ -103,13 +121,14 @@ typedef NSDiffableDataSourceSnapshot<NSString*, MagicStackModule*>
 
 - (void)moduleWidthDidUpdate {
   if (_collectionView) {
-    [self snapToNearestMagicStackModule];
+    [self scrollToPage:_magicStackPage animated:NO];
   }
 }
 
 - (void)reset {
   [self populateWithPlaceholders];
 }
+
 
 #pragma mark - MagicStackConsumer
 
@@ -266,32 +285,74 @@ typedef NSDiffableDataSourceSnapshot<NSString*, MagicStackModule*>
   [self.diffableDataSource applySnapshot:snapshot animatingDifferences:NO];
 }
 
+#pragma mark - UICollectionViewDelegate
+
+- (BOOL)collectionView:(UICollectionView*)collectionView
+    shouldSelectItemAtIndexPath:(NSIndexPath*)indexPath {
+  // Only handle taps in the modules section, not the edit button section.
+  NSInteger moduleSection = [self.diffableDataSource.snapshot
+      indexOfSectionIdentifier:kMagicStackSectionIdentifier];
+  if (indexPath.section != moduleSection) {
+    return NO;
+  }
+
+  NSUInteger tappedPage = indexPath.item;
+  if (tappedPage != _magicStackPage) {
+    _magicStackPage = tappedPage;
+    [self logNavigationToPage:_magicStackPage];
+    [self scrollToPage:_magicStackPage animated:YES];
+  }
+
+  // Never actually select the cell; the tap is used only for navigation.
+  return NO;
+}
+
 #pragma mark - UIScrollViewDelegate
 
 - (void)scrollViewWillEndDragging:(UIScrollView*)scrollView
                      withVelocity:(CGPoint)velocity
               targetContentOffset:(inout CGPoint*)targetContentOffset {
+  UICollectionViewLayout* layout = _collectionView.collectionViewLayout;
+  if (![layout conformsToProtocol:@protocol(MagicStackPagingLayoutProvider)]) {
+    return;
+  }
+
+  id<MagicStackPagingLayoutProvider> pagingProvider =
+      (id<MagicStackPagingLayoutProvider>)layout;
   targetContentOffset->x =
-      [self getNextPageOffsetForOffset:scrollView.contentOffset.x
-                              velocity:velocity.x];
+      [pagingProvider targetPageOffsetForOffset:scrollView.contentOffset.x
+                                       velocity:velocity.x
+                                traitCollection:self.traitCollection
+                                     viewBounds:self.view.bounds
+                                    currentPage:&_magicStackPage];
+  [self logNavigationToPage:_magicStackPage];
 }
 
 #pragma mark - Private
 
 // Configures the collectionView.
 - (void)configureCollectionView {
-  _magicStackCollectionViewLayoutConfigurator =
-      [[MagicStackLayoutConfigurator alloc] init];
-  _collectionView = [[UICollectionView alloc]
-             initWithFrame:CGRectZero
-      collectionViewLayout:_magicStackCollectionViewLayoutConfigurator
-                               .magicStackCompositionalLayout];
+  UICollectionViewLayout* layout = nil;
+  switch (_layoutType) {
+    case MagicStackLayoutType::kClassic: {
+      layout = [[MagicStackCustomLayout alloc] init];
+      break;
+    }
+    case MagicStackLayoutType::kSmartStack: {
+      layout = [[MagicStackSmartStackLayout alloc] init];
+      break;
+    }
+  }
+
+  _collectionView = [[UICollectionView alloc] initWithFrame:CGRectZero
+                                       collectionViewLayout:layout];
   _collectionView.accessibilityIdentifier =
       kMagicStackScrollViewAccessibilityIdentifier;
   _collectionView.clipsToBounds = [self shouldHaveWideLayout];
   _collectionView.translatesAutoresizingMaskIntoConstraints = NO;
   _collectionView.showsHorizontalScrollIndicator = NO;
   _collectionView.showsVerticalScrollIndicator = NO;
+  _collectionView.scrollsToTop = NO;
   _collectionView.delegate = self;
   _collectionView.backgroundColor = [UIColor clearColor];
 
@@ -323,8 +384,6 @@ typedef NSDiffableDataSourceSnapshot<NSString*, MagicStackModule*>
                 }];
 
   _collectionView.dataSource = self.diffableDataSource;
-  _magicStackCollectionViewLayoutConfigurator.dataSource =
-      self.diffableDataSource;
 }
 
 - (UICollectionViewDiffableDataSource*)diffableDataSource {
@@ -337,9 +396,8 @@ typedef NSDiffableDataSourceSnapshot<NSString*, MagicStackModule*>
 // Returns YES if the MagicStack should be using a wide layout to accomodate for
 // larger horizontal device space. This is needed in landscape and on iPads.
 - (BOOL)shouldHaveWideLayout {
-  return self.traitCollection.horizontalSizeClass ==
-             UIUserInterfaceSizeClassRegular ||
-         IsLandscape(self.view.window);
+  return ShouldMagicStackHaveWideLayout(self.traitCollection,
+                                        self.view.bounds.size.width);
 }
 
 // Cell provider helper.
@@ -388,7 +446,7 @@ typedef NSDiffableDataSourceSnapshot<NSString*, MagicStackModule*>
   [snapshot appendSectionsWithIdentifiers:@[ kMagicStackSectionIdentifier ]];
   [snapshot appendItemsWithIdentifiers:items
              intoSectionWithIdentifier:kMagicStackSectionIdentifier];
-  if (!isPlaceholder) {
+  if (!isPlaceholder && self.showsEditButton) {
     [snapshot
         appendSectionsWithIdentifiers:@[ kMagicStackEditSectionIdentifier ]];
     [snapshot appendItemsWithIdentifiers:@[ [[EditButtonConfig alloc] init] ]
@@ -398,91 +456,36 @@ typedef NSDiffableDataSourceSnapshot<NSString*, MagicStackModule*>
   [self.diffableDataSource applySnapshotUsingReloadData:snapshot];
 }
 
-// Determines the final page offset given the scroll `offset` and the `velocity`
-// scroll. If the drag is slow enough, then the closest page is the final state.
-// If the drag is in the negative direction, then go to the page previous to the
-// closest current page. If the drag is in the positive direction, then go to
-// the page after the closest current page.
-- (CGFloat)getNextPageOffsetForOffset:(CGFloat)offset
-                             velocity:(CGFloat)velocity {
-  CGFloat moduleWidth =
-      self.view.frame.size.width -
-      ModuleNarrowerWidthToAllowPeekingForTraitCollection(self.traitCollection);
-
-  // Find closest page to the current scroll offset.
-  CGFloat closestPage = roundf(offset / moduleWidth);
-
-  if (velocity <= -kMagicStackMinimumPaginationScrollVelocity) {
-    closestPage--;
-
-    UMA_HISTOGRAM_EXACT_LINEAR(kMagicStackScrollToIndexHistogram, closestPage,
-                               kMaxModuleHistogramIndex);
-  } else if (velocity >= kMagicStackMinimumPaginationScrollVelocity) {
-    closestPage++;
-    UMA_HISTOGRAM_EXACT_LINEAR(kMagicStackScrollToIndexHistogram, closestPage,
-                               kMaxModuleHistogramIndex);
-  }
+// Logs UMA histogram and ephemeral card visibility for a page navigation.
+- (void)logNavigationToPage:(NSUInteger)page {
+  UMA_HISTOGRAM_EXACT_LINEAR(kMagicStackScrollToIndexHistogram, page,
+                             kMaxModuleHistogramIndex);
   NSArray<MagicStackModule*>* items =
       [self.diffableDataSource.snapshot itemIdentifiers];
-  closestPage = std::clamp<CGFloat>(closestPage, 0, [items count] - 1);
-  _magicStackPage = closestPage;
-  if (base::FeatureList::IsEnabled(
-          segmentation_platform::features::
-              kSegmentationPlatformEphemeralCardRanker)) {
-    if ([items count] > 0 && !_hasSeenEphemeralCard &&
-        [self isCardEphemeral:items[_magicStackPage]]) {
-      [self.audience logEphemeralCardVisibility:items[_magicStackPage].type];
-    }
+  if ([items count] > page && !_hasSeenEphemeralCard &&
+      [self isCardEphemeral:items[page]]) {
+    _hasSeenEphemeralCard = YES;
+    [self.audience logEphemeralCardVisibility:items[page].type];
   }
-  return _magicStackPage * (moduleWidth + kMagicStackSpacing) -
-         [self peekOffsetForMagicStackPage:_magicStackPage];
 }
 
-// Returns the extra offset needed to have a MagicStack module be left, center,
-// or right aligned depending on whether the module is first, in the middle, or
-// last.
-- (CGFloat)peekOffsetForMagicStackPage:(NSInteger)page {
-  NSInteger numberOfItems = [self.diffableDataSource.snapshot
-      numberOfItemsInSection:kMagicStackSectionIdentifier];
-
-  // If there's only one module, no peek offset is needed.
-  if (numberOfItems <= 1) {
-    return 0;
+// Scrolls to the given page index, optionally animated.
+- (void)scrollToPage:(NSUInteger)page animated:(BOOL)animated {
+  UICollectionViewLayout* layout = _collectionView.collectionViewLayout;
+  if (![layout conformsToProtocol:@protocol(MagicStackPagingLayoutProvider)]) {
+    return;
   }
 
-  NSInteger lastPageIndex = numberOfItems - 1;
-  if (page == lastPageIndex) {
-    // The last module should be trailing aligned so the previous module peeks.
-    return [self magicStackPeekInset];
-  }
-  return 0;
-}
+  id<MagicStackPagingLayoutProvider> pagingProvider =
+      (id<MagicStackPagingLayoutProvider>)layout;
+  CGFloat targetX = [pagingProvider offsetForPage:page
+                                  traitCollection:self.traitCollection
+                                       viewBounds:self.view.bounds];
 
-// Returns the amount that MagicStack modules are narrower than the ScrollView,
-// in order to allow peeking at the sides.
-- (CGFloat)magicStackPeekInset {
-  // For the narrow width layout, adjust the inset just enough to have the
-  // UICollectionView render the adjacent module.
-  return [self shouldHaveWideLayout] ? kMagicStackPeekInsetLandscape
-                                     : kMagicStackPeekInset + 1;
-}
-
-// Snaps the MagicStack ScrollView's contentOffset to the nearest module. Can
-// be used after the width of the MagicStack changes to ensure that it doesn't
-// end up scrolled to the middle of a module.
-- (void)snapToNearestMagicStackModule {
-  CGFloat moduleWidth =
-      self.view.frame.size.width -
-      ModuleNarrowerWidthToAllowPeekingForTraitCollection(self.traitCollection);
-  CGPoint offset = _collectionView.contentOffset;
-  offset.x = _magicStackPage * (moduleWidth + kMagicStackSpacing) -
-             [self peekOffsetForMagicStackPage:_magicStackPage];
-  // Do not allow scrolling beyond the end of content, which also ensures that
-  // the "edit menu" page doesn't end up left-aligned after a rotation.
   CGFloat maxOffset = MAX(
       0, _collectionView.contentSize.width - _collectionView.bounds.size.width);
-  offset.x = MIN(offset.x, maxOffset);
-  _collectionView.contentOffset = offset;
+  targetX = std::clamp<CGFloat>(targetX, 0, maxOffset);
+  [_collectionView setContentOffset:CGPointMake(targetX, 0) animated:animated];
 }
 
 - (BOOL)isCardEphemeral:(MagicStackModule*)card {
@@ -491,6 +494,7 @@ typedef NSDiffableDataSourceSnapshot<NSString*, MagicStackModule*>
     case ContentSuggestionsModuleType::kSendTabPromo:
     case ContentSuggestionsModuleType::kTipsWithProductImage:
     case ContentSuggestionsModuleType::kTips:
+    case ContentSuggestionsModuleType::kTipsNTPThemeActionable:
     case ContentSuggestionsModuleType::kAppBundlePromo:
     case ContentSuggestionsModuleType::kDefaultBrowser:
       return YES;
@@ -504,6 +508,7 @@ typedef NSDiffableDataSourceSnapshot<NSString*, MagicStackModule*>
     case ContentSuggestionsModuleType::kCompactedSetUpList:
     case ContentSuggestionsModuleType::kSetUpListAllSet:
     case ContentSuggestionsModuleType::kShopCard:
+    case ContentSuggestionsModuleType::kLevelUp:
     case ContentSuggestionsModuleType::kPlaceholder:
     case ContentSuggestionsModuleType::kInvalid:
       return NO;
@@ -514,8 +519,7 @@ typedef NSDiffableDataSourceSnapshot<NSString*, MagicStackModule*>
 - (void)updateCardHeightOnTraitChange {
   _heightConstraint.constant = GetMagicStackHeight(self.view);
 
-  [_magicStackCollectionViewLayoutConfigurator
-          .magicStackCompositionalLayout invalidateLayout];
+  [_collectionView.collectionViewLayout invalidateLayout];
 }
 
 @end

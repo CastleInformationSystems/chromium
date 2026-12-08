@@ -38,6 +38,8 @@ class GPU_GLES2_EXPORT OzoneImageGLTexturesHolder
   static scoped_refptr<OzoneImageGLTexturesHolder> CreateAndInitTexturesHolder(
       SharedImageBacking* backing,
       scoped_refptr<gfx::NativePixmap> pixmap);
+  static scoped_refptr<OzoneImageGLTexturesHolder> CreateForTesting(
+      std::vector<scoped_refptr<gles2::TexturePassthrough>> textures);
 
   void MarkContextLost();
   bool WasContextLost();
@@ -53,7 +55,7 @@ class GPU_GLES2_EXPORT OzoneImageGLTexturesHolder
   // holder.
   void DestroyTextures();
 
-  const scoped_refptr<gles2::TexturePassthrough>& texture(int plane_index) {
+  const scoped_refptr<gles2::TexturePassthrough>& texture(size_t plane_index) {
     return textures_[plane_index];
   }
 

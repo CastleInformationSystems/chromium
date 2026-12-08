@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <string>
+#include <utility>
 
 #include "base/strings/escape.h"
 #include "base/strings/string_util.h"
@@ -14,22 +15,51 @@
 #include "content/browser/webid/flags.h"
 #include "content/browser/webid/mappers.h"
 #include "content/public/browser/render_frame_host.h"
-#include "third_party/blink/public/mojom/webid/federated_auth_request.mojom.h"
-
-using RpMode = blink::mojom::RpMode;
+#include "net/base/schemeful_site.h"
+#include "third_party/blink/public/mojom/devtools/console_message.mojom-shared.h"
+#include "third_party/blink/public/mojom/webid/federated_request.mojom.h"
+#include "url/origin.h"
 
 namespace content {
 namespace webid {
 
+using RpMode = blink::mojom::RpMode;
+using ErrorUrlType = IdpNetworkRequestManager::FedCmErrorUrlType;
+
 namespace {
 
 bool IsRequestingDefaultPermissions(const std::vector<std::string>& fields) {
-  return std::ranges::contains(fields, webid::kDefaultFieldName) &&
-         std::ranges::contains(fields, webid::kDefaultFieldEmail) &&
-         std::ranges::contains(fields, webid::kDefaultFieldPicture);
+  return std::ranges::contains(fields, kDefaultFieldName) &&
+         std::ranges::contains(fields, kDefaultFieldEmail) &&
+         std::ranges::contains(fields, kDefaultFieldPicture);
 }
 
 }  // namespace
+
+std::pair<GURL, std::optional<ErrorUrlType>> GetErrorUrlAndType(
+    const std::string* url,
+    const GURL& idp_url) {
+  if (!url || url->empty()) {
+    return std::make_pair(GURL(), std::nullopt);
+  }
+
+  GURL error_url = idp_url.Resolve(*url);
+  if (!error_url.is_valid()) {
+    return std::make_pair(GURL(), std::nullopt);
+  }
+
+  url::Origin error_origin = url::Origin::Create(error_url);
+  url::Origin idp_origin = url::Origin::Create(idp_url);
+  if (error_origin == idp_origin) {
+    return std::make_pair(error_url, ErrorUrlType::kSameOrigin);
+  }
+
+  if (!net::SchemefulSite::IsSameSite(error_origin, idp_origin)) {
+    return std::make_pair(GURL(), ErrorUrlType::kCrossSite);
+  }
+
+  return std::make_pair(error_url, ErrorUrlType::kCrossOriginSameSite);
+}
 
 std::string ComputeUrlEncodedTokenPostData(
     RenderFrameHost& render_frame_host,
@@ -48,13 +78,12 @@ std::string ComputeUrlEncodedTokenPostData(
         "client_id=" + base::EscapeUrlEncodedData(client_id, /*use_plus=*/true);
   }
 
-  if (!webid::IsNonceInParamsEnabled() && !nonce.empty()) {
+  if (!IsNonceInParamsEnabled() && !nonce.empty()) {
     render_frame_host.AddMessageToConsole(
         blink::mojom::ConsoleMessageLevel::kWarning,
         "The 'nonce' parameter should be passed within the 'params' "
         "object instead of as a top-level parameter. Top-level nonce "
-        "support will be removed in Chrome 145.");
-
+        "support will be removed in a future Chrome version.");
     if (!query.empty()) {
       query += "&";
     }
@@ -99,8 +128,8 @@ std::string ComputeUrlEncodedTokenPostData(
   if (fields) {
     fields_to_use = *fields;
   } else {
-    fields_to_use = {webid::kDefaultFieldName, webid::kDefaultFieldEmail,
-                     webid::kDefaultFieldPicture};
+    fields_to_use = {kDefaultFieldName, kDefaultFieldEmail,
+                     kDefaultFieldPicture};
   }
   if (!fields_to_use.empty()) {
     query += "&fields=" +

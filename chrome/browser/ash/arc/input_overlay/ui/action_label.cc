@@ -4,20 +4,20 @@
 
 #include "chrome/browser/ash/arc/input_overlay/ui/action_label.h"
 
+#include <array>
 #include <set>
 
+#include "ash/resources/vector_icons/vector_icons.h"
 #include "ash/style/style_util.h"
 #include "base/compiler_specific.h"
 #include "base/notimplemented.h"
 #include "base/strings/utf_string_conversions.h"
-#include "chrome/app/vector_icons/vector_icons.h"
 #include "chrome/browser/ash/arc/input_overlay/actions/action.h"
 #include "chrome/browser/ash/arc/input_overlay/constants.h"
 #include "chrome/browser/ash/arc/input_overlay/ui/action_view.h"
 #include "chrome/browser/ash/arc/input_overlay/ui/touch_point.h"
 #include "chrome/browser/ash/arc/input_overlay/ui/ui_utils.h"
 #include "chrome/browser/ash/arc/input_overlay/util.h"
-#include "chrome/grit/generated_resources.h"
 #include "chromeos/strings/grit/chromeos_strings.h"
 #include "third_party/skia/include/core/SkColor.h"
 #include "ui/accessibility/ax_enums.mojom.h"
@@ -81,8 +81,9 @@ class ActionLabelTap : public ActionLabel {
  public:
   ActionLabelTap(MouseAction mouse_action, TapLabelPosition label_position)
       : ActionLabel(mouse_action), label_position_(label_position) {
-    DCHECK(mouse_action == MouseAction::PRIMARY_CLICK ||
-           mouse_action == MouseAction::SECONDARY_CLICK);
+    CHECK(mouse_action == MouseAction::PRIMARY_CLICK ||
+              mouse_action == MouseAction::SECONDARY_CLICK,
+          base::NotFatalUntil::M160);
   }
 
   ActionLabelTap(const std::u16string& text, TapLabelPosition label_position)
@@ -152,8 +153,9 @@ class ActionLabelTap : public ActionLabel {
  private:
   gfx::Point CalculateParentPositionWithFixedTouchPoint(
       TapLabelPosition label_position) {
-    DCHECK_NE(label_position_, label_position);
-    DCHECK_NE(label_position, TapLabelPosition::kNone);
+    CHECK_NE(label_position_, label_position, base::NotFatalUntil::M160);
+    CHECK_NE(label_position, TapLabelPosition::kNone,
+             base::NotFatalUntil::M160);
     auto* action_view = GetParent();
     auto fix_pos = action_view->GetTouchCenterInWindow();
     fix_pos.Offset(-touch_point_size_.width() / 2,
@@ -200,13 +202,13 @@ class ActionLabelMove : public ActionLabel {
     auto label_size = CalculatePreferredSize({});
     SetSize(label_size);
     // TODO(b/241966781): Mouse is not supported yet.
-    DCHECK_EQ(mouse_action_, MouseAction::NONE);
+    CHECK_EQ(mouse_action_, MouseAction::NONE, base::NotFatalUntil::M160);
     auto center = touch_point_size_.width() / 2;
     int offset_to_center =
         touch_point_size_.width() / 2 - kCrossPadding - label_size.height() / 2;
-    int x = center + UNSAFE_TODO(kDirection[index_])[0] * offset_to_center -
+    int x = center + kDirection[index_][0] * offset_to_center -
             label_size.width() / 2;
-    int y = center + UNSAFE_TODO(kDirection[index_])[1] * offset_to_center -
+    int y = center + kDirection[index_][1] * offset_to_center -
             label_size.height() / 2;
     SetPosition(gfx::Point(x, y));
     GetParent()->SetTouchPointCenter(gfx::Point(center, center));
@@ -231,7 +233,7 @@ std::vector<raw_ptr<ActionLabel, VectorExperimental>> ActionLabel::Show(
   switch (action_type) {
     case ActionType::TAP:
       if (IsKeyboardBound(input_element)) {
-        DCHECK_EQ(1u, input_element.keys().size());
+        CHECK_EQ(1u, input_element.keys().size(), base::NotFatalUntil::M160);
         labels.emplace_back(
             parent->AddChildView(std::make_unique<ActionLabelTap>(
                 GetDisplayText(input_element.keys()[0]), label_position)));
@@ -293,7 +295,7 @@ ActionLabel::ActionLabel(const std::u16string& text, size_t index)
                                              base::Unretained(this)),
                          text),
       index_(index) {
-  DCHECK(index_ >= 0 && index_ < kActionMoveKeysSize);
+  CHECK(index_ >= 0 && index_ < kActionMoveKeysSize, base::NotFatalUntil::M160);
 }
 
 ActionLabel::~ActionLabel() = default;
@@ -335,7 +337,7 @@ void ActionLabel::RemoveNewState() {
 
 ActionView* ActionLabel::GetParent() {
   auto* view = views::AsViewClass<ActionView>(parent());
-  DCHECK(view);
+  CHECK(view, base::NotFatalUntil::M160);
   return view;
 }
 
@@ -365,11 +367,11 @@ void ActionLabel::SetToViewMode() {
   if (mouse_action_ != MouseAction::NONE) {
     if (mouse_action_ == MouseAction::PRIMARY_CLICK) {
       auto left_click_icon = ui::ImageModel::FromVectorIcon(
-          kMouseLeftClickViewIcon, gfx::kPlaceholderColor, kIconSize);
+          ash::kMouseLeftClickViewIcon, gfx::kPlaceholderColor, kIconSize);
       SetImageModel(views::Button::STATE_NORMAL, left_click_icon);
     } else {
       auto right_click_icon = ui::ImageModel::FromVectorIcon(
-          kMouseRightClickViewIcon, gfx::kPlaceholderColor, kIconSize);
+          ash::kMouseRightClickViewIcon, gfx::kPlaceholderColor, kIconSize);
       SetImageModel(views::Button::STATE_NORMAL, right_click_icon);
     }
   }

@@ -40,13 +40,10 @@ std::unique_ptr<LayerImpl> PictureLayer::CreateLayerImpl(
   return PictureLayerImpl::Create(tree_impl, id());
 }
 
-void PictureLayer::PushDirtyPropertiesTo(
-    LayerImpl* base_layer,
-    uint8_t dirty_flag,
-    const CommitState& commit_state,
-    const ThreadUnsafeCommitState& unsafe_state) {
-  Layer::PushDirtyPropertiesTo(base_layer, dirty_flag, commit_state,
-                               unsafe_state);
+void PictureLayer::PushDirtyPropertiesTo(LayerImpl* base_layer,
+                                         uint8_t dirty_flag,
+                                         CommitState& commit_state) {
+  Layer::PushDirtyPropertiesTo(base_layer, dirty_flag, commit_state);
 
   if (dirty_flag & kChangedGeneralProperty) {
     TRACE_EVENT0(TRACE_DISABLED_BY_DEFAULT("cc.debug"),
@@ -56,7 +53,9 @@ void PictureLayer::PushDirtyPropertiesTo(
 
     PictureLayerImpl* layer_impl = static_cast<PictureLayerImpl*>(base_layer);
 
-    if (!update_rect().IsEmpty()) {
+    auto iter = commit_state.layer_update_rects.find(id());
+    if (iter != commit_state.layer_update_rects.end() &&
+        !iter->second.IsEmpty()) {
       layer_impl->set_has_non_animated_image_update_rect();
     }
 
@@ -64,8 +63,10 @@ void PictureLayer::PushDirtyPropertiesTo(
         commit_state.device_viewport_rect.size());
     layer_impl->SetIsBackdropFilterMask(is_backdrop_filter_mask());
 
-    layer_impl->UpdateRasterSource(CreateRasterSource(),
-                                   &last_updated_invalidation_.Write(*this));
+    layer_impl->StageNewRasterSourceForCommit(
+        CreateRasterSource(),
+        std::move(last_updated_invalidation_.Write(*this)));
+    commit_state.picture_layer_ids_with_new_raster_source.insert(id());
     layer_impl->set_should_batch_updated_tiles();
   }
 
@@ -107,7 +108,8 @@ void PictureLayer::SetForceUpdateRecordingSource() {
 
 bool PictureLayer::RequiresSetNeedsDisplayOnHdrHeadroomChange() const {
   if (const DisplayItemList* display_list = GetDisplayItemList()) {
-    return display_list->content_color_usage() == gfx::ContentColorUsage::kHDR;
+    return display_list->content_color_volume().GetContentColorUsage() ==
+           gfx::ContentColorUsage::kHDR;
   }
   return false;
 }
@@ -137,7 +139,7 @@ bool PictureLayer::Update() {
 
   updated |= recording_source.Update(
       bounds(), layer_tree_host()->recording_scale_factor(), *client_,
-      last_updated_invalidation_.Write(*this));
+      last_updated_invalidation_.Write(*this), id());
 
   if (!updated) {
     return false;
@@ -158,20 +160,23 @@ sk_sp<const SkPicture> PictureLayer::GetPicture() const {
   SkCanvas* canvas =
       recorder.beginRecording(bounds().width(), bounds().height());
   canvas->clear(SK_ColorTRANSPARENT);
-  ScrollOffsetMap raster_inducing_scroll_offsets;
+  RasterInducingValues raster_inducing_values;
   const ScrollTree& scroll_tree =
       layer_tree_host()->property_trees()->scroll_tree();
   for (auto [element_id, _] : display_list->raster_inducing_scrolls()) {
-    raster_inducing_scroll_offsets[element_id] =
+    raster_inducing_values.scroll_offsets[element_id] =
         scroll_tree.current_scroll_offset(element_id);
   }
   display_list->Raster(canvas, /*image_provider=*/nullptr,
-                       &raster_inducing_scroll_offsets);
+                       &raster_inducing_values);
   return recorder.finishRecordingAsPicture();
 }
 
 void PictureLayer::ClearClient() {
   client_ = nullptr;
+  if (IsAttached() && layer_tree_host()->in_will_commit()) {
+    return;
+  }
   UpdateDrawsContent();
 }
 

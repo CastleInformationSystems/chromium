@@ -4,10 +4,14 @@
 
 #include "components/autofill/core/browser/webdata/valuables/valuable_data_type_controller.h"
 
+#include <memory>
+#include <utility>
+
+#include "base/check.h"
+#include "components/sync/base/data_type.h"
 #include "components/sync/base/sync_stop_metadata_fate.h"
 #include "components/sync/model/proxy_data_type_controller_delegate.h"
 #include "components/sync/service/data_type_controller.h"
-#include "components/sync/service/sync_service.h"
 
 namespace autofill {
 
@@ -24,7 +28,7 @@ AutofillValuableDataTypeController::AutofillValuableDataTypeController(
 void AutofillValuableDataTypeController::LoadModels(
     const syncer::ConfigureContext& configure_context,
     const ModelLoadCallback& model_load_callback) {
-  DCHECK(CalledOnValidThread());
+  DCHECK(CalledOnValidSequence());
   syncer::ConfigureContext overridden_context = configure_context;
   sync_mode_ = configure_context.sync_mode;
   DataTypeController::LoadModels(overridden_context, model_load_callback);
@@ -32,7 +36,7 @@ void AutofillValuableDataTypeController::LoadModels(
 
 void AutofillValuableDataTypeController::Stop(syncer::SyncStopMetadataFate fate,
                                               StopCallback callback) {
-  DCHECK(CalledOnValidThread());
+  DCHECK(CalledOnValidSequence());
   // For Valuable-related data types, we want to clear all data even when Sync
   // is stopped temporarily, regardless of incoming fate value.
   DataTypeController::Stop(syncer::SyncStopMetadataFate::CLEAR_METADATA,

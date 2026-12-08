@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "base/notreached.h"
+#include "base/numerics/safe_conversions.h"
 #include "media/base/media_log.h"
 #include "media/base/video_types.h"
 #include "media/gpu/mac/vt_config_util.h"
@@ -16,11 +17,9 @@ namespace media {
 
 VideoToolboxVP9Accelerator::VideoToolboxVP9Accelerator(
     std::unique_ptr<MediaLog> media_log,
-    const gfx::HDRMetadata& hdr_metadata,
     DecodeCB decode_cb,
     OutputCB output_cb)
     : media_log_(std::move(media_log)),
-      hdr_metadata_(hdr_metadata),
       decode_cb_(std::move(decode_cb)),
       output_cb_(std::move(output_cb)) {
   DVLOG(1) << __func__;
@@ -153,11 +152,6 @@ bool VideoToolboxVP9Accelerator::ProcessFormat(scoped_refptr<VP9Picture> pic,
       break;
   }
 
-  gfx::HDRMetadata hdr_metadata = pic->hdr_metadata();
-  if (hdr_metadata.IsEmpty()) {
-    hdr_metadata = hdr_metadata_;
-  }
-
   gfx::Size coded_size(static_cast<int>(pic->frame_hdr->frame_width),
                        static_cast<int>(pic->frame_hdr->frame_height));
   if (coded_size.IsEmpty()) {
@@ -165,16 +159,18 @@ bool VideoToolboxVP9Accelerator::ProcessFormat(scoped_refptr<VP9Picture> pic,
     return false;
   }
 
+  const int bit_depth = pic->frame_hdr->bit_depth;
+
   // If the parameters have changed, generate a new format.
   if (color_space != active_color_space_ || profile != active_profile_ ||
-      hdr_metadata != active_hdr_metadata_ ||
-      coded_size != active_coded_size_) {
+      coded_size != active_coded_size_ ||
+      bit_depth != active_bit_depth_) {
     active_format_.reset();
 
     base::apple::ScopedCFTypeRef<CFDictionaryRef> format_config =
         CreateFormatExtensions(kCMVideoCodecType_VP9, profile,
-                               pic->frame_hdr->bit_depth, color_space,
-                               hdr_metadata, std::nullopt);
+                               bit_depth, color_space,
+                               std::nullopt);
     if (!format_config) {
       MEDIA_LOG(ERROR, media_log_.get())
           << "Failed to create format extensions";
@@ -194,12 +190,13 @@ bool VideoToolboxVP9Accelerator::ProcessFormat(scoped_refptr<VP9Picture> pic,
 
     active_color_space_ = color_space;
     active_profile_ = profile;
-    active_hdr_metadata_ = hdr_metadata;
     active_coded_size_ = coded_size;
+    active_bit_depth_ = bit_depth;
 
     session_metadata_ = VideoToolboxDecompressionSessionMetadata{
         /*allow_software_decoding=*/false,
-        /*bit_depth=*/pic->frame_hdr->bit_depth,
+        /*bit_depth=*/
+        base::checked_cast<uint8_t>(bit_depth),
         /*chroma_sampling=*/VideoChromaSampling::k420,
         /*has_alpha=*/false,
         /*visible_rect=*/pic->visible_rect()};

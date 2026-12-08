@@ -4,25 +4,16 @@
 
 package org.chromium.chrome.browser.toolbar.top.tab_strip;
 
-import static org.chromium.build.NullUtil.assumeNonNull;
-
 import android.os.Handler;
 import android.util.DisplayMetrics;
 import android.view.View;
 
 import org.chromium.base.CallbackController;
 import org.chromium.base.CommandLine;
-import org.chromium.base.Log;
-import org.chromium.base.metrics.RecordHistogram;
 import org.chromium.base.supplier.OneshotSupplier;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
-import org.chromium.cc.input.BrowserControlsState;
-import org.chromium.chrome.browser.browser_controls.BrowserControlsStateProvider;
-import org.chromium.chrome.browser.browser_controls.BrowserControlsStateProvider.Observer;
 import org.chromium.chrome.browser.browser_controls.BrowserControlsUtils;
-import org.chromium.chrome.browser.browser_controls.BrowserControlsVisibilityManager;
-import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.flags.ChromeSwitches;
 import org.chromium.chrome.browser.tab.TabObscuringHandler;
 import org.chromium.chrome.browser.toolbar.ControlContainer;
@@ -49,7 +40,6 @@ class HeightTransitionHandler {
     private final TabStripTransitionHandler mTabStripTransitionHandler;
     private final CallbackController mCallbackController;
     private final Handler mHandler;
-    private final BrowserControlsVisibilityManager mBrowserControlsVisibilityManager;
     private final ControlContainer mControlContainer;
     private final int mTabStripHeightFromResource;
 
@@ -85,6 +75,12 @@ class HeightTransitionHandler {
      */
     private boolean mTabStripVisible;
 
+    /**
+     * The tab strip was suppressed by {@link suppressTabStrip()}. The method is called when the tab
+     * strip needs hiding in favor of other UI such as vertical tab.
+     */
+    private boolean mTabStripSuppressed;
+
     /** Tracks the last width seen for the tab strip. */
     private int mTabStripWidth;
 
@@ -93,17 +89,12 @@ class HeightTransitionHandler {
 
     private boolean mIsDestroyed;
 
-    private BrowserControlsStateProvider.@Nullable Observer mTransitionKickoffObserver;
-    private BrowserControlsStateProvider.@Nullable Observer mTransitionFinishedObserver;
-
     private boolean mForceUpdateHeight;
     private boolean mUpdateStripVisibility;
 
     /**
      * Create the manager for transitions to show / hide the tab strip by updating the strip height.
      *
-     * @param browserControlsVisibilityManager {@link BrowserControlsVisibilityManager} to observe
-     *     browser controls height and animation state.
      * @param controlContainer The {@link ControlContainer} for the containing activity.
      * @param tabStripHeightFromResource The height of the tab strip defined in resource.
      * @param callbackController The {@link CallbackController} used by {@link
@@ -114,17 +105,17 @@ class HeightTransitionHandler {
      *     TabStripTransitionDelegate}.
      * @param tabStripTransitionHandler The {@link TabStripTransitionHandler} instance to facilitate
      *     tab strip visibility transitions.
+     * @param suppressTabStripAtStart if {@code true}, suppress tab strip when Chrome starts.
      */
     HeightTransitionHandler(
-            BrowserControlsVisibilityManager browserControlsVisibilityManager,
             ControlContainer controlContainer,
             int tabStripHeightFromResource,
             CallbackController callbackController,
             Handler handler,
             TabObscuringHandler tabObscuringHandler,
             OneshotSupplier<TabStripTransitionDelegate> tabStripTransitionDelegateSupplier,
-            TabStripTransitionHandler tabStripTransitionHandler) {
-        mBrowserControlsVisibilityManager = browserControlsVisibilityManager;
+            TabStripTransitionHandler tabStripTransitionHandler,
+            boolean suppressTabStripAtStart) {
         mControlContainer = controlContainer;
         mTabStripHeightFromResource = tabStripHeightFromResource;
         mCallbackController = callbackController;
@@ -132,8 +123,15 @@ class HeightTransitionHandler {
         mTabStripTransitionDelegateSupplier = tabStripTransitionDelegateSupplier;
         mTabStripTransitionHandler = tabStripTransitionHandler;
 
-        mTabStripHeight = tabStripHeightFromResource;
+        mTabStripSuppressed = suppressTabStripAtStart;
+        mTabStripHeight = suppressTabStripAtStart ? 0 : tabStripHeightFromResource;
         mTabStripVisible = mTabStripHeight > 0;
+        if (suppressTabStripAtStart) {
+            int minHeight =
+                    mControlContainer.getToolbarHeight()
+                            + mControlContainer.getToolbarHairlineHeight();
+            controlContainerView().setMinimumHeight(minHeight);
+        }
         mDeferTransitionTokenHolder =
                 new TokenHolder(mCallbackController.makeCancelable(this::onTokenUpdate));
 
@@ -161,14 +159,6 @@ class HeightTransitionHandler {
     public void destroy() {
         mIsDestroyed = true;
 
-        if (mTransitionKickoffObserver != null) {
-            mBrowserControlsVisibilityManager.removeObserver(mTransitionKickoffObserver);
-            mTransitionKickoffObserver = null;
-        }
-        if (mTransitionFinishedObserver != null) {
-            mBrowserControlsVisibilityManager.removeObserver(mTransitionFinishedObserver);
-            mTransitionFinishedObserver = null;
-        }
         if (mTabObscuringHandlerObserver != null) {
             mTabObscuringHandler.removeObserver(mTabObscuringHandlerObserver);
             mTabObscuringHandlerObserver = null;
@@ -197,6 +187,14 @@ class HeightTransitionHandler {
         }
     }
 
+    /** Called when the tab strip is suppressed in favor of other UI such as vertical tab. */
+    void suppressTabStrip(boolean suppress) {
+        if (mTabStripSuppressed == suppress) return;
+
+        mTabStripSuppressed = suppress;
+        requestTransition(/* isVerticalTabToggle= */ true);
+    }
+
     /** Return the current tab strip height. */
     int getTabStripHeight() {
         return mTabStripHeight;
@@ -220,56 +218,67 @@ class HeightTransitionHandler {
                 ViewUtils.dpToPx(displayMetrics, getScreenWidthThresholdDp());
 
         if (TabStripTransitionCoordinator.sHeightTransitionThresholdForTesting != null) {
-            requestTransition();
+            requestTransition(/* isVerticalTabToggle= */ false);
         }
     }
 
-    private void requestTransition() {
+    private void requestTransition(boolean isVerticalTabToggle) {
         if (canForceTransitionDuringStartup()) {
-            maybeUpdateTabStripVisibility();
+            maybeUpdateTabStripVisibility(isVerticalTabToggle);
         } else {
             mTabStripTransitionDelegateSupplier.runSyncOrOnAvailable(
                     mCallbackController.makeCancelable(
-                            delegate -> maybeUpdateTabStripVisibility()));
+                            delegate -> maybeUpdateTabStripVisibility(isVerticalTabToggle)));
         }
     }
 
-    private void maybeUpdateTabStripVisibility() {
+    private void maybeUpdateTabStripVisibility(boolean isVerticalTabToggle) {
         // Do not allow callback to pass through when object is destroyed.
         if (mIsDestroyed) return;
 
-        boolean showTabStrip = mTabStripWidth >= mTabStripTransitionThreshold;
+        boolean showTabStrip =
+                (mTabStripWidth >= mTabStripTransitionThreshold) && !mTabStripSuppressed;
         if (showTabStrip == mTabStripVisible && !mForceUpdateHeight) {
             // Do not transition if visibility does not change, unless we want to continue the
             // transition to update the tab strip top padding.
             return;
         }
 
+        mTabStripVisible = showTabStrip;
+
         // Update the min size for the control container. This is needed one-layout-before browser
         // controls start changing its height, as it assumed a fixed size control container during
         // transition. See b/324178484.
+        boolean isTabStripHeightVisible =
+                !mTabStripSuppressed && (mUpdateStripVisibility ? showTabStrip : true);
+        int tabStripHeight =
+                isTabStripHeightVisible ? (mTabStripHeightFromResource + mTopPadding) : 0;
         int maxHeight =
-                calculateTabStripHeight()
+                tabStripHeight
                         + mControlContainer.getToolbarHeight()
                         + mControlContainer.getToolbarHairlineHeight();
         controlContainerView().setMinimumHeight(maxHeight);
 
-        // When we are force an transition height update during start up, skip waiting for the
-        // toolbar capture, since the native scene layer is not ready at this point.
+        boolean isCapturingDisabled = mControlContainer.isCapturingDisabled();
+        if (isCapturingDisabled) {
+            updateTabStrip(tabStripHeight, isVerticalTabToggle);
+            return;
+        }
+
         if (canForceTransitionDuringStartup()) {
-            updateTabStrip(showTabStrip);
+            updateTabStrip(tabStripHeight, isVerticalTabToggle);
         }
 
         // When transition kicked off by the BrowserControlsManager, the toolbar capture can be
-        // stale e.g. still with the previous window width. Force invalidate the toolbar capture to
-        // make sure the it's up-to-date with the latest Android view.
+        // stale e.g. still with the previous window width. Force invalidate the toolbar capture
+        // to make sure the it's up-to-date with the latest Android view.
         var resourceAdapter = mControlContainer.getToolbarResourceAdapter();
         DynamicResourceReadyOnceCallback.onNext(
-                resourceAdapter, (resource) -> updateTabStrip(showTabStrip));
+                resourceAdapter, (resource) -> updateTabStrip(tabStripHeight, isVerticalTabToggle));
 
-        // Post the invalidate to make sure another layout pass is done. This is to make sure the
-        // omnibox has the URL text updated to the final width of location bar after the toolbar
-        // tablet button animations.
+        // Post the invalidate to make sure another layout pass is done. This is to make sure
+        // the omnibox has the URL text updated to the final width of location bar after the
+        // toolbar tablet button animations.
         // TODO(crbug.com/41493621): Trigger bitmap capture without mHandler#post.
         // TODO(crbug.com/41494086): Remove #invalidate after CaptureObservers respect a null
         // dirtyRect input.
@@ -296,7 +305,7 @@ class HeightTransitionHandler {
             // In a desktop window, do not block the height transition when transition token is in
             // use and instead trigger the transition immediately so that the strip top padding is
             // updated as needed.
-            requestTransition();
+            requestTransition(/* isVerticalTabToggle= */ false);
         } else {
             int oldToken = mOnLayoutToken;
             mOnLayoutToken = mDeferTransitionTokenHolder.acquireToken();
@@ -308,16 +317,11 @@ class HeightTransitionHandler {
     private void onTokenUpdate() {
         // Block new request for transitions as long as there's any token left.
         if (mDeferTransitionTokenHolder.hasTokens()) return;
-        requestTransition();
+        requestTransition(/* isVerticalTabToggle= */ false);
     }
 
     private View controlContainerView() {
         return mControlContainer.getView();
-    }
-
-    /** This may differ from |mTabStripHeight| when the transition is about to start. */
-    private int calculateTabStripHeight() {
-        return mTabStripHeightFromResource + mTopPadding;
     }
 
     /**
@@ -335,181 +339,26 @@ class HeightTransitionHandler {
      *       the strip's top padding, relevant when the app header is used.
      * </ul>
      *
-     * @param showTabStrip Whether the tab strip should be shown, based on the window width. Note
-     *     that this will be used and applied only when the app is not in a desktop window.
+     * @param targetHeight The target height for the tab strip transition.
+     * @param isVerticalTabToggle Whether the transition is triggered by vertical tab toggle.
      */
-    private void updateTabStrip(boolean showTabStrip) {
+    // TODO(crbug.com/559323059): Clean up isVerticalTabToggle.
+    private void updateTabStrip(int targetHeight, boolean isVerticalTabToggle) {
         if (mIsDestroyed) return;
 
-        mTabStripVisible = showTabStrip;
-        int newHeight =
-                (mUpdateStripVisibility && showTabStrip)
-                                || (!mUpdateStripVisibility && mForceUpdateHeight)
-                        ? calculateTabStripHeight()
-                        : 0;
-
-        // TODO(crbug.com/41484284): Maybe handle mid-progress pivots for browser controls.
-        if (mTransitionFinishedObserver != null) {
-            Log.w(
-                    TAG,
-                    "TransitionFinishedObserver is not cleared when new transition starts. This"
-                            + " means previous transition was not finished properly.");
-            notifyTransitionFinished(false);
-            recordTabStripTransitionFinished(false);
-        }
-
         mTabStripTransitionHandler.onTransitionRequested(
-                newHeight,
+                targetHeight,
+                mTopPadding,
                 mUpdateStripVisibility,
+                isVerticalTabToggle,
                 () -> {
                     // Acknowledge and record the new height when transition start signal.
                     // This difference in timing is necessary, since the mTabStripHeight is used
                     // for other parts of the code to update the browser UI (e.g. setting toolbar's
                     // top margin), and we do not want to preemptively change it before render
                     // responses to the change.
-                    mTabStripHeight = newHeight;
+                    mTabStripHeight = targetHeight;
                 });
-
-        // When isTopControlsRefactorOffsetEnabled is true, the mTabStripTransitionHandler will
-        // drive and handle the transition, so the business logic for mTransitionFinishedObserver
-        // and mTransitionKickoffObserver should be skipped.
-        if (BrowserControlsUtils.isTopControlsRefactorOffsetEnabled()) return;
-
-        // If the browser control is performing an browser initiated animation, we should update the
-        // view margins right away. This will make sure the toolbar stays in the same place with
-        // changes in control container's Y translation.
-        boolean javaAnimationInProgress = mBrowserControlsVisibilityManager.offsetOverridden();
-
-        // For cases where transition is finished in sequence during #onTransitionRequested (e.g.
-        // browser control's visibility is under constraint), we'll call updateTabStripHeightImpl
-        // to update the margin for the views.
-        Integer visibility = mBrowserControlsVisibilityManager.getBrowserVisibilityDelegate().get();
-        assumeNonNull(visibility);
-        boolean browserControlsHasConstraint = visibility != BrowserControlsState.BOTH;
-
-        if (javaAnimationInProgress || browserControlsHasConstraint) {
-            updateTabStripHeightImpl(newHeight);
-            return;
-        }
-
-        // For cc initiated transition, we'll defer the view updates until the first
-        // #onControlsOffsetChanged is called. This prevents the toolbar margins from getting
-        // updated too fast before the cc layer responds, in which case the Android views in the
-        // browser control are still visible.
-        if (mTransitionKickoffObserver != null) return;
-        mTransitionKickoffObserver =
-                new BrowserControlsStateProvider.Observer() {
-                    @Override
-                    public void onControlsOffsetChanged(
-                            int topOffset,
-                            int topControlsMinHeightOffset,
-                            boolean topControlsMinHeightChanged,
-                            int bottomOffset,
-                            int bottomControlsMinHeightOffset,
-                            boolean bottomControlsMinHeightChanged,
-                            boolean requestNewFrame,
-                            boolean isVisibilityForced) {
-                        updateTabStripHeightImpl(newHeight);
-                    }
-
-                    @Override
-                    public void onAndroidControlsVisibilityChanged(int visibility) {
-                        // Update the margin when browser control turns into invisible. This can
-                        // happen before onControlsOffsetChanged.
-                        updateTabStripHeightImpl(newHeight);
-                    }
-                };
-        mBrowserControlsVisibilityManager.addObserver(mTransitionKickoffObserver);
-    }
-
-    private void updateTabStripHeightImpl(int height) {
-        // Remove the mBrowserControlsObserver, to make sure this method is called only once.
-        if (mTransitionKickoffObserver != null) {
-            mBrowserControlsVisibilityManager.removeObserver(mTransitionKickoffObserver);
-            mTransitionKickoffObserver = null;
-        }
-
-        // Change the height when we change the margin, to reflect the actual
-        // tab strip height. Check the height to make sure this is only called once.
-        if (mTabStripHeight == height) return;
-        mTabStripHeight = height;
-
-        mControlContainer.onHeightChanged(height, mUpdateStripVisibility);
-
-        // The height transition should apply the strip scrim overlay only when its goal is to
-        // update the strip visibility. In a desktop window, the height transition runs solely
-        // to update the strip top padding and it is expected of the fade transition to
-        // control the strip visibility by updating the scrim in this case when applicable.
-        if (mTabStripTransitionDelegateSupplier.get() != null) {
-            mTabStripTransitionDelegateSupplier
-                    .get()
-                    .onHeightChanged(mTabStripHeight, mUpdateStripVisibility);
-        } else {
-            Log.w(TAG, "TabStripTransitionDelegate is null. Skipped onHeightChanged.");
-        }
-
-        // If top control is already at steady state, notify right away.
-        if (isTopControlAtSteadyState()) {
-            notifyTransitionFinished(true);
-            recordTabStripTransitionFinished(true);
-            return;
-        }
-        // Otherwise, wait for the content offset to read steady state before notifying.
-        assert mTransitionFinishedObserver == null;
-        mTransitionFinishedObserver =
-                new Observer() {
-                    @Override
-                    public void onControlsOffsetChanged(
-                            int topOffset,
-                            int topControlsMinHeightOffset,
-                            boolean topControlsMinHeightChanged,
-                            int bottomOffset,
-                            int bottomControlsMinHeightOffset,
-                            boolean bottomControlsMinHeightChanged,
-                            boolean requestNewFrame,
-                            boolean isVisibilityForced) {
-                        if (isTopControlAtSteadyState()) {
-                            notifyTransitionFinished(true);
-                            recordTabStripTransitionFinished(true);
-                        }
-                    }
-                };
-        mBrowserControlsVisibilityManager.addObserver(mTransitionFinishedObserver);
-    }
-
-    private boolean isTopControlAtSteadyState() {
-        // At steady state, the top control's height will match the content offset;
-        boolean topControlsAtSteadyState =
-                mBrowserControlsVisibilityManager.getContentOffset()
-                        == mBrowserControlsVisibilityManager.getTopControlsHeight();
-
-        // The browser controls transition might be interrupted (e.g. by user
-        // scrolling). In such case, when browser controls can reach the
-        // "end" state without being at the steady state. We can check if browser
-        // controls is entirely off screen by user scroll and dispatch the notify
-        // signal.
-        boolean browserControlsInvisible =
-                mBrowserControlsVisibilityManager.getContentOffset() == 0;
-
-        // TODO(crbug.com/41484284): Dispatch the transition finished signal sooner
-        //  when interruption is detected.
-        return topControlsAtSteadyState || browserControlsInvisible;
-    }
-
-    private void notifyTransitionFinished(boolean finished) {
-        assumeNonNull(mTransitionFinishedObserver);
-        mBrowserControlsVisibilityManager.removeObserver(mTransitionFinishedObserver);
-        mTransitionFinishedObserver = null;
-
-        if (mTabStripTransitionDelegateSupplier.get() != null) {
-            mTabStripTransitionDelegateSupplier.get().onHeightTransitionFinished(finished);
-        }
-        mControlContainer.onHeightTransitionFinished(finished);
-    }
-
-    private void recordTabStripTransitionFinished(boolean finished) {
-        RecordHistogram.recordBooleanHistogram(
-                "Android.DynamicTopChrome.TabStripTransition.Finished", finished);
     }
 
     /** Get the min screen width (in dp) required for the tab strip to become visible. */
@@ -526,13 +375,6 @@ class HeightTransitionHandler {
             int threshold = Integer.parseInt(commandLineThreshold);
             if (threshold > 0) return threshold;
         }
-
-        int minThresholdOverride =
-                ChromeFeatureList.sTopControlsRefactorNarrowWidthTransitionThreshold.getValue();
-        if (minThresholdOverride > 0) {
-            return minThresholdOverride;
-        }
-
         return TRANSITION_THRESHOLD_DP;
     }
 

@@ -9,6 +9,7 @@
 #include "base/feature_list.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
+#include "base/functional/callback_helpers.h"
 #include "base/memory/raw_ptr.h"
 #include "base/run_loop.h"
 #include "base/test/metrics/histogram_tester.h"
@@ -28,19 +29,20 @@
 #include "chrome/browser/resource_coordinator/tab_load_tracker.h"
 #include "chrome/browser/resource_coordinator/time.h"
 #include "chrome/browser/resource_coordinator/utils.h"
-#include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_commands.h"
 #include "chrome/browser/ui/browser_window.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_features.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface_iterator.h"
 #include "chrome/browser/ui/find_bar/find_bar_controller.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/common/chrome_features.h"
 #include "chrome/common/url_constants.h"
-#include "chrome/test/base/chrome_test_utils.h"
+#include "chrome/test/base/chrome_test_path_utils.h"
 #include "chrome/test/base/in_process_browser_test.h"
 #include "chrome/test/base/ui_test_utils.h"
 #include "components/performance_manager/public/features.h"
+#include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/navigation_details.h"
 #include "content/public/browser/navigation_entry.h"
 #include "content/public/browser/render_frame_host.h"
@@ -50,11 +52,12 @@
 #include "content/public/common/content_switches.h"
 #include "content/public/test/browser_test.h"
 #include "content/public/test/browser_test_utils.h"
-#include "content/public/test/fenced_frame_test_util.h"
 #include "content/public/test/test_navigation_observer.h"
 #include "content/public/test/test_utils.h"
 #include "net/dns/mock_host_resolver.h"
 #include "third_party/blink/public/mojom/mediastream/media_stream.mojom.h"
+#include "ui/base/mojom/window_open_disposition.mojom-shared.h"
+#include "ui/base/page_transition_types.h"
 #include "url/gurl.h"
 
 using content::OpenURLParams;
@@ -175,6 +178,19 @@ class WindowedRenderProcessHostExitObserver
   bool seen_ = false;
 };
 
+// Ensures that |browser| has |num_tabs| open tabs.
+void EnsureTabsInBrowser(BrowserWindowInterface* browser, int num_tabs) {
+  for (int i = 0; i < num_tabs; ++i) {
+    ui_test_utils::NavigateToURLWithDisposition(
+        browser, GURL(chrome::kChromeUICreditsURL),
+        i == 0 ? ui::mojom::WindowOpenDisposition::kCurrentTab
+               : ui::mojom::WindowOpenDisposition::kNewBackgroundTab,
+        ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP);
+  }
+
+  EXPECT_EQ(num_tabs, browser->GetTabStripModel()->count());
+}
+
 }  // namespace
 
 class TabManagerTest : public InProcessBrowserTest,
@@ -182,8 +198,9 @@ class TabManagerTest : public InProcessBrowserTest,
  public:
   TabManagerTest()
       : scoped_set_clocks_for_testing_(&test_clock_, &test_tick_clock_) {
-    scoped_feature_list_.InitWithFeatureState(features::kWebContentsDiscard,
-                                              IsRetainedWebContents());
+    scoped_feature_list_.InitWithFeatureStates(
+        {{features::kWebContentsDiscard, IsRetainedWebContents()},
+         {performance_manager::features::kTransientKeepAlivePolicy, false}});
     // Start with a non-null TimeTicks, as there is no discard protection for
     // a tab with a null focused timestamp.
     test_tick_clock_.Advance(kShortDelay);
@@ -195,35 +212,59 @@ class TabManagerTest : public InProcessBrowserTest,
 
     // To avoid flakes when focus changes, set the active tab strip model
     // explicitly.
-    GetTabLifecycleUnitSource()->SetFocusedTabStripModelForTesting(tsm());
+    focused_tab_strip_model_override_ =
+        GetTabLifecycleUnitSource()->SetFocusedTabStripModelForTesting(tsm());
   }
 
   void TearDownOnMainThread() override {
     // Clear the fakely-focused model before browsers are destroyed.
-    GetTabLifecycleUnitSource()->SetFocusedTabStripModelForTesting(nullptr);
+    focused_tab_strip_model_override_.RunAndReset();
     InProcessBrowserTest::TearDownOnMainThread();
   }
 
   void OpenTwoTabs(const GURL& first_url, const GURL& second_url) {
     // Open two tabs. Wait for both of them to load.
     content::TestNavigationObserver load1(tsm()->GetActiveWebContents(), 1);
-    OpenURLParams open1(first_url, content::Referrer(),
-                        WindowOpenDisposition::CURRENT_TAB,
-                        ui::PAGE_TRANSITION_TYPED, false);
+    OpenURLParams open1 = OpenURLParams::CreateBrowserInitiated(
+        first_url, ui::mojom::WindowOpenDisposition::kCurrentTab,
+        ui::PAGE_TRANSITION_TYPED);
     browser()->OpenURL(open1, /*navigation_handle_callback=*/{});
     load1.Wait();
 
-    OpenURLParams open2(second_url, content::Referrer(),
-                        WindowOpenDisposition::NEW_BACKGROUND_TAB,
-                        ui::PAGE_TRANSITION_TYPED, false);
+    OpenURLParams open2 = OpenURLParams::CreateBrowserInitiated(
+        second_url, ui::mojom::WindowOpenDisposition::kNewBackgroundTab,
+        ui::PAGE_TRANSITION_TYPED);
     auto* tab2 = browser()->OpenURL(open2, /*navigation_handle_callback=*/{});
     content::WaitForLoadStop(tab2);
 
     ASSERT_EQ(2, tsm()->count());
   }
 
+  // Creates a browser with |num_tabs| tabs.
+  BrowserWindowInterface* CreateBrowserWithTabs(int num_tabs) {
+    BrowserWindowInterface* const current_browser =
+        GetLastActiveBrowserWindowInterfaceWithAnyProfile();
+    ui_test_utils::BrowserCreatedObserver browser_created_observer;
+    chrome::NewWindow(current_browser);
+    ui_test_utils::WaitForBrowserSetLastActive(browser_created_observer.Wait());
+    BrowserWindowInterface* new_browser =
+        GetLastActiveBrowserWindowInterfaceWithAnyProfile();
+    EXPECT_NE(new_browser, current_browser);
+
+    // To avoid flakes when focus changes, set the active tab strip model
+    // explicitly. Note: we reset the previous one (if any) first; otherwise,
+    // the reset would re-set it back to the previous (overridden) value.
+    focused_tab_strip_model_override_.RunAndReset();
+    focused_tab_strip_model_override_ =
+        GetTabLifecycleUnitSource()->SetFocusedTabStripModelForTesting(
+            new_browser->GetTabStripModel());
+
+    EnsureTabsInBrowser(new_browser, num_tabs);
+    return new_browser;
+  }
+
   TabManager* tab_manager() { return g_browser_process->GetTabManager(); }
-  TabStripModel* tsm() { return browser()->tab_strip_model(); }
+  TabStripModel* tsm() { return browser()->GetTabStripModel(); }
 
   content::WebContents* GetWebContentsAt(int index) {
     return tsm()->GetWebContentsAt(index);
@@ -237,22 +278,24 @@ class TabManagerTest : public InProcessBrowserTest,
   bool IsRetainedWebContents() const { return GetParam(); }
 
   content::WebContents* UrgentDiscardTabImmediately() {
-    return tab_manager()->DiscardTabImpl(
-        LifecycleUnitDiscardReason::URGENT,
-        /*minimum_time_in_background_to_discard*/ base::TimeDelta());
+    return tab_manager()->DiscardTabImpl(LifecycleUnitDiscardReason::URGENT,
+                                         /*ignore_recent_visibility=*/true);
   }
 
   base::SimpleTestClock test_clock_;
   base::SimpleTestTickClock test_tick_clock_;
   ScopedSetClocksForTesting scoped_set_clocks_for_testing_;
   base::test::ScopedFeatureList scoped_feature_list_;
+  base::ScopedClosureRunner focused_tab_strip_model_override_;
 };
 
 class TabManagerTestWithTwoTabs : public TabManagerTest {
  public:
   TabManagerTestWithTwoTabs() {
     // Tests using two tabs assume that each tab has a dedicated process.
-    feature_list_.InitAndEnableFeature(features::kDisableProcessReuse);
+    feature_list_.InitWithFeatures(
+        {features::kDisableProcessReuse},
+        {performance_manager::features::kTransientKeepAlivePolicy});
   }
 
   TabManagerTestWithTwoTabs(const TabManagerTestWithTwoTabs&) = delete;
@@ -283,29 +326,29 @@ IN_PROC_BROWSER_TEST_P(TabManagerTest, TabManagerBasics) {
 
   test_tick_clock_.Advance(kShortDelay);
   NavigateToURLWithDisposition(browser(), url1,
-                               WindowOpenDisposition::CURRENT_TAB,
+                               ui::mojom::WindowOpenDisposition::kCurrentTab,
                                ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP);
 
   test_tick_clock_.Advance(kShortDelay);
-  NavigateToURLWithDisposition(browser(), url1,
-                               WindowOpenDisposition::NEW_FOREGROUND_TAB,
-                               ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP);
+  NavigateToURLWithDisposition(
+      browser(), url1, ui::mojom::WindowOpenDisposition::kNewForegroundTab,
+      ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP);
 
   test_tick_clock_.Advance(kShortDelay);
-  NavigateToURLWithDisposition(browser(), url1,
-                               WindowOpenDisposition::NEW_FOREGROUND_TAB,
-                               ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP);
+  NavigateToURLWithDisposition(
+      browser(), url1, ui::mojom::WindowOpenDisposition::kNewForegroundTab,
+      ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP);
   EXPECT_EQ(3, tsm()->count());
 
   // Navigate the current (third) tab to a different URL, so we can test
   // back/forward later.
   NavigateToURLWithDisposition(browser(), url2,
-                               WindowOpenDisposition::CURRENT_TAB,
+                               ui::mojom::WindowOpenDisposition::kCurrentTab,
                                ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP);
 
   // Navigate the third tab again, such that we have three navigation entries.
   NavigateToURLWithDisposition(browser(), url3,
-                               WindowOpenDisposition::CURRENT_TAB,
+                               ui::mojom::WindowOpenDisposition::kCurrentTab,
                                ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP);
   EXPECT_EQ(3, tsm()->count());
 
@@ -342,15 +385,15 @@ IN_PROC_BROWSER_TEST_P(TabManagerTest, TabManagerBasics) {
   UrgentDiscardTabImmediately();
   EXPECT_TRUE(IsTabDiscarded(GetWebContentsAt(2)));
 
-  // Force creation of the FindBarController.
-  browser()->GetFeatures().GetFindBarController();
+  // Force creation of the FindBar.
+  FindBarController::From(browser())->find_bar();
 
   // Select the first tab.  It should reload.
   chrome::SelectNumberedTab(browser(), 0);
   content::WaitForLoadStop(
-      browser()->tab_strip_model()->GetActiveWebContents());
+      browser()->GetTabStripModel()->GetActiveWebContents());
   // Make sure the FindBarController gets the right WebContents.
-  EXPECT_EQ(browser()->GetFeatures().GetFindBarController()->web_contents(),
+  EXPECT_EQ(FindBarController::From(browser())->web_contents(),
             tsm()->GetActiveWebContents());
   EXPECT_EQ(0, tsm()->active_index());
   EXPECT_FALSE(IsTabDiscarded(GetWebContentsAt(0)));
@@ -360,7 +403,7 @@ IN_PROC_BROWSER_TEST_P(TabManagerTest, TabManagerBasics) {
   // Select the third tab. It should reload.
   chrome::SelectNumberedTab(browser(), 2);
   content::WaitForLoadStop(
-      browser()->tab_strip_model()->GetActiveWebContents());
+      browser()->GetTabStripModel()->GetActiveWebContents());
   EXPECT_EQ(2, tsm()->active_index());
   EXPECT_FALSE(IsTabDiscarded(GetWebContentsAt(0)));
   EXPECT_FALSE(IsTabDiscarded(GetWebContentsAt(1)));
@@ -370,14 +413,14 @@ IN_PROC_BROWSER_TEST_P(TabManagerTest, TabManagerBasics) {
   // crbug.com/40183760.
   EXPECT_TRUE(chrome::CanGoBack(browser()));
   EXPECT_FALSE(chrome::CanGoForward(browser()));
-  chrome::GoBack(browser(), WindowOpenDisposition::CURRENT_TAB);
+  chrome::GoBack(browser(), ui::mojom::WindowOpenDisposition::kCurrentTab);
   content::WaitForLoadStop(
-      browser()->tab_strip_model()->GetActiveWebContents());
+      browser()->GetTabStripModel()->GetActiveWebContents());
   EXPECT_TRUE(chrome::CanGoBack(browser()));
   EXPECT_TRUE(chrome::CanGoForward(browser()));
-  chrome::GoBack(browser(), WindowOpenDisposition::CURRENT_TAB);
+  chrome::GoBack(browser(), ui::mojom::WindowOpenDisposition::kCurrentTab);
   content::WaitForLoadStop(
-      browser()->tab_strip_model()->GetActiveWebContents());
+      browser()->GetTabStripModel()->GetActiveWebContents());
   EXPECT_FALSE(chrome::CanGoBack(browser()));
   EXPECT_TRUE(chrome::CanGoForward(browser()));
 }
@@ -388,11 +431,11 @@ IN_PROC_BROWSER_TEST_P(TabManagerTest, DiscardedTabIsUnloaded) {
   ASSERT_TRUE(embedded_test_server()->Start());
   const GURL kURL = embedded_test_server()->GetURL("a.com", "/title1.html");
   NavigateToURLWithDisposition(browser(), kURL,
-                               WindowOpenDisposition::CURRENT_TAB,
+                               ui::mojom::WindowOpenDisposition::kCurrentTab,
                                ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP);
-  NavigateToURLWithDisposition(browser(), kURL,
-                               WindowOpenDisposition::NEW_FOREGROUND_TAB,
-                               ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP);
+  NavigateToURLWithDisposition(
+      browser(), kURL, ui::mojom::WindowOpenDisposition::kNewForegroundTab,
+      ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP);
 
   // Discard the background tab.
   auto* lifecycle_unit_to_discard = GetLifecycleUnitAt(0);
@@ -416,12 +459,13 @@ IN_PROC_BROWSER_TEST_P(TabManagerTest, InvalidOrEmptyURL) {
   // Open two tabs. Wait for the foreground one to load but do not wait for the
   // background one.
   NavigateToURLWithDisposition(browser(), GURL(chrome::kChromeUIAboutURL),
-                               WindowOpenDisposition::CURRENT_TAB,
+                               ui::mojom::WindowOpenDisposition::kCurrentTab,
                                ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP);
 
-  NavigateToURLWithDisposition(browser(), GURL(chrome::kChromeUICreditsURL),
-                               WindowOpenDisposition::NEW_BACKGROUND_TAB,
-                               ui_test_utils::BROWSER_TEST_NO_WAIT);
+  NavigateToURLWithDisposition(
+      browser(), GURL(chrome::kChromeUICreditsURL),
+      ui::mojom::WindowOpenDisposition::kNewBackgroundTab,
+      ui_test_utils::BROWSER_TEST_NO_WAIT);
 
   ASSERT_EQ(2, tsm()->count());
 
@@ -430,7 +474,7 @@ IN_PROC_BROWSER_TEST_P(TabManagerTest, InvalidOrEmptyURL) {
   EXPECT_FALSE(UrgentDiscardTabImmediately());
 
   // Wait for the background tab to load which then allows it to be discarded.
-  content::WaitForLoadStop(browser()->tab_strip_model()->GetWebContentsAt(1));
+  content::WaitForLoadStop(browser()->GetTabStripModel()->GetWebContentsAt(1));
   EXPECT_TRUE(UrgentDiscardTabImmediately());
 }
 
@@ -447,7 +491,7 @@ IN_PROC_BROWSER_TEST_P(TabManagerTest, ProtectPDFPages) {
 
   GURL url2(chrome::kChromeUIAboutURL);
   ui_test_utils::NavigateToURLWithDisposition(
-      browser(), url2, WindowOpenDisposition::NEW_FOREGROUND_TAB,
+      browser(), url2, ui::mojom::WindowOpenDisposition::kNewForegroundTab,
       ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP);
 
   // No discarding should be possible as the only background tab is displaying a
@@ -462,7 +506,7 @@ IN_PROC_BROWSER_TEST_P(TabManagerTest, ProtectVideoTabs) {
       ui_test_utils::NavigateToURL(browser(), GURL(chrome::kChromeUIAboutURL)));
   ui_test_utils::NavigateToURLWithDisposition(
       browser(), GURL(chrome::kChromeUIAboutURL),
-      WindowOpenDisposition::NEW_BACKGROUND_TAB,
+      ui::mojom::WindowOpenDisposition::kNewBackgroundTab,
       ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP);
 
   auto* tab = GetWebContentsAt(1);
@@ -507,7 +551,7 @@ IN_PROC_BROWSER_TEST_P(TabManagerTest,
                        MAYBE_ProtectDevToolsTabsFromDiscarding) {
   // Open the first tab.
   NavigateToURLWithDisposition(browser(), GURL(chrome::kChromeUIAboutURL),
-                               WindowOpenDisposition::CURRENT_TAB,
+                               ui::mojom::WindowOpenDisposition::kCurrentTab,
                                ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP);
 
   // Open a DevTools window for the first.
@@ -516,9 +560,10 @@ IN_PROC_BROWSER_TEST_P(TabManagerTest,
   EXPECT_TRUE(devtool);
 
   // Open the second tab.
-  NavigateToURLWithDisposition(browser(), GURL(chrome::kChromeUICreditsURL),
-                               WindowOpenDisposition::NEW_FOREGROUND_TAB,
-                               ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP);
+  NavigateToURLWithDisposition(
+      browser(), GURL(chrome::kChromeUICreditsURL),
+      ui::mojom::WindowOpenDisposition::kNewForegroundTab,
+      ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP);
 
   // No discarding should be possible as the only background tab is currently
   // using DevTools.
@@ -540,12 +585,13 @@ IN_PROC_BROWSER_TEST_P(TabManagerTest,
 IN_PROC_BROWSER_TEST_P(TabManagerTest, AutoDiscardable) {
   // Get two tabs open.
   NavigateToURLWithDisposition(browser(), GURL(chrome::kChromeUIAboutURL),
-                               WindowOpenDisposition::CURRENT_TAB,
+                               ui::mojom::WindowOpenDisposition::kCurrentTab,
                                ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP);
 
-  NavigateToURLWithDisposition(browser(), GURL(chrome::kChromeUICreditsURL),
-                               WindowOpenDisposition::NEW_FOREGROUND_TAB,
-                               ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP);
+  NavigateToURLWithDisposition(
+      browser(), GURL(chrome::kChromeUICreditsURL),
+      ui::mojom::WindowOpenDisposition::kNewForegroundTab,
+      ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP);
   ASSERT_EQ(2, tsm()->count());
 
   // Set the auto-discardable state of the first tab to false.
@@ -595,20 +641,93 @@ IN_PROC_BROWSER_TEST_P(TabManagerTest, UrgentFastShutdownWithUnloadHandler) {
   ASSERT_TRUE(embedded_test_server()->Start());
   // Disable the protection of recent tabs.
   OpenTwoTabs(embedded_test_server()->GetURL("a.com", "/title1.html"),
-              embedded_test_server()->GetURL("/unload.html"));
+              embedded_test_server()->GetURL("b.com", "/title1.html"));
 
-  // The Tab Manager will not be able to safely fast-kill either of the tabs as
-  // one of them is current, and the other has an unload handler. An unsafe
-  // attempt will be made on some platforms.
+  content::WebContents* second_tab = tsm()->GetWebContentsAt(1);
+  ASSERT_TRUE(content::ExecJs(
+      second_tab, "window.addEventListener('pagehide', () => {});"));
+
+  base::HistogramTester histogram_tester;
+  std::optional<WindowedRenderProcessHostExitObserver> observer;
 #if BUILDFLAG(IS_CHROMEOS)
-  // The unsafe attempt for ChromeOS should succeed as ChromeOS ignores unload
-  // handlers when in critical condition.
-  WindowedRenderProcessHostExitObserver observer;
+  observer.emplace();
+#else
+  if (IsRetainedWebContents()) {
+    observer.emplace();
+  }
 #endif  // BUILDFLAG(IS_CHROMEOS)
   EXPECT_TRUE(UrgentDiscardTabImmediately());
-#if BUILDFLAG(IS_CHROMEOS)
-  observer.Wait();
-#endif  // BUILDFLAG(IS_CHROMEOS)
+  if (observer.has_value()) {
+    observer->Wait();
+    histogram_tester.ExpectUniqueSample(
+        "Discarding.AttemptFastKillForDiscardResult",
+        AttemptFastKillForDiscardResult::kKilledWithoutUnloadHandlers, 1);
+  }
+}
+
+IN_PROC_BROWSER_TEST_P(TabManagerTest, ProactiveFastShutdownWithUnloadHandler) {
+  ASSERT_TRUE(embedded_test_server()->Start());
+  OpenTwoTabs(embedded_test_server()->GetURL("a.com", "/title1.html"),
+              embedded_test_server()->GetURL("b.com", "/title1.html"));
+
+  content::WebContents* second_tab = tsm()->GetWebContentsAt(1);
+  ASSERT_TRUE(content::ExecJs(
+      second_tab, "window.addEventListener('pagehide', () => {});"));
+  content::RenderProcessHost* process =
+      second_tab->GetPrimaryMainFrame()->GetProcess();
+
+  base::HistogramTester histogram_tester;
+  std::optional<WindowedRenderProcessHostExitObserver> observer;
+  if (IsRetainedWebContents()) {
+    observer.emplace();
+  } else {
+    content::RenderProcessHostWatcher exit_observer(
+        process, content::RenderProcessHostWatcher::WATCH_FOR_PROCESS_EXIT);
+  }
+
+  EXPECT_TRUE(
+      GetLifecycleUnitAt(1)->Discard(LifecycleUnitDiscardReason::PROACTIVE));
+
+  if (IsRetainedWebContents()) {
+    observer->Wait();
+    histogram_tester.ExpectUniqueSample(
+        "Discarding.AttemptFastKillForDiscardResult",
+        AttemptFastKillForDiscardResult::kKilledWithoutUnloadHandlers, 1);
+  } else {
+    // For non-urgent discards with an unload/pagehide handler,
+    // AttemptFastKillForDiscard must skip up-front fast shutdown so handlers
+    // can execute.
+    histogram_tester.ExpectUniqueSample(
+        "Discarding.AttemptFastKillForDiscardResult",
+        AttemptFastKillForDiscardResult::kSkipped, 1);
+  }
+}
+
+IN_PROC_BROWSER_TEST_P(TabManagerTest, UrgentFastShutdownWithOOPIF) {
+  ASSERT_TRUE(embedded_test_server()->Start());
+  OpenTwoTabs(embedded_test_server()->GetURL("a.com", "/title1.html"),
+              embedded_test_server()->GetURL("b.com", "/iframe.html"));
+
+  content::WebContents* second_tab = tsm()->GetWebContentsAt(1);
+  GURL oopif_url = embedded_test_server()->GetURL("c.com", "/title1.html");
+  EXPECT_TRUE(content::NavigateIframeToURL(second_tab, "test", oopif_url));
+
+  content::RenderFrameHost* main_frame = second_tab->GetPrimaryMainFrame();
+  content::RenderFrameHost* oopif_frame = ChildFrameAt(main_frame, 0);
+  ASSERT_TRUE(oopif_frame);
+  content::RenderProcessHost* oopif_process = oopif_frame->GetProcess();
+  EXPECT_NE(main_frame->GetProcess(), oopif_process);
+
+  if (IsRetainedWebContents()) {
+    content::RenderProcessHostWatcher exit_observer(
+        oopif_process,
+        content::RenderProcessHostWatcher::WATCH_FOR_PROCESS_EXIT);
+    EXPECT_TRUE(UrgentDiscardTabImmediately());
+    exit_observer.Wait();
+    EXPECT_FALSE(oopif_process->IsInitializedAndNotDead());
+  } else {
+    EXPECT_TRUE(UrgentDiscardTabImmediately());
+  }
 }
 
 IN_PROC_BROWSER_TEST_P(TabManagerTest,
@@ -618,27 +737,25 @@ IN_PROC_BROWSER_TEST_P(TabManagerTest,
   OpenTwoTabs(embedded_test_server()->GetURL("a.com", "/title1.html"),
               embedded_test_server()->GetURL("/beforeunload.html"));
 
-  // The Tab Manager will not be able to safely fast-kill either of the tabs as
-  // one of them is current, and the other has a beforeunload handler. An unsafe
-  // attempt will be made on some platforms.
+  base::HistogramTester histogram_tester;
+  std::optional<WindowedRenderProcessHostExitObserver> observer;
+  if (IsRetainedWebContents()) {
+    observer.emplace();
+  }
   EXPECT_TRUE(UrgentDiscardTabImmediately());
+  if (IsRetainedWebContents()) {
+    observer->Wait();
+    histogram_tester.ExpectUniqueSample(
+        "Discarding.AttemptFastKillForDiscardResult",
+        AttemptFastKillForDiscardResult::kKilledWithoutUnloadHandlers, 1);
+  } else {
+    histogram_tester.ExpectUniqueSample(
+        "Discarding.AttemptFastKillForDiscardResult",
+        AttemptFastKillForDiscardResult::kSkipped, 1);
+  }
 }
 
-class TabManagerIgnoreWorkersTest : public TabManagerTest {
- public:
-  TabManagerIgnoreWorkersTest() {
-    scoped_feature_list_.InitWithFeaturesAndParameters(
-        {{features::kWebContentsDiscard,
-          {{"urgent_discard_ignore_workers", "true"}}}},
-        {});
-  }
-
- private:
-  base::test::ScopedFeatureList scoped_feature_list_;
-};
-
-IN_PROC_BROWSER_TEST_P(TabManagerIgnoreWorkersTest,
-                       UrgentFastShutdownWithWorker) {
+IN_PROC_BROWSER_TEST_P(TabManagerTest, UrgentFastShutdownWithWorker) {
   base::HistogramTester histogram_tester;
 
   embedded_test_server()->ServeFilesFromSourceDirectory("content/test/data");
@@ -653,25 +770,24 @@ IN_PROC_BROWSER_TEST_P(TabManagerIgnoreWorkersTest,
             EvalJs(main_frame, "register('/fetch_event_passthrough.js')"));
 
   // The Tab Manager will not be able to safely fast-kill either of the tabs as
-  // one of them is current, and the other has a service worker. An unsafe
-  // attempt will be made on some platforms.
-#if BUILDFLAG(IS_CHROMEOS)
-  // The unsafe attempt for ChromeOS should succeed as ChromeOS ignores unload
-  // handlers and workers when in critical condition.
-  WindowedRenderProcessHostExitObserver observer;
-#endif  // BUILDFLAG(IS_CHROMEOS)
+  // one of them is current, and the other has a service worker. When
+  // WebContentsDiscard is enabled, workers are ignored during fast shutdown.
+  std::optional<WindowedRenderProcessHostExitObserver> observer;
+  if (IsRetainedWebContents()) {
+    observer.emplace();
+  }
   EXPECT_TRUE(UrgentDiscardTabImmediately());
-#if BUILDFLAG(IS_CHROMEOS)
-  observer.Wait();
-  histogram_tester.ExpectBucketCount(
-      "Discarding.AttemptFastKillForDiscardResult",
-      AttemptFastKillForDiscardResult::kKilledWithoutUnloadHandlersAndWorkers,
-      1);
-#else
-  histogram_tester.ExpectBucketCount(
-      "Discarding.AttemptFastKillForDiscardResult",
-      AttemptFastKillForDiscardResult::kSkipped, 1);
-#endif  // BUILDFLAG(IS_CHROMEOS)
+  if (IsRetainedWebContents()) {
+    observer->Wait();
+    histogram_tester.ExpectBucketCount(
+        "Discarding.AttemptFastKillForDiscardResult",
+        AttemptFastKillForDiscardResult::kKilledWithoutUnloadHandlersAndWorkers,
+        1);
+  } else {
+    histogram_tester.ExpectBucketCount(
+        "Discarding.AttemptFastKillForDiscardResult",
+        AttemptFastKillForDiscardResult::kSkipped, 1);
+  }
 }
 
 // Verifies the following state transitions for a tab:
@@ -714,13 +830,13 @@ IN_PROC_BROWSER_TEST_P(TabManagerTestWithTwoTabs,
       base::FilePath(), base::FilePath(FILE_PATH_LITERAL("simple.html"))));
   ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), test_page));
 
-  // Increment the worker ref count of the renderer process to keep it alive and
-  // guarantee the renderer is able to perform the discard and notify the
-  // Browser.
+  // Increment the pending reuse ref count of the renderer process to keep it
+  // alive and guarantee the renderer is able to perform the discard and notify
+  // the Browser.
   content::RenderProcessHost* process =
       GetWebContentsAt(0)->GetPrimaryMainFrame()->GetProcess();
   EXPECT_TRUE(process->IsInitializedAndNotDead());
-  process->IncrementWorkerRefCount();
+  process->IncrementPendingReuseRefCount();
 
   // Discard the tab.
   EXPECT_EQ(LifecycleUnitState::ACTIVE, GetLifecycleUnitAt(0)->GetState());
@@ -734,7 +850,7 @@ IN_PROC_BROWSER_TEST_P(TabManagerTestWithTwoTabs,
                .GetAllSamples("Discarding.TabLifecycleUnit.DiscardLatency")
                .size() == 1;
   }));
-  process->DecrementWorkerRefCount();
+  process->DecrementPendingReuseRefCount();
 }
 
 IN_PROC_BROWSER_TEST_P(TabManagerTestWithTwoTabs,
@@ -893,113 +1009,13 @@ IN_PROC_BROWSER_TEST_P(TabManagerTest,
   EXPECT_EQ(false, content::EvalJs(main_frame, kDiscardedStateJS));
 }
 
-class TabManagerFencedFrameTest : public TabManagerTest {
- public:
-  TabManagerFencedFrameTest()
-      : https_server_(net::EmbeddedTestServer::TYPE_HTTPS) {
-    https_server_.SetSSLConfig(net::EmbeddedTestServer::CERT_TEST_NAMES);
-    https_server_.AddDefaultHandlers(GetChromeTestDataDir());
-  }
-  ~TabManagerFencedFrameTest() override = default;
 
- protected:
-  net::EmbeddedTestServer& https_server() { return https_server_; }
-  content::test::FencedFrameTestHelper& fenced_frame_test_helper() {
-    return fenced_frame_test_helper_;
-  }
-
- private:
-  net::EmbeddedTestServer https_server_;
-  content::test::FencedFrameTestHelper fenced_frame_test_helper_;
-};
 
 // Tests that `window.document.wasDiscarded` is updated for a fenced frame.
-IN_PROC_BROWSER_TEST_P(TabManagerFencedFrameTest, TabManagerWasDiscarded) {
-  const char kDiscardedStateJS[] = "window.document.wasDiscarded;";
 
-  // Navigate to a page with a fenced frame.
-  ASSERT_TRUE(https_server().Start());
-  GURL main_url(
-      https_server().GetURL("c.test", "/fenced_frames/basic_title.html"));
-  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), main_url));
-
-  // Grab the original frames.
-  content::WebContents* contents = tsm()->GetActiveWebContents();
-  content::RenderFrameHost* primary_main_frame =
-      contents->GetPrimaryMainFrame();
-
-  content::RenderFrameHost* fenced_frame =
-      fenced_frame_test_helper().GetMostRecentlyAddedFencedFrame(
-          primary_main_frame);
-  ASSERT_TRUE(fenced_frame);
-
-  // document.wasDiscarded is false before discard, on a main frame and fenced
-  // frame.
-  EXPECT_EQ(false, content::EvalJs(primary_main_frame, kDiscardedStateJS));
-
-  EXPECT_EQ(false, content::EvalJs(fenced_frame, kDiscardedStateJS));
-
-  // Discard the tab. This simulates a tab discard.
-  TabLifecycleUnitExternal::FromWebContents(contents)->DiscardTab(
-      LifecycleUnitDiscardReason::URGENT);
-
-  // Here we simulate re-focussing the tab causing reload with navigation,
-  // the navigation will reload the tab.
-  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), main_url));
-
-  // Re-assign pointers after discarding, as they've changed.
-  contents = tsm()->GetActiveWebContents();
-  primary_main_frame = contents->GetPrimaryMainFrame();
-  fenced_frame = fenced_frame_test_helper().GetMostRecentlyAddedFencedFrame(
-      primary_main_frame);
-  ASSERT_TRUE(fenced_frame);
-
-  // document.wasDiscarded is true after discard, on a main frame and fenced
-  // frame.
-  EXPECT_EQ(true, content::EvalJs(primary_main_frame, kDiscardedStateJS));
-
-  EXPECT_EQ(true, content::EvalJs(fenced_frame, kDiscardedStateJS));
-}
-
-namespace {
-
-// Ensures that |browser| has |num_tabs| open tabs.
-void EnsureTabsInBrowser(BrowserWindowInterface* browser, int num_tabs) {
-  for (int i = 0; i < num_tabs; ++i) {
-    ui_test_utils::NavigateToURLWithDisposition(
-        browser, GURL(chrome::kChromeUICreditsURL),
-        i == 0 ? WindowOpenDisposition::CURRENT_TAB
-               : WindowOpenDisposition::NEW_BACKGROUND_TAB,
-        ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP);
-  }
-
-  EXPECT_EQ(num_tabs, browser->GetTabStripModel()->count());
-}
-
-// Creates a browser with |num_tabs| tabs.
-BrowserWindowInterface* CreateBrowserWithTabs(int num_tabs) {
-  BrowserWindowInterface* const current_browser =
-      GetLastActiveBrowserWindowInterfaceWithAnyProfile();
-  ui_test_utils::BrowserCreatedObserver browser_created_observer;
-  chrome::NewWindow(current_browser);
-  ui_test_utils::WaitForBrowserSetLastActive(browser_created_observer.Wait());
-  BrowserWindowInterface* new_browser =
-      GetLastActiveBrowserWindowInterfaceWithAnyProfile();
-  EXPECT_NE(new_browser, current_browser);
-
-  // To avoid flakes when focus changes, set the active tab strip model
-  // explicitly.
-  GetTabLifecycleUnitSource()->SetFocusedTabStripModelForTesting(
-      new_browser->GetTabStripModel());
-
-  EnsureTabsInBrowser(new_browser, num_tabs);
-  return new_browser;
-}
-
-}  // namespace
 
 // Do not run in debug or ASAN builds to avoid timeouts due to multiple
-// navigations. https://crbug.com/1106485
+// navigations. https://crbug.com/40706359
 #if !defined(NDEBUG) || defined(ADDRESS_SANITIZER)
 #define MAYBE_DiscardTabsWithMinimizedWindow \
   DISABLED_DiscardTabsWithMinimizedWindow
@@ -1008,11 +1024,11 @@ BrowserWindowInterface* CreateBrowserWithTabs(int num_tabs) {
 #endif
 IN_PROC_BROWSER_TEST_P(TabManagerTest, MAYBE_DiscardTabsWithMinimizedWindow) {
   // Do not override the focused TabStripModel.
-  GetTabLifecycleUnitSource()->SetFocusedTabStripModelForTesting(nullptr);
+  focused_tab_strip_model_override_.RunAndReset();
 
   // Minimized browser.
   EnsureTabsInBrowser(browser(), 2);
-  browser()->window()->Minimize();
+  browser()->GetWindow()->Minimize();
 
   for (int i = 0; i < 8; ++i) {
     UrgentDiscardTabImmediately();
@@ -1022,21 +1038,21 @@ IN_PROC_BROWSER_TEST_P(TabManagerTest, MAYBE_DiscardTabsWithMinimizedWindow) {
 
   // Active tabs cannot be discarded.
   EXPECT_FALSE(
-      IsTabDiscarded(browser()->tab_strip_model()->GetWebContentsAt(0)));
+      IsTabDiscarded(browser()->GetTabStripModel()->GetWebContentsAt(0)));
 
   // Non-active tabs can be discarded.
   EXPECT_TRUE(
-      IsTabDiscarded(browser()->tab_strip_model()->GetWebContentsAt(1)));
+      IsTabDiscarded(browser()->GetTabStripModel()->GetWebContentsAt(1)));
 
   // Showing the browser again should reload the active tab.
-  browser()->window()->Show();
+  browser()->GetWindow()->Show();
   base::RunLoop().RunUntilIdle();
   EXPECT_FALSE(
-      IsTabDiscarded(browser()->tab_strip_model()->GetWebContentsAt(0)));
+      IsTabDiscarded(browser()->GetTabStripModel()->GetWebContentsAt(0)));
 }
 
 // Do not run in debug or ASAN builds to avoid timeouts due to multiple
-// navigations. https://crbug.com/1106485
+// navigations. https://crbug.com/40706359
 #if !defined(NDEBUG) || defined(ADDRESS_SANITIZER)
 #define MAYBE_DiscardTabsWithOccludedWindow \
   DISABLED_DiscardTabsWithOccludedWindow
@@ -1046,7 +1062,7 @@ IN_PROC_BROWSER_TEST_P(TabManagerTest, MAYBE_DiscardTabsWithMinimizedWindow) {
 IN_PROC_BROWSER_TEST_P(TabManagerTest, MAYBE_DiscardTabsWithOccludedWindow) {
   // Occluded browser.
   EnsureTabsInBrowser(browser(), 2);
-  browser()->window()->SetBounds(gfx::Rect(10, 10, 10, 10));
+  browser()->GetWindow()->SetBounds(gfx::Rect(10, 10, 10, 10));
   // Other browser that covers the occluded browser.
   BrowserWindowInterface* const other_browser = CreateBrowserWithTabs(1);
   EXPECT_NE(other_browser, browser());
@@ -1059,11 +1075,11 @@ IN_PROC_BROWSER_TEST_P(TabManagerTest, MAYBE_DiscardTabsWithOccludedWindow) {
   base::RunLoop().RunUntilIdle();
 
   EXPECT_FALSE(
-      IsTabDiscarded(browser()->tab_strip_model()->GetWebContentsAt(0)));
+      IsTabDiscarded(browser()->GetTabStripModel()->GetWebContentsAt(0)));
 
   // Non-active tabs can be discarded on all platforms.
   EXPECT_TRUE(
-      IsTabDiscarded(browser()->tab_strip_model()->GetWebContentsAt(1)));
+      IsTabDiscarded(browser()->GetTabStripModel()->GetWebContentsAt(1)));
 }
 
 INSTANTIATE_TEST_SUITE_P(
@@ -1083,21 +1099,66 @@ INSTANTIATE_TEST_SUITE_P(
       return info.param ? "RetainedWebContents" : "UnretainedWebContents";
     });
 
-INSTANTIATE_TEST_SUITE_P(
-    ,
-    TabManagerIgnoreWorkersTest,
-    ::testing::Values(true),
-    [](const ::testing::TestParamInfo<TabManagerTestWithTwoTabs::ParamType>&
-           info) { return "RetainedWebContents"; });
+// Data race on Linux. http://crbug.com/41357022
+// Flaky on Mac and Windows: https://crbug.com/41477172
+#if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_MAC) || \
+    BUILDFLAG(IS_WIN)
+#define MAYBE_DiscardTabWithNonVisibleTabs DISABLED_DiscardTabWithNonVisibleTabs
+#else
+#define MAYBE_DiscardTabWithNonVisibleTabs DiscardTabWithNonVisibleTabs
+#endif
 
-INSTANTIATE_TEST_SUITE_P(
-    ,
-    TabManagerFencedFrameTest,
-    ::testing::Values(false, true),
-    [](const ::testing::TestParamInfo<TabManagerFencedFrameTest::ParamType>&
-           info) {
-      return info.param ? "RetainedWebContents" : "UnretainedWebContents";
-    });
+// Verify that:
+// - On ChromeOS, DiscardTab can discard every non-visible tab, but cannot
+//   discard a visible tab.
+// - On other platforms, DiscardTab can discard every tab that is not active in
+//   its tab strip.
+IN_PROC_BROWSER_TEST_P(TabManagerTest, MAYBE_DiscardTabWithNonVisibleTabs) {
+  // Create 2 windows. Simulate the second window being hidden/not active.
+  BrowserWindowInterface* browser1 = browser();
+
+  ASSERT_TRUE(
+      ui_test_utils::NavigateToURL(browser1, GURL("https://www.example.com")));
+  ui_test_utils::NavigateToURLWithDisposition(
+      browser1, GURL("https://www.example.com"),
+      ui::mojom::WindowOpenDisposition::kNewBackgroundTab,
+      ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP);
+
+  BrowserWindowInterface* browser2 = CreateBrowser(browser1->GetProfile());
+  ASSERT_TRUE(
+      ui_test_utils::NavigateToURL(browser2, GURL("https://www.example.com")));
+  ui_test_utils::NavigateToURLWithDisposition(
+      browser2, GURL("https://www.example.com"),
+      ui::mojom::WindowOpenDisposition::kNewBackgroundTab,
+      ui_test_utils::BROWSER_TEST_WAIT_FOR_LOAD_STOP);
+
+  TabStripModel* tab_strip1 = browser1->GetTabStripModel();
+  TabStripModel* tab_strip2 = browser2->GetTabStripModel();
+
+  ASSERT_EQ(2, tab_strip1->count());
+  ASSERT_EQ(2, tab_strip2->count());
+
+  for (int i = 0; i < 4; ++i) {
+    tab_manager()->DiscardTabByExtension(nullptr);
+  }
+
+  // Active tab in a visible window should not be discarded.
+  EXPECT_FALSE(IsTabDiscarded(tab_strip1->GetWebContentsAt(0)));
+
+  // Non-active tabs should be discarded.
+  EXPECT_TRUE(IsTabDiscarded(tab_strip1->GetWebContentsAt(1)));
+  EXPECT_TRUE(IsTabDiscarded(tab_strip2->GetWebContentsAt(1)));
+
+#if BUILDFLAG(IS_CHROMEOS)
+  // On ChromeOS, a non-visible tab should be discarded even if it's active in
+  // its tab strip.
+  EXPECT_TRUE(IsTabDiscarded(tab_strip2->GetWebContentsAt(0)));
+#else
+  // On other platforms, an active tab is never discarded, even if it's not
+  // visible.
+  EXPECT_FALSE(IsTabDiscarded(tab_strip2->GetWebContentsAt(0)));
+#endif  // BUILDFLAG(IS_CHROMEOS)
+}
 
 }  // namespace resource_coordinator
 

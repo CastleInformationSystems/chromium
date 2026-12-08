@@ -28,6 +28,7 @@
 #include "base/test/scoped_feature_list.h"
 #include "build/build_config.h"
 #include "media/audio/audio_device_description.h"
+#include "media/base/audio_capturer_source.h"
 #include "media/base/audio_parameters.h"
 #include "media/base/media_switches.h"
 #include "media/capture/mojom/video_capture_types.mojom-blink.h"
@@ -46,6 +47,7 @@
 #include "third_party/blink/public/web/modules/mediastream/web_media_stream_device_observer.h"
 #include "third_party/blink/public/web/web_heap.h"
 #include "third_party/blink/renderer/bindings/core/v8/v8_union_boolean_string.h"
+#include "third_party/blink/renderer/bindings/modules/v8/v8_media_stream_track_state.h"
 #include "third_party/blink/renderer/bindings/modules/v8/v8_media_track_capabilities.h"
 #include "third_party/blink/renderer/bindings/modules/v8/v8_media_track_settings.h"
 #include "third_party/blink/renderer/core/frame/local_dom_window.h"
@@ -53,6 +55,7 @@
 #include "third_party/blink/renderer/core/loader/empty_clients.h"
 #include "third_party/blink/renderer/core/testing/dummy_page_holder.h"
 #include "third_party/blink/renderer/modules/mediastream/media_constraints.h"
+#include "third_party/blink/renderer/modules/mediastream/media_stream_audio_processing_layout.h"
 #include "third_party/blink/renderer/modules/mediastream/media_stream_constraints_util.h"
 #include "third_party/blink/renderer/modules/mediastream/media_stream_constraints_util_video_content.h"
 #include "third_party/blink/renderer/modules/mediastream/media_stream_track_impl.h"
@@ -60,6 +63,7 @@
 #include "third_party/blink/renderer/modules/mediastream/mock_constraint_factory.h"
 #include "third_party/blink/renderer/modules/mediastream/mock_media_stream_video_source.h"
 #include "third_party/blink/renderer/modules/mediastream/mock_mojo_media_stream_dispatcher_host.h"
+#include "third_party/blink/renderer/modules/mediastream/processed_local_audio_source.h"
 #include "third_party/blink/renderer/modules/mediastream/user_media_request.h"
 #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
 #include "third_party/blink/renderer/platform/mediastream/media_stream_audio_processor_options.h"
@@ -71,6 +75,7 @@
 #include "third_party/blink/renderer/platform/testing/io_task_runner_testing_platform_support.h"
 #include "third_party/blink/renderer/platform/testing/runtime_enabled_features_test_helpers.h"
 #include "third_party/blink/renderer/platform/testing/task_environment.h"
+#include "third_party/blink/renderer/platform/testing/unit_test_helpers.h"
 #include "third_party/blink/renderer/platform/wtf/functional.h"
 #include "third_party/blink/renderer/platform/wtf/text/wtf_string.h"
 #include "ui/display/screen_info.h"
@@ -83,6 +88,31 @@ namespace blink {
 
 namespace {
 enum class SourceCreationStatus { kOk, kFailed, kFailedSystemPermissionError };
+
+class FakeAudioCapturerSource : public media::AudioCapturerSource {
+ public:
+  FakeAudioCapturerSource() = default;
+  void Initialize(const media::AudioParameters& params,
+                  CaptureCallback* callback) override {}
+  void Start() override {}
+  void Stop() override {}
+  void SetAutomaticGainControl(bool enable) override {}
+  void SetVolume(double volume) override {}
+  void SetOutputDeviceForAec(const std::string& output_device_id) override {}
+
+ protected:
+  ~FakeAudioCapturerSource() override = default;
+};
+
+class UserMediaTestingPlatformSupport
+    : public IOTaskRunnerTestingPlatformSupport {
+ public:
+  scoped_refptr<media::AudioCapturerSource> NewAudioCapturerSource(
+      WebLocalFrame* web_frame,
+      const media::AudioSourceParameters& params) override {
+    return base::MakeRefCounted<FakeAudioCapturerSource>();
+  }
+};
 
 MediaConstraints CreateDefaultConstraints() {
   blink::MockConstraintFactory factory;
@@ -116,7 +146,7 @@ MediaConstraints CreateFacingModeConstraints(
     const char* advanced_exact_value = nullptr) {
   blink::MockConstraintFactory factory;
   if (basic_exact_value) {
-    factory.basic().facing_mode.SetExact(String::FromUTF8(basic_exact_value));
+    factory.basic().facing_mode.SetExact(String::FromUtf8(basic_exact_value));
   }
   if (basic_ideal_value) {
     factory.basic().device_id.SetIdeal(Vector<String>({basic_ideal_value}));
@@ -124,7 +154,7 @@ MediaConstraints CreateFacingModeConstraints(
 
   auto& advanced = factory.AddAdvanced();
   if (advanced_exact_value) {
-    String value = String::FromUTF8(advanced_exact_value);
+    String value = String::FromUtf8(advanced_exact_value);
     advanced.device_id.SetExact(value);
   }
 
@@ -180,16 +210,6 @@ class MockLocalMediaStreamAudioSource : public blink::MediaStreamAudioSource {
     StopSourceOnError(media::AudioCapturerSource::ErrorCode::kSystemPermissions,
                       "");
   }
-  std::optional<AudioProcessingProperties> GetAudioProcessingProperties()
-      const override {
-    return audio_properties_;
-  }
-  void SetAudioProcessingProperties(AudioProcessingProperties properties) {
-    audio_properties_ = properties;
-  }
-
- private:
-  std::optional<AudioProcessingProperties> audio_properties_;
 };
 
 class MockMediaStreamVideoCapturerSource
@@ -558,6 +578,7 @@ class UserMediaProcessorUnderTest : public UserMediaProcessor {
       blink::WebPlatformMediaStreamSource::ConstraintsRepeatingCallback
           source_ready) override {
     std::unique_ptr<blink::MediaStreamAudioSource> source;
+    MediaStreamDevice modified_device = device;
     if (source_creation_status_ == SourceCreationStatus::kFailed) {
       class FailedAtLifeAudioSource : public blink::MediaStreamAudioSource {
        public:
@@ -579,18 +600,29 @@ class UserMediaProcessorUnderTest : public UserMediaProcessor {
       local_audio_source_ = new MockLocalMediaStreamAudioSource();
       source = base::WrapUnique(local_audio_source_.get());
     } else if (device.type == mojom::MediaStreamType::DEVICE_AUDIO_CAPTURE) {
-      local_audio_source_ =
-          new testing::NiceMock<MockLocalMediaStreamAudioSource>();
-      local_audio_source_->SetAudioProcessingProperties(
-          AudioSettings().audio_processing_properties());
-      source = base::WrapUnique(local_audio_source_.get());
-
+      // MockMediaDevicesDispatcherHost advertises ECHO_CANCELLER by default
+      // during constraint selection; mirror that on the opened device when
+      // EchoCancellationMode::kAll is selected.
+      if (AudioSettings().HasValue() &&
+          AudioSettings()
+                  .audio_processing_properties()
+                  .echo_cancellation_mode == EchoCancellationMode::kAll) {
+        modified_device.input.set_effects(
+            modified_device.input.effects() |
+            media::AudioParameters::ECHO_CANCELLER);
+      }
+      source =
+          UserMediaProcessor::CreateAudioSource(modified_device, source_ready);
+      if (auto* processed_source =
+              ProcessedLocalAudioSource::From(source.get())) {
+        processed_source->SetAllowInvalidRenderFrameIdForTesting(true);
+      }
     } else {
       source = std::make_unique<MediaStreamAudioSource>(
           blink::scheduler::GetSingleThreadTaskRunnerForTesting(), true);
     }
 
-    source->SetDevice(device);
+    source->SetDevice(modified_device);
 
     if (source_creation_status_ == SourceCreationStatus::kOk) {
       // RunUntilIdle is required for this task to complete.
@@ -617,6 +649,7 @@ class UserMediaProcessorUnderTest : public UserMediaProcessor {
     DCHECK_EQ(descriptors->size(), 1u);
     last_generated_descriptor_ = (*descriptors)[0];
     *state_ = kRequestSucceeded;
+    UserMediaProcessor::GetUserMediaRequestSucceeded(descriptors, request_info);
   }
 
   void GetUserMediaRequestFailed(
@@ -626,6 +659,7 @@ class UserMediaProcessorUnderTest : public UserMediaProcessor {
     *state_ = kRequestFailed;
     result_ = result;
     constraint_name_ = constraint_name;
+    UserMediaProcessor::GetUserMediaRequestFailed(result, constraint_name);
   }
 
   void Trace(Visitor* visitor) const override {
@@ -775,6 +809,20 @@ class UserMediaClientTest : public ::testing::Test {
     base::RunLoop().RunUntilIdle();
   }
 
+  MediaStreamTrack* RequestLocalAudioTrack(
+      const MediaConstraints& audio_constraints) {
+    UserMediaRequest* user_media_request = UserMediaRequest::CreateForTesting(
+        audio_constraints, MediaConstraints());
+    user_media_client_impl_->RequestUserMediaForTest(user_media_request);
+    if (request_state() != kRequestSucceeded) {
+      return nullptr;
+    }
+    MediaStreamDescriptor* desc =
+        user_media_processor_->last_generated_descriptor();
+    return MakeGarbageCollected<MediaStreamTrackImpl>(
+        /*execution_context=*/nullptr, desc->AudioComponents()[0]);
+  }
+
   MediaStreamDescriptor* RequestLocalMediaStream() {
     user_media_client_impl_->RequestUserMediaForTest();
     StartMockedVideoSource(user_media_processor_);
@@ -836,6 +884,7 @@ class UserMediaClientTest : public ::testing::Test {
   MediaStreamTrack* RequestLocalAudioTrackWithEchoCancellationMode(
       EchoCancellationMode ec_mode) {
     blink::MockConstraintFactory constraint_factory;
+    constraint_factory.basic().device_id.SetExact(fake_ids_->audio_input_1);
     switch (ec_mode) {
       case EchoCancellationMode::kBrowserDecides:
         constraint_factory.basic().echo_cancellation.SetExactBoolean(true);
@@ -855,11 +904,84 @@ class UserMediaClientTest : public ::testing::Test {
     UserMediaRequest* user_media_request = UserMediaRequest::CreateForTesting(
         constraint_factory.CreateMediaConstraints(), MediaConstraints());
     user_media_client_impl_->RequestUserMediaForTest(user_media_request);
-    EXPECT_EQ(kRequestSucceeded, request_state());
+    if (request_state() != kRequestSucceeded) {
+      return nullptr;
+    }
     MediaStreamDescriptor* desc =
         user_media_processor_->last_generated_descriptor();
     return MakeGarbageCollected<MediaStreamTrackImpl>(
         /*execution_context=*/nullptr, desc->AudioComponents()[0]);
+  }
+
+  // `force_audio_input_1` adds deviceId {exact: audio_input_1}. Pass false
+  // when a rejection must be attributed to voiceIsolation: with several
+  // unsatisfied constraints, the reported one is whichever the last candidate
+  // device failed on, which for the other fake device is deviceId.
+  MediaStreamTrack* RequestLocalAudioTrackWithVoiceIsolationExact(
+      std::optional<bool> voice_isolation_exact,
+      bool force_audio_input_1 = true) {
+    return RequestLocalAudioTrackWithVoiceIsolation(
+        voice_isolation_exact, std::nullopt, force_audio_input_1);
+  }
+
+  MediaStreamTrack* RequestLocalAudioTrackWithVoiceIsolationIdeal(
+      bool voice_isolation_ideal) {
+    return RequestLocalAudioTrackWithVoiceIsolation(std::nullopt,
+                                                    voice_isolation_ideal);
+  }
+
+  MediaStreamTrack* RequestLocalAudioTrackWithVoiceIsolation(
+      std::optional<bool> voice_isolation_exact,
+      std::optional<bool> voice_isolation_ideal,
+      bool force_audio_input_1 = true) {
+    blink::MockConstraintFactory constraint_factory;
+    if (force_audio_input_1) {
+      constraint_factory.basic().device_id.SetExact(fake_ids_->audio_input_1);
+    }
+    if (voice_isolation_exact.has_value()) {
+      constraint_factory.basic().voice_isolation.SetExact(
+          *voice_isolation_exact);
+    } else if (voice_isolation_ideal.has_value()) {
+      constraint_factory.basic().voice_isolation.SetIdeal(
+          *voice_isolation_ideal);
+    }
+    UserMediaRequest* user_media_request = UserMediaRequest::CreateForTesting(
+        constraint_factory.CreateMediaConstraints(), MediaConstraints());
+    user_media_client_impl_->RequestUserMediaForTest(user_media_request);
+    if (request_state() != kRequestSucceeded) {
+      return nullptr;
+    }
+    MediaStreamDescriptor* desc =
+        user_media_processor_->last_generated_descriptor();
+    return MakeGarbageCollected<MediaStreamTrackImpl>(
+        /*execution_context=*/nullptr, desc->AudioComponents()[0]);
+  }
+
+  void SimulateAudioCaptureError(MediaStreamTrack* track,
+                                 media::AudioCapturerSource::ErrorCode code) {
+    auto* capture_callback =
+        static_cast<media::AudioCapturerSource::CaptureCallback*>(
+            ProcessedLocalAudioSource::From(
+                MediaStreamAudioSource::From(track->Component()->Source())));
+    ASSERT_TRUE(capture_callback);
+    capture_callback->OnCaptureError(code, "");
+  }
+
+  // Makes the audio input device report (or stop reporting) voice isolation
+  // support, both to the media devices dispatcher (used during capability
+  // selection) and to the mock dispatcher host (used when opening the device).
+  // Note: This ORs `VOICE_ISOLATION_SUPPORTED` into the fixture's existing
+  // effects, which include `ECHO_CANCELLER` (platform AEC) by default from
+  // `MockMediaDevicesDispatcherHost`.
+  void SetVoiceIsolationSupport(bool supported) {
+    int effects = media_devices_dispatcher_.AudioParameters().effects();
+    if (supported) {
+      effects |= media::AudioParameters::VOICE_ISOLATION_SUPPORTED;
+    } else {
+      effects &= ~media::AudioParameters::VOICE_ISOLATION_SUPPORTED;
+    }
+    media_devices_dispatcher_.AudioParameters().set_effects(effects);
+    mock_dispatcher_host_.SetAudioDeviceEffects(effects);
   }
 
   MediaStreamTrack* RequestAudioTrackWithRestrictOwnAudio() {
@@ -953,7 +1075,7 @@ class UserMediaClientTest : public ::testing::Test {
   }
 
  protected:
-  ScopedTestingPlatformSupport<IOTaskRunnerTestingPlatformSupport>
+  ScopedTestingPlatformSupport<UserMediaTestingPlatformSupport>
       testing_platform_;
   test::TaskEnvironment task_environment_;
   MockMojoMediaStreamDispatcherHost mock_dispatcher_host_;
@@ -1094,8 +1216,9 @@ TEST_F(UserMediaClientTest, StopSourceWhenMediaStreamGoesOutOfScope) {
   // Makes sure the test itself don't hold a reference to the created
   // MediaStream.
   user_media_processor_->ClearLastGeneratedStream();
+  test::RunPendingTasks();
   blink::WebHeap::CollectAllGarbageForTesting();
-  base::RunLoop().RunUntilIdle();
+  test::RunPendingTasks();
 
   // Expect the sources to be stopped when the MediaStream goes out of scope.
   EXPECT_EQ(1, mock_dispatcher_host_.stop_audio_device_counter());
@@ -1800,7 +1923,7 @@ TEST_F(UserMediaClientTest, IsCapturing) {
 TEST_F(UserMediaClientTest, DesktopCaptureChangeSource) {
   blink::MockConstraintFactory factory;
   factory.basic().media_stream_source.SetExact(
-      blink::WebString::FromASCII(blink::kMediaStreamSourceDesktop));
+      blink::WebString::FromAscii(blink::kMediaStreamSourceDesktop));
   MediaConstraints audio_constraints = factory.CreateMediaConstraints();
   MediaConstraints video_constraints = factory.CreateMediaConstraints();
   UserMediaRequest* request =
@@ -1886,26 +2009,6 @@ TEST_F(UserMediaClientTest, DesktopCaptureChangeSourceWithoutAudio) {
   EXPECT_CALL(*audio_source, EnsureSourceIsStopped()).Times(0);
   user_media_client_impl_->CancelUserMediaRequest(request);
   base::RunLoop().RunUntilIdle();
-}
-
-// This test what happens if a display audio source fail to initialize due to no
-// system permissions. If kGetDisplayMediaIgnoreAudioPermissionFailures is
-// disabled, this will cause the request to fail.
-TEST_F(UserMediaClientTest, DesktopCaptureWithoutAudioSystemPermission) {
-  base::test::ScopedFeatureList scoped_feature_list;
-  scoped_feature_list.InitAndDisableFeature(
-      blink::features::kGetDisplayMediaIgnoreAudioPermissionFailures);
-
-  display_user_media_processor_->SetAudioSourceCreationStatus(
-      SourceCreationStatus::kFailedSystemPermissionError);
-
-  user_media_client_impl_->RequestUserMediaForTest(/*is_user_media=*/false);
-  StartMockedVideoSource(display_user_media_processor_);
-  EXPECT_EQ(kRequestFailed, request_state());
-  EXPECT_EQ(blink::mojom::blink::MediaStreamRequestResult::
-                PERMISSION_DENIED_BY_SYSTEM,
-            display_user_media_processor_->error_reason());
-  blink::WebHeap::CollectAllGarbageForTesting();
 }
 
 // This test what happens if a display audio source fail to initialize due to no
@@ -2126,5 +2229,1114 @@ TEST_F(UserMediaClientTest, RestrictOwnAudioTrackCapabilities) {
   EXPECT_EQ(std::ranges::contains(restrict_own_audio_capabilities, true),
             media::IsRestrictOwnAudioSupported());
 }
+
+TEST_F(UserMediaClientTest,
+       VoiceIsolationCapabilitiesContainsOnlyFalseWhenNotSupported) {
+#if BUILDFLAG(CHROME_WIDE_ECHO_CANCELLATION)
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeature(media::kWebRtcVoiceIsolationDenoiser);
+#endif
+
+  blink::MockConstraintFactory constraint_factory;
+  constraint_factory.basic().device_id.SetExact(fake_ids_->audio_input_1);
+  UserMediaRequest* user_media_request = UserMediaRequest::CreateForTesting(
+      constraint_factory.CreateMediaConstraints(), MediaConstraints());
+  user_media_client_impl_->RequestUserMediaForTest(user_media_request);
+  ASSERT_EQ(kRequestSucceeded, request_state());
+  MediaStreamDescriptor* desc =
+      user_media_processor_->last_generated_descriptor();
+  MediaStreamTrack* track = MakeGarbageCollected<MediaStreamTrackImpl>(
+      /*execution_context=*/nullptr, desc->AudioComponents()[0]);
+
+  EXPECT_TRUE(track->getCapabilities()->hasVoiceIsolation());
+  Vector<bool> voice_isolation_capabilities =
+      track->getCapabilities()->voiceIsolation();
+  EXPECT_TRUE(std::ranges::contains(voice_isolation_capabilities, false));
+  EXPECT_FALSE(std::ranges::contains(voice_isolation_capabilities, true));
+
+  blink::MediaStreamTrackPlatform::GetTrack(
+      WebMediaStreamTrack(desc->AudioComponents()[0]))
+      ->Stop();
+  blink::WebHeap::CollectGarbageForTesting();
+}
+
+#if BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(CHROME_WIDE_ECHO_CANCELLATION)
+TEST_F(UserMediaClientTest,
+       VoiceIsolationCapabilitiesContainsTrueAndFalseWhenSupportedAndEnabled) {
+#if BUILDFLAG(CHROME_WIDE_ECHO_CANCELLATION)
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeature(media::kWebRtcVoiceIsolationDenoiser);
+#endif
+  SetVoiceIsolationSupport(true);
+
+  MediaStreamTrack* track = RequestLocalAudioTrackWithVoiceIsolationExact(true);
+  ASSERT_TRUE(track);
+
+  EXPECT_TRUE(track->getCapabilities()->hasVoiceIsolation());
+  Vector<bool> voice_isolation_capabilities =
+      track->getCapabilities()->voiceIsolation();
+  EXPECT_TRUE(std::ranges::contains(voice_isolation_capabilities, false));
+  EXPECT_TRUE(std::ranges::contains(voice_isolation_capabilities, true));
+
+  blink::MediaStreamTrackPlatform::GetTrack(
+      WebMediaStreamTrack(track->Component()))
+      ->Stop();
+  blink::WebHeap::CollectGarbageForTesting();
+}
+
+#if BUILDFLAG(CHROME_WIDE_ECHO_CANCELLATION)
+TEST_F(UserMediaClientTest,
+       VoiceIsolationCapabilitiesOnlyFalseWhenStartedWithoutVoiceIsolation) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeature(media::kWebRtcVoiceIsolationDenoiser);
+  SetVoiceIsolationSupport(true);
+
+  for (std::optional<bool> voice_isolation_exact :
+       {std::optional<bool>(std::nullopt), std::optional<bool>(false)}) {
+    MediaStreamTrack* track =
+        RequestLocalAudioTrackWithVoiceIsolationExact(voice_isolation_exact);
+    ASSERT_TRUE(track);
+
+    EXPECT_TRUE(track->getCapabilities()->hasVoiceIsolation());
+    Vector<bool> voice_isolation_capabilities =
+        track->getCapabilities()->voiceIsolation();
+    EXPECT_TRUE(std::ranges::contains(voice_isolation_capabilities, false));
+    EXPECT_FALSE(std::ranges::contains(voice_isolation_capabilities, true));
+
+    blink::MediaStreamTrackPlatform::GetTrack(
+        WebMediaStreamTrack(track->Component()))
+        ->Stop();
+    blink::WebHeap::CollectGarbageForTesting();
+  }
+}
+#endif  // BUILDFLAG(CHROME_WIDE_ECHO_CANCELLATION)
+
+TEST_F(UserMediaClientTest,
+       ApplyConstraintsAudioDeviceClonedTrackVoiceIsolation) {
+#if BUILDFLAG(CHROME_WIDE_ECHO_CANCELLATION)
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeature(media::kWebRtcVoiceIsolationDenoiser);
+#endif
+  SetVoiceIsolationSupport(true);
+
+  // 1. Request Track 1 with voiceIsolation = true exact.
+  MediaStreamTrack* track1 =
+      RequestLocalAudioTrackWithVoiceIsolationExact(true);
+  ASSERT_TRUE(track1);
+  MediaStreamComponent* component1 = track1->Component();
+  MediaStreamAudioTrack* platform_track1 =
+      MediaStreamAudioTrack::From(component1);
+  EXPECT_EQ(platform_track1->VoiceIsolationExactConstraint(), true);
+  EXPECT_EQ(track1->getSettings()->voiceIsolation(), true);
+
+  // 2. Clone Track 1.
+  MediaStreamTrack* track2 = track1->clone(nullptr);
+  ASSERT_TRUE(track2);
+  MediaStreamComponent* component2 = track2->Component();
+  MediaStreamAudioTrack* platform_track2 =
+      MediaStreamAudioTrack::From(component2);
+  EXPECT_FALSE(platform_track2->VoiceIsolationExactConstraint().has_value());
+  EXPECT_EQ(track1->getSettings()->voiceIsolation(), true);
+  ASSERT_TRUE(track2->getSettings()->hasVoiceIsolation());
+  EXPECT_EQ(track2->getSettings()->voiceIsolation(), true);
+
+  // Verify they share the same source.
+  MediaStreamAudioSource* source =
+      MediaStreamAudioSource::From(component1->Source());
+  EXPECT_EQ(source, MediaStreamAudioSource::From(component2->Source()));
+
+  EXPECT_TRUE(track1->getCapabilities()->hasVoiceIsolation());
+  Vector<bool> voice_isolation_capabilities1 =
+      track1->getCapabilities()->voiceIsolation();
+  EXPECT_TRUE(std::ranges::contains(voice_isolation_capabilities1, false));
+  EXPECT_TRUE(std::ranges::contains(voice_isolation_capabilities1, true));
+  EXPECT_TRUE(track2->getCapabilities()->hasVoiceIsolation());
+  Vector<bool> voice_isolation_capabilities2 =
+      track2->getCapabilities()->voiceIsolation();
+  EXPECT_TRUE(std::ranges::contains(voice_isolation_capabilities2, false));
+  EXPECT_TRUE(std::ranges::contains(voice_isolation_capabilities2, true));
+
+  // 3. Apply "false" exact to cloned track.
+  // This should FAIL because it conflicts with Track 1's "true" exact.
+  {
+    blink::MockConstraintFactory factory;
+    factory.basic().device_id.SetExact(fake_ids_->audio_input_1);
+    factory.basic().voice_isolation.SetExact(false);
+    auto* apply_constraints_request =
+        MakeGarbageCollected<ApplyConstraintsRequest>(
+            track2, factory.CreateMediaConstraints(), nullptr);
+    user_media_client_impl_->ApplyConstraints(apply_constraints_request);
+    test::RunPendingTasks();
+  }
+  // Verify that it failed.
+  EXPECT_FALSE(platform_track2->VoiceIsolationExactConstraint().has_value());
+  EXPECT_TRUE(track2->getSettings()->hasVoiceIsolation());
+  EXPECT_EQ(track2->getSettings()->voiceIsolation(), true);
+
+  // 4. Apply "true" exact to cloned track.
+  // This should SUCCEED because it is compatible with Track 1's "true" exact.
+  {
+    blink::MockConstraintFactory factory;
+    factory.basic().device_id.SetExact(fake_ids_->audio_input_1);
+    factory.basic().voice_isolation.SetExact(true);
+    auto* apply_constraints_request =
+        MakeGarbageCollected<ApplyConstraintsRequest>(
+            track2, factory.CreateMediaConstraints(), nullptr);
+    user_media_client_impl_->ApplyConstraints(apply_constraints_request);
+    test::RunPendingTasks();
+  }
+  // Verify that it succeeded.
+  EXPECT_EQ(platform_track2->VoiceIsolationExactConstraint(), true);
+  EXPECT_TRUE(track2->getSettings()->hasVoiceIsolation());
+  EXPECT_EQ(track2->getSettings()->voiceIsolation(), true);
+
+  // Stop tracks and GC to ensure a clean slate.
+  blink::MediaStreamTrackPlatform::GetTrack(WebMediaStreamTrack(component1))
+      ->Stop();
+  blink::MediaStreamTrackPlatform::GetTrack(WebMediaStreamTrack(component2))
+      ->Stop();
+  blink::WebHeap::CollectGarbageForTesting();
+}
+
+TEST_F(UserMediaClientTest,
+       ApplyConstraintsAudioDeviceClonedTrackVoiceIsolationIdeal) {
+#if BUILDFLAG(CHROME_WIDE_ECHO_CANCELLATION)
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeature(media::kWebRtcVoiceIsolationDenoiser);
+#endif
+  SetVoiceIsolationSupport(true);
+  // 1. Request Track 1 with voiceIsolation = true ideal.
+  MediaStreamTrack* track1 =
+      RequestLocalAudioTrackWithVoiceIsolationIdeal(true);
+  ASSERT_TRUE(track1);
+  MediaStreamComponent* component1 = track1->Component();
+  MediaStreamAudioTrack* platform_track1 =
+      MediaStreamAudioTrack::From(component1);
+  // Verify that there is no exact constraint stored.
+  EXPECT_FALSE(platform_track1->VoiceIsolationExactConstraint().has_value());
+  EXPECT_TRUE(track1->getSettings()->hasVoiceIsolation());
+  EXPECT_EQ(track1->getSettings()->voiceIsolation(), true);
+
+  // 2. Clone Track 1 to create cloned track. Applying voiceIsolation = false
+  // exact should SUCCEED because Track 1's constraint was only ideal.
+  MediaStreamTrack* track2 = track1->clone(nullptr);
+  ASSERT_TRUE(track2);
+  MediaStreamComponent* component2 = track2->Component();
+  MediaStreamAudioTrack* platform_track2 =
+      MediaStreamAudioTrack::From(component2);
+  EXPECT_TRUE(track2->getSettings()->hasVoiceIsolation());
+  EXPECT_EQ(track2->getSettings()->voiceIsolation(), true);
+  {
+    blink::MockConstraintFactory factory;
+    factory.basic().device_id.SetExact(fake_ids_->audio_input_1);
+    factory.basic().voice_isolation.SetExact(false);
+    auto* apply_constraints_request =
+        MakeGarbageCollected<ApplyConstraintsRequest>(
+            track2, factory.CreateMediaConstraints(), nullptr);
+    user_media_client_impl_->ApplyConstraints(apply_constraints_request);
+    test::RunPendingTasks();
+  }
+  EXPECT_EQ(platform_track2->VoiceIsolationExactConstraint(), false);
+
+#if BUILDFLAG(CHROME_WIDE_ECHO_CANCELLATION)
+  EXPECT_TRUE(track1->getSettings()->hasVoiceIsolation());
+  EXPECT_EQ(track1->getSettings()->voiceIsolation(), false);
+  EXPECT_TRUE(track2->getSettings()->hasVoiceIsolation());
+  EXPECT_EQ(track2->getSettings()->voiceIsolation(), false);
+#endif
+  EXPECT_TRUE(track1->getCapabilities()->hasVoiceIsolation());
+  Vector<bool> voice_isolation_capabilities1 =
+      track1->getCapabilities()->voiceIsolation();
+  EXPECT_TRUE(std::ranges::contains(voice_isolation_capabilities1, false));
+  EXPECT_TRUE(std::ranges::contains(voice_isolation_capabilities1, true));
+  EXPECT_TRUE(track2->getCapabilities()->hasVoiceIsolation());
+  Vector<bool> voice_isolation_capabilities2 =
+      track2->getCapabilities()->voiceIsolation();
+  EXPECT_TRUE(std::ranges::contains(voice_isolation_capabilities2, false));
+  EXPECT_TRUE(std::ranges::contains(voice_isolation_capabilities2, true));
+
+  // 3. Apply "true" exact to cloned track.
+  // This should SUCCEED and re-enable voice isolation for both tracks.
+  {
+    blink::MockConstraintFactory factory;
+    factory.basic().device_id.SetExact(fake_ids_->audio_input_1);
+    factory.basic().voice_isolation.SetExact(true);
+    auto* apply_constraints_request =
+        MakeGarbageCollected<ApplyConstraintsRequest>(
+            track2, factory.CreateMediaConstraints(), nullptr);
+    user_media_client_impl_->ApplyConstraints(apply_constraints_request);
+    test::RunPendingTasks();
+  }
+  EXPECT_EQ(platform_track2->VoiceIsolationExactConstraint(), true);
+#if BUILDFLAG(CHROME_WIDE_ECHO_CANCELLATION)
+  EXPECT_TRUE(track1->getSettings()->hasVoiceIsolation());
+  EXPECT_EQ(track1->getSettings()->voiceIsolation(), true);
+  EXPECT_TRUE(track2->getSettings()->hasVoiceIsolation());
+  EXPECT_EQ(track2->getSettings()->voiceIsolation(), true);
+#endif
+
+  // Stop tracks and GC to ensure a clean slate.
+  blink::MediaStreamTrackPlatform::GetTrack(WebMediaStreamTrack(component1))
+      ->Stop();
+  blink::MediaStreamTrackPlatform::GetTrack(WebMediaStreamTrack(component2))
+      ->Stop();
+  blink::WebHeap::CollectGarbageForTesting();
+}
+
+TEST_F(UserMediaClientTest,
+       ApplyConstraintsAudioDeviceSingleTrackChangeVoiceIsolationExact) {
+#if BUILDFLAG(CHROME_WIDE_ECHO_CANCELLATION)
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeature(media::kWebRtcVoiceIsolationDenoiser);
+#endif
+  SetVoiceIsolationSupport(true);
+
+  // 1. Request Track with voiceIsolation = true exact.
+  MediaStreamTrack* track = RequestLocalAudioTrackWithVoiceIsolationExact(true);
+  ASSERT_TRUE(track);
+  MediaStreamComponent* component = track->Component();
+  MediaStreamAudioTrack* platform_track =
+      MediaStreamAudioTrack::From(component);
+  EXPECT_EQ(platform_track->VoiceIsolationExactConstraint(), true);
+  EXPECT_TRUE(track->getSettings()->hasVoiceIsolation());
+  EXPECT_EQ(track->getSettings()->voiceIsolation(), true);
+
+  // 2. Change constraint to false exact. This should SUCCEED.
+  {
+    blink::MockConstraintFactory factory;
+    factory.basic().device_id.SetExact(fake_ids_->audio_input_1);
+    factory.basic().voice_isolation.SetExact(false);
+    auto* apply_constraints_request =
+        MakeGarbageCollected<ApplyConstraintsRequest>(
+            track, factory.CreateMediaConstraints(), nullptr);
+    user_media_client_impl_->ApplyConstraints(apply_constraints_request);
+    test::RunPendingTasks();
+  }
+  EXPECT_EQ(platform_track->VoiceIsolationExactConstraint(), false);
+#if BUILDFLAG(CHROME_WIDE_ECHO_CANCELLATION)
+  EXPECT_EQ(track->getSettings()->voiceIsolation(), false);
+#endif
+
+  // 3. Change constraint back to true exact. This should SUCCEED.
+  {
+    blink::MockConstraintFactory factory;
+    factory.basic().device_id.SetExact(fake_ids_->audio_input_1);
+    factory.basic().voice_isolation.SetExact(true);
+    auto* apply_constraints_request =
+        MakeGarbageCollected<ApplyConstraintsRequest>(
+            track, factory.CreateMediaConstraints(), nullptr);
+    user_media_client_impl_->ApplyConstraints(apply_constraints_request);
+    test::RunPendingTasks();
+  }
+  EXPECT_EQ(platform_track->VoiceIsolationExactConstraint(), true);
+#if BUILDFLAG(CHROME_WIDE_ECHO_CANCELLATION)
+  EXPECT_EQ(track->getSettings()->voiceIsolation(), true);
+#endif
+
+  // Stop tracks and GC to ensure a clean slate.
+  blink::MediaStreamTrackPlatform::GetTrack(WebMediaStreamTrack(component))
+      ->Stop();
+  blink::WebHeap::CollectGarbageForTesting();
+}
+
+#if BUILDFLAG(CHROME_WIDE_ECHO_CANCELLATION)
+TEST_F(
+    UserMediaClientTest,
+    ApplyConstraintsAudioDeviceTrackStartedWithoutVoiceIsolationFailsExactTrue) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeature(media::kWebRtcVoiceIsolationDenoiser);
+  SetVoiceIsolationSupport(true);
+
+  // 1. Request Track with voiceIsolation = false (disabled at stream startup).
+  MediaStreamTrack* track =
+      RequestLocalAudioTrackWithVoiceIsolationExact(false);
+  ASSERT_TRUE(track);
+  MediaStreamComponent* component = track->Component();
+  MediaStreamAudioTrack* platform_track =
+      MediaStreamAudioTrack::From(component);
+  EXPECT_EQ(platform_track->VoiceIsolationExactConstraint(), false);
+  EXPECT_EQ(track->getSettings()->voiceIsolation(), false);
+
+  // 2. Try to change constraint to voiceIsolation = true exact via
+  // applyConstraints. This must FAIL because the source was initialized without
+  // voice isolation.
+  {
+    blink::MockConstraintFactory factory;
+    factory.basic().device_id.SetExact(fake_ids_->audio_input_1);
+    factory.basic().voice_isolation.SetExact(true);
+    auto* apply_constraints_request =
+        MakeGarbageCollected<ApplyConstraintsRequest>(
+            track, factory.CreateMediaConstraints(), nullptr);
+    user_media_client_impl_->ApplyConstraints(apply_constraints_request);
+    test::RunPendingTasks();
+  }
+  // Verify that the constraint was rejected and settings remain unchanged.
+  EXPECT_EQ(platform_track->VoiceIsolationExactConstraint(), false);
+  EXPECT_EQ(track->getSettings()->voiceIsolation(), false);
+
+  // Stop tracks and GC to ensure a clean slate.
+  blink::MediaStreamTrackPlatform::GetTrack(WebMediaStreamTrack(component))
+      ->Stop();
+  blink::WebHeap::CollectGarbageForTesting();
+}
+
+// After the voice isolation stream died and the device stopped advertising
+// voice isolation support (the Audio Service invalidates a model that failed),
+// the original track ends and a new request with voiceIsolation {exact: true}
+// is rejected on that constraint.
+TEST_F(UserMediaClientTest,
+       VoiceIsolationExactRequestRejectedAfterSourceDiedAndSupportRevoked) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeature(media::kWebRtcVoiceIsolationDenoiser);
+  SetVoiceIsolationSupport(true);
+
+  MediaStreamTrack* track = RequestLocalAudioTrackWithVoiceIsolationExact(
+      true, /*force_audio_input_1=*/false);
+  ASSERT_TRUE(track);
+  ASSERT_EQ(track->readyState(), V8MediaStreamTrackState::Enum::kLive);
+
+  SimulateAudioCaptureError(track,
+                            media::AudioCapturerSource::ErrorCode::kUnknown);
+  test::RunPendingTasks();
+  ASSERT_EQ(track->readyState(), V8MediaStreamTrackState::Enum::kEnded);
+
+  SetVoiceIsolationSupport(false);
+
+  EXPECT_FALSE(RequestLocalAudioTrackWithVoiceIsolationExact(
+      true, /*force_audio_input_1=*/false));
+  EXPECT_EQ(request_state(), kRequestFailed);
+  EXPECT_EQ(
+      user_media_processor_->error_reason(),
+      blink::mojom::blink::MediaStreamRequestResult::CONSTRAINT_NOT_SATISFIED);
+  EXPECT_EQ(user_media_processor_->constraint_name(), "voiceIsolation");
+
+  blink::WebHeap::CollectGarbageForTesting();
+}
+
+// Negative control for the test above: the same sequence with support still
+// advertised is served again with a new source for the same device. This
+// verifies both that the dead source was removed from `local_sources_`
+// (otherwise `FindLocalSource` would reuse the stopped source and the request
+// would fail with `TRACK_START_FAILURE_AUDIO`) and that the rejection above is
+// caused by the capability change rather than the earlier stream error.
+TEST_F(UserMediaClientTest,
+       VoiceIsolationExactRequestServedAfterSourceDiedWhileSupportRemains) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeature(media::kWebRtcVoiceIsolationDenoiser);
+  SetVoiceIsolationSupport(true);
+
+  MediaStreamTrack* track = RequestLocalAudioTrackWithVoiceIsolationExact(
+      true, /*force_audio_input_1=*/false);
+  ASSERT_TRUE(track);
+
+  SimulateAudioCaptureError(track,
+                            media::AudioCapturerSource::ErrorCode::kUnknown);
+  test::RunPendingTasks();
+  ASSERT_EQ(track->readyState(), V8MediaStreamTrackState::Enum::kEnded);
+
+  MediaStreamTrack* new_track = RequestLocalAudioTrackWithVoiceIsolationExact(
+      true, /*force_audio_input_1=*/false);
+  ASSERT_TRUE(new_track);
+  EXPECT_EQ(new_track->readyState(), V8MediaStreamTrackState::Enum::kLive);
+  EXPECT_EQ(new_track->getSettings()->voiceIsolation(), true);
+
+  blink::MediaStreamTrackPlatform::GetTrack(
+      WebMediaStreamTrack(new_track->Component()))
+      ->Stop();
+  blink::WebHeap::CollectGarbageForTesting();
+}
+
+// When voice isolation support is revoked after a stream failure, a request
+// with voiceIsolation {ideal: true} succeeds by falling back to a track
+// without voice isolation.
+TEST_F(
+    UserMediaClientTest,
+    VoiceIsolationIdealRequestServedWithoutVoiceIsolationAfterSupportRevoked) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeature(media::kWebRtcVoiceIsolationDenoiser);
+  SetVoiceIsolationSupport(true);
+
+  MediaStreamTrack* track = RequestLocalAudioTrackWithVoiceIsolationIdeal(true);
+  ASSERT_TRUE(track);
+  EXPECT_EQ(track->getSettings()->voiceIsolation(), true);
+
+  SimulateAudioCaptureError(track,
+                            media::AudioCapturerSource::ErrorCode::kUnknown);
+  test::RunPendingTasks();
+  ASSERT_EQ(track->readyState(), V8MediaStreamTrackState::Enum::kEnded);
+
+  SetVoiceIsolationSupport(false);
+
+  MediaStreamTrack* fallback_track =
+      RequestLocalAudioTrackWithVoiceIsolationIdeal(true);
+  ASSERT_TRUE(fallback_track);
+  EXPECT_EQ(fallback_track->readyState(), V8MediaStreamTrackState::Enum::kLive);
+  EXPECT_EQ(fallback_track->getSettings()->voiceIsolation(), false);
+
+  blink::MediaStreamTrackPlatform::GetTrack(
+      WebMediaStreamTrack(fallback_track->Component()))
+      ->Stop();
+  blink::WebHeap::CollectGarbageForTesting();
+}
+
+TEST_F(UserMediaClientTest,
+       GetUserMediaVoiceIsolationDisabledThenEnabledSplitsSession) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeature(media::kWebRtcVoiceIsolationDenoiser);
+  SetVoiceIsolationSupport(true);
+
+  // 1. Start Track 1 with voiceIsolation = false.
+  MediaStreamTrack* track1 =
+      RequestLocalAudioTrackWithVoiceIsolationExact(false);
+  ASSERT_TRUE(track1);
+  MediaStreamComponent* component1 = track1->Component();
+  EXPECT_EQ(track1->getSettings()->voiceIsolation(), false);
+  EXPECT_THAT(track1->getCapabilities()->voiceIsolation(),
+              testing::UnorderedElementsAre(false));
+
+  // 2. Request Track 2 on the same device with voiceIsolation = true while
+  // Track 1 is active. This must succeed and split into a separate source
+  // without altering Track 1's voiceIsolation setting.
+  MediaStreamTrack* track2 =
+      RequestLocalAudioTrackWithVoiceIsolationExact(true);
+  ASSERT_TRUE(track2);
+  MediaStreamComponent* component2 = track2->Component();
+  EXPECT_EQ(track1->getSettings()->voiceIsolation(), false);
+  EXPECT_EQ(track2->getSettings()->voiceIsolation(), true);
+  EXPECT_THAT(track2->getCapabilities()->voiceIsolation(),
+              testing::UnorderedElementsAre(false, true));
+
+  EXPECT_NE(MediaStreamAudioSource::From(component1->Source()),
+            MediaStreamAudioSource::From(component2->Source()));
+
+  EXPECT_EQ(mock_dispatcher_host_.stop_audio_device_counter(), 0);
+  blink::MediaStreamTrackPlatform::GetTrack(WebMediaStreamTrack(component1))
+      ->Stop();
+  test::RunPendingTasks();
+  EXPECT_EQ(mock_dispatcher_host_.stop_audio_device_counter(), 1);
+  blink::MediaStreamTrackPlatform::GetTrack(WebMediaStreamTrack(component2))
+      ->Stop();
+  test::RunPendingTasks();
+  EXPECT_EQ(mock_dispatcher_host_.stop_audio_device_counter(), 2);
+  blink::WebHeap::CollectGarbageForTesting();
+}
+
+TEST_F(UserMediaClientTest,
+       GetUserMediaVoiceIsolationEnabledThenDisabledSplitsSession) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeature(media::kWebRtcVoiceIsolationDenoiser);
+  SetVoiceIsolationSupport(true);
+
+  // 1. Start Track 1 with voiceIsolation = true exact.
+  MediaStreamTrack* track1 =
+      RequestLocalAudioTrackWithVoiceIsolationExact(true);
+  ASSERT_TRUE(track1);
+  MediaStreamComponent* component1 = track1->Component();
+  EXPECT_EQ(track1->getSettings()->voiceIsolation(), true);
+  EXPECT_THAT(track1->getCapabilities()->voiceIsolation(),
+              testing::UnorderedElementsAre(false, true));
+
+  // 2. Request Track 2 on the same device with voiceIsolation = false while
+  // Track 1 is active. Even though Track 1 has an exact true constraint,
+  // Track 2 must succeed and split into a separate source without altering
+  // Track 1's voiceIsolation setting.
+  MediaStreamTrack* track2 =
+      RequestLocalAudioTrackWithVoiceIsolationExact(false);
+  ASSERT_TRUE(track2);
+  MediaStreamComponent* component2 = track2->Component();
+  EXPECT_EQ(track1->getSettings()->voiceIsolation(), true);
+  EXPECT_EQ(track2->getSettings()->voiceIsolation(), false);
+  EXPECT_THAT(track2->getCapabilities()->voiceIsolation(),
+              testing::UnorderedElementsAre(false));
+
+  EXPECT_NE(MediaStreamAudioSource::From(component1->Source()),
+            MediaStreamAudioSource::From(component2->Source()));
+
+  // 3. Requesting a 3rd track with voiceIsolation = false while both split
+  // sources are active must reuse Track 2's disabled source.
+  MediaStreamTrack* track3 =
+      RequestLocalAudioTrackWithVoiceIsolationExact(false);
+  ASSERT_TRUE(track3);
+  MediaStreamComponent* component3 = track3->Component();
+  EXPECT_EQ(MediaStreamAudioSource::From(component2->Source()),
+            MediaStreamAudioSource::From(component3->Source()));
+  EXPECT_EQ(track1->getSettings()->voiceIsolation(), true);
+  EXPECT_EQ(track3->getSettings()->voiceIsolation(), false);
+
+  blink::MediaStreamTrackPlatform::GetTrack(WebMediaStreamTrack(component1))
+      ->Stop();
+  blink::MediaStreamTrackPlatform::GetTrack(WebMediaStreamTrack(component2))
+      ->Stop();
+  blink::MediaStreamTrackPlatform::GetTrack(WebMediaStreamTrack(component3))
+      ->Stop();
+  blink::WebHeap::CollectGarbageForTesting();
+}
+
+TEST_F(UserMediaClientTest,
+       GetUserMediaVoiceIsolationEnabledToggledOffThenDisabledSplitsSession) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeature(media::kWebRtcVoiceIsolationDenoiser);
+  SetVoiceIsolationSupport(true);
+
+  // 1. Start Track 1 with voiceIsolation = true.
+  MediaStreamTrack* track1 =
+      RequestLocalAudioTrackWithVoiceIsolationIdeal(true);
+  ASSERT_TRUE(track1);
+  MediaStreamComponent* component1 = track1->Component();
+  EXPECT_EQ(track1->getSettings()->voiceIsolation(), true);
+
+  // 2. Toggle Track 1 to voiceIsolation = false via applyConstraints.
+  {
+    blink::MockConstraintFactory factory;
+    factory.basic().device_id.SetExact(fake_ids_->audio_input_1);
+    factory.basic().voice_isolation.SetIdeal(false);
+    auto* apply_constraints_request =
+        MakeGarbageCollected<ApplyConstraintsRequest>(
+            track1, factory.CreateMediaConstraints(), nullptr);
+    user_media_client_impl_->ApplyConstraints(apply_constraints_request);
+    test::RunPendingTasks();
+  }
+  EXPECT_EQ(track1->getSettings()->voiceIsolation(), false);
+
+  // 3. Request Track 2 with voiceIsolation = false. Because Track 1's source
+  // was initially started with voiceIsolation = true, Track 2 must split into a
+  // separate source with voiceIsolation disabled.
+  MediaStreamTrack* track2 =
+      RequestLocalAudioTrackWithVoiceIsolationIdeal(false);
+  ASSERT_TRUE(track2);
+  MediaStreamComponent* component2 = track2->Component();
+  EXPECT_EQ(track2->getSettings()->voiceIsolation(), false);
+  EXPECT_THAT(track2->getCapabilities()->voiceIsolation(),
+              testing::UnorderedElementsAre(false));
+  EXPECT_NE(MediaStreamAudioSource::From(component1->Source()),
+            MediaStreamAudioSource::From(component2->Source()));
+
+  blink::MediaStreamTrackPlatform::GetTrack(WebMediaStreamTrack(component1))
+      ->Stop();
+  blink::MediaStreamTrackPlatform::GetTrack(WebMediaStreamTrack(component2))
+      ->Stop();
+  blink::WebHeap::CollectGarbageForTesting();
+}
+
+TEST_F(UserMediaClientTest,
+       GetUserMediaVoiceIsolationEnabledToggledOffExactBlocksTrue) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeature(media::kWebRtcVoiceIsolationDenoiser);
+  const int effects = media::AudioParameters::ECHO_CANCELLER |
+                      media::AudioParameters::VOICE_ISOLATION_SUPPORTED;
+  media_devices_dispatcher_.AudioParameters().set_effects(effects);
+  mock_dispatcher_host_.SetAudioDeviceEffects(effects);
+
+  // 1. Start Track 1 with voiceIsolation = true, then toggle to false via
+  // exact:false.
+  MediaStreamTrack* track1 =
+      RequestLocalAudioTrackWithVoiceIsolationIdeal(true);
+  ASSERT_TRUE(track1);
+  MediaStreamComponent* component1 = track1->Component();
+  EXPECT_EQ(track1->getSettings()->voiceIsolation(), true);
+
+  {
+    blink::MockConstraintFactory factory;
+    factory.basic().device_id.SetExact(fake_ids_->audio_input_1);
+    factory.basic().voice_isolation.SetExact(false);
+    auto* apply_constraints_request =
+        MakeGarbageCollected<ApplyConstraintsRequest>(
+            track1, factory.CreateMediaConstraints(), nullptr);
+    user_media_client_impl_->ApplyConstraints(apply_constraints_request);
+    test::RunPendingTasks();
+  }
+  EXPECT_EQ(track1->getSettings()->voiceIsolation(), false);
+
+  // 2. With platform AEC (`ECHO_CANCELLER`), `echoCancellation` is locked to
+  // Source 1's `kBrowserDecides`, which is disallowed with
+  // `voiceIsolation = true` due to Track 1's `exact: false`. Track 2
+  // requesting `exact: true` must fail with `CONSTRAINT_NOT_SATISFIED`, while
+  // `ideal: true` resolves to `false` and splits onto a new source.
+  MediaStreamTrack* track2_exact =
+      RequestLocalAudioTrackWithVoiceIsolationExact(true);
+  EXPECT_FALSE(track2_exact);
+  EXPECT_EQ(request_state(), kRequestFailed);
+  EXPECT_EQ(user_media_processor_->error_reason(),
+            mojom::blink::MediaStreamRequestResult::CONSTRAINT_NOT_SATISFIED);
+
+  MediaStreamTrack* track2_ideal =
+      RequestLocalAudioTrackWithVoiceIsolationIdeal(true);
+  ASSERT_TRUE(track2_ideal);
+  MediaStreamComponent* component2 = track2_ideal->Component();
+  EXPECT_NE(MediaStreamAudioSource::From(component1->Source()),
+            MediaStreamAudioSource::From(component2->Source()));
+  EXPECT_EQ(track1->getSettings()->voiceIsolation(), false);
+  EXPECT_EQ(track2_ideal->getSettings()->voiceIsolation(), false);
+  EXPECT_THAT(track2_ideal->getCapabilities()->voiceIsolation(),
+              testing::UnorderedElementsAre(false));
+
+  blink::MediaStreamTrackPlatform::GetTrack(WebMediaStreamTrack(component1))
+      ->Stop();
+  blink::MediaStreamTrackPlatform::GetTrack(WebMediaStreamTrack(component2))
+      ->Stop();
+  blink::WebHeap::CollectGarbageForTesting();
+}
+
+TEST_F(UserMediaClientTest,
+       GetUserMediaVoiceIsolationMatchingInitialStateReusesSession) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeature(media::kWebRtcVoiceIsolationDenoiser);
+  SetVoiceIsolationSupport(true);
+
+  MediaStreamTrack* track1 =
+      RequestLocalAudioTrackWithVoiceIsolationExact(true);
+  ASSERT_TRUE(track1);
+  MediaStreamComponent* component1 = track1->Component();
+
+  MediaStreamTrack* track2 =
+      RequestLocalAudioTrackWithVoiceIsolationExact(true);
+  ASSERT_TRUE(track2);
+  MediaStreamComponent* component2 = track2->Component();
+
+  EXPECT_EQ(MediaStreamAudioSource::From(component1->Source()),
+            MediaStreamAudioSource::From(component2->Source()));
+
+  blink::MediaStreamTrackPlatform::GetTrack(WebMediaStreamTrack(component1))
+      ->Stop();
+  blink::MediaStreamTrackPlatform::GetTrack(WebMediaStreamTrack(component2))
+      ->Stop();
+  blink::WebHeap::CollectGarbageForTesting();
+}
+
+TEST_F(
+    UserMediaClientTest,
+    GetUserMediaVoiceIsolationEnabledToggledOffExactAllowsBasicEcIdealFalseAndAdvancedExactTrue) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeature(media::kWebRtcVoiceIsolationDenoiser);
+  media_devices_dispatcher_.AudioParameters().set_effects(
+      media::AudioParameters::VOICE_ISOLATION_SUPPORTED);
+  mock_dispatcher_host_.SetAudioDeviceEffects(
+      media::AudioParameters::VOICE_ISOLATION_SUPPORTED);
+
+  // 1. Start Track 1 on Source 1 with echoCancellation = true and
+  // voiceIsolation = true, then reconfigure Track 1 to voiceIsolation:
+  // {exact: false} via applyConstraints.
+  MediaStreamTrack* track1 =
+      RequestLocalAudioTrackWithVoiceIsolationIdeal(true);
+  ASSERT_TRUE(track1);
+  MediaStreamComponent* component1 = track1->Component();
+  {
+    blink::MockConstraintFactory factory;
+    factory.basic().device_id.SetExact(fake_ids_->audio_input_1);
+    factory.basic().voice_isolation.SetExact(false);
+    auto* apply_constraints_request =
+        MakeGarbageCollected<ApplyConstraintsRequest>(
+            track1, factory.CreateMediaConstraints(), nullptr);
+    user_media_client_impl_->ApplyConstraints(apply_constraints_request);
+    test::RunPendingTasks();
+  }
+  EXPECT_EQ(track1->getSettings()->voiceIsolation(), false);
+
+  // 2. Request Track 2 with basic {echoCancellation: {ideal: false},
+  // autoGainControl: {ideal: true}} and advanced [{voiceIsolation: {exact:
+  // true}}]. ApplyConstraintSet() excludes kBrowserDecides to satisfy the
+  // Advanced set's mandatory voiceIsolation = true constraint, so Track 2 opens
+  // a separate Source 2 with echoCancellation = false and voiceIsolation =
+  // true.
+  MediaStreamTrack* track2 = nullptr;
+  {
+    blink::MockConstraintFactory factory;
+    factory.basic().device_id.SetExact(fake_ids_->audio_input_1);
+    factory.basic().echo_cancellation.SetIdealBoolean(false);
+    factory.basic().auto_gain_control.SetIdeal(true);
+    factory.AddAdvanced().voice_isolation.SetExact(true);
+    track2 = RequestLocalAudioTrack(factory.CreateMediaConstraints());
+    ASSERT_TRUE(track2);
+  }
+  MediaStreamComponent* component2 = track2->Component();
+  EXPECT_NE(MediaStreamAudioSource::From(component1->Source()),
+            MediaStreamAudioSource::From(component2->Source()));
+  EXPECT_EQ(track1->getSettings()->voiceIsolation(), false);
+  EXPECT_FALSE(track2->getSettings()->echoCancellation()->GetAsBoolean());
+  EXPECT_EQ(track2->getSettings()->voiceIsolation(), true);
+
+  // 3. Request Track 3 with {echoCancellation: {ideal: false},
+  // autoGainControl: {ideal: true}, voiceIsolation: {exact: true}} all in the
+  // Basic set. Track 3 reuses Track 2's Source 2 (echoCancellation = false,
+  // voiceIsolation = true).
+  MediaStreamTrack* track3 = nullptr;
+  {
+    blink::MockConstraintFactory factory;
+    factory.basic().device_id.SetExact(fake_ids_->audio_input_1);
+    factory.basic().echo_cancellation.SetIdealBoolean(false);
+    factory.basic().auto_gain_control.SetIdeal(true);
+    factory.basic().voice_isolation.SetExact(true);
+    track3 = RequestLocalAudioTrack(factory.CreateMediaConstraints());
+    ASSERT_TRUE(track3);
+  }
+  MediaStreamComponent* component3 = track3->Component();
+  EXPECT_NE(MediaStreamAudioSource::From(component1->Source()),
+            MediaStreamAudioSource::From(component3->Source()));
+  EXPECT_EQ(MediaStreamAudioSource::From(component2->Source()),
+            MediaStreamAudioSource::From(component3->Source()));
+  EXPECT_EQ(track1->getSettings()->voiceIsolation(), false);
+  EXPECT_EQ(track2->getSettings()->voiceIsolation(), true);
+  EXPECT_EQ(track3->getSettings()->voiceIsolation(), true);
+
+  blink::MediaStreamTrackPlatform::GetTrack(WebMediaStreamTrack(component1))
+      ->Stop();
+  blink::MediaStreamTrackPlatform::GetTrack(WebMediaStreamTrack(component2))
+      ->Stop();
+  blink::MediaStreamTrackPlatform::GetTrack(WebMediaStreamTrack(component3))
+      ->Stop();
+  blink::WebHeap::CollectGarbageForTesting();
+}
+TEST_F(
+    UserMediaClientTest,
+    GetUserMediaVoiceIsolationEnabledToggledOffIdealThenEnabledReusesAndReenables) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeature(media::kWebRtcVoiceIsolationDenoiser);
+  SetVoiceIsolationSupport(true);
+
+  // 1. Start Track 1 with voiceIsolation = true, then toggle to false via
+  // ideal:false.
+  MediaStreamTrack* track1 =
+      RequestLocalAudioTrackWithVoiceIsolationIdeal(true);
+  ASSERT_TRUE(track1);
+  MediaStreamComponent* component1 = track1->Component();
+  EXPECT_EQ(track1->getSettings()->voiceIsolation(), true);
+
+  {
+    blink::MockConstraintFactory factory;
+    factory.basic().device_id.SetExact(fake_ids_->audio_input_1);
+    factory.basic().voice_isolation.SetIdeal(false);
+    auto* apply_constraints_request =
+        MakeGarbageCollected<ApplyConstraintsRequest>(
+            track1, factory.CreateMediaConstraints(), nullptr);
+    user_media_client_impl_->ApplyConstraints(apply_constraints_request);
+    test::RunPendingTasks();
+  }
+  EXPECT_EQ(track1->getSettings()->voiceIsolation(), false);
+
+  // 2. Request Track 2 with voiceIsolation = true. Track 2 must reuse Track 1's
+  // source and override its dynamic voiceIsolation setting back to true.
+  MediaStreamTrack* track2 =
+      RequestLocalAudioTrackWithVoiceIsolationIdeal(true);
+  ASSERT_TRUE(track2);
+  MediaStreamComponent* component2 = track2->Component();
+  EXPECT_EQ(MediaStreamAudioSource::From(component1->Source()),
+            MediaStreamAudioSource::From(component2->Source()));
+  EXPECT_EQ(track1->getSettings()->voiceIsolation(), true);
+  EXPECT_EQ(track2->getSettings()->voiceIsolation(), true);
+
+  blink::MediaStreamTrackPlatform::GetTrack(WebMediaStreamTrack(component1))
+      ->Stop();
+  blink::MediaStreamTrackPlatform::GetTrack(WebMediaStreamTrack(component2))
+      ->Stop();
+  blink::WebHeap::CollectGarbageForTesting();
+}
+
+TEST_F(UserMediaClientTest,
+       GetUserMediaVoiceIsolationDisabledAndEnabledToggledOffExactBlocksTrue) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeature(media::kWebRtcVoiceIsolationDenoiser);
+  const int effects = media::AudioParameters::ECHO_CANCELLER |
+                      media::AudioParameters::VOICE_ISOLATION_SUPPORTED;
+  media_devices_dispatcher_.AudioParameters().set_effects(effects);
+  mock_dispatcher_host_.SetAudioDeviceEffects(effects);
+
+  // 1. Start Track 1 with voiceIsolation = false so a disabled source is first
+  // in `local_sources_`.
+  MediaStreamTrack* track1 =
+      RequestLocalAudioTrackWithVoiceIsolationExact(false);
+  ASSERT_TRUE(track1);
+  MediaStreamComponent* component1 = track1->Component();
+
+  // 2. Start Track 2 with voiceIsolation = true on a second source, then
+  // reconfigure it to exact:false via applyConstraints.
+  MediaStreamTrack* track2 =
+      RequestLocalAudioTrackWithVoiceIsolationExact(true);
+  ASSERT_TRUE(track2);
+  MediaStreamComponent* component2 = track2->Component();
+  {
+    blink::MockConstraintFactory factory;
+    factory.basic().device_id.SetExact(fake_ids_->audio_input_1);
+    factory.basic().voice_isolation.SetExact(false);
+    auto* apply_constraints_request =
+        MakeGarbageCollected<ApplyConstraintsRequest>(
+            track2, factory.CreateMediaConstraints(), nullptr);
+    user_media_client_impl_->ApplyConstraints(apply_constraints_request);
+    test::RunPendingTasks();
+  }
+  EXPECT_EQ(track2->getSettings()->voiceIsolation(), false);
+
+  // 3. With platform AEC (`ECHO_CANCELLER`), `echoCancellation` is locked to
+  // Track 2's `kBrowserDecides`. A 3rd getUserMedia request with exact:true
+  // must still see Track 2's voice-isolation-enabled source (even though Track
+  // 1's disabled source is first in `local_sources_`) and fail with
+  // CONSTRAINT_NOT_SATISFIED.
+  MediaStreamTrack* track3 =
+      RequestLocalAudioTrackWithVoiceIsolationExact(true);
+  EXPECT_FALSE(track3);
+  EXPECT_EQ(request_state(), kRequestFailed);
+  EXPECT_EQ(user_media_processor_->error_reason(),
+            mojom::blink::MediaStreamRequestResult::CONSTRAINT_NOT_SATISFIED);
+
+  blink::MediaStreamTrackPlatform::GetTrack(WebMediaStreamTrack(component1))
+      ->Stop();
+  blink::MediaStreamTrackPlatform::GetTrack(WebMediaStreamTrack(component2))
+      ->Stop();
+  blink::WebHeap::CollectGarbageForTesting();
+}
+
+TEST_F(
+    UserMediaClientTest,
+    GetUserMediaVoiceIsolationDisabledWithEcTrueThenEnabledWithEcFalseDoesNotLockEcToDisabled) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeature(media::kWebRtcVoiceIsolationDenoiser);
+  // Use software/APM echo cancellation (no platform ECHO_CANCELLER effect) so
+  // EchoCancellationContainer allows opening a second source with a different
+  // echoCancellation mode on non-ChromeOS.
+  media_devices_dispatcher_.AudioParameters().set_effects(
+      media::AudioParameters::VOICE_ISOLATION_SUPPORTED);
+  mock_dispatcher_host_.SetAudioDeviceEffects(
+      media::AudioParameters::VOICE_ISOLATION_SUPPORTED);
+
+  // 1. Start Track 1 with echoCancellation = true and voiceIsolation = false.
+  MediaStreamTrack* track1 = nullptr;
+  {
+    blink::MockConstraintFactory factory;
+    factory.basic().device_id.SetExact(fake_ids_->audio_input_1);
+    factory.basic().echo_cancellation.SetExactBoolean(true);
+    factory.basic().voice_isolation.SetExact(false);
+    track1 = RequestLocalAudioTrack(factory.CreateMediaConstraints());
+    ASSERT_TRUE(track1);
+  }
+  MediaStreamComponent* component1 = track1->Component();
+  EXPECT_EQ(track1->getSettings()->voiceIsolation(), false);
+
+  // 2. Start Track 2 on the same device with echoCancellation = false,
+  // autoGainControl = true, and voiceIsolation = true, then reconfigure it to
+  // voiceIsolation = {exact: false}.
+  MediaStreamTrack* track2 = nullptr;
+  {
+    blink::MockConstraintFactory factory;
+    factory.basic().device_id.SetExact(fake_ids_->audio_input_1);
+    factory.basic().echo_cancellation.SetExactBoolean(false);
+    factory.basic().auto_gain_control.SetExact(true);
+    factory.basic().voice_isolation.SetExact(true);
+    track2 = RequestLocalAudioTrack(factory.CreateMediaConstraints());
+    ASSERT_TRUE(track2);
+  }
+  MediaStreamComponent* component2 = track2->Component();
+  EXPECT_EQ(track2->getSettings()->voiceIsolation(), true);
+  EXPECT_NE(MediaStreamAudioSource::From(component1->Source()),
+            MediaStreamAudioSource::From(component2->Source()));
+
+  {
+    blink::MockConstraintFactory factory;
+    factory.basic().device_id.SetExact(fake_ids_->audio_input_1);
+    factory.basic().voice_isolation.SetExact(false);
+    auto* apply_constraints_request =
+        MakeGarbageCollected<ApplyConstraintsRequest>(
+            track2, factory.CreateMediaConstraints(), nullptr);
+    user_media_client_impl_->ApplyConstraints(apply_constraints_request);
+    test::RunPendingTasks();
+  }
+  EXPECT_EQ(track2->getSettings()->voiceIsolation(), false);
+
+  // 3. Request Track 3 with echoCancellation = true exact and
+  // voiceIsolation = false. SelectAudioDeviceSettings() must not lock
+  // EchoCancellationContainer to kDisabled, so Track 3 succeeds and reuses
+  // Track 1's source.
+  MediaStreamTrack* track3 = nullptr;
+  {
+    blink::MockConstraintFactory factory;
+    factory.basic().device_id.SetExact(fake_ids_->audio_input_1);
+    factory.basic().echo_cancellation.SetExactBoolean(true);
+    factory.basic().voice_isolation.SetExact(false);
+    track3 = RequestLocalAudioTrack(factory.CreateMediaConstraints());
+    ASSERT_TRUE(track3);
+  }
+  MediaStreamComponent* component3 = track3->Component();
+  EXPECT_EQ(MediaStreamAudioSource::From(component1->Source()),
+            MediaStreamAudioSource::From(component3->Source()));
+
+  blink::MediaStreamTrackPlatform::GetTrack(WebMediaStreamTrack(component1))
+      ->Stop();
+  blink::MediaStreamTrackPlatform::GetTrack(WebMediaStreamTrack(component2))
+      ->Stop();
+  blink::MediaStreamTrackPlatform::GetTrack(WebMediaStreamTrack(component3))
+      ->Stop();
+  blink::WebHeap::CollectGarbageForTesting();
+}
+
+TEST_F(
+    UserMediaClientTest,
+    GetUserMediaVoiceIsolationEnabledWithEcFalseFirstDoesNotLockEcToDisabled) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeature(media::kWebRtcVoiceIsolationDenoiser);
+  // Use software/APM echo cancellation (no platform ECHO_CANCELLER effect).
+  media_devices_dispatcher_.AudioParameters().set_effects(
+      media::AudioParameters::VOICE_ISOLATION_SUPPORTED);
+  mock_dispatcher_host_.SetAudioDeviceEffects(
+      media::AudioParameters::VOICE_ISOLATION_SUPPORTED);
+
+  // 1. Start Track 1 with echoCancellation = false, autoGainControl = true, and
+  // voiceIsolation = true.
+  MediaStreamTrack* track1 = nullptr;
+  {
+    blink::MockConstraintFactory factory;
+    factory.basic().device_id.SetExact(fake_ids_->audio_input_1);
+    factory.basic().echo_cancellation.SetExactBoolean(false);
+    factory.basic().auto_gain_control.SetExact(true);
+    factory.basic().voice_isolation.SetExact(true);
+    track1 = RequestLocalAudioTrack(factory.CreateMediaConstraints());
+    ASSERT_TRUE(track1);
+  }
+  MediaStreamComponent* component1 = track1->Component();
+
+  // 2. Request Track 2 on the same device with echoCancellation = true exact
+  // and voiceIsolation = false. Because software/APM echo cancellation is used
+  // rather than platform AEC, EchoCancellationContainer allows opening a
+  // separate source with echoCancellation = true.
+  MediaStreamTrack* track2 = nullptr;
+  {
+    blink::MockConstraintFactory factory;
+    factory.basic().device_id.SetExact(fake_ids_->audio_input_1);
+    factory.basic().echo_cancellation.SetExactBoolean(true);
+    factory.basic().voice_isolation.SetExact(false);
+    track2 = RequestLocalAudioTrack(factory.CreateMediaConstraints());
+    ASSERT_TRUE(track2);
+  }
+  MediaStreamComponent* component2 = track2->Component();
+  EXPECT_NE(MediaStreamAudioSource::From(component1->Source()),
+            MediaStreamAudioSource::From(component2->Source()));
+
+  blink::MediaStreamTrackPlatform::GetTrack(WebMediaStreamTrack(component1))
+      ->Stop();
+  blink::MediaStreamTrackPlatform::GetTrack(WebMediaStreamTrack(component2))
+      ->Stop();
+  blink::WebHeap::CollectGarbageForTesting();
+}
+
+TEST_F(
+    UserMediaClientTest,
+    GetUserMediaVoiceIsolationEnabledToggledOffExactOnMultipleEcModesBlocksBoth) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeature(media::kWebRtcVoiceIsolationDenoiser);
+  media_devices_dispatcher_.AudioParameters().set_effects(
+      media::AudioParameters::VOICE_ISOLATION_SUPPORTED);
+  mock_dispatcher_host_.SetAudioDeviceEffects(
+      media::AudioParameters::VOICE_ISOLATION_SUPPORTED);
+
+  // 1. Start Source 1 (EC = kBrowserDecides, AGC = true, initial VI = true),
+  // then reconfigure it to voiceIsolation: {exact: false}.
+  MediaStreamTrack* track1 = nullptr;
+  {
+    blink::MockConstraintFactory factory;
+    factory.basic().device_id.SetExact(fake_ids_->audio_input_1);
+    factory.basic().echo_cancellation.SetExactBoolean(true);
+    factory.basic().auto_gain_control.SetExact(true);
+    factory.basic().voice_isolation.SetExact(true);
+    track1 = RequestLocalAudioTrack(factory.CreateMediaConstraints());
+    ASSERT_TRUE(track1);
+  }
+  MediaStreamComponent* component1 = track1->Component();
+  {
+    blink::MockConstraintFactory factory;
+    factory.basic().device_id.SetExact(fake_ids_->audio_input_1);
+    factory.basic().voice_isolation.SetExact(false);
+    auto* apply_constraints_request =
+        MakeGarbageCollected<ApplyConstraintsRequest>(
+            track1, factory.CreateMediaConstraints(), nullptr);
+    user_media_client_impl_->ApplyConstraints(apply_constraints_request);
+    test::RunPendingTasks();
+  }
+  EXPECT_EQ(track1->getSettings()->voiceIsolation(), false);
+
+  // 2. Start Source 2 (EC = kDisabled, AGC = true, initial VI = true), then
+  // reconfigure it to voiceIsolation: {exact: false}.
+  MediaStreamTrack* track2 = nullptr;
+  {
+    blink::MockConstraintFactory factory;
+    factory.basic().device_id.SetExact(fake_ids_->audio_input_1);
+    factory.basic().echo_cancellation.SetExactBoolean(false);
+    factory.basic().auto_gain_control.SetExact(true);
+    factory.basic().voice_isolation.SetExact(true);
+    track2 = RequestLocalAudioTrack(factory.CreateMediaConstraints());
+    ASSERT_TRUE(track2);
+  }
+  MediaStreamComponent* component2 = track2->Component();
+  {
+    blink::MockConstraintFactory factory;
+    factory.basic().device_id.SetExact(fake_ids_->audio_input_1);
+    factory.basic().voice_isolation.SetExact(false);
+    auto* apply_constraints_request =
+        MakeGarbageCollected<ApplyConstraintsRequest>(
+            track2, factory.CreateMediaConstraints(), nullptr);
+    user_media_client_impl_->ApplyConstraints(apply_constraints_request);
+    test::RunPendingTasks();
+  }
+  EXPECT_EQ(track2->getSettings()->voiceIsolation(), false);
+
+  // 3. Requesting exact voiceIsolation = true with either echoCancellation =
+  // true (`kBrowserDecides`) or echoCancellation = false (`kDisabled`) must
+  // fail with CONSTRAINT_NOT_SATISFIED (rather than reusing Source 2 and
+  // conflicting with Track 2's exact:false constraint). Note that an
+  // unconstrained echoCancellation request would also fail here because only
+  // `kBrowserDecides` and `kDisabled` are available in this test (no loopback
+  // AEC / `kAll`).
+  {
+    blink::MockConstraintFactory factory;
+    factory.basic().device_id.SetExact(fake_ids_->audio_input_1);
+    factory.basic().echo_cancellation.SetExactBoolean(true);
+    factory.basic().voice_isolation.SetExact(true);
+    MediaStreamTrack* track3_ec_true =
+        RequestLocalAudioTrack(factory.CreateMediaConstraints());
+    EXPECT_FALSE(track3_ec_true);
+    EXPECT_EQ(request_state(), kRequestFailed);
+    EXPECT_EQ(user_media_processor_->error_reason(),
+              mojom::blink::MediaStreamRequestResult::CONSTRAINT_NOT_SATISFIED);
+  }
+  {
+    blink::MockConstraintFactory factory;
+    factory.basic().device_id.SetExact(fake_ids_->audio_input_1);
+    factory.basic().echo_cancellation.SetExactBoolean(false);
+    factory.basic().auto_gain_control.SetExact(true);
+    factory.basic().voice_isolation.SetExact(true);
+    MediaStreamTrack* track3_ec_false =
+        RequestLocalAudioTrack(factory.CreateMediaConstraints());
+    EXPECT_FALSE(track3_ec_false);
+    EXPECT_EQ(request_state(), kRequestFailed);
+    EXPECT_EQ(user_media_processor_->error_reason(),
+              mojom::blink::MediaStreamRequestResult::CONSTRAINT_NOT_SATISFIED);
+  }
+
+  // 4. Requesting ideal voiceIsolation = true with echoCancellation = false
+  // downgrades voiceIsolation to false and opens a separate source.
+  MediaStreamTrack* track3_ideal = nullptr;
+  {
+    blink::MockConstraintFactory factory;
+    factory.basic().device_id.SetExact(fake_ids_->audio_input_1);
+    factory.basic().echo_cancellation.SetExactBoolean(false);
+    factory.basic().auto_gain_control.SetExact(true);
+    factory.basic().voice_isolation.SetIdeal(true);
+    track3_ideal = RequestLocalAudioTrack(factory.CreateMediaConstraints());
+    ASSERT_TRUE(track3_ideal);
+  }
+  MediaStreamComponent* component3 = track3_ideal->Component();
+  EXPECT_EQ(track3_ideal->getSettings()->voiceIsolation(), false);
+  EXPECT_NE(MediaStreamAudioSource::From(component1->Source()),
+            MediaStreamAudioSource::From(component3->Source()));
+  EXPECT_NE(MediaStreamAudioSource::From(component2->Source()),
+            MediaStreamAudioSource::From(component3->Source()));
+
+  blink::MediaStreamTrackPlatform::GetTrack(WebMediaStreamTrack(component1))
+      ->Stop();
+  blink::MediaStreamTrackPlatform::GetTrack(WebMediaStreamTrack(component2))
+      ->Stop();
+  blink::MediaStreamTrackPlatform::GetTrack(WebMediaStreamTrack(component3))
+      ->Stop();
+  blink::WebHeap::CollectGarbageForTesting();
+}
+
+#endif  // BUILDFLAG(CHROME_WIDE_ECHO_CANCELLATION)
+#endif
 
 }  // namespace blink

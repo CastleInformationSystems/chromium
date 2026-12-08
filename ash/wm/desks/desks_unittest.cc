@@ -42,9 +42,9 @@
 #include "ash/shelf/shelf_widget.h"
 #include "ash/shell.h"
 #include "ash/strings/grit/ash_strings.h"
-#include "ash/style/ash_color_provider.h"
 #include "ash/style/close_button.h"
 #include "ash/style/color_util.h"
+#include "ash/style/system_decoration.h"
 #include "ash/test/ash_test_base.h"
 #include "ash/test/ash_test_helper.h"
 #include "ash/test/ash_test_util.h"
@@ -97,9 +97,11 @@
 #include "ash/wm/workspace/workspace_layout_manager.h"
 #include "ash/wm/workspace_controller.h"
 #include "base/i18n/rtl.h"
+#include "base/i18n/test/scoped_rtl_for_testing.h"
 #include "base/memory/raw_ptr.h"
 #include "base/run_loop.h"
 #include "base/scoped_observation.h"
+#include "base/strings/strcat.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/string_util.h"
 #include "base/strings/stringprintf.h"
@@ -136,7 +138,7 @@
 #include "ui/compositor/layer.h"
 #include "ui/compositor/layer_animator.h"
 #include "ui/compositor/test/layer_animation_stopped_waiter.h"
-#include "ui/compositor_extra/shadow.h"
+#include "ui/decoration/decoration.h"
 #include "ui/display/display.h"
 #include "ui/display/display_switches.h"
 #include "ui/display/screen.h"
@@ -167,11 +169,13 @@
 #include "ui/views/widget/widget.h"
 #include "ui/views/widget/widget_delegate.h"
 #include "ui/views/window/client_view.h"
-#include "ui/wm/core/shadow_controller.h"
+#include "ui/wm/core/decoration_controller.h"
 #include "ui/wm/core/window_modality_controller.h"
 #include "ui/wm/core/window_util.h"
 
 namespace ash {
+
+using chromeos::AppType;
 
 // A widget delegate that refuses to close.
 class StuckWidgetDelegate : public views::WidgetDelegate {
@@ -563,11 +567,11 @@ TEST_P(DesksTest, DeskRemovalWithPausedMruTracker) {
   auto* desk_2 = controller->GetDeskAtIndex(1);
   ActivateDesk(desk_2);
   const auto win_bounds = gfx::Rect{10, 20, 250, 100};
-  auto win1 = CreateAppWindow(win_bounds);
+  auto win1 = CreateWindowWithAppType(AppType::SYSTEM_APP, win_bounds);
   auto* mru_tracker = Shell::Get()->mru_window_tracker();
   // Pause the MRU tracking and create a new window.
   mru_tracker->SetIgnoreActivations(true);
-  auto win2 = CreateAppWindow(win_bounds);
+  auto win2 = CreateWindowWithAppType(AppType::SYSTEM_APP, win_bounds);
 
   // Enter overview and remove `desk_2`. A crash should not be observed.
   EnterOverview();
@@ -739,7 +743,7 @@ TEST_P(DesksTest, RemovingNonActiveDeskUpdatesWindowWorkspaces) {
   // Create one window in each desk.
   std::vector<std::unique_ptr<aura::Window>> windows;
   for (int i = 0; i < 3; i++) {
-    windows.push_back(CreateAppWindow());
+    windows.push_back(CreateWindowWithAppType(AppType::SYSTEM_APP));
     controller->SendToDeskAtIndex(windows[i].get(), i);
     EXPECT_EQ(i, windows[i]->GetProperty(aura::client::kWindowWorkspaceKey));
   }
@@ -774,7 +778,7 @@ TEST_P(DesksTest, RemovingActiveDeskUpdatesWindowWorkspaces) {
   // Create one window in each desk.
   std::vector<std::unique_ptr<aura::Window>> windows;
   for (int i = 0; i < 4; i++) {
-    windows.push_back(CreateAppWindow());
+    windows.push_back(CreateWindowWithAppType(AppType::SYSTEM_APP));
     controller->SendToDeskAtIndex(windows[i].get(), i);
     EXPECT_EQ(i, windows[i]->GetProperty(aura::client::kWindowWorkspaceKey));
   }
@@ -895,8 +899,8 @@ TEST_P(DesksTest, TestWindowPositioningPaused) {
   // Create two windows whose window positioning is managed.
   const auto win0_bounds = gfx::Rect{10, 20, 250, 100};
   const auto win1_bounds = gfx::Rect{50, 50, 200, 200};
-  auto win0 = CreateAppWindow(win0_bounds);
-  auto win1 = CreateAppWindow(win1_bounds);
+  auto win0 = CreateWindowWithAppType(AppType::SYSTEM_APP, win0_bounds);
+  auto win1 = CreateWindowWithAppType(AppType::SYSTEM_APP, win1_bounds);
   WindowState* window_state = WindowState::Get(win0.get());
   window_state->SetWindowPositionManaged(true);
   window_state = WindowState::Get(win1.get());
@@ -968,7 +972,7 @@ TEST_P(DesksTest, TransientWindows) {
   EXPECT_TRUE(desk_1->is_active());
 
   // Create two windows, one is a transient child of the other.
-  auto win0 = CreateAppWindow(gfx::Rect(0, 0, 250, 100));
+  auto win0 = CreateWindowWithAppType(AppType::SYSTEM_APP, {250, 100});
   auto win1 = CreateTransientWindow(win0.get(), gfx::Rect(100, 100, 100, 100));
 
   EXPECT_EQ(2u, desk_1->windows().size());
@@ -1016,16 +1020,16 @@ TEST_P(DesksTest, TransientWindows) {
 
 TEST_P(DesksTest, WindowStackingAfterWindowMoveToAnotherDesk) {
   auto* controller = DesksController::Get();
-  auto win0 = CreateAppWindow(gfx::Rect(0, 0, 250, 100));
+  auto win0 = CreateWindowWithAppType(AppType::SYSTEM_APP, {250, 100});
 
   NewDesk();
   Desk* desk_2 = controller->GetDeskAtIndex(1);
   ActivateDesk(desk_2);
 
-  auto win1 = CreateAppWindow(gfx::Rect(10, 10, 250, 100));
+  auto win1 = CreateWindowWithAppType(AppType::SYSTEM_APP, {10, 10, 250, 100});
   auto win2 = CreateTransientWindow(win1.get(), gfx::Rect(100, 100, 100, 100));
   wm::ActivateWindow(win2.get());
-  auto win3 = CreateAppWindow(gfx::Rect(20, 20, 250, 100));
+  auto win3 = CreateWindowWithAppType(AppType::SYSTEM_APP, {20, 20, 250, 100});
 
   // Move back to desk_1, so |win0| becomes the most recent.
   Desk* desk_1 = controller->GetDeskAtIndex(0);
@@ -1077,10 +1081,10 @@ TEST_P(DesksTest, TransientModalChildren) {
   EXPECT_TRUE(desk_1->is_active());
 
   // Create three windows, one of them is a modal transient child.
-  auto win0 = CreateAppWindow(gfx::Rect(0, 0, 250, 100));
+  auto win0 = CreateWindowWithAppType(AppType::SYSTEM_APP, {250, 100});
   auto win1 = CreateTransientModalChildWindow(win0.get());
   EXPECT_EQ(win1.get(), ::wm::GetModalTransient(win0.get()));
-  auto win2 = CreateAppWindow(gfx::Rect(0, 0, 200, 100));
+  auto win2 = CreateWindowWithAppType(AppType::SYSTEM_APP, {200, 100});
   ASSERT_EQ(3u, desk_1->windows().size());
   auto* root = Shell::GetPrimaryRootWindow();
   auto* desk_1_container = desk_1->GetDeskContainerForRoot(root);
@@ -1119,9 +1123,10 @@ TEST_P(DesksTest, TransientModalChildren) {
 
 TEST_P(DesksTest, WindowActivation) {
   // Create three windows.
-  auto win0 = CreateAppWindow(gfx::Rect(0, 0, 250, 100));
-  auto win1 = CreateAppWindow(gfx::Rect(50, 50, 200, 200));
-  auto win2 = CreateAppWindow(gfx::Rect(100, 100, 100, 100));
+  auto win0 = CreateWindowWithAppType(AppType::SYSTEM_APP, {250, 100});
+  auto win1 = CreateWindowWithAppType(AppType::SYSTEM_APP, {50, 50, 200, 200});
+  auto win2 =
+      CreateWindowWithAppType(AppType::SYSTEM_APP, {100, 100, 100, 100});
 
   EXPECT_TRUE(DoesActiveDeskContainWindow(win0.get()));
   EXPECT_TRUE(DoesActiveDeskContainWindow(win1.get()));
@@ -1157,8 +1162,8 @@ TEST_P(DesksTest, WindowActivation) {
   EXPECT_TRUE(wm::CanActivateWindow(win2.get()));
 
   // Create two new windows, they should now go to desk_2.
-  auto win3 = CreateAppWindow(gfx::Rect(0, 0, 300, 200));
-  auto win4 = CreateAppWindow(gfx::Rect(10, 30, 400, 200));
+  auto win3 = CreateWindowWithAppType(AppType::SYSTEM_APP, {300, 200});
+  auto win4 = CreateWindowWithAppType(AppType::SYSTEM_APP, {10, 30, 400, 200});
   wm::ActivateWindow(win3.get());
   EXPECT_EQ(2u, desk_2->windows().size());
   EXPECT_TRUE(DoesActiveDeskContainWindow(win3.get()));
@@ -1222,8 +1227,8 @@ TEST_P(DesksTest, ActivateDeskFromOverview) {
   ASSERT_EQ(4u, controller->desks().size());
 
   // Create two windows on desk_1.
-  auto win0 = CreateAppWindow(gfx::Rect(0, 0, 250, 100));
-  auto win1 = CreateAppWindow(gfx::Rect(50, 50, 200, 200));
+  auto win0 = CreateWindowWithAppType(AppType::SYSTEM_APP, {250, 100});
+  auto win1 = CreateWindowWithAppType(AppType::SYSTEM_APP, {50, 50, 200, 200});
   wm::ActivateWindow(win1.get());
   EXPECT_EQ(win1.get(), window_util::GetActiveWindow());
 
@@ -1263,7 +1268,8 @@ TEST_P(DesksTest, ActivateDeskFromOverview) {
 
     // Create one window in desk_4 and enter overview mode. Expect the grid is
     // showing exactly one window.
-    auto win2 = CreateAppWindow(gfx::Rect(50, 50, 200, 200));
+    auto win2 =
+        CreateWindowWithAppType(AppType::SYSTEM_APP, {50, 50, 200, 200});
     wm::ActivateWindow(win2.get());
     EnterOverview();
     EXPECT_TRUE(overview_controller->InOverviewSession());
@@ -1361,9 +1367,9 @@ TEST_P(DesksTest, RemoveInactiveDeskFromOverview) {
   ASSERT_EQ(4u, controller->desks().size());
 
   // Create 3 windows on desk_1.
-  auto win0 = CreateAppWindow(gfx::Rect(0, 0, 250, 100));
-  auto win1 = CreateAppWindow(gfx::Rect(50, 50, 200, 200));
-  auto win2 = CreateAppWindow(gfx::Rect(50, 50, 200, 200));
+  auto win0 = CreateWindowWithAppType(AppType::SYSTEM_APP, {250, 100});
+  auto win1 = CreateWindowWithAppType(AppType::SYSTEM_APP, {50, 50, 200, 200});
+  auto win2 = CreateWindowWithAppType(AppType::SYSTEM_APP, {50, 50, 200, 200});
   wm::ActivateWindow(win0.get());
   EXPECT_EQ(win0.get(), window_util::GetActiveWindow());
 
@@ -1375,7 +1381,7 @@ TEST_P(DesksTest, RemoveInactiveDeskFromOverview) {
   Desk* desk_4 = controller->GetDeskAtIndex(3);
   ActivateDesk(desk_4);
   auto* overview_controller = OverviewController::Get();
-  auto win3 = CreateAppWindow(gfx::Rect(50, 50, 200, 200));
+  auto win3 = CreateWindowWithAppType(AppType::SYSTEM_APP, {50, 50, 200, 200});
   EnterOverview();
   EXPECT_TRUE(overview_controller->InOverviewSession());
   const auto* overview_grid =
@@ -1463,16 +1469,16 @@ TEST_P(DesksTest, RemoveActiveDeskFromOverview) {
 
   // Create two windows on desk_1.
   Desk* desk_1 = controller->GetDeskAtIndex(0);
-  auto win0 = CreateAppWindow(gfx::Rect(0, 0, 250, 100));
-  auto win1 = CreateAppWindow(gfx::Rect(50, 50, 200, 200));
+  auto win0 = CreateWindowWithAppType(AppType::SYSTEM_APP, {250, 100});
+  auto win1 = CreateWindowWithAppType(AppType::SYSTEM_APP, {50, 50, 200, 200});
   wm::ActivateWindow(win0.get());
   EXPECT_EQ(win0.get(), window_util::GetActiveWindow());
 
   // Activate desk_2 and create one more window.
   Desk* desk_2 = controller->GetDeskAtIndex(1);
   ActivateDesk(desk_2);
-  auto win2 = CreateAppWindow(gfx::Rect(50, 50, 200, 200));
-  auto win3 = CreateAppWindow(gfx::Rect(50, 50, 200, 200));
+  auto win2 = CreateWindowWithAppType(AppType::SYSTEM_APP, {50, 50, 200, 200});
+  auto win3 = CreateWindowWithAppType(AppType::SYSTEM_APP, {50, 50, 200, 200});
   wm::ActivateWindow(win2.get());
   EXPECT_EQ(win2.get(), window_util::GetActiveWindow());
 
@@ -1563,7 +1569,7 @@ TEST_P(DesksTest,
   auto* controller = DesksController::Get();
 
   NewDesk();
-  auto win1 = CreateAppWindow();
+  auto win1 = CreateWindowWithAppType(AppType::SYSTEM_APP);
   views::Widget::GetWidgetForNativeWindow(win1.get())
       ->SetVisibleOnAllWorkspaces(true);
   ASSERT_TRUE(desks_util::IsWindowVisibleOnAllWorkspaces(win1.get()));
@@ -1620,7 +1626,7 @@ TEST_P(DesksTest, MinimizedWindow) {
   const Desk* desk_1 = controller->GetDeskAtIndex(0);
   const Desk* desk_2 = controller->GetDeskAtIndex(1);
 
-  auto win0 = CreateAppWindow(gfx::Rect(0, 0, 250, 100));
+  auto win0 = CreateWindowWithAppType(AppType::SYSTEM_APP, {250, 100});
   wm::ActivateWindow(win0.get());
   EXPECT_EQ(win0.get(), window_util::GetActiveWindow());
 
@@ -1657,9 +1663,9 @@ TEST_P(DesksTest, AppListStaysOpenInClamshell) {
   ASSERT_EQ(2u, controller->desks().size());
 
   // Create one app window on each desk.
-  auto win0 = CreateAppWindow(gfx::Rect(400, 400));
+  auto win0 = CreateWindowWithAppType(AppType::SYSTEM_APP, {400, 400});
   ActivateDesk(controller->GetDeskAtIndex(1));
-  auto win1 = CreateAppWindow(gfx::Rect(400, 400));
+  auto win1 = CreateWindowWithAppType(AppType::SYSTEM_APP, {400, 400});
 
   // Open the app list.
   auto* app_list_controller = Shell::Get()->app_list_controller();
@@ -1679,7 +1685,7 @@ TEST_P(DesksTest, AppListActivationInTablet) {
   ASSERT_EQ(2u, controller->desks().size());
 
   // Create one app window on desk 1.
-  auto window = CreateAppWindow(gfx::Rect(400, 400));
+  auto window = CreateWindowWithAppType(AppType::SYSTEM_APP, {400, 400});
   ASSERT_EQ(window.get(), window_util::GetActiveWindow());
 
   // Enter tablet mode and switch to desk 2. Verify the app list has activation
@@ -1701,15 +1707,16 @@ TEST_P(DesksTest, DragWindowToDesk) {
   const Desk* desk_1 = controller->GetDeskAtIndex(0);
   const Desk* desk_2 = controller->GetDeskAtIndex(1);
 
-  auto win1 = CreateAppWindow(gfx::Rect(0, 0, 250, 100));
-  auto win2 = CreateAppWindow(gfx::Rect(0, 0, 200, 150));
+  auto win1 = CreateWindowWithAppType(AppType::SYSTEM_APP, {250, 100});
+  auto win2 = CreateWindowWithAppType(AppType::SYSTEM_APP, {200, 150});
   wm::ActivateWindow(win1.get());
   EXPECT_EQ(win1.get(), window_util::GetActiveWindow());
 
-  ui::Shadow* shadow = ::wm::ShadowController::GetShadowForWindow(win1.get());
-  ASSERT_TRUE(shadow);
-  ASSERT_TRUE(shadow->layer());
-  EXPECT_TRUE(shadow->layer()->GetTargetVisibility());
+  ui::Decoration* decoration =
+      ::wm::DecorationController::GetDecorationForWindow(win1.get());
+  ASSERT_TRUE(decoration);
+  ASSERT_TRUE(decoration->layer());
+  EXPECT_TRUE(decoration->layer()->GetTargetVisibility());
 
   auto* overview_controller = OverviewController::Get();
   EnterOverview();
@@ -1718,7 +1725,7 @@ TEST_P(DesksTest, DragWindowToDesk) {
   EXPECT_EQ(2u, overview_grid->GetNumWindows());
 
   // While in overview mode, the window's shadow is hidden.
-  EXPECT_FALSE(shadow->layer()->GetTargetVisibility());
+  EXPECT_FALSE(decoration->layer()->GetTargetVisibility());
 
   auto* overview_session = overview_controller->overview_session();
   auto* overview_item = overview_session->GetOverviewItemForWindow(win1.get());
@@ -1777,15 +1784,15 @@ TEST_P(DesksTest, DragWindowToDesk) {
 
   // After the window is dropped onto another desk, its shadow should be
   // restored properly.
-  EXPECT_TRUE(shadow->layer()->GetTargetVisibility());
+  EXPECT_TRUE(decoration->layer()->GetTargetVisibility());
 }
 
 // Tests that theme change during drag to close does not trigger any crashes.
 // Regression test for b/270171802.
 TEST_P(DesksTest, DragWindowToCloseWithThemeChange) {
   // Create two windows.
-  auto win1 = CreateAppWindow();
-  auto win2 = CreateAppWindow();
+  auto win1 = CreateWindowWithAppType(AppType::SYSTEM_APP);
+  auto win2 = CreateWindowWithAppType(AppType::SYSTEM_APP);
 
   // Enter overview.
   EnterOverview();
@@ -1816,7 +1823,7 @@ TEST_P(DesksTest, DragMinimizedWindowToDesk) {
   ASSERT_EQ(2u, controller->desks().size());
   const Desk* desk_2 = controller->GetDeskAtIndex(1);
 
-  auto window = CreateAppWindow(gfx::Rect(0, 0, 250, 100));
+  auto window = CreateWindowWithAppType(AppType::SYSTEM_APP, {250, 100});
   wm::ActivateWindow(window.get());
   EXPECT_EQ(window.get(), window_util::GetActiveWindow());
 
@@ -1864,7 +1871,7 @@ TEST_P(DesksTest, DragMinimizedWindowToDesk) {
 TEST_P(DesksTest, DragAllOverviewWindowsToOtherDesksNotEndOverview) {
   NewDesk();
   ASSERT_EQ(2u, DesksController::Get()->desks().size());
-  auto win = CreateAppWindow(gfx::Rect(0, 0, 250, 100));
+  auto win = CreateWindowWithAppType(AppType::SYSTEM_APP, {250, 100});
   auto* overview_controller = OverviewController::Get();
   ASSERT_TRUE(EnterOverview());
   auto* overview_session = overview_controller->overview_session();
@@ -1885,7 +1892,7 @@ TEST_P(DesksTest, DragWindowToNonMiniViewPoints) {
   NewDesk();
   ASSERT_EQ(2u, controller->desks().size());
 
-  auto window = CreateAppWindow(gfx::Rect(0, 0, 250, 100));
+  auto window = CreateWindowWithAppType(AppType::SYSTEM_APP, {250, 100});
   wm::ActivateWindow(window.get());
   EXPECT_EQ(window.get(), window_util::GetActiveWindow());
 
@@ -1920,7 +1927,7 @@ TEST_P(DesksTest, DragWindowToNonMiniViewPoints) {
 // at zero state.
 TEST_P(DesksTest, DragWindowAtZeroState) {
   auto* controller = DesksController::Get();
-  auto win1 = CreateAppWindow(gfx::Rect(0, 0, 250, 100));
+  auto win1 = CreateWindowWithAppType(AppType::SYSTEM_APP, {250, 100});
 
   ASSERT_EQ(1u, controller->desks().size());
   auto* overview_controller = OverviewController::Get();
@@ -2015,7 +2022,7 @@ TEST_P(DesksTest, DragWindowAtZeroState) {
 // no new desk should be created.
 TEST_P(DesksTest, DragWindowAtZeroStateWithoutDroppingItOnTheNewDesk) {
   auto* controller = DesksController::Get();
-  auto win1 = CreateAppWindow(gfx::Rect(0, 0, 250, 100));
+  auto win1 = CreateWindowWithAppType(AppType::SYSTEM_APP, {250, 100});
 
   ASSERT_EQ(1u, controller->desks().size());
   auto* overview_controller = OverviewController::Get();
@@ -2090,7 +2097,7 @@ TEST_P(DesksTest, DragWindowAtZeroStateWithoutDroppingItOnTheNewDesk) {
 // at expanded state.
 TEST_P(DesksTest, DragWindowAtExpandedState) {
   auto* controller = DesksController::Get();
-  auto win1 = CreateAppWindow(gfx::Rect(0, 0, 250, 100));
+  auto win1 = CreateWindowWithAppType(AppType::SYSTEM_APP, {250, 100});
   NewDesk();
 
   ASSERT_EQ(2u, controller->desks().size());
@@ -2138,7 +2145,7 @@ TEST_P(DesksTest, DragWindowAtMaximumDesksState) {
   UpdateDisplay("800x801");
 
   auto* controller = DesksController::Get();
-  auto win1 = CreateAppWindow(gfx::Rect(0, 0, 250, 100));
+  auto win1 = CreateWindowWithAppType(AppType::SYSTEM_APP, {250, 100});
   while (controller->desks().size() < desks_util::GetMaxNumberOfDesks()) {
     NewDesk();
   }
@@ -2192,16 +2199,16 @@ TEST_P(DesksTest, DragWindowAtMaximumDesksState) {
 
 TEST_P(DesksTest, MruWindowTracker) {
   // Create two desks with two windows in each.
-  auto win0 = CreateAppWindow(gfx::Rect(0, 0, 250, 100));
-  auto win1 = CreateAppWindow(gfx::Rect(50, 50, 200, 200));
+  auto win0 = CreateWindowWithAppType(AppType::SYSTEM_APP, {250, 100});
+  auto win1 = CreateWindowWithAppType(AppType::SYSTEM_APP, {50, 50, 200, 200});
   auto* controller = DesksController::Get();
   NewDesk();
   ASSERT_EQ(2u, controller->desks().size());
   const Desk* desk_2 = controller->GetDeskAtIndex(1);
   ActivateDesk(desk_2);
   EXPECT_EQ(desk_2, controller->active_desk());
-  auto win2 = CreateAppWindow(gfx::Rect(0, 0, 300, 200));
-  auto win3 = CreateAppWindow(gfx::Rect(10, 30, 400, 200));
+  auto win2 = CreateWindowWithAppType(AppType::SYSTEM_APP, {300, 200});
+  auto win3 = CreateWindowWithAppType(AppType::SYSTEM_APP, {10, 30, 400, 200});
 
   // Build active desk's MRU window list.
   auto* mru_window_tracker = Shell::Get()->mru_window_tracker();
@@ -2237,16 +2244,16 @@ TEST_P(DesksTest, MruWindowTracker) {
 
 TEST_P(DesksTest, NextActivatable) {
   // Create two desks with two windows in each.
-  auto win0 = CreateAppWindow(gfx::Rect(0, 0, 250, 100));
-  auto win1 = CreateAppWindow(gfx::Rect(50, 50, 200, 200));
+  auto win0 = CreateWindowWithAppType(AppType::SYSTEM_APP, {250, 100});
+  auto win1 = CreateWindowWithAppType(AppType::SYSTEM_APP, {50, 50, 200, 200});
   auto* controller = DesksController::Get();
   NewDesk();
   ASSERT_EQ(2u, controller->desks().size());
   const Desk* desk_2 = controller->GetDeskAtIndex(1);
   ActivateDesk(desk_2);
   EXPECT_EQ(desk_2, controller->active_desk());
-  auto win2 = CreateAppWindow(gfx::Rect(0, 0, 300, 200));
-  auto win3 = CreateAppWindow(gfx::Rect(10, 30, 400, 200));
+  auto win2 = CreateWindowWithAppType(AppType::SYSTEM_APP, {300, 200});
+  auto win3 = CreateWindowWithAppType(AppType::SYSTEM_APP, {10, 30, 400, 200});
   EXPECT_EQ(win3.get(), window_util::GetActiveWindow());
 
   // When deactivating a window, the next activatable window should be on the
@@ -2273,8 +2280,8 @@ TEST_P(DesksTest, NoMiniViewsUpdateOnOverviewEnter) {
   auto* desk_1 = controller->GetDeskAtIndex(0);
   auto* desk_2 = controller->GetDeskAtIndex(1);
 
-  auto win0 = CreateAppWindow(gfx::Rect(0, 0, 250, 100));
-  auto win1 = CreateAppWindow(gfx::Rect(50, 50, 200, 200));
+  auto win0 = CreateWindowWithAppType(AppType::SYSTEM_APP, {250, 100});
+  auto win1 = CreateWindowWithAppType(AppType::SYSTEM_APP, {50, 50, 200, 200});
   wm::ActivateWindow(win1.get());
   EXPECT_EQ(win1.get(), window_util::GetActiveWindow());
 
@@ -2432,7 +2439,7 @@ TEST_P(DesksTest, FullscreenStateUpdatedAcrossDesks) {
   // Create one window in each desk.
   std::vector<std::unique_ptr<aura::Window>> windows;
   for (int i = 0; i < 2; i++) {
-    windows.push_back(CreateAppWindow());
+    windows.push_back(CreateWindowWithAppType(AppType::SYSTEM_APP));
     controller->SendToDeskAtIndex(windows[i].get(), i);
     EXPECT_EQ(i, windows[i]->GetProperty(aura::client::kWindowWorkspaceKey));
   }
@@ -2494,8 +2501,8 @@ TEST_P(DesksTest, MruFocusedOnDeskSwitchDualDisplay) {
   auto roots = Shell::GetAllRootWindows();
 
   // Create two desks, each with 2 windows
-  auto win1 = CreateAppWindow(gfx::Rect(50, 50, 200, 200));
-  auto win2 = CreateAppWindow(gfx::Rect(750, 50, 200, 200));
+  auto win1 = CreateWindowWithAppType(AppType::SYSTEM_APP, {50, 50, 200, 200});
+  auto win2 = CreateWindowWithAppType(AppType::SYSTEM_APP, {750, 50, 200, 200});
 
   // Ensure there is one window on each display.
   ASSERT_EQ(win1->GetRootWindow(), roots[0]);
@@ -2509,8 +2516,8 @@ TEST_P(DesksTest, MruFocusedOnDeskSwitchDualDisplay) {
   const Desk* desk_1 = controller->GetDeskAtIndex(0);
   const Desk* desk_2 = controller->GetDeskAtIndex(1);
   ActivateDesk(desk_2);
-  auto win3 = CreateAppWindow(gfx::Rect(50, 50, 200, 200));
-  auto win4 = CreateAppWindow(gfx::Rect(750, 50, 200, 200));
+  auto win3 = CreateWindowWithAppType(AppType::SYSTEM_APP, {50, 50, 200, 200});
+  auto win4 = CreateWindowWithAppType(AppType::SYSTEM_APP, {750, 50, 200, 200});
   ASSERT_EQ(win3->GetRootWindow(), roots[0]);
   ASSERT_EQ(win4->GetRootWindow(), roots[1]);
 
@@ -2598,8 +2605,10 @@ TEST_P(DesksTest, EndingDeskShouldNotOccludeStartingDesk) {
   // Create two windows so that win2 can completely cover win1.
   const auto win1_bounds = gfx::Rect{20, 20, 100, 100};
   const auto win2_bounds = gfx::Rect{10, 10, 200, 200};
-  std::unique_ptr<aura::Window> win1 = CreateAppWindow(win1_bounds);
-  std::unique_ptr<aura::Window> win2 = CreateAppWindow(win2_bounds);
+  std::unique_ptr<aura::Window> win1 =
+      CreateWindowWithAppType(AppType::SYSTEM_APP, win1_bounds);
+  std::unique_ptr<aura::Window> win2 =
+      CreateWindowWithAppType(AppType::SYSTEM_APP, win2_bounds);
   win1->TrackOcclusionState();
   win2->TrackOcclusionState();
   win1->Show();
@@ -2675,7 +2684,7 @@ TEST_F(DesksWithMultiDisplayOverview, DropOnSameDeskInOtherDisplay) {
   auto roots = Shell::GetAllRootWindows();
   ASSERT_EQ(2u, roots.size());
 
-  auto win = CreateAppWindow(gfx::Rect(0, 0, 250, 100));
+  auto win = CreateWindowWithAppType(AppType::SYSTEM_APP, {250, 100});
   auto* overview_controller = OverviewController::Get();
   EnterOverview();
   EXPECT_TRUE(overview_controller->InOverviewSession());
@@ -2718,7 +2727,7 @@ TEST_F(DesksWithMultiDisplayOverview, DropOnOtherDeskInOtherDisplay) {
   auto roots = Shell::GetAllRootWindows();
   ASSERT_EQ(2u, roots.size());
 
-  auto win = CreateAppWindow(gfx::Rect(0, 0, 250, 100));
+  auto win = CreateWindowWithAppType(AppType::SYSTEM_APP, {250, 100});
   auto* overview_controller = OverviewController::Get();
   EnterOverview();
   EXPECT_TRUE(overview_controller->InOverviewSession());
@@ -2784,7 +2793,7 @@ TEST_F(DesksWithMultiDisplayOverview, CloseDeskBeforeAnimationFinishes) {
   // Create a maximized window on Desk 1. This means that when entering
   // overview, we skip the wallpaper animation for Desk 1, so that the
   // desks_bar_view for RootWindow-0 will initialize before RootWindow-1.
-  auto win0 = CreateAppWindow(gfx::Rect(0, 0, 250, 100));
+  auto win0 = CreateWindowWithAppType(AppType::SYSTEM_APP, {250, 100});
   const WMEvent toggle_maximize_event(WM_EVENT_TOGGLE_MAXIMIZE);
   WindowState::Get(win0.get())->OnWMEvent(&toggle_maximize_event);
   ASSERT_TRUE(WindowState::Get(win0.get())->IsMaximized());
@@ -2861,9 +2870,13 @@ class DesksEditableNamesTest : public DesksTest {
   DesksEditableNamesTest& operator=(const DesksEditableNamesTest&) = delete;
   ~DesksEditableNamesTest() override = default;
 
-  DesksController* controller() { return controller_; }
-  OverviewGrid* overview_grid() { return overview_grid_; }
-  const DeskBarViewBase* desks_bar_view() { return desks_bar_view_; }
+  DesksController* controller() { return DesksController::Get(); }
+  OverviewGrid* overview_grid() {
+    return GetOverviewGridForRoot(Shell::GetPrimaryRootWindow());
+  }
+  const DeskBarViewBase* desks_bar_view() {
+    return overview_grid()->desks_bar_view();
+  }
 
   // DesksTest:
   void SetUp() override {
@@ -2871,29 +2884,22 @@ class DesksEditableNamesTest : public DesksTest {
 
     // Begin all tests with two desks and start overview.
     NewDesk();
-    controller_ = DesksController::Get();
 
     EnterOverview();
-    overview_grid_ = GetOverviewGridForRoot(Shell::GetPrimaryRootWindow());
-    desks_bar_view_ = overview_grid_->desks_bar_view();
-    ASSERT_TRUE(desks_bar_view_);
+    ASSERT_TRUE(GetOverviewGridForRoot(Shell::GetPrimaryRootWindow())
+                    ->desks_bar_view());
   }
 
   void ClickOnDeskNameViewAtIndex(size_t index) {
     ASSERT_TRUE(OverviewController::Get()->InOverviewSession());
-    ASSERT_LT(index, desks_bar_view_->mini_views().size());
+    ASSERT_LT(index, desks_bar_view()->mini_views().size());
 
     auto* desk_name_view =
-        desks_bar_view_->mini_views()[index]->desk_name_view();
+        desks_bar_view()->mini_views()[index]->desk_name_view();
     auto* generator = GetEventGenerator();
     generator->MoveMouseTo(desk_name_view->GetBoundsInScreen().CenterPoint());
     generator->ClickLeftButton();
   }
-
- private:
-  raw_ptr<DesksController, DanglingUntriaged> controller_ = nullptr;
-  raw_ptr<OverviewGrid, DanglingUntriaged> overview_grid_ = nullptr;
-  raw_ptr<const DeskBarViewBase, DanglingUntriaged> desks_bar_view_ = nullptr;
 };
 
 TEST_P(DesksEditableNamesTest, DefaultNameChangeAborted) {
@@ -3172,7 +3178,7 @@ TEST_P(TabletModeDesksTest, CantDestroyBackdropWhileHiding) {
   ASSERT_EQ(1u, controller->desks().size());
   const Desk* desk_1 = controller->GetDeskAtIndex(0);
 
-  auto window = CreateAppWindow(gfx::Rect(0, 0, 250, 100));
+  auto window = CreateWindowWithAppType(AppType::SYSTEM_APP, {250, 100});
   wm::ActivateWindow(window.get());
   EXPECT_EQ(window.get(), window_util::GetActiveWindow());
 
@@ -3213,7 +3219,7 @@ TEST_P(TabletModeDesksTest, Backdrops) {
   const Desk* desk_1 = controller->GetDeskAtIndex(0);
   const Desk* desk_2 = controller->GetDeskAtIndex(1);
 
-  auto window = CreateAppWindow(gfx::Rect(0, 0, 250, 100));
+  auto window = CreateWindowWithAppType(AppType::SYSTEM_APP, {250, 100});
   wm::ActivateWindow(window.get());
   EXPECT_EQ(window.get(), window_util::GetActiveWindow());
 
@@ -3286,7 +3292,7 @@ TEST_P(TabletModeDesksTest,
   ASSERT_EQ(2u, controller->desks().size());
   Desk* desk_1 = controller->GetDeskAtIndex(0);
   Desk* desk_2 = controller->GetDeskAtIndex(1);
-  auto window = CreateAppWindow(gfx::Rect(0, 0, 250, 100));
+  auto window = CreateWindowWithAppType(AppType::SYSTEM_APP, {250, 100});
   wm::ActivateWindow(window.get());
   EXPECT_EQ(window.get(), window_util::GetActiveWindow());
   auto* desk_1_backdrop_controller =
@@ -3354,7 +3360,7 @@ TEST_P(TabletModeDesksTest, NoDesksBarInTabletModeWithOneDesk) {
   auto* controller = DesksController::Get();
   ASSERT_EQ(1u, controller->desks().size());
 
-  auto window = CreateAppWindow(gfx::Rect(0, 0, 250, 100));
+  auto window = CreateWindowWithAppType(AppType::SYSTEM_APP, {250, 100});
   wm::ActivateWindow(window.get());
   EXPECT_EQ(window.get(), window_util::GetActiveWindow());
 
@@ -3388,7 +3394,7 @@ TEST_P(TabletModeDesksTest, NoDesksBarInTabletModeWithOneDesk) {
 }
 
 TEST_P(TabletModeDesksTest, DesksCreationRemovalCycle) {
-  auto window = CreateAppWindow(gfx::Rect(0, 0, 250, 100));
+  auto window = CreateWindowWithAppType(AppType::SYSTEM_APP, {250, 100});
   wm::ActivateWindow(window.get());
   EXPECT_EQ(window.get(), window_util::GetActiveWindow());
 
@@ -3433,8 +3439,8 @@ TEST_P(TabletModeDesksTest, RestoreSplitViewOnDeskSwitch) {
   Desk* desk_1 = desks_controller->GetDeskAtIndex(0);
   Desk* desk_2 = desks_controller->GetDeskAtIndex(1);
 
-  auto win1 = CreateAppWindow(gfx::Rect(0, 0, 250, 100));
-  auto win2 = CreateAppWindow(gfx::Rect(0, 0, 250, 100));
+  auto win1 = CreateWindowWithAppType(AppType::SYSTEM_APP, {250, 100});
+  auto win2 = CreateWindowWithAppType(AppType::SYSTEM_APP, {250, 100});
   split_view_controller()->SnapWindow(win1.get(), SnapPosition::kPrimary);
   split_view_controller()->SnapWindow(win2.get(), SnapPosition::kSecondary);
   EXPECT_EQ(win1.get(), split_view_controller()->primary_window());
@@ -3450,8 +3456,8 @@ TEST_P(TabletModeDesksTest, RestoreSplitViewOnDeskSwitch) {
   EXPECT_TRUE(WindowState::Get(win2.get())->IsSnapped());
 
   // Snap two other windows in desk 2.
-  auto win3 = CreateAppWindow(gfx::Rect(0, 0, 250, 100));
-  auto win4 = CreateAppWindow(gfx::Rect(0, 0, 250, 100));
+  auto win3 = CreateWindowWithAppType(AppType::SYSTEM_APP, {250, 100});
+  auto win4 = CreateWindowWithAppType(AppType::SYSTEM_APP, {250, 100});
   split_view_controller()->SnapWindow(win3.get(), SnapPosition::kPrimary);
   split_view_controller()->SnapWindow(win4.get(), SnapPosition::kSecondary);
   EXPECT_EQ(win3.get(), split_view_controller()->primary_window());
@@ -3479,7 +3485,8 @@ TEST_P(
           Shell::GetPrimaryRootWindow());
   const gfx::Size big(work_area.width() * 2 / 3, work_area.height() * 2 / 3);
   const gfx::Size small(250, 100);
-  std::unique_ptr<aura::Window> win1 = CreateTestWindow(gfx::Rect(small));
+  std::unique_ptr<aura::Window> win1 =
+      CreateWindowWithAppType(chromeos::AppType::NON_APP, gfx::Rect(small));
   aura::test::TestWindowDelegate win2_delegate;
   win2_delegate.set_minimum_size(big);
   std::unique_ptr<aura::Window> win2(CreateTestWindowInShell(
@@ -3525,8 +3532,8 @@ TEST_P(TabletModeDesksTest, OverviewStateOnSwitchToDeskWithSplitView) {
   ASSERT_EQ(2u, desks_controller->desks().size());
   Desk* desk_1 = desks_controller->GetDeskAtIndex(0);
   Desk* desk_2 = desks_controller->GetDeskAtIndex(1);
-  auto win1 = CreateAppWindow(gfx::Rect(0, 0, 250, 100));
-  auto win2 = CreateAppWindow(gfx::Rect(0, 0, 250, 100));
+  auto win1 = CreateWindowWithAppType(AppType::SYSTEM_APP, {250, 100});
+  auto win2 = CreateWindowWithAppType(AppType::SYSTEM_APP, {250, 100});
   split_view_controller()->SnapWindow(win1.get(), SnapPosition::kPrimary);
   split_view_controller()->SnapWindow(win2.get(), SnapPosition::kSecondary);
   EXPECT_EQ(win1.get(), split_view_controller()->primary_window());
@@ -3535,7 +3542,7 @@ TEST_P(TabletModeDesksTest, OverviewStateOnSwitchToDeskWithSplitView) {
   EXPECT_FALSE(overview_controller->InOverviewSession());
   ActivateDesk(desk_2);
   EXPECT_FALSE(overview_controller->InOverviewSession());
-  auto win3 = CreateAppWindow(gfx::Rect(0, 0, 250, 100));
+  auto win3 = CreateWindowWithAppType(AppType::SYSTEM_APP, {250, 100});
   split_view_controller()->SnapWindow(win3.get(), SnapPosition::kPrimary);
   EXPECT_EQ(win3.get(), split_view_controller()->primary_window());
   EXPECT_EQ(nullptr, split_view_controller()->secondary_window());
@@ -3556,12 +3563,12 @@ TEST_P(TabletModeDesksTest, RemovingDesksWithSplitView) {
   NewDesk();
   ASSERT_EQ(2u, desks_controller->desks().size());
   Desk* desk_2 = desks_controller->GetDeskAtIndex(1);
-  auto win1 = CreateAppWindow(gfx::Rect(0, 0, 250, 100));
+  auto win1 = CreateWindowWithAppType(AppType::SYSTEM_APP, {250, 100});
   split_view_controller()->SnapWindow(win1.get(), SnapPosition::kPrimary);
   EXPECT_EQ(win1.get(), split_view_controller()->primary_window());
   EXPECT_EQ(nullptr, split_view_controller()->secondary_window());
   ActivateDesk(desk_2);
-  auto win2 = CreateAppWindow(gfx::Rect(0, 0, 250, 100));
+  auto win2 = CreateWindowWithAppType(AppType::SYSTEM_APP, {250, 100});
   split_view_controller()->SnapWindow(win2.get(), SnapPosition::kSecondary);
   EXPECT_EQ(nullptr, split_view_controller()->primary_window());
   EXPECT_EQ(win2.get(), split_view_controller()->secondary_window());
@@ -3579,12 +3586,12 @@ TEST_P(TabletModeDesksTest, RemoveDeskWithMaximizedWindowAndMergeWithSnapped) {
   NewDesk();
   ASSERT_EQ(2u, desks_controller->desks().size());
   Desk* desk_2 = desks_controller->GetDeskAtIndex(1);
-  auto win1 = CreateAppWindow(gfx::Rect(0, 0, 250, 100));
+  auto win1 = CreateWindowWithAppType(AppType::SYSTEM_APP, {250, 100});
   split_view_controller()->SnapWindow(win1.get(), SnapPosition::kPrimary);
   EXPECT_EQ(win1.get(), split_view_controller()->primary_window());
   EXPECT_EQ(nullptr, split_view_controller()->secondary_window());
   ActivateDesk(desk_2);
-  auto win2 = CreateAppWindow(gfx::Rect(0, 0, 250, 100));
+  auto win2 = CreateWindowWithAppType(AppType::SYSTEM_APP, {250, 100});
   EXPECT_EQ(nullptr, split_view_controller()->primary_window());
   EXPECT_EQ(nullptr, split_view_controller()->secondary_window());
   EXPECT_TRUE(WindowState::Get(win2.get())->IsMaximized());
@@ -3624,8 +3631,8 @@ TEST_P(TabletModeDesksTest, BackdropsStacking) {
   Desk* desk_1 = desks_controller->GetDeskAtIndex(0);
   Desk* desk_2 = desks_controller->GetDeskAtIndex(1);
 
-  auto win1 = CreateAppWindow(gfx::Rect(0, 0, 250, 100));
-  auto win2 = CreateAppWindow(gfx::Rect(0, 0, 250, 100));
+  auto win1 = CreateWindowWithAppType(AppType::SYSTEM_APP, {250, 100});
+  auto win2 = CreateWindowWithAppType(AppType::SYSTEM_APP, {250, 100});
   split_view_controller()->SnapWindow(win1.get(), SnapPosition::kPrimary);
   split_view_controller()->SnapWindow(win2.get(), SnapPosition::kSecondary);
   auto* desk_1_backdrop_controller =
@@ -3650,8 +3657,8 @@ TEST_P(TabletModeDesksTest, BackdropsStacking) {
 
   // Snapping new windows in desk_2 should update the backdrop state of desk_2,
   // but should not affect desk_1.
-  auto win3 = CreateAppWindow(gfx::Rect(0, 0, 250, 100));
-  auto win4 = CreateAppWindow(gfx::Rect(0, 0, 250, 100));
+  auto win3 = CreateWindowWithAppType(AppType::SYSTEM_APP, {250, 100});
+  auto win4 = CreateWindowWithAppType(AppType::SYSTEM_APP, {250, 100});
   split_view_controller()->SnapWindow(win3.get(), SnapPosition::kPrimary);
   split_view_controller()->SnapWindow(win4.get(), SnapPosition::kSecondary);
   ASSERT_TRUE(desk_1_backdrop_controller->backdrop_window());
@@ -3668,7 +3675,7 @@ TEST_P(TabletModeDesksTest, RestoringUnsnappableWindowsInSplitView) {
 
   // Setup an app window that cannot be snapped in landscape orientation, but
   // can be snapped in portrait orientation.
-  auto window = CreateAppWindow(gfx::Rect(350, 350));
+  auto window = CreateWindowWithAppType(AppType::SYSTEM_APP, {350, 350});
   views::Widget* widget = views::Widget::GetWidgetForNativeWindow(window.get());
   widget->widget_delegate()->GetContentsView()->SetPreferredSize(
       gfx::Size(350, 100));
@@ -3829,8 +3836,8 @@ TEST_P(DesksTest, SwitchToDeskWithSnappedActiveWindow) {
   Desk* desk_2 = desks_controller->GetDeskAtIndex(1);
 
   // Two windows on |desk_1|: |win0| (snapped) and |win1|.
-  auto win0 = CreateAppWindow(gfx::Rect(0, 0, 250, 100));
-  auto win1 = CreateAppWindow(gfx::Rect(50, 50, 200, 200));
+  auto win0 = CreateWindowWithAppType(AppType::SYSTEM_APP, {250, 100});
+  auto win1 = CreateWindowWithAppType(AppType::SYSTEM_APP, {50, 50, 200, 200});
   WindowState* win0_state = WindowState::Get(win0.get());
   WindowSnapWMEvent snap_to_left(WM_EVENT_CYCLE_SNAP_PRIMARY);
   win0_state->OnWMEvent(&snap_to_left);
@@ -3855,7 +3862,7 @@ TEST_P(DesksTest, SuccessfulDragToDeskRemovesSplitViewIndicators) {
   auto* controller = DesksController::Get();
   NewDesk();
   ASSERT_EQ(2u, controller->desks().size());
-  auto window = CreateAppWindow(gfx::Rect(0, 0, 250, 100));
+  auto window = CreateWindowWithAppType(AppType::SYSTEM_APP, {250, 100});
   wm::ActivateWindow(window.get());
   EXPECT_EQ(window.get(), window_util::GetActiveWindow());
 
@@ -3907,8 +3914,8 @@ TEST_P(DesksTest, DragAllOverviewWindowsToOtherDesksNotEndClamshellSplitView) {
   ASSERT_EQ(2u, DesksController::Get()->desks().size());
 
   // Two windows: |win0| (in clamshell split view) and |win1| (in overview).
-  auto win0 = CreateAppWindow(gfx::Rect(0, 0, 250, 100));
-  auto win1 = CreateAppWindow(gfx::Rect(50, 50, 200, 200));
+  auto win0 = CreateWindowWithAppType(AppType::SYSTEM_APP, {250, 100});
+  auto win1 = CreateWindowWithAppType(AppType::SYSTEM_APP, {50, 50, 200, 200});
   auto* overview_controller = OverviewController::Get();
   ASSERT_TRUE(EnterOverview());
   auto* overview_session = overview_controller->overview_session();
@@ -3952,7 +3959,7 @@ TEST_P(DesksTest, RemoveDeskPreservesOverviewClipping) {
 
   // Create a window on |desk3| with a header.
   const int header_height = 32;
-  auto win0 = CreateAppWindow(gfx::Rect(200, 200));
+  auto win0 = CreateWindowWithAppType(AppType::SYSTEM_APP, {200, 200});
   win0->SetProperty(aura::client::kTopViewInset, header_height);
   EXPECT_EQ(desk3->GetDeskContainerForRoot(Shell::GetPrimaryRootWindow()),
             win0->parent());
@@ -4062,8 +4069,8 @@ class DesksPerDeskZOrderTest : public AshTestBase {
             int offset = 0;
             for (const auto& window_ids : desk_windows) {
               for (int id : window_ids) {
-                auto window =
-                    CreateAppWindow(gfx::Rect(offset + id, 0 + id, 100, 100));
+                auto window = CreateWindowWithAppType(
+                    AppType::SYSTEM_APP, {offset + id, 0 + id, 100, 100});
                 window->SetTitle(u"TestWindow" + base::NumberToString16(id));
                 window_to_id[window.get()] = id;
                 id_to_window[id] = std::move(window);
@@ -4097,8 +4104,9 @@ class DesksPerDeskZOrderTest : public AshTestBase {
           [&](Desk* desk, aura::Window* root,
               const std::vector<int>& expected_windows,
               const std::string& debug_info) {
-            SCOPED_TRACE("Verify " + base::UTF16ToUTF8(desk->name()) + " " +
-                         root->GetName() + " " + debug_info);
+            SCOPED_TRACE(
+                base::StrCat({"Verify ", base::UTF16ToUTF8(desk->name()), " ",
+                              root->GetName(), " ", debug_info}));
             ToggleOverview();
 
             // Retrieves the mirrored layers `mirrored_layers` of application
@@ -4698,7 +4706,7 @@ TEST_F(FloatAllDesksWithZOrderTest, TrackOrderAfterUnfloat) {
   NewDesk();
 
   // Create a window that is visible on both desks.
-  auto window = CreateAppWindow();
+  auto window = CreateWindowWithAppType(AppType::SYSTEM_APP);
   views::Widget::GetWidgetForNativeWindow(window.get())
       ->SetVisibleOnAllWorkspaces(true);
   auto* desks_controller = DesksController::Get();
@@ -4735,7 +4743,7 @@ TEST_F(FloatAllDesksWithZOrderTest, FloatThenAllDesks) {
   NewDesk();
 
   // Create a floated window.
-  auto window = CreateAppWindow();
+  auto window = CreateWindowWithAppType(AppType::SYSTEM_APP);
   PressAndReleaseKey(ui::VKEY_F, ui::EF_ALT_DOWN | ui::EF_COMMAND_DOWN);
   EXPECT_TRUE(WindowState::Get(window.get())->IsFloated());
 
@@ -4761,7 +4769,7 @@ TEST_F(FloatAllDesksWithZOrderTest, AllDesksThenFloatThenClose) {
   // Start the test with two desks.
   NewDesk();
 
-  auto window = CreateAppWindow();
+  auto window = CreateWindowWithAppType(AppType::SYSTEM_APP);
 
   // Make the window visible on all desks.
   views::Widget::GetWidgetForNativeWindow(window.get())
@@ -4791,39 +4799,29 @@ class DesksMultiUserTest : public NoSessionAshTestBase {
   MultiUserWindowManager* multi_user_window_manager() {
     return Shell::Get()->multi_user_window_manager();
   }
-  PrefService* user_1_prefs() { return user_1_prefs_; }
-  PrefService* user_2_prefs() { return user_2_prefs_; }
-
-  // AshTestBase:
-  void SetUp() override {
-    NoSessionAshTestBase::SetUp();
-
-    owned_user_1_prefs_ =
-        ash::TestPrefServiceProvider::CreateUserPrefServiceSimple();
-    user_1_prefs_ = owned_user_1_prefs_.get();
-    owned_user_2_prefs_ =
-        ash::TestPrefServiceProvider::CreateUserPrefServiceSimple();
-    user_2_prefs_ = owned_user_2_prefs_.get();
+  PrefService* user_1_prefs() {
+    return GetSessionControllerClient()->GetUserPrefService(
+        GetUser1AccountId());
+  }
+  PrefService* user_2_prefs() {
+    return GetSessionControllerClient()->GetUserPrefService(
+        GetUser2AccountId());
   }
 
-  void TearDown() override {
-    user_1_prefs_ = nullptr;
-    user_2_prefs_ = nullptr;
-    NoSessionAshTestBase::TearDown();
-  }
-
-  void SimulateUser1Login() {
-    auto account_id = SimulateUserLogin({kUser1Email}, std::nullopt,
-                                        std::move(owned_user_1_prefs_));
+  void SimulateUser1Login(
+      std::optional<base::DictValue> init_prefs = std::nullopt) {
+    SimulateUserLogin({.account_id = AccountId::FromUserEmail(kUser1Email),
+                       .init_pref_service_value = std::move(init_prefs)});
     MultiUserWindowManager::Get()->SetAnimationSpeedForTest(
         MultiUserWindowManager::ANIMATION_SPEED_DISABLED);
     GetSessionControllerClient()->SetSessionState(
         session_manager::SessionState::ACTIVE);
   }
 
-  void SimulateUser2Login() {
-    SimulateUserLogin({kUser2Email}, std::nullopt,
-                      std::move(owned_user_2_prefs_));
+  void SimulateUser2Login(
+      std::optional<base::DictValue> init_prefs = std::nullopt) {
+    SimulateUserLogin({.account_id = AccountId::FromUserEmail(kUser2Email),
+                       .init_pref_service_value = std::move(init_prefs)});
   }
 
   AccountId GetUser1AccountId() const {
@@ -4836,29 +4834,21 @@ class DesksMultiUserTest : public NoSessionAshTestBase {
 
   // Initializes the given |prefs| with a desks restore data of 3 desks, with
   // the third desk named "code", and the rest are default-named.
-  void InitPrefsWithDesksRestoreData(PrefService* prefs) {
+  void InitPrefsWithDesksRestoreData(base::DictValue& prefs) {
     InitPrefsWithDesksRestoreData(
         prefs, {std::string(), std::string(), std::string("code")});
   }
 
   // Initializes the given |prefs| with a desks restore data from the
   // |desk_names| list.
-  void InitPrefsWithDesksRestoreData(PrefService* prefs,
+  void InitPrefsWithDesksRestoreData(base::DictValue& prefs,
                                      std::vector<std::string> desk_names) {
-    DCHECK(prefs);
-    ScopedListPrefUpdate update(prefs, prefs::kDesksNamesList);
-    base::ListValue& pref_data = update.Get();
-    ASSERT_TRUE(pref_data.empty());
+    base::ListValue pref_data;
     for (auto desk_name : desk_names) {
       pref_data.Append(desk_name);
     }
+    prefs.Set(prefs::kDesksNamesList, std::move(pref_data));
   }
-
- private:
-  std::unique_ptr<PrefService> owned_user_1_prefs_;
-  std::unique_ptr<PrefService> owned_user_2_prefs_;
-  raw_ptr<PrefService> user_1_prefs_ = nullptr;
-  raw_ptr<PrefService> user_2_prefs_ = nullptr;
 };
 
 TEST_F(DesksMultiUserTest, SwitchUsersBackAndForth) {
@@ -4870,11 +4860,11 @@ TEST_F(DesksMultiUserTest, SwitchUsersBackAndForth) {
   Desk* desk_1 = controller->GetDeskAtIndex(0);
   Desk* desk_2 = controller->GetDeskAtIndex(1);
   Desk* desk_3 = controller->GetDeskAtIndex(2);
-  auto win0 = CreateAppWindow(gfx::Rect(0, 0, 250, 100));
+  auto win0 = CreateWindowWithAppType(AppType::SYSTEM_APP, {250, 100});
   multi_user_window_manager()->SetWindowOwner(win0.get(), GetUser1AccountId());
   EXPECT_TRUE(win0->IsVisible());
   ActivateDesk(desk_2);
-  auto win1 = CreateAppWindow(gfx::Rect(50, 50, 200, 200));
+  auto win1 = CreateWindowWithAppType(AppType::SYSTEM_APP, {50, 50, 200, 200});
   multi_user_window_manager()->SetWindowOwner(win1.get(), GetUser1AccountId());
   EXPECT_FALSE(win0->IsVisible());
   EXPECT_TRUE(win1->IsVisible());
@@ -4889,11 +4879,11 @@ TEST_F(DesksMultiUserTest, SwitchUsersBackAndForth) {
   // for this user.
   EXPECT_TRUE(desk_1->is_active());
 
-  auto win2 = CreateAppWindow(gfx::Rect(0, 0, 250, 200));
+  auto win2 = CreateWindowWithAppType(AppType::SYSTEM_APP, {250, 200});
   multi_user_window_manager()->SetWindowOwner(win2.get(), GetUser2AccountId());
   EXPECT_TRUE(win2->IsVisible());
   ActivateDesk(desk_3);
-  auto win3 = CreateAppWindow(gfx::Rect(0, 0, 250, 200));
+  auto win3 = CreateWindowWithAppType(AppType::SYSTEM_APP, {250, 200});
   multi_user_window_manager()->SetWindowOwner(win3.get(), GetUser2AccountId());
   EXPECT_FALSE(win0->IsVisible());
   EXPECT_FALSE(win1->IsVisible());
@@ -4927,16 +4917,14 @@ TEST_F(DesksMultiUserTest, RemoveDesks) {
   ASSERT_EQ(2u, controller->desks().size());
   Desk* desk_1 = controller->GetDeskAtIndex(0);
   Desk* desk_2 = controller->GetDeskAtIndex(1);
-  auto win0 = CreateAppWindow(gfx::Rect(0, 0, 250, 100));
+  auto win0 = CreateWindowWithAppType(AppType::SYSTEM_APP, {250, 100});
   multi_user_window_manager()->SetWindowOwner(win0.get(), GetUser1AccountId());
   EXPECT_TRUE(win0->IsVisible());
   ActivateDesk(desk_2);
-  auto win1 = CreateAppWindow(gfx::Rect(50, 50, 200, 200));
-  auto win2 =
-      CreateAppWindow(gfx::Rect(50, 50, 200, 200), chromeos::AppType::ARC_APP);
+  auto win1 = CreateWindowWithAppType(AppType::SYSTEM_APP, {50, 50, 200, 200});
+  auto win2 = CreateWindowWithAppType(AppType::ARC_APP, {50, 50, 200, 200});
   // Non-app window.
-  auto win3 =
-      CreateAppWindow(gfx::Rect(50, 50, 200, 200), chromeos::AppType::NON_APP);
+  auto win3 = CreateWindowWithAppType(AppType::NON_APP, {50, 50, 200, 200});
   multi_user_window_manager()->SetWindowOwner(win2.get(), GetUser1AccountId());
   multi_user_window_manager()->SetWindowOwner(win1.get(), GetUser1AccountId());
   multi_user_window_manager()->SetWindowOwner(win3.get(), GetUser1AccountId());
@@ -4954,11 +4942,11 @@ TEST_F(DesksMultiUserTest, RemoveDesks) {
   EXPECT_FALSE(win2->IsVisible());
   EXPECT_FALSE(win3->IsVisible());
 
-  auto win4 = CreateAppWindow(gfx::Rect(0, 0, 250, 200));
+  auto win4 = CreateWindowWithAppType(AppType::SYSTEM_APP, {250, 200});
   multi_user_window_manager()->SetWindowOwner(win4.get(), GetUser2AccountId());
   EXPECT_TRUE(win4->IsVisible());
   ActivateDesk(desk_2);
-  auto win5 = CreateAppWindow(gfx::Rect(0, 0, 250, 200));
+  auto win5 = CreateWindowWithAppType(AppType::SYSTEM_APP, {250, 200});
   multi_user_window_manager()->SetWindowOwner(win5.get(), GetUser2AccountId());
   EXPECT_FALSE(win0->IsVisible());
   EXPECT_FALSE(win1->IsVisible());
@@ -5003,7 +4991,7 @@ TEST_F(DesksMultiUserTest, RemoveDesks) {
   Desk* desk_3 = controller->GetDeskAtIndex(2);
   SwitchActiveUser(GetUser2AccountId());
   ActivateDesk(desk_3);
-  auto win6 = CreateAppWindow(gfx::Rect(0, 0, 250, 200));
+  auto win6 = CreateWindowWithAppType(AppType::SYSTEM_APP, {250, 200});
   multi_user_window_manager()->SetWindowOwner(win5.get(), GetUser2AccountId());
 
   // Switch back to user_1, and remove the first desk. When switching back to
@@ -5031,12 +5019,13 @@ using DesksRestoreMultiUserTest = DesksMultiUserTest;
 TEST_F(DesksRestoreMultiUserTest, DesksRestoredFromPrimaryUserPrefsOnly) {
   constexpr int kDefaultActiveDesk = 0;
   constexpr int kUser1StoredActiveDesk = 2;
-  InitPrefsWithDesksRestoreData(user_1_prefs());
+  base::DictValue user_1_init_prefs;
+  InitPrefsWithDesksRestoreData(user_1_init_prefs);
 
   // Set the primary user1's active desk prefs to kUser1StoredActiveDesk.
-  user_1_prefs()->SetInteger(prefs::kDesksActiveDesk, kUser1StoredActiveDesk);
+  user_1_init_prefs.Set(prefs::kDesksActiveDesk, kUser1StoredActiveDesk);
 
-  SimulateUser1Login();
+  SimulateUser1Login(std::move(user_1_init_prefs));
   // User 1 is the first to login, hence the primary user.
   auto* controller = DesksController::Get();
   const auto& desks = controller->desks();
@@ -5080,8 +5069,9 @@ TEST_F(DesksRestoreMultiUserTest, DesksRestoredFromPrimaryUserPrefsOnly) {
 
 TEST_F(DesksRestoreMultiUserTest,
        ChangesMadeBySecondaryUserAffectsOnlyPrimaryUserPrefs) {
-  InitPrefsWithDesksRestoreData(user_1_prefs());
-  SimulateUser1Login();
+  base::DictValue user_1_init_prefs;
+  InitPrefsWithDesksRestoreData(user_1_init_prefs);
+  SimulateUser1Login(std::move(user_1_init_prefs));
 
   auto* controller = DesksController::Get();
   const auto& desks = controller->desks();
@@ -5127,10 +5117,11 @@ TEST_F(DesksRestoreMultiUserTest,
   // initial order. Set the user1 active desk to the fourth desk.
   const int n_desks_per_user = 4;
   int user_1_active_desk_index = 3;
-  user_1_prefs()->SetInteger(prefs::kDesksActiveDesk, user_1_active_desk_index);
-  InitPrefsWithDesksRestoreData(user_1_prefs(),
+  base::DictValue user_1_init_prefs;
+  user_1_init_prefs.Set(prefs::kDesksActiveDesk, user_1_active_desk_index);
+  InitPrefsWithDesksRestoreData(user_1_init_prefs,
                                 std::vector<std::string>{"0", "1", "2", "3"});
-  SimulateUser1Login();
+  SimulateUser1Login(std::move(user_1_init_prefs));
   auto* controller = DesksController::Get();
   const auto& desks = controller->desks();
   ASSERT_EQ(4u, desks.size());
@@ -5151,8 +5142,8 @@ TEST_F(DesksRestoreMultiUserTest,
   std::vector<std::unique_ptr<aura::Window>> user1_windows;
   std::vector<std::unique_ptr<aura::Window>> user2_windows;
   for (int i = 0; i < n_desks_per_user; i++) {
-    user1_windows.push_back(CreateAppWindow());
-    user2_windows.push_back(CreateAppWindow());
+    user1_windows.push_back(CreateWindowWithAppType(AppType::SYSTEM_APP));
+    user2_windows.push_back(CreateWindowWithAppType(AppType::SYSTEM_APP));
     multi_user_window_manager()->SetWindowOwner(user1_windows[i].get(),
                                                 GetUser1AccountId());
     multi_user_window_manager()->SetWindowOwner(user2_windows[i].get(),
@@ -5388,7 +5379,7 @@ TEST_P(DesksAcceleratorsTest, MoveWindowLeftRightDesk) {
   Desk* desk_2 = controller->GetDeskAtIndex(1);
   EXPECT_TRUE(desk_1->is_active());
 
-  auto window = CreateAppWindow(gfx::Rect(0, 0, 250, 100));
+  auto window = CreateWindowWithAppType(AppType::SYSTEM_APP, {250, 100});
   wm::ActivateWindow(window.get());
   EXPECT_EQ(window.get(), window_util::GetActiveWindow());
 
@@ -5431,8 +5422,8 @@ TEST_P(DesksAcceleratorsTest, MoveWindowLeftRightDeskOverview) {
   Desk* desk_2 = controller->GetDeskAtIndex(1);
   EXPECT_TRUE(desk_1->is_active());
 
-  auto win0 = CreateAppWindow(gfx::Rect(0, 0, 250, 100));
-  auto win1 = CreateAppWindow(gfx::Rect(0, 0, 250, 100));
+  auto win0 = CreateWindowWithAppType(AppType::SYSTEM_APP, {250, 100});
+  auto win1 = CreateWindowWithAppType(AppType::SYSTEM_APP, {250, 100});
   wm::ActivateWindow(win0.get());
   EXPECT_EQ(win0.get(), window_util::GetActiveWindow());
 
@@ -5483,7 +5474,7 @@ TEST_P(DesksAcceleratorsTest, CannotMoveAlwaysOnTopWindows) {
 
   // An always-on-top window does not belong to any desk and hence cannot be
   // removed.
-  auto win0 = CreateAppWindow(gfx::Rect(0, 0, 250, 100));
+  auto win0 = CreateWindowWithAppType(AppType::SYSTEM_APP, {250, 100});
   win0->SetProperty(aura::client::kZOrderingKey,
                     ui::ZOrderLevel::kFloatingWindow);
   wm::ActivateWindow(win0.get());
@@ -5546,7 +5537,7 @@ TEST_P(DesksAcceleratorsTest, AssignToAllDesksShortcut) {
   // chromeos::MoveToDesksMenuDelegate. This simulates assigning it to all desks
   // via the context menu. This should record to the "Assign to desk menu"
   // bucket.
-  auto window_1 = CreateAppWindow(gfx::Rect(0, 0, 100, 100));
+  auto window_1 = CreateWindowWithAppType(AppType::SYSTEM_APP, {100, 100});
   auto* widget_1 = views::Widget::GetWidgetForNativeWindow(window_1.get());
   auto menu_delegate =
       std::make_unique<chromeos::MoveToDesksMenuDelegate>(widget_1);
@@ -5561,7 +5552,7 @@ TEST_P(DesksAcceleratorsTest, AssignToAllDesksShortcut) {
   // Create another window and assign it to all desks via the keyboard shortcut.
   // This should record to the "Assign to all desks keyboard shortcut menu"
   // bucket.
-  auto window_2 = CreateAppWindow(gfx::Rect(0, 0, 100, 100));
+  auto window_2 = CreateWindowWithAppType(AppType::SYSTEM_APP, {100, 100});
   ASSERT_EQ(window_2.get(), window_util::GetActiveWindow());
   SendAccelerator(ui::VKEY_A, ui::EF_COMMAND_DOWN | ui::EF_SHIFT_DOWN);
   histogram_tester.ExpectBucketCount(
@@ -5648,7 +5639,7 @@ class PerDeskShelfTest : public AshTestBase,
   // Creates and returns an app window that is asscoaited with a shelf item with
   // |type|.
   std::unique_ptr<aura::Window> CreateAppWithShelfItem(ShelfItemType type) {
-    auto window = CreateAppWindow(gfx::Rect(0, 0, 250, 100));
+    auto window = CreateWindowWithAppType(AppType::SYSTEM_APP, {250, 100});
     const ash::ShelfID shelf_id(base::StringPrintf("%d", current_shelf_id_++));
     window->SetProperty(ash::kShelfIDKey, shelf_id.Serialize());
     window->SetProperty(ash::kAppIDKey, shelf_id.app_id);
@@ -6134,7 +6125,7 @@ TEST_P(DesksTest, ScrollButtonsVisibility) {
 TEST_P(DesksTest, GradientsVisibility) {
   // Set a flat display size to make sure there are multiple pages in the desks
   // bar with maximum number of desks.
-  UpdateDisplay("800x150");
+  UpdateDisplay("800x200");
   const size_t max_desks_size = desks_util::GetMaxNumberOfDesks();
   for (size_t i = 1; i < max_desks_size; i++) {
     NewDesk();
@@ -6241,7 +6232,7 @@ TEST_P(DesksTest, ContinueScrollBar) {
           base::Milliseconds(scroll_timeout_ms));
 
   // Make a flat long window to generate multiple pages on desks bar.
-  UpdateDisplay("800x150");
+  UpdateDisplay("325x200");
   const size_t max_desks_size = desks_util::GetMaxNumberOfDesks();
   for (size_t i = 1; i < max_desks_size; i++) {
     NewDesk();
@@ -6359,7 +6350,7 @@ TEST_P(DesksTest, FocusedMiniViewIsVisible) {
 
   EXPECT_EQ(DesksController::Get()->desks().size(),
             desks_util::GetMaxNumberOfDesks());
-  auto window = CreateAppWindow(gfx::Rect(0, 0, 100, 100));
+  auto window = CreateWindowWithAppType(AppType::SYSTEM_APP, {100, 100});
   TabletModeControllerTestApi().EnterTabletMode();
   EnterOverview();
   EXPECT_TRUE(OverviewController::Get()->InOverviewSession());
@@ -6455,7 +6446,8 @@ TEST_P(DesksTest, VisibleOnAllDesksGlobalBounds) {
   const gfx::Rect window_initial_bounds(1, 1, 200, 200);
   const gfx::Rect window_moved_bounds(200, 200, 250, 250);
 
-  auto window = CreateAppWindow(window_initial_bounds);
+  auto window =
+      CreateWindowWithAppType(AppType::SYSTEM_APP, window_initial_bounds);
   auto* widget = views::Widget::GetWidgetForNativeWindow(window.get());
   ASSERT_EQ(window_initial_bounds, window->bounds());
 
@@ -6493,8 +6485,8 @@ TEST_P(DesksTest, VisibleOnAllDesksActiveDeskRemoval) {
   const Desk* desk_2 = controller->GetDeskAtIndex(1);
   auto* root = Shell::GetPrimaryRootWindow();
 
-  auto win0 = CreateAppWindow(gfx::Rect(0, 0, 100, 100));
-  auto win1 = CreateAppWindow(gfx::Rect(1, 1, 150, 150));
+  auto win0 = CreateWindowWithAppType(AppType::SYSTEM_APP, {100, 100});
+  auto win1 = CreateWindowWithAppType(AppType::SYSTEM_APP, {1, 1, 150, 150});
   auto* widget0 = views::Widget::GetWidgetForNativeWindow(win0.get());
   auto* widget1 = views::Widget::GetWidgetForNativeWindow(win1.get());
 
@@ -6519,7 +6511,7 @@ TEST_P(DesksTest, VisibleOnAllDesksMinimizedWindow) {
   NewDesk();
   const Desk* desk_2 = controller->GetDeskAtIndex(1);
   auto* root = Shell::GetPrimaryRootWindow();
-  auto window = CreateAppWindow(gfx::Rect(0, 0, 100, 100));
+  auto window = CreateWindowWithAppType(AppType::SYSTEM_APP, {100, 100});
   auto* widget = views::Widget::GetWidgetForNativeWindow(window.get());
 
   // Minimize |window| and then assign it to all desks. This shouldn't
@@ -6549,7 +6541,7 @@ TEST_P(DesksTest, VisibleOnAllDesksMoveWindowToDeskViaDragAndDrop) {
   const Desk* desk_1 = controller->GetDeskAtIndex(0);
   const Desk* desk_2 = controller->GetDeskAtIndex(1);
 
-  auto window = CreateAppWindow(gfx::Rect(0, 0, 100, 100));
+  auto window = CreateWindowWithAppType(AppType::SYSTEM_APP, {100, 100});
   auto* widget = views::Widget::GetWidgetForNativeWindow(window.get());
 
   // Assign |window| to all desks.
@@ -6574,7 +6566,7 @@ TEST_P(DesksTest, VisibleOnAllDesksMoveWindowToDeskViaShortcuts) {
   NewDesk();
   const Desk* desk_2 = controller->GetDeskAtIndex(1);
 
-  auto window = CreateAppWindow(gfx::Rect(0, 0, 100, 100));
+  auto window = CreateWindowWithAppType(AppType::SYSTEM_APP, {100, 100});
   auto* widget = views::Widget::GetWidgetForNativeWindow(window.get());
 
   // Assign |window| to all desks.
@@ -6599,7 +6591,7 @@ TEST_P(DesksTest, VisibleOnAllDesksMoveWindowToDeskViaContextMenu) {
   NewDesk();
   const Desk* desk_2 = controller->GetDeskAtIndex(1);
 
-  auto window = CreateAppWindow(gfx::Rect(0, 0, 100, 100));
+  auto window = CreateWindowWithAppType(AppType::SYSTEM_APP, {100, 100});
   auto* widget = views::Widget::GetWidgetForNativeWindow(window.get());
 
   // Assign |window| to all desks.
@@ -6623,7 +6615,7 @@ TEST_P(DesksTest, VisibleOnAllDesksWindowDestruction) {
   const Desk* desk_1 = controller->GetDeskAtIndex(0);
   auto* root = Shell::GetPrimaryRootWindow();
 
-  auto window = CreateAppWindow(gfx::Rect(0, 0, 100, 100));
+  auto window = CreateWindowWithAppType(AppType::SYSTEM_APP, {100, 100});
   auto* widget = views::Widget::GetWidgetForNativeWindow(window.get());
 
   // Assign |window| to all desks.
@@ -6643,7 +6635,7 @@ TEST_P(DesksTest, VisibleOnAllDesksWindowDestruction) {
 // visible on all desks, it is also moved to the active desk.
 TEST_P(DesksTest, VisibleOnAllDesksInactiveDesk) {
   auto* controller = DesksController::Get();
-  auto window = CreateAppWindow(gfx::Rect(0, 0, 100, 100));
+  auto window = CreateWindowWithAppType(AppType::SYSTEM_APP, {100, 100});
   auto* widget = views::Widget::GetWidgetForNativeWindow(window.get());
 
   NewDesk();
@@ -7248,7 +7240,7 @@ TEST_P(DesksTest, ScrollBarByDraggedDesk) {
           base::Milliseconds(scroll_timeout_ms));
 
   // Make a flat long window to generate multiple pages on desks bar.
-  UpdateDisplay("800x150");
+  UpdateDisplay("325x200");
   const size_t max_desks_size = desks_util::GetMaxNumberOfDesks();
   for (size_t i = 1; i < max_desks_size; i++) {
     NewDesk();
@@ -7586,13 +7578,14 @@ TEST_P(DesksTest, DragMiniViewWhileRemoving) {
 // really fast. Regression test for https://crbug.com/1194757.
 TEST_P(DesksTest, FastDeskSwitches) {
   // Add 3 more desks and add a couple windows on each one.
-  CreateTestWindow();
-  CreateTestWindow();
+  // Released windows are destroyed during shutdown.
+  CreateWindowWithAppType().release();
+  CreateWindowWithAppType().release();
 
   for (int i = 0; i < 3; ++i) {
     NewDesk();
-    CreateTestWindow();
-    CreateTestWindow();
+    CreateWindowWithAppType().release();
+    CreateWindowWithAppType().release();
   }
 
   // Start at the rightmost, 4th desk.
@@ -7875,8 +7868,8 @@ TEST_P(DesksMockTimeTest, WeeklyActiveDesks) {
   desk_3->SetName(u"foo", /*set_by_user=*/true);
   desk_3->SetName(u"bar", /*set_by_user=*/true);
 
-  auto win1 = CreateAppWindow();
-  auto win2 = CreateAppWindow();
+  auto win1 = CreateWindowWithAppType(AppType::SYSTEM_APP);
+  auto win2 = CreateWindowWithAppType(AppType::SYSTEM_APP);
   controller->MoveWindowFromActiveDeskTo(
       win1.get(), desk_4, win1->GetRootWindow(),
       DesksMoveWindowFromActiveDeskSource::kSendToDesk);
@@ -8054,8 +8047,8 @@ TEST_P(DesksCloseAllTest, CloseDesksWithWindowsInOverview) {
     ASSERT_TRUE(desk_1->is_active());
 
     // Create two `WindowHolder`s and assign one window to each desk.
-    WindowHolder win1(CreateAppWindow());
-    WindowHolder win2(CreateAppWindow());
+    WindowHolder win1(CreateWindowWithAppType(AppType::SYSTEM_APP));
+    WindowHolder win2(CreateWindowWithAppType(AppType::SYSTEM_APP));
     controller->SendToDeskAtIndex(win1.window(), 0);
     controller->SendToDeskAtIndex(win2.window(), 1);
     ASSERT_EQ(1u, desk_1->windows().size());
@@ -8108,9 +8101,9 @@ TEST_P(DesksCloseAllTest, CloseDesksWithWindowsInOverview) {
 
 // Test that a stored desk is cleared when we add a desk.
 TEST_P(DesksCloseAllTest, ClearStoredDeskWhenDeskAdded) {
-  // Create two desks with one app window each.
-  WindowHolder win1(CreateAppWindow());
-  WindowHolder win2(CreateAppWindow());
+  // Create two desks with one app window each)
+  WindowHolder win1(CreateWindowWithAppType(AppType::SYSTEM_APP));
+  WindowHolder win2(CreateWindowWithAppType(AppType::SYSTEM_APP));
   NewDesk();
   auto* controller = DesksController::Get();
   controller->SendToDeskAtIndex(win1.window(), 0);
@@ -8163,8 +8156,8 @@ TEST_P(DesksCloseAllTest, ClearStoredDeskWhenClosingAnotherDesk) {
     base::HistogramTester histogram_tester;
     SCOPED_TRACE(test_case.scope_trace);
     // Create two desks with one app window each.
-    WindowHolder win1(CreateAppWindow());
-    WindowHolder win2(CreateAppWindow());
+    WindowHolder win1(CreateWindowWithAppType(AppType::SYSTEM_APP));
+    WindowHolder win2(CreateWindowWithAppType(AppType::SYSTEM_APP));
 
     // Create one additional desk (so that we can remove the first two).
     NewDesk();
@@ -8233,7 +8226,7 @@ TEST_P(DesksCloseAllTest, RestoreOrDestroyDeskWithToast) {
       {"Allow undo toast to expire", false},
   };
 
-  WindowHolder window(CreateAppWindow());
+  WindowHolder window(CreateWindowWithAppType(AppType::SYSTEM_APP));
   NewDesk();
   auto* controller = DesksController::Get();
   ASSERT_EQ(2u, controller->desks().size());
@@ -8308,7 +8301,7 @@ TEST_P(DesksCloseAllTest, HideCombineDesksOptionWhenNoWindowsOnDesk) {
   // Add a window and check to see if that causes the creation of the context
   // option for combining desks. Closing and reopening overview will invalidate
   // the `mini_view` object, so we need to get another one.
-  auto window = CreateAppWindow();
+  auto window = CreateWindowWithAppType(AppType::SYSTEM_APP);
   DesksController::Get()->SendToDeskAtIndex(window.get(), 0);
   EnterOverview();
   ASSERT_TRUE(OverviewController::Get()->InOverviewSession());
@@ -8351,8 +8344,8 @@ TEST_P(DesksCloseAllTest, AccessibleName) {
 // Tests that the shortcut to close all (Ctrl + Shift + W) on a desk mini view
 // works as expected.
 TEST_P(DesksCloseAllTest, ShortcutCloseAll) {
-  WindowHolder window1(CreateAppWindow());
-  WindowHolder window2(CreateAppWindow());
+  WindowHolder window1(CreateWindowWithAppType(AppType::SYSTEM_APP));
+  WindowHolder window2(CreateWindowWithAppType(AppType::SYSTEM_APP));
   NewDesk();
   auto* controller = DesksController::Get();
   ASSERT_EQ(2u, controller->desks().size());
@@ -8384,8 +8377,8 @@ TEST_P(DesksCloseAllTest, ShortcutCloseAll) {
 }
 
 TEST_P(DesksCloseAllTest, ShortcutUndoCloseAll) {
-  WindowHolder window1(CreateAppWindow());
-  WindowHolder window2(CreateAppWindow());
+  WindowHolder window1(CreateWindowWithAppType(AppType::SYSTEM_APP));
+  WindowHolder window2(CreateWindowWithAppType(AppType::SYSTEM_APP));
   NewDesk();
   auto* controller = DesksController::Get();
   ASSERT_EQ(2u, controller->desks().size());
@@ -8412,8 +8405,8 @@ TEST_P(DesksCloseAllTest, ShortcutUndoCloseAll) {
 
 // Tests CloseAll on active desk will close app windows on it.
 TEST_P(DesksCloseAllTest, CloseActiveDeskCloseWindows) {
-  WindowHolder window1(CreateAppWindow());
-  WindowHolder window2(CreateAppWindow());
+  WindowHolder window1(CreateWindowWithAppType(AppType::SYSTEM_APP));
+  WindowHolder window2(CreateWindowWithAppType(AppType::SYSTEM_APP));
 
   NewDesk();
 
@@ -8436,11 +8429,11 @@ TEST_P(DesksCloseAllTest, CloseActiveDeskCloseWindows) {
 
 // Tests CloseAll will forcefully close window that is not closed in time.
 TEST_P(DesksCloseAllTest, ForceCloseWindows) {
-  WindowHolder window1(CreateAppWindow());
+  WindowHolder window1(CreateWindowWithAppType(AppType::SYSTEM_APP));
 
-  WindowHolder window2(CreateAppWindow(
-      gfx::Rect(), chromeos::AppType::SYSTEM_APP,
-      ShellWindowId::kShellWindowId_Invalid, new StuckWidgetDelegate()));
+  WindowHolder window2(CreateWindowWithAppType(
+      AppType::SYSTEM_APP, {}, ShellWindowId::kShellWindowId_Invalid,
+      new StuckWidgetDelegate()));
 
   NewDesk();
   auto* controller = DesksController::Get();
@@ -8517,8 +8510,8 @@ TEST_P(DesksCloseAllTest, TestMetricsRecordingWhenCloseAllWindows) {
   base::HistogramTester histogram_tester;
 
   // Set up a new desk with two windows
-  WindowHolder window(CreateAppWindow());
-  WindowHolder window1(CreateAppWindow());
+  WindowHolder window(CreateWindowWithAppType(AppType::SYSTEM_APP));
+  WindowHolder window1(CreateWindowWithAppType(AppType::SYSTEM_APP));
   NewDesk();
   auto* controller = DesksController::Get();
   controller->SendToDeskAtIndex(window.window(), 0);
@@ -8642,7 +8635,7 @@ TEST_P(DesksCloseAllTest, CanCloseMultipleDesksInSuccessionAndUndo) {
 // when it's removal is undone outside of overview mode.
 TEST_P(DesksCloseAllTest,
        ActiveDeskWindowsAreRestoredProperlyOutsideOfOverview) {
-  WindowHolder window(CreateAppWindow());
+  WindowHolder window(CreateWindowWithAppType(AppType::SYSTEM_APP));
   NewDesk();
   auto* controller = DesksController::Get();
   ASSERT_EQ(2u, controller->desks().size());
@@ -8687,7 +8680,7 @@ TEST_P(DesksCloseAllTest, CanAddLastDeskWhileUndoToastIsBeingDisplayed) {
 
   // Create a window to ensure that closing windows after removing the last desk
   // still occurs correctly.
-  WindowHolder window(CreateAppWindow());
+  WindowHolder window(CreateWindowWithAppType(AppType::SYSTEM_APP));
   const int last_desk_index = desks_util::GetMaxNumberOfDesks() - 1;
   controller->SendToDeskAtIndex(window.window(), last_desk_index);
 
@@ -8723,9 +8716,9 @@ TEST_P(DesksCloseAllTest, CanAddLastDeskWhileUndoToastIsBeingDisplayed) {
 // Tests that windows in CloseAll will not be unparented while they are closing
 // asynchronously.
 TEST_P(DesksCloseAllTest, ClosingWindowsHaveParent) {
-  WindowHolder window(CreateAppWindow(
-      gfx::Rect(), chromeos::AppType::SYSTEM_APP,
-      ShellWindowId::kShellWindowId_Invalid, new StuckWidgetDelegate()));
+  WindowHolder window(CreateWindowWithAppType(
+      AppType::SYSTEM_APP, {}, ShellWindowId::kShellWindowId_Invalid,
+      new StuckWidgetDelegate()));
 
   NewDesk();
   auto* controller = DesksController::Get();
@@ -8764,7 +8757,7 @@ TEST_P(DesksCloseAllTest, TestRecordingNumerOfClosedWindowsMetrics) {
     base::HistogramTester histogram_tester;
 
     SCOPED_TRACE(test_case.scope_trace);
-    WindowHolder win1(CreateAppWindow());
+    WindowHolder win1(CreateWindowWithAppType(AppType::SYSTEM_APP));
 
     NewDesk();
     auto* controller = DesksController::Get();
@@ -8866,7 +8859,7 @@ TEST_P(DesksCloseAllTest, InteractingWithShelfClosesToast) {
   NewDesk();
 
   // Create a window and a shelf item for the window.
-  WindowHolder window(CreateAppWindow());
+  WindowHolder window(CreateWindowWithAppType(AppType::SYSTEM_APP));
   const ash::ShelfID shelf_id("cool_app");
   window.window()->SetProperty(ash::kShelfIDKey, shelf_id.Serialize());
   window.window()->SetProperty(ash::kAppIDKey, shelf_id.app_id);
@@ -8932,6 +8925,11 @@ class DeskBarTest : public AshTestBase,
   DeskBarTest(const DeskBarTest&) = delete;
   DeskBarTest& operator=(const DeskBarTest&) = delete;
   ~DeskBarTest() override = default;
+
+  void SetUpInitParams(AshTestHelper::InitParams& init_params) override {
+    AshTestBase::SetUpInitParams(init_params);
+    init_params.add_default_shelf_icon = false;
+  }
 
   void SetUp() override {
     std::tie(use_touch_gestures_, use_16_desks_, bar_type_) = GetParam();
@@ -9414,8 +9412,8 @@ TEST_P(DeskBarTest, ScrollLayout) {
 }
 
 TEST_P(DeskBarTest, HoverBasic) {
-  auto window_1 = CreateAppWindow(gfx::Rect(0, 0, 100, 100));
-  auto window_2 = CreateAppWindow(gfx::Rect(0, 0, 100, 100));
+  auto window_1 = CreateWindowWithAppType(AppType::SYSTEM_APP, {100, 100});
+  auto window_2 = CreateWindowWithAppType(AppType::SYSTEM_APP, {100, 100});
 
   NewDesk();
 
@@ -9538,7 +9536,7 @@ TEST_P(DeskBarTest, LibraryButton) {
 
   test_library_button("no app window");
 
-  auto window = CreateAppWindow(gfx::Rect(0, 0, 100, 100));
+  auto window = CreateWindowWithAppType(AppType::SYSTEM_APP, {100, 100});
   test_library_button("one app window");
 }
 
@@ -9718,7 +9716,7 @@ TEST_P(DeskBarTest, CombineOrCloseDesk) {
   // window.
   NewDesk();
   NewDesk();
-  auto window = CreateAppWindow(gfx::Rect(0, 0, 100, 100));
+  auto window = CreateWindowWithAppType(AppType::SYSTEM_APP, {100, 100});
   auto* desks_controller = DesksController::Get();
   desks_controller->SendToDeskAtIndex(window.get(), 2);
 
@@ -9923,7 +9921,7 @@ TEST_P(DeskBarTest, ForwardTabbing) {
   auto* desk_controller = DesksController::Get();
   ASSERT_EQ(desk_controller->GetNumberOfDesks(),
             static_cast<int>(desks_util::GetMaxNumberOfDesks()) - 1);
-  const auto& window = CreateAppWindow();
+  const auto& window = CreateWindowWithAppType(AppType::SYSTEM_APP);
   desk_controller->SendToDeskAtIndex(window.get(), 0);
 
   OpenDeskBar();
@@ -9994,7 +9992,7 @@ TEST_P(DeskBarTest, ReverseTabbing) {
   auto* desk_controller = DesksController::Get();
   ASSERT_EQ(desk_controller->GetNumberOfDesks(),
             static_cast<int>(desks_util::GetMaxNumberOfDesks()) - 1);
-  const auto& window = CreateAppWindow();
+  const auto& window = CreateWindowWithAppType(AppType::SYSTEM_APP);
   desk_controller->SendToDeskAtIndex(window.get(), 0);
 
   OpenDeskBar();
@@ -10053,7 +10051,7 @@ TEST_P(DeskBarTest, ReverseTabbing) {
 
 TEST_P(DeskBarTest, CloseActiveDesk) {
   // Create one app window and two more desks.
-  WindowHolder window_holder(CreateAppWindow());
+  WindowHolder window_holder(CreateWindowWithAppType(AppType::SYSTEM_APP));
   NewDesk();
   NewDesk();
 
@@ -10097,7 +10095,7 @@ TEST_P(DeskBarTest, CloseActiveDesk) {
 
 TEST_P(DeskBarTest, MergeActiveDesk) {
   // Create one app window and two more desks.
-  WindowHolder window_holder(CreateAppWindow());
+  WindowHolder window_holder(CreateWindowWithAppType(AppType::SYSTEM_APP));
   NewDesk();
   NewDesk();
 
@@ -10143,7 +10141,7 @@ TEST_P(DeskBarTest, MergeActiveDesk) {
 
 TEST_P(DeskBarTest, CloseNonActiveDesk) {
   // Create one app window and two more desks.
-  WindowHolder window_holder(CreateAppWindow());
+  WindowHolder window_holder(CreateWindowWithAppType(AppType::SYSTEM_APP));
   NewDesk();
   NewDesk();
 
@@ -10175,7 +10173,7 @@ TEST_P(DeskBarTest, CloseNonActiveDesk) {
 
 TEST_P(DeskBarTest, MergeNonActiveDesk) {
   // Create one app window and two more desks.
-  WindowHolder window_holder(CreateAppWindow());
+  WindowHolder window_holder(CreateWindowWithAppType(AppType::SYSTEM_APP));
   NewDesk();
   NewDesk();
 
@@ -10222,7 +10220,7 @@ TEST_P(DeskBarTest, DeskBarActionMetrics) {
 
   // Windows can only be added to desks when the desk bar is closed. Otherwise
   // the combine desks button will not show.
-  WindowHolder window(CreateAppWindow());
+  WindowHolder window(CreateWindowWithAppType(AppType::SYSTEM_APP));
   auto* desks_controller = DesksController::Get();
   desks_controller->SendToDeskAtIndex(window.window(), 1);
 
@@ -10317,7 +10315,7 @@ TEST_P(DeskBarTest, DeskBarSwitchMetrics) {
   base::HistogramTester histogram_tester;
 
   // Create an app window on the first desk.
-  WindowHolder window(CreateAppWindow());
+  WindowHolder window(CreateWindowWithAppType(AppType::SYSTEM_APP));
   auto* desks_controller = DesksController::Get();
   desks_controller->SendToDeskAtIndex(window.window(), 0);
 
@@ -10365,7 +10363,7 @@ TEST_P(DeskBarTest, DeskCreationRemovalMetrics) {
 
   base::HistogramTester histogram_tester;
 
-  WindowHolder window(CreateAppWindow());
+  WindowHolder window(CreateWindowWithAppType(AppType::SYSTEM_APP));
   auto* desks_controller = DesksController::Get();
   desks_controller->SendToDeskAtIndex(window.window(), 0);
 
@@ -10413,7 +10411,7 @@ TEST_P(DeskBarTest, DeskOpenContextMenuMetrics) {
 
   base::HistogramTester histogram_tester;
 
-  WindowHolder window(CreateAppWindow());
+  WindowHolder window(CreateWindowWithAppType(AppType::SYSTEM_APP));
   auto* desks_controller = DesksController::Get();
   desks_controller->SendToDeskAtIndex(window.window(), 0);
 
@@ -10574,6 +10572,11 @@ class DeskButtonTest
   ~DeskButtonTest() override = default;
 
   // AshTestBase:
+  void SetUpInitParams(AshTestHelper::InitParams& init_params) override {
+    AshTestBase::SetUpInitParams(init_params);
+    init_params.add_default_shelf_icon = false;
+  }
+
   void SetUp() override {
     AshTestBase::SetUp();
     shelf_test_api_ = std::make_unique<ShelfViewTestAPI>(
@@ -11207,7 +11210,8 @@ TEST_P(DeskButtonTest, TabOrder) {
 // Tests that desk bar is on top of floated window.
 TEST_P(DeskButtonTest, BarAboveFloatWindow) {
   // Create a floated window.
-  std::unique_ptr<aura::Window> floated_window = CreateAppWindow();
+  std::unique_ptr<aura::Window> floated_window =
+      CreateWindowWithAppType(AppType::SYSTEM_APP);
   PressAndReleaseKey(ui::VKEY_F, ui::EF_ALT_DOWN | ui::EF_COMMAND_DOWN);
   ASSERT_TRUE(WindowState::Get(floated_window.get())->IsFloated());
 
@@ -11368,6 +11372,40 @@ TEST_P(DeskButtonTest, DeskSwitchButtonContextMenu) {
   }
 }
 
+TEST_P(DeskButtonTest, DeskBarBackgroundDecoration) {
+  ClickDeskButton();
+  auto* desk_bar_view =
+      DesksController::Get()->desk_bar_controller()->GetDeskBarView(
+          Shell::GetPrimaryRootWindow());
+  ASSERT_TRUE(desk_bar_view);
+  views::test::RunScheduledLayout(desk_bar_view);
+
+  views::View* background_view = desk_bar_view->background_view();
+  ASSERT_TRUE(background_view);
+  ASSERT_TRUE(background_view->layer());
+  EXPECT_EQ(ui::LAYER_SOLID_COLOR, background_view->layer()->type());
+
+  SystemDecoration* decoration = desk_bar_view->decoration_for_testing();
+  ASSERT_TRUE(decoration);
+  EXPECT_FALSE(decoration->HasShadow());
+  EXPECT_TRUE(decoration->HasHighlightBorder());
+  EXPECT_TRUE(decoration->GetHighlightBorderValueForTesting().has_value());
+  EXPECT_EQ(background_view->GetLocalBounds(), decoration->GetContentBounds());
+  EXPECT_EQ(background_view->layer(), decoration->GetLayer()->parent());
+
+  // Adding a desk animates `background_view->layer()` with a scale transform;
+  // `decoration->GetLayer()` is parented under it so it inherits the transform
+  // and tracks the updated content bounds.
+  gfx::ScopedAnimationDurationScaleMode animation_scale(
+      gfx::ScopedAnimationDurationScaleMode::NON_ZERO_DURATION);
+  LeftClickOn(desk_bar_view->new_desk_button());
+  views::test::RunScheduledLayout(desk_bar_view);
+  EXPECT_FALSE(background_view->layer()->transform().IsIdentity());
+  EXPECT_EQ(background_view->layer(), decoration->GetLayer()->parent());
+  EXPECT_EQ(background_view->GetLocalBounds(), decoration->GetContentBounds());
+  background_view->layer()->GetAnimator()->StopAnimating();
+}
+
 // Tests that metrics are being recorded when a desk animation screenshot is
 // taken.
 TEST_P(DesksAcceleratorsTest, DeskSwitchScreenshotMetricsRecording) {
@@ -11389,10 +11427,6 @@ TEST_P(DesksAcceleratorsTest, DeskSwitchScreenshotMetricsRecording) {
 
 TEST_P(DesksTest, DeskCreationBlockedDuringKioskSession) {
   // Enter Kiosk session.
-  TestingPrefServiceSimple local_state;
-  user_manager::UserManager::RegisterPrefs(local_state.registry());
-  user_manager::ScopedUserManager user_manager(
-      std::make_unique<user_manager::FakeUserManager>(&local_state));
   chromeos::SetUpFakeChromeAppKioskSession();
 
   DesksController* desks_controller = DesksController::Get();

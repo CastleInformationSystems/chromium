@@ -7,20 +7,20 @@
 #include <stddef.h>
 
 #include <memory>
+#include <optional>
+#include <ranges>
 #include <string>
 #include <string_view>
 #include <tuple>
 #include <utility>
 #include <vector>
 
-#include "base/containers/adapters.h"
 #include "base/functional/bind.h"
 #include "base/i18n/rtl.h"
+#include "base/i18n/test/scoped_rtl_for_testing.h"
 #include "base/memory/raw_ptr.h"
-#include "base/strings/strcat.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/test/scoped_feature_list.h"
-#include "base/test/simple_test_clock.h"
 #include "base/test/simple_test_tick_clock.h"
 #include "build/build_config.h"
 #include "chrome/app/chrome_command_ids.h"
@@ -31,44 +31,32 @@
 #include "chrome/browser/search_engines/template_url_service_factory_test_util.h"
 #include "chrome/browser/signin/chrome_signin_client_factory.h"
 #include "chrome/browser/signin/chrome_signin_client_test_util.h"
-#include "chrome/browser/ui/browser.h"
+#include "chrome/browser/ui/location_bar/location_bar.h"
 #include "chrome/browser/ui/omnibox/chrome_omnibox_client.h"
 #include "chrome/browser/ui/omnibox/omnibox_controller.h"
 #include "chrome/browser/ui/omnibox/omnibox_edit_model.h"
+#include "chrome/browser/ui/omnibox/omnibox_tab_helper.h"
 #include "chrome/browser/ui/views/bubble_anchor_util_views.h"
-#include "chrome/common/pref_names.h"
-#include "chrome/grit/generated_resources.h"
-#include "chrome/test/base/test_browser_window.h"
+#include "chrome/browser/ui/views/omnibox/test_location_bar.h"
 #include "chrome/test/base/testing_profile.h"
 #include "chrome/test/views/chrome_views_test_base.h"
-#include "components/lookalikes/core/safety_tip_test_utils.h"
 #include "components/omnibox/browser/test_location_bar_model.h"
-#include "components/omnibox/common/omnibox_feature_configs.h"
-#include "components/omnibox/common/omnibox_features.h"
-#include "components/unified_consent/pref_names.h"
 #include "content/public/browser/browser_accessibility_state.h"
-#include "content/public/browser/focused_node_details.h"
 #include "content/public/browser/scoped_accessibility_mode.h"
-#include "content/public/test/browser_task_environment.h"
-#include "content/public/test/mock_navigation_handle.h"
 #include "content/public/test/test_renderer_host.h"
 #include "content/public/test/web_contents_tester.h"
 #include "services/network/test/test_url_loader_factory.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
-#include "third_party/blink/public/common/input/web_input_event.h"
-#include "third_party/blink/public/common/input/web_keyboard_event.h"
-#include "third_party/blink/public/common/input/web_mouse_event.h"
 #include "third_party/metrics_proto/omnibox_event.pb.h"
-#include "ui/accessibility/accessibility_features.h"
 #include "ui/base/clipboard/clipboard.h"
 #include "ui/base/clipboard/scoped_clipboard_writer.h"
 #include "ui/base/clipboard/test/clipboard_test_util.h"
+#include "ui/base/dragdrop/drag_drop_types.h"
 #include "ui/base/ime/input_method.h"
 #include "ui/base/ime/text_edit_commands.h"
 #include "ui/events/event_utils.h"
 #include "ui/events/keycodes/dom/dom_code.h"
-#include "ui/gfx/animation/animation_container_element.h"
 #include "ui/gfx/geometry/rect.h"
 #include "ui/gfx/render_text.h"
 #include "ui/gfx/render_text_test_api.h"
@@ -101,13 +89,19 @@ class TestingOmniboxView : public OmniboxViewViews {
 
   void CheckUpdatePopupNotCalled();
 
-  void SetClipboardTextForTesting(const std::u16string& text) {
-    clipboard_text_ = text;
-  }
-
   Range scheme_range() const { return scheme_range_; }
   Range emphasis_range() const { return emphasis_range_; }
   bool base_text_emphasis() const { return base_text_emphasis_; }
+  bool aim_page_action_icon_has_fake_focus() const {
+    return aim_page_action_icon_has_fake_focus_;
+  }
+  void set_aim_page_action_icon_has_fake_focus(bool value) {
+    aim_page_action_icon_has_fake_focus_ = value;
+  }
+  void ApplyFocusRingToAimButton(bool focus_aim) override {
+    OmniboxViewViews::ApplyFocusRingToAimButton(focus_aim);
+    aim_page_action_icon_has_fake_focus_ = focus_aim;
+  }
 
   // Returns the latest color applied to |range| via ApplyColor(), or
   // std::nullopt if no color has been applied to |range|.
@@ -122,6 +116,15 @@ class TestingOmniboxView : public OmniboxViewViews {
   void ResetStyles();
 
   OmniboxEditModel* model() { return controller()->edit_model(); }
+
+  void set_is_full_webui_omnibox(bool value) { is_full_webui_omnibox_ = value; }
+  void set_is_full_webui_omnibox_ready(bool value) {
+    is_full_webui_omnibox_ready_ = value;
+  }
+  bool IsFullWebUIOmnibox() const override { return is_full_webui_omnibox_; }
+  bool IsFullWebUIOmniboxReady() const override {
+    return is_full_webui_omnibox_ && is_full_webui_omnibox_ready_;
+  }
 
   // OmniboxViewViews:
   void OnThemeChanged() override;
@@ -167,6 +170,9 @@ class TestingOmniboxView : public OmniboxViewViews {
 
   // SetEmphasis() logs whether the base color of the text is emphasized.
   bool base_text_emphasis_;
+
+  bool is_full_webui_omnibox_ = false;
+  bool is_full_webui_omnibox_ready_ = false;
 };
 
 TestingOmniboxView::TestingOmniboxView(bool popup_window_mode,
@@ -198,7 +204,7 @@ void TestingOmniboxView::CheckUpdatePopupNotCalled() {
 std::optional<SkColor> TestingOmniboxView::GetLatestColorForRange(
     const gfx::Range& range) {
   // Iterate backwards to get the most recently applied color for |range|.
-  for (const auto& [color, other_range] : base::Reversed(range_colors_)) {
+  for (const auto& [color, other_range] : std::views::reverse(range_colors_)) {
     if (range == other_range) {
       return color;
     }
@@ -210,7 +216,7 @@ std::optional<std::pair<gfx::TextStyle, bool>>
 TestingOmniboxView::GetLatestStyleForRange(const gfx::Range& range) const {
   // Iterate backwards to get the most recently applied style for |range|.
   for (const auto& [style, value, other_range] :
-       base::Reversed(range_styles_)) {
+       std::views::reverse(range_styles_)) {
     if (range == other_range) {
       return std::make_pair(style, value);
     }
@@ -268,67 +274,6 @@ void TestingOmniboxView::ApplyStyle(gfx::TextStyle style,
   OmniboxViewViews::ApplyStyle(style, value, range);
 }
 
-// TestLocationBar -------------------------------------------------------------
-
-class TestLocationBar : public LocationBar {
- public:
-  TestLocationBar(CommandUpdater* command_updater,
-                  LocationBarModel* location_bar_model)
-      : LocationBar(command_updater), location_bar_model_(location_bar_model) {}
-  TestLocationBar(const TestLocationBar&) = delete;
-  TestLocationBar& operator=(const TestLocationBar&) = delete;
-  ~TestLocationBar() override = default;
-
-  void set_omnibox_view(OmniboxViewViews* view) { omnibox_view_ = view; }
-
-  // LocationBar:
-  void FocusLocation(bool select_all, bool clear_focus_if_failed) override {}
-  void FocusSearch() override {}
-  void UpdateFocusBehavior(bool toolbar_visible) override {}
-  void UpdateContentSettingsIcons() override {}
-  void SaveStateToContents(content::WebContents* contents) override {}
-  void Revert() override {}
-  OmniboxView* GetOmniboxView() override { return nullptr; }
-  OmniboxController* GetOmniboxController() override { return nullptr; }
-  bool ShouldCloseOmniboxPopup(ui::MouseEvent* event) override { return false; }
-  ChipController* GetChipController() override { return nullptr; }
-  LocationBarTesting* GetLocationBarForTesting() override { return nullptr; }
-  LocationBarModel* GetLocationBarModel() override {
-    return location_bar_model_;
-  }
-  content::WebContents* GetWebContents() override { return nullptr; }
-  std::optional<bubble_anchor_util::AnchorConfiguration> GetChipAnchor()
-      override {
-    return {};
-  }
-  void OnChanged() override {}
-  void UpdateWithoutTabRestore() override {
-    // This is a minimal amount of what LocationBarView does. Not all tests
-    // set |omnibox_view_|.
-    if (omnibox_view_) {
-      omnibox_view_->Update();
-    }
-  }
-
-  ui::TrackedElement* GetAnchorOrNull() override { return nullptr; }
-  Browser* GetBrowser() override { return nullptr; }
-  bool IsInitialized() const override { return true; }
-  bool IsVisible() const override { return true; }
-  bool IsDrawn() const override { return true; }
-  bool IsFullscreen() const override { return false; }
-  bool IsEditingOrEmpty() const override { return false; }
-  void InvalidateLayout() override {}
-  gfx::Rect Bounds() const override { return gfx::Rect(); }
-  gfx::Size MinimumSize() const override { return gfx::Size(); }
-  gfx::Size PreferredSize() const override { return gfx::Size(); }
-  void Update(content::WebContents* contents) override {}
-  void ResetTabState(content::WebContents* contents) override {}
-  bool HasSecurityStateChanged() override { return false; }
-
-  raw_ptr<LocationBarModel> location_bar_model_;
-  raw_ptr<OmniboxViewViews> omnibox_view_ = nullptr;
-};
-
 // OmniboxViewViewsTest -------------------------------------------------------
 
 // Base class that ensures ScopedFeatureList is initialized first.
@@ -340,11 +285,12 @@ class OmniboxViewViewsTestBase : public ChromeViewsTestBase {
       bool is_rtl_ui_test = false) {
     scoped_feature_list_.InitWithFeaturesAndParameters(enabled_features,
                                                        disabled_features);
-    base::i18n::SetRTLForTesting(is_rtl_ui_test);
+    scoped_rtl_.emplace(is_rtl_ui_test);
   }
 
  protected:
   base::test::ScopedFeatureList scoped_feature_list_;
+  std::optional<base::i18n::ScopedRTLForTesting> scoped_rtl_;
 };
 
 class OmniboxViewViewsTest : public OmniboxViewViewsTestBase {
@@ -406,7 +352,6 @@ class OmniboxViewViewsTest : public OmniboxViewViewsTestBase {
   }
 
  protected:
-  Browser* browser() { return browser_.get(); }
   Profile* profile() { return profile_.get(); }
   TestLocationBar* location_bar() { return &location_bar_; }
 
@@ -432,7 +377,6 @@ class OmniboxViewViewsTest : public OmniboxViewViewsTestBase {
  private:
   network::TestURLLoaderFactory test_url_loader_factory_;
   std::unique_ptr<TestingProfile> profile_;
-  std::unique_ptr<Browser> browser_;
   std::unique_ptr<TemplateURLServiceFactoryTestUtil> util_;
   CommandUpdaterImpl command_updater_;
   TestLocationBarModel location_bar_model_;
@@ -483,17 +427,12 @@ void OmniboxViewViewsTest::SetUp() {
       base::BindRepeating(&BuildChromeSigninClientWithURLLoader,
                           &test_url_loader_factory_));
   profile_ = profile_builder.Build();
-  auto browser_window = std::make_unique<TestBrowserWindow>();
-  Browser::CreateParams params(profile(), /*user_gesture*/ true);
-  params.type = Browser::TYPE_NORMAL;
-  params.window = browser_window.release();
-  browser_ = Browser::DeprecatedCreateOwnedForTesting(params);
+  location_bar_.set_profile(profile_.get());
 
   util_ = std::make_unique<TemplateURLServiceFactoryTestUtil>(profile_.get());
 
   // We need a widget so OmniboxView can be correctly focused and unfocused.
-  widget_ =
-      CreateTestWidget(views::Widget::InitParams::CLIENT_OWNS_WIDGET);
+  widget_ = CreateTestWidget(views::Widget::InitParams::CLIENT_OWNS_WIDGET);
   widget_->Show();
 
   AutocompleteClassifierFactory::GetInstance()->SetTestingFactoryAndUse(
@@ -502,7 +441,7 @@ void OmniboxViewViewsTest::SetUp() {
 
   // Create the controller and the view and wire them together.
   auto omnibox_client = std::make_unique<ChromeOmniboxClient>(
-      &location_bar_, browser(), profile());
+      &location_bar_, nullptr, profile());
   omnibox_controller_ =
       std::make_unique<OmniboxController>(std::move(omnibox_client));
   auto omnibox_view = std::make_unique<TestingOmniboxView>(
@@ -527,10 +466,8 @@ void OmniboxViewViewsTest::TearDown() {
   widget_.reset();
   omnibox_controller_.reset();
 
-  browser_->tab_strip_model()->CloseAllTabs();
-  browser_ = nullptr;
-
   util_.reset();
+  location_bar()->set_profile(nullptr);
   profile_.reset();
 
   ChromeViewsTestBase::TearDown();
@@ -567,8 +504,26 @@ TEST_F(OmniboxViewViewsTest, UpdatePopupCall) {
   omnibox_view()->CheckUpdatePopupCallInfo(3, u"a", Range(1));
 }
 
+TEST_F(OmniboxViewViewsTest, AiModeSpaceDoesNotActivate) {
+  omnibox_view()->set_aim_page_action_icon_has_fake_focus(true);
+  ASSERT_TRUE(omnibox_view()->aim_page_action_icon_has_fake_focus());
+
+  ui::KeyEvent space_pressed(
+      ui::EventType::kKeyPressed, ui::VKEY_SPACE, ui::DomCode::SPACE, 0,
+      ui::DomKey::FromCharacter(' '), ui::EventTimeForNow());
+  omnibox_textfield()->OnKeyEvent(&space_pressed);
+
+  EXPECT_FALSE(space_pressed.handled());
+  EXPECT_FALSE(omnibox_view()->aim_page_action_icon_has_fake_focus());
+
+  // Simulate the fallthrough insertion since `OnKeyEvent` might not do it in
+  // unit tests.
+  omnibox_textfield()->InsertChar(space_pressed);
+  omnibox_view()->CheckUpdatePopupCallInfo(1, u" ", Range(1));
+}
+
 // Test that text cursor is shown in the omnibox after entering any single
-// character in NTP 'Search box'. Test for crbug.com/698172.
+// character in NTP 'Search box'. Test for crbug.com/41305472.
 TEST_F(OmniboxViewViewsTest, EditTextfield) {
   omnibox_textfield()->SetCursorEnabled(false);
   ui::KeyEvent char_event(ui::EventType::kKeyPressed, ui::VKEY_A,
@@ -580,7 +535,7 @@ TEST_F(OmniboxViewViewsTest, EditTextfield) {
 
 // Test that the scheduled text edit command is cleared when Textfield receives
 // a key press event. This ensures that the scheduled text edit command property
-// is always in the correct state. Test for http://crbug.com/613948.
+// is always in the correct state. Test for http://crbug.com/41255127.
 TEST_F(OmniboxViewViewsTest, ScheduledTextEditCommand) {
   omnibox_textfield()->SetTextEditCommandForNextKeyEvent(
       ui::TextEditCommand::MOVE_UP);
@@ -594,7 +549,7 @@ TEST_F(OmniboxViewViewsTest, ScheduledTextEditCommand) {
 }
 
 // Test that Shift+Up and Shift+Down are not captured and let selection mode
-// take over. Test for crbug.com/863543 and crbug.com/892216.
+// take over. Test for crbug.com/41401511 and crbug.com/40596677.
 TEST_F(OmniboxViewViewsTest, SelectWithShift_863543) {
   location_bar_model()->set_url(GURL("http://www.example.com/?query=1"));
   const std::u16string text = u"http://www.example.com/?query=1";
@@ -714,7 +669,7 @@ TEST_F(OmniboxViewViewsTest, EmojiPickerInsertion) {
   }
 }
 
-// Verifies that https://crbug.com/45260 doesn't regress.
+// Verifies that https://crbug.com/40402896 doesn't regress.
 TEST_F(OmniboxViewViewsTest,
        RendererInitiatedFocusSelectsAllWhenStartingBlurred) {
   location_bar_model()->set_url(GURL("about:blank"));
@@ -727,7 +682,7 @@ TEST_F(OmniboxViewViewsTest,
   EXPECT_TRUE(omnibox_view()->IsSelectAll());
 }
 
-// Verifies that https://crbug.com/924935 doesn't regress.
+// Verifies that https://crbug.com/40610912 doesn't regress.
 TEST_F(OmniboxViewViewsTest,
        RendererInitiatedFocusPreservesCursorWhenStartingFocused) {
   // Simulate the user focusing the omnibox and typing something. This is just
@@ -942,7 +897,7 @@ TEST_F(OmniboxViewViewsTest, PasteAndGoToUrlOrSearchCommand) {
   EXPECT_TRUE(omnibox_view()->IsCommandIdEnabled(IDC_PASTE_AND_GO));
   EXPECT_EQ(expected_text, returned_text);
 
-  // Test input that's URL-like. (crbug.com/980002).
+  // Test input that's URL-like. (crbug.com/41468594).
   expected_text =
 #if BUILDFLAG(IS_MAC)
       u"Pa&ste and Go to test.com";
@@ -984,7 +939,7 @@ TEST_F(OmniboxViewViewsTest, SelectAllCommand) {
 }
 
 // Verifies |OmniboxEditModel::State::needs_revert_and_select_all|, and verifies
-// a recent regression in this logic (see https://crbug.com/923290).
+// a recent regression in this logic (see https://crbug.com/41436341).
 TEST_F(OmniboxViewViewsTest, SelectAllOnReactivateTabAfterDeleteAll) {
   location_bar()->set_omnibox_view(omnibox_view());
 
@@ -1123,8 +1078,6 @@ TEST_F(OmniboxViewViewsTest, SchemeStrikethrough) {
 #if BUILDFLAG(SUPPORTS_AX_TEXT_OFFSETS)
 TEST_F(OmniboxViewViewsTest,
        AccessibleTextOffsetsUpdatesAfterElideBehaviorChange) {
-  base::test::ScopedFeatureList scoped_feature_list;
-  scoped_feature_list.InitAndEnableFeature(::features::kUiaProvider);
   EnableDeferredLoadingAccessibility();
   CHECK(omnibox_view()->GetViewAccessibility().is_initialized());
 
@@ -1255,20 +1208,20 @@ TEST_P(OmniboxViewViewsClipboardTest, ClipboardCopyOrCutURL) {
   EXPECT_EQ(expected_text, omnibox_view()->GetText());
 
   // Make sure the plain text format is available, but the HTML one isn't.
-  EXPECT_TRUE(clipboard->IsFormatAvailable(
-      ui::ClipboardFormatType::PlainTextType(), clipboard_buffer,
+  EXPECT_TRUE(ui::clipboard_test_util::IsFormatAvailable(
+      clipboard, ui::ClipboardFormatType::PlainTextType(), clipboard_buffer,
       /* data_dst = */ nullptr));
-  EXPECT_FALSE(clipboard->IsFormatAvailable(ui::ClipboardFormatType::HtmlType(),
-                                            clipboard_buffer,
-                                            /* data_dst = */ nullptr));
+  EXPECT_FALSE(ui::clipboard_test_util::IsFormatAvailable(
+      clipboard, ui::ClipboardFormatType::HtmlType(), clipboard_buffer,
+      /* data_dst = */ nullptr));
 
   // Windows clipboard only supports text URLs.
   // Mac clipboard not reporting URL format available for some reason.
-  // crbug.com/751031
+  // crbug.com/41337043
 #if BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS)
-  EXPECT_TRUE(clipboard->IsFormatAvailable(ui::ClipboardFormatType::UrlType(),
-                                           clipboard_buffer,
-                                           /* data_dst = */ nullptr));
+  EXPECT_TRUE(ui::clipboard_test_util::IsFormatAvailable(
+      clipboard, ui::ClipboardFormatType::UrlType(), clipboard_buffer,
+      /* data_dst = */ nullptr));
 #endif
 
   std::string read_from_clipboard = ui::clipboard_test_util::ReadAsciiText(
@@ -1294,12 +1247,12 @@ TEST_P(OmniboxViewViewsClipboardTest, ClipboardCopyOrCutUserText) {
 
   // Make sure HTML format isn't written. See
   // BookmarkNodeData::WriteToClipboard() for details.
-  EXPECT_TRUE(clipboard->IsFormatAvailable(
-      ui::ClipboardFormatType::PlainTextType(), clipboard_buffer,
+  EXPECT_TRUE(ui::clipboard_test_util::IsFormatAvailable(
+      clipboard, ui::ClipboardFormatType::PlainTextType(), clipboard_buffer,
       /* data_dst = */ nullptr));
-  EXPECT_FALSE(clipboard->IsFormatAvailable(ui::ClipboardFormatType::HtmlType(),
-                                            clipboard_buffer,
-                                            /* data_dst = */ nullptr));
+  EXPECT_FALSE(ui::clipboard_test_util::IsFormatAvailable(
+      clipboard, ui::ClipboardFormatType::HtmlType(), clipboard_buffer,
+      /* data_dst = */ nullptr));
 
   std::string read_from_clipboard = ui::clipboard_test_util::ReadAsciiText(
       clipboard, clipboard_buffer, /* data_dst = */ nullptr);
@@ -1576,6 +1529,162 @@ TEST_F(OmniboxViewViewsSteadyStateElisionsTest, MouseSingleThenDoubleClick) {
   EXPECT_EQ(19U, selection.end());
 }
 
+TEST_F(OmniboxViewViewsSteadyStateElisionsTest,
+       MouseDoubleClickWithFocusBehaviorNever) {
+  // Once the Full WebUI Omnibox is ready, LocationBarView hands focus over to
+  // WebUI and drops the Views textfield to FocusBehavior::NEVER.
+  omnibox_view()->set_is_full_webui_omnibox(true);
+  omnibox_view()->set_is_full_webui_omnibox_ready(true);
+  omnibox_view()->SetFocusBehavior(views::View::FocusBehavior::NEVER);
+  EXPECT_TRUE(IsElidedUrlDisplayed());
+
+  auto point = GetPointInTextAtXOffset(4 * kCharacterWidth);
+
+  // First click unelides on mousedown or gained focus.
+  SendMouseClickAtPoint(point, 1);
+  EXPECT_FALSE(omnibox_view()->HasFocus());
+
+  // Second click (double click) at the same point.
+  SendMouseClickAtPoint(point, 2);
+
+  // Selection should be "example" [12, 19], NOT select all!
+  gfx::Range selection = omnibox_view()->GetSelectionBounds();
+  EXPECT_EQ(12U, selection.start());
+  EXPECT_EQ(19U, selection.end());
+}
+
+TEST_F(OmniboxViewViewsSteadyStateElisionsTest,
+       MouseDragSelectionWithFocusBehaviorNever) {
+  omnibox_view()->set_is_full_webui_omnibox(true);
+  omnibox_view()->set_is_full_webui_omnibox_ready(true);
+  omnibox_view()->SetFocusBehavior(views::View::FocusBehavior::NEVER);
+  EXPECT_TRUE(IsElidedUrlDisplayed());
+
+  gfx::Point click_point = GetPointInTextAtXOffset(2 * kCharacterWidth);
+  omnibox_textfield()->OnMousePressed(
+      CreateMouseEvent(ui::EventType::kMousePressed, click_point));
+
+  // Drag across by 5 characters
+  gfx::Point drag_point = GetPointInTextAtXOffset(7 * kCharacterWidth);
+  omnibox_textfield()->OnMouseDragged(
+      CreateMouseEvent(ui::EventType::kMouseDragged, drag_point));
+  omnibox_textfield()->OnMouseReleased(
+      CreateMouseEvent(ui::EventType::kMouseReleased, drag_point));
+
+  // Should have a valid partial selection despite FocusBehavior::NEVER
+  gfx::Range selection = omnibox_view()->GetSelectionBounds();
+  EXPECT_FALSE(selection.is_empty());
+  EXPECT_FALSE(omnibox_view()->IsSelectAll());
+}
+
+// In Full WebUI mode the textfield never takes focus, so `OnFocus()` never
+// stops eliding its text, and tail-elided text can't scroll. A left press stops
+// eliding it instead, so a drag past its visible end scrolls the text and ends
+// where the pointer is, rather than selecting to the end of the URL. The
+// release elides the text again.
+TEST_F(OmniboxViewViewsSteadyStateElisionsTest,
+       MouseDragPastElidedEndWithFocusBehaviorNeverScrollsUntilRelease) {
+  omnibox_view()->set_is_full_webui_omnibox(true);
+  omnibox_view()->set_is_full_webui_omnibox_ready(true);
+  omnibox_view()->SetFocusBehavior(views::View::FocusBehavior::NEVER);
+  // Narrow enough that "example.com" is tail-elided.
+  omnibox_view()->GetWidget()->SetBounds(gfx::Rect(0, 0, 80, 40));
+  gfx::RenderText* render_text = omnibox_view()->GetRenderText();
+  ASSERT_EQ(gfx::ELIDE_TAIL, render_text->elide_behavior());
+  ASSERT_TRUE(IsElidedUrlDisplayed());
+  ASSERT_NE(render_text->GetDisplayText(), render_text->text());
+
+  // Press on ex|ample.com.
+  omnibox_textfield()->OnMousePressed(
+      CreateMouseEvent(ui::EventType::kMousePressed,
+                       GetPointInTextAtXOffset(2 * kCharacterWidth)));
+  EXPECT_FALSE(omnibox_view()->HasFocus());
+  EXPECT_EQ(gfx::NO_ELIDE, render_text->elide_behavior());
+
+  // Drag 2 characters past the right edge. The text scrolls to keep the caret
+  // in view, and the selection ends there, not at the end of the text.
+  const gfx::Rect display_rect = render_text->display_rect();
+  const gfx::Point past_end(display_rect.right() + 2 * kCharacterWidth,
+                            display_rect.CenterPoint().y());
+  omnibox_textfield()->OnMouseDragged(
+      CreateMouseEvent(ui::EventType::kMouseDragged, past_end));
+  EXPECT_LT(render_text->GetUpdatedDisplayOffset().x(), 0);
+  gfx::Range selection = omnibox_view()->GetSelectionBounds();
+  EXPECT_EQ(2U, selection.start());
+  EXPECT_GT(selection.end(), 2U);
+  EXPECT_LT(selection.end(), omnibox_view()->GetText().length());
+
+  // The release unelides the URL, as a drag always does, hands the selection
+  // off to WebUI, and elides the text again.
+  omnibox_textfield()->OnMouseReleased(
+      CreateMouseEvent(ui::EventType::kMouseReleased, past_end));
+  ExpectFullUrlDisplayed();
+  EXPECT_EQ(gfx::ELIDE_TAIL, render_text->elide_behavior());
+  EXPECT_EQ(0, render_text->GetUpdatedDisplayOffset().x());
+  // The selection moved past the prepended "https://www." and stays partial.
+  selection = omnibox_view()->GetSelectionBounds();
+  EXPECT_EQ(14U, selection.start());
+  EXPECT_LT(selection.end(), omnibox_view()->GetText().length());
+  EXPECT_FALSE(omnibox_view()->IsSelectAll());
+}
+
+TEST_F(OmniboxViewViewsSteadyStateElisionsTest,
+       MouseClickWithFocusBehaviorNeverStopsElidingOnlyWhilePressed) {
+  omnibox_view()->set_is_full_webui_omnibox(true);
+  omnibox_view()->set_is_full_webui_omnibox_ready(true);
+  omnibox_view()->SetFocusBehavior(views::View::FocusBehavior::NEVER);
+  gfx::RenderText* render_text = omnibox_view()->GetRenderText();
+  ASSERT_EQ(gfx::ELIDE_TAIL, render_text->elide_behavior());
+
+  const gfx::Point point = GetPointInTextAtXOffset(2 * kCharacterWidth);
+  omnibox_textfield()->OnMousePressed(
+      CreateMouseEvent(ui::EventType::kMousePressed, point));
+  EXPECT_EQ(gfx::NO_ELIDE, render_text->elide_behavior());
+
+  omnibox_textfield()->OnMouseReleased(
+      CreateMouseEvent(ui::EventType::kMouseReleased, point));
+  EXPECT_EQ(gfx::ELIDE_TAIL, render_text->elide_behavior());
+  // A click still selects all of the elided URL, as before.
+  EXPECT_TRUE(IsElidedUrlDisplayed());
+  EXPECT_TRUE(omnibox_view()->IsSelectAll());
+}
+
+TEST_F(OmniboxViewViewsSteadyStateElisionsTest,
+       MouseCaptureLostWithFocusBehaviorNeverElidesAgain) {
+  omnibox_view()->set_is_full_webui_omnibox(true);
+  omnibox_view()->set_is_full_webui_omnibox_ready(true);
+  omnibox_view()->SetFocusBehavior(views::View::FocusBehavior::NEVER);
+  gfx::RenderText* render_text = omnibox_view()->GetRenderText();
+
+  omnibox_textfield()->OnMousePressed(
+      CreateMouseEvent(ui::EventType::kMousePressed,
+                       GetPointInTextAtXOffset(2 * kCharacterWidth)));
+  EXPECT_EQ(gfx::NO_ELIDE, render_text->elide_behavior());
+
+  // E.g. the user Alt+Tabbed away mid-drag, so there is no release.
+  omnibox_textfield()->OnMouseCaptureLost();
+  EXPECT_EQ(gfx::ELIDE_TAIL, render_text->elide_behavior());
+  EXPECT_EQ(0, render_text->GetUpdatedDisplayOffset().x());
+}
+
+// Between browser creation and the WebUI popup handler coming up, the omnibox
+// *is* a Full WebUI Omnibox but is not ready: the Views textfield still holds
+// focus and must behave exactly as it does in classic mode. Regressing this
+// leaves the omnibox stuck in a half-initialized state where neither stack
+// handles input. See OmniboxViewViews::IsFullWebUIOmniboxReady().
+TEST_F(OmniboxViewViewsSteadyStateElisionsTest,
+       MouseClickBeforeFullWebUIReadyBehavesLikeClassic) {
+  omnibox_view()->set_is_full_webui_omnibox(true);
+  omnibox_view()->set_is_full_webui_omnibox_ready(false);
+  ASSERT_TRUE(IsElidedUrlDisplayed());
+
+  SendMouseClick(4 * kCharacterWidth);
+
+  EXPECT_TRUE(IsElidedUrlDisplayed());
+  EXPECT_EQ(u"example.com", omnibox_view()->GetText());
+  EXPECT_TRUE(omnibox_view()->IsSelectAll());
+}
+
 TEST_F(OmniboxViewViewsSteadyStateElisionsTest, MouseSingleThenRightClick) {
   EXPECT_TRUE(IsElidedUrlDisplayed());
   auto point = GetPointInTextAtXOffset(4 * kCharacterWidth);
@@ -1800,4 +1909,227 @@ TEST_F(OmniboxViewViewsSteadyStateElisionsTest, UnelideFromModel) {
   EXPECT_EQ(24U, selection.start());
   EXPECT_EQ(0U, selection.end());
   ExpectFullUrlDisplayed();
+}
+
+TEST_F(OmniboxViewViewsTest, SetUserTextForTab) {
+  auto web_contents =
+      content::WebContentsTester::CreateTestWebContents(profile(), nullptr);
+
+  // 1. Setup: Create an initial state for the tab.
+  // Set some user text and save it to the tab.
+  const std::u16string initial_text = u"initial text";
+  omnibox_view()->SetUserText(initial_text);
+  omnibox_view()->SaveStateToTab(web_contents.get());
+
+  // Verify initial state is saved.
+  auto* state1 = static_cast<OmniboxState*>(
+      web_contents->GetUserData(OmniboxTabHelper::kOmniboxStateKey));
+  ASSERT_TRUE(state1);
+  EXPECT_EQ(initial_text, state1->model_state.user_text);
+  EXPECT_TRUE(state1->model_state.user_input_in_progress);
+
+  // 2. Act: Call the static helper to inject new text into this tab's state.
+  const std::u16string injected_text = u"typed in background";
+  OmniboxViewViews::SetUserTextForTab(web_contents.get(), injected_text);
+
+  // 3. Verify: Check that the stored state was updated correctly.
+  auto* state2 = static_cast<OmniboxState*>(
+      web_contents->GetUserData(OmniboxTabHelper::kOmniboxStateKey));
+  ASSERT_TRUE(state2);
+  EXPECT_EQ(injected_text, state2->model_state.user_text);
+  EXPECT_TRUE(state2->model_state.user_input_in_progress);
+}
+
+TEST_F(OmniboxViewViewsTest, SetUserTextForTab_NoExistingState) {
+  auto web_contents =
+      content::WebContentsTester::CreateTestWebContents(profile(), nullptr);
+
+  // Calling SetUserTextForTab on a WebContents without existing OmniboxState
+  // should create a new state with expected default metadata.
+  const std::u16string text = u"brand new query";
+  OmniboxViewViews::SetUserTextForTab(web_contents.get(), text);
+
+  auto* state = static_cast<OmniboxState*>(
+      web_contents->GetUserData(OmniboxTabHelper::kOmniboxStateKey));
+  ASSERT_TRUE(state);
+  EXPECT_EQ(text, state->model_state.user_text);
+  EXPECT_TRUE(state->model_state.user_input_in_progress);
+  EXPECT_EQ(text, state->model_state.autocomplete_input.text());
+  EXPECT_EQ(text.length(),
+            state->model_state.autocomplete_input.cursor_position());
+  EXPECT_EQ(gfx::Range(text.length(), text.length()), state->selection);
+  EXPECT_EQ(gfx::Range::InvalidRange(),
+            state->saved_selection_for_focus_change);
+  EXPECT_FALSE(state->show_full_url);
+  EXPECT_EQ(OmniboxFocusState::OMNIBOX_FOCUS_NONE,
+            state->model_state.focus_state);
+  EXPECT_EQ(KeywordState::kNone, state->model_state.keyword_state);
+}
+
+TEST_F(OmniboxViewViewsTest, SetUserTextForTab_CustomCursorPosition) {
+  auto web_contents =
+      content::WebContentsTester::CreateTestWebContents(profile(), nullptr);
+
+  const std::u16string text = u"hello world";
+  const size_t custom_cursor = 5;
+  OmniboxViewViews::SetUserTextForTab(web_contents.get(), text, custom_cursor);
+
+  auto* state = static_cast<OmniboxState*>(
+      web_contents->GetUserData(OmniboxTabHelper::kOmniboxStateKey));
+  ASSERT_TRUE(state);
+  EXPECT_EQ(text, state->model_state.user_text);
+  EXPECT_EQ(custom_cursor,
+            state->model_state.autocomplete_input.cursor_position());
+  EXPECT_EQ(gfx::Range(custom_cursor, custom_cursor), state->selection);
+}
+
+TEST_F(OmniboxViewViewsTest, SetUserTextForTab_ClampsCursorPosition) {
+  auto web_contents =
+      content::WebContentsTester::CreateTestWebContents(profile(), nullptr);
+
+  const std::u16string text = u"hello";
+  const size_t out_of_bounds_cursor = 100;
+  OmniboxViewViews::SetUserTextForTab(web_contents.get(), text,
+                                      out_of_bounds_cursor);
+
+  auto* state = static_cast<OmniboxState*>(
+      web_contents->GetUserData(OmniboxTabHelper::kOmniboxStateKey));
+  ASSERT_TRUE(state);
+  EXPECT_EQ(text, state->model_state.user_text);
+  EXPECT_EQ(text.length(),
+            state->model_state.autocomplete_input.cursor_position());
+  EXPECT_EQ(gfx::Range(text.length(), text.length()), state->selection);
+}
+
+TEST_F(OmniboxViewViewsTest, SetUserTextForTab_PreservesExistingStateMetadata) {
+  auto web_contents =
+      content::WebContentsTester::CreateTestWebContents(profile(), nullptr);
+
+  // Set up an initial state with non-default metadata.
+  AutocompleteInput initial_input;
+  url::Parsed parts;
+  initial_input.UpdateText(u"initial", 7, parts);
+  OmniboxEditModel::State initial_model_state(
+      /*user_input_in_progress=*/true,
+      /*user_text=*/u"initial",
+      /*keyword=*/u"google.com",
+      /*keyword_placeholder=*/u"Search Google",
+      /*keyword_state=*/KeywordState::kKeyword,
+      /*keyword_mode_entry_method=*/
+      metrics::OmniboxEventProto::KEYBOARD_SHORTCUT,
+      /*focus_state=*/OmniboxFocusState::OMNIBOX_FOCUS_VISIBLE, initial_input);
+
+  const gfx::Range saved_selection(1, 3);
+  web_contents->SetUserData(
+      OmniboxTabHelper::kOmniboxStateKey,
+      std::make_unique<OmniboxState>(initial_model_state, gfx::Range(2, 2),
+                                     saved_selection,
+                                     /*show_full_url=*/true));
+
+  // Act: Update user text in the background tab.
+  const std::u16string new_text = u"updated query";
+  OmniboxViewViews::SetUserTextForTab(web_contents.get(), new_text);
+
+  // Verify: New text & autocomplete input are updated, while keyword,
+  // focus state, full URL flag, and saved selection are preserved.
+  auto* state = static_cast<OmniboxState*>(
+      web_contents->GetUserData(OmniboxTabHelper::kOmniboxStateKey));
+  ASSERT_TRUE(state);
+  EXPECT_EQ(new_text, state->model_state.user_text);
+  EXPECT_TRUE(state->model_state.user_input_in_progress);
+  EXPECT_EQ(u"google.com", state->model_state.keyword);
+  EXPECT_EQ(u"Search Google", state->model_state.keyword_placeholder);
+  EXPECT_EQ(KeywordState::kKeyword, state->model_state.keyword_state);
+  EXPECT_EQ(metrics::OmniboxEventProto::KEYBOARD_SHORTCUT,
+            state->model_state.keyword_mode_entry_method);
+  EXPECT_EQ(OmniboxFocusState::OMNIBOX_FOCUS_VISIBLE,
+            state->model_state.focus_state);
+  EXPECT_TRUE(state->show_full_url);
+  EXPECT_EQ(metrics::OmniboxInputType::EMPTY,
+            state->model_state.autocomplete_input.type());
+  EXPECT_EQ(saved_selection, state->saved_selection_for_focus_change);
+}
+
+TEST_F(OmniboxViewViewsTest,
+       SetUserTextForTab_UnchangedTextPreservesAutocompleteInput) {
+  auto web_contents =
+      content::WebContentsTester::CreateTestWebContents(profile(), nullptr);
+
+  // Set up an initial state with a non-empty AutocompleteInput and custom
+  // selection.
+  const std::u16string text = u"https://google.com";
+  url::Parsed parts;
+  parts.scheme = url::Component(0, 5);
+  parts.host = url::Component(8, 10);
+  AutocompleteInput initial_input;
+  initial_input.UpdateText(text, text.length(), parts);
+
+  OmniboxEditModel::State initial_model_state(
+      /*user_input_in_progress=*/true, text, /*keyword=*/u"",
+      /*keyword_placeholder=*/u"", KeywordState::kNone,
+      metrics::OmniboxEventProto_KeywordModeEntryMethod_INVALID,
+      OmniboxFocusState::OMNIBOX_FOCUS_NONE, initial_input);
+
+  const gfx::Range initial_selection(0, 5);
+  web_contents->SetUserData(
+      OmniboxTabHelper::kOmniboxStateKey,
+      std::make_unique<OmniboxState>(
+          initial_model_state, initial_selection,
+          /*saved_selection_for_focus_change=*/gfx::Range::InvalidRange()));
+
+  // Call SetUserTextForTab with the identical text and no cursor specified.
+  OmniboxViewViews::SetUserTextForTab(web_contents.get(), text);
+
+  // Verify the existing selection and parsed AutocompleteInput (including
+  // parts) are preserved.
+  auto* state = static_cast<OmniboxState*>(
+      web_contents->GetUserData(OmniboxTabHelper::kOmniboxStateKey));
+  ASSERT_TRUE(state);
+  EXPECT_EQ(text, state->model_state.user_text);
+  EXPECT_EQ(initial_selection, state->selection);
+  EXPECT_EQ(parts.host.begin,
+            state->model_state.autocomplete_input.parts().host.begin);
+  EXPECT_EQ(parts.host.len,
+            state->model_state.autocomplete_input.parts().host.len);
+}
+
+TEST_F(OmniboxViewViewsTest, DragAndDropTextWithinOmnibox) {
+  // Setup: Set text to "abcdef" and select "bcd".
+  omnibox_view()->SetText(u"abcdef");
+  omnibox_view()->SetSelectedRange(gfx::Range(1, 4));
+  EXPECT_EQ(omnibox_textfield()->GetSelectedText(), u"bcd");
+
+  // Simulate dragging from the Omnibox itself.
+  GetTextfieldTestApi().SetInitiatingDrag(true);
+
+  // Perform a drag & drop.
+  ui::OSExchangeData data;
+  data.SetString(u"bcd");
+  ui::DropTargetEvent event(data, {}, {}, ui::DragDropTypes::DRAG_MOVE);
+  views::View::DropCallback drop_callback =
+      omnibox_view()->GetDropCallback(event);
+  ASSERT_FALSE(drop_callback.is_null());
+  ui::mojom::DragOperation output_drag_op = ui::mojom::DragOperation::kNone;
+  std::move(drop_callback)
+      .Run(event, output_drag_op,
+           /*drag_image_layer_owner=*/nullptr);
+
+  // The text should be moved to the start instead of replacing all omnibox text
+  // like dragging from outside the omnibox would.
+  EXPECT_EQ(omnibox_view()->GetText(), u"bcdaef");
+  EXPECT_EQ(output_drag_op, ui::mojom::DragOperation::kMove);
+}
+
+TEST_F(OmniboxViewViewsTest,
+       UpdateInstallsPlaceholderWhenDisplayTextsUnchanged) {
+  omnibox_view()->SetPlaceholderText(u"Placeholder");
+  EXPECT_EQ(u"Placeholder", omnibox_view()->GetPlaceholderText());
+
+  // Calling Update() when ResetDisplayTexts() returns false should still
+  // install placeholder text (recomputing from the controller).
+  EXPECT_FALSE(omnibox_controller()->edit_model()->ResetDisplayTexts());
+  omnibox_view()->Update();
+  // The omnibox is blurred, so that's the default search engine placeholder.
+  EXPECT_EQ(u"Search Google or type a URL",
+            omnibox_view()->GetPlaceholderText());
 }

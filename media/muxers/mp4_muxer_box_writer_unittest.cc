@@ -2,12 +2,14 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+#include <stddef.h>
+#include <stdint.h>
+
 #include <string>
 #include <string_view>
 #include <type_traits>
 #include <vector>
 
-#include "base/big_endian.h"
 #include "base/containers/span.h"
 #include "base/functional/bind.h"
 #include "base/memory/scoped_refptr.h"
@@ -29,7 +31,6 @@
 #include "media/muxers/mp4_movie_box_writer.h"
 #include "media/muxers/mp4_muxer_context.h"
 #include "media/muxers/mp4_type_conversion.h"
-#include "media/muxers/output_position_tracker.h"
 #include "testing/gtest/include/gtest/gtest.h"
 
 namespace media {
@@ -89,8 +90,9 @@ class Mp4MuxerBoxWriterTest : public testing::Test {
   Mp4MuxerBoxWriterTest() = default;
 
  protected:
-  void CreateContext(std::unique_ptr<OutputPositionTracker> tracker) {
-    context_ = std::make_unique<Mp4MuxerContext>(std::move(tracker));
+  void CreateContext(Muxer::WriteDataCB write_data_callback) {
+    context_ =
+        std::make_unique<Mp4MuxerContext>(std::move(write_data_callback));
   }
 
   Mp4MuxerContext* context() const { return context_.get(); }
@@ -98,7 +100,7 @@ class Mp4MuxerBoxWriterTest : public testing::Test {
   void Reset() { context_ = nullptr; }
 
   void CreateContext(std::vector<uint8_t>& written_data) {
-    auto tracker = std::make_unique<OutputPositionTracker>(base::BindRepeating(
+    auto write_data_callback = base::BindRepeating(
         [&](base::OnceClosure run_loop_quit, std::vector<uint8_t>* written_data,
             base::span<const uint8_t> mp4_data_string) {
           // Callback is called per box output.
@@ -106,10 +108,10 @@ class Mp4MuxerBoxWriterTest : public testing::Test {
           std::ranges::copy(mp4_data_string, std::back_inserter(*written_data));
           std::move(run_loop_quit).Run();
         },
-        run_loop_.QuitClosure(), &written_data));
+        run_loop_.QuitClosure(), &written_data);
 
     // Initialize.
-    CreateContext(std::move(tracker));
+    CreateContext(std::move(write_data_callback));
   }
 
   void AddTrackWithSampleDescriptions(mp4::writable_boxes::Movie& movie_box) {
@@ -485,8 +487,7 @@ TEST_F(Mp4MuxerBoxWriterTest, Mp4MovieMediaDataInformation) {
 
   // `written_data` test.
   std::unique_ptr<mp4::BoxReader> box_reader(
-      mp4::BoxReader::ReadConcatentatedBoxes(written_data.data(),
-                                             written_data.size(), nullptr));
+      mp4::BoxReader::ReadConcatentatedBoxes(written_data, nullptr));
   // `minf`.
   uint32_t fourcc;
   EXPECT_TRUE(box_reader->SkipBytes(kTotalSizeLength));
@@ -555,8 +556,7 @@ TEST_F(Mp4MuxerBoxWriterTest, Mp4MovieMediaMultipleSampleBoxes) {
   // MediaInformation will have multiple sample boxes even though they
   // not added exclusively.
   std::unique_ptr<mp4::BoxReader> box_reader(
-      mp4::BoxReader::ReadConcatentatedBoxes(written_data.data(),
-                                             written_data.size(), nullptr));
+      mp4::BoxReader::ReadConcatentatedBoxes(written_data, nullptr));
 
   // `stbl`.
   uint32_t fourcc;
@@ -639,8 +639,7 @@ TEST_F(Mp4MuxerBoxWriterTest, Mp4MovieVisualSampleEntry) {
   // MediaInformation will have multiple sample boxes even though they
   // not added exclusively.
   std::unique_ptr<mp4::BoxReader> box_reader(
-      mp4::BoxReader::ReadConcatentatedBoxes(written_data.data(),
-                                             written_data.size(), nullptr));
+      mp4::BoxReader::ReadConcatentatedBoxes(written_data, nullptr));
 
   EXPECT_TRUE(box_reader->ScanChildren());
 
@@ -658,16 +657,17 @@ TEST_F(Mp4MuxerBoxWriterTest, Mp4MovieVisualSampleEntry) {
   EXPECT_EQ(VideoCodecProfile::H264PROFILE_MAIN,
             video_sample_entry.video_info.profile);
   EXPECT_EQ(
-      VideoColorSpace::JPEG().primaries,
-      reader_sample_description.video_entries[0].video_color_space.primaries);
+      VideoColorSpace::JPEG().primaries(),
+      reader_sample_description.video_entries[0].video_color_space.primaries());
   EXPECT_EQ(
-      VideoColorSpace::JPEG().transfer,
-      reader_sample_description.video_entries[0].video_color_space.transfer);
+      VideoColorSpace::JPEG().transfer(),
+      reader_sample_description.video_entries[0].video_color_space.transfer());
   EXPECT_EQ(
-      VideoColorSpace::JPEG().matrix,
-      reader_sample_description.video_entries[0].video_color_space.matrix);
-  EXPECT_EQ(VideoColorSpace::JPEG().range,
-            reader_sample_description.video_entries[0].video_color_space.range);
+      VideoColorSpace::JPEG().matrix(),
+      reader_sample_description.video_entries[0].video_color_space.matrix());
+  EXPECT_EQ(
+      VideoColorSpace::JPEG().range(),
+      reader_sample_description.video_entries[0].video_color_space.range());
 }
 
 TEST_F(Mp4MuxerBoxWriterTest, Mp4MovieAVCDecoderConfigurationRecord) {
@@ -698,8 +698,7 @@ TEST_F(Mp4MuxerBoxWriterTest, Mp4MovieAVCDecoderConfigurationRecord) {
   // MediaInformation will have multiple sample boxes even though they
   // not added exclusively.
   std::unique_ptr<mp4::BoxReader> box_reader(
-      mp4::BoxReader::ReadConcatentatedBoxes(written_data.data(),
-                                             written_data.size(), nullptr));
+      mp4::BoxReader::ReadConcatentatedBoxes(written_data, nullptr));
 
   EXPECT_TRUE(box_reader->ScanChildren());
 
@@ -739,7 +738,7 @@ TEST_F(Mp4MuxerBoxWriterTest, Mp4AacAudioSampleEntry) {
 
   mp4::writable_boxes::ElementaryStreamDescriptor esds;
   constexpr uint32_t kBitRate = 341000u;
-  constexpr size_t kSampleFrequency = 48000;
+  constexpr int kSampleFrequency = 48000;
 
   esds.aac_codec_description.push_back(0x11);
   esds.aac_codec_description.push_back(0x90);
@@ -758,8 +757,7 @@ TEST_F(Mp4MuxerBoxWriterTest, Mp4AacAudioSampleEntry) {
   // MediaInformation will have multiple sample boxes even though they
   // not added exclusively.
   std::unique_ptr<mp4::BoxReader> box_reader(
-      mp4::BoxReader::ReadConcatentatedBoxes(written_data.data(),
-                                             written_data.size(), nullptr));
+      mp4::BoxReader::ReadConcatentatedBoxes(written_data, nullptr));
 
   EXPECT_TRUE(box_reader->ScanChildren());
 
@@ -784,7 +782,7 @@ TEST_F(Mp4MuxerBoxWriterTest, Mp4AacAudioSampleEntry) {
   EXPECT_EQ(AudioCodecProfile::kUnknown, profile);
 
   int aac_frequency = aac.GetOutputSamplesPerSecond(false);
-  EXPECT_EQ(kSampleFrequency, base::checked_cast<size_t>(aac_frequency));
+  EXPECT_EQ(kSampleFrequency, aac_frequency);
 
   ChannelLayoutConfig channel_layout_config = aac.GetChannelLayout(false);
   EXPECT_EQ(ChannelLayoutConfig::Stereo(), channel_layout_config);
@@ -793,20 +791,12 @@ TEST_F(Mp4MuxerBoxWriterTest, Mp4AacAudioSampleEntry) {
   auto buffer = aac.CreateAdtsFromEsds({}, &adts_header_size);
   EXPECT_FALSE(buffer.empty());
 
-  ADTSStreamParser adts_parser;
-
-  size_t frame_size = 0, sample_rate = 0, sample_count = 0;
-  ChannelLayout adts_channel_layout;
-  bool metadata_frame;
-  EXPECT_NE(adts_parser.ParseFrameHeader(buffer, &frame_size, &sample_rate,
-                                         &adts_channel_layout, &sample_count,
-                                         &metadata_frame, nullptr),
-            -1);
-  EXPECT_EQ(adts_header_size, frame_size);
-  EXPECT_EQ(kSampleFrequency, sample_rate);
-  EXPECT_EQ(media::CHANNEL_LAYOUT_STEREO, adts_channel_layout);
-  EXPECT_EQ(1024u, sample_count);
-  EXPECT_FALSE(metadata_frame);
+  const auto header = ADTSStreamParser::ParseHeader(buffer);
+  ASSERT_TRUE(header);
+  EXPECT_EQ(adts_header_size, header->frame_size);
+  EXPECT_EQ(kSampleFrequency, header->sample_rate);
+  EXPECT_EQ(media::CHANNEL_LAYOUT_STEREO, header->channel_layout);
+  EXPECT_EQ(1024, header->sample_count);
 }
 #endif
 
@@ -833,8 +823,7 @@ TEST_F(Mp4MuxerBoxWriterTest, Mp4MovieHEVCDecoderConfigurationRecord) {
   FlushAndWait(&box_writer);
 
   std::unique_ptr<mp4::BoxReader> box_reader(
-      mp4::BoxReader::ReadConcatentatedBoxes(written_data.data(),
-                                             written_data.size(), nullptr));
+      mp4::BoxReader::ReadConcatentatedBoxes(written_data, nullptr));
 
   EXPECT_TRUE(box_reader->ScanChildren());
 
@@ -867,8 +856,7 @@ TEST_F(Mp4MuxerBoxWriterTest, Mp4MovieVPConfigurationRecord) {
   // MediaInformation will have multiple sample boxes even though they
   // not added exclusively.
   std::unique_ptr<mp4::BoxReader> box_reader(
-      mp4::BoxReader::ReadConcatentatedBoxes(written_data.data(),
-                                             written_data.size(), nullptr));
+      mp4::BoxReader::ReadConcatentatedBoxes(written_data, nullptr));
 
   EXPECT_TRUE(box_reader->ScanChildren());
 
@@ -878,13 +866,14 @@ TEST_F(Mp4MuxerBoxWriterTest, Mp4MovieVPConfigurationRecord) {
   EXPECT_EQ(VP9PROFILE_MIN, vp_config_record.profile);
   EXPECT_EQ(0u, vp_config_record.level);
 
-  EXPECT_EQ(gfx::ColorSpace::RangeID::FULL, vp_config_record.color_space.range);
+  EXPECT_EQ(gfx::ColorSpace::RangeID::FULL,
+            vp_config_record.color_space.range());
   EXPECT_EQ(VideoColorSpace::PrimaryID::BT470M,
-            vp_config_record.color_space.primaries);
+            vp_config_record.color_space.primaries());
   EXPECT_EQ(VideoColorSpace::TransferID::GAMMA28,
-            vp_config_record.color_space.transfer);
+            vp_config_record.color_space.transfer());
   EXPECT_EQ(VideoColorSpace::MatrixID::BT470BG,
-            vp_config_record.color_space.matrix);
+            vp_config_record.color_space.matrix());
 }
 
 TEST_F(Mp4MuxerBoxWriterTest, Mp4OpusAudioSampleEntry) {
@@ -911,8 +900,7 @@ TEST_F(Mp4MuxerBoxWriterTest, Mp4OpusAudioSampleEntry) {
   // MediaInformation will have multiple sample boxes even though they
   // not added exclusively.
   std::unique_ptr<mp4::BoxReader> box_reader(
-      mp4::BoxReader::ReadConcatentatedBoxes(written_data.data(),
-                                             written_data.size(), nullptr));
+      mp4::BoxReader::ReadConcatentatedBoxes(written_data, nullptr));
 
   EXPECT_TRUE(box_reader->ScanChildren());
 

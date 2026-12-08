@@ -138,17 +138,18 @@ void PinStorageCryptohome::IsSupported(BoolCallback result) {
 
 // static
 std::optional<Key> PinStorageCryptohome::TransformPinKey(
-    const PinSaltStorage* pin_salt_storage,
+    const PinSaltStorage& pin_salt_storage,
     const AccountId& account_id,
     const Key& key) {
   Key result = key;
   result.SetLabel(kCryptohomePinLabel);
 
-  DCHECK(key.GetKeyType() == Key::KEY_TYPE_PASSWORD_PLAIN);
+  CHECK(key.GetKeyType() == Key::KEY_TYPE_PASSWORD_PLAIN,
+        base::NotFatalUntil::M161);
   if (key.GetKeyType() != Key::KEY_TYPE_PASSWORD_PLAIN)
     return std::nullopt;
 
-  const std::string salt = pin_salt_storage->GetSalt(account_id);
+  const std::string salt = pin_salt_storage.GetSalt(account_id);
   if (salt.empty())
     return std::nullopt;
 
@@ -156,8 +157,12 @@ std::optional<Key> PinStorageCryptohome::TransformPinKey(
   return result;
 }
 
-PinStorageCryptohome::PinStorageCryptohome()
-    : pin_salt_storage_(std::make_unique<PinSaltStorage>()),
+PinStorageCryptohome::PinStorageCryptohome(PrefService* local_state)
+    : PinStorageCryptohome(std::make_unique<PinSaltStorageImpl>(local_state)) {}
+
+PinStorageCryptohome::PinStorageCryptohome(
+    std::unique_ptr<PinSaltStorage> pin_salt_storage)
+    : pin_salt_storage_(std::move(pin_salt_storage)),
       auth_factor_editor_(UserDataAuthClient::Get()),
       auth_performer_(UserDataAuthClient::Get()) {
   SystemSaltGetter::Get()->GetSystemSalt(base::BindOnce(
@@ -197,7 +202,7 @@ void PinStorageCryptohome::SetPin(std::unique_ptr<UserContext> user_context,
 
   // Possible TODO: Get rid of this requirement. pin_salt has a value if this
   // call is for migrating a pref pin to a cryptohome pin.
-  DCHECK(!pin_salt.has_value());
+  CHECK(!pin_salt.has_value(), base::NotFatalUntil::M161);
 
   cryptohome::PinSalt salt{PinBackend::ComputeSalt()};
   cryptohome::RawPin raw_pin{pin};
@@ -241,15 +246,16 @@ void PinStorageCryptohome::RemovePin(std::unique_ptr<UserContext> user_context,
 
 void PinStorageCryptohome::OnSystemSaltObtained(
     const std::string& system_salt) {
+  // TODO(crbug.com/498085249): Figure out why system_salt_callbacks_ need to be
+  // delayed until system salt is ready.
   salt_obtained_ = true;
-  system_salt_ = system_salt;
 
   std::vector<base::OnceClosure> callbacks;
   std::swap(callbacks, system_salt_callbacks_);
   for (auto& callback : callbacks)
     std::move(callback).Run();
   // Verify no new callbacks have been added, since they will never run.
-  DCHECK(system_salt_callbacks_.empty());
+  CHECK(system_salt_callbacks_.empty(), base::NotFatalUntil::M161);
 }
 
 void PinStorageCryptohome::CanAuthenticate(
@@ -292,7 +298,7 @@ void PinStorageCryptohome::TryAuthenticate(
     ephemeral = user_manager::UserManager::Get()->IsUserCryptohomeDataEphemeral(
         user_context->GetAccountId());
   }
-  DCHECK(!ephemeral);
+  CHECK(!ephemeral, base::NotFatalUntil::M161);
 
   auto on_start_auth_session =
       base::BindOnce(&PinStorageCryptohome::TryAuthenticateWithAuthSession,
@@ -300,11 +306,6 @@ void PinStorageCryptohome::TryAuthenticate(
   auth_performer_.StartAuthSession(
       std::move(user_context), ephemeral /*ephemeral*/,
       AuthSessionIntent::kVerifyOnly, std::move(on_start_auth_session));
-}
-
-void PinStorageCryptohome::SetPinSaltStorageForTesting(
-    std::unique_ptr<PinSaltStorage> pin_salt_storage) {
-  pin_salt_storage_ = std::move(pin_salt_storage);
 }
 
 void PinStorageCryptohome::OnAuthFactorsEdit(
@@ -329,8 +330,9 @@ void PinStorageCryptohome::TryAuthenticateWithAuthSession(
     bool user_exists,
     std::unique_ptr<UserContext> user_context,
     std::optional<AuthenticationError> error) {
-  DCHECK_EQ(key.GetKeyType(), Key::KEY_TYPE_PASSWORD_PLAIN);
-  DCHECK(user_exists);
+  CHECK_EQ(key.GetKeyType(), Key::KEY_TYPE_PASSWORD_PLAIN,
+           base::NotFatalUntil::M161);
+  CHECK(user_exists, base::NotFatalUntil::M161);
 
   if (error.has_value()) {
     std::move(callback).Run(std::move(user_context), std::move(error));

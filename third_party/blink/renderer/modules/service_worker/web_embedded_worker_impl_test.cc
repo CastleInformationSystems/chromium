@@ -12,13 +12,19 @@
 #include "base/task/sequenced_task_runner.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/test/bind.h"
+#include "base/test/scoped_feature_list.h"
 #include "mojo/public/cpp/bindings/pending_associated_remote.h"
 #include "mojo/public/cpp/bindings/pending_receiver.h"
 #include "mojo/public/cpp/bindings/receiver.h"
 #include "mojo/public/cpp/bindings/remote.h"
+#include "net/http/http_response_headers.h"
+#include "net/url_request/redirect_info.h"
 #include "services/network/public/cpp/cross_origin_embedder_policy.h"
 #include "services/network/public/cpp/resource_request.h"
+#include "services/network/public/cpp/url_loader_completion_status.h"
 #include "services/network/public/mojom/chunked_data_pipe_getter.mojom-blink.h"
+#include "services/network/public/mojom/url_loader.mojom.h"
+#include "services/network/public/mojom/url_response_head.mojom.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "third_party/blink/public/common/features.h"
@@ -41,11 +47,14 @@
 #include "third_party/blink/public/platform/web_policy_container.h"
 #include "third_party/blink/public/platform/web_url_request_extra_data.h"
 #include "third_party/blink/public/platform/web_url_response.h"
+#include "third_party/blink/public/web/modules/service_worker/web_navigation_preload_request.h"
 #include "third_party/blink/public/web/modules/service_worker/web_service_worker_context_client.h"
 #include "third_party/blink/public/web/modules/service_worker/web_service_worker_context_proxy.h"
 #include "third_party/blink/public/web/web_embedded_worker_start_data.h"
 #include "third_party/blink/public/web/web_heap.h"
 #include "third_party/blink/renderer/core/testing/mock_policy_container_host.h"
+#include "third_party/blink/renderer/core/workers/worker_thread.h"
+#include "third_party/blink/renderer/modules/service_worker/service_worker_global_scope.h"
 #include "third_party/blink/renderer/platform/loader/fetch/resource_error.h"
 #include "third_party/blink/renderer/platform/loader/fetch/url_loader/url_loader.h"
 #include "third_party/blink/renderer/platform/loader/fetch/url_loader/url_loader_client.h"
@@ -155,6 +164,8 @@ class FakeURLLoaderFactory final : public URLLoaderFactory {
 class FakeWebServiceWorkerFetchContext final
     : public WebServiceWorkerFetchContext {
  public:
+  explicit FakeWebServiceWorkerFetchContext()
+      : WebServiceWorkerFetchContext(RendererPreferences()) {}
   void SetTerminateSyncLoadEvent(base::WaitableEvent*) override {}
   void InitializeOnWorkerThread(AcceptLanguagesWatcher*) override {}
   URLLoaderFactory* GetURLLoaderFactory() override {
@@ -222,18 +233,21 @@ class OnFallbackReceiver
   // mojom::blink::ServiceWorkerFetchResponseCallback overrides:
   void OnResponse(
       mojom::blink::FetchAPIResponsePtr response,
-      mojom::blink::ServiceWorkerFetchEventTimingPtr timing) override {
+      mojom::blink::ServiceWorkerFetchEventTimingPtr timing,
+      mojom::blink::ServiceWorkerFetchHandlerErrorsPtr errors) override {
     NOTREACHED();
   }
   void OnResponseStream(
       mojom::blink::FetchAPIResponsePtr response,
       mojom::blink::ServiceWorkerStreamHandlePtr body_as_stream,
-      mojom::blink::ServiceWorkerFetchEventTimingPtr timing) override {
+      mojom::blink::ServiceWorkerFetchEventTimingPtr timing,
+      mojom::blink::ServiceWorkerFetchHandlerErrorsPtr errors) override {
     NOTREACHED();
   }
   void OnFallback(
       std::optional<network::DataElementChunkedDataPipe> request_body,
-      mojom::blink::ServiceWorkerFetchEventTimingPtr timing) override {
+      mojom::blink::ServiceWorkerFetchEventTimingPtr timing,
+      mojom::blink::ServiceWorkerFetchHandlerErrorsPtr errors) override {
     fallback_request_body_ = std::move(request_body);
     response_callback_receiver_.reset();
     run_loop_.Quit();
@@ -265,7 +279,7 @@ class MojoHandleWatcher {
     run_loop_->Run();
   }
 
-  typedef base::OnceCallback<void(void)> DoneCallBack;
+  using DoneCallBack = base::OnceClosure;
   void WaitAsync(DoneCallBack callback) {
     done_callback_ = std::move(callback);
     handle_watcher_.ArmOrNotify();
@@ -399,6 +413,7 @@ class MockServiceWorkerContextClient final
   void WorkerContextStarted(
       WebServiceWorkerContextProxy* proxy,
       scoped_refptr<base::SequencedTaskRunner> worker_task_runner) override {
+    proxy_ = proxy;
     worker_task_runner_ = std::move(worker_task_runner);
     mojo::PendingAssociatedRemote<mojom::blink::ServiceWorkerHost> host_remote;
     auto host_receiver = host_remote.InitWithNewEndpointAndPassReceiver();
@@ -458,18 +473,6 @@ class MockServiceWorkerContextClient final
         mock_policy_container_host.BindNewEndpointAndPassDedicatedRemote();
     web_policy_container_ = nullptr;
 
-    // ControllerServiceWorker requires Clone to ensure
-    // CrossOriginResourcePolicyChecker. See
-    // ServiceWorkerGlobalScope::DispatchFetchEventForSubresource().
-    mojo::Remote<mojom::blink::ControllerServiceWorker>
-        stub_controller_service_worker;
-    proxy->BindControllerServiceWorker(
-        stub_controller_service_worker.BindNewPipeAndPassReceiver());
-    stub_controller_service_worker->Clone(
-        controller_service_worker_.BindNewPipeAndPassReceiver(),
-        network::CrossOriginEmbedderPolicy(), mojo::NullRemote(),
-        network::DocumentIsolationPolicy(), mojo::NullRemote());
-
     // To make the other side callable.
     host_receiver.EnableUnassociatedUsage();
     associated_interfaces_recevier_from_browser.EnableUnassociatedUsage();
@@ -491,20 +494,55 @@ class MockServiceWorkerContextClient final
     return base::MakeRefCounted<FakeWebServiceWorkerFetchContext>();
   }
 
+  void SetupNavigationPreload(
+      int fetch_event_id,
+      const WebURL& url,
+      CrossVariantMojoReceiver<network::mojom::URLLoaderClientInterfaceBase>
+          preload_url_loader_client_receiver) override {
+    preload_request_ = WebNavigationPreloadRequest::Create(
+        this, fetch_event_id, url,
+        std::move(preload_url_loader_client_receiver));
+  }
+
   void OnNavigationPreloadResponse(
       int fetch_event_id,
       std::unique_ptr<WebURLResponse> response,
-      mojo::ScopedDataPipeConsumerHandle data_pipe) override {}
+      mojo::ScopedDataPipeConsumerHandle data_pipe) override {
+    ++navigation_preload_response_count_;
+    if (destroy_preload_request_on_response_) {
+      preload_request_.reset();
+    }
+  }
 
   void OnNavigationPreloadComplete(int fetch_event_id,
                                    base::TimeTicks completion_time,
                                    int64_t encoded_data_length,
                                    int64_t encoded_body_length,
-                                   int64_t decoded_body_length) override {}
+                                   int64_t decoded_body_length) override {
+    ++navigation_preload_complete_count_;
+    preload_request_.reset();
+  }
 
   void OnNavigationPreloadError(
       int fetch_event_id,
-      std::unique_ptr<WebServiceWorkerError> error) override {}
+      std::unique_ptr<WebServiceWorkerError> error) override {
+    ++navigation_preload_error_count_;
+    preload_request_.reset();
+  }
+
+  void SetDestroyPreloadRequestOnResponse(bool destroy) {
+    destroy_preload_request_on_response_ = destroy;
+  }
+  bool HasPreloadRequest() const { return preload_request_ != nullptr; }
+  int navigation_preload_response_count() const {
+    return navigation_preload_response_count_;
+  }
+  int navigation_preload_complete_count() const {
+    return navigation_preload_complete_count_;
+  }
+  int navigation_preload_error_count() const {
+    return navigation_preload_error_count_;
+  }
 
   TestDataPipeReader DispatchFetchEventForSubresourceAndCreateReader(
       const std::string& upload_contents,
@@ -534,6 +572,17 @@ class MockServiceWorkerContextClient final
     test_data_uploader_ = std::make_unique<TestDataUploader>(upload_contents);
     ResourceRequestBody src(test_data_uploader_->BindNewPipeAndPassRemote());
     request->body = std::move(src);
+
+    if (!controller_service_worker_.is_bound()) {
+      mojo::Remote<mojom::blink::ControllerServiceWorker>
+          stub_controller_service_worker;
+      proxy_->BindControllerServiceWorker(
+          stub_controller_service_worker.BindNewPipeAndPassReceiver());
+      stub_controller_service_worker->Clone(
+          controller_service_worker_.BindNewPipeAndPassReceiver(), nullptr,
+          nullptr);
+    }
+
     auto params = mojom::blink::DispatchFetchEventParams::New();
     params->request = std::move(request);
     params->client_id = "foo";
@@ -566,6 +615,7 @@ class MockServiceWorkerContextClient final
   void WorkerContextDestroyed() override {
     test_data_uploader_.reset();
     controller_service_worker_.reset();
+    preload_request_.reset();
     termination_event_.Signal();
   }
 
@@ -582,9 +632,15 @@ class MockServiceWorkerContextClient final
   base::WaitableEvent classic_script_load_failure_event_;
 
   scoped_refptr<base::SequencedTaskRunner> worker_task_runner_;
+  raw_ptr<WebServiceWorkerContextProxy, DanglingUntriaged> proxy_ = nullptr;
   mojo::Remote<mojom::blink::ControllerServiceWorker>
       controller_service_worker_;
   std::unique_ptr<TestDataUploader> test_data_uploader_;
+  std::unique_ptr<WebNavigationPreloadRequest> preload_request_;
+  bool destroy_preload_request_on_response_ = false;
+  int navigation_preload_response_count_ = 0;
+  int navigation_preload_complete_count_ = 0;
+  int navigation_preload_error_count_ = 0;
   raw_ptr<WebPolicyContainer> web_policy_container_;
 };
 
@@ -624,6 +680,104 @@ class WebEmbeddedWorkerImplTest : public testing::Test {
     url_test_helpers::UnregisterAllURLsAndClearMemoryCache();
   }
 
+  void RunRaceNetworkRequestFallbackOnDisconnectTest(bool feature_enabled) {
+    base::test::ScopedFeatureList scoped_feature_list;
+    scoped_feature_list.InitWithFeatureState(
+        features::kServiceWorkerRaceNetworkRequestFallbackOnDisconnect,
+        feature_enabled);
+
+    std::unique_ptr<WebEmbeddedWorkerStartData> start_data = CreateStartData();
+    start_data->script_url = url_test_helpers::ToKURL(kEmptyURL);
+    FakeBrowserInterfaceBroker browser_interface_broker;
+    worker_->StartWorkerContext(
+        std::move(start_data),
+        /*installed_scripts_manager_params=*/nullptr,
+        /*content_settings=*/mojo::NullRemote(),
+        /*cache_storage=*/mojo::NullRemote(),
+        browser_interface_broker.BindNewPipeAndPassRemote(),
+        InterfaceRegistry::GetEmptyInterfaceRegistry(),
+        scheduler::GetSingleThreadTaskRunnerForTesting(),
+        /*coep_reporting_observer=*/mojo::NullReceiver(),
+        /*dip_reporting_observer=*/mojo::NullReceiver());
+    mock_client_->WaitUntilScriptEvaluated();
+
+    WorkerThread* worker_thread = worker_->GetWorkerThreadForTesting();
+    base::RunLoop run_loop;
+    base::UnguessableToken token = base::UnguessableToken::Create();
+
+    worker_thread->GetTaskRunner(TaskType::kInternalDefault)
+        ->PostTask(
+            FROM_HERE, base::BindLambdaForTesting([&]() {
+              ASSERT_TRUE(worker_thread);
+              auto* global_scope =
+                  To<ServiceWorkerGlobalScope>(worker_thread->GlobalScope());
+              EXPECT_TRUE(global_scope);
+
+              class MockURLLoaderFactory
+                  : public network::mojom::blink::URLLoaderFactory {
+               public:
+                void CreateLoaderAndStart(
+                    mojo::PendingReceiver<network::mojom::blink::URLLoader>
+                        receiver,
+                    int32_t request_id,
+                    uint32_t options,
+                    const network::ResourceRequest& resource_request,
+                    mojo::PendingRemote<network::mojom::blink::URLLoaderClient>
+                        client,
+                    const net::MutableNetworkTrafficAnnotationTag&
+                        traffic_annotation) override {}
+                void Clone(mojo::PendingReceiver<
+                           network::mojom::blink::URLLoaderFactory> receiver)
+                    override {}
+              };
+
+              // Instantiate a MockURLLoaderFactory and bind it to a
+              // mojo::Receiver. Note: Resetting a bound mojo::Receiver
+              // explicitly dispatches a PEER_CLOSED signal to the
+              // HeapMojoRemote in ServiceWorkerGlobalScope, whereas resetting
+              // an un-bound PendingReceiver handle does not establish or signal
+              // pipe closure.
+              MockURLLoaderFactory mock_factory;
+              mojo::PendingRemote<network::mojom::blink::URLLoaderFactory>
+                  pending_remote;
+              auto receiver = std::make_unique<
+                  mojo::Receiver<network::mojom::blink::URLLoaderFactory>>(
+                  &mock_factory,
+                  pending_remote.InitWithNewPipeAndPassReceiver());
+
+              global_scope->InsertNewItemToRaceNetworkRequestsForTesting(
+                  /*fetch_event_id=*/1, token, std::move(pending_remote),
+                  KURL("https://example.com"));
+
+              // Reset the receiver to simulate peer pipe disconnection.
+              receiver.reset();
+
+              // Mojo disconnect notification is posted asynchronously to the
+              // TaskType::kNetworking task runner. Post our verification task
+              // to the same TaskType::kNetworking task runner to rely on FIFO
+              // task queue ordering, ensuring OnRaceNetworkRequestDisconnected
+              // completes before we check the result.
+              global_scope->GetTaskRunner(TaskType::kNetworking)
+                  ->PostTask(
+                      FROM_HERE,
+                      base::BindLambdaForTesting([&, global_scope]() {
+                        auto result =
+                            global_scope
+                                ->FindRaceNetworkRequestURLLoaderFactory(token);
+                        if (feature_enabled) {
+                          EXPECT_FALSE(result.has_value());
+                        } else {
+                          EXPECT_TRUE(result.has_value());
+                        }
+                        run_loop.Quit();
+                      }));
+            }));
+    run_loop.Run();
+
+    worker_->TerminateWorkerContext();
+    worker_->WaitForShutdownForTesting();
+  }
+
   test::TaskEnvironment task_environment_;
   std::unique_ptr<MockServiceWorkerContextClient> mock_client_;
   std::unique_ptr<WebEmbeddedWorkerImpl> worker_;
@@ -636,8 +790,8 @@ TEST_F(WebEmbeddedWorkerImplTest, TerminateSoonAfterStart) {
   worker_->StartWorkerContext(
       CreateStartData(),
       /*installed_scripts_manager_params=*/nullptr,
-      /*content_settings_proxy=*/mojo::NullRemote(),
-      /*cache_storage_remote=*/mojo::NullRemote(),
+      /*content_settings=*/mojo::NullRemote(),
+      /*cache_storage=*/mojo::NullRemote(),
       browser_interface_broker.BindNewPipeAndPassRemote(),
       InterfaceRegistry::GetEmptyInterfaceRegistry(),
       scheduler::GetSingleThreadTaskRunnerForTesting(),
@@ -664,8 +818,8 @@ TEST_F(WebEmbeddedWorkerImplTest, MAYBE_TerminateWhileWaitingForDebugger) {
   worker_->StartWorkerContext(
       std::move(start_data),
       /*installed_scripts_manager_params=*/nullptr,
-      /*content_settings_proxy=*/mojo::NullRemote(),
-      /*cache_storage_remote=*/mojo::NullRemote(),
+      /*content_settings=*/mojo::NullRemote(),
+      /*cache_storage=*/mojo::NullRemote(),
       browser_interface_broker.BindNewPipeAndPassRemote(),
       InterfaceRegistry::GetEmptyInterfaceRegistry(),
       scheduler::GetSingleThreadTaskRunnerForTesting(),
@@ -694,8 +848,8 @@ TEST_F(WebEmbeddedWorkerImplTest, MAYBE_ScriptNotFound) {
   worker_->StartWorkerContext(
       std::move(start_data),
       /*installed_scripts_manager_params=*/nullptr,
-      /*content_settings_proxy=*/mojo::NullRemote(),
-      /*cache_storage_remote=*/mojo::NullRemote(),
+      /*content_settings=*/mojo::NullRemote(),
+      /*cache_storage=*/mojo::NullRemote(),
       browser_interface_broker.BindNewPipeAndPassRemote(),
       InterfaceRegistry::GetEmptyInterfaceRegistry(),
       scheduler::GetSingleThreadTaskRunnerForTesting(),
@@ -726,8 +880,8 @@ TEST_F(WebEmbeddedWorkerImplTest,
       std::move(start_data),
       // CreateStartData(),
       /*installed_scripts_manager_params=*/nullptr,
-      /*content_settings_proxy=*/mojo::NullRemote(),
-      /*cache_storage_remote=*/mojo::NullRemote(),
+      /*content_settings=*/mojo::NullRemote(),
+      /*cache_storage=*/mojo::NullRemote(),
       browser_interface_broker.BindNewPipeAndPassRemote(),
       InterfaceRegistry::GetEmptyInterfaceRegistry(),
       scheduler::GetSingleThreadTaskRunnerForTesting(),
@@ -757,6 +911,152 @@ TEST_F(WebEmbeddedWorkerImplTest,
   // Terminate the worker for cleanup.
   worker_->TerminateWorkerContext();
   worker_->WaitForShutdownForTesting();
+}
+
+TEST_F(WebEmbeddedWorkerImplTest,
+       RaceNetworkRequestFallbackOnDisconnect_FeatureEnabled) {
+  RunRaceNetworkRequestFallbackOnDisconnectTest(/*feature_enabled=*/true);
+}
+
+TEST_F(WebEmbeddedWorkerImplTest,
+       RaceNetworkRequestFallbackOnDisconnect_FeatureDisabled) {
+  RunRaceNetworkRequestFallbackOnDisconnectTest(/*feature_enabled=*/false);
+}
+
+class NavigationPreloadRequestTest : public testing::Test {
+ protected:
+  void SetUp() override {
+    mock_client_ = std::make_unique<MockServiceWorkerContextClient>();
+    mock_client_->SetupNavigationPreload(
+        /*fetch_event_id=*/1, url_test_helpers::ToKURL(kServer),
+        preload_loader_client_.BindNewPipeAndPassReceiver());
+    ASSERT_TRUE(mock_client_->HasPreloadRequest());
+  }
+
+  network::mojom::URLResponseHeadPtr CreateResponseHead(
+      std::string_view raw_headers) {
+    auto response_head = network::mojom::URLResponseHead::New();
+    response_head->headers = net::HttpResponseHeaders::TryToCreate(raw_headers);
+    CHECK(response_head->headers);
+    return response_head;
+  }
+
+  net::RedirectInfo CreateRedirectInfo() {
+    net::RedirectInfo redirect_info;
+    redirect_info.status_code = 302;
+    redirect_info.new_url = GURL(kServer + "/redirected");
+    return redirect_info;
+  }
+
+  test::TaskEnvironment task_environment_;
+  std::unique_ptr<MockServiceWorkerContextClient> mock_client_;
+  mojo::Remote<network::mojom::URLLoaderClient> preload_loader_client_;
+};
+
+TEST_F(NavigationPreloadRequestTest,
+       NavigationPreloadRedirectDestroysRequestDuringResponse) {
+  mock_client_->SetDestroyPreloadRequestOnResponse(true);
+
+  preload_loader_client_->OnReceiveRedirect(
+      CreateRedirectInfo(),
+      CreateResponseHead(
+          "HTTP/1.1 302 Found\r\nLocation: https://a.test/redirected\r\n\r\n"));
+  preload_loader_client_.FlushForTesting();
+
+  EXPECT_FALSE(mock_client_->HasPreloadRequest());
+  EXPECT_EQ(1, mock_client_->navigation_preload_response_count());
+  EXPECT_EQ(0, mock_client_->navigation_preload_complete_count());
+  EXPECT_EQ(0, mock_client_->navigation_preload_error_count());
+}
+
+TEST_F(NavigationPreloadRequestTest,
+       NavigationPreloadRedirectCompletesNormally) {
+  mock_client_->SetDestroyPreloadRequestOnResponse(false);
+
+  preload_loader_client_->OnReceiveRedirect(
+      CreateRedirectInfo(),
+      CreateResponseHead(
+          "HTTP/1.1 302 Found\r\nLocation: https://a.test/redirected\r\n\r\n"));
+  preload_loader_client_.FlushForTesting();
+
+  EXPECT_FALSE(mock_client_->HasPreloadRequest());
+  EXPECT_EQ(1, mock_client_->navigation_preload_response_count());
+  EXPECT_EQ(1, mock_client_->navigation_preload_complete_count());
+  EXPECT_EQ(0, mock_client_->navigation_preload_error_count());
+}
+
+TEST_F(NavigationPreloadRequestTest,
+       NavigationPreloadEmptyBodyDestroysRequestDuringResponse) {
+  mock_client_->SetDestroyPreloadRequestOnResponse(true);
+
+  preload_loader_client_->OnReceiveResponse(
+      CreateResponseHead("HTTP/1.1 200 OK\r\n\r\n"),
+      mojo::ScopedDataPipeConsumerHandle(),
+      /*cached_metadata=*/std::nullopt);
+  preload_loader_client_->OnComplete(
+      network::URLLoaderCompletionStatus(net::OK));
+  preload_loader_client_.FlushForTesting();
+
+  EXPECT_FALSE(mock_client_->HasPreloadRequest());
+  EXPECT_EQ(1, mock_client_->navigation_preload_response_count());
+  EXPECT_EQ(0, mock_client_->navigation_preload_complete_count());
+  EXPECT_EQ(0, mock_client_->navigation_preload_error_count());
+}
+
+TEST_F(NavigationPreloadRequestTest,
+       NavigationPreloadEmptyBodyCompletesNormally) {
+  mock_client_->SetDestroyPreloadRequestOnResponse(false);
+
+  preload_loader_client_->OnReceiveResponse(
+      CreateResponseHead("HTTP/1.1 200 OK\r\n\r\n"),
+      mojo::ScopedDataPipeConsumerHandle(),
+      /*cached_metadata=*/std::nullopt);
+  preload_loader_client_->OnComplete(
+      network::URLLoaderCompletionStatus(net::OK));
+  preload_loader_client_.FlushForTesting();
+
+  EXPECT_FALSE(mock_client_->HasPreloadRequest());
+  EXPECT_EQ(1, mock_client_->navigation_preload_response_count());
+  EXPECT_EQ(1, mock_client_->navigation_preload_complete_count());
+  EXPECT_EQ(0, mock_client_->navigation_preload_error_count());
+}
+
+TEST_F(NavigationPreloadRequestTest,
+       NavigationPreloadWithBodyDestroysRequestDuringResponse) {
+  mock_client_->SetDestroyPreloadRequestOnResponse(true);
+
+  mojo::ScopedDataPipeProducerHandle producer;
+  mojo::ScopedDataPipeConsumerHandle consumer;
+  ASSERT_EQ(MOJO_RESULT_OK, mojo::CreateDataPipe(16u, producer, consumer));
+
+  preload_loader_client_->OnReceiveResponse(
+      CreateResponseHead("HTTP/1.1 200 OK\r\n\r\n"), std::move(consumer),
+      /*cached_metadata=*/std::nullopt);
+  preload_loader_client_->OnComplete(
+      network::URLLoaderCompletionStatus(net::OK));
+  preload_loader_client_.FlushForTesting();
+
+  EXPECT_FALSE(mock_client_->HasPreloadRequest());
+  EXPECT_EQ(1, mock_client_->navigation_preload_response_count());
+  EXPECT_EQ(0, mock_client_->navigation_preload_complete_count());
+  EXPECT_EQ(0, mock_client_->navigation_preload_error_count());
+}
+
+TEST_F(NavigationPreloadRequestTest, NavigationPreloadErrorDestroysRequest) {
+  mock_client_->SetDestroyPreloadRequestOnResponse(false);
+
+  preload_loader_client_->OnReceiveResponse(
+      CreateResponseHead("HTTP/1.1 200 OK\r\n\r\n"),
+      mojo::ScopedDataPipeConsumerHandle(),
+      /*cached_metadata=*/std::nullopt);
+  preload_loader_client_->OnComplete(
+      network::URLLoaderCompletionStatus(net::ERR_ABORTED));
+  preload_loader_client_.FlushForTesting();
+
+  EXPECT_FALSE(mock_client_->HasPreloadRequest());
+  EXPECT_EQ(0, mock_client_->navigation_preload_response_count());
+  EXPECT_EQ(0, mock_client_->navigation_preload_complete_count());
+  EXPECT_EQ(1, mock_client_->navigation_preload_error_count());
 }
 
 }  // namespace blink

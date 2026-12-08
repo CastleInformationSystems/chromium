@@ -15,10 +15,11 @@
 #include "base/metrics/histogram_functions.h"
 #include "base/notreached.h"
 #include "base/time/time.h"
+#include "base/types/expected.h"
+#include "base/types/expected_macros.h"
+#include "chrome/browser/bad_message.h"
 #include "chrome/browser/content_settings/cookie_settings_factory.h"
 #include "chrome/browser/content_settings/host_content_settings_map_factory.h"
-#include "chrome/browser/first_party_sets/first_party_sets_policy_service.h"
-#include "chrome/browser/first_party_sets/first_party_sets_policy_service_factory.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/webid/federated_identity_auto_reauthn_permission_context.h"
 #include "chrome/browser/webid/federated_identity_auto_reauthn_permission_context_factory.h"
@@ -30,6 +31,7 @@
 #include "components/content_settings/core/common/content_settings.h"
 #include "components/content_settings/core/common/content_settings_constraints.h"
 #include "components/content_settings/core/common/content_settings_types.h"
+#include "components/content_settings/core/common/features.h"
 #include "components/metrics/dwa/dwa_builders.h"
 #include "components/metrics/dwa/dwa_recorder.h"
 #include "components/permissions/constants.h"
@@ -39,6 +41,7 @@
 #include "components/permissions/permission_prompt_decision.h"
 #include "components/permissions/permission_request_data.h"
 #include "components/permissions/permission_request_id.h"
+#include "components/permissions/resolvers/permission_resolver.h"
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/browser_thread.h"
 #include "content/public/browser/btm_service.h"
@@ -52,11 +55,8 @@
 #include "net/base/schemeful_site.h"
 #include "net/cookies/cookie_setting_override.h"
 #include "net/cookies/site_for_cookies.h"
-#include "net/first_party_sets/first_party_set_entry.h"
-#include "net/first_party_sets/first_party_set_metadata.h"
 #include "services/network/public/mojom/cookie_manager.mojom.h"
 #include "services/network/public/mojom/permissions_policy/permissions_policy_feature.mojom-shared.h"
-#include "third_party/blink/public/common/features.h"
 #include "third_party/blink/public/common/features_generated.h"
 #include "third_party/blink/public/common/runtime_feature_state/runtime_feature_state_read_context.h"
 #include "third_party/blink/public/mojom/devtools/console_message.mojom-shared.h"
@@ -143,8 +143,6 @@ RequestOutcome RequestOutcomeFromPrompt(PermissionDecision decision,
 
 void RecordOutcomeSample(RequestOutcome outcome,
                          const net::SchemefulSite& requesting_site) {
-  base::UmaHistogramEnumeration("API.StorageAccess.RequestOutcome", outcome);
-
   dwa::builders::StorageAccess_RequestOutcome()
       .SetOutcome(static_cast<int>(outcome))
       .SetContent(requesting_site.GetURL().spec())
@@ -189,19 +187,6 @@ content_settings::ContentSettingConstraints ComputeConstraints(
   }
 }
 
-bool ShouldPersistSetting(bool permission_allowed, RequestOutcome outcome) {
-  // User responses to a prompt should be persisted to avoid user annoyance or
-  // prompt spam.
-  if (IsUserDecidedPersistableOutcome(outcome)) {
-    return true;
-  }
-  // UA-generated denials are not persisted, since they can be re-derived easily
-  // and don't have any user-facing concerns, so persistence just adds
-  // complexity. UA-generated grants, however, should be persisted to ensure the
-  // associated behavioral changes stick.
-  return permission_allowed;
-}
-
 FederatedIdentityPermissionContext* IsAutograntViaFedCmAllowed(
     content::BrowserContext* browser_context,
     content::RenderFrameHost* rfh,
@@ -231,6 +216,28 @@ FederatedIdentityPermissionContext* IsAutograntViaFedCmAllowed(
 
   RecordOutcomeSample(RequestOutcome::kAllowedByFedCM, requesting_site);
   return fedcm_context;
+}
+
+// Verifies that the given RenderFrameHost is allowed to request this
+// permission. If the RenderFrameHost is not allowed to request permission, this
+// calls `bad_message::ReceivedBadMessage` to close the pipe.
+base::expected<void, content::PermissionStatusSource>
+ValidatePermissionEligibility(content::RenderFrameHost* rfh,
+                              const net::SchemefulSite& requesting_site) {
+  if (rfh->IsStorageAccessRestricted()) {
+    // No need to log anything here, since well-behaved renderers have already
+    // done these checks and have logged to the console. This block is to handle
+    // compromised renderers.
+    RecordOutcomeSample(RequestOutcome::kDeniedByPrerequisites,
+                        requesting_site);
+    bad_message::ReceivedBadMessage(
+        rfh->GetProcess(), bad_message::BadMessageReason::
+                               SAGPC_INVALID_PERMISSION_REQUEST_CONTEXT);
+    return base::unexpected(rfh->IsNestedWithinFencedFrame()
+                                ? content::PermissionStatusSource::FENCED_FRAME
+                                : content::PermissionStatusSource::UNSPECIFIED);
+  }
+  return base::ok();
 }
 
 }  // namespace
@@ -271,6 +278,15 @@ void StorageAccessGrantPermissionContext::RequestPermission(
   // This callback (synchronously) handles the browser side of that.
   content::GlobalRenderFrameHostId frame_host_id =
       request_data->id.global_render_frame_host_id();
+
+  RETURN_IF_ERROR(ValidatePermissionEligibility(
+                      content::RenderFrameHost::FromID(frame_host_id),
+                      net::SchemefulSite(request_data->requesting_origin)),
+                  [&](content::PermissionStatusSource source) {
+                    std::move(callback).Run(content::PermissionResult(
+                        blink::mojom::PermissionStatus::DENIED, source));
+                  });
+
   ContentSettingPermissionContextBase::RequestPermission(
       std::move(request_data),
       base::BindOnce(
@@ -301,7 +317,7 @@ void StorageAccessGrantPermissionContext::DecidePermissionForTesting(
 void StorageAccessGrantPermissionContext::DecidePermission(
     std::unique_ptr<permissions::PermissionRequestData> request_data,
     permissions::BrowserPermissionCallback callback) {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M163);
   CHECK(request_data->requesting_origin.is_valid());
   CHECK(request_data->embedding_origin.is_valid());
 
@@ -313,24 +329,11 @@ void StorageAccessGrantPermissionContext::DecidePermission(
   const url::Origin embedding_origin =
       url::Origin::Create(request_data->embedding_origin);
 
-  if (rfh->GetLastCommittedOrigin().opaque() || rfh->IsCredentialless() ||
-      rfh->IsNestedWithinFencedFrame() ||
-      rfh->IsSandboxed(
-          network::mojom::WebSandboxFlags::kStorageAccessByUserActivation) ||
-      rfh->GetStorageKey().ForbidsUnpartitionedStorageAccess()) {
-    // No need to log anything here, since well-behaved renderers have already
-    // done these checks and have logged to the console. This block is to handle
-    // compromised renderers.
-    RecordOutcomeSample(RequestOutcome::kDeniedByPrerequisites,
-                        requesting_site);
-    mojo::ReportBadMessage(
-        "requestStorageAccess: Must not be called by a fenced frame, iframe "
-        "with an opaque origin, credentialless iframe, or sandboxed iframe");
-    std::move(callback).Run(content::PermissionResult(
-        blink::mojom::PermissionStatus::DENIED,
-        content::PermissionStatusSource::FENCED_FRAME));
-    return;
-  }
+  RETURN_IF_ERROR(ValidatePermissionEligibility(rfh, requesting_site),
+                  [&](content::PermissionStatusSource source) {
+                    std::move(callback).Run(content::PermissionResult(
+                        blink::mojom::PermissionStatus::DENIED, source));
+                  });
 
   // Return early without letting SAA override any explicit user settings to
   // block 3p cookies.
@@ -397,29 +400,6 @@ void StorageAccessGrantPermissionContext::DecidePermission(
     return;
   }
 
-  {
-    // Normally a previous prompt rejection would already be filtered before
-    // reaching `StorageAccessGrantPermissionContext::DecidePermission`, but the
-    // requirement not to surface the user's denial back to the caller means
-    // this code is reachable even after permission has been blocked.
-    // Accordingly, check the default implementation, and if a denial has been
-    // persisted, respect that decision.
-    ContentSetting existing_setting = permissions::
-        ContentSettingPermissionContextBase::GetContentSettingStatusInternal(
-            rfh, request_data->requesting_origin,
-            request_data->embedding_origin);
-    // ALLOW grants are handled by ContentSettingPermissionContextBase so they
-    // never reach this point.
-    CHECK_NE(existing_setting, CONTENT_SETTING_ALLOW);
-    if (existing_setting == CONTENT_SETTING_BLOCK) {
-      NotifyPermissionSetInternal(*request_data, std::move(callback),
-                                  /*persist=*/false, PermissionDecision::kDeny,
-                                  RequestOutcome::kReusedPreviousDecision);
-      return;
-    }
-    CHECK_EQ(existing_setting, CONTENT_SETTING_ASK);
-  }
-
   // FedCM grants (and the appropriate permissions policy) may allow the call to
   // auto-resolve (without granting a new permission).
   if (FederatedIdentityPermissionContext* fedcm_context =
@@ -436,7 +416,7 @@ void StorageAccessGrantPermissionContext::DecidePermission(
     return;
   }
 
-  if (!request_data->user_gesture) {
+  if (!request_data->user_gesture || !rfh->HasTransientUserActivation()) {
     rfh->AddMessageToConsole(
         blink::mojom::ConsoleMessageLevel::kError,
         "requestStorageAccess: Must be handling a user gesture to use.");
@@ -448,42 +428,9 @@ void StorageAccessGrantPermissionContext::DecidePermission(
     return;
   }
 
-  first_party_sets::FirstPartySetsPolicyServiceFactory::GetForBrowserContext(
-      browser_context())
-      ->ComputeFirstPartySetMetadata(
-          requesting_site, &embedding_site,
-          base::BindOnce(&StorageAccessGrantPermissionContext::
-                             CheckForAutoGrantOrAutoDenial,
-                         weak_factory_.GetWeakPtr(), std::move(request_data),
-                         std::move(callback)));
-}
-
-void StorageAccessGrantPermissionContext::CheckForAutoGrantOrAutoDenial(
-    std::unique_ptr<permissions::PermissionRequestData> request_data,
-    permissions::BrowserPermissionCallback callback,
-    net::FirstPartySetMetadata metadata) {
-  if (metadata.AreSitesInSameFirstPartySet()) {
-    switch (metadata.top_frame_entry()->site_type()) {
-      case net::SiteType::kPrimary:
-      case net::SiteType::kAssociated:
-        // Since the sites are in the same First-Party Set, risk of abuse due
-        // to allowing access is considered to be low.
-        NotifyPermissionSetInternal(*request_data, std::move(callback),
-                                    /*persist=*/true,
-                                    PermissionDecision::kAllow,
-                                    RequestOutcome::kGrantedByFirstPartySet);
-        return;
-      case net::SiteType::kService:
-        break;
-    }
-  }
-
   // Get all of our implicit grants and see which ones apply to our
   // |requesting_origin|.
   if (implicit_grant_limit > 0) {
-    HostContentSettingsMap* settings_map =
-        HostContentSettingsMapFactory::GetForProfile(browser_context());
-    CHECK(settings_map);
     ContentSettingsForOneType implicit_grants =
         settings_map->GetSettingsForOneType(
             ContentSettingsType::STORAGE_ACCESS,
@@ -507,9 +454,9 @@ void StorageAccessGrantPermissionContext::CheckForAutoGrantOrAutoDenial(
   // We haven't found a reason to auto-grant permission, but before we prompt
   // there's one more hurdle: the user must have interacted with the requesting
   // site in a top-level context recently.
-  content::BtmService* dips_service =
+  content::BtmService* btm_service =
       content::BtmService::Get(browser_context());
-  if (!dips_service ||
+  if (!btm_service ||
       kStorageAccessAPITopLevelUserInteractionBound == base::TimeDelta()) {
     // If we don't have access to this kind of historical info or the time bound
     // is empty, we waive the requirement, and show the prompt.
@@ -519,7 +466,7 @@ void StorageAccessGrantPermissionContext::CheckForAutoGrantOrAutoDenial(
   }
 
   GURL site(request_data->requesting_origin);
-  dips_service->DidSiteHaveUserActivationSince(
+  btm_service->DidSiteHaveUserActivationSince(
       site, base::Time::Now() - kStorageAccessAPITopLevelUserInteractionBound,
       base::BindOnce(&StorageAccessGrantPermissionContext::
                          OnCheckedUserInteractionHeuristic,
@@ -570,31 +517,32 @@ StorageAccessGrantPermissionContext::GetContentSettingStatusInternal(
     content::RenderFrameHost* render_frame_host,
     const GURL& requesting_origin,
     const GURL& embedding_origin) const {
-  // Permission query from top-level frame should be "granted" by default.
-  if (render_frame_host && render_frame_host->IsInPrimaryMainFrame()) {
-    return CONTENT_SETTING_ALLOW;
+  if (render_frame_host) {
+    if (render_frame_host->IsStorageAccessRestricted()) {
+      return CONTENT_SETTING_BLOCK;
+    }
+
+    // Permission query from top-level frame should be "granted" by default.
+    if (render_frame_host->IsInPrimaryMainFrame()) {
+      return CONTENT_SETTING_ALLOW;
+    }
   }
 
-  ContentSetting setting = permissions::ContentSettingPermissionContextBase::
+  return permissions::ContentSettingPermissionContextBase::
       GetContentSettingStatusInternal(render_frame_host, requesting_origin,
                                       embedding_origin);
-
-  // The spec calls for avoiding exposure of rejections to prevent any attempt
-  // at retaliating against users who would reject a prompt.
-  if (setting == CONTENT_SETTING_BLOCK) {
-    return CONTENT_SETTING_ASK;
-  }
-  return setting;
 }
 
 void StorageAccessGrantPermissionContext::NotifyPermissionSet(
     const permissions::PermissionRequestData& request_data,
     permissions::BrowserPermissionCallback callback,
     bool persist,
+    const content::PermissionResult* permission_result,
     const permissions::PermissionPromptDecision& decision) {
   CHECK(decision.overall_decision != PermissionDecision::kAllowThisTime);
   CHECK(decision.is_final);
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK(!persist || (decision.overall_decision != PermissionDecision::kNone));
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M163);
   RequestOutcome outcome =
       RequestOutcomeFromPrompt(decision.overall_decision, persist);
   if (outcome == RequestOutcome::kReusedPreviousDecision) {
@@ -619,30 +567,17 @@ void StorageAccessGrantPermissionContext::NotifyPermissionSet(
       }
     }
   }
-  NotifyPermissionSetInternal(
-      request_data, std::move(callback),
-      persist &&
-          ShouldPersistSetting(
-              decision.overall_decision == PermissionDecision::kAllow, outcome),
-      decision.overall_decision, outcome);
+  NotifyPermissionSetInternal(request_data, std::move(callback), persist,
+                              decision.overall_decision, outcome);
 }
 
-void StorageAccessGrantPermissionContext::ReportRelatedWebsiteSetsDeprecation(
-    content::RenderFrameHost* rfh) {
-  auto deprecation_details = blink::mojom::DeprecationIssueDetails::New();
-  deprecation_details->type =
-      blink::mojom::DeprecationIssueType::kRelatedWebsiteSets;
-  deprecation_details->affected_location =
-      blink::mojom::AffectedLocation::New();
-  deprecation_details->affected_location->url =
-      rfh->GetLastCommittedURL().spec();
-
-  auto details = blink::mojom::InspectorIssueDetails::New();
-  details->deprecation_issue_details = std::move(deprecation_details);
-
-  auto issue_info = blink::mojom::InspectorIssueInfo::New(
-      blink::mojom::InspectorIssueCode::kDeprecationIssue, std::move(details));
-  rfh->ReportInspectorIssue(std::move(issue_info));
+void StorageAccessGrantPermissionContext::MaybeOverridePermissionResultToReturn(
+    content::PermissionResult& result) const {
+  // The spec calls for avoiding exposure of rejections to prevent any attempt
+  // at retaliating against users who would reject a prompt.
+  if (result.status == content::PermissionStatus::DENIED) {
+    result.status = content::PermissionStatus::ASK;
+  }
 }
 
 void StorageAccessGrantPermissionContext::NotifyPermissionSetInternal(
@@ -651,7 +586,7 @@ void StorageAccessGrantPermissionContext::NotifyPermissionSetInternal(
     bool persist,
     PermissionDecision decision,
     RequestOutcome outcome) {
-  DCHECK_CURRENTLY_ON(content::BrowserThread::UI);
+  CHECK_CURRENTLY_ON(content::BrowserThread::UI, base::NotFatalUntil::M163);
 
   RecordOutcomeSample(outcome,
                       net::SchemefulSite(request_data.requesting_origin));
@@ -689,31 +624,11 @@ void StorageAccessGrantPermissionContext::NotifyPermissionSetInternal(
     }
   }
 
-  bool was_granted_by_first_party_set =
-      outcome == RequestOutcome::kGrantedByFirstPartySet;
-  if (outcome == RequestOutcome::kReusedImplicitGrant) {
-    content_settings::SettingInfo info;
-    HostContentSettingsMapFactory::GetForProfile(browser_context())
-        ->GetContentSetting(request_data.requesting_origin,
-                            request_data.embedding_origin,
-                            ContentSettingsType::STORAGE_ACCESS, &info);
-    bool decided_by_rws = info.metadata.decided_by_related_website_sets();
-    if (decided_by_rws) {
-      was_granted_by_first_party_set = true;
-    }
-  }
-
-  if (was_granted_by_first_party_set) {
-    content::RenderFrameHost* rfh = content::RenderFrameHost::FromID(
-        request_data.id.global_render_frame_host_id());
-    if (rfh) {
-      ReportRelatedWebsiteSetsDeprecation(rfh);
-    }
-  }
-
+  std::unique_ptr<permissions::PermissionResolver> resolver =
+      CreatePermissionResolver(request_data.permission_descriptor);
   if (!persist) {
     std::move(callback).Run(content::PermissionResult(
-        request_data.resolver->DeterminePermissionStatus(content_setting),
+        resolver->DeterminePermissionStatus(content_setting),
         content::PermissionStatusSource::UNSPECIFIED));
     return;
   }
@@ -758,18 +673,17 @@ void StorageAccessGrantPermissionContext::NotifyPermissionSetInternal(
       ->GetCookieManagerForBrowserProcess()
       ->SetContentSettings(
           ContentSettingsType::STORAGE_ACCESS, grants,
-          base::BindOnce(std::move(callback),
-                         content::PermissionResult(
-                             request_data.resolver->DeterminePermissionStatus(
-                                 content_setting),
-                             content::PermissionStatusSource::UNSPECIFIED)));
+          base::BindOnce(
+              std::move(callback),
+              content::PermissionResult(
+                  resolver->DeterminePermissionStatus(content_setting),
+                  content::PermissionStatusSource::UNSPECIFIED)));
 }
 
-void StorageAccessGrantPermissionContext::UpdateContentSetting(
+void StorageAccessGrantPermissionContext::UpdateSetting(
     const permissions::PermissionRequestData& request_data,
-    ContentSetting content_setting,
+    const PermissionSetting& setting,
     bool is_one_time) {
-  CHECK(!is_one_time);
   // We need to notify the network service of content setting updates before we
   // run our callback. As a result we do our updates when we're notified of a
   // permission being set and should not be called here.

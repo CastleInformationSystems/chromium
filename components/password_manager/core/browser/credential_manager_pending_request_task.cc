@@ -18,13 +18,18 @@
 #include "base/memory/raw_ptr.h"
 #include "base/metrics/user_metrics.h"
 #include "components/affiliations/core/browser/affiliation_utils.h"
+#include "components/device_reauth/device_auth_availability_checker.h"
+#include "components/device_reauth/device_authenticator.h"
 #include "components/password_manager/core/browser/credential_manager_utils.h"
+#include "components/password_manager/core/browser/features/password_features.h"
 #include "components/password_manager/core/browser/form_fetcher_impl.h"
 #include "components/password_manager/core/browser/password_bubble_experiment.h"
+#include "components/password_manager/core/browser/password_feature_manager.h"
 #include "components/password_manager/core/browser/password_form.h"
 #include "components/password_manager/core/browser/password_manager_client.h"
 #include "components/password_manager/core/browser/password_manager_metrics_util.h"
 #include "components/password_manager/core/browser/password_manager_util.h"
+#include "components/password_manager/core/browser/password_store/password_form_converters.h"
 #include "components/password_manager/core/common/credential_manager_types.h"
 #include "net/cert/cert_status_flags.h"
 #include "url/gurl.h"
@@ -160,18 +165,18 @@ CredentialManagerPendingRequestTask::~CredentialManagerPendingRequestTask() {
 
 void CredentialManagerPendingRequestTask::OnFetchCompleted() {
   std::vector<std::unique_ptr<PasswordForm>> all_matches;
-  std::ranges::transform(form_fetcher_->GetFederatedMatches(),
-                         std::back_inserter(all_matches),
-                         [](const PasswordForm& form) {
-                           return std::make_unique<PasswordForm>(form);
-                         });
+  std::ranges::transform(
+      form_fetcher_->GetFederatedMatches(), std::back_inserter(all_matches),
+      [](const StoredCredential& form) {
+        return std::make_unique<PasswordForm>(ToPasswordForm(form));
+      });
   // GetFederatedMatches() comes with duplicates, filter them immediately.
   FilterDuplicatesInFederatedCredentials(all_matches);
-  std::ranges::transform(form_fetcher_->GetBestMatches(),
-                         std::back_inserter(all_matches),
-                         [](const PasswordForm& form) {
-                           return std::make_unique<PasswordForm>(form);
-                         });
+  std::ranges::transform(
+      form_fetcher_->GetBestMatches(), std::back_inserter(all_matches),
+      [](const StoredCredential& form) {
+        return std::make_unique<PasswordForm>(ToPasswordForm(form));
+      });
   FilterIrrelevantForms(all_matches, include_passwords_, federations_);
   ProcessForms(std::move(all_matches));
 }
@@ -194,7 +199,31 @@ void CredentialManagerPendingRequestTask::ProcessForms(
   //
   // Moreover, we only return such a credential if the user has opted-in via the
   // first-run experience.
+  bool is_reauth_before_filling_required = false;
+  if (!base::FeatureList::IsEnabled(
+          password_manager::features::kDeviceReauthRefactor)) {
+    std::unique_ptr<device_reauth::DeviceAuthenticator> authenticator =
+        delegate_->client()->GetDeviceAuthenticator();
+    is_reauth_before_filling_required =
+        delegate_->client()->IsReauthBeforeFillingRequiredLegacy(
+            authenticator.get());
+  } else {
+    std::unique_ptr<device_reauth::DeviceAuthAvailabilityChecker> checker =
+        delegate_->client()->GetDeviceAuthAvailabilityChecker();
+    is_reauth_before_filling_required =
+        delegate_->client()->IsReauthBeforeFillingRequired(checker.get());
+  }
+
+  if (is_reauth_before_filling_required &&
+      mediation_ == CredentialMediationRequirement::kSilent) {
+    LogCredentialManagerGetResult(
+        metrics_util::CredentialManagerGetResult::kNone, mediation_);
+    delegate_->SendCredential(std::move(send_callback_), CredentialInfo());
+    return;
+  }
+
   const bool can_use_autosignin =
+      !is_reauth_before_filling_required &&
       mediation_ != CredentialMediationRequirement::kRequired &&
       results.size() == 1u && delegate_->IsZeroClickAllowed() &&
       IsFormValidForAutoSignIn(results[0].get());
@@ -224,13 +253,13 @@ void CredentialManagerPendingRequestTask::ProcessForms(
     }
 
     if (!results.empty()) {
-      std::vector<PasswordForm> non_federated_matches;
-      std::vector<PasswordForm> federated_matches;
+      std::vector<StoredCredential> non_federated_matches;
+      std::vector<StoredCredential> federated_matches;
       for (const auto& result : results) {
         if (result->IsFederatedCredential()) {
-          federated_matches.emplace_back(*result.get());
+          federated_matches.emplace_back(FromPasswordForm(*result.get()));
         } else {
-          non_federated_matches.emplace_back(*result.get());
+          non_federated_matches.emplace_back(FromPasswordForm(*result.get()));
         }
       }
       delegate_->client()->PasswordWasAutofilled(
@@ -256,21 +285,24 @@ void CredentialManagerPendingRequestTask::ProcessForms(
     return;
   }
 
-  auto split_send_callback = base::SplitOnceCallback(std::move(send_callback_));
   if (!delegate_->client()->PromptUserToChooseCredentials(
           std::move(results), origin_,
-          base::BindOnce(
-              &CredentialManagerPendingRequestTaskDelegate::SendPasswordForm,
-              base::Unretained(delegate_), std::move(split_send_callback.first),
-              mediation_))) {
+          base::BindOnce(&CredentialManagerPendingRequestTask::SendPasswordForm,
+                         weak_ptr_factory_.GetWeakPtr()))) {
     // Since PromptUserToChooseCredentials() does not invoke the callback when
-    // returning false, `repeating_send_callback` has not been run in this
-    // branch yet.
+    // returning false, `send_callback_` has not been run in this branch yet.
     LogCredentialManagerGetResult(
         metrics_util::CredentialManagerGetResult::kNone, mediation_);
-    delegate_->SendCredential(std::move(split_send_callback.second),
-                              CredentialInfo());
+    delegate_->SendCredential(std::move(send_callback_), CredentialInfo());
   }
+}
+
+void CredentialManagerPendingRequestTask::SendPasswordForm(
+    const PasswordForm* form) {
+  // `delegate_->SendPasswordForm()` invokes CredentialManagerImpl::SendCredential(),
+  // which resets `pending_request_` and deletes `this`. Do not access any member
+  // after this call.
+  delegate_->SendPasswordForm(std::move(send_callback_), mediation_, form);
 }
 
 }  // namespace password_manager

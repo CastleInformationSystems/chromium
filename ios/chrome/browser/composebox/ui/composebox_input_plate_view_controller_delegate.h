@@ -5,13 +5,22 @@
 #ifndef IOS_CHROME_BROWSER_COMPOSEBOX_UI_COMPOSEBOX_INPUT_PLATE_VIEW_CONTROLLER_DELEGATE_H_
 #define IOS_CHROME_BROWSER_COMPOSEBOX_UI_COMPOSEBOX_INPUT_PLATE_VIEW_CONTROLLER_DELEGATE_H_
 
+#import <vector>
+
 enum class AiModeActivationSource;
 enum class ComposeboxDragAndDropType;
 @class ComposeboxInputPlateViewController;
 enum class ComposeboxMode;
+@class ComposeboxUIInputState;
+enum class FuseboxAttachmentButtonType;
 
 /// Delegate for the composebox input plate view controller.
 @protocol ComposeboxInputPlateViewControllerDelegate
+
+/// Informs the delegate that the input plate completed the initial
+/// presentation.
+- (void)composeboxViewControllerDidCompleteInitialPresentation:
+    (ComposeboxInputPlateViewController*)composeboxViewController;
 
 /// Informs the delegate that a user did tap on the gallery button.
 - (void)composeboxViewControllerDidTapGalleryButton:
@@ -36,45 +45,39 @@ enum class ComposeboxMode;
 - (void)composeboxViewControllerDidTapCameraButton:
     (ComposeboxInputPlateViewController*)composeboxViewController;
 
-/// Informs the delegate that a user did tap on the gallery button.
-- (void)composeboxViewControllerMayShowGalleryPicker:
-    (ComposeboxInputPlateViewController*)composeboxViewController;
-
-/// Informs the delegate that a user did tap on the file button.
-- (void)composeboxViewControllerDidTapFileButton:
-    (ComposeboxInputPlateViewController*)composeboxViewController;
-
-/// Informs the delegate that a user did tap on the attach tabs button.
-- (void)composeboxViewControllerDidTapAttachTabsButton:
-    (ComposeboxInputPlateViewController*)composeboxViewController;
+/// Informs the delegate that the plus menu opened and passes the visible
+/// attachment buttons.
+- (void)composeboxViewController:
+            (ComposeboxInputPlateViewController*)composeboxViewController
+    didOpenPlusMenuWithVisibleInternalButtons:
+        (const std::vector<FuseboxAttachmentButtonType>&)visibleInternalButtons
+                                 uiInputState:(ComposeboxUIInputState*)state;
 
 /// Informs the delegate that a drag and drop was attempted.
 - (void)composeboxViewController:
             (ComposeboxInputPlateViewController*)viewController
        didAttemptDragAndDropType:(ComposeboxDragAndDropType)type;
 
-/// Informs the delegate that a user did tap on the AI button.
-- (void)composeboxViewControllerDidTapAIMButton:
+/// Informs the delegate that a user did tap on a tool button.
+- (void)composeboxViewController:
             (ComposeboxInputPlateViewController*)composeboxViewController
-                               activationSource:
-                                   (AiModeActivationSource)activationSource;
+                      didTapTool:(ComposeboxMode)toolMode
+                activationSource:(AiModeActivationSource)activationSource;
 
-/// Informs the delegate that a user did tap on the image generation button.
-- (void)composeboxViewControllerDidTapImageGenerationButton:
-    (ComposeboxInputPlateViewController*)composeboxViewController;
-
-/// Informs the delegate that a user did tap on the canvas button.
-- (void)composeboxViewControllerDidTapCanvasButton:
-    (ComposeboxInputPlateViewController*)composeboxViewController;
-
-/// Informs the delegate that a user did tap on the deep search button.
-- (void)composeboxViewControllerDidTapDeepSearchButton:
-    (ComposeboxInputPlateViewController*)composeboxViewController;
+/// Informs the delegate that a user did tap on the plus button.
+- (void)composeboxViewControllerDidTapPlusButton:
+            (ComposeboxInputPlateViewController*)composeboxViewController
+                                withUIInputState:(ComposeboxUIInputState*)state
+                                          button:(UIButton*)button;
 
 /// Informs the delegate that a user did tap on the lens button.
 - (void)composeboxViewController:
             (ComposeboxInputPlateViewController*)composeboxViewController
                 didTapSendButton:(UIButton*)button;
+
+// Returns the menu to be shown in by the plus button.
+- (UIMenu*)composeboxViewControllerPlusButtonMenu:
+    (ComposeboxInputPlateViewController*)composeboxViewController;
 
 /// Informs the delegate that a file attachment did fail due to exceeding the
 /// attachment limit.

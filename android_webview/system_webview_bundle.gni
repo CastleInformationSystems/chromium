@@ -8,10 +8,6 @@ import("//components/crash/android/silent_java_assert_reporting.gni")
 import("//device/vr/buildflags/buildflags.gni")
 
 template("system_webview_bundle") {
-  _is_trichrome = defined(invoker.is_trichrome) && invoker.is_trichrome
-
-  assert(_is_trichrome == defined(invoker.static_library_provider))
-
   android_app_bundle(target_name) {
     command_line_flags_file = "webview-command-line"
     if (!is_java_debug) {
@@ -39,8 +35,9 @@ template("system_webview_bundle") {
       custom_assertion_handler = crash_reporting_assertion_handler
     }
 
-    # For this to be respected, it must also be set on the base module target.
-    strip_unused_resources = is_official_build
+    if (optimize_android_resources) {
+      resources_config_paths = [ "//android_webview/aapt2.config" ]
+    }
 
     forward_variables_from(invoker, "*")
   }

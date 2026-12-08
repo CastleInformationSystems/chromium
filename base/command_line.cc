@@ -6,15 +6,18 @@
 
 #include <algorithm>
 #include <array>
+#include <optional>
 #include <ostream>
 #include <string_view>
 
 #include "base/check_op.h"
 #include "base/compiler_specific.h"
+#include "base/containers/map_util.h"
 #include "base/containers/span.h"
 #include "base/debug/debugging_buildflags.h"
 #include "base/files/file_path.h"
 #include "base/logging.h"
+#include "base/not_fatal_until.h"
 #include "base/notreached.h"
 #include "base/numerics/checked_math.h"
 #include "base/strings/strcat.h"
@@ -65,7 +68,7 @@ constexpr auto kSwitchPrefixes = std::to_array<CommandLine::StringViewType>({
 size_t switch_prefix_count = std::size(kSwitchPrefixes);
 
 bool IsSwitchNameValid(std::string_view switch_name) {
-  return ToLowerASCII(switch_name) == switch_name;
+  return std::ranges::none_of(switch_name, &IsAsciiUpper<char>);
 }
 
 #if BUILDFLAG(IS_WIN)
@@ -91,11 +94,13 @@ size_t GetSwitchPrefixLength(CommandLine::StringViewType string) {
 
 // Fills in |switch_string| and |switch_value| if |string| is a switch.
 // This will preserve the input switch prefix in the output |switch_string|.
+// |switch_value| will contain a value if a value separator ('=') was present,
+// or std::nullopt if no value was specified.
 bool IsSwitch(const CommandLine::StringType& string,
               CommandLine::StringType* switch_string,
-              CommandLine::StringType* switch_value) {
+              std::optional<CommandLine::StringType>* switch_value) {
   switch_string->clear();
-  switch_value->clear();
+  switch_value->reset();
   size_t prefix_length = GetSwitchPrefixLength(string);
   if (prefix_length == 0 || prefix_length == string.length()) {
     return false;
@@ -141,7 +146,10 @@ std::wstring QuoteForCommandLineToArgvWInternal(
     return arg;
   }
 
-  std::wstring out(1, L'"');
+  std::wstring out;
+  // Reserve for the arg string plus two quotes.
+  out.reserve(arg.size() + 2);
+  out.push_back(L'"');
   for (size_t i = 0; i < arg.size(); ++i) {
     if (arg[i] == L'\\') {
       // Finds the extent of this run of backslashes.
@@ -173,6 +181,7 @@ std::wstring QuoteForCommandLineToArgvWInternal(
 
   return out;
 }
+
 #endif  // BUILDFLAG(IS_WIN)
 
 }  // namespace
@@ -446,7 +455,7 @@ void CommandLine::AppendSwitchNative(std::string_view switch_string,
     g_duplicate_switch_handler->ResolveDuplicate(key, value,
                                                  switches_[std::string(key)]);
   } else {
-    switches_[std::string(key)] = StringType(value);
+    InsertOrAssign(switches_, key, StringType(value));
   }
 
   // Preserve existing switch prefixes in |argv_|; only append one if necessary.
@@ -648,7 +657,7 @@ void CommandLine::AppendSwitchesAndArguments(span<const StringType> argv) {
 #endif
 
     CommandLine::StringType switch_string;
-    CommandLine::StringType switch_value;
+    std::optional<CommandLine::StringType> switch_value;
     parse_switches &= (arg != kSwitchTerminator);
     if (parse_switches && IsSwitch(arg, &switch_string, &switch_value)) {
 #if BUILDFLAG(IS_WIN)
@@ -657,9 +666,11 @@ void CommandLine::AppendSwitchesAndArguments(span<const StringType> argv) {
         ParseAsSingleArgument(switch_string);
         return;
       }
-      AppendSwitchNative(WideToUTF8(switch_string), switch_value);
+      AppendSwitchNative(WideToUTF8(switch_string),
+                         switch_value.value_or(CommandLine::StringType()));
 #elif BUILDFLAG(IS_POSIX) || BUILDFLAG(IS_FUCHSIA)
-      AppendSwitchNative(switch_string, switch_value);
+      AppendSwitchNative(switch_string,
+                         switch_value.value_or(CommandLine::StringType()));
 #else
 #error Unsupported platform
 #endif
@@ -681,19 +692,19 @@ CommandLine::StringType CommandLine::GetArgumentsStringInternal(
   for (size_t i = 1; i < argv_.size(); ++i) {
     StringType arg = argv_[i];
     StringType switch_string;
-    StringType switch_value;
+    std::optional<StringType> switch_value;
     parse_switches &= arg != kSwitchTerminator;
     if (i > 1) {
       params.append(FILE_PATH_LITERAL(" "));
     }
     if (parse_switches && IsSwitch(arg, &switch_string, &switch_value)) {
       params.append(switch_string);
-      if (!switch_value.empty()) {
+      if (switch_value.has_value()) {
 #if BUILDFLAG(IS_WIN)
-        switch_value = QuoteForCommandLineToArgvWInternal(
-            switch_value, allow_unsafe_insert_sequences);
+        *switch_value = QuoteForCommandLineToArgvWInternal(
+            *switch_value, allow_unsafe_insert_sequences);
 #endif
-        params.append(kSwitchValueSeparator + switch_value);
+        params.append(kSwitchValueSeparator + *switch_value);
       }
     } else {
 #if BUILDFLAG(IS_WIN)
@@ -702,8 +713,8 @@ CommandLine::StringType CommandLine::GetArgumentsStringInternal(
         // `has_single_argument_switch_` is true.
         DCHECK(!appended_single_argument_switch);
         appended_single_argument_switch = true;
-        params.append(base::StrCat(
-            {kSwitchPrefixes[0], kSingleArgument, FILE_PATH_LITERAL(" ")}));
+        base::StrAppend(&params, {kSwitchPrefixes[0], kSingleArgument,
+                                  FILE_PATH_LITERAL(" ")});
       } else {
         arg = QuoteForCommandLineToArgvWInternal(arg,
                                                  allow_unsafe_insert_sequences);
@@ -724,8 +735,7 @@ CommandLine::StringType CommandLine::GetCommandLineString() const {
 #endif
   StringType params(GetArgumentsString());
   if (!params.empty()) {
-    string.append(FILE_PATH_LITERAL(" "));
-    string.append(params);
+    base::StrAppend(&string, {FILE_PATH_LITERAL(" "), params});
   }
   return string;
 }
@@ -746,10 +756,9 @@ std::wstring CommandLine::QuoteForCommandLineToArgvW(const std::wstring& arg) {
 // applications installed using the old syntax, etc.
 CommandLine::StringType CommandLine::GetCommandLineStringForShell() const {
   DCHECK(GetArgs().empty());
-  StringType command_line_string = GetCommandLineString();
-  return command_line_string + FILE_PATH_LITERAL(" ") +
-         StringType(kSwitchPrefixes[0]) + kSingleArgument +
-         FILE_PATH_LITERAL(" %1");
+  return base::StrCat({GetCommandLineString(), FILE_PATH_LITERAL(" "),
+                       StringType(kSwitchPrefixes[0]), kSingleArgument,
+                       FILE_PATH_LITERAL(" %1")});
 }
 
 CommandLine::StringType
@@ -761,8 +770,7 @@ CommandLine::GetCommandLineStringWithUnsafeInsertSequences() const {
   StringType params(
       GetArgumentsStringInternal(/*allow_unsafe_insert_sequences=*/true));
   if (!params.empty()) {
-    string.append(FILE_PATH_LITERAL(" "));
-    string.append(params);
+    base::StrAppend(&string, {FILE_PATH_LITERAL(" "), params});
   }
   return string;
 }
@@ -780,12 +788,53 @@ void CommandLine::ParseAsSingleArgument(
   // Remove any previously parsed arguments.
   argv_.resize(static_cast<size_t>(begin_args_));
 
-  // Locate "--single-argument" in the process's raw command line. Results are
-  // unpredictable if "--single-argument" appears as part of a previous
+  // Find the end of the program path in the raw command line to avoid
+  // matching switches inside the program path itself (which can happen
+  // with PWA launchers on Windows where the PWA name contains switches).
+  //
+  // We can estimate this by finding the first non-space character (start of
+  // program) and adding the length of the program name parsed by
+  // CommandLineToArgvW (stored in argv_[0]).
+  //
+  // Invariants we expect:
+  // 1. `CommandLineToArgvW` treats backslashes as literal characters (not
+  //    escapes) when parsing the application name (first argument).
+  // 2. Windows filenames cannot contain double quotes (").
+  // 3. Thus, the program path in the raw command line can never contain
+  //    escaped quotes. It is either unquoted (ends at first space) or quoted
+  //    (starts and ends with double quotes, with no quotes in between).
+  //
+  // This means the length of `GetProgram()` is exactly the length of the
+  // program path in the raw command line (minus the outer quotes if it
+  // was quoted).
+  size_t program_start = raw_command_line_string_.find_first_not_of(L' ');
+  if (program_start == StringType::npos) {
+    return;
+  }
+
+  size_t switches_and_args_start = program_start + argv_[0].length();
+  const bool is_quoted = raw_command_line_string_[program_start] == L'"';
+  if (is_quoted) {
+    switches_and_args_start += 2;  // Account for the start and end quotes.
+  }
+
+  if (switches_and_args_start >= raw_command_line_string_.length()) {
+    return;
+  }
+
+  if (is_quoted) {
+    CHECK_EQ(raw_command_line_string_[switches_and_args_start - 1], L'"',
+             base::NotFatalUntil::M154);
+  }
+
+  // Locate "--single-argument" in the process's switches and arguments. Results
+  // are unpredictable if "--single-argument" appears as part of a previous
   // argument or switch.
   const size_t single_arg_switch_position =
-      raw_command_line_string_.find(single_arg_switch);
-  DCHECK_NE(single_arg_switch_position, StringType::npos);
+      raw_command_line_string_.find(single_arg_switch, switches_and_args_start);
+  if (single_arg_switch_position == StringType::npos) {
+    return;
+  }
 
   // Append the portion of the raw command line that starts one character past
   // "--single-argument" as the one and only argument, or return if no

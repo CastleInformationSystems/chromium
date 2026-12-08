@@ -46,11 +46,14 @@
 #include "third_party/blink/renderer/core/dom/document.h"
 #include "third_party/blink/renderer/core/dom/element.h"
 #include "third_party/blink/renderer/core/dom/named_animation_trigger_map.h"
+#include "third_party/blink/renderer/core/dom/scripted_animation_controller.h"
+#include "third_party/blink/renderer/core/dom/tree_scope.h"
 #include "third_party/blink/renderer/core/execution_context/agent.h"
 #include "third_party/blink/renderer/core/frame/local_frame.h"
 #include "third_party/blink/renderer/core/frame/local_frame_view.h"
 #include "third_party/blink/renderer/core/frame/settings.h"
 #include "third_party/blink/renderer/core/layout/layout_box.h"
+#include "third_party/blink/renderer/core/layout/layout_view.h"
 #include "third_party/blink/renderer/core/layout/physical_box_fragment.h"
 #include "third_party/blink/renderer/core/page/chrome_client.h"
 #include "third_party/blink/renderer/core/page/page.h"
@@ -65,10 +68,12 @@ namespace {
 
 void UpdateAnimationTiming(
     Document& document,
-    HeapHashSet<WeakMember<AnimationTimeline>>& timelines,
+    const HeapHashSet<WeakMember<AnimationTimeline>>& timelines,
     TimingUpdateReason reason) {
-  for (auto& timeline : timelines)
+  HeapVector<Member<AnimationTimeline>> timelines_to_service(timelines);
+  for (auto& timeline : timelines_to_service) {
     timeline->ServiceAnimations(reason);
+  }
   document.GetWorkletAnimationController().UpdateAnimationTimings(reason);
 }
 }  // namespace
@@ -76,6 +81,7 @@ void UpdateAnimationTiming(
 // static
 void DocumentAnimations::FindRelevantTriggerAttachments(
     CSSAnimation& animation,
+    TriggerScopedNameMap& global_trigger_map,
     TriggerAttachmentMap& relevant_attachments_out) {
   const Member<const StyleTriggerAttachmentVector>&
       animation_trigger_attachments = animation.GetTriggerAttachments();
@@ -88,12 +94,6 @@ void DocumentAnimations::FindRelevantTriggerAttachments(
     return;
   }
 
-  // Map to accumulate all scoped triggers known to ancestors (who might be
-  // aware of triggers that are outside the owning_element's ancestry but in the
-  // same trigger-scope - such a trigger might come later in tree-order and
-  // therefore be the correct candidate).
-  TriggerScopedNameMap* global_trigger_map =
-      MakeGarbageCollected<TriggerScopedNameMap>();
   // Map to accumulate triggers defined on elements in the ancestry of the
   // owning element. These are to be checked first before looking at the global
   // list.
@@ -102,34 +102,16 @@ void DocumentAnimations::FindRelevantTriggerAttachments(
 
   const Element* element = owning_element;
   while (element) {
-    const LayoutBox* element_box = element->GetLayoutBox();
-    if (!element_box) {
-      element = element->parentElement();
-      continue;
-    }
-
     if (NamedAnimationTriggerMap* element_named_triggers =
             element->NamedTriggers()) {
       for (const auto& named_trigger : element_named_triggers->Keys()) {
         TriggerScopedName* trigger_scoped_name =
             ToTriggerScopedName(*named_trigger, *element);
-        auto it = ancestor_trigger_map->find(trigger_scoped_name);
-        // Within the ancestry, the nearest ancestor with the name is selected.
-        // So, if a name has already been found, skip the update.
-        if (it == ancestor_trigger_map->end()) {
-          ancestor_trigger_map->Set(trigger_scoped_name, element);
-        }
-      }
-    }
-
-    for (const auto& fragment : element_box->PhysicalFragments()) {
-      const TriggerScopedNameMap* named_triggers = fragment.NamedTriggers();
-      if (!named_triggers) {
-        continue;
-      }
-
-      for (const auto& entry : *named_triggers) {
-        global_trigger_map->Set(entry.key, entry.value);
+        // Within the ancestry, the nearest ancestor with the name is selected,
+        // so keep the first entry found. insert() no-ops when the key is
+        // already present, matching that "skip if already found" semantics in a
+        // single lookup.
+        ancestor_trigger_map->insert(trigger_scoped_name, element);
       }
     }
 
@@ -157,8 +139,8 @@ void DocumentAnimations::FindRelevantTriggerAttachments(
     }
 
     // If we didn't find a name in the ancestry, search the global map.
-    it = global_trigger_map->find(trigger_scoped_name);
-    if (it != global_trigger_map->end()) {
+    it = global_trigger_map.find(trigger_scoped_name);
+    if (it != global_trigger_map.end()) {
       add_relevant_trigger(it->value, trigger_scoped_name, attachment);
     }
   }
@@ -210,10 +192,14 @@ void DocumentAnimations::AddTimeline(AnimationTimeline& timeline) {
 
 void DocumentAnimations::UpdateAnimationTimingForAnimationFrame() {
   // https://w3.org/TR/web-animations-1/#timelines
+  ScriptedAnimationController& controller =
+      document_->GetScriptedAnimationController();
 
   // 1. Update the current time of all timelines associated with doc passing now
   //    as the timestamp.
+  wtf_size_t start_index = controller.EventQueueSize();
   UpdateAnimationTiming(*document_, timelines_, kTimingUpdateForAnimationFrame);
+  controller.SortAnimationEvents(start_index);
 
   // 2. Remove replaced animations for doc.
   ReplaceableAnimationsMap replaceable_animations_map;
@@ -225,7 +211,9 @@ void DocumentAnimations::UpdateAnimationTimingForAnimationFrame() {
   // This is to ensure that any microtasks queued up as a result of resolving or
   // rejecting Promise objects as part of updating timelines run their callbacks
   // prior to dispatching animation events and generating the next main frame.
+  start_index = controller.EventQueueSize();
   document_->GetAgent().event_loop()->PerformMicrotaskCheckpoint();
+  controller.SortAnimationEvents(start_index);
 }
 
 bool DocumentAnimations::NeedsAnimationTimingUpdate() {
@@ -242,6 +230,12 @@ void DocumentAnimations::UpdateAnimationTimingIfNeeded() {
     UpdateAnimationTiming(*document_, timelines_, kTimingUpdateOnDemand);
 }
 
+void DocumentAnimations::ExecutePendingCompositorTriggerNotifications() {
+  for (AnimationTrigger* trigger : triggers_) {
+    trigger->ExecutePendingCompositorNotifications();
+  }
+}
+
 void DocumentAnimations::UpdateAnimations(
     DocumentLifecycle::LifecycleState required_lifecycle_state,
     const PaintArtifactCompositor* paint_artifact_compositor,
@@ -253,7 +247,7 @@ void DocumentAnimations::UpdateAnimations(
 
   if (document_->GetPendingAnimations().Update(paint_artifact_compositor)) {
     DCHECK(document_->View());
-    document_->View()->ScheduleAnimation();
+    document_->View()->ScheduleAnimation(cc::BeginMainFrameReason::kAnimation);
   }
 
   UpdateCompositorAnimationTriggers(paint_artifact_compositor);
@@ -295,6 +289,15 @@ void DocumentAnimations::MarkAnimationsCompositorPending() {
     timeline->MarkAnimationsCompositorPending();
 }
 
+void DocumentAnimations::CancelCompositorAnimationsAndMarkForRestart() {
+  for (auto& timeline : timelines_) {
+    for (const auto& animation : timeline->GetAnimations()) {
+      animation->RestartAnimationOnCompositor();
+      animation->CancelAnimationOnCompositor();
+    }
+  }
+}
+
 HeapVector<Member<Animation>> DocumentAnimations::getAnimations(
     const TreeScope& tree_scope) {
   // This method implements the Document::getAnimations method defined in the
@@ -309,6 +312,69 @@ HeapVector<Member<Animation>> DocumentAnimations::getAnimations(
 
   std::sort(animations.begin(), animations.end(), Animation::CompareAnimations);
   return animations;
+}
+
+void SVGImageAnimationsToReset::Trace(Visitor* visitor) const {
+  visitor->Trace(animations_to_resume_);
+}
+
+void SVGImageAnimationsToReset::Clear() {
+  animations_to_resume_.clear();
+}
+
+void SVGImageAnimationsToReset::Add(CSSAnimation& animation) {
+  animations_to_resume_.push_back(animation);
+}
+
+void SVGImageAnimationsToReset::Resume() {
+  HeapVector<Member<CSSAnimation>> animations_to_resume;
+  animations_to_resume.swap(animations_to_resume_);
+  for (CSSAnimation* animation : animations_to_resume) {
+    if (!animation || animation->ReplaceStateRemoved() ||
+        !animation->effect()) {
+      continue;
+    }
+    animation->Unpause();
+  }
+}
+
+bool SVGImageAnimationsToReset::HasAnimationForTesting(
+    const CSSAnimation& animation) const {
+  for (const CSSAnimation* animation_to_resume : animations_to_resume_) {
+    if (animation_to_resume == &animation) {
+      return true;
+    }
+  }
+  return false;
+}
+
+void DocumentAnimations::PrepareAnimationsForSVGImageReset(
+    SVGImageAnimationsToReset& animations_to_reset) {
+  DCHECK(document_);
+  DCHECK(document_->View());
+  DCHECK(document_->GetFrame());
+  DCHECK(document_->GetFrame()->GetChromeClient().IsIsolatedSVGChromeClient());
+
+  // Called only from the isolated SVG image reset path. Rewind CSS animations
+  // to time=0 and collect the ones that were running so the caller can resume
+  // them later. Explicitly paused animations keep their paused state and are
+  // not collected for resuming.
+  animations_to_reset.Clear();
+  for (auto& timeline : timelines_) {
+    for (const auto& animation : timeline->GetAnimations()) {
+      auto* css_animation = DynamicTo<CSSAnimation>(animation.Get());
+      if (!css_animation || css_animation->ReplaceStateRemoved() ||
+          !css_animation->effect()) {
+        continue;
+      }
+      const bool should_resume_after_paint = !css_animation->Paused();
+      css_animation->SetCurrentTimeInternal(AnimationTimeDelta());
+      if (should_resume_after_paint) {
+        css_animation->pause();
+        animations_to_reset.Add(*css_animation);
+      }
+    }
+  }
 }
 
 void DocumentAnimations::DetachCompositorTimelines() {
@@ -355,8 +421,30 @@ void DocumentAnimations::Trace(Visitor* visitor) const {
   visitor->Trace(document_);
   visitor->Trace(timelines_);
   visitor->Trace(triggers_);
-  visitor->Trace(triggered_animations_);
-  visitor->Trace(global_deferred_timelines_);
+  visitor->Trace(css_animations_needing_trigger_attachment_);
+  visitor->Trace(global_deferred_timelines_by_scope_);
+}
+
+DeferredTimeline& DocumentAnimations::GetGlobalDeferredTimeline(
+    const TreeScope& tree_scope,
+    const AtomicString& name) {
+  auto result =
+      global_deferred_timelines_by_scope_.insert(&tree_scope, nullptr);
+  if (result.is_new_entry) {
+    result.stored_value->value =
+        MakeGarbageCollected<TreeScopeDeferredTimelineMap>();
+  }
+  return *result.stored_value->value->Map().Find(*document_, name);
+}
+
+DeferredTimeline* DocumentAnimations::FindExistingGlobalDeferredTimeline(
+    const TreeScope& tree_scope,
+    const AtomicString& name) const {
+  auto it = global_deferred_timelines_by_scope_.find(&tree_scope);
+  if (it == global_deferred_timelines_by_scope_.end() || !it->value) {
+    return nullptr;
+  }
+  return it->value->Map().FindExisting(name);
 }
 
 void DocumentAnimations::GetAnimationsTargetingTreeScope(
@@ -424,8 +512,7 @@ void DocumentAnimations::RemoveReplacedAnimations(
         animations_to_remove.push_back(*anim_it);
     }
   }
-  scoped_refptr<scheduler::EventLoop> event_loop =
-      document_->GetAgent().event_loop();
+  scheduler::EventLoop* event_loop = document_->GetAgent().event_loop();
 
   // The list of animations for removal is constructed in reverse composite
   // ordering for efficiency. Flip the ordering to ensure that events are
@@ -456,24 +543,85 @@ void DocumentAnimations::UpdateCompositorAnimationTriggers(
 }
 
 void DocumentAnimations::UpdateAnimationTriggerAttachments() {
-  HeapHashSet<WeakMember<CSSAnimation>> triggered_animations;
-  triggered_animations.swap(triggered_animations_);
+  if (!document_->GetLayoutView()) {
+    return;
+  }
 
-  for (CSSAnimation* animation : triggered_animations) {
+  HeapHashSet<WeakMember<CSSAnimation>>
+      css_animations_needing_trigger_attachment;
+  css_animations_needing_trigger_attachment.swap(
+      css_animations_needing_trigger_attachment_);
+
+  TriggerScopedNameMap* global_trigger_map =
+      MakeGarbageCollected<TriggerScopedNameMap>();
+
+  for (const auto& fragment : document_->GetLayoutView()->PhysicalFragments()) {
+    if (const TriggerScopedNameMap* named_triggers = fragment.NamedTriggers()) {
+      for (const auto& entry : *named_triggers) {
+        global_trigger_map->Set(entry.key, entry.value);
+      }
+    }
+  }
+
+  for (CSSAnimation* animation : css_animations_needing_trigger_attachment) {
     const Member<const StyleTriggerAttachmentVector>&
         animation_trigger_attachments = animation->GetTriggerAttachments();
     TriggerAttachmentMap relevant_attachments;
     if (animation_trigger_attachments) {
-      AddTriggeredAnimation(animation);
-      FindRelevantTriggerAttachments(*animation, relevant_attachments);
+      AddCSSAnimationNeedingTriggerAttachment(animation);
+      FindRelevantTriggerAttachments(*animation, *global_trigger_map,
+                                     relevant_attachments);
     }
+
     // Add new triggers, remove obsolete ones.
     UpdateTriggerAttachments(*animation, relevant_attachments);
   }
 }
 
-void DocumentAnimations::AddTriggeredAnimation(CSSAnimation* animation) {
-  triggered_animations_.insert(animation);
+void DocumentAnimations::AddCSSAnimationNeedingTriggerAttachment(
+    CSSAnimation* animation) {
+  css_animations_needing_trigger_attachment_.insert(animation);
+}
+
+void DocumentAnimations::RetargetAnimationsForPseudoElement(
+    PseudoElement* new_effect_target) {
+  CHECK(new_effect_target);
+  Element& originating_element =
+      new_effect_target->UltimateOriginatingElement();
+  PseudoId pseudo_id = new_effect_target->GetPseudoId();
+  AtomicString pseudo_argument = new_effect_target->GetPseudoArgument();
+  for (auto& timeline : timelines_) {
+    for (auto& animation : timeline->GetAnimations()) {
+      if (animation->ReplaceStateRemoved()) {
+        continue;
+      }
+      if (!animation->effect() || (!animation->effect()->IsCurrent() &&
+                                   !animation->effect()->IsInEffect())) {
+        continue;
+      }
+      KeyframeEffect* effect = DynamicTo<KeyframeEffect>(animation->effect());
+      if (!effect) {
+        continue;
+      }
+      Element* target = effect->target();
+      if (!target || !target->isConnected()) {
+        continue;
+      }
+      if (*target != originating_element) {
+        continue;
+      }
+      Element* effect_target = effect->EffectTarget();
+      if (effect_target == new_effect_target) {
+        continue;
+      }
+      if (PseudoElement* candidate = DynamicTo<PseudoElement>(effect_target)) {
+        if (candidate->GetPseudoId() == pseudo_id &&
+            candidate->GetPseudoArgument() == pseudo_argument) {
+          effect->UpdateEffectTarget(new_effect_target);
+        }
+      }
+    }
+  }
 }
 
 }  // namespace blink

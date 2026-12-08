@@ -5,6 +5,7 @@
 #include "base/files/file_path.h"
 #include "base/test/bind.h"
 #include "base/test/test_future.h"
+#include "chrome/browser/content_settings/host_content_settings_map_factory.h"
 #include "chrome/browser/extensions/scoped_test_mv2_enabler.h"
 #include "chrome/browser/ui/browser_commands.h"
 #include "chrome/browser/ui/web_applications/test/isolated_web_app_test_utils.h"
@@ -21,8 +22,9 @@
 #include "chrome/browser/web_applications/web_app_constants.h"
 #include "chrome/browser/web_applications/web_app_provider.h"
 #include "chrome/browser/web_applications/web_app_registrar.h"
-#include "chrome/common/pref_names.h"
-#include "chrome/test/base/browser_with_test_window_test.h"
+#include "components/content_settings/core/browser/host_content_settings_map.h"
+#include "components/content_settings/core/common/content_settings.h"
+#include "components/content_settings/core/common/content_settings_types.h"
 #include "components/prefs/pref_service.h"
 #include "components/services/app_service/public/cpp/app_launch_params.h"
 #include "components/webapps/isolated_web_apps/test_support/signing_keys.h"
@@ -31,6 +33,7 @@
 #include "content/public/test/browser_test_utils.h"
 #include "content/public/test/test_launcher.h"
 #include "third_party/blink/public/common/features.h"
+#include "ui/base/mojom/window_open_disposition.mojom-shared.h"
 
 #if BUILDFLAG(IS_CHROMEOS)
 #include "chrome/browser/ash/file_manager/file_manager_test_util.h"
@@ -62,9 +65,10 @@ class IsolatedWebAppFileHandlingBrowserTest
   content::WebContents* LaunchWithFiles(
       const webapps::AppId& app_id,
       const std::vector<base::FilePath>& files) {
-    apps::AppLaunchParams params(
-        app_id, apps::LaunchContainer::kLaunchContainerWindow,
-        WindowOpenDisposition::NEW_WINDOW, apps::LaunchSource::kFromTest);
+    apps::AppLaunchParams params(app_id,
+                                 apps::LaunchContainer::kLaunchContainerWindow,
+                                 ui::mojom::WindowOpenDisposition::kNewWindow,
+                                 apps::LaunchSource::kFromTest);
 
     auto launch_infos =
         file_handler_manager().GetMatchingFileHandlerUrls(app_id, files);
@@ -76,7 +80,7 @@ class IsolatedWebAppFileHandlingBrowserTest
 
     web_app::WebAppProvider* provider =
         web_app::WebAppProvider::GetForLocalAppsUnchecked(profile());
-    base::test::TestFuture<base::WeakPtr<Browser>,
+    base::test::TestFuture<base::WeakPtr<BrowserWindowInterface>,
                            base::WeakPtr<content::WebContents>,
                            apps::LaunchContainer>
         future;
@@ -105,6 +109,8 @@ class IsolatedWebAppFileHandlingBrowserTest
     EXPECT_EQ(expected_file_path.BaseName().AsUTF8Unsafe(),
               EvalJs(web_contents, "window.launchParams.files[0].name"));
     EXPECT_EQ("granted", EvalJs(web_contents, R"(
+        window.launchParams.files[0].queryPermission({mode: 'read'}))"));
+    EXPECT_EQ("prompt", EvalJs(web_contents, R"(
         window.launchParams.files[0].queryPermission({mode: 'readwrite'}))"));
   }
 };
@@ -217,9 +223,10 @@ class IsolatedWebAppFileHandlingApprovalBrowserTest
         &provider().install_manager());
     manifest_updated_observer.BeginListening({url_info.app_id()});
 
-    EXPECT_THAT(
-        provider().isolated_web_app_update_manager().DiscoverUpdatesNow(),
-        testing::Eq(1ul));
+    EXPECT_THAT(provider()
+                    .isolated_web_app_update_manager()
+                    .DiscoverAndPrepareUpdatesNow(),
+                testing::Eq(1ul));
 
     manifest_updated_observer.Wait();
   }
@@ -260,7 +267,6 @@ IN_PROC_BROWSER_TEST_P(IsolatedWebAppFileHandlingApprovalBrowserTest,
             target_state);
 }
 
-#if BUILDFLAG(IS_CHROMEOS)
 IN_PROC_BROWSER_TEST_P(IsolatedWebAppFileHandlingApprovalBrowserTest,
                        SubAppInheritsState) {
   ApiApprovalState target_state = GetParam();
@@ -323,34 +329,31 @@ IN_PROC_BROWSER_TEST_P(IsolatedWebAppFileHandlingApprovalBrowserTest,
                 parent_app_id),
             target_state);
 
-  // 2. Set policy to auto-accept sub-apps for this parent.
-  profile()->GetPrefs()->SetList(
-      prefs::kSubAppsAPIsAllowedWithoutGestureAndAuthorizationForOrigins,
-      base::ListValue().Append(parent_url_info.origin().Serialize()));
+  // Set content setting to auto-accept sub-apps for this parent.
+  HostContentSettingsMapFactory::GetForProfile(profile())
+      ->SetContentSettingDefaultScope(
+          parent_url_info.origin().GetURL(), parent_url_info.origin().GetURL(),
+          ContentSettingsType::SUB_APPS_WITHOUT_PROMPTS, CONTENT_SETTING_ALLOW);
 
-  // 3. Open parent app and call navigator.subApps.add.
+  // Open parent app and call window.subApps.add.
   auto* iwa_frame = OpenApp(parent_app_id);
 
   WebAppTestInstallObserver observer(profile());
   observer.BeginListening({});
 
-  EXPECT_THAT(EvalJs(iwa_frame, R"(
-    navigator.subApps.add({
-      "/sub1/page.html": {"installURL": "/sub1/page.html"}
-    })
-  )"),
-              content::EvalJsResult::IsOk());
+  EXPECT_TRUE(content::ExecJs(iwa_frame, R"(
+    window.subApps.add(["/sub1/page.html"])
+  )"));
 
   auto sub_app_id = observer.Wait();
   EXPECT_TRUE(provider().registrar_unsafe().AppMatches(
       sub_app_id, WebAppFilter::IsIsolatedSubApp()));
 
-  // 4. Expect that the file handler approval is inherited.
+  // Expect that the file handler approval is inherited.
   EXPECT_EQ(provider().registrar_unsafe().GetAppFileHandlerUserApprovalState(
                 sub_app_id),
             target_state);
 }
-#endif  // BUILDFLAG(IS_CHROMEOS)
 
 INSTANTIATE_TEST_SUITE_P(
     All,

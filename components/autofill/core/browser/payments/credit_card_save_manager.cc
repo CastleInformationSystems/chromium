@@ -8,35 +8,36 @@
 #include <stdint.h>
 
 #include <algorithm>
-#include <limits>
-#include <map>
+#include <memory>
 #include <optional>
-#include <set>
 #include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
 
+#include "base/check.h"
 #include "base/check_deref.h"
 #include "base/feature_list.h"
 #include "base/functional/bind.h"
-#include "base/functional/callback_helpers.h"
+#include "base/i18n/string_search.h"
 #include "base/metrics/histogram_functions.h"
-#include "base/strings/strcat.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/string_split.h"
 #include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
+#include "base/time/time.h"
 #include "base/types/optional_util.h"
 #include "build/build_config.h"
 #include "client_behavior_constants.h"
 #include "components/autofill/core/browser/autofill_type.h"
+#include "components/autofill/core/browser/country_type.h"
 #include "components/autofill/core/browser/data_manager/addresses/address_data_manager.h"
 #include "components/autofill/core/browser/data_manager/payments/payments_data_manager.h"
 #include "components/autofill/core/browser/data_manager/personal_data_manager.h"
 #include "components/autofill/core/browser/data_model/addresses/autofill_profile.h"
 #include "components/autofill/core/browser/data_model/payments/credit_card.h"
 #include "components/autofill/core/browser/data_quality/validation.h"
+#include "components/autofill/core/browser/field_types.h"
 #include "components/autofill/core/browser/form_import/form_data_importer.h"
 #include "components/autofill/core/browser/form_import/payments/payments_form_data_importer.h"
 #include "components/autofill/core/browser/form_structure.h"
@@ -47,23 +48,28 @@
 #include "components/autofill/core/browser/payments/autofill_payments_feature_availability.h"
 #include "components/autofill/core/browser/payments/autofill_save_card_ui_info.h"
 #include "components/autofill/core/browser/payments/client_behavior_constants.h"
+#include "components/autofill/core/browser/payments/legal_message_line.h"
+#include "components/autofill/core/browser/payments/multiple_request_payments_network_interface.h"
 #include "components/autofill/core/browser/payments/payments_autofill_client.h"
 #include "components/autofill/core/browser/payments/payments_network_interface.h"
+#include "components/autofill/core/browser/payments/payments_request_details.h"
 #include "components/autofill/core/browser/payments/payments_requests/payments_request.h"
 #include "components/autofill/core/browser/payments/payments_util.h"
+#include "components/autofill/core/browser/payments/virtual_card_enrollment_flow.h"
 #include "components/autofill/core/browser/payments/virtual_card_enrollment_manager.h"
+#include "components/autofill/core/browser/strike_databases/payments/cardholder_name_fix_flow_strike_database.h"
+#include "components/autofill/core/browser/strike_databases/payments/credit_card_save_strike_database.h"
+#include "components/autofill/core/browser/strike_databases/payments/cvc_storage_strike_database.h"
 #include "components/autofill/core/browser/studies/autofill_experiments.h"
 #include "components/autofill/core/common/autofill_clock.h"
-#include "components/autofill/core/common/autofill_constants.h"
-#include "components/autofill/core/common/autofill_features.h"
 #include "components/autofill/core/common/autofill_internals/log_message.h"
 #include "components/autofill/core/common/autofill_internals/logging_scope.h"
 #include "components/autofill/core/common/autofill_payments_features.h"
-#include "components/autofill/core/common/autofill_prefs.h"
-#include "components/autofill/core/common/autofill_util.h"
-#include "components/prefs/pref_service.h"
-#include "components/signin/public/identity_manager/identity_manager.h"
+#include "components/autofill/core/common/credit_card_network_identifiers.h"
+#include "components/autofill/core/common/logging/log_buffer.h"
+#include "components/autofill/core/common/logging/log_macros.h"
 #include "components/strike_database/strike_database.h"
+#include "services/metrics/public/cpp/ukm_source_id.h"
 #include "url/gurl.h"
 
 #if BUILDFLAG(IS_ANDROID)
@@ -81,7 +87,7 @@ using SaveCardOfferUserDecision =
 using SaveCardPromptOffer = autofill_metrics::SaveCardPromptOffer;
 using SaveCardPromptResult = autofill_metrics::SaveCardPromptResult;
 
-constexpr bool is_ios = !!BUILDFLAG(IS_IOS);
+constexpr bool is_mobile_build = BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_IOS);
 
 // If |name| consists of three whitespace-separated parts and the second of the
 // three parts is a single character or a single character followed by a period,
@@ -89,7 +95,7 @@ constexpr bool is_ios = !!BUILDFLAG(IS_IOS);
 // Otherwise, returns |name|.
 //
 // Note that a better way to do this would be to use SplitName from
-// src/components/autofill/core/browser/data_model/addresses/contact_info.cc.
+// src/components/autofill/core/browser/data_model/addresses/name_info.cc.
 // However, for now we want the logic of which variations of names are
 // considered to be the same to exactly match the logic applied on the Payments
 // server.
@@ -147,7 +153,7 @@ void LogSaveCardPromptOfferMetricIos(
 
   std::string base_histogram_name =
       base::StrCat({"Autofill.SaveCreditCardPromptOffer.IOS", destination,
-                    autofill::ShouldShowSaveCardBottomSheet(
+                    ShouldShowSaveCardBottomSheet(
                         options.card_save_type, options.source_feature,
                         options.num_strikes.value_or(0),
                         options.should_request_name_from_user,
@@ -194,36 +200,39 @@ void LogPromptOfferMetricForCreditCardSave(
   autofill_metrics::LogSaveCreditCardPromptOfferMetric(metric, is_upload_save);
 
   switch (metric) {
+    case SaveCardPromptOffer::kCvcMissingForPotentialUpdate:
+    case SaveCardPromptOffer::kCvcMissingForUnionPayUpload:
+      // The other kNotShown entries below offer save via the omnibox icon
+      // without popping up the bubble, and will later call
+      // LogSaveCreditCardPromptOfferMetricDesktop(~) from
+      // SaveCardBubbleController. This kCvcMissing case will abort early, so we
+      // must call LogSaveCreditCardPromptOfferMetricDesktop(~) here now, in
+      // addition to the other metrics.
+#if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
+      autofill_metrics::LogSaveCreditCardPromptOfferMetricDesktop(
+          metric, is_upload_save, /*save_credit_card_options=*/options);
+#endif
+      [[fallthrough]];
     case SaveCardPromptOffer::kNotShownMaxStrikesReached:
-    case SaveCardPromptOffer::kCvcMissingForPotentialUpdate: {
+    case SaveCardPromptOffer::kNotShownRequiredDelay:
 #if BUILDFLAG(IS_ANDROID)
       autofill_metrics::LogSaveCreditCardPromptOfferMetricAndroid(
           metric, is_upload_save, /*save_credit_card_options=*/options);
 #elif BUILDFLAG(IS_IOS)
       LogSaveCardPromptOfferMetricIos(metric, is_upload_save, options);
-#else
-      if (metric == SaveCardPromptOffer::kNotShownMaxStrikesReached) {
-        // On desktop, save will be offered in the omnibox without popping-up
-        // the bubble. Detailed metric will be logged by
-        // SaveCardBubbleController when decision to show omnibox icon will be
-        // taken.
-        return;
-      }
-      autofill_metrics::LogSaveCreditCardPromptOfferMetricDesktop(
-          metric, is_upload_save, /*save_credit_card_options=*/options);
 #endif
       break;
-    }
     case SaveCardPromptOffer::kShown:
-    case SaveCardPromptOffer::kNotShownRequiredDelay:
       break;
   }
 }
+
 }  // namespace
 
 CreditCardSaveManager::CreditCardSaveManager(AutofillClient* client)
     : client_(CHECK_DEREF(client)) {
   if (strike_database::StrikeDatabase* db = client->GetStrikeDatabase()) {
+    cardholder_name_fix_flow_strike_database_.emplace(db);
     credit_card_save_strike_database_.emplace(db);
     cvc_storage_strike_database_.emplace(db);
   }
@@ -238,6 +247,7 @@ bool CreditCardSaveManager::AttemptToOfferCardLocalSave(
   }
   card_save_candidate_ = card;
   show_save_prompt_.reset();
+  save_card_prompt_offer_decision_.reset();
 
   // If the card data does not have the expiration month or the year, then do
   // not offer to save to save locally, as the local save bubble does not
@@ -252,8 +262,35 @@ bool CreditCardSaveManager::AttemptToOfferCardLocalSave(
   }
   // Query the Autofill StrikeDatabase on if we should pop up the
   // offer-to-save prompt for this card.
-  show_save_prompt_ = !GetCreditCardSaveStrikeDatabase()->ShouldBlockFeature(
-      base::UTF16ToUTF8(card_save_candidate_.LastFourDigits()));
+  if (base::FeatureList::IsEnabled(
+          features::kAutofillUpstreamEnforceStrikeDelay)) {
+    // TODO: crbug.com/40912817 - Once this flag is removed,
+    //     `save_card_prompt_offer_decision_` should always be set. At that
+    //     time, remove the `save_card_prompt_offer_decision_.has_value()` check
+    //     from OfferCardUploadSave(~).
+    CreditCardSaveStrikeDatabase::StrikeDatabaseDecision decision =
+        GetCreditCardSaveStrikeDatabase()->GetStrikeDatabaseDecision(
+            base::UTF16ToUTF8(card_save_candidate_.LastFourDigits()));
+    switch (decision) {
+      case CreditCardSaveStrikeDatabase::kDoNotBlock:
+        show_save_prompt_ = true;
+        save_card_prompt_offer_decision_ = SaveCardPromptOffer::kShown;
+        break;
+      case CreditCardSaveStrikeDatabase::kMaxStrikeLimitReached:
+        show_save_prompt_ = false;
+        save_card_prompt_offer_decision_ =
+            SaveCardPromptOffer::kNotShownMaxStrikesReached;
+        break;
+      case CreditCardSaveStrikeDatabase::kRequiredDelayNotPassed:
+        show_save_prompt_ = false;
+        save_card_prompt_offer_decision_ =
+            SaveCardPromptOffer::kNotShownRequiredDelay;
+        break;
+    }
+  } else {
+    show_save_prompt_ = !GetCreditCardSaveStrikeDatabase()->ShouldBlockFeature(
+        base::UTF16ToUTF8(card_save_candidate_.LastFourDigits()));
+  }
   OfferCardLocalSave();
   return show_save_prompt_.value_or(false);
 }
@@ -261,7 +298,9 @@ bool CreditCardSaveManager::AttemptToOfferCardLocalSave(
 bool CreditCardSaveManager::AttemptToOfferCvcLocalSave(const CreditCard& card) {
   card_save_candidate_ = card;
   show_save_prompt_.reset();
+  save_card_prompt_offer_decision_.reset();
 
+  // This function also sets up the value of `save_card_prompt_offer_decision_`.
   show_save_prompt_ = !DetermineAndLogCvcSaveStrikeDatabaseBlockDecision();
   OfferCvcLocalSave();
   return show_save_prompt_.value();
@@ -324,9 +363,9 @@ bool CreditCardSaveManager::ProceedWithSavingIfApplicable(
     bool is_credit_card_upstream_enabled,
     ukm::SourceId ukm_source_id) {
   // Prioritize card upload save if it is allowed. Check if card upload save
-  // should be offer and attempt to offer card upload save. Card upload is only
-  // offered if import_type is local card or new card. It can't be duplicate or
-  // server card.
+  // should be offered and attempt to offer card upload save. Card upload is
+  // only offered if import_type is local card or new card. It can't be
+  // duplicate or server card.
   if (is_credit_card_upstream_enabled &&
       (credit_card_import_type == payments::PaymentsFormDataImporter::
                                       CreditCardImportType::kLocalCard ||
@@ -390,6 +429,7 @@ void CreditCardSaveManager::AttemptToOfferCardUploadSave(
   upload_request_.card = card;
   uploading_local_card_ = uploading_local_card;
   show_save_prompt_.reset();
+  save_card_prompt_offer_decision_.reset();
 
   // In an ideal scenario, when uploading a card, we would have:
   //  1) Card number and expiration
@@ -533,6 +573,37 @@ void CreditCardSaveManager::AttemptToOfferCardUploadSave(
     return;
   }
 
+  // UnionPay cards require CVC for upload save. If CVC is missing, abort
+  // offering upload.
+  if (upload_request_.card.network() == kUnionPay &&
+      upload_request_.cvc.empty()) {
+    LogPromptOfferMetricForCreditCardSave(
+        SaveCardPromptOffer::kCvcMissingForUnionPayUpload,
+        /*is_upload_save=*/true,
+        payments::PaymentsAutofillClient::SaveCreditCardOptions()
+            .with_should_request_name_from_user(should_request_name_from_user_)
+            .with_should_request_expiration_date_from_user(false)
+            .with_num_strikes(GetCreditCardSaveStrikeDatabase()->GetStrikes(
+                base::UTF16ToUTF8(upload_request_.card.LastFourDigits())))
+            .with_card_save_type(
+                payments::PaymentsAutofillClient::CardSaveType::kCardSaveOnly));
+
+    autofill_metrics::LogSaveCardPromptOfferMetric(
+        SaveCardPromptOffer::kCvcMissingForUnionPayUpload,
+        /*is_upload_save=*/true,
+        /*is_reshow=*/false,
+        payments::PaymentsAutofillClient::SaveCreditCardOptions()
+            .with_should_request_name_from_user(should_request_name_from_user_)
+            .with_should_request_expiration_date_from_user(false)
+            .with_num_strikes(GetCreditCardSaveStrikeDatabase()->GetStrikes(
+                base::UTF16ToUTF8(upload_request_.card.LastFourDigits())))
+            .with_card_save_type(
+                payments::PaymentsAutofillClient::CardSaveType::kCardSaveOnly),
+        payments_data_manager().GetPaymentsSigninStateForMetrics());
+    LogCardUploadDecisions(ukm_source_id, upload_decision_metrics_);
+    return;
+  }
+
   // Only send the country of the recently-used addresses. We make a copy here
   // to avoid modifying |upload_request_.profiles|, which should always have
   // full addresses even after this function goes out of scope.
@@ -552,12 +623,40 @@ void CreditCardSaveManager::AttemptToOfferCardUploadSave(
 
   // Query the Autofill StrikeDatabase on if we should pop up the
   // offer-to-save prompt for this card.
-  show_save_prompt_ = !GetCreditCardSaveStrikeDatabase()->ShouldBlockFeature(
-      base::UTF16ToUTF8(upload_request_.card.LastFourDigits()));
+  if (base::FeatureList::IsEnabled(
+          features::kAutofillUpstreamEnforceStrikeDelay)) {
+    CreditCardSaveStrikeDatabase::StrikeDatabaseDecision decision =
+        GetCreditCardSaveStrikeDatabase()->GetStrikeDatabaseDecision(
+            base::UTF16ToUTF8(upload_request_.card.LastFourDigits()));
+    switch (decision) {
+      case CreditCardSaveStrikeDatabase::kDoNotBlock:
+        show_save_prompt_ = true;
+        save_card_prompt_offer_decision_ = SaveCardPromptOffer::kShown;
+        break;
+      case CreditCardSaveStrikeDatabase::kMaxStrikeLimitReached:
+        show_save_prompt_ = false;
+        save_card_prompt_offer_decision_ =
+            SaveCardPromptOffer::kNotShownMaxStrikesReached;
+        break;
+      case CreditCardSaveStrikeDatabase::kRequiredDelayNotPassed:
+        show_save_prompt_ = false;
+        save_card_prompt_offer_decision_ =
+            SaveCardPromptOffer::kNotShownRequiredDelay;
+        break;
+    }
+  } else {
+    show_save_prompt_ = !GetCreditCardSaveStrikeDatabase()->ShouldBlockFeature(
+        base::UTF16ToUTF8(upload_request_.card.LastFourDigits()));
+  }
 
 #if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_IOS)
   upload_request_.client_behavior_signals.push_back(
       ClientBehaviorConstants::kShowAccountEmailInLegalMessage);
+#else
+  if (base::FeatureList::IsEnabled(features::kAutofillEnableWalletBrandingV2)) {
+    upload_request_.client_behavior_signals.push_back(
+        ClientBehaviorConstants::kShowAccountEmailInLegalMessage);
+  }
 #endif
 
   // Check if we should request the CVC-inclusive legal message and if the user
@@ -581,21 +680,72 @@ void CreditCardSaveManager::AttemptToOfferCvcUploadSave(
     const CreditCard& card) {
   card_save_candidate_ = card;
   show_save_prompt_.reset();
+  save_card_prompt_offer_decision_.reset();
 
+  // This function also sets up the value of `save_card_prompt_offer_decision_`.
   show_save_prompt_ = !DetermineAndLogCvcSaveStrikeDatabaseBlockDecision();
 
-  if (!is_ios || show_save_prompt_.value_or(true)) {
-    // TODO(crbug.com/40931101): Refactor ShowSaveCreditCardToCloud to change
-    // legal_message_lines_ to optional.
-    payments_autofill_client().ShowSaveCreditCardToCloud(
-        card_save_candidate_, legal_message_lines_,
+  if (!is_mobile_build || show_save_prompt_.value_or(true)) {
+    payments::PaymentsAutofillClient::SaveCreditCardOptions options =
         payments::PaymentsAutofillClient::SaveCreditCardOptions()
             .with_show_prompt(show_save_prompt_.value())
             .with_card_save_type(
-                payments::PaymentsAutofillClient::CardSaveType::kCvcSaveOnly),
+                payments::PaymentsAutofillClient::CardSaveType::kCvcSaveOnly);
+    if (save_card_prompt_offer_decision_.has_value()) {
+      options = options.with_save_card_prompt_offer_decision(
+          save_card_prompt_offer_decision_.value());
+    }
+    // TODO(crbug.com/40931101): Refactor ShowSaveCreditCardToCloud to change
+    // legal_message_lines_ to optional.
+    payments_autofill_client().ShowSaveCreditCardToCloud(
+        card_save_candidate_, legal_message_lines_, options,
         base::BindOnce(&CreditCardSaveManager::OnUserDidDecideOnCvcUploadSave,
                        weak_ptr_factory_.GetWeakPtr()));
   }
+}
+
+bool CreditCardSaveManager::AttemptToOfferCardholderNameUpdate(
+    const CreditCard& card) {
+#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_IOS)
+  // The cardholder name update prompt is only available on Desktop.
+  return false;
+#else
+  // Only the cardholder name of an existing server card can be updated.
+  if (card.record_type() != CreditCard::RecordType::kMaskedServerCard ||
+      card.instrument_id() == 0) {
+    return false;
+  }
+
+  payments::MultipleRequestPaymentsNetworkInterface*
+      multiple_request_payments_network_interface =
+          payments_autofill_client()
+              .GetMultipleRequestPaymentsNetworkInterface();
+  if (!multiple_request_payments_network_interface) {
+    return false;
+  }
+
+  auto* cardholder_name_fix_flow_strike_db =
+      GetCardholderNameFixFlowStrikeDatabase();
+  if (!cardholder_name_fix_flow_strike_db ||
+      cardholder_name_fix_flow_strike_db->ShouldBlockFeature(
+          base::NumberToString(card.instrument_id()))) {
+    return false;
+  }
+
+  payments::GetDetailsForUpdateCardRequestDetails request_details;
+  request_details.app_locale = client_->GetAppLocale();
+  request_details.billing_customer_number =
+      payments::GetBillingCustomerId(payments_data_manager());
+  request_details.instrument_id = card.instrument_id();
+
+  // `card` is bound to the callback so that other save flows that run while
+  // the request is pending can't change which card the prompt is shown for.
+  multiple_request_payments_network_interface->GetDetailsForUpdateCard(
+      request_details,
+      base::BindOnce(&CreditCardSaveManager::OnDidGetDetailsForUpdateCard,
+                     weak_ptr_factory_.GetWeakPtr(), card));
+  return true;
+#endif  // BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_IOS)
 }
 
 bool CreditCardSaveManager::IsCreditCardUploadEnabled() {
@@ -726,6 +876,11 @@ CvcStorageStrikeDatabase* CreditCardSaveManager::GetCvcStorageStrikeDatabase() {
   return base::OptionalToPtr(cvc_storage_strike_database_);
 }
 
+CardholderNameFixFlowStrikeDatabase*
+CreditCardSaveManager::GetCardholderNameFixFlowStrikeDatabase() {
+  return base::OptionalToPtr(cardholder_name_fix_flow_strike_database_);
+}
+
 bool CreditCardSaveManager::
     DetermineAndLogCvcSaveStrikeDatabaseBlockDecision() {
   auto* cvc_storage_strike_db = GetCvcStorageStrikeDatabase();
@@ -742,16 +897,30 @@ bool CreditCardSaveManager::
 
   switch (decision) {
     case CvcStorageStrikeDatabase::kDoNotBlock:
+      if (base::FeatureList::IsEnabled(
+              features::kAutofillUpstreamEnforceStrikeDelay)) {
+        save_card_prompt_offer_decision_ = SaveCardPromptOffer::kShown;
+      }
       return false;
     case CvcStorageStrikeDatabase::kMaxStrikeLimitReached:
       autofill_metrics::LogSaveCvcPromptOfferMetric(
           SaveCardPromptOffer::kNotShownMaxStrikesReached, is_upload_save,
           /*is_reshow=*/false);
+      if (base::FeatureList::IsEnabled(
+              features::kAutofillUpstreamEnforceStrikeDelay)) {
+        save_card_prompt_offer_decision_ =
+            SaveCardPromptOffer::kNotShownMaxStrikesReached;
+      }
       return true;
     case CvcStorageStrikeDatabase::kRequiredDelayNotPassed:
       autofill_metrics::LogSaveCvcPromptOfferMetric(
           SaveCardPromptOffer::kNotShownRequiredDelay, is_upload_save,
           /*is_reshow=*/false);
+      if (base::FeatureList::IsEnabled(
+              features::kAutofillUpstreamEnforceStrikeDelay)) {
+        save_card_prompt_offer_decision_ =
+            SaveCardPromptOffer::kNotShownRequiredDelay;
+      }
       return true;
   }
 }
@@ -830,13 +999,37 @@ void CreditCardSaveManager::OnDidGetUploadDetails(
   }
 }
 
-void CreditCardSaveManager::OfferCardLocalSave() {
-#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_IOS)
-  bool is_mobile_build = true;
-#else
-  bool is_mobile_build = false;
-#endif  // #if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_IOS)
+void CreditCardSaveManager::OnDidGetDetailsForUpdateCard(
+    const CreditCard& card,
+    PaymentsRpcResult result,
+    const std::string& context_token) {
+  if (result != PaymentsRpcResult::kSuccess) {
+    return;
+  }
 
+  card_save_candidate_ = card;
+  update_card_request_details_ = payments::UpdateCardRequestDetails();
+  update_card_request_details_.context_token = context_token;
+  user_did_accept_cardholder_name_update_ = false;
+
+  payments::PaymentsAutofillClient::SaveCreditCardOptions options =
+      payments::PaymentsAutofillClient::SaveCreditCardOptions()
+          .with_show_prompt(true)
+          .with_card_save_type(payments::PaymentsAutofillClient::CardSaveType::
+                                   kCardholderNameUpdateOnly);
+  payments_autofill_client().ShowSaveCreditCardToCloud(
+      card_save_candidate_, LegalMessageLines(), options,
+      base::BindOnce(
+          &CreditCardSaveManager::OnUserDidDecideOnCardholderNameUpdate,
+          weak_ptr_factory_.GetWeakPtr(), card));
+  // Load risk data while the prompt is shown, so that the UpdateCard request
+  // can be sent as soon as the user accepts.
+  payments_autofill_client().LoadRiskData(
+      base::BindOnce(&CreditCardSaveManager::OnDidGetUpdateCardRiskData,
+                     weak_ptr_factory_.GetWeakPtr()));
+}
+
+void CreditCardSaveManager::OfferCardLocalSave() {
   payments::PaymentsAutofillClient::CardSaveType card_save_type =
       payments::PaymentsAutofillClient::CardSaveType::kCardSaveOnly;
   // Show `kCardSaveWithCvc` prompt if flag is on and CVC is not empty.
@@ -852,6 +1045,10 @@ void CreditCardSaveManager::OfferCardLocalSave() {
           .with_num_strikes(GetCreditCardSaveStrikeDatabase()->GetStrikes(
               base::UTF16ToUTF8(card_save_candidate_.LastFourDigits())))
           .with_card_save_type(card_save_type);
+  if (save_card_prompt_offer_decision_.has_value()) {
+    options = options.with_save_card_prompt_offer_decision(
+        save_card_prompt_offer_decision_.value());
+  }
 
   // If `show_save_prompt_` is false: 1) desktop builds will still offer save in
   // the omnibox but won't pop up the bubble, and 2) mobile builds will not show
@@ -866,12 +1063,21 @@ void CreditCardSaveManager::OfferCardLocalSave() {
         base::BindOnce(&CreditCardSaveManager::OnUserDidDecideOnLocalSave,
                        weak_ptr_factory_.GetWeakPtr()));
   }
-  if (show_save_prompt_.has_value()) {
+  if (save_card_prompt_offer_decision_.has_value()) {
+    LogPromptOfferMetricForCreditCardSave(
+        save_card_prompt_offer_decision_.value(),
+        /*is_upload_save=*/false, options);
+    if (save_card_prompt_offer_decision_.value() !=
+        SaveCardPromptOffer::kShown) {
+      autofill_metrics::LogCreditCardSaveNotOfferedDueToStrikeDatabaseMetric(
+          AutofillMetrics::SaveTypeMetric::LOCAL);
+    }
+  } else if (show_save_prompt_.has_value()) {
     if (show_save_prompt_.value()) {
       LogPromptOfferMetricForCreditCardSave(SaveCardPromptOffer::kShown,
                                             /*is_upload_save=*/false);
     } else if (!show_save_prompt_.value()) {
-      autofill_metrics::LogCreditCardSaveNotOfferedDueToMaxStrikesMetric(
+      autofill_metrics::LogCreditCardSaveNotOfferedDueToStrikeDatabaseMetric(
           AutofillMetrics::SaveTypeMetric::LOCAL);
       LogPromptOfferMetricForCreditCardSave(
           SaveCardPromptOffer::kNotShownMaxStrikesReached,
@@ -881,25 +1087,24 @@ void CreditCardSaveManager::OfferCardLocalSave() {
 }
 
 void CreditCardSaveManager::OfferCvcLocalSave() {
-  if (!is_ios || show_save_prompt_.value_or(true)) {
-    payments_autofill_client().ShowSaveCreditCardLocally(
-        card_save_candidate_,
+  if (!is_mobile_build || show_save_prompt_.value_or(true)) {
+    payments::PaymentsAutofillClient::SaveCreditCardOptions options =
         payments::PaymentsAutofillClient::SaveCreditCardOptions()
             .with_show_prompt(show_save_prompt_.value_or(false))
             .with_card_save_type(
-                payments::PaymentsAutofillClient::CardSaveType::kCvcSaveOnly),
+                payments::PaymentsAutofillClient::CardSaveType::kCvcSaveOnly);
+    if (save_card_prompt_offer_decision_.has_value()) {
+      options = options.with_save_card_prompt_offer_decision(
+          save_card_prompt_offer_decision_.value());
+    }
+    payments_autofill_client().ShowSaveCreditCardLocally(
+        card_save_candidate_, options,
         base::BindOnce(&CreditCardSaveManager::OnUserDidDecideOnCvcLocalSave,
                        weak_ptr_factory_.GetWeakPtr()));
   }
 }
 
 void CreditCardSaveManager::OfferCardUploadSave(ukm::SourceId ukm_source_id) {
-#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_IOS)
-  bool is_mobile_build = true;
-#else
-  bool is_mobile_build = false;
-#endif  // #if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_IOS)
-
   payments::PaymentsAutofillClient::CardSaveType card_save_type =
       payments::PaymentsAutofillClient::CardSaveType::kCardSaveOnly;
   // Show `kCardSaveWithCvc` prompt if flag is on and CVC is not empty.
@@ -923,6 +1128,8 @@ void CreditCardSaveManager::OfferCardUploadSave(ukm::SourceId ukm_source_id) {
   payments::PaymentsAutofillClient::SaveCreditCardOptions options =
       payments::PaymentsAutofillClient::SaveCreditCardOptions()
           .with_has_multiple_legal_lines(legal_message_lines_.size() > 1)
+          .with_legal_lines_mention_personalization(
+              DoLegalMessageLinesMentionPersonalization())
           .with_should_request_name_from_user(should_request_name_from_user_)
           .with_should_request_expiration_date_from_user(
               should_request_expiration_date_from_user_)
@@ -932,6 +1139,10 @@ void CreditCardSaveManager::OfferCardUploadSave(ukm::SourceId ukm_source_id) {
           .with_num_strikes(GetCreditCardSaveStrikeDatabase()->GetStrikes(
               base::UTF16ToUTF8(upload_request_.card.LastFourDigits())))
           .with_card_save_type(card_save_type);
+  if (save_card_prompt_offer_decision_.has_value()) {
+    options = options.with_save_card_prompt_offer_decision(
+        save_card_prompt_offer_decision_.value());
+  }
 
   // If |show_save_prompt_|'s value is false, desktop builds will still offer
   // save in the omnibox without popping-up the bubble. Mobile builds, however,
@@ -963,12 +1174,21 @@ void CreditCardSaveManager::OfferCardUploadSave(ukm::SourceId ukm_source_id) {
         autofill_metrics::UPLOAD_NOT_OFFERED_MAX_STRIKES_ON_MOBILE;
   }
   LogCardUploadDecisions(ukm_source_id, upload_decision_metrics_);
-  if (show_save_prompt_.has_value()) {
+  if (save_card_prompt_offer_decision_.has_value()) {
+    LogPromptOfferMetricForCreditCardSave(
+        save_card_prompt_offer_decision_.value(),
+        /*is_upload_save=*/true, options);
+    if (save_card_prompt_offer_decision_.value() !=
+        SaveCardPromptOffer::kShown) {
+      autofill_metrics::LogCreditCardSaveNotOfferedDueToStrikeDatabaseMetric(
+          AutofillMetrics::SaveTypeMetric::SERVER);
+    }
+  } else if (show_save_prompt_.has_value()) {
     if (show_save_prompt_.value()) {
       LogPromptOfferMetricForCreditCardSave(SaveCardPromptOffer::kShown,
                                             /*is_upload_save=*/true);
     } else if (!show_save_prompt_.value()) {
-      autofill_metrics::LogCreditCardSaveNotOfferedDueToMaxStrikesMetric(
+      autofill_metrics::LogCreditCardSaveNotOfferedDueToStrikeDatabaseMetric(
           AutofillMetrics::SaveTypeMetric::SERVER);
       LogPromptOfferMetricForCreditCardSave(
           SaveCardPromptOffer::kNotShownMaxStrikesReached,
@@ -1377,6 +1597,100 @@ void CreditCardSaveManager::OnUserDidDecideOnCvcUploadSave(
   }
 }
 
+void CreditCardSaveManager::OnUserDidDecideOnCardholderNameUpdate(
+    const CreditCard& card,
+    SaveCardOfferUserDecision user_decision,
+    const payments::PaymentsAutofillClient::UserProvidedCardDetails&
+        user_provided_card_details) {
+  auto* cardholder_name_fix_flow_strike_db =
+      GetCardholderNameFixFlowStrikeDatabase();
+  const std::string strike_id = base::NumberToString(card.instrument_id());
+  switch (user_decision) {
+    case SaveCardOfferUserDecision::kAccepted:
+      if (cardholder_name_fix_flow_strike_db) {
+        cardholder_name_fix_flow_strike_db->ClearStrikes(strike_id);
+      }
+      update_card_request_details_.instrument_id = card.instrument_id();
+      update_card_request_details_.cardholder_name =
+          user_provided_card_details.cardholder_name;
+      update_card_request_details_.cvc = card.cvc();
+      user_did_accept_cardholder_name_update_ = true;
+      // Populating risk data and showing the prompt occur asynchronously. If
+      // the risk data has already been loaded, send the update request.
+      // Otherwise, let OnDidGetUpdateCardRiskData() send it.
+      if (!update_card_request_details_.risk_data.empty()) {
+        SendUpdateCardRequest();
+      }
+      break;
+    case SaveCardOfferUserDecision::kDeclined:
+      // If the user explicitly declined the prompt, add the max number of
+      // strikes so that the prompt is not offered again for this card.
+      if (cardholder_name_fix_flow_strike_db) {
+        int strike_difference =
+            cardholder_name_fix_flow_strike_db->GetMaxStrikesLimit() -
+            cardholder_name_fix_flow_strike_db->GetStrikes(strike_id);
+        if (strike_difference > 0) {
+          cardholder_name_fix_flow_strike_db->AddStrikes(
+              /*strikes_increase=*/strike_difference, /*id=*/strike_id);
+        }
+      }
+      break;
+    case SaveCardOfferUserDecision::kIgnored:
+      // The prompt was closed without accepting or declining.
+      if (cardholder_name_fix_flow_strike_db) {
+        cardholder_name_fix_flow_strike_db->AddStrike(strike_id);
+      }
+      break;
+  }
+}
+
+void CreditCardSaveManager::OnDidGetUpdateCardRiskData(
+    const std::string& risk_data) {
+  update_card_request_details_.risk_data = risk_data;
+  // Populating risk data and showing the prompt occur asynchronously. If the
+  // user has already accepted the prompt, send the update request.
+  if (user_did_accept_cardholder_name_update_) {
+    SendUpdateCardRequest();
+  }
+}
+
+void CreditCardSaveManager::SendUpdateCardRequest() {
+  user_did_accept_cardholder_name_update_ = false;
+  payments::MultipleRequestPaymentsNetworkInterface*
+      multiple_request_payments_network_interface =
+          payments_autofill_client()
+              .GetMultipleRequestPaymentsNetworkInterface();
+  if (!multiple_request_payments_network_interface) {
+    return;
+  }
+
+  update_card_request_details_.app_locale = client_->GetAppLocale();
+  update_card_request_details_.billing_customer_number =
+      payments::GetBillingCustomerId(payments_data_manager());
+  multiple_request_payments_network_interface->UpdateCard(
+      update_card_request_details_,
+      base::BindOnce(&CreditCardSaveManager::OnDidUpdateCard,
+                     weak_ptr_factory_.GetWeakPtr(),
+                     update_card_request_details_.instrument_id));
+}
+
+void CreditCardSaveManager::OnDidUpdateCard(int64_t instrument_id,
+                                            PaymentsRpcResult result) {
+  if (result != PaymentsRpcResult::kSuccess) {
+    if (auto* cardholder_name_fix_flow_strike_db =
+            GetCardholderNameFixFlowStrikeDatabase()) {
+      cardholder_name_fix_flow_strike_db->AddStrike(
+          base::NumberToString(instrument_id));
+    }
+  }
+
+  // Show the success or failure confirmation. On success, the updated
+  // cardholder name is synced down to the masked server card data, so no local
+  // update is needed here.
+  payments_autofill_client().CreditCardUploadCompleted(
+      result, /*on_confirmation_closed_callback=*/std::nullopt);
+}
+
 #if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_IOS)
 void CreditCardSaveManager::OnUserDidAcceptAccountNameFixFlow(
     const std::u16string& cardholder_name) {
@@ -1650,12 +1964,6 @@ void CreditCardSaveManager::LogSaveCardRequestExpirationDateReasonMetric() {
 }
 
 bool CreditCardSaveManager::ShouldRequestCvcInclusiveLegalMessage() const {
-  // If the main CVC storage feature is disabled, we should never request the
-  // CVC-inclusive legal message.
-  if (!base::FeatureList::IsEnabled(
-          features::kAutofillEnableCvcStorageAndFilling)) {
-    return false;
-  }
 #if BUILDFLAG(IS_IOS)
   // On iOS, we request the CVC-inclusive message if a CVC is already present,
   // or if the save prompt will be the infobar and detail page flow, where a CVC
@@ -1668,7 +1976,7 @@ bool CreditCardSaveManager::ShouldRequestCvcInclusiveLegalMessage() const {
       base::UTF16ToUTF8(upload_request_.card.LastFourDigits()));
   // Since this code is only reached when no CVC was found on the form,
   // the save type is kCardSaveOnly.
-  return !autofill::ShouldShowSaveCardBottomSheet(
+  return !ShouldShowSaveCardBottomSheet(
       payments::PaymentsAutofillClient::CardSaveType::kCardSaveOnly,
       payments::PaymentsAutofillClient::SourceFeature::
           kOfferSaveAfterFormSubmit,
@@ -1684,6 +1992,23 @@ bool CreditCardSaveManager::ShouldRequestCvcInclusiveLegalMessage() const {
 bool CreditCardSaveManager::IsCvcSaveFlowAllowed() const {
   return client_->IsCvcSavingSupported() &&
          payments_data_manager().IsPaymentCvcStorageEnabled();
+}
+
+bool CreditCardSaveManager::DoLegalMessageLinesMentionPersonalization() const {
+  if (!base::FeatureList::IsEnabled(
+          features::kAutofillParseLegalMessageLines)) {
+    return false;
+  }
+
+  base::i18n::FixedPatternStringSearchIgnoringCaseAndAccents searcher(
+      u"personalization");
+  for (LegalMessageLine line : legal_message_lines_) {
+    if (searcher.Search(line.text(), /*match_index=*/nullptr,
+                        /*match_length=*/nullptr)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 PaymentsDataManager& CreditCardSaveManager::payments_data_manager() {

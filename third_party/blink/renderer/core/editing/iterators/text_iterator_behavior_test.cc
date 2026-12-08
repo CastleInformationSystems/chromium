@@ -21,10 +21,6 @@ TEST(TextIteratorBehaviorTest, Basic) {
 
 TEST(TextIteratorBehaviorTest, Values) {
   EXPECT_TRUE(TextIteratorBehavior::Builder()
-                  .SetDoesNotBreakAtReplacedElement(true)
-                  .Build()
-                  .DoesNotBreakAtReplacedElement());
-  EXPECT_TRUE(TextIteratorBehavior::Builder()
                   .SetEmitsCharactersBetweenAllVisiblePositions(true)
                   .Build()
                   .EmitsCharactersBetweenAllVisiblePositions());
@@ -61,10 +57,6 @@ TEST(TextIteratorBehaviorTest, Values) {
                   .Build()
                   .ForSelectionToString());
   EXPECT_TRUE(TextIteratorBehavior::Builder()
-                  .SetForWindowFind(true)
-                  .Build()
-                  .ForWindowFind());
-  EXPECT_TRUE(TextIteratorBehavior::Builder()
                   .SetIgnoresStyleVisibility(true)
                   .Build()
                   .IgnoresStyleVisibility());
@@ -81,9 +73,9 @@ TEST(TextIteratorBehaviorTest, Values) {
                   .Build()
                   .SuppressesExtraNewlineEmission());
   EXPECT_TRUE(TextIteratorBehavior::Builder()
-                  .SetIgnoresCSSTextTransforms(true)
+                  .SetIgnoresCssTextTransforms(true)
                   .Build()
-                  .IgnoresCSSTextTransforms());
+                  .IgnoresCssTextTransforms());
 }
 
 }  // namespace blink

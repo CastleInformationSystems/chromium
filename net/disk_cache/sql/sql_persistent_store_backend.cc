@@ -16,6 +16,7 @@
 #include "base/debug/dump_without_crashing.h"
 #include "base/files/file_util.h"
 #include "base/functional/bind.h"
+#include "base/functional/callback_helpers.h"
 #include "base/memory/ref_counted.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/memory/weak_ptr.h"
@@ -28,7 +29,6 @@
 #include "base/strings/strcat.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/sys_byteorder.h"
-#include "base/system/sys_info.h"
 #include "base/time/time.h"
 #include "base/timer/elapsed_timer.h"
 #include "base/trace_event/trace_event.h"
@@ -54,7 +54,6 @@
 
 namespace disk_cache {
 
-using disk_cache_sql_queries::GetQuery;
 using disk_cache_sql_queries::Query;
 
 using Error = SqlPersistentStore::Error;
@@ -64,15 +63,15 @@ using ResIdAndShardId = SqlPersistentStore::ResIdAndShardId;
 using StoreStatus = SqlPersistentStore::StoreStatus;
 using EntryInfoWithKeyAndIterator =
     SqlPersistentStore::EntryInfoWithKeyAndIterator;
-using ResIdList = SqlPersistentStore::ResIdList;
+using HashAndResIdList = SqlPersistentStore::HashAndResIdList;
 using EntryInfoOrError = SqlPersistentStore::EntryInfoOrError;
 using EntryInfoOrErrorAndStoreStatus =
     SqlPersistentStore::EntryInfoOrErrorAndStoreStatus;
-using OptionalEntryInfoOrError = SqlPersistentStore::OptionalEntryInfoOrError;
+
 using ErrorAndStoreStatus = SqlPersistentStore::ErrorAndStoreStatus;
-using ResIdListOrErrorAndStoreStatus =
-    SqlPersistentStore::ResIdListOrErrorAndStoreStatus;
-using ResIdListOrError = SqlPersistentStore::ResIdListOrError;
+using HashAndResIdListOrErrorAndStoreStatus =
+    SqlPersistentStore::HashAndResIdListOrErrorAndStoreStatus;
+using HashAndResIdListOrError = SqlPersistentStore::HashAndResIdListOrError;
 using ResIdOrError = SqlPersistentStore::ResIdOrError;
 using ResIdOrErrorAndStoreStatus =
     SqlPersistentStore::ResIdOrErrorAndStoreStatus;
@@ -84,9 +83,7 @@ using OptionalEntryInfoWithKeyAndIterator =
 
 using InMemoryIndexAndDoomedResIds =
     SqlPersistentStore::InMemoryIndexAndDoomedResIds;
-using EvictionResultOrError = SqlPersistentStore::EvictionResultOrError;
-using EvictionResultOrErrorAndStoreStatus =
-    SqlPersistentStore::EvictionResultOrErrorAndStoreStatus;
+
 namespace {
 
 bool IsBlobSizeValid(int64_t blob_start,
@@ -119,12 +116,13 @@ void PopulateTraceDetails(const EntryInfo& entry_info,
   dict.Add("head_size", entry_info.head ? entry_info.head->size() : 0);
   dict.Add("opened", entry_info.opened);
 }
-void PopulateTraceDetails(const std::optional<EntryInfo>& entry_info,
+
+void PopulateTraceDetails(const SqlPersistentStore::EntryMetadata& metadata,
                           perfetto::TracedDictionary& dict) {
-  if (entry_info) {
-    PopulateTraceDetails(*entry_info, dict);
-  } else {
-    dict.Add("entry_info", "not found");
+  dict.Add("res_id", metadata.res_id.value());
+  dict.Add("last_used", metadata.last_used);
+  if (metadata.bytes_usage) {
+    dict.Add("bytes_usage", *metadata.bytes_usage);
   }
 }
 void PopulateTraceDetails(const RangeResult& range_result,
@@ -154,19 +152,15 @@ void PopulateTraceDetails(
     dict.Add("entry_info", "not found");
   }
 }
-void PopulateTraceDetails(const ResIdList& result,
-                          perfetto::TracedDictionary& dict) {
-  dict.Add("doomed_entry_count", result.size());
+void PopulateTraceDetails(
+    const SqlPersistentStore::DeleteLiveEntryResult& result,
+    perfetto::TracedDictionary& dict) {
+  dict.Add("doomed_entry_count", result.deleted_hash_and_res_ids.size());
 }
 void PopulateTraceDetails(const InMemoryIndexAndDoomedResIds& result,
                           perfetto::TracedDictionary& dict) {
   dict.Add("index_size", result.index.size());
   dict.Add("doomed_entry_count", result.doomed_entry_res_ids.size());
-}
-void PopulateTraceDetails(const SqlPersistentStore::EvictionResult& result,
-                          perfetto::TracedDictionary& dict) {
-  dict.Add("deleted", result.deleted_res_ids.size());
-  dict.Add("pending", result.pending_eviction_targets.size());
 }
 void PopulateTraceDetails(Error error,
                           const StoreStatus& store_status,
@@ -186,36 +180,6 @@ void PopulateTraceDetails(const base::expected<ResultType, Error>& result,
   PopulateTraceDetails(store_status, dict);
 }
 
-// A helper function to record the time delay from posting a task to its
-// execution.
-void RecordPostingDelay(std::string_view method_name,
-                        base::TimeDelta posting_delay) {
-  base::UmaHistogramMicrosecondsTimes(
-      base::StrCat(
-          {kSqlDiskCacheBackendHistogramPrefix, method_name, ".PostingDelay"}),
-      posting_delay);
-}
-
-// Records timing and result histograms for a backend method. This logs the
-// method's duration to ".SuccessTime" or ".FailureTime" histograms and the
-// `Error` code to a ".Result" histogram.
-void RecordTimeAndErrorResultHistogram(std::string_view method_name,
-                                       base::TimeDelta posting_delay,
-                                       base::TimeDelta time_delta,
-                                       Error error,
-                                       bool corruption_detected) {
-  RecordPostingDelay(method_name, posting_delay);
-  base::UmaHistogramMicrosecondsTimes(
-      base::StrCat({kSqlDiskCacheBackendHistogramPrefix, method_name,
-                    error == Error::kOk ? ".SuccessTime" : ".FailureTime",
-                    corruption_detected ? "WithCorruption" : ""}),
-      time_delta);
-  base::UmaHistogramEnumeration(
-      base::StrCat({kSqlDiskCacheBackendHistogramPrefix, method_name,
-                    corruption_detected ? ".ResultWithCorruption" : ".Result"}),
-      error);
-}
-
 int32_t CalculateCheckSum(base::span<const uint8_t> data,
                           CacheEntryKey::Hash key_hash) {
   // Add key_hash in network order to the CRC calculation to ensure it can be
@@ -227,14 +191,33 @@ int32_t CalculateCheckSum(base::span<const uint8_t> data,
   return static_cast<int32_t>(crc32_value);
 }
 
+std::optional<SqlSharedCacheResourceId> GetSharedCacheResourceIdFromStatement(
+    sql::Statement& statement,
+    int db_id_column,
+    int row_id_column) {
+  int64_t db_id = statement.ColumnInt64(db_id_column);
+  int64_t row_id = statement.ColumnInt64(row_id_column);
+  if (db_id != 0 && row_id != 0) {
+    return SqlSharedCacheResourceId{SqlSharedCacheDbId(db_id),
+                                    SqlSharedCacheRowId(row_id)};
+  }
+  return std::nullopt;
+}
+
 // Sets up the database schema and indexes.
-[[nodiscard]] bool InitSchema(sql::Database& db) {
-  if (!db.Execute(GetQuery(Query::kInitSchema_CreateTableResources)) ||
-      !db.Execute(GetQuery(Query::kInitSchema_CreateTableBlobs)) ||
-      !db.Execute(GetQuery(Query::kIndex_ResourcesCacheKeyHashDoomed)) ||
-      !db.Execute(GetQuery(Query::kIndex_LiveResourcesLastUsed)) ||
-      !db.Execute(GetQuery(Query::kIndex_LiveResourcesHints)) ||
-      !db.Execute(GetQuery(Query::kIndex_BlobsResIdStart))) {
+[[nodiscard]] bool InitSchema(sql::Database& db, bool shared_cache_enabled) {
+  if (!db.Execute(disk_cache_sql_queries::GetQuery(
+          Query::kInitSchema_CreateTableResources, shared_cache_enabled)) ||
+      !db.Execute(disk_cache_sql_queries::GetQuery(
+          Query::kInitSchema_CreateTableBlobs, shared_cache_enabled)) ||
+      !db.Execute(disk_cache_sql_queries::GetQuery(
+          Query::kIndex_ResourcesCacheKeyHashDoomed, shared_cache_enabled)) ||
+      !db.Execute(disk_cache_sql_queries::GetQuery(
+          Query::kIndex_LiveResourcesLastUsed, shared_cache_enabled)) ||
+      !db.Execute(disk_cache_sql_queries::GetQuery(
+          Query::kIndex_LiveResourcesHints, shared_cache_enabled)) ||
+      !db.Execute(disk_cache_sql_queries::GetQuery(
+          Query::kIndex_BlobsResIdStart, shared_cache_enabled))) {
     return false;
   }
   return true;
@@ -259,45 +242,91 @@ bool IsBrowserIdle() {
       performance_scenarios::kDefaultIdleScenarios);
 }
 
-class MonitoredVectorIOBuffer : public net::IOBuffer {
- public:
-  MonitoredVectorIOBuffer(base::span<const uint8_t> data,
-                          scoped_refptr<SqlReadCacheMemoryMonitor> monitor)
-      : monitor_(std::move(monitor)), vector_(data.begin(), data.end()) {
-    SetSpan(vector_);
+uint64_t CalculateSortValue(uint64_t time_since_last_used,
+                            uint64_t bytes_usage,
+                            bool is_high_priority,
+                            bool prioritized_caching_enabled,
+                            uint64_t caching_prioritization_period_in_seconds,
+                            int caching_prioritization_factor) {
+  uint64_t sort_value = base::ClampMul(
+      time_since_last_used,
+      base::ClampAdd(bytes_usage, kSqlBackendStaticResourceSize));
+  if (prioritized_caching_enabled &&
+      time_since_last_used < caching_prioritization_period_in_seconds &&
+      is_high_priority) {
+    sort_value /= caching_prioritization_factor;
   }
+  return sort_value;
+}
 
- private:
-  ~MonitoredVectorIOBuffer() override {
-    ClearSpan();
-    if (monitor_) {
-      monitor_->ReleaseBytes(vector_.size());
-    }
+void SortAndFilterCandidates(
+    EvictionCandidateAggregator::EvictionCandidateList& candidates,
+    int64_t size_to_be_removed) {
+  std::sort(
+      candidates.begin(), candidates.end(),
+      [](const auto& a, const auto& b) { return a.sort_value > b.sort_value; });
+  base::ClampedNumeric<int64_t> candidates_total_size = 0;
+  auto it = candidates.begin();
+  while (it != candidates.end() && size_to_be_removed > candidates_total_size) {
+    candidates_total_size += it->entry_size_with_overhead;
+    ++it;
   }
-
-  scoped_refptr<SqlReadCacheMemoryMonitor> monitor_;
-  std::vector<uint8_t> vector_;
-};
+  candidates.erase(it, candidates.end());
+}
 
 }  // namespace
+
+void SqlPersistentStore::Backend::RecordPostingDelay(
+    std::string_view method_name,
+    base::TimeDelta posting_delay) {
+  if (reduce_uma_) {
+    return;
+  }
+  base::UmaHistogramMicrosecondsTimes(
+      base::StrCat(
+          {kSqlDiskCacheBackendHistogramPrefix, method_name, ".PostingDelay"}),
+      posting_delay);
+}
+
+void SqlPersistentStore::Backend::RecordTimeAndErrorResultHistogram(
+    std::string_view method_name,
+    base::TimeDelta posting_delay,
+    base::TimeDelta time_delta,
+    Error error,
+    bool corruption_detected) {
+  if (reduce_uma_) {
+    return;
+  }
+  RecordPostingDelay(method_name, posting_delay);
+  base::UmaHistogramMicrosecondsTimes(
+      base::StrCat({kSqlDiskCacheBackendHistogramPrefix, method_name,
+                    error == Error::kOk ? ".SuccessTime" : ".FailureTime",
+                    corruption_detected ? "WithCorruption" : ""}),
+      time_delta);
+  base::UmaHistogramEnumeration(
+      base::StrCat({kSqlDiskCacheBackendHistogramPrefix, method_name,
+                    corruption_detected ? ".ResultWithCorruption" : ".Result"}),
+      error);
+}
 
 SqlPersistentStore::Backend::Backend(
     ShardId shard_id,
     const base::FilePath& path,
     net::CacheType type,
+    bool shared_cache_enabled,
     scoped_refptr<SqlReadCacheMemoryMonitor> read_cache_memory_monitor)
     : shard_id_(shard_id),
       path_(path),
       type_(type),
+      shared_cache_enabled_(shared_cache_enabled),
       read_cache_memory_monitor_(std::move(read_cache_memory_monitor)),
+      reduce_uma_(net::features::kSqlDiskCacheReduceUma.Get()),
       db_(sql::DatabaseOptions()
 #if BUILDFLAG(IS_WIN)
               .set_exclusive_database_file_lock(true)
 #endif  // IS_WIN
-              .set_preload(net::features::kSqlDiskCachePreloadDatabase.Get())
-              .set_wal_mode(true)
-              .set_no_sync_on_wal_mode(
-                  net::features::kSqlDiskCacheSynchronousOff.Get())
+              .set_wal_mode(net::features::kSqlDiskCacheWalMode.Get())
+              .set_no_sync(net::features::kSqlDiskCacheSynchronousOff.Get())
               .set_wal_commit_callback(base::BindRepeating(
                   &Backend::OnCommitCallback,
                   // This callback is only called while the `db_` instance
@@ -328,11 +357,50 @@ Error SqlPersistentStore::Backend::CheckDatabaseStatus() {
   return Error::kOk;
 }
 
+SqlPersistentStore::Error
+SqlPersistentStore::Backend::CheckOrInitializeSharedCacheEnabledMetadata(
+    bool is_new_db) {
+  // Ensure that the database's recorded `shared_cache_enabled` setting matches
+  // the current `shared_cache_enabled_` setting.
+  if (is_new_db) {
+    // For newly created databases, record the current `shared_cache_enabled_`
+    // state.
+    if (!meta_table_.SetValue(kSqlBackendMetaTableKeySharedCacheEnabled,
+                              shared_cache_enabled_ ? 1 : 0)) {
+      return Error::kFailedToSetSharedCacheEnabledMetadata;
+    }
+  } else {
+    // For existing databases, check if the recorded state matches current
+    // settings.
+    int64_t recorded_shared_cache_enabled = 0;
+    const bool has_shared_cache_key =
+        meta_table_.GetValue(kSqlBackendMetaTableKeySharedCacheEnabled,
+                             &recorded_shared_cache_enabled);
+
+    // Legacy databases without the key are assumed to have shared cache
+    // disabled (0).
+    const bool was_shared_cache_enabled =
+        has_shared_cache_key && (recorded_shared_cache_enabled != 0);
+
+    if (was_shared_cache_enabled != shared_cache_enabled_) {
+      return Error::kSharedCacheEnabledMismatch;
+    }
+
+    // Populate the missing metadata key in legacy databases for future lookups.
+    if (!has_shared_cache_key) {
+      if (!meta_table_.SetValue(kSqlBackendMetaTableKeySharedCacheEnabled, 0)) {
+        return Error::kFailedToSetSharedCacheEnabledMetadata;
+      }
+    }
+  }
+  return Error::kOk;
+}
+
 SqlPersistentStore::InitResultOrError SqlPersistentStore::Backend::Initialize(
     int64_t user_max_bytes,
     base::TimeTicks start_time) {
   const base::TimeDelta posting_delay = base::TimeTicks::Now() - start_time;
-  TRACE_EVENT_BEGIN0("disk_cache", "SqlBackend.Initialize");
+  TRACE_EVENT_BEGIN("disk_cache", "SqlBackend.Initialize");
   base::ElapsedTimer timer;
   CHECK(!db_init_status_.has_value());
   bool corruption_detected = false;
@@ -346,9 +414,7 @@ SqlPersistentStore::InitResultOrError SqlPersistentStore::Backend::Initialize(
     result_max_bytes =
         user_max_bytes > 0
             ? user_max_bytes
-            : PreferredCacheSize(
-                  base::SysInfo::AmountOfFreeDiskSpace(path_).value_or(-1),
-                  type_);
+            : disk_cache::PreferredCacheSizeForPath(path_, type_).InBytes();
   }
   std::optional<InMemoryIndexAndDoomedResIds> in_memory_data;
   if (net::features::kSqlDiskCacheLoadIndexOnInit.Get()) {
@@ -360,12 +426,11 @@ SqlPersistentStore::InitResultOrError SqlPersistentStore::Backend::Initialize(
   RecordTimeAndErrorResultHistogram("Initialize", posting_delay,
                                     timer.Elapsed(), *db_init_status_,
                                     corruption_detected);
-  TRACE_EVENT_END1("disk_cache", "SqlBackend.Initialize", "result",
-                   [&](perfetto::TracedValue trace_context) {
-                     auto dict = std::move(trace_context).WriteDictionary();
-                     PopulateTraceDetails(*db_init_status_, store_status_,
-                                          dict);
-                   });
+  TRACE_EVENT_END("disk_cache", "result",
+                  [&](perfetto::TracedValue trace_context) {
+                    auto dict = std::move(trace_context).WriteDictionary();
+                    PopulateTraceDetails(*db_init_status_, store_status_, dict);
+                  });
   MaybeCrashIfCorrupted(corruption_detected);
   return *db_init_status_ == Error::kOk
              ? InitResultOrError(InitResult(
@@ -405,6 +470,21 @@ Error SqlPersistentStore::Backend::InitializeInternal(
     return Error::kFailedToRazeIncompatibleDatabase;
   }
 
+  const bool is_new_db = !sql::MetaTable::DoesTableExist(&db_);
+  if (is_new_db && net::features::kSqlDiskCacheIncrementalVacuum.Get()) {
+    if (!db_.Execute("PRAGMA auto_vacuum = INCREMENTAL")) {
+      return Error::kFailedToSetAutoVacuum;
+    }
+    if (net::features::kSqlDiskCacheWalMode.Get()) {
+      // In WAL mode, db_.Open() internally executes "PRAGMA journal_mode =
+      // WAL", which writes WAL metadata to the database header. After this
+      // write, SQLite silently ignores subsequent auto_vacuum changes. We must
+      // run VACUUM here to force SQLite to apply the incremental vacuum setting
+      // and rewrite the header.
+      std::ignore = db_.Vacuum();
+    }
+  }
+
   // Ensures atomicity of initialization: either all schema setup and metadata
   // writes succeed, or all are rolled back, preventing an inconsistent state.
   sql::Transaction transaction(&db_);
@@ -412,9 +492,9 @@ Error SqlPersistentStore::Backend::InitializeInternal(
     return Error::kFailedToStartTransaction;
   }
 
-  if (!sql::MetaTable::DoesTableExist(&db_)) {
+  if (is_new_db) {
     // Initialize the database schema.
-    if (!InitSchema(db_)) {
+    if (!InitSchema(db_, shared_cache_enabled_)) {
       return Error::kFailedToInitializeSchema;
     }
   }
@@ -423,6 +503,11 @@ Error SqlPersistentStore::Backend::InitializeInternal(
   if (!meta_table_.Init(&db_, kSqlBackendCurrentDatabaseVersion,
                         kSqlBackendCompatibleDatabaseVersion)) {
     return Error::kFailedToInitializeMetaTable;
+  }
+
+  if (Error error = CheckOrInitializeSharedCacheEnabledMetadata(is_new_db);
+      error != Error::kOk) {
+    return error;
   }
 
   int64_t tmp_entry_count = 0;
@@ -446,21 +531,37 @@ Error SqlPersistentStore::Backend::InitializeInternal(
 
   store_status_.entry_count = static_cast<int32_t>(tmp_entry_count);
 
-  return transaction.Commit() ? Error::kOk : Error::kFailedToCommitTransaction;
+  if (!transaction.Commit()) {
+    return Error::kFailedToCommitTransaction;
+  }
+
+  {
+    sql::Statement statement(db_.GetReadonlyStatement("PRAGMA auto_vacuum"));
+    if (statement.Step() && statement.ColumnInt(0) == 2) {
+      incremental_vacuum_enabled_ = true;
+    }
+  }
+
+  return Error::kOk;
 }
 
 void SqlPersistentStore::Backend::DatabaseErrorCallback(
     int error,
     sql::Statement* statement) {
   TRACE_EVENT("disk_cache", "SqlBackend.Error", "error", error);
-  sql::UmaHistogramSqliteResult(
-      base::StrCat({kSqlDiskCacheBackendHistogramPrefix, "SqliteError"}),
-      error);
+  if (!reduce_uma_) {
+    sql::UmaHistogramSqliteResult(
+        base::StrCat({kSqlDiskCacheBackendHistogramPrefix, "SqliteError"}),
+        error);
+  }
   // For the HTTP Cache, a kFullDisk error is not recoverable and freeing up
   // disk space is the best course of action. So, we treat it as a catastrophic
   // error to raze the database.
+  // kConstraintUnique is also treated as catastrophic here because UMA data
+  // suggests it is often a symptom of file corruption.
   if ((sql::IsErrorCatastrophic(error) ||
-       error == static_cast<int>(sql::SqliteErrorCode::kFullDisk)) &&
+       error == static_cast<int>(sql::SqliteErrorCode::kFullDisk) ||
+       error == static_cast<int>(sql::SqliteErrorCode::kConstraintUnique)) &&
       db_.is_open()) {
     // Normally this will poison the database, causing any subsequent operations
     // to silently fail without any side effects. However, if RazeAndPoison() is
@@ -479,23 +580,23 @@ EntryInfoOrErrorAndStoreStatus SqlPersistentStore::Backend::OpenOrCreateEntry(
     const CacheEntryKey& key,
     base::TimeTicks start_time) {
   const base::TimeDelta posting_delay = base::TimeTicks::Now() - start_time;
-  TRACE_EVENT_BEGIN1("disk_cache", "SqlBackend.OpenOrCreateEntry", "data",
-                     [&](perfetto::TracedValue trace_context) {
-                       auto dict = std::move(trace_context).WriteDictionary();
-                       dict.Add("key", key.string());
-                       PopulateTraceDetails(store_status_, dict);
-                     });
+  TRACE_EVENT_BEGIN("disk_cache", "SqlBackend.OpenOrCreateEntry", "data",
+                    [&](perfetto::TracedValue trace_context) {
+                      auto dict = std::move(trace_context).WriteDictionary();
+                      dict.Add("key", key.string());
+                      PopulateTraceDetails(store_status_, dict);
+                    });
   base::ElapsedTimer timer;
   bool corruption_detected = false;
   auto result = OpenOrCreateEntryInternal(key, corruption_detected);
   RecordTimeAndErrorResultHistogram(
       "OpenOrCreateEntry", posting_delay, timer.Elapsed(),
       result.error_or(Error::kOk), corruption_detected);
-  TRACE_EVENT_END1("disk_cache", "SqlBackend.OpenOrCreateEntry", "result",
-                   [&](perfetto::TracedValue trace_context) {
-                     auto dict = std::move(trace_context).WriteDictionary();
-                     PopulateTraceDetails(result, store_status_, dict);
-                   });
+  TRACE_EVENT_END("disk_cache", "result",
+                  [&](perfetto::TracedValue trace_context) {
+                    auto dict = std::move(trace_context).WriteDictionary();
+                    PopulateTraceDetails(result, store_status_, dict);
+                  });
   MaybeCrashIfCorrupted(corruption_detected);
   return EntryInfoOrErrorAndStoreStatus(std::move(result), store_status_);
 }
@@ -508,11 +609,11 @@ EntryInfoOrError SqlPersistentStore::Backend::OpenOrCreateEntryInternal(
   }
   // Try to open first.
   auto open_result = OpenEntryInternal(key);
-  if (open_result.has_value() && open_result->has_value()) {
-    return std::move(*open_result.value());
+  if (open_result.has_value()) {
+    return std::move(*open_result);
   }
-  // If opening failed with an error, propagate that error.
-  if (!open_result.has_value()) {
+  // If opening failed with an error other than kNotFound, propagate that error.
+  if (open_result.error() != Error::kNotFound) {
     return base::unexpected(open_result.error());
   }
   // If the entry was not found, try to create a new one.
@@ -521,30 +622,30 @@ EntryInfoOrError SqlPersistentStore::Backend::OpenOrCreateEntryInternal(
                              corruption_detected);
 }
 
-OptionalEntryInfoOrError SqlPersistentStore::Backend::OpenEntry(
+EntryInfoOrError SqlPersistentStore::Backend::OpenEntry(
     const CacheEntryKey& key,
     base::TimeTicks start_time) {
   const base::TimeDelta posting_delay = base::TimeTicks::Now() - start_time;
-  TRACE_EVENT_BEGIN1("disk_cache", "SqlBackend.OpenEntry", "data",
-                     [&](perfetto::TracedValue trace_context) {
-                       auto dict = std::move(trace_context).WriteDictionary();
-                       dict.Add("key", key.string());
-                       PopulateTraceDetails(store_status_, dict);
-                     });
+  TRACE_EVENT_BEGIN("disk_cache", "SqlBackend.OpenEntry", "data",
+                    [&](perfetto::TracedValue trace_context) {
+                      auto dict = std::move(trace_context).WriteDictionary();
+                      dict.Add("key", key.string());
+                      PopulateTraceDetails(store_status_, dict);
+                    });
   base::ElapsedTimer timer;
   auto result = OpenEntryInternal(key);
   RecordTimeAndErrorResultHistogram("OpenEntry", posting_delay, timer.Elapsed(),
                                     result.error_or(Error::kOk),
                                     /*corruption_detected=*/false);
-  TRACE_EVENT_END1("disk_cache", "SqlBackend.OpenEntry", "result",
-                   [&](perfetto::TracedValue trace_context) {
-                     auto dict = std::move(trace_context).WriteDictionary();
-                     PopulateTraceDetails(result, store_status_, dict);
-                   });
+  TRACE_EVENT_END("disk_cache", "result",
+                  [&](perfetto::TracedValue trace_context) {
+                    auto dict = std::move(trace_context).WriteDictionary();
+                    PopulateTraceDetails(result, store_status_, dict);
+                  });
   return result;
 }
 
-OptionalEntryInfoOrError SqlPersistentStore::Backend::OpenEntryInternal(
+EntryInfoOrError SqlPersistentStore::Backend::OpenEntryInternal(
     const CacheEntryKey& key) {
   if (auto db_error = CheckDatabaseStatus(); db_error != Error::kOk) {
     return base::unexpected(db_error);
@@ -558,7 +659,7 @@ OptionalEntryInfoOrError SqlPersistentStore::Backend::OpenEntryInternal(
     // results, or an error occurred.
     if (db_.GetErrorCode() == static_cast<int>(sql::SqliteResultCode::kDone)) {
       // The query completed successfully but found no matching entry.
-      return std::nullopt;
+      return base::unexpected(Error::kNotFound);
     }
     // An unexpected database error occurred.
     return base::unexpected(Error::kFailedToExecute);
@@ -569,6 +670,10 @@ OptionalEntryInfoOrError SqlPersistentStore::Backend::OpenEntryInternal(
   entry_info.body_end = statement.ColumnInt64(2);
   int32_t check_sum = statement.ColumnInt(3);
   base::span<const uint8_t> blob_span = statement.ColumnBlob(4);
+  if (shared_cache_enabled_) {
+    entry_info.shared_cache_resource_id =
+        GetSharedCacheResourceIdFromStatement(statement, 5, 6);
+  }
   if (CalculateCheckSum(blob_span, key.hash()) != check_sum) {
     return base::unexpected(Error::kCheckSumError);
   }
@@ -586,12 +691,12 @@ EntryInfoOrErrorAndStoreStatus SqlPersistentStore::Backend::CreateEntry(
     bool run_existance_check,
     base::TimeTicks start_time) {
   const base::TimeDelta posting_delay = base::TimeTicks::Now() - start_time;
-  TRACE_EVENT_BEGIN1("disk_cache", "SqlBackend.CreateEntry", "data",
-                     [&](perfetto::TracedValue trace_context) {
-                       auto dict = std::move(trace_context).WriteDictionary();
-                       dict.Add("key", key.string());
-                       PopulateTraceDetails(store_status_, dict);
-                     });
+  TRACE_EVENT_BEGIN("disk_cache", "SqlBackend.CreateEntry", "data",
+                    [&](perfetto::TracedValue trace_context) {
+                      auto dict = std::move(trace_context).WriteDictionary();
+                      dict.Add("key", key.string());
+                      PopulateTraceDetails(store_status_, dict);
+                    });
   base::ElapsedTimer timer;
   bool corruption_detected = false;
   auto result = CreateEntryInternal(key, creation_time, run_existance_check,
@@ -599,11 +704,11 @@ EntryInfoOrErrorAndStoreStatus SqlPersistentStore::Backend::CreateEntry(
   RecordTimeAndErrorResultHistogram(
       "CreateEntry", posting_delay, timer.Elapsed(),
       result.error_or(Error::kOk), corruption_detected);
-  TRACE_EVENT_END1("disk_cache", "SqlBackend.CreateEntry", "result",
-                   [&](perfetto::TracedValue trace_context) {
-                     auto dict = std::move(trace_context).WriteDictionary();
-                     PopulateTraceDetails(result, store_status_, dict);
-                   });
+  TRACE_EVENT_END("disk_cache", "result",
+                  [&](perfetto::TracedValue trace_context) {
+                    auto dict = std::move(trace_context).WriteDictionary();
+                    PopulateTraceDetails(result, store_status_, dict);
+                  });
   MaybeCrashIfCorrupted(corruption_detected);
   return EntryInfoOrErrorAndStoreStatus(std::move(result), store_status_);
 }
@@ -622,11 +727,12 @@ EntryInfoOrError SqlPersistentStore::Backend::CreateEntryInternal(
   }
   if (run_existance_check) {
     auto open_result = OpenEntryInternal(key);
-    if (open_result.has_value() && open_result->has_value()) {
+    if (open_result.has_value()) {
       return base::unexpected(Error::kAlreadyExists);
     }
-    // If opening failed with an error, propagate that error.
-    if (!open_result.has_value()) {
+    // If opening failed with an error other than kNotFound, propagate that
+    // error.
+    if (open_result.error() != Error::kNotFound) {
       return base::unexpected(open_result.error());
     }
   }
@@ -677,29 +783,30 @@ ErrorAndStoreStatus SqlPersistentStore::Backend::DoomEntry(
     ResId res_id,
     base::TimeTicks start_time) {
   const base::TimeDelta posting_delay = base::TimeTicks::Now() - start_time;
-  TRACE_EVENT_BEGIN1("disk_cache", "SqlBackend.DoomEntry", "data",
-                     [&](perfetto::TracedValue trace_context) {
-                       auto dict = std::move(trace_context).WriteDictionary();
-                       dict.Add("key", key.string());
-                       dict.Add("res_id", res_id.value());
-                       PopulateTraceDetails(store_status_, dict);
-                     });
+  TRACE_EVENT_BEGIN("disk_cache", "SqlBackend.DoomEntry", "data",
+                    [&](perfetto::TracedValue trace_context) {
+                      auto dict = std::move(trace_context).WriteDictionary();
+                      dict.Add("key", key.string());
+                      dict.Add("res_id", res_id.value());
+                      PopulateTraceDetails(store_status_, dict);
+                    });
   base::ElapsedTimer timer;
   bool corruption_detected = false;
-  auto result = DoomEntryInternal(res_id, corruption_detected);
+  auto result = DoomEntryInternal(key, res_id, corruption_detected);
   RecordTimeAndErrorResultHistogram("DoomEntry", posting_delay, timer.Elapsed(),
                                     result, corruption_detected);
-  TRACE_EVENT_END1("disk_cache", "SqlBackend.DoomEntry", "result",
-                   [&](perfetto::TracedValue trace_context) {
-                     auto dict = std::move(trace_context).WriteDictionary();
-                     PopulateTraceDetails(result, store_status_, dict);
-                     dict.Add("corruption_detected", corruption_detected);
-                   });
+  TRACE_EVENT_END("disk_cache", "result",
+                  [&](perfetto::TracedValue trace_context) {
+                    auto dict = std::move(trace_context).WriteDictionary();
+                    PopulateTraceDetails(result, store_status_, dict);
+                    dict.Add("corruption_detected", corruption_detected);
+                  });
   MaybeCrashIfCorrupted(corruption_detected);
   return ErrorAndStoreStatus(result, store_status_);
 }
 
 Error SqlPersistentStore::Backend::DoomEntryInternal(
+    const CacheEntryKey& key,
     ResId res_id,
     bool& corruption_detected) {
   if (auto db_error = CheckDatabaseStatus(); db_error != Error::kOk) {
@@ -718,6 +825,7 @@ Error SqlPersistentStore::Backend::DoomEntryInternal(
     sql::Statement statement(db_.GetCachedStatement(
         SQL_FROM_HERE, GetQuery(Query::kDoomEntry_MarkDoomedResources)));
     statement.BindInt64(0, res_id.value());
+    statement.BindString(1, key.string());
     // Iterate through the rows returned by the RETURNING clause.
     while (statement.Step()) {
       // Since we're dooming an entry, its size is subtracted from the total.
@@ -751,148 +859,178 @@ Error SqlPersistentStore::Backend::DoomEntryInternal(
       /*total_size_delta=*/total_size_delta.ValueOrDie(), corruption_detected);
 }
 
-ErrorAndStoreStatus SqlPersistentStore::Backend::DeleteDoomedEntry(
-    const CacheEntryKey& key,
-    ResId res_id,
-    base::TimeTicks start_time) {
+SqlPersistentStore::DeletedSharedCacheResourceOrError
+SqlPersistentStore::Backend::DeleteDoomedEntry(const CacheEntryKey& key,
+                                               ResId res_id,
+                                               base::TimeTicks start_time) {
   const base::TimeDelta posting_delay = base::TimeTicks::Now() - start_time;
-  TRACE_EVENT_BEGIN1("disk_cache", "SqlBackend.DeleteDoomedEntry", "data",
-                     [&](perfetto::TracedValue trace_context) {
-                       auto dict = std::move(trace_context).WriteDictionary();
-                       dict.Add("key", key.string());
-                       dict.Add("res_id", res_id.value());
-                       PopulateTraceDetails(store_status_, dict);
-                     });
+  TRACE_EVENT_BEGIN("disk_cache", "SqlBackend.DeleteDoomedEntry", "data",
+                    [&](perfetto::TracedValue trace_context) {
+                      auto dict = std::move(trace_context).WriteDictionary();
+                      dict.Add("key", key.string());
+                      dict.Add("res_id", res_id.value());
+                      PopulateTraceDetails(store_status_, dict);
+                    });
   base::ElapsedTimer timer;
   auto result = DeleteDoomedEntryInternal(res_id);
   RecordTimeAndErrorResultHistogram("DeleteDoomedEntry", posting_delay,
-                                    timer.Elapsed(), result,
+                                    timer.Elapsed(),
+                                    result.error_or(Error::kOk),
                                     /*corruption_detected=*/false);
-  TRACE_EVENT_END1("disk_cache", "SqlBackend.DeleteDoomedEntry", "result",
-                   [&](perfetto::TracedValue trace_context) {
-                     auto dict = std::move(trace_context).WriteDictionary();
-                     PopulateTraceDetails(result, store_status_, dict);
-                   });
-  return ErrorAndStoreStatus(result, store_status_);
+  TRACE_EVENT_END("disk_cache", "result",
+                  [&](perfetto::TracedValue trace_context) {
+                    auto dict = std::move(trace_context).WriteDictionary();
+                    PopulateTraceDetails(result.error_or(Error::kOk),
+                                         store_status_, dict);
+                  });
+  return result;
 }
 
-Error SqlPersistentStore::Backend::DeleteDoomedEntryInternal(ResId res_id) {
+SqlPersistentStore::DeletedSharedCacheResourceOrError
+SqlPersistentStore::Backend::DeleteDoomedEntryInternal(ResId res_id) {
   if (auto db_error = CheckDatabaseStatus(); db_error != Error::kOk) {
-    return db_error;
+    return base::unexpected(db_error);
   }
   sql::Transaction transaction(&db_);
   if (!transaction.Begin()) {
-    return Error::kFailedToStartTransaction;
+    return base::unexpected(Error::kFailedToStartTransaction);
   }
 
+  std::optional<SqlSharedCacheResourceId> deleted_shared_resource;
   int64_t deleted_count = 0;
   {
     sql::Statement statement(db_.GetCachedStatement(
         SQL_FROM_HERE,
         GetQuery(Query::kDeleteDoomedEntry_DeleteFromResources)));
     statement.BindInt64(0, res_id.value());
-    if (!statement.Run()) {
-      return Error::kFailedToExecute;
+    if (shared_cache_enabled_) {
+      if (statement.Step()) {
+        deleted_shared_resource =
+            GetSharedCacheResourceIdFromStatement(statement, 0, 1);
+        deleted_count = 1;
+      }
+    } else {
+      if (!statement.Run()) {
+        return base::unexpected(Error::kFailedToExecute);
+      }
+      deleted_count = db_.GetLastChangeCount();
     }
-    deleted_count = db_.GetLastChangeCount();
   }
   // The res_id should uniquely identify a single doomed entry.
   CHECK_LE(deleted_count, 1);
 
   // If we didn't find any doomed entry matching the res_id, report it.
   if (deleted_count == 0) {
-    return transaction.Commit() ? Error::kNotFound
-                                : Error::kFailedToCommitTransaction;
+    if (!transaction.Commit()) {
+      return base::unexpected(Error::kFailedToCommitTransaction);
+    }
+    return base::unexpected(Error::kNotFound);
   }
 
   // Delete the associated blobs from the `blobs` table.
   if (Error error = DeleteBlobsByResId(res_id); error != Error::kOk) {
-    return error;
+    return base::unexpected(error);
   }
 
-  return transaction.Commit() ? Error::kOk : Error::kFailedToCommitTransaction;
+  if (!transaction.Commit()) {
+    return base::unexpected(Error::kFailedToCommitTransaction);
+  }
+
+  return deleted_shared_resource;
 }
 
-Error SqlPersistentStore::Backend::DeleteDoomedEntries(
-    ResIdList res_ids_to_delete,
-    base::TimeTicks start_time) {
+SqlPersistentStore::DeletedSharedCacheResourcesOrError
+SqlPersistentStore::Backend::DeleteDoomedEntries(ResIdList res_ids_to_delete,
+                                                 base::TimeTicks start_time) {
   const base::TimeDelta posting_delay = base::TimeTicks::Now() - start_time;
-  TRACE_EVENT_BEGIN0("disk_cache", "SqlBackend.DeleteDoomedEntries");
+  TRACE_EVENT_BEGIN("disk_cache", "SqlBackend.DeleteDoomedEntries");
   base::ElapsedTimer timer;
   bool corruption_detected = false;
   auto result =
       DeleteDoomedEntriesInternal(res_ids_to_delete, corruption_detected);
-  RecordTimeAndErrorResultHistogram("DeleteDoomedEntries", posting_delay,
-                                    timer.Elapsed(), result,
-                                    corruption_detected);
-  base::UmaHistogramCounts100("Net.SqlDiskCache.DeleteDoomedEntriesCount",
-                              res_ids_to_delete.size());
-  TRACE_EVENT_END1("disk_cache", "SqlBackend.DeleteDoomedEntries", "result",
-                   [&](perfetto::TracedValue trace_context) {
-                     auto dict = std::move(trace_context).WriteDictionary();
-                     PopulateTraceDetails(result, store_status_, dict);
-                     dict.Add("deleted_count", res_ids_to_delete.size());
-                   });
+  RecordTimeAndErrorResultHistogram(
+      "DeleteDoomedEntries", posting_delay, timer.Elapsed(),
+      result.error_or(Error::kOk), corruption_detected);
+  if (!reduce_uma_) {
+    base::UmaHistogramCounts100("Net.SqlDiskCache.DeleteDoomedEntriesCount",
+                                res_ids_to_delete.size());
+  }
+  TRACE_EVENT_END("disk_cache", "result",
+                  [&](perfetto::TracedValue trace_context) {
+                    auto dict = std::move(trace_context).WriteDictionary();
+                    PopulateTraceDetails(result.error_or(Error::kOk),
+                                         store_status_, dict);
+                    dict.Add("deleted_count", res_ids_to_delete.size());
+                  });
   MaybeCrashIfCorrupted(corruption_detected);
   return result;
 }
 
-Error SqlPersistentStore::Backend::DeleteDoomedEntriesInternal(
+SqlPersistentStore::DeletedSharedCacheResourcesOrError
+SqlPersistentStore::Backend::DeleteDoomedEntriesInternal(
     const ResIdList& res_ids_to_delete,
     bool& corruption_detected) {
   if (auto db_error = CheckDatabaseStatus(); db_error != Error::kOk) {
-    return db_error;
+    return base::unexpected(db_error);
   }
   sql::Transaction transaction(&db_);
   if (!transaction.Begin()) {
-    return Error::kFailedToStartTransaction;
+    return base::unexpected(Error::kFailedToStartTransaction);
   }
 
   // 1. Delete from `resources` table by `res_id`.
-  if (auto error = DeleteResourcesByResIds(res_ids_to_delete);
-      error != Error::kOk) {
-    return error;
+  auto deleted_shared_resources_or_error =
+      DeleteResourcesByResIds(res_ids_to_delete);
+  if (!deleted_shared_resources_or_error.has_value()) {
+    return base::unexpected(deleted_shared_resources_or_error.error());
   }
 
   // 2. Delete corresponding blobs by res_id.
   if (auto error = DeleteBlobsByResIds(res_ids_to_delete);
       error != Error::kOk) {
-    return error;
+    return base::unexpected(error);
   }
 
   // 3. Commit the transaction.
   // Note: The entries for the res IDs passed to this method are assumed to be
   // doomed, so store_status_'s entry_count and total_size are not updated.
-  return transaction.Commit() ? Error::kOk : Error::kFailedToCommitTransaction;
+  if (!transaction.Commit()) {
+    return base::unexpected(Error::kFailedToCommitTransaction);
+  }
+
+  return std::move(*deleted_shared_resources_or_error);
 }
 
-ResIdListOrErrorAndStoreStatus SqlPersistentStore::Backend::DeleteLiveEntry(
-    const CacheEntryKey& key,
-    base::TimeTicks start_time) {
+SqlPersistentStore::DeleteLiveEntryResultOrErrorAndStoreStatus
+SqlPersistentStore::Backend::DeleteLiveEntry(const CacheEntryKey& key,
+                                             base::TimeTicks start_time) {
   const base::TimeDelta posting_delay = base::TimeTicks::Now() - start_time;
-  TRACE_EVENT_BEGIN1("disk_cache", "SqlBackend.DeleteLiveEntry", "data",
-                     [&](perfetto::TracedValue trace_context) {
-                       auto dict = std::move(trace_context).WriteDictionary();
-                       dict.Add("key", key.string());
-                       PopulateTraceDetails(store_status_, dict);
-                     });
+  TRACE_EVENT_BEGIN("disk_cache", "SqlBackend.DeleteLiveEntry", "data",
+                    [&](perfetto::TracedValue trace_context) {
+                      auto dict = std::move(trace_context).WriteDictionary();
+                      dict.Add("key", key.string());
+                      PopulateTraceDetails(store_status_, dict);
+                    });
   base::ElapsedTimer timer;
   bool corruption_detected = false;
   auto result = DeleteLiveEntryInternal(key, corruption_detected);
   RecordTimeAndErrorResultHistogram(
       "DeleteLiveEntry", posting_delay, timer.Elapsed(),
       result.error_or(Error::kOk), corruption_detected);
-  TRACE_EVENT_END1("disk_cache", "SqlBackend.DeleteLiveEntry", "result",
-                   [&](perfetto::TracedValue trace_context) {
-                     auto dict = std::move(trace_context).WriteDictionary();
-                     PopulateTraceDetails(result, store_status_, dict);
-                     dict.Add("corruption_detected", corruption_detected);
-                   });
+  TRACE_EVENT_END("disk_cache", "result",
+                  [&](perfetto::TracedValue trace_context) {
+                    auto dict = std::move(trace_context).WriteDictionary();
+                    PopulateTraceDetails(result.error_or(Error::kOk),
+                                         store_status_, dict);
+                    dict.Add("corruption_detected", corruption_detected);
+                  });
   MaybeCrashIfCorrupted(corruption_detected);
-  return ResIdListOrErrorAndStoreStatus(std::move(result), store_status_);
+  return DeleteLiveEntryResultOrErrorAndStoreStatus(std::move(result),
+                                                    store_status_);
 }
 
-ResIdListOrError SqlPersistentStore::Backend::DeleteLiveEntryInternal(
+SqlPersistentStore::DeleteLiveEntryResultOrError
+SqlPersistentStore::Backend::DeleteLiveEntryInternal(
     const CacheEntryKey& key,
     bool& corruption_detected) {
   if (auto db_error = CheckDatabaseStatus(); db_error != Error::kOk) {
@@ -905,7 +1043,8 @@ ResIdListOrError SqlPersistentStore::Backend::DeleteLiveEntryInternal(
 
   // We need to collect the res_ids of deleted entries to later remove their
   // corresponding data from the `blobs` table.
-  ResIdList res_ids_to_be_deleted;
+  HashAndResIdList to_be_deleted_hash_and_res_ids;
+  std::vector<SqlSharedCacheResourceId> deleted_shared_resources;
   // Use checked numerics to safely update the total cache size.
   base::CheckedNumeric<int64_t> total_size_delta = 0;
   {
@@ -915,26 +1054,37 @@ ResIdListOrError SqlPersistentStore::Backend::DeleteLiveEntryInternal(
     statement.BindString(1, key.string());
     while (statement.Step()) {
       const auto res_id = ResId(statement.ColumnInt64(0));
-      res_ids_to_be_deleted.emplace_back(res_id);
+      to_be_deleted_hash_and_res_ids.push_back({key.hash(), res_id});
       // The size of the deleted entry is subtracted from the total.
       total_size_delta -= statement.ColumnInt64(1);
+      if (shared_cache_enabled_) {
+        if (auto shared_cache_id =
+                GetSharedCacheResourceIdFromStatement(statement, 2, 3)) {
+          deleted_shared_resources.push_back(*shared_cache_id);
+        }
+      }
     }
   }
 
   // If no entries were deleted, the key wasn't found.
-  if (res_ids_to_be_deleted.empty()) {
+  if (to_be_deleted_hash_and_res_ids.empty()) {
     return transaction.Commit()
                ? base::unexpected(Error::kNotFound)
                : base::unexpected(Error::kFailedToCommitTransaction);
   }
 
   // Delete the blobs associated with the deleted entries.
-  if (Error delete_result = DeleteBlobsByResIds(res_ids_to_be_deleted);
+  if (Error delete_result = DeleteBlobsByResIds(to_be_deleted_hash_and_res_ids);
       delete_result != Error::kOk) {
     // If blob deletion fails, returns the error. The transaction will be
-    // rolled back. So no need to return `deleted_enties`.
+    // rolled back. So no need to return `deleted_entries`.
     return base::unexpected(delete_result);
   }
+
+  DeleteLiveEntryResult return_result{
+      .deleted_hash_and_res_ids = std::move(to_be_deleted_hash_and_res_ids),
+      .deleted_shared_cache_resources = std::move(deleted_shared_resources),
+  };
 
   // If we detected corruption, or if the size update calculation overflowed,
   // our metadata is suspect. We recover by recalculating everything from
@@ -943,39 +1093,39 @@ ResIdListOrError SqlPersistentStore::Backend::DeleteLiveEntryInternal(
     corruption_detected = true;
     auto error = RecalculateStoreStatusAndCommitTransaction(transaction);
     return error == Error::kOk
-               ? ResIdListOrError(std::move(res_ids_to_be_deleted))
+               ? DeleteLiveEntryResultOrError(std::move(return_result))
                : base::unexpected(error);
   }
 
   auto error = UpdateStoreStatusAndCommitTransaction(
       transaction,
       /*entry_count_delta=*/
-      -static_cast<int64_t>(res_ids_to_be_deleted.size()),
+      -static_cast<int64_t>(return_result.deleted_hash_and_res_ids.size()),
       /*total_size_delta=*/total_size_delta.ValueOrDie(), corruption_detected);
   return error == Error::kOk
-             ? ResIdListOrError(std::move(res_ids_to_be_deleted))
+             ? DeleteLiveEntryResultOrError(std::move(return_result))
              : base::unexpected(error);
 }
 
 ErrorAndStoreStatus SqlPersistentStore::Backend::DeleteAllEntries(
     base::TimeTicks start_time) {
   const base::TimeDelta posting_delay = base::TimeTicks::Now() - start_time;
-  TRACE_EVENT_BEGIN1("disk_cache", "SqlBackend.DeleteAllEntries", "data",
-                     [&](perfetto::TracedValue trace_context) {
-                       auto dict = std::move(trace_context).WriteDictionary();
-                       PopulateTraceDetails(store_status_, dict);
-                     });
+  TRACE_EVENT_BEGIN("disk_cache", "SqlBackend.DeleteAllEntries", "data",
+                    [&](perfetto::TracedValue trace_context) {
+                      auto dict = std::move(trace_context).WriteDictionary();
+                      PopulateTraceDetails(store_status_, dict);
+                    });
   base::ElapsedTimer timer;
   bool corruption_detected = false;
   Error result = DeleteAllEntriesInternal(corruption_detected);
   RecordTimeAndErrorResultHistogram("DeleteAllEntries", posting_delay,
                                     timer.Elapsed(), result,
                                     corruption_detected);
-  TRACE_EVENT_END1("disk_cache", "SqlBackend.DeleteAllEntries", "result",
-                   [&](perfetto::TracedValue trace_context) {
-                     auto dict = std::move(trace_context).WriteDictionary();
-                     PopulateTraceDetails(result, store_status_, dict);
-                   });
+  TRACE_EVENT_END("disk_cache", "result",
+                  [&](perfetto::TracedValue trace_context) {
+                    auto dict = std::move(trace_context).WriteDictionary();
+                    PopulateTraceDetails(result, store_status_, dict);
+                  });
   MaybeCrashIfCorrupted(corruption_detected);
   return ErrorAndStoreStatus(result, store_status_);
 }
@@ -1017,22 +1167,22 @@ Error SqlPersistentStore::Backend::DeleteAllEntriesInternal(
       /*total_size_delta=*/-store_status_.total_size, corruption_detected);
 }
 
-ResIdListOrErrorAndStoreStatus
+SqlPersistentStore::DeleteLiveEntryResultOrErrorAndStoreStatus
 SqlPersistentStore::Backend::DeleteLiveEntriesBetween(
     base::Time initial_time,
     base::Time end_time,
     base::flat_set<ResId> excluded_res_ids,
     base::TimeTicks start_time) {
   const base::TimeDelta posting_delay = base::TimeTicks::Now() - start_time;
-  TRACE_EVENT_BEGIN1("disk_cache", "SqlBackend.DeleteLiveEntriesBetween",
-                     "data", [&](perfetto::TracedValue trace_context) {
-                       auto dict = std::move(trace_context).WriteDictionary();
-                       dict.Add("initial_time", initial_time);
-                       dict.Add("end_time", end_time);
-                       dict.Add("excluded_res_ids_size",
-                                excluded_res_ids.size());
-                       PopulateTraceDetails(store_status_, dict);
-                     });
+  TRACE_EVENT_BEGIN("disk_cache", "SqlBackend.DeleteLiveEntriesBetween", "data",
+                    [&](perfetto::TracedValue trace_context) {
+                      auto dict = std::move(trace_context).WriteDictionary();
+                      dict.Add("initial_time", initial_time);
+                      dict.Add("end_time", end_time);
+                      dict.Add("excluded_res_ids_size",
+                               excluded_res_ids.size());
+                      PopulateTraceDetails(store_status_, dict);
+                    });
   base::ElapsedTimer timer;
   // Flag to indicate if we encounter signs of database corruption. In
   // DeleteLiveEntriesBetween, database corruption is ignored.
@@ -1042,16 +1192,18 @@ SqlPersistentStore::Backend::DeleteLiveEntriesBetween(
   RecordTimeAndErrorResultHistogram(
       "DeleteLiveEntriesBetween", posting_delay, timer.Elapsed(),
       result.error_or(Error::kOk), corruption_detected);
-  TRACE_EVENT_END1("disk_cache", "SqlBackend.DeleteLiveEntriesBetween",
-                   "result", [&](perfetto::TracedValue trace_context) {
-                     auto dict = std::move(trace_context).WriteDictionary();
-                     PopulateTraceDetails(result, store_status_, dict);
-                   });
+  TRACE_EVENT_END("disk_cache", "result",
+                  [&](perfetto::TracedValue trace_context) {
+                    auto dict = std::move(trace_context).WriteDictionary();
+                    PopulateTraceDetails(result, store_status_, dict);
+                  });
   MaybeCrashIfCorrupted(corruption_detected);
-  return ResIdListOrErrorAndStoreStatus(std::move(result), store_status_);
+  return DeleteLiveEntryResultOrErrorAndStoreStatus(std::move(result),
+                                                    store_status_);
 }
 
-ResIdListOrError SqlPersistentStore::Backend::DeleteLiveEntriesBetweenInternal(
+SqlPersistentStore::DeleteLiveEntryResultOrError
+SqlPersistentStore::Backend::DeleteLiveEntriesBetweenInternal(
     base::Time initial_time,
     base::Time end_time,
     const base::flat_set<ResId>& excluded_res_ids,
@@ -1064,7 +1216,7 @@ ResIdListOrError SqlPersistentStore::Backend::DeleteLiveEntriesBetweenInternal(
     return base::unexpected(Error::kFailedToStartTransaction);
   }
 
-  ResIdList res_ids_to_be_deleted;
+  HashAndResIdList to_be_deleted_hash_and_res_ids;
   base::CheckedNumeric<int64_t> total_size_delta = 0;
   {
     sql::Statement statement(db_.GetCachedStatement(
@@ -1077,22 +1229,41 @@ ResIdListOrError SqlPersistentStore::Backend::DeleteLiveEntriesBetweenInternal(
       if (excluded_res_ids.contains(res_id)) {
         continue;
       }
-      res_ids_to_be_deleted.emplace_back(res_id);
+      // The hash is initially set to a placeholder and will be populated with
+      // the actual value during the deletion phase (via the RETURNING clause).
+      // This allows the initial selection query to remain an index-only scan
+      // using a covering index, which is significantly faster than fetching the
+      // hash at this stage.
+      to_be_deleted_hash_and_res_ids.push_back(
+          {CacheEntryKey::Hash(0), res_id});
       total_size_delta -= statement.ColumnInt64(1);
     }
   }
 
   // Delete the blobs associated with the entries to be deleted.
-  if (auto error = DeleteBlobsByResIds(res_ids_to_be_deleted);
+  if (auto error = DeleteBlobsByResIds(to_be_deleted_hash_and_res_ids);
       error != Error::kOk) {
     return base::unexpected(error);
   }
 
+  std::vector<SqlSharedCacheResourceId> deleted_shared_resources;
   // Delete the selected entries from the `resources` table.
-  if (auto error = DeleteResourcesByResIds(res_ids_to_be_deleted);
-      error != Error::kOk) {
-    return base::unexpected(error);
+  for (auto& hash_and_res_id : to_be_deleted_hash_and_res_ids) {
+    auto res_or_error = DeleteResourceByResIdReturnHash(hash_and_res_id.res_id);
+    if (!res_or_error.has_value()) {
+      return base::unexpected(res_or_error.error());
+    }
+    hash_and_res_id.hash = res_or_error->hash;
+    if (res_or_error->shared_cache_resource_id.has_value()) {
+      deleted_shared_resources.push_back(
+          *res_or_error->shared_cache_resource_id);
+    }
   }
+
+  DeleteLiveEntryResult return_result{
+      .deleted_hash_and_res_ids = std::move(to_be_deleted_hash_and_res_ids),
+      .deleted_shared_cache_resources = std::move(deleted_shared_resources),
+  };
 
   // If we detected corruption, or if the size update calculation overflowed,
   // our metadata is suspect. We recover by recalculating everything from
@@ -1101,74 +1272,75 @@ ResIdListOrError SqlPersistentStore::Backend::DeleteLiveEntriesBetweenInternal(
     corruption_detected = true;
     auto error = RecalculateStoreStatusAndCommitTransaction(transaction);
     return error == Error::kOk
-               ? ResIdListOrError(std::move(res_ids_to_be_deleted))
+               ? DeleteLiveEntryResultOrError(std::move(return_result))
                : base::unexpected(error);
   }
 
   // Update the in-memory and on-disk store status (entry count and total size)
   // and commit the transaction.
   auto error = UpdateStoreStatusAndCommitTransaction(
-      transaction, -static_cast<int64_t>(res_ids_to_be_deleted.size()),
+      transaction,
+      -static_cast<int64_t>(return_result.deleted_hash_and_res_ids.size()),
       total_size_delta.ValueOrDie(), corruption_detected);
   return error == Error::kOk
-             ? ResIdListOrError(std::move(res_ids_to_be_deleted))
+             ? DeleteLiveEntryResultOrError(std::move(return_result))
              : base::unexpected(error);
 }
 
-Error SqlPersistentStore::Backend::UpdateEntryLastUsedByKey(
+SqlPersistentStore::EntryMetadataOrError
+SqlPersistentStore::Backend::UpdateEntryLastUsedByKey(
     const CacheEntryKey& key,
     base::Time last_used,
     base::TimeTicks start_time) {
   const base::TimeDelta posting_delay = base::TimeTicks::Now() - start_time;
-  TRACE_EVENT_BEGIN1("disk_cache", "SqlBackend.UpdateEntryLastUsedByKey",
-                     "data", [&](perfetto::TracedValue trace_context) {
-                       auto dict = std::move(trace_context).WriteDictionary();
-                       dict.Add("key", key.string());
-                       dict.Add("last_used", last_used);
-                     });
+  TRACE_EVENT_BEGIN("disk_cache", "SqlBackend.UpdateEntryLastUsedByKey", "data",
+                    [&](perfetto::TracedValue trace_context) {
+                      auto dict = std::move(trace_context).WriteDictionary();
+                      dict.Add("key", key.string());
+                      dict.Add("last_used", last_used);
+                    });
   base::ElapsedTimer timer;
   auto result = UpdateEntryLastUsedByKeyInternal(key, last_used);
   RecordTimeAndErrorResultHistogram("UpdateEntryLastUsedByKey", posting_delay,
-                                    timer.Elapsed(), result,
+                                    timer.Elapsed(),
+                                    result.error_or(Error::kOk),
                                     /*corruption_detected=*/false);
-  TRACE_EVENT_END1("disk_cache", "SqlBackend.UpdateEntryLastUsedByKey",
-                   "result", [&](perfetto::TracedValue trace_context) {
-                     auto dict = std::move(trace_context).WriteDictionary();
-                     PopulateTraceDetails(result, dict);
-                   });
+  TRACE_EVENT_END("disk_cache", "result",
+                  [&](perfetto::TracedValue trace_context) {
+                    auto dict = std::move(trace_context).WriteDictionary();
+                    PopulateTraceDetails(result, store_status_, dict);
+                  });
   return result;
 }
 
-Error SqlPersistentStore::Backend::UpdateEntryLastUsedByKeyInternal(
+SqlPersistentStore::EntryMetadataOrError
+SqlPersistentStore::Backend::UpdateEntryLastUsedByKeyInternal(
     const CacheEntryKey& key,
     base::Time last_used) {
   if (auto db_error = CheckDatabaseStatus(); db_error != Error::kOk) {
-    return db_error;
+    return base::unexpected(db_error);
   }
-  sql::Transaction transaction(&db_);
-  if (!transaction.Begin()) {
-    return Error::kFailedToStartTransaction;
-  }
-  int64_t change_count = 0;
-  {
-    sql::Statement statement(db_.GetCachedStatement(
-        SQL_FROM_HERE,
-        GetQuery(Query::kUpdateEntryLastUsedByKey_UpdateResourceLastUsed)));
-    statement.BindTime(0, last_used);
-    statement.BindInt(1, key.hash().value());
-    statement.BindString(2, key.string());
-    if (!statement.Run()) {
-      return Error::kFailedToExecute;
+  sql::Statement statement(db_.GetCachedStatement(
+      SQL_FROM_HERE,
+      GetQuery(Query::kUpdateEntryLastUsedByKey_UpdateResourceLastUsed)));
+  statement.BindTime(0, last_used);
+  statement.BindInt(1, key.hash().value());
+  statement.BindString(2, key.string());
+
+  if (!statement.Step()) {
+    // `Step()` returned false, which means either the query completed with no
+    // hit, or an error occurred.
+    if (db_.GetErrorCode() == static_cast<int>(sql::SqliteResultCode::kDone)) {
+      return base::unexpected(Error::kNotFound);
     }
-    change_count = db_.GetLastChangeCount();
+    return base::unexpected(Error::kFailedToExecute);
   }
-  if (!transaction.Commit()) {
-    return Error::kFailedToCommitTransaction;
-  }
-  return change_count == 0 ? Error::kNotFound : Error::kOk;
+  return SqlPersistentStore::EntryMetadata(ResId(statement.ColumnInt64(0)),
+                                           last_used,
+                                           /*bytes_usage=*/std::nullopt);
 }
 
-ResIdOrErrorAndStoreStatus
+SqlPersistentStore::EntryMetadataOrErrorAndStoreStatus
 SqlPersistentStore::Backend::WriteEntryDataAndMetadata(
     const CacheEntryKey& key,
     std::optional<ResId> res_id,
@@ -1181,18 +1353,18 @@ SqlPersistentStore::Backend::WriteEntryDataAndMetadata(
     bool doomed_new_entry,
     base::TimeTicks start_time) {
   const base::TimeDelta posting_delay = base::TimeTicks::Now() - start_time;
-  TRACE_EVENT_BEGIN1("disk_cache", "SqlBackend.WriteEntryDataAndMetadata",
-                     "data", [&](perfetto::TracedValue trace_context) {
-                       auto dict = std::move(trace_context).WriteDictionary();
-                       dict.Add("key", key.string());
-                       if (res_id) {
-                         dict.Add("res_id", res_id->value());
-                       }
-                       dict.Add("has_body_write", old_body_end.has_value());
-                       dict.Add("last_used", last_used);
-                       dict.Add("doomed_new_entry", doomed_new_entry);
-                       PopulateTraceDetails(store_status_, dict);
-                     });
+  TRACE_EVENT_BEGIN("disk_cache", "SqlBackend.WriteEntryDataAndMetadata",
+                    "data", [&](perfetto::TracedValue trace_context) {
+                      auto dict = std::move(trace_context).WriteDictionary();
+                      dict.Add("key", key.string());
+                      if (res_id) {
+                        dict.Add("res_id", res_id->value());
+                      }
+                      dict.Add("has_body_write", old_body_end.has_value());
+                      dict.Add("last_used", last_used);
+                      dict.Add("doomed_new_entry", doomed_new_entry);
+                      PopulateTraceDetails(store_status_, dict);
+                    });
   base::ElapsedTimer timer;
   bool corruption_detected = false;
   auto result = WriteEntryDataAndMetadataInternal(
@@ -1202,15 +1374,13 @@ SqlPersistentStore::Backend::WriteEntryDataAndMetadata(
   RecordTimeAndErrorResultHistogram(
       "WriteEntryDataAndMetadata", posting_delay, timer.Elapsed(),
       result.has_value() ? Error::kOk : result.error(), corruption_detected);
-  TRACE_EVENT_END1("disk_cache", "SqlBackend.WriteEntryDataAndMetadata",
-                   "result", [&](perfetto::TracedValue trace_context) {
-                     auto dict = std::move(trace_context).WriteDictionary();
-                     PopulateTraceDetails(
-                         result.has_value() ? Error::kOk : result.error(),
-                         store_status_, dict);
-                   });
+  TRACE_EVENT_END("disk_cache", "result",
+                  [&](perfetto::TracedValue trace_context) {
+                    auto dict = std::move(trace_context).WriteDictionary();
+                    PopulateTraceDetails(result, store_status_, dict);
+                  });
   MaybeCrashIfCorrupted(corruption_detected);
-  return ResIdOrErrorAndStoreStatus(result, store_status_);
+  return EntryMetadataOrErrorAndStoreStatus(result, store_status_);
 }
 
 Error SqlPersistentStore::Backend::WriteEntryBodyDataHelper(
@@ -1282,7 +1452,8 @@ Error SqlPersistentStore::Backend::WriteEntryBodyDataHelper(
   return Error::kOk;
 }
 
-ResIdOrError SqlPersistentStore::Backend::WriteEntryDataAndMetadataInternal(
+SqlPersistentStore::EntryMetadataOrError
+SqlPersistentStore::Backend::WriteEntryDataAndMetadataInternal(
     const CacheEntryKey& key,
     std::optional<ResId> res_id,
     std::optional<int64_t> old_body_end,
@@ -1361,10 +1532,11 @@ ResIdOrError SqlPersistentStore::Backend::WriteEntryDataAndMetadataInternal(
     return base::unexpected(Error::kInvalidData);
   }
   int64_t total_size_delta = checked_total_size_delta.ValueOrDie();
+  std::optional<int64_t> final_bytes_usage;
 
   if (is_new_entry) {
     CHECK_EQ(body_end_delta, body_end_for_new_entry);
-    CHECK_EQ(total_size_delta, bytes_usage_for_new_entry);
+    final_bytes_usage = bytes_usage_for_new_entry;
     if (doomed_new_entry) {
       total_size_delta = 0;
     }
@@ -1429,8 +1601,8 @@ ResIdOrError SqlPersistentStore::Backend::WriteEntryDataAndMetadataInternal(
     if (statement.Step()) {
       int col = 0;
       if (has_head || has_body) {
-        const int64_t bytes_usage = statement.ColumnInt64(col++);
-        if (bytes_usage <
+        final_bytes_usage = statement.ColumnInt64(col++);
+        if (*final_bytes_usage <
             static_cast<int64_t>(head_buffer ? head_buffer->size() : 0) +
                 static_cast<int64_t>(key.string().size())) {
           // This indicates data corruption in the database.
@@ -1457,64 +1629,104 @@ ResIdOrError SqlPersistentStore::Backend::WriteEntryDataAndMetadataInternal(
       error != Error::kOk) {
     return base::unexpected(error);
   }
-  return *res_id;
+  return SqlPersistentStore::EntryMetadata(*res_id, last_used,
+                                           final_bytes_usage);
 }
 
-ResIdOrErrorAndStoreStatus SqlPersistentStore::Backend::WriteEntryData(
+SqlPersistentStore::EntryMetadataOrErrorAndStoreStatus
+SqlPersistentStore::Backend::WriteEntryData(
     const CacheEntryKey& key,
     const ResIdOrTime& res_id_or_last_used_time,
     int64_t old_body_end,
     EntryWriteBuffer buffer,
     bool truncate,
     bool doomed_new_entry,
+    bool sparse_write,
+    int64_t header_size,
+    int64_t max_sparse_data_size,
     base::TimeTicks start_time) {
   const base::TimeDelta posting_delay = base::TimeTicks::Now() - start_time;
-  TRACE_EVENT_BEGIN1("disk_cache", "SqlBackend.WriteEntryData", "data",
-                     [&](perfetto::TracedValue trace_context) {
-                       auto dict = std::move(trace_context).WriteDictionary();
-                       dict.Add("key", key.string());
-                       if (std::holds_alternative<ResId>(
-                               res_id_or_last_used_time)) {
-                         dict.Add(
-                             "res_id",
-                             std::get<ResId>(res_id_or_last_used_time).value());
-                       } else {
-                         dict.Add("last_used", std::get<base::Time>(
-                                                   res_id_or_last_used_time));
-                       }
-                       dict.Add("old_body_end", old_body_end);
-                       dict.Add("offset", buffer.offset);
-                       dict.Add("buf_len", buffer.size);
-                       dict.Add("truncate", truncate);
-                       dict.Add("doomed_new_entry", doomed_new_entry);
-                       PopulateTraceDetails(store_status_, dict);
-                     });
+  TRACE_EVENT_BEGIN(
+      "disk_cache", "SqlBackend.WriteEntryData", "data",
+      [&](perfetto::TracedValue trace_context) {
+        auto dict = std::move(trace_context).WriteDictionary();
+        dict.Add("key", key.string());
+        if (std::holds_alternative<ResId>(res_id_or_last_used_time)) {
+          dict.Add("res_id", std::get<ResId>(res_id_or_last_used_time).value());
+        } else {
+          dict.Add("last_used", std::get<base::Time>(res_id_or_last_used_time));
+        }
+        dict.Add("old_body_end", old_body_end);
+        dict.Add("offset", buffer.offset);
+        dict.Add("buf_len", buffer.size);
+        dict.Add("truncate", truncate);
+        dict.Add("doomed_new_entry", doomed_new_entry);
+        PopulateTraceDetails(store_status_, dict);
+      });
   base::ElapsedTimer timer;
   bool corruption_detected = false;
   auto result = WriteEntryDataInternal(
       key, res_id_or_last_used_time, old_body_end, std::move(buffer), truncate,
-      doomed_new_entry, corruption_detected);
+      doomed_new_entry, sparse_write, header_size, max_sparse_data_size,
+      corruption_detected);
   RecordTimeAndErrorResultHistogram(
       "WriteEntryData", posting_delay, timer.Elapsed(),
       result.has_value() ? Error::kOk : result.error(), corruption_detected);
-  TRACE_EVENT_END1("disk_cache", "SqlBackend.WriteEntryData", "result",
-                   [&](perfetto::TracedValue trace_context) {
-                     auto dict = std::move(trace_context).WriteDictionary();
-                     PopulateTraceDetails(
-                         result.has_value() ? Error::kOk : result.error(),
-                         store_status_, dict);
-                   });
+  TRACE_EVENT_END("disk_cache", "result",
+                  [&](perfetto::TracedValue trace_context) {
+                    auto dict = std::move(trace_context).WriteDictionary();
+                    PopulateTraceDetails(result, store_status_, dict);
+                  });
   MaybeCrashIfCorrupted(corruption_detected);
-  return ResIdOrErrorAndStoreStatus(result, store_status_);
+  return EntryMetadataOrErrorAndStoreStatus(result, store_status_);
 }
 
-ResIdOrError SqlPersistentStore::Backend::WriteEntryDataInternal(
+base::expected<SqlPersistentStore::Backend::UpdateResourceResult,
+               SqlPersistentStore::Error>
+SqlPersistentStore::Backend::UpdateResourceForWriteEntry(
+    ResId res_id,
+    int64_t body_end_delta,
+    int64_t total_size_delta,
+    int64_t expected_new_body_end,
+    bool& corruption_detected) {
+  sql::Statement statement(db_.GetCachedStatement(
+      SQL_FROM_HERE, GetQuery(Query::kWriteEntryData_UpdateResource)));
+  statement.BindInt64(0, body_end_delta);
+  statement.BindInt64(1, total_size_delta);
+  statement.BindInt64(2, res_id.value());
+  if (!statement.Step()) {
+    return base::unexpected(Error::kNotFound);
+  }
+
+  // Consistency check: The `RETURNING` clause gives us the `body_end` value
+  // after the update. If this doesn't match our calculated
+  // `expected_new_body_end`, it means the `body_end` in the database was not
+  // the `old_body_end` we expected. This indicates data corruption, so we
+  // return an error.
+  const int64_t returned_new_body_end = statement.ColumnInt64(0);
+  if (returned_new_body_end != expected_new_body_end) {
+    corruption_detected = true;
+    return base::unexpected(Error::kBodyEndMismatch);
+  }
+
+  return UpdateResourceResult{
+      .doomed = statement.ColumnBool(1),
+      .bytes_usage = statement.ColumnInt64(2),
+      .last_used = statement.ColumnTime(3),
+  };
+}
+
+SqlPersistentStore::EntryMetadataOrError
+SqlPersistentStore::Backend::WriteEntryDataInternal(
     const CacheEntryKey& key,
     const ResIdOrTime& res_id_or_last_used_time,
     int64_t old_body_end,
     EntryWriteBuffer buffer,
     bool truncate,
     bool doomed_new_entry,
+    bool sparse_write,
+    int64_t header_size,
+    int64_t max_sparse_data_size,
     bool& corruption_detected) {
   if (auto db_error = CheckDatabaseStatus(); db_error != Error::kOk) {
     return base::unexpected(db_error);
@@ -1560,6 +1772,12 @@ ResIdOrError SqlPersistentStore::Backend::WriteEntryDataInternal(
     res_id = std::get<ResId>(res_id_or_last_used_time);
   }
 
+  const int64_t current_buffer_offset = buffer.offset;
+  int64_t current_buffer_end = 0;
+  if (!base::CheckAdd<int64_t>(current_buffer_offset, buffer.size)
+           .AssignIfValid(&current_buffer_end)) {
+    return base::unexpected(SqlPersistentStore::Error::kInvalidArgument);
+  }
   int64_t body_end_delta = 0;
   int64_t new_body_end = 0;
 
@@ -1579,41 +1797,72 @@ ResIdOrError SqlPersistentStore::Backend::WriteEntryDataInternal(
     return base::unexpected(Error::kInvalidData);
   }
   int64_t total_size_delta = checked_total_size_delta.ValueOrDie();
+  std::optional<int64_t> final_bytes_usage;
+  base::Time last_used;
 
   if (is_new_entry) {
+    last_used = std::get<base::Time>(res_id_or_last_used_time);
     CHECK_EQ(body_end_delta, body_end_for_new_entry);
-    CHECK_EQ(total_size_delta, bytes_usage_for_new_entry);
+    final_bytes_usage = bytes_usage_for_new_entry;
     if (doomed_new_entry) {
       total_size_delta = 0;
     }
-  } else if (body_end_delta || total_size_delta) {
+  } else {
     // Update the entry's metadata in the `resources` table if the body size
     // changed or if the total size of blobs changed.
-    sql::Statement statement(db_.GetCachedStatement(
-        SQL_FROM_HERE, GetQuery(Query::kWriteEntryData_UpdateResource)));
-    statement.BindInt64(0, body_end_delta);
-    statement.BindInt64(1, total_size_delta);
-    statement.BindInt64(2, res_id.value());
-    if (statement.Step()) {
-      // Consistency check: The `RETURNING` clause gives us the `body_end` value
-      // after the update. If this doesn't match our calculated `new_body_end`,
-      // it means the `body_end` in the database was not the `old_body_end` we
-      // expected. This indicates data corruption, so we return an error.
-      const int64_t returned_new_body_end = statement.ColumnInt64(0);
-      if (returned_new_body_end != new_body_end) {
-        corruption_detected = true;
-        return base::unexpected(Error::kBodyEndMismatch);
-      }
-      // If the entry is doomed, its size is no longer tracked in the cache's
-      // total size, so we don't update the store status.
-      const bool doomed = statement.ColumnBool(1);
-      if (doomed) {
-        total_size_delta = 0;
-      }
-    } else {
-      // If no rows were updated, it means the entry was not found.
-      return base::unexpected(Error::kNotFound);
+    auto update_result =
+        UpdateResourceForWriteEntry(res_id, body_end_delta, total_size_delta,
+                                    new_body_end, corruption_detected);
+    if (!update_result.has_value()) {
+      return base::unexpected(update_result.error());
     }
+
+    // If the entry is doomed, its size is no longer tracked in the cache's
+    // total size, so we don't update the store status.
+    if (update_result->doomed) {
+      total_size_delta = 0;
+    }
+
+    // Truncate older sparse data if the total sparse size exceeds the limit.
+    // This prevents a single entry from growing indefinitely and triggering
+    // excessive cache evictions.
+    if (sparse_write && !is_new_entry) {
+      const int64_t total_sparse_data_size =
+          update_result->bytes_usage - key.string().size() - header_size;
+      if (total_sparse_data_size > max_sparse_data_size) {
+        base::CheckedNumeric<int64_t> checked_trim_delta = 0;
+        // Trim data before and after the current write range.
+        if (Error result = TrimOverlappingBlobs(
+                key, res_id, /*offset=*/0, /*end=*/current_buffer_offset,
+                /*truncate=*/false, checked_trim_delta, corruption_detected);
+            result != Error::kOk) {
+          return base::unexpected(result);
+        }
+        if (Error result = TrimOverlappingBlobs(
+                key, res_id, /*offset=*/current_buffer_end,
+                /*end=*/std::numeric_limits<int64_t>::max(),
+                /*truncate=*/false, checked_trim_delta, corruption_detected);
+            result != Error::kOk) {
+          return base::unexpected(result);
+        }
+        // Update the entry's metadata in the `resources` table if the body size
+        // changed or if the total size of blobs changed.
+        if (checked_trim_delta.ValueOrDefault(0) != 0) {
+          update_result = UpdateResourceForWriteEntry(
+              res_id, /*body_end_delta=*/0, checked_trim_delta.ValueOrDie(),
+              new_body_end, corruption_detected);
+          if (!update_result.has_value()) {
+            return base::unexpected(update_result.error());
+          }
+          if (!update_result->doomed) {
+            total_size_delta +=
+                static_cast<int64_t>(checked_trim_delta.ValueOrDie());
+          }
+        }
+      }
+    }
+    final_bytes_usage = update_result->bytes_usage;
+    last_used = update_result->last_used;
   }
 
   // Commit the transaction, which also updates the in-memory and on-disk store
@@ -1625,7 +1874,8 @@ ResIdOrError SqlPersistentStore::Backend::WriteEntryDataInternal(
       error != Error::kOk) {
     return base::unexpected(error);
   }
-  return res_id;
+  return SqlPersistentStore::EntryMetadata(res_id, last_used,
+                                           final_bytes_usage);
 }
 
 // This function handles writes that overlap with existing data blobs. It finds
@@ -1907,39 +2157,93 @@ Error SqlPersistentStore::Backend::DeleteBlobsByResIds(
   return Error::kOk;
 }
 
-Error SqlPersistentStore::Backend::DeleteResourceByResId(ResId res_id) {
+Error SqlPersistentStore::Backend::DeleteBlobsByResIds(
+    const HashAndResIdList& hash_and_res_ids) {
+  TRACE_EVENT0("disk_cache", "SqlBackend.DeleteBlobsByResIds");
+  for (const auto& hash_and_res_id : hash_and_res_ids) {
+    if (auto error = DeleteBlobsByResId(hash_and_res_id.res_id);
+        error != Error::kOk) {
+      return error;
+    }
+  }
+  return Error::kOk;
+}
+
+SqlPersistentStore::DeletedSharedCacheResourceOrError
+SqlPersistentStore::Backend::DeleteResourceByResId(ResId res_id) {
   TRACE_EVENT0("disk_cache", "SqlBackend.DeleteResourceByResId");
   sql::Statement delete_resource_stmt(db_.GetCachedStatement(
       SQL_FROM_HERE,
       GetQuery(Query::kDeleteResourceByResIds_DeleteFromResources)));
   delete_resource_stmt.BindInt64(0, res_id.value());
-  if (!delete_resource_stmt.Run()) {
-    return Error::kFailedToExecute;
+  if (shared_cache_enabled_) {
+    if (delete_resource_stmt.Step()) {
+      return GetSharedCacheResourceIdFromStatement(delete_resource_stmt, 0, 1);
+    }
+    return std::nullopt;
   }
-  return Error::kOk;
+  if (!delete_resource_stmt.Run()) {
+    return base::unexpected(Error::kFailedToExecute);
+  }
+  return std::nullopt;
 }
 
-Int64OrError SqlPersistentStore::Backend::DeleteLiveResourceByResIdReturnUsage(
-    ResId res_id) {
-  TRACE_EVENT0("disk_cache", "SqlBackend.DeleteLiveResourceByResIdReturnUsage");
+SqlPersistentStore::HashAndSharedCacheResourceOrError
+SqlPersistentStore::Backend::DeleteResourceByResIdReturnHash(ResId res_id) {
+  TRACE_EVENT0("disk_cache", "SqlBackend.DeleteResourceByResIdReturnHash");
   sql::Statement delete_resource_stmt(db_.GetCachedStatement(
-      SQL_FROM_HERE, GetQuery(Query::kDeleteLiveResourceByResIdReturnUsage)));
+      SQL_FROM_HERE, GetQuery(Query::kDeleteResourceByResIdReturnHash)));
   delete_resource_stmt.BindInt64(0, res_id.value());
   if (delete_resource_stmt.Step()) {
-    return delete_resource_stmt.ColumnInt64(0);
+    HashAndSharedCacheResource result;
+    result.hash = CacheEntryKey::Hash(delete_resource_stmt.ColumnInt(0));
+    if (shared_cache_enabled_) {
+      result.shared_cache_resource_id =
+          GetSharedCacheResourceIdFromStatement(delete_resource_stmt, 1, 2);
+    }
+    return result;
   }
   return base::unexpected(Error::kNotFound);
 }
 
-Error SqlPersistentStore::Backend::DeleteResourcesByResIds(
+SqlPersistentStore::UsageAndHashOrError
+SqlPersistentStore::Backend::DeleteLiveResourceByResIdReturnUsageAndHash(
+    ResId res_id) {
+  TRACE_EVENT0("disk_cache",
+               "SqlBackend.DeleteLiveResourceByResIdReturnUsageAndHash");
+  sql::Statement delete_resource_stmt(db_.GetCachedStatement(
+      SQL_FROM_HERE,
+      GetQuery(Query::kDeleteLiveResourceByResIdReturnUsageAndHash)));
+  delete_resource_stmt.BindInt64(0, res_id.value());
+  if (delete_resource_stmt.Step()) {
+    UsageAndHash result{
+        .bytes_usage = delete_resource_stmt.ColumnInt64(0),
+        .hash = CacheEntryKey::Hash(delete_resource_stmt.ColumnInt(1)),
+    };
+    if (shared_cache_enabled_) {
+      result.shared_cache_resource_id =
+          GetSharedCacheResourceIdFromStatement(delete_resource_stmt, 2, 3);
+    }
+    return result;
+  }
+  return base::unexpected(Error::kNotFound);
+}
+
+SqlPersistentStore::DeletedSharedCacheResourcesOrError
+SqlPersistentStore::Backend::DeleteResourcesByResIds(
     const std::vector<ResId>& res_ids) {
   TRACE_EVENT0("disk_cache", "SqlBackend.DeleteResourcesByResIds");
+  std::vector<SqlSharedCacheResourceId> deleted_shared_resources;
   for (const auto& res_id : res_ids) {
-    if (auto error = DeleteResourceByResId(res_id); error != Error::kOk) {
-      return error;
+    auto res = DeleteResourceByResId(res_id);
+    if (!res.has_value()) {
+      return base::unexpected(res.error());
+    }
+    if (res.value().has_value()) {
+      deleted_shared_resources.push_back(*res.value());
     }
   }
-  return Error::kOk;
+  return deleted_shared_resources;
 }
 
 ReadResultOrError SqlPersistentStore::Backend::ReadEntryData(
@@ -1952,16 +2256,16 @@ ReadResultOrError SqlPersistentStore::Backend::ReadEntryData(
     bool sparse_reading,
     base::TimeTicks start_time) {
   const base::TimeDelta posting_delay = base::TimeTicks::Now() - start_time;
-  TRACE_EVENT_BEGIN1("disk_cache", "SqlBackend.ReadEntryData", "data",
-                     [&](perfetto::TracedValue trace_context) {
-                       auto dict = std::move(trace_context).WriteDictionary();
-                       dict.Add("res_id", res_id.value());
-                       dict.Add("offset", offset);
-                       dict.Add("buf_len", buf_len);
-                       dict.Add("body_end", body_end);
-                       dict.Add("sparse_reading", sparse_reading);
-                       PopulateTraceDetails(store_status_, dict);
-                     });
+  TRACE_EVENT_BEGIN("disk_cache", "SqlBackend.ReadEntryData", "data",
+                    [&](perfetto::TracedValue trace_context) {
+                      auto dict = std::move(trace_context).WriteDictionary();
+                      dict.Add("res_id", res_id.value());
+                      dict.Add("offset", offset);
+                      dict.Add("buf_len", buf_len);
+                      dict.Add("body_end", body_end);
+                      dict.Add("sparse_reading", sparse_reading);
+                      PopulateTraceDetails(store_status_, dict);
+                    });
   base::ElapsedTimer timer;
   bool corruption_detected = false;
   auto result =
@@ -1970,11 +2274,11 @@ ReadResultOrError SqlPersistentStore::Backend::ReadEntryData(
   RecordTimeAndErrorResultHistogram(
       "ReadEntryData", posting_delay, timer.Elapsed(),
       result.error_or(Error::kOk), corruption_detected);
-  TRACE_EVENT_END1("disk_cache", "SqlBackend.ReadEntryData", "result",
-                   [&](perfetto::TracedValue trace_context) {
-                     auto dict = std::move(trace_context).WriteDictionary();
-                     PopulateTraceDetails(result, store_status_, dict);
-                   });
+  TRACE_EVENT_END("disk_cache", "result",
+                  [&](perfetto::TracedValue trace_context) {
+                    auto dict = std::move(trace_context).WriteDictionary();
+                    PopulateTraceDetails(result, store_status_, dict);
+                  });
   MaybeCrashIfCorrupted(corruption_detected);
   return result;
 }
@@ -2092,30 +2396,92 @@ ReadResultOrError SqlPersistentStore::Backend::ReadEntryDataInternal(
   return read_result;
 }
 
+ErrorAndStoreStatus SqlPersistentStore::Backend::MoveBlobsToSharedCache(
+    const CacheEntryKey& key,
+    ResId res_id,
+    SqlSharedCacheResourceId shared_cache_resource_id,
+    base::TimeTicks start_time) {
+  const base::TimeDelta posting_delay = base::TimeTicks::Now() - start_time;
+  TRACE_EVENT_BEGIN1("disk_cache", "SqlBackend.MoveBlobsToSharedCache", "data",
+                     [&](perfetto::TracedValue trace_context) {
+                       auto dict = std::move(trace_context).WriteDictionary();
+                       dict.Add("key", key.string());
+                       PopulateTraceDetails(store_status_, dict);
+                     });
+
+  base::ElapsedTimer timer;
+  auto error = MoveBlobsToSharedCacheInternal(res_id, shared_cache_resource_id);
+  RecordTimeAndErrorResultHistogram("MoveBlobsToSharedCache", posting_delay,
+                                    timer.Elapsed(), error,
+                                    /*corruption_detected=*/false);
+  TRACE_EVENT_END1("disk_cache", "SqlBackend.MoveBlobsToSharedCache", "result",
+                   [&](perfetto::TracedValue trace_context) {
+                     auto dict = std::move(trace_context).WriteDictionary();
+                     dict.Add("error", error);
+                     PopulateTraceDetails(store_status_, dict);
+                   });
+  return ErrorAndStoreStatus(error, store_status_);
+}
+
+Error SqlPersistentStore::Backend::MoveBlobsToSharedCacheInternal(
+    ResId res_id,
+    SqlSharedCacheResourceId shared_cache_resource_id) {
+  CHECK(shared_cache_enabled_);
+  if (auto db_error = CheckDatabaseStatus(); db_error != Error::kOk) {
+    return db_error;
+  }
+  sql::Transaction transaction(&db_);
+  if (!transaction.Begin()) {
+    return Error::kFailedToStartTransaction;
+  }
+
+  if (auto error = DeleteBlobsByResId(res_id); error != Error::kOk) {
+    return error;
+  }
+
+  {
+    sql::Statement statement(db_.GetCachedStatement(
+        SQL_FROM_HERE,
+        GetQuery(Query::kMoveBlobsToSharedCache_UpdateResource)));
+    statement.BindInt64(0, shared_cache_resource_id.db_id.value());
+    statement.BindInt64(1, shared_cache_resource_id.row_id.value());
+    statement.BindInt64(2, res_id.value());
+
+    if (!statement.Step()) {
+      return Error::kFailedToExecute;
+    }
+  }
+
+  if (!transaction.Commit()) {
+    return Error::kFailedToCommitTransaction;
+  }
+  return Error::kOk;
+}
+
 RangeResult SqlPersistentStore::Backend::GetEntryAvailableRange(
     ResId res_id,
     int64_t offset,
     int len,
     base::TimeTicks start_time) {
   const base::TimeDelta posting_delay = base::TimeTicks::Now() - start_time;
-  TRACE_EVENT_BEGIN1("disk_cache", "SqlBackend.GetEntryAvailableRange", "data",
-                     [&](perfetto::TracedValue trace_context) {
-                       auto dict = std::move(trace_context).WriteDictionary();
-                       dict.Add("res_id", res_id.value());
-                       dict.Add("offset", offset);
-                       dict.Add("len", len);
-                     });
+  TRACE_EVENT_BEGIN("disk_cache", "SqlBackend.GetEntryAvailableRange", "data",
+                    [&](perfetto::TracedValue trace_context) {
+                      auto dict = std::move(trace_context).WriteDictionary();
+                      dict.Add("res_id", res_id.value());
+                      dict.Add("offset", offset);
+                      dict.Add("len", len);
+                    });
   base::ElapsedTimer timer;
   auto result = GetEntryAvailableRangeInternal(res_id, offset, len);
   RecordTimeAndErrorResultHistogram("GetEntryAvailableRange", posting_delay,
                                     timer.Elapsed(),
                                     result.error_or(Error::kOk),
                                     /*corruption_detected=*/false);
-  TRACE_EVENT_END1("disk_cache", "SqlBackend.GetEntryAvailableRange", "result",
-                   [&](perfetto::TracedValue trace_context) {
-                     auto dict = std::move(trace_context).WriteDictionary();
-                     PopulateTraceDetails(result, store_status_, dict);
-                   });
+  TRACE_EVENT_END("disk_cache", "result",
+                  [&](perfetto::TracedValue trace_context) {
+                    auto dict = std::move(trace_context).WriteDictionary();
+                    PopulateTraceDetails(result, store_status_, dict);
+                  });
   return result.value_or(RangeResult(net::Error::ERR_FAILED));
 }
 
@@ -2181,23 +2547,23 @@ Int64OrError SqlPersistentStore::Backend::CalculateSizeOfEntriesBetween(
     return store_status_.GetEstimatedDiskUsage();
   }
   const base::TimeDelta posting_delay = base::TimeTicks::Now() - start_time;
-  TRACE_EVENT_BEGIN1("disk_cache", "SqlBackend.CalculateSizeOfEntriesBetween",
-                     "data", [&](perfetto::TracedValue trace_context) {
-                       auto dict = std::move(trace_context).WriteDictionary();
-                       dict.Add("initial_time", initial_time);
-                       dict.Add("end_time", end_time);
-                     });
+  TRACE_EVENT_BEGIN("disk_cache", "SqlBackend.CalculateSizeOfEntriesBetween",
+                    "data", [&](perfetto::TracedValue trace_context) {
+                      auto dict = std::move(trace_context).WriteDictionary();
+                      dict.Add("initial_time", initial_time);
+                      dict.Add("end_time", end_time);
+                    });
   base::ElapsedTimer timer;
   auto result = CalculateSizeOfEntriesBetweenInternal(initial_time, end_time);
-  RecordTimeAndErrorResultHistogram("CalculateSizeOfEntriesBetween",
+  RecordTimeAndErrorResultHistogram("CalculateSizeOfEntriesBetween2",
                                     posting_delay, timer.Elapsed(),
                                     result.error_or(Error::kOk),
                                     /*corruption_detected=*/false);
-  TRACE_EVENT_END1("disk_cache", "SqlBackend.CalculateSizeOfEntriesBetween",
-                   "result", [&](perfetto::TracedValue trace_context) {
-                     auto dict = std::move(trace_context).WriteDictionary();
-                     PopulateTraceDetails(result, store_status_, dict);
-                   });
+  TRACE_EVENT_END("disk_cache", "result",
+                  [&](perfetto::TracedValue trace_context) {
+                    auto dict = std::move(trace_context).WriteDictionary();
+                    PopulateTraceDetails(result, store_status_, dict);
+                  });
   return result;
 }
 
@@ -2229,22 +2595,22 @@ OptionalEntryInfoWithKeyAndIterator SqlPersistentStore::Backend::OpenNextEntry(
     const EntryIterator& iterator,
     base::TimeTicks start_time) {
   const base::TimeDelta posting_delay = base::TimeTicks::Now() - start_time;
-  TRACE_EVENT_BEGIN1("disk_cache", "SqlBackend.OpenNextEntry", "data",
-                     [&](perfetto::TracedValue trace_context) {
-                       auto dict = std::move(trace_context).WriteDictionary();
-                       dict.Add("res_id_iterator", iterator.value().res_id);
-                     });
+  TRACE_EVENT_BEGIN("disk_cache", "SqlBackend.OpenNextEntry", "data",
+                    [&](perfetto::TracedValue trace_context) {
+                      auto dict = std::move(trace_context).WriteDictionary();
+                      dict.Add("res_id_iterator", iterator.value().res_id);
+                    });
   base::ElapsedTimer timer;
   bool corruption_detected = false;
   auto result = OpenNextEntryInternal(iterator, corruption_detected);
   RecordTimeAndErrorResultHistogram(
       "OpenNextEntry", posting_delay, timer.Elapsed(),
       result.error_or(Error::kOk), corruption_detected);
-  TRACE_EVENT_END1("disk_cache", "SqlBackend.OpenNextEntry", "result",
-                   [&](perfetto::TracedValue trace_context) {
-                     auto dict = std::move(trace_context).WriteDictionary();
-                     PopulateTraceDetails(result, store_status_, dict);
-                   });
+  TRACE_EVENT_END("disk_cache", "result",
+                  [&](perfetto::TracedValue trace_context) {
+                    auto dict = std::move(trace_context).WriteDictionary();
+                    PopulateTraceDetails(result, store_status_, dict);
+                  });
   MaybeCrashIfCorrupted(corruption_detected);
   if (!result.has_value()) {
     return std::nullopt;
@@ -2275,6 +2641,10 @@ SqlPersistentStore::Backend::OpenNextEntryInternal(
     int32_t check_sum = statement.ColumnInt(3);
     result.key = CacheEntryKey(statement.ColumnString(4));
     base::span<const uint8_t> blob_span = statement.ColumnBlob(5);
+    if (shared_cache_enabled_) {
+      entry_info.shared_cache_resource_id =
+          GetSharedCacheResourceIdFromStatement(statement, 6, 7);
+    }
     if (CalculateCheckSum(blob_span, result.key.hash()) != check_sum ||
         blob_span.size() > std::numeric_limits<int>::max()) {
       // If OpenNextEntry encounters invalid data, it records it in a histogram
@@ -2294,55 +2664,84 @@ SqlPersistentStore::Backend::OpenNextEntryInternal(
 void SqlPersistentStore::Backend::StartEviction(
     int64_t size_to_be_removed,
     base::flat_set<ResId> excluded_res_ids,
-    std::vector<ResId> high_priority_res_ids,
     bool is_idle_time_eviction,
     scoped_refptr<EvictionCandidateAggregator> aggregator,
     scoped_refptr<base::RefCountedData<std::atomic_bool>> abort_flag,
     scoped_refptr<base::RefCountedData<std::atomic_int64_t>>
         remaining_mandatory_size,
-    EvictionResultOrErrorAndStoreStatusCallback callback) {
-  TRACE_EVENT_BEGIN1("disk_cache", "SqlBackend.StartEviction", "data",
-                     [&](perfetto::TracedValue trace_context) {
-                       auto dict = std::move(trace_context).WriteDictionary();
-                       dict.Add("size_to_be_removed", size_to_be_removed);
-                       dict.Add("is_idle_time_eviction", is_idle_time_eviction);
-                       dict.Add("excluded_res_ids", excluded_res_ids.size());
-                       dict.Add("high_priority_res_ids",
-                                high_priority_res_ids.size());
-                     });
-  auto candidates = SelectEvictionCandidates(
-      size_to_be_removed, std::move(excluded_res_ids),
-      std::move(high_priority_res_ids), is_idle_time_eviction);
-  TRACE_EVENT_END1("disk_cache", "SqlBackend.StartEviction", "result",
-                   [&](perfetto::TracedValue trace_context) {
-                     auto dict = std::move(trace_context).WriteDictionary();
-                     dict.Add("candidates_size", candidates.size());
-                   });
+    std::optional<SqlPersistentStoreInMemoryIndex> index,
+    EvictionResultWithMetadataCallback callback) {
+  TRACE_EVENT_BEGIN("disk_cache", "SqlBackend.StartEviction", "data",
+                    [&](perfetto::TracedValue trace_context) {
+                      auto dict = std::move(trace_context).WriteDictionary();
+                      dict.Add("size_to_be_removed", size_to_be_removed);
+                      dict.Add("is_idle_time_eviction", is_idle_time_eviction);
+                      dict.Add("excluded_res_ids", excluded_res_ids.size());
+                    });
+  base::ElapsedTimer timer;
+  size_t scanned_count = 0;
+  bool used_in_memory_index = false;
+  auto result = SelectEvictionCandidates(
+      size_to_be_removed, std::move(excluded_res_ids), index,
+      is_idle_time_eviction, scanned_count, used_in_memory_index);
+  const std::string_view eviction_type =
+      !is_idle_time_eviction ? "RunEviction" : "RunEvictionOnIdleTime";
+  const std::string_view result_type =
+      result.has_value()
+          ? "Success"
+          : (result.error() == Error::kAborted ? "Abort" : "Failure");
+  const std::string_view lookup_type =
+      used_in_memory_index ? "InMemory." : "Database.";
+  if (!reduce_uma_) {
+    base::UmaHistogramMicrosecondsTimes(
+        base::StrCat({kSqlDiskCacheBackendHistogramPrefix, eviction_type,
+                      ".TimeToSelectEntries.", lookup_type, result_type}),
+        timer.Elapsed());
+    base::UmaHistogramCounts1M(
+        base::StrCat({kSqlDiskCacheBackendHistogramPrefix, eviction_type,
+                      ".ScannedEntriesCount.", lookup_type, result_type}),
+        scanned_count);
+  }
+
+  TRACE_EVENT_END("disk_cache", "result",
+                  [&](perfetto::TracedValue trace_context) {
+                    auto dict = std::move(trace_context).WriteDictionary();
+                    if (result.has_value()) {
+                      dict.Add("candidates_size", result->size());
+                    } else {
+                      dict.Add("error", static_cast<int>(result.error()));
+                    }
+                  });
   aggregator->OnCandidate(
-      shard_id_, std::move(candidates),
+      shard_id_,
+      result.has_value() ? std::move(*result) : EvictionCandidateList(),
       base::BindOnce(&Backend::EvictEntries, weak_factory_.GetWeakPtr(),
                      std::move(callback), is_idle_time_eviction,
-                     std::move(abort_flag),
-                     std::move(remaining_mandatory_size)));
+                     std::move(abort_flag), std::move(remaining_mandatory_size),
+                     std::move(index)));
 }
 
-SqlPersistentStore::Backend::EvictionCandidateList
+base::expected<SqlPersistentStore::Backend::EvictionCandidateList,
+               SqlPersistentStore::Error>
 SqlPersistentStore::Backend::SelectEvictionCandidates(
     int64_t size_to_be_removed,
     base::flat_set<ResId> excluded_res_ids,
-    std::vector<ResId> high_priority_res_ids,
-    bool is_idle_time_eviction) {
+    std::optional<SqlPersistentStoreInMemoryIndex>& index,
+    bool is_idle_time_eviction,
+    size_t& scanned_count,
+    bool& used_in_memory_index) {
+  used_in_memory_index = false;
   if (is_idle_time_eviction && !IsBrowserIdle()) {
-    return {};
+    return base::unexpected(Error::kAborted);
   }
   if (auto db_error = CheckDatabaseStatus(); db_error != Error::kOk) {
-    return {};
+    return base::unexpected(db_error);
   }
-
-  base::ElapsedTimer timer;
 
   const bool size_and_priority_aware_eviction =
       net::features::kSqlDiskCacheSizeAndPriorityAwareEviction.Get();
+  const bool consolidated_in_memory_index =
+      index && index->IsConsolidatedInMemoryIndexEnabled();
   const bool prioritized_caching_enabled = base::FeatureList::IsEnabled(
       net::features::kSimpleCachePrioritizedCaching);
   const int caching_prioritization_factor =
@@ -2352,23 +2751,74 @@ SqlPersistentStore::Backend::SelectEvictionCandidates(
           net::features::kSimpleCachePrioritizedCachingPrioritizationPeriod
               .Get()
               .InSeconds());
+  const bool need_to_update_index =
+      index && consolidated_in_memory_index && size_and_priority_aware_eviction;
 
+  const base::Time now = base::Time::Now();
   base::flat_set<ResId> high_priority_res_ids_set;
-  if (size_and_priority_aware_eviction) {
-    std::sort(high_priority_res_ids.begin(), high_priority_res_ids.end());
-    high_priority_res_ids_set = base::flat_set<ResId>(
-        base::sorted_unique, std::move(high_priority_res_ids));
+  absl::flat_hash_map<ResId, CacheEntryKeyHash> res_id_to_hash_map;
+  EvictionCandidateList candidates;
+
+  if (index) {
+    if (size_and_priority_aware_eviction) {
+      if (consolidated_in_memory_index) {
+        if (index->is_entry_metadata_ready()) {
+          index->ForEach([&](CacheEntryKeyHash hash,
+                             SqlPersistentStoreResId res_id,
+                             base::Time approximate_last_used,
+                             uint64_t approximate_bytes_usage,
+                             MemoryEntryDataHints hints) {
+            if (excluded_res_ids.contains(res_id)) {
+              return;
+            }
+            const uint64_t sort_value = CalculateSortValue(
+                /*time_since_last_used=*/(now - approximate_last_used)
+                    .InSeconds(),
+                approximate_bytes_usage,
+                (hints.value() & HINT_HIGH_PRIORITY) == HINT_HIGH_PRIORITY,
+                prioritized_caching_enabled,
+                caching_prioritization_period_in_seconds,
+                caching_prioritization_factor);
+            candidates.emplace_back(
+                res_id, shard_id_,
+                approximate_bytes_usage + kSqlBackendStaticResourceSize,
+                sort_value);
+            scanned_count++;
+          });
+          SortAndFilterCandidates(candidates, size_to_be_removed);
+          used_in_memory_index = true;
+          return candidates;
+        }
+        index->ForEach([&](CacheEntryKeyHash hash,
+                           SqlPersistentStoreResId res_id,
+                           MemoryEntryDataHints hints) {
+          res_id_to_hash_map[res_id] = hash;
+          if ((hints.value() & HINT_HIGH_PRIORITY) == HINT_HIGH_PRIORITY) {
+            high_priority_res_ids_set.insert(res_id);
+          }
+        });
+      } else {
+        // Retrieve the list of high priority resource IDs from the in-memory
+        // index.
+        std::vector<ResId> high_priority_res_ids =
+            index->GetResIdsWithHints(MemoryEntryDataHints(HINT_HIGH_PRIORITY));
+        std::sort(high_priority_res_ids.begin(), high_priority_res_ids.end());
+        high_priority_res_ids_set = base::flat_set<ResId>(
+            base::sorted_unique, std::move(high_priority_res_ids));
+      }
+    }
   }
 
-  EvictionCandidateList candidates;
-  const base::Time now = base::Time::Now();
+  const std::string_view eviction_type =
+      !is_idle_time_eviction ? "RunEviction" : "RunEvictionOnIdleTime";
   {
     sql::Statement statement(db_.GetCachedStatement(
         SQL_FROM_HERE, GetQuery(Query::kStartEviction_SelectLiveResources)));
     base::ClampedNumeric<int64_t> candidates_total_size = 0;
     while (statement.Step()) {
+      scanned_count++;
       if (is_idle_time_eviction && !IsBrowserIdle()) {
-        return {};
+        return base::unexpected(Error::kAborted);
       }
       const ResId res_id = ResId(statement.ColumnInt64(0));
       if (excluded_res_ids.contains(res_id)) {
@@ -2377,15 +2827,14 @@ SqlPersistentStore::Backend::SelectEvictionCandidates(
       const int64_t bytes_usage = statement.ColumnInt64(1);
       const base::Time last_used = statement.ColumnTime(2);
       const uint64_t time_since_last_used = (now - last_used).InSeconds();
-      uint64_t sort_value = time_since_last_used;
-      if (size_and_priority_aware_eviction) {
-        sort_value *= bytes_usage + kSqlBackendStaticResourceSize;
-        if (prioritized_caching_enabled &&
-            time_since_last_used < caching_prioritization_period_in_seconds &&
-            high_priority_res_ids_set.contains(res_id)) {
-          sort_value /= caching_prioritization_factor;
-        }
-      }
+      const uint64_t sort_value =
+          size_and_priority_aware_eviction
+              ? CalculateSortValue(time_since_last_used, bytes_usage,
+                                   high_priority_res_ids_set.contains(res_id),
+                                   prioritized_caching_enabled,
+                                   caching_prioritization_period_in_seconds,
+                                   caching_prioritization_factor)
+              : time_since_last_used;
       candidates.emplace_back(res_id, shard_id_,
                               bytes_usage + kSqlBackendStaticResourceSize,
                               sort_value);
@@ -2397,82 +2846,103 @@ SqlPersistentStore::Backend::SelectEvictionCandidates(
           // kStartEviction_SelectLiveResources query, for LRU eviction that is
           // not size and priority aware, there is no need to read more once
           // the total size exceeds `size_to_be_removed`.
-          break;
+          return candidates;
+        }
+      }
+      if (need_to_update_index) {
+        if (auto it = res_id_to_hash_map.find(res_id);
+            it != res_id_to_hash_map.end()) {
+          index->SetEntryLastUsedAndUsage(it->second, res_id, last_used,
+                                          bytes_usage);
         }
       }
     }
+    const int sqlite_error = db_.GetErrorCode();
+    if (sqlite_error != static_cast<int>(sql::SqliteResultCode::kDone)) {
+      if (!reduce_uma_) {
+        base::UmaHistogramSparse(
+            base::StrCat({kSqlDiskCacheBackendHistogramPrefix, eviction_type,
+                          ".SelectEntriesSqlError"}),
+            sqlite_error);
+      }
+      return base::unexpected(Error::kFailedToExecute);
+    }
+  }
+  if (!size_and_priority_aware_eviction) {
+    return candidates;
+  }
+  if (need_to_update_index) {
+    index->SetEntryMetadataReady();
   }
 
   // For size and priority aware eviction, all entry information is included in
   // `candidates` at this point. Since we don't need more than
   // `size_to_be_removed`, we remove unnecessary candidates before passing them
   // to the aggregator.
-  if (size_and_priority_aware_eviction) {
-    // Sort candidates by sort_value
-    std::sort(candidates.begin(), candidates.end(),
-              [](const auto& a, const auto& b) {
-                return a.sort_value > b.sort_value;
-              });
-    base::ClampedNumeric<int64_t> candidates_total_size = 0;
-    auto it = candidates.begin();
-    while (it != candidates.end() &&
-           size_to_be_removed > candidates_total_size) {
-      candidates_total_size += it->entry_size_with_overhead;
-      ++it;
-    }
-    candidates.erase(it, candidates.end());
-  }
-
-  base::UmaHistogramMicrosecondsTimes(
-      base::StrCat(
-          {kSqlDiskCacheBackendHistogramPrefix,
-           !is_idle_time_eviction ? "RunEviction" : "RunEvictionOnIdleTime",
-           ".TimeToSelectEntries"}),
-      timer.Elapsed());
+  SortAndFilterCandidates(candidates, size_to_be_removed);
   return candidates;
 }
 
 void SqlPersistentStore::Backend::EvictEntries(
-    EvictionResultOrErrorAndStoreStatusCallback callback,
+    EvictionResultWithMetadataCallback callback,
     bool is_idle_time_eviction,
     scoped_refptr<base::RefCountedData<std::atomic_bool>> abort_flag,
     scoped_refptr<base::RefCountedData<std::atomic_int64_t>>
         remaining_mandatory_size,
+    std::optional<SqlPersistentStoreInMemoryIndex> index,
     EvictionTargetQueue eviction_targets,
     base::TimeTicks post_task_time) {
   const base::TimeDelta posting_delay = base::TimeTicks::Now() - post_task_time;
   // Checks that this method is called on the expected sequence when invoked via
   // EvictionCandidateAggregator.
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  TRACE_EVENT_BEGIN1("disk_cache", "SqlBackend.EvictEntries", "data",
-                     [&](perfetto::TracedValue trace_context) {
-                       auto dict = std::move(trace_context).WriteDictionary();
-                       dict.Add("target_size", eviction_targets.size());
-                     });
+  TRACE_EVENT_BEGIN("disk_cache", "SqlBackend.EvictEntries", "data",
+                    [&](perfetto::TracedValue trace_context) {
+                      auto dict = std::move(trace_context).WriteDictionary();
+                      dict.Add("target_size", eviction_targets.size());
+                    });
   base::ElapsedTimer timer;
   bool corruption_detected = false;
-  // Entries in excluded_res_ids are excluded from candidates at the
-  // SelectEvictionCandidates stage, so pass an empty excluded_res_ids here.
-  auto result =
-      EvictEntriesHelper(std::move(eviction_targets), /*excluded_res_ids=*/{},
-                         is_idle_time_eviction, std::move(abort_flag),
-                         std::move(remaining_mandatory_size),
-                         /*trust_target_size=*/true, corruption_detected);
+  bool index_mismatch_detected = false;
+  size_t evicted_entry_count = 0;
+  // We can trust the entry sizes in `eviction_targets` if they were retrieved
+  // directly from the database, which happens when `index` is null or when a
+  // non-consolidated in-memory index is used (as it doesn't store size
+  // information). In those cases, the sizes are exact. However, the
+  // consolidated index stores approximate sizes (rounded up to 256-byte
+  // chunks). Strictly speaking, the first time `SelectEvictionCandidates` is
+  // called for a consolidated index, it retrieves exact sizes from the database
+  // to populate its metadata. However, for simplicity and robustness, we choose
+  // to always set `trust_target_size` to false when the consolidated index is
+  // enabled. This avoids accumulating rounding errors in
+  // `store_status_.total_size` by forcing `EvictEntriesHelper` to retrieve the
+  // exact size from the database during deletion.
+  const bool trust_target_size =
+      !index || !index->IsConsolidatedInMemoryIndexEnabled();
+  std::vector<SqlSharedCacheResourceId> deleted_shared_resources;
+  auto error = EvictEntriesHelper(
+      eviction_targets, /*excluded_res_ids=*/{}, is_idle_time_eviction,
+      std::move(abort_flag), std::move(remaining_mandatory_size),
+      trust_target_size, corruption_detected, index_mismatch_detected,
+      evicted_entry_count, deleted_shared_resources, index);
+
   RecordTimeAndErrorResultHistogram(
       !is_idle_time_eviction ? "EvictEntries" : "EvictEntriesOnIdleTime",
-      posting_delay, timer.Elapsed(), result.error_or(Error::kOk),
-      corruption_detected);
-  TRACE_EVENT_END1("disk_cache", "SqlBackend.EvictEntries", "result",
-                   [&](perfetto::TracedValue trace_context) {
-                     auto dict = std::move(trace_context).WriteDictionary();
-                     PopulateTraceDetails(result, store_status_, dict);
-                   });
+      posting_delay, timer.Elapsed(), error, corruption_detected);
+  TRACE_EVENT_END("disk_cache", "result",
+                  [&](perfetto::TracedValue trace_context) {
+                    auto dict = std::move(trace_context).WriteDictionary();
+                    PopulateTraceDetails(error, store_status_, dict);
+                  });
   MaybeCrashIfCorrupted(corruption_detected);
-  std::move(callback).Run(
-      EvictionResultOrErrorAndStoreStatus(std::move(result), store_status_));
+  std::move(callback).Run(EvictionResultWithMetadata(
+      EvictionResult(error, evicted_entry_count,
+                     std::move(deleted_shared_resources)),
+      std::move(eviction_targets), std::move(index), store_status_,
+      index_mismatch_detected));
 }
 
-EvictionResultOrErrorAndStoreStatus
+SqlPersistentStore::EvictionResultWithMetadata
 SqlPersistentStore::Backend::ResumePendingEviction(
     EvictionTargetQueue eviction_targets,
     base::flat_set<ResId> excluded_res_ids,
@@ -2480,45 +2950,59 @@ SqlPersistentStore::Backend::ResumePendingEviction(
     scoped_refptr<base::RefCountedData<std::atomic_bool>> abort_flag,
     scoped_refptr<base::RefCountedData<std::atomic_int64_t>>
         remaining_mandatory_size,
+    std::optional<SqlPersistentStoreInMemoryIndex> index,
     base::TimeTicks start_time) {
   const base::TimeDelta posting_delay = base::TimeTicks::Now() - start_time;
-  TRACE_EVENT_BEGIN1("disk_cache", "SqlBackend.ResumePendingEviction", "data",
-                     [&](perfetto::TracedValue trace_context) {
-                       auto dict = std::move(trace_context).WriteDictionary();
-                       dict.Add("eviction_target_size",
-                                eviction_targets.size());
-                       dict.Add("is_idle_time_eviction", is_idle_time_eviction);
-                     });
+  TRACE_EVENT_BEGIN("disk_cache", "SqlBackend.ResumePendingEviction", "data",
+                    [&](perfetto::TracedValue trace_context) {
+                      auto dict = std::move(trace_context).WriteDictionary();
+                      dict.Add("eviction_target_size", eviction_targets.size());
+                      dict.Add("is_idle_time_eviction", is_idle_time_eviction);
+                    });
   base::ElapsedTimer timer;
   bool corruption_detected = false;
-  auto result = EvictEntriesHelper(
-      std::move(eviction_targets), excluded_res_ids, is_idle_time_eviction,
+  bool index_mismatch_detected = false;
+  size_t evicted_entry_count = 0;
+  std::vector<SqlSharedCacheResourceId> deleted_shared_resources;
+  auto error = EvictEntriesHelper(
+      eviction_targets, excluded_res_ids, is_idle_time_eviction,
       std::move(abort_flag), std::move(remaining_mandatory_size),
-      /*trust_target_size=*/false, corruption_detected);
+      /*trust_target_size=*/false, corruption_detected, index_mismatch_detected,
+      evicted_entry_count, deleted_shared_resources, index);
+
   RecordTimeAndErrorResultHistogram(
-      "CalculateSizeOfEntriesBetween", posting_delay, timer.Elapsed(),
-      result.error_or(Error::kOk), corruption_detected);
-  TRACE_EVENT_END1("disk_cache", "SqlBackend.ResumePendingEviction", "result",
-                   [&](perfetto::TracedValue trace_context) {
-                     auto dict = std::move(trace_context).WriteDictionary();
-                     PopulateTraceDetails(result, store_status_, dict);
-                   });
-  return EvictionResultOrErrorAndStoreStatus(std::move(result), store_status_);
+      !is_idle_time_eviction ? "ResumePendingEviction"
+                             : "ResumePendingEvictionOnIdleTime",
+      posting_delay, timer.Elapsed(), error, corruption_detected);
+  TRACE_EVENT_END("disk_cache", "result",
+                  [&](perfetto::TracedValue trace_context) {
+                    auto dict = std::move(trace_context).WriteDictionary();
+                    PopulateTraceDetails(error, store_status_, dict);
+                  });
+  return EvictionResultWithMetadata(
+      EvictionResult(error, evicted_entry_count,
+                     std::move(deleted_shared_resources)),
+      std::move(eviction_targets), std::move(index), store_status_,
+      index_mismatch_detected);
 }
 
-EvictionResultOrError SqlPersistentStore::Backend::EvictEntriesHelper(
-    EvictionTargetQueue eviction_targets,
+SqlPersistentStore::Error SqlPersistentStore::Backend::EvictEntriesHelper(
+    EvictionTargetQueue& eviction_targets,
     const base::flat_set<ResId>& excluded_res_ids,
     bool is_idle_time_eviction,
     scoped_refptr<base::RefCountedData<std::atomic_bool>> abort_flag,
     scoped_refptr<base::RefCountedData<std::atomic_int64_t>>
         remaining_mandatory_size,
     bool trust_target_size,
-    bool& corruption_detected) {
+    bool& corruption_detected,
+    bool& index_mismatch_detected,
+    size_t& evicted_entry_count,
+    std::vector<SqlSharedCacheResourceId>& deleted_shared_resources,
+    std::optional<SqlPersistentStoreInMemoryIndex>& index) {
   if (auto db_error = CheckDatabaseStatus(); db_error != Error::kOk) {
-    return base::unexpected(db_error);
+    return db_error;
   }
-  ResIdList deleted_res_ids;
+  HashAndResIdList deleted_hash_and_res_ids;
   while (!eviction_targets.empty()) {
     const auto res_id = eviction_targets.front().res_id;
     const auto entry_size_with_overhead =
@@ -2528,55 +3012,69 @@ EvictionResultOrError SqlPersistentStore::Backend::EvictEntriesHelper(
          remaining_mandatory_size->data.load(std::memory_order_relaxed) <= 0)) {
       break;
     }
+    eviction_targets.pop();
     if (excluded_res_ids.contains(res_id)) {
-      eviction_targets.pop();
       continue;
     }
     sql::Transaction transaction(&db_);
     if (!transaction.Begin()) {
-      return base::unexpected(Error::kFailedToExecute);
+      return Error::kFailedToExecute;
     }
     if (eviction_hook_) {
       eviction_hook_.Run();
     }
 
     int64_t deleted_byte = 0;
+    CacheEntryKey::Hash cache_key_hash;
     if (trust_target_size) {
-      if (auto error = DeleteResourceByResId(res_id); error != Error::kOk) {
-        return base::unexpected(error);
+      auto hash_or_error = DeleteResourceByResIdReturnHash(res_id);
+      if (!hash_or_error.has_value()) {
+        return hash_or_error.error();
+      }
+      cache_key_hash = hash_or_error->hash;
+      if (hash_or_error->shared_cache_resource_id.has_value()) {
+        deleted_shared_resources.push_back(
+            *hash_or_error->shared_cache_resource_id);
       }
       // store_status_.total_size tracks payload only, so subtract overhead.
       deleted_byte = entry_size_with_overhead - kSqlBackendStaticResourceSize;
     } else {
-      auto usage_or_error = DeleteLiveResourceByResIdReturnUsage(res_id);
-      if (!usage_or_error.has_value()) {
-        // DeleteLiveResourceByResIdReturnUsage() only returns kNotFound as an
-        // error. In that case, continue eviction by ignoring the entry instead
-        // of aborting.
-        CHECK_EQ(usage_or_error.error(), Error::kNotFound);
-        eviction_targets.pop();
+      auto usage_and_hash_or_error =
+          DeleteLiveResourceByResIdReturnUsageAndHash(res_id);
+      if (!usage_and_hash_or_error.has_value()) {
+        // DeleteLiveResourceByResIdReturnUsageAndHash() only returns kNotFound
+        // as an error. In that case, continue eviction by ignoring the entry
+        // instead of aborting.
+        CHECK_EQ(usage_and_hash_or_error.error(), Error::kNotFound);
         continue;
       }
-      deleted_byte = *usage_or_error;
+      deleted_byte = usage_and_hash_or_error->bytes_usage;
+      cache_key_hash = usage_and_hash_or_error->hash;
+      if (usage_and_hash_or_error->shared_cache_resource_id.has_value()) {
+        deleted_shared_resources.push_back(
+            *usage_and_hash_or_error->shared_cache_resource_id);
+      }
     }
 
     if (auto error = DeleteBlobsByResId(res_id); error != Error::kOk) {
-      return base::unexpected(error);
+      return error;
     }
 
-    deleted_res_ids.emplace_back(res_id);
+    deleted_hash_and_res_ids.push_back({cache_key_hash, res_id});
+    if (index && !index->Remove(cache_key_hash, res_id)) {
+      index_mismatch_detected = true;
+    }
     if (const auto error = UpdateStoreStatusAndCommitTransaction(
             transaction, -1, -deleted_byte, corruption_detected);
         error != Error::kOk) {
-      return base::unexpected(error);
+      return error;
     }
     remaining_mandatory_size->data.fetch_sub(
         deleted_byte + kSqlBackendStaticResourceSize,
         std::memory_order_relaxed);
-    eviction_targets.pop();
+    ++evicted_entry_count;
   }
-  return EvictionResult(std::move(deleted_res_ids),
-                        std::move(eviction_targets));
+  return Error::kOk;
 }
 
 Error SqlPersistentStore::Backend::UpdateStoreStatusAndCommitTransaction(
@@ -2633,6 +3131,7 @@ Error SqlPersistentStore::Backend::UpdateStoreStatusAndCommitTransaction(
     SCOPED_CRASH_KEY_NUMBER("DiskCache", "actual_total_size",
                             actual_total_size);
     base::debug::DumpWithoutCrashing();
+    CHECK(!strict_corruption_check_enabled_);
     store_status_.entry_count = actual_entry_count;
     meta_table_.SetValue(kSqlBackendMetaTableKeyEntryCount,
                          store_status_.entry_count);
@@ -2693,11 +3192,11 @@ SqlPersistentStore::InMemoryIndexAndDoomedResIdsOrError
 SqlPersistentStore::Backend::LoadInMemoryIndex() {
   TRACE_EVENT_BEGIN("disk_cache", "SqlBackend.LoadInMemoryIndex");
   auto result = LoadInMemoryIndexInternal();
-  TRACE_EVENT_END1("disk_cache", "SqlBackend.LoadInMemoryIndex", "result",
-                   [&](perfetto::TracedValue trace_context) {
-                     auto dict = std::move(trace_context).WriteDictionary();
-                     PopulateTraceDetails(result, store_status_, dict);
-                   });
+  TRACE_EVENT_END("disk_cache", "result",
+                  [&](perfetto::TracedValue trace_context) {
+                    auto dict = std::move(trace_context).WriteDictionary();
+                    PopulateTraceDetails(result, store_status_, dict);
+                  });
   return result;
 }
 
@@ -2709,6 +3208,25 @@ SqlPersistentStore::Backend::LoadInMemoryIndexInternal() {
   SqlPersistentStoreInMemoryIndex index;
   ResIdList doomed_entry_res_ids;
   base::ElapsedTimer timer;
+
+  absl::flat_hash_map<ResId, MemoryEntryDataHints> hints_map;
+  bool all_hints_valid = true;
+  {
+    sql::Statement statement(db_.GetCachedStatement(
+        SQL_FROM_HERE,
+        GetQuery(Query::kLoadInMemoryIndex_SelectHintsFromLiveResources)));
+    while (statement.Step()) {
+      const auto res_id = ResId(statement.ColumnInt64(0));
+      const int hints_int = statement.ColumnInt(1);
+      if ((hints_int & 0x03) != hints_int) {
+        all_hints_valid = false;
+      }
+      const auto hints =
+          MemoryEntryDataHints(static_cast<uint8_t>(hints_int & 0x03));
+      hints_map[res_id] = hints;
+    }
+  }
+
   {
     sql::Statement statement(db_.GetCachedStatement(
         SQL_FROM_HERE,
@@ -2722,23 +3240,28 @@ SqlPersistentStore::Backend::LoadInMemoryIndexInternal() {
         doomed_entry_res_ids.emplace_back(res_id);
       } else {
         index.Insert(key_hash, res_id);
+        auto it = hints_map.find(res_id);
+        if (it != hints_map.end()) {
+          index.SetEntryDataHints(key_hash, res_id, it->second);
+        }
       }
     }
   }
-  {
-    sql::Statement statement(db_.GetCachedStatement(
-        SQL_FROM_HERE,
-        GetQuery(Query::kLoadInMemoryIndex_SelectHintsFromLiveResources)));
-    while (statement.Step()) {
-      const auto res_id = ResId(statement.ColumnInt64(0));
-      const auto hints = MemoryEntryDataHints(statement.ColumnInt(1));
-      index.SetEntryDataHints(res_id, hints);
+
+  if (!reduce_uma_) {
+    if (index.size() > 0) {
+      base::UmaHistogramPercentage(
+          "Net.SqlDiskCache.EntriesWithHintsPercentage",
+          static_cast<int>(hints_map.size() * 100 / index.size()));
+      base::UmaHistogramBoolean("Net.SqlDiskCache.MemoryEntryDataHintsValid",
+                                all_hints_valid);
     }
+
+    base::UmaHistogramMicrosecondsTimes(
+        base::StrCat(
+            {kSqlDiskCacheBackendHistogramPrefix, "LoadInMemoryIndexTime"}),
+        timer.Elapsed());
   }
-  base::UmaHistogramMicrosecondsTimes(
-      base::StrCat(
-          {kSqlDiskCacheBackendHistogramPrefix, "LoadInMemoryIndexTime"}),
-      timer.Elapsed());
   return InMemoryIndexAndDoomedResIds(std::move(index),
                                       std::move(doomed_entry_res_ids));
 }
@@ -2762,14 +3285,18 @@ bool SqlPersistentStore::Backend::MaybeRunCheckpoint() {
               wal_pages_);
   base::ElapsedTimer timer;
   bool checkpoint_result = db_.CheckpointDatabase();
-  base::UmaHistogramMicrosecondsTimes(
-      base::StrCat({kSqlDiskCacheBackendHistogramPrefix, "IdleEventCheckpoint.",
-                    checkpoint_result ? "Success" : "Failure", "Time"}),
-      timer.Elapsed());
-  base::UmaHistogramCounts100000(
-      base::StrCat({kSqlDiskCacheBackendHistogramPrefix, "IdleEventCheckpoint.",
-                    checkpoint_result ? "Success" : "Failure", "Pages"}),
-      wal_pages_);
+  if (!reduce_uma_) {
+    base::UmaHistogramMicrosecondsTimes(
+        base::StrCat({kSqlDiskCacheBackendHistogramPrefix,
+                      "IdleEventCheckpoint.",
+                      checkpoint_result ? "Success" : "Failure", "Time"}),
+        timer.Elapsed());
+    base::UmaHistogramCounts100000(
+        base::StrCat({kSqlDiskCacheBackendHistogramPrefix,
+                      "IdleEventCheckpoint.",
+                      checkpoint_result ? "Success" : "Failure", "Pages"}),
+        wal_pages_);
+  }
   wal_pages_ = 0;
   return checkpoint_result;
 }
@@ -2788,20 +3315,111 @@ void SqlPersistentStore::Backend::OnCommitCallback(int pages) {
     TRACE_EVENT("disk_cache", "SqlBackend.CheckpointDatabase", "pages", pages);
     base::ElapsedTimer timer;
     bool checkpoint_result = db_.CheckpointDatabase();
-    base::UmaHistogramMicrosecondsTimes(
-        base::StrCat({kSqlDiskCacheBackendHistogramPrefix,
-                      is_idle ? "Idle" : "Force", "Checkpoint.",
-                      checkpoint_result ? "Success" : "Failure", "Time"}),
-        timer.Elapsed());
-    base::UmaHistogramCounts100000(
-        base::StrCat({kSqlDiskCacheBackendHistogramPrefix,
-                      is_idle ? "Idle" : "Force", "Checkpoint.",
-                      checkpoint_result ? "Success" : "Failure", "Pages"}),
-        pages);
+    if (!reduce_uma_) {
+      base::UmaHistogramMicrosecondsTimes(
+          base::StrCat({kSqlDiskCacheBackendHistogramPrefix,
+                        is_idle ? "Idle" : "Force", "Checkpoint.",
+                        checkpoint_result ? "Success" : "Failure", "Time"}),
+          timer.Elapsed());
+      base::UmaHistogramCounts100000(
+          base::StrCat({kSqlDiskCacheBackendHistogramPrefix,
+                        is_idle ? "Idle" : "Force", "Checkpoint.",
+                        checkpoint_result ? "Success" : "Failure", "Pages"}),
+          pages);
+    }
     wal_pages_ = 0;
     return;
   }
   wal_pages_ = pages;
+}
+
+int SqlPersistentStore::Backend::GetFreelistCount() {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  sql::Statement statement(db_.GetReadonlyStatement("PRAGMA freelist_count"));
+  if (!statement.Step()) {
+    return 0;
+  }
+  return statement.ColumnInt(0);
+}
+
+bool SqlPersistentStore::Backend::MaybeRunIncrementalVacuum(
+    scoped_refptr<base::RefCountedData<std::atomic_bool>> abort_flag) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  TRACE_EVENT_BEGIN("disk_cache", "SqlBackend.MaybeRunIncrementalVacuum");
+  base::ElapsedTimer timer;
+  int pages_vacuumed = 0;
+  Error error =
+      MaybeRunIncrementalVacuumInternal(std::move(abort_flag), pages_vacuumed);
+  const std::string_view result_type =
+      error == Error::kOk ? "Success"
+                          : (error == Error::kAborted ? "Abort" : "Failure");
+  if (!reduce_uma_) {
+    base::UmaHistogramMicrosecondsTimes(
+        base::StrCat({kSqlDiskCacheBackendHistogramPrefix,
+                      "IdleEventIncrementalVacuum.", result_type, "Time"}),
+        timer.Elapsed());
+    base::UmaHistogramEnumeration(
+        base::StrCat({kSqlDiskCacheBackendHistogramPrefix,
+                      "IdleEventIncrementalVacuum.Result"}),
+        error);
+    base::UmaHistogramCounts100000(
+        base::StrCat({kSqlDiskCacheBackendHistogramPrefix,
+                      "IdleEventIncrementalVacuum.", result_type, "Pages"}),
+        pages_vacuumed);
+  }
+  TRACE_EVENT_END("disk_cache", "result",
+                  [&](perfetto::TracedValue trace_context) {
+                    auto dict = std::move(trace_context).WriteDictionary();
+                    PopulateTraceDetails(error, dict);
+                    dict.Add("pages", pages_vacuumed);
+                  });
+  return error == Error::kOk;
+}
+
+SqlPersistentStore::Error
+SqlPersistentStore::Backend::MaybeRunIncrementalVacuumInternal(
+    scoped_refptr<base::RefCountedData<std::atomic_bool>> abort_flag,
+    int& pages_vacuumed) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  pages_vacuumed = 0;
+
+  if (!incremental_vacuum_enabled_) {
+    return Error::kIncrementalVacuumDisabled;
+  }
+
+  if (auto db_error = CheckDatabaseStatus(); db_error != Error::kOk) {
+    return db_error;
+  }
+
+  if (!IsBrowserIdle() || abort_flag->data.load(std::memory_order_relaxed)) {
+    return Error::kAborted;
+  }
+
+  const int freelist_count = GetFreelistCount();
+  const int page_count_to_vacuum =
+      net::features::kSqlDiskCacheIncrementalVacuumPageCount.Get();
+  const int iterations =
+      (freelist_count + page_count_to_vacuum - 1) / page_count_to_vacuum;
+
+  const std::string sql =
+      base::StrCat({"PRAGMA incremental_vacuum(",
+                    base::NumberToString(page_count_to_vacuum), ")"});
+  for (int i = 0; i < iterations; ++i) {
+    if (!IsBrowserIdle() || abort_flag->data.load(std::memory_order_relaxed)) {
+      return Error::kAborted;
+    }
+    if (!db_.Execute(sql)) {
+      return Error::kFailedToExecute;
+    }
+    pages_vacuumed =
+        std::min(pages_vacuumed + page_count_to_vacuum, freelist_count);
+  }
+  return Error::kOk;
+}
+
+void SqlPersistentStore::Backend::Close() {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  db_.Close();
 }
 
 base::FilePath SqlPersistentStore::Backend::GetDatabaseFilePath() const {

@@ -6,15 +6,17 @@
 #define UI_BASE_IME_INPUT_METHOD_OBSERVER_H_
 
 #include "base/component_export.h"
+#include "base/observer_list_types.h"
 
 namespace ui {
 
 class InputMethod;
 class TextInputClient;
 
-class COMPONENT_EXPORT(UI_BASE_IME) InputMethodObserver {
+class COMPONENT_EXPORT(UI_BASE_IME) InputMethodObserver
+    : public base::CheckedObserver {
  public:
-  virtual ~InputMethodObserver() {}
+  ~InputMethodObserver() override = default;
 
   // Called when the top-level system window gets keyboard focus. Currently
   // only used by the mock input method for testing.
@@ -38,6 +40,11 @@ class COMPONENT_EXPORT(UI_BASE_IME) InputMethodObserver {
   // Called when an API call is used to explicitly show / hide the virtual
   // keyboard.
   virtual void OnVirtualKeyboardVisibilityChangedIfEnabled(bool should_show) {}
+
+  // Called when the system tells the observed input method's window that the
+  // input locale changed, e.g. because the user switched to another input
+  // language. Currently only called on Windows.
+  virtual void OnInputLocaleChanged() {}
 };
 
 }  // namespace ui

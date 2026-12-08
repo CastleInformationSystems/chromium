@@ -16,12 +16,13 @@ export function createTab(overrides: Partial<Tab>): Tab {
         faviconUrl: null,
         groupId: null,
         alertStates: [],
-        index: 0,
         isDefaultFavicon: false,
         lastActiveElapsedText: '',
         lastActiveTimeTicks: {internalValue: BigInt(0)},
         pinned: false,
         split: false,
+        splitId: null,
+        splitLayout: null,
         showIcon: false,
         tabId: 1,
         title: 'Example',
@@ -38,7 +39,6 @@ export const SAMPLE_WINDOW_DATA_WITH_MEDIA_TAB: Window[] = [{
     createTab({
       active: false,
       alertStates: [TabAlertState.kMediaRecording],
-      index: 0,
       tabId: 1,
       title: 'Meet',
       url: 'https://meet.google.com/',
@@ -46,7 +46,6 @@ export const SAMPLE_WINDOW_DATA_WITH_MEDIA_TAB: Window[] = [{
     }),
     createTab({
       active: false,
-      index: 1,
       tabId: 2,
       title: 'Google',
       url: 'https://www.google.com',
@@ -54,7 +53,6 @@ export const SAMPLE_WINDOW_DATA_WITH_MEDIA_TAB: Window[] = [{
     }),
     createTab({
       active: false,
-      index: 2,
       tabId: 3,
       title: 'Example',
       url: 'https://www.example.com',
@@ -76,14 +74,12 @@ export const SAMPLE_WINDOW_DATA: Window[] = [
         lastActiveTimeTicks: {internalValue: BigInt(5)},
       }),
       createTab({
-        index: 1,
         tabId: 5,
         title: 'Amazon',
         url: 'https://www.amazon.com',
         lastActiveTimeTicks: {internalValue: BigInt(4)},
       }),
       createTab({
-        index: 2,
         tabId: 6,
         title: 'Apple',
         url: 'https://www.apple.com',
@@ -97,21 +93,18 @@ export const SAMPLE_WINDOW_DATA: Window[] = [
     height: SAMPLE_WINDOW_HEIGHT,
     tabs: [
       createTab({
-        index: 0,
         tabId: 2,
         title: 'Bing',
         url: 'https://www.bing.com/',
         lastActiveTimeTicks: {internalValue: BigInt(2)},
       }),
       createTab({
-        index: 1,
         tabId: 3,
         title: 'Yahoo',
         url: 'https://www.yahoo.com',
         lastActiveTimeTicks: {internalValue: BigInt(1)},
       }),
       createTab({
-        index: 2,
         tabId: 4,
         title: 'Apple',
         url: 'https://www.apple.com/',
@@ -128,6 +121,7 @@ export const SAMPLE_RECENTLY_CLOSED_DATA: RecentlyClosedTab[] = [
     url: 'https://www.paypal.com',
     lastActiveTime: {internalValue: BigInt(11)},
     lastActiveElapsedText: '',
+    splitId: null,
   },
   {
     groupId: null,
@@ -136,6 +130,7 @@ export const SAMPLE_RECENTLY_CLOSED_DATA: RecentlyClosedTab[] = [
     url: 'https://www.stripe.com',
     lastActiveTime: {internalValue: BigInt(12)},
     lastActiveElapsedText: '',
+    splitId: null,
   },
 ];
 
@@ -147,6 +142,7 @@ export function createProfileData(overrides?: Partial<ProfileData>):
         tabGroups: [],
         recentlyClosedTabGroups: [],
         recentlyClosedTabs: [],
+        recentlyClosedSplitViews: [],
         recentlyClosedSectionExpanded: false,
       },
       overrides || {});
@@ -159,10 +155,8 @@ export function sampleSiteNames(count: number): string[] {
 
 /**
  * Generates sample tabs based on some given site names.
- * @param hasIndex Whether the items have an index property.
  */
-export function generateSampleTabsFromSiteNames(
-    siteNames: string[], hasIndex: boolean = true): Tab[] {
+export function generateSampleTabsFromSiteNames(siteNames: string[]): Tab[] {
   return siteNames.map((siteName, i) => {
     return createTab({
       tabId: i + 1,
@@ -170,7 +164,6 @@ export function generateSampleTabsFromSiteNames(
       title: siteName,
       url: 'https://www.' + siteName.toLowerCase() + '.com',
       lastActiveTimeTicks: {internalValue: BigInt(siteNames.length - i)},
-      index: hasIndex ? i : 0,
     });
   });
 }
@@ -181,6 +174,7 @@ export function generateSampleRecentlyClosedTabsFromSiteNames(
     return {
       tabId: i + 1,
       groupId: null,
+      splitId: null,
       title: siteName,
       url: 'https://www.' + siteName.toLowerCase() + '.com',
       lastActiveTimeTicks: {internalValue: BigInt(siteNames.length - i)},
@@ -197,6 +191,7 @@ export function generateSampleRecentlyClosedTabs(
     const tab: RecentlyClosedTab = {
       tabId,
       groupId: null,
+      splitId: null,
       title: `${titlePrefix} ${tabId}`,
       url: `https://www.sampletab.com?q=${tabId}`,
       lastActiveTime: {internalValue: BigInt(count - i)},
@@ -226,6 +221,7 @@ export function generateSampleDataFromSiteNames(siteNames: string[]):
     recentlyClosedTabs: [],
     tabGroups: [],
     recentlyClosedTabGroups: [],
+    recentlyClosedSplitViews: [],
     recentlyClosedSectionExpanded: false,
   };
 }

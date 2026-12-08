@@ -17,11 +17,11 @@ LayoutTableRow::LayoutTableRow(Element* element) : LayoutBlock(element) {}
 
 LayoutTableRow* LayoutTableRow::CreateAnonymousWithParent(
     const LayoutObject& parent) {
-  const ComputedStyle* new_style =
+  const ComputedStyle& new_style =
       parent.GetDocument().GetStyleResolver().CreateAnonymousStyleWithDisplay(
-          parent.StyleRef(), EDisplay::kTableRow);
+          parent.Style(), EDisplay::kTableRow);
   auto* new_row = MakeGarbageCollected<LayoutTableRow>(nullptr);
-  new_row->SetDocumentForAnonymous(&parent.GetDocument());
+  new_row->SetDocumentForAnonymous(parent.GetDocument());
   new_row->SetStyle(new_style);
   return new_row;
 }
@@ -60,53 +60,13 @@ LayoutTable* LayoutTableRow::Table() const {
   return nullptr;
 }
 
-void LayoutTableRow::AddChild(LayoutObject* child, LayoutObject* before_child) {
+void LayoutTableRow::AddChild(LayoutObject* new_child,
+                              LayoutObject* before_child) {
   NOT_DESTROYED();
   if (LayoutTable* table = Table()) {
     table->TableGridStructureChanged();
   }
-
-  if (!child->IsTableCell()) {
-    LayoutObject* last = before_child;
-    if (!last)
-      last = LastCell();
-    if (last && last->IsAnonymous() && last->IsTableCell() &&
-        !last->IsBeforeOrAfterContent()) {
-      LayoutBlockFlow* last_cell = To<LayoutBlockFlow>(last);
-      if (before_child == last_cell)
-        before_child = last_cell->FirstChild();
-      last_cell->AddChild(child, before_child);
-      return;
-    }
-
-    if (before_child && !before_child->IsAnonymous() &&
-        before_child->Parent() == this) {
-      LayoutObject* cell = before_child->PreviousSibling();
-      if (cell && cell->IsTableCell() && cell->IsAnonymous()) {
-        cell->AddChild(child);
-        return;
-      }
-    }
-
-    // If before_child is inside an anonymous cell, insert into the cell.
-    if (last && !last->IsTableCell() && last->Parent() &&
-        last->Parent()->IsAnonymous() &&
-        !last->Parent()->IsBeforeOrAfterContent()) {
-      last->Parent()->AddChild(child, before_child);
-      return;
-    }
-
-    auto* cell = LayoutTableCell::CreateAnonymousWithParent(*this);
-    AddChild(cell, before_child);
-    cell->AddChild(child);
-    return;
-  }
-
-  if (before_child && before_child->Parent() != this)
-    before_child = SplitAnonymousBoxesAroundChild(before_child);
-
-  DCHECK(!before_child || before_child->IsTableCell());
-  LayoutBlock::AddChild(child, before_child);
+  LayoutBlock::AddChild(new_child, before_child);
 }
 
 void LayoutTableRow::RemoveChild(LayoutObject* child) {
@@ -116,7 +76,7 @@ void LayoutTableRow::RemoveChild(LayoutObject* child) {
   }
   // Invalidate background in case this doesn't need layout which would
   // trigger the invalidation, e.g. when the last child is removed.
-  if (StyleRef().HasBackground()) {
+  if (Style().HasBackground()) {
     SetBackgroundNeedsFullPaintInvalidation();
   }
 
@@ -134,16 +94,22 @@ void LayoutTableRow::WillBeRemovedFromTree() {
 void LayoutTableRow::StyleDidChange(
     StyleDifference diff,
     const ComputedStyle* old_style,
+    const ComputedStyle& new_style,
     const StyleChangeContext& style_change_context) {
   NOT_DESTROYED();
   if (LayoutTable* table = Table()) {
-    if ((old_style && !old_style->BorderVisuallyEqual(StyleRef())) ||
-        (old_style && old_style->GetWritingDirection() !=
-                          StyleRef().GetWritingDirection())) {
+    if (old_style &&
+        (!old_style->BorderVisuallyEqual(new_style) ||
+         old_style->GetWritingDirection() != new_style.GetWritingDirection())) {
       table->GridBordersChanged();
     }
   }
-  LayoutBlock::StyleDidChange(diff, old_style, style_change_context);
+  LayoutBlock::StyleDidChange(diff, old_style, new_style, style_change_context);
+}
+
+LayoutBlock* LayoutTableRow::CreateAnonymousChild() const {
+  NOT_DESTROYED();
+  return LayoutTableCell::CreateAnonymousWithParent(*this);
 }
 
 LayoutBox* LayoutTableRow::CreateAnonymousBoxWithSameTypeAs(
@@ -152,7 +118,7 @@ LayoutBox* LayoutTableRow::CreateAnonymousBoxWithSameTypeAs(
   return CreateAnonymousWithParent(*parent);
 }
 
-LayoutBlock* LayoutTableRow::StickyContainer() const {
+LayoutBox* LayoutTableRow::StickyContainer() const {
   NOT_DESTROYED();
   return Table();
 }

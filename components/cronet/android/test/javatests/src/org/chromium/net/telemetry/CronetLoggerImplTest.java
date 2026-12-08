@@ -11,6 +11,7 @@ import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
 import android.os.Build;
 import android.os.ConditionVariable;
@@ -30,6 +31,8 @@ import org.chromium.net.impl.CronetLogger.CronetEngineBuilderInfo;
 import org.chromium.net.impl.CronetLogger.CronetSource;
 import org.chromium.net.impl.CronetLogger.CronetTrafficInfo;
 import org.chromium.net.impl.CronetLogger.CronetVersion;
+
+import java.time.Duration;
 
 @RunWith(AndroidJUnit4.class)
 @Batch(Batch.UNIT_TESTS)
@@ -53,6 +56,16 @@ public final class CronetLoggerImplTest {
     @Before
     public void setUp() {
         mCronetLoggerImpl = spy(new CronetLoggerImpl(1));
+        when(mTrafficInfo.getNegotiatedProtocol()).thenReturn("");
+        when(mTrafficInfo.getTotalLatency()).thenReturn(Duration.ofMillis(0));
+        when(mTrafficInfo.getTerminalState())
+                .thenReturn(CronetTrafficInfo.RequestTerminalState.SUCCEEDED);
+        when(mTrafficInfo.getFailureReason())
+                .thenReturn(CronetTrafficInfo.RequestFailureReason.UNKNOWN);
+        when(mTrafficInfo.getCronetSource()).thenReturn(CronetSource.CRONET_SOURCE_UNSPECIFIED);
+        when(mTrafficInfo.getCacheState()).thenReturn(CronetTrafficInfo.CacheState.UNSPECIFIED);
+        when(mTrafficInfo.getUploadGoodputBytesPerSec()).thenReturn(-1L);
+        when(mTrafficInfo.getDownloadGoodputBytesPerSec()).thenReturn(-1L);
     }
 
     @Test
@@ -62,6 +75,18 @@ public final class CronetLoggerImplTest {
         assertThat(id).isNotEqualTo(Long.MAX_VALUE);
         assertThat(id).isNotEqualTo(-1);
         assertThat(id).isNotEqualTo(0);
+    }
+
+    @Test
+    public void testBytesToKbRoundedUp() {
+        assertThat(CronetLoggerImpl.bytesToKbRoundedUp(-1)).isEqualTo(-1);
+        assertThat(CronetLoggerImpl.bytesToKbRoundedUp(0)).isEqualTo(0);
+        // A non-empty body is never reported as 0 KB.
+        assertThat(CronetLoggerImpl.bytesToKbRoundedUp(1)).isEqualTo(1);
+        assertThat(CronetLoggerImpl.bytesToKbRoundedUp(999)).isEqualTo(1);
+        assertThat(CronetLoggerImpl.bytesToKbRoundedUp(1000)).isEqualTo(1);
+        assertThat(CronetLoggerImpl.bytesToKbRoundedUp(1001)).isEqualTo(2);
+        assertThat(CronetLoggerImpl.bytesToKbRoundedUp(5_000_000)).isEqualTo(5000);
     }
 
     @Test

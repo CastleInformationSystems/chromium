@@ -5,10 +5,12 @@
 #include "third_party/blink/renderer/modules/webgpu/external_texture_helper.h"
 
 #include "base/debug/crash_logging.h"
+#include "cc/paint/paint_recorder.h"
+#include "gpu/command_buffer/client/raster_interface.h"
 #include "media/base/video_frame.h"
 #include "media/base/video_transformation.h"
 #include "media/base/video_util.h"
-#include "media/renderers/paint_canvas_video_renderer.h"
+#include "media/gfx/paint_canvas_video_renderer.h"
 #include "third_party/blink/renderer/core/html/media/html_video_element.h"
 #include "third_party/blink/renderer/modules/webcodecs/video_frame.h"
 #include "third_party/blink/renderer/modules/webgpu/dawn_conversions.h"
@@ -17,45 +19,18 @@
 #include "third_party/blink/renderer/modules/webgpu/gpu_supported_features.h"
 #include "third_party/blink/renderer/modules/webgpu/gpu_texture.h"
 #include "third_party/blink/renderer/modules/webgpu/gpu_texture_view.h"
-#include "third_party/blink/renderer/platform/graphics/canvas_resource_provider.h"
+#include "third_party/blink/renderer/platform/graphics/canvas_image_provider.h"
+#include "third_party/blink/renderer/platform/graphics/gpu/canvas_utils.h"
 #include "third_party/blink/renderer/platform/graphics/gpu/shared_gpu_context.h"
 #include "third_party/blink/renderer/platform/graphics/gpu/webgpu_mailbox_texture.h"
+#include "third_party/blink/renderer/platform/graphics/gpu/webgpu_shared_image_cache.h"
+#include "third_party/blink/renderer/platform/graphics/skia/skia_utils.h"
 #include "third_party/blink/renderer/platform/instrumentation/tracing/trace_event.h"
 #include "third_party/skia/include/effects/SkColorMatrix.h"
 #include "third_party/skia/modules/skcms/skcms.h"
 
 namespace blink {
 namespace {
-
-bool DrawVideoFrameIntoResourceProvider(
-    scoped_refptr<media::VideoFrame> frame,
-    CanvasNon2DResourceProviderSharedImage* resource_provider,
-    viz::RasterContextProvider* raster_context_provider,
-    media::PaintCanvasVideoRenderer* video_renderer) {
-  DCHECK(frame);
-  DCHECK(resource_provider);
-
-  if (frame->HasSharedImage()) {
-    if (!raster_context_provider) {
-      DLOG(ERROR) << "Unable to process a texture backed VideoFrame w/o a "
-                     "RasterContextProvider.";
-      return false;  // Unable to get/create a shared main thread context.
-    }
-  }
-
-  cc::PaintFlags media_flags;
-  media_flags.setAlphaf(1.0f);
-  media_flags.setFilterQuality(cc::PaintFlags::FilterQuality::kLow);
-  media_flags.setBlendMode(SkBlendMode::kSrc);
-
-  media::PaintCanvasVideoRenderer::PaintParams params;
-  params.dest_rect = gfx::RectF(resource_provider->Size());
-  resource_provider->ExternalCanvasDrawHelper([&](cc::PaintCanvas& canvas) {
-    video_renderer->Paint(frame.get(), &canvas, media_flags, params,
-                          raster_context_provider);
-  });
-  return true;
-}
 
 wgpu::ExternalTextureRotation FromVideoRotation(media::VideoRotation rotation) {
   switch (rotation) {
@@ -186,7 +161,6 @@ ExternalTextureSource GetExternalTextureSourceFromVideoElement(
 
   if (auto* wmp = video->GetWebMediaPlayer()) {
     source.media_video_frame = wmp->GetCurrentFrameThenUpdate();
-    source.video_renderer = wmp->GetPaintCanvasVideoRenderer();
   }
 
   if (!source.media_video_frame) {
@@ -237,11 +211,10 @@ ExternalTextureSource GetExternalTextureSourceFromVideoFrame(
   return source;
 }
 
-ExternalTexture CreateExternalTexture(
+std::optional<ExternalTexture> CreateExternalTexture(
     GPUDevice* device,
     PredefinedColorSpace dst_predefined_color_space,
-    scoped_refptr<media::VideoFrame> media_video_frame,
-    media::PaintCanvasVideoRenderer* video_renderer) {
+    scoped_refptr<media::VideoFrame> media_video_frame) {
   DCHECK(media_video_frame);
   gfx::ColorSpace src_color_space = media_video_frame->ColorSpace();
   gfx::ColorSpace dst_color_space =
@@ -259,12 +232,12 @@ ExternalTexture CreateExternalTexture(
     src_color_space = gfx::ColorSpace::CreateREC709();
   }
 
-  ExternalTexture external_texture = {};
-
-  // TODO(crbug.com/1306753): Use SharedImageProducer and CompositeSharedImage
-  // rather than check 'is_webgpu_compatible'.
-  bool device_support_zero_copy =
-      device->adapter()->SupportsMultiPlanarFormats();
+  // Note that the feature is checked on the adapter and not the device, because
+  // we assume that the GPU-process side automatically adds
+  // DawnMultiPlanarFormats to the requested extension list (since we don't do
+  // it in gpu_device.cc).
+  bool device_support_zero_copy = device->GetHandle().GetAdapter().HasFeature(
+      wgpu::FeatureName::DawnMultiPlanarFormats);
 
   wgpu::ExternalTextureDescriptor external_texture_desc = {};
 
@@ -301,17 +274,24 @@ ExternalTexture CreateExternalTexture(
     external_texture_desc.mirrored = metadata.transformation->mirrored;
   }
 
+  // TODO(crbug.com/425634684): The SharedMemory buffer check is due to
+  // historical reasons, and the SharedImage system should now be able to
+  // support zero copy with SharedMemory buffers.
+  const bool si_supports_zero_copy =
+      media_video_frame->HasSharedImage() &&
+      media_video_frame->shared_image()->usage().Has(
+          gpu::SHARED_IMAGE_USAGE_WEBGPU_READ) &&
+      media_video_frame->shared_image()->GetGpuMemoryBufferType() !=
+          gfx::GpuMemoryBufferType::SHARED_MEMORY_BUFFER;
   const bool zero_copy =
-      (media_video_frame->HasSharedImage() &&
-       (media_video_frame->format() == media::PIXEL_FORMAT_NV12) &&
-       device_support_zero_copy &&
-       media_video_frame->metadata().is_webgpu_compatible &&
-       DstColorSpaceSupportedByZeroCopy(dst_predefined_color_space));
+      si_supports_zero_copy &&
+      media_video_frame->format() == media::PIXEL_FORMAT_NV12 &&
+      device_support_zero_copy &&
+      DstColorSpaceSupportedByZeroCopy(dst_predefined_color_space);
 
-  TRACE_EVENT_INSTANT2(TRACE_DISABLED_BY_DEFAULT("webgpu"),
-                       "CreateExternalTexture", TRACE_EVENT_SCOPE_THREAD,
-                       "zero_copy", !!zero_copy, "video_frame",
-                       media_video_frame->AsHumanReadableString());
+  TRACE_EVENT_INSTANT(
+      TRACE_DISABLED_BY_DEFAULT("webgpu"), "CreateExternalTexture", "zero_copy",
+      !!zero_copy, "video_frame", media_video_frame->AsHumanReadableString());
   if (zero_copy) {
     scoped_refptr<WebGPUMailboxTexture> mailbox_texture =
         WebGPUMailboxTexture::FromVideoFrame(
@@ -367,18 +347,18 @@ ExternalTexture CreateExternalTexture(
     external_texture_desc.dstTransferFunctionParameters =
         color_space_conversion_constants.dst_transfer_constants.data();
 
-    external_texture.wgpu_external_texture =
-        device->GetHandle().CreateExternalTexture(&external_texture_desc);
-
-    external_texture.mailbox_texture = std::move(mailbox_texture);
-    external_texture.is_zero_copy = true;
-    return external_texture;
+    return ExternalTexture{
+        .wgpu_external_texture =
+            device->GetHandle().CreateExternalTexture(&external_texture_desc),
+        .mailbox_texture = std::move(mailbox_texture),
+        .is_zero_copy = true,
+    };
   }
   // If the context is lost, the resource provider would be invalid.
   auto context_provider_wrapper = SharedGpuContext::ContextProviderWrapper();
   if (!context_provider_wrapper ||
       context_provider_wrapper->ContextProvider().IsContextLost()) {
-    return external_texture;
+    return {};
   }
 
   // In 0-copy path, uploading shares the whole frame into dawn and apply
@@ -394,33 +374,23 @@ ExternalTexture CreateExternalTexture(
       static_cast<uint32_t>(natural_size.width()),
       static_cast<uint32_t>(natural_size.height())};
 
-  std::unique_ptr<media::PaintCanvasVideoRenderer> local_video_renderer;
-  if (!video_renderer) {
-    local_video_renderer = std::make_unique<media::PaintCanvasVideoRenderer>();
-    video_renderer = local_video_renderer.get();
-  }
-
   // Using CopyVideoFrameToSharedImage() is an optional one copy upload path.
   // However, the formats this path supports are quite limited. Check whether
   // the current video frame could be uploaded through this one copy upload
-  // path. If not, fallback to DrawVideoFrameIntoResourceProvider().
+  // path. If not, fallback to drawing the video frame into the shared image.
   // CopyVideoFrameToSharedImage also doesn't support rescaling the image so we
   // cannot use it if the visible_rect isn't the same size as natural_size.
   // TODO(crbug.com/327270287): Expand CopyVideoFrameToSharedImage() to
   // support all valid video frame formats and remove the draw path.
+  auto video_renderer = std::make_unique<media::PaintCanvasVideoRenderer>();
   bool use_copy_to_shared_image =
       video_renderer->CanUseCopyVideoFrameToSharedImage(*media_video_frame) &&
       visible_rect.size() == natural_size;
 
-  // Get a recyclable resource for producing WebGPU-compatible shared images.
-  // The recyclable resource's color space is the same as source color space
-  // with the YUV to RGB transform stripped out since that's handled by the
-  // PaintCanvasVideoRenderer.
   gfx::ColorSpace resource_color_space = src_color_space.GetAsRGB();
 
-  // Using DrawVideoFrameIntoResourceProvider() for uploading. Need to
-  // workaround issue crbug.com/1407112. It requires no color space
-  // conversion when drawing video frame to resource provider.
+  // We need to workaround issue crbug.com/1407112. It requires no color space
+  // conversion when drawing the video frame to the shared image.
   // Leverage Dawn to do the color space conversion.
   // TODO(crbug.com/1407112): Don't use compatRgbColorSpace but the
   // exact color space after fixing this issue.
@@ -434,43 +404,85 @@ ExternalTexture CreateExternalTexture(
     format = viz::SinglePlaneFormat::kRGBA_F16;
   }
 
-  std::unique_ptr<RecyclableCanvasResource> recyclable_canvas_resource =
-      device->GetDawnControlClient()->GetOrCreateCanvasResource(
+  // Get a recyclable resource for producing WebGPU-compatible shared images.
+  // The recyclable resource's color space is the same as source color space
+  // with the YUV to RGB transform stripped out since that's handled by the
+  // PaintCanvasVideoRenderer.
+  std::unique_ptr<WebGpuSharedImageLease> lease =
+      device->GetDawnControlClient()->LeaseSharedImage(
           format, natural_size, resource_color_space, kPremul_SkAlphaType);
-  if (!recyclable_canvas_resource) {
-    return external_texture;
+  if (!lease) {
+    return {};
   }
 
-  CanvasNon2DResourceProviderSharedImage* resource_provider =
-      recyclable_canvas_resource->resource_provider();
-  DCHECK(resource_provider);
+  scoped_refptr<gpu::ClientSharedImage> shared_image = lease->shared_image();
 
   viz::RasterContextProvider* raster_context_provider =
       context_provider_wrapper->ContextProvider().RasterContextProvider();
 
   if (use_copy_to_shared_image) {
-    gpu::SyncToken sync_token;
-    auto client_si = resource_provider->BeginExternalWrite(sync_token);
-
-    // The returned sync token is from the SharedGpuContext.
-    sync_token = video_renderer->CopyVideoFrameToSharedImage(
-        raster_context_provider, std::move(media_video_frame), client_si,
-        sync_token, /*use_visible_rect=*/true);
-    resource_provider->EndExternalWrite(sync_token);
+    // The size of the shared image here is the VideoFrame's natural
+    // size, which is guaranteed to be the same size as its visible rect since
+    // `use_copy_to_shared_image` is true. Below we are going to copy the
+    // contents of that visible rect into the leased
+    // SharedImage, completely overwriting the SharedImage.
+    gpu::SyncToken sync_token = video_renderer->CopyVideoFrameToSharedImage(
+        raster_context_provider, std::move(media_video_frame), shared_image,
+        lease->sync_token(), /*use_visible_rect=*/true);
+    lease->SetSyncToken(sync_token);
   } else {
     // Delegate video transformation to Dawn.
-    if (!DrawVideoFrameIntoResourceProvider(
-            std::move(media_video_frame), resource_provider,
-            raster_context_provider, video_renderer)) {
-      return {};
+    if (media_video_frame->HasSharedImage()) {
+      if (!raster_context_provider) {
+        DLOG(ERROR) << "Unable to process a texture backed VideoFrame w/o a "
+                       "RasterContextProvider.";
+        return {};
+      }
+    }
+
+    cc::PaintFlags media_flags;
+    media_flags.setAlphaf(1.0f);
+    media_flags.setFilterQuality(cc::PaintFlags::FilterQuality::kLow);
+    media_flags.setBlendMode(SkBlendMode::kSrc);
+
+    media::PaintCanvasVideoRenderer::PaintParams params;
+    params.dest_rect = gfx::RectF(shared_image->size());
+    cc::PaintRecorder recorder;
+    video_renderer->Paint(media_video_frame.get(), recorder.beginRecording(),
+                          media_flags, params, raster_context_provider);
+    if (cc::PaintRecord last_recording = recorder.finishRecordingAsPicture();
+        last_recording.has_draw_ops()) {
+      const bool needs_clear = !lease->is_cleared();
+      lease->SetCleared();
+
+      auto& context_provider = context_provider_wrapper->ContextProvider();
+      CanvasImageProvider image_provider(
+          context_provider.ImageDecodeCache(kN32_SkColorType),
+          shared_image->format() == viz::SinglePlaneFormat::kRGBA_F16
+              ? context_provider.ImageDecodeCache(kRGBA_F16_SkColorType)
+              : nullptr,
+          shared_image->color_space(), shared_image->format(),
+          cc::PlaybackImageProvider::RasterMode::kGpu,
+          context_provider_wrapper);
+
+      lease->SetSyncToken(context_provider.RasterInterface()->RasterSharedImage(
+          shared_image, lease->sync_token(), std::move(last_recording),
+          &image_provider, needs_clear));
+
+      image_provider.ReleaseLockedImages();
+      image_provider.UnbindTextureBackedImages();
     }
   }
 
+  // The copy or draw operation above might have encountered GPU context loss.
+  if (context_provider_wrapper->ContextProvider().IsContextLost()) {
+    return {};
+  }
+
   scoped_refptr<WebGPUMailboxTexture> mailbox_texture =
-      WebGPUMailboxTexture::FromCanvasResource(
+      WebGPUMailboxTexture::FromWebGpuSharedImageLease(
           device->GetDawnControlClient(), device->GetHandle(),
-          wgpu::TextureUsage::TextureBinding,
-          std::move(recyclable_canvas_resource));
+          wgpu::TextureUsage::TextureBinding, std::move(lease));
   if (!mailbox_texture) {
     return {};
   }
@@ -497,11 +509,12 @@ ExternalTexture CreateExternalTexture(
   external_texture_desc.dstTransferFunctionParameters =
       color_space_conversion_constants.dst_transfer_constants.data();
 
-  external_texture.wgpu_external_texture =
-      device->GetHandle().CreateExternalTexture(&external_texture_desc);
-  external_texture.mailbox_texture = std::move(mailbox_texture);
-
-  return external_texture;
+  return ExternalTexture{
+      .wgpu_external_texture =
+          device->GetHandle().CreateExternalTexture(&external_texture_desc),
+      .mailbox_texture = std::move(mailbox_texture),
+      .is_zero_copy = false,
+  };
 }
 
 }  // namespace blink

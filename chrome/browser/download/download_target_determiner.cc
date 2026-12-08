@@ -13,6 +13,7 @@
 #include "base/location.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/rand_util.h"
+#include "base/strings/string_util.h"
 #include "base/strings/stringprintf.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/task/single_thread_task_runner.h"
@@ -26,7 +27,8 @@
 #include "chrome/browser/download/download_stats.h"
 #include "chrome/browser/history/history_service_factory.h"
 #include "chrome/browser/profiles/profile.h"
-#include "chrome/browser/safe_browsing/safe_browsing_metrics_collector_factory.h"
+#include "chrome/browser/safe_browsing/metrics_collector/safe_browsing_metrics_collector_factory.h"
+#include "chrome/browser/supervised_user/supervised_user_url_filtering_service_factory.h"
 #include "chrome/common/pref_names.h"
 #include "chrome/grit/generated_resources.h"
 #include "components/download/public/common/download_interrupt_reasons.h"
@@ -36,7 +38,9 @@
 #include "components/policy/core/common/policy_pref_names.h"
 #include "components/prefs/pref_service.h"
 #include "components/safe_browsing/buildflags.h"
-#include "components/safe_browsing/core/browser/safe_browsing_metrics_collector.h"
+#include "components/safe_browsing/core/browser/metrics_collector/safe_browsing_metrics_collector.h"
+#include "components/supervised_user/core/browser/supervised_user_url_filtering_service.h"
+#include "components/supervised_user/core/common/features.h"
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/browser_task_traits.h"
 #include "content/public/browser/browser_thread.h"
@@ -48,10 +52,12 @@
 #include "net/http/http_content_disposition.h"
 #include "third_party/blink/public/common/mime_util/mime_util.h"
 #include "ui/base/l10n/l10n_util.h"
+#include "ui/base/page_transition_types.h"
+#include "ui/shell_dialogs/selected_file_info.h"
 #include "url/origin.h"
 
 #if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
-#include "chrome/browser/extensions/webstore_installer.h"
+#include "extensions/browser/webstore_installer.h"
 #include "extensions/common/feature_switch.h"
 #endif
 
@@ -75,13 +81,16 @@
 #endif
 
 #if BUILDFLAG(IS_ANDROID)
+#include "base/android/content_uri_utils.h"
 #include "components/download/public/common/download_file.h"
 #include "components/safe_browsing/android/safe_browsing_api_handler_bridge.h"
 #endif
 
 #if BUILDFLAG(SAFE_BROWSING_AVAILABLE)
 #include "components/safe_browsing/content/browser/download/download_stats.h"
-#include "components/safe_browsing/content/common/file_type_policies.h"
+#include "components/safe_browsing/content/common/file_type_policies/file_type_policies.h"
+#include "components/safe_browsing/core/common/features.h"
+#include "components/safe_browsing/core/common/safe_browsing_prefs.h"
 #endif
 
 using content::BrowserThread;
@@ -111,7 +120,7 @@ void VisitCountsToVisitedBefore(base::OnceCallback<void(bool)> callback,
 void GenerateSafeFileName(base::FilePath* new_path,
                           const base::FilePath::StringType& old_extension,
                           const std::string& mime_type) {
-  DCHECK(new_path);
+  CHECK(new_path, base::NotFatalUntil::M161);
   if (new_path->Extension().empty() || new_path->Extension() == old_extension) {
     net::GenerateSafeFileName(std::string() /*mime_type*/,
                               false /*ignore_extension*/, new_path);
@@ -119,6 +128,52 @@ void GenerateSafeFileName(base::FilePath* new_path,
     net::GenerateSafeFileName(mime_type, true /*ignore_extension*/, new_path);
   }
 }
+
+#if BUILDFLAG(IS_WIN)
+// Iteratively sanitizes a download filename for Windows by removing environment
+// variables and trimming trailing dots and spaces. This mimics the behavior of
+// the Windows "Save As" dialog to ensure extension checks are accurate.
+// See crbug.com/41486690 and crbug.com/486079015 for more context.
+std::wstring SanitizeDownloadFileName(std::wstring_view initial_name) {
+  std::wstring current_name(initial_name);
+
+  const auto trim_trailing_dots_and_whitespace = [](std::wstring_view s) {
+    while (!s.empty() &&
+           (s.back() == L'.' || base::IsUnicodeWhitespace(s.back()))) {
+      s.remove_suffix(1);
+    }
+    return s;
+  };
+
+  while (true) {
+    std::wstring next_name =
+        ui::RemoveEnvVarFromFileName<wchar_t>(current_name, L"%");
+
+    const base::FilePath next_path(next_name);
+    const std::wstring extension = next_path.Extension();
+
+    std::wstring_view current_basename = next_path.value();
+    CHECK_LE(extension.length(), current_basename.length());
+    current_basename.remove_suffix(extension.length());
+
+    // Iteratively trim trailing dots and spaces from the basename since
+    // the Windows Save As dialog natively strips trailing spaces and dots
+    // from the basename before saving. We must simulate this to check the
+    // true final extension.
+    current_basename = trim_trailing_dots_and_whitespace(current_basename);
+
+    next_name = std::wstring(current_basename) + extension;
+
+    // Then, trim trailing dots and whitespace from the entire filename again.
+    next_name.resize(trim_trailing_dots_and_whitespace(next_name).length());
+
+    if (next_name.length() == current_name.length()) {
+      return current_name;
+    }
+    current_name = std::move(next_name);
+  }
+}
+#endif  // BUILDFLAG(IS_WIN)
 
 }  // namespace
 
@@ -131,14 +186,14 @@ DownloadTargetDeterminer::DownloadTargetDeterminer(
     DownloadPrefs* download_prefs,
     DownloadTargetDeterminerDelegate* delegate,
     CompletionCallback callback)
-    : next_state_(STATE_GENERATE_TARGET_PATH),
-      confirmation_reason_(DownloadConfirmationReason::NONE),
+    : next_state_(STATE_CHECK_SUPERVISED_USER_URL_FILTER),
       should_notify_extensions_(false),
       create_target_directory_(false),
       conflict_action_(conflict_action),
       danger_type_(download->GetDangerType()),
       danger_level_(DownloadFileType::NOT_DANGEROUS),
       virtual_path_(initial_virtual_path),
+      containment_directory_(download_prefs->DownloadPath()),
       is_filetype_handled_safely_(false),
 #if BUILDFLAG(IS_ANDROID)
       is_checking_dialog_confirmed_path_(false),
@@ -150,18 +205,18 @@ DownloadTargetDeterminer::DownloadTargetDeterminer(
       download_prefs_(download_prefs),
       delegate_(delegate),
       completion_callback_(std::move(callback)) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
-  DCHECK(download_);
-  DCHECK(delegate);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M161);
+  CHECK(download_, base::NotFatalUntil::M161);
+  CHECK(delegate, base::NotFatalUntil::M161);
   download_->AddObserver(this);
 
   DoLoop();
 }
 
 DownloadTargetDeterminer::~DownloadTargetDeterminer() {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
-  DCHECK(download_);
-  DCHECK(!completion_callback_);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M161);
+  CHECK(download_, base::NotFatalUntil::M161);
+  CHECK(!completion_callback_, base::NotFatalUntil::M161);
   download_->RemoveObserver(this);
 }
 
@@ -172,6 +227,9 @@ void DownloadTargetDeterminer::DoLoop() {
     next_state_ = STATE_NONE;
 
     switch (current_state) {
+      case STATE_CHECK_SUPERVISED_USER_URL_FILTER:
+        result = DoCheckSupervisedUserUrlFilter();
+        break;
       case STATE_GENERATE_TARGET_PATH:
         result = DoGenerateTargetPath();
         break;
@@ -220,11 +278,63 @@ void DownloadTargetDeterminer::DoLoop() {
 }
 
 DownloadTargetDeterminer::Result
+DownloadTargetDeterminer::DoCheckSupervisedUserUrlFilter() {
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M163);
+  next_state_ = STATE_GENERATE_TARGET_PATH;
+
+  if (!GetProfile()->IsChild() ||
+      !base::FeatureList::IsEnabled(supervised_user::kFilterDownloadUrls)) {
+    return CONTINUE;
+  }
+
+  const std::vector<GURL>& url_chain = download_->GetUrlChain();
+  if (supervised_user_url_chain_index_ >= url_chain.size()) {
+    return CONTINUE;
+  }
+
+  if (auto* service =
+          supervised_user::SupervisedUserUrlFilteringServiceFactory::
+              GetForProfile(GetProfile())) {
+    GURL url = url_chain[supervised_user_url_chain_index_++];
+    if (supervised_user_url_chain_index_ < url_chain.size()) {
+      next_state_ = STATE_CHECK_SUPERVISED_USER_URL_FILTER;
+    }
+    // TODO(crbug.com/513728893): Update GetFilteringBehavior() to accept a
+    // std::vector<GURL> instead of checking URLs one by one.
+    service->GetFilteringBehavior(
+        url, /*skip_manual_parent_filter=*/false,
+        base::BindOnce(
+            &DownloadTargetDeterminer::CheckSupervisedUserDownloadUrlDone,
+            weak_ptr_factory_.GetWeakPtr()));
+    return QUIT_DOLOOP;
+  }
+  return CONTINUE;
+}
+
+void DownloadTargetDeterminer::CheckSupervisedUserDownloadUrlDone(
+    supervised_user::WebFilteringResult result) {
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M163);
+  CHECK(next_state_ == STATE_CHECK_SUPERVISED_USER_URL_FILTER ||
+            next_state_ == STATE_GENERATE_TARGET_PATH,
+        base::NotFatalUntil::M163);
+
+  if (result.IsBlocked()) {
+    RecordDownloadCancelReason(DownloadCancelReason::kSupervisedUserBlocked);
+    ScheduleCallbackAndDeleteSelf(
+        download::DOWNLOAD_INTERRUPT_REASON_FILE_BLOCKED);
+    return;
+  }
+
+  DoLoop();
+}
+
+DownloadTargetDeterminer::Result
     DownloadTargetDeterminer::DoGenerateTargetPath() {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
-  DCHECK(local_path_.empty());
-  DCHECK_EQ(confirmation_reason_, DownloadConfirmationReason::NONE);
-  DCHECK(!should_notify_extensions_);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M161);
+  CHECK(local_path_.empty(), base::NotFatalUntil::M161);
+  CHECK_EQ(confirmation_reason_, DownloadConfirmationReason::NONE,
+           base::NotFatalUntil::M161);
+  CHECK(!should_notify_extensions_, base::NotFatalUntil::M161);
   bool is_forced_path = !download_->GetForcedFilePath().empty();
 
   next_state_ = STATE_SET_INSECURE_DOWNLOAD_STATUS;
@@ -249,6 +359,8 @@ DownloadTargetDeterminer::Result
       return QUIT_DOLOOP;
     }
 
+    // TODO(crbug.com/573944055): CHECK-exclusion: Convert to a CHECK once we
+    // are confident it won't be triggered.
     DCHECK(virtual_path_.IsAbsolute());
     return CONTINUE;
   }
@@ -266,6 +378,7 @@ DownloadTargetDeterminer::Result
     conflict_action_ = DownloadPathReservationTracker::OVERWRITE;
     RecordDownloadPathGeneration(
         DownloadPathGenerationEvent::USE_EXISTING_VIRTUAL_PATH, false);
+    containment_directory_ = virtual_path_.DirName();
   } else if (!is_forced_path) {
     // If we don't have a forced path, we should construct a path for the
     // download. Forced paths are only specified for programmatic downloads
@@ -277,7 +390,8 @@ DownloadTargetDeterminer::Result
     base::FilePath target_directory;
     if (confirmation_reason_ != DownloadConfirmationReason::NONE) {
       if (download_prefs_->IsDownloadPathManaged())
-        DCHECK(confirmation_reason_ == DownloadConfirmationReason::DLP_BLOCKED);
+        CHECK(confirmation_reason_ == DownloadConfirmationReason::DLP_BLOCKED,
+              base::NotFatalUntil::M161);
       // If the user is going to be prompted and the user has been prompted
       // before, then always prefer the last directory that the user selected.
       target_directory = download_prefs_->SaveFilePath();
@@ -290,7 +404,8 @@ DownloadTargetDeterminer::Result
     }
     should_notify_extensions_ = true;
     virtual_path_ = target_directory.Append(generated_filename);
-    DCHECK(virtual_path_.IsAbsolute());
+    containment_directory_ = target_directory;
+    CHECK(virtual_path_.IsAbsolute(), base::NotFatalUntil::M161);
   } else {
     conflict_action_ = DownloadPathReservationTracker::OVERWRITE;
     virtual_path_ = download_->GetForcedFilePath();
@@ -300,7 +415,8 @@ DownloadTargetDeterminer::Result
     // issue with the forced path, the user is still not prompted. If the path
     // supplied to a programmatic download is invalid, then the caller needs to
     // intervene.
-    DCHECK(virtual_path_.IsAbsolute());
+    CHECK(virtual_path_.IsAbsolute(), base::NotFatalUntil::M161);
+    containment_directory_ = virtual_path_.DirName();
   }
   DVLOG(20) << "Generated virtual path: " << virtual_path_.AsUTF8Unsafe();
 
@@ -364,8 +480,8 @@ base::FilePath DownloadTargetDeterminer::GenerateFileName() const {
 
 DownloadTargetDeterminer::Result
 DownloadTargetDeterminer::DoSetInsecureDownloadStatus() {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
-  DCHECK(!virtual_path_.empty());
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M161);
+  CHECK(!virtual_path_.empty(), base::NotFatalUntil::M161);
 
   next_state_ = STATE_NOTIFY_EXTENSIONS;
 
@@ -378,10 +494,10 @@ DownloadTargetDeterminer::DoSetInsecureDownloadStatus() {
 
 void DownloadTargetDeterminer::GetInsecureDownloadStatusDone(
     download::DownloadItem::InsecureDownloadStatus status) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M161);
 
   // Delegate should not call back here more than once.
-  DCHECK_EQ(STATE_NOTIFY_EXTENSIONS, next_state_);
+  CHECK_EQ(STATE_NOTIFY_EXTENSIONS, next_state_, base::NotFatalUntil::M161);
 
   insecure_download_status_ = status;
 
@@ -397,8 +513,8 @@ void DownloadTargetDeterminer::GetInsecureDownloadStatusDone(
 
 DownloadTargetDeterminer::Result
     DownloadTargetDeterminer::DoNotifyExtensions() {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
-  DCHECK(!virtual_path_.empty());
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M161);
+  CHECK(!virtual_path_.empty(), base::NotFatalUntil::M161);
 
   next_state_ = STATE_RESERVE_VIRTUAL_PATH;
 
@@ -416,11 +532,11 @@ DownloadTargetDeterminer::Result
 void DownloadTargetDeterminer::NotifyExtensionsDone(
     const base::FilePath& suggested_path,
     DownloadPathReservationTracker::FilenameConflictAction conflict_action) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M161);
   DVLOG(20) << "Extension suggested path: " << suggested_path.AsUTF8Unsafe();
 
   // Extensions should not call back here more than once.
-  DCHECK_EQ(STATE_RESERVE_VIRTUAL_PATH, next_state_);
+  CHECK_EQ(STATE_RESERVE_VIRTUAL_PATH, next_state_, base::NotFatalUntil::M161);
 
   // Ignore path suggestion for file URLs.
   if (download_->GetURL().SchemeIsFile()) {
@@ -449,6 +565,7 @@ void DownloadTargetDeterminer::NotifyExtensionsDone(
 
     virtual_path_ = new_path;
     create_target_directory_ = true;
+    containment_directory_ = download_prefs_->DownloadPath();
   }
   // An extension may set conflictAction without setting filename.
   if (conflict_action != DownloadPathReservationTracker::UNIQUIFY)
@@ -459,8 +576,8 @@ void DownloadTargetDeterminer::NotifyExtensionsDone(
 
 DownloadTargetDeterminer::Result
     DownloadTargetDeterminer::DoReserveVirtualPath() {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
-  DCHECK(!virtual_path_.empty());
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M161);
+  CHECK(!virtual_path_.empty(), base::NotFatalUntil::M161);
 
   next_state_ = STATE_PROMPT_USER_FOR_DOWNLOAD_PATH;
   if (download_->GetState() != DownloadItem::IN_PROGRESS)
@@ -468,6 +585,7 @@ DownloadTargetDeterminer::Result
 
   delegate_->ReserveVirtualPath(
       download_, virtual_path_, create_target_directory_, conflict_action_,
+      containment_directory_,
       base::BindOnce(&DownloadTargetDeterminer::ReserveVirtualPathDone,
                      weak_ptr_factory_.GetWeakPtr()));
   return QUIT_DOLOOP;
@@ -476,10 +594,12 @@ DownloadTargetDeterminer::Result
 void DownloadTargetDeterminer::ReserveVirtualPathDone(
     download::PathValidationResult result,
     const base::FilePath& path) {
-  DCHECK(BrowserThread::CurrentlyOn(BrowserThread::UI));
+  CHECK(BrowserThread::CurrentlyOn(BrowserThread::UI),
+        base::NotFatalUntil::M161);
   DVLOG(20) << "Reserved path: " << path.AsUTF8Unsafe()
             << " Result:" << static_cast<int>(result);
-  DCHECK_EQ(STATE_PROMPT_USER_FOR_DOWNLOAD_PATH, next_state_);
+  CHECK_EQ(STATE_PROMPT_USER_FOR_DOWNLOAD_PATH, next_state_,
+           base::NotFatalUntil::M161);
   RecordDownloadPathValidation(result, download_->IsTransient());
   if (download_->IsTransient()) {
     DCHECK_EQ(DownloadConfirmationReason::NONE, confirmation_reason_)
@@ -498,8 +618,9 @@ void DownloadTargetDeterminer::ReserveVirtualPathDone(
         return;
       case download::PathValidationResult::SUCCESS:
       case download::PathValidationResult::SUCCESS_RESOLVED_CONFLICT:
-        DCHECK(virtual_path_ == path ||
-               conflict_action_ == DownloadPathReservationTracker::UNIQUIFY);
+        CHECK(virtual_path_ == path ||
+                  conflict_action_ == DownloadPathReservationTracker::UNIQUIFY,
+              base::NotFatalUntil::M161);
         break;
       case download::PathValidationResult::SAME_AS_SOURCE:
         ScheduleCallbackAndDeleteSelf(
@@ -548,7 +669,7 @@ void DownloadTargetDeterminer::ReserveVirtualPathDone(
 #if BUILDFLAG(IS_ANDROID)
 void DownloadTargetDeterminer::RequestIncognitoWarningConfirmationDone(
     bool accepted) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M161);
 
   if (accepted) {
     DoLoop();
@@ -562,16 +683,18 @@ void DownloadTargetDeterminer::RequestIncognitoWarningConfirmationDone(
 
 DownloadTargetDeterminer::Result
 DownloadTargetDeterminer::DoRequestConfirmation() {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
-  DCHECK(!virtual_path_.empty());
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M161);
+  CHECK(!virtual_path_.empty(), base::NotFatalUntil::M161);
 #if BUILDFLAG(IS_ANDROID)
-  DCHECK(!download_->IsTransient() ||
-         confirmation_reason_ == DownloadConfirmationReason::NONE ||
-         // On Android we return here a second time after prompting the user.
-         confirmation_reason_ == DownloadConfirmationReason::PREFERENCE);
+  CHECK(!download_->IsTransient() ||
+            confirmation_reason_ == DownloadConfirmationReason::NONE ||
+            // On Android we return here a second time after prompting the user.
+            confirmation_reason_ == DownloadConfirmationReason::PREFERENCE,
+        base::NotFatalUntil::M161);
 #else
-  DCHECK(!download_->IsTransient() ||
-         confirmation_reason_ == DownloadConfirmationReason::NONE);
+  CHECK(!download_->IsTransient() ||
+            confirmation_reason_ == DownloadConfirmationReason::NONE,
+        base::NotFatalUntil::M161);
 #endif
 
   next_state_ = STATE_DETERMINE_LOCAL_PATH;
@@ -597,21 +720,9 @@ DownloadTargetDeterminer::DoRequestConfirmation() {
       // Windows prompt dialog will resolve all env variables in the file name,
       // which may generate unexpected results. Remove env variables from the
       // file name first.
-      std::wstring sanitized_name = ui::RemoveEnvVarFromFileName<wchar_t>(
-          virtual_path_.BaseName().value(), L"%");
-      // Remove trailing "." and whitespace to avoid resorting to potential
-      // extensions.
-      // See crbug.com/41486690 and crbug.com/486079015 for more context.
-      while (!sanitized_name.empty()) {
-        size_t length = sanitized_name.length();
-        while (!sanitized_name.empty() && sanitized_name.back() == L'.') {
-            sanitized_name.pop_back();
-        }
-        // trim trailing whitespace (space, tab, NBSP) to prevent stale extensions
-        base::TrimWhitespace(sanitized_name, base::TrimPositions::TRIM_TRAILING, &sanitized_name);
-        if (length == sanitized_name.length())
-          break;
-      }
+      std::wstring sanitized_name =
+          SanitizeDownloadFileName(virtual_path_.BaseName().value());
+
       if (sanitized_name.empty()) {
         sanitized_name = base::UTF8ToWide(
             l10n_util::GetStringUTF8(IDS_DEFAULT_DOWNLOAD_FILENAME));
@@ -637,9 +748,11 @@ DownloadTargetDeterminer::DoRequestConfirmation() {
           Profile::FromBrowserContext(browser_context)->IsOffTheRecord();
       if (isOffTheRecord && (!download_->IsTransient() ||
                              !download_->AllowAutoOpenAfterCompletion())) {
-        delegate_->RequestIncognitoWarningConfirmation(base::BindOnce(
-            &DownloadTargetDeterminer::RequestIncognitoWarningConfirmationDone,
-            weak_ptr_factory_.GetWeakPtr()));
+        delegate_->RequestIncognitoWarningConfirmation(
+            content::DownloadItemUtils::GetWebContents(download_),
+            base::BindOnce(&DownloadTargetDeterminer::
+                               RequestIncognitoWarningConfirmationDone,
+                           weak_ptr_factory_.GetWeakPtr()));
         return QUIT_DOLOOP;
       }
 #endif
@@ -652,8 +765,8 @@ DownloadTargetDeterminer::DoRequestConfirmation() {
 void DownloadTargetDeterminer::RequestConfirmationDone(
     DownloadConfirmationResult result,
     const ui::SelectedFileInfo& selected_file_info) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
-  DCHECK(!download_->IsTransient());
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M161);
+  CHECK(!download_->IsTransient(), base::NotFatalUntil::M161);
 
   base::FilePath virtual_path = selected_file_info.path();
   DVLOG(20) << "User selected path:" << virtual_path.AsUTF8Unsafe();
@@ -667,8 +780,10 @@ void DownloadTargetDeterminer::RequestConfirmationDone(
         download::DOWNLOAD_INTERRUPT_REASON_USER_CANCELED);
     return;
   }
+  // TODO(crbug.com/571289487): CHECK-exclusion: Convert to a CHECK once we
+  // are confident it won't be triggered.
   DCHECK(!virtual_path.empty());
-  DCHECK_EQ(STATE_DETERMINE_LOCAL_PATH, next_state_);
+  CHECK_EQ(STATE_DETERMINE_LOCAL_PATH, next_state_, base::NotFatalUntil::M161);
 
   // If the user wasn't prompted, then we need to clear the
   // confirmation_reason_. This way it's clear that user has not given consent
@@ -682,6 +797,17 @@ void DownloadTargetDeterminer::RequestConfirmationDone(
 #endif
 
 #if BUILDFLAG(IS_ANDROID)
+  if (!selected_file_info.display_name.empty()) {
+    display_name_ =
+        base::FilePath::FromUTF8Unsafe(selected_file_info.display_name)
+            .BaseName();
+  } else if (virtual_path_.IsContentUri()) {
+    std::u16string display_name_u16;
+    if (base::MaybeGetFileDisplayName(virtual_path_, &display_name_u16)) {
+      display_name_ =
+          base::FilePath::FromUTF16Unsafe(display_name_u16).BaseName();
+    }
+  }
   if (result == DownloadConfirmationResult::CONFIRMED_WITH_DIALOG) {
     // Double check the user-selected path is valid by looping back.
     is_checking_dialog_confirmed_path_ = true;
@@ -692,15 +818,23 @@ void DownloadTargetDeterminer::RequestConfirmationDone(
   }
 #endif
 
+#if BUILDFLAG(IS_ANDROID)
+  if (!virtual_path_.IsContentUri()) {
+    download_prefs_->SetSaveFilePath(virtual_path_.DirName());
+  }
+#else
   download_prefs_->SetSaveFilePath(virtual_path_.DirName());
+#endif
   DoLoop();
 }
 
 DownloadTargetDeterminer::Result
     DownloadTargetDeterminer::DoDetermineLocalPath() {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M161);
+  // TODO(crbug.com/578820126): CHECK-exclusion: Convert to a CHECK once we are
+  // confident it won't be triggered.
   DCHECK(!virtual_path_.empty());
-  DCHECK(local_path_.empty());
+  CHECK(local_path_.empty(), base::NotFatalUntil::M161);
 
   next_state_ = STATE_DETERMINE_MIME_TYPE;
 
@@ -714,7 +848,7 @@ DownloadTargetDeterminer::Result
 void DownloadTargetDeterminer::DetermineLocalPathDone(
     const base::FilePath& local_path,
     const base::FilePath& file_name) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M161);
   DVLOG(20) << "Local path: " << local_path.AsUTF8Unsafe();
   if (local_path.empty()) {
     // Path subsitution failed. Usually caused by something going wrong with the
@@ -726,7 +860,7 @@ void DownloadTargetDeterminer::DetermineLocalPathDone(
         download::DOWNLOAD_INTERRUPT_REASON_FILE_FAILED);
     return;
   }
-  DCHECK_EQ(STATE_DETERMINE_MIME_TYPE, next_state_);
+  CHECK_EQ(STATE_DETERMINE_MIME_TYPE, next_state_, base::NotFatalUntil::M161);
 
   local_path_ = local_path;
 #if BUILDFLAG(IS_ANDROID)
@@ -742,10 +876,10 @@ void DownloadTargetDeterminer::DetermineLocalPathDone(
 
 DownloadTargetDeterminer::Result
     DownloadTargetDeterminer::DoDetermineMimeType() {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
-  DCHECK(!virtual_path_.empty());
-  DCHECK(!local_path_.empty());
-  DCHECK(mime_type_.empty());
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M161);
+  CHECK(!virtual_path_.empty(), base::NotFatalUntil::M161);
+  CHECK(!local_path_.empty(), base::NotFatalUntil::M161);
+  CHECK(mime_type_.empty(), base::NotFatalUntil::M161);
 
   next_state_ = STATE_CHECK_DOWNLOAD_URL;
   if (virtual_path_ == local_path_
@@ -765,11 +899,11 @@ DownloadTargetDeterminer::Result
 
 void DownloadTargetDeterminer::DetermineMimeTypeDone(
     const std::string& mime_type) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M161);
   DVLOG(20) << "MIME type: " << mime_type;
-  DCHECK_EQ(STATE_CHECK_DOWNLOAD_URL, next_state_);
-  DCHECK(!local_path_.empty());
-  DCHECK(!is_filetype_handled_safely_);
+  CHECK_EQ(STATE_CHECK_DOWNLOAD_URL, next_state_, base::NotFatalUntil::M161);
+  CHECK(!local_path_.empty(), base::NotFatalUntil::M161);
+  CHECK(!is_filetype_handled_safely_, base::NotFatalUntil::M161);
 
   mime_type_ = mime_type;
   if (!mime_type_.empty()) {
@@ -785,13 +919,15 @@ bool DownloadTargetDeterminer::DetermineIfHandledSafelyHelper(
     download::DownloadItem* download,
     const base::FilePath& local_path,
     const std::string& mime_type) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M161);
 
   if (blink::IsSupportedMimeType(mime_type)) {
     return true;
   }
 
 #if BUILDFLAG(ENABLE_PLUGINS)
+  // TODO(crbug.com/581721899): CHECK-exclusion: Convert to a CHECK once we are
+  // confident it won't be triggered.
   DCHECK(!mime_type.empty());
   auto* plugin_service = content::PluginService::GetInstance();
   plugin_service->GetPlugins();
@@ -805,8 +941,8 @@ bool DownloadTargetDeterminer::DetermineIfHandledSafelyHelper(
 
 DownloadTargetDeterminer::Result
     DownloadTargetDeterminer::DoCheckDownloadUrl() {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
-  DCHECK(!virtual_path_.empty());
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M161);
+  CHECK(!virtual_path_.empty(), base::NotFatalUntil::M161);
 #if BUILDFLAG(IS_ANDROID)
   if (base::FeatureList::IsEnabled(
           safe_browsing::kGooglePlayProtectReducesWarnings)) {
@@ -831,16 +967,17 @@ DownloadTargetDeterminer::Result
 
 void DownloadTargetDeterminer::CheckDownloadUrlDone(
     download::DownloadDangerType danger_type) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M161);
   DVLOG(20) << "URL Check Result:" << danger_type;
 #if BUILDFLAG(IS_ANDROID)
-  DCHECK_EQ(base::FeatureList::IsEnabled(
-                safe_browsing::kGooglePlayProtectReducesWarnings)
-                ? STATE_CHECK_APP_VERIFICATION
-                : STATE_CHECK_VISITED_REFERRER_BEFORE,
-            next_state_);
+  CHECK_EQ(base::FeatureList::IsEnabled(
+               safe_browsing::kGooglePlayProtectReducesWarnings)
+               ? STATE_CHECK_APP_VERIFICATION
+               : STATE_CHECK_VISITED_REFERRER_BEFORE,
+           next_state_, base::NotFatalUntil::M161);
 #else
-  DCHECK_EQ(STATE_CHECK_VISITED_REFERRER_BEFORE, next_state_);
+  CHECK_EQ(STATE_CHECK_VISITED_REFERRER_BEFORE, next_state_,
+           base::NotFatalUntil::M161);
 #endif
   danger_type_ = danger_type;
   DoLoop();
@@ -849,7 +986,7 @@ void DownloadTargetDeterminer::CheckDownloadUrlDone(
 #if BUILDFLAG(IS_ANDROID)
 DownloadTargetDeterminer::Result
 DownloadTargetDeterminer::DoCheckAppVerification() {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M161);
 
   next_state_ = STATE_CHECK_VISITED_REFERRER_BEFORE;
   safe_browsing::SafeBrowsingApiHandlerBridge::GetInstance()
@@ -861,8 +998,9 @@ DownloadTargetDeterminer::DoCheckAppVerification() {
 
 void DownloadTargetDeterminer::CheckAppVerificationDone(
     safe_browsing::VerifyAppsEnabledResult result) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
-  DCHECK_EQ(STATE_CHECK_VISITED_REFERRER_BEFORE, next_state_);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M161);
+  CHECK_EQ(STATE_CHECK_VISITED_REFERRER_BEFORE, next_state_,
+           base::NotFatalUntil::M161);
   is_app_verification_enabled_ =
       result == safe_browsing::VerifyAppsEnabledResult::SUCCESS_ENABLED;
   DoLoop();
@@ -871,7 +1009,7 @@ void DownloadTargetDeterminer::CheckAppVerificationDone(
 
 DownloadTargetDeterminer::Result
     DownloadTargetDeterminer::DoCheckVisitedReferrerBefore() {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M161);
   next_state_ = STATE_DETERMINE_INTERMEDIATE_PATH;
 
   // Checking if there are prior visits to the referrer is only necessary if the
@@ -879,6 +1017,11 @@ DownloadTargetDeterminer::Result
   if (danger_type_ != download::DOWNLOAD_DANGER_TYPE_NOT_DANGEROUS &&
       danger_type_ != download::DOWNLOAD_DANGER_TYPE_MAYBE_DANGEROUS_CONTENT &&
       danger_type_ != download::DOWNLOAD_DANGER_TYPE_ALLOWLISTED_BY_POLICY) {
+    return CONTINUE;
+  }
+
+  if (ShouldSuppressDangerousFileWarning()) {
+    danger_level_ = DownloadFileType::NOT_DANGEROUS;
     return CONTINUE;
   }
 
@@ -924,39 +1067,45 @@ DownloadTargetDeterminer::Result
   // If the danger level doesn't depend on having visited the refererrer URL or
   // if original profile doesn't have a HistoryService or the referrer url is
   // invalid, then assume the referrer has not been visited before.
-  if (danger_type_ == download::DOWNLOAD_DANGER_TYPE_NOT_DANGEROUS)
+  if (danger_type_ == download::DOWNLOAD_DANGER_TYPE_NOT_DANGEROUS) {
     danger_type_ = download::DOWNLOAD_DANGER_TYPE_DANGEROUS_FILE;
+  }
   return CONTINUE;
 }
 
 void DownloadTargetDeterminer::CheckVisitedReferrerBeforeDone(
     bool visited_referrer_before) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
-  DCHECK_EQ(STATE_DETERMINE_INTERMEDIATE_PATH, next_state_);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M161);
+  CHECK_EQ(STATE_DETERMINE_INTERMEDIATE_PATH, next_state_,
+           base::NotFatalUntil::M161);
 #if BUILDFLAG(SAFE_BROWSING_AVAILABLE)
+  base::FilePath file_display_name = GetFileDisplayName();
   safe_browsing::RecordDownloadFileTypeAttributes(
       safe_browsing::FileTypePolicies::GetInstance()->GetFileDangerLevel(
-          virtual_path_.BaseName(), download_->GetURL(),
-          GetProfile()->GetPrefs()),
+          file_display_name, download_->GetURL(), GetProfile()->GetPrefs()),
       download_->HasUserGesture(), visited_referrer_before,
       GetLastDownloadBypassTimestamp());
 #endif
   danger_level_ = GetDangerLevel(
       visited_referrer_before ? VISITED_REFERRER : NO_VISITS_TO_REFERRER);
   if (danger_level_ != DownloadFileType::NOT_DANGEROUS &&
-      danger_type_ == download::DOWNLOAD_DANGER_TYPE_NOT_DANGEROUS)
+      danger_type_ == download::DOWNLOAD_DANGER_TYPE_NOT_DANGEROUS) {
     danger_type_ = download::DOWNLOAD_DANGER_TYPE_DANGEROUS_FILE;
+  }
   DoLoop();
 }
 
 DownloadTargetDeterminer::Result
     DownloadTargetDeterminer::DoDetermineIntermediatePath() {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
-  DCHECK(!virtual_path_.empty());
-  DCHECK(!local_path_.empty());
-  DCHECK(intermediate_path_.empty());
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M161);
+  CHECK(!virtual_path_.empty(), base::NotFatalUntil::M161);
+  CHECK(!local_path_.empty(), base::NotFatalUntil::M161);
+  CHECK(intermediate_path_.empty(), base::NotFatalUntil::M161);
+  // TODO(crbug.com/570767468): CHECK-exclusion: Convert to a CHECK once we are
+  // confident it won't be triggered.
   DCHECK(!virtual_path_.MatchesExtension(kCrdownloadSuffix));
-  DCHECK(!local_path_.MatchesExtension(kCrdownloadSuffix));
+  CHECK(!local_path_.MatchesExtension(kCrdownloadSuffix),
+        base::NotFatalUntil::M161);
 
   next_state_ = STATE_NONE;
 
@@ -988,7 +1137,8 @@ DownloadTargetDeterminer::Result
   // download_->GetForcedFilePath().
   if (danger_type_ == download::DOWNLOAD_DANGER_TYPE_NOT_DANGEROUS &&
       !download_->GetForcedFilePath().empty()) {
-    DCHECK_EQ(download_->GetForcedFilePath().value(), local_path_.value());
+    CHECK_EQ(download_->GetForcedFilePath().value(), local_path_.value(),
+             base::NotFatalUntil::M161);
     intermediate_path_ = local_path_;
     return COMPLETE;
   }
@@ -1012,6 +1162,8 @@ DownloadTargetDeterminer::Result
   // intermediate file should already be in the correct form.
   if (is_resumption_ && !download_->GetFullPath().empty() &&
       local_path_.DirName() == download_->GetFullPath().DirName()) {
+    // TODO(crbug.com/570767468): CHECK-exclusion: Convert to a CHECK once we
+    // are confident it won't be triggered.
     DCHECK_NE(download::DOWNLOAD_DANGER_TYPE_NOT_DANGEROUS,
               download_->GetDangerType());
     DCHECK_EQ(kCrdownloadSuffix, download_->GetFullPath().Extension());
@@ -1037,7 +1189,7 @@ DownloadTargetDeterminer::Result
 
 void DownloadTargetDeterminer::ScheduleCallbackAndDeleteSelf(
     download::DownloadInterruptReason interrupt_reason) {
-  DCHECK(download_);
+  CHECK(download_, base::NotFatalUntil::M161);
   DVLOG(20) << "Scheduling callback. Virtual:" << virtual_path_.AsUTF8Unsafe()
             << " Local:" << local_path_.AsUTF8Unsafe()
             << " Intermediate:" << intermediate_path_.AsUTF8Unsafe()
@@ -1051,8 +1203,8 @@ void DownloadTargetDeterminer::ScheduleCallbackAndDeleteSelf(
   target_info.intermediate_path = intermediate_path_;
 #if BUILDFLAG(IS_ANDROID)
   // If |virtual_path_| is content URI, there is no need to prompt the user.
-  if (local_path_.IsContentUri() && !virtual_path_.IsContentUri()) {
-    target_info.display_name = virtual_path_.BaseName();
+  if (local_path_.IsContentUri()) {
+    target_info.display_name = GetFileDisplayName();
   } else if (download_->GetDownloadFile() &&
              download_->GetDownloadFile()->IsMemoryFile()) {
     // Memory file doesn't have a proper display name. Generate one here.
@@ -1080,7 +1232,8 @@ void DownloadTargetDeterminer::ScheduleCallbackAndDeleteSelf(
 }
 
 Profile* DownloadTargetDeterminer::GetProfile() const {
-  DCHECK(content::DownloadItemUtils::GetBrowserContext(download_));
+  CHECK(content::DownloadItemUtils::GetBrowserContext(download_),
+        base::NotFatalUntil::M161);
   return Profile::FromBrowserContext(
       content::DownloadItemUtils::GetBrowserContext(download_));
 }
@@ -1113,8 +1266,9 @@ DownloadConfirmationReason DownloadTargetDeterminer::NeedsConfirmation(
   // If the download path is forced, don't prompt.
   if (!download_->GetForcedFilePath().empty()) {
     // 'Save As' downloads shouldn't have a forced path.
-    DCHECK(DownloadItem::TARGET_DISPOSITION_PROMPT !=
-           download_->GetTargetDisposition());
+    CHECK(DownloadItem::TARGET_DISPOSITION_PROMPT !=
+              download_->GetTargetDisposition(),
+          base::NotFatalUntil::M161);
     return DownloadConfirmationReason::NONE;
   }
 
@@ -1148,7 +1302,7 @@ DownloadConfirmationReason DownloadTargetDeterminer::NeedsConfirmation(
   // For everything else, prompting is controlled by the PromptForDownload pref.
   // The user may still be prompted even if this pref is disabled due to, for
   // example, there being an unresolvable filename conflict or the target path
-  // is not writeable, or if the path is blocked by DLP.
+  // is not writable, or if the path is blocked by DLP.
   if (download_prefs_->PromptForDownload()) {
     return DownloadConfirmationReason::PREFERENCE;
   } else {
@@ -1175,7 +1329,8 @@ bool DownloadTargetDeterminer::IsDownloadDlpBlocked(
   if (!files_controller)
     return false;
   const GURL authority_url = download::BaseFile::GetEffectiveAuthorityURL(
-      download_->GetURL(), download_->GetReferrerUrl());
+      download_->GetURL(), download_->GetReferrerUrl(),
+      download_->GetRequestInitiator());
   if (!authority_url.is_valid()) {
     return true;
   }
@@ -1193,7 +1348,7 @@ bool DownloadTargetDeterminer::HasPromptedForPath() const {
 
 DownloadFileType::DangerLevel DownloadTargetDeterminer::GetDangerLevel(
     PriorVisitsToReferrer visits) const {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M161);
 
   // User-initiated extension downloads from pref-whitelisted sources are not
   // considered dangerous.
@@ -1203,10 +1358,10 @@ DownloadFileType::DangerLevel DownloadTargetDeterminer::GetDangerLevel(
   }
 
 #if BUILDFLAG(SAFE_BROWSING_AVAILABLE)
+  base::FilePath file_display_name = GetFileDisplayName();
   DownloadFileType::DangerLevel danger_level =
       safe_browsing::FileTypePolicies::GetInstance()->GetFileDangerLevel(
-          virtual_path_.BaseName(), download_->GetURL(),
-          GetProfile()->GetPrefs());
+          file_display_name, download_->GetURL(), GetProfile()->GetPrefs());
   policy::DownloadRestriction download_restriction =
       static_cast<policy::DownloadRestriction>(
           GetProfile()->GetPrefs()->GetInteger(
@@ -1218,7 +1373,7 @@ DownloadFileType::DangerLevel DownloadTargetDeterminer::GetDangerLevel(
   bool user_approved_path =
       !download_->GetForcedFilePath().empty() &&
       // Drag and drop download paths are not approved by the user. See
-      // https://crbug.com/1513639
+      // https://crbug.com/41486208
       download_->GetDownloadSource() != download::DownloadSource::DRAG_AND_DROP;
   if (HasPromptedForPath() ||
       confirmation_reason_ != DownloadConfirmationReason::NONE ||
@@ -1240,9 +1395,11 @@ DownloadFileType::DangerLevel DownloadTargetDeterminer::GetDangerLevel(
   }
 
   // Anything the user has marked auto-open is OK if it's user-initiated.
-  if (download_prefs_->IsAutoOpenEnabled(download_->GetURL(), virtual_path_) &&
-      download_->HasUserGesture())
+  if (download_prefs_->IsAutoOpenEnabled(download_->GetURL(),
+                                         file_display_name) &&
+      download_->HasUserGesture()) {
     return DownloadFileType::NOT_DANGEROUS;
+  }
 
   // A danger level of ALLOW_ON_USER_GESTURE is used to label potentially
   // dangerous file types that have a high frequency of legitimate use. We would
@@ -1268,6 +1425,23 @@ DownloadFileType::DangerLevel DownloadTargetDeterminer::GetDangerLevel(
 #endif
 }
 
+base::FilePath DownloadTargetDeterminer::GetFileDisplayName() const {
+  base::FilePath file_name = virtual_path_.BaseName();
+#if BUILDFLAG(IS_ANDROID)
+  if (virtual_path_.IsContentUri()) {
+    if (!display_name_.empty()) {
+      return display_name_;
+    }
+    std::u16string display_name_u16;
+    if (base::MaybeGetFileDisplayName(virtual_path_, &display_name_u16)) {
+      return base::FilePath::FromUTF16Unsafe(display_name_u16).BaseName();
+    }
+    return GenerateFileName();
+  }
+#endif
+  return file_name;
+}
+
 std::optional<base::Time>
 DownloadTargetDeterminer::GetLastDownloadBypassTimestamp() const {
   safe_browsing::SafeBrowsingMetricsCollector* metrics_collector =
@@ -1282,8 +1456,8 @@ DownloadTargetDeterminer::GetLastDownloadBypassTimestamp() const {
 
 void DownloadTargetDeterminer::OnDownloadDestroyed(
     DownloadItem* download) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
-  DCHECK_EQ(download_, download);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M161);
+  CHECK_EQ(download_, download, base::NotFatalUntil::M161);
   ScheduleCallbackAndDeleteSelf(
       download::DOWNLOAD_INTERRUPT_REASON_USER_CANCELED);
 }
@@ -1307,4 +1481,29 @@ void DownloadTargetDeterminer::Start(
 base::FilePath DownloadTargetDeterminer::GetCrDownloadPath(
     const base::FilePath& suggested_path) {
   return base::FilePath(suggested_path.value() + kCrdownloadSuffix);
+}
+
+bool DownloadTargetDeterminer::ShouldSuppressDangerousFileWarning() const {
+#if BUILDFLAG(SAFE_BROWSING_AVAILABLE)
+  if (!base::FeatureList::IsEnabled(
+          safe_browsing::kSafeBrowsingNoProtectionSuppressWarnings)) {
+    return false;
+  }
+  const PrefService& prefs = *GetProfile()->GetPrefs();
+  if (safe_browsing::GetSafeBrowsingState(prefs) !=
+      safe_browsing::SafeBrowsingState::NO_SAFE_BROWSING) {
+    return false;
+  }
+  if (safe_browsing::IsSafeBrowsingPolicyManaged(prefs) ||
+      safe_browsing::IsSafeBrowsingExtensionControlled(prefs)) {
+    return false;
+  }
+  if (download_prefs_ && download_prefs_->download_restriction() !=
+                             policy::DownloadRestriction::NONE) {
+    return false;
+  }
+  return true;
+#else
+  return false;
+#endif
 }

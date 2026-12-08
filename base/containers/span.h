@@ -15,6 +15,7 @@
 
 #include <algorithm>
 #include <concepts>
+#include <functional>
 #include <initializer_list>
 #include <iterator>
 #include <limits>
@@ -25,14 +26,26 @@
 #include <span>
 #include <type_traits>
 #include <utility>
+#include <vector>
 
 #include "base/check.h"
 #include "base/compiler_specific.h"
 #include "base/containers/checked_iterators.h"
+#include "base/containers/span.h"
 #include "base/containers/span_forward_internal.h"
+#include "base/dcheck_is_on.h"
 #include "base/numerics/integral_constant_like.h"
 #include "base/numerics/safe_conversions.h"
 #include "base/types/to_address.h"
+#include "partition_alloc/buildflags.h"
+
+#if PA_BUILDFLAG(CHECKED_SPAN)
+// nogncheck: The only function used from this header
+// (`IsExtentOutOfBounds()`) is gated consistently by this buildflag
+// in this file, and the buildflag is false when `use_partition_alloc`
+// evaluates false.
+#include "partition_alloc/bounds_checks.h"  // nogncheck
+#endif
 
 // A span is a view of contiguous elements that can be accessed like an array,
 // intended for use as a parameter or local. Unlike direct use of pointers and
@@ -275,6 +288,18 @@
 //   `std::has_unique_object_representations_v<>` from all byte span conversion
 //   functions by default. See more detailed comments above for workarounds.
 
+// Enables location of non-elided bounds checks. This is very verbose.
+// It must always be a "hard" check that is present in release builds
+// (unless the optimizer deems it eligible for elision).
+#if ENABLE_CHECK_ELISION_WARNING()
+#define SPAN_BOUNDS_CHECK(x)  \
+  if (!(x)) {                 \
+    base::check_not_elided(); \
+  } else
+#else
+#define SPAN_BOUNDS_CHECK(x) CHECK(x)
+#endif
+
 namespace base {
 
 // Provides a compile-time fixed extent to the `count` argument of the span
@@ -314,6 +339,15 @@ struct allow_nonunique_obj_t {
   allow_nonunique_obj_t() = default;
 };
 inline constexpr allow_nonunique_obj_t allow_nonunique_obj{};
+
+// Tag struct used in the vein of `std::from_range_t`.
+//
+// Used in span constructors to elide the PartitionAlloc bounds check.
+// See: https://crbug.com/484171909
+struct unchecked_t {
+  unchecked_t() = default;
+};
+inline constexpr unchecked_t unchecked;
 
 namespace internal {
 
@@ -355,12 +389,13 @@ inline constexpr bool kIsSpan<span<ElementType, Extent, InternalPtrType>> =
 
 template <typename T, typename R>
 concept CompatibleRange =
-    std::ranges::contiguous_range<R> && std::ranges::sized_range<R> &&
-    (std::ranges::borrowed_range<R> || (std::is_const_v<T>)) &&
+    // Cheap checks first; they rule out the most common arguments.
     // `span`s should go through the copy constructor.
     (!kIsSpan<std::remove_cvref_t<R>> &&
      // Arrays should go through the array constructors.
      (!std::is_array_v<std::remove_cvref_t<R>>)) &&
+    std::ranges::contiguous_range<R> && std::ranges::sized_range<R> &&
+    (std::ranges::borrowed_range<R> || (std::is_const_v<T>)) &&
     LegalDataConversion<
         std::remove_reference_t<std::ranges::range_reference_t<R>>,
         T>;
@@ -437,7 +472,26 @@ constexpr auto as_byte_span(
   // of 1 byte, the resulting pointer has no alignment concerns, and it is not
   // UB to access memory contents inside the allocation through it.
   return UNSAFE_BUFFERS(span<ByteType, kByteExtent>(
-      reinterpret_cast<ByteType*>(s.data()), s.size_bytes()));
+      unchecked, reinterpret_cast<ByteType*>(s.data()), s.size_bytes()));
+}
+
+template <typename T>
+constexpr void copy_span_elements(span<T> dst, span<const T> src) {
+  CHECK(dst.size() == src.size());
+  if consteval {
+    // Comparing pointers to different objects at compile time yields
+    // unspecified behavior, which would halt compilation. Instead,
+    // unconditionally use a separate buffer in the constexpr context. This
+    // would be inefficient at runtime, but that's irrelevant.
+    std::ranges::move(std::vector(std::from_range, src), dst.begin());
+  } else {
+    // Using `<=` to compare pointers to different allocations is UB;
+    // delegating to the STL is the legal workaround:
+    // https://eel.is/c++draft/defns.order.ptr
+    std::less_equal{}(dst.data(), src.data())
+        ? std::ranges::copy(src, dst.begin())
+        : std::ranges::copy_backward(src, dst.end());
+  }
 }
 
 }  // namespace internal
@@ -474,6 +528,23 @@ class GSL_POINTER span {
   // PRECONDITIONS: `first` must point to the first of at least `count`
   // contiguous valid elements.
   UNSAFE_BUFFER_USAGE constexpr span(It first, StrictNumeric<size_type> count)
+      : span(unchecked, first, count) {
+#if PA_BUILDFLAG(CHECKED_SPAN)
+    if (!std::is_constant_evaluated()) {
+      CHECK(!partition_alloc::IsExtentOutOfBounds(data(), size_bytes(),
+                                                  sizeof(element_type)));
+    }
+#endif  // PA_BUILDFLAG(CHECKED_SPAN)
+  }
+
+  // Iterator + count, skipping PartitionAlloc bounds check.
+  template <typename It>
+    requires(internal::CompatibleIter<element_type, It>)
+  // PRECONDITIONS: `first` must point to the first of at least `count`
+  // contiguous valid elements.
+  UNSAFE_BUFFER_USAGE constexpr span(unchecked_t tag,
+                                     It first,
+                                     StrictNumeric<size_type> count)
       : data_(to_address(first)) {
     CHECK(size_type{count} == extent);
 
@@ -485,11 +556,29 @@ class GSL_POINTER span {
   // Iterator + sentinel.
   template <typename It, typename End>
     requires(internal::CompatibleIter<element_type, It> &&
-             std::sized_sentinel_for<End, It> &&
-             !std::is_convertible_v<End, size_t>)
+             !std::is_convertible_v<End, size_t> &&
+             std::sized_sentinel_for<End, It>)
   // PRECONDITIONS: `first` and `last` must be for the same allocation and all
   // elements in the range [first, last) must be valid.
   UNSAFE_BUFFER_USAGE constexpr span(It first, End last)
+      // SAFETY: See comments in the unchecked constructor.
+      : UNSAFE_BUFFERS(span(unchecked, first, last)) {
+#if PA_BUILDFLAG(CHECKED_SPAN)
+    if (!std::is_constant_evaluated()) {
+      CHECK(!partition_alloc::IsExtentOutOfBounds(data(), size_bytes(),
+                                                  sizeof(element_type)));
+    }
+#endif  // PA_BUILDFLAG(CHECKED_SPAN)
+  }
+
+  // Iterator + sentinel, skipping the PartitionAlloc bounds check.
+  template <typename It, typename End>
+    requires(internal::CompatibleIter<element_type, It> &&
+             !std::is_convertible_v<End, size_t> &&
+             std::sized_sentinel_for<End, It>)
+  // PRECONDITIONS: `first` and `last` must be for the same allocation and all
+  // elements in the range [first, last) must be valid.
+  UNSAFE_BUFFER_USAGE constexpr span(unchecked_t tag, It first, End last)
       // SAFETY: The caller must guarantee that `first` and `last` point into
       // the same allocation. In this case, the extent will be the number of
       // elements between the iterators and thus a valid size for the pointer to
@@ -498,7 +587,8 @@ class GSL_POINTER span {
       // It is safe to check for underflow after subtraction because the
       // underflow itself is not UB and `size_` is not converted to an invalid
       // pointer (which would be UB) before the check.
-      : UNSAFE_BUFFERS(span(first, static_cast<size_type>(last - first))) {
+      : UNSAFE_BUFFERS(
+            span(unchecked, first, static_cast<size_type>(last - first))) {
     // Verify `last - first` did not underflow.
     CHECK(first <= last);
   }
@@ -507,7 +597,7 @@ class GSL_POINTER span {
   // NOLINTNEXTLINE(google-explicit-constructor)
   constexpr span(element_type (&arr LIFETIME_BOUND)[extent]) noexcept
       // SAFETY: The type signature guarantees `arr` contains `extent` elements.
-      : UNSAFE_BUFFERS(span(arr, extent)) {}
+      : UNSAFE_BUFFERS(span(unchecked, arr, extent)) {}
 
   // Range.
   template <typename R, size_t N = internal::kComputedExtent<R>>
@@ -518,8 +608,9 @@ class GSL_POINTER span {
       // SAFETY: `std::ranges::size()` returns the number of elements
       // `std::ranges::data()` will point to, so accessing those elements will
       // be safe.
-      : UNSAFE_BUFFERS(
-            span(std::ranges::data(range), std::ranges::size(range))) {}
+      : UNSAFE_BUFFERS(span(unchecked,
+                            std::ranges::data(range),
+                            std::ranges::size(range))) {}
   template <typename R, size_t N = internal::kComputedExtent<R>>
     requires(internal::CompatibleRange<element_type, R> &&
              internal::FixedExtentConstructibleFromExtent<extent, N> &&
@@ -529,8 +620,9 @@ class GSL_POINTER span {
       // SAFETY: `std::ranges::size()` returns the number of elements
       // `std::ranges::data()` will point to, so accessing those elements will
       // be safe.
-      : UNSAFE_BUFFERS(
-            span(std::ranges::data(range), std::ranges::size(range))) {}
+      : UNSAFE_BUFFERS(span(unchecked,
+                            std::ranges::data(range),
+                            std::ranges::size(range))) {}
 
   // Initializer list.
   // NOLINTNEXTLINE(google-explicit-constructor)
@@ -538,7 +630,7 @@ class GSL_POINTER span {
     requires(std::is_const_v<element_type>)
       // SAFETY: `size()` is exactly the number of elements in the initializer
       // list, so accessing that many will be safe.
-      : UNSAFE_BUFFERS(span(il.begin(), il.size())) {}
+      : UNSAFE_BUFFERS(span(unchecked, il.begin(), il.size())) {}
 
   // Copy and move.
   constexpr span(const span& other) noexcept = default;
@@ -552,7 +644,7 @@ class GSL_POINTER span {
                other) noexcept
       // SAFETY: `size()` is the number of elements that can be safely accessed
       // at `data()`.
-      : UNSAFE_BUFFERS(span(other.data(), other.size())) {}
+      : UNSAFE_BUFFERS(span(unchecked, other.data(), other.size())) {}
   constexpr span(span&& other) noexcept = default;
 
   // Copy and move assignment.
@@ -569,44 +661,8 @@ class GSL_POINTER span {
   constexpr void copy_from(span<const element_type, extent> other)
     requires(!std::is_const_v<element_type>)
   {
-    if consteval {
-      // Comparing pointers to different objects at compile time yields
-      // unspecified behavior, which would halt compilation. Instead,
-      // unconditionally use a separate buffer in the constexpr context. This
-      // would be inefficient at runtime, but that's irrelevant.
-
-      // operator[] does not exist if extent == 0.
-      if constexpr (extent > 0) {
-        // Hold each value to be copied in a union so `element_type` does not
-        // need to be default constructible.
-        union Holder {
-          constexpr Holder() {}
-          constexpr ~Holder() {}
-          element_type value;
-        };
-        auto buffer = std::make_unique<Holder[]>(extent);
-        for (size_t i = 0; i < extent; ++i) {
-          // SAFETY: `buffers` is allocated with `extent` elements, and the loop
-          // body only executes if `i < extent`.
-          std::construct_at(&UNSAFE_BUFFERS(buffer[i]).value, other[i]);
-        }
-        for (size_t i = 0; i < extent; ++i) {
-          // SAFETY: `buffers` is allocated with `extent` elements, and the loop
-          // body only executes if `i < extent`.
-          (*this)[i] = UNSAFE_BUFFERS(buffer[i]).value;
-          UNSAFE_BUFFERS(buffer[i]).value.~element_type();
-        }
-      }
-    } else {
-      // Using `<=` to compare pointers to different allocations is UB;
-      // reinterpret_cast is the workaround.
-      if (reinterpret_cast<uintptr_t>(to_address(begin())) <=
-          reinterpret_cast<uintptr_t>(to_address(other.begin()))) {
-        std::ranges::copy(other, begin());
-      } else {
-        std::ranges::copy_backward(other, end());
-      }
-    }
+    internal::copy_span_elements(span<element_type>(*this),
+                                 span<const element_type>(other));
   }
   template <typename R, size_t N = internal::kComputedExtent<R>>
     requires(!std::is_const_v<element_type> &&
@@ -696,11 +752,11 @@ class GSL_POINTER span {
   // Implicit conversion to fixed-extent `std::span<>`. (The fixed-extent
   // `std::span` range constructor is explicit.)
   // NOLINTNEXTLINE(google-explicit-constructor)
-  operator std::span<element_type, extent>() const {
+  constexpr operator std::span<element_type, extent>() const {
     return std::span<element_type, extent>(*this);
   }
   // NOLINTNEXTLINE(google-explicit-constructor)
-  operator std::span<const element_type, extent>() const
+  constexpr operator std::span<const element_type, extent>() const
     requires(!std::is_const_v<element_type>)
   {
     return std::span<const element_type, extent>(*this);
@@ -714,13 +770,13 @@ class GSL_POINTER span {
   {
     // SAFETY: `data()` points to at least `extent` elements, so the new data
     // scope is a strict subset of the old.
-    return UNSAFE_BUFFERS(span<element_type, Count>(data(), Count));
+    return UNSAFE_BUFFERS(span<element_type, Count>(unchecked, data(), Count));
   }
   constexpr auto first(StrictNumeric<size_type> count) const {
     CHECK(size_type{count} <= extent);
     // SAFETY: `data()` points to at least `extent` elements, so the new data
     // scope is a strict subset of the old.
-    return UNSAFE_BUFFERS(span<element_type>(data(), count));
+    return UNSAFE_BUFFERS(span<element_type>(unchecked, data(), count));
   }
 
   // Last `count` elements.
@@ -731,14 +787,14 @@ class GSL_POINTER span {
     // SAFETY: `data()` points to at least `extent` elements, so the new data
     // scope is a strict subset of the old.
     return UNSAFE_BUFFERS(
-        span<element_type, Count>(data() + (extent - Count), Count));
+        span<element_type, Count>(unchecked, data() + (extent - Count), Count));
   }
   constexpr auto last(StrictNumeric<size_type> count) const {
     CHECK(size_type{count} <= extent);
     // SAFETY: `data()` points to at least `extent` elements, so the new data
     // scope is a strict subset of the old.
-    return UNSAFE_BUFFERS(
-        span<element_type>(data() + (extent - size_type{count}), count));
+    return UNSAFE_BUFFERS(span<element_type>(
+        unchecked, data() + (extent - size_type{count}), count));
   }
 
   // `count` elements beginning at `offset`.
@@ -752,13 +808,14 @@ class GSL_POINTER span {
       // SAFETY: `data()` points to at least `extent` elements, so `Offset`
       // specifies a valid element index or the past-the-end index, and
       // `kRemaining` cannot index past-the-end elements.
-      return UNSAFE_BUFFERS(
-          span<element_type, kRemaining>(data() + Offset, kRemaining));
+      return UNSAFE_BUFFERS(span<element_type, kRemaining>(
+          unchecked, data() + Offset, kRemaining));
     } else {
       // SAFETY: `data()` points to at least `extent` elements, so `Offset`
       // specifies a valid element index or the past-the-end index, and `Count`
       // is no larger than the number of remaining valid elements.
-      return UNSAFE_BUFFERS(span<element_type, Count>(data() + Offset, Count));
+      return UNSAFE_BUFFERS(
+          span<element_type, Count>(unchecked, data() + Offset, Count));
     }
   }
   constexpr auto subspan(StrictNumeric<size_type> offset) const {
@@ -768,7 +825,7 @@ class GSL_POINTER span {
     // specifies a valid element index or the past-the-end index, and
     // `remaining` cannot index past-the-end elements.
     return UNSAFE_BUFFERS(
-        span<element_type>(data() + size_type{offset}, remaining));
+        span<element_type>(unchecked, data() + size_type{offset}, remaining));
   }
   constexpr auto subspan(StrictNumeric<size_type> offset,
                          StrictNumeric<size_type> count) const {
@@ -781,7 +838,7 @@ class GSL_POINTER span {
     // specifies a valid element index or the past-the-end index, and `count` is
     // no larger than the number of remaining valid elements.
     return UNSAFE_BUFFERS(
-        span<element_type>(data() + size_type{offset}, count));
+        span<element_type>(unchecked, data() + size_type{offset}, count));
   }
 
   // Splits a span a given offset, returning a pair of spans that cover the
@@ -910,7 +967,7 @@ class GSL_POINTER span {
   constexpr pointer get_at(StrictNumeric<size_type> idx) const
     requires(extent > 0)
   {
-    CHECK(size_type{idx} < extent);
+    SPAN_BOUNDS_CHECK(size_type{idx} < extent);
     // SAFETY: `data()` points to at least `extent` elements, so `idx` must be
     // the index of a valid element.
     return UNSAFE_BUFFERS(data() + size_type{idx});
@@ -1016,6 +1073,23 @@ class GSL_POINTER span<ElementType, dynamic_extent, InternalPtrType> {
   // PRECONDITIONS: `first` must point to the first of at least `count`
   // contiguous valid elements.
   UNSAFE_BUFFER_USAGE constexpr span(It first, StrictNumeric<size_type> count)
+      : span(unchecked, first, count) {
+#if PA_BUILDFLAG(CHECKED_SPAN)
+    if (!std::is_constant_evaluated()) {
+      CHECK(!partition_alloc::IsExtentOutOfBounds(data(), size_bytes(),
+                                                  sizeof(element_type)));
+    }
+#endif  // PA_BUILDFLAG(CHECKED_SPAN)
+  }
+
+  // Iterator + count, skipping PartitionAlloc bounds check.
+  template <typename It>
+    requires(internal::CompatibleIter<element_type, It>)
+  // PRECONDITIONS: `first` must point to the first of at least `count`
+  // contiguous valid elements.
+  UNSAFE_BUFFER_USAGE constexpr span(unchecked_t tag,
+                                     It first,
+                                     StrictNumeric<size_type> count)
       : data_(to_address(first)), size_(count) {
     // Non-zero `count` implies non-null `data_`. Use `SpanOrSize<T>` to
     // represent a size that might not be accompanied by the actual data.
@@ -1025,11 +1099,29 @@ class GSL_POINTER span<ElementType, dynamic_extent, InternalPtrType> {
   // Iterator + sentinel.
   template <typename It, typename End>
     requires(internal::CompatibleIter<element_type, It> &&
-             std::sized_sentinel_for<End, It> &&
-             !std::is_convertible_v<End, size_t>)
+             !std::is_convertible_v<End, size_t> &&
+             std::sized_sentinel_for<End, It>)
   // PRECONDITIONS: `first` and `last` must be for the same allocation and all
   // elements in the range [first, last) must be valid.
   UNSAFE_BUFFER_USAGE constexpr span(It first, End last)
+      // SAFETY: See comments in the unchecked constructor.
+      : UNSAFE_BUFFERS(span(unchecked, first, last)) {
+#if PA_BUILDFLAG(CHECKED_SPAN)
+    if (!std::is_constant_evaluated()) {
+      CHECK(!partition_alloc::IsExtentOutOfBounds(data(), size_bytes(),
+                                                  sizeof(element_type)));
+    }
+#endif  // PA_BUILDFLAG(CHECKED_SPAN)
+  }
+
+  // Iterator + sentinel, skipping the PartitionAlloc bounds check.
+  template <typename It, typename End>
+    requires(internal::CompatibleIter<element_type, It> &&
+             !std::is_convertible_v<End, size_t> &&
+             std::sized_sentinel_for<End, It>)
+  // PRECONDITIONS: `first` and `last` must be for the same allocation and all
+  // elements in the range [first, last) must be valid.
+  UNSAFE_BUFFER_USAGE constexpr span(unchecked_t tag, It first, End last)
       // SAFETY: The caller must guarantee that `first` and `last` point into
       // the same allocation. In this case, `size_` will be the number of
       // elements between the iterators and thus a valid size for the pointer to
@@ -1038,7 +1130,8 @@ class GSL_POINTER span<ElementType, dynamic_extent, InternalPtrType> {
       // It is safe to check for underflow after subtraction because the
       // underflow itself is not UB and `size_` is not converted to an invalid
       // pointer (which would be UB) before the check.
-      : UNSAFE_BUFFERS(span(first, static_cast<size_type>(last - first))) {
+      : UNSAFE_BUFFERS(
+            span(unchecked, first, static_cast<size_type>(last - first))) {
     // Verify `last - first` did not underflow.
     CHECK(first <= last);
   }
@@ -1048,7 +1141,7 @@ class GSL_POINTER span<ElementType, dynamic_extent, InternalPtrType> {
   // NOLINTNEXTLINE(google-explicit-constructor)
   constexpr span(element_type (&arr LIFETIME_BOUND)[N]) noexcept
       // SAFETY: The type signature guarantees `arr` contains `N` elements.
-      : UNSAFE_BUFFERS(span(arr, N)) {}
+      : UNSAFE_BUFFERS(span(unchecked, arr, N)) {}
 
   // Range.
   template <typename R>
@@ -1058,8 +1151,9 @@ class GSL_POINTER span<ElementType, dynamic_extent, InternalPtrType> {
       // SAFETY: `std::ranges::size()` returns the number of elements
       // `std::ranges::data()` will point to, so accessing those elements will
       // be safe.
-      : UNSAFE_BUFFERS(
-            span(std::ranges::data(range), std::ranges::size(range))) {}
+      : UNSAFE_BUFFERS(span(unchecked,
+                            std::ranges::data(range),
+                            std::ranges::size(range))) {}
   template <typename R>
     requires(internal::CompatibleRange<element_type, R> &&
              std::ranges::borrowed_range<R>)
@@ -1068,15 +1162,16 @@ class GSL_POINTER span<ElementType, dynamic_extent, InternalPtrType> {
       // SAFETY: `std::ranges::size()` returns the number of elements
       // `std::ranges::data()` will point to, so accessing those elements will
       // be safe.
-      : UNSAFE_BUFFERS(
-            span(std::ranges::data(range), std::ranges::size(range))) {}
+      : UNSAFE_BUFFERS(span(unchecked,
+                            std::ranges::data(range),
+                            std::ranges::size(range))) {}
 
   // Initializer list.
   constexpr span(std::initializer_list<value_type> il LIFETIME_BOUND)
     requires(std::is_const_v<element_type>)
       // SAFETY: `size()` is exactly the number of elements in the initializer
       // list, so accessing that many will be safe.
-      : UNSAFE_BUFFERS(span(il.begin(), il.size())) {}
+      : UNSAFE_BUFFERS(span(unchecked, il.begin(), il.size())) {}
 
   // Copy and move.
   constexpr span(const span& other) noexcept = default;
@@ -1105,42 +1200,8 @@ class GSL_POINTER span<ElementType, dynamic_extent, InternalPtrType> {
   constexpr void copy_from(span<const element_type> other)
     requires(!std::is_const_v<element_type>)
   {
-    CHECK(size() == other.size());
-    if consteval {
-      // Comparing pointers to different objects at compile time yields
-      // unspecified behavior, which would halt compilation. Instead,
-      // unconditionally use a separate buffer in the constexpr context. This
-      // would be inefficient at runtime, but that's irrelevant.
-
-      // Hold each value to be copied in a union so `element_type` does not
-      // need to be default constructible.
-      union Holder {
-        constexpr Holder() {}
-        constexpr ~Holder() {}
-        element_type value;
-      };
-      auto buffer = std::make_unique<Holder[]>(other.size());
-      for (size_t i = 0; i < other.size(); ++i) {
-        // SAFETY: `buffers` is allocated with `other.size()` elements, and the
-        // loop body only executes if `i < other.size()`.
-        std::construct_at(&UNSAFE_BUFFERS(buffer[i]).value, other[i]);
-      }
-      for (size_t i = 0; i < other.size(); ++i) {
-        // SAFETY: `buffers` is allocated with `other.size()` elements, and the
-        // loop body only executes if `i < other.size()`.
-        (*this)[i] = UNSAFE_BUFFERS(buffer[i]).value;
-        UNSAFE_BUFFERS(buffer[i]).value.~element_type();
-      }
-    } else {
-      // Using `<=` to compare pointers to different allocations is UB;
-      // reinterpret_cast is the workaround.
-      if (reinterpret_cast<uintptr_t>(to_address(begin())) <=
-          reinterpret_cast<uintptr_t>(to_address(other.begin()))) {
-        std::ranges::copy(other, begin());
-      } else {
-        std::ranges::copy_backward(other, end());
-      }
-    }
+    internal::copy_span_elements(span<element_type>(*this),
+                                 span<const element_type>(other));
   }
 
   // Performs a deep copy from a volatile source span. The spans must be the
@@ -1198,74 +1259,75 @@ class GSL_POINTER span<ElementType, dynamic_extent, InternalPtrType> {
   // First `count` elements.
   template <size_t Count>
   constexpr auto first() const {
-    CHECK(Count <= size());
+    SPAN_BOUNDS_CHECK(Count <= size());
     // SAFETY: `data()` points to at least `size()` elements, so the new data
     // scope is a strict subset of the old.
-    return UNSAFE_BUFFERS(span<element_type, Count>(data(), Count));
+    return UNSAFE_BUFFERS(span<element_type, Count>(unchecked, data(), Count));
   }
   constexpr auto first(StrictNumeric<size_t> count) const {
-    CHECK(size_type{count} <= size());
+    SPAN_BOUNDS_CHECK(size_type{count} <= size());
     // SAFETY: `data()` points to at least `size()` elements, so the new data
     // scope is a strict subset of the old.
-    return UNSAFE_BUFFERS(span<element_type>(data(), count));
+    return UNSAFE_BUFFERS(span<element_type>(unchecked, data(), count));
   }
 
   // Last `count` elements.
   template <size_t Count>
   constexpr auto last() const {
-    CHECK(Count <= size());
+    SPAN_BOUNDS_CHECK(Count <= size());
     // SAFETY: `data()` points to at least `size()` elements, so the new data
     // scope is a strict subset of the old.
     return UNSAFE_BUFFERS(
-        span<element_type, Count>(data() + (size() - Count), Count));
+        span<element_type, Count>(unchecked, data() + (size() - Count), Count));
   }
   constexpr auto last(StrictNumeric<size_type> count) const {
-    CHECK(size_type{count} <= size());
+    SPAN_BOUNDS_CHECK(size_type{count} <= size());
     // SAFETY: `data()` points to at least `size()` elements, so the new data
     // scope is a strict subset of the old.
-    return UNSAFE_BUFFERS(
-        span<element_type>(data() + (size() - size_type{count}), count));
+    return UNSAFE_BUFFERS(span<element_type>(
+        unchecked, data() + (size() - size_type{count}), count));
   }
 
   // `count` elements beginning at `offset`.
   template <size_t Offset, size_t Count = dynamic_extent>
   constexpr auto subspan() const {
-    CHECK(Offset <= size());
+    SPAN_BOUNDS_CHECK(Offset <= size());
     const size_type remaining = size() - Offset;
     if constexpr (Count == dynamic_extent) {
       // SAFETY: `data()` points to at least `size()` elements, so `Offset`
       // specifies a valid element index or the past-the-end index, and
       // `remaining` cannot index past-the-end elements.
       return UNSAFE_BUFFERS(
-          span<element_type, Count>(data() + Offset, remaining));
+          span<element_type, Count>(unchecked, data() + Offset, remaining));
     }
-    CHECK(Count <= remaining);
+    SPAN_BOUNDS_CHECK(Count <= remaining);
     // SAFETY: `data()` points to at least `size()` elements, so `Offset`
     // specifies a valid element index or the past-the-end index, and `Count` is
     // no larger than the number of remaining valid elements.
-    return UNSAFE_BUFFERS(span<element_type, Count>(data() + Offset, Count));
+    return UNSAFE_BUFFERS(
+        span<element_type, Count>(unchecked, data() + Offset, Count));
   }
   constexpr auto subspan(StrictNumeric<size_type> offset) const {
-    CHECK(size_type{offset} <= size());
+    SPAN_BOUNDS_CHECK(size_type{offset} <= size());
     const size_type remaining = size() - size_type{offset};
     // SAFETY: `data()` points to at least `size()` elements, so `offset`
     // specifies a valid element index or the past-the-end index, and
     // `remaining` cannot index past-the-end elements.
     return UNSAFE_BUFFERS(
-        span<element_type>(data() + size_type{offset}, remaining));
+        span<element_type>(unchecked, data() + size_type{offset}, remaining));
   }
   constexpr auto subspan(StrictNumeric<size_type> offset,
                          StrictNumeric<size_type> count) const {
     // base does not allow dynamic_extent in two-arg subspan().
     DCHECK(size_type{count} != dynamic_extent);
     // Deliberately combine tests to minimize code size.
-    CHECK(size_type{offset} <= size() &&
-          size_type{count} <= size() - size_type{offset});
+    SPAN_BOUNDS_CHECK(size_type{offset} <= size() &&
+                      size_type{count} <= size() - size_type{offset});
     // SAFETY: `data()` points to at least `size()` elements, so `offset`
     // specifies a valid element index or the past-the-end index, and `count` is
     // no larger than the number of remaining valid elements.
     return UNSAFE_BUFFERS(
-        span<element_type>(data() + size_type{offset}, count));
+        span<element_type>(unchecked, data() + size_type{offset}, count));
   }
 
   // Splits a span a given offset, returning a pair of spans that cover the
@@ -1496,6 +1558,12 @@ template <typename It, typename EndOrSize>
 span(It, EndOrSize) -> span<std::remove_reference_t<std::iter_reference_t<It>>,
                             internal::MaybeStaticExt<EndOrSize>>;
 
+template <typename It, typename EndOrSize>
+  requires(std::contiguous_iterator<It>)
+span(unchecked_t, It, EndOrSize)
+    -> span<std::remove_reference_t<std::iter_reference_t<It>>,
+            internal::MaybeStaticExt<EndOrSize>>;
+
 template <typename R>
   requires(std::ranges::contiguous_range<R>)
 span(R&&) -> span<std::remove_reference_t<std::ranges::range_reference_t<R>>,
@@ -1576,13 +1644,13 @@ template <typename T>
 constexpr auto span_from_ref(const T& t LIFETIME_BOUND) {
   // SAFETY: It's safe to read the memory at `t`'s address as long as the
   // provided reference is valid.
-  return UNSAFE_BUFFERS(span<const T, 1>(std::addressof(t), 1u));
+  return UNSAFE_BUFFERS(span<const T, 1>(unchecked, std::addressof(t), 1u));
 }
 template <typename T>
 constexpr auto span_from_ref(T& t LIFETIME_BOUND) {
   // SAFETY: It's safe to read the memory at `t`'s address as long as the
   // provided reference is valid.
-  return UNSAFE_BUFFERS(span<T, 1>(std::addressof(t), 1u));
+  return UNSAFE_BUFFERS(span<T, 1>(unchecked, std::addressof(t), 1u));
 }
 
 // Converts a `T&` to a `span<[const] uint8_t, sizeof(T)>`.
@@ -1808,7 +1876,7 @@ template <typename ElementType,
   // [intro.object]: https://eel.is/c++draft/intro.object
   // [obj.lifetime] https://eel.is/c++draft/obj.lifetime
   //
-  // TODO(arthursonzogni): use std::start_lifetime_as_array.
+  // TODO(crbug.com/570737624): use std::start_lifetime_as_array.
   //
   // std::start_lifetime_as_array is part of C++23, but not yet implemented by
   // CLang as of January 2026. `std::launder` helps with pointer provenance

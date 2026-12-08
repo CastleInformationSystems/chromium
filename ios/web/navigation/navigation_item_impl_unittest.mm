@@ -19,6 +19,7 @@ namespace web {
 namespace {
 
 const char kItemURLString[] = "http://init.test";
+constexpr std::string_view kReferrerURLString = "http://referrer.url";
 static NSString* const kHTTPHeaderKey1 = @"key1";
 static NSString* const kHTTPHeaderKey2 = @"key2";
 static NSString* const kHTTPHeaderValue1 = @"value1";
@@ -75,9 +76,12 @@ TEST_F(NavigationItemTest, Clone) {
   NSString* state0 = @"state0";
   NSMutableString* mutableState = [state0 mutableCopy];
   item_->SetSerializedStateObject(mutableState);
+  item_->SetInternalScrollToTextFragment("start,end");
 
   // Clone.
   std::unique_ptr<web::NavigationItemImpl> clone = item_->Clone();
+  EXPECT_EQ(item_->GetInternalScrollToTextFragment(),
+            clone->GetInternalScrollToTextFragment());
 
   // Modify the objects.
   NSString* postData1 = @"postData1";
@@ -158,6 +162,18 @@ TEST_F(NavigationItemTest, VirtualURLTest) {
   EXPECT_EQ(original_url, item_->GetURL());
 }
 
+// Tests the getter and setter for the text fragment.
+TEST_F(NavigationItemTest, InternalScrollToTextFragment) {
+  EXPECT_FALSE(item_->GetInternalScrollToTextFragment().has_value());
+  std::string fragment = "start,end";
+  item_->SetInternalScrollToTextFragment(fragment);
+  ASSERT_TRUE(item_->GetInternalScrollToTextFragment().has_value());
+  EXPECT_EQ(fragment, item_->GetInternalScrollToTextFragment().value());
+
+  item_->SetInternalScrollToTextFragment(std::nullopt);
+  EXPECT_FALSE(item_->GetInternalScrollToTextFragment().has_value());
+}
+
 // Tests setting title longer than kMaxTitleLength.
 TEST_F(NavigationItemTest, ExtraLongTitle) {
   item_->SetTitle(base::UTF8ToUTF16(std::string(kMaxTitleLength + 1, 'i')));
@@ -198,6 +214,8 @@ TEST_F(NavigationItemTest, RestoreState) {
   other_item.SetVirtualURL(GURL("www.virtual.com"));
   NSData* data = [@"data" dataUsingEncoding:NSUTF8StringEncoding];
   other_item.SetSecurityScopedFileResource(data);
+  other_item.SetReferrer(
+      Referrer(GURL(kReferrerURLString), ReferrerPolicyDefault));
 
   ASSERT_NE(other_item.GetURL(), item_->GetURL());
 
@@ -207,12 +225,15 @@ TEST_F(NavigationItemTest, RestoreState) {
   EXPECT_NE(other_item.GetVirtualURL(), item_->GetVirtualURL());
   EXPECT_NE(other_item.GetSecurityScopedFileResource(),
             item_->GetSecurityScopedFileResource());
+  EXPECT_NE(other_item.GetReferrer(), item_->GetReferrer());
 
   NavigationItemImpl other_item2;
   other_item2.SetUserAgentType(UserAgentType::DESKTOP);
   other_item2.SetURL(item_->GetURL());
   other_item2.SetVirtualURL(GURL("www.virtual.com"));
   other_item2.SetSecurityScopedFileResource(data);
+  other_item2.SetReferrer(
+      Referrer(GURL(kReferrerURLString), ReferrerPolicyDefault));
 
   // Same URL, everything is restored.
   item_->RestoreStateFromItem(&other_item2);
@@ -220,6 +241,15 @@ TEST_F(NavigationItemTest, RestoreState) {
   EXPECT_EQ(other_item2.GetVirtualURL(), item_->GetVirtualURL());
   EXPECT_EQ(other_item2.GetSecurityScopedFileResource(),
             item_->GetSecurityScopedFileResource());
+  EXPECT_EQ(other_item2.GetReferrer(), item_->GetReferrer());
+
+  // Restoring an item with an empty referrer correctly updates the referrer.
+  NavigationItemImpl other_item3;
+  other_item3.SetURL(item_->GetURL());
+  ASSERT_TRUE(other_item3.GetReferrer().url.is_empty());
+  item_->RestoreStateFromItem(&other_item3);
+  EXPECT_EQ(other_item3.GetReferrer(), item_->GetReferrer());
+  EXPECT_TRUE(item_->GetReferrer().url.is_empty());
 }
 
 // Tests that NavigationItemImpl round trip correctly when serialized to proto.
@@ -234,6 +264,7 @@ TEST_F(NavigationItemTest, NavigationItemImplRoundTrip) {
   original.SetUserAgentType(UserAgentType::DESKTOP);
   original.AddHttpRequestHeaders(@{@"HeaderKey" : @"HeaderValue"});
   original.SetTransitionType(ui::PAGE_TRANSITION_TYPED);
+  original.SetInternalScrollToTextFragment("start,end");
 
   proto::NavigationItemStorage storage;
   original.SerializeToProto(storage);
@@ -245,6 +276,8 @@ TEST_F(NavigationItemTest, NavigationItemImplRoundTrip) {
   EXPECT_EQ(original.GetReferrer(), decoded.GetReferrer());
   EXPECT_EQ(original.GetTimestamp(), decoded.GetTimestamp());
   EXPECT_EQ(original.GetUserAgentType(), decoded.GetUserAgentType());
+  EXPECT_EQ(original.GetInternalScrollToTextFragment(),
+            decoded.GetInternalScrollToTextFragment());
   EXPECT_NSEQ(original.GetHttpRequestHeaders(),
               decoded.GetHttpRequestHeaders());
 

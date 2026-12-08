@@ -22,14 +22,14 @@
 #include "build/build_config.h"
 #include "chrome/browser/apps/app_service/app_service_proxy.h"
 #include "chrome/browser/apps/app_service/app_service_proxy_factory.h"
-#include "chrome/browser/ash/browser_delegate/browser_controller.h"
 #include "chrome/browser/profiles/keep_alive/profile_keep_alive_types.h"
+#include "chrome/browser/profiles/keep_alive/scoped_profile_keep_alive.h"
 #include "chrome/browser/profiles/profile.h"
-#include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_commands.h"
 #include "chrome/browser/ui/browser_window.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
-#include "chrome/browser/ui/tabs/tab_menu_model_factory.h"
+#include "chrome/browser/ui/tabs/tab_strip_model.h"
+#include "chrome/browser/ui/unload_controller.h"
 #include "chrome/browser/ui/web_applications/web_app_dialogs.h"
 #include "chrome/browser/ui/web_applications/web_app_launch_utils.h"
 #include "chrome/browser/ui/web_applications/web_app_tabbed_utils.h"
@@ -51,8 +51,10 @@
 #include "chrome/browser/web_applications/web_app_sync_bridge.h"
 #include "chrome/browser/web_applications/web_app_tab_helper.h"
 #include "chrome/browser/web_applications/web_app_ui_manager.h"
+#include "chrome/common/chrome_features.h"
 #include "chrome/grit/generated_resources.h"
 #include "components/keep_alive_registry/keep_alive_types.h"
+#include "components/keep_alive_registry/scoped_keep_alive.h"
 #include "components/password_manager/core/common/password_manager_features.h"
 #include "components/services/app_service/public/cpp/app_registry_cache.h"
 #include "components/services/app_service/public/cpp/app_types.h"
@@ -61,12 +63,14 @@
 #include "content/public/browser/site_isolation_policy.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/common/content_features.h"
+#include "services/network/public/cpp/shared_url_loader_factory.h"
 #include "third_party/blink/public/common/features.h"
 #include "third_party/blink/public/common/safe_url_pattern.h"
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/gfx/favicon_size.h"
 #include "ui/gfx/image/image.h"
 #include "ui/native_theme/native_theme.h"
+#include "ui/views/layout/layout_provider.h"
 #include "url/gurl.h"
 #include "url/origin.h"
 
@@ -74,10 +78,12 @@
 #include "ash/constants/ash_features.h"
 #include "chrome/browser/ash/apps/apk_web_app_service.h"
 #include "chrome/browser/ash/system_web_apps/color_helpers.h"
+#include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/web_applications/chromeos_web_app_experiments.h"
-#include "chrome/common/chrome_features.h"
+#include "chromeos/ash/components/browser_delegate/browser_controller.h"
 #include "chromeos/ash/experiences/system_web_apps/types/system_web_app_delegate.h"
-#include "chromeos/constants/chromeos_features.h"
+#include "components/tabs/public/tab_context_menu_command.h"
+#include "ui/menus/simple_menu_model.h"
 #endif
 
 namespace web_app {
@@ -86,29 +92,6 @@ namespace {
 
 #if BUILDFLAG(IS_CHROMEOS)
 constexpr char kRelationship[] = "delegate_permission/common.handle_all_urls";
-
-// SystemWebAppDelegate provides menu.
-class SystemAppTabMenuModelFactory : public TabMenuModelFactory {
- public:
-  explicit SystemAppTabMenuModelFactory(
-      const ash::SystemWebAppDelegate* system_app)
-      : system_app_(system_app) {}
-  SystemAppTabMenuModelFactory(const SystemAppTabMenuModelFactory&) = delete;
-  SystemAppTabMenuModelFactory& operator=(const SystemAppTabMenuModelFactory&) =
-      delete;
-  ~SystemAppTabMenuModelFactory() override = default;
-
-  std::unique_ptr<ui::SimpleMenuModel> Create(
-      ui::SimpleMenuModel::Delegate* delegate,
-      TabMenuModelDelegate* tab_menu_model_delegate,
-      TabStripModel*,
-      int) override {
-    return system_app_->GetTabMenuModel(delegate);
-  }
-
- private:
-  const raw_ptr<const ash::SystemWebAppDelegate> system_app_;
-};
 #endif  // BUILDFLAG(IS_CHROMEOS)
 
 base::OnceClosure& IconLoadCallbackForTesting() {
@@ -125,7 +108,7 @@ base::OnceClosure& ManifestUpdateAppliedCallbackForTesting() {
 
 WebAppBrowserController::WebAppBrowserController(
     WebAppProvider& provider,
-    Browser* browser,
+    BrowserWindowInterface* browser,
     webapps::AppId app_id,
 #if BUILDFLAG(IS_CHROMEOS)
     const ash::SystemWebAppDelegate* system_app,
@@ -181,27 +164,34 @@ bool WebAppBrowserController::HasMinimalUiButtons() const {
   return effective_display_mode_ == DisplayMode::kMinimalUi;
 }
 
-std::unique_ptr<TabMenuModelFactory>
-WebAppBrowserController::GetTabMenuModelFactory() const {
 #if BUILDFLAG(IS_CHROMEOS)
-  if (system_app() && system_app()->HasCustomTabMenuModel()) {
-    return std::make_unique<SystemAppTabMenuModelFactory>(system_app());
+std::optional<base::flat_set<tabs::TabContextMenuCommand>>
+WebAppBrowserController::GetAllowedTabMenuCommands() const {
+  if (system_app()) {
+    return system_app()->GetAllowedTabMenuCommands();
   }
-#endif  // BUILDFLAG(IS_CHROMEOS)
-  return nullptr;
+  return std::nullopt;
 }
+#endif  // BUILDFLAG(IS_CHROMEOS)
 
 bool WebAppBrowserController::AppUsesWindowControlsOverlay() const {
   return effective_display_mode_ == DisplayMode::kWindowControlsOverlay;
 }
 
 bool WebAppBrowserController::IsWindowControlsOverlayEnabled() const {
+  if (AppUsesWindowControlsOverlay() &&
+      base::FeatureList::IsEnabled(
+          features::kDesktopPWAsWindowControlsOverlayWithNoToggle)) {
+    return true;
+  }
+
+  // Default behavior: require both manifest support and user enablement.
   return AppUsesWindowControlsOverlay() && per_window_wco_enabled_;
 }
 
 void WebAppBrowserController::ToggleWindowControlsOverlayEnabled(
     base::OnceClosure on_complete) {
-  DCHECK(AppUsesWindowControlsOverlay());
+  CHECK(AppUsesWindowControlsOverlay(), base::NotFatalUntil::M162);
 
   per_window_wco_enabled_ = !IsWindowControlsOverlayEnabled();
 
@@ -218,13 +208,12 @@ void WebAppBrowserController::ToggleWindowControlsOverlayEnabled(
       /*on_complete=*/std::move(on_complete));
 }
 
-bool WebAppBrowserController::AppUsesBorderlessMode() const {
+bool WebAppBrowserController::AppUsesUnframedMode() const {
   return IsIsolatedWebApp() &&
          effective_display_mode_ == DisplayMode::kUnframed;
 }
 
-bool WebAppBrowserController::UrlMatchesBorderlessPattern(
-    const GURL& url) const {
+bool WebAppBrowserController::UrlMatchesUnframedPattern(const GURL& url) const {
   const WebApp* app = registrar().GetAppById(app_id());
   if (app == nullptr) {
     return false;
@@ -282,17 +271,11 @@ bool WebAppBrowserController::HasReloadButton() const {
 }
 
 bool WebAppBrowserController::HasPendingUpdate() const {
-  if (!base::FeatureList::IsEnabled(features::kWebAppPredictableAppUpdating)) {
-    return false;
-  }
   const WebApp* app = registrar().GetAppById(app_id());
   return app && app->pending_update_info().has_value();
 }
 
 bool WebAppBrowserController::HasPendingMigration() const {
-  if (!base::FeatureList::IsEnabled(blink::features::kWebAppMigrationApi)) {
-    return false;
-  }
   if (!registrar().AppMatches(app_id(),
                               WebAppFilter::IsAppValidMigrationSource())) {
     return false;
@@ -302,9 +285,6 @@ bool WebAppBrowserController::HasPendingMigration() const {
 }
 
 bool WebAppBrowserController::HasPendingUpdateNotIgnoredByUser() const {
-  if (!base::FeatureList::IsEnabled(features::kWebAppPredictableAppUpdating)) {
-    return false;
-  }
   const WebApp* app = registrar().GetAppById(app_id());
   if (!app || !app->pending_update_info().has_value()) {
     return false;
@@ -335,17 +315,35 @@ void WebAppBrowserController::CreateMetadataAndTriggerAppUpdateDialog(
 void WebAppBrowserController::CreateMetadataAndTriggerAppMigrationDialog(
     bool is_forced_migration_on_startup,
     base::TimeTicks start_time) const {
-  CHECK(base::FeatureList::IsEnabled(blink::features::kWebAppMigrationApi));
   auto pending_migration_info =
       registrar().GetAppById(app_id())->pending_migration_info();
   CHECK(pending_migration_info);
-  webapps::AppId destination_app_id = GenerateAppIdFromManifestId(
-      webapps::ManifestId(pending_migration_info->manifest_id()));
+  std::optional<webapps::ManifestId> manifest_id =
+      pending_migration_info->manifest_id();
+  CHECK(manifest_id.has_value());
+  webapps::AppId destination_app_id =
+      GenerateAppIdFromManifestId(*manifest_id);
   provider_->scheduler().ReadAppMigrationDataFromDisk(
       app_id(), destination_app_id, is_forced_migration_on_startup,
       base::BindOnce(
           &WebAppBrowserController::OnMetadataObtainedTriggerMigrationDialog,
           weak_ptr_factory_.GetWeakPtr(), start_time));
+}
+
+bool WebAppBrowserController::IsWindowCaptureHandleAllowed() const {
+// TODO(crbug.com/510716187): Enable for other platforms once macOS native
+// window ID translation is implemented.
+#if BUILDFLAG(IS_CHROMEOS)
+  // Drop PWAs that are actively rendering with a tab strip.
+  if (has_tab_strip()) {
+    return false;
+  }
+
+  return registrar().AppMatches(
+      app_id(), web_app::WebAppFilter::IsWindowCaptureHandleAllowed());
+#else
+  return false;
+#endif
 }
 
 #if !BUILDFLAG(IS_CHROMEOS)
@@ -438,8 +436,8 @@ void WebAppBrowserController::OnRelationshipCheckComplete(
       break;
   }
   is_verified_ = should_show_cct;
-  browser()->window()->UpdateCustomTabBarVisibility(should_show_cct,
-                                                    false /* animate */);
+  BrowserWindow::FromBrowser(browser())->UpdateCustomTabBarVisibility(
+      should_show_cct, false /* animate */);
 }
 #endif  // BUILDFLAG(IS_CHROMEOS)
 
@@ -447,16 +445,20 @@ void WebAppBrowserController::OnWebAppUninstalled(
     const webapps::AppId& uninstalled_app_id,
     webapps::WebappUninstallSource uninstall_source) {
   if (uninstalled_app_id == app_id()) {
+    // Forcibly close the window, skipping any beforeunload prompts.
+    UnloadController::From(browser())->set_force_skip_warning_user_on_close(
+        true);
     chrome::CloseWindow(browser());
+    UpdateCustomTabBarVisibility(/*animate=*/false);
   }
 }
 
 void WebAppBrowserController::OnWebAppManifestUpdated(
     const webapps::AppId& updated_app_id) {
   if (updated_app_id == app_id()) {
-    UpdateThemePack();
+    UpdateThemeSupplier();
     app_icon_.reset();
-    browser()->window()->UpdateTitleBar();
+    BrowserWindow::FromBrowser(browser())->UpdateTitleBar();
 
     if (ManifestUpdateAppliedCallbackForTesting()) {
       std::move(ManifestUpdateAppliedCallbackForTesting()).Run();
@@ -492,7 +494,7 @@ ui::ImageModel WebAppBrowserController::GetWindowAppIcon() const {
 
 #if BUILDFLAG(IS_CHROMEOS)
   if (apps::AppServiceProxyFactory::IsAppServiceAvailableForProfile(
-          browser()->profile())) {
+          browser()->GetProfile())) {
     LoadAppIcon(true /* allow_placeholder_icon */);
     return *app_icon_;
   }
@@ -528,7 +530,8 @@ ui::ImageModel WebAppBrowserController::GetWindowIcon() const {
 std::optional<SkColor> WebAppBrowserController::GetThemeColor() const {
 #if BUILDFLAG(IS_CHROMEOS)
   // System App popups (settings pages) always use default theme.
-  if (system_app() && browser()->is_type_app_popup()) {
+  if (system_app() &&
+      browser()->GetType() == BrowserWindowInterface::Type::TYPE_APP_POPUP) {
     return std::nullopt;
   }
 #endif  // BUILDFLAG(IS_CHROMEOS)
@@ -540,8 +543,7 @@ std::optional<SkColor> WebAppBrowserController::GetThemeColor() const {
   }
 
 #if BUILDFLAG(IS_CHROMEOS)
-  if (chromeos::features::IsUploadOfficeToCloudEnabled() &&
-      ChromeOsWebAppExperiments::IgnoreManifestColor(app_id())) {
+  if (ChromeOsWebAppExperiments::IgnoreManifestColor(app_id())) {
     return std::nullopt;
   }
 
@@ -569,8 +571,7 @@ std::optional<SkColor> WebAppBrowserController::GetBackgroundColor() const {
   std::optional<SkColor> manifest_color = GetResolvedManifestBackgroundColor();
 
 #if BUILDFLAG(IS_CHROMEOS)
-  if (chromeos::features::IsUploadOfficeToCloudEnabled() &&
-      ChromeOsWebAppExperiments::IgnoreManifestColor(app_id())) {
+  if (ChromeOsWebAppExperiments::IgnoreManifestColor(app_id())) {
     manifest_color = std::nullopt;
   }
 #endif  // BUILDFLAG(IS_CHROMEOS)
@@ -652,6 +653,12 @@ bool WebAppBrowserController::IsUrlInAppScope(const GURL& url) const {
   return scope->IsInScope(url, {.allow_http_to_https_upgrade = true});
 }
 
+bool WebAppBrowserController::IsOriginAllowedForAboutBlankPopup(
+    const url::Origin& origin) const {
+  return AppBrowserController::IsOriginAllowedForAboutBlankPopup(origin) ||
+         (!origin.opaque() && IsUrlInAppScope(origin.GetURL()));
+}
+
 WebAppBrowserController* WebAppBrowserController::AsWebAppBrowserController() {
   return this;
 }
@@ -693,6 +700,20 @@ std::u16string WebAppBrowserController::GetTitle() const {
     return app_name;
   }
 
+#if BUILDFLAG(IS_CHROMEOS)
+  // Do not omit the page title for System Web Apps (such as Terminal, Files, or
+  // Settings), as ChromeOS window management and Tast tests rely on the active
+  // page/tab title being present in the window title.
+  if (system_app()) {
+    return base::StrCat({app_name, u" - ", raw_title});
+  }
+#endif  // BUILDFLAG(IS_CHROMEOS)
+
+  if (!has_tab_strip() &&
+      provider_->ui_manager().GetNumWindowsForApp(app_id()) == 1) {
+    return app_name;
+  }
+
   return base::StrCat({app_name, u" - ", raw_title});
 }
 
@@ -722,10 +743,14 @@ bool WebAppBrowserController::CanUserUninstall() const {
   return registrar().CanUserUninstallWebApp(app_id());
 }
 
+bool WebAppBrowserController::IsPreinstalledOnly() const {
+  return registrar().IsPreinstalledOnly(app_id());
+}
+
 void WebAppBrowserController::Uninstall(
     webapps::WebappUninstallSource webapp_uninstall_source) {
   provider_->ui_manager().PresentUserUninstallDialog(
-      app_id(), webapps::WebappUninstallSource::kAppMenu, browser()->window(),
+      app_id(), webapp_uninstall_source, BrowserWindow::FromBrowser(browser()),
       base::DoNothing());
 }
 
@@ -734,6 +759,10 @@ bool WebAppBrowserController::IsInstalled() const {
   // different more restrictive filter should likely be used instead.
   return registrar().AppMatches(app_id(),
                                 WebAppFilter::IsAppSurfaceableToUser());
+}
+
+bool WebAppBrowserController::IsFirstLaunchAfterInstall() const {
+  return !registrar().GetAppLastLaunchTime(app_id()).has_value();
 }
 
 void WebAppBrowserController::SetIconLoadCallbackForTesting(
@@ -775,7 +804,7 @@ const WebAppInstallManager& WebAppBrowserController::install_manager() const {
 
 void WebAppBrowserController::LoadAppIcon(bool allow_placeholder_icon) const {
   apps::AppServiceProxy* proxy =
-      apps::AppServiceProxyFactory::GetForProfile(browser()->profile());
+      apps::AppServiceProxyFactory::GetForProfile(browser()->GetProfile());
   proxy->LoadIcon(app_id(), apps::IconType::kStandard, kWebAppIconSmall,
                   allow_placeholder_icon,
                   base::BindOnce(&WebAppBrowserController::OnLoadIcon,
@@ -803,7 +832,7 @@ void WebAppBrowserController::OnLoadIcon(apps::IconValuePtr icon_value) {
 
 void WebAppBrowserController::OnReadIcon(IconPurpose purpose, SkBitmap bitmap) {
   // We request only IconPurpose::ANY icons.
-  DCHECK_EQ(purpose, IconPurpose::ANY);
+  CHECK_EQ(purpose, IconPurpose::ANY, base::NotFatalUntil::M162);
 
   if (bitmap.empty()) {
     DLOG(ERROR) << "Failed to read icon for web app";
@@ -821,15 +850,15 @@ void WebAppBrowserController::OnReadIcon(IconPurpose purpose, SkBitmap bitmap) {
 }
 
 void WebAppBrowserController::PerformDigitalAssetLinkVerification(
-    Browser* browser) {
+    BrowserWindowInterface* browser) {
 #if BUILDFLAG(IS_CHROMEOS)
   asset_link_handler_ = std::make_unique<
       content_relationship_verification::DigitalAssetLinksHandler>(
-      browser->profile()->GetURLLoaderFactory());
+      browser->GetProfile()->GetURLLoaderFactory());
   is_verified_ = std::nullopt;
 
   ash::ApkWebAppService* apk_web_app_service =
-      ash::ApkWebAppService::Get(browser->profile());
+      ash::ApkWebAppService::Get(browser->GetProfile());
   if (!apk_web_app_service || !apk_web_app_service->IsWebOnlyTwa(app_id())) {
     return;
   }
@@ -840,8 +869,8 @@ void WebAppBrowserController::PerformDigitalAssetLinkVerification(
       apk_web_app_service->GetCertificateSha256Fingerprint(app_id());
 
   // Any web-only TWA should have an associated package name and fingerprint.
-  DCHECK(package_name.has_value());
-  DCHECK(fingerprint.has_value());
+  CHECK(package_name.has_value(), base::NotFatalUntil::M162);
+  CHECK(fingerprint.has_value(), base::NotFatalUntil::M162);
 
   CheckDigitalAssetLinkRelationshipForAndroidApp(*package_name, *fingerprint);
 #endif
@@ -876,16 +905,17 @@ void WebAppBrowserController::OnMetadataObtainedTriggerMigrationDialog(
 
 void WebAppBrowserController::OnUpdateDialogResult(
     WebAppIdentityUpdateResult result) const {
-  CHECK(!browser()->profile()->IsOffTheRecord());
+  CHECK(!browser()->GetProfile()->IsOffTheRecord());
   base::UmaHistogramEnumeration("WebApp.PredictableUpdateDialog.Result",
                                 result);
-  auto* web_app_provider = WebAppProvider::GetForWebApps(browser()->profile());
+  auto* web_app_provider =
+      WebAppProvider::GetForWebApps(browser()->GetProfile());
   CHECK(web_app_provider);
 
   switch (result) {
     case WebAppIdentityUpdateResult::kAccept: {
       auto profile_keep_alive = ScopedProfileKeepAlive::TryAcquire(
-          browser()->profile(), ProfileKeepAliveOrigin::kWebAppUpdate);
+          browser()->GetProfile(), ProfileKeepAliveOrigin::kWebAppUpdate);
       if (!profile_keep_alive) {
         // Profile is scheduled for destruction, abort.
         return;
@@ -905,7 +935,7 @@ void WebAppBrowserController::OnUpdateDialogResult(
     case WebAppIdentityUpdateResult::kUninstallApp:
       web_app_provider->ui_manager().PresentUserUninstallDialog(
           app_id(), webapps::WebappUninstallSource::kAppMenu,
-          browser()->window(), base::DoNothing());
+          BrowserWindow::FromBrowser(browser()), base::DoNothing());
       return;
     case WebAppIdentityUpdateResult::kCloseApp:
       // kCloseApp is only used for migration dialogs.
@@ -921,14 +951,24 @@ void WebAppBrowserController::OnMigrationDialogResult(
     base::TimeTicks start_time,
     const WebAppIdentityUpdate& identity_update,
     WebAppIdentityUpdateResult result) const {
-  CHECK(!browser()->profile()->IsOffTheRecord());
-  auto* web_app_provider = WebAppProvider::GetForWebApps(browser()->profile());
+  CHECK(!browser()->GetProfile()->IsOffTheRecord());
+
+  if (identity_update.is_forced_migration) {
+    base::UmaHistogramEnumeration(
+        "WebApp.UpdateDialog.MigrateForced.UserAction", result);
+  } else {
+    base::UmaHistogramEnumeration(
+        "WebApp.UpdateDialog.MigrateSuggested.UserAction", result);
+  }
+
+  auto* web_app_provider =
+      WebAppProvider::GetForWebApps(browser()->GetProfile());
   CHECK(web_app_provider);
 
   switch (result) {
     case WebAppIdentityUpdateResult::kAccept: {
       auto profile_keep_alive = ScopedProfileKeepAlive::TryAcquire(
-          browser()->profile(), ProfileKeepAliveOrigin::kWebAppUpdate);
+          browser()->GetProfile(), ProfileKeepAliveOrigin::kWebAppUpdate);
       if (!profile_keep_alive) {
         // Profile is scheduled for destruction, abort.
         return;
@@ -939,8 +979,10 @@ void WebAppBrowserController::OnMigrationDialogResult(
 
       if (auto pending_migration_info =
               registrar().GetAppById(app_id())->pending_migration_info()) {
+        std::optional<webapps::ManifestId> manifest_id =
+            pending_migration_info->manifest_id();
         webapps::AppId destination_app_id = GenerateAppIdFromManifestId(
-            webapps::ManifestId(pending_migration_info->manifest_id()));
+            *manifest_id);
 
         const MigrationBehavior migration_behavior =
             identity_update.is_forced_migration ? MigrationBehavior::kForce
@@ -971,7 +1013,7 @@ void WebAppBrowserController::OnMigrationDialogResult(
               : base::DoNothing();
       web_app_provider->ui_manager().PresentUserUninstallDialog(
           app_id(), webapps::WebappUninstallSource::kAppMenu,
-          browser()->window(), std::move(complete_callback));
+          BrowserWindow::FromBrowser(browser()), std::move(complete_callback));
       return;
     }
     case WebAppIdentityUpdateResult::kCloseApp:

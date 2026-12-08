@@ -32,8 +32,11 @@
 #include "components/password_manager/core/browser/password_form_manager_for_ui.h"
 #include "components/password_manager/core/browser/password_form_metrics_recorder.h"
 #include "components/password_manager/core/browser/password_form_prediction_waiter.h"
+#include "components/password_manager/core/browser/password_manager_driver.h"
 #include "components/password_manager/core/browser/password_manager_metrics_recorder.h"
 #include "components/password_manager/core/browser/password_save_manager.h"
+#include "components/password_manager/core/browser/password_store/stored_credential.h"
+#include "components/password_manager/core/browser/password_string.h"
 #include "components/password_manager/core/browser/possible_username_data.h"
 #include "components/password_manager/core/browser/votes_uploader.h"
 #include "url/gurl.h"
@@ -144,6 +147,13 @@ class PasswordFormManager : public PasswordFormManagerForUI,
 
   bool IsSavingAllowed() const { return is_saving_allowed_; }
 
+  bool IsNonPasswordLoginDetected() const {
+    return is_non_password_login_detected_;
+  }
+  void SetNonPasswordLoginDetected(bool detected) {
+    is_non_password_login_detected_ = detected;
+  }
+
   // Returns true if |*this| manages http authentication.
   bool IsHttpAuth() const;
 
@@ -158,7 +168,8 @@ class PasswordFormManager : public PasswordFormManagerForUI,
   // |observed_form()|, initiates filling and stores predictions in
   // |predictions_|.
   void ProcessServerPredictions(
-      const std::map<autofill::FormSignature, FormPredictions>& predictions);
+      const std::map<std::pair<autofill::FormSignature, DriverId>,
+                     FormPredictions>& predictions);
 
   // Stores model predictions in the `parser_`.
   void ProcessModelPredictions(
@@ -174,7 +185,8 @@ class PasswordFormManager : public PasswordFormManagerForUI,
   // for server predictions.
   void UpdateFormManagerWithFormChanges(
       const autofill::FormData& observed_form_data,
-      const std::map<autofill::FormSignature, FormPredictions>& predictions);
+      const std::map<std::pair<autofill::FormSignature, DriverId>,
+                     FormPredictions>& predictions);
 
   void UpdateSubmissionIndicatorEvent(
       autofill::mojom::SubmissionIndicatorEvent event);
@@ -184,28 +196,30 @@ class PasswordFormManager : public PasswordFormManagerForUI,
   void OnGeneratedPasswordAccepted(
       autofill::FormData form_data,
       autofill::FieldRendererId generation_element_id,
-      const std::u16string& password);
+      const PasswordString& password);
 
   // Check if the field identified by |driver_id| and |field_id| is present in
   // the |observed_form()|.
-  bool ObservedFormHasField(int driver_id,
+  bool ObservedFormHasField(DriverId driver_id,
                             autofill::FieldRendererId field_id) const;
   // PasswordFormManagerForUI:
   const GURL& GetURL() const override;
-  base::span<const PasswordForm> GetBestMatches() const override;
-  base::span<const PasswordForm> GetFederatedMatches() const override;
+  base::span<const StoredCredential> GetBestMatches() const override;
+  base::span<const StoredCredential> GetFederatedMatches() const override;
   const PasswordForm& GetPendingCredentials() const override;
   metrics_util::CredentialSourceType GetCredentialSource() const override;
   PasswordFormMetricsRecorder* GetMetricsRecorder() override;
   base::span<const InteractionsStats> GetInteractionsStats() const override;
-  base::span<const PasswordForm> GetInsecureCredentials() const override;
+  base::span<const StoredCredential> GetInsecureCredentials() const override;
   bool IsBlocklisted() const override;
+  bool IsFetchCompleted() const override;
   bool IsMovableToAccountStore() const override;
 
   void Save() override;
+  bool IsPasswordUpdate() const override;
   bool IsUpdateAffectingPasswordsStoredInTheGoogleAccount() const override;
   void OnUpdateUsernameFromPrompt(const std::u16string& new_username) override;
-  void OnUpdatePasswordFromPrompt(const std::u16string& new_password) override;
+  void OnUpdatePasswordFromPrompt(const PasswordString& new_password) override;
 
   void OnNopeUpdateClicked() override;
   void OnNeverClicked() override;
@@ -226,16 +240,15 @@ class PasswordFormManager : public PasswordFormManagerForUI,
   static void PresaveGeneratedPasswordAsBackup(
       const PasswordFormManager& form_manager,
       PasswordForm form,
-      const std::u16string& generated_password);
+      const PasswordString& generated_password);
   void PresaveGeneratedPassword(const autofill::FormData& form_data,
-                                const std::u16string& generated_password);
+                                const PasswordString& generated_password);
   void PasswordNoLongerGenerated();
   bool HasGeneratedPassword() const;
   void SetGenerationPopupWasShown(
       autofill::password_generation::PasswordGenerationType type);
   void SetGenerationElement(autofill::FieldRendererId generation_element);
   bool HasLikelyChangeOrResetFormSubmitted() const;
-  bool IsPasswordUpdate() const;
   base::WeakPtr<PasswordManagerDriver> GetDriver() const;
   const PasswordForm* GetSubmittedForm() const;
   const PasswordForm* GetParsedObservedForm() const;
@@ -364,7 +377,7 @@ class PasswordFormManager : public PasswordFormManagerForUI,
 
   void PresaveGeneratedPasswordInternal(
       const autofill::FormData& form,
-      const std::u16string& generated_password);
+      const PasswordString& generated_password);
 
   // Returns a mutable pointer to the observed form if possible or nullptr
   // otherwise.
@@ -412,14 +425,16 @@ class PasswordFormManager : public PasswordFormManagerForUI,
   // Updates the server predictions stored in `parser_` with predictions
   // relevant for `observed_form_or_digest_`.
   void UpdateServerPredictionsForObservedForm(
-      const std::map<autofill::FormSignature, FormPredictions>& predictions);
+      const std::map<std::pair<autofill::FormSignature, DriverId>,
+                     FormPredictions>& predictions);
 
   // Creates a timer to wait for server side predictions. On timeout (or on
   // receiving server side predictions), `Fill()` is triggered.
   void DelayFillForServerSidePredictions();
 
   // Sends fill data to the renderer immediately regardless of whether server
-  // predictions are available.
+  // predictions are available. Note that this method can cause `this` to be
+  // destroyed, so no logic should be executed after calling `FillNow()`.
   void FillNow();
 
   // Checks if `best_candidate` has better signal than the username
@@ -457,7 +472,7 @@ class PasswordFormManager : public PasswordFormManagerForUI,
 
   // The id of |driver_|. Cached since |driver_| might become null when the
   // frame frame is deleted.
-  int driver_id_ = 0;
+  DriverId driver_id_;
 
   // The observed form or digest. These are mutually exclusive, hence the usage
   // of a variant.
@@ -508,6 +523,10 @@ class PasswordFormManager : public PasswordFormManagerForUI,
   // Time when stored credentials are received from the store. Used for metrics.
   base::TimeTicks received_stored_credentials_time_;
 
+  // Ensures that TimeBetweenStoreAndServer2 is recorded at most once during the
+  // lifetime of this form manager.
+  bool has_recorded_time_between_store_and_server_uma_ = false;
+
   PasswordFormPredictionWaiter async_predictions_waiter_;
 
   // Used to transform FormData into PasswordForms.
@@ -518,12 +537,19 @@ class PasswordFormManager : public PasswordFormManagerForUI,
   // already different for the landing page.
   bool is_saving_allowed_ = true;
 
+  // Stores if a non-password login was detected.
+  bool is_non_password_login_detected_ = false;
+
   // Stores if Save() was called when FormFetcher was in WAITING state.
   // In that case we should schedule a Save() call, when FormFecher is ready.
   bool should_schedule_save_for_later_ = false;
 
   // For generating timing metrics on retrieving server-side predictions.
   std::unique_ptr<base::ElapsedTimer> server_side_predictions_timer_;
+
+  // True if automatic filling attempts should happen. Set to false if the user
+  // filled the form manually.
+  bool allow_filling_upon_fetching_ = true;
 
   base::ObserverList<PasswordFormManagerObserver> form_parsed_observers_;
 };

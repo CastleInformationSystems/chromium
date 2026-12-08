@@ -4,10 +4,9 @@
 
 #include "components/sharing_message/sharing_device_source_sync.h"
 
-#include <unordered_map>
-#include <unordered_set>
 #include <vector>
 
+#include "base/containers/to_vector.h"
 #include "base/functional/callback.h"
 #include "base/stl_util.h"
 #include "base/task/thread_pool.h"
@@ -23,30 +22,12 @@
 #include "components/sync_device_info/local_device_info_provider.h"
 #include "components/sync_device_info/local_device_info_util.h"
 
-using sync_pb::SharingSpecificFields;
-
 namespace {
 
 bool IsStale(const syncer::DeviceInfo& device) {
   const base::Time min_updated_time =
       base::Time::Now() - kSharingDeviceExpiration;
   return device.last_updated_timestamp() < min_updated_time;
-}
-
-SharingTargetDeviceInfo ConvertDeviceInfo(const syncer::DeviceInfo* device,
-                                          bool use_short_name) {
-  CHECK(device);
-
-  const syncer::DeviceDisplayNames device_names =
-      syncer::GetDeviceDisplayNames(device);
-
-  const std::string& client_name =
-      use_short_name ? device_names.short_name : device_names.full_name;
-
-  return SharingTargetDeviceInfo(
-      device->guid(), client_name, GetDevicePlatform(*device),
-      device->pulse_interval(), device->form_factor(),
-      device->last_updated_timestamp());
 }
 
 }  // namespace
@@ -82,22 +63,25 @@ std::optional<SharingTargetDeviceInfo> SharingDeviceSourceSync::GetDeviceByGuid(
   }
 
   const syncer::DeviceInfo* device_info =
-      device_info_tracker_->GetDeviceInfo(guid);
+      device_info_tracker_->GetChromeDeviceInfo(guid);
   if (!device_info) {
     return std::nullopt;
   }
 
-  return ConvertDeviceInfo(device_info, /*use_short_name=*/false);
+  return SharingTargetDeviceInfo(
+      device_info->guid(), syncer::GetDeviceDisplayName(device_info),
+      GetDevicePlatform(*device_info), device_info->pulse_interval(),
+      device_info->form_factor(), device_info->last_updated_timestamp());
 }
 
 std::vector<SharingTargetDeviceInfo>
 SharingDeviceSourceSync::GetDeviceCandidates(
-    SharingSpecificFields::EnabledFeatures required_feature) {
+    syncer::DeviceInfo::SharingFeature required_feature) {
   if (!IsSyncEnabledForSharing(sync_service_) || !IsReady()) {
     return {};
   }
 
-  return ConvertAndDeduplicateDevices(FilterDeviceCandidates(
+  return ConvertDevices(FilterDeviceCandidates(
       device_info_tracker_->GetAllDeviceInfo(), required_feature));
 }
 
@@ -134,13 +118,20 @@ void SharingDeviceSourceSync::OnLocalDeviceInfoProviderReady() {
 std::vector<const syncer::DeviceInfo*>
 SharingDeviceSourceSync::FilterDeviceCandidates(
     std::vector<const syncer::DeviceInfo*> devices,
-    sync_pb::SharingSpecificFields::EnabledFeatures required_feature) const {
-  std::set<SharingSpecificFields::EnabledFeatures> accepted_features{
+    syncer::DeviceInfo::SharingFeature required_feature) const {
+  std::set<syncer::DeviceInfo::SharingFeature> accepted_features{
       required_feature};
   bool can_send_via_sender_id = CanSendViaSenderID(sync_service_);
+  const syncer::DeviceInfo* local_device =
+      local_device_info_provider_->GetLocalDeviceInfo();
 
-  std::erase_if(devices, [accepted_features, can_send_via_sender_id](
-                             const syncer::DeviceInfo* device) {
+  std::erase_if(devices, [accepted_features, can_send_via_sender_id,
+                          local_device](const syncer::DeviceInfo* device) {
+    // Filter out local device.
+    if (local_device && device->guid() == local_device->guid()) {
+      return true;
+    }
+
     // Checks if |last_updated_timestamp| is not too old.
     if (IsStale(*device)) {
       return true;
@@ -163,15 +154,14 @@ SharingDeviceSourceSync::FilterDeviceCandidates(
 
     // Checks whether `device` supports any of `accepted_features`.
     return base::STLSetIntersection<
-               std::vector<SharingSpecificFields::EnabledFeatures>>(
+               std::vector<syncer::DeviceInfo::SharingFeature>>(
                device->sharing_info()->enabled_features, accepted_features)
         .empty();
   });
   return devices;
 }
 
-std::vector<SharingTargetDeviceInfo>
-SharingDeviceSourceSync::ConvertAndDeduplicateDevices(
+std::vector<SharingTargetDeviceInfo> SharingDeviceSourceSync::ConvertDevices(
     std::vector<const syncer::DeviceInfo*> devices) const {
   // Sort the devices so the most recently modified devices are first.
   std::sort(devices.begin(), devices.end(),
@@ -180,46 +170,10 @@ SharingDeviceSourceSync::ConvertAndDeduplicateDevices(
                      device2->last_updated_timestamp();
             });
 
-  std::unordered_map<const syncer::DeviceInfo*, syncer::DeviceDisplayNames>
-      device_names_map;
-  std::unordered_set<std::string> full_names;
-  std::unordered_map<std::string, int> short_names_counter;
-
-  // To prevent adding candidates with same full name as local device.
-  full_names.insert(syncer::GetDeviceDisplayNames(
-                        local_device_info_provider_->GetLocalDeviceInfo())
-                        .full_name);
-
-  for (const syncer::DeviceInfo* device : devices) {
-    syncer::DeviceDisplayNames device_names =
-        syncer::GetDeviceDisplayNames(device);
-
-    // Only insert the first occurrence of each device name.
-    auto inserted = full_names.insert(device_names.full_name);
-    if (!inserted.second) {
-      continue;
-    }
-
-    short_names_counter[device_names.short_name]++;
-    device_names_map.insert({device, std::move(device_names)});
-  }
-
-  // Filter duplicates and convert devices.
-  std::vector<SharingTargetDeviceInfo> converted_devices;
-
-  for (const syncer::DeviceInfo* device : devices) {
-    auto it = device_names_map.find(device);
-    if (it == device_names_map.end()) {
-      continue;
-    }
-
-    const syncer::DeviceDisplayNames& device_names = it->second;
-    bool unique_short_name = short_names_counter[device_names.short_name] == 1;
-
-    converted_devices.push_back(
-        ConvertDeviceInfo(device,
-                          /*use_short_name=*/unique_short_name));
-  }
-
-  return converted_devices;
+  return base::ToVector(devices, [](const auto& device) {
+    return SharingTargetDeviceInfo(
+        device->guid(), syncer::GetDeviceDisplayName(device),
+        GetDevicePlatform(*device), device->pulse_interval(),
+        device->form_factor(), device->last_updated_timestamp());
+  });
 }

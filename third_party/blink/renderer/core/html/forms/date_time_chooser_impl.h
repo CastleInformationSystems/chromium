@@ -32,8 +32,11 @@
 #define THIRD_PARTY_BLINK_RENDERER_CORE_HTML_FORMS_DATE_TIME_CHOOSER_IMPL_H_
 
 #include <memory>
+
+#include "base/memory/raw_ptr.h"
 #include "third_party/blink/renderer/core/core_export.h"
 #include "third_party/blink/renderer/core/html/forms/date_time_chooser.h"
+#include "third_party/blink/renderer/core/page/chrome_client.h"
 #include "third_party/blink/renderer/core/page/page_popup_client.h"
 #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
 #include "third_party/blink/renderer/platform/heap/member.h"
@@ -67,16 +70,19 @@ class CORE_EXPORT DateTimeChooserImpl final : public DateTimeChooser,
   void SetValueAndClosePopup(int, const String&, bool) override;
   void SetValue(const String&) override;
   void CancelPopup() override;
+  bool HasOwnerElement() const override;
   Element& OwnerElement() override;
   ChromeClient& GetChromeClient() override;
   void DidClosePopup() override;
   void AdjustSettings(Settings& popup_settings) override;
 
-  Member<LocalFrame> frame_;
+  Member<ChromeClient> chrome_client_;
   Member<DateTimeChooserClient> client_;
-  PagePopup* popup_;
+  raw_ptr<PagePopup, UnprotectedInRelease | DanglingUntriaged> popup_;
   // This pointer is valid only in the constructor.
-  const DateTimeChooserParameters* parameters_;
+  raw_ptr<const DateTimeChooserParameters,
+          UnprotectedInRelease | DanglingUntriaged>
+      parameters_;
   std::unique_ptr<Locale> locale_;
 };
 

@@ -10,7 +10,6 @@ import static org.hamcrest.Matchers.is;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
-import static org.chromium.base.test.util.Restriction.RESTRICTION_TYPE_NON_LOW_END_DEVICE;
 import static org.chromium.chrome.browser.multiwindow.MultiWindowTestHelper.moveActivityToFront;
 import static org.chromium.chrome.browser.multiwindow.MultiWindowTestHelper.waitForSecondChromeTabbedActivity;
 import static org.chromium.chrome.browser.tasks.tab_management.TabUiTestHelper.clickFirstCardFromTabSwitcher;
@@ -34,33 +33,28 @@ import org.junit.runner.RunWith;
 
 import org.chromium.base.ThreadUtils;
 import org.chromium.base.test.util.ApplicationTestUtils;
+import org.chromium.base.test.util.Batch;
 import org.chromium.base.test.util.CommandLineFlags;
 import org.chromium.base.test.util.CriteriaHelper;
-import org.chromium.base.test.util.DisableIf;
-import org.chromium.base.test.util.Features.DisableFeatures;
+import org.chromium.base.test.util.MaxAndroidSdkLevel;
 import org.chromium.base.test.util.Restriction;
+import org.chromium.chrome.R;
 import org.chromium.chrome.browser.ChromeTabbedActivity;
 import org.chromium.chrome.browser.flags.ChromeSwitches;
 import org.chromium.chrome.browser.layouts.LayoutType;
 import org.chromium.chrome.test.ChromeJUnit4ClassRunner;
-import org.chromium.chrome.test.R;
 import org.chromium.chrome.test.transit.AutoResetCtaTransitTestRule;
 import org.chromium.chrome.test.transit.ChromeTransitTestRules;
 import org.chromium.chrome.test.transit.page.WebPageStation;
 import org.chromium.chrome.test.util.MenuUtils;
 import org.chromium.ui.base.DeviceFormFactor;
-import org.chromium.ui.base.UiAndroidFeatures;
 
 /** Tests for Multi-window related behavior in grid tab switcher. */
 @RunWith(ChromeJUnit4ClassRunner.class)
-@CommandLineFlags.Add({
-    ChromeSwitches.DISABLE_FIRST_RUN_EXPERIENCE,
-    ChromeSwitches.DISABLE_TAB_MERGING_FOR_TESTING
-})
-@Restriction({DeviceFormFactor.PHONE, RESTRICTION_TYPE_NON_LOW_END_DEVICE})
-@DisableIf.Build(sdk_is_greater_than = VERSION_CODES.R) // https://crbug.com/1297370
-@DisableFeatures(UiAndroidFeatures.USE_NEW_ETC1_ENCODER) // https://crbug.com/400962657
-// TODO(crbug.com/344669867): Failing when batched, batch this again.
+@CommandLineFlags.Add(ChromeSwitches.DISABLE_TAB_MERGING_FOR_TESTING)
+@Restriction(DeviceFormFactor.PHONE)
+@MaxAndroidSdkLevel(value = VERSION_CODES.R, reason = "https://crbug.com/40215137")
+@Batch(Batch.PER_CLASS)
 public class TabSwitcherMultiWindowTest {
     @Rule
     public AutoResetCtaTransitTestRule mActivityTestRule =
@@ -85,7 +79,7 @@ public class TabSwitcherMultiWindowTest {
         }
         if (mCta1 != null) {
             moveActivityToFront(mCta1);
-            if (mCta1.getLayoutManager().isLayoutVisible(LayoutType.TAB_SWITCHER)) {
+            if (mCta1.getLayoutManager().isLayoutVisible(LayoutType.HUB)) {
                 leaveTabSwitcher(mCta1);
             }
         }
@@ -167,20 +161,14 @@ public class TabSwitcherMultiWindowTest {
         mCta2 = waitForSecondChromeTabbedActivity();
         CriteriaHelper.pollUiThread(mCta2.getTabModelSelector()::isTabStateInitialized);
 
-        int tabAndGroupCount1 =
+        int incognitoTabCount1 =
                 ThreadUtils.runOnUiThreadBlocking(
-                        () ->
-                                mCta1.getTabModelSelector()
-                                        .getTabGroupModelFilter(true)
-                                        .getIndividualTabAndGroupCount());
-        assertThat(tabAndGroupCount1, is(0));
-        int tabAndGroupCount2 =
+                        () -> mCta1.getTabModelSelector().getModel(true).getCount());
+        assertThat(incognitoTabCount1, is(0));
+        int incognitoTabCount2 =
                 ThreadUtils.runOnUiThreadBlocking(
-                        () ->
-                                mCta2.getTabModelSelector()
-                                        .getTabGroupModelFilter(true)
-                                        .getIndividualTabAndGroupCount());
-        assertThat(tabAndGroupCount2, is(1));
+                        () -> mCta2.getTabModelSelector().getModel(true).getCount());
+        assertThat(incognitoTabCount2, is(1));
     }
 
     private void moveTabsToOtherWindow(ChromeTabbedActivity cta, int number) {

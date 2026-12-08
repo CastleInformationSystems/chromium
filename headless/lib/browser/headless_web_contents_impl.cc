@@ -22,18 +22,20 @@
 #include "base/values.h"
 #include "build/build_config.h"
 #include "components/headless/console_message_logger/headless_console_message_logger.h"
-#include "components/optimization_guide/content/browser/page_content_proto_provider.h"
-#include "components/optimization_guide/proto/features/common_quality_data.pb.h"
 #include "components/viz/common/frame_sinks/copy_output_result.h"
 #include "content/public/browser/browser_thread.h"
 #include "content/public/browser/child_process_termination_info.h"
+#include "content/public/browser/document_picture_in_picture_window_controller.h"
 #include "content/public/browser/navigation_controller.h"
 #include "content/public/browser/navigation_handle.h"
+#include "content/public/browser/picture_in_picture_window_controller.h"
 #include "content/public/browser/render_frame_host.h"
+#include "content/public/browser/render_process_host.h"
 #include "content/public/browser/render_view_host.h"
 #include "content/public/browser/render_widget_host.h"
 #include "content/public/browser/render_widget_host_view.h"
 #include "content/public/browser/renderer_preferences_util.h"
+#include "content/public/browser/site_instance.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_contents_delegate.h"
 #include "content/public/common/bindings_policy.h"
@@ -48,10 +50,10 @@
 #include "printing/buildflags/buildflags.h"
 #include "third_party/blink/public/common/peerconnection/webrtc_ip_handling_policy.h"
 #include "third_party/blink/public/common/renderer_preferences/renderer_preferences.h"
-#include "third_party/blink/public/mojom/content_extraction/ai_page_content.mojom.h"
 #include "third_party/blink/public/mojom/window_features/window_features.mojom.h"
 #include "third_party/skia/include/core/SkBitmap.h"
 #include "third_party/skia/include/core/SkColor.h"
+#include "ui/base/mojom/window_open_disposition.mojom-shared.h"
 #include "ui/base/ui_base_features.h"
 #include "ui/compositor/compositor.h"
 #include "ui/gfx/geometry/rect.h"
@@ -131,32 +133,11 @@ class HeadlessWebContentsImpl::Delegate : public content::WebContentsDelegate {
     headless_contents.Close();
   }
 
-  void GetAIPageContent(
-      content::WebContents* web_contents,
-      bool include_actionable_elements,
-      base::OnceCallback<void(const std::string&)> callback) override {
-    auto options = include_actionable_elements
-                       ? optimization_guide::ActionableAIPageContentOptions(
-                             /*on_critical_path=*/false)
-                       : optimization_guide::DefaultAIPageContentOptions(
-                             /*on_critical_path=*/false);
-
-    optimization_guide::GetAIPageContent(
-        web_contents, std::move(options),
-        base::BindOnce([](optimization_guide::AIPageContentResultOrError result)
-                           -> std::string {
-          if (!result.has_value()) {
-            return "";
-          }
-          return result->proto.SerializeAsString();
-        }).Then(std::move(callback)));
-  }
-
   content::WebContents* AddNewContents(
       content::WebContents* source,
       std::unique_ptr<content::WebContents> new_contents,
       const GURL& target_url,
-      WindowOpenDisposition disposition,
+      ui::mojom::WindowOpenDisposition disposition,
       const blink::mojom::WindowFeatures& window_features,
       bool user_gesture,
       bool* was_blocked) override {
@@ -176,6 +157,20 @@ class HeadlessWebContentsImpl::Delegate : public content::WebContentsDelegate {
                                  ? default_bounds
                                  : window_features.bounds;
     raw_child_contents->SetBounds(bounds);
+
+    if (disposition == ui::mojom::WindowOpenDisposition::kNewPictureInPicture) {
+      // Register the document Picture-in-Picture child contents so the
+      // controller can manage the PiP window's lifetime.
+      content::DocumentPictureInPictureWindowController* controller =
+          content::PictureInPictureWindowController::
+              GetOrCreateDocumentPictureInPictureController(source);
+      // Close any existing PiP window for `source` before registering the new
+      // child contents. This is a no-op if there is no existing window.
+      controller->Close(/*should_pause_video=*/false);
+      controller->SetChildWebContents(raw_child_contents->web_contents());
+      controller->Show();
+    }
+
     return raw_child_contents->web_contents();
   }
 
@@ -187,28 +182,38 @@ class HeadlessWebContentsImpl::Delegate : public content::WebContentsDelegate {
     DCHECK_EQ(source, headless_web_contents_->web_contents());
     content::WebContents* target = nullptr;
     switch (params.disposition) {
-      case WindowOpenDisposition::CURRENT_TAB:
+      case ui::mojom::WindowOpenDisposition::kCurrentTab:
         target = source;
         break;
 
-      case WindowOpenDisposition::NEW_POPUP:
-      case WindowOpenDisposition::NEW_WINDOW:
-      case WindowOpenDisposition::NEW_BACKGROUND_TAB:
-      case WindowOpenDisposition::NEW_FOREGROUND_TAB: {
+      case ui::mojom::WindowOpenDisposition::kNewPopup:
+      case ui::mojom::WindowOpenDisposition::kNewWindow:
+      case ui::mojom::WindowOpenDisposition::kNewBackgroundTab:
+      case ui::mojom::WindowOpenDisposition::kNewForegroundTab: {
+        if (headless_web_contents_->browser_context()
+                ->options()
+                ->block_new_web_contents()) {
+          return nullptr;
+        }
+        HeadlessWebContents::CreateParams create_params(
+            headless_web_contents_->browser_context());
+        create_params.window_bounds = source->GetContainerBounds();
+        create_params.source_site_instance = params.source_site_instance;
+        // Disable the initial about:blank navigation and the creation of a
+        // temporary RenderFrameHost. We will navigate below anyway.
+        create_params.initial_url = std::nullopt;
         HeadlessWebContentsImpl* child_contents = HeadlessWebContentsImpl::From(
-            headless_web_contents_->browser_context()
-                ->CreateWebContentsBuilder()
-                .SetWindowBounds(source->GetContainerBounds())
-                .Build());
+            headless_web_contents_->browser_context()->CreateWebContents(
+                create_params));
         target = child_contents->web_contents();
         break;
       }
 
       // TODO(veluca): add support for other disposition types.
-      case WindowOpenDisposition::SINGLETON_TAB:
-      case WindowOpenDisposition::OFF_THE_RECORD:
-      case WindowOpenDisposition::SAVE_TO_DISK:
-      case WindowOpenDisposition::IGNORE_ACTION:
+      case ui::mojom::WindowOpenDisposition::kSingletonTab:
+      case ui::mojom::WindowOpenDisposition::kOffTheRecord:
+      case ui::mojom::WindowOpenDisposition::kSaveToDisk:
+      case ui::mojom::WindowOpenDisposition::kIgnoreAction:
       default:
         return nullptr;
     }
@@ -221,6 +226,8 @@ class HeadlessWebContentsImpl::Delegate : public content::WebContentsDelegate {
 
     base::WeakPtr<content::NavigationHandle> navigation =
         target->GetController().LoadURLWithParams(load_url_params);
+    ActivateContents(target);
+    target->Focus();
     if (navigation_handle_callback && navigation) {
       std::move(navigation_handle_callback).Run(*navigation);
     }
@@ -374,18 +381,24 @@ class HeadlessWebContentsImpl::PendingFrame final
 
 // static
 std::unique_ptr<HeadlessWebContentsImpl> HeadlessWebContentsImpl::Create(
-    HeadlessWebContents::Builder* builder) {
-  content::WebContents::CreateParams create_params(builder->browser_context_);
+    const HeadlessWebContents::CreateParams& params) {
+  content::WebContents::CreateParams create_params(
+      HeadlessBrowserContextImpl::From(params.browser_context));
+  if (params.source_site_instance) {
+    create_params.site_instance = params.source_site_instance;
+  }
   auto headless_web_contents = base::WrapUnique(
       new HeadlessWebContentsImpl(content::WebContents::Create(create_params)));
 
   headless_web_contents->begin_frame_control_enabled_ =
-      builder->enable_begin_frame_control_ ||
+      params.enable_begin_frame_control ||
       headless_web_contents->browser()->options()->enable_begin_frame_control;
-  headless_web_contents->InitializeWindow(builder->window_bounds_,
-                                          builder->window_state_);
-  if (!headless_web_contents->OpenURL(builder->initial_url_))
+  headless_web_contents->InitializeWindow(params.window_bounds,
+                                          params.window_state);
+  if (params.initial_url.has_value() &&
+      !headless_web_contents->OpenURL(*params.initial_url)) {
     return nullptr;
+  }
   return headless_web_contents;
 }
 
@@ -536,8 +549,7 @@ void HeadlessWebContentsImpl::BeginFrame(
   ui::Compositor* compositor = browser()->GetCompositor(this);
   CHECK(compositor);
   compositor->IssueExternalBeginFrame(
-      args, /*force=*/true,
-      base::BindOnce(&PendingFrame::OnFrameComplete, pending_frame));
+      args, base::BindOnce(&PendingFrame::OnFrameComplete, pending_frame));
 }
 
 void HeadlessWebContentsImpl::OnVisibilityChanged() {
@@ -574,44 +586,32 @@ void HeadlessWebContentsImpl::SetFocus(bool focus) {
   }
 }
 
-// HeadlessWebContents::Builder ----------------------------------------------
+// HeadlessWebContents::CreateParams -----------------------------------------
 
-HeadlessWebContents::Builder::Builder(
-    HeadlessBrowserContextImpl* browser_context)
-    : browser_context_(browser_context),
-      window_bounds_(browser_context->options()->window_size()) {}
-
-HeadlessWebContents::Builder::~Builder() = default;
-
-HeadlessWebContents::Builder::Builder(Builder&&) = default;
-
-HeadlessWebContents::Builder& HeadlessWebContents::Builder::SetInitialURL(
-    const GURL& initial_url) {
-  initial_url_ = initial_url;
-  return *this;
+HeadlessWebContents::CreateParams::CreateParams(
+    HeadlessBrowserContext* browser_context)
+    : browser_context(browser_context) {
+  CHECK(browser_context);
+  window_bounds = gfx::Rect(HeadlessBrowserContextImpl::From(browser_context)
+                                ->options()
+                                ->window_size());
 }
 
-HeadlessWebContents::Builder& HeadlessWebContents::Builder::SetWindowBounds(
-    const gfx::Rect& bounds) {
-  window_bounds_ = bounds;
-  return *this;
+HeadlessWebContents::CreateParams::CreateParams(
+    HeadlessBrowserContext* browser_context,
+    const GURL& initial_url)
+    : browser_context(browser_context), initial_url(initial_url) {
+  CHECK(browser_context);
+  window_bounds = gfx::Rect(HeadlessBrowserContextImpl::From(browser_context)
+                                ->options()
+                                ->window_size());
 }
 
-HeadlessWebContents::Builder& HeadlessWebContents::Builder::SetWindowState(
-    HeadlessWindowState window_state) {
-  window_state_ = window_state;
-  return *this;
-}
+HeadlessWebContents::CreateParams::~CreateParams() = default;
 
-HeadlessWebContents::Builder&
-HeadlessWebContents::Builder::SetEnableBeginFrameControl(
-    bool enable_begin_frame_control) {
-  enable_begin_frame_control_ = enable_begin_frame_control;
-  return *this;
-}
+HeadlessWebContents::CreateParams::CreateParams(CreateParams&&) = default;
 
-HeadlessWebContents* HeadlessWebContents::Builder::Build() {
-  return browser_context_->CreateWebContents(this);
-}
+HeadlessWebContents::CreateParams& HeadlessWebContents::CreateParams::operator=(
+    CreateParams&&) = default;
 
 }  // namespace headless

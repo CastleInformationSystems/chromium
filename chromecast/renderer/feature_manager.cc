@@ -14,7 +14,6 @@
 #include "base/values.h"
 #include "chromecast/base/cast_features.h"
 #include "chromecast/common/feature_constants.h"
-#include "chromecast/renderer/assistant_bindings.h"
 #include "chromecast/renderer/cast_demo_bindings.h"
 #include "chromecast/renderer/cast_window_manager_bindings.h"
 #include "chromecast/renderer/settings_ui_bindings.h"
@@ -54,16 +53,18 @@ void FeatureManager::OnDestruct() {
 
 void FeatureManager::DidClearWindowObject() {
   can_install_bindings_ = true;
-  if (!configured_)
+  if (!configured_) {
     return;
+  }
 
   EnableBindings();
 }
 
 void FeatureManager::ConfigureFeatures(
     std::vector<chromecast::shell::mojom::FeaturePtr> features) {
-  if (configured_)
+  if (configured_) {
     return;
+  }
   configured_ = true;
   for (auto& feature : features) {
     // If we want to add enabled/disabled status to FeaturePtr, we can overlap
@@ -73,8 +74,9 @@ void FeatureManager::ConfigureFeatures(
 
   ConfigureFeaturesInternal();
 
-  if (!can_install_bindings_)
+  if (!can_install_bindings_) {
     return;
+  }
   EnableBindings();
 }
 
@@ -84,9 +86,10 @@ void FeatureManager::ConfigureFeaturesInternal() {
         (features_map_.find(feature::kEnableDevMode)->second)->config;
     const std::string* dev_mode_origin =
         dev_mode_config.FindString(feature::kDevModeOrigin);
-    DCHECK(dev_mode_origin);
-    dev_origin_ = GURL(*dev_mode_origin);
-    DCHECK(dev_origin_.is_valid());
+    if (dev_mode_origin) {
+      dev_origin_ = GURL(*dev_mode_origin);
+      DCHECK(dev_origin_.is_valid());
+    }
   }
 
   if (FeatureEnabled(feature::kDisableBackgroundSuspend)) {
@@ -114,18 +117,23 @@ void FeatureManager::ConfigureFeaturesInternal() {
   if (FeatureEnabled(feature::kEnableDemoStandaloneMode)) {
     v8_bindings_.insert(new shell::CastDemoBindings(render_frame()));
   }
-
-  if (FeatureEnabled(feature::kEnableAssistantMessagePipe)) {
-    auto& feature = GetFeature(feature::kEnableAssistantMessagePipe);
-    v8_bindings_.insert(
-        new shell::AssistantBindings(render_frame(), feature->config));
-  }
 }
 
 void FeatureManager::EnableBindings() {
   LOG(INFO) << "Enabling bindings: " << *this;
-  for (auto* binding : v8_bindings_) {
+  // Snapshot the bindings set and guard with a WeakPtr in case synchronous
+  // script execution during binding installation detaches the RenderFrame.
+  // Both FeatureManager and each CastBinding are RenderFrameObservers that
+  // self-delete in OnDestruct(), so if `!weak_this` is true, the RenderFrame
+  // and all of its CastBinding instances are already being torn down and no
+  // additional cleanup is needed.
+  auto weak_this = weak_factory_.GetWeakPtr();
+  std::vector<CastBinding*> bindings(v8_bindings_.begin(), v8_bindings_.end());
+  for (auto* binding : bindings) {
     binding->TryInstall();
+    if (!weak_this) {
+      return;
+    }
   }
 }
 
@@ -162,7 +170,7 @@ void FeatureManager::SetupAdditionalSecureOrigin() {
   LOG(INFO) << "Treat origin " << dev_origin_ << " as secure origin";
 
   blink::WebSecurityPolicy::AddSchemeToSecureContextSafelist(
-      blink::WebString::FromASCII(dev_origin_.scheme()));
+      blink::WebString::FromAscii(dev_origin_.scheme()));
 
   network::SecureOriginAllowlist::GetInstance().SetAuxiliaryAllowlist(
       dev_origin_.spec(), nullptr);

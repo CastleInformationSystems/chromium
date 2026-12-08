@@ -70,6 +70,7 @@ class PLATFORM_EXPORT VideoFrameSubmitter
   void SetIsPageVisible(bool is_visible) override;
   void SetForceBeginFrames(bool force_begin_frames) override;
   void SetForceSubmit(bool) override;
+  std::optional<base::TimeTicks> GetExpectedDisplayTime() const override;
 
   // viz::ContextLostObserver implementation.
   void OnContextLost() override;
@@ -91,6 +92,7 @@ class PLATFORM_EXPORT VideoFrameSubmitter
 
  private:
   friend class VideoFrameSubmitterTest;
+  friend class VideoFrameSubmitterMockTimeTest;
   class FrameSinkBundleProxy;
   struct PendingFrameInfo {
     std::optional<base::TimeTicks> capture_begin_time;
@@ -112,6 +114,16 @@ class PLATFORM_EXPORT VideoFrameSubmitter
   // should be requested.
   bool MaybeAcceptContextProvider(
       scoped_refptr<viz::RasterContextProvider> context_provider);
+
+  // Snaps |estimate| to the nearest VSync tick relative to the current phase.
+  // Logic: result = frame_time + (n * interval), where n is the nearest
+  // integer.
+  //
+  // Note: This is relative to the compositor's |frame_time| anchor, not the
+  // system epoch. We use std::llround to snap to the closest boundary (halfway
+  // cases round away from zero). If no valid BeginFrame exists, returns
+  // |estimate|.
+  base::TimeTicks SnapToNearestVsync(base::TimeTicks estimate) const;
 
   // Starts submission and calls UpdateSubmissionState(); which may submit.
   void StartSubmitting();
@@ -244,7 +256,11 @@ class PLATFORM_EXPORT VideoFrameSubmitter
   // `pending_frames_`, and denote their completion directly to `frame_sorter_`.
   //
   // Contains metadata of all submitted video frames, including those that
-  // `pending_frames_` does not store (manual source video frames)
+  // `frame_sorter_` does not store (manual source video frames). Capped at
+  // `kMaxPendingFrames` (chosen to match the 25-entry limit on
+  // `viz::CompositorFrameSinkSupport::pending_received_frame_times_`) so manual
+  // submissions while BeginFrame is inactive do not grow unboundedly.
+  static constexpr size_t kMaxPendingFrames = 25u;
   base::flat_map<uint32_t, PendingFrameInfo> pending_frames_;
   cc::FrameSequenceTrackerCollection frame_trackers_;
   cc::FrameSorter frame_sorter_;

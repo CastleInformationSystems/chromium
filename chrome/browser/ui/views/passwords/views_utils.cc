@@ -9,11 +9,8 @@
 #include <string_view>
 #include <vector>
 
-#include "chrome/app/vector_icons/vector_icons.h"
-#include "chrome/browser/ui/browser_element_identifiers.h"
 #include "chrome/browser/ui/passwords/ui_utils.h"
 #include "chrome/browser/ui/views/chrome_layout_provider.h"
-#include "chrome/browser/ui/views/chrome_typography.h"
 #include "chrome/grit/generated_resources.h"
 #include "components/password_manager/core/browser/password_form.h"
 #include "components/vector_icons/vector_icons.h"
@@ -21,6 +18,7 @@
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
 #include "ui/base/models/simple_combobox_model.h"
+#include "ui/base/ui_base_features.h"
 #include "ui/gfx/canvas.h"
 #include "ui/gfx/range/range.h"
 #include "ui/gfx/vector_icon_utils.h"
@@ -265,10 +263,10 @@ std::unique_ptr<views::EditableCombobox> CreateUsernameEditableCombobox(
 std::unique_ptr<views::EditablePasswordCombobox> CreateEditablePasswordCombobox(
     const password_manager::PasswordForm& form,
     views::Button::PressedCallback reveal_password_callback) {
-  DCHECK(!form.IsFederatedCredential());
+  CHECK(!form.IsFederatedCredential(), base::NotFatalUntil::M162);
   std::vector<std::u16string> passwords =
       form.all_alternative_passwords.empty()
-          ? std::vector<std::u16string>(/*n=*/1, form.password_value)
+          ? std::vector<std::u16string>(/*n=*/1, form.password_value.value())
           : ToValues(form.all_alternative_passwords);
   std::erase_if(passwords, [](const std::u16string& password) {
     return password.empty();
@@ -280,7 +278,7 @@ std::unique_ptr<views::EditablePasswordCombobox> CreateEditablePasswordCombobox(
                                                      passwords.end())),
       views::style::CONTEXT_BUTTON, views::style::STYLE_PRIMARY_MONOSPACED,
       kDisplayArrow, std::move(reveal_password_callback));
-  combobox->SetText(form.password_value);
+  combobox->SetText(form.password_value.value());
   combobox->SetPasswordIconTooltips(
       l10n_util::GetStringUTF16(IDS_MANAGE_PASSWORDS_SHOW_PASSWORD),
       l10n_util::GetStringUTF16(IDS_MANAGE_PASSWORDS_HIDE_PASSWORD));
@@ -307,7 +305,10 @@ std::unique_ptr<views::View> CreateTitleView(const std::u16string& title) {
   const int close_button_width =
       layout_provider->GetDistanceMetric(
           views::DISTANCE_RELATED_BUTTON_HORIZONTAL) +
-      gfx::GetDefaultSizeOfVectorIcon(vector_icons::kCloseRoundedIcon) +
+      gfx::GetDefaultSizeOfVectorIcon(
+          features::IsRoundedIconsEnabled()
+              ? vector_icons::kCloseIcon
+              : vector_icons::kCloseRoundedOldIcon) +
       layout_provider->GetDistanceMetric(views::DISTANCE_CLOSE_BUTTON_MARGIN);
   const int title_width =
       layout_provider->GetDistanceMetric(

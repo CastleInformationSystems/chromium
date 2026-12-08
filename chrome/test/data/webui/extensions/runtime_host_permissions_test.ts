@@ -269,8 +269,7 @@ suite('RuntimeHostPermissions', function() {
     const input = dialog.shadowRoot.querySelector('cr-input');
     assertTrue(!!input);
     input.value = 'https://example.com';
-    input.dispatchEvent(
-        new CustomEvent('input', {bubbles: true, composed: true}));
+    input.fire('input');
     await input.updateComplete;
 
     // Closing the dialog (as opposed to canceling) should keep the
@@ -320,7 +319,7 @@ suite('RuntimeHostPermissions', function() {
         1);
 
     // Verify that the dialog does not want to update the old host access.
-    // Regression test for https://crbug.com/903082.
+    // Regression test for https://crbug.com/41425094.
     const newDialog =
         element.shadowRoot.querySelector('extensions-runtime-hosts-dialog');
     assertTrue(!!newDialog);

@@ -2,268 +2,477 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-import {$$} from 'chrome://new-tab-page/new_tab_page.js';
-import {ModelMode, ToolMode as ComposeboxToolMode} from 'chrome://resources/cr_components/composebox/composebox_query.mojom-webui.js';
-import {createAutocompleteResultForTesting, createSearchMatchForTesting} from 'chrome://resources/cr_components/searchbox/searchbox_browser_proxy.js';
+import type {NtpComposeboxElement} from 'chrome://new-tab-page/lazy_load.js';
+import {AimButtonMode, SubmitButtonIconType} from 'chrome://new-tab-page/lazy_load.js';
+import {$$, InputSource, QueryActionOverride, SearchboxTutorial} from 'chrome://new-tab-page/new_tab_page.js';
+import {GlifAnimationState} from 'chrome://resources/cr_components/composebox/common.js';
+import type {ComposeboxAimButtonElement} from 'chrome://resources/cr_components/composebox/composebox_aim_button.js';
+import {InputType, ModelMode, ToolMode} from 'chrome://resources/cr_components/composebox/composebox_query.mojom-webui.js';
+import type {ComposeboxToolChipElement} from 'chrome://resources/cr_components/composebox/composebox_tool_chip.js';
+import type {ContextualEntrypointAndMenuElement} from 'chrome://resources/cr_components/composebox/contextual_entrypoint_and_menu.js';
+import type {ComposeboxFileCarouselElement} from 'chrome://resources/cr_components/composebox/file_carousel.js';
+import {WindowProxy as CrWindowProxy} from 'chrome://resources/cr_components/composebox/window_proxy.js';
+import type {SearchAnimatedGlowElement} from 'chrome://resources/cr_components/search/animated_glow.js';
+import {GlowMode} from 'chrome://resources/cr_components/search/constants.js';
+import type {CrIconElement} from 'chrome://resources/cr_elements/cr_icon/cr_icon.js';
 import {loadTimeData} from 'chrome://resources/js/load_time_data.js';
+import {SuggestInventory} from 'chrome://resources/mojo/components/omnibox/browser/fusebox_action.mojom-webui.js';
 import type {SelectedFileInfo} from 'chrome://resources/mojo/components/omnibox/browser/searchbox.mojom-webui.js';
-import type {InputState} from 'chrome://resources/mojo/components/omnibox/composebox/composebox_query.mojom-webui.js';
-import {assertDeepEquals, assertEquals, assertFalse, assertTrue} from 'chrome://webui-test/chai_assert.js';
+import {assertDeepEquals, assertEquals, assertFalse, assertNear, assertNotEquals, assertTrue} from 'chrome://webui-test/chai_assert.js';
+import {createAutocompleteResult, createSearchMatch, MockInputState} from 'chrome://webui-test/cr_components/searchbox/searchbox_test_utils.js';
+import {TestMock} from 'chrome://webui-test/test_mock.js';
 import {eventToPromise, microtasksFinished} from 'chrome://webui-test/test_util.js';
 
-import {assertStyle} from '../test_support.js';
+import {assertCenterAligned, createFuseboxAction, getCenter, getTextCenter, LAYOUT_TOLERANCE_PX} from '../test_support.js';
 
-import {ADD_FILE_CONTEXT_FN, createComposeboxElement, FAKE_TOKEN_STRING, getSubmitContainer, mockInputState, setupComposeboxTest} from './test_support.js';
+import {ADD_FILE_CONTEXT_FN, createComposeboxElement, createComposeboxFile, getSubmitContainer, getSubmitIcon, setupComposeboxTest} from './test_support.js';
 
 suite('NewTabPageComposeboxTest', () => {
   const testProxy = setupComposeboxTest();
 
   test(
-      'submit disabled when tool is Deep Search (default entrypoint)',
+      'sets darkThemeColorsEnabled as false on search-animated-glow',
       async () => {
         createComposeboxElement(testProxy);
-
-        assertEquals(
-            testProxy.searchboxHandler.getCallCount('openAutocompleteMatch'),
-            0);
-
-        // Default: submit is disabled with empty input, clicking does nothing.
-        getSubmitContainer(testProxy).click();
         await microtasksFinished();
-        assertEquals(
-            testProxy.searchboxHandler.getCallCount('openAutocompleteMatch'),
-            0);
+
+        const animatedGlow = testProxy.element.shadowRoot
+                                 .querySelector<SearchAnimatedGlowElement>(
+                                     'search-animated-glow');
+        assertTrue(!!animatedGlow);
+        assertFalse(animatedGlow.darkThemeColorsEnabled);
+      });
+
+  test(
+      'updates search-animated-glow glowMode and caret animation based on willFulfillInAim',
+      async () => {
+        createComposeboxElement(testProxy);
+        await microtasksFinished();
+
+        const animatedGlow = testProxy.element.shadowRoot
+                                 .querySelector<SearchAnimatedGlowElement>(
+                                     'search-animated-glow');
+        const composeboxInput = testProxy.element.getInputElement();
+        assertTrue(!!animatedGlow);
+        assertTrue(testProxy.element.willFulfillInAim);
+        assertTrue(testProxy.element.hasAttribute('will-fulfill-in-aim'));
+        assertEquals(GlowMode.OUTER_GLOW, animatedGlow.glowMode);
+        assertFalse(composeboxInput.disableCaretColorAnimation);
+
+        testProxy.element.willFulfillInAim = false;
+        await microtasksFinished();
+
+        assertFalse(testProxy.element.hasAttribute('will-fulfill-in-aim'));
+        assertEquals(GlowMode.NONE, animatedGlow.glowMode);
+        assertTrue(composeboxInput.disableCaretColorAnimation);
+      });
+
+  test(
+      'updates input placeholder to Ask Google when willFulfillInAim is false',
+      async () => {
+        loadTimeData.overrideValues({dynamicAimFulfillmentEnabled: true});
+        try {
+          testProxy.searchboxHandler.setPromiseResolveFor('getInputState', {
+            state: new MockInputState({
+              toolConfigs: [],
+              toolsSectionConfig: {header: ''},
+              modelSectionConfig: {header: ''},
+              hintText: 'Ask anything',
+              willFulfillInAim: false,
+            }),
+          });
+          createComposeboxElement(testProxy);
+          await microtasksFinished();
+
+          const srpHint =
+              loadTimeData.getString('searchboxSrpComposePlaceholder');
+          assertTrue(srpHint.length > 0);
+          assertNotEquals(srpHint, 'Ask anything');
+
+          const input =
+              testProxy.element.getInputElement()
+                  .shadowRoot.querySelector<HTMLTextAreaElement>('#input')!;
+          assertEquals(srpHint, input.placeholder);
+
+          testProxy.element.willFulfillInAim = true;
+          await microtasksFinished();
+          assertEquals('Ask anything', input.placeholder);
+
+          testProxy.element.willFulfillInAim = false;
+          await microtasksFinished();
+          assertEquals(srpHint, input.placeholder);
+        } finally {
+          loadTimeData.overrideValues({dynamicAimFulfillmentEnabled: false});
+        }
+      });
+
+  test('ntp composebox uses configured forward submit icon', async () => {
+    createComposeboxElement(testProxy, {
+      searchboxNextEnabled: true,
+      submitButtonIconType: SubmitButtonIconType.FORWARD,
+    });
+    testProxy.element.searchboxLayoutMode = 'Compact';
+    await microtasksFinished();
+
+    const input = testProxy.element.getInputElement()
+                      .shadowRoot.querySelector<HTMLTextAreaElement>('#input')!;
+    input.value = 'test';
+    input.dispatchEvent(new Event('input'));
+    await microtasksFinished();
+
+    const submitIcon = getSubmitIcon(testProxy);
+    assertTrue(submitIcon.classList.contains('icon-arrow-forward'));
+    assertFalse(submitIcon.classList.contains('icon-arrow-upward'));
+  });
+
+  test('composebox defaults to forward submit icon', async () => {
+    createComposeboxElement(testProxy, {
+      searchboxNextEnabled: true,
+    });
+    testProxy.element.searchboxLayoutMode = 'Compact';
+    await microtasksFinished();
+
+    const input = testProxy.element.getInputElement()
+                      .shadowRoot.querySelector<HTMLTextAreaElement>('#input')!;
+    input.value = 'test';
+    input.dispatchEvent(new Event('input'));
+    await microtasksFinished();
+
+    const submitIcon = getSubmitIcon(testProxy);
+    assertTrue(submitIcon.classList.contains('icon-arrow-upward'));
+  });
+
+
+  test(
+      'submit disabled when tool is Deep Search (default entrypoint)',
+      async () => {
+        createComposeboxElement(testProxy, {
+          searchboxNextEnabled: true,
+        });
+        await microtasksFinished();
+
+        // In modern layout, empty input submit button is omitted from DOM.
+        assertFalse(!!testProxy.element.shadowRoot.querySelector(
+            'cr-composebox-submit'));
 
         // Change tool to Deep Search
-        const inputState = Object.assign({}, mockInputState, {
-          activeTool: ComposeboxToolMode.kDeepSearch,
+        const inputState = new MockInputState({
+          activeTool: ToolMode.kDeepSearch,
         });
         testProxy.searchboxCallbackRouterRemote.onInputStateChanged(inputState);
         await testProxy.searchboxCallbackRouterRemote.$.flushForTesting();
-
         await microtasksFinished();
 
-        // Submit should still be DISABLED because entrypoint is not
-        // ContextualTasks.
-        getSubmitContainer(testProxy).click();
-        await microtasksFinished();
-        assertEquals(testProxy.searchboxHandler.getCallCount('submitQuery'), 0);
+        // Assert button is still not in DOM.
+        assertFalse(!!testProxy.element.shadowRoot.querySelector(
+            'cr-composebox-submit'));
       });
 
-  test('clear functionality', async () => {
-    loadTimeData.overrideValues({composeboxShowSubmit: true});
-    createComposeboxElement(testProxy);
-    testProxy.searchboxHandler.setPromiseResolveFor(
-        ADD_FILE_CONTEXT_FN, {low: BigInt(1), high: BigInt(2)});
+  test(
+      'clear functionality', async () => {
+        createComposeboxElement(testProxy, {
+          searchboxNextEnabled: true,
+        });
+        testProxy.searchboxHandler.setPromiseResolveFor(
+            ADD_FILE_CONTEXT_FN, {low: BigInt(1), high: BigInt(2)});
+        await microtasksFinished();
 
-    // Check submit button disabled.
-    assertStyle(getSubmitContainer(testProxy), 'cursor', 'not-allowed');
-    // Add input.
-    testProxy.element.$.input.value = 'test';
-    testProxy.element.$.input.dispatchEvent(new Event('input'));
-    const dataTransfer = new DataTransfer();
-    dataTransfer.items.add(
-        new File(['foo1'], 'foo1.pdf', {type: 'application/pdf'}));
-    testProxy.element.$.fileInputs.$.fileInput.files = dataTransfer.files;
-    testProxy.element.$.fileInputs.$.fileInput.dispatchEvent(
-        new Event('change'));
+        // Assert submit button is omitted from DOM.
+        assertFalse(!!testProxy.element.shadowRoot.querySelector(
+            'cr-composebox-submit'));
 
-    await testProxy.searchboxHandler.whenCalled(ADD_FILE_CONTEXT_FN);
-    await microtasksFinished();
+        // Add input and files.
+        const input =
+            testProxy.element.getInputElement()
+                .shadowRoot.querySelector<HTMLTextAreaElement>('#input')!;
+        input.value = 'test';
+        input.dispatchEvent(new Event('input'));
+        const dataTransfer = new DataTransfer();
+        dataTransfer.items.add(
+            new File(['foo1'], 'foo1.pdf', {type: 'application/pdf'}));
+        const fileInput = testProxy.element.$.fileInputs.shadowRoot
+                              .querySelector<HTMLInputElement>('#fileInput')!;
+        fileInput.files = dataTransfer.files;
+        fileInput.dispatchEvent(new Event('change'));
 
-    /* Submit button will not be enabled since frontend has not been
-     * notified that file is done uploading. Carousel should
-     * still have the file marked as added.
-     */
-    assertEquals(testProxy.element.$.carousel.files.length, 1);
+        await testProxy.searchboxHandler.whenCalled(ADD_FILE_CONTEXT_FN);
+        await microtasksFinished();
 
-    // Clear input.
-    $$<HTMLElement>(testProxy.element, '#cancelIcon')!.click();
-    await microtasksFinished();
+        assertEquals(
+            testProxy.element.shadowRoot
+                .querySelector<ComposeboxFileCarouselElement>(
+                    '#carousel')!.files.length,
+            1);
 
-    // Assert
-    assertEquals(testProxy.searchboxHandler.getCallCount('clearFiles'), 1);
+        // Clear input.
+        $$<HTMLElement>(
+            testProxy.element.getInputElement(), '#cancelIcon')!.click();
+        await microtasksFinished();
+        assertEquals(testProxy.searchboxHandler.getCallCount('clearFiles'), 1);
 
-    // Check submit button disabled and files empty.
-    assertStyle(getSubmitContainer(testProxy), 'cursor', 'not-allowed');
-    assertFalse(!!$$<HTMLElement>(testProxy.element, '#carousel'));
+        // Assert button is omitted from DOM after clear.
+        assertFalse(!!testProxy.element.shadowRoot.querySelector(
+            'cr-composebox-submit'));
+        assertFalse(!!$$<HTMLElement>(testProxy.element, '#carousel'));
+      });
 
-    // Close composebox.
-    const whenCloseComposebox =
-        eventToPromise('close-composebox', testProxy.element);
-    $$<HTMLElement>(testProxy.element, '#cancelIcon')!.click();
-    await whenCloseComposebox;
-    assertEquals(testProxy.searchboxHandler.getCallCount('clearFiles'), 2);
-  });
+  test(
+      'clear functionality preserves restored tabs when context management ' +
+          'enabled',
+      async () => {
+        loadTimeData.overrideValues({
+          'clearAllInputsWhenSubmittingQuery': true,
+          'contextManagementInComposeboxEnabled': true,
+        });
+        createComposeboxElement(testProxy, {
+          searchboxNextEnabled: true,
+        });
+        await microtasksFinished();
 
-  test('NotifySessionStarted called on composebox created', () => {
-    // Assert call has not occurred.
-    assertEquals(
-        testProxy.searchboxHandler.getCallCount('notifySessionStarted'), 0);
+        testProxy.searchboxCallbackRouterRemote.setAimThreadRestoredTabs([{
+          tabId: 10,
+          title: 'Restored Tab',
+          url: 'https://example.com/restored',
+          showInCurrentTabChip: false,
+          showInPreviousTabChip: false,
+          lastActive: {internalValue: 0n},
+          isLoading: false,
+          recentTab: false,
+        }]);
+        await testProxy.searchboxCallbackRouterRemote.$.flushForTesting();
+        await microtasksFinished();
+        assertEquals(testProxy.element.aimThreadRestoredTabs.length, 1);
 
-    createComposeboxElement(testProxy);
+        const input =
+            testProxy.element.getInputElement()
+                .shadowRoot.querySelector<HTMLTextAreaElement>('#input')!;
+        input.value = 'draft query';
+        input.dispatchEvent(new Event('input'));
+        await microtasksFinished();
 
-    // Assert call occurs.
-    assertEquals(
-        testProxy.searchboxHandler.getCallCount('notifySessionStarted'), 1);
-  });
+        $$<HTMLElement>(
+            testProxy.element.getInputElement(), '#cancelIcon')!.click();
+        await microtasksFinished();
 
-  test('lens icon click calls handler', async () => {
-    createComposeboxElement(testProxy);
+        assertEquals(testProxy.searchboxHandler.getCallCount('clearFiles'), 1);
+        assertEquals(testProxy.searchboxHandler.getArgs('clearFiles')[0], true);
+        assertEquals(testProxy.element.aimThreadRestoredTabs.length, 1);
+        assertEquals(testProxy.element.aimThreadRestoredTabs[0]!.tabId, 10);
+      });
 
-    const lensIcon = $$<HTMLElement>(testProxy.element, '#lensIcon');
+  test(
+      'clear functionality resets restored tabs when context management ' +
+          'disabled or source is Omnibox',
+      async () => {
+        loadTimeData.overrideValues({
+          'clearAllInputsWhenSubmittingQuery': false,
+          'contextManagementInComposeboxEnabled': false,
+        });
+        createComposeboxElement(testProxy, {
+          searchboxNextEnabled: true,
+        });
+        await microtasksFinished();
 
-    lensIcon!.click();
-    await testProxy.handler.whenCalled('handleFileUpload');
-    assertEquals(1, testProxy.handler.getCallCount('handleFileUpload'));
-    const [isImage] = testProxy.handler.getArgs('handleFileUpload');
-    assertTrue(isImage);
-  });
+        const restoredTab = {
+          tabId: 10,
+          title: 'Restored Tab',
+          url: 'https://example.com/restored',
+          showInCurrentTabChip: false,
+          showInPreviousTabChip: false,
+          lastActive: {internalValue: 0n},
+          isLoading: false,
+          recentTab: false,
+        };
+        testProxy.searchboxCallbackRouterRemote.setAimThreadRestoredTabs(
+            [restoredTab]);
+        await testProxy.searchboxCallbackRouterRemote.$.flushForTesting();
+        await microtasksFinished();
+        assertEquals(testProxy.element.aimThreadRestoredTabs.length, 1);
 
-  test('lens icon mousedown prevents default', async () => {
-    createComposeboxElement(testProxy);
-    await microtasksFinished();
+        const input =
+            testProxy.element.getInputElement()
+                .shadowRoot.querySelector<HTMLTextAreaElement>('#input')!;
+        input.value = 'draft query';
+        input.dispatchEvent(new Event('input'));
+        await microtasksFinished();
 
-    const lensIcon = $$<HTMLElement>(testProxy.element, '#lensIcon');
+        $$<HTMLElement>(
+            testProxy.element.getInputElement(), '#cancelIcon')!.click();
+        await microtasksFinished();
+        assertEquals(testProxy.element.aimThreadRestoredTabs.length, 0);
 
-    const event = new MouseEvent(
-        'mousedown', {bubbles: true, cancelable: true, composed: true});
-    lensIcon!.dispatchEvent(event);
-    await microtasksFinished();
+        // Even with context management enabled, Omnibox source resets restored
+        // tabs on cancel.
+        testProxy.element.contextManagementInComposeboxEnabled = true;
+        testProxy.element.composeboxSource = 'Omnibox';
+        testProxy.searchboxCallbackRouterRemote.setAimThreadRestoredTabs(
+            [restoredTab]);
+        await testProxy.searchboxCallbackRouterRemote.$.flushForTesting();
+        await microtasksFinished();
+        assertEquals(testProxy.element.aimThreadRestoredTabs.length, 1);
 
-    assertTrue(event.defaultPrevented);
-  });
+        input.value = 'draft query 2';
+        input.dispatchEvent(new Event('input'));
+        await microtasksFinished();
 
-  test('set and delete visual selection thumbnail', async () => {
-    createComposeboxElement(testProxy);
-    await microtasksFinished();
+        $$<HTMLElement>(
+            testProxy.element.getInputElement(), '#cancelIcon')!.click();
+        await microtasksFinished();
+        assertEquals(testProxy.element.aimThreadRestoredTabs.length, 0);
+      });
 
-    // Initially, carousel is not shown.
-    assertFalse(testProxy.element.hasAttribute('show-file-carousel_'));
+  test(
+      'suggestion activity link triggers navigation', async () => {
+        createComposeboxElement(testProxy);
+        await microtasksFinished();
 
-    // Set a thumbnail.
-    const thumbnailUrl = 'data:image/png;base64,sometestdata';
-    testProxy.searchboxCallbackRouterRemote.addFileContext(FAKE_TOKEN_STRING, {
-      fileName: 'Visual Selection',
-      mimeType: 'image/png',
-      imageDataUrl: thumbnailUrl,
-      isDeletable: true,
-      selectionTime: new Date(),
-    } as SelectedFileInfo);
-    await microtasksFinished();
+        const matches = [createSearchMatch()];
+        testProxy.searchboxCallbackRouterRemote.autocompleteResultChanged(
+            createAutocompleteResult({
+              queryId: testProxy.element.activeQueryId,
+              matches,
+              showAimActivityLink: true,
+            }));
+        await testProxy.searchboxCallbackRouterRemote.$.flushForTesting();
+        await microtasksFinished();
+        await testProxy.element.updateComplete;
 
-    // Assert thumbnail is shown.
-    assertTrue(testProxy.element.hasAttribute('show-file-carousel_'));
-    const fileCarousel = testProxy.element.$.carousel;
-    await microtasksFinished();
+        const suggestionActivity =
+            testProxy.element.shadowRoot.querySelector('#suggestionActivity');
+        assertTrue(!!suggestionActivity);
+        assertEquals(
+            suggestionActivity,
+            testProxy.element.$.composebox.lastElementChild);
+        const localizedLink =
+            suggestionActivity.querySelector('localized-link');
+        assertTrue(!!localizedLink);
+        const enterEvent = new KeyboardEvent('keydown', {
+          key: 'Enter',
+          bubbles: true,
+          cancelable: true,
+          composed: true,
+        });
+        localizedLink.dispatchEvent(enterEvent);
+        assertFalse(enterEvent.defaultPrevented);
 
-    assertEquals(fileCarousel.files.length, 1);
-    assertDeepEquals(fileCarousel.files[0]!.uuid, FAKE_TOKEN_STRING);
-    assertEquals(fileCarousel.files[0]!.dataUrl, thumbnailUrl);
-    assertTrue(fileCarousel.files[0]!.isDeletable);
+        const testUrl = 'about:blank?activity';
+        const anchor = document.createElement('a');
+        anchor.href = testUrl;
 
-    // Delete the thumbnail.
-    const fileThumbnail =
-        fileCarousel.shadowRoot.querySelector('cr-composebox-file-thumbnail');
-    assertTrue(!!fileThumbnail);
+        let preventDefaultCalled = false;
+        const linkClickedEvent = new CustomEvent('link-clicked', {
+          detail: {
+            event: {
+              preventDefault: () => {
+                preventDefaultCalled = true;
+              },
+              currentTarget: anchor,
+            },
+          },
+        });
+        localizedLink.dispatchEvent(linkClickedEvent);
 
-    const removeImgButton =
-        fileThumbnail.shadowRoot.querySelector<HTMLElement>('#removeImgButton');
-    removeImgButton!.click();
-    await microtasksFinished();
+        const url = await testProxy.handler.whenCalled('navigateUrl');
+        assertEquals(testUrl, url);
+        assertTrue(preventDefaultCalled);
+      });
 
-    // Assert thumbnail is removed.
-    assertEquals(testProxy.searchboxHandler.getCallCount('deleteContext'), 1);
-    const [idArg, fromChip] =
-        testProxy.searchboxHandler.getArgs('deleteContext')[0];
-    assertEquals(idArg, FAKE_TOKEN_STRING);
-    assertFalse(fromChip);
-    // The carousel is removed from the DOM when there are no files, so
-    // assert its absence.
-    assertFalse(!!testProxy.element.shadowRoot.querySelector('#carousel'));
-    assertFalse(testProxy.element.hasAttribute('show-file-carousel_'));
-  });
+  test(
+      'suggestion activity link hidden when suggestions are non canned',
+      async () => {
+        createComposeboxElement(testProxy);
+        await microtasksFinished();
 
-  test('setVisualSelectionThumbnail not deletable', async () => {
-    createComposeboxElement(testProxy);
-    await microtasksFinished();
+        const matches = [createSearchMatch()];
+        testProxy.searchboxCallbackRouterRemote.autocompleteResultChanged(
+            createAutocompleteResult({
+              queryId: testProxy.element.activeQueryId,
+              matches,
+              showAimActivityLink: false,
+            }));
+        await testProxy.searchboxCallbackRouterRemote.$.flushForTesting();
+        await microtasksFinished();
+        await testProxy.element.updateComplete;
 
-    // Set a thumbnail that is not deletable.
-    const thumbnailUrl = 'data:image/png;base64,sometestdata';
-    testProxy.searchboxCallbackRouterRemote.addFileContext(FAKE_TOKEN_STRING, {
-      fileName: 'Visual Selection',
-      mimeType: 'image/png',
-      imageDataUrl: thumbnailUrl,
-      isDeletable: false,
-      selectionTime: new Date(),
-    } as SelectedFileInfo);
-    await microtasksFinished();
+        const suggestionActivity =
+            testProxy.element.shadowRoot.querySelector('#suggestionActivity');
+        assertFalse(!!suggestionActivity);
+      });
 
-    // Assert thumbnail is shown.
-    assertTrue(testProxy.element.hasAttribute('show-file-carousel_'));
-    const fileCarousel = testProxy.element.$.carousel;
-    assertEquals(fileCarousel.files.length, 1);
-    assertFalse(fileCarousel.files[0]!.isDeletable);
 
-    // Assert delete button is not present.
-    const fileThumbnail =
-        fileCarousel.shadowRoot.querySelector('cr-composebox-file-thumbnail');
-    assertTrue(!!fileThumbnail);
-    const removeButton =
-        fileThumbnail.shadowRoot.querySelector<HTMLElement>('#removeImgButton');
-    assertEquals(null, removeButton);
-  });
+  test(
+      'cr-composebox-submit is not rendered when searchboxNextEnabled is true',
+      async () => {
+        createComposeboxElement(testProxy, {
+          searchboxNextEnabled: true,
+        });
+        await microtasksFinished();
 
-  test('session abandoned on esc click', async () => {
-    // Arrange.
-    loadTimeData.overrideValues({composeboxCloseByEscape: true});
-    createComposeboxElement(testProxy);
+        const composeboxSubmit =
+            testProxy.element.shadowRoot.querySelector('cr-composebox-submit');
 
-    testProxy.element.$.input.value = 'test';
-    testProxy.element.$.input.dispatchEvent(new Event('input'));
-    await microtasksFinished();
+        assertFalse(!!composeboxSubmit);
+      });
 
-    const whenCloseComposebox =
-        eventToPromise('close-composebox', testProxy.element);
+  test(
+      'cr-composebox-submit is rendered when searchboxLayoutMode is Compact',
+      async () => {
+        createComposeboxElement(testProxy, {
+          searchboxNextEnabled: true,
+        });
+        testProxy.element.searchboxLayoutMode = 'Compact';
+        const input =
+            testProxy.element.getInputElement()
+                .shadowRoot.querySelector<HTMLTextAreaElement>('#input')!;
+        input.value = 'test';
+        input.dispatchEvent(new Event('input'));
+        await microtasksFinished();
 
-    // Assert call occurs.
-    testProxy.element.$.composebox.dispatchEvent(
-        new KeyboardEvent('keydown', {key: 'Escape'}));
-    await microtasksFinished();
-    const event = await whenCloseComposebox;
-    assertEquals(event.detail.composeboxText, 'test');
-    assertEquals(testProxy.searchboxHandler.getCallCount('clearFiles'), 1);
-  });
+        const composeboxSubmit =
+            testProxy.element.shadowRoot.querySelector('cr-composebox-submit');
 
-  test('session abandoned on cancel button click', async () => {
-    // Arrange.
-    createComposeboxElement(testProxy);
+        assertTrue(!!composeboxSubmit);
+      });
 
-    await microtasksFinished();
+  test(
+      'cr-composebox-submit is not rendered when there is no input text',
+      async () => {
+        createComposeboxElement(testProxy, {
+          searchboxNextEnabled: true,
+        });
+        testProxy.element.searchboxLayoutMode = 'Compact';
+        const input =
+            testProxy.element.getInputElement()
+                .shadowRoot.querySelector<HTMLTextAreaElement>('#input')!;
+        input.value = '';
+        input.dispatchEvent(new Event('input'));
+        await microtasksFinished();
 
-    // Close composebox.
-    const whenCloseComposebox =
-        eventToPromise('close-composebox', testProxy.element);
-    const cancelIcon = $$<HTMLElement>(testProxy.element, '#cancelIcon');
-    cancelIcon!.click();
-    const event = await whenCloseComposebox;
-    assertEquals(event.detail.composeboxText, '');
-    assertEquals(testProxy.searchboxHandler.getCallCount('clearFiles'), 1);
-  });
+        const composeboxSubmit =
+            testProxy.element.shadowRoot.querySelector('cr-composebox-submit');
+
+        assertFalse(!!composeboxSubmit);
+      });
 
   test('submit button click leads to handler called', async () => {
-    createComposeboxElement(testProxy);
+    createComposeboxElement(testProxy, {
+      searchboxNextEnabled: true,
+    });
+    testProxy.element.searchboxLayoutMode = 'Compact';
+    await microtasksFinished();
     // Assert.
     assertEquals(
         testProxy.searchboxHandler.getCallCount('openAutocompleteMatch'), 0);
 
     // Arrange.
-    testProxy.element.$.input.value = 'test';
-    testProxy.element.$.input.dispatchEvent(new Event('input'));
-    const matches =
-        [createSearchMatchForTesting({allowedToBeDefaultMatch: true})];
+    const input = testProxy.element.getInputElement()
+                      .shadowRoot.querySelector<HTMLTextAreaElement>('#input')!;
+    input.value = 'test';
+    input.dispatchEvent(new Event('input'));
+    const matches = [createSearchMatch({allowedToBeDefaultMatch: true})];
     testProxy.searchboxCallbackRouterRemote.autocompleteResultChanged(
-        createAutocompleteResultForTesting({
+        createAutocompleteResult({
+          queryId: testProxy.element.activeQueryId,
           input: 'test',
           matches,
         }));
@@ -277,71 +486,25 @@ suite('NewTabPageComposeboxTest', () => {
         testProxy.searchboxHandler.getCallCount('openAutocompleteMatch'), 1);
   });
 
-  test('submit button is a no-op when disabled', async () => {
-    createComposeboxElement(testProxy);
-    assertEquals(testProxy.searchboxHandler.getCallCount('submitQuery'), 0);
-    assertEquals(
-        testProxy.searchboxHandler.getCallCount('openAutocompleteMatch'), 0);
-
-    // Arrange.
-    testProxy.element.$.input.value = '';
-    testProxy.element.$.input.dispatchEvent(new Event('input'));
-    await microtasksFinished();
-
-    // Assert submit is disabled.
-    const submitButton =
-        testProxy.element.shadowRoot.querySelector<HTMLElement>('#submitIcon');
-    assertTrue(submitButton!.hasAttribute('disabled'));
-
-    // Act.
-    getSubmitContainer(testProxy).click();
-    await microtasksFinished();
-
-    // Assert no calls were made.
-    assertEquals(testProxy.searchboxHandler.getCallCount('submitQuery'), 0);
-    assertEquals(
-        testProxy.searchboxHandler.getCallCount('openAutocompleteMatch'), 0);
-  });
-
-  test('empty input has disabled submit button', async () => {
-    createComposeboxElement(testProxy);
-
-    // Arrange.
-    testProxy.element.$.input.value = '';
-    testProxy.element.$.input.dispatchEvent(new Event('input'));
-    await microtasksFinished();
-
-    // Assert call cannot occur.
-    const submitButton =
-        testProxy.element.shadowRoot.querySelector<HTMLElement>('#submitIcon');
-    assertTrue(submitButton!.hasAttribute('disabled'));
-  });
-
-  test('submit button is disabled', async () => {
-    // Arrange.
-    testProxy.element.$.input.value = ' ';
-    testProxy.element.$.input.dispatchEvent(new Event('input'));
-    await microtasksFinished();
-
-    // Assert.
-    const submitButton =
-        testProxy.element.shadowRoot.querySelector<HTMLElement>('#submitIcon');
-    assertTrue(submitButton!.hasAttribute('disabled'));
-  });
-
   test('keydown submit only works for enter', async () => {
-    createComposeboxElement(testProxy);
+    createComposeboxElement(testProxy, {
+      searchboxNextEnabled: true,
+    });
+    testProxy.element.searchboxLayoutMode = 'Compact';
+    await microtasksFinished();
     // Assert.
     assertEquals(
         testProxy.searchboxHandler.getCallCount('openAutocompleteMatch'), 0);
 
     // Arrange.
-    testProxy.element.$.input.value = 'test';
-    testProxy.element.$.input.dispatchEvent(new Event('input'));
-    const matches =
-        [createSearchMatchForTesting({allowedToBeDefaultMatch: true})];
+    const input = testProxy.element.getInputElement()
+                      .shadowRoot.querySelector<HTMLTextAreaElement>('#input')!;
+    input.value = 'test';
+    input.dispatchEvent(new Event('input'));
+    const matches = [createSearchMatch({allowedToBeDefaultMatch: true})];
     testProxy.searchboxCallbackRouterRemote.autocompleteResultChanged(
-        createAutocompleteResultForTesting({
+        createAutocompleteResult({
+          queryId: testProxy.element.activeQueryId,
           input: 'test',
           matches: matches,
         }));
@@ -352,8 +515,9 @@ suite('NewTabPageComposeboxTest', () => {
       shiftKey: true,
       bubbles: true,
       cancelable: true,
+      composed: true,
     });
-    testProxy.element.$.input.dispatchEvent(shiftEnterEvent);
+    input.dispatchEvent(shiftEnterEvent);
     await microtasksFinished();
 
     // Assert.
@@ -364,8 +528,9 @@ suite('NewTabPageComposeboxTest', () => {
       key: 'Enter',
       bubbles: true,
       cancelable: true,
+      composed: true,
     });
-    testProxy.element.$.input.dispatchEvent(enterEvent);
+    input.dispatchEvent(enterEvent);
     await microtasksFinished();
 
     // Assert call occurs.
@@ -373,482 +538,1253 @@ suite('NewTabPageComposeboxTest', () => {
         testProxy.searchboxHandler.getCallCount('openAutocompleteMatch'), 1);
   });
 
-  test('navigates matches with ArrowDown and ArrowUp', async () => {
+  test('Realbox keepMenuOpenOnTabSelect reads from loadTimeData', () => {
+    loadTimeData.overrideValues({
+      keepMenuOpenOnTabSelectForRealbox: false,
+    });
     createComposeboxElement(testProxy);
-    const input = testProxy.element.$.input;
-    const matchesElement = testProxy.element.$.matches;
+    assertFalse(testProxy.element.keepMenuOpenOnTabSelect);
 
-    // Verify navigation is blocked when no matches are available.
-    testProxy.searchboxCallbackRouterRemote.autocompleteResultChanged(
-        createAutocompleteResultForTesting({matches: []}));
-    await testProxy.searchboxCallbackRouterRemote.$.flushForTesting();
-
-    input.dispatchEvent(
-        new KeyboardEvent('keydown', {key: 'ArrowDown', bubbles: true}));
-    await microtasksFinished();
-    assertEquals(-1, matchesElement.selectedMatchIndex);
-
-    // Populate matches for testing.
-    const matches = [
-      createSearchMatchForTesting({fillIntoEdit: 'test1'}),
-      createSearchMatchForTesting({fillIntoEdit: 'test2'}),
-    ];
-    testProxy.searchboxCallbackRouterRemote.autocompleteResultChanged(
-        createAutocompleteResultForTesting({matches}));
-    await testProxy.searchboxCallbackRouterRemote.$.flushForTesting();
-    await microtasksFinished();
-
-    // Verify navigation is blocked when focus is in input but dropdown is
-    // hidden.
-    input.focus();
-    testProxy.searchboxCallbackRouterRemote.autocompleteResultChanged(
-        createAutocompleteResultForTesting({matches: []}));
-    await testProxy.searchboxCallbackRouterRemote.$.flushForTesting();
-    await microtasksFinished();
-    input.dispatchEvent(
-        new KeyboardEvent('keydown', {key: 'ArrowDown', bubbles: true}));
-    await microtasksFinished();
-    assertEquals(-1, matchesElement.selectedMatchIndex);
-
-    testProxy.searchboxCallbackRouterRemote.autocompleteResultChanged(
-        createAutocompleteResultForTesting({matches}));
-    await testProxy.searchboxCallbackRouterRemote.$.flushForTesting();
-    await microtasksFinished();
-
-    // Verify navigation is blocked when key modifiers are present.
-    input.dispatchEvent(new KeyboardEvent(
-        'keydown', {key: 'ArrowDown', ctrlKey: true, bubbles: true}));
-    await microtasksFinished();
-    assertEquals(-1, matchesElement.selectedMatchIndex);
-
-    // Verify normal navigation when all guard conditions are met.
-    input.dispatchEvent(
-        new KeyboardEvent('keydown', {key: 'ArrowDown', bubbles: true}));
-    await microtasksFinished();
-    assertEquals(0, matchesElement.selectedMatchIndex);
-
-    input.dispatchEvent(
-        new KeyboardEvent('keydown', {key: 'ArrowDown', bubbles: true}));
-    await microtasksFinished();
-    assertEquals(1, matchesElement.selectedMatchIndex);
-
-    input.dispatchEvent(
-        new KeyboardEvent('keydown', {key: 'ArrowUp', bubbles: true}));
-    await microtasksFinished();
-    assertEquals(0, matchesElement.selectedMatchIndex);
+    loadTimeData.overrideValues({
+      keepMenuOpenOnTabSelectForRealbox: true,
+    });
+    assertTrue(testProxy.element.keepMenuOpenOnTabSelect);
   });
 
-  test('selects first or last match with PageUp and PageDown', async () => {
-    createComposeboxElement(testProxy);
-    const input = testProxy.element.$.input;
-    const matchesElement = testProxy.element.$.matches;
-
-    // Verify navigation is blocked when no matches are available.
-    testProxy.searchboxCallbackRouterRemote.autocompleteResultChanged(
-        createAutocompleteResultForTesting({matches: []}));
-    await testProxy.searchboxCallbackRouterRemote.$.flushForTesting();
-
-    input.dispatchEvent(
-        new KeyboardEvent('keydown', {key: 'PageDown', bubbles: true}));
-    await microtasksFinished();
-    assertEquals(-1, matchesElement.selectedMatchIndex);
-
-    const matches = [
-      createSearchMatchForTesting({fillIntoEdit: 'test1'}),
-      createSearchMatchForTesting({fillIntoEdit: 'test2'}),
-      createSearchMatchForTesting({fillIntoEdit: 'test3'}),
-    ];
-    testProxy.searchboxCallbackRouterRemote.autocompleteResultChanged(
-        createAutocompleteResultForTesting({matches}));
-    await testProxy.searchboxCallbackRouterRemote.$.flushForTesting();
-    await microtasksFinished();
-
-    // Verify navigation is blocked when key modifiers are present.
-    input.dispatchEvent(new KeyboardEvent(
-        'keydown', {key: 'PageDown', altKey: true, bubbles: true}));
-    await microtasksFinished();
-    assertEquals(-1, matchesElement.selectedMatchIndex);
-
-    // Verify navigation to the last and first match.
-    // PageDown selects the last match.
-    input.dispatchEvent(
-        new KeyboardEvent('keydown', {key: 'PageDown', bubbles: true}));
-    await microtasksFinished();
-    assertEquals(2, matchesElement.selectedMatchIndex);
-
-    // PageUp selects the first match.
-    input.dispatchEvent(
-        new KeyboardEvent('keydown', {key: 'PageUp', bubbles: true}));
-    await microtasksFinished();
-    assertEquals(0, matchesElement.selectedMatchIndex);
-  });
-
-  test('Tab behavior when focus is in input', async () => {
-    createComposeboxElement(testProxy);
-    const input = testProxy.element.$.input;
-    const matchesElement = testProxy.element.$.matches;
-
-    // Populate matches and select the first one.
-    const matches = [createSearchMatchForTesting()];
-    testProxy.searchboxCallbackRouterRemote.autocompleteResultChanged(
-        createAutocompleteResultForTesting({matches}));
-    await testProxy.searchboxCallbackRouterRemote.$.flushForTesting();
-
-    matchesElement.selectNext();
-    assertEquals(0, matchesElement.selectedMatchIndex);
-
-    // Ensure focus is in the input.
-    input.focus();
-
-    // Verify Shift+Tab unselects the match.
-    input.dispatchEvent(new KeyboardEvent(
-        'keydown', {key: 'Tab', shiftKey: true, bubbles: true}));
-    await microtasksFinished();
-    assertEquals(-1, matchesElement.selectedMatchIndex);
-
-    // Verify Tab accepts the Smart Compose hint when available.
-    loadTimeData.overrideValues({composeboxSmartComposeEnabled: true});
-    (testProxy.element as any).smartComposeEnabled_ = true;
-    input.value = 'tes';
-    input.dispatchEvent(new Event('input'));
-    const hint = 't';
-
-    testProxy.searchboxCallbackRouterRemote.autocompleteResultChanged(
-        createAutocompleteResultForTesting({
-          input: 'tes',
-          matches,
-          smartComposeInlineHint: hint,
-        }));
-    await testProxy.searchboxCallbackRouterRemote.$.flushForTesting();
-
-    const tabEvent = new KeyboardEvent(
-        'keydown', {key: 'Tab', bubbles: true, cancelable: true});
-    input.dispatchEvent(tabEvent);
-    await microtasksFinished();
-
-    assertEquals('test', input.value);
-    assertTrue(tabEvent.defaultPrevented);
-  });
-
-  test('Tab behavior in matches list bypasses input focus check', async () => {
-    createComposeboxElement(testProxy);
-    const input = testProxy.element.$.input;
-    const matchesElement = testProxy.element.$.matches;
-
-    // Move focus away from the input so it bypasses input focus check.
-    input.blur();
-    matchesElement.focus();
-    assertTrue(input !== testProxy.element.shadowRoot.activeElement);
-
-    // Verify Tab is ignored when no matches are available.
-    testProxy.searchboxCallbackRouterRemote.autocompleteResultChanged(
-        createAutocompleteResultForTesting({matches: []}));
-    await testProxy.searchboxCallbackRouterRemote.$.flushForTesting();
-
-    const emptyEvent = new KeyboardEvent(
-        'keydown', {key: 'Tab', bubbles: true, cancelable: true});
-    matchesElement.dispatchEvent(emptyEvent);
-    await microtasksFinished();
-    assertFalse(emptyEvent.defaultPrevented);
-
-    // Populate matches.
-    const matches = [
-      createSearchMatchForTesting(
-          {fillIntoEdit: 'match1', supportsDeletion: false}),
-      createSearchMatchForTesting(
-          {fillIntoEdit: 'match2', supportsDeletion: false}),
-    ];
-    testProxy.searchboxCallbackRouterRemote.autocompleteResultChanged(
-        createAutocompleteResultForTesting({matches}));
-    await testProxy.searchboxCallbackRouterRemote.$.flushForTesting();
-    await microtasksFinished();
-
-    // Verify Tab is ignored when modifiers are present.
-    const modifierEvent = new KeyboardEvent(
-        'keydown',
-        {key: 'Tab', ctrlKey: true, bubbles: true, cancelable: true});
-    matchesElement.dispatchEvent(modifierEvent);
-    await microtasksFinished();
-    assertFalse(modifierEvent.defaultPrevented);
-
-    // Select the last match.
-    input.focus();
-    input.dispatchEvent(
-        new KeyboardEvent('keydown', {key: 'ArrowUp', bubbles: true}));
-    await microtasksFinished();
-    assertEquals(1, matchesElement.selectedMatchIndex);
-
-    // Move focus back to matches element to bypass the input block.
-    input.blur();
-    matchesElement.focus();
-    assertTrue(input !== testProxy.element.shadowRoot.activeElement);
-
-    // Verify normal Tab behavior unselects the last match.
-    const normalTabEvent = new KeyboardEvent(
-        'keydown', {key: 'Tab', bubbles: true, cancelable: true});
-    matchesElement.dispatchEvent(normalTabEvent);
-    await microtasksFinished();
-
-    // Verify the match is unselected.
-    assertEquals(-1, matchesElement.selectedMatchIndex);
-    // Default behavior is not prevented, allowing focus to move.
-    assertFalse(normalTabEvent.defaultPrevented);
-  });
-
-
-  test('clear button title changes with input', async () => {
-    createComposeboxElement(testProxy);
-    assertEquals(
-        testProxy.element.$.cancelIcon.getAttribute('title'),
-        loadTimeData.getString('composeboxCancelButtonTitle'));
-    // Arrange.
-    testProxy.element.$.input.value = 'Test';
-    testProxy.element.$.input.dispatchEvent(new Event('input'));
-    await microtasksFinished();
-
-    // Assert.
-    assertEquals(
-        testProxy.element.$.cancelIcon.getAttribute('title'),
-        loadTimeData.getString('composeboxCancelButtonTitleInput'));
-  });
-
-  test('isCollapsible attribute sets expanding state when true', async () => {
-    createComposeboxElement(testProxy);
-    const collapsibleBox = testProxy.element;
-    (collapsibleBox as any).isCollapsible = true;
-    document.body.appendChild(collapsibleBox);
-    await collapsibleBox.updateComplete;
-
-    const collapsibleInput = collapsibleBox.$.input;
-    collapsibleBox.$.composebox.dispatchEvent(new FocusEvent('focusin'));
-    await collapsibleBox.updateComplete;
-    assertTrue(
-        collapsibleBox.hasAttribute('expanding_'),
-        'Collapsible should be expanded initially due to focus event');
-
-    collapsibleBox.$.composebox.dispatchEvent(
-        new FocusEvent('focusout', {relatedTarget: document.body}));
-    await collapsibleBox.updateComplete;
-    assertFalse(
-        collapsibleBox.hasAttribute('expanding_'),
-        'Collapsible should collapse on blur without text');
-
-    collapsibleBox.$.composebox.dispatchEvent(new FocusEvent('focusin'));
-    await collapsibleBox.updateComplete;
-    assertTrue(
-        collapsibleBox.hasAttribute('expanding_'),
-        'Collapsible should expand on focus');
-
-    // Set text and re-test blur logic
-    collapsibleInput.value = 'some text';
-    collapsibleInput.dispatchEvent(new Event('input'));
-    await collapsibleBox.updateComplete;
-
-    collapsibleBox.$.composebox.dispatchEvent(
-        new FocusEvent('focusout', {relatedTarget: document.body}));
-    await collapsibleBox.updateComplete;
-    assertTrue(
-        collapsibleBox.hasAttribute('expanding_'),
-        'Collapsible should stay expanded on blur with text');
-  });
-
-  test('isCollapsible attribute sets expanded state with file', async () => {
-    createComposeboxElement(testProxy);
-    (testProxy.element as any).isCollapsible = true;
-    await microtasksFinished();
-
-    testProxy.element.$.composebox.dispatchEvent(new FocusEvent('focusin'));
-    await testProxy.element.updateComplete;
-    assertTrue(
-        testProxy.element.hasAttribute('expanding_'),
-        'Collapsible should be expanded initially due to focus event');
-
-    // Initially, carousel is not shown.
-    assertFalse(testProxy.element.hasAttribute('show-file-carousel_'));
-
-    // Set a thumbnail.
-    const thumbnailUrl = 'data:image/png;base64,sometestdata';
-    testProxy.searchboxCallbackRouterRemote.addFileContext(FAKE_TOKEN_STRING, {
-      fileName: 'Visual Selection',
-      mimeType: 'image/png',
-      imageDataUrl: thumbnailUrl,
-      isDeletable: true,
-      selectionTime: new Date(),
-    } as SelectedFileInfo);
-    await microtasksFinished();
-
-    // Assert thumbnail is shown.
-    assertTrue(testProxy.element.hasAttribute('show-file-carousel_'));
-    const fileCarousel = testProxy.element.$.carousel;
-    await microtasksFinished();
-
-    testProxy.element.$.composebox.dispatchEvent(
-        new FocusEvent('focusout', {relatedTarget: document.body}));
-    await testProxy.element.updateComplete;
-    assertTrue(
-        testProxy.element.hasAttribute('expanding_'),
-        'Collapsible should remain expanded on blur with file');
-
-    // Delete the thumbnail.
-    const fileThumbnail =
-        fileCarousel.shadowRoot.querySelector('cr-composebox-file-thumbnail');
-    assertTrue(!!fileThumbnail);
-
-    const removeImgButton =
-        fileThumbnail.shadowRoot.querySelector<HTMLElement>('#removeImgButton');
-    removeImgButton!.click();
-    await microtasksFinished();
-
-    // Focus the composebox again.
-    testProxy.element.$.composebox.dispatchEvent(new FocusEvent('focusin'));
-    await testProxy.element.updateComplete;
-    assertTrue(
-        testProxy.element.hasAttribute('expanding_'),
-        'Collapsible should still expand when focused in');
-
-    // Blur the composebox again.
-    testProxy.element.$.composebox.dispatchEvent(
-        new FocusEvent('focusout', {relatedTarget: document.body}));
-    await testProxy.element.updateComplete;
-    assertFalse(
-        testProxy.element.hasAttribute('expanding_'),
-        'Collapsible should collapse on blur with no file');
-  });
-
-  test('isCollapsible attribute sets expanded state when false', async () => {
-    createComposeboxElement(testProxy);
-    const collapsibleBox = testProxy.element;
-    const collapsibleInput = collapsibleBox.$.input;
-    (collapsibleBox as any).isCollapsible = false;
-    await collapsibleBox.updateComplete;
-
-    // Blur the input first, since connectedCallback focuses it by default. This
-    // ensures the component is in a state where it can be collapsed.
-    collapsibleInput.blur();
-    await collapsibleBox.updateComplete;
-
-    assertTrue(
-        collapsibleBox.hasAttribute('expanding_'),
-        'Non-collapsible should be expanded');
-  });
-
-  test('collapsible composebox collapses after query submitted', async () => {
-    createComposeboxElement(testProxy);
-    const collapsibleBox = testProxy.element;
-    const collapsibleInput = collapsibleBox.$.input;
-    (collapsibleBox as any).isCollapsible = true;
-    await collapsibleBox.updateComplete;
-
-    collapsibleInput.focus();
-    collapsibleInput.value = 'some text';
-    collapsibleInput.dispatchEvent(new Event('input'));
-    await collapsibleBox.updateComplete;
-    assertTrue(
-        collapsibleBox.hasAttribute('expanding_'),
-        'Collapsible should be expanded before submit');
-
-    // Mock an autocomplete result to allow submission.
-    const matches =
-        [createSearchMatchForTesting({allowedToBeDefaultMatch: true})];
-    testProxy.searchboxCallbackRouterRemote.autocompleteResultChanged(
-        createAutocompleteResultForTesting({
-          input: 'some text',
-          matches,
-        }));
-    await testProxy.searchboxCallbackRouterRemote.$.flushForTesting();
-    await collapsibleBox.updateComplete;
-
-    // Submit query.
-    const submit = collapsibleBox.shadowRoot.querySelector<HTMLElement>(
-        '#submitContainer');
-    assertTrue(!!submit);
-    submit.click();
-    await collapsibleBox.updateComplete;
-    await microtasksFinished();
-
-    // Submit container should be disabled.
-    assertStyle(getSubmitContainer(testProxy), 'cursor', 'not-allowed');
-    assertEquals('', collapsibleInput.value, 'Input should be cleared');
-  });
-
-  test('onInputStateChanged updates inputState', async () => {
-    createComposeboxElement(testProxy);
-    const inputState = {
-      allowedModels: [],
-      allowedTools: [],
-      allowedInputTypes: [],
-      activeModel: 0,
-      activeTool: 0,
-      disabledModels: [],
-      disabledTools: [],
-      disabledInputTypes: [],
-      inputTypeConfigs: [],
-      toolConfigs: [],
-      modelConfigs: [],
-      toolsSectionConfig: null,
-      modelSectionConfig: null,
-      hintText: '',
-      maxInstances: {},
-      maxTotalInputs: 0,
-    } as InputState;
-    testProxy.searchboxCallbackRouterRemote.onInputStateChanged(inputState);
-    await microtasksFinished();
-    assertDeepEquals((testProxy.element as any).inputState_, inputState);
-  });
-
-  test('setDefaultModel uses activeModel from backend', async () => {
+  test('Realbox keepMenuOpenForMultiSelection gating behavior', async () => {
     createComposeboxElement(testProxy);
 
-    const inputState = Object.assign({}, mockInputState, {
-      allowedModels: [ModelMode.kGeminiRegular, ModelMode.kGeminiPro],
-      activeModel: ModelMode.kGeminiPro,
-      modelConfigs: [
-        {
-          model: ModelMode.kGeminiRegular,
-          aimUrlParams: [],
-          menuLabel: 'Regular',
-          hintText: 'Hint Regular',
+    let openMenuCalled = false;
+    testProxy.element.getContextEntrypointElement = () => {
+      return {
+        openMenuForMultiSelection: () => {
+          openMenuCalled = true;
         },
-        {
-          model: ModelMode.kGeminiPro,
-          aimUrlParams: [{paramKey: 'xyz', paramValue: '1'}],
-          menuLabel: 'Pro',
-          hintText: 'Hint Pro',
-        },
-      ],
-      modelSectionConfig: null,
+      } as ContextualEntrypointAndMenuElement;
+    };
+
+    // Case 1: `contextManagementEnabled`= true,
+    // `keepMenuOpenOnTabSelectForRealbox` = false -> returns early
+    // and does not keep menu open.
+    testProxy.element.contextManagementInComposeboxEnabled = true;
+    loadTimeData.overrideValues({
+      keepMenuOpenOnTabSelectForRealbox: false,
+    });
+    openMenuCalled = false;
+    await testProxy.element.keepMenuOpenForMultiSelection();
+    assertFalse(openMenuCalled);
+
+    // Case 2: `contextManagementEnabled = true`,
+    // `keepMenuOpenOnTabSelectForRealbox = true` -> keeps menu open
+    loadTimeData.overrideValues({
+      keepMenuOpenOnTabSelectForRealbox: true,
+    });
+    openMenuCalled = false;
+    await testProxy.element.keepMenuOpenForMultiSelection();
+    assertTrue(openMenuCalled);
+
+    // Case 3: `contextManagementEnabled = false` (!`contextMenu`) ->
+    // keeps menu open regardless of `keepOpen` flag
+    testProxy.element.contextManagementInComposeboxEnabled = false;
+    loadTimeData.overrideValues({
+      keepMenuOpenOnTabSelectForRealbox: false,
+    });
+    openMenuCalled = false;
+    await testProxy.element.keepMenuOpenForMultiSelection();
+    assertTrue(openMenuCalled);
+  });
+
+  test(
+      'tool chip uses Clank layout for ImageGen and Canvas on Android',
+      async () => {
+        createComposeboxElement(testProxy, {
+          searchboxNextEnabled: true,
+        });
+        testProxy.element.searchboxLayoutMode = 'Compact';
+        testProxy.element.inToolMode = true;
+
+        try {
+          // Guard off: ImageGen renders the legacy layout.
+          loadTimeData.overrideValues({
+            isAndroid: false,
+            useSearchboxConfigIconIds: false,
+          });
+          testProxy.searchboxCallbackRouterRemote.onInputStateChanged(
+              new MockInputState({activeTool: ToolMode.kImageGen}));
+          await testProxy.searchboxCallbackRouterRemote.$.flushForTesting();
+          await microtasksFinished();
+
+          let chip = testProxy.element.shadowRoot
+                         .querySelector<ComposeboxToolChipElement>(
+                             '#toolChipsContainer cr-composebox-tool-chip');
+          assertTrue(
+              !!chip!.shadowRoot.querySelector('#leftCloseIcon'),
+              'ImageGen should render the legacy layout when isAndroid is' +
+                  ' false');
+          assertEquals(
+              'composebox:nanoBanana-custom',
+              chip!.shadowRoot.querySelector<CrIconElement>('.tool-icon')!.icon,
+              'ImageGen should keep the legacy banana icon when isAndroid is' +
+                  ' false');
+
+          // Guard on: ImageGen and Canvas render the Clank layout.
+          loadTimeData.overrideValues({isAndroid: true});
+          testProxy.searchboxCallbackRouterRemote.onInputStateChanged(
+              new MockInputState({activeTool: ToolMode.kImageGen}));
+          await testProxy.searchboxCallbackRouterRemote.$.flushForTesting();
+          await microtasksFinished();
+
+          chip = testProxy.element.shadowRoot
+                     .querySelector<ComposeboxToolChipElement>(
+                         '#toolChipsContainer cr-composebox-tool-chip');
+          assertTrue(
+              !!chip!.shadowRoot.querySelector('.chip-close-icon'),
+              'ImageGen should render the Clank close icon when isAndroid is' +
+                  ' true');
+          assertEquals(
+              'composebox:nanoBanana-clank',
+              chip!.shadowRoot
+                  .querySelector<CrIconElement>('.chip-leading-icon')!.icon,
+              'ImageGen should use the Clank banana icon when isAndroid is' +
+                  ' true');
+
+          testProxy.searchboxCallbackRouterRemote.onInputStateChanged(
+              new MockInputState({activeTool: ToolMode.kCanvas}));
+          await testProxy.searchboxCallbackRouterRemote.$.flushForTesting();
+          await microtasksFinished();
+
+          chip = testProxy.element.shadowRoot
+                     .querySelector<ComposeboxToolChipElement>(
+                         '#toolChipsContainer cr-composebox-tool-chip');
+          assertTrue(
+              !!chip!.shadowRoot.querySelector('.chip-close-icon'),
+              'Canvas should render the Clank close icon when isAndroid is' +
+                  ' true');
+        } finally {
+          loadTimeData.overrideValues({
+            isAndroid: false,
+            useSearchboxConfigIconIds: true,
+          });
+        }
+      });
+
+  // Required to test how the voice chips are integrated into NTP html
+  // (event listeners, id's, classes, etc.):
+  suite('voice search', () => {
+    setup(async () => {
+      const crWindowProxy = TestMock.fromClass(CrWindowProxy);
+      crWindowProxy.setResultFor('hasWebkitSpeechRecognition', true);
+      crWindowProxy.setResultMapperFor('createSpeechRecognition', () => {
+        const mock = new EventTarget() as unknown as
+            ReturnType<typeof CrWindowProxy.prototype.createSpeechRecognition>;
+        mock.abort = () => {};
+        mock.start = () => {};
+        mock.stop = () => {};
+        return mock;
+      });
+      crWindowProxy.setResultMapperFor(
+          'matchMedia', (query: string) => window.matchMedia(query));
+      CrWindowProxy.setInstance(crWindowProxy);
+
+      testProxy.searchboxHandler.setPromiseResolveFor('getPageClassification', {
+        metricSource: 'NTP_COMPOSEBOX',
+      });
+
+      createComposeboxElement(testProxy);
+      testProxy.element.showVoiceSearch = true;
+      await testProxy.element.updateComplete;
     });
 
-    testProxy.searchboxCallbackRouterRemote.onInputStateChanged(inputState);
-    await testProxy.searchboxCallbackRouterRemote.$.flushForTesting();
-    await microtasksFinished();
+    test(
+        'background is opaque when energy effect is enabled during voice search',
+        async () => {
+          // Enter voice search mode with static energy effect enabled.
+          testProxy.element.energyEffectEnabled = true;
+          testProxy.element.energyEffectAnimationEnabled = false;
+          testProxy.element.isListening = true;
+          testProxy.element.inVoiceSearchMode = true;
+          await testProxy.element.updateComplete;
 
-    testProxy.element.setDefaultModel();
+          const animatedGlow = testProxy.element.shadowRoot
+                                   .querySelector<SearchAnimatedGlowElement>(
+                                       'search-animated-glow');
+          assertTrue(!!animatedGlow);
+          await animatedGlow.updateComplete;
 
-    assertEquals(
-        testProxy.searchboxHandler.getCallCount('setActiveModelMode'), 1);
-    const arg = testProxy.searchboxHandler.getArgs('setActiveModelMode')[0];
-    assertEquals(arg, ModelMode.kGeminiPro);
+          // Verify that search-animated-glow preserves 'display: contents' and
+          // isn't forced to 'display: block' / 'position: absolute'
+          const computedStyle = window.getComputedStyle(animatedGlow);
+          assertEquals(
+              'contents', computedStyle.display,
+              'search-animated-glow should be display: contents during voice search to preserve layout');
+          assertNotEquals(
+              'absolute', computedStyle.position,
+              'search-animated-glow should not be absolute during voice search');
+        });
+
+    test(
+        'voice search button tab order precedes cancel button' +
+            ' and context entrypoint',
+        () => {
+          const composeboxInput =
+              testProxy.element.shadowRoot.querySelector('cr-composebox-input');
+          assertTrue(!!composeboxInput);
+
+          const voiceSearchButton =
+              testProxy.element.shadowRoot.querySelector('#voiceSearchButton');
+          assertTrue(!!voiceSearchButton);
+          assertEquals(
+              'action-buttons', voiceSearchButton.getAttribute('slot'));
+
+          const input = composeboxInput.shadowRoot.querySelector('#input');
+          assertTrue(!!input);
+
+          const actionButtonsSlot = composeboxInput.shadowRoot.querySelector(
+              'slot[name="action-buttons"]');
+          assertTrue(!!actionButtonsSlot);
+
+          const cancelContainer =
+              composeboxInput.shadowRoot.querySelector('#cancelContainer');
+          assertTrue(!!cancelContainer);
+
+          const contextEntrypoint =
+              testProxy.element.shadowRoot.querySelector('#contextEntrypoint');
+          assertTrue(!!contextEntrypoint);
+
+          // Assert accessibility tabbing order:
+          // Verify #input comes BEFORE actionButtonsSlot (Voice Search)
+          assertTrue(
+              (input.compareDocumentPosition(actionButtonsSlot) &
+               Node.DOCUMENT_POSITION_FOLLOWING) !== 0);
+
+          // Verify actionButtonsSlot (Voice Search) comes
+          // BEFORE cancelContainer (Clear "X")
+          assertTrue(
+              (actionButtonsSlot.compareDocumentPosition(cancelContainer) &
+               Node.DOCUMENT_POSITION_FOLLOWING) !== 0);
+
+          // Verify composeboxInput (Voice Search + Clear)
+          // comes BEFORE contextEntrypoint (+)
+          assertTrue(
+              (composeboxInput.compareDocumentPosition(contextEntrypoint) &
+               Node.DOCUMENT_POSITION_FOLLOWING) !== 0);
+        });
+
+
+    async function enterVoiceSearchMode() {
+      const voiceSearchButton =
+          testProxy.element.shadowRoot.querySelector<HTMLElement>(
+              '#voiceSearchButton');
+      assertTrue(!!voiceSearchButton);
+      voiceSearchButton.click();
+      await microtasksFinished();
+      await testProxy.element.updateComplete;
+    }
+
+    async function submitVoiceSearch() {
+      const voiceSearch = testProxy.element.shadowRoot.querySelector(
+          'cr-composebox-voice-search');
+      assertTrue(!!voiceSearch);
+
+      const mockVoiceSearch = voiceSearch as unknown as {
+        finalResult_: string,
+        transcript_: string,
+      };
+      mockVoiceSearch.finalResult_ = 'test query';
+      mockVoiceSearch.transcript_ = 'test query';
+      voiceSearch.requestUpdate();
+      await voiceSearch.updateComplete;
+
+      const submitButton =
+          voiceSearch.shadowRoot.querySelector('cr-composebox-submit');
+      assertTrue(!!submitButton);
+      await submitButton.updateComplete;
+
+      const submitContainer = submitButton.$.submitContainer;
+      submitContainer.click();
+
+      await microtasksFinished();
+      await testProxy.element.updateComplete;
+      await testProxy.searchboxHandler.whenCalled('submitQuery');
+    }
+
+    test(
+        'voice error scrim is absolute when not hidden; display none otherwise',
+        async () => {
+          // When no error: errorScrim should be absent:
+          let errorScrim =
+              testProxy.element.shadowRoot.querySelector('#errorScrim');
+          assertFalse(!!errorScrim);
+
+          // When error: errorScrim is shown, must be position absolute:
+          testProxy.element.inVoiceSearchMode = true;
+          testProxy.element.errorMessage = 'Network error';
+          await testProxy.element.updateComplete;
+
+          errorScrim =
+              testProxy.element.shadowRoot.querySelector('#errorScrim');
+          assertTrue(!!errorScrim);
+          assertEquals(
+              'absolute', window.getComputedStyle(errorScrim).position);
+
+          // When dismissed (hidden again):
+          const shadowRoot = errorScrim.shadowRoot;
+          assertTrue(!!shadowRoot);
+          if (!shadowRoot) {
+            return;
+          }
+          const dismissErrorButton =
+              shadowRoot.querySelector<HTMLElement>('#dismissErrorButton');
+          assertTrue(!!dismissErrorButton);
+          dismissErrorButton.click();
+          await microtasksFinished();
+          await testProxy.element.updateComplete;
+
+          errorScrim =
+              testProxy.element.shadowRoot.querySelector('#errorScrim');
+          // Equivalent to checking 'display none':
+          assertFalse(!!errorScrim);
+        });
+
+    test('toolchip and image added, then removed in voice search', async () => {
+      // Add tool chip:
+      testProxy.element.contextMenuEnabled = true;
+      testProxy.element.inToolMode = true;
+      testProxy.element.voiceSearchCoherenceEnabled = true;
+
+      // Add image:
+      const thumbnailUrl = 'data:image/png;base64,sometestdata';
+      const testToken = '12345678901234567890123456789012';
+      testProxy.searchboxCallbackRouterRemote.addFileContext(testToken, {
+        fileName: 'test.png',
+        mimeType: 'image/png',
+        imageDataUrl: thumbnailUrl,
+        isDeletable: true,
+        selectionTime: new Date(),
+      } as SelectedFileInfo);
+      await testProxy.searchboxCallbackRouterRemote.$.flushForTesting();
+      await microtasksFinished();
+      await testProxy.element.updateComplete;
+
+      // Enter voice search mode:
+      await enterVoiceSearchMode();
+
+      // Ensure carousel and toolchip are visible in voice search:
+      const animatedGlow =
+          testProxy.element.shadowRoot.querySelector('search-animated-glow');
+      assertTrue(!!animatedGlow);
+      const voiceCarouselContainer =
+          animatedGlow.querySelector('#voiceCarouselContainer');
+      assertTrue(!!voiceCarouselContainer);
+      const voiceCarousel =
+          voiceCarouselContainer.querySelector('#voiceSearchCarousel');
+      assertTrue(!!voiceCarousel);
+      const voiceToolChip =
+          animatedGlow.querySelector('#voiceToolChipsContainer');
+      assertTrue(!!voiceToolChip);
+
+      // Verify CSS order
+      assertFalse(voiceCarousel.classList.contains('top'));
+      assertEquals('2', window.getComputedStyle(voiceCarouselContainer).order);
+      assertEquals('3', window.getComputedStyle(voiceToolChip).order);
+      const recordingWave =
+          animatedGlow.shadowRoot.querySelector('#recordingWave');
+      assertTrue(!!recordingWave);
+      assertEquals('1', window.getComputedStyle(recordingWave).order);
+
+      // Remove image:
+      const shadowRoot = voiceCarousel.shadowRoot;
+      assertTrue(!!shadowRoot);
+      if (!shadowRoot) {
+        return;
+      }
+      const fileThumbnail =
+          shadowRoot.querySelector('cr-composebox-file-thumbnail');
+      assertTrue(!!fileThumbnail);
+      const removeImgButton =
+          fileThumbnail.shadowRoot.querySelector<HTMLElement>(
+              '#removeImgButton');
+      removeImgButton!.click();
+      await microtasksFinished();
+      await testProxy.element.updateComplete;
+      assertEquals(0, testProxy.element.attachedContext.size);
+
+      // Remove toolchip:
+      testProxy.element.inToolMode = false;
+      await testProxy.element.updateComplete;
+      assertFalse(!!animatedGlow.querySelector('#voiceToolChipsContainer'));
+    });
+
+    test('remove image but submit toolchip in voice search mode', async () => {
+      // Add tool chip and image
+      testProxy.element.contextMenuEnabled = true;
+      testProxy.element.inToolMode = true;
+      testProxy.element.voiceSearchCoherenceEnabled = true;
+      const thumbnailUrl = 'data:image/png;base64,sometestdata';
+      const testToken = '12345678901234567890123456789012';
+      testProxy.searchboxCallbackRouterRemote.addFileContext(testToken, {
+        fileName: 'test.png',
+        mimeType: 'image/png',
+        imageDataUrl: thumbnailUrl,
+        isDeletable: true,
+        selectionTime: new Date(),
+      } as SelectedFileInfo);
+      await testProxy.searchboxCallbackRouterRemote.$.flushForTesting();
+      await microtasksFinished();
+      await testProxy.element.updateComplete;
+
+      await enterVoiceSearchMode();
+
+      const animatedGlow =
+          testProxy.element.shadowRoot.querySelector('search-animated-glow');
+      assertTrue(!!animatedGlow);
+      const voiceCarouselContainer =
+          animatedGlow.querySelector('#voiceCarouselContainer');
+      assertTrue(!!voiceCarouselContainer);
+      const voiceCarousel =
+          voiceCarouselContainer.querySelector('#voiceSearchCarousel');
+      assertTrue(!!voiceCarousel);
+
+      // Remove image from voice carousel:
+      const shadowRoot = voiceCarousel.shadowRoot;
+      assertTrue(!!shadowRoot);
+      if (!shadowRoot) {
+        return;
+      }
+      const fileThumbnail =
+          shadowRoot.querySelector('cr-composebox-file-thumbnail');
+      assertTrue(!!fileThumbnail);
+      const removeImgButton =
+          fileThumbnail.shadowRoot.querySelector<HTMLElement>(
+              '#removeImgButton');
+      removeImgButton!.click();
+      await microtasksFinished();
+      await testProxy.element.updateComplete;
+      assertEquals(0, testProxy.element.attachedContext.size);
+
+      // Submit:
+      await submitVoiceSearch();
+
+      assertTrue(testProxy.element.inToolMode);
+      assertEquals(0, testProxy.element.attachedContext.size);
+    });
+
+    test('remove toolchip but submit image in voice search mode', async () => {
+      // Add tool chip and image:
+      testProxy.element.contextMenuEnabled = true;
+      testProxy.element.inToolMode = true;
+      testProxy.element.voiceSearchCoherenceEnabled = true;
+      const thumbnailUrl = 'data:image/png;base64,sometestdata';
+      const testToken = '12345678901234567890123456789012';
+      testProxy.searchboxCallbackRouterRemote.addFileContext(testToken, {
+        fileName: 'test.png',
+        mimeType: 'image/png',
+        imageDataUrl: thumbnailUrl,
+        isDeletable: true,
+        selectionTime: new Date(),
+      } as SelectedFileInfo);
+      await testProxy.searchboxCallbackRouterRemote.$.flushForTesting();
+      await microtasksFinished();
+      await testProxy.element.updateComplete;
+
+      await enterVoiceSearchMode();
+
+      const animatedGlow =
+          testProxy.element.shadowRoot.querySelector('search-animated-glow');
+      assertTrue(!!animatedGlow);
+      const voiceToolChip =
+          animatedGlow.querySelector('#voiceToolChipsContainer');
+      assertTrue(!!voiceToolChip);
+
+      // Remove tool chip from voice tool chips container:
+      const toolChip = voiceToolChip.querySelector('cr-composebox-tool-chip');
+      assertTrue(!!toolChip);
+      const toolEnabledButton =
+          toolChip.shadowRoot.querySelector<HTMLElement>('#toolEnabledButton');
+      assertTrue(!!toolEnabledButton);
+      toolEnabledButton.click();
+      // Prevent the image file from being cleared on component
+      // updates (follows `inputState`):
+      testProxy.searchboxCallbackRouterRemote.onInputStateChanged(
+          new MockInputState({
+            activeTool: ToolMode.kUnspecified,
+            allowedInputTypes: [InputType.kLensImage],
+          }));
+      await microtasksFinished();
+      await testProxy.element.updateComplete;
+      assertFalse(testProxy.element.inToolMode);
+
+      // Submit:
+      await submitVoiceSearch();
+
+      assertFalse(testProxy.element.inToolMode);
+      assertEquals(1, testProxy.element.attachedContext.size);
+    });
+
+    test(
+        'removing chips in voice carousel removes them from main carousel after' +
+            ' stopping recording',
+        async () => {
+          // Add tool chip and image
+          testProxy.element.contextMenuEnabled = true;
+          testProxy.element.inToolMode = true;
+          testProxy.element.voiceSearchCoherenceEnabled = true;
+          const thumbnailUrl = 'data:image/png;base64,sometestdata';
+          const testToken = '12345678901234567890123456789012';
+          testProxy.searchboxCallbackRouterRemote.addFileContext(testToken, {
+            fileName: 'test.png',
+            mimeType: 'image/png',
+            imageDataUrl: thumbnailUrl,
+            isDeletable: true,
+            selectionTime: new Date(),
+          } as SelectedFileInfo);
+          await testProxy.searchboxCallbackRouterRemote.$.flushForTesting();
+          await microtasksFinished();
+          await testProxy.element.updateComplete;
+
+          // Enter voice search mode by clicking voice search button:
+          await enterVoiceSearchMode();
+
+          const animatedGlow = testProxy.element.shadowRoot.querySelector(
+              'search-animated-glow');
+          assertTrue(!!animatedGlow);
+          const voiceCarouselContainer =
+              animatedGlow.querySelector('#voiceCarouselContainer');
+          assertTrue(!!voiceCarouselContainer);
+          const voiceCarousel =
+              voiceCarouselContainer.querySelector('#voiceSearchCarousel');
+          assertTrue(!!voiceCarousel);
+          const voiceToolChip =
+              animatedGlow.querySelector('#voiceToolChipsContainer');
+          assertTrue(!!voiceToolChip);
+
+          // Remove image from voice carousel:
+          const shadowRoot = voiceCarousel.shadowRoot;
+          assertTrue(!!shadowRoot);
+          if (!shadowRoot) {
+            return;
+          }
+          const fileThumbnail =
+              shadowRoot.querySelector('cr-composebox-file-thumbnail');
+          assertTrue(!!fileThumbnail);
+          const removeImgButton =
+              fileThumbnail.shadowRoot.querySelector<HTMLElement>(
+                  '#removeImgButton');
+          removeImgButton!.click();
+          await microtasksFinished();
+          await testProxy.element.updateComplete;
+          assertEquals(0, testProxy.element.attachedContext.size);
+
+          // Remove tool chip from voice tool chips container:
+          const toolChip =
+              voiceToolChip.querySelector('cr-composebox-tool-chip');
+          assertTrue(!!toolChip);
+          const toolEnabledButton =
+              toolChip.shadowRoot.querySelector<HTMLElement>(
+                  '#toolEnabledButton');
+          assertTrue(!!toolEnabledButton);
+          toolEnabledButton.click();
+          testProxy.searchboxCallbackRouterRemote.onInputStateChanged(
+              new MockInputState({
+                activeTool: ToolMode.kUnspecified,
+                allowedInputTypes: [InputType.kLensImage],
+              }));
+          await microtasksFinished();
+          await testProxy.element.updateComplete;
+          assertFalse(testProxy.element.inToolMode);
+
+          // Stop recording:
+          const voiceSearch = testProxy.element.shadowRoot.querySelector(
+              'cr-composebox-voice-search');
+          assertTrue(!!voiceSearch);
+          const stopButton =
+              voiceSearch.shadowRoot.querySelector<HTMLElement>('#stopButton');
+          assertTrue(!!stopButton);
+          stopButton.click();
+          await microtasksFinished();
+          await testProxy.element.updateComplete;
+
+          assertFalse(testProxy.element.inToolMode);
+          assertEquals(0, testProxy.element.attachedContext.size);
+        });
+
+    test(
+        'voice search and its container are absolute when not waiting and not in error',
+        async () => {
+          testProxy.element.showVoiceSearch = true;
+          await testProxy.element.updateComplete;
+
+          const voiceSearch = testProxy.element.shadowRoot.querySelector(
+              'cr-composebox-voice-search');
+          assertTrue(!!voiceSearch);
+
+          // Not waiting and not in error:
+          testProxy.element.inVoiceSearchMode = true;
+          testProxy.element.isListening = true;
+          await testProxy.element.updateComplete;
+          voiceSearch.liveTranscriptEnabled = true;
+          voiceSearch.isPermissionPromptOpen = false;
+          await voiceSearch.updateComplete;
+
+          const voiceSearchContainer =
+              voiceSearch.shadowRoot.querySelector('#container');
+          assertTrue(!!voiceSearchContainer);
+
+          assertEquals(
+              'absolute', window.getComputedStyle(voiceSearch).position);
+          assertEquals(
+              'relative',
+              window.getComputedStyle(voiceSearchContainer).position);
+
+          // Without live transcript:
+          voiceSearch.liveTranscriptEnabled = false;
+          await voiceSearch.updateComplete;
+          assertEquals(
+              'absolute',
+              window.getComputedStyle(voiceSearchContainer).position);
+
+          // Toggle back to true:
+          voiceSearch.liveTranscriptEnabled = true;
+          await voiceSearch.updateComplete;
+
+          // Waiting (permission prompt open):
+          voiceSearch.isPermissionPromptOpen = true;
+          await voiceSearch.updateComplete;
+          assertNotEquals(
+              'absolute',
+              window.getComputedStyle(voiceSearchContainer).position);
+
+          // In error:
+          voiceSearch.isPermissionPromptOpen = false;
+          (voiceSearch as unknown as {errorMessage_: string}).errorMessage_ =
+              'Voice error';
+          await voiceSearch.updateComplete;
+          assertNotEquals(
+              'absolute',
+              window.getComputedStyle(voiceSearchContainer).position);
+        });
   });
 
-
-  test('recent tab chip click records user action', async () => {
-    loadTimeData.overrideValues({composeboxSource: 'NewTabPage'});
-    const recentTabChip =
-        document.createElement('composebox-recent-tab-chip') as any;
-    recentTabChip.recentTab = {
-      tabId: 1,
-      title: 'Sample Tab',
-      url: 'https://example.com',
-    };
-    document.body.appendChild(recentTabChip);
+  test('handleFuseboxAction applies and resets action state', async () => {
+    const composebox = document.createElement('ntp-composebox');
+    assertTrue(composebox.shouldHandleSuggestionFuseboxActions());
+    const inputStateRequested =
+        testProxy.searchboxHandler.whenCalled('getInputState');
+    document.body.appendChild(composebox);
+    await inputStateRequested;
     await microtasksFinished();
 
-    const button = recentTabChip.shadowRoot!.querySelector('#recentTabButton');
-    assertTrue(!!button);
-    (button as HTMLElement).click();
+    await composebox.handleFuseboxAction({
+      suggestion: 'paste suggestion',
+      files: [],
+      fuseboxAction: createFuseboxAction({
+        preselectedTool: ToolMode.kDeepSearch,
+        preferredInventory: SuggestInventory.kBrainstorm,
+        preselectedModel: ModelMode.kGeminiPro,
+        queryActionOverride: QueryActionOverride.kPaste,
+      }),
+    });
+    await microtasksFinished();
+    await composebox.updateComplete;
 
-    const metricName = 'ContextualSearch.RecentTabChipClick.NewTabPage';
-    assertEquals(1, testProxy.metrics.count(metricName, 0));
+    assertEquals('paste suggestion', composebox.input);
+    assertEquals(SuggestInventory.kBrainstorm, composebox.suggestInventory);
+    assertEquals(
+        1, testProxy.searchboxHandler.getCallCount('setActiveToolMode'));
+    assertEquals(
+        ToolMode.kDeepSearch,
+        testProxy.searchboxHandler.getArgs('setActiveToolMode')[0][0]);
+    assertEquals(
+        1, testProxy.searchboxHandler.getCallCount('setActiveModelMode'));
+    assertEquals(
+        ModelMode.kGeminiPro,
+        testProxy.searchboxHandler.getArgs('setActiveModelMode')[0][0]);
+
+    await composebox.handleFuseboxAction({
+      suggestion: 'second suggestion',
+      files: [],
+      fuseboxAction: createFuseboxAction({
+        queryActionOverride: QueryActionOverride.kPaste,
+      }),
+    });
+    await microtasksFinished();
+    await composebox.updateComplete;
+
+    assertEquals('second suggestion', composebox.input);
+    assertEquals(null, composebox.suggestInventory);
+    assertEquals(
+        1, testProxy.searchboxHandler.getCallCount('setActiveToolMode'));
+    assertEquals(
+        2, testProxy.searchboxHandler.getCallCount('setActiveModelMode'));
+    assertEquals(
+        ModelMode.kUnspecified,
+        testProxy.searchboxHandler.getArgs('setActiveModelMode')[1][0]);
+  });
+
+  test(
+      'handleFuseboxAction triggers imageInput click for kInputSourceGallery',
+      async () => {
+        const composebox = document.createElement('ntp-composebox');
+        document.body.appendChild(composebox);
+        await microtasksFinished();
+
+        let imageInputClicked = false;
+        const imageInput =
+            composebox.$.fileInputs.shadowRoot.querySelector<HTMLInputElement>(
+                '#imageInput')!;
+        imageInput.addEventListener('click', (e: Event) => {
+          e.preventDefault();
+          imageInputClicked = true;
+        });
+
+        await composebox.handleFuseboxAction({
+          suggestion: '',
+          files: [],
+          fuseboxAction: createFuseboxAction({
+            preselectedInputSource: InputSource.kInputSourceGallery,
+          }),
+        });
+        await microtasksFinished();
+
+        assertTrue(imageInputClicked);
+      });
+
+  test(
+      'handleFuseboxAction triggers fileInput click for kInputSourceFilePicker',
+      async () => {
+        const composebox = document.createElement('ntp-composebox');
+        document.body.appendChild(composebox);
+        await microtasksFinished();
+
+        let fileInputClicked = false;
+        const fileInput =
+            composebox.$.fileInputs.shadowRoot.querySelector<HTMLInputElement>(
+                '#fileInput')!;
+        fileInput.addEventListener('click', (e: Event) => {
+          e.preventDefault();
+          fileInputClicked = true;
+        });
+
+        await composebox.handleFuseboxAction({
+          suggestion: '',
+          files: [],
+          fuseboxAction: createFuseboxAction({
+            preselectedInputSource: InputSource.kInputSourceFilePicker,
+          }),
+        });
+        await microtasksFinished();
+
+        assertTrue(fileInputClicked);
+      });
+
+  test(
+      'getFileInputsElement returns element or null when disabled',
+      async () => {
+        const composebox = document.createElement('ntp-composebox');
+        composebox.contextMenuEnabled = true;
+        document.body.appendChild(composebox);
+        await microtasksFinished();
+
+        assertEquals(
+            composebox.$.fileInputs, composebox.getFileInputsElement());
+        composebox.contextMenuEnabled = false;
+        assertEquals(null, composebox.getFileInputsElement());
+      });
+
+  test(
+      'handleFuseboxAction opens tab picker for kInputSourceTabPicker',
+      async () => {
+        const composebox = document.createElement('ntp-composebox');
+        composebox.contextMenuEnabled = true;
+        document.body.appendChild(composebox);
+        await microtasksFinished();
+
+        await composebox.handleFuseboxAction({
+          suggestion: '',
+          files: [],
+          fuseboxAction: createFuseboxAction({
+            preselectedInputSource: InputSource.kInputSourceTabPicker,
+          }),
+        });
+        await microtasksFinished();
+
+        assertTrue(composebox.shareTabsFlyoutOpen);
+      });
+
+  test(
+      'handleFuseboxAction triggers voice search for kInputSourceVoice',
+      async () => {
+        const composebox = document.createElement('ntp-composebox');
+        document.body.appendChild(composebox);
+        await microtasksFinished();
+
+        let voiceSearchClicked = false;
+        composebox.onVoiceSearchButtonClick = () => {
+          voiceSearchClicked = true;
+        };
+
+        await composebox.handleFuseboxAction({
+          suggestion: '',
+          files: [],
+          fuseboxAction: createFuseboxAction({
+            preselectedInputSource: InputSource.kInputSourceVoice,
+          }),
+        });
+        await microtasksFinished();
+
+        assertTrue(voiceSearchClicked);
+      });
+
+  test(
+      'hint action sets the placeholder and survives input state updates',
+      async () => {
+        const composebox = document.createElement('ntp-composebox');
+        document.body.appendChild(composebox);
+        await microtasksFinished();
+        await composebox.updateComplete;
+        await composebox.getInputElement().updateComplete;
+        const input =
+            composebox.getInputElement().shadowRoot.querySelector<HTMLElement>(
+                '#input')!;
+
+        await composebox.handleFuseboxAction({
+          suggestion: 'chip hint',
+          files: [],
+          fuseboxAction: createFuseboxAction({
+            queryActionOverride: QueryActionOverride.kHint,
+          }),
+        });
+        await composebox.updateComplete;
+        await composebox.getInputElement().updateComplete;
+        assertEquals('chip hint', input.getAttribute('placeholder'));
+
+        // An asynchronous input state update carrying its own hint must not
+        // clobber the active chip hint.
+        testProxy.searchboxCallbackRouterRemote.onInputStateChanged(
+            new MockInputState({hintText: 'server hint'}));
+        await testProxy.searchboxCallbackRouterRemote.$.flushForTesting();
+        await microtasksFinished();
+        await composebox.updateComplete;
+        await composebox.getInputElement().updateComplete;
+        assertEquals('chip hint', input.getAttribute('placeholder'));
+      });
+
+  // Verify that actions trigger the contextual entrypoint energy effect
+  // animation only when energyEffectAnimationEnabled is true and
+  // searchboxTutorial requests kGlowPlusButton.
+  [null, SearchboxTutorial.kUnspecified, SearchboxTutorial.kGlowPlusButton]
+      .forEach(searchboxTutorial => {
+        [false, true].forEach(energyEffectAnimationEnabled => {
+          test(
+              `handleFuseboxAction animation with tutorial=${
+                  searchboxTutorial}, energyEnabled=${
+                  energyEffectAnimationEnabled}`,
+              async () => {
+                const composebox = document.createElement('ntp-composebox');
+                composebox.energyEffectAnimationEnabled =
+                    energyEffectAnimationEnabled;
+                document.body.appendChild(composebox);
+                await microtasksFinished();
+
+                const action = createFuseboxAction({
+                  preselectedTool: ToolMode.kUnspecified,
+                  searchboxTutorial,
+                });
+
+                const expectedState =
+                    searchboxTutorial === SearchboxTutorial.kGlowPlusButton &&
+                        energyEffectAnimationEnabled ?
+                    GlifAnimationState.STARTED :
+                    GlifAnimationState.INELIGIBLE;
+                await composebox.handleFuseboxAction({
+                  suggestion: '',
+                  files: [],
+                  fuseboxAction: action,
+                });
+                await new Promise(resolve => requestAnimationFrame(resolve));
+                assertEquals(expectedState, composebox.glifAnimationState);
+              });
+        });
+      });
+
+  suite('outside click', () => {
+    const FLAG = 'composeboxRealboxOutsideClick';
+    let originalFlag: boolean;
+
+    suiteSetup(() => {
+      originalFlag = loadTimeData.valueExists(FLAG) ?
+          loadTimeData.getBoolean(FLAG) :
+          false;
+      loadTimeData.overrideValues({[FLAG]: true});
+    });
+
+    suiteTeardown(() => {
+      loadTimeData.overrideValues({[FLAG]: originalFlag});
+    });
+
+    async function createComposebox(): Promise<NtpComposeboxElement> {
+      const composebox = document.createElement('ntp-composebox');
+      document.body.appendChild(composebox);
+      await testProxy.searchboxHandler.whenCalled('getInputState');
+      await microtasksFinished();
+      await composebox.updateComplete;
+      return composebox;
+    }
+
+    async function sendTwoMatches(queryId: number, sequenceId: number = 0) {
+      testProxy.searchboxCallbackRouterRemote.autocompleteResultChanged(
+          createAutocompleteResult({
+            queryId,
+            sequenceId,
+            matches: [
+              createSearchMatch(),
+              createSearchMatch(),
+            ],
+          }));
+      await testProxy.searchboxCallbackRouterRemote.$.flushForTesting();
+      await microtasksFinished();
+    }
+
+    test('hides suggestions until focus returns', async () => {
+      const composebox = await createComposebox();
+      const queryId = composebox.activeQueryId;
+      assertTrue(queryId >= 0);
+      assertTrue(composebox.hasAttribute('should-remain-folded_'));
+      composebox.focused = false;
+      composebox.input = 'a\nb';
+      await composebox.updateComplete;
+      assertFalse(composebox.hasAttribute('should-remain-folded_'));
+      composebox.focused = true;
+      composebox.input = '';
+      await composebox.updateComplete;
+
+      await sendTwoMatches(queryId);
+      assertTrue(composebox.showDropdown);
+      assertFalse(composebox.hasAttribute('should-remain-folded_'));
+      const stopCount =
+          testProxy.searchboxHandler.getCallCount('stopAutocomplete');
+      const queryCount =
+          testProxy.searchboxHandler.getCallCount('queryAutocomplete');
+
+      composebox.focused = false;
+      await composebox.updateComplete;
+
+      assertFalse(composebox.showDropdown);
+      assertTrue(composebox.hasAttribute('should-remain-folded_'));
+      assertEquals(queryId, composebox.activeQueryId);
+      assertEquals(
+          stopCount,
+          testProxy.searchboxHandler.getCallCount('stopAutocomplete'));
+
+      await sendTwoMatches(queryId, /*sequenceId=*/ 7);
+      assertFalse(composebox.showDropdown);
+      assertTrue(!!composebox.result);
+      assertEquals(7, composebox.result.sequenceId);
+
+      composebox.input = 'draft';
+      await composebox.updateComplete;
+      assertFalse(composebox.showDropdown);
+      assertFalse(composebox.hasAttribute('should-remain-folded_'));
+
+      composebox.focused = true;
+      await composebox.updateComplete;
+      assertTrue(composebox.showDropdown);
+      assertFalse(composebox.hasAttribute('should-remain-folded_'));
+      assertEquals('', composebox.lastQueriedInput);
+      assertEquals(
+          queryCount,
+          testProxy.searchboxHandler.getCallCount('queryAutocomplete'));
+    });
+
+    test('folds without matches when the flag is off', async () => {
+      loadTimeData.overrideValues({[FLAG]: false});
+      try {
+        const composebox = await createComposebox();
+        composebox.focused = false;
+        composebox.input = 'a\nb';
+        await composebox.updateComplete;
+        assertTrue(composebox.hasAttribute('should-remain-folded_'));
+        await sendTwoMatches(composebox.activeQueryId);
+        assertTrue(composebox.showDropdown);
+      } finally {
+        loadTimeData.overrideValues({[FLAG]: true});
+      }
+    });
+  });
+
+  suite('persistent AIM button', () => {
+    // Both flags are read when the element is constructed, so they must be
+    // overridden before createComposeboxElement().
+    async function createWithAimButton(
+        enabled: boolean, withX: boolean,
+        properties: Partial<NtpComposeboxElement> = {}) {
+      loadTimeData.overrideValues({
+        'composeboxPersistentAimButton': enabled,
+        'composeboxPersistentAimButtonWithX': withX,
+      });
+      createComposeboxElement(
+          testProxy, {searchboxNextEnabled: true, ...properties});
+      testProxy.element.searchboxLayoutMode = 'Compact';
+      await microtasksFinished();
+    }
+
+    function queryAimButton(): ComposeboxAimButtonElement|null {
+      return testProxy.element.shadowRoot
+          .querySelector<ComposeboxAimButtonElement>(
+              'cr-composebox-aim-button');
+    }
+
+    function getAimButton(): ComposeboxAimButtonElement {
+      const aimButton = queryAimButton();
+      assertTrue(!!aimButton);
+      return aimButton;
+    }
+
+    async function typeInput(text: string) {
+      const input =
+          testProxy.element.getInputElement()
+              .shadowRoot.querySelector<HTMLTextAreaElement>('#input')!;
+      input.value = text;
+      input.dispatchEvent(new Event('input'));
+      await microtasksFinished();
+    }
+
+    async function showMatch(allowedToBeDefaultMatch: boolean) {
+      testProxy.searchboxCallbackRouterRemote.autocompleteResultChanged(
+          createAutocompleteResult({
+            queryId: testProxy.element.activeQueryId,
+            input: 'test',
+            matches: [createSearchMatch(
+                {fillIntoEdit: 'test', allowedToBeDefaultMatch})],
+          }));
+      await testProxy.searchboxCallbackRouterRemote.$.flushForTesting();
+      await microtasksFinished();
+    }
+
+    function queryDivider(): Element|null {
+      return testProxy.element.shadowRoot.querySelector('.carousel-divider');
+    }
+
+    async function showSuggestions() {
+      testProxy.element.queryAutocomplete(/*clearMatches=*/ false);
+      testProxy.searchboxCallbackRouterRemote.autocompleteResultChanged(
+          createAutocompleteResult({
+            queryId: testProxy.element.activeQueryId,
+            input: testProxy.element.lastQueriedInput,
+            matches: [
+              createSearchMatch(),
+              createSearchMatch(),
+            ],
+          }));
+      await testProxy.searchboxCallbackRouterRemote.$.flushForTesting();
+      await microtasksFinished();
+    }
+
+    function getDropdownTop(): number {
+      return testProxy.element.$.matches.getBoundingClientRect().top -
+          testProxy.element.$.composebox.getBoundingClientRect().top;
+    }
+
+    [false, true].forEach(enabled => {
+      [false, true].forEach(withX => {
+        test(
+            `mounts per flags: enabled=${enabled}, withX=${withX}`,
+            async () => {
+              await createWithAimButton(enabled, withX);
+              await typeInput('test');
+
+              const aimButton = queryAimButton();
+              assertEquals(enabled, !!aimButton);
+              // The AIM button replaces the clear (X) and submit buttons.
+              assertEquals(
+                  enabled, testProxy.element.getInputElement().hideCancel);
+              assertEquals(
+                  !enabled,
+                  !!testProxy.element.shadowRoot.querySelector(
+                      'cr-composebox-submit'));
+              assertEquals(
+                  enabled,
+                  testProxy.element.getInputElement().skipEmptyHeightLock);
+              if (aimButton) {
+                assertEquals(withX, aimButton.showExitIcon);
+              }
+            });
+      });
+    });
+
+    test('binds label and titles', async () => {
+      await createWithAimButton(true, false);
+      const aimButton = getAimButton();
+      assertEquals('AI Mode', aimButton.label);
+      assertEquals('Exit AI Mode', aimButton.exitTitle);
+      assertEquals('Send', aimButton.sendTitle);
+    });
+
+    test('mode follows the input and is held after submit', async () => {
+      await createWithAimButton(
+          true, false, {clearAllInputsWhenSubmittingQuery: true});
+      const aimButton = getAimButton();
+      assertEquals(AimButtonMode.EXIT, aimButton.mode);
+
+      await typeInput('test');
+      assertEquals(AimButtonMode.SEND, aimButton.mode);
+
+      // Submitting clears the input, but SEND is held while the navigation
+      // is pending and the button is not dimmed.
+      aimButton.$.button.click();
+      await microtasksFinished();
+      assertEquals(1, testProxy.searchboxHandler.getCallCount('submitQuery'));
+      assertEquals('', testProxy.element.input);
+      assertTrue(testProxy.element.submitting);
+      assertEquals(AimButtonMode.SEND, aimButton.mode);
+      assertFalse(aimButton.disabled);
+    });
+
+    test('EXIT click closes the composebox', async () => {
+      await createWithAimButton(true, false);
+      const closed = eventToPromise('close-composebox', testProxy.element);
+      getAimButton().$.button.click();
+      await closed;
+      assertEquals(0, testProxy.searchboxHandler.getCallCount('submitQuery'));
+    });
+
+    test('SEND keyboard activation opens the match via keyboard', async () => {
+      await createWithAimButton(true, false);
+      await typeInput('test');
+      await showMatch(/*allowedToBeDefaultMatch=*/ true);
+      assertEquals(0, testProxy.element.selectedMatchIndex);
+
+      // cr-button turns Enter keydown into click(); the AIM button forwards
+      // the keyboard event so the modifiers and `viaKeyboard` survive.
+      getAimButton().$.button.dispatchEvent(new KeyboardEvent('keydown', {
+        key: 'Enter',
+        altKey: true,
+        bubbles: true,
+        cancelable: true,
+        composed: true,
+      }));
+      await microtasksFinished();
+
+      assertEquals(
+          1, testProxy.searchboxHandler.getCallCount('openAutocompleteMatch'));
+      const args =
+          testProxy.searchboxHandler.getArgs('openAutocompleteMatch')[0];
+      assertDeepEquals(
+          {altKey: true, ctrlKey: false, metaKey: false, shiftKey: false},
+          args[5]);
+      assertTrue(args[6]);
+    });
+
+    test('focusin in SEND selects the first match', async () => {
+      await createWithAimButton(true, false);
+      await typeInput('test');
+      await showMatch(/*allowedToBeDefaultMatch=*/ false);
+      assertEquals(-1, testProxy.element.selectedMatchIndex);
+
+      getAimButton().dispatchEvent(
+          new FocusEvent('focusin', {bubbles: true, composed: true}));
+      await microtasksFinished();
+      assertEquals(0, testProxy.element.selectedMatchIndex);
+    });
+
+    test('typed and zero-prefix suggestions start at the same y', async () => {
+      await createWithAimButton(true, false);
+
+      await showSuggestions();
+      assertTrue(testProxy.element.showDropdown);
+      assertFalse(testProxy.element.hasAttribute('has-context-row_'));
+      assertFalse(!!queryDivider());
+      const zpsDropdownTop = getDropdownTop();
+
+      await typeInput('test');
+      await showSuggestions();
+      assertTrue(testProxy.element.showDropdown);
+      assertTrue(testProxy.element.submitEnabled);
+      assertFalse(testProxy.element.hasAttribute('has-context-row_'));
+      assertFalse(!!queryDivider());
+      assertNear(zpsDropdownTop, getDropdownTop(), LAYOUT_TOLERANCE_PX);
+    });
+
+    test('attached file adds the context row and divider', async () => {
+      await createWithAimButton(true, false);
+      testProxy.element.addFileContextForTesting(createComposeboxFile(1));
+      await microtasksFinished();
+      assertTrue(testProxy.element.hasAttribute('has-context-row_'));
+      assertFalse(!!queryDivider());
+
+      await showSuggestions();
+      assertTrue(testProxy.element.showDropdown);
+      assertTrue(!!queryDivider());
+    });
+
+    test('tool mode or tab context adds the context row', async () => {
+      await createWithAimButton(
+          true, false, {tabFaviconChipsToCoinsEnabled: true});
+      assertFalse(testProxy.element.hasAttribute('has-context-row_'));
+
+      testProxy.element.inToolMode = true;
+      await microtasksFinished();
+      assertTrue(testProxy.element.hasAttribute('has-context-row_'));
+
+      testProxy.element.inToolMode = false;
+      await microtasksFinished();
+      assertFalse(testProxy.element.hasAttribute('has-context-row_'));
+
+      testProxy.element.addFileContextForTesting(createComposeboxFile(1, {
+        type: 'tab',
+        inputType: InputType.kBrowserTab,
+        tabId: 1,
+        url: 'https://example.com',
+      }));
+      await microtasksFinished();
+      assertTrue(testProxy.element.hasTabs());
+      assertTrue(testProxy.element.hasAttribute('has-context-row_'));
+    });
+
+    test(
+        'single line without suggestions keeps the searchbox height',
+        async () => {
+          await createWithAimButton(true, false, {showVoiceSearch: true});
+          testProxy.element.style.setProperty('--cr-searchbox-height', '56px');
+          await typeInput('test');
+          testProxy.element.queryAutocomplete(/*clearMatches=*/ false);
+          testProxy.searchboxCallbackRouterRemote.autocompleteResultChanged(
+              createAutocompleteResult({
+                queryId: testProxy.element.activeQueryId,
+                matches: [createSearchMatch(
+                    {allowedToBeDefaultMatch: true, fillIntoEdit: 'test'})],
+              }));
+          await testProxy.searchboxCallbackRouterRemote.$.flushForTesting();
+          await microtasksFinished();
+
+          assertFalse(testProxy.element.hasAttribute('should-remain-folded_'));
+          assertFalse(testProxy.element.showDropdown);
+          assertFalse(testProxy.element.hasAttribute('has-context-row_'));
+          const composebox = testProxy.element.$.composebox;
+          assertNear(56, composebox.getBoundingClientRect().height, 1);
+
+          const input =
+              testProxy.element.getInputElement()
+                  .shadowRoot.querySelector<HTMLTextAreaElement>('#input')!;
+          const voiceButton =
+              testProxy.element.shadowRoot.querySelector('#voiceSearchButton');
+          assertTrue(!!voiceButton);
+          assertCenterAligned(
+              testProxy.element, {
+                composebox: getCenter(composebox),
+                text: getTextCenter(input),
+                aimButton: getAimButton(),
+                voiceButton,
+              },
+              'y', 0.5);
+        });
+
+    test('divider stays above suggestions without the AIM button', async () => {
+      await createWithAimButton(false, false);
+      await typeInput('test');
+      await showSuggestions();
+      assertTrue(testProxy.element.showDropdown);
+      assertTrue(!!queryDivider());
+    });
   });
 });

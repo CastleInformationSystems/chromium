@@ -32,8 +32,8 @@ namespace {
 
 void RunDeclarativeContentHooksDelegateHandlerCallback(
     const v8::FunctionCallbackInfo<v8::Value>& info) {
-  CHECK(info.Data()->IsExternal());
-  v8::Local<v8::External> external = info.Data().As<v8::External>();
+  CHECK(info.DataV2().As<v8::Value>()->IsExternal());
+  v8::Local<v8::External> external = info.DataV2().As<v8::External>();
   auto* callback =
       static_cast<DeclarativeContentHooksDelegate::HandlerCallback*>(
           external->Value(
@@ -107,7 +107,7 @@ bool CanonicalizeCssSelectors(v8::Local<v8::Context> context,
     v8::String::Utf8Value selector(isolate, val.As<v8::String>());
     // Note: See the TODO in css_natives_handler.cc.
     std::string parsed =
-        blink::CanonicalizeSelector(blink::WebString::FromUTF8(std::string_view(
+        blink::CanonicalizeSelector(blink::WebString::FromUtf8(std::string_view(
                                         *selector, selector.length())),
                                     blink::kWebSelectorTypeCompound)
             .Utf8();

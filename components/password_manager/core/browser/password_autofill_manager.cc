@@ -10,7 +10,6 @@
 #include <memory>
 #include <string>
 #include <utility>
-#include <variant>
 #include <vector>
 
 #include "base/check.h"
@@ -43,6 +42,7 @@
 #include "components/autofill/core/common/password_form_fill_data.h"
 #include "components/autofill/core/common/password_generation_util.h"
 #include "components/autofill/core/common/unique_ids.h"
+#include "components/device_reauth/device_auth_availability_checker.h"
 #include "components/device_reauth/device_authenticator.h"
 #include "components/favicon/core/favicon_util.h"
 #include "components/favicon_base/favicon_types.h"
@@ -73,6 +73,7 @@ namespace password_manager {
 
 namespace {
 
+using autofill::IsPasswordsAutofillManuallyTriggered;
 using autofill::Suggestion;
 using autofill::SuggestionType;
 using autofill::password_generation::PasswordGenerationType;
@@ -82,6 +83,8 @@ using SuggestionMetadata =
 bool IsSuggestionHandledInPasswordManager(SuggestionType type) {
   switch (type) {
     case SuggestionType::kWebauthnSignInWithAnotherDevice:
+    case SuggestionType::kWebauthnPasskeyQrCode:
+    case SuggestionType::kPendingStateTrustedVaultError:
       return true;
     case SuggestionType::kAddressEntry:
     case SuggestionType::kAddressFieldByFieldFilling:
@@ -91,21 +94,20 @@ bool IsSuggestionHandledInPasswordManager(SuggestionType type) {
     case SuggestionType::kIbanEntry:
     case SuggestionType::kMerchantPromoCodeEntry:
     case SuggestionType::kSaveAndFillCreditCardEntry:
-    case SuggestionType::kSeePromoCodeDetails:
     case SuggestionType::kScanCreditCard:
     case SuggestionType::kBnplEntry:
     case SuggestionType::kManageAddress:
     case SuggestionType::kManageAutofillAi:
     case SuggestionType::kManageAutofillAiIdentityDocs:
+    case SuggestionType::kManageAutofillAiShopping:
     case SuggestionType::kManageAutofillAiTravel:
     case SuggestionType::kManageCreditCard:
     case SuggestionType::kManageIban:
     case SuggestionType::kManageLoyaltyCard:
-    case SuggestionType::kManagePlusAddress:
-    case SuggestionType::kUndoOrClear:
+    case SuggestionType::kManageEnhancedAutofill:
+    case SuggestionType::kUndo:
     case SuggestionType::kDatalistEntry:
     case SuggestionType::kAutocompleteEntry:
-    case SuggestionType::kFillExistingPlusAddress:
     case SuggestionType::kComposeResumeNudge:
     case SuggestionType::kComposeProactiveNudge:
     case SuggestionType::kComposeSavedStateNotification:
@@ -114,12 +116,23 @@ bool IsSuggestionHandledInPasswordManager(SuggestionType type) {
     case SuggestionType::kComposeNeverShowOnThisSiteAgain:
     case SuggestionType::kFillAutofillAi:
     case SuggestionType::kInsecureContextPaymentDisabledMessage:
-    case SuggestionType::kMixedFormMessage:
     case SuggestionType::kAddressEntryOnTyping:
     case SuggestionType::kAtMemorySearchResult:
+    case SuggestionType::kAtMemoryInactivityNudge:
+    case SuggestionType::kAtMemoryNoConnection:
+    case SuggestionType::kAtMemoryOpenGemini:
+    case SuggestionType::kAtMemoryAiDisclosure:
+    case SuggestionType::kAtMemoryFetching:
+    case SuggestionType::kAtMemoryGenericError:
+    case SuggestionType::kAtMemorySearchAffordance:
+    case SuggestionType::kAtMemoryShortcutSettingsPromo:
+    case SuggestionType::kAtMemorySourceAttribution:
+    case SuggestionType::kPersonalContextNotice:
     case SuggestionType::kIdentityCredential:
     case SuggestionType::kLoyaltyCardEntry:
+    case SuggestionType::kGmailOneTimePasswordEntry:
     case SuggestionType::kOneTimePasswordEntry:
+    case SuggestionType::kOpenGmailForOtps:
     case SuggestionType::kTitle:
     case SuggestionType::kSeparator:
     case SuggestionType::kPasswordEntry:
@@ -138,7 +151,16 @@ bool IsSuggestionHandledInPasswordManager(SuggestionType type) {
     case SuggestionType::kViewPasswordDetails:
     case SuggestionType::kPendingStateSignin:
     case SuggestionType::kLoadingThrobber:
+    case SuggestionType::kFetchingAmbientData:
+    case SuggestionType::kAutofillAiOtherOrders:
+    case SuggestionType::kAutofillAiOtherShipments:
+    case SuggestionType::kAutofillAiPrivateInferenceNotice:
+    case SuggestionType::kAutofillAiSourceAttribution:
+    case SuggestionType::kRemoveAutofillAi:
     case SuggestionType::kBnplFootnote:
+    case SuggestionType::kAutocompleteAtMemoryButton:
+    case SuggestionType::kManageOffers:
+    case SuggestionType::kMaximizeCreditCardBenefitsEntry:
       return false;
   }
 }
@@ -207,16 +229,23 @@ PasswordAutofillManager::PasswordAutofillManager(
                             autofill_client),
       password_manager_driver_(password_manager_driver),
       autofill_client_(autofill_client),
-      password_client_(password_client),
+      password_client_(password_client)
+#if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
+      ,
       manual_fallback_metrics_recorder_(
-          std::make_unique<PasswordManualFallbackMetricsRecorder>()) {}
+          std::make_unique<PasswordManualFallbackMetricsRecorder>())
+#endif  // !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
+{
+}
 
 PasswordAutofillManager::~PasswordAutofillManager() {
   CancelBiometricReauthIfOngoing();
+#if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
   // `manual_fallback_flow_` holds a raw pointer to
   // `manual_fallback_metrics_recorder_`, so the flow should be reset first.
   manual_fallback_flow_.reset();
   manual_fallback_metrics_recorder_.reset();
+#endif  // !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
 }
 
 #if BUILDFLAG(IS_ANDROID)
@@ -232,17 +261,56 @@ PasswordAutofillManager::GetWebauthnSignInWithAnotherDeviceSuggestion() const {
   return suggestion_generator_.GetWebauthnSignInWithAnotherDeviceSuggestion();
 }
 
-std::variant<autofill::AutofillDriver*, PasswordManagerDriver*>
-PasswordAutofillManager::GetDriver() {
-  return password_manager_driver_.get();
+std::optional<autofill::Suggestion>
+PasswordAutofillManager::GetWebauthnInlineQrCodeSuggestion() const {
+  return suggestion_generator_.GetWebauthnInlineQrCodeSuggestion();
+}
+
+void PasswordAutofillManager::OnWebauthnInlineQrCodeSuggestionShown() {
+  if (WebAuthnCredentialsDelegate* credentials_delegate =
+          password_client_->GetWebAuthnCredentialsDelegateForDriver(
+              password_manager_driver_)) {
+    credentials_delegate->OnPasskeyQrCodeSuggestionShown();
+  }
+}
+
+std::optional<autofill::Suggestion>
+PasswordAutofillManager::GetTrustedVaultUnlockSuggestion() const {
+  return std::nullopt;
 }
 
 void PasswordAutofillManager::OnSuggestionsShown(
-    base::span<const Suggestion> suggestions) {}
+    base::span<const Suggestion> suggestions,
+    const SuggestionUiMetadata& metadata) {
+  const bool shows_passkey_qr_code =
+      std::ranges::any_of(suggestions, [](const Suggestion& suggestion) {
+        return suggestion.type ==
+               autofill::SuggestionType::kWebauthnPasskeyQrCode;
+      });
+  if (shows_passkey_qr_code) {
+    OnWebauthnInlineQrCodeSuggestionShown();
+  }
+}
 
-void PasswordAutofillManager::OnSuggestionsHidden() {
+void PasswordAutofillManager::OnSuggestionsHidden(
+    autofill::SuggestionHidingReason reason) {
   password_client_->GetUndoPasswordChangeController()->OnSuggestionsHidden();
   metrics_util::LogPasswordDropdownHidden();
+}
+
+bool PasswordAutofillManager::OnFilterChanged(const std::u16string& filter) {
+  return false;
+}
+
+bool PasswordAutofillManager::OnSearchSubmitted(const std::u16string& filter) {
+  return false;
+}
+
+void PasswordAutofillManager::DidSelectSuggestion(
+    const Suggestion& suggestion,
+    const autofill::FormGlobalId& form_id,
+    const autofill::FieldGlobalId& field_id) {
+  DidSelectSuggestion(suggestion);
 }
 
 void PasswordAutofillManager::DidSelectSuggestion(
@@ -252,7 +320,10 @@ void PasswordAutofillManager::DidSelectSuggestion(
       suggestion.type == autofill::SuggestionType::kGeneratePasswordEntry ||
       suggestion.type ==
           autofill::SuggestionType::kWebauthnSignInWithAnotherDevice ||
-      suggestion.type == autofill::SuggestionType::kTroubleSigningInEntry) {
+      suggestion.type == autofill::SuggestionType::kWebauthnPasskeyQrCode ||
+      suggestion.type == autofill::SuggestionType::kTroubleSigningInEntry ||
+      suggestion.type ==
+          autofill::SuggestionType::kPendingStateTrustedVaultError) {
     return;
   }
   if (suggestion.type == autofill::SuggestionType::kBackupPasswordEntry) {
@@ -260,12 +331,30 @@ void PasswordAutofillManager::DidSelectSuggestion(
         suggestion
             .GetPayload<autofill::Suggestion::PasswordSuggestionDetails>();
     CHECK(payload.backup_password);
+    if (password_client_->GetPasswordFeatureManager()
+            ->IsBiometricAuthenticationBeforeFillingEnabled()) {
+      return;
+    }
+    if (payload.is_cross_domain) {
+      // Do not preview backup credentials marked as cross-domain to avoid
+      // leaking sensitive data to the renderer without user confirmation.
+      return;
+    }
+    size_t password_length = payload.backup_password.value().length();
     password_manager_driver_->PreviewSuggestion(
-        payload.username, payload.backup_password.value());
+        payload.username, std::u16string(password_length, '*'));
     return;
   }
   PreviewSuggestion(GetUsernameFromSuggestion(suggestion.main_text.value),
                     suggestion.type);
+}
+
+void PasswordAutofillManager::DidAcceptSuggestion(
+    const Suggestion& suggestion,
+    const SuggestionMetadata& metadata,
+    const autofill::FormGlobalId& form_id,
+    const autofill::FieldGlobalId& field_id) {
+  DidAcceptSuggestion(suggestion, metadata);
 }
 
 void PasswordAutofillManager::DidAcceptSuggestion(
@@ -317,9 +406,21 @@ void PasswordAutofillManager::DidAcceptSuggestion(
           ->GetWebAuthnCredentialsDelegateForDriver(password_manager_driver_)
           ->LaunchSecurityKeyOrHybridFlow();
       break;
+    case autofill::SuggestionType::kWebauthnPasskeyQrCode:
+      metrics_util::LogPasswordSuggestionSelected(
+          PasswordDropdownSelectedOption::kWebAuthnPasskeyQrCode,
+          password_client_->IsOffTheRecord());
+      password_client_
+          ->GetWebAuthnCredentialsDelegateForDriver(password_manager_driver_)
+          ->LaunchSecurityKeyOrHybridFlow();
+      break;
     case autofill::SuggestionType::kPendingStateSignin:
       password_client_->TriggerSignIn(
           signin_metrics::AccessPoint::kAutofillDropdown);
+      break;
+    case autofill::SuggestionType::kPendingStateTrustedVaultError:
+      // Interaction logic is implemented in a follow-up CL once
+      // PasswordManagerClient::StartTrustedVaultKeyRetrieval is introduced.
       break;
     case autofill::SuggestionType::kIdentityCredential: {
       if (const autofill::IdentityCredentialDelegate*
@@ -353,9 +454,28 @@ void PasswordAutofillManager::DidAcceptSuggestion(
       auto payload =
           suggestion
               .GetPayload<autofill::Suggestion::PasswordSuggestionDetails>();
-      OnPasswordCredentialSuggestionAccepted(
+      auto fill_backup_callback =
           base::BindOnce(&PasswordAutofillManager::FillBackupSuggestion,
-                         weak_ptr_factory_.GetWeakPtr(), payload));
+                         weak_ptr_factory_.GetWeakPtr(), payload);
+      if (payload.is_cross_domain) {
+#if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN) || BUILDFLAG(IS_CHROMEOS) || \
+    BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_ANDROID)
+        cross_domain_confirmation_controller_ =
+            password_client_->ShowCrossDomainConfirmationPopup(
+                last_popup_open_args_.element_bounds,
+                last_popup_open_args_.text_direction,
+                password_manager_driver_->GetLastCommittedURL(),
+                password_manager_util::GetHumanReadableRealm(
+                    payload.signon_realm.value_or(std::string())),
+                /*show_warning_text=*/true,
+                base::BindOnce(&PasswordAutofillManager::
+                                   OnPasswordCredentialSuggestionAccepted,
+                               weak_ptr_factory_.GetWeakPtr(),
+                               std::move(fill_backup_callback)));
+#endif
+      } else {
+        OnPasswordCredentialSuggestionAccepted(std::move(fill_backup_callback));
+      }
       break;
     }
     case autofill::SuggestionType::kTroubleSigningInEntry: {
@@ -419,16 +539,10 @@ void PasswordAutofillManager::DidAcceptSuggestion(
           ->HasPendingPasskeySelection() ||
       suggestion.type == autofill::SuggestionType::kIdentityCredential;
   if (!enter_loading_state) {
-    autofill_client_->HideAutofillSuggestions(
-        autofill::SuggestionHidingReason::kAcceptSuggestion);
+    autofill_client_->HideSuggestions(
+        autofill::SuggestionHidingReason::kAcceptSuggestion,
+        GetMainFillingProduct());
   }
-}
-
-void PasswordAutofillManager::DidPerformButtonActionForSuggestion(
-    const Suggestion&,
-    const autofill::SuggestionButtonAction&) {
-  // Button actions do currently not exist for password entries.
-  NOTREACHED();
 }
 
 bool PasswordAutofillManager::RemoveSuggestion(const Suggestion& suggestion) {
@@ -444,6 +558,20 @@ void PasswordAutofillManager::ClearPreviewedForm() {
 autofill::FillingProduct PasswordAutofillManager::GetMainFillingProduct()
     const {
   return autofill::FillingProduct::kPassword;
+}
+
+void PasswordAutofillManager::OnTabSelected(
+    autofill::TabbedPaneTabType tab_type) {
+  // Tabbed panes do not currently exist for passwords.
+  NOTREACHED();
+}
+
+bool PasswordAutofillManager::IsSearching() const {
+  return false;
+}
+
+autofill::FieldGlobalId PasswordAutofillManager::GetQueriedFieldId() const {
+  return last_field_id_;
 }
 
 void PasswordAutofillManager::OnAddPasswordFillData(
@@ -483,8 +611,8 @@ void PasswordAutofillManager::OnAddPasswordFillData(
 void PasswordAutofillManager::DeleteFillData() {
   fill_data_.reset();
   if (autofill_client_) {
-    autofill_client_->HideAutofillSuggestions(
-        autofill::SuggestionHidingReason::kStaleData);
+    autofill_client_->HideSuggestions(
+        autofill::SuggestionHidingReason::kStaleData, GetMainFillingProduct());
   }
   CancelBiometricReauthIfOngoing();
 }
@@ -497,21 +625,11 @@ void PasswordAutofillManager::ShowSuggestions(
     return;
   }
 #endif  // !BUILDFLAG(IS_ANDROID)
-  if (autofill::IsPasswordsAutofillManuallyTriggered(field.trigger_source)) {
-    if (!manual_fallback_flow_) {
-      manual_fallback_flow_ = std::make_unique<PasswordManualFallbackFlow>(
-          password_manager_driver_, autofill_client_, password_client_,
-          manual_fallback_metrics_recorder_.get(),
-          password_client_->GetPasswordManager()->GetPasswordFormCache(),
-          std::make_unique<SavedPasswordsPresenter>(
-              password_client_->GetAffiliationService(),
-              password_client_->GetProfilePasswordStore(),
-              password_client_->GetAccountPasswordStore()));
-    }
-    manual_fallback_flow_->RunFlow(field.element_id, GetBounds(field),
-                                   field.text_direction);
+#if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
+  if (MaybeTriggerPasswordManualFallback(field)) {
     return;
   }
+#endif  // !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
 
   if (ShouldWaitForPasskeys(field)) {
     WaitForPasskeys(field);
@@ -589,7 +707,7 @@ void PasswordAutofillManager::OnPasskeysReady(
 void PasswordAutofillManager::ContinueShowingSuggestions(
     const autofill::TriggeringField& field) {
   bool autofill_available = ShowPopup(
-      GetBounds(field), field.text_direction,
+      field.element_id, field.bounds, field.text_direction,
       GetSuggestions(field.typed_username, OffersGeneration(false),
                      ShowPasswordSuggestions(true),
                      ShowWebAuthnCredentials(field.show_webauthn_credentials),
@@ -597,16 +715,17 @@ void PasswordAutofillManager::ContinueShowingSuggestions(
       field.show_webauthn_credentials);
 
   password_manager_driver_->SetSuggestionAvailability(
-      field.element_id,
+      field.element_id.renderer_id,
       autofill_available
           ? autofill::mojom::AutofillSuggestionAvailability::kAutofillAvailable
           : autofill::mojom::AutofillSuggestionAvailability::kNoSuggestions);
 }
 
 bool PasswordAutofillManager::MaybeShowPasswordSuggestions(
+    const autofill::FieldGlobalId& field_id,
     const gfx::RectF& bounds,
     base::i18n::TextDirection text_direction) {
-  return ShowPopup(bounds, text_direction,
+  return ShowPopup(field_id, bounds, text_direction,
                    GetSuggestions(std::u16string(), OffersGeneration(false),
                                   ShowPasswordSuggestions(true),
                                   ShowWebAuthnCredentials(false),
@@ -615,11 +734,12 @@ bool PasswordAutofillManager::MaybeShowPasswordSuggestions(
 }
 
 bool PasswordAutofillManager::MaybeShowPasswordSuggestionsWithGeneration(
+    const autofill::FieldGlobalId& field_id,
     const gfx::RectF& bounds,
     base::i18n::TextDirection text_direction,
     bool show_password_suggestions) {
   return ShowPopup(
-      bounds, text_direction,
+      field_id, bounds, text_direction,
       GetSuggestions(std::u16string(), OffersGeneration(true),
                      ShowPasswordSuggestions(show_password_suggestions),
                      ShowWebAuthnCredentials(false),
@@ -627,26 +747,35 @@ bool PasswordAutofillManager::MaybeShowPasswordSuggestionsWithGeneration(
       /*is_for_webauthn_request=*/false);
 }
 
-void PasswordAutofillManager::DidNavigateMainFrame() {
+void PasswordAutofillManager::DidNavigateFrame() {
+  // Hide the suggestions shown for the previous document, but only if they were
+  // shown by `this`, so that suggestions of other frames are not affected.
+  if (autofill_client_ && last_session_id_ &&
+      last_session_id_ ==
+          autofill_client_->GetSessionIdForCurrentAutofillSuggestions()) {
+    autofill_client_->HideSuggestions(
+        autofill::SuggestionHidingReason::kStaleData, GetMainFillingProduct());
+  }
   fill_data_.reset();
   CancelBiometricReauthIfOngoing();
   favicon_tracker_.TryCancelAll();
   page_favicon_ = gfx::Image();
+#if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
   // `manual_fallback_flow_` holds a raw pointer to
   // `manual_fallback_metrics_recorder_`, so the flow should be reset first.
   manual_fallback_flow_.reset();
   manual_fallback_metrics_recorder_ =
       std::make_unique<PasswordManualFallbackMetricsRecorder>();
+#endif  // !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
 #if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN) || BUILDFLAG(IS_CHROMEOS) || \
     BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_ANDROID)
   cross_domain_confirmation_controller_.reset();
 #endif
   wait_for_passkeys_timer_.Stop();
-}
-
-void PasswordAutofillManager::SetManualFallbackFlowForTest(
-    std::unique_ptr<PasswordSuggestionFlow> manual_fallback_flow) {
-  manual_fallback_flow_.swap(manual_fallback_flow);
+  // Drop the callbacks created for the previous document, e.g. a pending
+  // `OnAddPasswordFillData()` call or filling a credential after the user
+  // re-authenticated.
+  weak_ptr_factory_.InvalidateWeakPtrs();
 }
 
 base::WeakPtr<PasswordAutofillManager> PasswordAutofillManager::GetWeakPtr() {
@@ -657,6 +786,7 @@ base::WeakPtr<PasswordAutofillManager> PasswordAutofillManager::GetWeakPtr() {
 // PasswordAutofillManager, private:
 
 bool PasswordAutofillManager::ShowPopup(
+    const autofill::FieldGlobalId& field_id,
     const gfx::RectF& bounds,
     base::i18n::TextDirection text_direction,
     const std::vector<Suggestion>& suggestions,
@@ -665,8 +795,9 @@ bool PasswordAutofillManager::ShowPopup(
     return false;
   }
   if (!ContainsOtherThanManagePasswords(suggestions)) {
-    autofill_client_->HideAutofillSuggestions(
-        autofill::SuggestionHidingReason::kNoSuggestions);
+    autofill_client_->HideSuggestions(
+        autofill::SuggestionHidingReason::kNoSuggestions,
+        GetMainFillingProduct());
     return false;
   }
 
@@ -685,13 +816,15 @@ bool PasswordAutofillManager::ShowPopup(
     metrics_util::MaybeLogMetricsForPasswordAndWebauthnCounts(
         suggestions, is_for_webauthn_request);
     // TODO(crbug.com/41474723): Set the right `form_control_ax_id`.
+    // TODO(crbug.com/563089510): Set the right FormGlobalId.
     last_popup_open_args_ = autofill::AutofillClient::PopupOpenArgs(
-        bounds, text_direction, suggestions,
+        autofill::FormGlobalId(), field_id, bounds, text_direction, suggestions,
         autofill::AutofillSuggestionTriggerSource::kPasswordManager,
         /*form_control_ax_id=*/0, autofill::PopupAnchorType::kField);
   }
-  autofill_client_->ShowAutofillSuggestions(last_popup_open_args_,
-                                            weak_ptr_factory_.GetWeakPtr());
+  last_field_id_ = field_id;
+  last_session_id_ = autofill_client_->ShowAutofillSuggestions(
+      last_popup_open_args_, weak_ptr_factory_.GetWeakPtr());
   return true;
 }
 
@@ -699,9 +832,14 @@ void PasswordAutofillManager::UpdatePopup(std::vector<Suggestion> suggestions) {
   if (!password_manager_driver_->CanShowAutofillUi()) {
     return;
   }
+  if (last_session_id_ !=
+      autofill_client_->GetSessionIdForCurrentAutofillSuggestions()) {
+    return;
+  }
   if (!ContainsOtherThanManagePasswords(suggestions)) {
-    autofill_client_->HideAutofillSuggestions(
-        autofill::SuggestionHidingReason::kNoSuggestions);
+    autofill_client_->HideSuggestions(
+        autofill::SuggestionHidingReason::kNoSuggestions,
+        GetMainFillingProduct());
     return;
   }
   autofill_client_->UpdateAutofillSuggestions(
@@ -719,11 +857,12 @@ void PasswordAutofillManager::FillSuggestion(
           .IsValidAndroidFacetURI();
   metrics_util::LogFilledPasswordFromAndroidApp(is_android_credential);
   // Emit UMA if grouped affiliation match was available for the user.
-  if (fill_data_->preferred_login.is_grouped_affiliation ||
-      std::ranges::find_if(fill_data_->additional_logins,
-                           [](const autofill::PasswordAndMetadata& login) {
-                             return login.is_grouped_affiliation;
-                           }) != fill_data_->additional_logins.end()) {
+  if (fill_data_ &&
+      (fill_data_->preferred_login.is_grouped_affiliation ||
+       std::ranges::find_if(fill_data_->additional_logins,
+                            [](const autofill::PasswordAndMetadata& login) {
+                              return login.is_grouped_affiliation;
+                            }) != fill_data_->additional_logins.end())) {
     metrics_util::LogFillSuggestionGroupedMatchAccepted(
         password_and_metadata.is_grouped_affiliation);
   }
@@ -760,8 +899,15 @@ bool PasswordAutofillManager::PreviewSuggestion(const std::u16string& username,
   }
   if (const autofill::PasswordAndMetadata* password_and_metadata =
           GetPasswordAndMetadataForUsername(username, type)) {
+    if (password_and_metadata->is_grouped_affiliation) {
+      // Do not preview grouped credentials (which can be cross-domain)
+      // to avoid leaking sensitive data to the renderer without user
+      // confirmation.
+      return false;
+    }
+    size_t password_length = password_and_metadata->password_value.length();
     password_manager_driver_->PreviewSuggestion(
-        username, password_and_metadata->password_value);
+        username, std::u16string(password_length, '*'));
     return true;
   }
   return false;
@@ -837,14 +983,28 @@ void PasswordAutofillManager::OnBiometricReauthCompleted(
 void PasswordAutofillManager::OnPasswordCredentialSuggestionAccepted(
     base::OnceClosure fill_suggestion_callback) {
   CancelBiometricReauthIfOngoing();
-  std::unique_ptr<device_reauth::DeviceAuthenticator> authenticator =
-      password_client_->GetDeviceAuthenticator();
-  // Note: this is currently only implemented on Android, Mac and Windows.
-  // For other platforms, the `authenticator` will be null.
-  if (!password_client_->IsReauthBeforeFillingRequired(authenticator.get())) {
+  bool should_reauth = false;
+  std::unique_ptr<device_reauth::DeviceAuthenticator> authenticator;
+  if (!base::FeatureList::IsEnabled(features::kDeviceReauthRefactor)) {
+    authenticator = password_client_->GetDeviceAuthenticator();
+    should_reauth = password_client_->IsReauthBeforeFillingRequiredLegacy(
+        authenticator.get());
+  } else {
+    std::unique_ptr<device_reauth::DeviceAuthAvailabilityChecker> checker =
+        password_client_->GetDeviceAuthAvailabilityChecker();
+    should_reauth =
+        password_client_->IsReauthBeforeFillingRequired(checker.get());
+    if (should_reauth) {
+      authenticator = password_client_->GetDeviceAuthenticator();
+    }
+  }
+
+  if (!should_reauth) {
     std::move(fill_suggestion_callback).Run();
     return;
   }
+
+  CHECK(authenticator);
   authenticator_ = std::move(authenticator);
 
   std::u16string message;
@@ -873,8 +1033,9 @@ void PasswordAutofillManager::CancelBiometricReauthIfOngoing() {
 }
 
 void PasswordAutofillManager::HidePopup() {
-  autofill_client_->HideAutofillSuggestions(
-      autofill::SuggestionHidingReason::kAcceptSuggestion);
+  autofill_client_->HideSuggestions(
+      autofill::SuggestionHidingReason::kAcceptSuggestion,
+      GetMainFillingProduct());
 }
 
 void PasswordAutofillManager::FocusedInputChanged() {
@@ -893,10 +1054,12 @@ std::vector<autofill::Suggestion> PasswordAutofillManager::GetSuggestions(
   if (proactive_recovery_login) {
     CHECK(proactive_recovery_login->backup_password_value);
 
-    const auto suggestion_details = Suggestion::PasswordSuggestionDetails(
+    auto suggestion_details = Suggestion::PasswordSuggestionDetails(
         proactive_recovery_login->username_value,
         proactive_recovery_login->password_value,
-        proactive_recovery_login->backup_password_value.value());
+        proactive_recovery_login->backup_password_value.value(),
+        proactive_recovery_login->realm,
+        proactive_recovery_login->is_grouped_affiliation);
     return suggestion_generator_.GetProactiveRecoverySuggestions(
         suggestion_details);
   }
@@ -907,13 +1070,53 @@ std::vector<autofill::Suggestion> PasswordAutofillManager::GetSuggestions(
       show_identity_credentials);
 }
 
-gfx::RectF PasswordAutofillManager::GetBounds(
-    const autofill::TriggeringField& field) {
-  return base::FeatureList::IsEnabled(
-             autofill::features::kAutofillAndPasswordsInSameSurface)
-             ? field.bounds  // Already transformed in ContentAutofillDriver.
-             : password_manager_driver_->TransformToRootCoordinates(
-                   field.bounds);
+#if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
+void PasswordAutofillManager::SetManualFallbackFlowForTest(
+    std::unique_ptr<PasswordSuggestionFlow> manual_fallback_flow) {
+  manual_fallback_flow_.swap(manual_fallback_flow);
 }
+
+bool PasswordAutofillManager::MaybeTriggerPasswordManualFallback(
+    const autofill::TriggeringField& field) {
+  if (!IsPasswordsAutofillManuallyTriggered(field.trigger_source)) {
+    return false;
+  }
+
+  if (base::FeatureList::IsEnabled(
+          features::kPasswordManualFallbackSecurityChecks)) {
+    const bool manual_fallback_allowed_for_frame =
+        password_manager_driver_->HasValidURL(/*may_kill_renderer=*/true) &&
+        password_manager_driver_->IsRenderFrameHostSupported();
+    if (!manual_fallback_allowed_for_frame) {
+      // Do not show manual fallback suggestions if the current frame doesn't
+      // meet security criteria, see crbug.com/521502218.
+      return true;
+    }
+  }
+
+  if (base::FeatureList::IsEnabled(
+          features::kPasswordManualFallbackSkipOpaqueOrigins)) {
+    if (!password_client_->IsFillingEnabled(
+            password_manager_driver_->GetLastCommittedOrigin(),
+            password_manager_driver_->GetLastCommittedURL())) {
+      // Skip manual filling for opaque origins.
+      return true;
+    }
+  }
+  if (!manual_fallback_flow_) {
+    manual_fallback_flow_ = std::make_unique<PasswordManualFallbackFlow>(
+        password_manager_driver_, autofill_client_, password_client_,
+        manual_fallback_metrics_recorder_.get(),
+        password_client_->GetPasswordManager()->GetPasswordFormCache(),
+        std::make_unique<SavedPasswordsPresenter>(
+            password_client_->GetAffiliationService(),
+            password_client_->GetProfilePasswordStore(),
+            password_client_->GetAccountPasswordStore()));
+  }
+  manual_fallback_flow_->RunFlow(field.element_id, field.bounds,
+                                 field.text_direction);
+  return true;
+}
+#endif  // !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
 
 }  //  namespace password_manager

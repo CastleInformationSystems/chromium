@@ -17,7 +17,9 @@
 #include "third_party/blink/renderer/platform/audio/reverb.h"
 #include "third_party/blink/renderer/platform/bindings/exception_messages.h"
 #include "third_party/blink/renderer/platform/bindings/exception_state.h"
+#include "third_party/blink/renderer/platform/instrumentation/tracing/trace_event.h"
 #include "third_party/blink/renderer/platform/wtf/math_extras.h"
+#include "third_party/blink/renderer/platform/wtf/text/format.h"
 #include "third_party/blink/renderer/platform/wtf/text/strcat.h"
 
 namespace blink {
@@ -26,12 +28,10 @@ namespace {
 
 // Note about empirical tuning:
 // The maximum FFT size affects reverb performance and accuracy.
-// If the reverb is single-threaded and processes entirely in the real-time
-// audio thread, it's important not to make this too high.  In this case 8192 is
-// a good value.  But, the Reverb object is multi-threaded, so we want this as
-// high as possible without losing too much accuracy.  Very large FFTs will have
-// worse phase errors. Given these constraints 32768 is a good compromise.
-constexpr unsigned kMaxFftSize = 32768;
+// In single-threaded partitioned convolution, 8192 is a good compromise between
+// amortizing FFT computation and minimizing phase errors and real-time load
+// spikes with larger FFT sizes.
+constexpr unsigned kMaxFftSize = 8192;
 
 constexpr unsigned kDefaultNumberOfInputChannels = 2;
 constexpr unsigned kDefaultNumberOfOutputChannels = 1;
@@ -53,7 +53,8 @@ ConvolverHandler::ConvolverHandler(AudioNode& node, float sample_rate)
   // Until something is connected, we're not actively processing, so disable
   // outputs so that we produce a single channel of silence.  The graph lock is
   // needed to be able to disable outputs.
-  DeferredTaskHandler::GraphAutoLocker context_locker(Context());
+  DeferredTaskHandler::GraphAutoLocker context_locker(
+      Context()->GetDeferredTaskHandler());
 
   DisableOutputs();
 }
@@ -68,8 +69,11 @@ ConvolverHandler::~ConvolverHandler() {
 }
 
 void ConvolverHandler::Process(uint32_t frames_to_process) {
+  TRACE_EVENT0(TRACE_DISABLED_BY_DEFAULT("webaudio.audionode"),
+               "ConvolverHandler::Process");
   AudioBus* output_bus = Output(0).Bus();
   DCHECK(output_bus);
+  DCHECK(Context()->IsAudioThread());
 
   // Synchronize with possible dynamic changes to the impulse response.
   base::AutoTryLock try_locker(process_lock_);
@@ -90,25 +94,32 @@ void ConvolverHandler::Process(uint32_t frames_to_process) {
   }
 }
 
+void ConvolverHandler::ClearBuffer() {
+  DCHECK(IsMainThread());
+  DeferredTaskHandler::GraphAutoLocker context_locker(
+      Context()->GetDeferredTaskHandler());
+  base::AutoLock locker(process_lock_);
+  reverb_.reset();
+  shared_buffer_ = nullptr;
+  Output(0).SetNumberOfChannels(
+      ComputeNumberOfOutputChannels(Input(0).NumberOfChannels(), 1));
+}
+
 void ConvolverHandler::SetBuffer(AudioBuffer* buffer,
                                  ExceptionState& exception_state) {
   DCHECK(IsMainThread());
 
   if (!buffer) {
-    DeferredTaskHandler::GraphAutoLocker context_locker(Context());
-    base::AutoLock locker(process_lock_);
-    reverb_.reset();
-    shared_buffer_ = nullptr;
+    ClearBuffer();
     return;
   }
 
   if (buffer->sampleRate() != Context()->sampleRate()) {
     exception_state.ThrowDOMException(
         DOMExceptionCode::kNotSupportedError,
-        StrCat({"The buffer sample rate of ",
-                String::Number(buffer->sampleRate()),
-                " does not match the context rate of ",
-                String::Number(Context()->sampleRate()), " Hz."}));
+        Format("The buffer sample rate of {:g} does not match the context "
+               "rate of {:g} Hz.",
+               buffer->sampleRate(), Context()->sampleRate()));
     return;
   }
 
@@ -125,8 +136,8 @@ void ConvolverHandler::SetBuffer(AudioBuffer* buffer,
   if (!is_channel_count_good) {
     exception_state.ThrowDOMException(
         DOMExceptionCode::kNotSupportedError,
-        StrCat({"The buffer must have 1, 2, or 4 channels, not ",
-                String::Number(number_of_channels)}));
+        Format("The buffer must have 1, 2, or 4 channels, not {}",
+               number_of_channels));
     return;
   }
 
@@ -153,33 +164,37 @@ void ConvolverHandler::SetBuffer(AudioBuffer* buffer,
     }
   }
 
+  // If any channel is detached, we're supposed to treat it as if all were.
+  // This means the buffer effectively has length 0, which is the same as if
+  // no buffer were given.
   if (any_buffer_detached) {
-    // If any channel is detached, we're supposed to treat it as if all were.
-    // This means the buffer effectively has length 0, which is the same as if
-    // no buffer were given.
-    DeferredTaskHandler::GraphAutoLocker context_locker(Context());
-    base::AutoLock locker(process_lock_);
-    reverb_.reset();
-    shared_buffer_ = nullptr;
+    ClearBuffer();
     return;
   }
 
   for (unsigned i = 0; i < number_of_channels; ++i) {
-    buffer_bus->SetChannelMemory(i, buffer->getChannelData(i)->Data(),
-                                 buffer_length);
+    buffer_bus->SetChannelMemory(
+        i, buffer->getChannelData(i)->AsSpan().first(buffer_length));
   }
 
   buffer_bus->SetSampleRate(buffer->sampleRate());
 
   // Create the reverb with the given impulse response.
-  std::unique_ptr<Reverb> reverb = std::make_unique<Reverb>(
+  std::unique_ptr<Reverb> reverb = Reverb::TryCreate(
       buffer_bus.get(), GetDeferredTaskHandler().RenderQuantumFrames(),
-      kMaxFftSize, Context() && Context()->HasRealtimeConstraint(), normalize_);
+      kMaxFftSize, normalize_);
+  if (!reverb) {
+    exception_state.ThrowDOMException(
+        DOMExceptionCode::kNotSupportedError,
+        "Not enough memory to create convolver.");
+    return;
+  }
 
   {
     // The context must be locked since changing the buffer can
     // re-configure the number of channels that are output.
-    DeferredTaskHandler::GraphAutoLocker context_locker(Context());
+    DeferredTaskHandler::GraphAutoLocker context_locker(
+        Context()->GetDeferredTaskHandler());
 
     // Synchronize with process().
     base::AutoLock locker(process_lock_);
@@ -200,6 +215,7 @@ bool ConvolverHandler::RequiresTailProcessing() const {
 }
 
 double ConvolverHandler::TailTime() const {
+  DCHECK(Context()->IsAudioThread());
   base::AutoTryLock try_locker(process_lock_);
   if (try_locker.is_acquired()) {
     return reverb_ ? reverb_->ImpulseResponseLength() /
@@ -212,6 +228,7 @@ double ConvolverHandler::TailTime() const {
 }
 
 double ConvolverHandler::LatencyTime() const {
+  DCHECK(Context()->IsAudioThread());
   base::AutoTryLock try_locker(process_lock_);
   if (try_locker.is_acquired()) {
     return reverb_ ? reverb_->LatencyFrames() /
@@ -235,7 +252,8 @@ unsigned ConvolverHandler::ComputeNumberOfOutputChannels(
 void ConvolverHandler::SetChannelCount(unsigned channel_count,
                                        ExceptionState& exception_state) {
   DCHECK(IsMainThread());
-  DeferredTaskHandler::GraphAutoLocker locker(Context());
+  DeferredTaskHandler::GraphAutoLocker locker(
+      Context()->GetDeferredTaskHandler());
 
   // channelCount must be 1 or 2
   if (channel_count == 1 || channel_count == 2) {
@@ -256,7 +274,8 @@ void ConvolverHandler::SetChannelCount(unsigned channel_count,
 void ConvolverHandler::SetChannelCountMode(V8ChannelCountMode::Enum mode,
                                            ExceptionState& exception_state) {
   DCHECK(IsMainThread());
-  DeferredTaskHandler::GraphAutoLocker locker(Context());
+  DeferredTaskHandler::GraphAutoLocker locker(
+      Context()->GetDeferredTaskHandler());
 
   V8ChannelCountMode::Enum old_mode = InternalChannelCountMode();
 
@@ -288,34 +307,43 @@ void ConvolverHandler::CheckNumberOfChannelsForInput(AudioNodeInput* input) {
   DCHECK(input);
   DCHECK_EQ(input, &Input(0));
 
-  bool has_shared_buffer = false;
-  unsigned number_of_channels = 1;
-  bool lock_successfully_acquired = false;
+  {
+    base::AutoTryLock try_locker(process_lock_);
 
-  // TODO(crbug.com/1447093): Check what to do when the lock cannot be acquired.
-  base::AutoTryLock try_locker(process_lock_);
-  if (try_locker.is_acquired()) {
-    lock_successfully_acquired = true;
-    has_shared_buffer = !!shared_buffer_;
-    if (has_shared_buffer)
-      number_of_channels = shared_buffer_->numberOfChannels();
-  }
+    // If we couldn't get the lock, it means the main thread is in SetBuffer().
+    //
+    // Note: Other methods like Process(), TailTime(), and LatencyTime() also
+    // acquire this lock using AutoTryLock, but they are called sequentially
+    // on the audio thread and cannot run concurrently with this method (which
+    // is also on the audio thread). Therefore, the only source of contention
+    // in production is the main thread inside SetBuffer(), which uses a
+    // blocking AutoLock.
+    //
+    // We can skip the update here because SetBuffer() will update the output
+    // channel count itself.
+    if (try_locker.is_acquired()) {
+      unsigned number_of_channels = 1;
+      if (shared_buffer_) {
+        number_of_channels = shared_buffer_->numberOfChannels();
+      }
 
-  if (has_shared_buffer || !lock_successfully_acquired) {
-    unsigned number_of_output_channels = ComputeNumberOfOutputChannels(
-        input->NumberOfChannels(), number_of_channels);
+      unsigned number_of_output_channels = ComputeNumberOfOutputChannels(
+          input->NumberOfChannels(), number_of_channels);
 
-    if (IsInitialized() &&
-        number_of_output_channels != Output(0).NumberOfChannels()) {
-      // We're already initialized but the channel count has changed.
-      Uninitialize();
-    }
+      if (IsInitialized() &&
+          number_of_output_channels != Output(0).NumberOfChannels()) {
+        // We're already initialized but the channel count has changed.
+        Uninitialize();
+      }
 
-    if (!IsInitialized()) {
-      // This will propagate the channel count to any nodes connected further
-      // downstream in the graph.
+      // Always synchronize the output channel count (including any pending
+      // desired channel count set on the main thread) with the audio thread's
+      // authoritative input and buffer channel counts.
       Output(0).SetNumberOfChannels(number_of_output_channels);
-      Initialize();
+
+      if (!IsInitialized()) {
+        Initialize();
+      }
     }
   }
 

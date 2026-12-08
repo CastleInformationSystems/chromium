@@ -14,14 +14,13 @@
 #include "base/scoped_observation.h"
 #include "base/strings/escape.h"
 #include "base/strings/string_number_conversions.h"
-#include "base/strings/utf_string_conversions.h"
-#include "base/test/bind.h"
 #include "base/test/gmock_callback_support.h"
 #include "base/test/gmock_move_support.h"
 #include "base/test/metrics/histogram_tester.h"
-#include "base/test/mock_callback.h"
+#include "base/test/run_until.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/test/task_environment.h"
+#include "base/test/test_future.h"
 #include "base/test/test_mock_time_task_runner.h"
 #include "base/time/time.h"
 #include "components/affiliations/core/browser/fake_affiliation_service.h"
@@ -29,10 +28,13 @@
 #include "components/password_manager/core/browser/features/password_features.h"
 #include "components/password_manager/core/browser/passkey_credential.h"
 #include "components/password_manager/core/browser/password_form.h"
+#include "components/password_manager/core/browser/password_manager_test_utils.h"
 #include "components/password_manager/core/browser/password_store/fake_password_store_backend.h"
 #include "components/password_manager/core/browser/password_store/mock_password_store_interface.h"
+#include "components/password_manager/core/browser/password_store/password_form_converters.h"
 #include "components/password_manager/core/browser/password_store/password_store_interface.h"
 #include "components/password_manager/core/browser/password_store/test_password_store.h"
+#include "components/password_manager/core/browser/password_string.h"
 #include "components/password_manager/core/browser/ui/credential_ui_entry.h"
 #include "components/sync/protocol/webauthn_credential_specifics.pb.h"
 #include "components/sync/test/test_sync_service.h"
@@ -100,36 +102,39 @@ CredentialUIEntry AsCredentialUIEntry(
 }
 #endif
 
-#if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
+#if !BUILDFLAG(IS_ANDROID)
 constexpr char kDefaultFallbackIconUrl[] = "https://t1.gstatic.com/faviconV2";
 constexpr char kFallbackIconQueryParams[] =
     "client=PASSWORD_MANAGER&type=FAVICON&fallback_opts=TYPE,SIZE,URL,"
     "TOP_DOMAIN&size=32&url=";
 constexpr char kDefaultAndroidIcon[] =
     "https://www.gstatic.com/images/branding/product/1x/play_apps_32dp.png";
+#endif
 
 GURL CreateFaviconUrl(GURL url) {
+#if BUILDFLAG(IS_ANDROID)
+  return url;
+#else
   GURL::Replacements replacements;
   std::string query = kFallbackIconQueryParams +
                       base::EscapeQueryParamValue(url.spec(),
                                                   /*use_plus=*/false);
   replacements.SetQueryStr(query);
   return GURL(kDefaultFallbackIconUrl).ReplaceComponents(replacements);
+#endif
 }
-#endif  // !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
 
 class SavedPasswordsPresenterTest : public testing::Test {
  protected:
   void SetUp() override {
-    store_->Init(/*affiliated_match_helper=*/nullptr);
-    presenter_.Init();
-    task_env_.RunUntilIdle();
+    store_->Init();
+    base::test::TestFuture<void> init_future;
+    presenter_.Init(init_future.GetCallback());
+    GetSyncService()->SetSignedIn(signin::ConsentLevel::kSync);
+    ASSERT_TRUE(init_future.Wait());
   }
 
-  void TearDown() override {
-    store_->ShutdownOnUIThread();
-    task_env_.RunUntilIdle();
-  }
+  void TearDown() override { store_->ShutdownOnUIThread(); }
 
   TestPasswordStore& store() { return *store_; }
 #if !BUILDFLAG(IS_ANDROID)
@@ -137,7 +142,6 @@ class SavedPasswordsPresenterTest : public testing::Test {
 #endif
   SavedPasswordsPresenter& presenter() { return presenter_; }
 
-  void RunUntilIdle() { task_env_.RunUntilIdle(); }
   void AdvanceClock(base::TimeDelta time) { task_env_.AdvanceClock(time); }
 
   syncer::TestSyncService* GetSyncService() { return &test_sync_service_; }
@@ -168,21 +172,19 @@ class SavedPasswordsPresenterTest : public testing::Test {
 #endif
 };
 
-password_manager::PasswordForm CreateTestPasswordForm(
-    password_manager::PasswordForm::Store store,
-    int index = 0) {
+PasswordForm CreateTestPasswordForm(PasswordForm::Store store, int index = 0) {
   PasswordForm form;
   form.url = GURL("https://test" + base::NumberToString(index) + ".com");
   form.signon_realm = form.url.spec();
   form.username_value = u"username" + base::NumberToString16(index);
-  form.password_value = u"password" + base::NumberToString16(index);
+  form.password_value =
+      PasswordString(u"password" + base::NumberToString16(index));
   form.in_store = store;
   return form;
 }
 
-password_manager::PasswordForm CreateTestBlockedSiteForm(
-    password_manager::PasswordForm::Store store,
-    int index = 0) {
+PasswordForm CreateTestBlockedSiteForm(PasswordForm::Store store,
+                                       int index = 0) {
   PasswordForm form;
   form.url = GURL("https://blockedsite" + base::NumberToString(index) + ".com");
   form.blocked_by_user = true;
@@ -202,22 +204,25 @@ TEST_F(SavedPasswordsPresenterTest, NotifyObservers) {
   // Adding a credential should notify observers. Furthermore, the credential
   // should be present of the list that is passed along.
   EXPECT_CALL(observer, OnSavedPasswordsChanged);
-  store().AddLogin(form);
-  RunUntilIdle();
-  EXPECT_FALSE(store().IsEmpty());
+  store().AddLogin(FromPasswordForm(form));
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return !presenter().GetSavedCredentials().empty(); }));
+  EXPECT_FALSE(GetAllLoginsSync(&store()).empty());
 
   // Remove should notify, and observers should be passed an empty list.
   EXPECT_CALL(observer, OnSavedPasswordsChanged);
-  store().RemoveLogin(FROM_HERE, form);
-  RunUntilIdle();
-  EXPECT_TRUE(store().IsEmpty());
+  store().RemoveLogin(FROM_HERE, FromPasswordForm(form));
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return presenter().GetSavedCredentials().empty(); }));
+  EXPECT_TRUE(GetAllLoginsSync(&store()).empty());
 
   // After an observer is removed it should no longer receive notifications.
   presenter().RemoveObserver(&observer);
   EXPECT_CALL(observer, OnSavedPasswordsChanged).Times(0);
-  store().AddLogin(form);
-  RunUntilIdle();
-  EXPECT_FALSE(store().IsEmpty());
+  store().AddLogin(FromPasswordForm(form));
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return !presenter().GetSavedCredentials().empty(); }));
+  EXPECT_FALSE(GetAllLoginsSync(&store()).empty());
 }
 
 // Tests whether adding federated credentials doesn't inform the observers.
@@ -232,14 +237,18 @@ TEST_F(SavedPasswordsPresenterTest, IgnoredCredentials) {
   // Adding a credential should notify observers. However, since federated
   // credentials should be ignored it should not be passed a long.
   EXPECT_CALL(observer, OnSavedPasswordsChanged);
-  store().AddLogin(federated_form);
-  RunUntilIdle();
+  store().AddLogin(FromPasswordForm(federated_form));
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return !presenter().GetSavedCredentials().empty(); }));
 
   PasswordForm blocked_form;
   blocked_form.blocked_by_user = true;
   EXPECT_CALL(observer, OnSavedPasswordsChanged);
-  store().AddLogin(blocked_form);
-  RunUntilIdle();
+  store().AddLogin(FromPasswordForm(blocked_form));
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return IsGroupingEnabled() ? !presenter().GetBlockedSites().empty()
+                               : presenter().GetSavedCredentials().size() == 2u;
+  }));
 
   presenter().RemoveObserver(&observer);
 }
@@ -254,14 +263,12 @@ TEST_F(SavedPasswordsPresenterTest, AddPasswordFailWhenInvalidUrl) {
 
   EXPECT_CALL(observer, OnSavedPasswordsChanged).Times(0);
   EXPECT_FALSE(presenter().AddCredential(CredentialUIEntry(form)));
-  RunUntilIdle();
-  EXPECT_TRUE(store().IsEmpty());
+  EXPECT_TRUE(GetAllLoginsSync(&store()).empty());
 
   form.url = GURL("withoutscheme.com");
   EXPECT_CALL(observer, OnSavedPasswordsChanged).Times(0);
   EXPECT_FALSE(presenter().AddCredential(CredentialUIEntry(form)));
-  RunUntilIdle();
-  EXPECT_TRUE(store().IsEmpty());
+  EXPECT_TRUE(GetAllLoginsSync(&store()).empty());
 
   presenter().RemoveObserver(&observer);
 }
@@ -272,12 +279,11 @@ TEST_F(SavedPasswordsPresenterTest, AddPasswordFailWhenEmptyPassword) {
 
   PasswordForm form =
       CreateTestPasswordForm(PasswordForm::Store::kProfileStore);
-  form.password_value = u"";
+  form.password_value = PasswordString(u"");
 
   EXPECT_CALL(observer, OnSavedPasswordsChanged).Times(0);
   EXPECT_FALSE(presenter().AddCredential(CredentialUIEntry(form)));
-  RunUntilIdle();
-  EXPECT_TRUE(store().IsEmpty());
+  EXPECT_TRUE(GetAllLoginsSync(&store()).empty());
 
   presenter().RemoveObserver(&observer);
 }
@@ -285,7 +291,7 @@ TEST_F(SavedPasswordsPresenterTest, AddPasswordFailWhenEmptyPassword) {
 TEST_F(SavedPasswordsPresenterTest, AddPasswordUnblocklistsOrigin) {
   PasswordForm form_to_add =
       CreateTestPasswordForm(PasswordForm::Store::kProfileStore);
-  form_to_add.type = password_manager::PasswordForm::Type::kManuallyAdded;
+  form_to_add.type = PasswordForm::Type::kManuallyAdded;
   form_to_add.date_created = base::Time::Now();
   form_to_add.date_password_modified = base::Time::Now();
 
@@ -294,8 +300,11 @@ TEST_F(SavedPasswordsPresenterTest, AddPasswordUnblocklistsOrigin) {
   blocked_form.signon_realm = form_to_add.signon_realm;
   blocked_form.in_store = PasswordForm::Store::kProfileStore;
   // Blocklist some origin.
-  store().AddLogin(blocked_form);
-  RunUntilIdle();
+  store().AddLogin(FromPasswordForm(blocked_form));
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return IsGroupingEnabled() ? !presenter().GetBlockedSites().empty()
+                               : !presenter().GetSavedCredentials().empty();
+  }));
 
   if (IsGroupingEnabled()) {
     ASSERT_THAT(presenter().GetBlockedSites(),
@@ -307,11 +316,15 @@ TEST_F(SavedPasswordsPresenterTest, AddPasswordUnblocklistsOrigin) {
 
   // Add a new entry with the same origin.
   EXPECT_TRUE(presenter().AddCredential(CredentialUIEntry(form_to_add)));
-  RunUntilIdle();
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return (!IsGroupingEnabled() || presenter().GetBlockedSites().empty()) &&
+           presenter().GetSavedCredentials() ==
+               std::vector{CredentialUIEntry(form_to_add)};
+  }));
 
   // The entry should be added despite the origin was blocklisted.
   EXPECT_THAT(
-      store().stored_passwords(),
+      GetAllLoginsSync(&store()),
       ElementsAre(Pair(form_to_add.signon_realm, ElementsAre(form_to_add))));
   // The origin should be no longer blocklisted.
   EXPECT_THAT(presenter().GetSavedCredentials(),
@@ -334,14 +347,15 @@ TEST_F(SavedPasswordsPresenterTest, EditPassword) {
   presenter().AddObserver(&observer);
 
   EXPECT_CALL(observer, OnSavedPasswordsChanged);
-  store().AddLogin(form);
-  RunUntilIdle();
-  EXPECT_FALSE(store().IsEmpty());
+  store().AddLogin(FromPasswordForm(form));
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return !presenter().GetSavedCredentials().empty(); }));
+  EXPECT_FALSE(GetAllLoginsSync(&store()).empty());
 
   const std::u16string new_password = u"new_password";
 
   PasswordForm updated = form;
-  updated.password_value = new_password;
+  updated.password_value = PasswordString(std::u16string(new_password));
   CredentialUIEntry updated_credential(updated);
   // The expected updated form should have a new password and no password
   // issues.
@@ -354,8 +368,11 @@ TEST_F(SavedPasswordsPresenterTest, EditPassword) {
   EXPECT_EQ(SavedPasswordsPresenter::EditResult::kSuccess,
             presenter().EditSavedCredentials(CredentialUIEntry(form),
                                              updated_credential));
-  RunUntilIdle();
-  EXPECT_THAT(store().stored_passwords(),
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return presenter().GetSavedCredentials() ==
+           std::vector{CredentialUIEntry(updated)};
+  }));
+  EXPECT_THAT(GetAllLoginsSync(&store()),
               ElementsAre(Pair(updated.signon_realm, ElementsAre(updated))));
 
   // Verify that editing a password that does not exist does not triggers
@@ -366,7 +383,6 @@ TEST_F(SavedPasswordsPresenterTest, EditPassword) {
   EXPECT_EQ(SavedPasswordsPresenter::EditResult::kNotFound,
             presenter().EditSavedCredentials(CredentialUIEntry(form),
                                              updated_credential));
-  RunUntilIdle();
 
   presenter().RemoveObserver(&observer);
 }
@@ -385,9 +401,10 @@ TEST_F(SavedPasswordsPresenterTest, EditOnlyUsername) {
   presenter().AddObserver(&observer);
 
   EXPECT_CALL(observer, OnSavedPasswordsChanged);
-  store().AddLogin(form);
-  RunUntilIdle();
-  EXPECT_FALSE(store().IsEmpty());
+  store().AddLogin(FromPasswordForm(form));
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return !presenter().GetSavedCredentials().empty(); }));
+  EXPECT_FALSE(GetAllLoginsSync(&store()).empty());
 
   const std::u16string new_username = u"new_username";
   // The result of the update should have a new username and no password
@@ -407,9 +424,12 @@ TEST_F(SavedPasswordsPresenterTest, EditOnlyUsername) {
   EXPECT_EQ(SavedPasswordsPresenter::EditResult::kSuccess,
             presenter().EditSavedCredentials(CredentialUIEntry(form),
                                              credential_to_edit));
-  RunUntilIdle();
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return presenter().GetSavedCredentials() ==
+           std::vector{CredentialUIEntry(updated_username)};
+  }));
   EXPECT_THAT(
-      store().stored_passwords(),
+      GetAllLoginsSync(&store()),
       ElementsAre(Pair(form.signon_realm, ElementsAre(updated_username))));
 
   presenter().RemoveObserver(&observer);
@@ -438,11 +458,10 @@ TEST_F(SavedPasswordsPresenterTest, EditOnlyUsernameClearsPartialIssues) {
   presenter().AddObserver(&observer);
 
   EXPECT_CALL(observer, OnSavedPasswordsChanged);
-  store().AddLogin(form);
-  RunUntilIdle();
-  EXPECT_FALSE(store().IsEmpty());
-
-  std::vector<PasswordForm> forms = {form};
+  store().AddLogin(FromPasswordForm(form));
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return !presenter().GetSavedCredentials().empty(); }));
+  EXPECT_FALSE(GetAllLoginsSync(&store()).empty());
 
   const std::u16string kNewUsername = u"new_username";
   // The result of the update should have a new username and weak and reused
@@ -465,9 +484,12 @@ TEST_F(SavedPasswordsPresenterTest, EditOnlyUsernameClearsPartialIssues) {
   EXPECT_EQ(SavedPasswordsPresenter::EditResult::kSuccess,
             presenter().EditSavedCredentials(CredentialUIEntry(form),
                                              credential_to_edit));
-  RunUntilIdle();
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return presenter().GetSavedCredentials() ==
+           std::vector{CredentialUIEntry(updated_username)};
+  }));
   EXPECT_THAT(
-      store().stored_passwords(),
+      GetAllLoginsSync(&store()),
       ElementsAre(Pair(form.signon_realm, ElementsAre(updated_username))));
 
   presenter().RemoveObserver(&observer);
@@ -487,20 +509,22 @@ TEST_F(SavedPasswordsPresenterTest, EditOnlyPassword) {
   presenter().AddObserver(&observer);
 
   EXPECT_CALL(observer, OnSavedPasswordsChanged);
-  store().AddLogin(form);
-  RunUntilIdle();
-  EXPECT_FALSE(store().IsEmpty());
+  store().AddLogin(FromPasswordForm(form));
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return !presenter().GetSavedCredentials().empty(); }));
+  EXPECT_FALSE(GetAllLoginsSync(&store()).empty());
 
   const std::u16string new_password = u"new_password";
   PasswordForm updated_password = form;
   // The result of the update should have a new password and no password
   // issues.
-  updated_password.password_value = new_password;
+  updated_password.password_value =
+      PasswordString(std::u16string(new_password));
   updated_password.date_password_modified = base::Time::Now();
   updated_password.password_issues.clear();
 
   CredentialUIEntry credential_to_edit(form);
-  credential_to_edit.password = new_password;
+  credential_to_edit.password = PasswordString(std::u16string(new_password));
 
   base::HistogramTester histogram_tester;
   // Verify that editing a password triggers the right notifications.
@@ -509,9 +533,12 @@ TEST_F(SavedPasswordsPresenterTest, EditOnlyPassword) {
   EXPECT_EQ(SavedPasswordsPresenter::EditResult::kSuccess,
             presenter().EditSavedCredentials(CredentialUIEntry(form),
                                              credential_to_edit));
-  RunUntilIdle();
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return presenter().GetSavedCredentials() ==
+           std::vector{CredentialUIEntry(updated_password)};
+  }));
   EXPECT_THAT(
-      store().stored_passwords(),
+      GetAllLoginsSync(&store()),
       ElementsAre(Pair(form.signon_realm, ElementsAre(updated_password))));
 
   presenter().RemoveObserver(&observer);
@@ -524,8 +551,9 @@ TEST_F(SavedPasswordsPresenterTest, EditOnlyNoteFirstTime) {
                           /*date_created=*/base::Time::Now(),
                           /*hide_by_default=*/true);
 
-  store().AddLogin(form);
-  RunUntilIdle();
+  store().AddLogin(FromPasswordForm(form));
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return !presenter().GetSavedCredentials().empty(); }));
 
   const std::u16string kNewNoteValue = u"new note";
 
@@ -536,7 +564,10 @@ TEST_F(SavedPasswordsPresenterTest, EditOnlyNoteFirstTime) {
   EXPECT_EQ(SavedPasswordsPresenter::EditResult::kSuccess,
             presenter().EditSavedCredentials(CredentialUIEntry(form),
                                              credential_to_edit));
-  RunUntilIdle();
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return !presenter().GetSavedCredentials().empty() &&
+           presenter().GetSavedCredentials()[0].note == kNewNoteValue;
+  }));
 
   // The note with the non-empty display name should be untouched. Another note
   // with an empty display name should be added.
@@ -544,7 +575,7 @@ TEST_F(SavedPasswordsPresenterTest, EditOnlyNoteFirstTime) {
   expected_updated_form.notes.emplace_back(kNewNoteValue,
                                            /*date_created=*/base::Time::Now());
   EXPECT_THAT(
-      store().stored_passwords(),
+      GetAllLoginsSync(&store()),
       ElementsAre(Pair(form.signon_realm, ElementsAre(expected_updated_form))));
 }
 
@@ -557,8 +588,9 @@ TEST_F(SavedPasswordsPresenterTest, EditingNotesShouldNotResetPasswordIssues) {
        InsecurityMetadata(base::Time(), IsMuted(false),
                           TriggerBackendNotification(true))});
 
-  store().AddLogin(form);
-  RunUntilIdle();
+  store().AddLogin(FromPasswordForm(form));
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return !presenter().GetSavedCredentials().empty(); }));
 
   const std::u16string kNewNoteValue = u"new note";
 
@@ -568,13 +600,16 @@ TEST_F(SavedPasswordsPresenterTest, EditingNotesShouldNotResetPasswordIssues) {
   EXPECT_EQ(SavedPasswordsPresenter::EditResult::kSuccess,
             presenter().EditSavedCredentials(CredentialUIEntry(form),
                                              credential_to_edit));
-  RunUntilIdle();
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return !presenter().GetSavedCredentials().empty() &&
+           presenter().GetSavedCredentials()[0].note == kNewNoteValue;
+  }));
 
   PasswordForm expected_updated_form = form;
   expected_updated_form.notes = {
       PasswordNote(kNewNoteValue, base::Time::Now())};
   EXPECT_THAT(
-      store().stored_passwords(),
+      GetAllLoginsSync(&store()),
       ElementsAre(Pair(form.signon_realm, ElementsAre(expected_updated_form))));
 }
 
@@ -585,9 +620,9 @@ TEST_F(SavedPasswordsPresenterTest, EditOnlyNoteSecondTime) {
       CreateTestPasswordForm(PasswordForm::Store::kProfileStore);
   form.notes = {kExistingNote};
 
-  store().AddLogin(form);
-  RunUntilIdle();
-  std::vector<PasswordForm> forms = {form};
+  store().AddLogin(FromPasswordForm(form));
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return !presenter().GetSavedCredentials().empty(); }));
 
   const std::u16string kNewNoteValue = u"new note";
 
@@ -598,12 +633,15 @@ TEST_F(SavedPasswordsPresenterTest, EditOnlyNoteSecondTime) {
   EXPECT_EQ(SavedPasswordsPresenter::EditResult::kSuccess,
             presenter().EditSavedCredentials(CredentialUIEntry(form),
                                              credential_to_edit));
-  RunUntilIdle();
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return !presenter().GetSavedCredentials().empty() &&
+           presenter().GetSavedCredentials()[0].note == kNewNoteValue;
+  }));
 
   PasswordForm expected_updated_form = form;
   expected_updated_form.notes[0].value = kNewNoteValue;
   EXPECT_THAT(
-      store().stored_passwords(),
+      GetAllLoginsSync(&store()),
       ElementsAre(Pair(form.signon_realm, ElementsAre(expected_updated_form))));
 }
 
@@ -611,10 +649,10 @@ TEST_F(SavedPasswordsPresenterTest, EditNoteAsEmpty) {
   PasswordForm form =
       CreateTestPasswordForm(PasswordForm::Store::kProfileStore);
   form.notes = {PasswordNote(u"existing note", base::Time::Now())};
-  std::vector<PasswordForm> forms = {form};
 
-  store().AddLogin(form);
-  RunUntilIdle();
+  store().AddLogin(FromPasswordForm(form));
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return !presenter().GetSavedCredentials().empty(); }));
 
   CredentialUIEntry credential_to_edit(form);
   credential_to_edit.note = u"";
@@ -624,12 +662,15 @@ TEST_F(SavedPasswordsPresenterTest, EditNoteAsEmpty) {
             presenter().EditSavedCredentials(CredentialUIEntry(form),
                                              credential_to_edit));
 
-  RunUntilIdle();
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return !presenter().GetSavedCredentials().empty() &&
+           presenter().GetSavedCredentials()[0].note.empty();
+  }));
 
   PasswordForm expected_updated_form = form;
   expected_updated_form.notes[0].value = u"";
   EXPECT_THAT(
-      store().stored_passwords(),
+      GetAllLoginsSync(&store()),
       ElementsAre(Pair(form.signon_realm, ElementsAre(expected_updated_form))));
 }
 
@@ -646,8 +687,9 @@ TEST_F(SavedPasswordsPresenterTest,
                           /*hide_by_default=*/true);
   form.notes.emplace_back(kNoteWithEmptyDisplayName, base::Time::Now());
 
-  store().AddLogin(form);
-  RunUntilIdle();
+  store().AddLogin(FromPasswordForm(form));
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return !presenter().GetSavedCredentials().empty(); }));
 
   // The expect credential UI entry should contain only the note with that empty
   // display name.
@@ -671,9 +713,10 @@ TEST_F(SavedPasswordsPresenterTest, EditUsernameAndPassword) {
   presenter().AddObserver(&observer);
 
   EXPECT_CALL(observer, OnSavedPasswordsChanged);
-  store().AddLogin(form);
-  RunUntilIdle();
-  EXPECT_FALSE(store().IsEmpty());
+  store().AddLogin(FromPasswordForm(form));
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return !presenter().GetSavedCredentials().empty(); }));
+  EXPECT_FALSE(GetAllLoginsSync(&store()).empty());
 
   const std::u16string new_username = u"new_username";
   const std::u16string new_password = u"new_password";
@@ -682,13 +725,13 @@ TEST_F(SavedPasswordsPresenterTest, EditUsernameAndPassword) {
   // The result of the update should have a new username and password and no
   // password issues.
   updated_both.username_value = new_username;
-  updated_both.password_value = new_password;
+  updated_both.password_value = PasswordString(std::u16string(new_password));
   updated_both.date_password_modified = base::Time::Now();
   updated_both.password_issues.clear();
 
   CredentialUIEntry credential_to_edit(form);
   credential_to_edit.username = new_username;
-  credential_to_edit.password = new_password;
+  credential_to_edit.password = PasswordString(std::u16string(new_password));
 
   base::HistogramTester histogram_tester;
   // Verify that editing username and password triggers the right notifications.
@@ -697,8 +740,11 @@ TEST_F(SavedPasswordsPresenterTest, EditUsernameAndPassword) {
   EXPECT_EQ(SavedPasswordsPresenter::EditResult::kSuccess,
             presenter().EditSavedCredentials(CredentialUIEntry(form),
                                              credential_to_edit));
-  RunUntilIdle();
-  EXPECT_THAT(store().stored_passwords(),
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return presenter().GetSavedCredentials() ==
+           std::vector{CredentialUIEntry(updated_both)};
+  }));
+  EXPECT_THAT(GetAllLoginsSync(&store()),
               ElementsAre(Pair(form.signon_realm, ElementsAre(updated_both))));
 
   presenter().RemoveObserver(&observer);
@@ -711,10 +757,11 @@ TEST_F(SavedPasswordsPresenterTest, EditPasswordFails) {
   PasswordForm form2 = form1;
   form2.username_value = u"test2@gmail.com";
 
-  store().AddLogin(form1);
-  store().AddLogin(form2);
-  RunUntilIdle();
-  EXPECT_FALSE(store().IsEmpty());
+  store().AddLogin(FromPasswordForm(form1));
+  store().AddLogin(FromPasswordForm(form2));
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return presenter().GetSavedCredentials().size() == 2u; }));
+  EXPECT_FALSE(GetAllLoginsSync(&store()).empty());
 
   CredentialUIEntry credential_to_edit(form1);
   credential_to_edit.username = form2.username_value;
@@ -723,18 +770,16 @@ TEST_F(SavedPasswordsPresenterTest, EditPasswordFails) {
   EXPECT_EQ(SavedPasswordsPresenter::EditResult::kAlreadyExisits,
             presenter().EditSavedCredentials(CredentialUIEntry(form1),
                                              credential_to_edit));
-  RunUntilIdle();
-  EXPECT_THAT(store().stored_passwords(),
+  EXPECT_THAT(GetAllLoginsSync(&store()),
               ElementsAre(Pair(form1.signon_realm, ElementsAre(form1, form2))));
 
   credential_to_edit = CredentialUIEntry(form1);
-  credential_to_edit.password = u"";
+  credential_to_edit.password = PasswordString(u"");
   // Updating the form with the empty password fails.
   EXPECT_EQ(SavedPasswordsPresenter::EditResult::kEmptyPassword,
             presenter().EditSavedCredentials(CredentialUIEntry(form1),
                                              credential_to_edit));
-  RunUntilIdle();
-  EXPECT_THAT(store().stored_passwords(),
+  EXPECT_THAT(GetAllLoginsSync(&store()),
               ElementsAre(Pair(form1.signon_realm, ElementsAre(form1, form2))));
 }
 
@@ -746,13 +791,14 @@ TEST_F(SavedPasswordsPresenterTest, EditPasswordWithoutChanges) {
        InsecurityMetadata(base::Time::FromTimeT(1), IsMuted(false),
                           TriggerBackendNotification(false))}};
 
-  store().AddLogin(form);
+  store().AddLogin(FromPasswordForm(form));
 
-  RunUntilIdle();
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return !presenter().GetSavedCredentials().empty(); }));
   StrictMockSavedPasswordsPresenterObserver observer;
   presenter().AddObserver(&observer);
 
-  EXPECT_FALSE(store().IsEmpty());
+  EXPECT_FALSE(GetAllLoginsSync(&store()).empty());
   // Verify that editing a form without changing the username or password does
   // not triggers notifications.
   base::HistogramTester histogram_tester;
@@ -762,7 +808,6 @@ TEST_F(SavedPasswordsPresenterTest, EditPasswordWithoutChanges) {
   EXPECT_EQ(SavedPasswordsPresenter::EditResult::kNothingChanged,
             presenter().EditSavedCredentials(CredentialUIEntry(form),
                                              CredentialUIEntry(form)));
-  RunUntilIdle();
 
   presenter().RemoveObserver(&observer);
 }
@@ -786,11 +831,17 @@ TEST_F(SavedPasswordsPresenterTest, EditUpdatesDuplicates) {
   PasswordForm duplicate_form(form);
   duplicate_form.signon_realm = "https://m.example.com";
 
-  store().AddLogin(form);
-  store().AddLogin(duplicate_form);
+  store().AddLogin(FromPasswordForm(form));
+  store().AddLogin(FromPasswordForm(duplicate_form));
 
-  RunUntilIdle();
-  ASSERT_FALSE(store().IsEmpty());
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return presenter().GetSavedCredentials().size() == 1u &&
+           presenter()
+                   .GetCorrespondingStoredCredentials(
+                       presenter().GetSavedCredentials()[0])
+                   .size() == 2u;
+  }));
+  ASSERT_FALSE(GetAllLoginsSync(&store()).empty());
 
   StrictMockSavedPasswordsPresenterObserver observer;
   presenter().AddObserver(&observer);
@@ -798,7 +849,7 @@ TEST_F(SavedPasswordsPresenterTest, EditUpdatesDuplicates) {
   const std::u16string new_password = u"new_password";
 
   PasswordForm updated_form = form;
-  updated_form.password_value = new_password;
+  updated_form.password_value = PasswordString(std::u16string(new_password));
   CredentialUIEntry updated_credential(updated_form);
 
   // The result of the update should have a new password and no password_issues.
@@ -807,7 +858,8 @@ TEST_F(SavedPasswordsPresenterTest, EditUpdatesDuplicates) {
   updated_form.password_issues.clear();
 
   PasswordForm updated_duplicate_form = duplicate_form;
-  updated_duplicate_form.password_value = new_password;
+  updated_duplicate_form.password_value =
+      PasswordString(std::u16string(new_password));
   updated_duplicate_form.date_password_modified = base::Time::Now();
   updated_duplicate_form.password_issues.clear();
 
@@ -820,8 +872,12 @@ TEST_F(SavedPasswordsPresenterTest, EditUpdatesDuplicates) {
   EXPECT_EQ(SavedPasswordsPresenter::EditResult::kSuccess,
             presenter().EditSavedCredentials(CredentialUIEntry(form),
                                              updated_credential));
-  RunUntilIdle();
-  EXPECT_THAT(store().stored_passwords(),
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return presenter()
+               .GetCorrespondingStoredCredentials(updated_credential)
+               .size() == 2u;
+  }));
+  EXPECT_THAT(GetAllLoginsSync(&store()),
               ElementsAre(Pair(form.signon_realm, ElementsAre(updated_form)),
                           Pair(duplicate_form.signon_realm,
                                ElementsAre(updated_duplicate_form))));
@@ -845,13 +901,18 @@ TEST_F(SavedPasswordsPresenterTest,
       url::SchemeHostPort(GURL(u"federatedOrigin.com"));
   federated_form.in_store = PasswordForm::Store::kProfileStore;
 
-  store().AddLogin(form);
-  store().AddLogin(blocked_form);
-  store().AddLogin(federated_form);
-  RunUntilIdle();
+  store().AddLogin(FromPasswordForm(form));
+  store().AddLogin(FromPasswordForm(blocked_form));
+  store().AddLogin(FromPasswordForm(federated_form));
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return IsGroupingEnabled()
+               ? presenter().GetSavedCredentials().size() == 2u &&
+                     presenter().GetBlockedSites().size() == 1u
+               : presenter().GetSavedCredentials().size() == 3u;
+  }));
 
   ASSERT_THAT(
-      store().stored_passwords(),
+      GetAllLoginsSync(&store()),
       UnorderedElementsAre(
           Pair(form.signon_realm, UnorderedElementsAre(form, blocked_form)),
           Pair(federated_form.signon_realm, ElementsAre(federated_form))));
@@ -895,13 +956,16 @@ TEST_F(SavedPasswordsPresenterTest, GetSavedCredentialsWithPasskeys) {
   sync_pb::WebauthnCredentialSpecifics passkey = CreateTestPasskey();
   passkey_store().AddNewPasskeyForTesting(passkey);
 
-  store().AddLogin(form);
-  store().AddLogin(blocked_form);
-  store().AddLogin(federated_form);
-  RunUntilIdle();
+  store().AddLogin(FromPasswordForm(form));
+  store().AddLogin(FromPasswordForm(blocked_form));
+  store().AddLogin(FromPasswordForm(federated_form));
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return presenter().GetSavedCredentials().size() == 3u &&
+           presenter().GetBlockedSites().size() == 1u;
+  }));
 
   ASSERT_THAT(
-      store().stored_passwords(),
+      GetAllLoginsSync(&store()),
       UnorderedElementsAre(
           Pair(form.signon_realm, UnorderedElementsAre(form, blocked_form)),
           Pair(federated_form.signon_realm, ElementsAre(federated_form))));
@@ -923,7 +987,8 @@ TEST_F(SavedPasswordsPresenterTest, GetAffiliatedGroupsWithPasskeys) {
   SavedPasswordsPresenter presenter{&mock_affiliation_service, &store(),
                                     nullptr, &passkey_store()};
   presenter.Init();
-  RunUntilIdle();
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return !presenter.IsWaitingForPasswordStore(); }));
 
   PasswordForm form1 =
       CreateTestPasswordForm(PasswordForm::Store::kProfileStore);
@@ -935,9 +1000,9 @@ TEST_F(SavedPasswordsPresenterTest, GetAffiliatedGroupsWithPasskeys) {
   sync_pb::WebauthnCredentialSpecifics passkey = CreateTestPasskey();
   passkey_store().AddNewPasskeyForTesting(passkey);
 
-  store().AddLogin(form1);
-  store().AddLogin(form2);
-  store().AddLogin(form3);
+  store().AddLogin(FromPasswordForm(form1));
+  store().AddLogin(FromPasswordForm(form2));
+  store().AddLogin(FromPasswordForm(form3));
 
   std::vector<affiliations::GroupedFacets> grouped_facets(2);
   grouped_facets[0].facets = {
@@ -954,7 +1019,12 @@ TEST_F(SavedPasswordsPresenterTest, GetAffiliatedGroupsWithPasskeys) {
       GURL("https://test3.com/favicon.ico");
   EXPECT_CALL(mock_affiliation_service, GetGroupingInfo)
       .WillRepeatedly(base::test::RunOnceCallbackRepeatedly<1>(grouped_facets));
-  RunUntilIdle();
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    auto groups = presenter.GetAffiliatedGroups();
+    return groups.size() == 2u && groups[0].GetCredentials().size() +
+                                          groups[1].GetCredentials().size() ==
+                                      4u;
+  }));
 
   CredentialUIEntry credential1(form1), credential2(form2), credential3(form3);
   EXPECT_THAT(
@@ -973,7 +1043,8 @@ TEST_F(SavedPasswordsPresenterTest, DeletePasskey) {
   }
   sync_pb::WebauthnCredentialSpecifics passkey = CreateTestPasskey();
   passkey_store().AddNewPasskeyForTesting(passkey);
-  RunUntilIdle();
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return !presenter().GetSavedCredentials().empty(); }));
 
   std::vector<CredentialUIEntry> passkeys = presenter().GetSavedCredentials();
   ASSERT_EQ(passkeys.size(), 1u);
@@ -983,7 +1054,8 @@ TEST_F(SavedPasswordsPresenterTest, DeletePasskey) {
   presenter().AddObserver(&observer);
   EXPECT_CALL(observer, OnSavedPasswordsChanged);
   presenter().RemoveCredential(passkeys.at(0));
-  RunUntilIdle();
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return presenter().GetSavedCredentials().empty(); }));
 
   EXPECT_TRUE(presenter().GetSavedCredentials().empty());
   presenter().RemoveObserver(&observer);
@@ -994,7 +1066,6 @@ TEST_F(SavedPasswordsPresenterTest, NotifyPasskeyAdded) {
   if (!IsGroupingEnabled()) {
     return;
   }
-  RunUntilIdle();
 
   std::vector<CredentialUIEntry> passkeys = presenter().GetSavedCredentials();
   ASSERT_TRUE(passkeys.empty());
@@ -1004,7 +1075,8 @@ TEST_F(SavedPasswordsPresenterTest, NotifyPasskeyAdded) {
   EXPECT_CALL(observer, OnSavedPasswordsChanged);
   sync_pb::WebauthnCredentialSpecifics passkey = CreateTestPasskey();
   passkey_store().AddNewPasskeyForTesting(passkey);
-  RunUntilIdle();
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return presenter().GetSavedCredentials().size() == 1u; }));
 
   EXPECT_EQ(presenter().GetSavedCredentials().size(), 1u);
   presenter().RemoveObserver(&observer);
@@ -1016,7 +1088,8 @@ TEST_F(SavedPasswordsPresenterTest, EditPasskey) {
     return;
   }
   passkey_store().AddNewPasskeyForTesting(CreateTestPasskey());
-  RunUntilIdle();
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return presenter().GetSavedCredentials().size() == 1u; }));
 
   std::vector<CredentialUIEntry> passkeys = presenter().GetSavedCredentials();
   ASSERT_EQ(passkeys.size(), 1u);
@@ -1030,7 +1103,10 @@ TEST_F(SavedPasswordsPresenterTest, EditPasskey) {
   EXPECT_CALL(observer, OnSavedPasswordsChanged);
   EXPECT_EQ(presenter().EditSavedCredentials(original_passkey, updated_passkey),
             SavedPasswordsPresenter::EditResult::kSuccess);
-  RunUntilIdle();
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return presenter().GetSavedCredentials().size() == 1u &&
+           presenter().GetSavedCredentials().at(0).username == u"anya";
+  }));
   passkeys = presenter().GetSavedCredentials();
   ASSERT_EQ(passkeys.size(), 1u);
   EXPECT_EQ(passkeys.at(0).username, u"anya");
@@ -1044,7 +1120,8 @@ TEST_F(SavedPasswordsPresenterTest, EditPasskeyNoChanges) {
     return;
   }
   passkey_store().AddNewPasskeyForTesting(CreateTestPasskey());
-  RunUntilIdle();
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return presenter().GetSavedCredentials().size() == 1u; }));
 
   std::vector<CredentialUIEntry> passkeys = presenter().GetSavedCredentials();
   ASSERT_EQ(passkeys.size(), 1u);
@@ -1056,7 +1133,6 @@ TEST_F(SavedPasswordsPresenterTest, EditPasskeyNoChanges) {
   EXPECT_CALL(observer, OnSavedPasswordsChanged).Times(0);
   EXPECT_EQ(presenter().EditSavedCredentials(original_passkey, updated_passkey),
             SavedPasswordsPresenter::EditResult::kNothingChanged);
-  RunUntilIdle();
   presenter().RemoveObserver(&observer);
 }
 
@@ -1066,7 +1142,8 @@ TEST_F(SavedPasswordsPresenterTest, EditPasskeyNotFound) {
     return;
   }
   passkey_store().AddNewPasskeyForTesting(CreateTestPasskey());
-  RunUntilIdle();
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return presenter().GetSavedCredentials().size() == 1u; }));
 
   std::vector<CredentialUIEntry> passkeys = presenter().GetSavedCredentials();
   ASSERT_EQ(passkeys.size(), 1u);
@@ -1082,7 +1159,6 @@ TEST_F(SavedPasswordsPresenterTest, EditPasskeyNotFound) {
   EXPECT_CALL(observer, OnSavedPasswordsChanged).Times(0);
   EXPECT_EQ(presenter().EditSavedCredentials(original_passkey, updated_passkey),
             SavedPasswordsPresenter::EditResult::kNotFound);
-  RunUntilIdle();
   presenter().RemoveObserver(&observer);
 }
 
@@ -1093,26 +1169,49 @@ TEST_F(SavedPasswordsPresenterTest, DeleteAllDataWithPasskey) {
   }
   sync_pb::WebauthnCredentialSpecifics passkey = CreateTestPasskey();
   passkey_store().AddNewPasskeyForTesting(passkey);
-  RunUntilIdle();
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return presenter().GetSavedCredentials().size() == 1u; }));
 
   PasswordForm form =
       CreateTestPasswordForm(PasswordForm::Store::kProfileStore);
   PasswordForm blocked_form =
       CreateTestBlockedSiteForm(PasswordForm::Store::kProfileStore);
 
-  store().AddLogins({form, blocked_form});
-  RunUntilIdle();
+  std::vector<StoredCredential> credentials;
+  credentials.push_back(FromPasswordForm(form));
+  credentials.push_back(FromPasswordForm(blocked_form));
+  store().AddLogins(std::move(credentials));
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return presenter().GetSavedCredentials().size() == 2u &&
+           presenter().GetBlockedSites().size() == 1u;
+  }));
 
-  base::MockCallback<base::OnceCallback<void(bool)>> completion_callback;
-  EXPECT_CALL(completion_callback, Run(true)).Times(1);
-  presenter().DeleteAllData(completion_callback.Get());
-  RunUntilIdle();
+  base::test::TestFuture<bool> completion_future;
+  presenter().DeleteAllData(completion_future.GetCallback());
+  EXPECT_TRUE(completion_future.Get());
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return presenter().GetSavedCredentials().empty() &&
+           presenter().GetBlockedSites().empty();
+  }));
   EXPECT_TRUE(
       passkey_store()
           .GetPasskeys(webauthn::PasskeyModel::AnyRp(),
                        webauthn::PasskeyModel::ShadowedCredentials::kInclude)
           .empty());
-  EXPECT_TRUE(store().IsEmpty());
+  EXPECT_TRUE(GetAllLoginsSync(&store()).empty());
+}
+
+TEST_F(SavedPasswordsPresenterTest, DeleteAllDataWithPasskeyNotReady) {
+  // Password grouping is required for passkey support.
+  if (!IsGroupingEnabled()) {
+    return;
+  }
+
+  passkey_store().SetReady(false);
+
+  base::test::TestFuture<bool> future;
+  presenter().DeleteAllData(future.GetCallback());
+  EXPECT_FALSE(future.Get());
 }
 
 #endif
@@ -1120,19 +1219,22 @@ TEST_F(SavedPasswordsPresenterTest, DeleteAllDataWithPasskey) {
 TEST_F(SavedPasswordsPresenterTest, UndoRemoval) {
   PasswordForm form =
       CreateTestPasswordForm(PasswordForm::Store::kProfileStore);
-  store().AddLogin(form);
-  RunUntilIdle();
+  store().AddLogin(FromPasswordForm(form));
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return !presenter().GetSavedCredentials().empty(); }));
 
   CredentialUIEntry credential = CredentialUIEntry(form);
 
   ASSERT_THAT(presenter().GetSavedCredentials(), ElementsAre(credential));
 
   presenter().RemoveCredential(credential);
-  RunUntilIdle();
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return presenter().GetSavedCredentials().empty(); }));
   EXPECT_THAT(presenter().GetSavedCredentials(), IsEmpty());
 
   presenter().UndoLastRemoval();
-  RunUntilIdle();
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return !presenter().GetSavedCredentials().empty(); }));
   EXPECT_THAT(presenter().GetSavedCredentials(), ElementsAre(credential));
 }
 
@@ -1141,8 +1243,9 @@ TEST_F(SavedPasswordsPresenterTest, UndoBackupRemoval) {
       CreateTestPasswordForm(PasswordForm::Store::kProfileStore);
   CredentialUIEntry credential_without_backup = CredentialUIEntry(form);
   form.SetPasswordBackupNote(u"backup");
-  store().AddLogin(form);
-  RunUntilIdle();
+  store().AddLogin(FromPasswordForm(form));
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return !presenter().GetSavedCredentials().empty(); }));
 
   CredentialUIEntry credential_with_backup = CredentialUIEntry(form);
 
@@ -1150,12 +1253,18 @@ TEST_F(SavedPasswordsPresenterTest, UndoBackupRemoval) {
               ElementsAre(credential_with_backup));
 
   presenter().RemoveBackupPassword(credential_with_backup);
-  RunUntilIdle();
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return presenter().GetSavedCredentials() ==
+           std::vector{credential_without_backup};
+  }));
   EXPECT_THAT(presenter().GetSavedCredentials(),
               ElementsAre(credential_without_backup));
 
   presenter().UndoLastRemoval();
-  RunUntilIdle();
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return presenter().GetSavedCredentials() ==
+           std::vector{credential_with_backup};
+  }));
   EXPECT_THAT(presenter().GetSavedCredentials(),
               ElementsAre(credential_with_backup));
 }
@@ -1166,24 +1275,34 @@ TEST_F(SavedPasswordsPresenterTest, DeleteAllData) {
   PasswordForm blocked_form =
       CreateTestBlockedSiteForm(PasswordForm::Store::kProfileStore);
 
-  store().AddLogins({form, blocked_form});
-  RunUntilIdle();
+  std::vector<StoredCredential> credentials;
+  credentials.push_back(FromPasswordForm(form));
+  credentials.push_back(FromPasswordForm(blocked_form));
+  store().AddLogins(std::move(credentials));
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return IsGroupingEnabled()
+               ? presenter().GetSavedCredentials().size() == 1u &&
+                     presenter().GetBlockedSites().size() == 1u
+               : presenter().GetSavedCredentials().size() == 2u;
+  }));
 
-  EXPECT_EQ(store().stored_passwords().size(), 2u);
+  EXPECT_EQ(GetAllLoginsSync(&store()).size(), 2u);
 
-  base::MockCallback<base::OnceCallback<void(bool)>> completion_callback;
-  EXPECT_CALL(completion_callback, Run(true)).Times(1);
-  presenter().DeleteAllData(completion_callback.Get());
-  RunUntilIdle();
-  EXPECT_TRUE(store().IsEmpty());
+  base::test::TestFuture<bool> completion_future;
+  presenter().DeleteAllData(completion_future.GetCallback());
+  EXPECT_TRUE(completion_future.Get());
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return presenter().GetSavedCredentials().empty() &&
+           (!IsGroupingEnabled() || presenter().GetBlockedSites().empty());
+  }));
+  EXPECT_TRUE(GetAllLoginsSync(&store()).empty());
 }
 
 TEST_F(SavedPasswordsPresenterTest, DeleteAllDataEmpty) {
-  base::MockCallback<base::OnceCallback<void(bool)>> completion_callback;
-  EXPECT_CALL(completion_callback, Run(true)).Times(1);
-  presenter().DeleteAllData(completion_callback.Get());
-  RunUntilIdle();
-  EXPECT_TRUE(store().IsEmpty());
+  base::test::TestFuture<bool> completion_future;
+  presenter().DeleteAllData(completion_future.GetCallback());
+  EXPECT_TRUE(completion_future.Get());
+  EXPECT_TRUE(GetAllLoginsSync(&store()).empty());
 }
 
 namespace {
@@ -1191,23 +1310,21 @@ namespace {
 class SavedPasswordsPresenterWithTwoStoresTest : public testing::Test {
  protected:
   void SetUp() override {
-    profile_store_->Init(/*affiliated_match_helper=*/nullptr);
-    account_store_->Init(/*affiliated_match_helper=*/nullptr);
-    presenter_.Init();
-    RunUntilIdle();
+    profile_store_->Init();
+    account_store_->Init();
+    base::test::TestFuture<void> init_future;
+    presenter_.Init(init_future.GetCallback());
+    ASSERT_TRUE(init_future.Wait());
   }
 
   void TearDown() override {
     account_store_->ShutdownOnUIThread();
     profile_store_->ShutdownOnUIThread();
-    task_env_.RunUntilIdle();
   }
 
   TestPasswordStore& profile_store() { return *profile_store_; }
   TestPasswordStore& account_store() { return *account_store_; }
   SavedPasswordsPresenter& presenter() { return presenter_; }
-
-  void RunUntilIdle() { task_env_.RunUntilIdle(); }
 
   constexpr bool IsGroupingEnabled() {
 #if BUILDFLAG(IS_ANDROID)
@@ -1233,12 +1350,11 @@ class SavedPasswordsPresenterWithTwoStoresTest : public testing::Test {
 
 TEST_F(SavedPasswordsPresenterWithTwoStoresTest,
        DeleteAllDataFromTwoStoresEmpty) {
-  base::MockCallback<base::OnceCallback<void(bool)>> completion_callback;
-  EXPECT_CALL(completion_callback, Run(true)).Times(1);
-  presenter().DeleteAllData(completion_callback.Get());
-  RunUntilIdle();
-  EXPECT_TRUE(account_store().IsEmpty());
-  EXPECT_TRUE(profile_store().IsEmpty());
+  base::test::TestFuture<bool> completion_future;
+  presenter().DeleteAllData(completion_future.GetCallback());
+  EXPECT_TRUE(completion_future.Get());
+  EXPECT_TRUE(GetAllLoginsSync(&account_store()).empty());
+  EXPECT_TRUE(GetAllLoginsSync(&profile_store()).empty());
 }
 
 TEST_F(SavedPasswordsPresenterWithTwoStoresTest, DeleteAllDataFromTwoStores) {
@@ -1250,19 +1366,33 @@ TEST_F(SavedPasswordsPresenterWithTwoStoresTest, DeleteAllDataFromTwoStores) {
   PasswordForm account_store_form =
       CreateTestPasswordForm(PasswordForm::Store::kAccountStore, 2);
 
-  profile_store().AddLogins({profile_store_form, blocked_form});
-  account_store().AddLogins({account_store_form});
-  RunUntilIdle();
+  std::vector<StoredCredential> profile_credentials;
+  profile_credentials.push_back(FromPasswordForm(profile_store_form));
+  profile_credentials.push_back(FromPasswordForm(blocked_form));
+  profile_store().AddLogins(std::move(profile_credentials));
 
-  EXPECT_EQ(profile_store().stored_passwords().size(), 2u);
-  EXPECT_EQ(account_store().stored_passwords().size(), 1u);
+  std::vector<StoredCredential> account_credentials;
+  account_credentials.push_back(FromPasswordForm(account_store_form));
+  account_store().AddLogins(std::move(account_credentials));
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return IsGroupingEnabled()
+               ? presenter().GetSavedCredentials().size() == 2u &&
+                     presenter().GetBlockedSites().size() == 1u
+               : presenter().GetSavedCredentials().size() == 3u;
+  }));
 
-  base::MockCallback<base::OnceCallback<void(bool)>> completion_callback;
-  EXPECT_CALL(completion_callback, Run(true)).Times(1);
-  presenter().DeleteAllData(completion_callback.Get());
-  RunUntilIdle();
-  EXPECT_TRUE(account_store().IsEmpty());
-  EXPECT_TRUE(profile_store().IsEmpty());
+  EXPECT_EQ(GetAllLoginsSync(&profile_store()).size(), 2u);
+  EXPECT_EQ(GetAllLoginsSync(&account_store()).size(), 1u);
+
+  base::test::TestFuture<bool> completion_future;
+  presenter().DeleteAllData(completion_future.GetCallback());
+  EXPECT_TRUE(completion_future.Get());
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return presenter().GetSavedCredentials().empty() &&
+           (!IsGroupingEnabled() || presenter().GetBlockedSites().empty());
+  }));
+  EXPECT_TRUE(GetAllLoginsSync(&account_store()).empty());
+  EXPECT_TRUE(GetAllLoginsSync(&profile_store()).empty());
 }
 
 TEST_F(SavedPasswordsPresenterWithTwoStoresTest,
@@ -1272,17 +1402,28 @@ TEST_F(SavedPasswordsPresenterWithTwoStoresTest,
   PasswordForm blocked_form =
       CreateTestBlockedSiteForm(PasswordForm::Store::kAccountStore);
 
-  account_store().AddLogins({account_store_form, blocked_form});
-  RunUntilIdle();
+  std::vector<StoredCredential> account_credentials;
+  account_credentials.push_back(FromPasswordForm(account_store_form));
+  account_credentials.push_back(FromPasswordForm(blocked_form));
+  account_store().AddLogins(std::move(account_credentials));
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return IsGroupingEnabled()
+               ? presenter().GetSavedCredentials().size() == 1u &&
+                     presenter().GetBlockedSites().size() == 1u
+               : presenter().GetSavedCredentials().size() == 2u;
+  }));
 
-  EXPECT_EQ(account_store().stored_passwords().size(), 2u);
+  EXPECT_EQ(GetAllLoginsSync(&account_store()).size(), 2u);
 
-  base::MockCallback<base::OnceCallback<void(bool)>> completion_callback;
-  EXPECT_CALL(completion_callback, Run(true)).Times(1);
-  presenter().DeleteAllData(completion_callback.Get());
-  RunUntilIdle();
-  EXPECT_TRUE(account_store().IsEmpty());
-  EXPECT_TRUE(profile_store().IsEmpty());
+  base::test::TestFuture<bool> completion_future;
+  presenter().DeleteAllData(completion_future.GetCallback());
+  EXPECT_TRUE(completion_future.Get());
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return presenter().GetSavedCredentials().empty() &&
+           (!IsGroupingEnabled() || presenter().GetBlockedSites().empty());
+  }));
+  EXPECT_TRUE(GetAllLoginsSync(&account_store()).empty());
+  EXPECT_TRUE(GetAllLoginsSync(&profile_store()).empty());
 }
 
 TEST_F(SavedPasswordsPresenterWithTwoStoresTest,
@@ -1292,17 +1433,28 @@ TEST_F(SavedPasswordsPresenterWithTwoStoresTest,
   PasswordForm blocked_form =
       CreateTestBlockedSiteForm(PasswordForm::Store::kProfileStore);
 
-  profile_store().AddLogins({profile_store_form, blocked_form});
-  RunUntilIdle();
+  std::vector<StoredCredential> profile_credentials;
+  profile_credentials.push_back(FromPasswordForm(profile_store_form));
+  profile_credentials.push_back(FromPasswordForm(blocked_form));
+  profile_store().AddLogins(std::move(profile_credentials));
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return IsGroupingEnabled()
+               ? presenter().GetSavedCredentials().size() == 1u &&
+                     presenter().GetBlockedSites().size() == 1u
+               : presenter().GetSavedCredentials().size() == 2u;
+  }));
 
-  EXPECT_EQ(profile_store().stored_passwords().size(), 2u);
+  EXPECT_EQ(GetAllLoginsSync(&profile_store()).size(), 2u);
 
-  base::MockCallback<base::OnceCallback<void(bool)>> completion_callback;
-  EXPECT_CALL(completion_callback, Run(true)).Times(1);
-  presenter().DeleteAllData(completion_callback.Get());
-  RunUntilIdle();
-  EXPECT_TRUE(account_store().IsEmpty());
-  EXPECT_TRUE(profile_store().IsEmpty());
+  base::test::TestFuture<bool> completion_future;
+  presenter().DeleteAllData(completion_future.GetCallback());
+  EXPECT_TRUE(completion_future.Get());
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return presenter().GetSavedCredentials().empty() &&
+           (!IsGroupingEnabled() || presenter().GetBlockedSites().empty());
+  }));
+  EXPECT_TRUE(GetAllLoginsSync(&account_store()).empty());
+  EXPECT_TRUE(GetAllLoginsSync(&profile_store()).empty());
 }
 
 // Tests whether adding credentials to profile or account store notifies
@@ -1321,41 +1473,39 @@ TEST_F(SavedPasswordsPresenterWithTwoStoresTest, AddCredentialsToBothStores) {
   presenter().AddObserver(&observer);
 
   EXPECT_CALL(observer, OnSavedPasswordsChanged);
-  profile_store().AddLogin(profile_store_form);
-  RunUntilIdle();
+  profile_store().AddLogin(FromPasswordForm(profile_store_form));
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return presenter().GetSavedCredentials().size() == 1u; }));
 
   EXPECT_CALL(observer, OnSavedPasswordsChanged);
-  account_store().AddLogin(account_store_form1);
-  RunUntilIdle();
+  account_store().AddLogin(FromPasswordForm(account_store_form1));
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return presenter().GetSavedCredentials().size() == 2u; }));
 
   EXPECT_CALL(observer, OnSavedPasswordsChanged);
-  account_store().AddLogin(account_store_form2);
-  RunUntilIdle();
+  account_store().AddLogin(FromPasswordForm(account_store_form2));
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return presenter().GetSavedCredentials().size() == 3u; }));
 
   EXPECT_CALL(observer, OnSavedPasswordsChanged);
-  profile_store().RemoveLogin(FROM_HERE, profile_store_form);
-  RunUntilIdle();
+  profile_store().RemoveLogin(FROM_HERE, FromPasswordForm(profile_store_form));
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return presenter().GetSavedCredentials().size() == 2u; }));
 
   EXPECT_CALL(observer, OnSavedPasswordsChanged);
-  profile_store().AddLogin(profile_store_form);
-  RunUntilIdle();
+  profile_store().AddLogin(FromPasswordForm(profile_store_form));
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return presenter().GetSavedCredentials().size() == 3u; }));
 
   presenter().RemoveObserver(&observer);
 }
 
 // Empty list should not crash.
 TEST_F(SavedPasswordsPresenterTest, AddCredentialsListEmpty) {
-  base::MockCallback<SavedPasswordsPresenter::AddCredentialsCallback>
-      completion_callback;
-  presenter().AddCredentials({},
-                             password_manager::PasswordForm::Type::kImported,
-                             completion_callback.Get());
-  EXPECT_CALL(completion_callback, Run).Times(1);
-  RunUntilIdle();
-
-  // Call RunUntilIdle again to await when SavedPasswordsPresenter obtain all
-  // the logins.
-  RunUntilIdle();
+  base::test::TestFuture<void> completion_future;
+  presenter().AddCredentials({}, PasswordForm::Type::kImported,
+                             completion_future.GetCallback());
+  EXPECT_TRUE(completion_future.Wait());
   EXPECT_THAT(presenter().GetSavedCredentials(), IsEmpty());
 }
 
@@ -1364,8 +1514,7 @@ TEST_F(SavedPasswordsPresenterTest, AddCredentialsListEmpty) {
 TEST_F(SavedPasswordsPresenterTest, AddCredentialsListOnePassword) {
   PasswordForm profile_store_form =
       CreateTestPasswordForm(PasswordForm::Store::kProfileStore, /*index=*/0);
-  profile_store_form.type =
-      password_manager::PasswordForm::Type::kManuallyAdded;
+  profile_store_form.type = PasswordForm::Type::kManuallyAdded;
   profile_store_form.date_created = base::Time::Now();
   profile_store_form.date_password_modified = base::Time::Now();
 
@@ -1374,15 +1523,14 @@ TEST_F(SavedPasswordsPresenterTest, AddCredentialsListOnePassword) {
 
   EXPECT_CALL(observer, OnSavedPasswordsChanged);
 
-  base::MockCallback<SavedPasswordsPresenter::AddCredentialsCallback>
-      completion_callback;
+  base::test::TestFuture<void> completion_future;
   CredentialUIEntry profile_store_cred(profile_store_form);
-  presenter().AddCredentials(
-      {profile_store_cred},
-      password_manager::PasswordForm::Type::kManuallyAdded,
-      completion_callback.Get());
-  EXPECT_CALL(completion_callback, Run).Times(1);
-  RunUntilIdle();
+  presenter().AddCredentials({profile_store_cred},
+                             PasswordForm::Type::kManuallyAdded,
+                             completion_future.GetCallback());
+  EXPECT_TRUE(completion_future.Wait());
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return !presenter().GetSavedCredentials().empty(); }));
   presenter().RemoveObserver(&observer);
 }
 
@@ -1392,21 +1540,20 @@ TEST_F(SavedPasswordsPresenterWithTwoStoresTest,
        AddCredentialsListPasswordAccountStore) {
   PasswordForm account_store_form_1 =
       CreateTestPasswordForm(PasswordForm::Store::kAccountStore, /*index=*/0);
-  account_store_form_1.type = password_manager::PasswordForm::Type::kImported;
+  account_store_form_1.type = PasswordForm::Type::kImported;
   account_store_form_1.date_created = base::Time::Now();
   account_store_form_1.date_password_modified = base::Time::Now();
 
   PasswordForm account_store_form_2 =
       CreateTestPasswordForm(PasswordForm::Store::kAccountStore, /*index=*/1);
-  account_store_form_2.type = password_manager::PasswordForm::Type::kImported;
+  account_store_form_2.type = PasswordForm::Type::kImported;
   account_store_form_2.date_created = base::Time::Now();
   account_store_form_2.date_password_modified = base::Time::Now();
 
   StrictMockSavedPasswordsPresenterObserver observer;
   presenter().AddObserver(&observer);
 
-  base::MockCallback<SavedPasswordsPresenter::AddCredentialsCallback>
-      completion_callback;
+  base::test::TestFuture<void> completion_future;
 
   EXPECT_CALL(observer, OnSavedPasswordsChanged).Times(1);
 
@@ -1414,14 +1561,11 @@ TEST_F(SavedPasswordsPresenterWithTwoStoresTest,
   CredentialUIEntry account_store_cred_2(account_store_form_2);
 
   presenter().AddCredentials({account_store_cred_1, account_store_cred_2},
-                             password_manager::PasswordForm::Type::kImported,
-                             completion_callback.Get());
-  EXPECT_CALL(completion_callback, Run).Times(1);
-  RunUntilIdle();
-
-  // Call RunUntilIdle again to await when SavedPasswordsPresenter obtain all
-  // the logins.
-  RunUntilIdle();
+                             PasswordForm::Type::kImported,
+                             completion_future.GetCallback());
+  EXPECT_TRUE(completion_future.Wait());
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return presenter().GetSavedCredentials().size() == 2u; }));
   EXPECT_THAT(presenter().GetSavedCredentials(),
               UnorderedElementsAre(account_store_cred_1, account_store_cred_2));
   presenter().RemoveObserver(&observer);
@@ -1438,34 +1582,34 @@ TEST_F(SavedPasswordsPresenterWithTwoStoresTest,
   // store.
   PasswordForm profile_store_form =
       CreateTestPasswordForm(PasswordForm::Store::kProfileStore, /*index=*/0);
-  profile_store_form.type =
-      password_manager::PasswordForm::Type::kManuallyAdded;
+  profile_store_form.type = PasswordForm::Type::kManuallyAdded;
   profile_store_form.date_created = base::Time::Now();
   profile_store_form.date_password_modified = base::Time::Now();
 
   EXPECT_CALL(observer, OnSavedPasswordsChanged);
   EXPECT_TRUE(presenter().AddCredential(CredentialUIEntry(profile_store_form)));
-  RunUntilIdle();
-  EXPECT_THAT(profile_store().stored_passwords(),
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return presenter().GetSavedCredentials().size() == 1u; }));
+  EXPECT_THAT(GetAllLoginsSync(&profile_store()),
               ElementsAre(Pair(profile_store_form.signon_realm,
                                ElementsAre(profile_store_form))));
-  EXPECT_TRUE(account_store().IsEmpty());
+  EXPECT_TRUE(GetAllLoginsSync(&account_store()).empty());
 
   // Now add a password to the account store, check it's added only there too.
   PasswordForm account_store_form =
       CreateTestPasswordForm(PasswordForm::Store::kAccountStore, /*index=*/1);
-  account_store_form.type =
-      password_manager::PasswordForm::Type::kManuallyAdded;
+  account_store_form.type = PasswordForm::Type::kManuallyAdded;
   account_store_form.date_created = base::Time::Now();
   account_store_form.date_password_modified = base::Time::Now();
 
   EXPECT_CALL(observer, OnSavedPasswordsChanged);
   EXPECT_TRUE(presenter().AddCredential(CredentialUIEntry(account_store_form)));
-  RunUntilIdle();
-  EXPECT_THAT(profile_store().stored_passwords(),
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return presenter().GetSavedCredentials().size() == 2u; }));
+  EXPECT_THAT(GetAllLoginsSync(&profile_store()),
               ElementsAre(Pair(profile_store_form.signon_realm,
                                ElementsAre(profile_store_form))));
-  EXPECT_THAT(account_store().stored_passwords(),
+  EXPECT_THAT(GetAllLoginsSync(&account_store()),
               ElementsAre(Pair(account_store_form.signon_realm,
                                ElementsAre(account_store_form))));
 
@@ -1481,13 +1625,13 @@ TEST_F(SavedPasswordsPresenterWithTwoStoresTest,
   // Add a password without a note.
   PasswordForm form =
       CreateTestPasswordForm(PasswordForm::Store::kProfileStore, /*index=*/0);
-  form.type = password_manager::PasswordForm::Type::kManuallyAdded;
+  form.type = PasswordForm::Type::kManuallyAdded;
   form.date_created = base::Time::Now();
   form.date_password_modified = base::Time::Now();
 
   PasswordForm form2 =
       CreateTestPasswordForm(PasswordForm::Store::kProfileStore, /*index=*/1);
-  form2.type = password_manager::PasswordForm::Type::kManuallyAdded;
+  form2.type = PasswordForm::Type::kManuallyAdded;
   form2.date_created = base::Time::Now();
   form2.date_password_modified = base::Time::Now();
   form2.notes = {PasswordNote(u"new note", base::Time::Now())};
@@ -1495,16 +1639,18 @@ TEST_F(SavedPasswordsPresenterWithTwoStoresTest,
   base::HistogramTester histogram_tester;
   EXPECT_CALL(observer, OnSavedPasswordsChanged);
   EXPECT_TRUE(presenter().AddCredential(CredentialUIEntry(form)));
-  RunUntilIdle();
-  EXPECT_THAT(profile_store().stored_passwords(),
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return presenter().GetSavedCredentials().size() == 1u; }));
+  EXPECT_THAT(GetAllLoginsSync(&profile_store()),
               ElementsAre(Pair(form.signon_realm, ElementsAre(form))));
 
   // Add a password with note.
   EXPECT_CALL(observer, OnSavedPasswordsChanged);
   EXPECT_TRUE(presenter().AddCredential(CredentialUIEntry(form2)));
-  RunUntilIdle();
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return presenter().GetSavedCredentials().size() == 2u; }));
   EXPECT_THAT(
-      profile_store().stored_passwords(),
+      GetAllLoginsSync(&profile_store()),
       UnorderedElementsAre(Pair(form.signon_realm, ElementsAre(form)),
                            Pair(form2.signon_realm, ElementsAre(form2))));
 
@@ -1518,41 +1664,40 @@ TEST_F(SavedPasswordsPresenterWithTwoStoresTest,
 
   PasswordForm form =
       CreateTestPasswordForm(PasswordForm::Store::kProfileStore);
-  form.type = password_manager::PasswordForm::Type::kManuallyAdded;
+  form.type = PasswordForm::Type::kManuallyAdded;
   form.date_created = base::Time::Now();
   form.date_password_modified = base::Time::Now();
 
   EXPECT_CALL(observer, OnSavedPasswordsChanged);
   EXPECT_TRUE(presenter().AddCredential(CredentialUIEntry(form)));
-  RunUntilIdle();
-  EXPECT_THAT(profile_store().stored_passwords(),
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return presenter().GetSavedCredentials().size() == 1u; }));
+  EXPECT_THAT(GetAllLoginsSync(&profile_store()),
               ElementsAre(Pair(form.signon_realm, ElementsAre(form))));
-  EXPECT_TRUE(account_store().IsEmpty());
+  EXPECT_TRUE(GetAllLoginsSync(&account_store()).empty());
 
   // Adding password for the same url/username to the same store should fail.
   PasswordForm similar_form = form;
-  similar_form.password_value = u"new password";
+  similar_form.password_value = PasswordString(u"new password");
   EXPECT_CALL(observer, OnSavedPasswordsChanged).Times(0);
   EXPECT_FALSE(presenter().AddCredential(CredentialUIEntry(similar_form)));
-  RunUntilIdle();
-  EXPECT_THAT(profile_store().stored_passwords(),
+  EXPECT_THAT(GetAllLoginsSync(&profile_store()),
               ElementsAre(Pair(form.signon_realm, ElementsAre(form))));
-  EXPECT_TRUE(account_store().IsEmpty());
+  EXPECT_TRUE(GetAllLoginsSync(&account_store()).empty());
 
   // Adding password for the same url/username to another store should also
   // fail.
   similar_form.in_store = PasswordForm::Store::kAccountStore;
   EXPECT_CALL(observer, OnSavedPasswordsChanged).Times(0);
   EXPECT_FALSE(presenter().AddCredential(CredentialUIEntry(similar_form)));
-  RunUntilIdle();
-  EXPECT_THAT(profile_store().stored_passwords(),
+  EXPECT_THAT(GetAllLoginsSync(&profile_store()),
               ElementsAre(Pair(form.signon_realm, ElementsAre(form))));
-  EXPECT_TRUE(account_store().IsEmpty());
+  EXPECT_TRUE(GetAllLoginsSync(&account_store()).empty());
 
   presenter().RemoveObserver(&observer);
 }
 
-TEST_F(SavedPasswordsPresenterWithTwoStoresTest, UpdatePasswordForms) {
+TEST_F(SavedPasswordsPresenterWithTwoStoresTest, UpdateStoredCredentials) {
   PasswordForm account_store_form_1 =
       CreateTestPasswordForm(PasswordForm::Store::kAccountStore, /*index=*/0);
   PasswordForm account_store_form_2 =
@@ -1562,19 +1707,31 @@ TEST_F(SavedPasswordsPresenterWithTwoStoresTest, UpdatePasswordForms) {
       CredentialUIEntry(account_store_form_1),
       CredentialUIEntry(account_store_form_2)};
 
-  presenter().AddCredentials(credentials_to_add,
-                             password_manager::PasswordForm::Type::kImported,
+  presenter().AddCredentials(credentials_to_add, PasswordForm::Type::kImported,
                              base::DoNothing());
 
-  RunUntilIdle();
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return presenter().GetSavedCredentials().size() == 2u; }));
   EXPECT_THAT(presenter().GetSavedCredentials(),
               testing::UnorderedElementsAreArray(credentials_to_add));
 
-  account_store_form_1.password_value = u"new_password_1";
-  account_store_form_2.password_value = u"new_password_2";
+  account_store_form_1.password_value = PasswordString(u"new_password_1");
+  account_store_form_2.password_value = PasswordString(u"new_password_2");
 
-  presenter().UpdatePasswordForms({account_store_form_1, account_store_form_2});
-  RunUntilIdle();
+  presenter().UpdateStoredCredentials(
+      FromPasswordForms({account_store_form_1, account_store_form_2}));
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    auto creds = presenter().GetSavedCredentials();
+    return creds.size() == 2u &&
+           std::ranges::any_of(creds,
+                               [&](const CredentialUIEntry& c) {
+                                 return c.password ==
+                                        PasswordString(u"new_password_1");
+                               }) &&
+           std::ranges::any_of(creds, [&](const CredentialUIEntry& c) {
+             return c.password == PasswordString(u"new_password_2");
+           });
+  }));
 
   ASSERT_THAT(presenter().GetSavedCredentials(),
               UnorderedElementsAre(CredentialUIEntry(account_store_form_1),
@@ -1585,7 +1742,7 @@ TEST_F(SavedPasswordsPresenterWithTwoStoresTest,
        AddPasswordUnblocklistsOriginInDifferentStore) {
   PasswordForm form_to_add =
       CreateTestPasswordForm(PasswordForm::Store::kProfileStore);
-  form_to_add.type = password_manager::PasswordForm::Type::kManuallyAdded;
+  form_to_add.type = PasswordForm::Type::kManuallyAdded;
   form_to_add.date_created = base::Time::Now();
   form_to_add.date_password_modified = base::Time::Now();
 
@@ -1594,8 +1751,11 @@ TEST_F(SavedPasswordsPresenterWithTwoStoresTest,
   blocked_form.signon_realm = form_to_add.signon_realm;
   blocked_form.in_store = PasswordForm::Store::kAccountStore;
   // Blocklist some origin in the account store.
-  account_store().AddLogin(blocked_form);
-  RunUntilIdle();
+  account_store().AddLogin(FromPasswordForm(blocked_form));
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return IsGroupingEnabled() ? !presenter().GetBlockedSites().empty()
+                               : !presenter().GetSavedCredentials().empty();
+  }));
 
   if (IsGroupingEnabled()) {
     ASSERT_THAT(presenter().GetBlockedSites(),
@@ -1607,11 +1767,15 @@ TEST_F(SavedPasswordsPresenterWithTwoStoresTest,
 
   // Add a new entry with the same origin to the profile store.
   EXPECT_TRUE(presenter().AddCredential(CredentialUIEntry(form_to_add)));
-  RunUntilIdle();
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return (!IsGroupingEnabled() || presenter().GetBlockedSites().empty()) &&
+           presenter().GetSavedCredentials() ==
+               std::vector{CredentialUIEntry(form_to_add)};
+  }));
 
   // The entry should be added despite the origin was blocklisted.
   EXPECT_THAT(
-      profile_store().stored_passwords(),
+      GetAllLoginsSync(&profile_store()),
       ElementsAre(Pair(form_to_add.signon_realm, ElementsAre(form_to_add))));
   // The origin should be no longer blocklisted irrespective of which store the
   // form was added to.
@@ -1635,26 +1799,31 @@ TEST_F(SavedPasswordsPresenterWithTwoStoresTest, EditUsername) {
   PasswordForm account_store_form =
       CreateTestPasswordForm(PasswordForm::Store::kAccountStore, /*index=*/1);
 
-  profile_store().AddLogin(profile_store_form);
-  account_store().AddLogin(account_store_form);
-  RunUntilIdle();
+  profile_store().AddLogin(FromPasswordForm(profile_store_form));
+  account_store().AddLogin(FromPasswordForm(account_store_form));
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return presenter().GetSavedCredentials().size() == 2u; }));
 
-  EXPECT_THAT(profile_store().stored_passwords(),
+  EXPECT_THAT(GetAllLoginsSync(&profile_store()),
               ElementsAre(Pair(profile_store_form.signon_realm,
                                ElementsAre(profile_store_form))));
 
   auto new_username = account_store_form.username_value;
-  std::vector<PasswordForm> forms_to_edit{profile_store_form};
   CredentialUIEntry credential_to_edit(profile_store_form);
   credential_to_edit.username = new_username;
 
   EXPECT_EQ(SavedPasswordsPresenter::EditResult::kSuccess,
             presenter().EditSavedCredentials(
                 CredentialUIEntry(profile_store_form), credential_to_edit));
-  RunUntilIdle();
   profile_store_form.username_value = new_username;
   profile_store_form.password_issues.clear();
-  EXPECT_THAT(profile_store().stored_passwords(),
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return std::ranges::any_of(
+        presenter().GetSavedCredentials(), [&](const CredentialUIEntry& c) {
+          return c == CredentialUIEntry(profile_store_form);
+        });
+  }));
+  EXPECT_THAT(GetAllLoginsSync(&profile_store()),
               ElementsAre(Pair(profile_store_form.signon_realm,
                                ElementsAre(profile_store_form))));
 }
@@ -1672,10 +1841,15 @@ TEST_F(SavedPasswordsPresenterTest, EditPasswordsInCredentialGroup) {
   form2.url = GURL("https://m.test0.com");
   form2.signon_realm = form2.url.spec();
 
-  store().AddLogin(form);
-  store().AddLogin(form2);
+  store().AddLogin(FromPasswordForm(form));
+  store().AddLogin(FromPasswordForm(form2));
 
-  RunUntilIdle();
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return presenter()
+               .GetCorrespondingStoredCredentials(
+                   CredentialUIEntry({form, form2}))
+               .size() == 2u;
+  }));
 
   std::vector<PasswordForm> original_forms = {form, form2};
   CredentialUIEntry original_credential(original_forms);
@@ -1683,24 +1857,28 @@ TEST_F(SavedPasswordsPresenterTest, EditPasswordsInCredentialGroup) {
   // Prepare updated credential.
   const std::u16string new_password = u"new_password";
   CredentialUIEntry updated_credential(original_forms);
-  updated_credential.password = new_password;
+  updated_credential.password = PasswordString(std::u16string(new_password));
 
   // Expect successful passwords editing.
   EXPECT_EQ(SavedPasswordsPresenter::EditResult::kSuccess,
             presenter().EditSavedCredentials(CredentialUIEntry({form, form2}),
                                              updated_credential));
   base::Time date_password_modified = base::Time::Now();
-  RunUntilIdle();
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return presenter()
+               .GetCorrespondingStoredCredentials(updated_credential)
+               .size() == 2u;
+  }));
 
   // Prepare expected updated forms.
   PasswordForm updated1 = form;
-  updated1.password_value = new_password;
+  updated1.password_value = PasswordString(std::u16string(new_password));
   updated1.date_password_modified = date_password_modified;
   PasswordForm updated2 = form2;
-  updated2.password_value = new_password;
+  updated2.password_value = PasswordString(std::u16string(new_password));
   updated2.date_password_modified = date_password_modified;
 
-  EXPECT_THAT(store().stored_passwords(),
+  EXPECT_THAT(GetAllLoginsSync(&store()),
               UnorderedElementsAre(
                   Pair(form.signon_realm, UnorderedElementsAre(updated1)),
                   Pair(form2.signon_realm, ElementsAre(updated2))));
@@ -1719,18 +1897,24 @@ TEST_F(SavedPasswordsPresenterTest, DeletePasswordsInCredentialGroup) {
   form2.url = GURL("https://m.test0.com");
   form2.signon_realm = form2.url.spec();
 
-  store().AddLogin(form);
-  store().AddLogin(form2);
+  store().AddLogin(FromPasswordForm(form));
+  store().AddLogin(FromPasswordForm(form2));
 
-  RunUntilIdle();
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return presenter()
+               .GetCorrespondingStoredCredentials(
+                   CredentialUIEntry({form, form2}))
+               .size() == 2u;
+  }));
 
   presenter().GetSavedCredentials();
 
   // Delete credential with multiple facets.
   presenter().RemoveCredential(CredentialUIEntry({form, form2}));
-  RunUntilIdle();
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return presenter().GetSavedCredentials().empty(); }));
 
-  EXPECT_TRUE(store().IsEmpty());
+  EXPECT_TRUE(GetAllLoginsSync(&store()).empty());
 }
 
 // Tests that duplicates of credentials are removed only from the store that
@@ -1746,25 +1930,35 @@ TEST_F(SavedPasswordsPresenterWithTwoStoresTest, DeleteCredentialProfileStore) {
   PasswordForm account_store_form = profile_store_form;
   account_store_form.in_store = PasswordForm::Store::kAccountStore;
 
-  profile_store().AddLogin(profile_store_form);
-  profile_store().AddLogin(duplicate_profile_store_form);
-  account_store().AddLogin(account_store_form);
-  RunUntilIdle();
+  profile_store().AddLogin(FromPasswordForm(profile_store_form));
+  profile_store().AddLogin(FromPasswordForm(duplicate_profile_store_form));
+  account_store().AddLogin(FromPasswordForm(account_store_form));
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return presenter()
+               .GetCorrespondingStoredCredentials(
+                   CredentialUIEntry(profile_store_form))
+               .size() == 3u;
+  }));
 
-  ASSERT_THAT(profile_store().stored_passwords(),
+  ASSERT_THAT(GetAllLoginsSync(&profile_store()),
               ElementsAre(Pair(profile_store_form.signon_realm,
                                ElementsAre(profile_store_form)),
                           Pair(duplicate_profile_store_form.signon_realm,
                                ElementsAre(duplicate_profile_store_form))));
-  ASSERT_THAT(account_store().stored_passwords(),
+  ASSERT_THAT(GetAllLoginsSync(&account_store()),
               ElementsAre(Pair(account_store_form.signon_realm,
                                ElementsAre(account_store_form))));
 
   presenter().RemoveCredential(CredentialUIEntry(profile_store_form));
-  RunUntilIdle();
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return presenter()
+               .GetCorrespondingStoredCredentials(
+                   CredentialUIEntry(account_store_form))
+               .size() == 1u;
+  }));
 
-  EXPECT_TRUE(profile_store().IsEmpty());
-  EXPECT_THAT(account_store().stored_passwords(),
+  EXPECT_TRUE(GetAllLoginsSync(&profile_store()).empty());
+  EXPECT_THAT(GetAllLoginsSync(&account_store()),
               ElementsAre(Pair(account_store_form.signon_realm,
                                ElementsAre(account_store_form))));
 }
@@ -1780,27 +1974,37 @@ TEST_F(SavedPasswordsPresenterWithTwoStoresTest, DeleteCredentialAccountStore) {
   PasswordForm duplicate_account_store_form = account_store_form;
   duplicate_account_store_form.signon_realm = "https://m.example.com";
 
-  profile_store().AddLogin(profile_store_form);
-  account_store().AddLogin(account_store_form);
-  account_store().AddLogin(duplicate_account_store_form);
-  RunUntilIdle();
+  profile_store().AddLogin(FromPasswordForm(profile_store_form));
+  account_store().AddLogin(FromPasswordForm(account_store_form));
+  account_store().AddLogin(FromPasswordForm(duplicate_account_store_form));
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return presenter()
+               .GetCorrespondingStoredCredentials(
+                   CredentialUIEntry(profile_store_form))
+               .size() == 3u;
+  }));
 
-  ASSERT_THAT(profile_store().stored_passwords(),
+  ASSERT_THAT(GetAllLoginsSync(&profile_store()),
               ElementsAre(Pair(profile_store_form.signon_realm,
                                ElementsAre(profile_store_form))));
-  ASSERT_THAT(account_store().stored_passwords(),
+  ASSERT_THAT(GetAllLoginsSync(&account_store()),
               ElementsAre(Pair(account_store_form.signon_realm,
                                ElementsAre(account_store_form)),
                           Pair(duplicate_account_store_form.signon_realm,
                                ElementsAre(duplicate_account_store_form))));
 
   presenter().RemoveCredential(CredentialUIEntry(account_store_form));
-  RunUntilIdle();
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return presenter()
+               .GetCorrespondingStoredCredentials(
+                   CredentialUIEntry(profile_store_form))
+               .size() == 1u;
+  }));
 
-  EXPECT_THAT(profile_store().stored_passwords(),
+  EXPECT_THAT(GetAllLoginsSync(&profile_store()),
               ElementsAre(Pair(profile_store_form.signon_realm,
                                ElementsAre(profile_store_form))));
-  EXPECT_TRUE(account_store().IsEmpty());
+  EXPECT_TRUE(GetAllLoginsSync(&account_store()).empty());
 }
 
 TEST_F(SavedPasswordsPresenterWithTwoStoresTest, DeleteCredentialBothStores) {
@@ -1814,15 +2018,20 @@ TEST_F(SavedPasswordsPresenterWithTwoStoresTest, DeleteCredentialBothStores) {
   PasswordForm mobile_account_store_form = account_store_form;
   mobile_account_store_form.signon_realm = "https://mobile.example.com";
 
-  profile_store().AddLogin(profile_store_form);
-  account_store().AddLogin(account_store_form);
-  account_store().AddLogin(mobile_account_store_form);
-  RunUntilIdle();
+  profile_store().AddLogin(FromPasswordForm(profile_store_form));
+  account_store().AddLogin(FromPasswordForm(account_store_form));
+  account_store().AddLogin(FromPasswordForm(mobile_account_store_form));
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return presenter()
+               .GetCorrespondingStoredCredentials(
+                   CredentialUIEntry(profile_store_form))
+               .size() == 3u;
+  }));
 
-  ASSERT_THAT(profile_store().stored_passwords(),
+  ASSERT_THAT(GetAllLoginsSync(&profile_store()),
               ElementsAre(Pair(profile_store_form.signon_realm,
                                ElementsAre(profile_store_form))));
-  ASSERT_THAT(account_store().stored_passwords(),
+  ASSERT_THAT(GetAllLoginsSync(&account_store()),
               ElementsAre(Pair(account_store_form.signon_realm,
                                ElementsAre(account_store_form)),
                           Pair(mobile_account_store_form.signon_realm,
@@ -1833,12 +2042,13 @@ TEST_F(SavedPasswordsPresenterWithTwoStoresTest, DeleteCredentialBothStores) {
       PasswordForm::Store::kProfileStore | PasswordForm::Store::kAccountStore;
 
   presenter().RemoveCredential(CredentialUIEntry(form_to_delete));
-  RunUntilIdle();
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return presenter().GetSavedCredentials().empty(); }));
 
   // All credentials which are considered duplicates of a 'form_to_delete'
   // should have been deleted from both stores.
-  EXPECT_TRUE(profile_store().IsEmpty());
-  EXPECT_TRUE(account_store().IsEmpty());
+  EXPECT_TRUE(GetAllLoginsSync(&profile_store()).empty());
+  EXPECT_TRUE(GetAllLoginsSync(&account_store()).empty());
 }
 
 TEST_F(SavedPasswordsPresenterWithTwoStoresTest, GetSavedCredentials) {
@@ -1848,14 +2058,19 @@ TEST_F(SavedPasswordsPresenterWithTwoStoresTest, GetSavedCredentials) {
   PasswordForm account_store_form = profile_store_form;
   account_store_form.in_store = PasswordForm::Store::kAccountStore;
 
-  profile_store().AddLogin(profile_store_form);
-  account_store().AddLogin(account_store_form);
-  RunUntilIdle();
+  profile_store().AddLogin(FromPasswordForm(profile_store_form));
+  account_store().AddLogin(FromPasswordForm(account_store_form));
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return presenter()
+               .GetCorrespondingStoredCredentials(
+                   CredentialUIEntry(profile_store_form))
+               .size() == 2u;
+  }));
 
-  ASSERT_THAT(profile_store().stored_passwords(),
+  ASSERT_THAT(GetAllLoginsSync(&profile_store()),
               ElementsAre(Pair(profile_store_form.signon_realm,
                                ElementsAre(profile_store_form))));
-  ASSERT_THAT(account_store().stored_passwords(),
+  ASSERT_THAT(GetAllLoginsSync(&account_store()),
               ElementsAre(Pair(account_store_form.signon_realm,
                                ElementsAre(account_store_form))));
 
@@ -1865,6 +2080,25 @@ TEST_F(SavedPasswordsPresenterWithTwoStoresTest, GetSavedCredentials) {
 
   EXPECT_THAT(presenter().GetSavedCredentials(),
               ElementsAre(CredentialUIEntry(expected_form)));
+}
+
+TEST_F(SavedPasswordsPresenterWithTwoStoresTest,
+       GetSavedCredentialsSeparatesDifferentPasswords) {
+  PasswordForm profile_store_form =
+      CreateTestPasswordForm(PasswordForm::Store::kProfileStore);
+
+  PasswordForm account_store_form = profile_store_form;
+  account_store_form.password_value = PasswordString(u"different password");
+  account_store_form.in_store = PasswordForm::Store::kAccountStore;
+
+  profile_store().AddLogin(FromPasswordForm(profile_store_form));
+  account_store().AddLogin(FromPasswordForm(account_store_form));
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return presenter().GetSavedCredentials().size() == 2u; }));
+
+  EXPECT_THAT(presenter().GetSavedCredentials(),
+              UnorderedElementsAre(CredentialUIEntry(profile_store_form),
+                                   CredentialUIEntry(account_store_form)));
 }
 
 TEST_F(SavedPasswordsPresenterTest, GetAffiliatedGroups) {
@@ -1877,7 +2111,8 @@ TEST_F(SavedPasswordsPresenterTest, GetAffiliatedGroups) {
   SavedPasswordsPresenter presenter{&mock_affiliation_service, &store(),
                                     nullptr, /*passkey_store=*/nullptr};
   presenter.Init();
-  RunUntilIdle();
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return !presenter.IsWaitingForPasswordStore(); }));
 
   PasswordForm form1 =
       CreateTestPasswordForm(PasswordForm::Store::kProfileStore);
@@ -1891,7 +2126,12 @@ TEST_F(SavedPasswordsPresenterTest, GetAffiliatedGroups) {
   blocked_form.blocked_by_user = true;
   blocked_form.in_store = PasswordForm::Store::kProfileStore;
 
-  store().AddLogins({form1, form2, form3, blocked_form});
+  std::vector<StoredCredential> credentials;
+  credentials.push_back(FromPasswordForm(form1));
+  credentials.push_back(FromPasswordForm(form2));
+  credentials.push_back(FromPasswordForm(form3));
+  credentials.push_back(FromPasswordForm(blocked_form));
+  store().AddLogins(std::move(credentials));
 
   std::vector<affiliations::GroupedFacets> grouped_facets(2);
   grouped_facets[0].facets = {
@@ -1909,7 +2149,7 @@ TEST_F(SavedPasswordsPresenterTest, GetAffiliatedGroups) {
   affiliations::AffiliationService::GroupsCallback callback;
   EXPECT_CALL(mock_affiliation_service, GetGroupingInfo)
       .WillOnce(MoveArg<1>(&callback));
-  RunUntilIdle();
+  ASSERT_TRUE(base::test::RunUntil([&] { return !callback.is_null(); }));
 
   const int kDelay = 23;
   AdvanceClock(base::Milliseconds(kDelay));
@@ -1929,7 +2169,6 @@ TEST_F(SavedPasswordsPresenterTest, GetAffiliatedGroups) {
       "PasswordManager.PasswordsGrouping.Time", base::Milliseconds(kDelay), 1);
 }
 
-#if !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
 TEST_F(SavedPasswordsPresenterTest, GetAllowedActorLoginSites_SingleSite) {
   PasswordForm form_1 =
       CreateTestPasswordForm(PasswordForm::Store::kProfileStore, 1);
@@ -1938,8 +2177,12 @@ TEST_F(SavedPasswordsPresenterTest, GetAllowedActorLoginSites_SingleSite) {
   PasswordForm form_2 =
       CreateTestPasswordForm(PasswordForm::Store::kProfileStore, 2);
 
-  store().AddLogins({form_1, form_2});
-  RunUntilIdle();
+  std::vector<StoredCredential> credentials;
+  credentials.push_back(FromPasswordForm(form_1));
+  credentials.push_back(FromPasswordForm(form_2));
+  store().AddLogins(std::move(credentials));
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return presenter().GetSavedCredentials().size() == 2u; }));
 
   EXPECT_THAT(presenter().GetActorLoginPermissions(GetSyncService()),
               UnorderedElementsAre(ActorLoginPermission{
@@ -1956,8 +2199,13 @@ TEST_F(SavedPasswordsPresenterTest, GetAllowedActorLoginSites_Deduplicates) {
   form_1.actor_login_approved = true;
 
   PasswordForm form_2 = form_1;
-  store().AddLogins({form_1, form_2});
-  RunUntilIdle();
+  std::vector<StoredCredential> credentials;
+  credentials.push_back(FromPasswordForm(form_1));
+  credentials.push_back(FromPasswordForm(form_2));
+  store().AddLogins(std::move(credentials));
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return !presenter().GetActorLoginPermissions(GetSyncService()).empty();
+  }));
 
   EXPECT_THAT(presenter().GetActorLoginPermissions(GetSyncService()),
               UnorderedElementsAre(ActorLoginPermission{
@@ -1980,8 +2228,13 @@ TEST_F(SavedPasswordsPresenterTest,
   form_2.url = GURL();
   form_2.app_display_name = "App Name";
   form_2.actor_login_approved = true;
-  store().AddLogins({form_1, form_2});
-  RunUntilIdle();
+  std::vector<StoredCredential> credentials;
+  credentials.push_back(FromPasswordForm(form_1));
+  credentials.push_back(FromPasswordForm(form_2));
+  store().AddLogins(std::move(credentials));
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return presenter().GetActorLoginPermissions(GetSyncService()).size() == 2u;
+  }));
 
   EXPECT_THAT(
       presenter().GetActorLoginPermissions(GetSyncService()),
@@ -1998,7 +2251,12 @@ TEST_F(SavedPasswordsPresenterTest,
                                           "details?id=com.app.name"),
                               .signon_realm = form_2.signon_realm},
               .username = form_2.username_value,
-              .favicon_url = GURL(kDefaultAndroidIcon)}));
+#if BUILDFLAG(IS_ANDROID)
+              .favicon_url = GURL()
+#else
+              .favicon_url = GURL(kDefaultAndroidIcon)
+#endif
+          }));
 }
 
 TEST_F(SavedPasswordsPresenterTest,
@@ -2012,8 +2270,13 @@ TEST_F(SavedPasswordsPresenterTest,
       CreateTestPasswordForm(PasswordForm::Store::kProfileStore, 1);
   form_2.actor_login_approved = true;
   form_2.username_value = u"shared_user";
-  store().AddLogins({form_1, form_2});
-  RunUntilIdle();
+  std::vector<StoredCredential> credentials;
+  credentials.push_back(FromPasswordForm(form_1));
+  credentials.push_back(FromPasswordForm(form_2));
+  store().AddLogins(std::move(credentials));
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return presenter().GetActorLoginPermissions(GetSyncService()).size() == 2u;
+  }));
 
   EXPECT_THAT(presenter().GetActorLoginPermissions(GetSyncService()),
               UnorderedElementsAre(
@@ -2035,16 +2298,54 @@ TEST_F(SavedPasswordsPresenterTest, RevokeActorLoginPermission) {
   PasswordForm form =
       CreateTestPasswordForm(PasswordForm::Store::kProfileStore);
   form.actor_login_approved = true;
-  store().AddLogin(form);
-  RunUntilIdle();
+  store().AddLogin(FromPasswordForm(form));
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return !presenter().GetActorLoginPermissions(GetSyncService()).empty();
+  }));
 
-  presenter().RevokeActorLoginPermission(form.username_value,
-                                         form.signon_realm);
-  RunUntilIdle();
+  presenter().RevokeActorLoginPermission(form.signon_realm,
+                                         form.username_value);
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return presenter().GetActorLoginPermissions(GetSyncService()).empty();
+  }));
 
   form.actor_login_approved = false;
-  EXPECT_THAT(store().stored_passwords(),
+  EXPECT_THAT(GetAllLoginsSync(&store()),
               ElementsAre(Pair(form.signon_realm, ElementsAre(form))));
+}
+
+TEST_F(SavedPasswordsPresenterTest,
+       RevokeActorLoginPermissionFiltersByUsername) {
+  PasswordForm form_1 =
+      CreateTestPasswordForm(PasswordForm::Store::kProfileStore);
+  form_1.actor_login_approved = true;
+  form_1.username_value = u"user_1";
+
+  PasswordForm form_2 = form_1;
+  form_2.username_value = u"user_2";
+  form_2.actor_login_approved = true;
+
+  std::vector<StoredCredential> credentials;
+  credentials.push_back(FromPasswordForm(form_1));
+  credentials.push_back(FromPasswordForm(form_2));
+  store().AddLogins(std::move(credentials));
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return presenter().GetActorLoginPermissions(GetSyncService()).size() == 2u;
+  }));
+
+#if !BUILDFLAG(IS_ANDROID)
+  EXPECT_EQ(2u, presenter().GetActorLoginPermissions(GetSyncService()).size());
+#endif
+
+  presenter().RevokeActorLoginPermission(form_1.signon_realm, u"user_1");
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return presenter().GetActorLoginPermissions(GetSyncService()).size() == 1u;
+  }));
+
+  form_1.actor_login_approved = false;
+  EXPECT_THAT(GetAllLoginsSync(&store()),
+              ElementsAre(Pair(form_1.signon_realm,
+                               UnorderedElementsAre(form_1, form_2))));
 }
 
 TEST_F(SavedPasswordsPresenterTest,
@@ -2055,20 +2356,29 @@ TEST_F(SavedPasswordsPresenterTest,
   form_1.password_element = u"pwd1";
   PasswordForm form_2 = form_1;
   form_2.password_element = u"pwd2";
-  store().AddLogin(form_1);
-  store().AddLogin(form_2);
-  RunUntilIdle();
+  store().AddLogin(FromPasswordForm(form_1));
+  store().AddLogin(FromPasswordForm(form_2));
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return presenter().GetSavedCredentials().size() == 1u &&
+           presenter()
+                   .GetCorrespondingStoredCredentials(
+                       presenter().GetSavedCredentials()[0])
+                   .size() == 2u;
+  }));
 
-  presenter().RevokeActorLoginPermission(form_1.username_value,
-                                         form_1.signon_realm);
-  RunUntilIdle();
+  presenter().RevokeActorLoginPermission(form_1.signon_realm,
+                                         form_1.username_value);
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return presenter().GetActorLoginPermissions(GetSyncService()).empty();
+  }));
 
   form_1.actor_login_approved = false;
   form_2.actor_login_approved = false;
   EXPECT_THAT(
-      store().stored_passwords(),
+      GetAllLoginsSync(&store()),
       ElementsAre(Pair(form_1.signon_realm, ElementsAre(form_1, form_2))));
 }
+
 TEST_F(SavedPasswordsPresenterTest,
        RevokeActorLoginPermissionHandlesAndroidApps) {
   PasswordForm form_1 =
@@ -2076,18 +2386,47 @@ TEST_F(SavedPasswordsPresenterTest,
   form_1.signon_realm = "android://cert=@app.name";
   form_1.url = GURL();
   form_1.app_display_name = "App Name";
-  store().AddLogin(form_1);
-  RunUntilIdle();
+  form_1.actor_login_approved = true;
+  store().AddLogin(FromPasswordForm(form_1));
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return !presenter().GetSavedCredentials().empty(); }));
 
-  presenter().RevokeActorLoginPermission(form_1.username_value,
-                                         form_1.signon_realm);
-  RunUntilIdle();
+  presenter().RevokeActorLoginPermission(form_1.signon_realm,
+                                         form_1.username_value);
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    std::vector<StoredCredential> stored_credentials =
+        presenter().GetCorrespondingStoredCredentials(
+            presenter().GetSavedCredentials()[0]);
+    return stored_credentials.size() == 1u &&
+           !stored_credentials[0].actor_login_approved;
+  }));
 
   form_1.actor_login_approved = false;
-  EXPECT_THAT(store().stored_passwords(),
+  EXPECT_THAT(GetAllLoginsSync(&store()),
               ElementsAre(Pair(form_1.signon_realm, ElementsAre(form_1))));
 }
-#endif  // !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_IOS)
+
+TEST_F(SavedPasswordsPresenterTest,
+       RevokeActorLoginPermissionHandlesUnicodeUsername) {
+  PasswordForm form =
+      CreateTestPasswordForm(PasswordForm::Store::kProfileStore);
+  form.actor_login_approved = true;
+  form.username_value = u"user_\u4f60\u597d";
+  store().AddLogin(FromPasswordForm(form));
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return !presenter().GetActorLoginPermissions(GetSyncService()).empty();
+  }));
+
+  presenter().RevokeActorLoginPermission(form.signon_realm,
+                                         form.username_value);
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return presenter().GetActorLoginPermissions(GetSyncService()).empty();
+  }));
+
+  form.actor_login_approved = false;
+  EXPECT_THAT(GetAllLoginsSync(&store()),
+              ElementsAre(Pair(form.signon_realm, ElementsAre(form))));
+}
 
 // Prefixes like [m, mobile, www] are considered as "same-site".
 TEST_F(SavedPasswordsPresenterWithTwoStoresTest,
@@ -2103,19 +2442,24 @@ TEST_F(SavedPasswordsPresenterWithTwoStoresTest,
   account_form_with_www.signon_realm = "https://www.example.com";
   account_form_with_www.in_store = PasswordForm::Store::kAccountStore;
 
-  profile_store().AddLogin(mobile_profile_store_form);
-  profile_store().AddLogin(profile_store_form);
-  account_store().AddLogin(account_form_with_www);
+  profile_store().AddLogin(FromPasswordForm(mobile_profile_store_form));
+  profile_store().AddLogin(FromPasswordForm(profile_store_form));
+  account_store().AddLogin(FromPasswordForm(account_form_with_www));
 
-  RunUntilIdle();
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return presenter()
+               .GetCorrespondingStoredCredentials(
+                   CredentialUIEntry(profile_store_form))
+               .size() == 3u;
+  }));
 
   ASSERT_THAT(
-      profile_store().stored_passwords(),
+      GetAllLoginsSync(&profile_store()),
       UnorderedElementsAre(Pair(profile_store_form.signon_realm,
                                 ElementsAre(profile_store_form)),
                            Pair(mobile_profile_store_form.signon_realm,
                                 ElementsAre(mobile_profile_store_form))));
-  ASSERT_THAT(account_store().stored_passwords(),
+  ASSERT_THAT(GetAllLoginsSync(&account_store()),
               ElementsAre(Pair(account_form_with_www.signon_realm,
                                ElementsAre(account_form_with_www))));
 
@@ -2149,11 +2493,16 @@ TEST_F(SavedPasswordsPresenterWithTwoStoresTest, EditPasswordBothStores) {
   PasswordForm account_store_form = profile_store_form;
   account_store_form.in_store = PasswordForm::Store::kAccountStore;
 
-  profile_store().AddLogin(profile_store_form);
-  account_store().AddLogin(account_store_form);
-  RunUntilIdle();
+  profile_store().AddLogin(FromPasswordForm(profile_store_form));
+  account_store().AddLogin(FromPasswordForm(account_store_form));
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return presenter()
+               .GetCorrespondingStoredCredentials(
+                   CredentialUIEntry(profile_store_form))
+               .size() == 2u;
+  }));
 
-  EXPECT_THAT(profile_store().stored_passwords(),
+  EXPECT_THAT(GetAllLoginsSync(&profile_store()),
               ElementsAre(Pair(profile_store_form.signon_realm,
                                ElementsAre(profile_store_form))));
 
@@ -2162,16 +2511,21 @@ TEST_F(SavedPasswordsPresenterWithTwoStoresTest, EditPasswordBothStores) {
 
   CredentialUIEntry updated_credential(profile_store_form);
   updated_credential.username = new_username;
-  updated_credential.password = new_password;
+  updated_credential.password = PasswordString(std::u16string(new_password));
   EXPECT_EQ(SavedPasswordsPresenter::EditResult::kSuccess,
             presenter().EditSavedCredentials(
                 CredentialUIEntry(profile_store_form), updated_credential));
 
-  RunUntilIdle();
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return presenter()
+               .GetCorrespondingStoredCredentials(updated_credential)
+               .size() == 2u;
+  }));
 
   PasswordForm expected_profile_store_form = profile_store_form;
   expected_profile_store_form.username_value = new_username;
-  expected_profile_store_form.password_value = new_password;
+  expected_profile_store_form.password_value =
+      PasswordString(std::u16string(new_password));
   expected_profile_store_form.in_store = PasswordForm::Store::kProfileStore;
   expected_profile_store_form.date_password_modified = base::Time::Now();
   // The result of the update should not contain password issues, because
@@ -2180,10 +2534,10 @@ TEST_F(SavedPasswordsPresenterWithTwoStoresTest, EditPasswordBothStores) {
   PasswordForm expected_account_store_form = expected_profile_store_form;
   expected_account_store_form.in_store = PasswordForm::Store::kAccountStore;
 
-  EXPECT_THAT(profile_store().stored_passwords(),
+  EXPECT_THAT(GetAllLoginsSync(&profile_store()),
               ElementsAre(Pair(profile_store_form.signon_realm,
                                ElementsAre(expected_profile_store_form))));
-  EXPECT_THAT(account_store().stored_passwords(),
+  EXPECT_THAT(GetAllLoginsSync(&account_store()),
               ElementsAre(Pair(account_store_form.signon_realm,
                                ElementsAre(expected_account_store_form))));
 }
@@ -2195,20 +2549,29 @@ TEST_F(SavedPasswordsPresenterWithTwoStoresTest, UndoRemoval) {
   PasswordForm account_store_form = profile_store_form;
   account_store_form.in_store = PasswordForm::Store::kAccountStore;
 
-  profile_store().AddLogin(profile_store_form);
-  account_store().AddLogin(account_store_form);
-  RunUntilIdle();
+  profile_store().AddLogin(FromPasswordForm(profile_store_form));
+  account_store().AddLogin(FromPasswordForm(account_store_form));
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return presenter()
+               .GetCorrespondingStoredCredentials(
+                   CredentialUIEntry(profile_store_form))
+               .size() == 2u;
+  }));
 
   ASSERT_EQ(1u, presenter().GetSavedCredentials().size());
   CredentialUIEntry credential = presenter().GetSavedCredentials()[0];
   ASSERT_EQ(2u, credential.stored_in.size());
   presenter().RemoveCredential(credential);
-  RunUntilIdle();
+  ASSERT_TRUE(base::test::RunUntil(
+      [&] { return presenter().GetSavedCredentials().empty(); }));
 
   EXPECT_THAT(presenter().GetSavedCredentials(), IsEmpty());
 
   presenter().UndoLastRemoval();
-  RunUntilIdle();
+  ASSERT_TRUE(base::test::RunUntil([&] {
+    return presenter().GetCorrespondingStoredCredentials(credential).size() ==
+           2u;
+  }));
   EXPECT_THAT(presenter().GetSavedCredentials(), ElementsAre(credential));
 }
 
@@ -2220,12 +2583,12 @@ class SavedPasswordsPresenterInitializationTest : public ::testing::Test {
     profile_store_ = base::MakeRefCounted<PasswordStore>(
         std::make_unique<FakePasswordStoreBackend>(
             IsAccountStore(false), profile_store_backend_runner()));
-    profile_store_->Init(/*affiliated_match_helper=*/nullptr);
+    profile_store_->Init();
 
     account_store_ = base::MakeRefCounted<PasswordStore>(
         std::make_unique<FakePasswordStoreBackend>(
             IsAccountStore(true), account_store_backend_runner()));
-    account_store_->Init(/*affiliated_match_helper=*/nullptr);
+    account_store_->Init();
   }
 
   ~SavedPasswordsPresenterInitializationTest() override {
@@ -2237,8 +2600,8 @@ class SavedPasswordsPresenterInitializationTest : public ::testing::Test {
   }
 
   void ProcessBackendTasks(scoped_refptr<base::TestMockTimeTaskRunner> runner) {
-    runner->RunUntilIdle();
-    task_env_.RunUntilIdle();
+    runner->FastForwardUntilNoTasksRemain();
+    task_env_.FastForwardUntilNoTasksRemain();
   }
 
   scoped_refptr<PasswordStore> profile_store() { return profile_store_; }
@@ -2330,8 +2693,6 @@ class SavedPasswordsPresenterMoveToAccountTest : public testing::Test {
   MockPasswordStoreInterface* account_store() { return account_store_.get(); }
   SavedPasswordsPresenter& presenter() { return presenter_; }
 
-  void RunUntilIdle() { task_env_.RunUntilIdle(); }
-
  private:
   base::test::SingleThreadTaskEnvironment task_env_{
       base::test::TaskEnvironment::TimeSource::MOCK_TIME};
@@ -2360,17 +2721,19 @@ TEST_F(SavedPasswordsPresenterMoveToAccountTest, MovesToAccount) {
   forms.push_back(form_1);
   forms.push_back(form_2);
 
-  presenter().Init();
+  base::test::TestFuture<void> init_future;
+  presenter().Init(init_future.GetCallback());
   static_cast<PasswordStoreConsumer*>(&presenter())
-      ->OnGetPasswordStoreResultsOrErrorFrom(profile_store(), std::move(forms));
+      ->OnGetPasswordStoreResultsOrErrorFrom(
+          profile_store(), FromPasswordForms(std::move(forms)));
   static_cast<PasswordStoreConsumer*>(&presenter())
       ->OnGetPasswordStoreResultsOrErrorFrom(account_store(), {});
-  RunUntilIdle();
+  ASSERT_TRUE(init_future.Wait());
 
-  EXPECT_CALL(*account_store(), AddLogin(form_1, _));
-  EXPECT_CALL(*account_store(), AddLogin(form_2, _));
-  EXPECT_CALL(*profile_store(), RemoveLogin(_, form_1));
-  EXPECT_CALL(*profile_store(), RemoveLogin(_, form_2));
+  EXPECT_CALL(*account_store(), AddLogin(EqStoredCredential(form_1), _));
+  EXPECT_CALL(*account_store(), AddLogin(EqStoredCredential(form_2), _));
+  EXPECT_CALL(*profile_store(), RemoveLogin(_, EqStoredCredential(form_1)));
+  EXPECT_CALL(*profile_store(), RemoveLogin(_, EqStoredCredential(form_2)));
 
   presenter().MoveCredentialsToAccount(credentials);
 }
@@ -2392,18 +2755,19 @@ TEST_F(SavedPasswordsPresenterMoveToAccountTest,
   std::vector<PasswordForm> forms_from_account;
   forms_from_account.push_back(form_account);
 
-  presenter().Init();
+  base::test::TestFuture<void> init_future;
+  presenter().Init(init_future.GetCallback());
   static_cast<PasswordStoreConsumer*>(&presenter())
-      ->OnGetPasswordStoreResultsOrErrorFrom(profile_store(),
-                                             std::move(forms_from_profile));
-  RunUntilIdle();
+      ->OnGetPasswordStoreResultsOrErrorFrom(
+          profile_store(), FromPasswordForms(std::move(forms_from_profile)));
   static_cast<PasswordStoreConsumer*>(&presenter())
-      ->OnGetPasswordStoreResultsOrErrorFrom(account_store(),
-                                             std::move(forms_from_account));
-  RunUntilIdle();
+      ->OnGetPasswordStoreResultsOrErrorFrom(
+          account_store(), FromPasswordForms(std::move(forms_from_account)));
+  ASSERT_TRUE(init_future.Wait());
 
   EXPECT_CALL(*account_store(), AddLogin).Times(0);
-  EXPECT_CALL(*profile_store(), RemoveLogin(_, form_profile));
+  EXPECT_CALL(*profile_store(),
+              RemoveLogin(_, EqStoredCredential(form_profile)));
 
   presenter().MoveCredentialsToAccount(credentials);
 }

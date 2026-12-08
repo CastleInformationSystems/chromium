@@ -4,33 +4,43 @@
 
 #include "chrome/updater/tag.h"
 
+#include <stddef.h>
+#include <stdint.h>
+
 #include <algorithm>
 #include <array>
-#include <cstdint>
-#include <map>
 #include <memory>
 #include <optional>
+#include <ranges>
 #include <string>
 #include <string_view>
 #include <utility>
 #include <vector>
 
+#include "base/check.h"
+#include "base/containers/fixed_flat_map.h"
 #include "base/containers/span.h"
+#include "base/containers/span_reader.h"
 #include "base/files/file.h"
 #include "base/files/file_path.h"
 #include "base/files/file_util.h"
 #include "base/files/memory_mapped_file.h"
 #include "base/logging.h"
-#include "base/no_destructor.h"
+#include "base/memory/raw_span.h"
+#include "base/numerics/checked_math.h"
+#include "base/numerics/safe_conversions.h"
 #include "base/strings/escape.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/strings/string_split.h"
 #include "base/strings/string_util.h"
+#include "base/strings/string_view_util.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/types/expected.h"
 #include "base/uuid.h"
 #include "build/build_config.h"
 #include "chrome/updater/certificate_tag.h"
+#include "chrome/updater/pkg_tag.h"
+#include "chrome/updater/tag_internal.h"
 
 #if BUILDFLAG(IS_MAC)
 #include <sys/types.h>
@@ -39,102 +49,6 @@
 
 namespace updater::tagging {
 namespace {
-
-// Magic string used to identify the tag in the binary.
-constexpr uint8_t kTagMagicUtf8[] = {'G', 'a', 'c', 't', '2', '.',
-                                     '0', 'O', 'm', 'a', 'h', 'a'};
-
-// These constants are conceptually cross-platform, but only currently used
-// on Mac.
-#if BUILDFLAG(IS_MAC)
-// Maximum length for the string representation of a tag that can be written
-// into a binary. This is the amount of space that must be reserved in a binary
-// for dynamic tagging, in a file format where tags can only be patched in place
-// rather than inserted, immediately after the magic signature and size bytes.
-// Because binary tag format includes an explicit tag size, no null terminator
-// is included in this count.
-constexpr size_t kMaxTagStringBytes = 8192;
-
-// Maximum length for the binary representation of a tag, including its magic
-// signature and length bytes.
-constexpr size_t kMaxBinaryTagBytes =
-    kMaxTagStringBytes + 2 + sizeof(kTagMagicUtf8);
-#endif  // BUILDFLAG(IS_MAC)
-
-// The name of the bundle being installed. If not specified, the first app's
-// appname is used.
-constexpr std::string_view kTagArgBundleName = "bundlename";
-
-// The language of the product the user is installing.
-constexpr std::string_view kTagArgLanguage = "lang";
-
-// Flag denoting that the user is flighting a new test feature.
-constexpr std::string_view kTagArgFlighting = "flighting";
-
-// Flag denoting that the user has agreed to provide usage stats, crashreports
-// etc.
-constexpr std::string_view kTagArgUsageStats = "usagestats";
-
-// A unique value for this installation session. It can be used to follow the
-// progress from the website to installation completion.
-constexpr std::string_view kTagArgInstallationId = "iid";
-
-// The brand code used for branding. This value sets the initial brand for the
-// updater and the client app. If a brand value already exists on the system,
-// the new brand value is ignored.
-constexpr std::string_view kTagArgBrandCode = "brand";
-
-// The Client ID used for branding.
-// If a client value already exists on the system, it should be ignored.
-// This value is used to set the initial client for the updater and the client
-// app.
-constexpr std::string_view kTagArgClientId = "client";
-
-// A set of experiment labels used to track installs that are included in
-// experiments. Use "experiments" for per-app arguments; use "omahaexperiments"
-// for updater-specific labels.
-constexpr std::string_view kAppArgExperimentLabels = "experiments";
-constexpr std::string_view kTagArgOmahaExperimentLabels = "omahaexperiments";
-
-// A referral ID used for tracking referrals.
-constexpr std::string_view kTagArgReferralId = "referral";
-
-// Tells the updater what ap value to set in the registry.
-constexpr std::string_view kAppArgAdditionalParameters = "ap";
-
-// Indicates which browser to restart on successful install.
-constexpr std::string_view kTagArgBrowserType = "browser";
-
-// Runtime Mode: "runtime" argument in the tag tells the updater to install
-// itself and stay on the system without any associated application for at least
-// `kMaxServerStartsBeforeFirstReg` wakes. This feature is used to expose the
-// COM API to a process that will install applications via that API.
-// Example:
-//   "runtime=true&needsadmin=true"
-constexpr std::string_view kTagArgRuntimeMode = "runtime";
-
-// Enrollment token: "etoken" argument in the tag tells the per-machine updater
-// to register the machine to the device management server. The value must be a
-// GUID.
-// Example:
-//   "etoken=5d086552-4514-4dfb-8a3e-337024ec35ac"
-constexpr std::string_view kTagArgErollmentToken = "etoken";
-
-// The list of arguments that are needed for a meta-installer, to
-// indicate which application is being installed. These are stamped
-// inside the meta-installer binary.
-constexpr std::string_view kTagArgAppId = "appguid";
-constexpr std::string_view kAppArgAppName = "appname";
-constexpr std::string_view kTagArgNeedsAdmin = "needsadmin";
-constexpr std::string_view kAppArgInstallDataIndex = "installdataindex";
-constexpr std::string_view kAppArgUntrustedData = "untrusteddata";
-
-// This switch allows extra data to be communicated to the application
-// installer. The extra data needs to be URL-encoded. The data will be decoded
-// and written to the file, that is then passed in the command line to the
-// application installer in the form "/installerdata=blah.dat". One per
-// application.
-constexpr std::string_view kAppArgInstallerData = "installerdata";
 
 // Character that is disallowed from appearing in the tag.
 constexpr char kDisallowedCharInTag = '/';
@@ -173,7 +87,7 @@ std::optional<bool> ParseBool(std::string_view str) {
 struct CaseInsensitiveASCIICompare {
  public:
   template <typename StringT>
-  bool operator()(const StringT& x, const StringT& y) const {
+  constexpr bool operator()(const StringT& x, const StringT& y) const {
     return base::CompareCaseInsensitiveASCII(x, y) > 0;
   }
 };
@@ -306,27 +220,24 @@ ErrorCode ParseEnrollmentToken(std::string_view value, TagArgs& args) {
 using ParseGlobalAttributeFunPtr = ErrorCode (*)(std::string_view value,
                                                  TagArgs& args);
 
-using GlobalParseTable = std::map<std::string_view,
-                                  ParseGlobalAttributeFunPtr,
-                                  CaseInsensitiveASCIICompare>;
-
-const GlobalParseTable& GetTable() {
-  static const base::NoDestructor<GlobalParseTable> instance{
-      {{kTagArgBundleName, &ParseBundleName},
-       {kTagArgInstallationId, &ParseInstallationId},
-       {kTagArgBrandCode, &ParseBrandCode},
-       {kTagArgClientId, &ParseClientId},
-       {kTagArgOmahaExperimentLabels, &ParseOmahaExperimentLabels},
-       {kTagArgReferralId, &ParseReferralId},
-       {kTagArgBrowserType, &ParseBrowserType},
-       {kTagArgLanguage, &ParseLanguage},
-       {kTagArgFlighting, &ParseFlighting},
-       {kTagArgUsageStats, &ParseUsageStats},
-       {kTagArgAppId, &ParseAppId},
-       {kTagArgRuntimeMode, &ParseRuntimeMode},
-       {kTagArgErollmentToken, &ParseEnrollmentToken}}};
-  return *instance;
-}
+constexpr auto kGlobalParseTable =
+    base::MakeFixedFlatMap<std::string_view,
+                           ParseGlobalAttributeFunPtr,
+                           CaseInsensitiveASCIICompare>({
+        {kTagArgBundleName, &ParseBundleName},
+        {kTagArgInstallationId, &ParseInstallationId},
+        {kTagArgBrandCode, &ParseBrandCode},
+        {kTagArgClientId, &ParseClientId},
+        {kTagArgOmahaExperimentLabels, &ParseOmahaExperimentLabels},
+        {kTagArgReferralId, &ParseReferralId},
+        {kTagArgBrowserType, &ParseBrowserType},
+        {kTagArgLanguage, &ParseLanguage},
+        {kTagArgFlighting, &ParseFlighting},
+        {kTagArgUsageStats, &ParseUsageStats},
+        {kTagArgAppId, &ParseAppId},
+        {kTagArgRuntimeMode, &ParseRuntimeMode},
+        {kTagArgEnrollmentToken, &ParseEnrollmentToken},
+    });
 
 }  // namespace global_attributes
 
@@ -381,20 +292,17 @@ ErrorCode ParseUntrustedData(std::string_view value, AppArgs& args) {
 using ParseAppAttributeFunPtr = ErrorCode (*)(std::string_view value,
                                               AppArgs& args);
 
-using AppParseTable = std::
-    map<std::string_view, ParseAppAttributeFunPtr, CaseInsensitiveASCIICompare>;
-
-const AppParseTable& GetTable() {
-  static const base::NoDestructor<AppParseTable> instance{{
-      {kAppArgAdditionalParameters, &ParseAdditionalParameters},
-      {kAppArgExperimentLabels, &ParseExperimentLabels},
-      {kAppArgAppName, &ParseAppName},
-      {kTagArgNeedsAdmin, &ParseNeedsAdmin},
-      {kAppArgInstallDataIndex, &ParseInstallDataIndex},
-      {kAppArgUntrustedData, &ParseUntrustedData},
-  }};
-  return *instance;
-}
+constexpr auto kAppParseTable =
+    base::MakeFixedFlatMap<std::string_view,
+                           ParseAppAttributeFunPtr,
+                           CaseInsensitiveASCIICompare>({
+        {kAppArgAdditionalParameters, &ParseAdditionalParameters},
+        {kAppArgExperimentLabels, &ParseExperimentLabels},
+        {kAppArgAppName, &ParseAppName},
+        {kTagArgNeedsAdmin, &ParseNeedsAdmin},
+        {kAppArgInstallDataIndex, &ParseInstallDataIndex},
+        {kAppArgUntrustedData, &ParseUntrustedData},
+    });
 
 }  // namespace app_attributes
 
@@ -414,16 +322,12 @@ ErrorCode ParseNeedsAdmin(std::string_view value, RuntimeModeArgs& args) {
 using ParseRuntimeModeAttributeFunPtr = ErrorCode (*)(std::string_view value,
                                                       RuntimeModeArgs& args);
 
-using RuntimeModeParseTable = std::map<std::string_view,
-                                       ParseRuntimeModeAttributeFunPtr,
-                                       CaseInsensitiveASCIICompare>;
-
-const RuntimeModeParseTable& GetTable() {
-  static const base::NoDestructor<RuntimeModeParseTable> instance{{
-      {kTagArgNeedsAdmin, &ParseNeedsAdmin},
-  }};
-  return *instance;
-}
+constexpr auto kRuntimeModeParseTable =
+    base::MakeFixedFlatMap<std::string_view,
+                           ParseRuntimeModeAttributeFunPtr,
+                           CaseInsensitiveASCIICompare>({
+        {kTagArgNeedsAdmin, &ParseNeedsAdmin},
+    });
 
 }  // namespace runtime_mode_attributes
 
@@ -474,17 +378,13 @@ using ParseInstallerDataAttributeFunPtr =
                   TagArgs& args,
                   std::optional<size_t>& current_app_index);
 
-using InstallerDataParseTable = std::map<std::string_view,
-                                         ParseInstallerDataAttributeFunPtr,
-                                         CaseInsensitiveASCIICompare>;
-
-const InstallerDataParseTable& GetTable() {
-  static const base::NoDestructor<InstallerDataParseTable> instance{{
-      {kTagArgAppId, &FindAppIdInTagArgs},
-      {kAppArgInstallerData, &ParseInstallerData},
-  }};
-  return *instance;
-}
+constexpr auto kInstallerDataParseTable =
+    base::MakeFixedFlatMap<std::string_view,
+                           ParseInstallerDataAttributeFunPtr,
+                           CaseInsensitiveASCIICompare>({
+        {kTagArgAppId, &FindAppIdInTagArgs},
+        {kAppArgInstallerData, &ParseInstallerData},
+    });
 
 }  // namespace installer_data_attributes
 
@@ -536,36 +436,35 @@ std::vector<Attribute> Split(std::string_view query_string,
 
 // Parses global and app-specific attributes from |tag|.
 ErrorCode ParseTag(std::string_view tag, TagArgs& args) {
-  const auto& global_func_lookup_table = global_attributes::GetTable();
-  const auto& app_func_lookup_table = app_attributes::GetTable();
-  const auto& runtime_mode_func_lookup_table =
-      runtime_mode_attributes::GetTable();
-
   const std::vector<std::pair<std::string, std::string>> attributes =
       query_string::Split(tag);
   for (const auto& [name, value] : attributes) {
     // Attribute names are only ASCII, so no i18n case folding needed.
-    if (global_func_lookup_table.contains(name)) {
+    if (const auto global_it = global_attributes::kGlobalParseTable.find(name);
+        global_it != global_attributes::kGlobalParseTable.end()) {
       if (value.empty()) {
         return ErrorCode::kAttributeMustHaveValue;
       }
 
-      const ErrorCode result = global_func_lookup_table.at(name)(value, args);
+      const ErrorCode result = global_it->second(value, args);
       if (result != ErrorCode::kSuccess) {
         return result;
       }
-    } else if ((runtime_mode_func_lookup_table.contains(name)) &&
-               args.runtime_mode) {
+    } else if (const auto runtime_it =
+                   runtime_mode_attributes::kRuntimeModeParseTable.find(name);
+               args.runtime_mode &&
+               runtime_it !=
+                   runtime_mode_attributes::kRuntimeModeParseTable.end()) {
       if (value.empty()) {
         return ErrorCode::kAttributeMustHaveValue;
       }
 
-      const ErrorCode result =
-          runtime_mode_func_lookup_table.at(name)(value, *args.runtime_mode);
+      const ErrorCode result = runtime_it->second(value, *args.runtime_mode);
       if (result != ErrorCode::kSuccess) {
         return result;
       }
-    } else if (app_func_lookup_table.contains(name)) {
+    } else if (const auto app_it = app_attributes::kAppParseTable.find(name);
+               app_it != app_attributes::kAppParseTable.end()) {
       if (args.apps.empty()) {
         return ErrorCode::kApp_AppIdNotSpecified;
       }
@@ -575,8 +474,7 @@ ErrorCode ParseTag(std::string_view tag, TagArgs& args) {
       }
 
       AppArgs& current_app = args.apps.back();
-      const ErrorCode result =
-          app_func_lookup_table.at(name)(value, current_app);
+      const ErrorCode result = app_it->second(value, current_app);
       if (result != ErrorCode::kSuccess) {
         return result;
       }
@@ -610,13 +508,13 @@ ErrorCode ParseAppInstallerDataArgs(std::string_view app_installer_data_args,
       return ErrorCode::kAttributeMustHaveValue;
     }
 
-    const auto& func_lookup_table = installer_data_attributes::GetTable();
-    if (!func_lookup_table.contains(name)) {
+    const auto it =
+        installer_data_attributes::kInstallerDataParseTable.find(name);
+    if (it == installer_data_attributes::kInstallerDataParseTable.end()) {
       return ErrorCode::kUnrecognizedName;
     }
 
-    const ErrorCode result =
-        func_lookup_table.at(name)(value, args, current_app_index);
+    const ErrorCode result = it->second(value, args, current_app_index);
     if (result != ErrorCode::kSuccess) {
       return result;
     }
@@ -626,7 +524,7 @@ ErrorCode ParseAppInstallerDataArgs(std::string_view app_installer_data_args,
 }
 
 // Checks that |args| does not contain |kDisallowedCharInTag|.
-bool IsValidArgs(std::string_view args) {
+constexpr bool IsValidArgs(std::string_view args) {
   return !args.contains(kDisallowedCharInTag);
 }
 
@@ -636,16 +534,9 @@ std::array<uint8_t, 2> U16IntToBigEndian(uint16_t value) {
           static_cast<uint8_t>(value & 0x00FF)};
 }
 
-// Converts a big-endian 2-byte value to little-endian and returns it
-// as a uint16_t.
-uint16_t BigEndianReadU16(std::vector<uint8_t>::const_iterator it) {
-  static_assert(ARCH_CPU_LITTLE_ENDIAN, "Machine should be little-endian.");
-  return (uint16_t{*it} << 8) + (uint16_t{*(it + 1)});
-}
-
 // Loads up to the last 80K bytes from `filename`.
 std::vector<uint8_t> ReadFileTail(const base::FilePath& filename) {
-  static constexpr int64_t kMaxBytesToRead = 81920;  // 80K
+  static constexpr size_t kMaxBytesToRead = 81920;  // 80K
 
   base::File file(filename, base::File::FLAG_OPEN | base::File::FLAG_READ);
   if (!file.IsValid()) {
@@ -653,9 +544,14 @@ std::vector<uint8_t> ReadFileTail(const base::FilePath& filename) {
   }
 
   const int64_t file_length = file.GetLength();
-  const int64_t bytes_to_read = std::min(file_length, kMaxBytesToRead);
+  if (file_length < 0) {
+    LOG(ERROR) << "Valid file, invalid length at path: " << filename;
+    return {};
+  }
+  const size_t unsigned_file_length = base::checked_cast<size_t>(file_length);
+  const size_t bytes_to_read = std::min(unsigned_file_length, kMaxBytesToRead);
   const int64_t offset =
-      (file_length > bytes_to_read) ? file_length - bytes_to_read : 0;
+      (unsigned_file_length > bytes_to_read) ? file_length - bytes_to_read : 0;
 
   std::vector<uint8_t> buffer(bytes_to_read);
   return file.ReadAndCheck(offset, base::span(buffer)) ? buffer
@@ -667,25 +563,18 @@ std::string ParseTagBuffer(const std::vector<uint8_t>& tag_buffer) {
     return {};
   }
 
-  const std::string tag_string = ReadTag(tag_buffer.begin(), tag_buffer.end());
+  const std::string tag_string = ReadTag(tag_buffer);
   LOG_IF(ERROR, tag_string.empty()) << __func__ << ": Tag not found in file.";
   return tag_string;
 }
 
 std::vector<uint8_t> ReadEntireFile(const base::FilePath& file) {
-  std::optional<int64_t> file_size = base::GetFileSize(file);
-  if (!file_size.has_value()) {
-    PLOG(ERROR) << __func__ << ": Could not get file size: " << file;
-    return {};
-  }
-
-  std::vector<uint8_t> contents(file_size.value());
-  if (base::ReadFile(file, reinterpret_cast<char*>(&contents.front()),
-                     contents.size()) == -1) {
+  std::optional<std::vector<uint8_t>> contents = base::ReadFileToBytes(file);
+  if (!contents) {
     PLOG(ERROR) << __func__ << ": Could not read file: " << file;
     return {};
   }
-  return contents;
+  return std::move(*contents);
 }
 
 }  // namespace
@@ -730,15 +619,15 @@ AppArgs::AppArgs(std::string_view app_id) : app_id(base::ToLowerASCII(app_id)) {
 AppArgs::~AppArgs() = default;
 AppArgs::AppArgs(const AppArgs&) = default;
 AppArgs& AppArgs::operator=(const AppArgs&) = default;
-AppArgs::AppArgs(AppArgs&&) = default;
-AppArgs& AppArgs::operator=(AppArgs&&) = default;
+AppArgs::AppArgs(AppArgs&&) noexcept = default;
+AppArgs& AppArgs::operator=(AppArgs&&) noexcept = default;
 
 TagArgs::TagArgs() = default;
 TagArgs::~TagArgs() = default;
 TagArgs::TagArgs(const TagArgs&) = default;
 TagArgs& TagArgs::operator=(const TagArgs&) = default;
-TagArgs::TagArgs(TagArgs&&) = default;
-TagArgs& TagArgs::operator=(TagArgs&&) = default;
+TagArgs::TagArgs(TagArgs&&) noexcept = default;
+TagArgs& TagArgs::operator=(TagArgs&&) noexcept = default;
 
 ErrorCode Parse(std::string_view tag,
                 std::optional<std::string_view> app_installer_data_args,
@@ -839,7 +728,7 @@ std::ostream& operator<<(std::ostream& os,
 }
 
 std::vector<uint8_t> GetTagFromTagString(const std::string& tag_string) {
-  std::vector<uint8_t> tag(std::begin(kTagMagicUtf8), std::end(kTagMagicUtf8));
+  std::vector<uint8_t> tag(std::from_range, kTagMagicUtf8);
   const std::array<uint8_t, 2> tag_length =
       U16IntToBigEndian(tag_string.length());
   tag.insert(tag.end(), tag_length.begin(), tag_length.end());
@@ -847,40 +736,38 @@ std::vector<uint8_t> GetTagFromTagString(const std::string& tag_string) {
   return tag;
 }
 
-std::string ReadTag(std::vector<uint8_t>::const_iterator begin,
-                    std::vector<uint8_t>::const_iterator end) {
-  const uint8_t* magic_begin = std::begin(kTagMagicUtf8);
-  const uint8_t* magic_end = std::end(kTagMagicUtf8);
-
-  std::vector<uint8_t>::const_iterator magic_str =
-      std::find_end(begin, end, magic_begin, magic_end);
-  if (magic_str == end) {
-    return std::string();
+ReadTagResult ReadTagAndOffset(base::span<const uint8_t> buffer) {
+  auto magic_str_subrange = std::ranges::find_end(buffer, kTagMagicUtf8);
+  auto magic_str_begin = magic_str_subrange.begin();
+  if (magic_str_begin == buffer.end()) {
+    return NoTagFound{};
   }
 
-  std::vector<uint8_t>::const_iterator taglen_buf =
-      internal::AdvanceIt(magic_str, magic_end - magic_begin, end);
+  size_t magic_offset =
+      base::checked_cast<size_t>(magic_str_begin - buffer.begin());
+  size_t taglen_offset = magic_offset + kTagMagicUtf8.size();
 
-  // Checks that the stored tag length is found within the binary.
-  if (!internal::CheckRange(taglen_buf, sizeof(uint16_t), end)) {
-    return std::string();
+  base::SpanReader reader(buffer.subspan(taglen_offset));
+  uint16_t tag_len = 0;
+  if (!reader.ReadU16BigEndian(tag_len)) {
+    return InvalidTag{.offset = magic_offset};
   }
 
-  // Tag length is stored as a big-endian uint16_t.
-  const uint16_t tag_len = BigEndianReadU16(taglen_buf);
-
-  std::vector<uint8_t>::const_iterator tag_buf =
-      internal::AdvanceIt(taglen_buf, sizeof(uint16_t), end);
-  if (tag_buf == end) {
-    return std::string();
+  std::optional<base::span<const uint8_t>> tag_span = reader.Read(tag_len);
+  if (!tag_span) {
+    return InvalidTag{.offset = magic_offset};
   }
 
-  // Checks that the specified tag is found within the binary.
-  if (!internal::CheckRange(tag_buf, tag_len, end)) {
-    return std::string();
-  }
+  return ValidTag{.offset = magic_offset,
+                  .data = std::string(base::as_string_view(*tag_span))};
+}
 
-  return std::string(tag_buf, tag_buf + tag_len);
+std::string ReadTag(base::span<const uint8_t> buffer) {
+  ReadTagResult result = ReadTagAndOffset(buffer);
+  if (const auto* valid_tag = std::get_if<ValidTag>(&result)) {
+    return valid_tag->data;
+  }
+  return std::string();
 }
 
 std::unique_ptr<tagging::BinaryInterface> CreateBinary(
@@ -890,6 +777,8 @@ std::unique_ptr<tagging::BinaryInterface> CreateBinary(
     return CreatePEBinary(contents);
   } else if (file.MatchesExtension(FILE_PATH_LITERAL(".msi"))) {
     return CreateMSIBinary(contents);
+  } else if (file.MatchesExtension(FILE_PATH_LITERAL(".pkg"))) {
+    return CreatePkgBinary(contents);
   } else {
     std::unique_ptr<BinaryInterface> binary = CreatePEBinary(contents);
     if (!binary) {
@@ -901,7 +790,7 @@ std::unique_ptr<tagging::BinaryInterface> CreateBinary(
 
 std::string BinaryReadTagString(const base::FilePath& file) {
   // For MSI files, simply search the tail of the file for the tag.
-  if (!file.MatchesExtension(FILE_PATH_LITERAL(".exe"))) {
+  if (file.MatchesExtension(FILE_PATH_LITERAL(".msi"))) {
     return ParseTagBuffer(ReadFileTail(file));
   }
 
@@ -919,12 +808,11 @@ std::string BinaryReadTagString(const base::FilePath& file) {
 
   std::optional<std::vector<uint8_t>> tag = bin->tag();
   if (!tag) {
-    LOG(ERROR) << __func__ << ": No superfluous certificate in file: " << file;
+    LOG(ERROR) << __func__ << ": No tag in file: " << file;
     return {};
   }
 
-  const std::vector<uint8_t> tag_data = {tag->begin(), tag->end()};
-  const std::string tag_string = ReadTag(tag_data.begin(), tag_data.end());
+  const std::string tag_string = ReadTag(*tag);
   if (tag_string.empty()) {
     LOG(ERROR) << __func__ << ": file is untagged: " << file;
   }
@@ -960,6 +848,12 @@ bool BinaryWriteTag(const base::FilePath& in_file,
 
   // Validate the tag string, if any.
   if (!tag_string.empty()) {
+    if (tag_string.size() > kMaxTagStringBytes) {
+      LOG(ERROR) << __func__
+                 << ": Tag string is too long: " << tag_string.size() << " > "
+                 << kMaxTagStringBytes;
+      return false;
+    }
     tagging::TagArgs tag_args;
     const tagging::ErrorCode error = tagging::Parse(tag_string, {}, tag_args);
     if (error != tagging::ErrorCode::kSuccess) {
@@ -972,20 +866,15 @@ bool BinaryWriteTag(const base::FilePath& in_file,
   std::vector<uint8_t> tag_contents = tagging::GetTagFromTagString(tag_string);
 
   if (padded_length > 0) {
-    size_t new_size = 0;
-    if (base::CheckAdd(tag_contents.size(), padded_length)
-            .AssignIfValid(&new_size)) {
-      tag_contents.resize(new_size);
-    } else {
-      LOG(ERROR) << __func__ << "Failed to pad the tag contents.";
-      return false;
+    size_t padded_size = static_cast<size_t>(padded_length);
+    if (tag_contents.size() < padded_size) {
+      tag_contents.resize(padded_size);
     }
   }
 
   auto new_contents = bin->SetTag(tag_contents);
   if (!new_contents) {
-    LOG(ERROR) << __func__
-               << "Error while setting superfluous certificate tag.";
+    LOG(ERROR) << __func__ << "Error while setting binary tag.";
     return false;
   }
   if (out_file.empty()) {
@@ -1020,8 +909,8 @@ base::expected<TagArgs, ErrorCode> ReadTagFromApplicationInstanceXattr(
              << path;
     return base::unexpected(ErrorCode::kTagNotFound);
   }
-  std::vector<uint8_t>::iterator tag_data_begin = raw_tag.begin();
-  std::string tag_string = ReadTag(tag_data_begin, tag_data_begin + got_bytes);
+  std::string tag_string =
+      ReadTag(base::span(raw_tag).first(base::checked_cast<size_t>(got_bytes)));
   if (tag_string.empty()) {
     return base::unexpected(ErrorCode::kTagNotFound);
   }

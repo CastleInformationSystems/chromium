@@ -60,6 +60,14 @@
       "93CFDA3681E923AD7AB291CEDD98248396B5496C"  // http://crbug.com/803543
     ]
   },
+  "back_forward_cache": {
+    "channel": "stable",
+    "extension_types": ["extension"],
+    // Restricting to component extensions during initial development and
+    // vetting; this could potentially be opened up in the future.
+    "location": "component",
+    "feature_flag": "BackForwardCacheForComponentExtensionFrames"
+  },
   "background": {
     "channel": "stable",
     "extension_types": [
@@ -84,29 +92,19 @@
     "channel": "stable",
     "extension_types": ["extension", "chromeos_system_extension", "login_screen_extension"]
   },
+  "background.async_listener_registration": {
+    "channel": "stable",
+    "extension_types": ["extension"],
+    "min_manifest_version": 3,
+    "feature_flag": "ExtensionAsyncListenerRegistration"
+  },
   "bluetooth": [{
     // Note: The "bluetooth" manifest permission is used by the
     // chrome.bluetooth, chrome.bluetoothSocket and chrome.bluetoothLowEnergy
     // APIs.
     "channel": "stable",
     "extension_types": ["platform_app"],
-    "platforms": ["chromeos", "win", "mac"]
-  }, {
-    "channel": "stable",
-    "extension_types": ["platform_app"],
-    "platforms": ["linux"],
-    "allowlist": [
-      "9E287A8257E58EFB13E89C86A4B75A3AC4B058D8",  // unit_tests browser_tests
-      "1C93BD3CF875F4A73C0B2A163BB8FBDA8B8B3D80",  // http://crbug.com/396117
-      "A3BC37E2148AC4E99BE4B16AF9D42DD1E592BBBE",  // http://crbug.com/396117
-      "E703483CEF33DEC18B4B6DD84B5C776FB9182BDB",  // http://crbug.com/396117
-      "307E96539209F95A1A8740C713E6998A73657D96",  // http://crbug.com/396117
-      "4F25792AF1AA7483936DE29C07806F203C7170A0",  // http://crbug.com/407693
-      "BD8781D757D830FC2E85470A1B6E8A718B7EE0D9",  // http://crbug.com/407693
-      "4AC2B6C63C6480D150DFDA13E4A5956EB1D0DDBB",  // http://crbug.com/407693
-      "81986D4F846CEDDDB962643FA501D1780DD441BB",  // http://crbug.com/407693
-      "A9A9FC0228ADF541F0334F22BEFB8F9C245B21D7"   // http://crbug.com/839189
-    ]
+    "platforms": ["chromeos"]
   }, {
     "channel": "stable",
     "extension_types": ["extension"],
@@ -115,6 +113,11 @@
       "75C7F4B720314B6CB1B5817CD86089DB95CD2461"  // http://crbug.com/899052
     ]
   }],
+  "browser_action": {
+    "channel": "stable",
+    "extension_types": ["extension"],
+    "max_manifest_version": 2
+  },
   "chrome_url_overrides": {
     "channel": "stable",
     "extension_types": ["extension", "legacy_packaged_app"]
@@ -148,6 +151,25 @@
     "channel": "canary",
     "extension_types": ["extension"]
   }],
+  "content_scripts": [
+    {
+      "channel": "stable",
+      "extension_types": ["extension", "legacy_packaged_app"]
+    },
+    {
+      // The URLs that can be matched with content scripts added by login screen
+      // extensions are restricted to the Imprivata IdP.
+      "channel": "stable",
+      "dependencies": ["behavior:imprivata_login_screen_extension"],
+      "extension_types": ["login_screen_extension"]
+    }
+  ],
+  "converted_from_user_script": {
+    "channel": "stable",
+    "extension_types": [
+      "extension", "legacy_packaged_app", "hosted_app"
+    ]
+  },
   "content_security_policy": {
     "channel": "stable",
     // Platform apps have a restricted content security policy that cannot be
@@ -189,6 +211,42 @@
     "channel": "stable",
     "extension_types": "all"
   },
+  "display_in_launcher": [
+    {
+      "channel": "stable",
+      "extension_types": ["legacy_packaged_app", "platform_app", "hosted_app"],
+      "location": "component"
+    },
+    {
+      "channel": "stable",
+      "extension_types": ["legacy_packaged_app", "platform_app"],
+      "allowlist": [
+        "64291898C201DAF15B090EC4B9EC270BEB6BE6FF",
+        "07BD6A765FFC289FF755D7CAB2893A40EC337FEC",  // http://crbug.com/41154924
+        "896B85CC7E913E11C34892C1425A093C0701D386",  // http://crbug.com/41154924
+        "11A01C82EF355E674E4F9728A801F5C3CB40D83F",  // http://crbug.com/41154924
+        "F410C88469990EE7947450311D24B8AF2ADB2595"   // http://crbug.com/41154924
+      ]
+    }
+  ],
+  "display_in_new_tab_page": [
+    {
+      "channel": "stable",
+      "extension_types": ["legacy_packaged_app", "platform_app", "hosted_app"],
+      "location": "component"
+    },
+    {
+      "channel": "stable",
+      "extension_types": ["legacy_packaged_app", "platform_app"],
+      "allowlist": [
+        "64291898C201DAF15B090EC4B9EC270BEB6BE6FF",
+        "07BD6A765FFC289FF755D7CAB2893A40EC337FEC",  // http://crbug.com/41154924
+        "896B85CC7E913E11C34892C1425A093C0701D386",  // http://crbug.com/41154924
+        "11A01C82EF355E674E4F9728A801F5C3CB40D83F",  // http://crbug.com/41154924
+        "F410C88469990EE7947450311D24B8AF2ADB2595"   // http://crbug.com/41154924
+      ]
+    }
+  ],
   "event_rules": {
     "channel": "stable",
     // "event_rules" does not grant any capabilities, it's just
@@ -222,9 +280,15 @@
     "location": "policy",
     "platforms": ["chromeos"],
     "allowlist": [
-      "93B7178E8C275515C38D4F43D9DF4648F0EA9B03", // Identity Card Connector
+      // Identity Card Connector
+      "93B7178E8C275515C38D4F43D9DF4648F0EA9B03",
+      // Identity Card Connector (SHA-256)
+      "BABE7AD8BDBAFCD146D50861BF6981DA7AC2961C1982E5F78EDBD7A5FAA62259",
       // https://crbug.com/383855830
-      "1FC31C9D42DF1B51EA7648F73DF26400322999A8"  // IDmelon Accesskey
+      // IDmelon Accesskey
+      "1FC31C9D42DF1B51EA7648F73DF26400322999A8",
+      // IDmelon Accesskey (SHA-256)
+      "C42CACC20C2A7F53A6F8DD2EE85F1FC2333DD6EB030BEA91B9CA9D9DDD6D570D"
     ]
   }],
   "file_handlers": [
@@ -236,9 +300,18 @@
       "channel": "stable",
       "extension_types": [ "extension"],
       "allowlist": [
-        "2FC374607C2DF285634B67C64A2E356C607091C3",  // Quickoffice
-        "3727DD3E564B6055387425027AD74C58784ACC15",  // Quickoffice internal
-        "12E618C3C6E97495AAECF2AC12DEB082353241C6"   // QO component extension
+        // Quickoffice
+        "2FC374607C2DF285634B67C64A2E356C607091C3",
+        // Quickoffice (SHA-256)
+        "5F81F9FE1F4F499490466BC3861653FE72DE22E2BA8E4E5769DED9FB2C7EE2D0",
+        // Quickoffice internal
+        "3727DD3E564B6055387425027AD74C58784ACC15",
+        // Quickoffice internal (SHA-256)
+        "04C5C683BDBBDA3120FDD1043E96E551185C57F38BE14EE17B5993F6AD4C592F",
+        // QO component extension
+        "12E618C3C6E97495AAECF2AC12DEB082353241C6",
+        // QO component extension (SHA-256)
+        "0EEEFAA87E292CD986DD0528E90F9128A936B1C4E1C53E7FAA0244594C69DF94"
       ]
     },
     {
@@ -249,7 +322,7 @@
     }
   ],
   "protocol_handlers": {
-    "channel": "dev",
+    "channel": "stable",
     "extension_types": ["extension"],
     "min_manifest_version": 3
   },
@@ -344,7 +417,7 @@
     ]
   },
   "message_serialization": {
-    "channel": "canary",
+    "channel": "stable",
     "extension_types": ["extension"],
     "min_manifest_version": 3
   },
@@ -356,32 +429,65 @@
     "channel": "stable",
     "extension_types": [ "extension", "legacy_packaged_app", "platform_app" ],
     "allowlist": [
-      "787000072C6FBB934AF5A42275CDE73FC977D995",  // browser_tests
-      "2FC374607C2DF285634B67C64A2E356C607091C3",  // QuickOffice
-      "5D3851BEFF680AB6D954B76678EFCCE834465C23",  // QuickOffice Dev
-      "12E618C3C6E97495AAECF2AC12DEB082353241C6",  // Quickoffice component extension
-      "3727DD3E564B6055387425027AD74C58784ACC15",  // Editor
-      "CBCC42ABED43A4B58FE3810E62AFFA010EB0349F"   // PDF
+      // browser_tests
+      "787000072C6FBB934AF5A42275CDE73FC977D995",
+      // browser_tests (SHA-256)
+      "E2ECC66FF61D50855BDCE96E37D84AF3727F9384AB4FD8A51354DFD51B05C8DF",
+      // QuickOffice
+      "2FC374607C2DF285634B67C64A2E356C607091C3",
+      // QuickOffice (SHA-256)
+      "5F81F9FE1F4F499490466BC3861653FE72DE22E2BA8E4E5769DED9FB2C7EE2D0",
+      // QuickOffice Dev
+      "5D3851BEFF680AB6D954B76678EFCCE834465C23",
+      // QuickOffice Dev (SHA-256)
+      "2FD69D0990FB2CF7ABF119ACB8B5405E1E9D5108ACC8EE60F8AEEC10EA3DB6C5",
+      // Quickoffice component extension
+      "12E618C3C6E97495AAECF2AC12DEB082353241C6",
+      // Quickoffice component extension (SHA-256)
+      "0EEEFAA87E292CD986DD0528E90F9128A936B1C4E1C53E7FAA0244594C69DF94",
+      // Editor
+      "3727DD3E564B6055387425027AD74C58784ACC15",
+      // Editor (SHA-256)
+      "04C5C683BDBBDA3120FDD1043E96E551185C57F38BE14EE17B5993F6AD4C592F",
+      // PDF
+      "CBCC42ABED43A4B58FE3810E62AFFA010EB0349F",
+      // PDF (SHA-256)
+      "CDF9DD8503F39D9609C6C191E04450FCCEB41BCF9712F361A9013DEF8B9C7552"
     ]
   },
-  "mime_types_handler": {
+  "mime_types_handler": [{
     "channel": "stable",
     "extension_types": [ "extension", "legacy_packaged_app", "platform_app" ],
     "allowlist": [
-      "787000072C6FBB934AF5A42275CDE73FC977D995",  // browser_tests
-      "2FC374607C2DF285634B67C64A2E356C607091C3",  // QuickOffice
-      "12E618C3C6E97495AAECF2AC12DEB082353241C6",  // QuickOffice component extension
-      "3727DD3E564B6055387425027AD74C58784ACC15",  // QuickOffice Editor
-      "CBCC42ABED43A4B58FE3810E62AFFA010EB0349F"   // PDF
+      // browser_tests
+      "787000072C6FBB934AF5A42275CDE73FC977D995",
+      // browser_tests (SHA-256)
+      "E2ECC66FF61D50855BDCE96E37D84AF3727F9384AB4FD8A51354DFD51B05C8DF",
+      // QuickOffice
+      "2FC374607C2DF285634B67C64A2E356C607091C3",
+      // QuickOffice (SHA-256)
+      "5F81F9FE1F4F499490466BC3861653FE72DE22E2BA8E4E5769DED9FB2C7EE2D0",
+      // QuickOffice component extension
+      "12E618C3C6E97495AAECF2AC12DEB082353241C6",
+      // QuickOffice component extension (SHA-256)
+      "0EEEFAA87E292CD986DD0528E90F9128A936B1C4E1C53E7FAA0244594C69DF94",
+      // QuickOffice Editor
+      "3727DD3E564B6055387425027AD74C58784ACC15",
+      // QuickOffice Editor (SHA-256)
+      "04C5C683BDBBDA3120FDD1043E96E551185C57F38BE14EE17B5993F6AD4C592F",
+      // PDF
+      "CBCC42ABED43A4B58FE3810E62AFFA010EB0349F",
+      // PDF (SHA-256)
+      "CDF9DD8503F39D9609C6C191E04450FCCEB41BCF9712F361A9013DEF8B9C7552"
     ]
-  },
-  "nacl_modules": {
+  }, {
+    "channel": "dev",
+    "extension_types": ["extension"]
+  }, {
     "channel": "stable",
-    "extension_types": [
-      "extension", "legacy_packaged_app", "hosted_app", "platform_app"
-    ],
-    "max_manifest_version": 2
-  },
+    "extension_types": ["extension"],
+    "feature_flag": "ApiMimeHandler"
+  }],
   "name": {
     "channel": "stable",
     "extension_types": "all"
@@ -426,6 +532,16 @@
     "channel": "stable",
     "extension_types": ["extension"],
     "min_manifest_version": 3
+  },
+  "optional_permissions": {
+    "channel": "stable",
+    "extension_types": [
+      "extension",
+      "legacy_packaged_app",
+      "hosted_app",
+      "platform_app",
+      "chromeos_system_extension"
+    ]
   },
   "options_page": {
     "channel": "stable",
@@ -485,8 +601,14 @@
       "channel": "stable",
       "extension_types": ["extension"],
       "allowlist": [
-        "3BC1ED0B3E6EFDC7BD4D3D1D75D44B52DEE0A226",  // Secure Shell Ext (stable)
-        "38C361D4A0726CE45D3572D65071B6BDB3092371"   // Secure Shell Ext (dev)
+        // Secure Shell Ext (stable)
+        "3BC1ED0B3E6EFDC7BD4D3D1D75D44B52DEE0A226",
+        // Secure Shell Ext (stable) (SHA-256)
+        "016C557CDCA68B397FF4A18FC90127C08FCA46663BFB82C301F58734482E37E8",
+        // Secure Shell Ext (dev)
+        "38C361D4A0726CE45D3572D65071B6BDB3092371",
+        // Secure Shell Ext (dev) (SHA-256)
+        "EF9B72731592D220DACCE1EA67179A9F4CB0B8AAD0BBDC87D3C4815E16461C81"
       ]
     },
     {
@@ -544,7 +666,10 @@
       "platforms": ["chromeos"],
       "allowlist": [
         // https://crbug.com/383855830
-        "1FC31C9D42DF1B51EA7648F73DF26400322999A8"  // IDmelon Accesskey
+        // IDmelon Accesskey
+        "1FC31C9D42DF1B51EA7648F73DF26400322999A8",
+        // IDmelon Accesskey (SHA-256)
+        "C42CACC20C2A7F53A6F8DD2EE85F1FC2333DD6EB030BEA91B9CA9D9DDD6D570D"
       ]
     }
   ],

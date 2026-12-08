@@ -11,9 +11,10 @@
 #include "base/sequence_checker.h"
 #include "base/syslog_logging.h"
 #include "base/task/sequenced_task_runner.h"
-#include "chrome/browser/ash/policy/value_validation/onc_user_policy_value_validator.h"
 #include "chromeos/ash/components/dbus/session_manager/policy_descriptor.h"
+#include "chromeos/ash/components/policy/value_validation/onc_user_policy_value_validator.h"
 #include "components/ownership/owner_key_util.h"
+#include "components/policy/core/common/cloud/cloud_policy_util.h"
 #include "components/policy/core/common/cloud/device_management_service.h"
 #include "components/policy/core/common/external_data_fetcher.h"
 #include "components/policy/core/common/policy_map.h"
@@ -50,8 +51,9 @@ void DeviceLocalAccountPolicyStore::Load() {
   // Cancel all pending requests.
   weak_factory_.InvalidateWeakPtrs();
 
-  login_manager::PolicyDescriptor descriptor = ash::MakeChromePolicyDescriptor(
-      login_manager::ACCOUNT_TYPE_DEVICE_LOCAL_ACCOUNT, account_id_);
+  login_manager::PolicyDescriptor descriptor = ash::MakePolicyDescriptor(
+      login_manager::ACCOUNT_TYPE_DEVICE_LOCAL_ACCOUNT,
+      login_manager::POLICY_DOMAIN_CHROME, account_id_);
   session_manager_client_->RetrievePolicy(
       descriptor,
       base::BindOnce(&DeviceLocalAccountPolicyStore::ValidateLoadedPolicyBlob,
@@ -59,14 +61,12 @@ void DeviceLocalAccountPolicyStore::Load() {
                      true /*validate_in_background*/));
 }
 
-std::unique_ptr<UserCloudPolicyValidator>
+std::unique_ptr<CloudPolicyValidatorBase>
 DeviceLocalAccountPolicyStore::CreateValidator(
     std::unique_ptr<em::PolicyFetchResponse> policy,
     CloudPolicyValidatorBase::ValidateTimestampOption option) {
-  auto validator =
-      UserCloudPolicyStoreBase::CreateValidator(std::move(policy), option);
-  validator->ValidateValues(std::make_unique<ONCUserPolicyValueValidator>());
-  return validator;
+  NOTREACHED() << "DeviceLocalAccountPolicyStore::Validate already creates a "
+                  "validator";
 }
 
 void DeviceLocalAccountPolicyStore::LoadImmediately() {
@@ -85,8 +85,9 @@ void DeviceLocalAccountPolicyStore::LoadImmediately() {
   weak_factory_.InvalidateWeakPtrs();
 
   std::string policy_blob;
-  login_manager::PolicyDescriptor descriptor = ash::MakeChromePolicyDescriptor(
-      login_manager::ACCOUNT_TYPE_DEVICE_LOCAL_ACCOUNT, account_id_);
+  login_manager::PolicyDescriptor descriptor = ash::MakePolicyDescriptor(
+      login_manager::ACCOUNT_TYPE_DEVICE_LOCAL_ACCOUNT,
+      login_manager::POLICY_DOMAIN_CHROME, account_id_);
   RetrievePolicyResponseType response =
       session_manager_client_->BlockingRetrievePolicy(descriptor, &policy_blob);
   ValidateLoadedPolicyBlob(false /*validate_in_background*/, response,
@@ -133,7 +134,7 @@ void DeviceLocalAccountPolicyStore::ValidateLoadedPolicyBlob(
 
 void DeviceLocalAccountPolicyStore::UpdatePolicy(
     const std::string& signature_validation_public_key,
-    UserCloudPolicyValidator* validator) {
+    CloudPolicyValidatorBase* validator) {
   SYSLOG(INFO) << "Update policy for account: " << account_id_;
   // Validator is not created when device ownership is not set up yet. Do not
   // propagate the error in such case since it is recoverable.
@@ -144,7 +145,7 @@ void DeviceLocalAccountPolicyStore::UpdatePolicy(
     return;
   }
 
-  DCHECK(!signature_validation_public_key.empty());
+  CHECK(!signature_validation_public_key.empty(), base::NotFatalUntil::M160);
   validation_result_ = validator->GetValidationResult();
 
   if (!validator->success()) {
@@ -154,7 +155,7 @@ void DeviceLocalAccountPolicyStore::UpdatePolicy(
   }
 
   InstallPolicy(std::move(validator->policy_data()),
-                std::move(validator->payload()),
+                validator,
                 signature_validation_public_key);
   status_ = STATUS_OK;
   NotifyStoreLoaded();
@@ -162,7 +163,7 @@ void DeviceLocalAccountPolicyStore::UpdatePolicy(
 
 void DeviceLocalAccountPolicyStore::OnPolicyToStoreValidated(
     const std::string& signature_validation_public_key_unused,
-    UserCloudPolicyValidator* validator) {
+    CloudPolicyValidatorBase* validator) {
   // Validator is not created when device ownership is not set up yet. Do not
   // propagate the error in such case since it is recoverable.
   if (!validator) {
@@ -226,8 +227,8 @@ void DeviceLocalAccountPolicyStore::Validate(
     ValidateCompletionCallback callback,
     bool validate_in_background,
     ash::DeviceSettingsService::OwnershipStatus ownership_status) {
-  DCHECK_NE(ash::DeviceSettingsService::OwnershipStatus::kOwnershipUnknown,
-            ownership_status);
+  CHECK_NE(ash::DeviceSettingsService::OwnershipStatus::kOwnershipUnknown,
+           ownership_status, base::NotFatalUntil::M160);
   const em::PolicyData* device_policy_data =
       device_settings_service_->policy_data();
   // Note that the key is obtained through the device settings service instead

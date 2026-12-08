@@ -9,13 +9,18 @@
 #include "base/files/file_path.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/task/thread_pool.h"
+#include "base/threading/thread_restrictions.h"
 #include "build/build_config.h"
 #include "chrome/browser/metrics/chrome_feature_list_creator.h"
 #include "chrome/browser/prefs/profile_pref_store_manager.h"
 #include "chrome/common/channel_info.h"
+#include "components/metrics/cpu_metrics_provider.h"
 #include "components/metrics/delegating_provider.h"
+#include "components/metrics/early_metrics_guard.h"
+#include "components/metrics/early_safe_metrics_provider.h"
 #include "components/metrics/entropy_state_provider.h"
 #include "components/metrics/field_trials_provider.h"
+#include "components/metrics/install_date_provider.h"
 #include "components/metrics/metrics_log.h"
 #include "components/metrics/persistent_system_profile.h"
 #include "components/metrics/version_utils.h"
@@ -36,6 +41,7 @@
 #include "chrome/browser/profiles/chrome_browser_main_extra_parts_profiles.h"
 #include "chrome/browser/profiles/pref_service_builder_utils.h"
 #include "chrome/browser/profiles/profile_key.h"
+#include "chrome/browser/profiles/profiles_state.h"
 #include "chrome/common/chrome_constants.h"
 #include "chrome/common/chrome_paths.h"
 #include "components/keyed_service/content/browser_context_dependency_manager.h"
@@ -45,6 +51,7 @@
 #include "components/policy/core/common/cloud/user_cloud_policy_manager.h"
 #include "components/policy/core/common/cloud/user_cloud_policy_store.h"
 #include "components/pref_registry/pref_registry_syncable.h"
+#include "components/prefs/pref_service.h"
 #include "components/sync_preferences/pref_service_syncable.h"
 #include "components/variations/service/variations_service.h"
 #include "content/public/browser/network_service_instance.h"
@@ -55,16 +62,6 @@
 #include "chrome/browser/extensions/chrome_extensions_browser_client.h"
 #include "extensions/browser/extensions_browser_client.h"
 #endif
-
-namespace {
-
-base::FilePath GetProfilePath() {
-  base::FilePath user_data_dir;
-  base::PathService::Get(chrome::DIR_USER_DATA, &user_data_dir);
-  return user_data_dir.AppendASCII(chrome::kInitialProfile);
-}
-
-}  // namespace
 
 #endif
 
@@ -87,30 +84,74 @@ void StartupData::RecordCoreSystemProfile() {
       chrome_feature_list_creator()->actual_locale(),
       metrics::GetAppPackageName(), &system_profile);
 
-  metrics::DelegatingProvider delegating_provider;
+  {
+    // ========================================================================
+    // EARLY STARTUP METRICS PROVIDERS
+    // ========================================================================
+    // Providers registered here run extremely early during browser startup
+    // to populate a fallback system profile. They are running on the main
+    // thread before most browser services (like the UI thread,
+    // g_browser_process, or the full MetricsService) are fully initialized.
+    //
+    // RESTRICTIONS - To remain "Early Safe", providers MUST NOT:
+    // 1. Perform blocking disk I/O (this is strictly enforced below via
+    //    base::ScopedDisallowBlocking, which will crash in debug builds).
+    // 2. Query late-initialized globals or UI-thread bound services.
+    // 3. Emit 1-per-log lifecycle or status UMA histograms (as they will be
+    //    double-counted when the provider runs again during normal startup).
+    // 4. Spin up background threads or perform heavy, blocking computations.
+    //
+    // If your provider needs to skip certain operations during this early
+    // phase, you can check
+    // `metrics::EarlyMetricsGuard::IsEarlyMetricsRecordingActive()` in your
+    // ProvideSystemProfileMetrics() implementation to safely early-return.
+    metrics::EarlyMetricsGuard guard;
+    base::ScopedDisallowBlocking disallow_blocking;
 
-  // TODO(hanxi): Create SyntheticTrialRegistry and pass it to
-  // |field_trial_provider|.
-  delegating_provider.RegisterMetricsProvider(
-      std::make_unique<variations::FieldTrialsProvider>(nullptr,
-                                                        std::string_view()));
+    metrics::DelegatingProvider delegating_provider;
 
-  // Persists low entropy source values.
-  delegating_provider.RegisterMetricsProvider(
-      std::make_unique<metrics::EntropyStateProvider>(
-          chrome_feature_list_creator()->local_state()));
+    // Helper to enforce at compile-time that only early-safe providers
+    // are registered during early startup.
+    auto register_early_provider =
+        [&delegating_provider](
+            std::unique_ptr<metrics::EarlySafeMetricsProvider> provider) {
+          delegating_provider.RegisterMetricsProvider(std::move(provider));
+        };
 
-  delegating_provider.ProvideSystemProfileMetricsWithLogCreationTime(
-      base::TimeTicks(), &system_profile);
+    // TODO(hanxi): Create SyntheticTrialRegistry and pass it to
+    // |field_trial_provider|.
+    register_early_provider(std::make_unique<variations::FieldTrialsProvider>(
+        nullptr, std::string_view()));
 
-  // TODO(crbug.com/374999988): Records information from other providers.
+    // Persists low entropy source values.
+    register_early_provider(std::make_unique<metrics::EntropyStateProvider>(
+        chrome_feature_list_creator()->local_state()));
+
+    // Register CPUMetricsProvider for hardware details.
+    register_early_provider(std::make_unique<metrics::CPUMetricsProvider>());
+
+    // Register InstallDateProvider.
+    register_early_provider(std::make_unique<metrics::InstallDateProvider>(
+        chrome_feature_list_creator()->local_state()));
+
+    delegating_provider.ProvideSystemProfileMetricsWithLogCreationTime(
+        base::TimeTicks(), &system_profile);
+  }
+
   metrics::GlobalPersistentSystemProfile::GetInstance()->SetSystemProfile(
       system_profile, /* complete */ false);
 }
 
 #if BUILDFLAG(IS_ANDROID)
 void StartupData::InitProfileKey() {
-  key_ = std::make_unique<ProfileKey>(GetProfilePath());
+  // Local State is already loaded here, even in reduced mode.
+  PrefService* local_state = chrome_feature_list_creator()->local_state();
+  CHECK(local_state);
+  base::FilePath user_data_dir;
+  base::PathService::Get(chrome::DIR_USER_DATA, &user_data_dir);
+  profile_path_ =
+      user_data_dir.Append(GetProfileBaseNameForStartup(*local_state));
+  key_ = std::make_unique<ProfileKey>(profile_path_);
   PreProfilePrefServiceInit();
 
   ProfileKeyStartupAccessor::GetInstance()->SetProfileKey(key_.get());
@@ -128,6 +169,22 @@ bool StartupData::HasBuiltProfilePrefService() {
 
 ProfileKey* StartupData::GetProfileKey() {
   return key_.get();
+}
+
+const base::FilePath& StartupData::GetProfilePath() const {
+  return profile_path_;
+}
+
+// static
+base::FilePath StartupData::GetProfileBaseNameForStartup(
+    const PrefService& local_state) {
+  // Only the flag may start a non-Default profile, the same as
+  // ProfileManager::GetInitialProfileDir(), which opens this profile first.
+  if (!profiles::IsAndroidMultiprofileStartupDataEnabled()) {
+    return base::FilePath::FromASCII(chrome::kInitialProfile);
+  }
+
+  return profiles::GetLastUsedProfileBaseName(local_state);
 }
 
 std::unique_ptr<ProfileKey> StartupData::TakeProfileKey() {
@@ -184,7 +241,7 @@ void StartupData::PreProfilePrefServiceInit() {
 
   const base::FilePath& path = key_->GetPath();
   if (!base::PathExists(path)) {
-    // TODO(rogerta): http://crbug/160553 - Bad things happen if we can't
+    // TODO(rogerta): http://crbug.com/40293891 - Bad things happen if we can't
     // write to the profile directory.  We should eventually be able to run in
     // this situation.
     if (!base::CreateDirectory(path)) {
@@ -238,7 +295,8 @@ void StartupData::CreateServicesInternal() {
   mojo::PendingRemote<prefs::mojom::TrackedPreferenceValidationDelegate>
       pref_validation_delegate;
   // The preference tracking and protection is not required on Android.
-  DCHECK(!ProfilePrefStoreManager::kPlatformSupportsPreferenceTracking);
+  CHECK(!ProfilePrefStoreManager::kPlatformSupportsPreferenceTracking,
+        base::NotFatalUntil::M162);
 
   prefs_ = ::CreateProfilePrefService(
       pref_registry_, nullptr /* extension_pref_store */,
@@ -246,6 +304,10 @@ void StartupData::CreateServicesInternal() {
       std::move(pref_validation_delegate), io_task_runner, key_.get(), path,
       false /* async_prefs*/, g_browser_process->os_crypt_async(),
       g_browser_process->device_parental_controls());
+}
+
+void StartupData::SetProfilePathForTesting(const base::FilePath& profile_path) {
+  profile_path_ = profile_path;
 }
 #endif
 

@@ -5,7 +5,6 @@
 #include "components/spellcheck/renderer/spellcheck_panel.h"
 
 #include "base/functional/bind.h"
-#include "base/metrics/histogram_macros.h"
 #include "content/public/renderer/render_frame.h"
 #include "content/public/renderer/render_thread.h"
 #include "services/service_manager/public/cpp/local_interface_provider.h"
@@ -37,7 +36,6 @@ bool SpellCheckPanel::IsShowingSpellingUI() {
 }
 
 void SpellCheckPanel::ShowSpellingUI(bool show) {
-  UMA_HISTOGRAM_BOOLEAN("SpellCheck.api.showUI", show);
   GetSpellCheckPanelHost()->ShowSpellingPanel(show);
 }
 
@@ -56,7 +54,7 @@ void SpellCheckPanel::AdvanceToNextMisspelling() {
   DCHECK(render_frame->GetWebFrame());
 
   render_frame->GetWebFrame()->ExecuteCommand(
-      blink::WebString::FromUTF8("AdvanceToNextMisspelling"));
+      blink::WebString("AdvanceToNextMisspelling"));
 }
 
 void SpellCheckPanel::ToggleSpellPanel(bool visible) {
@@ -68,7 +66,7 @@ void SpellCheckPanel::ToggleSpellPanel(bool visible) {
   spelling_panel_visible_ = visible;
 
   render_frame->GetWebFrame()->ExecuteCommand(
-      blink::WebString::FromUTF8("ToggleSpellPanel"));
+      blink::WebString("ToggleSpellPanel"));
 }
 
 mojo::Remote<spellcheck::mojom::SpellCheckPanelHost>

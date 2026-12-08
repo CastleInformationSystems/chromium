@@ -110,26 +110,28 @@ class TestThroughputAnalyzer : public internal::ThroughputAnalyzer {
   int64_t bits_received_ = 0;
 };
 
+// Sets HTTP RTT to a large value so that the throughput observation window is
+// not detected as hanging. In practice, this would be provided by
+// `network_quality_estimator` based on the recent observations.
+void SetLargeHttpRtt(TestNetworkQualityEstimator& network_quality_estimator) {
+  network_quality_estimator.SetStartTimeNullHttpRtt(base::Seconds(100));
+}
+
 using ThroughputAnalyzerTest = TestWithTaskEnvironment;
 
 TEST_F(ThroughputAnalyzerTest, PrivateHost) {
   auto host_resolver = CreateMockHostResolver();
   EXPECT_FALSE(nqe::internal::IsPrivateHostForTesting(
       host_resolver.get(), url::SchemeHostPort("http", "example.com", 80),
-      NetworkAnonymizationKey()));
+      NetworkAnonymizationKey(), handles::kInvalidNetworkHandle));
   EXPECT_TRUE(nqe::internal::IsPrivateHostForTesting(
       host_resolver.get(), url::SchemeHostPort("http", "local.com", 80),
-      NetworkAnonymizationKey()));
+      NetworkAnonymizationKey(), handles::kInvalidNetworkHandle));
 }
 
-#if BUILDFLAG(IS_IOS) || BUILDFLAG(IS_ANDROID)
-// Flaky on iOS: crbug.com/672917.
-// Flaky on Android: crbug.com/1223950.
-#define MAYBE_MaximumRequests DISABLED_MaximumRequests
-#else
-#define MAYBE_MaximumRequests MaximumRequests
-#endif
-TEST_F(ThroughputAnalyzerTest, MAYBE_MaximumRequests) {
+// Verify that throughput measurements are disabled when too many local requests
+// are in flight.
+TEST_F(ThroughputAnalyzerTest, MaximumRequests) {
   const struct TestCase {
     GURL url;
     bool is_local;
@@ -144,6 +146,7 @@ TEST_F(ThroughputAnalyzerTest, MAYBE_MaximumRequests) {
     TestNetworkQualityEstimator network_quality_estimator;
     std::map<std::string, std::string> variation_params;
     NetworkQualityEstimatorParams params(variation_params);
+    SetLargeHttpRtt(network_quality_estimator);
     TestThroughputAnalyzer throughput_analyzer(&network_quality_estimator,
                                                &params, tick_clock);
 
@@ -161,13 +164,13 @@ TEST_F(ThroughputAnalyzerTest, MAYBE_MaximumRequests) {
     EXPECT_EQ(test_case.is_local,
               nqe::internal::IsPrivateHostForTesting(
                   context->host_resolver(), url::SchemeHostPort(test_case.url),
-                  NetworkAnonymizationKey()));
+                  NetworkAnonymizationKey(), handles::kInvalidNetworkHandle));
     for (size_t i = 0; i < 1000; ++i) {
-      std::unique_ptr<URLRequest> request(
-          context->CreateRequest(test_case.url, DEFAULT_PRIORITY,
-                                 &test_delegate, TRAFFIC_ANNOTATION_FOR_TESTS));
+      std::unique_ptr<URLRequest> request(context->CreateRequest(
+          test_case.url, DEFAULT_PRIORITY, &test_delegate,
+          TRAFFIC_ANNOTATION_FOR_TESTS, net::handles::kInvalidNetworkHandle));
       throughput_analyzer.NotifyStartTransaction(*(request.get()),
-                                                 tick_clock->NowTicks());
+                                                 {tick_clock->NowTicks(), 0});
       requests.push_back(std::move(request));
     }
     // Too many local requests should cause the `throughput_analyzer` to disable
@@ -177,18 +180,9 @@ TEST_F(ThroughputAnalyzerTest, MAYBE_MaximumRequests) {
   }
 }
 
-#if BUILDFLAG(IS_IOS)
-// Flaky on iOS: crbug.com/672917.
-#define MAYBE_MaximumRequestsWithNetworkAnonymizationKey \
-  DISABLED_MaximumRequestsWithNetworkAnonymizationKey
-#else
-#define MAYBE_MaximumRequestsWithNetworkAnonymizationKey \
-  MaximumRequestsWithNetworkAnonymizationKey
-#endif
 // Make sure that the NetworkAnonymizationKey is respected when resolving a host
 // from the cache.
-TEST_F(ThroughputAnalyzerTest,
-       MAYBE_MaximumRequestsWithNetworkAnonymizationKey) {
+TEST_F(ThroughputAnalyzerTest, MaximumRequestsWithNetworkAnonymizationKey) {
   const SchemefulSite kSite(GURL("https://foo.test/"));
   const auto kNetworkAnonymizationKey =
       NetworkAnonymizationKey::CreateSameSite(kSite);
@@ -205,6 +199,7 @@ TEST_F(ThroughputAnalyzerTest,
     TestNetworkQualityEstimator network_quality_estimator;
     std::map<std::string, std::string> variation_params;
     NetworkQualityEstimatorParams params(variation_params);
+    SetLargeHttpRtt(network_quality_estimator);
     TestThroughputAnalyzer throughput_analyzer(&network_quality_estimator,
                                                &params, tick_clock);
 
@@ -237,18 +232,19 @@ TEST_F(ThroughputAnalyzerTest,
               nqe::internal::IsPrivateHostForTesting(
                   context->host_resolver(), url::SchemeHostPort(kUrl),
                   use_network_isolation_key ? kNetworkAnonymizationKey
-                                            : NetworkAnonymizationKey()));
+                                            : NetworkAnonymizationKey(),
+                  handles::kInvalidNetworkHandle));
     for (size_t i = 0; i < 1000; ++i) {
-      std::unique_ptr<URLRequest> request(
-          context->CreateRequest(kUrl, DEFAULT_PRIORITY, &test_delegate,
-                                 TRAFFIC_ANNOTATION_FOR_TESTS));
+      std::unique_ptr<URLRequest> request(context->CreateRequest(
+          kUrl, DEFAULT_PRIORITY, &test_delegate, TRAFFIC_ANNOTATION_FOR_TESTS,
+          net::handles::kInvalidNetworkHandle));
       if (use_network_isolation_key) {
         request->set_isolation_info(net::IsolationInfo::Create(
             net::IsolationInfo::RequestType::kOther, kSiteOrigin, kSiteOrigin,
             net::SiteForCookies()));
       }
       throughput_analyzer.NotifyStartTransaction(*(request.get()),
-                                                 tick_clock->NowTicks());
+                                                 {tick_clock->NowTicks(), 0});
       requests.push_back(std::move(request));
     }
     // Too many local requests should cause the `throughput_analyzer` to disable
@@ -266,10 +262,7 @@ TEST_F(ThroughputAnalyzerTest, TestMinRequestsForThroughputSample) {
   std::map<std::string, std::string> variation_params;
   variation_params["throughput_hanging_requests_cwnd_size_multiplier"] = "-1";
   NetworkQualityEstimatorParams params(variation_params);
-  // Set HTTP RTT to a large value so that the throughput observation window
-  // is not detected as hanging. In practice, this would be provided by
-  // `network_quality_estimator` based on the recent observations.
-  network_quality_estimator.SetStartTimeNullHttpRtt(base::Seconds(100));
+  SetLargeHttpRtt(network_quality_estimator);
 
   for (size_t num_requests = 1;
        num_requests <= params.throughput_min_requests_in_flight() + 1;
@@ -288,7 +281,7 @@ TEST_F(ThroughputAnalyzerTest, TestMinRequestsForThroughputSample) {
       delegate.set_on_complete(base::DoNothing());
       std::unique_ptr<URLRequest> request_not_local(context->CreateRequest(
           GURL("http://example.com/echo.html"), DEFAULT_PRIORITY, &delegate,
-          TRAFFIC_ANNOTATION_FOR_TESTS));
+          TRAFFIC_ANNOTATION_FOR_TESTS, net::handles::kInvalidNetworkHandle));
       request_not_local->Start();
       requests_not_local.push_back(std::move(request_not_local));
     }
@@ -298,7 +291,7 @@ TEST_F(ThroughputAnalyzerTest, TestMinRequestsForThroughputSample) {
 
     for (const auto& request : requests_not_local) {
       throughput_analyzer.NotifyStartTransaction(*request,
-                                                 tick_clock->NowTicks());
+                                                 {tick_clock->NowTicks(), 0});
     }
 
     // Increment the bytes received count to emulate the bytes received for
@@ -410,7 +403,8 @@ TEST_F(ThroughputAnalyzerTest, TestHangingRequests) {
       not_local_test_delegates[i].set_on_complete(base::DoNothing());
       std::unique_ptr<URLRequest> request_not_local(context->CreateRequest(
           GURL("http://example.com/echo.html"), DEFAULT_PRIORITY,
-          &not_local_test_delegates[i], TRAFFIC_ANNOTATION_FOR_TESTS));
+          &not_local_test_delegates[i], TRAFFIC_ANNOTATION_FOR_TESTS,
+          net::handles::kInvalidNetworkHandle));
       request_not_local->Start();
       requests_not_local.push_back(std::move(request_not_local));
     }
@@ -421,7 +415,7 @@ TEST_F(ThroughputAnalyzerTest, TestHangingRequests) {
 
     for (size_t i = 0; i < num_requests; ++i) {
       throughput_analyzer.NotifyStartTransaction(*requests_not_local.at(i),
-                                                 tick_clock->NowTicks());
+                                                 {tick_clock->NowTicks(), 0});
     }
 
     // Increment the bytes received count to emulate the bytes received for
@@ -478,14 +472,14 @@ TEST_F(ThroughputAnalyzerTest, TestHangingRequestsCheckedOnlyPeriodically) {
   for (size_t i = 0; i < 2; ++i) {
     std::unique_ptr<URLRequest> request_not_local(context->CreateRequest(
         GURL("http://example.com/echo.html"), DEFAULT_PRIORITY, &test_delegate,
-        TRAFFIC_ANNOTATION_FOR_TESTS));
+        TRAFFIC_ANNOTATION_FOR_TESTS, net::handles::kInvalidNetworkHandle));
     request_not_local->Start();
     requests_not_local.push_back(std::move(request_not_local));
   }
 
   std::unique_ptr<URLRequest> some_other_request(context->CreateRequest(
       GURL("http://example.com/echo.html"), DEFAULT_PRIORITY, &test_delegate,
-      TRAFFIC_ANNOTATION_FOR_TESTS));
+      TRAFFIC_ANNOTATION_FOR_TESTS, net::handles::kInvalidNetworkHandle));
 
   test_delegate.RunUntilComplete();
 
@@ -495,7 +489,7 @@ TEST_F(ThroughputAnalyzerTest, TestHangingRequestsCheckedOnlyPeriodically) {
   for (size_t i = 0; i < 2; ++i) {
     tick_clock.Advance(base::Milliseconds(1000));
     throughput_analyzer.NotifyStartTransaction(*requests_not_local.at(i),
-                                               tick_clock.NowTicks());
+                                               {tick_clock.NowTicks(), 0});
   }
 
   EXPECT_EQ(2u, throughput_analyzer.CountActiveInFlightRequests());
@@ -551,19 +545,19 @@ TEST_F(ThroughputAnalyzerTest, TestLastReceivedTimeIsUpdated) {
 
   std::unique_ptr<URLRequest> request_not_local(context->CreateRequest(
       GURL("http://example.com/echo.html"), DEFAULT_PRIORITY, &test_delegate,
-      TRAFFIC_ANNOTATION_FOR_TESTS));
+      TRAFFIC_ANNOTATION_FOR_TESTS, net::handles::kInvalidNetworkHandle));
   request_not_local->Start();
 
   test_delegate.RunUntilComplete();
 
   std::unique_ptr<URLRequest> some_other_request(context->CreateRequest(
       GURL("http://example.com/echo.html"), DEFAULT_PRIORITY, &test_delegate,
-      TRAFFIC_ANNOTATION_FOR_TESTS));
+      TRAFFIC_ANNOTATION_FOR_TESTS, net::handles::kInvalidNetworkHandle));
 
   // Start time for the request is t=0 second. The request will be marked as
   // hanging at t=5 seconds.
   throughput_analyzer.NotifyStartTransaction(*request_not_local,
-                                             tick_clock.NowTicks());
+                                             {tick_clock.NowTicks(), 0});
 
   tick_clock.Advance(base::Milliseconds(4000));
   // Current time is t=4.0 seconds.
@@ -607,7 +601,7 @@ TEST_F(ThroughputAnalyzerTest, TestRequestDeletedImmediately) {
 
   std::unique_ptr<URLRequest> request_not_local(context->CreateRequest(
       GURL("http://example.com/echo.html"), DEFAULT_PRIORITY, &test_delegate,
-      TRAFFIC_ANNOTATION_FOR_TESTS));
+      TRAFFIC_ANNOTATION_FOR_TESTS, net::handles::kInvalidNetworkHandle));
   request_not_local->Start();
 
   test_delegate.RunUntilComplete();
@@ -615,7 +609,7 @@ TEST_F(ThroughputAnalyzerTest, TestRequestDeletedImmediately) {
   // Start time for the request is t=0 second. The request will be marked as
   // hanging at t=2 seconds.
   throughput_analyzer.NotifyStartTransaction(*request_not_local,
-                                             tick_clock.NowTicks());
+                                             {tick_clock.NowTicks(), 0});
   EXPECT_EQ(1u, throughput_analyzer.CountActiveInFlightRequests());
 
   tick_clock.Advance(base::Milliseconds(2900));
@@ -632,18 +626,9 @@ TEST_F(ThroughputAnalyzerTest, TestRequestDeletedImmediately) {
   EXPECT_EQ(0u, throughput_analyzer.CountActiveInFlightRequests());
 }
 
-#if BUILDFLAG(IS_IOS)
-// Flaky on iOS: crbug.com/672917.
-#define MAYBE_TestThroughputWithMultipleRequestsOverlap \
-  DISABLED_TestThroughputWithMultipleRequestsOverlap
-#else
-#define MAYBE_TestThroughputWithMultipleRequestsOverlap \
-  TestThroughputWithMultipleRequestsOverlap
-#endif
 // Tests if the throughput observation is taken correctly when local and network
 // requests overlap.
-TEST_F(ThroughputAnalyzerTest,
-       MAYBE_TestThroughputWithMultipleRequestsOverlap) {
+TEST_F(ThroughputAnalyzerTest, TestThroughputWithMultipleRequestsOverlap) {
   static const struct {
     bool start_local_request;
     bool local_request_completes_first;
@@ -667,6 +652,7 @@ TEST_F(ThroughputAnalyzerTest,
     std::map<std::string, std::string> variation_params;
     variation_params["throughput_hanging_requests_cwnd_size_multiplier"] = "-1";
     NetworkQualityEstimatorParams params(variation_params);
+    SetLargeHttpRtt(network_quality_estimator);
 
     TestThroughputAnalyzer throughput_analyzer(&network_quality_estimator,
                                                &params, tick_clock);
@@ -687,15 +673,16 @@ TEST_F(ThroughputAnalyzerTest,
       not_local_test_delegates[i].set_on_complete(base::DoNothing());
       std::unique_ptr<URLRequest> request_not_local(context->CreateRequest(
           GURL("http://example.com/echo.html"), DEFAULT_PRIORITY,
-          &not_local_test_delegates[i], TRAFFIC_ANNOTATION_FOR_TESTS));
+          &not_local_test_delegates[i], TRAFFIC_ANNOTATION_FOR_TESTS,
+          net::handles::kInvalidNetworkHandle));
       request_not_local->Start();
       requests_not_local.push_back(std::move(request_not_local));
     }
 
     if (test.start_local_request) {
-      request_local = context->CreateRequest(GURL("http://127.0.0.1/echo.html"),
-                                             DEFAULT_PRIORITY, &local_delegate,
-                                             TRAFFIC_ANNOTATION_FOR_TESTS);
+      request_local = context->CreateRequest(
+          GURL("http://127.0.0.1/echo.html"), DEFAULT_PRIORITY, &local_delegate,
+          TRAFFIC_ANNOTATION_FOR_TESTS, net::handles::kInvalidNetworkHandle);
       request_local->Start();
     }
 
@@ -711,11 +698,11 @@ TEST_F(ThroughputAnalyzerTest,
     // at all times.
     if (test.start_local_request)
       throughput_analyzer.NotifyStartTransaction(*request_local,
-                                                 tick_clock->NowTicks());
+                                                 {tick_clock->NowTicks(), 0});
 
     for (const auto& request : requests_not_local) {
       throughput_analyzer.NotifyStartTransaction(*request,
-                                                 tick_clock->NowTicks());
+                                                 {tick_clock->NowTicks(), 0});
     }
 
     if (test.local_request_completes_first) {
@@ -781,10 +768,7 @@ TEST_F(ThroughputAnalyzerTest, TestThroughputWithNetworkRequestsOverlap) {
         base::NumberToString(test.throughput_min_requests_in_flight);
     variation_params["throughput_hanging_requests_cwnd_size_multiplier"] = "-1";
     NetworkQualityEstimatorParams params(variation_params);
-    // Set HTTP RTT to a large value so that the throughput observation window
-    // is not detected as hanging. In practice, this would be provided by
-    // `network_quality_estimator` based on the recent observations.
-    network_quality_estimator.SetStartTimeNullHttpRtt(base::Seconds(100));
+    SetLargeHttpRtt(network_quality_estimator);
 
     TestThroughputAnalyzer throughput_analyzer(&network_quality_estimator,
                                                &params, tick_clock);
@@ -803,7 +787,8 @@ TEST_F(ThroughputAnalyzerTest, TestThroughputWithNetworkRequestsOverlap) {
       in_flight_test_delegates[i].set_on_complete(base::DoNothing());
       std::unique_ptr<URLRequest> request_network_1 = context->CreateRequest(
           GURL("http://example.com/echo.html"), DEFAULT_PRIORITY,
-          &in_flight_test_delegates[i], TRAFFIC_ANNOTATION_FOR_TESTS);
+          &in_flight_test_delegates[i], TRAFFIC_ANNOTATION_FOR_TESTS,
+          net::handles::kInvalidNetworkHandle);
       requests_in_flight.push_back(std::move(request_network_1));
       requests_in_flight.back()->Start();
     }
@@ -815,7 +800,7 @@ TEST_F(ThroughputAnalyzerTest, TestThroughputWithNetworkRequestsOverlap) {
     for (size_t i = 0; i < test.number_requests_in_flight; ++i) {
       URLRequest* request = requests_in_flight.at(i).get();
       throughput_analyzer.NotifyStartTransaction(*request,
-                                                 tick_clock->NowTicks());
+                                                 {tick_clock->NowTicks(), 0});
     }
 
     // Increment the bytes received count to emulate the bytes received for
@@ -851,10 +836,7 @@ TEST_F(ThroughputAnalyzerTest, TestThroughputWithMultipleNetworkRequests) {
   variation_params["throughput_min_requests_in_flight"] = "3";
   variation_params["throughput_hanging_requests_cwnd_size_multiplier"] = "-1";
   NetworkQualityEstimatorParams params(variation_params);
-  // Set HTTP RTT to a large value so that the throughput observation window
-  // is not detected as hanging. In practice, this would be provided by
-  // `network_quality_estimator` based on the recent observations.
-  network_quality_estimator.SetStartTimeNullHttpRtt(base::Seconds(100));
+  SetLargeHttpRtt(network_quality_estimator);
 
   TestThroughputAnalyzer throughput_analyzer(&network_quality_estimator,
                                              &params, tick_clock);
@@ -867,16 +849,16 @@ TEST_F(ThroughputAnalyzerTest, TestThroughputWithMultipleNetworkRequests) {
 
   std::unique_ptr<URLRequest> request_1 = context->CreateRequest(
       GURL("http://example.com/echo.html"), DEFAULT_PRIORITY, &test_delegate,
-      TRAFFIC_ANNOTATION_FOR_TESTS);
+      TRAFFIC_ANNOTATION_FOR_TESTS, net::handles::kInvalidNetworkHandle);
   std::unique_ptr<URLRequest> request_2 = context->CreateRequest(
       GURL("http://example.com/echo.html"), DEFAULT_PRIORITY, &test_delegate,
-      TRAFFIC_ANNOTATION_FOR_TESTS);
+      TRAFFIC_ANNOTATION_FOR_TESTS, net::handles::kInvalidNetworkHandle);
   std::unique_ptr<URLRequest> request_3 = context->CreateRequest(
       GURL("http://example.com/echo.html"), DEFAULT_PRIORITY, &test_delegate,
-      TRAFFIC_ANNOTATION_FOR_TESTS);
+      TRAFFIC_ANNOTATION_FOR_TESTS, net::handles::kInvalidNetworkHandle);
   std::unique_ptr<URLRequest> request_4 = context->CreateRequest(
       GURL("http://example.com/echo.html"), DEFAULT_PRIORITY, &test_delegate,
-      TRAFFIC_ANNOTATION_FOR_TESTS);
+      TRAFFIC_ANNOTATION_FOR_TESTS, net::handles::kInvalidNetworkHandle);
 
   request_1->Start();
   request_2->Start();
@@ -890,9 +872,9 @@ TEST_F(ThroughputAnalyzerTest, TestThroughputWithMultipleNetworkRequests) {
   EXPECT_EQ(0, throughput_analyzer.throughput_observations_received());
 
   throughput_analyzer.NotifyStartTransaction(*(request_1.get()),
-                                             tick_clock->NowTicks());
+                                             {tick_clock->NowTicks(), 0});
   throughput_analyzer.NotifyStartTransaction(*(request_2.get()),
-                                             tick_clock->NowTicks());
+                                             {tick_clock->NowTicks(), 0});
 
   const size_t increment_bits = 100 * 1000 * 8;
 
@@ -907,9 +889,9 @@ TEST_F(ThroughputAnalyzerTest, TestThroughputWithMultipleNetworkRequests) {
   EXPECT_EQ(0, throughput_analyzer.throughput_observations_received());
 
   throughput_analyzer.NotifyStartTransaction(*(request_3.get()),
-                                             tick_clock->NowTicks());
+                                             {tick_clock->NowTicks(), 0});
   throughput_analyzer.NotifyStartTransaction(*(request_4.get()),
-                                             tick_clock->NowTicks());
+                                             {tick_clock->NowTicks(), 0});
   EXPECT_EQ(0, throughput_analyzer.throughput_observations_received());
 
   // 3 requests are in flight which is at least as many as the minimum number of

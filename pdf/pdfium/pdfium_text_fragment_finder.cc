@@ -145,13 +145,18 @@ PDFiumTextFragmentFinder::PDFiumTextFragmentFinder(PDFiumEngine* engine)
 PDFiumTextFragmentFinder::~PDFiumTextFragmentFinder() = default;
 
 std::vector<PDFiumRange> PDFiumTextFragmentFinder::FindTextFragments(
-    base::span<const std::string> text_fragments) {
+    base::span<const std::string_view> text_fragments) {
   text_fragment_highlights_.clear();
 
-  for (const std::string& fragment : text_fragments) {
+  for (const std::string_view& fragment : text_fragments) {
     const auto text_fragment =
         shared_highlighting::TextFragment::FromEscapedString(fragment);
-    CHECK(text_fragment.has_value());
+    // If the fragment is malformed (e.g. contains raw hyphens),
+    // `FromEscapedString` returns `std::nullopt`. Skip such fragments instead
+    // of crashing, as they can originate from untrusted URLs.
+    if (!text_fragment.has_value()) {
+      continue;
+    }
     StartTextFragmentSearch(text_fragment.value());
   }
 

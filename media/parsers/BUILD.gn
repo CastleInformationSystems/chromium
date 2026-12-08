@@ -11,7 +11,8 @@ rust_static_library("safe_parsers") {
   sources = [ "parse_jpeg.rs" ]
   cxx_bindings = [ "parse_jpeg.rs" ]
 
-  # Required by Chromium policy because cxx generates unsafe code under the hood.
+  # Required by Chromium policy because cxx generates unsafe code under the
+  # hood.
   allow_unsafe = true
 }
 
@@ -26,10 +27,10 @@ source_set("parsers") {
     "h264_parser.h",
     "h264_poc.cc",
     "h264_poc.h",
+    "h26x_parser.cc",
+    "h26x_parser.h",
     "jpeg_parser.cc",
     "jpeg_parser.h",
-    "parse_jpeg_wrapper.cc",
-    "parse_jpeg_wrapper.h",
     "temporal_scalability_id_extractor.cc",
     "temporal_scalability_id_extractor.h",
     "vp8_bool_decoder.cc",
@@ -111,6 +112,7 @@ source_set("unit_tests") {
   deps = [
     "//base/test:test_support",
     "//media:test_support",
+    "//media/gpu",
     "//testing/gtest",
     "//third_party/libgav1:libgav1_parser",
   ]
@@ -133,6 +135,7 @@ if (enable_hevc_parser_and_hw_decoder) {
     deps = [
       "//base",
       "//media",
+      "//testing/libfuzzer:libfuzzer_base_wrappers",
     ]
   }
 }
@@ -143,6 +146,7 @@ fuzzer_test("media_jpeg_parser_picture_fuzzer") {
     ":parsers",
     "//base",
     "//media:test_support",
+    "//testing/libfuzzer:libfuzzer_base_wrappers",
   ]
   seed_corpus = "//media/test/data"
   dict = "//media/test/jpeg.dict"
@@ -154,6 +158,7 @@ fuzzer_test("media_vp8_parser_fuzzer") {
     ":parsers",
     "//base",
     "//media:test_support",
+    "//testing/libfuzzer:libfuzzer_base_wrappers",
   ]
   libfuzzer_options = [ "max_len = 400000" ]
   dict = "//media/test/vp8.dict"
@@ -165,6 +170,7 @@ fuzzer_test("media_vp9_parser_fuzzer") {
     ":parsers",
     "//base",
     "//media:test_support",
+    "//testing/libfuzzer:libfuzzer_base_wrappers",
   ]
   libfuzzer_options = [ "max_len = 400000" ]
 }
@@ -175,6 +181,7 @@ fuzzer_test("media_vp9_parser_encrypted_fuzzer") {
     "//base",
     "//base/test:test_support",
     "//media:test_support",
+    "//testing/libfuzzer:libfuzzer_base_wrappers",
   ]
   seed_corpus = "//media/test/data"
 }
@@ -185,6 +192,7 @@ fuzzer_test("media_webp_parser_fuzzer") {
     ":parsers",
     "//base",
     "//media:test_support",
+    "//testing/libfuzzer:libfuzzer_base_wrappers",
   ]
   seed_corpus = "//media/test/data"
   dict = "//media/test/webp.dict"

@@ -115,13 +115,8 @@ static_library("arc") {
     "sensor/arc_iio_sensor_bridge.h",
     "system_ui/arc_system_ui_bridge.cc",
     "system_ui/arc_system_ui_bridge.h",
-    "timer/arc_timer_bridge.cc",
-    "timer/arc_timer_bridge.h",
     "toast/arc_toast_surface_manager.cc",
     "toast/arc_toast_surface_manager.h",
-    "usb/usb_host_bridge.cc",
-    "usb/usb_host_bridge.h",
-    "usb/usb_host_ui_delegate.h",
     "volume_mounter/arc_volume_mounter_bridge.cc",
     "volume_mounter/arc_volume_mounter_bridge.h",
     "wake_lock/arc_wake_lock_bridge.cc",
@@ -171,10 +166,8 @@ static_library("arc") {
     "//chromeos/ash/components/network",
     "//chromeos/ash/components/policy",
     "//chromeos/ash/components/settings",
-    "//chromeos/ash/experiences/arc/vector_icons",
     "//chromeos/components/disks:prefs",
     "//chromeos/components/sensors",
-    "//chromeos/dbus/permission_broker",
     "//chromeos/dbus/power",
     "//chromeos/dbus/power:power_manager_proto",
     "//chromeos/ui/base",
@@ -402,8 +395,6 @@ static_library("arc_test_support") {
     "test/fake_system_state_instance.h",
     "test/fake_system_ui_instance.cc",
     "test/fake_system_ui_instance.h",
-    "test/fake_timer_instance.cc",
-    "test/fake_timer_instance.h",
     "test/fake_tracing_instance.cc",
     "test/fake_tracing_instance.h",
     "test/fake_volume_mounter_instance.cc",
@@ -456,6 +447,7 @@ static_library("arc_app_constants") {
 
 source_set("arc_metrics_constants") {
   sources = [ "metrics/arc_metrics_constants.h" ]
+  deps = [ "//base" ]
 }
 
 source_set("unit_tests") {
@@ -508,9 +500,7 @@ source_set("unit_tests") {
     "safety/arc_safety_bridge_unittest.cc",
     "sensor/arc_iio_sensor_bridge_unittest.cc",
     "system_ui/arc_system_ui_bridge_unittest.cc",
-    "timer/arc_timer_bridge_unittest.cc",
     "toast/arc_toast_surface_manager_unittest.cc",
-    "usb/usb_host_bridge_unittest.cc",
     "video_accelerator/arc_video_accelerator_util_unittest.cc",
     "volume_mounter/arc_volume_mounter_bridge_unittest.cc",
     "wake_lock/arc_wake_lock_bridge_unittest.cc",
@@ -553,12 +543,14 @@ source_set("unit_tests") {
     "//chromeos/dbus/power:power_manager_proto",
     "//chromeos/ui/frame",
     "//components/account_id",
+    "//components/account_id:test_support",
     "//components/exo",
     "//components/exo:test_support",
     "//components/keyed_service/content",
     "//components/prefs:test_support",
     "//components/session_manager/core",
     "//components/session_manager/core:test_support",
+    "//components/session_manager/test:test_support",
     "//components/strings:components_strings_grit",
     "//components/user_manager",
     "//components/user_manager:test_support",
@@ -583,8 +575,4 @@ source_set("unit_tests") {
     "//ui/views:test_support",
     "//url",
   ]
-
-  # TODO(crbug.com/40031409): Fix code that adds exit-time destructors and
-  # enable the diagnostic by removing this line.
-  configs += [ "//build/config/compiler:no_exit_time_destructors" ]
 }

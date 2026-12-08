@@ -4,7 +4,7 @@ This file lists all critical user journeys that are required to have full test c
 
 Existing documentation lives [here](/docs/webapps/integration-testing-framework.md).
 
-TODO(dmurph): Move more documentation here. https://crbug.com/1314822
+TODO(dmurph): Move more documentation here. https://crbug.com/40221544
 
 [[TOC]]
 
@@ -22,9 +22,11 @@ The tables are parsed in this file as critical user journeys. Lines are consider
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | WMLC | install_by_user(Standalone) |  launch(Standalone) | check_app_title(Standalone, StandaloneOriginal) |
 | WMLC | install_by_user(Standalone) |  launch(Standalone) | check_menu_button_pending_update(NotExpanded) |
+| WMLC | install_menu_option(NotPromotable) | launch(NotPromotable) | check_app_title(NotPromotable, NotPromotableOriginal) |
 
 # Accept update (title)
 | WMLC | install_by_user(Standalone) | manifest_update_title(Standalone, StandaloneUpdated) | check_menu_button_pending_update(ExpandedUpdateAvailable) | trigger_update_dialog_and_handle_response(AcceptUpdate) |  check_app_title(Standalone, StandaloneUpdated) |
+| WMLC | install_menu_option(NotPromotable) | manifest_update_title(NotPromotable, NotPromotableUpdated) | check_menu_button_pending_update(ExpandedUpdateAvailable) | trigger_update_dialog_and_handle_response(AcceptUpdate) |  check_app_title(NotPromotable, NotPromotableUpdated) |
 # Cancel update and uninstall (title)
 | WMLC | install_by_user(Standalone) | manifest_update_title(Standalone, StandaloneUpdated) | check_menu_button_pending_update(ExpandedUpdateAvailable) | trigger_update_dialog_and_handle_response(CancelDialogAndUninstall) |  check_app_not_in_list | check_platform_shortcut_not_exists |
 # Ignore update first, then update from menu. (title)
@@ -640,9 +642,9 @@ The following actions are available on ChromeOS only:
 | C | install_by_user | switch_profile_clients(Client2) | launch_from_chrome_apps | register_migration(Standalone, StandaloneMigratedForced) | close_pwa | launch_from_chrome_apps | check_update_dialog_is_showing | handle_update_dialog_response(AcceptUpdate) | switch_profile_clients(Client1) | check_app_in_list_windowed(StandaloneMigratedForced) | check_app_title(StandaloneMigratedForced, StandaloneOriginal) | check_app_icon(StandaloneMigratedForced, Green) |
 | # Source app is fully installed in both profiles, and migration was detected on both sides
 | WML | install_by_user | register_migration(Standalone, StandaloneMigratedSuggested) | switch_profile_clients(Client2) | install_locally | launch_from_chrome_apps | register_migration(Standalone, StandaloneMigratedSuggested) | trigger_update_dialog_and_handle_response(AcceptUpdate) | check_app_not_installed(Standalone) | switch_profile_clients(Client1) | check_app_not_installed(Standalone) | check_app_in_list_windowed(StandaloneMigratedSuggested) | check_app_title(StandaloneMigratedSuggested, StandaloneMigratedSuggested) | check_app_icon(StandaloneMigratedSuggested, Red) |
-| WML | install_by_user | register_migration(Standalone, StandaloneMigratedForced) | switch_profile_clients(Client2) | install_locally | launch_from_chrome_apps | register_migration(Standalone, StandaloneMigratedForced) | close_pwa | launch_from_chrome_apps | check_update_dialog_is_showing | handle_update_dialog_response(AcceptUpdate) | switch_profile_clients(Client1) | check_app_in_list_windowed(StandaloneMigratedForced) | check_app_title(StandaloneMigratedForced, StandaloneOriginal) | check_app_icon(StandaloneMigratedForced, Green) |
+| WML | install_by_user | manifest_update_add_migrate_to(Standalone, StandaloneMigratedForced) | switch_profile_clients(Client2) | install_locally | launch_from_chrome_apps | register_migration(Standalone, StandaloneMigratedForced) | close_pwa | launch_from_chrome_apps | check_update_dialog_is_showing | handle_update_dialog_response(AcceptUpdate) | switch_profile_clients(Client1) | check_app_in_list_windowed(StandaloneMigratedForced) | check_app_title(StandaloneMigratedForced, StandaloneOriginal) | check_app_icon(StandaloneMigratedForced, Green) |
 | C | install_by_user | register_migration(Standalone, StandaloneMigratedSuggested) | switch_profile_clients(Client2) | launch_from_chrome_apps | register_migration(Standalone, StandaloneMigratedSuggested) | trigger_update_dialog_and_handle_response(AcceptUpdate) | check_app_not_installed(Standalone) | switch_profile_clients(Client1) | check_app_not_installed(Standalone) | check_app_in_list_windowed(StandaloneMigratedSuggested) | check_app_title(StandaloneMigratedSuggested, StandaloneMigratedSuggested) | check_app_icon(StandaloneMigratedSuggested, Red) |
-| C | install_by_user | register_migration(Standalone, StandaloneMigratedForced) | switch_profile_clients(Client2) | launch_from_chrome_apps | register_migration(Standalone, StandaloneMigratedForced) | close_pwa | launch_from_chrome_apps | check_update_dialog_is_showing | handle_update_dialog_response(AcceptUpdate) | switch_profile_clients(Client1) | check_app_in_list_windowed(StandaloneMigratedForced) | check_app_title(StandaloneMigratedForced, StandaloneOriginal) | check_app_icon(StandaloneMigratedForced, Green) |
+| C | install_by_user | manifest_update_add_migrate_to(Standalone, StandaloneMigratedForced) | switch_profile_clients(Client2) | launch_from_chrome_apps | register_migration(Standalone, StandaloneMigratedForced) | close_pwa | launch_from_chrome_apps | check_update_dialog_is_showing | handle_update_dialog_response(AcceptUpdate) | switch_profile_clients(Client1) | check_app_in_list_windowed(StandaloneMigratedForced) | check_app_title(StandaloneMigratedForced, StandaloneOriginal) | check_app_icon(StandaloneMigratedForced, Green) |
 | # Source app is only fully installed in one profile
 | WML | install_by_user | switch_profile_clients(Client2) | check_app_in_list_not_locally_installed | switch_profile_clients(Client1) | register_migration(Standalone, StandaloneMigratedSuggested) | trigger_update_dialog_and_handle_response(AcceptUpdate) | switch_profile_clients(Client2) | check_app_not_installed(Standalone) |
 | WML | install_by_user | switch_profile_clients(Client2) | check_app_in_list_not_locally_installed | switch_profile_clients(Client1) | register_migration(Standalone, StandaloneMigratedSuggested) | trigger_update_dialog_and_handle_response(AcceptUpdate) | switch_profile_clients(Client2) | check_app_in_list_not_locally_installed(StandaloneMigratedSuggested) |

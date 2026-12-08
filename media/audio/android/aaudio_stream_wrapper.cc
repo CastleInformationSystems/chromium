@@ -11,7 +11,9 @@
 #include <string_view>
 
 #include "base/android/device_info.h"
+#include "base/feature_list.h"
 #include "base/functional/callback_helpers.h"
+#include "base/functional/bind.h"
 #include "base/logging.h"
 #include "base/memory/aligned_memory.h"
 #include "base/memory/raw_ptr.h"
@@ -22,6 +24,7 @@
 #include "base/trace_event/trace_event.h"
 #include "media/audio/android/audio_device.h"
 #include "media/audio/android/audio_device_id.h"
+#include "media/audio/audio_features.h"
 #include "media/base/audio_parameters.h"
 #include "media/base/channel_layout.h"
 
@@ -30,7 +33,19 @@
 
 namespace media {
 
+// Rollback feature flag to force AAUDIO_INPUT_PRESET_CAMCORDER instead of
+// PRESET_GENERIC for non-AEC streams in case of unexpected regressions.
+// TODO(crbug.com/503025582): Remove this flag and clean up once M153 hits
+// stable.
+BASE_FEATURE(kForceAAudioCamcorderInputPreset,
+             base::FEATURE_DISABLED_BY_DEFAULT);
+
 namespace {
+
+constexpr base::TimeDelta kCloseDelay = base::Seconds(1);
+// Delay destruction of the helper slightly longer than the close delay, to
+// ensure callbacks have stopped after close.
+constexpr base::TimeDelta kDestructionDelay = kCloseDelay + base::Milliseconds(250);
 
 constexpr char kAAudioBufferSizeInFramesMetricsPrefix[] =
     "Media.Audio.Android.AAudioBufferSizeInFrames.";
@@ -118,6 +133,58 @@ class AAudioGlitchReporter {
   base::TimeTicks last_log_time_;
 };
 
+class AAudioCallbackStatsReporter {
+ public:
+  explicit AAudioCallbackStatsReporter(
+      AAudioStreamWrapper::StreamType stream_type)
+      : stream_start_time_(base::TimeTicks::Now()),
+        size_distribution_metric_name_(base::StrCat(
+            {"Media.Audio.Android.AAudio.CallbackSizeDistribution.",
+             StreamTypeToStringView(stream_type)})),
+        transitions_metric_name_(base::StrCat(
+            {"Media.Audio.Android.AAudio.CallbackTransitionsPer1000.",
+             StreamTypeToStringView(stream_type)})) {}
+  ~AAudioCallbackStatsReporter() = default;
+
+  void Update(int num_frames) {
+    callback_count_++;
+
+    // Track the variability of callback sizes.
+    if (num_frames != last_callback_size_) {
+      transition_count_++;
+      last_callback_size_ = num_frames;
+    }
+
+    // Track the absolute size of requested callbacks. Sub-sample this metric
+    // since it will be called hundreds/thousands of times per seconds.
+    if (callback_count_ % 100 == 0) {
+      base::UmaHistogramCounts1000(size_distribution_metric_name_, num_frames);
+    }
+  }
+
+  void LogOnClose() {
+    base::TimeDelta stream_duration =
+        base::TimeTicks::Now() - stream_start_time_;
+
+    // Exclude short-lived streams.
+    if (stream_duration < base::Seconds(10) || callback_count_ == 0) {
+      return;
+    }
+
+    int transitions_per_1000 = (transition_count_ * 1000) / callback_count_;
+    base::UmaHistogramCounts1000(transitions_metric_name_,
+                                 transitions_per_1000);
+  }
+
+ private:
+  const base::TimeTicks stream_start_time_;
+  const std::string size_distribution_metric_name_;
+  const std::string transitions_metric_name_;
+  int callback_count_ = 0;
+  int last_callback_size_ = 0;
+  int transition_count_ = 0;
+};
+
 // Used to circumvent issues where the AAudio thread callbacks continue
 // after AAudioStream_requestStop() completes. See crbug.com/1183255.
 class LOCKABLE AAudioDestructionHelper {
@@ -127,8 +194,19 @@ class LOCKABLE AAudioDestructionHelper {
 
   ~AAudioDestructionHelper() {
     CHECK(is_closing_);
-    if (aaudio_stream_) {
-      AAudioStream_close(aaudio_stream_);
+    // Fallback if the delayed close task was dropped during shutdown.
+    CloseDeferredStream();
+  }
+
+  void CloseDeferredStream() {
+    raw_ptr<AAudioStream> stream_to_close = nullptr;
+    {
+      base::AutoLock al(lock_);
+      stream_to_close = aaudio_stream_;
+      aaudio_stream_ = nullptr;
+    }
+    if (stream_to_close) {
+      AAudioStream_close(stream_to_close);
     }
   }
 
@@ -144,12 +222,13 @@ class LOCKABLE AAudioDestructionHelper {
     CHECK(!is_closing_);
 
     is_closing_ = true;
+    wrapper_ = nullptr;
     aaudio_stream_ = stream;
   }
 
  private:
   base::Lock lock_;
-  const raw_ptr<AAudioStreamWrapper> wrapper_ GUARDED_BY(lock_) = nullptr;
+  raw_ptr<AAudioStreamWrapper> wrapper_ GUARDED_BY(lock_) = nullptr;
   raw_ptr<AAudioStream> aaudio_stream_ GUARDED_BY(lock_) = nullptr;
   bool is_closing_ GUARDED_BY(lock_) = false;
 };
@@ -189,7 +268,8 @@ static void OnStreamErrorCallback(AAudioStream* stream,
   destruction_helper->UnlockWrapper();
 }
 
-// Matches the ordering of media::Channels.
+// Strictly matches the ordering of media::Channels, and uses the Channels'
+// underlying value as the map key for kMediaChannelToAAudioChannel.
 static constexpr REQUIRES_ANDROID_API(
     AAUDIO_CHANNEL_MASK_MIN_API) auto kMediaChannelToAAudioChannel =
     std::to_array<uint32_t>({
@@ -204,7 +284,22 @@ static constexpr REQUIRES_ANDROID_API(
         AAUDIO_CHANNEL_BACK_CENTER,
         AAUDIO_CHANNEL_SIDE_LEFT,
         AAUDIO_CHANNEL_SIDE_RIGHT,
+        AAUDIO_CHANNEL_TOP_CENTER,
+        AAUDIO_CHANNEL_TOP_FRONT_LEFT,
+        AAUDIO_CHANNEL_FRONT_CENTER,
+        AAUDIO_CHANNEL_TOP_FRONT_RIGHT,
+        AAUDIO_CHANNEL_TOP_BACK_LEFT,
+        AAUDIO_CHANNEL_TOP_BACK_CENTER,
+        AAUDIO_CHANNEL_TOP_BACK_RIGHT,
     });
+
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wunguarded-availability"
+// It is safe to query the size of kMediaChannelToAAudioChannel at compile time.
+// The availability attributes only apply to runtime usage on older devices.
+static_assert(kMediaChannelToAAudioChannel.size() == CHANNELS_MAX + 1,
+              "kMediaChannelToAAudioChannel is likely missing a new channel");
+#pragma clang diagnostic pop
 
 REQUIRES_ANDROID_API(AAUDIO_CHANNEL_MASK_MIN_API)
 std::optional<aaudio_channel_mask_t> ChannelMaskFromChannelLayout(
@@ -243,6 +338,17 @@ std::optional<aaudio_channel_mask_t> ChannelMaskFromChannelLayout(
     return AAUDIO_CHANNEL_5POINT1;
   }
 
+  if (layout == CHANNEL_LAYOUT_5_1_4) {
+    return AAUDIO_CHANNEL_5POINT1POINT4;
+  }
+
+  if (layout == CHANNEL_LAYOUT_7_1_4) {
+    return AAUDIO_CHANNEL_7POINT1POINT4;
+  }
+
+  // TODO(crbug.com/474106765): We are in the process of natively
+  // supporting 5.1.4 and 7.1.4. Leave these for now as edge cases, but
+  // eventually this should be removed in favor of the native enums.
   if (layout == CHANNEL_LAYOUT_DISCRETE) {
     switch (channels) {
       case 10:
@@ -343,9 +449,10 @@ AAudioStreamWrapper::~AAudioStreamWrapper() {
 
   CHECK(!aaudio_stream_);
 
-  // On Android S+, |destruction_helper_| can be destroyed as part of the
+  // On Android S+, `destruction_helper_` can be destroyed as part of the
   // normal class teardown.
   if (__builtin_available(android 31, *)) {
+    destruction_helper_->CloseDeferredStream();
     return;
   }
 
@@ -353,11 +460,26 @@ AAudioStreamWrapper::~AAudioStreamWrapper() {
   // after calling AAudioStream_close(). The code below is a mitigation to
   // work around this issue. See crbug.com/1183255.
 
-  // Keep |destruction_helper_| alive longer than |this|, so the |user_data|
+  // Keep `destruction_helper_` alive longer than `this`, so the `user_data`
   // bound to the callback stays valid, until the callbacks stop.
+  //
+  // We post two tasks:
+  // 1. A task to close the stream (at T+1s).
+  // 2. A task to destroy the helper (at T+1.25s).
+  //
+  // The helper raw pointer is safe to use in the first task because the helper
+  // is guaranteed to be kept alive by the second task which has a longer delay
+  // on the same sequence.
+  auto* helper_raw = destruction_helper_.get();
+  base::SequencedTaskRunner::GetCurrentDefault()->PostDelayedTask(
+      FROM_HERE,
+      base::BindOnce(&AAudioDestructionHelper::CloseDeferredStream,
+                     base::Unretained(helper_raw)),
+      kCloseDelay);
+
   base::SequencedTaskRunner::GetCurrentDefault()->PostDelayedTask(
       FROM_HERE, base::DoNothingWithBoundArgs(std::move(destruction_helper_)),
-      base::Seconds(1));
+      kDestructionDelay);
 }
 
 bool AAudioStreamWrapper::Open() {
@@ -378,8 +500,10 @@ bool AAudioStreamWrapper::Open() {
   AAudioStreamBuilder_setFormat(builder, AAUDIO_FORMAT_PCM_FLOAT);
   AAudioStreamBuilder_setUsage(builder, usage_);
   AAudioStreamBuilder_setPerformanceMode(builder, performance_mode_);
-  AAudioStreamBuilder_setFramesPerDataCallback(builder,
-                                               params_.frames_per_buffer());
+  if (!base::FeatureList::IsEnabled(features::kAAudioVariableSizedCallbacks)) {
+    AAudioStreamBuilder_setFramesPerDataCallback(builder,
+                                                 params_.frames_per_buffer());
+  }
   AAudioStreamBuilder_setDeviceId(builder,
                                   requested_device_.GetId().ToAAudioDeviceId());
 
@@ -391,17 +515,23 @@ bool AAudioStreamWrapper::Open() {
 
   if (stream_type_ == StreamType::kInput) {
     // Set AAUDIO_INPUT_PRESET_VOICE_COMMUNICATION when we need echo
-    // cancellation. Otherwise, we use AAUDIO_INPUT_PRESET_CAMCORDER instead
-    // of the platform default of AAUDIO_INPUT_PRESET_VOICE_RECOGNITION, since
-    // it supposedly uses a wideband signal.
+    // cancellation. Otherwise, we use AAUDIO_INPUT_PRESET_GENERIC to ensure
+    // standard audio routing (e.g. prioritizing USB or wired headsets over the
+    // internal phone microphone).
     //
     // We do not use AAUDIO_INPUT_PRESET_UNPROCESSED, even if
     // `params_.effects() == AudioParameters::NO_EFFECTS` because the lack of
     // automatic gain control results in quiet, sometimes silent, streams.
+
+    const aaudio_input_preset_t fallback_preset =
+        base::FeatureList::IsEnabled(kForceAAudioCamcorderInputPreset)
+            ? AAUDIO_INPUT_PRESET_CAMCORDER
+            : AAUDIO_INPUT_PRESET_GENERIC;
+
     AAudioStreamBuilder_setInputPreset(
         builder, params_.effects() & AudioParameters::ECHO_CANCELLER
                      ? AAUDIO_INPUT_PRESET_VOICE_COMMUNICATION
-                     : AAUDIO_INPUT_PRESET_CAMCORDER);
+                     : fallback_preset);
   }
 
   // Callbacks
@@ -434,11 +564,15 @@ bool AAudioStreamWrapper::Open() {
     if (!device_id_matches) {
       DLOG(WARNING) << "Failed to set device ID for AAudio stream. Expected: "
                     << expected_device_id << "; actual: " << actual_device_id;
+      AAudioStream_close(aaudio_stream_);
+      aaudio_stream_ = nullptr;
       return false;
     }
   }
 
   glitch_reporter_ = std::make_unique<AAudioGlitchReporter>(stream_type_);
+  callback_stats_reporter_ =
+      std::make_unique<AAudioCallbackStatsReporter>(stream_type_);
 
   // After opening the stream, sets the effective buffer size to 3X the burst
   // size to prevent glitching if the burst is small (e.g. < 128). On some
@@ -476,6 +610,7 @@ void AAudioStreamWrapper::Close() {
   if (aaudio_stream_) {
     LogFramesPerBurstChangesToUma();
     glitch_reporter_->LogOnClose(aaudio_stream_);
+    callback_stats_reporter_->LogOnClose();
   }
 
   Stop();
@@ -525,7 +660,7 @@ bool AAudioStreamWrapper::Stop() {
   // success of this wait.
   aaudio_stream_state_t current_state = AAUDIO_STREAM_STATE_STOPPING;
   aaudio_stream_state_t next_state = AAUDIO_STREAM_STATE_UNINITIALIZED;
-  static const int64_t kTimeoutNanoseconds = 1e8;
+  constexpr int64_t kTimeoutNanoseconds = 1e8;
   result = AAudioStream_waitForStateChange(aaudio_stream_, current_state,
                                            &next_state, kTimeoutNanoseconds);
 
@@ -553,6 +688,9 @@ std::optional<android::AudioDeviceId> AAudioStreamWrapper::GetActualDeviceId() {
 base::TimeDelta AAudioStreamWrapper::GetOutputDelay(
     base::TimeTicks delay_timestamp) {
   CHECK_EQ(stream_type_, AAudioStreamWrapper::StreamType::kOutput);
+  if (!aaudio_stream_) {
+    return base::TimeDelta();
+  }
 
   // Get the time that a known audio frame was presented for playing.
   int64_t existing_frame_index;
@@ -615,6 +753,7 @@ aaudio_data_callback_result_t AAudioStreamWrapper::OnAudioDataRequested(
     int32_t num_frames) {
   CHECK(aaudio_stream_);
   glitch_reporter_->MaybeLogGlitches(aaudio_stream_);
+  callback_stats_reporter_->Update(num_frames);
 
   // SAFETY: `audio_data` is provided by AAudio, and we CHECK that we are using
   // `AAUDIO_FORMAT_PCM_FLOAT` and the right number of channels in `Open()`.

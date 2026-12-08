@@ -28,19 +28,20 @@ namespace {
 const base::Feature* const kFeaturesExposedToJava[] = {
     &::features::kServiceWorkerPaymentApps,
     &::features::kWebPayments,
+    &::features::kSecurePaymentConfirmation,
     &features::kAppStoreBilling,
     &features::kAppStoreBillingDebug,
+    &features::kDelayNativePaymentAppScrimShow,
     &features::kEnforceFullDelegation,
-    &features::kGPayAppDynamicUpdate,
     &features::kWebPaymentsExperimentalFeatures,
     &features::kWebPaymentsSingleAppUiSkip,
-    &features::kSecurePaymentConfirmationFallback,
+    &features::kPaymentHandlerDialogUseInitiatorInUrlLoad,
     &kAndroidPaymentIntentsOmitDeprecatedParameters,
-    &kDeduplicateNativePaymentApps,
     &kGooglePayViaAndroidIntents,
     &kOmitParametersInReadyToPay,
     &kReconnectOnLostConnectionToUpdatePaymentDetailsService,
     &kShowReadyToPayDebugInfo,
+    &kSurfaceWalletErrorCodeFromIntent,
     &kUpdatePaymentDetailsIntentFilterInPaymentApp,
 };
 
@@ -60,12 +61,13 @@ static int64_t JNI_PaymentFeatureMap_GetNativeMap(JNIEnv* env) {
 // Android only features.
 BASE_FEATURE(kAndroidPaymentIntentsOmitDeprecatedParameters,
              base::FEATURE_DISABLED_BY_DEFAULT);
-BASE_FEATURE(kDeduplicateNativePaymentApps, base::FEATURE_ENABLED_BY_DEFAULT);
 BASE_FEATURE(kGooglePayViaAndroidIntents, base::FEATURE_DISABLED_BY_DEFAULT);
 BASE_FEATURE(kOmitParametersInReadyToPay, base::FEATURE_DISABLED_BY_DEFAULT);
 BASE_FEATURE(kReconnectOnLostConnectionToUpdatePaymentDetailsService,
              base::FEATURE_ENABLED_BY_DEFAULT);
 BASE_FEATURE(kShowReadyToPayDebugInfo, base::FEATURE_DISABLED_BY_DEFAULT);
+BASE_FEATURE(kSurfaceWalletErrorCodeFromIntent,
+             base::FEATURE_ENABLED_BY_DEFAULT);
 BASE_FEATURE(kUpdatePaymentDetailsIntentFilterInPaymentApp,
              base::FEATURE_ENABLED_BY_DEFAULT);
 

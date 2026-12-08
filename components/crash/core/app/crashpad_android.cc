@@ -11,6 +11,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <set>
 #include <string_view>
 
 #include "base/android/android_info.h"
@@ -23,6 +24,7 @@
 #include "base/android/path_utils.h"
 #include "base/compiler_specific.h"
 #include "base/environment.h"
+#include "base/files/file_path.h"
 #include "base/files/file_util.h"
 #include "base/files/scoped_file.h"
 #include "base/logging.h"
@@ -36,6 +38,7 @@
 #include "build/branding_buildflags.h"
 #include "build/build_config.h"
 #include "components/crash/core/app/crash_reporter_client.h"
+#include "components/crash/core/app/shared_memory_user_stream_args.h"
 #include "content/public/common/content_descriptors.h"
 #include "partition_alloc/buildflags.h"
 #include "partition_alloc/tagging.h"
@@ -297,8 +300,6 @@ void SetBuildInfoAnnotations(std::map<std::string, std::string>* annotations) {
   (*annotations)["installer_package_name"] =
       base::android::apk_info::installer_package_name();
   (*annotations)["abi_name"] = base::android::android_info::abi_name();
-  (*annotations)["resources_version"] =
-      base::android::apk_info::resources_version();
   (*annotations)["gms_core_version"] =
       base::android::device_info::gms_version_code();
 
@@ -306,42 +307,6 @@ void SetBuildInfoAnnotations(std::map<std::string, std::string>* annotations) {
       std::string(base::android::apk_info::package_name()) + " v" +
       base::android::apk_info::package_version_code() + " (" +
       base::android::apk_info::package_version_name() + ")";
-}
-
-// Constructs paths to a handler trampoline executable and a library exporting
-// the symbol `CrashpadHandlerMain()`. This requires this function to be built
-// into the same object exporting this symbol and the handler trampoline is
-// adjacent to it.
-bool GetHandlerTrampoline(std::string* handler_trampoline,
-                          std::string* handler_library) {
-  // The linker doesn't support loading executables passed on its command
-  // line until Q.
-  if (base::android::android_info::sdk_int() <
-      base::android::android_info::SDK_VERSION_Q) {
-    return false;
-  }
-
-  Dl_info info;
-  if (dladdr(reinterpret_cast<void*>(&GetHandlerTrampoline), &info) == 0 ||
-      dlsym(dlopen(info.dli_fname, RTLD_NOLOAD | RTLD_LAZY),
-            "CrashpadHandlerMain") == nullptr) {
-    return false;
-  }
-
-  std::string local_handler_library(info.dli_fname);
-
-  size_t libdir_end = local_handler_library.rfind('/');
-  if (libdir_end == std::string::npos) {
-    return false;
-  }
-
-  std::string local_handler_trampoline(local_handler_library, 0,
-                                       libdir_end + 1);
-  local_handler_trampoline += "libcrashpad_handler_trampoline.so";
-
-  handler_trampoline->swap(local_handler_trampoline);
-  handler_library->swap(local_handler_library);
-  return true;
 }
 
 #if defined(__arm__) && defined(__ARM_ARCH_7A__)
@@ -379,14 +344,252 @@ void MakePackagePaths(std::string* classpath, std::string* libpath) {
       libpath);
 }
 
-// Copies and extends the current environment with CLASSPATH and LD_LIBRARY_PATH
-// set to library paths in the APK.
+void BuildHandlerArgs(CrashReporterClient* crash_reporter_client,
+                      base::FilePath* database_path,
+                      base::FilePath* metrics_path,
+                      std::string* url,
+                      std::map<std::string, std::string>* process_annotations,
+                      std::vector<std::string>* arguments) {
+  crash_reporter_client->GetCrashDumpLocation(database_path);
+  crash_reporter_client->GetCrashMetricsLocation(metrics_path);
+
+  // TODO(jperaza): Set URL for Android when Crashpad takes over report upload.
+  *url = std::string();
+
+  ProductInfo product_info;
+  crash_reporter_client->GetProductInfo(&product_info);
+  (*process_annotations)["prod"] = std::string(product_info.product_name());
+  (*process_annotations)["ver"] = std::string(product_info.version());
+
+  SetBuildInfoAnnotations(process_annotations);
+
+  std::string_view channel = product_info.channel();
+#if BUILDFLAG(GOOGLE_CHROME_BRANDING)
+  // Empty means stable.
+  const bool allow_empty_channel = true;
+#else
+  const bool allow_empty_channel = false;
+#endif
+  if (allow_empty_channel || !channel.empty()) {
+    (*process_annotations)["channel"] = std::string(channel);
+  }
+
+  (*process_annotations)["plat"] = std::string("Android");
+  for (auto& [key, value] :
+       crash_reporter_client->GetExtraProcessAnnotations()) {
+    (*process_annotations)[key] = std::move(value);
+  }
+}
+
+bool ShouldHandleCrashAndUpdateArguments(bool write_minidump_to_database,
+                                         bool write_minidump_to_log,
+                                         std::vector<std::string>* arguments) {
+  if (!write_minidump_to_database) {
+    arguments->push_back("--no-write-minidump-to-database");
+  }
+  if (write_minidump_to_log) {
+    arguments->push_back("--write-minidump-to-log");
+  }
+  return write_minidump_to_database || write_minidump_to_log;
+}
+
+class HandlerStarter {
+  // TODO(jperaza): Currently only launching a same-bitness handler is
+  // supported. The logic to build package paths, locate a handler executable,
+  // and the crashpad client interface for launching a Java handler need to be
+  // updated to use a specified bitness before a cross-bitness handler can be
+  // used.
+#if defined(ARCH_CPU_64_BITS)
+  static constexpr bool kUse64Bit = true;
+#else
+  static constexpr bool kUse64Bit = false;
+#endif
+
+ public:
+  static HandlerStarter* Get() {
+    static HandlerStarter* instance = new HandlerStarter();
+    return instance;
+  }
+
+  HandlerStarter(const HandlerStarter&) = delete;
+  HandlerStarter& operator=(const HandlerStarter&) = delete;
+
+  base::FilePath Initialize(bool dump_at_crash) {
+    base::FilePath database_path;
+    base::FilePath metrics_path;
+    std::string url;
+    std::map<std::string, std::string> process_annotations;
+    std::vector<std::string> arguments;
+    BuildHandlerArgs(GetCrashReporterClient(), &database_path, &metrics_path,
+                     &url, &process_annotations, &arguments);
+
+    if (crashpad::SetSanitizationInfo(GetCrashReporterClient(),
+                                      &browser_sanitization_info_)) {
+      arguments.push_back(base::StringPrintf("--sanitization-information=%p",
+                                             &browser_sanitization_info_));
+    }
+
+    std::string browser_ptype;
+    if (GetCrashReporterClient()->GetBrowserProcessType(&browser_ptype)) {
+      process_annotations["ptype"] = browser_ptype;
+    }
+
+    // Don't handle SIGQUIT in the browser process on Android; the system masks
+    // this and uses it for generating ART stack traces, and if it gets unmasked
+    // (e.g. by a WebView app) we don't want to treat this as a crash.
+    GetCrashpadClient().SetUnhandledSignals({SIGQUIT});
+
+    internal::GetHandlerTrampoline(&handler_trampoline_, &handler_library_);
+
+    user_streams_ =
+        GetCrashReporterClient()->GetUserStreamSharedMemoryRegions();
+    for (const auto& region : user_streams_) {
+      if (region.IsValid()) {
+        // Those handles are kept open in the browser process throughout its
+        // lifetime and passed to the handler. Set `close-on-exec` to avoid
+        // passing them to other child processes.
+        base::SetCloseOnExec(region.GetPlatformHandle());
+      }
+    }
+
+    if (!ShouldHandleCrashAndUpdateArguments(
+            dump_at_crash, GetCrashReporterClient()->ShouldWriteMinidumpToLog(),
+            &arguments)) {
+      return database_path;
+    }
+
+    if (!handler_trampoline_.empty()) {
+      std::vector<std::string> env;
+      if (!internal::BuildEnvironmentWithApk(kUse64Bit, &env)) {
+        return database_path;
+      }
+
+      std::set<crashpad::FileHandle> preserve_handles;
+      internal::AppendSharedMemoryUserStreamArgs(user_streams_, &arguments,
+                                                 &preserve_handles);
+
+      bool result = GetCrashpadClient().StartHandlerWithLinkerAtCrash(
+          handler_trampoline_, handler_library_, kUse64Bit, &env, database_path,
+          metrics_path, url, process_annotations, arguments, preserve_handles);
+      DCHECK(result);
+      return database_path;
+    }
+
+    return database_path;
+  }
+
+  bool StartHandlerForClient(CrashReporterClient* client,
+                             int fd,
+                             bool write_minidump_to_database) {
+    base::FilePath database_path;
+    base::FilePath metrics_path;
+    std::string url;
+    std::map<std::string, std::string> process_annotations;
+    std::vector<std::string> arguments;
+    BuildHandlerArgs(client, &database_path, &metrics_path, &url,
+                     &process_annotations, &arguments);
+
+    if (!ShouldHandleCrashAndUpdateArguments(write_minidump_to_database,
+                                             client->ShouldWriteMinidumpToLog(),
+                                             &arguments)) {
+      return true;
+    }
+
+    if (!handler_trampoline_.empty()) {
+      std::vector<std::string> env;
+      if (!internal::BuildEnvironmentWithApk(kUse64Bit, &env)) {
+        return false;
+      }
+
+      std::set<crashpad::FileHandle> preserve_handles;
+      internal::AppendSharedMemoryUserStreamArgs(user_streams_, &arguments,
+                                                 &preserve_handles);
+
+      return GetCrashpadClient().StartHandlerWithLinkerForClient(
+          handler_trampoline_, handler_library_, kUse64Bit, &env, database_path,
+          metrics_path, url, process_annotations, arguments, fd,
+          preserve_handles);
+    }
+
+    return false;
+  }
+
+ private:
+  HandlerStarter() = default;
+  ~HandlerStarter() = delete;
+
+  crashpad::SanitizationInformation browser_sanitization_info_;
+  std::string handler_trampoline_;
+  std::string handler_library_;
+  std::vector<base::ReadOnlySharedMemoryRegion> user_streams_;
+};
+
+bool g_is_browser = false;
+
+}  // namespace
+
+// TODO(jperaza): This might be simplified to have both the browser and child
+// processes use CRASHPAD_SIMULATE_CRASH() if CrashpadClient allows injecting
+// the Chromium specific SandboxedHandler.
+void DumpWithoutCrashing() {
+  if (g_is_browser) {
+    CRASHPAD_SIMULATE_CRASH();
+  } else {
+    siginfo_t siginfo;
+    siginfo.si_signo = crashpad::Signals::kSimulatedSigno;
+    siginfo.si_errno = 0;
+    siginfo.si_code = 0;
+
+    ucontext_t context;
+    crashpad::CaptureContext(&context);
+
+    crashpad::SandboxedHandler::Get()->HandleCrashNonFatal(siginfo.si_signo,
+                                                           &siginfo, &context);
+  }
+}
+
+void AllowMemoryRange(void* begin, size_t length) {
+  crashpad::AllowedMemoryRanges::Singleton()->AddEntry(
+      crashpad::FromPointerCast<crashpad::VMAddress>(begin),
+      static_cast<crashpad::VMSize>(length));
+}
+
+namespace internal {
+
+bool GetHandlerTrampoline(std::string* handler_trampoline,
+                          std::string* handler_library) {
+  Dl_info info;
+  CHECK(dladdr(reinterpret_cast<void*>(&GetHandlerTrampoline), &info));
+  std::string local_handler_library(info.dli_fname);
+
+  // We'll just fail when launching the handler if this fails, but nicer to
+  // catch it early when DCHECK_IS_ON().
+#if DCHECK_IS_ON()
+  void* handle = dlopen(info.dli_fname, RTLD_NOLOAD | RTLD_LAZY);
+  bool has_main = dlsym(handle, "CrashpadHandlerMain") != nullptr;
+  dlclose(handle);
+  if (!has_main) {
+    NOTREACHED() << local_handler_library << " is missing CrashpadHandlerMain";
+  }
+#endif
+
+  base::FilePath handler_library_path(info.dli_fname);
+  base::FilePath libdir = handler_library_path.DirName();
+  base::FilePath handler_trampoline_path =
+      libdir.AppendASCII("libcrashpad_handler_trampoline.so");
+
+  *handler_trampoline = handler_trampoline_path.value();
+  *handler_library = handler_library_path.value();
+  return true;
+}
+
 bool BuildEnvironmentWithApk(bool use_64_bit,
                              std::vector<std::string>* result) {
   DCHECK(result->empty());
 
   std::string classpath;
   std::string library_path;
+  // CLASSPATH can just inherit existing values once Trichrome is removed.
   MakePackagePaths(&classpath, &library_path);
 
   std::unique_ptr<base::Environment> env(base::Environment::Create());
@@ -426,266 +629,6 @@ bool BuildEnvironmentWithApk(bool use_64_bit,
 
   return true;
 }
-
-const char kCrashpadJavaMain[] =
-    "org.chromium.components.crash.browser.CrashpadMain";
-
-void BuildHandlerArgs(CrashReporterClient* crash_reporter_client,
-                      base::FilePath* database_path,
-                      base::FilePath* metrics_path,
-                      std::string* url,
-                      std::map<std::string, std::string>* process_annotations,
-                      std::vector<std::string>* arguments) {
-  crash_reporter_client->GetCrashDumpLocation(database_path);
-  crash_reporter_client->GetCrashMetricsLocation(metrics_path);
-
-  // TODO(jperaza): Set URL for Android when Crashpad takes over report upload.
-  *url = std::string();
-
-  ProductInfo product_info;
-  crash_reporter_client->GetProductInfo(&product_info);
-  (*process_annotations)["prod"] = product_info.product_name;
-  (*process_annotations)["ver"] = product_info.version;
-
-  SetBuildInfoAnnotations(process_annotations);
-
-#if BUILDFLAG(GOOGLE_CHROME_BRANDING)
-  // Empty means stable.
-  const bool allow_empty_channel = true;
-#else
-  const bool allow_empty_channel = false;
-#endif
-  if (allow_empty_channel || !product_info.channel.empty()) {
-    (*process_annotations)["channel"] = product_info.channel;
-  }
-
-  (*process_annotations)["plat"] = std::string("Android");
-}
-
-bool ShouldHandleCrashAndUpdateArguments(bool write_minidump_to_database,
-                                         bool write_minidump_to_log,
-                                         std::vector<std::string>* arguments) {
-  if (!write_minidump_to_database)
-    arguments->push_back("--no-write-minidump-to-database");
-  if (write_minidump_to_log)
-    arguments->push_back("--write-minidump-to-log");
-  return write_minidump_to_database || write_minidump_to_log;
-}
-
-bool GetHandlerPath(base::FilePath* exe_dir, base::FilePath* handler_path) {
-  // There is not any normal way to package native executables in an Android
-  // APK. The Crashpad handler is packaged like a loadable module, which
-  // Android's APK installer expects to be named like a shared library, but it
-  // is in fact a standalone executable.
-  if (!base::PathService::Get(base::DIR_MODULE, exe_dir)) {
-    return false;
-  }
-  *handler_path = exe_dir->Append("libchrome_crashpad_handler.so");
-  return true;
-}
-
-bool SetLdLibraryPath(const base::FilePath& lib_path) {
-#if defined(COMPONENT_BUILD)
-  std::string library_path(lib_path.value());
-
-  static constexpr char kLibraryPathVar[] = "LD_LIBRARY_PATH";
-  std::unique_ptr<base::Environment> env(base::Environment::Create());
-  std::optional<std::string> old_path = env->GetVar(kLibraryPathVar);
-  if (old_path.has_value()) {
-    library_path += ":" + old_path.value();
-  }
-
-  if (!env->SetVar(kLibraryPathVar, library_path)) {
-    return false;
-  }
-#endif
-
-  return true;
-}
-
-class HandlerStarter {
-  // TODO(jperaza): Currently only launching a same-bitness handler is
-  // supported. The logic to build package paths, locate a handler executable,
-  // and the crashpad client interface for launching a Java handler need to be
-  // updated to use a specified bitness before a cross-bitness handler can be
-  // used.
-#if defined(ARCH_CPU_64_BITS)
-  static constexpr bool kUse64Bit = true;
-#else
-  static constexpr bool kUse64Bit = false;
-#endif
-
- public:
-  static HandlerStarter* Get() {
-    static HandlerStarter* instance = new HandlerStarter();
-    return instance;
-  }
-
-  HandlerStarter(const HandlerStarter&) = delete;
-  HandlerStarter& operator=(const HandlerStarter&) = delete;
-
-  base::FilePath Initialize(bool dump_at_crash) {
-    base::FilePath database_path;
-    base::FilePath metrics_path;
-    std::string url;
-    std::map<std::string, std::string> process_annotations;
-    std::vector<std::string> arguments;
-    BuildHandlerArgs(GetCrashReporterClient(), &database_path, &metrics_path,
-                     &url, &process_annotations, &arguments);
-
-    base::FilePath exe_dir;
-    base::FilePath handler_path;
-    if (!GetHandlerPath(&exe_dir, &handler_path)) {
-      return database_path;
-    }
-
-    if (crashpad::SetSanitizationInfo(GetCrashReporterClient(),
-                                      &browser_sanitization_info_)) {
-      arguments.push_back(base::StringPrintf("--sanitization-information=%p",
-                                             &browser_sanitization_info_));
-    }
-
-    std::string browser_ptype;
-    if (GetCrashReporterClient()->GetBrowserProcessType(&browser_ptype)) {
-      process_annotations["ptype"] = browser_ptype;
-    }
-
-    // Don't handle SIGQUIT in the browser process on Android; the system masks
-    // this and uses it for generating ART stack traces, and if it gets unmasked
-    // (e.g. by a WebView app) we don't want to treat this as a crash.
-    GetCrashpadClient().SetUnhandledSignals({SIGQUIT});
-
-    if (!base::PathExists(handler_path)) {
-      use_java_handler_ =
-          !GetHandlerTrampoline(&handler_trampoline_, &handler_library_);
-    }
-
-    if (!ShouldHandleCrashAndUpdateArguments(
-            dump_at_crash, GetCrashReporterClient()->ShouldWriteMinidumpToLog(),
-            &arguments)) {
-      return database_path;
-    }
-
-    if (use_java_handler_ || !handler_trampoline_.empty()) {
-      std::vector<std::string> env;
-      if (!BuildEnvironmentWithApk(kUse64Bit, &env)) {
-        return database_path;
-      }
-
-      bool result = use_java_handler_
-                        ? GetCrashpadClient().StartJavaHandlerAtCrash(
-                              kCrashpadJavaMain, &env, database_path,
-                              metrics_path, url, process_annotations, arguments)
-                        : GetCrashpadClient().StartHandlerWithLinkerAtCrash(
-                              handler_trampoline_, handler_library_, kUse64Bit,
-                              &env, database_path, metrics_path, url,
-                              process_annotations, arguments);
-      DCHECK(result);
-      return database_path;
-    }
-
-    if (!SetLdLibraryPath(exe_dir)) {
-      return database_path;
-    }
-
-    bool result = GetCrashpadClient().StartHandlerAtCrash(
-        handler_path, database_path, metrics_path, url, process_annotations,
-        arguments);
-    DCHECK(result);
-    return database_path;
-  }
-
-  bool StartHandlerForClient(CrashReporterClient* client,
-                             int fd,
-                             bool write_minidump_to_database) {
-    base::FilePath database_path;
-    base::FilePath metrics_path;
-    std::string url;
-    std::map<std::string, std::string> process_annotations;
-    std::vector<std::string> arguments;
-    BuildHandlerArgs(client, &database_path, &metrics_path, &url,
-                     &process_annotations, &arguments);
-
-    base::FilePath exe_dir;
-    base::FilePath handler_path;
-    if (!GetHandlerPath(&exe_dir, &handler_path)) {
-      return false;
-    }
-
-    if (!ShouldHandleCrashAndUpdateArguments(write_minidump_to_database,
-                                             client->ShouldWriteMinidumpToLog(),
-                                             &arguments)) {
-      return true;
-    }
-
-    if (use_java_handler_ || !handler_trampoline_.empty()) {
-      std::vector<std::string> env;
-      if (!BuildEnvironmentWithApk(kUse64Bit, &env)) {
-        return false;
-      }
-
-      bool result =
-          use_java_handler_
-              ? GetCrashpadClient().StartJavaHandlerForClient(
-                    kCrashpadJavaMain, &env, database_path, metrics_path, url,
-                    process_annotations, arguments, fd)
-              : GetCrashpadClient().StartHandlerWithLinkerForClient(
-                    handler_trampoline_, handler_library_, kUse64Bit, &env,
-                    database_path, metrics_path, url, process_annotations,
-                    arguments, fd);
-      return result;
-    }
-
-    if (!SetLdLibraryPath(exe_dir)) {
-      return false;
-    }
-
-    return GetCrashpadClient().StartHandlerForClient(
-        handler_path, database_path, metrics_path, url, process_annotations,
-        arguments, fd);
-  }
-
- private:
-  HandlerStarter() = default;
-  ~HandlerStarter() = delete;
-
-  crashpad::SanitizationInformation browser_sanitization_info_;
-  std::string handler_trampoline_;
-  std::string handler_library_;
-  bool use_java_handler_ = false;
-};
-
-bool g_is_browser = false;
-
-}  // namespace
-
-// TODO(jperaza): This might be simplified to have both the browser and child
-// processes use CRASHPAD_SIMULATE_CRASH() if CrashpadClient allows injecting
-// the Chromium specific SandboxedHandler.
-void DumpWithoutCrashing() {
-  if (g_is_browser) {
-    CRASHPAD_SIMULATE_CRASH();
-  } else {
-    siginfo_t siginfo;
-    siginfo.si_signo = crashpad::Signals::kSimulatedSigno;
-    siginfo.si_errno = 0;
-    siginfo.si_code = 0;
-
-    ucontext_t context;
-    crashpad::CaptureContext(&context);
-
-    crashpad::SandboxedHandler::Get()->HandleCrashNonFatal(siginfo.si_signo,
-                                                           &siginfo, &context);
-  }
-}
-
-void AllowMemoryRange(void* begin, size_t length) {
-  crashpad::AllowedMemoryRanges::Singleton()->AddEntry(
-      crashpad::FromPointerCast<crashpad::VMAddress>(begin),
-      static_cast<crashpad::VMSize>(length));
-}
-
-namespace internal {
 
 bool StartHandlerForClient(int fd, bool write_minidump_to_database) {
   return HandlerStarter::Get()->StartHandlerForClient(

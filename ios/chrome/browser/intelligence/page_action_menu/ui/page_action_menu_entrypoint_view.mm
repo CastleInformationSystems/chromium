@@ -98,9 +98,22 @@ NSTimeInterval kAnimationDuration = 0.3;
   }
   _newBadgeVisible = visible;
 
+  NSString* baseLabel = @"";
+  if (IsDirectBWGEntryPoint()) {
+    baseLabel =
+        l10n_util::GetNSString(IDS_IOS_BWG_ASK_GEMINI_ACCESSIBILITY_LABEL);
+  } else {
+    baseLabel = l10n_util::GetNSString(
+        IDS_IOS_BWG_PAGE_ACTION_MENU_ENTRY_POINT_ACCESSIBILITY_LABEL);
+  }
+
   if (_newBadgeVisible) {
     [self setEntrypointIconWithScale:kHighlightScaling];
     [self setUpButtonWithNewFeatureBadge];
+    self.accessibilityLabel =
+        [NSString stringWithFormat:@"%@, %@", baseLabel,
+                                   l10n_util::GetNSString(
+                                       IDS_IOS_NEW_FEATURE_ACCESSIBILITY_HINT)];
   } else {
     __weak __typeof(self) weakSelf = self;
     [UIView animateWithDuration:kAnimationDuration
@@ -108,6 +121,7 @@ NSTimeInterval kAnimationDuration = 0.3;
                        [weakSelf removeNewFeatureBadge];
                        [weakSelf applyDefaultButtonState];
                      }];
+    self.accessibilityLabel = baseLabel;
   }
 }
 
@@ -191,30 +205,30 @@ NSTimeInterval kAnimationDuration = 0.3;
 - (void)setEntrypointIconWithScale:(CGFloat)scale {
   if (IsDirectBWGEntryPoint()) {
 #if BUILDFLAG(IOS_USE_BRANDED_ASSETS)
-    [self setImage:CustomSymbolWithPointSize(kGeminiBrandedLogoSymbol,
-                                             kIconPointSize * scale)
+    [self setImage:SymbolWithPointSize(SymbolGeminiBrandedLogo,
+                                       kIconPointSize * scale)
           forState:UIControlStateNormal];
 #else
-    [self setImage:DefaultSymbolWithPointSize(kGeminiNonBrandedLogoSymbol,
-                                              kIconPointSize * scale)
+    [self setImage:SymbolWithPointSize(SymbolGeminiNonBrandedLogo,
+                                       kIconPointSize * scale)
           forState:UIControlStateNormal];
 #endif
   } else {
     PageActionMenuIconVariations pageActionMenuIcon = GetPageActionMenuIcon();
     switch (pageActionMenuIcon) {
       case PageActionMenuIconVariations::kDefault:
-        [self setImage:CustomSymbolWithPointSize(kTextSparkSymbol,
-                                                 kIconPointSize * scale)
+        [self setImage:SymbolWithPointSize(SymbolTextSpark,
+                                           kIconPointSize * scale)
               forState:UIControlStateNormal];
         break;
       case PageActionMenuIconVariations::kSparkles1:
-        [self setImage:DefaultSymbolWithPointSize(kSparklesSymbol,
-                                                  kIconPointSize * scale)
-              forState:UIControlStateNormal];
+        [self
+            setImage:SymbolWithPointSize(SymbolSparkles, kIconPointSize * scale)
+            forState:UIControlStateNormal];
         break;
       case PageActionMenuIconVariations::kSparkles2:
-        [self setImage:DefaultSymbolWithPointSize(kSparkles2Symbol,
-                                                  kIconPointSize * scale)
+        [self setImage:SymbolWithPointSize(SymbolSparkles2,
+                                           kIconPointSize * scale)
               forState:UIControlStateNormal];
         break;
     }

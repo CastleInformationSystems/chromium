@@ -6,6 +6,7 @@
 
 #import "base/memory/raw_ptr.h"
 #import "base/strings/sys_string_conversions.h"
+#import "base/time/time.h"
 #import "base/timer/timer.h"
 #import "components/feature_engagement/public/event_constants.h"
 #import "components/feature_engagement/public/feature_constants.h"
@@ -19,9 +20,12 @@
 #import "ios/chrome/browser/contextual_panel/model/contextual_panel_tab_helper_observer_bridge.h"
 #import "ios/chrome/browser/infobars/model/infobar_badge_tab_helper.h"
 #import "ios/chrome/browser/infobars/model/infobar_badge_tab_helper_observer_bridge.h"
-#import "ios/chrome/browser/intelligence/bwg/model/bwg_service.h"
-#import "ios/chrome/browser/intelligence/bwg/model/bwg_tab_helper.h"
+#import "ios/chrome/browser/intelligence/bwg/model/gemini_browser_agent.h"
+#import "ios/chrome/browser/intelligence/bwg/model/gemini_service.h"
+#import "ios/chrome/browser/intelligence/bwg/model/gemini_tab_helper.h"
+#import "ios/chrome/browser/intelligence/bwg/utils/gemini_availability.h"
 #import "ios/chrome/browser/intelligence/bwg/utils/gemini_constants.h"
+#import "ios/chrome/browser/intelligence/contextual_cueing/contextual_cueing_tab_helper.h"
 #import "ios/chrome/browser/intelligence/features/features.h"
 #import "ios/chrome/browser/location_bar/badge/coordinator/location_bar_badge_mediator_delegate.h"
 #import "ios/chrome/browser/location_bar/badge/metrics/location_bar_badge_metrics.h"
@@ -31,11 +35,13 @@
 #import "ios/chrome/browser/location_bar/badge/ui/location_bar_badge_consumer.h"
 #import "ios/chrome/browser/location_bar/ui_bundled/location_bar_metrics.h"
 #import "ios/chrome/browser/shared/model/prefs/pref_names.h"
+#import "ios/chrome/browser/shared/model/profile/profile_ios.h"
 #import "ios/chrome/browser/shared/model/web_state_list/web_state_list.h"
 #import "ios/chrome/browser/shared/model/web_state_list/web_state_list_observer_bridge.h"
-#import "ios/chrome/browser/shared/public/commands/bwg_commands.h"
 #import "ios/chrome/browser/shared/public/commands/contextual_panel_entrypoint_iph_commands.h"
 #import "ios/chrome/browser/shared/public/commands/contextual_sheet_commands.h"
+#import "ios/chrome/browser/shared/public/commands/custom_leading_view_type.h"
+#import "ios/chrome/browser/shared/public/commands/gemini_commands.h"
 #import "ios/chrome/browser/shared/public/features/features.h"
 #import "ios/chrome/browser/shared/ui/symbols/symbols.h"
 #import "ios/chrome/grit/ios_strings.h"
@@ -47,9 +53,9 @@
 namespace {
 
 // Time to start transition in seconds.
-const int kStartExpandTransitionTimeInSeconds = 2;
+constexpr base::TimeDelta kStartExpandTransitionTime = base::Seconds(2);
 // Time to start the collapse transition in seconds.
-const int kStartCollapseTransitionTimeInSeconds = 5;
+constexpr base::TimeDelta kStartCollapseTransitionTime = base::Seconds(5);
 }  // anonymous namespace
 
 @interface LocationBarBadgeMediator () <ContextualPanelTabHelperObserving,
@@ -77,7 +83,9 @@ const int kStartCollapseTransitionTimeInSeconds = 5;
   // Pref service.
   raw_ptr<PrefService> _prefService;
   // Gemini service
-  raw_ptr<BwgService> _geminiService;
+  raw_ptr<GeminiService> _geminiService;
+  // Gemini browser agent
+  raw_ptr<GeminiBrowserAgent> _geminiBrowserAgent;
   // Bridge for the InfobarBadgeTabHelper observation.
   std::unique_ptr<InfobarBadgeTabHelperObserverBridge>
       _infobarBadgeObserverBridge;
@@ -92,12 +100,17 @@ const int kStartCollapseTransitionTimeInSeconds = 5;
   // Forwarder to always be observing the active ContextualPanelTabHelper.
   std::unique_ptr<ActiveContextualPanelTabHelperObservationForwarder>
       _activeContextualPanelObservationForwarder;
+  // Boolean to track whether the FET promo is being displayed.
+  BOOL _isFETPromoShowing;
+  // The current badge configuration being displayed or processed.
+  LocationBarBadgeConfiguration* _currentBadgeConfig;
 }
 
 - (instancetype)initWithWebStateList:(WebStateList*)webStateList
                              tracker:(feature_engagement::Tracker*)tracker
                          prefService:(PrefService*)prefService
-                       geminiService:(BwgService*)geminiService {
+                       geminiService:(GeminiService*)geminiService
+                  geminiBrowserAgent:(GeminiBrowserAgent*)geminiBrowserAgent {
   self = [super init];
   if (self) {
     _webStateList = webStateList;
@@ -132,6 +145,7 @@ const int kStartCollapseTransitionTimeInSeconds = 5;
     _tracker = tracker;
     _prefService = prefService;
     _geminiService = geminiService;
+    _geminiBrowserAgent = geminiBrowserAgent;
   }
   return self;
 }
@@ -156,9 +170,11 @@ const int kStartCollapseTransitionTimeInSeconds = 5;
 
   _promoStartTimer = nullptr;
   _promoEndTimer = nullptr;
+  _currentBadgeConfig = nil;
   _tracker = nil;
   _prefService = nil;
   _geminiService = nil;
+  _geminiBrowserAgent = nullptr;
 }
 
 #pragma mark - WebStateListObserving
@@ -203,7 +219,10 @@ const int kStartCollapseTransitionTimeInSeconds = 5;
   if (!navigationContext->IsSameDocument()) {
     _promoStartTimer = nil;
     _promoEndTimer = nil;
+    _currentBadgeConfig = nil;
     [self.consumer hideBadge];
+    [self ensureFETFeatureIsDismissed];
+    [self preventContextualPanelEntryPoint:NO];
   }
 }
 
@@ -285,6 +304,7 @@ const int kStartCollapseTransitionTimeInSeconds = 5;
   }
 
   [self resetTimersAndUIStateAnimated:NO];
+  _currentBadgeConfig = config;
   [self.consumer setBadgeConfig:config];
   [self.consumer collapseBadgeContainer];
   [self.consumer showBadge];
@@ -309,6 +329,18 @@ const int kStartCollapseTransitionTimeInSeconds = 5;
   [self.consumer showUnreadBadge:unread];
 }
 
+- (void)setBadgeCustomLeadingViewType:(CustomLeadingViewType)type {
+  // No-op.
+}
+
+- (void)hideBadgeForType:(LocationBarBadgeType)type {
+  if (_currentBadgeConfig && _currentBadgeConfig.badgeType == type) {
+    _currentBadgeConfig = nil;
+    [self resetTimersAndUIStateAnimated:YES];
+    [self.consumer hideBadge];
+  }
+}
+
 #pragma mark - LocationBarBadgeMutator
 
 - (void)dismissIPHAnimated:(BOOL)animated {
@@ -317,22 +349,33 @@ const int kStartCollapseTransitionTimeInSeconds = 5;
 }
 
 - (void)badgeTapped:(LocationBarBadgeConfiguration*)badgeConfig {
+  if (_currentBadgeConfig && _currentBadgeConfig != badgeConfig) {
+    return;
+  }
+
   // Cancel any pending transition timers since user interacted with the badge.
   [self resetTimersAndUIStateAnimated:YES];
 
   switch (badgeConfig.badgeType) {
     case LocationBarBadgeType::kGeminiContextualCueChip: {
-      NSString* prompt = nil;
-      if (IsAskGeminiChipPrepopulateFloatyEnabled()) {
-        prompt = l10n_util::GetNSString(IDS_IOS_ASK_GEMINI_CHIP_PREFILL_PROMPT);
-      }
-
+      auto* tabHelper =
+          _activeWebState
+              ? contextual_cueing::ContextualCueingTabHelper::FromWebState(
+                    _activeWebState)
+              : nullptr;
+      NSString* prompt = tabHelper ? tabHelper->GetContextualCuePrompt() : nil;
       GeminiStartupState* state = [[GeminiStartupState alloc]
-          initWithEntryPoint:gemini::EntryPoint::OmniboxChip];
+          initWithEntryPoint:gemini::EntryPoint::ContextualCueChip];
       state.prepopulatedPrompt = prompt;
-      [self.BWGCommandHandler startGeminiFlowWithStartupState:state];
-      _tracker->NotifyEvent(
-          feature_engagement::events::kIOSGeminiContextualCueChipUsed);
+      state.shouldAutoSubmit = NO;
+      [self.delegate locationBarBadgeMediator:self
+          startGeminiEntryFlowWithStartupState:state];
+      if (tabHelper) {
+        tabHelper->RecordCueClicked();
+      } else {
+        _tracker->NotifyEvent(
+            feature_engagement::events::kIOSGeminiContextualCueChipUsed);
+      }
 
       // Ensure badge is hidden after the user interacts with it.
       if ([self.consumer isBadgeVisible]) {
@@ -341,7 +384,6 @@ const int kStartCollapseTransitionTimeInSeconds = 5;
       break;
     }
     case LocationBarBadgeType::kContextualPanelEntryPointSample:
-    case LocationBarBadgeType::kPriceInsights:
     case LocationBarBadgeType::kReaderMode:
       [self contextualPanelEntrypointBadgeTapped];
       break;
@@ -357,11 +399,19 @@ const int kStartCollapseTransitionTimeInSeconds = 5;
 
 - (void)handleBadgeContainerCollapse:(LocationBarBadgeType)badgeType {
   switch (badgeType) {
-    case LocationBarBadgeType::kGeminiContextualCueChip:
-      if (!IsAskGeminiChipIgnoreCriteria()) {
-        _tracker->Dismissed(feature_engagement::kIPHiOSGeminiContextualCueChip);
+    case LocationBarBadgeType::kGeminiContextualCueChip: {
+      auto* tabHelper =
+          _activeWebState
+              ? contextual_cueing::ContextualCueingTabHelper::FromWebState(
+                    _activeWebState)
+              : nullptr;
+      if (tabHelper) {
+        tabHelper->RecordCueDismissed();
       }
+      [self ensureFETFeatureIsDismissed];
+      [self preventContextualPanelEntryPoint:NO];
       break;
+    }
     default:
       break;
   }
@@ -369,12 +419,34 @@ const int kStartCollapseTransitionTimeInSeconds = 5;
 
 #pragma mark - Private
 
+// Sets the suppression flag for the contextual panel entrypoint.
+- (void)preventContextualPanelEntryPoint:(BOOL)prevent {
+  if (!_activeWebState) {
+    return;
+  }
+  GeminiTabHelper* tabHelper = GeminiTabHelper::FromWebState(_activeWebState);
+  if (tabHelper) {
+    tabHelper->SetPreventContextualPanelEntryPoint(prevent);
+  }
+}
+
+// Dismisses the Feature Engagement Tracker feature. Safe to call
+// multiple times as a cleanup function since Dismissed() only clears active
+// in-memory tracking states without side effects.
+- (void)ensureFETFeatureIsDismissed {
+  if (_isFETPromoShowing) {
+    if (!IsAskGeminiChipIgnoreCriteriaEnabled()) {
+      _tracker->Dismissed(feature_engagement::kIPHiOSGeminiContextualCueChip);
+    }
+    _isFETPromoShowing = NO;
+  }
+}
+
 // Starts the promo timer.
 - (void)startPromoTimer:(LocationBarBadgeConfiguration*)badgeConfig {
   __weak LocationBarBadgeMediator* weakSelf = self;
   _promoStartTimer = std::make_unique<base::OneShotTimer>();
-  _promoStartTimer->Start(FROM_HERE,
-                          base::Seconds(kStartExpandTransitionTimeInSeconds),
+  _promoStartTimer->Start(FROM_HERE, kStartExpandTransitionTime,
                           base::BindOnce(^{
                             [weakSelf setupAndExpandChip:badgeConfig];
                           }));
@@ -384,8 +456,7 @@ const int kStartCollapseTransitionTimeInSeconds = 5;
 - (void)startEndPromoTimer {
   __weak LocationBarBadgeMediator* weakSelf = self;
   _promoEndTimer = std::make_unique<base::OneShotTimer>();
-  _promoEndTimer->Start(FROM_HERE,
-                        base::Seconds(kStartCollapseTransitionTimeInSeconds),
+  _promoEndTimer->Start(FROM_HERE, kStartCollapseTransitionTime,
                         base::BindOnce(^{
                           [weakSelf cleanupAndTransitionToDefaultBadgeState];
                         }));
@@ -395,8 +466,7 @@ const int kStartCollapseTransitionTimeInSeconds = 5;
 - (void)startIPHTimer:(LocationBarBadgeConfiguration*)badgeConfig {
   __weak LocationBarBadgeMediator* weakSelf = self;
   _promoStartTimer = std::make_unique<base::OneShotTimer>();
-  _promoStartTimer->Start(FROM_HERE,
-                          base::Seconds(kStartExpandTransitionTimeInSeconds),
+  _promoStartTimer->Start(FROM_HERE, kStartExpandTransitionTime,
                           base::BindOnce(^{
                             [weakSelf setupAndShowIPH:badgeConfig];
                           }));
@@ -429,7 +499,6 @@ const int kStartCollapseTransitionTimeInSeconds = 5;
   LocationBarBadgeType badgeType = badgeConfig.badgeType;
   switch (badgeType) {
     case LocationBarBadgeType::kContextualPanelEntryPointSample:
-    case LocationBarBadgeType::kPriceInsights:
     case LocationBarBadgeType::kReaderMode: {
       // Special case for first entrypoint appearances where an IPH is shown
       // instead of the large entrypoint. If showing the IPH fails, will
@@ -491,6 +560,7 @@ const int kStartCollapseTransitionTimeInSeconds = 5;
 - (void)resetTimersAndUIStateAnimated:(BOOL)animated {
   _promoStartTimer = nullptr;
   _promoEndTimer = nullptr;
+  _currentBadgeConfig = nil;
   [self dismissIPHAnimated:animated];
   [self cleanupAndTransitionToDefaultBadgeState];
 }
@@ -547,11 +617,24 @@ const int kStartCollapseTransitionTimeInSeconds = 5;
 // default, returns YES as badges should show given no other criteria.
 - (BOOL)shouldShowBadge:(LocationBarBadgeType)badgeType {
   switch (badgeType) {
-    case LocationBarBadgeType::kGeminiContextualCueChip:
+    case LocationBarBadgeType::kGeminiContextualCueChip: {
+      contextual_cueing::ContextualCueingTabHelper* tabHelper =
+          _activeWebState
+              ? contextual_cueing::ContextualCueingTabHelper::FromWebState(
+                    _activeWebState)
+              : nullptr;
+      if (tabHelper &&
+          tabHelper->GetContextualCueUiType() ==
+              contextual_cueing::ContextualCueUiType::kOmniboxChip) {
+        [self preventContextualPanelEntryPoint:YES];
+        return YES;
+      }
       if ([self shouldShowGeminiContextualBadge]) {
+        [self preventContextualPanelEntryPoint:YES];
         return YES;
       }
       return NO;
+    }
     case LocationBarBadgeType::kNone:
       return NO;
     default:
@@ -570,7 +653,6 @@ const int kStartCollapseTransitionTimeInSeconds = 5;
   LocationBarBadgeType badgeType = badgeConfig.badgeType;
   switch (badgeType) {
     case LocationBarBadgeType::kContextualPanelEntryPointSample:
-    case LocationBarBadgeType::kPriceInsights:
     case LocationBarBadgeType::kReaderMode: {
       ContextualPanelTabHelper* contextualPanelTabHelper =
           ContextualPanelTabHelper::FromWebState(
@@ -579,8 +661,6 @@ const int kStartCollapseTransitionTimeInSeconds = 5;
           contextualPanelTabHelper->GetFirstCachedConfig().get();
       return [self canShowLargeEntrypointWithConfig:config];
     }
-    case LocationBarBadgeType::kGeminiContextualCueChip:
-      return [self shouldShowGeminiContextualChip];
     case LocationBarBadgeType::kNone:
       return NO;
     default:
@@ -592,7 +672,6 @@ const int kStartCollapseTransitionTimeInSeconds = 5;
 - (BOOL)shouldShowIPH:(LocationBarBadgeType)badgeType {
   switch (badgeType) {
     case LocationBarBadgeType::kContextualPanelEntryPointSample:
-    case LocationBarBadgeType::kPriceInsights:
     case LocationBarBadgeType::kReaderMode: {
       ContextualPanelTabHelper* contextualPanelTabHelper =
           ContextualPanelTabHelper::FromWebState(
@@ -603,7 +682,6 @@ const int kStartCollapseTransitionTimeInSeconds = 5;
     }
     default:
       return NO;
-      ;
   }
 }
 
@@ -611,7 +689,6 @@ const int kStartCollapseTransitionTimeInSeconds = 5;
 - (void)badgeShown:(LocationBarBadgeType)badgeType {
   switch (badgeType) {
     case LocationBarBadgeType::kContextualPanelEntryPointSample:
-    case LocationBarBadgeType::kPriceInsights:
     case LocationBarBadgeType::kReaderMode: {
       ContextualPanelTabHelper* contextualPanelTabHelper =
           ContextualPanelTabHelper::FromWebState(
@@ -632,7 +709,6 @@ const int kStartCollapseTransitionTimeInSeconds = 5;
 - (void)chipShown:(LocationBarBadgeType)badgeType {
   switch (badgeType) {
     case LocationBarBadgeType::kContextualPanelEntryPointSample:
-    case LocationBarBadgeType::kPriceInsights:
     case LocationBarBadgeType::kReaderMode: {
       ContextualPanelTabHelper* contextualPanelTabHelper =
           ContextualPanelTabHelper::FromWebState(
@@ -660,13 +736,21 @@ const int kStartCollapseTransitionTimeInSeconds = 5;
 // Checks if the page is eligible for Gemini, a user has consented, and checks
 // if two hours has passed since the last chip display.
 - (BOOL)shouldShowGeminiContextualBadge {
-  BwgTabHelper* tabHelper = BwgTabHelper::FromWebState(_activeWebState);
-  BOOL isPageEligible = tabHelper &&
-                        tabHelper->IsGeminiAvailableForWebState() &&
-                        _geminiService->IsProfileEligibleForGemini();
-  // TODO(crbug.com/465766925): Remove when feature is enabled by default.
-  BOOL isConsentEligible = IsAskGeminiChipAllowNonconsentedUsersEnabled() ||
-                           _prefService->GetBoolean(prefs::kIOSBwgConsent);
+  if (IsChromeNextIaEnabled() && !self.active) {
+    return NO;
+  }
+  if (_geminiBrowserAgent && _geminiBrowserAgent->is_floaty_invoked()) {
+    return NO;
+  }
+  ProfileIOS* profile =
+      _activeWebState
+          ? ProfileIOS::FromBrowserState(_activeWebState->GetBrowserState())
+          : nullptr;
+  BOOL isPageEligible =
+      gemini::IsGeminiAvailable(gemini::EntryPoint::DirectOmniboxBadge, profile,
+                                _activeWebState)
+          .enabled;
+  BOOL isConsentEligible = _prefService->GetBoolean(prefs::kIOSBwgConsent);
 
   // Checks if an eligible amount of time has passed since the last chip
   // display.
@@ -677,36 +761,25 @@ const int kStartCollapseTransitionTimeInSeconds = 5;
   BOOL eligibleTimeWindow =
       timeSinceLastShown >= base::Hours(kGeminiContextualCueChipSlidingWindow);
 
-  // If the promo timers have already started, do not allow the chip to show to
-  // avoid calling `ShouldTriggerHelpUI()` when the chip is in the process of
-  // being displayed.
-  if ([self arePromoTimersRunning]) {
+  // If the promo is being displayed, do not allow the chip to show.
+  if (_isFETPromoShowing) {
     return NO;
   }
 
-  if (IsAskGeminiChipIgnoreCriteria()) {
+  if (IsAskGeminiChipIgnoreCriteriaEnabled()) {
     return YES;
   }
 
-  return isPageEligible && isConsentEligible && eligibleTimeWindow &&
-         _tracker->WouldTriggerHelpUI(
-             feature_engagement::kIPHiOSGeminiContextualCueChip);
-}
-
-// Whether to show Gemini contextual chip.
-- (BOOL)shouldShowGeminiContextualChip {
-  if (IsAskGeminiChipIgnoreCriteria()) {
-    return YES;
+  if (!(isPageEligible && isConsentEligible && eligibleTimeWindow)) {
+    return NO;
   }
 
-  return _tracker->ShouldTriggerHelpUI(
+  BOOL shouldTrigger = _tracker->ShouldTriggerHelpUI(
       feature_engagement::kIPHiOSGeminiContextualCueChip);
-}
-
-// Returns whether the promo timers exist which implies a promo is in the
-// process of being displayed.
-- (BOOL)arePromoTimersRunning {
-  return _promoStartTimer != nullptr || _promoEndTimer != nullptr;
+  if (shouldTrigger) {
+    _isFETPromoShowing = YES;
+  }
+  return shouldTrigger;
 }
 
 #pragma mark - Private ContextualPanelEntrypoint
@@ -714,7 +787,7 @@ const int kStartCollapseTransitionTimeInSeconds = 5;
 // Updates the entrypoint state whenever the active tab changes or new data is
 // provided.
 - (void)activeTabHasNewData:(ContextualPanelItemConfiguration*)config {
-  if ([self arePromoTimersRunning]) {
+  if (_isFETPromoShowing) {
     return;
   }
 
@@ -727,10 +800,10 @@ const int kStartCollapseTransitionTimeInSeconds = 5;
 
   // Prevents entrypoint from showing while the Gemini promo is showing.
   if (IsPageActionMenuEnabled()) {
-    BwgTabHelper* BWGTabHelper =
-        BwgTabHelper::FromWebState(_webStateList->GetActiveWebState());
-    if (BWGTabHelper) {
-      if (BWGTabHelper->ShouldPreventContextualPanelEntryPoint()) {
+    GeminiTabHelper* geminiTabHelper =
+        GeminiTabHelper::FromWebState(_webStateList->GetActiveWebState());
+    if (geminiTabHelper) {
+      if (geminiTabHelper->ShouldPreventContextualPanelEntryPoint()) {
         [self.consumer hideBadge];
         return;
       }
@@ -796,9 +869,6 @@ const int kStartCollapseTransitionTimeInSeconds = 5;
     case ContextualPanelItemType::SamplePanelItem:
       badgeType = LocationBarBadgeType::kContextualPanelEntryPointSample;
       break;
-    case ContextualPanelItemType::PriceInsightsItem:
-      badgeType = LocationBarBadgeType::kPriceInsights;
-      break;
     case ContextualPanelItemType::ReaderModeItem:
       badgeType = LocationBarBadgeType::kReaderMode;
       break;
@@ -814,20 +884,8 @@ const int kStartCollapseTransitionTimeInSeconds = 5;
   NSString* accessibilityLabel =
       base::SysUTF8ToNSString(config->accessibility_label);
 
-  UIImage* image;
-  CGFloat symbolPointSize = kBadgeSymbolPointSize;
-  switch (config->image_type) {
-    case ContextualPanelItemConfiguration::EntrypointImageType::SFSymbol:
-      image = DefaultSymbolWithPointSize(
-          base::SysUTF8ToNSString(config->entrypoint_image_name),
-          symbolPointSize);
-      break;
-    case ContextualPanelItemConfiguration::EntrypointImageType::Image:
-      image = CustomSymbolWithPointSize(
-          base::SysUTF8ToNSString(config->entrypoint_image_name),
-          symbolPointSize);
-      break;
-  }
+  UIImage* image =
+      SymbolWithPointSize(config->entrypoint_symbol, kBadgeSymbolPointSize);
 
   LocationBarBadgeConfiguration* badgeConfig =
       [[LocationBarBadgeConfiguration alloc]

@@ -4,9 +4,15 @@
 
 #include "net/quic/quic_session_pool_direct_job.h"
 
+#include <algorithm>
+
+#include "base/containers/flat_set.h"
+#include "base/feature_list.h"
 #include "base/memory/weak_ptr.h"
 #include "base/trace_event/trace_event.h"
 #include "net/base/completion_once_callback.h"
+#include "net/base/ech_mode.h"
+#include "net/base/features.h"
 #include "net/base/network_change_notifier.h"
 #include "net/base/network_handle.h"
 #include "net/base/request_priority.h"
@@ -19,6 +25,7 @@
 #include "net/quic/quic_http_stream.h"
 #include "net/quic/quic_session_pool.h"
 #include "net/spdy/multiplexed_session_creation_initiator.h"
+#include "net/ssl/ssl_config_service.h"
 #include "net/third_party/quiche/src/quiche/quic/core/quic_versions.h"
 
 namespace net {
@@ -35,6 +42,7 @@ QuicSessionPool::DirectJob::DirectJob(
     bool require_dns_https_alpn,
     int cert_verify_flags,
     MultiplexedSessionCreationInitiator session_creation_initiator,
+    QuicConnectionReuseDetails quic_connection_reuse_details,
     std::optional<ConnectionManagementConfig> connection_management_config,
     const NetLogWithSource& net_log)
     : QuicSessionPool::Job::Job(
@@ -42,6 +50,8 @@ QuicSessionPool::DirectJob::DirectJob(
           std::move(key),
           std::move(client_config_handle),
           priority,
+          session_creation_initiator,
+          quic_connection_reuse_details,
           NetLogWithSource::Make(
               net_log.net_log(),
               NetLogSourceType::QUIC_SESSION_POOL_DIRECT_JOB)),
@@ -52,7 +62,6 @@ QuicSessionPool::DirectJob::DirectJob(
       cert_verify_flags_(cert_verify_flags),
       retry_on_alternate_network_before_handshake_(
           retry_on_alternate_network_before_handshake),
-      session_creation_initiator_(session_creation_initiator),
       connection_management_config_(connection_management_config) {
   // TODO(davidben): `require_dns_https_alpn_` only exists to be `DCHECK`ed
   // for consistency against `quic_version_`. Remove the parameter?
@@ -79,7 +88,8 @@ void QuicSessionPool::DirectJob::SetRequestExpectations(
   // kAsyncQuicSession flag is not set because session creation will be fully
   // synchronous, so no need to call ExpectQuicSessionCreation.
   const bool session_creation_finished =
-      session_attempt_ && session_attempt_->session_creation_finished();
+      session_creation_notified_ ||
+      (session_attempt_ && session_attempt_->session_creation_finished());
   if (base::FeatureList::IsEnabled(net::features::kAsyncQuicSession) &&
       !session_creation_finished) {
     request->ExpectQuicSessionCreation();
@@ -102,6 +112,79 @@ void QuicSessionPool::DirectJob::PopulateNetErrorDetails(
   if (session_attempt_) {
     session_attempt_->PopulateNetErrorDetails(details);
   }
+}
+
+void QuicSessionPool::DirectJob::OnSessionActivatedForIp(
+    const IPEndPoint& peer_address) {
+  if (!host_resolution_finished_ || !session_attempt_ || callback_.is_null()) {
+    return;
+  }
+
+  bool matched = pool_->HasActiveSession(key_.session_key());
+  bool pooled_proactively = false;
+  if (!matched) {
+    std::vector<IPEndPoint> ip_endpoints = GetResolvedIpEndpoints();
+    if (std::ranges::contains(ip_endpoints, peer_address) &&
+        pool_->HasMatchingIpSession(key_, ip_endpoints,
+                                    resolve_host_request_->GetDnsAliasResults(),
+                                    use_dns_aliases_,
+                                    /*log_negative_result=*/false)) {
+      LogConnectionIpPooling(true);
+      matched = true;
+      pooled_proactively = true;
+    }
+  }
+  if (!matched) {
+    return;
+  }
+
+  const bool need_session_creation_notification =
+      base::FeatureList::IsEnabled(net::features::kAsyncQuicSession) &&
+      !session_creation_notified_ &&
+      !session_attempt_->session_creation_finished();
+
+  if (pooled_proactively) {
+    session_attempt_->CancelForProactiveIpPooling();
+  } else {
+    session_attempt_->Cancel();
+  }
+  session_attempt_.reset();
+
+  if (need_session_creation_notification) {
+    session_creation_notified_ = true;
+    auto weak_this = GetWeakPtr();
+    NotifyRequestsOfSessionCreation(weak_this, OK);
+    if (!weak_this) {
+      return;
+    }
+  }
+
+  if (!callback_.is_null()) {
+    std::move(callback_).Run(OK);
+  }
+}
+
+std::vector<IPEndPoint> QuicSessionPool::DirectJob::GetResolvedIpEndpoints()
+    const {
+  if (!resolve_host_request_ || !host_resolution_finished_) {
+    return {};
+  }
+  std::vector<IPEndPoint> endpoints;
+  const bool svcb_optional =
+      IsSvcbOptional(resolve_host_request_->GetEndpointResults());
+  for (const auto& endpoint : resolve_host_request_->GetEndpointResults()) {
+    quic::ParsedQuicVersion endpoint_quic_version = pool_->SelectQuicVersion(
+        quic_version_, endpoint.metadata, svcb_optional);
+    if (!endpoint_quic_version.IsKnown()) {
+      continue;
+    }
+    for (const IPEndPoint& ip_endpoint : endpoint.ip_endpoints) {
+      if (!std::ranges::contains(endpoints, ip_endpoint)) {
+        endpoints.push_back(ip_endpoint);
+      }
+    }
+  }
+  return endpoints;
 }
 
 int QuicSessionPool::DirectJob::DoLoop(int rv) {
@@ -138,7 +221,7 @@ int QuicSessionPool::DirectJob::DoResolveHost() {
   parameters.secure_dns_policy = key_.session_key().secure_dns_policy();
   resolve_host_request_ = host_resolver_->CreateRequest(
       key_.destination(), key_.session_key().network_anonymization_key(),
-      net_log_, parameters);
+      key_.session_key().target_network(), net_log_, parameters);
   // Unretained is safe because |this| owns the request, ensuring cancellation
   // on destruction.
   return resolve_host_request_->Start(
@@ -153,10 +236,17 @@ int QuicSessionPool::DirectJob::DoResolveHostComplete(int rv) {
     return rv;
   }
 
-  DCHECK(!pool_->HasActiveSession(key_.session_key()));
+  // If another request pooled to an existing session and activated the key
+  // while we were waiting for async DNS resolution, this job will be redundant.
+  // The active session is already in the pool.
+  if (pool_->HasActiveSession(key_.session_key())) {
+    return OK;
+  }
 
-  // Inform the pool of this resolution, which will set up
-  // a session alias, if possible.
+  // Even if the exact session key is not active, the fresh DNS resolution
+  // provides new IP endpoints. Iterate through them to check if we
+  // can perform cross-origin IP pooling with an existing session, which will
+  // set up a session alias, if found.
   const bool svcb_optional =
       IsSvcbOptional(resolve_host_request_->GetEndpointResults());
   for (const auto& endpoint : resolve_host_request_->GetEndpointResults()) {
@@ -200,18 +290,20 @@ int QuicSessionPool::DirectJob::DoAttemptSession() {
     return ERR_DNS_NO_MATCHING_SUPPORTED_ALPN;
   }
 
-  std::set<std::string> dns_aliases =
+  base::flat_set<std::string> dns_aliases =
       use_dns_aliases_ ? resolve_host_request_->GetDnsAliasResults()
-                       : std::set<std::string>();
+                       : base::flat_set<std::string>();
   // Passing an empty `crypto_client_config_handle` is safe because this job
   // already owns a handle.
   session_attempt_ = std::make_unique<QuicSessionAttempt>(
       this, endpoint_result.ip_endpoints.front(), endpoint_result.metadata,
       std::move(quic_version_used), cert_verify_flags_,
       dns_resolution_start_time_, dns_resolution_end_time_,
+      resolve_host_request_->GetResolutionDetails(),
       retry_on_alternate_network_before_handshake_, use_dns_aliases_,
       std::move(dns_aliases), /*crypto_client_config_handle=*/nullptr,
-      session_creation_initiator_, connection_management_config_);
+      session_creation_initiator_, quic_connection_reuse_details_,
+      connection_management_config_);
 
   return session_attempt_->Start(
       base::BindOnce(&DirectJob::OnSessionAttemptComplete, GetWeakPtr()));
@@ -244,7 +336,8 @@ bool QuicSessionPool::DirectJob::IsSvcbOptional(
   // If SVCB/HTTPS resolution succeeded, the client supports ECH, and all
   // alternative endpoints support ECH, disable the A/AAAA fallback. See
   // Section 5.1 of draft-ietf-tls-svcb-ech-08.
-  if (!pool_->ssl_config_service_->GetSSLContextConfig().ech_enabled) {
+  if (pool_->ssl_config_service_->GetEchMode(key().session_key().host()) ==
+      EchMode::kDisabled) {
     return true;  // ECH is not supported for this request.
   }
 

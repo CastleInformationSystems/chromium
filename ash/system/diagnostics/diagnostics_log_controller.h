@@ -11,7 +11,6 @@
 #include "ash/ash_export.h"
 #include "ash/login_status.h"
 #include "ash/public/cpp/session/session_observer.h"
-#include "ash/system/diagnostics/diagnostics_browser_delegate.h"
 #include "base/files/file_path.h"
 #include "base/memory/weak_ptr.h"
 #include "base/sequence_checker.h"
@@ -29,6 +28,25 @@ class TelemetryLog;
 // for the current user. See go/cros-shared-diagnostics-session-log-dd.
 class ASH_EXPORT DiagnosticsLogController : SessionObserver {
  public:
+  // Holds the in-memory contents and file paths for the logs. This data is
+  // extracted on the UI thread and passed to the blocking pool to generate
+  // the final session log without causing cross-thread data races.
+  struct SessionLogData {
+    SessionLogData();
+    ~SessionLogData();
+    SessionLogData(const SessionLogData&) = delete;
+    SessionLogData& operator=(const SessionLogData&) = delete;
+    SessionLogData(SessionLogData&&);
+    SessionLogData& operator=(SessionLogData&&);
+
+    std::string telemetry_contents;
+    std::string network_info;
+    base::FilePath system_routine_log_path;
+    base::FilePath network_routine_log_path;
+    base::FilePath network_events_path;
+    base::FilePath keyboard_input_path;
+  };
+
   DiagnosticsLogController();
   DiagnosticsLogController(const DiagnosticsLogController&) = delete;
   DiagnosticsLogController& operator=(const DiagnosticsLogController&) = delete;
@@ -42,16 +60,23 @@ class ASH_EXPORT DiagnosticsLogController : SessionObserver {
 
   // Check if DiagnosticsLogController is ready for use.
   static bool IsInitialized();
-  static void Initialize(std::unique_ptr<DiagnosticsBrowserDelegate> delegate);
+  static void Initialize();
 
   // GenerateSessionStringOnBlockingPool needs to be run on blocking thread.
   // Generates a string of the combined Diagnostics logs.
-  std::string GenerateSessionStringOnBlockingPool() const;
+  static std::string GenerateSessionStringOnBlockingPool(
+      SessionLogData log_data);
 
   // GenerateSessionLogOnBlockingPool needs to be run on blocking
   // thread. Stores combined log at |save_file_path| and returns
   // whether file creation is successful.
-  bool GenerateSessionLogOnBlockingPool(const base::FilePath& save_file_path);
+  static bool GenerateSessionLogOnBlockingPool(
+      const base::FilePath& save_file_path,
+      SessionLogData log_data);
+
+  // Call this on the UI thread to safely grab the in-memory data and paths
+  // without any data races.
+  SessionLogData GetSessionLogData() const;
 
   // Ensures DiagnosticsLogController is configured to match the current
   // environment. To be called from DiagnosticsDialog::ShowDialog prior to the
@@ -85,7 +110,7 @@ class ASH_EXPORT DiagnosticsLogController : SessionObserver {
   void RemoveDirectory(const base::FilePath& path);
 
   LoginStatus previous_status_;
-  std::unique_ptr<DiagnosticsBrowserDelegate> delegate_;
+  bool is_initialized_ = false;
   base::FilePath log_base_path_;
   std::unique_ptr<KeyboardInputLog> keyboard_input_log_;
   std::unique_ptr<NetworkingLog> networking_log_;

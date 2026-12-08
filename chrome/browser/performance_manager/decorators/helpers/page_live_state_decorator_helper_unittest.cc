@@ -19,18 +19,15 @@
 #include "content/public/test/web_contents_tester.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "third_party/blink/public/mojom/mediastream/media_stream.mojom.h"
-
 #if BUILDFLAG(IS_ANDROID)
 #include "base/test/scoped_feature_list.h"
 #include "chrome/browser/android/tab_android.h"
-#include "chrome/browser/flags/android/chrome_feature_list.h"
 #include "chrome/browser/ui/android/tab_model/tab_model.h"
 #include "chrome/browser/ui/android/tab_model/tab_model_list.h"
 #include "chrome/browser/ui/android/tab_model/tab_model_observer.h"
 #include "chrome/browser/ui/android/tab_model/tab_model_test_helper.h"
 #include "chrome/test/base/chrome_render_view_host_test_harness.h"
-#else
-#include "chrome/test/base/browser_with_test_window_test.h"
+#include "content/public/common/content_features.h"
 #endif
 
 namespace performance_manager {
@@ -275,9 +272,6 @@ class PageLiveStateDecoratorHelperTabsTest
 };
 
 TEST_F(PageLiveStateDecoratorHelperTabsTest, IsActiveTab) {
-  base::test::ScopedFeatureList scoped_feature_list;
-  scoped_feature_list.InitAndEnableFeature(
-      chrome::android::kProcessRankPolicyAndroid);
   auto helper = std::make_unique<PageLiveStateDecoratorHelper>();
   TestTabModel tab_model(profile());
   TabModelList::AddTabModel(&tab_model);
@@ -290,8 +284,7 @@ TEST_F(PageLiveStateDecoratorHelperTabsTest, IsActiveTab) {
   std::unique_ptr<TabAndroid> tab2 =
       TabAndroid::CreateForTesting(profile(), 2, std::move(web_contents2));
 
-  tab_model.GetObserver()->DidSelectTab(tab1.get(),
-                                        TabModel::TabSelectionType::FROM_USER);
+  tab_model.GetObserver()->DidSelectTab(tab1.get());
 
   testing::TestPageNodeProperty(
       contents1, &PageLiveStateDecorator::Data::GetOrCreateForPageNode,
@@ -300,8 +293,7 @@ TEST_F(PageLiveStateDecoratorHelperTabsTest, IsActiveTab) {
       contents2, &PageLiveStateDecorator::Data::GetOrCreateForPageNode,
       &PageLiveStateDecorator::Data::IsActiveTab, false);
 
-  tab_model.GetObserver()->DidSelectTab(tab2.get(),
-                                        TabModel::TabSelectionType::FROM_USER);
+  tab_model.GetObserver()->DidSelectTab(tab2.get());
 
   testing::TestPageNodeProperty(
       contents1, &PageLiveStateDecorator::Data::GetOrCreateForPageNode,
@@ -312,8 +304,7 @@ TEST_F(PageLiveStateDecoratorHelperTabsTest, IsActiveTab) {
 
   tab_model.GetObserver()->OnFinishingTabClosure(
       tab2.get(), TabModel::TabClosingSource::UNKNOWN);
-  tab_model.GetObserver()->DidSelectTab(tab1.get(),
-                                        TabModel::TabSelectionType::FROM_USER);
+  tab_model.GetObserver()->DidSelectTab(tab1.get());
 
   testing::TestPageNodeProperty(
       contents1, &PageLiveStateDecorator::Data::GetOrCreateForPageNode,
@@ -327,9 +318,6 @@ TEST_F(PageLiveStateDecoratorHelperTabsTest, IsActiveTab) {
 }
 
 TEST_F(PageLiveStateDecoratorHelperTabsTest, IsActiveTabAfterRemoved) {
-  base::test::ScopedFeatureList scoped_feature_list;
-  scoped_feature_list.InitAndEnableFeature(
-      chrome::android::kProcessRankPolicyAndroid);
   auto helper = std::make_unique<PageLiveStateDecoratorHelper>();
   TestTabModel tab_model(profile());
   TabModelList::AddTabModel(&tab_model);
@@ -342,8 +330,7 @@ TEST_F(PageLiveStateDecoratorHelperTabsTest, IsActiveTabAfterRemoved) {
   std::unique_ptr<TabAndroid> tab2 =
       TabAndroid::CreateForTesting(profile(), 2, std::move(web_contents2));
 
-  tab_model.GetObserver()->DidSelectTab(tab1.get(),
-                                        TabModel::TabSelectionType::FROM_USER);
+  tab_model.GetObserver()->DidSelectTab(tab1.get());
 
   testing::TestPageNodeProperty(
       contents1, &PageLiveStateDecorator::Data::GetOrCreateForPageNode,
@@ -352,8 +339,7 @@ TEST_F(PageLiveStateDecoratorHelperTabsTest, IsActiveTabAfterRemoved) {
       contents2, &PageLiveStateDecorator::Data::GetOrCreateForPageNode,
       &PageLiveStateDecorator::Data::IsActiveTab, false);
 
-  tab_model.GetObserver()->DidSelectTab(tab2.get(),
-                                        TabModel::TabSelectionType::FROM_USER);
+  tab_model.GetObserver()->DidSelectTab(tab2.get());
 
   testing::TestPageNodeProperty(
       contents1, &PageLiveStateDecorator::Data::GetOrCreateForPageNode,
@@ -373,8 +359,7 @@ TEST_F(PageLiveStateDecoratorHelperTabsTest, IsActiveTabAfterRemoved) {
   tab2.reset();
 
   // Moving to the tab1 from tab2 does not cause invalid pointer access.
-  tab_model.GetObserver()->DidSelectTab(tab1.get(),
-                                        TabModel::TabSelectionType::FROM_USER);
+  tab_model.GetObserver()->DidSelectTab(tab1.get());
 
   testing::TestPageNodeProperty(
       contents1, &PageLiveStateDecorator::Data::GetOrCreateForPageNode,
@@ -384,9 +369,6 @@ TEST_F(PageLiveStateDecoratorHelperTabsTest, IsActiveTabAfterRemoved) {
 }
 
 TEST_F(PageLiveStateDecoratorHelperTabsTest, IsActiveTabWithMultipleTabModels) {
-  base::test::ScopedFeatureList scoped_feature_list;
-  scoped_feature_list.InitAndEnableFeature(
-      chrome::android::kProcessRankPolicyAndroid);
   auto helper = std::make_unique<PageLiveStateDecoratorHelper>();
   TestTabModel tab_model1(profile());
   TestTabModel tab_model2(profile());
@@ -409,10 +391,8 @@ TEST_F(PageLiveStateDecoratorHelperTabsTest, IsActiveTabWithMultipleTabModels) {
   std::unique_ptr<TabAndroid> tab4 =
       TabAndroid::CreateForTesting(profile(), 4, std::move(web_contents4));
 
-  tab_model1.GetObserver()->DidSelectTab(tab1.get(),
-                                         TabModel::TabSelectionType::FROM_USER);
-  tab_model2.GetObserver()->DidSelectTab(tab4.get(),
-                                         TabModel::TabSelectionType::FROM_USER);
+  tab_model1.GetObserver()->DidSelectTab(tab1.get());
+  tab_model2.GetObserver()->DidSelectTab(tab4.get());
   testing::TestPageNodeProperty(
       contents1, &PageLiveStateDecorator::Data::GetOrCreateForPageNode,
       &PageLiveStateDecorator::Data::IsActiveTab, true);
@@ -426,10 +406,8 @@ TEST_F(PageLiveStateDecoratorHelperTabsTest, IsActiveTabWithMultipleTabModels) {
       contents4, &PageLiveStateDecorator::Data::GetOrCreateForPageNode,
       &PageLiveStateDecorator::Data::IsActiveTab, true);
 
-  tab_model1.GetObserver()->DidSelectTab(tab2.get(),
-                                         TabModel::TabSelectionType::FROM_USER);
-  tab_model2.GetObserver()->DidSelectTab(tab3.get(),
-                                         TabModel::TabSelectionType::FROM_USER);
+  tab_model1.GetObserver()->DidSelectTab(tab2.get());
+  tab_model2.GetObserver()->DidSelectTab(tab3.get());
   testing::TestPageNodeProperty(
       contents1, &PageLiveStateDecorator::Data::GetOrCreateForPageNode,
       &PageLiveStateDecorator::Data::IsActiveTab, false);
@@ -449,9 +427,6 @@ TEST_F(PageLiveStateDecoratorHelperTabsTest, IsActiveTabWithMultipleTabModels) {
 
 TEST_F(PageLiveStateDecoratorHelperTabsTest,
        ActiveTabTrackerAfterTabModelRemoved) {
-  base::test::ScopedFeatureList scoped_feature_list;
-  scoped_feature_list.InitAndEnableFeature(
-      chrome::android::kProcessRankPolicyAndroid);
   auto helper = std::make_unique<PageLiveStateDecoratorHelper>();
   TestTabModel tab_model(profile());
   TabModelList::AddTabModel(&tab_model);
@@ -462,106 +437,27 @@ TEST_F(PageLiveStateDecoratorHelperTabsTest,
 
   EXPECT_FALSE(tab_model.GetObserver());
 }
-#else
-// The behavior tested here isn't yet available on Android
-class PageLiveStateDecoratorHelperTabsTest : public BrowserWithTestWindowTest {
- private:
-  void SetUp() override {
-    BrowserWithTestWindowTest::SetUp();
-    pm_harness_.SetUp();
-    helper_ = std::make_unique<PageLiveStateDecoratorHelper>();
-  }
 
-  void TearDown() override {
-    helper_.reset();
-    pm_harness_.TearDown();
-    BrowserWithTestWindowTest::TearDown();
-  }
+TEST_F(PageLiveStateDecoratorHelperTest, IsDiscardedUpdatedOnAndroid) {
+  base::test::ScopedFeatureList scoped_feature_list(
+      ::features::kWebContentsDiscard);
 
-  PerformanceManagerTestHarnessHelper pm_harness_;
-  std::unique_ptr<PageLiveStateDecoratorHelper> helper_;
-};
+  NavigateAndCommit(GURL("https://www.example.com/"));
+  testing::TestPageNodeProperty(
+      web_contents(), &PageLiveStateDecorator::Data::GetOrCreateForPageNode,
+      &PageLiveStateDecorator::Data::IsDiscarded, false);
 
-TEST_F(PageLiveStateDecoratorHelperTabsTest, IsActiveTab) {
-  // Create a tab, it's associated PageNode should be the active one.
-  AddTab(browser(), GURL("http://foo/1"));
-  content::WebContents* contents =
-      browser()->tab_strip_model()->GetWebContentsAt(0);
+  web_contents()->Discard(base::NullCallback());
   testing::TestPageNodeProperty(
-      contents, &PageLiveStateDecorator::Data::GetOrCreateForPageNode,
-      &PageLiveStateDecorator::Data::IsActiveTab, true);
+      web_contents(), &PageLiveStateDecorator::Data::GetOrCreateForPageNode,
+      &PageLiveStateDecorator::Data::IsDiscarded, true);
 
-  // Create another tab. This immediately makes it the active tab. Note that
-  // `AddTab` inserts in front of the list, so the newly created tab is at index
-  // 0.
-  AddTab(browser(), GURL("http://foo/2"));
-  content::WebContents* other_contents =
-      browser()->tab_strip_model()->GetWebContentsAt(0);
-  EXPECT_NE(contents, other_contents);
+  NavigateAndCommit(GURL("https://www.example.com/reloaded"));
   testing::TestPageNodeProperty(
-      contents, &PageLiveStateDecorator::Data::GetOrCreateForPageNode,
-      &PageLiveStateDecorator::Data::IsActiveTab, false);
-  testing::TestPageNodeProperty(
-      other_contents, &PageLiveStateDecorator::Data::GetOrCreateForPageNode,
-      &PageLiveStateDecorator::Data::IsActiveTab, true);
-
-  // Reactivate the initial tab, the previously active tab is now inactive.
-  browser()->tab_strip_model()->ActivateTabAt(1);
-  testing::TestPageNodeProperty(
-      contents, &PageLiveStateDecorator::Data::GetOrCreateForPageNode,
-      &PageLiveStateDecorator::Data::IsActiveTab, true);
-  testing::TestPageNodeProperty(
-      other_contents, &PageLiveStateDecorator::Data::GetOrCreateForPageNode,
-      &PageLiveStateDecorator::Data::IsActiveTab, false);
-
-  // Deleting a tab automatically makes another one active.
-  browser()->tab_strip_model()->DetachAndDeleteWebContentsAt(1);
-  testing::TestPageNodeProperty(
-      other_contents, &PageLiveStateDecorator::Data::GetOrCreateForPageNode,
-      &PageLiveStateDecorator::Data::IsActiveTab, true);
+      web_contents(), &PageLiveStateDecorator::Data::GetOrCreateForPageNode,
+      &PageLiveStateDecorator::Data::IsDiscarded, false);
 }
 
-TEST_F(PageLiveStateDecoratorHelperTabsTest, IsPinnedTab) {
-  // Create a tab, it's associated PageNode should be the active one.
-  AddTab(browser(), GURL("http://foo/1"));
-  content::WebContents* contents =
-      browser()->tab_strip_model()->GetWebContentsAt(0);
-  testing::TestPageNodeProperty(
-      contents, &PageLiveStateDecorator::Data::GetOrCreateForPageNode,
-      &PageLiveStateDecorator::Data::IsPinnedTab, false);
-
-  browser()->tab_strip_model()->SetTabPinned(0, true);
-  testing::TestPageNodeProperty(
-      contents, &PageLiveStateDecorator::Data::GetOrCreateForPageNode,
-      &PageLiveStateDecorator::Data::IsPinnedTab, true);
-
-  browser()->tab_strip_model()->SetTabPinned(0, false);
-  testing::TestPageNodeProperty(
-      contents, &PageLiveStateDecorator::Data::GetOrCreateForPageNode,
-      &PageLiveStateDecorator::Data::IsPinnedTab, false);
-}
-
-TEST_F(PageLiveStateDecoratorHelperTabsTest, ReplacePinnedTab) {
-  AddTab(browser(), GURL("http://foo/1"));
-  content::WebContents* contents =
-      browser()->tab_strip_model()->GetWebContentsAt(0);
-
-  // Pin tab. Check status.
-  browser()->tab_strip_model()->SetTabPinned(0, true);
-  testing::TestPageNodeProperty(
-      contents, &PageLiveStateDecorator::Data::GetOrCreateForPageNode,
-      &PageLiveStateDecorator::Data::IsPinnedTab, true);
-
-  // Replace with new contents.
-  browser()->tab_strip_model()->DiscardWebContentsAt(
-      0, content::WebContentsTester::CreateTestWebContents(profile(), nullptr));
-
-  // Check pinned status of replaced contents.
-  contents = browser()->tab_strip_model()->GetWebContentsAt(0);
-  testing::TestPageNodeProperty(
-      contents, &PageLiveStateDecorator::Data::GetOrCreateForPageNode,
-      &PageLiveStateDecorator::Data::IsPinnedTab, true);
-}
 #endif  // BUILDFLAG(IS_ANDROID)
 
 }  // namespace performance_manager

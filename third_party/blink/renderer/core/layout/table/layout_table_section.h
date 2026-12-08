@@ -44,8 +44,10 @@ class CORE_EXPORT LayoutTableSection : public LayoutBlock {
 
   void StyleDidChange(StyleDifference diff,
                       const ComputedStyle* old_style,
+                      const ComputedStyle& new_style,
                       const StyleChangeContext&) override;
 
+  LayoutBlock* CreateAnonymousChild() const override;
   LayoutBox* CreateAnonymousBoxWithSameTypeAs(
       const LayoutObject* parent) const override;
 
@@ -91,6 +93,11 @@ class CORE_EXPORT LayoutTableSection : public LayoutBlock {
   bool IsEligibleForSizeContainment() const final {
     NOT_DESTROYED();
     return false;
+  }
+
+  bool CanBeDirectChild(const LayoutObject& child) const override {
+    NOT_DESTROYED();
+    return child.IsTableRow();
   }
 
   bool CanMergeWith(const LayoutBoxModelObject& other) const override {

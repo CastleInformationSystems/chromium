@@ -5,7 +5,9 @@
 #ifndef COMPONENTS_AUTOFILL_CORE_BROWSER_DATA_MODEL_AUTOFILL_AI_ENTITY_TYPE_H_
 #define COMPONENTS_AUTOFILL_CORE_BROWSER_DATA_MODEL_AUTOFILL_AI_ENTITY_TYPE_H_
 
+#include <optional>
 #include <ostream>
+#include <string>
 #include <string_view>
 #include <type_traits>
 #include <utility>
@@ -26,7 +28,7 @@ namespace autofill {
 // "name", "country", "issue date", "expiry date", etc.
 //
 // A specific passport is an entity instance, which has attribute instances with
-// values such "John Doe", "USA", "05/2019", "04/2029", etc.
+// values such as "John Doe", "USA", "05/2019", "04/2029", etc.
 //
 // Entity types are generated at compile time from the schema definition in
 // entity_schema.json.
@@ -83,17 +85,38 @@ class AttributeType final {
 
   constexpr DataType data_type() const;
 
+  // An AttributeType that is supposed to be filled in fields on the web must
+  // have an associated FieldType. Some attributes are metadata and only used,
+  // for example, during suggestion generation; they do not need a FieldType.
+  //
   // There are three kinds of AttributeType / FieldType associations:
-  // - `field_type()` is the one that best describes the full attribute.
-  //   Except for name types, the `field_type()` uniquely identifies the
-  //   AttributeType.
-  // - `field_subtypes()` additionally include more fine-granular ones.
-  //   Except for name types, `field_subtypes() == {field_type}`.
-  //   For name types, `field_subtypes()` includes `NAME_FIRST` etc.
-  // - `storable_field_types()` are the ones that may be physically stored in
-  //   the database. It is a subset of `field_subtypes()`.
-  //   Except for name types, `storable_field_types() == {field_type}`.
-  constexpr FieldType field_type() const;
+  // - field_type() is the FieldType, if any, that best describes the full
+  //   attribute:
+  //   - For most AttributeTypes, there is a 1:1 relationship with a
+  //     FieldType (e.g., kPassportNumber and PASSPORT_NUMBER).
+  //   - For name and ZIP code AttributeTypes, the relationship is n:1 (e.g.,
+  //     kPassportName and kDriversLicenseName both map to NAME_FULL). That is
+  //     because such FieldType predictions are dynamically assigned to
+  //     entities; see DetermineAttributeTypes() for details.
+  //   - For metadata AttributeTypes, there is no corresponding FieldType
+  //     (e.g., kFlightReservationDepartureAirport).
+  // - field_subtypes() may contain, in addition to field_type(), more
+  //   fine-grained FieldTypes (for example, NAME_FIRST).
+  // - storable_field_types() contains the FieldTypes that may be physically
+  //   stored in the database.
+  //
+  // The contract for the three functions is as follows:
+  // - field_type() uniquely identifies the AttributeType except if it is
+  //   NAME_FULL or std::nullopt.
+  // - If field_type() is not std::nullopt:
+  //   - field_subtypes() contains field_type().
+  //   - storable_field_types() contains field_type().
+  //   - storable_field_types() is a subset of field_subtypes().
+  // - If field_type() is std::nullopt:
+  //   - field_subtypes() is empty.
+  //   - storable_field_types() is {UNKNOWN_TYPE} so that data can be persisted
+  //     in the database under this type.
+  constexpr std::optional<FieldType> field_type() const;
   constexpr FieldTypeSet field_subtypes() const;
   FieldTypeSet storable_field_types(EntityTablePassKey pass_key) const;
 
@@ -155,6 +178,7 @@ constexpr AttributeType::DataType AttributeType::data_type() const {
     case AttributeTypeName::kOrderDate:
     case AttributeTypeName::kPassportExpirationDate:
     case AttributeTypeName::kPassportIssueDate:
+    case AttributeTypeName::kShipmentShippedDate:
       return DataType::kDate;
     case AttributeTypeName::kDriversLicenseState:
     case AttributeTypeName::kVehiclePlateState:
@@ -167,7 +191,6 @@ constexpr AttributeType::DataType AttributeType::data_type() const {
     case AttributeTypeName::kFlightReservationArrivalAirport:
     case AttributeTypeName::kKnownTravelerNumberNumber:
     case AttributeTypeName::kOrderAccount:
-    case AttributeTypeName::kOrderGrandTotal:
     case AttributeTypeName::kOrderId:
     case AttributeTypeName::kOrderMerchantDomain:
     case AttributeTypeName::kOrderMerchantName:
@@ -175,6 +198,12 @@ constexpr AttributeType::DataType AttributeType::data_type() const {
     case AttributeTypeName::kNationalIdCardNumber:
     case AttributeTypeName::kPassportNumber:
     case AttributeTypeName::kRedressNumberNumber:
+    case AttributeTypeName::kShipmentCarrierName:
+    case AttributeTypeName::kShipmentCarrierDomain:
+    case AttributeTypeName::kShipmentTrackingNumber:
+    case AttributeTypeName::kShipmentDeliveryZipCode:
+    case AttributeTypeName::kShipmentMerchantName:
+    case AttributeTypeName::kShipmentProductNames:
     case AttributeTypeName::kVehiclePlateNumber:
     case AttributeTypeName::kVehicleVin:
     case AttributeTypeName::kVehicleMake:
@@ -185,7 +214,7 @@ constexpr AttributeType::DataType AttributeType::data_type() const {
   NOTREACHED();
 }
 
-constexpr FieldType AttributeType::field_type() const {
+constexpr std::optional<FieldType> AttributeType::field_type() const {
   switch (name_) {
     case AttributeTypeName::kDriversLicenseName:
       return NAME_FULL;
@@ -232,19 +261,17 @@ constexpr FieldType AttributeType::field_type() const {
       return NATIONAL_ID_CARD_EXPIRATION_DATE;
 
     case AttributeTypeName::kOrderAccount:
-      return ORDER_ACCOUNT;
+      return EMAIL_ADDRESS;
     case AttributeTypeName::kOrderDate:
       return ORDER_DATE;
-    case AttributeTypeName::kOrderGrandTotal:
-      return ORDER_GRAND_TOTAL;
     case AttributeTypeName::kOrderId:
       return ORDER_ID;
     case AttributeTypeName::kOrderMerchantDomain:
-      return ORDER_MERCHANT_DOMAIN;
+      return std::nullopt;
     case AttributeTypeName::kOrderMerchantName:
       return ORDER_MERCHANT_NAME;
     case AttributeTypeName::kOrderProductNames:
-      return ORDER_PRODUCT_NAMES;
+      return std::nullopt;
 
     case AttributeTypeName::kPassportName:
       return NAME_FULL;
@@ -261,6 +288,19 @@ constexpr FieldType AttributeType::field_type() const {
       return REDRESS_NUMBER;
     case AttributeTypeName::kRedressNumberName:
       return NAME_FULL;
+
+    case AttributeTypeName::kShipmentCarrierName:
+      return std::nullopt;
+    case AttributeTypeName::kShipmentCarrierDomain:
+      return std::nullopt;
+    case AttributeTypeName::kShipmentTrackingNumber:
+      return SHIPMENT_TRACKING_NUMBER;
+    case AttributeTypeName::kShipmentDeliveryZipCode:
+      return ADDRESS_HOME_ZIP;
+    case AttributeTypeName::kShipmentShippedDate:
+    case AttributeTypeName::kShipmentMerchantName:
+    case AttributeTypeName::kShipmentProductNames:
+      return std::nullopt;
 
     case AttributeTypeName::kVehicleOwner:
       return NAME_FULL;
@@ -284,7 +324,10 @@ constexpr FieldTypeSet AttributeType::field_subtypes() const {
   if (data_type() == DataType::kName) {
     return FieldTypesOfGroup(FieldTypeGroup::kName);
   }
-  return {field_type()};
+  if (field_type()) {
+    return {*field_type()};
+  }
+  return {};
 }
 
 template <>
@@ -368,13 +411,18 @@ class EntityType final {
   base::span<const DenseSet<AttributeType>> required_fields() const;
 
   // An import constraint is a precondition for importing an EntityInstance on
-  // form submission: it is a set of attributes all of which the instance must
-  // set.
-  // At least one of the import constraints must be satisfied.
+  // form submission or from 1P sources: it is a set of attributes all of which
+  // the instance must set.
+  // If no import constraints are specified, constraints are trivially met.
+  // Otherwise, at least one of the import constraints must be satisfied.
   //
   // For example, for a passport the import constraints may be {number} and
   // {name, country}. Then it suffices for an instances to define either the
   // number or both the name and country.
+  //
+  // Any EntityInstance created automatically on form submission or from 1P
+  // sources must satisfy these constraints. EntityInstances created manually by
+  // the user in settings are exempt.
   //
   // Defined in entity_type_funcs.cc generated by transpile_entity_schema.py.
   base::span<const DenseSet<AttributeType>> import_constraints() const;
@@ -428,11 +476,12 @@ class EntityType final {
 
   // Indicates if the entity is read only.
   //
-  // Read only entities cannot be updated nor created in Chrome settings.
-  // If the flag is set to `true`, `import_constraints`, `merge_constraints`
-  // and `strike_keys` must be empty - this is validated during schema
-  // transpilation. This implies the entity cannot be imported or updated from
-  // forms. The entity might be ingested from external data source, like Wallet.
+  // Read only entities cannot be updated nor created in Chrome settings, and
+  // cannot be imported or updated on form submission.
+  // The entity might be ingested from an external data source, like Wallet.
+  //
+  // If the flag is set to `true`, `strike_keys` must be empty - this is
+  // validated during schema transpilation.
   //
   // Defined in entity_type_funcs.cc generated by transpile_entity_schema.py.
   bool read_only() const;

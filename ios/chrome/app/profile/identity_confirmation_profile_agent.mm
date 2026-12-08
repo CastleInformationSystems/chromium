@@ -15,12 +15,10 @@
 #import "ios/chrome/browser/ntp/model/new_tab_page_tab_helper.h"
 #import "ios/chrome/browser/ntp/ui_bundled/new_tab_page_feature.h"
 #import "ios/chrome/browser/policy/ui_bundled/management_util.h"
-#import "ios/chrome/browser/shared/coordinator/scene/scene_controller.h"
 #import "ios/chrome/browser/shared/coordinator/scene/scene_state.h"
 #import "ios/chrome/browser/shared/coordinator/scene/scene_state_observer.h"
 #import "ios/chrome/browser/shared/model/application_context/application_context.h"
 #import "ios/chrome/browser/shared/model/browser/browser.h"
-#import "ios/chrome/browser/shared/model/browser/browser_provider.h"
 #import "ios/chrome/browser/shared/model/browser/browser_provider_interface.h"
 #import "ios/chrome/browser/shared/model/prefs/pref_names.h"
 #import "ios/chrome/browser/shared/model/profile/profile_ios.h"
@@ -56,9 +54,8 @@
   }
   id<BrowserProviderInterface> providerInterface =
       self.profileState.foregroundActiveScene.browserProviderInterface;
-  id<BrowserProvider> presentingInterface =
-      providerInterface.currentBrowserProvider;
-  if (presentingInterface != providerInterface.mainBrowserProvider) {
+  Browser* presentingBrowser = providerInterface.currentBrowser;
+  if (presentingBrowser != providerInterface.mainBrowser) {
     return;
   }
 
@@ -73,8 +70,7 @@
     case SceneActivationLevelForegroundActive:
       if (!_foregroundActiveEventAlreadyHandled) {
         [self
-            maybeShowIdentityConfirmationSnackbarWithBrowser:presentingInterface
-                                                                 .browser];
+            maybeShowIdentityConfirmationSnackbarWithBrowser:presentingBrowser];
         _foregroundActiveEventAlreadyHandled = YES;
       }
       break;
@@ -93,17 +89,15 @@
 
   id<BrowserProviderInterface> providerInterface =
       profileState.foregroundActiveScene.browserProviderInterface;
-  id<BrowserProvider> presentingInterface =
-      providerInterface.currentBrowserProvider;
-  if (presentingInterface != providerInterface.mainBrowserProvider) {
+  Browser* presentingBrowser = providerInterface.currentBrowser;
+  if (presentingBrowser != providerInterface.mainBrowser) {
     return;
   }
 
   if (!_foregroundActiveEventAlreadyHandled) {
     // In case of having a foregroundActiveScene before reaching an
     // ProfileInitStage::kFinal, this will be the fallback to show the snackbar.
-    [self maybeShowIdentityConfirmationSnackbarWithBrowser:presentingInterface
-                                                               .browser];
+    [self maybeShowIdentityConfirmationSnackbarWithBrowser:presentingBrowser];
     _foregroundActiveEventAlreadyHandled = YES;
   }
 }
@@ -144,8 +138,7 @@ enum class IdentityConfirmationSnackbarDecision {
   ProfileIOS* profile = browser->GetProfile();
   AuthenticationService* authenticationService =
       AuthenticationServiceFactory::GetForProfile(profile);
-  if (!authenticationService->HasPrimaryIdentity(
-          signin::ConsentLevel::kSignin)) {
+  if (!authenticationService->HasPrimaryIdentity()) {
     // As the user is signed-out, don’t show the identity snackbar.
     return IdentityConfirmationSnackbarDecision::kDontShowNoAccount;
   }
@@ -159,8 +152,7 @@ enum class IdentityConfirmationSnackbarDecision {
   }
 
   // For non-managed accounts, show the snackbar only on top of Bling Start.
-  if (!authenticationService->HasPrimaryIdentityManaged(
-          signin::ConsentLevel::kSignin) &&
+  if (!authenticationService->HasPrimaryIdentityManaged() &&
       ![self isStartSurfaceWithBrowser:browser]) {
     return IdentityConfirmationSnackbarDecision::kDontShowNotOnStartPage;
   }
@@ -227,8 +219,8 @@ enum class IdentityConfirmationSnackbarDecision {
   AuthenticationService* authenticationService =
       AuthenticationServiceFactory::GetForProfile(profile);
   id<SystemIdentity> systemIdentity =
-      authenticationService->GetPrimaryIdentity(signin::ConsentLevel::kSignin);
-  CHECK(systemIdentity, base::NotFatalUntil::M151);
+      authenticationService->GetPrimaryIdentity();
+  CHECK(systemIdentity);
 
   SnackbarMessage* message =
       CreateIdentitySnackbarMessage(systemIdentity, browser);

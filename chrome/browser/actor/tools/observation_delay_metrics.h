@@ -15,7 +15,13 @@ namespace actor {
 extern const char
     kActorObservationDelayStateDurationWaitForPageStabilityMetricName[];
 extern const char
+    kActorObservationDelayStateDurationWaitForFederatedLoginMetricName[];
+extern const char
     kActorObservationDelayStateDurationWaitForLoadCompletionMetricName[];
+extern const char
+    kActorObservationDelayStateDurationWaitForScriptToolsMetricName[];
+extern const char
+    kActorObservationDelayStateDurationWaitForPdfLoadCompletionMetricName[];
 extern const char
     kActorObservationDelayStateDurationWaitForVisualStateUpdateMetricName[];
 extern const char
@@ -36,7 +42,13 @@ class ObservationDelayMetrics {
 
   void OnPageStable();
 
+  void OnFederatedLoginRequestComplete();
+
   void OnLoadCompleted();
+
+  void OnScriptToolsReady();
+
+  void OnPdfLoadCompleted();
 
   void OnVisualStateUpdated();
 
@@ -60,8 +72,17 @@ class ObservationDelayMetrics {
   // The duration waiting for page stability.
   StateDuration wait_for_page_stability_;
 
+  // The duration waiting for a federated login request.
+  StateDuration wait_for_federated_login_;
+
   // The duration waiting for page loading.
   StateDuration wait_for_load_completion_;
+
+  // The duration waiting for the page to finish registering script tools.
+  StateDuration wait_for_script_tools_;
+
+  // The duration waiting for PDF document loading.
+  StateDuration wait_for_pdf_load_completion_;
 
   // The duration waiting for autofill predictions.
   StateDuration wait_for_autofill_predictions_;

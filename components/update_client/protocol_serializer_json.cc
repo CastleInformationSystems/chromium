@@ -18,11 +18,6 @@
 
 namespace update_client {
 
-namespace switches {
-const char kComponentUpdaterCompatProtocols[] =
-    "component-updater-compat-protocols";
-}  // namespace switches
-
 std::string ProtocolSerializerJSON::Serialize(
     const protocol_request::Request& request) const {
   base::DictValue root_node;
@@ -89,6 +84,9 @@ std::string ProtocolSerializerJSON::Serialize(
   }
   if (!request.os.service_pack.empty()) {
     os_node.Set("sp", request.os.service_pack);
+  }
+  if (!request.os.device_form_factor.empty()) {
+    os_node.Set("deviceformfactor", request.os.device_form_factor);
   }
   request_node.Set("os", std::move(os_node));
 

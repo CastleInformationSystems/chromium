@@ -5,18 +5,23 @@
 #include "components/optimization_guide/core/model_execution/android/model_broker_android.h"
 
 #include <memory>
+#include <optional>
 #include <utility>
 
+#include "base/barrier_closure.h"
+#include "base/check.h"
+#include "base/containers/flat_set.h"
 #include "base/feature_list.h"
 #include "base/functional/bind.h"
-#include "components/optimization_guide/core/model_execution/model_execution_util.h"
+#include "base/token.h"
+#include "build/branding_buildflags.h"
+#include "components/optimization_guide/core/model_execution/android/android_manifest.h"
 #include "components/optimization_guide/core/model_execution/on_device_features.h"
-#include "components/optimization_guide/core/model_execution/on_device_model_adaptation_loader.h"
-#include "components/optimization_guide/core/model_execution/on_device_model_component.h"
+#include "components/optimization_guide/core/model_execution/on_device_model_download_progress_manager.h"
 #include "components/optimization_guide/core/model_execution/on_device_model_feature_adapter.h"
+#include "components/optimization_guide/core/model_execution/on_device_prefs.h"
 #include "components/optimization_guide/core/optimization_guide_features.h"
 #include "components/optimization_guide/proto/model_quality_metadata.pb.h"
-#include "components/optimization_guide/proto/text_safety_model_metadata.pb.h"
 #include "components/optimization_guide/public/mojom/model_broker.mojom.h"
 #include "services/on_device_model/android/backend_model_impl_android.h"
 #include "services/on_device_model/android/downloader_params.mojom.h"
@@ -32,26 +37,60 @@ namespace {
 using BaseModelSpec = on_device_model::ModelDownloaderAndroid::BaseModelSpec;
 using DownloadFailureReason =
     on_device_model::ModelDownloaderAndroid::DownloadFailureReason;
+using ModelStatus = on_device_model::ModelDownloaderAndroid::ModelStatus;
+using AICoreFeature = proto::ModelExecutionFeature;
+
+// Returns the AICore feature for the given OnDeviceFeature, or std::nullopt if
+// the feature is not supported on Android via AICore. Each supported feature is
+// gated by a BASE_FEATURE flag defined below. To enable a new
+// Android-supported feature, add a case here.
+std::optional<AICoreFeature> GetAICoreFeatureFor(
+    mojom::OnDeviceFeature feature) {
+  switch (feature) {
+    // The kSummarize on-device feature currently uses AICore Prompt feature
+    // serving model execution on Android.
+    case mojom::OnDeviceFeature::kSummarize:
+    case mojom::OnDeviceFeature::kPromptApi:
+      if (base::FeatureList::IsEnabled(features::kAICorePrompt)) {
+        return proto::MODEL_EXECUTION_FEATURE_PROMPT_API;
+      }
+      break;
+    case mojom::OnDeviceFeature::kScamDetection:
+      if (base::FeatureList::IsEnabled(features::kAICoreScamDetection)) {
+        return proto::MODEL_EXECUTION_FEATURE_SCAM_DETECTION;
+      }
+      break;
+    case mojom::OnDeviceFeature::kTest:
+      if (base::FeatureList::IsEnabled(features::kAICoreTest)) {
+        return proto::MODEL_EXECUTION_FEATURE_TEST;
+      }
+      break;
+    default:
+      break;
+  }
+  return std::nullopt;
+}
 
 bool IsModelAllowed(PrefService* local_state) {
   return features::IsOnDeviceExecutionEnabled() &&
-         optimization_guide::
+         model_execution::prefs::
                  GetGenAILocalFoundationalModelEnterprisePolicySettings(
                      local_state) ==
              model_execution::prefs::
                  GenAILocalFoundationalModelEnterprisePolicySettings::kAllowed;
 }
 
-proto::OnDeviceModelVersions GetModelVersions(const OnDeviceBaseModelSpec& spec,
-                                              int64_t adaptation_version) {
+proto::OnDeviceModelVersions GetModelVersions(const BaseModelSpec& spec) {
   proto::OnDeviceModelVersions versions;
   auto* on_device_model_version =
       versions.mutable_on_device_model_service_version();
-  on_device_model_version->set_model_adaptation_version(adaptation_version);
+  // Manifest configs do not have a downloaded adaptation version. Use 0 to
+  // preserve the existing ModelSolutionConfig version shape.
+  on_device_model_version->set_model_adaptation_version(0);
   auto* base_model_metadata =
       on_device_model_version->mutable_on_device_base_model_metadata();
-  base_model_metadata->set_base_model_name(spec.model_name);
-  base_model_metadata->set_base_model_version(spec.model_version);
+  base_model_metadata->set_base_model_name(spec.name);
+  base_model_metadata->set_base_model_version(spec.version);
   return versions;
 }
 
@@ -68,66 +107,91 @@ bool RequirePersistentModeForFeature(mojom::OnDeviceFeature feature) {
   }
 }
 
+on_device_model::Capabilities AICoreModelCapabilities() {
+  // AICore interface supports image input but doesn't support audio input.
+  // Ideally the capabilities should be queried from AICore, but AICore doesn't
+  // provide an API for this yet, so we hardcode them here based on AICore
+  // documentation.
+  return {on_device_model::CapabilityFlags::kImageInput};
+}
+
+OnDeviceModelEligibilityReason GetEligibilityReasonForModelStatus(
+    ModelStatus status) {
+  switch (status) {
+    // The device is not eligible to have the on-device model capability.
+    // Return kModelNotEligible to indicate the ineligibility specifically.
+    case ModelStatus::kUnavailable:
+      return OnDeviceModelEligibilityReason::kModelNotEligible;
+    // The model is not yet available but can be downloaded. Return
+    // kNoOnDeviceFeatureUsed which may prompt the caller to trigger the
+    // download.
+    case ModelStatus::kDownloadable:
+      return OnDeviceModelEligibilityReason::kNoOnDeviceFeatureUsed;
+    // The model downloading is in progress but not completed. Return
+    // kModelToBeInstalled to indicate the model is on the way.
+    case ModelStatus::kDownloading:
+      return OnDeviceModelEligibilityReason::kModelToBeInstalled;
+    // CheckStatus does not return the model specification, so report pending
+    // until StartDownload supplies it.
+    case ModelStatus::kAvailable:
+      return OnDeviceModelEligibilityReason::kModelToBeInstalled;
+    // The backend API is not constructed. This usually happens in
+    // Chrome-branded builds that do not check model status via MLKit. Callers
+    // must bypass eligibility mapping and use the normal download path.
+    case ModelStatus::kApiNotAvailable:
+      NOTREACHED();
+  }
+}
+
 class SolutionImpl : public ModelBrokerImpl::Solution {
  public:
   SolutionImpl(base::WeakPtr<ModelBrokerAndroid> parent,
                scoped_refptr<const OnDeviceModelFeatureAdapter> adapter,
-               const OnDeviceBaseModelSpec& spec,
-               int64_t adaptation_version);
+               const BaseModelSpec& spec,
+               base::Token manifest_id);
   ~SolutionImpl() override;
 
  private:
   // ModelBrokerImpl::Solution:
   bool IsValid() const override;
   mojom::ModelSolutionConfigPtr MakeConfig() const override;
-  const OnDeviceModelFeatureAdapter* GetAdapter() const override;
 
   // mojom::ModelSolution
   void CreateSession(
       mojo::PendingReceiver<on_device_model::mojom::Session> pending,
       on_device_model::mojom::SessionParamsPtr params) override;
-  void CreateTextSafetySession(
-      mojo::PendingReceiver<on_device_model::mojom::TextSafetySession> pending)
-      override;
   void ReportHealthyCompletion() override;
 
   base::WeakPtr<ModelBrokerAndroid> parent_;
   scoped_refptr<const OnDeviceModelFeatureAdapter> adapter_;
-  const OnDeviceBaseModelSpec spec_;
-  const int64_t adaptation_version_;
+  const BaseModelSpec spec_;
+  const base::Token manifest_id_;
 };
 
 SolutionImpl::SolutionImpl(
     base::WeakPtr<ModelBrokerAndroid> parent,
     scoped_refptr<const OnDeviceModelFeatureAdapter> adapter,
-    const OnDeviceBaseModelSpec& spec,
-    int64_t adaptation_version)
+    const BaseModelSpec& spec,
+    base::Token manifest_id)
     : parent_(std::move(parent)),
       adapter_(std::move(adapter)),
       spec_(spec),
-      adaptation_version_(adaptation_version) {}
+      manifest_id_(manifest_id) {}
 SolutionImpl::~SolutionImpl() = default;
 
 bool SolutionImpl::IsValid() const {
+  // Solutions become stale when the broker selects a different manifest.
   // TODO: crbug.com/441578339 - Implement.
   // Ensure parent_'s model is compatible with the adapter.
-  return !!parent_;
+  return parent_ && parent_->IsManifestActive(manifest_id_);
 }
 
 mojom::ModelSolutionConfigPtr SolutionImpl::MakeConfig() const {
   auto config = mojom::ModelSolutionConfig::New();
   config->feature_config = mojo_base::ProtoWrapper(adapter_->config());
-  config->model_versions =
-      mojo_base::ProtoWrapper(GetModelVersions(spec_, adaptation_version_));
-  config->max_tokens = adapter_->GetTokenLimits().max_tokens;
-  // TODO: crbug.com/442914748 - Add safety config.
-  config->text_safety_config =
-      mojo_base::ProtoWrapper(proto::FeatureTextSafetyConfiguration());
+  config->model_versions = mojo_base::ProtoWrapper(GetModelVersions(spec_));
+  config->model_capabilities = AICoreModelCapabilities();
   return config;
-}
-
-const OnDeviceModelFeatureAdapter* SolutionImpl::GetAdapter() const {
-  return adapter_.get();
 }
 
 void SolutionImpl::CreateSession(
@@ -139,11 +203,6 @@ void SolutionImpl::CreateSession(
   }
 }
 
-void SolutionImpl::CreateTextSafetySession(
-    mojo::PendingReceiver<on_device_model::mojom::TextSafetySession> pending) {
-  // TODO: crbug.com/442914748 - Implement (can be a no-op initially).
-}
-
 void SolutionImpl::ReportHealthyCompletion() {
   // TODO: crbug.com/441578339 - Implement (this could potentially do nothing).
 }
@@ -151,6 +210,18 @@ void SolutionImpl::ReportHealthyCompletion() {
 }  // namespace
 
 namespace features {
+// kAICorePrompt is not yet implemented in Chrome-branded builds, so disable it
+// there to avoid assertion failures, while kAICoreScamDetection is only
+// available in Chrome-branded builds, so disable it in non-Chrome-branded
+// builds.
+#if BUILDFLAG(GOOGLE_CHROME_BRANDING)
+BASE_FEATURE(kAICorePrompt, base::FEATURE_DISABLED_BY_DEFAULT);
+BASE_FEATURE(kAICoreScamDetection, base::FEATURE_ENABLED_BY_DEFAULT);
+#else
+BASE_FEATURE(kAICorePrompt, base::FEATURE_ENABLED_BY_DEFAULT);
+BASE_FEATURE(kAICoreScamDetection, base::FEATURE_DISABLED_BY_DEFAULT);
+#endif
+BASE_FEATURE(kAICoreTest, base::FEATURE_DISABLED_BY_DEFAULT);
 BASE_FEATURE(kRequirePersistentModeForScamDetection,
              base::FEATURE_DISABLED_BY_DEFAULT);
 }  // namespace features
@@ -168,28 +239,33 @@ class ModelBrokerAndroid::SolutionFactory final
   explicit SolutionFactory(ModelBrokerAndroid& parent);
   ~SolutionFactory() override;
 
-  // Updates model availability for all features, e.g. for a change in a shared
-  // asset like a safety config.
+  // Checks the AICore model status for all enabled features. Calls
+  // |done_callback| when all status checks complete.
+  void CheckModelStatus(base::OnceClosure done_callback);
+
+  // Updates model availability for all features.
   void UpdateSolutionProviders();
   // Updates model availability for one feature.
   void UpdateSolutionProvider(mojom::OnDeviceFeature feature);
 
  private:
   // UsageTracker::Observer
-  void OnDeviceEligibleFeatureFirstUsed(
-      mojom::OnDeviceFeature feature) override;
+  void OnPriorityIncrease(const std::string& use_case_name,
+                          UsageTracker::Priority previous_priority) override;
 
   // Asks AICore to download the base model.
   void MaybeStartDownload(mojom::OnDeviceFeature feature);
 
   // Called when an AICore model was found (or not supported).
   void OnAICoreModelUpdated(
-      mojom::OnDeviceFeature feature,
+      AICoreFeature aicore_feature,
       base::expected<BaseModelSpec, DownloadFailureReason> result);
 
-  // Updates the model adaptation for the feature.
-  void MaybeUpdateModelAdaptation(mojom::OnDeviceFeature feature,
-                                  MaybeAdaptationMetadata adaptation_metadata);
+  // Called when CheckStatus completes. Calls |barrier_done_callback| when
+  // finished.
+  void OnAICoreModelStatusChecked(AICoreFeature aicore_feature,
+                                  base::OnceClosure barrier_done_callback,
+                                  ModelStatus status);
 
   // Constructs a solution for the feature.
   ModelBrokerImpl::MaybeSolution MakeSolution(mojom::OnDeviceFeature feature);
@@ -197,38 +273,35 @@ class ModelBrokerAndroid::SolutionFactory final
   // The broker that owns |this|.
   raw_ref<ModelBrokerAndroid> parent_;
 
-  // Current registrations to fetch adaptation assets.
-  AdaptationLoaderMap loader_map_;
-
-  // The current model adaptation assets.
-  AdaptationMetadataMap adaptation_metadata_;
-
-  // The base model spec for each feature. This is set when the base model is
-  // downloaded.
-  absl::flat_hash_map<mojom::OnDeviceFeature, OnDeviceBaseModelSpec>
+  // Holds the model spec for each available AICore feature, or an eligibility
+  // reason if the spec is not available.
+  absl::flat_hash_map<
+      AICoreFeature,
+      base::expected<BaseModelSpec, OnDeviceModelEligibilityReason>>
       base_model_specs_;
 
-  // Map from feature to the downloader for the base model. The downloader is
-  // not null if and only if a download is ongoing.
-  absl::flat_hash_map<mojom::OnDeviceFeature,
+  // Map from AICore feature to the downloader for the base model. The
+  // downloader is not null if and only if a download is ongoing.
+  absl::flat_hash_map<AICoreFeature,
                       std::unique_ptr<on_device_model::ModelDownloaderAndroid>>
       model_downloaders_;
+
+  // Downloaders for ongoing check status calls.
+  absl::flat_hash_map<AICoreFeature,
+                      std::unique_ptr<on_device_model::ModelDownloaderAndroid>>
+      status_checkers_;
 
   base::WeakPtrFactory<ModelBrokerAndroid::SolutionFactory> weak_ptr_factory_{
       this};
 };
 
 ModelBrokerAndroid::SolutionFactory::SolutionFactory(ModelBrokerAndroid& parent)
-    : parent_(parent),
-      loader_map_(
-          *parent.model_provider_,
-          base::BindRepeating(&SolutionFactory::MaybeUpdateModelAdaptation,
-                              base::Unretained(this))) {
+    : parent_(parent) {
   parent_->usage_tracker_.AddObserver(this);
   // Start model downloads for recently used features
   for (auto feature : OnDeviceFeatureSet::All()) {
-    if (parent_->usage_tracker_.WasOnDeviceEligibleFeatureRecentlyUsed(
-            feature)) {
+    if (parent_->usage_tracker_.GetPriority(ToUseCaseName(feature)) >=
+        UsageTracker::Priority::kBestEffort) {
       MaybeStartDownload(feature);
     }
   }
@@ -237,60 +310,79 @@ ModelBrokerAndroid::SolutionFactory::~SolutionFactory() {
   parent_->usage_tracker_.RemoveObserver(this);
 }
 
-void ModelBrokerAndroid::SolutionFactory::OnDeviceEligibleFeatureFirstUsed(
-    mojom::OnDeviceFeature feature) {
-  MaybeStartDownload(feature);
+void ModelBrokerAndroid::SolutionFactory::OnPriorityIncrease(
+    const std::string& use_case_name,
+    UsageTracker::Priority previous_priority) {
+  if (previous_priority >= UsageTracker::Priority::kBestEffort) {
+    return;
+  }
+  auto feature = GetFeatureForUseCase(use_case_name);
+  if (!feature) {
+    return;
+  }
+
+  MaybeStartDownload(*feature);
 }
 
 void ModelBrokerAndroid::SolutionFactory::MaybeStartDownload(
     mojom::OnDeviceFeature feature) {
   if (!IsModelAllowed(&(*parent_->local_state_))) {
-    MaybeUpdateModelAdaptation(
-        feature, base::unexpected(AdaptationUnavailability::kNotSupported));
+    // Refresh availability since MakeSolution evaluates policy directly.
+    UpdateSolutionProvider(feature);
     return;
   }
-  // If there is an ongoing download, do nothing.
-  if (model_downloaders_.contains(feature)) {
+
+  const auto aicore_feature = GetAICoreFeatureFor(feature);
+  if (!aicore_feature) {
+    return;
+  }
+
+  // If there is an ongoing download for this AICore feature, do nothing.
+  if (model_downloaders_.contains(*aicore_feature)) {
     return;
   }
   auto params = on_device_model::mojom::DownloaderParams::New();
   params->require_persistent_mode = RequirePersistentModeForFeature(feature);
-  model_downloaders_[feature] =
+  auto [it, inserted] = model_downloaders_.emplace(
+      *aicore_feature,
       std::make_unique<on_device_model::ModelDownloaderAndroid>(
-          ToModelExecutionFeatureProto(feature), std::move(params));
-  model_downloaders_[feature]->StartDownload(
+          *aicore_feature, std::move(params)));
+  CHECK(inserted);
+  auto& downloader = it->second;
+  downloader->StartDownload(
       base::BindOnce(&SolutionFactory::OnAICoreModelUpdated,
-                     weak_ptr_factory_.GetWeakPtr(), feature));
+                     weak_ptr_factory_.GetWeakPtr(), *aicore_feature),
+      base::BindRepeating(&ModelBrokerAndroid::OnDownloadProgressUpdated,
+                          parent_->weak_ptr_factory_.GetWeakPtr()));
   UpdateSolutionProvider(feature);
 }
 
 void ModelBrokerAndroid::SolutionFactory::OnAICoreModelUpdated(
-    mojom::OnDeviceFeature feature,
+    AICoreFeature aicore_feature,
     base::expected<BaseModelSpec, DownloadFailureReason> result) {
   // The download has completed, so the downloader can be removed.
-  model_downloaders_.erase(feature);
+  model_downloaders_.erase(aicore_feature);
   if (result.has_value()) {
-    // Performance hint is not supported on Android.
-    OnDeviceBaseModelSpec spec{
-        result->name, result->version,
-        proto::ON_DEVICE_MODEL_PERFORMANCE_HINT_UNSPECIFIED};
-    base_model_specs_.insert_or_assign(feature, spec);
-    loader_map_.MaybeRegisterModelDownload(
-        feature, spec,
-        parent_->usage_tracker_.WasOnDeviceEligibleFeatureRecentlyUsed(
-            feature));
+    parent_->model_already_downloaded_ = true;
+    parent_->has_active_download_progress_ = false;
+    base_model_specs_.insert_or_assign(aicore_feature, *result);
   } else {
-    MaybeUpdateModelAdaptation(
-        feature, base::unexpected(AdaptationUnavailability::kNotSupported));
+    // ModelDownloaderAndroid already records the backend-specific failure
+    // reason. The broker exposes a stable user-facing availability state, so
+    // collapse download failures to a terminal result that completes pending
+    // session requests.
+    base_model_specs_.insert_or_assign(
+        aicore_feature,
+        base::unexpected(OnDeviceModelEligibilityReason::kModelNotEligible));
   }
-}
-
-void ModelBrokerAndroid::SolutionFactory::MaybeUpdateModelAdaptation(
-    mojom::OnDeviceFeature feature,
-    MaybeAdaptationMetadata adaptation_metadata) {
-  if (adaptation_metadata_.MaybeUpdate(feature,
-                                       std::move(adaptation_metadata))) {
-    UpdateSolutionProvider(feature);
+  // Update all features that share the same AICore feature, since multiple
+  // mojom::OnDeviceFeature values may map to the same underlying model (e.g.
+  // kSummarize and kPromptApi may both map to
+  // MODEL_EXECUTION_FEATURE_PROMPT_API).
+  for (auto f : OnDeviceFeatureSet::All()) {
+    if (GetAICoreFeatureFor(f) == aicore_feature) {
+      UpdateSolutionProvider(f);
+    }
   }
 }
 
@@ -308,44 +400,160 @@ void ModelBrokerAndroid::SolutionFactory::UpdateSolutionProvider(
 ModelBrokerImpl::MaybeSolution
 ModelBrokerAndroid::SolutionFactory::MakeSolution(
     mojom::OnDeviceFeature feature) {
-  // Check feature config.
-  MaybeAdaptationMetadata metadata = adaptation_metadata_.Get(feature);
-  if (!metadata.has_value()) {
-    if (metadata.error() == AdaptationUnavailability::kNotSupported) {
-      return base::unexpected(
-          OnDeviceModelEligibilityReason::kModelAdaptationNotAvailable);
-    }
+  const auto aicore_feature = GetAICoreFeatureFor(feature);
+  if (!aicore_feature) {
+    return base::unexpected(
+        OnDeviceModelEligibilityReason::kFeatureExecutionNotEnabled);
+  }
+
+  if (!IsModelAllowed(&(*parent_->local_state_))) {
+    return base::unexpected(OnDeviceModelEligibilityReason::kFeatureNotEnabled);
+  }
+
+  auto spec_it = base_model_specs_.find(*aicore_feature);
+
+  // No spec or status record yet.
+  if (spec_it == base_model_specs_.end()) {
+    return base::unexpected(OnDeviceModelEligibilityReason::kValidationPending);
+  }
+
+  // Check base model availability.
+  if (!spec_it->second.has_value()) {
+    return base::unexpected(spec_it->second.error());
+  }
+
+  // EnsureSolutionFactory initializes the manifest before constructing the
+  // factory. Add a CHECK to ensure the manifest exists.
+  CHECK(parent_->manifest_);
+  auto adapter = parent_->manifest_->SelectConfig(feature);
+  if (!adapter) {
     return base::unexpected(
         OnDeviceModelEligibilityReason::kConfigNotAvailableForFeature);
   }
 
-  if (!metadata->adapter()->CanSkipTextSafety()) {
-    // TODO: crbug.com/442914748 - Support text safety.
-    return base::unexpected(
-        OnDeviceModelEligibilityReason::kModelAdaptationNotAvailable);
-  }
-
-  auto spec_it = base_model_specs_.find(feature);
-  // Base model specs should always be set before adaptation becomes available.
-  CHECK(spec_it != base_model_specs_.end());
-  return std::make_unique<SolutionImpl>(parent_->weak_ptr_factory_.GetWeakPtr(),
-                                        metadata->adapter(), spec_it->second,
-                                        metadata->version());
+  return std::make_unique<SolutionImpl>(
+      parent_->weak_ptr_factory_.GetWeakPtr(), std::move(adapter),
+      spec_it->second.value(), parent_->manifest_->id());
 }
 
-ModelBrokerAndroid::ModelBrokerAndroid(
-    PrefService& local_state,
-    OptimizationGuideModelProvider& model_provider)
+void ModelBrokerAndroid::SolutionFactory::CheckModelStatus(
+    base::OnceClosure done_callback) {
+  CHECK(status_checkers_.empty());
+
+  // Build the set of unique AICore features to check by iterating all
+  // OnDeviceFeatures and collecting those enabled on Android.
+  base::flat_set<AICoreFeature> aicore_features;
+  for (auto feature : OnDeviceFeatureSet::All()) {
+    if (auto aicore_feature = GetAICoreFeatureFor(feature)) {
+      aicore_features.insert(*aicore_feature);
+    }
+  }
+
+  // Use a BarrierClosure to wait for all status checks to complete before
+  // firing the done callback. The done closure signals completion and updates
+  // solutions.
+  auto all_done = base::BarrierClosure(
+      aicore_features.size(),
+      base::BindOnce(
+          [](base::WeakPtr<SolutionFactory> self, base::OnceClosure callback) {
+            if (!self) {
+              return;
+            }
+            self->UpdateSolutionProviders();
+            std::move(callback).Run();
+          },
+          weak_ptr_factory_.GetWeakPtr(), std::move(done_callback)));
+
+  for (auto aicore_feature : aicore_features) {
+    auto [it, inserted] = status_checkers_.emplace(
+        aicore_feature,
+        std::make_unique<on_device_model::ModelDownloaderAndroid>(
+            aicore_feature, on_device_model::mojom::DownloaderParams::New()));
+    CHECK(inserted);
+    auto& status_checker = it->second;
+    status_checker->CheckStatus(
+        base::BindOnce(&SolutionFactory::OnAICoreModelStatusChecked,
+                       weak_ptr_factory_.GetWeakPtr(), aicore_feature,
+                       base::OnceClosure(all_done)));
+  }
+}
+
+void ModelBrokerAndroid::SolutionFactory::OnAICoreModelStatusChecked(
+    AICoreFeature aicore_feature,
+    base::OnceClosure barrier_done_callback,
+    ModelStatus status) {
+  status_checkers_.erase(aicore_feature);
+
+  switch (status) {
+    case ModelStatus::kUnavailable:
+    case ModelStatus::kDownloadable:
+    case ModelStatus::kDownloading:
+      // The model is not available. Insert or overwrite any previously stored
+      // status.
+      base_model_specs_.insert_or_assign(
+          aicore_feature,
+          base::unexpected(GetEligibilityReasonForModelStatus(status)));
+      break;
+    case ModelStatus::kAvailable:
+      // CheckStatus does not return a model specification. Request the
+      // already-installed model so StartDownload resolves with its spec. The
+      // model is already installed, so this only retrieves its base model name
+      // and does not initiate a download or emit progress events. Skip this if
+      // MaybeStartDownload for a recently used feature already supplied one
+      // before the status check completed.
+      if (auto it = base_model_specs_.find(aicore_feature);
+          it == base_model_specs_.end() || !it->second.has_value()) {
+        base_model_specs_.insert_or_assign(
+            aicore_feature,
+            base::unexpected(GetEligibilityReasonForModelStatus(status)));
+        for (auto feature : OnDeviceFeatureSet::All()) {
+          if (GetAICoreFeatureFor(feature) == aicore_feature) {
+            MaybeStartDownload(feature);
+          }
+        }
+      }
+      break;
+    case ModelStatus::kApiNotAvailable:
+      break;
+  }
+
+  std::move(barrier_done_callback).Run();
+}
+
+ModelBrokerAndroid::ModelBrokerAndroid(PrefService& local_state)
     : local_state_(local_state),
-      model_provider_(model_provider),
       usage_tracker_(&local_state),
       impl_(usage_tracker_,
             base::BindRepeating(&ModelBrokerAndroid::EnsureSolutionFactory,
                                 base::Unretained(this)),
             base::BindRepeating(
                 &ModelBrokerAndroid::AddModelDownloadProgressObserver,
-                base::Unretained(this))) {}
+                base::Unretained(this))) {
+  impl_.SetFeatureConfigs(AndroidManifest::GetFeatureRoutingConfigs());
+}
 ModelBrokerAndroid::~ModelBrokerAndroid() = default;
+
+void ModelBrokerAndroid::OnManifestLoaded(
+    base::expected<AndroidManifest, AndroidManifest::ParseError> manifest) {
+  if (!manifest) {
+    // Ignore the manifest if it failed to parse.
+    // TODO(crbug.com/575550015): Handle manifest parse errors appropriately.
+    return;
+  }
+
+  // Activating a different snapshot invalidates solutions whose snapshot IDs
+  // no longer match. Store it even before first use, without initializing
+  // AICore.
+  manifest_ = std::move(*manifest);
+  if (solution_factory_) {
+    solution_factory_->UpdateSolutionProviders();
+  }
+}
+
+bool ModelBrokerAndroid::IsManifestActive(
+    const base::Token& manifest_id) const {
+  return manifest_ && manifest_->id() == manifest_id;
+}
 
 void ModelBrokerAndroid::BindModelBroker(
     mojo::PendingReceiver<mojom::ModelBroker> receiver) {
@@ -354,41 +562,47 @@ void ModelBrokerAndroid::BindModelBroker(
   }
 }
 
-std::optional<SamplingParamsConfig> ModelBrokerAndroid::GetSamplingParamsConfig(
-    mojom::OnDeviceFeature feature) {
-  if (!features::IsOnDeviceExecutionEnabled()) {
-    return std::nullopt;
-  }
-
-  const auto& solution = impl_.GetSolutionProvider(feature).solution();
-  if (!solution.has_value()) {
-    return std::nullopt;
-  }
-
-  // Solution owns the scoped_refptr to the adapter, so the return pointer of
-  // GetAdapter() is always safe to use.
-  return solution.value()->GetAdapter()->GetSamplingParamsConfig();
+void ModelBrokerAndroid::BindModelBrokerDebug(
+    base::PassKey<on_device_internals::PageHandler> key,
+    mojo::PendingReceiver<mojom::ModelBrokerDebug> receiver) {
+  receivers_.Add(this, std::move(receiver));
 }
 
-std::optional<const proto::Any> ModelBrokerAndroid::GetFeatureMetadata(
-    mojom::OnDeviceFeature feature) {
-  if (!features::IsOnDeviceExecutionEnabled()) {
-    return std::nullopt;
-  }
+void ModelBrokerAndroid::GetStateInfo(
+    mojom::ModelBrokerDebug::GetStateInfoCallback callback) {
+  auto result = mojom::BrokerStateInfo::New();
+  // TODO: crbug.com/489511500 - Expose relevant info.
+  // result->properties = performance_classifier_.GetBrokerProperties();
+  // base::Extend(result->properties,
+  //              component_state_manager_.GetBrokerProperties());
+  // result->assets = component_state_manager_.GetBrokerAssets();
+  result->use_cases = impl_.GetBrokerUseCaseInfo();
+  // result->models = base_model_controller_.GetBrokerModels();
 
-  const auto& solution = impl_.GetSolutionProvider(feature).solution();
-  if (!solution.has_value()) {
-    return std::nullopt;
-  }
+  // Model crash count parameters are omitted because Android's impl
+  // doesn't track or use the crash counts (the crash count card won't
+  // be displayed in the UI).
 
-  // Solution owns the scoped_refptr to the adapter, so the return pointer of
-  // GetAdapter() is always safe to use.
-  return solution.value()->GetAdapter()->GetFeatureMetadata();
+  std::move(callback).Run(std::move(result));
+}
+
+void ModelBrokerAndroid::SetUseCaseRequested(const std::string& use_case,
+                                             bool requested) {
+  usage_tracker_.SetPriority(use_case,
+                             requested ? UsageTracker::Priority::kUserBlocking
+                                       : UsageTracker::Priority::kEvictable);
+}
+
+void ModelBrokerAndroid::UninstallModels() {
+  // Not supported for android, since we don't own the models.
+}
+
+void ModelBrokerAndroid::ResetModelCrashCount() {
+  // Omitted because Android's impl doesn't track or use crash counts.
 }
 
 mojo::Remote<on_device_model::mojom::OnDeviceModel>&
-ModelBrokerAndroid::GetOrCreateModelRemote(
-    proto::ModelExecutionFeature feature) {
+ModelBrokerAndroid::GetOrCreateModelRemote(AICoreFeature feature) {
   if (!model_services_.contains(feature)) {
     ModelService service;
     auto backend_model =
@@ -398,7 +612,7 @@ ModelBrokerAndroid::GetOrCreateModelRemote(
         base::BindOnce(&ModelBrokerAndroid::OnModelDisconnected,
                        weak_ptr_factory_.GetWeakPtr(), feature));
     service.remote.set_idle_handler(
-        features::GetOnDeviceModelIdleTimeout(),
+        base::Minutes(1),
         base::BindRepeating(&ModelBrokerAndroid::OnModelDisconnected,
                             weak_ptr_factory_.GetWeakPtr(), feature, nullptr));
     model_services_.emplace(feature, std::move(service));
@@ -407,11 +621,24 @@ ModelBrokerAndroid::GetOrCreateModelRemote(
 }
 
 void ModelBrokerAndroid::EnsureSolutionFactory(
-    base::OnceClosure done_callback) {
+    BrokerInit::TaskCallback done_callback) {
+  // Preserve a component snapshot received before first use. Initialize the
+  // fallback before the factory constructor can request solutions.
+  if (!manifest_) {
+    manifest_ = AndroidManifest::CreateFromBuiltin();
+  }
+
   if (!solution_factory_) {
     solution_factory_ = std::make_unique<SolutionFactory>(*this);
+    solution_factory_->CheckModelStatus(
+        base::BindOnce(&ModelBrokerAndroid::OnStatusCheckComplete,
+                       weak_ptr_factory_.GetWeakPtr()));
   }
-  std::move(done_callback).Run();
+  broker_init_.QueueTask(std::move(done_callback));
+}
+
+void ModelBrokerAndroid::OnStatusCheckComplete() {
+  broker_init_.Complete(AICoreModelCapabilities());
 }
 
 void ModelBrokerAndroid::OnModelDisconnected(
@@ -421,9 +648,48 @@ void ModelBrokerAndroid::OnModelDisconnected(
 }
 
 void ModelBrokerAndroid::AddModelDownloadProgressObserver(
+    const std::string& use_case,
     mojo::PendingRemote<on_device_model::mojom::DownloadObserver> observer) {
-  // TODO: crbug.com/474999857 Get download progress from AICore, and notify the
-  // observers.
+  auto id = download_observers_.Add(std::move(observer));
+  // Blink's CreateMonitor CHECKs that the first progress update has
+  // downloaded_bytes == 0 (see create_monitor.cc). When an observer joins
+  // mid-download, we send an initial (0, max) event to satisfy this.
+  if (has_active_download_progress_) {
+    download_observers_.Get(id)->OnDownloadProgressUpdate(
+        0, kNormalizedDownloadProgressMax);
+    return;
+  }
+
+  // The model was already downloaded when this observer joined. Send 0% and
+  // 100% to match desktop behavior.
+  if (model_already_downloaded_) {
+    download_observers_.Get(id)->OnDownloadProgressUpdate(
+        0, kNormalizedDownloadProgressMax);
+    download_observers_.Get(id)->OnDownloadProgressUpdate(
+        kNormalizedDownloadProgressMax, kNormalizedDownloadProgressMax);
+  }
+}
+
+void ModelBrokerAndroid::OnDownloadProgressUpdated(int64_t downloaded_bytes,
+                                                   int64_t total_bytes) {
+  has_active_download_progress_ = true;
+  int64_t normalized_progress =
+      NormalizeModelDownloadProgress(downloaded_bytes, total_bytes);
+  for (auto& observer : download_observers_) {
+    observer->OnDownloadProgressUpdate(normalized_progress,
+                                       kNormalizedDownloadProgressMax);
+  }
+}
+
+void ModelBrokerAndroid::AddObserver(
+    mojo::PendingRemote<mojom::ModelBrokerDebugObserver>) {
+  // Not yet implemented on Android.
+}
+
+void ModelBrokerAndroid::AddAssetDownloadObserver(
+    const std::string& asset_name,
+    mojo::PendingRemote<on_device_model::mojom::DownloadObserver> observer) {
+  // Not yet implemented on Android.
 }
 
 }  // namespace optimization_guide

@@ -10,7 +10,6 @@
 #include "third_party/blink/renderer/platform/runtime_enabled_features.h"
 #include "third_party/blink/renderer/platform/scheduler/public/post_cross_thread_task.h"
 #include "third_party/blink/renderer/platform/scheduler/public/worker_pool.h"
-#include "third_party/blink/renderer/platform/wtf/cross_thread_copier_base.h"
 #include "third_party/blink/renderer/platform/wtf/cross_thread_functional.h"
 #include "third_party/blink/renderer/platform/wtf/functional.h"
 
@@ -56,7 +55,7 @@ void WebUIBundledCodeCacheFetcher::Start() {
             [](int code_cache_resource_id,
                scoped_refptr<base::SequencedTaskRunner> host_task_runner,
                base::WeakPtr<WebUIBundledCodeCacheFetcher> weak_this) {
-              base::RefCountedMemory* buffer_data =
+              scoped_refptr<base::RefCountedMemory> buffer_data =
                   Platform::Current()->GetDataResourceBytes(
                       code_cache_resource_id);
               PostCrossThreadTask(

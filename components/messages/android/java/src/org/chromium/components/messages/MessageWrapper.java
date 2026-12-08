@@ -120,6 +120,17 @@ public final class MessageWrapper implements ListMenu.Delegate {
     }
 
     @CalledByNative
+    @PrimaryWidgetAppearance
+    int getPrimaryWidgetAppearance() {
+        return mMessageProperties.get(MessageBannerProperties.PRIMARY_WIDGET_APPEARANCE);
+    }
+
+    @CalledByNative
+    void setPrimaryWidgetAppearance(@PrimaryWidgetAppearance int appearance) {
+        mMessageProperties.set(MessageBannerProperties.PRIMARY_WIDGET_APPEARANCE, appearance);
+    }
+
+    @CalledByNative
     String getSecondaryButtonMenuText() {
         return mMessageProperties.get(MessageBannerProperties.SECONDARY_BUTTON_MENU_TEXT);
     }
@@ -128,6 +139,18 @@ public final class MessageWrapper implements ListMenu.Delegate {
     void setSecondaryButtonMenuText(String secondaryButtonMenuText) {
         mMessageProperties.set(
                 MessageBannerProperties.SECONDARY_BUTTON_MENU_TEXT, secondaryButtonMenuText);
+    }
+
+    @CalledByNative
+    String getSecondaryIconContentDescription() {
+        return mMessageProperties.get(MessageBannerProperties.SECONDARY_ICON_CONTENT_DESCRIPTION);
+    }
+
+    @CalledByNative
+    void setSecondaryIconContentDescription(String secondaryIconContentDescription) {
+        mMessageProperties.set(
+                MessageBannerProperties.SECONDARY_ICON_CONTENT_DESCRIPTION,
+                secondaryIconContentDescription);
     }
 
     @CalledByNative
@@ -229,6 +252,10 @@ public final class MessageWrapper implements ListMenu.Delegate {
     @CalledByNative
     void clearNativePtr() {
         mNativeMessageWrapper = 0;
+    }
+
+    long getNativePtrForTesting() {
+        return mNativeMessageWrapper;
     }
 
     @CalledByNative

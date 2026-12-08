@@ -11,8 +11,6 @@ import org.jni_zero.JniType;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.components.autofill.FieldType;
 
-import java.util.Objects;
-
 /** Represents information of an Autofill AI attribute type. */
 @JNINamespace("autofill")
 @NullMarked
@@ -25,6 +23,7 @@ public class AttributeType {
     // selector, a date picker or a simple text field.
     private final @DataType int mDataType;
     // The field type this attribute type describes.
+    // If the AttributeType has no corresponding FieldType, this is UNKNOWN_TYPE.
     private final @FieldType int mFieldType;
 
     @CalledByNative
@@ -69,6 +68,6 @@ public class AttributeType {
 
     @Override
     public int hashCode() {
-        return Objects.hash(mTypeName);
+        return Integer.hashCode(mTypeName);
     }
 }

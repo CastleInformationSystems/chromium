@@ -37,12 +37,12 @@
 #include "components/browser_sync/browser_sync_switches.h"
 #include "components/keyed_service/content/browser_context_dependency_manager.h"
 #include "components/keyed_service/core/keyed_service.h"
+#include "components/signin/public/base/signin_buildflags.h"
 #include "components/signin/public/base/signin_prefs.h"
 #include "components/signin/public/base/signin_switches.h"
 #include "components/sync/base/client_tag_hash.h"
 #include "components/sync/base/command_line_switches.h"
 #include "components/sync/base/data_type.h"
-#include "components/sync/base/features.h"
 #include "components/sync/engine/bookmark_update_preprocessing.h"
 #include "components/sync/engine/cycle/entity_change_metric_recording.h"
 #include "components/sync/engine/loopback_server/loopback_server_entity.h"
@@ -65,6 +65,7 @@
 #include "components/version_info/version_info.h"
 #include "content/public/test/browser_test.h"
 #include "content/public/test/test_launcher.h"
+#include "net/http/http_status_code.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "ui/base/l10n/l10n_util.h"
@@ -188,7 +189,7 @@ class SingleClientParameterizedBookmarksSyncTestBase
   SingleClientParameterizedBookmarksSyncTestBase() : SyncTest(SINGLE_CLIENT) {
     if (GetSetupSyncMode() == SetupSyncMode::kSyncTransportOnly) {
       feature_overrides_.InitAndEnableFeature(
-          syncer::kReplaceSyncPromosWithSignInPromos);
+          switches::kSyncEnableBookmarksInTransportMode);
     } else {
       // Skip sync-to-signin migration for sync-the-feature tests. This is to
       // avoid the sync state changing between the PRE_ tests.
@@ -806,6 +807,114 @@ IN_PROC_BROWSER_TEST_P(SingleClientBookmarksSyncTest, OneFolderRemovedEvent) {
 }
 
 IN_PROC_BROWSER_TEST_P(SingleClientBookmarksSyncTest,
+                       ShouldResolveConflictWhenRemoteUpdateIsNoOp) {
+  ASSERT_TRUE(SetupSync());
+
+  // 1. Create a bookmark locally and let it sync.
+  const std::u16string kTitle = u"Original Title";
+  const GURL kUrl("http://foo.com");
+  const BookmarkNode* const bar =
+      GetBookmarkBarNode(kSingleProfileIndex, GetStoreType());
+  const BookmarkNode* const bookmark =
+      AddURL(kSingleProfileIndex, bar, 0, kTitle, kUrl);
+
+  ASSERT_TRUE(BookmarkModelMatchesFakeServerChecker(
+                  GetBookmarkModel(kSingleProfileIndex),
+                  GetSyncService(kSingleProfileIndex), GetFakeServer(),
+                  GetStoreType())
+                  .Wait());
+
+  // Get the server ID of the created bookmark.
+  const std::vector<sync_pb::SyncEntity> server_bookmarks =
+      GetFakeServer()->GetSyncEntitiesByDataType(syncer::BOOKMARKS);
+  ASSERT_EQ(1u, server_bookmarks.size());
+  const std::string server_id = server_bookmarks[0].id_string();
+  const std::string parent_id = server_bookmarks[0].parent_id_string();
+  const sync_pb::EntitySpecifics original_specifics =
+      server_bookmarks[0].specifics();
+
+  // 2. Set HTTP error on fake server to block sync.
+  GetFakeServer()->SetHttpError(net::HTTP_INTERNAL_SERVER_ERROR);
+
+  // 3. Modify the bookmark locally.
+  const std::u16string kLocalTitle = u"New Local Title";
+  SetTitle(kSingleProfileIndex, bookmark, kLocalTitle);
+
+  // 4. Modify the bookmark on the server to simulate a no-op remote update.
+  // We use the original specifics (which matches the base of the local change).
+  ASSERT_TRUE(GetFakeServer()->ModifyBookmarkEntity(server_id, parent_id,
+                                                    original_specifics));
+
+  // 5. Clear HTTP error on fake server.
+  GetFakeServer()->ClearHttpError();
+
+  // 6. Wait for sync to resolve conflict and match.
+  // Since local wins, the final state should have the local title.
+  ASSERT_TRUE(BookmarkModelMatchesFakeServerChecker(
+                  GetBookmarkModel(kSingleProfileIndex),
+                  GetSyncService(kSingleProfileIndex), GetFakeServer(),
+                  GetStoreType())
+                  .Wait());
+
+  // Verify that the local title is still the modified one.
+  EXPECT_EQ(bookmark->GetTitle(), kLocalTitle);
+}
+
+IN_PROC_BROWSER_TEST_P(
+    SingleClientBookmarksSyncTest,
+    ShouldResolveConflictWhenRemoteUpdateIsNoOpAndLocalDelete) {
+  ASSERT_TRUE(SetupSync());
+
+  // 1. Create a bookmark locally and let it sync.
+  const std::u16string kTitle = u"Original Title";
+  const GURL kUrl("http://foo.com");
+  const BookmarkNode* const bar =
+      GetBookmarkBarNode(kSingleProfileIndex, GetStoreType());
+  AddURL(kSingleProfileIndex, bar, 0, kTitle, kUrl);
+
+  ASSERT_TRUE(BookmarkModelMatchesFakeServerChecker(
+                  GetBookmarkModel(kSingleProfileIndex),
+                  GetSyncService(kSingleProfileIndex), GetFakeServer(),
+                  GetStoreType())
+                  .Wait());
+
+  // Get the server ID of the created bookmark.
+  const std::vector<sync_pb::SyncEntity> server_bookmarks =
+      GetFakeServer()->GetSyncEntitiesByDataType(syncer::BOOKMARKS);
+  ASSERT_EQ(1u, server_bookmarks.size());
+  const std::string server_id = server_bookmarks[0].id_string();
+  const std::string parent_id = server_bookmarks[0].parent_id_string();
+  const sync_pb::EntitySpecifics original_specifics =
+      server_bookmarks[0].specifics();
+
+  // 2. Set HTTP error on fake server to block sync.
+  GetFakeServer()->SetHttpError(net::HTTP_INTERNAL_SERVER_ERROR);
+
+  // 3. Delete the bookmark locally.
+  Remove(kSingleProfileIndex, bar, 0);
+
+  // 4. Modify the bookmark on the server to simulate a no-op remote update.
+  // We use the original specifics.
+  ASSERT_TRUE(GetFakeServer()->ModifyBookmarkEntity(server_id, parent_id,
+                                                    original_specifics));
+
+  // 5. Clear HTTP error on fake server.
+  GetFakeServer()->ClearHttpError();
+
+  // 6. Wait for sync to resolve conflict and match.
+  // Since local wins (deletion), the final state should be deleted on both
+  // sides.
+  ASSERT_TRUE(BookmarkModelMatchesFakeServerChecker(
+                  GetBookmarkModel(kSingleProfileIndex),
+                  GetSyncService(kSingleProfileIndex), GetFakeServer(),
+                  GetStoreType())
+                  .Wait());
+
+  // Verify that the bookmark is gone locally.
+  EXPECT_EQ(bar->children().size(), 0u);
+}
+
+IN_PROC_BROWSER_TEST_P(SingleClientBookmarksSyncTest,
                        BookmarkAllNodesRemovedEvent) {
   ASSERT_TRUE(SetupSync());
   // Starting state:
@@ -902,9 +1011,8 @@ IN_PROC_BROWSER_TEST_P(SingleClientBookmarksSyncTest, DownloadDeletedBookmark) {
   std::vector<sync_pb::SyncEntity> server_bookmarks =
       GetFakeServer()->GetSyncEntitiesByDataType(syncer::BOOKMARKS);
   ASSERT_EQ(1ul, server_bookmarks.size());
-  std::string entity_id = server_bookmarks[0].id_string();
   std::unique_ptr<syncer::LoopbackServerEntity> tombstone(
-      syncer::PersistentTombstoneEntity::CreateNew(entity_id, std::string()));
+      syncer::PersistentTombstoneEntity::CreateFromEntity(server_bookmarks[0]));
   GetFakeServer()->InjectEntity(std::move(tombstone));
 
   const int kExpectedCountAfterDeletion = 0;
@@ -1218,18 +1326,17 @@ IN_PROC_BROWSER_TEST_P(
                    syncer::DataTypeEntityChange::kLocalDeletion));
 }
 
-// Android doesn't currently support PRE_ tests, see crbug.com/1117345.
+// Android doesn't currently support PRE_ tests, see crbug.com/40145099.
 #if !BUILDFLAG(IS_ANDROID)
 IN_PROC_BROWSER_TEST_P(SingleClientBookmarksSyncTest,
                        PRE_PersistProgressMarkerOnRestart) {
   const std::u16string title = u"Title1";
   fake_server::EntityBuilderFactory entity_builder_factory;
-  fake_server::BookmarkEntityBuilder bookmark_builder =
-      entity_builder_factory.NewBookmarkEntityBuilder(
-          title, base::Uuid::ParseLowercase(kBookmarkGuid));
-  bookmark_builder.SetId(
-      syncer::LoopbackServerEntity::CreateId(syncer::BOOKMARKS, kBookmarkGuid));
-  fake_server_->InjectEntity(bookmark_builder.BuildFolder());
+  fake_server_->InjectEntity(
+      entity_builder_factory
+          .NewBookmarkEntityBuilder(title,
+                                    base::Uuid::ParseLowercase(kBookmarkGuid))
+          .BuildFolder());
 
   base::HistogramTester histogram_tester;
   ASSERT_TRUE(SetupSync());
@@ -1246,12 +1353,11 @@ IN_PROC_BROWSER_TEST_P(SingleClientBookmarksSyncTest,
                        PersistProgressMarkerOnRestart) {
   const std::u16string title = u"Title1";
   fake_server::EntityBuilderFactory entity_builder_factory;
-  fake_server::BookmarkEntityBuilder bookmark_builder =
-      entity_builder_factory.NewBookmarkEntityBuilder(
-          title, base::Uuid::ParseLowercase(kBookmarkGuid));
-  bookmark_builder.SetId(
-      syncer::LoopbackServerEntity::CreateId(syncer::BOOKMARKS, kBookmarkGuid));
-  fake_server_->InjectEntity(bookmark_builder.BuildFolder());
+  fake_server_->InjectEntity(
+      entity_builder_factory
+          .NewBookmarkEntityBuilder(title,
+                                    base::Uuid::ParseLowercase(kBookmarkGuid))
+          .BuildFolder());
 
   base::HistogramTester histogram_tester;
   ASSERT_TRUE(SetupClients());
@@ -2025,17 +2131,8 @@ IN_PROC_BROWSER_TEST_P(SingleClientBookmarksSyncTest,
 
   // Ensure that local bookmark has the new title.
   ASSERT_TRUE(SetupClients());
-  const BookmarkNode* node =
-      bookmarks_helper::GetUniqueNodeByURL(kSingleProfileIndex, url);
   ASSERT_EQ(1u,
             CountBookmarksWithTitlesMatching(kSingleProfileIndex, new_title));
-
-  // Ensure that there is a favicon on the server and local node haven't started
-  // loading of favicon.
-  ASSERT_TRUE(
-      server_bookmarks_before.front().specifics().bookmark().has_favicon());
-  ASSERT_FALSE(node->is_favicon_loading());
-  ASSERT_FALSE(node->is_favicon_loaded());
 
   // Ensure that the new title eventually makes it to the server.
   ASSERT_TRUE(bookmarks_helper::ServerBookmarksEqualityChecker(
@@ -2229,10 +2326,6 @@ IN_PROC_BROWSER_TEST_P(
       BookmarksTitleChecker(kSingleProfileIndex, kTitle2, /*expected_count=*/1)
           .Wait());
 
-  // Check that unique_position was not uploaded to the server yet.
-  EXPECT_THAT(GetFakeServer()->GetSyncEntitiesByDataType(syncer::BOOKMARKS),
-              Contains(Not(HasUniquePosition())).Times(2));
-
   // Add another folder to initiate commit to the server.
   AddFolder(kSingleProfileIndex, u"Folder 2", GetStoreType());
   ASSERT_TRUE(BookmarkModelMatchesFakeServerChecker(
@@ -2246,9 +2339,6 @@ IN_PROC_BROWSER_TEST_P(
               Contains(HasUniquePosition()).Times(3));
 }
 
-// Android doesn't currently support PRE_ tests, see crbug.com/40200835 or
-// crbug.com/40145099.
-#if !BUILDFLAG(IS_ANDROID)
 class SingleClientBookmarksSyncTestWithDisabledReuploadBookmarks
     : public SingleClientParameterizedBookmarksSyncTestBase {
  public:
@@ -2415,7 +2505,6 @@ IN_PROC_BROWSER_TEST_P(
                   .bookmark()
                   .has_parent_guid());
 }
-#endif  // !BUILDFLAG(IS_ANDROID)
 
 class SingleClientBookmarksSyncTestWithEnabledClientTagHashMigration
     : public SingleClientParameterizedBookmarksSyncTestBase {
@@ -2559,13 +2648,11 @@ class SingleClientBookmarksThrottlingSyncTest
 #if BUILDFLAG(IS_CHROMEOS)
                     user_settings->SetSelectedOsTypes(false, {});
 #else   // BUILDFLAG(IS_CHROMEOS)
-                    user_settings->SetInitialSyncFeatureSetupComplete(
-                        syncer::SyncFirstSetupCompleteSource::
-                            ADVANCED_FLOW_CONFIRM);
+                    user_settings->SetInitialSyncFeatureSetupComplete();
 #endif  // BUILDFLAG(IS_CHROMEOS)
                   })));
     } else {
-      ASSERT_TRUE(GetClient(kSingleProfileIndex)->SignInPrimaryAccount());
+      ASSERT_TRUE(GetClient(kSingleProfileIndex)->SignInNoWaitForCompletion());
       ASSERT_TRUE(GetClient(kSingleProfileIndex)->DisableAllSelectableTypes());
 #if BUILDFLAG(IS_CHROMEOS)
       ASSERT_TRUE(
@@ -2855,9 +2942,6 @@ IN_PROC_BROWSER_TEST_F(SingleClientBookmarksWithAccountStorageSyncTest,
   // Setup a primary account, but don't actually enable Sync-the-feature (so
   // that Sync will start in transport mode).
   ASSERT_TRUE(SetupSync());
-  // Note: Depending on the state of feature flags (specifically
-  // kReplaceSyncPromosWithSignInPromos), Bookmarks may or may not be considered
-  // selected by default.
   GetSyncService(kSingleProfileIndex)
       ->GetUserSettings()
       ->SetSelectedType(syncer::UserSelectableType::kBookmarks, true);
@@ -2889,8 +2973,16 @@ IN_PROC_BROWSER_TEST_F(SingleClientBookmarksWithAccountStorageSyncTest,
   EXPECT_THAT(model->account_bookmark_bar_node(), IsNull());
 }
 
+// TODO(crbug.com/505733920): Enable the test.
+#if BUILDFLAG(IS_MAC) && defined(ADDRESS_SANITIZER)
+#define MAYBE_ShouldHandleMovesAcrossStorageBoundaries \
+  DISABLED_ShouldHandleMovesAcrossStorageBoundaries
+#else
+#define MAYBE_ShouldHandleMovesAcrossStorageBoundaries \
+  ShouldHandleMovesAcrossStorageBoundaries
+#endif
 IN_PROC_BROWSER_TEST_F(SingleClientBookmarksWithAccountStorageSyncTest,
-                       ShouldHandleMovesAcrossStorageBoundaries) {
+                       MAYBE_ShouldHandleMovesAcrossStorageBoundaries) {
   const std::u16string kInitiallyLocalTitle = u"Initially Local";
   const std::u16string kInitiallyAccountTitle = u"Initially Account";
 
@@ -2919,9 +3011,6 @@ IN_PROC_BROWSER_TEST_F(SingleClientBookmarksWithAccountStorageSyncTest,
   // Setup a primary account, but don't actually enable Sync-the-feature (so
   // that Sync will start in transport mode).
   ASSERT_TRUE(SetupSync());
-  // Note: Depending on the state of feature flags (specifically
-  // kReplaceSyncPromosWithSignInPromos), Bookmarks may or may not be considered
-  // selected by default.
   GetSyncService(kSingleProfileIndex)
       ->GetUserSettings()
       ->SetSelectedType(syncer::UserSelectableType::kBookmarks, true);
@@ -2969,8 +3058,16 @@ IN_PROC_BROWSER_TEST_F(SingleClientBookmarksWithAccountStorageSyncTest,
               ElementsAre(IsFolder(kInitiallyAccountTitle)));
 }
 
+// TODO(crbug.com/505733920): Enable the test.
+#if BUILDFLAG(IS_MAC) && defined(ADDRESS_SANITIZER)
+#define MAYBE_ShouldReturnLocalDataDescriptions \
+  DISABLED_ShouldReturnLocalDataDescriptions
+#else
+#define MAYBE_ShouldReturnLocalDataDescriptions \
+  ShouldReturnLocalDataDescriptions
+#endif
 IN_PROC_BROWSER_TEST_F(SingleClientBookmarksWithAccountStorageSyncTest,
-                       ShouldReturnLocalDataDescriptions) {
+                       MAYBE_ShouldReturnLocalDataDescriptions) {
   ASSERT_TRUE(SetupClients());
 
   BookmarkModel* model = GetBookmarkModel(kSingleProfileIndex);
@@ -2997,9 +3094,6 @@ IN_PROC_BROWSER_TEST_F(SingleClientBookmarksWithAccountStorageSyncTest,
   // Setup a primary account, but don't actually enable Sync-the-feature (so
   // that Sync will start in transport mode).
   ASSERT_TRUE(SetupSync());
-  // Note: Depending on the state of feature flags (specifically
-  // kReplaceSyncPromosWithSignInPromos), Bookmarks may or may not be considered
-  // selected by default.
   GetSyncService(kSingleProfileIndex)
       ->GetUserSettings()
       ->SetSelectedType(syncer::UserSelectableType::kBookmarks, true);
@@ -3066,9 +3160,6 @@ IN_PROC_BROWSER_TEST_F(SingleClientBookmarksWithAccountStorageSyncTest,
   // Setup a primary account, but don't actually enable Sync-the-feature (so
   // that Sync will start in transport mode).
   ASSERT_TRUE(SetupSync());
-  // Note: Depending on the state of feature flags (specifically
-  // kReplaceSyncPromosWithSignInPromos), Bookmarks may or may not be considered
-  // selected by default.
   GetSyncService(kSingleProfileIndex)
       ->GetUserSettings()
       ->SetSelectedType(syncer::UserSelectableType::kBookmarks, true);
@@ -3124,9 +3215,6 @@ IN_PROC_BROWSER_TEST_F(SingleClientBookmarksWithAccountStorageSyncTest,
   // Setup a primary account, but don't actually enable Sync-the-feature (so
   // that Sync will start in transport mode).
   ASSERT_TRUE(SetupSync());
-  // Note: Depending on the state of feature flags (specifically
-  // kReplaceSyncPromosWithSignInPromos), Bookmarks may or may not be considered
-  // selected by default.
   GetSyncService(kSingleProfileIndex)
       ->GetUserSettings()
       ->SetSelectedType(syncer::UserSelectableType::kBookmarks, true);
@@ -3161,7 +3249,7 @@ IN_PROC_BROWSER_TEST_F(SingleClientBookmarksWithAccountStorageSyncTest,
               ElementsAre(IsUrlBookmark(kTitle2, kUrl2)));
 }
 
-// Android doesn't currently support PRE_ tests, see crbug.com/1117345.
+// Android doesn't currently support PRE_ tests, see crbug.com/40145099.
 #if !BUILDFLAG(IS_ANDROID)
 IN_PROC_BROWSER_TEST_F(SingleClientBookmarksWithAccountStorageSyncTest,
                        PRE_PersistAccountBookmarksAcrossRestarts) {
@@ -3183,9 +3271,6 @@ IN_PROC_BROWSER_TEST_F(SingleClientBookmarksWithAccountStorageSyncTest,
   // Setup a primary account, but don't actually enable Sync-the-feature (so
   // that Sync will start in transport mode).
   ASSERT_TRUE(SetupSync());
-  // Note: Depending on the state of feature flags (specifically
-  // kReplaceSyncPromosWithSignInPromos), Bookmarks may or may not be considered
-  // selected by default.
   GetSyncService(kSingleProfileIndex)
       ->GetUserSettings()
       ->SetSelectedType(syncer::UserSelectableType::kBookmarks, true);
@@ -3236,8 +3321,17 @@ IN_PROC_BROWSER_TEST_F(SingleClientBookmarksWithAccountStorageSyncTest,
               ElementsAre(IsFolder(kInitiallyAccountTitle)));
 }
 
-IN_PROC_BROWSER_TEST_F(SingleClientBookmarksWithAccountStorageSyncTest,
-                       PRE_ShouldPersistIfInitialUpdatesCrossMaxCountLimit) {
+// TODO(crbug.com/505733920): Enable the test.
+#if BUILDFLAG(IS_MAC) && defined(ADDRESS_SANITIZER)
+#define MAYBE_PRE_ShouldPersistIfInitialUpdatesCrossMaxCountLimit \
+  DISABLED_PRE_ShouldPersistIfInitialUpdatesCrossMaxCountLimit
+#else
+#define MAYBE_PRE_ShouldPersistIfInitialUpdatesCrossMaxCountLimit \
+  PRE_ShouldPersistIfInitialUpdatesCrossMaxCountLimit
+#endif
+IN_PROC_BROWSER_TEST_F(
+    SingleClientBookmarksWithAccountStorageSyncTest,
+    MAYBE_PRE_ShouldPersistIfInitialUpdatesCrossMaxCountLimit) {
   // Create two bookmarks on the server under BookmarkBar with a truncated
   // title.
   fake_server::EntityBuilderFactory entity_builder_factory;
@@ -3262,9 +3356,6 @@ IN_PROC_BROWSER_TEST_F(SingleClientBookmarksWithAccountStorageSyncTest,
   // Setup a primary account, but don't actually enable Sync-the-feature (so
   // that Sync will start in transport mode).
   ASSERT_TRUE(SetupSync());
-  // Note: Depending on the state of feature flags (specifically
-  // kReplaceSyncPromosWithSignInPromos), Bookmarks may or may not be considered
-  // selected by default.
   GetSyncService(kSingleProfileIndex)
       ->GetUserSettings()
       ->SetSelectedType(syncer::UserSelectableType::kBookmarks, true);
@@ -3284,8 +3375,16 @@ IN_PROC_BROWSER_TEST_F(SingleClientBookmarksWithAccountStorageSyncTest,
   ExcludeDataTypesFromCheckForDataTypeFailures({syncer::BOOKMARKS});
 }
 
+// TODO(crbug.com/505733920): Enable the test.
+#if BUILDFLAG(IS_MAC) && defined(ADDRESS_SANITIZER)
+#define MAYBE_ShouldPersistIfInitialUpdatesCrossMaxCountLimit \
+  DISABLED_ShouldPersistIfInitialUpdatesCrossMaxCountLimit
+#else
+#define MAYBE_ShouldPersistIfInitialUpdatesCrossMaxCountLimit \
+  ShouldPersistIfInitialUpdatesCrossMaxCountLimit
+#endif
 IN_PROC_BROWSER_TEST_F(SingleClientBookmarksWithAccountStorageSyncTest,
-                       ShouldPersistIfInitialUpdatesCrossMaxCountLimit) {
+                       MAYBE_ShouldPersistIfInitialUpdatesCrossMaxCountLimit) {
   ASSERT_TRUE(SetupClients());
   ASSERT_TRUE(GetClient(kSingleProfileIndex)->AwaitEngineInitialization());
 
@@ -3310,37 +3409,18 @@ IN_PROC_BROWSER_TEST_F(SingleClientBookmarksWithAccountStorageSyncTest,
 
 #endif  // !BUILDFLAG(IS_ANDROID)
 
-class
-    SingleClientBookmarksWithAccountStorageSyncTestSyncToSignInDisabledOnDesktop
-    : public SingleClientBookmarksWithAccountStorageSyncTest {
- public:
-  SingleClientBookmarksWithAccountStorageSyncTestSyncToSignInDisabledOnDesktop() {
-#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
-    features_override_.InitAndDisableFeature(
-        syncer::kReplaceSyncPromosWithSignInPromos);
-#endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
-  }
-
-  // The value doesn't matter, since the tests use SetupSyncWithMode(..) to
-  // explicitly pick Sync-the-feature or Sync-the-transport.
-  SyncTest::SetupSyncMode GetSetupSyncMode() const override {
-    return SetupSyncMode::kSyncTheFeature;
-  }
-
- private:
-  base::test::ScopedFeatureList features_override_;
-};
-
 // Regression test for crbug.com/329278277: turning sync-the-feature on, then
 // off, and later signing in with account bookmarks enabled should lead to all
 // bookmarks being duplicated (local bookmarks and account bookmarks). The user
 // needs to take explicit action (e.g. exercise batch upload flow) to clean up
 // these duplicates (but this part is not covered in the test).
 IN_PROC_BROWSER_TEST_F(
-    SingleClientBookmarksWithAccountStorageSyncTestSyncToSignInDisabledOnDesktop,
+    SingleClientBookmarksWithAccountStorageSyncTest,
     ShouldExposeDuplicatedBookmarksAfterTurningSyncOffAndSignIn) {
   const std::u16string kTitle1 = u"Title 1";
   const std::u16string kTitle2 = u"Title 2";
+  const std::u16string kModifiedTitle1 = u"Modified Title 1";
+  const std::u16string kModifiedTitle2 = u"Modified Title 2";
 
   ASSERT_TRUE(SetupClients());
 
@@ -3365,12 +3445,16 @@ IN_PROC_BROWSER_TEST_F(
   ASSERT_THAT(model->bookmark_bar_node()->children(),
               ElementsAre(IsFolder(kTitle1), IsFolder(kTitle2)));
 
+  // Rename the local folders while signed out so that they are not
+  // deduplicated upon signing in on Desktop, while retaining the same UUIDs.
+  SetTitle(kSingleProfileIndex, model->bookmark_bar_node()->children()[0].get(),
+           kModifiedTitle1);
+  SetTitle(kSingleProfileIndex, model->bookmark_bar_node()->children()[1].get(),
+           kModifiedTitle2);
+
   // Sign in again, but don't actually enable Sync-the-feature (so that Sync
   // will start in transport mode).
-  ASSERT_TRUE(SetupSyncWithMode(SetupSyncMode::kSyncTransportOnly));
-  // Note: Depending on the state of feature flags (specifically
-  // kReplaceSyncPromosWithSignInPromos), Bookmarks may or may not be considered
-  // selected by default.
+  ASSERT_TRUE(SignIn());
   GetSyncService(kSingleProfileIndex)
       ->GetUserSettings()
       ->SetSelectedType(syncer::UserSelectableType::kBookmarks, true);
@@ -3386,8 +3470,9 @@ IN_PROC_BROWSER_TEST_F(
   ASSERT_THAT(model->account_bookmark_bar_node(), NotNull());
 
   // The folders should now be duplicated in local and account bookmarks.
-  EXPECT_THAT(model->bookmark_bar_node()->children(),
-              ElementsAre(IsFolder(kTitle1), IsFolder(kTitle2)));
+  EXPECT_THAT(
+      model->bookmark_bar_node()->children(),
+      ElementsAre(IsFolder(kModifiedTitle1), IsFolder(kModifiedTitle2)));
   EXPECT_THAT(model->account_bookmark_bar_node()->children(),
               ElementsAre(IsFolder(kTitle1), IsFolder(kTitle2)));
 
@@ -3399,9 +3484,9 @@ IN_PROC_BROWSER_TEST_F(
   model->Move(model->bookmark_bar_node()->children()[0].get(),
               /*new_parent=*/model->account_bookmark_bar_node(),
               /*index=*/model->account_bookmark_bar_node()->children().size());
-  EXPECT_THAT(
-      model->account_bookmark_bar_node()->children(),
-      ElementsAre(IsFolder(kTitle1), IsFolder(kTitle2), IsFolder(kTitle1)));
+  EXPECT_THAT(model->account_bookmark_bar_node()->children(),
+              ElementsAre(IsFolder(kTitle1), IsFolder(kTitle2),
+                          IsFolder(kModifiedTitle1)));
 
   // Move one folder individually from account to local, involving a UUID
   // collision.
@@ -3425,8 +3510,7 @@ class SingleClientBookmarksSyncTestWithEnabledMigrateSyncingUserToSignedIn
           switches::kMigrateSyncingUserToSignedIn);
     } else {
       features_override_.InitWithFeatures(
-          /*enabled_features=*/{syncer::kReplaceSyncPromosWithSignInPromos,
-                                switches::kMigrateSyncingUserToSignedIn,
+          /*enabled_features=*/{switches::kMigrateSyncingUserToSignedIn,
                                 switches::kSyncEnableBookmarksInTransportMode},
           /*disabled_features=*/{});
     }
@@ -3445,9 +3529,18 @@ class SingleClientBookmarksSyncTestWithEnabledMigrateSyncingUserToSignedIn
 };
 
 #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
+
+// TODO(crbug.com/505733920): Enable the test.
+#if BUILDFLAG(IS_MAC) && defined(ADDRESS_SANITIZER)
+#define MAYBE_ShouldDeduplicateBookmarksAfterTurningSyncOffAndSignIn \
+  DISABLED_ShouldDeduplicateBookmarksAfterTurningSyncOffAndSignIn
+#else
+#define MAYBE_ShouldDeduplicateBookmarksAfterTurningSyncOffAndSignIn \
+  ShouldDeduplicateBookmarksAfterTurningSyncOffAndSignIn
+#endif
 IN_PROC_BROWSER_TEST_F(
     SingleClientBookmarksSyncTestWithEnabledMigrateSyncingUserToSignedIn,
-    ShouldDeduplicateBookmarksAfterTurningSyncOffAndSignIn) {
+    MAYBE_ShouldDeduplicateBookmarksAfterTurningSyncOffAndSignIn) {
   const std::u16string kSocialTitle = u"Social";
   const std::u16string kTwitterTitle = u"Twitter";
   const GURL kTwitterUrl("http://twitter.com");
@@ -3615,7 +3708,7 @@ IN_PROC_BROWSER_TEST_F(
           IsUrlBookmark(kMapsTitle, kMapsUrl)));
 
   // Sign in again, and enable sync in transport mode only.
-  ASSERT_TRUE(SetupSyncWithMode(SetupSyncMode::kSyncTransportOnly));
+  ASSERT_TRUE(SignIn());
   GetSyncService(kSingleProfileIndex)
       ->GetUserSettings()
       ->SetSelectedType(syncer::UserSelectableType::kBookmarks, true);
@@ -3720,145 +3813,47 @@ IN_PROC_BROWSER_TEST_F(
               ElementsAre(IsFolder(kTestTitle)));
 }
 
-class SingleClientBookmarksExplicitSigninForBookmarksSyncTest
-    : public SyncTest,
-      public testing::WithParamInterface<bool> {
+class SingleClientBookmarksExplicitSigninSyncTest : public SyncTest {
  public:
-  SingleClientBookmarksExplicitSigninForBookmarksSyncTest()
-      : SyncTest(SINGLE_CLIENT) {
-    if (content::IsPreTest()) {
-      feature_list_.InitWithFeatures(
-          /*enabled_features=*/{},
-          /*disabled_features=*/{syncer::kReplaceSyncPromosWithSignInPromos});
-    } else {
-      feature_list_.InitAndEnableFeatureWithParameters(
-          syncer::kReplaceSyncPromosWithSignInPromos,
-          {{syncer::kExplicitSigninForBookmarks.name,
-            GetParam() ? "true" : "false"}});
-    }
-  }
+  SingleClientBookmarksExplicitSigninSyncTest() : SyncTest(SINGLE_CLIENT) {}
 
   // The value doesn't matter, since the tests use SetupSyncWithMode(..) to
   // explicitly pick Sync-the-feature or Sync-the-transport.
   SyncTest::SetupSyncMode GetSetupSyncMode() const override {
     return SetupSyncMode::kSyncTransportOnly;
   }
-
- private:
-  base::test::ScopedFeatureList feature_list_;
 };
 
-IN_PROC_BROWSER_TEST_P(SingleClientBookmarksExplicitSigninForBookmarksSyncTest,
+IN_PROC_BROWSER_TEST_F(SingleClientBookmarksExplicitSigninSyncTest,
                        PRE_BookmarksEnabledDefaultValue) {
-  ASSERT_TRUE(SetupSyncWithMode(SetupSyncMode::kSyncTransportOnly));
+  ASSERT_TRUE(SignIn());
+
+  // Simulate signing in before explicit sign-in for bookmarks was launched.
+  const GaiaId gaia_id = GetSyncService(0)->GetSyncAccountInfoForPrefs().gaia;
+  SigninPrefs(*GetProfile(0)->GetPrefs())
+      .SetBookmarksExplicitBrowserSignin(gaia_id, false);
 
   ASSERT_FALSE(GetSyncService(0)->GetUserSettings()->GetSelectedTypes().Has(
       syncer::UserSelectableType::kBookmarks));
 }
 
-IN_PROC_BROWSER_TEST_P(SingleClientBookmarksExplicitSigninForBookmarksSyncTest,
+IN_PROC_BROWSER_TEST_F(SingleClientBookmarksExplicitSigninSyncTest,
                        BookmarksEnabledDefaultValue) {
   ASSERT_TRUE(SetupClients());
   ASSERT_TRUE(GetClient(0)->AwaitSyncTransportActive());
 
-  // For the user group with `kReplaceSyncPromosWithSignInPromos` enabled but
-  // `kExplicitSigninForBookmarks` disabled: Bookmarks are enabled for
-  // pre-existing sessions and does not require new sign-in, therefore expect
-  // bookmarks sync to be on.
-  // If `kExplicitSigninForBookmarks` is enabled: Bookmarks are enabled for new
-  // sign-ins only. Therefore, expect sync bookmarks to be off.
-  EXPECT_NE(GetParam(),
-            GetSyncService(0)->GetUserSettings()->GetSelectedTypes().Has(
-                syncer::UserSelectableType::kBookmarks));
-}
-
-IN_PROC_BROWSER_TEST_P(SingleClientBookmarksExplicitSigninForBookmarksSyncTest,
-                       BookmarksEnabledAfterSignIn) {
-  // When the user signs in after the flags were enabled, bookmarks should
-  // always be available. See
-  // `PrimaryAccountManager::SetExplicitBrowserSigninPrefs()`.
-  ASSERT_TRUE(SetupSyncWithMode(SetupSyncMode::kSyncTransportOnly));
-  ASSERT_TRUE(GetClient(0)->AwaitSyncTransportActive());
-
-  EXPECT_TRUE(GetSyncService(0)->GetUserSettings()->GetSelectedTypes().Has(
-      syncer::UserSelectableType::kBookmarks));
-}
-
-INSTANTIATE_TEST_SUITE_P(
-    All,
-    SingleClientBookmarksExplicitSigninForBookmarksSyncTest,
-    testing::Bool());
-
-class SingleClientBookmarksExplicitSigninTransitionTest : public SyncTest {
- public:
-  SingleClientBookmarksExplicitSigninTransitionTest()
-      : SyncTest(SINGLE_CLIENT) {
-    const std::string test_name =
-        testing::UnitTest::GetInstance()->current_test_info()->name();
-
-    if (test_name.starts_with("PRE_PRE_")) {
-      // Stage 1: Main feature OFF.
-      feature_list_.InitWithFeatures(
-          /*enabled_features=*/{},
-          /*disabled_features=*/{syncer::kReplaceSyncPromosWithSignInPromos});
-    } else if (test_name.starts_with("PRE_")) {
-      // Stage 2: Main ON, kExplicitSigninForBookmarks OFF.
-      feature_list_.InitAndEnableFeatureWithParameters(
-          syncer::kReplaceSyncPromosWithSignInPromos,
-          {{syncer::kExplicitSigninForBookmarks.name, "false"}});
-    } else {
-      // Stage 3: Main ON, kExplicitSigninForBookmarks ON.
-      feature_list_.InitAndEnableFeatureWithParameters(
-          syncer::kReplaceSyncPromosWithSignInPromos,
-          {{syncer::kExplicitSigninForBookmarks.name, "true"}});
-    }
-  }
-
-  SyncTest::SetupSyncMode GetSetupSyncMode() const override {
-    return SetupSyncMode::kSyncTransportOnly;
-  }
-
- protected:
-  base::test::ScopedFeatureList feature_list_;
-};
-
-IN_PROC_BROWSER_TEST_F(SingleClientBookmarksExplicitSigninTransitionTest,
-                       PRE_PRE_ExplicitSigninForBookmarksOffToOn) {
-  ASSERT_FALSE(
-      base::FeatureList::IsEnabled(syncer::kReplaceSyncPromosWithSignInPromos));
-  ASSERT_TRUE(SetupSyncWithMode(SetupSyncMode::kSyncTransportOnly));
-
-  // If `kReplaceSyncPromosWithSignInPromos` is disabled, syncing bookmarks is
-  // turned off.
+  // Bookmarks are enabled for new sign-ins only, so expect sync bookmarks to be
+  // off for pre-existing sessions.
   EXPECT_FALSE(GetSyncService(0)->GetUserSettings()->GetSelectedTypes().Has(
       syncer::UserSelectableType::kBookmarks));
 }
 
-IN_PROC_BROWSER_TEST_F(SingleClientBookmarksExplicitSigninTransitionTest,
-                       PRE_ExplicitSigninForBookmarksOffToOn) {
-  ASSERT_TRUE(
-      base::FeatureList::IsEnabled(syncer::kReplaceSyncPromosWithSignInPromos));
-  ASSERT_FALSE(syncer::kExplicitSigninForBookmarks.Get());
-  ASSERT_TRUE(SetupClients());
-  ASSERT_TRUE(GetClient(0)->AwaitSyncTransportActive());
+IN_PROC_BROWSER_TEST_F(SingleClientBookmarksExplicitSigninSyncTest,
+                       BookmarksEnabledAfterSignIn) {
+  // When the user signs in, bookmarks should always be available. See
+  // `PrimaryAccountManager::SetExplicitBrowserSigninPrefs()`.
+  ASSERT_TRUE(SignIn());
 
-  // For the user group with `kReplaceSyncPromosWithSignInPromos` but before
-  // `kExplicitSigninForBookmarks` being enabled, bookmarks were enabled for
-  // pre-existing sessions and did not require new sign-in.
-  EXPECT_TRUE(GetSyncService(0)->GetUserSettings()->GetSelectedTypes().Has(
-      syncer::UserSelectableType::kBookmarks));
-}
-
-IN_PROC_BROWSER_TEST_F(SingleClientBookmarksExplicitSigninTransitionTest,
-                       ExplicitSigninForBookmarksOffToOn) {
-  ASSERT_TRUE(
-      base::FeatureList::IsEnabled(syncer::kReplaceSyncPromosWithSignInPromos));
-  ASSERT_TRUE(syncer::kExplicitSigninForBookmarks.Get());
-  ASSERT_TRUE(SetupClients());
-  ASSERT_TRUE(GetClient(0)->AwaitSyncTransportActive());
-
-  // Moving the user group to `kExplicitSigninForBookmarks` enabled should not
-  // impact syncing bookmarks.
   EXPECT_TRUE(GetSyncService(0)->GetUserSettings()->GetSelectedTypes().Has(
       syncer::UserSelectableType::kBookmarks));
 }

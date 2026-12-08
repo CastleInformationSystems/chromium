@@ -23,10 +23,37 @@ chromium-metrics-reviews@google.com.
 <histograms>
 
 <histogram name="DevTools.ActionTaken" enum="DevToolsAction"
-    expires_after="2026-07-26">
+    expires_after="2027-04-11">
   <owner>yangguo@google.com</owner>
   <owner>bmeurer@google.com</owner>
   <summary>Specified DevTools action has been taken.</summary>
+</histogram>
+
+<histogram name="DevTools.AiClient.RequestResult{Surface}"
+    enum="DevToolsAiClientRequestResult" expires_after="2027-11-01">
+  <owner>jacktfranklin@google.com</owner>
+  <owner>victorporof@google.com</owner>
+  <owner>finnur@google.com</owner>
+  <owner>alinavarkki@google.com</owner>
+  <owner>yangguo@google.com</owner>
+  <owner>kprokopenko@google.com</owner>
+  <owner>kimanh@google.com</owner>
+  <component>1633102</component>
+  <summary>
+    Records the terminal outcome (success, abort, or granular transport, HTTP,
+    auth, parse, or safety/recitation error) of an AI request sent from the
+    DevTools frontend through AidaClient for {Surface}. Recorded once per
+    doConversation, completeCode, or generateCode call.
+  </summary>
+  <token key="Surface">
+    <variant name="" summary="all AI client requests"/>
+    <variant name=".AiAssistance" summary="AI Assistance (V2 agent)"/>
+    <variant name=".CodeComplete" summary="AI code completion"/>
+    <variant name=".CodeGenerate" summary="AI code generation"/>
+    <variant name=".ConsoleInsights" summary="Console Insights"/>
+    <variant name=".ConversationSummary" summary="Conversation summary"/>
+    <variant name=".PerformanceAnnotations" summary="Performance annotations"/>
+  </token>
 </histogram>
 
 <histogram name="DevTools.AidaResponseTime" units="ms"
@@ -39,8 +66,46 @@ chromium-metrics-reviews@google.com.
   </summary>
 </histogram>
 
+<histogram name="DevTools.BlockedByPolicy" enum="DeveloperToolsAvailability"
+    expires_after="2027-10-05">
+  <owner>mickaczmarczyk@google.com</owner>
+  <owner>cbe-cep-eng@google.com</owner>
+  <component>1937512</component>
+  <summary>
+    Recorded each time the &quot;Your organization has blocked the use of
+    DevTools on this page&quot; dialog is shown, i.e. each time a user actively
+    tried to open DevTools or view source and was blocked by the
+    DeveloperToolsAvailability, DeveloperToolsAvailabilityAllowlist or
+    DeveloperToolsAvailabilityBlocklist policies. Not recorded for repeated
+    attempts while the dialog is already open on the same tab. The bucket is the
+    effective value of the DeveloperToolsAvailability policy for the profile at
+    the time of the block. A rise in the DisallowedForForceInstalledExtensions
+    or Allowed buckets indicates DevTools being blocked in contexts that admins
+    did not explicitly disallow. Desktop only.
+  </summary>
+</histogram>
+
+<histogram name="DevTools.BlockedByPolicy.Reason" enum="DevToolsBlockReason"
+    expires_after="2027-10-05">
+  <owner>mickaczmarczyk@google.com</owner>
+  <owner>cbe-cep-eng@google.com</owner>
+  <component>1937512</component>
+  <summary>
+    Recorded together with DevTools.BlockedByPolicy, i.e. each time the
+    &quot;Your organization has blocked the use of DevTools on this page&quot;
+    dialog is shown. The bucket is the specific check that blocked DevTools for
+    the tab: the DeveloperToolsAvailability policy being set to Disallowed, the
+    URL-based DeveloperToolsAvailabilityAllowlist/Blocklist policies, the tab
+    belonging to a restricted extension or web app while the policy has its
+    default value, or the DevTools UI being unavailable for the profile. Blocks
+    reported for a component extension or for the URL lists while the policy has
+    its default value are the ones to investigate when the volume rises. Desktop
+    only.
+  </summary>
+</histogram>
+
 <histogram name="DevTools.BuiltInAiAvailability"
-    enum="DevToolsBuiltInAiAvailability" expires_after="2026-10-24">
+    enum="DevToolsBuiltInAiAvailability" expires_after="2027-04-18">
   <owner>wolfi@google.com</owner>
   <owner>alexrudenko@google.com</owner>
   <component>1559716</component>
@@ -48,7 +113,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="DevTools.CDPCommandFrom{ClientType}" enum="CDPCommands"
-    expires_after="2026-07-26">
+    expires_after="2027-04-11">
   <owner>wolfi@google.com</owner>
   <owner>danilsomsikov@google.com</owner>
   <owner>yangguo@google.com</owner>
@@ -65,8 +130,66 @@ chromium-metrics-reviews@google.com.
   </token>
 </histogram>
 
+<histogram name="DevTools.Comments.ChangeRecorded" units="count"
+    expires_after="2027-08-12">
+  <owner>nharshunova@google.com</owner>
+  <owner>yulunz@google.com</owner>
+  <summary>The number of changes made by the agent in one turn.</summary>
+</histogram>
+
+<histogram name="DevTools.Comments.ChangeSharedWithAgent" units="count"
+    expires_after="2027-08-12">
+  <owner>nharshunova@google.com</owner>
+  <owner>yulunz@google.com</owner>
+  <summary>The number of changes shared with the AI agent in one turn.</summary>
+</histogram>
+
+<histogram name="DevTools.Comments.CommentCreated" units="count"
+    expires_after="2027-08-12">
+  <owner>nharshunova@google.com</owner>
+  <owner>yulunz@google.com</owner>
+  <summary>The number of comments created in one turn.</summary>
+</histogram>
+
+<histogram name="DevTools.Comments.CommentQueued" units="count"
+    expires_after="2027-08-12">
+  <owner>nroscino@google.com</owner>
+  <owner>nharshunova@google.com</owner>
+  <owner>yulunz@google.com</owner>
+  <summary>
+    The number of comments queued (saved without being sent to the AI agent).
+  </summary>
+</histogram>
+
+<histogram name="DevTools.Comments.CommentResolvedBy{Resolver}" units="count"
+    expires_after="2027-08-12">
+  <owner>nharshunova@google.com</owner>
+  <owner>yulunz@google.com</owner>
+  <summary>The number of comments resolved by {Resolver} in one turn.</summary>
+  <token key="Resolver">
+    <variant name="Agent" summary="the AI agent"/>
+    <variant name="User" summary="the user"/>
+  </token>
+</histogram>
+
+<histogram name="DevTools.Comments.CommentSharedWithAgent" units="count"
+    expires_after="2027-08-12">
+  <owner>nharshunova@google.com</owner>
+  <owner>yulunz@google.com</owner>
+  <summary>
+    The number of comments shared with the AI agent in one turn.
+  </summary>
+</histogram>
+
+<histogram name="DevTools.Comments.CommentSize" units="characters"
+    expires_after="2027-08-12">
+  <owner>nharshunova@google.com</owner>
+  <owner>yulunz@google.com</owner>
+  <summary>The length of a comment in characters when created.</summary>
+</histogram>
+
 <histogram name="DevTools.DeveloperResourceLoaded"
-    enum="DevToolsDeveloperResourceLoaded" expires_after="2026-08-09">
+    enum="DevToolsDeveloperResourceLoaded" expires_after="2027-05-02">
   <owner>bmeurer@google.com</owner>
   <owner>danilsomsikov@google.com</owner>
   <summary>
@@ -101,7 +224,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="DevTools.DeveloperResourceScheme"
-    enum="DevToolsDeveloperResourceScheme" expires_after="2026-08-09">
+    enum="DevToolsDeveloperResourceScheme" expires_after="2027-04-18">
   <owner>bmeurer@google.com</owner>
   <owner>danilsomsikov@google.com</owner>
   <summary>
@@ -115,6 +238,18 @@ chromium-metrics-reviews@google.com.
     The value SchemeUnknown signifies that parsing the scheme from the URL
     failed (note that at the point the enum is recorded, only absolute URLs
     arrive).
+  </summary>
+</histogram>
+
+<histogram name="DevTools.EditResendRequest" enum="DevToolsResendRequestType"
+    expires_after="2027-06-18">
+  <owner>dsv@chromium.org</owner>
+  <owner>dgarber@microsoft.com</owner>
+  <component>1456922</component>
+  <summary>
+    Records the resource type of a network request that the user selects to edit
+    and resend. Fired at the start of resendFromConsole(), at the point that a
+    fetch command is pasted into the console for user edit.
   </summary>
 </histogram>
 
@@ -137,7 +272,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="DevTools.ExperimentEnabled" enum="DevtoolsExperiments"
-    expires_after="2027-03-01">
+    expires_after="2027-05-02">
   <owner>yangguo@google.com</owner>
   <owner>changhaohan@google.com</owner>
   <summary>
@@ -146,11 +281,21 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="DevTools.ExperimentEnabledAtLaunch" enum="DevtoolsExperiments"
-    expires_after="2027-03-01">
+    expires_after="2027-05-02">
   <owner>yangguo@google.com</owner>
   <owner>changhaohan@google.com</owner>
   <summary>
     Fires for each experiment that is enabled at the time of Devtools Launch.
+  </summary>
+</histogram>
+
+<histogram name="DevTools.ExtensionEvalTarget"
+    enum="DevToolsExtensionEvalTarget" expires_after="2026-12-16">
+  <owner>danilsomsikov@google.com</owner>
+  <owner>devtools-dev@chromium.org</owner>
+  <summary>
+    Tracks the target page type of chrome.devtools.inspectedWindow.eval calls.
+    Used to measure cross-extension debugging frequency for crbug.com/375959766.
   </summary>
 </histogram>
 
@@ -166,7 +311,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="DevTools.Freestyler.QueryLength" units="count"
-    expires_after="2026-07-19">
+    expires_after="2027-10-01">
   <owner>ergunsh@google.com</owner>
   <owner>alexrudenko@google.com</owner>
   <component>1633102</component>
@@ -175,8 +320,19 @@ chromium-metrics-reviews@google.com.
   </summary>
 </histogram>
 
+<histogram name="DevTools.FrontendLocation" enum="DevToolsFrontendLocation"
+    expires_after="2027-03-21">
+  <owner>dsv@chromium.org</owner>
+  <owner>chrome-devtools@google.com</owner>
+  <summary>
+    Records whether the DevTools frontend being loaded is local (bundled/custom)
+    or remote (served via CDN). Recorded once per DevTools session at session
+    start.
+  </summary>
+</histogram>
+
 <histogram name="DevTools.Insights.LongTeaserGenerationTime" units="ms"
-    expires_after="2026-10-24">
+    expires_after="2027-06-30">
   <owner>wolfi@google.com</owner>
   <owner>alexrudenko@google.com</owner>
   <summary>
@@ -186,7 +342,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="DevTools.Insights.ShortTeaserGenerationTime" units="ms"
-    expires_after="2026-10-24">
+    expires_after="2027-06-30">
   <owner>wolfi@google.com</owner>
   <owner>alexrudenko@google.com</owner>
   <summary>
@@ -196,7 +352,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="DevTools.Insights.TeaserAfterFirstCharacterAbortionTime"
-    units="ms" expires_after="2026-10-24">
+    units="ms" expires_after="2027-06-30">
   <owner>wolfi@google.com</owner>
   <owner>alexrudenko@google.com</owner>
   <summary>
@@ -207,7 +363,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="DevTools.Insights.TeaserBeforeFirstCharacterAbortionTime"
-    units="ms" expires_after="2026-10-24">
+    units="ms" expires_after="2027-06-30">
   <owner>wolfi@google.com</owner>
   <owner>alexrudenko@google.com</owner>
   <summary>
@@ -218,7 +374,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="DevTools.Insights.TeaserChunkToEndMedium" units="ms"
-    expires_after="2027-01-26">
+    expires_after="2027-06-30">
   <owner>wolfi@google.com</owner>
   <owner>alexrudenko@google.com</owner>
   <summary>
@@ -228,7 +384,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="DevTools.Insights.TeaserFirstChunkGenerationTime" units="ms"
-    expires_after="2026-11-10">
+    expires_after="2027-06-30">
   <owner>wolfi@google.com</owner>
   <owner>alexrudenko@google.com</owner>
   <summary>
@@ -238,7 +394,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="DevTools.Insights.TeaserFirstChunkGenerationTimeMedium"
-    units="ms" expires_after="2027-01-26">
+    units="ms" expires_after="2027-06-30">
   <owner>wolfi@google.com</owner>
   <owner>alexrudenko@google.com</owner>
   <summary>
@@ -248,7 +404,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="DevTools.Insights.TeaserGenerationTime" units="ms"
-    expires_after="2026-10-24">
+    expires_after="2027-06-30">
   <owner>wolfi@google.com</owner>
   <owner>alexrudenko@google.com</owner>
   <summary>
@@ -258,7 +414,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="DevTools.Insights.TeaserGenerationTimeMedium" units="ms"
-    expires_after="2027-01-26">
+    expires_after="2027-06-30">
   <owner>wolfi@google.com</owner>
   <owner>alexrudenko@google.com</owner>
   <summary>
@@ -267,23 +423,12 @@ chromium-metrics-reviews@google.com.
   </summary>
 </histogram>
 
-<histogram name="DevTools.InspectElement" units="ms" expires_after="2026-08-23">
+<histogram name="DevTools.InspectElement" units="ms" expires_after="2027-10-25">
   <owner>yangguo@google.com</owner>
   <owner>bmeurer@google.com</owner>
   <summary>
     Time to load Developer Tools when user clicks Inspect Element in the context
     menu.
-  </summary>
-</histogram>
-
-<histogram name="DevTools.IsSameOriginDebuggerAttachedInAnotherRenderer"
-    enum="Boolean" expires_after="2025-04-13">
-  <owner>bashi@google.com</owner>
-  <owner>blink-network-stack@google.com</owner>
-  <summary>
-    Records whether a DevTools debugger is already attached in another outermost
-    renderer. Recorded at the first pause of a DevTools debugger after the
-    debugger is associated with a particular renderer channel.
   </summary>
 </histogram>
 
@@ -299,7 +444,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="DevTools.IssueCreated" enum="DevToolsIssueCreated"
-    expires_after="2026-08-23">
+    expires_after="M160">
   <owner>yangguo@google.com</owner>
   <owner>danilsomsikov@google.com</owner>
   <component>1519296</component>
@@ -309,7 +454,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="DevTools.IssuesPanelIssueExpanded"
-    enum="DevToolsIssuesPanelIssueExpanded" expires_after="M150">
+    enum="DevToolsIssuesPanelIssueExpanded" expires_after="M160">
   <owner>bmeurer@google.com</owner>
   <owner>danilsomsikov@google.com</owner>
   <component>1519296</component>
@@ -319,7 +464,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="DevTools.IssuesPanelOpenedFrom"
-    enum="DevToolsIssuesPanelOpenedFrom" expires_after="M150">
+    enum="DevToolsIssuesPanelOpenedFrom" expires_after="M160">
   <owner>bmeurer@google.com</owner>
   <owner>danilsomsikov@google.com</owner>
   <component>1519296</component>
@@ -329,7 +474,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="DevTools.IssuesPanelResourceOpened"
-    enum="DevToolsIssuesPanelResourceOpened" expires_after="M150">
+    enum="DevToolsIssuesPanelResourceOpened" expires_after="M160">
   <owner>bmeurer@google.com</owner>
   <owner>danilsomsikov@google.com</owner>
   <component>1519296</component>
@@ -340,7 +485,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="DevTools.KeybindSetSettingChanged" enum="DevToolsKeybindSets"
-    expires_after="M150">
+    expires_after="M160">
   <owner>bmeurer@google.com</owner>
   <owner>jalyn@microsoft.com</owner>
   <owner>leo.lee@microsoft.com</owner>
@@ -351,7 +496,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="DevTools.KeyboardShortcutFired"
-    enum="DevToolsKeyboardShortcutAction" expires_after="M150">
+    enum="DevToolsKeyboardShortcutAction" expires_after="M160">
   <owner>bmeurer@google.com</owner>
   <owner>jalyn@microsoft.com</owner>
   <owner>leo.lee@microsoft.com</owner>
@@ -362,7 +507,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="DevTools.Language" enum="DevToolsLanguage"
-    expires_after="M150">
+    expires_after="M160">
   <owner>bmeurer@google.com</owner>
   <owner>szuend@google.com</owner>
   <owner>yangguo@google.com</owner>
@@ -373,7 +518,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="DevTools.Launch{DevToolsLaunchPanels}" units="ms"
-    expires_after="2026-07-05">
+    expires_after="M160">
   <owner>yangguo@google.com</owner>
   <owner>bmeurer@google.com</owner>
   <summary>
@@ -398,13 +543,55 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="DevTools.NetworkPanelResponsePreviewOpened"
-    enum="DevToolsMediaType" expires_after="2026-08-16">
+    enum="DevToolsMediaType" expires_after="2026-12-20">
   <owner>bmeurer@google.com</owner>
   <owner>szuend@google.com</owner>
   <summary>
     Records the media types of files opened in the DevTools Network panel
     response preview.
   </summary>
+</histogram>
+
+<histogram name="DevTools.OpenAttempt.AllowedByPolicy{PolicyState}"
+    enum="BooleanAllowed" expires_after="2027-10-27">
+  <owner>mickaczmarczyk@google.com</owner>
+  <owner>cbe-cep-eng@google.com</owner>
+  <component>1937512</component>
+  <summary>
+    Measures the policy-allowance rate of attempts to open a new DevTools window
+    for a tab, {PolicyState}, used to monitor for unexpected spikes or drops in
+    policy blocks. Emits Allowed when DevTools opens, and Not Allowed when an
+    enterprise policy check blocks DevTools for the tab and the DevTools policy
+    dialog is shown; see DevTools.BlockedByPolicy.Reason for which check caused
+    the block.
+
+    Counts both user-initiated opens (menu, shortcut, context menu) and
+    programmatic ones (e.g. --auto-open-devtools-for-tabs, automatic opening for
+    new targets). Not recorded for repeated attempts while the policy dialog is
+    already open on the same tab, for toggling an already-open DevTools window,
+    or when DevTools is unavailable for reasons unrelated to policy (such as
+    --kiosk mode, a ChromeOS captive portal sign-in window, or missing UI
+    bindings). Unlike DevTools.BlockedByPolicy, blocked view-source attempts and
+    non-policy UI blocks are not included, so the Not Allowed counts of the two
+    histograms are not expected to match. Desktop only.
+  </summary>
+  <token key="PolicyState">
+    <variant name=""
+        summary="across all profiles, including unmanaged users where no
+                 policy check affects DevTools"/>
+    <variant name=".OnProfileWithPolicyCheck"
+        summary="on profiles where at least one policy check can affect
+                 DevTools availability: an explicitly configured DevTools
+                 policy (DeveloperToolsAvailability, DeveloperToolsDisabled,
+                 DeveloperToolsAvailabilityAllowlist or
+                 DeveloperToolsAvailabilityBlocklist), devtools://devtools
+                 being on URLBlocklist, a managed profile, an installed
+                 policy-forced extension, a policy-installed Isolated Web
+                 App, or a kiosk web app. Recorded for every open attempt on
+                 such profiles (including on URLs that no rule matches) so
+                 the Allowed share measures the open success rate for that
+                 profile population"/>
+  </token>
 </histogram>
 
 <histogram name="DevTools.OpenedByAction" enum="DevToolsOpenedByAction"
@@ -418,40 +605,10 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="DevTools.PanelShown" enum="DevToolsPanel"
-    expires_after="2026-07-26">
+    expires_after="2027-04-11">
   <owner>yangguo@google.com</owner>
   <owner>bmeurer@google.com</owner>
   <summary>Specified DevTools panel was shown.</summary>
-</histogram>
-
-<histogram name="DevTools.PerformanceAI.MainThreadActivityResponseSize"
-    units="count" expires_after="2026-06-16">
-  <owner>jacktfranklin@google.com</owner>
-  <owner>alexrudenko@google.com</owner>
-  <summary>
-    The size (in bytes) of the response of the `getMainThreadActivity` function
-    in the Performance Insights agent.
-  </summary>
-</histogram>
-
-<histogram name="DevTools.PerformanceAI.NetworkRequestDetailResponseSize"
-    units="count" expires_after="2026-06-16">
-  <owner>jacktfranklin@google.com</owner>
-  <owner>alexrudenko@google.com</owner>
-  <summary>
-    The size (in bytes) of the response of the `getNetworkRequestDetail`
-    function in the Performance Insights agent.
-  </summary>
-</histogram>
-
-<histogram name="DevTools.PerformanceAI.NetworkSummaryResponseSize"
-    units="count" expires_after="2026-06-16">
-  <owner>jacktfranklin@google.com</owner>
-  <owner>alexrudenko@google.com</owner>
-  <summary>
-    The size (in bytes) of the response of the `getNetworkActivitySummary`
-    function in the Performance Insights agent.
-  </summary>
 </histogram>
 
 <histogram name="DevTools.RecordingReplayFinished"
@@ -485,7 +642,7 @@ chromium-metrics-reviews@google.com.
 
 <histogram name="DevTools.RemoteDebugging.ConnectionPermission"
     enum="DevToolsRemoteDebuggingConnectionPermission"
-    expires_after="2027-01-01">
+    expires_after="2027-03-07">
   <owner>alexrudenko@google.com</owner>
   <owner>hablich@google.com</owner>
   <summary>
@@ -494,7 +651,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="DevTools.RemoteDebugging.ServerAction"
-    enum="DevToolsRemoteDebuggingServerAction" expires_after="2027-01-01">
+    enum="DevToolsRemoteDebuggingServerAction" expires_after="2027-03-07">
   <owner>alexrudenko@google.com</owner>
   <owner>hablich@google.com</owner>
   <summary>
@@ -502,8 +659,19 @@ chromium-metrics-reviews@google.com.
   </summary>
 </histogram>
 
+<histogram name="DevTools.ResendRequest" enum="DevToolsResendRequestType"
+    expires_after="2027-06-18">
+  <owner>dsv@chromium.org</owner>
+  <owner>dgarber@microsoft.com</owner>
+  <component>1456922</component>
+  <summary>
+    Records the resource type of a network request resent from DevTools. Fired
+    at the start of resendRequest(), regardless of success or failure.
+  </summary>
+</histogram>
+
 <histogram name="DevTools.SourcesPanelFileDebugged" enum="DevToolsMediaType"
-    expires_after="M150">
+    expires_after="M160">
   <owner>bmeurer@google.com</owner>
   <owner>szuend@google.com</owner>
   <component>1456920</component>
@@ -515,7 +683,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="DevTools.SourcesPanelFileOpened" enum="DevToolsMediaType"
-    expires_after="M150">
+    expires_after="M160">
   <owner>bmeurer@google.com</owner>
   <owner>szuend@google.com</owner>
   <component>1456920</component>
@@ -525,16 +693,14 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="DevTools.SwatchActivated" enum="DevToolsSwatchActivated"
-    expires_after="2026-06-21">
-  <owner>ergunsh@google.com</owner>
-  <owner>changhaohan@google.com</owner>
+    expires_after="M160">
+  <owner>pfaffe@google.com</owner>
   <owner>bmeurer@google.com</owner>
   <summary>Records the swatch usages in the Styles pane.</summary>
 </histogram>
 
 <histogram name="DevTools.SyncSetting" enum="DevToolsSyncSetting"
-    expires_after="M150">
-  <owner>bmeurer@google.com</owner>
+    expires_after="M160">
   <owner>szuend@google.com</owner>
   <owner>yangguo@google.com</owner>
   <summary>
@@ -543,17 +709,20 @@ chromium-metrics-reviews@google.com.
   </summary>
 </histogram>
 
-<histogram name="DevTools.TraceLoad" units="ms" expires_after="2026-03-01">
+<histogram name="DevTools.TraceLoad" units="ms" expires_after="2027-05-01">
   <owner>paulirish@google.com</owner>
   <owner>jacktfranklin@google.com</owner>
   <owner>victorporof@google.com</owner>
   <summary>
     Measures the time a trace is loading. Starts when recording is stopped or
     file/url load was started. Stops after the first render of the flamechart.
+
+    Warning: this histogram was expired from 2026-03-01 to M149 (2026-06-02);
+    data may be missing.
   </summary>
 </histogram>
 
-<histogram name="DevTools.TraceLoad2" units="ms" expires_after="2025-07-18">
+<histogram name="DevTools.TraceLoad2" units="ms" expires_after="2027-10-01">
   <owner>paulirish@google.com</owner>
   <owner>jacktfranklin@google.com</owner>
   <owner>victorporof@google.com</owner>
@@ -561,11 +730,14 @@ chromium-metrics-reviews@google.com.
     Measures the time a trace is loading. Starts when recording is stopped or
     file/url load was started. Stops after the first render of the flamechart.
     Supports values over 10s.
+
+    Warning: this histogram was expired from 2025-07-18 to M149 (2026-06-02);
+    data may be missing.
   </summary>
 </histogram>
 
 <histogram name="DevTools.VisualLogging.ProcessingTime" units="ms"
-    expires_after="2026-07-05">
+    expires_after="2027-03-28">
   <owner>danilsomsikov@google.com</owner>
   <owner>hablich@google.com</owner>
   <summary>
@@ -575,7 +747,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="DevTools.Workspaces.NumberOfDirectoriesTraversed"
-    units="count" expires_after="M150">
+    units="count" expires_after="M160">
   <owner>bmeurer@google.com</owner>
   <owner>hablich@google.com</owner>
   <component>1456920</component>
@@ -586,7 +758,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="DevTools.Workspaces.NumberOfFilesLoaded" units="count"
-    expires_after="M150">
+    expires_after="M160">
   <owner>bmeurer@google.com</owner>
   <owner>hablich@google.com</owner>
   <component>1456920</component>
@@ -597,7 +769,7 @@ chromium-metrics-reviews@google.com.
 </histogram>
 
 <histogram name="DevTools.Workspaces.PopulateWallClockTime" units="ms"
-    expires_after="M150">
+    expires_after="M160">
   <owner>bmeurer@google.com</owner>
   <owner>hablich@google.com</owner>
   <component>1456920</component>

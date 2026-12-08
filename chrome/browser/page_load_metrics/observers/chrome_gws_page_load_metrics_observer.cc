@@ -8,11 +8,12 @@
 
 #include "chrome/browser/after_startup_task_utils.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/browser/search/search.h"
 #include "chrome/browser/signin/identity_manager_factory.h"
-#include "chrome/common/webui_url_constants.h"
 #include "components/signin/public/identity_manager/identity_manager.h"
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/navigation_handle.h"
+#include "content/public/browser/security_principal.h"
 #include "content/public/browser/site_instance.h"
 #include "content/public/browser/web_contents.h"
 
@@ -25,10 +26,8 @@ bool ChromeGWSPageLoadMetricsObserver::IsFromNewTabPage(
     return false;
   }
 
-  auto origin = start_instance->GetSiteURL();
-
-  GURL ntp_url(chrome::kChromeUINewTabPageURL);
-  return ntp_url.scheme() == origin.scheme() && ntp_url.host() == origin.host();
+  return search::IsNewTabPageSecurityPrincipal(
+      start_instance->GetSecurityPrincipal());
 }
 
 bool ChromeGWSPageLoadMetricsObserver::IsBrowserStartupComplete() {
@@ -39,6 +38,14 @@ bool ChromeGWSPageLoadMetricsObserver::IsIncognitoProfile() const {
   if (Profile* profile = Profile::FromBrowserContext(
           GetDelegate().GetWebContents()->GetBrowserContext())) {
     return profile->IsIncognitoProfile();
+  }
+  return false;
+}
+
+bool ChromeGWSPageLoadMetricsObserver::IsIsolatedProfile() const {
+  if (Profile* profile = Profile::FromBrowserContext(
+          GetDelegate().GetWebContents()->GetBrowserContext())) {
+    return profile->IsEnterpriseIsolatedModeProfile();
   }
   return false;
 }

@@ -4,15 +4,17 @@
 
 #include "chrome/browser/signin/signin_hats_util.h"
 
+#include <algorithm>
 #include <optional>
+#include <ranges>
 #include <string>
 #include <string_view>
+#include <utility>
 
 #include "base/containers/fixed_flat_set.h"
-#include "base/containers/map_util.h"
 #include "base/feature_list.h"
 #include "base/functional/callback.h"
-#include "base/no_destructor.h"
+#include "base/i18n/language_tag.h"
 #include "base/strings/string_number_conversions.h"
 #include "base/version.h"
 #include "base/version_info/channel.h"
@@ -26,7 +28,7 @@
 #include "chrome/browser/profiles/profile_manager.h"
 #include "chrome/browser/signin/identity_manager_factory.h"
 #include "chrome/browser/signin/signin_util.h"
-#include "chrome/browser/ui/browser_finder.h"
+#include "chrome/browser/ui/browser_window/public/profile_browser_collection.h"
 #include "chrome/browser/ui/hats/hats_service.h"
 #include "chrome/browser/ui/hats/hats_service_factory.h"
 #include "chrome/browser/ui/hats/survey_config.h"
@@ -35,11 +37,10 @@
 #include "components/signin/public/base/signin_metrics.h"
 #include "components/signin/public/base/signin_switches.h"
 #include "components/signin/public/identity_manager/identity_manager.h"
-#include "third_party/abseil-cpp/absl/container/flat_hash_map.h"
 
 #if !BUILDFLAG(IS_ANDROID)
 #include "chrome/browser/profiles/profile_window.h"
-#include "chrome/browser/ui/browser.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #endif  // BUILDFLAG(IS_ANDROID)
 
 namespace {
@@ -54,7 +55,8 @@ constexpr char kDismissedSigninBubbleType[] =
 constexpr char kIdentityState[] = "Sign-in Status";
 
 // Launches a HaTS survey for the profile associated with `browser`.
-void LaunchHatsSurveyForBrowser(const std::string& trigger, Browser* browser) {
+void LaunchHatsSurveyForBrowser(const std::string& trigger,
+                                BrowserWindowInterface* browser) {
   if (!browser) {
     return;
   }
@@ -102,6 +104,7 @@ SurveyStringData GetSurveyStringData(const std::string& trigger,
 
   signin::IdentityManager* identity_manager =
       IdentityManagerFactory::GetForProfile(profile);
+  CHECK(identity_manager);
 
   // For bucketing, report "5+" if the number of accounts is larger than 5.
   const size_t num_google_accounts =
@@ -121,18 +124,18 @@ SurveyStringData GetSurveyStringData(const std::string& trigger,
 // Returns true if surveys are allowed for the current application locale.
 bool IsLocaleAllowedForSurvey() {
   static constexpr auto kAllowedSurveyLocales =
-      base::MakeFixedFlatSet<std::string_view>({
-          "de",
-          "en",
-          "en-GB",
-          "en-US",
-          "fr",
-          "fr-CA",
-          "ja",
-          "pt",
+      base::MakeFixedFlatSet<base::i18n::LanguageTag>({
+          base::i18n::GetKnownLanguageTag("de"),
+          base::i18n::GetKnownLanguageTag("en"),
+          base::i18n::GetKnownLanguageTag("en-GB"),
+          base::i18n::GetKnownLanguageTag("en-US"),
+          base::i18n::GetKnownLanguageTag("fr"),
+          base::i18n::GetKnownLanguageTag("fr-CA"),
+          base::i18n::GetKnownLanguageTag("ja"),
+          base::i18n::GetKnownLanguageTag("pt"),
       });
   return kAllowedSurveyLocales.contains(
-      g_browser_process->GetFeatures()->application_locale_storage()->Get());
+      g_browser_process->GetFeatures()->application_locale_storage()->GetTag());
 }
 
 // Returns true if the survey corresponding to `trigger` should be enabled.
@@ -142,56 +145,72 @@ bool IsLocaleAllowedForSurvey() {
 //
 // The given survey might still be suppressed if it has a conflicting feature
 // enabled (used to coordinate surveys associated with similar Chrome triggers).
-bool IsSurveyEnabledForHatsTrigger(const std::string& trigger) {
-  static const base::NoDestructor<
-      absl::flat_hash_map<std::string_view, const base::Feature*>>
-      kHatsTriggerFeatureMap(
-          {{kHatsSurveyTriggerIdentityAddressBubbleSignin,
-            &switches::kChromeIdentitySurveyAddressBubbleSignin},
-           {kHatsSurveyTriggerIdentityDiceWebSigninAccepted,
-            &switches::kChromeIdentitySurveyDiceWebSigninAccepted},
-           {kHatsSurveyTriggerIdentityDiceWebSigninDeclined,
-            &switches::kChromeIdentitySurveyDiceWebSigninDeclined},
-           {kHatsSurveyTriggerIdentityFirstRunSignin,
-            &switches::kChromeIdentitySurveyFirstRunSignin},
-           {kHatsSurveyTriggerIdentityPasswordBubbleSignin,
-            &switches::kChromeIdentitySurveyPasswordBubbleSignin},
-           {kHatsSurveyTriggerIdentityProfileMenuDismissed,
-            &switches::kChromeIdentitySurveyProfileMenuDismissed},
-           {kHatsSurveyTriggerIdentityProfileMenuSignin,
-            &switches::kChromeIdentitySurveyProfileMenuSignin},
-           {kHatsSurveyTriggerIdentityProfilePickerAddProfileSignin,
-            &switches::kChromeIdentitySurveyProfilePickerAddProfileSignin},
-           {kHatsSurveyTriggerIdentitySigninInterceptProfileSeparation,
-            &switches::kChromeIdentitySurveySigninInterceptProfileSeparation},
-           {kHatsSurveyTriggerIdentitySigninPromoBubbleDismissed,
-            &switches::kChromeIdentitySurveySigninPromoBubbleDismissed},
-           {kHatsSurveyTriggerIdentitySwitchProfileFromProfileMenu,
-            &switches::kChromeIdentitySurveySwitchProfileFromProfileMenu},
-           {kHatsSurveyTriggerIdentitySwitchProfileFromProfilePicker,
-            &switches::kChromeIdentitySurveySwitchProfileFromProfilePicker},
-           {kHatsSurveyTriggerIdentityFirstRunCompleted,
-            &switches::kBeforeFirstRunDesktopRefreshSurvey}});
-  // Map of HaTS features that are conflicting with each other. Keys are
-  // features that are suppressed if the corresponding value feature is
-  // enabled.
-  static const base::NoDestructor<
-      absl::flat_hash_map<const base::Feature*, const base::Feature*>>
-      kConflictingFeaturesMap(
-          {{&switches::kChromeIdentitySurveyFirstRunSignin,
-            &switches::kBeforeFirstRunDesktopRefreshSurvey}});
+bool IsSurveyEnabledForHatsTrigger(std::string_view trigger) {
+  static const std::pair<std::string_view, const base::Feature*>
+      kHatsTriggerFeatures[] = {
+          {kHatsSurveyTriggerIdentityAddressBubbleSignin,
+           &switches::kChromeIdentitySurveyAddressBubbleSignin},
+          {kHatsSurveyTriggerIdentityDiceWebSigninAccepted,
+           &switches::kChromeIdentitySurveyDiceWebSigninAccepted},
+          {kHatsSurveyTriggerIdentityDiceWebSigninDeclined,
+           &switches::kChromeIdentitySurveyDiceWebSigninDeclined},
+          {kHatsSurveyTriggerIdentityFirstRunSignin,
+           &switches::kChromeIdentitySurveyFirstRunSignin},
+          {kHatsSurveyTriggerIdentityPasswordBubbleSignin,
+           &switches::kChromeIdentitySurveyPasswordBubbleSignin},
+          {kHatsSurveyTriggerIdentityProfileMenuDismissed,
+           &switches::kChromeIdentitySurveyProfileMenuDismissed},
+          {kHatsSurveyTriggerIdentityProfileMenuSignin,
+           &switches::kChromeIdentitySurveyProfileMenuSignin},
+          {kHatsSurveyTriggerIdentityProfilePickerAddProfileSignin,
+           &switches::kChromeIdentitySurveyProfilePickerAddProfileSignin},
+          {kHatsSurveyTriggerIdentitySigninInterceptProfileSeparation,
+           &switches::kChromeIdentitySurveySigninInterceptProfileSeparation},
+          {kHatsSurveyTriggerIdentitySigninPromoBubbleDismissed,
+           &switches::kChromeIdentitySurveySigninPromoBubbleDismissed},
+          {kHatsSurveyTriggerIdentitySwitchProfileFromProfileMenu,
+           &switches::kChromeIdentitySurveySwitchProfileFromProfileMenu},
+          {kHatsSurveyTriggerIdentitySwitchProfileFromProfilePicker,
+           &switches::kChromeIdentitySurveySwitchProfileFromProfilePicker},
+          {kHatsSurveyTriggerIdentityFirstRunCompleted,
+           &switches::kBeforeFirstRunDesktopRefreshSurvey},
+          {kHatsSurveyTriggerIdentityRefreshedFirstRunCompleted,
+           &switches::kFirstRunDesktopRefreshSurvey},
+          {kHatsSurveyTriggerFirstRunDesktopRevampCompleted,
+           &switches::kFirstRunDesktopRevampSurvey},
+          {kHatsSurveyTriggerFirstRunDesktopRevampNoFeatureShowcaseCompleted,
+           &switches::kFirstRunDesktopRevampNoFeatureShowcaseSurvey},
+          {kHatsSurveyTriggerPreFirstRunDesktopRefreshCompleted,
+           &switches::kPreFirstRunDesktopRefreshSurvey},
+          {kHatsSurveyTriggerPreFirstRunDesktopRefreshNoFeatureShowcaseCompleted,
+           &switches::kPreFirstRunDesktopRefreshNoFeatureShowcaseSurvey},
+      };
 
-  const auto* feature = base::FindPtrOrNull(*kHatsTriggerFeatureMap, trigger);
-
-  if (!feature) {
+  const auto it = std::ranges::find(
+      kHatsTriggerFeatures, trigger,
+      &std::pair<std::string_view, const base::Feature*>::first);
+  if (it == std::ranges::end(kHatsTriggerFeatures)) {
     // No matching feature for the given trigger.
     return false;
   }
+  const base::Feature* feature = it->second;
 
-  if (kConflictingFeaturesMap->contains(feature) &&
-      base::FeatureList::IsEnabled(*kConflictingFeaturesMap->at(feature))) {
-    // If the feature has a conflicting feature, suppress the survey.
-    return false;
+  if (feature == &switches::kChromeIdentitySurveyFirstRunSignin) {
+    // Suppress `kChromeIdentitySurveyFirstRunSignin` if any conflicting First
+    // Run survey feature is enabled.
+    static const base::Feature* const kConflictingFeatures[] = {
+        &switches::kBeforeFirstRunDesktopRefreshSurvey,
+        &switches::kFirstRunDesktopRefreshSurvey,
+        &switches::kFirstRunDesktopRevampSurvey,
+        &switches::kFirstRunDesktopRevampNoFeatureShowcaseSurvey,
+        &switches::kPreFirstRunDesktopRefreshSurvey,
+        &switches::kPreFirstRunDesktopRefreshNoFeatureShowcaseSurvey,
+    };
+    for (const base::Feature* conflicting_feature : kConflictingFeatures) {
+      if (base::FeatureList::IsEnabled(*conflicting_feature)) {
+        return false;
+      }
+    }
   }
 
   auto* feature_list = base::FeatureList::GetInstance();
@@ -218,11 +237,13 @@ void LaunchHatsSurveyForProfileInternal(
     bool defer_if_no_browser,
     base::OnceCallback<SurveyStringData()> data_factory) {
 #if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX)
-  if (!profile || !IsSurveyEnabledForHatsTrigger(trigger)) {
+  if (!profile || profile->IsOffTheRecord() ||
+      !IsSurveyEnabledForHatsTrigger(trigger)) {
     return;
   }
 
-  Browser* browser = chrome::FindLastActiveWithProfile(profile);
+  BrowserWindowInterface* const browser =
+      ProfileBrowserCollection::GetForProfile(profile)->GetLastActiveBrowser();
   if (!browser) {
     // An active browser is needed to launch the survey.
     if (defer_if_no_browser) {
@@ -239,7 +260,6 @@ void LaunchHatsSurveyForProfileInternal(
   HatsService* hats_service =
       HatsServiceFactory::GetForProfile(profile, /*create_if_necessary=*/true);
   if (!hats_service) {
-    // HaTS service is not available for OTR profiles.
     return;
   }
 

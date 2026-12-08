@@ -4,11 +4,14 @@
 
 #include "third_party/blink/renderer/core/paint/paint_property_tree_builder_test.h"
 
-#include "base/compiler_specific.h"
-#include "cc/test/fake_layer_tree_host_client.h"
+#include <string_view>
+
+#include "cc/test/fake_layer_tree_host_delegate.h"
 #include "cc/trees/effect_node.h"
+#include "cc/trees/layer_tree_host.h"
 #include "cc/trees/scroll_node.h"
 #include "cc/trees/transform_node.h"
+#include "third_party/blink/renderer/core/dom/pseudo_element.h"
 #include "third_party/blink/renderer/core/frame/frame_test_helpers.h"
 #include "third_party/blink/renderer/core/frame/local_dom_window.h"
 #include "third_party/blink/renderer/core/frame/visual_viewport.h"
@@ -17,7 +20,7 @@
 #include "third_party/blink/renderer/core/layout/layout_tree_as_text.h"
 #include "third_party/blink/renderer/core/layout/physical_box_fragment.h"
 #include "third_party/blink/renderer/core/layout/svg/layout_svg_root.h"
-#include "third_party/blink/renderer/core/paint/fragment_data_iterator.h"
+#include "third_party/blink/renderer/core/paint/fragment_data.h"
 #include "third_party/blink/renderer/core/paint/object_paint_properties.h"
 #include "third_party/blink/renderer/core/paint/paint_property_tree_printer.h"
 #include "third_party/blink/renderer/platform/graphics/compositing/paint_artifact_compositor.h"
@@ -25,6 +28,7 @@
 #include "third_party/blink/renderer/platform/testing/layer_tree_host_embedder.h"
 #include "third_party/blink/renderer/platform/testing/paint_property_test_helpers.h"
 #include "third_party/blink/renderer/platform/testing/testing_platform_support.h"
+#include "third_party/blink/renderer/platform/wtf/text/format.h"
 #include "third_party/blink/renderer/platform/wtf/text/string_builder.h"
 #include "ui/gfx/geometry/test/geometry_util.h"
 
@@ -101,8 +105,8 @@ void PaintPropertyTreeBuilderTest::SetUp() {
     if ((source_object)->HasLayer() && (ancestor)->HasLayer()) {               \
       auto actual = LocalVisualRect(*(source_object));                         \
       (source_object)                                                          \
-          ->MapToVisualRectInAncestorSpace(ancestor, actual,                   \
-                                           kUseGeometryMapper);                \
+          ->MapToVisualRectInAncestorSpace(                                    \
+              ancestor, actual, {VisualRectFlag::kUseGeometryMapper});         \
       SCOPED_TRACE("GeometryMapper: ");                                        \
       EXPECT_EQ(expected, actual);                                             \
     }                                                                          \
@@ -114,11 +118,10 @@ void PaintPropertyTreeBuilderTest::SetUp() {
     if (slop_factor) {                                                         \
       auto inflated_expected = expected;                                       \
       inflated_expected.Inflate(LayoutUnit(slop_factor));                      \
-      SCOPED_TRACE(String::Format(                                             \
-          "Slow path rect: %s, Expected: %s, Inflated expected: %s",           \
-          slow_path_rect.ToString().Ascii().c_str(),                           \
-          expected.ToString().Ascii().c_str(),                                 \
-          inflated_expected.ToString().Ascii().c_str()));                      \
+      SCOPED_TRACE(                                                            \
+          Format("Slow path rect: {}, Expected: {}, Inflated expected: {}",    \
+                 slow_path_rect.ToString(), expected.ToString(),               \
+                 inflated_expected.ToString()));                               \
       EXPECT_TRUE(                                                             \
           PhysicalRect(ToEnclosingRect(slow_path_rect)).Contains(expected));   \
       EXPECT_TRUE(inflated_expected.Contains(slow_path_rect));                 \
@@ -140,11 +143,9 @@ INSTANTIATE_TEST_SUITE_P(All,
 TEST_P(PaintPropertyTreeBuilderTest, FixedPosition) {
   LoadTestData("fixed-position.html");
 
-  Element* positioned_scroll =
-      GetDocument().getElementById(AtomicString("positionedScroll"));
+  Element* positioned_scroll = GetElementById("positionedScroll");
   positioned_scroll->setScrollTop(3);
-  Element* transformed_scroll =
-      GetDocument().getElementById(AtomicString("transformedScroll"));
+  Element* transformed_scroll = GetElementById("transformedScroll");
   transformed_scroll->setScrollTop(5);
 
   LocalFrameView* frame_view = GetDocument().View();
@@ -153,7 +154,7 @@ TEST_P(PaintPropertyTreeBuilderTest, FixedPosition) {
   // target1 is a fixed-position element inside an absolute-position scrolling
   // element.  It should be attached under the viewport to skip scrolling and
   // offset of the parent.
-  Element* target1 = GetDocument().getElementById(AtomicString("target1"));
+  Element* target1 = GetElementById("target1");
   const ObjectPaintProperties* target1_properties =
       target1->GetLayoutObject()->FirstFragment().PaintProperties();
   EXPECT_CLIP_RECT(FloatRoundedRect(0, 0, 100, 100),
@@ -178,11 +179,10 @@ TEST_P(PaintPropertyTreeBuilderTest, FixedPosition) {
 
   // target2 is a fixed-position element inside a transformed scrolling element.
   // It should be attached under the scrolled box of the transformed element.
-  Element* target2 = GetDocument().getElementById(AtomicString("target2"));
+  Element* target2 = GetElementById("target2");
   const ObjectPaintProperties* target2_properties =
       target2->GetLayoutObject()->FirstFragment().PaintProperties();
-  Element* scroller =
-      GetDocument().getElementById(AtomicString("transformedScroll"));
+  Element* scroller = GetElementById("transformedScroll");
   const ObjectPaintProperties* scroller_properties =
       scroller->GetLayoutObject()->FirstFragment().PaintProperties();
   EXPECT_CLIP_RECT(FloatRoundedRect(200, 150, 100, 100),
@@ -210,7 +210,7 @@ TEST_P(PaintPropertyTreeBuilderTest, PositionAndScroll) {
   GetDocument().SetCompatibilityMode(Document::kQuirksMode);
   LoadTestData("position-and-scroll.html");
 
-  Element* scroller = GetDocument().getElementById(AtomicString("scroller"));
+  Element* scroller = GetElementById("scroller");
   scroller->scrollToForTesting(0, 100);
   LocalFrameView* frame_view = GetDocument().View();
   frame_view->UpdateAllLifecyclePhasesForTest();
@@ -241,7 +241,7 @@ TEST_P(PaintPropertyTreeBuilderTest, PositionAndScroll) {
 
   // The relative-positioned element should have accumulated box offset (exclude
   // scrolling), and should be affected by ancestor scroll transforms.
-  Element* rel_pos = GetDocument().getElementById(AtomicString("rel-pos"));
+  Element* rel_pos = GetElementById("rel-pos");
   const ObjectPaintProperties* rel_pos_properties =
       rel_pos->GetLayoutObject()->FirstFragment().PaintProperties();
   EXPECT_EQ(gfx::Vector2dF(560, 780),
@@ -259,7 +259,7 @@ TEST_P(PaintPropertyTreeBuilderTest, PositionAndScroll) {
 
   // The absolute-positioned element should not be affected by non-positioned
   // scroller at all.
-  Element* abs_pos = GetDocument().getElementById(AtomicString("abs-pos"));
+  Element* abs_pos = GetElementById("abs-pos");
   const ObjectPaintProperties* abs_pos_properties =
       abs_pos->GetLayoutObject()->FirstFragment().PaintProperties();
   EXPECT_EQ(gfx::Vector2dF(123, 456),
@@ -560,8 +560,7 @@ TEST_P(PaintPropertyTreeBuilderTest, Perspective) {
       <div id='inner'></div>
     </div>
   )HTML");
-  Element* perspective =
-      GetDocument().getElementById(AtomicString("perspective"));
+  Element* perspective = GetElementById("perspective");
   const ObjectPaintProperties* perspective_properties =
       perspective->GetLayoutObject()->FirstFragment().PaintProperties();
   gfx::Transform matrix;
@@ -576,7 +575,7 @@ TEST_P(PaintPropertyTreeBuilderTest, Perspective) {
 
   // Adding perspective doesn't clear paint offset. The paint offset will be
   // passed down to children.
-  Element* inner = GetDocument().getElementById(AtomicString("inner"));
+  Element* inner = GetElementById("inner");
   const ObjectPaintProperties* inner_properties =
       inner->GetLayoutObject()->FirstFragment().PaintProperties();
   EXPECT_EQ(gfx::Vector2dF(50, 100),
@@ -617,7 +616,7 @@ TEST_P(PaintPropertyTreeBuilderTest, Transform) {
     </div>
   )HTML");
 
-  Element* transform = GetDocument().getElementById(AtomicString("transform"));
+  Element* transform = GetElementById("transform");
   const ObjectPaintProperties* transform_properties =
       transform->GetLayoutObject()->FirstFragment().PaintProperties();
 
@@ -668,7 +667,7 @@ TEST_P(PaintPropertyTreeBuilderTest, Preserve3D3DTransformedDescendant) {
     </div>
   )HTML");
 
-  Element* preserve = GetDocument().getElementById(AtomicString("preserve"));
+  Element* preserve = GetElementById("preserve");
   const ObjectPaintProperties* preserve_properties =
       preserve->GetLayoutObject()->FirstFragment().PaintProperties();
 
@@ -687,8 +686,7 @@ TEST_P(PaintPropertyTreeBuilderTest, Perspective3DTransformedDescendant) {
     </div>
   )HTML");
 
-  Element* perspective =
-      GetDocument().getElementById(AtomicString("perspective"));
+  Element* perspective = GetElementById("perspective");
   const ObjectPaintProperties* perspective_properties =
       perspective->GetLayoutObject()->FirstFragment().PaintProperties();
 
@@ -709,8 +707,7 @@ TEST_P(PaintPropertyTreeBuilderTest,
     </div>
   )HTML");
 
-  Element* perspective =
-      GetDocument().getElementById(AtomicString("perspective"));
+  Element* perspective = GetElementById("perspective");
   const ObjectPaintProperties* perspective_properties =
       perspective->GetLayoutObject()->FirstFragment().PaintProperties();
 
@@ -780,7 +777,7 @@ TEST_P(PaintPropertyTreeBuilderTest, WillChangeTransform) {
     </div>
   )HTML");
 
-  Element* transform = GetDocument().getElementById(AtomicString("transform"));
+  Element* transform = GetElementById("transform");
   const ObjectPaintProperties* transform_properties =
       transform->GetLayoutObject()->FirstFragment().PaintProperties();
 
@@ -825,7 +822,7 @@ TEST_P(PaintPropertyTreeBuilderTest, WillChangeContents) {
     </div>
   )HTML");
 
-  Element* transform = GetDocument().getElementById(AtomicString("transform"));
+  Element* transform = GetElementById("transform");
   EXPECT_EQ(nullptr,
             transform->GetLayoutObject()->FirstFragment().PaintProperties());
   CHECK_EXACT_VISUAL_RECT(PhysicalRect(50, 100, 400, 300),
@@ -864,8 +861,7 @@ TEST_P(PaintPropertyTreeBuilderTest, NoEffectAndFilterForNonStackingContext) {
 TEST_P(PaintPropertyTreeBuilderTest, RelativePositionInline) {
   LoadTestData("relative-position-inline.html");
 
-  Element* inline_block =
-      GetDocument().getElementById(AtomicString("inline-block"));
+  Element* inline_block = GetElementById("inline-block");
   const ObjectPaintProperties* inline_block_properties =
       inline_block->GetLayoutObject()->FirstFragment().PaintProperties();
   EXPECT_EQ(
@@ -911,9 +907,7 @@ TEST_P(PaintPropertyTreeBuilderTest, NestedOpacityEffect) {
                           GetDocument().View()->GetLayoutView());
 
   LayoutObject* grand_child_without_opacity =
-      GetDocument()
-          .getElementById(AtomicString("grandChildWithoutOpacity"))
-          ->GetLayoutObject();
+      GetElementById("grandChildWithoutOpacity")->GetLayoutObject();
   EXPECT_EQ(nullptr,
             grand_child_without_opacity->FirstFragment().PaintProperties());
   CHECK_EXACT_VISUAL_RECT(PhysicalRect(8, 8, 20, 30),
@@ -921,9 +915,7 @@ TEST_P(PaintPropertyTreeBuilderTest, NestedOpacityEffect) {
                           GetDocument().View()->GetLayoutView());
 
   LayoutObject* great_grand_child_with_opacity =
-      GetDocument()
-          .getElementById(AtomicString("greatGrandChildWithOpacity"))
-          ->GetLayoutObject();
+      GetElementById("greatGrandChildWithOpacity")->GetLayoutObject();
   const ObjectPaintProperties* great_grand_child_with_opacity_properties =
       great_grand_child_with_opacity->FirstFragment().PaintProperties();
   EXPECT_EQ(0.2f,
@@ -1023,9 +1015,7 @@ TEST_P(PaintPropertyTreeBuilderTest, EffectNodesAcrossStackingContext) {
                           GetDocument().View()->GetLayoutView());
 
   LayoutObject* child_with_stacking_context =
-      GetDocument()
-          .getElementById(AtomicString("childWithStackingContext"))
-          ->GetLayoutObject();
+      GetElementById("childWithStackingContext")->GetLayoutObject();
   const ObjectPaintProperties* child_with_stacking_context_properties =
       child_with_stacking_context->FirstFragment().PaintProperties();
   EXPECT_EQ(nullptr, child_with_stacking_context_properties);
@@ -1189,9 +1179,7 @@ TEST_P(PaintPropertyTreeBuilderTest, TransformNodesInSVG) {
   )HTML");
 
   LayoutObject& svg_root_with3d_transform =
-      *GetDocument()
-           .getElementById(AtomicString("svgRootWith3dTransform"))
-           ->GetLayoutObject();
+      *GetElementById("svgRootWith3dTransform")->GetLayoutObject();
   const ObjectPaintProperties* svg_root_with3d_transform_properties =
       svg_root_with3d_transform.FirstFragment().PaintProperties();
   EXPECT_EQ(MakeTranslationMatrix(1, 2, 3),
@@ -1222,6 +1210,102 @@ TEST_P(PaintPropertyTreeBuilderTest, TransformNodesInSVG) {
   // SVG does not use paint offset.
   EXPECT_EQ(nullptr,
             rect_with2d_transform_properties->PaintOffsetTranslation());
+}
+
+TEST_P(PaintPropertyTreeBuilderTest, SVGChild3DTransform) {
+  ScopedSvgCss3dTransformsForTest svg_css_3d_transforms(true);
+  SetBodyInnerHTML(R"HTML(
+    <style>
+      rect {
+        transform: perspective(100px) rotateY(45deg);
+        transform-origin: 50px 25px;
+      }
+      g { transform: translateZ(10px); }
+    </style>
+    <svg width='100px' height='100px'>
+      <rect id='rect3d' width='100px' height='100px'/>
+      <g id='g3d'><circle r='10'/></g>
+    </svg>
+  )HTML");
+
+  // The 3D components of an SVG child transform must be preserved in the
+  // transform paint node instead of being flattened to 2D affine.
+  const ObjectPaintProperties* rect_properties =
+      GetLayoutObjectByElementId("rect3d")->FirstFragment().PaintProperties();
+  ASSERT_NE(nullptr, rect_properties);
+  ASSERT_NE(nullptr, rect_properties->Transform());
+  gfx::Transform matrix;
+  matrix.ApplyPerspectiveDepth(100);
+  matrix.RotateAboutYAxis(45);
+  // SVG's transform origin is baked into the transform.
+  matrix.ApplyTransformOrigin(50, 25, 0);
+  EXPECT_EQ(matrix, rect_properties->Transform()->Matrix());
+  EXPECT_EQ(gfx::Point3F(0, 0, 0), rect_properties->Transform()->Origin());
+
+  // A purely-3D transform (identity when flattened to 2D) must still create
+  // a transform node.
+  const ObjectPaintProperties* g_properties =
+      GetLayoutObjectByElementId("g3d")->FirstFragment().PaintProperties();
+  ASSERT_NE(nullptr, g_properties);
+  ASSERT_NE(nullptr, g_properties->Transform());
+  EXPECT_EQ(MakeTranslationMatrix(0, 0, 10),
+            g_properties->Transform()->Matrix());
+}
+
+TEST_P(PaintPropertyTreeBuilderTest, SVGTransformAnimationWith3DTransform) {
+  ScopedSvgCss3dTransformsForTest svg_css_3d_transforms(true);
+  SetBodyInnerHTML(R"HTML(
+    <svg width="200" height="200">
+      <rect id="rect"
+            style="animation: 2s infinite spin; transform-origin: 50% 50%">
+    </svg>
+    <style>
+      @keyframes spin {
+        0% { transform: perspective(100px) rotateY(0); }
+        100% { transform: perspective(100px) rotateY(360deg); }
+      }
+    </style>
+  )HTML");
+
+  auto* properties = PaintPropertiesForElement("rect");
+  ASSERT_TRUE(properties);
+  auto* transform_node = properties->Transform();
+  ASSERT_TRUE(transform_node);
+  EXPECT_TRUE(transform_node->HasActiveTransformAnimation());
+  gfx::Transform matrix;
+  matrix.ApplyPerspectiveDepth(100);
+  EXPECT_EQ(matrix, transform_node->Matrix());
+  EXPECT_EQ(gfx::Point3F(100, 100, 0), transform_node->Origin());
+}
+
+TEST_P(PaintPropertyTreeBuilderTest, SVGRootPerspectiveAppliesToChildren) {
+  ScopedSvgCss3dTransformsForTest svg_css_3d_transforms(true);
+  SetBodyInnerHTML(R"HTML(
+    <svg id='svg' width='200' height='200'
+         style='border: 1px solid black; perspective: 300px'>
+      <rect id='rect' width='100' height='100'
+            style='transform: translateZ(-100px)'/>
+    </svg>
+  )HTML");
+
+  const ObjectPaintProperties* svg_properties =
+      GetLayoutObjectByElementId("svg")->FirstFragment().PaintProperties();
+  ASSERT_NE(nullptr, svg_properties);
+  ASSERT_NE(nullptr, svg_properties->Perspective());
+  ASSERT_NE(nullptr, svg_properties->ReplacedContentTransform());
+
+  // The svg root's perspective node must reach 3D-transformed SVG children:
+  // neither the replaced content transform nor the child transform may
+  // flatten the inherited transform.
+  EXPECT_FALSE(
+      svg_properties->ReplacedContentTransform()->FlattensInheritedTransform());
+  const ObjectPaintProperties* rect_properties =
+      GetLayoutObjectByElementId("rect")->FirstFragment().PaintProperties();
+  ASSERT_NE(nullptr, rect_properties);
+  ASSERT_NE(nullptr, rect_properties->Transform());
+  EXPECT_FALSE(rect_properties->Transform()->FlattensInheritedTransform());
+  EXPECT_EQ(MakeTranslationMatrix(0, 0, -100),
+            rect_properties->Transform()->Matrix());
 }
 
 TEST_P(PaintPropertyTreeBuilderTest, SVGViewBoxTransform) {
@@ -1750,7 +1834,7 @@ TEST_P(PaintPropertyTreeBuilderTest,
   EXPECT_EQ(svg_properties->Transform(),
             container_properties->Transform()->Parent());
 
-  Element* fixed = GetDocument().getElementById(AtomicString("fixed"));
+  Element* fixed = GetElementById("fixed");
   // Ensure the fixed position element is rooted at the nearest transform
   // container.
   EXPECT_EQ(container_properties->Transform(), &fixed->GetLayoutObject()
@@ -2067,9 +2151,8 @@ TEST_P(PaintPropertyTreeBuilderTest, FramesEstablishIsolation) {
 
   // This causes a tree topology change which forces the subtree to be updated.
   // However, isolation stops this recursion.
-  GetDocument()
-      .getElementById(AtomicString("parent"))
-      ->setAttribute(html_names::kClassAttr, AtomicString("transformed"));
+  GetElementById("parent")->setAttribute(html_names::kClassAttr,
+                                         AtomicString("transformed"));
   frame_view->UpdateAllLifecyclePhasesForTest();
 
   // Verify that our clobbered state is still clobbered.
@@ -3266,7 +3349,7 @@ TEST_P(PaintPropertyTreeBuilderTest, FlatTransformStyleEndsRenderingContext) {
   LayoutObject* b = GetLayoutObjectByElementId("b");
   const ObjectPaintProperties* b_properties =
       b->FirstFragment().PaintProperties();
-  ASSERT_FALSE(a->StyleRef().Preserves3D());
+  ASSERT_FALSE(a->Style().Preserves3D());
 
   ASSERT_TRUE(a_properties->Transform() && b_properties->Transform());
 
@@ -3301,7 +3384,7 @@ TEST_P(PaintPropertyTreeBuilderTest, NestedRenderingContexts) {
   LayoutObject* b = GetLayoutObjectByElementId("b");
   const ObjectPaintProperties* b_properties =
       b->FirstFragment().PaintProperties();
-  ASSERT_FALSE(a->StyleRef().Preserves3D());
+  ASSERT_FALSE(a->Style().Preserves3D());
   ASSERT_TRUE(a_properties->Transform() && b_properties->Transform());
 
   // #a should participate in a rendering context (due to its parent). Its child
@@ -3536,21 +3619,21 @@ TEST_P(PaintPropertyTreeBuilderTest, CachedProperties) {
   )HTML");
   LocalFrameView* frame_view = GetDocument().View();
 
-  Element* a = GetDocument().getElementById(AtomicString("a"));
+  Element* a = GetElementById("a");
   const ObjectPaintProperties* a_properties =
       a->GetLayoutObject()->FirstFragment().PaintProperties();
   const TransformPaintPropertyNode* a_transform_node =
       a_properties->Transform();
   EXPECT_EQ(gfx::Vector2dF(33, 44), a_transform_node->Get2dTranslation());
 
-  Element* b = GetDocument().getElementById(AtomicString("b"));
+  Element* b = GetElementById("b");
   const ObjectPaintProperties* b_properties =
       b->GetLayoutObject()->FirstFragment().PaintProperties();
   const TransformPaintPropertyNode* b_transform_node =
       b_properties->Transform();
   EXPECT_EQ(gfx::Vector2dF(55, 66), b_transform_node->Get2dTranslation());
 
-  Element* c = GetDocument().getElementById(AtomicString("c"));
+  Element* c = GetElementById("c");
   const ObjectPaintProperties* c_properties =
       c->GetLayoutObject()->FirstFragment().PaintProperties();
   const TransformPaintPropertyNode* c_transform_node =
@@ -3733,15 +3816,15 @@ TEST_P(PaintPropertyTreeBuilderTest, ReplacedContentTransformFlattening) {
 TEST_P(PaintPropertyTreeBuilderTest, ContainPaintOrStyleLayoutTreeState) {
   for (const char* containment : {"paint", "style layout"}) {
     SCOPED_TRACE(containment);
-    SetBodyInnerHTML(UNSAFE_TODO(String::Format(R"HTML(
-      <style>body { margin: 20px 30px; }</style>
+    SetBodyInnerHTML(Format(R"HTML(
+      <style>body {{ margin: 20px 30px; }}</style>
       <div id='clipper'
-          style='contain: %s; width: 300px; height: 200px;'>
+          style='contain: {}; width: 300px; height: 200px;'>
         <div id='child'
             style='position: relative; width: 400px; height: 500px;'></div>
       </div>
     )HTML",
-                                                containment)));
+                            containment));
 
     auto* clipper =
         To<LayoutBoxModelObject>(GetLayoutObjectByElementId("clipper"));
@@ -3773,7 +3856,7 @@ TEST_P(PaintPropertyTreeBuilderTest, ContainPaintOrStyleLayoutTreeState) {
     // properties effect.
     EXPECT_EQ(clip_properties->EffectIsolationNode()->Parent(),
               &clip_local_properties.Effect());
-    if (UNSAFE_TODO(strcmp(containment, "paint")) == 0) {
+    if (std::string_view(containment) == "paint") {
       // If we contain paint, then clip isolation node is parented to the
       // overflow clip, which is in turn parented to the local border box
       // properties clip.
@@ -3853,8 +3936,7 @@ TEST_P(PaintPropertyTreeBuilderTest, OverflowScrollContentsTreeState) {
     <div id='forceScroll' style='height: 4000px;'></div>
   )HTML");
 
-  Element* clipper_element =
-      GetDocument().getElementById(AtomicString("clipper"));
+  Element* clipper_element = GetElementById("clipper");
   clipper_element->scrollToForTesting(1, 2);
 
   auto* clipper = To<LayoutBoxModelObject>(clipper_element->GetLayoutObject());
@@ -4059,8 +4141,7 @@ TEST_P(PaintPropertyTreeBuilderTest, OverflowHiddenScrollProperties) {
     </div>
   )HTML");
 
-  Element* overflow_hidden =
-      GetDocument().getElementById(AtomicString("overflowHidden"));
+  Element* overflow_hidden = GetElementById("overflowHidden");
 
   const ObjectPaintProperties* overflow_hidden_scroll_properties =
       overflow_hidden->GetLayoutObject()->FirstFragment().PaintProperties();
@@ -4137,9 +4218,9 @@ TEST_P(PaintPropertyTreeBuilderTest, NestedScrollProperties) {
     </div>
   )HTML");
 
-  Element* overflow_a = GetDocument().getElementById(AtomicString("overflowA"));
+  Element* overflow_a = GetElementById("overflowA");
   overflow_a->setScrollTop(37);
-  Element* overflow_b = GetDocument().getElementById(AtomicString("overflowB"));
+  Element* overflow_b = GetElementById("overflowB");
   overflow_b->setScrollTop(41);
 
   UpdateAllLifecyclePhasesForTest();
@@ -4218,13 +4299,11 @@ TEST_P(PaintPropertyTreeBuilderTest, PositionedScrollerIsNotNested) {
     <div class='forceScroll'></div>
   )HTML");
 
-  Element* overflow = GetDocument().getElementById(AtomicString("overflow"));
+  Element* overflow = GetElementById("overflow");
   overflow->setScrollTop(37);
-  Element* abspos_overflow =
-      GetDocument().getElementById(AtomicString("absposOverflow"));
+  Element* abspos_overflow = GetElementById("absposOverflow");
   abspos_overflow->setScrollTop(41);
-  Element* fixed_overflow =
-      GetDocument().getElementById(AtomicString("fixedOverflow"));
+  Element* fixed_overflow = GetElementById("fixedOverflow");
   fixed_overflow->setScrollTop(43);
 
   UpdateAllLifecyclePhasesForTest();
@@ -4311,9 +4390,9 @@ TEST_P(PaintPropertyTreeBuilderTest, NestedPositionedScrollProperties) {
     </div>
   )HTML");
 
-  Element* overflow_a = GetDocument().getElementById(AtomicString("overflowA"));
+  Element* overflow_a = GetElementById("overflowA");
   overflow_a->setScrollTop(37);
-  Element* overflow_b = GetDocument().getElementById(AtomicString("overflowB"));
+  Element* overflow_b = GetElementById("overflowB");
   overflow_b->setScrollTop(41);
 
   UpdateAllLifecyclePhasesForTest();
@@ -4408,7 +4487,7 @@ TEST_P(PaintPropertyTreeBuilderTest, MainThreadScrollReasonsWithoutScrolling) {
     </div>
     <div class='forceScroll'></div>
   )HTML");
-  Element* overflow = GetDocument().getElementById(AtomicString("overflow"));
+  Element* overflow = GetElementById("overflow");
   EXPECT_TRUE(DocScroll()->RequiresMainThreadForBackgroundAttachmentFixed());
   // No scroll node is needed.
   EXPECT_EQ(overflow->GetLayoutObject()
@@ -5022,6 +5101,55 @@ TEST_P(PaintPropertyTreeBuilderTest, TransformOriginWithAndWithoutMotionPath) {
   EXPECT_EQ(gfx::Point3F(), will_change_properties->Transform()->Origin());
 }
 
+TEST_P(PaintPropertyTreeBuilderTest, MotionPathCoordBoxFollowsCornerShape) {
+  SetBodyInnerHTML(R"HTML(
+    <style>
+      body { margin: 0 }
+      .container {
+        position: absolute;
+        width: 100px;
+        height: 100px;
+        border-radius: 50px;
+      }
+      #bevel { corner-shape: bevel; }
+      #square { corner-shape: square; }
+      .child {
+        position: absolute;
+        left: 0;
+        top: 0;
+        width: 10px;
+        height: 10px;
+        offset-path: border-box;
+        offset-distance: 12.5%;
+        offset-rotate: 0deg;
+      }
+    </style>
+    <div id='bevel' class='container'>
+      <div id='bevel-child' class='child'></div>
+    </div>
+    <div id='square' class='container'>
+      <div id='square-child' class='child'></div>
+    </div>
+  )HTML");
+
+  // The 50px border-radius combined with corner-shape: bevel turns the
+  // 100x100 border box into a diamond with vertices at the edge midpoints.
+  // The offset path starts at (50, 0), and 12.5% along the perimeter leads to
+  // (75, 25). Accounting for the child's transform-origin yields (70, 20).
+  const auto bevel_translation =
+      PaintPropertiesForElement("bevel-child")->Offset()->Get2dTranslation();
+  EXPECT_NEAR(70.f, bevel_translation.x(), 0.1f);
+  EXPECT_NEAR(20.f, bevel_translation.y(), 0.1f);
+
+  // corner-shape: square produces a plain 100x100 rect. The path starts at
+  // (0, 0), and 12.5% along the perimeter leads to (50, 0). Accounting for
+  // the child's transform-origin yields (45, -5).
+  const auto square_translation =
+      PaintPropertiesForElement("square-child")->Offset()->Get2dTranslation();
+  EXPECT_NEAR(45.f, square_translation.x(), 0.1f);
+  EXPECT_NEAR(-5.f, square_translation.y(), 0.1f);
+}
+
 TEST_P(PaintPropertyTreeBuilderTest, ChangePositionUpdateDescendantProperties) {
   SetBodyInnerHTML(R"HTML(
     <style>
@@ -5459,7 +5587,7 @@ TEST_P(PaintPropertyTreeBuilderTest, ScrollBoundsOffset) {
     </div>
   )HTML");
 
-  Element* scroller = GetDocument().getElementById(AtomicString("scroller"));
+  Element* scroller = GetElementById("scroller");
   scroller->setScrollTop(42);
 
   UpdateAllLifecyclePhasesForTest();
@@ -5699,14 +5827,11 @@ TEST_P(PaintPropertyTreeBuilderTest, FragmentPaintOffsetUnderOverflowScroll) {
             PaintPropertiesForElement("container")->PaintOffsetTranslation());
 
   const auto* content = GetLayoutObjectByElementId("content");
-  FragmentDataIterator iterator(*content);
-  const auto* first_fragment = iterator.GetFragmentData();
-  ASSERT_TRUE(iterator.Advance());
-  const auto* second_fragment = iterator.GetFragmentData();
-  ASSERT_NE(nullptr, second_fragment);
+  const FragmentDataList& fragments = content->FragmentList();
+  ASSERT_GE(fragments.size(), 2u);
 
-  EXPECT_EQ(PhysicalOffset(), first_fragment->PaintOffset());
-  EXPECT_EQ(PhysicalOffset(390, 0), second_fragment->PaintOffset());
+  EXPECT_EQ(PhysicalOffset(), fragments.at(0).PaintOffset());
+  EXPECT_EQ(PhysicalOffset(390, 0), fragments.at(1).PaintOffset());
 }
 
 TEST_P(PaintPropertyTreeBuilderTest, SVGRootWithMask) {
@@ -5754,7 +5879,7 @@ TEST_P(PaintPropertyTreeBuilderTest, ElementCaptureEffectNode) {
     </body>
   )HTML");
 
-  Element* element = GetDocument().getElementById(AtomicString("div1"));
+  Element* element = GetElementById("div1");
   ASSERT_TRUE(element);
 
   // As a plain div, the element shouldn't have a separate stacking context.
@@ -5800,7 +5925,7 @@ TEST_P(PaintPropertyTreeBuilderTest, ClearClipPathEffectNode) {
     EXPECT_TRUE(rect->FirstFragment().PaintProperties()->ClipPathMask());
   }
 
-  Element* clip = GetDocument().getElementById(AtomicString("clip"));
+  Element* clip = GetElementById("clip");
   ASSERT_TRUE(clip);
   clip->remove();
   UpdateAllLifecyclePhasesExceptPaint();
@@ -5858,8 +5983,7 @@ TEST_P(PaintPropertyTreeBuilderTest, RootHasCompositedScrolling) {
   EXPECT_TRUE(DocScrollTranslation()->HasDirectCompositingReasons());
 
   // Remove scrolling from the root.
-  Element* force_scroll_element =
-      GetDocument().getElementById(AtomicString("forceScroll"));
+  Element* force_scroll_element = GetElementById("forceScroll");
   force_scroll_element->setAttribute(html_names::kStyleAttr, g_empty_atom);
   UpdateAllLifecyclePhasesExceptPaint();
   // Always create scroll translation for layout view even the document does
@@ -6213,10 +6337,8 @@ TEST_P(PaintPropertyTreeBuilderTest,
     </select>
   )HTML");
 
-  const auto& fragment = GetDocument()
-                             .getElementById(AtomicString("selection"))
-                             ->GetLayoutObject()
-                             ->FirstFragment();
+  const auto& fragment =
+      GetElementById("selection")->GetLayoutObject()->FirstFragment();
 
   EXPECT_TRUE(fragment.PaintProperties());
   EXPECT_TRUE(fragment.PaintProperties()->OverflowClip());
@@ -6239,8 +6361,7 @@ TEST_P(PaintPropertyTreeBuilderTest, EmptyClipFragments) {
     </div>
   )HTML");
 
-  const auto* wrapper =
-      GetDocument().getElementById(AtomicString("wrapper"))->GetLayoutObject();
+  const auto* wrapper = GetElementById("wrapper")->GetLayoutObject();
 
   ASSERT_EQ(3u, NumFragments(wrapper));
 }
@@ -6260,7 +6381,7 @@ TEST_P(PaintPropertyTreeBuilderTest, StickyConstraintChain) {
       <div style="height:1000px;"></div>
     </div>
   )HTML");
-  GetDocument().getElementById(AtomicString("scroller"))->setScrollTop(50);
+  GetElementById("scroller")->setScrollTop(50);
   UpdateAllLifecyclePhasesForTest();
 
   const auto* outer_properties = PaintPropertiesForElement("outer");
@@ -6328,7 +6449,7 @@ TEST_P(PaintPropertyTreeBuilderTest,
       <div style="height:1000px;"></div>
     </div>
   )HTML");
-  GetDocument().getElementById(AtomicString("scroller"))->setScrollTop(50);
+  GetElementById("scroller")->setScrollTop(50);
   UpdateAllLifecyclePhasesForTest();
 
   const auto* target_properties = PaintPropertiesForElement("target");
@@ -6385,7 +6506,7 @@ TEST_P(PaintPropertyTreeBuilderTest, StickyUnderOverflowHidden) {
 
   // The overflow:hidden scroller will create a scroll node when the scroll
   // offset is not zero.
-  GetDocument().getElementById(AtomicString("scroller"))->setScrollTop(50);
+  GetElementById("scroller")->setScrollTop(50);
   UpdateAllLifecyclePhasesForTest();
 
   EXPECT_TRUE(outer_properties->StickyTranslation()
@@ -6467,7 +6588,7 @@ TEST_P(PaintPropertyTreeBuilderTest, WillChangeOpacityInducesAnEffectNode) {
   ASSERT_TRUE(properties->Effect());
   EXPECT_FLOAT_EQ(properties->Effect()->Opacity(), 1.f);
 
-  auto* div = GetDocument().getElementById(AtomicString("div"));
+  auto* div = GetElementById("div");
   div->setAttribute(html_names::kClassAttr, AtomicString("transluscent"));
   UpdateAllLifecyclePhasesExceptPaint();
   EXPECT_FALSE(
@@ -6667,24 +6788,24 @@ TEST_P(PaintPropertyTreeBuilderTest, SimpleOpacityChangeDoesNotCausePacUpdate) {
           .layer_tree_host()
           ->property_trees()
           ->effect_tree_mutable()
-          .FindNodeFromElementId(
+          .MutableFindNodeFromElementId(
               properties->Effect()->GetCompositorElementId());
   ASSERT_TRUE(cc_effect);
   EXPECT_FLOAT_EQ(cc_effect->opacity, 0.5f);
-  EXPECT_TRUE(cc_effect->effect_changed);
+  EXPECT_TRUE(cc_effect->effect_changed());
   EXPECT_FALSE(GetChromeClient()
                    .layer_tree_host()
                    ->property_trees()
                    ->effect_tree()
                    .needs_update());
 
-  Element* element = GetDocument().getElementById(AtomicString("element"));
+  Element* element = GetElementById("element");
   element->setAttribute(html_names::kStyleAttr, AtomicString("opacity: 0.9"));
 
   UpdateAllLifecyclePhasesExceptPaint();
   EXPECT_FLOAT_EQ(properties->Effect()->Opacity(), 0.9f);
   EXPECT_FLOAT_EQ(cc_effect->opacity, 0.9f);
-  EXPECT_TRUE(cc_effect->effect_changed);
+  EXPECT_TRUE(cc_effect->effect_changed());
   EXPECT_EQ(pac->NeedsUpdate(), PaintArtifactCompositor::UpdateType::kNone);
   EXPECT_TRUE(GetChromeClient()
                   .layer_tree_host()
@@ -6729,13 +6850,12 @@ TEST_P(PaintPropertyTreeBuilderTest, SimpleScrollChangeDoesNotCausePacUpdate) {
               ->GetCompositorElementId());
   ASSERT_TRUE(cc_scroll_node);
 
-  const auto* cc_transform_node =
+  const auto& cc_transform_node =
       property_trees->transform_tree().Node(cc_scroll_node->transform_id);
-  ASSERT_TRUE(cc_transform_node);
 
-  EXPECT_TRUE(cc_transform_node->local.IsIdentity());
-  EXPECT_FLOAT_EQ(cc_transform_node->scroll_offset().x(), 0);
-  EXPECT_FLOAT_EQ(cc_transform_node->scroll_offset().y(), 0);
+  EXPECT_TRUE(cc_transform_node.local.IsIdentity());
+  EXPECT_FLOAT_EQ(cc_transform_node.scroll_offset().x(), 0);
+  EXPECT_FLOAT_EQ(cc_transform_node.scroll_offset().y(), 0);
   auto current_scroll_offset =
       property_trees->scroll_tree().current_scroll_offset(
           properties->ScrollTranslation()
@@ -6744,21 +6864,21 @@ TEST_P(PaintPropertyTreeBuilderTest, SimpleScrollChangeDoesNotCausePacUpdate) {
   EXPECT_FLOAT_EQ(current_scroll_offset.x(), 0);
   EXPECT_FLOAT_EQ(current_scroll_offset.y(), 0);
 
-  GetDocument().getElementById(AtomicString("element"))->setScrollTop(10.);
+  GetElementById("element")->setScrollTop(10.);
   UpdateAllLifecyclePhasesExceptPaint();
 
   EXPECT_EQ(gfx::Vector2dF(0, -10),
             properties->ScrollTranslation()->Get2dTranslation());
   EXPECT_EQ(pac->NeedsUpdate(), PaintArtifactCompositor::UpdateType::kNone);
-  EXPECT_TRUE(cc_transform_node->local.IsIdentity());
-  EXPECT_FLOAT_EQ(cc_transform_node->scroll_offset().x(), 0);
-  EXPECT_FLOAT_EQ(cc_transform_node->scroll_offset().y(), 10);
+  EXPECT_TRUE(cc_transform_node.local.IsIdentity());
+  EXPECT_FLOAT_EQ(cc_transform_node.scroll_offset().x(), 0);
+  EXPECT_FLOAT_EQ(cc_transform_node.scroll_offset().y(), 10);
   current_scroll_offset = property_trees->scroll_tree().current_scroll_offset(
       properties->ScrollTranslation()->ScrollNode()->GetCompositorElementId());
   EXPECT_FLOAT_EQ(current_scroll_offset.x(), 0);
   EXPECT_FLOAT_EQ(current_scroll_offset.y(), 10);
   EXPECT_TRUE(property_trees->transform_tree().needs_update());
-  EXPECT_TRUE(cc_transform_node->transform_changed());
+  EXPECT_TRUE(cc_transform_node.transform_changed());
 
   UpdateAllLifecyclePhasesForTest();
 }
@@ -6795,7 +6915,7 @@ TEST_P(PaintPropertyTreeBuilderTest,
   // We don't push the sticky offset to cc.
   EXPECT_EQ(gfx::Vector2dF(), cc_transform_node->local.To2dTranslation());
 
-  GetDocument().getElementById(AtomicString("scroller"))->setScrollTop(200);
+  GetElementById("scroller")->setScrollTop(200);
   UpdateAllLifecyclePhasesExceptPaint();
 
   EXPECT_EQ(gfx::Vector2dF(), sticky_translation->Get2dTranslation());
@@ -6830,7 +6950,7 @@ TEST_P(PaintPropertyTreeBuilderTest,
   EXPECT_EQ(GetDocument().View()->GetPaintArtifactCompositor()->NeedsUpdate(),
             PaintArtifactCompositor::UpdateType::kNone);
 
-  Element* outer = GetDocument().getElementById(AtomicString("outer"));
+  Element* outer = GetElementById("outer");
   outer->setAttribute(html_names::kStyleAttr,
                       AtomicString("transform: translateY(10px)"));
   UpdateAllLifecyclePhasesExceptPaint();
@@ -6846,7 +6966,7 @@ TEST_P(PaintPropertyTreeBuilderTest, VideoClipRect) {
     </video>
   )HTML");
 
-  Element* video_element = GetDocument().getElementById(AtomicString("video"));
+  Element* video_element = GetElementById("video");
   ASSERT_NE(nullptr, video_element);
   video_element->SetInlineStyleProperty(CSSPropertyID::kWidth, "320.2px");
   video_element->SetInlineStyleProperty(CSSPropertyID::kTop, "0.1px");
@@ -6883,10 +7003,7 @@ TEST_P(PaintPropertyTreeBuilderTest, NoPaintPropertyForBlockText) {
   SetBodyInnerHTML("<div id='container' style='" ALL_PROPERTY_STYLES
                    "'>T</div>");
   EXPECT_TRUE(PaintPropertiesForElement("container"));
-  auto* text = GetDocument()
-                   .getElementById(AtomicString("container"))
-                   ->firstChild()
-                   ->GetLayoutObject();
+  auto* text = GetElementById("container")->firstChild()->GetLayoutObject();
   ASSERT_TRUE(text->IsText());
   EXPECT_FALSE(text->FirstFragment().PaintProperties());
 }
@@ -6895,10 +7012,7 @@ TEST_P(PaintPropertyTreeBuilderTest, NoPaintPropertyForInlineText) {
   SetBodyInnerHTML("<span id='container' style='" ALL_PROPERTY_STYLES
                    "'>T</span>");
   EXPECT_TRUE(PaintPropertiesForElement("container"));
-  auto* text = GetDocument()
-                   .getElementById(AtomicString("container"))
-                   ->firstChild()
-                   ->GetLayoutObject();
+  auto* text = GetElementById("container")->firstChild()->GetLayoutObject();
   ASSERT_TRUE(text->IsText());
   EXPECT_FALSE(text->FirstFragment().PaintProperties());
 }
@@ -6907,10 +7021,7 @@ TEST_P(PaintPropertyTreeBuilderTest, NoPaintPropertyForSVGText) {
   SetBodyInnerHTML("<svg><text id='container' style='" ALL_PROPERTY_STYLES
                    "'>T</text>");
   EXPECT_TRUE(PaintPropertiesForElement("container"));
-  auto* text = GetDocument()
-                   .getElementById(AtomicString("container"))
-                   ->firstChild()
-                   ->GetLayoutObject();
+  auto* text = GetElementById("container")->firstChild()->GetLayoutObject();
   ASSERT_TRUE(text->IsText());
   EXPECT_FALSE(text->FirstFragment().PaintProperties());
 }
@@ -7280,7 +7391,7 @@ TEST_P(PaintPropertyTreeBuilderTest, TransformChangesInvalidateGeometryMapper) {
   EXPECT_TRUE(transform_cache.IsValid());
 
   // Change the transform and ensure the geometry mapper cache is invalidated.
-  auto* div = GetDocument().getElementById(AtomicString("div"));
+  auto* div = GetElementById("div");
   div->removeAttribute(html_names::kStyleAttr);
   UpdateAllLifecyclePhasesExceptPaint();
   EXPECT_FALSE(transform_cache.IsValid());
@@ -7321,8 +7432,7 @@ TEST_P(PaintPropertyTreeBuilderTest,
             container_properties->Transform());
 
   // Remove the direct compositing reason from #container.
-  auto* container_element =
-      GetDocument().getElementById(AtomicString("container"));
+  auto* container_element = GetElementById("container");
   container_element->setAttribute(html_names::kStyleAttr, g_empty_atom);
   frame_view->UpdateAllLifecyclePhasesForTest();
 
@@ -7418,7 +7528,7 @@ TEST_P(PaintPropertyTreeBuilderTest, BackgroundClip) {
     <div id="target"></div>
   )HTML");
 
-  auto* target = GetDocument().getElementById(AtomicString("target"));
+  auto* target = GetElementById("target");
   EXPECT_BACKGROUND_CLIP(PaintPropertiesForElement("target"),
                          gfx::RectF(0, 0, 300, 200));
 
@@ -7509,10 +7619,8 @@ TEST_P(PaintPropertyTreeBuilderTest, BackgroundClipFragmented) {
   EXPECT_BACKGROUND_CLIP(FragmentAt(target, 2).PaintProperties(),
                          gfx::RectF(230, 0, 40, 170));
 
-  GetDocument()
-      .getElementById(AtomicString("target"))
-      ->setAttribute(html_names::kStyleAttr,
-                     AtomicString("background-clip: padding-box"));
+  GetElementById("target")->setAttribute(
+      html_names::kStyleAttr, AtomicString("background-clip: padding-box"));
   UpdateAllLifecyclePhasesForTest();
   ASSERT_EQ(3u, NumFragments(target));
   EXPECT_BACKGROUND_CLIP(FragmentAt(target, 0).PaintProperties(),
@@ -7522,10 +7630,8 @@ TEST_P(PaintPropertyTreeBuilderTest, BackgroundClipFragmented) {
   EXPECT_BACKGROUND_CLIP(FragmentAt(target, 2).PaintProperties(),
                          gfx::RectF(220, 0, 60, 180));
 
-  GetDocument()
-      .getElementById(AtomicString("target"))
-      ->setAttribute(html_names::kStyleAttr,
-                     AtomicString("background-clip: border-box"));
+  GetElementById("target")->setAttribute(
+      html_names::kStyleAttr, AtomicString("background-clip: border-box"));
   UpdateAllLifecyclePhasesForTest();
   ASSERT_EQ(3u, NumFragments(target));
   EXPECT_BACKGROUND_CLIP(FragmentAt(target, 0).PaintProperties(),
@@ -7638,6 +7744,873 @@ TEST_P(PaintPropertyTreeBuilderTest, ClipPathWithMaskDoNotCreateExpandedRect) {
 
   // The expanded and precise layout clip rects should be equal.
   EXPECT_EQ(mask_clip->LayoutClipRect(), mask_clip->PreciseLayoutClipRect());
+}
+
+TEST_P(PaintPropertyTreeBuilderTest, OverscrollContainerOnInlineDoesNotCrash) {
+  SetBodyInnerHTML(
+      R"HTML(<div id="target" style="display:inline">text</div>)HTML");
+  UpdateAllLifecyclePhasesForTest();
+
+  Element* target = GetElementById("target");
+  target->setAttribute(QualifiedName(AtomicString("overscrollcontainer")),
+                       AtomicString(""));
+  UpdateAllLifecyclePhasesForTest();
+}
+
+// Only the overscroll areas of a non-scroll-container, non-fixed body element
+// reparent the LayoutView's scroll node so they chain after the root scroller.
+// Other overscroll containers reparent their own scroll node.
+TEST_P(PaintPropertyTreeBuilderTest, OverscrollAreaParentChainsAfterViewport) {
+  ScopedCSSScrollSnapTypePairForTest scroll_snap_type_pair_enabled(true);
+  ScopedOverscrollAreasForTest overscroll_areas_enabled(true);
+  GetDocument().body()->SetAttributeWithoutValidation(
+      html_names::kOverscrollcontainerAttr, g_empty_atom);
+  SetBodyInnerHTML(R"HTML(
+    <style>
+      .card { width: 100px; height: 100px; }
+      .menu { width: 100px; height: 100px; bottom: 100%; }
+    </style>
+    <div id="body_menu" class="menu" overscrollarea></div>
+    <div id="card" class="card" overscrollcontainer>
+      <div id="card_menu" class="menu" overscrollarea></div>
+    </div>
+    <div id="fixed_card" class="card" style="position: fixed; top: 200px"
+         overscrollcontainer>
+      <div id="fixed_menu" class="menu" overscrollarea></div>
+    </div>
+    <button command="toggle-overscroll" commandfor="body_menu"></button>
+    <button command="toggle-overscroll" commandfor="card_menu"></button>
+    <button command="toggle-overscroll" commandfor="fixed_menu"></button>
+    <div style="height: 2000px"></div>
+  )HTML");
+
+  auto area_parent_scroll = [&](const char* area_id) {
+    const auto* area_parent =
+        GetDocument()
+            .getElementById(AtomicString(area_id))
+            ->GetPseudoElement(kPseudoIdOverscrollAreaParent);
+    EXPECT_TRUE(area_parent);
+    return area_parent->GetLayoutObject()
+        ->FirstFragment()
+        .PaintProperties()
+        ->Scroll();
+  };
+  const auto* body_scroll = GetDocument()
+                                .body()
+                                ->GetLayoutObject()
+                                ->FirstFragment()
+                                .PaintProperties()
+                                ->Scroll();
+  const auto* card_scroll = PaintPropertiesForElement("card")->Scroll();
+  const auto* fixed_scroll = PaintPropertiesForElement("fixed_card")->Scroll();
+
+  EXPECT_EQ(DocScroll()->Parent(), area_parent_scroll("body_menu"));
+  EXPECT_EQ(body_scroll->Parent(), DocScroll());
+
+  EXPECT_EQ(card_scroll->Parent(), area_parent_scroll("card_menu"));
+  EXPECT_EQ(area_parent_scroll("card_menu")->Parent(), body_scroll);
+
+  EXPECT_EQ(fixed_scroll->Parent(), area_parent_scroll("fixed_menu"));
+  EXPECT_EQ(area_parent_scroll("fixed_menu")->Parent(), body_scroll);
+
+  // Updating the body's overscroll area parents also updates the LayoutView,
+  // whose scroll node they reparent, and preserves the reparented scroll tree
+  // without cycles.
+  LayoutObject* body_object = GetDocument().body()->GetLayoutObject();
+  LayoutObject* body_area_parent =
+      GetDocument()
+          .getElementById(AtomicString("body_menu"))
+          ->GetPseudoElement(kPseudoIdOverscrollAreaParent)
+          ->GetLayoutObject();
+  body_object->SetNeedsPaintPropertyUpdate();
+  EXPECT_TRUE(body_area_parent->NeedsPaintPropertyUpdate());
+  EXPECT_TRUE(GetDocument().GetLayoutView()->NeedsPaintPropertyUpdate());
+  UpdateAllLifecyclePhasesForTest();
+  EXPECT_EQ(DocScroll()->Parent(), area_parent_scroll("body_menu"));
+  EXPECT_EQ(body_scroll->Parent(), DocScroll());
+
+  // Updating the LayoutView, e.g. when the document scrolls, also updates the
+  // body's overscroll area parents and keeps the reparented scroll tree.
+  GetDocument().View()->LayoutViewport()->SetScrollOffset(
+      ScrollOffset(0, 100), mojom::blink::ScrollType::kProgrammatic,
+      cc::ScrollSourceType::kNone);
+  EXPECT_TRUE(GetDocument().GetLayoutView()->NeedsPaintPropertyUpdate());
+  EXPECT_TRUE(body_object->NeedsPaintPropertyUpdate());
+  EXPECT_TRUE(body_area_parent->NeedsPaintPropertyUpdate());
+  UpdateAllLifecyclePhasesForTest();
+  EXPECT_EQ(DocScroll()->Parent(), area_parent_scroll("body_menu"));
+  EXPECT_EQ(body_scroll->Parent(), DocScroll());
+
+  GetDocument().GetLayoutView()->SetNeedsPaintPropertyUpdate();
+  EXPECT_TRUE(body_object->NeedsPaintPropertyUpdate());
+  EXPECT_TRUE(body_area_parent->NeedsPaintPropertyUpdate());
+  UpdateAllLifecyclePhasesForTest();
+  EXPECT_EQ(DocScroll()->Parent(), area_parent_scroll("body_menu"));
+  EXPECT_EQ(body_scroll->Parent(), DocScroll());
+}
+
+// The LayoutView removes the scroll nodes of removed overscroll area parents of
+// the body from its reparented scroll tree.
+TEST_P(PaintPropertyTreeBuilderTest, OverscrollAreaParentOfBodyRemoved) {
+  ScopedCSSScrollSnapTypePairForTest scroll_snap_type_pair_enabled(true);
+  ScopedOverscrollAreasForTest overscroll_areas_enabled(true);
+  GetDocument().body()->SetAttributeWithoutValidation(
+      html_names::kOverscrollcontainerAttr, g_empty_atom);
+  SetBodyInnerHTML(R"HTML(
+    <style>
+      /* The areas stay out of flow when they are no longer overscroll areas,
+         so that removing them doesn't change the size of the document. */
+      .menu { position: absolute; width: 100px; height: 100px; }
+    </style>
+    <div id="top" class="menu" style="bottom: 100%" overscrollarea></div>
+    <div id="left" class="menu" style="right: 100%" overscrollarea></div>
+    <div id="bottom" class="menu" style="top: 100%" overscrollarea></div>
+    <button id="top_button" command="toggle-overscroll" commandfor="top">
+    </button>
+    <button id="left_button" command="toggle-overscroll" commandfor="left">
+    </button>
+    <button id="bottom_button" command="toggle-overscroll" commandfor="bottom">
+    </button>
+    <div style="height: 2000px"></div>
+  )HTML");
+
+  auto area_parent_scroll =
+      [&](const char* area_id) -> const ScrollPaintPropertyNode* {
+    const auto* area_parent =
+        GetDocument()
+            .getElementById(AtomicString(area_id))
+            ->GetPseudoElement(kPseudoIdOverscrollAreaParent);
+    if (!area_parent) {
+      return nullptr;
+    }
+    return area_parent->GetLayoutObject()
+        ->FirstFragment()
+        .PaintProperties()
+        ->Scroll();
+  };
+
+  // The scroll nodes of the overscroll area parents are between the
+  // LayoutView's scroll node and its original parent, in tree order.
+  ASSERT_TRUE(area_parent_scroll("top"));
+  ASSERT_TRUE(area_parent_scroll("left"));
+  ASSERT_TRUE(area_parent_scroll("bottom"));
+  const auto* viewport_scroll = area_parent_scroll("top")->Parent();
+  EXPECT_EQ(area_parent_scroll("left")->Parent(), area_parent_scroll("top"));
+  EXPECT_EQ(area_parent_scroll("bottom")->Parent(), area_parent_scroll("left"));
+  EXPECT_EQ(DocScroll()->Parent(), area_parent_scroll("bottom"));
+
+  // Without an invoker, an element is not an overscroll area.
+  GetDocument().getElementById(AtomicString("left_button"))->remove();
+  UpdateAllLifecyclePhasesForTest();
+  ASSERT_FALSE(area_parent_scroll("left"));
+  EXPECT_EQ(area_parent_scroll("top")->Parent(), viewport_scroll);
+  EXPECT_EQ(area_parent_scroll("bottom")->Parent(), area_parent_scroll("top"));
+  EXPECT_EQ(DocScroll()->Parent(), area_parent_scroll("bottom"));
+
+  GetDocument().getElementById(AtomicString("bottom_button"))->remove();
+  UpdateAllLifecyclePhasesForTest();
+  ASSERT_FALSE(area_parent_scroll("bottom"));
+  EXPECT_EQ(area_parent_scroll("top")->Parent(), viewport_scroll);
+  EXPECT_EQ(DocScroll()->Parent(), area_parent_scroll("top"));
+
+  GetDocument().body()->removeAttribute(html_names::kOverscrollcontainerAttr);
+  UpdateAllLifecyclePhasesForTest();
+  ASSERT_FALSE(area_parent_scroll("top"));
+  EXPECT_EQ(DocScroll()->Parent(), viewport_scroll);
+}
+
+// The root scroller does not move a fixed-positioned body, so its overscroll
+// areas reparent the body's scroll node rather than the LayoutView's.
+TEST_P(PaintPropertyTreeBuilderTest,
+       OverscrollAreaParentOfFixedBodyChainsBeforeViewport) {
+  ScopedCSSScrollSnapTypePairForTest scroll_snap_type_pair_enabled(true);
+  ScopedOverscrollAreasForTest overscroll_areas_enabled(true);
+  GetDocument().body()->SetAttributeWithoutValidation(
+      html_names::kOverscrollcontainerAttr, g_empty_atom);
+  SetBodyInnerHTML(R"HTML(
+    <style>
+      body { position: fixed; inset: 0; margin: 0; }
+      .menu { width: 100px; height: 100px; bottom: 100%; }
+    </style>
+    <div id="body_menu" class="menu" overscrollarea></div>
+    <button command="toggle-overscroll" commandfor="body_menu"></button>
+  )HTML");
+
+  const auto* area_parent =
+      GetDocument()
+          .getElementById(AtomicString("body_menu"))
+          ->GetPseudoElement(kPseudoIdOverscrollAreaParent);
+  ASSERT_TRUE(area_parent);
+  const auto* area_parent_scroll = area_parent->GetLayoutObject()
+                                       ->FirstFragment()
+                                       .PaintProperties()
+                                       ->Scroll();
+  const auto* body_scroll = GetDocument()
+                                .body()
+                                ->GetLayoutObject()
+                                ->FirstFragment()
+                                .PaintProperties()
+                                ->Scroll();
+  EXPECT_EQ(body_scroll->Parent(), area_parent_scroll);
+  EXPECT_EQ(area_parent_scroll->Parent(), DocScroll());
+}
+
+class SingleAxisPaintPropertyTest : public PaintPropertyTreeBuilderTest {
+ protected:
+  const TransformPaintPropertyNode* StickyTranslation(const char* id) {
+    const auto* properties = PaintPropertiesForElement(id);
+    return properties ? properties->StickyTranslation() : nullptr;
+  }
+
+  const CompositorStickyConstraint* StickyConstraint(const char* id) {
+    const auto* sticky_translation = StickyTranslation(id);
+    return sticky_translation ? sticky_translation->GetStickyConstraint()
+                              : nullptr;
+  }
+
+  void SetScrollOffset(const char* id, ScrollOffset offset) {
+    GetPaintLayerByElementId(id)->GetScrollableArea()->SetScrollOffset(
+        offset, mojom::blink::ScrollType::kProgrammatic,
+        cc::ScrollSourceType::kNone);
+    UpdateAllLifecyclePhasesForTest();
+  }
+
+  ScopedSingleAxisScrollContainersForTest feature_{true};
+};
+
+INSTANTIATE_PAINT_TEST_SUITE_P(SingleAxisPaintPropertyTest);
+
+TEST_P(SingleAxisPaintPropertyTest, StickyUnderOverflowSplit) {
+  SetBodyInnerHTML(R"HTML(
+    <style>
+      #grandparent-scroller-y {
+        overflow-y: scroll;
+        overflow-x: clip;
+        width: 200px;
+        height: 200px;
+      }
+      #parent-scroller-x {
+        overflow-x: scroll;
+        overflow-y: clip;
+        width: 200px;
+        height: 400px;
+      }
+      #child-sticky-xy {
+        position: sticky;
+        top: 0;
+        left: 0;
+        width: 50px;
+        height: 50px;
+      }
+      .spacer {
+        width: 1000px;
+        height: 1000px;
+      }
+    </style>
+    <div id="grandparent-scroller-y">
+      <div id="parent-scroller-x">
+        <div id="child-sticky-xy"></div>
+        <div class="spacer"></div>
+      </div>
+    </div>
+  )HTML");
+
+  const auto* sticky_translation = StickyTranslation("child-sticky-xy");
+  ASSERT_TRUE(sticky_translation);
+  const auto* constraint = sticky_translation->GetStickyConstraint();
+  ASSERT_TRUE(constraint);
+
+  const auto* parent_scroll =
+      PaintPropertiesForElement("parent-scroller-x")->Scroll();
+  const auto* grandparent_scroll =
+      PaintPropertiesForElement("grandparent-scroller-y")->Scroll();
+  ASSERT_TRUE(parent_scroll);
+  ASSERT_TRUE(grandparent_scroll);
+
+  EXPECT_EQ(parent_scroll->GetCompositorElementId(),
+            constraint->x_scroll_ancestor_element_id);
+  EXPECT_EQ(grandparent_scroll->GetCompositorElementId(),
+            constraint->y_scroll_ancestor_element_id);
+
+  EXPECT_EQ(gfx::Vector2dF(0, 0), sticky_translation->Get2dTranslation());
+
+  SetScrollOffset("parent-scroller-x", ScrollOffset(120, 0));
+
+  const auto* x_scrolled_translation = StickyTranslation("child-sticky-xy");
+  ASSERT_TRUE(x_scrolled_translation);
+  EXPECT_EQ(gfx::Vector2dF(120, 0), x_scrolled_translation->Get2dTranslation());
+
+  SetScrollOffset("grandparent-scroller-y", ScrollOffset(0, 120));
+
+  const auto* xy_scrolled_translation = StickyTranslation("child-sticky-xy");
+  ASSERT_TRUE(xy_scrolled_translation);
+  EXPECT_EQ(gfx::Vector2dF(120, 120),
+            xy_scrolled_translation->Get2dTranslation());
+}
+
+TEST_P(SingleAxisPaintPropertyTest, StickyUnderOverflowSingleAxis) {
+  SetBodyInnerHTML(R"HTML(
+    <style>
+      #scroller-y {
+        overflow-y: scroll;
+        overflow-x: clip;
+        width: 200px;
+        height: 200px;
+      }
+      #child-sticky-y {
+        position: sticky;
+        top: 0;
+        width: 50px;
+        height: 50px;
+      }
+      .spacer {
+        width: 50px;
+        height: 1000px;
+      }
+    </style>
+    <div id="scroller-y">
+      <div id="child-sticky-y"></div>
+      <div class="spacer"></div>
+    </div>
+  )HTML");
+
+  const auto* sticky_translation = StickyTranslation("child-sticky-y");
+  ASSERT_TRUE(sticky_translation);
+  EXPECT_TRUE(sticky_translation->RequiresCompositingForStickyPosition());
+
+  const auto* constraint = sticky_translation->GetStickyConstraint();
+  ASSERT_TRUE(constraint);
+
+  const auto* scroll = PaintPropertiesForElement("scroller-y")->Scroll();
+  ASSERT_TRUE(scroll);
+
+  EXPECT_EQ(CompositorElementId(), constraint->x_scroll_ancestor_element_id);
+  EXPECT_EQ(scroll->GetCompositorElementId(),
+            constraint->y_scroll_ancestor_element_id);
+
+  EXPECT_EQ(gfx::Vector2dF(0, 0), sticky_translation->Get2dTranslation());
+
+  SetScrollOffset("scroller-y", ScrollOffset(0, 120));
+
+  const auto* scrolled_translation = StickyTranslation("child-sticky-y");
+  ASSERT_TRUE(scrolled_translation);
+  EXPECT_EQ(gfx::Vector2dF(0, 120), scrolled_translation->Get2dTranslation());
+}
+
+TEST_P(SingleAxisPaintPropertyTest, StickyUnderOverflowHiddenScroll) {
+  // This test verifies the property tree builder applies sticky offset
+  // correctly when the scroll container for one axis doesn't have a scroll
+  // node, and emits sticky constraints with a null scroll ancestor for that
+  // axis.
+  SetBodyInnerHTML(R"HTML(
+    <style>
+      #grandparent-scroller-y {
+        overflow-y: scroll;
+        overflow-x: clip;
+        width: 200px;
+        height: 200px;
+      }
+      #parent-clip-x {
+        overflow-x: hidden;
+        overflow-y: clip;
+        width: 200px;
+        height: 400px;
+      }
+      #child-sticky-xy {
+        position: sticky;
+        top: 0;
+        left: 0;
+        width: 50px;
+        height: 50px;
+      }
+      .spacer {
+        width: 1000px;
+        height: 1000px;
+      }
+    </style>
+    <div id="grandparent-scroller-y">
+      <div id="parent-clip-x">
+        <div id="child-sticky-xy"></div>
+        <div class="spacer"></div>
+      </div>
+    </div>
+  )HTML");
+
+  const auto* grandparent_scroll =
+      PaintPropertiesForElement("grandparent-scroller-y")->Scroll();
+  ASSERT_TRUE(grandparent_scroll);
+
+  const auto* sticky_translation = StickyTranslation("child-sticky-xy");
+  ASSERT_TRUE(sticky_translation);
+  EXPECT_TRUE(sticky_translation->RequiresCompositingForStickyPosition());
+
+  const auto* constraint = sticky_translation->GetStickyConstraint();
+  ASSERT_TRUE(constraint);
+  EXPECT_EQ(CompositorElementId(), constraint->x_scroll_ancestor_element_id);
+  EXPECT_EQ(grandparent_scroll->GetCompositorElementId(),
+            constraint->y_scroll_ancestor_element_id);
+
+  const auto* parent_clip_properties =
+      PaintPropertiesForElement("parent-clip-x");
+  ASSERT_TRUE(parent_clip_properties);
+  EXPECT_EQ(nullptr, parent_clip_properties->Scroll());
+
+  EXPECT_EQ(gfx::Vector2dF(0, 0), sticky_translation->Get2dTranslation());
+
+  SetScrollOffset("grandparent-scroller-y", ScrollOffset(0, 120));
+
+  const auto* y_scrolled_translation = StickyTranslation("child-sticky-xy");
+  ASSERT_TRUE(y_scrolled_translation);
+  EXPECT_EQ(gfx::Vector2dF(0, 120), y_scrolled_translation->Get2dTranslation());
+
+  // The overflow:hidden scroller will create a scroll node when the scroll
+  // offset is not zero.
+  GetElementById("parent-clip-x")->setScrollLeft(50);
+  UpdateAllLifecyclePhasesForTest();
+
+  const auto* new_parent_scroll =
+      PaintPropertiesForElement("parent-clip-x")->Scroll();
+  ASSERT_TRUE(new_parent_scroll);
+
+  const auto* xy_scrolled_translation = StickyTranslation("child-sticky-xy");
+  ASSERT_TRUE(xy_scrolled_translation);
+  EXPECT_EQ(gfx::Vector2dF(50, 120),
+            xy_scrolled_translation->Get2dTranslation());
+
+  const auto* new_constraint = xy_scrolled_translation->GetStickyConstraint();
+  ASSERT_TRUE(new_constraint);
+  EXPECT_EQ(new_parent_scroll->GetCompositorElementId(),
+            new_constraint->x_scroll_ancestor_element_id);
+  EXPECT_EQ(grandparent_scroll->GetCompositorElementId(),
+            new_constraint->y_scroll_ancestor_element_id);
+}
+
+TEST_P(SingleAxisPaintPropertyTest, StickyPerAxisPixelSnapOffset) {
+  SetBodyInnerHTML(R"HTML(
+    <style>
+      #grandparent-scroller-y {
+        overflow-y: scroll;
+        overflow-x: clip;
+        width: 200px;
+        height: 200px;
+      }
+      #parent-scroller-x {
+        overflow-x: scroll;
+        overflow-y: clip;
+        width: 200px;
+        height: 400px;
+      }
+      #child-sticky-negative {
+        position: sticky;
+        top: 0;
+        left: 0;
+        width: 50px;
+        height: 50px;
+        margin-left: 0.5px;
+      }
+      #child-sticky-subpixel {
+        position: sticky;
+        top: 0;
+        left: 0;
+        width: 50px;
+        height: 50px;
+        margin-top: 20.25px;
+        margin-left: 0.125px;
+      }
+      .spacer {
+        width: 1000px;
+        height: 1000px;
+      }
+    </style>
+    <div id="grandparent-scroller-y">
+      <div id="parent-scroller-x">
+        <div id="child-sticky-negative"></div>
+        <div id="child-sticky-subpixel"></div>
+        <div class="spacer"></div>
+      </div>
+    </div>
+  )HTML");
+
+  const auto* negative_constraint = StickyConstraint("child-sticky-negative");
+  ASSERT_TRUE(negative_constraint);
+  EXPECT_EQ(gfx::Vector2dF(-0.499f, 0.f),
+            negative_constraint->pixel_snap_offset);
+
+  const auto* subpixel_constraint = StickyConstraint("child-sticky-subpixel");
+  ASSERT_TRUE(subpixel_constraint);
+  EXPECT_EQ(gfx::Vector2dF(0.125f, 0.25f),
+            subpixel_constraint->pixel_snap_offset);
+
+  SetScrollOffset("parent-scroller-x", ScrollOffset(0.525f, 0.f));
+
+  const auto* scrolled_translation = StickyTranslation("child-sticky-subpixel");
+  ASSERT_TRUE(scrolled_translation);
+  EXPECT_EQ(gfx::Vector2dF(1, 0), scrolled_translation->Get2dTranslation());
+}
+
+TEST_P(SingleAxisPaintPropertyTest, NestedStickyShiftingStickyBox) {
+  SetBodyInnerHTML(R"HTML(
+    <style>
+      #scroller-x {
+        overflow-x: scroll;
+        overflow-y: clip;
+        width: 100px;
+        height: 40px;
+      }
+      #content {
+        width: 1000px;
+        height: 20px;
+        padding-left: 100px;
+        box-sizing: border-box;
+      }
+      #child-sticky {
+        position: sticky;
+        left: 0;
+        display: inline-block;
+        width: 100px;
+        height: 20px;
+      }
+      #child-content {
+        display: inline-block;
+        padding-left: 50px;
+      }
+      #grandchild-sticky {
+        position: sticky;
+        left: 0;
+        display: inline-block;
+        width: 50px;
+        height: 20px;
+      }
+    </style>
+    <div id="scroller-x">
+      <div id="content">
+        <span id="child-sticky">
+          <span id="child-content">
+            <span id="grandchild-sticky"></span>
+          </span>
+        </span>
+      </div>
+    </div>
+  )HTML");
+
+  const auto* child_sticky = StickyTranslation("child-sticky");
+  const auto* grandchild_sticky = StickyTranslation("grandchild-sticky");
+  ASSERT_TRUE(child_sticky);
+  ASSERT_TRUE(grandchild_sticky);
+
+  EXPECT_EQ(gfx::Vector2dF(0, 0), child_sticky->Get2dTranslation());
+  EXPECT_EQ(gfx::Vector2dF(0, 0), grandchild_sticky->Get2dTranslation());
+
+  // Cross the child threshold (100px), but not the grandchild threshold
+  // (100px + 50px).
+  SetScrollOffset("scroller-x", ScrollOffset(125, 0));
+
+  child_sticky = StickyTranslation("child-sticky");
+  grandchild_sticky = StickyTranslation("grandchild-sticky");
+  ASSERT_TRUE(child_sticky);
+  ASSERT_TRUE(grandchild_sticky);
+
+  EXPECT_EQ(gfx::Vector2dF(25, 0), child_sticky->Get2dTranslation());
+  EXPECT_EQ(gfx::Vector2dF(0, 0), grandchild_sticky->Get2dTranslation());
+}
+
+TEST_P(SingleAxisPaintPropertyTest, StickyBlockUnderStickyInline) {
+  SetBodyInnerHTML(R"HTML(
+    <style>
+      #scroller {
+        width: 200px;
+        height: 200px;
+        overflow-x: clip;
+        overflow-y: scroll;
+      }
+      #contents { height: 500px; }
+      #before { height: 100px; }
+      #container { height: 300px; }
+      #outer { display: inline; position: sticky; top: 50px; }
+      #inner {
+        display: block;
+        position: sticky;
+        top: 60px;
+        width: 100px;
+        height: 50px;
+      }
+    </style>
+    <div id="scroller">
+      <div id="contents">
+        <div id="before"></div>
+        <div id="container">
+          <span id="outer"><span id="inner"></span></span>
+        </div>
+      </div>
+    </div>
+  )HTML");
+
+  const auto* outer_translation = StickyTranslation("outer");
+  ASSERT_TRUE(outer_translation);
+  const auto* inner_constraint = StickyConstraint("inner");
+  ASSERT_TRUE(inner_constraint);
+  EXPECT_EQ(outer_translation->GetCompositorElementId(),
+            inner_constraint->nearest_element_shifting_sticky_box);
+}
+
+TEST_P(SingleAxisPaintPropertyTest, NestedStickyShiftingContainingBlock) {
+  SetBodyInnerHTML(R"HTML(
+    <style>
+      #parent-scroller-y {
+        overflow-y: scroll;
+        overflow-x: clip;
+        width: 200px;
+        height: 100px;
+      }
+      #parent-content {
+        width: 200px;
+        height: 1000px;
+        padding-top: 100px;
+        box-sizing: border-box;
+      }
+      #parent-sticky {
+        position: sticky;
+        top: 0;
+        width: 100px;
+        height: 100px;
+      }
+      #child-scroller-x {
+        overflow-x: scroll;
+        overflow-y: clip;
+        width: 100px;
+        height: 100px;
+      }
+      #child-content {
+        width: 1000px;
+        height: 100px;
+        padding-top: 50px;
+        padding-left: 50px;
+        box-sizing: border-box;
+      }
+      #grandchild-sticky {
+        position: sticky;
+        top: 0;
+        left: 0;
+        display: inline-block;
+        width: 50px;
+        height: 20px;
+      }
+    </style>
+    <div id="parent-scroller-y">
+      <div id="parent-content">
+        <div id="parent-sticky">
+          <div id="child-scroller-x">
+            <div id="child-content">
+              <span id="grandchild-sticky"></span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  )HTML");
+
+  const auto* parent_sticky = StickyTranslation("parent-sticky");
+  const auto* grandchild_sticky = StickyTranslation("grandchild-sticky");
+  ASSERT_TRUE(parent_sticky);
+  ASSERT_TRUE(grandchild_sticky);
+
+  EXPECT_EQ(gfx::Vector2dF(0, 0), parent_sticky->Get2dTranslation());
+  EXPECT_EQ(gfx::Vector2dF(0, 0), grandchild_sticky->Get2dTranslation());
+
+  // Cross the grandchild x threshold (50px), but not its y threshold
+  // (100px + 50px).
+  SetScrollOffset("child-scroller-x", ScrollOffset(75, 0));
+
+  parent_sticky = StickyTranslation("parent-sticky");
+  grandchild_sticky = StickyTranslation("grandchild-sticky");
+  ASSERT_TRUE(parent_sticky);
+  ASSERT_TRUE(grandchild_sticky);
+
+  EXPECT_EQ(gfx::Vector2dF(0, 0), parent_sticky->Get2dTranslation());
+  EXPECT_EQ(gfx::Vector2dF(25, 0), grandchild_sticky->Get2dTranslation());
+
+  // Cross the parent sticky threshold (100px), but not the grandchild y
+  // threshold (100px + 50px).
+  SetScrollOffset("parent-scroller-y", ScrollOffset(0, 125));
+
+  parent_sticky = StickyTranslation("parent-sticky");
+  grandchild_sticky = StickyTranslation("grandchild-sticky");
+  ASSERT_TRUE(parent_sticky);
+  ASSERT_TRUE(grandchild_sticky);
+
+  EXPECT_EQ(gfx::Vector2dF(0, 25), parent_sticky->Get2dTranslation());
+  EXPECT_EQ(gfx::Vector2dF(25, 0), grandchild_sticky->Get2dTranslation());
+}
+
+TEST_P(PaintPropertyTreeBuilderTest, ScrollAxisLockPropagatesToCc) {
+  SetBodyInnerHTML(R"HTML(
+    <style>
+      #scroller {
+        overflow: scroll;
+        width: 100px;
+        height: 100px;
+      }
+      .force-scroll {
+        height: 200px;
+        width: 200px;
+      }
+    </style>
+    <div id='scroller'>
+      <div class='force-scroll'></div>
+    </div>
+  )HTML");
+
+  const ObjectPaintProperties* properties =
+      PaintPropertiesForElement("scroller");
+  EXPECT_FALSE(properties->Scroll()->PreventScrollAxisLocking());
+
+  auto* frame_view = GetDocument().GetFrame()->View();
+  auto* pac = frame_view->GetPaintArtifactCompositor();
+
+  const auto* property_trees =
+      pac->RootLayer()->layer_tree_host()->property_trees();
+  const cc::ScrollTree& scroll_tree = property_trees->scroll_tree();
+
+  CompositorElementId element_id =
+      properties->Scroll()->GetCompositorElementId();
+  const cc::ScrollNode* cc_scroll_node =
+      scroll_tree.FindNodeFromElementId(element_id);
+
+  EXPECT_FALSE(cc_scroll_node->prevent_scroll_axis_locking);
+
+  GetElementById("scroller")
+      ->setAttribute(html_names::kStyleAttr,
+                     AtomicString("scroll-axis-lock: none"));
+  UpdateAllLifecyclePhasesForTest();
+
+  properties = PaintPropertiesForElement("scroller");
+  EXPECT_TRUE(properties->Scroll()->PreventScrollAxisLocking());
+
+  cc_scroll_node = scroll_tree.FindNodeFromElementId(element_id);
+  EXPECT_TRUE(cc_scroll_node->prevent_scroll_axis_locking);
+}
+
+TEST_P(PaintPropertyTreeBuilderTest, ElementCanvasTransformPropertyTree) {
+  GetDocument().GetSettings()->SetScriptEnabled(true);
+  SetBodyInnerHTML(R"HTML(
+    <canvas content=drawable id="canvas">
+      <div id="target" drawable style="translate: 10px 20px"></div>
+    </canvas>
+  )HTML");
+
+  auto* target_element = GetElementById("target");
+  target_element->SetCanvasTransform(gfx::Transform::MakeTranslation(50, 60));
+  UpdateAllLifecyclePhasesForTest();
+
+  const auto* properties = PaintPropertiesForElement("target");
+  ASSERT_TRUE(properties);
+  const auto* canvas_transform = properties->ElementCanvasTransform();
+  ASSERT_TRUE(canvas_transform);
+  EXPECT_EQ(gfx::Transform::MakeTranslation(50, 60),
+            canvas_transform->Matrix());
+  auto* canvas_element = GetElementById("canvas");
+  EXPECT_EQ(&canvas_element->GetLayoutObject()
+                 ->FirstFragment()
+                 .ContentsProperties()
+                 .Transform(),
+            canvas_transform->Parent());
+  EXPECT_EQ(canvas_transform, properties->Translate()->Parent());
+}
+
+TEST_P(PaintPropertyTreeBuilderTest, ElementCanvasClipPropertyTree) {
+  GetDocument().GetSettings()->SetScriptEnabled(true);
+  SetBodyInnerHTML(R"HTML(
+    <canvas content=drawable id="canvas">
+      <div id="target" drawable style="translate: 10px 20px"></div>
+    </canvas>
+  )HTML");
+
+  auto* target_element = GetElementById("target");
+  const auto* properties = PaintPropertiesForElement("target");
+  ASSERT_TRUE(properties);
+  const auto* canvas_clip = properties->ElementCanvasClip();
+  ASSERT_TRUE(canvas_clip);
+  EXPECT_TRUE(canvas_clip->LayoutClipRect().IsInfinite());
+  ASSERT_TRUE(properties->Effect());
+  EXPECT_EQ(canvas_clip, &properties->Effect()->CanvasDrawableContentClip());
+
+  target_element->SetCanvasClip(FloatClipRect(gfx::RectF(10, 20, 30, 40)));
+  UpdateAllLifecyclePhasesExceptPaint();
+  EXPECT_FALSE(
+      target_element->GetLayoutObject()->PaintingLayer()->SelfNeedsRepaint());
+  UpdateAllLifecyclePhasesForTest();
+
+  EXPECT_EQ(canvas_clip, properties->ElementCanvasClip());
+  EXPECT_FALSE(canvas_clip->LayoutClipRect().IsInfinite());
+  EXPECT_EQ(gfx::RectF(10, 20, 30, 40), canvas_clip->PaintClipRect().Rect());
+  EXPECT_EQ(properties->ElementCanvasTransform(),
+            &canvas_clip->LocalTransformSpace());
+  auto* canvas_element = GetElementById("canvas");
+  EXPECT_EQ(&canvas_element->GetLayoutObject()
+                 ->FirstFragment()
+                 .ContentsProperties()
+                 .Clip(),
+            canvas_clip->Parent());
+
+  target_element->ClearCanvasClip();
+  UpdateAllLifecyclePhasesExceptPaint();
+  EXPECT_FALSE(
+      target_element->GetLayoutObject()->PaintingLayer()->SelfNeedsRepaint());
+  UpdateAllLifecyclePhasesForTest();
+  EXPECT_EQ(canvas_clip, properties->ElementCanvasClip());
+  EXPECT_TRUE(canvas_clip->LayoutClipRect().IsInfinite());
+}
+
+TEST_P(PaintPropertyTreeBuilderTest, LineClampFloatClipping) {
+  ScopedCSSLineClampForTest feature_(true);
+
+  SetBodyInnerHTML(R"HTML(
+    <style>
+      body {
+        margin: 0;
+      }
+      #clamp {
+        line-height: 12px;
+        line-clamp: 3;
+        padding: 5px;
+      }
+      #float {
+        float: left;
+        height: 500px;
+        width: 50px;
+      }
+    </style>
+    <div id="clamp">
+      <div id="float"></div>
+      Line 1 <br>
+      Line 2 <br>
+      Line 3 <br>
+      Line 4
+    </div>
+  )HTML");
+
+  const auto& float_frag =
+      To<LayoutBoxModelObject>(GetLayoutObjectByElementId("float"))
+          ->FirstFragment();
+
+  const auto* float_clip = float_frag.PaintProperties()->LineClampFloatClip();
+  EXPECT_TRUE(float_clip);
+
+  EXPECT_EQ(float_clip, &float_frag.LocalBorderBoxProperties().Clip());
+  EXPECT_FALSE(float_clip->ClipPath());
+
+  const auto& paint_clip_rect = float_clip->PaintClipRect();
+  EXPECT_FALSE(paint_clip_rect.IsRounded());
+  EXPECT_EQ(paint_clip_rect.Rect().x(), InfiniteIntRect().x());
+  EXPECT_EQ(paint_clip_rect.Rect().y(), InfiniteIntRect().y());
+  EXPECT_EQ(paint_clip_rect.Rect().width(), InfiniteIntRect().width());
+  EXPECT_EQ(paint_clip_rect.Rect().bottom(), 12 * 3 + 5);
+
+  const auto& layout_clip_rect = float_clip->LayoutClipRect();
+  EXPECT_FALSE(layout_clip_rect.HasRadius());
+  EXPECT_EQ(paint_clip_rect.Rect(), layout_clip_rect.Rect());
+
+  EXPECT_EQ(float_clip->PreciseLayoutClipRect(), layout_clip_rect);
 }
 
 }  // namespace blink

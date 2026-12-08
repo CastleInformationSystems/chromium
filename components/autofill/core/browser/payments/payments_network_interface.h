@@ -5,25 +5,23 @@
 #ifndef COMPONENTS_AUTOFILL_CORE_BROWSER_PAYMENTS_PAYMENTS_NETWORK_INTERFACE_H_
 #define COMPONENTS_AUTOFILL_CORE_BROWSER_PAYMENTS_PAYMENTS_NETWORK_INTERFACE_H_
 
+#include <stdint.h>
+
 #include <memory>
-#include <optional>
-#include <set>
 #include <string>
-#include <unordered_map>
 #include <utility>
 #include <vector>
 
-#include "base/memory/raw_ptr.h"
+#include "base/functional/callback_forward.h"
 #include "base/memory/scoped_refptr.h"
 #include "base/values.h"
 #include "build/build_config.h"
+#include "components/autofill/core/browser/data_model/addresses/autofill_profile.h"
 #include "components/autofill/core/browser/payments/client_behavior_constants.h"
 #include "components/autofill/core/browser/payments/legal_message_line.h"
 #include "components/autofill/core/browser/payments/payments_autofill_client.h"
 #include "components/autofill/core/browser/payments/payments_network_interface_base.h"
 #include "components/autofill/core/browser/payments/payments_request_details.h"
-#include "google_apis/gaia/google_service_auth_error.h"
-#include "url/origin.h"
 
 namespace signin {
 class IdentityManager;
@@ -246,6 +244,19 @@ class PaymentsNetworkInterface : public PaymentsNetworkInterfaceBase {
   virtual void UpdateBnplPaymentInstrument(
       const UpdateBnplPaymentInstrumentRequestDetails& request_details,
       base::OnceCallback<void(PaymentsAutofillClient::PaymentsRpcResult result)>
+          callback);
+
+  // Requests the Wallet reminder notice legal message and acknowledgment token.
+  virtual void GetWalletReminderNotice(
+      const GetWalletReminderNoticeRequestDetails& request_details,
+      base::OnceCallback<void(PaymentsAutofillClient::PaymentsRpcResult,
+                              const GetWalletReminderNoticeResponseDetails&)>
+          callback);
+
+  // Records the user acknowledgment after the Wallet reminder notice is shown.
+  virtual void RecordLegalReminderAcknowledgment(
+      const RecordLegalReminderAcknowledgmentRequestDetails& request_details,
+      base::OnceCallback<void(PaymentsAutofillClient::PaymentsRpcResult)>
           callback);
 
  private:

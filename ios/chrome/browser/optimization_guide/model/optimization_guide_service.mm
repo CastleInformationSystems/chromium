@@ -10,20 +10,23 @@
 #import "base/functional/callback_helpers.h"
 #import "base/metrics/histogram_functions.h"
 #import "base/path_service.h"
+#import "base/strings/strcat.h"
 #import "base/system/sys_info.h"
 #import "base/task/thread_pool.h"
 #import "base/time/default_clock.h"
 #import "components/component_updater/pref_names.h"
+#import "components/download/public/background_service/download_params.h"
 #import "components/optimization_guide/core/delivery/prediction_manager.h"
 #import "components/optimization_guide/core/hints/command_line_top_host_provider.h"
 #import "components/optimization_guide/core/hints/hints_processing_util.h"
+#import "components/optimization_guide/core/hints/optimization_guide_decision.h"
 #import "components/optimization_guide/core/hints/optimization_guide_navigation_data.h"
 #import "components/optimization_guide/core/hints/optimization_guide_store.h"
 #import "components/optimization_guide/core/hints/top_host_provider.h"
 #import "components/optimization_guide/core/model_execution/model_execution_features_controller.h"
 #import "components/optimization_guide/core/model_execution/model_execution_manager.h"
-#import "components/optimization_guide/core/model_execution/on_device_model_service_controller.h"
 #import "components/optimization_guide/core/model_execution/remote_model_executor.h"
+#import "components/optimization_guide/core/model_quality/model_quality_log_entry.h"
 #import "components/optimization_guide/core/optimization_guide_features.h"
 #import "components/optimization_guide/core/optimization_guide_logger.h"
 #import "components/optimization_guide/core/optimization_guide_util.h"
@@ -61,8 +64,14 @@ OptimizationGuideService::OptimizationGuideService(
     PrefService* pref_service,
     BrowserList* browser_list,
     scoped_refptr<network::SharedURLLoaderFactory> url_loader_factory,
-    signin::IdentityManager* identity_manager)
-    : pref_service_(pref_service), off_the_record_(off_the_record) {
+    signin::IdentityManager* identity_manager,
+    std::unique_ptr<optimization_guide::ModelExecutionManager::Delegate>
+        delegate,
+    network::NetworkContextGetter network_context_getter)
+    : pref_service_(pref_service),
+      network_context_getter_(std::move(network_context_getter)),
+      identity_manager_(identity_manager),
+      off_the_record_(off_the_record) {
   DCHECK(optimization_guide::features::IsOptimizationHintsEnabled());
 
   // In off the record profile, the stores of normal profile should be
@@ -105,9 +114,7 @@ OptimizationGuideService::OptimizationGuideService(
         std::make_unique<optimization_guide::ModelExecutionFeaturesController>(
             pref_service, identity_manager,
             policy::BrowserManagementServiceFactory::GetForPlatform(),
-            dogfood_status, version_info::IsOfficialBuild(),
-            optimization_guide::ModelExecutionFeaturesController::
-                HistorySearchNotSupported());
+            dogfood_status, version_info::IsOfficialBuild());
 
     if (optimization_guide::features::IsModelQualityLoggingEnabled()) {
       model_quality_logs_uploader_service_ =
@@ -115,10 +122,11 @@ OptimizationGuideService::OptimizationGuideService(
               url_loader_factory, GetApplicationContext()->GetLocalState(),
               model_execution_features_controller_->GetWeakPtr());
     }
+
     model_execution_manager_ =
         std::make_unique<optimization_guide::ModelExecutionManager>(
-            url_loader_factory, identity_manager, /*delegate=*/nullptr,
-            optimization_guide_logger_.get(),
+            url_loader_factory, network_context_getter_, identity_manager,
+            std::move(delegate), optimization_guide_logger_.get(),
             model_quality_logs_uploader_service_
                 ? model_quality_logs_uploader_service_->GetWeakPtr()
                 : nullptr);
@@ -221,9 +229,9 @@ OptimizationGuideService::CanApplyOptimization(
       hints_manager_->CanApplyOptimization(url, optimization_type,
                                            optimization_metadata);
   base::UmaHistogramEnumeration(
-      "OptimizationGuide.ApplyDecision." +
-          optimization_guide::GetStringNameForOptimizationType(
-              optimization_type),
+      base::StrCat({"OptimizationGuide.ApplyDecision.",
+                    optimization_guide::GetStringNameForOptimizationType(
+                        optimization_type)}),
       optimization_type_decision);
   return optimization_guide::HintsManager::
       GetOptimizationGuideDecisionFromOptimizationTypeDecision(
@@ -310,6 +318,15 @@ void OptimizationGuideService::RemoveObserverForOptimizationTargetModel(
   }
 }
 
+void OptimizationGuideService::SetModelDownloadSchedulingParams(
+    optimization_guide::proto::OptimizationTarget optimization_target,
+    const download::SchedulingParams& params) {
+  if (optimization_guide::features::IsOptimizationTargetPredictionEnabled()) {
+    GetPredictionManager()->SetModelDownloadSchedulingParams(
+        optimization_target, params);
+  }
+}
+
 #pragma mark - optimization_guide::RemoteModelExecutor implementation
 
 void OptimizationGuideService::ExecuteModel(
@@ -336,4 +353,27 @@ void OptimizationGuideService::ExecuteModel(
       feature, request_metadata, options.execution_timeout,
       /*log_ai_data_request=*/nullptr, options.service_type,
       std::move(callback));
+}
+
+std::unique_ptr<optimization_guide::RemoteModelExecutionSession>
+OptimizationGuideService::StartStreamingSession(
+    optimization_guide::ModelBasedCapabilityKey feature,
+    const optimization_guide::StreamingModelExecutionOptions& options,
+    optimization_guide::OptimizationGuideModelExecutionStreamingCallback
+        callback) {
+  DCHECK_CURRENTLY_ON(web::WebThread::UI);
+  if (off_the_record_ || !network_context_getter_) {
+    return nullptr;
+  }
+  return optimization_guide::RemoteModelExecutionSession::Create(
+      feature, options, std::move(callback), network_context_getter_,
+      identity_manager_, optimization_guide_logger_.get());
+}
+
+void OptimizationGuideService::PrewarmModelExecution(
+    optimization_guide::ModelBasedCapabilityKey feature) {
+  DCHECK_CURRENTLY_ON(web::WebThread::UI);
+  if (model_execution_manager_) {
+    model_execution_manager_->PrewarmModelExecution(feature);
+  }
 }

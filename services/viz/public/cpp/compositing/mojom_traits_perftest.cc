@@ -191,28 +191,14 @@ class VizSerializationPerfTest : public testing::Test {
     ResourceId arbitrary_resourceid2(47);
     ResourceId arbitrary_resourceid3(23);
     ResourceId arbitrary_resourceid4(16);
-    SkScalar arbitrary_sigma = SkFloatToScalar(2.0f);
     CompositorRenderPassId root_id{14};
-
-    cc::FilterOperations arbitrary_filters1;
-    arbitrary_filters1.Append(
-        cc::FilterOperation::CreateGrayscaleFilter(arbitrary_float1));
-    arbitrary_filters1.Append(cc::FilterOperation::CreateReferenceFilter(
-        sk_make_sp<cc::BlurPaintFilter>(arbitrary_sigma, arbitrary_sigma,
-                                        SkTileMode::kDecal, nullptr)));
-
-    cc::FilterOperations arbitrary_filters2;
-    arbitrary_filters2.Append(
-        cc::FilterOperation::CreateBrightnessFilter(arbitrary_float2));
 
     auto pass_in = CompositorRenderPass::Create();
     pass_in->SetAll(root_id, arbitrary_rect1, arbitrary_rect2,
-                    arbitrary_matrix1, arbitrary_filters2, arbitrary_filters1,
-                    SkPath::RRect(SkRRect(arbitrary_rrectf1)),
-                    SubtreeCaptureId(), arbitrary_rect1.size(),
-                    ViewTransitionElementResourceId(), arbitrary_bool1,
+                    arbitrary_matrix1, SubtreeCaptureId(),
+                    arbitrary_rect1.size(), ViewTransitionElementResourceId(),
                     arbitrary_bool1, arbitrary_bool1, arbitrary_bool1,
-                    arbitrary_bool7);
+                    arbitrary_bool1, arbitrary_bool7);
 
     // Texture quads
     for (uint32_t i = 0; i < 10; ++i) {
@@ -226,32 +212,32 @@ class VizSerializationPerfTest : public testing::Test {
           /*fast_rounded_corner=*/false);
 
       auto* texture_in = pass_in->CreateAndAppendDrawQuad<TextureDrawQuad>();
-      texture_in->SetAll(shared_state1_in, arbitrary_rect2,
-                         arbitrary_rect1_inside_rect2, arbitrary_bool1,
-                         arbitrary_resourceid1, arbitrary_pointf1,
-                         arbitrary_pointf2, arbitrary_color, arbitrary_bool5,
-                         arbitrary_bool6, arbitrary_protected_video_type);
+      texture_in->SetAll(
+          shared_state1_in, arbitrary_rect2, arbitrary_rect1_inside_rect2,
+          arbitrary_bool1, arbitrary_resourceid1, arbitrary_pointf1,
+          arbitrary_pointf2, arbitrary_color, arbitrary_bool5, arbitrary_bool6,
+          arbitrary_protected_video_type, arbitrary_bool1);
 
       auto* texture_in2 = pass_in->CreateAndAppendDrawQuad<TextureDrawQuad>();
-      texture_in2->SetAll(shared_state1_in, arbitrary_rect2,
-                          arbitrary_rect1_inside_rect2, arbitrary_bool1,
-                          arbitrary_resourceid2, arbitrary_pointf1,
-                          arbitrary_pointf2, arbitrary_color, arbitrary_bool5,
-                          arbitrary_bool6, arbitrary_protected_video_type);
+      texture_in2->SetAll(
+          shared_state1_in, arbitrary_rect2, arbitrary_rect1_inside_rect2,
+          arbitrary_bool1, arbitrary_resourceid2, arbitrary_pointf1,
+          arbitrary_pointf2, arbitrary_color, arbitrary_bool5, arbitrary_bool6,
+          arbitrary_protected_video_type, arbitrary_bool1);
 
       auto* texture_in3 = pass_in->CreateAndAppendDrawQuad<TextureDrawQuad>();
-      texture_in3->SetAll(shared_state1_in, arbitrary_rect2,
-                          arbitrary_rect1_inside_rect2, arbitrary_bool1,
-                          arbitrary_resourceid3, arbitrary_pointf1,
-                          arbitrary_pointf2, arbitrary_color, arbitrary_bool6,
-                          arbitrary_bool6, arbitrary_protected_video_type);
+      texture_in3->SetAll(
+          shared_state1_in, arbitrary_rect2, arbitrary_rect1_inside_rect2,
+          arbitrary_bool1, arbitrary_resourceid3, arbitrary_pointf1,
+          arbitrary_pointf2, arbitrary_color, arbitrary_bool6, arbitrary_bool6,
+          arbitrary_protected_video_type, arbitrary_bool1);
 
       auto* texture_in4 = pass_in->CreateAndAppendDrawQuad<TextureDrawQuad>();
-      texture_in4->SetAll(shared_state1_in, arbitrary_rect2,
-                          arbitrary_rect1_inside_rect2, arbitrary_bool1,
-                          arbitrary_resourceid4, arbitrary_pointf1,
-                          arbitrary_pointf2, arbitrary_color, arbitrary_bool5,
-                          arbitrary_bool6, arbitrary_protected_video_type);
+      texture_in4->SetAll(
+          shared_state1_in, arbitrary_rect2, arbitrary_rect1_inside_rect2,
+          arbitrary_bool1, arbitrary_resourceid4, arbitrary_pointf1,
+          arbitrary_pointf2, arbitrary_color, arbitrary_bool5, arbitrary_bool6,
+          arbitrary_protected_video_type, arbitrary_bool1);
     }
 
     // Tiled quads

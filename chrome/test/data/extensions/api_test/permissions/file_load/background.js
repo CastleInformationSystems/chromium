@@ -2,31 +2,36 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-var callbackPass = chrome.test.callbackPass;
+const callbackPass = chrome.test.callbackPass;
 
-var test_dir;
+let testDir;
 
 function requestListener() {
   chrome.test.succeed();
 }
 
-var tests = [
+const tests = [
   function testDirectoryListing() {
-    var request = new XMLHttpRequest();
-    request.addEventListener("load", requestListener);
-    request.open("GET", test_dir);
-    request.send();
+    fetch(testDir).then(requestListener).catch(function(err) {
+      chrome.test.fail(err.toString());
+    });
   },
 
   function testFile() {
-    var request = new XMLHttpRequest();
-    request.addEventListener("load", requestListener);
-    request.open("GET", test_dir + "/empty.html");
-    request.send();
-  }
+    fetch(`${testDir}/empty.html`).then(requestListener).catch(function(err) {
+      chrome.test.fail(err.toString());
+    });
+  },
 ];
 
 chrome.test.getConfig(function(config) {
-  test_dir = "file://" + config.customArg;
-  chrome.test.runTests(tests);
-})
+  testDir = `file://${config.customArg}`;
+  // The renderer only allows this extension to load file: URLs after the
+  // extension has been activated in the renderer process. Activation happens
+  // asynchronously on the renderer main thread while this service worker
+  // script runs on a worker thread, so wait for the C++ side of the test to
+  // signal that activation is complete.
+  chrome.test.sendMessage('ready', function() {
+    chrome.test.runTests(tests);
+  });
+});

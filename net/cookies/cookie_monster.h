@@ -35,7 +35,8 @@
 #include "net/cookies/cookie_monster_change_dispatcher.h"
 #include "net/cookies/cookie_store.h"
 #include "net/log/net_log_with_source.h"
-#include "url/gurl.h"
+
+class GURL;
 
 namespace net {
 
@@ -186,12 +187,20 @@ class NET_EXPORT CookieMonster : public CookieStore {
                 NetLog* net_log,
                 std::unique_ptr<PrefDelegate> pref_delegate = nullptr);
 
-  // Only used during unit testing.
-  // |net_log| must outlive the CookieMonster.
-  CookieMonster(scoped_refptr<PersistentCookieStore> store,
+  // Internal ctor, exposed publicly only for std::make_unique.
+  // `net_log` must outlive the CookieMonster.
+  CookieMonster(base::PassKey<CookieMonster>,
+                scoped_refptr<PersistentCookieStore> store,
                 base::TimeDelta last_access_threshold,
                 NetLog* net_log,
                 std::unique_ptr<PrefDelegate> pref_delegate);
+
+  // `net_log` must outlive the CookieMonster.
+  static std::unique_ptr<CookieMonster> CreateForTesting(
+      scoped_refptr<PersistentCookieStore> store,
+      base::TimeDelta last_access_threshold,
+      NetLog* net_log,
+      std::unique_ptr<PrefDelegate> pref_delegate);
 
   CookieMonster(const CookieMonster&) = delete;
   CookieMonster& operator=(const CookieMonster&) = delete;
@@ -212,8 +221,7 @@ class NET_EXPORT CookieMonster : public CookieStore {
       const GURL& source_url,
       const CookieOptions& options,
       SetCookiesCallback callback,
-      std::optional<CookieAccessResult> cookie_access_result =
-          std::nullopt) override;
+      std::optional<CookieAccessResult> cookie_access_result) override;
   void SetUnsafeCanonicalCookieForTestAsync(
       std::unique_ptr<CanonicalCookie> cookie,
       SetCookiesCallback callback) override;
@@ -242,6 +250,8 @@ class NET_EXPORT CookieMonster : public CookieStore {
   std::optional<bool> SiteHasCookieInOtherPartition(
       const net::SchemefulSite& site,
       const CookiePartitionKey& partition_key) const override;
+
+  void OnPreconnect(const GURL& url) override;
 
   // Enables writing session cookies into the cookie database. If this this
   // method is called, it must be called before first use of the instance
@@ -788,13 +798,6 @@ class NET_EXPORT CookieMonster : public CookieStore {
   // cookies. Returns whether stats were recorded.
   bool DoRecordPeriodicStats();
 
-  // Records periodic stats related to First-Party Sets usage. Note that since
-  // First-Party Sets presents a potentially asynchronous interface, these stats
-  // may be collected asynchronously w.r.t. the rest of the stats collected by
-  // `RecordPeriodicStats`.
-  void RecordPeriodicFirstPartySetsStats(
-      base::flat_map<SchemefulSite, FirstPartySetEntry> sets) const;
-
   // Defers the callback until the full coookie database has been loaded. If
   // it's already been loaded, runs the callback synchronously.
   void DoCookieCallback(base::OnceClosure callback);
@@ -915,8 +918,6 @@ class NET_EXPORT CookieMonster : public CookieStore {
   base::Time last_statistic_record_time_;
 
   bool persist_session_cookies_ = false;
-
-  base::MetricsSubSampler metrics_subsampler_;
 
   THREAD_CHECKER(thread_checker_);
 

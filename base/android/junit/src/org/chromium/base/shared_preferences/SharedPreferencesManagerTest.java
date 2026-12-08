@@ -6,23 +6,30 @@ package org.chromium.base.shared_preferences;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotSame;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertSame;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
+import android.content.Context;
 import android.content.SharedPreferences;
 
-import androidx.test.filters.SmallTest;
-
+import org.junit.Assume;
 import org.junit.Before;
+import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.mockito.Mock;
-import org.mockito.MockitoAnnotations;
+import org.mockito.junit.MockitoJUnit;
+import org.mockito.junit.MockitoRule;
 
+import org.chromium.base.ContextUtils;
 import org.chromium.base.test.BaseRobolectricTestRunner;
+import org.chromium.build.BuildConfig;
 
 import java.util.Arrays;
 import java.util.Collections;
@@ -33,6 +40,7 @@ import java.util.Set;
 /** Unit tests for {@link SharedPreferencesManager}. */
 @RunWith(BaseRobolectricTestRunner.class)
 public class SharedPreferencesManagerTest {
+    @Rule public MockitoRule mMockitoRule = MockitoJUnit.rule();
     @Mock private PreferenceKeyChecker mChecker;
 
     private static final KeyPrefix TEST_PREFIX = new KeyPrefix("TestPrefix.*");
@@ -44,12 +52,10 @@ public class SharedPreferencesManagerTest {
 
     @Before
     public void setUp() {
-        MockitoAnnotations.initMocks(this);
         mSubject = new SharedPreferencesManager(mChecker);
     }
 
     @Test
-    @SmallTest
     public void testWriteReadInt() {
         // Verify default return values when no value is written.
         assertEquals(0, mSubject.readInt("int_key"));
@@ -73,7 +79,6 @@ public class SharedPreferencesManagerTest {
     }
 
     @Test
-    @SmallTest
     public void testIncrementInt() {
         mSubject.writeInt("int_key", 100);
         int result = mSubject.incrementInt("int_key");
@@ -83,7 +88,6 @@ public class SharedPreferencesManagerTest {
     }
 
     @Test
-    @SmallTest
     public void testIncrementIntDefault() {
         int result = mSubject.incrementInt("int_key");
 
@@ -92,7 +96,6 @@ public class SharedPreferencesManagerTest {
     }
 
     @Test
-    @SmallTest
     public void testWriteReadBoolean() {
         // Verify default return values when no value is written.
         assertEquals(false, mSubject.readBoolean("bool_key", false));
@@ -117,7 +120,6 @@ public class SharedPreferencesManagerTest {
     }
 
     @Test
-    @SmallTest
     public void testWriteReadString() {
         // Verify default return values when no value is written.
         assertEquals("default", mSubject.readString("string_key", "default"));
@@ -139,7 +141,6 @@ public class SharedPreferencesManagerTest {
     }
 
     @Test
-    @SmallTest
     public void testWriteReadLong() {
         // Verify default return values when no value is written.
         assertEquals(0, mSubject.readLong("long_key"));
@@ -163,7 +164,6 @@ public class SharedPreferencesManagerTest {
     }
 
     @Test
-    @SmallTest
     public void testWriteReadFloat() {
         // Verify default return values when no value is written.
         assertEquals(1.5f, mSubject.readFloat("float_key", 1.5f), 0.001f);
@@ -185,7 +185,6 @@ public class SharedPreferencesManagerTest {
     }
 
     @Test
-    @SmallTest
     public void testWriteReadDouble() {
         // Verify default return values when no value is written.
         assertEquals(1.5d, mSubject.readDouble("double_key", 1.5d), 0.001f);
@@ -207,7 +206,6 @@ public class SharedPreferencesManagerTest {
     }
 
     @Test
-    @SmallTest
     public void testWriteReadStringSet() {
         Set<String> defaultStringSet = new HashSet<>(Arrays.asList("a", "b", "c"));
         Set<String> exampleStringSet = new HashSet<>(Arrays.asList("d", "e"));
@@ -236,7 +234,6 @@ public class SharedPreferencesManagerTest {
     }
 
     @Test
-    @SmallTest
     public void testAddToStringSet() {
         mSubject.writeStringSet("string_set_key", new HashSet<>(Collections.singletonList("bar")));
         mSubject.addToStringSet("string_set_key", "foo");
@@ -247,7 +244,6 @@ public class SharedPreferencesManagerTest {
     }
 
     @Test
-    @SmallTest
     public void testAddToStringSetDefault() {
         mSubject.addToStringSet("string_set_key", "foo");
 
@@ -257,7 +253,6 @@ public class SharedPreferencesManagerTest {
     }
 
     @Test
-    @SmallTest
     public void testRemoveFromStringSet() {
         mSubject.writeStringSet("string_set_key", new HashSet<>(Arrays.asList("foo", "bar")));
         mSubject.removeFromStringSet("string_set_key", "foo");
@@ -268,7 +263,6 @@ public class SharedPreferencesManagerTest {
     }
 
     @Test
-    @SmallTest
     public void testRemoveFromStringSetDefault() {
         mSubject.removeFromStringSet("string_set_key", "foo");
 
@@ -276,7 +270,6 @@ public class SharedPreferencesManagerTest {
     }
 
     @Test(expected = UnsupportedOperationException.class)
-    @SmallTest
     public void testReadStringSet_nonEmpty_returnsUnmodifiable() {
         Set<String> exampleStringSet = new HashSet<>(Arrays.asList("d", "e"));
         mSubject.writeStringSet("string_set_key", exampleStringSet);
@@ -288,7 +281,6 @@ public class SharedPreferencesManagerTest {
     }
 
     @Test
-    @SmallTest
     public void testWriteIntSync() throws InterruptedException {
         // Verify default return values when no value is written.
         assertEquals(0, mSubject.readInt("int_key"));
@@ -303,7 +295,6 @@ public class SharedPreferencesManagerTest {
     }
 
     @Test
-    @SmallTest
     public void testWriteBooleanSync() throws InterruptedException {
         // Verify default return values when no value is written.
         assertEquals(false, mSubject.readBoolean("bool_key", false));
@@ -318,7 +309,6 @@ public class SharedPreferencesManagerTest {
     }
 
     @Test
-    @SmallTest
     public void testWriteStringSync() throws InterruptedException {
         // Verify default return values when no value is written.
         assertEquals("default", mSubject.readString("string_key", "default"));
@@ -333,7 +323,6 @@ public class SharedPreferencesManagerTest {
     }
 
     @Test
-    @SmallTest
     public void testWriteLongSync() throws InterruptedException {
         // Verify default return values when no value is written.
         assertEquals(0, mSubject.readLong("long_key"));
@@ -348,7 +337,6 @@ public class SharedPreferencesManagerTest {
     }
 
     @Test
-    @SmallTest
     public void testWriteFloatSync() throws InterruptedException {
         // Verify default return values when no value is written.
         assertEquals(0f, mSubject.readFloat("float_key", 0f), 0f);
@@ -363,7 +351,6 @@ public class SharedPreferencesManagerTest {
     }
 
     @Test
-    @SmallTest
     public void testRemoveKeySync() throws InterruptedException {
         // Write a value.
         mSubject.writeInt("int_key", 123);
@@ -379,7 +366,6 @@ public class SharedPreferencesManagerTest {
     }
 
     @Test
-    @SmallTest
     public void testRemoveKeys() {
         KeyPrefix otherPrefix = new KeyPrefix("OtherPrefix.*");
 
@@ -402,7 +388,6 @@ public class SharedPreferencesManagerTest {
     }
 
     @Test
-    @SmallTest
     public void testRemoveKeys_2() {
         // Write some values
         mSubject.writeInt(TEST_PREFIX.createKey("infix1"), 111);
@@ -425,7 +410,29 @@ public class SharedPreferencesManagerTest {
     }
 
     @Test
-    @SmallTest
+    public void testSetStringsWithPrefix() {
+        // Write some values.
+        mSubject.writeString(PREFIXED_KEY_1, "first");
+        mSubject.writeString(PREFIXED_KEY_2, "second");
+        mSubject.writeString(PREFIXED_KEY_3, "third");
+        mSubject.writeString("OtherKey", "fourth");
+
+        // Set values with prefix.
+        mSubject.setStringsWithPrefix(TEST_PREFIX, "fifth");
+
+        // Verify values written are read with readStringsWithPrefix().
+        Map<String, String> result = mSubject.readStringsWithPrefix(TEST_PREFIX);
+        assertEquals(3, result.size());
+
+        assertEquals("fifth", result.get(PREFIXED_KEY_1));
+        assertEquals("fifth", result.get(PREFIXED_KEY_2));
+        assertEquals("fifth", result.get(PREFIXED_KEY_3));
+
+        // Verify that the other key is unchanged.
+        assertEquals("fourth", mSubject.readString("OtherKey", ""));
+    }
+
+    @Test
     public void testReadStringsWithPrefix() {
         // Write some values.
         mSubject.writeString(PREFIXED_KEY_1, "first");
@@ -443,7 +450,28 @@ public class SharedPreferencesManagerTest {
     }
 
     @Test
-    @SmallTest
+    public void testSetIntsWithPrefix() {
+        // Write some values.
+        mSubject.writeInt(PREFIXED_KEY_1, 1);
+        mSubject.writeInt(PREFIXED_KEY_2, 2);
+        mSubject.writeInt(PREFIXED_KEY_3, 3);
+        mSubject.writeInt("OtherKey", 4);
+
+        // Set values with prefix.
+        mSubject.setIntsWithPrefix(TEST_PREFIX, 5);
+
+        // Verify values written are read with readIntsWithPrefix().
+        Map<String, Integer> result = mSubject.readIntsWithPrefix(TEST_PREFIX);
+        assertEquals(3, result.size());
+        assertEquals(5, result.get(PREFIXED_KEY_1).intValue());
+        assertEquals(5, result.get(PREFIXED_KEY_2).intValue());
+        assertEquals(5, result.get(PREFIXED_KEY_3).intValue());
+
+        // Verify that the other key is unchanged.
+        assertEquals(4, mSubject.readInt("OtherKey"));
+    }
+
+    @Test
     public void testReadIntsWithPrefix() {
         // Write some values.
         mSubject.writeInt(PREFIXED_KEY_1, 1);
@@ -460,7 +488,28 @@ public class SharedPreferencesManagerTest {
     }
 
     @Test
-    @SmallTest
+    public void testSetLongsWithPrefix() {
+        // Write some values.
+        mSubject.writeLong(PREFIXED_KEY_1, 21474836470001L);
+        mSubject.writeLong(PREFIXED_KEY_2, 21474836470002L);
+        mSubject.writeLong(PREFIXED_KEY_3, 21474836470003L);
+        mSubject.writeLong("OtherKey", 21474836470004L);
+
+        // Set values with prefix.
+        mSubject.setLongsWithPrefix(TEST_PREFIX, 21474836470005L);
+
+        // Verify values written are read with readLongsWithPrefix().
+        Map<String, Long> result = mSubject.readLongsWithPrefix(TEST_PREFIX);
+        assertEquals(3, result.size());
+        assertEquals(21474836470005L, result.get(PREFIXED_KEY_1).longValue());
+        assertEquals(21474836470005L, result.get(PREFIXED_KEY_2).longValue());
+        assertEquals(21474836470005L, result.get(PREFIXED_KEY_3).longValue());
+
+        // Verify that the other key is unchanged.
+        assertEquals(21474836470004L, mSubject.readLong("OtherKey"));
+    }
+
+    @Test
     public void testReadLongsWithPrefix() {
         // Write some values.
         mSubject.writeLong(PREFIXED_KEY_1, 21474836470001L);
@@ -477,7 +526,28 @@ public class SharedPreferencesManagerTest {
     }
 
     @Test
-    @SmallTest
+    public void testSetFloatsWithPrefix() {
+        // Write some values.
+        mSubject.writeFloat(PREFIXED_KEY_1, 1.0f);
+        mSubject.writeFloat(PREFIXED_KEY_2, 2.5f);
+        mSubject.writeFloat(PREFIXED_KEY_3, 3.5f);
+        mSubject.writeFloat("OtherKey", 4.0f);
+
+        // Set values with prefix.
+        mSubject.setFloatsWithPrefix(TEST_PREFIX, 5.0f);
+
+        // Verify values written are read with readFloatsWithPrefix().
+        Map<String, Float> result = mSubject.readFloatsWithPrefix(TEST_PREFIX);
+        assertEquals(3, result.size());
+        assertEquals(5.0f, result.get(PREFIXED_KEY_1), 1e-10);
+        assertEquals(5.0f, result.get(PREFIXED_KEY_2), 1e-10);
+        assertEquals(5.0f, result.get(PREFIXED_KEY_3), 1e-10);
+
+        // Verify that the other key is unchanged.
+        assertEquals(4.0f, mSubject.readFloat("OtherKey", 0f), 1e-10);
+    }
+
+    @Test
     public void testReadFloatsWithPrefix() {
         // Write some values.
         mSubject.writeFloat(PREFIXED_KEY_1, 1.0f);
@@ -494,7 +564,28 @@ public class SharedPreferencesManagerTest {
     }
 
     @Test
-    @SmallTest
+    public void testSetDoublesWithPrefix() {
+        // Write some values.
+        mSubject.writeDouble(PREFIXED_KEY_1, 1.0);
+        mSubject.writeDouble(PREFIXED_KEY_2, 2.5);
+        mSubject.writeDouble(PREFIXED_KEY_3, 3.5);
+        mSubject.writeDouble("OtherKey", 4.0);
+
+        // Set values with prefix.
+        mSubject.setDoublesWithPrefix(TEST_PREFIX, 5.0);
+
+        // Verify values written are read with readDoublesWithPrefix().
+        Map<String, Double> result = mSubject.readDoublesWithPrefix(TEST_PREFIX);
+        assertEquals(3, result.size());
+        assertEquals(5.0, result.get(PREFIXED_KEY_1), 1e-10);
+        assertEquals(5.0, result.get(PREFIXED_KEY_2), 1e-10);
+        assertEquals(5.0, result.get(PREFIXED_KEY_3), 1e-10);
+
+        // Verify that the other key is unchanged.
+        assertEquals(4.0, mSubject.readDouble("OtherKey", 0d), 1e-10);
+    }
+
+    @Test
     public void testReadDoublesWithPrefix() {
         // Write some values.
         mSubject.writeDouble(PREFIXED_KEY_1, 1.0);
@@ -511,7 +602,28 @@ public class SharedPreferencesManagerTest {
     }
 
     @Test
-    @SmallTest
+    public void testSetBooleansWithPrefix() {
+        // Write some values.
+        mSubject.writeBoolean(PREFIXED_KEY_1, true);
+        mSubject.writeBoolean(PREFIXED_KEY_2, false);
+        mSubject.writeBoolean(PREFIXED_KEY_3, true);
+        mSubject.writeBoolean("OtherKey", true);
+
+        // Set values with prefix.
+        mSubject.setBooleansWithPrefix(TEST_PREFIX, false);
+
+        // Verify values written are read with readBooleansWithPrefix().
+        Map<String, Boolean> result = mSubject.readBooleansWithPrefix(TEST_PREFIX);
+        assertEquals(3, result.size());
+        assertFalse(result.get(PREFIXED_KEY_1));
+        assertFalse(result.get(PREFIXED_KEY_2));
+        assertFalse(result.get(PREFIXED_KEY_3));
+
+        // Verify that the other key is unchanged.
+        assertTrue(mSubject.readBoolean("OtherKey", false));
+    }
+
+    @Test
     public void testReadBooleansWithPrefix() {
         // Write some values.
         mSubject.writeBoolean(PREFIXED_KEY_1, true);
@@ -528,7 +640,6 @@ public class SharedPreferencesManagerTest {
     }
 
     @Test
-    @SmallTest
     public void testCheckerIsCalled() {
         mSubject.writeInt("int_key", 123);
         verify(mChecker, times(1)).checkIsKeyInUse(eq("int_key"));
@@ -592,10 +703,22 @@ public class SharedPreferencesManagerTest {
         verify(mChecker, times(7)).checkIsPrefixInUse(eq(TEST_PREFIX));
         mSubject.removeKeysWithPrefix(TEST_PREFIX, "some_key");
         verify(mChecker, times(8)).checkIsPrefixInUse(eq(TEST_PREFIX));
+
+        mSubject.setBooleansWithPrefix(TEST_PREFIX, true);
+        verify(mChecker, times(9)).checkIsPrefixInUse(eq(TEST_PREFIX));
+        mSubject.setIntsWithPrefix(TEST_PREFIX, 1);
+        verify(mChecker, times(10)).checkIsPrefixInUse(eq(TEST_PREFIX));
+        mSubject.setLongsWithPrefix(TEST_PREFIX, 1L);
+        verify(mChecker, times(11)).checkIsPrefixInUse(eq(TEST_PREFIX));
+        mSubject.setFloatsWithPrefix(TEST_PREFIX, 1f);
+        verify(mChecker, times(12)).checkIsPrefixInUse(eq(TEST_PREFIX));
+        mSubject.setDoublesWithPrefix(TEST_PREFIX, 1d);
+        verify(mChecker, times(13)).checkIsPrefixInUse(eq(TEST_PREFIX));
+        mSubject.setStringsWithPrefix(TEST_PREFIX, "");
+        verify(mChecker, times(14)).checkIsPrefixInUse(eq(TEST_PREFIX));
     }
 
     @Test
-    @SmallTest
     public void testCheckerIsCalledInEditor() {
         final SharedPreferences.Editor ed = mSubject.getEditor();
         ed.putInt("int_key", 123);
@@ -618,5 +741,221 @@ public class SharedPreferencesManagerTest {
 
         ed.remove("some_key");
         verify(mChecker).checkIsKeyInUse(eq("some_key"));
+    }
+
+    // Named-file support.
+
+    private static final String FILE_A = "SharedPreferencesManagerTest.a";
+    private static final String FILE_B = "SharedPreferencesManagerTest.b";
+
+    /** A registry that accepts exactly |legacyKeys| (legacy-format keys like "int_key"). */
+    private static PreferenceKeyRegistry registryWith(String... legacyKeys) {
+        return new PreferenceKeyRegistry(
+                "testModule",
+                Collections.emptyList(),
+                Arrays.asList(legacyKeys),
+                Collections.emptyList());
+    }
+
+    private static SharedPreferences rawPrefs(String fileName) {
+        return ContextUtils.getApplicationContext()
+                .getSharedPreferences(fileName, Context.MODE_PRIVATE);
+    }
+
+    @Test
+    public void testDefaultManager_usesAppSharedPreferences() {
+        mSubject.writeInt("int_key", 7);
+
+        assertEquals(7, ContextUtils.getAppSharedPreferences().getInt("int_key", 0));
+        assertFalse(rawPrefs(FILE_A).contains("int_key"));
+    }
+
+    @Test
+    public void testNamedManager_usesNamedFile() {
+        SharedPreferencesManager managerA = new SharedPreferencesManager(FILE_A, mChecker);
+
+        managerA.writeInt("int_key", 11);
+        managerA.writeString("string_key", "a");
+        managerA.writeStringSet("string_set_key", new HashSet<>(Arrays.asList("x", "y")));
+
+        // Visible through the raw file, not through the default file.
+        assertEquals(11, rawPrefs(FILE_A).getInt("int_key", 0));
+        assertEquals("a", rawPrefs(FILE_A).getString("string_key", null));
+        assertEquals(
+                new HashSet<>(Arrays.asList("x", "y")),
+                rawPrefs(FILE_A).getStringSet("string_set_key", null));
+        assertFalse(ContextUtils.getAppSharedPreferences().contains("int_key"));
+
+        // And read back through the manager, including prefix and removal paths.
+        assertEquals(11, managerA.readInt("int_key"));
+        assertTrue(managerA.contains("string_key"));
+        managerA.removeKey("string_key");
+        assertFalse(rawPrefs(FILE_A).contains("string_key"));
+        managerA.getEditor().putBoolean("bool_key", true).apply();
+        assertTrue(rawPrefs(FILE_A).getBoolean("bool_key", false));
+    }
+
+    @Test
+    public void testNamedManagers_differentFilesAreIsolated() {
+        SharedPreferencesManager managerA = new SharedPreferencesManager(FILE_A, mChecker);
+        SharedPreferencesManager managerB = new SharedPreferencesManager(FILE_B, mChecker);
+
+        managerA.writeInt("int_key", 1);
+        managerB.writeInt("int_key", 2);
+        managerA.writeInt(PREFIXED_KEY_1, 10);
+        managerB.writeInt(PREFIXED_KEY_2, 20);
+
+        assertEquals(1, managerA.readInt("int_key"));
+        assertEquals(2, managerB.readInt("int_key"));
+        assertEquals(0, mSubject.readInt("int_key"));
+
+        // Prefix operations only see their own file.
+        assertEquals(
+                Collections.singleton(PREFIXED_KEY_1),
+                managerA.readIntsWithPrefix(TEST_PREFIX).keySet());
+        managerB.removeKeysWithPrefix(TEST_PREFIX);
+        assertEquals(10, managerA.readInt(PREFIXED_KEY_1));
+        assertEquals(0, managerB.readInt(PREFIXED_KEY_2));
+    }
+
+    @Test
+    public void testGetInstance_sameNameAndRegistryReturnsCachedInstance() {
+        PreferenceKeyRegistry registry = registryWith("int_key");
+
+        SharedPreferencesManager first = SharedPreferencesManager.getInstance(FILE_A, registry);
+        SharedPreferencesManager second = SharedPreferencesManager.getInstance(FILE_A, registry);
+        SharedPreferencesManager other = SharedPreferencesManager.getInstance(FILE_B, registry);
+
+        assertSame(first, second);
+        assertNotSame(first, other);
+        first.writeInt("int_key", 5);
+        assertEquals(5, second.readInt("int_key"));
+        assertEquals(0, other.readInt("int_key"));
+    }
+
+    @Test
+    public void testGetInstance_isDistinctFromDefaultFileManager() {
+        PreferenceKeyRegistry registry = registryWith("int_key");
+
+        SharedPreferencesManager named = SharedPreferencesManager.getInstance(FILE_A, registry);
+        SharedPreferencesManager defaultManager =
+                SharedPreferencesManager.getInstanceForRegistry(registry);
+
+        assertNotSame(named, defaultManager);
+        named.writeInt("int_key", 5);
+        assertEquals(0, defaultManager.readInt("int_key"));
+        assertEquals(0, ContextUtils.getAppSharedPreferences().getInt("int_key", 0));
+    }
+
+    @Test
+    public void testGetInstanceForRegistry_isCachedAndUsesDefaultFile() {
+        PreferenceKeyRegistry registry = registryWith("int_key");
+
+        SharedPreferencesManager first = SharedPreferencesManager.getInstanceForRegistry(registry);
+        SharedPreferencesManager second = SharedPreferencesManager.getInstanceForRegistry(registry);
+
+        assertSame(first, second);
+        first.writeInt("int_key", 9);
+        assertEquals(9, ContextUtils.getAppSharedPreferences().getInt("int_key", 0));
+    }
+
+    @Test
+    public void testGetInstance_defaultFileNameReturnsGetInstanceForRegistryInstance() {
+        // Passing the default file name to getInstance() normalizes to the default-file manager.
+        PreferenceKeyRegistry registry = registryWith("int_key");
+
+        SharedPreferencesManager byRegistry =
+                SharedPreferencesManager.getInstanceForRegistry(registry);
+        SharedPreferencesManager byName =
+                SharedPreferencesManager.getInstance(
+                        ContextUtils.getDefaultSharedPreferencesName(), registry);
+
+        assertSame(byRegistry, byName);
+    }
+
+    @Test
+    public void testGetInstance_checksKeysAgainstRegistry() {
+        // Key checking only exists in builds with asserts enabled.
+        Assume.assumeTrue(BuildConfig.ENABLE_ASSERTS);
+        SharedPreferencesManager named =
+                SharedPreferencesManager.getInstance(FILE_A, registryWith("int_key"));
+
+        RuntimeException e =
+                assertThrows(RuntimeException.class, () -> named.writeInt("unregistered_key", 1));
+        assertTrue(e.getMessage().contains("unregistered_key"));
+    }
+
+    @Test
+    public void testGetInstance_twoRegistriesOnSameFileShareBackingPrefsAndEnforceOwnKeys() {
+        Assume.assumeTrue(BuildConfig.ENABLE_ASSERTS);
+        PreferenceKeyRegistry registry1 = registryWith("int_key", "shared_key");
+        PreferenceKeyRegistry registry2 = registryWith("string_key", "shared_key");
+
+        SharedPreferencesManager manager1 = SharedPreferencesManager.getInstance(FILE_A, registry1);
+        SharedPreferencesManager manager2 = SharedPreferencesManager.getInstance(FILE_A, registry2);
+
+        assertNotSame(manager1, manager2);
+
+        // Writes through one manager are visible through the other on the shared file.
+        manager1.writeInt("shared_key", 42);
+        assertEquals(42, manager2.readInt("shared_key"));
+
+        // Each manager rejects keys registered only in the other registry.
+        RuntimeException e1 =
+                assertThrows(RuntimeException.class, () -> manager1.readString("string_key", null));
+        assertTrue(e1.getMessage().contains("string_key"));
+        RuntimeException e2 =
+                assertThrows(RuntimeException.class, () -> manager2.readInt("int_key"));
+        assertTrue(e2.getMessage().contains("int_key"));
+    }
+
+    @Test
+    public void testGetDefaultSharedPreferencesName_matchesAppSharedPreferences() {
+        String name = ContextUtils.getDefaultSharedPreferencesName();
+        assertTrue(name.endsWith("_preferences"));
+
+        ContextUtils.getAppSharedPreferences().edit().putInt("int_key", 3).commit();
+        assertEquals(3, rawPrefs(name).getInt("int_key", 0));
+    }
+
+    @Test
+    public void testResetForTesting_dropsNamedManagersOnly() {
+        PreferenceKeyRegistry registry = registryWith("int_key");
+        SharedPreferencesManager defaultManager =
+                SharedPreferencesManager.getInstanceForRegistry(registry);
+        SharedPreferencesManager named = SharedPreferencesManager.getInstance(FILE_A, registry);
+
+        SharedPreferencesManager.resetForTesting();
+
+        assertSame(defaultManager, SharedPreferencesManager.getInstanceForRegistry(registry));
+        assertNotSame(named, SharedPreferencesManager.getInstance(FILE_A, registry));
+    }
+
+    // Like ChromeSharedPreferences.REGISTRY, one registry instance shared by every test, so the
+    // cached manager for FILE_A is the same key in each test.
+    private static final PreferenceKeyRegistry SHARED_REGISTRY = registryWith("int_key");
+
+    /**
+     * Checks that the named manager reads and writes this test's prefs rather than the previous
+     * test's. Robolectric creates a new Application per test, so without
+     * SharedPreferencesManager.resetForTesting() in BaseRobolectricTestRule, whichever of the two
+     * tests below runs second would get a manager bound to the first test's prefs.
+     */
+    private static void assertNamedManagerUsesCurrentTestPrefs() {
+        SharedPreferencesManager manager =
+                SharedPreferencesManager.getInstance(FILE_A, SHARED_REGISTRY);
+        assertFalse(manager.contains("int_key"));
+        manager.writeInt("int_key", 1);
+        assertEquals(1, rawPrefs(FILE_A).getInt("int_key", 0));
+    }
+
+    @Test
+    public void testNamedManager_notReusedAcrossTests1() {
+        assertNamedManagerUsesCurrentTestPrefs();
+    }
+
+    @Test
+    public void testNamedManager_notReusedAcrossTests2() {
+        assertNamedManagerUsesCurrentTestPrefs();
     }
 }

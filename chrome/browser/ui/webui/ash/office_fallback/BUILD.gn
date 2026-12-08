@@ -39,10 +39,10 @@ static_library("office_fallback") {
   deps = [
     "//ash/webui/common/resources/office_fallback:resources",
     "//chrome/app:generated_resources",
-    "//chrome/browser:browser_public_dependencies",
+    "//chrome/browser/ash/cloud_upload",
     "//chrome/browser/ash/file_manager",
-    "//chrome/browser/chromeos/upload_office_to_cloud",
     "//chrome/browser/profiles:profile",
+    "//chrome/browser/ui/webui:theme_source",
     "//chrome/browser/ui/webui/ash/cloud_upload",
     "//chromeos/constants",
     "//ui/base",
@@ -65,12 +65,12 @@ source_set("browser_tests") {
 
   deps = [
     ":office_fallback",
+    "//ash/constants",
     "//base/test:test_support",
     "//chrome/app:generated_resources",
     "//chrome/browser/ash/file_manager",
     "//chrome/browser/ash/file_manager:test_support",
     "//chrome/browser/ash/file_system_provider",
-    "//chrome/browser/ui",
     "//chrome/common",
     "//chrome/test:test_support_ui",
     "//chromeos/constants",

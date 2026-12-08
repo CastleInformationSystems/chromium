@@ -10,7 +10,6 @@
 #include "base/debug/alias.h"
 #include "base/feature_list.h"
 #include "base/logging.h"
-#include "base/metrics/histogram_macros.h"
 #include "base/observer_list.h"
 #include "build/build_config.h"
 #include "ui/accessibility/ax_enums.mojom.h"
@@ -29,6 +28,7 @@
 #include "ui/views/bubble/bubble_dialog_delegate_view.h"
 #include "ui/views/bubble/bubble_frame_view.h"
 #include "ui/views/buildflags.h"
+#include "ui/views/controls/button/md_text_button.h"
 #include "ui/views/layout/layout_provider.h"
 #include "ui/views/style/platform_style.h"
 #include "ui/views/view_utils.h"
@@ -94,12 +94,9 @@ DialogDelegate::Params::~Params() = default;
 // DialogDelegate:
 
 DialogDelegate::DialogDelegate() {
-  LayoutProvider* const layout_provider = LayoutProvider::Get();
-  if (layout_provider) {
+  if (auto* const layout_provider = LayoutProvider::Get()) {
     set_frame_margins({
-        .contents = gfx::Insets(),
         .title = layout_provider->GetInsetsMetric(INSETS_DIALOG_TITLE),
-        .footnote = gfx::Insets(),
     });
   }
 
@@ -254,7 +251,7 @@ bool DialogDelegate::ShouldAllowKeyEventsDuringInputProtection() const {
 }
 
 bool DialogDelegate::Cancel() {
-  DCHECK(!already_started_close_);
+  CHECK(!already_started_close_, base::NotFatalUntil::M163);
   if (HasCallback(cancel_callback_)) {
     return RunCloseCallback(cancel_callback_);
   }
@@ -262,7 +259,7 @@ bool DialogDelegate::Cancel() {
 }
 
 bool DialogDelegate::Accept() {
-  DCHECK(!already_started_close_);
+  CHECK(!already_started_close_, base::NotFatalUntil::M163);
   if (HasCallback(accept_callback_)) {
     return RunCloseCallback(accept_callback_);
   }
@@ -272,7 +269,7 @@ bool DialogDelegate::Accept() {
 bool DialogDelegate::RunCloseCallback(
     std::variant<base::OnceClosure, base::RepeatingCallback<bool()>>&
         callback) {
-  DCHECK(!already_started_close_);
+  CHECK(!already_started_close_, base::NotFatalUntil::M163);
   if (std::holds_alternative<base::OnceClosure>(callback)) {
     already_started_close_ = true;
     std::get<base::OnceClosure>(std::move(callback)).Run();
@@ -381,14 +378,13 @@ std::unique_ptr<FrameView> DialogDelegate::CreateDialogFrameView(
   std::unique_ptr<views::BubbleFrameView> frame;
 
   if (delegate) {
-    const FrameMargins& margin = delegate->frame_margins();
-    frame =
-        std::make_unique<BubbleFrameView>(margin.title.value(), gfx::Insets());
+    const FrameMargins& margins = delegate->frame_margins();
+    frame = std::make_unique<BubbleFrameView>(margins.title, gfx::Insets());
     if (delegate->GetParams().round_corners) {
       border->set_rounded_corners(
           gfx::RoundedCornersF(delegate->GetCornerRadius()));
     }
-    frame->SetFootnoteMargins(margin.footnote.value());
+    frame->SetFootnoteMargins(margins.footnote);
     frame->SetFootnoteView(delegate->DisownFootnoteView());
   } else {
     LayoutProvider* provider = LayoutProvider::Get();
@@ -451,7 +447,7 @@ views::View* DialogDelegate::GetFootnoteViewForTesting() const {
   // it to create anything other than a BubbleFrameView.
   // TODO(crbug.com/40101916): Make CreateDialogFrameView final, then
   // remove this DCHECK.
-  DCHECK(IsViewClass<BubbleFrameView>(frame));
+  CHECK(IsViewClass<BubbleFrameView>(frame), base::NotFatalUntil::M163);
   return static_cast<BubbleFrameView*>(frame)->GetFootnoteView();
 }
 
@@ -568,7 +564,8 @@ void DialogDelegate::AcceptDialog() {
   // Copy the dialog widget name onto the stack so it appears in crash dumps.
   DEBUG_ALIAS_FOR_CSTR(last_widget_name, GetWidget()->GetName().c_str(), 64);
 
-  DCHECK(IsDialogButtonEnabled(ui::mojom::DialogButton::kOk));
+  CHECK(IsDialogButtonEnabled(ui::mojom::DialogButton::kOk),
+        base::NotFatalUntil::M163);
 
   // Widget (and maybe this delegate) may get destroyed from the Accept() call
   // below. This will detect that condition.
@@ -596,7 +593,8 @@ void DialogDelegate::CancelDialog() {
   // if the cancel button is available. Otherwise this can be reached through
   // closing the dialog via Esc.
   if (ShouldShowCloseButton()) {
-    DCHECK(IsDialogButtonEnabled(ui::mojom::DialogButton::kCancel));
+    CHECK(IsDialogButtonEnabled(ui::mojom::DialogButton::kCancel),
+          base::NotFatalUntil::M163);
   }
 
   // Widget (and maybe this delegate) may get destroyed from the Cancel() call
@@ -645,7 +643,7 @@ std::unique_ptr<View> DialogDelegate::DisownFootnoteView() {
   return std::move(footnote_view_);
 }
 
-void DialogDelegate::set_frame_margins(const FrameMargins& margins) {
+void DialogDelegate::set_frame_margins(const FrameMarginsParams& margins) {
   if (margins.contents) {
     margins_.contents = margins.contents.value();
   }

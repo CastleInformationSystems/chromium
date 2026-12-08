@@ -27,6 +27,7 @@
 #include "ui/base/ui_base_features.h"
 #include "ui/base/ui_base_types.h"
 #include "ui/compositor/compositor.h"
+#include "ui/compositor/external_begin_frame_adapter.h"
 #include "ui/compositor/layer.h"
 #include "ui/compositor/paint_recorder.h"
 #include "ui/display/display.h"
@@ -34,6 +35,7 @@
 #include "ui/display/types/display_constants.h"
 #include "ui/gfx/geometry/dip_util.h"
 #include "ui/ozone/public/ozone_platform.h"
+#include "ui/platform_window/extensions/begin_frame_source_extension.h"
 #include "ui/platform_window/extensions/workspace_extension.h"
 #include "ui/platform_window/platform_window.h"
 #include "ui/platform_window/platform_window_delegate.h"
@@ -281,7 +283,7 @@ void DesktopWindowTreeHostPlatform::Init(const Widget::InitParams& params) {
   if (properties.parent_widget) {
     window_parent_ = DesktopWindowTreeHostPlatform::GetHostForWidget(
         properties.parent_widget);
-    DCHECK(window_parent_);
+    CHECK(window_parent_, base::NotFatalUntil::M163);
     window_parent_->window_children_.insert(this);
   }
 
@@ -292,15 +294,25 @@ void DesktopWindowTreeHostPlatform::Init(const Widget::InitParams& params) {
 #endif
 
   // Set extensions delegate.
-  DCHECK(!properties.workspace_extension_delegate);
+  CHECK(!properties.workspace_extension_delegate, base::NotFatalUntil::M163);
   properties.workspace_extension_delegate = this;
 
   CreateAndSetPlatformWindow(std::move(properties));
 
-  // Disable compositing on tooltips as a workaround for
-  // https://crbug.com/442111.
-  CreateCompositor(params.force_software_compositing ||
-                   params.type == Widget::InitParams::TYPE_TOOLTIP);
+  auto* begin_frame_source =
+      platform_window() ? GetBeginFrameSourceExtension(*platform_window())
+                        : nullptr;
+
+  CreateCompositor(begin_frame_source != nullptr);
+
+  if (begin_frame_source) {
+    begin_frame_adapter_ = std::make_unique<ui::ExternalBeginFrameAdapter>(
+        compositor(), begin_frame_source);
+    compositor()->SetExternalBeginFrameControllerClientFactory(
+        begin_frame_adapter_.get());
+    // Prevents deadlocks when sinks join after frames are displayed.
+    compositor()->set_wait_for_all_frame_sinks(false);
+  }
 
   WindowTreeHost::OnAcceleratedWidgetAvailable();
   InitHost();
@@ -334,19 +346,28 @@ void DesktopWindowTreeHostPlatform::SetBackgroundColor(
 
 void DesktopWindowTreeHostPlatform::OnActiveWindowChanged(bool active) {
 #if BUILDFLAG(IS_OZONE)
-  // When bubbles are accelerated widgets, `window_children_` can contain a
-  // bubble where `bubble->is_active_` is true, while `this->is_active_` is
-  // false.
-  // When WindowFocusedFromInputEvent makes a window of this tree host
-  // active, we enter this condition where `active && !is_active_` because
-  // subwindows do not get active state from the OS on some platforms (E.g.
-  // Wayland). So we need to ensure Activate is conveyed to the platform_window.
-  if (base::FeatureList::IsEnabled(features::kOzoneBubblesUsePlatformWidgets) &&
-      active && !is_active_ && !window_children_.empty()) {
+  // With accelerated bubbles, subwindows (e.g. Wayland subsurfaces) get no
+  // activation state from the OS. When Aura activates either the parent of an
+  // active bubble or an inactive bubble (e.g. one shown via ShowInactive()),
+  // forward it to the platform window so key events are routed correctly.
+  if (!base::FeatureList::IsEnabled(
+          features::kOzoneBubblesUsePlatformWidgets) ||
+      !active || IsActive()) {
+    return;
+  }
+  if (!window_children_.empty() || IsBubbleSubwindow()) {
     Activate();
   }
 #endif
 }
+
+#if BUILDFLAG(IS_OZONE)
+bool DesktopWindowTreeHostPlatform::IsBubbleSubwindow() const {
+  return window_parent_ &&
+         GetPlatformWindowType(desktop_native_widget_aura_->widget_type()) ==
+             ui::PlatformWindowType::kBubble;
+}
+#endif
 
 std::unique_ptr<corewm::Tooltip>
 DesktopWindowTreeHostPlatform::CreateTooltip() {
@@ -400,6 +421,9 @@ void DesktopWindowTreeHostPlatform::CloseNow() {
     return;
   }
 
+  compositor()->SetExternalBeginFrameControllerClientFactory(nullptr);
+  begin_frame_adapter_.reset();
+
 #if BUILDFLAG(IS_OZONE)
   SetWmDropHandler(platform_window(), nullptr);
 #endif
@@ -416,7 +440,7 @@ void DesktopWindowTreeHostPlatform::CloseNow() {
   for (DesktopWindowTreeHostPlatform* child : window_children_copy) {
     child->CloseNow();
   }
-  DCHECK(window_children_.empty());
+  CHECK(window_children_.empty(), base::NotFatalUntil::M163);
 
   // If we have a parent, remove ourselves from its children list.
   if (window_parent_) {
@@ -437,6 +461,15 @@ aura::WindowTreeHost* DesktopWindowTreeHostPlatform::AsWindowTreeHost() {
   return this;
 }
 
+DesktopWindowTreeHost::WindowTreeHosts
+DesktopWindowTreeHostPlatform::GetOwnedWindowTreeHosts() {
+  WindowTreeHosts hosts;
+  for (DesktopWindowTreeHostPlatform* child : window_children_) {
+    hosts.insert(child);
+  }
+  return hosts;
+}
+
 void DesktopWindowTreeHostPlatform::Show(ui::mojom::WindowShowState show_state,
                                          const gfx::Rect& restore_bounds) {
   OnAcceleratedWidgetMadeVisible(true);
@@ -446,9 +479,17 @@ void DesktopWindowTreeHostPlatform::Show(ui::mojom::WindowShowState show_state,
 
   platform_window()->Show(DetermineInactivity(show_state));
 
+  auto weak_ptr = weak_factory_.GetWeakPtr();
+  if (!weak_ptr) {
+    return;
+  }
+
   switch (show_state) {
     case ui::mojom::WindowShowState::kMaximized:
       platform_window()->Maximize();
+      if (!weak_ptr) {
+        return;
+      }
       if (!restore_bounds.IsEmpty()) {
         // Enforce |restored_bounds_in_pixels_| since calling Maximize() could
         // have reset it.
@@ -463,6 +504,10 @@ void DesktopWindowTreeHostPlatform::Show(ui::mojom::WindowShowState show_state,
       break;
     default:
       break;
+  }
+
+  if (!weak_ptr) {
+    return;
   }
 
   if (WidgetActivationDelegate::Get()) {
@@ -644,7 +689,11 @@ bool DesktopWindowTreeHostPlatform::IsActive() const {
 }
 
 void DesktopWindowTreeHostPlatform::Maximize() {
+  auto weak_ptr = weak_factory_.GetWeakPtr();
   platform_window()->Maximize();
+  if (!weak_ptr) {
+    return;
+  }
   if (IsMinimized()) {
     Show(ui::mojom::WindowShowState::kNormal, gfx::Rect());
   }
@@ -656,7 +705,11 @@ void DesktopWindowTreeHostPlatform::Minimize() {
 }
 
 void DesktopWindowTreeHostPlatform::Restore() {
+  auto weak_ptr = weak_factory_.GetWeakPtr();
   platform_window()->Restore();
+  if (!weak_ptr) {
+    return;
+  }
   Show(ui::mojom::WindowShowState::kNormal, gfx::Rect());
 }
 
@@ -666,13 +719,15 @@ void DesktopWindowTreeHostPlatform::ShowWindowControlsMenu(
 }
 
 bool DesktopWindowTreeHostPlatform::IsMaximized() const {
-  return platform_window()->GetPlatformWindowState() ==
-         ui::PlatformWindowState::kMaximized;
+  return (platform_window() && platform_window()->GetPlatformWindowState() ==
+                                   ui::PlatformWindowState::kMaximized) ||
+         window_state_ == ui::PlatformWindowState::kMaximized;
 }
 
 bool DesktopWindowTreeHostPlatform::IsMinimized() const {
-  return platform_window()->GetPlatformWindowState() ==
-         ui::PlatformWindowState::kMinimized;
+  return (platform_window() && platform_window()->GetPlatformWindowState() ==
+                                   ui::PlatformWindowState::kMinimized) ||
+         window_state_ == ui::PlatformWindowState::kMinimized;
 }
 
 bool DesktopWindowTreeHostPlatform::HasCapture() const {
@@ -733,6 +788,11 @@ Widget::MoveLoopResult DesktopWindowTreeHostPlatform::RunMoveLoop(
     const gfx::Vector2d& drag_offset,
     Widget::MoveLoopSource source,
     Widget::MoveLoopEscapeBehavior escape_behavior) {
+  // The window-move loop runs a kNestableTasksAllowed RunLoop that pumps Mojo
+  // IPC; suppress renderer-initiated data drags for its duration so a
+  // compromised renderer in another window cannot hijack the user's gesture.
+  auto suppress_data_drag =
+      DesktopDragDropClientOzone::ScopedSuppressForWindowMove();
   auto* move_loop_handler = ui::GetWmMoveLoopHandler(*platform_window());
   if (move_loop_handler && move_loop_handler->RunMoveLoop(drag_offset)) {
     return Widget::MoveLoopResult::kSuccessful;
@@ -804,7 +864,7 @@ void DesktopWindowTreeHostPlatform::SetFullscreen(bool fullscreen,
   if (!base::FeatureList::IsEnabled(features::kAsyncFullscreenWindowState)) {
     // The state must change synchronously to let media react on fullscreen
     // changes.
-    DCHECK_EQ(fullscreen, IsFullscreen());
+    CHECK_EQ(fullscreen, IsFullscreen(), base::NotFatalUntil::M163);
 
     if (IsFullscreen() == fullscreen) {
       ScheduleRelayout();
@@ -815,8 +875,9 @@ void DesktopWindowTreeHostPlatform::SetFullscreen(bool fullscreen,
 }
 
 bool DesktopWindowTreeHostPlatform::IsFullscreen() const {
-  return platform_window()->GetPlatformWindowState() ==
-         ui::PlatformWindowState::kFullScreen;
+  return (platform_window() && platform_window()->GetPlatformWindowState() ==
+                                   ui::PlatformWindowState::kFullScreen) ||
+         window_state_ == ui::PlatformWindowState::kFullScreen;
 }
 
 void DesktopWindowTreeHostPlatform::SetOpacity(float opacity) {
@@ -944,19 +1005,24 @@ gfx::Rect DesktopWindowTreeHostPlatform::GetBoundsInDIP() const {
 
 void DesktopWindowTreeHostPlatform::OnVideoCaptureLockCreated() {
   WindowTreeHostPlatform::OnVideoCaptureLockCreated();
-  has_video_capture_ = true;
+  ++video_capture_count_;
 
-  if (GetWidget() && GetWidget()->IsMinimized()) {
-    SetVisible(true);
+  if (IsMinimized()) {
+    if (compositor()) {
+      compositor()->SetVisible(true);
+    }
   }
 }
 
 void DesktopWindowTreeHostPlatform::OnVideoCaptureLockDestroyed() {
   WindowTreeHostPlatform::OnVideoCaptureLockDestroyed();
-  has_video_capture_ = false;
+  CHECK_GT(video_capture_count_, 0, base::NotFatalUntil::M163);
+  --video_capture_count_;
 
-  if (GetWidget() && GetWidget()->IsMinimized()) {
-    SetVisible(false);
+  if (IsMinimized() && video_capture_count_ == 0) {
+    if (compositor()) {
+      compositor()->SetVisible(false);
+    }
   }
 }
 
@@ -974,7 +1040,9 @@ void DesktopWindowTreeHostPlatform::OnCompositorVisibilityChanging(
       window()->AllocateLocalSurfaceId();
       compositor->SetLocalSurfaceIdFromParent(window()->GetLocalSurfaceId());
     }
-    GetContentWindow()->Show();
+    if (!IsMinimized()) {
+      GetContentWindow()->Show();
+    }
   }
 }
 
@@ -990,7 +1058,13 @@ void DesktopWindowTreeHostPlatform::OnCompositorVisibilityChanged(
 
 gfx::Insets DesktopWindowTreeHostPlatform::CalculateInsetsInDIP(
     ui::PlatformWindowState window_state) const {
-  return GetWidget()->GetCustomInsetsInDIP();
+  // `native_widget_delegate_` is a WeakPtr to the Widget, so GetWidget() can
+  // return null after the Widget has been destroyed. A queued Wayland state
+  // change can still be dispatched into the longer-lived platform window and
+  // reach here during/after teardown. Guard against a null Widget and return
+  // the default (empty) custom insets.
+  const Widget* widget = GetWidget();
+  return widget ? widget->GetCustomInsetsInDIP() : gfx::Insets();
 }
 
 void DesktopWindowTreeHostPlatform::OnClosed() {
@@ -1005,6 +1079,8 @@ void DesktopWindowTreeHostPlatform::OnClosed() {
 void DesktopWindowTreeHostPlatform::OnWindowStateChanged(
     ui::PlatformWindowState old_state,
     ui::PlatformWindowState new_state) {
+  window_state_ = new_state;
+
   bool was_minimized = old_state == ui::PlatformWindowState::kMinimized;
   bool is_minimized = new_state == ui::PlatformWindowState::kMinimized;
 
@@ -1014,10 +1090,18 @@ void DesktopWindowTreeHostPlatform::OnWindowStateChanged(
   if (!aura::NativeWindowOcclusionTracker::
           IsNativeWindowOcclusionTrackingAlwaysEnabled(this) &&
       is_minimized != was_minimized) {
-    if (!has_video_capture_ && is_minimized) {
-      SetVisible(false);
+    if (is_minimized) {
+      if (video_capture_count_ == 0 && compositor()) {
+        compositor()->SetVisible(false);
+      }
+      GetContentWindow()->Hide();
+      native_widget_delegate_->OnNativeWidgetVisibilityChanged(false);
     } else {
-      SetVisible(true);
+      if (compositor()) {
+        compositor()->SetVisible(true);
+      }
+      GetContentWindow()->Show();
+      native_widget_delegate_->OnNativeWidgetVisibilityChanged(true);
     }
   }
 
@@ -1034,7 +1118,8 @@ void DesktopWindowTreeHostPlatform::OnCloseRequest() {
 
 void DesktopWindowTreeHostPlatform::OnAcceleratedWidgetAvailable(
     gfx::AcceleratedWidget widget) {
-  DCHECK(!std::ranges::contains(open_windows(), widget));
+  CHECK(!std::ranges::contains(open_windows(), widget),
+        base::NotFatalUntil::M163);
   open_windows().push_front(widget);
   aura::WindowTreeHostPlatform::OnAcceleratedWidgetAvailable(widget);
 }
@@ -1065,8 +1150,35 @@ void DesktopWindowTreeHostPlatform::OnActivationChanged(bool active) {
   }
   is_active_ = active;
   aura::WindowTreeHostPlatform::OnActivationChanged(active);
+
+  // HandleActivationChanged() notifications can cause the widget to be
+  // synchronously closed.
+  auto weak_this = weak_factory_.GetWeakPtr();
   desktop_native_widget_aura_->HandleActivationChanged(active);
+  if (!weak_this) {
+    return;
+  }
+
   ScheduleRelayout();
+}
+
+void DesktopWindowTreeHostPlatform::OnPaintAsActiveChanged(
+    bool paint_as_active) {
+  if (WidgetActivationDelegate::Get()) {
+    return;
+  }
+
+  // Bridge the paint-as-active hint into the Widget by holding a
+  // PaintAsActiveLock, which forces the frame to render as active regardless
+  // of input activation.
+  if (paint_as_active) {
+    Widget* widget = GetWidget();
+    if (widget && !paint_as_active_lock_) {
+      paint_as_active_lock_ = widget->LockPaintAsActive();
+    }
+  } else {
+    paint_as_active_lock_.reset();
+  }
 }
 
 std::optional<gfx::Size>
@@ -1112,6 +1224,13 @@ gfx::Rect DesktopWindowTreeHostPlatform::ConvertRectToPixels(
 gfx::Rect DesktopWindowTreeHostPlatform::ConvertRectToDIP(
     const gfx::Rect& rect_in_pixels) const {
   return ToDIPRect(rect_in_pixels);
+}
+
+gfx::Point DesktopWindowTreeHostPlatform::ConvertPointToPixels(
+    const gfx::Point& point_in_dip) const {
+  gfx::Point point_in_pixels(point_in_dip);
+  ConvertDIPToPixels(&point_in_pixels);
+  return point_in_pixels;
 }
 
 gfx::PointF DesktopWindowTreeHostPlatform::ConvertScreenPointToLocalDIP(
@@ -1182,13 +1301,6 @@ void DesktopWindowTreeHostPlatform::ScheduleRelayout() {
   }
 }
 
-void DesktopWindowTreeHostPlatform::SetVisible(bool visible) {
-  if (compositor()) {
-    compositor()->SetVisible(visible);
-  }
-
-  native_widget_delegate_->OnNativeWidgetVisibilityChanged(visible);
-}
 
 void DesktopWindowTreeHostPlatform::AddAdditionalInitProperties(
     const Widget::InitParams& params,
@@ -1203,8 +1315,8 @@ SkPath DesktopWindowTreeHostPlatform::GetWindowMaskForClipping() const {
 
 display::Display DesktopWindowTreeHostPlatform::GetDisplayNearestRootWindow()
     const {
-  DCHECK(window());
-  DCHECK(window()->IsRootWindow());
+  CHECK(window(), base::NotFatalUntil::M163);
+  CHECK(window()->IsRootWindow(), base::NotFatalUntil::M163);
   // TODO(sky): GetDisplayNearestWindow() should take a const aura::Window*.
   return display::Screen::Get()->GetDisplayNearestWindow(
       const_cast<aura::Window*>(window()));

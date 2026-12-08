@@ -11,12 +11,12 @@ source_set("model") {
     "//base",
     "//components/application_locale_storage",
     "//components/autofill/core/browser",
-    "//components/plus_addresses/core/browser/webdata",
     "//components/search_engines",
     "//components/signin/public/webdata",
     "//components/webdata_services",
     "//ios/chrome/browser/shared/model/application_context",
     "//ios/chrome/browser/shared/model/profile",
+    "//ios/chrome/browser/shared/model/profile:profile_keyed_service_access",
     "//ios/chrome/browser/shared/model/profile:profile_keyed_service_factory",
     "//ios/web/public/thread",
   ]

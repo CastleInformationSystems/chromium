@@ -19,8 +19,8 @@ import {CrLitElement} from '//resources/lit/v3_0/lit.rollup.js';
 import {getCss} from './trace_report_list.css.js';
 import {getHtml} from './trace_report_list.html.js';
 // clang-format on
-import {TracesBrowserProxy} from './traces_browser_proxy.js';
-import type {ClientTraceReport} from './traces_internals.mojom-webui.js';
+import {browserProxyFactory} from './traces_internals.mojom-webui.js';
+import type {BrowserProxy, ClientTraceReport} from './traces_internals.mojom-webui.js';
 
 export enum NotificationType {
   UPDATE = 'Update',
@@ -61,15 +61,15 @@ export class TraceReportListElement extends CrLitElement {
     return {
       traces_: {type: Array},
       isLoading_: {type: Boolean},
-      notification: {type: Object},
+      notification_: {type: Object},
     };
   }
 
-  private traceReportProxy_: TracesBrowserProxy =
-      TracesBrowserProxy.getInstance();
+  private traceReportProxy_: BrowserProxy = browserProxyFactory.getInstance();
   protected accessor traces_: ClientTraceReport[] = [];
   protected accessor isLoading_: boolean = false;
-  protected notification_?: Readonly<Notification>;
+  protected accessor notification_: Readonly<Notification>|undefined =
+      undefined;
 
   override connectedCallback(): void {
     super.connectedCallback();
@@ -104,13 +104,13 @@ export class TraceReportListElement extends CrLitElement {
   protected getNotificationIcon_(): string {
     switch (this.getNotificationType_()) {
       case NotificationType.ANNOUNCEMENT:
-        return 'cr:info-outline';
+        return 'cr:info';
       case NotificationType.ERROR:
-        return 'cr:error-outline';
+        return 'cr:error';
       case NotificationType.UPDATE:
         return 'cr:sync';
       default:
-        return 'cr:warning';
+        return 'cr:warning-filled';
     }
   }
 

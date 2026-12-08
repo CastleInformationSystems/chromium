@@ -38,6 +38,7 @@
 #include "third_party/blink/renderer/core/dom/document.h"
 #include "third_party/blink/renderer/core/dom/events/event.h"
 #include "third_party/blink/renderer/core/events/current_input_event.h"
+#include "third_party/blink/renderer/core/execution_context/agent.h"
 #include "third_party/blink/renderer/core/frame/local_dom_window.h"
 #include "third_party/blink/renderer/core/frame/local_frame.h"
 #include "third_party/blink/renderer/core/frame/policy_container.h"
@@ -46,11 +47,15 @@
 #include "third_party/blink/renderer/core/html/forms/form_data.h"
 #include "third_party/blink/renderer/core/html/forms/html_form_control_element.h"
 #include "third_party/blink/renderer/core/html/forms/html_form_element.h"
+#include "third_party/blink/renderer/core/html/forms/html_submit_button_behavior.h"
 #include "third_party/blink/renderer/core/html/parser/html_parser_idioms.h"
 #include "third_party/blink/renderer/core/html_names.h"
+#include "third_party/blink/renderer/core/inspector/console_message.h"
 #include "third_party/blink/renderer/core/loader/frame_load_request.h"
 #include "third_party/blink/renderer/core/loader/frame_loader.h"
+#include "third_party/blink/renderer/core/page/create_window.h"
 #include "third_party/blink/renderer/core/probe/core_probes.h"
+#include "third_party/blink/renderer/core/script_tools/script_tool_context.h"
 #include "third_party/blink/renderer/platform/bindings/source_location.h"
 #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
 #include "third_party/blink/renderer/platform/instrumentation/use_counter.h"
@@ -59,6 +64,8 @@
 #include "third_party/blink/renderer/platform/network/form_data_encoder.h"
 #include "third_party/blink/renderer/platform/network/http_names.h"
 #include "third_party/blink/renderer/platform/runtime_enabled_features.h"
+#include "third_party/blink/renderer/platform/scheduler/public/task_attribution_info.h"
+#include "third_party/blink/renderer/platform/scheduler/public/task_attribution_tracker.h"
 #include "third_party/blink/renderer/platform/wtf/text/strcat.h"
 #include "third_party/blink/renderer/platform/wtf/text/string_builder.h"
 #include "third_party/blink/renderer/platform/wtf/text/text_encoding.h"
@@ -100,9 +107,9 @@ static void AppendMailtoPostFormDataToURL(KURL& url,
   url.SetQuery(query.ToString());
 }
 
-void FormSubmission::Attributes::ParseAction(const String& action) {
+void FormSubmission::Attributes::ParseAction(const StringView& action) {
   // m_action cannot be converted to KURL (bug https://crbug.com/388664)
-  action_ = StripLeadingAndTrailingHTMLSpaces(action);
+  action_ = StripLeadingAndTrailingHtmlSpaces(action).ToString();
 }
 
 AtomicString FormSubmission::Attributes::ParseEncodingType(const String& type) {
@@ -173,6 +180,8 @@ inline FormSubmission::FormSubmission(
     WebFrameLoadType load_type,
     LocalDOMWindow* origin_window,
     const LocalFrameToken& initiator_frame_token,
+    const InitiatorStateToken& initiator_state_token,
+    const DocumentToken& initiator_document_token,
     bool has_rel_opener,
     SourceLocation* source_location,
     mojo::PendingRemote<mojom::blink::NavigationStateKeepAliveHandle>
@@ -191,6 +200,8 @@ inline FormSubmission::FormSubmission(
       load_type_(load_type),
       origin_window_(origin_window),
       initiator_frame_token_(initiator_frame_token),
+      initiator_state_token_(initiator_state_token),
+      initiator_document_token_(initiator_document_token),
       has_rel_opener_(has_rel_opener),
       input_start_time_(CurrentInputEvent::Get()
                             ? CurrentInputEvent::Get()->TimeStamp()
@@ -205,12 +216,32 @@ inline FormSubmission::FormSubmission(const String& result)
 FormSubmission* FormSubmission::Create(HTMLFormElement* form,
                                        const Attributes& attributes,
                                        const Event* event,
-                                       HTMLFormControlElement* submit_button) {
+                                       Element* submitter) {
   DCHECK(form);
 
   FormSubmission::Attributes copied_attributes;
   copied_attributes.CopyFrom(attributes);
-  if (submit_button) {
+
+  // Derive the behavior from the submitter element, if present.
+  HTMLSubmitButtonBehavior* behavior =
+      submitter ? submitter->SubmitBehavior() : nullptr;
+  auto* submit_button = DynamicTo<HTMLFormControlElement>(submitter);
+  // Apply form override attributes from either the behavior or the native
+  // form control's attributes.
+  if (behavior) {
+    if (!behavior->formAction().empty()) {
+      copied_attributes.ParseAction(behavior->formAction());
+    }
+    if (!behavior->formEnctype().empty()) {
+      copied_attributes.UpdateEncodingType(behavior->formEnctype());
+    }
+    if (!behavior->formMethod().empty()) {
+      copied_attributes.UpdateMethodType(behavior->formMethod());
+    }
+    if (!behavior->formTarget().empty()) {
+      copied_attributes.SetTarget(AtomicString(behavior->formTarget()));
+    }
+  } else if (submit_button) {
     AtomicString attribute_value;
     if (!(attribute_value =
               submit_button->FastGetAttribute(html_names::kFormactionAttr))
@@ -231,11 +262,13 @@ FormSubmission* FormSubmission::Create(HTMLFormElement* form,
   }
 
   if (copied_attributes.Method() == kDialogMethod) {
-    if (submit_button) {
-      return MakeGarbageCollected<FormSubmission>(
-          submit_button->ResultForDialogSubmit());
+    if (behavior) {
+      CHECK(!submit_button);
+      return MakeGarbageCollected<FormSubmission>(behavior->value());
     }
-    return MakeGarbageCollected<FormSubmission>("");
+    return MakeGarbageCollected<FormSubmission>(
+        submit_button ? submit_button->ResultForDialogSubmit()
+                      : g_empty_string);
   }
 
   Document& document = form->GetDocument();
@@ -272,19 +305,32 @@ FormSubmission* FormSubmission::Create(HTMLFormElement* form,
           : FormDataEncoder::EncodingFromAcceptCharset(
                 copied_attributes.AcceptCharset(), document.Encoding());
   FormData* dom_form_data = form->ConstructEntryList(
-      submit_button, data_encoding.EncodingForFormSubmission());
+      submitter, data_encoding.EncodingForFormSubmission());
   DCHECK(dom_form_data);
+
+  // 'formdata' event handlers might disconnect the form or detach the frame.
+  if (!form->isConnected()) {
+    form->GetDocument().AddConsoleMessage(MakeGarbageCollected<ConsoleMessage>(
+        mojom::blink::ConsoleMessageSource::kJavaScript,
+        mojom::blink::ConsoleMessageLevel::kWarning,
+        "Form submission canceled because the form is not connected"));
+    return nullptr;
+  }
+  LocalFrame* form_local_frame = form->GetDocument().GetFrame();
+  if (!form_local_frame) {
+    return nullptr;
+  }
 
   scoped_refptr<EncodedFormData> form_data;
   String boundary;
 
   if (is_multi_part_form) {
     form_data = dom_form_data->EncodeMultiPartFormData();
-    boundary = form_data->Boundary().data();
+    boundary = form_data->Boundary();
   } else {
     form_data = dom_form_data->EncodeFormData(
         attributes.Method() == kGetMethod
-            ? EncodedFormData::kFormURLEncoded
+            ? EncodedFormData::kFormUrlEncoded
             : EncodedFormData::ParseEncodingType(encoding_type));
     if (copied_attributes.Method() == kPostMethod && is_mailto_form) {
       // Convert the form data into a string that we put into the URL.
@@ -317,9 +363,6 @@ FormSubmission* FormSubmission::Create(HTMLFormElement* form,
           AtomicString(StrCat({encoding_type, "; boundary=", boundary})));
     }
   }
-  LocalFrame* form_local_frame = form->GetDocument().GetFrame();
-  resource_request->SetHasUserGesture(
-      LocalFrame::HasTransientUserActivation(form_local_frame));
   resource_request->SetFormSubmission(true);
 
   mojom::blink::TriggeringEventInfo triggering_event_info;
@@ -337,9 +380,6 @@ FormSubmission* FormSubmission::Create(HTMLFormElement* form,
   FrameLoadRequest frame_request(form->GetDocument().domWindow(),
                                  *resource_request);
   NavigationPolicy navigation_policy = NavigationPolicyFromEvent(event);
-  if (navigation_policy == kNavigationPolicyLinkPreview) {
-    return nullptr;
-  }
   frame_request.SetNavigationPolicy(navigation_policy);
   frame_request.SetClientNavigationReason(reason);
   if (submit_button) {
@@ -349,8 +389,17 @@ FormSubmission* FormSubmission::Create(HTMLFormElement* form,
   }
   frame_request.SetTriggeringEventInfo(triggering_event_info);
   AtomicString target_or_base_target = frame_request.CleanNavigationTarget(
-      copied_attributes.Target().empty() ? document.BaseTarget()
+      copied_attributes.Target().empty() ? form->GetDocument().BaseTarget()
                                          : copied_attributes.Target());
+  if (RuntimeEnabledFeatures::WindowOpenSplitTabEnabled()) {
+    WebWindowFeatures window_features = GetWindowFeaturesFromAttribute(
+        form->FastGetAttribute(html_names::kWindowfeaturesAttr));
+    frame_request.SetFeaturesForWindowOpen(window_features);
+    if (target_or_base_target.empty() &&
+        (window_features.is_split || window_features.is_popup)) {
+      target_or_base_target = AtomicString("_blank");
+    }
+  }
 
   if (form->HasRel(HTMLFormElement::kNoReferrer)) {
     frame_request.SetNoReferrer();
@@ -367,7 +416,7 @@ FormSubmission* FormSubmission::Create(HTMLFormElement* form,
     frame_request.SetNoOpener();
   }
   if (RuntimeEnabledFeatures::RelOpenerBcgDependencyHintEnabled(
-          document.domWindow()) &&
+          form->GetDocument().domWindow()) &&
       form->HasRel(HTMLFormElement::kOpener) &&
       !frame_request.GetWindowFeatures().noopener) {
     frame_request.SetExplicitOpener();
@@ -387,15 +436,37 @@ FormSubmission* FormSubmission::Create(HTMLFormElement* form,
     load_type = WebFrameLoadType::kReplaceCurrentItem;
   }
 
-  return MakeGarbageCollected<FormSubmission>(
+  FormSubmission* form_submission = MakeGarbageCollected<FormSubmission>(
       copied_attributes.Method(), action_url, target_or_base_target,
       encoding_type, frame_request.GetSourceElement(), std::move(form_data),
       event, frame_request.GetNavigationPolicy(), triggering_event_info, reason,
       std::move(resource_request), target_frame, load_type,
       form->GetDocument().domWindow(), form_local_frame->GetLocalFrameToken(),
+      form_local_frame->GetInitiatorStateToken(),
+      form_local_frame->GetDocumentToken(),
       frame_request.GetWindowFeatures().explicit_opener,
       CaptureSourceLocation(form->GetDocument().domWindow()),
       form_local_frame->IssueKeepAliveHandle());
+
+  if (auto invocation_id = form->GetActiveWebMCPToolInvocationId()) {
+    form_submission->script_tool_invocation_id_ = invocation_id;
+  } else if (auto* tracker = form->GetDocument().GetAgent().isolate()
+                                 ? scheduler::TaskAttributionTracker::From(
+                                       form->GetDocument().GetAgent().isolate())
+                                 : nullptr) {
+    if (auto* task_state = tracker->CurrentTaskState()) {
+      if (auto* script_tool_context = task_state->GetScriptToolContext()) {
+        form_submission->script_tool_invocation_id_ =
+            script_tool_context->GetInvocationId();
+      }
+    }
+  }
+
+  form_submission->async_task_context_.Schedule(
+      form->GetExecutionContext(), "formSubmission",
+      probe::AsyncTaskContext::StackOptions::kScan);
+
+  return form_submission;
 }
 
 void FormSubmission::Trace(Visitor* visitor) const {
@@ -417,16 +488,23 @@ void FormSubmission::NotifyInspector() {
 }
 
 void FormSubmission::Navigate() {
+  probe::AsyncTask async_task(origin_window_.Get(), &async_task_context_);
+
   FrameLoadRequest frame_request(origin_window_.Get(), *resource_request_);
   frame_request.SetNavigationPolicy(navigation_policy_);
   frame_request.SetClientNavigationReason(reason_);
   frame_request.SetSourceElement(submitter_);
   frame_request.SetTriggeringEventInfo(triggering_event_info_);
   frame_request.SetInitiatorFrameToken(initiator_frame_token_);
+  frame_request.SetInitiatorStateToken(initiator_state_token_);
+  frame_request.SetInitiatorDocumentToken(initiator_document_token_);
   frame_request.SetInitiatorNavigationStateKeepAliveHandle(
       std::move(initiator_navigation_state_keep_alive_handle_));
   frame_request.SetSourceLocation(source_location_);
   frame_request.SetInputStartTime(input_start_time_);
+  if (script_tool_invocation_id_) {
+    frame_request.SetScriptToolInvocationId(*script_tool_invocation_id_);
+  }
   if (has_rel_opener_) {
     frame_request.SetExplicitOpener();
   }
@@ -434,8 +512,9 @@ void FormSubmission::Navigate() {
   if (target_frame_ && !target_frame_->GetPage())
     return;
 
-  if (target_frame_)
+  if (target_frame_) {
     target_frame_->Navigate(frame_request, load_type_);
+  }
 }
 
 }  // namespace blink

@@ -9,8 +9,10 @@
 #include <string>
 
 #include "base/check_is_test.h"
+#include "base/feature_list.h"
 #include "base/functional/callback_helpers.h"
 #include "base/task/sequenced_task_runner.h"
+#include "base/time/clock.h"
 #include "base/unguessable_token.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/task_manager/web_contents_tags.h"
@@ -21,6 +23,7 @@
 #include "chrome/browser/web_applications/preinstalled_web_app_manager.h"
 #include "chrome/browser/web_applications/proto/web_app_install_state.pb.h"
 #include "chrome/browser/web_applications/web_app_audio_focus_id_map.h"
+#include "chrome/browser/web_applications/web_app_command_scheduler.h"
 #include "chrome/browser/web_applications/web_app_filter.h"
 #include "chrome/browser/web_applications/web_app_helpers.h"
 #include "chrome/browser/web_applications/web_app_launch_queue_delegate_impl.h"
@@ -37,12 +40,13 @@
 #include "content/public/browser/media_session.h"
 #include "content/public/browser/navigation_handle.h"
 #include "content/public/browser/page.h"
+#include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/site_instance.h"
 #include "content/public/browser/web_contents.h"
-#include "third_party/blink/public/common/features.h"
 #include "services/network/public/mojom/url_response_head.mojom.h"
 #include "third_party/blink/public/common/renderer_preferences/renderer_preferences.h"
 #include "third_party/blink/public/mojom/use_counter/metrics/web_feature.mojom-shared.h"
+#include "url/origin.h"
 
 #if BUILDFLAG(IS_MAC)
 #include "chrome/browser/web_applications/os_integration/mac/web_app_shortcut_mac.h"
@@ -50,28 +54,13 @@
 
 namespace web_app {
 
-namespace {
-
-std::optional<webapps::AppId> FindTabAppIdForUrlInScope(
+// static
+std::optional<webapps::AppId> WebAppTabHelper::FindAppIdForUrl(
     WebAppRegistrar& registrar,
     const GURL& url) {
-  // 1. Check for IWAs or Isolated Sub-Apps, strictly excluding scope
-  // extensions.
-  std::optional<webapps::AppId> app_id = registrar.FindBestAppWithUrlInScope(
-      url, WebAppFilter::IsIsolatedApp() | WebAppFilter::IsIsolatedSubApp(),
-      {.exclude_scope_extensions = true});
-  if (app_id) {
-    return app_id;
-  }
-  // 2. Fallback to regular apps in Chrome, excluding IWAs, allowing scope
-  // extensions.
-  return registrar.FindBestAppWithUrlInScope(
-      url,
-      WebAppFilter::InstalledInChrome() &
-          !(WebAppFilter::IsIsolatedApp() | WebAppFilter::IsIsolatedSubApp()));
+  return registrar.FindBestAppWithUrlInScope(url,
+                                             WebAppFilter::InstalledInChrome());
 }
-
-}  // namespace
 
 // static
 void WebAppTabHelper::Create(tabs::TabInterface* tab,
@@ -141,6 +130,12 @@ const base::UnguessableToken& WebAppTabHelper::GetAudioFocusGroupIdForTesting()
   return audio_focus_group_id_;
 }
 
+base::CallbackListSubscription
+WebAppTabHelper::AddOnManifestProcessedCallbackForTesting(
+    OnManifestProcessedCallbackList::CallbackType callback) {
+  return manifest_processed_callbacks_.Add(std::move(callback));
+}
+
 webapps::LaunchQueue& WebAppTabHelper::EnsureLaunchQueue() {
   if (!launch_queue_) {
     std::unique_ptr<webapps::LaunchQueueDelegate> delegate =
@@ -152,17 +147,29 @@ webapps::LaunchQueue& WebAppTabHelper::EnsureLaunchQueue() {
   return *launch_queue_;
 }
 
+void WebAppTabHelper::ScheduleOriginAssociationRevalidation(
+    const webapps::AppId& app_id) {
+  provider_->scheduler().UpdateValidatedOriginAssociations(app_id,
+                                                           base::DoNothing());
+}
+
+void WebAppTabHelper::EnqueueLaunchParams(webapps::LaunchParams launch_params) {
+  // Capturing can deliver a focus-existing launch without navigating.
+  ScheduleOriginAssociationRevalidation(launch_params.app_id());
+  EnsureLaunchQueue().Enqueue(std::move(launch_params));
+}
+
 void WebAppTabHelper::SetState(std::optional<webapps::AppId> app_id,
                                std::optional<webapps::AppId> window_app_id) {
   // Empty string should not be used to indicate "no app ID".
-  DCHECK(!app_id || !app_id->empty());
+  CHECK(!app_id || !app_id->empty(), base::NotFatalUntil::M162);
 
   // If the app_id is changing, then it should exist in the database.
-  DCHECK(app_id_ == app_id || !app_id ||
-         provider_->registrar_unsafe().AppMatches(
-             *app_id, WebAppFilter::IsAppSurfaceableToUser()) ||
-         provider_->registrar_unsafe().IsUninstalling(*app_id));
-
+  CHECK(app_id_ == app_id || !app_id ||
+            provider_->registrar_unsafe().AppMatches(
+                *app_id, WebAppFilter::IsAppSurfaceableToUser()) ||
+            provider_->registrar_unsafe().IsUninstalling(*app_id),
+        base::NotFatalUntil::M162);
 
   if (app_id_ == app_id && window_app_id_ == window_app_id) {
     // This can be triggered for navigations that are happening in the same app
@@ -180,8 +187,7 @@ void WebAppTabHelper::SetState(std::optional<webapps::AppId> app_id,
       std::move(window_app_id_);
   window_app_id_ = std::move(window_app_id);
 
-  if (base::FeatureList::IsEnabled(blink::features::kWebAppMigrationApi) &&
-      (previous_window_app_id != window_app_id_)) {
+  if (previous_window_app_id != window_app_id_) {
     MaybeShowBlockedMigrationInfoBar();
   }
 
@@ -199,6 +205,9 @@ void WebAppTabHelper::SetAppId(std::optional<webapps::AppId> app_id) {
 void WebAppTabHelper::SetIsInAppWindow(
     std::optional<webapps::AppId> window_app_id) {
   SetState(app_id(), std::move(window_app_id));
+  if (window_app_id_) {
+    ScheduleOriginAssociationRevalidation(*window_app_id_);
+  }
 }
 
 void WebAppTabHelper::NotifyIsFirstWebContentsInAppWindow(
@@ -223,7 +232,8 @@ void WebAppTabHelper::ReadyToCommitNavigation(
     content::NavigationHandle* navigation_handle) {
   if (navigation_handle->IsInPrimaryMainFrame()) {
     const GURL& url = navigation_handle->GetURL();
-    SetAppId(FindTabAppIdForUrlInScope(provider_->registrar_unsafe(), url));
+    SetAppId(
+        WebAppTabHelper::FindAppIdForUrl(provider_->registrar_unsafe(), url));
   }
 
   // If navigating to a Web App (including navigation in sub frames), let
@@ -235,7 +245,35 @@ void WebAppTabHelper::ReadyToCommitNavigation(
   }
 }
 
+void WebAppTabHelper::DidFinishNavigation(
+    content::NavigationHandle* navigation_handle) {
+  if (!navigation_handle->IsInPrimaryMainFrame()) {
+    return;
+  }
+
+  // `ReadyToCommitNavigation` provisionally updates `app_id_` before a
+  // cross-document navigation commits. If that navigation subsequently fails or
+  // is aborted without committing (or if overlapping navigations complete out
+  // of order), reconcile `app_id_` with the last committed URL so `app_id_`
+  // cannot remain stuck on an uncommitted navigation's app.
+  // Same-document navigations are excluded to preserve existing semantics
+  // (renderer-initiated ones never run `ReadyToCommitNavigation`). Only call
+  // `SetAppId` when `app_id_` actually differs from `committed_app_id` to avoid
+  // re-triggering `ScheduleManifestAppliedUseCounter()` on matching IDs.
+  if (!navigation_handle->IsSameDocument()) {
+    std::optional<webapps::AppId> committed_app_id =
+        WebAppTabHelper::FindAppIdForUrl(provider_->registrar_unsafe(),
+                                         web_contents()->GetLastCommittedURL());
+    if (app_id_ != committed_app_id) {
+      SetAppId(std::move(committed_app_id));
+    }
+  }
+
+  provider_->ui_manager().NotifyDidFinishNavigation(navigation_handle);
+}
+
 void WebAppTabHelper::PrimaryPageChanged(content::Page& page) {
+  last_processed_manifest_id_for_current_page_ = std::nullopt;
   get_all_specified_manifests_subscription_ =
       provider_->web_contents_manager().GetPrimaryPageAllSpecifiedManifests(
           *web_contents(),
@@ -243,13 +281,15 @@ void WebAppTabHelper::PrimaryPageChanged(content::Page& page) {
               &WebAppTabHelper::OnManifestSpecifiedOnPrimaryPage,
               weak_factory_.GetWeakPtr()));
 
-  provider_->manifest_update_manager().MaybeUpdate(
-      page.GetMainDocument().GetLastCommittedURL(), app_id_, web_contents());
-
   ReinstallPlaceholderAppIfNecessary(
       page.GetMainDocument().GetLastCommittedURL());
 
   MaybeSchedulePreinstallUpdate();
+  if (window_app_id_) {
+    // Use the window's app, not the app associated with the current URL: app
+    // windows can display another app's scope or an out-of-scope page.
+    ScheduleOriginAssociationRevalidation(*window_app_id_);
+  }
 }
 
 void WebAppTabHelper::DidFinishLoad(content::RenderFrameHost* render_frame_host,
@@ -276,12 +316,38 @@ WebAppTabHelper::WebAppTabHelper(tabs::TabInterface* tab,
   observation_.Observe(&provider_->install_manager());
   registrar_observation_.Observe(&provider_->registrar_unsafe());
 
-  SetState(FindTabAppIdForUrlInScope(provider_->registrar_unsafe(),
-                                     contents->GetLastCommittedURL()),
+  SetState(WebAppTabHelper::FindAppIdForUrl(provider_->registrar_unsafe(),
+                                            contents->GetLastCommittedURL()),
            /*window_app_id=*/std::nullopt);
 }
 
 bool WebAppTabHelper::CanBeUsedForFocusExisting() const {
+  if (!app_id_.has_value() ||
+      !provider_->registrar_unsafe().IsUrlInAppExtendedScope(
+          web_contents()->GetLastCommittedURL(), *app_id_)) {
+    return false;
+  }
+
+  // Origins, not URL scopes, are the Web's security boundary. A document served
+  // with `Content-Security-Policy: sandbox` (without `allow-same-origin`)
+  // commits an opaque origin, which is cross-origin to the app that served it,
+  // even though its URL is still inside the app's scope.
+  //
+  // Reusing such a document in place would hand launch params -- the target
+  // URL, and any file handles minted for them -- to a context the app has
+  // explicitly declared untrusted, leaking URLs that may carry tokens or query
+  // parameters. It also breaks the user's intent: the navigation they asked for
+  // is cancelled and swallowed by a document that cannot act on it.
+  //
+  // Disqualify the document so callers fall back to navigating to the real,
+  // same-origin target URL, where the launch can actually be handled.
+  if (web_contents()
+          ->GetPrimaryMainFrame()
+          ->GetLastCommittedOrigin()
+          .opaque()) {
+    return false;
+  }
+
   constexpr std::array<std::string_view, 3>
       kMimeTypesWithExpectedLaunchConsumer = {
           "text/html",
@@ -314,7 +380,7 @@ bool WebAppTabHelper::CanBeUsedForFocusExisting() const {
 void WebAppTabHelper::OnWebAppInstalled(
     const webapps::AppId& installed_app_id) {
   // Check if current web_contents url is in scope for the newly installed app.
-  std::optional<webapps::AppId> app_id = FindTabAppIdForUrlInScope(
+  std::optional<webapps::AppId> app_id = WebAppTabHelper::FindAppIdForUrl(
       provider_->registrar_unsafe(), web_contents()->GetLastCommittedURL());
 
   if (app_id == installed_app_id) {
@@ -463,7 +529,7 @@ void WebAppTabHelper::MaybeSchedulePreinstallUpdate() {
       provider_->registrar_unsafe().FindBestAppWithUrlInScope(
           web_contents()->GetLastCommittedURL(),
           web_app::WebAppFilter::InstalledInChrome(),
-          {.exclude_scope_extensions = true});
+          {.scope_score_options = {.exclude_scope_extensions = true}});
   if (in_scope_app == window_app_id()) {
     return;
   }
@@ -487,11 +553,19 @@ void WebAppTabHelper::MaybeRecordManifestAppliedUseCounter() {
 
 void WebAppTabHelper::OnManifestSpecifiedOnPrimaryPage(
     const content::PageManifestManager::ManifestResult& result) {
-  if (!result.has_value()) {
-    return;
+  if (result.has_value()) {
+    provider_->manifest_update_manager().OnManifestSeenOnPrimaryPage(
+        *web_contents(), result.value(), base::PassKey<WebAppTabHelper>());
+    webapps::ManifestId manifest_id = webapps::ManifestId(result.value().id());
+    last_processed_manifest_id_for_current_page_ = manifest_id;
+    manifest_processed_callbacks_.Notify(manifest_id);
   }
-  provider_->manifest_update_manager().OnManifestSeenOnPrimaryPage(
-      *web_contents(), result.value(), base::PassKey<WebAppTabHelper>());
+}
+
+std::optional<webapps::AppId> WebAppTabHelper::pending_launch_app_id() const {
+  return pending_launch_params_holder_
+             ? std::make_optional(pending_launch_params_holder_->app_id())
+             : std::nullopt;
 }
 
 WEB_CONTENTS_USER_DATA_KEY_IMPL(WebAppTabHelper);
@@ -504,13 +578,22 @@ void WebAppTabHelper::MaybeShowBlockedMigrationInfoBar() {
     if (app && app->pending_migration_info().has_value() &&
         provider_->registrar_unsafe().IsInstalledByPolicy(
             window_app_id_.value())) {
-      should_show = true;
+      const std::optional<base::Time>& last_ignored_time =
+          app->pending_migration_info()->last_ignored_time();
+      if (!last_ignored_time.has_value() ||
+          (provider_->clock().Now() - *last_ignored_time) >= base::Days(7)) {
+        should_show = true;
+      }
     }
   }
 
   if (should_show) {
+    base::OnceClosure on_dismiss_callback = base::BindOnce(
+        &WebAppCommandScheduler::MarkAppPendingMigrationAsIgnored,
+        provider_->scheduler().GetWeakPtr(), window_app_id_.value(),
+        base::DoNothing(), FROM_HERE);
     provider_->ui_manager().MaybeCreateWebAppBlockedMigrationInfoBar(
-        web_contents());
+        web_contents(), std::move(on_dismiss_callback));
   } else {
     provider_->ui_manager().MaybeRemoveWebAppBlockedMigrationInfoBar(
         web_contents());

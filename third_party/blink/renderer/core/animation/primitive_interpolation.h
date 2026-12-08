@@ -53,11 +53,13 @@ class PairwisePrimitiveInterpolation : public PrimitiveInterpolation {
       const InterpolationType* type,
       InterpolableValue* start,
       InterpolableValue* end,
-      const NonInterpolableValue* non_interpolable_value)
+      const NonInterpolableValue* non_interpolable_value,
+      bool is_attr_tainted = false)
       : type_(type),
         start_(start),
         end_(end),
-        non_interpolable_value_(non_interpolable_value) {
+        non_interpolable_value_(non_interpolable_value),
+        is_attr_tainted_(is_attr_tainted) {
     DCHECK(start_);
     DCHECK(end_);
   }
@@ -68,7 +70,7 @@ class PairwisePrimitiveInterpolation : public PrimitiveInterpolation {
 
   TypedInterpolationValue* InitialValue() const {
     return MakeGarbageCollected<TypedInterpolationValue>(
-        type_, start_->Clone(), non_interpolable_value_);
+        type_, start_->Clone(), non_interpolable_value_, is_attr_tainted_);
   }
 
   const InterpolableValue* StartValue() const override { return start_; }
@@ -91,6 +93,7 @@ class PairwisePrimitiveInterpolation : public PrimitiveInterpolation {
     start_->AssertCanInterpolateWith(*end_);
     start_->Interpolate(*end_, fraction,
                         *result->MutableValue().interpolable_value);
+    result->MutableValue().is_attr_tainted = is_attr_tainted_;
   }
 
   double InterpolateUnderlyingFraction(double start,
@@ -103,6 +106,7 @@ class PairwisePrimitiveInterpolation : public PrimitiveInterpolation {
   Member<InterpolableValue> start_;
   Member<InterpolableValue> end_;
   Member<const NonInterpolableValue> non_interpolable_value_;
+  const bool is_attr_tainted_ = false;
 };
 
 // Represents a pair of incompatible keyframes that fall back to 50% flip
@@ -133,6 +137,10 @@ class FlipPrimitiveInterpolation : public PrimitiveInterpolation {
     const TypedInterpolationValue* side =
         ((fraction < 0.5) ? start_ : end_).Get();
     result = side ? side->Clone() : nullptr;
+    if (result && ((start_ && start_->IsAttrTainted()) ||
+                   (end_ && end_->IsAttrTainted()))) {
+      result->MutableValue().is_attr_tainted = true;
+    }
     last_fraction_ = fraction;
   }
 

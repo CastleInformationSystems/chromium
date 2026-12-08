@@ -4,7 +4,11 @@
 
 #import "ios/chrome/browser/app_bar/ui/app_bar_container_view.h"
 
+#import "ios/chrome/browser/app_bar/ui/app_bar_constants.h"
 #import "ios/chrome/browser/app_bar/ui/app_bar_container_view_delegate.h"
+#import "ios/chrome/browser/shared/coordinator/scene/state/scene_layout_state.h"
+#import "ios/chrome/browser/shared/public/features/features.h"
+#import "ios/chrome/common/ui/util/ui_util.h"
 
 namespace {
 constexpr CGFloat kDefaultAppBarWidth = 300;
@@ -58,6 +62,34 @@ constexpr CGFloat kDefaultAppBarWidth = 300;
   [self updatePositioning];
 }
 
+- (void)setFullscreenProgress:(CGFloat)progress {
+  if (_fullscreenProgress == progress) {
+    return;
+  }
+  _fullscreenProgress = progress;
+  [self updatePositioning];
+}
+
+- (void)setAppBarPosition:(AppBarPosition)appBarPosition {
+  if (_appBarPosition == appBarPosition) {
+    return;
+  }
+  _appBarPosition = appBarPosition;
+  [self updatePositioning];
+}
+
+- (void)setAssistantContainerInvoked:(BOOL)assistantContainerInvoked {
+  if (_assistantContainerInvoked == assistantContainerInvoked) {
+    return;
+  }
+  _assistantContainerInvoked = assistantContainerInvoked;
+  [self updatePositioning];
+}
+
+- (void)windowSizeDidChange {
+  [self updatePositioning];
+}
+
 #pragma mark - UIView
 
 - (BOOL)pointInside:(CGPoint)point withEvent:(UIEvent*)event {
@@ -84,17 +116,43 @@ constexpr CGFloat kDefaultAppBarWidth = 300;
   if (!self.window || !_appBar) {
     return;
   }
-  UIWindowScene* windowScene = self.window.windowScene;
-  CGSize sceneSize = windowScene.screen.bounds.size;
-  CGFloat tallSideLength = MAX(sceneSize.width, sceneSize.height);
+  CGSize windowSize = self.window.bounds.size;
+  CGFloat tallSideLength = MAX(windowSize.width, windowSize.height);
   CGFloat containerLength = tallSideLength * 1.5;
   _heightConstraint.constant = containerLength;
 
-  CGFloat shortSideLength = MIN(sceneSize.width, sceneSize.height);
-  _appBarWidthConstraint.constant = shortSideLength;
+  CGFloat extraOffset = 0;
+  CGFloat appBarWidth = 0;
+  // This is the "height" of the window when looked in AppBar coordinates (so
+  // with a fixed orientation).
+  CGFloat heightInAppCoordinates = 0;
+  switch (self.appBarPosition) {
+    case AppBarPosition::kBottom: {
+      appBarWidth = windowSize.width;
+      heightInAppCoordinates = windowSize.height;
+      CGFloat portraitHeight = CurrentAppBarHeightPortrait(
+          /*gemini_floaty_invoked=*/NO, self.assistantContainerInvoked);
+      extraOffset = AlignValueToLowerPixel((1 - self.fullscreenProgress) *
+                                           portraitHeight);
+      break;
+    }
 
-  CGFloat offset = (containerLength - tallSideLength) / 2;
-  _appBarVerticalPositioning.constant = -offset;
+    case AppBarPosition::kLeft:
+      [[fallthrough]];
+    case AppBarPosition::kRight:
+      appBarWidth = windowSize.height;
+      heightInAppCoordinates = windowSize.width;
+      extraOffset = 0;
+      break;
+    case AppBarPosition::kNone:
+      break;
+  }
+
+  _appBarWidthConstraint.constant = appBarWidth;
+
+  CGFloat offset = (containerLength - heightInAppCoordinates) / 2;
+
+  _appBarVerticalPositioning.constant = -offset + extraOffset;
 }
 
 @end

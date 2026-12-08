@@ -5,27 +5,21 @@
 #import "ios/chrome/browser/signin/model/signin_util.h"
 
 #import "base/check_is_test.h"
-#import "base/containers/to_vector.h"
 #import "base/functional/callback_helpers.h"
-#import "base/no_destructor.h"
 #import "base/strings/sys_string_conversions.h"
 #import "base/values.h"
 #import "components/prefs/pref_service.h"
 #import "components/prefs/scoped_user_pref_update.h"
-#import "components/signin/public/identity_manager/account_capabilities.h"
 #import "components/signin/public/identity_manager/account_info.h"
 #import "components/signin/public/identity_manager/tribool.h"
 #import "google_apis/gaia/core_account_id.h"
-#import "google_apis/gaia/gaia_auth_util.h"
 #import "google_apis/gaia/gaia_id.h"
-#import "ios/chrome/browser/shared/model/application_context/application_context.h"
 #import "ios/chrome/browser/shared/model/prefs/pref_names.h"
-#import "ios/chrome/browser/shared/public/features/system_flags.h"
+#import "ios/chrome/browser/shared/public/features/features.h"
+#import "ios/chrome/browser/signin/model/constants.h"
 #import "ios/chrome/browser/signin/model/signin_util_internal.h"
 #import "ios/chrome/browser/signin/model/system_identity.h"
-#import "ios/chrome/browser/signin/model/system_identity_manager.h"
 #import "ios/public/provider/chrome/browser/signin/signin_error_api.h"
-#import "ios/public/provider/chrome/browser/signin/signin_identity_api.h"
 
 namespace {
 
@@ -110,7 +104,8 @@ bool ShouldHandleSigninError(NSError* error) {
          ios::provider::SigninErrorCategory::kUserCancellationError;
 }
 
-CGSize GetSizeForIdentityAvatarSize(IdentityAvatarSize avatar_size) {
+CGSize GetSizeForIdentityAvatarSize(IdentityAvatarSize avatar_size,
+                                    AITierRingSize ring_size) {
   CGFloat size = 0;
   switch (avatar_size) {
     case IdentityAvatarSize::TableViewIcon:
@@ -127,6 +122,15 @@ CGSize GetSizeForIdentityAvatarSize(IdentityAvatarSize avatar_size) {
       break;
   }
   DCHECK_NE(size, 0);
+  if (IsAiSubscriptionAvatarRingIOSEnabled()) {
+    switch (ring_size) {
+      case AITierRingSize::kNoRing:
+      case AITierRingSize::kImageSize:
+        break;
+      case AITierRingSize::kViewSize:
+        size -= (2 * (kAiTierRingWidth + kAiTierAndAvatarDistance));
+    }
+  }
   return CGSizeMake(size, size);
 }
 
@@ -182,23 +186,30 @@ bool GetPreRestoreHistorySyncEnabled(PrefService* profile_pref) {
   return history_sync_enabled.value_or(false);
 }
 
-base::span<const std::string_view> GetAccountCapabilityNamesForPrefetch() {
-  return AccountCapabilities::GetSupportedAccountCapabilityNames();
-}
-
-void RunSystemCapabilitiesPrefetch(NSArray<id<SystemIdentity>>* identities) {
-  for (id<SystemIdentity> identity : identities) {
-    GetApplicationContext()->GetSystemIdentityManager()->FetchCapabilities(
-        identity,
-        base::ToVector(GetAccountCapabilityNamesForPrefetch(),
-                       [](std::string_view sv) { return std::string(sv); }),
-        base::BindOnce(^(std::map<std::string, SystemIdentityCapabilityResult>){
-            // Ignore the result.
-        }));
-  }
-}
-
 void ResetDeviceRestoreDataForTesting() {
   CHECK_IS_TEST();
   g_restore_data.reset();
+}
+
+void SetFirstSessionAfterDeviceRestoreForTesting(signin::Tribool tribool) {
+  CHECK_IS_TEST();
+  signin::RestoreData restore_data;
+  restore_data.is_first_session_after_device_restore = tribool;
+  g_restore_data = restore_data;
+}
+
+NSString* UserGivenNameFullNameOrEmail(id<SystemIdentity> identity) {
+  NSString* name = identity.userGivenName;
+  if (name) {
+    return name;
+  }
+  return UserFullNameOrEmail(identity);
+}
+
+NSString* UserFullNameOrEmail(id<SystemIdentity> identity) {
+  NSString* name = identity.userFullName;
+  if (name) {
+    return name;
+  }
+  return identity.userEmail;
 }

@@ -24,6 +24,12 @@ constexpr char kPumpkinInstallationMetric[] =
 
 constexpr char kPumpkinInstallDurationMetric[] =
     "Accessibility.DlcInstallerPumpkinInstallationDuration";
+
+constexpr char kTenjiInstallationMetric[] =
+    "Accessibility.DlcInstallerTenjiInstallationSuccess";
+
+constexpr char kTenjiInstallDurationMetric[] =
+    "Accessibility.DlcInstallerTenjiInstallationDuration";
 }  // namespace
 
 namespace ash {
@@ -41,17 +47,17 @@ AccessibilityDlcInstaller::Callbacks::~Callbacks() = default;
 void AccessibilityDlcInstaller::Callbacks::RunOnInstalled(
     const bool success,
     std::string root_path) {
-  DCHECK(!on_installed_.is_null());
+  CHECK(!on_installed_.is_null(), base::NotFatalUntil::M160);
   std::move(on_installed_).Run(success, root_path);
 }
 
 void AccessibilityDlcInstaller::Callbacks::RunOnProgress(double progress) {
-  DCHECK(!on_progress_.is_null());
+  CHECK(!on_progress_.is_null(), base::NotFatalUntil::M160);
   on_progress_.Run(progress);
 }
 
 void AccessibilityDlcInstaller::Callbacks::RunOnError(std::string_view error) {
-  DCHECK(!on_error_.is_null());
+  CHECK(!on_error_.is_null(), base::NotFatalUntil::M160);
   std::move(on_error_).Run(error);
 }
 
@@ -134,6 +140,10 @@ void AccessibilityDlcInstaller::OnInstalled(
       base::UmaHistogramBoolean(kPumpkinInstallationMetric,
                                 install_result.error == dlcservice::kErrorNone);
       break;
+    case DlcType::kTenji:
+      base::UmaHistogramBoolean(kTenjiInstallationMetric,
+                                install_result.error == dlcservice::kErrorNone);
+      break;
   }
 
   if (install_result.error != dlcservice::kErrorNone) {
@@ -152,6 +162,9 @@ void AccessibilityDlcInstaller::OnInstalled(
       break;
     case DlcType::kPumpkin:
       base::UmaHistogramTimes(kPumpkinInstallDurationMetric, install_duration);
+      break;
+    case DlcType::kTenji:
+      base::UmaHistogramTimes(kTenjiInstallDurationMetric, install_duration);
       break;
   }
 
@@ -182,6 +195,8 @@ std::string AccessibilityDlcInstaller::GetDlcName(DlcType type) {
       return "facegaze-assets";
     case DlcType::kPumpkin:
       return "pumpkin";
+    case DlcType::kTenji:
+      return "tenji-dlc";
   }
 }
 
@@ -202,6 +217,10 @@ bool AccessibilityDlcInstaller::IsFaceGazeAssetsInstalled() const {
 
 bool AccessibilityDlcInstaller::IsPumpkinInstalled() const {
   return installed_dlcs_.contains(DlcType::kPumpkin);
+}
+
+bool AccessibilityDlcInstaller::IsTenjiInstalled() const {
+  return installed_dlcs_.contains(DlcType::kTenji);
 }
 
 base::WeakPtr<AccessibilityDlcInstaller>

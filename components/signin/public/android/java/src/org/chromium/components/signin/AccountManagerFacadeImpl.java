@@ -4,26 +4,30 @@
 
 package org.chromium.components.signin;
 
-import static org.chromium.build.NullUtil.assertNonNull;
 import static org.chromium.build.NullUtil.assumeNonNull;
 import static org.chromium.components.signin.AccountCapabilitiesConstants.IS_SUBJECT_TO_PARENTAL_CONTROLS_CAPABILITY_NAME;
 
 import android.accounts.Account;
 import android.accounts.AccountManager;
 import android.app.Activity;
+import android.app.admin.DevicePolicyManager;
 import android.content.Intent;
 import android.os.Bundle;
 import android.os.SystemClock;
+import android.os.UserManager;
 import android.text.TextUtils;
 
+import androidx.annotation.IntDef;
 import androidx.annotation.MainThread;
 import androidx.annotation.VisibleForTesting;
 
 import org.chromium.base.Callback;
+import org.chromium.base.ContextUtils;
 import org.chromium.base.Log;
 import org.chromium.base.ObserverList;
 import org.chromium.base.Promise;
 import org.chromium.base.ThreadUtils;
+import org.chromium.base.TimeUtils;
 import org.chromium.base.metrics.RecordHistogram;
 import org.chromium.base.metrics.RecordUserAction;
 import org.chromium.base.task.AsyncTask;
@@ -41,6 +45,8 @@ import org.chromium.google_apis.gaia.GaiaId;
 import org.chromium.google_apis.gaia.GoogleServiceAuthError;
 import org.chromium.google_apis.gaia.GoogleServiceAuthErrorState;
 
+import java.lang.annotation.Retention;
+import java.lang.annotation.RetentionPolicy;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -53,6 +59,66 @@ import java.util.concurrent.atomic.AtomicReference;
 /** AccountManagerFacade wraps our access of AccountManager in Android. */
 @NullMarked
 public class AccountManagerFacadeImpl implements AccountManagerFacade {
+    /**
+     * Whether Android returned an add-account intent, and if not, which known blocker was active.
+     * Recorded in Signin.Android.CreateAddAccountIntentResult. The blocker is inferred from the
+     * device state when Android returns no intent, so it shows which known blocker was active, not
+     * what Android reported as the cause.
+     *
+     * <p>These values are persisted to logs. Entries should not be renumbered and numeric values
+     * should never be reused.
+     */
+    // LINT.IfChange(CreateAddAccountIntentResult)
+    @VisibleForTesting
+    @IntDef({
+        CreateAddAccountIntentResult.NO_INTENT_OTHER,
+        CreateAddAccountIntentResult.INTENT_CREATED,
+        CreateAddAccountIntentResult.NO_INTENT_RESTRICTED,
+        CreateAddAccountIntentResult.NO_INTENT_MANAGEMENT_DISABLED,
+    })
+    @Retention(RetentionPolicy.SOURCE)
+    @interface CreateAddAccountIntentResult {
+        // Android returned no intent, and none of the known blockers below is active.
+        int NO_INTENT_OTHER = 0;
+        // Android returned an add-account intent.
+        int INTENT_CREATED = 1;
+        // Android returned no intent, and the user that Chrome runs as has the
+        // DISALLOW_MODIFY_ACCOUNTS restriction.
+        int NO_INTENT_RESTRICTED = 2;
+        // Android returned no intent, and a device or profile owner disabled account management
+        // for Google accounts with DevicePolicyManager#setAccountManagementDisabled.
+        int NO_INTENT_MANAGEMENT_DISABLED = 3;
+        int NUM_ENTRIES = 4;
+    }
+
+    // LINT.ThenChange(//tools/metrics/histograms/metadata/signin/enums.xml:SigninAndroidCreateAddAccountIntentResult)
+
+    /**
+     * Whether adding accounts is blocked by the DISALLOW_MODIFY_ACCOUNTS user restriction, and
+     * whether the device has any accounts. Recorded in Signin.Android.AddAccountRestrictionState.
+     *
+     * <p>These values are persisted to logs. Entries should not be renumbered and numeric values
+     * should never be reused.
+     */
+    // LINT.IfChange(AddAccountRestrictionState)
+    @VisibleForTesting
+    @IntDef({
+        AddAccountRestrictionState.ALLOWED_NO_ACCOUNTS,
+        AddAccountRestrictionState.ALLOWED_WITH_ACCOUNTS,
+        AddAccountRestrictionState.BLOCKED_NO_ACCOUNTS,
+        AddAccountRestrictionState.BLOCKED_WITH_ACCOUNTS,
+    })
+    @Retention(RetentionPolicy.SOURCE)
+    @interface AddAccountRestrictionState {
+        int ALLOWED_NO_ACCOUNTS = 0;
+        int ALLOWED_WITH_ACCOUNTS = 1;
+        int BLOCKED_NO_ACCOUNTS = 2;
+        int BLOCKED_WITH_ACCOUNTS = 3;
+        int NUM_ENTRIES = 4;
+    }
+
+    // LINT.ThenChange(//tools/metrics/histograms/metadata/signin/enums.xml:SigninAndroidAddAccountRestrictionState)
+
     /**
      * The maximum amount of acceptable retries (for a total of MAXIMUM_RETRIES+1 attempts). *
      *
@@ -83,8 +149,6 @@ public class AccountManagerFacadeImpl implements AccountManagerFacade {
             new AtomicReference<>();
     private Promise<List<AccountInfo>> mAccountsPromise = new Promise<>();
 
-    private @Nullable AsyncTask<@Nullable List<GaiaId>> mFetchGaiaIdsTask;
-
     private int mNumberOfRetries;
     private boolean mDidAccountFetchSucceed;
 
@@ -100,12 +164,12 @@ public class AccountManagerFacadeImpl implements AccountManagerFacade {
         ThreadUtils.assertOnUiThread();
         mDelegate = delegate;
 
-        if (SigninFeatureMap.sMigrateAccountManagerDelegate.isEnabled()) {
-            mDelegate.attachAccountsChangeObserver(this::onPlatformAccountsUpdated);
-            onPlatformAccountsUpdated();
+        if (AccountManagerDelegate.isAccountManagerDelegateMigrationEnabled()) {
+            mDelegate.attachAccountsChangeObserver(() -> onPlatformAccountsUpdated(null));
+            onPlatformAccountsUpdated(null);
         } else {
-            mDelegate.attachAccountsChangeObserver(this::onAccountsUpdated);
-            onAccountsUpdated();
+            mDelegate.attachAccountsChangeObserver(() -> onAccountsUpdated(null));
+            onAccountsUpdated(null);
         }
         new AccountRestrictionPatternReceiver(this::onAccountRestrictionPatternsUpdated);
 
@@ -114,11 +178,13 @@ public class AccountManagerFacadeImpl implements AccountManagerFacade {
                         accounts -> {
                             RecordHistogram.recordExactLinearHistogram(
                                     "Signin.AndroidNumberOfDeviceAccounts", accounts.size(), 50);
+                            recordAddAccountRestrictionState(!accounts.isEmpty());
                         });
     }
 
     /**
      * Adds an observer to receive accounts change notifications.
+     *
      * @param observer the observer to add.
      */
     @Override
@@ -162,15 +228,18 @@ public class AccountManagerFacadeImpl implements AccountManagerFacade {
 
         pendingRequestStarted();
 
-        if (!SigninFeatureMap.sMigrateAccountManagerDelegate.isEnabled()) {
+        if (!AccountManagerDelegate.isAccountManagerDelegateMigrationEnabled()) {
             String oauth2Scope = OAUTH2_SCOPE_PREFIX + scope;
             ConnectionRetry.runAuthTask(
                     new AuthTask() {
                         @Override
                         public AccessTokenData run() throws AuthException {
-                            return mDelegate.getAccessToken(
-                                    CoreAccountInfo.getAndroidAccountFrom(coreAccountInfo),
-                                    oauth2Scope);
+                            return getAccessTokenAndRecordLatency(
+                                    () ->
+                                            mDelegate.getAccessToken(
+                                                    CoreAccountInfo.getAndroidAccountFrom(
+                                                            coreAccountInfo),
+                                                    oauth2Scope));
                         }
 
                         @Override
@@ -191,7 +260,7 @@ public class AccountManagerFacadeImpl implements AccountManagerFacade {
 
         getAccounts()
                 .then(
-                        unused -> {
+                        _ -> {
                             getAccessTokenHelper(coreAccountInfo, scope, callback);
                         });
     }
@@ -210,7 +279,10 @@ public class AccountManagerFacadeImpl implements AccountManagerFacade {
                 new AuthTask() {
                     @Override
                     public AccessTokenData run() throws AuthException {
-                        return mDelegate.getAccessTokenForPlatformAccount(platformAccount, scope);
+                        return getAccessTokenAndRecordLatency(
+                                () ->
+                                        mDelegate.getAccessTokenForPlatformAccount(
+                                                platformAccount, scope));
                     }
 
                     @Override
@@ -226,6 +298,39 @@ public class AccountManagerFacadeImpl implements AccountManagerFacade {
                         pendingRequestFinished();
                     }
                 });
+    }
+
+    /** A call to the system account manager that returns an access token. */
+    private interface AccessTokenCall {
+        AccessTokenData run() throws AuthException;
+    }
+
+    /**
+     * Runs {@code call} and records its duration in
+     * Signin.Android.SystemAccountManagerAccessTokenLatency.{Success,Failure}. Each call is
+     * recorded separately, so retries done by {@link ConnectionRetry} are recorded as separate
+     * samples.
+     */
+    private static AccessTokenData getAccessTokenAndRecordLatency(AccessTokenCall call)
+            throws AuthException {
+        // uptimeMillis() to match base::TimeTicks (CLOCK_MONOTONIC, which excludes deep sleep)
+        // used by the native Signin.AccessTokenFetch.Latency histograms.
+        final long startTimeMs = TimeUtils.uptimeMillis();
+        try {
+            AccessTokenData token = call.run();
+            recordSystemAccountManagerLatency(/* success= */ true, startTimeMs);
+            return token;
+        } catch (AuthException e) {
+            recordSystemAccountManagerLatency(/* success= */ false, startTimeMs);
+            throw e;
+        }
+    }
+
+    private static void recordSystemAccountManagerLatency(boolean success, long startTimeMs) {
+        RecordHistogram.recordMediumTimesHistogram(
+                "Signin.Android.SystemAccountManagerAccessTokenLatency."
+                        + (success ? "Success" : "Failure"),
+                TimeUtils.uptimeMillis() - startTimeMs);
     }
 
     private void pendingRequestStarted() {
@@ -258,7 +363,7 @@ public class AccountManagerFacadeImpl implements AccountManagerFacade {
                 new AuthTask() {
                     @Override
                     public @Nullable AccessTokenData run() throws AuthException {
-                        if (SigninFeatureMap.sMigrateAccountManagerDelegate.isEnabled()) {
+                        if (AccountManagerDelegate.isAccountManagerDelegateMigrationEnabled()) {
                             mDelegate.invalidateAccessTokenForPlatformAccount(accessToken);
                             return null;
                         }
@@ -299,7 +404,7 @@ public class AccountManagerFacadeImpl implements AccountManagerFacade {
     public void checkIsSubjectToParentalControls(
             CoreAccountInfo coreAccountInfo, ChildAccountStatusListener listener) {
         ThreadUtils.assertOnUiThread();
-        if (!SigninFeatureMap.sMigrateAccountManagerDelegate.isEnabled()) {
+        if (!AccountManagerDelegate.isAccountManagerDelegateMigrationEnabled()) {
             new AsyncTask<Boolean>() {
                 @Override
                 public Boolean doInBackground() {
@@ -328,14 +433,14 @@ public class AccountManagerFacadeImpl implements AccountManagerFacade {
         // Wait for list of accounts to be available before checking capabilities.
         getAccounts()
                 .then(
-                        unused -> {
+                        _ -> {
                             checkIsSubjectToParentalControlsHelper(coreAccountInfo, listener);
                         });
     }
 
     private void checkIsSubjectToParentalControlsHelper(
             CoreAccountInfo coreAccountInfo, ChildAccountStatusListener listener) {
-        assert SigninFeatureMap.sMigrateAccountManagerDelegate.isEnabled();
+        assert AccountManagerDelegate.isAccountManagerDelegateMigrationEnabled();
         @Nullable PlatformAccount account = getPlatformAccount(coreAccountInfo.getGaiaId());
         if (account == null) {
             listener.onStatusReady(false, null);
@@ -373,7 +478,7 @@ public class AccountManagerFacadeImpl implements AccountManagerFacade {
         ThreadUtils.assertOnUiThread();
 
         Promise<AccountCapabilities> accountCapabilitiesPromise = new Promise<>();
-        if (!SigninFeatureMap.sMigrateAccountManagerDelegate.isEnabled()) {
+        if (!AccountManagerDelegate.isAccountManagerDelegateMigrationEnabled()) {
             new AsyncTask<AccountCapabilities>() {
                 @Override
                 public AccountCapabilities doInBackground() {
@@ -401,7 +506,7 @@ public class AccountManagerFacadeImpl implements AccountManagerFacade {
 
         getAccounts()
                 .then(
-                        unused -> {
+                        _ -> {
                             fetchCapabilitiesHelper(coreAccountInfo, accountCapabilitiesPromise);
                         });
         return accountCapabilitiesPromise;
@@ -410,7 +515,7 @@ public class AccountManagerFacadeImpl implements AccountManagerFacade {
     private void fetchCapabilitiesHelper(
             CoreAccountInfo coreAccountInfo,
             Promise<AccountCapabilities> accountCapabilitiesPromise) {
-        assert SigninFeatureMap.sMigrateAccountManagerDelegate.isEnabled();
+        assert AccountManagerDelegate.isAccountManagerDelegateMigrationEnabled();
 
         @Nullable PlatformAccount account = getPlatformAccount(coreAccountInfo.getGaiaId());
         if (account == null) {
@@ -468,16 +573,58 @@ public class AccountManagerFacadeImpl implements AccountManagerFacade {
     public void createAddAccountIntent(
             @Nullable String prefilledEmail, Callback<@Nullable Intent> callback) {
         RecordUserAction.record("Signin_AddAccountToDevice");
-        mDelegate.createAddAccountIntent(prefilledEmail, callback);
+        mDelegate.createAddAccountIntent(
+                prefilledEmail,
+                intent -> {
+                    recordCreateAddAccountIntentResult(intent != null);
+                    callback.onResult(intent);
+                });
     }
 
     @Override
     public void updateCredentials(
-            CoreAccountInfo accountInfo, Activity activity, @Nullable Callback<Boolean> callback) {
+            CoreAccountId accountId, Activity activity, @Nullable Callback<Boolean> callback) {
         ThreadUtils.assertOnUiThread();
+        assert accountId != null;
+        getAccounts()
+                .then(
+                        accounts -> {
+                            updateCredentialsInternal(accounts, accountId, activity, callback);
+                        });
+    }
 
+    private void updateCredentialsInternal(
+            List<AccountInfo> accounts,
+            CoreAccountId accountId,
+            Activity activity,
+            @Nullable Callback<Boolean> callback) {
+        var accountInfo = AccountUtils.findAccountByAccountId(accounts, accountId);
+        if (accountInfo == null) {
+            if (callback != null) {
+                callback.onResult(false);
+            }
+            return;
+        }
         mDelegate.updateCredentials(
-                CoreAccountInfo.getAndroidAccountFrom(accountInfo), activity, callback);
+                AccountUtils.createAccountFromEmail(accountInfo.getEmail()),
+                activity,
+                (success) -> {
+                    if (AccountManagerDelegate.isAccountManagerDelegateMigrationEnabled()) {
+                        onPlatformAccountsUpdated(
+                                () -> {
+                                    if (callback != null) {
+                                        callback.onResult(success);
+                                    }
+                                });
+                    } else {
+                        onAccountsUpdated(
+                                () -> {
+                                    if (callback != null) {
+                                        callback.onResult(success);
+                                    }
+                                });
+                    }
+                });
     }
 
     @Override
@@ -493,9 +640,12 @@ public class AccountManagerFacadeImpl implements AccountManagerFacade {
                         accounts -> {
                             var accountInfo =
                                     AccountUtils.findAccountByAccountId(accounts, accountId);
+                            if (accountInfo == null) {
+                                callback.onResult(null);
+                                return;
+                            }
                             mDelegate.confirmCredentials(
-                                    CoreAccountInfo.getAndroidAccountFrom(
-                                            assertNonNull(accountInfo)),
+                                    AccountInfo.getAndroidAccountFrom(accountInfo),
                                     activity,
                                     callback);
                         });
@@ -508,21 +658,16 @@ public class AccountManagerFacadeImpl implements AccountManagerFacade {
 
     /** Fetches gaia ids, creates account objects and updates {@link #mAccountsPromise}. */
     @MainThread
-    private void fetchGaiaIdsAndUpdateCoreAccountInfos() {
-        assert !SigninFeatureMap.sMigrateAccountManagerDelegate.isEnabled();
+    private void fetchGaiaIdsAndUpdateCoreAccountInfos(@Nullable Runnable callback) {
+        assert !AccountManagerDelegate.isAccountManagerDelegateMigrationEnabled();
         ThreadUtils.assertOnUiThread();
-        if (mFetchGaiaIdsTask != null) {
-            // Cancel previous fetch task as it is obsolete now.
-            mFetchGaiaIdsTask.cancel(true);
-            mFetchGaiaIdsTask = null;
-        }
-
-        mFetchGaiaIdsTask = new GetAccountAsyncTask(getFilteredAccountEmails());
-        mFetchGaiaIdsTask.executeOnExecutor(AsyncTask.SERIAL_EXECUTOR);
+        new GetAccountAsyncTask(getFilteredAccountEmails(), callback)
+                .executeOnExecutor(AsyncTask.SERIAL_EXECUTOR);
     }
 
-    private void onAccountsUpdated() {
-        assert !SigninFeatureMap.sMigrateAccountManagerDelegate.isEnabled();
+    @VisibleForTesting
+    void onAccountsUpdated(@Nullable Runnable callback) {
+        assert !AccountManagerDelegate.isAccountManagerDelegateMigrationEnabled();
         ThreadUtils.assertOnUiThread();
         new AsyncTask<@Nullable List<Account>>() {
             @Override
@@ -546,7 +691,7 @@ public class AccountManagerFacadeImpl implements AccountManagerFacade {
                         PostTask.postDelayedTask(
                                 TaskTraits.UI_USER_VISIBLE,
                                 () -> {
-                                    onAccountsUpdated();
+                                    onAccountsUpdated(callback);
                                 },
                                 GET_ACCOUNTS_BACKOFF_DELAY);
                         return;
@@ -569,13 +714,14 @@ public class AccountManagerFacadeImpl implements AccountManagerFacade {
                 }
                 mNumberOfRetries = 0;
                 mAllAccounts.set(allAccounts);
-                updateAccounts();
+                updateAccounts(callback);
             }
         }.executeOnExecutor(AsyncTask.SERIAL_EXECUTOR);
     }
 
-    private void onPlatformAccountsUpdated() {
-        assert SigninFeatureMap.sMigrateAccountManagerDelegate.isEnabled();
+    @VisibleForTesting
+    void onPlatformAccountsUpdated(@Nullable Runnable callback) {
+        assert AccountManagerDelegate.isAccountManagerDelegateMigrationEnabled();
         ThreadUtils.assertOnUiThread();
         new AsyncTask<@Nullable List<PlatformAccount>>() {
             @Override
@@ -598,7 +744,7 @@ public class AccountManagerFacadeImpl implements AccountManagerFacade {
                         PostTask.postDelayedTask(
                                 TaskTraits.UI_USER_VISIBLE,
                                 () -> {
-                                    onPlatformAccountsUpdated();
+                                    onPlatformAccountsUpdated(callback);
                                 },
                                 GET_ACCOUNTS_BACKOFF_DELAY);
                         return;
@@ -624,7 +770,7 @@ public class AccountManagerFacadeImpl implements AccountManagerFacade {
                 }
                 mNumberOfRetries = 0;
                 mAllPlatformAccounts.set(allAccounts);
-                updateAccountInfos();
+                updateAccountInfos(callback);
             }
         }.executeOnExecutor(AsyncTask.SERIAL_EXECUTOR);
     }
@@ -639,25 +785,25 @@ public class AccountManagerFacadeImpl implements AccountManagerFacade {
 
     private void onAccountRestrictionPatternsUpdated(List<PatternMatcher> patternMatchers) {
         mAccountRestrictionPatterns.set(patternMatchers);
-        if (SigninFeatureMap.sMigrateAccountManagerDelegate.isEnabled()) {
-            updateAccountInfos();
+        if (AccountManagerDelegate.isAccountManagerDelegateMigrationEnabled()) {
+            updateAccountInfos(null);
             return;
         }
-        updateAccounts();
+        updateAccounts(null);
     }
 
     @MainThread
-    private void updateAccounts() {
-        assert !SigninFeatureMap.sMigrateAccountManagerDelegate.isEnabled();
+    private void updateAccounts(@Nullable Runnable callback) {
+        assert !AccountManagerDelegate.isAccountManagerDelegateMigrationEnabled();
         if (mAllAccounts.get() == null || mAccountRestrictionPatterns.get() == null) {
             return;
         }
-        fetchGaiaIdsAndUpdateCoreAccountInfos();
+        fetchGaiaIdsAndUpdateCoreAccountInfos(callback);
     }
 
     @MainThread
-    private void updateAccountInfos() {
-        assert SigninFeatureMap.sMigrateAccountManagerDelegate.isEnabled();
+    private void updateAccountInfos(@Nullable Runnable callback) {
+        assert AccountManagerDelegate.isAccountManagerDelegateMigrationEnabled();
 
         if (mAllPlatformAccounts.get() == null || mAccountRestrictionPatterns.get() == null) {
             return;
@@ -675,12 +821,16 @@ public class AccountManagerFacadeImpl implements AccountManagerFacade {
         }
 
         for (AccountsChangeObserver observer : mObservers) {
-            observer.onCoreAccountInfosChanged();
+            observer.onAccountsChanged();
+        }
+
+        if (callback != null) {
+            callback.run();
         }
     }
 
     private List<PlatformAccount> getFilteredPlatformAccounts() {
-        assert SigninFeatureMap.sMigrateAccountManagerDelegate.isEnabled();
+        assert AccountManagerDelegate.isAccountManagerDelegateMigrationEnabled();
         List<PlatformAccount> filteredAccounts = new ArrayList<>();
         List<PatternMatcher> restrictions = assumeNonNull(mAccountRestrictionPatterns.get());
         for (PlatformAccount account : assumeNonNull(mAllPlatformAccounts.get())) {
@@ -701,7 +851,7 @@ public class AccountManagerFacadeImpl implements AccountManagerFacade {
     }
 
     private List<String> getFilteredAccountEmails() {
-        assert !SigninFeatureMap.sMigrateAccountManagerDelegate.isEnabled();
+        assert !AccountManagerDelegate.isAccountManagerDelegateMigrationEnabled();
         List<String> ret = new ArrayList<>();
         List<PatternMatcher> restrictions = mAccountRestrictionPatterns.get();
         assumeNonNull(restrictions);
@@ -735,11 +885,11 @@ public class AccountManagerFacadeImpl implements AccountManagerFacade {
     public void resetAccountsForTesting() {
         mAccountsPromise = new Promise<>();
         mAllAccounts.set(null);
-        if (SigninFeatureMap.sMigrateAccountManagerDelegate.isEnabled()) {
-            updateAccountInfos();
+        if (AccountManagerDelegate.isAccountManagerDelegateMigrationEnabled()) {
+            updateAccountInfos(null);
             return;
         }
-        updateAccounts();
+        updateAccounts(null);
     }
 
     @Override
@@ -748,12 +898,92 @@ public class AccountManagerFacadeImpl implements AccountManagerFacade {
         mDisallowTokenRequestsForTesting = true;
     }
 
+    /**
+     * Records Signin.Android.AddAccountRestrictionState for the first account list loaded by this
+     * instance. Does nothing if loading the accounts failed, because in that case the account list
+     * is an empty fallback and must not be counted as "no accounts".
+     *
+     * @param hasAccounts Whether the loaded account list contains at least one account.
+     */
+    private void recordAddAccountRestrictionState(boolean hasAccounts) {
+        if (!mDidAccountFetchSucceed) {
+            return;
+        }
+
+        final @AddAccountRestrictionState int state;
+        if (isAddingAccountsAllowed()) {
+            state =
+                    hasAccounts
+                            ? AddAccountRestrictionState.ALLOWED_WITH_ACCOUNTS
+                            : AddAccountRestrictionState.ALLOWED_NO_ACCOUNTS;
+        } else {
+            state =
+                    hasAccounts
+                            ? AddAccountRestrictionState.BLOCKED_WITH_ACCOUNTS
+                            : AddAccountRestrictionState.BLOCKED_NO_ACCOUNTS;
+        }
+        RecordHistogram.recordEnumeratedHistogram(
+                "Signin.Android.AddAccountRestrictionState",
+                state,
+                AddAccountRestrictionState.NUM_ENTRIES);
+    }
+
+    /**
+     * Records Signin.Android.CreateAddAccountIntentResult. If Android returned no intent, the
+     * DISALLOW_MODIFY_ACCOUNTS restriction is checked first, so NO_INTENT_RESTRICTED is recorded
+     * even if Google account management is also disabled.
+     *
+     * @param intentCreated Whether Android returned an add-account intent.
+     */
+    private static void recordCreateAddAccountIntentResult(boolean intentCreated) {
+        final @CreateAddAccountIntentResult int result;
+        if (intentCreated) {
+            result = CreateAddAccountIntentResult.INTENT_CREATED;
+        } else if (!isAddingAccountsAllowed()) {
+            result = CreateAddAccountIntentResult.NO_INTENT_RESTRICTED;
+        } else if (isGoogleAccountManagementDisabled()) {
+            result = CreateAddAccountIntentResult.NO_INTENT_MANAGEMENT_DISABLED;
+        } else {
+            result = CreateAddAccountIntentResult.NO_INTENT_OTHER;
+        }
+        RecordHistogram.recordEnumeratedHistogram(
+                "Signin.Android.CreateAddAccountIntentResult",
+                result,
+                CreateAddAccountIntentResult.NUM_ENTRIES);
+    }
+
+    /** Returns whether the current Android user profile allows adding accounts. */
+    private static boolean isAddingAccountsAllowed() {
+        final @Nullable UserManager userManager =
+                ContextUtils.getApplicationContext().getSystemService(UserManager.class);
+        return userManager == null
+                || !userManager.hasUserRestriction(UserManager.DISALLOW_MODIFY_ACCOUNTS);
+    }
+
+    /**
+     * Returns whether a device or profile owner disabled account management for Google accounts.
+     */
+    private static boolean isGoogleAccountManagementDisabled() {
+        // Null on devices without FEATURE_DEVICE_ADMIN.
+        final @Nullable DevicePolicyManager devicePolicyManager =
+                ContextUtils.getApplicationContext().getSystemService(DevicePolicyManager.class);
+        if (devicePolicyManager == null) {
+            return false;
+        }
+        final String @Nullable [] disabledAccountTypes =
+                devicePolicyManager.getAccountTypesWithManagementDisabled();
+        return disabledAccountTypes != null
+                && Arrays.asList(disabledAccountTypes).contains(AccountUtils.GOOGLE_ACCOUNT_TYPE);
+    }
+
     private class GetAccountAsyncTask extends AsyncTask<@Nullable List<GaiaId>> {
         private final List<String> mEmails;
+        private final @Nullable Runnable mCallback;
 
-        GetAccountAsyncTask(List<String> emails) {
-            assert !SigninFeatureMap.sMigrateAccountManagerDelegate.isEnabled();
+        GetAccountAsyncTask(List<String> emails, @Nullable Runnable callback) {
+            assert !AccountManagerDelegate.isAccountManagerDelegateMigrationEnabled();
             mEmails = emails;
+            mCallback = callback;
         }
 
         @Override
@@ -761,10 +991,13 @@ public class AccountManagerFacadeImpl implements AccountManagerFacade {
             final long seedingStartTime = SystemClock.elapsedRealtime();
             List<GaiaId> gaiaIds = new ArrayList<>();
             for (String email : mEmails) {
-                if (isCancelled()) {
+                final GaiaId gaiaId;
+                try {
+                    gaiaId = mDelegate.getAccountGaiaId(email);
+                } catch (OutOfMemoryError e) {
+                    // https://crbug.com/540644097
                     return null;
                 }
-                final GaiaId gaiaId = mDelegate.getAccountGaiaId(email);
                 if (gaiaId == null) {
                     // TODO(crbug.com/40275966): Add metrics to check how often we get a
                     // null gaiaId.
@@ -780,9 +1013,8 @@ public class AccountManagerFacadeImpl implements AccountManagerFacade {
 
         @Override
         public void onPostExecute(@Nullable List<GaiaId> gaiaIds) {
-            mFetchGaiaIdsTask = null;
             if (gaiaIds == null) {
-                fetchGaiaIdsAndUpdateCoreAccountInfos();
+                fetchGaiaIdsAndUpdateCoreAccountInfos(mCallback);
                 return;
             }
             List<AccountInfo> accounts = new ArrayList<>();
@@ -797,7 +1029,10 @@ public class AccountManagerFacadeImpl implements AccountManagerFacade {
                 mAccountsPromise.fulfill(accounts);
             }
             for (AccountsChangeObserver observer : mObservers) {
-                observer.onCoreAccountInfosChanged();
+                observer.onAccountsChanged();
+            }
+            if (mCallback != null) {
+                mCallback.run();
             }
         }
     }

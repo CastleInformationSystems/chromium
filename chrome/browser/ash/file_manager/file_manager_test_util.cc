@@ -6,6 +6,7 @@
 
 #include <algorithm>
 
+#include "ash/constants/ash_extension_constants.h"
 #include "base/files/file_enumerator.h"
 #include "base/files/file_util.h"
 #include "base/memory/raw_ptr.h"
@@ -14,6 +15,7 @@
 #include "base/strings/to_string.h"
 #include "base/test/bind.h"
 #include "base/test/run_until.h"
+#include "base/threading/thread_restrictions.h"
 #include "build/branding_buildflags.h"
 #include "chrome/browser/apps/app_service/app_service_proxy_ash.h"
 #include "chrome/browser/ash/file_manager/file_tasks.h"
@@ -27,13 +29,14 @@
 #include "chrome/browser/extensions/chrome_test_extension_loader.h"
 #include "chrome/browser/extensions/component_loader.h"
 #include "chrome/browser/extensions/extension_service.h"
+#include "chrome/browser/platform_util.h"
 #include "chrome/browser/ui/ash/system_web_apps/system_web_app_ui_utils.h"
 #include "chrome/browser/ui/webui/ash/cloud_upload/cloud_upload_util.h"
 #include "chrome/common/chrome_paths.h"
-#include "chrome/common/extensions/extension_constants.h"
 #include "components/services/app_service/public/cpp/intent_test_util.h"
 #include "extensions/browser/entry_info.h"
 #include "extensions/browser/extension_system.h"
+#include "extensions/common/constants.h"
 #include "net/base/mime_util.h"
 #include "testing/gtest/include/gtest/gtest.h"
 
@@ -141,6 +144,9 @@ void AddDefaultComponentExtensionsOnMainThread(Profile* profile) {
   extensions::ComponentLoader::EnableBackgroundExtensionsForTesting();
   auto* component_loader = extensions::ComponentLoader::Get(profile);
   component_loader->AddDefaultComponentExtensions(false);
+  // Image Loader is loaded on demand in production, so add it explicitly for
+  // tests that interact with it directly (e.g. ImageLoaderJsTest).
+  component_loader->AddImageLoaderExtension();
 #if BUILDFLAG(GOOGLE_CHROME_BRANDING)
   // QuickOffice loads from rootfs at /usr/share/chromeos-assets/quickoffce
   // which does not exist on bots for tests, so load test version after the
@@ -447,8 +453,7 @@ FakeExtensionProviderOneDrive::Create(
 std::unique_ptr<ash::file_system_provider::ProvidedFileSystemInterface>
 FakeExtensionProviderOneDrive::CreateProvidedFileSystem(
     Profile* profile,
-    const ash::file_system_provider::ProvidedFileSystemInfo& file_system_info,
-    ash::file_system_provider::CacheManager* cache_manager) {
+    const ash::file_system_provider::ProvidedFileSystemInfo& file_system_info) {
   DCHECK(profile);
   std::unique_ptr<FakeProvidedFileSystemOneDrive> fake_provided_file_system =
       std::make_unique<FakeProvidedFileSystemOneDrive>(file_system_info);

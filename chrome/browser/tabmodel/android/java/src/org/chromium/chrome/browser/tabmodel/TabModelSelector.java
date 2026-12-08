@@ -4,12 +4,16 @@
 
 package org.chromium.chrome.browser.tabmodel;
 
+import org.jni_zero.JniPtr;
+
 import org.chromium.base.supplier.MonotonicObservableSupplier;
 import org.chromium.base.supplier.NonNullObservableSupplier;
 import org.chromium.base.supplier.NullableObservableSupplier;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
+import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.tab.Tab;
+import org.chromium.chrome.browser.tab.TabDestroyStatus;
 import org.chromium.chrome.browser.tab.TabLaunchType;
 import org.chromium.components.tabs.TabStripCollection;
 import org.chromium.content_public.browser.LoadUrlParams;
@@ -22,9 +26,6 @@ import java.util.List;
  */
 @NullMarked
 public interface TabModelSelector {
-    /** Should be called when the app starts showing a view with multiple tabs. */
-    void onTabsViewShown();
-
     /**
      * Set the current model. This won't cause an animation, but will still change the stack that is
      * currently visible if the tab switcher is open.
@@ -62,8 +63,8 @@ public interface TabModelSelector {
     /**
      * Convenience function to get the current tab id on the current model.
      *
-     * @return Id of the current tab or {@link Tab#INVALID_TAB_ID} if no tab is selected or the
-     *     model is not initialized.
+     * @return Id of the current tab or {@link Tab#INVALID_TAB_ID} if no tab is active or the model
+     *     is not initialized.
      */
     int getCurrentTabId();
 
@@ -98,13 +99,13 @@ public interface TabModelSelector {
 
     /**
      * @return If the current {@link TabModel} is Incognito branded.
-     * @see {@link Profile#isIncognitoBranded()}
+     * @see Profile#isIncognitoBranded()
      */
     boolean isIncognitoBrandedModelSelected();
 
     /**
      * @return If the current {@link TabModel} is off the record.
-     * @see {@link Profile#isOffTheRecord()}
+     * @see Profile#isOffTheRecord()
      */
     boolean isOffTheRecordModelSelected();
 
@@ -120,7 +121,7 @@ public interface TabModelSelector {
      * @param incognito Whether to open the new tab in incognito mode.
      * @return The newly opened tab.
      */
-    Tab openNewTab(
+    @Nullable Tab openNewTab(
             LoadUrlParams loadUrlParams,
             @TabLaunchType int type,
             @Nullable Tab parent,
@@ -135,10 +136,8 @@ public interface TabModelSelector {
      * getModel(isIncognito).getTabRemover().closeTabs()}.
      *
      * @param tabClosureParams A {@link TabClosureParams} for a single tab.
-     * @param allowDialog Whether to show a tab removal dialog see {@link TabRemover}
-     * @return true if the tab was found and closed.
      */
-    boolean tryCloseTab(TabClosureParams tabClosureParams, boolean allowDialog);
+    void closeTab(TabClosureParams tabClosureParams);
 
     /** Get total tab count across all tab models */
     int getTotalTabCount();
@@ -190,9 +189,19 @@ public interface TabModelSelector {
     boolean isReparentingInProgress();
 
     /**
+     * Silently detaches a tab being reparented across Activity recreation from its model before
+     * insertion into the destination Activity's model. {@link #enterReparentingMode()} must have
+     * been called beforehand.
+     *
+     * @param tab The tab to detach for reparenting.
+     */
+    void detachTabForReparenting(Tab tab);
+
+    /**
      * Subscribe an {@link IncognitoTabModelObserver} to events that the {@link IncognitoTabModel}
-     * in this selector emits.  The model could be observed directly, but observing the
-     * selector allows an observer to subscribe itself before the model is created.
+     * in this selector emits. The model could be observed directly, but observing the selector
+     * allows an observer to subscribe itself before the model is created.
+     *
      * @param incognitoObserver The observer to subscribe.
      */
     void addIncognitoTabModelObserver(IncognitoTabModelObserver incognitoObserver);
@@ -212,46 +221,32 @@ public interface TabModelSelector {
             IncognitoTabModelObserver.IncognitoReauthDialogDelegate incognitoReauthDialogDelegate);
 
     /** Returns the {@link TabModel} for the associated {@link TabStripCollection}. */
-    @Nullable TabModel getTabModelForTabStripCollection(TabStripCollection tabStripCollection);
+    @Nullable TabModel getTabModelForTabStripCollection(
+            JniPtr<TabStripCollection> tabStripCollection);
 
     /**
-     * This method returns a specific {@link TabGroupModelFilter}.
-     *
-     * @param isIncognito Use to indicate which {@link TabGroupModelFilter} to return.
-     * @return A {@link TabGroupModelFilter}. This returns null, if this called before native
-     *     library is initialized.
-     */
-    @Nullable TabGroupModelFilter getTabGroupModelFilter(boolean isIncognito);
-
-    /**
-     * This method adds {@link TabModelObserver} to both {@link TabGroupModelFilter}s. Caches the
-     * observer until {@link TabGroupModelFilter}s are created.
+     * This method adds {@link TabModelObserver} to both {@link TabModel}s. Caches the observer
+     * until {@link TabModel}s are created.
      *
      * @param observer {@link TabModelObserver} to add.
      */
-    void addTabGroupModelFilterObserver(TabModelObserver observer);
+    void addObserverToAllModels(TabModelObserver observer);
 
     /**
-     * This method removes {@link TabModelObserver} from both {@link TabGroupModelFilter}s.
+     * This method removes {@link TabModelObserver} from both {@link TabModel}s.
      *
      * @param observer {@link TabModelObserver} to remove.
      */
-    void removeTabGroupModelFilterObserver(TabModelObserver observer);
-
-    /**
-     * This method returns the current {@link TabGroupModelFilter}.
-     *
-     * @return The current {@link TabGroupModelFilter}. This returns null, if this called before
-     *     native library is initialized.
-     */
-    @Nullable TabGroupModelFilter getCurrentTabGroupModelFilter();
-
-    /** Returns an observable supplier for the current tab model filter. */
-    NullableObservableSupplier<TabGroupModelFilter> getCurrentTabGroupModelFilterSupplier();
-
-    /** Reset the internal filter list to allow initialization again. */
-    void resetTabGroupModelFilterListForTesting(); // IN-TEST
+    void removeObserverFromAllModels(TabModelObserver observer);
 
     /** Destroy all owned {@link TabModel}s and {@link Tab}s referenced by this selector. */
-    void destroy();
+    @TabDestroyStatus
+    int destroy();
+
+    /**
+     * Returns the profile for the selector.
+     *
+     * @param offTheRecord Whether to return the off the record profile.
+     */
+    @Nullable Profile getProfile(boolean offTheRecord);
 }

@@ -8,10 +8,10 @@
 #include <string_view>
 
 #include "base/test/scoped_feature_list.h"
-#include "chrome/browser/private_ai/private_ai_service.h"
 #include "chrome/browser/profiles/profile_test_util.h"
 #include "chrome/test/base/testing_profile.h"
 #include "components/private_ai/features.h"
+#include "components/private_ai/private_ai_service.h"
 #include "content/public/test/browser_task_environment.h"
 #include "testing/gtest/include/gtest/gtest.h"
 
@@ -54,6 +54,13 @@ TEST_F(PrivateAiServiceFactoryTest, ServiceCreationFailsForIncognito) {
   ASSERT_TRUE(otr_profile);
   // Service should be `nullptr` for OTR profiles.
   EXPECT_FALSE(PrivateAiServiceFactory::GetForProfile(otr_profile));
+}
+
+TEST_F(PrivateAiServiceFactoryTest, ServiceCreationFailsForGuest) {
+  TestingProfile::Builder guest_profile_builder;
+  guest_profile_builder.SetGuestSession();
+  std::unique_ptr<TestingProfile> guest_profile = guest_profile_builder.Build();
+  EXPECT_FALSE(PrivateAiServiceFactory::GetForProfile(guest_profile.get()));
 }
 
 class PrivateAiServiceFactoryFeatureDisabledTest

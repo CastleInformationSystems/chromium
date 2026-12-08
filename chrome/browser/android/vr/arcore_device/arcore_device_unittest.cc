@@ -169,7 +169,7 @@ class StubXrJavaCoordinator : public XrJavaCoordinator {
     jmethodID getApplication = env->GetMethodID(
         activityThread, "getApplication", "()Landroid/app/Application;");
     jobject context = env->CallObjectMethod(at, getApplication);
-    return base::android::ScopedJavaLocalRef<jobject>::Adopt(env, context);
+    return jni_zero::AdoptRef(env, context);
   }
 
   base::android::ScopedJavaLocalRef<jobject> GetActivityFrom(
@@ -210,7 +210,7 @@ class StubCompositorFrameSink
   }
 
   // mojom::DisplayPrivate:
-  void SetDisplayVisible(bool visible) override {}
+  void SetDisplayVisible(viz::mojom::DisplayVisibility visibility) override {}
   void Resize(const gfx::Size& size) override {}
   void SetDisplayColorMatrix(const gfx::Transform& color_matrix) override {}
   void SetDisplayColorSpaces(
@@ -256,7 +256,6 @@ class StubCompositorFrameSink
   // mojom::ExternalBeginFrameController implementation.
   void IssueExternalBeginFrame(
       const viz::BeginFrameArgs& args,
-      bool force,
       base::OnceCallback<void(const viz::BeginFrameAck&)> callback) override {
     std::move(callback).Run({args, false});
   }

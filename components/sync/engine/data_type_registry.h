@@ -5,10 +5,10 @@
 #ifndef COMPONENTS_SYNC_ENGINE_DATA_TYPE_REGISTRY_H_
 #define COMPONENTS_SYNC_ENGINE_DATA_TYPE_REGISTRY_H_
 
-#include <map>
 #include <memory>
 #include <vector>
 
+#include "base/containers/flat_map.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
 #include "components/sync/base/data_type.h"
@@ -22,14 +22,15 @@ namespace syncer {
 
 class CancelationSignal;
 class CommitContributor;
-class SyncEncryptionHandler;
+class CustomPassphraseBootstrapToken;
 class DataTypeWorker;
+class RequiredPassphraseVerifier;
 class UpdateHandler;
 
 using UpdateHandlerMap =
-    std::map<DataType, raw_ptr<UpdateHandler, CtnExperimental>>;
+    base::flat_map<DataType, raw_ptr<UpdateHandler, CtnExperimental>>;
 using CommitContributorMap =
-    std::map<DataType, raw_ptr<CommitContributor, CtnExperimental>>;
+    base::flat_map<DataType, raw_ptr<CommitContributor, CtnExperimental>>;
 
 // Keeps track of the sets of active update handlers and commit contributors.
 // Lives on the sync sequence.
@@ -55,11 +56,13 @@ class DataTypeRegistry : public DataTypeConnector,
 
   // Implementation of SyncEncryptionHandler::Observer.
   void OnPassphraseRequired(
-      const KeyDerivationParams& key_derivation_params,
-      const sync_pb::EncryptedData& pending_keys) override;
-  void OnPassphraseAccepted() override;
+      std::unique_ptr<RequiredPassphraseVerifier> verifier) override;
+  void OnPassphraseAccepted(
+      const CustomPassphraseBootstrapToken& bootstrap_token) override;
   void OnTrustedVaultKeyRequired() override;
   void OnTrustedVaultKeyAccepted() override;
+  void OnKeystoreKeysRequired() override;
+  void OnKeystoreKeysAccepted() override;
   void OnEncryptedTypesChanged(DataTypeSet encrypted_types,
                                bool encrypt_everything) override;
   void OnCryptographerStateChanged(Cryptographer* cryptographer,

@@ -19,17 +19,20 @@ namespace {
 
 // Used to log if any audio glitches have been detected during an audio session.
 // Elements in this enum should not be added, deleted or rearranged.
+// LINT.IfChange(AudioGlitchResult)
 enum class AudioGlitchResult {
   kNoGlitches = 0,
   kGlitches = 1,
   kMaxValue = kGlitches
 };
+// LINT.ThenChange(//tools/metrics/histograms/metadata/media/enums.xml:AudioGlitchResult)
 
 }  // namespace
 
 InputGlitchCounter::InputGlitchCounter(
     base::RepeatingCallback<void(const std::string&)> log_callback)
-    : log_callback_(std::move(log_callback)) {
+    : id_(base::UnguessableToken::Create()),
+      log_callback_(std::move(log_callback)) {
   // Reserve one minutes worth of complete samples (assuming 10ms buffers) to
   // hopefully avoid allocating them on the realtime thread.
   complete_samples_.reserve(6);
@@ -61,9 +64,9 @@ InputGlitchCounter::~InputGlitchCounter() {
       "AISW::%s => (number of detected audio glitches: %" PRIu64
       " out of %" PRIu64
       ") "
-      " [this=0x%" PRIXPTR "]",
+      " [id=%s]",
       __func__, global_sample_.dropped_data_count_, write_count_,
-      reinterpret_cast<uintptr_t>(this));
+      id_.ToString().c_str());
   log_callback_.Run(log_string);
 
   if (write_count_ < kSampleInterval) {

@@ -35,6 +35,7 @@
 
 #include "base/gtest_prod_util.h"
 #include "base/time/time.h"
+#include "cc/animation/animation.h"
 #include "third_party/blink/renderer/bindings/core/v8/active_script_wrappable.h"
 #include "third_party/blink/renderer/bindings/core/v8/script_promise.h"
 #include "third_party/blink/renderer/bindings/core/v8/script_promise_property.h"
@@ -42,11 +43,13 @@
 #include "third_party/blink/renderer/bindings/core/v8/v8_replace_state.h"
 #include "third_party/blink/renderer/core/animation/animation_effect.h"
 #include "third_party/blink/renderer/core/animation/animation_effect_owner.h"
+#include "third_party/blink/renderer/core/animation/compositing/specific_compositing_decision.h"
 #include "third_party/blink/renderer/core/animation/compositor_animations.h"
 #include "third_party/blink/renderer/core/animation/timeline_offset.h"
 #include "third_party/blink/renderer/core/core_export.h"
 #include "third_party/blink/renderer/core/dom/dom_exception.h"
 #include "third_party/blink/renderer/core/dom/events/event_target.h"
+#include "third_party/blink/renderer/core/event_target_names.h"
 #include "third_party/blink/renderer/core/execution_context/execution_context_lifecycle_observer.h"
 #include "third_party/blink/renderer/core/style/computed_style_constants.h"
 #include "third_party/blink/renderer/platform/animation/compositor_animation_client.h"
@@ -55,6 +58,7 @@
 #include "third_party/blink/renderer/platform/heap/collection_support/heap_hash_set.h"
 #include "third_party/blink/renderer/platform/heap/garbage_collected.h"
 #include "third_party/blink/renderer/platform/heap/prefinalizer.h"
+#include "third_party/blink/renderer/platform/wtf/casting.h"
 
 namespace blink {
 
@@ -77,8 +81,19 @@ enum class BlinkAnimationType : int {
   kAnimationTypeEnumMax = 6
 };
 
-// Enum indicating why we're calling StartAnimationOnCompositor.
-enum class StartOnCompositorReason { kGeneric, kAnimationTrigger };
+struct CORE_EXPORT AnimationCompositingDecisionState {
+  DISALLOW_NEW();
+
+  void Trace(Visitor* visitor) const { visitor->Trace(specific_reasons); }
+
+  void Reset(bool force_enable_tracing_for_test = false);
+  void ReportHistogramsAndTracing(const Animation&);
+
+  // TODO(crbug.com/521921832): gradually replace with a more granular enum
+  CompositorAnimations::FailureReasons disposition =
+      CompositorAnimations::kUnchecked;
+  Member<CompositingDecisionDetailsMap> specific_reasons;
+};
 
 class CORE_EXPORT Animation : public EventTarget,
                               public ActiveScriptWrappable<Animation>,
@@ -90,6 +105,8 @@ class CORE_EXPORT Animation : public EventTarget,
   USING_PRE_FINALIZER(Animation, Dispose);
 
  public:
+  using CompositingDecisionState = AnimationCompositingDecisionState;
+  using AutoRewind = cc::Animation::AutoRewind;
   // Priority for sorting getAnimation by Animation class, arranged from lowest
   // priority to highest priority as per spec:
   // https://w3.org/TR/web-animations-1/#dom-document-getanimations
@@ -212,7 +229,7 @@ class CORE_EXPORT Animation : public EventTarget,
   void OnActivePhaseStateChange(bool in_active_phase);
 
   bool Limited() const { return Limited(CurrentTimeInternal()); }
-  bool FinishedInternal() const { return finished_; }
+  bool Inactive() const { return inactive_; }
 
   DEFINE_ATTRIBUTE_EVENT_LISTENER(finish, kFinish)
   DEFINE_ATTRIBUTE_EVENT_LISTENER(cancel, kCancel)
@@ -262,8 +279,8 @@ class CORE_EXPORT Animation : public EventTarget,
   const std::optional<TimelineOffset>& GetRangeEndInternal() const {
     return range_end_;
   }
-  void SetRangeStartInternal(const std::optional<TimelineOffset>& range_start);
-  void SetRangeEndInternal(const std::optional<TimelineOffset>& range_end);
+  void SetRangeStartInternal(std::optional<TimelineOffset> range_start);
+  void SetRangeEndInternal(std::optional<TimelineOffset> range_end);
 
   // This method is only called during style update of a CSS animation.
   // Preventing an endpoint from stomping a value set via the rangeStart or
@@ -307,7 +324,7 @@ class CORE_EXPORT Animation : public EventTarget,
   // Pausing via this method is not reflected in the value returned by
   // paused() and must never overlap with pausing via pause().
   // Deprecated: Do not use in new tests.
-  void PauseForTesting(AnimationTimeDelta pause_time);
+  void PauseForTesting(AnimationTimeDelta hold_time);
   void DisableCompositedAnimationForTesting();
 
   // This should only be used for CSS
@@ -340,8 +357,7 @@ class CORE_EXPORT Animation : public EventTarget,
 
   CompositorAnimations::FailureReasons CheckCanStartAnimationOnCompositor(
       const PaintArtifactCompositor* paint_artifact_compositor,
-      StartOnCompositorReason check_reason,
-      PropertyHandleSet* unsupported_properties_for_tracing = nullptr) const;
+      StartOnCompositorReason check_reason);
   void StartAnimationOnCompositor(
       const PaintArtifactCompositor* paint_artifact_compositor,
       StartOnCompositorReason check_reason);
@@ -349,17 +365,30 @@ class CORE_EXPORT Animation : public EventTarget,
   // the influence of the compositor animation trigger attempting to push the
   // animation to the compositor. Returns false otherwise.
   bool StartTriggeredAnimationOnCompositor(
-      const PaintArtifactCompositor* paint_artifact_compositor,
-      bool& pause_keyframe_models);
+      const PaintArtifactCompositor* paint_artifact_compositor);
   void CancelAnimationOnCompositor();
   void RestartAnimationOnCompositor(
       CompositorPendingReason reason =
           CompositorPendingReason::kPendingRestart);
   void CancelIncompatibleAnimationsOnCompositor();
   bool HasActiveAnimationsOnCompositor() const;
-  CompositorAnimations::FailureReasons LastCompositorFailureReason() const {
-    return last_compositor_failure_reasons_;
+  // Returns the *current* compositing decision for this animation, which may be
+  // unchecked (not yet evaluated) or partially checked. Currently this is reset
+  // when the animation is set pending, and fully checked after PreCommit. This
+  // will change as crbug.com/521921835 gets checked in.
+  CompositingDecisionState& GetCompositingDecisionState() {
+    return compositing_decision_;
   }
+
+  // The compositor started playing this animation on the impl thread.
+  // Synchronize to the impl thread start time. This is only called for
+  // triggered[1] animations.
+  // [1] https://drafts.csswg.org/animation-triggers-1/
+  void NotifyAnimationStartedAsync(base::TimeDelta monotonic_time,
+                                   AutoRewind auto_rewind);
+  // The compositor paused this animation on the impl thread.
+  // This is only called for triggered animations.
+  void NotifyAnimationPausedAsync(base::TimeDelta monotonic_time);
 
   void NotifyReady(AnimationTimeDelta ready_time);
   void CommitPendingPlay(AnimationTimeDelta ready_time);
@@ -406,8 +435,6 @@ class CORE_EXPORT Animation : public EventTarget,
     return compositor_state_ &&
            compositor_state_->pending_action == CompositorAction::kCancel;
   }
-  bool CompositorPendingCancelOrEffectChange() const;
-
   // Methods for handling removal and persistence of animations.
   bool IsReplaceable();
   void RemoveReplacedAnimation();
@@ -428,9 +455,9 @@ class CORE_EXPORT Animation : public EventTarget,
 
   bool IsInDisplayLockedSubtree();
 
-  base::TimeDelta ComputeCompositorTimeOffset() const;
+  std::optional<base::TimeDelta> ComputeCompositorHoldTime() const;
 
-  // Updates |compositor_property_animations_have_no_effect_| and marks the
+  // Updates |animation_missing_compositor_elements_| and marks the
   // animation as pending if it changes.
   void MarkPendingIfCompositorPropertyAnimationChanges(
       const PaintArtifactCompositor*);
@@ -497,10 +524,9 @@ class CORE_EXPORT Animation : public EventTarget,
   // Plays an animation. When auto_rewind is enabled, the current time can be
   // adjusted to accommodate reversal of an animation or snapping to an
   // endpoint.
-  enum class AutoRewind { kDisabled, kEnabled };
   void PlayInternal(AutoRewind auto_rewind, ExceptionState& exception_state);
   void PauseInternal(ExceptionState& exception_state);
-  void ReverseInternal(ExceptionState& exception_state);
+  void ReverseInternal(AutoRewind auto_rewind, ExceptionState& exception_state);
 
   void AddTrigger(AnimationTrigger* trigger);
   void RemoveTrigger(AnimationTrigger* trigger);
@@ -542,11 +568,7 @@ class CORE_EXPORT Animation : public EventTarget,
                                  String variable_name,
                                  ExceptionState& exception_state);
 
-  void BeginUpdatingState();
-  void EndUpdatingState();
-
-  CompositorAnimations::FailureReasons
-  CheckCanStartAnimationOnCompositorInternal() const;
+  void CheckCanStartAnimationOnCompositorInternal();
   void CreateCompositorAnimation(std::optional<int> replaced_cc_animation_id);
   void DestroyCompositorAnimation();
   void AttachCompositorTimeline();
@@ -587,14 +609,11 @@ class CORE_EXPORT Animation : public EventTarget,
   // Tracking the state of animations in dev tools.
   void NotifyProbe();
 
-  // Reset the cached value for the status of a possible background color
-  // animation if required. Any time an animation affecting background color
-  // changes we need to reset the flag so that Paint can make a fresh
-  // compositing decision and create a fresh paint worklet image from the
-  // keyframes.
-  // TODO(crbug.com/1310961): Investigate if we need a similar fix for
-  // non-native paint worklets.
-  void UpdateCompositedPaintStatus();
+  // Update the cached value for the status of native paint worklets. Any
+  // time an animation becomes compositor pending that affects one or more
+  // properties animated via native paint worklets, a fresh decision is required
+  // in PrePaint or Paint to determine eligibility to run on the compositor.
+  void UpdateCompositedPaintStatus(CompositorPendingReason reason);
 
   // Updates the start time for a running animation that is linked to a scroll
   // timeline. As the animation is linked to a timeline range, we don't
@@ -618,6 +637,8 @@ class CORE_EXPORT Animation : public EventTarget,
   // Returns the effective zoom for the keyframe effect's target, or 1.f if
   // there is no keyframe effect or no target with computed style.
   float GetKeyframeEffectTargetZoom() const;
+  float RangeOffsetZoom(const std::optional<TimelineOffset>& offset) const;
+  void ApplyZoomToTimelineOffset(std::optional<TimelineOffset>& offset);
 
   String id_;
 
@@ -682,9 +703,11 @@ class CORE_EXPORT Animation : public EventTarget,
   // has changed by means other than the ordinary progression of time
   bool outdated_;
 
-  // Indicates the animation is no longer active. Cancelled animation is marked
-  // as finished_.
-  bool finished_;
+  // Indicates the animation is no longer active. An animation in the idle state
+  // or a finished animation with a monotonic timeline, does not require
+  // animation updates.
+  bool inactive_;
+
   // Indicates finish notification has been handled.
   bool committed_finish_notification_;
   // Holds a 'finished' event queued for asynchronous dispatch via the
@@ -761,6 +784,10 @@ class CORE_EXPORT Animation : public EventTarget,
     Member<Animation> animation_;
   };
 
+  // The most recent/in progress compositing decision. Used to determine
+  // how/whether an animation can be optimized.
+  CompositingDecisionState compositing_decision_;
+
   // This mirrors the known compositor state. It is created when a compositor
   // animation is started. Updated once the start time is known and each time
   // modifications are pushed to the compositor.
@@ -769,8 +796,6 @@ class CORE_EXPORT Animation : public EventTarget,
   int compositor_group_;
 
   Member<CompositorAnimationHolder> compositor_animation_;
-
-  CompositorAnimations::FailureReasons last_compositor_failure_reasons_;
 
   bool effect_suppressed_;
 
@@ -784,8 +809,10 @@ class CORE_EXPORT Animation : public EventTarget,
   // to being optimized out on the compositor. Updated in |Animation::PreCommit|
   // and |MarkPendingIfCompositorPropertyAnimationChanges|.
   bool compositor_property_animations_have_no_effect_;
-  // True if the only reason for not running the animation on the compositor is
-  // that the animation would have no effect. Updated in |Animation::PreCommit|.
+  // True if the animation doesn't need to tick on the main thread because it
+  // has no visible change: either that's the only reason for not running it on
+  // the compositor, or none of its values can change while it's in play.
+  // Updated in |Animation::PreCommit|.
   bool animation_has_no_effect_;
   // True is we have paused this animation in anticipation of a future trigger
   // event.
@@ -804,6 +831,15 @@ class CORE_EXPORT Animation : public EventTarget,
   FRIEND_TEST_ALL_PREFIXES(CSSAnimationsTriggerTest, ChangeTriggerAttachments);
   FRIEND_TEST_ALL_PREFIXES(CSSAnimationsTriggerTest,
                            SameTriggerNameDifferentSource);
+  FRIEND_TEST_ALL_PREFIXES(ScriptedTimelineTriggerTest,
+                           ForbidScriptDuringActivation);
+};
+
+template <>
+struct DowncastTraits<Animation> {
+  static bool AllowFrom(const EventTarget& event_target) {
+    return event_target.InterfaceName() == event_target_names::kAnimation;
+  }
 };
 
 }  // namespace blink

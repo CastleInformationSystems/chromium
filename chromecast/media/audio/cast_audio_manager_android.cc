@@ -10,7 +10,7 @@
 #include "base/logging.h"
 #include "base/task/single_thread_task_runner.h"
 #include "chromecast/media/audio/audio_buildflags.h"
-#include "chromecast/media/audio/cast_audio_input_stream.h"
+
 #include "chromecast/media/audio/cast_audio_output_stream.h"
 #include "chromecast/media/audio/cast_audio_output_utils.h"
 #include "media/audio/android/audio_track_output_stream.h"
@@ -25,10 +25,7 @@ namespace {
 const int kDefaultSampleRate = 48000;
 const int kDefaultInputBufferSize = 1024;
 
-#if BUILDFLAG(ENABLE_AUDIO_CAPTURE_SERVICE)
-const int kCommunicationsSampleRate = 16000;
-const int kCommunicationsInputBufferSize = 160;  // 10 ms.
-#endif  // BUILDFLAG(ENABLE_AUDIO_CAPTURE_SERVICE)
+
 
 bool ShouldUseCastAudioOutputStream(bool is_audio_app,
                                     bool is_group,
@@ -54,33 +51,19 @@ CastAudioManagerAndroid::CastAudioManagerAndroid(
 CastAudioManagerAndroid::~CastAudioManagerAndroid() = default;
 
 bool CastAudioManagerAndroid::HasAudioInputDevices() {
-#if BUILDFLAG(ENABLE_AUDIO_CAPTURE_SERVICE)
-  return true;
-#else
   return false;
-#endif  // BUILDFLAG(ENABLE_AUDIO_CAPTURE_SERVICE)
 }
 
-void CastAudioManagerAndroid::GetAudioInputDeviceNames(
+bool CastAudioManagerAndroid::GetAudioInputDeviceNames(
     ::media::AudioDeviceNames* device_names) {
-  DCHECK(device_names->empty());
-#if BUILDFLAG(ENABLE_AUDIO_CAPTURE_SERVICE)
-  device_names->push_back(::media::AudioDeviceName::CreateCommunications());
-#else
+  CHECK(device_names->empty(), base::NotFatalUntil::M163);
   LOG(WARNING) << "No support for input audio devices";
-#endif  // BUILDFLAG(ENABLE_AUDIO_CAPTURE_SERVICE)
+  return true;
 }
 
 ::media::AudioParameters CastAudioManagerAndroid::GetInputStreamParameters(
     const std::string& device_id) {
-#if BUILDFLAG(ENABLE_AUDIO_CAPTURE_SERVICE)
-  if (device_id == ::media::AudioDeviceDescription::kCommunicationsDeviceId) {
-    return ::media::AudioParameters(::media::AudioParameters::AUDIO_PCM_LINEAR,
-                                    ::media::CHANNEL_LAYOUT_MONO,
-                                    kCommunicationsSampleRate,
-                                    kCommunicationsInputBufferSize);
-  }
-#endif  // BUILDFLAG(ENABLE_AUDIO_CAPTURE_SERVICE)
+
   LOG(WARNING) << "No support for input audio devices";
   // Need to send a valid AudioParameters object even when it will be unused.
   return ::media::AudioParameters(
@@ -93,11 +76,7 @@ void CastAudioManagerAndroid::GetAudioInputDeviceNames(
     const ::media::AudioParameters& params,
     const std::string& device_id,
     const ::media::AudioManager::LogCallback& log_callback) {
-#if BUILDFLAG(ENABLE_AUDIO_CAPTURE_SERVICE)
-  if (device_id == ::media::AudioDeviceDescription::kCommunicationsDeviceId) {
-    return new CastAudioInputStream(this, params, device_id);
-  }
-#endif  // BUILDFLAG(ENABLE_AUDIO_CAPTURE_SERVICE)
+
   LOG(WARNING) << "No support for input audio devices";
   return nullptr;
 }
@@ -106,30 +85,28 @@ void CastAudioManagerAndroid::GetAudioInputDeviceNames(
     const ::media::AudioParameters& params,
     const std::string& device_id,
     const ::media::AudioManager::LogCallback& log_callback) {
-#if BUILDFLAG(ENABLE_AUDIO_CAPTURE_SERVICE)
-  if (device_id == ::media::AudioDeviceDescription::kCommunicationsDeviceId) {
-    return new CastAudioInputStream(this, params, device_id);
-  }
-#endif  // BUILDFLAG(ENABLE_AUDIO_CAPTURE_SERVICE)
+
   LOG(WARNING) << "No support for input audio devices";
   return nullptr;
 }
 
-void CastAudioManagerAndroid::GetAudioOutputDeviceNames(
+bool CastAudioManagerAndroid::GetAudioOutputDeviceNames(
     ::media::AudioDeviceNames* device_names) {
-  DCHECK(device_names->empty());
-  DCHECK(HasAudioOutputDevices());
+  CHECK(device_names->empty(), base::NotFatalUntil::M163);
+  CHECK(HasAudioOutputDevices(), base::NotFatalUntil::M163);
 
   // Default device name is added inside AudioManagerAndroid.
-  ::media::AudioManagerAndroid::GetAudioOutputDeviceNames(device_names);
-
+  bool success =
+      ::media::AudioManagerAndroid::GetAudioOutputDeviceNames(device_names);
   device_names->push_back(::media::AudioDeviceName::CreateCommunications());
+  return success;
 }
 
 ::media::AudioOutputStream* CastAudioManagerAndroid::MakeLinearOutputStream(
     const ::media::AudioParameters& params,
     const ::media::AudioManager::LogCallback& log_callback) {
-  DCHECK_EQ(::media::AudioParameters::AUDIO_PCM_LINEAR, params.format());
+  CHECK_EQ(::media::AudioParameters::AUDIO_PCM_LINEAR, params.format(),
+           base::NotFatalUntil::M163);
   // MakeLinearOutputStream is only used on Windows. In this case, we cannot get
   // a valid session id based on kDefaultDeviceId. Therefore we cannot know
   // whether it is an audio only session.
@@ -137,8 +114,7 @@ void CastAudioManagerAndroid::GetAudioOutputDeviceNames(
                                      false /* is_group */, params)) {
     LOG(WARNING) << __func__ << ": Cannot get valid session_id.";
     return new CastAudioOutputStream(
-        &helper_, params, ::media::AudioDeviceDescription::kDefaultDeviceId,
-        false /* use_mixer_service */);
+        &helper_, params, ::media::AudioDeviceDescription::kDefaultDeviceId);
   }
 
   return ::media::AudioManagerAndroid::MakeLinearOutputStream(params,
@@ -149,7 +125,8 @@ void CastAudioManagerAndroid::GetAudioOutputDeviceNames(
     const ::media::AudioParameters& params,
     const std::string& device_id_or_group_id,
     const ::media::AudioManager::LogCallback& log_callback) {
-  DCHECK_EQ(::media::AudioParameters::AUDIO_PCM_LOW_LATENCY, params.format());
+  CHECK_EQ(::media::AudioParameters::AUDIO_PCM_LOW_LATENCY, params.format(),
+           base::NotFatalUntil::M163);
   std::string session_id =
       helper_.GetSessionId(GetGroupId(device_id_or_group_id));
   bool is_audio_app = helper_.IsAudioOnlySession(session_id);
@@ -159,8 +136,7 @@ void CastAudioManagerAndroid::GetAudioOutputDeviceNames(
         &helper_, params,
         device_id_or_group_id.empty()
             ? ::media::AudioDeviceDescription::kDefaultDeviceId
-            : device_id_or_group_id,
-        false /* use_mixer_service */);
+            : device_id_or_group_id);
   }
 
   return ::media::AudioManagerAndroid::MakeLowLatencyOutputStream(
@@ -171,7 +147,7 @@ void CastAudioManagerAndroid::GetAudioOutputDeviceNames(
     const ::media::AudioParameters& params,
     const std::string& device_id,
     const ::media::AudioManager::LogCallback& log_callback) {
-  DCHECK(params.IsBitstreamFormat());
+  CHECK(params.IsBitstreamFormat(), base::NotFatalUntil::M163);
   return new ::media::AudioTrackOutputStream(this, params);
 }
 

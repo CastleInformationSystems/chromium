@@ -21,15 +21,16 @@
 #include "chrome/browser/content_settings/host_content_settings_map_factory.h"
 #include "chrome/browser/hid/hid_policy_allowed_devices.h"
 #include "chrome/browser/hid/hid_policy_allowed_devices_factory.h"
-#include "chrome/browser/hid/web_view_chooser_context.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/grit/generated_resources.h"
 #include "components/content_settings/core/common/content_settings.h"
 #include "components/content_settings/core/common/content_settings_types.h"
 #include "content/public/browser/device_service.h"
+#include "content/public/common/content_features.h"
 #include "extensions/buildflags/buildflags.h"
 #include "services/device/public/cpp/device_features.h"
 #include "services/device/public/cpp/hid/hid_blocklist.h"
+#include "third_party/blink/public/common/features.h"
 #include "ui/base/l10n/l10n_util.h"
 #include "url/origin.h"
 
@@ -38,11 +39,11 @@
 #include "components/user_manager/user.h"
 #endif  // BUILDFLAG(IS_CHROMEOS)
 
-#if BUILDFLAG(ENABLE_EXTENSIONS)
+#if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
 #include "base/containers/fixed_flat_set.h"
 #include "chrome/browser/hid/hid_common.h"
 #include "extensions/common/constants.h"
-#endif  // BUILDFLAG(ENABLE_EXTENSIONS)
+#endif  // BUILDFLAG(ENABLE_EXTENSIONS_CORE)
 
 namespace {
 
@@ -66,7 +67,7 @@ base::DictValue VendorAndProductIdsToValue(uint16_t vendor_id,
                  IDS_HID_POLICY_DESCRIPTION_FOR_VENDOR_ID_AND_PRODUCT_ID,
                  base::ASCIIToUTF16(base::StringPrintf("%04X", vendor_id)),
                  base::ASCIIToUTF16(base::StringPrintf("%04X", product_id))));
-  DCHECK(IsPolicyGrantedObject(object));
+  CHECK(IsPolicyGrantedObject(object), base::NotFatalUntil::M161);
   return object;
 }
 
@@ -76,7 +77,7 @@ base::DictValue VendorIdToValue(uint16_t vendor_id) {
              l10n_util::GetStringFUTF16(
                  IDS_HID_POLICY_DESCRIPTION_FOR_VENDOR_ID,
                  base::ASCIIToUTF16(base::StringPrintf("%04X", vendor_id))));
-  DCHECK(IsPolicyGrantedObject(object));
+  CHECK(IsPolicyGrantedObject(object), base::NotFatalUntil::M161);
   return object;
 }
 
@@ -87,7 +88,7 @@ base::DictValue UsagePageAndUsageToValue(uint16_t usage_page, uint16_t usage) {
                  IDS_HID_POLICY_DESCRIPTION_FOR_USAGE_AND_USAGE_PAGE,
                  base::ASCIIToUTF16(base::StringPrintf("%04X", usage)),
                  base::ASCIIToUTF16(base::StringPrintf("%04X", usage_page))));
-  DCHECK(IsPolicyGrantedObject(object));
+  CHECK(IsPolicyGrantedObject(object), base::NotFatalUntil::M161);
   return object;
 }
 
@@ -97,7 +98,7 @@ base::DictValue UsagePageToValue(uint16_t usage_page) {
              l10n_util::GetStringFUTF16(
                  IDS_HID_POLICY_DESCRIPTION_FOR_USAGE_PAGE,
                  base::ASCIIToUTF16(base::StringPrintf("%04X", usage_page))));
-  DCHECK(IsPolicyGrantedObject(object));
+  CHECK(IsPolicyGrantedObject(object), base::NotFatalUntil::M161);
   return object;
 }
 
@@ -120,7 +121,7 @@ HidChooserContext::HidChooserContext(Profile* profile)
           ContentSettingsType::HID_CHOOSER_DATA,
           HostContentSettingsMapFactory::GetForProfile(profile)),
       profile_(profile) {
-  DCHECK(profile_);
+  CHECK(profile_, base::NotFatalUntil::M161);
 }
 
 HidChooserContext::~HidChooserContext() {
@@ -128,10 +129,13 @@ HidChooserContext::~HidChooserContext() {
   // Observers must remove themselves from the observer lists.
   for (auto& observer : device_observer_list_) {
     observer.OnHidChooserContextShutdown();
-    DCHECK(!device_observer_list_.HasObserver(&observer));
+    CHECK(!device_observer_list_.HasObserver(&observer),
+          base::NotFatalUntil::M161);
   }
+#if BUILDFLAG(ENABLE_EXTENSIONS)
   web_view_chooser_context_.OnHidChooserContextShutdown();
-  DCHECK(permission_observer_list_.empty());
+#endif  // BUILDFLAG(ENABLE_EXTENSIONS)
+  CHECK(permission_observer_list_.empty(), base::NotFatalUntil::M161);
 }
 
 // static
@@ -153,7 +157,7 @@ base::DictValue HidChooserContext::DeviceInfoToValue(
     // and must be granted again each time the device is connected.
     value.Set(kHidGuidKey, device.guid);
   }
-  DCHECK(!IsPolicyGrantedObject(value));
+  CHECK(!IsPolicyGrantedObject(value), base::NotFatalUntil::M161);
   return value;
 }
 
@@ -178,7 +182,7 @@ bool HidChooserContext::CanStorePersistentEntry(
 std::u16string HidChooserContext::GetObjectDisplayName(
     const base::DictValue& object) {
   const std::string* name = object.FindString(kHidDeviceNameKey);
-  DCHECK(name);
+  CHECK(name, base::NotFatalUntil::M161);
   return base::UTF8ToUTF16(*name);
 }
 
@@ -231,7 +235,7 @@ HidChooserContext::GetGrantedObjects(const url::Origin& origin) {
         // always be called after device initialization in HidChooserController
         // which always returns after the device list initialization in this
         // class.
-        DCHECK(devices_.contains(guid));
+        CHECK(devices_.contains(guid), base::NotFatalUntil::M161);
         objects.push_back(std::make_unique<Object>(
             origin, DeviceInfoToValue(*devices_[guid]),
             content_settings::SettingSource::kUser, IsOffTheRecord()));
@@ -308,7 +312,7 @@ HidChooserContext::GetAllGrantedObjects() {
       continue;
 
     for (const auto& guid : map_entry.second) {
-      DCHECK(devices_.contains(guid));
+      CHECK(devices_.contains(guid), base::NotFatalUntil::M161);
       objects.push_back(
           std::make_unique<Object>(origin, DeviceInfoToValue(*devices_[guid]),
                                    SettingSource::kUser, IsOffTheRecord()));
@@ -378,7 +382,7 @@ void HidChooserContext::RevokeObjectPermission(const url::Origin& origin,
   if (it != ephemeral_devices_.end()) {
     std::set<std::string>& devices = it->second;
 
-    DCHECK(IsValidObject(object));
+    CHECK(IsValidObject(object), base::NotFatalUntil::M161);
     devices.erase(*guid);
     if (devices.empty())
       ephemeral_devices_.erase(it);
@@ -388,14 +392,42 @@ void HidChooserContext::RevokeObjectPermission(const url::Origin& origin,
   // TODO(crbug.com/40627829): Record UMA (WEBHID_PERMISSION_REVOKED_EPHEMERAL).
 }
 
+std::vector<url::Origin> HidChooserContext::RevokeEphemeralPermissions(
+    const ContentSettingsPattern& primary_pattern,
+    bool unconditional) {
+  std::vector<url::Origin> revoked_origins;
+  std::erase_if(ephemeral_devices_, [&](const auto& entry) {
+    const auto& [origin, devices] = entry;
+    if (primary_pattern.Matches(origin.GetURL()) &&
+        (unconditional || !CanRequestObjectPermission(origin))) {
+      revoked_origins.push_back(origin);
+      return true;
+    }
+    return false;
+  });
+#if BUILDFLAG(ENABLE_EXTENSIONS)
+  std::vector<url::Origin> revoked_web_view_origins =
+      web_view_chooser_context_.RevokeEphemeralPermissions(primary_pattern,
+                                                           unconditional);
+  revoked_origins.insert(revoked_origins.end(),
+                         revoked_web_view_origins.begin(),
+                         revoked_web_view_origins.end());
+#endif  // BUILDFLAG(ENABLE_EXTENSIONS)
+  return revoked_origins;
+}
+
 void HidChooserContext::GrantDevicePermission(
     const url::Origin& origin,
     const device::mojom::HidDeviceInfo& device,
     const std::optional<url::Origin>& embedding_origin_of_web_view) {
   if (embedding_origin_of_web_view) {
+#if BUILDFLAG(ENABLE_EXTENSIONS)
     web_view_chooser_context_.GrantDevicePermission(
         origin, *embedding_origin_of_web_view, device);
     return;
+#else
+    NOTREACHED();
+#endif  // BUILDFLAG(ENABLE_EXTENSIONS)
   }
   if (CanStorePersistentEntry(device)) {
     GrantObjectPermission(origin, DeviceInfoToValue(device));
@@ -410,9 +442,13 @@ void HidChooserContext::RevokeDevicePermission(
     const device::mojom::HidDeviceInfo& device,
     const std::optional<url::Origin>& embedding_origin_of_web_view) {
   if (embedding_origin_of_web_view) {
+#if BUILDFLAG(ENABLE_EXTENSIONS)
     web_view_chooser_context_.RevokeDevicePermission(
         origin, *embedding_origin_of_web_view, device);
     return;
+#else
+    NOTREACHED();
+#endif  // BUILDFLAG(ENABLE_EXTENSIONS)
   }
   if (CanStorePersistentEntry(device)) {
     RevokePersistentDevicePermission(origin, device);
@@ -427,7 +463,7 @@ void HidChooserContext::RevokePersistentDevicePermission(
   std::vector<std::unique_ptr<Object>> object_list = GetGrantedObjects(origin);
   for (const auto& object : object_list) {
     const base::DictValue& device_value = object->value;
-    DCHECK(IsValidObject(device_value));
+    CHECK(IsValidObject(device_value), base::NotFatalUntil::M161);
 
     const auto* serial_number = device_value.FindString(kHidSerialNumberKey);
     if (device.vendor_id == *device_value.FindInt(kHidVendorIdKey) &&
@@ -471,17 +507,19 @@ bool HidChooserContext::HasDevicePermission(
     bool is_device_protected_due_to_fido = std::ranges::contains(
         device.collections, device::mojom::kPageFido,
         [](const auto& c) { return c->usage->usage_page; });
+#if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
     if (base::FeatureList::IsEnabled(
             features::kSecurityKeyHidInterfacesAreFido) &&
         IsKnownSecurityKey(device)) {
       is_device_protected_due_to_fido = true;
     }
+#endif  // BUILDFLAG(ENABLE_EXTENSIONS_CORE)
     if (!is_device_protected_due_to_fido || !IsFidoAllowedForOrigin(origin)) {
       return false;
     }
   }
 
-  if (CanApplyPolicy() &&
+  if (CanApplyPolicy() && !embedding_origin_of_web_view &&
       HidPolicyAllowedDevicesFactory::GetForProfile(profile_)
           ->HasDevicePermission(origin, device)) {
     return true;
@@ -491,8 +529,12 @@ bool HidChooserContext::HasDevicePermission(
     return false;
 
   if (embedding_origin_of_web_view) {
+#if BUILDFLAG(ENABLE_EXTENSIONS)
     return web_view_chooser_context_.HasDevicePermission(
         origin, *embedding_origin_of_web_view, device);
+#else
+    NOTREACHED();
+#endif  // BUILDFLAG(ENABLE_EXTENSIONS)
   }
 
   auto it = ephemeral_devices_.find(origin);
@@ -505,7 +547,7 @@ bool HidChooserContext::HasDevicePermission(
     const base::DictValue& device_value = object->value;
 
     // Objects provided by the parent class can be assumed valid.
-    DCHECK(IsValidObject(device_value));
+    CHECK(IsValidObject(device_value), base::NotFatalUntil::M161);
 
     if (device.vendor_id != *device_value.FindInt(kHidVendorIdKey) ||
         device.product_id != *device_value.FindInt(kHidProductIdKey)) {
@@ -520,12 +562,19 @@ bool HidChooserContext::HasDevicePermission(
 }
 
 bool HidChooserContext::IsFidoAllowedForOrigin(const url::Origin& origin) {
-#if BUILDFLAG(ENABLE_EXTENSIONS)
+#if BUILDFLAG(ENABLE_EXTENSIONS_CORE)
+#if BUILDFLAG(ENABLE_DESKTOP_ANDROID_EXTENSIONS)
+  if (!base::FeatureList::IsEnabled(blink::features::kWebHID) ||
+      !base::FeatureList::IsEnabled(
+          features::kWebHidOnDesktopAndroidServiceWorkers)) {
+    return false;
+  }
+#endif  // BUILDFLAG(ENABLE_DESKTOP_ANDROID_EXTENSIONS)
   if (origin.scheme() == extensions::kExtensionScheme &&
       kPrivilegedFidoExtensionIds.contains(origin.host())) {
     return true;
   }
-#endif  // BUILDFLAG(ENABLE_EXTENSIONS)
+#endif  // BUILDFLAG(ENABLE_EXTENSIONS_CORE)
 
   return false;
 }
@@ -563,6 +612,8 @@ void HidChooserContext::GetDevices(
 
 const device::mojom::HidDeviceInfo* HidChooserContext::GetDeviceInfo(
     const std::string& guid) {
+  // TODO(crbug.com/585692111): CHECK-exclusion: Convert to a CHECK once we are
+  // confident it won't be triggered.
   DCHECK(is_initialized_);
   auto it = devices_.find(guid);
   return it == devices_.end() ? nullptr : it->second.get();
@@ -589,8 +640,8 @@ void HidChooserContext::SetHidManagerForTesting(
 void HidChooserContext::OnHidManagerInitializedForTesting(
     device::mojom::HidManager::GetDevicesCallback callback,
     std::vector<device::mojom::HidDeviceInfoPtr> devices) {
-  DCHECK(devices.empty());
-  DCHECK(pending_get_devices_requests_.empty());
+  CHECK(devices.empty(), base::NotFatalUntil::M161);
+  CHECK(pending_get_devices_requests_.empty(), base::NotFatalUntil::M161);
   is_initialized_ = true;
   std::move(callback).Run({});
 }
@@ -609,12 +660,12 @@ base::WeakPtr<HidChooserContext> HidChooserContext::AsWeakPtr() {
 }
 
 void HidChooserContext::Shutdown() {
-  FlushScheduledSaveSettingsCalls();
   permissions::ObjectPermissionContextBase::Shutdown();
+  FlushScheduledSaveSettingsCalls();
 }
 
 void HidChooserContext::DeviceAdded(device::mojom::HidDeviceInfoPtr device) {
-  DCHECK(device);
+  CHECK(device, base::NotFatalUntil::M161);
 
   // Update the device list.
   if (!devices_.contains(device->guid)) {
@@ -627,8 +678,8 @@ void HidChooserContext::DeviceAdded(device::mojom::HidDeviceInfoPtr device) {
 }
 
 void HidChooserContext::DeviceRemoved(device::mojom::HidDeviceInfoPtr device) {
-  DCHECK(device);
-  DCHECK(devices_.contains(device->guid));
+  CHECK(device, base::NotFatalUntil::M161);
+  CHECK(devices_.contains(device->guid), base::NotFatalUntil::M161);
 
   // Update the device list.
   devices_.erase(device->guid);
@@ -661,8 +712,8 @@ void HidChooserContext::DeviceRemoved(device::mojom::HidDeviceInfoPtr device) {
 }
 
 void HidChooserContext::DeviceChanged(device::mojom::HidDeviceInfoPtr device) {
-  DCHECK(device);
-  DCHECK(devices_.contains(device->guid));
+  CHECK(device, base::NotFatalUntil::M161);
+  CHECK(devices_.contains(device->guid), base::NotFatalUntil::M161);
 
   // Update the device list.
   devices_[device->guid] = device->Clone();
@@ -740,7 +791,7 @@ void HidChooserContext::OnHidManagerConnectionError() {
 bool HidChooserContext::CanApplyPolicy() {
 #if BUILDFLAG(IS_CHROMEOS)
   auto* profile_helper = ash::ProfileHelper::Get();
-  DCHECK(profile_helper);
+  CHECK(profile_helper, base::NotFatalUntil::M161);
   user_manager::User* user = profile_helper->GetUserByProfile(profile_);
   return !user || user->IsAffiliated();
 #else

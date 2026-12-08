@@ -4,6 +4,8 @@
 
 #include "chrome/enterprise_companion/installer.h"
 
+#include <shlobj.h>
+
 #include <memory>
 #include <optional>
 #include <string>
@@ -47,7 +49,7 @@ bool WaitForFileWritable(const base::FilePath& path) {
   base::TimeTicks next_logging_time = base::TimeTicks::Now() + kLoggingInterval;
   base::TimeTicks deadline = base::TimeTicks::Now() + kMaxWait;
   while (base::TimeTicks::Now() < deadline) {
-    // The file is writeable if it can be opened for exclusive write access or
+    // The file is writable if it can be opened for exclusive write access or
     // if it does not exist.
     if (base::File file(path, base::File::FLAG_OPEN | base::File::FLAG_WRITE |
                                   base::File::FLAG_WIN_EXCLUSIVE_WRITE |
@@ -69,15 +71,6 @@ bool WaitForFileWritable(const base::FilePath& path) {
 
 }  // namespace
 
-const wchar_t kAppRegKey[] = L"Software\\" COMPANY_SHORTNAME_STRING
-                             "\\Update\\Clients\\" ENTERPRISE_COMPANION_APPID;
-const wchar_t kRegValuePV[] = L"pv";
-const wchar_t kRegValueName[] = L"name";
-
-#if ENTERPRISE_COMPANION_USE_ICU_DATA_FILE
-const wchar_t kIcuDataFileName[] = L"icudtl.dat";
-#endif
-
 bool Install() {
   base::FilePath source_exe_path;
   if (!base::PathService::Get(base::FILE_EXE, &source_exe_path)) {
@@ -92,7 +85,11 @@ bool Install() {
   }
 
   base::ScopedTempDir temp_dir;
-  if (!temp_dir.CreateUniqueTempDir()) {
+  base::FilePath system_temp;
+  if (::IsUserAnAdmin()
+          ? !base::PathService::Get(base::DIR_SYSTEM_TEMP, &system_temp) ||
+                !temp_dir.CreateUniqueTempDirUnderPath(system_temp)
+          : !temp_dir.CreateUniqueTempDir()) {
     VLOG(1) << "Failed to create temporary directory.";
     return false;
   }

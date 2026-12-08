@@ -7,6 +7,9 @@
 
 #import <Foundation/Foundation.h>
 
+#import <vector>
+
+struct DriveItem;
 @class DriveFilePickerMediator;
 
 // Handles the browsing and searching a drive folder.
@@ -38,9 +41,13 @@
 - (void)mediator:(DriveFilePickerMediator*)mediator
     didAllowDismiss:(BOOL)allowDismiss;
 
-// Called when the mediator has actives or stops the search.
+// Called when the mediator picked Drive items (only in Composebox mode).
 - (void)mediator:(DriveFilePickerMediator*)mediator
-    didActivateSearch:(BOOL)searchActivated;
+    didPickDriveItems:(const std::vector<DriveItem>&)driveItems;
+
+// Called when the mediator reaches or tries to exceed the attachment limit (in
+// Composebox mode).
+- (void)mediatorDidReachAttachmentLimit:(DriveFilePickerMediator*)mediator;
 
 @end
 

@@ -28,7 +28,6 @@
 #include "media/base/mock_media_log.h"
 #include "media/base/test_helpers.h"
 #include "media/base/timestamp_constants.h"
-#include "media/base/webvtt_util.h"
 #include "media/filters/source_buffer_range.h"
 #include "testing/gtest/include/gtest/gtest.h"
 
@@ -55,13 +54,13 @@ static std::array<const uint8_t, 1> kDataB = {0x33};
 
 // Matchers for verifying common media log entry strings.
 MATCHER_P(ContainsTrackBufferExhaustionSkipLog, skip_milliseconds, "") {
-  return CONTAINS_STRING(arg,
-                         "Media append that overlapped current playback "
-                         "position may cause time gap in playing VIDEO stream "
-                         "because the next keyframe is " +
-                             base::NumberToString(skip_milliseconds) +
-                             "ms beyond last overlapped frame. Media may "
-                             "appear temporarily frozen.");
+  return arg.contains(
+      "Media append that overlapped current playback "
+      "position may cause time gap in playing VIDEO stream "
+      "because the next keyframe is " +
+      base::NumberToString(skip_milliseconds) +
+      "ms beyond last overlapped frame. Media may "
+      "appear temporarily frozen.");
 }
 
 #define EXPECT_STATUS_FOR_STREAM_OP(status_suffix, operation) \
@@ -355,18 +354,17 @@ class SourceBufferStreamTest : public testing::Test {
       }
 
       // Check duration if expected timestamp contains it.
-      if (timestamps[i].find('D') != std::string::npos) {
+      if (timestamps[i].contains('D')) {
         ss << "D" << buffer->duration().InMilliseconds();
       }
 
       // Check duration estimation if expected timestamp contains it.
-      if (timestamps[i].find('E') != std::string::npos &&
-          buffer->is_duration_estimated()) {
+      if (timestamps[i].contains('E') && buffer->is_duration_estimated()) {
         ss << "E";
       }
 
       // Handle preroll buffers.
-      if (base::EndsWith(timestamps[i], "P", base::CompareCase::SENSITIVE)) {
+      if (timestamps[i].ends_with("P")) {
         ASSERT_TRUE(buffer->is_key_frame());
         scoped_refptr<StreamParserBuffer> preroll_buffer;
         preroll_buffer.swap(buffer);
@@ -553,20 +551,20 @@ class SourceBufferStreamTest : public testing::Test {
       bool has_preroll = false;
       bool is_duration_estimated = false;
 
-      if (base::EndsWith(timestamps[i], "K", base::CompareCase::SENSITIVE)) {
+      if (timestamps[i].ends_with("K")) {
         is_keyframe = true;
         // Remove the "K" off of the token.
         timestamps[i] = timestamps[i].substr(0, timestamps[i].length() - 1);
       }
       // Handle preroll buffers.
-      if (base::EndsWith(timestamps[i], "P", base::CompareCase::SENSITIVE)) {
+      if (timestamps[i].ends_with("P")) {
         is_keyframe = true;
         has_preroll = true;
         // Remove the "P" off of the token.
         timestamps[i] = timestamps[i].substr(0, timestamps[i].length() - 1);
       }
 
-      if (base::EndsWith(timestamps[i], "E", base::CompareCase::SENSITIVE)) {
+      if (timestamps[i].ends_with("E")) {
         is_duration_estimated = true;
         // Remove the "E" off of the token.
         timestamps[i] = timestamps[i].substr(0, timestamps[i].length() - 1);
@@ -576,7 +574,7 @@ class SourceBufferStreamTest : public testing::Test {
       size_t duration_pos = timestamps[i].find('D');
       if (duration_pos != std::string::npos) {
         bool is_duration_us = false;  // Default to millisecond interpretation.
-        if (base::EndsWith(timestamps[i], "u", base::CompareCase::SENSITIVE)) {
+        if (timestamps[i].ends_with("u")) {
           is_duration_us = true;
           timestamps[i] = timestamps[i].substr(0, timestamps[i].length() - 1);
         }
@@ -602,8 +600,7 @@ class SourceBufferStreamTest : public testing::Test {
         int us = 0;
         bool is_us = false;  // Default to millisecond interpretation.
 
-        if (base::EndsWith(buffer_timestamp_strings[j], "u",
-                           base::CompareCase::SENSITIVE)) {
+        if (buffer_timestamp_strings[j].ends_with("u")) {
           is_us = true;
           buffer_timestamp_strings[j] = buffer_timestamp_strings[j].substr(
               0, buffer_timestamp_strings[j].length() - 1);
@@ -4588,6 +4585,28 @@ TEST_F(SourceBufferStreamTest, Audio_Opus_SeekToJustBeforeRangeStart) {
   CheckNoNextBuffer();
 }
 
+TEST_F(SourceBufferStreamTest, Video_KeepDuplicateZeroDurationBuffers) {
+  Seek(0);
+  NewCodedFrameGroupAppend("497D0K 497D0K 497D0K");
+  CheckExpectedRangesByTimestamp("{ [497000,497001) }",
+                                 TimeGranularity::kMicrosecond);
+  CheckExpectedBuffers("497000K 497000K 497000K",
+                       TimeGranularity::kMicrosecond);
+  CheckNoNextBuffer();
+}
+
+TEST_F(SourceBufferStreamTest, Video_AccumulateDuplicateZeroDurationBuffers) {
+  Seek(0);
+  NewCodedFrameGroupAppend("497D0K");
+  CheckExpectedRangesByTimestamp("{ [497000,497001) }",
+                                 TimeGranularity::kMicrosecond);
+  AppendBuffers("497D0K");
+  CheckExpectedRangesByTimestamp("{ [497000,497001) }",
+                                 TimeGranularity::kMicrosecond);
+  CheckExpectedBuffers("497000K 497000K", TimeGranularity::kMicrosecond);
+  CheckNoNextBuffer();
+}
+
 TEST_F(SourceBufferStreamTest, BFrames) {
   Seek(0);
   NewCodedFrameGroupAppend("0K 120|30 30|60 60|90 90|120");
@@ -5745,6 +5764,142 @@ TEST_F(SourceBufferStreamTest, OverlappingRangesAfterSplitAndEarlyReturn) {
 
   // 4. Check if ranges are sorted.
   EXPECT_TRUE(IsRangeListSorted());
+}
+
+TEST_F(SourceBufferStreamTest, GarbageCollectionUpdatesRangeForNextAppend) {
+  // Set memory limit to 10 buffers.
+  SetMemoryLimit(10);
+
+  // 1. Append 10 buffers to create Range A [0, 90ms].
+  NewCodedFrameGroupAppend("0K 10K 20K 30K 40K 50K 60K 70K 80K 90K");
+
+  // 2. Append 10 buffers to create Range B [1000ms, 1090ms].
+  // This exceeds the memory limit and triggers GC, but Range A is kept because
+  // it was recently appended.
+  NewCodedFrameGroupAppend(
+      "1000K 1010K 1020K 1030K 1040K 1050K 1060K 1070K 1080K 1090K");
+
+  // 3. Start a new coded frame group that overlaps Range A.
+  // This sets range_for_next_append_ to Range A and
+  // last_appended_buffer_timestamp_ to kNoTimestamp.
+  stream_->OnStartOfCodedFrameGroup(base::Milliseconds(0));
+
+  // 4. Trigger Garbage Collection.
+  // We want to free enough data that Range A is deleted.
+  // Set memory limit very low so GC must evict something.
+  SetMemoryLimit(5);
+
+  // Garbage collect with media time at Range B (1000ms).
+  // This should evict Range A from the front since it is far behind media time.
+  EXPECT_TRUE(GarbageCollect(base::Milliseconds(1000), 0));
+
+  // 5. Append data. If the bug exists, range_for_next_append_ is dangling and
+  // dereferencing it will cause a UAF or hit a CHECK.
+  // With the fix, range_for_next_append_ is reset to ranges_.end() when
+  // Range A is deleted.
+  AppendBuffers("0K 10K");
+}
+
+TEST_F(SourceBufferStreamTest, GarbageCollectionDoesNotLeaveKeyframeLessRange) {
+  // 1. Append a range at [400ms, 410ms) whose last buffer in decode order is a
+  // non-keyframe with PTS=10ms.
+  NewCodedFrameGroupAppend("400|400D10K 10|410D10");
+
+  // 2. Append a new coded frame group at [0ms, 20ms) ending with PTS=10ms.
+  // Now last_appended_buffer_timestamp_ == 10ms,
+  // highest_timestamp_in_append_sequence_ == 10ms, and
+  // highest_buffered_end_time_in_append_sequence_ == 20ms.
+  NewCodedFrameGroupAppend("0|0D10K 10|10D10");
+  CheckExpectedRangesByTimestamp("{ [0,20) [400,410) }");
+
+  // 3. Trigger GC from the back. FreeBuffers deletes the [400ms, 410ms) GOP,
+  // whose back buffer has PTS=10ms. It must not mistake that GOP for the last
+  // appended GOP of [0ms, 20ms).
+  SetMemoryLimit(2);
+  EXPECT_TRUE(GarbageCollect(base::Milliseconds(0), 0));
+  CheckExpectedRangesByTimestamp("{ [0,20) }");
+
+  // 4. Append a non-keyframe with PTS < highest_timestamp_in_append_sequence_
+  // (5ms < 10ms) continuing the [0ms, 20ms) coded frame group, followed by
+  // another GC from the back.
+  AppendBuffers("5|20D5");
+  CheckExpectedRangesByTimestamp("{ [0,20) }");
+  SetMemoryLimit(1);
+  EXPECT_FALSE(GarbageCollect(base::Milliseconds(0), 0));
+}
+
+TEST_F(SourceBufferStreamTest,
+       GarbageCollectionMergedRangeDoesNotLeaveKeyframeLessRange) {
+  // 1. Append a coded frame group starting at 20ms whose sole keyframe is at
+  // 400ms and whose last buffer in decode order has (PTS=10ms, DTS=20ms).
+  NewCodedFrameGroupAppend(base::Milliseconds(20), "400|10D10K 10|20D10");
+  CheckExpectedRangesByTimestamp("{ [20,410) }");
+
+  // 2. Append a new coded frame group at [0ms, 20ms) whose last buffer also has
+  // (PTS=10ms, DTS=20ms). Append() records the [0ms, 20ms) append-sequence
+  // state and then merges [20ms, 410ms) into range_for_next_append_.
+  NewCodedFrameGroupAppend("0|0D10K 10|20D10");
+  CheckExpectedRangesByTimestamp("{ [0,410) }");
+
+  // 3. Trigger GC from the back. FreeBuffers deletes the merged [400ms, 410ms)
+  // GOP, which shares (PTS=10ms, DTS=20ms) on its back buffer. It must not
+  // mistake that merged GOP for the last appended [0ms, 20ms) GOP.
+  SetMemoryLimit(2);
+  EXPECT_TRUE(GarbageCollect(base::Milliseconds(0), 0));
+  CheckExpectedRangesByTimestamp("{ [0,20) }");
+
+  // 4. Trigger GC with media_time at 20ms requiring space for another buffer.
+  // Since [0ms, 20ms) is still tracked as the last appended GOP, GC preserves
+  // it rather than evicting it without resetting append-sequence state.
+  EXPECT_FALSE(
+      GarbageCollect(base::Milliseconds(20), GetMemoryUsagePerBuffer()));
+  CheckExpectedRangesByTimestamp("{ [0,20) }");
+
+  // 5. Append a non-keyframe with PTS < highest_timestamp_in_append_sequence_
+  // (5ms < 10ms) continuing the [0ms, 20ms) coded frame group, followed by
+  // another GC pass.
+  AppendBuffers("5|25D5");
+  CheckExpectedRangesByTimestamp("{ [0,20) }");
+  SetMemoryLimit(1);
+  EXPECT_FALSE(GarbageCollect(base::Milliseconds(0), 0));
+}
+
+TEST_F(SourceBufferStreamTest,
+       MergedRangeSplitBeforeBufferedEndTimeOnContinuationAppend) {
+  // 1. Append a range at [25ms, 35ms).
+  NewCodedFrameGroupAppend("25|10D10K");
+  CheckExpectedRangesByTimestamp("{ [25,35) }");
+
+  // 2. Append a new coded frame group starting at 5ms with an estimated 45ms
+  // duration keyframe at 5ms and a non-keyframe at 5ms ([5ms, 50ms)). Because
+  // GetTimestampInterval() uses 1us for estimated durations,
+  // RemoveInternal(5ms, 6ms) preserves [25ms, 35ms). Append() records
+  // highest_timestamp_in_append_sequence_ = 5ms and
+  // highest_buffered_end_time_in_append_sequence_ = 50ms, and then merges
+  // [25ms, 35ms) into range_for_next_append_ (updating the merged range's
+  // highest_frame_ to 25|10D10K, so the buffered range is [5ms, 35ms)).
+  NewCodedFrameGroupAppend("5|0D45EK 5|5D1");
+  CheckExpectedRangesByTimestamp("{ [5,35) }");
+
+  // 3. Continue the coded frame group with a SAP-Type-2 non-keyframe at
+  // PTS=0ms (< 5ms) ending at 5ms (exercising the early-return SplitRange()
+  // path), followed by another continuation starting at PTS=0ms with keyframes
+  // at 15ms and 20ms (exercising the overlap removal path). In both cases, the
+  // merged 25ms GOP must be split off before appending so that keyframes in
+  // the range remain in non-decreasing PTS order.
+  AppendBuffers("0|10D5");
+  CheckExpectedRangesByTimestamp("{ [5,35) }");
+  AppendBuffers("0|12D5 15|15D5K 20|20D5K");
+  CheckExpectedRangesByTimestamp("{ [5,35) }");
+
+  // 4. Seek to 15ms, evict the front GOP via GC, and remove [0ms, 22ms)
+  // (which rounds up to the 25ms keyframe and calls SplitRange(25ms) after
+  // DeleteGOPFromFront()).
+  SeekToTimestampMs(15);
+  SetMemoryLimit(3);
+  EXPECT_TRUE(GarbageCollect(base::Milliseconds(15), 0));
+  RemoveInMs(0, 22, 50);
+  CheckExpectedRangesByTimestamp("{ [25,35) }");
 }
 
 }  // namespace media

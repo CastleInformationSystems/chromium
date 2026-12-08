@@ -8,6 +8,7 @@
 #include <utility>
 
 #include "base/containers/span.h"
+#include "base/logging.h"
 #include "base/strings/utf_string_conversions.h"
 #include "components/crash/core/common/crash_key.h"
 #include "mojo/public/cpp/bindings/remote.h"
@@ -127,8 +128,9 @@ base::ReadOnlySharedMemoryRegion PdfToEmfConverter::RenderPdfPageToMetafile(
   if (!region_mapping.IsValid())
     return invalid_emf_region;
 
-  if (!metafile.GetData(region_mapping.mapping.memory(), size))
+  if (!metafile.GetData(region_mapping.mapping.data(), size)) {
     return invalid_emf_region;
+  }
 
   return std::move(region_mapping.region);
 }

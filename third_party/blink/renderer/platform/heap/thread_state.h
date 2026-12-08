@@ -24,6 +24,10 @@ class CppHeap;
 class EmbedderRootsHandler;
 }  // namespace v8
 
+namespace cppgc {
+class StackStartMarker;
+}
+
 namespace blink {
 
 class ActiveScriptWrappableManager;
@@ -47,10 +51,12 @@ class PLATFORM_EXPORT ThreadState final {
   }
 
   // Attaches a ThreadState to the main-thread.
-  static ThreadState* AttachMainThread();
+  static ThreadState* AttachMainThread(
+      std::optional<cppgc::StackStartMarker> stack_start_marker = std::nullopt);
   // Attaches a ThreadState to the currently running thread. Must not be the
   // main thread and must be called after AttachMainThread().
-  static ThreadState* AttachCurrentThread();
+  static ThreadState* AttachCurrentThread(
+      std::optional<cppgc::StackStartMarker> stack_start_marker = std::nullopt);
   static void DetachCurrentThread();
 
   // Attaches custom GC handling to an Isolate. CppHeap is already owned by the
@@ -101,8 +107,12 @@ class PLATFORM_EXPORT ThreadState final {
     return active_script_wrappable_manager_.Get();
   }
 
-  static ThreadState* AttachMainThreadForTesting(v8::Platform*);
-  static ThreadState* AttachCurrentThreadForTesting(v8::Platform*);
+  static ThreadState* AttachMainThreadForTesting(
+      v8::Platform*,
+      std::optional<cppgc::StackStartMarker> stack_start_marker = std::nullopt);
+  static ThreadState* AttachCurrentThreadForTesting(
+      v8::Platform*,
+      std::optional<cppgc::StackStartMarker> stack_start_marker = std::nullopt);
 
   // Forced garbage collection for testing.
   //
@@ -138,7 +148,9 @@ class PLATFORM_EXPORT ThreadState final {
   static void GcPrologue(v8::Isolate*, v8::GCType, v8::GCCallbackFlags);
   static void GcEpilogue(v8::Isolate*, v8::GCType, v8::GCCallbackFlags);
 
-  explicit ThreadState(v8::Platform*);
+  explicit ThreadState(
+      v8::Platform*,
+      std::optional<cppgc::StackStartMarker> stack_start_marker = std::nullopt);
   ~ThreadState();
 
   void RecoverCppHeap(std::unique_ptr<v8::CppHeap>);

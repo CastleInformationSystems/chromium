@@ -58,6 +58,7 @@ import org.chromium.content_public.browser.LoadCommittedDetails;
 import org.chromium.content_public.browser.NavigationHandle;
 import org.chromium.content_public.browser.WebContentsObserver;
 import org.chromium.content_public.browser.test.mock.MockWebContents;
+import org.chromium.url.GURL;
 import org.chromium.url.JUnitTestGURLs;
 
 import java.util.List;
@@ -622,8 +623,7 @@ public class RealtimeEngagementSignalObserverUnitTest {
     public void onAllTabsClosed_hadInteraction_sendsOnSessionEnded() {
         initializeTabForTest();
         doReturn(false).when(mTabInteractionRecorder).didGetUserInteraction();
-        Tab tab = mock(Tab.class);
-        doReturn(mock(MockWebContents.class)).when(tab).getWebContents();
+        Tab tab = createNewTab();
         mEngagementSignalObserver.onObservingDifferentTab(tab);
         doReturn(true).when(mTabInteractionRecorder).didGetUserInteraction();
         // Close all tabs.
@@ -640,8 +640,7 @@ public class RealtimeEngagementSignalObserverUnitTest {
     public void onAllTabsClosed_hadInteractionButIncognito_sendsOnSessionEnded() {
         initializeTabForTest();
         doReturn(false).when(mTabInteractionRecorder).didGetUserInteraction();
-        Tab tab = mock(Tab.class);
-        doReturn(mock(MockWebContents.class)).when(tab).getWebContents();
+        Tab tab = createNewTab();
         // Turn on Incognito.
         doReturn(true).when(tab).isIncognito();
         mEngagementSignalObserver.onObservingDifferentTab(tab);
@@ -662,10 +661,9 @@ public class RealtimeEngagementSignalObserverUnitTest {
     public void onAllTabsClosed_hadInteractionButUmaUploadDisabled_sendsOnSessionEnded() {
         initializeTabForTest();
         doReturn(false).when(mTabInteractionRecorder).didGetUserInteraction();
-        Tab tab = mock(Tab.class);
+        Tab tab = createNewTab();
         // Disable UMA upload.
         doReturn(false).when(mPrivacyPreferencesManagerImpl).isUsageAndCrashReportingPermitted();
-        doReturn(mock(MockWebContents.class)).when(tab).getWebContents();
         mEngagementSignalObserver.onObservingDifferentTab(tab);
         // User interacted.
         doReturn(true).when(mTabInteractionRecorder).didGetUserInteraction();
@@ -684,8 +682,7 @@ public class RealtimeEngagementSignalObserverUnitTest {
     public void onAllTabsClosed_hadNoInteraction_sendsOnSessionEnded() {
         initializeTabForTest();
         doReturn(false).when(mTabInteractionRecorder).didGetUserInteraction();
-        Tab tab = mock(Tab.class);
-        doReturn(mock(MockWebContents.class)).when(tab).getWebContents();
+        Tab tab = createNewTab();
         mEngagementSignalObserver.onObservingDifferentTab(tab);
         // Close all tabs.
         mEngagementSignalObserver.onClosingStateChanged(tab, true);
@@ -701,8 +698,7 @@ public class RealtimeEngagementSignalObserverUnitTest {
         initializeTabForTest();
         mEngagementSignalObserver.suppressNextSessionEndedCall();
         doReturn(false).when(mTabInteractionRecorder).didGetUserInteraction();
-        Tab tab = mock(Tab.class);
-        doReturn(mock(MockWebContents.class)).when(tab).getWebContents();
+        Tab tab = createNewTab();
         mEngagementSignalObserver.onObservingDifferentTab(tab);
         // Close all tabs.
         mEngagementSignalObserver.onClosingStateChanged(tab, true);
@@ -720,8 +716,7 @@ public class RealtimeEngagementSignalObserverUnitTest {
     public void onDestroyed_hadInteraction_sendsOnSessionEnded() {
         initializeTabForTest();
         doReturn(false).when(mTabInteractionRecorder).didGetUserInteraction();
-        Tab tab = mock(Tab.class);
-        doReturn(mock(MockWebContents.class)).when(tab).getWebContents();
+        Tab tab = createNewTab();
         mEngagementSignalObserver.onObservingDifferentTab(tab);
         // User interacted.
         doReturn(true).when(mTabInteractionRecorder).didGetUserInteraction();
@@ -737,8 +732,7 @@ public class RealtimeEngagementSignalObserverUnitTest {
     public void onDestroyed_hadInteractionButIncognito_sendsOnSessionEnded() {
         initializeTabForTest();
         doReturn(false).when(mTabInteractionRecorder).didGetUserInteraction();
-        Tab tab = mock(Tab.class);
-        doReturn(mock(MockWebContents.class)).when(tab).getWebContents();
+        Tab tab = createNewTab();
         // Turn on Incognito.
         doReturn(true).when(tab).isIncognito();
         mEngagementSignalObserver.onObservingDifferentTab(tab);
@@ -756,8 +750,7 @@ public class RealtimeEngagementSignalObserverUnitTest {
     public void onDestroyed_hadInteractionButUmaUploadDisabled_sendsOnSessionEnded() {
         initializeTabForTest();
         doReturn(false).when(mTabInteractionRecorder).didGetUserInteraction();
-        Tab tab = mock(Tab.class);
-        doReturn(mock(MockWebContents.class)).when(tab).getWebContents();
+        Tab tab = createNewTab();
         // Disable UMA upload.
         doReturn(false).when(mPrivacyPreferencesManagerImpl).isUsageAndCrashReportingPermitted();
         mEngagementSignalObserver.onObservingDifferentTab(tab);
@@ -777,8 +770,7 @@ public class RealtimeEngagementSignalObserverUnitTest {
         // Suspend.
         mEngagementSignalObserver.suppressNextSessionEndedCall();
         doReturn(false).when(mTabInteractionRecorder).didGetUserInteraction();
-        Tab tab = mock(Tab.class);
-        doReturn(mock(MockWebContents.class)).when(tab).getWebContents();
+        Tab tab = createNewTab();
         mEngagementSignalObserver.onObservingDifferentTab(tab);
         // Tab destroyed.
         mEngagementSignalObserver.onDestroyed(tab);
@@ -798,10 +790,8 @@ public class RealtimeEngagementSignalObserverUnitTest {
         WebContentsObserver webContentsObserver = captureWebContentsObserver();
 
         // Navigate to a URL with text fragment.
-        var navigationHandle =
-                NavigationHandle.createForTesting(
-                        JUnitTestGURLs.TEXT_FRAGMENT_URL, false, 0, false);
-        webContentsObserver.didStartNavigationInPrimaryMainFrame(navigationHandle);
+        var navigationHandle = createNavigationHandle(JUnitTestGURLs.TEXT_FRAGMENT_URL);
+        webContentsObserver.didFinishNavigationInPrimaryMainFrame(navigationHandle);
 
         // Do a scroll.
         listener.onScrollStarted(0, SCROLL_EXTENT, false);
@@ -816,9 +806,114 @@ public class RealtimeEngagementSignalObserverUnitTest {
                 .onGreatestScrollPercentageIncreased(anyInt(), any(Bundle.class));
 
         // Navigate back to a URL with no text fragment.
+        var navigationHandle2 = createNavigationHandle(JUnitTestGURLs.HTTP_URL);
+        webContentsObserver.didFinishNavigationInPrimaryMainFrame(navigationHandle2);
+
+        // Do a scroll.
+        listener.onScrollStarted(24, SCROLL_EXTENT, false);
+        when(mRenderCoordinatesImpl.getScrollYPixInt()).thenReturn(50);
+        listener.onScrollOffsetOrExtentChanged(50, SCROLL_EXTENT);
+        listener.onScrollEnded(50, SCROLL_EXTENT);
+        RobolectricUtil.runAllBackgroundAndUi();
+        // We should normally get signals.
+        verify(mEngagementSignalsCallback).onVerticalScrollEvent(eq(false), any(Bundle.class));
+        verify(mEngagementSignalsCallback)
+                .onGreatestScrollPercentageIncreased(eq(50), any(Bundle.class));
+    }
+
+    @Test
+    @SuppressWarnings("DirectInvocationOnMock")
+    public void pauseSignalsWhenLastCommittedUrlHasTextFragment() {
+        Tab initialTab = env.prepareTab();
+        // The visible URL reflects a pending navigation without a text fragment, but the last
+        // committed page still has one.
+        when(env.webContents.getVisibleUrl()).thenReturn(JUnitTestGURLs.HTTP_URL);
+        when(env.webContents.getLastCommittedUrl()).thenReturn(JUnitTestGURLs.TEXT_FRAGMENT_URL);
+        doAnswer(
+                        invocation -> {
+                            CustomTabTabObserver observer = invocation.getArgument(0);
+                            initialTab.addObserver(observer);
+                            observer.onAttachedToInitialTab(initialTab);
+                            return null;
+                        })
+                .when(env.tabObserverRegistrar)
+                .registerActivityTabObserver(any());
+        mEngagementSignalObserver =
+                new RealtimeEngagementSignalObserver(
+                        env.tabObserverRegistrar,
+                        env.session.getToken(),
+                        mEngagementSignalsCallback,
+                        /* hadScrollDown= */ false);
+        env.tabProvider.setInitialTab(initialTab, TabCreationMode.DEFAULT);
+
+        GestureStateListener listener = captureGestureStateListener();
+
+        // Do a scroll.
+        listener.onScrollStarted(0, SCROLL_EXTENT, false);
+        when(mRenderCoordinatesImpl.getScrollYPixInt()).thenReturn(50);
+        listener.onScrollOffsetOrExtentChanged(50, SCROLL_EXTENT);
+        listener.onScrollEnded(50, SCROLL_EXTENT);
+        RobolectricUtil.runAllBackgroundAndUi();
+        // We shouldn't get scroll signals because the committed page has a text fragment.
+        verify(mEngagementSignalsCallback, never())
+                .onVerticalScrollEvent(anyBoolean(), any(Bundle.class));
+        verify(mEngagementSignalsCallback, never())
+                .onGreatestScrollPercentageIncreased(anyInt(), any(Bundle.class));
+    }
+
+    @Test
+    public void keepSignalsPausedAfterSameDocumentNavigation() {
+        initializeTabForTest();
+        GestureStateListener listener = captureGestureStateListener(ON_SCROLL_END);
+        WebContentsObserver webContentsObserver = captureWebContentsObserver();
+
+        // Navigate to a URL with text fragment.
+        var navigationHandle = createNavigationHandle(JUnitTestGURLs.TEXT_FRAGMENT_URL);
+        webContentsObserver.didFinishNavigationInPrimaryMainFrame(navigationHandle);
+
+        // Same-document navigation to a URL with no text fragment.
         var navigationHandle2 =
-                NavigationHandle.createForTesting(JUnitTestGURLs.HTTP_URL, false, 0, false);
-        webContentsObserver.didStartNavigationInPrimaryMainFrame(navigationHandle2);
+                createNavigationHandle(JUnitTestGURLs.HTTP_URL, /* isSameDocument= */ true);
+        webContentsObserver.didFinishNavigationInPrimaryMainFrame(navigationHandle2);
+
+        // Do a scroll.
+        listener.onScrollStarted(0, SCROLL_EXTENT, false);
+        when(mRenderCoordinatesImpl.getScrollYPixInt()).thenReturn(50);
+        listener.onScrollOffsetOrExtentChanged(50, SCROLL_EXTENT);
+        listener.onScrollEnded(50, SCROLL_EXTENT);
+        RobolectricUtil.runAllBackgroundAndUi();
+        // We shouldn't get scroll signals.
+        verify(mEngagementSignalsCallback, never())
+                .onVerticalScrollEvent(anyBoolean(), any(Bundle.class));
+        verify(mEngagementSignalsCallback, never())
+                .onGreatestScrollPercentageIncreased(anyInt(), any(Bundle.class));
+    }
+
+    @Test
+    public void pauseAndUnpauseSignalsOnPageWithFragment() {
+        initializeTabForTest();
+        GestureStateListener listener = captureGestureStateListener(ON_SCROLL_END);
+        WebContentsObserver webContentsObserver = captureWebContentsObserver();
+
+        // Navigate to a URL with an element fragment.
+        var navigationHandle = createNavigationHandle(new GURL("https://www.example.com/#target"));
+        webContentsObserver.didFinishNavigationInPrimaryMainFrame(navigationHandle);
+
+        // Do a scroll.
+        listener.onScrollStarted(0, SCROLL_EXTENT, false);
+        when(mRenderCoordinatesImpl.getScrollYPixInt()).thenReturn(24);
+        listener.onScrollOffsetOrExtentChanged(24, SCROLL_EXTENT);
+        listener.onScrollEnded(24, SCROLL_EXTENT);
+        RobolectricUtil.runAllBackgroundAndUi();
+        // We shouldn't get scroll signals.
+        verify(mEngagementSignalsCallback, never())
+                .onVerticalScrollEvent(anyBoolean(), any(Bundle.class));
+        verify(mEngagementSignalsCallback, never())
+                .onGreatestScrollPercentageIncreased(anyInt(), any(Bundle.class));
+
+        // Navigate back to a URL with no fragment.
+        var navigationHandle2 = createNavigationHandle(JUnitTestGURLs.HTTP_URL);
+        webContentsObserver.didFinishNavigationInPrimaryMainFrame(navigationHandle2);
 
         // Do a scroll.
         listener.onScrollStarted(24, SCROLL_EXTENT, false);
@@ -915,8 +1010,7 @@ public class RealtimeEngagementSignalObserverUnitTest {
     @Test
     public void collectUserInteraction_hasInteraction() {
         initializeTabForTest();
-        Tab tab = mock(Tab.class);
-        doReturn(mock(MockWebContents.class)).when(tab).getWebContents();
+        Tab tab = createNewTab();
         when(mTabInteractionRecorder.didGetUserInteraction()).thenReturn(true);
 
         assertFalse(mEngagementSignalObserver.getDidGetUserInteractionForTesting());
@@ -929,13 +1023,29 @@ public class RealtimeEngagementSignalObserverUnitTest {
     @Test
     public void collectUserInteraction_hasNoInteraction() {
         initializeTabForTest();
-        Tab tab = mock(Tab.class);
-        doReturn(mock(MockWebContents.class)).when(tab).getWebContents();
+        Tab tab = createNewTab();
         when(mTabInteractionRecorder.didGetUserInteraction()).thenReturn(false);
 
         mEngagementSignalObserver.collectUserInteraction(tab);
 
         assertFalse(mEngagementSignalObserver.getDidGetUserInteractionForTesting());
+    }
+
+    @Test
+    public void doesNotThrowExceptionWhenTabWebContentsIsNullOnScrollOffsetChanged() {
+        initializeTabForTest();
+        GestureStateListener listener = captureGestureStateListener(ON_SCROLL_END);
+
+        Tab tab = env.tabProvider.getTab();
+        when(tab.getWebContents()).thenReturn(null);
+
+        // Invoking onScrollOffsetOrExtentChanged when tab.getWebContents() is null should return
+        // early without throwing a NullPointerException.
+        listener.onScrollOffsetOrExtentChanged(50, SCROLL_EXTENT);
+        RobolectricUtil.runAllBackgroundAndUi();
+
+        verify(mEngagementSignalsCallback, never())
+                .onGreatestScrollPercentageIncreased(anyInt(), any(Bundle.class));
     }
 
     private void advanceTime(long millis) {
@@ -945,6 +1055,8 @@ public class RealtimeEngagementSignalObserverUnitTest {
     @SuppressWarnings("DirectInvocationOnMock")
     private void initializeTabForTest(boolean hadScrollDown) {
         Tab initialTab = env.prepareTab();
+        when(initialTab.getWebContents().getLastCommittedUrl()).thenReturn(GURL.emptyGURL());
+        when(env.webContents.getLastCommittedUrl()).thenReturn(GURL.emptyGURL());
         doAnswer(
                         invocation -> {
                             CustomTabTabObserver observer = invocation.getArgument(0);
@@ -958,7 +1070,7 @@ public class RealtimeEngagementSignalObserverUnitTest {
         mEngagementSignalObserver =
                 new RealtimeEngagementSignalObserver(
                         env.tabObserverRegistrar,
-                        env.session.getSessionAsCustomTab(),
+                        env.session.getToken(),
                         mEngagementSignalsCallback,
                         hadScrollDown);
         verify(env.tabObserverRegistrar).registerActivityTabObserver(mEngagementSignalObserver);
@@ -1003,5 +1115,31 @@ public class RealtimeEngagementSignalObserverUnitTest {
         listener.onScrollStarted(0, 1, false);
         listener.onVerticalScrollDirectionChanged(false, 0.1f);
         listener.onScrollEnded(1, 0);
+    }
+
+    private NavigationHandle createNavigationHandle(GURL url) {
+        return createNavigationHandle(url, /* isSameDocument= */ false);
+    }
+
+    private NavigationHandle createNavigationHandle(GURL url, boolean isSameDocument) {
+        var navigationHandle =
+                NavigationHandle.createForTesting(
+                        url,
+                        /* isInPrimaryMainFrame= */ true,
+                        isSameDocument,
+                        /* isRendererInitiated= */ false,
+                        /* transition= */ 0,
+                        /* hasUserGesture= */ false,
+                        /* isReload= */ false);
+        navigationHandle.callDidFinishForTesting(url);
+        return navigationHandle;
+    }
+
+    private Tab createNewTab() {
+        Tab tab = mock(Tab.class);
+        var webContents = mock(MockWebContents.class);
+        when(webContents.getLastCommittedUrl()).thenReturn(GURL.emptyGURL());
+        when(tab.getWebContents()).thenReturn(webContents);
+        return tab;
     }
 }

@@ -48,7 +48,6 @@ using ::testing::_;
 using ::testing::AnyNumber;
 using ::testing::DoAll;
 using ::testing::InSequence;
-using ::testing::InvokeWithoutArgs;
 using ::testing::Mock;
 using ::testing::NiceMock;
 using ::testing::Return;
@@ -82,6 +81,10 @@ class WrappedDeviceFactory final : public media::FakeVideoCaptureDeviceFactory {
     }
 
     void RequestRefreshFrame() override { device_->RequestRefreshFrame(); }
+    void InvalidateBuffers() override {
+      factory_->WillInvalidateBuffers();
+      device_->InvalidateBuffers();
+    }
 
     void MaybeSuspend() override {
       factory_->WillSuspendDevice();
@@ -145,6 +148,7 @@ class WrappedDeviceFactory final : public media::FakeVideoCaptureDeviceFactory {
 
   bool has_active_devices() const { return !devices_.empty(); }
 
+  MOCK_METHOD0(WillInvalidateBuffers, void());
   MOCK_METHOD0(WillSuspendDevice, void());
   MOCK_METHOD0(WillResumeDevice, void());
 
@@ -239,7 +243,7 @@ class VideoCaptureManagerTest : public testing::Test {
   VideoCaptureManagerTest() {
 #if BUILDFLAG(IS_ANDROID)
     scoped_feature_list_.InitAndDisableFeature(
-        features::kAndroidEnableBackgroundMediaCapturing);
+        media::kAndroidEnableBackgroundMediaCapturing);
 #endif
   }
 
@@ -307,6 +311,8 @@ class VideoCaptureManagerTest : public testing::Test {
 
     base::RunLoop run_loop;
     vcm_->EnumerateDevices(
+        media::mojom::VideoCaptureDeviceEnumerationMode::
+            kDevicesWithCapabilities,
         base::BindOnce(&VideoCaptureManagerTest::HandleEnumerationResult,
                        base::Unretained(this), run_loop.QuitClosure()));
     run_loop.Run();
@@ -332,7 +338,8 @@ class VideoCaptureManagerTest : public testing::Test {
   }
 
   VideoCaptureControllerID StartClient(const base::UnguessableToken& session_id,
-                                       bool expect_success) {
+                                       bool expect_success,
+                                       bool is_allowed_on_lock_screen = false) {
     media::VideoCaptureParams params;
     params.requested_format = media::VideoCaptureFormat(
         gfx::Size(320, 240), 30, media::PIXEL_FORMAT_I420);
@@ -340,7 +347,7 @@ class VideoCaptureManagerTest : public testing::Test {
     VideoCaptureControllerID client_id = base::UnguessableToken::Create();
     vcm_->ConnectClient(
         session_id, params, client_id, render_frame_host_id_,
-        frame_observer_.get(), std::nullopt,
+        frame_observer_.get(), is_allowed_on_lock_screen,
         base::BindOnce(&VideoCaptureManagerTest::OnGotControllerCallback,
                        base::Unretained(this), client_id, expect_success));
     base::RunLoop().RunUntilIdle();
@@ -518,6 +525,7 @@ TEST_F(VideoCaptureManagerTest, ConnectAndDisconnectDevices) {
   video_capture_device_factory_->SetToDefaultDevicesConfig(1);
   base::RunLoop run_loop;
   vcm_->EnumerateDevices(
+      media::mojom::VideoCaptureDeviceEnumerationMode::kDevicesWithCapabilities,
       base::BindOnce(&VideoCaptureManagerTest::HandleEnumerationResult,
                      base::Unretained(this), run_loop.QuitClosure()));
   run_loop.Run();
@@ -527,6 +535,7 @@ TEST_F(VideoCaptureManagerTest, ConnectAndDisconnectDevices) {
   video_capture_device_factory_->SetToDefaultDevicesConfig(3);
   base::RunLoop run_loop2;
   vcm_->EnumerateDevices(
+      media::mojom::VideoCaptureDeviceEnumerationMode::kDevicesWithCapabilities,
       base::BindOnce(&VideoCaptureManagerTest::HandleEnumerationResult,
                      base::Unretained(this), run_loop2.QuitClosure()));
   run_loop2.Run();
@@ -811,6 +820,34 @@ TEST_F(VideoCaptureManagerTest, OpenNotExisting) {
   vcm_->UnregisterListener(listener_.get());
 }
 
+// Try open a non-existing fake device that uses the
+// FakeVideoCaptureDeviceLauncher.
+TEST_F(VideoCaptureManagerTest, OpenNotExistingFakeDevice) {
+  // Use a device ID that we know won't be found by the fake device factory.
+  std::string invalid_device_id = "invalid_fake_device_id";
+
+  // Create a device descriptor for the invalid device.
+  blink::MediaStreamDevice dummy_device(
+      blink::mojom::MediaStreamType::DEVICE_VIDEO_CAPTURE, invalid_device_id,
+      "Invalid Fake Device");
+
+  EXPECT_CALL(*frame_observer_, OnError(_, _));
+  EXPECT_CALL(*listener_, Opened(_, _));
+  EXPECT_CALL(*listener_, Closed(_, _));
+
+  // This should trigger the fix in FakeVideoCaptureDeviceLauncher::LaunchDeviceAsync
+  // because the fake device factory will return an error when it can't find the ID.
+  base::UnguessableToken session_id = vcm_->Open(dummy_device);
+  VideoCaptureControllerID client_id = StartClient(session_id, true);
+  base::RunLoop().RunUntilIdle();
+
+  StopClient(client_id);
+  vcm_->Close(session_id);
+  base::RunLoop().RunUntilIdle();
+
+  vcm_->UnregisterListener(listener_.get());
+}
+
 // Start a device without calling Open, using a non-magic ID.
 TEST_F(VideoCaptureManagerTest, StartInvalidSession) {
   StartClient(base::UnguessableToken::Create(), false);
@@ -889,6 +926,44 @@ TEST_F(VideoCaptureManagerTest, PauseAndResumeClient) {
   vcm_->UnregisterListener(listener_.get());
 }
 
+TEST_F(VideoCaptureManagerTest, InvalidateBuffersOnMultipleClientsDisconnect) {
+  EXPECT_CALL(*listener_,
+              Opened(blink::mojom::MediaStreamType::DEVICE_VIDEO_CAPTURE, _));
+  EXPECT_CALL(*frame_observer_, OnStarted(_)).Times(2);
+
+  const base::UnguessableToken video_session_id = vcm_->Open(devices_.front());
+
+  // Start first client.
+  const VideoCaptureControllerID client_id1 =
+      StartClient(video_session_id, true);
+
+  // Start second client.
+  const VideoCaptureControllerID client_id2 =
+      StartClient(video_session_id, true);
+
+  // Disconnect the first client. Since there is another active client
+  // (client_id2), InvalidateBuffers should be called on device to rotate the
+  // buffers. This will call WIllInvalidateBuffers on the factory.
+  EXPECT_CALL(*video_capture_device_factory_, WillInvalidateBuffers()).Times(1);
+  StopClient(client_id1);
+  Mock::VerifyAndClearExpectations(video_capture_device_factory_);
+
+  // Disconnect the second client. Since it's the last client, the controller
+  // is about to be destroyed, so InvalidateBuffers should NOT be called.
+  // Therefore WillInvalidateBuffers should not be called on the factory.
+  EXPECT_CALL(*video_capture_device_factory_, WillInvalidateBuffers()).Times(0);
+  StopClient(client_id2);
+  Mock::VerifyAndClearExpectations(video_capture_device_factory_);
+
+  EXPECT_CALL(*listener_,
+              Closed(blink::mojom::MediaStreamType::DEVICE_VIDEO_CAPTURE, _));
+  vcm_->Close(video_session_id);
+
+  // Wait to check callbacks before removing the listener.
+  base::RunLoop().RunUntilIdle();
+  vcm_->UnregisterListener(listener_.get());
+}
+
 #if BUILDFLAG(IS_ANDROID)
 // Try to open, start, pause and resume a device.
 TEST_F(VideoCaptureManagerTest, PauseAndResumeDevice) {
@@ -939,18 +1014,16 @@ TEST_F(VideoCaptureManagerTest, PauseAndResumeDeviceOnScreenLock) {
   screenlock_monitor_source_->GenerateScreenLockedEvent();
   ASSERT_FALSE(video_capture_device_factory_->has_active_devices());
 
-  // Starting another client while the screen is locked should defer the actual
-  // start of the device, but appear open. Since the device is already started,
-  // the OnStarted() will appear before Opened().
-  EXPECT_CALL(*frame_observer_, OnStarted(_));
+  // Starting another client while the screen is locked should reject the
+  // client for a disallowed origin.
   EXPECT_CALL(*listener_,
               Opened(blink::mojom::MediaStreamType::DEVICE_VIDEO_CAPTURE, _));
   auto video_session_id2 = vcm_->Open(devices_.front());
-  auto client_id2 = StartClient(video_session_id2, true);
+  StartClient(video_session_id2, false);
   ASSERT_FALSE(video_capture_device_factory_->has_active_devices());
 
   // Unlock the screen now.
-  EXPECT_CALL(*frame_observer_, OnStarted(_)).Times(2);
+  EXPECT_CALL(*frame_observer_, OnStarted(_)).Times(1);
   screenlock_monitor_source_->GenerateScreenUnlockedEvent();
   ASSERT_TRUE(video_capture_device_factory_->has_active_devices());
 
@@ -964,7 +1037,6 @@ TEST_F(VideoCaptureManagerTest, PauseAndResumeDeviceOnScreenLock) {
   StopClient(client_id);
   vcm_->Close(video_session_id);
 
-  StopClient(client_id2);
   vcm_->Close(video_session_id2);
 
   // Wait to check callbacks before removing the listener.
@@ -1003,6 +1075,155 @@ TEST_F(VideoCaptureManagerTest, ScreenLockDoesNothingBeforeTimeout) {
   base::RunLoop().RunUntilIdle();
   vcm_->UnregisterListener(listener_.get());
 }
+
+// Lock the screen before any session exists, then open and connect a client.
+// The device must not be started until the screen is unlocked.
+TEST_F(VideoCaptureManagerTest,
+       ScreenLockDefersDeviceStartWithoutPriorSessions) {
+  screenlock_monitor_source_->GenerateScreenLockedEvent();
+  EXPECT_FALSE(vcm_->is_idle_close_timer_running_for_testing());
+
+  EXPECT_CALL(*listener_,
+              Opened(blink::mojom::MediaStreamType::DEVICE_VIDEO_CAPTURE, _));
+  EXPECT_CALL(*frame_observer_, OnStarted(_)).Times(0);
+  auto video_session_id = vcm_->Open(devices_.front());
+  StartClient(video_session_id, false);
+  EXPECT_FALSE(video_capture_device_factory_->has_active_devices());
+  Mock::VerifyAndClearExpectations(frame_observer_.get());
+
+  screenlock_monitor_source_->GenerateScreenUnlockedEvent();
+
+  base::RunLoop run_loop;
+  EXPECT_CALL(*listener_,
+              Closed(blink::mojom::MediaStreamType::DEVICE_VIDEO_CAPTURE,
+                     video_session_id))
+      .WillOnce([&run_loop]() { run_loop.Quit(); });
+  vcm_->Close(video_session_id);
+  run_loop.Run();
+
+  vcm_->UnregisterListener(listener_.get());
+}
+
+// Open and connect a client, lock the screen, close the session, then open and
+// connect a new client while still locked. The device must not be started
+// until the screen is unlocked.
+TEST_F(VideoCaptureManagerTest,
+       ScreenLockDefersDeviceStartAfterLockedSessionClosed) {
+  vcm_->set_idle_close_timeout_for_testing(base::TimeDelta::Max());
+
+  EXPECT_CALL(*listener_,
+              Opened(blink::mojom::MediaStreamType::DEVICE_VIDEO_CAPTURE, _));
+  EXPECT_CALL(*frame_observer_, OnStarted(_));
+  auto video_session_id = vcm_->Open(devices_.front());
+  auto client_id = StartClient(video_session_id, true);
+  ASSERT_TRUE(video_capture_device_factory_->has_active_devices());
+
+  screenlock_monitor_source_->GenerateScreenLockedEvent();
+  EXPECT_TRUE(vcm_->is_idle_close_timer_running_for_testing());
+
+  {
+    base::RunLoop run_loop;
+    EXPECT_CALL(*listener_,
+                Closed(blink::mojom::MediaStreamType::DEVICE_VIDEO_CAPTURE,
+                       video_session_id))
+        .WillOnce([&run_loop]() { run_loop.Quit(); });
+    StopClient(client_id);
+    vcm_->Close(video_session_id);
+    run_loop.Run();
+  }
+
+  ASSERT_FALSE(video_capture_device_factory_->has_active_devices());
+  EXPECT_FALSE(vcm_->is_idle_close_timer_running_for_testing());
+  Mock::VerifyAndClearExpectations(listener_.get());
+  Mock::VerifyAndClearExpectations(frame_observer_.get());
+
+  EXPECT_CALL(*listener_,
+              Opened(blink::mojom::MediaStreamType::DEVICE_VIDEO_CAPTURE, _));
+  EXPECT_CALL(*frame_observer_, OnStarted(_)).Times(0);
+  auto video_session_id2 = vcm_->Open(devices_.front());
+  StartClient(video_session_id2, false);
+  EXPECT_FALSE(video_capture_device_factory_->has_active_devices());
+  Mock::VerifyAndClearExpectations(frame_observer_.get());
+
+  screenlock_monitor_source_->GenerateScreenUnlockedEvent();
+
+  {
+    base::RunLoop run_loop;
+    EXPECT_CALL(*listener_,
+                Closed(blink::mojom::MediaStreamType::DEVICE_VIDEO_CAPTURE,
+                       video_session_id2))
+        .WillOnce([&run_loop]() { run_loop.Quit(); });
+    vcm_->Close(video_session_id2);
+    run_loop.Run();
+  }
+
+  vcm_->UnregisterListener(listener_.get());
+}
+
+class TestContentBrowserClientForLockScreen : public ContentBrowserClient {
+ public:
+  explicit TestContentBrowserClientForLockScreen(
+      const url::Origin& allowed_origin)
+      : allowed_origin_(allowed_origin) {}
+
+  bool IsVideoCaptureAllowedWhileScreenLocked(
+      const url::Origin& origin) override {
+    return origin == allowed_origin_;
+  }
+
+ private:
+  url::Origin allowed_origin_;
+};
+
+// Lock the screen, then open and connect a client for an authorized origin.
+// The device MUST be started for the authorized origin, but rejected for
+// others.
+TEST_F(VideoCaptureManagerTest, ScreenLockAllowsAuthorizedOriginDeviceStart) {
+  const url::Origin allowed_origin =
+      url::Origin::Create(GURL("https://allowed-origin.com"));
+
+  TestContentBrowserClientForLockScreen test_browser_client(allowed_origin);
+  ContentBrowserClient* old_browser_client =
+      SetBrowserClientForTesting(&test_browser_client);
+
+  screenlock_monitor_source_->GenerateScreenLockedEvent();
+
+  // 1. Starting video capture for a disallowed origin while locked rejects
+  // starting the device.
+  EXPECT_CALL(*listener_,
+              Opened(blink::mojom::MediaStreamType::DEVICE_VIDEO_CAPTURE, _));
+  EXPECT_CALL(*frame_observer_, OnStarted(_)).Times(0);
+  auto video_session_id1 = vcm_->Open(devices_.front());
+  StartClient(video_session_id1, false);
+  EXPECT_FALSE(video_capture_device_factory_->has_active_devices());
+  Mock::VerifyAndClearExpectations(frame_observer_.get());
+
+  // 2. Starting video capture for an authorized origin while locked starts the
+  // device immediately.
+  EXPECT_CALL(*listener_,
+              Opened(blink::mojom::MediaStreamType::DEVICE_VIDEO_CAPTURE, _));
+  EXPECT_CALL(*frame_observer_, OnStarted(_)).Times(1);
+  auto video_session_id2 = vcm_->Open(devices_.front());
+  auto client_id2 = StartClient(video_session_id2, true,
+                                /*is_allowed_on_lock_screen=*/true);
+  EXPECT_TRUE(video_capture_device_factory_->has_active_devices());
+
+  {
+    base::RunLoop run_loop;
+    EXPECT_CALL(*listener_,
+                Closed(blink::mojom::MediaStreamType::DEVICE_VIDEO_CAPTURE, _))
+        .Times(2)
+        .WillOnce(testing::Return())
+        .WillOnce([&run_loop]() { run_loop.Quit(); });
+    vcm_->Close(video_session_id1);
+    StopClient(client_id2);
+    vcm_->Close(video_session_id2);
+    run_loop.Run();
+  }
+
+  SetBrowserClientForTesting(old_browser_client);
+  vcm_->UnregisterListener(listener_.get());
+}
 #endif
 
 // Try to open, start a device capture device, and confirm it's not affected by
@@ -1039,19 +1260,23 @@ TEST_F(VideoCaptureManagerTest, DeviceCaptureDeviceNotClosedOnScreenlock) {
 // ScreenLocked event on desktop platforms.
 TEST_F(VideoCaptureManagerTest, DesktopCaptureDeviceClosedOnScreenlock) {
   InSequence s;
-  // ScreenLocked event should stop desktop capture device.
+  // ScreenLocked event should abort and then close the desktop capture device.
   EXPECT_CALL(*listener_,
               Opened(blink::mojom::MediaStreamType::DISPLAY_VIDEO_CAPTURE, _));
   EXPECT_CALL(*frame_observer_, OnStarted(_));
+  EXPECT_CALL(*listener_,
+              Aborted(blink::mojom::MediaStreamType::DISPLAY_VIDEO_CAPTURE, _));
   EXPECT_CALL(*listener_,
               Closed(blink::mojom::MediaStreamType::DISPLAY_VIDEO_CAPTURE, _));
 
   // Simulate we add 1 fake display media device.
   video_capture_device_factory_->SetToDefaultDevicesConfig(1);
   base::RunLoop run_loop;
-  vcm_->EnumerateDevices(base::BindOnce(
-      &VideoCaptureManagerTest::HandleEnumerationResultAsDisplayMediaDevices,
-      base::Unretained(this), run_loop.QuitClosure()));
+  vcm_->EnumerateDevices(
+      media::mojom::VideoCaptureDeviceEnumerationMode::kDevicesWithCapabilities,
+      base::BindOnce(&VideoCaptureManagerTest::
+                         HandleEnumerationResultAsDisplayMediaDevices,
+                     base::Unretained(this), run_loop.QuitClosure()));
   run_loop.Run();
   ASSERT_EQ(devices_.size(), 1u);
 

@@ -107,10 +107,11 @@ class CONTENT_EXPORT RenderWidgetHostView {
   virtual void SetBounds(const gfx::Rect& rect) = 0;
 
   // Coordinate points received from a renderer process need to be transformed
-  // to the top-level frame's coordinate space. For coordinates received from
-  // the top-level frame's renderer this is a no-op as they are already
-  // properly transformed; however, coordinates received from an out-of-process
-  // iframe renderer process require transformation.
+  // to the top-level frame's coordinate space, in DIPs (points in physical
+  // pixels must be converted to DIPs first). For coordinates received from the
+  // top-level frame's renderer this is a no-op as they are already properly
+  // transformed; however, coordinates received from an out-of-process iframe
+  // renderer process require transformation.
   virtual gfx::PointF TransformPointToRootCoordSpaceF(
       const gfx::PointF& point) const = 0;
 
@@ -144,20 +145,12 @@ class CONTENT_EXPORT RenderWidgetHostView {
   virtual void Focus() = 0;
   // Returns true if the View currently has the focus.
   virtual bool HasFocus() = 0;
-
-  // Shows/hides the view.  These must always be called together in pairs.
-  // It is not legal to call Hide() multiple times in a row.
-  virtual void Show() = 0;
-  virtual void Hide() = 0;
+  // Overrides the return value of HasFocus() for testing. Passing
+  // `std::nullopt` clears the override.
+  virtual void SetHasFocusForTesting(std::optional<bool> has_focus) {}
 
   // Whether the view is showing.
   virtual bool IsShowing() = 0;
-
-  // Indicates if the view is currently occluded (e.g, not visible because it's
-  // covered up by other windows), and as a result the view's renderer may be
-  // suspended. Calling Show()/Hide() overrides the state set by these methods.
-  virtual void WasUnOccluded() = 0;
-  virtual void WasOccluded() = 0;
 
   // Retrieve the bounds of the View, in screen coordinates.
   virtual gfx::Rect GetViewBounds() = 0;
@@ -263,9 +256,16 @@ class CONTENT_EXPORT RenderWidgetHostView {
       base::TimeDelta timeout,
       base::OnceCallback<void(const CopyFromSurfaceResult&)> callback) = 0;
 
-  // Ensures that all surfaces are synchronized for the next call to
-  // CopyFromSurface. This is used by web tests.
-  virtual void EnsureSurfaceSynchronizedForWebTest() = 0;
+  // Similar to `CopyFromSurface()`, but marks the copy request as secure.
+  // A capture is considered secure if the captured content is not easily
+  // accessible to JavaScript or users, and cannot be trivially shared or
+  // streamed out of the device. Used for capture prevention, e.g. for protected
+  // content or by enterprise policy.
+  virtual void CopyFromSurfaceSecure(
+      const gfx::Rect& src_rect,
+      const gfx::Size& output_size,
+      base::TimeDelta timeout,
+      base::OnceCallback<void(const CopyFromSurfaceResult&)> callback) = 0;
 
   // Creates a video capturer, which will allow the caller to receive a stream
   // of media::VideoFrames captured from this view. The capturer is configured
@@ -332,10 +332,29 @@ class CONTENT_EXPORT RenderWidgetHostView {
   virtual void NotifyVirtualKeyboardOverlayRect(
       const gfx::Rect& keyboard_rect) = 0;
 
-  virtual void ShowInterestInElement(int) = 0;
-
   // Returns true if this widget is a HTML popup, e.g. a <select> menu.
   virtual bool IsHTMLFormPopup() const = 0;
+
+  // Returns true if this view has a saved compositor frame.
+  virtual bool HasSavedCompositorFrame() const = 0;
+
+  // Tells the View if it should use default deadline policy when resizing.
+  virtual void SetShouldUseDefaultDeadlineOnResize(bool enable) = 0;
+
+  // Forces a specified deadline for the next surface embedding. If the optional
+  // has a value, overrides the embedding deadline to the specified duration
+  // (unit: frames). If set to std::nullopt, clears any active override and
+  // restores default resize deadline policies.
+  virtual void SetForceSpecifiedDeadline(
+      std::optional<uint32_t> deadline_in_frames) {}
+
+  // Set whether macOS "AutoFill" is allowed for this view.
+  virtual void SetSupportsAutoFill(bool supports) {}
+
+  virtual std::optional<uint32_t> GetForceSpecifiedDeadlineForTesting();
+
+  // Sets whether the view should evict its saved compositor frame when hidden.
+  virtual void SetEvictOnHide(bool evict_on_hide) = 0;
 };
 
 }  // namespace content

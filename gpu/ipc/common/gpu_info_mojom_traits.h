@@ -85,8 +85,7 @@ template <>
 struct GPU_IPC_COMMON_EXPORT EnumTraits<gpu::mojom::SkiaBackendType,
                                         gpu::SkiaBackendType> {
   static gpu::mojom::SkiaBackendType ToMojom(gpu::SkiaBackendType type);
-  static bool FromMojom(gpu::mojom::SkiaBackendType input,
-                        gpu::SkiaBackendType* out);
+  static gpu::SkiaBackendType FromMojom(gpu::mojom::SkiaBackendType input);
 };
 
 template <>
@@ -94,8 +93,7 @@ struct GPU_IPC_COMMON_EXPORT EnumTraits<gpu::mojom::VideoCodecProfile,
                                         gpu::VideoCodecProfile> {
   static gpu::mojom::VideoCodecProfile ToMojom(
       gpu::VideoCodecProfile video_codec_profile);
-  static bool FromMojom(gpu::mojom::VideoCodecProfile input,
-                        gpu::VideoCodecProfile* out);
+  static gpu::VideoCodecProfile FromMojom(gpu::mojom::VideoCodecProfile input);
 };
 
 template <>
@@ -138,7 +136,7 @@ struct GPU_IPC_COMMON_EXPORT StructTraits<
     return input.flags;
   }
 
-  static std::vector<gpu::VideoDecodeAcceleratorSupportedProfile>
+  static const std::vector<gpu::VideoDecodeAcceleratorSupportedProfile>&
   supported_profiles(const gpu::VideoDecodeAcceleratorCapabilities& input) {
     return input.supported_profiles;
   }
@@ -183,8 +181,7 @@ template <>
 struct GPU_IPC_COMMON_EXPORT EnumTraits<gpu::mojom::OverlaySupport,
                                         gpu::OverlaySupport> {
   static gpu::mojom::OverlaySupport ToMojom(gpu::OverlaySupport support);
-  static bool FromMojom(gpu::mojom::OverlaySupport input,
-                        gpu::OverlaySupport* out);
+  static gpu::OverlaySupport FromMojom(gpu::mojom::OverlaySupport input);
 };
 
 template <>
@@ -263,10 +260,6 @@ struct GPU_IPC_COMMON_EXPORT StructTraits<gpu::mojom::GpuInfoDataView,
 
   static const std::string& vertex_shader_version(const gpu::GPUInfo& input) {
     return input.vertex_shader_version;
-  }
-
-  static const std::string& max_msaa_samples(const gpu::GPUInfo& input) {
-    return input.max_msaa_samples;
   }
 
   static const std::string& machine_model_name(const gpu::GPUInfo& input) {
@@ -367,7 +360,7 @@ struct GPU_IPC_COMMON_EXPORT StructTraits<gpu::mojom::GpuInfoDataView,
     return input.video_decode_accelerator_supported_profiles;
   }
 
-  static std::vector<gpu::VideoEncodeAcceleratorSupportedProfile>
+  static const std::vector<gpu::VideoEncodeAcceleratorSupportedProfile>&
   video_encode_accelerator_supported_profiles(const gpu::GPUInfo& input) {
     return input.video_encode_accelerator_supported_profiles;
   }

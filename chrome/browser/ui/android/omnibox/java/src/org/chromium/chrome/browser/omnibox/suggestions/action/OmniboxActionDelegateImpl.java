@@ -11,15 +11,20 @@ import android.content.Intent;
 import org.chromium.base.IntentUtils;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
+import org.chromium.chrome.browser.contextual_tasks.ContextualTasksUtils;
+import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.settings.SettingsNavigationFactory;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tabwindow.TabWindowInfo;
 import org.chromium.chrome.browser.tabwindow.TabWindowManager;
+import org.chromium.chrome.browser.ui.lens.LensOverlayCoordinator;
+import org.chromium.chrome.browser.ui.lens.LensOverlayInvocationSource;
 import org.chromium.components.browser_ui.settings.SettingsNavigation.SettingsFragment;
-import org.chromium.components.omnibox.AutocompleteInput;
+import org.chromium.components.omnibox.AutocompleteInput.SiteSearchData;
 import org.chromium.components.omnibox.action.OmniboxAction;
 import org.chromium.components.omnibox.action.OmniboxActionDelegate;
 import org.chromium.content_public.browser.LoadUrlParams;
+import org.chromium.content_public.browser.WebContents;
 import org.chromium.url.GURL;
 
 import java.util.function.Consumer;
@@ -48,7 +53,7 @@ public class OmniboxActionDelegateImpl implements OmniboxActionDelegate {
     private final @Nullable Runnable mOpenQuickDeleteCb;
     private final Supplier<@Nullable TabWindowManager> mTabWindowManagerSupplier;
     private final BringTabToFrontCallback mBringTabToFrontCallback;
-    private @Nullable AutocompleteInput mAutocompleteInput;
+    private @Nullable Consumer<@Nullable SiteSearchData> mOnKeywordModeEnteredCb;
 
     public OmniboxActionDelegateImpl(
             Context context,
@@ -136,12 +141,42 @@ public class OmniboxActionDelegateImpl implements OmniboxActionDelegate {
         return true;
     }
 
-    public void setAutocompleteInput(@Nullable AutocompleteInput input) {
-        mAutocompleteInput = input;
+    @Override
+    public void setSiteSearchData(@Nullable SiteSearchData siteSearchData) {
+        if (mOnKeywordModeEnteredCb != null) {
+            mOnKeywordModeEnteredCb.accept(siteSearchData);
+        }
+    }
+
+    public void setOnKeywordModeEnteredCb(
+            @Nullable Consumer<@Nullable SiteSearchData> onKeywordModeEnteredCb) {
+        mOnKeywordModeEnteredCb = onKeywordModeEnteredCb;
     }
 
     @Override
-    public @Nullable AutocompleteInput getAutocompleteInput() {
-        return mAutocompleteInput;
+    public void openLensOverlay() {
+        Tab tab = mTabSupplier.get();
+        if (tab == null) return;
+        if (ContextualTasksUtils.shouldShowAskGoogleEntryPoint(
+                tab, ChromeFeatureList.sContextualTasksEntryPointsOmnibox)) {
+            ContextualTasksUtils.openAskGoogleAboutThisPage(
+                    tab, LensOverlayInvocationSource.OMNIBOX_PAGE_ACTION);
+            return;
+        }
+        LensOverlayCoordinator.getOrCreateForTab(tab)
+                .start(LensOverlayInvocationSource.OMNIBOX_PAGE_ACTION);
+    }
+
+    @Override
+    public void issueContextualSearchQuery(GURL url) {
+        Tab tab = mTabSupplier.get();
+        WebContents webContents = tab != null ? tab.getWebContents() : null;
+        if (webContents == null) {
+            loadPageInCurrentTab(url.getSpec());
+            return;
+        }
+        // Falls back to loading the suggestion URL in the tab when the contextual flow is
+        // unavailable (e.g. not on Desktop Android, or the feature param is disabled).
+        ContextualTasksUtils.issueOmniboxContextualQuery(webContents, url);
     }
 }

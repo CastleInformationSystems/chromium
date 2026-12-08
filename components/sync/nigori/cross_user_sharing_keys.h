@@ -5,11 +5,8 @@
 #ifndef COMPONENTS_SYNC_NIGORI_CROSS_USER_SHARING_KEYS_H_
 #define COMPONENTS_SYNC_NIGORI_CROSS_USER_SHARING_KEYS_H_
 
-#include <memory>
-#include <string>
+#include "components/sync/nigori/cross_user_sharing_public_private_key_pair.h"
 #include "third_party/abseil-cpp/absl/container/flat_hash_map.h"
-
-#include "components/sync/engine/nigori/cross_user_sharing_public_private_key_pair.h"
 
 namespace sync_pb {
 class CrossUserSharingKeys;
@@ -18,7 +15,7 @@ class CrossUserSharingPrivateKey;
 
 namespace syncer {
 
-// A set of Public-private key pairs. Note that there is no notion of default
+// A set of Public-private key pairs. Note that there is no notion of primary
 // key.
 class CrossUserSharingKeys {
  public:
@@ -58,7 +55,8 @@ class CrossUserSharingKeys {
   CrossUserSharingKeys();
 
   // Public-private key-pairs we know about, mapped by version.
-  absl::flat_hash_map<uint32_t, CrossUserSharingPublicPrivateKeyPair> key_pairs_map_;
+  absl::flat_hash_map<uint32_t, CrossUserSharingPublicPrivateKeyPair>
+      key_pairs_map_;
 };
 
 }  // namespace syncer

@@ -7,18 +7,19 @@
 
 #include <stdint.h>
 
-#include "base/containers/circular_deque.h"
 #include "base/functional/callback.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/task/single_thread_task_runner.h"
 #include "base/time/time.h"
 #include "cc/input/browser_controls_state.h"
-#include "cc/trees/layer_tree_host_client.h"
-#include "cc/trees/layer_tree_host_single_thread_client.h"
+#include "cc/trees/layer_tree_host_delegate.h"
+#include "cc/trees/layer_tree_host_single_thread_delegate.h"
 #include "cc/trees/paint_holding_reason.h"
 #include "third_party/blink/renderer/platform/platform_export.h"
 #include "third_party/blink/renderer/platform/widget/compositing/layer_tree_view_delegate.h"
+#include "third_party/blink/renderer/platform/wtf/deque.h"
+#include "third_party/blink/renderer/platform/wtf/vector.h"
 #include "ui/gfx/ca_layer_result.h"
 #include "ui/gfx/geometry/rect.h"
 
@@ -38,9 +39,9 @@ class WidgetScheduler;
 }  // namespace scheduler
 
 class PLATFORM_EXPORT LayerTreeView
-    : public cc::LayerTreeHostClient,
-      public cc::LayerTreeHostSingleThreadClient,
-      public cc::LayerTreeHostSchedulingClient {
+    : public cc::LayerTreeHostDelegate,
+      public cc::LayerTreeHostSingleThreadDelegate,
+      public cc::LayerTreeHostSchedulingDelegate {
  public:
   LayerTreeView(LayerTreeViewDelegate* delegate,
                 scoped_refptr<scheduler::WidgetScheduler> scheduler);
@@ -74,7 +75,7 @@ class PLATFORM_EXPORT LayerTreeView
   void SetVisible(bool visible);
   void SetShouldWarmUp();
 
-  // cc::LayerTreeHostClient implementation.
+  // cc::LayerTreeHostDelegate implementation.
   // NOTE: LayerTreeView allows re-attaching itself to a different delegate.
   // Since the compositor is threaded, we could receive callbacks from the host
   // which are tied to content committed by the previous delegate.
@@ -82,16 +83,13 @@ class PLATFORM_EXPORT LayerTreeView
   // Ensure such callbacks have a `source_frame_number` to ensure callbacks
   // associated with the previous delegate are safely discarded.
   void WillBeginMainFrame() override;
-  void WillBeginImplCommit() override;
   void DidBeginMainFrame() override;
   void WillUpdateLayers() override;
   void DidUpdateLayers() override;
   void BeginMainFrame(const viz::BeginFrameArgs& args) override;
   void OnDeferMainFrameUpdatesChanged(bool) override;
-  void OnDeferCommitsChanged(
-      bool defer_status,
-      cc::PaintHoldingReason reason,
-      std::optional<cc::PaintHoldingCommitTrigger> trigger) override;
+  void OnDeferCommitsChanged(bool defer_status,
+                             cc::PaintHoldingReason reason) override;
   void OnCommitRequested() override;
   void BeginMainFrameNotExpectedSoon() override;
   void BeginMainFrameNotExpectedUntil(base::TimeTicks time) override;
@@ -99,9 +97,12 @@ class PLATFORM_EXPORT LayerTreeView
   void ApplyViewportChanges(const cc::ApplyViewportChangesArgs& args) override;
   void UpdateCompositorScrollState(
       const cc::CompositorCommitData& commit_data) override;
+  void UpdateAnimatedImageState(
+      const cc::CompositorCommitData& commit_data) override;
   void RequestNewLayerTreeFrameSink() override;
   void DidInitializeLayerTreeFrameSink() override;
   void DidFailToInitializeLayerTreeFrameSink() override;
+  void WillSnapshotCommitState() override;
   void WillCommit(const cc::CommitState&) override;
   void DidCommit(int source_frame_number,
                  base::TimeTicks commit_start_time,
@@ -127,12 +128,12 @@ class PLATFORM_EXPORT LayerTreeView
                          cc::PaintBenchmarkResult& result) override;
   std::string GetPausedDebuggerLocalizedMessage() override;
 
-  // cc::LayerTreeHostSingleThreadClient implementation.
+  // cc::LayerTreeHostSingleThreadDelegate implementation.
   void DidSubmitCompositorFrame() override;
   void DidLoseLayerTreeFrameSink() override;
   void ScheduleAnimationForWebTests() override;
 
-  // cc::LayerTreeHostSchedulingClient implementation.
+  // cc::LayerTreeHostSchedulingDelegate implementation.
   void DidRunBeginMainFrame() override;
 
   // Registers a callback that will be run on the first successful presentation
@@ -162,11 +163,9 @@ class PLATFORM_EXPORT LayerTreeView
           render_frame_metadata_observer);
 
   template <typename Callback>
-  void AddCallback(
-      uint32_t frame_token,
-      Callback callback,
-      base::circular_deque<std::pair<uint32_t, std::vector<Callback>>>&
-          callbacks);
+  void AddCallback(uint32_t frame_token,
+                   Callback callback,
+                   Deque<std::pair<uint32_t, Vector<Callback>>>& callbacks);
 
   scoped_refptr<scheduler::WidgetScheduler> widget_scheduler_;
   const std::unique_ptr<cc::AnimationHost> animation_host_;
@@ -187,15 +186,15 @@ class PLATFORM_EXPORT LayerTreeView
   };
   FrameSinkState frame_sink_state_ = FrameSinkState::kNoFrameSink;
 
-  base::circular_deque<std::pair<
+  Deque<std::pair<
       uint32_t,
-      std::vector<base::OnceCallback<void(const viz::FrameTimingDetails&)>>>>
+      Vector<base::OnceCallback<void(const viz::FrameTimingDetails&)>>>>
       presentation_callbacks_;
 
 #if BUILDFLAG(IS_APPLE)
-  base::circular_deque<std::pair<
+  Deque<std::pair<
       uint32_t,
-      std::vector<base::OnceCallback<void(gfx::CALayerResult error_code)>>>>
+      Vector<base::OnceCallback<void(gfx::CALayerResult error_code)>>>>
       core_animation_error_code_callbacks_;
 #endif
 

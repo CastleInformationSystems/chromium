@@ -34,16 +34,18 @@
 
 #include <memory>
 #include <optional>
+#include <ranges>
 #include <string>
 #include <string_view>
 #include <utility>
 
-#include "base/containers/adapters.h"
+#include "base/compiler_specific.h"
 #include "base/containers/flat_map.h"
 #include "base/feature_list.h"
 #include "base/metrics/histogram_macros.h"
 #include "base/strings/string_view_util.h"
 #include "net/http/http_content_disposition.h"
+#include "net/http/http_no_vary_search_data.h"
 #include "net/http/http_response_headers.h"
 #include "net/http/http_util.h"
 #include "services/network/public/cpp/content_security_policy/content_security_policy.h"
@@ -51,14 +53,17 @@
 #include "services/network/public/cpp/parsed_headers.h"
 #include "services/network/public/cpp/sri_message_signatures.h"
 #include "services/network/public/cpp/timing_allow_origin_parser.h"
+#include "services/network/public/cpp/unencoded_digests.h"
 #include "services/network/public/mojom/connection_allowlist.mojom-blink.h"
 #include "services/network/public/mojom/integrity_policy.mojom-blink.h"
 #include "services/network/public/mojom/no_vary_search.mojom-blink-forward.h"
 #include "services/network/public/mojom/no_vary_search.mojom-blink.h"
+#include "services/network/public/mojom/origin_or_wildcard_header_value.mojom-blink.h"
 #include "services/network/public/mojom/parsed_headers.mojom-blink.h"
 #include "services/network/public/mojom/sri_message_signature.mojom-blink.h"
 #include "services/network/public/mojom/supports_loading_mode.mojom-blink.h"
 #include "services/network/public/mojom/timing_allow_origin.mojom-blink.h"
+#include "services/network/public/mojom/unencoded_digest.mojom-blink.h"
 #include "third_party/blink/public/common/features.h"
 #include "third_party/blink/public/common/mime_util/mime_util.h"
 #include "third_party/blink/renderer/platform/loader/fetch/resource_response.h"
@@ -75,6 +80,7 @@
 #include "third_party/blink/renderer/platform/wtf/text/string_utf8_adaptor.h"
 #include "third_party/blink/renderer/platform/wtf/text/wtf_string.h"
 #include "third_party/blink/renderer/platform/wtf/wtf.h"
+#include "url/gurl.h"
 
 // We would like finding a way to convert from/to blink type automatically.
 // The following attempt has been withdrawn:
@@ -114,13 +120,17 @@ blink::LoadingMode ConvertToBlink(LoadingMode in) {
   return static_cast<blink::LoadingMode>(in);
 }
 
+blink::UnencodedDigestIssue ConvertToBlink(UnencodedDigestIssue in) {
+  return in;
+}
+
 // ===== Converters for other basic Blink types =====
 ::blink::String ConvertToBlink(const std::string& in) {
-  return ::blink::String::FromUTF8(in);
+  return ::blink::String::FromUtf8(in);
 }
 
 ::blink::String ConvertToBlink(const std::optional<std::string>& in) {
-  return in ? ::blink::String::FromUTF8(*in) : ::blink::String();
+  return in ? ::blink::String::FromUtf8(*in) : ::blink::String();
 }
 
 ::blink::KURL ConvertToBlink(const GURL& in) {
@@ -130,6 +140,11 @@ blink::LoadingMode ConvertToBlink(LoadingMode in) {
 scoped_refptr<const ::blink::SecurityOrigin> ConvertToBlink(
     const url::Origin& in) {
   return ::blink::SecurityOrigin::CreateFromUrlOrigin(in);
+}
+
+network::IntegrityMetadata ConvertToBlink(
+    const network::IntegrityMetadata& in) {
+  return in;
 }
 
 // ====== Generic container converters =====
@@ -226,26 +241,27 @@ blink::ContentSecurityPolicyPtr ConvertToBlink(
   return blink::ContentSecurityPolicy::New(
       ConvertToBlink(in->self_origin), ConvertToBlink(in->raw_directives),
       ConvertToBlink(in->directives), in->upgrade_insecure_requests,
-      in->treat_as_public_address, in->block_all_mixed_content, in->sandbox,
-      ConvertToBlink(in->header), in->use_reporting_api,
-      ConvertToBlink(in->report_endpoints), in->require_trusted_types_for,
-      ConvertToBlink(in->trusted_types), ConvertToBlink(in->parsing_errors));
+      in->block_all_mixed_content, in->sandbox, ConvertToBlink(in->header),
+      in->use_reporting_api, ConvertToBlink(in->report_endpoints),
+      in->require_trusted_types_for, ConvertToBlink(in->trusted_types),
+      ConvertToBlink(in->parsing_errors));
 }
 
-blink::AllowCSPFromHeaderValuePtr ConvertToBlink(
-    const AllowCSPFromHeaderValuePtr& allow_csp_from) {
-  if (!allow_csp_from)
+blink::OriginOrWildcardHeaderValuePtr ConvertToBlink(
+    const OriginOrWildcardHeaderValuePtr& header_value) {
+  if (!header_value) {
     return nullptr;
-  switch (allow_csp_from->which()) {
-    case AllowCSPFromHeaderValue::Tag::kAllowStar:
-      return blink::AllowCSPFromHeaderValue::NewAllowStar(
-          allow_csp_from->get_allow_star());
-    case AllowCSPFromHeaderValue::Tag::kOrigin:
-      return blink::AllowCSPFromHeaderValue::NewOrigin(
-          ConvertToBlink(allow_csp_from->get_origin()));
-    case AllowCSPFromHeaderValue::Tag::kErrorMessage:
-      return blink::AllowCSPFromHeaderValue::NewErrorMessage(
-          ConvertToBlink(allow_csp_from->get_error_message()));
+  }
+  switch (header_value->which()) {
+    case OriginOrWildcardHeaderValue::Tag::kAllowStar:
+      return blink::OriginOrWildcardHeaderValue::NewAllowStar(
+          header_value->get_allow_star());
+    case OriginOrWildcardHeaderValue::Tag::kOrigin:
+      return blink::OriginOrWildcardHeaderValue::NewOrigin(
+          ConvertToBlink(header_value->get_origin()));
+    case OriginOrWildcardHeaderValue::Tag::kErrorMessage:
+      return blink::OriginOrWildcardHeaderValue::NewErrorMessage(
+          ConvertToBlink(header_value->get_error_message()));
   }
 }
 
@@ -317,6 +333,12 @@ blink::SRIMessageSignatureError ConvertToBlink(SRIMessageSignatureError in) {
   return in;
 }
 
+blink::IntegrityMetadataPtr ConvertToBlink(const IntegrityMetadataPtr& in) {
+  CHECK(in);
+  return blink::IntegrityMetadata::New(in->algorithm,
+                                       ConvertToBlink(in->value));
+}
+
 std::optional<::blink::Vector<uint8_t>> ConvertToBlink(
     const std::optional<std::vector<uint8_t>>& in) {
   if (!in) {
@@ -364,11 +386,18 @@ blink::SRIMessageSignaturesPtr ConvertToBlink(
                                           ConvertToBlink(in->issues));
 }
 
+blink::UnencodedDigestsPtr ConvertToBlink(const UnencodedDigestsPtr& in) {
+  CHECK(in);
+  return blink::UnencodedDigests::New(ConvertToBlink(in->digests),
+                                      ConvertToBlink(in->issues));
+}
+
 blink::ParsedHeadersPtr ConvertToBlink(const ParsedHeadersPtr& in) {
   CHECK(in);
   return blink::ParsedHeaders::New(
       ConvertToBlink(in->content_security_policy),
       ConvertToBlink(in->allow_csp_from), in->connection_allowlists,
+      ConvertToBlink(in->allow_connection_allowlist_from),
       in->cross_origin_embedder_policy, in->cross_origin_opener_policy,
       in->document_isolation_policy, in->integrity_policy,
       in->integrity_policy_report_only, in->origin_agent_cluster,
@@ -394,7 +423,12 @@ blink::ParsedHeadersPtr ConvertToBlink(const ParsedHeadersPtr& in) {
           ? std::make_optional(ConvertToBlink(in->content_language.value()))
           : std::nullopt,
       ConvertToBlink(in->no_vary_search_with_parse_error),
-      in->observe_browsing_topics, in->allow_cross_origin_event_reporting);
+      in->allow_cross_origin_event_reporting,
+      /*declarative_performance_observer_policy=*/nullptr,
+      in->prefetch_activation_beacon_endpoint.has_value()
+          ? std::make_optional(
+                ConvertToBlink(in->prefetch_activation_beacon_endpoint.value()))
+          : std::nullopt);
 }
 
 }  // namespace mojom
@@ -441,7 +475,7 @@ inline bool SkipWhiteSpace(const String& str,
 
 template <typename CharType>
 inline bool IsASCIILowerAlphaOrDigit(CharType c) {
-  return IsASCIILower(c) || IsASCIIDigit(c);
+  return IsAsciiLower(c) || IsAsciiDigit(c);
 }
 
 template <typename CharType>
@@ -455,11 +489,12 @@ bool ParseRefreshTime(const StringView& source, base::TimeDelta& delay) {
   int full_stop_count = 0;
   wtf_size_t number_end = source.length();
   for (wtf_size_t i = 0; i < source.length(); ++i) {
-    const UChar ch = source[i];
+    // SAFETY: index checked against length in loop body.
+    const UChar ch = UNSAFE_BUFFERS(source[i]);
     if (ch == uchar::kFullStop) {
       if (++full_stop_count == 2)
         number_end = i;
-    } else if (!IsASCIIDigit(ch)) {
+    } else if (!IsAsciiDigit(ch)) {
       return false;
     }
   }
@@ -486,7 +521,8 @@ bool IsValidHTTPToken(const StringView& characters) {
   if (characters.empty())
     return false;
   for (unsigned i = 0; i < characters.length(); ++i) {
-    UChar c = characters[i];
+    // SAFETY: index checked against length in loop body.
+    UChar c = UNSAFE_BUFFERS(characters[i]);
     if (c > 0x7F || !net::HttpUtil::IsTokenChar(c))
       return false;
   }
@@ -552,7 +588,8 @@ bool ParseHTTPRefresh(const String& refresh,
   }
 
   if (refresh_url.starts_with('"') || refresh_url.starts_with('\'')) {
-    const UChar quotation_mark = refresh_url[0];
+    // SAFETY: successful starts_with() implies non-empty string.
+    const UChar quotation_mark = UNSAFE_BUFFERS(refresh_url[0]);
     refresh_url.remove_prefix(1);
 
     const wtf_size_t url_end_pos = refresh_url.rfind(quotation_mark);
@@ -578,48 +615,32 @@ std::optional<base::Time> ParseDate(const String& value) {
   return parsed_time;
 }
 
+// Extracts the MIME type from a Content-Type/media-type header value.
+//
+// This function delegates parsing to net::HttpUtil::ParseContentType (which
+// internally calls net::ParseMimeType) for parity with the network process.
+// See net::ParseMimeType for how invalid inputs are handled.
 AtomicString ExtractMIMETypeFromMediaType(const AtomicString& media_type) {
-  unsigned length = media_type.length();
-
-  unsigned pos = 0;
-
-  while (pos < length) {
-    UChar c = media_type[pos];
-    if (c != '\t' && c != ' ')
-      break;
-    ++pos;
-  }
-
-  if (pos == length)
+  if (media_type.empty()) {
     return media_type;
-
-  unsigned type_start = pos;
-
-  unsigned type_end = pos;
-  while (pos < length) {
-    UChar c = media_type[pos];
-
-    // While RFC 2616 does not allow it, other browsers allow multiple values in
-    // the HTTP media type header field, Content-Type. In such cases, the media
-    // type string passed here may contain the multiple values separated by
-    // commas. For now, this code ignores text after the first comma, which
-    // prevents it from simply failing to parse such types altogether.  Later
-    // for better compatibility we could consider using the first or last valid
-    // MIME type instead.
-    // See https://bugs.webkit.org/show_bug.cgi?id=25352 for more discussion.
-    if (c == ',' || c == ';')
-      break;
-
-    if (c != '\t' && c != ' ')
-      type_end = pos + 1;
-
-    ++pos;
   }
 
-  // Use a StringView to create an AtomicString here so we do not allocate an
-  // intermediate string.
-  return AtomicString(
-      StringView(media_type, type_start, type_end - type_start));
+  std::string media_type_std = media_type.Utf8();
+  std::string mime_type;
+  std::string charset;
+  bool had_charset = false;
+
+  net::HttpUtil::ValuesIterator it(media_type_std, ',',
+                                   /*ignore_empty_values=*/true);
+  while (it.GetNext()) {
+    net::HttpUtil::ParseContentType(it.value(), &mime_type, &charset,
+                                    &had_charset, /*boundary=*/nullptr);
+  }
+
+  if (mime_type.empty()) {
+    return g_empty_atom;
+  }
+  return AtomicString::FromUtf8(mime_type);
 }
 
 bool IsHTTPTabOrSpace(UChar c) {
@@ -926,7 +947,7 @@ CacheControlHeader ParseCacheControlDirectives(
     // This is deprecated and equivalent to Cache-control: no-cache
     // Don't bother tokenizing the value, it is not important
     cache_control_header.contains_no_cache =
-        pragma_value.LowerASCII().contains(kNoCacheDirective);
+        pragma_value.ToAsciiLower().contains(kNoCacheDirective);
   }
   return cache_control_header;
 }
@@ -962,8 +983,8 @@ bool ParseMultipartHeadersFromBody(base::span<const uint8_t> bytes,
 
   std::string mime_type, charset;
   response_headers->GetMimeTypeAndCharset(&mime_type, &charset);
-  response->SetMimeType(AtomicString(String::FromUTF8(mime_type)));
-  response->SetTextEncodingName(AtomicString(String::FromUTF8(charset)));
+  response->SetMimeType(AtomicString(String::FromUtf8(mime_type)));
+  response->SetTextEncodingName(AtomicString(String::FromUtf8(charset)));
 
   // Copy headers listed in replaceHeaders to the response.
   for (const AtomicString& header : ReplaceHeaders()) {
@@ -1014,31 +1035,22 @@ bool ParseMultipartFormHeadersFromBody(base::span<const uint8_t> bytes,
     std::string value;
     while (response_headers->EnumerateHeader(
         &iterator, header_name_string_piece, &value)) {
-      header_fields->Add(*header_name, AtomicString(String::FromUTF8(value)));
+      header_fields->Add(*header_name, AtomicString(String::FromUtf8(value)));
     }
   }
 
   return true;
 }
 
-bool ParseContentRangeHeaderFor206(const String& content_range,
-                                   int64_t* first_byte_position,
-                                   int64_t* last_byte_position,
-                                   int64_t* instance_length) {
-  return net::HttpUtil::ParseContentRangeHeaderFor206(
-      StringUtf8Adaptor(content_range).AsStringView(), first_byte_position,
-      last_byte_position, instance_length);
-}
-
 std::unique_ptr<ServerTimingHeaderVector> ParseServerTimingHeader(
-    const String& headerValue) {
+    const String& header_value) {
   std::unique_ptr<ServerTimingHeaderVector> headers =
       std::make_unique<ServerTimingHeaderVector>();
 
-  if (!headerValue.IsNull()) {
-    DCHECK(headerValue.Is8Bit());
+  if (!header_value.IsNull()) {
+    DCHECK(header_value.Is8Bit());
 
-    HeaderFieldTokenizer tokenizer(headerValue);
+    HeaderFieldTokenizer tokenizer(header_value);
     while (!tokenizer.IsConsumed()) {
       StringView name;
       if (!tokenizer.ConsumeToken(ParsedContentType::Mode::kNormal, name)) {
@@ -1130,8 +1142,17 @@ ParseContentSecurityPolicyHeaders(
           network::mojom::blink::ContentSecurityPolicyType::kReport,
           network::mojom::blink::ContentSecurityPolicySource::kHTTP,
           headers.ResponseUrl());
-  parsed_csps.append_range(base::RangeAsRvalues(std::move(report_only_csps)));
+  parsed_csps.append_range(std::views::as_rvalue(report_only_csps));
   return parsed_csps;
+}
+
+network::mojom::blink::CSPSourceListPtr ParseAllowOrigins(
+    const StringView& raw_value) {
+  std::vector<std::string> parsing_errors;
+  // `allow-origins` uses the same syntax as CSP `frame-ancestors`.
+  return network::mojom::ConvertToBlink(
+      network::ParseSourceList(network::mojom::CSPDirectiveName::FrameAncestors,
+                               raw_value.Utf8(), parsing_errors));
 }
 
 network::mojom::blink::SRIMessageSignaturesPtr
@@ -1142,6 +1163,14 @@ ParseSRIMessageSignaturesFromHeaders(const String& raw_headers) {
       network::ParseSRIMessageSignaturesFromHeaders(*headers));
 }
 
+network::mojom::blink::UnencodedDigestsPtr ParseUnencodedDigestsFromHeaders(
+    const String& raw_headers) {
+  auto headers = base::MakeRefCounted<net::HttpResponseHeaders>(
+      net::HttpUtil::AssembleRawHeaders(raw_headers.Latin1()));
+  return network::mojom::ConvertToBlink(
+      network::ParseUnencodedDigestsFromHeaders(*headers));
+}
+
 network::mojom::blink::TimingAllowOriginPtr ParseTimingAllowOrigin(
     const String& header_value) {
   return network::mojom::ConvertToBlink(
@@ -1150,14 +1179,11 @@ network::mojom::blink::TimingAllowOriginPtr ParseTimingAllowOrigin(
 
 network::mojom::blink::NoVarySearchWithParseErrorPtr ParseNoVarySearch(
     const String& header_value) {
-  // Parse the No-Vary-Search hint value by making a header in order to
-  // reuse existing code.
-  auto headers =
-      base::MakeRefCounted<net::HttpResponseHeaders>("HTTP/1.1 200 OK\n");
-  headers->AddHeader("No-Vary-Search", header_value.Utf8());
-
-  auto parsed_nvs_with_error =
-      ConvertToBlink(network::ParseNoVarySearch(*headers));
+  // `header_value` is usually ASCII, so StringUtf8Adaptor avoids allocating a
+  // string.
+  StringUtf8Adaptor adaptor(header_value);
+  auto parsed_nvs_with_error = ConvertToBlink(
+      network::ParseNoVarySearchHeaderValue(adaptor.AsStringView()));
   // `parsed_nvs_with_error` cannot be null here. Because we know the header is
   // available, we will get a parse error or a No-Vary-Search.
   CHECK(parsed_nvs_with_error);
@@ -1168,5 +1194,31 @@ String GetNoVarySearchHintConsoleMessage(
     const network::mojom::NoVarySearchParseError& error) {
   return network::mojom::ConvertToBlink(
       network::GetNoVarySearchHintConsoleMessage(error));
+}
+
+bool AreUrlsEquivalentUnderNoVarySearch(
+    const KURL& url1,
+    const KURL& url2,
+    const network::mojom::blink::NoVarySearchPtr& no_vary_search) {
+  DCHECK(no_vary_search);
+  auto to_std_vector = [](const Vector<String>& params) {
+    std::vector<std::string> result;
+    result.reserve(params.size());
+    for (const String& param : params) {
+      result.push_back(param.Utf8());
+    }
+    return result;
+  };
+  net::HttpNoVarySearchData data =
+      no_vary_search->search_variance->is_vary_params()
+          ? net::HttpNoVarySearchData::CreateFromVaryParams(
+                to_std_vector(
+                    no_vary_search->search_variance->get_vary_params()),
+                no_vary_search->vary_on_key_order)
+          : net::HttpNoVarySearchData::CreateFromNoVaryParams(
+                to_std_vector(
+                    no_vary_search->search_variance->get_no_vary_params()),
+                no_vary_search->vary_on_key_order);
+  return data.AreEquivalent(GURL(url1), GURL(url2));
 }
 }  // namespace blink

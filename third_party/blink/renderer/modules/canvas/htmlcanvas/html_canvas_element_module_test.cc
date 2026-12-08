@@ -25,7 +25,10 @@
 #include "third_party/blink/renderer/core/html/canvas/canvas_rendering_context.h"
 #include "third_party/blink/renderer/core/html/canvas/html_canvas_element.h"
 #include "third_party/blink/renderer/core/offscreencanvas/offscreen_canvas.h"
+#include "third_party/blink/renderer/core/page/page.h"
+#include "third_party/blink/renderer/modules/canvas/canvas2d/canvas_rendering_context_2d.h"
 #include "third_party/blink/renderer/modules/canvas/offscreencanvas2d/offscreen_canvas_rendering_context_2d.h"
+#include "third_party/blink/renderer/platform/graphics/gpu/canvas_utils.h"
 #include "third_party/blink/renderer/platform/graphics/gpu/shared_gpu_context.h"
 #include "third_party/blink/renderer/platform/graphics/test/gpu_compositing_test_platform.h"
 #include "third_party/blink/renderer/platform/graphics/test/gpu_test_utils.h"
@@ -67,7 +70,7 @@ class HTMLCanvasElementModuleTest : public ::testing::Test,
   void SetUp() override {
     web_view_helper_.Initialize();
     GetDocument().documentElement()->SetInnerHTMLWithoutTrustedTypes(
-        String::FromUTF8("<body><canvas id='c'></canvas></body>"));
+        "<body><canvas id='c'></canvas></body>");
     canvas_element_ =
         To<HTMLCanvasElement>(GetDocument().getElementById(AtomicString("c")));
   }
@@ -82,9 +85,12 @@ class HTMLCanvasElementModuleTest : public ::testing::Test,
   Document& GetDocument() const { return *GetWindow()->document(); }
 
   HTMLCanvasElement& canvas_element() const { return *canvas_element_; }
-  OffscreenCanvas* TransferControlToOffscreen() {
+  OffscreenCanvas* TransferControlToOffscreen(HTMLCanvasElement& canvas) {
     return HTMLCanvasElementModule::TransferControlToOffscreenInternal(
-        ToScriptStateForMainWorld(GetWindow()->GetFrame()), canvas_element());
+        ToScriptStateForMainWorld(GetWindow()->GetFrame()), canvas);
+  }
+  OffscreenCanvas* TransferControlToOffscreen() {
+    return TransferControlToOffscreen(canvas_element());
   }
 
   test::TaskEnvironment task_environment_;
@@ -100,10 +106,91 @@ TEST_F(HTMLCanvasElementModuleTest, TransferControlToOffscreen) {
   EXPECT_EQ(canvas_id, canvas_element().GetDomNodeId());
 }
 
+// Tests that transferring control of a canvas created while the page is hidden
+// starts the OffscreenCanvas suspended, rather than waiting for the next
+// visibility change.
+TEST_F(HTMLCanvasElementModuleTest,
+       TransferControlToOffscreenWhileHiddenSuspendsAnimation) {
+  GetDocument().GetPage()->SetVisibilityState(
+      mojom::blink::PageVisibilityState::kHidden, /*is_initial_state=*/false);
+  test::RunPendingTasks();
+
+  // Create the canvas after the page became hidden, so that it never observed
+  // a visibility change.
+  auto* canvas = MakeGarbageCollected<HTMLCanvasElement>(GetDocument());
+  GetDocument().body()->AppendChild(canvas);
+  OffscreenCanvas* offscreen_canvas = TransferControlToOffscreen(*canvas);
+  CanvasResourceDispatcher* dispatcher =
+      offscreen_canvas->GetOrCreateResourceDispatcher();
+  test::RunPendingTasks();
+  EXPECT_TRUE(dispatcher->IsAnimationSuspended());
+
+  GetDocument().GetPage()->SetVisibilityState(
+      mojom::blink::PageVisibilityState::kVisible, /*is_initial_state=*/false);
+  test::RunPendingTasks();
+  EXPECT_FALSE(dispatcher->IsAnimationSuspended());
+}
+
+// Tests that the animation state is preserved when the resource dispatcher is
+// recreated (e.g. after a GPU context loss).
+TEST_F(HTMLCanvasElementModuleTest,
+       SuspendedAnimationSurvivesResourceDispatcherRecreation) {
+  OffscreenCanvas* offscreen_canvas = TransferControlToOffscreen();
+  offscreen_canvas->GetOrCreateResourceDispatcher();
+  test::RunPendingTasks();
+
+  GetDocument().GetPage()->SetVisibilityState(
+      mojom::blink::PageVisibilityState::kHidden, /*is_initial_state=*/false);
+  test::RunPendingTasks();
+  EXPECT_TRUE(offscreen_canvas->GetOrCreateResourceDispatcher()
+                  ->IsAnimationSuspended());
+
+  offscreen_canvas->DiscardResourceDispatcher();
+  CanvasResourceDispatcher* dispatcher =
+      offscreen_canvas->GetOrCreateResourceDispatcher();
+  test::RunPendingTasks();
+  EXPECT_TRUE(dispatcher->IsAnimationSuspended());
+}
+
+// Tests that disabling OffscreenCanvasSyncAnimationState restores the legacy
+// behavior.
+TEST_F(HTMLCanvasElementModuleTest, SyncAnimationStateKillSwitch) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndDisableFeature(
+      features::kOffscreenCanvasSyncAnimationState);
+
+  GetDocument().GetPage()->SetVisibilityState(
+      mojom::blink::PageVisibilityState::kHidden, /*is_initial_state=*/false);
+  test::RunPendingTasks();
+
+  // A canvas created while hidden is not suspended at transfer time.
+  auto* canvas = MakeGarbageCollected<HTMLCanvasElement>(GetDocument());
+  GetDocument().body()->AppendChild(canvas);
+  OffscreenCanvas* offscreen_canvas = TransferControlToOffscreen(*canvas);
+  offscreen_canvas->GetOrCreateResourceDispatcher();
+  test::RunPendingTasks();
+  EXPECT_FALSE(offscreen_canvas->GetOrCreateResourceDispatcher()
+                   ->IsAnimationSuspended());
+
+  // Once suspended, the state is lost when the dispatcher is recreated.
+  GetDocument().GetPage()->SetVisibilityState(
+      mojom::blink::PageVisibilityState::kVisible, /*is_initial_state=*/false);
+  GetDocument().GetPage()->SetVisibilityState(
+      mojom::blink::PageVisibilityState::kHidden, /*is_initial_state=*/false);
+  test::RunPendingTasks();
+  EXPECT_TRUE(offscreen_canvas->GetOrCreateResourceDispatcher()
+                  ->IsAnimationSuspended());
+  offscreen_canvas->DiscardResourceDispatcher();
+  CanvasResourceDispatcher* dispatcher =
+      offscreen_canvas->GetOrCreateResourceDispatcher();
+  test::RunPendingTasks();
+  EXPECT_FALSE(dispatcher->IsAnimationSuspended());
+}
+
 // Test that lang and direction attributes are transferred correctly.
 TEST_F(HTMLCanvasElementModuleTest, TransferLangAndDirectionToOffscreen) {
-  canvas_element_->setAttribute(AtomicString("lang"), "zh-CN");
-  canvas_element_->setAttribute(AtomicString("dir"), "rtl");
+  canvas_element_->setAttribute(AtomicString("lang"), AtomicString("zh-CN"));
+  canvas_element_->setAttribute(AtomicString("dir"), AtomicString("rtl"));
 
   OffscreenCanvas* offscreen_canvas = TransferControlToOffscreen();
 
@@ -131,8 +218,10 @@ TEST_F(HTMLCanvasElementModuleTest,
 // Test that lang and direction from document are transferred correctly.
 TEST_F(HTMLCanvasElementModuleTest,
        TransferLangAndDirectionDocumentToOffscreen) {
-  GetDocument().documentElement()->setAttribute(AtomicString("lang"), "zh-CN");
-  GetDocument().documentElement()->setAttribute(AtomicString("dir"), "rtl");
+  GetDocument().documentElement()->setAttribute(AtomicString("lang"),
+                                                AtomicString("zh-CN"));
+  GetDocument().documentElement()->setAttribute(AtomicString("dir"),
+                                                AtomicString("rtl"));
   OffscreenCanvas* offscreen_canvas = TransferControlToOffscreen();
 
   const LayoutLocale* locale = offscreen_canvas->GetLocale();
@@ -148,11 +237,9 @@ TEST_F(HTMLCanvasElementModuleTest,
 TEST_P(HTMLCanvasElementModuleTest, LowLatencyCanvasCompositorFrameOpacity) {
   // TODO(crbug.com/922218): enable desynchronized on Mac.
 #if !BUILDFLAG(IS_MAC)
-  // This test relies on GpuMemoryBuffers being supported and enabled for low
-  // latency canvas.  The latter is true only on ChromeOS in production.
+  ScopedCanvasUtils scoped_canvas_utils;
   ScopedTestingPlatformSupport<LowLatencyTestPlatform> platform;
-  base::test::ScopedFeatureList feature_list;
-  feature_list.InitAndEnableFeature(features::kLowLatencyCanvas2dImageChromium);
+  SetLowLatencyUsageSupportedForCanvas2DForTesting(true);
 
   auto context_provider = viz::TestContextProvider::CreateRaster();
 #if SK_PMCOLOR_BYTE_ORDER(B, G, R, A)
@@ -191,7 +278,8 @@ TEST_P(HTMLCanvasElementModuleTest, LowLatencyCanvasCompositorFrameOpacity) {
   EXPECT_TRUE(canvas_element().SurfaceLayerBridge());
   platform->RunUntilIdle();
 
-  // This call simulates having drawn something before FinalizeFrame().
+  // Initialize backing and simulate having drawn something.
+  static_cast<CanvasRenderingContext2D*>(context_.Get())->InitializeBacking();
   canvas_element().DidDraw();
 
   EXPECT_CALL(mock_embedded_frame_sink_provider.mock_compositor_frame_sink(),
@@ -210,7 +298,6 @@ TEST_P(HTMLCanvasElementModuleTest, LowLatencyCanvasCompositorFrameOpacity) {
             EXPECT_NE(shared_quad_state_list.front()->are_contents_opaque,
                       context_alpha);
           }));
-  context_->PreFinalizeFrame();
   context_->FinalizeFrame(FlushReason::kOther);
   canvas_element().PostFinalizeFrame(FlushReason::kOther);
   platform->RunUntilIdle();

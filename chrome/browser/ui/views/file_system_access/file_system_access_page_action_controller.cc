@@ -4,48 +4,60 @@
 
 #include "chrome/browser/ui/views/file_system_access/file_system_access_page_action_controller.h"
 
-#include "chrome/app/vector_icons/vector_icons.h"
 #include "chrome/browser/file_system_access/chrome_file_system_access_permission_context.h"
 #include "chrome/browser/file_system_access/file_system_access_permission_context_factory.h"
 #include "chrome/browser/ui/actions/chrome_action_id.h"
-#include "chrome/browser/ui/tabs/public/tab_features.h"
+#include "chrome/browser/ui/page_action/page_action_controller.h"
 #include "chrome/browser/ui/views/file_system_access/file_system_access_usage_bubble_view.h"
-#include "chrome/browser/ui/views/page_action/page_action_controller.h"
 #include "chrome/grit/generated_resources.h"
 #include "components/tabs/public/tab_interface.h"
 #include "components/vector_icons/vector_icons.h"
+#include "content/public/browser/page.h"
 #include "ui/base/l10n/l10n_util.h"
+#include "ui/base/ui_base_features.h"
+
+DEFINE_USER_DATA(FileSystemAccessPageActionController);
 
 FileSystemAccessPageActionController::FileSystemAccessPageActionController(
     tabs::TabInterface& tab_interface)
-    : tab_interface_(tab_interface) {
-  CHECK(IsPageActionMigrated(PageActionIconType::kFileSystemAccess));
+    : tabs::ContentsObservingTabFeature(tab_interface),
+      scoped_unowned_user_data_(tab_interface.GetUnownedUserDataHost(), *this) {
+}
+
+FileSystemAccessPageActionController::~FileSystemAccessPageActionController() =
+    default;
+
+// static
+FileSystemAccessPageActionController*
+FileSystemAccessPageActionController::From(tabs::TabInterface* tab) {
+  return tab ? Get(tab->GetUnownedUserDataHost()) : nullptr;
 }
 
 void FileSystemAccessPageActionController::UpdateVisibility() {
   bool has_write_access = false;
   bool show_read_indicator = false;
 
-  content::WebContents* web_contents = tab_interface_->GetContents();
+  content::WebContents* contents = tab().GetContents();
   url::Origin origin =
-      web_contents->GetPrimaryMainFrame()->GetLastCommittedOrigin();
+      contents->GetPrimaryMainFrame()->GetLastCommittedOrigin();
   auto* context =
       FileSystemAccessPermissionContextFactory::GetForProfileIfExists(
-          web_contents->GetBrowserContext());
+          contents->GetBrowserContext());
   if (context) {
     has_write_access = context->OriginHasWriteAccess(origin);
     show_read_indicator = context->OriginHasReadAccess(origin);
   }
-  tabs::TabFeatures* tab_features = tab_interface_->GetTabFeatures();
-  CHECK(tab_features);
   page_actions::PageActionController* page_action_controller =
-      tab_features->page_action_controller();
+      page_actions::PageActionController::From(&tab());
+  CHECK(page_action_controller);
   if (has_write_access || show_read_indicator) {
     if (!has_write_access) {
       page_action_controller->OverrideImage(
           kActionShowFileSystemAccess,
           ui::ImageModel::FromVectorIcon(
-              vector_icons::kInsertDriveFileOutlineIcon));
+              features::IsRoundedIconsEnabled()
+                  ? vector_icons::kDraftIcon
+                  : vector_icons::kInsertDriveFileOutlineOldIcon));
       page_action_controller->OverrideText(
           kActionShowFileSystemAccess,
           l10n_util::GetStringUTF16(
@@ -62,14 +74,23 @@ void FileSystemAccessPageActionController::UpdateVisibility() {
       page_action_controller->Show(kActionShowFileSystemAccess);
     }
   } else {
-    FileSystemAccessUsageBubbleView::CloseCurrentBubble();
+    if (FileSystemAccessUsageBubbleView* bubble =
+            FileSystemAccessUsageBubbleView::GetBubble();
+        bubble && bubble->web_contents() == contents) {
+      FileSystemAccessUsageBubbleView::CloseCurrentBubble();
+    }
     HideIcon();
   }
 }
 
+void FileSystemAccessPageActionController::PrimaryPageChanged(
+    content::Page& page) {
+  UpdateVisibility();
+}
+
 void FileSystemAccessPageActionController::HideIcon() {
   page_actions::PageActionController* page_action_controller =
-      tab_interface_->GetTabFeatures()->page_action_controller();
+      page_actions::PageActionController::From(&tab());
   CHECK(page_action_controller);
   page_action_controller->Hide(kActionShowFileSystemAccess);
 }

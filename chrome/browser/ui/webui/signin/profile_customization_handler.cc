@@ -13,11 +13,11 @@
 #include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
 #include "chrome/browser/browser_process.h"
+#include "chrome/browser/lifetime/application_lifetime_desktop.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_attributes_entry.h"
 #include "chrome/browser/profiles/profile_avatar_icon_util.h"
 #include "chrome/browser/profiles/profile_manager.h"
-#include "chrome/browser/ui/browser_finder.h"
 #include "chrome/browser/ui/profiles/profile_colors_util.h"
 #include "chrome/browser/ui/profiles/profile_customization_util.h"
 #include "chrome/browser/ui/profiles/profile_picker.h"
@@ -135,7 +135,7 @@ void ProfileCustomizationHandler::HandleDone(const base::ListValue& args) {
   std::u16string profile_name = base::UTF8ToUTF16(args[0].GetString());
 
   base::TrimWhitespace(profile_name, base::TRIM_ALL, &profile_name);
-  DCHECK(!profile_name.empty());
+  CHECK(!profile_name.empty(), base::NotFatalUntil::M162);
 
   const GURL& url = web_ui()->GetWebContents()->GetVisibleURL();
   if (GetProfileCustomizationStyle(url) ==
@@ -167,7 +167,7 @@ void ProfileCustomizationHandler::HandleDeleteProfile(
     const base::ListValue& args) {
   CHECK_EQ(0u, args.size());
 
-  DCHECK(GetProfileEntry()->IsEphemeral());
+  CHECK(GetProfileEntry()->IsEphemeral(), base::NotFatalUntil::M162);
   ProfilePicker::Show(ProfilePicker::Params::FromEntryPoint(
       ProfilePicker::EntryPoint::kOpenNewWindowAfterProfileDeletion));
   // Since the profile is ephemeral, closing all browser windows triggers the
@@ -178,14 +178,13 @@ void ProfileCustomizationHandler::HandleDeleteProfile(
 void ProfileCustomizationHandler::HandleSetAvatarIcon(
     const base::ListValue& args) {
   CHECK_EQ(1u, args.size());
-  size_t avatar_icon_index = args[0].GetInt();
-
-  profiles::SetDefaultProfileAvatarIndex(profile_, avatar_icon_index);
+  profiles::SetDefaultProfileAvatarIndex(
+      profile_, profiles::GetSanitizedAvatarIndex(args[0].GetInt()));
 }
 
 void ProfileCustomizationHandler::UpdateProfileInfo(
     const base::FilePath& profile_path) {
-  DCHECK(IsJavascriptAllowed());
+  CHECK(IsJavascriptAllowed(), base::NotFatalUntil::M162);
   if (profile_path != profile_->GetPath()) {
     return;
   }
@@ -220,6 +219,6 @@ ProfileAttributesEntry* ProfileCustomizationHandler::GetProfileEntry() const {
       g_browser_process->profile_manager()
           ->GetProfileAttributesStorage()
           .GetProfileAttributesWithPath(profile_->GetPath());
-  DCHECK(entry);
+  CHECK(entry, base::NotFatalUntil::M162);
   return entry;
 }

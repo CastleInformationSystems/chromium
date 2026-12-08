@@ -745,6 +745,57 @@ inline CSSValueID PlatformEnumToCSSValueID(GridLanesOrientation v) {
   NOTREACHED();
 }
 
+template <>
+inline EContinue CssValueIDToPlatformEnum(CSSValueID v) {
+  switch (v) {
+    case CSSValueID::kNormal:
+      return EContinue::kNormal;
+    case CSSValueID::kCollapse:
+      return EContinue::kCollapse;
+    case CSSValueID::kWebkitLegacy:
+      return EContinue::kWebkitLegacy;
+    default:
+      break;
+  }
+  NOTREACHED();
+}
+
+template <>
+inline CSSValueID PlatformEnumToCSSValueID(EContinue v) {
+  switch (v) {
+    case EContinue::kNormal:
+      return CSSValueID::kNormal;
+    case EContinue::kCollapse:
+      return CSSValueID::kCollapse;
+    case EContinue::kWebkitLegacy:
+      return CSSValueID::kWebkitLegacy;
+  }
+  NOTREACHED();
+}
+
+template <>
+inline EAnimationNavigationBehavior CssValueIDToPlatformEnum(CSSValueID v) {
+  switch (v) {
+    case CSSValueID::kAbrupt:
+      return EAnimationNavigationBehavior::kAbrupt;
+    case CSSValueID::kContinuous:
+      return EAnimationNavigationBehavior::kContinuous;
+    default:
+      NOTREACHED();
+  }
+}
+
+template <>
+inline CSSValueID PlatformEnumToCSSValueID(EAnimationNavigationBehavior v) {
+  switch (v) {
+    case EAnimationNavigationBehavior::kAbrupt:
+      return CSSValueID::kAbrupt;
+    case EAnimationNavigationBehavior::kContinuous:
+      return CSSValueID::kContinuous;
+  }
+  NOTREACHED();
+}
+
 }  // namespace blink
 
 #endif  // THIRD_PARTY_BLINK_RENDERER_CORE_CSS_CSS_VALUE_ID_MAPPINGS_H_

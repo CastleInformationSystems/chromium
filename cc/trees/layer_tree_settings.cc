@@ -9,7 +9,7 @@
 #include "base/feature_list.h"
 #include "cc/base/features.h"
 #include "components/viz/common/resources/platform_color.h"
-#include "third_party/khronos/GLES2/gl2.h"
+#include "third_party/angle/include/GLES2/gl2.h"
 
 namespace cc {
 
@@ -74,6 +74,8 @@ SchedulerSettings LayerTreeSettings::ToSchedulerSettings() const {
           ::features::kWaitForLateScrollEventsDeadlineRatio.Get();
     }
   }
+  scheduler_settings.single_threaded_proxy = single_thread_proxy_scheduler;
+
   return scheduler_settings;
 }
 

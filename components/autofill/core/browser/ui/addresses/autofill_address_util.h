@@ -6,12 +6,17 @@
 #define COMPONENTS_AUTOFILL_CORE_BROWSER_UI_ADDRESSES_AUTOFILL_ADDRESS_UTIL_H_
 
 #include <string>
+#include <vector>
 
 #include "components/autofill/core/browser/data_model/addresses/autofill_profile_comparator.h"
 #include "components/autofill/core/browser/field_types.h"
 #include "components/autofill/core/browser/geo/autofill_country.h"
 #include "third_party/libaddressinput/src/cpp/include/libaddressinput/address_ui_component.h"
 #include "third_party/libaddressinput/src/cpp/include/libaddressinput/localization.h"
+
+namespace base::i18n {
+class LanguageTag;
+}  // namespace base::i18n
 
 namespace autofill {
 
@@ -83,7 +88,7 @@ void ExtendAddressComponents(
 // ", " and "-" should be returned.
 void GetAddressComponents(
     const std::string& country_code,
-    const std::string& ui_language_code,
+    const base::i18n::LanguageTag& ui_language_code,
     bool include_literals,
     std::vector<std::vector<AutofillAddressUIComponent>>* address_components,
     std::string* components_language_code);
@@ -103,7 +108,7 @@ void GetAddressComponents(
 // ", " and "-" should be returned.
 std::vector<AutofillAddressUIComponent> GetAddressComponents(
     const std::string& country_code,
-    const std::string& ui_language_code,
+    const base::i18n::LanguageTag& ui_language_code,
     bool enable_field_labels_localization,
     bool include_literals,
     std::string& components_language_code);

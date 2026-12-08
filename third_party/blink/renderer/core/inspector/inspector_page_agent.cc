@@ -42,14 +42,18 @@
 #include "third_party/blink/public/common/web_preferences/web_preferences.h"
 #include "third_party/blink/public/mojom/ad_tagging/ad_evidence.mojom-blink.h"
 #include "third_party/blink/public/mojom/loader/same_document_navigation_type.mojom-blink.h"
+#include "third_party/blink/public/web/web_text_check_client.h"
+#include "third_party/blink/renderer/bindings/core/v8/isolated_world_csp.h"
 #include "third_party/blink/renderer/bindings/core/v8/local_window_proxy.h"
 #include "third_party/blink/renderer/bindings/core/v8/script_controller.h"
 #include "third_party/blink/renderer/bindings/core/v8/script_evaluation_result.h"
+#include "third_party/blink/renderer/core/ad_tracker/ad_tracker.h"
 #include "third_party/blink/renderer/core/dom/document.h"
 #include "third_party/blink/renderer/core/dom/document_timing.h"
 #include "third_party/blink/renderer/core/dom/dom_node_ids.h"
+#include "third_party/blink/renderer/core/editing/spellcheck/spell_checker.h"
 #include "third_party/blink/renderer/core/execution_context/agent.h"
-#include "third_party/blink/renderer/core/frame/ad_tracker.h"
+#include "third_party/blink/renderer/core/exported/web_view_impl.h"
 #include "third_party/blink/renderer/core/frame/frame.h"
 #include "third_party/blink/renderer/core/frame/local_dom_window.h"
 #include "third_party/blink/renderer/core/frame/local_frame.h"
@@ -60,13 +64,17 @@
 #include "third_party/blink/renderer/core/frame/settings.h"
 #include "third_party/blink/renderer/core/frame/test_report_body.h"
 #include "third_party/blink/renderer/core/frame/visual_viewport.h"
+#include "third_party/blink/renderer/core/frame/web_local_frame_impl.h"
 #include "third_party/blink/renderer/core/html/forms/html_input_element.h"
 #include "third_party/blink/renderer/core/html/html_frame_owner_element.h"
 #include "third_party/blink/renderer/core/html/parser/text_resource_decoder.h"
 #include "third_party/blink/renderer/core/html_names.h"
+#include "third_party/blink/renderer/core/inspector/ad_tagging_utils.h"
+#include "third_party/blink/renderer/core/inspector/dev_tools_emulator.h"
 #include "third_party/blink/renderer/core/inspector/identifiers_factory.h"
 #include "third_party/blink/renderer/core/inspector/inspected_frames.h"
 #include "third_party/blink/renderer/core/inspector/inspector_css_agent.h"
+#include "third_party/blink/renderer/core/inspector/inspector_injected_script_manager.h"
 #include "third_party/blink/renderer/core/inspector/inspector_resource_content_loader.h"
 #include "third_party/blink/renderer/core/inspector/protocol/page.h"
 #include "third_party/blink/renderer/core/inspector/v8_inspector_string.h"
@@ -95,6 +103,7 @@
 #include "third_party/blink/renderer/platform/text/locale_to_script_mapping.h"
 #include "third_party/blink/renderer/platform/weborigin/security_origin.h"
 #include "third_party/blink/renderer/platform/wtf/text/base64.h"
+#include "third_party/blink/renderer/platform/wtf/text/format.h"
 #include "third_party/blink/renderer/platform/wtf/text/string_utf8_adaptor.h"
 #include "third_party/blink/renderer/platform/wtf/text/text_encoding.h"
 #include "third_party/blink/renderer/platform/wtf/vector.h"
@@ -149,8 +158,8 @@ String NavigationPolicyToProtocol(NavigationPolicy policy) {
       return DispositionEnum::NewWindow;
     case kNavigationPolicyPictureInPicture:
       return DispositionEnum::NewWindow;
-    case kNavigationPolicyLinkPreview:
-      NOTREACHED();
+    case kNavigationPolicySplitView:
+      return DispositionEnum::NewTab;
   }
   return DispositionEnum::CurrentTab;
 }
@@ -191,20 +200,16 @@ std::unique_ptr<protocol::Array<String>> GetEnabledWindowFeatures(
     const WebWindowFeatures& window_features) {
   auto feature_strings = std::make_unique<protocol::Array<String>>();
   if (window_features.x_set) {
-    feature_strings->emplace_back(
-        String::Format("left=%d", static_cast<int>(window_features.x)));
+    feature_strings->emplace_back(Format("left={}", window_features.x));
   }
   if (window_features.y_set) {
-    feature_strings->emplace_back(
-        String::Format("top=%d", static_cast<int>(window_features.y)));
+    feature_strings->emplace_back(Format("top={}", window_features.y));
   }
   if (window_features.width_set) {
-    feature_strings->emplace_back(
-        String::Format("width=%d", static_cast<int>(window_features.width)));
+    feature_strings->emplace_back(Format("width={}", window_features.width));
   }
   if (window_features.height_set) {
-    feature_strings->emplace_back(
-        String::Format("height=%d", static_cast<int>(window_features.height)));
+    feature_strings->emplace_back(Format("height={}", window_features.height));
   }
   if (!window_features.is_popup) {
     feature_strings->emplace_back("menubar");
@@ -348,6 +353,14 @@ bool InspectorPageAgent::SegmentedBufferContent(
   if (decoder) {
     text_content = decoder->Decode(byte_buffer);
     text_content = StrCat({text_content, decoder->Flush()});
+    // If the decoder encountered invalid byte sequences for the declared
+    // encoding, the decoded text does not faithfully represent the original
+    // bytes (e.g., invalid UTF-8 sequences are replaced with U+FFFD).
+    // Discard the lossy text and fall back to base64 to preserve the exact
+    // response body.
+    if (decoder->SawError()) {
+      text_content = String();
+    }
   } else if (encoding.IsValid()) {
     text_content = encoding.Decode(byte_buffer);
   }
@@ -488,10 +501,9 @@ InspectorPageAgent::InspectorPageAgent(
     InspectedFrames* inspected_frames,
     Client* client,
     InspectorResourceContentLoader* resource_content_loader,
-    v8_inspector::V8InspectorSession* v8_session,
-    const String& script_to_evaluate_on_load)
+    const String& script_to_evaluate_on_load,
+    InspectorInjectedScriptManager* injected_script_manager)
     : inspected_frames_(inspected_frames),
-      v8_session_(v8_session),
       client_(client),
       inspector_resource_content_loader_(resource_content_loader),
       resource_content_loader_client_id_(
@@ -501,20 +513,15 @@ InspectorPageAgent::InspectorPageAgent(
       enabled_(&agent_state_, /*default_value=*/false),
       enable_file_chooser_opened_event_(&agent_state_,
                                         /*default_value=*/false),
-      screencast_enabled_(&agent_state_, /*default_value=*/false),
       lifecycle_events_enabled_(&agent_state_, /*default_value=*/false),
       bypass_csp_enabled_(&agent_state_, /*default_value=*/false),
-      scripts_to_evaluate_on_load_(&agent_state_,
-                                   /*default_value=*/String()),
-      worlds_to_evaluate_on_load_(&agent_state_,
-                                  /*default_value=*/String()),
-      include_command_line_api_for_scripts_to_evaluate_on_load_(
-          &agent_state_,
-          /*default_value=*/false),
+      input_visualization_clicks_enabled_(&agent_state_,
+                                          /*default_value=*/false),
       standard_font_size_(&agent_state_, /*default_value=*/0),
       fixed_font_size_(&agent_state_, /*default_value=*/0),
       script_font_families_cbor_(&agent_state_, std::vector<uint8_t>()),
-      pending_script_injection_on_load_(script_to_evaluate_on_load) {}
+      pending_script_injection_on_load_(script_to_evaluate_on_load),
+      injected_script_manager_(injected_script_manager) {}
 
 void InspectorPageAgent::Restore() {
   if (enabled_.Get()) {
@@ -523,9 +530,10 @@ void InspectorPageAgent::Restore() {
   if (bypass_csp_enabled_.Get()) {
     setBypassCSP(true);
   }
-  LocalFrame* frame = inspected_frames_->Root();
-  auto* settings = frame->GetSettings();
-  if (settings) {
+  if (input_visualization_clicks_enabled_.Get()) {
+    setInputVisualization(/*clicks=*/true);
+  }
+  if (DevToolsEmulator* emulator = GetDevToolsEmulator()) {
     // Re-apply generic fonts overrides.
     if (!script_font_families_cbor_.Get().empty()) {
       protocol::Array<protocol::Page::ScriptFontFamilies> script_font_families;
@@ -534,16 +542,14 @@ void InspectorPageAgent::Restore() {
           protocol::Array<protocol::Page::ScriptFontFamilies>>::
           Deserialize(&state, &script_font_families);
       CHECK(result);
-      auto& family_settings = settings->GetGenericFontFamilySettings();
-      setFontFamilies(family_settings, script_font_families);
-      settings->NotifyGenericFontFamilyChange();
+      setFontFamilies(*emulator, script_font_families);
     }
     // Re-apply default font size overrides.
     if (standard_font_size_.Get() != 0) {
-      settings->SetDefaultFontSize(standard_font_size_.Get());
+      emulator->SetDefaultFontSizeOverride(standard_font_size_.Get());
     }
     if (fixed_font_size_.Get() != 0) {
-      settings->SetDefaultFixedFontSize(fixed_font_size_.Get());
+      emulator->SetDefaultFixedFontSizeOverride(fixed_font_size_.Get());
     }
   }
 }
@@ -558,6 +564,15 @@ protocol::Response InspectorPageAgent::enable(
 }
 
 protocol::Response InspectorPageAgent::disable() {
+  if (input_visualization_clicks_enabled_.Get()) {
+    setInputVisualization(/*clicks=*/false);
+  }
+  if (!script_font_families_cbor_.Get().empty() ||
+      standard_font_size_.Get() != 0 || fixed_font_size_.Get() != 0) {
+    if (DevToolsEmulator* emulator = GetDevToolsEmulator()) {
+      emulator->ResetFontOverrides();
+    }
+  }
   agent_state_.ClearAllFields();
   pending_isolated_worlds_.clear();
   script_injection_on_load_once_ = {};
@@ -568,73 +583,8 @@ protocol::Response InspectorPageAgent::disable() {
   requested_compilation_cache_.clear();
   compilation_cache_.clear();
   frame_ad_script_ancestry_.clear();
-  stopScreencast();
 
   return protocol::Response::Success();
-}
-
-protocol::Response InspectorPageAgent::addScriptToEvaluateOnNewDocument(
-    const String& source,
-    std::optional<String> world_name,
-    std::optional<bool> include_command_line_api,
-    std::optional<bool> runImmediately,
-    String* identifier) {
-  {
-    const auto& keys = scripts_to_evaluate_on_load_.Keys();
-    auto result = std::max_element(
-        keys.begin(), keys.end(), [](const String& a, const String& b) {
-          return Decimal::FromString(a) < Decimal::FromString(b);
-        });
-    if (result == keys.end()) {
-      *identifier = String::Number(1);
-    } else {
-      *identifier = String::Number(Decimal::FromString(*result).ToDouble() + 1);
-    }
-  }
-
-  scripts_to_evaluate_on_load_.Set(*identifier, source);
-  worlds_to_evaluate_on_load_.Set(*identifier, world_name.value_or(""));
-  include_command_line_api_for_scripts_to_evaluate_on_load_.Set(
-      *identifier, include_command_line_api.value_or(false));
-
-  if (client_->IsPausedForNewWindow() || runImmediately.value_or(false)) {
-    // client_->IsPausedForNewWindow(): When opening a new popup,
-    // Page.addScriptToEvaluateOnNewDocument could be called after
-    // Runtime.enable that forces main context creation. In this case, we would
-    // not normally evaluate the script, but we should.
-    for (LocalFrame* frame : *inspected_frames_) {
-      // Don't evaluate scripts on provisional frames:
-      // https://crbug.com/390710982
-      if (!frame->IsProvisional()) {
-        EvaluateScriptOnNewDocument(*frame, *identifier);
-      }
-    }
-  }
-
-  return protocol::Response::Success();
-}
-
-protocol::Response InspectorPageAgent::removeScriptToEvaluateOnNewDocument(
-    const String& identifier) {
-  if (scripts_to_evaluate_on_load_.Get(identifier).IsNull()) {
-    return protocol::Response::ServerError("Script not found");
-  }
-  scripts_to_evaluate_on_load_.Clear(identifier);
-  worlds_to_evaluate_on_load_.Clear(identifier);
-  include_command_line_api_for_scripts_to_evaluate_on_load_.Clear(identifier);
-  return protocol::Response::Success();
-}
-
-protocol::Response InspectorPageAgent::addScriptToEvaluateOnLoad(
-    const String& source,
-    String* identifier) {
-  return addScriptToEvaluateOnNewDocument(source, std::optional<String>(""),
-                                          false, false, identifier);
-}
-
-protocol::Response InspectorPageAgent::removeScriptToEvaluateOnLoad(
-    const String& identifier) {
-  return removeScriptToEvaluateOnNewDocument(identifier);
 }
 
 protocol::Response InspectorPageAgent::setLifecycleEventsEnabled(bool enabled) {
@@ -705,12 +655,69 @@ protocol::Response InspectorPageAgent::reload(
   }
   pending_script_injection_on_load_ =
       optional_script_to_evaluate_on_load.value_or("");
-  v8_session_->setSkipAllPauses(true);
-  v8_session_->resume(true /* terminate on resume */);
+  V8Session()->setSkipAllPausesForInternalUse(true);
+  V8Session()->resume(true /* terminate on resume */);
   return protocol::Response::Success();
 }
 
 protocol::Response InspectorPageAgent::stopLoading() {
+  return protocol::Response::Success();
+}
+
+protocol::Response InspectorPageAgent::addScriptToEvaluateOnLoad(
+    const String& source,
+    const String& browser_generated_identifier,
+    String* out_identifier) {
+  auto script = mojom::blink::ScriptToEvaluateOnNewDocument::New();
+  script->source = source;
+  script->world_name = "";
+  script->include_command_line_api = false;
+
+  injected_script_manager_->AddScriptToEvaluateOnNewDocument(
+      browser_generated_identifier, std::move(script), false);
+  *out_identifier = browser_generated_identifier;
+  return protocol::Response::Success();
+}
+
+protocol::Response InspectorPageAgent::removeScriptToEvaluateOnLoad(
+    const String& identifier) {
+  if (!injected_script_manager_->RemoveScriptToEvaluateOnNewDocument(
+          identifier)) {
+    return protocol::Response::ServerError("Script not found");
+  }
+  return protocol::Response::Success();
+}
+
+protocol::Response InspectorPageAgent::addScriptToEvaluateOnNewDocument(
+    const String& source,
+    std::optional<String> worldName,
+    std::optional<bool> includeCommandLineAPI,
+    std::optional<bool> runImmediately,
+    const String& browser_generated_identifier,
+    String* out_identifier) {
+  auto script = mojom::blink::ScriptToEvaluateOnNewDocument::New();
+  script->source = source;
+  script->world_name = worldName.value_or("");
+  script->include_command_line_api = includeCommandLineAPI.value_or(false);
+
+  // client_->IsPausedForNewWindow(): When opening a new popup,
+  // Page.addScriptToEvaluateOnNewDocument could be called after
+  // Runtime.enable that forces main context creation. In this case, we would
+  // not normally evaluate the script, but we should.
+  bool run_immediately = runImmediately.value_or(false) ||
+                         (client_ && client_->IsPausedForNewWindow());
+  injected_script_manager_->AddScriptToEvaluateOnNewDocument(
+      browser_generated_identifier, std::move(script), run_immediately);
+  *out_identifier = browser_generated_identifier;
+  return protocol::Response::Success();
+}
+
+protocol::Response InspectorPageAgent::removeScriptToEvaluateOnNewDocument(
+    const String& identifier) {
+  if (!injected_script_manager_->RemoveScriptToEvaluateOnNewDocument(
+          identifier)) {
+    return protocol::Response::ServerError("Script not found");
+  }
   return protocol::Response::Success();
 }
 
@@ -804,37 +811,32 @@ void InspectorPageAgent::getResourceContent(
 
 protocol::Response InspectorPageAgent::getAdScriptAncestry(
     const String& frame_id,
-    std::unique_ptr<protocol::Page::AdScriptAncestry>* out_ad_script_ancestry) {
+    std::unique_ptr<protocol::Network::AdAncestry>* out_ad_script_ancestry) {
   auto it = frame_ad_script_ancestry_.find(frame_id);
   if (it != frame_ad_script_ancestry_.end()) {
-    const AdTracker::AdScriptAncestry& ad_script_ancestry = it->value;
-    CHECK(!ad_script_ancestry.ancestry_chain.empty());
-
-    std::vector<std::unique_ptr<protocol::Page::AdScriptId>> ancestry_chain;
-    for (const auto& ad_script_identifier : ad_script_ancestry.ancestry_chain) {
-      ancestry_chain.push_back(
-          protocol::Page::AdScriptId::create()
-              .setScriptId(String::Number(ad_script_identifier.id.value()))
-              .setDebuggerId(ToCoreString(
-                  ad_script_identifier.context_id.toString()->string()))
-              .build());
-    }
-
-    std::unique_ptr<protocol::Page::AdScriptAncestry> ancestry =
-        protocol::Page::AdScriptAncestry::create()
-            .setAncestryChain(
-                std::make_unique<protocol::Array<protocol::Page::AdScriptId>>(
-                    std::move(ancestry_chain)))
-            .build();
-
-    if (ad_script_ancestry.root_script_filterlist_rule.IsValid()) {
-      ancestry->setRootScriptFilterlistRule(
-          String(ad_script_ancestry.root_script_filterlist_rule.ToString()));
-    }
-
-    *out_ad_script_ancestry = std::move(ancestry);
+    *out_ad_script_ancestry = CreateAdAncestryProtocolObject(it->value);
   }
 
+  return protocol::Response::Success();
+}
+
+protocol::Response InspectorPageAgent::getSpellCheckCustomDictionary(
+    const String& frame_id,
+    std::unique_ptr<protocol::Array<String>>* words) {
+  LocalFrame* frame =
+      IdentifiersFactory::FrameById(inspected_frames_, frame_id);
+  if (!frame) {
+    return protocol::Response::ServerError("No frame for given id found");
+  }
+  *words = std::make_unique<protocol::Array<String>>();
+  // The words are held by the embedder's text check client, which keeps a
+  // separate set for each frame's document.
+  if (WebTextCheckClient* client =
+          frame->GetSpellChecker().GetTextCheckerClient()) {
+    for (const WebString& word : client->GetSpellCheckCustomDictionaryWords()) {
+      (*words)->push_back(word);
+    }
+  }
   return protocol::Response::Success();
 }
 
@@ -869,7 +871,7 @@ void InspectorPageAgent::SearchContentAfterResourcesContentLoaded(
     return;
   }
 
-  auto matches = v8_session_->searchInTextByLines(
+  auto matches = V8Session()->searchInTextByLines(
       ToV8InspectorStringView(content), ToV8InspectorStringView(query),
       case_sensitive, is_regex);
   callback->sendSuccess(
@@ -902,6 +904,15 @@ protocol::Response InspectorPageAgent::setBypassCSP(bool enabled) {
   LocalFrame* frame = inspected_frames_->Root();
   frame->GetSettings()->SetBypassCSP(enabled);
   bypass_csp_enabled_.Set(enabled);
+  return protocol::Response::Success();
+}
+
+protocol::Response InspectorPageAgent::setInputVisualization(
+    std::optional<bool> clicks) {
+  input_visualization_clicks_enabled_.Set(clicks.value_or(false));
+  if (client_) {
+    client_->UpdateInputVisualizationState();
+  }
   return protocol::Response::Success();
 }
 
@@ -1041,7 +1052,8 @@ void InspectorPageAgent::DidNavigateWithinDocument(
 DOMWrapperWorld* InspectorPageAgent::EnsureDOMWrapperWorld(
     LocalFrame* frame,
     const String& world_name,
-    bool grant_universal_access) {
+    bool grant_universal_access,
+    const String& content_security_policy) {
   LocalDOMWindow* window = frame->DomWindow();
   DOMWrapperWorld* world =
       DOMWrapperWorld::EnsureInspectorIsolatedWorldWithName(
@@ -1056,6 +1068,8 @@ DOMWrapperWorld* InspectorPageAgent::EnsureDOMWrapperWorld(
   }
   DOMWrapperWorld::SetIsolatedWorldSecurityOrigin(world->GetWorldId(),
                                                   security_origin);
+  IsolatedWorldCSP::Get().SetContentSecurityPolicy(
+      world->GetWorldId(), content_security_policy, security_origin);
   return world;
 }
 
@@ -1065,59 +1079,25 @@ void InspectorPageAgent::DidCreateMainWorldContext(LocalFrame* frame) {
   }
 
   for (auto& request : pending_isolated_worlds_.Take(frame)) {
-    CreateIsolatedWorldImpl(*frame, request.world_name,
-                            request.grant_universal_access,
-                            std::move(request.callback));
+    CreateIsolatedWorldImpl(
+        *frame, request.world_name, request.grant_universal_access,
+        request.content_security_policy, std::move(request.callback));
   }
-  Vector<String> keys(scripts_to_evaluate_on_load_.Keys());
-  std::sort(keys.begin(), keys.end(), [](const String& a, const String& b) {
-    return Decimal::FromString(a) < Decimal::FromString(b);
-  });
-
-  for (const String& key : keys) {
-    EvaluateScriptOnNewDocument(*frame, key);
-  }
+  CHECK(injected_script_manager_);  // It would only be null after Dispose(),
+                                    // which we tested for first thing.
+  injected_script_manager_->InjectScripts(frame);
 
   if (script_injection_on_load_once_.empty()) {
     return;
   }
   String script = std::move(script_injection_on_load_once_);
   ScriptState* script_state = ToScriptStateForMainWorld(frame);
-  if (!script_state || !v8_session_) {
+  if (!script_state || !V8Session()) {
     return;
   }
 
-  v8_session_->evaluate(script_state->GetContext(),
+  V8Session()->evaluate(script_state->GetContext(),
                         ToV8InspectorStringView(script));
-}
-
-void InspectorPageAgent::EvaluateScriptOnNewDocument(
-    LocalFrame& frame,
-    const String& script_identifier) {
-  auto* window = frame.DomWindow();
-  v8::HandleScope handle_scope(window->GetIsolate());
-
-  ScriptState* script_state = nullptr;
-  const String world_name = worlds_to_evaluate_on_load_.Get(script_identifier);
-  if (world_name.empty()) {
-    script_state = ToScriptStateForMainWorld(window->GetFrame());
-  } else if (DOMWrapperWorld* world = EnsureDOMWrapperWorld(
-                 &frame, world_name, true /* grant_universal_access */)) {
-    script_state =
-        ToScriptState(window->GetFrame(),
-                      *DOMWrapperWorld::EnsureIsolatedWorld(
-                          ToIsolate(window->GetFrame()), world->GetWorldId()));
-  }
-  if (!script_state || !v8_session_) {
-    return;
-  }
-
-  v8_session_->evaluate(
-      script_state->GetContext(),
-      ToV8InspectorStringView(
-          scripts_to_evaluate_on_load_.Get(script_identifier)),
-      include_command_line_api_for_scripts_to_evaluate_on_load_.Get(
-          script_identifier));
 }
 
 void InspectorPageAgent::DomContentLoadedEventFired(LocalFrame* frame) {
@@ -1202,10 +1182,6 @@ void InspectorPageAgent::FrameSubtreeWillBeDetached(Frame* frame) {
   GetFrontend()->flush();
 }
 
-bool InspectorPageAgent::ScreencastEnabled() {
-  return enabled_.Get() && screencast_enabled_.Get();
-}
-
 void InspectorPageAgent::FrameStoppedLoading(LocalFrame* frame) {
   // The actual event is reported by the browser, but let's make sure
   // earlier events from the commit make their way to client first.
@@ -1216,11 +1192,6 @@ void InspectorPageAgent::FrameRequestedNavigation(Frame* target_frame,
                                                   const KURL& url,
                                                   ClientNavigationReason reason,
                                                   NavigationPolicy policy) {
-  // TODO(b:303396822): Support Link Preview
-  if (policy == kNavigationPolicyLinkPreview) {
-    return;
-  }
-
   GetFrontend()->frameRequestedNavigation(
       IdentifiersFactory::FrameId(target_frame),
       ClientNavigationReasonToProtocol(reason), url.GetString(),
@@ -1282,10 +1253,10 @@ void InspectorPageAgent::LifecycleEvent(LocalFrame* frame,
 
 void InspectorPageAgent::PaintTiming(Document* document,
                                      const char* name,
-                                     double timestamp) {
+                                     base::TimeTicks timestamp) {
   LocalFrame* frame = document->GetFrame();
   DocumentLoader* loader = frame->Loader().GetDocumentLoader();
-  LifecycleEvent(frame, loader, name, timestamp);
+  LifecycleEvent(frame, loader, name, timestamp.since_origin().InSecondsF());
 }
 
 void InspectorPageAgent::Will(const probe::UpdateLayout&) {}
@@ -1427,7 +1398,7 @@ std::unique_ptr<protocol::Page::OriginTrialToken> CreateOriginTrialToken(
       .setIsThirdParty(blink_trial_token.is_third_party())
       .setMatchSubDomains(blink_trial_token.match_subdomains())
       .setExpiryTime(blink_trial_token.expiry_time().InSecondsFSinceUnixEpoch())
-      .setTrialName(blink_trial_token.feature_name().c_str())
+      .setTrialName(String(blink_trial_token.feature_name()))
       .setUsageRestriction(CreateOriginTrialUsageRestriction(
           blink_trial_token.usage_restriction()))
       .build();
@@ -1529,7 +1500,8 @@ std::unique_ptr<protocol::Page::Frame> InspectorPageAgent::BuildObjectForFrame(
   // Url and MimeType in those cases. See e.g. https://crbug.com/1270184.
   const KURL url = loader ? loader->Url() : KURL();
   const String mime_type = loader ? loader->MimeType() : String();
-  auto security_origin = SecurityOrigin::Create(url);
+  const SecurityOrigin* security_origin =
+      frame->DomWindow()->GetSecurityOrigin();
   std::unique_ptr<protocol::Page::Frame> frame_object =
       protocol::Page::Frame::create()
           .setId(IdentifiersFactory::FrameId(frame))
@@ -1651,21 +1623,6 @@ InspectorPageAgent::BuildObjectForResourceTree(LocalFrame* frame) {
   return result;
 }
 
-protocol::Response InspectorPageAgent::startScreencast(
-    std::optional<String> format,
-    std::optional<int> quality,
-    std::optional<int> max_width,
-    std::optional<int> max_height,
-    std::optional<int> every_nth_frame) {
-  screencast_enabled_.Set(true);
-  return protocol::Response::Success();
-}
-
-protocol::Response InspectorPageAgent::stopScreencast() {
-  screencast_enabled_.Set(false);
-  return protocol::Response::Success();
-}
-
 protocol::Response InspectorPageAgent::getLayoutMetrics(
     std::unique_ptr<protocol::Page::LayoutViewport>* out_layout_viewport,
     std::unique_ptr<protocol::Page::VisualViewport>* out_visual_viewport,
@@ -1680,7 +1637,8 @@ protocol::Response InspectorPageAgent::getLayoutMetrics(
       DocumentUpdateReason::kInspector);
 
   gfx::Rect visible_contents =
-      main_frame->View()->LayoutViewport()->VisibleContentRect();
+      main_frame->View()->LayoutViewport()->VisibleContentRect(
+          kExcludeScrollbars);
   *out_layout_viewport = protocol::Page::LayoutViewport::create()
                              .setPageX(visible_contents.x())
                              .setPageY(visible_contents.y())
@@ -1768,6 +1726,7 @@ void InspectorPageAgent::createIsolatedWorld(
     const String& frame_id,
     std::optional<String> world_name,
     std::optional<bool> grant_universal_access,
+    std::optional<String> content_security_policy,
     std::unique_ptr<CreateIsolatedWorldCallback> callback) {
   LocalFrame* frame =
       IdentifiersFactory::FrameById(inspected_frames_, frame_id);
@@ -1787,22 +1746,23 @@ void InspectorPageAgent::createIsolatedWorld(
     pending_isolated_worlds_.insert(frame, Vector<IsolatedWorldRequest>())
         .stored_value->value.push_back(IsolatedWorldRequest(
             world_name.value_or(""), grant_universal_access.value_or(false),
-            std::move(callback)));
+            content_security_policy.value_or(String()), std::move(callback)));
     return;
   }
-  CreateIsolatedWorldImpl(*frame, world_name.value_or(""),
-                          grant_universal_access.value_or(false),
-                          std::move(callback));
+  CreateIsolatedWorldImpl(
+      *frame, world_name.value_or(""), grant_universal_access.value_or(false),
+      content_security_policy.value_or(String()), std::move(callback));
 }
 
 void InspectorPageAgent::CreateIsolatedWorldImpl(
     LocalFrame& frame,
-    String world_name,
+    const String& world_name,
     bool grant_universal_access,
+    const String& content_security_policy,
     std::unique_ptr<CreateIsolatedWorldCallback> callback) {
   DCHECK(!frame.IsProvisional());
-  DOMWrapperWorld* world =
-      EnsureDOMWrapperWorld(&frame, world_name, grant_universal_access);
+  DOMWrapperWorld* world = EnsureDOMWrapperWorld(
+      &frame, world_name, grant_universal_access, content_security_policy);
   if (!world) {
     callback->sendFailure(
         protocol::Response::ServerError("Could not create isolated world"));
@@ -1818,9 +1778,10 @@ void InspectorPageAgent::CreateIsolatedWorldImpl(
 }
 
 protocol::Response InspectorPageAgent::setFontFamilies(
-    GenericFontFamilySettings& family_settings,
+    DevToolsEmulator& emulator,
     const protocol::Array<protocol::Page::ScriptFontFamilies>&
         script_font_families) {
+  Vector<DevToolsEmulator::GenericFontFamilyOverride> overrides;
   for (const auto& entry : script_font_families) {
     UScriptCode script = ScriptNameToCode(entry->getScript());
     if (script == USCRIPT_INVALID_CODE) {
@@ -1829,44 +1790,60 @@ protocol::Response InspectorPageAgent::setFontFamilies(
     }
     auto* font_families = entry->getFontFamilies();
     if (font_families->hasStandard()) {
-      family_settings.UpdateStandard(
-          AtomicString(font_families->getStandard(String())), script);
+      overrides.emplace_back(GenericFontFamily::kStandard,
+                             AtomicString(font_families->getStandard(String())),
+                             script);
     }
     if (font_families->hasFixed()) {
-      family_settings.UpdateFixed(
-          AtomicString(font_families->getFixed(String())), script);
+      overrides.emplace_back(GenericFontFamily::kFixed,
+                             AtomicString(font_families->getFixed(String())),
+                             script);
     }
     if (font_families->hasSerif()) {
-      family_settings.UpdateSerif(
-          AtomicString(font_families->getSerif(String())), script);
+      overrides.emplace_back(GenericFontFamily::kSerif,
+                             AtomicString(font_families->getSerif(String())),
+                             script);
     }
     if (font_families->hasSansSerif()) {
-      family_settings.UpdateSansSerif(
+      overrides.emplace_back(
+          GenericFontFamily::kSansSerif,
           AtomicString(font_families->getSansSerif(String())), script);
     }
     if (font_families->hasCursive()) {
-      family_settings.UpdateCursive(
-          AtomicString(font_families->getCursive(String())), script);
+      overrides.emplace_back(GenericFontFamily::kCursive,
+                             AtomicString(font_families->getCursive(String())),
+                             script);
     }
     if (font_families->hasFantasy()) {
-      family_settings.UpdateFantasy(
-          AtomicString(font_families->getFantasy(String())), script);
+      overrides.emplace_back(GenericFontFamily::kFantasy,
+                             AtomicString(font_families->getFantasy(String())),
+                             script);
     }
     if (font_families->hasMath()) {
-      family_settings.UpdateMath(AtomicString(font_families->getMath(String())),
-                                 script);
+      overrides.emplace_back(GenericFontFamily::kMath,
+                             AtomicString(font_families->getMath(String())),
+                             script);
     }
   }
+  emulator.SetGenericFontFamilyOverrides(overrides);
   return protocol::Response::Success();
+}
+
+DevToolsEmulator* InspectorPageAgent::GetDevToolsEmulator() {
+  WebLocalFrameImpl* web_frame =
+      WebLocalFrameImpl::FromFrame(inspected_frames_->Root());
+  if (!web_frame || !web_frame->ViewImpl()) {
+    return nullptr;
+  }
+  return web_frame->ViewImpl()->GetDevToolsEmulator();
 }
 
 protocol::Response InspectorPageAgent::setFontFamilies(
     std::unique_ptr<protocol::Page::FontFamilies> font_families,
     std::unique_ptr<protocol::Array<protocol::Page::ScriptFontFamilies>>
         for_scripts) {
-  LocalFrame* frame = inspected_frames_->Root();
-  auto* settings = frame->GetSettings();
-  if (!settings) {
+  DevToolsEmulator* emulator = GetDevToolsEmulator();
+  if (!emulator) {
     return protocol::Response::ServerError("No settings");
   }
 
@@ -1885,8 +1862,7 @@ protocol::Response InspectorPageAgent::setFontFamilies(
                              .setFontFamilies(std::move(font_families))
                              .build());
 
-  auto response =
-      setFontFamilies(settings->GetGenericFontFamilySettings(), script_fonts);
+  auto response = setFontFamilies(*emulator, script_fonts);
   if (response.IsError()) {
     return response;
   }
@@ -1895,22 +1871,19 @@ protocol::Response InspectorPageAgent::setFontFamilies(
       protocol::Page::ScriptFontFamilies>>::Serialize(script_fonts,
                                                       &serialized);
   script_font_families_cbor_.Set(serialized);
-  settings->NotifyGenericFontFamilyChange();
   return protocol::Response::Success();
 }
 
 protocol::Response InspectorPageAgent::setFontSizes(
     std::unique_ptr<protocol::Page::FontSizes> font_sizes) {
-  LocalFrame* frame = inspected_frames_->Root();
-  auto* settings = frame->GetSettings();
-  if (settings) {
+  if (DevToolsEmulator* emulator = GetDevToolsEmulator()) {
     if (font_sizes->hasStandard()) {
       standard_font_size_.Set(font_sizes->getStandard(0));
-      settings->SetDefaultFontSize(standard_font_size_.Get());
+      emulator->SetDefaultFontSizeOverride(standard_font_size_.Get());
     }
     if (font_sizes->hasFixed()) {
       fixed_font_size_.Set(font_sizes->getFixed(0));
-      settings->SetDefaultFixedFontSize(fixed_font_size_.Get());
+      emulator->SetDefaultFixedFontSizeOverride(fixed_font_size_.Get());
     }
   }
 
@@ -2060,12 +2033,17 @@ void InspectorPageAgent::Trace(Visitor* visitor) const {
   visitor->Trace(inspected_frames_);
   visitor->Trace(pending_isolated_worlds_);
   visitor->Trace(inspector_resource_content_loader_);
+  visitor->Trace(injected_script_manager_);
+  visitor->Trace(client_);
   InspectorBaseAgent::Trace(visitor);
 }
 
 void InspectorPageAgent::Dispose() {
+  if (input_visualization_clicks_enabled_.Get()) {
+    setInputVisualization(/*clicks=*/false);
+  }
   InspectorBaseAgent::Dispose();
-  v8_session_ = nullptr;
+  injected_script_manager_ = nullptr;
 }
 
 protocol::Response InspectorPageAgent::getOriginTrials(

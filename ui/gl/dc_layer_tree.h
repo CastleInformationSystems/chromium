@@ -7,8 +7,10 @@
 
 #include <windows.h>
 
-#include <d3d11.h>
+#include <d3d11_1.h>
+#include <d3d12.h>
 #include <dcomp.h>
+#include <dxgi.h>
 #include <wrl/client.h>
 
 #include <memory>
@@ -17,13 +19,17 @@
 #include "base/containers/flat_map.h"
 #include "base/moving_window.h"
 #include "base/types/expected.h"
+#include "dc_commit_error.h"
 #include "mojo/public/cpp/bindings/pending_receiver.h"
+#include "third_party/microsoft_dxheaders/src/include/experimental-composition/experimental-dcomp.h"
 #include "ui/gfx/geometry/size.h"
 #include "ui/gfx/overlay_layer_id.h"
+#include "ui/gl/dc_commit_error.h"
 #include "ui/gl/dc_layer_overlay_params.h"
 #include "ui/gl/delegated_ink_point_renderer_gpu.h"
 #include "ui/gl/gl_export.h"
 #include "ui/gl/hdr_metadata_helper_win.h"
+#include "ui/gl/os_compositor_tree_base.h"
 
 namespace gfx {
 namespace mojom {
@@ -34,27 +40,7 @@ class DelegatedInkMetadata;
 
 namespace gl {
 
-struct CommitError {
-  // The source of the commit error. This should correspond with exactly one
-  // place in code to make identifying the cause of errors easier.
-  enum class Reason {
-    kUnknown,
-    kIDCompositionDeviceCommit,
-    kPresentToSwapChain,
-    kSolidColorSurfacePoolCreateSurface,
-    kSolidColorSurfaceBeginDraw,
-    kSolidColorSurfaceEndDraw,
-    kSolidColorSurfaceCreateRenderTargetView,
-  };
-
-  Reason reason = Reason::kUnknown;
-
-  // If set, the error was caused by a Windows API and this is the HRESULT. If
-  // not set, the error was not caused by a Windows API or we did not explicitly
-  // copy out the failing HRESULT for the given `reason`.
-  std::optional<HRESULT> hr;
-};
-
+class SolidColorPoolBase;
 class SwapChainPresenter;
 
 // Cache video processor and its size.
@@ -99,8 +85,8 @@ struct VideoProcessorWrapper {
 
   // The video processor is cached so SwapChains don't have to recreate it
   // whenever they're created.
-  Microsoft::WRL::ComPtr<ID3D11VideoDevice> video_device;
-  Microsoft::WRL::ComPtr<ID3D11VideoContext> video_context;
+  Microsoft::WRL::ComPtr<ID3D11VideoDevice1> video_device;
+  Microsoft::WRL::ComPtr<ID3D11VideoContext1> video_context;
   Microsoft::WRL::ComPtr<ID3D11VideoProcessor> video_processor;
   Microsoft::WRL::ComPtr<ID3D11VideoProcessorEnumerator>
       video_processor_enumerator;
@@ -108,56 +94,6 @@ struct VideoProcessorWrapper {
  private:
   // Whether the GPU driver supports video processor auto HDR.
   bool driver_supports_vp_auto_hdr = false;
-};
-
-class SolidColorSurface;
-
-// A resource pool that contains DComp surfaces containing solid color fills.
-class SolidColorSurfacePool final {
- public:
-  SolidColorSurfacePool(
-      Microsoft::WRL::ComPtr<ID3D11Device> d3d11_device,
-      Microsoft::WRL::ComPtr<IDCompositionDevice3> dcomp_device);
-  ~SolidColorSurfacePool();
-
-  SolidColorSurfacePool(const SolidColorSurfacePool&) = delete;
-  SolidColorSurfacePool& operator=(const SolidColorSurfacePool&) = delete;
-
-  // The resulting surface only contains the opaque parts of |color| and needs
-  // to be scaled by |color.fA|. Its contents are only valid until the next
-  // |TrimAfterCommit| call, since surfaces can be reused (and recolored) on
-  // subsequent frames.
-  base::expected<IDCompositionSurface*, CommitError> GetSolidColorSurface(
-      const SkColor4f& color);
-
-  // Clean up any unused resources in the pool after DComp commit.
-  void TrimAfterCommit();
-
-  // Returns the number of surfaces currently tracked by this pool.
-  size_t GetNumSurfacesInPoolForTesting() const;
-
- private:
-  Microsoft::WRL::ComPtr<ID3D11Device> d3d11_device_;
-  Microsoft::WRL::ComPtr<IDCompositionDevice3> dcomp_device_;
-
-  // Solid color surfaces that are tracked by this pool.
-  std::vector<SolidColorSurface> tracked_surfaces_;
-  // Index into |tracked_surfaces_| that partitions the surfaces used this frame
-  // (<num_used_this_frame_) and the surfaces free to use by subsequent
-  // |GetSolidColorSurface| calls (>=num_used_this_frame_).
-  size_t num_used_this_frame_ = 0;
-
-  struct Stats {
-    // The number of times |GetSolidColorSurface| was called. This represents
-    // the number of solid color overlays in the frame.
-    int num_surfaces_requested = 0;
-
-    // The number of surfaces that were filled.
-    int num_surfaces_recolored = 0;
-  };
-
-  // Stats about this pool since the last |TrimAfterCommit| call.
-  Stats stats_since_last_trim_;
 };
 
 // DCLayerTree manages a tree of direct composition visuals, and associated
@@ -189,9 +125,8 @@ class GL_EXPORT DCLayerTree {
 
   // Called by SwapChainPresenter to initialize video processor that can handle
   // at least given input and output size.  The video processor is shared across
-  // layers so the same one can be reused if it's large enough.  Returns true on
-  // success.
-  VideoProcessorWrapper* InitializeVideoProcessor(
+  // layers so the same one can be reused if it's large enough.
+  base::expected<VideoProcessorWrapper*, CommitError> InitializeVideoProcessor(
       const gfx::Size& input_size,
       const gfx::Size& output_size,
       bool is_hdr_output,
@@ -232,9 +167,9 @@ class GL_EXPORT DCLayerTree {
   size_t GetDcompLayerCountForTesting() const;
   IDCompositionVisual2* GetContentVisualForTesting(
       const gfx::OverlayLayerId& layer_id) const;
-  IDCompositionSurface* GetBackgroundColorSurfaceForTesting(
+  IUnknown* GetBackgroundColorContentForTesting(
       const gfx::OverlayLayerId& layer_id) const;
-  size_t GetNumSurfacesInPoolForTesting() const;
+  size_t GetNumEntriesInSolidColorPoolForTesting() const;
 #if DCHECK_IS_ON()
   bool DcompVisualContentChangedFromPreviousFrameForTesting(
       const gfx::OverlayLayerId& layer_id) const;
@@ -245,6 +180,13 @@ class GL_EXPORT DCLayerTree {
   }
 
   HWND window() const { return window_; }
+
+  // The IDXGIOutput for the monitor |window_| is currently on, refreshed when
+  // the DXGI factory becomes stale or the window moves to a different monitor.
+  // Enumerates all adapters so it works even when the window is on a monitor
+  // driven by a different adapter than d3d11_device_. Query GetDesc().Monitor
+  // to get the corresponding HMONITOR.
+  IDXGIOutput* current_output() const { return current_output_.Get(); }
 
   bool SupportsDelegatedInk();
 
@@ -275,19 +217,7 @@ class GL_EXPORT DCLayerTree {
     base::expected<void, CommitError> BuildTree(
         const std::vector<DCLayerOverlayParams>& overlays);
 
-    void GetSwapChainVisualInfoForTesting(const gfx::OverlayLayerId& layer_id,
-                                          gfx::Transform* out_transform,
-                                          gfx::Point* out_offset,
-                                          gfx::Rect* out_clip_rect) const;
     size_t GetDcompLayerCountForTesting() const;
-    IDCompositionVisual2* GetContentVisualForTesting(
-        const gfx::OverlayLayerId& layer_id) const;
-    IDCompositionSurface* GetBackgroundColorSurfaceForTesting(
-        const gfx::OverlayLayerId& layer_id) const;
-#if DCHECK_IS_ON()
-    bool DcompVisualContentChangedFromPreviousFrameForTesting(
-        const gfx::OverlayLayerId& layer_id) const;
-#endif  // DCHECK_IS_ON()
     // Maps the visual content to its corresponding subtree index.
     // This is used to find matching subtrees from the previous frame
     // that can be reused in the current frame.
@@ -308,34 +238,38 @@ class GL_EXPORT DCLayerTree {
       VisualSubtree& operator=(VisualSubtree& other) = delete;
 
       // Returns true if something was changed.
-      bool Update(
-          IDCompositionDevice3* dcomp_device,
-          Microsoft::WRL::ComPtr<IUnknown> dcomp_visual_content,
-          uint64_t dcomp_surface_serial,
-          const gfx::Size& image_size,
-          const gfx::RectF& content_rect,
-          Microsoft::WRL::ComPtr<IDCompositionSurface> background_color_surface,
-          const SkColor4f& background_color,
-          const gfx::Rect& quad_rect,
-          bool nearest_neighbor_filter,
-          const gfx::Transform& quad_to_root_transform,
-          const gfx::RRectF& rounded_corner_bounds,
-          float opacity,
-          const std::optional<gfx::Rect>& clip_rect_in_root,
-          bool allow_antialiasing);
+      bool Update(IDCompositionDevice3* dcomp_device,
+                  Microsoft::WRL::ComPtr<IDCompositionVisual> parent_visual,
+                  Microsoft::WRL::ComPtr<IDCompositionVisual> below_visual,
+                  Microsoft::WRL::ComPtr<IUnknown> dcomp_visual_content,
+                  uint64_t dcomp_surface_serial,
+                  const gfx::Size& image_size,
+                  const gfx::RectF& content_rect,
+                  Microsoft::WRL::ComPtr<IUnknown> background_color_content,
+                  const SkColor4f& background_color,
+                  const gfx::Rect& quad_rect,
+                  bool nearest_neighbor_filter,
+                  const gfx::Transform& quad_to_root_transform,
+                  const gfx::RRectF& rounded_corner_bounds,
+                  float opacity,
+                  const std::optional<gfx::Rect>& clip_rect_in_root,
+                  bool allow_antialiasing);
 
       IDCompositionVisual2* container_visual() const {
         return clip_visual_.Get();
       }
-      IDCompositionVisual2* content_visual() const {
+      IDCompositionVisual2* layer_visual() const {
+        return transform_visual_.Get();
+      }
+      IDCompositionVisual2* content_visual_for_testing() const {
         return content_visual_.Get();
       }
       IUnknown* dcomp_visual_content() const {
         return dcomp_visual_content_.Get();
       }
-      IDCompositionSurface* background_color_surface_for_testing() const {
+      IUnknown* background_color_content_for_testing() const {
         CHECK_IS_TEST();
-        return background_color_surface_.Get();
+        return background_color_content_.Get();
       }
       void GetSwapChainVisualInfoForTesting(gfx::Transform* out_transform,
                                             gfx::Point* out_offset,
@@ -356,6 +290,16 @@ class GL_EXPORT DCLayerTree {
 
       std::optional<gfx::Rect> GetClipRectInRootForTesting() const {
         return clip_rect_in_root_;
+      }
+
+      // Set the cached pointer to the below visual without actually updating
+      // the DComp tree. This is used to avoid extra work when e.g. when a
+      // sibling is externally inserted below this or the sibling below this is
+      // externally removed.
+      // Ensure that the value being set agrees with the DComp internal state,
+      // or else the tree may not update correctly in the future.
+      void unsafe_set_below_layer(const VisualSubtree* below_layer) {
+        below_visual_ = below_layer ? below_layer->container_visual() : nullptr;
       }
 
      private:
@@ -383,6 +327,11 @@ class GL_EXPORT DCLayerTree {
       // |dcomp_visual_content_|.
       Microsoft::WRL::ComPtr<IDCompositionVisual2> content_visual_;
 
+      // The visual that `container_visual()` is a child of.
+      Microsoft::WRL::ComPtr<IDCompositionVisual> parent_visual_;
+      // The sibling to `container_visual()` that is immediately behind it.
+      Microsoft::WRL::ComPtr<IDCompositionVisual> below_visual_;
+
       // The content to be placed at a leaf of the visual subtree. Either an
       // IDCompositionSurface or an IDXGISwapChain.
       Microsoft::WRL::ComPtr<IUnknown> dcomp_visual_content_;
@@ -395,16 +344,17 @@ class GL_EXPORT DCLayerTree {
       // mapped to |quad_rect_|'s bounds.
       gfx::RectF content_rect_;
 
-      // The surface for the background color fill to be placed at a leaf of the
-      // visual subtree. Since |SolidColorSurfacePool::GetSolidColorSurface|
-      // returns a surface that is opaque, |background_color_visual_|'s opacity
+      // The content for the background color fill to be placed at a leaf of
+      // the visual subtree. Since |SolidColorSurfacePool::GetSolidColorContent|
+      // returns content that is opaque, |background_color_visual_|'s opacity
       // will be set to |background_color_.fA|. Must be present if
       // |background_color_| is non-transparent. Must be re-updated from
-      // |SolidColorSurfacePool::GetSolidColorSurface| every frame it is
-      // present.
-      Microsoft::WRL::ComPtr<IDCompositionSurface> background_color_surface_;
+      // |SolidColorSurfacePool::GetSolidColorContent| every frame it is
+      // present. Either an IDCompositionSurface (D3D11 path) or an
+      // IDCompositionTexture (D3D12 path).
+      Microsoft::WRL::ComPtr<IUnknown> background_color_content_;
 
-      // The color of |background_color_surface_|.
+      // The color of |background_color_content_|.
       SkColor4f background_color_;
 
       // The bounds which contain this overlay. When mapped by |transform_|,
@@ -433,11 +383,13 @@ class GL_EXPORT DCLayerTree {
       gfx::Size image_size_;
 
       // If false, force |transform_visual_| to use the hard border mode.
+      // TODO(crbug.com/324460866): Remove when we switch to `VisualTree2`.
       bool allow_antialiasing_ = true;
 
       // The order relative to the root surface. Positive values means the
       // visual appears in front of the root surface (i.e. overlay) and negative
       // values means the visual appears below the root surface (i.e. underlay).
+      // TODO(crbug.com/324460866): Remove when we switch to `VisualTree2`.
       int z_order_ = 0;
 
 #if DCHECK_IS_ON()
@@ -448,6 +400,10 @@ class GL_EXPORT DCLayerTree {
     };
 
     VisualSubtree* GetFrontMostVisualSubtreeForTesting() const;
+
+    // Get the first subtree in `visual_subtrees_` matching `layer_id`.
+    const VisualSubtree& GetSubtreeFromLayerIdForTesting(
+        const gfx::OverlayLayerId& layer_id) const;
 
    private:
     // This function is called as part of |BuildTreeOptimized|.
@@ -513,14 +469,22 @@ class GL_EXPORT DCLayerTree {
 
     // List of layer IDs in the frame, parallel to `visual_subtrees_`.
     std::vector<gfx::OverlayLayerId> layer_ids_for_testing_;
-    // Get the first subtree in `visual_subtrees_` matching `layer_id`.
-    const VisualSubtree* GetSubtreeFromLayerIdForTesting(
-        const gfx::OverlayLayerId& layer_id) const;
   };
 
-  VisualTree::VisualSubtree* GetFrontMostVideoVisualSubtreeForTesting() const;
+  const VisualTree::VisualSubtree* GetFrontMostVideoVisualSubtreeForTesting()
+      const;
 
  private:
+  // Refreshes |current_output_| to match the monitor |window_| is currently
+  // on. Invalidates the cache if the DXGI factory is stale or the window moved
+  // to a different monitor, then re-enumerates adapters to find the new output.
+  void UpdateCurrentOutput();
+
+  // If using D3D12 comp textures, submit pending fills and prepare for commit.
+  // No-op otherwise.
+  base::expected<void, CommitError> PrepareD3D12CompTexturesForCommit(
+      SolidColorPoolBase& solid_color_content_provider);
+
   const bool disable_nv12_dynamic_textures_;
   const bool disable_vp_auto_hdr_;
   const bool disable_vp_scaling_;
@@ -532,13 +496,20 @@ class GL_EXPORT DCLayerTree {
   const bool tint_video_layer_;
 
   HWND window_;
+  Microsoft::WRL::ComPtr<IDXGIOutput> current_output_;
   Microsoft::WRL::ComPtr<ID3D11Device> d3d11_device_;
   Microsoft::WRL::ComPtr<IDCompositionDevice3> dcomp_device_;
   Microsoft::WRL::ComPtr<IDCompositionTarget> dcomp_target_;
+  // IDCompositionDevice6 enables support for D3D12 composition textures.
+  Microsoft::WRL::ComPtr<EXPERIMENTAL_IDCompositionDevice6> dcomp_device_6_;
+  // A d3d12 command queue from Dawn that is used to present composition
+  // textures prior to DComp commit.
+  Microsoft::WRL::ComPtr<ID3D12CommandQueue> d3d12_command_queue_;
 
-  // Resource pool which owns surfaces for solid color overlays. This is needed
-  // since there is no way to procedurally fill a DComp visual.
-  std::unique_ptr<SolidColorSurfacePool> solid_color_surface_pool_;
+  // Resource pool that produces DComp content (`IDCompositionSurface` or
+  // `IDCompositionTexture`) for solid color overlays. This is needed since
+  // there is no way to procedurally fill a DComp visual.
+  std::unique_ptr<SolidColorPoolBase> solid_color_content_provider_;
 
   // Store the largest video processor for SDR and HDR content
   // to avoid problems in (http://crbug.com/1121061) and
@@ -571,6 +542,50 @@ class GL_EXPORT DCLayerTree {
   // A tree that owns all DCOMP visuals for overlays along with attributes
   // required to build DCOMP tree. It's updated for each frame.
   std::unique_ptr<VisualTree> visual_tree_;
+
+  // Owns and incrementally updates a hierarchy of `VisualSubtree`.
+  //
+  // This is intended to replace `VisualTree`.
+  class VisualTree2 : public OsCompositorTreeBase<DCLayerOverlayParams,
+                                                  VisualTree::VisualSubtree,
+                                                  CommitError> {
+   public:
+    VisualTree2(
+        DCLayerTree* dc_layer_tree,
+        std::unique_ptr<SolidColorPoolBase> solid_color_content_provider,
+        UpdateMode update_mode);
+    ~VisualTree2() override;
+
+    const SolidColorPoolBase* solid_color_content_provider_for_testing() const {
+      return solid_color_content_provider_.get();
+    }
+
+    const VisualTree::VisualSubtree* front_most_visual_for_testing() const {
+      return front_most_visual_for_testing_.get();
+    }
+
+   protected:
+    bool UpdateLayer(const DCLayerOverlayParams& overlay,
+                     const VisualTree::VisualSubtree* parent_layer,
+                     const VisualTree::VisualSubtree* below_layer,
+                     VisualTree::VisualSubtree& layer) override;
+    void DestroyLayer(
+        std::unique_ptr<VisualTree::VisualSubtree> layer) override;
+    base::expected<void, CommitError> CommitTree() override;
+
+   private:
+    const raw_ptr<DCLayerTree> dc_layer_tree_;
+    std::unique_ptr<SolidColorPoolBase> solid_color_content_provider_;
+    std::optional<CommitError> solid_color_content_provider_last_error_;
+
+    raw_ptr<VisualTree::VisualSubtree> front_most_visual_for_testing_ = nullptr;
+  };
+
+  // A tree that owns all DCOMP visuals for overlays along with attributes
+  // required to build DCOMP tree. It's updated for each frame.
+  //
+  // Mutually exclusive with `visual_tree_`.
+  std::unique_ptr<VisualTree2> visual_tree2_;
 
   // dealing with hdr metadata
   std::unique_ptr<HDRMetadataHelperWin> hdr_metadata_helper_;

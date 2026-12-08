@@ -8,7 +8,6 @@ import static androidx.test.espresso.matcher.ViewMatchers.withId;
 import static androidx.test.espresso.matcher.ViewMatchers.withText;
 
 import static org.junit.Assert.assertNotEquals;
-import static org.junit.Assert.assertTrue;
 
 import static org.chromium.base.test.transit.Condition.whether;
 import static org.chromium.base.test.transit.SimpleConditions.uiThreadCondition;
@@ -24,9 +23,11 @@ import org.chromium.base.ThreadUtils;
 import org.chromium.base.Token;
 import org.chromium.base.test.transit.ScrollableFacility;
 import org.chromium.base.test.transit.ViewElement;
-import org.chromium.chrome.browser.flags.ChromeFeatureList;
+import org.chromium.chrome.R;
+import org.chromium.chrome.browser.ChromeTabbedActivity;
 import org.chromium.chrome.browser.tab.TabId;
-import org.chromium.chrome.test.R;
+import org.chromium.chrome.browser.tabmodel.TabModel;
+import org.chromium.chrome.test.transit.ChromeActivityTabModelBoundStation;
 import org.chromium.chrome.test.transit.SoftKeyboardFacility;
 import org.chromium.chrome.test.transit.tabmodel.TabsPinnedStatusCondition;
 import org.chromium.components.browser_ui.widget.list_view.TouchTrackingListView;
@@ -41,7 +42,8 @@ import java.util.List;
  *
  * @param <HostStationT> the type of station this is scoped to.
  */
-public class TabSwitcherTabCardContextMenuFacility<HostStationT extends TabSwitcherStation>
+public class TabSwitcherTabCardContextMenuFacility<
+                HostStationT extends ChromeActivityTabModelBoundStation<ChromeTabbedActivity>>
         extends ScrollableFacility<HostStationT> {
     // TODO(crbug.com/467931387): R.id.tab_group_action_menu_list implies tab group-related
     //  operations. Rename to something more appropriate.
@@ -93,11 +95,10 @@ public class TabSwitcherTabCardContextMenuFacility<HostStationT extends TabSwitc
             boolean isNewTabGroupRowVisible) {
         checkItemsAbsent(addTabToNewGroup, moveTabToGroup);
 
+        TabModel tabModel = mHostStation.tabModelElement.value();
         List<Token> allTabGroupIds =
                 ThreadUtils.runOnUiThreadBlocking(
-                        () ->
-                                new ArrayList<>(
-                                        mHostStation.getTabGroupModelFilter().getAllTabGroupIds()));
+                        () -> new ArrayList<>(tabModel.getAllTabGroupIds()));
         return addTabToGroup
                 .scrollToAndSelectTo()
                 .enterFacility(
@@ -134,10 +135,13 @@ public class TabSwitcherTabCardContextMenuFacility<HostStationT extends TabSwitc
     }
 
     /** Click Select tab and open List Editor. */
-    public TabSwitcherListEditorFacility<HostStationT> selectTab() {
+    @SuppressWarnings("unchecked")
+    public <S extends TabSwitcherStation> TabSwitcherListEditorFacility<S> selectTab() {
         return selectTab
                 .scrollToAndSelectTo()
-                .enterFacility(new TabSwitcherListEditorFacility<>(List.of(mTabId), List.of()));
+                .enterFacility(
+                        (TabSwitcherListEditorFacility<S>)
+                                new TabSwitcherListEditorFacility<>(List.of(mTabId), List.of()));
     }
 
     /** Click Close tab. */
@@ -154,8 +158,6 @@ public class TabSwitcherTabCardContextMenuFacility<HostStationT extends TabSwitc
     }
 
     private void changePinnedState(boolean newPinnedState, Item pinListItem) {
-        assertTrue(ChromeFeatureList.sAndroidPinnedTabs.isEnabled());
-
         noopTo().waitFor(
                         new TabsPinnedStatusCondition(
                                 mHostStation.getTabModel(), List.of(mTabId), !newPinnedState));

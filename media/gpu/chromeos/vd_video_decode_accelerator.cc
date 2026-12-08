@@ -93,6 +93,10 @@ scoped_refptr<DecoderBuffer> DecryptBitstreamBuffer(
     DVLOG(2) << "Invalid shared memory region";
     return nullptr;
   }
+  if (bitstream_buffer.offset() > mem_region.GetSize()) {
+    DVLOG(2) << "Invalid bitstream buffer offset";
+    return nullptr;
+  }
   const size_t available_size =
       mem_region.GetSize() -
       base::checked_cast<size_t>(bitstream_buffer.offset());
@@ -151,8 +155,12 @@ scoped_refptr<DecoderBuffer> DecryptBitstreamBuffer(
   }
   std::optional<EncryptionPattern> pattern = std::nullopt;
   if (buffer_proto.has_pattern()) {
-    pattern.emplace(buffer_proto.pattern().cypher_bytes(),
-                    buffer_proto.pattern().clear_bytes());
+    pattern = EncryptionPattern::Create(buffer_proto.pattern().cypher_bytes(),
+                                        buffer_proto.pattern().clear_bytes());
+    if (!pattern) {
+      DVLOG(2) << "Invalid encryption pattern";
+      return nullptr;
+    }
   }
   // Now create the DecryptConfig and set it in the decoder buffer.
   scoped_refptr<DecoderBuffer> buffer = bitstream_buffer.ToDecoderBuffer(
@@ -211,9 +219,10 @@ void VdVideoDecodeAccelerator::Destroy() {
 
   // Because VdaVideoFramePool is blocked for this callback, we must call the
   // callback before destroying.
-  if (notify_layout_changed_cb_)
+  if (notify_layout_changed_cb_) {
     std::move(notify_layout_changed_cb_)
-        .Run(CroStatus::Codes::kFailedToGetFrameLayout);
+        .Run(base::unexpected(CroStatus::Codes::kFailedToGetFrameLayout));
+  }
   client_ = nullptr;
   vd_.reset();
 
@@ -418,7 +427,8 @@ void VdVideoDecodeAccelerator::Reset() {
   is_resetting_ = true;
 
   if (notify_layout_changed_cb_) {
-    std::move(notify_layout_changed_cb_).Run(CroStatus::Codes::kResetRequired);
+    std::move(notify_layout_changed_cb_)
+        .Run(base::unexpected(CroStatus::Codes::kResetRequired));
     import_frame_cb_.Reset();
   }
 
@@ -459,7 +469,8 @@ void VdVideoDecodeAccelerator::RequestFrames(
   // We need to check if Reset() was received before RequestFrames() so that we
   // can unblock the frame pool in that case.
   if (is_resetting_) {
-    std::move(notify_layout_changed_cb_).Run(CroStatus::Codes::kResetRequired);
+    std::move(notify_layout_changed_cb_)
+        .Run(base::unexpected(CroStatus::Codes::kResetRequired));
     import_frame_cb_.Reset();
     return;
   }
@@ -507,7 +518,7 @@ void VdVideoDecodeAccelerator::ImportBufferForPicture(
       VLOGF(1) << "Failed to convert to Fourcc.";
       import_frame_cb_.Reset();
       std::move(notify_layout_changed_cb_)
-          .Run(CroStatus::Codes::kFailedToChangeResolution);
+          .Run(base::unexpected(CroStatus::Codes::kFailedToChangeResolution));
       return;
     }
 
@@ -529,7 +540,7 @@ void VdVideoDecodeAccelerator::ImportBufferForPicture(
                << ", modifier: " << std::hex << modifier;
       import_frame_cb_.Reset();
       std::move(notify_layout_changed_cb_)
-          .Run(CroStatus::Codes::kFailedToChangeResolution);
+          .Run(base::unexpected(CroStatus::Codes::kFailedToChangeResolution));
       return;
     }
 
@@ -544,7 +555,7 @@ void VdVideoDecodeAccelerator::ImportBufferForPicture(
       layout_ = std::nullopt;
       import_frame_cb_.Reset();
       std::move(notify_layout_changed_cb_)
-          .Run(CroStatus::Codes::kFailedToChangeResolution);
+          .Run(base::unexpected(CroStatus::Codes::kFailedToChangeResolution));
       return;
     }
     std::move(notify_layout_changed_cb_).Run(*gb_layout);

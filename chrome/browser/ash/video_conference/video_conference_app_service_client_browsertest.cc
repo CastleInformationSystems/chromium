@@ -28,18 +28,18 @@
 #include "chrome/browser/apps/app_service/app_service_proxy_ash.h"
 #include "chrome/browser/apps/app_service/app_service_proxy_factory.h"
 #include "chrome/browser/ash/video_conference/video_conference_manager_ash.h"
-#include "chrome/browser/chromeos/video_conference/video_conference_manager_client_common.h"
-#include "chrome/browser/chromeos/video_conference/video_conference_ukm_helper.h"
-#include "chrome/browser/profiles/profile_manager.h"
-#include "chrome/browser/ui/browser.h"
+#include "chrome/browser/ash/video_conference/video_conference_manager_client_common.h"
+#include "chrome/browser/ash/video_conference/video_conference_ukm_helper.h"
+#include "chrome/browser/profiles/profile.h"
 #include "chrome/test/base/in_process_browser_test.h"
-#include "chromeos/crosapi/mojom/video_conference.mojom.h"
+#include "chromeos/ash/components/browser_context_helper/browser_context_helper.h"
 #include "components/services/app_service/public/cpp/app_capability_access_cache_wrapper.h"
 #include "components/services/app_service/public/cpp/app_types.h"
 #include "components/services/app_service/public/cpp/capability_access_update.h"
 #include "components/services/app_service/public/cpp/instance_registry.h"
+#include "components/session_manager/core/session.h"
+#include "components/session_manager/core/session_manager.h"
 #include "components/ukm/test_ukm_recorder.h"
-#include "components/user_manager/user_manager.h"
 #include "content/public/test/browser_test.h"
 #include "content/public/test/test_utils.h"
 #include "services/metrics/public/cpp/ukm_builders.h"
@@ -69,7 +69,7 @@ apps::AppPtr MakeApp(const AppIdString& app_id,
   if (app_id == kAppId2) {
     app->name = kAppName2;
   }
-  if (std::ranges::contains(::video_conference::kSkipAppIds, app_id)) {
+  if (std::ranges::contains(kIdsToSkipForVideoConference, app_id)) {
     app->name = base::StrCat({"AppName-", app_id});
   }
 
@@ -88,6 +88,22 @@ apps::AppPtr MakeApp(const AppIdString& app_id,
   app->permissions.push_back(std::make_unique<apps::Permission>(
       apps::PermissionType::kMicrophone, has_microphone_permission,
       /*is_managed=*/false));
+  return app;
+}
+
+VideoConferenceMediaAppInfo MakeMediaAppInfo(const base::UnguessableToken& id,
+                                             base::Time last_activity_time,
+                                             bool is_capturing_camera,
+                                             bool is_capturing_microphone,
+                                             const std::u16string& title,
+                                             VideoConferenceAppType app_type) {
+  VideoConferenceMediaAppInfo app;
+  app.id = id;
+  app.last_activity_time = last_activity_time;
+  app.is_capturing_camera = is_capturing_camera;
+  app.is_capturing_microphone = is_capturing_microphone;
+  app.title = title;
+  app.app_type = app_type;
   return app;
 }
 
@@ -146,8 +162,6 @@ class FakeAppInstance {
 class VideoConferenceAppServiceClientTest : public InProcessBrowserTest {
  public:
   using AppState = VideoConferenceAppServiceClient::AppState;
-  using VideoConferencePermissions =
-      VideoConferenceAppServiceClient::VideoConferencePermissions;
 
   void SetUp() override {
     scoped_feature_list_.InitAndEnableFeature(
@@ -164,14 +178,18 @@ class VideoConferenceAppServiceClientTest : public InProcessBrowserTest {
     test_ukm_recorder_ = std::make_unique<ukm::TestUkmRecorder>();
     client_->test_ukm_recorder_ = test_ukm_recorder_.get();
 
-    Profile* profile = ProfileManager::GetActiveUserProfile();
+    const session_manager::Session* active_session =
+        session_manager::SessionManager::Get()->GetActiveSession();
+    ASSERT_TRUE(active_session);
+    Profile* profile = Profile::FromBrowserContext(
+        ash::BrowserContextHelper::Get()->GetBrowserContextByAccountId(
+            active_session->account_id()));
+    ASSERT_TRUE(profile);
     app_service_proxy_ = apps::AppServiceProxyFactory::GetForProfile(profile);
     instance_registry_ = &app_service_proxy_->InstanceRegistry();
     capability_cache_ =
         apps::AppCapabilityAccessCacheWrapper::Get()
-            .GetAppCapabilityAccessCache(user_manager::UserManager::Get()
-                                             ->GetActiveUser()
-                                             ->GetAccountId());
+            .GetAppCapabilityAccessCache(active_session->account_id());
   }
 
   // This function creates an app with given id and name, and adds the app into
@@ -223,12 +241,11 @@ class VideoConferenceAppServiceClientTest : public InProcessBrowserTest {
     return client_->GetAppType(app_id);
   }
 
-  VideoConferenceAppServiceClient::VideoConferencePermissions GetAppPermission(
-      const AppIdString& app_id) {
+  VideoConferencePermissions GetAppPermission(const AppIdString& app_id) {
     return client_->GetAppPermission(app_id);
   }
 
-  std::vector<crosapi::mojom::VideoConferenceMediaAppInfoPtr> GetMediaApps() {
+  VideoConferenceManagerClient::MediaApps GetMediaApps() {
     return client_->GetMediaApps();
   }
 
@@ -313,8 +330,7 @@ IN_PROC_BROWSER_TEST_F(VideoConferenceAppServiceClientTest, GetMediaApps) {
   const AppState state2{token2, base::Time::Now(), true, false};
   AddAppState(kAppId2, state2);
 
-  std::vector<crosapi::mojom::VideoConferenceMediaAppInfoPtr> media_app_info =
-      GetMediaApps();
+  VideoConferenceManagerClient::MediaApps media_app_info = GetMediaApps();
 
   // GetMediaApps will not return anything because unrecognized apps will be
   // skipped.
@@ -326,18 +342,15 @@ IN_PROC_BROWSER_TEST_F(VideoConferenceAppServiceClientTest, GetMediaApps) {
   media_app_info = GetMediaApps();
   ASSERT_EQ(media_app_info.size(), 1u);
 
-  crosapi::mojom::VideoConferenceMediaAppInfoPtr expected_media_app_info =
-      crosapi::mojom::VideoConferenceMediaAppInfo::New(
-          /*id=*/token1,
-          /*last_activity_time=*/state1.last_activity_time,
-          /*is_capturing_camera=*/state1.is_capturing_camera,
-          /*is_capturing_microphone=*/state1.is_capturing_microphone,
-          /*is_capturing_screen=*/false,
-          /*title=*/base::UTF8ToUTF16(std::string(kAppName1)),
-          /*url=*/std::nullopt,
-          /*app_type=*/crosapi::mojom::VideoConferenceAppType::kArcApp);
+  const auto expected_media_app_info = MakeMediaAppInfo(
+      /*id=*/token1,
+      /*last_activity_time=*/state1.last_activity_time,
+      /*is_capturing_camera=*/state1.is_capturing_camera,
+      /*is_capturing_microphone=*/state1.is_capturing_microphone,
+      /*title=*/base::UTF8ToUTF16(std::string(kAppName1)),
+      /*app_type=*/VideoConferenceAppType::kArcApp);
 
-  EXPECT_TRUE(media_app_info[0].Equals(expected_media_app_info));
+  EXPECT_EQ(media_app_info[0], expected_media_app_info);
 }
 
 IN_PROC_BROWSER_TEST_F(VideoConferenceAppServiceClientTest, ReturnToApp) {
@@ -389,39 +402,37 @@ IN_PROC_BROWSER_TEST_F(VideoConferenceAppServiceClientTest, MediaCapturing) {
                          /*is_capturing_microphone=*/false);
   EXPECT_TRUE(GetMediaApps().empty());
 
-  std::vector<crosapi::mojom::VideoConferenceMediaAppInfoPtr> media_app_info;
+  VideoConferenceManagerClient::MediaApps media_app_info;
 
   // has-camera, no-mic should start the tracking of the app.
   SetAppCapabilityAccess(kAppId1, /*is_capturing_camera=*/true,
                          /*is_capturing_microphone=*/false);
   media_app_info = GetMediaApps();
-  crosapi::mojom::VideoConferenceMediaAppInfoPtr expected_media_app_info =
-      crosapi::mojom::VideoConferenceMediaAppInfo::New(
-          /*id=*/media_app_info[0]->id,
-          /*last_activity_time=*/media_app_info[0]->last_activity_time,
-          /*is_capturing_camera=*/true,
-          /*is_capturing_microphone=*/false,
-          /*is_capturing_screen=*/false,
-          /*title=*/media_app_info[0]->title, /*url=*/std::nullopt,
-          /*app_type=*/crosapi::mojom::VideoConferenceAppType::kArcApp);
+  auto expected_media_app_info = MakeMediaAppInfo(
+      /*id=*/media_app_info[0].id,
+      /*last_activity_time=*/media_app_info[0].last_activity_time,
+      /*is_capturing_camera=*/true,
+      /*is_capturing_microphone=*/false,
+      /*title=*/media_app_info[0].title,
+      /*app_type=*/VideoConferenceAppType::kArcApp);
   ASSERT_EQ(media_app_info.size(), 1u);
-  EXPECT_TRUE(media_app_info[0].Equals(expected_media_app_info));
+  EXPECT_EQ(media_app_info[0], expected_media_app_info);
 
   // has-camera, has-mic should change the value of GetMediaApps.
   SetAppCapabilityAccess(kAppId1, /*is_capturing_camera=*/true,
                          /*is_capturing_microphone=*/true);
   media_app_info = GetMediaApps();
   ASSERT_EQ(media_app_info.size(), 1u);
-  expected_media_app_info->is_capturing_microphone = true;
-  EXPECT_TRUE(media_app_info[0].Equals(expected_media_app_info));
+  expected_media_app_info.is_capturing_microphone = true;
+  EXPECT_EQ(media_app_info[0], expected_media_app_info);
 
   // no-camera, has-mic should change the value of GetMediaApps.
   SetAppCapabilityAccess(kAppId1, /*is_capturing_camera=*/false,
                          /*is_capturing_microphone=*/true);
   media_app_info = GetMediaApps();
   ASSERT_EQ(media_app_info.size(), 1u);
-  expected_media_app_info->is_capturing_camera = false;
-  EXPECT_TRUE(media_app_info[0].Equals(expected_media_app_info));
+  expected_media_app_info.is_capturing_camera = false;
+  EXPECT_EQ(media_app_info[0], expected_media_app_info);
 
   // no-camera, no-mic should change the value of GetMediaApps; but not removing
   // the tracking app.
@@ -429,8 +440,8 @@ IN_PROC_BROWSER_TEST_F(VideoConferenceAppServiceClientTest, MediaCapturing) {
                          /*is_capturing_microphone=*/false);
   media_app_info = GetMediaApps();
   ASSERT_EQ(media_app_info.size(), 1u);
-  expected_media_app_info->is_capturing_microphone = false;
-  EXPECT_TRUE(media_app_info[0].Equals(expected_media_app_info));
+  expected_media_app_info.is_capturing_microphone = false;
+  EXPECT_EQ(media_app_info[0], expected_media_app_info);
 }
 
 IN_PROC_BROWSER_TEST_F(VideoConferenceAppServiceClientTest, LastActivityTime) {
@@ -443,33 +454,31 @@ IN_PROC_BROWSER_TEST_F(VideoConferenceAppServiceClientTest, LastActivityTime) {
   SetAppCapabilityAccess(kAppId1, /*is_capturing_camera=*/true,
                          /*is_capturing_microphone=*/true);
 
-  std::vector<crosapi::mojom::VideoConferenceMediaAppInfoPtr> media_app_info;
+  VideoConferenceManagerClient::MediaApps media_app_info;
 
   media_app_info = GetMediaApps();
-  crosapi::mojom::VideoConferenceMediaAppInfoPtr expected_media_app_info =
-      crosapi::mojom::VideoConferenceMediaAppInfo::New(
-          /*id=*/media_app_info[0]->id,
-          /*last_activity_time=*/media_app_info[0]->last_activity_time,
-          /*is_capturing_camera=*/true,
-          /*is_capturing_microphone=*/true,
-          /*is_capturing_screen=*/false,
-          /*title=*/media_app_info[0]->title, /*url=*/std::nullopt,
-          /*app_type=*/crosapi::mojom::VideoConferenceAppType::kArcApp);
+  auto expected_media_app_info = MakeMediaAppInfo(
+      /*id=*/media_app_info[0].id,
+      /*last_activity_time=*/media_app_info[0].last_activity_time,
+      /*is_capturing_camera=*/true,
+      /*is_capturing_microphone=*/true,
+      /*title=*/media_app_info[0].title,
+      /*app_type=*/VideoConferenceAppType::kArcApp);
   ASSERT_EQ(media_app_info.size(), 1u);
-  EXPECT_TRUE(media_app_info[0].Equals(expected_media_app_info));
+  EXPECT_EQ(media_app_info[0], expected_media_app_info);
 
   // Hide should not update last activity time.
   instance1.Hide();
   media_app_info = GetMediaApps();
   ASSERT_EQ(media_app_info.size(), 1u);
-  EXPECT_TRUE(media_app_info[0].Equals(expected_media_app_info));
+  EXPECT_EQ(media_app_info[0], expected_media_app_info);
 
   // Show should update last activity time.
   instance1.Show();
   media_app_info = GetMediaApps();
   ASSERT_EQ(media_app_info.size(), 1u);
-  EXPECT_GT(media_app_info[0]->last_activity_time,
-            expected_media_app_info->last_activity_time);
+  EXPECT_GT(media_app_info[0].last_activity_time,
+            expected_media_app_info.last_activity_time);
 }
 
 IN_PROC_BROWSER_TEST_F(VideoConferenceAppServiceClientTest, CloseApp) {
@@ -487,20 +496,18 @@ IN_PROC_BROWSER_TEST_F(VideoConferenceAppServiceClientTest, CloseApp) {
   SetAppCapabilityAccess(kAppId1, /*is_capturing_camera=*/true,
                          /*is_capturing_microphone=*/true);
 
-  std::vector<crosapi::mojom::VideoConferenceMediaAppInfoPtr> media_app_info;
+  VideoConferenceManagerClient::MediaApps media_app_info;
 
   media_app_info = GetMediaApps();
-  crosapi::mojom::VideoConferenceMediaAppInfoPtr expected_media_app_info =
-      crosapi::mojom::VideoConferenceMediaAppInfo::New(
-          /*id=*/media_app_info[0]->id,
-          /*last_activity_time=*/media_app_info[0]->last_activity_time,
-          /*is_capturing_camera=*/true,
-          /*is_capturing_microphone=*/true,
-          /*is_capturing_screen=*/false,
-          /*title=*/media_app_info[0]->title, /*url=*/std::nullopt,
-          /*app_type=*/crosapi::mojom::VideoConferenceAppType::kArcApp);
+  const auto expected_media_app_info = MakeMediaAppInfo(
+      /*id=*/media_app_info[0].id,
+      /*last_activity_time=*/media_app_info[0].last_activity_time,
+      /*is_capturing_camera=*/true,
+      /*is_capturing_microphone=*/true,
+      /*title=*/media_app_info[0].title,
+      /*app_type=*/VideoConferenceAppType::kArcApp);
   ASSERT_EQ(media_app_info.size(), 1u);
-  EXPECT_TRUE(media_app_info[0].Equals(expected_media_app_info));
+  EXPECT_EQ(media_app_info[0], expected_media_app_info);
 
   // Closing instance1 should not remove tracking of kAppId1.
   instance1.Close();
@@ -509,7 +516,7 @@ IN_PROC_BROWSER_TEST_F(VideoConferenceAppServiceClientTest, CloseApp) {
   base::RunLoop().RunUntilIdle();
   media_app_info = GetMediaApps();
   ASSERT_EQ(media_app_info.size(), 1u);
-  EXPECT_TRUE(media_app_info[0].Equals(expected_media_app_info));
+  EXPECT_EQ(media_app_info[0], expected_media_app_info);
 
   // Closing instance2 should remove trackingg of kAppId1.
   instance2.Close();
@@ -715,7 +722,7 @@ IN_PROC_BROWSER_TEST_F(VideoConferenceAppServiceClientTest,
 IN_PROC_BROWSER_TEST_F(VideoConferenceAppServiceClientTest,
                        SomeAppsAreNotTracked) {
   // Install all apps that should be skipped.
-  for (const std::string& app_id : ::video_conference::kSkipAppIds) {
+  for (const std::string& app_id : kIdsToSkipForVideoConference) {
     InstallApp(app_id);
     // Accessing mic and camera should trigger tracking except the app_id is
     // skipped.

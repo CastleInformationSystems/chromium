@@ -22,7 +22,7 @@ OOPVideoDecoderFactoryProcessService::OOPVideoDecoderFactoryProcessService(
 
 OOPVideoDecoderFactoryProcessService::~OOPVideoDecoderFactoryProcessService() {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  if (shared_image_interface_ && !shared_image_interface_->IsLost()) {
+  if (shared_image_interface_) {
     shared_image_interface_->RemoveGpuChannelLostObserver(this);
   }
 }
@@ -37,7 +37,7 @@ void OOPVideoDecoderFactoryProcessService::InitializeVideoDecoderFactory(
   }
 
   // The browser process ensures this is called only once.
-  DCHECK(!factory_);
+  CHECK(!factory_, base::NotFatalUntil::M163);
   factory_ = std::make_unique<OOPVideoDecoderFactoryService>(
       gpu_feature_info, GetSharedImageInterface());
 

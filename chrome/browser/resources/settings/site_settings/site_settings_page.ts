@@ -22,7 +22,7 @@ import '../settings_shared.css.js';
 import './recent_site_permissions.js';
 import './site_settings_list.js';
 
-import {WebUiListenerMixin} from 'chrome://resources/cr_elements/web_ui_listener_mixin.js';
+import {WebUiListenerMixin} from '/shared/settings/web_ui_listener_mixin.js';
 import {PluralStringProxyImpl} from 'chrome://resources/js/plural_string_proxy.js';
 import {PolymerElement} from 'chrome://resources/polymer/v3_0/polymer/polymer_bundled.min.js';
 
@@ -83,7 +83,7 @@ function getCategoryItemMap(): Map<ContentSettingsTypes, CategoryListItem> {
       route: routes.SITE_SETTINGS_AUTOMATIC_DOWNLOADS,
       id: Id.AUTOMATIC_DOWNLOADS,
       label: 'siteSettingsAutomaticDownloads',
-      icon: 'cr:file-download',
+      icon: 'cr:download',
       enabledLabel: 'siteSettingsAutomaticDownloadsAsk',
       disabledLabel: 'siteSettingsAutomaticDownloadsBlocked',
     },
@@ -123,7 +123,7 @@ function getCategoryItemMap(): Map<ContentSettingsTypes, CategoryListItem> {
       route: routes.SITE_SETTINGS_BLUETOOTH_SCANNING,
       id: Id.BLUETOOTH_SCANNING,
       label: 'siteSettingsBluetoothScanning',
-      icon: 'settings:bluetooth-scanning',
+      icon: 'settings:bluetooth-searching',
       enabledLabel: 'siteSettingsBluetoothScanningAsk',
       disabledLabel: 'siteSettingsBluetoothScanningBlock',
       shouldShow: () =>
@@ -247,21 +247,8 @@ function getCategoryItemMap(): Map<ContentSettingsTypes, CategoryListItem> {
       enabledLabel: 'siteSettingsFontsAsk',
       disabledLabel: 'siteSettingsFontsBlocked',
     },
-    // If LNA is enabled, we show either the LOCAL_NETWORK_ACCESS setting, or
-    // the combo of LOCAL_NETWORK and LOOPBACK_NETWORK settings.
-    // enableLocalNetworkAccessSetting and
-    // enableLocalNetworkAccessSplitPermissions are never both true; though if
-    // LNA is off they can both be false.
-    {
-      route: routes.SITE_SETTINGS_LOCAL_NETWORK_ACCESS,
-      id: Id.LOCAL_NETWORK_ACCESS,
-      label: 'siteSettingsLocalNetworkAccess',
-      icon: 'settings20:router',
-      enabledLabel: 'siteSettingsLocalNetworkAccessAsk',
-      disabledLabel: 'siteSettingsLocalNetworkAccessBlock',
-      shouldShow: () =>
-          loadTimeData.getBoolean('enableLocalNetworkAccessSetting'),
-    },
+    // If LNA is enabled, we show the combo of LOCAL_NETWORK and
+    // LOOPBACK_NETWORK settings.
     {
       route: routes.SITE_SETTINGS_LOCAL_NETWORK,
       id: Id.LOCAL_NETWORK,
@@ -269,9 +256,8 @@ function getCategoryItemMap(): Map<ContentSettingsTypes, CategoryListItem> {
       icon: 'settings20:router',
       enabledLabel: 'siteSettingsLocalNetworkAsk',
       disabledLabel: 'siteSettingsLocalNetworkBlock',
-      // This is shown when we've got LNA enabled with split permissions.
       shouldShow: () =>
-          loadTimeData.getBoolean('enableLocalNetworkAccessSplitPermissions'),
+          loadTimeData.getBoolean('enableLocalNetworkAccessSetting'),
     },
     {
       route: routes.SITE_SETTINGS_LOOPBACK_NETWORK,
@@ -280,9 +266,8 @@ function getCategoryItemMap(): Map<ContentSettingsTypes, CategoryListItem> {
       icon: 'settings20:desktop-windows',
       enabledLabel: 'siteSettingsLoopbackNetworkAsk',
       disabledLabel: 'siteSettingsLoopbackNetworkBlock',
-      // This is shown when we've got LNA enabled with split permissions.
       shouldShow: () =>
-          loadTimeData.getBoolean('enableLocalNetworkAccessSplitPermissions'),
+          loadTimeData.getBoolean('enableLocalNetworkAccessSetting'),
     },
     {
       route: routes.SITE_SETTINGS_MICROPHONE,
@@ -317,7 +302,7 @@ function getCategoryItemMap(): Map<ContentSettingsTypes, CategoryListItem> {
       route: routes.OFFER_WRITING_HELP,
       id: Id.OFFER_WRITING_HELP,
       label: 'siteSettingsOfferWritingHelp',
-      icon: 'settings:compose',
+      icon: 'settings:pen-spark',
       shouldShow: () => loadTimeData.getBoolean('enableComposeProactiveNudge'),
     },
     {
@@ -342,7 +327,7 @@ function getCategoryItemMap(): Map<ContentSettingsTypes, CategoryListItem> {
       route: routes.PERFORMANCE,
       id: Id.PERFORMANCE,
       label: 'siteSettingsPerformance',
-      icon: 'settings:performance',
+      icon: 'settings:speed',
       enabledLabel: 'siteSettingsPerformanceSublabel',
       disabledLabel: 'siteSettingsPerformanceSublabel',
     },
@@ -378,6 +363,7 @@ function getCategoryItemMap(): Map<ContentSettingsTypes, CategoryListItem> {
       icon: 'privacy:sensors',
       enabledLabel: 'siteSettingsSensorsAllowed',
       disabledLabel: 'siteSettingsSensorsBlocked',
+      askLabel: 'siteSettingsSensorsAsk',
     },
     {
       route: routes.SITE_SETTINGS_SERIAL_PORTS,
@@ -393,7 +379,7 @@ function getCategoryItemMap(): Map<ContentSettingsTypes, CategoryListItem> {
       label: 'siteDataPageTitle',
       icon: 'privacy:database',
     },
-    // <if expr="is_chromeos">
+    // <if expr="enable_smart_card">
     {
       route: routes.SITE_SETTINGS_SMART_CARD_READERS,
       id: Id.SMART_CARD_READERS,
@@ -404,11 +390,13 @@ function getCategoryItemMap(): Map<ContentSettingsTypes, CategoryListItem> {
       shouldShow: () =>
           loadTimeData.getBoolean('enableSmartCardReadersContentSetting'),
     },
+    // </if>
+    // <if expr="is_chromeos">
     {
       route: routes.SITE_SETTINGS_WEB_PRINTING,
       id: Id.WEB_PRINTING,
       label: 'siteSettingsWebPrinting',
-      icon: 'settings:printer',
+      icon: 'settings:print',
       enabledLabel: 'siteSettingsWebPrintingAsk',
       disabledLabel: 'siteSettingsWebPrintingBlock',
       shouldShow: () =>
@@ -427,7 +415,7 @@ function getCategoryItemMap(): Map<ContentSettingsTypes, CategoryListItem> {
       route: routes.SITE_SETTINGS_STORAGE_ACCESS,
       id: Id.STORAGE_ACCESS,
       label: 'siteSettingsStorageAccess',
-      icon: 'privacy:storage-access',
+      icon: 'privacy:vr180-create2d',
       enabledLabel: 'storageAccessAsk',
       disabledLabel: 'storageAccessBlocked',
     },
@@ -516,14 +504,6 @@ export class SettingsSiteSettingsPageElement extends
 
   static get properties() {
     return {
-      /**
-       * Preferences state.
-       */
-      prefs: {
-        type: Object,
-        notify: true,
-      },
-
       lists_: {
         type: Object,
         value: function() {
@@ -558,12 +538,13 @@ export class SettingsSiteSettingsPageElement extends
               Id.AUTO_PICTURE_IN_PICTURE,
               Id.CAPTURED_SURFACE_CONTROL,
               Id.KEYBOARD_LOCK,
-              // <if expr="is_chromeos">
+              // <if expr="enable_smart_card">
               Id.SMART_CARD_READERS,
+              // </if>
+              // <if expr="is_chromeos">
               Id.WEB_PRINTING,
               // </if>
               Id.WEB_APP_INSTALLATION,
-              Id.LOCAL_NETWORK_ACCESS,
               Id.LOCAL_NETWORK,
               Id.LOOPBACK_NETWORK,
             ]),
@@ -619,7 +600,6 @@ export class SettingsSiteSettingsPageElement extends
             this.onUnusedSitePermissionListChanged_(sites));
   }
 
-  declare prefs: Object;
   declare private permissionsExpanded_: boolean;
   declare private contentExpanded_: boolean;
   declare private noRecentSitePermissions_: boolean;

@@ -15,6 +15,7 @@
 #import "base/strings/sys_string_conversions.h"
 #import "base/strings/utf_string_conversions.h"
 #import "base/time/time.h"
+#import "base/trace_event/named_trigger.h"
 #import "components/security_state/core/security_state.h"
 #import "ios/web/common/features.h"
 #import "ios/web/js_messaging/java_script_feature_manager.h"
@@ -26,6 +27,8 @@
 #import "ios/web/navigation/wk_navigation_util.h"
 #import "ios/web/public/browser_state.h"
 #import "ios/web/public/favicon/favicon_url.h"
+#import "ios/web/public/js_messaging/web_frame.h"
+#import "ios/web/public/js_messaging/web_frames_manager.h"
 #import "ios/web/public/navigation/navigation_item.h"
 #import "ios/web/public/navigation/web_state_policy_decider.h"
 #import "ios/web/public/security/certificate_policy_cache.h"
@@ -46,10 +49,24 @@
 #import "ios/web/web_state/ui/crw_web_view_navigation_proxy.h"
 #import "ios/web/webui/web_ui_ios_controller_factory_registry.h"
 #import "ios/web/webui/web_ui_ios_impl.h"
+#import "net/http/http_util.h"
 #import "url/gurl.h"
 #import "url/url_constants.h"
 
 namespace web {
+
+// Converts a PermissionDecision to a WKPermissionDecision.
+WKPermissionDecision ConvertToWKPermissionDecision(
+    web::PermissionDecision decision) {
+  switch (decision) {
+    case web::PermissionDecisionShowDefaultPrompt:
+      return WKPermissionDecisionPrompt;
+    case web::PermissionDecisionGrant:
+      return WKPermissionDecisionGrant;
+    case web::PermissionDecisionDeny:
+      return WKPermissionDecisionDeny;
+  }
+}
 
 class WebStateImpl::RealizedWebState::PendingSession {
  public:
@@ -281,6 +298,8 @@ void WebStateImpl::RealizedWebState::OnNavigationStarted(
     return;
   }
 
+  base::trace_event::EmitNamedTrigger("navigation-start");
+
   base::WeakPtr<NavigationContextImpl> weak_context = context->GetWeakPtr();
   for (auto& observer : observers()) {
     // Observers might cancel this navigation, destroying the context. Guard
@@ -295,7 +314,14 @@ void WebStateImpl::RealizedWebState::OnNavigationStarted(
 
 void WebStateImpl::RealizedWebState::OnNavigationRedirected(
     NavigationContextImpl* context) {
+  base::WeakPtr<NavigationContextImpl> weak_context = context->GetWeakPtr();
   for (auto& observer : observers()) {
+    // Observers might cancel this navigation, destroying the context. Guard
+    // against that by checking if the context is still alive.
+    if (!weak_context && base::FeatureList::IsEnabled(
+                             features::kDetectDestroyedNavigationContexts)) {
+      break;
+    }
     observer.DidRedirectNavigation(owner_, context);
   }
 }
@@ -308,12 +334,27 @@ void WebStateImpl::RealizedWebState::OnNavigationFinished(
     return;
   }
 
+  // Clear provisional WebUI if the navigation was cancelled/failed, or if it
+  // committed to a non-WebUI page.
+  if (web_ui_ && (!context->HasCommitted() ||
+                  !web::GetWebClient()->IsAppSpecificURL(context->GetUrl()))) {
+    ClearWebUI();
+  }
+
+  const bool same_document = context->IsSameDocument();
+  base::WeakPtr<NavigationContextImpl> weak_context = context->GetWeakPtr();
   for (auto& observer : observers()) {
+    // Observers might cancel this navigation, destroying the context. Guard
+    // against that by checking if the context is still alive.
+    if (!weak_context && base::FeatureList::IsEnabled(
+                             features::kDetectDestroyedNavigationContexts)) {
+      break;
+    }
     observer.DidFinishNavigation(owner_, context);
   }
 
   // Update cached_favicon_urls_.
-  if (!context->IsSameDocument()) {
+  if (!same_document) {
     // Favicons are not valid after document change. Favicon URLs will be
     // refetched by CRWWebController and passed to OnFaviconUrlUpdated.
     cached_favicon_urls_.clear();
@@ -591,6 +632,20 @@ void WebStateImpl::RealizedWebState::OnAuthRequired(
   }
 }
 
+void WebStateImpl::RealizedWebState::OnProxyAuthChallenge(
+    NSURLProtectionSpace* protection_space,
+    NSURLCredential* proposed_credential,
+    NSURLResponse* failure_response,
+    WebStateDelegate::ProxyAuthCallback callback) {
+  if (delegate_) {
+    delegate_->OnProxyAuthChallenge(owner_, protection_space,
+                                    proposed_credential, failure_response,
+                                    std::move(callback));
+  } else {
+    std::move(callback).Run(nil, nil, nil);
+  }
+}
+
 void WebStateImpl::RealizedWebState::RetrieveExistingFrames() {
   JavaScriptFeatureManager* feature_manager =
       JavaScriptFeatureManager::FromBrowserState(owner_->GetBrowserState());
@@ -697,6 +752,22 @@ void WebStateImpl::RealizedWebState::Stop() {
   [web_controller_ stopLoading];
 }
 
+std::optional<std::string>
+WebStateImpl::RealizedWebState::GetUserAgentOverride() const {
+  return user_agent_override_;
+}
+
+void WebStateImpl::RealizedWebState::SetUserAgentOverride(
+    std::optional<std::string> ua_override) {
+  if (ua_override && !net::HttpUtil::IsValidHeaderValue(*ua_override)) {
+    return;
+  }
+  if (ua_override && ua_override->empty()) {
+    ua_override = std::nullopt;
+  }
+  user_agent_override_ = std::move(ua_override);
+}
+
 void WebStateImpl::RealizedWebState::LoadData(NSData* data,
                                               NSString* mime_type,
                                               const GURL& url) {
@@ -769,6 +840,23 @@ void WebStateImpl::RealizedWebState::SetFaviconStatus(
   if (NavigationItem* item = navigation_manager_->GetLastCommittedItem()) {
     item->SetFaviconStatus(favicon_status);
   }
+}
+
+bool WebStateImpl::RealizedWebState::IsCustomOpenPanelSupported() const {
+  return supports_custom_open_panel_;
+}
+
+void WebStateImpl::RealizedWebState::SetCustomOpenPanelSupported(
+    bool supports) {
+  if (supports_custom_open_panel_ == supports) {
+    return;
+  }
+  supports_custom_open_panel_ = supports;
+  // TODO(crbug.com/500705261): WebKit only checks the methods implemented in
+  // the UIDelegate when setting the delegate. Resetting the delegate forces
+  // WebKit to re-call respondToSelector: and check if a custom implementation
+  // of openPanel is provided.
+  [web_controller_ refreshUIDelegateMethodCache];
 }
 
 int WebStateImpl::RealizedWebState::GetNavigationItemCount() const {
@@ -848,10 +936,12 @@ void WebStateImpl::RealizedWebState::TakeSnapshot(const CGRect rect,
                              }];
 }
 
-void WebStateImpl::RealizedWebState::CreateFullPagePdf(
+void WebStateImpl::RealizedWebState::CreatePdf(
+    const CreatePdfParams& params,
     base::OnceCallback<void(NSData*)> callback) {
-  [web_controller_ createFullPagePDFWithCompletion:base::CallbackToBlock(
-                                                       std::move(callback))];
+  [web_controller_
+      createPDFWithDocumentRect:params.document_rect
+                     completion:base::CallbackToBlock(std::move(callback))];
 }
 
 void WebStateImpl::RealizedWebState::CloseMediaPresentations() {
@@ -926,22 +1016,29 @@ void WebStateImpl::RealizedWebState::RequestPermissionsWithDecisionHandler(
     return;
   }
   if (delegate_) {
-    WebStatePermissionDecisionHandler web_state_decision_handler =
-        ^(PermissionDecision decision) {
-          switch (decision) {
-            case PermissionDecisionShowDefaultPrompt:
-              web_view_decision_handler(WKPermissionDecisionPrompt);
-              break;
-            case PermissionDecisionGrant:
-              web_view_decision_handler(WKPermissionDecisionGrant);
-              break;
-            case PermissionDecisionDeny:
-              web_view_decision_handler(WKPermissionDecisionDeny);
-              break;
-          }
-        };
-    delegate_->HandlePermissionsDecisionRequest(owner_, permissions,
-                                                web_state_decision_handler);
+    delegate_->HandlePermissionsDecisionRequest(
+        owner_, permissions, ^(PermissionDecision decision) {
+          web_view_decision_handler(ConvertToWKPermissionDecision(decision));
+        });
+  } else {
+    web_view_decision_handler(WKPermissionDecisionPrompt);
+  }
+}
+
+void WebStateImpl::RealizedWebState::
+    RequestGeolocationPermissionWithDecisionHandler(
+        const GURL& origin,
+        PermissionDecisionHandler web_view_decision_handler) {
+  if (!security_state::IsSchemeCryptographic(origin) &&
+      !security_state::IsOriginLocalhostOrFile(origin)) {
+    web_view_decision_handler(WKPermissionDecisionDeny);
+    return;
+  }
+  if (delegate_) {
+    delegate_->RequestGeolocationPermission(
+        owner_, origin, ^(PermissionDecision decision) {
+          web_view_decision_handler(ConvertToWKPermissionDecision(decision));
+        });
   } else {
     web_view_decision_handler(WKPermissionDecisionPrompt);
   }
@@ -1048,6 +1145,7 @@ std::unique_ptr<WebUIIOS> WebStateImpl::RealizedWebState::CreateWebUIIOS(
   }
 
   web_ui->SetController(std::move(controller));
+
   return web_ui;
 }
 

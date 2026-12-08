@@ -18,21 +18,24 @@
 #include "third_party/blink/renderer/core/animation/scroll_timeline.h"
 #include "third_party/blink/renderer/core/animation/timeline_trigger_range_list.h"
 #include "third_party/blink/renderer/core/css/css_style_sheet.h"
+#include "third_party/blink/renderer/core/dom/document.h"
 #include "third_party/blink/renderer/core/dom/element.h"
 #include "third_party/blink/renderer/core/execution_context/execution_context.h"
+#include "third_party/blink/renderer/core/frame/local_frame_view.h"
+#include "third_party/blink/renderer/core/frame/web_feature.h"
 #include "third_party/blink/renderer/core/style/computed_style_constants.h"
+#include "third_party/blink/renderer/platform/instrumentation/use_counter.h"
 
 namespace blink {
 
-TimelineTrigger::TimelineTrigger(TimelineTriggerRangeList* ranges,
-                                 Element* owning_element)
+TimelineTrigger::TimelineTrigger(TimelineTriggerRangeList* ranges)
     : ranges_(ranges) {
-  owning_element_ = owning_element;
-
   // TODO(crbug.com/473568234): Support multiple timelines.
   if (AnimationTimeline* timeline = Timeline()) {
     timeline->GetDocument()->GetDocumentAnimations().AddAnimationTrigger(*this);
   }
+
+  UseCounter::Count(GetDocument(), WebFeature::kTimelineTrigger);
 
   // A default trigger will need to trip immediately.
   Update();
@@ -53,11 +56,18 @@ TimelineTrigger* TimelineTrigger::Create(
       execution_context, options_list, exception_state));
 }
 
-std::optional<TimelineTriggerState> TimelineTrigger::ComputeState() {
+std::optional<TimelineTrigger::State> TimelineTrigger::ComputeState() {
   return GetRange() ? GetRange()->UpdateState() : std::nullopt;
 }
 
 bool TimelineTrigger::Update() {
+  if (compositor_trigger_) {
+    // If a cc TimelineTrigger exists, it is the source of truth for
+    // the trigger's state. The state is synchronized in
+    // NotifyActivate/Deactivate.
+    return true;
+  }
+
   std::optional<State> new_state = ComputeState();
   if (!new_state) {
     return false;
@@ -123,8 +133,11 @@ void TimelineTrigger::HandlePostTripAdd(Animation* animation,
   };
 
   if (old_behavior_for_current_state != new_behavior_for_current_state) {
+    // We are retroactively activating or deactivating the animation. The same
+    // restrictions on activation/deactivation should apply.
+    base::AutoReset<bool> forbid_updates(&forbid_behavior_map_updates_, true);
     PerformBehavior(*animation, *new_behavior_for_current_state,
-                    exception_state);
+                    /*async_event_time=*/std::nullopt, exception_state);
     animation->UpdateIfNecessary();
   }
 }
@@ -179,12 +192,18 @@ void TimelineTrigger::CreateCompositorTrigger() {
     return;
   }
 
+  Document* document = GetDocument();
+  if (!document || !document->View() ||
+      !document->View()->GetCompositorAnimationHost()) {
+    return;
+  }
+
   cc::AnimationTimeline* cc_timeline =
       Timeline() ? Timeline()->EnsureCompositorTimeline() : nullptr;
   if (!cc_timeline) {
     return;
   }
-  GetDocument()->AttachCompositorTimeline(cc_timeline);
+  document->AttachCompositorTimeline(cc_timeline);
 
   std::optional<CcBoundaries> cc_boundaries = ComputeCcBoundaries(cc_timeline);
   if (!cc_boundaries) {
@@ -192,28 +211,63 @@ void TimelineTrigger::CreateCompositorTrigger() {
   }
 
   cc::AnimationHost* host = cc_timeline->animation_host();
-  CHECK(host);
+  if (!host) {
+    return;
+  }
 
   scoped_refptr<cc::AnimationTimeline> scopedref_cc_timeline =
       host->GetScopedRefTimelineById(cc_timeline->id());
 
   scoped_refptr<cc::TimelineTrigger> cc_trigger = cc::TimelineTrigger::Create(
-      cc::AnimationIdProvider::NextAnimationTriggerId(), scopedref_cc_timeline,
-      *cc_boundaries);
+      cc::AnimationIdProvider::NextAnimationTriggerId(), state_,
+      scopedref_cc_timeline, *cc_boundaries);
   host->AddTrigger(cc_trigger);
 
   compositor_trigger_ =
       static_cast<scoped_refptr<cc::AnimationTrigger>>(cc_trigger);
 }
 
-void TimelineTrigger::NotifyActivated() {
-  state_ = State::kPrimary;
-  PerformActivate();
+void TimelineTrigger::NotifyActivated(base::TimeTicks activate_time) {
+  pending_compositor_notifications_.push_back(CompositorNotification{
+      State::kPrimary, activate_time - base::TimeTicks()});
 }
 
-void TimelineTrigger::NotifyDeactivated() {
-  state_ = State::kInverse;
-  PerformDeactivate();
+void TimelineTrigger::NotifyDeactivated(base::TimeTicks deactivate_time) {
+  pending_compositor_notifications_.push_back(CompositorNotification{
+      State::kInverse, deactivate_time - base::TimeTicks()});
+}
+
+void TimelineTrigger::ExecuteCompositorNotification(
+    const CompositorNotification& notification) {
+  state_ = notification.state;
+  DCHECK(GetRange());
+  // The trigger typically gets its state from the underlying trigger ranges,
+  // but when triggering from the compositor, the compositor determines the
+  // state of the trigger, so the range is kept in sync with it. Only a single
+  // range is supported currently.
+  GetRange()->SetState(state_);
+  if (notification.state == State::kPrimary) {
+    PerformActivate(notification.time);
+  } else {
+    DCHECK_EQ(notification.state, State::kInverse);
+    PerformDeactivate(notification.time);
+  }
+}
+
+void TimelineTrigger::ExecutePendingCompositorNotifications() {
+  // The notifications reach the main thread at the start of a main frame,
+  // before "update animations and send events". Syncing them after that step
+  // lets the finish event listeners and finished promise callbacks of an
+  // animation that finished before the compositor observed the event run
+  // before the trigger acts on the animation (e.g. replays it).
+  // TODO(crbug.com/451238244): If the compositor acted on an animation shortly
+  // before its end, "update animations and send events" can report a finish
+  // that the trigger's action preempted.
+  Vector<CompositorNotification> notifications;
+  notifications.swap(pending_compositor_notifications_);
+  for (const auto& notification : notifications) {
+    ExecuteCompositorNotification(notification);
+  }
 }
 
 }  // namespace blink

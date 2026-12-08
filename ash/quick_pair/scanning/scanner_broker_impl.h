@@ -44,6 +44,14 @@ class ScannerBrokerImpl : public ScannerBroker, public SessionObserver {
   void StopScanning(Protocol protocol) override;
   void OnDevicePaired(scoped_refptr<Device> device) override;
 
+  FastPairDiscoverableScanner* discoverable_scanner_for_test() {
+    return fast_pair_discoverable_scanner_.get();
+  }
+
+  FastPairNotDiscoverableScanner* not_discoverable_scanner_for_test() {
+    return fast_pair_not_discoverable_scanner_.get();
+  }
+
  private:
   void OnGetAdapter(scoped_refptr<device::BluetoothAdapter> adapter);
   void StartFastPairScanning();
@@ -56,8 +64,7 @@ class ScannerBrokerImpl : public ScannerBroker, public SessionObserver {
   void OnLoginStatusChanged(LoginStatus login_status) override;
 
   SEQUENCE_CHECKER(sequence_checker_);
-  raw_ptr<QuickPairProcessManager, DanglingUntriaged> process_manager_ =
-      nullptr;
+  raw_ptr<QuickPairProcessManager> process_manager_ = nullptr;
   std::vector<base::OnceClosure> start_scanning_on_adapter_callbacks_;
   scoped_refptr<FastPairScanner> fast_pair_scanner_;
   scoped_refptr<device::BluetoothAdapter> adapter_;

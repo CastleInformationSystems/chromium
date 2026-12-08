@@ -10,11 +10,13 @@ import pathlib
 import shutil
 import subprocess
 import sys
-import time
 
 
 sys.path.append(os.path.join(os.path.dirname(__file__), "../common"))
 import installer
+
+RPM_LEAD_MAGIC = b"\xed\xab\xee\xdb"
+RPM_V4_LEAD_MAJOR = 3
 
 
 def parse_args() -> argparse.Namespace:
@@ -22,8 +24,9 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
-def gen_spec(config: installer.InstallerConfig,
-             spec_file: pathlib.Path) -> None:
+def gen_spec(
+    config: installer.InstallerConfig, spec_file: pathlib.Path
+) -> None:
     if spec_file.exists():
         spec_file.unlink()
 
@@ -37,8 +40,24 @@ def gen_spec(config: installer.InstallerConfig,
     )
 
 
-def verify_package(config: installer.InstallerConfig,
-                   rpm_file: pathlib.Path) -> None:
+def verify_package(
+    config: installer.InstallerConfig, rpm_file: pathlib.Path
+) -> None:
+    with rpm_file.open("rb") as f:
+        lead = f.read(6)
+    if (
+        len(lead) < 6
+        or lead[:4] != RPM_LEAD_MAGIC
+        or lead[4] != RPM_V4_LEAD_MAJOR
+    ):
+        print(
+            f"Unexpected RPM lead header in {rpm_file}: {lead.hex()} "
+            f"(expected RPM v4 lead magic {RPM_LEAD_MAGIC.hex()} with "
+            f"major {RPM_V4_LEAD_MAJOR})",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+
     depends = config.rpm_depends
     additional_deps = [
         "/bin/sh",
@@ -77,7 +96,9 @@ def main() -> None:
     with installer.StagingContext(staging_dir, tmp_file_dir, rpm_build_dir):
         spec_file = tmp_file_dir / "chrome.spec"
 
-        config = installer.InstallerConfig.from_args(args, output_dir)
+        config = installer.InstallerConfig.from_args(
+            args, output_dir, package_format=installer.PackageFormat.RPM
+        )
         config.script_dir = script_dir
         config.staging_dir = staging_dir
         config.tmp_file_dir = tmp_file_dir
@@ -89,7 +110,8 @@ def main() -> None:
         inst.prep_staging_common()
         (staging_dir / "etc/cron.daily").mkdir(parents=True, exist_ok=True)
         (staging_dir / "etc/cron.daily").chmod(
-            installer.StandardPermissions.EXECUTABLE)
+            installer.StandardPermissions.EXECUTABLE
+        )
 
         inst.stage_install_common()
 
@@ -128,13 +150,16 @@ def main() -> None:
         else:
             compression_opt = "_binary_payload w0.gzdio"
 
+        # Pin RPM v4 format so rpm >= 6.0 continues emitting v4 headers and
+        # standard SVR4 cpio payloads instead of v6 stripped cpio (07070X),
+        # which libarchive and rpm-ostree cannot extract (crbug.com/583945825).
         cmd = [
-            "fakeroot",
             "rpmbuild",
             "-bb",
             f"--target={args.arch}",
             "--rmspec",
             f"--define=_topdir {rpm_build_dir}",
+            "--define=_rpmformat 4",
             f"--define={compression_opt}",
             "--define=__os_install_post %{nil}",
             "--define=_build_id_links none",
@@ -147,8 +172,10 @@ def main() -> None:
 
         installer.run_command(cmd)
 
-        pkg_name = (f"{config.rpm_package_filename}-{config.version}-"
-                    f"{config.package_release}")
+        pkg_name = (
+            f"{config.rpm_package_filename}-{config.version}-"
+            f"{config.package_release}"
+        )
         rpm_file = f"{pkg_name}.{args.arch}.rpm"
         src_rpm = rpm_build_dir / f"RPMS/{args.arch}/{rpm_file}"
         dst_rpm = output_dir / rpm_file

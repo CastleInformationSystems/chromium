@@ -5,11 +5,13 @@
 #ifndef CC_TREES_LAYER_CONTEXT_H_
 #define CC_TREES_LAYER_CONTEXT_H_
 
+#include <optional>
 #include <vector>
 
 #include "base/time/time.h"
 #include "cc/cc_export.h"
 #include "cc/trees/commit_state.h"
+#include "components/viz/common/quads/frame_interval_inputs.h"
 #include "components/viz/common/surfaces/local_surface_id.h"
 #include "ui/latency/latency_info.h"
 
@@ -23,6 +25,7 @@ class SharedImageInterface;
 
 namespace viz {
 class ClientResourceProvider;
+class FrameSinkId;
 class LocalSurfaceId;
 }  // namespace viz
 
@@ -41,15 +44,23 @@ class CC_EXPORT LayerContext {
   // Globally controls the visibility of layers within the tree.
   virtual void SetVisible(bool visible) = 0;
 
+  // Sets the target LocalSurfaceId to unthrottle drawing for.
+  virtual void SetTargetLocalSurfaceId(
+      const viz::LocalSurfaceId& target_local_surface_id) = 0;
+
   // Pushes updates from `tree` into the context's display tree.
+  // `frame_interval_inputs` are those of the frame the client drew for this
+  // update, if any.
   virtual base::TimeTicks UpdateDisplayTreeFrom(
       LayerTreeImpl& tree,
       viz::ClientResourceProvider& resource_provider,
       gpu::SharedImageInterface* shared_image_interface,
       const gfx::Rect& viewport_damage_rect,
-      const viz::LocalSurfaceId& target_local_surface_id,
       bool frame_has_damage,
-      std::vector<ui::LatencyInfo> latency_info) = 0;
+      bool is_flush,
+      std::vector<ui::LatencyInfo> latency_info,
+      viz::TrackedElementRects tracked_element_rects,
+      std::optional<viz::FrameIntervalInputs> frame_interval_inputs) = 0;
 
   // Pushes an update to a single tile in the context's display tree.
   virtual void UpdateDisplayTile(
@@ -58,6 +69,14 @@ class CC_EXPORT LayerContext {
       viz::ClientResourceProvider& resource_provider,
       gpu::SharedImageInterface* shared_image_interface,
       bool update_damage) = 0;
+
+  // Callbacks for unbounded element frames.
+  virtual void SetUnboundedFrameSinkId(
+      const viz::FrameSinkId& frame_sink_id,
+      const viz::LocalSurfaceId& local_surface_id) {}
+  virtual void SetUnboundedLocalSurfaceId(
+      const viz::LocalSurfaceId& local_surface_id) {}
+  virtual void DismissUnboundedFrameSink() {}
 };
 
 }  // namespace cc

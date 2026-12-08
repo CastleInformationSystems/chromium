@@ -19,6 +19,8 @@
 #include "chromeos/ash/components/boca/spotlight/spotlight_notification_constants.h"
 #include "chromeos/ash/components/boca/spotlight/spotlight_notification_handler.h"
 #include "chromeos/ash/components/boca/spotlight/spotlight_service.h"
+#include "components/prefs/testing_pref_service.h"
+#include "components/session_manager/test/user_session_test_environment.h"
 #include "google_apis/common/api_error_codes.h"
 #include "google_apis/common/request_sender.h"
 #include "google_apis/gaia/gaia_id.h"
@@ -54,13 +56,6 @@ constexpr base::TimeDelta kTestNotificationDuration =
 
 class MockBocaAppClient : public BocaAppClient {
  public:
-  MOCK_METHOD(BocaSessionManager*, GetSessionManager, (), (override));
-  MOCK_METHOD(void, AddSessionManager, (BocaSessionManager*), (override));
-  MOCK_METHOD(signin::IdentityManager*, GetIdentityManager, (), (override));
-  MOCK_METHOD(scoped_refptr<network::SharedURLLoaderFactory>,
-              GetURLLoaderFactory,
-              (),
-              (override));
   MOCK_METHOD(std::string, GetDeviceId, (), (override));
   MOCK_METHOD(std::string, GetSchoolToolsServerBaseUrl, (), (override));
 };
@@ -72,6 +67,7 @@ class MockSessionManager : public BocaSessionManager {
             session_client_impl,
             /*pref_service=*/nullptr,
             AccountId::FromUserEmailGaiaId(kUserEmail, GaiaId(kGaiaId)),
+            /*identity_manager=*/nullptr,
             /*=is_producer*/ false) {}
   MOCK_METHOD(void,
               UpdateCurrentSession,
@@ -85,8 +81,9 @@ class MockSessionManager : public BocaSessionManager {
 class MockSpotlightService : public SpotlightService {
  public:
   explicit MockSpotlightService(
+      BocaSessionManager* boca_session_manager,
       std::unique_ptr<google_apis::RequestSender> sender)
-      : SpotlightService(std::move(sender)) {}
+      : SpotlightService(boca_session_manager, std::move(sender)) {}
   MOCK_METHOD(void,
               RegisterScreen,
               (const std::string& connection_code,
@@ -126,24 +123,24 @@ class FakeSpotlightNotificationHandlerDelegate
 class SpotlightSessionManagerTest : public testing::Test {
  public:
   SpotlightSessionManagerTest() = default;
+
   void SetUp() override {
     scoped_feature_list_.InitWithFeatures(
         {ash::features::kBocaSpotlight,
          ash::features::kBocaSpotlightRobotRequester},
         /*disabled_features=*/{});
+    ash::test::UserSessionTestEnvironment::RegisterLocalStatePrefs(
+        local_state_.registry());
+    user_session_test_environment_ =
+        std::make_unique<ash::test::UserSessionTestEnvironment>(&local_state_);
 
     // Set up global BocaAppClient's mock.
     boca_app_client_ = std::make_unique<NiceMock<MockBocaAppClient>>();
-    EXPECT_CALL(*boca_app_client_, AddSessionManager(_)).Times(1);
-    ON_CALL(*boca_app_client_, GetIdentityManager())
-        .WillByDefault(Return(nullptr));
     EXPECT_CALL(*boca_app_client_, GetDeviceId())
         .WillRepeatedly(Return(kDeviceId));
 
-    session_manager_ =
+    boca_session_manager_ =
         std::make_unique<StrictMock<MockSessionManager>>(nullptr);
-    ON_CALL(*boca_app_client_, GetSessionManager())
-        .WillByDefault(Return(session_manager()));
 
     ON_CALL(*boca_app_client_, GetSchoolToolsServerBaseUrl())
         .WillByDefault(Return(kTestBaseUrl));
@@ -151,14 +148,24 @@ class SpotlightSessionManagerTest : public testing::Test {
     auto spotlight_crd_manager =
         std::make_unique<NiceMock<MockSpotlightCrdManager>>();
     spotlight_crd_manager_ = spotlight_crd_manager.get();
-    auto spotlight_service =
-        std::make_unique<StrictMock<MockSpotlightService>>(nullptr);
+    auto spotlight_service = std::make_unique<StrictMock<MockSpotlightService>>(
+        boca_session_manager_.get(), nullptr);
     spotlight_service_ = spotlight_service.get();
 
     spotlight_session_manager_ = std::make_unique<SpotlightSessionManager>(
+        boca_session_manager_.get(),
         std::make_unique<SpotlightNotificationHandler>(
             std::make_unique<FakeSpotlightNotificationHandlerDelegate>()),
         std::move(spotlight_crd_manager), std::move(spotlight_service));
+  }
+
+  void TearDown() override {
+    spotlight_crd_manager_ = nullptr;
+    spotlight_service_ = nullptr;
+    spotlight_session_manager_.reset();
+    boca_session_manager_.reset();
+    boca_app_client_.reset();
+    user_session_test_environment_.reset();
   }
 
  protected:
@@ -167,7 +174,7 @@ class SpotlightSessionManagerTest : public testing::Test {
   base::test::ScopedFeatureList& scoped_feature_list() {
     return scoped_feature_list_;
   }
-  MockSessionManager* session_manager() { return session_manager_.get(); }
+  MockSessionManager* session_manager() { return boca_session_manager_.get(); }
   MockSpotlightService* spotlight_service() { return spotlight_service_; }
   MockSpotlightCrdManager* spotlight_crd_manager() {
     return spotlight_crd_manager_.get();
@@ -176,9 +183,11 @@ class SpotlightSessionManagerTest : public testing::Test {
 
  private:
   base::test::ScopedFeatureList scoped_feature_list_;
-
+  TestingPrefServiceSimple local_state_;
+  std::unique_ptr<ash::test::UserSessionTestEnvironment>
+      user_session_test_environment_;
   std::unique_ptr<NiceMock<MockBocaAppClient>> boca_app_client_;
-  std::unique_ptr<StrictMock<MockSessionManager>> session_manager_;
+  std::unique_ptr<StrictMock<MockSessionManager>> boca_session_manager_;
   raw_ptr<NiceMock<MockSpotlightCrdManager>> spotlight_crd_manager_;
   raw_ptr<StrictMock<MockSpotlightService>> spotlight_service_;
 };
@@ -522,6 +531,25 @@ TEST_F(SpotlightSessionManagerTest,
   task_environment_.FastForwardBy(kTestNotificationDuration);
 
   histograms.ExpectTotalCount(kOnRegisterScreenRequestSentErrorCodeUmaPath, 0);
+}
+
+TEST_F(SpotlightSessionManagerTest,
+       TerminatesSpotlightSessionWhenStateInactive) {
+  ::boca::StudentDevice device;
+  device.mutable_view_screen_config()->set_view_screen_state(
+      ::boca::ViewScreenConfig::INACTIVE);
+  ::boca::StudentStatus status;
+  status.mutable_devices()->emplace(kDeviceId, device);
+
+  std::map<std::string, ::boca::StudentStatus> activities;
+  activities.emplace(kGaiaId, status);
+
+  EXPECT_CALL(*spotlight_crd_manager(), OnSessionEnded).Times(1);
+
+  ::boca::UserIdentity producer;
+  producer.set_email(kUserEmail);
+  spotlight_session_manager_->OnSessionStarted(kSessionId, producer);
+  spotlight_session_manager_->OnConsumerActivityUpdated(activities);
 }
 
 }  // namespace

@@ -9,6 +9,8 @@ import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 
 import android.app.Activity;
 import android.content.Context;
@@ -20,8 +22,6 @@ import android.view.Window;
 import android.view.WindowManager;
 import android.webkit.URLUtil;
 
-import androidx.test.filters.SmallTest;
-
 import org.junit.After;
 import org.junit.Assert;
 import org.junit.Before;
@@ -30,7 +30,6 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.mockito.Mock;
 import org.mockito.Mockito;
-import org.mockito.MockitoAnnotations;
 import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
 import org.robolectric.Robolectric;
@@ -40,9 +39,11 @@ import org.chromium.base.test.BaseRobolectricTestRunner;
 import org.chromium.base.test.util.CommandLineFlags;
 import org.chromium.base.test.util.Features.DisableFeatures;
 import org.chromium.base.test.util.Features.EnableFeatures;
+import org.chromium.blink_public.common.BlinkFeatures;
 import org.chromium.blink_public.common.ContextMenuDataMediaFlags;
 import org.chromium.blink_public.common.ContextMenuDataMediaType;
 import org.chromium.components.embedder_support.contextmenu.ContextMenuUtils.HeaderInfo;
+import org.chromium.content_public.browser.AdditionalNavigationParams;
 import org.chromium.content_public.browser.WebContents;
 import org.chromium.content_public.common.ContentFeatures;
 import org.chromium.ui.base.ViewAndroidDelegate;
@@ -56,7 +57,8 @@ import org.chromium.url.GURL;
 public class ContextMenuUtilsUnitTest {
     Activity mActivity;
     @Mock WebContents mWebContentsMock;
-    private static final String sTitleText = "titleText";
+    private static final String PAGE_TITLE_TEXT = "pageTitleText";
+    private static final String ALT_TEXT = "altText";
     private static final String sLinkText = "linkText";
     private static final String sSrcUrl = "https://www.google.com/";
     private static final GURL sPageGUrl = new GURL("https://www.youtube.com/");
@@ -69,8 +71,8 @@ public class ContextMenuUtilsUnitTest {
 
     @Before
     public void setup() {
-        mActivity = Robolectric.buildActivity(Activity.class).create().get();
-        MockitoAnnotations.openMocks(this);
+        // Make the activity visible so that its content view is attached to a window.
+        mActivity = Robolectric.buildActivity(Activity.class).setup().get();
     }
 
     @After
@@ -79,7 +81,6 @@ public class ContextMenuUtilsUnitTest {
     }
 
     @Test
-    @SmallTest
     public void testGetHeaderInfo_noCustomItemPresent() {
         ContextMenuParams params =
                 new ContextMenuParams(
@@ -92,7 +93,7 @@ public class ContextMenuUtilsUnitTest {
                         sLinkText,
                         GURL.emptyGURL(),
                         sSrcGUrl,
-                        sTitleText,
+                        ALT_TEXT,
                         null,
                         true,
                         0,
@@ -100,16 +101,17 @@ public class ContextMenuUtilsUnitTest {
                         0,
                         false,
                         false,
-                        0,
                         null);
 
         HeaderInfo headerInfo =
                 ContextMenuUtils.getHeaderInfo(
-                        params,
-                        /** isCustomContextMenuItemPresent= */
-                        false);
+                        params, /* isCustomContextMenuItemPresent= */ false, PAGE_TITLE_TEXT);
 
-        assertEquals("Title should be the default title.", sTitleText, headerInfo.getTitle());
+        assertEquals(
+                "Page title should be the default page title.",
+                PAGE_TITLE_TEXT,
+                headerInfo.getPageTitle());
+        assertEquals("AltText should be the default altText.", ALT_TEXT, headerInfo.getAltText());
         assertEquals("URL should be the link URL.", sLinkGUrl, headerInfo.getUrl());
         assertEquals(
                 "Secondary URL should be empty.", GURL.emptyGURL(), headerInfo.getSecondaryUrl());
@@ -118,7 +120,6 @@ public class ContextMenuUtilsUnitTest {
     }
 
     @Test
-    @SmallTest
     public void testGetHeaderInfo_customItemPresent_notImage() {
         ContextMenuParams params =
                 new ContextMenuParams(
@@ -131,7 +132,7 @@ public class ContextMenuUtilsUnitTest {
                         sLinkText,
                         GURL.emptyGURL(),
                         sSrcGUrl,
-                        sTitleText,
+                        ALT_TEXT,
                         null,
                         true,
                         0,
@@ -139,16 +140,17 @@ public class ContextMenuUtilsUnitTest {
                         0,
                         false,
                         false,
-                        0,
                         null);
 
         HeaderInfo headerInfo =
                 ContextMenuUtils.getHeaderInfo(
-                        params,
-                        /** isCustomContextMenuItemPresent= */
-                        true);
+                        params, /* isCustomContextMenuItemPresent= */ true, PAGE_TITLE_TEXT);
 
-        assertEquals("Title should be the default title.", sTitleText, headerInfo.getTitle());
+        assertEquals(
+                "Page title should be the default page title.",
+                PAGE_TITLE_TEXT,
+                headerInfo.getPageTitle());
+        assertEquals("AltText should be the default altText.", ALT_TEXT, headerInfo.getAltText());
         assertEquals(
                 "URL should be the link URL as it's not an image.", sLinkGUrl, headerInfo.getUrl());
         assertEquals(
@@ -162,7 +164,6 @@ public class ContextMenuUtilsUnitTest {
     }
 
     @Test
-    @SmallTest
     public void testGetHeaderInfo_customItemPresent_isImageLink() {
         ContextMenuParams params =
                 new ContextMenuParams(
@@ -175,7 +176,7 @@ public class ContextMenuUtilsUnitTest {
                         sLinkText,
                         GURL.emptyGURL(),
                         sSrcGUrl,
-                        sTitleText,
+                        ALT_TEXT,
                         null,
                         true,
                         0,
@@ -183,16 +184,17 @@ public class ContextMenuUtilsUnitTest {
                         0,
                         false,
                         false,
-                        0,
                         null);
 
         HeaderInfo headerInfo =
                 ContextMenuUtils.getHeaderInfo(
-                        params,
-                        /** isCustomContextMenuItemPresent= */
-                        true);
+                        params, /* isCustomContextMenuItemPresent= */ true, PAGE_TITLE_TEXT);
 
-        assertEquals("Title should be the default title.", sTitleText, headerInfo.getTitle());
+        assertEquals(
+                "Page title should be the default page title.",
+                PAGE_TITLE_TEXT,
+                headerInfo.getPageTitle());
+        assertEquals("AltText should be the default altText.", ALT_TEXT, headerInfo.getAltText());
         assertEquals("URL should be the src URL.", sSrcGUrl, headerInfo.getUrl());
         assertEquals(
                 "Secondary URL should be the page URL.", sPageGUrl, headerInfo.getSecondaryUrl());
@@ -201,7 +203,6 @@ public class ContextMenuUtilsUnitTest {
     }
 
     @Test
-    @SmallTest
     public void testGetHeaderInfo_customItemPresent_isImageNotAnchor() {
         ContextMenuParams params =
                 new ContextMenuParams(
@@ -214,7 +215,7 @@ public class ContextMenuUtilsUnitTest {
                         "",
                         GURL.emptyGURL(),
                         sSrcGUrl,
-                        sTitleText,
+                        ALT_TEXT,
                         null,
                         false,
                         0,
@@ -222,16 +223,17 @@ public class ContextMenuUtilsUnitTest {
                         0,
                         false,
                         false,
-                        0,
                         null);
 
         HeaderInfo headerInfo =
                 ContextMenuUtils.getHeaderInfo(
-                        params,
-                        /** isCustomContextMenuItemPresent= */
-                        true);
+                        params, /* isCustomContextMenuItemPresent= */ true, PAGE_TITLE_TEXT);
 
-        assertEquals("Title should be the default title.", sTitleText, headerInfo.getTitle());
+        assertEquals(
+                "Page title should be the default page title.",
+                PAGE_TITLE_TEXT,
+                headerInfo.getPageTitle());
+        assertEquals("AltText should be the default altText.", ALT_TEXT, headerInfo.getAltText());
         assertEquals("URL should be the src URL.", sSrcGUrl, headerInfo.getUrl());
         assertEquals(
                 "Secondary URL should be the page URL.", sPageGUrl, headerInfo.getSecondaryUrl());
@@ -240,8 +242,7 @@ public class ContextMenuUtilsUnitTest {
     }
 
     @Test
-    @SmallTest
-    public void getTitle_hasTitleText() {
+    public void getAltText_hasAltTextText() {
         ContextMenuParams params =
                 new ContextMenuParams(
                         0,
@@ -253,7 +254,7 @@ public class ContextMenuUtilsUnitTest {
                         sLinkText,
                         GURL.emptyGURL(),
                         new GURL(sSrcUrl),
-                        sTitleText,
+                        ALT_TEXT,
                         null,
                         false,
                         0,
@@ -261,15 +262,13 @@ public class ContextMenuUtilsUnitTest {
                         0,
                         false,
                         /* openedFromInterestFor= */ false,
-                        /* interestForNodeID= */ 0,
                         /* additionalNavigationParams= */ null);
 
-        assertEquals(sTitleText, ContextMenuUtils.getTitle(params));
+        assertEquals(ALT_TEXT, ContextMenuUtils.getAltText(params));
     }
 
     @Test
-    @SmallTest
-    public void getTitle_noTitleTextHasLinkText() {
+    public void getAltText_noAltTextTextHasLinkText() {
         ContextMenuParams params =
                 new ContextMenuParams(
                         0,
@@ -289,15 +288,13 @@ public class ContextMenuUtilsUnitTest {
                         0,
                         false,
                         /* openedFromInterestFor= */ false,
-                        /* interestForNodeID= */ 0,
                         /* additionalNavigationParams= */ null);
 
-        assertEquals(sLinkText, ContextMenuUtils.getTitle(params));
+        assertEquals(sLinkText, ContextMenuUtils.getAltText(params));
     }
 
     @Test
-    @SmallTest
-    public void getTitle_noTitleTextOrLinkText() {
+    public void getAltText_noAltTextTextOrLinkText() {
         ContextMenuParams params =
                 new ContextMenuParams(
                         0,
@@ -317,15 +314,14 @@ public class ContextMenuUtilsUnitTest {
                         0,
                         false,
                         /* openedFromInterestFor= */ false,
-                        /* interestForNodeID= */ 0,
                         /* additionalNavigationParams= */ null);
 
-        assertEquals(URLUtil.guessFileName(sSrcUrl, null, null), ContextMenuUtils.getTitle(params));
+        assertEquals(
+                URLUtil.guessFileName(sSrcUrl, null, null), ContextMenuUtils.getAltText(params));
     }
 
     @Test
-    @SmallTest
-    public void getTitle_noShareParams() {
+    public void getAltText_noShareParams() {
         ContextMenuParams params =
                 new ContextMenuParams(
                         0,
@@ -345,10 +341,9 @@ public class ContextMenuUtilsUnitTest {
                         0,
                         false,
                         /* openedFromInterestFor= */ false,
-                        /* interestForNodeID= */ 0,
                         /* additionalNavigationParams= */ null);
 
-        assertEquals("", ContextMenuUtils.getTitle(params));
+        assertEquals("", ContextMenuUtils.getAltText(params));
     }
 
     @Test
@@ -394,7 +389,6 @@ public class ContextMenuUtilsUnitTest {
     }
 
     @Test
-    @SmallTest
     @Config(qualifiers = "sw320dp")
     @DisableFeatures({ContentFeatures.TOUCH_DRAG_AND_CONTEXT_MENU})
     public void isDragDropEnabled_featureDisabledPopupNotSupported() {
@@ -404,7 +398,6 @@ public class ContextMenuUtilsUnitTest {
     }
 
     @Test
-    @SmallTest
     @Config(qualifiers = "sw320dp")
     @EnableFeatures({ContentFeatures.TOUCH_DRAG_AND_CONTEXT_MENU})
     public void isDragDropEnabled_featureEnabledPopupNotSupported() {
@@ -414,7 +407,6 @@ public class ContextMenuUtilsUnitTest {
     }
 
     @Test
-    @SmallTest
     @Config(qualifiers = "sw600dp")
     @DisableFeatures({ContentFeatures.TOUCH_DRAG_AND_CONTEXT_MENU})
     public void isDragDropEnabled_featureDisabledPopupSupported() {
@@ -424,7 +416,6 @@ public class ContextMenuUtilsUnitTest {
     }
 
     @Test
-    @SmallTest
     @Config(qualifiers = "sw600dp")
     @EnableFeatures({ContentFeatures.TOUCH_DRAG_AND_CONTEXT_MENU})
     public void isDragDropEnabled_featureEnabledPopupSupported() {
@@ -434,7 +425,6 @@ public class ContextMenuUtilsUnitTest {
     }
 
     @Test
-    @SmallTest
     public void isMouseOrHighlightPopup_mouse() {
         ContextMenuParams params =
                 new ContextMenuParams(
@@ -447,7 +437,7 @@ public class ContextMenuUtilsUnitTest {
                         sLinkText,
                         GURL.emptyGURL(),
                         new GURL(sSrcUrl),
-                        sTitleText,
+                        ALT_TEXT,
                         null,
                         false,
                         0,
@@ -455,7 +445,6 @@ public class ContextMenuUtilsUnitTest {
                         MenuSourceType.MOUSE,
                         false,
                         /* openedFromInterestFor= */ false,
-                        /* interestForNodeID= */ 0,
                         /* additionalNavigationParams= */ null);
 
         assertTrue(
@@ -464,7 +453,6 @@ public class ContextMenuUtilsUnitTest {
     }
 
     @Test
-    @SmallTest
     public void isMouseOrHighlightPopup_highlight() {
         ContextMenuParams params =
                 new ContextMenuParams(
@@ -477,7 +465,7 @@ public class ContextMenuUtilsUnitTest {
                         sLinkText,
                         GURL.emptyGURL(),
                         new GURL(sSrcUrl),
-                        sTitleText,
+                        ALT_TEXT,
                         null,
                         false,
                         0,
@@ -485,7 +473,6 @@ public class ContextMenuUtilsUnitTest {
                         MenuSourceType.NONE,
                         true, // openedFromHighlight
                         /* openedFromInterestFor= */ false,
-                        /* interestForNodeID= */ 0,
                         /* additionalNavigationParams= */ null);
 
         assertTrue(
@@ -494,7 +481,6 @@ public class ContextMenuUtilsUnitTest {
     }
 
     @Test
-    @SmallTest
     public void isMouseOrHighlightPopup_neither() {
         ContextMenuParams params =
                 new ContextMenuParams(
@@ -507,7 +493,7 @@ public class ContextMenuUtilsUnitTest {
                         sLinkText,
                         GURL.emptyGURL(),
                         new GURL(sSrcUrl),
-                        sTitleText,
+                        ALT_TEXT,
                         null,
                         false,
                         0,
@@ -515,7 +501,6 @@ public class ContextMenuUtilsUnitTest {
                         MenuSourceType.NONE,
                         false,
                         /* openedFromInterestFor= */ false,
-                        /* interestForNodeID= */ 0,
                         /* additionalNavigationParams= */ null);
 
         assertFalse(
@@ -524,13 +509,53 @@ public class ContextMenuUtilsUnitTest {
     }
 
     @Test
-    @SmallTest
+    @EnableFeatures({BlinkFeatures.ANDROID_KEYBOARD_CONTEXT_MENU})
+    public void isMouseOrHighlightPopup_keyboardFeatureEnabled() {
+        ContextMenuParams params = createKeyboardContextMenuParams();
+
+        assertTrue(
+                "Should return true if source type is KEYBOARD and feature is enabled.",
+                ContextMenuUtils.isMouseOrHighlightPopup(params));
+    }
+
+    @Test
+    @DisableFeatures({BlinkFeatures.ANDROID_KEYBOARD_CONTEXT_MENU})
+    public void isMouseOrHighlightPopup_keyboardFeatureDisabled() {
+        ContextMenuParams params = createKeyboardContextMenuParams();
+
+        assertFalse(
+                "Should return false if source type is KEYBOARD and feature is disabled.",
+                ContextMenuUtils.isMouseOrHighlightPopup(params));
+    }
+
+    private ContextMenuParams createKeyboardContextMenuParams() {
+        return new ContextMenuParams(
+                0,
+                mMenuModelBridge,
+                ContextMenuDataMediaType.NONE,
+                ContextMenuDataMediaFlags.MEDIA_NONE,
+                GURL.emptyGURL(),
+                GURL.emptyGURL(),
+                sLinkText,
+                GURL.emptyGURL(),
+                new GURL(sSrcUrl),
+                ALT_TEXT,
+                null,
+                false,
+                0,
+                0,
+                MenuSourceType.KEYBOARD,
+                false,
+                /* openedFromInterestFor= */ false,
+                /* additionalNavigationParams= */ null);
+    }
+
+    @Test
     public void testGetTouchPointCoordinates_popupWindow() {
         doTestGetTouchPointCoordinates(true);
     }
 
     @Test
-    @SmallTest
     public void testGetTouchPointCoordinates_dialog() {
         doTestGetTouchPointCoordinates(false);
     }
@@ -538,26 +563,17 @@ public class ContextMenuUtilsUnitTest {
     private void doTestGetTouchPointCoordinates(boolean isPopup) {
         Context context = mActivity;
 
-        // In a real Android environment, the containerView would be part of a
-        // layout hierarchy that's been inflated and attached to a Window.
-        // However, in our JUnit tests, we don't have a real layout, so we need
-        // to mock the containerView and its behavior.
-        View mockContainerView = mock(View.class);
+        View containerView = new View(context);
+        containerView.setTranslationX(200);
+        containerView.setTranslationY(300);
+        mActivity.setContentView(containerView);
+        int[] containerLocation = new int[2];
+        containerView.getLocationOnScreen(containerLocation);
+        assertTrue(containerLocation[0] >= 200);
+        assertTrue(containerLocation[1] >= 300);
+
         Window mockWindow = mock(Window.class);
         WindowManager.LayoutParams mockLayoutParams = mock(WindowManager.LayoutParams.class);
-
-        int[] mockLocation = {200, 300};
-        // Simulate the behavior of View.getLocationOnScreen(), which populates the passed-in int
-        // array with the view's screen coordinates.
-        Mockito.doAnswer(
-                        invocation -> {
-                            int[] location = invocation.getArgument(0);
-                            location[0] = mockLocation[0];
-                            location[1] = mockLocation[1];
-                            return null;
-                        })
-                .when(mockContainerView)
-                .getLocationOnScreen(Mockito.any(int[].class));
 
         mockLayoutParams.x = 10;
         mockLayoutParams.y = 20;
@@ -566,7 +582,7 @@ public class ContextMenuUtilsUnitTest {
 
         int triggeringTouchXDp = 100;
         int triggeringTouchYDp = 200;
-        float topContentOffsetPx = 50f;
+        int topContentOffsetPx = 50;
 
         ContextMenuParams params =
                 new ContextMenuParams(
@@ -579,7 +595,7 @@ public class ContextMenuUtilsUnitTest {
                         sLinkText,
                         GURL.emptyGURL(),
                         new GURL(sSrcUrl),
-                        sTitleText,
+                        ALT_TEXT,
                         null,
                         false,
                         triggeringTouchXDp,
@@ -587,17 +603,11 @@ public class ContextMenuUtilsUnitTest {
                         MenuSourceType.NONE,
                         false,
                         /* openedFromInterestFor= */ false,
-                        /* interestForNodeID= */ 0,
                         /* additionalNavigationParams= */ null);
 
         Point result =
                 ContextMenuUtils.getTouchPointCoordinates(
-                        context,
-                        mockWindow,
-                        params,
-                        topContentOffsetPx,
-                        isPopup,
-                        mockContainerView);
+                        context, mockWindow, params, topContentOffsetPx, isPopup, containerView);
 
         // We need to check if the X and Y have been correctly modified by the method.
         final float density = context.getResources().getDisplayMetrics().density;
@@ -607,8 +617,8 @@ public class ContextMenuUtilsUnitTest {
         int expectedY = (int) (touchPointYPx + topContentOffsetPx);
 
         if (isPopup) {
-            expectedX += mockLocation[0];
-            expectedY += mockLocation[1];
+            expectedX += containerLocation[0];
+            expectedY += containerLocation[1];
 
             expectedX += mockLayoutParams.x;
             expectedY += mockLayoutParams.y;
@@ -619,13 +629,11 @@ public class ContextMenuUtilsUnitTest {
     }
 
     @Test
-    @SmallTest
     public void testComputeDragShadowRect_dragStarted() {
         doTestComputeDragShadowRect(true);
     }
 
     @Test
-    @SmallTest
     public void testComputeDragShadowRect_dragNotStarted() {
         doTestComputeDragShadowRect(false);
     }
@@ -654,14 +662,12 @@ public class ContextMenuUtilsUnitTest {
     }
 
     @Test
-    @SmallTest
     @EnableFeatures({ContentFeatures.TOUCH_DRAG_AND_CONTEXT_MENU})
     public void testGetContextMenuAnchorRect_dragDropEnabled() {
         doTestGetContextMenuAnchorRect(true);
     }
 
     @Test
-    @SmallTest
     @DisableFeatures({ContentFeatures.TOUCH_DRAG_AND_CONTEXT_MENU})
     public void testGetContextMenuAnchorRect_dragDropNotEnabled() {
         doTestGetContextMenuAnchorRect(false);
@@ -673,7 +679,7 @@ public class ContextMenuUtilsUnitTest {
         View containerView = new View(context);
         int triggeringTouchXDp = 100;
         int triggeringTouchYDp = 200;
-        float topContentOffsetPx = 50f;
+        int topContentOffsetPx = 50;
 
         int shadowWidth = 60;
         int shadowHeight = 50;
@@ -690,7 +696,7 @@ public class ContextMenuUtilsUnitTest {
                         sLinkText,
                         GURL.emptyGURL(),
                         new GURL(sSrcUrl),
-                        sTitleText,
+                        ALT_TEXT,
                         null,
                         false,
                         triggeringTouchXDp,
@@ -698,7 +704,6 @@ public class ContextMenuUtilsUnitTest {
                         MenuSourceType.NONE,
                         false,
                         /* openedFromInterestFor= */ false,
-                        /* interestForNodeID= */ 0,
                         /* additionalNavigationParams= */ null);
 
         // getContextMenuAnchorRect depends on static methods, and since we can't create static
@@ -772,5 +777,58 @@ public class ContextMenuUtilsUnitTest {
 
         doReturn(viewAndroidDelegate).when(mWebContentsMock).getViewAndroidDelegate();
         doReturn(dragStateTracker).when(viewAndroidDelegate).getDragStateTracker();
+    }
+
+    @Test
+    public void testContextMenuParamsDestroy() {
+        AdditionalNavigationParams unusedParams = mock(AdditionalNavigationParams.class);
+        ContextMenuParams menuParamsUnused =
+                new ContextMenuParams(
+                        0,
+                        mMenuModelBridge,
+                        ContextMenuDataMediaType.NONE,
+                        ContextMenuDataMediaFlags.MEDIA_NONE,
+                        GURL.emptyGURL(),
+                        GURL.emptyGURL(),
+                        sLinkText,
+                        GURL.emptyGURL(),
+                        new GURL(sSrcUrl),
+                        ALT_TEXT,
+                        null,
+                        false,
+                        0,
+                        0,
+                        MenuSourceType.NONE,
+                        false,
+                        /* openedFromInterestFor= */ false,
+                        unusedParams);
+        menuParamsUnused.destroy();
+        verify(unusedParams).destroy();
+
+        AdditionalNavigationParams takenParams = mock(AdditionalNavigationParams.class);
+        ContextMenuParams menuParamsTaken =
+                new ContextMenuParams(
+                        0,
+                        mMenuModelBridge,
+                        ContextMenuDataMediaType.NONE,
+                        ContextMenuDataMediaFlags.MEDIA_NONE,
+                        GURL.emptyGURL(),
+                        GURL.emptyGURL(),
+                        sLinkText,
+                        GURL.emptyGURL(),
+                        new GURL(sSrcUrl),
+                        ALT_TEXT,
+                        null,
+                        false,
+                        0,
+                        0,
+                        MenuSourceType.NONE,
+                        false,
+                        /* openedFromInterestFor= */ false,
+                        takenParams);
+        Assert.assertEquals(takenParams, menuParamsTaken.takeAdditionalNavigationParams());
+        Assert.assertNull(menuParamsTaken.takeAdditionalNavigationParams());
+        menuParamsTaken.destroy();
+        verify(takenParams, never()).destroy();
     }
 }

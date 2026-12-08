@@ -24,6 +24,7 @@
 #import "ios/chrome/test/earl_grey/chrome_test_case.h"
 #import "ios/testing/earl_grey/app_launch_manager.h"
 #import "ios/testing/earl_grey/earl_grey_test.h"
+#import "ios/testing/test_tag_registry.h"
 #import "net/test/embedded_test_server/embedded_test_server.h"
 #import "ui/base/l10n/l10n_util.h"
 
@@ -56,7 +57,9 @@ void WaitUntilTabResumptionTileVisibleOrTimeout(bool should_show) {
 }
 
 NSString* const kGroupName = @"1group";
-const char kZeroSecondsThreshold[] = "0";
+
+// Threshold value of 0 seconds for testing immediate relaunch.
+NSNumber* const kZeroSecondsThreshold = @0;
 
 }  // namespace
 
@@ -67,20 +70,10 @@ const char kZeroSecondsThreshold[] = "0";
 @implementation StartSurfaceTestCase
 
 - (AppLaunchConfiguration)appConfigurationForTestCase {
-  AppLaunchConfiguration config;
+  AppLaunchConfiguration config = [super appConfigurationForTestCase];
   config.relaunch_policy = ForceRelaunchByCleanShutdown;
 
   config.additional_args.push_back("--test-ios-module-ranker=tab_resumption");
-
-  if ([self isRunningTest:@selector(testShowTabGroupInGridOnStart)] ||
-      [self isRunningTest:@selector
-            (testDoNotShowTabGroupInGridOnStartInIncognitoMode)]) {
-    config.features_enabled_and_params.push_back(
-        {kShowTabGroupInGridOnStart,
-         {{{kShowTabGroupInGridInactiveDurationInSeconds,
-            kZeroSecondsThreshold}}}});
-    return config;
-  }
 
   return config;
 }
@@ -93,6 +86,8 @@ const char kZeroSecondsThreshold[] = "0";
 }
 
 - (void)tearDownHelper {
+  [ChromeEarlGrey
+      removeUserDefaultsObjectForKey:kShowTabGroupInGridInactiveDurationKey];
   ResetMakeHomeSurfaceOpenImmediately();
   [super tearDownHelper];
 }
@@ -108,6 +103,7 @@ const char kZeroSecondsThreshold[] = "0";
 
 // Tests that navigating to a page and restarting upon cold start, an NTP page
 // is opened with the Return to Recent Tab tile.
+TAG_SMOKE_TEST(StartSurfaceTestCase, testColdStartOpenStartSurface);
 - (void)testColdStartOpenStartSurface {
   [self loadFirstTabURL];
 
@@ -200,11 +196,8 @@ const char kZeroSecondsThreshold[] = "0";
 // Tests that the tab group in grid view is opened if Chrome is activated in the
 // right time interval.
 - (void)testShowTabGroupInGridOnStart {
-  if ([ChromeEarlGrey isIPadIdiom]) {
-    // Disabled on iPad, due to stage manager the app is not backgrounded
-    // properly.
-    EARL_GREY_TEST_DISABLED(@"Test disabled on iPad.");
-  }
+  [ChromeEarlGrey setUserDefaultsObject:kZeroSecondsThreshold
+                                 forKey:kShowTabGroupInGridInactiveDurationKey];
   // This test needs to be in the interval between the
   // ShowTabGroupInGridInactiveDurationInSeconds and the HomeSurfaceDuration.
   ResetMakeHomeSurfaceOpenImmediately();
@@ -223,7 +216,7 @@ const char kZeroSecondsThreshold[] = "0";
       performAction:grey_tap()];
 
   // Simulate background then foreground activation.
-  [[AppLaunchManager sharedManager] backgroundAndForegroundApp];
+  [self backgroundAndForegroundApp];
 
   // Check that the tab group in grid view is open
   [[EarlGrey selectElementWithMatcher:chrome_test_util::TabGridCellAtIndex(0)]
@@ -233,11 +226,6 @@ const char kZeroSecondsThreshold[] = "0";
 // Tests that the tab group in grid view is not opened if Chrome is not
 // activated in the right time interval.
 - (void)testDoNotShowTabGroupInGridOnStart {
-  if ([ChromeEarlGrey isIPadIdiom]) {
-    // Disabled on iPad, due to stage manager the app is not backgrounded
-    // properly.
-    EARL_GREY_TEST_DISABLED(@"Test disabled on iPad.");
-  }
   [ChromeEarlGreyUI openTabGrid];
 
   // Create a tab group with an item at 0.
@@ -252,7 +240,7 @@ const char kZeroSecondsThreshold[] = "0";
       performAction:grey_tap()];
 
   // Simulate background then foreground activation.
-  [[AppLaunchManager sharedManager] backgroundAndForegroundApp];
+  [self backgroundAndForegroundApp];
 
   // Check that the tab group in grid view is not open.
   [[EarlGrey selectElementWithMatcher:chrome_test_util::TabGridCellAtIndex(0)]
@@ -262,11 +250,8 @@ const char kZeroSecondsThreshold[] = "0";
 // Tests that the tab group in grid view is not opened if Chrome is activated in
 // the right time interval but in Incognito mode.
 - (void)testDoNotShowTabGroupInGridOnStartInIncognitoMode {
-  if ([ChromeEarlGrey isIPadIdiom]) {
-    // Disabled on iPad, due to stage manager the app is not backgrounded
-    // properly.
-    EARL_GREY_TEST_DISABLED(@"Test disabled on iPad.");
-  }
+  [ChromeEarlGrey setUserDefaultsObject:kZeroSecondsThreshold
+                                 forKey:kShowTabGroupInGridInactiveDurationKey];
   // This test needs to be in the interval between the
   // ShowTabGroupInGridInactiveDurationInSeconds and the HomeSurfaceDuration.
   ResetMakeHomeSurfaceOpenImmediately();
@@ -287,7 +272,7 @@ const char kZeroSecondsThreshold[] = "0";
       performAction:grey_tap()];
 
   // Simulate background then foreground activation.
-  [[AppLaunchManager sharedManager] backgroundAndForegroundApp];
+  [self backgroundAndForegroundApp];
 
   // Check that the tab group in grid view is not open.
   [[EarlGrey selectElementWithMatcher:chrome_test_util::TabGridCellAtIndex(0)]
@@ -297,11 +282,6 @@ const char kZeroSecondsThreshold[] = "0";
 // Tests that the created NTP is ungrouped, even if a group was active when
 // backgrounded.
 - (void)testOpenNTPOutsideTheActiveGroupAfterFourHoursInBackground {
-  if ([ChromeEarlGrey isIPadIdiom]) {
-    // Disabled on iPad, due to stage manager the app is not backgrounded
-    // properly.
-    EARL_GREY_TEST_DISABLED(@"Test disabled on iPad.");
-  }
   [self loadFirstTabURL];
 
   [ChromeEarlGreyUI openTabGrid];
@@ -320,7 +300,7 @@ const char kZeroSecondsThreshold[] = "0";
                   @"One tab was expected to be open");
 
   // Simulate background then foreground activation.
-  [[AppLaunchManager sharedManager] backgroundAndForegroundApp];
+  [self backgroundAndForegroundApp];
 
   // Assert NTP is visible by checking that the fake omnibox is here.
   [[EarlGrey selectElementWithMatcher:chrome_test_util::FakeOmnibox()]

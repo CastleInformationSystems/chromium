@@ -40,6 +40,7 @@
 #include "third_party/blink/renderer/platform/fonts/font_platform_data.h"
 #include "third_party/blink/renderer/platform/fonts/font_vertical_position_type.h"
 #include "third_party/blink/renderer/platform/fonts/glyph.h"
+#include "third_party/blink/renderer/platform/fonts/glyph_metrics_map.h"
 #include "third_party/blink/renderer/platform/fonts/shaping/han_kerning.h"
 #include "third_party/blink/renderer/platform/fonts/typesetting_features.h"
 #include "third_party/blink/renderer/platform/heap/member.h"
@@ -49,10 +50,6 @@
 #include "third_party/blink/renderer/platform/wtf/text/string_hash.h"
 #include "third_party/skia/include/core/SkFont.h"
 #include "ui/gfx/geometry/rect_f.h"
-
-#if BUILDFLAG(IS_APPLE)
-#include "third_party/blink/renderer/platform/fonts/glyph_metrics_map.h"
-#endif
 
 namespace blink {
 
@@ -96,6 +93,7 @@ class PLATFORM_EXPORT SimpleFontData final : public FontData {
 
   const FontPlatformData& PlatformData() const { return *platform_data_; }
   NGShapeCache& GetShapeCache() const { return *shape_cache_; }
+  bool IsFixedPitch() const { return is_fixed_pitch_; }
 
   SimpleFontData* SmallCapsFontData(const FontDescription&) const;
   SimpleFontData* EmphasisMarkFontData(const FontDescription&) const;
@@ -128,37 +126,28 @@ class PLATFORM_EXPORT SimpleFontData final : public FontData {
   // better ways to compute it.
   // https://docs.microsoft.com/en-us/typography/opentype/spec/baselinetags#ideoembox
   FontHeight NormalizedTypoAscentAndDescent(
-      FontBaseline baseline_type = kAlphabeticBaseline) const;
-  LayoutUnit NormalizedTypoAscent(FontBaseline = kAlphabeticBaseline) const;
-  LayoutUnit NormalizedTypoDescent(FontBaseline = kAlphabeticBaseline) const;
+      FontBaseline baseline_type = FontBaseline::kAlphabetic) const;
+  LayoutUnit NormalizedTypoAscent(
+      FontBaseline = FontBaseline::kAlphabetic) const;
+  LayoutUnit NormalizedTypoDescent(
+      FontBaseline = FontBaseline::kAlphabetic) const;
 
   LayoutUnit VerticalPosition(FontVerticalPositionType, FontBaseline) const;
 
   float MaxCharWidth() const { return max_char_width_; }
-  void SetMaxCharWidth(float max_char_width) {
-    max_char_width_ = max_char_width;
-  }
-
   float AvgCharWidth() const { return avg_char_width_; }
-  void SetAvgCharWidth(float avg_char_width) {
-    avg_char_width_ = avg_char_width;
-  }
 
   const HanKerning::FontData& HanKerningData(const LayoutLocale& locale,
                                              bool is_horizontal) const;
 
   gfx::RectF BoundsForGlyph(Glyph) const;
+  gfx::RectF PreciseBoundsForGlyph(Glyph) const;
   void BoundsForGlyphs(const Vector<Glyph, 256>&, Vector<SkRect, 256>*) const;
   gfx::RectF PlatformBoundsForGlyph(Glyph) const;
   float WidthForGlyph(Glyph) const;
 
   float SpaceWidth() const { return space_width_; }
-  void SetSpaceWidth(float space_width) { space_width_ = space_width; }
-
   Glyph SpaceGlyph() const { return space_glyph_; }
-  void SetSpaceGlyph(Glyph space_glyph) { space_glyph_ = space_glyph; }
-  Glyph ZeroGlyph() const { return zero_glyph_; }
-  void SetZeroGlyph(Glyph zero_glyph) { zero_glyph_ = zero_glyph; }
 
   const SimpleFontData* FontDataForCharacter(UChar32) const override;
 
@@ -201,6 +190,7 @@ class PLATFORM_EXPORT SimpleFontData final : public FontData {
   Member<const FontPlatformData> platform_data_;
   Member<NGShapeCache> shape_cache_;
   const SkFont font_;
+  const bool is_fixed_pitch_;
 
   Glyph space_glyph_ = 0;
   float space_width_ = 0;
@@ -237,6 +227,8 @@ class PLATFORM_EXPORT SimpleFontData final : public FontData {
 #if BUILDFLAG(IS_APPLE)
   mutable std::unique_ptr<GlyphMetricsMap<gfx::RectF>> glyph_to_bounds_map_;
 #endif
+  mutable std::unique_ptr<GlyphMetricsMap<gfx::RectF>>
+      glyph_to_precise_bounds_map_;
 
   NO_UNIQUE_ADDRESS V8ExternalMemoryAccounterBase external_memory_accounter_;
 };
@@ -263,8 +255,8 @@ ALWAYS_INLINE gfx::RectF SimpleFontData::BoundsForGlyph(Glyph glyph) const {
 
 template <>
 struct DowncastTraits<SimpleFontData> {
-  static bool AllowFrom(const FontData& fontData) {
-    return !fontData.IsSegmented();
+  static bool AllowFrom(const FontData& font_data) {
+    return !font_data.IsSegmented();
   }
 };
 

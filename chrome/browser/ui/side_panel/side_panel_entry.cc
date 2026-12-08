@@ -4,6 +4,8 @@
 
 #include "chrome/browser/ui/side_panel/side_panel_entry.h"
 
+#include <string>
+
 #include "base/functional/callback_helpers.h"
 #include "base/observer_list.h"
 #include "base/time/time.h"
@@ -11,7 +13,11 @@
 #include "chrome/browser/ui/side_panel/side_panel_enums.h"
 #include "chrome/browser/ui/side_panel/side_panel_metrics.h"
 
+#if BUILDFLAG(IS_ANDROID)
+DEFINE_OWNED_UI_CLASS_PROPERTY_KEY(std::u16string, kSidePanelTitleKey)
+#else
 DEFINE_UI_CLASS_PROPERTY_KEY(bool, kShouldShowTitleInSidePanelHeaderKey, true)
+#endif
 
 SidePanelEntry::SidePanelEntry(
     Key key,
@@ -20,17 +26,18 @@ SidePanelEntry::SidePanelEntry(
     base::RepeatingCallback<std::unique_ptr<ui::MenuModel>()>
         more_info_callback,
     base::RepeatingCallback<int()> default_content_width_callback)
-    : type_(PanelType::kContent),
+    : type_(SidePanelType::kContent),
       key_(key),
       create_content_callback_(std::move(create_content_callback)),
       open_in_new_tab_url_callback_(std::move(open_in_new_tab_url_callback)),
       more_info_callback_(std::move(more_info_callback)),
-      default_content_width_callback_(default_content_width_callback) {
-  DCHECK(create_content_callback_);
+      default_content_width_callback_(
+          std::move(default_content_width_callback)) {
+  CHECK(create_content_callback_, base::NotFatalUntil::M162);
 }
 
 SidePanelEntry::SidePanelEntry(
-    PanelType type,
+    SidePanelType type,
     Key key,
     CreateContentCallback create_content_callback,
     base::RepeatingCallback<int()> default_content_width_callback)
@@ -39,18 +46,19 @@ SidePanelEntry::SidePanelEntry(
       create_content_callback_(std::move(create_content_callback)),
       open_in_new_tab_url_callback_(base::NullCallback()),
       more_info_callback_(base::NullCallback()),
-      default_content_width_callback_(default_content_width_callback) {
-  DCHECK(create_content_callback_);
+      default_content_width_callback_(
+          std::move(default_content_width_callback)) {
+  CHECK(create_content_callback_, base::NotFatalUntil::M162);
 }
 
 SidePanelEntry::SidePanelEntry(
     Key key,
     CreateContentCallback create_content_callback,
     base::RepeatingCallback<int()> default_content_width_callback)
-    : SidePanelEntry(PanelType::kContent,
+    : SidePanelEntry(SidePanelType::kContent,
                      key,
                      std::move(create_content_callback),
-                     default_content_width_callback) {}
+                     std::move(default_content_width_callback)) {}
 
 SidePanelEntry::~SidePanelEntry() = default;
 
@@ -68,16 +76,12 @@ void SidePanelEntry::CacheView(SidePanelNativeView view) {
 }
 
 void SidePanelEntry::ClearCachedView() {
-#if !BUILDFLAG(IS_ANDROID)
-  content_view_.reset(nullptr);
-#else
-  content_view_.Reset();
-#endif
+  content_view_.reset();
 }
 
 void SidePanelEntry::OnEntryShown() {
   entry_shown_timestamp_ = base::TimeTicks::Now();
-  SidePanelMetrics::RecordEntryShownMetrics(type(), key_.id(),
+  SidePanelMetrics::RecordEntryShownMetrics(key_.id(),
                                             entry_show_triggered_timestamp_);
   // After the initial load time is recorded, we need to reset the triggered
   // timestamp so we don't keep recording this entry after its selected from the
@@ -95,10 +99,20 @@ void SidePanelEntry::OnEntryHideCancelled() {
 }
 
 void SidePanelEntry::OnEntryHidden() {
-  SidePanelMetrics::RecordEntryHiddenMetrics(type(), key_.id(),
-                                             entry_shown_timestamp_);
+  SidePanelMetrics::RecordEntryHiddenMetrics(key_.id(), entry_shown_timestamp_);
   observers_.Notify(&SidePanelEntryObserver::OnEntryHidden, this);
 }
+
+#if BUILDFLAG(IS_ANDROID)
+void SidePanelEntry::OnEntryShowDeferred() {
+  observers_.Notify(&SidePanelEntryObserver::OnEntryShowDeferred, this);
+}
+
+void SidePanelEntry::OnEntryHiddenWithReason(SidePanelEntryHideReason reason) {
+  observers_.Notify(&SidePanelEntryObserver::OnEntryHiddenWithReason, this,
+                    reason);
+}
+#endif
 
 void SidePanelEntry::AddObserver(SidePanelEntryObserver* observer) {
   observers_.AddObserver(observer);

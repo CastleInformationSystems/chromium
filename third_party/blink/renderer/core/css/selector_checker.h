@@ -393,9 +393,7 @@ class CORE_EXPORT SelectorChecker {
   static bool MatchesFocusPseudoClass(const Element&,
                                       PseudoId matching_for_pseudo_element);
   static bool MatchesFocusVisiblePseudoClass(const Element&);
-  static bool MatchesSelectorFragmentAnchorPseudoClass(const Element&);
   static bool MatchesActiveViewTransitionPseudoClass(const Element&);
-  static bool MatchesOverscrollTarget(const Element&);
 
  private:
   // Does the work of checking whether the simple selector and element pointed
@@ -435,12 +433,6 @@ class CORE_EXPORT SelectorChecker {
                                       MatchResult&) const;
   MatchStatus MatchForRelation(const SelectorCheckingContext&,
                                MatchResult&) const;
-  MatchStatus MatchForPseudoContent(const SelectorCheckingContext&,
-                                    const Element&,
-                                    MatchResult&) const;
-  MatchStatus MatchForPseudoShadow(const SelectorCheckingContext&,
-                                   const ContainerNode*,
-                                   MatchResult&) const;
   bool CheckPseudoClass(const SelectorCheckingContext&, MatchResult&) const;
   bool CheckPseudoAutofill(CSSSelector::PseudoType, Element&) const;
   bool CheckPseudoElement(const SelectorCheckingContext&, MatchResult&) const;
@@ -455,6 +447,7 @@ class CORE_EXPORT SelectorChecker {
   bool MatchesAnyInList(const SelectorCheckingContext& context,
                         const CSSSelector* selector_list,
                         MatchResult& result) const;
+  bool MatchAllHighlightRules(const SelectorCheckingContext& context) const;
 
   enum FeaturelessMatch {
     // Matches a selector which is allowed to match the featureless element.
@@ -538,11 +531,13 @@ class CORE_EXPORT SelectorChecker {
 // The set of supported selectors is formally given as “anything IsEasy()
 // returns true for”, but roughly encompasses the following:
 //
-//  - Tag matches (e.g. div).
+//  - Tag matches (e.g. div), possibly negated (e.g. :not(div)).
 //  - ID matches (e.g. #id).
-//  - Class matches (e.g. .c).
+//  - Class matches (e.g. .c), possibly negated (e.g. :not(.c)).
 //  - Case-sensitive attribute is-set and exact matches ([foo] and [foo="bar"]).
 //  - Subselector and descendant combinators.
+//  - Certain non-nested pseudo-element selectors (::before, ::after, ::marker,
+//    etc.) that don't have special handling.
 //  - Anything that does not need further checking
 //    (CSSSelector::IsCoveredByBucketing()).
 //
@@ -572,11 +567,21 @@ class CORE_EXPORT EasySelectorChecker {
   // Unlike SelectorChecker, does not check style_scope; the caller
   // will need to do that if desired.
   ALWAYS_INLINE static bool Match(const CSSSelector* selector,
-                                  const Element* element);
+                                  const Element* element,
+                                  const Element* pseudo_element,
+                                  PseudoId pseudo_id,
+                                  PseudoId& dynamic_pseudo);
 
  private:
   ALWAYS_INLINE static bool MatchOne(const CSSSelector* selector,
-                                     const Element* element);
+                                     const Element* element,
+                                     const Element* pseudo_element,
+                                     PseudoId pseudo_id,
+                                     PseudoId& dynamic_pseudo);
+  ALWAYS_INLINE static bool MatchesTagName(const QualifiedName& tag_q_name,
+                                           const Element* element);
+  ALWAYS_INLINE static bool MatchesClassName(const AtomicString& class_name,
+                                             const Element* element);
   ALWAYS_INLINE static bool AttributeIsSet(const Element& element,
                                            const QualifiedName& attr);
   ALWAYS_INLINE static bool AttributeMatches(const Element& element,

@@ -13,8 +13,8 @@ namespace global_media_controls {
 class MediaItemManager;
 }  // namespace global_media_controls
 
-class Browser;
-class MediaToolbarButtonView;
+class BrowserWindowInterface;
+class MediaToolbarButton;
 
 // A helper object for interacting with the Global Media Control dialog inside
 // unit tests.
@@ -23,7 +23,8 @@ class MediaDialogUiForTest {
   // Ideally this constructor would just take a Browser* as a parameter, but in
   // subclasses of InProcessBrowserTest, the browser isn't available until
   // SetUp() is called, and the tests are executed before SetUp() returns.
-  explicit MediaDialogUiForTest(base::RepeatingCallback<Browser*()> callback);
+  explicit MediaDialogUiForTest(
+      base::RepeatingCallback<BrowserWindowInterface*()> callback);
 
   MediaDialogUiForTest(const MediaDialogUiForTest&) = delete;
   MediaDialogUiForTest& operator=(const MediaDialogUiForTest&) = delete;
@@ -31,7 +32,7 @@ class MediaDialogUiForTest {
 
   // Gets the GMC toolbar icon, with the side-effect of laying out the browser
   // window if necessary.
-  MediaToolbarButtonView* GetToolbarIcon();
+  MediaToolbarButton* GetToolbarIcon();
 
   // Lays out the browser window if it hasn't already been laid out.
   void LayoutBrowserIfNecessary();
@@ -65,7 +66,7 @@ class MediaDialogUiForTest {
  private:
   global_media_controls::MediaItemManager* GetItemManager() const;
 
-  base::RepeatingCallback<Browser*()> browser_callback_;
+  base::RepeatingCallback<BrowserWindowInterface*()> browser_callback_;
 };
 
 #endif  // CHROME_BROWSER_UI_VIEWS_GLOBAL_MEDIA_CONTROLS_MEDIA_DIALOG_UI_FOR_TEST_H_

@@ -106,54 +106,70 @@ PerformanceEntry::ToMojoPerformanceMarkOrMeasure() {
 
 PerformanceEntry::EntryType PerformanceEntry::ToEntryTypeEnum(
     const AtomicString& entry_type) {
-  if (entry_type == performance_entry_names::kLongtask)
+  if (entry_type == performance_entry_names::kLongtask) {
     return kLongTask;
-  if (entry_type == performance_entry_names::kMark)
+  }
+  if (entry_type == performance_entry_names::kMark) {
     return kMark;
-  if (entry_type == performance_entry_names::kMeasure)
+  }
+  if (entry_type == performance_entry_names::kMeasure) {
     return kMeasure;
-  if (entry_type == performance_entry_names::kResource)
+  }
+  if (entry_type == performance_entry_names::kResource) {
     return kResource;
-  if (entry_type == performance_entry_names::kNavigation)
+  }
+  if (entry_type == performance_entry_names::kNavigation) {
     return kNavigation;
-  if (entry_type == performance_entry_names::kTaskattribution)
+  }
+  if (entry_type == performance_entry_names::kTaskattribution) {
     return kTaskAttribution;
-  if (entry_type == performance_entry_names::kPaint)
+  }
+  if (entry_type == performance_entry_names::kPaint) {
     return kPaint;
-  if (entry_type == performance_entry_names::kEvent)
+  }
+  if (entry_type == performance_entry_names::kEvent) {
     return kEvent;
-  if (entry_type == performance_entry_names::kFirstInput)
+  }
+  if (entry_type == performance_entry_names::kFirstInput) {
     return kFirstInput;
-  if (entry_type == performance_entry_names::kElement)
+  }
+  if (entry_type == performance_entry_names::kElement) {
     return kElement;
-  if (entry_type == performance_entry_names::kLayoutShift)
+  }
+  if (entry_type == performance_entry_names::kLayoutShift) {
     return kLayoutShift;
-  if (entry_type == performance_entry_names::kLargestContentfulPaint)
+  }
+  if (entry_type == performance_entry_names::kLargestContentfulPaint) {
     return kLargestContentfulPaint;
+  }
   if (entry_type == performance_entry_names::kInteractionContentfulPaint) {
     return kInteractionContentfulPaint;
   }
-  if (entry_type == performance_entry_names::kVisibilityState)
+  if (entry_type == performance_entry_names::kVisibilityState) {
     return kVisibilityState;
-  if (entry_type == performance_entry_names::kBackForwardCacheRestoration)
+  }
+  if (entry_type == performance_entry_names::kBackForwardCacheRestoration) {
     return kBackForwardCacheRestoration;
-  if (entry_type == performance_entry_names::kSoftNavigation)
+  }
+  if (entry_type == performance_entry_names::kSoftNavigation) {
     return kSoftNavigation;
+  }
   if (entry_type == performance_entry_names::kLongAnimationFrame) {
     return kLongAnimationFrame;
   }
   if (entry_type == performance_entry_names::kContainer) {
     return kContainer;
   }
+  if (entry_type == performance_entry_names::kScroll) {
+    return kScroll;
+  }
   return kInvalid;
 }
 
 DOMHighResTimeStamp PerformanceEntry::paintTime() const {
-  CHECK(RuntimeEnabledFeatures::PaintTimingMixinEnabled());
   return paint_timing_info_ ? paint_timing_info_->paint_time : 0;
 }
 std::optional<DOMHighResTimeStamp> PerformanceEntry::presentationTime() const {
-  CHECK(RuntimeEnabledFeatures::PaintTimingMixinEnabled());
   return paint_timing_info_ ? paint_timing_info_->presentation_time : 0;
 }
 
@@ -174,12 +190,9 @@ void PerformanceEntry::BuildJSONValue(V8ObjectBuilder& builder) const {
   builder.AddString("entryType", entryType());
   builder.AddNumber("startTime", startTime());
   builder.AddNumber("duration", duration());
-  if (RuntimeEnabledFeatures::NavigationIdEnabled(
-          ExecutionContext::From(builder.GetScriptState()))) {
-    builder.AddNumber("navigationId", navigationId());
-  }
+  builder.AddNumber("navigationId", navigationId());
 
-  if (paint_timing_info_ && RuntimeEnabledFeatures::PaintTimingMixinEnabled()) {
+  if (paint_timing_info_) {
     builder.AddNumber("paintTime", paint_timing_info_->paint_time);
     builder.AddNumber("presentationTime",
                       paint_timing_info_->presentation_time);

@@ -11,6 +11,7 @@
 #include <string>
 
 #include "base/check_op.h"
+#include "base/command_line.h"
 #include "base/feature_list.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
@@ -20,13 +21,17 @@
 #include "base/timer/elapsed_timer.h"
 #include "content/browser/devtools/shared_worker_devtools_agent_host.h"
 #include "content/browser/loader/file_url_loader_factory.h"
+#include "content/browser/security/cpsp/child_process_security_policy_impl.h"
 #include "content/browser/service_worker/service_worker_client.h"
 #include "content/browser/service_worker/service_worker_main_resource_handle.h"
+#include "content/browser/service_worker/service_worker_security_utils.h"
 #include "content/browser/storage_partition_impl.h"
 #include "content/browser/web_contents/web_contents_impl.h"
 #include "content/browser/worker_host/shared_worker_host.h"
 #include "content/browser/worker_host/worker_script_fetcher.h"
+#include "content/browser/worker_host/worker_util.h"
 #include "content/common/content_constants_internal.h"
+#include "content/common/features.h"
 #include "content/public/browser/browser_task_traits.h"
 #include "content/public/browser/browser_thread.h"
 #include "content/public/browser/content_browser_client.h"
@@ -37,14 +42,19 @@
 #include "content/public/common/content_client.h"
 #include "content/public/common/content_features.h"
 #include "content/public/common/content_switches.h"
+#include "mojo/public/cpp/bindings/message.h"
 #include "mojo/public/cpp/bindings/remote.h"
 #include "net/base/isolation_info.h"
 #include "net/cookies/site_for_cookies.h"
 #include "net/storage_access_api/status.h"
+#include "services/network/public/cpp/permissions_policy/permissions_policy.h"
+#include "services/network/public/cpp/permissions_policy/permissions_policy_features_bitset.h"
 #include "services/network/public/mojom/fetch_api.mojom.h"
+#include "services/network/public/mojom/permissions_policy/permissions_policy_feature.mojom.h"
 #include "third_party/blink/public/common/features.h"
 #include "third_party/blink/public/common/messaging/message_port_channel.h"
 #include "third_party/blink/public/common/storage_key/storage_key.h"
+#include "third_party/blink/public/common/web_preferences/web_preferences.h"
 #include "third_party/blink/public/mojom/loader/fetch_client_settings_object.mojom.h"
 #include "third_party/blink/public/mojom/script/script_type.mojom.h"
 #include "third_party/blink/public/mojom/worker/shared_worker_client.mojom.h"
@@ -59,11 +69,11 @@ SharedWorkerServiceImpl::SharedWorkerServiceImpl(
     scoped_refptr<ServiceWorkerContextWrapper> service_worker_context)
     : storage_partition_(storage_partition),
       service_worker_context_(std::move(service_worker_context)) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M160);
 }
 
 SharedWorkerServiceImpl::~SharedWorkerServiceImpl() {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M160);
 
   // Note: This ideally should dchecks that |worker_hosts_| is empty,
   // but some tests do not tear down everything correctly.
@@ -80,9 +90,9 @@ void SharedWorkerServiceImpl::RemoveObserver(Observer* observer) {
 
 void SharedWorkerServiceImpl::EnumerateSharedWorkers(Observer* observer) {
   for (const auto& host : worker_hosts_) {
-    observer->OnWorkerCreated(
-        host->token(), host->GetProcessHost()->GetDeprecatedID(),
-        host->instance().storage_key().origin(), host->GetDevToolsToken());
+    observer->OnWorkerCreated(host->token(), host->GetProcessHost()->GetID(),
+                              host->instance().worker_storage_key().origin(),
+                              host->GetDevToolsToken());
     if (host->started()) {
       observer->OnFinalResponseURLDetermined(host->token(),
                                              host->final_response_url());
@@ -95,7 +105,7 @@ bool SharedWorkerServiceImpl::TerminateWorker(
     const std::string& name,
     const blink::StorageKey& storage_key,
     const blink::mojom::SharedWorkerSameSiteCookies same_site_cookies) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M160);
 
   SharedWorkerHost* worker_host =
       FindMatchingSharedWorkerHost(url, name, storage_key, same_site_cookies);
@@ -105,6 +115,22 @@ bool SharedWorkerServiceImpl::TerminateWorker(
   }
 
   return false;
+}
+
+void SharedWorkerServiceImpl::TerminateWorkersForStorageKey(
+    const blink::StorageKey& storage_key) {
+  CHECK_CURRENTLY_ON(BrowserThread::UI);
+
+  // Collect matching hosts first because DestroyHost() mutates `worker_hosts_`.
+  std::vector<SharedWorkerHost*> hosts_to_destroy;
+  for (const auto& host : worker_hosts_) {
+    if (host->instance().creator_storage_key() == storage_key) {
+      hosts_to_destroy.push_back(host.get());
+    }
+  }
+  for (SharedWorkerHost* host : hosts_to_destroy) {
+    DestroyHost(host);
+  }
 }
 
 void SharedWorkerServiceImpl::Shutdown() {
@@ -125,7 +151,7 @@ void SharedWorkerServiceImpl::ConnectToWorker(
     const blink::MessagePortChannel& message_port,
     scoped_refptr<network::SharedURLLoaderFactory> blob_url_loader_factory,
     const std::optional<blink::StorageKey>& storage_key_override) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M160);
 
   RenderFrameHostImpl* render_frame_host =
       RenderFrameHostImpl::FromID(client_render_frame_host_id);
@@ -134,6 +160,20 @@ void SharedWorkerServiceImpl::ConnectToWorker(
     // worker (i.e., nested worker).
     ScriptLoadFailed(std::move(client), /*error_message=*/"");
     return;
+  }
+
+  // A WebContents created with PrivilegedParams may forbid shared workers.
+  // Shared worker matching ignores SiteInstance, so a shared instance would
+  // bridge the privileged/ordinary process boundary; disallow it when the
+  // requesting frame's WebContents opts out.
+  if (WebContentsImpl* web_contents =
+          WebContentsImpl::FromRenderFrameHostImpl(render_frame_host)) {
+    const std::optional<WebContents::PrivilegedParams>& privileged_params =
+        web_contents->privileged_params();
+    if (privileged_params && privileged_params->disallow_shared_workers) {
+      ScriptLoadFailed(std::move(client), /*error_message=*/"");
+      return;
+    }
   }
 
   // We always use the render_frame_host storage key here as it doesn't matter
@@ -147,6 +187,14 @@ void SharedWorkerServiceImpl::ConnectToWorker(
     return;
   }
 
+  // If the enterprise policy disables the extended lifetime feature, we should
+  // disable it.
+  if (info->extended_lifetime &&
+      !GetContentClient()->browser()->AllowSharedWorkerExtendedLifetime(
+          render_frame_host->GetBrowserContext())) {
+    info->extended_lifetime = false;
+  }
+
   // If we are overriding the storage key it must be to a first-party context
   // version of the storage key in the `render_frame_host`.
   CHECK(!storage_key_override ||
@@ -155,6 +203,40 @@ void SharedWorkerServiceImpl::ConnectToWorker(
           render_frame_host->GetStorageKey().origin())));
   const blink::StorageKey& storage_key =
       storage_key_override.value_or(render_frame_host->GetStorageKey());
+
+  // Ensure that the requesting process can access data for the storage key's
+  // origin before connecting to or creating a shared worker.
+  if (!ChildProcessSecurityPolicyImpl::GetInstance()->CanAccessDataForOrigin(
+          render_frame_host->GetProcess()->GetID().value(),
+          storage_key.origin())) {
+    ScriptLoadFailed(std::move(client), /*error_message=*/"");
+    return;
+  }
+
+  if (base::FeatureList::IsEnabled(
+          features::kEnforceSharedWorkerSameOriginCheck) &&
+      !info->url.SchemeIs(url::kDataScheme)) {
+    url::Origin script_origin = url::Origin::Create(info->url);
+    if (storage_key.origin() != script_origin) {
+      if (storage_key.origin().opaque() &&
+          storage_key.origin().GetTupleOrPrecursorTupleIfOpaque() ==
+              script_origin.GetTupleOrPrecursorTupleIfOpaque()) {
+        // Match found via precursor.
+      } else {
+        constexpr char kIsolatedAppScheme[] = "isolated-app";
+        constexpr char kExtensionScheme[] = "chrome-extension";
+        if (storage_key.origin().scheme() == kIsolatedAppScheme ||
+            storage_key.origin().scheme() == kExtensionScheme ||
+            script_origin.scheme() == kIsolatedAppScheme ||
+            script_origin.scheme() == kExtensionScheme) {
+          bad_message::ReceivedBadMessage(
+              render_frame_host->GetProcess(),
+              bad_message::SWSI_CROSS_ORIGIN_SCRIPT_URL);
+          return;
+        }
+      }
+    }
+  }
 
   // Enforce same-origin policy.
   // data: URLs are not considered a different origin.
@@ -165,6 +247,28 @@ void SharedWorkerServiceImpl::ConnectToWorker(
           storage_key.origin().scheme())) {
     ScriptLoadFailed(std::move(client), /*error_message=*/"");
     return;
+  }
+
+  if (base::FeatureList::IsEnabled(
+          blink::features::kPermissionsPolicyForSharedWorkers)) {
+    // The shared worker cannot be delegated any features that the creator
+    // context cannot delegate to the worker script's origin. This check is
+    // already performed in the renderer, so it should never fail for a
+    // well-behaving renderer process.
+    const network::PermissionsPolicy* creator_permissions_policy =
+        render_frame_host->GetPermissionsPolicy();
+    CHECK(creator_permissions_policy);
+    const url::Origin src_origin = url::Origin::Create(info->url);
+    for (size_t i = 0; i < network::kPermissionsPolicyFeaturesBitsetSize; ++i) {
+      const auto feature =
+          static_cast<network::mojom::PermissionsPolicyFeature>(i);
+      if (info->permissions_policy.Contains(feature) &&
+          !creator_permissions_policy->CanDelegateFeatureToOrigin(feature,
+                                                                  src_origin)) {
+        mojo::ReportBadMessage("SWH_INVALID_PERMISSIONS_POLICY");
+        return;
+      }
+    }
   }
 
   RenderFrameHost* main_frame = render_frame_host->frame_tree()->GetMainFrame();
@@ -178,6 +282,35 @@ void SharedWorkerServiceImpl::ConnectToWorker(
           client_render_frame_host_id.frame_routing_id)) {
     ScriptLoadFailed(std::move(client), /*error_message=*/"");
     return;
+  }
+
+  blink::mojom::SharedWorkerCreationContextType browser_derived_context_type =
+      render_frame_host->policy_container_host()
+              ->policies()
+              .is_web_secure_context
+          ? blink::mojom::SharedWorkerCreationContextType::kSecure
+          : blink::mojom::SharedWorkerCreationContextType::kNonsecure;
+
+  // Log discrepancies between the renderer-supplied creation context type and
+  // the browser-derived one.
+  SharedWorkerCreationContextTypeMismatch mismatch_value =
+      [creation_context_type, browser_derived_context_type]() {
+        using TypeMismatch = SharedWorkerCreationContextTypeMismatch;
+        using ContextType = blink::mojom::SharedWorkerCreationContextType;
+        if (creation_context_type == browser_derived_context_type) {
+          return TypeMismatch::kMatch;
+        }
+        return (creation_context_type == ContextType::kSecure)
+                   ? TypeMismatch::kMismatchRendererSecureBrowserNonsecure
+                   : TypeMismatch::kMismatchRendererNonsecureBrowserSecure;
+      }();
+
+  base::UmaHistogramEnumeration(
+      "Content.SharedWorker.CreationContextTypeMismatch", mismatch_value);
+
+  if (base::FeatureList::IsEnabled(
+          features::kSharedWorkerSecureContextDerivationFromBrowser)) {
+    creation_context_type = browser_derived_context_type;
   }
 
   SharedWorkerHost* host = FindMatchingSharedWorkerHost(
@@ -200,6 +333,17 @@ void SharedWorkerServiceImpl::ConnectToWorker(
           "extendedLifetime given on the SharedWorker constructor doesn't "
           "match the existing shared worker's extendedLifetime.");
       return;
+    }
+    if (base::FeatureList::IsEnabled(
+            blink::features::kPermissionsPolicyForSharedWorkers)) {
+      if (host->instance().permissions_policy() != info->permissions_policy) {
+        ScriptLoadFailed(
+            std::move(client),
+            "Failed to connect an existing shared worker because the allow "
+            "given on the SharedWorker constructor doesn't match the existing "
+            "shared worker's allow.");
+        return;
+      }
     }
     // Step 11.4: "If worker global scope is not null, then check if worker
     // global scope's type and credentials match the options values. If not,
@@ -229,13 +373,24 @@ void SharedWorkerServiceImpl::ConnectToWorker(
     return;
   }
   auto partition_domain = site_instance->GetPartitionDomain(storage_partition_);
+  bool is_opaque_origin_enabled =
+      GetContentClient()->browser()->IsDataUrlInWebWorkerOpaqueOriginEnabled(
+          render_frame_host->GetBrowserContext());
+
+  blink::StorageKey worker_storage_key = CalculateWorkerStorageKey(
+      info->url, storage_key, is_opaque_origin_enabled);
+  url::Origin renderer_origin = CalculateWorkerRendererOrigin(
+      info->url, worker_storage_key, is_opaque_origin_enabled);
+
   SharedWorkerInstance instance(
       info->url, info->options->type, info->options->credentials,
-      info->options->name, storage_key, creation_context_type,
-      info->same_site_cookies, info->extended_lifetime);
+      info->options->name, storage_key, worker_storage_key, renderer_origin,
+      creation_context_type, info->same_site_cookies, info->extended_lifetime,
+      info->permissions_policy);
   host = CreateWorker(
       *render_frame_host, instance, std::move(info->content_security_policies),
-      std::move(info->outside_fetch_client_settings_object), partition_domain,
+      std::move(info->outside_fetch_client_settings_object),
+      std::move(info->outside_settings_reporter), partition_domain,
       message_port, std::move(blob_url_loader_factory), storage_key_override);
   if (!host) {
     ScriptLoadFailed(std::move(client), /*error_message=*/"");
@@ -246,7 +401,7 @@ void SharedWorkerServiceImpl::ConnectToWorker(
 
 SharedWorkerHost* SharedWorkerServiceImpl::GetSharedWorkerHostFromToken(
     const blink::SharedWorkerToken& worker_token) const {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M160);
   auto it = shared_worker_hosts_.find(worker_token);
   if (it == shared_worker_hosts_.end())
     return nullptr;
@@ -254,15 +409,15 @@ SharedWorkerHost* SharedWorkerServiceImpl::GetSharedWorkerHostFromToken(
 }
 
 void SharedWorkerServiceImpl::DestroyHost(SharedWorkerHost* host) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
-  DCHECK(host);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M160);
+  CHECK(host, base::NotFatalUntil::M160);
   shared_worker_hosts_.erase(host->token());
   worker_hosts_.erase(worker_hosts_.find(host));
 }
 
 void SharedWorkerServiceImpl::NotifyWorkerCreated(
     const blink::SharedWorkerToken& token,
-    int worker_process_id,
+    ChildProcessId worker_process_id,
     const url::Origin& security_origin,
     const base::UnguessableToken& dev_tools_token) {
   for (Observer& observer : observers_) {
@@ -302,7 +457,7 @@ void SharedWorkerServiceImpl::NotifyClientRemoved(
   CHECK(it != shared_worker_client_counts_.end());
 
   int& count = it->second;
-  DCHECK_GT(count, 0);
+  CHECK_GT(count, 0, base::NotFatalUntil::M160);
   --count;
 
   // Only notify if there are no longer any active connections from this frame
@@ -321,12 +476,15 @@ SharedWorkerHost* SharedWorkerServiceImpl::CreateWorker(
         content_security_policies,
     blink::mojom::FetchClientSettingsObjectPtr
         outside_fetch_client_settings_object,
+    mojo::PendingRemote<blink::mojom::OutsideContextCSPViolationReporter>
+        outside_settings_reporter,
     const std::string& storage_domain,
     const blink::MessagePortChannel& message_port,
     scoped_refptr<network::SharedURLLoaderFactory> blob_url_loader_factory,
     const std::optional<blink::StorageKey>& storage_key_override) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
-  DCHECK(!blob_url_loader_factory || instance.url().SchemeIsBlob());
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M160);
+  CHECK(!blob_url_loader_factory || instance.url().SchemeIsBlob(),
+        base::NotFatalUntil::M160);
 
   StoragePartitionImpl* partition =
       static_cast<StoragePartitionImpl*>(creator.GetStoragePartition());
@@ -360,8 +518,9 @@ SharedWorkerHost* SharedWorkerServiceImpl::CreateWorker(
 
   RenderProcessHost* worker_process_host = site_instance->GetOrCreateProcess(
       ProcessAllocationContext{ProcessAllocationSource::kSharedWorker});
-  DCHECK(worker_process_host);
-  DCHECK(worker_process_host->InSameStoragePartition(partition));
+  CHECK(worker_process_host, base::NotFatalUntil::M160);
+  CHECK(worker_process_host->InSameStoragePartition(partition),
+        base::NotFatalUntil::M160);
 
   if (!worker_process_host->Init()) {
     DVLOG(1) << "Couldn't start a new process for shared worker.";
@@ -377,21 +536,29 @@ SharedWorkerHost* SharedWorkerServiceImpl::CreateWorker(
           this, instance, std::move(site_instance),
           std::move(content_security_policies),
           creator.policy_container_host()->Clone()));
-  DCHECK(insertion_result.second);
+  CHECK(insertion_result.second, base::NotFatalUntil::M160);
   SharedWorkerHost* host = insertion_result.first->get();
   shared_worker_hosts_[host->token()] = host;
 
+  base::WeakPtr<ServiceWorkerClient> parent_service_worker_client =
+      creator.GetLastCommittedServiceWorkerClient();
+  if (parent_service_worker_client &&
+      !service_worker_security_utils::
+          AreOriginsCompatibleForServiceWorkerClient(
+              instance.creator_storage_key().origin(),
+              parent_service_worker_client->key().origin())) {
+    parent_service_worker_client = nullptr;
+  }
   std::string fetch_event_client_id;
-  if (creator.GetLastCommittedServiceWorkerClient()) {
-    fetch_event_client_id =
-        creator.GetLastCommittedServiceWorkerClient()->client_uuid();
+  if (parent_service_worker_client) {
+    fetch_event_client_id = parent_service_worker_client->client_uuid();
   }
 
   auto service_worker_handle =
       std::make_unique<ServiceWorkerMainResourceHandle>(
           storage_partition_->GetServiceWorkerContext(), base::DoNothing(),
           std::move(fetch_event_client_id),
-          creator.GetLastCommittedServiceWorkerClient());
+          std::move(parent_service_worker_client));
   auto* service_worker_handle_raw = service_worker_handle.get();
   host->SetServiceWorkerHandle(std::move(service_worker_handle));
 
@@ -407,6 +574,9 @@ SharedWorkerHost* SharedWorkerServiceImpl::CreateWorker(
 
   url::Origin worker_origin = url::Origin::Create(host->instance().url());
 
+  ChildProcessSecurityPolicyImpl::GetInstance()->AddCommittedOrigin(
+      worker_process_host->GetID().value(), worker_origin);
+
   base::WeakPtr<SharedWorkerHost> weak_host = host->AsWeakPtr();
   // Cloning before std::move() so that the object can be used in two functions.
   auto cloned_outside_fetch_client_settings_object =
@@ -420,26 +590,35 @@ SharedWorkerHost* SharedWorkerServiceImpl::CreateWorker(
   // TODO(mmenke): The site-for-cookies and NetworkAnonymizationKey arguments
   // leak data across NetworkIsolationKeys and allow same-site cookies to be
   // sent in cross-site contexts. Fix this. Also, we should probably use
-  // `host->instance().storage_key().origin()` instead of `worker_origin`, see
-  // following DCHECK.
+  // `host->instance().creator_storage_key().origin()` instead of
+  // `worker_origin`, see following DCHECK.
   DCHECK(host->instance().url().SchemeIs(url::kDataScheme) ||
          GetContentClient()->browser()->DoesSchemeAllowCrossOriginSharedWorker(
-             host->instance().storage_key().origin().scheme()) ||
-         worker_origin == host->instance().storage_key().origin())
-      << worker_origin << " and " << host->instance().storage_key().origin()
+             host->instance().creator_storage_key().origin().scheme()) ||
+         worker_origin == host->instance().creator_storage_key().origin())
+      << worker_origin << " and "
+      << host->instance().creator_storage_key().origin()
       << " should be the same.";
+
+  const blink::web_pref::WebPreferences& prefs =
+      creator.GetOrCreateWebPreferences();
+  bool file_url_support = DoesCreatorAllowFileUrlSupport(
+      host->instance().creator_storage_key().origin(), &prefs,
+      /*creator_worker_has_file_url_support=*/false);
 
   WorkerScriptFetcher::CreateAndStart(
       worker_process_host->GetDeprecatedID(), host->token(),
-      host->instance().url(), creator, &creator,
+      host->instance().url(), creator, &creator, /*creator_worker=*/nullptr,
       host->instance().DoesRequireCrossSiteRequestForCookies()
           ? net::SiteForCookies()
-          : host->instance().storage_key().ToNetSiteForCookies(),
-      host->instance().storage_key().origin(), host->instance().storage_key(),
-      host->instance().storage_key().ToPartialNetIsolationInfo(),
+          : host->instance().creator_storage_key().ToNetSiteForCookies(),
+      host->instance().creator_storage_key().origin(),
+      host->instance().worker_storage_key(),
+      host->ComputeIsolationInfoForNetworkRequest(
+          /*is_websocket_request=*/false),
       creator.BuildClientSecurityStateForWorkers(), credentials_mode,
       std::move(outside_fetch_client_settings_object),
-      network::mojom::RequestDestination::kSharedWorker,
+      network::mojom::RequestDestination::kSharedWorker, file_url_support,
       service_worker_context_, service_worker_handle_raw,
       std::move(blob_url_loader_factory), url_loader_factory_override_,
       storage_partition_, storage_domain,
@@ -449,11 +628,12 @@ SharedWorkerHost* SharedWorkerServiceImpl::CreateWorker(
       creator.GetNetworkRestrictionsID(), host->creator_policies().Clone(),
       base::BindOnce(&SharedWorkerServiceImpl::StartWorker,
                      weak_factory_.GetWeakPtr(), weak_host, message_port,
-                     std::move(cloned_outside_fetch_client_settings_object)));
+                     std::move(cloned_outside_fetch_client_settings_object),
+                     std::move(outside_settings_reporter)));
 
   // Ensures that WorkerScriptFetcher::CreateAndStart() doesn't synchronously
   // destroy the SharedWorkerHost.
-  DCHECK(weak_host);
+  CHECK(weak_host, base::NotFatalUntil::M160);
 
   return host;
 }
@@ -463,8 +643,10 @@ void SharedWorkerServiceImpl::StartWorker(
     const blink::MessagePortChannel& message_port,
     blink::mojom::FetchClientSettingsObjectPtr
         outside_fetch_client_settings_object,
+    mojo::PendingRemote<blink::mojom::OutsideContextCSPViolationReporter>
+        outside_settings_reporter,
     std::optional<WorkerScriptFetcherResult> result) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M160);
 
   // The host may already be gone if something forcibly terminated the worker
   // before it could start (e.g., in tests, a UI action or the renderer process
@@ -490,8 +672,24 @@ void SharedWorkerServiceImpl::StartWorker(
     return;
   }
 
-  // TODO(crbug.com/41471904): Check if the main script's final response
-  // URL is committable.
+  // The final response URL is derived from data that may have been supplied by
+  // a renderer (e.g., via the URL list of a service worker provided response),
+  // so make sure the worker process is allowed to commit it before adopting it
+  // as this worker's URL.
+  //
+  // Only grant commit permissions if the URL is same-origin with the worker's
+  // expected origin (e.g. for Isolated Web Apps or extensions).
+  if (url::Origin::Create(result->final_response_url)
+          .IsSameOriginWith(host->instance().worker_storage_key().origin())) {
+    ChildProcessSecurityPolicyImpl::GetInstance()->GrantCommitURL(
+        host->GetProcessHost()->GetDeprecatedID(), result->final_response_url);
+  }
+  if (!ChildProcessSecurityPolicyImpl::GetInstance()->CanCommitURL(
+          host->GetProcessHost()->GetDeprecatedID(),
+          result->final_response_url)) {
+    DestroyHost(host.get());
+    return;
+  }
 
   // Get the factory used to instantiate the new shared worker instance in
   // the target process.
@@ -502,6 +700,7 @@ void SharedWorkerServiceImpl::StartWorker(
   const GURL final_response_url = result->final_response_url;
   host->Start(std::move(factory),
               std::move(outside_fetch_client_settings_object),
+              std::move(outside_settings_reporter),
               GetContentClient()->browser(), std::move(*result));
   for (Observer& observer : observers_) {
     observer.OnFinalResponseURLDetermined(host->token(), final_response_url);

@@ -11,13 +11,13 @@
 #include "base/notimplemented.h"
 #include "base/strings/string_number_conversions.h"
 #include "chrome/browser/android/tab_android.h"
-#include "chrome/browser/android/tab_android_conversions.h"
 #include "chrome/browser/tab/protocol/children.pb.h"
 #include "chrome/browser/tab/protocol/token.pb.h"
 #include "chrome/browser/tab/storage_id.h"
 #include "chrome/browser/tab/storage_loaded_data.h"
 #include "chrome/browser/tab/tab_storage_type.h"
 #include "chrome/browser/tab/tab_storage_util.h"
+#include "components/tab_groups/tab_group_id.h"
 
 namespace tabs {
 
@@ -40,37 +40,34 @@ void RestoreEntityTrackerAndroid::RegisterCollection(
     const tabs_pb::Children& children,
     std::optional<base::Token> collection_specific_id,
     base::PassKey<TabStateStorageDatabase>) {
-  DCHECK(context_);
-  if (context_->HasError()) {
-    return;
-  }
+  CHECK(context_, base::NotFatalUntil::M161);
 
   if (type == TabStorageType::kPinned) {
     if (pinned_collection_id_) {
-      context_->SetStatus(StorageLoadingStatus::kMultipleUniqueNodesError,
-                          "Should only have one pinned collection.");
+      context_->AddWarning(StorageLoadWarningCode::kMultipleUniqueNodesError,
+                           "Should only have one pinned collection.");
       return;
     }
     pinned_collection_id_ = storage_id;
   } else if (type == TabStorageType::kUnpinned) {
     if (unpinned_collection_id_) {
-      context_->SetStatus(StorageLoadingStatus::kMultipleUniqueNodesError,
-                          "Should only have one unpinned collection.");
+      context_->AddWarning(StorageLoadWarningCode::kMultipleUniqueNodesError,
+                           "Should only have one unpinned collection.");
       return;
     }
     unpinned_collection_id_ = storage_id;
   } else if (type == TabStorageType::kTabStrip) {
     if (tab_strip_collection_id_) {
-      context_->SetStatus(StorageLoadingStatus::kMultipleUniqueNodesError,
-                          "Should only have one tab strip collection.");
+      context_->AddWarning(StorageLoadWarningCode::kMultipleUniqueNodesError,
+                           "Should only have one tab strip collection.");
       return;
     }
     tab_strip_collection_id_ = storage_id;
   } else if (type == TabStorageType::kSplit) {
-    DCHECK(collection_specific_id.has_value());
+    CHECK(collection_specific_id.has_value(), base::NotFatalUntil::M161);
     split_tab_id_to_storage_id_[*collection_specific_id] = storage_id;
   } else if (type == TabStorageType::kGroup) {
-    DCHECK(collection_specific_id.has_value());
+    CHECK(collection_specific_id.has_value(), base::NotFatalUntil::M161);
     tab_group_id_to_storage_id_[*collection_specific_id] = storage_id;
   }
 }
@@ -79,20 +76,14 @@ void RestoreEntityTrackerAndroid::RegisterTab(
     StorageId storage_id,
     const tabs_pb::TabState& tab_state,
     base::PassKey<TabStateStorageDatabase>) {
-  DCHECK(context_);
-  if (context_->HasError()) {
-    return;
-  }
+  CHECK(context_, base::NotFatalUntil::M161);
   tab_android_id_to_storage_id_[tab_state.tab_id()] = storage_id;
 }
 
 bool RestoreEntityTrackerAndroid::AssociateTab(const TabInterface* tab) {
-  DCHECK(context_);
-  if (context_->HasError()) {
-    return false;
-  }
+  CHECK(context_, base::NotFatalUntil::M161);
 
-  const TabAndroid* tab_android = ToTabAndroidChecked(tab);
+  const TabAndroid* tab_android = TabAndroid::FromTabInterface(tab);
   TabHandle handle = tab->GetHandle();
   if (associated_nodes_.contains(handle)) {
     return false;
@@ -111,10 +102,7 @@ bool RestoreEntityTrackerAndroid::AssociateTab(const TabInterface* tab) {
 
 bool RestoreEntityTrackerAndroid::AssociateCollection(
     const TabCollection* collection) {
-  DCHECK(context_);
-  if (context_->HasError()) {
-    return false;
-  }
+  CHECK(context_, base::NotFatalUntil::M161);
 
   TabStorageType type = TabCollectionTypeToTabStorageType(collection->type());
   if (type == TabStorageType::kPinned) {
@@ -133,9 +121,9 @@ bool RestoreEntityTrackerAndroid::AssociateCollection(
     return AssociateTabGroupTabCollection(
         static_cast<const TabGroupTabCollection*>(collection));
   } else {
-    context_->SetStatus(StorageLoadingStatus::kUnknownCollectionTypeError,
-                        "Unknown collection type: " +
-                            base::NumberToString(static_cast<int>(type)));
+    context_->AddWarning(StorageLoadWarningCode::kUnknownCollectionTypeError,
+                         "Unknown collection type: " +
+                             base::NumberToString(static_cast<int>(type)));
     return false;
   }
 }
@@ -199,12 +187,15 @@ bool RestoreEntityTrackerAndroid::AssociateSplitTabCollection(
                                     collection);
 }
 
+bool RestoreEntityTrackerAndroid::HasTabBeenAssociated(
+    const TabInterface* tab) {
+  CHECK(context_, base::NotFatalUntil::M161);
+  return associated_nodes_.contains(tab->GetHandle());
+}
+
 bool RestoreEntityTrackerAndroid::HasCollectionBeenAssociated(
     TabCollection::Handle handle) {
-  DCHECK(context_);
-  if (context_->HasError()) {
-    return false;
-  }
+  CHECK(context_, base::NotFatalUntil::M161);
   return associated_nodes_.contains(handle);
 }
 

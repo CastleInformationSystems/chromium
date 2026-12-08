@@ -17,6 +17,8 @@
 #include <type_traits>
 
 #include "base/bits.h"
+#include "base/check.h"
+#include "base/check_op.h"
 #include "base/compiler_specific.h"
 #include "base/containers/fixed_flat_set.h"
 #include "base/containers/span.h"
@@ -25,6 +27,7 @@
 #include "base/files/file_path.h"
 #include "base/files/file_util.h"
 #include "base/json/json_file_value_serializer.h"
+#include "base/logging.h"
 #include "base/metrics/histogram_macros.h"
 #include "base/notreached.h"
 #include "base/numerics/byte_conversions.h"
@@ -43,6 +46,7 @@
 #include "base/values.h"
 #include "mojo/public/cpp/base/big_buffer.h"
 #include "services/webnn/public/cpp/context_properties.h"
+#include "services/webnn/public/cpp/graph_validation_utils.h"
 #include "services/webnn/public/cpp/ml_number.h"
 #include "services/webnn/public/cpp/operand_descriptor.h"
 #include "services/webnn/public/cpp/supported_data_types.h"
@@ -124,6 +128,7 @@ constexpr char kOpBatchNormalizationTypeName[] = "batch_norm";
 constexpr char kOpCastTypeName[] = "cast";
 constexpr char kOpClipTypeName[] = "clip";
 constexpr char kOpConcatTypeName[] = "concat";
+constexpr char kOpConstTypeName[] = "const";
 constexpr char kOpConv2dTypeName[] = "conv";
 constexpr char kOpConvTranspose2dTypeName[] = "conv_transpose";
 constexpr char kOpCumulativeSumTypeName[] = "cumsum";
@@ -1075,23 +1080,32 @@ size_t GraphBuilderCoreml::WeightsFileHandle::GetByteSize(
 }
 
 std::string GetCoreMLNameFromInput(std::string_view input_name,
-                                   OperandId operand_id) {
+                                   OperandId operand_id,
+                                   bool is_scalar) {
   // Prefix is added to user provided names to avoid collision with intermediate
   // operands' names. `operand_id` is added to avoid collision with other
   // inputs' sanitized values.
-  return base::JoinString({kInputNamePrefix, SanitizeName(input_name),
-                           base::NumberToString(operand_id.value())},
-                          kStringSeparator);
+  return base::JoinString(
+      {is_scalar ? "scalar_input" : kInputNamePrefix, SanitizeName(input_name),
+       base::NumberToString(operand_id.value())},
+      kStringSeparator);
 }
 
 std::string GetCoreMLNameFromOutput(std::string_view output_name,
-                                    OperandId operand_id) {
+                                    OperandId operand_id,
+                                    bool is_scalar) {
   // Prefix is added to user provided names to avoid collision with intermediate
   // operands' names. `operand_id` is added to avoid collision with other
   // outputs' sanitized values.
-  return base::JoinString({kOutputNamePrefix, SanitizeName(output_name),
-                           base::NumberToString(operand_id.value())},
-                          kStringSeparator);
+  return base::JoinString(
+      {is_scalar ? "scalar_output" : kOutputNamePrefix,
+       SanitizeName(output_name), base::NumberToString(operand_id.value())},
+      kStringSeparator);
+}
+
+bool IsScalarCoreMLName(std::string_view coreml_name) {
+  return coreml_name.starts_with("scalar_input_") ||
+         coreml_name.starts_with("scalar_output_");
 }
 
 // static
@@ -1145,12 +1159,8 @@ ContextProperties GraphBuilderCoreml::GetContextProperties() {
       OperandDataType::kFloat32, OperandDataType::kFloat16,
       OperandDataType::kInt32, OperandDataType::kInt8, OperandDataType::kUint8};
 
-  static constexpr SupportedDataTypes kGatherIndicesSupportedDataTypes{
-      OperandDataType::kInt32, OperandDataType::kInt8, OperandDataType::kUint8};
-
-  static constexpr SupportedDataTypes kInts8Ints32{
-      OperandDataType::kInt8, OperandDataType::kUint8, OperandDataType::kInt32,
-      OperandDataType::kUint32};
+  static constexpr SupportedDataTypes kInts8Int32{
+      OperandDataType::kInt8, OperandDataType::kUint8, OperandDataType::kInt32};
   SupportedDataTypes arg_min_max_input_supported_data_types = kFloatsAndInt32;
 
   static constexpr SupportedDataTypes kArgMinMaxOutputSupportedDataTypes{
@@ -1204,7 +1214,7 @@ ContextProperties GraphBuilderCoreml::GetContextProperties() {
        {kFloatsAndInt32, kMaxRank},
        // TODO(crbug.com/361603703): Support constant (u)int4 inputs via
        // https://apple.github.io/coremltools/source/coremltools.converters.mil.mil.ops.defs.html#coremltools.converters.mil.mil.ops.defs.iOS18.compression.constexpr_blockwise_shift_scale
-       /*dequantize_linear_input=*/{kInts8Ints32, kMaxRank},
+       /*dequantize_linear_input=*/{kInts8Int32, kMaxRank},
        /*dequantize_linear_scale=*/
        {DataTypeConstraint::kFloat16To32, kMaxRank},
        /*add_input=*/{kFloatsAndInt32, kMaxRank},
@@ -1270,14 +1280,14 @@ ContextProperties GraphBuilderCoreml::GetContextProperties() {
        // operators, but WebNN does not have corresponding types. See docs here:
        // https://apple.github.io/coremltools/source/coremltools.converters.mil.mil.ops.defs.html#coremltools.converters.mil.mil.ops.defs.iOS17.scatter_gather.gather
        /*gather_input=*/{kFloat16To32Int8To32AndUint8, kMaxRank},
-       /*gather_indices=*/{kGatherIndicesSupportedDataTypes, kMaxRank},
+       /*gather_indices=*/{kInts8Int32, kMaxRank},
        // Note that INT16, and UINT16 is also supported by CoreML, but WebNN
        // does not have corresponding types. See docs here:
        // https://apple.github.io/coremltools/source/coremltools.converters.mil.mil.ops.defs.html#coremltools.converters.mil.mil.ops.defs.iOS17.scatter_gather.gather_along_axis
-       /*gather_elements_input=*/{kFloat16To32Int8To32AndUint8, kMaxRank},
-       /*gather_elements_indices=*/{kGatherIndicesSupportedDataTypes, kMaxRank},
+       /*gather_elements_input=*/{kFloatsAndInt32, kMaxRank},
+       /*gather_elements_indices=*/{kInts8Int32, kMaxRank},
        /*gather_nd_input=*/{kFloat16To32Int8To32AndUint8, kMaxRank},
-       /*gather_nd_indices=*/{kGatherIndicesSupportedDataTypes, kMaxRank},
+       /*gather_nd_indices=*/{kInts8Int32, kMaxRank},
        /*gelu_input=*/
        {DataTypeConstraint::kFloat16To32, kMaxRank},
        /*gemm_a=*/
@@ -1335,10 +1345,10 @@ ContextProperties GraphBuilderCoreml::GetContextProperties() {
        /*max_pool2d_input=*/
        {DataTypeConstraint::kFloat16To32, {3, 5}},
        /*prelu_input=*/
-       {kFloatsAndInt32, kMaxRank},
+       {DataTypeConstraint::kFloat16To32, kMaxRank},
        /*quantize_linear_input=*/{DataTypeConstraint::kFloat16To32, kMaxRank},
        /*quantize_linear_zero_point=*/
-       {kInts8Ints32, kMaxRank},
+       {kInts8Int32, kMaxRank},
        /*reduce_l1_input=*/
        {kFloatsAndInt32, kMaxRank},
        /*reduce_l2_input=*/
@@ -1466,8 +1476,12 @@ GraphBuilderCoreml::BuildCoreMLModel() {
     ml_model_.set_specificationversion(8);
     main_function.set_opset(coreml_version);
   }
-  auto& block =
-      (*main_function.mutable_block_specializations())[coreml_version];
+  // `main_block_` collects lazily-emitted `const` operations first while
+  // `block` stages the remaining operations so that `const` definitions
+  // precede their consumers.
+  main_block_ =
+      &(*main_function.mutable_block_specializations())[coreml_version];
+  std::vector<CoreML::Specification::MILSpec::Operation> block;
 
   for (size_t operand_id = 0; operand_id < graph_info_->operands.size();
        ++operand_id) {
@@ -1743,9 +1757,13 @@ GraphBuilderCoreml::BuildCoreMLModel() {
     }
   }
 
+  for (auto& op : block) {
+    *main_block_->add_operations() = std::move(op);
+  }
+
   // Add output.
   for (OperandId output_id : graph_info_->output_operands) {
-    block.add_outputs(GetOperandInfo(output_id).coreml_name);
+    main_block_->add_outputs(GetOperandInfo(output_id).coreml_name);
     RETURN_IF_ERROR(AddOutput(output_id));
   }
   RETURN_IF_ERROR(weights_file_handle_->Finalize());
@@ -1781,7 +1799,7 @@ GraphBuilderCoreml::FinishAndTakeResult() {
 
 void GraphBuilderCoreml::AddPlaceholderInput(
     CoreML::Specification::MILSpec::Function& main_function,
-    CoreML::Specification::MILSpec::Block& block) {
+    std::vector<CoreML::Specification::MILSpec::Operation>& block) {
   auto* mutable_description = ml_model_.mutable_description();
   auto* feature_description = mutable_description->add_input();
 
@@ -1806,7 +1824,7 @@ void GraphBuilderCoreml::AddPlaceholderInput(
 
   // The model compute only succeeds when the placeholder is used in one op.
   CoreML::Specification::MILSpec::Operation* placeholder_op =
-      block.add_operations();
+      &block.emplace_back();
   (*placeholder_op->mutable_inputs())[kOpParamX].add_arguments()->set_name(
       std::string(kPlaceholderInputName));
   (*placeholder_op->mutable_inputs())[kOpParamY].add_arguments()->set_name(
@@ -1824,7 +1842,7 @@ void GraphBuilderCoreml::AddPlaceholderInput(
 GraphBuilderCoreml::AddInput(
     OperandId input_id,
     CoreML::Specification::MILSpec::Function& main_function,
-    CoreML::Specification::MILSpec::Block& block) {
+    std::vector<CoreML::Specification::MILSpec::Operation>& block) {
   auto* mutable_description = ml_model_.mutable_description();
   auto* feature_description = mutable_description->add_input();
   const mojom::Operand& operand = GetOperand(input_id);
@@ -1863,13 +1881,28 @@ GraphBuilderCoreml::AddOutput(OperandId output_id) {
   return base::ok();
 }
 
+[[nodiscard]] base::expected<void, mojom::ErrorPtr>
+GraphBuilderCoreml::AddConstant(OperandId constant_id) {
+  CoreML::Specification::MILSpec::Operation* op = main_block_->add_operations();
+  op->set_type(kOpConstTypeName);
+
+  ASSIGN_OR_RETURN(CoreML::Specification::MILSpec::Value value,
+                   weights_file_handle_->Write(
+                       constant_id, *constant_operands_->at(constant_id)));
+  (*op->mutable_attributes())["name"] =
+      CreateStringImmediateValue(GetOperandInfo(constant_id).coreml_name);
+  (*op->mutable_attributes())["val"] = std::move(value);
+  PopulateNamedValueType(constant_id, *op->add_outputs());
+  return base::ok();
+}
+
 base::expected<CoreML::Specification::MILSpec::Operation*, mojom::ErrorPtr>
 GraphBuilderCoreml::CreateUnaryOperation(
     SupportedDataType supported_data_type,
     std::string_view op_name,
     OperandId input_operand_id,
     OperandId output_operand_id,
-    CoreML::Specification::MILSpec::Block& block,
+    std::vector<CoreML::Specification::MILSpec::Operation>& block,
     std::string_view operand_op_name) {
   const OperandInfo& input_operand_info = GetOperandInfo(input_operand_id);
   switch (supported_data_type) {
@@ -1892,7 +1925,7 @@ GraphBuilderCoreml::CreateUnaryOperation(
     }
   }
 
-  CoreML::Specification::MILSpec::Operation* op = block.add_operations();
+  CoreML::Specification::MILSpec::Operation* op = &block.emplace_back();
   op->set_type(std::string(op_name));
 
   RETURN_IF_ERROR(
@@ -1907,7 +1940,7 @@ base::expected<void, mojom::ErrorPtr> GraphBuilderCoreml::AddUnaryOperation(
     std::string_view op_name,
     OperandId input_operand_id,
     OperandId output_operand_id,
-    CoreML::Specification::MILSpec::Block& block,
+    std::vector<CoreML::Specification::MILSpec::Operation>& block,
     std::string_view operand_op_name) {
   RETURN_IF_ERROR(CreateUnaryOperation(supported_data_type, op_name,
                                        input_operand_id, output_operand_id,
@@ -1920,8 +1953,8 @@ GraphBuilderCoreml::AddUnaryOperation(
     std::string_view op_name,
     OperandId input_operand_id,
     OperandId output_operand_id,
-    CoreML::Specification::MILSpec::Block& block) {
-  CoreML::Specification::MILSpec::Operation* op = block.add_operations();
+    std::vector<CoreML::Specification::MILSpec::Operation>& block) {
+  CoreML::Specification::MILSpec::Operation* op = &block.emplace_back();
   op->set_type(std::string(op_name));
 
   RETURN_IF_ERROR(
@@ -1936,7 +1969,7 @@ base::expected<void, mojom::ErrorPtr> GraphBuilderCoreml::AddUnaryOperation(
     SupportedDataType supported_data_type,
     std::string_view op_name,
     const T& operation,
-    CoreML::Specification::MILSpec::Block& block,
+    std::vector<CoreML::Specification::MILSpec::Operation>& block,
     std::string_view operand_op_name) {
   return AddUnaryOperation(supported_data_type, op_name,
                            operation.input_operand_id,
@@ -1948,7 +1981,7 @@ template <typename T>
 GraphBuilderCoreml::AddUnaryOperation(
     std::string_view op_name,
     const T& operation,
-    CoreML::Specification::MILSpec::Block& block) {
+    std::vector<CoreML::Specification::MILSpec::Operation>& block) {
   return AddUnaryOperation(op_name, operation.input_operand_id,
                            operation.output_operand_id, block);
 }
@@ -1959,11 +1992,11 @@ GraphBuilderCoreml::AddUnaryFloatsOperationWithEpsilon(
     OperandId input_operand_id,
     OperandId output_operand_id,
     float epsilon,
-    CoreML::Specification::MILSpec::Block& block) {
+    std::vector<CoreML::Specification::MILSpec::Operation>& block) {
   const OperandInfo& input_operand_info = GetOperandInfo(input_operand_id);
   CHECK(kFloatDataTypes.contains(input_operand_info.mil_data_type));
 
-  CoreML::Specification::MILSpec::Operation* op = block.add_operations();
+  CoreML::Specification::MILSpec::Operation* op = &block.emplace_back();
   op->set_type(std::string(op_name));
 
   RETURN_IF_ERROR(
@@ -1983,7 +2016,7 @@ GraphBuilderCoreml::AddUnaryFloatsOperationWithEpsilon(
     std::string_view op_name,
     const T& operation,
     float epsilon,
-    CoreML::Specification::MILSpec::Block& block) {
+    std::vector<CoreML::Specification::MILSpec::Operation>& block) {
   return AddUnaryFloatsOperationWithEpsilon(op_name, operation.input_operand_id,
                                             operation.output_operand_id,
                                             epsilon, block);
@@ -1992,7 +2025,7 @@ GraphBuilderCoreml::AddUnaryFloatsOperationWithEpsilon(
 base::expected<void, mojom::ErrorPtr>
 GraphBuilderCoreml::AddOperationForArgMinMax(
     const mojom::ArgMinMax& operation,
-    CoreML::Specification::MILSpec::Block& block) {
+    std::vector<CoreML::Specification::MILSpec::Operation>& block) {
   const OperandInfo& input_operand_info =
       GetOperandInfo(operation.input_operand_id);
   CHECK(context_properties_.data_type_limits.arg_min_max_input.data_types.Has(
@@ -2004,16 +2037,8 @@ GraphBuilderCoreml::AddOperationForArgMinMax(
       MILDataTypeToOperandType(output_operand_info.mil_data_type)));
 
   OperandId input_operand_id = operation.input_operand_id;
-  // CoreML doesn't support scalar input, in this case reshape to 1D then
-  // reshape back.
-  if (input_operand_info.dimensions.empty()) {
-    ASSIGN_OR_RETURN(input_operand_id, GenerateInternalOperandInfo(
-                                           input_operand_info.mil_data_type,
-                                           base::span<const uint32_t>({1})));
-    RETURN_IF_ERROR(AddOperationForReshape(operation.input_operand_id,
-                                           input_operand_id, block));
-  }
-  CoreML::Specification::MILSpec::Operation* op = block.add_operations();
+
+  CoreML::Specification::MILSpec::Operation* op = &block.emplace_back();
   switch (operation.kind) {
     case mojom::ArgMinMax_Kind::kMin:
       op->set_type(kOpArgminTypeName);
@@ -2034,26 +2059,15 @@ GraphBuilderCoreml::AddOperationForArgMinMax(
            CreateScalarImmediateValue(operation.keep_dimensions)},
       });
 
-  // No need to add a reshape when keep_dimensions=false as the output is
-  // already scalar.
-  if (input_operand_info.dimensions.empty() && operation.keep_dimensions) {
-    ASSIGN_OR_RETURN(
-        OperandId intermediate_output_operand_id,
-        GenerateInternalOperandInfo(output_operand_info.mil_data_type,
-                                    base::span<const uint32_t>({1})));
-    PopulateNamedValueType(intermediate_output_operand_id, *op->add_outputs());
-    RETURN_IF_ERROR(AddOperationForReshape(intermediate_output_operand_id,
-                                           operation.output_operand_id, block));
-  } else {
-    PopulateNamedValueType(operation.output_operand_id, *op->add_outputs());
-  }
+
+  PopulateNamedValueType(operation.output_operand_id, *op->add_outputs());
   return base::ok();
 }
 
 base::expected<void, mojom::ErrorPtr>
 GraphBuilderCoreml::AddOperationForBatchNormalization(
     const mojom::BatchNormalization& operation,
-    CoreML::Specification::MILSpec::Block& block) {
+    std::vector<CoreML::Specification::MILSpec::Operation>& block) {
   CHECK(context_properties_.data_type_limits.batch_normalization_input.Supports(
       GetOperand(operation.input_operand_id).descriptor));
 
@@ -2075,7 +2089,7 @@ GraphBuilderCoreml::AddOperationForBatchNormalization(
                                            input_operand_id, block));
   }
 
-  CoreML::Specification::MILSpec::Operation* op = block.add_operations();
+  CoreML::Specification::MILSpec::Operation* op = &block.emplace_back();
   op->set_type(kOpBatchNormalizationTypeName);
   RETURN_IF_ERROR(
       SetInputFromOperand(*op->mutable_inputs(), kOpParamX, input_operand_id));
@@ -2137,8 +2151,8 @@ GraphBuilderCoreml::AddOperationForBatchNormalization(
 GraphBuilderCoreml::AddOperationForCast(
     OperandId input_operand_id,
     OperandId output_operand_id,
-    CoreML::Specification::MILSpec::Block& block) {
-  CoreML::Specification::MILSpec::Operation* op = block.add_operations();
+    std::vector<CoreML::Specification::MILSpec::Operation>& block) {
+  CoreML::Specification::MILSpec::Operation* op = &block.emplace_back();
   const OperandInfo& input_operand_info = GetOperandInfo(input_operand_id);
   const OperandInfo& output_operand_info = GetOperandInfo(output_operand_id);
 
@@ -2175,14 +2189,14 @@ GraphBuilderCoreml::AddOperationForClamp(
     OperandId output_operand_id,
     MLNumber min_value,
     MLNumber max_value,
-    CoreML::Specification::MILSpec::Block& block) {
+    std::vector<CoreML::Specification::MILSpec::Operation>& block) {
   const OperandInfo& input_operand_info = GetOperandInfo(input_operand_id);
   CHECK(context_properties_.data_type_limits.clamp_input.data_types.Has(
       MILDataTypeToOperandType(input_operand_info.mil_data_type)));
 
   // TODO(crbug.com/421927615): Emulate with min() and max() when
   // min_value == max_value.
-  CoreML::Specification::MILSpec::Operation* op = block.add_operations();
+  CoreML::Specification::MILSpec::Operation* op = &block.emplace_back();
   op->set_type(kOpClipTypeName);
 
   RETURN_IF_ERROR(
@@ -2204,7 +2218,7 @@ GraphBuilderCoreml::AddOperationForClamp(
 [[nodiscard]] base::expected<void, mojom::ErrorPtr>
 GraphBuilderCoreml::AddOperationForClamp(
     const mojom::Clamp& operation,
-    CoreML::Specification::MILSpec::Block& block) {
+    std::vector<CoreML::Specification::MILSpec::Operation>& block) {
   return AddOperationForClamp(operation.input_operand_id,
                               operation.output_operand_id, operation.min_value,
                               operation.max_value, block);
@@ -2215,7 +2229,7 @@ GraphBuilderCoreml::AddOperationForConcat(
     base::span<const OperandId> input_operand_ids,
     OperandId output_operand_id,
     uint32_t axis,
-    CoreML::Specification::MILSpec::Block& block) {
+    std::vector<CoreML::Specification::MILSpec::Operation>& block) {
   CHECK(std::ranges::all_of(input_operand_ids, [&](OperandId input_operand_id) {
     return context_properties_.data_type_limits.concat_inputs.data_types.Has(
         MILDataTypeToOperandType(
@@ -2225,7 +2239,7 @@ GraphBuilderCoreml::AddOperationForConcat(
   static constexpr char kParamValues[] = "values";
   static constexpr char kParamInterleave[] = "interleave";
 
-  CoreML::Specification::MILSpec::Operation* op = block.add_operations();
+  CoreML::Specification::MILSpec::Operation* op = &block.emplace_back();
   op->set_type(kOpConcatTypeName);
 
   for (OperandId input_operand_id : input_operand_ids) {
@@ -2244,7 +2258,7 @@ GraphBuilderCoreml::AddOperationForConcat(
 [[nodiscard]] base::expected<void, mojom::ErrorPtr>
 GraphBuilderCoreml::AddOperationForConcat(
     const mojom::Concat& operation,
-    CoreML::Specification::MILSpec::Block& block) {
+    std::vector<CoreML::Specification::MILSpec::Operation>& block) {
   return AddOperationForConcat(operation.input_operand_ids,
                                operation.output_operand_id, operation.axis,
                                block);
@@ -2253,7 +2267,7 @@ GraphBuilderCoreml::AddOperationForConcat(
 [[nodiscard]] base::expected<void, mojom::ErrorPtr>
 GraphBuilderCoreml::AddOperationForConv2d(
     const mojom::Conv2d& operation,
-    CoreML::Specification::MILSpec::Block& block) {
+    std::vector<CoreML::Specification::MILSpec::Operation>& block) {
   static constexpr char kParamStrides[] = "strides";
   static constexpr char kParamPadType[] = "pad_type";
   static constexpr char kParamPadTypeValue[] = "custom";
@@ -2261,10 +2275,60 @@ GraphBuilderCoreml::AddOperationForConv2d(
   static constexpr char kParamGroups[] = "groups";
   static constexpr char kParamOutputShape[] = "output_shape";
 
-  CoreML::Specification::MILSpec::Operation* op = block.add_operations();
   const mojom::Operand& input_operand = GetOperand(operation.input_operand_id);
   const mojom::Operand& filter_operand =
       GetOperand(operation.filter_operand_id);
+
+  // If a filter spatial dimension is 1, dilation along that dimension has no
+  // effect ((1 - 1) * d + 1 == 1). Normalizing it to 1 avoids triggering
+  // ANECompiler's dilated convolution lowering for 1x1 filters.
+  // Both conv2d (OIHW) and convTranspose2d (IOHW) place height and width at
+  // indices 2 and 3.
+  const base::span<const uint32_t> filter_dimensions =
+      filter_operand.descriptor.shape();
+  const uint32_t filter_height = filter_dimensions[2];
+  const uint32_t filter_width = filter_dimensions[3];
+  std::array<int32_t, 2> dilations = {
+      filter_height == 1
+          ? 1
+          : base::checked_cast<int32_t>(operation.dilations->height),
+      filter_width == 1
+          ? 1
+          : base::checked_cast<int32_t>(operation.dilations->width)};
+
+  const base::span<const uint32_t> input_dimensions =
+      input_operand.descriptor.shape();
+  const uint32_t batch = input_dimensions[0];
+  const uint32_t input_channels = input_dimensions[1];
+  const std::vector<uint32_t>& output_dimensions =
+      GetOperandInfo(operation.output_operand_id).dimensions;
+  const uint32_t output_channels = output_dimensions[1];
+  if (operation.kind == mojom::Conv2d::Kind::kDirect &&
+      (dilations[0] > 1 || dilations[1] > 1) && batch > 1 &&
+      operation.groups > 1 &&
+      !webnn::IsDepthwiseConv2d(input_channels, output_channels,
+                                operation.groups)) {
+    return NewNotSupportedError(
+        "Unsupported dilated grouped conv2d with batch > 1.");
+  }
+
+  // For float32 depthwise conv2d with strides == {2, 2} and fewer than 32
+  // output elements per batch, libBNNS dispatches a stride-(2, 2) AMX
+  // micro-kernel whose 16-float backward-aligned tail store underflows before
+  // the start of the output buffer (crbug.com/575820393).
+  const uint64_t output_elements_per_batch =
+      uint64_t{output_channels} * output_dimensions[2] * output_dimensions[3];
+  if (operation.kind == mojom::Conv2d::Kind::kDirect &&
+      input_operand.descriptor.data_type() == OperandDataType::kFloat32 &&
+      webnn::IsDepthwiseConv2d(input_channels, output_channels,
+                               operation.groups) &&
+      operation.strides->height == 2 && operation.strides->width == 2 &&
+      output_elements_per_batch < 32) {
+    return NewNotSupportedError(
+        "Unsupported strided float32 depthwise conv2d.");
+  }
+
+  CoreML::Specification::MILSpec::Operation* op = &block.emplace_back();
   switch (operation.kind) {
     case mojom::Conv2d::Kind::kDirect:
       CHECK(context_properties_.data_type_limits.conv2d_input.SupportsAll(
@@ -2292,9 +2356,6 @@ GraphBuilderCoreml::AddOperationForConv2d(
       base::checked_cast<int32_t>(operation.padding->ending->height),
       base::checked_cast<int32_t>(operation.padding->beginning->width),
       base::checked_cast<int32_t>(operation.padding->ending->width)};
-  std::array<int32_t, 2> dilations = {
-      base::checked_cast<int32_t>(operation.dilations->height),
-      base::checked_cast<int32_t>(operation.dilations->width)};
 
   SetInputsWithValues(
       *op->mutable_inputs(),
@@ -2304,6 +2365,9 @@ GraphBuilderCoreml::AddOperationForConv2d(
        {kParamDilations, Create1DTensorImmediateValue<int32_t>(dilations)},
        {kParamGroups, CreateScalarImmediateValue(
                           base::checked_cast<int32_t>(operation.groups))}});
+  const OperandInfo& output_operand_info =
+      GetOperandInfo(operation.output_operand_id);
+  std::optional<OperandId> non_constant_bias_operand_id;
   if (operation.bias_operand_id) {
     const mojom::Operand& bias_operand =
         GetOperand(operation.bias_operand_id.value());
@@ -2315,35 +2379,62 @@ GraphBuilderCoreml::AddOperationForConv2d(
           bias_operand.descriptor));
     }
 
-    // TODO(crbug.com/338529226): This param must be a constant tensor.
-    RETURN_IF_ERROR(SetInputFromOperand(*op->mutable_inputs(), kOpParamBias,
-                                        operation.bias_operand_id.value()));
+    if (constant_operands_->contains(*operation.bias_operand_id)) {
+      RETURN_IF_ERROR(SetInputFromConstantOperand(
+          *op->mutable_inputs(), kOpParamBias,
+          operation.bias_operand_id.value()));
+    } else {
+      // CoreML conv and conv_transpose require `bias` to be a constant tensor
+      // (crbug.com/338529226); passing a non-constant `bias` causes
+      // out-of-bounds reads in Espresso/BNNS kernels. Decompose non-constant
+      // `bias` into a `reshape` (from [C_out] to [1, C_out, 1, 1]) + `add`.
+      non_constant_bias_operand_id = *operation.bias_operand_id;
+    }
   }
 
   if (operation.kind == mojom::Conv2d::Kind::kTransposed) {
     // Get the output shape from the output operand.
-    const OperandInfo& output_operand =
-        GetOperandInfo(operation.output_operand_id);
     SetInputWithValue(*op->mutable_inputs(), kParamOutputShape,
                       Create1DTensorImmediateValue<int32_t>(
-                          Ui32ToI32(output_operand.dimensions)));
+                          Ui32ToI32(output_operand_info.dimensions)));
   }
 
-  PopulateNamedValueType(operation.output_operand_id, *op->add_outputs());
+  if (non_constant_bias_operand_id) {
+    ASSIGN_OR_RETURN(OperandId conv_output_operand_id,
+                     GenerateInternalOperandInfo(
+                         output_operand_info.mil_data_type,
+                         output_operand_info.dimensions));
+    PopulateNamedValueType(conv_output_operand_id, *op->add_outputs());
+
+    std::array<uint32_t, 4> reshaped_bias_dims = {
+        1, output_operand_info.dimensions[1], 1, 1};
+    ASSIGN_OR_RETURN(OperandId reshaped_bias_operand_id,
+                     GenerateInternalOperandInfo(
+                         output_operand_info.mil_data_type,
+                         reshaped_bias_dims));
+    RETURN_IF_ERROR(AddOperationForReshape(
+        *non_constant_bias_operand_id, reshaped_bias_operand_id, block));
+    RETURN_IF_ERROR(AddOperationForElementwiseBinary(
+        conv_output_operand_id, reshaped_bias_operand_id,
+        operation.output_operand_id, mojom::ElementWiseBinary::Kind::kAdd,
+        block));
+  } else {
+    PopulateNamedValueType(operation.output_operand_id, *op->add_outputs());
+  }
   return base::ok();
 }
 
 [[nodiscard]] base::expected<void, mojom::ErrorPtr>
 GraphBuilderCoreml::AddOperationForCumulativeSum(
     const mojom::CumulativeSum& operation,
-    CoreML::Specification::MILSpec::Block& block) {
+    std::vector<CoreML::Specification::MILSpec::Operation>& block) {
   const OperandInfo& input_operand_info =
       GetOperandInfo(operation.input_operand_id);
   CHECK(
       context_properties_.data_type_limits.cumulative_sum_input.data_types.Has(
           MILDataTypeToOperandType(input_operand_info.mil_data_type)));
 
-  CoreML::Specification::MILSpec::Operation* op = block.add_operations();
+  CoreML::Specification::MILSpec::Operation* op = &block.emplace_back();
   op->set_type(kOpCumulativeSumTypeName);
   RETURN_IF_ERROR(SetInputFromOperand(*op->mutable_inputs(), kOpParamX,
                                       operation.input_operand_id));
@@ -2364,7 +2455,7 @@ GraphBuilderCoreml::AddOperationForCumulativeSum(
 base::expected<void, mojom::ErrorPtr>
 GraphBuilderCoreml::AddOperationForDequantizeLinear(
     const mojom::DequantizeLinear& operation,
-    CoreML::Specification::MILSpec::Block& block) {
+    std::vector<CoreML::Specification::MILSpec::Operation>& block) {
   const OperandInfo& input_operand_info =
       GetOperandInfo(operation.input_operand_id);
   const OperandInfo& zero_point_operand_info =
@@ -2386,8 +2477,7 @@ GraphBuilderCoreml::AddOperationForDequantizeLinear(
   CHECK(context_properties_.data_type_limits.dequantize_linear_input.data_types
             .Has(zero_point_operand_data_type));
 
-  if (input_operand_data_type == OperandDataType::kInt32 ||
-      input_operand_data_type == OperandDataType::kUint32) {
+  if (input_operand_data_type == OperandDataType::kInt32) {
     return AddOperationForDequantizeLinearEmulate(operation, block);
   }
 
@@ -2452,7 +2542,7 @@ GraphBuilderCoreml::AddOperationForDequantizeLinear(
                                            input_operand_id, block));
   }
 
-  CoreML::Specification::MILSpec::Operation* op = block.add_operations();
+  CoreML::Specification::MILSpec::Operation* op = &block.emplace_back();
   op->set_type(kOpDequantizeLinearTypeName);
 
   static constexpr char kParamInput[] = "input";
@@ -2498,7 +2588,7 @@ GraphBuilderCoreml::AddOperationForDequantizeLinearConst(
     const mojom::DequantizeLinear& operation,
     size_t axis,
     bool is_scalar_scale,
-    CoreML::Specification::MILSpec::Block& block) {
+    std::vector<CoreML::Specification::MILSpec::Operation>& block) {
   const OperandInfo& input_operand_info =
       GetOperandInfo(operation.input_operand_id);
 
@@ -2506,7 +2596,7 @@ GraphBuilderCoreml::AddOperationForDequantizeLinearConst(
   CHECK(constant_operands_->contains(operation.zero_point_operand_id));
   CHECK(constant_operands_->contains(operation.scale_operand_id));
 
-  CoreML::Specification::MILSpec::Operation* op = block.add_operations();
+  CoreML::Specification::MILSpec::Operation* op = &block.emplace_back();
   op->set_type(kOpDequantizeLinearConstTypeName);
 
   static constexpr char kParamInput[] = "quantized_data";
@@ -2559,7 +2649,7 @@ GraphBuilderCoreml::AddOperationForDequantizeLinearConst(
 [[nodiscard]] base::expected<void, mojom::ErrorPtr>
 GraphBuilderCoreml::AddOperationForDequantizeLinearConstBlockwise(
     const mojom::DequantizeLinear& operation,
-    CoreML::Specification::MILSpec::Block& block) {
+    std::vector<CoreML::Specification::MILSpec::Operation>& block) {
   const OperandInfo& input_operand_info =
       GetOperandInfo(operation.input_operand_id);
   const OperandInfo& zero_point_operand_info =
@@ -2571,7 +2661,7 @@ GraphBuilderCoreml::AddOperationForDequantizeLinearConstBlockwise(
   CHECK(constant_operands_->contains(operation.zero_point_operand_id));
   CHECK(constant_operands_->contains(operation.scale_operand_id));
 
-  CoreML::Specification::MILSpec::Operation* op = block.add_operations();
+  CoreML::Specification::MILSpec::Operation* op = &block.emplace_back();
   op->set_type(kOpDequantizeLinearConstBlockwiseTypeName);
 
   bool input_needs_reshape = input_operand_info.dimensions.empty();
@@ -2615,7 +2705,7 @@ GraphBuilderCoreml::AddOperationForDequantizeLinearConstBlockwise(
 [[nodiscard]] base::expected<void, mojom::ErrorPtr>
 GraphBuilderCoreml::AddOperationForDequantizeLinearEmulate(
     const mojom::DequantizeLinear& operation,
-    CoreML::Specification::MILSpec::Block& block) {
+    std::vector<CoreML::Specification::MILSpec::Operation>& block) {
   const OperandInfo& input_operand_info =
       GetOperandInfo(operation.input_operand_id);
   const OperandInfo& scale_operand_info =
@@ -2623,13 +2713,23 @@ GraphBuilderCoreml::AddOperationForDequantizeLinearEmulate(
   const OperandInfo& zero_point_operand_info =
       GetOperandInfo(operation.zero_point_operand_id);
 
-  // cast(zero_point, scale_type)
+  // Perform intermediate calculations in FLOAT32 to avoid precision loss and
+  // overflow when casting int32 inputs or zero points with float16 scale.
   OperandId scale_operand_id = operation.scale_operand_id;
-  OperandId zero_point_operand_id = operation.zero_point_operand_id;
-  ASSIGN_OR_RETURN(
-      zero_point_operand_id,
-      GenerateInternalOperandInfo(scale_operand_info.mil_data_type,
-                                  zero_point_operand_info.dimensions));
+  if (scale_operand_info.mil_data_type !=
+      CoreML::Specification::MILSpec::DataType::FLOAT32) {
+    ASSIGN_OR_RETURN(scale_operand_id,
+                     GenerateInternalOperandInfo(
+                         CoreML::Specification::MILSpec::DataType::FLOAT32,
+                         scale_operand_info.dimensions));
+    RETURN_IF_ERROR(AddOperationForCast(operation.scale_operand_id,
+                                        scale_operand_id, block));
+  }
+
+  ASSIGN_OR_RETURN(OperandId zero_point_operand_id,
+                   GenerateInternalOperandInfo(
+                       CoreML::Specification::MILSpec::DataType::FLOAT32,
+                       zero_point_operand_info.dimensions));
   RETURN_IF_ERROR(AddOperationForCast(operation.zero_point_operand_id,
                                       zero_point_operand_id, block));
 
@@ -2642,21 +2742,35 @@ GraphBuilderCoreml::AddOperationForDequantizeLinearEmulate(
 
   // `output = (input - zeroPoint) * scale`.
   ASSIGN_OR_RETURN(OperandId casted_input,
-                   GenerateInternalOperandInfo(scale_operand_info.mil_data_type,
-                                               input_operand_info.dimensions));
+                   GenerateInternalOperandInfo(
+                       CoreML::Specification::MILSpec::DataType::FLOAT32,
+                       input_operand_info.dimensions));
   RETURN_IF_ERROR(
       AddOperationForCast(operation.input_operand_id, casted_input, block));
 
   ASSIGN_OR_RETURN(OperandId minus_zero_point,
-                   GenerateInternalOperandInfo(scale_operand_info.mil_data_type,
-                                               input_operand_info.dimensions));
+                   GenerateInternalOperandInfo(
+                       CoreML::Specification::MILSpec::DataType::FLOAT32,
+                       input_operand_info.dimensions));
   RETURN_IF_ERROR(AddOperationForElementwiseBinary(
       casted_input, zero_point_operand_id, minus_zero_point,
       mojom::ElementWiseBinary::Kind::kSub, block));
 
+  OperandId mul_output_operand_id = operation.output_operand_id;
+  if (scale_operand_info.mil_data_type !=
+      CoreML::Specification::MILSpec::DataType::FLOAT32) {
+    ASSIGN_OR_RETURN(mul_output_operand_id,
+                     GenerateInternalOperandInfo(
+                         CoreML::Specification::MILSpec::DataType::FLOAT32,
+                         input_operand_info.dimensions));
+  }
   RETURN_IF_ERROR(AddOperationForElementwiseBinary(
-      minus_zero_point, scale_operand_id, operation.output_operand_id,
+      minus_zero_point, scale_operand_id, mul_output_operand_id,
       mojom::ElementWiseBinary::Kind::kMul, block));
+  if (mul_output_operand_id != operation.output_operand_id) {
+    RETURN_IF_ERROR(AddOperationForCast(mul_output_operand_id,
+                                        operation.output_operand_id, block));
+  }
   return base::ok();
 }
 
@@ -2665,7 +2779,7 @@ GraphBuilderCoreml::ExpandForBlockwise(
     OperandId input_operand_id,
     OperandId scale_operand_id,
     OperandId zero_point_operand_id,
-    CoreML::Specification::MILSpec::Block& block) {
+    std::vector<CoreML::Specification::MILSpec::Operation>& block) {
   base::span<const uint32_t> input_dimensions =
       GetOperandInfo(input_operand_id).dimensions;
   base::span<const uint32_t> scale_dimensions =
@@ -2706,7 +2820,7 @@ GraphBuilderCoreml::ExpandDimForBlockwise(
     OperandId input_operand_id,
     size_t repetition_axis,
     int32_t repetitions,
-    CoreML::Specification::MILSpec::Block& block) {
+    std::vector<CoreML::Specification::MILSpec::Operation>& block) {
   const OperandInfo& input_operand_info = GetOperandInfo(input_operand_id);
   base::span<const uint32_t> dimensions = input_operand_info.dimensions;
   base::FixedArray<uint32_t> reshaped_dimensions(dimensions.size() + 1);
@@ -2758,7 +2872,7 @@ GraphBuilderCoreml::AddOperationForElementwiseBinary(
     std::variant<OperandId, CoreML::Specification::MILSpec::Value> rhs_operand,
     OperandId output_operand_id,
     const mojom::ElementWiseBinary::Kind kind,
-    CoreML::Specification::MILSpec::Block& block) {
+    std::vector<CoreML::Specification::MILSpec::Operation>& block) {
   CoreML::Specification::MILSpec::DataType mil_data_type;
   std::visit(absl::Overload{
                  [&](OperandId lhs_operand_id) {
@@ -2901,42 +3015,35 @@ GraphBuilderCoreml::AddOperationForElementwiseBinary(
     rhs_operand = cast_to_rhs_operand_id;
   }
 
-  CoreML::Specification::MILSpec::Operation* op = block.add_operations();
+  CoreML::Specification::MILSpec::Operation* op = &block.emplace_back();
   op->set_type(op_type_name);
-  std::optional<mojom::ErrorPtr> set_input_error;
-  std::visit(
+  RETURN_IF_ERROR(std::visit(
       absl::Overload{[&](OperandId lhs_operand_id) {
-                       auto result = SetInputFromOperand(
-                           *op->mutable_inputs(), kOpParamX, lhs_operand_id);
-                       if (!result.has_value()) {
-                         set_input_error = std::move(result.error());
-                       }
+                       return SetInputFromOperand(*op->mutable_inputs(),
+                                                  kOpParamX, lhs_operand_id);
                      },
-                     [&](CoreML::Specification::MILSpec::Value lhs_value) {
+                     [&](CoreML::Specification::MILSpec::Value lhs_value)
+                         -> base::expected<void, mojom::ErrorPtr> {
                        SetInputWithValue(*op->mutable_inputs(), kOpParamX,
                                          lhs_value);
+                       return base::ok();
                      }},
-      lhs_operand);
-  std::visit(
+      lhs_operand));
+  RETURN_IF_ERROR(std::visit(
       absl::Overload{[&](OperandId rhs_operand_id) {
                        const OperandInfo& rhs_operand_info =
                            GetOperandInfo(rhs_operand_id);
                        CHECK_EQ(mil_data_type, rhs_operand_info.mil_data_type);
-                       auto result = SetInputFromOperand(
-                           *op->mutable_inputs(), kOpParamY, rhs_operand_id);
-                       if (!result.has_value()) {
-                         set_input_error = std::move(result.error());
-                       }
+                       return SetInputFromOperand(*op->mutable_inputs(),
+                                                  kOpParamY, rhs_operand_id);
                      },
-                     [&](CoreML::Specification::MILSpec::Value rhs_value) {
+                     [&](CoreML::Specification::MILSpec::Value rhs_value)
+                         -> base::expected<void, mojom::ErrorPtr> {
                        SetInputWithValue(*op->mutable_inputs(), kOpParamY,
                                          rhs_value);
+                       return base::ok();
                      }},
-      rhs_operand);
-
-  if (set_input_error) {
-    return base::unexpected<mojom::ErrorPtr>(*std::move(set_input_error));
-  }
+      rhs_operand));
   if (IsLogicalElementWiseBinary(kind)) {
     // The output of logical binary ops need to be cast from a boolean
     // tensor that CoreML provides to an UInt8 that WebNN expects.
@@ -2958,7 +3065,7 @@ GraphBuilderCoreml::AddOperationForElementwiseUnary(
     mojom::ElementWiseUnary::Kind kind,
     OperandId input_operand_id,
     OperandId output_operand_id,
-    CoreML::Specification::MILSpec::Block& block) {
+    std::vector<CoreML::Specification::MILSpec::Operation>& block) {
   const OperandInfo& input_operand_info = GetOperandInfo(input_operand_id);
   const CoreML::Specification::MILSpec::DataType input_data_type =
       input_operand_info.mil_data_type;
@@ -3150,7 +3257,7 @@ GraphBuilderCoreml::AddOperationForElementwiseUnary(
 
 base::expected<void, mojom::ErrorPtr> GraphBuilderCoreml::AddOperationForElu(
     const mojom::Elu& operation,
-    CoreML::Specification::MILSpec::Block& block) {
+    std::vector<CoreML::Specification::MILSpec::Operation>& block) {
   CHECK(context_properties_.data_type_limits.elu_input.data_types.Has(
       MILDataTypeToOperandType(
           GetOperandInfo(operation.input_operand_id).mil_data_type)));
@@ -3168,7 +3275,7 @@ base::expected<void, mojom::ErrorPtr> GraphBuilderCoreml::AddOperationForElu(
 
 base::expected<void, mojom::ErrorPtr> GraphBuilderCoreml::AddOperationForExpand(
     const mojom::Expand& operation,
-    CoreML::Specification::MILSpec::Block& block) {
+    std::vector<CoreML::Specification::MILSpec::Operation>& block) {
   // Emulated by reshaping to output shape, then tile.
   const OperandInfo& input_operand_info =
       GetOperandInfo(operation.input_operand_id);
@@ -3223,8 +3330,8 @@ base::expected<void, mojom::ErrorPtr> GraphBuilderCoreml::AddOperationForExpand(
 void GraphBuilderCoreml::AddOperationForFill(
     CoreML::Specification::MILSpec::Value value,
     OperandId output_operand_id,
-    CoreML::Specification::MILSpec::Block& block) {
-  CoreML::Specification::MILSpec::Operation* op = block.add_operations();
+    std::vector<CoreML::Specification::MILSpec::Operation>& block) {
+  CoreML::Specification::MILSpec::Operation* op = &block.emplace_back();
   op->set_type(kOpFillTypeName);
   static constexpr char kParamValue[] = "value";
   SetInputsWithValues(
@@ -3238,7 +3345,7 @@ void GraphBuilderCoreml::AddOperationForFill(
 [[nodiscard]] base::expected<void, mojom::ErrorPtr>
 GraphBuilderCoreml::AddOperationForGather(
     const mojom::Gather& operation,
-    CoreML::Specification::MILSpec::Block& block) {
+    std::vector<CoreML::Specification::MILSpec::Operation>& block) {
   const OperandInfo& input_operand_info =
       GetOperandInfo(operation.input_operand_id);
   const OperandInfo& indices_operand_info =
@@ -3260,14 +3367,17 @@ GraphBuilderCoreml::AddOperationForGather(
                                            indices_operand_id, block));
   }
 
-  CoreML::Specification::MILSpec::Operation* op = block.add_operations();
+  ASSIGN_OR_RETURN(OperandId sanitized_indices_operand_id,
+                   SanitizeIndices(operation.input_operand_id,
+                                   indices_operand_id, operation.axis, block));
+
+  CoreML::Specification::MILSpec::Operation* op = &block.emplace_back();
   op->set_type(kOpGatherTypeName);
   RETURN_IF_ERROR(SetInputFromOperand(*op->mutable_inputs(), kOpParamX,
                                       operation.input_operand_id));
 
-  // TODO(crbug.com/339087333): Handle negative and out-of-bounds indices.
   RETURN_IF_ERROR(SetInputFromOperand(*op->mutable_inputs(), kOpParamIndices,
-                                      indices_operand_id));
+                                      sanitized_indices_operand_id));
 
   SetInputsWithValues(
       *op->mutable_inputs(),
@@ -3296,20 +3406,24 @@ GraphBuilderCoreml::AddOperationForGather(
 [[nodiscard]] base::expected<void, mojom::ErrorPtr>
 GraphBuilderCoreml::AddOperationForGatherElements(
     const mojom::GatherElements& operation,
-    CoreML::Specification::MILSpec::Block& block) {
+    std::vector<CoreML::Specification::MILSpec::Operation>& block) {
   CHECK(Supports(context_properties_.data_type_limits.gather_elements_input,
                  GetOperandInfo(operation.input_operand_id)));
   CHECK(Supports(context_properties_.data_type_limits.gather_elements_indices,
                  GetOperandInfo(operation.indices_operand_id)));
 
-  CoreML::Specification::MILSpec::Operation* op = block.add_operations();
+  ASSIGN_OR_RETURN(
+      OperandId sanitized_indices_operand_id,
+      SanitizeIndices(operation.input_operand_id, operation.indices_operand_id,
+                      operation.axis, block));
+
+  CoreML::Specification::MILSpec::Operation* op = &block.emplace_back();
   op->set_type(kOpGatherElementsTypeName);
   RETURN_IF_ERROR(SetInputFromOperand(*op->mutable_inputs(), kOpParamX,
                                       operation.input_operand_id));
 
-  // TODO(crbug.com/339087333): Handle negative and out-of-bounds indices.
   RETURN_IF_ERROR(SetInputFromOperand(*op->mutable_inputs(), kOpParamIndices,
-                                      operation.indices_operand_id));
+                                      sanitized_indices_operand_id));
 
   SetInputsWithValues(
       *op->mutable_inputs(),
@@ -3324,20 +3438,28 @@ GraphBuilderCoreml::AddOperationForGatherElements(
 [[nodiscard]] base::expected<void, mojom::ErrorPtr>
 GraphBuilderCoreml::AddOperationForGatherND(
     const mojom::GatherND& operation,
-    CoreML::Specification::MILSpec::Block& block) {
+    std::vector<CoreML::Specification::MILSpec::Operation>& block) {
   CHECK(Supports(context_properties_.data_type_limits.gather_nd_input,
                  GetOperandInfo(operation.input_operand_id)));
   CHECK(Supports(context_properties_.data_type_limits.gather_nd_indices,
                  GetOperandInfo(operation.indices_operand_id)));
 
-  CoreML::Specification::MILSpec::Operation* op = block.add_operations();
+  const OperandInfo& indices_operand_info =
+      GetOperandInfo(operation.indices_operand_id);
+  size_t indices_rank = indices_operand_info.dimensions.size();
+  CHECK_GE(indices_rank, 1u);
+  ASSIGN_OR_RETURN(
+      OperandId sanitized_indices_operand_id,
+      SanitizeIndices(operation.input_operand_id, operation.indices_operand_id,
+                      std::nullopt, block));
+
+  CoreML::Specification::MILSpec::Operation* op = &block.emplace_back();
   op->set_type(kOpGatherNdTypeName);
   RETURN_IF_ERROR(SetInputFromOperand(*op->mutable_inputs(), kOpParamX,
                                       operation.input_operand_id));
 
-  // TODO(crbug.com/339087333): Handle negative and out-of-bounds indices.
   RETURN_IF_ERROR(SetInputFromOperand(*op->mutable_inputs(), kOpParamIndices,
-                                      operation.indices_operand_id));
+                                      sanitized_indices_operand_id));
 
   SetInputWithValue(*op->mutable_inputs(), kOpParamValidateIndices,
                     CreateScalarImmediateValue(false));
@@ -3349,13 +3471,13 @@ GraphBuilderCoreml::AddOperationForGatherND(
 [[nodiscard]] base::expected<void, mojom::ErrorPtr>
 GraphBuilderCoreml::AddOperationForGelu(
     const mojom::Gelu& operation,
-    CoreML::Specification::MILSpec::Block& block) {
+    std::vector<CoreML::Specification::MILSpec::Operation>& block) {
   const OperandInfo& input_operand_info =
       GetOperandInfo(operation.input_operand_id);
   CHECK(context_properties_.data_type_limits.gelu_input.data_types.Has(
       MILDataTypeToOperandType(input_operand_info.mil_data_type)));
 
-  CoreML::Specification::MILSpec::Operation* op = block.add_operations();
+  CoreML::Specification::MILSpec::Operation* op = &block.emplace_back();
   op->set_type(kOpGeluTypeName);
   RETURN_IF_ERROR(SetInputFromOperand(*op->mutable_inputs(), kOpParamX,
                                       operation.input_operand_id));
@@ -3374,7 +3496,7 @@ base::expected<void, mojom::ErrorPtr> GraphBuilderCoreml::AddOperationForGemm(
     OperandId b_operand_id,
     std::optional<OperandId> c_operand_id,
     OperandId output_operand_id,
-    CoreML::Specification::MILSpec::Block& block,
+    std::vector<CoreML::Specification::MILSpec::Operation>& block,
     bool a_transpose,
     bool b_transpose,
     float alpha,
@@ -3441,7 +3563,7 @@ base::expected<void, mojom::ErrorPtr> GraphBuilderCoreml::AddOperationForGemm(
 
 base::expected<void, mojom::ErrorPtr> GraphBuilderCoreml::AddOperationForGemm(
     const mojom::Gemm& operation,
-    CoreML::Specification::MILSpec::Block& block) {
+    std::vector<CoreML::Specification::MILSpec::Operation>& block) {
   return AddOperationForGemm(
       operation.a_operand_id, operation.b_operand_id, operation.c_operand_id,
       operation.output_operand_id, block, operation.a_transpose,
@@ -3450,7 +3572,7 @@ base::expected<void, mojom::ErrorPtr> GraphBuilderCoreml::AddOperationForGemm(
 
 base::expected<void, mojom::ErrorPtr> GraphBuilderCoreml::AddOperationForGru(
     const mojom::Gru& operation,
-    CoreML::Specification::MILSpec::Block& block) {
+    std::vector<CoreML::Specification::MILSpec::Operation>& block) {
   const OperandInfo& input_operand_info =
       GetOperandInfo(operation.input_operand_id);
   const OperandInfo& weight_operand_info =
@@ -3664,7 +3786,7 @@ base::expected<void, mojom::ErrorPtr> GraphBuilderCoreml::AddOperationForGru(
 base::expected<void, mojom::ErrorPtr>
 GraphBuilderCoreml::AddOperationForGruCell(
     const mojom::GruCell& operation,
-    CoreML::Specification::MILSpec::Block& block) {
+    std::vector<CoreML::Specification::MILSpec::Operation>& block) {
   const OperandInfo& input_operand_info =
       GetOperandInfo(operation.input_operand_id);
   const OperandInfo& weight_operand_info =
@@ -3764,7 +3886,7 @@ GraphBuilderCoreml::AddOperationForGruSingleStep(
     mojom::RecurrentNetworkActivation activation,
     mojom::RecurrentNetworkActivation output_activation,
     bool reset_after,
-    CoreML::Specification::MILSpec::Block& block) {
+    std::vector<CoreML::Specification::MILSpec::Operation>& block) {
   const OperandInfo& input_operand_info = GetOperandInfo(input_operand_id);
 
   CHECK_EQ(input_operand_info.dimensions.size(), 2u);
@@ -3884,12 +4006,12 @@ GraphBuilderCoreml::AddOperationForHardSigmoid(
     float alpha,
     float beta,
     OperandId output_operand_id,
-    CoreML::Specification::MILSpec::Block& block) {
+    std::vector<CoreML::Specification::MILSpec::Operation>& block) {
   const OperandInfo& input_operand_info = GetOperandInfo(input_operand_id);
   CHECK(context_properties_.data_type_limits.hard_sigmoid_input.data_types.Has(
       MILDataTypeToOperandType(input_operand_info.mil_data_type)));
 
-  CoreML::Specification::MILSpec::Operation* op = block.add_operations();
+  CoreML::Specification::MILSpec::Operation* op = &block.emplace_back();
   op->set_type(kOpHardSigmoidTypeName);
 
   RETURN_IF_ERROR(
@@ -3911,7 +4033,7 @@ GraphBuilderCoreml::AddOperationForHardSigmoid(
 [[nodiscard]] base::expected<void, mojom::ErrorPtr>
 GraphBuilderCoreml::AddOperationForHardSigmoid(
     const mojom::HardSigmoid& operation,
-    CoreML::Specification::MILSpec::Block& block) {
+    std::vector<CoreML::Specification::MILSpec::Operation>& block) {
   return AddOperationForHardSigmoid(operation.input_operand_id, operation.alpha,
                                     operation.beta, operation.output_operand_id,
                                     block);
@@ -3920,7 +4042,7 @@ GraphBuilderCoreml::AddOperationForHardSigmoid(
 base::expected<void, mojom::ErrorPtr>
 GraphBuilderCoreml::AddOperationForHardSwish(
     const mojom::HardSwish& operation,
-    CoreML::Specification::MILSpec::Block& block) {
+    std::vector<CoreML::Specification::MILSpec::Operation>& block) {
   // Hardswish is not supported in CoreML, the formula is:
   //  x * max(0, min(6, (x + 3))) / 6
   // This is mathematically equivalent to:
@@ -3950,11 +4072,11 @@ GraphBuilderCoreml::AddOperationForHardSwish(
 base::expected<void, mojom::ErrorPtr>
 GraphBuilderCoreml::AddOperationForInstanceNormalization(
     const mojom::InstanceNormalization& operation,
-    CoreML::Specification::MILSpec::Block& block) {
+    std::vector<CoreML::Specification::MILSpec::Operation>& block) {
   CHECK(context_properties_.data_type_limits.instance_normalization_input
             .Supports(GetOperand(operation.input_operand_id).descriptor));
 
-  CoreML::Specification::MILSpec::Operation* op = block.add_operations();
+  CoreML::Specification::MILSpec::Operation* op = &block.emplace_back();
   op->set_type(kOpInstanceNormalizationTypeName);
   RETURN_IF_ERROR(SetInputFromOperand(*op->mutable_inputs(), kOpParamX,
                                       operation.input_operand_id));
@@ -3983,7 +4105,7 @@ GraphBuilderCoreml::AddOperationForInstanceNormalization(
 base::expected<void, mojom::ErrorPtr>
 GraphBuilderCoreml::AddOperationForLayerNormalization(
     const mojom::LayerNormalization& operation,
-    CoreML::Specification::MILSpec::Block& block) {
+    std::vector<CoreML::Specification::MILSpec::Operation>& block) {
   CHECK(context_properties_.data_type_limits.layer_normalization_input.Supports(
       GetOperand(operation.input_operand_id).descriptor));
 
@@ -4032,7 +4154,7 @@ GraphBuilderCoreml::AddOperationForLayerNormalization(
     }
   }
 
-  CoreML::Specification::MILSpec::Operation* op = block.add_operations();
+  CoreML::Specification::MILSpec::Operation* op = &block.emplace_back();
   op->set_type(kOpLayerNormalizationTypeName);
   RETURN_IF_ERROR(SetInputFromOperand(*op->mutable_inputs(), kOpParamX,
                                       operation.input_operand_id));
@@ -4061,7 +4183,7 @@ GraphBuilderCoreml::AddOperationForLayerNormalization(
 base::expected<void, mojom::ErrorPtr>
 GraphBuilderCoreml::AddOperationForLeakyRelu(
     const mojom::LeakyRelu& operation,
-    CoreML::Specification::MILSpec::Block& block) {
+    std::vector<CoreML::Specification::MILSpec::Operation>& block) {
   CHECK(context_properties_.data_type_limits.leaky_relu_input.data_types.Has(
       MILDataTypeToOperandType(
           GetOperandInfo(operation.input_operand_id).mil_data_type)));
@@ -4079,7 +4201,7 @@ GraphBuilderCoreml::AddOperationForLeakyRelu(
 
 base::expected<void, mojom::ErrorPtr> GraphBuilderCoreml::AddOperationForLinear(
     const mojom::Linear& operation,
-    CoreML::Specification::MILSpec::Block& block) {
+    std::vector<CoreML::Specification::MILSpec::Operation>& block) {
   const OperandInfo& input_operand_info =
       GetOperandInfo(operation.input_operand_id);
   CHECK(context_properties_.data_type_limits.linear_input.data_types.Has(
@@ -4126,7 +4248,7 @@ GraphBuilderCoreml::AddOperationForLstm(
     mojom::LstmWeightLayout layout,
     base::span<const mojom::RecurrentNetworkActivation> activations,
     base::span<const OperandId> output_operand_ids,
-    CoreML::Specification::MILSpec::Block& block) {
+    std::vector<CoreML::Specification::MILSpec::Operation>& block) {
   if (!constant_operands_->contains(weight_operand_id)) {
     return NewNotSupportedError("lstm argument weight must be constant.");
   }
@@ -4261,7 +4383,7 @@ GraphBuilderCoreml::AddOperationForLstm(
     }
   }
 
-  CoreML::Specification::MILSpec::Operation* op = block.add_operations();
+  CoreML::Specification::MILSpec::Operation* op = &block.emplace_back();
   op->set_type(kOpLstmTypeName);
   RETURN_IF_ERROR(
       SetInputFromOperand(*op->mutable_inputs(), kOpParamX, input_operand_id));
@@ -4407,8 +4529,8 @@ GraphBuilderCoreml::AddOperationForLstm(
           operand_data_type, bias_dimensions, bias_new_order));
     }
   } else if (bias_operand_id || recurrent_bias_operand_id) {
-    OperandId coreml_bias_param =
-        bias_operand_id.value_or(*recurrent_bias_operand_id);
+    OperandId coreml_bias_param = *bias_operand_id.or_else(
+        [&] { return recurrent_bias_operand_id; });
     base::span<const uint8_t> bias =
         constant_operands_->at(coreml_bias_param)->ByteSpan();
     RETURN_IF_ERROR(SetInputFromConstantReordered(
@@ -4424,17 +4546,34 @@ GraphBuilderCoreml::AddOperationForLstm(
     }
   }
 
+  // Populate all outputs of `op` before adding subsequent operations to `block`
+  // that may reallocate the vector and invalidate `op`.
+  ASSIGN_OR_RETURN(OperandId coreml_first_output_id,
+                   GenerateInternalOperandInfo(
+                       data_type, base::span<const uint32_t>(
+                                      {return_sequence ? steps : 1u, batch_size,
+                                       num_of_directions * hidden_size})));
+  PopulateNamedValueType(coreml_first_output_id, *op->add_outputs());
+
+  // The second and third CoreML outputs are last step hidden state and cell
+  // state. Both need to reshape & transpose from [batchSize, numDirection *
+  // hiddenSize] -> [numDirections, batchSize, hiddenSize]
+  CHECK_GE(output_operand_ids.size(), 2u);
+  std::array<OperandId, 2> state_output_ids;
+  for (OperandId& state_output_id : state_output_ids) {
+    ASSIGN_OR_RETURN(
+        state_output_id,
+        GenerateInternalOperandInfo(
+            data_type, base::span<const uint32_t>(
+                           {batch_size, num_of_directions * hidden_size})));
+    PopulateNamedValueType(state_output_id, *op->add_outputs());
+  }
+
   if (return_sequence) {
     // If return sequence, the first output of the CoreML lstm is the
     // outputs of every step [steps, batchSize, numDirections * hiddenSize] that
     // need to be reshaped to [steps, numDirections, batchSize, hiddenSize].
     CHECK_EQ(output_operand_ids.size(), 3u);
-    ASSIGN_OR_RETURN(OperandId coreml_first_output_id,
-                     GenerateInternalOperandInfo(
-                         data_type, base::span<const uint32_t>(
-                                        {steps, batch_size,
-                                         num_of_directions * hidden_size})));
-    PopulateNamedValueType(coreml_first_output_id, *op->add_outputs());
     ASSIGN_OR_RETURN(OperandId coreml_first_output_id_reshaped,
                      GenerateInternalOperandInfo(
                          data_type, base::span<const uint32_t>(
@@ -4448,35 +4587,16 @@ GraphBuilderCoreml::AddOperationForLstm(
     RETURN_IF_ERROR(AddOperationForTranspose(
         coreml_first_output_id_reshaped, output_operand_ids[2],
         base::span<const uint32_t>({0, 2, 1, 3}), block));
-  } else {
-    // Else, the first output of CoreML lstm is the output of the last step with
-    // shape [1, batchSize, hiddenSize].
-    ASSIGN_OR_RETURN(
-        OperandId unused_second_output,
-        GenerateInternalOperandInfo(
-            data_type, base::span<const uint32_t>(
-                           {1, batch_size, num_of_directions * hidden_size})));
-    PopulateNamedValueType(unused_second_output, *op->add_outputs());
   }
 
-  // The second and third CoreML outputs are last step hidden state and cell
-  // state. Both need to reshape & transpose from [batchSize, numDirection *
-  // hiddenSize] -> [numDirections, batchSize, hiddenSize]
-  CHECK_GE(output_operand_ids.size(), 2u);
   for (size_t i = 0; i < 2u; i++) {
-    ASSIGN_OR_RETURN(
-        OperandId output_id,
-        GenerateInternalOperandInfo(
-            data_type, base::span<const uint32_t>(
-                           {batch_size, num_of_directions * hidden_size})));
-    PopulateNamedValueType(output_id, *op->add_outputs());
     ASSIGN_OR_RETURN(
         OperandId output_id_reshaped,
         GenerateInternalOperandInfo(
             data_type, base::span<const uint32_t>(
                            {batch_size, num_of_directions, hidden_size})));
     RETURN_IF_ERROR(
-        AddOperationForReshape(output_id, output_id_reshaped, block));
+        AddOperationForReshape(state_output_ids[i], output_id_reshaped, block));
 
     // [batchSize, numDirections, hiddenSize] -> [numDirections, batchSize,
     // hiddenSize]
@@ -4490,7 +4610,7 @@ GraphBuilderCoreml::AddOperationForLstm(
 [[nodiscard]] base::expected<void, mojom::ErrorPtr>
 GraphBuilderCoreml::AddOperationForLstm(
     const mojom::Lstm& operation,
-    CoreML::Specification::MILSpec::Block& block) {
+    std::vector<CoreML::Specification::MILSpec::Operation>& block) {
   return AddOperationForLstm(
       operation.input_operand_id, operation.weight_operand_id,
       operation.recurrent_weight_operand_id, operation.hidden_size,
@@ -4505,7 +4625,7 @@ GraphBuilderCoreml::AddOperationForLstm(
 [[nodiscard]] base::expected<void, mojom::ErrorPtr>
 GraphBuilderCoreml::AddOperationForLstmCell(
     const mojom::LstmCell& operation,
-    CoreML::Specification::MILSpec::Block& block) {
+    std::vector<CoreML::Specification::MILSpec::Operation>& block) {
   // CoreML only has 'lstm' operation. So treat it as a single step
   // lstm.
   const OperandInfo& input_operand_info =
@@ -4577,13 +4697,13 @@ GraphBuilderCoreml::AddOperationForMatmul(
     bool transpose_x,
     bool transpose_y,
     OperandId output_operand_id,
-    CoreML::Specification::MILSpec::Block& block) {
+    std::vector<CoreML::Specification::MILSpec::Operation>& block) {
   const OperandInfo& input_operand_info = GetOperandInfo(input_x_operand_id);
 
   CHECK(context_properties_.data_type_limits.matmul_input.data_types.Has(
       MILDataTypeToOperandType(input_operand_info.mil_data_type)));
 
-  CoreML::Specification::MILSpec::Operation* op = block.add_operations();
+  CoreML::Specification::MILSpec::Operation* op = &block.emplace_back();
   op->set_type(kOpMatmulTypeName);
   RETURN_IF_ERROR(SetInputFromOperand(*op->mutable_inputs(), kOpParamX,
                                       input_x_operand_id));
@@ -4605,7 +4725,7 @@ GraphBuilderCoreml::AddOperationForMatmul(
 [[nodiscard]] base::expected<void, mojom::ErrorPtr>
 GraphBuilderCoreml::AddOperationForMatmul(
     const mojom::Matmul& operation,
-    CoreML::Specification::MILSpec::Block& block) {
+    std::vector<CoreML::Specification::MILSpec::Operation>& block) {
   return AddOperationForMatmul(
       operation.a_operand_id, operation.b_operand_id, /*transpose_x=*/false,
       /*transpose_y=*/false, operation.output_operand_id, block);
@@ -4613,14 +4733,14 @@ GraphBuilderCoreml::AddOperationForMatmul(
 
 base::expected<void, mojom::ErrorPtr> GraphBuilderCoreml::AddOperationForPad(
     const mojom::Pad& operation,
-    CoreML::Specification::MILSpec::Block& block) {
+    std::vector<CoreML::Specification::MILSpec::Operation>& block) {
   const OperandInfo& input_operand_info =
       GetOperandInfo(operation.input_operand_id);
 
   CHECK(context_properties_.data_type_limits.pad_input.data_types.Has(
       MILDataTypeToOperandType(input_operand_info.mil_data_type)));
 
-  CoreML::Specification::MILSpec::Operation* op = block.add_operations();
+  CoreML::Specification::MILSpec::Operation* op = &block.emplace_back();
   op->set_type(kOpPadTypeName);
 
   RETURN_IF_ERROR(SetInputFromOperand(*op->mutable_inputs(), kOpParamX,
@@ -4683,7 +4803,7 @@ base::expected<void, mojom::ErrorPtr> GraphBuilderCoreml::AddOperationForPad(
 
 base::expected<void, mojom::ErrorPtr> GraphBuilderCoreml::AddOperationForPool2d(
     const mojom::Pool2d& operation,
-    CoreML::Specification::MILSpec::Block& block) {
+    std::vector<CoreML::Specification::MILSpec::Operation>& block) {
   const OperandInfo& input_operand_info =
       GetOperandInfo(operation.input_operand_id);
 
@@ -4719,13 +4839,14 @@ base::expected<void, mojom::ErrorPtr> GraphBuilderCoreml::AddOperationForPool2d(
 
   CHECK_EQ(input_operand_info.dimensions.size(), 4u);
 
-  int64_t height = static_cast<int64_t>(input_operand_info.dimensions[2]) -
-                   operation.window_dimensions->height +
+  int64_t input_height = input_operand_info.dimensions[2];
+  int64_t input_width = input_operand_info.dimensions[3];
+
+  int64_t height = input_height - operation.window_dimensions->height +
                    operation.padding->beginning->height +
                    operation.padding->ending->height;
 
-  int64_t width = static_cast<int64_t>(input_operand_info.dimensions[3]) -
-                  operation.window_dimensions->width +
+  int64_t width = input_width - operation.window_dimensions->width +
                   operation.padding->beginning->width +
                   operation.padding->ending->width;
   bool is_ceil = false;
@@ -4736,13 +4857,41 @@ base::expected<void, mojom::ErrorPtr> GraphBuilderCoreml::AddOperationForPool2d(
     const OperandInfo& output_operand =
         GetOperandInfo(operation.output_operand_id);
     CHECK_EQ(output_operand.dimensions.size(), 4u);
-    if (output_operand.dimensions[2] ==
+
+    int64_t output_height = output_operand.dimensions[2];
+    int64_t output_width = output_operand.dimensions[3];
+
+    if (output_height ==
             base::ClampCeil<uint32_t>(
                 static_cast<double>(height) / operation.strides->height + 1) &&
-        output_operand.dimensions[3] ==
+        output_width ==
             base::ClampCeil<uint32_t>(
                 static_cast<double>(width) / operation.strides->width + 1)) {
       is_ceil = true;
+
+      // https://apple.github.io/coremltools/source/coremltools.converters.mil.mil.ops.defs.html#coremltools.converters.mil.mil.ops.defs.iOS15.pool.avg_pool
+      // CoreML makes D_out[i] = D_out[i] - 1 when below conditions are met.
+      bool height_mismatch =
+          (output_height - 1) * operation.strides->height >=
+              input_height + operation.padding->beginning->height &&
+          (operation.padding->beginning->height +
+               operation.padding->ending->height >
+           0);
+
+      bool width_mismatch =
+          (output_width - 1) * operation.strides->width >=
+              input_width + operation.padding->beginning->width &&
+          (operation.padding->beginning->width +
+               operation.padding->ending->width >
+           0);
+      // TODO: crbug.com/501476566: Support ceil roundingType when output shape
+      // mismatches.
+      if (height_mismatch || width_mismatch) {
+        return NewNotSupportedError(
+            "Unsupported ceil roundingType for pooling, CoreML would drop the "
+            "last window resulting in a shape mismatch.");
+      }
+
       // TODO: crbug.com/334914466: Core ML requires padding to be symmetric if
       // `ceil_mode` is true.
       if (operation.padding->beginning->height !=
@@ -4759,7 +4908,7 @@ base::expected<void, mojom::ErrorPtr> GraphBuilderCoreml::AddOperationForPool2d(
   // CoreML supports 1D, 2D, and 3D pooling, but WebNN only supports 2D.
   static constexpr size_t kSpatialDimensions = 2u;
 
-  CoreML::Specification::MILSpec::Operation* op = block.add_operations();
+  CoreML::Specification::MILSpec::Operation* op = &block.emplace_back();
   switch (operation.kind) {
     case mojom::Pool2d::Kind::kAveragePool2d:
       op->set_type(kOpAvgPoolTypeName);
@@ -4809,7 +4958,7 @@ base::expected<void, mojom::ErrorPtr> GraphBuilderCoreml::AddOperationForPool2d(
 [[nodiscard]] base::expected<void, mojom::ErrorPtr>
 GraphBuilderCoreml::AddOperationForQuantizeLinear(
     const mojom::QuantizeLinear& operation,
-    CoreML::Specification::MILSpec::Block& block) {
+    std::vector<CoreML::Specification::MILSpec::Operation>& block) {
   const OperandInfo& input_operand_info =
       GetOperandInfo(operation.input_operand_id);
   const OperandInfo& zero_point_operand_info =
@@ -4829,8 +4978,7 @@ GraphBuilderCoreml::AddOperationForQuantizeLinear(
   CHECK(context_properties_.data_type_limits.quantize_linear_zero_point
             .data_types.Has(zero_point_operand_data_type));
 
-  if (zero_point_operand_data_type == OperandDataType::kInt32 ||
-      zero_point_operand_data_type == OperandDataType::kUint32) {
+  if (zero_point_operand_data_type == OperandDataType::kInt32) {
     return AddOperationForQuantizeLinearEmulate(operation, block);
   }
 
@@ -4872,7 +5020,7 @@ GraphBuilderCoreml::AddOperationForQuantizeLinear(
                                            input_operand_id, block));
   }
 
-  CoreML::Specification::MILSpec::Operation* op = block.add_operations();
+  CoreML::Specification::MILSpec::Operation* op = &block.emplace_back();
   op->set_type(kOpQuantizeLinearTypeName);
 
   static constexpr char kParamInput[] = "input";
@@ -4918,7 +5066,7 @@ GraphBuilderCoreml::AddOperationForQuantizeLinear(
 [[nodiscard]] base::expected<void, mojom::ErrorPtr>
 GraphBuilderCoreml::AddOperationForQuantizeLinearEmulate(
     const mojom::QuantizeLinear& operation,
-    CoreML::Specification::MILSpec::Block& block) {
+    std::vector<CoreML::Specification::MILSpec::Operation>& block) {
   const OperandInfo& input_operand_info =
       GetOperandInfo(operation.input_operand_id);
   const OperandInfo& scale_operand_info =
@@ -4926,44 +5074,65 @@ GraphBuilderCoreml::AddOperationForQuantizeLinearEmulate(
   const OperandInfo& zero_point_operand_info =
       GetOperandInfo(operation.zero_point_operand_id);
 
+  // Perform intermediate calculations in FLOAT32 to avoid precision loss and
+  // overflow when quantizing float16 inputs with int32 zero points.
+  OperandId input_operand_id = operation.input_operand_id;
   OperandId scale_operand_id = operation.scale_operand_id;
-  OperandId zero_point_operand_id = operation.zero_point_operand_id;
-  ASSIGN_OR_RETURN(
-      zero_point_operand_id,
-      GenerateInternalOperandInfo(scale_operand_info.mil_data_type,
-                                  zero_point_operand_info.dimensions));
+  if (input_operand_info.mil_data_type !=
+      CoreML::Specification::MILSpec::DataType::FLOAT32) {
+    ASSIGN_OR_RETURN(input_operand_id,
+                     GenerateInternalOperandInfo(
+                         CoreML::Specification::MILSpec::DataType::FLOAT32,
+                         input_operand_info.dimensions));
+    RETURN_IF_ERROR(AddOperationForCast(operation.input_operand_id,
+                                        input_operand_id, block));
+    ASSIGN_OR_RETURN(scale_operand_id,
+                     GenerateInternalOperandInfo(
+                         CoreML::Specification::MILSpec::DataType::FLOAT32,
+                         scale_operand_info.dimensions));
+    RETURN_IF_ERROR(AddOperationForCast(operation.scale_operand_id,
+                                        scale_operand_id, block));
+  }
+
+  ASSIGN_OR_RETURN(OperandId zero_point_operand_id,
+                   GenerateInternalOperandInfo(
+                       CoreML::Specification::MILSpec::DataType::FLOAT32,
+                       zero_point_operand_info.dimensions));
   RETURN_IF_ERROR(AddOperationForCast(operation.zero_point_operand_id,
                                       zero_point_operand_id, block));
 
-  ASSIGN_OR_RETURN(
-      auto result,
-      ExpandForBlockwise(operation.input_operand_id, scale_operand_id,
-                         zero_point_operand_id, block));
+  ASSIGN_OR_RETURN(auto result,
+                   ExpandForBlockwise(input_operand_id, scale_operand_id,
+                                      zero_point_operand_id, block));
 
   std::tie(scale_operand_id, zero_point_operand_id) = result;
 
   // `cast(clamp(round(input / scale) + zeroPoint, min, max))`.
   ASSIGN_OR_RETURN(OperandId input_div_scale,
-                   GenerateInternalOperandInfo(input_operand_info.mil_data_type,
-                                               input_operand_info.dimensions));
+                   GenerateInternalOperandInfo(
+                       CoreML::Specification::MILSpec::DataType::FLOAT32,
+                       input_operand_info.dimensions));
   RETURN_IF_ERROR(AddOperationForElementwiseBinary(
-      operation.input_operand_id, scale_operand_id, input_div_scale,
+      input_operand_id, scale_operand_id, input_div_scale,
       mojom::ElementWiseBinary::Kind::kDiv, block));
 
   ASSIGN_OR_RETURN(OperandId input_div_scale_rounded,
-                   GenerateInternalOperandInfo(input_operand_info.mil_data_type,
-                                               input_operand_info.dimensions));
+                   GenerateInternalOperandInfo(
+                       CoreML::Specification::MILSpec::DataType::FLOAT32,
+                       input_operand_info.dimensions));
   RETURN_IF_ERROR(
       AddOperationForRound(input_div_scale, input_div_scale_rounded, block));
   ASSIGN_OR_RETURN(OperandId plus_zero_point,
-                   GenerateInternalOperandInfo(input_operand_info.mil_data_type,
-                                               input_operand_info.dimensions));
+                   GenerateInternalOperandInfo(
+                       CoreML::Specification::MILSpec::DataType::FLOAT32,
+                       input_operand_info.dimensions));
   RETURN_IF_ERROR(AddOperationForElementwiseBinary(
       input_div_scale_rounded, zero_point_operand_id, plus_zero_point,
       mojom::ElementWiseBinary::Kind::kAdd, block));
   ASSIGN_OR_RETURN(OperandId result_clamped,
-                   GenerateInternalOperandInfo(input_operand_info.mil_data_type,
-                                               input_operand_info.dimensions));
+                   GenerateInternalOperandInfo(
+                       CoreML::Specification::MILSpec::DataType::FLOAT32,
+                       input_operand_info.dimensions));
   MLNumber min_value = webnn::MLNumber::NegativeInfinity();
   MLNumber max_value = webnn::MLNumber::Infinity();
   switch (MILDataTypeToOperandType(zero_point_operand_info.mil_data_type)) {
@@ -4988,13 +5157,6 @@ GraphBuilderCoreml::AddOperationForQuantizeLinearEmulate(
           webnn::MLNumber::FromInt64(std::numeric_limits<int32_t>::max());
       break;
     }
-    case OperandDataType::kUint32: {
-      min_value =
-          webnn::MLNumber::FromUint64(std::numeric_limits<uint32_t>::min());
-      max_value =
-          webnn::MLNumber::FromUint64(std::numeric_limits<uint32_t>::max());
-      break;
-    }
     default:
       NOTREACHED() << "Unsupported data type for quantizeLinear.";
   }
@@ -5006,7 +5168,7 @@ GraphBuilderCoreml::AddOperationForQuantizeLinearEmulate(
 
 base::expected<void, mojom::ErrorPtr> GraphBuilderCoreml::AddOperationForReduce(
     const mojom::Reduce& operation,
-    CoreML::Specification::MILSpec::Block& block) {
+    std::vector<CoreML::Specification::MILSpec::Operation>& block) {
   const OperandInfo& input_operand_info =
       GetOperandInfo(operation.input_operand_id);
   // Special handling for 0D reduction or empty axes, neither is supported by
@@ -5039,7 +5201,7 @@ base::expected<void, mojom::ErrorPtr> GraphBuilderCoreml::AddOperationForReduce(
             block);
     }
   }
-  CoreML::Specification::MILSpec::Operation* op = block.add_operations();
+  CoreML::Specification::MILSpec::Operation* op = &block.emplace_back();
 
   RETURN_IF_ERROR(SetInputFromOperand(*op->mutable_inputs(), kOpParamX,
                                       operation.input_operand_id));
@@ -5109,7 +5271,7 @@ base::expected<void, mojom::ErrorPtr> GraphBuilderCoreml::AddOperationForReduce(
 [[nodiscard]] base::expected<void, mojom::ErrorPtr>
 GraphBuilderCoreml::AddOperationForResample2d(
     const mojom::Resample2d& operation,
-    CoreML::Specification::MILSpec::Block& block) {
+    std::vector<CoreML::Specification::MILSpec::Operation>& block) {
   const OperandInfo& input_operand_info =
       GetOperandInfo(operation.input_operand_id);
 
@@ -5126,7 +5288,7 @@ GraphBuilderCoreml::AddOperationForResample2d(
   static constexpr char kOpParamScaleFactorWidth[] = "scale_factor_width";
   static constexpr char kParamAlignCorners[] = "align_corners";
 
-  CoreML::Specification::MILSpec::Operation& op = *block.add_operations();
+  CoreML::Specification::MILSpec::Operation& op = block.emplace_back();
   switch (operation.mode) {
     case mojom::Resample2d::InterpolationMode::kLinear:
       op.set_type(kOpUpsampleBilinearTypeName);
@@ -5178,7 +5340,7 @@ base::expected<void, mojom::ErrorPtr>
 GraphBuilderCoreml::AddOperationForReshape(
     OperandId input_operand_id,
     OperandId output_operand_id,
-    CoreML::Specification::MILSpec::Block& block) {
+    std::vector<CoreML::Specification::MILSpec::Operation>& block) {
   const OperandInfo& input_operand_info = GetOperandInfo(input_operand_id);
 
   CHECK(context_properties_.data_type_limits.reshape_input.data_types.Has(
@@ -5188,7 +5350,7 @@ GraphBuilderCoreml::AddOperationForReshape(
   CHECK(context_properties_.data_type_limits.reshape_input.ranks.Supports(
       output_operand_info.dimensions.size()));
 
-  CoreML::Specification::MILSpec::Operation* op = block.add_operations();
+  CoreML::Specification::MILSpec::Operation* op = &block.emplace_back();
   op->set_type(kOpReshapeTypeName);
   RETURN_IF_ERROR(
       SetInputFromOperand(*op->mutable_inputs(), kOpParamX, input_operand_id));
@@ -5205,7 +5367,7 @@ GraphBuilderCoreml::AddOperationForReshape(
 base::expected<void, mojom::ErrorPtr>
 GraphBuilderCoreml::AddOperationForReshape(
     const mojom::Reshape& operation,
-    CoreML::Specification::MILSpec::Block& block) {
+    std::vector<CoreML::Specification::MILSpec::Operation>& block) {
   return AddOperationForReshape(operation.input_operand_id,
                                 operation.output_operand_id, block);
 }
@@ -5213,13 +5375,13 @@ GraphBuilderCoreml::AddOperationForReshape(
 [[nodiscard]] base::expected<void, mojom::ErrorPtr>
 GraphBuilderCoreml::AddOperationForReverse(
     const mojom::Reverse& operation,
-    CoreML::Specification::MILSpec::Block& block) {
+    std::vector<CoreML::Specification::MILSpec::Operation>& block) {
   const OperandInfo& input_operand_info =
       GetOperandInfo(operation.input_operand_id);
   CHECK(context_properties_.data_type_limits.reverse_input.data_types.Has(
       MILDataTypeToOperandType(input_operand_info.mil_data_type)));
 
-  CoreML::Specification::MILSpec::Operation* op = block.add_operations();
+  CoreML::Specification::MILSpec::Operation* op = &block.emplace_back();
   op->set_type(kOpReverseTypeName);
 
   RETURN_IF_ERROR(SetInputFromOperand(*op->mutable_inputs(), kOpParamX,
@@ -5236,13 +5398,13 @@ GraphBuilderCoreml::AddOperationForReverse(
 GraphBuilderCoreml::AddOperationForRound(
     OperandId input_operand_id,
     OperandId output_operand_id,
-    CoreML::Specification::MILSpec::Block& block) {
+    std::vector<CoreML::Specification::MILSpec::Operation>& block) {
   const OperandInfo& input_operand_info = GetOperandInfo(input_operand_id);
 
   CHECK(DataTypeConstraint::kFloat16To32.Has(
       MILDataTypeToOperandType(input_operand_info.mil_data_type)));
 
-  CoreML::Specification::MILSpec::Operation* op = block.add_operations();
+  CoreML::Specification::MILSpec::Operation* op = &block.emplace_back();
   op->set_type(kOpRoundTypeName);
   RETURN_IF_ERROR(
       SetInputFromOperand(*op->mutable_inputs(), kOpParamX, input_operand_id));
@@ -5254,7 +5416,7 @@ GraphBuilderCoreml::AddOperationForRound(
 [[nodiscard]] base::expected<void, mojom::ErrorPtr>
 GraphBuilderCoreml::AddOperationForScatterElements(
     const mojom::ScatterElements& operation,
-    CoreML::Specification::MILSpec::Block& block) {
+    std::vector<CoreML::Specification::MILSpec::Operation>& block) {
   CHECK(context_properties_.data_type_limits.scatter_elements_input.data_types
             .Has(MILDataTypeToOperandType(
                 GetOperandInfo(operation.input_operand_id).mil_data_type)));
@@ -5265,7 +5427,7 @@ GraphBuilderCoreml::AddOperationForScatterElements(
             .Has(MILDataTypeToOperandType(
                 GetOperandInfo(operation.updates_operand_id).mil_data_type)));
 
-  CoreML::Specification::MILSpec::Operation* op = block.add_operations();
+  CoreML::Specification::MILSpec::Operation* op = &block.emplace_back();
   op->set_type(kOpScatterElementsTypeName);
   RETURN_IF_ERROR(SetInputFromOperand(*op->mutable_inputs(), kOpParamData,
                                       operation.input_operand_id));
@@ -5294,7 +5456,7 @@ GraphBuilderCoreml::AddOperationForScatterND(
     OperandId indices_operand_id,
     OperandId updates_operand_id,
     OperandId output_operand_id,
-    CoreML::Specification::MILSpec::Block& block) {
+    std::vector<CoreML::Specification::MILSpec::Operation>& block) {
   CHECK(context_properties_.data_type_limits.scatter_nd_input.data_types.Has(
       MILDataTypeToOperandType(
           GetOperandInfo(input_operand_id).mil_data_type)));
@@ -5305,7 +5467,7 @@ GraphBuilderCoreml::AddOperationForScatterND(
       MILDataTypeToOperandType(
           GetOperandInfo(updates_operand_id).mil_data_type)));
 
-  CoreML::Specification::MILSpec::Operation* op = block.add_operations();
+  CoreML::Specification::MILSpec::Operation* op = &block.emplace_back();
   op->set_type(kOpScatterNDTypeName);
   RETURN_IF_ERROR(SetInputFromOperand(*op->mutable_inputs(), kOpParamData,
                                       input_operand_id));
@@ -5329,7 +5491,7 @@ GraphBuilderCoreml::AddOperationForScatterND(
 [[nodiscard]] base::expected<void, mojom::ErrorPtr>
 GraphBuilderCoreml::AddOperationForScatterND(
     const mojom::ScatterND& operation,
-    CoreML::Specification::MILSpec::Block& block) {
+    std::vector<CoreML::Specification::MILSpec::Operation>& block) {
   return AddOperationForScatterND(
       operation.input_operand_id, operation.indices_operand_id,
       operation.updates_operand_id, operation.output_operand_id, block);
@@ -5342,12 +5504,12 @@ GraphBuilderCoreml::AddOperationForSlice(
     base::span<const int32_t> beginnings,
     base::span<const int32_t> endings,
     base::span<const int32_t> strides,
-    CoreML::Specification::MILSpec::Block& block) {
+    std::vector<CoreML::Specification::MILSpec::Operation>& block) {
   const OperandInfo& input_operand_info = GetOperandInfo(input_operand_id);
   CHECK(context_properties_.data_type_limits.slice_input.data_types.Has(
       MILDataTypeToOperandType(input_operand_info.mil_data_type)));
 
-  CoreML::Specification::MILSpec::Operation* op = block.add_operations();
+  CoreML::Specification::MILSpec::Operation* op = &block.emplace_back();
   op->set_type(kOpSliceTypeName);
   RETURN_IF_ERROR(
       SetInputFromOperand(*op->mutable_inputs(), kOpParamX, input_operand_id));
@@ -5369,7 +5531,7 @@ GraphBuilderCoreml::AddOperationForSlice(
 [[nodiscard]] base::expected<void, mojom::ErrorPtr>
 GraphBuilderCoreml::AddOperationForSlice(
     const mojom::Slice& operation,
-    CoreML::Specification::MILSpec::Block& block) {
+    std::vector<CoreML::Specification::MILSpec::Operation>& block) {
   base::FixedArray<int32_t> beginnings(operation.ranges.size());
   base::FixedArray<int32_t> endings(operation.ranges.size());
   base::FixedArray<int32_t> strides(operation.ranges.size());
@@ -5388,13 +5550,13 @@ GraphBuilderCoreml::AddOperationForSlice(
 [[nodiscard]] base::expected<void, mojom::ErrorPtr>
 GraphBuilderCoreml::AddOperationForSoftmax(
     const mojom::Softmax& operation,
-    CoreML::Specification::MILSpec::Block& block) {
+    std::vector<CoreML::Specification::MILSpec::Operation>& block) {
   const OperandInfo& input_operand_info =
       GetOperandInfo(operation.input_operand_id);
   CHECK(context_properties_.data_type_limits.softmax_input.data_types.Has(
       MILDataTypeToOperandType(input_operand_info.mil_data_type)));
 
-  CoreML::Specification::MILSpec::Operation* op = block.add_operations();
+  CoreML::Specification::MILSpec::Operation* op = &block.emplace_back();
   op->set_type(kOpSoftmaxTypeName);
 
   RETURN_IF_ERROR(SetInputFromOperand(*op->mutable_inputs(), kOpParamX,
@@ -5412,7 +5574,7 @@ GraphBuilderCoreml::AddOperationForSplit(
     OperandId input_operand_id,
     base::span<const OperandId> output_operand_ids,
     uint32_t axis,
-    CoreML::Specification::MILSpec::Block& block) {
+    std::vector<CoreML::Specification::MILSpec::Operation>& block) {
   if (output_operand_ids.size() == 1) {
     return AddUnaryOperation(kOpIdentityTypeName, input_operand_id,
                              output_operand_ids[0], block);
@@ -5421,7 +5583,7 @@ GraphBuilderCoreml::AddOperationForSplit(
   CHECK(context_properties_.data_type_limits.split_input.data_types.Has(
       MILDataTypeToOperandType(input_operand_info.mil_data_type)));
 
-  CoreML::Specification::MILSpec::Operation* op = block.add_operations();
+  CoreML::Specification::MILSpec::Operation* op = &block.emplace_back();
   op->set_type(kOpSplitTypeName);
   RETURN_IF_ERROR(
       SetInputFromOperand(*op->mutable_inputs(), kOpParamX, input_operand_id));
@@ -5446,7 +5608,7 @@ GraphBuilderCoreml::AddOperationForSplit(
 [[nodiscard]] base::expected<void, mojom::ErrorPtr>
 GraphBuilderCoreml::AddOperationForSplit(
     const mojom::Split& operation,
-    CoreML::Specification::MILSpec::Block& block) {
+    std::vector<CoreML::Specification::MILSpec::Operation>& block) {
   return AddOperationForSplit(operation.input_operand_id,
                               operation.output_operand_ids, operation.axis,
                               block);
@@ -5457,12 +5619,12 @@ GraphBuilderCoreml::AddOperationForTile(
     OperandId input_operand_id,
     OperandId output_operand_id,
     base::span<const int32_t> repetitions,
-    CoreML::Specification::MILSpec::Block& block) {
+    std::vector<CoreML::Specification::MILSpec::Operation>& block) {
   const OperandInfo& input_operand_info = GetOperandInfo(input_operand_id);
   CHECK(context_properties_.data_type_limits.tile_input.data_types.Has(
       MILDataTypeToOperandType(input_operand_info.mil_data_type)));
 
-  CoreML::Specification::MILSpec::Operation* op = block.add_operations();
+  CoreML::Specification::MILSpec::Operation* op = &block.emplace_back();
   op->set_type(kOpTileTypeName);
   RETURN_IF_ERROR(
       SetInputFromOperand(*op->mutable_inputs(), kOpParamX, input_operand_id));
@@ -5477,7 +5639,7 @@ GraphBuilderCoreml::AddOperationForTile(
 [[nodiscard]] base::expected<void, mojom::ErrorPtr>
 GraphBuilderCoreml::AddOperationForTile(
     const mojom::Tile& operation,
-    CoreML::Specification::MILSpec::Block& block) {
+    std::vector<CoreML::Specification::MILSpec::Operation>& block) {
   return AddOperationForTile(operation.input_operand_id,
                              operation.output_operand_id,
                              Ui32ToI32(operation.repetitions), block);
@@ -5488,18 +5650,25 @@ GraphBuilderCoreml::AddOperationForTranspose(
     OperandId input_operand_id,
     OperandId output_operand_id,
     base::span<const uint32_t> permutation,
-    CoreML::Specification::MILSpec::Block& block) {
+    std::vector<CoreML::Specification::MILSpec::Operation>& block) {
   const OperandInfo& input_operand_info = GetOperandInfo(input_operand_id);
 
   CHECK(context_properties_.data_type_limits.transpose_input.data_types.Has(
       MILDataTypeToOperandType(input_operand_info.mil_data_type)));
 
-  if (input_operand_info.dimensions.size() <= 1) {
+  bool is_identity_permutation = true;
+  for (size_t i = 0; i < permutation.size(); ++i) {
+    if (permutation[i] != i) {
+      is_identity_permutation = false;
+      break;
+    }
+  }
+  if (is_identity_permutation) {
     return AddUnaryOperation(kOpIdentityTypeName, input_operand_id,
                              output_operand_id, block);
   }
 
-  CoreML::Specification::MILSpec::Operation* op = block.add_operations();
+  CoreML::Specification::MILSpec::Operation* op = &block.emplace_back();
   op->set_type(kOpTransposeTypeName);
   RETURN_IF_ERROR(
       SetInputFromOperand(*op->mutable_inputs(), kOpParamX, input_operand_id));
@@ -5518,7 +5687,7 @@ GraphBuilderCoreml::AddOperationForTranspose(
 [[nodiscard]] base::expected<void, mojom::ErrorPtr>
 GraphBuilderCoreml::AddOperationForTranspose(
     const mojom::Transpose& operation,
-    CoreML::Specification::MILSpec::Block& block) {
+    std::vector<CoreML::Specification::MILSpec::Operation>& block) {
   return AddOperationForTranspose(operation.input_operand_id,
                                   operation.output_operand_id,
                                   operation.permutation, block);
@@ -5527,7 +5696,7 @@ GraphBuilderCoreml::AddOperationForTranspose(
 [[nodiscard]] base::expected<void, mojom::ErrorPtr>
 GraphBuilderCoreml::AddOperationForPrelu(
     const mojom::Prelu& operation,
-    CoreML::Specification::MILSpec::Block& block) {
+    std::vector<CoreML::Specification::MILSpec::Operation>& block) {
   const OperandInfo& input_operand_info =
       GetOperandInfo(operation.input_operand_id);
 
@@ -5538,9 +5707,11 @@ GraphBuilderCoreml::AddOperationForPrelu(
   CHECK_EQ(input_operand_info.mil_data_type,
            GetOperandInfo(operation.slope_operand_id).mil_data_type);
 
+  // A slope which out-ranks the input broadcasts the output beyond the input
+  // shape, which the CoreML prelu below cannot express.
   if (input_operand_info.dimensions.size() != 4u ||
       !constant_operands_->contains(operation.slope_operand_id) ||
-      slope_shape.size() < 3u) {
+      slope_shape.size() < 3u || slope_shape.size() > 4u) {
     return AddOperationForPreluEmulate(operation, block);
   }
 
@@ -5559,7 +5730,7 @@ GraphBuilderCoreml::AddOperationForPrelu(
     }
   }
 
-  CoreML::Specification::MILSpec::Operation* op = block.add_operations();
+  CoreML::Specification::MILSpec::Operation* op = &block.emplace_back();
   op->set_type(kOpPreluTypeName);
 
   RETURN_IF_ERROR(SetInputFromOperand(*op->mutable_inputs(), kOpParamX,
@@ -5576,7 +5747,7 @@ GraphBuilderCoreml::AddOperationForPrelu(
 [[nodiscard]] base::expected<void, mojom::ErrorPtr>
 GraphBuilderCoreml::AddOperationForPreluEmulate(
     const mojom::Prelu& operation,
-    CoreML::Specification::MILSpec::Block& block) {
+    std::vector<CoreML::Specification::MILSpec::Operation>& block) {
   const OperandInfo& input_operand_info =
       GetOperandInfo(operation.input_operand_id);
 
@@ -5597,9 +5768,11 @@ GraphBuilderCoreml::AddOperationForPreluEmulate(
       CreateFloatValue(input_operand_info.mil_data_type, 0.0f), min_result,
       mojom::ElementWiseBinary::Kind::kMin, block));
 
+  const OperandInfo& output_operand_info =
+      GetOperandInfo(operation.output_operand_id);
   ASSIGN_OR_RETURN(OperandId mul_slope,
                    GenerateInternalOperandInfo(input_operand_info.mil_data_type,
-                                               input_operand_info.dimensions));
+                                               output_operand_info.dimensions));
   RETURN_IF_ERROR(AddOperationForElementwiseBinary(
       min_result, operation.slope_operand_id, mul_slope,
       mojom::ElementWiseBinary::Kind::kMul, block));
@@ -5611,7 +5784,7 @@ GraphBuilderCoreml::AddOperationForPreluEmulate(
 
 base::expected<void, mojom::ErrorPtr> GraphBuilderCoreml::AddOperationForWhere(
     const mojom::Where& operation,
-    CoreML::Specification::MILSpec::Block& block) {
+    std::vector<CoreML::Specification::MILSpec::Operation>& block) {
   const OperandInfo& true_operand_info =
       GetOperandInfo(operation.true_value_operand_id);
   const OperandInfo& false_operand_info =
@@ -5633,32 +5806,177 @@ base::expected<void, mojom::ErrorPtr> GraphBuilderCoreml::AddOperationForWhere(
   RETURN_IF_ERROR(AddOperationForCast(operation.condition_operand_id,
                                       bool_condition_operand_id, block));
 
-  CoreML::Specification::MILSpec::Operation* op = block.add_operations();
+  return AddOperationForWhere(
+      bool_condition_operand_id, operation.true_value_operand_id,
+      operation.false_value_operand_id, operation.output_operand_id, block);
+}
+
+base::expected<void, mojom::ErrorPtr> GraphBuilderCoreml::AddOperationForWhere(
+    OperandId condition_operand_id,
+    OperandId true_value_operand_id,
+    OperandId false_value_operand_id,
+    OperandId output_operand_id,
+    std::vector<CoreML::Specification::MILSpec::Operation>& block) {
+  CoreML::Specification::MILSpec::Operation* op = &block.emplace_back();
   op->set_type(kOpWhereTypeName);
 
   constexpr char kParamA[] = "a";
   constexpr char kParamB[] = "b";
   constexpr char kParamCond[] = "cond";
   RETURN_IF_ERROR(SetInputFromOperand(*op->mutable_inputs(), kParamA,
-                                      operation.true_value_operand_id));
+                                      true_value_operand_id));
   RETURN_IF_ERROR(SetInputFromOperand(*op->mutable_inputs(), kParamB,
-                                      operation.false_value_operand_id));
+                                      false_value_operand_id));
   RETURN_IF_ERROR(SetInputFromOperand(*op->mutable_inputs(), kParamCond,
-                                      bool_condition_operand_id));
+                                      condition_operand_id));
 
-  PopulateNamedValueType(operation.output_operand_id, *op->add_outputs());
+  PopulateNamedValueType(output_operand_id, *op->add_outputs());
   return base::ok();
+}
+
+base::expected<OperandId, mojom::ErrorPtr> GraphBuilderCoreml::SanitizeIndices(
+    OperandId input_operand_id,
+    OperandId indices_operand_id,
+    std::optional<uint32_t> axis,
+    std::vector<CoreML::Specification::MILSpec::Operation>& block) {
+  const OperandInfo& input_operand_info = GetOperandInfo(input_operand_id);
+  const OperandInfo& indices_operand_info = GetOperandInfo(indices_operand_id);
+
+  if (indices_operand_info.mil_data_type !=
+      CoreML::Specification::MILSpec::DataType::INT32) {
+    ASSIGN_OR_RETURN(indices_operand_id,
+                     GenerateInternalOperandInfo(
+                         CoreML::Specification::MILSpec::DataType::INT32,
+                         indices_operand_info.dimensions));
+    RETURN_IF_ERROR(
+        AddOperationForCast(indices_operand_id, indices_operand_id, block));
+  }
+
+  if (axis) {
+    // Gather or GatherElements case.
+    uint32_t axis_dim = input_operand_info.dimensions[*axis];
+    return SanitizeIndicesForDim(indices_operand_id, axis_dim,
+                                 indices_operand_info.dimensions, block);
+  } else {
+    // GatherND case.
+    uint32_t indices_nd = indices_operand_info.dimensions.back();
+    if (indices_nd == 1) {
+      uint32_t axis_dim = input_operand_info.dimensions[0];
+      return SanitizeIndicesForDim(indices_operand_id, axis_dim,
+                                   indices_operand_info.dimensions, block);
+    } else {
+      // indices_nd > 1 case.
+      size_t indices_rank = indices_operand_info.dimensions.size();
+      std::vector<uint32_t> split_dims = indices_operand_info.dimensions;
+      split_dims.back() = 1;
+
+      std::vector<OperandId> split_output_ids(indices_nd);
+      for (uint32_t k = 0; k < indices_nd; ++k) {
+        ASSIGN_OR_RETURN(
+            split_output_ids[k],
+            GenerateInternalOperandInfo(
+                CoreML::Specification::MILSpec::DataType::INT32, split_dims));
+      }
+
+      RETURN_IF_ERROR(AddOperationForSplit(
+          indices_operand_id, split_output_ids,
+          base::checked_cast<uint32_t>(indices_rank - 1), block));
+
+      std::vector<OperandId> sanitized_split_ids(indices_nd);
+      for (uint32_t k = 0; k < indices_nd; ++k) {
+        uint32_t axis_dim = input_operand_info.dimensions[k];
+        ASSIGN_OR_RETURN(sanitized_split_ids[k],
+                         SanitizeIndicesForDim(split_output_ids[k], axis_dim,
+                                               split_dims, block));
+      }
+
+      ASSIGN_OR_RETURN(OperandId sanitized_indices_operand_id,
+                       GenerateInternalOperandInfo(
+                           CoreML::Specification::MILSpec::DataType::INT32,
+                           indices_operand_info.dimensions));
+      RETURN_IF_ERROR(AddOperationForConcat(
+          sanitized_split_ids, sanitized_indices_operand_id,
+          base::checked_cast<uint32_t>(indices_rank - 1), block));
+
+      return sanitized_indices_operand_id;
+    }
+  }
+}
+
+base::expected<OperandId, mojom::ErrorPtr>
+GraphBuilderCoreml::SanitizeIndicesForDim(
+    OperandId indices_operand_id,
+    uint32_t axis_dim,
+    base::span<const uint32_t> dimensions,
+    std::vector<CoreML::Specification::MILSpec::Operation>& block) {
+  // Shift negative indices to positive:
+  // indices = where(indices < 0, indices + dim, indices)
+  // after clamping to [-dim, dim - 1] to avoid overflow.
+  CoreML::Specification::MILSpec::Value zero_value =
+      CreateScalarImmediateValue<int32_t>(0);
+  CoreML::Specification::MILSpec::Value max_value =
+      CreateScalarImmediateValue<int32_t>(
+          base::checked_cast<int32_t>(axis_dim - 1));
+  CoreML::Specification::MILSpec::Value min_value =
+      CreateScalarImmediateValue<int32_t>(
+          -base::checked_cast<int32_t>(axis_dim));
+  CoreML::Specification::MILSpec::Value dim_value =
+      CreateScalarImmediateValue<int32_t>(
+          base::checked_cast<int32_t>(axis_dim));
+
+  ASSIGN_OR_RETURN(
+      OperandId clamped_neg_indices_id,
+      GenerateInternalOperandInfo(
+          CoreML::Specification::MILSpec::DataType::INT32, dimensions));
+  RETURN_IF_ERROR(AddOperationForElementwiseBinary(
+      indices_operand_id, min_value, clamped_neg_indices_id,
+      mojom::ElementWiseBinary::Kind::kMax, block));
+
+  ASSIGN_OR_RETURN(
+      OperandId clamped_pos_indices_id,
+      GenerateInternalOperandInfo(
+          CoreML::Specification::MILSpec::DataType::INT32, dimensions));
+  RETURN_IF_ERROR(AddOperationForElementwiseBinary(
+      clamped_neg_indices_id, max_value, clamped_pos_indices_id,
+      mojom::ElementWiseBinary::Kind::kMin, block));
+
+  ASSIGN_OR_RETURN(
+      OperandId is_negative_id,
+      GenerateInternalOperandInfo(
+          CoreML::Specification::MILSpec::DataType::BOOL, dimensions));
+  RETURN_IF_ERROR(AddOperationForElementwiseBinary(
+      clamped_pos_indices_id, zero_value, is_negative_id,
+      mojom::ElementWiseBinary::Kind::kLesser, block));
+
+  ASSIGN_OR_RETURN(
+      OperandId indices_plus_dim_id,
+      GenerateInternalOperandInfo(
+          CoreML::Specification::MILSpec::DataType::INT32, dimensions));
+  RETURN_IF_ERROR(AddOperationForElementwiseBinary(
+      clamped_pos_indices_id, dim_value, indices_plus_dim_id,
+      mojom::ElementWiseBinary::Kind::kAdd, block));
+
+  ASSIGN_OR_RETURN(
+      OperandId sanitized_indices_operand_id,
+      GenerateInternalOperandInfo(
+          CoreML::Specification::MILSpec::DataType::INT32, dimensions));
+
+  RETURN_IF_ERROR(AddOperationForWhere(is_negative_id, indices_plus_dim_id,
+                                       clamped_pos_indices_id,
+                                       sanitized_indices_operand_id, block));
+
+  return sanitized_indices_operand_id;
 }
 
 base::expected<void, mojom::ErrorPtr>
 GraphBuilderCoreml::AddOperationForTriangular(
     const mojom::Triangular& operation,
-    CoreML::Specification::MILSpec::Block& block) {
+    std::vector<CoreML::Specification::MILSpec::Operation>& block) {
   CHECK(context_properties_.data_type_limits.triangular_input.data_types.Has(
       MILDataTypeToOperandType(
           GetOperandInfo(operation.input_operand_id).mil_data_type)));
 
-  CoreML::Specification::MILSpec::Operation* op = block.add_operations();
+  CoreML::Specification::MILSpec::Operation* op = &block.emplace_back();
   op->set_type(kOpTriangularTypeName);
   RETURN_IF_ERROR(SetInputFromOperand(*op->mutable_inputs(), kOpParamX,
                                       operation.input_operand_id));
@@ -5842,14 +6160,16 @@ std::string GraphBuilderCoreml::GetCoreMLNameFromOperand(OperandId operand_id) {
   switch (operand.kind) {
     case mojom::Operand::Kind::kInput:
       CHECK(operand.name.has_value());
-      return GetCoreMLNameFromInput(operand.name.value(), operand_id);
+      return GetCoreMLNameFromInput(operand.name.value(), operand_id,
+                                    operand.descriptor.Rank() == 0);
     case mojom::Operand::Kind::kConstant:
       return base::JoinString({kIntermediateOperandPrefix,
                                base::NumberToString(operand_id.value())},
                               kStringSeparator);
     case mojom::Operand::Kind::kOutput:
       if (operand.name.has_value()) {
-        return GetCoreMLNameFromOutput(operand.name.value(), operand_id);
+        return GetCoreMLNameFromOutput(operand.name.value(), operand_id,
+                                       operand.descriptor.Rank() == 0);
       } else {
         // Intermediate outputs don't have names so use operand_id instead.
         return base::JoinString({kIntermediateOperandPrefix,
@@ -5865,14 +6185,12 @@ GraphBuilderCoreml::SetInputFromOperand(
                           CoreML::Specification::MILSpec::Argument>& inputs,
     std::string_view key,
     OperandId operand_id) {
-  // Non-constant operands should already have an entity in the model.
-  if (!constant_operands_->contains(operand_id)) {
-    inputs[key].add_arguments()->set_name(
-        GetOperandInfo(operand_id).coreml_name);
-    return base::ok();
+  if (constant_operands_->contains(operand_id) &&
+      added_constants_.insert(operand_id).second) {
+    RETURN_IF_ERROR(AddConstant(operand_id));
   }
-
-  return SetInputFromConstantOperand(inputs, key, operand_id);
+  inputs[key].add_arguments()->set_name(GetOperandInfo(operand_id).coreml_name);
+  return base::ok();
 }
 
 [[nodiscard]] base::expected<void, mojom::ErrorPtr>
@@ -6041,7 +6359,7 @@ base::expected<OperandId, mojom::ErrorPtr>
 GraphBuilderCoreml::SliceFirstDimension(
     OperandId input_operand_id,
     int32_t index,
-    CoreML::Specification::MILSpec::Block& block) {
+    std::vector<CoreML::Specification::MILSpec::Operation>& block) {
   const OperandInfo& input_operand_info = GetOperandInfo(input_operand_id);
   std::vector<uint32_t> sliced_dimensions(input_operand_info.dimensions);
   std::vector<uint32_t> endings(input_operand_info.dimensions);
@@ -6071,7 +6389,7 @@ base::expected<void, mojom::ErrorPtr> GraphBuilderCoreml::SplitAndSqueeze(
     OperandId input_operand_id,
     base::span<OperandId> output_operand_ids,
     int32_t axis,
-    CoreML::Specification::MILSpec::Block& block) {
+    std::vector<CoreML::Specification::MILSpec::Operation>& block) {
   const OperandInfo& input_operand_info = GetOperandInfo(input_operand_id);
   uint32_t num_of_split = output_operand_ids.size();
   CHECK_EQ(output_operand_ids.size(), input_operand_info.dimensions[axis]);

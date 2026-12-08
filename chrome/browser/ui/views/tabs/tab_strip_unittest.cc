@@ -7,48 +7,41 @@
 #include <memory>
 #include <string>
 
-#include "base/feature_list.h"
 #include "base/functional/bind.h"
 #include "base/memory/raw_ptr.h"
 #include "base/test/bind.h"
 #include "base/test/scoped_feature_list.h"
-#include "base/test/task_environment.h"
-#include "base/timer/timer.h"
-#include "chrome/browser/ui/browser_window/test/mock_browser_window_interface.h"
 #include "chrome/browser/ui/layout_constants.h"
 #include "chrome/browser/ui/tabs/features.h"
 #include "chrome/browser/ui/tabs/tab_data.h"
+#include "chrome/browser/ui/tabs/tab_enums.h"
 #include "chrome/browser/ui/tabs/tab_style.h"
-#include "chrome/browser/ui/ui_features.h"
-#include "chrome/browser/ui/views/frame/browser_root_view.h"
 #include "chrome/browser/ui/views/tabs/fake_base_tab_strip_controller.h"
+#include "chrome/browser/ui/views/tabs/hovercard/tab_hover_card_controller.h"
+#include "chrome/browser/ui/views/tabs/shared/tab_strip_observer.h"
+#include "chrome/browser/ui/views/tabs/shared/tab_strip_types.h"
 #include "chrome/browser/ui/views/tabs/tab.h"
 #include "chrome/browser/ui/views/tabs/tab/tab_icon.h"
+#include "chrome/browser/ui/views/tabs/tab/tab_title.h"
 #include "chrome/browser/ui/views/tabs/tab_group_header.h"
 #include "chrome/browser/ui/views/tabs/tab_group_highlight.h"
 #include "chrome/browser/ui/views/tabs/tab_group_underline.h"
 #include "chrome/browser/ui/views/tabs/tab_group_views.h"
-#include "chrome/browser/ui/views/tabs/tab_hover_card_controller.h"
 #include "chrome/browser/ui/views/tabs/tab_strip_controller.h"
-#include "chrome/browser/ui/views/tabs/tab_strip_observer.h"
-#include "chrome/browser/ui/views/tabs/tab_strip_types.h"
 #include "chrome/browser/ui/views/tabs/tab_style_views.h"
-#include "chrome/test/base/testing_profile.h"
 #include "chrome/test/views/chrome_views_test_base.h"
-#include "components/data_sharing/public/features.h"
-#include "components/saved_tab_groups/public/features.h"
 #include "components/tab_groups/tab_group_id.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
+#include "ui/accessibility/platform/assistive_tech.h"
+#include "ui/accessibility/platform/ax_platform.h"
 #include "ui/base/pointer/touch_ui_controller.h"
-#include "ui/base/ui_base_features.h"
 #include "ui/events/base_event_utils.h"
 #include "ui/gfx/animation/animation_test_api.h"
 #include "ui/gfx/canvas.h"
 #include "ui/gfx/geometry/rect_conversions.h"
 #include "ui/gfx/geometry/skia_conversions.h"
 #include "ui/views/accessibility/view_accessibility.h"
-#include "ui/views/controls/label.h"
 #include "ui/views/layout/flex_layout.h"
 #include "ui/views/test/ax_event_counter.h"
 #include "ui/views/test/views_test_utils.h"
@@ -111,7 +104,9 @@ class TabStripTestBase : public ChromeViewsTestBase {
   explicit TabStripTestBase(bool touch_ui)
       : touch_ui_scoper_(touch_ui),
         animation_mode_reset_(gfx::AnimationTestApi::SetRichAnimationRenderMode(
-            gfx::Animation::RichAnimationRenderMode::FORCE_ENABLED)) {}
+            gfx::Animation::RichAnimationRenderMode::FORCE_ENABLED)) {
+    scoped_feature_list_.InitAndDisableFeature(tabs::kTabStripUnification);
+  }
   TabStripTestBase(const TabStripTestBase&) = delete;
   TabStripTestBase& operator=(const TabStripTestBase&) = delete;
   ~TabStripTestBase() override = default;
@@ -152,7 +147,7 @@ class TabStripTestBase : public ChromeViewsTestBase {
 
     // Prevent hover cards from appearing when the mouse is over the tab. Tests
     // don't typically account for this possibly, so it can cause unrelated
-    // tests to fail due to tab data not being set. See crbug.com/1050012.
+    // tests to fail due to tab data not being set. See crbug.com/40672885.
     Tab::SetShowHoverCardOnMouseHoverForTesting(false);
   }
 
@@ -246,6 +241,11 @@ TEST_P(TabStripTest, GetModelCount) {
 }
 
 TEST_P(TabStripTest, AccessibilityEvents) {
+  // By default no assistive technology needs the synthetic selection event that
+  // is fired on window activation, so make sure none is active.
+  ui::AXPlatform::GetInstance().NotifyAssistiveTechChanged(
+      ui::AssistiveTech::kNone);
+
   views::test::AXEventCounter ax_counter(views::AXUpdateNotifier::Get());
 
   controller_->AddTab(0, TabActive::kInactive);
@@ -271,12 +271,61 @@ TEST_P(TabStripTest, AccessibilityEvents) {
   EXPECT_TRUE(node_data.GetBoolAttribute(ax::mojom::BoolAttribute::kSelected));
   EXPECT_EQ(2, ax_counter.GetCount(ax::mojom::Event::kSelection));
 
-  // When activating widget, refire selection event on tab.
+  // Without an assistive technology that needs it, activating the widget does
+  // not refire a selection event on the active tab. See crbug.com/505781387.
   widget_->OnNativeWidgetActivationChanged(true);
   node_data = ui::AXNodeData();
   tab->GetViewAccessibility().GetAccessibleNodeData(&node_data);
   EXPECT_TRUE(node_data.GetBoolAttribute(ax::mojom::BoolAttribute::kSelected));
-  EXPECT_EQ(3, ax_counter.GetCount(ax::mojom::Event::kSelection));
+  EXPECT_EQ(2, ax_counter.GetCount(ax::mojom::Event::kSelection));
+}
+
+TEST_P(TabStripTest, WindowActivationRefiresSelectionForOldJaws) {
+  // Simulate an older JAWS that still relies on the synthetic selection event
+  // fired on window activation to restore per-tab settings. See
+  // crbug.com/505781387.
+  ui::AXPlatform::GetInstance().NotifyAssistiveTechChanged(
+      ui::AssistiveTech::kJaws);
+  ui::AXPlatform::GetInstance().SetJawsNeedsTabSelectionEvent(true);
+
+  views::test::AXEventCounter ax_counter(views::AXUpdateNotifier::Get());
+  controller_->AddTab(0, TabActive::kInactive);
+  controller_->AddTab(1, TabActive::kActive);
+  EXPECT_EQ(1, ax_counter.GetCount(ax::mojom::Event::kSelection));
+
+  // The widget must be deactivated before it can be reactivated.
+  widget_->OnNativeWidgetActivationChanged(false);
+  EXPECT_EQ(1, ax_counter.GetCount(ax::mojom::Event::kSelection));
+
+  // Reactivating the widget refires a selection event on the active tab.
+  widget_->OnNativeWidgetActivationChanged(true);
+  EXPECT_EQ(2, ax_counter.GetCount(ax::mojom::Event::kSelection));
+
+  ui::AXPlatform::GetInstance().NotifyAssistiveTechChanged(
+      ui::AssistiveTech::kNone);
+  ui::AXPlatform::GetInstance().SetJawsNeedsTabSelectionEvent(false);
+}
+
+TEST_P(TabStripTest, WindowActivationDoesNotRefireSelectionForNewJaws) {
+  // Newer JAWS versions detect the active tab on their own, so no synthetic
+  // selection event should be fired on window activation. See
+  // crbug.com/505781387.
+  ui::AXPlatform::GetInstance().NotifyAssistiveTechChanged(
+      ui::AssistiveTech::kJaws);
+  ui::AXPlatform::GetInstance().SetJawsNeedsTabSelectionEvent(false);
+
+  views::test::AXEventCounter ax_counter(views::AXUpdateNotifier::Get());
+  controller_->AddTab(0, TabActive::kInactive);
+  controller_->AddTab(1, TabActive::kActive);
+  EXPECT_EQ(1, ax_counter.GetCount(ax::mojom::Event::kSelection));
+
+  widget_->OnNativeWidgetActivationChanged(false);
+  widget_->OnNativeWidgetActivationChanged(true);
+  EXPECT_EQ(1, ax_counter.GetCount(ax::mojom::Event::kSelection));
+
+  ui::AXPlatform::GetInstance().NotifyAssistiveTechChanged(
+      ui::AssistiveTech::kNone);
+  ui::AXPlatform::GetInstance().SetJawsNeedsTabSelectionEvent(false);
 }
 
 TEST_P(TabStripTest, IsValidModelIndex) {
@@ -347,6 +396,7 @@ TEST_P(TabStripTest, TabCloseButtonVisibility) {
   controller_->AddTab(1, TabActive::kActive);
   controller_->AddTab(2, TabActive::kInactive);
   ASSERT_EQ(3, tab_strip_->GetTabCount());
+  CompleteAnimationAndLayout();
 
   Tab* tab0 = tab_strip_->tab_at(0);
   ASSERT_FALSE(tab0->IsActive());
@@ -362,9 +412,10 @@ TEST_P(TabStripTest, TabCloseButtonVisibility) {
 
   // Shrink the tab sizes by adding more tabs.
   // An inactive tab added to the tabstrip, now each tab size is not
-  // big enough to accomodate 3 icons, so it should not show its
+  // big enough to accommodate 3 icons, so it should not show its
   // tab close button.
   controller_->AddTab(3, TabActive::kInactive);
+  CompleteAnimationAndLayout();
   Tab* tab3 = tab_strip_->tab_at(3);
   EXPECT_FALSE(tab3->showing_close_button_);
 
@@ -380,6 +431,7 @@ TEST_P(TabStripTest, TabCloseButtonVisibility) {
   // An active tab added to the tabstrip should show its tab close
   // button.
   controller_->AddTab(4, TabActive::kActive);
+  CompleteAnimationAndLayout();
   Tab* tab4 = tab_strip_->tab_at(4);
   ASSERT_TRUE(tab4->IsActive());
   EXPECT_TRUE(tab4->showing_close_button_);
@@ -392,6 +444,7 @@ TEST_P(TabStripTest, TabCloseButtonVisibility) {
   // tab close button hidden and the newly-active tab should show
   // its tab close button.
   tab_strip_->SelectTab(tab2, dummy_event_);
+  CompleteAnimationAndLayout();
   ASSERT_FALSE(tab4->IsActive());
   ASSERT_TRUE(tab2->IsActive());
   EXPECT_FALSE(tab0->showing_close_button_);
@@ -413,7 +466,7 @@ TEST_P(TabStripTest, TabCloseButtonVisibility) {
 }
 
 // The active tab should always be at least as wide as its minimum width.
-// http://crbug.com/587688
+// http://crbug.com/40457423
 TEST_P(TabStripTest, ActiveTabWidthWhenTabsAreTiny) {
   // The bug was caused when it's animating. Therefore we should make widget
   // visible so that animation can be triggered.
@@ -449,7 +502,7 @@ TEST_P(TabStripTest, ActiveTabWidthWhenTabsAreTiny) {
 }
 
 // Inactive tabs shouldn't shrink during mouse-based tab closure.
-// http://crbug.com/850190
+// http://crbug.com/40579617
 TEST_P(TabStripTest, InactiveTabWidthWhenTabsAreTiny) {
   SetMaxTabStripWidth(200);
 
@@ -482,7 +535,7 @@ TEST_P(TabStripTest, InactiveTabWidthWhenTabsAreTiny) {
 }
 
 // When dragged tabs are moving back to their position, changes to ideal bounds
-// should be respected. http://crbug.com/848016
+// should be respected. http://crbug.com/40578598
 TEST_P(TabStripTest, ResetBoundsForDraggedTabs) {
   SetMaxTabStripWidth(200);
 
@@ -534,7 +587,7 @@ TEST_P(TabStripTest, TabNeedsAttentionBlocked) {
   // Block tab1.
   tabs::TabData data;
   data.blocked = true;
-  tab1->SetData(data);
+  tab1->SetDataForTesting(data);
 
   EXPECT_FALSE(IsShowingAttentionIndicator(tab1));
   controller_->SelectTab(0, dummy_event_);
@@ -553,7 +606,7 @@ TEST_P(TabStripTest, TabNeedsAttentionGeneric) {
   // Set needs attention.
   tabs::TabData data;
   data.needs_attention = true;
-  tab1->SetData(data);
+  tab1->SetDataForTesting(data);
 
   EXPECT_TRUE(IsShowingAttentionIndicator(tab1));
   controller_->SelectTab(0, dummy_event_);
@@ -583,7 +636,7 @@ TEST_P(TabStripTest, EventsOnClosingTab) {
   EXPECT_TRUE(second_tab->closing());
 }
 
-// TODO (crbug.com/1520595): Disabled for now due to test failing when CR2023
+// TODO (crbug.com/41493572): Disabled for now due to test failing when CR2023
 // enabled.
 TEST_P(TabStripTest, DISABLED_ChangingLayoutTypeResizesTabs) {
   SetMaxTabStripWidth(1000);
@@ -609,7 +662,7 @@ TEST_P(TabStripTest, DISABLED_ChangingLayoutTypeResizesTabs) {
 // the first tab in a group was animating closed, attempting to close the next
 // tab could result in a crash. This was due to TabStripLayoutHelper mistakenly
 // mapping the next tab's model index to the closing tab's slot. See
-// https://crbug.com/1138748 for a related crash.
+// https://crbug.com/40725628 for a related crash.
 TEST_P(TabStripTest, CloseTabInGroupWhilePreviousTabAnimatingClosed) {
   controller_->AddTab(0, TabActive::kActive);
   controller_->AddTab(1, TabActive::kInactive);
@@ -663,39 +716,43 @@ TEST_P(TabStripTest, HeaderOnCollapseChangeAccessibilityProperties) {
   controller_->MoveTabIntoGroup(0, group);
   CompleteAnimationAndLayout();
 
+  TabGroupHeader* header = tab_strip_->group_header(group.value());
   ASSERT_FALSE(controller_->IsGroupCollapsed(group.value()));
-  EXPECT_TRUE(tab_strip_->group_header(group.value())->GetVisible());
+  EXPECT_TRUE(header->GetVisible());
 
-  // Initially the tab group is expanded
-  ui::AXNodeData node_data;
-  tab_strip_->group_header(group.value())
-      ->GetViewAccessibility()
-      .GetAccessibleNodeData(&node_data);
-  EXPECT_TRUE(node_data.HasState(ax::mojom::State::kExpanded));
-  EXPECT_FALSE(node_data.HasState(ax::mojom::State::kCollapsed));
+  for (views::View* view :
+       {static_cast<views::View*>(header), header->title_chip_for_testing()}) {
+    // Initially the tab group is expanded
+    ui::AXNodeData node_data;
+    view->GetViewAccessibility().GetAccessibleNodeData(&node_data);
+    EXPECT_TRUE(node_data.HasState(ax::mojom::State::kExpanded));
+    EXPECT_FALSE(node_data.HasState(ax::mojom::State::kCollapsed));
+  }
 
   // Using controller to change the collapsed state of the tab group .
   controller_->ToggleTabGroupCollapsedState(
       group.value(), ToggleTabGroupCollapsedStateOrigin::kMenuAction);
-  tab_strip_->group_header(group.value())->VisualsChanged();
+  header->VisualsChanged();
 
-  node_data = ui::AXNodeData();
-  tab_strip_->group_header(group.value())
-      ->GetViewAccessibility()
-      .GetAccessibleNodeData(&node_data);
-  EXPECT_FALSE(node_data.HasState(ax::mojom::State::kExpanded));
-  EXPECT_TRUE(node_data.HasState(ax::mojom::State::kCollapsed));
+  for (views::View* view :
+       {static_cast<views::View*>(header), header->title_chip_for_testing()}) {
+    ui::AXNodeData node_data;
+    view->GetViewAccessibility().GetAccessibleNodeData(&node_data);
+    EXPECT_FALSE(node_data.HasState(ax::mojom::State::kExpanded));
+    EXPECT_TRUE(node_data.HasState(ax::mojom::State::kCollapsed));
+  }
 
   controller_->ToggleTabGroupCollapsedState(
       group.value(), ToggleTabGroupCollapsedStateOrigin::kMenuAction);
-  tab_strip_->group_header(group.value())->VisualsChanged();
+  header->VisualsChanged();
 
-  node_data = ui::AXNodeData();
-  tab_strip_->group_header(group.value())
-      ->GetViewAccessibility()
-      .GetAccessibleNodeData(&node_data);
-  EXPECT_TRUE(node_data.HasState(ax::mojom::State::kExpanded));
-  EXPECT_FALSE(node_data.HasState(ax::mojom::State::kCollapsed));
+  for (views::View* view :
+       {static_cast<views::View*>(header), header->title_chip_for_testing()}) {
+    ui::AXNodeData node_data;
+    view->GetViewAccessibility().GetAccessibleNodeData(&node_data);
+    EXPECT_TRUE(node_data.HasState(ax::mojom::State::kExpanded));
+    EXPECT_FALSE(node_data.HasState(ax::mojom::State::kCollapsed));
+  }
 }
 
 namespace {
@@ -718,7 +775,7 @@ struct SizeChangeObserver : public views::ViewObserver {
 }  // namespace
 
 // When dragged tabs' bounds are modified through TabDragContext, both tab strip
-// and its parent view must get re-laid out http://crbug.com/1151092.
+// and its parent view must get re-laid out http://crbug.com/40732823.
 TEST_P(TabStripTest, RelayoutAfterDraggedTabBoundsUpdate) {
   SetMaxTabStripWidth(400);
 
@@ -734,7 +791,7 @@ TEST_P(TabStripTest, RelayoutAfterDraggedTabBoundsUpdate) {
   dragged_tab->set_dragging(true);
 
   constexpr int kXOffset = 20;
-  std::vector<TabSlotView*> tabs{dragged_tab};
+  std::vector<views::View*> tabs{dragged_tab};
   std::vector<gfx::Rect> bounds{gfx::Rect({kXOffset, 0}, dragged_tab->size())};
   SizeChangeObserver view_observer(tab_strip_);
   tab_strip_->GetDragContext()->GetPositioningDelegate()->SetBoundsForDrag(

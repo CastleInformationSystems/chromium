@@ -182,12 +182,18 @@ bool AreAllAppAtributesNotEqualInAppList(const ChromeAppListItem* item1,
 }
 
 std::string GetLastPositionString() {
-  static syncer::StringOrdinal last_position;
-  if (!last_position.IsValid())
-    last_position = syncer::StringOrdinal::CreateInitialOrdinal();
-  else
-    last_position = last_position.CreateAfter();
-  return last_position.ToDebugString();
+  // A static StringOrdinal would require an exit-time destructor, so keep a
+  // trivially destructible counter instead and recompute the position.
+  // StringOrdinal::CreateAfter() is deterministic, so this yields the same
+  // sequence of positions.
+  static int position_count = 0;
+  syncer::StringOrdinal position =
+      syncer::StringOrdinal::CreateInitialOrdinal();
+  for (int i = 0; i < position_count; ++i) {
+    position = position.CreateAfter();
+  }
+  ++position_count;
+  return position.ToDebugString();
 }
 
 }  // namespace
@@ -594,6 +600,48 @@ TEST_F(AppListSyncableServiceTest, NonOEMItemIgnoreSyncToOEMFolder) {
   content::RunAllTasksUntilIdle();
 
   // Parent folder is not changed.
+  EXPECT_EQ(std::string(), app_item->folder_id());
+}
+
+// Verifies that an item is not moved to a parent that is not a folder by sync.
+TEST_F(AppListSyncableServiceTest, ItemIgnoreSyncToNonFolderParent) {
+  // Create an app.
+  const std::string app_id = CreateNextAppId(extensions::kWebStoreAppId);
+  scoped_refptr<extensions::Extension> app = MakeApp(
+      kSomeAppName, app_id, extensions::Extension::WAS_INSTALLED_BY_DEFAULT);
+  InstallExtension(app.get());
+
+  // Create another app that will be the "fake" parent (not a folder).
+  const std::string fake_parent_id = CreateNextAppId(app_id);
+  scoped_refptr<extensions::Extension> fake_parent =
+      MakeApp("Fake Parent", fake_parent_id,
+              extensions::Extension::WAS_INSTALLED_BY_DEFAULT);
+  InstallExtension(fake_parent.get());
+
+  ChromeAppListItem* app_item = GetModelUpdater()->FindItem(app_id);
+  ASSERT_TRUE(app_item);
+  // It is in the top list.
+  EXPECT_EQ(std::string(), app_item->folder_id());
+
+  // Send sync that this app is parented by the other app (which is not a
+  // folder).
+  syncer::SyncDataList sync_list;
+  sync_list.push_back(
+      CreateAppRemoteData(app_id, kSomeAppName, fake_parent_id,
+                          app_item->position().ToInternalValue(),
+                          std::string() /* item_pin_ordinal */));
+  // Include the fake parent in sync data as an app, not a folder.
+  sync_list.push_back(CreateAppRemoteData(
+      fake_parent_id, "Fake Parent", std::string(),
+      GetModelUpdater()->FindItem(fake_parent_id)->position().ToInternalValue(),
+      std::string(), sync_pb::AppListSpecifics_AppListItemType_TYPE_APP));
+
+  app_list_syncable_service()->MergeDataAndStartSyncing(
+      syncer::APP_LIST, sync_list,
+      std::make_unique<syncer::FakeSyncChangeProcessor>());
+  content::RunAllTasksUntilIdle();
+
+  // Parent folder should not be changed to the non-folder item.
   EXPECT_EQ(std::string(), app_item->folder_id());
 }
 
@@ -1037,7 +1085,7 @@ TEST_F(AppListSyncableServiceTest,
 }
 
 // Simulates and verifies the fix of the single item folder issue of
-// crbug.com/1082530. Here is the repro of the bug.
+// crbug.com/40691980. Here is the repro of the bug.
 // When user signs in on a new device for the first time, a folder contains two
 // app items, one is installed before another. After the first app is installed,
 // user sees a single item folder with the first app. User moves the app out of
@@ -1203,7 +1251,7 @@ TEST_F(AppListSyncableServiceTest, PruneRedundantPageBreakItems) {
 // This test simulates that device 2 gets the sync changes from device 1, and
 // applies the changes in model updater and the apps should have the same layout
 // as the ones on the device 1. It verifies the fix for the repro issue
-// described in http://crbug.com/40616548#c15.
+// described in http://crbug.com/40616548#comment16.
 TEST_F(AppListSyncableServiceTest, PageBreakWithOverflowItem) {
   RemoveAllExistingItems();
 

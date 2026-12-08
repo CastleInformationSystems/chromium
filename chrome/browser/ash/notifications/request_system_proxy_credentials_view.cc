@@ -8,22 +8,22 @@
 #include <string_view>
 #include <utility>
 
+#include "ash/strings/grit/ash_strings.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
 #include "base/i18n/number_formatting.h"
 #include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
-#include "chrome/browser/notifications/passphrase_textfield.h"
 #include "chrome/browser/ui/dialogs/browser_dialogs.h"
-#include "chrome/grit/generated_resources.h"
 #include "components/vector_icons/vector_icons.h"
+#include "ui/base/ime/text_input_type.h"
 #include "ui/base/l10n/l10n_util.h"
 #include "ui/base/metadata/metadata_impl_macros.h"
 #include "ui/base/models/image_model.h"
 #include "ui/base/mojom/dialog_button.mojom.h"
 #include "ui/base/resource/resource_bundle.h"
+#include "ui/base/ui_base_features.h"
 #include "ui/color/color_id.h"
-#include "ui/color/color_provider.h"
 #include "ui/events/event.h"
 #include "ui/gfx/color_palette.h"
 #include "ui/gfx/paint_vector_icon.h"
@@ -38,34 +38,6 @@
 #include "ui/views/layout/table_layout_view.h"
 #include "ui/views/view_class_properties.h"
 #include "ui/views/widget/widget.h"
-
-namespace {
-
-class ErrorLabelView : public views::Label {
-  METADATA_HEADER(ErrorLabelView, views::Label)
-
- public:
-  explicit ErrorLabelView(bool show_error_label)
-      : Label(l10n_util::GetStringUTF16(
-            IDS_SYSTEM_PROXY_AUTH_DIALOG_ERROR_LABEL)) {
-    SetEnabled(true);
-    SetVisible(show_error_label);
-  }
-  ErrorLabelView(const ErrorLabelView&) = delete;
-  ErrorLabelView& operator=(const ErrorLabelView&) = delete;
-  ~ErrorLabelView() override = default;
-
-  // views::View:
-  void OnThemeChanged() override {
-    Label::OnThemeChanged();
-    SetEnabledColor(GetColorProvider()->GetColor(ui::kColorAlertHighSeverity));
-  }
-};
-
-BEGIN_METADATA(ErrorLabelView)
-END_METADATA
-
-}  // namespace
 
 namespace ash {
 
@@ -173,8 +145,9 @@ void RequestSystemProxyCredentialsView::Init() {
       std::make_unique<views::Label>(l10n_util::GetStringUTF16(
           IDS_SYSTEM_PROXY_AUTH_DIALOG_PASSWORD_LABEL)));
   password_label->SetEnabled(true);
-  password_textfield_ = auth_container->AddChildView(
-      std::make_unique<chromeos::PassphraseTextfield>());
+  password_textfield_ =
+      auth_container->AddChildView(std::make_unique<views::Textfield>());
+  password_textfield_->SetTextInputType(ui::TEXT_INPUT_TYPE_PASSWORD);
   password_textfield_->SetEnabled(true);
   password_textfield_->GetViewAccessibility().SetName(*password_label);
   auth_container->AddPaddingRow(views::TableLayout::kFixedSize,
@@ -187,12 +160,18 @@ void RequestSystemProxyCredentialsView::Init() {
       error_container->AddChildView(std::make_unique<views::ImageView>());
   constexpr int kIconSize = 18;
   error_icon->SetImage(ui::ImageModel::FromVectorIcon(
-      vector_icons::kInfoOutlineIcon, ui::kColorAlertHighSeverity, kIconSize));
+      ::features::IsRoundedIconsEnabled() ? vector_icons::kInfoIcon
+                                          : vector_icons::kInfoOutlineOldIcon,
+      ui::kColorAlertHighSeverity, kIconSize));
   error_icon->SetImageSize(gfx::Size(kIconSize, kIconSize));
   error_icon->SetVisible(show_error_label_);
 
-  error_label_ = error_container->AddChildView(
-      std::make_unique<ErrorLabelView>(show_error_label_));
+  auto error_label = std::make_unique<views::Label>(
+      l10n_util::GetStringUTF16(IDS_SYSTEM_PROXY_AUTH_DIALOG_ERROR_LABEL));
+  error_label->SetEnabled(true);
+  error_label->SetVisible(show_error_label_);
+  error_label->SetEnabledColor(ui::kColorAlertHighSeverity);
+  error_label_ = error_container->AddChildView(std::move(error_label));
   error_container->SetFlexForView(error_label_, 1);
 }
 

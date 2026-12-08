@@ -24,11 +24,26 @@
 #include "base/values.h"
 #include "components/webapps/isolated_web_apps/types/iwa_version.h"
 #include "components/webapps/isolated_web_apps/types/update_channel.h"
+#include "services/network/public/cpp/ip_address_space_util.h"
 #include "services/network/public/cpp/is_potentially_trustworthy.h"
+#include "services/network/public/mojom/ip_address_space.mojom.h"
+#include "url/origin.h"
 
 namespace web_app {
 
 namespace {
+
+constexpr size_t kMaxDisplayNameLength = 256;
+
+bool IsValidDisplayName(std::string_view display_name) {
+  if (display_name.empty() || !base::IsStringUTF8(display_name)) {
+    return false;
+  }
+  if (display_name.length() > kMaxDisplayNameLength) {
+    return false;
+  }
+  return true;
+}
 
 base::expected<std::vector<UpdateManifest::VersionEntry>,
                UpdateManifest::JsonFormatError>
@@ -81,8 +96,18 @@ ParseChannels(const base::DictValue& channels) {
     if (!channel.has_value()) {
       continue;
     }
-    std::optional<std::string> display_name = base::OptionalFromPtr(
-        channel_dict->FindString(kUpdateManifestChannelNameKey));
+    std::optional<std::string> display_name;
+    if (const base::Value* display_name_value =
+            channel_dict->Find(kUpdateManifestChannelNameKey)) {
+      if (!display_name_value->is_string()) {
+        continue;
+      }
+      std::string display_name_str = display_name_value->GetString();
+      if (!IsValidDisplayName(display_name_str)) {
+        continue;
+      }
+      display_name = std::move(display_name_str);
+    }
     channels_metadata.emplace(
         *channel, UpdateManifest::ChannelMetadata(*channel, display_name));
   }
@@ -119,6 +144,22 @@ base::expected<GURL, std::monostate> ParseAndValidateSrc(
     // origins configured as trustworthy via enterprise policy. The separate
     // check for the scheme is crucial, as file:// and some other URLs are
     // "potentially trustworthy".
+    return base::unexpected(std::monostate());
+  }
+
+  // Non-public (e.g. loopback or private network) bundle URLs are only
+  // permitted if they are same-origin with the update manifest. This blocks
+  // public update manifests from referencing loopback or intranet bundle
+  // targets (LNA SSRF), while still allowing local development and testing
+  // workflows where both the update manifest and the bundle are hosted on the
+  // same local server (e.g. http://127.0.0.1:8080/manifest.json ->
+  // http://127.0.0.1:8080/bundle.swbn).
+  const std::optional<network::mojom::IPAddressSpace> src_space =
+      network::GetAddressSpaceFromUrl(src);
+  if (src_space.has_value() &&
+      *src_space != network::mojom::IPAddressSpace::kPublic &&
+      !url::Origin::Create(src).IsSameOriginWith(
+          url::Origin::Create(update_manifest_url))) {
     return base::unexpected(std::monostate());
   }
 
@@ -162,6 +203,22 @@ ParseAndValidateChannels(base::optional_ref<const base::Value> channels_value) {
 }  // namespace
 
 // static
+std::string_view UpdateManifest::ErrorToString(JsonFormatError error) {
+  switch (error) {
+    case JsonFormatError::kRootNotADictionary:
+      return "Root is not a dictionary";
+    case JsonFormatError::kChannelsNotADictionary:
+      return "'channels' field is not a dictionary";
+    case JsonFormatError::kChannelNotADictionary:
+      return "Channel entry is not a dictionary";
+    case JsonFormatError::kVersionsNotAnArray:
+      return "'versions' field is not an array";
+    case JsonFormatError::kVersionEntryNotADictionary:
+      return "Version entry is not a dictionary";
+  }
+}
+
+// static
 base::expected<UpdateManifest, UpdateManifest::JsonFormatError>
 UpdateManifest::CreateFromJson(const base::Value& json,
                                const GURL& update_manifest_url) {
@@ -203,6 +260,10 @@ UpdateManifest::UpdateManifest(const UpdateManifest& other) = default;
 
 UpdateManifest& UpdateManifest::operator=(const UpdateManifest& other) =
     default;
+
+UpdateManifest::UpdateManifest(UpdateManifest&& other) = default;
+
+UpdateManifest& UpdateManifest::operator=(UpdateManifest&& other) = default;
 
 UpdateManifest::~UpdateManifest() = default;
 

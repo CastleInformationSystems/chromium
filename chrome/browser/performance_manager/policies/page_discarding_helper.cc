@@ -12,6 +12,8 @@
 #include "base/containers/flat_map.h"
 #include "base/containers/flat_set.h"
 #include "base/feature_list.h"
+#include "base/logging.h"
+#include "base/memory/weak_ptr.h"
 #include "base/metrics/histogram_macros.h"
 #include "build/build_config.h"
 #include "chrome/browser/performance_manager/policies/policy_features.h"
@@ -115,19 +117,22 @@ PageDiscardingHelper::~PageDiscardingHelper() = default;
 
 PageDiscardingHelper::DiscardResult PageDiscardingHelper::DiscardAPage(
     DiscardEligibilityPolicy::DiscardReason discard_reason,
-    base::TimeDelta minimum_time_in_background) {
+    bool ignore_recent_visibility,
+    std::optional<absl::flat_hash_set<base::UnguessableToken>>
+        allowed_browser_context_ids) {
   return DiscardMultiplePagesImpl(std::nullopt, false, discard_reason,
-                                  minimum_time_in_background);
+                                  ignore_recent_visibility,
+                                  std::move(allowed_browser_context_ids));
 }
 
 std::optional<base::TimeTicks> PageDiscardingHelper::DiscardMultiplePages(
     std::optional<memory_pressure::ReclaimTarget> reclaim_target,
     bool discard_protected_tabs,
     DiscardEligibilityPolicy::DiscardReason discard_reason,
-    base::TimeDelta minimum_time_in_background) {
-  auto result =
-      DiscardMultiplePagesImpl(reclaim_target, discard_protected_tabs,
-                               discard_reason, minimum_time_in_background);
+    bool ignore_recent_visibility) {
+  auto result = DiscardMultiplePagesImpl(
+      reclaim_target, discard_protected_tabs, discard_reason,
+      ignore_recent_visibility, std::nullopt);
   return result.first_discard_time;
 }
 
@@ -136,7 +141,9 @@ PageDiscardingHelper::DiscardMultiplePagesImpl(
     std::optional<memory_pressure::ReclaimTarget> reclaim_target,
     bool discard_protected_tabs,
     DiscardEligibilityPolicy::DiscardReason discard_reason,
-    base::TimeDelta minimum_time_in_background) {
+    bool ignore_recent_visibility,
+    std::optional<absl::flat_hash_set<base::UnguessableToken>>
+        allowed_browser_context_ids) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
 
   if (reclaim_target) {
@@ -154,12 +161,18 @@ PageDiscardingHelper::DiscardMultiplePagesImpl(
 
   DiscardEligibilityPolicy* eligiblity_policy =
       DiscardEligibilityPolicy::GetFromGraph(GetOwningGraph());
-  DCHECK(eligiblity_policy);
+  CHECK(eligiblity_policy, base::NotFatalUntil::M163);
 
   std::vector<PageNodeSortProxy> candidates;
   for (const PageNode* page_node : GetOwningGraph()->GetAllPageNodes()) {
+    if (allowed_browser_context_ids.has_value() &&
+        !allowed_browser_context_ids->contains(
+            page_node->GetBrowserContextID())) {
+      continue;
+    }
+
     CanDiscardResult can_discard_result = eligiblity_policy->CanDiscard(
-        page_node, discard_reason, minimum_time_in_background);
+        page_node, discard_reason, ignore_recent_visibility);
     if (can_discard_result == CanDiscardResult::kDisallowed) {
       continue;
     }
@@ -192,8 +205,7 @@ PageDiscardingHelper::DiscardMultiplePagesImpl(
 
   // Note: If `reclaim_target->target` is zero, this loop is not entered.
   while (!candidates.empty() &&
-         (!reclaim_target ||
-          total_reclaim.AsDeprecatedByteCount() < reclaim_target->target)) {
+         (!reclaim_target || total_reclaim < reclaim_target->target)) {
     const PageNodeSortProxy candidate = std::move(candidates.back());
     candidates.pop_back();
 
@@ -216,7 +228,7 @@ PageDiscardingHelper::DiscardMultiplePagesImpl(
       // the average Memory.Renderer.PrivateMemoryFootprint histogram value on
       // Windows in August 2021.
       node_reclaim = page_node_footprint[node].is_zero()
-                         ? base::MiBU(80)
+                         ? base::MiB(80)
                          : page_node_footprint[node];
 
       LOG(WARNING) << "Queueing discard attempt, type="
@@ -235,9 +247,9 @@ PageDiscardingHelper::DiscardMultiplePagesImpl(
 
     // PageNode may be replaced after discard. TabHandle is not replaced after
     // discard.
-    TabPageDecorator::TabHandle* tab_handle;
+    base::WeakPtr<TabPageDecorator::TabHandle> tab_handle;
     if (!result.first_discard_time.has_value()) {
-      tab_handle = TabPageDecorator::FromPageNode(node);
+      tab_handle = TabPageDecorator::WeakHandleFromPageNode(node);
     }
 
     // Do the discard.
@@ -248,8 +260,8 @@ PageDiscardingHelper::DiscardMultiplePagesImpl(
     if (estimated_memory_freed.has_value()) {
       const base::TimeTicks discard_time = base::TimeTicks::Now();
 
-      unnecessary_discard_monitor_.OnDiscard(
-          estimated_memory_freed.value().AsDeprecatedByteCount(), discard_time);
+      unnecessary_discard_monitor_.OnDiscard(estimated_memory_freed.value(),
+                                             discard_time);
 
       RecordDiscardedTabMetrics(candidate);
 
@@ -285,15 +297,25 @@ PageDiscardingHelper::DiscardMultiplePagesImpl(
 bool PageDiscardingHelper::ImmediatelyDiscardMultiplePages(
     const std::vector<const PageNode*>& page_nodes,
     DiscardEligibilityPolicy::DiscardReason discard_reason,
-    base::TimeDelta minimum_time_in_background) {
+    bool ignore_recent_visibility) {
   DiscardEligibilityPolicy* eligibility_policy =
       DiscardEligibilityPolicy::GetFromGraph(GetOwningGraph());
-  DCHECK(eligibility_policy);
+  CHECK(eligibility_policy, base::NotFatalUntil::M163);
+  return ImmediatelyDiscardMultiplePages(
+      page_nodes, discard_reason, ignore_recent_visibility, eligibility_policy);
+}
+
+bool PageDiscardingHelper::ImmediatelyDiscardMultiplePages(
+    const std::vector<const PageNode*>& page_nodes,
+    DiscardEligibilityPolicy::DiscardReason discard_reason,
+    bool ignore_recent_visibility,
+    DiscardEligibilityPolicy* eligibility_policy) {
   std::vector<base::WeakPtr<const PageNode>> eligible_nodes;
   for (const PageNode* node : page_nodes) {
-    if (eligibility_policy->CanDiscard(node, discard_reason,
-                                       minimum_time_in_background) ==
-        CanDiscardResult::kEligible) {
+    if (!eligibility_policy ||
+        eligibility_policy->CanDiscard(node, discard_reason,
+                                       ignore_recent_visibility) ==
+            CanDiscardResult::kEligible) {
       eligible_nodes.emplace_back(node->GetWeakPtr());
     }
   }
@@ -305,6 +327,9 @@ bool PageDiscardingHelper::ImmediatelyDiscardMultiplePages(
     if (!node) {
       continue;
     }
+
+    DiscardEligibilityPolicy::AddDiscardAttemptMarker(
+        PageNodeImpl::FromNode(node.get()));
 
     had_successful_discard |=
         page_discarder_->DiscardPageNode(node.get(), discard_reason)

@@ -4,17 +4,17 @@
 
 package org.chromium.chrome.browser.ui.browser_window;
 
+import static org.chromium.base.ApplicationStatus.getTaskId;
+
 import android.annotation.SuppressLint;
 import android.app.Activity;
-import android.app.role.RoleManager;
-import android.content.Intent;
-import android.content.res.Configuration;
 import android.graphics.Rect;
 import android.os.Build;
 import android.os.Build.VERSION;
 import android.os.Build.VERSION_CODES;
 import android.util.ArrayMap;
-import android.view.ViewTreeObserver;
+import android.view.Display;
+import android.view.View;
 
 import androidx.annotation.IntDef;
 import androidx.annotation.RequiresApi;
@@ -22,26 +22,23 @@ import androidx.annotation.VisibleForTesting;
 import androidx.core.view.WindowInsetsAnimationCompat;
 import androidx.core.view.WindowInsetsCompat;
 
-import org.chromium.base.AconfigFlaggedApiDelegate;
+import org.jni_zero.JniPtr;
+
 import org.chromium.base.ApiCompatibilityUtils;
 import org.chromium.base.ApplicationStatus;
 import org.chromium.base.ApplicationStatus.TaskVisibilityListener;
 import org.chromium.base.Callback;
-import org.chromium.base.ContextUtils;
+import org.chromium.base.IntentUtils;
 import org.chromium.base.JniOnceCallback;
 import org.chromium.base.Log;
-import org.chromium.base.ObserverList;
 import org.chromium.base.ThreadUtils;
 import org.chromium.base.TimeUtils;
-import org.chromium.build.BuildConfig;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.lifecycle.ActivityLifecycleDispatcher;
 import org.chromium.chrome.browser.lifecycle.ActivityLifecycleDispatcher.ActivityState;
 import org.chromium.chrome.browser.lifecycle.ActivityLifecycleDispatcherProvider;
-import org.chromium.chrome.browser.lifecycle.ConfigurationChangedObserver;
 import org.chromium.chrome.browser.lifecycle.TopResumedActivityChangedWithNativeObserver;
-import org.chromium.chrome.browser.multiwindow.MultiInstanceManager.NewWindowAppSource;
 import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.profiles.ProfileManager;
 import org.chromium.chrome.browser.tabmodel.IncognitoTabModel;
@@ -49,16 +46,19 @@ import org.chromium.chrome.browser.tabmodel.IncognitoTabModelObserver;
 import org.chromium.chrome.browser.tabmodel.SupportedProfileType;
 import org.chromium.chrome.browser.tabmodel.TabModel;
 import org.chromium.chrome.browser.tabmodel.TabModelSelector;
+import org.chromium.chrome.browser.ui.browser_window.ChromeAndroidTask.NativeBrowserWindowInterface;
+import org.chromium.chrome.browser.ui.browser_window.ChromeAndroidTaskFeature.InitInfo;
 import org.chromium.chrome.browser.ui.browser_window.PendingActionManager.PendingAction;
 import org.chromium.chrome.browser.ui.browser_window.WindowStateManager.WindowState;
 import org.chromium.chrome.browser.ui.desktop_windowing.AppHeaderUtils;
 import org.chromium.chrome.browser.util.AndroidTaskUtils;
 import org.chromium.components.browser_ui.desktop_windowing.DesktopWindowStateManager;
 import org.chromium.ui.base.ActivityWindowAndroid;
-import org.chromium.ui.base.WindowAndroid.ActivityStateObserver;
+import org.chromium.ui.base.WindowResizePrecheckResult;
 import org.chromium.ui.display.DisplayAndroid;
 import org.chromium.ui.display.DisplayUtil;
 import org.chromium.ui.insets.InsetObserver.WindowInsetsAnimationListener;
+import org.chromium.ui.mojom.WindowShowState;
 
 import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
@@ -66,20 +66,19 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
 import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
-import java.util.Map.Entry;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
 
 /** Implements {@link ChromeAndroidTask}. */
 @NullMarked
 final class ChromeAndroidTaskImpl
         implements ChromeAndroidTask,
-                ConfigurationChangedObserver,
                 TopResumedActivityChangedWithNativeObserver,
-                TaskVisibilityListener,
-                ViewTreeObserver.OnGlobalLayoutListener,
-                ActivityStateObserver {
+                TaskVisibilityListener {
 
     private static final String TAG = "ChromeAndroidTask";
 
@@ -98,7 +97,17 @@ final class ChromeAndroidTaskImpl
         /** The Task is not yet initialized. */
         int UNKNOWN = 0;
 
-        /** The Task is pending and not yet associated with an Activity. */
+        /**
+         * The Task is pending and not yet associated with an Activity.
+         *
+         * <p>In this state, window state getters return default values (e.g., {@code false}, an
+         * empty {@link Rect}), and windowing requests (e.g., {@code show()}, {@code
+         * setBoundsInDp()}) are ignored rather than queued, as there is no {@code Activity} to act
+         * on. Callers should wait until the Task is fully created (e.g., by using the asynchronous
+         * native {@code CreateBrowserWindow()}) before requesting windowing operations. The initial
+         * show state in {@link AndroidBrowserWindowCreateParams} is applied when the Task
+         * transitions to {@link #IDLE}.
+         */
         int PENDING_CREATE = 1;
 
         /**
@@ -230,6 +239,7 @@ final class ChromeAndroidTaskImpl
         final Activity mActivity;
         final ActivityWindowAndroid mActivityWindowAndroid;
         final @Nullable DesktopWindowStateManager mDesktopWindowStateManager;
+        final @BrowserWindowType int mBrowserWindowType;
 
         static @Nullable TopActivityScopedObjects obtain(ChromeAndroidTaskImpl chromeAndroidTask) {
             var internalActivityScopedObjects =
@@ -238,31 +248,28 @@ final class ChromeAndroidTaskImpl
                     internalActivityScopedObjects == null
                             ? null
                             : internalActivityScopedObjects.mActivityScopedObjects;
-            var desktopWindowStateManager =
-                    activityScopedObjects == null
-                            ? null
-                            : activityScopedObjects.mDesktopWindowStateManager;
-            var activityWindowAndroid =
-                    activityScopedObjects == null
-                            ? null
-                            : activityScopedObjects.mActivityWindowAndroid;
             var activity =
-                    activityWindowAndroid == null
+                    activityScopedObjects == null
                             ? null
-                            : activityWindowAndroid.getActivity().get();
-            return activityWindowAndroid == null || activity == null
+                            : activityScopedObjects.mActivityWindowAndroid.getActivity().get();
+            return activityScopedObjects == null || activity == null
                     ? null
                     : new TopActivityScopedObjects(
-                            activity, activityWindowAndroid, desktopWindowStateManager);
+                            activity,
+                            activityScopedObjects.mActivityWindowAndroid,
+                            activityScopedObjects.mDesktopWindowStateManager,
+                            activityScopedObjects.mBrowserWindowType);
         }
 
         private TopActivityScopedObjects(
                 Activity activity,
                 ActivityWindowAndroid activityWindowAndroid,
-                @Nullable DesktopWindowStateManager desktopWindowStateManager) {
+                @Nullable DesktopWindowStateManager desktopWindowStateManager,
+                @BrowserWindowType int browserWindowType) {
             mActivity = activity;
             mActivityWindowAndroid = activityWindowAndroid;
             mDesktopWindowStateManager = desktopWindowStateManager;
+            mBrowserWindowType = browserWindowType;
         }
     }
 
@@ -278,14 +285,9 @@ final class ChromeAndroidTaskImpl
 
     private final PendingActionManager mPendingActionManager = new PendingActionManager();
 
-    private final @BrowserWindowType int mBrowserWindowType;
-
-    // TODO(crbug.com/475200706): Consider removing this field and just relying on the
+    // TODO(crbug.com/491791515): Consider removing this field and just relying on the
     // TabModelSelector to determine the profile.
     private final Profile mInitialProfile;
-
-    private final ObserverList<AndroidBrowserWindowObserver> mAndroidBrowserWindowObservers =
-            new ObserverList<>();
 
     private final WindowStateManager mWindowStateManager = new WindowStateManager();
 
@@ -294,7 +296,7 @@ final class ChromeAndroidTaskImpl
      * ChromeAndroidTask}.
      */
     private final Map<ChromeAndroidTaskFeatureKey, ChromeAndroidTaskFeature> mFeatures =
-            new ArrayMap<>();
+            new LinkedHashMap<>();
 
     /**
      * When the Task is PENDING, this variable is used to store the associated {@link
@@ -327,42 +329,76 @@ final class ChromeAndroidTaskImpl
 
                 @Override
                 public void onProfileDestroyed(Profile profile) {
-                    destroyFeaturesForProfile(profile);
+                    if (mPendingBrowserWindow != null
+                            && mPendingBrowserWindow.getProfile() == profile) {
+                        throw new IllegalStateException(
+                                "Profile destroyed when an associated browser window is pending");
+                    }
 
-                    // TODO(crbug.com/479566813): Several objects for desktop Android related to
-                    // extensions do not handle the BrowserWindow destruction happening when the
-                    // profile is destroyed. This should be fixed. For now we can just defer the
-                    // destruction until the activity is destroyed since there should never be more
-                    // than one profile/window on desktop Android.
-                    if (!BuildConfig.IS_DESKTOP_ANDROID) {
-                        if (mPendingBrowserWindow != null
-                                && mPendingBrowserWindow.getProfile() == profile) {
-                            assert mActivityScopedObjectsDeque.isEmpty();
+                    removeAllFeaturesForProfile(profile);
 
+                    var iterator = mActivityScopedObjectsDeque.iterator();
+                    while (iterator.hasNext()) {
+                        var internalActivityScopedObjects = iterator.next();
+                        var browserWindow =
+                                internalActivityScopedObjects.mAndroidBrowserWindows.get(profile);
+                        if (browserWindow != null) {
                             destroyBrowserWindow(
-                                    mPendingBrowserWindow, null, mAndroidBrowserWindowObservers);
-                            mPendingBrowserWindow = null;
-                            return;
-                        }
-
-                        var iterator = mActivityScopedObjectsDeque.iterator();
-                        while (iterator.hasNext()) {
-                            var internalActivityScopedObjects = iterator.next();
-                            var browserWindow =
-                                    internalActivityScopedObjects.mAndroidBrowserWindows.get(
-                                            profile);
-                            if (browserWindow != null) {
-                                destroyBrowserWindow(
-                                        browserWindow,
-                                        internalActivityScopedObjects,
-                                        mAndroidBrowserWindowObservers);
-                            }
+                                    browserWindow,
+                                    internalActivityScopedObjects,
+                                    mAndroidBrowserWindowObserverNotifier);
                         }
                     }
+                    mAndroidBrowserWindowObserverNotifier.updateActiveBrowserWindow(
+                            getActiveBrowserWindow());
                 }
             };
 
     private final Callback<TabModel> mOnTabModelSelectedCallback = this::onTabModelSelected;
+
+    private final AndroidBrowserWindowObserverNotifier mAndroidBrowserWindowObserverNotifier =
+            new AndroidBrowserWindowObserverNotifier();
+
+    /**
+     * {@link View.OnLayoutChangeListener} for the top {@link Activity}'s decor {@link View}.
+     *
+     * <p>We use this as the primary signal to track window states without calling {@link
+     * WindowStateManager#update} too frequently.
+     */
+    private final View.OnLayoutChangeListener mDecorViewLayoutChangeListener =
+            new View.OnLayoutChangeListener() {
+                @Override
+                public void onLayoutChange(
+                        View v,
+                        int left,
+                        int top,
+                        int right,
+                        int bottom,
+                        int oldLeft,
+                        int oldTop,
+                        int oldRight,
+                        int oldBottom) {
+                    ThreadUtils.assertOnUiThread();
+                    useActivity(
+                            topActivityScopedObjects -> {
+                                var display =
+                                        topActivityScopedObjects.mActivityWindowAndroid
+                                                .getDisplay();
+
+                                if (!mWindowStateManager.updateForDecorViewLayoutChange(
+                                        topActivityScopedObjects.mActivity, display)) {
+                                    return;
+                                }
+
+                                for (var feature : mFeatures.values()) {
+                                    feature.onTaskBoundsChanged(
+                                            display.getDisplayId(),
+                                            mWindowStateManager.getWindowBoundsInDp(),
+                                            mWindowStateManager.getWindowBoundsInPx());
+                                }
+                            });
+                }
+            };
 
     private static final class IncognitoTabModelObserverImpl implements IncognitoTabModelObserver {
         private final ChromeAndroidTaskImpl mChromeAndroidTaskImpl;
@@ -394,42 +430,66 @@ final class ChromeAndroidTaskImpl
                             incognitoProfile,
                             mInternalActivityScopedObjects
                                     .mActivityScopedObjects
+                                    .mBrowserWindowType,
+                            mInternalActivityScopedObjects
+                                    .mActivityScopedObjects
                                     .mActivityWindowAndroid);
             mInternalActivityScopedObjects.addBrowserWindow(browserWindow);
-            long ptr = browserWindow.getOrCreateNativePtr();
+            long ptr = browserWindow.getOrCreateLegacyNativePtr();
             incognitoModel.associateWithBrowserWindow(ptr);
-            for (var observer : mChromeAndroidTaskImpl.mAndroidBrowserWindowObservers) {
-                observer.onBrowserWindowAdded(ptr);
+            mChromeAndroidTaskImpl.mAndroidBrowserWindowObserverNotifier.notifyBrowserWindowAdded(
+                    browserWindow);
+            mChromeAndroidTaskImpl.mAndroidBrowserWindowObserverNotifier.updateActiveBrowserWindow(
+                    mChromeAndroidTaskImpl.getActiveBrowserWindow());
+        }
+
+        @Override
+        public void didBecomeEmpty() {
+            // It is possible that the profile will start destruction shortly after this happens. In
+            // this case, the ProfileObserver will also handle the BrowserWindow destruction (in
+            // addition to profile scoped feature and pending activity cleanup). However, if at
+            // least one other IncognitoTabModel is non-empty, the OTR profile will remain valid.
+            // Properly clean up only the BrowserWindow in this case, so that if a new IncognitoTab
+            // is created in this Activity, a new BrowserWindow can be created.
+            var incognitoModel =
+                    mInternalActivityScopedObjects.mActivityScopedObjects.mTabModelSelector
+                            .getModel(/* incognito= */ true);
+            mChromeAndroidTaskImpl.removeAllFeaturesForTabModel(incognitoModel);
+            var incognitoProfile = incognitoModel.getProfile();
+            if (incognitoProfile != null) {
+                // Features scoped to this Activity and the incognito Profile (e.g. the ones added
+                // for an incognito-only Activity) depend on the incognito BrowserWindow.
+                mChromeAndroidTaskImpl.removeAllFeaturesForActivityAndProfile(
+                        mInternalActivityScopedObjects
+                                .mActivityScopedObjects
+                                .mActivityWindowAndroid,
+                        incognitoProfile);
+                var browserWindow =
+                        mInternalActivityScopedObjects.mAndroidBrowserWindows.get(incognitoProfile);
+                if (browserWindow != null) {
+                    destroyBrowserWindow(
+                            browserWindow,
+                            mInternalActivityScopedObjects,
+                            mChromeAndroidTaskImpl.mAndroidBrowserWindowObserverNotifier);
+                }
             }
+            mChromeAndroidTaskImpl.mAndroidBrowserWindowObserverNotifier.updateActiveBrowserWindow(
+                    mChromeAndroidTaskImpl.getActiveBrowserWindow());
         }
     }
 
     private @Nullable Integer mId;
     private long mLastActivatedTimeMillis;
     private @Nullable PendingTaskInfo mPendingTaskInfo;
-
-    /** Last Task (window) bounds updated by {@link #onConfigurationChanged(Configuration)}. */
-    private @Nullable Rect mLastBoundsInDpOnConfigChanged;
-
     private @State int mState;
-
-    /**
-     * Whether this Task has seen its top Activity becomes the top-resumed Activity for the first
-     * time.
-     *
-     * <p>This is set by {@link ActivityStateObserver#onActivityTopResumedChanged}, i.e., it doesn't
-     * indicate whether native initialization is completed.
-     */
-    private boolean mReceivedFirstTopResumedActivity;
 
     /**
      * Whether this Task has seen its top Activity becomes the top-resumed Activity for the first
      * time after native initialization is completed.
      *
-     * <p>This is set by {@link TopResumedActivityChangedWithNativeObserver}, i.e., it may or may
-     * not become true before {@link #mReceivedFirstTopResumedActivity}.
+     * <p>This is set by {@link TopResumedActivityChangedWithNativeObserver}.
      */
-    private boolean mReceivedFirstTopResumedActivityWithNative;
+    private boolean mIsTopActivityResumedWithNative;
 
     /**
      * Listener for window insets animation.
@@ -458,7 +518,10 @@ final class ChromeAndroidTaskImpl
                 public void onEnd(WindowInsetsAnimationCompat animation) {
                     useActivity(
                             topActivityScopedObjects ->
-                                    mWindowStateManager.update(topActivityScopedObjects.mActivity));
+                                    mWindowStateManager.update(
+                                            topActivityScopedObjects.mActivity,
+                                            topActivityScopedObjects.mActivityWindowAndroid
+                                                    .getDisplay()));
                 }
             };
 
@@ -480,30 +543,31 @@ final class ChromeAndroidTaskImpl
     }
 
     /**
-     * Returns true if the Task (window) bounds for the top {@code Activity} can be changed.
+     * Returns the failure reason if the Task (window) bounds for the top {@code Activity} cannot be
+     * changed.
      *
      * <p>This method checks all preconditions on changing Task bounds. It should be called before
      * {@link #mState} is set to {@link State#PENDING_UPDATE}.
      */
-    private static boolean canSetBounds(TopActivityScopedObjects topActivityScopedObjects) {
-        // The Android API to change window bounds is available on BAKLAVA+.
-        if (Build.VERSION.SDK_INT < VERSION_CODES.BAKLAVA) {
+    private static @WindowResizePrecheckResult int canResizeInternal(
+            TopActivityScopedObjects topActivityScopedObjects) {
+        // The Android API to change window bounds is available on CINNAMON_BUN+.
+        if (Build.VERSION.SDK_INT < VERSION_CODES.CINNAMON_BUN) {
             Log.w(TAG, "Unable to set bounds: unsupported API level");
-            return false;
+            return WindowResizePrecheckResult.SDK_TOO_LOW;
         }
 
-        // For the window bounds to be changed, the app must hold the browser role.
-        var roleManager = ContextUtils.getApplicationContext().getSystemService(RoleManager.class);
-        if (!roleManager.isRoleHeld(RoleManager.ROLE_BROWSER)) {
-            Log.w(TAG, "Unable to set bounds: the app doesn't hold the browser role");
-            return false;
+        // For the window bounds to be changed, the app must hold REPOSITION_SELF_WINDOWS, which is
+        // granted to the browser role holder.
+        if (!AndroidTaskUtils.canRepositionSelfWindows()) {
+            Log.w(TAG, "Unable to set bounds: the app lacks REPOSITION_SELF_WINDOWS");
+            return WindowResizePrecheckResult.BROWSER_ROLE_NOT_HELD;
         }
 
         // Only free-form windows can change bounds.
-        if (!AppHeaderUtils.isAppInDesktopWindow(
-                topActivityScopedObjects.mDesktopWindowStateManager)) {
+        if (!isFreeformWindowInternal(topActivityScopedObjects)) {
             Log.w(TAG, "Unable to set bounds: the app isn't in desktop windowing mode");
-            return false;
+            return WindowResizePrecheckResult.NOT_A_FREEFORM_WINDOW;
         }
 
         // The Android API to change window bounds is accessed via AppTask, so AppTask must be
@@ -511,27 +575,18 @@ final class ChromeAndroidTaskImpl
         // AppTask can be null when ChromeAndroidTask is for a CCT window. Please see
         // http://crbug.com/468113288 for details.
         var activity = topActivityScopedObjects.mActivity;
-        var appTask = AndroidTaskUtils.getAppTaskFromId(activity, activity.getTaskId());
+        var appTask = AndroidTaskUtils.getAppTaskFromId(activity, getTaskId(activity));
         if (appTask == null) {
             Log.w(TAG, "Unable to set bounds: null AppTask");
-            return false;
+            return WindowResizePrecheckResult.NULL_APP_TASK;
         }
 
-        // Chrome wraps the Android API in AconfigFlaggedApiDelegate, so AconfigFlaggedApiDelegate
-        // must be non-null.
-        var aconfigFlaggedApiDelegate = AconfigFlaggedApiDelegate.getInstance();
-        if (aconfigFlaggedApiDelegate == null) {
-            Log.w(TAG, "Unable to set bounds: null AconfigFlaggedApiDelegate");
-            return false;
-        }
-
-        return true;
+        return WindowResizePrecheckResult.OK;
     }
 
-    ChromeAndroidTaskImpl(
-            @BrowserWindowType int browserWindowType, ActivityScopedObjects activityScopedObjects) {
-        mBrowserWindowType = browserWindowType;
-        mId = getActivity(activityScopedObjects.mActivityWindowAndroid).getTaskId();
+    ChromeAndroidTaskImpl(ActivityScopedObjects activityScopedObjects) {
+        Activity activity = getActivity(activityScopedObjects.mActivityWindowAndroid);
+        mId = getTaskId(activity);
 
         Profile initialProfile =
                 activityScopedObjects.mTabModelSelector.getCurrentModel().getProfile();
@@ -548,7 +603,6 @@ final class ChromeAndroidTaskImpl
     ChromeAndroidTaskImpl(PendingTaskInfo pendingTaskInfo) {
         mPendingTaskInfo = pendingTaskInfo;
 
-        mBrowserWindowType = pendingTaskInfo.mCreateParams.getWindowType();
         mInitialProfile = pendingTaskInfo.mCreateParams.getProfile();
         assert mInitialProfile != null
                 : "PendingTaskInfo must be initialized with a non-null profile";
@@ -559,12 +613,12 @@ final class ChromeAndroidTaskImpl
                 new AndroidBrowserWindow(
                         /* chromeAndroidTask= */ this,
                         mInitialProfile,
+                        pendingTaskInfo.mCreateParams.getWindowType(),
                         /* activityWindowAndroid= */ null);
 
         ProfileManager.addObserver(mProfileObserver);
 
         mState = State.PENDING_CREATE;
-        mPendingActionManager.updateFutureStates(mPendingTaskInfo);
     }
 
     @Override
@@ -573,41 +627,72 @@ final class ChromeAndroidTaskImpl
         return mId;
     }
 
-    @Override
-    public @Nullable PendingTaskInfo getPendingTaskInfo() {
+    /**
+     * Returns {@link PendingTaskInfo} if {@link ChromeAndroidTask} is in the {@code PENDING_CREATE}
+     * state, otherwise {@code null}.
+     */
+    @VisibleForTesting
+    @Nullable PendingTaskInfo getPendingTaskInfo() {
         ThreadUtils.assertOnUiThread();
         return mPendingTaskInfo;
     }
 
-    @Override
-    public @BrowserWindowType int getBrowserWindowType() {
-        ThreadUtils.assertOnUiThread();
-        return mBrowserWindowType;
-    }
-
-    @Override
-    public void addActivityScopedObjects(ActivityScopedObjects activityScopedObjects) {
+    /**
+     * Adds an instance of {@link ActivityScopedObjects}.
+     *
+     * <p>As a {@link ChromeAndroidTask} is meant to track an Android Task, but {@link
+     * ActivityScopedObjects} is associated with a {@code ChromeActivity}, this method is needed to
+     * support the difference in their lifecycles and the fact that a Task can contain multiple
+     * {@code Activities}.
+     *
+     * <p>The most recent {@link ActivityScopedObjects} added to a Task is considered as objects for
+     * the "top" {@code Activity} in the Task.
+     *
+     * @param activityScopedObjects The {@link ActivityScopedObjects} to be associated with this
+     *     {@link ChromeAndroidTask}.
+     * @see #removeActivityScopedObjects
+     */
+    void addActivityScopedObjects(ActivityScopedObjects activityScopedObjects) {
         ThreadUtils.assertOnUiThread();
         addActivityScopedObjectsInternal(activityScopedObjects);
     }
 
+    /**
+     * Transitions from {@link State#PENDING_CREATE} to {@link State#IDLE}, if the current state is
+     * {@code PENDING_CREATE}. Otherwise, this method is a no-op.
+     */
     private void completePendingCreate() {
         var topActivityScopedObjects = TopActivityScopedObjects.obtain(this);
         if (mPendingTaskInfo == null || topActivityScopedObjects == null) {
             return;
         }
 
-        // Transition from PENDING_CREATE to IDLE.
         assert mState == State.PENDING_CREATE;
         assert mId == null;
 
-        mWindowStateManager.update(topActivityScopedObjects.mActivity);
-        mId = topActivityScopedObjects.mActivity.getTaskId();
-        @Nullable Rect futureBounds = mPendingActionManager.getFutureBoundsInDp();
-        @Nullable Rect futureRestoredBounds = mPendingActionManager.getFutureRestoredBoundsInDp();
-        mState = State.IDLE;
-        dispatchPendingActions(topActivityScopedObjects, futureBounds, futureRestoredBounds);
+        // (1) Remove EXTRA_PENDING_BROWSER_WINDOW_TASK_ID from the launch Intent.
+        //
+        // Intent extras survive Activity recreation. If EXTRA_PENDING_BROWSER_WINDOW_TASK_ID isn't
+        // removed and ChromeActivity is recreated, the recreated Activity will try finding a
+        // pending ChromeAndroidTask, and cause a crash, because there is no pending
+        // ChromeAndroidTask for the recreated Activity.
+        IntentUtils.safeRemoveExtra(
+                topActivityScopedObjects.mActivity.getIntent(),
+                ChromeAndroidTaskTracker.EXTRA_PENDING_BROWSER_WINDOW_TASK_ID);
 
+        // (2) Mark the ChromeAndroidTask as IDLE.
+        //
+        // Note that this should be done before applying the initial show state since the resulting
+        // windowing operations should be performed in the IDLE state (when we have a real Task and
+        // an Activity).
+        mId = getTaskId(topActivityScopedObjects.mActivity);
+        mState = State.IDLE;
+
+        // (3) Apply the initial show state requested by the native caller.
+        applyInitialShowState(
+                topActivityScopedObjects, mPendingTaskInfo.mCreateParams.getInitialShowState());
+
+        // (4) Invoke the JNI callback for the native CreateBrowserWindow() function.
         JniOnceCallback<Long> taskCreationCallbackForNative =
                 mPendingTaskInfo.mTaskCreationCallbackForNative;
         if (taskCreationCallbackForNative != null) {
@@ -616,7 +701,7 @@ final class ChromeAndroidTaskImpl
             var internalActivityScopedObjects = mActivityScopedObjectsDeque.peekFirst();
             var browserWindow = internalActivityScopedObjects.getBrowserWindowForCurrentProfile();
 
-            taskCreationCallbackForNative.onResult(browserWindow.getOrCreateNativePtr());
+            taskCreationCallbackForNative.onResult(browserWindow.getOrCreateLegacyNativePtr());
         }
         mPendingTaskInfo = null;
     }
@@ -631,8 +716,19 @@ final class ChromeAndroidTaskImpl
                 : topActivityScopedObjects.mActivityWindowAndroid;
     }
 
-    @Override
-    public void removeActivityScopedObjects(ActivityWindowAndroid activityWindowAndroid) {
+    /**
+     * Removes the {@link ActivityScopedObjects} matching the given {@link ActivityWindowAndroid}.
+     *
+     * <p>This method should be called when the {@link ActivityWindowAndroid} is about to be
+     * destroyed.
+     *
+     * <p>Note that this method may not remove {@link ActivityScopedObjects} for the top {@code
+     * Activity}, as an Android Task isn't an FIFO stack. For example, the system can destroy an
+     * {@code Activity} in the background and keep the foreground {@code Activity}.
+     *
+     * @see #addActivityScopedObjects
+     */
+    void removeActivityScopedObjects(ActivityWindowAndroid activityWindowAndroid) {
         ThreadUtils.assertOnUiThread();
 
         // (1) Check whether the Activity to remove is the top Activity.
@@ -657,19 +753,32 @@ final class ChromeAndroidTaskImpl
         // Activity.
         if (isActivityToRemoveAtTop) {
             registerListenersForTopActivity();
+            mAndroidBrowserWindowObserverNotifier.updateActiveBrowserWindow(
+                    getActiveBrowserWindow());
         }
     }
 
     @Override
-    public <T extends ChromeAndroidTaskFeature> void addFeature(
+    public <T extends ChromeAndroidTaskFeature> @Nullable ChromeAndroidTaskFeature addFeature(
             ChromeAndroidTaskFeatureKey featureKey, Supplier<@Nullable T> featureSupplier) {
         ThreadUtils.assertOnUiThread();
-        assertPendingCreateOrIdle();
+        assertCanAddFeature();
 
-        if (mFeatures.containsKey(featureKey)) {
-            return;
+        ChromeAndroidTaskFeature feature = mFeatures.get(featureKey);
+        if (feature != null) {
+            return feature;
         }
 
+        feature = featureSupplier.get();
+        if (feature == null) {
+            return null;
+        }
+
+        mFeatures.put(featureKey, feature);
+
+        feature.onAddedToTask(createInitInfo(featureKey));
+
+        // Invoke ChromeAndroidTaskFeature#onTabModelSelected() with the current TabModel.
         var internalActivityScopedObjects = mActivityScopedObjectsDeque.peekFirst();
         var topActivityScopedObjects =
                 internalActivityScopedObjects == null
@@ -679,44 +788,53 @@ final class ChromeAndroidTaskImpl
                 topActivityScopedObjects == null
                         ? null
                         : topActivityScopedObjects.mTabModelSelector;
+        if (tabModelSelector != null) {
+            feature.onTabModelSelected(tabModelSelector.getCurrentModel());
+        }
 
-        var feature = featureSupplier.get();
-        if (feature != null) {
-            mFeatures.put(featureKey, feature);
-            feature.onAddedToTask();
-            if (tabModelSelector != null) {
-                feature.onTabModelSelected(tabModelSelector.getCurrentModel());
+        return feature;
+    }
+
+    @Override
+    public List<Profile> getValidProfilesForActivity(ActivityWindowAndroid activityWindowAndroid) {
+        ThreadUtils.assertOnUiThread();
+
+        List<Profile> profiles = new ArrayList<>();
+        for (var obj : mActivityScopedObjectsDeque) {
+            if (obj.mActivityScopedObjects.mActivityWindowAndroid == activityWindowAndroid) {
+                profiles.addAll(obj.mAndroidBrowserWindows.keySet());
+                break;
             }
         }
-    }
 
-    @Override
-    public void removeAllFeaturesForActivity(ActivityWindowAndroid activityWindowAndroid) {
-        ThreadUtils.assertOnUiThread();
-        removeAllFeaturesForActivityInternal(activityWindowAndroid);
-    }
-
-    @Override
-    public @Nullable Intent createIntentForNormalBrowserWindow(boolean isIncognito) {
-        ThreadUtils.assertOnUiThread();
-        var internalActivityScopedObjects = mActivityScopedObjectsDeque.peekFirst();
-        if (internalActivityScopedObjects == null) {
-            return null;
-        }
-        var topActivityScopedObjects = internalActivityScopedObjects.mActivityScopedObjects;
-
-        var multiInstanceManager = topActivityScopedObjects.mMultiInstanceManager;
-        if (multiInstanceManager == null) {
-            return null;
-        }
-
-        return multiInstanceManager.createNewWindowIntent(
-                isIncognito, NewWindowAppSource.BROWSER_WINDOW_CREATOR);
+        return profiles;
     }
 
     // TODO(crbug.com/486858979): Mark this as deprecated and add Activity as a parameter.
     @Override
     public long getOrCreateNativeBrowserWindowPtr(Profile profile) {
+        return getTopmostWindowForNativeAccess(profile).getOrCreateLegacyNativePtr();
+    }
+
+    @Override
+    public JniPtr<NativeBrowserWindowInterface> getOrCreateNativeBrowserWindow(Profile profile) {
+        return getTopmostWindowForNativeAccess(profile).getOrCreateNativePtr();
+    }
+
+    @Override
+    public long getNativeBrowserWindowPtr(Profile profile, Activity activity) {
+        var browserWindow = getWindowForNativeAccess(profile, activity);
+        return browserWindow != null ? browserWindow.getLegacyNativePtr() : 0;
+    }
+
+    @Override
+    public @Nullable JniPtr<NativeBrowserWindowInterface> getNativeBrowserWindow(
+            Profile profile, Activity activity) {
+        var browserWindow = getWindowForNativeAccess(profile, activity);
+        return browserWindow != null ? browserWindow.getNativePtr() : null;
+    }
+
+    private AndroidBrowserWindow getTopmostWindowForNativeAccess(Profile profile) {
         ThreadUtils.assertOnUiThread();
         assert mState == State.PENDING_CREATE
                         || mState == State.IDLE
@@ -724,13 +842,28 @@ final class ChromeAndroidTaskImpl
                 : "This Task is not pending or alive.";
         var browserWindow = getTopmostWindowWithProfile(profile);
         assert browserWindow != null : "No AndroidBrowserWindow found for given Profile.";
-        return browserWindow.getOrCreateNativePtr();
+        return browserWindow;
+    }
+
+    private @Nullable AndroidBrowserWindow getWindowForNativeAccess(
+            Profile profile, Activity activity) {
+        ThreadUtils.assertOnUiThread();
+        assert mState == State.PENDING_CREATE
+                        || mState == State.IDLE
+                        || mState == State.PENDING_UPDATE
+                : "This Task is not pending or alive.";
+        for (var obj : mActivityScopedObjectsDeque) {
+            if (obj.mActivityScopedObjects.mActivityWindowAndroid.getActivity().get() == activity) {
+                return obj.mAndroidBrowserWindows.get(profile);
+            }
+        }
+        return null;
     }
 
     @Override
     public void destroy() {
         ThreadUtils.assertOnUiThread();
-        if (mState != State.IDLE) {
+        if (mState == State.DESTROYING || mState == State.DESTROYED || mState == State.UNKNOWN) {
             return;
         }
 
@@ -751,7 +884,7 @@ final class ChromeAndroidTaskImpl
             mPendingTaskInfo = null;
         }
 
-        destroyFeatures();
+        removeAllFeatures();
         ProfileManager.removeObserver(mProfileObserver);
 
         removeAllActivityScopedObjects();
@@ -777,41 +910,32 @@ final class ChromeAndroidTaskImpl
     private static void destroyBrowserWindow(
             AndroidBrowserWindow browserWindow,
             @Nullable InternalActivityScopedObjects internalActivityScopedObjects,
-            ObserverList<AndroidBrowserWindowObserver> browserWindowObservers) {
-
+            AndroidBrowserWindowObserverNotifier browserWindowObserverNotifier) {
         // Check if the given browserWindow matches internalActivityScopedObjects.
         if (internalActivityScopedObjects == null) {
             assert browserWindow.getActivityWindowAndroid() == null;
         } else {
             assert browserWindow.getActivityWindowAndroid()
                     == internalActivityScopedObjects.mActivityScopedObjects.mActivityWindowAndroid;
+            assert browserWindow.getNativePtr() != null : "Native object has not been created.";
+
+            internalActivityScopedObjects.mAndroidBrowserWindows.remove(browserWindow.getProfile());
         }
-        long ptr = browserWindow.getNativePtr();
+
+        // Note: Notify observers after removing from mAndroidBrowserWindows (so iterators exclude
+        // the closing window) and before dissociating the TabModel or destroying browserWindow.
+        if (browserWindow.getNativePtr() != null) {
+            browserWindowObserverNotifier.notifyBrowserWindowDestroyed(browserWindow);
+        }
 
         if (internalActivityScopedObjects != null) {
-            var profile = browserWindow.getProfile();
             internalActivityScopedObjects
                     .mActivityScopedObjects
                     .mTabModelSelector
-                    .getModel(profile.isOffTheRecord())
+                    .getModel(browserWindow.getProfile().isOffTheRecord())
                     .dissociateWithBrowserWindow();
-            internalActivityScopedObjects.mAndroidBrowserWindows.remove(profile);
         }
-
-        // Note: Notify observers immediately before browserWindow.destroy(), and after everything
-        // else.
-        for (var observer : browserWindowObservers) {
-            observer.onBrowserWindowRemoved(ptr);
-        }
-
         browserWindow.destroy();
-    }
-
-    @Override
-    public void onGlobalLayout() {
-        useActivity(
-                topActivityScopedObjects ->
-                        mWindowStateManager.update(topActivityScopedObjects.mActivity));
     }
 
     @Override
@@ -823,7 +947,9 @@ final class ChromeAndroidTaskImpl
     @Override
     public boolean isActive() {
         ThreadUtils.assertOnUiThread();
-        @Nullable Boolean isActiveFuture = mPendingActionManager.isActiveFuture(mState);
+        if (mState == State.PENDING_CREATE) return false;
+
+        @Nullable Boolean isActiveFuture = mPendingActionManager.isActiveFuture();
         if (isActiveFuture != null) {
             return isActiveFuture;
         }
@@ -839,22 +965,26 @@ final class ChromeAndroidTaskImpl
             return false;
         }
 
-        @Nullable Boolean isMaximizedFuture = mPendingActionManager.isMaximizedFuture(mState);
+        if (mState == State.PENDING_CREATE) return false;
+
+        @Nullable Boolean isMaximizedFuture = mPendingActionManager.isMaximizedFuture();
         if (isMaximizedFuture != null) {
             return isMaximizedFuture;
         }
 
-        return isMaximizedInternal();
+        return mWindowStateManager.getWindowState() == WindowState.MAXIMIZED;
     }
 
     @Override
     public boolean isMinimized() {
         ThreadUtils.assertOnUiThread();
-        @Nullable Boolean isVisibleFuture = mPendingActionManager.isVisibleFuture(mState);
+        if (mState == State.PENDING_CREATE) return false;
+
+        @Nullable Boolean isVisibleFuture = mPendingActionManager.isVisibleFuture();
         if (isVisibleFuture != null) {
             return !isVisibleFuture;
         }
-        return isMinimizedInternal();
+        return mWindowStateManager.getWindowState() == WindowState.MINIMIZED;
     }
 
     @Override
@@ -864,17 +994,21 @@ final class ChromeAndroidTaskImpl
             return false;
         }
 
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
-            Log.w(TAG, "isFullscreen() requires Android R+; returning false");
-            return false;
-        }
+        return mWindowStateManager.getWindowState() == WindowState.FULLSCREEN;
+    }
 
-        return isFullscreenInternal();
+    @Override
+    public boolean isFreeformWindow() {
+        ThreadUtils.assertOnUiThread();
+        return useActivity(
+                ChromeAndroidTaskImpl::isFreeformWindowInternal, /* defaultValue= */ false);
     }
 
     @Override
     public Rect getRestoredBoundsInDp() {
         ThreadUtils.assertOnUiThread();
+        if (mState == State.PENDING_CREATE) return new Rect();
+
         Rect futureRestoredBounds = mPendingActionManager.getFutureRestoredBoundsInDp();
         if (futureRestoredBounds != null) {
             return futureRestoredBounds;
@@ -882,9 +1016,9 @@ final class ChromeAndroidTaskImpl
 
         return useActivity(
                 topActivityScopedObjects -> {
-                    Rect restoredBoundsInPx = mWindowStateManager.getRestoredRectInPx();
+                    Rect restoredBoundsInPx = mWindowStateManager.getRestoredBoundsInPx();
                     if (restoredBoundsInPx == null) {
-                        restoredBoundsInPx = getCurrentBoundsInPx(topActivityScopedObjects);
+                        restoredBoundsInPx = mWindowStateManager.getWindowBoundsInPx();
                     }
 
                     float dipScale =
@@ -910,21 +1044,23 @@ final class ChromeAndroidTaskImpl
     @Override
     public Rect getBoundsInDp() {
         ThreadUtils.assertOnUiThread();
+        if (mState == State.PENDING_CREATE) return new Rect();
+
         var futureBounds = mPendingActionManager.getFutureBoundsInDp();
         if (futureBounds != null) return futureBounds;
 
-        return useActivity(this::getCurrentBoundsInDp, /* defaultValue= */ new Rect());
+        return mWindowStateManager.getWindowBoundsInDp();
     }
 
     @Override
     public void show() {
         ThreadUtils.assertOnUiThread();
-        if (Boolean.TRUE.equals(mPendingActionManager.isActiveFuture(mState))) {
+        if (mState == State.PENDING_CREATE) {
+            Log.w(TAG, "show() ignored: the Task is pending creation");
             return;
         }
 
-        if (mState == State.PENDING_CREATE) {
-            mPendingActionManager.requestAction(PendingAction.SHOW);
+        if (Boolean.TRUE.equals(mPendingActionManager.isActiveFuture())) {
             return;
         }
 
@@ -934,10 +1070,12 @@ final class ChromeAndroidTaskImpl
     @Override
     public boolean isVisible() {
         ThreadUtils.assertOnUiThread();
-        Boolean isVisible = mPendingActionManager.isVisibleFuture(mState);
+        if (mState == State.PENDING_CREATE) return false;
+
+        Boolean isVisible = mPendingActionManager.isVisibleFuture();
         if (isVisible != null) return isVisible;
 
-        return useActivity(unused -> !isMinimizedInternal(), /* defaultValue= */ false);
+        return mWindowStateManager.getWindowState() != WindowState.MINIMIZED;
     }
 
     @Override
@@ -945,12 +1083,12 @@ final class ChromeAndroidTaskImpl
         ThreadUtils.assertOnUiThread();
         // ShowInactive is used to create an unfocused window. Due to the current api limitation,
         // an active window is created first and then deactivated to activate another window.
-        if (Boolean.FALSE.equals(mPendingActionManager.isActiveFuture(mState))) return;
-
         if (mState == State.PENDING_CREATE) {
-            mPendingActionManager.requestAction(PendingAction.SHOW_INACTIVE);
+            Log.w(TAG, "showInactive() ignored: the Task is pending creation");
             return;
         }
+
+        if (Boolean.FALSE.equals(mPendingActionManager.isActiveFuture())) return;
 
         useActivity(
                 topActivityScopedObjects -> {
@@ -972,53 +1110,27 @@ final class ChromeAndroidTaskImpl
     }
 
     @Override
-    public void onConfigurationChanged(Configuration newConfig) {
-        ThreadUtils.assertOnUiThread();
-
-        // Note:
-        //
-        // (1) Not all Configuration changes include a window bounds change, so we need to check
-        // whether the bounds have changed.
-        //
-        // (2) As of Aug 12, 2025, Configuration doesn't provide a public API to get the window
-        // bounds. Its "windowConfiguration" field is marked as @TestApi:
-        // https://cs.android.com/android/platform/superproject/main/+/main:frameworks/base/core/java/android/content/res/Configuration.java;l=417-418;drc=64130047e019cee612a85dde07755efd8f356f12
-        // Therefore, we obtain the new bounds using an Activity API (see
-        // getBoundsInternalLocked()).
-        useActivity(
-                topActivityScopedObjects -> {
-                    var newBoundsInDp = getCurrentBoundsInDp(topActivityScopedObjects);
-                    if (newBoundsInDp.equals(mLastBoundsInDpOnConfigChanged)) {
-                        return;
-                    }
-
-                    mLastBoundsInDpOnConfigChanged = newBoundsInDp;
-                    for (var feature : mFeatures.values()) {
-                        feature.onTaskBoundsChanged(newBoundsInDp);
-                    }
-                });
-    }
-
-    @Override
     public void close() {
         ThreadUtils.assertOnUiThread();
         if (mState == State.PENDING_CREATE) {
-            mPendingActionManager.requestAction(PendingAction.CLOSE);
+            Log.w(TAG, "close() ignored: the Task is pending creation");
             return;
         }
 
-        useActivity(this::closeInternal);
+        useActivity(
+                topActivityScopedObjects ->
+                        topActivityScopedObjects.mActivity.finishAndRemoveTask());
     }
 
     @Override
     public void activate() {
         ThreadUtils.assertOnUiThread();
-        if (Boolean.TRUE.equals(mPendingActionManager.isActiveFuture(mState))) return;
-
         if (mState == State.PENDING_CREATE) {
-            mPendingActionManager.requestAction(PendingAction.ACTIVATE);
+            Log.w(TAG, "activate() ignored: the Task is pending creation");
             return;
         }
+
+        if (Boolean.TRUE.equals(mPendingActionManager.isActiveFuture())) return;
 
         useActivity(
                 topActivityScopedObjects -> {
@@ -1031,12 +1143,12 @@ final class ChromeAndroidTaskImpl
     @Override
     public void deactivate() {
         ThreadUtils.assertOnUiThread();
-        if (Boolean.FALSE.equals(mPendingActionManager.isActiveFuture(mState))) return;
-
         if (mState == State.PENDING_CREATE) {
-            mPendingActionManager.requestAction(PendingAction.DEACTIVATE);
+            Log.w(TAG, "deactivate() ignored: the Task is pending creation");
             return;
         }
+
+        if (Boolean.FALSE.equals(mPendingActionManager.isActiveFuture())) return;
 
         useActivity(
                 topActivityScopedObjects -> {
@@ -1059,6 +1171,14 @@ final class ChromeAndroidTaskImpl
     }
 
     @Override
+    public @WindowResizePrecheckResult int canResize() {
+        ThreadUtils.assertOnUiThread();
+        return useActivity(
+                ChromeAndroidTaskImpl::canResizeInternal,
+                /* defaultValue= */ WindowResizePrecheckResult.NO_ACTIVITY);
+    }
+
+    @Override
     public void maximize() {
         ThreadUtils.assertOnUiThread();
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
@@ -1066,12 +1186,12 @@ final class ChromeAndroidTaskImpl
             return;
         }
 
-        if (Boolean.TRUE.equals(mPendingActionManager.isMaximizedFuture(mState))) return;
-
         if (mState == State.PENDING_CREATE) {
-            mPendingActionManager.requestMaximize();
+            Log.w(TAG, "maximize() ignored: the Task is pending creation");
             return;
         }
+
+        if (Boolean.TRUE.equals(mPendingActionManager.isMaximizedFuture())) return;
 
         useActivity(this::maximizeInternal);
     }
@@ -1084,12 +1204,12 @@ final class ChromeAndroidTaskImpl
             return;
         }
 
-        if (Boolean.FALSE.equals(mPendingActionManager.isVisibleFuture(mState))) return;
-
         if (mState == State.PENDING_CREATE) {
-            mPendingActionManager.requestAction(PendingAction.MINIMIZE);
+            Log.w(TAG, "minimize() ignored: the Task is pending creation");
             return;
         }
+
+        if (Boolean.FALSE.equals(mPendingActionManager.isVisibleFuture())) return;
 
         useActivity(this::minimizeInternal);
     }
@@ -1102,24 +1222,27 @@ final class ChromeAndroidTaskImpl
             return;
         }
         if (mState == State.PENDING_CREATE) {
-            // TODO(crbug.com/459857984): remove empty bound and set a correct bound.
-            mPendingActionManager.requestRestore(new Rect());
+            Log.w(TAG, "restore() ignored: the Task is pending creation");
             return;
         }
 
-        useActivity(this::restoreInternal);
+        useActivity(
+                topActivityScopedObjects ->
+                        restoreInternal(
+                                topActivityScopedObjects,
+                                mWindowStateManager.getRestoredBoundsInPx()));
     }
 
     @Override
     public void setBoundsInDp(Rect boundsInDp) {
         ThreadUtils.assertOnUiThread();
-        var futureBounds = mPendingActionManager.getFutureBoundsInDp();
-        if (futureBounds != null && futureBounds.equals(boundsInDp)) {
+        if (mState == State.PENDING_CREATE) {
+            Log.w(TAG, "setBoundsInDp() ignored: the Task is pending creation");
             return;
         }
 
-        if (mState == State.PENDING_CREATE) {
-            mPendingActionManager.requestSetBounds(boundsInDp);
+        var futureBounds = mPendingActionManager.getFutureBoundsInDp();
+        if (futureBounds != null && futureBounds.equals(boundsInDp)) {
             return;
         }
 
@@ -1129,28 +1252,17 @@ final class ChromeAndroidTaskImpl
     }
 
     @Override
-    public void onActivityTopResumedChanged(boolean isTopResumedActivity) {
-        if (isTopResumedActivity && !mReceivedFirstTopResumedActivity) {
-            mReceivedFirstTopResumedActivity = true;
-        }
-
-        if (mReceivedFirstTopResumedActivity && mReceivedFirstTopResumedActivityWithNative) {
-            completePendingCreate();
-        }
-    }
-
-    @Override
     public void onTopResumedActivityChangedWithNative(boolean isTopResumedActivity) {
         ThreadUtils.assertOnUiThread();
         if (isTopResumedActivity) {
             setLastActivatedTimeMillis();
         }
 
-        if (isTopResumedActivity && !mReceivedFirstTopResumedActivityWithNative) {
-            mReceivedFirstTopResumedActivityWithNative = true;
+        if (isTopResumedActivity && !mIsTopActivityResumedWithNative) {
+            mIsTopActivityResumedWithNative = true;
         }
 
-        if (mReceivedFirstTopResumedActivity && mReceivedFirstTopResumedActivityWithNative) {
+        if (mIsTopActivityResumedWithNative) {
             completePendingCreate();
         }
 
@@ -1166,6 +1278,8 @@ final class ChromeAndroidTaskImpl
         for (var feature : mFeatures.values()) {
             feature.onTaskFocusChanged(isTopResumedActivity);
         }
+
+        mAndroidBrowserWindowObserverNotifier.updateActiveBrowserWindow(getActiveBrowserWindow());
     }
 
     @Override
@@ -1173,8 +1287,17 @@ final class ChromeAndroidTaskImpl
         ThreadUtils.assertOnUiThread();
         useActivity(
                 topActivityScopedObjects ->
-                        mWindowStateManager.update(topActivityScopedObjects.mActivity));
-        if (mId == null || taskId != mId || mState != State.PENDING_UPDATE) return;
+                        mWindowStateManager.update(
+                                topActivityScopedObjects.mActivity,
+                                topActivityScopedObjects.mActivityWindowAndroid.getDisplay()));
+
+        if (mId == null || taskId != mId) return;
+
+        for (var feature : mFeatures.values()) {
+            feature.onTaskVisibilityChanged(isVisible);
+        }
+
+        if (mState != State.PENDING_UPDATE) return;
         if (!isVisible) {
             @PendingAction
             int[] actions =
@@ -1224,28 +1347,35 @@ final class ChromeAndroidTaskImpl
                     internalActivityScopedObjects.mAndroidBrowserWindows.entrySet().iterator();
             while (iterator.hasNext()) {
                 var entry = iterator.next();
-                allNativeBrowserWindowPtrs.add(entry.getValue().getOrCreateNativePtr());
+                allNativeBrowserWindowPtrs.add(entry.getValue().getOrCreateLegacyNativePtr());
             }
         }
         if (mPendingBrowserWindow != null) {
-            allNativeBrowserWindowPtrs.add(mPendingBrowserWindow.getOrCreateNativePtr());
+            allNativeBrowserWindowPtrs.add(mPendingBrowserWindow.getOrCreateLegacyNativePtr());
         }
         return allNativeBrowserWindowPtrs;
     }
 
     @Override
+    public long getActiveNativeBrowserWindowPtr() {
+        ThreadUtils.assertOnUiThread();
+        var activeWindow = getActiveBrowserWindow();
+        return activeWindow != null ? activeWindow.getOrCreateLegacyNativePtr() : 0;
+    }
+
+    @Override
     public void addAndroidBrowserWindowObserver(AndroidBrowserWindowObserver observer) {
-        mAndroidBrowserWindowObservers.addObserver(observer);
+        mAndroidBrowserWindowObserverNotifier.addObserver(observer);
     }
 
     @Override
     public void removeAndroidBrowserWindowObserver(AndroidBrowserWindowObserver observer) {
-        mAndroidBrowserWindowObservers.removeObserver(observer);
+        mAndroidBrowserWindowObserverNotifier.removeObserver(observer);
     }
 
     @Override
     public boolean hasAndroidBrowserWindowObserver(AndroidBrowserWindowObserver observer) {
-        return mAndroidBrowserWindowObservers.hasObserver(observer);
+        return mAndroidBrowserWindowObserverNotifier.hasObserver(observer);
     }
 
     @VisibleForTesting
@@ -1299,10 +1429,16 @@ final class ChromeAndroidTaskImpl
         assert profile != null;
         if (mState == State.IDLE) {
             assert mId != null;
-            assert mId == getActivity(activityWindowAndroid).getTaskId()
+            assert mId == getTaskId(getActivity(activityWindowAndroid))
                     : "The new ActivityWindowAndroid doesn't belong to this Task.";
         } else {
             assert mId == null;
+        }
+
+        // Initialize WindowStateManager when we are about to add the first Activity to the Task.
+        if (mActivityScopedObjectsDeque.isEmpty()) {
+            mWindowStateManager.init(
+                    getActivity(activityWindowAndroid), activityWindowAndroid.getDisplay());
         }
 
         // Unregister all listeners for the current top Activity.
@@ -1331,11 +1467,14 @@ final class ChromeAndroidTaskImpl
             } else {
                 newBrowserWindow =
                         new AndroidBrowserWindow(
-                                /* chromeAndroidTask= */ this, profile, activityWindowAndroid);
+                                /* chromeAndroidTask= */ this,
+                                profile,
+                                activityScopedObjects.mBrowserWindowType,
+                                activityWindowAndroid);
             }
 
             // Associate the new AndroidBrowserWindow with TabModel.
-            tabModel.associateWithBrowserWindow(newBrowserWindow.getOrCreateNativePtr());
+            tabModel.associateWithBrowserWindow(newBrowserWindow.getOrCreateLegacyNativePtr());
 
             // Create a new InternalActivityScopedObjects instance, and
             // add it to the top of the deque.
@@ -1343,31 +1482,47 @@ final class ChromeAndroidTaskImpl
                     new InternalActivityScopedObjects(activityScopedObjects, newBrowserWindow);
             mActivityScopedObjectsDeque.addFirst(internalActivityScopedObjects);
 
-            if (activityScopedObjects.mSupportedProfileType == SupportedProfileType.MIXED) {
+            // Both mixed and incognito-only Activities use an IncognitoTabModel, which destroys
+            // its native TabListInterface when it becomes empty.
+            if (activityScopedObjects.mSupportedProfileType != SupportedProfileType.REGULAR) {
                 internalActivityScopedObjects.addIncognitoTabModelObserver(this);
             }
 
-            // Notify observers of new window creation.
-            long ptr = newBrowserWindow.getOrCreateNativePtr();
-            for (var observer : mAndroidBrowserWindowObservers) {
-                observer.onBrowserWindowAdded(ptr);
+            if (activityScopedObjects.mSupportedProfileType == SupportedProfileType.MIXED) {
+                // If the activity was recreated in Incognito mode, the current model is Incognito.
+                // However, the regular TabModel also exists. We need to explicitly create its
+                // AndroidBrowserWindow here to reflect this reality, since it won't be caught by
+                // the normal startup path (which only creates a window for the current model).
+                if (profile.isOffTheRecord()) {
+                    var regularModel =
+                            activityScopedObjects.mTabModelSelector.getModel(
+                                    /* incognito= */ false);
+                    if (regularModel != null && regularModel.getProfile() != null) {
+                        var regularProfile = regularModel.getProfile();
+                        var regularBrowserWindow =
+                                new AndroidBrowserWindow(
+                                        /* chromeAndroidTask= */ this,
+                                        regularProfile,
+                                        activityScopedObjects.mBrowserWindowType,
+                                        activityWindowAndroid);
+                        internalActivityScopedObjects.addBrowserWindow(regularBrowserWindow);
+                        regularModel.associateWithBrowserWindow(
+                                regularBrowserWindow.getOrCreateLegacyNativePtr());
+                        mAndroidBrowserWindowObserverNotifier.notifyBrowserWindowAdded(
+                                regularBrowserWindow);
+                    }
+                }
             }
+
+            // Notify observers of new window creation (for the primary window).
+            mAndroidBrowserWindowObserverNotifier.notifyBrowserWindowAdded(newBrowserWindow);
+            mAndroidBrowserWindowObserverNotifier.updateActiveBrowserWindow(
+                    getActiveBrowserWindow());
         }
 
         // By this point, mActivityScopedObjectsDeque has been correctly
         // updated. Register listeners for its current top Activity.
         registerListenersForTopActivity();
-
-        // Cache the maximize bound.
-        if (VERSION.SDK_INT >= VERSION_CODES.R) {
-            var activity = getActivity(activityWindowAndroid);
-            var maximizedBounds =
-                    convertBoundsInPxToDp(
-                            ChromeAndroidTaskBoundsConstraints.getMaxBoundsInPx(
-                                    activity.getWindowManager()),
-                            activityWindowAndroid.getDisplay());
-            PendingActionManager.setMaximumBounds(maximizedBounds);
-        }
     }
 
     private void registerListenersForTopActivity() {
@@ -1382,17 +1537,18 @@ final class ChromeAndroidTaskImpl
         var lifecycleDispatcher = getActivityLifecycleDispatcher(topActivityWindowAndroid);
         lifecycleDispatcher.register(this);
         if (lifecycleDispatcher.getCurrentActivityState() == ActivityState.RESUMED_WITH_NATIVE) {
-            mReceivedFirstTopResumedActivityWithNative = true;
+            mIsTopActivityResumedWithNative = true;
         }
-        if (topActivityWindowAndroid.isTopResumedActivity()) {
-            mReceivedFirstTopResumedActivity = true;
-        }
-        if (mReceivedFirstTopResumedActivity && mReceivedFirstTopResumedActivityWithNative) {
+        if (mIsTopActivityResumedWithNative) {
             completePendingCreate();
         }
-        topActivityWindowAndroid.addActivityStateObserver(this);
 
-        // Register Task VisibilityListener
+        // Register OnLayoutChangeListener for the decor View.
+        var window = getActivity(topActivityWindowAndroid).getWindow();
+        assert window != null;
+        window.getDecorView().addOnLayoutChangeListener(mDecorViewLayoutChangeListener);
+
+        // Register TaskVisibilityListener
         ApplicationStatus.registerTaskVisibilityListener(this);
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
@@ -1408,13 +1564,6 @@ final class ChromeAndroidTaskImpl
                 .getCurrentTabModelSupplier()
                 .addSyncObserverAndPostIfNonNull(mOnTabModelSelectedCallback);
         onTabModelSelected(tabModelSelector.getCurrentModel());
-
-        getActivity(topActivityWindowAndroid)
-                .findViewById(android.R.id.content)
-                .getViewTreeObserver()
-                .addOnGlobalLayoutListener(this);
-
-        mWindowStateManager.update(getActivity(topActivityWindowAndroid));
     }
 
     private void unregisterListenersForTopActivity() {
@@ -1427,9 +1576,14 @@ final class ChromeAndroidTaskImpl
 
         // Unregister Activity LifecycleObservers.
         getActivityLifecycleDispatcher(topActivityWindowAndroid).unregister(this);
-        topActivityWindowAndroid.removeActivityStateObserver(this);
 
-        // Unregister Task VisibilityListener.
+        // Unregister OnLayoutChangeListener for the decor View.
+        var window = getActivity(topActivityWindowAndroid).getWindow();
+        if (window != null) {
+            window.getDecorView().removeOnLayoutChangeListener(mDecorViewLayoutChangeListener);
+        }
+
+        // Unregister TaskVisibilityListener.
         ApplicationStatus.unregisterTaskVisibilityListener(this);
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
@@ -1446,70 +1600,47 @@ final class ChromeAndroidTaskImpl
                     .getCurrentTabModelSupplier()
                     .removeObserver(mOnTabModelSelectedCallback);
         }
-        getActivity(topActivityWindowAndroid)
-                .findViewById(android.R.id.content)
-                .getViewTreeObserver()
-                .removeOnGlobalLayoutListener(this);
     }
 
     /**
+     * Applies the initial show state requested by the native caller once this Task has transitioned
+     * from {@code State.PENDING_CREATE} to {@code State.IDLE}.
+     *
      * @param topActivityScopedObjects The {@link TopActivityScopedObjects} for this task.
-     * @param futureBoundsInDp The future bounds the task is supposed to be when becoming alive.
-     * @param futureRestoredBoundsInDp The restored bounds recorded before becoming alive.
+     * @param initialShowState The initial show state requested by the native caller.
      */
-    @SuppressLint("NewApi")
-    private void dispatchPendingActions(
+    private void applyInitialShowState(
             TopActivityScopedObjects topActivityScopedObjects,
-            @Nullable Rect futureBoundsInDp,
-            @Nullable Rect futureRestoredBoundsInDp) {
-        // Initiate actions on a live Task.
+            @WindowShowState.EnumType int initialShowState) {
         assertAlive();
 
-        @PendingAction int[] pendingActions = mPendingActionManager.getAndClearPendingActions();
-        for (@PendingAction int action : pendingActions) {
-            if (action == PendingAction.NONE) continue;
-            switch (action) {
-                case PendingAction.SHOW:
-                    showInternal(topActivityScopedObjects);
-                    break;
-                case PendingAction.SHOW_INACTIVE:
-                case PendingAction.DEACTIVATE:
-                    ChromeAndroidTaskTrackerImpl.getInstance().activatePenultimatelyActivatedTask();
-                    break;
-                case PendingAction.CLOSE:
-                    closeInternal(topActivityScopedObjects);
-                    break;
-                case PendingAction.ACTIVATE:
-                    activateInternal(topActivityScopedObjects);
-                    break;
-                case PendingAction.MAXIMIZE:
-                    maximizeInternal(topActivityScopedObjects);
-                    break;
-                case PendingAction.MINIMIZE:
+        // Initial bounds don't need to be applied here as they were passed to the OS via
+        // ActivityOptions#setLaunchBounds() when the Activity was launched.
+        switch (initialShowState) {
+            case WindowShowState.MINIMIZED:
+                if (VERSION.SDK_INT >= VERSION_CODES.R) {
                     minimizeInternal(topActivityScopedObjects);
-                    break;
-                case PendingAction.RESTORE:
-                    // RESTORE should be ignored to fall back to default startup bounds if
-                    // non-empty, non-default bounds are not requested in pending state.
-                    if (futureRestoredBoundsInDp != null && !futureRestoredBoundsInDp.isEmpty()) {
-                        float dipScale =
-                                topActivityScopedObjects
-                                        .mActivityWindowAndroid
-                                        .getDisplay()
-                                        .getDipScale();
-                        Rect restoredBoundsInPx =
-                                DisplayUtil.scaleToEnclosingRect(
-                                        futureRestoredBoundsInDp, dipScale);
-                        restoreInternal(topActivityScopedObjects, restoredBoundsInPx);
-                    }
-                    break;
-                case PendingAction.SET_BOUNDS:
-                    assert futureBoundsInDp != null;
-                    setBoundsInDpInternal(topActivityScopedObjects, futureBoundsInDp);
-                    break;
-                default:
-                    assert false : "Unsupported pending action.";
-            }
+                }
+                break;
+            case WindowShowState.MAXIMIZED:
+                // Normal windows are launched with the source display's maximized bounds (see
+                // ChromeAndroidTaskTrackerImpl#getStartActivityOptions), so they are usually
+                // already maximized here and no further OS call is needed. Otherwise (e.g. the OS
+                // placed the window on another display, or this is a popup, which has no
+                // launch-bounds input), maximize the window now.
+                if (VERSION.SDK_INT >= VERSION_CODES.R
+                        && mWindowStateManager.getWindowState() != WindowState.MAXIMIZED) {
+                    maximizeInternal(topActivityScopedObjects);
+                }
+                break;
+            case WindowShowState.DEFAULT:
+            case WindowShowState.NORMAL:
+                // No action needed.
+                break;
+            default:
+                throw new IllegalStateException(
+                        String.format(
+                                Locale.US, "Unexpected initial show state: %d", initialShowState));
         }
     }
 
@@ -1546,21 +1677,51 @@ final class ChromeAndroidTaskImpl
                 new ArrayList<>(activityScopedObjectsToRemove.mAndroidBrowserWindows.values());
         for (var window : windows) {
             destroyBrowserWindow(
-                    window, activityScopedObjectsToRemove, mAndroidBrowserWindowObservers);
+                    window, activityScopedObjectsToRemove, mAndroidBrowserWindowObserverNotifier);
+        }
+    }
+
+    /**
+     * Removes and destroys features matching the given filter in LIFO (Last-In-First-Out / reverse
+     * insertion) order.
+     *
+     * <p>Features added later may depend on features added earlier. Destroying features in reverse
+     * insertion order ensures that dependent features are torn down before the services they rely
+     * on.
+     *
+     * @param filter A predicate indicating which feature keys to remove.
+     */
+    private void removeFeaturesIf(Predicate<ChromeAndroidTaskFeatureKey> filter) {
+        if (mFeatures.isEmpty()) {
+            return;
+        }
+        var entries = new ArrayList<>(mFeatures.entrySet());
+        for (int i = entries.size() - 1; i >= 0; i--) {
+            var entry = entries.get(i);
+            ChromeAndroidTaskFeatureKey key = entry.getKey();
+            if (filter.test(key)) {
+                ChromeAndroidTaskFeature feature = mFeatures.remove(key);
+                if (feature != null) {
+                    feature.onFeatureRemoved();
+                }
+            }
         }
     }
 
     private void removeAllFeaturesForActivityInternal(ActivityWindowAndroid activityWindowAndroid) {
-        Iterator<Entry<ChromeAndroidTaskFeatureKey, ChromeAndroidTaskFeature>> iterator =
-                mFeatures.entrySet().iterator();
-        while (iterator.hasNext()) {
-            Entry<ChromeAndroidTaskFeatureKey, ChromeAndroidTaskFeature> entry = iterator.next();
-            ChromeAndroidTaskFeatureKey key = entry.getKey();
-            if (activityWindowAndroid == key.mActivityWindowAndroid) {
-                entry.getValue().onFeatureRemoved();
-                iterator.remove();
-            }
-        }
+        removeFeaturesIf(key -> activityWindowAndroid == key.mActivityWindowAndroid);
+    }
+
+    private void removeAllFeaturesForTabModel(TabModel tabModel) {
+        removeFeaturesIf(key -> tabModel == key.mTabModel);
+    }
+
+    private void removeAllFeaturesForActivityAndProfile(
+            ActivityWindowAndroid activityWindowAndroid, Profile profile) {
+        removeFeaturesIf(
+                key ->
+                        activityWindowAndroid == key.mActivityWindowAndroid
+                                && profile.equals(key.mProfile));
     }
 
     private void removeAllActivityScopedObjects() {
@@ -1575,13 +1736,17 @@ final class ChromeAndroidTaskImpl
                     new ArrayList<>(internalActivityScopedObjects.mAndroidBrowserWindows.values());
             for (var window : windows) {
                 destroyBrowserWindow(
-                        window, internalActivityScopedObjects, mAndroidBrowserWindowObservers);
+                        window,
+                        internalActivityScopedObjects,
+                        mAndroidBrowserWindowObserverNotifier);
             }
         }
         if (mPendingBrowserWindow != null) {
-            destroyBrowserWindow(mPendingBrowserWindow, null, mAndroidBrowserWindowObservers);
+            destroyBrowserWindow(
+                    mPendingBrowserWindow, null, mAndroidBrowserWindowObserverNotifier);
             mPendingBrowserWindow = null;
         }
+        mAndroidBrowserWindowObserverNotifier.updateActiveBrowserWindow(getActiveBrowserWindow());
     }
 
     private void useActivity(ActivityUpdater updater) {
@@ -1598,42 +1763,12 @@ final class ChromeAndroidTaskImpl
                 : reader.read(topActivityScopedObjects);
     }
 
-    private void destroyFeatures() {
-        for (var feature : mFeatures.values()) {
-            feature.onFeatureRemoved();
-        }
-        mFeatures.clear();
+    private void removeAllFeatures() {
+        removeFeaturesIf(key -> true);
     }
 
-    private void destroyFeaturesForProfile(Profile profile) {
-        var iterator = mFeatures.entrySet().iterator();
-        while (iterator.hasNext()) {
-            var entry = iterator.next();
-            ChromeAndroidTaskFeatureKey key = entry.getKey();
-            if (profile.equals(key.mProfile)) {
-                entry.getValue().onFeatureRemoved();
-                iterator.remove();
-            }
-        }
-    }
-
-    private Rect getCurrentBoundsInDp(TopActivityScopedObjects topActivityScopedObjects) {
-        Rect boundsInPx = getCurrentBoundsInPx(topActivityScopedObjects);
-        return convertBoundsInPxToDp(
-                boundsInPx, topActivityScopedObjects.mActivityWindowAndroid.getDisplay());
-    }
-
-    private static Rect getCurrentBoundsInPx(TopActivityScopedObjects topActivityScopedObjects) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
-            Log.w(TAG, "getBoundsInPx() requires Android R+; returning an empty Rect()");
-            return new Rect();
-        }
-
-        return topActivityScopedObjects
-                .mActivity
-                .getWindowManager()
-                .getCurrentWindowMetrics()
-                .getBounds();
+    private void removeAllFeaturesForProfile(Profile profile) {
+        removeFeaturesIf(key -> profile.equals(key.mProfile));
     }
 
     private void assertAlive() {
@@ -1645,48 +1780,65 @@ final class ChromeAndroidTaskImpl
                 : "This Task is neither pending create nor idle. Current state: " + mState;
     }
 
+    /**
+     * Asserts that this Task can still accept new {@link ChromeAndroidTaskFeature}s.
+     *
+     * <p>Adding a Feature doesn't depend on the window state, so {@code PENDING_UPDATE} is allowed;
+     * only a Task that's being or has been destroyed rejects new Features.
+     */
+    private void assertCanAddFeature() {
+        assert mState == State.PENDING_CREATE
+                        || mState == State.IDLE
+                        || mState == State.PENDING_UPDATE
+                : "This Task can no longer accept Features. Current state: " + mState;
+    }
+
+    private static boolean isFreeformWindowInternal(
+            TopActivityScopedObjects topActivityScopedObjects) {
+        if (topActivityScopedObjects.mBrowserWindowType == BrowserWindowType.NORMAL) {
+            return AppHeaderUtils.isAppInDesktopWindow(
+                    topActivityScopedObjects.mDesktopWindowStateManager);
+        }
+        // For CCT/TWA/PWA, check if the window height matches the screen height
+        var activity = topActivityScopedObjects.mActivity;
+        var windowManager = activity.getWindowManager();
+        int windowHeight = windowManager.getCurrentWindowMetrics().getBounds().height();
+        int screenHeight =
+                topActivityScopedObjects.mActivityWindowAndroid.getDisplay().getDisplayHeight();
+        return windowHeight != screenHeight;
+    }
+
     private static boolean isActiveInternal(TopActivityScopedObjects topActivityScopedObjects) {
         return topActivityScopedObjects.mActivityWindowAndroid.isTopResumedActivity();
-    }
-
-    @RequiresApi(api = VERSION_CODES.R)
-    private boolean isMaximizedInternal() {
-        return mWindowStateManager.getWindowState() == WindowState.MAXIMIZED;
-    }
-
-    private boolean isMinimizedInternal() {
-        return mWindowStateManager.getWindowState() == WindowState.MINIMIZED;
-    }
-
-    @RequiresApi(api = VERSION_CODES.R)
-    private boolean isFullscreenInternal() {
-        return mWindowStateManager.getWindowState() == WindowState.FULLSCREEN;
     }
 
     private void setBoundsInPx(TopActivityScopedObjects topActivityScopedObjects, Rect boundsInPx) {
         var activity = topActivityScopedObjects.mActivity;
         int displayId = topActivityScopedObjects.mActivityWindowAndroid.getDisplay().getDisplayId();
 
-        var aconfigFlaggedApiDelegate = AconfigFlaggedApiDelegate.getInstance();
-        var appTask = AndroidTaskUtils.getAppTaskFromId(activity, activity.getTaskId());
-        assert aconfigFlaggedApiDelegate != null && appTask != null
-                : "use canSetBounds() to prevent null values";
+        var appTask = AndroidTaskUtils.getAppTaskFromId(activity, getTaskId(activity));
+        assert appTask != null : "use canResizeInternal() to prevent null values";
 
-        aconfigFlaggedApiDelegate
-                .moveTaskToWithPromise(appTask, displayId, boundsInPx)
-                .then(
-                        (pair) -> {
-                            var actions =
-                                    mPendingActionManager.getAndClearTargetPendingActions(
-                                            PendingAction.MAXIMIZE,
-                                            PendingAction.SET_BOUNDS,
-                                            PendingAction.RESTORE);
-                            maybeSetStateIdle(actions);
-                        },
-                        (e) -> {
-                            if (e == null) return;
-                            Log.w(TAG, "Fail to move task to bounds: %s", e.getMessage());
-                        });
+        // Settles the pending bounds-related actions once the OS has accepted or rejected the
+        // move. Local so that nothing other than the promise below can invoke it.
+        Callback<@Nullable Exception> onMoveTaskSettled =
+                (exception) -> {
+                    // A late completion (e.g. after destroy()) must not touch this Task.
+                    if (mState != State.PENDING_UPDATE) return;
+
+                    if (exception != null) {
+                        Log.w(TAG, "Fail to move task to bounds: %s", exception.getMessage());
+                    }
+                    var actions =
+                            mPendingActionManager.getAndClearTargetPendingActions(
+                                    PendingAction.MAXIMIZE,
+                                    PendingAction.SET_BOUNDS,
+                                    PendingAction.RESTORE);
+                    maybeSetStateIdle(actions);
+                };
+
+        AndroidTaskUtils.moveTaskToWithPromise(appTask, displayId, boundsInPx)
+                .then((displayIdAndBounds) -> onMoveTaskSettled.onResult(null), onMoveTaskSettled);
     }
 
     private void showInternal(TopActivityScopedObjects topActivityScopedObjects) {
@@ -1694,58 +1846,51 @@ final class ChromeAndroidTaskImpl
         if (isActiveInternal(topActivityScopedObjects)) return;
 
         // Activate the Task if it's already visible.
-        if (!isMinimizedInternal()) {
+        if (mWindowStateManager.getWindowState() != WindowState.MINIMIZED) {
             var activity = topActivityScopedObjects.mActivity;
             mPendingActionManager.requestAction(PendingAction.SHOW);
             mState = State.PENDING_UPDATE;
-            ApiCompatibilityUtils.moveTaskToFront(activity, activity.getTaskId(), 0);
+            ApiCompatibilityUtils.moveTaskToFront(activity, getTaskId(activity), 0);
         }
-    }
-
-    private void closeInternal(TopActivityScopedObjects topActivityScopedObjects) {
-        topActivityScopedObjects.mActivity.finishAndRemoveTask();
     }
 
     private void activateInternal(TopActivityScopedObjects topActivityScopedObjects) {
         var activity = topActivityScopedObjects.mActivity;
         mPendingActionManager.requestAction(PendingAction.ACTIVATE);
         mState = State.PENDING_UPDATE;
-        ApiCompatibilityUtils.moveTaskToFront(activity, activity.getTaskId(), 0);
+        ApiCompatibilityUtils.moveTaskToFront(activity, getTaskId(activity), 0);
     }
 
     @RequiresApi(api = VERSION_CODES.R)
     private void maximizeInternal(TopActivityScopedObjects topActivityScopedObjects) {
         // Precondition: the Task (window) allows bounds change.
-        if (!canSetBounds(topActivityScopedObjects)) {
+        if (canResizeInternal(topActivityScopedObjects) != WindowResizePrecheckResult.OK) {
             return;
         }
 
-        if (isMinimizedInternal()) {
+        if (mWindowStateManager.getWindowState() == WindowState.MINIMIZED) {
             activateInternal(topActivityScopedObjects);
         }
 
         Rect maxBoundsInPx =
                 ChromeAndroidTaskBoundsConstraints.getMaxBoundsInPx(
                         topActivityScopedObjects.mActivity.getWindowManager());
-        mPendingActionManager.requestMaximize();
+        var display = topActivityScopedObjects.mActivityWindowAndroid.getDisplay();
+        mPendingActionManager.requestSetBounds(
+                convertBoundsInPxToDp(maxBoundsInPx, display), /* isMaximizedBounds= */ true);
         mState = State.PENDING_UPDATE;
         setBoundsInPx(topActivityScopedObjects, maxBoundsInPx);
     }
 
     @RequiresApi(api = VERSION_CODES.R)
     private void minimizeInternal(TopActivityScopedObjects topActivityScopedObjects) {
-        if (isMinimizedInternal()) {
+        if (mWindowStateManager.getWindowState() == WindowState.MINIMIZED) {
             return;
         }
 
         mPendingActionManager.requestAction(PendingAction.MINIMIZE);
         mState = State.PENDING_UPDATE;
         topActivityScopedObjects.mActivity.moveTaskToBack(/* nonRoot= */ true);
-    }
-
-    @RequiresApi(api = VERSION_CODES.R)
-    private void restoreInternal(TopActivityScopedObjects topActivityScopedObjects) {
-        restoreInternal(topActivityScopedObjects, mWindowStateManager.getRestoredRectInPx());
     }
 
     @RequiresApi(api = VERSION_CODES.R)
@@ -1763,9 +1908,11 @@ final class ChromeAndroidTaskImpl
         if (restoredBoundsInDp.equals(futureBounds)) return;
 
         // Precondition 3: the Task (window) allows bounds change.
-        if (!canSetBounds(topActivityScopedObjects)) return;
+        if (canResizeInternal(topActivityScopedObjects) != WindowResizePrecheckResult.OK) {
+            return;
+        }
 
-        if (isMinimizedInternal()) {
+        if (mWindowStateManager.getWindowState() == WindowState.MINIMIZED) {
             activateInternal(topActivityScopedObjects);
         }
 
@@ -1774,19 +1921,28 @@ final class ChromeAndroidTaskImpl
         setBoundsInPx(topActivityScopedObjects, restoredBoundsInPx);
     }
 
+    // canResizeInternal() returning OK guarantees SDK is CINNAMON_BUN+ (newer than R).
+    @SuppressLint("NewApi")
     private void setBoundsInDpInternal(
             TopActivityScopedObjects topActivityScopedObjects, Rect boundsInDp) {
         // Precondition 1: new bounds are not the same as the current bounds.
-        if (getCurrentBoundsInDp(topActivityScopedObjects).equals(boundsInDp)) return;
+        if (mWindowStateManager.getWindowBoundsInDp().equals(boundsInDp)) return;
 
         // Precondition 2: the Task (window) allows bounds change.
-        if (!canSetBounds(topActivityScopedObjects)) return;
+        if (canResizeInternal(topActivityScopedObjects) != WindowResizePrecheckResult.OK) {
+            return;
+        }
 
-        mPendingActionManager.requestSetBounds(boundsInDp);
+        var display = topActivityScopedObjects.mActivityWindowAndroid.getDisplay();
+        Rect maxBoundsInDp =
+                convertBoundsInPxToDp(
+                        ChromeAndroidTaskBoundsConstraints.getMaxBoundsInPx(
+                                topActivityScopedObjects.mActivity.getWindowManager()),
+                        display);
+        mPendingActionManager.requestSetBounds(boundsInDp, boundsInDp.equals(maxBoundsInDp));
         mState = State.PENDING_UPDATE;
 
         var activity = topActivityScopedObjects.mActivity;
-        var display = topActivityScopedObjects.mActivityWindowAndroid.getDisplay();
         Rect boundsInPx = DisplayUtil.scaleToEnclosingRect(boundsInDp, display.getDipScale());
         Rect adjustedBoundsInPx =
                 ChromeAndroidTaskBoundsConstraints.apply(
@@ -1807,6 +1963,87 @@ final class ChromeAndroidTaskImpl
         for (var feature : mFeatures.values()) {
             feature.onTabModelSelected(tabModel);
         }
+        mAndroidBrowserWindowObserverNotifier.updateActiveBrowserWindow(getActiveBrowserWindow());
+    }
+
+    private @Nullable AndroidBrowserWindow getActiveBrowserWindow() {
+        var internalActivityScopedObjects = mActivityScopedObjectsDeque.peekFirst();
+        if (internalActivityScopedObjects != null) {
+            var windowAndroid =
+                    internalActivityScopedObjects.mActivityScopedObjects.mActivityWindowAndroid;
+            if (!windowAndroid.isTopResumedActivity()) {
+                return null;
+            }
+            var tabModel =
+                    internalActivityScopedObjects.mActivityScopedObjects.mTabModelSelector
+                            .getCurrentModel();
+            if (tabModel != null) {
+                var profile = tabModel.getProfile();
+                if (profile != null) {
+                    return internalActivityScopedObjects.mAndroidBrowserWindows.get(profile);
+                }
+            }
+        }
+        return null;
+    }
+
+    private InitInfo createInitInfo(ChromeAndroidTaskFeatureKey featureKey) {
+        AndroidBrowserWindow browserWindowForFeature = null;
+        for (var obj : mActivityScopedObjectsDeque) {
+            if (obj.mActivityScopedObjects.mActivityWindowAndroid
+                    != featureKey.mActivityWindowAndroid) {
+                continue;
+            }
+
+            browserWindowForFeature = obj.mAndroidBrowserWindows.get(featureKey.mProfile);
+            if (browserWindowForFeature != null) {
+                break;
+            }
+        }
+
+        JniPtr<NativeBrowserWindowInterface> nativeBrowserWindow =
+                browserWindowForFeature != null
+                        ? browserWindowForFeature.getOrCreateNativePtr()
+                        : null;
+        long nativeBrowserWindowPtr =
+                browserWindowForFeature != null
+                        ? browserWindowForFeature.getOrCreateLegacyNativePtr()
+                        : 0;
+
+        return useActivity(
+                activityScopedObjects -> {
+                    // WindowStateManager#getWindowState() will return a valid value that will be
+                    // set only on Android R+. On pre-R devices, determine task visibility from
+                    // ApplicationStatus.
+                    boolean isTaskVisible;
+                    if (VERSION.SDK_INT < VERSION_CODES.R) {
+                        isTaskVisible =
+                                ApplicationStatus.isTaskVisible(
+                                        getTaskId(activityScopedObjects.mActivity));
+                    } else {
+                        isTaskVisible =
+                                mWindowStateManager.getWindowState() != WindowState.MINIMIZED;
+                    }
+                    int displayId =
+                            activityScopedObjects
+                                    .mActivityWindowAndroid
+                                    .getDisplay()
+                                    .getDisplayId();
+                    return new InitInfo(
+                            nativeBrowserWindowPtr,
+                            nativeBrowserWindow,
+                            isTaskVisible,
+                            mWindowStateManager.getWindowBoundsInPx(),
+                            mWindowStateManager.getWindowBoundsInDp(),
+                            displayId);
+                },
+                new InitInfo(
+                        nativeBrowserWindowPtr,
+                        nativeBrowserWindow,
+                        /* isVisible= */ false,
+                        new Rect(),
+                        new Rect(),
+                        Display.DEFAULT_DISPLAY));
     }
 
     @VisibleForTesting
@@ -1814,9 +2051,13 @@ final class ChromeAndroidTaskImpl
         return DisplayUtil.scaleToEnclosingRect(boundsInPx, 1.0f / displayAndroid.getDipScale());
     }
 
+    View.OnLayoutChangeListener getDecorViewLayoutChangeListenerForTesting() {
+        return mDecorViewLayoutChangeListener;
+    }
+
     @Nullable Rect getRestoredBoundsInPxForTesting() {
         ThreadUtils.assertOnUiThread();
-        return mWindowStateManager.getRestoredRectInPx();
+        return mWindowStateManager.getRestoredBoundsInPx();
     }
 
     PendingActionManager getPendingActionManagerForTesting() {

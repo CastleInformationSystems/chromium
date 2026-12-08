@@ -8,12 +8,15 @@
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
 #include "base/memory/raw_ref.h"
+#include "chrome/browser/multistep_filter/core/multistep_filter_log_router_factory.h"
 #include "chrome/browser/multistep_filter/core/multistep_filter_service_factory.h"
+#include "chrome/browser/multistep_filter/multistep_filter_ui_delegate_impl.h"
 #include "chrome/browser/multistep_filter/ui/filter_ui_controller.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/tabs/public/tab_features.h"
-#include "components/multistep_filter/content/filter_navigation_observer.h"
+#include "components/multistep_filter/content/content_filter_navigation_observer.h"
 #include "components/multistep_filter/core/multistep_filter_service.h"
+#include "components/multistep_filter/core/multistep_filter_ui_delegate.h"
 #include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/web_contents.h"
 
@@ -26,36 +29,6 @@ ChromeFilterNavigationObserver* ChromeFilterNavigationObserver::From(
     tabs::TabInterface* tab) {
   return Get(tab->GetUnownedUserDataHost());
 }
-
-namespace {
-
-class UiDelegateImpl : public FilterNavigationObserver::UiDelegate {
- public:
-  explicit UiDelegateImpl(tabs::TabInterface& tab) : tab_(tab) {}
-
-  void ClearSuggestion() override {
-    if (auto* controller = GetController()) {
-      controller->ClearSuggestion();
-    }
-  }
-
-  base::OnceCallback<void(std::optional<UrlFilterSuggestion>)>
-  GetSuggestionCallback() override {
-    if (auto* controller = GetController()) {
-      return controller->GetSuggestionCallback();
-    }
-    return base::DoNothing();
-  }
-
- private:
-  FilterUiController* GetController() {
-    return FilterUiController::From(&tab_.get());
-  }
-
-  const raw_ref<tabs::TabInterface> tab_;
-};
-
-}  // namespace
 
 ChromeFilterNavigationObserver::ChromeFilterNavigationObserver(
     tabs::TabInterface& tab)
@@ -82,9 +55,15 @@ void ChromeFilterNavigationObserver::UpdateObserver(
 
   Profile* profile =
       Profile::FromBrowserContext(web_contents->GetBrowserContext());
-  observer_ = std::make_unique<FilterNavigationObserver>(
-      web_contents, MultistepFilterServiceFactory::GetForProfile(profile),
-      std::make_unique<UiDelegateImpl>(tab()));
+  MultistepFilterService* service =
+      MultistepFilterServiceFactory::GetForProfile(profile);
+  if (!service) {
+    return;
+  }
+  observer_ = std::make_unique<ContentFilterNavigationObserver>(
+      web_contents, service,
+      MultistepFilterLogRouterFactory::GetForProfile(profile),
+      std::make_unique<MultistepFilterUiDelegateImpl>(tab()));
 }
 
 }  // namespace multistep_filter

@@ -4,8 +4,6 @@
 
 package org.chromium.chrome.browser.touch_to_fill.payments;
 
-import static org.chromium.chrome.browser.autofill.AutofillUiUtils.getCardIcon;
-import static org.chromium.chrome.browser.autofill.AutofillUiUtils.getValuableIcon;
 import static org.chromium.chrome.browser.touch_to_fill.payments.TouchToFillPaymentMethodProperties.BACK_PRESS_HANDLER;
 import static org.chromium.chrome.browser.touch_to_fill.payments.TouchToFillPaymentMethodProperties.CURRENT_SCREEN;
 import static org.chromium.chrome.browser.touch_to_fill.payments.TouchToFillPaymentMethodProperties.DISMISS_HANDLER;
@@ -31,22 +29,24 @@ import static org.chromium.chrome.browser.touch_to_fill.payments.TouchToFillPaym
 import static org.chromium.chrome.browser.touch_to_fill.payments.TouchToFillPaymentMethodProperties.ItemType.WALLET_SETTINGS_BUTTON;
 import static org.chromium.chrome.browser.touch_to_fill.payments.TouchToFillPaymentMethodProperties.SHEET_ITEMS;
 import static org.chromium.chrome.browser.touch_to_fill.payments.TouchToFillPaymentMethodProperties.ScreenId.HOME_SCREEN;
+import static org.chromium.chrome.browser.touch_to_fill.payments.TouchToFillPaymentMethodProperties.TAB_SELECTION_HANDLER;
 import static org.chromium.chrome.browser.touch_to_fill.payments.TouchToFillPaymentMethodProperties.VISIBLE;
 
 import android.content.Context;
-import android.graphics.drawable.Drawable;
 
 import androidx.annotation.VisibleForTesting;
 
+import org.chromium.build.annotations.NullMarked;
+import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.autofill.AutofillImageFetcher;
-import org.chromium.chrome.browser.autofill.PersonalDataManager.Iban;
 import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.touch_to_fill.common.BottomSheetFocusHelper;
+import org.chromium.chrome.browser.touch_to_fill.common.TouchToFillCommonViewBinder;
 import org.chromium.components.autofill.AutofillSuggestion;
-import org.chromium.components.autofill.ImageSize;
 import org.chromium.components.autofill.LoyaltyCard;
 import org.chromium.components.autofill.payments.BnplIssuerContext;
 import org.chromium.components.autofill.payments.BnplIssuerTosDetail;
+import org.chromium.components.autofill.payments.Iban;
 import org.chromium.components.autofill.payments.TouchToFillDisplayOptions;
 import org.chromium.components.browser_ui.bottomsheet.BottomSheetController;
 import org.chromium.ui.modelutil.MVCListAdapter.ModelList;
@@ -55,59 +55,54 @@ import org.chromium.ui.modelutil.PropertyModelChangeProcessor;
 import org.chromium.ui.modelutil.SimpleRecyclerViewAdapter;
 
 import java.util.List;
-import java.util.function.Function;
 
 /**
  * Implements the TouchToFillPaymentMethodComponent. It uses a bottom sheet to let the user select a
  * credit card to be filled into the focused form.
  */
+@NullMarked
 public class TouchToFillPaymentMethodCoordinator implements TouchToFillPaymentMethodComponent {
-    private final TouchToFillPaymentMethodMediator mMediator =
-            new TouchToFillPaymentMethodMediator();
-    private PropertyModel mTouchToFillPaymentMethodModel;
-    private Function<TouchToFillPaymentMethodProperties.CardImageMetaData, Drawable>
-            mCardImageFunction;
-    private Function<LoyaltyCard, Drawable> mValuableImageFunction;
+    private final TouchToFillPaymentMethodMediator mMediator;
+    private final PropertyModel mTouchToFillPaymentMethodModel;
+    private final TouchToFillPaymentMethodView mView;
 
-    @Override
-    public void initialize(
+    /**
+     * Constructs a new {@link TouchToFillPaymentMethodCoordinator}.
+     *
+     * @param context The {@link Context} for accessing string resources and creating the view.
+     * @param profile The user's browser profile.
+     * @param imageFetcher The image fetcher used to display the icons in the bottom sheet.
+     * @param sheetController The {@link BottomSheetController} used to display and manage the
+     *     bottom sheet.
+     * @param delegate The {@link Delegate} handling the interaction callbacks from the view.
+     * @param bottomSheetFocusHelper The {@link BottomSheetFocusHelper} used to manage and restore
+     *     accessibility focus for the bottom sheet.
+     */
+    public TouchToFillPaymentMethodCoordinator(
             Context context,
             Profile profile,
             AutofillImageFetcher imageFetcher,
             BottomSheetController sheetController,
             Delegate delegate,
             BottomSheetFocusHelper bottomSheetFocusHelper) {
-        mTouchToFillPaymentMethodModel = createModel(mMediator);
-        mCardImageFunction =
-                (metaData) ->
-                        getCardIcon(
-                                context,
-                                imageFetcher,
-                                metaData.artUrl,
-                                metaData.iconId,
-                                ImageSize.LARGE,
-                                /* showCustomIcon= */ true);
-        mValuableImageFunction =
-                (loyaltyCard) ->
-                        getValuableIcon(
-                                context,
-                                imageFetcher,
-                                loyaltyCard.getProgramLogo(),
-                                ImageSize.LARGE,
-                                loyaltyCard.getMerchantName());
-        mMediator.initialize(
-                context, profile, delegate, mTouchToFillPaymentMethodModel, bottomSheetFocusHelper);
-        setUpModelChangeProcessors(
-                mTouchToFillPaymentMethodModel,
-                new TouchToFillPaymentMethodView(context, sheetController));
+        mTouchToFillPaymentMethodModel = createModel();
+        mMediator =
+                new TouchToFillPaymentMethodMediator(
+                        context,
+                        profile,
+                        imageFetcher,
+                        delegate,
+                        mTouchToFillPaymentMethodModel,
+                        bottomSheetFocusHelper);
+        mView = new TouchToFillPaymentMethodView(context, sheetController);
+        setUpModelChangeProcessors(mTouchToFillPaymentMethodModel, mView);
     }
 
     @Override
     public void showPaymentMethods(
             List<AutofillSuggestion> suggestions,
             TouchToFillDisplayOptions touchToFillDisplayOptions) {
-        assert mCardImageFunction != null : "Attempting to call showCreditCards before initialize.";
-        mMediator.showPaymentMethods(suggestions, touchToFillDisplayOptions, mCardImageFunction);
+        mMediator.showPaymentMethods(suggestions, touchToFillDisplayOptions);
     }
 
     @Override
@@ -121,18 +116,18 @@ public class TouchToFillPaymentMethodCoordinator implements TouchToFillPaymentMe
             List<LoyaltyCard> allLoyaltyCards,
             boolean firstTimeUsage) {
         mMediator.showAffiliatedLoyaltyCards(
-                affiliatedLoyaltyCards, allLoyaltyCards, mValuableImageFunction, firstTimeUsage);
+                affiliatedLoyaltyCards, allLoyaltyCards, firstTimeUsage);
     }
 
     @Override
     public void showAllLoyaltyCards(List<LoyaltyCard> allLoyaltyCards) {
-        mMediator.showAllLoyaltyCards(allLoyaltyCards, mValuableImageFunction);
+        mMediator.showAllLoyaltyCards(allLoyaltyCards);
     }
 
     @Override
     public void onPurchaseAmountExtracted(
             List<BnplIssuerContext> bnplIssuerContexts,
-            Long extractedAmount,
+            @Nullable Long extractedAmount,
             boolean isAmountSupportedByAnyIssuer) {
         mMediator.onPurchaseAmountExtracted(
                 bnplIssuerContexts, extractedAmount, isAmountSupportedByAnyIssuer);
@@ -200,16 +195,16 @@ public class TouchToFillPaymentMethodCoordinator implements TouchToFillPaymentMe
                 TouchToFillPaymentMethodViewBinder::bindAllLoyaltyCardsItemView);
         adapter.registerType(
                 HEADER,
-                TouchToFillPaymentMethodViewBinder::createHeaderItemView,
-                TouchToFillPaymentMethodViewBinder::bindHeaderView);
+                TouchToFillCommonViewBinder::createHeaderItemView,
+                TouchToFillCommonViewBinder::bindHeaderView);
         adapter.registerType(
                 FILL_BUTTON,
-                TouchToFillPaymentMethodViewBinder::createFillButtonView,
-                TouchToFillPaymentMethodViewBinder::bindButtonView);
+                TouchToFillCommonViewBinder::createFillButtonView,
+                TouchToFillCommonViewBinder::bindButtonView);
         adapter.registerType(
                 WALLET_SETTINGS_BUTTON,
                 TouchToFillPaymentMethodViewBinder::createWalletSettingsButtonView,
-                TouchToFillPaymentMethodViewBinder::bindButtonView);
+                TouchToFillCommonViewBinder::bindButtonView);
         adapter.registerType(
                 FOOTER,
                 TouchToFillPaymentMethodViewBinder::createFooterItemView,
@@ -252,8 +247,8 @@ public class TouchToFillPaymentMethodCoordinator implements TouchToFillPaymentMe
                 TouchToFillPaymentMethodViewBinder::bindLegalMessageItemView);
         adapter.registerType(
                 TEXT_BUTTON,
-                TouchToFillPaymentMethodViewBinder::createTextButtonView,
-                TouchToFillPaymentMethodViewBinder::bindButtonView);
+                TouchToFillCommonViewBinder::createTextButtonView,
+                TouchToFillCommonViewBinder::bindButtonView);
         adapter.registerType(
                 TOS_HEADER,
                 TouchToFillPaymentMethodViewBinder::createBnplTosHeaderView,
@@ -261,14 +256,15 @@ public class TouchToFillPaymentMethodCoordinator implements TouchToFillPaymentMe
         view.setSheetItemListAdapter(adapter);
     }
 
-    PropertyModel createModel(TouchToFillPaymentMethodMediator mediator) {
+    PropertyModel createModel() {
         return new PropertyModel.Builder(TouchToFillPaymentMethodProperties.ALL_KEYS)
                 .with(VISIBLE, false)
                 .with(CURRENT_SCREEN, HOME_SCREEN)
                 .with(FOCUSED_VIEW_ID_FOR_ACCESSIBILITY, 0)
                 .with(SHEET_ITEMS, new ModelList())
-                .with(BACK_PRESS_HANDLER, mediator::onBackButtonPressed)
-                .with(DISMISS_HANDLER, mediator::onDismissed)
+                .with(BACK_PRESS_HANDLER, () -> mMediator.onBackButtonPressed())
+                .with(DISMISS_HANDLER, (reason) -> mMediator.onDismissed(reason))
+                .with(TAB_SELECTION_HANDLER, (tab) -> mMediator.onTabSelected(tab))
                 .build();
     }
 
@@ -278,5 +274,9 @@ public class TouchToFillPaymentMethodCoordinator implements TouchToFillPaymentMe
 
     TouchToFillPaymentMethodMediator getMediatorForTesting() {
         return mMediator;
+    }
+
+    TouchToFillPaymentMethodView getViewForTesting() {
+        return mView;
     }
 }

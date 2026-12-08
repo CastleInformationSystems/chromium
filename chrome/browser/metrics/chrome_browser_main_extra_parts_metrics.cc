@@ -22,6 +22,7 @@
 #include "base/functional/bind.h"
 #include "base/metrics/histogram_functions.h"
 #include "base/metrics/sparse_histogram.h"
+#include "base/notreached.h"
 #include "base/power_monitor/power_monitor_buildflags.h"
 #include "base/rand_util.h"
 #include "base/strings/strcat.h"
@@ -49,12 +50,15 @@
 #include "chrome/browser/signin/bound_session_credentials/unexportable_key_provider_config.h"
 #include "chrome/browser/ui/performance_controls/performance_controls_metrics.h"
 #include "chrome/browser/web_applications/sampling_metrics_provider.h"
+#include "chrome/common/channel_info.h"
 #include "chrome/common/chrome_switches.h"
-#include "components/metrics/android_metrics_helper.h"
+#include "components/metrics/metrics_reporting_choice_service.h"
+#include "components/metrics/metrics_service.h"
 #include "components/policy/core/common/management/management_service.h"
 #include "components/prefs/pref_registry_simple.h"
 #include "components/prefs/pref_service.h"
 #include "components/variations/variations_switches.h"
+#include "components/version_info/channel.h"
 #include "components/webui/flags/pref_service_flags_storage.h"
 #include "content/public/browser/browser_task_traits.h"
 #include "content/public/browser/browser_thread.h"
@@ -66,19 +70,19 @@
 #include "ui/base/ui_base_switches.h"
 #include "ui/display/screen.h"
 
-#if !BUILDFLAG(IS_ANDROID)
+#if BUILDFLAG(IS_ANDROID)
+#include "base/android/apk_info.h"
+#include "components/metrics/android_metrics_helper.h"
+#include "components/metrics/android_unconditional_persistent_histograms_field_trial.h"
+#if defined(__arm__)
+#include <cpu-features.h>
+#endif  // defined(__arm__)
+#else
 #include "base/power_monitor/battery_state_sampler.h"
 #include "chrome/browser/metrics/first_web_contents_profiler.h"
 #include "chrome/browser/metrics/power/battery_discharge_reporter.h"
 #include "chrome/browser/metrics/power/power_metrics_reporter.h"
 #include "chrome/browser/metrics/power/process_monitor.h"
-#endif  // !BUILDFLAG(IS_ANDROID)
-
-#if BUILDFLAG(IS_ANDROID)
-#include "base/android/apk_info.h"
-#if defined(__arm__)
-#include <cpu-features.h>
-#endif
 #endif  // BUILDFLAG(IS_ANDROID)
 
 #if BUILDFLAG(IS_LINUX)
@@ -90,6 +94,7 @@
 #include "base/linux_util.h"
 #include "base/strings/string_split.h"
 #include "base/strings/string_util.h"
+#include "chrome/browser/metrics/pressure/pressure_metrics_reporter.h"
 #endif  // BUILDFLAG(IS_LINUX)
 
 #if BUILDFLAG(IS_WIN)
@@ -101,15 +106,14 @@
 #include "base/win/registry.h"
 #include "base/win/scoped_handle.h"
 #include "base/win/windows_version.h"
+#include "chrome/browser/default_browser/default_browser_startup_metrics.h"
 #include "chrome/browser/metrics/key_credential_manager_support_reporter_win.h"
 #include "chrome/browser/shell_integration_win.h"
 #include "chrome/browser/win/cloud_synced_folder_checker.h"
+#include "chrome/browser/win/storage_durability.h"
+#include "chrome/common/chrome_paths.h"
 #include "chrome/installer/util/taskbar_util.h"
 #endif  // BUILDFLAG(IS_WIN)
-
-#if BUILDFLAG(IS_LINUX)
-#include "chrome/browser/metrics/pressure/pressure_metrics_reporter.h"
-#endif  // BUILDFLAG(IS_LINUX)
 
 #if BUILDFLAG(IS_CHROMEOS)
 #include "base/files/file_util.h"
@@ -126,6 +130,13 @@
 #include "base/mac/process_requirement.h"
 #include "chrome/browser/signin/bound_session_credentials/unexportable_key_service_factory.h"
 #endif  // BUILDFLAG(IS_MAC)
+
+#if BUILDFLAG(IS_WIN)
+namespace features {
+// Controls sampling/recording of Windows.IsPinnedToTaskbar3.
+BASE_FEATURE(kWindowsIsPinnedToTaskbar3, base::FEATURE_ENABLED_BY_DEFAULT);
+}  // namespace features
+#endif  // BUILDFLAG(IS_WIN)
 
 namespace {
 
@@ -739,16 +750,15 @@ void RecordLinuxGlibcVersion() {
 #if BUILDFLAG(IS_WIN)
 // Record the UMA histogram when a response is received.
 void OnIsPinnedToTaskbarResult(bool succeeded, bool is_pinned_to_taskbar) {
-  // Used for histograms; do not reorder.
-  enum Result { kNotPinned = 0, kPinned = 1, kFailure = 2, kNumResults };
+  using shell_integration::win::IsPinnedToTaskbarResult;
 
-  Result result = kFailure;
+  IsPinnedToTaskbarResult result = IsPinnedToTaskbarResult::kFailure;
   if (succeeded) {
-    result = is_pinned_to_taskbar ? kPinned : kNotPinned;
+    result = is_pinned_to_taskbar ? IsPinnedToTaskbarResult::kPinned
+                                  : IsPinnedToTaskbarResult::kNotPinned;
   }
 
-  base::UmaHistogramEnumeration("Windows.IsPinnedToTaskbar", result,
-                                kNumResults);
+  base::UmaHistogramEnumeration("Windows.IsPinnedToTaskbar", result);
 
   // If Chrome is not pinned to taskbar, clear the recording that the installer
   // pinned Chrome to the taskbar, so that if the user pins Chrome back to the
@@ -762,12 +772,12 @@ void OnIsPinnedToTaskbarResult(bool succeeded, bool is_pinned_to_taskbar) {
   // true if the installer pinned Chrome, and it's not pinned on this startup,
   // false if the installer pinned Chrome, and it's still pinned.
   if (GetInstallerPinnedChromeToTaskbar().value_or(false)) {
-    if (result == kNotPinned) {
+    if (result == IsPinnedToTaskbarResult::kNotPinned) {
       SetInstallerPinnedChromeToTaskbar(false);
     }
-    if (result != kFailure) {
+    if (result != IsPinnedToTaskbarResult::kFailure) {
       base::UmaHistogramBoolean("Windows.InstallerPinUnpinned",
-                                result == kNotPinned);
+                                result == IsPinnedToTaskbarResult::kNotPinned);
     }
   }
 }
@@ -778,6 +788,14 @@ void OnIsPinnedToTaskbarResult(bool succeeded, bool is_pinned_to_taskbar) {
 void RecordIsPinnedToTaskbarHistogram() {
   shell_integration::win::GetIsPinnedToTaskbarState(
       base::BindOnce(&OnIsPinnedToTaskbarResult));
+}
+
+// Records the Windows.IsPinnedToTaskbar3 histogram. Runs on a best-effort STA
+// thread.
+void RecordIsPinnedToTaskbar3Histogram() {
+  base::UmaHistogramEnumeration(
+      "Windows.IsPinnedToTaskbar3",
+      shell_integration::win::GetIsPinnedToTaskbar3State());
 }
 
 // This registry key is not fully documented but there is information on it
@@ -819,17 +837,17 @@ void RecordAppCompatMetrics() {
 
 void RecordWin11HardwareRequirementsMetrics(
     const base::win::HardwareEvaluationResult& result) {
-  base::UmaHistogramBoolean("Windows.Win11UpgradeEligible",
+  base::UmaHistogramBoolean("Windows.Win11UpgradeEligible2",
                             result.IsEligible());
-  base::UmaHistogramBoolean("Windows.Win11HardwareRequirements.CPUCheck",
+  base::UmaHistogramBoolean("Windows.Win11HardwareRequirements2.CPUCheck",
                             result.cpu);
-  base::UmaHistogramBoolean("Windows.Win11HardwareRequirements.MemoryCheck",
+  base::UmaHistogramBoolean("Windows.Win11HardwareRequirements2.MemoryCheck",
                             result.memory);
-  base::UmaHistogramBoolean("Windows.Win11HardwareRequirements.DiskCheck",
+  base::UmaHistogramBoolean("Windows.Win11HardwareRequirements2.DiskCheck",
                             result.disk);
-  base::UmaHistogramBoolean("Windows.Win11HardwareRequirements.FirmwareCheck",
+  base::UmaHistogramBoolean("Windows.Win11HardwareRequirements2.FirmwareCheck",
                             result.firmware);
-  base::UmaHistogramBoolean("Windows.Win11HardwareRequirements.TPMCheck",
+  base::UmaHistogramBoolean("Windows.Win11HardwareRequirements2.TPMCheck",
                             result.tpm);
 }
 
@@ -848,6 +866,13 @@ void MaybeRecordOneDriveSyncMetrics() {
                             status.desktop_synced());
   base::UmaHistogramBoolean("Windows.OneDriveSyncState.DocumentsSynced",
                             status.documents_synced());
+}
+
+void RecordStorageDurabilityMetrics() {
+  base::FilePath user_data_dir;
+  if (base::PathService::Get(chrome::DIR_USER_DATA, &user_data_dir)) {
+    storage_durability::RecordStorageDurabilityMetrics(user_data_dir);
+  }
 }
 
 #endif  // BUILDFLAG(IS_WIN)
@@ -908,8 +933,6 @@ void RecordStartupMetrics() {
 
   base::UmaHistogramBoolean("Windows.HasHighResolutionTimeTicks",
                             base::TimeTicks::IsHighResolution());
-  base::UmaHistogramBoolean("Windows.HasThreadTicks",
-                            base::ThreadTicks::IsSupported());
 
   // Determine whether parallel DLL loading is enabled for the browser process
   // executable. This is disabled by default on fresh Windows installations, but
@@ -922,6 +945,8 @@ void RecordStartupMetrics() {
 
   MaybeRecordOneDriveSyncMetrics();
 
+  RecordStorageDurabilityMetrics();
+
   if (base::win::OSInfo::Kernel32Version() < base::win::Version::WIN11) {
     base::win::HardwareEvaluationResult result =
         base::win::EvaluateWin11HardwareRequirements();
@@ -930,17 +955,21 @@ void RecordStartupMetrics() {
   key_credential_manager_support::ReportKeyCredentialManagerSupport();
 #endif  // BUILDFLAG(IS_WIN)
 
-#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
-  crypto::MaybeMeasureTpmOperations(unexportable_keys::GetDefaultConfig());
-#endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
-
   // Record whether Chrome is the default browser or not.
-  // Disabled on Linux due to hanging browser tests, see crbug.com/1216328.
+  // Disabled on Linux due to hanging browser tests, see crbug.com/40770414.
 #if !BUILDFLAG(IS_LINUX)
+#if BUILDFLAG(IS_WIN)
+  // Read before GetDefaultBrowser(), which updates the beacons.
+  const default_browser::DefaultBrowserBeacons beacons =
+      default_browser::ReadDefaultBrowserBeacons();
+#endif  // BUILDFLAG(IS_WIN)
   shell_integration::DefaultWebClientState default_state =
       shell_integration::GetDefaultBrowser();
   base::UmaHistogramEnumeration("DefaultBrowser.State", default_state,
                                 shell_integration::NUM_DEFAULT_STATES);
+#if BUILDFLAG(IS_WIN)
+  default_browser::RecordStartupStateTransition(beacons, default_state);
+#endif  // BUILDFLAG(IS_WIN)
 #endif  // !BUILDFLAG(IS_LINUX)
 
 #if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
@@ -999,6 +1028,29 @@ bool IsBundleForMixedDeviceAccordingToVersionCode(
   return arch_codes_mixed.count(arch_code) > 0 && variant == kTriChromeVariant;
 }
 #endif  // BUILDFLAG(IS_ANDROID)
+
+#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
+// The startup TPM benchmark performs synchronous hardware crypto operations
+// that are invariant for a given machine. Subsample heavily on Stable, while
+// leaving pre-Stable channels unsampled for faster regression detection.
+double GetTpmMetricsSamplingProbability(version_info::Channel channel) {
+  switch (channel) {
+    case version_info::Channel::STABLE:
+      // Sampling rates are chosen to yield ~100K samples/day per platform.
+#if BUILDFLAG(IS_WIN)
+      return 1.0 / 512.0;
+#else
+      return 1.0 / 64.0;
+#endif
+    case version_info::Channel::CANARY:
+    case version_info::Channel::DEV:
+    case version_info::Channel::BETA:
+    case version_info::Channel::UNKNOWN:
+      return 1.0;
+  }
+  NOTREACHED();
+}
+#endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
 
 ChromeBrowserMainExtraPartsMetrics::ChromeBrowserMainExtraPartsMetrics()
     : display_count_(0) {}
@@ -1073,6 +1125,19 @@ void ChromeBrowserMainExtraPartsMetrics::PreBrowserStart() {
     ChromeMetricsServiceAccessor::RegisterSyntheticFieldTrial(trial_name,
                                                               group_name);
   }
+
+#if BUILDFLAG(IS_ANDROID)
+  std::string_view unconditional_histograms_group =
+      metrics::android_unconditional_persistent_histograms_field_trial::
+          GetSyntheticTrialGroup();
+  if (!unconditional_histograms_group.empty()) {
+    ChromeMetricsServiceAccessor::RegisterSyntheticFieldTrial(
+        metrics::android_unconditional_persistent_histograms_field_trial::
+            kTrialName,
+        unconditional_histograms_group,
+        variations::SyntheticTrialAnnotationMode::kCurrentLog);
+  }
+#endif  // BUILDFLAG(IS_ANDROID)
 }
 
 void ChromeBrowserMainExtraPartsMetrics::PostBrowserStart() {
@@ -1113,7 +1178,34 @@ void ChromeBrowserMainExtraPartsMetrics::PostBrowserStart() {
         FROM_HERE, base::BindOnce(&RecordIsPinnedToTaskbarHistogram),
         base::Seconds(45));
   }
+
+  // Windows.IsPinnedToTaskbar3 uses IPinnedList3 to verify taskbar pinning
+  // state when kWindowsIsPinnedToTaskbar3 is enabled.
+  if (base::FeatureList::IsEnabled(features::kWindowsIsPinnedToTaskbar3)) {
+    base::ThreadPool::CreateCOMSTATaskRunner(
+        {base::TaskPriority::BEST_EFFORT,
+         base::TaskShutdownBehavior::CONTINUE_ON_SHUTDOWN, base::MayBlock()})
+        ->PostDelayedTask(FROM_HERE,
+                          base::BindOnce(&RecordIsPinnedToTaskbar3Histogram),
+                          base::Seconds(45));
+  }
 #endif  // BUILDFLAG(IS_WIN)
+
+#if BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
+  // Deliberately delayed and sampled to avoid contending with early crypto and
+  // DBSC operations right after startup. The measurement runs slow TPM
+  // operations, which must not block shutdown.
+  if (base::ShouldRecordSubsampledMetric(
+          GetTpmMetricsSamplingProbability(chrome::GetChannel()))) {
+    base::ThreadPool::PostDelayedTask(
+        FROM_HERE,
+        {base::MayBlock(), base::TaskPriority::BEST_EFFORT,
+         base::TaskShutdownBehavior::CONTINUE_ON_SHUTDOWN},
+        base::BindOnce(&crypto::MaybeMeasureTpmOperations,
+                       unexportable_keys::GetDefaultConfig()),
+        base::Seconds(45));
+  }
+#endif  // BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC)
 
 #if defined(ARCH_CPU_X86_FAMILY) && \
     (BUILDFLAG(IS_LINUX) || BUILDFLAG(IS_CHROMEOS))

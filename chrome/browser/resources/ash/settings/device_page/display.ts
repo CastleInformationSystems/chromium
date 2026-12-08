@@ -24,7 +24,6 @@ import '../settings_vars.css.js';
 import 'chrome://resources/ash/common/cr_elements/cr_slider/cr_slider.js';
 import 'chrome://resources/ash/common/cr_elements/cr_shared_style.css.js';
 
-import {PrefsMixin} from '/shared/settings/prefs/prefs_mixin.js';
 import type {CrCheckboxElement} from 'chrome://resources/ash/common/cr_elements/cr_checkbox/cr_checkbox.js';
 import type {SliderTick} from 'chrome://resources/ash/common/cr_elements/cr_slider/cr_slider.js';
 import {CrSliderElement} from 'chrome://resources/ash/common/cr_elements/cr_slider/cr_slider.js';
@@ -38,14 +37,14 @@ import {flush, PolymerElement} from 'chrome://resources/polymer/v3_0/polymer/pol
 
 import {assertExists, cast, castExists} from '../assert_extras.js';
 import {DeepLinkingMixin} from '../common/deep_linking_mixin.js';
-import {isDisplayBrightnessControlInSettingsEnabled} from '../common/load_time_booleans.js';
 import {RouteObserverMixin} from '../common/route_observer_mixin.js';
 import type {DropdownMenuOptionList} from '../controls/settings_dropdown_menu.js';
 import type {SettingsSliderElement} from '../controls/settings_slider.js';
 import type {DisplaySettingsProviderInterface, DisplaySettingsValue} from '../mojom-webui/display_settings_provider.mojom-webui.js';
 import {AmbientLightSensorObserverReceiver, DisplayBrightnessSettingsObserverReceiver, DisplayConfigurationObserverReceiver, DisplaySettingsOrientationOption, DisplaySettingsType, TabletModeObserverReceiver} from '../mojom-webui/display_settings_provider.mojom-webui.js';
 import {Setting} from '../mojom-webui/setting.mojom-webui.js';
-import type {Route} from '../router.js';
+import type {Route} from '../os_settings_routes.js';
+import {PrefsMixin} from '../prefs/prefs_mixin.js';
 import {routes} from '../router.js';
 
 import type {DevicePageBrowserProxy} from './device_page_browser_proxy.js';
@@ -186,13 +185,6 @@ export class SettingsDisplayElement extends SettingsDisplayElementBase {
         },
       },
 
-      isDisplayPerformanceSupported_: {
-        type: Boolean,
-        value() {
-          return loadTimeData.getBoolean('isDisplayPerformanceSupported');
-        },
-      },
-
       ambientColorAvailable_: {
         type: Boolean,
         value() {
@@ -239,11 +231,6 @@ export class SettingsDisplayElement extends SettingsDisplayElementBase {
         value: 100,
       },
 
-      isDisplayPerformanceEnabled_: {
-        type: Boolean,
-        value: false,
-      },
-
       selectedParentModePref_: {
         type: Object,
         value: function() {
@@ -282,14 +269,14 @@ export class SettingsDisplayElement extends SettingsDisplayElementBase {
     ];
   }
 
-  displayIds: string;
-  displays: DisplayUnitInfo[];
-  layouts: DisplayLayout[];
-  mirroringDestinationIds: string[];
-  overscanDisplayId: string;
-  primaryDisplayId: string;
-  primaryDisplay?: DisplayUnitInfo;
-  selectedDisplay?: DisplayUnitInfo;
+  declare displayIds: string;
+  declare displays: DisplayUnitInfo[];
+  declare layouts: DisplayLayout[];
+  declare mirroringDestinationIds: string[];
+  declare overscanDisplayId: string;
+  declare primaryDisplayId: string;
+  declare primaryDisplay?: DisplayUnitInfo;
+  declare selectedDisplay?: DisplayUnitInfo;
 
   // DeepLinkingMixin override
   override supportedSettingIds = new Set<Setting>([
@@ -305,39 +292,37 @@ export class SettingsDisplayElement extends SettingsDisplayElementBase {
     Setting.kDisplayOverscan,
   ]);
 
-  private readonly ambientColorAvailable_: boolean;
+  declare private readonly ambientColorAvailable_: boolean;
   private browserProxy_: DevicePageBrowserProxy;
-  private brightnessSliderMax_: number;
-  private brightnessSliderMin_: number;
-  private currentInternalScreenBrightness_: number;
+  declare private brightnessSliderMax_: number;
+  declare private brightnessSliderMin_: number;
+  declare private currentInternalScreenBrightness_: number;
   private currentRoute_: Route|null;
   private currentSelectedModeIndex_: number;
   private currentSelectedParentModeIndex_: number;
   private displayChangedListener_: (() => void)|null;
-  private displayModeList_: DropdownMenuOptionList;
+  declare private displayModeList_: DropdownMenuOptionList;
   private displaySettingsProvider: DisplaySettingsProviderInterface;
-  private displayTabNames_: string[];
-  private hasAmbientLightSensor_: boolean;
+  declare private displayTabNames_: string[];
+  declare private hasAmbientLightSensor_: boolean;
   private invalidDisplayId_: string;
-  private isAmbientLightSensorEnabled_: boolean;
-  private isDisplayPerformanceEnabled_: boolean;
-  private readonly isDisplayPerformanceSupported_: boolean;
-  private isTabletMode_: boolean;
-  private logicalResolutionText_: string;
+  declare private isAmbientLightSensorEnabled_: boolean;
+  declare private isTabletMode_: boolean;
+  declare private logicalResolutionText_: string;
   private mirroringExcludedId_: string;
   private modeToParentModeMap_: Map<number, number>;
-  private modeValues_: number[];
-  private opsDisplayScaleFactorEnabled_: boolean;
+  declare private modeValues_: number[];
+  declare private opsDisplayScaleFactorEnabled_: boolean;
   private parentModeToRefreshRateMap_: Map<number, DropdownMenuOptionList>;
-  private pendingSettingId_: Setting|null;
-  private refreshRateList_: DropdownMenuOptionList;
-  private selectedModePref_: chrome.settingsPrivate.PrefObject;
-  private selectedParentModePref_: chrome.settingsPrivate.PrefObject;
-  private selectedTab_: number;
-  private selectedZoomPref_: chrome.settingsPrivate.PrefObject;
-  private readonly unifiedDesktopAvailable_: boolean;
-  private unifiedDesktopMode_: boolean;
-  private zoomValues_: SliderTick[];
+  declare private pendingSettingId_: Setting|null;
+  declare private refreshRateList_: DropdownMenuOptionList;
+  declare private selectedModePref_: chrome.settingsPrivate.PrefObject;
+  declare private selectedParentModePref_: chrome.settingsPrivate.PrefObject;
+  declare private selectedTab_: number;
+  declare private selectedZoomPref_: chrome.settingsPrivate.PrefObject;
+  declare private readonly unifiedDesktopAvailable_: boolean;
+  declare private unifiedDesktopMode_: boolean;
+  declare private zoomValues_: SliderTick[];
 
   constructor() {
     super();
@@ -781,7 +766,7 @@ export class SettingsDisplayElement extends SettingsDisplayElementBase {
       isInterlaced?: boolean): void {
     // Truncate at two decimal places for display. If the refresh rate
     // is a whole number, remove the mantissa.
-    let refreshRate = Number(rate).toFixed(2);
+    let refreshRate = rate.toFixed(2);
     if (refreshRate.endsWith('.00')) {
       refreshRate = refreshRate.substring(0, refreshRate.length - 3);
     }
@@ -789,7 +774,7 @@ export class SettingsDisplayElement extends SettingsDisplayElementBase {
     const id = isInterlaced ? 'displayRefreshRateInterlacedMenuItem' :
                               'displayRefreshRateMenuItem';
 
-    const refreshRateOption = this.i18n(id, refreshRate.toString());
+    const refreshRateOption = this.i18n(id, refreshRate);
 
     this.parentModeToRefreshRateMap_.get(parentModeIndex)!.push({
       name: refreshRateOption,
@@ -953,15 +938,14 @@ export class SettingsDisplayElement extends SettingsDisplayElementBase {
    * Returns true if display brightness controls should be shown for |display|.
    */
   private showBrightnessControls_(display: DisplayUnitInfo): boolean {
-    return isDisplayBrightnessControlInSettingsEnabled() && display.isInternal;
+    return display.isInternal;
   }
 
   /**
    * Returns true if the auto-brightness toggle should be shown.
    */
   private showAutoBrightnessToggle_(): boolean {
-    return isDisplayBrightnessControlInSettingsEnabled() &&
-        this.hasAmbientLightSensor_;
+    return this.hasAmbientLightSensor_;
   }
 
   /**
@@ -1250,10 +1234,6 @@ export class SettingsDisplayElement extends SettingsDisplayElementBase {
    * Handles the event when the display brightness slider changes value.
    */
   private onDisplayBrightnessSliderChanged_(): void {
-    if (!isDisplayBrightnessControlInSettingsEnabled()) {
-      return;
-    }
-
     const brightnessSliderValue =
         strictQuery('#brightnessSlider', this.shadowRoot, CrSliderElement)
             .value;
@@ -1269,10 +1249,6 @@ export class SettingsDisplayElement extends SettingsDisplayElementBase {
    * Handles the event when the auto-brightness toggle changes value.
    */
   private onAutoBrightnessToggleChange_(): void {
-    if (!isDisplayBrightnessControlInSettingsEnabled()) {
-      return;
-    }
-
     const isAutoBrightnessToggleChecked: boolean =
         strictQuery('#autoBrightnessToggle', this.shadowRoot, CrToggleElement)
             .checked;
@@ -1341,7 +1317,7 @@ export class SettingsDisplayElement extends SettingsDisplayElementBase {
    */
   private onSelectedModeChange_(newModeIndex: number): void {
     // We want to ignore all value changes to the pref due to the slider being
-    // dragged. See http://crbug/845712 for more info.
+    // dragged. See http://crbug.com/40577551 for more info.
     if (this.currentSelectedModeIndex_ === newModeIndex) {
       return;
     }
@@ -1445,7 +1421,7 @@ export class SettingsDisplayElement extends SettingsDisplayElementBase {
 
   private onMirroredClick_(event: Event): void {
     // Blur the control so that when the transition animation completes and
-    // the UI is focused, the control does not receive focus. crbug.com/785070
+    // the UI is focused, the control does not receive focus. crbug.com/41355419
     (event.currentTarget as CrCheckboxElement).blur();
 
     const mirrorModeInfo: MirrorModeInfo = {
@@ -1584,12 +1560,6 @@ export class SettingsDisplayElement extends SettingsDisplayElementBase {
       displayLayout.updateDisplays(
           this.displays, this.layouts, this.mirroringDestinationIds);
     }
-  }
-
-  private toggleDisplayPerformanceEnabled_(): void {
-    this.isDisplayPerformanceEnabled_ = !this.isDisplayPerformanceEnabled_;
-    this.displaySettingsProvider.setShinyPerformance(
-        this.isDisplayPerformanceEnabled_);
   }
 
   getInvalidDisplayId(): string {

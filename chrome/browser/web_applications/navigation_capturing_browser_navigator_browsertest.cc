@@ -5,21 +5,27 @@
 #include <vector>
 
 #include "base/strings/strcat.h"
+#include "base/test/bind.h"
 #include "base/test/metrics/histogram_tester.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/test/test_future.h"
 #include "chrome/browser/apps/app_service/app_registry_cache_waiter.h"
 #include "chrome/browser/apps/link_capturing/link_capturing_feature_test_support.h"
-#include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_commands.h"
-#include "chrome/browser/ui/browser_navigator.h"
-#include "chrome/browser/ui/browser_navigator_params.h"
-#include "chrome/browser/ui/browser_navigator_params_utils.h"
 #include "chrome/browser/ui/browser_tabstrip.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/browser_window/public/create_browser_window.h"
+#include "chrome/browser/ui/browser_window/public/desktop_browser_window_capabilities.h"
+#include "chrome/browser/ui/navigator/browser_navigator.h"
+#include "chrome/browser/ui/navigator/browser_navigator_params.h"
+#include "chrome/browser/ui/navigator/browser_navigator_params_utils.h"
+#include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/views/frame/browser_view.h"
+#include "chrome/browser/ui/web_applications/navigation_capturing_process.h"
 #include "chrome/browser/ui/web_applications/test/web_app_browsertest_util.h"
 #include "chrome/browser/ui/web_applications/web_app_browser_controller.h"
 #include "chrome/browser/ui/web_applications/web_app_browsertest_base.h"
+#include "chrome/browser/ui/web_applications/web_app_launch_navigation_handle_user_data.h"
 #include "chrome/browser/web_applications/mojom/user_display_mode.mojom-shared.h"
 #include "chrome/browser/web_applications/navigation_capturing_metrics.h"
 #include "chrome/browser/web_applications/test/web_app_install_test_utils.h"
@@ -28,12 +34,20 @@
 #include "chrome/test/base/in_process_browser_test.h"
 #include "chrome/test/base/ui_test_utils.h"
 #include "components/metrics/content/subprocess_metrics_provider.h"
+#include "components/webapps/common/web_app_id.h"
 #include "content/public/browser/navigation_controller.h"
+#include "content/public/browser/render_frame_host.h"
+#include "content/public/browser/web_contents.h"
 #include "content/public/test/browser_test.h"
 #include "content/public/test/browser_test_utils.h"
+#include "net/test/embedded_test_server/controllable_http_response.h"
 #include "third_party/blink/public/common/features_generated.h"
 #include "third_party/blink/public/mojom/manifest/manifest_launch_handler.mojom-shared.h"
-#include "ui/base/window_open_disposition.h"
+#include "ui/base/mojom/window_open_disposition.mojom-shared.h"
+#include "ui/base/page_transition_types.h"
+#include "ui/views/widget/any_widget_observer.h"
+#include "ui/views/widget/widget.h"
+#include "url/origin.h"
 
 namespace web_app {
 
@@ -51,6 +65,7 @@ constexpr char kFocusExistingUrl[] =
     "/web_apps/simple_focus_existing/index.html";
 constexpr char kFocusExistingSecondUrl[] =
     "/web_apps/simple_focus_existing/index2.html";
+constexpr char kDisplayBrowserUrl[] = "/web_apps/display_browser.html";
 constexpr char kLaunchParamsEnqueueMetricWithNavigation[] =
     "Webapp.NavigationCapturing.LaunchParamsConsumedTime.WithNavigation";
 constexpr char kLaunchParamsEnqueueMetricWithoutNavigation[] =
@@ -60,13 +75,8 @@ class NavigationCapturingBrowserNavigatorBrowserTest
     : public WebAppBrowserTestBase {
  public:
   NavigationCapturingBrowserNavigatorBrowserTest() {
-#if BUILDFLAG(IS_CHROMEOS)
-    enabled_features = apps::test::GetFeaturesToEnableLinkCapturingUX(
-        apps::test::LinkCapturingFeatureVersion::kV2DefaultOff);
-#else
     enabled_features = apps::test::GetFeaturesToEnableLinkCapturingUX(
         apps::test::LinkCapturingFeatureVersion::kV2DefaultOn);
-#endif
 
     enabled_features.emplace_back(blink::features::kDesktopPWAsTabStrip,
                                   base::FieldTrialParams());
@@ -112,6 +122,10 @@ class NavigationCapturingBrowserNavigatorBrowserTest
     return embedded_test_server()->GetURL(kFocusExistingSecondUrl);
   }
 
+  GURL GetDisplayBrowserUrl() const {
+    return embedded_test_server()->GetURL(kDisplayBrowserUrl);
+  }
+
   // InstallTestWebApp should not be called with a url that has a manifest link.
   // This may cause flaky tests as it will be susceptible to manifest update as
   // soon as url loads. Instead, consider using test::InstallWebApp().
@@ -127,29 +141,25 @@ class NavigationCapturingBrowserNavigatorBrowserTest
     web_app_info->launch_handler = blink::Manifest::LaunchHandler(client_mode);
     const webapps::AppId app_id =
         test::InstallWebApp(profile(), std::move(web_app_info));
-#if BUILDFLAG(IS_CHROMEOS)
-    EXPECT_EQ(apps::test::EnableLinkCapturingByUser(profile(), app_id),
-              base::ok());
-#endif
     return app_id;
   }
 
-  std::pair<Browser*, Browser*> GetTwoDistinctBrowsersForSameApp(
-      const webapps::AppId& app_id,
-      const GURL& url_to_navigate_to) {
+  std::pair<BrowserWindowInterface*, BrowserWindowInterface*>
+  GetTwoDistinctBrowsersForSameApp(const webapps::AppId& app_id,
+                                   const GURL& url_to_navigate_to) {
     // First, launch an app browser.
-    Browser* app_browser_to_use = LaunchWebAppBrowser(app_id);
+    BrowserWindowInterface* app_browser_to_use = LaunchWebAppBrowser(app_id);
 
     // Second, create another app browser (LaunchWebAppBrowser() will not work
     // since the launch handling mode makes it look for an existing instance).
     // Mimic navigation capturing via shift click into a new window.
-    Browser* second_app_browser = nullptr;
+    BrowserWindowInterface* second_app_browser = nullptr;
     {
       NavigateParams params(app_browser_to_use, url_to_navigate_to,
                             ui::PAGE_TRANSITION_LINK);
-      params.disposition = WindowOpenDisposition::NEW_WINDOW;
+      params.disposition = ui::mojom::WindowOpenDisposition::kNewWindow;
       Navigate(&params);
-      second_app_browser = params.browser->GetBrowserForMigrationOnly();
+      second_app_browser = params.browser;
     }
     EXPECT_NE(nullptr, second_app_browser);
     EXPECT_NE(second_app_browser, app_browser_to_use);
@@ -184,16 +194,21 @@ class NavigationCapturingBrowserNavigatorBrowserTest
 
 IN_PROC_BROWSER_TEST_F(NavigationCapturingBrowserNavigatorBrowserTest,
                        NavigateBrowserUserForBrowserTabAppLaunch) {
-  base::HistogramTester histograms;
   // Test that the browser provided in NavigateParams is used when using a
   // browser to open a browser tab app in a tab, instead of the most recently
   // active browser.
-  InstallTestWebApp(GetLandingPage(), mojom::UserDisplayMode::kBrowser);
-
+  const webapps::AppId& app_id =
+      InstallWebAppInNewTabAndClose(browser(), GetLandingPage());
+  // Change the web app's user display mode to kBrowser
+  base::test::TestFuture<void> future;
+  provider().scheduler().SetUserDisplayMode(
+      app_id, mojom::UserDisplayMode::kBrowser, future.GetCallback());
+  ASSERT_TRUE(future.Wait());
+  base::HistogramTester histograms;
   // Create a new browser which will be considered the most recently active one.
-  Browser* new_browser =
+  BrowserWindowInterface* new_browser =
       ui_test_utils::OpenNewEmptyWindowAndWaitUntilActivated(profile());
-  chrome::NewTab(new_browser);
+  chrome::NewTab(new_browser, NewTabTypes::kNoUserAction);
 
   // Do a capturable navigation to the landing page, and ensure that it opens in
   // the browser().
@@ -201,7 +216,7 @@ IN_PROC_BROWSER_TEST_F(NavigationCapturingBrowserNavigatorBrowserTest,
   NavigateParams params(browser(), GetLandingPage(), ui::PAGE_TRANSITION_LINK);
   params.source_contents =
       new_browser->tab_strip_model()->GetActiveWebContents();
-  params.disposition = WindowOpenDisposition::NEW_FOREGROUND_TAB;
+  params.disposition = ui::mojom::WindowOpenDisposition::kNewForegroundTab;
   Navigate(&params);
   content::WebContents* new_tab = new_tab_observer.Wait();
 
@@ -225,20 +240,75 @@ IN_PROC_BROWSER_TEST_F(NavigationCapturingBrowserNavigatorBrowserTest,
             TabStripModel::kNoTab);
 }
 
+IN_PROC_BROWSER_TEST_F(NavigationCapturingBrowserNavigatorBrowserTest,
+                       MiddleClickToOpenBrowserAppFromDifferentWindow) {
+  const webapps::AppId& app_id = InstallTestWebApp(
+      GetDisplayBrowserUrl(), mojom::UserDisplayMode::kBrowser,
+      blink::mojom::ManifestLaunchHandler_ClientMode::kNavigateExisting);
+
+  EXPECT_EQ(apps::test::EnableLinkCapturingByUser(profile(), app_id),
+            base::ok());
+
+  // Use LaunchBrowserForWebAppInTab to ensure the app is recognized as running.
+  // This opens the app in a tab (since it's forced to kBrowser).
+  BrowserWindowInterface* app_browser =
+      ::web_app::LaunchBrowserForWebAppInTab(profile(), app_id);
+  ASSERT_TRUE(app_browser);
+
+  content::WebContents* new_tab =
+      app_browser->tab_strip_model()->GetActiveWebContents();
+  ASSERT_TRUE(new_tab);
+
+  content::WaitForLoadStop(new_tab);
+  apps::test::FlushLaunchQueuesForAllBrowserTabs();
+  AwaitMetricsAvailableFromRenderer();
+
+  BrowserWindowInterface* new_browser =
+      ui_test_utils::OpenNewEmptyWindowAndWaitUntilActivated(profile());
+  ASSERT_TRUE(
+      ui_test_utils::NavigateToURL(new_browser, GURL(url::kAboutBlankURL)));
+
+  base::HistogramTester histograms;
+
+  ui_test_utils::AllBrowserTabAddedWaiter new_tab_observer2;
+  NavigateParams params2(new_browser, GetDisplayBrowserUrl(),
+                         ui::PAGE_TRANSITION_LINK);
+  params2.source_contents =
+      new_browser->tab_strip_model()->GetActiveWebContents();
+  params2.disposition = ui::mojom::WindowOpenDisposition::kNewBackgroundTab;
+  Navigate(&params2);
+  content::WebContents* new_tab2 = new_tab_observer2.Wait();
+  ASSERT_TRUE(new_tab2);
+
+  content::WaitForLoadStop(new_tab2);
+  apps::test::FlushLaunchQueuesForAllBrowserTabs();
+  AwaitMetricsAvailableFromRenderer();
+
+  histograms.ExpectUniqueSample(
+      "WebApp.LaunchSource", apps::LaunchSource::kFromNavigationCapturing, 1);
+  histograms.ExpectUniqueSample(
+      "Webapp.NavigationCapturing.Result",
+      NavigationCapturingInitialResult::kForcedContextAppBrowserTab, 1);
+  histograms.ExpectTotalCount(kLaunchParamsEnqueueMetricWithNavigation, 0);
+  EXPECT_THAT(
+      GetNavigationCapturingFinalDisplayMetric(histograms),
+      testing::ElementsAre(
+          NavigationCapturingDisplayModeResult::kAppBrowserTabFinalBrowserTab));
+
+  int index = new_browser->tab_strip_model()->GetIndexOfWebContents(new_tab2);
+  EXPECT_NE(index, TabStripModel::kNoTab);
+}
+
 // Test that the browser provided in NavigateParams is used when finding an app
 // window for navigation capturing to happen for navigate-existing, provided the
 // `app_id` is the same.
 IN_PROC_BROWSER_TEST_F(NavigationCapturingBrowserNavigatorBrowserTest,
                        NavigateBrowserUsedForNavigateExistingAppWindow) {
-  const webapps::AppId& app_id = InstallWebAppFromPageAndCloseAppBrowser(
-      browser(), GetNavigateExistingUrl());
-#if BUILDFLAG(IS_CHROMEOS)
-  EXPECT_EQ(apps::test::EnableLinkCapturingByUser(profile(), app_id),
-            base::ok());
-#endif
+  const webapps::AppId& app_id =
+      InstallWebAppInNewTabAndClose(browser(), GetNavigateExistingUrl());
 
-  Browser* app_browser_1 = nullptr;
-  Browser* app_browser_2 = nullptr;
+  BrowserWindowInterface* app_browser_1 = nullptr;
+  BrowserWindowInterface* app_browser_2 = nullptr;
   std::tie(app_browser_1, app_browser_2) =
       GetTwoDistinctBrowsersForSameApp(app_id, GetNavigateExistingUrl());
   EXPECT_TRUE(WebAppBrowserController::IsForWebApp(app_browser_1, app_id));
@@ -251,7 +321,7 @@ IN_PROC_BROWSER_TEST_F(NavigationCapturingBrowserNavigatorBrowserTest,
   {
     NavigateParams params(app_browser_1, GetNavigateExistingSecondUrl(),
                           ui::PAGE_TRANSITION_LINK);
-    params.disposition = WindowOpenDisposition::NEW_FOREGROUND_TAB;
+    params.disposition = ui::mojom::WindowOpenDisposition::kNewForegroundTab;
     params.source_contents =
         browser()->tab_strip_model()->GetActiveWebContents();
     Navigate(&params);
@@ -291,16 +361,12 @@ IN_PROC_BROWSER_TEST_F(NavigationCapturingBrowserNavigatorBrowserTest,
 IN_PROC_BROWSER_TEST_F(NavigationCapturingBrowserNavigatorBrowserTest,
                        NavigateBrowserUsedForFocusExistingAppWindow) {
   const webapps::AppId& app_id =
-      InstallWebAppFromPageAndCloseAppBrowser(browser(), GetFocusExistingUrl());
-#if BUILDFLAG(IS_CHROMEOS)
-  EXPECT_EQ(apps::test::EnableLinkCapturingByUser(profile(), app_id),
-            base::ok());
-#endif
+      InstallWebAppInNewTabAndClose(browser(), GetFocusExistingUrl());
 
   // Launch 2 distinct app_browsers for the same app_id. Since `app_browser_2`
   // is created last, ensure that is activated.
-  Browser* app_browser_1 = nullptr;
-  Browser* app_browser_2 = nullptr;
+  BrowserWindowInterface* app_browser_1 = nullptr;
+  BrowserWindowInterface* app_browser_2 = nullptr;
   std::tie(app_browser_1, app_browser_2) =
       GetTwoDistinctBrowsersForSameApp(app_id, GetFocusExistingUrl());
   EXPECT_TRUE(WebAppBrowserController::IsForWebApp(app_browser_1, app_id));
@@ -315,7 +381,7 @@ IN_PROC_BROWSER_TEST_F(NavigationCapturingBrowserNavigatorBrowserTest,
                           ui::PAGE_TRANSITION_LINK);
     params.source_contents =
         browser()->tab_strip_model()->GetActiveWebContents();
-    params.disposition = WindowOpenDisposition::NEW_FOREGROUND_TAB;
+    params.disposition = ui::mojom::WindowOpenDisposition::kNewForegroundTab;
     Navigate(&params);
   }
 
@@ -357,17 +423,13 @@ IN_PROC_BROWSER_TEST_F(NavigationCapturingBrowserNavigatorBrowserTest,
 IN_PROC_BROWSER_TEST_F(NavigationCapturingBrowserNavigatorBrowserTest,
                        FocusExistingUsesLatestActivatedAppWindow) {
   const webapps::AppId& app_id =
-      InstallWebAppFromPageAndCloseAppBrowser(browser(), GetFocusExistingUrl());
-#if BUILDFLAG(IS_CHROMEOS)
-  EXPECT_EQ(apps::test::EnableLinkCapturingByUser(profile(), app_id),
-            base::ok());
-#endif
+      InstallWebAppInNewTabAndClose(browser(), GetFocusExistingUrl());
 
   // Launch 2 distinct app_browsers for the same app_id. Since `app_browser_2`
   // is created last, ensure that is activated, and will be used for launching
   // a web app.
-  Browser* app_browser_1 = nullptr;
-  Browser* app_browser_2 = nullptr;
+  BrowserWindowInterface* app_browser_1 = nullptr;
+  BrowserWindowInterface* app_browser_2 = nullptr;
   std::tie(app_browser_1, app_browser_2) =
       GetTwoDistinctBrowsersForSameApp(app_id, GetFocusExistingUrl());
   EXPECT_TRUE(WebAppBrowserController::IsForWebApp(app_browser_1, app_id));
@@ -376,11 +438,11 @@ IN_PROC_BROWSER_TEST_F(NavigationCapturingBrowserNavigatorBrowserTest,
   // Since the web_app has a client_mode of `focus-existing`, `app_browser_2`
   // should be activated with no navigations happening.
   {
-    NavigateParams params(browser()->profile(), GetFocusExistingSecondUrl(),
+    NavigateParams params(browser()->GetProfile(), GetFocusExistingSecondUrl(),
                           ui::PAGE_TRANSITION_LINK);
     params.source_contents =
         browser()->tab_strip_model()->GetActiveWebContents();
-    params.disposition = WindowOpenDisposition::NEW_FOREGROUND_TAB;
+    params.disposition = ui::mojom::WindowOpenDisposition::kNewForegroundTab;
     Navigate(&params);
   }
 
@@ -406,15 +468,13 @@ IN_PROC_BROWSER_TEST_F(NavigationCapturingBrowserNavigatorBrowserTest,
 
 IN_PROC_BROWSER_TEST_F(NavigationCapturingBrowserNavigatorBrowserTest,
                        FocusExistingWithBrowserAvoidsOutOfScope) {
-  const webapps::AppId& app_id = InstallTestWebApp(
-      GetLandingPage(), mojom::UserDisplayMode::kStandalone,
-      blink::mojom::ManifestLaunchHandler_ClientMode::kFocusExisting);
-
+  const webapps::AppId& app_id =
+      InstallWebAppInNewTabAndClose(browser(), GetFocusExistingUrl());
   GURL out_of_scope =
       embedded_test_server()->GetURL("/web_apps/simple2/index.html");
 
   // Open the browser and navigate to out-of-scope url.
-  Browser* app_browser = LaunchWebAppBrowser(app_id);
+  BrowserWindowInterface* app_browser = LaunchWebAppBrowser(app_id);
   ASSERT_TRUE(ui_test_utils::NavigateToURL(app_browser, out_of_scope));
   content::WaitForLoadStop(
       app_browser->tab_strip_model()->GetActiveWebContents());
@@ -425,14 +485,14 @@ IN_PROC_BROWSER_TEST_F(NavigationCapturingBrowserNavigatorBrowserTest,
   base::HistogramTester histograms;
   ui_test_utils::BrowserCreatedObserver browser_created_observer;
   {
-    NavigateParams params(app_browser, GetLandingPage(),
+    NavigateParams params(app_browser, GetFocusExistingUrl(),
                           ui::PAGE_TRANSITION_LINK);
     params.source_contents =
         browser()->tab_strip_model()->GetActiveWebContents();
-    params.disposition = WindowOpenDisposition::NEW_FOREGROUND_TAB;
+    params.disposition = ui::mojom::WindowOpenDisposition::kNewForegroundTab;
     Navigate(&params);
   }
-  Browser* new_app_browser = browser_created_observer.Wait();
+  BrowserWindowInterface* new_app_browser = browser_created_observer.Wait();
 
   test::CompletePageLoadForAllWebContents();
   apps::test::FlushLaunchQueuesForAllBrowserTabs();
@@ -441,9 +501,9 @@ IN_PROC_BROWSER_TEST_F(NavigationCapturingBrowserNavigatorBrowserTest,
   EXPECT_EQ(out_of_scope, app_browser->tab_strip_model()
                               ->GetActiveWebContents()
                               ->GetLastCommittedURL());
-  EXPECT_EQ(GetLandingPage(), new_app_browser->tab_strip_model()
-                                  ->GetActiveWebContents()
-                                  ->GetLastCommittedURL());
+  EXPECT_EQ(GetFocusExistingUrl(), new_app_browser->tab_strip_model()
+                                       ->GetActiveWebContents()
+                                       ->GetLastCommittedURL());
 
   histograms.ExpectUniqueSample(
       "WebApp.LaunchSource", apps::LaunchSource::kFromNavigationCapturing, 1);
@@ -454,17 +514,78 @@ IN_PROC_BROWSER_TEST_F(NavigationCapturingBrowserNavigatorBrowserTest,
           NavigationCapturingDisplayModeResult::kAppStandaloneFinalStandalone));
 }
 
+// Regression test for b/534356407: an app window showing an in-scope document
+// that committed an opaque origin (here via `Content-Security-Policy: sandbox`)
+// is cross-origin to the app, so it must not be chosen for focus-existing. The
+// captured navigation must not be cancelled and dispatched into it (which would
+// leak the URL and swallow the navigation); a new app window should open at the
+// target URL instead.
+IN_PROC_BROWSER_TEST_F(NavigationCapturingBrowserNavigatorBrowserTest,
+                       FocusExistingSkipsOpaqueOriginAppWindow) {
+  const webapps::AppId& app_id =
+      InstallWebAppInNewTabAndClose(browser(), GetFocusExistingUrl());
+  const GURL sandboxed_url = embedded_test_server()->GetURL(
+      "/web_apps/simple_focus_existing/sandboxed.html");
+
+  // Put the only app window on the sandboxed, in-scope page.
+  BrowserWindowInterface* sandboxed_app_browser = LaunchWebAppBrowser(app_id);
+  content::WebContents* sandboxed_contents =
+      sandboxed_app_browser->GetTabStripModel()->GetActiveWebContents();
+  ASSERT_TRUE(
+      ui_test_utils::NavigateToURL(sandboxed_app_browser, sandboxed_url));
+  ASSERT_TRUE(content::WaitForLoadStop(sandboxed_contents));
+  ASSERT_TRUE(sandboxed_contents->GetPrimaryMainFrame()
+                  ->GetLastCommittedOrigin()
+                  .opaque());
+  // The page really did install a launch consumer, so the empty-launch-params
+  // check below is meaningful.
+  ASSERT_EQ(true,
+            content::EvalJs(sandboxed_contents, "launchConsumerInstalled"));
+
+  // Capture a link click from a browser tab into the app.
+  ui_test_utils::BrowserCreatedObserver browser_created_observer;
+  {
+    NavigateParams params(browser()->GetProfile(), GetFocusExistingSecondUrl(),
+                          ui::PAGE_TRANSITION_LINK);
+    params.source_contents =
+        browser()->tab_strip_model()->GetActiveWebContents();
+    params.disposition = ui::mojom::WindowOpenDisposition::kNewForegroundTab;
+    Navigate(&params);
+  }
+  BrowserWindowInterface* new_app_browser = browser_created_observer.Wait();
+
+  test::CompletePageLoadForAllWebContents();
+  apps::test::FlushLaunchQueuesForAllBrowserTabs();
+
+  ASSERT_NE(new_app_browser, sandboxed_app_browser);
+  EXPECT_TRUE(WebAppBrowserController::IsForWebApp(new_app_browser, app_id));
+
+  // The navigation happened, in a new app window, and that window got the
+  // launch.
+  content::WebContents* new_contents =
+      new_app_browser->GetTabStripModel()->GetActiveWebContents();
+  EXPECT_EQ(GetFocusExistingSecondUrl(), new_contents->GetLastCommittedURL());
+  EXPECT_THAT(apps::test::GetLaunchParamUrlsInContents(
+                  new_contents, "launchParamsTargetUrls"),
+              testing::ElementsAre(GetFocusExistingSecondUrl()));
+
+  // The sandboxed window was left alone and received nothing.
+  EXPECT_EQ(sandboxed_url, sandboxed_contents->GetLastCommittedURL());
+  EXPECT_THAT(apps::test::GetLaunchParamUrlsInContents(
+                  sandboxed_contents, "launchParamsTargetUrls"),
+              testing::IsEmpty());
+}
+
 IN_PROC_BROWSER_TEST_F(NavigationCapturingBrowserNavigatorBrowserTest,
                        NavigateExistingIgnoresNonHtml) {
-  const webapps::AppId& app_id = InstallTestWebApp(
-      GetLandingPage(), mojom::UserDisplayMode::kStandalone,
-      blink::mojom::ManifestLaunchHandler_ClientMode::kFocusExisting);
+  const webapps::AppId app_id =
+      InstallWebAppInNewTabAndClose(browser(), GetFocusExistingUrl());
 
-  GURL image_url =
-      embedded_test_server()->GetURL("/web_apps/simple/basic-48.png");
+  GURL image_url = embedded_test_server()->GetURL(
+      "/web_apps/simple_focus_existing/basic-48.png");
 
   // Open the browser and navigate to an in-scope image (non-html item);
-  Browser* app_browser = LaunchWebAppBrowser(app_id);
+  BrowserWindowInterface* app_browser = LaunchWebAppBrowser(app_id);
   ASSERT_TRUE(ui_test_utils::NavigateToURL(app_browser, image_url));
   content::WaitForLoadStop(
       app_browser->tab_strip_model()->GetActiveWebContents());
@@ -474,14 +595,14 @@ IN_PROC_BROWSER_TEST_F(NavigationCapturingBrowserNavigatorBrowserTest,
   base::HistogramTester histograms;
   ui_test_utils::BrowserCreatedObserver browser_created_observer;
   {
-    NavigateParams params(browser(), GetLandingPage(),
+    NavigateParams params(browser(), GetFocusExistingUrl(),
                           ui::PAGE_TRANSITION_LINK);
     params.source_contents =
         browser()->tab_strip_model()->GetActiveWebContents();
-    params.disposition = WindowOpenDisposition::NEW_FOREGROUND_TAB;
+    params.disposition = ui::mojom::WindowOpenDisposition::kNewForegroundTab;
     Navigate(&params);
   }
-  Browser* new_app_browser = browser_created_observer.Wait();
+  BrowserWindowInterface* new_app_browser = browser_created_observer.Wait();
   test::CompletePageLoadForAllWebContents();
   apps::test::FlushLaunchQueuesForAllBrowserTabs();
   AwaitMetricsAvailableFromRenderer();
@@ -489,9 +610,9 @@ IN_PROC_BROWSER_TEST_F(NavigationCapturingBrowserNavigatorBrowserTest,
   EXPECT_EQ(image_url, app_browser->tab_strip_model()
                            ->GetActiveWebContents()
                            ->GetLastCommittedURL());
-  EXPECT_EQ(GetLandingPage(), new_app_browser->tab_strip_model()
-                                  ->GetActiveWebContents()
-                                  ->GetLastCommittedURL());
+  EXPECT_EQ(GetFocusExistingUrl(), new_app_browser->tab_strip_model()
+                                       ->GetActiveWebContents()
+                                       ->GetLastCommittedURL());
 
   histograms.ExpectUniqueSample(
       "WebApp.LaunchSource", apps::LaunchSource::kFromNavigationCapturing, 1);
@@ -516,7 +637,7 @@ IN_PROC_BROWSER_TEST_F(
     MAYBE_NavigateBrowserUsedForNavigateExistingToBrowserTab) {
   // Test that the browser provided in NavigateParams is used when using a
   // browser to open a browser tab, instead of the most recently active browser.
-  const webapps::AppId& app_id = InstallTestWebApp(
+  InstallTestWebApp(
       GetAppNoManifestUrl(), mojom::UserDisplayMode::kBrowser,
       blink::mojom::ManifestLaunchHandler_ClientMode::kNavigateExisting);
 
@@ -532,9 +653,9 @@ IN_PROC_BROWSER_TEST_F(
 
   // Create a new browser which will be considered the most recently active
   // one.
-  Browser* new_browser =
+  BrowserWindowInterface* new_browser =
       ui_test_utils::OpenNewEmptyWindowAndWaitUntilActivated(profile());
-  chrome::NewTab(new_browser);
+  chrome::NewTab(new_browser, NewTabTypes::kNoUserAction);
 
   // Do a capturable navigation to the landing page, and ensure that it
   // opens in the browser().
@@ -544,7 +665,7 @@ IN_PROC_BROWSER_TEST_F(
     NavigateParams params(browser(), GetFinalPage(), ui::PAGE_TRANSITION_LINK);
     params.source_contents =
         new_browser->tab_strip_model()->GetActiveWebContents();
-    params.disposition = WindowOpenDisposition::NEW_FOREGROUND_TAB;
+    params.disposition = ui::mojom::WindowOpenDisposition::kNewForegroundTab;
     Navigate(&params);
     content::NavigationController::LoadURLParams load_url_params =
         LoadURLParamsFromNavigateParams(&params);
@@ -582,7 +703,7 @@ IN_PROC_BROWSER_TEST_F(NavigationCapturingBrowserNavigatorBrowserTest,
                        NavigateBrowserUsedForFocusExistingToBrowserTab) {
   // Test that the browser provided in NavigateParams is used when using a
   // browser to open a browser tab, instead of the most recently active browser.
-  const webapps::AppId& app_id = InstallTestWebApp(
+  InstallTestWebApp(
       GetAppNoManifestUrl(), mojom::UserDisplayMode::kBrowser,
       blink::mojom::ManifestLaunchHandler_ClientMode::kFocusExisting);
 
@@ -595,9 +716,9 @@ IN_PROC_BROWSER_TEST_F(NavigationCapturingBrowserNavigatorBrowserTest,
 
   // Create a new browser which will be considered the most recently active
   // one.
-  Browser* new_browser =
+  BrowserWindowInterface* new_browser =
       ui_test_utils::OpenNewEmptyWindowAndWaitUntilActivated(profile());
-  chrome::NewTab(new_browser);
+  chrome::NewTab(new_browser, NewTabTypes::kNoUserAction);
 
   // Do a capturable navigation to the landing page, and ensure that it opens in
   // browser(). Since the web_app has a client_mode of `focus-existing`,
@@ -607,7 +728,7 @@ IN_PROC_BROWSER_TEST_F(NavigationCapturingBrowserNavigatorBrowserTest,
     NavigateParams params(browser(), GetFinalPage(), ui::PAGE_TRANSITION_LINK);
     params.source_contents =
         new_browser->tab_strip_model()->GetActiveWebContents();
-    params.disposition = WindowOpenDisposition::NEW_FOREGROUND_TAB;
+    params.disposition = ui::mojom::WindowOpenDisposition::kNewForegroundTab;
     Navigate(&params);
   }
 
@@ -641,16 +762,12 @@ IN_PROC_BROWSER_TEST_F(
     NavigateBrowserUsedForNavigateExistingToAppBrowserTabStandalone) {
   // Test that the app browser provided in NavigateParams is used even if a
   // separate browser is populated with a matching tab.
-  const webapps::AppId& app_id = InstallWebAppFromPageAndCloseAppBrowser(
-      browser(), GetNavigateExistingUrl());
-#if BUILDFLAG(IS_CHROMEOS)
-  EXPECT_EQ(apps::test::EnableLinkCapturingByUser(profile(), app_id),
-            base::ok());
-#endif
+  const webapps::AppId& app_id =
+      InstallWebAppInNewTabAndClose(browser(), GetNavigateExistingUrl());
 
   // Launch app in an app browser that will be passed in as the browser for
   // NavigateParams.
-  Browser* app_browser_to_use = LaunchWebAppBrowser(app_id);
+  BrowserWindowInterface* app_browser_to_use = LaunchWebAppBrowser(app_id);
 
   // Change the web app's user display mode to kBrowser
   base::test::TestFuture<void> future;
@@ -675,7 +792,7 @@ IN_PROC_BROWSER_TEST_F(
     NavigateParams params(app_browser_to_use, GetNavigateExistingSecondUrl(),
                           ui::PAGE_TRANSITION_LINK);
     params.source_contents = blank_new_tab;
-    params.disposition = WindowOpenDisposition::NEW_FOREGROUND_TAB;
+    params.disposition = ui::mojom::WindowOpenDisposition::kNewForegroundTab;
     Navigate(&params);
     content::NavigationController::LoadURLParams load_url_params =
         LoadURLParamsFromNavigateParams(&params);
@@ -717,15 +834,11 @@ IN_PROC_BROWSER_TEST_F(
   // Test that the app browser provided in NavigateParams is used even if a
   // separate browser is populated with a matching tab.
   const webapps::AppId& app_id =
-      InstallWebAppFromPageAndCloseAppBrowser(browser(), GetFocusExistingUrl());
-#if BUILDFLAG(IS_CHROMEOS)
-  EXPECT_EQ(apps::test::EnableLinkCapturingByUser(profile(), app_id),
-            base::ok());
-#endif
+      InstallWebAppInNewTabAndClose(browser(), GetFocusExistingUrl());
 
   // Launch app in an app browser that will be passed in as the browser for
   // NavigateParams.
-  Browser* app_browser_to_use = LaunchWebAppBrowser(app_id);
+  BrowserWindowInterface* app_browser_to_use = LaunchWebAppBrowser(app_id);
 
   // Change the web app's user display mode to kBrowser
   base::test::TestFuture<void> future;
@@ -748,7 +861,7 @@ IN_PROC_BROWSER_TEST_F(
                           ui::PAGE_TRANSITION_LINK);
     params.source_contents =
         browser()->tab_strip_model()->GetActiveWebContents();
-    params.disposition = WindowOpenDisposition::NEW_FOREGROUND_TAB;
+    params.disposition = ui::mojom::WindowOpenDisposition::kNewForegroundTab;
     Navigate(&params);
   }
 
@@ -770,6 +883,81 @@ IN_PROC_BROWSER_TEST_F(
                                        ->GetLastCommittedURL());
 }
 
+// Regression test for crbug.com/529425540. A same-document navigation in a
+// subframe that matches the navigation capturing target URL must not receive
+// the forwarded launch data, since that data CHECKs IsInPrimaryMainFrame(). A
+// subsequent primary main frame navigation to the same URL should still receive
+// the launch data.
+IN_PROC_BROWSER_TEST_F(NavigationCapturingBrowserNavigatorBrowserTest,
+                       SameDocumentSubframeNavigationDoesNotAttachLaunchData) {
+  const GURL app_url = GetAppNoManifestUrl();
+  InstallTestWebApp(app_url, mojom::UserDisplayMode::kStandalone);
+
+  content::WebContents* contents =
+      browser()->tab_strip_model()->GetActiveWebContents();
+  ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), GetLandingPage()));
+  ASSERT_TRUE(content::ExecJs(
+      contents,
+      content::JsReplace("new Promise(resolve => {"
+                         "  const f = document.createElement('iframe');"
+                         "  f.id = 'child';"
+                         "  f.src = $1;"
+                         "  f.onload = () => resolve(true);"
+                         "  document.body.appendChild(f);"
+                         "});",
+                         app_url)));
+  content::RenderFrameHost* subframe =
+      content::ChildFrameAt(contents->GetPrimaryMainFrame(), 0);
+  ASSERT_TRUE(subframe);
+  ASSERT_EQ(subframe->GetLastCommittedURL(), app_url);
+
+  // Drive the navigation capturing pipeline directly, using the same entry
+  // points as `browser_navigator.cc`, and stop right after the forwarder is
+  // installed on `contents`. This is deliberate: it lets the subframe
+  // navigation below start first, deterministically. Going through a real
+  // navigation (e.g. window.open) would also start a primary main frame
+  // navigation to `app_url`, which would race the subframe navigation and make
+  // this repro flaky - it could pass even without the fix.
+  NavigateParams params(browser(), app_url, ui::PAGE_TRANSITION_LINK);
+  params.initiating_profile = profile();
+  params.disposition = ui::mojom::WindowOpenDisposition::kNewForegroundTab;
+  params.source_contents = contents;
+  std::unique_ptr<NavigationCapturingProcess> process =
+      NavigationCapturingProcess::MaybeHandleAppNavigation(params);
+  ASSERT_TRUE(process);
+  std::optional<NavigationCapturingOverride> override_result =
+      process->GetInitialNavigationParamsOverride(params);
+  ASSERT_TRUE(override_result.has_value());
+
+  NavigationCapturingProcess::AfterWebContentsCreation(
+      std::move(process), *contents, /*navigation_handle=*/nullptr);
+
+  // The same-document subframe navigation matches `target_url_` but must be
+  // ignored: attaching the launch data to it would trip the CHECK. Without the
+  // fix, this crashes the browser process.
+  ASSERT_TRUE(
+      content::ExecJs(subframe, "history.pushState({}, '', location.href);"));
+
+  EXPECT_TRUE(contents->GetPrimaryMainFrame()->IsRenderFrameLive());
+  EXPECT_EQ(contents->GetLastCommittedURL(), GetLandingPage());
+
+  // The forwarder is still installed, so a subsequent primary main frame
+  // navigation to the target URL should receive the forwarded launch data.
+  content::TestNavigationManager main_frame_nav(contents, app_url);
+  ASSERT_TRUE(
+      content::ExecJs(contents->GetPrimaryMainFrame(),
+                      content::JsReplace("location.href = $1;", app_url),
+                      content::EXECUTE_SCRIPT_NO_USER_GESTURE));
+  ASSERT_TRUE(main_frame_nav.WaitForRequestStart());
+  content::NavigationHandle* main_frame_handle =
+      main_frame_nav.GetNavigationHandle();
+  ASSERT_TRUE(main_frame_handle);
+  ASSERT_TRUE(main_frame_handle->IsInPrimaryMainFrame());
+  EXPECT_TRUE(WebAppLaunchNavigationHandleUserData::GetForNavigationHandle(
+      *main_frame_handle));
+  ASSERT_TRUE(main_frame_nav.WaitForNavigationFinished());
+}
+
 using LaunchQueueLatencyMetricBrowserTest =
     NavigationCapturingBrowserNavigatorBrowserTest;
 
@@ -779,12 +967,17 @@ IN_PROC_BROWSER_TEST_F(LaunchQueueLatencyMetricBrowserTest,
   // Test that the browser provided in NavigateParams is used when using a
   // browser to open a browser tab app in a tab, instead of the most recently
   // active browser.
-  InstallTestWebApp(GetLandingPage(), mojom::UserDisplayMode::kBrowser);
+  const webapps::AppId app_id =
+      InstallWebAppInNewTabAndClose(browser(), GetLandingPage());
+  base::test::TestFuture<void> future;
+  provider().scheduler().SetUserDisplayMode(
+      app_id, mojom::UserDisplayMode::kBrowser, future.GetCallback());
+  ASSERT_TRUE(future.Wait());
 
   // Create a new browser which will be considered the most recently active one.
-  Browser* new_browser =
+  BrowserWindowInterface* new_browser =
       ui_test_utils::OpenNewEmptyWindowAndWaitUntilActivated(profile());
-  chrome::NewTab(new_browser);
+  chrome::NewTab(new_browser, NewTabTypes::kNoUserAction);
 
   // Do a capturable navigation to the landing page, and ensure that it opens in
   // the browser().
@@ -794,7 +987,7 @@ IN_PROC_BROWSER_TEST_F(LaunchQueueLatencyMetricBrowserTest,
                           ui::PAGE_TRANSITION_LINK);
     params.source_contents =
         new_browser->tab_strip_model()->GetActiveWebContents();
-    params.disposition = WindowOpenDisposition::NEW_FOREGROUND_TAB;
+    params.disposition = ui::mojom::WindowOpenDisposition::kNewForegroundTab;
     Navigate(&params);
   }
 
@@ -810,7 +1003,7 @@ IN_PROC_BROWSER_TEST_F(LaunchQueueLatencyMetricBrowserTest,
 
   // Reloading the tab should not measure the latency of launch params being
   // enqueued again, and the launch params are not sent again.
-  chrome::Reload(browser(), WindowOpenDisposition::CURRENT_TAB);
+  chrome::Reload(browser(), ui::mojom::WindowOpenDisposition::kCurrentTab);
   content::WaitForLoadStop(new_tab);
   apps::test::FlushLaunchQueuesForAllBrowserTabs();
   AwaitMetricsAvailableFromRenderer();
@@ -826,24 +1019,17 @@ using LaunchContainerMetricMeasurementTest =
 IN_PROC_BROWSER_TEST_F(LaunchContainerMetricMeasurementTest,
                        NavigateExistingStandaloneToTab) {
   // Load 'kNavigateExistingUrl` and `kFocusExistingUrl` in new tabs.
-  chrome::NewTab(browser());
+  chrome::NewTab(browser(), NewTabTypes::kNoUserAction);
   ASSERT_TRUE(
       ui_test_utils::NavigateToURL(browser(), GetNavigateExistingUrl()));
   content::WebContents* target_contents =
       browser()->tab_strip_model()->GetActiveWebContents();
-  chrome::NewTab(browser());
+  chrome::NewTab(browser(), NewTabTypes::kNoUserAction);
   ASSERT_TRUE(ui_test_utils::NavigateToURL(browser(), GetFocusExistingUrl()));
 
   // Install both apps.
-  const webapps::AppId& source_app =
-      InstallWebAppFromPageAndCloseAppBrowser(browser(), GetFocusExistingUrl());
-  const webapps::AppId& dest_app = InstallWebAppFromPageAndCloseAppBrowser(
-      browser(), GetNavigateExistingUrl());
-
-#if BUILDFLAG(IS_CHROMEOS)
-  EXPECT_EQ(apps::test::EnableLinkCapturingByUser(profile(), dest_app),
-            base::ok());
-#endif
+  InstallWebAppInNewTabAndClose(browser(), GetFocusExistingUrl());
+  InstallWebAppInNewTabAndClose(browser(), GetNavigateExistingUrl());
 
   // Trigger a navigation to `kNavigateExistingUrl`. This should end up in the
   // browser tab.
@@ -853,7 +1039,7 @@ IN_PROC_BROWSER_TEST_F(LaunchContainerMetricMeasurementTest,
                           ui::PAGE_TRANSITION_LINK);
     params.source_contents =
         browser()->tab_strip_model()->GetActiveWebContents();
-    params.disposition = WindowOpenDisposition::NEW_FOREGROUND_TAB;
+    params.disposition = ui::mojom::WindowOpenDisposition::kNewForegroundTab;
     Navigate(&params);
     content::NavigationController::LoadURLParams load_url_params =
         LoadURLParamsFromNavigateParams(&params);
@@ -915,13 +1101,18 @@ IN_PROC_BROWSER_TEST_F(NavigationCapturingWithRedirectionBrowserNavigatorTest,
   // Test that the browser provided in NavigateParams is respected after it is
   // initially captured into an app window, only to be determined to need a
   // browser tabbed app after redirection.
-  InstallTestWebApp(GetLandingPage(), mojom::UserDisplayMode::kBrowser);
+  const webapps::AppId& app_id =
+      InstallWebAppInNewTabAndClose(browser(), GetLandingPage());
+  // Change the web app's user display mode to kBrowser
+  base::test::TestFuture<void> future;
+  provider().scheduler().SetUserDisplayMode(
+      app_id, mojom::UserDisplayMode::kBrowser, future.GetCallback());
+  ASSERT_TRUE(future.Wait());
   InstallTestWebApp(GetRedirectFromPage(), mojom::UserDisplayMode::kStandalone);
-
   // Create a new browser which will be considered the most recently active one.
-  Browser* new_browser =
+  BrowserWindowInterface* new_browser =
       ui_test_utils::OpenNewEmptyWindowAndWaitUntilActivated(profile());
-  chrome::NewTab(new_browser);
+  chrome::NewTab(new_browser, NewTabTypes::kNoUserAction);
 
   // Do a capturable navigation to kRedirectFromPage (which redirects to
   // kLandingPage), and ensure that it opens in the browser().
@@ -931,7 +1122,7 @@ IN_PROC_BROWSER_TEST_F(NavigationCapturingWithRedirectionBrowserNavigatorTest,
                         ui::PAGE_TRANSITION_LINK);
   params.source_contents =
       new_browser->tab_strip_model()->GetActiveWebContents();
-  params.disposition = WindowOpenDisposition::NEW_FOREGROUND_TAB;
+  params.disposition = ui::mojom::WindowOpenDisposition::kNewForegroundTab;
   Navigate(&params);
   content::WebContents* new_tab = new_tab_observer.Wait();
   content::WaitForLoadStop(new_tab);
@@ -959,11 +1150,10 @@ IN_PROC_BROWSER_TEST_F(NavigationCapturingWithRedirectionBrowserNavigatorTest,
   // initially captured into an app window, only to be determined to need a
   // browser tab after redirection.
   InstallTestWebApp(GetRedirectFromPage(), mojom::UserDisplayMode::kStandalone);
-
   // Create a new browser which will be considered the most recently active one.
-  Browser* new_browser =
+  BrowserWindowInterface* new_browser =
       ui_test_utils::OpenNewEmptyWindowAndWaitUntilActivated(profile());
-  chrome::NewTab(new_browser);
+  chrome::NewTab(new_browser, NewTabTypes::kNoUserAction);
 
   // Do a capturable navigation to kRedirectFromPage (which redirects to
   // kLandingPage), and ensure that it opens in the browser().
@@ -973,7 +1163,7 @@ IN_PROC_BROWSER_TEST_F(NavigationCapturingWithRedirectionBrowserNavigatorTest,
                         ui::PAGE_TRANSITION_LINK);
   params.source_contents =
       new_browser->tab_strip_model()->GetActiveWebContents();
-  params.disposition = WindowOpenDisposition::NEW_FOREGROUND_TAB;
+  params.disposition = ui::mojom::WindowOpenDisposition::kNewForegroundTab;
   Navigate(&params);
   content::WebContents* new_tab = new_tab_observer.Wait();
   content::WaitForLoadStop(new_tab);
@@ -988,6 +1178,220 @@ IN_PROC_BROWSER_TEST_F(NavigationCapturingWithRedirectionBrowserNavigatorTest,
 
   // Make sure that web contents is a tab in `browser()` and not `new_browser`.
   EXPECT_NE(browser()->tab_strip_model()->GetIndexOfWebContents(new_tab),
+            TabStripModel::kNoTab);
+}
+
+IN_PROC_BROWSER_TEST_F(NavigationCapturingWithRedirectionBrowserNavigatorTest,
+                       RedirectReparentWindowClosedOnShow) {
+  // Test that if an app window is closed during presentation following a
+  // redirect reparenting, the browser gracefully handles the window closure
+  // without crashing.
+  InstallTestWebApp(GetLandingPage(), mojom::UserDisplayMode::kStandalone);
+
+  base::RunLoop run_loop;
+  views::AnyWidgetObserver observer(views::test::AnyWidgetTestPasskey{});
+  bool closed_app_widget = false;
+  observer.set_shown_callback(
+      base::BindLambdaForTesting([&](views::Widget* widget) {
+        if (!closed_app_widget) {
+          BrowserView* browser_view =
+              BrowserView::GetBrowserViewForNativeWindow(
+                  widget->GetNativeWindow());
+          if (browser_view && browser_view->browser()->GetType() ==
+                                  BrowserWindowInterface::Type::TYPE_APP) {
+            closed_app_widget = true;
+            widget->CloseNow();
+            run_loop.Quit();
+          }
+        }
+      }));
+
+  NavigateParams params(browser(), GetRedirectFromPage(),
+                        ui::PAGE_TRANSITION_LINK);
+  params.disposition = ui::mojom::WindowOpenDisposition::kNewForegroundTab;
+  Navigate(&params);
+  run_loop.Run();
+
+  EXPECT_TRUE(closed_app_widget);
+  EXPECT_TRUE(browser());
+}
+
+class NavigationCapturingControllableRedirectionBrowserNavigatorTest
+    : public NavigationCapturingWithRedirectionBrowserNavigatorTest {
+ public:
+  void SetUpOnMainThread() override {
+    controllable_redirect_response_ =
+        std::make_unique<net::test_server::ControllableHttpResponse>(
+            embedded_test_server(), kControllableRedirectPath);
+    NavigationCapturingWithRedirectionBrowserNavigatorTest::SetUpOnMainThread();
+  }
+
+  GURL GetControllableRedirectUrl() const {
+    return embedded_test_server()->GetURL(kControllableRedirectPath);
+  }
+
+ protected:
+  static constexpr char kControllableRedirectPath[] =
+      "/web_apps/simple2/controllable_redirect.html";
+  std::unique_ptr<net::test_server::ControllableHttpResponse>
+      controllable_redirect_response_;
+};
+
+IN_PROC_BROWSER_TEST_F(
+    NavigationCapturingControllableRedirectionBrowserNavigatorTest,
+    RedirectOutOfScopeInitiatingBrowserClosed) {
+  // Regression test for https://crbug.com/573285920: if the browser specified
+  // in NavigateParams::browser is destroyed while an initially captured
+  // navigation is held mid-request before redirecting out-of-scope,
+  // HandleRedirect must not dereference a dangling pointer and should fall back
+  // to an existing tabbed browser.
+  InstallTestWebApp(GetRedirectFromPage(), mojom::UserDisplayMode::kStandalone);
+
+  BrowserWindowInterface* source_browser =
+      ui_test_utils::OpenNewEmptyWindowAndWaitUntilActivated(profile());
+  chrome::NewTab(source_browser, NewTabTypes::kNoUserAction);
+  base::WeakPtr<BrowserWindowInterface> source_browser_weak =
+      source_browser->GetWeakPtr();
+
+  ui_test_utils::AllBrowserTabAddedWaiter new_tab_observer;
+  NavigateParams params(source_browser, GetControllableRedirectUrl(),
+                        ui::PAGE_TRANSITION_LINK);
+  params.source_contents =
+      source_browser->GetTabStripModel()->GetActiveWebContents();
+  params.disposition = ui::mojom::WindowOpenDisposition::kNewForegroundTab;
+  Navigate(&params);
+  content::WebContents* new_tab = new_tab_observer.Wait();
+  ASSERT_TRUE(new_tab);
+
+  controllable_redirect_response_->WaitForRequest();
+  CloseBrowserSynchronously(source_browser);
+  ASSERT_FALSE(source_browser_weak);
+
+  controllable_redirect_response_->Send(
+      base::StrCat({"HTTP/1.1 302 Found\r\nLocation: ", GetLandingPage().spec(),
+                    "\r\nContent-Type: text/html\r\n\r\n"}));
+  controllable_redirect_response_->Done();
+
+  content::WaitForLoadStop(new_tab);
+  apps::test::FlushLaunchQueuesForAllBrowserTabs();
+
+  EXPECT_NE(browser()->GetTabStripModel()->GetIndexOfWebContents(new_tab),
+            TabStripModel::kNoTab);
+}
+
+IN_PROC_BROWSER_TEST_F(NavigationCapturingWithRedirectionBrowserNavigatorTest,
+                       RedirectOutOfScopeFromDocumentPictureInPictureBrowser) {
+  // Regression test for https://crbug.com/574907939: when
+  // NavigateParams::browser is a Document Picture-in-Picture window, an
+  // out-of-scope redirect that reparents back to a tabbed browser must not
+  // reparent into the PiP window.
+  InstallTestWebApp(GetRedirectFromPage(), mojom::UserDisplayMode::kStandalone);
+
+  BrowserWindowCreateParams pip_params =
+      BrowserWindowCreateParams::CreateForPictureInPicture(
+          /*app_name=*/"", /*trusted_source=*/true, profile(),
+          /*user_gesture=*/true);
+  BrowserWindowInterface* pip_browser =
+      CreateBrowserWindow(std::move(pip_params));
+  ASSERT_TRUE(pip_browser);
+  ASSERT_TRUE(DesktopBrowserWindowCapabilities::IsDocumentPictureInPicture(
+      pip_browser));
+  chrome::AddTabAt(pip_browser, GURL(url::kAboutBlankURL), -1, true);
+
+  ui_test_utils::AllBrowserTabAddedWaiter new_tab_observer;
+  NavigateParams params(pip_browser, GetRedirectFromPage(),
+                        ui::PAGE_TRANSITION_LINK);
+  params.source_contents =
+      pip_browser->GetTabStripModel()->GetActiveWebContents();
+  params.disposition = ui::mojom::WindowOpenDisposition::kNewForegroundTab;
+  Navigate(&params);
+  content::WebContents* new_tab = new_tab_observer.Wait();
+  ASSERT_TRUE(new_tab);
+
+  content::WaitForLoadStop(new_tab);
+  apps::test::FlushLaunchQueuesForAllBrowserTabs();
+
+  EXPECT_NE(browser()->GetTabStripModel()->GetIndexOfWebContents(new_tab),
+            TabStripModel::kNoTab);
+  EXPECT_EQ(pip_browser->GetTabStripModel()->GetIndexOfWebContents(new_tab),
+            TabStripModel::kNoTab);
+}
+
+IN_PROC_BROWSER_TEST_F(NavigationCapturingWithRedirectionBrowserNavigatorTest,
+                       RedirectOutOfScopeFromPopupBrowser) {
+  // Regression test for https://crbug.com/574907939 (popup variant): when
+  // NavigateParams::browser is a TYPE_POPUP window, an out-of-scope redirect
+  // that reparents back to a tabbed browser must reparent into a TYPE_NORMAL
+  // browser rather than the popup window.
+  InstallTestWebApp(GetRedirectFromPage(), mojom::UserDisplayMode::kStandalone);
+
+  BrowserWindowCreateParams popup_params(BrowserWindowInterface::TYPE_POPUP,
+                                         *profile(),
+                                         /*from_user_gesture=*/true);
+  BrowserWindowInterface* popup_browser =
+      CreateBrowserWindow(std::move(popup_params));
+  ASSERT_TRUE(popup_browser);
+  ASSERT_EQ(popup_browser->GetType(), BrowserWindowInterface::TYPE_POPUP);
+  chrome::AddTabAt(popup_browser, GURL(url::kAboutBlankURL), -1, true);
+
+  ui_test_utils::AllBrowserTabAddedWaiter new_tab_observer;
+  NavigateParams params(popup_browser, GetRedirectFromPage(),
+                        ui::PAGE_TRANSITION_LINK);
+  params.source_contents =
+      popup_browser->GetTabStripModel()->GetActiveWebContents();
+  params.disposition = ui::mojom::WindowOpenDisposition::kNewForegroundTab;
+  Navigate(&params);
+  content::WebContents* new_tab = new_tab_observer.Wait();
+  ASSERT_TRUE(new_tab);
+
+  content::WaitForLoadStop(new_tab);
+  apps::test::FlushLaunchQueuesForAllBrowserTabs();
+
+  EXPECT_NE(browser()->GetTabStripModel()->GetIndexOfWebContents(new_tab),
+            TabStripModel::kNoTab);
+  EXPECT_EQ(popup_browser->GetTabStripModel()->GetIndexOfWebContents(new_tab),
+            TabStripModel::kNoTab);
+}
+
+IN_PROC_BROWSER_TEST_F(NavigationCapturingBrowserNavigatorBrowserTest,
+                       MiddleClickBrowserAppFromDocumentPictureInPicture) {
+  // Regression test for https://crbug.com/574907939: middle-clicking a kBrowser
+  // web app link when NavigateParams::browser is a Document Picture-in-Picture
+  // window must open the background tab in a normal tabbed browser rather than
+  // the PiP window.
+  const webapps::AppId& app_id = InstallTestWebApp(
+      GetDisplayBrowserUrl(), mojom::UserDisplayMode::kBrowser,
+      blink::mojom::ManifestLaunchHandler_ClientMode::kNavigateExisting);
+  EXPECT_EQ(apps::test::EnableLinkCapturingByUser(profile(), app_id),
+            base::ok());
+
+  BrowserWindowCreateParams pip_params =
+      BrowserWindowCreateParams::CreateForPictureInPicture(
+          /*app_name=*/"", /*trusted_source=*/true, profile(),
+          /*user_gesture=*/true);
+  BrowserWindowInterface* pip_browser =
+      CreateBrowserWindow(std::move(pip_params));
+  ASSERT_TRUE(pip_browser);
+  ASSERT_TRUE(DesktopBrowserWindowCapabilities::IsDocumentPictureInPicture(
+      pip_browser));
+  chrome::AddTabAt(pip_browser, GURL(url::kAboutBlankURL), -1, true);
+
+  ui_test_utils::AllBrowserTabAddedWaiter new_tab_observer;
+  NavigateParams params(pip_browser, GetDisplayBrowserUrl(),
+                        ui::PAGE_TRANSITION_LINK);
+  params.source_contents =
+      pip_browser->GetTabStripModel()->GetActiveWebContents();
+  params.disposition = ui::mojom::WindowOpenDisposition::kNewBackgroundTab;
+  Navigate(&params);
+  content::WebContents* new_tab = new_tab_observer.Wait();
+  ASSERT_TRUE(new_tab);
+
+  content::WaitForLoadStop(new_tab);
+  apps::test::FlushLaunchQueuesForAllBrowserTabs();
+
+  EXPECT_NE(browser()->GetTabStripModel()->GetIndexOfWebContents(new_tab),
+            TabStripModel::kNoTab);
+  EXPECT_EQ(pip_browser->GetTabStripModel()->GetIndexOfWebContents(new_tab),
             TabStripModel::kNoTab);
 }
 

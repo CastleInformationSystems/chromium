@@ -15,6 +15,7 @@ namespace ash {
 // Current values should not be renumbered or removed. Please keep in sync with
 // "NotificationCatalogName" in tools/metrics/histograms/enums.xml.
 // To deprecate comment out the entry.
+// LINT.IfChange(NotificationCatalogName)
 enum class NotificationCatalogName {
   kNone = 0,
   kTestCatalogName = 1,
@@ -72,7 +73,7 @@ enum class NotificationCatalogName {
   kSessionLengthTimeout = 53,
   kLocaleUpdate = 54,
   kTracing = 55,
-  kPcieBillboardDevice = 56,
+  // [Deprecated] kPcieBillboardDevice = 56,
   kPcieLimitedPerformance = 57,
   kPcieGuestMode = 58,
   kPciePeripheralBlocked = 59,
@@ -96,7 +97,7 @@ enum class NotificationCatalogName {
   kPhoneHubTetherFailed = 77,
   kCapsLock = 78,
   kNightLight = 79,
-  kPluginVMUninstaller = 80,
+  // [Deprecated] kPluginVMUninstaller = 80,
   // [Deprecated] kTPMAutoUpdate = 81,
   kIt2MeConfirmation = 82,
   kHPSNotify = 83,
@@ -132,7 +133,7 @@ enum class NotificationCatalogName {
   kSecurityToken = 113,
   kCrostiniExportImport = 114,
   // [Deprecated] kLacrosCannotLaunch = 115,
-  kRequestFileSystem = 116,
+  // [Deprecated] kRequestFileSystem = 116,
   kNetworkPortalDetector = 117,
   kCrostiniPackage = 118,
   kCrostiniUpgradeAvailable = 119,
@@ -219,8 +220,13 @@ enum class NotificationCatalogName {
   kArcDlcInstall = 200,
   kIncompatibleCharger = 201,
   kCameraUpload = 202,
-  kMaxValue = kCameraUpload
+  kFrozenUpdateNotification = 203,
+  kDeviceCommandGeolocation = 204,
+  kLocalAuthFactorsComplexity = 205,
+  kIsolatedWebAppUpdate = 206,
+  kMaxValue = kIsolatedWebAppUpdate
 };
+// LINT.ThenChange(//tools/metrics/histograms/enums.xml:NotificationCatalogName)
 
 // A living catalog that registers system nudges.
 // Current values should not be renumbered or removed. Please keep in sync with
@@ -343,7 +349,8 @@ enum class ToastCatalogName {
   kCameraNowAllowed = 61,
   kCameraNowDisallowed = 62,
   kCameraForceDisabled = 63,
-  kMaxValue = kCameraForceDisabled
+  kClipboardHistoryDisabledByPolicy = 64,
+  kMaxValue = kClipboardHistoryDisabledByPolicy
 };
 
 }  // namespace ash

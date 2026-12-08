@@ -20,10 +20,6 @@
 #include "gpu/vulkan/buildflags.h"
 #include "third_party/abseil-cpp/absl/container/flat_hash_map.h"
 
-namespace viz {
-class VulkanContextProvider;
-}  // namespace viz
-
 #if BUILDFLAG(IS_WIN)
 namespace gfx {
 class D3DSharedFence;
@@ -33,6 +29,7 @@ class D3DSharedFence;
 namespace gpu {
 class DXGISharedHandleManager;
 class SharedImageRepresentationFactoryRef;
+class VulkanContextProvider;
 
 class GPU_GLES2_EXPORT SharedImageManager
     : public base::trace_event::MemoryDumpProvider {
@@ -47,7 +44,7 @@ class GPU_GLES2_EXPORT SharedImageManager
   explicit SharedImageManager(
       bool thread_safe = false,
       bool display_context_on_another_thread = false,
-      viz::VulkanContextProvider* vulkan_context_provider = nullptr,
+      VulkanContextProvider* vulkan_context_provider = nullptr,
       scoped_refptr<base::SingleThreadTaskRunner> io_runner = nullptr);
 
   SharedImageManager(const SharedImageManager&) = delete;
@@ -84,10 +81,13 @@ class GPU_GLES2_EXPORT SharedImageManager
       MemoryTypeTracker* ref);
   std::unique_ptr<GLTexturePassthroughImageRepresentation>
   ProduceGLTexturePassthrough(const Mailbox& mailbox, MemoryTypeTracker* ref);
+  // If `required_usages` is not empty then the backing must have all the
+  // required usages in order to create a representation.
   std::unique_ptr<SkiaImageRepresentation> ProduceSkia(
       const Mailbox& mailbox,
       MemoryTypeTracker* ref,
-      scoped_refptr<SharedContextState> context_state);
+      scoped_refptr<SharedContextState> context_state,
+      SharedImageUsageSet required_usages);
 
   // ProduceDawn must also be called using same |device| if
   // using the same |mailbox|. This is because the underlying shared image
@@ -117,9 +117,6 @@ class GPU_GLES2_EXPORT SharedImageManager
   std::unique_ptr<MemoryImageRepresentation> ProduceMemory(
       const Mailbox& mailbox,
       MemoryTypeTracker* ref);
-  std::unique_ptr<RasterImageRepresentation> ProduceRaster(
-      const Mailbox& mailbox,
-      MemoryTypeTracker* ref);
   std::unique_ptr<VideoImageRepresentation> ProduceVideo(
       VideoDevice device,
       const Mailbox& mailbox,
@@ -140,8 +137,7 @@ class GPU_GLES2_EXPORT SharedImageManager
       MemoryTypeTracker* ref);
 #endif
 
-  bool UpdateSharedImage(const Mailbox& mailbox,
-                         std::unique_ptr<gfx::GpuFence> in_fence);
+  bool UpdateSharedImage(const Mailbox& mailbox, gfx::GpuFenceHandle in_fence);
 
 #if BUILDFLAG(IS_WIN)
   void UpdateExternalFence(const Mailbox& mailbox,
@@ -169,12 +165,15 @@ class GPU_GLES2_EXPORT SharedImageManager
 #endif
 
 #if BUILDFLAG(IS_OZONE)
-  viz::VulkanContextProvider* vulkan_context_provider() {
+  VulkanContextProvider* vulkan_context_provider() {
     return vulkan_context_provider_.get();
   }
 #endif
 
   bool SupportsScanoutImages();
+  void QueryMultiplanarTextureSamplingSupport();
+  bool SupportsNV12TextureSampling();
+  bool SupportsP010TextureSampling();
 
   // Returns the NativePixmap backing |mailbox|. Returns null if the SharedImage
   // doesn't exist or is not backed by a NativePixmap. The caller is not
@@ -211,10 +210,16 @@ class GPU_GLES2_EXPORT SharedImageManager
   scoped_refptr<base::SingleThreadTaskRunner> io_runner_;
 #endif
 
+#if BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_FUCHSIA)
+  bool supports_ycbcr_nv12_sampling_ = false;
+  bool supports_ycbcr_p010_sampling_ = false;
+  bool is_texture_sampling_queried_ GUARDED_BY(lock_) = false;
+#endif  // BUILDFLAG(IS_CHROMEOS) || BUILDFLAG(IS_FUCHSIA)
+
 #if BUILDFLAG(IS_OZONE)
   bool supports_overlays_on_ozone_ = false;
-  scoped_refptr<viz::VulkanContextProvider> vulkan_context_provider_;
-#endif
+  scoped_refptr<VulkanContextProvider> vulkan_context_provider_;
+#endif  // BUILDFLAG(IS_OZONE)
 
   THREAD_CHECKER(thread_checker_);
 };

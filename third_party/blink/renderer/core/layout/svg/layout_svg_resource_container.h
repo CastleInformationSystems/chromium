@@ -59,6 +59,10 @@ class LayoutSVGResourceContainer : public LayoutSVGHiddenContainer {
     return false;
   }
 
+  // Called when the last client of an SVGResource referencing this container
+  // is removed.
+  virtual void LastClientRemoved() { NOT_DESTROYED(); }
+
   SVGLayoutResult UpdateSVGLayout(const SVGLayoutInfo&) override;
   bool IsSVGResourceContainer() const final {
     NOT_DESTROYED();
@@ -159,17 +163,20 @@ class LayoutSVGResourceContainer : public LayoutSVGHiddenContainer {
 
   void StyleDidChange(StyleDifference,
                       const ComputedStyle* old_style,
+                      const ComputedStyle& new_style,
                       const StyleChangeContext&) override;
-  void WillBeDestroyed() override;
+  void WillBeDestroyed(const ComputedStyle*) override;
 
  private:
   void InvalidateClientsIfActiveResource();
 
   // Track global (MarkAllClientsForInvalidation) invalidations to avoid
   // redundant crawls.
-  unsigned completed_invalidations_mask_ : 8;
+  unsigned completed_invalidations_mask_ : 8 = 0;
 
-  unsigned is_invalidating_ : 1;
+  // True if clients of this resource are currently being invalidated. Used for
+  // cycle-detection during invalidation.
+  unsigned is_invalidating_ : 1 = false;
   // 23 padding bits available
 };
 

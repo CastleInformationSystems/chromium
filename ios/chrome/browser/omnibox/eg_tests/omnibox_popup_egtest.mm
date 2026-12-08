@@ -26,6 +26,7 @@
 #import "ios/chrome/test/earl_grey/chrome_test_case.h"
 #import "ios/testing/earl_grey/app_launch_manager.h"
 #import "ios/testing/earl_grey/earl_grey_test.h"
+#import "ios/testing/test_tag_registry.h"
 #import "net/test/embedded_test_server/embedded_test_server.h"
 #import "net/test/embedded_test_server/http_request.h"
 #import "net/test/embedded_test_server/http_response.h"
@@ -148,7 +149,8 @@ std::unique_ptr<net::test_server::HttpResponse> StandardResponse(
 - (AppLaunchConfiguration)appConfigurationForTestCase {
   AppLaunchConfiguration config = [super appConfigurationForTestCase];
 
-  // Disable AutocompleteProvider types: TYPE_SEARCH and TYPE_ON_DEVICE_HEAD.
+  // Disable AutocompleteProvider types: AutocompleteProvider::Type::kSearch and
+  // AutocompleteProvider::Type::kOnDeviceHead.
   omnibox::DisableAutocompleteProviders(config, 1056);
 
   return config;
@@ -173,6 +175,7 @@ std::unique_ptr<net::test_server::HttpResponse> StandardResponse(
 
 // Tests that tapping the switch to open tab button, switch to the open tab,
 // doesn't close the tab.
+TAG_SMOKE_TEST(OmniboxPopupTestCase, testSwitchToOpenTab);
 - (void)testSwitchToOpenTab {
   // Open the first page.
   GURL firstPageURL = self.testServer->GetURL(kPage1URL);
@@ -296,7 +299,7 @@ std::unique_ptr<net::test_server::HttpResponse> StandardResponse(
 
   // Check that we have the suggestion for the second page, but not the switch.
   [[EarlGrey selectElementWithMatcher:PopupRowWithUrlMatcher(_URL2)]
-      assertWithMatcher:grey_sufficientlyVisible()];
+      assertWithMatcher:grey_notNil()];
   [[EarlGrey selectElementWithMatcher:SwitchTabElementForUrl(_URL2)]
       assertWithMatcher:grey_nil()];
 
@@ -320,7 +323,7 @@ std::unique_ptr<net::test_server::HttpResponse> StandardResponse(
 
   // Check that we have the suggestion for the first page, but not the switch.
   [[EarlGrey selectElementWithMatcher:PopupRowWithUrlMatcher(_URL1)]
-      assertWithMatcher:grey_sufficientlyVisible()];
+      assertWithMatcher:grey_notNil()];
   [[EarlGrey selectElementWithMatcher:SwitchTabElementForUrl(_URL1)]
       assertWithMatcher:grey_nil()];
 }
@@ -540,7 +543,7 @@ std::unique_ptr<net::test_server::HttpResponse> StandardResponse(
   // Wait for the new suggestions to show.
   [ChromeEarlGrey
       waitForUIElementToAppearWithMatcher:
-          chrome_test_util::OmniboxPopupRowVisibleWithString(@"abcdefghi")];
+          chrome_test_util::OmniboxPopupRowVisibleWithString(@"abcdefg")];
 }
 
 // Test when the popup is scrolled, the keyboard is dismissed
@@ -553,21 +556,20 @@ std::unique_ptr<net::test_server::HttpResponse> StandardResponse(
 
   id<GREYMatcher> row =
       chrome_test_util::OmniboxPopupRowVisibleWithString(@"abcdef");
+  id<GREYMatcher> secondRow =
+      chrome_test_util::OmniboxPopupRowVisibleWithString(@"abcdefg");
 
   // Wait for the suggestions to show.
   [ChromeEarlGrey waitForUIElementToAppearWithMatcher:row];
+  [ChromeEarlGrey waitForUIElementToAppearWithMatcher:secondRow];
   // Wait for the keyboard to appear.
   [ChromeEarlGrey waitForKeyboardToAppear];
 
-  // Scroll the popup. This swipes from the point located at 50% of the width of
-  // the frame horizontally and most importantly 10% (50% on iPad since it is a
-  // popover not a fullscreen modal) of the height of the frame vertically. This
-  // is necessary if the center of the list's accessibility frame is not
-  // visible, as it is the default start point.
-  CGFloat height = [ChromeEarlGrey isIPadIdiom] ? 0.5 : 0.1;
-  [[EarlGrey selectElementWithMatcher:chrome_test_util::OmniboxPopupList()]
-      performAction:grey_swipeFastInDirectionWithStartPoint(kGREYDirectionDown,
-                                                            0.5, height)];
+  // Scroll the popup by swiping on the second suggestion.
+  [[EarlGrey selectElementWithMatcher:omnibox::PopupRowAtIndex([NSIndexPath
+                                          indexPathForRow:1
+                                                inSection:0])]
+      performAction:grey_swipeFastInDirection(kGREYDirectionDown)];
 
   [[EarlGrey selectElementWithMatcher:row]
       assertWithMatcher:grey_sufficientlyVisible()];

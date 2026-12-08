@@ -4,6 +4,7 @@
 
 #include "components/omnibox/browser/autocomplete_match.h"
 
+#include <string>
 #include <vector>
 
 #include "base/android/callback_android.h"
@@ -19,7 +20,15 @@
 #include "components/omnibox/common/omnibox_feature_configs.h"
 #include "components/saved_tab_groups/public/android/tab_group_sync_conversions_bridge.h"
 #include "components/saved_tab_groups/public/android/tab_group_sync_conversions_utils.h"
+#include "third_party/jni_zero/default_conversions.h"
 #include "third_party/omnibox_proto/suggest_template_info.pb.h"
+#include "third_party/skia/include/core/SkBitmap.h"
+#include "third_party/skia/include/core/SkColor.h"
+#include "ui/gfx/android/java_bitmap.h"
+#include "ui/gfx/canvas.h"
+#include "ui/gfx/geometry/size.h"
+#include "ui/gfx/paint_vector_icon.h"
+#include "ui/gfx/vector_icon_types.h"
 #include "url/android/gurl_android.h"
 
 // Must come after all headers that specialize FromJniType() / ToJniType().
@@ -33,66 +42,66 @@ using base::android::ToJavaArrayOfStrings;
 using base::android::ToJavaByteArray;
 using base::android::ToJavaIntArray;
 
+namespace {
+
+// Returns the name of `icon`, suitable as a cache key, or an empty string if
+// there is no icon.
+std::string VectorIconName(const gfx::VectorIcon* icon) {
+  return icon && !icon->is_empty() && icon->name ? icon->name : std::string();
+}
+
+}  // namespace
+
 // static
 jclass AutocompleteMatch::GetClazz(JNIEnv* env) {
   return org_chromium_components_omnibox_AutocompleteMatch_clazz(env);
 }
 
 ScopedJavaLocalRef<jobject> AutocompleteMatch::GetOrCreateJavaObject(
-    JNIEnv* env) const {
+    JNIEnv* env,
+    const TemplateURLService* template_url_service) const {
   // Short circuit if we already built the match.
   if (java_match_)
     return ScopedJavaLocalRef<jobject>(*java_match_);
 
-  std::vector<int> contents_class_offsets;
-  std::vector<int> contents_class_styles;
+  std::vector<int32_t> contents_class_offsets;
+  std::vector<int32_t> contents_class_styles;
+  contents_class_offsets.reserve(contents_class.size());
+  contents_class_styles.reserve(contents_class.size());
   for (auto contents_class_item : contents_class) {
     contents_class_offsets.push_back(contents_class_item.offset);
     contents_class_styles.push_back(contents_class_item.style);
   }
 
-  std::vector<int> description_class_offsets;
-  std::vector<int> description_class_styles;
+  std::vector<int32_t> description_class_offsets;
+  std::vector<int32_t> description_class_styles;
+  description_class_offsets.reserve(description_class.size());
+  description_class_styles.reserve(description_class.size());
   for (auto description_class_item : description_class) {
     description_class_offsets.push_back(description_class_item.offset);
     description_class_styles.push_back(description_class_item.style);
   }
 
-  ScopedJavaLocalRef<jbyteArray> j_answer_template;
-  if (answer_template) {
-    std::string str_answer_template;
-    if (answer_template->SerializeToString(&str_answer_template)) {
-      j_answer_template =
-          base::android::ToJavaByteArray(env, str_answer_template);
-    }
+  std::string post_content_type;
+  ScopedJavaLocalRef<jbyteArray> j_post_data;
+  if (post_content) {
+    post_content_type = post_content->first;
+    j_post_data = base::android::ToJavaByteArray(env, post_content->second);
   }
 
-  ScopedJavaLocalRef<jstring> j_image_dominant_color;
-  ScopedJavaLocalRef<jstring> j_post_content_type;
-  ScopedJavaLocalRef<jbyteArray> j_post_content;
-  std::string clipboard_image_data;
-
-  if (!image_dominant_color.empty()) {
-    j_image_dominant_color = ConvertUTF8ToJavaString(env, image_dominant_color);
-  }
-
-  if (post_content && !post_content->first.empty() &&
-      !post_content->second.empty()) {
-    j_post_content_type = ConvertUTF8ToJavaString(env, post_content->first);
-    j_post_content = ToJavaByteArray(env, post_content->second);
-  }
-
+  ScopedJavaLocalRef<jbyteArray> j_clipboard_image_data;
   if (search_terms_args.get()) {
-    clipboard_image_data = search_terms_args->image_thumbnail_content;
+    j_clipboard_image_data = base::android::ToJavaByteArray(
+        env, search_terms_args->image_thumbnail_content);
   }
 
-  std::vector<int> temp_subtypes(subtypes.begin(), subtypes.end());
+  std::vector<int32_t> temp_subtypes(subtypes.begin(), subtypes.end());
 
-  std::vector<jni_zero::ScopedJavaLocalRef<jobject>> actions_list;
-  if (actions.empty() && takeover_action) {
-    actions_list = ToJavaOmniboxActionsList(env, {takeover_action});
-  } else {
-    actions_list = ToJavaOmniboxActionsList(env, actions);
+  std::vector<jni_zero::ScopedJavaLocalRef<jobject>> actions_list =
+      ToJavaOmniboxActionsList(env, actions);
+  base::android::ScopedJavaLocalRef<jobject> j_takeover_action;
+  if (takeover_action) {
+    j_takeover_action = takeover_action->GetOrCreateJavaObject(env);
   }
 
   int icon_type = omnibox::SuggestTemplateInfo::IconType::
@@ -110,30 +119,34 @@ ScopedJavaLocalRef<jobject> AutocompleteMatch::GetOrCreateJavaObject(
     }
   }
 
+  int starter_pack_id = static_cast<int>(StarterPackId(template_url_service));
+  const TemplateURL* turl = GetTemplateURL(template_url_service);
+  bool is_extension_match =
+      turl && turl->type() == TemplateURL::OMNIBOX_API_EXTENSION;
+
+  java_vector_icon_ = &GetVectorIcon(/*is_bookmark=*/false, turl);
+  java_bookmark_vector_icon_ = &GetVectorIcon(/*is_bookmark=*/true, turl);
+
   java_match_ = std::make_unique<ScopedJavaGlobalRef<jobject>>(
       Java_AutocompleteMatch_build(
-          env, reinterpret_cast<intptr_t>(this), type,
-          ToJavaIntArray(env, temp_subtypes), IsSearchType(type), icon_type,
-          transition, ConvertUTF16ToJavaString(env, contents),
-          ToJavaIntArray(env, contents_class_offsets),
-          ToJavaIntArray(env, contents_class_styles),
-          ConvertUTF16ToJavaString(env, description),
-          ToJavaIntArray(env, description_class_offsets),
-          ToJavaIntArray(env, description_class_styles), j_answer_template,
-          answer_type, ConvertUTF16ToJavaString(env, fill_into_edit),
-          url::GURLAndroid::FromNativeGURL(env, destination_url),
-          url::GURLAndroid::FromNativeGURL(env, image_url),
-          j_image_dominant_color, SupportsDeletion(), j_post_content_type,
-          j_post_content, suggestion_group_id.value_or(omnibox::GROUP_INVALID),
-          ToJavaByteArray(env, clipboard_image_data),
-          has_tab_match.value_or(false), actions_list,
-          allowed_to_be_default_match,
-          ConvertUTF16ToJavaString(env, inline_autocompletion),
-          ConvertUTF16ToJavaString(env, additional_text),
-          tab_groups::UuidToJavaString(
-              env, matching_tab_group_uuid.value_or(base::Uuid())),
-          ConvertUTF16ToJavaString(env, associated_keyword),
-          j_suggest_template));
+          env, reinterpret_cast<intptr_t>(this), static_cast<int>(type),
+          temp_subtypes, IsSearchType(type),
+          static_cast<int>(GetOmniboxSuggestionKind()), icon_type, transition,
+          contents, contents_class_offsets, contents_class_styles, description,
+          description_class_offsets, description_class_styles, fill_into_edit,
+          destination_url, image_url, image_dominant_color, SupportsDeletion(),
+          starter_pack_id, post_content_type, j_post_data,
+          suggestion_group_id.value_or(omnibox::GROUP_INVALID),
+          swap_contents_and_description, j_clipboard_image_data,
+          has_tab_match.value_or(false), android_tab_id, actions_list,
+          j_takeover_action, allowed_to_be_default_match, inline_autocompletion,
+          additional_text,
+          matching_tab_group_uuid
+              ? std::make_optional(matching_tab_group_uuid->AsLowercaseString())
+              : std::nullopt,
+          associated_keyword, j_suggest_template, document_type,
+          is_extension_match, VectorIconName(java_vector_icon_),
+          VectorIconName(java_bookmark_vector_icon_)));
 
   return ScopedJavaLocalRef<jobject>(*java_match_);
 }
@@ -148,6 +161,8 @@ void AutocompleteMatch::UpdateJavaObjectNativeRef() {
 }
 
 void AutocompleteMatch::DestroyJavaObject() {
+  java_vector_icon_ = nullptr;
+  java_bookmark_vector_icon_ = nullptr;
   if (!java_match_)
     return;
 
@@ -160,13 +175,13 @@ void AutocompleteMatch::UpdateWithClipboardContent(
     JNIEnv* env,
     const base::android::JavaRef<jobject>& j_callback) {
   DCHECK(provider) << "No provider available";
-  DCHECK(provider->type() == AutocompleteProvider::TYPE_CLIPBOARD)
-      << "Invalid provider type: " << provider->type();
+  DCHECK(provider->type() == AutocompleteProvider::Type::kClipboard)
+      << "Invalid provider type: " << static_cast<int>(provider->type());
 
   ClipboardProvider* clipboard_provider =
       static_cast<ClipboardProvider*>(provider);
   clipboard_provider->UpdateClipboardMatchWithContent(
-      this,
+      weak_ptr_factory_.GetWeakPtr(),
       base::BindOnce(&AutocompleteMatch::OnClipboardSuggestionContentUpdated,
                      weak_ptr_factory_.GetWeakPtr(),
                      base::android::ScopedJavaGlobalRef<jobject>(j_callback)));
@@ -179,28 +194,43 @@ void AutocompleteMatch::OnClipboardSuggestionContentUpdated(
   jni_zero::RunRunnable(j_callback);
 }
 
+SkBitmap AutocompleteMatch::GetVectorIconBitmap(bool is_bookmark,
+                                                int size_dip,
+                                                float scale) const {
+  const gfx::VectorIcon* icon =
+      is_bookmark ? java_bookmark_vector_icon_ : java_vector_icon_;
+  if (!icon || icon->is_empty() || size_dip <= 0 || scale <= 0) {
+    return SkBitmap();
+  }
+  // Vector icons are a list of SkPath drawing commands; PaintVectorIcon()
+  // replays them onto a Skia-backed canvas sized `size_dip` @ `scale`. The
+  // icon is painted in black and tinted by the consumer on the Java side (see
+  // OmniboxDrawableState#allowTint).
+  gfx::Canvas canvas(gfx::Size(size_dip, size_dip), scale,
+                     /*is_opaque=*/false);
+  gfx::PaintVectorIcon(&canvas, *icon, size_dip, SK_ColorBLACK);
+  return canvas.GetBitmap();
+}
+
 void AutocompleteMatch::UpdateClipboardContent(JNIEnv* env) {
   if (!java_match_)
     return;
 
-  std::string clipboard_image_data;
+  ScopedJavaLocalRef<jbyteArray> j_clipboard_image_data;
   if (search_terms_args.get()) {
-    clipboard_image_data = search_terms_args->image_thumbnail_content;
+    j_clipboard_image_data = base::android::ToJavaByteArray(
+        env, search_terms_args->image_thumbnail_content);
   }
 
-  ScopedJavaLocalRef<jstring> j_post_content_type;
-  ScopedJavaLocalRef<jbyteArray> j_post_content;
-  if (post_content && !post_content->first.empty() &&
-      !post_content->second.empty()) {
-    j_post_content_type = ConvertUTF8ToJavaString(env, post_content->first);
-    j_post_content = ToJavaByteArray(env, post_content->second);
+  ScopedJavaLocalRef<jbyteArray> j_post_data;
+  if (post_content) {
+    j_post_data = base::android::ToJavaByteArray(env, post_content->second);
   }
 
   Java_AutocompleteMatch_updateClipboardContent(
-      env, *java_match_, ConvertUTF16ToJavaString(env, contents),
-      url::GURLAndroid::FromNativeGURL(env, destination_url),
-      j_post_content_type, j_post_content,
-      ToJavaByteArray(env, clipboard_image_data));
+      env, *java_match_, contents, destination_url,
+      post_content ? post_content->first : "", j_post_data,
+      j_clipboard_image_data);
 }
 
 void AutocompleteMatch::UpdateJavaNavigationDetails() {
@@ -215,43 +245,24 @@ void AutocompleteMatch::UpdateJavaNavigationDetails() {
     }
 
     Java_AutocompleteMatch_updateNavigationDetails(
-        env, *java_match_,
-        url::GURLAndroid::FromNativeGURL(env, destination_url),
-        ToJavaArrayOfStrings(env, header_keys),
-        ToJavaArrayOfStrings(env, header_vals));
-  }
-}
-
-void AutocompleteMatch::UpdateJavaAnswer() {
-  if (java_match_) {
-    JNIEnv* env = base::android::AttachCurrentThread();
-    if (answer_template) {
-      ScopedJavaLocalRef<jbyteArray> j_answer_template;
-      std::string str_answer_template;
-      if (answer_template->SerializeToString(&str_answer_template)) {
-        j_answer_template =
-            base::android::ToJavaByteArray(env, str_answer_template);
-      }
-      Java_AutocompleteMatch_setAnswerTemplate(
-          env, *java_match_, answer_template ? j_answer_template : nullptr);
-    }
-    Java_AutocompleteMatch_setAnswerType(env, *java_match_, answer_type);
+        env, *java_match_, destination_url, header_keys, header_vals);
   }
 }
 
 void AutocompleteMatch::UpdateJavaDescription() {
   if (java_match_) {
-    std::vector<int> description_class_offsets;
-    std::vector<int> description_class_styles;
+    std::vector<int32_t> description_class_offsets;
+    std::vector<int32_t> description_class_styles;
+    description_class_offsets.reserve(description_class.size());
+    description_class_styles.reserve(description_class.size());
     for (auto description_class_item : description_class) {
       description_class_offsets.push_back(description_class_item.offset);
       description_class_styles.push_back(description_class_item.style);
     }
     JNIEnv* env = base::android::AttachCurrentThread();
-    Java_AutocompleteMatch_setDescription(
-        env, *java_match_, ConvertUTF16ToJavaString(env, description),
-        ToJavaIntArray(env, description_class_offsets),
-        ToJavaIntArray(env, description_class_styles));
+    Java_AutocompleteMatch_setDescription(env, *java_match_, description,
+                                          description_class_offsets,
+                                          description_class_styles);
   }
 }
 

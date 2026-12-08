@@ -15,9 +15,11 @@
 #include "base/check_op.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
+#include "base/memory/stack_allocated.h"
 #include "base/notimplemented.h"
 #include "base/numerics/safe_conversions.h"
 #include "ui/base/class_property.h"
+#include "ui/base/metadata/metadata_impl_macros.h"
 #include "ui/events/event_target.h"
 #include "ui/events/event_target_iterator.h"
 #include "ui/gfx/geometry/rect.h"
@@ -68,6 +70,8 @@ struct FlexChildData {
   NormalizedInsets internal_padding;
   NormalizedRect actual_bounds;
   FlexSpecification flex;
+  FlexRule rule;
+  int order = 1;
 };
 
 template <typename T>
@@ -108,16 +112,10 @@ constexpr LayoutAlignment FlexLayout::kDefaultCrossAxisAlignment;
 
 // Calculates and maintains 1D spacing between a sequence of child views.
 class FlexLayout::ChildViewSpacing {
- public:
-  // Given the indices of two child views, returns the amount of space that
-  // should be placed between them if they were adjacent. If the first index is
-  // absent, uses the left edge of the parent container. If the second index is
-  // absent, uses the right edge of the parent container.
-  using GetViewSpacingCallback =
-      base::RepeatingCallback<int(std::optional<size_t>,
-                                  std::optional<size_t>)>;
+  STACK_ALLOCATED();
 
-  explicit ChildViewSpacing(GetViewSpacingCallback get_view_spacing);
+ public:
+  ChildViewSpacing(const FlexLayout* layout, const FlexLayoutData* data);
   ChildViewSpacing(const ChildViewSpacing& other) = default;
   ChildViewSpacing& operator=(const ChildViewSpacing& other) = default;
 
@@ -155,17 +153,28 @@ class FlexLayout::ChildViewSpacing {
   // added. The view must not already be present.
   int GetAddDelta(size_t view_index) const;
 
-  GetViewSpacingCallback get_view_spacing_;
+  int GetViewSpacing(std::optional<size_t> child1_index,
+                     std::optional<size_t> child2_index) const {
+    return layout_->CalculateChildSpacing(*data_, child1_index, child2_index);
+  }
+
+  const FlexLayout* layout_;
+  const FlexLayoutData* data_;
   // Maps from view index to the leading spacing for that index.
-  std::map<size_t, int> leading_spacings_;
+  base::flat_map<size_t,
+                 int,
+                 std::less<>,
+                 absl::InlinedVector<std::pair<size_t, int>, 8>>
+      leading_spacings_;
   // The trailing space (space preceding the trailing margin).
   int trailing_space_;
 };
 
-FlexLayout::ChildViewSpacing::ChildViewSpacing(
-    GetViewSpacingCallback get_view_spacing)
-    : get_view_spacing_(std::move(get_view_spacing)),
-      trailing_space_(get_view_spacing_.Run(std::nullopt, std::nullopt)) {}
+FlexLayout::ChildViewSpacing::ChildViewSpacing(const FlexLayout* layout,
+                                               const FlexLayoutData* data)
+    : layout_(layout),
+      data_(data),
+      trailing_space_(GetViewSpacing(std::nullopt, std::nullopt)) {}
 
 bool FlexLayout::ChildViewSpacing::HasViewIndex(size_t view_index) const {
   return leading_spacings_.find(view_index) != leading_spacings_.end();
@@ -198,13 +207,13 @@ SizeBound FlexLayout::ChildViewSpacing::GetMaxSize(
     size_t view_index,
     int current_size,
     const SizeBound& available_space) const {
-  DCHECK_GE(available_space, 0);
+  CHECK_GE(available_space, 0, base::NotFatalUntil::M163);
 
   if (HasViewIndex(view_index)) {
     return current_size + available_space;
   }
 
-  DCHECK_EQ(0, current_size);
+  CHECK_EQ(0, current_size, base::NotFatalUntil::M163);
   // Making the child visible may result in the addition of margin space, which
   // counts against the child view's flex space allocation.
   //
@@ -227,12 +236,12 @@ int FlexLayout::ChildViewSpacing::GetTotalSizeChangeForNewSize(
 void FlexLayout::ChildViewSpacing::AddViewIndex(size_t view_index,
                                                 int* new_leading,
                                                 int* new_trailing) {
-  DCHECK(!HasViewIndex(view_index));
+  CHECK(!HasViewIndex(view_index), base::NotFatalUntil::M163);
   std::optional<size_t> prev = GetPreviousViewIndex(view_index);
   std::optional<size_t> next = GetNextViewIndex(view_index);
 
-  const int leading_space = get_view_spacing_.Run(prev, view_index);
-  const int trailing_space = get_view_spacing_.Run(view_index, next);
+  const int leading_space = GetViewSpacing(prev, view_index);
+  const int trailing_space = GetViewSpacing(view_index, next);
   leading_spacings_[view_index] = leading_space;
   if (next) {
     leading_spacings_[*next] = trailing_space;
@@ -267,12 +276,12 @@ std::optional<size_t> FlexLayout::ChildViewSpacing::GetNextViewIndex(
 }
 
 int FlexLayout::ChildViewSpacing::GetAddDelta(size_t view_index) const {
-  DCHECK(!HasViewIndex(view_index));
+  CHECK(!HasViewIndex(view_index), base::NotFatalUntil::M163);
   std::optional<size_t> prev = GetPreviousViewIndex(view_index);
   std::optional<size_t> next = GetNextViewIndex(view_index);
   const int old_spacing = next ? GetLeadingSpace(*next) : GetTrailingInset();
-  const int new_spacing = get_view_spacing_.Run(prev, view_index) +
-                          get_view_spacing_.Run(view_index, next);
+  const int new_spacing =
+      GetViewSpacing(prev, view_index) + GetViewSpacing(view_index, next);
   return new_spacing - old_spacing;
 }
 
@@ -312,7 +321,7 @@ struct FlexLayout::FlexLayoutData {
   ProposedLayout layout;
 
   // Holds additional information about the child views of this layout.
-  std::vector<FlexChildData> child_data;
+  absl::InlinedVector<FlexChildData, 8> child_data;
 
   // The total size of the layout (minus parent insets).
   NormalizedSize total_size;
@@ -453,9 +462,7 @@ ProposedLayout FlexLayout::CalculateProposedLayout(
   InitializeChildData(bounds, data, order_to_view_index);
 
   // Do the initial layout update, calculating spacing between children.
-  ChildViewSpacing child_spacing(
-      base::BindRepeating(&FlexLayout::CalculateChildSpacing,
-                          base::Unretained(this), std::cref(data)));
+  ChildViewSpacing child_spacing(this, &data);
   UpdateLayoutFromChildren(bounds, data, child_spacing);
 
   // We now have a layout with all views at the absolute minimum size and with
@@ -482,7 +489,7 @@ ProposedLayout FlexLayout::CalculateProposedLayout(
   // the preferred size. To ensure that subsequent views have a chance to reach
   // the preferred size
   if (order_to_view_index.size() > 1) {
-    std::vector<NormalizedSize> backup_size(data.num_children());
+    absl::InlinedVector<NormalizedSize, 8> backup_size(data.num_children());
     for (size_t i = 0; i < data.num_children(); ++i) {
       FlexChildData& flex_child = data.child_data[i];
       backup_size[i] = flex_child.maximum_size;
@@ -512,7 +519,99 @@ ProposedLayout FlexLayout::CalculateProposedLayout(
   // Size and position the children in screen space.
   CalculateChildBounds(size_bounds, data);
 
-  return data.layout;
+  return std::move(data.layout);
+}
+
+int FlexLayout::CalculateMainAxisSpaceAvailableToView(
+    const View* target_view,
+    int target_flex_order,
+    const SizeBounds& size_bounds) const {
+  // This method largely mirrors CalculateProposedLayout(), down to the
+  // UpdateLayoutFromChildren() call, inlining the InitializeChildData() call.
+  // It does not calculate minimum, preferred, or maximum sizes, since those do
+  // not matter for getting the main axis size from UpdateLayoutFromChildren().
+
+  // This copies logic from the start of CalculateProposedLayout(), however, it
+  // does not set `data.host_insets`, since this should be called recursively
+  // within CalculateProposedLayout(), so insets should already have been
+  // applied to `size_bounds`, if include_host_insets_in_layout() is false.
+  FlexLayoutData data;
+  if (include_host_insets_in_layout()) {
+    data.interior_margin =
+        Normalize(orientation(), interior_margin() + host_view()->GetInsets());
+  } else {
+    data.interior_margin = Normalize(orientation(), interior_margin());
+  }
+  NormalizedSizeBounds bounds = Normalize(orientation(), size_bounds);
+
+  // This isn't useful to call when not bounded along the main axis.
+  CHECK(bounds.main().is_bounded());
+
+  // Set to true once `target_view` is encountered. Needed to correctly handle
+  // prioritization of children with an order that exactly matches
+  // `target_flex_order`.
+  bool after_target_view = false;
+  for (View* child : host_view()->children()) {
+    if (!IsChildIncludedInLayout(child)) {
+      continue;
+    }
+
+    // This mirrors the logic in InitializeChildData(), except it only gets
+    // current size, using the preferred or minimum sizes, based on
+    // `target_flex_order`, and has special logic for `target_view`.
+    const size_t view_index = data.num_children();
+    data.layout.child_layouts.emplace_back(ChildLayout{child});
+    data.child_data.emplace_back(
+        GetViewProperty(child, layout_defaults_, views::kFlexBehaviorKey));
+    FlexChildData& flex_child = data.child_data.back();
+
+    flex_child.margins =
+        Normalize(orientation(),
+                  GetViewProperty(child, layout_defaults_, views::kMarginsKey,
+                                  &flex_child.using_default_margins));
+    flex_child.internal_padding = Normalize(
+        orientation(),
+        GetViewProperty(child, layout_defaults_, views::kInternalPaddingKey));
+
+    const SizeBound available_cross =
+        GetAvailableCrossAxisSize(data, view_index, bounds);
+
+    if (child == target_view) {
+      // Set size for `target_view` to 1, to force it to be visible, so any
+      // margins it has will be applied. This is subtracted out at the end.
+      data.SetCurrentSize(view_index, NormalizedSize(1, 0));
+      after_target_view = true;
+    } else {
+      auto [active_rule, active_order] =
+          flex_child.flex.GetRuleAndOrderForBounds(size_bounds);
+      flex_child.rule = std::move(active_rule);
+      flex_child.order = active_order;
+
+      const bool space_allocated_before_target =
+          flex_child.order < target_flex_order ||
+          (flex_child.order == target_flex_order &&
+           (flex_allocation_order() == FlexAllocationOrder::kNormal
+                ? !after_target_view
+                : after_target_view));
+
+      NormalizedSize child_size =
+          space_allocated_before_target
+              ? GetPreferredSizeForRule(flex_child.rule, child, available_cross)
+              : GetCurrentSizeForRule(flex_child.rule, child,
+                                      NormalizedSizeBounds(0, available_cross));
+      data.SetCurrentSize(view_index, child_size);
+    }
+  }
+  // Target view must be a child and included in layout.
+  CHECK(after_target_view);
+
+  ChildViewSpacing child_spacing(this, &data);
+  UpdateLayoutFromChildren(bounds, data, child_spacing);
+
+  // Subtract used size from available size, forcing return value to be at least
+  // 0. The "+1" added below is to add back in the 1 pixel width assigned to
+  // `target_view` to ensure its margins are accounted for.
+  return std::max(0, bounds.main().value() - data.total_size.main() + 1);
 }
 
 NormalizedSize FlexLayout::GetPreferredSizeForRule(
@@ -594,17 +693,21 @@ void FlexLayout::InitializeChildData(
         GetAvailableCrossAxisSize(data, view_index, bounds);
     SetCrossAxis(&child_layout.available_size, orientation(), available_cross);
 
+    auto [active_rule, active_order] = flex_child.flex.GetRuleAndOrderForBounds(
+        Denormalize(orientation(), bounds));
+    flex_child.rule = std::move(active_rule);
+    flex_child.order = active_order;
+
     // According to css flexbox:
     // https://www.w3.org/TR/css-flexbox-1/#algo-main-item $9.2.3 All layout
     // algorithms in views should follow the rule listed in $9.2.3, subsection
     // 'C'. So here the basic size is set according to the C rule.
     flex_child.preferred_size =
-        GetPreferredSizeForRule(flex_child.flex.rule(), child, available_cross);
-    flex_child.minimum_size =
-        GetCurrentSizeForRule(flex_child.flex.rule(), child,
-                              NormalizedSizeBounds(0, available_cross));
+        GetPreferredSizeForRule(flex_child.rule, child, available_cross);
+    flex_child.minimum_size = GetCurrentSizeForRule(
+        flex_child.rule, child, NormalizedSizeBounds(0, available_cross));
     flex_child.maximum_size = GetCurrentSizeForRule(
-        flex_child.flex.rule(), child,
+        flex_child.rule, child,
         NormalizedSizeBounds(bounds.main(), available_cross));
 
     data.SetCurrentSize(view_index, main_axis_bounded
@@ -623,7 +726,7 @@ void FlexLayout::InitializeChildData(
 
     // Add views that have the potential to flex to the appropriate order list.
     if (can_flex) {
-      flex_order_to_index[flex_child.flex.order()].push_back(view_index);
+      flex_order_to_index[flex_child.order].push_back(view_index);
     }
 
     if (main_axis_bounded) {
@@ -693,17 +796,18 @@ void FlexLayout::CalculateNonFlexAvailableSpace(
     FlexLayoutData& data) const {
   // Add all views which are participating in flex (and will have their
   // available space set later) to a lookup so we can skip them now.
-  std::set<size_t> all_flex_indices;
+  absl::InlinedVector<bool, 16> is_flex_child(data.child_data.size(), false);
   for (const auto& order_to_indices : flex_views) {
-    all_flex_indices.insert(order_to_indices.second.begin(),
-                            order_to_indices.second.end());
+    for (size_t index : order_to_indices.second) {
+      is_flex_child[index] = true;
+    }
   }
 
   // Work through the remaining views and set their available space. Since
   // non-flex views get their space first, these views will have access to the
   // entire budget of remaining space in the layout.
   for (size_t index = 0; index < data.child_data.size(); ++index) {
-    if (all_flex_indices.contains(index)) {
+    if (is_flex_child[index]) {
       continue;
     }
 
@@ -791,7 +895,7 @@ void FlexLayout::UpdateLayoutFromChildren(
                                data.interior_margin.cross_trailing(), 0));
   data.total_size = NormalizedSize(0, min_cross_size);
 
-  std::vector<Inset1D> cross_spacings(data.num_children());
+  absl::InlinedVector<Inset1D, 8> cross_spacings(data.num_children());
   for (size_t i = 0; i < data.num_children(); ++i) {
     FlexChildData& flex_child = data.child_data[i];
 
@@ -864,7 +968,7 @@ NormalizedSize FlexLayout::ClampSizeToMinAndMax(FlexLayoutData& data,
   const NormalizedSizeBounds available(
       size, GetCrossAxis(orientation(), child_layout.available_size));
   const NormalizedSize new_size = GetCurrentSizeForRule(
-      flex_child.flex.rule(), child_layout.child_view, available);
+      flex_child.rule, child_layout.child_view, available);
 
   return std::min<NormalizedSize>(
       std::max<NormalizedSize>(flex_child.minimum_size, new_size),
@@ -931,13 +1035,10 @@ SizeBound FlexLayout::AllocateZeroWeightFlex(
 
   // Allocate space to views with zero flex weight. They get first priority at
   // this priority order.
-  auto it = child_list.begin();
-  while (it != child_list.end()) {
-    const size_t child_index = *it;
+  for (size_t child_index : child_list) {
     FlexChildData& flex_child = data.child_data[child_index];
     // We don't care about weighted flex in this step.
     if (flex_child.flex.weight() > 0) {
-      ++it;
       continue;
     }
     ChildLayout& child_layout = data.layout.child_layouts[child_index];
@@ -958,8 +1059,11 @@ SizeBound FlexLayout::AllocateZeroWeightFlex(
         child_spacing.AddViewIndex(child_index);
       }
     }
-    it = child_list.erase(it);
   }
+
+  absl::erase_if(child_list, [&](size_t child_index) {
+    return data.child_data[child_index].flex.weight() <= 0;
+  });
 
   return remaining;
 }
@@ -1001,7 +1105,7 @@ void FlexLayout::FilterZeroSizeChildreIfNeeded(
   // allocated at least 1dp of space. That doesn't mean the child's flex
   // rule will allow it to take up that space (see note below).
   if (delta + flex_total > to_allocate) {
-    child_list.remove_if([&child_spacing, &data](size_t index) {
+    absl::erase_if(child_list, [&child_spacing, &data](size_t index) {
       return !child_spacing.HasViewIndex(index) &&
              data.child_data[index].preferred_size.main() == 0;
     });
@@ -1063,7 +1167,7 @@ bool FlexLayout::ResolveFlexibleLengths(const NormalizedSizeBounds& bounds,
     SizeBound child_size = flex_child.flex_base_content_size.main();
 
     const int weight = flex_child.flex.weight();
-    DCHECK_GT(weight, 0);
+    CHECK_GT(weight, 0, base::NotFatalUntil::M163);
     const SizeBound extra_space =
         base::ClampFloor(temp_remaining_free_space.value() * weight /
                              static_cast<float>(flex_total) +
@@ -1105,22 +1209,22 @@ bool FlexLayout::FreezeViolations(ChildIndices& child_list,
                                   ChildViewSpacing& child_spacing,
                                   FlexLayoutData& data) const {
   ChildViewSpacing new_spacing(child_spacing);
-  auto it = child_list.rbegin();
   bool force_relayout = false;
-  while (!freeze_child_list.empty() && it != child_list.rend()) {
-    const size_t view_index = *it;
-    if (view_index != freeze_child_list.back()) {
-      ++it;
+  absl::InlinedVector<size_t, 8> to_remove;
+  for (auto it = child_list.rbegin();
+       it != child_list.rend() && !freeze_child_list.empty(); ++it) {
+    if (*it != freeze_child_list.back()) {
       continue;
     }
+    const size_t view_index = *it;
+    to_remove.push_back(view_index);
+    freeze_child_list.pop_back();
 
-    child_list.erase(--it.base());
     ChildLayout& child_layout = data.layout.child_layouts[view_index];
     FlexChildData& flex_child = data.child_data[view_index];
     NormalizedSize old_size = flex_child.current_size;
     flex_child.current_size = flex_child.pending_size;
     child_layout.visible = flex_child.current_size.main() > 0;
-    freeze_child_list.pop_back();
 
     // If the view is not visible, the empty space itself is not given at this
     // time. Just make the difference directly.
@@ -1136,6 +1240,10 @@ bool FlexLayout::FreezeViolations(ChildIndices& child_list,
       new_spacing.AddViewIndex(view_index);
     }
   }
+
+  absl::erase_if(child_list, [&to_remove](size_t idx) {
+    return std::ranges::contains(to_remove, idx);
+  });
 
   child_spacing = new_spacing;
   return force_relayout;
@@ -1210,5 +1318,44 @@ gfx::Size FlexLayout::DefaultFlexRuleImpl(const FlexLayout* flex_layout,
   }
   return flex_layout->CalculateProposedLayout(size_bounds).host_size;
 }
+
+BEGIN_METADATA(FlexLayout)
+ADD_PROPERTY_METADATA_CUSTOM_ACCESSORS(LayoutOrientation,
+                                       Orientation,
+                                       orientation,
+                                       SetOrientation)
+ADD_PROPERTY_METADATA_CUSTOM_ACCESSORS(LayoutAlignment,
+                                       MainAxisAlignment,
+                                       main_axis_alignment,
+                                       SetMainAxisAlignment)
+ADD_PROPERTY_METADATA_CUSTOM_ACCESSORS(LayoutAlignment,
+                                       CrossAxisAlignment,
+                                       cross_axis_alignment,
+                                       SetCrossAxisAlignment)
+ADD_PROPERTY_METADATA_CUSTOM_ACCESSORS(gfx::Insets,
+                                       InteriorMargin,
+                                       interior_margin,
+                                       SetInteriorMargin)
+ADD_PROPERTY_METADATA_CUSTOM_ACCESSORS(int,
+                                       MinimumCrossAxisSize,
+                                       minimum_cross_axis_size,
+                                       SetMinimumCrossAxisSize)
+ADD_PROPERTY_METADATA_CUSTOM_ACCESSORS(bool,
+                                       CollapseMargins,
+                                       collapse_margins,
+                                       SetCollapseMargins)
+ADD_PROPERTY_METADATA_CUSTOM_ACCESSORS(bool,
+                                       IncludeHostInsetsInLayout,
+                                       include_host_insets_in_layout,
+                                       SetIncludeHostInsetsInLayout)
+ADD_PROPERTY_METADATA_CUSTOM_ACCESSORS(bool,
+                                       IgnoreDefaultMainAxisMargins,
+                                       ignore_default_main_axis_margins,
+                                       SetIgnoreDefaultMainAxisMargins)
+ADD_PROPERTY_METADATA_CUSTOM_ACCESSORS(FlexAllocationOrder,
+                                       FlexAllocationOrder,
+                                       flex_allocation_order,
+                                       SetFlexAllocationOrder)
+END_METADATA
 
 }  // namespace views

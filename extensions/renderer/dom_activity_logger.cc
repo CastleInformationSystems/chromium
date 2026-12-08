@@ -7,6 +7,7 @@
 #include <memory>
 #include <utility>
 
+#include "base/containers/span.h"
 #include "content/public/renderer/render_frame.h"
 #include "content/public/renderer/v8_value_converter.h"
 #include "extensions/common/dom_action_types.h"
@@ -146,9 +147,9 @@ void DOMActivityLogger::AttachToWorld(int32_t world_id,
   // If there is no logger registered for world_id, construct a new logger
   // and register it with world_id.
   if (!blink::HasDOMActivityLogger(world_id,
-                                   WebString::FromUTF8(extension_id))) {
+                                   WebString::FromUtf8(extension_id))) {
     DOMActivityLogger* logger = new DOMActivityLogger(extension_id);
-    blink::SetDOMActivityLogger(world_id, WebString::FromUTF8(extension_id),
+    blink::SetDOMActivityLogger(world_id, WebString::FromUtf8(extension_id),
                                 logger);
   }
 }

@@ -5,35 +5,29 @@
 #include "third_party/blink/renderer/core/timing/interaction_contentful_paint.h"
 
 #include "third_party/blink/renderer/bindings/core/v8/v8_object_builder.h"
-#include "third_party/blink/renderer/core/dom/document.h"
 #include "third_party/blink/renderer/core/performance_entry_names.h"
+#include "third_party/blink/renderer/core/timing/largest_contentful_paint.h"
+#include "third_party/blink/renderer/core/timing/performance_timeline_entry_id_generator.h"
 #include "third_party/blink/renderer/platform/wtf/text/atomic_string.h"
 
 namespace blink {
 
 InteractionContentfulPaint::InteractionContentfulPaint(
     double start_time,
-    DOMHighResTimeStamp render_time,
-    uint64_t size,
-    DOMHighResTimeStamp load_time,
-    const AtomicString& id,
-    const String& url,
-    Element* element,
+    LargestContentfulPaint* largest_contentful_paint,
     DOMWindow* source,
-    uint32_t navigation_id,
     uint64_t interaction_id)
-    : PerformanceEntry(/*duration=*/render_time - start_time,
-                       g_empty_atom,
-                       start_time,
-                       source,
-                       navigation_id),
-      size_(size),
-      render_time_(render_time),
-      load_time_(load_time),
-      id_(id),
-      url_(url),
-      element_(element),
-      interaction_id_(interaction_id) {}
+    : PerformanceEntry(
+          /*duration=*/0.0,
+          g_empty_atom,
+          start_time,
+          source,
+          /*navigation_id=*/
+          PerformanceTimelineEntryIdInfo::kNone.web_exposed_id),
+      largest_contentful_paint_(largest_contentful_paint),
+      interaction_id_(interaction_id) {
+  CHECK(largest_contentful_paint_);
+}
 
 InteractionContentfulPaint::~InteractionContentfulPaint() = default;
 
@@ -45,33 +39,35 @@ PerformanceEntryType InteractionContentfulPaint::EntryTypeEnum() const {
   return PerformanceEntry::EntryType::kInteractionContentfulPaint;
 }
 
-Element* InteractionContentfulPaint::element() const {
-  if (!element_ || !element_->isConnected() || element_->IsInShadowTree()) {
-    return nullptr;
-  }
+DOMHighResTimeStamp InteractionContentfulPaint::duration() const {
+  return GetPaintTimingInfo().presentation_time - startTime();
+}
 
-  // Do not expose |element_| when the document is not 'fully active'.
-  const Document& document = element_->GetDocument();
-  if (!document.IsActive() || !document.GetFrame()) {
-    return nullptr;
-  }
+bool InteractionContentfulPaint::IsReadyForReporting() const {
+  return navigationId() !=
+             PerformanceTimelineEntryIdInfo::kNone.web_exposed_id &&
+         HasPaintTimingInfo() &&
+         largest_contentful_paint_->IsReadyForReporting();
+}
 
-  return element_.Get();
+void InteractionContentfulPaint::FinalizeEntry(
+    const DOMPaintTimingInfo& paint_timing_info,
+    uint64_t navigation_id) {
+  CHECK(!IsReadyForReporting());
+  PerformanceEntry::FinalizeEntry(paint_timing_info, navigation_id);
+  largest_contentful_paint_->FinalizeEntry(paint_timing_info, navigation_id);
+  CHECK(IsReadyForReporting());
 }
 
 void InteractionContentfulPaint::BuildJSONValue(
     V8ObjectBuilder& builder) const {
   PerformanceEntry::BuildJSONValue(builder);
-  builder.AddInteger("size", size_);
-  builder.AddNumber("renderTime", render_time_);
-  builder.AddNumber("loadTime", load_time_);
-  builder.AddString("id", id_);
-  builder.AddString("url", url_);
   builder.AddNumber("interactionId", interaction_id_);
+  builder.Add("largestContentfulPaint", largest_contentful_paint_.Get());
 }
 
 void InteractionContentfulPaint::Trace(Visitor* visitor) const {
-  visitor->Trace(element_);
+  visitor->Trace(largest_contentful_paint_);
   PerformanceEntry::Trace(visitor);
 }
 

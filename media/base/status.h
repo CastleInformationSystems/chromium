@@ -16,6 +16,7 @@
 #include "base/logging.h"
 #include "base/strings/strcat.h"
 #include "base/strings/string_number_conversions.h"
+#include "base/types/expected.h"
 #include "base/values.h"
 #include "media/base/media_export.h"
 #include "media/base/media_serializers_base.h"
@@ -119,6 +120,16 @@ struct StatusTraitsHelper {
     }
   }
 
+  static constexpr bool HasOkEnumValue() {
+    if constexpr (requires { &T::OkEnumValue; }) {
+      return true;
+    } else if constexpr (requires { T::Codes::kOk; }) {
+      return true;
+    } else {
+      return false;
+    }
+  }
+
   static std::string RenderGroupAndCode(T::Codes code) {
     if constexpr (requires { &T::ReadableCodeName; }) {
       return base::StrCat({T::Group(), "::", T::ReadableCodeName(code)});
@@ -126,6 +137,16 @@ struct StatusTraitsHelper {
       return base::StrCat(
           {T::Group(),
            "::", base::NumberToString(static_cast<StatusCodeType>(code))});
+    }
+  }
+
+  static constexpr bool IsOk(T::Codes code) {
+    if constexpr (requires { &T::OkEnumValue; }) {
+      return code == T::OkEnumValue();
+    } else if constexpr (requires { T::Codes::kOk; }) {
+      return code == T::Codes::kOk;
+    } else {
+      return false;
     }
   }
 };
@@ -139,6 +160,22 @@ struct OkStatusImplicitConstructionHelper {};
 MEDIA_EXPORT std::ostream& operator<<(
     std::ostream& stream,
     const OkStatusImplicitConstructionHelper&);
+
+// A non-constexpr function that serves as a way to block OK status codes from
+// being used with data.
+void An_Ok_Status_May_Not_Be_Used_For_Construction_With_Data();
+
+template <TypedStatusImplTraits T>
+struct OkCodeInhibitor {
+  using Codes = typename T::Codes;
+  Codes value;
+
+  consteval OkCodeInhibitor(Codes c) : value(c) {
+    if (StatusTraitsHelper<T>::IsOk(c)) {
+      An_Ok_Status_May_Not_Be_Used_For_Construction_With_Data();
+    }
+  }
+};
 
 }  // namespace internal
 
@@ -164,6 +201,9 @@ class MEDIA_EXPORT TypedStatus {
   // Convenience aliases to allow, e.g., MyStatusType::Codes::kGreatDisturbance.
   using Codes = typename T::Codes;
 
+  // A tag type to allow passing a code as a template parameter to constructors.
+  using NonOkCode = internal::OkCodeInhibitor<T>;
+
   // See media/base/status.md for the ways that an instantiation of TypedStatus
   // can be constructed, since there are a few.
 
@@ -179,18 +219,23 @@ class MEDIA_EXPORT TypedStatus {
       : TypedStatus() {}
 
   // Used to implicitly create a TypedStatus from a TypedStatus::Codes value.
-  TypedStatus(Codes code, const base::Location& location = FROM_HERE)
-      : TypedStatus(code, "", location) {}
+  TypedStatus(Codes code, const base::Location& location = FROM_HERE) {
+    if (code != internal::StatusTraitsHelper<Traits>::OkEnumValue()) {
+      data_ = std::make_unique<internal::StatusData>(
+          internal::StatusTraitsHelper<Traits>::RenderGroupAndCode(code),
+          static_cast<StatusCodeType>(code), "");
+      data_->AddLocation(location);
+    }
+  }
 
   // Used to allow returning {TypedStatus::Codes::kValue, CastFrom} implicitly
   // iff TypedStatus::T::OnCreateFrom is implemented.
   template <typename D>
     requires(TypedStatusConstructableFrom<TypedStatus<T>, D>)
-  TypedStatus(Codes code,
+  TypedStatus(NonOkCode code,
               const D& data,
               const base::Location& location = FROM_HERE)
       : TypedStatus(code, "", location) {
-    DCHECK(data_);
     T::OnCreateFrom(this, data);
   }
 
@@ -198,35 +243,42 @@ class MEDIA_EXPORT TypedStatus {
   // implicitly iff TypedStatus::T::OnCreateFrom is implemented.
   template <typename D>
     requires(TypedStatusConstructableFrom<TypedStatus<T>, D>)
-  TypedStatus(Codes code,
+  TypedStatus(NonOkCode code,
               std::string message,
               const D& data,
               const base::Location& location = FROM_HERE)
       : TypedStatus(code, std::move(message), location) {
-    DCHECK(data_);
     T::OnCreateFrom(this, data);
   }
 
   // Used to allow returning {TypedStatus::Codes::kValue, cause}
   template <TypedStatusImplTraits O>
     requires(!std::is_same_v<O, T>)
-  TypedStatus(Codes code,
+  TypedStatus(NonOkCode code,
               TypedStatus<O>&& cause,
               const base::Location& location = FROM_HERE)
       : TypedStatus(code, "", location) {
-    DCHECK(data_);
     AddCause(std::move(cause));
   }
 
   // Used to allow returning {TypedStatus::Codes::kValue, "message", cause}
   template <TypedStatusImplTraits O>
-  TypedStatus(Codes code,
+  TypedStatus(NonOkCode code,
               std::string message,
               TypedStatus<O>&& cause,
               const base::Location& location = FROM_HERE)
       : TypedStatus(code, std::move(message), location) {
-    DCHECK(data_);
     AddCause(std::move(cause));
+  }
+
+  template <typename D>
+  TypedStatus(NonOkCode code,
+              std::string message,
+              std::string data_name,
+              const D& data,
+              const base::Location& location = FROM_HERE)
+      : TypedStatus(code, std::move(message), location) {
+    data_->data.GetDict().Set(std::move(data_name), MediaSerialize(data));
   }
 
   // Constructor to create a new TypedStatus from a numeric code & message.
@@ -236,18 +288,12 @@ class MEDIA_EXPORT TypedStatus {
   // defaulted in order to grab the caller location.
   // Also used to allow returning {TypedStatus::Codes::kValue, "message"}
   // implicitly as a typed status.
-  TypedStatus(Codes code,
+  TypedStatus(NonOkCode code,
               std::string message,
               const base::Location& location = FROM_HERE) {
-    // Note that |message| would be dropped when code is the default value,
-    // so DCHECK that it is not set.
-    if (code == internal::StatusTraitsHelper<Traits>::OkEnumValue()) {
-      DCHECK(!!message.empty());
-      return;
-    }
     data_ = std::make_unique<internal::StatusData>(
-        internal::StatusTraitsHelper<Traits>::RenderGroupAndCode(code),
-        static_cast<StatusCodeType>(code), std::move(message));
+        internal::StatusTraitsHelper<Traits>::RenderGroupAndCode(code.value),
+        static_cast<StatusCodeType>(code.value), std::move(message));
     data_->AddLocation(location);
   }
 
@@ -260,7 +306,11 @@ class MEDIA_EXPORT TypedStatus {
     return *this;
   }
 
-  bool is_ok() const { return !data_; }
+  bool is_ok() const
+    requires(internal::StatusTraitsHelper<Traits>::HasOkEnumValue())
+  {
+    return !data_;
+  }
 
   Codes code() const {
     if (!data_)
@@ -338,141 +388,6 @@ class MEDIA_EXPORT TypedStatus {
   inline bool operator!=(const TypedStatus<T>& other) const {
     return other.code() != code();
   }
-
-  template <typename O>
-  class Or {
-   private:
-    template <typename X>
-    struct OrTypeUnwrapper {
-      using Type = Or<X>;
-    };
-    template <typename X>
-    struct OrTypeUnwrapper<Or<X>> {
-      using Type = Or<X>;
-    };
-
-   public:
-    using ErrorType = TypedStatus;
-
-    ~Or() = default;
-
-    // Create an Or type implicitly from a TypedStatus
-    Or(TypedStatus<T>&& error) : error_(std::move(error)) {
-      // `error_` must not be ok.
-      DCHECK(!error_->is_ok());
-    }
-
-    Or(const TypedStatus<T>& error) : error_(error) {
-      DCHECK(!error_->is_ok());
-    }
-
-    // Create an Or type implicitly from the alternate O.
-    Or(O&& value) : value_(std::move(value)) {}
-    Or(const O& value) : value_(value) {}
-
-    // Create an Or type explicitly from a code
-    Or(typename T::Codes code, const base::Location& location = FROM_HERE)
-        : error_(TypedStatus<T>(code, "", location)) {
-      DCHECK(!error_->is_ok());
-    }
-
-    // Create an Or type implicitly from any brace-initializer list that could
-    // have been used to create the typed status
-    template <typename First, typename... Rest>
-    Or(typename T::Codes code,
-       const First& first,
-       const Rest&... rest,
-       const base::Location& location = FROM_HERE)
-        : error_(TypedStatus<T>(code, first, rest..., location)) {
-      DCHECK(!error_->is_ok());
-    }
-
-    // Move- and copy- construction and assignment are okay.
-    Or(const Or&) = default;
-    Or(Or&&) = default;
-    Or& operator=(Or&) = default;
-    Or& operator=(Or&&) = default;
-
-    bool has_value() const { return value_.has_value(); }
-
-    inline bool operator==(typename T::Codes code) const {
-      // We can't use Or<T>::code() directly, since it might not be allowed
-      // due to not having an OK or default code.
-      if (error_)
-        return error_->code() == code;
-      return internal::StatusTraitsHelper<Traits>::OkEnumValue() == code;
-    }
-
-    inline bool operator!=(typename T::Codes code) const {
-      return !(*this == code);
-    }
-
-    // Return the error, if we have one.
-    // Callers should ensure that this |!has_value()|.
-    TypedStatus<T> error() && {
-      CHECK(error_);
-      auto error = std::move(*error_);
-      error_.reset();
-      return error;
-    }
-
-    // Return the value, if we have one.
-    // Callers should ensure that this |has_value()|.
-    O value() && {
-      CHECK(value_);
-      auto value = std::move(std::get<0>(*value_));
-      value_.reset();
-      return value;
-    }
-
-    const O& operator->() const
-      requires requires(O o) { o.operator->(); }
-    {
-      return std::get<0>(*value_);
-    }
-
-    const O* operator->() const
-      requires(!requires(O o) { o.operator->(); })
-    {
-      return &std::get<0>(*value_);
-    }
-
-    const O& operator*() const {
-      CHECK(value_);
-      return std::get<0>(*value_);
-    }
-
-    typename T::Codes code() const {
-      DCHECK(error_ || value_);
-      using helper = internal::StatusTraitsHelper<Traits>;
-      static_assert(
-          helper::OkEnumValue().has_value(),
-          "Cannot call Or::code() without OkEnumValue or kOk defined");
-      return error_ ? error_->code() : *helper::OkEnumValue();
-    }
-
-    template <typename Fn,
-              typename R = decltype(std::declval<Fn>()(std::declval<O>()))>
-    typename OrTypeUnwrapper<R>::Type MapValue(Fn&& lambda) && {
-      CHECK(error_ || value_);
-      if (!has_value()) {
-        auto error = std::move(*error_);
-        error_.reset();
-        return error;
-      }
-      auto value = std::move(std::get<0>(*value_));
-      value_.reset();
-      return std::invoke(std::forward<Fn>(lambda), std::move(value));
-    }
-
-   private:
-    std::optional<TypedStatus<T>> error_;
-
-    // We wrap |O| in a container so that windows COM wrappers work.
-    // They override operator& and similar, and won't compile in a
-    // std::optional.
-    std::optional<std::tuple<O>> value_;
-  };
 
  private:
   std::unique_ptr<internal::StatusData> data_;

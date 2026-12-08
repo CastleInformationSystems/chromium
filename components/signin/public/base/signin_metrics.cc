@@ -19,6 +19,7 @@
 #include "base/strings/strcat.h"
 #include "base/time/time.h"
 #include "build/build_config.h"
+#include "components/metrics/profile_metrics_service.h"
 
 namespace signin_metrics {
 
@@ -59,6 +60,28 @@ std::string_view ReauthFlowEventToHistogramSuffix(ReauthFlowEvent event) {
 }
 #endif  // BUILDFLAG(IS_IOS)
 
+// Returns the histogram suffix of the Signin.SigninFunnel histogram for
+// `access_point`, or an empty string if the funnel is not supported for
+// `access_point`.
+// LINT.IfChange(GetSigninFunnelAccessPointName)
+std::string_view GetSigninFunnelAccessPointName(AccessPoint access_point) {
+  switch (access_point) {
+    case AccessPoint::kStartPage:
+      return "StartPage";
+    case AccessPoint::kFullscreenSigninPromo:
+      return "FullscreenSigninPromo";
+    case AccessPoint::kForcedSignin:
+      return "ForcedSignin";
+    case AccessPoint::kDeepLinkDefault:
+      return "DeepLinkDefault";
+    case AccessPoint::kCollaborationJoinTabGroup:
+      return "CollaborationJoinTabGroup";
+    default:
+      return std::string_view();
+  }
+}
+// LINT.ThenChange(//tools/metrics/histograms/metadata/signin/histograms.xml:SigninFunnelAccessPoints)
+
 }  // namespace
 
 std::optional<AccessPoint> AccessPointFromInt(int value) {
@@ -71,7 +94,6 @@ std::optional<AccessPoint> AccessPointFromInt(int value) {
     case AccessPoint::kExtensions:
     case AccessPoint::kBookmarkBubble:
     case AccessPoint::kBookmarkManager:
-    case AccessPoint::kAvatarBubbleSignIn:
     case AccessPoint::kUserManager:
     case AccessPoint::kFullscreenSigninPromo:
     case AccessPoint::kRecentTabs:
@@ -101,7 +123,6 @@ std::optional<AccessPoint> AccessPointFromInt(int value) {
     case AccessPoint::kSaveToPhotosIos:
     case AccessPoint::kChromeSigninInterceptBubble:
     case AccessPoint::kRestorePrimaryAccountOnProfileLoad:
-    case AccessPoint::kTabOrganization:
     case AccessPoint::kSaveToDriveIos:
     case AccessPoint::kTipsNotification:
     case AccessPoint::kNotificationsOptInScreenContentToggle:
@@ -110,7 +131,7 @@ std::optional<AccessPoint> AccessPointFromInt(int value) {
     case AccessPoint::kSettingsSignoutConfirmationPrompt:
     case AccessPoint::kOidcRedirectionInterception:
     case AccessPoint::kWebauthnModalDialog:
-    case AccessPoint::kAvatarBubbleSignInWithSyncPromo:
+    case AccessPoint::kProfileMenuPrimaryButton:
     case AccessPoint::kAccountMenuSwitchAccount:
     case AccessPoint::kProductSpecifications:
     case AccessPoint::kAccountMenuSwitchAccountFailed:
@@ -119,6 +140,7 @@ std::optional<AccessPoint> AccessPointFromInt(int value) {
     case AccessPoint::kDriveFilePickerIos:
     case AccessPoint::kCollaborationShareTabGroup:
     case AccessPoint::kGlicLaunchButton:
+    case AccessPoint::kIndigo:
     case AccessPoint::kHistoryPage:
     case AccessPoint::kCollaborationJoinTabGroup:
     case AccessPoint::kHistorySyncOptinExpansionPillOnStartup:
@@ -142,6 +164,22 @@ std::optional<AccessPoint> AccessPointFromInt(int value) {
     case AccessPoint::kAshChromeSessionManager:
     case AccessPoint::kAvatarPillExpandPromo:
     case AccessPoint::kSearchAIModeBubble:
+    case AccessPoint::kIosAppBar:
+    case AccessPoint::kIosGeminiButtonToolbar:
+    case AccessPoint::kIosPageActionMenu:
+    case AccessPoint::kSettingsAutofillAndPasswords:
+    case AccessPoint::kDeepLinkDefault:
+    case AccessPoint::kAgeMismatchSignout:
+    case AccessPoint::kOverflowMenu:
+    case AccessPoint::kLevelUp:
+    case AccessPoint::kSignoutUndoSnackbar:
+    case AccessPoint::kComposeboxDriveContextMenuOptionBubble:
+    case AccessPoint::kSkills:
+    case AccessPoint::kAccountMenuSignedOutState:
+    case AccessPoint::kAppSwitcherAISummarization:
+    case AccessPoint::kGeminiExternalAppStoreEvent:
+    case AccessPoint::kPasswordManagerCard:
+    case AccessPoint::kEnterpriseProxy:
       return access_point;
   }
 
@@ -259,8 +297,10 @@ void LogSignInOffered(AccessPoint access_point, PromoAction promo_action) {
       access_point);
 }
 
-void LogSignInStarted(AccessPoint access_point) {
-  base::UmaHistogramEnumeration("Signin.SignIn.Started", access_point);
+void LogSignInStarted(AccessPoint access_point,
+                      metrics::ProfileMetricsService& profile_metrics_service) {
+  profile_metrics_service.UmaHistogramEnumeration("Signin.SignIn.Started",
+                                                  access_point);
 }
 
 void LogSigninPendingOffered(AccessPoint access_point) {
@@ -284,11 +324,6 @@ void LogSyncOptInOffered(AccessPoint access_point) {
 
 void LogHistorySyncOptInOffered(AccessPoint access_point) {
   base::UmaHistogramEnumeration("Signin.HistorySyncOptIn.Offered",
-                                access_point);
-}
-
-void LogSyncSettingsOpened(AccessPoint access_point) {
-  base::UmaHistogramEnumeration("Signin.SyncOptIn.OpenedSyncSettings",
                                 access_point);
 }
 
@@ -514,10 +549,6 @@ void RecordSigninUserActionForAccessPoint(AccessPoint access_point) {
       base::RecordAction(
           base::UserMetricsAction("Signin_Signin_FromBookmarkManager"));
       break;
-    case AccessPoint::kAvatarBubbleSignIn:
-      base::RecordAction(
-          base::UserMetricsAction("Signin_Signin_FromAvatarBubbleSignin"));
-      break;
     case AccessPoint::kUserManager:
       base::RecordAction(
           base::UserMetricsAction("Signin_Signin_FromUserManager"));
@@ -529,6 +560,10 @@ void RecordSigninUserActionForAccessPoint(AccessPoint access_point) {
     case AccessPoint::kRecentTabs:
       base::RecordAction(
           base::UserMetricsAction("Signin_Signin_FromRecentTabs"));
+      break;
+    case AccessPoint::kHistoryPage:
+      base::RecordAction(
+          base::UserMetricsAction("Signin_Signin_FromHistoryPage"));
       break;
     case AccessPoint::kPasswordBubble:
       base::RecordAction(
@@ -568,7 +603,6 @@ void RecordSigninUserActionForAccessPoint(AccessPoint access_point) {
     case AccessPoint::kWebauthnModalDialog:
     case AccessPoint::kCctAccountMismatchNotification:
     case AccessPoint::kDriveFilePickerIos:
-    case AccessPoint::kHistoryPage:
     case AccessPoint::kWidget:
     case AccessPoint::kHistorySyncEducationalTip:
     case AccessPoint::kManagedProfileAutoSigninIos:
@@ -576,6 +610,12 @@ void RecordSigninUserActionForAccessPoint(AccessPoint access_point) {
     case AccessPoint::kIosChromeWebView:
     case AccessPoint::kAshChromeSessionManager:
     case AccessPoint::kAshUserSessionManager:
+    case AccessPoint::kDeepLinkDefault:
+    case AccessPoint::kAgeMismatchSignout:
+    case AccessPoint::kAccountMenuSignedOutState:
+    case AccessPoint::kAppSwitcherAISummarization:
+    case AccessPoint::kGeminiExternalAppStoreEvent:
+    case AccessPoint::kEnterpriseProxy:
       NOTREACHED() << "Access point " << static_cast<int>(access_point)
                    << " is not supposed to log signin user actions.";
     case AccessPoint::kCollaborationShareTabGroup:
@@ -642,10 +682,6 @@ void RecordSigninUserActionForAccessPoint(AccessPoint access_point) {
       base::RecordAction(base::UserMetricsAction(
           "Signin_Signin_FromChromeSigninInterceptBubble"));
       break;
-    case AccessPoint::kTabOrganization:
-      base::RecordAction(
-          base::UserMetricsAction("Signin_Signin_FromTabOrganization"));
-      break;
     case AccessPoint::kTipsNotification:
       base::RecordAction(
           base::UserMetricsAction("Signin_Signin_FromTipsNotification"));
@@ -658,9 +694,9 @@ void RecordSigninUserActionForAccessPoint(AccessPoint access_point) {
       base::RecordAction(base::UserMetricsAction(
           "Signin_Signin_FromOidcRedirectionInterception"));
       break;
-    case AccessPoint::kAvatarBubbleSignInWithSyncPromo:
+    case AccessPoint::kProfileMenuPrimaryButton:
       base::RecordAction(base::UserMetricsAction(
-          "Signin_Signin_FromAvatarBubbleSigninWithSyncPromo"));
+          "Signin_Signin_FromProfileMenuPrimaryButton"));
       break;
     case AccessPoint::kAccountMenuSwitchAccount:
       base::RecordAction(
@@ -681,6 +717,9 @@ void RecordSigninUserActionForAccessPoint(AccessPoint access_point) {
     case AccessPoint::kGlicLaunchButton:
       base::RecordAction(
           base::UserMetricsAction("Signin_Signin_FromGlicLaunchButton"));
+      break;
+    case AccessPoint::kIndigo:
+      base::RecordAction(base::UserMetricsAction("Signin_Signin_FromIndigo"));
       break;
     case AccessPoint::kHistorySyncOptinExpansionPillOnStartup:
       base::RecordAction(base::UserMetricsAction(
@@ -725,6 +764,45 @@ void RecordSigninUserActionForAccessPoint(AccessPoint access_point) {
     case AccessPoint::kAvatarPillExpandPromo:
       base::RecordAction(
           base::UserMetricsAction("Signin_Signin_FromAvatarPillExpandPromo"));
+      break;
+    case AccessPoint::kIosAppBar:
+      base::RecordAction(
+          base::UserMetricsAction("Signin_Signin_FromIOSAppBar"));
+      break;
+    case AccessPoint::kIosGeminiButtonToolbar:
+      base::RecordAction(
+          base::UserMetricsAction("Signin_Signin_FromIOSGeminiButtonToolbar"));
+      break;
+    case AccessPoint::kIosPageActionMenu:
+      base::RecordAction(
+          base::UserMetricsAction("Signin_Signin_FromPageActionMenu"));
+      break;
+    case AccessPoint::kSettingsAutofillAndPasswords:
+      base::RecordAction(base::UserMetricsAction(
+          "Signin_Signin_FromSettingsAutofillAndPasswords"));
+      break;
+    case AccessPoint::kOverflowMenu:
+      base::RecordAction(
+          base::UserMetricsAction("Signin_Signin_FromOverflowMenu"));
+      break;
+    case AccessPoint::kLevelUp:
+      base::RecordAction(base::UserMetricsAction("Signin_Signin_FromLevelUp"));
+      break;
+    case AccessPoint::kSignoutUndoSnackbar:
+      base::RecordAction(
+          base::UserMetricsAction("Signin_Signin_FromSignoutUndoSnackbar"));
+      break;
+    case AccessPoint::kComposeboxDriveContextMenuOptionBubble:
+      base::RecordAction(base::UserMetricsAction(
+          "Signin_Signin_FromComposeboxDriveContextMenuOptionBubble"));
+      break;
+    case AccessPoint::kSkills:
+      base::RecordAction(base::UserMetricsAction("Signin_Signin_FromSkills"));
+      break;
+    case AccessPoint::kPasswordManagerCard:
+      base::RecordAction(
+          base::UserMetricsAction("Signin_Signin_FromPasswordManagerCard"));
+      break;
   }
 }
 
@@ -760,10 +838,6 @@ void RecordSigninImpressionUserActionForAccessPoint(AccessPoint access_point) {
     case AccessPoint::kBookmarkManager:
       base::RecordAction(
           base::UserMetricsAction("Signin_Impression_FromBookmarkManager"));
-      break;
-    case AccessPoint::kAvatarBubbleSignIn:
-      base::RecordAction(
-          base::UserMetricsAction("Signin_Impression_FromAvatarBubbleSignin"));
       break;
     case AccessPoint::kFullscreenSigninPromo:
       base::RecordAction(
@@ -853,6 +927,30 @@ void RecordSigninImpressionUserActionForAccessPoint(AccessPoint access_point) {
       base::RecordAction(base::UserMetricsAction(
           "Signin_Impression_FromCredentialExchangeImport"));
       break;
+    case AccessPoint::kIosAppBar:
+      base::RecordAction(
+          base::UserMetricsAction("Signin_Impression_FromIOSAppBar"));
+      break;
+    case AccessPoint::kIosGeminiButtonToolbar:
+      base::RecordAction(base::UserMetricsAction(
+          "Signin_Impression_FromIOSGeminiButtonToolbar"));
+      break;
+    case AccessPoint::kSettingsAutofillAndPasswords:
+      base::RecordAction(base::UserMetricsAction(
+          "Signin_Impression_FromSettingsAutofillAndPasswords"));
+      break;
+    case AccessPoint::kOverflowMenu:
+      base::RecordAction(
+          base::UserMetricsAction("Signin_Impression_FromOverflowMenu"));
+      break;
+    case AccessPoint::kComposeboxDriveContextMenuOptionBubble:
+      base::RecordAction(base::UserMetricsAction(
+          "Signin_Impression_FromComposeboxDriveContextMenuOptionBubble"));
+      break;
+    case AccessPoint::kPasswordManagerCard:
+      base::RecordAction(
+          base::UserMetricsAction("Signin_Impression_FromPasswordManagerCard"));
+      break;
     case AccessPoint::kExtensions:
     case AccessPoint::kMachineLogon:
     case AccessPoint::kForcedSignin:
@@ -870,18 +968,18 @@ void RecordSigninImpressionUserActionForAccessPoint(AccessPoint access_point) {
     case AccessPoint::kReauthInfoBar:
     case AccessPoint::kAccountConsistencyService:
     case AccessPoint::kRestorePrimaryAccountOnProfileLoad:
-    case AccessPoint::kTabOrganization:
     case AccessPoint::kProfileMenuSignoutConfirmationPrompt:
     case AccessPoint::kSettingsSignoutConfirmationPrompt:
     case AccessPoint::kOidcRedirectionInterception:
     case AccessPoint::kWebauthnModalDialog:
-    case AccessPoint::kAvatarBubbleSignInWithSyncPromo:
+    case AccessPoint::kProfileMenuPrimaryButton:
     case AccessPoint::kAccountMenuSwitchAccount:
     case AccessPoint::kAccountMenuSwitchAccountFailed:
     case AccessPoint::kCctAccountMismatchNotification:
     case AccessPoint::kDriveFilePickerIos:
     case AccessPoint::kCollaborationShareTabGroup:
     case AccessPoint::kGlicLaunchButton:
+    case AccessPoint::kIndigo:
     case AccessPoint::kHistoryPage:
     case AccessPoint::kCollaborationJoinTabGroup:
     case AccessPoint::kHistorySyncOptinExpansionPillOnStartup:
@@ -900,6 +998,16 @@ void RecordSigninImpressionUserActionForAccessPoint(AccessPoint access_point) {
     case AccessPoint::kAshUserSessionManager:
     case AccessPoint::kAshChromeSessionManager:
     case AccessPoint::kAvatarPillExpandPromo:
+    case AccessPoint::kIosPageActionMenu:
+    case AccessPoint::kDeepLinkDefault:
+    case AccessPoint::kAgeMismatchSignout:
+    case AccessPoint::kLevelUp:
+    case AccessPoint::kSignoutUndoSnackbar:
+    case AccessPoint::kSkills:
+    case AccessPoint::kAccountMenuSignedOutState:
+    case AccessPoint::kAppSwitcherAISummarization:
+    case AccessPoint::kGeminiExternalAppStoreEvent:
+    case AccessPoint::kEnterpriseProxy:
       NOTREACHED() << "Signin_Impression_From* user actions are not recorded "
                       "for access point "
                    << static_cast<int>(access_point);
@@ -1005,10 +1113,35 @@ void RecordConsistencyPromoUserAction(AccountConsistencyPromoAction action,
       histogram =
           "Signin.AccountConsistencyPromoAction.ConfirmManagementAccepted";
       break;
+    case AccountConsistencyPromoAction::SIGNIN_STARTED_WITH_MANAGED_ACCOUNT:
+      histogram =
+          "Signin.AccountConsistencyPromoAction."
+          "SigninStartedWithManagedAccount";
+      break;
+    case AccountConsistencyPromoAction::SIGNIN_STARTED_WITH_NON_MANAGED_ACCOUNT:
+      histogram =
+          "Signin.AccountConsistencyPromoAction."
+          "SigninStartedWithNonManagedAccount";
+      break;
   }
 
   base::UmaHistogramEnumeration(histogram, access_point);
 }
 #endif  // BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_IOS)
+
+void LogSigninFunnelEvent(AccessPoint access_point, SigninFunnelEvent event) {
+  std::string_view access_point_name =
+      GetSigninFunnelAccessPointName(access_point);
+  // The funnel is only supported for the access points that can show the
+  // fullscreen sign-in. New callers must add their access point to
+  // `GetSigninFunnelAccessPointName()` and to the histogram variants.
+  // TODO(crbug.com/512772292): In the long run, log these events for all access
+  // points.
+  CHECK(!access_point_name.empty())
+      << "Unsupported access point: " << static_cast<int>(access_point);
+
+  base::UmaHistogramEnumeration(
+      base::StrCat({"Signin.SigninFunnel.", access_point_name}), event);
+}
 
 }  // namespace signin_metrics

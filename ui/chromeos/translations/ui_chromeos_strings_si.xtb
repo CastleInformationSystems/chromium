@@ -7,7 +7,6 @@
 <translation id="1049926623896334335">Word ලේඛනය</translation>
 <translation id="1056775291175587022">ජාල නැත</translation>
 <translation id="1056898198331236512">අවවාදයයි</translation>
-<translation id="1060368002126861100"><ph name="APP_NAME" /> සමඟ ගොනු විවෘත කිරීමට, පළමුව ඒවා Windows ගොනු ෆෝල්ඩරයට ගෙන යන්න.</translation>
 <translation id="1062407476771304334">ප්‍රතිස්ථාපනය කරන්න</translation>
 <translation id="1119383441774809183">පෙළ පණිවිඩ පෙන්වන්න</translation>
 <translation id="1119447706177454957">අභ්‍යන්තර දෝෂය</translation>
@@ -30,6 +29,7 @@
 <translation id="1209796539517632982">ස්වයංක්‍රීය නාම සේවාදායක</translation>
 <translation id="1210831758834677569">ලාඕ</translation>
 <translation id="1221555006497674479">ආචයනය අඩුයි ඔබේ <ph name="TOTAL_SPACE" /> බෙදා ගත් ධාවක ආචයනයෙන් <ph name="REMAINING_PERCENTAGE" />% ඉතිරිව ඇත.</translation>
+<translation id="1239594683407221485">ගොනු යෙදුම්වල උපාංගයෙහි අන්තර්ගතය ගවේෂණ කරන්න.</translation>
 <translation id="1243314992276662751">උඩුගත</translation>
 <translation id="1249250836236328755">ප්‍රහේදය</translation>
 <translation id="1254593899333212300">සෘජු අන්තර්ජාල සබැඳුම</translation>
@@ -41,6 +41,7 @@
 <translation id="1306130176943817227">මැකීමට නොහැක. අයිතමය භාවිතයේ ඇත.</translation>
 <translation id="1307931752636661898">Linux ගොනු බැලීමට නොහැකිය</translation>
 <translation id="1313405956111467313">ස්වයංක්‍රීය ප්‍රොක්සි වින්‍යාසකරණය</translation>
+<translation id="1340527397989195812">ගොනු යෙදුම භාවිතයෙන් උපාංගයේ මාධ්‍යය උපස්ථ කරන්න.</translation>
 <translation id="134645005685694099">ගොනු සමමුහූර්ත කිරීම සක්‍රීයව තබා ගැනීමට ඔබේ උපාංගයට ප්‍රමාණවත් ගබඩා ඉඩක් නොමැත. නව ගොනු තවදුරටත් ස්වයංක්‍රීයව සමමුහූර්ත නොවේ.</translation>
 <translation id="1353686479385938207"><ph name="PROVIDER_NAME" />: <ph name="NETWORK_NAME" /></translation>
 <translation id="1358735829858566124">ගොනුව හෝ නාමාවලිය භාවිතා කළ නොහැක.</translation>
@@ -53,10 +54,11 @@
 <translation id="1399511500114202393">පරිශීලක සහතිකයක් නැත</translation>
 <translation id="1403008701842173542">සැමතැනම</translation>
 <translation id="1404323374378969387">නෝර්වීජියානු</translation>
-<translation id="1433628812591023318">Parallels Desktop තුළට ගොනු හෙළීමට, ගොනුව Windows ගොනු වෙත ගෙන යා යුතුය.</translation>
-<translation id="1435838927755162558">Parallels Desktop සමඟ ෆෝල්ඩරය බෙදා ගන්න</translation>
+<translation id="1408504635543854729">ගොනු යෙදුම්වල උපාංගයෙහි අන්තර්ගතය ගවේෂණය කරන්න. පරිපාලක විසින් අනතර්ගතය අවහිර කර තිබේ එම නිසා වෙනස් කළ නොහැක.</translation>
+<translation id="1412476183660741812">අත්සන් කළ වෙබ් පොදිය</translation>
 <translation id="1439919885608649279">මල් රැගත් පුද්ගලයා</translation>
 <translation id="1458457385801829801"><ph name="TARGET_NAME" /> ඉවත් කරන්න</translation>
+<translation id="1464781208867302907">උපාංග මනාප සඳහා, සැකසීම් වෙත යන්න.</translation>
 <translation id="146691674290220697">ගොනු <ph name="NUMBER_OF_FILES" />ක් සංකේතනය කර ඇති නිසා ඒවා පිටපත් කළ නොහැකි විය.</translation>
 <translation id="1471718551822868769">ස්ලෝවැක්</translation>
 <translation id="1482884275703521657">ෆින්ලන්ත</translation>
@@ -71,6 +73,7 @@
 <translation id="1577977504532381335">පරිපාලක ප්‍රතිපත්තිය සමාලෝචනය කරන්න</translation>
 <translation id="158849752021629804">නිවෙස් ජාලයක් අවශ්‍යයි</translation>
 <translation id="1589128298353575783"><ph name="NUMBER_OF_PB" /> PB</translation>
+<translation id="1593594475886691512">ෆෝමැට් කරයි...</translation>
 <translation id="1601786938618212857">Zip</translation>
 <translation id="1620510694547887537">කැමරාව</translation>
 <translation id="162175252992296058">එ.ජ. ජාත්‍යන්තර යතුරු පුවරුව සමග පෘතුගීසි</translation>
@@ -126,6 +129,7 @@
 <translation id="2001796770603320721">Drive හි කළමනාකරණය කරන්න</translation>
 <translation id="2004942826429452291">ගොනු ක්ලවුඩ්හි සහ මෙම Chromebook මත ගබඩා කෙරේ.</translation>
 <translation id="2009067268969781306">ධාවකයක් ආකෘති කිරීම එහි ගබඩා කර ඇති සියලුම දත්ත මකා දමයි. මෙම ක්‍රියාව අස් කළ නොහැක.</translation>
+<translation id="2018352199541442911">කණගාටුයි, ඔබේ බාහිර ගබඩා උපාංගය මේ මොහොතේ සහය නොදක්වයි.</translation>
 <translation id="2025955442973426285">ටිග්රින්යා</translation>
 <translation id="2029385776150020336">US දිගු කළ</translation>
 <translation id="2037845485764049925">රුසියානු</translation>
@@ -148,6 +152,7 @@
 <translation id="2142680004883808240">ශබ්දිම YaZHert යතුරුපුවරුව සමඟ රුසියානු</translation>
 <translation id="2143778271340628265">හස්තීය ප්‍රොක්සි වින්‍යාසකරණය</translation>
 <translation id="2148716181193084225">අද</translation>
+<translation id="2148756636027685713">ආකෘතිගත කිරීම නිමයි</translation>
 <translation id="2161573825856688200">Google ව්‍යාපෘතිය</translation>
 <translation id="2163152940313951844">අවලංගු අනුලකුණ: <ph name="CHARACTER_NAME" /></translation>
 <translation id="2178056538281447670">Microsoft 365</translation>
@@ -193,6 +198,7 @@
 <translation id="2468402215065996499">ටමගොචි</translation>
 <translation id="2468470447085858632">ගොනු සමමුහූර්තකරණය සමග ඔබේ Google Drive ගොනු වෙත නොබැඳිව ප්‍රවේශ වන්න</translation>
 <translation id="2470939964922472929">වැරදි PIN එකක් ඉතා වැඩි වාර ගණනක් ඇතුළු කරන ලදි. නව PIN එකක් පිහිටුවීමට, ඔබගේ වාහකය විසින් සපයන ලද අංක-8 පුද්ගලික අවහිර කිරීම ඉවත් කිරීමේ යතුර (PUK) ඇතුළු කරන්න.</translation>
+<translation id="249113932447298600">කණගාටුයි, ඔබේ <ph name="DEVICE_LABEL" /> උපාංගය මේ මොහොතේ සහය නොදක්වයි.</translation>
 <translation id="2500392669976258912">ගුජරාටි ශබ්දිම</translation>
 <translation id="2515586267016047495">Alt</translation>
 <translation id="2517472476991765520">ස්කෑන් කරන්න</translation>
@@ -215,17 +221,19 @@
 <translation id="2653059201992392941">ඔබට උත්සාහයන් <ph name="RETRIES" />ක් ඉතිරිව ඇත.</translation>
 <translation id="2663066752008346276">මයන්සන් යතුරුපුවරුව සමග බුරුම/මියන්මාර</translation>
 <translation id="2664412712123763093">ගොනු ස්ථානය</translation>
+<translation id="2665919335226618153">අහෝ, හැඩසවිය තුළදී ගැටළුවක් ඇති විය.</translation>
 <translation id="2672394942808662069">කැනේඩියානු බහු භාෂා</translation>
 <translation id="2707357721402813583">අයිරිෂ්</translation>
 <translation id="2708477391501452176">ප්‍රංශ BÉPO</translation>
 <translation id="2719020180254996569"><ph name="NETWORK_COUNT" />න් <ph name="NETWORK_INDEX" /> වැනි ජාලය, <ph name="NETWORK_NAME" />, <ph name="CONNECTION_STATUS" />, විස්තර</translation>
 <translation id="2724954091494693138">F-යතුරුපුවරුව සමග තුර්කි</translation>
+<translation id="2727633948226935816">නැවත මට මතක් නොකරන්න</translation>
 <translation id="2728450421877450246">ප්‍රංශ</translation>
 <translation id="2732288874651063549"><ph name="VM_NAME" /> බෙදා ගැනීම කළමනා කරන්න</translation>
 <translation id="2732839045120506979">වියට්නාම VNI</translation>
-<translation id="2735623501230989521">Parallels Desktop හට <ph name="FOLDER_NAME" /> ෆෝල්ඩරය තුළ ඇති ගොනු වෙත ප්‍රවේශ වීමට අවසර දෙන්න</translation>
 <translation id="2764206540577097904">ඔබ තනි පුද්ගල Google Workspace ආචයනය සම්පූර්ණයෙන් භාවිත කර ඇත.</translation>
 <translation id="2771816809568414714">චීස්</translation>
+<translation id="2783909841122647548">Debian පැකේජ ස්ථාපනය තවදුරටත් සහාය නොදක්වයි. <ph name="BEGIN_LINK" />තව දැන ගන්න<ph name="END_LINK" /></translation>
 <translation id="2802583107108007218">මෙම සීමා කිරීම් ගැන තව දැන ගන්න</translation>
 <translation id="2803375539583399270">PIN අංකය ඇතුළත් කරන්න</translation>
 <translation id="2817444452774702982">ජෝර්ජියානු</translation>
@@ -255,7 +263,6 @@
 <translation id="303198083543495566">භූගෝල විද්‍යාව</translation>
 <translation id="3044404008258011032">මෙම අයිතම ප්‍රතිසාධනය කිරීමට, ඒවා කුණු කූඩයෙන් පිටත නව ෆෝල්ඩරයකට ඇද දමන්න. මෙම අයිතම සඳහා මුල් ෆෝල්ඩරය "<ph name="PARENT_FOLDER_NAME" />" මකා ඇත.</translation>
 <translation id="3047197340186497470">වීන ඩායි</translation>
-<translation id="3067790092342515856">Windows ගොනු</translation>
 <translation id="3083975830683400843">Chromebits</translation>
 <translation id="3085752524577180175">SOCKS සංග්‍රාහක</translation>
 <translation id="3091469289665833668">රුමේනියානු</translation>
@@ -287,9 +294,11 @@
 <translation id="3293023191599135697">WEP ජාල සහාය නොදක්වයි</translation>
 <translation id="3295006446256079333">මෙම වෙළුම</translation>
 <translation id="3295357220137379386">උපාංගය කාර්යබහුලයි</translation>
+<translation id="3305389145870741612">හැඩතල ගැන්වීමේ ක්‍රියාවලිය තත්පර කීපයක් ගත හැකිය. කරුණාකර රැඳී සිටින්න.</translation>
 <translation id="3307875152560779385">යුක්‍රේනියානු</translation>
 <translation id="3326821416087822643"><ph name="FILE_NAME" /> හකුළමින්...</translation>
 <translation id="3335337277364016868">පටිගත කළ වසර</translation>
+<translation id="3348038390189153836">ඉවත් කළ හැකි උපාංගය අනාවරණය විය</translation>
 <translation id="3353984535370177728">අපගත කිරීමට ෆෝල්ඩරය තෝරන්න</translation>
 <translation id="3356580349448036450">සම්පූර්ණ</translation>
 <translation id="3358452157379365236">ගිටාරය</translation>
@@ -315,7 +324,6 @@
 <translation id="3529424493985988200">විස්තර සඳහා ඔබේ පරිපාලක සම්බන්ධ කර ගන්න.</translation>
 <translation id="3548125359243647069">වැරදි PIN අංකයක් ඉතා වැඩි වාර ගණනක් ඇතුළු කරන ලදි.</translation>
 <translation id="3549797760399244642">drive.google.com වෙත යන්න...</translation>
-<translation id="3553048479571901246"><ph name="APP_NAME" /> සමඟ ගොනු විවෘත කිරීමට, පළමුව ඒවා Windows ගොනු ෆෝල්ඩරයට පිටපත් කරන්න.</translation>
 <translation id="3556731189587832921">ජාත්‍යන්තර PC යතුරුපුවරුව සමග ඉංග්‍රීසි (එ.ජ.)</translation>
 <translation id="3557414470514932909"><ph name="FILE_NAME" /> කුණු කූඩය වෙත ගෙන යමින්</translation>
 <translation id="3560848236447534728">ආර්මේනියානු ශබ්දානුකූල</translation>
@@ -369,6 +377,7 @@
 <translation id="3971140002794351170">ජංගම පැතිකඩ බාගන්න, ජාල <ph name="NETWORK_COUNT" />කින් <ph name="NETWORK_INDEX" />, <ph name="NETWORK_NAME" />, <ph name="NETWORK_PROVIDER_NAME" /></translation>
 <translation id="3973925058222872294">ඉංග්‍රීසි (එ.රා.)</translation>
 <translation id="3975895378829046965">බංග්ලා ශබ්දිම</translation>
+<translation id="3983764759749072418">Play Store යෙදුම්වලට මෙම උපාංගය වෙත ප්‍රවේශය තිබේ.</translation>
 <translation id="3999574733850440202">මෑතක දී විවෘත කරන ලද Microsoft ගොනු OneDrive වෙත ගෙන ගොස් ඇත</translation>
 <translation id="4002066346123236978">සිරස්තලය</translation>
 <translation id="4017788180641807848">Workman යතුරුපුවරුව සමග ඉංග්‍රීසි (එ.ජ.)</translation>
@@ -394,6 +403,7 @@
 <translation id="421017592316736757">මෙම ගොනුව වෙත පිවිසීමට ඔබ මාර්ගගතව සිටිය යුතුය.</translation>
 <translation id="4212740939091998969">"<ph name="FOLDER_NAME" />" නමැති ෆෝල්ඩරය දැනටමත් පවතියි. වෙනත් නමක් තෝරන්න.</translation>
 <translation id="4218274196133425560"><ph name="HOST_NAME" /> සඳහා වන ව්‍යතිරේකය ඉවත් කරන්න</translation>
+<translation id="4242533952199664413">සැකසීම් විවෘත කරන්න</translation>
 <translation id="4261901459838235729">Google සමර්පණය</translation>
 <translation id="4277536868133419688"><ph name="FILTER_NAME" /> පෙරහන ක්‍රියාත්මකයි.</translation>
 <translation id="4290535918735525311">ලිනක්ස් සමඟ 1 ෆෝල්ඩරයක් බෙදා ගත්තා</translation>
@@ -434,7 +444,6 @@
 <translation id="4477002475007461989">රුමේනියානු</translation>
 <translation id="4508265954913339219">සක්‍රිය කිරීම අසාර්ථක විය</translation>
 <translation id="4509667233588080747">Workman ජාත්‍යන්තර යතුරු පුවරුව සමග ඉංග්‍රීසි (එ.ජ.)</translation>
-<translation id="4527800702232535228">Parallels Desktop සමග මෙම ෆෝල්ඩරය බෙදා ගෙන ඇත</translation>
 <translation id="4552678318981539154">තවත් ගබඩාව මිල දී ගන්න</translation>
 <translation id="4552759165874948005"><ph name="NETWORK_TYPE" /> ජාලය, සංඥා ප්‍රබලතාව <ph name="SIGNAL_STRENGTH" />%</translation>
 <translation id="4559767610552730302">බොකෙහ්</translation>
@@ -468,8 +477,8 @@
 <translation id="4779136857077979611">ඔනිගිරි</translation>
 <translation id="4784330909746505604">PowerPoint සමර්පණය</translation>
 <translation id="4788401404269709922"><ph name="NUMBER_OF_KB" /> KB</translation>
-<translation id="4789067489790477934">Parallels Desktop හට ඔබගේ Google Drive තුළ ඇති ගොනු වෙත ප්‍රවේශ වීමට අවසරය දෙන්න වෙනස් කිරීම් ඔබගේ අනෙකුත් උපාංගවලට සමමුහුර්ත කරනු ඇත.</translation>
 <translation id="4790766916287588578">InScript යතුරුපුවරුව සමග හින්දි</translation>
+<translation id="4798645114741131062">ඔබේ ChromeOS Flex උපාංගයට ඉක්මනින් යාවත්කාලීන ලැබීම නවත්වනු ඇත. ChromeOS උපාංගයකට උත්ශ්‍රේණි කිරීම සලකා බලන්න.</translation>
 <translation id="4801956050125744859">දෙකම තබා ගන්න</translation>
 <translation id="4802185962157240723">හංගේරියානු</translation>
 <translation id="4804827417948292437">අලිගැටපේර</translation>
@@ -487,12 +496,10 @@
 <translation id="4880214202172289027">හඬ සර්පණය</translation>
 <translation id="4881695831933465202">විවෘත කරන්න</translation>
 <translation id="4891091358278567964">මෙම අයිතම ප්‍රතිසාධනය කිරීමට, ඒවා කුණු කූඩයෙන් පිටත නව ෆෝල්ඩරයකට ඇද දමන්න. මෙම අයිතම සඳහා මුල් ෆෝල්ඩර මකා ඇත.</translation>
-<translation id="4900532980794411603">Parallels Desktop සමග බෙදා ගන්න</translation>
 <translation id="4902546322522096650"><ph name="NETWORK_COUNT" />න් <ph name="NETWORK_INDEX" /> වැනි ජාලය, <ph name="NETWORK_NAME" />, <ph name="SECURITY_STATUS" />, සංඥා ප්‍රබලතාව <ph name="SIGNAL_STRENGTH" />%, සබඳින්න</translation>
 <translation id="4906580650526544301"><ph name="NETWORK_COUNT" />න් <ph name="NETWORK_INDEX" /> වැනි ජාලය, <ph name="PHONE_NAME" />, <ph name="PROVIDER_NAME" />, <ph name="CONNECTION_STATUS" />, සංඥා ප්‍රබලතාව <ph name="SIGNAL_STRENGTH" />%, දුරකථන බැටරිය <ph name="BATTERY_STATUS" />%, විස්තර</translation>
 <translation id="4935975195727477204">ගැන්සානියා මල</translation>
 <translation id="4943368462779413526">පාපන්දු</translation>
-<translation id="4961158930123534723">Parallels Desktop සමග එක ෆෝල්ඩරයක් බෙදා ගන්නා ලදි</translation>
 <translation id="4965874878399872778">ඔබේ සංවිධානයේ ආරක්ෂක ප්‍රතිපත්තිවලට එදිරිව ගොනු පරීක්ෂා කරමින්...</translation>
 <translation id="496656650103537022"><ph name="FILE_NAME" /> ප්‍රතිස්ථාපනය කරන ලදි</translation>
 <translation id="4969785127455456148">ඇල්බමය</translation>
@@ -507,16 +514,15 @@
 <translation id="5011233892417813670">Chromebook</translation>
 <translation id="5024856940085636730">මෙහෙයුමක් අපේක්ෂිත කාලයට වඩා වඩාත් දිගු කාලයක් ගනිමින් තිබේ. ඔබට එය අහෝසි කිරීමට අවශ්‍යද?</translation>
 <translation id="5036141350290856713">රුසියානු ශබ්දානුකූල</translation>
-<translation id="5036159836254554629">Parallels Desktop බෙදා ගැනීම කළමනාකරණය කරන්න</translation>
 <translation id="5038625366300922036">තව බලන්න...</translation>
 <translation id="5044852990838351217">ආර්මේනියානු</translation>
 <translation id="5045550434625856497">රහස්වචනය වැරදියි</translation>
 <translation id="5059127710849015030">නේපාල අක්ෂර පරිවර්තනය</translation>
 <translation id="5068919226082848014">පීසා</translation>
+<translation id="5075336522277785691"><ph name="EXTENSION_NAME" /> ප්‍රොක්සි අභිබවා යාමේ රීති සකසයි</translation>
 <translation id="5081517858322016911">ගොනුවලින් <ph name="TOTAL_FILE_SIZE" /> ක් මකනු ලැබේ</translation>
 <translation id="508423945471810158">අයිතම <ph name="NUMBER_OF_ITEMS" /> ක් <ph name="FOLDER_NAME" /> වෙත ගෙන යාම</translation>
 <translation id="509429900233858213">දෝශයක් ඇතිවිය.</translation>
-<translation id="5102922915594634436">සමමුහුර්ත ෆෝල්ඩර කළමනාකරණය කරන්න</translation>
 <translation id="5109254780565519649">දෝෂයක් ඇති විය. සමහර අයිතම ප්‍රතිසාධනය කර නොතිබිය හැකිය</translation>
 <translation id="5110329002213341433">ඉංග්‍රීසි (කැනඩාව)</translation>
 <translation id="5119780910075847424">සමමුහුර්ත කිරීම විරාම කරන ලදි</translation>
@@ -547,6 +553,7 @@
 <translation id="5275973617553375938">Google Drive වෙතින් නැවත ලබාගත්</translation>
 <translation id="5278111733643988471">මෙම අයිතමය ප්‍රතිසාධනය කිරීමට, එය කුණු කූඩයෙන් පිටත නව ෆෝල්ඩරයකට අදින්න. මෙම අයිතමය සඳහා මුල් ෆෝල්ඩරය "<ph name="PARENT_FOLDER_NAME" />" මකා ඇත.</translation>
 <translation id="5288441970121584418">බර්ගර්</translation>
+<translation id="529175790091471945">මෙම උපාංගය හැඩසවි ගන්වන්න</translation>
 <translation id="5293615890992542006">මෙම ගොනුව ගෙන යාම පරිපාලක ප්‍රතිපත්තිය මගින් අවහිර කර ඇත</translation>
 <translation id="5305688511332277257">කිසිවක් ස්ථාපනය නොවිණ</translation>
 <translation id="5317780077021120954">සුරකින්න</translation>
@@ -562,6 +569,7 @@
 <translation id="5411472733320185105">මෙම සත්කාරකයන් සහ වසම් සඳහා ප්‍රොක්සි සැකසුම් භාවිතා නොකරන්න:</translation>
 <translation id="541890217011173530">ඉංග්‍රීසි-පාදක යතුරුපුවරුව සමග සෝරානි කුර්දිෂ්</translation>
 <translation id="5422221874247253874">ප්‍රවේශ ලක්ෂ්‍යය</translation>
+<translation id="5422781158178868512">කනගාටුයි, ඔබගේ බාහිර ගබඩා උපාංගය හඳනාගත නොහැකියියි විය.</translation>
 <translation id="5438282218546237410"><ph name="SEARCH_TERM" /> සඳහා ප්‍රතිඵල නැත.</translation>
 <translation id="5447680084201416734">අවශ්‍ය තරම් ආචයනය නොමැත.</translation>
 <translation id="5449551289610225147">වලංගු නොවන මුරපදය</translation>
@@ -582,6 +590,7 @@
 <translation id="5580591966435005537">අතථ්‍ය යන්ත්‍රය</translation>
 <translation id="5583640892426849032">ආපසුයවනය</translation>
 <translation id="5583664733673201137">විරාම ලකුණු පළල පිරී ඇත</translation>
+<translation id="5585912436068747822">හැඩසවිගැන්වීම අසාර්ථකයි</translation>
 <translation id="5596627076506792578">තවත් විකල්ප</translation>
 <translation id="5602622065581044566">ශබ්දිම යතුරුපුවරුව සමග බල්ගේරියානු</translation>
 <translation id="5604409170937514933">ස්වීඩන</translation>
@@ -608,10 +617,12 @@
 <translation id="5760252553414789727">අයිතම <ph name="SELECTED_FILES_COUNT" />ක් තෝරා ඇත</translation>
 <translation id="5763377084591234761">ජර්මානු (ස්විට්සර්ලන්තය)</translation>
 <translation id="5769519078756170258">ඇතුළු නොකළ යුතු ධාරකය හෝ වසම</translation>
+<translation id="5774295353725270860">ගොනු යෙදුම විවෘත කරන්න</translation>
 <translation id="5775750595919327203">උර්දු</translation>
 <translation id="5776325638577448643">මකන්න සහ ආකෘති කරන්න</translation>
 <translation id="57838592816432529">නිහඬ කරන්න</translation>
 <translation id="5788127256798019331">Play ගොනු</translation>
+<translation id="5788367137662787332">සමාවන්න, අඩුවශයෙන් <ph name="DEVICE_LABEL" /> උපාංගය මත එක් කොටසක්වත් නැංවිය නොහැක.</translation>
 <translation id="5804245609861364054">කන්නඩ අක්ෂර පරිවර්තනය</translation>
 <translation id="5814126672212206791">සබැඳුම් වර්ගය</translation>
 <translation id="5817397429773072584">සාම්ප්‍රදායික චීන</translation>
@@ -619,6 +630,7 @@
 <translation id="5819442873484330149">හැන්ගුල් කට්ටල 3 (අවසන්)</translation>
 <translation id="5832976493438355584">අගුළු ලා ඇත</translation>
 <translation id="5833610766403489739">මෙම ගොනුව කිසියම් තැනක අස්ථානගතව තිබේ. කරුණාකර ඔබේ බාගැනීම් ස්ථානය පරීක්ෂා කර නැවත උත්සාහ කරන්න.</translation>
+<translation id="5833859326857395309">අවසාන යාවත්කාලීනය</translation>
 <translation id="5838451609423551646">තේරීමෙන් ඇතුළත් කිරීම් සියල්ල ඉවත් කළා.</translation>
 <translation id="5845721951356578987">හෙදිය</translation>
 <translation id="5858478190805449225">බැටරි සුරැකුම් ප්‍රකාරය ක්‍රියාත්මකයි. බැටරි සුරැකුම් ප්‍රකාරය ක්‍රියාවිරහිත වූ විට නැවත උත්සාහ කරන්න.</translation>
@@ -667,6 +679,7 @@
 <translation id="6220423280121890987">පන්ජාබි</translation>
 <translation id="6224240818060029162">ඩෙන්මාර්ක</translation>
 <translation id="6224253798271602650"><ph name="DRIVE_NAME" /> ආකෘති කරන්න</translation>
+<translation id="6224481128663248237">ආකෘතිගත කිරීම සාර්කව නිමයි!</translation>
 <translation id="6241349547798190358">ලන්දේසි (බෙල්ජියම)</translation>
 <translation id="6267547857941397424"><ph name="NETWORK_COUNT" />න් <ph name="NETWORK_INDEX" /> වැනි ජාලය, <ph name="PHONE_NAME" />, සංඥා ප්‍රබලතාව <ph name="SIGNAL_STRENGTH" />%, දුරකථන බැටරිය <ph name="BATTERY_STATUS" />%, සබඳින්න</translation>
 <translation id="6269630227984243955">මැලේ</translation>
@@ -712,9 +725,7 @@
 <translation id="656398493051028875">"<ph name="FILENAME" />" මැකෙමින්...</translation>
 <translation id="6581162200855843583">Google Drive ලින්ක් එක</translation>
 <translation id="6588648400954570689">ගොනු සමමුහූර්ත කිරීමේ සැකසීම්</translation>
-<translation id="6594855146910089723">මෙම ෆේල්ඩරය Linux සහ Parallels Desktop සමග බෙදා ගනු ඇත</translation>
 <translation id="6607272825297743757">ගොනු තොරතුරු</translation>
-<translation id="6609332149380188670">ෆෝල්ඩර <ph name="NUMBER_OF_ITEMS" />ක් Parallels Desktop සමඟ බෙදා ගන්නා ලදි</translation>
 <translation id="6629518321609546825">අඩු තරමින් අංක 4ක් ඇතුළු කරන්න</translation>
 <translation id="6643016212128521049">මකන්න</translation>
 <translation id="6650726141019353908">රෝස සමනලයා</translation>
@@ -802,9 +813,11 @@
 <translation id="7224162581405244205">අයිස්ලන්ත</translation>
 <translation id="7229570126336867161">EVDO අවශ්‍යයි</translation>
 <translation id="7230898482850090046">ඔබේ පරිපාලකයා "SIM අගුළු දැමීමේ" සැකසීම ක්‍රියා විරහිත කරන ලෙස ඉල්ලා ඇත</translation>
+<translation id="7232750842195536390">යළි නම් කිරීමට අසමත් විය</translation>
 <translation id="7238097264433196391">Drive නම</translation>
 <translation id="7238643356913091553"><ph name="NETWORK_NAME" />, විස්තර</translation>
 <translation id="7246947237293279874">FTP ප්‍රොක්සිය</translation>
+<translation id="725109152065019550">කණගාටුයි, ඔබේ පරිපාලක ඔබේ ගිණුමෙහි බාහිර ගබඩාව අක්‍රිය කර ඇත.</translation>
 <translation id="7256405249507348194">හඳුනා නොගත් දෝෂයකි: <ph name="DESC" /></translation>
 <translation id="7268659760406822741">ලබා ගත හැකි සේවා</translation>
 <translation id="7291818353625820805">යතුරු පුනරාවර්තනය කිරීමට අවශ්‍ය ද? යතුරු පුවරු සැකසීම් තුළ උච්චාරණ ලකුණු ක්‍රියා විරහිත කරන්න</translation>
@@ -827,9 +840,9 @@
 <translation id="7417705661718309329">Google සිතියම්</translation>
 <translation id="7419668828140929293">"<ph name="FILENAME" />" ප්‍රතිසාධනය කරමින්</translation>
 <translation id="7435577899926900307">US ඩ්වොරැක්</translation>
+<translation id="7436921188514130341">අනේ, අපොයි! යළි නම් කිරීමේ දී ගැටලුවක් ඇති විය.</translation>
 <translation id="7458955835361612701">මෑත රූප නැත</translation>
 <translation id="7469894403370665791">මෙම ජාලය වෙත ස්වයංව සම්බන්ධ වන්න</translation>
-<translation id="7486315294984620427">Parallels Desktop තුළට ගොනු හෙළීමට, ගොනුව Windows ගොනු වෙත පිටපත් කළ යුතුය.</translation>
 <translation id="749452993132003881">හිරගනා</translation>
 <translation id="7495372004724182530">මලයාලම් ශබ්දිම</translation>
 <translation id="7505167922889582512">සැඟවුණු ගොනු පෙන්වන්න</translation>
@@ -842,6 +855,7 @@
 <translation id="7551643184018910560">රාක්කය වෙත අමුණන්න</translation>
 <translation id="7553492409867692754">Linux යෙදුම්වලට <ph name="FOLDER_NAME" /> ෆෝල්ඩරය තුළ ගොනු වෙත ප්‍රවේශ වීමට අවසරය දෙන්න</translation>
 <translation id="7555339735447658365">ඔබ දැනට නොබැඳියි. ඔබ අන්තර්ජාලයට සම්බන්ධ වූ විට ගොනු සමමුහූර්ත කිරීම නැවත පටන් ගනියි</translation>
+<translation id="7589461650300748890">නවතිනු, ඔතැනම. පරිස්සම් වෙන්න.</translation>
 <translation id="7589661784326793847">මොහොතක් රැඳී සිටින්න</translation>
 <translation id="7600126690270271294">සර්බියානු</translation>
 <translation id="7603724359189955920">ජාලක</translation>
@@ -855,7 +869,6 @@
 <translation id="7663224033570512922">හින්දි</translation>
 <translation id="7665680517722058469">තවත් සෙවීමක් උත්සාහ කරන්න</translation>
 <translation id="7689532716264131859">අයිතම <ph name="NUMBER_OF_ITEMS" />ක් කුණු කූඩය වෙත ගෙන යන ලදි</translation>
-<translation id="7693909743393669729">ධාවකයක් හැඩ ගැන්වීම එහි ගබඩා කර ඇති සියලු දත්ත මකනු ඇති අතර දෘශ්‍යමාන නොවිය හැකි කොටස් ඇතුළුව දැනට පවතින සියලු කොටස් ඉවත් කරනු ඇත. මෙම ක්‍රියාව පසුගමනය කළ නොහැකිය.</translation>
 <translation id="7695430100978772476"><ph name="DRIVE_NAME" /> හැඩතල ගැන්විය නොහැකි විය</translation>
 <translation id="76959938259365003">කුණු කූඩය හිස් කිරීමට අසමත් විය.</translation>
 <translation id="7705251383879779343"><ph name="FILE_NAME" /> පිටපත් කරන ලදි.</translation>
@@ -887,6 +900,7 @@
 <translation id="7814857791038398352">Microsoft OneDrive</translation>
 <translation id="7827012282502221009">ටෙරාබයිට් <ph name="NUMBER_OF_TB" /></translation>
 <translation id="7831491651892296503">ජාලය වින්‍යාස කිරීමේ දෝෂයකි</translation>
+<translation id="7839051173341654115">මාධ්‍ය බලන්න/උපස්ථ කරන්න</translation>
 <translation id="7839804798877833423">මෙම ගොනු සොයා ගැනීමෙන් ආසන්න වශයෙන් ජංගම දත්ත <ph name="FILE_SIZE" /> භාවිතා වේ.</translation>
 <translation id="7846076177841592234">තේරීම අවලංගු කරන්න</translation>
 <translation id="7857117644404132472">ව්‍යතිරේකයක් එක් කරන්න</translation>
@@ -894,9 +908,10 @@
 <translation id="7868774406711971383">පෝලන්ත</translation>
 <translation id="7874321682039004450">පිලිපීන</translation>
 <translation id="78946041517601018">බෙදාගත් ධාවක</translation>
+<translation id="7897900149154324287">අනාගතයේදී, Files යෙදුමෙහි ප්ලග් එක ඉවත් කිරීමට පෙර ඔබේ ඉවත් කළ හැකි උපාංගය ඉවත් කිරීමට මතක තබා ගන්න. එසේ නැතහොත් ඔබට දත්ත අහිමි වනු ඇත.</translation>
 <translation id="7901567919203965902">US සේවක අන්තර්ජාතික</translation>
 <translation id="7903984238293908205">කටගනා</translation>
-<translation id="7908793776359722643">කොටසක් හැඩ ගැන්වීම එහි ගබඩා කර ඇති සියලු දත්ත මකනු ඇත. මෙම ක්‍රියාව පසුගමනය කළ නොහැකිය.</translation>
+<translation id="7908378463497120834">සමාවන්න, අඩුවශයෙන් ඔබේ බාහිර ගබඩා උපාංගය මත එක් කොටසක්වත් නැංවිය නොහැක.</translation>
 <translation id="7911118814695487383">Linux</translation>
 <translation id="7920501309908018401">මගේ Drive තුළ ඇති ඔබේ ගොනු ඔබේ Chromebook වෙත ස්වයංක්‍රීයව සමමුහූර්ත වේ, එවිට ඔබට අන්තර්ජාල සම්බන්ධතාවකින් තොරව ඒවාට ප්‍රවේශ විය හැක.</translation>
 <translation id="7925247922861151263">AAA පරීක්ෂණ අසමත්</translation>
@@ -1029,6 +1044,7 @@
 <translation id="8873014196523807561">මෙම අයිතම ප්‍රතිසාධනය කිරීමට, ඒවා නව ෆෝල්ඩරයකට අදින්න. මෙම අයිතම සමහරක් සඳහා මුල් ෆෝල්ඩර මකා ඇත.</translation>
 <translation id="8874184842967597500">සබඳවී නොමැත</translation>
 <translation id="8876368061475701452">පෙළ ගසන ලදි</translation>
+<translation id="8893928184421379330">කනගාටුයි, උපාංග <ph name="DEVICE_LABEL" /> හඳුනාගත නොහැකි විය.</translation>
 <translation id="8902208737522818687">US ජාත්‍යන්තර (PC)</translation>
 <translation id="8903931173357132290">ළමා විය ඉක්මවූ</translation>
 <translation id="8912078710089354287">වලිගය වනන සුනඛයා</translation>

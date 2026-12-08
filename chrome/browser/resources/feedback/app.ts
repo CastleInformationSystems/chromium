@@ -22,6 +22,8 @@ import {FEEDBACK_LANDING_PAGE, FEEDBACK_LANDING_PAGE_TECHSTOP, FEEDBACK_LEGAL_HE
 import {domainQuestions, questionnaireBegin, questionnaireNotification} from './js/questionnaire.js';
 import {takeScreenshot} from './js/take_screenshot.js';
 
+// Set in FeedbackPrivateAPI::CreateFeedbackInfo().
+const EXTRA_DIAGNOSTICS_KEY = 'EXTRA_DIAGNOSTICS';
 const MAX_ATTACH_FILE_SIZE: number = 3 * 1024 * 1024;
 const MAX_SCREENSHOT_WIDTH: number = 100;
 
@@ -194,7 +196,7 @@ export class AppElement extends CrLitElement {
               this.getRequiredElement<HTMLImageElement>('#screenshot-image');
           image.src = URL.createObjectURL(blob!);
           // Only set the alt text when the src url is available, otherwise we'd
-          // get a broken image picture instead. crbug.com/773985.
+          // get a broken image picture instead. crbug.com/41349393.
           image.alt = 'screenshot';
           image.classList.toggle(
               'wide-screen', image.width > MAX_SCREENSHOT_WIDTH);
@@ -384,7 +386,7 @@ export class AppElement extends CrLitElement {
 
   /**
    * Called when user opens the file dialog. Hide 'attach-error' before file
-   * dialog is open to prevent a11y bug https://crbug.com/1020047
+   * dialog is open to prevent a11y bug https://crbug.com/40656276
    */
   private onOpenFileDialog() {
     this.getRequiredElement('#attach-error').hidden = true;
@@ -568,12 +570,13 @@ export class AppElement extends CrLitElement {
 
     const consentCheckboxValue: boolean =
         this.getRequiredElement<HTMLInputElement>('#consent-checkbox').checked;
-    this.feedbackInfo.systemInformation = [
-      {
-        key: 'feedbackUserCtlConsent',
-        value: String(consentCheckboxValue),
-      },
-    ];
+    if (!this.feedbackInfo.systemInformation) {
+      this.feedbackInfo.systemInformation = [];
+    }
+    this.feedbackInfo.systemInformation.push({
+      key: 'feedbackUserCtlConsent',
+      value: String(consentCheckboxValue),
+    });
 
     const isAiFlow: boolean =
         this.feedbackInfo.flow === chrome.feedbackPrivate.FeedbackFlow.AI;
@@ -606,6 +609,11 @@ export class AppElement extends CrLitElement {
       // Send histograms along with system info.
       useHistograms = true;
       useSystemInfo = true;
+    } else {
+      // Extra diagnostics count as system info, so only send them on opt-in.
+      this.feedbackInfo.systemInformation =
+          this.feedbackInfo.systemInformation.filter(
+              entry => entry.key !== EXTRA_DIAGNOSTICS_KEY);
     }
 
     const autofillCheckbox = this.shadowRoot.querySelector<HTMLInputElement>(

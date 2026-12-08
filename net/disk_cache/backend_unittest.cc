@@ -7,17 +7,20 @@
 #include <algorithm>
 #include <memory>
 #include <optional>
+#include <string>
 #include <string_view>
 
+#include "base/byte_size.h"
 #include "base/containers/queue.h"
 #include "base/files/file.h"
+#include "base/files/file_enumerator.h"
 #include "base/files/file_util.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback.h"
 #include "base/functional/callback_helpers.h"
-#include "base/memory/memory_pressure_listener.h"
-#include "base/memory/memory_pressure_listener_registry.h"
 #include "base/memory/raw_ptr.h"
+#include "base/memory_coordinator/memory_coordinator_features.h"
+#include "base/memory_coordinator/test_memory_consumer_registry.h"
 #include "base/metrics/field_trial.h"
 #include "base/run_loop.h"
 #include "base/strings/string_number_conversions.h"
@@ -29,6 +32,7 @@
 #include "base/task/thread_pool.h"
 #include "base/task/thread_pool/thread_pool_instance.h"
 #include "base/test/bind.h"
+#include "base/test/gtest_util.h"
 #include "base/test/metrics/histogram_tester.h"
 #include "base/test/scoped_feature_list.h"
 #include "base/test/simple_test_clock.h"
@@ -41,8 +45,10 @@
 #include "build/build_config.h"
 #include "net/base/cache_type.h"
 #include "net/base/completion_once_callback.h"
+#include "net/base/features.h"
 #include "net/base/io_buffer.h"
 #include "net/base/net_errors.h"
+#include "net/base/network_isolation_key.h"
 #include "net/base/request_priority.h"
 #include "net/base/test_completion_callback.h"
 #include "net/disk_cache/backend_cleanup_tracker.h"
@@ -62,11 +68,16 @@
 #include "net/disk_cache/simple/simple_synchronous_entry.h"
 #include "net/disk_cache/simple/simple_test_util.h"
 #include "net/disk_cache/simple/simple_util.h"
+#if BUILDFLAG(ENABLE_DISK_CACHE_SQL_BACKEND)
+#include "net/disk_cache/sql/shared_cache_client_remote.h"
 #include "net/disk_cache/sql/sql_backend_constants.h"
+#endif  // ENABLE_DISK_CACHE_SQL_BACKEND
+#include "net/http/http_response_info.h"
 #include "net/test/gtest_util.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "third_party/abseil-cpp/absl/base/dynamic_annotations.h"
+#include "url/gurl.h"
 
 using disk_cache::EntryResult;
 using net::test::IsError;
@@ -80,15 +91,6 @@ using testing::Field;
 #include <windows.h>
 
 #include "base/win/scoped_handle.h"
-#endif
-
-// TODO(crbug.com/41451310): Fix memory leaks in tests and re-enable on LSAN.
-#ifdef LEAK_SANITIZER
-#define MAYBE_NonEmptyCorruptSimpleCacheDoesNotRecover \
-  DISABLED_NonEmptyCorruptSimpleCacheDoesNotRecover
-#else
-#define MAYBE_NonEmptyCorruptSimpleCacheDoesNotRecover \
-  NonEmptyCorruptSimpleCacheDoesNotRecover
 #endif
 
 using base::Time;
@@ -131,6 +133,7 @@ class DiskCacheBackendTest : public DiskCacheTestWithCache {
   void InitSparseCache(base::Time* doomed_start, base::Time* doomed_end);
 
   bool CreateSetOfRandomEntries(std::set<std::string>* key_pool);
+  void WriteEntrySequence(int num_entries, int entry_size, std::string prefix);
   bool EnumerateAndMatchKeys(int max_to_open,
                              TestIterator* iter,
                              std::set<std::string>* keys_to_match,
@@ -212,8 +215,15 @@ class DiskCacheBackendTest : public DiskCacheTestWithCache {
                      net::BackendType backend_type,
                      bool expect_limit);
 
+  void UpdateLimitAndReleaseMemory(base::MemoryLimit memory_limit) {
+    base::RunLoop run_loop;
+    test_memory_consumer_registry_.NotifyUpdateMemoryLimitAndReleaseAsync(
+        memory_limit, run_loop.QuitClosure());
+    run_loop.Run();
+  }
+
  private:
-  base::MemoryPressureListenerRegistry memory_pressure_listener_registry_;
+  base::TestMemoryConsumerRegistry test_memory_consumer_registry_;
 };
 
 class DiskCacheGenericBackendTest
@@ -387,6 +397,27 @@ bool DiskCacheBackendTest::CreateSetOfRandomEntries(
          static_cast<size_t>(GetEntryCount() - initial_entry_count);
 }
 
+// Writes a sequence of |num_entries| entries, each of |entry_size| bytes in
+// size. The entries are written with keys [|prefix| + "0", |prefix| + "1",
+// ...]. All entries use distinct random content.
+void DiskCacheBackendTest::WriteEntrySequence(int num_entries,
+                                              int entry_size,
+                                              std::string prefix) {
+  for (int i = 0; i < num_entries; ++i) {
+    AddDelay();
+    disk_cache::Entry* entry = nullptr;
+    ASSERT_THAT(CreateEntry(prefix + base::NumberToString(i), &entry), IsOk());
+    disk_cache::ScopedEntryPtr entry_closer(entry);
+    auto buffer = CacheTestCreateAndFillBuffer(entry_size, false);
+    EXPECT_EQ(entry_size,
+              WriteData(entry, 1, 0, buffer.get(), entry_size, false));
+  }
+
+  // Some backends may handle evictions asynchronously.
+  FlushQueueForTest();
+  AddDelay();
+}
+
 // Performs iteration over the backend and checks that the keys of entries
 // opened are in |keys_to_match|, then erases them. Up to |max_to_open| entries
 // will be opened, if it is positive. Otherwise, iteration will continue until
@@ -486,6 +517,68 @@ void DiskCacheBackendTest::BackendBasics() {
 
 TEST_P(DiskCacheGenericBackendTest, Basics) {
   BackendBasics();
+}
+
+TEST_P(DiskCacheGenericBackendTest, CreateBackendDoubleHttpCache) {
+#if BUILDFLAG(IS_ANDROID)
+  // Android does not support creating blockfile caches via CacheCreator.
+  if (backend_to_test_ == BackendToTest::kBlockfile) {
+    return;
+  }
+#endif
+
+  ASSERT_TRUE(CleanupCacheDir());
+
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndEnableFeature(
+      net::features::kEnableBackendCleanupTrackerOnHttpCache);
+
+  ASSERT_EQ(net::DISK_CACHE, type_);
+
+  net::BackendType backend_type = net::CACHE_BACKEND_DEFAULT;
+  switch (backend_to_test_) {
+    case BackendToTest::kBlockfile:
+      backend_type = net::CACHE_BACKEND_BLOCKFILE;
+      break;
+    case BackendToTest::kSimple:
+      backend_type = net::CACHE_BACKEND_SIMPLE;
+      break;
+    case BackendToTest::kMemory:
+      return;
+#if BUILDFLAG(ENABLE_DISK_CACHE_SQL_BACKEND)
+    case BackendToTest::kSql:
+      backend_type = net::CACHE_BACKEND_EXPERIMENTAL_SQL;
+      break;
+#endif
+  }
+
+  TestBackendResultCompletionCallback cb, cb2;
+
+  disk_cache::BackendResult rv = disk_cache::CreateCacheBackend(
+      type_, backend_type, /*file_operations=*/nullptr, cache_path_, 0,
+      disk_cache::ResetHandling::kNeverReset,
+      /*net_log=*/nullptr, /*cache_encryption_delegate=*/nullptr,
+      cb.callback());
+
+  disk_cache::BackendResult rv2 = disk_cache::CreateCacheBackend(
+      type_, backend_type, /*file_operations=*/nullptr, cache_path_, 0,
+      disk_cache::ResetHandling::kNeverReset,
+      /*net_log=*/nullptr, /*cache_encryption_delegate=*/nullptr,
+      cb2.callback());
+
+  rv = cb.GetResult(std::move(rv));
+  EXPECT_THAT(rv.net_error, IsOk());
+  EXPECT_TRUE(rv.backend);
+
+  EXPECT_EQ(net::ERR_IO_PENDING, rv2.net_error);
+  EXPECT_FALSE(rv2.backend);
+  EXPECT_FALSE(cb2.have_result());
+
+  rv.backend.reset();
+
+  rv2 = cb2.GetResult(std::move(rv2));
+  EXPECT_THAT(rv2.net_error, IsOk());
+  EXPECT_TRUE(rv2.backend);
 }
 
 TEST_F(DiskCacheBackendTest, NewEvictionBasics) {
@@ -842,6 +935,9 @@ TEST_F(DiskCacheBackendTest, CreateBackend_MissingFile) {
 }
 
 TEST_F(DiskCacheBackendTest, MemoryListensToMemoryPressure) {
+  base::test::ScopedFeatureList scoped_feature_list;
+  scoped_feature_list.InitAndEnableFeature(base::kStatefulMemoryPressure);
+
   const int kLimit = 16 * 1024;
   const int kEntrySize = 256;
   SetMaxSize(kLimit);
@@ -862,21 +958,13 @@ TEST_F(DiskCacheBackendTest, MemoryListensToMemoryPressure) {
   EXPECT_GT(CalculateSizeOfAllEntries(), 0.8 * kLimit);
 
   // Signal low-memory of various sorts, and see how small it gets.
-  {
-    base::RunLoop run_loop;
-    base::MemoryPressureListener::SimulatePressureNotificationAsync(
-        base::MEMORY_PRESSURE_LEVEL_MODERATE, run_loop.QuitClosure());
-    run_loop.Run();
-  }
+  UpdateLimitAndReleaseMemory(base::MemoryLimit::FromPercent(50));
   EXPECT_LT(CalculateSizeOfAllEntries(), 0.5 * kLimit);
 
-  {
-    base::RunLoop run_loop;
-    base::MemoryPressureListener::SimulatePressureNotificationAsync(
-        base::MEMORY_PRESSURE_LEVEL_CRITICAL, run_loop.QuitClosure());
-    run_loop.Run();
-  }
-  EXPECT_LT(CalculateSizeOfAllEntries(), 0.1 * kLimit);
+  // At 10% memory limit, the new policy (linear interpolation between 10% and
+  // 50% of max_size_) sets a limit of ~18%.
+  UpdateLimitAndReleaseMemory(base::MemoryLimit::FromPercent(10));
+  EXPECT_LT(CalculateSizeOfAllEntries(), 0.2 * kLimit);
 }
 
 TEST_F(DiskCacheBackendTest, ExternalFiles) {
@@ -3344,18 +3432,7 @@ void DiskCacheBackendTest::BackendEviction() {
   SetMaxSize(kMaxSize);
   InitSparseCache(nullptr, nullptr);
 
-  auto buffer = CacheTestCreateAndFillBuffer(kWriteSize, false);
-
-  std::string key_prefix("prefix");
-  for (int i = 0; i < kWriteEntryCount; ++i) {
-    AddDelay();
-    disk_cache::Entry* entry = nullptr;
-    ASSERT_THAT(CreateEntry(key_prefix + base::NumberToString(i), &entry),
-                IsOk());
-    disk_cache::ScopedEntryPtr entry_closer(entry);
-    EXPECT_EQ(kWriteSize,
-              WriteData(entry, 1, 0, buffer.get(), kWriteSize, false));
-  }
+  WriteEntrySequence(kWriteEntryCount, kWriteSize, "prefix");
 
   int size = CalculateSizeOfAllEntries();
   EXPECT_GT(kMaxSize, size);
@@ -3666,15 +3743,17 @@ TEST_F(DiskCacheTest, MultipleInstances) {
 // Test the six regions of the curve that determines the max cache size.
 TEST_F(DiskCacheTest, AutomaticMaxSize) {
   using disk_cache::kDefaultCacheSize;
-  const int64_t large_size = kDefaultCacheSize;
+  const base::ByteSize large_size = kDefaultCacheSize;
 
   // Region 1: expected = available * 0.8
-  EXPECT_EQ((kDefaultCacheSize - 1) * 8 / 10,
-            disk_cache::PreferredCacheSize(large_size - 1));
+  EXPECT_EQ(
+      (kDefaultCacheSize - base::ByteSizeDelta(1)) * 8 / 10,
+      disk_cache::PreferredCacheSize(large_size - base::ByteSizeDelta(1)));
   EXPECT_EQ(kDefaultCacheSize * 8 / 10,
             disk_cache::PreferredCacheSize(large_size));
-  EXPECT_EQ(kDefaultCacheSize - 1,
-            disk_cache::PreferredCacheSize(large_size * 10 / 8 - 1));
+  EXPECT_EQ(kDefaultCacheSize - base::ByteSizeDelta(1),
+            disk_cache::PreferredCacheSize(large_size * 10 / 8 -
+                                           base::ByteSizeDelta(1)));
 
   // Region 2: expected = default_size
   EXPECT_EQ(kDefaultCacheSize,
@@ -3686,7 +3765,8 @@ TEST_F(DiskCacheTest, AutomaticMaxSize) {
     // true, the value obtained here is scaled with:
     // min(0.2 * available space, internal size * 4), which evaluates to
     // 0.2 * available space.
-    const int64_t available_space = large_size * 10 - 1;
+    const base::ByteSize available_space =
+        large_size * 10 - base::ByteSizeDelta(1);
     EXPECT_EQ(
         kHTTPCacheSizeIsIncreased ? available_space / 5 : kDefaultCacheSize,
         disk_cache::PreferredCacheSize(available_space));
@@ -3697,7 +3777,7 @@ TEST_F(DiskCacheTest, AutomaticMaxSize) {
     // With `kHTTPCacheSizeIsIncreased`, the value is adjusted with
     // min(0.2 * available space, internal size * 4), which evaluates to
     // 0.2 * available space.
-    const int64_t available_space = large_size * 10;
+    const base::ByteSize available_space = large_size * 10;
     EXPECT_EQ(
         kHTTPCacheSizeIsIncreased ? available_space / 5 : kDefaultCacheSize,
         disk_cache::PreferredCacheSize(available_space));
@@ -3706,7 +3786,8 @@ TEST_F(DiskCacheTest, AutomaticMaxSize) {
     // With `kHTTPCacheSizeIsIncreased`, the value is adjusted with
     // min(0.2 * available space, internal size * 4), which evaluates to
     // 0.2 * available space.
-    const int64_t available_space = large_size * 25 - 1;
+    const base::ByteSize available_space =
+        large_size * 25 - base::ByteSizeDelta(1);
     EXPECT_EQ(
         kHTTPCacheSizeIsIncreased ? available_space / 5 : available_space / 10,
         disk_cache::PreferredCacheSize(available_space));
@@ -3717,7 +3798,7 @@ TEST_F(DiskCacheTest, AutomaticMaxSize) {
     // With `kHTTPCacheSizeIsIncreased`, the value is adjusted with
     // min(0.2 * available space, internal size * 4), which evaluates to
     // 0.2 * available space.
-    const int64_t available_space = large_size * 25;
+    const base::ByteSize available_space = large_size * 25;
     EXPECT_EQ(kHTTPCacheSizeIsIncreased ? available_space / 5
                                         : kDefaultCacheSize * 25 / 10,
               disk_cache::PreferredCacheSize(available_space));
@@ -3726,7 +3807,8 @@ TEST_F(DiskCacheTest, AutomaticMaxSize) {
     // With `kHTTPCacheSizeIsIncreased`, the value is adjusted with
     // min(0.2 * available space, internal size * 4), which evaluates to
     // internal size * 4 (internal size is kDefaultCacheSize * 2.5).
-    const int64_t available_space = large_size * 100 - 1;
+    const base::ByteSize available_space =
+        large_size * 100 - base::ByteSizeDelta(1);
     EXPECT_EQ(kHTTPCacheSizeIsIncreased ? kDefaultCacheSize * 10
                                         : kDefaultCacheSize * 25 / 10,
               disk_cache::PreferredCacheSize(available_space));
@@ -3735,7 +3817,7 @@ TEST_F(DiskCacheTest, AutomaticMaxSize) {
     // With `kHTTPCacheSizeIsIncreased`, the value is adjusted with
     // min(0.2 * available space, internal size * 4), which evaluates to
     // internal size * 4 (internal size is kDefaultCacheSize * 2.5).
-    const int64_t available_space = large_size * 100;
+    const base::ByteSize available_space = large_size * 100;
     EXPECT_EQ(kHTTPCacheSizeIsIncreased ? kDefaultCacheSize * 10
                                         : kDefaultCacheSize * 25 / 10,
               disk_cache::PreferredCacheSize(available_space));
@@ -3744,7 +3826,8 @@ TEST_F(DiskCacheTest, AutomaticMaxSize) {
     // With `kHTTPCacheSizeIsIncreased`, the value is adjusted with
     // min(0.2 * available space, internal size * 4), which evaluates to
     // internal size * 4 (internal size is kDefaultCacheSize * 2.5).
-    const int64_t available_space = large_size * 250 - 1;
+    const base::ByteSize available_space =
+        large_size * 250 - base::ByteSizeDelta(1);
     EXPECT_EQ(kHTTPCacheSizeIsIncreased ? kDefaultCacheSize * 10
                                         : kDefaultCacheSize * 25 / 10,
               disk_cache::PreferredCacheSize(available_space));
@@ -3753,22 +3836,24 @@ TEST_F(DiskCacheTest, AutomaticMaxSize) {
     // With `kHTTPCacheSizeIsIncreased`, the value is adjusted with
     // min(0.2 * available space, internal size * 4), which evaluates to
     // internal size * 4 (internal size is kDefaultCacheSize * 2.5).
-    const int64_t available_space = large_size * 250;
+    const base::ByteSize available_space = large_size * 250;
     EXPECT_EQ(kHTTPCacheSizeIsIncreased ? kDefaultCacheSize * 10
                                         : kDefaultCacheSize * 25 / 10,
               disk_cache::PreferredCacheSize(available_space));
   }
 
   // Region 5: expected = available * 0.1
-  int64_t largest_size = kDefaultCacheSize * 4;
+  base::ByteSize largest_size = kDefaultCacheSize * 4;
   {
     // With `kHTTPCacheSizeIsIncreased`, the value is adjusted with
     // min(0.2 * available space, internal size * 4), which evaluates to
     // internal size * 4 (internal size is available_space - 1).
-    const int64_t available_space = largest_size * 100 - 1;
-    EXPECT_EQ(
-        kHTTPCacheSizeIsIncreased ? 4 * (largest_size - 1) : largest_size - 1,
-        disk_cache::PreferredCacheSize(available_space));
+    const base::ByteSize available_space =
+        largest_size * 100 - base::ByteSizeDelta(1);
+    EXPECT_EQ(kHTTPCacheSizeIsIncreased
+                  ? 4 * (largest_size - base::ByteSizeDelta(1))
+                  : largest_size - base::ByteSizeDelta(1),
+              disk_cache::PreferredCacheSize(available_space));
   }
 
   // Region 6: expected = largest possible size
@@ -3776,7 +3861,7 @@ TEST_F(DiskCacheTest, AutomaticMaxSize) {
     // With `kHTTPCacheSizeIsIncreased`, the value is adjusted with
     // min(0.2 * available space, internal size * 4), which evaluates to
     // internal size * 4 (internal size is available_space).
-    const int64_t available_space = largest_size * 100;
+    const base::ByteSize available_space = largest_size * 100;
     EXPECT_EQ(kHTTPCacheSizeIsIncreased ? largest_size * 4 : largest_size,
               disk_cache::PreferredCacheSize(available_space));
   }
@@ -3784,7 +3869,7 @@ TEST_F(DiskCacheTest, AutomaticMaxSize) {
     // With `kHTTPCacheSizeIsIncreased`, the value is adjusted with
     // min(0.2 * available space, internal size * 4), which evaluates to
     // internal size * 4 (internal size is available_space).
-    const int64_t available_space = largest_size * 10000;
+    const base::ByteSize available_space = largest_size * 10000;
     EXPECT_EQ(kHTTPCacheSizeIsIncreased ? largest_size * 4 : largest_size,
               disk_cache::PreferredCacheSize(available_space));
   }
@@ -4176,8 +4261,7 @@ TEST_F(DiskCacheBackendTest, SimpleCacheEnumerationDestruction) {
 }
 
 // Verify that tasks run in priority order when the experiment is enabled.
-// Test has races, disabling until fixed: https://crbug.com/853283
-TEST_F(DiskCacheBackendTest, DISABLED_SimpleCachePrioritizedEntryOrder) {
+TEST_F(DiskCacheBackendTest, SimpleCachePrioritizedEntryOrder) {
   base::test::ScopedFeatureList scoped_feature_list;
   SetBackendToTest(BackendToTest::kSimple);
   InitCache();
@@ -4187,7 +4271,8 @@ TEST_F(DiskCacheBackendTest, DISABLED_SimpleCachePrioritizedEntryOrder) {
   disk_cache::SimpleBackendImpl* simple_cache =
       static_cast<disk_cache::SimpleBackendImpl*>(cache_.get());
   auto task_runner = base::ThreadPool::CreateSequencedTaskRunner(
-      {base::TaskPriority::USER_VISIBLE, base::MayBlock()});
+      {base::TaskPriority::USER_VISIBLE, base::MayBlock(),
+       base::WithBaseSyncPrimitives()});
   simple_cache->SetTaskRunnerForTesting(task_runner);
 
   // Create three entries. Priority order is 3, 1, 2 because 3 has the highest
@@ -4211,13 +4296,16 @@ TEST_F(DiskCacheBackendTest, DISABLED_SimpleCachePrioritizedEntryOrder) {
   EXPECT_EQ(kSize, WriteData(entry2, 2, 0, buf1.get(), kSize, true));
   EXPECT_EQ(kSize, WriteData(entry3, 2, 0, buf1.get(), kSize, true));
 
-  // Wait until the task_runner's queue is empty (WriteData might have
-  // optimistically returned synchronously but still had some tasks to run in
-  // the worker pool.
-  base::RunLoop run_loop;
-  task_runner->PostTaskAndReply(FROM_HERE, base::DoNothing(),
-                                run_loop.QuitClosure());
-  run_loop.Run();
+  // Wait until both the optimistic CreateEntry tasks and the subsequent
+  // WriteData tasks (which are posted to `task_runner` from the main-thread
+  // CreationOperationComplete replies) and their WriteOperationComplete replies
+  // have all completed so all entries are in STATE_READY.
+  for (int i = 0; i < 3; ++i) {
+    base::RunLoop run_loop;
+    task_runner->PostTaskAndReply(FROM_HERE, base::DoNothing(),
+                                  run_loop.QuitClosure());
+    run_loop.Run();
+  }
 
   std::vector<int> finished_read_order;
   auto finished_callback = [](std::vector<int>* finished_read_order,
@@ -4231,6 +4319,15 @@ TEST_F(DiskCacheBackendTest, DISABLED_SimpleCachePrioritizedEntryOrder) {
   auto read_buf1 = base::MakeRefCounted<net::IOBufferWithSize>(kSize);
   auto read_buf2 = base::MakeRefCounted<net::IOBufferWithSize>(kSize);
   auto read_buf3 = base::MakeRefCounted<net::IOBufferWithSize>(kSize);
+
+  // Block `task_runner` while queueing the three ReadData calls so
+  // `task_runner` cannot start executing the first read before the remaining
+  // reads are enqueued in `prioritized_task_runner_`.
+  base::WaitableEvent block_worker;
+  task_runner->PostTask(
+      FROM_HERE,
+      base::BindOnce([](base::WaitableEvent* event) { event->Wait(); },
+                     base::Unretained(&block_worker)));
 
   // Read from the entries in order 2, 3, 1. They should be reprioritized to
   // 3, 1, 2.
@@ -4247,6 +4344,7 @@ TEST_F(DiskCacheBackendTest, DISABLED_SimpleCachePrioritizedEntryOrder) {
                                   base::OnceClosure()));
   EXPECT_EQ(0u, finished_read_order.size());
 
+  block_worker.Signal();
   read_run_loop.Run();
   EXPECT_EQ((std::vector<int>{3, 1, 2}), finished_read_order);
   entry1->Close();
@@ -4338,12 +4436,12 @@ TEST_F(DiskCacheBackendTest, MAYBE_SimpleCacheNegMaxSize) {
   EXPECT_NE(simple_cache_impl_->index()->max_size(),
             std::numeric_limits<uint64_t>::max());
 
-  int max_default_size =
-      4 * disk_cache::PreferredCacheSize(std::numeric_limits<int32_t>::max());
+  base::ByteSize max_default_size =
+      4 * disk_cache::PreferredCacheSize(
+              base::ByteSize(std::numeric_limits<int32_t>::max()));
 
-  ASSERT_GE(max_default_size, 0);
   EXPECT_LT(simple_cache_impl_->index()->max_size(),
-            static_cast<unsigned>(max_default_size));
+            max_default_size.InBytes());
 
   uint64_t max_size_without_scaling = simple_cache_impl_->index()->max_size();
   uint64_t max_file_size_without_scaling = simple_cache_impl_->MaxFileSize();
@@ -4784,6 +4882,14 @@ TEST_F(DiskCacheBackendTest, EmptyCorruptSimpleCacheRecovery) {
   EXPECT_THAT(rv.net_error, IsOk());
 }
 
+// TODO(crbug.com/41451310): Fix memory leaks in tests and re-enable on LSAN.
+#ifdef LEAK_SANITIZER
+#define MAYBE_NonEmptyCorruptSimpleCacheDoesNotRecover \
+  DISABLED_NonEmptyCorruptSimpleCacheDoesNotRecover
+#else
+#define MAYBE_NonEmptyCorruptSimpleCacheDoesNotRecover \
+  NonEmptyCorruptSimpleCacheDoesNotRecover
+#endif
 TEST_F(DiskCacheBackendTest, MAYBE_NonEmptyCorruptSimpleCacheDoesNotRecover) {
   SetBackendToTest(BackendToTest::kSimple);
   BackendOpenOrCreateEntry();
@@ -5964,6 +6070,172 @@ TEST_P(DiskCacheGenericBackendTest, BackendDoomNonExistentEntry) {
   }
 }
 
+TEST_P(DiskCacheGenericBackendTest, BackendOnlineQuotaIncrease) {
+  constexpr int kWriteSize = 10 * 1024;
+  constexpr int kWriteEntryCount = 20;
+  constexpr int kInitialQuota = 10 * kWriteSize;
+  constexpr int kIncreasedQuota = 20 * kWriteSize;
+  SetMaxSize(kInitialQuota);
+  InitCache();
+
+  WriteEntrySequence(kWriteEntryCount, kWriteSize, "");
+
+  int size_before_increase = CalculateSizeOfAllEntries();
+
+  cache_->SetMaxBytes(base::ByteSize(kIncreasedQuota));
+  FlushQueueForTest();
+
+  if (backend_to_test() == BackendToTest::kBlockfile) {
+    // Blockfile backend does not implement online quota updates.
+    // But, at the very least, it should not crash if SetMaxBytes is called.
+    return;
+  }
+
+  EXPECT_EQ(base::ByteSize(kIncreasedQuota), cache_->GetMaxBytesForTesting());
+
+  WriteEntrySequence(kWriteEntryCount, kWriteSize, "");
+
+  int size_after_increase = CalculateSizeOfAllEntries();
+  EXPECT_GT(size_before_increase, 0);
+  EXPECT_LE(size_before_increase, kInitialQuota);
+  EXPECT_LE(size_after_increase, kIncreasedQuota);
+  EXPECT_GT(size_after_increase, 0);
+  EXPECT_GT(size_after_increase, kInitialQuota);
+  EXPECT_GT(size_after_increase, size_before_increase);
+}
+
+TEST_P(DiskCacheGenericBackendTest, BackendOnlineQuotaDecrease) {
+  constexpr int kWriteSize = 10 * 1024;
+  constexpr int kWriteEntryCount = 20;
+  constexpr int kInitialQuota = 20 * kWriteSize;
+  constexpr int kDecreasedQuota = 10 * kWriteSize;
+  SetMaxSize(kInitialQuota);
+  InitCache();
+
+  WriteEntrySequence(kWriteEntryCount, kWriteSize, "");
+
+  int size_before_decrease = CalculateSizeOfAllEntries();
+
+  cache_->SetMaxBytes(base::ByteSize(kDecreasedQuota));
+  FlushQueueForTest();
+
+  if (backend_to_test() == BackendToTest::kBlockfile) {
+    // Blockfile backend does not implement online quota updates.
+    // But, at the very least, it should not crash if SetMaxBytes is called.
+    return;
+  }
+
+  EXPECT_EQ(base::ByteSize(kDecreasedQuota), cache_->GetMaxBytesForTesting());
+
+  WriteEntrySequence(kWriteEntryCount, kWriteSize, "");
+
+  int size_after_decrease = CalculateSizeOfAllEntries();
+  EXPECT_GT(size_before_decrease, kDecreasedQuota);
+  EXPECT_LE(size_before_decrease, kInitialQuota);
+  EXPECT_GT(size_after_decrease, 0);
+  EXPECT_LE(size_after_decrease, kDecreasedQuota);
+  EXPECT_LT(size_after_decrease, size_before_decrease);
+}
+
+TEST_P(DiskCacheGenericBackendTest, BackendOnlineSetQuotaToZero) {
+  constexpr int kInitialQuota = 1024;
+  SetMaxSize(kInitialQuota);
+  InitCache();
+
+  cache_->SetMaxBytes(base::ByteSize(0));
+  FlushQueueForTest();
+
+  if (backend_to_test() == BackendToTest::kBlockfile) {
+    // Blockfile backend does not implement online quota updates.
+    // But, at the very least, it should not crash if SetMaxBytes is called.
+    return;
+  }
+
+  EXPECT_EQ(cache_->GetMaxBytesForTesting(), base::ByteSize(0));
+}
+
+TEST_P(DiskCacheGenericBackendTest, DeleteBackendWithMassDoom) {
+  if (backend_to_test() == BackendToTest::kMemory) {
+    // Uninteresting w/memory since the delete is synchronous.
+    return;
+  }
+
+  SetCacheType(net::APP_CACHE);  // no optimistic ops.
+
+  InitCache();
+  for (int i = 0; i < 100; ++i) {
+    disk_cache::Entry* entry = nullptr;
+    ASSERT_THAT(CreateEntry(base::NumberToString(i), &entry), IsOk());
+    entry->Close();
+  }
+  // Get closes to actually close.
+  FlushQueueForTest();
+  net::TestCompletionCallback cb;
+
+  // Kick off a doom.
+  int rv = cache_->DoomAllEntries(cb.callback());
+  EXPECT_EQ(net::ERR_IO_PENDING, rv);
+  // We need to go to event loop since DoomAllEntries in Simple has async index
+  // readiness hop, but we don't want to flush all the threads.
+  base::RunLoop().RunUntilIdle();
+
+  base::RunLoop run_loop;
+
+  // Try to open a couple of entries, and delete it in the first callback that
+  // gets invoked. The second open should be safe since we don't go to event
+  // loop between the calls, so the callback can't be delivered yet. Also only
+  // one of the callbacks should be invoked per the cancellation semantics.
+  EntryResult result0 = cache_->OpenEntry(
+      "0", net::HIGHEST, base::BindLambdaForTesting([&](EntryResult result) {
+        EXPECT_EQ(net::ERR_FAILED, result.net_error());
+        TakeCache();
+        run_loop.Quit();
+      }));
+  if (result0.net_error() == net::ERR_FAILED) {
+    // If the delete finished already to the point the open fails synchronously,
+    // we can't really test anything, so don't proceed.
+    return;
+  }
+  EXPECT_EQ(result0.net_error(), net::ERR_IO_PENDING);
+
+  EntryResult result1 = cache_->OpenEntry(
+      "1", net::HIGHEST, base::BindLambdaForTesting([&](EntryResult result) {
+        EXPECT_EQ(net::ERR_FAILED, result.net_error());
+        TakeCache();
+        run_loop.Quit();
+      }));
+  if (result1.net_error() == net::ERR_FAILED) {
+    // If the delete finished already to the point the open fails synchronously,
+    // we can't really test anything, so don't proceed.
+    return;
+  }
+  EXPECT_EQ(result1.net_error(), net::ERR_IO_PENDING);
+
+  EXPECT_EQ(net::OK, cb.GetResult(rv));
+  run_loop.Run();
+}
+
+#if BUILDFLAG(ENABLE_DISK_CACHE_SQL_BACKEND)
+TEST_P(DiskCacheGenericBackendTest, SharedCacheNotSupported) {
+  InitCache();
+  // SqlBackendImpl is tested in sql_backend_impl_unittest.cc.
+  if (backend_to_test_ == BackendToTest::kSql) {
+    return;
+  }
+  EXPECT_FALSE(cache_->SupportsSharedCache());
+
+  EXPECT_NOTREACHED_DEATH(cache_->RegisterSharedCacheClientRemote(
+      net::NetworkIsolationKey(), nullptr));
+
+  EXPECT_NOTREACHED_DEATH(cache_->OnEntryEligibleForSharedCache(
+      "key", GURL("https://example.com"),
+      std::make_unique<net::HttpResponseInfo>(), net::NetworkIsolationKey()));
+
+  EXPECT_NOTREACHED_DEATH(cache_->ProcessAllSharedCacheEligibleEntriesForTest(
+      base::ScopedClosureRunner()));
+}
+#endif  // BUILDFLAG(ENABLE_DISK_CACHE_SQL_BACKEND)
+
 INSTANTIATE_TEST_SUITE_P(
     /* no name */,
     DiskCacheGenericBackendTest,
@@ -5992,3 +6264,108 @@ TEST_F(DiskCacheTest, TimeToInitDiskCache) {
   histogram_tester.ExpectTotalCount("HttpCache.TimeToInitDiskCache", 1);
 }
 #endif  // !BUILDFLAG(IS_FUCHSIA)
+
+#if BUILDFLAG(IS_POSIX) && !BUILDFLAG(IS_ANDROID) && !BUILDFLAG(IS_FUCHSIA)
+TEST_F(DiskCacheBackendTest, RestartCacheStaysDisabledOnCleanupFailure) {
+  DisableIntegrityCheck();
+  ASSERT_TRUE(CopyTestCache("bad_rankings"));
+  DisableFirstCleanup();
+  InitCache();
+
+  disk_cache::Entry* entry1 = nullptr;
+  disk_cache::Entry* entry2 = nullptr;
+  std::unique_ptr<TestIterator> iter = CreateIterator();
+  ASSERT_THAT(iter->OpenNextEntry(&entry1), IsOk());
+
+  base::ScopedTempDir external_dir;
+  ASSERT_TRUE(external_dir.CreateUniqueTempDir());
+  const base::FilePath sample_file =
+      external_dir.GetPath().AppendASCII("sample_data.txt");
+  ASSERT_TRUE(base::WriteFile(sample_file, "sample_data"));
+
+  const base::FilePath parent_dir = cache_path_.DirName();
+  const base::FilePath moved_cache = parent_dir.AppendASCII("moved_cache");
+  ASSERT_TRUE(base::ReplaceFile(cache_path_, moved_cache, /*error=*/nullptr));
+  ASSERT_TRUE(base::CreateSymbolicLink(external_dir.GetPath(), cache_path_));
+
+  // Trigger a restart after closing the last open entry.
+  EXPECT_NE(net::OK, iter->OpenNextEntry(&entry2));
+  entry1->Close();
+  FlushQueueForTest();
+  FlushQueueForTest();
+  RunUntilIdle();
+
+  EXPECT_FALSE(base::PathExists(parent_dir.AppendASCII("old_cache_000")));
+  int external_entry_count = 0;
+  base::FileEnumerator ext_enum(external_dir.GetPath(), /*recursive=*/false,
+                                base::FileEnumerator::FILES |
+                                    base::FileEnumerator::DIRECTORIES |
+                                    base::FileEnumerator::SHOW_SYM_LINKS);
+  for (base::FilePath p = ext_enum.Next(); !p.empty(); p = ext_enum.Next()) {
+    EXPECT_EQ(p, sample_file);
+    ++external_entry_count;
+  }
+  EXPECT_EQ(1, external_entry_count);
+
+  std::string contents;
+  ASSERT_TRUE(base::ReadFileToString(sample_file, &contents));
+  EXPECT_EQ("sample_data", contents);
+
+  // Subsequent operations should fail cleanly without crashing.
+  disk_cache::Entry* third_entry = nullptr;
+  EXPECT_NE(net::OK, CreateEntry("third_entry", &third_entry));
+  if (third_entry) {
+    third_entry->Close();
+  }
+  EXPECT_NE(net::OK, DoomAllEntries());
+  FlushQueueForTest();
+  RunUntilIdle();
+
+  ResetCaches();
+  RunUntilIdle();
+  ASSERT_TRUE(base::DeletePathRecursively(cache_path_));
+  ASSERT_TRUE(base::CreateDirectory(cache_path_));
+}
+
+TEST_F(DiskCacheBackendTest, DoomAllEntriesStaysDisabledOnCleanupFailure) {
+  DisableIntegrityCheck();
+  InitCache();
+
+  disk_cache::Entry* entry = nullptr;
+  ASSERT_THAT(CreateEntry("first_entry", &entry), IsOk());
+  entry->Close();
+  FlushQueueForTest();
+
+  base::ScopedTempDir external_dir;
+  ASSERT_TRUE(external_dir.CreateUniqueTempDir());
+  const base::FilePath sample_file =
+      external_dir.GetPath().AppendASCII("sample_data.txt");
+  ASSERT_TRUE(base::WriteFile(sample_file, "sample_data"));
+
+  const base::FilePath moved_cache =
+      cache_path_.DirName().AppendASCII("moved_cache");
+  ASSERT_TRUE(base::ReplaceFile(cache_path_, moved_cache, /*error=*/nullptr));
+  ASSERT_TRUE(base::CreateSymbolicLink(external_dir.GetPath(), cache_path_));
+
+  EXPECT_NE(net::OK, DoomAllEntries());
+  FlushQueueForTest();
+  RunUntilIdle();
+
+  std::string contents;
+  ASSERT_TRUE(base::ReadFileToString(sample_file, &contents));
+  EXPECT_EQ("sample_data", contents);
+  EXPECT_FALSE(base::PathExists(external_dir.GetPath().AppendASCII("index")));
+  EXPECT_FALSE(base::PathExists(external_dir.GetPath().AppendASCII("data_0")));
+
+  EXPECT_NE(net::OK, CreateEntry("after_doom", &entry));
+  if (entry) {
+    entry->Close();
+  }
+
+  ResetCaches();
+  RunUntilIdle();
+  ASSERT_TRUE(base::DeletePathRecursively(cache_path_));
+  ASSERT_TRUE(base::CreateDirectory(cache_path_));
+}
+#endif  // BUILDFLAG(IS_POSIX) && !BUILDFLAG(IS_ANDROID) &&
+        // !BUILDFLAG(IS_FUCHSIA)

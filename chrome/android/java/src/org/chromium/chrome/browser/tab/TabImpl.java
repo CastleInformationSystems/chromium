@@ -15,36 +15,47 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.SystemClock;
 import android.text.TextUtils;
+import android.util.LongSparseArray;
 import android.util.SparseArray;
 import android.view.View;
 import android.view.View.OnAttachStateChangeListener;
 import android.view.ViewStructure;
 import android.view.accessibility.AccessibilityEvent;
+import android.view.accessibility.AccessibilityNodeProvider;
 import android.view.autofill.AutofillManager;
 import android.view.autofill.AutofillValue;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputConnection;
 
 import androidx.annotation.ColorInt;
 import androidx.annotation.IntDef;
 import androidx.annotation.VisibleForTesting;
 
 import org.jni_zero.CalledByNative;
+import org.jni_zero.CalledByNativeForTesting;
 import org.jni_zero.JniType;
 import org.jni_zero.NativeMethods;
 
+import org.chromium.base.ActivityState;
+import org.chromium.base.ApplicationStatus;
+import org.chromium.base.ApplicationStatus.ActivityStateListener;
 import org.chromium.base.Callback;
 import org.chromium.base.ContextUtils;
 import org.chromium.base.Log;
 import org.chromium.base.ObserverList;
-import org.chromium.base.ObserverList.RewindableIterator;
 import org.chromium.base.ResettersForTesting;
 import org.chromium.base.ThreadUtils;
 import org.chromium.base.Token;
 import org.chromium.base.TraceEvent;
+import org.chromium.base.TriState;
+import org.chromium.base.TriStateUtils;
 import org.chromium.base.UserDataHost;
 import org.chromium.base.metrics.RecordHistogram;
 import org.chromium.base.metrics.RecordUserAction;
 import org.chromium.base.process_launcher.ScopedServiceBindingBatch;
 import org.chromium.base.supplier.NonNullObservableSupplier;
+import org.chromium.base.supplier.ObservableSuppliers;
+import org.chromium.base.supplier.SettableNonNullObservableSupplier;
 import org.chromium.base.version_info.VersionInfo;
 import org.chromium.build.annotations.EnsuresNonNullIf;
 import org.chromium.build.annotations.Initializer;
@@ -53,16 +64,15 @@ import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.R;
 import org.chromium.chrome.browser.ActivityUtils;
 import org.chromium.chrome.browser.WarmupManager;
-import org.chromium.chrome.browser.app.ChromeActivity;
 import org.chromium.chrome.browser.app.tabwindow.TabWindowManagerSingleton;
 import org.chromium.chrome.browser.compositor.CompositorViewHolder;
-import org.chromium.chrome.browser.compositor.overlays.strip.StripLayoutUtils;
+import org.chromium.chrome.browser.compositor.CompositorViewHolderSupplier;
 import org.chromium.chrome.browser.content.ContentUtils;
 import org.chromium.chrome.browser.content.WebContentsFactory;
 import org.chromium.chrome.browser.desktop_site.DesktopSiteUtils;
-import org.chromium.chrome.browser.flags.ActivityType;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
 import org.chromium.chrome.browser.native_page.NativePageAssassin;
+import org.chromium.chrome.browser.native_page.NativePageFactory;
 import org.chromium.chrome.browser.night_mode.NightModeUtils;
 import org.chromium.chrome.browser.offlinepages.OfflinePageUtils;
 import org.chromium.chrome.browser.paint_preview.StartupPaintPreviewHelper;
@@ -70,41 +80,53 @@ import org.chromium.chrome.browser.pdf.PdfInfo;
 import org.chromium.chrome.browser.pdf.PdfUtils;
 import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.rlz.RevenueStats;
+import org.chromium.chrome.browser.selection.CompositeSelectionActionMenuDelegate;
+import org.chromium.chrome.browser.selection.TextSelectionActionMenuDelegate;
+import org.chromium.chrome.browser.settings.SettingsInTab;
+import org.chromium.chrome.browser.settings.SettingsNavigationFactory;
+import org.chromium.chrome.browser.tab.Tab.LoadUrlResult;
+import org.chromium.chrome.browser.tab.Tab.SelectionStateSupplier;
+import org.chromium.chrome.browser.tab.Tab.TabLoadStatus;
 import org.chromium.chrome.browser.tabmodel.TabClosureParams;
 import org.chromium.chrome.browser.tabmodel.TabModel;
+import org.chromium.chrome.browser.tabmodel.TabModelType;
 import org.chromium.chrome.browser.tabwindow.TabWindowManager;
+import org.chromium.chrome.browser.ui.native_page.BeforeUnloadCallback;
 import org.chromium.chrome.browser.ui.native_page.FrozenNativePage;
 import org.chromium.chrome.browser.ui.native_page.NativePage;
 import org.chromium.chrome.browser.ui.native_page.NativePage.SmoothTransitionDelegate;
-import org.chromium.chrome.browser.url_constants.UrlConstantResolver;
 import org.chromium.chrome.browser.url_constants.UrlConstantResolverFactory;
 import org.chromium.components.autofill.AutofillManagerWrapper;
 import org.chromium.components.autofill.AutofillProvider;
 import org.chromium.components.autofill.AutofillProviderUMA;
 import org.chromium.components.autofill.AutofillSelectionActionMenuDelegate;
 import org.chromium.components.autofill.AutofillSelectionMenuItemHelper;
-import org.chromium.components.dom_distiller.core.DomDistillerUrlUtils;
 import org.chromium.components.embedder_support.contextmenu.ContextMenuPopulatorFactory;
 import org.chromium.components.embedder_support.util.UrlConstants;
 import org.chromium.components.embedder_support.view.ContentView;
 import org.chromium.components.embedder_support.virtual_structure.PageContentProtoViewStructureBuilder;
+import org.chromium.components.prefs.PrefChangeRegistrar;
 import org.chromium.components.prefs.PrefService;
 import org.chromium.components.security_state.ConnectionSecurityLevel;
 import org.chromium.components.security_state.SecurityStateModel;
 import org.chromium.components.sensitive_content.SensitiveContentClient;
 import org.chromium.components.sensitive_content.SensitiveContentFeatures;
 import org.chromium.components.tabs.DetachReason;
+import org.chromium.components.tabs.TabAlert;
 import org.chromium.components.url_formatter.UrlFormatter;
 import org.chromium.components.user_prefs.UserPrefs;
-import org.chromium.content_public.browser.ChildProcessImportance;
+import org.chromium.components.web_distiller.core.WebDistillerUrlUtils;
 import org.chromium.content_public.browser.LoadUrlParams;
-import org.chromium.content_public.browser.NavigationHandle;
+import org.chromium.content_public.browser.NavigationResult;
 import org.chromium.content_public.browser.SelectionPopupController;
+import org.chromium.content_public.browser.ViewEventSink;
+import org.chromium.content_public.browser.ViewFocusChangeSuppression;
 import org.chromium.content_public.browser.Visibility;
 import org.chromium.content_public.browser.WebContents;
 import org.chromium.content_public.browser.WebContentsAccessibility;
 import org.chromium.content_public.browser.back_forward_transition.AnimationStage;
 import org.chromium.content_public.browser.navigation_controller.UserAgentOverrideOption;
+import org.chromium.ui.UiUtils;
 import org.chromium.ui.base.ImmutableWeakReference;
 import org.chromium.ui.base.PageTransition;
 import org.chromium.ui.base.ViewAndroidDelegate;
@@ -118,7 +140,6 @@ import java.lang.annotation.RetentionPolicy;
 import java.lang.annotation.Target;
 import java.lang.ref.WeakReference;
 import java.nio.ByteBuffer;
-import java.util.HashMap;
 import java.util.Map;
 import java.util.Objects;
 
@@ -133,14 +154,12 @@ class TabImpl implements Tab {
 
     // Map from native tab pointer to TabImpl to allow scaling of unlimited tab objects.
     // ScopedGlobalRef tables are finite.
-    private static final Map<Long, TabImpl> sTabMap = new HashMap<>();
+    private static final LongSparseArray<TabImpl> sTabMap = new LongSparseArray<>();
 
-    private static final String BACKGROUND_COLOR_CHANGE_PRE_OPTIMIZATION_HISTOGRAM =
-            "Android.Tab.BackgroundColorChange.PreOptimization";
-    private static final String BACKGROUND_COLOR_CHANGE_HISTOGRAM =
-            "Android.Tab.BackgroundColorChange";
     private static final String UMA_AUTOFILL_THIRD_PARTY_MODE_DISABLED_PROVIDER =
-            "Autofill.ThirdPartyModeDisabled.Provider";
+            "Autofill.ThirdPartyModeDisabled.Provider2";
+
+    private static boolean sLoggedAutofillProviderDoesntUseVirtualStructureMetric;
 
     /**
      * A pref from //components/autofill/core/common/autofill_prefs.h which allows the use of
@@ -151,6 +170,12 @@ class TabImpl implements Tab {
             "autofill.using_virtual_view_structure";
 
     private static final String PRODUCT_VERSION = VersionInfo.getProductVersion();
+
+    /**
+     * An Application {@link Context} configured with night mode disabled to avoid leaking an {@link
+     * Activity}.
+     */
+    private static @Nullable Context sThemedApplicationContext;
 
     // LINT.IfChange(DiscardReason)
 
@@ -170,32 +195,22 @@ class TabImpl implements Tab {
     /** Unique id of this tab (within its container). */
     private final int mId;
 
-    /** Whether the tab is archived. */
-    private final boolean mIsArchived;
-
-    // TODO(crbug.com/466371728): For debugging only. Remove after the bug is fixed.
-    private boolean mInitializedWithWindowAndroid;
-
     /** The Profile associated with this tab. */
     private final Profile mProfile;
 
-    /** The tab model this tab is currently attached to. */
+    /** Supplies the current (active) tab in the TabModel this tab is currently attached to. */
     private @Nullable LookAheadObservableSupplier<Tab> mCurrentTabSupplier;
 
     /** Whether or not this tab is a part of multi selection. */
     private @Nullable SelectionStateSupplier mSelectionStateSupplier;
-
-    /**
-     * An Application {@link Context}. Unlike {@link #mActivity}, this is the only one that is
-     * publicly exposed to help prevent leaking the {@link Activity}.
-     */
-    private final Context mThemedApplicationContext;
 
     /** Gives {@link Tab} a way to interact with the Android window. */
     private @Nullable WindowAndroid mWindowAndroid;
 
     /** The current native page (e.g. chrome-native://newtab), or {@code null} if there is none. */
     private @Nullable NativePage mNativePage;
+
+    private @Nullable ActivityStateListener mDetachedNativePageFreezeListener;
 
     /**
      * True after a native page has been hidden, before a new background color has been explicitly
@@ -207,8 +222,19 @@ class TabImpl implements Tab {
     /** {@link WebContents} showing the current page, or {@code null} if the tab is frozen. */
     private @Nullable WebContents mWebContents;
 
-    /** The parent view of the ContentView and the InfoBarContainer. */
+    private long mNavigationStartMs;
+
+    /** The ContentView of this tab. */
     private @Nullable ContentView mContentView;
+
+    /**
+     * Whether inflating the real {@link ContentView} is deferred (set via {@link
+     * TabBuilder#setContentViewDeferred}). While true, non-dormant tabs still create their
+     * WebContents in {@link #initialize}, but {@code mContentView} holds a lightweight {@link
+     * DeferredContentViewStub} instead of a real {@link ContentView}. The real view is inflated,
+     * and this is cleared, in {@link #inflateContentView()}.
+     */
+    private boolean mIsContentViewDeferred;
 
     /** The view provided by {@link TabViewManager} to be shown on top of Content view. */
     private @Nullable View mCustomView;
@@ -216,6 +242,9 @@ class TabImpl implements Tab {
     private @Nullable @ColorInt Integer mCustomViewBackgroundColor;
 
     @Nullable AutofillProvider mAutofillProvider;
+    private @Nullable PrefChangeRegistrar mPrefChangeRegistrar;
+
+    private @Nullable CompositeSelectionActionMenuDelegate mSelectionActionMenuDelegate;
 
     /**
      * The {@link TabViewManager} associated with this Tab that is responsible for managing custom
@@ -259,13 +288,6 @@ class TabImpl implements Tab {
     /** Called when the current window's occlusion changes. */
     private final Callback<Boolean> mOcclusionCallback = (v) -> updateWebContentsVisibility();
 
-    /**
-     * Importance of the WebContents currently attached to this tab. Note the key difference from
-     * |mIsHidden| is that a tab is hidden when the application is hidden, but the importance is not
-     * affected by this signal.
-     */
-    private @ChildProcessImportance int mImportance = ChildProcessImportance.NORMAL;
-
     /** Whether the renderer is currently unresponsive. */
     private boolean mIsRendererUnresponsive;
 
@@ -295,7 +317,12 @@ class TabImpl implements Tab {
 
     private final UserDataHost mUserDataHost = new UserDataHost();
 
+    private final SettableNonNullObservableSupplier<Boolean> mIsOffscreenRenderingSupplier =
+            ObservableSuppliers.createNonNull(false);
+
     private boolean mIsDestroyed;
+    private boolean mBypassBeforeUnload;
+    private boolean mFocusChangesSuppressed;
 
     private int mThemeColor;
     private int mWebContentBackgroundColor;
@@ -307,6 +334,7 @@ class TabImpl implements Tab {
     private @Nullable Token mTabGroupId;
     private boolean mTabHasSensitiveContent;
     private boolean mIsPinned;
+    private @TabAlert int mAlertState = TabAlert.NONE;
     private @MediaState int mMediaState;
     private @TabUserAgent int mUserAgent = TabUserAgent.DEFAULT;
 
@@ -320,6 +348,9 @@ class TabImpl implements Tab {
 
     /** Title of the ContentViews webpage. */
     private String mTitle = "";
+
+    /** Extra data for features restored from TabState. */
+    private @Nullable Map<String, String> mExtraData;
 
     /** URL of the page currently loading. Used as a fall-back in case tab restore fails. */
     private @Nullable GURL mUrl;
@@ -346,15 +377,16 @@ class TabImpl implements Tab {
 
     private @Nullable Callback<Boolean> mIsDraggingObserver;
 
-    private @Nullable Boolean mWasLastActive;
+    private @TriState int mWasLastActive;
 
     private final Callback<@Nullable Tab> mActiveTabObserver =
             (activeTab) -> {
                 boolean active = activeTab == this;
+                @TriState int activeState = TriStateUtils.from(active);
 
-                if (Objects.equals(mWasLastActive, active)) return;
+                if (mWasLastActive == activeState) return;
 
-                mWasLastActive = active;
+                mWasLastActive = activeState;
 
                 if (!active || mNativeTabAndroid == 0) return;
                 TabImplJni.get().sendDidActivateUpdate(mNativeTabAndroid);
@@ -362,7 +394,7 @@ class TabImpl implements Tab {
 
     private final Callback<@Nullable Tab> mActiveTabLookAheadObserver =
             (activeTab) -> {
-                if (mWasLastActive == null || !mWasLastActive || mNativeTabAndroid == 0) {
+                if (mWasLastActive != TriState.TRUE || mNativeTabAndroid == 0) {
                     return;
                 }
 
@@ -377,22 +409,6 @@ class TabImpl implements Tab {
      */
     private SensitiveContentClient.@Nullable Observer mSensitiveContentClientObserver;
 
-    /** Tracks the origin of a background color change. */
-    @IntDef({
-        BackgroundColorChangeOrigin.WEB_BACKGROUND_COLOR_CHANGE,
-        BackgroundColorChangeOrigin.CUSTOM_VIEW_SET,
-        BackgroundColorChangeOrigin.NATIVE_PAGE_SHOWN,
-        BackgroundColorChangeOrigin.BG_COLOR_UPDATE_AFTER_HIDING_NATIVE_PAGE
-    })
-    @Retention(RetentionPolicy.SOURCE)
-    public @interface BackgroundColorChangeOrigin {
-        int WEB_BACKGROUND_COLOR_CHANGE = 0;
-        int CUSTOM_VIEW_SET = 1;
-        int NATIVE_PAGE_SHOWN = 2;
-        int BG_COLOR_UPDATE_AFTER_HIDING_NATIVE_PAGE = 3;
-        int NUM_ENTRIES = 4;
-    }
-
     /**
      * Creates an instance of a {@link TabImpl}. Package-private. Use {@link TabBuilder} to create
      * an instance.
@@ -400,27 +416,12 @@ class TabImpl implements Tab {
      * @param id The id this tab should be identified with.
      * @param profile The profile associated with this Tab.
      * @param launchType Type indicating how this tab was launched.
-     * @param isArchived Whether the tab is archived.
      */
     @SuppressLint("HandlerLeak")
-    TabImpl(int id, Profile profile, @TabLaunchType int launchType, boolean isArchived) {
+    TabImpl(int id, Profile profile, @TabLaunchType int launchType) {
         mId = TabIdManager.getInstance().generateValidId(id);
         mProfile = profile;
         mRootId = mId;
-        mIsArchived = isArchived;
-
-        // Override the configuration for night mode to always stay in light mode until all UIs in
-        // Tab are inflated from activity context instead of application context. This is to
-        // avoid getting the wrong night mode state when application context inherits a system UI
-        // mode different from the UI mode we need.
-        // TODO(crbug.com/41445155): Remove this once Tab UIs are all inflated from
-        // activity.
-        mThemedApplicationContext =
-                NightModeUtils.wrapContextWithNightModeConfig(
-                        ContextUtils.getApplicationContext(),
-                        ActivityUtils.getThemeId(),
-                        /* nightMode= */ false);
-
         mLaunchType = launchType;
 
         mAttachStateChangeListener =
@@ -433,13 +434,17 @@ class TabImpl implements Tab {
 
                     @Override
                     public void onViewDetachedFromWindow(View view) {
-                        if (isNativePage() && assumeNonNull(getNativePage()).getView() == view) {
+                        NativePage nativePage = getNativePage();
+                        if (isNativePage()
+                                && nativePage != null
+                                && !nativePage.isFrozen()
+                                && nativePage.getView() == view) {
                             if (mNativePageSmoothTransitionDelegate != null) {
                                 mNativePageSmoothTransitionDelegate.cancel();
                                 mNativePageSmoothTransitionDelegate = null;
                             } else {
                                 // reset ntp view state.
-                                assumeNonNull(getView()).setAlpha(1f);
+                                view.setAlpha(1f);
                             }
                         }
                         mIsViewAttachedToWindow = false;
@@ -462,7 +467,7 @@ class TabImpl implements Tab {
     }
 
     @Override
-    public boolean hasObserver(TabObserver observer) {
+    public boolean hasObserverForTesting(TabObserver observer) {
         return mObservers.hasObserver(observer);
     }
 
@@ -482,11 +487,27 @@ class TabImpl implements Tab {
     }
 
     @Override
+    public @Nullable Map<String, String> getExtraData() {
+        return mExtraData;
+    }
+
+    @Override
+    public long getNavigationStartMs() {
+        return mNavigationStartMs;
+    }
+
+    void setNavigationStartMs(long navigationStartMs) {
+        mNavigationStartMs = navigationStartMs;
+    }
+
+    @Override
     public Context getContext() {
-        if (getWindowAndroid() == null) return mThemedApplicationContext;
+        if (getWindowAndroid() == null) {
+            return getThemedApplicationContext();
+        }
         Context context = getWindowAndroid().getContext().get();
         assumeNonNull(context);
-        return context == context.getApplicationContext() ? mThemedApplicationContext : context;
+        return context == context.getApplicationContext() ? getThemedApplicationContext() : context;
     }
 
     @Override
@@ -500,44 +521,131 @@ class TabImpl implements Tab {
         // Non-null delegate factory while being detached is not valid.
         assert !(window == null && tabDelegateFactory != null);
 
+        unregisterAndClearDetachedNativePageFreezeListener();
+
         if (window != null) {
-            // Firstly updating the delegates as the fullscreen state is now checked by the delegate
-            if (tabDelegateFactory != null) setDelegateFactory(tabDelegateFactory);
-
-            // Updating window as the WebContentsDelegate is now set and delegate can validate the
-            // full screen state.
-            updateWindowAndroid(window);
-
-            // Reload the NativePage (if any), since the old NativePage has a reference to the old
-            // activity.
-            if (isNativePage()) {
-                maybeShowNativePage(getUrl().getSpec(), true, PdfUtils.getPdfInfo(getNativePage()));
-            }
+            attachToWindow(window, tabDelegateFactory);
         } else {
-            updateIsDetachedFromActivity(window);
-
-            // Clear the current tab supplier during detachment/reparenting to indicate that the
-            // tab is not held by another tab model. For unclear reasons, removeTab() doesn't
-            // always get invoked on the previous tab model before the tab is attached to the new
-            // tab model (at least in tests).
-            clearCurrentTabSupplier(DetachReason.INSERT_INTO_OTHER_WINDOW);
-        }
-
-        // Notify the event to observers only when we do the reparenting task, not when we simply
-        // switch window in which case a new window is non-null but delegate is null.
-        boolean notify =
-                (window != null && tabDelegateFactory != null)
-                        || (window == null && tabDelegateFactory == null);
-        if (notify) {
-            for (TabObserver observer : mObservers) {
-                observer.onActivityAttachmentChanged(this, window);
-            }
+            detachFromWindow();
         }
 
         updateInteractableState();
     }
 
-    public void didChangeCloseSignalInterceptStatus() {
+    private void attachToWindow(
+            WindowAndroid window, @Nullable TabDelegateFactory tabDelegateFactory) {
+        // Set delegates before updateWindowAndroid() so the new WebContentsDelegate can validate
+        // fullscreen state when the window changes.
+        if (tabDelegateFactory != null) {
+            setDelegateFactory(tabDelegateFactory);
+        }
+
+        updateWindowAndroid(window);
+
+        // Reload or freeze the NativePage (if any), since the old NativePage holds a reference to
+        // the old Activity. If hidden, detach its view and freeze the native page to avoid eager
+        // instantiation of background native pages. Unfrozen PDF pages are exempted from freezing
+        // because freezing destroys the PdfPage and removes the ChromePdfViewerFragment from
+        // FragmentManager, losing unsaved annotations. Instead, reloading via
+        // maybeShowNativePage() allows the new PdfCoordinator to reclaim the restored fragment by
+        // tag and relocate misplaced fragment views before destroying the old page. Already-frozen
+        // PDF pages remain frozen.
+        if (isNativePage()) {
+            if (isHidden() && (!mNativePage.isPdf() || mNativePage.isFrozen())) {
+                detachAndFreezeNativePage();
+            } else {
+                detachNativePageView();
+                maybeShowNativePage(
+                        getUrl().getSpec(),
+                        /* forceReload= */ true,
+                        PdfUtils.getPdfInfo(getNativePage()));
+            }
+        }
+
+        // Notify observers only on a full re-attachment (reparenting), not on a window-only swap
+        // where tabDelegateFactory is null.
+        if (tabDelegateFactory != null) {
+            for (TabObserver observer : mObservers) {
+                observer.onActivityAttachmentChanged(this, window);
+            }
+        }
+    }
+
+    private void detachFromWindow() {
+        // Intentionally do NOT call updateWindowAndroid(null): mWindowAndroid is preserved while
+        // detached so callers of getWindowAndroid() do not crash with NullPointerException, while
+        // callers (e.g. ReparentingTask#detach()) clear webContents.setTopLevelNativeWindow(null).
+        updateIsDetachedFromActivity(/* window= */ null);
+        if (hasLiveNativePage()) {
+            Activity activity = getActivity(mWindowAndroid);
+            if (ChromeFeatureList.sDeferDetachedNativePageFreeze.isEnabled()
+                    && activity != null
+                    && ApplicationStatus.isInitialized()
+                    && ApplicationStatus.getStateForActivity(activity) < ActivityState.STOPPED
+                    && !isHidden()) {
+                // Defer freezing the NativePage until the old Activity is stopped. This prevents
+                // visual glitches (e.g. blank NTP or misdrawn ToolbarPhone) while the old Activity
+                // is still visible before being torn down or paused.
+                mDetachedNativePageFreezeListener =
+                        (listenerActivity, newState) -> {
+                            if (newState >= ActivityState.STOPPED) {
+                                unregisterAndClearDetachedNativePageFreezeListener();
+                                if (mIsDestroyed) return;
+                                if (mIsDetachedFromActivity && hasLiveNativePage()) {
+                                    freezeDetachedNativePage();
+                                }
+                            }
+                        };
+                ApplicationStatus.registerStateListenerForActivity(
+                        mDetachedNativePageFreezeListener, activity);
+            } else {
+                freezeDetachedNativePage();
+            }
+        }
+
+        // Clear the current tab supplier during detachment/reparenting to indicate that the
+        // tab is not held by another tab model. For unclear reasons, removeTab() doesn't
+        // always get invoked on the previous tab model before the tab is attached to the new
+        // tab model (at least in tests).
+        clearCurrentTabSupplier(DetachReason.INSERT_INTO_OTHER_WINDOW);
+
+        for (TabObserver observer : mObservers) {
+            observer.onActivityAttachmentChanged(this, /* window= */ null);
+        }
+    }
+
+    private void freezeDetachedNativePage() {
+        // Since mIsDetachedFromActivity is now true, getView() returns null while
+        // isNativePage() remains true. Update interactability first so NativePage
+        // observers (e.g. NtpFeedSurfaceLifecycleManager) can save UI state while the
+        // view hierarchy is still attached to the window.
+        // PDF pages are exempted from freezing because freezing destroys the PdfPage and
+        // loses unsaved annotations, but their view is still detached from the Activity.
+        // Notify observers afterwards so they observe the final NativePage state
+        // (e.g. ToolbarPhone must not keep NTP layout for a frozen NewTabPage) and
+        // CompositorViewHolder reclaims focus.
+        updateInteractableState();
+        NativePage nativePage = mNativePage;
+        if (nativePage != null && nativePage.isPdf()) {
+            detachNativePageView();
+        } else {
+            detachAndFreezeNativePage();
+        }
+        notifyContentChanged();
+    }
+
+    private void unregisterAndClearDetachedNativePageFreezeListener() {
+        if (mDetachedNativePageFreezeListener != null) {
+            ApplicationStatus.unregisterActivityStateListener(mDetachedNativePageFreezeListener);
+            mDetachedNativePageFreezeListener = null;
+        }
+    }
+
+    void setContentViewDeferred(boolean deferred) {
+        mIsContentViewDeferred = deferred;
+    }
+
+    void didChangeCloseSignalInterceptStatus() {
         for (TabObserver observer : mObservers) {
             observer.onDidChangeCloseSignalInterceptStatus();
         }
@@ -548,7 +656,7 @@ class TabImpl implements Tab {
         mCustomView = view;
         mCustomViewBackgroundColor = backgroundColor;
         notifyContentChanged();
-        onBackgroundColorChanged(BackgroundColorChangeOrigin.CUSTOM_VIEW_SET);
+        onBackgroundColorChanged();
     }
 
     @Override
@@ -560,7 +668,11 @@ class TabImpl implements Tab {
     public @Nullable View getView() {
         if (mCustomView != null) return mCustomView;
 
-        if (mNativePage != null && !mNativePage.isFrozen()) return mNativePage.getView();
+        if (mNativePage != null) {
+            return (mNativePage.isFrozen() || mIsDetachedFromActivity)
+                    ? null
+                    : mNativePage.getView();
+        }
 
         return mContentView;
     }
@@ -584,12 +696,11 @@ class TabImpl implements Tab {
         if (mPendingLoadParams != null) {
             return mUrl != null ? mUrl : new GURL(mPendingLoadParams.getUrl());
         }
-        GURL url = getWebContents() != null ? getWebContents().getVisibleUrl() : GURL.emptyGURL();
-
-        // If we have a ContentView, or a NativePage, or the url is not empty, we have a WebContents
-        // so cache the WebContent's url. If not use the cached version.
-        if (getWebContents() != null || isNativePage() || !url.getSpec().isEmpty()) {
-            mUrl = url;
+        WebContents webContents = getWebContents();
+        if (webContents != null) {
+            mUrl = webContents.getVisibleUrl();
+        } else if (isNativePage()) {
+            mUrl = GURL.emptyGURL();
         }
 
         return mUrl != null ? mUrl : GURL.emptyGURL();
@@ -597,7 +708,7 @@ class TabImpl implements Tab {
 
     @Override
     public GURL getOriginalUrl() {
-        return DomDistillerUrlUtils.getOriginalUrlFromDistillerUrl(getUrl());
+        return WebDistillerUrlUtils.getOriginalUrlFromDistillerUrl(getUrl());
     }
 
     @CalledByNative
@@ -607,8 +718,27 @@ class TabImpl implements Tab {
         return mTitle;
     }
 
-    Context getThemedApplicationContext() {
-        return mThemedApplicationContext;
+    /** Returns an Application {@link Context} configured with night mode disabled. */
+    static Context getThemedApplicationContext() {
+        if (sThemedApplicationContext == null) {
+            // Override the configuration for night mode to always stay in light mode until all UIs
+            // in Tab are inflated from activity context instead of application context. This is to
+            // avoid getting the wrong night mode state when application context inherits a system
+            // UI mode different from the UI mode we need.
+            // TODO(crbug.com/41445155): Remove this once Tab UIs are all inflated from activity.
+            sThemedApplicationContext =
+                    NightModeUtils.wrapContextWithNightModeConfig(
+                            ContextUtils.getApplicationContext(),
+                            ActivityUtils.getThemeId(),
+                            /* nightMode= */ false);
+        }
+        return sThemedApplicationContext;
+    }
+
+    /** Sets the themed application context for testing. */
+    static void setThemedApplicationContextForTesting(@Nullable Context context) {
+        sThemedApplicationContext = context;
+        ResettersForTesting.register(() -> sThemedApplicationContext = null);
     }
 
     @Override
@@ -623,6 +753,117 @@ class TabImpl implements Tab {
         return mNativePage != null;
     }
 
+    /** Returns whether {@link #mNativePage} is set and not frozen (i.e. it has a live view). */
+    @EnsuresNonNullIf("mNativePage")
+    private boolean hasLiveNativePage() {
+        return mNativePage != null && !mNativePage.isFrozen();
+    }
+
+    /**
+     * Returns whether the tab is displaying a PDF native page, either a local file (file://,
+     * content://) or a transiently downloaded one (http://, https://, blob:, data:).
+     */
+    @CalledByNative
+    public boolean isPdf() {
+        return mNativePage != null && mNativePage.isPdf();
+    }
+
+    /**
+     * Returns the local file path or {@code content://} URI of the displayed PDF (for web PDFs, the
+     * transiently downloaded file), or null if unavailable or unsafe to share.
+     */
+    @CalledByNative
+    public @Nullable @JniType("std::string") String getCanonicalFilepath() {
+        if (mNativePage == null || !mNativePage.isPdf()) {
+            return null;
+        }
+        String filepath = mNativePage.getCanonicalFilepath();
+        if (filepath == null) {
+            return null;
+        }
+        // The file is read in Chrome's process with Chrome's permissions, so do not expose
+        // `content://` URIs from Chrome's own content providers that are not safe to share.
+        if (!PdfUtils.isUriSafeForSharing(
+                Uri.parse(filepath), ContextUtils.getApplicationContext())) {
+            return null;
+        }
+        return filepath;
+    }
+
+    /**
+     * Makes {@link NativePageFactory} create a fake PDF native page instead of a real {@code
+     * PdfPage} for testing. Passing an empty {@code url} clears the override.
+     *
+     * @param url The URL of the fake PDF page.
+     * @param filepath The file path returned by the fake PDF page's {@code getCanonicalFilepath()}.
+     */
+    @CalledByNativeForTesting
+    private void setPdfNativePageForTesting(
+            @JniType("std::string") String url, @JniType("std::string") String filepath) {
+        if (url.isEmpty()) {
+            NativePageFactory.setPdfPageForTesting(null); // IN-TEST
+            return;
+        }
+        View view = new View(ContextUtils.getApplicationContext());
+        NativePageFactory.setPdfPageForTesting( // IN-TEST
+                new NativePage() {
+                    @Override
+                    public View getView() {
+                        return view;
+                    }
+
+                    @Override
+                    public String getTitle() {
+                        return "test.pdf";
+                    }
+
+                    @Override
+                    public String getUrl() {
+                        return url;
+                    }
+
+                    @Override
+                    public String getHost() {
+                        return UrlConstants.PDF_HOST;
+                    }
+
+                    @Override
+                    public int getBackgroundColor() {
+                        return 0;
+                    }
+
+                    @Override
+                    public boolean needsToolbarShadow() {
+                        return false;
+                    }
+
+                    @Override
+                    public void updateForUrl(String url) {}
+
+                    @Override
+                    public boolean isPdf() {
+                        return true;
+                    }
+
+                    @Override
+                    public String getCanonicalFilepath() {
+                        return filepath;
+                    }
+
+                    @Override
+                    public void destroy() {}
+                });
+    }
+
+    private boolean isOrWillBeNativePage() {
+        return isNativePage()
+                || NativePage.isNativePageUrl(
+                        getUrl(),
+                        isIncognito(),
+                        PdfUtils.shouldOpenPdfInline(isIncognito())
+                                && PdfUtils.isDownloadedPdf(getUrl().getSpec()));
+    }
+
     @Override
     public boolean isShowingCustomView() {
         return mCustomView != null;
@@ -630,13 +871,31 @@ class TabImpl implements Tab {
 
     @Override
     public void freezeNativePage() {
-        if (mNativePage == null
-                || mNativePage.isFrozen()
-                || assumeNonNull(mNativePage.getView()).getParent() != null) {
+        if (!hasLiveNativePage()) return;
+        View view = mNativePage.getView();
+        if (view == null || view.getParent() != null) {
             return;
+        }
+        view.removeOnAttachStateChangeListener(mAttachStateChangeListener);
+        if (mNativePageSmoothTransitionDelegate != null) {
+            mNativePageSmoothTransitionDelegate.cancel();
+            mNativePageSmoothTransitionDelegate = null;
         }
         mNativePage = FrozenNativePage.freeze(mNativePage);
         updateInteractableState();
+    }
+
+    private void detachNativePageView() {
+        if (!hasLiveNativePage()) return;
+        View view = mNativePage.getView();
+        if (view != null) {
+            UiUtils.removeViewFromParent(view);
+        }
+    }
+
+    private void detachAndFreezeNativePage() {
+        detachNativePageView();
+        freezeNativePage();
     }
 
     @Override
@@ -690,14 +949,21 @@ class TabImpl implements Tab {
     }
 
     @Override
+    public @TabModelType int getTabModelType() {
+        return mDelegateFactory != null
+                ? mDelegateFactory.getTabModelType()
+                : TabModelType.STANDARD;
+    }
+
+    private boolean isDormant() {
+        return TabModel.isDormantTabModel(getTabModelType());
+    }
+
+    @Override
     public boolean isShowingErrorPage() {
         return mIsShowingErrorPage;
     }
 
-    /**
-     * @return true iff the tab doesn't hold a live page. This happens before initialize() and when
-     *     the tab holds frozen WebContents state that is yet to be inflated.
-     */
     @Override
     public boolean isFrozen() {
         return !isNativePage() && getWebContents() == null;
@@ -722,24 +988,31 @@ class TabImpl implements Tab {
         // tab is a background tab during initWebContents() before invoking
         // ReparentingTask#detach(). In this scenario, the tab owns its own WindowAndroid and has no
         // activity attachment. We must check this as an additional condition to detachment for this
-        // case to continue to work. See https://crbug.com/1501849.
+        // case to continue to work. See https://crbug.com/40942165.
         mIsDetachedFromActivity = window == null || !windowHasActivity(window);
         updateWebContentsVisibility();
     }
 
     private boolean checkAttachedToActivity() {
-        // getWindowAndroid() cannot be null (see updateWindowAndroid()) so this is effectively
-        // checking to ensure whether the WebContents has a window and the tab is attached to an
-        // activity.
+        // getWindowAndroid() may be null, e.g. for tabs built without a window. When a WebContents
+        // exists, also require that it has a top-level native window. Without a WebContents there
+        // is nothing else to cross-check, so defer to mIsDetachedFromActivity.
         boolean hasActivity = getWindowAndroid() != null && windowHasActivity(getWindowAndroid());
         WebContents webContents = getWebContents();
-        return webContents == null
-                ? !mIsDetachedFromActivity && hasActivity
-                : (webContents.getTopLevelNativeWindow() != null && hasActivity);
+        if (webContents == null) {
+            return !mIsDetachedFromActivity && hasActivity;
+        }
+        return webContents.getTopLevelNativeWindow() != null && hasActivity;
+    }
+
+    private static @Nullable Activity getActivity(@Nullable WindowAndroid window) {
+        if (window == null) return null;
+        WeakReference<Context> contextRef = window.getContext();
+        return contextRef == null ? null : ContextUtils.activityFromContext(contextRef.get());
     }
 
     private static boolean windowHasActivity(WindowAndroid window) {
-        return ContextUtils.activityFromContext(window.getContext().get()) != null;
+        return getActivity(window) != null;
     }
 
     @CalledByNative
@@ -779,38 +1052,47 @@ class TabImpl implements Tab {
         }
     }
 
+    /**
+     * Returns the {@link PdfInfo} for the given {@link LoadUrlParams} if this is an inline PDF
+     * navigation, and updates {@code params} via {@link LoadUrlParams#setIsPdf(boolean)}.
+     */
+    private @Nullable PdfInfo getPdfInfoAndUpdateLoadUrl(LoadUrlParams params) {
+        boolean isPdf =
+                PdfUtils.shouldOpenPdfInline(isIncognito())
+                        && PdfUtils.isPdfNavigation(params.getUrl(), params);
+        PdfInfo pdfInfo = null;
+        if (isPdf) {
+            boolean preferReused =
+                    (params.getTransitionType() & PageTransition.CORE_MASK) == PageTransition.TYPED;
+            pdfInfo = PdfInfo.initReuse(preferReused, params.getInitiatorOrigin());
+            params.setIsPdf(true);
+        }
+        return pdfInfo;
+    }
+
     @Override
     public LoadUrlResult loadUrl(LoadUrlParams params) {
-        try {
-            TraceEvent.begin("Tab.loadUrl");
+        try (TraceEvent e = TraceEvent.scoped("Tab.loadUrl")) {
+            if (maybeHandleBeforeUnload(() -> loadUrl(params))) {
+                return new LoadUrlResult(
+                        TabLoadStatus.DEFAULT_PAGE_LOAD, /* navigationHandle= */ null);
+            }
+
+            // Call getPdfInfoAndUpdateLoadUrl(params) unconditionally so params.setIsPdf(true) is
+            // set even when a previous native page commit is pending.
+            PdfInfo pdfInfo = getPdfInfoAndUpdateLoadUrl(params);
             // TODO(tedchoc): When showing the android NTP, delay the call to
             // TabImplJni.get().loadUrl until the android view has entirely rendered.
             if (!mIsNativePageCommitPending) {
-                boolean isPdf =
-                        PdfUtils.shouldOpenPdfInline(isIncognito())
-                                && PdfUtils.isPdfNavigation(params.getUrl(), params);
                 mIsNativePageCommitPending =
-                        maybeShowNativePage(params.getUrl(), false, isPdf ? new PdfInfo() : null);
-                if (isPdf) {
-                    params.setIsPdf(true);
-                }
+                        maybeShowNativePage(params.getUrl(), /* forceReload= */ false, pdfInfo);
             }
 
             if ("chrome://java-crash/".equals(params.getUrl())) {
                 return handleJavaCrash();
             }
 
-            if (isDestroyed()) {
-                // This will crash below, but we want to know if the tab was destroyed or just never
-                // initialize.
-                throw new RuntimeException("Tab.loadUrl called on a destroyed tab");
-            }
-            if (mNativeTabAndroid == 0) {
-                // if mNativeTabAndroid is null then we are going to crash anyways on the
-                // native side. Lets crash on the java side so that we can have a better stack
-                // trace.
-                throw new RuntimeException("Tab.loadUrl called when no native side exists");
-            }
+            ensureValidForLoadUrl();
 
             // TODO(crbug.com/40549331): Don't fix up all URLs. Documentation on
             // FixupURL explicitly says not to use it on URLs coming from untrustworthy
@@ -819,13 +1101,10 @@ class TabImpl implements Tab {
             // decisions of whether or not to fix up GURLs on a case-by-case basis based
             // on trustworthiness of the incoming URL.
             GURL fixedUrl = UrlFormatter.fixupUrl(params.getUrl());
-            // Request desktop sites if necessary.
-            if (fixedUrl.isValid()) {
-                params.setOverrideUserAgent(calculateUserAgentOverrideOption(fixedUrl));
-            } else {
-                // Fall back to the Url in webContents for site level setting.
-                params.setOverrideUserAgent(calculateUserAgentOverrideOption(null));
-            }
+            // Request desktop sites if necessary. Fall back to the Url in webContents for site
+            // level setting.
+            params.setOverrideUserAgent(
+                    calculateUserAgentOverrideOption(fixedUrl.isValid() ? fixedUrl : null));
 
             LoadUrlResult result = loadUrlInternal(params, fixedUrl);
 
@@ -835,8 +1114,20 @@ class TabImpl implements Tab {
                 }
             }
             return result;
-        } finally {
-            TraceEvent.end("Tab.loadUrl");
+        }
+    }
+
+    private void ensureValidForLoadUrl() {
+        if (isDestroyed()) {
+            // This will crash below, but we want to know if the tab was destroyed or just never
+            // initialize.
+            throw new RuntimeException("Tab.loadUrl called on a destroyed tab");
+        }
+        if (mNativeTabAndroid == 0) {
+            // if mNativeTabAndroid is null then we are going to crash anyways on the
+            // native side. Lets crash on the java side so that we can have a better stack
+            // trace.
+            throw new RuntimeException("Tab.loadUrl called when no native side exists");
         }
     }
 
@@ -847,9 +1138,7 @@ class TabImpl implements Tab {
 
         // Discard pending load params if they exist. At this point we are navigating to a new URL
         // programmatically and the pending load never occurred.
-        if (mPendingLoadParams != null) {
-            mPendingLoadParams = null;
-        }
+        mPendingLoadParams = null;
 
         // Record UMA "ShowHistory" here. That way it'll pick up both user
         // typing chrome://history as well as selecting from the drop down menu.
@@ -864,8 +1153,8 @@ class TabImpl implements Tab {
         }
 
         params.setUrl(fixedUrlSpec);
-        NavigationHandle handle = mWebContents.getNavigationController().loadUrl(params);
-        return new LoadUrlResult(TabLoadStatus.DEFAULT_PAGE_LOAD, handle);
+        NavigationResult result = mWebContents.getNavigationController().loadUrl(params);
+        return new LoadUrlResult(TabLoadStatus.DEFAULT_PAGE_LOAD, result.getNavigationHandle());
     }
 
     @Override
@@ -911,97 +1200,130 @@ class TabImpl implements Tab {
         if (mWebContents == null && mWebContentsState == null && mPendingLoadParams != null) {
             // Case 1: We have a pending load params but no WebContents or WebContentsState. Just
             // clobber the existing pending load params.
-            mPendingLoadParams = params;
-            mUrl = new GURL(params.getUrl());
+            setPendingLoadParams(params);
         } else if (mWebContentsState != null) {
             assert mPendingLoadParams == null
                     : "Should not have both a WebContentsState and a pending load params.";
 
             // Case 2: We have a WebContentsState. Append the pending navigation to it.
-            boolean success =
+            WebContentsState updatedState =
                     mWebContentsState.appendPendingNavigation(
                             mProfile, title, params, /* trackLastEntryWasPending= */ true);
+            mWebContentsState = updatedState;
             RecordHistogram.recordBooleanHistogram(
-                    "Tabs.FreezeAndAppendPendingNavigationResult", success);
-            if (success) {
-                // The pending load params were consumed to make the WebContentsState. Invalidate
-                // them.
-                mPendingLoadParams = null;
-                mUrl = new GURL(mWebContentsState.getVirtualUrlFromState());
+                    "Tabs.FreezeAndAppendPendingNavigationResult", updatedState != null);
+            if (updatedState != null) {
+                mUrl = new GURL(updatedState.getVirtualUrlFromState());
             } else {
-                // If we failed to append the pending navigation, clear the WebContentsState and
-                // clobber with the new pending load params.
-                mWebContentsState.destroy();
-                mWebContentsState = null;
-                mPendingLoadParams = params;
-                mUrl = new GURL(params.getUrl());
+                // If we failed to append the pending navigation, clobber with the new pending
+                // load params.
+                setPendingLoadParams(params);
             }
         } else {
             // Case 3: The tab has a live WebContents and maybe a pending load params. Clobber
             // the previous pending load params (if one existed) and discard the WebContents.
             assert mWebContents != null;
             discardInternal(DiscardReason.APPEND_NAVIGATION);
-            mPendingLoadParams = params;
-            mUrl = new GURL(params.getUrl());
+            setPendingLoadParams(params);
         }
         triggerUpdatesOnAppendingNavigation(title);
     }
 
+    private void setPendingLoadParams(LoadUrlParams params) {
+        mPendingLoadParams = params;
+        mUrl = new GURL(params.getUrl());
+    }
+
     private void triggerUpdatesOnAppendingNavigation(@Nullable String title) {
-        RewindableIterator<TabObserver> observers = getTabObservers();
-        while (observers.hasNext()) {
-            observers.next().onUrlUpdated(this);
+        for (TabObserver observer : mObservers) {
+            observer.onUrlUpdated(this);
         }
-        observers.rewind();
         notifyFaviconChanged();
         assumeNonNull(mUrl);
         updateTitle(title == null ? mUrl.getSpec() : title);
 
-        while (observers.hasNext()) {
-            observers.next().onNavigationEntriesAppended(this);
+        for (TabObserver observer : mObservers) {
+            observer.onNavigationEntriesAppended(this);
         }
     }
 
+    @CalledByNative
     @Override
-    public boolean loadIfNeeded(@TabLoadIfNeededCaller int caller) {
-        if (getActivity(/* withLogs= */ true) == null) {
-            Log.e(
-                    TAG,
-                    "Tab couldn't be loaded because Context was null. mIsArchived: "
-                            + mIsArchived
-                            + ", mInitializedWithWindowAndroid: "
-                            + mInitializedWithWindowAndroid);
+    public boolean loadIfNeeded(boolean forceBackingSize) {
+        if (!canLoadIfNeeded()) {
             return false;
         }
 
         if (mPendingLoadParams != null) {
             if (mWebContents == null) {
                 WebContents webContents =
-                        WebContentsFactory.createWebContents(mProfile, isHidden(), false);
+                        WebContentsFactory.createWebContents(
+                                mProfile, isHidden(), /* initializeRenderer= */ false);
                 initWebContents(webContents);
             }
             loadUrl(mPendingLoadParams);
             mPendingLoadParams = null;
+        } else if (isFrozen() && mWebContentsState == null) {
+            Log.e(TAG, "loadIfNeeded called on a frozen tab with no WebContentsState");
+            return false;
         } else {
             restoreIfNeeded();
         }
 
-        // If we are trying to capture a tab, and it has never been loaded, then it will not have
-        // its physical backing size set, which means it will never produce any frames. In this
-        // case, set the physical backing size to an estimate of what it would be if it were shown.
-        if ((caller == TabLoadIfNeededCaller.MEDIA_CAPTURE_PICKER
-                        || caller == TabLoadIfNeededCaller.FUSEBOX_ATTACHMENT)
-                && !hasBacking()) {
-            assumeNonNull(mWindowAndroid);
-            var display = mWindowAndroid.getDisplay();
-            assumeNonNull(mWebContents);
-            int width = (int) (mWebContents.getWidth() * display.getDipScale());
-            int height = (int) (mWebContents.getHeight() * display.getDipScale());
-            TabImplJni.get()
-                    .onPhysicalBackingSizeChanged(mNativeTabAndroid, mWebContents, width, height);
+        if (forceBackingSize) {
+            maybeForceBackingSize();
         }
 
         return true;
+    }
+
+    private boolean canLoadIfNeeded() {
+        if (isDestroyed()) {
+            Log.e(TAG, "loadIfNeeded called on a destroyed tab");
+            return false;
+        } else if (isDormant()) {
+            Log.e(
+                    TAG,
+                    "loadIfNeeded called on a dormant tab (tabModelType="
+                            + getTabModelType()
+                            + ")");
+            return false;
+        }
+
+        WindowAndroid windowAndroid = getWindowAndroid();
+        Activity activity = getActivity(windowAndroid);
+        if (isOrWillBeNativePage() && activity == null) {
+            if (windowAndroid == null) {
+                Log.e(
+                        TAG,
+                        "Tab couldn't be loaded because WindowAndroid was null for native page."
+                                + " tabModelType: %d",
+                        getTabModelType());
+            } else {
+                Log.e(
+                        TAG,
+                        "Tab couldn't be loaded because WindowAndroid had no Activity for native"
+                                + " page. tabModelType: %d",
+                        getTabModelType());
+            }
+            return false;
+        }
+
+        return true;
+    }
+
+    private void maybeForceBackingSize() {
+        // If we are trying to capture a tab, and it has never been loaded, then it will not have
+        // its physical backing size set, which means it will never produce any frames. In this
+        // case, set the physical backing size to an estimate of what it would be if it were shown.
+        if (!hasBacking() && mWindowAndroid != null && mWebContents != null) {
+            var display = mWindowAndroid.getDisplay();
+            float dipScale = display.getDipScale();
+            int width = (int) (mWebContents.getWidth() * dipScale);
+            int height = (int) (mWebContents.getHeight() * dipScale);
+            TabImplJni.get()
+                    .onPhysicalBackingSizeChanged(mNativeTabAndroid, mWebContents, width, height);
+        }
     }
 
     @Override
@@ -1038,19 +1360,34 @@ class TabImpl implements Tab {
     }
 
     @Override
+    public void openFile() {
+        if (mWebContentsDelegate != null) {
+            mWebContentsDelegate.openFile();
+        }
+    }
+
+    @Override
     public void stopLoading() {
         if (isLoading()) {
-            RewindableIterator<TabObserver> observers = getTabObservers();
-            while (observers.hasNext()) {
-                observers.next().onPageLoadFinished(this, getUrl());
+            for (TabObserver observer : getTabObservers()) {
+                observer.onPageLoadFinished(this, getUrl());
             }
         }
         if (getWebContents() != null) getWebContents().stop();
     }
 
     @Override
+    public void setSuppressBeforeUnloadAutoClose(boolean suppress) {
+        TabWebContentsDelegateAndroidImpl.setSuppressBeforeUnloadAutoClose(
+                getWebContents(), suppress);
+    }
+
+    @Override
     public boolean needsReload() {
-        return getWebContents() != null && getWebContents().getNavigationController().needsReload();
+        var webContents = getWebContents();
+        if (webContents == null) return false;
+        var navigationController = webContents.getNavigationController();
+        return navigationController != null && navigationController.needsReload();
     }
 
     @Override
@@ -1079,14 +1416,36 @@ class TabImpl implements Tab {
                 && getWebContents().getNavigationController().canGoForward();
     }
 
+    private boolean maybeHandleBeforeUnload(Runnable proceedAction) {
+        if (mBypassBeforeUnload || isDestroyed()) return false;
+
+        BeforeUnloadCallback callback = getUserDataHost().getUserData(BeforeUnloadCallback.class);
+        if (callback == null) return false;
+
+        Runnable onProceed =
+                () -> {
+                    if (!isDestroyed()) {
+                        mBypassBeforeUnload = true;
+                        proceedAction.run();
+                        mBypassBeforeUnload = false;
+                    }
+                };
+        Runnable onCancel = () -> {};
+        return callback.handleBeforeUnload(onProceed, onCancel);
+    }
+
     @Override
     public void goBack() {
-        if (getWebContents() != null) getWebContents().getNavigationController().goBack();
+        if (!canGoBack()) return;
+        if (maybeHandleBeforeUnload(this::goBack)) return;
+        assumeNonNull(getWebContents()).getNavigationController().goBack();
     }
 
     @Override
     public void goForward() {
-        if (getWebContents() != null) getWebContents().getNavigationController().goForward();
+        if (!canGoForward()) return;
+        if (maybeHandleBeforeUnload(this::goForward)) return;
+        assumeNonNull(getWebContents()).getNavigationController().goForward();
     }
 
     // TabLifecycle implementation.
@@ -1101,12 +1460,40 @@ class TabImpl implements Tab {
         return mIsDestroyed;
     }
 
+    @Override
+    public void setFocusChangeSuppressed(boolean suppressed) {
+        if (mFocusChangesSuppressed == suppressed) return;
+
+        mFocusChangesSuppressed = suppressed;
+
+        if (getWebContents() == null || getView() == null) return;
+
+        var viewSuppression = ViewFocusChangeSuppression.from(getWebContents());
+
+        if (suppressed) {
+            ViewEventSink sink = ViewEventSink.from(getWebContents());
+            sink.onWindowFocusChanged(true);
+            sink.onViewFocusChanged(true);
+        }
+
+        viewSuppression.setSuppressed(suppressed);
+
+        if (!suppressed) {
+            ViewEventSink sink = ViewEventSink.from(getWebContents());
+            sink.onWindowFocusChanged(getView().hasWindowFocus());
+            sink.onViewFocusChanged(getView().hasFocus());
+        }
+    }
+
     private void updateWebContentsVisibility() {
         var webContents = getWebContents();
         if (webContents == null) return;
-        if (mIsHidden) {
+
+        boolean isOffscreenRendering = mIsOffscreenRenderingSupplier.get();
+        if (mIsHidden && !isOffscreenRendering) {
             webContents.updateWebContentsVisibility(Visibility.HIDDEN);
         } else if (!mIsDetachedFromActivity
+                && !isOffscreenRendering
                 && assumeNonNull(mWindowAndroid).getOcclusionSupplier().get()) {
             // If we are not attached to a window, occlusion does not make sense.
             webContents.updateWebContentsVisibility(Visibility.OCCLUDED);
@@ -1116,18 +1503,22 @@ class TabImpl implements Tab {
     }
 
     @Override
-    public void show(@TabSelectionType int type, @TabLoadIfNeededCaller int caller) {
-        // Batch service binding updates for the tab including the subframes. TabImpl.show() is
-        // triggered not only on tab switch, but also when the window is shown.
-        try (ScopedServiceBindingBatch scope = ScopedServiceBindingBatch.scoped()) {
-            TraceEvent.begin("Tab.show");
-            if (!isHidden()) return;
+    public void show(@TabSelectionType int type) {
+        try (TraceEvent e = TraceEvent.scoped("Tab.show");
+                ScopedServiceBindingBatch scope = ScopedServiceBindingBatch.scoped()) {
+            if (!isHidden()) {
+                handleShowWhenAlreadyVisible();
+                return;
+            }
+
             // Keep unsetting mIsHidden above loadIfNeeded(), so that we pass correct visibility
             // when spawning WebContents in loadIfNeeded().
             mIsHidden = false;
             updateInteractableState();
 
-            loadIfNeeded(caller);
+            loadIfNeeded(/* forceBackingSize= */ false);
+
+            maybeInflateContentView();
 
             if (mNativeTabAndroid == 0) {
                 throw new IllegalStateException("TabImpl's native pointer is 0 when showing.");
@@ -1150,12 +1541,9 @@ class TabImpl implements Tab {
             // If the NativePage was frozen while in the background (see NativePageAssassin),
             // recreate the NativePage now.
             NativePage nativePage = getNativePage();
-            PdfUtils.recordIsPdfFrozen(nativePage);
-            if (nativePage != null && nativePage.isFrozen()) {
-                maybeShowNativePage(nativePage.getUrl(), true, PdfUtils.getPdfInfo(nativePage));
-            }
+            PdfUtils.recordPdfFrozenStateWhenDisplayed(nativePage);
+            maybeUnfreezeNativePage();
             NativePageAssassin.getInstance().tabShown(this);
-            TabImportanceManager.tabShown(this);
 
             // If the page is still loading, update the progress bar (otherwise it would not show
             // until the renderer notifies of new progress being made).
@@ -1165,11 +1553,26 @@ class TabImpl implements Tab {
 
             for (TabObserver observer : mObservers) observer.onShown(this, type);
 
-            // Updating the timestamp has to happen after the showInternal() call since subclasses
-            // may use it for logging.
+            // Update the timestamp only after notifying observers, since onShown() observers may
+            // read the previous value.
             setTimestampMillis(System.currentTimeMillis());
-        } finally {
-            TraceEvent.end("Tab.show");
+        }
+    }
+
+    private void handleShowWhenAlreadyVisible() {
+        var wc = getWebContents();
+        if (wc == null) {
+            Log.i(TAG, "TabImpl.show early return: WebContents is null.");
+        } else {
+            Log.i(TAG, "TabImpl.show early return: WebContents visibility=%d", wc.getVisibility());
+        }
+
+        if (maybeUnfreezeNativePage()) {
+            // Native page was unfrozen.
+            Log.i(TAG, "show: Tab was not hidden, but native page needed to be unfrozen.");
+        } else if (isFrozen() || needsReload()) {
+            loadIfNeeded(/* forceBackingSize= */ false);
+            Log.i(TAG, "show: Tab was not hidden, but loadIfNeeded() had to be called.");
         }
     }
 
@@ -1177,8 +1580,8 @@ class TabImpl implements Tab {
     public final void hide(@TabHidingType int type) {
         // Batch service binding updates for the tab including the subframes. TabImpl.hide() is
         // triggered not only on tab switch, but also when the window is hidden.
-        try (ScopedServiceBindingBatch scope = ScopedServiceBindingBatch.scoped()) {
-            TraceEvent.begin("Tab.hide");
+        try (TraceEvent e = TraceEvent.scoped("Tab.hide");
+                ScopedServiceBindingBatch scope = ScopedServiceBindingBatch.scoped()) {
             if (isHidden()) return;
             mIsHidden = true;
             updateInteractableState();
@@ -1188,11 +1591,10 @@ class TabImpl implements Tab {
             NativePageAssassin.getInstance().tabHidden(this);
 
             for (TabObserver observer : mObservers) observer.onHidden(this, type);
-        } finally {
-            TraceEvent.end("Tab.hide");
         }
     }
 
+    @CalledByNative
     @Override
     public boolean isClosing() {
         return mIsClosing;
@@ -1222,8 +1624,30 @@ class TabImpl implements Tab {
     }
 
     @Override
-    public void destroy() {
+    public void getMemoryUsageBytes(Callback<Long> callback) {
+        if (mNativeTabAndroid == 0) {
+            callback.onResult(0L);
+            return;
+        }
+        TabImplJni.get().getMemoryUsageBytes(mNativeTabAndroid, callback);
+    }
+
+    @CalledByNative
+    @Override
+    public @TabDestroyStatus int destroy() {
+        return destroyInternal(/* deleteNativeWebContents= */ true);
+    }
+
+    @CalledByNative
+    private @TabDestroyStatus int destroyInternal(boolean deleteNativeWebContents) {
         ThreadUtils.assertOnUiThread();
+        unregisterAndClearDetachedNativePageFreezeListener();
+        detachNativePageView();
+
+        // Ensure the tab signals to C++ it was removed from the TabModel. This should be a no-op
+        // for most tab closures, but during activity shutdown/recreation it can be relevant.
+        clearCurrentTabSupplier(DetachReason.DELETE);
+
         // Set at the start since destroying the WebContents can lead to calling back into
         // this class.
         mIsDestroyed = true;
@@ -1236,83 +1660,34 @@ class TabImpl implements Tab {
             mIsDraggingObserver = null;
         }
 
+        if (mPrefChangeRegistrar != null) {
+            mPrefChangeRegistrar.destroy();
+            mPrefChangeRegistrar = null;
+        }
+
         // Update the title before destroying the tab. http://b/5783092
         updateTitle();
 
+        onAlertStateChanged(TabAlert.NONE);
+
         for (TabObserver observer : mObservers) observer.onDestroyed(this);
-        boolean abortNavigationsFromTabClosures =
-                ChromeFeatureList.isEnabled(ChromeFeatureList.ABORT_NAVIGATIONS_FROM_TAB_CLOSURES);
-        if (abortNavigationsFromTabClosures) {
-            mUserDataHost.destroy();
-            destroyWebContents(true);
-        }
+        mUserDataHost.destroy();
+        @TabDestroyStatus int status = destroyWebContents(deleteNativeWebContents);
 
         mObservers.clear();
-        if (!abortNavigationsFromTabClosures) mUserDataHost.destroy();
         mTabViewManager.destroy();
-        hideNativePage(false, null);
-        if (!abortNavigationsFromTabClosures) destroyWebContents(true);
-        if (mWebContentsState != null) {
-            mWebContentsState.destroy();
-            mWebContentsState = null;
-        }
-
-        TabImportanceManager.tabDestroyed(this);
+        hideNativePage(/* notify= */ false);
+        mWebContentsState = null;
 
         if (mWindowAndroid != null) {
             mWindowAndroid.getOcclusionSupplier().removeObserver(mOcclusionCallback);
         }
 
-        // Destroys the native tab after destroying the ContentView but before destroying the
-        // InfoBarContainer. The native tab should be destroyed before the infobar container as
-        // destroying the native tab cleanups up any remaining infobars. The infobar container
-        // expects all infobars to be cleaned up before its own destruction.
         if (mNativeTabAndroid != 0) {
             TabImplJni.get().destroy(mNativeTabAndroid);
             assert mNativeTabAndroid == 0;
         }
-    }
-
-    /**
-     * WARNING: This method is deprecated. Consider other ways such as passing the dependencies to
-     * the constructor, rather than accessing ChromeActivity from Tab and using getters.
-     *
-     * @param withLogs Whether to log the activity state.
-     * @return {@link ChromeActivity} that currently contains this {@link Tab} in its {@link
-     *     TabModel}.
-     */
-    @Deprecated
-    @Nullable ChromeActivity getActivity(boolean withLogs) {
-        if (getWindowAndroid() == null) {
-            if (withLogs) {
-                Log.e(TAG, "WindowAndroid is null when requesting activity.");
-            }
-            return null;
-        }
-        Activity activity = ContextUtils.activityFromContext(getWindowAndroid().getContext().get());
-        if (activity instanceof ChromeActivity chromeActivity) {
-            return chromeActivity;
-        }
-        if (withLogs) {
-            if (activity == null) {
-                Log.e(TAG, "Activity is null when requesting activity.");
-            } else {
-                Log.e(TAG, "Activity is not a ChromeActivity when requesting activity.");
-            }
-        }
-        return null;
-    }
-
-    /**
-     * WARNING: This method is deprecated. Consider other ways such as passing the dependencies to
-     * the constructor, rather than accessing ChromeActivity from Tab and using getters.
-     *
-     * @return {@link ChromeActivity} that currently contains this {@link Tab} in its {@link
-     *     TabModel}.
-     */
-    @Deprecated
-    @Nullable ChromeActivity getActivity() {
-        return getActivity(/* withLogs= */ false);
+        return status;
     }
 
     /**
@@ -1328,7 +1703,7 @@ class TabImpl implements Tab {
                 : new ImmutableWeakReference<>(null);
     }
 
-    protected void updateWebContentObscured(boolean obscureWebContent) {
+    void updateWebContentObscured(boolean obscureWebContent) {
         // Update whether or not the current native tab and/or web contents are
         // currently visible (from an accessibility perspective), or whether
         // they're obscured by another view.
@@ -1354,7 +1729,8 @@ class TabImpl implements Tab {
 
     /**
      * Initializes {@link Tab} with {@code webContents}. If {@code webContents} is {@code null} a
-     * new {@link WebContents} will be created for this {@link Tab}.
+     * new {@link WebContents} will be created for this {@link Tab} either immediately or on first
+     * show. {@link WebContents} must always be null for dormant tabs.
      *
      * @param parent The tab that caused this tab to be opened.
      * @param creationState State in which the tab is created.
@@ -1369,6 +1745,7 @@ class TabImpl implements Tab {
      * @param tabState State containing information about this Tab, if it was persisted.
      * @param initializeRenderer Determines whether or not we initialize renderer with {@link
      *     WebContents} creation.
+     * @param isPinned Whether the tab is initially pinned.
      */
     @Initializer
     @VisibleForTesting(otherwise = VisibleForTesting.PACKAGE_PRIVATE)
@@ -1383,127 +1760,133 @@ class TabImpl implements Tab {
             @Nullable TabState tabState,
             boolean initializeRenderer,
             boolean isPinned) {
-        TraceEvent.begin("Tab.initialize");
-        // WARNING: Do not early return from this method to ensure the trace event is ended and to
-        // ensure the logic at the end of this method is run for all tabs.
+        assert loadUrlParams == null || tabState == null
+                : "A tab cannot be both lazily loaded and restored from TabState.";
+        try (TraceEvent e = TraceEvent.scoped("Tab.initialize")) {
+            // WARNING: Do not early return from this method to ensure the logic at the end of this
+            // method is run for all tabs.
 
-        if (parent != null) {
-            mParentId = parent.getId();
-        }
-
-        mTabLaunchTypeAtCreation = mLaunchType;
-        mCreationState = creationState;
-        mIsPinned = isPinned;
-
-        // If applicable set up for a lazy background tab load.
-        mPendingLoadParams = loadUrlParams;
-        if (loadUrlParams != null) {
-            mUrl = new GURL(loadUrlParams.getUrl());
-            setTitle(pendingTitle != null ? pendingTitle : mUrl.getSpec());
-        }
-
-        // The {@link mDelegateFactory} needs to be set before calling
-        // {@link TabHelpers.initTabHelpers()}. This is because it creates a
-        // TabBrowserControlsConstraintsHelper, and {@link
-        // TabBrowserControlsConstraintsHelper#updateVisibilityDelegate()} will call the
-        // Tab#getDelegateFactory().createBrowserControlsVisibilityDelegate().
-        // See https://crbug.com/1179419.
-        mDelegateFactory = delegateFactory;
-
-        TabHelpers.initTabHelpers(this, parent);
-
-        mIsDraggingObserver =
-                (isDragging) -> {
-                    if (mNativeTabAndroid != 0) {
-                        TabImplJni.get().onDraggingStateChanged(mNativeTabAndroid, isDragging);
-                    }
-                };
-        getIsDraggingSupplier().addSyncObserverAndPostIfNonNull(mIsDraggingObserver);
-
-        if (tabState != null) {
-            restoreFieldsFromState(tabState);
-        }
-
-        initializeNative();
-
-        RevenueStats.getInstance().tabCreated(this);
-
-        boolean needsInitWebContents = true;
-        boolean createWebContents = webContents == null;
-        // Headless and archived tabs will never load and thus don't need a WebContents. The reason
-        // all tabs need a WebContents is when used in C++ via BrowserWindowInterface. Since
-        // headless and archived tabs are not associated with a window they can avoid initializing
-        // tabs with WebContents.
-        mInitializedWithWindowAndroid = mWindowAndroid != null;
-        if (ChromeFeatureList.sLoadAllTabsAtStartup.isEnabled()
-                && mInitializedWithWindowAndroid
-                && !mIsArchived) {
-            if (mWebContentsState != null) {
-                assert webContents == null;
-
-                unfreezeContents(/* noRenderer= */ true);
-                webContents = getWebContents();
-                // unfreezeContents() already called initWebContents().
-                needsInitWebContents = false;
-                assert webContents != null;
-            } else if (getPendingLoadParams() != null) {
-                assert webContents == null;
-
-                webContents =
-                        WebContentsFactory.createWebContents(
-                                mProfile, isHidden(), initializeRenderer);
-            } else if (createWebContents) {
-                webContents =
-                        WebContentsFactory.createWebContents(
-                                mProfile, initiallyHidden, initializeRenderer);
+            if (parent != null) {
+                mParentId = parent.getId();
             }
-            assert webContents != null;
-        } else if (mWebContentsState == null
-                && getPendingLoadParams() == null
-                && createWebContents) {
-            // If there is a frozen WebContentsState or a pending lazy load, skip creating a new
-            // WebContents. Restoring will be done when showing the tab in the foreground. It is
-            // also correct to not create a WebContents if one was provided to this method.
 
+            mTabLaunchTypeAtCreation = mLaunchType;
+            mCreationState = creationState;
+            mIsPinned = isPinned;
+
+            // If applicable set up for a lazy background tab load.
+            if (loadUrlParams != null) {
+                setPendingLoadParams(loadUrlParams);
+                assumeNonNull(mUrl);
+                setTitle(pendingTitle != null ? pendingTitle : mUrl.getSpec());
+            } else {
+                mPendingLoadParams = null;
+            }
+
+            // The {@link mDelegateFactory} needs to be set before calling
+            // {@link TabHelpers.initTabHelpers()}. This is because it creates a
+            // TabBrowserControlsConstraintsHelper, and {@link
+            // TabBrowserControlsConstraintsHelper#updateVisibilityDelegate()} will call the
+            // Tab#getDelegateFactory().createBrowserControlsVisibilityDelegate().
+            // See https://crbug.com/40749710.
+            mDelegateFactory = delegateFactory;
+
+            TabHelpers.initTabHelpers(this, parent);
+
+            mIsDraggingObserver =
+                    (isDragging) -> {
+                        if (mNativeTabAndroid != 0) {
+                            TabImplJni.get().onDraggingStateChanged(mNativeTabAndroid, isDragging);
+                        }
+                    };
+            getIsDraggingSupplier().addSyncObserverAndPostIfNonNull(mIsDraggingObserver);
+
+            if (tabState != null) {
+                restoreFieldsFromState(tabState);
+            }
+
+            initializeNative();
+
+            RevenueStats.getInstance().tabCreated(this);
+
+            // Headless and archived tabs will never load and thus don't need a WebContents. The
+            // reason all tabs need a WebContents is when used in C++ via BrowserWindowInterface.
+            // Since headless and archived tabs are not associated with a window they can avoid
+            // initializing tabs with WebContents. We also skip this logic if LoadAllTabsAtStartup
+            // is not enabled which controls `mIsContentViewDeferred`.
+            initializeWebContents(webContents, initiallyHidden, initializeRenderer);
+
+            // Remaining initialization logic that should always run.
+            if (mTimestampMillis == INVALID_TIMESTAMP) {
+                setTimestampMillis(System.currentTimeMillis());
+            }
+            String appId = null;
+            if (tabState != null) {
+                appId = tabState.openerAppId;
+                updateThemeColor(
+                        tabState.hasThemeColor()
+                                ? tabState.themeColor
+                                : TabState.UNSPECIFIED_THEME_COLOR);
+            }
+
+            for (TabObserver observer : mObservers) observer.onInitialized(this, appId);
+        }
+    }
+
+    private void initializeWebContents(
+            @Nullable WebContents webContents,
+            boolean initiallyHidden,
+            boolean initializeRenderer) {
+        if (isDormant()) {
+            assert webContents == null : "Dormant tabs must never have WebContents initialized.";
+            return;
+        }
+
+        boolean wasWebContentsProvided = webContents != null;
+        boolean needsToCallInitWebContents = true;
+
+        if (mWebContentsState != null) {
+            assert webContents == null;
+            // Restoring a tab from persisted TabState. If the ContentView is not deferred, remain
+            // frozen until the tab is shown or loaded.
+            if (!mIsContentViewDeferred) {
+                return;
+            }
+            unfreezeContents(/* noRenderer= */ true);
+            webContents = getWebContents();
+            // unfreezeContents() already called initWebContents().
+            needsToCallInitWebContents = false;
+        } else if (mPendingLoadParams != null) {
+            assert webContents == null;
+            // Tab created for a lazy background load. If the ContentView is not deferred, remain
+            // frozen until the tab is shown or loaded.
+            if (!mIsContentViewDeferred) {
+                return;
+            }
+            webContents =
+                    WebContentsFactory.createWebContents(mProfile, isHidden(), initializeRenderer);
+        } else if (webContents == null) {
+            // Eager live tab creation without a caller-supplied WebContents.
             webContents =
                     WebContentsFactory.createWebContents(
                             mProfile, initiallyHidden, initializeRenderer);
         }
 
-        // Initialization logic that requires a WebContents to have been created.
-        if (webContents != null) {
-            if (needsInitWebContents) {
-                initWebContents(webContents);
-            }
-            // Avoid an empty title by updating the title here. This could happen if restoring from
-            // a WebContents that has no renderer and didn't force a reload. This happens on
-            // background tab creation from Recent Tabs (TabRestoreService).
+        assert webContents != null;
+        if (needsToCallInitWebContents) {
+            initWebContents(webContents);
+        }
+
+        // Avoid an empty title by updating the title here. This could happen if restoring from
+        // a WebContents that has no renderer and didn't force a reload. This happens on
+        // background tab creation from Recent Tabs (TabRestoreService).
+        if (TextUtils.isEmpty(mTitle)) {
             updateTitle();
-
-            if (!createWebContents && webContents.shouldShowLoadingUI()) {
-                didStartPageLoad(webContents.getVisibleUrl());
-            }
         }
 
-        // Remaining initialization logic that should always run.
-        if (mTimestampMillis == INVALID_TIMESTAMP) {
-            setTimestampMillis(System.currentTimeMillis());
+        if (wasWebContentsProvided && webContents.shouldShowLoadingUI()) {
+            didStartPageLoad(webContents.getVisibleUrl());
         }
-        String appId = null;
-        Boolean hasThemeColor = null;
-        int themeColor = 0;
-        if (tabState != null) {
-            appId = tabState.openerAppId;
-            themeColor = tabState.themeColor;
-            hasThemeColor = tabState.hasThemeColor();
-        }
-        if (hasThemeColor != null) {
-            updateThemeColor(hasThemeColor ? themeColor : TabState.UNSPECIFIED_THEME_COLOR);
-        }
-
-        for (TabObserver observer : mObservers) observer.onInitialized(this, appId);
-
-        TraceEvent.end("Tab.initialize");
     }
 
     @Nullable
@@ -1531,48 +1914,42 @@ class TabImpl implements Tab {
         setUserAgent(state.userAgent);
         setTabHasSensitiveContent(state.tabHasSensitiveContent);
         setIsPinned(state.isPinned);
+        mExtraData = state.extraData;
     }
 
     /**
-     * @return An {@link ObserverList.RewindableIterator} instance that points to all of the current
-     *     {@link TabObserver}s on this class. Note that calling {@link java.util.Iterator#remove()}
-     *     will throw an {@link UnsupportedOperationException}.
+     * Returns an {@link Iterable} that contains all of the current {@link TabObserver}s on this
+     * class.
      */
-    ObserverList.RewindableIterator<TabObserver> getTabObservers() {
+    Iterable<TabObserver> getTabObservers() {
+        return mObservers;
+    }
+
+    /**
+     * Returns an {@link ObserverList.RewindableIterator} instance that points to all of the current
+     * {@link TabObserver}s on this class. Note that calling {@link java.util.Iterator#remove()}
+     * will throw an {@link UnsupportedOperationException}.
+     */
+    ObserverList.RewindableIterator<TabObserver> getRewindableTabObservers() {
         return mObservers.rewindableIterator();
     }
 
-    final void setImportance(@ChildProcessImportance int importance) {
-        if (mImportance == importance) return;
-        mImportance = importance;
-        updateImportance(getWebContents(), mImportance);
-    }
-
-    private static void updateImportance(
-            @Nullable WebContents webContents, @ChildProcessImportance int importance) {
-        if (webContents == null
-                || ChromeFeatureList.isEnabled(ChromeFeatureList.PROCESS_RANK_POLICY_ANDROID)) {
-            // When ProcessRankPolicyAndroid of performance manager is enabled, the policy updates
-            // the page importance.
-            return;
-        }
-        webContents.setPrimaryPageImportance(importance, ChildProcessImportance.NORMAL);
-    }
-
     /** Hides the current {@link NativePage}, if any, and shows the {@link WebContents}'s view. */
-    void showRenderedPage() {
+    private void showRenderedPage() {
         // During title update, we prioritize titles in NativePage instead of those from
         // WebContents. Thus we should remove the obsolete NativePage before title update.
-        if (mNativePage != null) hideNativePage(true, null);
+        if (mNativePage != null) hideNativePage(/* notify= */ true);
         updateTitle();
     }
 
     void updateWindowAndroid(@Nullable WindowAndroid windowAndroid) {
+        assert !getIsOffscreenRenderingSupplier().get();
         if (mWindowAndroid != null) {
             mWindowAndroid.getOcclusionSupplier().removeObserver(mOcclusionCallback);
         }
 
         mWindowAndroid = windowAndroid;
+        initAutofillPrefObserver();
         if (mAutofillProvider != null) {
             mAutofillProvider.switchToContext(getActivityContext());
         }
@@ -1684,7 +2061,10 @@ class TabImpl implements Tab {
         assumeNonNull(webContents);
         View view = getView();
         assumeNonNull(view);
-        switch (webContents.getCurrentBackForwardTransitionStage()) {
+        var animationManager = webContents.getBackForwardTransitionAnimationManager();
+        // This notification originates from an existing transition animation manager.
+        assert animationManager != null;
+        switch (animationManager.getCurrentAnimationStage()) {
             case AnimationStage.NONE:
                 // Native animator is destroy before animation is done.
                 // Non-null nativePageSmoothTransitionDelegate means the page is transiting to
@@ -1703,7 +2083,7 @@ class TabImpl implements Tab {
                     // A transition is starting. Hide the Java view to present that.
                     // Wait until the content/ draws the transition.
                     CompositorViewHolder viewHolder =
-                            assumeNonNull(getActivity()).getCompositorViewHolderSupplier().get();
+                            CompositorViewHolderSupplier.getValueOrNullFrom(getWindowAndroid());
                     assumeNonNull(viewHolder);
                     viewHolder.requestRender(
                             () -> {
@@ -1720,7 +2100,16 @@ class TabImpl implements Tab {
                     mNativePageSmoothTransitionDelegate.start(
                             () -> {
                                 if (isDestroyed()) return;
-                                assumeNonNull(getWebContents()).onContentForNavigationEntryShown();
+                                WebContents currentWebContents = getWebContents();
+                                if (currentWebContents == null
+                                        || currentWebContents.isDestroyed()) {
+                                    return;
+                                }
+                                var currentManager =
+                                        currentWebContents
+                                                .getBackForwardTransitionAnimationManager();
+                                assert currentManager != null;
+                                currentManager.onContentForNavigationEntryShown();
                                 notifyContentChanged();
                             });
                     mNativePageSmoothTransitionDelegate = null;
@@ -1728,7 +2117,14 @@ class TabImpl implements Tab {
                     if (view.getAlpha() != 1f) {
                         // This means the content/ is waiting for the NTP to be fully visible.
                         view.setAlpha(1f);
-                        view.post(webContents::onContentForNavigationEntryShown);
+                        view.post(
+                                () -> {
+                                    if (isDestroyed() || webContents.isDestroyed()) return;
+                                    var currentManager =
+                                            webContents.getBackForwardTransitionAnimationManager();
+                                    assert currentManager != null;
+                                    currentManager.onContentForNavigationEntryShown();
+                                });
                     }
                 }
         }
@@ -1788,8 +2184,8 @@ class TabImpl implements Tab {
             boolean isPdf,
             boolean isRendererInitiated,
             @Nullable Origin initiatorOrigin) {
-        mIsNativePageCommitPending = false;
-        boolean isReload = (transitionType & PageTransition.CORE_MASK) == PageTransition.RELOAD;
+        transitionType &= PageTransition.CORE_MASK;
+        boolean isReload = transitionType == PageTransition.RELOAD;
         // Set isPdf param based on the url. This is because the isPdf param in NavigationHandle is
         // not set in some cases (e.g. Chrome restart or navigate backward to pdf page). When the
         // pdf file is downloaded to media store, we should set isPdf param and open pdf page
@@ -1797,10 +2193,11 @@ class TabImpl implements Tab {
         isPdf |=
                 PdfUtils.shouldOpenPdfInline(isIncognito())
                         && PdfUtils.isDownloadedPdf(url.getSpec());
-        if (!maybeShowNativePage(url.getSpec(), isReload, isPdf ? new PdfInfo() : null)) {
-            // This is restricted to HTTP(S) URLs specifically, as these are the only schemes that
-            // necessitate a PDF re-download.
-            String downloadUrl = PdfUtils.getPdfReDownloadUrl(url.getSpec());
+        boolean preferReuse = transitionType == PageTransition.TYPED || mIsNativePageCommitPending;
+        var pdfInfo = isPdf ? PdfInfo.initReuse(preferReuse, initiatorOrigin) : null;
+        mIsNativePageCommitPending = false;
+        if (!maybeShowNativePage(url.getSpec(), isReload, pdfInfo)) {
+            String downloadUrl = PdfUtils.getPdfReDownloadUrlForNavigation(url, isPdf);
             if (downloadUrl != null) {
                 // When the download url is not null, we are navigating to a pdf native page which
                 // requires re-download. Load the download url to trigger the re-download.
@@ -1812,12 +2209,31 @@ class TabImpl implements Tab {
                     param.setInitiatorOrigin(initiatorOrigin);
                 }
                 loadUrl(param);
-            } else {
+            } else if (!maybeLaunchActivity(url)) {
                 showRenderedPage();
             }
         }
 
         setLastNavigationCommittedTimestampMillis(System.currentTimeMillis());
+    }
+
+    private boolean maybeLaunchActivity(GURL url) {
+        if (!ChromeFeatureList.isEnabled(ChromeFeatureList.ANDROID_SETTINGS_URL)) return false;
+
+        String scheme = url.getScheme();
+        if (!UrlConstants.CHROME_SCHEME.equals(scheme)) return false;
+
+        String host = url.getHost();
+        if (!UrlConstants.SETTINGS_HOST.equals(host)) return false;
+
+        // For incognito we fall through to startSettings(), which will redirect to the original
+        // profile's window, similar to Win/Mac/Linux.
+        if (SettingsInTab.isFeatureEnabled() && !isIncognito()) return false;
+
+        // TODO(crbug.com/456164910): Use the URL path to open deeplinks into Settings.
+        SettingsNavigationFactory.createSettingsNavigation().startSettings(getContext());
+        goBack(); // Keep showing the previous contents in the tab.
+        return true;
     }
 
     /**
@@ -1850,24 +2266,14 @@ class TabImpl implements Tab {
 
     //////////////
 
-    /**
-     * @return Whether the renderer is currently unresponsive.
-     */
+    /** Returns whether the renderer is currently unresponsive. */
     boolean isRendererUnresponsive() {
         return mIsRendererUnresponsive;
     }
 
-    /** Load the original image (uncompressed by spdy proxy) in this tab. */
-    void loadOriginalImage() {
-        if (mNativeTabAndroid != 0) {
-            TabImplJni.get().loadOriginalImage(mNativeTabAndroid);
-        }
-    }
-
     /**
      * Sets whether the tab is showing an error page. This is reset whenever the tab finishes a
-     * navigation. Note: This is kept here to keep the build green. Remove from interface as soon as
-     * the downstream patch lands.
+     * navigation.
      *
      * @param isShowingErrorPage Whether the tab shows an error page.
      */
@@ -1907,10 +2313,21 @@ class TabImpl implements Tab {
 
         mPendingNativePageHost = nativePageHost;
         mIsAlreadyCreatingNativePage = true;
-        NativePage candidateForReuse = forceReload ? null : getNativePage();
+
+        // Prefer reusing the NativePage when loading pdf. Never offer a frozen page as the reuse
+        // candidate: it has no view, and NativePageFactory.createNativePageForCustomTab() would
+        // hand it straight back on URL match, leaving the tab with a frozen NativePage and a null
+        // view. See crbug.com/568278676.
+        boolean loadPdf = PdfUtils.isReuseFragmentEnabled() && pdfInfo != null;
+        NativePage currentPage = getNativePage();
+        boolean canReuseCurrent =
+                currentPage != null && !currentPage.isFrozen() && (!forceReload || loadPdf);
+        NativePage candidateForReuse = canReuseCurrent ? currentPage : null;
+
         assumeNonNull(mDelegateFactory);
         NativePage nativePage =
                 mDelegateFactory.createNativePage(url, candidateForReuse, this, pdfInfo);
+
         mIsAlreadyCreatingNativePage = false;
         mPendingNativePageHost = null;
 
@@ -1923,16 +2340,36 @@ class TabImpl implements Tab {
         return false;
     }
 
-    /** Calls onContentChanged on all TabObservers and updates accessibility visibility. */
+    /**
+     * Unfreezes the current {@link NativePage} if it was frozen while in the background.
+     *
+     * @return Whether the {@link NativePage} was frozen and an unfreeze was triggered.
+     */
+    private boolean maybeUnfreezeNativePage() {
+        NativePage nativePage = getNativePage();
+        if (nativePage != null && nativePage.isFrozen()) {
+            return maybeShowNativePage(
+                    nativePage.getUrl(), /* forceReload= */ true, PdfUtils.getPdfInfo(nativePage));
+        }
+        return false;
+    }
+
+    /** Calls onContentChanged on all TabObservers. */
     void notifyContentChanged() {
         for (TabObserver observer : mObservers) observer.onContentChanged(this);
     }
 
     void updateThemeColor(int themeColor) {
-        if (mThemeColor == themeColor) return;
+        if (!isThemingAllowed()) {
+            themeColor = TabState.UNSPECIFIED_THEME_COLOR;
+        }
+        if (mThemeColor == themeColor) {
+            return;
+        }
         mThemeColor = themeColor;
-        RewindableIterator<TabObserver> observers = getTabObservers();
-        while (observers.hasNext()) observers.next().onDidChangeThemeColor(this, themeColor);
+        for (TabObserver observer : getTabObservers()) {
+            observer.onDidChangeThemeColor(this, themeColor);
+        }
     }
 
     /** Update the title for the current page if changed. */
@@ -1951,6 +2388,17 @@ class TabImpl implements Tab {
             title = mUrl.getSpec();
         } else if (isNativePage()) {
             title = mNativePage.getTitle();
+            // Keep the navigation entry title, which is used as the WebContents title, in sync
+            // with the native page title. The native page title may change after the page is
+            // shown, e.g. a PdfPage gets the file name once the PDF download completes. The
+            // renderer may also reset the entry title, e.g. once the empty placeholder document
+            // of a PdfPage finishes parsing.
+            WebContents webContents = getWebContents();
+            if (mNativeTabAndroid != 0
+                    && webContents != null
+                    && !TextUtils.equals(webContents.getTitle(), title)) {
+                pushNativePageStateToNavigationEntry();
+            }
         } else if (getWebContents() != null) {
             title = getWebContents().getTitle();
         }
@@ -1980,18 +2428,22 @@ class TabImpl implements Tab {
         return mPendingLoadParams;
     }
 
-    /** Performs any subclass-specific tasks when the Tab crashes. */
+    /**
+     * Resets loading/restoring state and notifies observers (except for spare tabs) when the Tab's
+     * renderer crashes.
+     */
     void handleTabCrash() {
         mIsLoading = false;
 
-        RewindableIterator<TabObserver> observers = getTabObservers();
         // When the renderer crashes for a hidden spare tab, we can skip notifying the observers to
         // crash the underlying tab. This is because it is safe to keep the spare tab around without
         // a renderer process, and since the tab is hidden, we don't need to show a sad tab. When
         // the spare tab is used for navigation it will create a new renderer process.
         // TODO(crbug.com/40268909): Make this logic more robust for all hidden tab cases.
         if (!WarmupManager.getInstance().isSpareTab(this)) {
-            while (observers.hasNext()) observers.next().onCrash(this);
+            for (TabObserver observer : getTabObservers()) {
+                observer.onCrash(this);
+            }
         }
         mIsBeingRestored = false;
     }
@@ -2003,41 +2455,25 @@ class TabImpl implements Tab {
      */
     void changeWebContentBackgroundColor(int color) {
         mWebContentBackgroundColor = color;
-        onBackgroundColorChanged(BackgroundColorChangeOrigin.WEB_BACKGROUND_COLOR_CHANGE);
+        onBackgroundColorChanged();
         mWaitingOnBgColorAfterHidingNativePage = false;
     }
 
     /** Called to notify when the page had painted something non-empty. */
     void notifyDidFirstVisuallyNonEmptyPaint() {
         if (mWaitingOnBgColorAfterHidingNativePage) {
-            onBackgroundColorChanged(
-                    BackgroundColorChangeOrigin.BG_COLOR_UPDATE_AFTER_HIDING_NATIVE_PAGE);
+            onBackgroundColorChanged();
         }
         mWaitingOnBgColorAfterHidingNativePage = false;
     }
 
-    /**
-     * @param backgroundColorChangeOrigin The origin of the background color change update. This is
-     *     used to track the number of color changes and the potential performance impact those
-     *     entail.
-     */
-    private void onBackgroundColorChanged(
-            @BackgroundColorChangeOrigin int backgroundColorChangeOrigin) {
-        RecordHistogram.recordEnumeratedHistogram(
-                BACKGROUND_COLOR_CHANGE_PRE_OPTIMIZATION_HISTOGRAM,
-                backgroundColorChangeOrigin,
-                BackgroundColorChangeOrigin.NUM_ENTRIES);
-
+    private void onBackgroundColorChanged() {
         int newBackgroundColor = getBackgroundColor();
         // Avoid notifying the observers if the background color hasn't actually changed.
         if (mTabBackgroundColor == newBackgroundColor) return;
 
         mTabBackgroundColor = newBackgroundColor;
 
-        RecordHistogram.recordEnumeratedHistogram(
-                BACKGROUND_COLOR_CHANGE_HISTOGRAM,
-                backgroundColorChangeOrigin,
-                BackgroundColorChangeOrigin.NUM_ENTRIES);
         for (TabObserver observer : mObservers) {
             observer.onBackgroundColorChanged(this, mTabBackgroundColor);
         }
@@ -2051,28 +2487,29 @@ class TabImpl implements Tab {
         assert mNativeTabAndroid != 0;
     }
 
-    /**
-     * @return The native pointer representing the native side of this {@link TabImpl} object.
-     */
+    /** Returns the native pointer representing the native side of this {@link TabImpl} object. */
     @CalledByNative
-    private long getNativePtr() {
+    public long getNativePtr() {
         return mNativeTabAndroid;
     }
 
     @CalledByNative
-    private void clearNativePtr() {
+    void clearNativePtr() {
+        ThreadUtils.assertOnUiThread();
         assert mNativeTabAndroid != 0;
-        var oldValue = sTabMap.remove(mNativeTabAndroid);
+        var oldValue = sTabMap.get(mNativeTabAndroid);
+        sTabMap.remove(mNativeTabAndroid);
         assert oldValue == this;
         mNativeTabAndroid = 0;
     }
 
     @CalledByNative
     private void setNativePtr(long nativePtr) {
+        ThreadUtils.assertOnUiThread();
         assert nativePtr != 0;
         assert mNativeTabAndroid == 0;
-        var oldValue = sTabMap.put(nativePtr, this);
-        assert oldValue == null;
+        assert sTabMap.get(nativePtr) == null;
+        sTabMap.put(nativePtr, this);
         mNativeTabAndroid = nativePtr;
     }
 
@@ -2091,25 +2528,14 @@ class TabImpl implements Tab {
      */
     @CalledByNative
     private static @Nullable TabImpl getJavaObject(long nativePtr) {
+        ThreadUtils.assertOnUiThread();
         return sTabMap.get(nativePtr);
     }
 
     @CalledByNative
-    private static long @Nullable [] getAllNativePtrs(Tab @Nullable [] tabsArray) {
-        if (tabsArray == null) return null;
-
-        long[] tabsPtrArray = new long[tabsArray.length];
-        for (int i = 0; i < tabsArray.length; i++) {
-            tabsPtrArray[i] = ((TabImpl) tabsArray[i]).getNativePtr();
-        }
-        return tabsPtrArray;
-    }
-
-    @CalledByNative
-    private ByteBuffer getWebContentsStateByteBuffer() {
-        // Return a temp byte buffer if the state is null.
+    private @Nullable ByteBuffer getWebContentsStateByteBuffer() {
         if (mWebContentsState == null) {
-            return ByteBuffer.allocateDirect(0);
+            return null;
         }
         assert mWebContentsState.buffer().isDirect();
         return mWebContentsState.buffer();
@@ -2118,87 +2544,104 @@ class TabImpl implements Tab {
     @CalledByNative
     private int getWebContentsStateSavedStateVersion() {
         // Return an invalid saved state version if the state is null.
-        return mWebContentsState == null ? -1 : mWebContentsState.version();
+        return mWebContentsState == null
+                ? WebContentsState.INVALID_BUFFER_VERSION
+                : mWebContentsState.version();
+    }
+
+    private void setupContentView(WebContents webContents) {
+        Context context = getThemedApplicationContext();
+        ContentView cv = ContentView.createContentView(context, webContents);
+        cv.setContentDescription(context.getString(R.string.accessibility_content_view));
+        if (ChromeFeatureList.isEnabled(
+                ChromeFeatureList.ANNOTATED_PAGE_CONTENTS_VIRTUAL_STRUCTURE)) {
+            cv.setVirtualStructureProvider(new PageContentProtoViewStructureBuilder());
+        }
+        setContentView(webContents, cv);
+        cv.addOnAttachStateChangeListener(mAttachStateChangeListener);
+    }
+
+    private void setContentView(WebContents webContents, ContentView contentView) {
+        mContentView = contentView;
+
+        TabViewAndroidDelegate delegate;
+        if (webContents.getViewAndroidDelegate() instanceof TabViewAndroidDelegate existing) {
+            delegate = existing;
+            delegate.setContainerView(contentView);
+        } else {
+            delegate = new TabViewAndroidDelegate(this, contentView);
+        }
+
+        webContents.setDelegates(
+                PRODUCT_VERSION,
+                delegate,
+                contentView,
+                getWindowAndroid(),
+                WebContents.createDefaultInternalsHolder());
     }
 
     /**
      * Initializes the {@link WebContents}. Completes the browser content components initialization
      * around a native WebContents pointer.
      *
-     * <p>{@link #getNativePage()} will still return the {@link NativePage} if there is one. All
-     * initialization that needs to reoccur after a web contents swap should be added here.
-     *
      * <p>NOTE: If you attempt to pass a native WebContents that does not have the same incognito
      * state as this tab this call will fail.
      *
      * @param webContents The WebContents object that will initialize all the browser components.
      */
-    private void initWebContents(WebContents webContents) {
-        try {
-            TraceEvent.begin("ChromeTab.initWebContents");
-            WebContents oldWebContents = mWebContents;
+    @VisibleForTesting
+    void initWebContents(WebContents webContents) {
+        assert !isDormant() : "Dormant tabs must never initialize WebContents.";
+        assert mWebContents == null : "WebContents is already initialized for this Tab.";
+        assert mWebContentsState == null : "Pending WebContentsState must be cleared first.";
+        try (TraceEvent e = TraceEvent.scoped("ChromeTab.initWebContents")) {
             mWebContents = webContents;
 
-            ContentView cv = ContentView.createContentView(mThemedApplicationContext, webContents);
-            cv.setContentDescription(
-                    mThemedApplicationContext.getString(R.string.accessibility_content_view));
-            if (ChromeFeatureList.isEnabled(
-                    ChromeFeatureList.ANNOTATED_PAGE_CONTENTS_VIRTUAL_STRUCTURE)) {
-                cv.setVirtualStructureProvider(new PageContentProtoViewStructureBuilder());
-            }
-            mContentView = cv;
-            webContents.setDelegates(
-                    PRODUCT_VERSION,
-                    new TabViewAndroidDelegate(this, cv),
-                    cv,
-                    getWindowAndroid(),
-                    WebContents.createDefaultInternalsHolder());
-            hideNativePage(false, null);
-
-            if (oldWebContents != null) {
-                updateImportance(oldWebContents, ChildProcessImportance.NORMAL);
-                assumeNonNull(getWebContentsAccessibility(oldWebContents))
-                        .setObscuredByAnotherView(false);
+            if (mIsContentViewDeferred) {
+                setContentView(
+                        webContents,
+                        new DeferredContentViewStub(getThemedApplicationContext(), webContents));
+            } else {
+                setupContentView(webContents);
             }
 
-            updateImportance(mWebContents, mImportance);
+            hideNativePage(/* notify= */ false);
 
             ContentUtils.setUserAgentOverride(
                     mWebContents,
                     calculateUserAgentOverrideOption(null) == UserAgentOverrideOption.TRUE);
 
-            mContentView.addOnAttachStateChangeListener(mAttachStateChangeListener);
             updateInteractableState();
 
             updateWebContentsDelegate();
 
-            // TODO(crbug.com/40942165): Find a better way of indicating this is a background tab
-            // (or
-            // move the logic elsewhere).
-            boolean isBackgroundTab = isDetachedFromActivity();
+            // TODO(crbug.com/40942165): Find a better way of indicating this tab is detached
+            // (or move the logic elsewhere).
+            boolean isDetached = isDetachedFromActivity();
 
             assert mNativeTabAndroid != 0;
-            assumeNonNull(mDelegateFactory);
-            ContextMenuPopulatorFactory contextMenuPopulatorFactory =
-                    mDelegateFactory.createContextMenuPopulatorFactory(this);
-            assumeNonNull(contextMenuPopulatorFactory);
             assumeNonNull(mWebContentsDelegate);
             TabImplJni.get()
                     .initWebContents(
                             mNativeTabAndroid,
                             isOffTheRecord(),
-                            isBackgroundTab,
+                            isDetached,
                             webContents,
                             mWebContentsDelegate,
-                            new TabContextMenuPopulatorFactory(contextMenuPopulatorFactory, this));
+                            createTabContextMenuPopulatorFactory());
 
             mWebContents.notifyRendererPreferenceUpdate();
-            mContentView.setImportantForAutofill(
-                    prepareAutofillProvider(webContents)
-                            ? View.IMPORTANT_FOR_AUTOFILL_YES
-                            : View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
+            addTextSelectionActionMenuDelegate(webContents);
+            initAutofillPrefObserver();
+            updateAutofillProviderState();
             TabHelpers.initWebContentsHelpers(this);
             notifyContentChanged();
+
+            if (mFocusChangesSuppressed) {
+                ViewFocusChangeSuppression suppression =
+                        ViewFocusChangeSuppression.from(webContents);
+                suppression.setSuppressed(true);
+            }
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM
                     && ChromeFeatureList.isEnabled(SensitiveContentFeatures.SENSITIVE_CONTENT)
@@ -2213,18 +2656,40 @@ class TabImpl implements Tab {
                 sensitiveContentClient.restoreContentSensitivityFromTabState(
                         getTabHasSensitiveContent());
             }
-        } finally {
-            TraceEvent.end("ChromeTab.initWebContents");
         }
     }
 
+    private void maybeInflateContentView() {
+        if (mIsContentViewDeferred) {
+            inflateContentView();
+        }
+    }
+
+    private void inflateContentView() {
+        assert mWebContents != null;
+        mIsContentViewDeferred = false;
+        setupContentView(mWebContents);
+        updateAutofillProviderState();
+        notifyContentChanged();
+    }
+
     private void updateWebContentsDelegate() {
+        assert mDelegateFactory != null;
+        assert !isDormant() : "Dormant tabs must never create a WebContentsDelegate.";
+
         if (mWebContentsDelegate != null) {
             mWebContentsDelegate.destroy();
         }
-        assumeNonNull(mDelegateFactory);
         TabWebContentsDelegateAndroid delegate = mDelegateFactory.createWebContentsDelegate(this);
         mWebContentsDelegate = new TabWebContentsDelegateAndroidImpl(this, delegate);
+    }
+
+    private TabContextMenuPopulatorFactory createTabContextMenuPopulatorFactory() {
+        assumeNonNull(mDelegateFactory);
+        ContextMenuPopulatorFactory contextMenuPopulatorFactory =
+                mDelegateFactory.createContextMenuPopulatorFactory(this);
+        assumeNonNull(contextMenuPopulatorFactory);
+        return new TabContextMenuPopulatorFactory(contextMenuPopulatorFactory, this);
     }
 
     /**
@@ -2232,37 +2697,47 @@ class TabImpl implements Tab {
      *
      * @param nativePage The {@link NativePage} to show.
      */
-    private void showNativePage(NativePage nativePage) {
+    void showNativePage(NativePage nativePage) {
         assert nativePage != null;
         if (mNativePage == nativePage) return;
-        hideNativePage(
-                true,
-                () -> {
-                    mNativePage = nativePage;
-                    if (!mNativePage.isFrozen()) {
-                        View view = mNativePage.getView();
-                        assumeNonNull(view);
-                        view.addOnAttachStateChangeListener(mAttachStateChangeListener);
-                    }
-                    if (isDisplayingBackForwardAnimation()) {
-                        mNativePageSmoothTransitionDelegate = mNativePage.enableSmoothTransition();
-                        assumeNonNull(mNativePageSmoothTransitionDelegate);
-                        mNativePageSmoothTransitionDelegate.prepare();
-                    }
-                    pushNativePageStateToNavigationEntry();
-                    onBackgroundColorChanged(BackgroundColorChangeOrigin.NATIVE_PAGE_SHOWN);
-                    updateThemeColor(TabState.UNSPECIFIED_THEME_COLOR);
-                });
+        // The new page must be installed after the old one is detached but before observers are
+        // notified and the old page is destroyed.
+        NativePage previousNativePage = detachCurrentNativePage();
+        mNativePage = nativePage;
+        if (hasLiveNativePage()) {
+            View view = mNativePage.getView();
+            assumeNonNull(view);
+            view.addOnAttachStateChangeListener(mAttachStateChangeListener);
+        }
+        if (isDisplayingBackForwardAnimation()) {
+            mNativePageSmoothTransitionDelegate = mNativePage.enableSmoothTransition();
+            assumeNonNull(mNativePageSmoothTransitionDelegate);
+            mNativePageSmoothTransitionDelegate.prepare();
+        }
+        pushNativePageStateToNavigationEntry();
+        onBackgroundColorChanged();
+        updateThemeColor(TabState.UNSPECIFIED_THEME_COLOR);
+        notifyContentChanged();
+        destroyNativePageInternal(previousNativePage);
     }
 
     /**
      * Hide and destroy the native page if it was being shown.
      *
      * @param notify {@code true} to trigger {@link #onContentChanged} event.
-     * @param postHideTask {@link Runnable} task to run before actually destroying the native page.
-     *     This is necessary to keep the tasks to perform in order.
      */
-    private void hideNativePage(boolean notify, @Nullable Runnable postHideTask) {
+    private void hideNativePage(boolean notify) {
+        NativePage previousNativePage = detachCurrentNativePage();
+        if (notify) notifyContentChanged();
+        destroyNativePageInternal(previousNativePage);
+    }
+
+    /**
+     * Detaches the current native page, if any, from this tab without destroying it.
+     *
+     * @return The previously shown native page, which the caller is responsible for destroying.
+     */
+    private @Nullable NativePage detachCurrentNativePage() {
         if (mNativePageSmoothTransitionDelegate != null) {
             mNativePageSmoothTransitionDelegate.cancel();
             mNativePageSmoothTransitionDelegate = null;
@@ -2271,7 +2746,7 @@ class TabImpl implements Tab {
         }
         NativePage previousNativePage = mNativePage;
         if (mNativePage != null) {
-            if (!mNativePage.isFrozen()) {
+            if (hasLiveNativePage()) {
                 View view = mNativePage.getView();
                 assumeNonNull(view);
                 view.removeOnAttachStateChangeListener(mAttachStateChangeListener);
@@ -2279,9 +2754,7 @@ class TabImpl implements Tab {
             mNativePage = null;
             mWaitingOnBgColorAfterHidingNativePage = true;
         }
-        if (postHideTask != null) postHideTask.run();
-        if (notify) notifyContentChanged();
-        destroyNativePageInternal(previousNativePage);
+        return previousNativePage;
     }
 
     /**
@@ -2294,33 +2767,32 @@ class TabImpl implements Tab {
         mDelegateFactory = factory;
 
         updateWebContentsDelegate();
+        if (ChromeFeatureList.sBrowserControlsHidingToken.isEnabled()) {
+            // Immediately recreate the visibility delegate when the delegate factory changes.
+            TabBrowserControlsConstraintsHelper.updateVisibilityDelegate(this);
+        }
 
         WebContents webContents = getWebContents();
         if (webContents != null) {
-            ContextMenuPopulatorFactory contextMenuPopulatorFactory =
-                    mDelegateFactory.createContextMenuPopulatorFactory(this);
-            assumeNonNull(contextMenuPopulatorFactory);
             assumeNonNull(mWebContentsDelegate);
             TabImplJni.get()
                     .updateDelegates(
                             mNativeTabAndroid,
                             mWebContentsDelegate,
-                            new TabContextMenuPopulatorFactory(contextMenuPopulatorFactory, this));
+                            createTabContextMenuPopulatorFactory());
             webContents.notifyRendererPreferenceUpdate();
         }
     }
 
     private void notifyPageTitleChanged() {
-        RewindableIterator<TabObserver> observers = getTabObservers();
-        while (observers.hasNext()) {
-            observers.next().onTitleUpdated(this);
+        for (TabObserver observer : getTabObservers()) {
+            observer.onTitleUpdated(this);
         }
     }
 
     private void notifyFaviconChanged() {
-        RewindableIterator<TabObserver> observers = getTabObservers();
-        while (observers.hasNext()) {
-            observers.next().onFaviconUpdated(this, null, null);
+        for (TabObserver observer : getTabObservers()) {
+            observer.onFaviconUpdated(this, null, null);
         }
     }
 
@@ -2347,19 +2819,24 @@ class TabImpl implements Tab {
      * history load are used.
      */
     private void restoreIfNeeded() {
-        // Attempts to display the Paint Preview representation of this Tab.
-        if (isFrozen()) StartupPaintPreviewHelper.showPaintPreviewOnRestore(this);
+        // The sole caller, loadIfNeeded(), already returns early for a frozen tab with no
+        // mWebContentsState.
+        assert !isFrozen() || mWebContentsState != null
+                : "crbug.com/40248349: A frozen tab must have WebContentsState to restore from.";
 
-        try {
-            TraceEvent.begin("Tab.restoreIfNeeded");
-            assert !isFrozen() || mWebContentsState != null
-                    : "crbug/1393848: A frozen tab must have WebContentsState to restore from.";
+        // Attempts to display the Paint Preview representation of this Tab.
+        if (isFrozen() && getWindowAndroid() != null) {
+            StartupPaintPreviewHelper.showPaintPreviewOnRestore(this);
+        }
+
+        try (TraceEvent e = TraceEvent.scoped("Tab.restoreIfNeeded")) {
+            maybeInflateContentView();
             // Restore is needed for a tab that is loaded for the first time. WebContents will
             // be restored from a saved state.
-            if ((isFrozen()
-                            && mWebContentsState != null
-                            && !unfreezeContents(/* noRenderer= */ false))
-                    || !needsReload()) {
+            if (isFrozen() && !unfreezeContents(/* noRenderer= */ false)) {
+                return;
+            }
+            if (!needsReload()) {
                 return;
             }
 
@@ -2367,12 +2844,13 @@ class TabImpl implements Tab {
                 // Invoke switchUserAgentIfNeeded() from restoreIfNeeded() instead of loadIfNeeded()
                 // to avoid reload without explicit user intent.
                 switchUserAgentIfNeeded();
-                mWebContents.getNavigationController().loadIfNecessary();
+                var navigationController = mWebContents.getNavigationController();
+                if (navigationController != null) {
+                    navigationController.loadIfNecessary();
+                }
             }
             mIsBeingRestored = true;
             for (TabObserver observer : mObservers) observer.onRestoreStarted(this);
-        } finally {
-            TraceEvent.end("Tab.restoreIfNeeded");
         }
     }
 
@@ -2385,47 +2863,78 @@ class TabImpl implements Tab {
      */
     private boolean unfreezeContents(boolean noRenderer) {
         boolean restored = true;
-        try {
-            TraceEvent.begin("Tab.unfreezeContents");
+        try (TraceEvent e = TraceEvent.scoped("Tab.unfreezeContents")) {
             assert mWebContentsState != null;
 
             WebContents webContents =
                     mWebContentsState.restoreWebContents(getProfile(), isHidden(), noRenderer);
 
-            UrlConstantResolver urlConstantResolver =
-                    UrlConstantResolverFactory.getForProfile(mProfile);
-            String failedRestoreUrl = urlConstantResolver.getNtpUrl();
+            String failedRestoreUrl = null;
             if (webContents == null) {
                 // State restore failed, just create a new empty web contents as that is the best
                 // that can be done at this point.
-                webContents = WebContentsFactory.createWebContents(mProfile, isHidden(), false);
+                webContents =
+                        WebContentsFactory.createWebContents(
+                                mProfile, isHidden(), /* initializeRenderer= */ false);
                 for (TabObserver observer : mObservers) observer.onRestoreFailed(this);
                 restored = false;
-
-                assumeNonNull(mUrl);
-                if (!mUrl.getSpec().isEmpty()) {
-                    failedRestoreUrl = mUrl.getSpec();
-                } else if (!TextUtils.isEmpty(
-                        mWebContentsState.getFallbackUrlForRestorationFailure())) {
-                    failedRestoreUrl = mWebContentsState.getFallbackUrlForRestorationFailure();
-                }
+                failedRestoreUrl = resolveFallbackUrlForFailedRestore(mWebContentsState);
             }
-            View compositorView =
-                    assumeNonNull(getActivity()).getCompositorViewHolderSupplier().get();
-            assumeNonNull(compositorView);
-            webContents.setSize(compositorView.getWidth(), compositorView.getHeight());
 
-            mWebContentsState.destroy();
+            View compositorView =
+                    CompositorViewHolderSupplier.getValueOrNullFrom(getWindowAndroid());
+            if (compositorView != null) {
+                webContents.setSize(compositorView.getWidth(), compositorView.getHeight());
+            }
             mWebContentsState = null;
             initWebContents(webContents);
 
             if (!restored) {
-                loadUrl(new LoadUrlParams(failedRestoreUrl, PageTransition.GENERATED));
+                assumeNonNull(failedRestoreUrl);
+                LoadUrlParams params =
+                        new LoadUrlParams(failedRestoreUrl, PageTransition.GENERATED);
+                params.setIsRendererInitiated(true);
+                params.setInitiatorOrigin(Origin.createOpaqueOrigin());
+                loadUrl(params);
             }
-        } finally {
-            TraceEvent.end("Tab.unfreezeContents");
         }
         return restored;
+    }
+
+    private String resolveFallbackUrlForFailedRestore(WebContentsState state) {
+        assumeNonNull(mUrl);
+        if (!mUrl.getSpec().isEmpty()) {
+            return mUrl.getSpec();
+        }
+        String fallbackUrl = state.getFallbackUrlForRestorationFailure();
+        if (!TextUtils.isEmpty(fallbackUrl)) {
+            return fallbackUrl;
+        }
+        return UrlConstantResolverFactory.getForProfile(mProfile).getNtpUrl();
+    }
+
+    /**
+     * Initializes the {@link PrefChangeRegistrar} to observe changes to autofill preferences once a
+     * {@link WebContents} is attached and the native {@link PrefService} is ready for this tab's
+     * profile.
+     */
+    @VisibleForTesting
+    void initAutofillPrefObserver() {
+        if (!ChromeFeatureList.sAndroidAutofillPrefObserver.isEnabled()) {
+            return;
+        }
+        if (getWebContents() == null
+                || mPrefChangeRegistrar != null
+                || !mProfile.isNativeInitialized()) {
+            return;
+        }
+        @Nullable PrefService prefs = UserPrefs.get(mProfile);
+        if (prefs == null) {
+            return;
+        }
+        mPrefChangeRegistrar = new PrefChangeRegistrar(prefs);
+        mPrefChangeRegistrar.addObserver(
+                AUTOFILL_PREF_USES_VIRTUAL_STRUCTURE, this::updateAutofillProviderState);
     }
 
     /**
@@ -2439,27 +2948,61 @@ class TabImpl implements Tab {
         assert isInitialized();
         if (!providesAutofillStructure()) {
             maybeLogAutofillProviderDoesntUseVirtualStructureMetric();
-            mAutofillProvider = null;
+            if (mAutofillProvider != null) {
+                mAutofillProvider.destroy();
+                mAutofillProvider = null;
+            }
             return false; // Autofill provider can't be prepared.
         }
         if (mAutofillProvider != null) {
             // Provider already existed. Swapping contents suffices.
             mAutofillProvider.setWebContents(newWebContents);
+            if (mContentView != null) {
+                mAutofillProvider.onContainerViewChanged(mContentView);
+            }
         } else {
             // TODO: crbug.com/432447902 — Provide only an activity context and push changes.
             mAutofillProvider =
                     new AutofillProvider(
-                            new WeakReference(getContext()),
+                            new WeakReference<>(getContext()),
                             mContentView,
                             newWebContents,
                             getContext().getString(R.string.app_name));
-            TabImplJni.get().initializeAutofillIfNecessary(mNativeTabAndroid);
+            if (mNativeTabAndroid != 0) {
+                TabImplJni.get().initializeAutofillIfNecessary(mNativeTabAndroid);
+            }
         }
         addAutofillItemsToSelectionActionMenu(newWebContents);
         return true;
     }
 
+    private void updateContentViewAutofillImportance(boolean providesAutofill) {
+        if (mContentView != null) {
+            mContentView.setImportantForAutofill(
+                    providesAutofill
+                            ? View.IMPORTANT_FOR_AUTOFILL_YES
+                            : View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS);
+        }
+    }
+
+    /**
+     * Synchronizes the {@link AutofillProvider} and {@link ContentView} importance with the current
+     * state of {@link #providesAutofillStructure()}.
+     */
+    @VisibleForTesting
+    void updateAutofillProviderState() {
+        WebContents webContents = getWebContents();
+        if (webContents == null || isDestroyed()) {
+            return;
+        }
+        updateContentViewAutofillImportance(prepareAutofillProvider(webContents));
+    }
+
     private void maybeLogAutofillProviderDoesntUseVirtualStructureMetric() {
+        if (sLoggedAutofillProviderDoesntUseVirtualStructureMetric || providesAutofillStructure()) {
+            return;
+        }
+        sLoggedAutofillProviderDoesntUseVirtualStructureMetric = true;
 
         AutofillManager manager =
                 ContextUtils.getApplicationContext().getSystemService(AutofillManager.class);
@@ -2475,47 +3018,65 @@ class TabImpl implements Tab {
             RecordHistogram.recordEnumeratedHistogram(
                     UMA_AUTOFILL_THIRD_PARTY_MODE_DISABLED_PROVIDER,
                     AutofillProviderUMA.getCurrentProvider(componentName.getPackageName()),
-                    AutofillProviderUMA.Provider.MAX_VALUE);
+                    AutofillProviderUMA.Provider.MAX_VALUE + 1);
         }
+    }
+
+    private @Nullable CompositeSelectionActionMenuDelegate getOrCreateSelectionActionMenuDelegate(
+            WebContents webContents) {
+        SelectionPopupController controller = SelectionPopupController.fromWebContents(webContents);
+        if (controller == null) {
+            return null;
+        }
+        if (mSelectionActionMenuDelegate == null) {
+            mSelectionActionMenuDelegate = new CompositeSelectionActionMenuDelegate();
+            controller.setSelectionActionMenuDelegate(mSelectionActionMenuDelegate);
+        }
+        return mSelectionActionMenuDelegate;
     }
 
     private void addAutofillItemsToSelectionActionMenu(WebContents webContents) {
         assert webContents != null;
         assert mAutofillProvider != null;
-        SelectionPopupController controller = SelectionPopupController.fromWebContents(webContents);
-        if (controller == null) {
-            return;
-        }
+        CompositeSelectionActionMenuDelegate compositeDelegate =
+                getOrCreateSelectionActionMenuDelegate(webContents);
+        if (compositeDelegate == null) return;
         AutofillSelectionActionMenuDelegate selectionActionMenuDelegate =
                 new AutofillSelectionActionMenuDelegate();
         selectionActionMenuDelegate.setAutofillSelectionMenuItemHelper(
                 new AutofillSelectionMenuItemHelper(mAutofillProvider));
-        controller.setSelectionActionMenuDelegate(selectionActionMenuDelegate);
+        compositeDelegate.addDelegate(selectionActionMenuDelegate);
+    }
+
+    private void addTextSelectionActionMenuDelegate(WebContents webContents) {
+        assert webContents != null;
+        CompositeSelectionActionMenuDelegate compositeDelegate =
+                getOrCreateSelectionActionMenuDelegate(webContents);
+        if (compositeDelegate == null) return;
+        TextSelectionActionMenuDelegate textSelectionDelegate =
+                new TextSelectionActionMenuDelegate(this);
+        compositeDelegate.addDelegate(textSelectionDelegate);
     }
 
     @CalledByNative
     @Override
     public boolean isCustomTab() {
-        ChromeActivity activity = getActivity();
-        return activity != null && activity.isCustomTab();
+        return mDelegateFactory != null && mDelegateFactory.isCustomTab();
     }
 
     @Override
     public boolean isTabInPWA() {
-        // TODO(crbug.com/417720713): replace deprecated getActivity with something else.
-        ChromeActivity activity = getActivity();
-        if (activity == null) return false;
-        @ActivityType int activityType = activity.getActivityType();
-        return activityType == ActivityType.WEB_APK
-                || activityType == ActivityType.TRUSTED_WEB_ACTIVITY;
+        return mDelegateFactory != null && mDelegateFactory.isTabInPwa();
     }
 
     @Override
     public boolean isTabInBrowser() {
-        // TODO(crbug.com/417720713): replace deprecated getActivity with something else.
-        ChromeActivity activity = getActivity();
-        if (activity == null) return false;
-        return activity.getActivityType() == ActivityType.TABBED;
+        return mDelegateFactory != null && mDelegateFactory.isTabInBrowser();
+    }
+
+    @Override
+    public boolean isTabInPopup() {
+        return mDelegateFactory != null && mDelegateFactory.isTabInPopup();
     }
 
     @Override
@@ -2531,9 +3092,7 @@ class TabImpl implements Tab {
         }
     }
 
-    /**
-     * @return parent identifier for the {@link Tab}
-     */
+    /** Returns the parent identifier for the {@link Tab}. */
     @Override
     @CalledByNative
     public int getParentId() {
@@ -2566,7 +3125,6 @@ class TabImpl implements Tab {
     }
 
     @Override
-    @CalledByNative
     public void setTabGroupId(@Nullable Token tabGroupId) {
         assert tabGroupId == null || !tabGroupId.isZero() : "A TabGroupId token must be non-zero.";
         if (Objects.equals(mTabGroupId, tabGroupId) || isDestroyed()) return;
@@ -2578,6 +3136,13 @@ class TabImpl implements Tab {
         if (mNativeTabAndroid != 0) {
             TabImplJni.get().notifyTabGroupChanged(mNativeTabAndroid, tabGroupId);
         }
+    }
+
+    @CalledByNative
+    private void updateParentCollectionProperties(
+            boolean isPinned, @Nullable @JniType("std::optional<base::Token>") Token tabGroupId) {
+        setIsPinned(isPinned);
+        setTabGroupId(tabGroupId);
     }
 
     @Override
@@ -2598,15 +3163,16 @@ class TabImpl implements Tab {
 
     @VisibleForTesting
     void setWebContentsState(WebContentsState webContentsState) {
-        if (mWebContentsState != null) {
-            mWebContentsState.destroy();
-        }
         mWebContentsState = webContentsState;
     }
 
     @VisibleForTesting
     void setAutofillProvider(AutofillProvider autofillProvider) {
         mAutofillProvider = autofillProvider;
+    }
+
+    @Nullable PrefChangeRegistrar getPrefChangeRegistrarForTesting() {
+        return mPrefChangeRegistrar;
     }
 
     @VisibleForTesting
@@ -2630,9 +3196,10 @@ class TabImpl implements Tab {
     }
 
     /**
-     * Set the last hidden timestamp.
+     * Sets the timestamp in milliseconds when a navigation was last committed in this tab.
      *
-     * @param lastNavigationCommittedTimestampMillis The timestamp when the tab was last interacted.
+     * @param lastNavigationCommittedTimestampMillis The timestamp when a navigation was last
+     *     committed in this tab.
      */
     @VisibleForTesting
     public void setLastNavigationCommittedTimestampMillis(
@@ -2662,8 +3229,9 @@ class TabImpl implements Tab {
     @CalledByNative
     private void deleteNavigationEntriesFromFrozenState(long predicate) {
         if (mWebContentsState == null) return;
-        boolean success = mWebContentsState.deleteNavigationEntries(predicate);
-        if (success) {
+        WebContentsState updatedState = mWebContentsState.deleteNavigationEntries(predicate);
+        if (updatedState != null) {
+            mWebContentsState = updatedState;
             notifyNavigationEntriesDeleted();
         }
     }
@@ -2685,31 +3253,34 @@ class TabImpl implements Tab {
      *
      * @param deleteNativeWebContents Whether or not to delete the native WebContents pointer.
      */
-    private void destroyWebContents(boolean deleteNativeWebContents) {
-        if (mWebContents == null) return;
+    private @TabDestroyStatus int destroyWebContents(boolean deleteNativeWebContents) {
+        if (mWebContents == null) return TabDestroyStatus.NO_SHUTDOWN;
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.VANILLA_ICE_CREAM
-                && ChromeFeatureList.isEnabled(SensitiveContentFeatures.SENSITIVE_CONTENT)
-                && ChromeFeatureList.isEnabled(
-                        SensitiveContentFeatures.SENSITIVE_CONTENT_WHILE_SWITCHING_TABS)) {
+                && mSensitiveContentClientObserver != null) {
             SensitiveContentClient.fromWebContents(mWebContents)
-                    .removeObserver(assumeNonNull(mSensitiveContentClientObserver));
+                    .removeObserver(mSensitiveContentClientObserver);
+            mSensitiveContentClientObserver = null;
         }
 
         if (mAutofillProvider != null) {
             mAutofillProvider.destroy();
             mAutofillProvider = null;
         }
+        // mSelectionActionMenuDelegate needs to be null'ed out because a new web contents will add
+        // more providers to it.
+        mSelectionActionMenuDelegate = null;
 
-        assumeNonNull(mContentView);
-        mContentView.removeOnAttachStateChangeListener(mAttachStateChangeListener);
-        mContentView = null;
+        if (mContentView != null) {
+            mContentView.removeOnAttachStateChangeListener(mAttachStateChangeListener);
+            mContentView = null;
+        }
         updateInteractableState();
 
         WebContents contentsToDestroy = mWebContents;
-        if (contentsToDestroy.getViewAndroidDelegate() != null
-                && contentsToDestroy.getViewAndroidDelegate() instanceof TabViewAndroidDelegate) {
-            ((TabViewAndroidDelegate) contentsToDestroy.getViewAndroidDelegate()).destroy();
+        if (contentsToDestroy.getViewAndroidDelegate()
+                instanceof TabViewAndroidDelegate tabViewAndroidDelegate) {
+            tabViewAndroidDelegate.destroy();
         }
         mWebContents = null;
         if (mWebContentsDelegate != null) {
@@ -2717,11 +3288,16 @@ class TabImpl implements Tab {
             mWebContentsDelegate = null;
         }
 
+        @TabDestroyStatus int status = TabDestroyStatus.NO_SHUTDOWN;
         assert mNativeTabAndroid != 0;
         if (deleteNativeWebContents) {
             // Destruction of the native WebContents will call back into Java to destroy the Java
             // WebContents.
-            TabImplJni.get().destroyWebContents(mNativeTabAndroid);
+            status = TabImplJni.get().destroyWebContents(mNativeTabAndroid);
+            if (status == TabDestroyStatus.SLOW_SHUTDOWN) {
+                contentsToDestroy.setTopLevelNativeWindow(null);
+                contentsToDestroy.clearJavaWebContentsObservers();
+            }
         } else {
             // This branch is to not delete the WebContents, but just to release the WebContent from
             // the Tab and clear the WebContents for two different cases a) The WebContents will be
@@ -2740,15 +3316,19 @@ class TabImpl implements Tab {
                     /* windowAndroid= */ null,
                     WebContents.createDefaultInternalsHolder());
         }
+        return status;
     }
 
-    public @UserAgentOverrideOption int calculateUserAgentOverrideOption(@Nullable GURL url) {
+    @CalledByNative
+    public @JniType("content::NavigationController::UserAgentOverrideOption")
+    @UserAgentOverrideOption int calculateUserAgentOverrideOption(
+            @JniType("GURL") @Nullable GURL url) {
         WebContents webContents = getWebContents();
         boolean currentRequestDesktopSite = TabUtils.isUsingDesktopUserAgent(webContents);
         // INHERIT means use the same UA that was used last time.
         @UserAgentOverrideOption int userAgentOverrideOption = UserAgentOverrideOption.INHERIT;
 
-        if (url == null && webContents != null) {
+        if (GURL.isEmptyOrInvalid(url) && webContents != null) {
             url = webContents.getVisibleUrl();
         }
 
@@ -2796,7 +3376,8 @@ class TabImpl implements Tab {
     @Override
     public boolean isDisplayingBackForwardAnimation() {
         if (getWebContents() == null) return false;
-        return getWebContents().getCurrentBackForwardTransitionStage() != AnimationStage.NONE;
+        var manager = getWebContents().getBackForwardTransitionAnimationManager();
+        return manager != null && manager.getCurrentAnimationStage() != AnimationStage.NONE;
     }
 
     /**
@@ -2848,15 +3429,7 @@ class TabImpl implements Tab {
     }
 
     @Override
-    @CalledByNative
     public void setIsPinned(boolean isPinned) {
-        boolean isPinnedTabFeatureEnabled =
-                StripLayoutUtils.isTabPinningFromStripEnabled()
-                        || ChromeFeatureList.sAndroidPinnedTabs.isEnabled();
-
-        // Remove the tab pinned state if the feature is disabled.
-        isPinned = isPinnedTabFeatureEnabled && isPinned;
-
         if (mIsPinned == isPinned || isDestroyed()) return;
         mIsPinned = isPinned;
         for (TabObserver observer : mObservers) {
@@ -2869,22 +3442,33 @@ class TabImpl implements Tab {
     }
 
     @Override
+    public @TabAlert int getAlertState() {
+        return mAlertState;
+    }
+
+    @CalledByNative
+    public void onAlertStateChanged(@TabAlert int alertState) {
+        if (mAlertState == alertState) return;
+        mAlertState = alertState;
+        for (TabObserver observer : mObservers) {
+            observer.onAlertStateChanged(this, alertState);
+        }
+    }
+
+    @Override
+    @Deprecated
     public @MediaState int getMediaState() {
         return mMediaState;
     }
 
     @Override
+    @Deprecated
     @CalledByNative
     public void setMediaState(@MediaState int mediaState) {
         if (mMediaState == mediaState) return;
         mMediaState = mediaState;
         RecordHistogram.recordEnumeratedHistogram(
                 "Tab.Android.MediaState", mediaState, MediaState.MAX_VALUE + 1);
-        if (ChromeFeatureList.sMediaIndicatorsAndroid.isEnabled()) {
-            for (TabObserver observer : mObservers) {
-                observer.onMediaStateChanged(this, mediaState);
-            }
-        }
     }
 
     @Override
@@ -2918,12 +3502,12 @@ class TabImpl implements Tab {
         // Usually mCurrentTabSupplier should equal currentTabSupplier when it's removed from the
         // TabModel. However, during reparenting it appears there are situations where the tab is
         // not removed from the original TabModel before being added to the new TabModel. In these
-        // cases, mCurrentTabSupplier will be null as a result of the logic in updateAttachment().
+        // cases, mCurrentTabSupplier will be null as a result of the logic in detachFromWindow().
         assert mCurrentTabSupplier == null || mCurrentTabSupplier == currentTabSupplier;
 
         clearCurrentTabSupplier(detachReason);
         mSelectionStateSupplier = null;
-        mWasLastActive = null;
+        mWasLastActive = TriState.NOT_SET;
     }
 
     @Override
@@ -2936,6 +3520,39 @@ class TabImpl implements Tab {
     private NonNullObservableSupplier<Boolean> getIsDraggingSupplier() {
         TabDragStateData data = TabDragStateData.getOrCreateForTab(this);
         return data.getIsDraggingSupplier();
+    }
+
+    @Override
+    public NonNullObservableSupplier<Boolean> getIsOffscreenRenderingSupplier() {
+        return mIsOffscreenRenderingSupplier;
+    }
+
+    @CalledByNative
+    public boolean isOffscreenRendering() {
+        return mIsOffscreenRenderingSupplier.get();
+    }
+
+    @Override
+    public void startOffscreenRendering() {
+        assert !mIsOffscreenRenderingSupplier.get();
+        assert mWebContents != null : "WebContents must exist to start offscreen rendering";
+        mIsOffscreenRenderingSupplier.set(true);
+        updateWebContentsVisibility();
+    }
+
+    @Override
+    public void stopOffscreenRendering() {
+        if (!mIsOffscreenRenderingSupplier.get()) return;
+        mIsOffscreenRenderingSupplier.set(false);
+        if (mWebContents != null && mNativeTabAndroid != 0) {
+            TabImplJni.get().attachWebContentsToContentLayer(mNativeTabAndroid, mWebContents);
+            WindowAndroid window =
+                    (mWindowAndroid != null && !mWindowAndroid.isDestroyed())
+                            ? mWindowAndroid
+                            : null;
+            mWebContents.setTopLevelNativeWindow(window);
+            updateWebContentsVisibility();
+        }
     }
 
     @Override
@@ -2957,6 +3574,10 @@ class TabImpl implements Tab {
                         /* allowDialog= */ false);
     }
 
+    public void setWebContentsForTesting(WebContents webContents) {
+        mWebContents = webContents;
+    }
+
     private void clearCurrentTabSupplier(@DetachReason int detachReason) {
         if (mCurrentTabSupplier == null) return;
         if (mNativeTabAndroid != 0) {
@@ -2965,25 +3586,105 @@ class TabImpl implements Tab {
         mCurrentTabSupplier.removeObserver(mActiveTabObserver);
         mCurrentTabSupplier.removeLookAheadObserver(mActiveTabLookAheadObserver);
         mCurrentTabSupplier = null;
+        // Reset cached active state when detaching supplier (e.g. activity recreation or tab model
+        // changes). This ensures mActiveTabObserver re-evaluates tab state and re-fires
+        // sendDidActivateUpdate upon reattaching.
+        mWasLastActive = TriState.NOT_SET;
     }
 
     void setNativePtrForTesting(long nativePtr) {
         setNativePtr(nativePtr);
-        ResettersForTesting.register(this::clearNativePtr);
+        ResettersForTesting.register(
+                () -> {
+                    if (mNativeTabAndroid != 0) clearNativePtr();
+                });
     }
 
-    @VisibleForTesting
-    @ChildProcessImportance
-    int getImportance() {
-        return mImportance;
+    /**
+     * Lightweight proxy stub extending {@link ContentView} used when view layer inflation is
+     * deferred. Because background tabs lack real physical layout bounds or focus capabilities,
+     * overriding these platform interactive hooks prevents deeper platform null pointer crashes
+     * during startup background scanning.
+     */
+    private static class DeferredContentViewStub extends ContentView {
+        DeferredContentViewStub(Context context, WebContents webContents) {
+            super(context, webContents);
+        }
+
+        /**
+         * Background input managers might scan views attached to WebContents delegates. Returning
+         * null prevents allocating heavy editable connection wrappers on uninflated proxy views.
+         */
+        @Override
+        @SuppressWarnings("NullAway")
+        public @Nullable InputConnection onCreateInputConnection(EditorInfo outAttrs) {
+            return null;
+        }
+
+        /**
+         * Suppresses registering drag-and-drop target handlers on uninflated background proxy
+         * views.
+         */
+        @Override
+        public void addOnDragListener(OnDragListener listener) {}
+
+        /**
+         * Suppresses unregistering drag-and-drop target handlers on uninflated background proxy
+         * views.
+         */
+        @Override
+        public void removeOnDragListener(OnDragListener listener) {}
+
+        /** Suppresses generating child structures on uninflated background proxy views. */
+        @Override
+        public void onProvideVirtualStructure(ViewStructure structure) {}
+
+        /** Suppresses generating autofill child structures on uninflated background proxy views. */
+        @Override
+        public void onProvideAutofillVirtualStructure(ViewStructure structure, int flags) {}
+
+        /**
+         * Suppresses initializing native WebContentsAccessibility on uninflated background proxy
+         * views during startup layout/scanning.
+         */
+        @Override
+        @SuppressWarnings("NullAway")
+        public @Nullable AccessibilityNodeProvider getAccessibilityNodeProvider() {
+            if (ChromeFeatureList.isEnabled(
+                    ChromeFeatureList.SUPPRESS_ACCESSIBILITY_ON_DEFERRED_CONTENT_VIEW)) {
+                return null;
+            }
+            return super.getAccessibilityNodeProvider();
+        }
+    }
+
+    boolean isArchivedForTesting() {
+        return getTabModelType() == TabModelType.ARCHIVED;
+    }
+
+    boolean isContentViewDeferredForTesting() {
+        return mIsContentViewDeferred;
+    }
+
+    static void resetAutofillProviderMetricForTesting() {
+        sLoggedAutofillProviderDoesntUseVirtualStructureMetric = false;
+    }
+
+    OnAttachStateChangeListener getAttachStateChangeListenerForTesting() {
+        return mAttachStateChangeListener;
     }
 
     @NativeMethods
     @VisibleForTesting(otherwise = VisibleForTesting.PACKAGE_PRIVATE)
     public interface Natives {
-        TabImpl fromWebContents(@Nullable WebContents webContents);
+        @JniType("TabAndroid*")
+        @Nullable TabImpl fromWebContents(
+                @JniType("content::WebContents*") @Nullable WebContents webContents);
 
         void init(TabImpl caller, @JniType("Profile*") Profile profile, int id);
+
+        void attachWebContentsToContentLayer(
+                long nativeTabAndroid, @JniType("content::WebContents*") WebContents webContents);
 
         void destroy(long nativeTabAndroid);
 
@@ -2993,34 +3694,41 @@ class TabImpl implements Tab {
                 long nativeTabAndroid,
                 boolean isOffTheRecord,
                 boolean isBackgroundTab,
-                WebContents webContents,
+                @JniType("content::WebContents*") WebContents webContents,
                 TabWebContentsDelegateAndroidImpl delegate,
                 ContextMenuPopulatorFactory contextMenuPopulatorFactory);
 
         void initializeAutofillIfNecessary(long nativeTabAndroid);
+
+        void getMemoryUsageBytes(
+                long nativeTabAndroid,
+                @JniType("base::OnceCallback<void(int64_t)>") Callback<Long> callback);
 
         void updateDelegates(
                 long nativeTabAndroid,
                 TabWebContentsDelegateAndroidImpl delegate,
                 ContextMenuPopulatorFactory contextMenuPopulatorFactory);
 
-        void destroyWebContents(long nativeTabAndroid);
+        @JniType("tabs::TabDestroyStatus")
+        int destroyWebContents(long nativeTabAndroid);
 
         void releaseWebContents(long nativeTabAndroid);
 
-        boolean isPhysicalBackingSizeEmpty(long nativeTabAndroid, WebContents webContents);
+        boolean isPhysicalBackingSizeEmpty(
+                long nativeTabAndroid, @JniType("content::WebContents*") WebContents webContents);
 
         void onPhysicalBackingSizeChanged(
-                long nativeTabAndroid, WebContents webContents, int width, int height);
+                long nativeTabAndroid,
+                @JniType("content::WebContents*") WebContents webContents,
+                int width,
+                int height);
 
         void setActiveNavigationEntryTitleForUrl(
                 long nativeTabAndroid,
                 @JniType("std::string") String url,
                 @JniType("std::u16string") String title);
 
-        void loadOriginalImage(long nativeTabAndroid);
-
-        boolean handleNonNavigationAboutURL(GURL url);
+        boolean handleNonNavigationAboutURL(@JniType("GURL") GURL url);
 
         void onShow(long nativeTabAndroid);
 

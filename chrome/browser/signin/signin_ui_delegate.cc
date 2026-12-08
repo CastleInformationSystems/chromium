@@ -14,31 +14,11 @@
 
 namespace signin_ui_util {
 
-void SigninUiDelegate::ShowTurnSyncOnUI(
-    Profile* profile,
-    signin_metrics::AccessPoint access_point,
-    signin_metrics::PromoAction promo_action,
-    const CoreAccountId& account_id,
-    TurnSyncOnHelper::SigninAbortedMode signin_aborted_mode,
-    bool is_sync_promo,
-    bool user_already_signed_in) {
-  // TODO(crbug.com/417950948): Delete this function when removing the Sync
-  // feature.
-  CHECK(!base::FeatureList::IsEnabled(
-      syncer::kReplaceSyncPromosWithSignInPromos));
-  // TurnSyncOnHelper is suicidal (it will delete itself once it finishes
-  // enabling sync).
-  new TurnSyncOnHelper(profile, EnsureBrowser(profile), access_point,
-                       promo_action, account_id, signin_aborted_mode,
-                       is_sync_promo, user_already_signed_in);
-}
-
 void SigninUiDelegate::ShowHistorySyncOptinUI(
     Profile* profile,
     const CoreAccountId& account_id,
     signin_metrics::AccessPoint access_point) {
-  CHECK(
-      base::FeatureList::IsEnabled(syncer::kReplaceSyncPromosWithSignInPromos));
+  CHECK(syncer::IsReplaceSyncPromosWithSignInPromosEnabled());
   HistorySyncOptinService* history_sync_optin_service =
       HistorySyncOptinServiceFactory::GetForProfile(profile);
   CHECK(history_sync_optin_service);
@@ -54,10 +34,10 @@ void SigninUiDelegate::ShowHistorySyncOptinUI(
 }
 
 // static
-Browser* SigninUiDelegate::EnsureBrowser(Profile* profile) {
-  DCHECK(profile);
+BrowserWindowInterface* SigninUiDelegate::EnsureBrowser(Profile* profile) {
+  CHECK(profile, base::NotFatalUntil::M162);
   chrome::ScopedTabbedBrowserDisplayer displayer(profile);
-  return displayer.browser();
+  return displayer.browser_window_interface();
 }
 
 }  // namespace signin_ui_util

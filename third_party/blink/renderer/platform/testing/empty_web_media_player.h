@@ -48,6 +48,7 @@ class EmptyWebMediaPlayer : public WebMediaPlayer {
   }
   bool HasVideo() const override { return false; }
   bool HasAudio() const override { return false; }
+  bool IsVideoBeingCaptured() const override { return false; }
   gfx::Size NaturalSize() const override;
   gfx::Size VisibleSize() const override;
   bool Paused() const override { return false; }
@@ -75,7 +76,8 @@ class EmptyWebMediaPlayer : public WebMediaPlayer {
           auto_picture_in_picture_info) override {}
   void Paint(cc::PaintCanvas*,
              const gfx::Rect&,
-             const cc::PaintFlags&) override {}
+             const cc::PaintFlags&,
+             bool force_pixel_readback) override {}
   scoped_refptr<media::VideoFrame> GetCurrentFrameThenUpdate() override;
   std::optional<media::VideoFrame::ID> CurrentFrameId() const override;
   bool HasAvailableVideoFrame() const override { return false; }

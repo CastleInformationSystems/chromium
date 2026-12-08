@@ -14,13 +14,16 @@
 
 #include "base/functional/callback_forward.h"
 #include "base/gtest_prod_util.h"
+#include "base/i18n/language_tag.h"
+#include "base/memory/raw_ref.h"
 #include "base/memory/singleton.h"
 #include "base/memory/weak_ptr.h"
-#include "base/time/time.h"
 #include "base/values.h"
 #include "url/gurl.h"
 
+class ApplicationLocaleStorage;
 class PrefRegistrySimple;
+class PrefService;
 class Profile;
 
 namespace base {
@@ -63,6 +66,10 @@ class CustomizationDocument {
   // Return true if the document was successfully fetched and parsed.
   bool IsReady() const { return root_.get(); }
 
+  void set_root_for_test(std::unique_ptr<base::DictValue> root) {
+    root_ = std::move(root);
+  }
+
  protected:
   explicit CustomizationDocument(const std::string& accepted_version);
 
@@ -100,11 +107,14 @@ class StartupCustomizationDocument : public CustomizationDocument {
   // Raw value of "initial_locale" like initial_locale="en-US,sv,da,fi,no" .
   const std::string& initial_locale() const { return initial_locale_; }
 
-  // Vector of individual locale values.
-  const std::vector<std::string>& configured_locales() const;
+  // Individual locale values from initial_locale(), parsed as language tags.
+  // Legacy ICU locales are converted to BCP47 (e.g. "en_US" to "en-US"), and
+  // values that are not valid language tags are omitted.
+  const std::vector<base::i18n::LanguageTag>& configured_locales() const;
 
-  // Default locale value (first value in initial_locale list).
-  const std::string& initial_locale_default() const;
+  // Default locale value (first value in configured_locales()), or
+  // std::nullopt if there are no valid configured locales.
+  std::optional<base::i18n::LanguageTag> initial_locale_default() const;
   const std::string& initial_timezone() const { return initial_timezone_; }
   const std::string& keyboard_layout() const { return keyboard_layout_; }
 
@@ -112,6 +122,9 @@ class StartupCustomizationDocument : public CustomizationDocument {
   FRIEND_TEST_ALL_PREFIXES(StartupCustomizationDocumentTest, Basic);
   FRIEND_TEST_ALL_PREFIXES(StartupCustomizationDocumentTest, VPD);
   FRIEND_TEST_ALL_PREFIXES(StartupCustomizationDocumentTest, BadManifest);
+  FRIEND_TEST_ALL_PREFIXES(StartupCustomizationDocumentTest, ConfiguredLocales);
+  FRIEND_TEST_ALL_PREFIXES(StartupCustomizationDocumentTest,
+                           NoValidConfiguredLocales);
   FRIEND_TEST_ALL_PREFIXES(ServicesCustomizationDocumentTest, MultiLanguage);
   friend class OobeLocalizationTest;
   friend void InitStartupCustomizationDocumentForTesting(
@@ -130,7 +143,7 @@ class StartupCustomizationDocument : public CustomizationDocument {
   void Init(system::StatisticsProvider* provider);
 
   std::string initial_locale_;
-  std::vector<std::string> configured_locales_;
+  std::vector<base::i18n::LanguageTag> configured_locales_;
   std::string initial_timezone_;
   std::string keyboard_layout_;
 };
@@ -143,11 +156,21 @@ class StartupCustomizationDocument : public CustomizationDocument {
 // User of the file should check IsReady before use it.
 class ServicesCustomizationDocument : public CustomizationDocument {
  public:
-  static ServicesCustomizationDocument* GetInstance();
+  static ServicesCustomizationDocument& GetInstance();
+
+  // `local_state` and `application_locale_storage` must be non-null and must
+  // outlive `this`.
+  // `url_loader_factory` must be non-null.
+  ServicesCustomizationDocument(
+      PrefService* local_state,
+      const ApplicationLocaleStorage* application_locale_storage,
+      scoped_refptr<network::SharedURLLoaderFactory> url_loader_factory);
 
   ServicesCustomizationDocument(const ServicesCustomizationDocument&) = delete;
   ServicesCustomizationDocument& operator=(
       const ServicesCustomizationDocument&) = delete;
+
+  ~ServicesCustomizationDocument() override;
 
   // Registers preferences.
   static void RegisterPrefs(PrefRegistrySimple* registry);
@@ -156,10 +179,6 @@ class ServicesCustomizationDocument : public CustomizationDocument {
   // Template URL where to fetch OEM services customization manifest from.
   static constexpr char kManifestUrl[] =
       "https://ssl.gstatic.com/chrome/chromeos-customization/%s.json";
-
-  // Return true if the customization was applied. Customization is applied only
-  // once per machine.
-  static bool WasOOBECustomizationApplied();
 
   // If customization has not been applied, start fetching and applying.
   void EnsureCustomizationApplied();
@@ -188,14 +207,6 @@ class ServicesCustomizationDocument : public CustomizationDocument {
   // Returns the name of the folder for OEM apps for given |locale|.
   std::string GetOemAppsFolderName(const std::string& locale) const;
 
-  // Initialize instance of ServicesCustomizationDocument for tests that will
-  // override singleton until ShutdownForTesting is called.
-  static void InitializeForTesting(
-      scoped_refptr<network::SharedURLLoaderFactory> factory);
-
-  // Remove instance of ServicesCustomizationDocument for tests.
-  static void ShutdownForTesting();
-
   // These methods are also called by WallpaperManager to get "global default"
   // customized wallpaper path (and to init default wallpaper path from it)
   // before first wallpaper is shown.
@@ -207,7 +218,6 @@ class ServicesCustomizationDocument : public CustomizationDocument {
   }
 
  private:
-  friend struct base::DefaultSingletonTraits<ServicesCustomizationDocument>;
   FRIEND_TEST_ALL_PREFIXES(CustomizationWallpaperDownloaderBrowserTest,
                            OEMWallpaperIsPresent);
   FRIEND_TEST_ALL_PREFIXES(CustomizationWallpaperDownloaderBrowserTest,
@@ -218,17 +228,6 @@ class ServicesCustomizationDocument : public CustomizationDocument {
 
   // Guard for a single application task (wallpaper downloading, for example).
   class ApplyingTask;
-
-  // C-tor for singleton construction.
-  ServicesCustomizationDocument();
-
-  // C-tor for test construction.
-  explicit ServicesCustomizationDocument(const std::string& manifest);
-
-  ~ServicesCustomizationDocument() override;
-
-  // Save applied state in machine settings.
-  static void SetApplied(bool val);
 
   // Overriden from CustomizationDocument:
   bool LoadManifestFromString(const std::string& manifest) override;
@@ -294,6 +293,10 @@ class ServicesCustomizationDocument : public CustomizationDocument {
   // Mark task finished and check for "all customization applied".
   void ApplyingTaskFinished(bool success);
 
+  const raw_ref<PrefService> local_state_;
+  const raw_ref<const ApplicationLocaleStorage> application_locale_storage_;
+  const scoped_refptr<network::SharedURLLoaderFactory> url_loader_factory_;
+
   // Services customization manifest URL.
   GURL url_;
 
@@ -305,10 +308,6 @@ class ServicesCustomizationDocument : public CustomizationDocument {
 
   // Manifest fetch is already in progress.
   bool load_started_;
-
-  // Delay between checks for network online state. If the optional is empty,
-  // the default value for delay is used.
-  std::optional<base::TimeDelta> custom_network_delay_ = std::nullopt;
 
   // Known external loaders.
   ExternalLoaders external_loaders_;

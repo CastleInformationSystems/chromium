@@ -7,7 +7,6 @@
 #include <cstddef>
 #include <utility>
 
-#include "base/barrier_callback.h"
 #include "base/check_is_test.h"
 #include "base/command_line.h"
 #include "base/containers/flat_set.h"
@@ -38,6 +37,7 @@
 #include "components/signin/public/identity_manager/identity_utils.h"
 #include "components/signin/public/identity_manager/primary_account_mutator.h"
 #include "components/sync/base/command_line_switches.h"
+#include "components/sync/base/custom_passphrase_bootstrap_token.h"
 #include "components/sync/base/data_type.h"
 #include "components/sync/base/data_type_histogram.h"
 #include "components/sync/base/features.h"
@@ -76,19 +76,17 @@
 #include "base/android/jni_android.h"
 #include "base/android/jni_array.h"
 #include "base/android/jni_string.h"
+#include "base/memory/scoped_refptr.h"
 #include "components/password_manager/core/browser/split_stores_and_local_upm.h"
 #include "components/sync/android/jni_headers/ExplicitPassphrasePlatformClient_jni.h"
 #include "components/sync/android/sync_service_android_bridge.h"
-#include "components/sync/engine/nigori/nigori.h"
+#include "components/sync/model/crypto/nigori.h"
 #include "components/sync/protocol/nigori_specifics.pb.h"
 #endif  // BUILDFLAG(IS_ANDROID)
 
 namespace syncer {
 
 namespace {
-
-BASE_FEATURE(kSyncUnsubscribeFromTypesWithPermanentErrors,
-             base::FEATURE_ENABLED_BY_DEFAULT);
 
 #if BUILDFLAG(IS_ANDROID)
 constexpr int kMinGmsVersionCodeWithCustomPassphraseApi = 235204000;
@@ -228,8 +226,10 @@ SyncServiceImpl::SyncServiceImpl(InitParams init_params)
       identity_manager_(sync_prefs_.IsLocalSyncEnabled()
                             ? nullptr
                             : sync_client_->GetIdentityManager()),
-      auth_manager_(std::make_unique<SyncAuthManager>(identity_manager_,
-                                                      /*delegate=*/this)),
+      auth_manager_(std::make_unique<SyncAuthManager>(
+          identity_manager_,
+          /*delegate=*/this,
+          init_params.account_managed_status_finder_timeout)),
       channel_(init_params.channel),
       debug_identifier_(std::move(init_params.debug_identifier)),
       sync_service_url_(
@@ -339,7 +339,6 @@ void SyncServiceImpl::Initialize(DataTypeController::TypeVector controllers) {
   // the account state.
   sync_prefs_.MaybeMigratePrefsForSyncToSigninPart1(
       GetSyncAccountStateForPrefs(), GetAccountInfo().gaia);
-  sync_prefs_.MaybeMigrateCustomPassphrasePref(GetAccountInfo().gaia);
 
   // Update selected types prefs if a policy is applied.
   sync_prefs_policy_handler_ = std::make_unique<SyncPrefsPolicyHandler>(this);
@@ -349,12 +348,19 @@ void SyncServiceImpl::Initialize(DataTypeController::TypeVector controllers) {
   if (HasDisableReason(DISABLE_REASON_ENTERPRISE_POLICY)) {
     StopAndClear(ResetEngineReason::kEnterprisePolicy);
 #if BUILDFLAG(IS_CHROMEOS)
-    // On ChromeOS Ash, sync-the-feature stays disabled even after the policy is
-    // removed, for historic reasons. It is unclear if this behavior is
-    // optional, because it is indistinguishable from the
-    // sync-reset-via-dashboard case. It can be resolved by invoking
-    // ClearSyncFeatureDisabledViaDashboard().
-    user_settings_->SetSyncFeatureDisabledViaDashboard();
+    // Disable OS data types to avoid automatic local data upload upon policy
+    // removal, as OS data types do not support dual storage with UNO.
+    if (!HasSyncConsent()) {
+      user_settings_->SetSelectedOsTypes(/*sync_all_os_types=*/false,
+                                         UserSelectableOsTypeSet());
+    } else {
+      // On ChromeOS Ash, sync-the-feature stays disabled even after the policy
+      // is removed, for historic reasons. It is unclear if this behavior is
+      // optional, because it is indistinguishable from the
+      // sync-reset-via-dashboard case. It can be resolved by invoking
+      // ClearSyncFeatureDisabledViaDashboard().
+      user_settings_->SetSyncFeatureDisabledViaDashboard();
+    }
 #endif  // BUILDFLAG(IS_CHROMEOS)
   } else if (HasDisableReason(DISABLE_REASON_NOT_SIGNED_IN)) {
     // On ChromeOS-Ash, signout is not possible, so it's not necessary to handle
@@ -371,7 +377,8 @@ void SyncServiceImpl::Initialize(DataTypeController::TypeVector controllers) {
   const bool is_sync_feature_requested_for_metrics =
       IsLocalSyncEnabled() ||
 #if BUILDFLAG(IS_CHROMEOS)
-      !user_settings_->IsSyncFeatureDisabledViaDashboard();
+      (!user_settings_->IsSyncFeatureDisabledViaDashboard() &&
+       HasSyncConsent());
 #else
       HasSyncConsent();
 #endif  // BUILDFLAG(IS_CHROMEOS)
@@ -552,19 +559,14 @@ void SyncServiceImpl::TryStart() {
   // OSCryptAsync will just queue the callbacks and run them once the
   // encryptor is available. The first call to TryStartImpl() that succeeds
   // will create the engine, and subsequent ones will be no-ops.
-  auto barrier = base::BarrierCallback<os_crypt_async::Encryptor>(
-      2, base::BindOnce(&SyncServiceImpl::TryStartImpl,
-                        weak_factory_.GetWeakPtr(), base::TimeTicks::Now()));
-
-  // One instance of Encryptor is needed for SyncServiceImpl and one for
-  // SyncEngine.
-  os_crypt_async_->GetInstance(barrier);
-  os_crypt_async_->GetInstance(barrier);
+  os_crypt_async_->GetInstance(base::BindOnce(&SyncServiceImpl::TryStartImpl,
+                                              weak_factory_.GetWeakPtr(),
+                                              base::TimeTicks::Now()));
 }
 
 void SyncServiceImpl::TryStartImpl(
     base::TimeTicks try_start_time,
-    std::vector<os_crypt_async::Encryptor> encryptors) {
+    scoped_refptr<os_crypt_async::Encryptor> encryptor) {
   base::Time deferral_time;
   std::swap(deferring_first_start_since_, deferral_time);
 
@@ -572,15 +574,12 @@ void SyncServiceImpl::TryStartImpl(
     return;
   }
 
-  CHECK_EQ(encryptors.size(), 2u);
+  CHECK(encryptor);
 
   base::UmaHistogramTimes("Sync.EncryptorReceivedTime",
                           base::TimeTicks::Now() - try_start_time);
 
-  // One instance of Encryptor is needed for SyncServiceImpl and one for
-  // SyncEngine.
-  crypto_.SetEncryptor(
-      std::make_unique<os_crypt_async::Encryptor>(std::move(encryptors[0])));
+  crypto_.SetEncryptor(encryptor);
 
   if (!deferral_time.is_null()) {
     base::UmaHistogramCustomTimes("Sync.Startup.TimeDeferred2",
@@ -619,26 +618,26 @@ void SyncServiceImpl::TryStartImpl(
   params.encryption_observer_proxy = crypto_.GetEncryptionObserverProxy();
 
   params.extensions_activity = sync_client_->GetExtensionsActivity();
-  params.service_url = sync_service_url_;
-  params.http_factory_getter = base::BindOnce(
-      create_http_post_provider_factory_override_for_test_.value_or(
-          create_http_post_provider_factory_),
-      MakeUserAgentForSync(channel_), url_loader_factory_->Clone());
   params.authenticated_account_info = authenticated_account_info;
 
   params.sync_manager_factory =
       std::make_unique<SyncManagerFactory>(network_connection_tracker_);
   if (sync_prefs_.IsLocalSyncEnabled()) {
-    params.enable_local_sync_backend = true;
-    params.local_sync_backend_folder =
-        sync_client_->GetLocalSyncBackendFolder();
+    params.engine_components_factory =
+        EngineComponentsFactoryImpl::CreateForLocalSync(
+            EngineSwitchesFromCommandLine(),
+            sync_client_->GetLocalSyncBackendFolder());
+  } else {
+    params.engine_components_factory =
+        EngineComponentsFactoryImpl::CreateForServerSync(
+            EngineSwitchesFromCommandLine(), sync_service_url_,
+            base::BindOnce(
+                create_http_post_provider_factory_override_for_test_.value_or(
+                    create_http_post_provider_factory_),
+                MakeUserAgentForSync(channel_), url_loader_factory_->Clone()));
   }
-  params.engine_components_factory =
-      std::make_unique<EngineComponentsFactoryImpl>(
-          EngineSwitchesFromCommandLine());
 
-  params.encryptor =
-      std::make_unique<os_crypt_async::Encryptor>(std::move(encryptors[1]));
+  params.encryptor = std::move(encryptor);
 
   if (!IsLocalSyncEnabled()) {
     auth_manager_->ConnectionOpened();
@@ -655,6 +654,8 @@ void SyncServiceImpl::TryStartImpl(
 void SyncServiceImpl::Shutdown() {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   TRACE_EVENT0("sync", "SyncServiceImpl::Shutdown");
+
+  is_shutting_down_ = true;
 
   NotifyShutdown();
 
@@ -864,14 +865,12 @@ SyncService::TransportState SyncServiceImpl::GetTransportState() const {
     return TransportState::INITIALIZING;
   }
 
-  if (base::FeatureList::IsEnabled(kSyncDetermineAccountManagedStatus)) {
-    // Determining the account's managed-ness status is also considered part of
-    // initialization.
-    if (!IsLocalSyncEnabled() &&
-        auth_manager_->GetActiveAccountInfo().managed_status ==
-            signin::AccountManagedStatusFinderOutcome::kPending) {
-      return TransportState::INITIALIZING;
-    }
+  // Determining the account's managed-ness status is also considered part of
+  // initialization.
+  if (!IsLocalSyncEnabled() &&
+      auth_manager_->GetActiveAccountInfo().managed_status ==
+          signin::AccountManagedStatusFinderOutcome::kPending) {
+    return TransportState::INITIALIZING;
   }
 
   // At this point we should usually be able to configure our data types (so the
@@ -891,7 +890,7 @@ SyncService::TransportState SyncServiceImpl::GetTransportState() const {
 
 SyncService::UserActionableError SyncServiceImpl::GetUserActionableError()
     const {
-#if !BUILDFLAG(IS_IOS)
+#if !BUILDFLAG(IS_IOS) && !BUILDFLAG(IS_ANDROID)
   if (HasSyncConsent()) {
     if (!GetUserSettings()->IsInitialSyncFeatureSetupComplete()) {
       return UserActionableError::kNeedsSettingsConfirmation;
@@ -902,9 +901,26 @@ SyncService::UserActionableError SyncServiceImpl::GetUserActionableError()
       return UserActionableError::kUnrecoverableError;
     }
   }
-#endif  // !BUILDFLAG(IS_IOS)
+#endif  // !BUILDFLAG(IS_IOS) && !BUILDFLAG(IS_ANDROID)
 
   if (GetAuthError().state() != GoogleServiceAuthError::NONE) {
+#if BUILDFLAG(IS_IOS)
+    if (GetAuthError().state() ==
+            GoogleServiceAuthError::DEVICE_MANAGEMENT_ERROR &&
+        base::FeatureList::IsEnabled(
+            switches::kHandleMdmErrorsForDasherAccounts)) {
+      return UserActionableError::kDeviceManagementError;
+    }
+#elif BUILDFLAG(IS_ANDROID)
+    // TODO(crbug.com/530541220): Merge with the iOS section during the feature
+    // flag cleanup.
+    if (GetAuthError().state() ==
+            GoogleServiceAuthError::DEVICE_MANAGEMENT_ERROR &&
+        base::FeatureList::IsEnabled(
+            switches::kHandleMdmErrorsForDasherAccountsOnAndroid)) {
+      return UserActionableError::kDeviceManagementError;
+    }
+#endif
     return UserActionableError::kSignInNeedsUpdate;
   }
   if (last_actionable_error_.action == UPGRADE_CLIENT) {
@@ -918,6 +934,11 @@ SyncService::UserActionableError SyncServiceImpl::GetUserActionableError()
                ? UserActionableError::kNeedsTrustedVaultKeyForEverything
                : UserActionableError::kNeedsTrustedVaultKeyForPasswords;
   }
+#if !BUILDFLAG(IS_IOS) && !BUILDFLAG(IS_ANDROID)
+  if (passkeys_locked_ && GetActiveDataTypes().Has(WEBAUTHN_CREDENTIAL)) {
+    return UserActionableError::kPasskeysLocked;
+  }
+#endif  // !BUILDFLAG(IS_IOS) && !BUILDFLAG(IS_ANDROID)
   if (user_settings_->IsTrustedVaultRecoverabilityDegraded()) {
     return user_settings_->IsEncryptEverythingEnabled()
                ? UserActionableError::
@@ -939,8 +960,7 @@ SyncService::UserActionableError SyncServiceImpl::GetUserActionableError()
       data_type_manager_->GetDataTypeErrors();
   auto it = data_type_errors.find(BOOKMARKS);
   if (it != data_type_errors.end() &&
-      bookmark_sync_error_state_.IsActionableError(it->second) &&
-      base::FeatureList::IsEnabled(kSyncShowBookmarksLimitExceededError)) {
+      bookmark_sync_error_state_.IsActionableError(it->second)) {
     return UserActionableError::kBookmarksLimitExceeded;
   }
 
@@ -948,6 +968,9 @@ SyncService::UserActionableError SyncServiceImpl::GetUserActionableError()
 }
 
 void SyncServiceImpl::NotifyObservers() {
+  if (is_shutting_down_) {
+    return;
+  }
   CHECK(observers_);
   SyncService::UserActionableError user_actionable_error =
       GetUserActionableError();
@@ -961,13 +984,28 @@ void SyncServiceImpl::NotifyObservers() {
   }
   for (SyncServiceObserver& observer : *observers_) {
     observer.OnStateChanged(this);
+    // Shutdown() can be triggered re-entrantly while this notification loop is
+    // already running. Shutdown destroys data type controllers and clears
+    // `observers_`, so abort remaining iteration to avoid use-after-free.
+    if (is_shutting_down_) {
+      return;
+    }
   }
 }
 
 void SyncServiceImpl::NotifySyncCycleCompleted() {
+  if (is_shutting_down_) {
+    return;
+  }
   CHECK(observers_);
   for (SyncServiceObserver& observer : *observers_) {
     observer.OnSyncCycleCompleted(this);
+    // Shutdown() can be triggered re-entrantly while this notification loop is
+    // already running. Shutdown destroys data type controllers and clears
+    // `observers_`, so abort remaining iteration to avoid use-after-free.
+    if (is_shutting_down_) {
+      return;
+    }
   }
 }
 
@@ -1175,6 +1213,13 @@ void SyncServiceImpl::OnActionableProtocolError(
         account_mutator->RemovePrimaryAccountButKeepTokens(
             signin_metrics::ProfileSignout::kServerForcedDisable);
 #else
+        // The Sync consent will be revoked, and Sync will enter
+        // Sync-the-transport mode.
+        CHECK(!GetAccountInfo().gaia.empty());
+        // Migrating the user's selected types prefs to ensure that they will
+        // be available in Sync-the-transport mode.
+        SyncPrefs::MigrateGlobalDataTypePrefsToAccount(
+            sync_client_->GetPrefService(), GetAccountInfo().gaia);
         // Note: On some platforms, revoking the sync consent will also clear
         // the primary account as transitioning from ConsentLevel::kSync to
         // ConsentLevel::kSignin is not supported.
@@ -1212,6 +1257,22 @@ void SyncServiceImpl::OnInvalidationStatusChanged() {
 void SyncServiceImpl::OnNewInvalidatedDataTypes() {
   DVLOG(2) << "Notify observers OnNewInvalidatedDataTypes";
   NotifyObservers();
+}
+
+void SyncServiceImpl::FetchAccessToken(
+    base::OnceCallback<void(signin::AccessTokenInfo)> callback) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+
+  // Local sync communicates with a loopback server on disk and does not use
+  // access tokens.
+  CHECK(!IsLocalSyncEnabled());
+
+  if (!auth_manager_) {
+    std::move(callback).Run(signin::AccessTokenInfo());
+    return;
+  }
+
+  auth_manager_->FetchAccessToken(std::move(callback));
 }
 
 void SyncServiceImpl::OnConfigureDone(
@@ -1281,8 +1342,7 @@ void SyncServiceImpl::SyncAuthAccountStateChanged() {
       // If sync startup is still deferred, then honor that. (In practice, this
       // mostly happens when the `managed_status` of the account gets
       // determined.)
-      if (!base::FeatureList::IsEnabled(kSyncDetermineAccountManagedStatus) ||
-          deferring_first_start_since_.is_null()) {
+      if (deferring_first_start_since_.is_null()) {
         TryStart();
       }
       NotifyObservers();
@@ -1334,7 +1394,10 @@ void SyncServiceImpl::SyncAuthCredentialsChanged() {
 
   if (!engine_) {
     TryStart();
-  } else {
+  } else if (!base::FeatureList::IsEnabled(kSyncUsePropagatedAccessToken)) {
+    // When kSyncUsePropagatedAccessToken is enabled, access tokens are fetched
+    // on demand and propagated via SyncCycle when needed rather than cached in
+    // the network sync layer.
     // If the engine already exists, just propagate the new credentials.
     SyncCredentials credentials = auth_manager_->GetCredentials();
     if (credentials.access_token_info.token.empty()) {
@@ -1342,6 +1405,12 @@ void SyncServiceImpl::SyncAuthCredentialsChanged() {
     } else {
       engine_->UpdateCredentials(credentials);
     }
+  } else if (!auth_manager_->GetCredentials().access_token_info.token.empty()) {
+    // If a sync cycle previously failed due to an auth error (HTTP 401), the
+    // scheduler entered exponential backoff. Notifying the engine here allows
+    // it to exit backoff and immediately retry sync once new credentials
+    // are available.
+    engine_->OnCredentialsChanged();
   }
 
   DVLOG(2) << "Notify observers on credentials changed";
@@ -1393,15 +1462,14 @@ void SyncServiceImpl::ReconfigureDataTypesDueToCrypto() {
 
 void SyncServiceImpl::PassphraseTypeChanged(PassphraseType passphrase_type) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-#if !(BUILDFLAG(IS_WIN) || BUILDFLAG(IS_MAC) || BUILDFLAG(IS_LINUX))
-  // If kReplaceSyncPromosWithSignInPromos is enabled, new users with custom
-  // passphrase should have kAutofill disabled upon the initial sign-in. This is
-  // done to prevent confusion, as addresses are NOT encrypted by the custom
-  // passphrase
+#if BUILDFLAG(IS_ANDROID) || BUILDFLAG(IS_IOS)
+  // New users with custom passphrase should have kAutofill disabled upon the
+  // initial sign-in. This is done to prevent confusion, as addresses are NOT
+  // encrypted by the custom passphrase.
   //
-  // This check is skipped on desktop (Windows, Mac, Linux) because the user
-  // interface on those platforms already clarifies this nuance about address
-  // encryption.
+  // This check is skipped on desktop (Windows, Mac, Linux) and ChromeOS because
+  // the user interface on those platforms already clarifies this nuance about
+  // address encryption.
   //
   // The first `PassphraseTypeChanged()` call reflects the server-side
   // passphrase type before signing in.
@@ -1410,8 +1478,7 @@ void SyncServiceImpl::PassphraseTypeChanged(PassphraseType passphrase_type) {
       GetSyncAccountStateForPrefs() ==
           SyncPrefs::SyncAccountState::kSignedInWithoutSyncConsent &&
       sync_prefs_.DoesTypeHaveDefaultValueForAccount(
-          UserSelectableType::kAutofill, GetAccountInfo().gaia) &&
-      base::FeatureList::IsEnabled(kReplaceSyncPromosWithSignInPromos)) {
+          UserSelectableType::kAutofill, GetAccountInfo().gaia)) {
     GetUserSettings()->SetSelectedType(UserSelectableType::kAutofill, false);
   }
 #endif
@@ -1424,15 +1491,17 @@ std::optional<PassphraseType> SyncServiceImpl::GetPassphraseType() const {
 }
 
 void SyncServiceImpl::SetEncryptionBootstrapToken(
-    const std::string& bootstrap_token) {
+    const CustomPassphraseBootstrapToken& bootstrap_token,
+    const os_crypt_async::Encryptor& encryptor) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  user_settings_->SetEncryptionBootstrapToken(bootstrap_token);
+  user_settings_->SetEncryptionBootstrapToken(bootstrap_token, encryptor);
   SendExplicitPassphraseToPlatformClient();
 }
 
-std::string SyncServiceImpl::GetEncryptionBootstrapToken() const {
+CustomPassphraseBootstrapToken SyncServiceImpl::GetEncryptionBootstrapToken(
+    const os_crypt_async::Encryptor& encryptor) const {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  return user_settings_->GetEncryptionBootstrapToken();
+  return user_settings_->GetEncryptionBootstrapToken(encryptor);
 }
 
 bool SyncServiceImpl::IsCustomPassphraseAllowed() const {
@@ -1677,14 +1746,12 @@ void SyncServiceImpl::ConfigureDataTypeManager(
     return;
   }
 
-  if (base::FeatureList::IsEnabled(kSyncDetermineAccountManagedStatus)) {
-    // If the account type hasn't been determined yet, don't configure. A
-    // configuration will be triggered again once the type has been determined.
-    if (!IsLocalSyncEnabled() &&
-        auth_manager_->GetActiveAccountInfo().managed_status ==
-            signin::AccountManagedStatusFinderOutcome::kPending) {
-      return;
-    }
+  // If the account type hasn't been determined yet, don't configure. A
+  // configuration will be triggered again once the type has been determined.
+  if (!IsLocalSyncEnabled() &&
+      auth_manager_->GetActiveAccountInfo().managed_status ==
+          signin::AccountManagedStatusFinderOutcome::kPending) {
+    return;
   }
 
   DCHECK(!engine_->GetCacheGuid().empty());
@@ -1805,18 +1872,19 @@ void SyncServiceImpl::UpdateDataTypesForInvalidations() {
   // No need to register invalidations for non-protocol or commit-only types.
   DataTypeSet types = Intersection(GetPreferredDataTypes(), ProtocolTypes());
   types.RemoveAll(CommitOnlyTypes());
-  if (!sessions_invalidations_enabled_) {
+
+#if BUILDFLAG(IS_ANDROID)
+  if (!sessions_invalidations_enabled_ &&
+      !base::FeatureList::IsEnabled(
+          kAlwaysRegisterSessionsInvalidationsAndroid)) {
     types.Remove(SESSIONS);
   }
+#endif  // BUILDFLAG(IS_ANDROID)
 
-  if (!data_type_manager_->GetDataTypesWithPermanentErrors().empty() &&
-      base::FeatureList::IsEnabled(
-          kSyncUnsubscribeFromTypesWithPermanentErrors)) {
-    // Unsubscribe from data types with permanent errors. Types which are
-    // unready or have crypto errors are intentionally kept because they will
-    // may change their state.
-    types.RemoveAll(data_type_manager_->GetDataTypesWithPermanentErrors());
-  }
+  // Unsubscribe from data types with permanent errors. Types which are
+  // unready or have crypto errors are intentionally kept because they may
+  // change their state.
+  types.RemoveAll(data_type_manager_->GetDataTypesWithPermanentErrors());
 
 #if BUILDFLAG(IS_ANDROID)
   // On Android, don't subscribe to HISTORY invalidations, to save network
@@ -1840,12 +1908,6 @@ void SyncServiceImpl::HasUnsyncedItemsForTest(
   DCHECK(engine_);
   DCHECK(engine_->IsInitialized());
   engine_->HasUnsyncedItemsForTest(std::move(cb));  // IN-TEST
-}
-
-BackendMigrator* SyncServiceImpl::GetBackendMigratorForTest() {
-  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
-  CHECK_IS_TEST();
-  return migrator_.get();
 }
 
 TypeStatusMapForDebugging SyncServiceImpl::GetTypeStatusMapForDebugging()
@@ -1878,12 +1940,19 @@ void SyncServiceImpl::OnSyncClientDisabledByPolicyChanged() {
   if (user_settings_->IsSyncClientDisabledByPolicy()) {
     StopAndClear(ResetEngineReason::kEnterprisePolicy);
 #if BUILDFLAG(IS_CHROMEOS)
-    // On ChromeOS Ash, sync-the-feature stays disabled even after the policy is
-    // removed, for historic reasons. It is unclear if this behavior is
-    // optional, because it is indistinguishable from the
-    // sync-reset-via-dashboard case. It can be resolved by invoking
-    // ClearSyncFeatureDisabledViaDashboard().
-    user_settings_->SetSyncFeatureDisabledViaDashboard();
+    // Disable OS data types to avoid automatic local data upload upon policy
+    // removal, as OS data types do not support dual storage with UNO.
+    if (!HasSyncConsent()) {
+      user_settings_->SetSelectedOsTypes(/*sync_all_os_types=*/false,
+                                         UserSelectableOsTypeSet());
+    } else {
+      // On ChromeOS Ash, sync-the-feature stays disabled even after the policy
+      // is removed, for historic reasons. It is unclear if this behavior is
+      // optional, because it is indistinguishable from the
+      // sync-reset-via-dashboard case. It can be resolved by invoking
+      // ClearSyncFeatureDisabledViaDashboard().
+      user_settings_->SetSyncFeatureDisabledViaDashboard();
+    }
 #endif  // BUILDFLAG(IS_CHROMEOS)
   } else {
     // Sync is no longer disabled by policy. Try starting it up if appropriate.
@@ -1951,7 +2020,7 @@ void SyncServiceImpl::OnPrimaryAccountChanged(
 void SyncServiceImpl::OnIdentityManagerShutdown(
     signin::IdentityManager* identity_manager) {
   // Needs to be shutdown before IdentityManager.
-  NOTREACHED(base::NotFatalUntil::M142);
+  NOTREACHED();
 }
 
 bool SyncServiceImpl::IsDeviceStatisticsMetricReportingEnabled() {
@@ -1966,10 +2035,15 @@ SyncServiceImpl::CreateDeviceStatisticsRequest(const CoreAccountInfo& account,
       MakeUserAgentForSync(channel_), account, url);
 }
 
-std::vector<std::string>
-SyncServiceImpl::GetCurrentDeviceCacheGuidsForDeviceStatistics() {
-  return SyncTransportDataPrefs::GetCacheGuidsForAllGaiaIds(
+base::flat_set<std::string>
+SyncServiceImpl::GetCurrentDeviceCacheGuidsForAllGaiaIds() const {
+  return SyncTransportDataPrefs::GetCurrentDeviceCacheGuidsForAllGaiaIds(
       sync_client_->GetPrefService());
+}
+
+base::flat_set<std::string>
+SyncServiceImpl::GetCurrentDeviceCacheGuidsForDeviceStatistics() {
+  return GetCurrentDeviceCacheGuidsForAllGaiaIds();
 }
 
 void SyncServiceImpl::OnAccountsInCookieUpdatedWithCallback(
@@ -2138,11 +2212,27 @@ bool SyncServiceImpl::HasSyncConsent() const {
   return auth_manager_->GetActiveAccountInfo().is_sync_consented;
 }
 
+#if BUILDFLAG(IS_ANDROID)
 void SyncServiceImpl::SetInvalidationsForSessionsEnabled(bool enabled) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
 
   sessions_invalidations_enabled_ = enabled;
+  if (base::FeatureList::IsEnabled(
+          kAlwaysRegisterSessionsInvalidationsAndroid)) {
+    return;
+  }
   UpdateDataTypesForInvalidations();
+}
+#endif  // BUILDFLAG(IS_ANDROID)
+
+void SyncServiceImpl::SetPasskeysLocked(bool passkeys_locked) {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  if (passkeys_locked_ == passkeys_locked) {
+    return;
+  }
+  passkeys_locked_ = passkeys_locked;
+  DVLOG(2) << "Notify observers on SetPasskeysLocked";
+  NotifyObservers();
 }
 
 void SyncServiceImpl::SendExplicitPassphraseToPlatformClient() {
@@ -2165,17 +2255,14 @@ void SyncServiceImpl::SendExplicitPassphraseToPlatformClientImpl() {
     return;
   }
 
-  std::unique_ptr<syncer::Nigori> nigori_key =
-      crypto_.GetExplicitPassphraseDecryptionNigoriKey();
-  if (!nigori_key) {
+  CHECK(crypto_.GetEncryptor());
+  CustomPassphraseBootstrapToken token =
+      user_settings_->GetEncryptionBootstrapToken(*crypto_.GetEncryptor());
+  if (token.IsEmpty()) {
     return;
   }
 
-  sync_pb::NigoriKey proto;
-  proto.set_deprecated_name(nigori_key->GetKeyName());
-  nigori_key->ExportKeys(proto.mutable_deprecated_user_key(),
-                         proto.mutable_encryption_key(),
-                         proto.mutable_mac_key());
+  const sync_pb::NigoriKey& proto = token.ToProto();
   int32_t byte_size = proto.ByteSizeLong();
   std::vector<uint8_t> bytes(byte_size);
   proto.SerializeToArray(bytes.data(), byte_size);
@@ -2304,7 +2391,6 @@ void SyncServiceImpl::RemoveClientFromServer() const {
   const std::string& access_token =
       auth_manager_->GetCredentials().access_token_info.token;
   const bool report_sync_stopped = !access_token.empty() && !birthday.empty();
-  base::UmaHistogramBoolean("Sync.SyncStoppedReported", report_sync_stopped);
   if (report_sync_stopped) {
     sync_stopped_reporter_->ReportSyncStopped(access_token, cache_guid,
                                               birthday);
@@ -2322,6 +2408,11 @@ void SyncServiceImpl::RecordHistoryOptInStateOnSigninHistograms(
 const GURL& SyncServiceImpl::GetSyncServiceUrlForDebugging() const {
   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
   return sync_service_url_;
+}
+
+base::FilePath SyncServiceImpl::GetLocalSyncBackendFolderForDebugging() const {
+  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+  return sync_client_->GetLocalSyncBackendFolder();
 }
 
 std::string SyncServiceImpl::GetUnrecoverableErrorMessageForDebugging() const {

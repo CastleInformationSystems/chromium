@@ -114,6 +114,7 @@ constexpr auto kAtomsToCache = std::to_array<const char* const>({
     "_NET_ACTIVE_WINDOW",
     "_NET_CURRENT_DESKTOP",
     "_NET_FRAME_EXTENTS",
+    "_NET_STARTUP_ID",
     "_NET_STARTUP_INFO",
     "_NET_STARTUP_INFO_BEGIN",
     "_NET_SUPPORTED",
@@ -125,6 +126,7 @@ constexpr auto kAtomsToCache = std::to_array<const char* const>({
     "_NET_WM_CM_S0",
     "_NET_WM_DESKTOP",
     "_NET_WM_ICON",
+    "_NET_WM_ICON_NAME",
     "_NET_WM_MOVERESIZE",
     "_NET_WM_NAME",
     "_NET_WM_OPAQUE_REGION",
@@ -177,16 +179,13 @@ constexpr auto kAtomsToCache = std::to_array<const char* const>({
     "text/rtf",
     "text/uri-list",
     "text/x-moz-url",
+    "x-kde-passwordManagerHint",
     "xwayland-keyboard",
     "xwayland-pointer",
     "xwayland-touch",
 });
 
 }  // namespace
-
-Atom GetAtom(const char* name) {
-  return Connection::Get()->GetAtom(name);
-}
 
 AtomCache::AtomCache(Connection* connection) : connection_(connection) {
   std::vector<Future<InternAtomReply>> requests;
@@ -224,8 +223,8 @@ Atom AtomCache::GetAtom(const char* name) {
           connection_->InternAtom(InternAtomRequest{.name = name}).Sync()) {
     atom = response->atom;
     CHECK_GT(atom, x11::Atom::kLastPredefinedAtom)
-        << " Use x11::Atom::" << name << " instead of x11::GetAtom(\"" << name
-        << "\")";
+        << " Use x11::Atom::" << name << " instead of Connection::GetAtom(\""
+        << name << "\")";
 
     auto owned_name = std::make_unique<std::string>(name);
 

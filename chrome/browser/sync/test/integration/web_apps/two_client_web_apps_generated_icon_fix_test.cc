@@ -2,6 +2,7 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
+#include "base/containers/flat_map.h"
 #include "base/test/bind.h"
 #include "base/test/metrics/histogram_tester.h"
 #include "base/test/test_future.h"
@@ -81,12 +82,7 @@ class TwoClientGeneratedIconFixSyncTest
     return generated_icon_fix;
   }
 
-  TwoClientGeneratedIconFixSyncTest() : WebAppsSyncTestBase(TWO_CLIENT) {
-    if (GetSetupSyncMode() == SetupSyncMode::kSyncTransportOnly) {
-      scoped_feature_list_.InitAndEnableFeature(
-          syncer::kReplaceSyncPromosWithSignInPromos);
-    }
-  }
+  TwoClientGeneratedIconFixSyncTest() : WebAppsSyncTestBase(TWO_CLIENT) {}
   ~TwoClientGeneratedIconFixSyncTest() override = default;
 
   void SetUpOnMainThread() override {
@@ -145,7 +141,7 @@ class TwoClientGeneratedIconFixSyncTest
         ->icon_manager()
         .ReadTrustedIconsWithFallbackToManifestIcons(
             app_id, {kIconSize}, IconPurpose::ANY, icons_future.GetCallback());
-    SizeToBitmap icons_bitmap = std::move(icons_future.Take().icons_map);
+    OrderedSizeToBitmap icons_bitmap = std::move(icons_future.Take().icons_map);
     CHECK(icons_bitmap.contains(kIconSize));
 
     return {
@@ -199,9 +195,6 @@ class TwoClientGeneratedIconFixSyncTest
       GeneratedIconFixManager::DisableAutoRetryForTesting();
 
   OsIntegrationManager::ScopedSuppressForTesting os_hooks_suppress_;
-
- private:
-  base::test::ScopedFeatureList scoped_feature_list_;
 };
 
 INSTANTIATE_TEST_SUITE_P(,

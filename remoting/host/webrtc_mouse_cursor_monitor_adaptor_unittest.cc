@@ -8,12 +8,13 @@
 #include <optional>
 #include <utility>
 
+#include "base/callback_list.h"
 #include "base/memory/ptr_util.h"
 #include "base/memory/raw_ptr.h"
 #include "base/notreached.h"
-#include "base/run_loop.h"
 #include "base/test/gmock_callback_support.h"
 #include "base/test/task_environment.h"
+#include "base/test/test_future.h"
 #include "remoting/host/desktop_display_info_monitor.h"
 #include "remoting/proto/coordinates.pb.h"
 #include "remoting/protocol/mouse_cursor_monitor.h"
@@ -44,10 +45,6 @@ class MockMouseCursorMonitorCallback
               (std::unique_ptr<webrtc::MouseCursor> mouse_cursor),
               (override));
   MOCK_METHOD(void,
-              OnMouseCursorPosition,
-              (const webrtc::DesktopVector& position),
-              (override));
-  MOCK_METHOD(void,
               OnMouseCursorFractionalPosition,
               (const protocol::FractionalCoordinate& position),
               (override));
@@ -69,7 +66,10 @@ class FakeDesktopDisplayInfoMonitor : public DesktopDisplayInfoMonitor {
     return info ? &info.value() : nullptr;
   }
 
-  void AddCallback(base::RepeatingClosure callback) override { NOTREACHED(); }
+  base::CallbackListSubscription AddCallback(
+      base::RepeatingClosure callback) override {
+    NOTREACHED();
+  }
 
   bool started = false;
   std::optional<DesktopDisplayInfo> info;
@@ -146,22 +146,21 @@ WebrtcMouseCursorMonitorAdaptorTest::WebrtcMouseCursorMonitorAdaptorTest() {
 }
 
 TEST_F(WebrtcMouseCursorMonitorAdaptorTest, CaptureCursorShape) {
-  base::RunLoop run_loop;
   std::unique_ptr<webrtc::MouseCursor> cursor_to_send =
       std::make_unique<webrtc::MouseCursor>(
           std::make_unique<webrtc::BasicDesktopFrame>(
               webrtc::DesktopSize{64, 32}),
           webrtc::DesktopVector{11, 12});
   mouse_monitor_->set_cursor_to_send(std::move(cursor_to_send));
-  std::unique_ptr<webrtc::MouseCursor> captured_cursor;
+
+  base::test::TestFuture<std::unique_ptr<webrtc::MouseCursor>> future;
   EXPECT_CALL(callback_, OnMouseCursor(_))
       .WillOnce([&](std::unique_ptr<webrtc::MouseCursor> owned_cursor) {
-        captured_cursor = std::move(owned_cursor);
-        run_loop.Quit();
+        future.SetValue(std::move(owned_cursor));
       });
 
   adaptor_->Init(&callback_);
-  run_loop.Run();
+  std::unique_ptr<webrtc::MouseCursor> captured_cursor = future.Take();
 
   ASSERT_TRUE(captured_cursor);
   ASSERT_TRUE(captured_cursor->image()->size().equals({64, 32}));
@@ -169,75 +168,50 @@ TEST_F(WebrtcMouseCursorMonitorAdaptorTest, CaptureCursorShape) {
 }
 
 TEST_F(WebrtcMouseCursorMonitorAdaptorTest,
-       CaptureCursorPosition_NoDisplayInfo_OnlyReportsAbsolutePosition) {
+       CaptureCursorPosition_NoDisplayInfo_DoesNotReportFractionalPosition) {
   display_info_monitor_->info.reset();
   mouse_monitor_->set_position_to_send(
       webrtc::DesktopVector{kFakeDisplayWidth - 1, kFakeDisplayHeight - 1});
-  base::RunLoop run_loop;
-  webrtc::DesktopVector captured_position;
-  EXPECT_CALL(callback_, OnMouseCursorPosition(_))
-      .WillOnce([&](const webrtc::DesktopVector& position) {
-        captured_position = position;
-        run_loop.Quit();
-      });
   EXPECT_CALL(callback_, OnMouseCursorFractionalPosition(_)).Times(0);
 
   adaptor_->Init(&callback_);
-  run_loop.Run();
+  task_environment_.FastForwardBy(
+      WebrtcMouseCursorMonitorAdaptor::GetDefaultCaptureInterval());
 
   ASSERT_TRUE(display_info_monitor_->IsStarted());
-  ASSERT_TRUE(captured_position.equals(
-      {kFakeDisplayWidth - 1, kFakeDisplayHeight - 1}));
-}
-
-TEST_F(WebrtcMouseCursorMonitorAdaptorTest,
-       CaptureCursorPosition_CursorNotInDisplay_OnlyReportsAbsolutePosition) {
-  mouse_monitor_->set_position_to_send(
-      webrtc::DesktopVector{kFakeDisplayWidth + 1, kFakeDisplayHeight + 1});
-  base::RunLoop run_loop;
-  webrtc::DesktopVector captured_position;
-  EXPECT_CALL(callback_, OnMouseCursorPosition(_))
-      .WillOnce([&](const webrtc::DesktopVector& position) {
-        captured_position = position;
-        run_loop.Quit();
-      });
-  EXPECT_CALL(callback_, OnMouseCursorFractionalPosition(_)).Times(0);
-
-  adaptor_->Init(&callback_);
-  run_loop.Run();
-
-  ASSERT_TRUE(display_info_monitor_->IsStarted());
-  ASSERT_TRUE(captured_position.equals(
-      {kFakeDisplayWidth + 1, kFakeDisplayHeight + 1}));
+  ASSERT_EQ(mouse_monitor_->get_capture_call_count(), 1);
 }
 
 TEST_F(
     WebrtcMouseCursorMonitorAdaptorTest,
-    CaptureCursorPosition_CursorInDisplay_ReportsAbsoluteAndFractionalPositions) {
+    CaptureCursorPosition_CursorNotInDisplay_DoesNotReportFractionalPosition) {
+  mouse_monitor_->set_position_to_send(
+      webrtc::DesktopVector{kFakeDisplayWidth + 1, kFakeDisplayHeight + 1});
+  EXPECT_CALL(callback_, OnMouseCursorFractionalPosition(_)).Times(0);
+
+  adaptor_->Init(&callback_);
+  task_environment_.FastForwardBy(
+      WebrtcMouseCursorMonitorAdaptor::GetDefaultCaptureInterval());
+
+  ASSERT_TRUE(display_info_monitor_->IsStarted());
+  ASSERT_EQ(mouse_monitor_->get_capture_call_count(), 1);
+}
+
+TEST_F(WebrtcMouseCursorMonitorAdaptorTest,
+       CaptureCursorPosition_CursorInDisplay_ReportsFractionalPosition) {
   mouse_monitor_->set_position_to_send(
       webrtc::DesktopVector{kFakeDisplayWidth - 1, kFakeDisplayHeight - 1});
-  base::RunLoop run_loop_1;
-  webrtc::DesktopVector captured_position;
-  EXPECT_CALL(callback_, OnMouseCursorPosition(_))
-      .WillOnce([&](const webrtc::DesktopVector& position) {
-        captured_position = position;
-        run_loop_1.Quit();
-      });
-  base::RunLoop run_loop_2;
-  protocol::FractionalCoordinate captured_fractional_position;
+  base::test::TestFuture<protocol::FractionalCoordinate> fractional_future;
   EXPECT_CALL(callback_, OnMouseCursorFractionalPosition(_))
       .WillOnce([&](const protocol::FractionalCoordinate& position) {
-        captured_fractional_position = position;
-        run_loop_2.Quit();
+        fractional_future.SetValue(position);
       });
 
   adaptor_->Init(&callback_);
-  run_loop_1.Run();
-  run_loop_2.Run();
+  protocol::FractionalCoordinate captured_fractional_position =
+      fractional_future.Take();
 
   ASSERT_TRUE(display_info_monitor_->IsStarted());
-  ASSERT_TRUE(captured_position.equals(
-      {kFakeDisplayWidth - 1, kFakeDisplayHeight - 1}));
   ASSERT_EQ(captured_fractional_position.screen_id(), kFakeScreenId);
   ASSERT_FLOAT_EQ(captured_fractional_position.x(), 1.f);
   ASSERT_FLOAT_EQ(captured_fractional_position.y(), 1.f);

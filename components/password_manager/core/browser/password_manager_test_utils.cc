@@ -14,11 +14,13 @@
 #include "base/strings/string_util.h"
 #include "base/strings/utf_string_conversions.h"
 #include "components/affiliations/core/browser/affiliation_utils.h"
+#include "components/affiliations/core/browser/match_type.h"
 #include "components/autofill/core/browser/autofill_server_prediction.h"
 #include "components/autofill/core/browser/autofill_type.h"
-#include "components/autofill/core/browser/test_utils/autofill_test_utils.h"
+#include "components/autofill/core/browser/test_utils/autofill_test_util.h"
 #include "components/password_manager/core/browser/hash_password_manager.h"
 #include "components/password_manager/core/browser/password_form.h"
+#include "components/password_manager/core/browser/password_string.h"
 
 namespace password_manager {
 std::unique_ptr<PasswordForm> PasswordFormFromData(
@@ -51,7 +53,7 @@ std::unique_ptr<PasswordForm> PasswordFormFromData(
     form->username_value = form_data.username_value;
   }
   if (form_data.password_value) {
-    form->password_value = form_data.password_value;
+    form->password_value = PasswordString(form_data.password_value);
   }
   return form;
 }
@@ -86,13 +88,20 @@ std::unique_ptr<PasswordForm> FillPasswordFormWithData(
   return form;
 }
 
+StoredCredential FillStoredCredentialWithData(const PasswordFormData& form_data,
+                                              bool is_account_store,
+                                              bool use_federated_login) {
+  return FromPasswordForm(*FillPasswordFormWithData(form_data, is_account_store,
+                                                    use_federated_login));
+}
+
 PasswordForm CreateEntry(const std::string& username,
                          const std::string& password,
                          const GURL& origin_url,
-                         PasswordForm::MatchType match_type) {
+                         affiliations::MatchType match_type) {
   PasswordForm form;
   form.username_value = base::ASCIIToUTF16(username);
-  form.password_value = base::ASCIIToUTF16(password);
+  form.password_value = PasswordString(base::ASCIIToUTF16(password));
   form.url = origin_url;
   form.signon_realm = origin_url.GetWithEmptyPath().spec();
   form.match_type = match_type;
@@ -103,7 +112,7 @@ std::unique_ptr<PasswordForm> CreateUniquePtrEntry(
     const std::string& username,
     const std::string& password,
     const GURL& origin_url,
-    PasswordForm::MatchType match_type) {
+    affiliations::MatchType match_type) {
   return std::make_unique<PasswordForm>(
       CreateEntry(username, password, origin_url, match_type));
 }

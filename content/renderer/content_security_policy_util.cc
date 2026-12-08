@@ -41,16 +41,16 @@ network::mojom::CSPSourceListPtr BuildCSPSourceList(
 
 std::vector<blink::WebString> ToVectorOfWebStrings(
     const std::vector<std::string>& list_in) {
-  return base::ToVector(list_in, blink::WebString::FromUTF8);
+  return base::ToVector(list_in, blink::WebString::FromUtf8);
 }
 
 // The parameter is a const reference instead of CSPSourcePtr so that the
 // function can be used directly as a projection in ToVector.
 blink::WebCSPSource ToWebCSPSource(const network::mojom::CSPSourcePtr& source) {
-  return {blink::WebString::FromUTF8(source->scheme),
-          blink::WebString::FromUTF8(source->host),
+  return {blink::WebString::FromUtf8(source->scheme),
+          blink::WebString::FromUtf8(source->host),
           source->port,
-          blink::WebString::FromUTF8(source->path),
+          blink::WebString::FromUtf8(source->path),
           source->is_host_wildcard,
           source->is_port_wildcard};
 }
@@ -59,9 +59,9 @@ blink::WebCSPSourceList ToWebCSPSourceList(
     const network::mojom::CSPSourceListPtr& source_list) {
   return {base::ToVector(source_list->sources, ToWebCSPSource),
           ToVectorOfWebStrings(source_list->nonces),
-          base::ToVector(source_list->hashes),
-          base::ToVector(source_list->url_hashes),
-          base::ToVector(source_list->eval_hashes),
+          source_list->hashes,
+          source_list->url_hashes,
+          source_list->eval_hashes,
           source_list->allow_self,
           source_list->allow_star,
           source_list->allow_inline,
@@ -89,7 +89,7 @@ std::optional<blink::WebCSPTrustedTypes> ToOptionalWebCSPTrustedTypes(
 
 blink::WebContentSecurityPolicyHeader ToWebContentSecurityPolicyHeader(
     const network::mojom::ContentSecurityPolicyHeaderPtr& header) {
-  return {blink::WebString::FromUTF8(header->header_value), header->type,
+  return {blink::WebString::FromUtf8(header->header_value), header->type,
           header->source};
 }
 
@@ -112,8 +112,7 @@ network::mojom::ContentSecurityPolicyPtr BuildContentSecurityPolicy(
   return network::mojom::ContentSecurityPolicy::New(
       BuildCSPSource(policy_in.self_origin), std::move(raw_directives),
       std::move(directives), policy_in.upgrade_insecure_requests,
-      policy_in.treat_as_public_address, policy_in.block_all_mixed_content,
-      policy_in.sandbox,
+      policy_in.block_all_mixed_content, policy_in.sandbox,
       network::mojom::ContentSecurityPolicyHeader::New(
           policy_in.header.header_value.Utf8(), policy_in.header.type,
           policy_in.header.source),
@@ -139,14 +138,13 @@ blink::WebContentSecurityPolicy ToWebContentSecurityPolicy(
   std::vector<blink::WebContentSecurityPolicyRawDirective> raw_directives =
       base::ToVector(policy_in->raw_directives, [](const auto& directive) {
         return blink::WebContentSecurityPolicyRawDirective{
-            directive.first, blink::WebString::FromUTF8(directive.second)};
+            directive.first, blink::WebString::FromUtf8(directive.second)};
       });
 
   return {ToWebCSPSource(policy_in->self_origin),
           raw_directives,
           directives,
           policy_in->upgrade_insecure_requests,
-          policy_in->treat_as_public_address,
           policy_in->block_all_mixed_content,
           policy_in->sandbox,
           ToWebContentSecurityPolicyHeader(policy_in->header),

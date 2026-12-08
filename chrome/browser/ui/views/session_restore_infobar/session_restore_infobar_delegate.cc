@@ -16,7 +16,6 @@
 #include "chrome/browser/ui/views/session_restore_infobar/session_restore_infobar_prefs.h"
 #include "chrome/common/pref_names.h"
 #include "chrome/grit/branded_strings.h"
-#include "chrome/grit/generated_resources.h"
 #include "components/infobars/content/content_infobar_manager.h"
 #include "components/infobars/core/infobar.h"
 #include "components/infobars/core/infobar_manager.h"
@@ -24,56 +23,37 @@
 #include "components/prefs/pref_service.h"
 #include "components/vector_icons/vector_icons.h"
 #include "ui/base/l10n/l10n_util.h"
+#include "ui/base/mojom/window_open_disposition.mojom-shared.h"
+#include "ui/base/ui_base_features.h"
 #include "ui/gfx/vector_icon_types.h"
 
 namespace session_restore_infobar {
-
-namespace {
-
-void RecordInfoBarAction(
-    SessionRestoreInfoBarDelegate::InfobarMessageType message_type,
-    SessionRestoreInfoBarDelegate::InfobarAction action) {
-  switch (message_type) {
-    case SessionRestoreInfoBarDelegate::InfobarMessageType::kTurnOffFromRestart:
-      base::UmaHistogramEnumeration("SessionRestore.InfoBar.TurnOffFromRestart",
-                                    action);
-      break;
-    case SessionRestoreInfoBarDelegate::InfobarMessageType::
-        kTurnOnSessionRestore:
-      base::UmaHistogramEnumeration(
-          "SessionRestore.InfoBar.TurnOnSessionRestore", action);
-      break;
-    case SessionRestoreInfoBarDelegate::InfobarMessageType::kNone:
-      break;
-  }
-}
-
-}  // namespace
 
 // static
 infobars::InfoBar* SessionRestoreInfoBarDelegate::Show(
     infobars::ContentInfoBarManager* infobar_manager,
     Profile& profile,
     base::OnceCallback<void()> close_cb,
-    SessionRestoreInfoBarDelegate::InfobarMessageType message_type) {
+    InfobarMessageType message_type) {
   auto* manager = SessionRestoreInfoBarManager::GetInstance();
   if (!manager->shown_metric_recorded_for_session()) {
     manager->set_shown_metric_recorded_for_session(true);
     manager->set_ignored_metric_recorded_for_session(false);
     manager->set_action_taken_for_session(false);
-    RecordInfoBarAction(message_type,
-                        SessionRestoreInfoBarDelegate::InfobarAction::kShown);
+    RecordInfoBarAction(message_type, InfobarAction::kShown);
   }
   std::unique_ptr<SessionRestoreInfoBarDelegate> delegate =
       std::make_unique<SessionRestoreInfoBarDelegate>(
           profile, std::move(close_cb), message_type);
-  return infobar_manager->AddInfoBar(CreateConfirmInfoBar(std::move(delegate)));
+  return infobar_manager->AddInfoBar(CreateConfirmInfoBar(
+      ConfirmInfoBarCreationAllowlist::GetPassKeyForMigration(),
+      std::move(delegate)));
 }
 
 SessionRestoreInfoBarDelegate::SessionRestoreInfoBarDelegate(
     Profile& profile,
     base::OnceCallback<void()> close_cb,
-    SessionRestoreInfoBarDelegate::InfobarMessageType message_type)
+    InfobarMessageType message_type)
     : profile_(profile),
       close_cb_(std::move(close_cb)),
       message_type_(message_type) {
@@ -93,9 +73,7 @@ SessionRestoreInfoBarDelegate::~SessionRestoreInfoBarDelegate() {
     }
     if (!manager->ignored_metric_recorded_for_session()) {
       manager->set_ignored_metric_recorded_for_session(true);
-      RecordInfoBarAction(
-          message_type_,
-          SessionRestoreInfoBarDelegate::InfobarAction::kIgnored);
+      RecordInfoBarAction(message_type_, InfobarAction::kIgnored);
       if (profile_->GetPrefs()->GetInteger(
               prefs::kSessionRestoreInfoBarTimesShown) ==
           kSessionRestoreInfoBarMaxTimesToShow) {
@@ -115,25 +93,6 @@ void SessionRestoreInfoBarDelegate::OnSessionRestorePrefChanged() {
   infobar()->RemoveSelf();
 }
 
-void SessionRestoreInfoBarDelegate::RecordSettingChanged(
-    bool setting_changed,
-    SessionRestoreInfoBarDelegate::InfobarMessageType message_type) {
-  switch (message_type) {
-    case SessionRestoreInfoBarDelegate::InfobarMessageType::kTurnOffFromRestart:
-      base::UmaHistogramBoolean(
-          "Session.Restore.SettingChanged.TurnOffFromRestart", setting_changed);
-      break;
-    case SessionRestoreInfoBarDelegate::InfobarMessageType::
-        kTurnOnSessionRestore:
-      base::UmaHistogramBoolean(
-          "Session.Restore.SettingChanged.TurnOnSessionRestore",
-          setting_changed);
-      break;
-    case SessionRestoreInfoBarDelegate::InfobarMessageType::kNone:
-      break;
-  }
-}
-
 infobars::InfoBarDelegate::InfoBarIdentifier
 SessionRestoreInfoBarDelegate::GetIdentifier() const {
   return infobars::InfoBarDelegate::InfoBarIdentifier::
@@ -141,7 +100,9 @@ SessionRestoreInfoBarDelegate::GetIdentifier() const {
 }
 
 const gfx::VectorIcon& SessionRestoreInfoBarDelegate::GetVectorIcon() const {
-  return dark_mode() ? omnibox::kProductChromeRefreshIcon
+  return dark_mode() ? features::IsRoundedIconsEnabled()
+                           ? omnibox::kChromeProductIcon
+                           : omnibox::kProductChromeRefreshOldIcon
                      : vector_icons::kProductRefreshIcon;
 }
 
@@ -185,8 +146,7 @@ void SessionRestoreInfoBarDelegate::InfoBarDismissed() {
   action_taken_ = true;
   SessionRestoreInfoBarManager::GetInstance()->set_action_taken_for_session(
       true);
-  RecordInfoBarAction(message_type_,
-                      SessionRestoreInfoBarDelegate::InfobarAction::kDismissed);
+  RecordInfoBarAction(message_type_, InfobarAction::kDismissed);
   if (close_cb_) {
     std::move(close_cb_).Run();
     if (profile_->GetPrefs()
@@ -206,13 +166,11 @@ GURL SessionRestoreInfoBarDelegate::GetLinkURL() const {
 }
 
 bool SessionRestoreInfoBarDelegate::LinkClicked(
-    WindowOpenDisposition disposition) {
+    ui::mojom::WindowOpenDisposition disposition) {
   action_taken_ = true;
   SessionRestoreInfoBarManager::GetInstance()->set_action_taken_for_session(
       true);
-  RecordInfoBarAction(
-      message_type_,
-      SessionRestoreInfoBarDelegate::InfobarAction::kLinkClicked);
+  RecordInfoBarAction(message_type_, InfobarAction::kLinkClicked);
   return ConfirmInfoBarDelegate::LinkClicked(disposition);
 }
 

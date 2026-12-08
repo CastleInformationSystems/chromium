@@ -3,6 +3,7 @@
 # found in the LICENSE file.
 
 import("//third_party/node/node.gni")
+import("//third_party/typescript/tsgo.gni")
 
 template("ts_library") {
   node(target_name) {
@@ -20,11 +21,12 @@ template("ts_library") {
                            ])
 
     inputs = [
-      "//package.json",
-      "//tools/typescript/path_utils.py",
-      "//tools/typescript/tsconfig_base.json",
-      "//tools/typescript/validate_tsconfig.py",
-    ]
+               "//package.json",
+               "//tools/typescript/path_utils.py",
+               "//tools/typescript/tsconfig_base.json",
+               "//tools/typescript/validate_tsconfig.py",
+             ] + tsgo_inputs
+
     outputs = [ "$target_gen_dir/tsconfig_$target_name.json" ]
 
     assert(defined(in_files) || defined(invoker.definitions))

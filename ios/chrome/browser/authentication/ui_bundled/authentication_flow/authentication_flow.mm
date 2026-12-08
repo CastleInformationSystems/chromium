@@ -12,46 +12,35 @@
 #import "base/ios/block_types.h"
 #import "base/memory/raw_ptr.h"
 #import "base/metrics/histogram_functions.h"
-#import "base/metrics/user_metrics.h"
 #import "base/notreached.h"
-#import "base/strings/sys_string_conversions.h"
-#import "components/bookmarks/common/bookmark_features.h"
 #import "components/policy/core/browser/signin/profile_separation_policies.h"
 #import "components/prefs/pref_service.h"
 #import "components/signin/core/browser/active_primary_accounts_metrics_recorder.h"
 #import "components/signin/public/base/consent_level.h"
-#import "components/signin/public/base/gaia_id_hash.h"
 #import "components/signin/public/base/signin_pref_names.h"
+#import "components/signin/public/base/signin_switches.h"
 #import "components/signin/public/identity_manager/tribool.h"
-#import "components/sync/base/account_pref_utils.h"
 #import "components/sync/service/sync_service.h"
-#import "components/sync/service/sync_user_settings.h"
 #import "google_apis/gaia/gaia_id.h"
 #import "ios/chrome/app/application_delegate/app_state.h"
 #import "ios/chrome/app/change_profile_commands.h"
 #import "ios/chrome/app/profile/profile_state.h"
+#import "ios/chrome/browser/authentication/account_switching_promo/model/account_switching_promo_prefs.h"
+#import "ios/chrome/browser/authentication/enterprise/public/managed_profile_creation_constants.h"
 #import "ios/chrome/browser/authentication/ui_bundled/authentication_flow/authentication_flow_delegate.h"
 #import "ios/chrome/browser/authentication/ui_bundled/authentication_flow/authentication_flow_in_profile.h"
 #import "ios/chrome/browser/authentication/ui_bundled/authentication_flow/authentication_flow_performer.h"
 #import "ios/chrome/browser/authentication/ui_bundled/authentication_ui_util.h"
-#import "ios/chrome/browser/flags/ios_chrome_flag_descriptions.h"
-#import "ios/chrome/browser/ntp/ui_bundled/new_tab_page_feature.h"
-#import "ios/chrome/browser/policy/model/browser_policy_connector_ios.h"
 #import "ios/chrome/browser/shared/coordinator/scene/scene_state.h"
 #import "ios/chrome/browser/shared/model/application_context/application_context.h"
 #import "ios/chrome/browser/shared/model/browser/browser.h"
-#import "ios/chrome/browser/shared/model/browser/browser_provider.h"
-#import "ios/chrome/browser/shared/model/browser/browser_provider_interface.h"
-#import "ios/chrome/browser/shared/model/prefs/pref_names.h"
-#import "ios/chrome/browser/shared/model/profile/features.h"
 #import "ios/chrome/browser/shared/model/profile/profile_ios.h"
+#import "ios/chrome/browser/shared/model/profile/profile_ios_util.h"
 #import "ios/chrome/browser/shared/public/commands/command_dispatcher.h"
 #import "ios/chrome/browser/shared/public/features/features.h"
 #import "ios/chrome/browser/signin/model/authentication_service.h"
 #import "ios/chrome/browser/signin/model/authentication_service_factory.h"
-#import "ios/chrome/browser/signin/model/capabilities_types.h"
 #import "ios/chrome/browser/signin/model/chrome_account_manager_service.h"
-#import "ios/chrome/browser/signin/model/chrome_account_manager_service_factory.h"
 #import "ios/chrome/browser/signin/model/constants.h"
 #import "ios/chrome/browser/signin/model/identity_manager_factory.h"
 #import "ios/chrome/browser/signin/model/system_identity.h"
@@ -68,16 +57,34 @@ namespace {
 // The states of the sign-in flow state machine.
 enum class AuthenticationState {
   kBegin,
+  // Fetch "CanSignInToChrome" capability before sign-in to check for age
+  // restrictions.
+  kFetchCanSignInToChromeCapability,
+  // If the user needs reauth, maybe reauth.
+  kReauthIfNeeded,
   // Check if there are unsynced data with the primary account, in the current
   // profile.
   kCheckUnsyncedData,
+  // Show Age Mismatch dialog if needed.
+  kShowAgeMismatchDialogIfNeeded,
   // Display confirmation dialog when the user is already signed in, based on
-  // unsynced data and if the primary account is a managed account.
+  // the CanSignInToChrome capability.
   kShowLeavingPrimaryAccountConfirmationIfNeeded,
   kFetchManagedStatus,
   kFetchProfileSeparationPoliciesIfNeeded,
   kShowManagedConfirmationIfNeeded,
   kConvertPersonalProfileToManagedIfNeeded,
+  // Checks with AuthenticationService is sign-in is allowed. If not,
+  // the sign-in is canceled.
+  kCheckSignInAllowed,
+  // Determine if switching profile is needed.
+  kDetermineIfSwitchingProfileIsNeeded,
+  // If switching profile is needed and `confirmChangeProfile` is set, allow
+  // the user to confirm or cancel the switch.
+  kConfirmSwitchProfileIfNeeded,
+  // After this step, sign-in should not be canceled or stopped.
+  // This steps calls `-[<AuthenticationFlowDelegate>
+  // authenticationFlowWillSwitchProfileWithReadyCompletion:]` if needed.
   kSwitchProfileIfNeeded,
   kHandOverToAuthenticationFlowInProfile,
   kCompleteWithFailure,
@@ -107,46 +114,6 @@ enum class IOSIdentityAvailableInProfile : int {
   kAvailableInProfileMapperAvailableInIdentityManager = 3,
   kMaxValue = kAvailableInProfileMapperAvailableInIdentityManager,
 };
-
-// Returns `true` if any of the following holds:
-// * we are at the FRE step,
-// * there is already a profile that has been fully initialized for gaia_id, or
-// * a policy forces the browsing data to stay separated.
-bool ShouldSkipBrowsingDataMigration(signin_metrics::AccessPoint access_point,
-                                     const GaiaId& gaia_id,
-                                     PrefService* pref_service) {
-  bool always_separate_browsing_data_per_policy =
-      pref_service->GetInteger(
-          prefs::kProfileSeparationDataMigrationSettings) ==
-      policy::ALWAYS_SEPARATE;
-  return always_separate_browsing_data_per_policy ||
-         access_point == signin_metrics::AccessPoint::kStartPage ||
-         GetApplicationContext()
-             ->GetAccountProfileMapper()
-             ->IsProfileForGaiaIDFullyInitialized(gaia_id);
-}
-
-// Returns `true` if the browsing data migration is not available because it is
-// disabled by policy and not because of another reason.
-bool IsBrowsingDataMigrationDisabledByPolicy(
-    signin_metrics::AccessPoint access_point,
-    const GaiaId& gaia_id,
-    PrefService* pref_service,
-    signin::IdentityManager* identity_manager,
-    policy::ProfileSeparationDataMigrationSettings
-        profileSeparationDataMigrationSettings) {
-  bool isSignedProfile =
-      identity_manager->HasPrimaryAccount(signin::ConsentLevel::kSignin);
-  return !isSignedProfile &&
-         access_point != signin_metrics::AccessPoint::kStartPage &&
-         !GetApplicationContext()
-              ->GetAccountProfileMapper()
-              ->IsProfileForGaiaIDFullyInitialized(GaiaId(gaia_id)) &&
-         (profileSeparationDataMigrationSettings == policy::ALWAYS_SEPARATE ||
-          pref_service->GetInteger(
-              prefs::kProfileSeparationDataMigrationSettings) ==
-              policy::ALWAYS_SEPARATE);
-}
 
 // Returns if `identity` is available by AccountProfileMapper and if it is
 // available by IdentityManager.
@@ -250,6 +217,44 @@ void RecordUnsyncedDataHistogramIfNeeded(UnsyncedDataTypeHistogram histogram,
   }
 }
 
+// Completes the sign-in flow when signing in to the same profile.
+void CompleteSameProfileSignIn(
+    base::WeakPtr<Browser> weak_browser,
+    id<AuthenticationFlowDelegate> delegate,
+    id<SystemIdentity> previous_primary_identity,
+    id<SystemIdentity> identity_to_sign_in,
+    PostSignInActionSet post_sign_in_actions,
+    signin_metrics::AccessPoint access_point,
+    signin_ui::CancelationReason cancelation_reason) {
+  if (cancelation_reason == signin_ui::CancelationReason::kNotCanceled &&
+      previous_primary_identity &&
+      base::FeatureList::IsEnabled(
+          switches::kEnableAccountPreviewSwitchingAccount)) {
+    // The account switching promo state is only stored in the personal
+    // profile.
+    if (Browser* browser = weak_browser.get();
+        browser && IsPersonalProfile(browser->GetProfile())) {
+      signin::SuppressAccountSwitchingReversePair(
+          *browser->GetProfile()->GetPrefs(), previous_primary_identity.gaiaId,
+          identity_to_sign_in.gaiaId);
+    }
+  }
+  ProceduralBlock completion = ^() {
+    if (Browser* browser = weak_browser.get()) {
+      CompletePostSignInActions(post_sign_in_actions, identity_to_sign_in,
+                                browser, access_point);
+    }
+  };
+  if (delegate) {
+    [delegate
+        authenticationFlowDidSignInInSameProfileWithIdentity:identity_to_sign_in
+                                           cancelationReason:cancelation_reason
+                                                  completion:completion];
+  } else {
+    completion();
+  }
+}
+
 }  // namespace
 
 @interface AuthenticationFlow ()
@@ -275,6 +280,8 @@ void RecordUnsyncedDataHistogramIfNeeded(UnsyncedDataTypeHistogram histogram,
   // State machine tracking.
   AuthenticationState _state;
   signin_ui::CancelationReason _cancelationReason;
+  // Whether switching profile is needed.
+  BOOL _shouldSwitchProfile;
   // YES if the personal profile should be converted to a managed (work) profile
   // as part of the signin flow. Can only be true if the to-be-signed-in account
   // is managed.
@@ -301,12 +308,16 @@ void RecordUnsyncedDataHistogramIfNeeded(UnsyncedDataTypeHistogram histogram,
   // `_identityToSignin`. This is used to know if the user can convert an
   // existing profile into a managed profile.
   policy::ProfileSeparationDataMigrationSettings
-      _profileSeparationDataMigrationSettings;
+      _profileSeparationDataMigrationCloudSettings;
 
   // List of unsynced data types in the current profile. If there is no primary
   // account the set is empty.
   // The value is set during `kCheckUnsyncedData` step.
   std::optional<syncer::DataTypeSet> _unsyncedDataTypes;
+
+  // The primary identity at the beginning of the flow, or nil if there was no
+  // primary account.
+  id<SystemIdentity> _previousPrimaryIdentity;
 
   // For metrics: Whether there was a managed primary account at the beginning
   // of the flow. Set to nullopt if there was no primary account at all.
@@ -314,6 +325,10 @@ void RecordUnsyncedDataHistogramIfNeeded(UnsyncedDataTypeHistogram histogram,
 
   // The actions to perform following account sign-in.
   PostSignInActionSet _postSignInActions;
+
+  // YES if the user can sign in to Chrome (determined by the
+  // can_signin_to_chrome capability). YES by default.
+  BOOL _canSignInToChrome;
 }
 
 @synthesize handlingError = _handlingError;
@@ -332,10 +347,9 @@ void RecordUnsyncedDataHistogramIfNeeded(UnsyncedDataTypeHistogram histogram,
   if ((self = [super init])) {
     CHECK(browser);
     // Sign-in related work should be done on regular browser.
-    CHECK_EQ(browser->type(), Browser::Type::kRegular,
-             base::NotFatalUntil::M145);
-    CHECK(presentingViewController, base::NotFatalUntil::M145);
-    CHECK(identity, base::NotFatalUntil::M142);
+    CHECK_EQ(browser->type(), Browser::Type::kRegular);
+    CHECK(presentingViewController);
+    CHECK(identity);
     _browser = browser;
 
     _identityToSignIn = identity;
@@ -347,23 +361,22 @@ void RecordUnsyncedDataHistogramIfNeeded(UnsyncedDataTypeHistogram histogram,
     _anchorRect = anchorRect;
     _state = AuthenticationState::kBegin;
     _cancelationReason = signin_ui::CancelationReason::kNotCanceled;
-    _profileSeparationDataMigrationSettings =
+    _canSignInToChrome = YES;
+    _profileSeparationDataMigrationCloudSettings =
         policy::ProfileSeparationDataMigrationSettings::USER_OPT_IN;
 
     ProfileIOS* profile = [self profile];
     AuthenticationService* authenticationService =
         AuthenticationServiceFactory::GetForProfile(profile);
     id<SystemIdentity> current_primary_identity =
-        authenticationService->GetPrimaryIdentity(
-            signin::ConsentLevel::kSignin);
+        authenticationService->GetPrimaryIdentity();
     // The user should not be allowed to sign-in to the current primary
     // identity.
-    CHECK(![current_primary_identity isEqual:identity],
-          base::NotFatalUntil::M142);
+    CHECK(![current_primary_identity isEqual:identity]);
     if (current_primary_identity) {
+      _previousPrimaryIdentity = current_primary_identity;
       _wasPrimaryAccountManaged =
-          authenticationService->HasPrimaryIdentityManaged(
-              signin::ConsentLevel::kSignin);
+          authenticationService->HasPrimaryIdentityManaged();
     }
   }
   return self;
@@ -414,12 +427,18 @@ void RecordUnsyncedDataHistogramIfNeeded(UnsyncedDataTypeHistogram histogram,
   DCHECK([self canceled]);
   switch (_state) {
     case AuthenticationState::kBegin:
+    case AuthenticationState::kReauthIfNeeded:
     case AuthenticationState::kCheckUnsyncedData:
     case AuthenticationState::kShowLeavingPrimaryAccountConfirmationIfNeeded:
+    case AuthenticationState::kFetchCanSignInToChromeCapability:
+    case AuthenticationState::kShowAgeMismatchDialogIfNeeded:
     case AuthenticationState::kFetchManagedStatus:
     case AuthenticationState::kFetchProfileSeparationPoliciesIfNeeded:
     case AuthenticationState::kShowManagedConfirmationIfNeeded:
     case AuthenticationState::kConvertPersonalProfileToManagedIfNeeded:
+    case AuthenticationState::kCheckSignInAllowed:
+    case AuthenticationState::kDetermineIfSwitchingProfileIsNeeded:
+    case AuthenticationState::kConfirmSwitchProfileIfNeeded:
     case AuthenticationState::kSwitchProfileIfNeeded:
     case AuthenticationState::kHandOverToAuthenticationFlowInProfile:
       return AuthenticationState::kCompleteWithFailure;
@@ -438,8 +457,14 @@ void RecordUnsyncedDataHistogramIfNeeded(UnsyncedDataTypeHistogram histogram,
   DCHECK(![self canceled]);
   switch (_state) {
     case AuthenticationState::kBegin:
+      return AuthenticationState::kFetchCanSignInToChromeCapability;
+    case AuthenticationState::kFetchCanSignInToChromeCapability:
+      return AuthenticationState::kReauthIfNeeded;
+    case AuthenticationState::kReauthIfNeeded:
       return AuthenticationState::kCheckUnsyncedData;
     case AuthenticationState::kCheckUnsyncedData:
+      return AuthenticationState::kShowAgeMismatchDialogIfNeeded;
+    case AuthenticationState::kShowAgeMismatchDialogIfNeeded:
       return AuthenticationState::
           kShowLeavingPrimaryAccountConfirmationIfNeeded;
     case AuthenticationState::kShowLeavingPrimaryAccountConfirmationIfNeeded:
@@ -451,6 +476,12 @@ void RecordUnsyncedDataHistogramIfNeeded(UnsyncedDataTypeHistogram histogram,
     case AuthenticationState::kShowManagedConfirmationIfNeeded:
       return AuthenticationState::kConvertPersonalProfileToManagedIfNeeded;
     case AuthenticationState::kConvertPersonalProfileToManagedIfNeeded:
+      return AuthenticationState::kCheckSignInAllowed;
+    case AuthenticationState::kCheckSignInAllowed:
+      return AuthenticationState::kDetermineIfSwitchingProfileIsNeeded;
+    case AuthenticationState::kDetermineIfSwitchingProfileIsNeeded:
+      return AuthenticationState::kConfirmSwitchProfileIfNeeded;
+    case AuthenticationState::kConfirmSwitchProfileIfNeeded:
       return AuthenticationState::kSwitchProfileIfNeeded;
     case AuthenticationState::kSwitchProfileIfNeeded:
       return AuthenticationState::kHandOverToAuthenticationFlowInProfile;
@@ -478,8 +509,20 @@ void RecordUnsyncedDataHistogramIfNeeded(UnsyncedDataTypeHistogram histogram,
     case AuthenticationState::kBegin:
       NOTREACHED();
 
+    case AuthenticationState::kFetchCanSignInToChromeCapability:
+      [self fetchCanSignInToChromeCapabilityStep];
+      return;
+
+    case AuthenticationState::kReauthIfNeeded:
+      [self reauthIfNeededStep];
+      return;
+
     case AuthenticationState::kCheckUnsyncedData:
       [self checkUnsyncedDataStep];
+      return;
+
+    case AuthenticationState::kShowAgeMismatchDialogIfNeeded:
+      [self showAgeMismatchDialogIfNeededStep];
       return;
 
     case AuthenticationState::kShowLeavingPrimaryAccountConfirmationIfNeeded:
@@ -500,6 +543,18 @@ void RecordUnsyncedDataHistogramIfNeeded(UnsyncedDataTypeHistogram histogram,
 
     case AuthenticationState::kConvertPersonalProfileToManagedIfNeeded:
       [self convertPersonalProfileToManagedIfNeededStep];
+      return;
+
+    case AuthenticationState::kCheckSignInAllowed:
+      [self checkSignInAllowedStep];
+      return;
+
+    case AuthenticationState::kDetermineIfSwitchingProfileIsNeeded:
+      [self determineIfSwitchingProfileIsNeededStep];
+      return;
+
+    case AuthenticationState::kConfirmSwitchProfileIfNeeded:
+      [self confirmSwitchProfileIfNeededStep];
       return;
 
     case AuthenticationState::kSwitchProfileIfNeeded:
@@ -532,15 +587,27 @@ void RecordUnsyncedDataHistogramIfNeeded(UnsyncedDataTypeHistogram histogram,
   NOTREACHED();
 }
 
+- (void)reauthIfNeededStep {
+  if (self.skipReauthIfNeeded ||
+      base::FeatureList::IsEnabled(kAuthenticationFlowReauthFirstKillswitch) ||
+      _identityToSignIn.hasValidAuth) {
+    [self continueFlow];
+    return;
+  }
+  [_performer reauthIdentity:_identityToSignIn
+                     browser:_browser
+              viewController:_presentingViewController
+                 accessPoint:_accessPoint];
+}
+
 - (void)checkUnsyncedDataStep {
   ProfileIOS* profile = [self profile];
   AuthenticationService* authenticationService =
       AuthenticationServiceFactory::GetForProfile(profile);
   id<SystemIdentity> currentIdentity =
-      authenticationService->GetPrimaryIdentity(signin::ConsentLevel::kSignin);
+      authenticationService->GetPrimaryIdentity();
   // AuthenticationFlow should not switch to the same identity.
-  CHECK(![currentIdentity isEqual:_identityToSignIn],
-        base::NotFatalUntil::M145);
+  CHECK(![currentIdentity isEqual:_identityToSignIn]);
   if (!currentIdentity) {
     _unsyncedDataTypes = syncer::DataTypeSet();
     [self continueFlow];
@@ -552,7 +619,11 @@ void RecordUnsyncedDataHistogramIfNeeded(UnsyncedDataTypeHistogram histogram,
 }
 
 - (void)showLeavingPrimaryAccountConfirmationIfNeededStep {
-  CHECK(_unsyncedDataTypes.has_value(), base::NotFatalUntil::M140);
+  CHECK(_unsyncedDataTypes.has_value());
+  if (_unsyncedDataTypes.value().empty()) {
+    [self continueFlow];
+    return;
+  }
   ProfileIOS* profile = [self profile];
   AuthenticationService* authenticationService =
       AuthenticationServiceFactory::GetForProfile(profile);
@@ -561,12 +632,6 @@ void RecordUnsyncedDataHistogramIfNeeded(UnsyncedDataTypeHistogram histogram,
   PrefService* profilePrefService = profile->GetPrefs();
   SignedInUserState signedInUserState = GetSignedInUserState(
       authenticationService, identityManager, profilePrefService);
-  if (!ForceLeavingPrimaryAccountConfirmationDialog(signedInUserState,
-                                                    profile) &&
-      _unsyncedDataTypes.value().empty()) {
-    [self continueFlow];
-    return;
-  }
   [_performer
       showLeavingPrimaryAccountConfirmationWithBaseViewController:
           _presentingViewController
@@ -577,79 +642,71 @@ void RecordUnsyncedDataHistogramIfNeeded(UnsyncedDataTypeHistogram histogram,
                                                        anchorRect:_anchorRect];
 }
 
+- (void)fetchCanSignInToChromeCapabilityStep {
+  [_performer fetchCanSignInToChromeCapability:_identityToSignIn
+                                       profile:[self profile]];
+}
+
+- (void)showAgeMismatchDialogIfNeededStep {
+  if (_canSignInToChrome) {
+    [self continueFlow];
+    return;
+  }
+  [_performer showAgeMismatchDialogForIdentity:_identityToSignIn
+                                viewController:_presentingViewController
+                                       browser:_browser];
+}
+
 // Fetches ManagedAccountsSigninRestriction policy, if needed.
 - (void)fetchProfileSeparationPoliciesIfNeededStep {
-  if (!ShouldShowManagedConfirmationForHostedDomain(
-          _identityToSignInHostedDomain, _accessPoint, _identityToSignIn.gaiaId,
-          [self prefs])) {
+  std::optional<signin::ManagedAccountSigninMode> mode =
+      [self managedProfileCreationMode];
+  if (!mode) {
     // The managed confirmation dialog can be skipped, therefore, there is no
     // need to fetch the policy.
     [self continueFlow];
     return;
   }
-  if (!AreSeparateProfilesForManagedAccountsEnabled() ||
-      ShouldSkipBrowsingDataMigration(_accessPoint, _identityToSignIn.gaiaId,
-                                      [self prefs])) {
-    // The profile-separation policy affects whether browsing-data-migration
-    // is offered, so it's only needed if the migration isn't skipped.
-    [self continueFlow];
-    return;
+  switch (*mode) {
+    case signin::ManagedAccountSigninMode::kInformOfForcedMigration:
+      NOTREACHED();
+    case signin::ManagedAccountSigninMode::kForceSeparateProfileDataByPolicy:
+      // Device policy already forces separating data, hence the device
+      // separation policy is not needed.
+    case signin::ManagedAccountSigninMode::kAutoMergeDuringFRE:
+      // As we are currently in the FRE, there is no data to migrate, thus the
+      // device separation policy is not needed.
+    case signin::ManagedAccountSigninMode::kMustSeparateBecauseSignedIn:
+      // As the user is currently signed-in, merging data is not currently
+      // possible, so the profile separation policy is not needed.
+      [self continueFlow];
+      return;
+    case signin::ManagedAccountSigninMode::kSeparateProfileData:
+    case signin::ManagedAccountSigninMode::kMergeProfileData:
+      // We need to fetch the policy to decide whether the user has a choice. If
+      // they have a choice, the default value of this choice is the one
+      // obtained from the device’s policy.
+      ProfileIOS* profile = [self profile];
+      [_performer fetchProfileSeparationPolicies:profile
+                                     forIdentity:_identityToSignIn];
+      return;
   }
-
-  ProfileIOS* profile = [self profile];
-  [_performer fetchProfileSeparationPolicies:profile
-                                 forIdentity:_identityToSignIn];
 }
 
 // Shows a confirmation dialog for signing in to an account managed.
 - (void)showManagedConfirmationIfNeededStep {
-  if (!ShouldShowManagedConfirmationForHostedDomain(
-          _identityToSignInHostedDomain, _accessPoint, _identityToSignIn.gaiaId,
-          [self prefs])) {
+  std::optional<signin::ManagedAccountSigninMode> mode =
+      [self managedProfileCreationMode];
+  if (!mode) {
     [self continueFlow];
     return;
-  }
-  // These value are not used if
-  // `AreSeparateProfilesForManagedAccountsEnabled()` is false.
-  BOOL skipBrowsingDataMigration = NO;
-  BOOL mergeBrowsingDataByDefault = NO;
-  BOOL browsingDataMigrationDisabledByPolicy = NO;
-  if (AreSeparateProfilesForManagedAccountsEnabled()) {
-    // Skip browsing data migration if we are at the first run screen or if
-    // there is already a profile that exists with the account we are trying
-    // to signin with.
-    PrefService* prefService = [self prefs];
-    skipBrowsingDataMigration =
-        _profileSeparationDataMigrationSettings == policy::ALWAYS_SEPARATE ||
-        ShouldSkipBrowsingDataMigration(_accessPoint, _identityToSignIn.gaiaId,
-                                        prefService);
-
-    signin::IdentityManager* identityManager =
-        IdentityManagerFactory::GetForProfile([self profile]);
-
-    browsingDataMigrationDisabledByPolicy =
-        IsBrowsingDataMigrationDisabledByPolicy(
-            _accessPoint, _identityToSignIn.gaiaId, prefService,
-            identityManager, _profileSeparationDataMigrationSettings);
-
-    // Merge browsing data by default if the data migration screen is shown to
-    // the user and if a policy was set by the admin to merge the browsing data
-    // by default.
-    mergeBrowsingDataByDefault =
-        !skipBrowsingDataMigration &&
-        prefService->GetInteger(
-            prefs::kProfileSeparationDataMigrationSettings) ==
-            policy::USER_OPT_OUT;
   }
   [_performer
       showManagedConfirmationForHostedDomain:_identityToSignInHostedDomain
                                     identity:_identityToSignIn
                               viewController:_presentingViewController
                                      browser:_browser
-                   skipBrowsingDataMigration:skipBrowsingDataMigration
-                  mergeBrowsingDataByDefault:mergeBrowsingDataByDefault
-       browsingDataMigrationDisabledByPolicy:
-           browsingDataMigrationDisabledByPolicy];
+                  managedProfileCreationMode:*mode];
 }
 
 // Converts the personal profile to a managed profile, if needed.
@@ -661,10 +718,21 @@ void RecordUnsyncedDataHistogramIfNeeded(UnsyncedDataTypeHistogram histogram,
   [_performer makePersonalProfileManagedWithIdentity:_identityToSignIn];
 }
 
-// Switches profile if `_identityToSignIn` is assigned to another profile.
-// If `_identityToSignIn` doesn't exist anymore, an error is generated.
-// If the identity is assigned to the current profile this step is a no-op.
-- (void)switchProfileIfNeededStep {
+// Checks if sign-in is allowed on the current profile.
+- (void)checkSignInAllowedStep {
+  ProfileIOS* profile = [self profile];
+  AuthenticationService* authenticationService =
+      AuthenticationServiceFactory::GetForProfile(profile);
+  if (!authenticationService->SigninEnabled()) {
+    [self cancelFlowWithReason:signin_ui::CancelationReason::kSignInNotAllowed];
+    return;
+  }
+  [self continueFlow];
+}
+
+// Determines if switching profile is needed. The answer belongs to
+// `_shouldSwitchProfile`.
+- (void)determineIfSwitchingProfileIsNeededStep {
   CHECK(_unsyncedDataTypes.has_value());
   ProfileIOS* profile = [self profile];
   signin::IdentityManager* identityManager =
@@ -674,14 +742,12 @@ void RecordUnsyncedDataHistogramIfNeeded(UnsyncedDataTypeHistogram histogram,
   std::vector<AccountInfo> accountsOnDevice =
       identityManager->GetAccountsOnDevice();
   BOOL isValidIdentityOnDevice = std::ranges::contains(
-      accountsOnDevice, _identityToSignIn.gaiaId, &AccountInfo::gaia);
+      accountsOnDevice, _identityToSignIn.gaiaId, &AccountInfo::GetGaiaId);
   std::vector<CoreAccountInfo> accountsInProfile =
       identityManager->GetAccountsWithRefreshTokens();
   BOOL isValidIdentityInCurrentProfile = std::ranges::contains(
       accountsInProfile, _identityToSignIn.gaiaId, &CoreAccountInfo::gaia);
-  if (!isValidIdentityOnDevice ||
-      (!isValidIdentityInCurrentProfile &&
-       !AreSeparateProfilesForManagedAccountsEnabled())) {
+  if (!isValidIdentityOnDevice) {
     // Handle the case where the identity is no longer valid.
     NSError* error = ios::provider::CreateMissingIdentitySigninError();
     [self handleAuthenticationError:error];
@@ -697,6 +763,7 @@ void RecordUnsyncedDataHistogramIfNeeded(UnsyncedDataTypeHistogram histogram,
     CHECK(!_signInInProfileCompletion);
     PostSignInActionSet postSignInActions = _postSignInActions;
     id<SystemIdentity> identityToSignIn = _identityToSignIn;
+    id<SystemIdentity> previousPrimaryIdentity = _previousPrimaryIdentity;
     signin_metrics::AccessPoint accessPoint = _accessPoint;
     // In case of sign-in in same profile, we can reuse the same browser.
     base::WeakPtr<Browser> weakBrowser = _browser->AsWeakPtr();
@@ -707,21 +774,43 @@ void RecordUnsyncedDataHistogramIfNeeded(UnsyncedDataTypeHistogram histogram,
     __weak id<AuthenticationFlowDelegate> delegate = [self takeDelegate];
     // Not using a call to a method on self, because self will be
     // deallocated by the time the `signinCompletion` is executed.
-    _signInInProfileCompletion = ^(
-        signin_ui::CancelationReason cancelationReason) {
-      [delegate
-          authenticationFlowDidSignInInSameProfileWithCancelationReason:
-              cancelationReason
-                                                               identity:
-                                                                   identityToSignIn];
-      if (Browser* browser = weakBrowser.get()) {
-        CompletePostSignInActions(postSignInActions, identityToSignIn, browser,
-                                  accessPoint);
-      }
-    };
+    _signInInProfileCompletion =
+        ^(signin_ui::CancelationReason cancelationReason) {
+          CompleteSameProfileSignIn(
+              weakBrowser, delegate, previousPrimaryIdentity, identityToSignIn,
+              postSignInActions, accessPoint, cancelationReason);
+        };
     [self continueFlow];
     return;
   }
+
+  _shouldSwitchProfile = YES;
+  [self continueFlow];
+}
+
+// Confirms switch profile if `_shouldSwitchProfile`.
+- (void)confirmSwitchProfileIfNeededStep {
+  if (!_shouldSwitchProfile) {
+    [self continueFlow];
+    return;
+  }
+
+  [_performer confirmChangeProfile:self.confirmChangeProfile
+                       forIdentity:_identityToSignIn];
+  self.confirmChangeProfile = nil;
+}
+
+// Switches profile if `_shouldSwitchProfile` is YES. If the identity doesn't
+// exist anymore, an error is generated.
+- (void)switchProfileIfNeededStep {
+  if (!_shouldSwitchProfile) {
+    [self continueFlow];
+    return;
+  }
+
+  ProfileIOS* profile = [self profile];
+  signin::IdentityManager* identityManager =
+      IdentityManagerFactory::GetForProfile(profile);
   BOOL isValidIdentityInSomeProfile =
       GetApplicationContext()
           ->GetAccountProfileMapper()
@@ -731,8 +820,8 @@ void RecordUnsyncedDataHistogramIfNeeded(UnsyncedDataTypeHistogram histogram,
     __weak __typeof(self) weakSelf = self;
     base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
         FROM_HERE, base::BindOnce(
-                       [](__typeof(self) weakSelf) {
-                         [weakSelf didFailToSwitchToProfile];
+                       [](__typeof(self) strongSelf) {
+                         [strongSelf failToSwitchToProfile];
                        },
                        weakSelf));
     return;
@@ -812,9 +901,10 @@ void RecordUnsyncedDataHistogramIfNeeded(UnsyncedDataTypeHistogram histogram,
 - (void)completeWithFailureStep {
   CHECK_NE(_cancelationReason, signin_ui::CancelationReason::kNotCanceled);
   [[self takeDelegate]
-      authenticationFlowDidSignInInSameProfileWithCancelationReason:
-          _cancelationReason
-                                                           identity:nil];
+      authenticationFlowDidSignInInSameProfileWithIdentity:nil
+                                         cancelationReason:_cancelationReason
+                                                completion:^{
+                                                }];
   [self continueFlow];
 }
 
@@ -825,8 +915,10 @@ void RecordUnsyncedDataHistogramIfNeeded(UnsyncedDataTypeHistogram histogram,
   _performer = nil;
   _browser = nullptr;
   _identityToSignIn = nil;
+  _previousPrimaryIdentity = nil;
   _identityToSignInHostedDomain = nil;
   _browserForAuthenticationFlowInProfile = nullptr;
+  _confirmChangeProfile = nil;
 }
 
 - (BOOL)canceled {
@@ -851,7 +943,7 @@ void RecordUnsyncedDataHistogramIfNeeded(UnsyncedDataTypeHistogram histogram,
     return;
   }
   DCHECK(error);
-  CHECK(_browser, base::NotFatalUntil::M150);
+  CHECK(_browser);
   _cancelationReason = signin_ui::CancelationReason::kFailed;
   self.handlingError = YES;
   __weak AuthenticationFlow* weakSelf = self;
@@ -865,13 +957,28 @@ void RecordUnsyncedDataHistogramIfNeeded(UnsyncedDataTypeHistogram histogram,
 
 #pragma mark AuthenticationFlowPerformerDelegate
 
-- (void)didFetchUnsyncedDataWithUnsyncedDataTypes:
-    (syncer::DataTypeSet)unsyncedDataTypes {
+- (void)authenticationFlowPerformer:(AuthenticationFlowPerformer*)performer
+       didCompleteReauthWithSuccess:(BOOL)success {
+  // Success means the user reauthenticated with `_identityToSignIn`.
+  CHECK_EQ(performer, _performer);
+  CHECK_EQ(AuthenticationState::kReauthIfNeeded, _state);
+  if (!success) {
+    _cancelationReason = signin_ui::CancelationReason::kUserCanceled;
+  }
+  [self continueFlow];
+}
+
+- (void)authenticationFlowPerformer:(AuthenticationFlowPerformer*)performer
+    didFetchUnsyncedDataWithUnsyncedDataTypes:
+        (syncer::DataTypeSet)unsyncedDataTypes {
+  CHECK_EQ(performer, _performer);
   _unsyncedDataTypes = unsyncedDataTypes;
   [self continueFlow];
 }
 
-- (void)didAcceptToLeavePrimaryAccount:(BOOL)acceptToContinue {
+- (void)authenticationFlowPerformer:(AuthenticationFlowPerformer*)performer
+     didAcceptToLeavePrimaryAccount:(BOOL)acceptToContinue {
+  CHECK_EQ(performer, _performer);
   if (acceptToContinue) {
     [self continueFlow];
   } else {
@@ -879,13 +986,41 @@ void RecordUnsyncedDataHistogramIfNeeded(UnsyncedDataTypeHistogram histogram,
   }
 }
 
-- (void)didFetchManagedStatus:(NSString*)hostedDomain {
+- (void)authenticationFlowPerformer:(AuthenticationFlowPerformer*)performer
+              didFetchManagedStatus:(NSString*)hostedDomain {
+  CHECK_EQ(performer, _performer);
   DCHECK_EQ(AuthenticationState::kFetchManagedStatus, _state);
   _identityToSignInHostedDomain = hostedDomain;
+  if ([self.delegate
+          respondsToSelector:@selector(
+                                 authenticationFlowDidFetchHostedDomain:)]) {
+    [self.delegate authenticationFlowDidFetchHostedDomain:hostedDomain];
+  }
   [self continueFlow];
 }
 
-- (void)didFailFetchManagedStatus:(NSError*)error {
+- (void)authenticationFlowPerformer:(AuthenticationFlowPerformer*)performer
+    didFetchCanSignInToChromeCapability:(signin::Tribool)capability {
+  CHECK_EQ(performer, _performer);
+  CHECK_EQ(AuthenticationState::kFetchCanSignInToChromeCapability, _state);
+  if (capability == signin::Tribool::kFalse) {
+    _canSignInToChrome = NO;
+  }
+  [self continueFlow];
+}
+
+- (void)authenticationFlowPerformer:(AuthenticationFlowPerformer*)performer
+    didDismissAgeMismatchDialogWithCancelationReason:
+        (signin_ui::CancelationReason)reason {
+  CHECK_EQ(performer, _performer);
+  CHECK_EQ(AuthenticationState::kShowAgeMismatchDialogIfNeeded, _state);
+  _cancelationReason = reason;
+  [self continueFlow];
+}
+
+- (void)authenticationFlowPerformer:(AuthenticationFlowPerformer*)performer
+          didFailFetchManagedStatus:(NSError*)error {
+  CHECK_EQ(performer, _performer);
   DCHECK_EQ(AuthenticationState::kFetchManagedStatus, _state);
   NSError* flowError =
       [NSError errorWithDomain:kAuthenticationErrorDomain
@@ -898,27 +1033,21 @@ void RecordUnsyncedDataHistogramIfNeeded(UnsyncedDataTypeHistogram histogram,
   [self handleAuthenticationError:flowError];
 }
 
-- (void)didFetchProfileSeparationPolicies:
-    (policy::ProfileSeparationDataMigrationSettings)
-        profile_separation_data_migration_settings {
-  _profileSeparationDataMigrationSettings =
+- (void)authenticationFlowPerformer:(AuthenticationFlowPerformer*)performer
+    didFetchProfileSeparationPolicies:
+        (policy::ProfileSeparationDataMigrationSettings)
+            profile_separation_data_migration_settings {
+  CHECK_EQ(performer, _performer);
+  _profileSeparationDataMigrationCloudSettings =
       profile_separation_data_migration_settings;
   [self continueFlow];
 }
 
-- (void)didAcceptManagedConfirmationWithBrowsingDataSeparate:
-    (BOOL)browsingDataSeparate {
-  // Only show the dialog once per account.
-  signin::GaiaIdHash gaiaIDHash =
-      signin::GaiaIdHash::FromGaiaId(_identityToSignIn.gaiaId);
-  syncer::SetAccountKeyedPrefValue([self prefs],
-                                   prefs::kSigninHasAcceptedManagementDialog,
-                                   gaiaIDHash, base::Value(true));
-
-  _shouldConvertPersonalProfileToManaged =
-      AreSeparateProfilesForManagedAccountsEnabled() &&
-      (!browsingDataSeparate ||
-       _accessPoint == signin_metrics::AccessPoint::kStartPage);
+- (void)authenticationFlowPerformer:(AuthenticationFlowPerformer*)performer
+    didAcceptManagedConfirmationWithBrowsingDataSeparate:
+        (BOOL)browsingDataSeparate {
+  CHECK_EQ(performer, _performer);
+  _shouldConvertPersonalProfileToManaged = !browsingDataSeparate;
 
   // When we show the managed profile screen, the profile is a new one, ensure
   // the history sync screen is shown then in case a separate profile is
@@ -926,8 +1055,7 @@ void RecordUnsyncedDataHistogramIfNeeded(UnsyncedDataTypeHistogram histogram,
   // destroyed.
   // TODO(crbug.com/403183877): Make sure that only one entity is responsible
   // for showing the sync screen.
-  if (AreSeparateProfilesForManagedAccountsEnabled() &&
-      !_shouldConvertPersonalProfileToManaged) {
+  if (!_shouldConvertPersonalProfileToManaged) {
     // Note that the history sync screen may not be displayed for any reason
     // considered in `GetSkipReason`.
     _postSignInActions.Put(
@@ -937,29 +1065,50 @@ void RecordUnsyncedDataHistogramIfNeeded(UnsyncedDataTypeHistogram histogram,
   [self continueFlow];
 }
 
-- (void)didCancelManagedConfirmation {
+- (void)authenticationFlowPerformerDidCancelManagedConfirmation:
+    (AuthenticationFlowPerformer*)performer {
+  CHECK_EQ(performer, _performer);
   [self cancelFlowWithReason:signin_ui::CancelationReason::kUserCanceled];
 }
 
-- (void)didFailToSwitchToProfile {
-  CHECK(AreSeparateProfilesForManagedAccountsEnabled());
-  NSError* error = ios::provider::CreateMissingIdentitySigninError();
-  [self handleAuthenticationError:error];
+- (void)authenticationFlowPerformerDidFailToProceedWithManagedConfirmation:
+    (AuthenticationFlowPerformer*)performer {
+  CHECK_EQ(performer, _performer);
+  [self cancelFlowWithReason:signin_ui::CancelationReason::kFailed];
 }
 
-- (void)didSwitchToProfileWithNewProfileBrowser:(Browser*)newProfileBrowser
-                                     completion:(base::OnceClosure)completion {
-  CHECK(AreSeparateProfilesForManagedAccountsEnabled());
+- (void)authenticationFlowPerformerDidMakePersonalProfileManaged:
+    (AuthenticationFlowPerformer*)performer {
+  CHECK_EQ(performer, _performer);
+  [self continueFlow];
+}
+
+- (void)authenticationFlowPerformer:(AuthenticationFlowPerformer*)performer
+    didConfirmChangeProfileCanProceed:(BOOL)canProceed {
+  CHECK_EQ(performer, _performer);
+  if (canProceed) {
+    [self continueFlow];
+  } else {
+    [self cancelFlowWithReason:signin_ui::CancelationReason::kUserCanceled];
+  }
+}
+
+#pragma mark - AuthenticationFlowPerformerBaseDelegate
+
+- (void)authenticationFlowPerformerBase:
+            (AuthenticationFlowPerformerBase*)performer
+    didSwitchToProfileWithNewProfileBrowser:(Browser*)newProfileBrowser
+                                 completion:(base::OnceClosure)completion {
+  CHECK_EQ(performer, _performer);
   CHECK(completion);
   CHECK(newProfileBrowser);
   // Sign-in related work should be done on regular browser.
-  CHECK_EQ(newProfileBrowser->type(), Browser::Type::kRegular,
-           base::NotFatalUntil::M145);
+  CHECK_EQ(newProfileBrowser->type(), Browser::Type::kRegular);
   // With the profile switching `_browser` and `_presentingViewController` are
   // not valid anymore.
-  CHECK(!_browser, base::NotFatalUntil::M145);
-  CHECK(!_presentingViewController, base::NotFatalUntil::M145);
-  CHECK(!_browserForAuthenticationFlowInProfile, base::NotFatalUntil::M145);
+  CHECK(!_browser);
+  CHECK(!_presentingViewController);
+  CHECK(!_browserForAuthenticationFlowInProfile);
   _browserForAuthenticationFlowInProfile = newProfileBrowser;
   CHECK(!_signInInProfileCompletion);
   _signInInProfileCompletion = base::CallbackToBlock(
@@ -968,11 +1117,54 @@ void RecordUnsyncedDataHistogramIfNeeded(UnsyncedDataTypeHistogram histogram,
   [self continueFlow];
 }
 
-- (void)didMakePersonalProfileManaged {
-  [self continueFlow];
+#pragma mark - Private methods
+
+// Handles the failure to switch to a different profile.
+- (void)failToSwitchToProfile {
+  NSError* error = ios::provider::CreateMissingIdentitySigninError();
+  [self handleAuthenticationError:error];
 }
 
-#pragma mark - Private methods
+// Returns the mode for Managed Profile Creation view. Returns nullopt if there
+// is no need for this view.
+- (std::optional<signin::ManagedAccountSigninMode>)managedProfileCreationMode {
+  if ([_identityToSignInHostedDomain length] == 0) {
+    // No hosted domain, don't show the dialog as there is no host.
+    return std::nullopt;
+  }
+  GaiaId gaiaId = _identityToSignIn.gaiaId;
+  if (GetApplicationContext()
+          ->GetAccountProfileMapper()
+          ->IsProfileForGaiaIDFullyInitialized(gaiaId)) {
+    // If the corresponding profile is fully initialized, the user has
+    // already seen the confirmation screen.
+    return std::nullopt;
+  }
+  if (_accessPoint == signin_metrics::AccessPoint::kStartPage) {
+    return signin::ManagedAccountSigninMode::kAutoMergeDuringFRE;
+  }
+  signin::IdentityManager* identityManager =
+      IdentityManagerFactory::GetForProfile([self profile]);
+  if (identityManager->HasPrimaryAccount(signin::ConsentLevel::kSignin)) {
+    return signin::ManagedAccountSigninMode::kMustSeparateBecauseSignedIn;
+  }
+  if (_profileSeparationDataMigrationCloudSettings == policy::ALWAYS_SEPARATE) {
+    // If `_profileSeparationDataMigrationCloudSettings` has not yet been
+    // fetched, its value is `USER_OPT_IN`. So this condition is not used when
+    // the value is yet to be fetched.
+    return signin::ManagedAccountSigninMode::kForceSeparateProfileDataByPolicy;
+  }
+  PrefService* prefService = [self prefs];
+  if (prefService->GetInteger(prefs::kProfileSeparationDataMigrationSettings) ==
+      policy::ALWAYS_SEPARATE) {
+    return signin::ManagedAccountSigninMode::kForceSeparateProfileDataByPolicy;
+  }
+  if (prefService->GetInteger(prefs::kProfileSeparationDataMigrationSettings) ==
+      policy::USER_OPT_OUT) {
+    return signin::ManagedAccountSigninMode::kMergeProfileData;
+  }
+  return signin::ManagedAccountSigninMode::kSeparateProfileData;
+}
 
 - (void)authenticationErrorDismissed {
   [self setHandlingError:NO];

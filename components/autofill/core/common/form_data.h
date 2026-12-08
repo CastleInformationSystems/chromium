@@ -134,8 +134,6 @@ struct FrameTokenWithPredecessor {
 // clang-format on
 class FormData {
  public:
-  struct FillData;
-
   // Returns true if `a` and `b` represent DOM elements that are
   // - identical: they were computed from the same DOM element; and
   // - equivalent: they have the same attributes.
@@ -378,7 +376,8 @@ class FormData {
   bool is_gaia_with_skip_save_password_form_ = false;
   bool likely_contains_captcha_ = false;
   FormVersion version_;
-  // LINT.ThenChange(form_data.cc:IdenticalAndEquivalentDomElements)
+  // LINT.ThenChange(form_data.cc:IdenticalAndEquivalentDomElements,
+  // autofill_test_utils.cc:FormDataEq)
 };
 
 // Whether any of the fields in |form| is a non-empty password field.

@@ -45,12 +45,13 @@ class RenderWidgetHostViewAndroid;
 // corresponding host view.
 class CONTENT_EXPORT ImeAdapterAndroid : public RenderWidgetHostConnector {
  public:
-  ImeAdapterAndroid(JNIEnv* env,
-                    const base::android::JavaRef<jobject>& obj,
-                    WebContents* web_contents);
+  explicit ImeAdapterAndroid(WebContents* web_contents);
   ~ImeAdapterAndroid() override;
 
+  void Destroy(JNIEnv* env);
+
   // Called from java -> native
+  void Initialize(JNIEnv* env);
   bool SendKeyEvent(JNIEnv* env,
                     const base::android::JavaRef<jobject>& original_key_event,
                     int type,
@@ -75,7 +76,8 @@ class CONTENT_EXPORT ImeAdapterAndroid : public RenderWidgetHostConnector {
                    const base::android::JavaRef<jobject>& obj,
                    int start,
                    int end,
-                   const base::android::JavaRef<jstring>& text,
+                   const base::android::JavaRef<jobject>& text,
+                   const base::android::JavaRef<jstring>& text_str,
                    int relative_cursor_pos);
   void FinishComposingText(JNIEnv* env);
   void SetEditableSelectionOffsets(JNIEnv*, int start, int end);
@@ -87,6 +89,7 @@ class CONTENT_EXPORT ImeAdapterAndroid : public RenderWidgetHostConnector {
   void HandleStylusWritingGestureAction(JNIEnv*,
                                         const int32_t,
                                         const base::android::JavaRef<jobject>&);
+  void CancelPreviewGesture();
 
   void OnStylusWritingGestureActionCompleted(
       int,
@@ -116,13 +119,13 @@ class CONTENT_EXPORT ImeAdapterAndroid : public RenderWidgetHostConnector {
       const gfx::Rect& caret_bounds);
 
   bool InsertMediaFromBytes(JNIEnv* env,
+                            int render_process_id,
+                            int render_frame_id,
                             const base::android::JavaRef<jbyteArray>& bytes,
                             const base::android::JavaRef<jstring>& extension);
 
   base::android::ScopedJavaLocalRef<jobject> java_ime_adapter_for_testing(
-      JNIEnv* env) {
-    return java_ime_adapter_.get(env);
-  }
+      JNIEnv* env);
 
   void UpdateState(const ui::mojom::TextInputState& state);
   void UpdateOnTouchDown();
@@ -139,6 +142,7 @@ class CONTENT_EXPORT ImeAdapterAndroid : public RenderWidgetHostConnector {
   void ClearAllAutocorrectUnderlineSpans(JNIEnv* env);
 
  private:
+  base::android::ScopedJavaLocalRef<jobject> GetJavaObject(JNIEnv* env);
   RenderWidgetHostImpl* GetFocusedWidget();
   RenderFrameHost* GetFocusedFrame();
   blink::mojom::FrameWidgetInputHandler* GetFocusedFrameWidgetInputHandler();
@@ -147,13 +151,11 @@ class CONTENT_EXPORT ImeAdapterAndroid : public RenderWidgetHostConnector {
       const base::android::JavaRef<jobject>& obj,
       const base::android::JavaRef<jobject>& text,
       const std::u16string& text16);
-  void OnPasteFromImageBytesCompleted(bool success);
 
   gfx::SizeF old_viewport_size_;
 
   // Current RenderWidgetHostView connected to this instance. Can be null.
   raw_ptr<RenderWidgetHostViewAndroid> rwhva_;
-  JavaObjectWeakGlobalRef java_ime_adapter_;
   base::WeakPtrFactory<ImeAdapterAndroid> weak_factory_{this};
 };
 

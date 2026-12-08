@@ -8,8 +8,10 @@
 #include <memory>
 #include <set>
 #include <string>
+#include <string_view>
 #include <vector>
 
+#include "base/containers/span.h"
 #include "base/memory/raw_ptr.h"
 #include "components/content_settings/core/common/content_settings.h"
 
@@ -50,6 +52,12 @@ class PermissionSettingsInfo {
     // Returns whether the permission is fully blocked. This is usually the case
     // when nothing is allowed and the permission is not undecided.
     virtual bool IsBlocked(const PermissionSetting& setting) const;
+
+    // Turns blocked permissions that are granted in `new_ephemeral_setting`
+    // into ASK state, and returns true if anything was changed.
+    virtual PermissionSetting RemoveBlockedPermissionsForEphemeralGrant(
+        const PermissionSetting& setting,
+        const PermissionSetting& new_ephemeral_setting) const = 0;
 
     // Returns whether the permission setting supports expiration tracking.
     virtual bool CanTrackLastVisit() const = 0;
@@ -92,7 +100,7 @@ class PermissionSettingsInfo {
   // This object does not take ownership of |website_settings_info|.
   PermissionSettingsInfo(
       const WebsiteSettingsInfo* website_settings_info,
-      const std::vector<std::string>& allowlisted_primary_schemes,
+      base::span<const std::string_view> allowlisted_primary_schemes,
       OriginRestriction origin_restriction,
       std::unique_ptr<Delegate> delegate);
 

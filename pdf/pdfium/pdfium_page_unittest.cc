@@ -4,36 +4,48 @@
 
 #include "pdf/pdfium/pdfium_page.h"
 
+#include <array>
 #include <optional>
+#include <string>
 #include <utility>
 #include <vector>
 
 #include "base/check.h"
 #include "base/compiler_specific.h"
+#include "base/containers/span.h"
+#include "base/containers/to_vector.h"
 #include "base/files/file_path.h"
 #include "base/strings/string_util.h"
 #include "base/strings/stringprintf.h"
-#include "base/test/test_discardable_memory_allocator.h"
+#include "base/test/scoped_feature_list.h"
 #include "build/build_config.h"
 #include "pdf/accessibility_structs.h"
 #include "pdf/buildflags.h"
+#include "pdf/pdf_rect.h"
 #include "pdf/pdfium/pdfium_engine.h"
 #include "pdf/pdfium/pdfium_test_base.h"
 #include "pdf/test/test_client.h"
 #include "pdf/test/test_helpers.h"
 #include "pdf/ui/thumbnail.h"
+#include "printing/units.h"
+#include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "third_party/pdfium/public/fpdf_formfill.h"
 #include "third_party/skia/include/core/SkImage.h"
 #include "third_party/skia/include/core/SkImageInfo.h"
 #include "third_party/skia/include/core/SkPixmap.h"
 #include "third_party/skia/include/core/SkRefCnt.h"
+#include "ui/accessibility/accessibility_features.h"
 #include "ui/gfx/geometry/rect.h"
 #include "ui/gfx/geometry/rect_f.h"
 #include "ui/gfx/geometry/size_f.h"
 #include "ui/gfx/geometry/skia_conversions.h"
 #include "ui/gfx/geometry/test/geometry_util.h"
 #include "ui/gfx/range/range.h"
+
+#if BUILDFLAG(IS_WIN)
+#include "base/win/windows_version.h"
+#endif
 
 namespace chrome_pdf {
 
@@ -43,21 +55,6 @@ namespace {
 // The maximum image dimension which is processed without downsampling by OCR.
 constexpr uint32_t kMaxImageDimensionForOcr = 2048;
 #endif
-
-TEST(PDFiumPageHelperTest, ScopedUnloadPreventer) {
-  // Should not DCHECK in its dtor due to ScopedUnloadPreventer usage.
-  PDFiumPage page1(/*engine=*/nullptr, 1u);
-  PDFiumPage page2(/*engine=*/nullptr, 2u);
-  PDFiumPage::ScopedUnloadPreventer prevent_unload1(&page1);
-  PDFiumPage::ScopedUnloadPreventer prevent_unload2(&page2);
-  PDFiumPage::ScopedUnloadPreventer prevent_unload3(prevent_unload2);
-  PDFiumPage::ScopedUnloadPreventer prevent_unload4(&page2);
-  prevent_unload2 = prevent_unload1;
-  prevent_unload1 = prevent_unload2;
-  prevent_unload1 = prevent_unload4;
-  prevent_unload4 = prevent_unload1;
-  prevent_unload3 = prevent_unload4;
-}
 
 void CompareTextRuns(const AccessibilityTextRunInfo& expected_text_run,
                      const AccessibilityTextRunInfo& actual_text_run) {
@@ -76,7 +73,6 @@ void CompareTextRuns(const AccessibilityTextRunInfo& expected_text_run,
   EXPECT_EQ(expected_style.fill_color, actual_style.fill_color);
   EXPECT_EQ(expected_style.stroke_color, actual_style.stroke_color);
   EXPECT_EQ(expected_style.is_italic, actual_style.is_italic);
-  EXPECT_EQ(expected_style.is_bold, actual_style.is_bold);
 }
 
 // Returns the page size for a `PDFiumPage`. The caller must make sure that
@@ -135,7 +131,53 @@ constexpr struct {
     {6, 2, {46, 1399}},  // Super tall
 };
 
+// Expects `actual` to match `expected`, comparing points within 1 px.
+void ExpectLineSegmentsNear(base::span<const AccessibilityLineSegment> expected,
+                            base::span<const AccessibilityLineSegment> actual) {
+  ASSERT_EQ(expected.size(), actual.size());
+  for (size_t i = 0; i < expected.size(); ++i) {
+    SCOPED_TRACE(testing::Message() << "at index " << i);
+    EXPECT_NEAR(expected[i].start.x(), actual[i].start.x(), 1.0f);
+    EXPECT_NEAR(expected[i].start.y(), actual[i].start.y(), 1.0f);
+    EXPECT_NEAR(expected[i].end.x(), actual[i].end.x(), 1.0f);
+    EXPECT_NEAR(expected[i].end.y(), actual[i].end.y(), 1.0f);
+  }
+}
+
 }  // namespace
+
+TEST(PDFiumPageHelperTest, ScopedPageUnloadPreventer) {
+  // Should not DCHECK in its dtor due to ScopedPageUnloadPreventer usage.
+  PDFiumPage page1(/*engine=*/nullptr, 1u);
+  PDFiumPage page2(/*engine=*/nullptr, 2u);
+  PDFiumPage::ScopedPageUnloadPreventer prevent_unload1(&page1);
+  PDFiumPage::ScopedPageUnloadPreventer prevent_unload2(&page2);
+  PDFiumPage::ScopedPageUnloadPreventer prevent_unload3(prevent_unload2);
+  PDFiumPage::ScopedPageUnloadPreventer prevent_unload4(&page2);
+  prevent_unload2 = prevent_unload1;
+  prevent_unload1 = prevent_unload2;
+  prevent_unload1 = prevent_unload4;
+  prevent_unload4 = prevent_unload1;
+  prevent_unload3 = prevent_unload4;
+}
+
+TEST(PDFiumPageHelperTest, ScopedPageUnloadPreventerBlocksUnload) {
+  PDFiumPage page(/*engine=*/nullptr, 1u);
+  {
+    PDFiumPage::ScopedPageUnloadPreventer prevent_unload(&page);
+    EXPECT_FALSE(page.Unload());
+  }
+  EXPECT_TRUE(page.Unload());
+}
+
+TEST(PDFiumPageHelperTest, ScopedTextPageUnloadPreventerBlocksUnload) {
+  PDFiumPage page(/*engine=*/nullptr, 1u);
+  {
+    PDFiumPage::ScopedTextPageUnloadPreventer prevent_unload(&page);
+    EXPECT_FALSE(page.Unload());
+  }
+  EXPECT_TRUE(page.Unload());
+}
 
 using PDFiumPageTest = PDFiumTestBase;
 
@@ -162,6 +204,24 @@ TEST_P(PDFiumPageTest, NonTextPage) {
   EXPECT_TRUE(page.available());
   EXPECT_TRUE(page.GetTextPage());
   EXPECT_EQ(page.GetCharCount(), 0);
+}
+
+TEST_P(PDFiumPageTest, BadPage) {
+  TestClient client(/*use_skia_renderer=*/GetParam());
+  std::unique_ptr<PDFiumEngine> engine =
+      InitializeEngine(&client, FILE_PATH_LITERAL("bad_page.pdf"));
+  ASSERT_TRUE(engine);
+  ASSERT_EQ(1, engine->GetNumberOfPages());
+
+  PDFiumPage page(engine.get(), 0);
+  EXPECT_FALSE(page.available());
+  EXPECT_FALSE(page.GetTextPage());
+  EXPECT_EQ(page.GetCharCount(), 0);
+
+  page.MarkAvailable();
+  EXPECT_TRUE(page.available());
+  EXPECT_FALSE(page.GetTextPage());
+  EXPECT_EQ(page.GetCharCount(), -1);
 }
 
 TEST_P(PDFiumPageTest, IsCharInPageBounds) {
@@ -524,6 +584,261 @@ TEST_P(PDFiumPageLinkTest, GetUTF8LinkTarget) {
 
 INSTANTIATE_TEST_SUITE_P(All, PDFiumPageLinkTest, testing::Bool());
 
+// PDFiumTestBase's parameter selects the renderer, which makes no difference
+// to link generation. Reuse it to toggle
+// kPdfAccessibilityHeuristicEnhancements instead.
+class PDFiumPageHeuristicEnhancementsTest : public PDFiumTestBase {
+ public:
+  PDFiumPageHeuristicEnhancementsTest() {
+    scoped_feature_list_.InitWithFeatureState(
+        ::features::kPdfAccessibilityHeuristicEnhancements,
+        HeuristicEnhancementsEnabled());
+  }
+
+ protected:
+  bool HeuristicEnhancementsEnabled() const { return GetParam(); }
+
+ private:
+  base::test::ScopedFeatureList scoped_feature_list_;
+};
+
+// Some PDFs both print a URL as visible text and wrap that text in a /Link
+// annotation. PDFium's text scanner and its annotation pass then each produce
+// a link for the same span, so the URL would show up twice.
+TEST_P(PDFiumPageHeuristicEnhancementsTest, AnnotLinkReplacesDuplicateWebLink) {
+  // `weblink_with_annot.pdf` prints one URL per line:
+  //   http://example.com/a  covered by an annotation with the same URI
+  //   http://example.com/b  not covered by any annotation
+  //   http://example.com/c  covered by an annotation with a different URI
+  //   http://example.com    covered by an annotation with URI
+  //                         "http://example.com/", which is the same URL
+  //                         spelled differently
+  // Only the first and last lines are genuine duplicates.
+  TestClient client(/*use_skia_renderer=*/false);
+  std::unique_ptr<PDFiumEngine> engine =
+      InitializeEngine(&client, FILE_PATH_LITERAL("weblink_with_annot.pdf"));
+  ASSERT_TRUE(engine);
+
+  // The web links on the second and third lines always survive: no annotation
+  // covers the second, and the annotation covering the third points somewhere
+  // else, so the two are not interchangeable.
+  std::vector<std::string> expected_urls = {
+      "http://example.com/a", "http://example.com/b", "http://example.com/c",
+      "http://example.com/", "http://other.test/"};
+  if (!HeuristicEnhancementsEnabled()) {
+    // Without deduplication, each pass reports the duplicated links.
+    expected_urls.push_back("http://example.com/a");
+    expected_urls.push_back("http://example.com");
+  }
+
+  PDFiumPage& page = GetPDFiumPage(*engine, 0);
+  page.CalculateLinks();
+  const std::vector<std::string> actual_urls = base::ToVector(
+      page.links_,
+      [](const PDFiumPage::Link& link) { return link.target.url; });
+  EXPECT_THAT(actual_urls, testing::UnorderedElementsAreArray(expected_urls));
+}
+
+TEST_P(PDFiumPageHeuristicEnhancementsTest, GetGraphicInfo) {
+  TestClient client(/*use_skia_renderer=*/false);
+  std::unique_ptr<PDFiumEngine> engine =
+      InitializeEngine(&client, FILE_PATH_LITERAL("graphic_with_text.pdf"));
+  ASSERT_TRUE(engine);
+
+  PDFiumPage& page = GetPDFiumPage(*engine, 0);
+  std::vector<AccessibilityFormGraphicInfo> graphics =
+      page.GetFormGraphicInfo();
+  if (!HeuristicEnhancementsEnabled()) {
+    EXPECT_TRUE(graphics.empty());
+    return;
+  }
+
+  // Only /Fm1 (combining a nested path form and visible text) is returned;
+  // /Fm2 (text-only) and /Fm3 (invisible text) are excluded.
+  ASSERT_EQ(1u, graphics.size());
+  EXPECT_EQ(1u, graphics[0].text_range.index);
+  EXPECT_EQ(1u, graphics[0].text_range.count);
+  EXPECT_EQ(gfx::RectF(70.0f, 188.0f, 164.0f, 84.0f), graphics[0].bounds);
+
+  std::vector<AccessibilityTextRunInfo> text_runs = page.GetTextRunInfo();
+  ASSERT_GE(text_runs.size(), 2u);
+  EXPECT_EQ(0u, text_runs[0].start_index);
+  EXPECT_EQ(16u, text_runs[0].len);
+  EXPECT_EQ(16u, text_runs[1].start_index);
+  EXPECT_EQ(16u, text_runs[1].len);
+}
+
+// Malformed PDFs can nest Form XObjects arbitrarily deep or have them invoke
+// themselves. Neither should hang or crash graphic detection.
+TEST_P(PDFiumPageHeuristicEnhancementsTest, GetGraphicInfoWithRecursiveForms) {
+  TestClient client(/*use_skia_renderer=*/false);
+  std::unique_ptr<PDFiumEngine> engine = InitializeEngine(
+      &client, FILE_PATH_LITERAL("graphic_with_recursive_forms.pdf"));
+  ASSERT_TRUE(engine);
+
+  EXPECT_EQ(
+      u"Before graphic\r\nToo deep graphic\r\nDeep graphic\r\nAfter graphic",
+      engine->GetPageText(/*page_index=*/0));
+
+  PDFiumPage& page = GetPDFiumPage(*engine, 0);
+  std::vector<AccessibilityFormGraphicInfo> graphics =
+      page.GetFormGraphicInfo();
+  if (!HeuristicEnhancementsEnabled()) {
+    EXPECT_TRUE(graphics.empty());
+    return;
+  }
+
+  // /FmDeep and /FmTooDeep both have visible text and reach the same path
+  // through a chain of nested forms, 31 and 32 levels down respectively. Only
+  // the former is within the maximum form depth. /FmLoop (self-referencing)
+  // has no text.
+  ASSERT_EQ(1u, graphics.size());
+  EXPECT_EQ(2u, graphics[0].text_range.index);
+  EXPECT_EQ(1u, graphics[0].text_range.count);
+  EXPECT_EQ(gfx::RectF(70.0f, 321.0f, 164.0f, 84.0f), graphics[0].bounds);
+}
+
+TEST_P(PDFiumPageHeuristicEnhancementsTest, GetLineSegmentInfo) {
+  TestClient client(/*use_skia_renderer=*/false);
+  std::unique_ptr<PDFiumEngine> engine =
+      InitializeEngine(&client, FILE_PATH_LITERAL("table_lines.pdf"));
+  ASSERT_TRUE(engine);
+
+  PDFiumPage& page = GetPDFiumPage(*engine, 0);
+  std::vector<AccessibilityLineSegment> line_segments =
+      page.GetLineSegmentInfo();
+  if (!HeuristicEnhancementsEnabled()) {
+    EXPECT_TRUE(line_segments.empty());
+    return;
+  }
+
+  // Converts PDF coordinates on the 400x400 pt page to pixels.
+  auto to_pixel = [](float x, float y) {
+    return gfx::PointF(x * 4.0f / 3.0f, (400.0f - y) * 4.0f / 3.0f);
+  };
+
+  // Segments appear in path order. The curve, the filled-only rectangle, and
+  // the zero-length line are skipped.
+  const auto kExpectedSegments = std::to_array<AccessibilityLineSegment>({
+      // 3x3 grid.
+      {to_pixel(50, 300), to_pixel(350, 300)},
+      {to_pixel(50, 280), to_pixel(350, 280)},
+      {to_pixel(50, 260), to_pixel(350, 260)},
+      {to_pixel(50, 240), to_pixel(350, 240)},
+      {to_pixel(50, 240), to_pixel(50, 300)},
+      {to_pixel(150, 240), to_pixel(150, 300)},
+      {to_pixel(250, 240), to_pixel(250, 300)},
+      {to_pixel(350, 240), to_pixel(350, 300)},
+      // Touching segments.
+      {to_pixel(50, 200), to_pixel(200, 200)},
+      {to_pixel(200, 200), to_pixel(350, 200)},
+      // Stroked rectangle.
+      {to_pixel(50, 120), to_pixel(350, 120)},
+      {to_pixel(350, 120), to_pixel(350, 160)},
+      {to_pixel(350, 160), to_pixel(50, 160)},
+      {to_pixel(50, 160), to_pixel(50, 120)},
+      // Transformed line.
+      {to_pixel(50, 70), to_pixel(150, 70)},
+      // Closed subpath starting with a curve.
+      {to_pixel(360, 30), to_pixel(360, 10)},
+      {to_pixel(360, 10), to_pixel(300, 10)},
+      // Diagonal line.
+      {to_pixel(50, 50), to_pixel(150, 90)},
+      // Short line.
+      {to_pixel(300, 50), to_pixel(305, 50)},
+  });
+
+  ExpectLineSegmentsNear(kExpectedSegments, line_segments);
+}
+
+TEST_P(PDFiumPageHeuristicEnhancementsTest, GetLineSegmentInfoCached) {
+  TestClient client(/*use_skia_renderer=*/false);
+  std::unique_ptr<PDFiumEngine> engine =
+      InitializeEngine(&client, FILE_PATH_LITERAL("table_lines.pdf"));
+  ASSERT_TRUE(engine);
+
+  PDFiumPage& page = GetPDFiumPage(*engine, 0);
+  EXPECT_EQ(page.GetLineSegmentInfo(), page.GetLineSegmentInfo());
+}
+
+TEST_P(PDFiumPageHeuristicEnhancementsTest, GetLineSegmentInfoNoPaths) {
+  TestClient client(/*use_skia_renderer=*/false);
+  std::unique_ptr<PDFiumEngine> engine =
+      InitializeEngine(&client, FILE_PATH_LITERAL("hello_world2.pdf"));
+  ASSERT_TRUE(engine);
+
+  PDFiumPage& page = GetPDFiumPage(*engine, 0);
+  EXPECT_TRUE(page.GetLineSegmentInfo().empty());
+}
+
+TEST_P(PDFiumPageHeuristicEnhancementsTest, GetFilledRectInfo) {
+  TestClient client(/*use_skia_renderer=*/false);
+  std::unique_ptr<PDFiumEngine> engine =
+      InitializeEngine(&client, FILE_PATH_LITERAL("thin_filled_rules.pdf"));
+  ASSERT_TRUE(engine);
+
+  PDFiumPage& page = GetPDFiumPage(*engine, 0);
+  std::vector<gfx::RectF> filled_rects = page.GetFilledRectInfo();
+  if (!HeuristicEnhancementsEnabled()) {
+    EXPECT_TRUE(filled_rects.empty());
+    return;
+  }
+
+  // Converts a rectangle on the 400x400 pt page to pixels.
+  auto to_pixel = [](const PdfRect& rect) {
+    return gfx::ScaleRect(gfx::RectF(rect.left(), 400.0f - rect.top(),
+                                     rect.width(), rect.height()),
+                          1.0f / printing::kUnitConversionFactorPixelsToPoints);
+  };
+
+  // Rectangles appear in path order. The curved subpath and the ignored shapes
+  // are skipped.
+  const auto kExpectedRects = std::to_array<gfx::RectF>({
+      // Simple horizontal rules.
+      to_pixel({50, 300, 350, 300.8f}),
+      to_pixel({50, 280, 350, 280.5f}),
+      to_pixel({50, 240, 350, 240.8f}),
+      // Two rules in one path.
+      to_pixel({50, 200, 350, 200.5f}),
+      to_pixel({50, 180, 350, 180.5f}),
+      // Skia-style closed and unclosed rectangles.
+      to_pixel({50, 169.25f, 350, 170}),
+      to_pixel({50, 154.25f, 350, 155}),
+      // Unclosed rectangle with its last point on the closing edge.
+      to_pixel({50, 100, 140, 100.8f}),
+      // Vertical rule.
+      to_pixel({149.6f, 125, 150.4f, 150}),
+      // Rectangles of other sizes.
+      to_pixel({300, 60, 340, 80}),
+      to_pixel({50, 60, 55, 60.5f}),
+      to_pixel({50, 80, 150, 83.6f}),
+      // Rectangle in a path with a curved subpath.
+      to_pixel({50, 10, 350, 10.5f}),
+  });
+
+  // Thin heights lose float precision when subtracting large coordinates.
+  constexpr float kTolerancePx = 0.001f;
+  ASSERT_EQ(kExpectedRects.size(), filled_rects.size());
+  for (size_t i = 0; i < kExpectedRects.size(); ++i) {
+    SCOPED_TRACE(testing::Message() << "at index " << i);
+    EXPECT_RECTF_NEAR(kExpectedRects[i], filled_rects[i], kTolerancePx);
+  }
+}
+
+TEST_P(PDFiumPageHeuristicEnhancementsTest, GetFilledRectInfoNoPaths) {
+  TestClient client(/*use_skia_renderer=*/false);
+  std::unique_ptr<PDFiumEngine> engine =
+      InitializeEngine(&client, FILE_PATH_LITERAL("hello_world2.pdf"));
+  ASSERT_TRUE(engine);
+
+  PDFiumPage& page = GetPDFiumPage(*engine, 0);
+  EXPECT_TRUE(page.GetFilledRectInfo().empty());
+}
+
+INSTANTIATE_TEST_SUITE_P(All,
+                         PDFiumPageHeuristicEnhancementsTest,
+                         testing::Bool());
+
 using PDFiumPageImageTest = PDFiumTestBase;
 
 TEST_P(PDFiumPageImageTest, ImagesWithAltText) {
@@ -565,28 +880,7 @@ TEST_P(PDFiumPageImageTest, TextAndImagesWithAltText) {
 INSTANTIATE_TEST_SUITE_P(All, PDFiumPageImageTest, testing::Bool());
 
 #if BUILDFLAG(ENABLE_SCREEN_AI_SERVICE)
-class PDFiumPageImageForOcrTest : public PDFiumPageImageTest {
- public:
-  PDFiumPageImageForOcrTest() = default;
-  PDFiumPageImageForOcrTest(const PDFiumPageImageForOcrTest&) = delete;
-  PDFiumPageImageForOcrTest& operator=(const PDFiumPageImageForOcrTest&) =
-      delete;
-  ~PDFiumPageImageForOcrTest() override = default;
-
-  void SetUp() override {
-    PDFiumPageImageTest::SetUp();
-    base::DiscardableMemoryAllocator::SetInstance(
-        &discardable_memory_allocator_);
-  }
-
-  void TearDown() override {
-    base::DiscardableMemoryAllocator::SetInstance(nullptr);
-    PDFiumPageImageTest::TearDown();
-  }
-
- private:
-  base::TestDiscardableMemoryAllocator discardable_memory_allocator_;
-};
+using PDFiumPageImageForOcrTest = PDFiumPageImageTest;
 
 TEST_P(PDFiumPageImageForOcrTest, LowResolutionImage) {
   TestClient client(/*use_skia_renderer=*/GetParam());
@@ -687,7 +981,29 @@ TEST_P(PDFiumPageImageForOcrTest, NonImage) {
 INSTANTIATE_TEST_SUITE_P(All, PDFiumPageImageForOcrTest, testing::Bool());
 #endif  // BUILDFLAG(ENABLE_SCREEN_AI_SERVICE)
 
-using PDFiumPageTextTest = PDFiumTestBase;
+class PDFiumPageTextTest : public PDFiumTestBase {
+ protected:
+  std::optional<AccessibilityTextRunInfo> GetFirstPageTextRunInfoAt(
+      const base::FilePath::CharType* pdf_name,
+      int char_index) {
+    TestClient client(/*use_skia_renderer=*/GetParam());
+    std::unique_ptr<PDFiumEngine> engine = InitializeEngine(&client, pdf_name);
+    if (!engine) {
+      return std::nullopt;
+    }
+    PDFiumPage& page = GetPDFiumPage(*engine, 0);
+    if (page.GetCharCount() <= 0) {
+      return std::nullopt;
+    }
+    return page.GetTextRunInfoAt(char_index);
+  }
+
+  std::optional<AccessibilityTextRunInfo> GetFontMatrixPDFTextRunInfo(
+      int char_index) {
+    return GetFirstPageTextRunInfoAt(FILE_PATH_LITERAL("font_matrix.pdf"),
+                                     char_index);
+  }
+};
 
 TEST_P(PDFiumPageTextTest, TextRunBounds) {
   TestClient client(/*use_skia_renderer=*/GetParam());
@@ -771,18 +1087,11 @@ TEST_P(PDFiumPageTextTest, GetTextRunInfoAt) {
   int current_char_index = 0;
 
   AccessibilityTextStyleInfo expected_style_1 = {
-      "Times-Roman",
-      0,
-      AccessibilityTextRenderMode::kFill,
-      12,
-      0xff000000,
-      0xff000000,
-      false,
-      false};
+      "Times-Roman", 0,    AccessibilityTextRenderMode::kFill, 12, 0xff000000,
+      0xff000000,    false};
   AccessibilityTextStyleInfo expected_style_2 = {
-      "Helvetica", 0,          AccessibilityTextRenderMode::kFill,
-      16,          0xff000000, 0xff000000,
-      false,       false};
+      "Helvetica", 0,    AccessibilityTextRenderMode::kFill, 16, 0xff000000,
+      0xff000000,  false};
   // The links span from [7, 22], [52, 66] and [92, 108] with 16, 15 and 17
   // text run lengths respectively. There are text runs preceding and
   // succeeding them.
@@ -869,9 +1178,8 @@ TEST_P(PDFiumPageTextTest, HighlightTextRunInfo) {
 
   // Highlights span across text run indices 0, 2 and 3.
   static const AccessibilityTextStyleInfo kExpectedStyle = {
-      "Helvetica", 0,          AccessibilityTextRenderMode::kFill,
-      16,          0xff000000, 0xff000000,
-      false,       false};
+      "Helvetica", 0,    AccessibilityTextRenderMode::kFill, 16, 0xff000000,
+      0xff000000,  false};
   auto expected_text_runs = std::to_array<AccessibilityTextRunInfo>(
       {{/*start_index=*/0, /*len=*/5,
         gfx::RectF(1.3333334f, 198.66667f, 46.666668f, 14.666672f),
@@ -905,6 +1213,161 @@ TEST_P(PDFiumPageTextTest, HighlightTextRunInfo) {
     const auto& actual_text_run = text_run_info_result.value();
     CompareTextRuns(expected_text_run, actual_text_run);
     current_char_index += actual_text_run.len;
+  }
+}
+
+TEST_P(PDFiumPageTextTest, GetTextRunInfoAtWithHeuristicEnhancements) {
+  constexpr int kDirectionRunCharIndex = 16;
+  float font_size_disabled;
+  AccessibilityTextDirection direction_disabled;
+  {
+    base::test::ScopedFeatureList scoped_feature_list;
+    scoped_feature_list.InitAndDisableFeature(
+        ::features::kPdfAccessibilityHeuristicEnhancements);
+    std::optional<AccessibilityTextRunInfo> text_run_info =
+        GetFontMatrixPDFTextRunInfo(0);
+    ASSERT_TRUE(text_run_info.has_value());
+    font_size_disabled = text_run_info->style.font_size;
+
+    std::optional<AccessibilityTextRunInfo> direction_run_info =
+        GetFontMatrixPDFTextRunInfo(kDirectionRunCharIndex);
+    ASSERT_TRUE(direction_run_info.has_value());
+    direction_disabled = direction_run_info->direction;
+  }
+
+  float font_size_enabled;
+  AccessibilityTextDirection direction_enabled;
+  {
+    base::test::ScopedFeatureList scoped_feature_list;
+    scoped_feature_list.InitAndEnableFeature(
+        ::features::kPdfAccessibilityHeuristicEnhancements);
+    std::optional<AccessibilityTextRunInfo> text_run_info =
+        GetFontMatrixPDFTextRunInfo(0);
+    ASSERT_TRUE(text_run_info.has_value());
+    font_size_enabled = text_run_info->style.font_size;
+
+    std::optional<AccessibilityTextRunInfo> direction_run_info =
+        GetFontMatrixPDFTextRunInfo(kDirectionRunCharIndex);
+    ASSERT_TRUE(direction_run_info.has_value());
+    direction_enabled = direction_run_info->direction;
+  }
+
+  // For "A1", the base font size is 1.0, and the vertical scale of the matrix
+  // is 10.0.
+  // - With heuristic enhancements disabled, the nominal font size is 1.0. Since
+  //   this is <= 1.0, it triggers the fallback to the estimated character box
+  //   size, yielding ~10.667 with test fonts on Linux/ChromeOS and 12.0 with
+  //   native fonts on Mac/Windows.
+  // - With heuristic enhancements enabled, the font size is scaled by 10.0 to
+  //   equal 10.0. Since this is > 1.0, it bypasses the fallback on all
+  //   platforms.
+  float expected_font_size_disabled = UsingTestFonts() ? 10.667f : 12.0f;
+  EXPECT_NEAR(font_size_disabled, expected_font_size_disabled, 0.001f);
+  EXPECT_NEAR(font_size_enabled, 10.0f, 0.001f);
+  EXPECT_EQ(direction_disabled, AccessibilityTextDirection::kTopToBottom);
+  EXPECT_EQ(direction_enabled, AccessibilityTextDirection::kLeftToRight);
+}
+
+TEST_P(PDFiumPageTextTest,
+       TextRunBoundsAfterLinkAtLineEndWithHeuristicEnhancements) {
+  base::test::ScopedFeatureList scoped_feature_list(
+      ::features::kPdfAccessibilityHeuristicEnhancements);
+  TestClient client(/*use_skia_renderer=*/GetParam());
+  std::unique_ptr<PDFiumEngine> engine =
+      InitializeEngine(&client, FILE_PATH_LITERAL("whitespace_after_link.pdf"));
+  ASSERT_TRUE(engine);
+
+  // The link "http://example.com" ends the first line, so the next run starts
+  // with the trailing space and line break: " \r\nNext line".
+  constexpr int kNextRunStartIndex = 24;
+  constexpr int kNextLineStartIndex = 27;
+  PDFiumPage& page = GetPDFiumPage(*engine, 0);
+  std::optional<AccessibilityTextRunInfo> text_run =
+      page.GetTextRunInfoAt(kNextRunStartIndex);
+  ASSERT_TRUE(text_run.has_value());
+  EXPECT_EQ(static_cast<uint32_t>(kNextRunStartIndex), text_run->start_index);
+  EXPECT_EQ(12u, text_run->len);
+
+  // The run's bounds must cover only the second line, not reach back up to the
+  // trailing space on the first line.
+  const gfx::RectF next_line_char_bounds =
+      page.GetCharBounds(kNextLineStartIndex);
+  EXPECT_TRUE(text_run->bounds.Contains(next_line_char_bounds));
+  EXPECT_LT(text_run->bounds.height(), 2 * next_line_char_bounds.height());
+}
+
+TEST_P(PDFiumPageTextTest,
+       TextRunBoundsAfterLinkBeforeIndentedLineWithHeuristicEnhancements) {
+  base::test::ScopedFeatureList scoped_feature_list(
+      ::features::kPdfAccessibilityHeuristicEnhancements);
+  TestClient client(/*use_skia_renderer=*/GetParam());
+  std::unique_ptr<PDFiumEngine> engine =
+      InitializeEngine(&client, FILE_PATH_LITERAL("whitespace_after_link.pdf"));
+  ASSERT_TRUE(engine);
+
+  // The link "http://example.com" ends the first line, and the second line
+  // starts with whitespace, so the next run is " \r\n \t Next line".
+  constexpr int kNextRunStartIndex = 24;
+  constexpr int kIndentStartIndex = 27;
+  constexpr int kNextLineTextStartIndex = 30;
+  PDFiumPage& page = GetPDFiumPage(*engine, 1);
+  std::optional<AccessibilityTextRunInfo> text_run =
+      page.GetTextRunInfoAt(kNextRunStartIndex);
+  ASSERT_TRUE(text_run.has_value());
+  EXPECT_EQ(static_cast<uint32_t>(kNextRunStartIndex), text_run->start_index);
+  EXPECT_EQ(15u, text_run->len);
+
+  // The run's bounds must cover only the text on the second line. Like a run
+  // that starts a line without a link before it, the bounds skip the leading
+  // whitespace.
+  const gfx::RectF next_line_char_bounds =
+      page.GetCharBounds(kNextLineTextStartIndex);
+  EXPECT_TRUE(text_run->bounds.Contains(next_line_char_bounds));
+  EXPECT_FALSE(
+      text_run->bounds.Contains(page.GetCharBounds(kIndentStartIndex)));
+  EXPECT_LT(text_run->bounds.height(), 2 * next_line_char_bounds.height());
+}
+
+TEST_P(PDFiumPageTextTest,
+       TextRunBoundsAfterLinkMidLineWithHeuristicEnhancements) {
+  base::test::ScopedFeatureList scoped_feature_list(
+      ::features::kPdfAccessibilityHeuristicEnhancements);
+  TestClient client(/*use_skia_renderer=*/GetParam());
+  std::unique_ptr<PDFiumEngine> engine =
+      InitializeEngine(&client, FILE_PATH_LITERAL("whitespace_after_link.pdf"));
+  ASSERT_TRUE(engine);
+
+  // The link "http://example.com" is followed by " now" on the same line, so
+  // the next run starts with a space that stays in its bounds.
+  constexpr int kNextRunStartIndex = 24;
+  PDFiumPage& page = GetPDFiumPage(*engine, 2);
+  std::optional<AccessibilityTextRunInfo> text_run =
+      page.GetTextRunInfoAt(kNextRunStartIndex);
+  ASSERT_TRUE(text_run.has_value());
+  EXPECT_EQ(static_cast<uint32_t>(kNextRunStartIndex), text_run->start_index);
+  EXPECT_EQ(4u, text_run->len);
+  EXPECT_TRUE(
+      base::IsUnicodeWhitespace(page.GetCharUnicode(kNextRunStartIndex)));
+  EXPECT_TRUE(
+      text_run->bounds.Contains(page.GetCharBounds(kNextRunStartIndex)));
+}
+
+TEST_P(PDFiumPageTextTest, GetTextRunInfoFontWeight) {
+  // Test invalid weight (FPDFFont_GetWeight returns -1, which is mapped to 0).
+  {
+    std::optional<AccessibilityTextRunInfo> text_run_info =
+        GetFontMatrixPDFTextRunInfo(0);
+    ASSERT_TRUE(text_run_info.has_value());
+    EXPECT_EQ(text_run_info->style.font_weight, 0);
+  }
+
+  // Test valid weight.
+  {
+    constexpr int kHelveticaRunCharIndex = 12;
+    std::optional<AccessibilityTextRunInfo> text_run_info =
+        GetFontMatrixPDFTextRunInfo(kHelveticaRunCharIndex);
+    ASSERT_TRUE(text_run_info.has_value());
+    EXPECT_EQ(text_run_info->style.font_weight, 1340);
   }
 }
 
@@ -951,220 +1414,6 @@ TEST_P(PDFiumPageHighlightTest, PopulateHighlights) {
 }
 
 INSTANTIATE_TEST_SUITE_P(All, PDFiumPageHighlightTest, testing::Bool());
-
-using PDFiumPageTextFieldTest = PDFiumTestBase;
-
-TEST_P(PDFiumPageTextFieldTest, PopulateTextFields) {
-  struct ExpectedTextField {
-    const char* name;
-    const char* value;
-    gfx::Rect bounding_rect;
-    int flags;
-  };
-
-  static const auto kExpectedTextFields = std::to_array<ExpectedTextField>({
-      {"Text Box", "Text", {138, 230, 135, 41}, 0},
-      {"ReadOnly", "Elephant", {138, 163, 135, 41}, 1},
-      {"Required", "Required Field", {138, 303, 135, 34}, 2},
-      {"Password", "", {138, 356, 135, 35}, 8192},
-  });
-
-  TestClient client(/*use_skia_renderer=*/GetParam());
-  std::unique_ptr<PDFiumEngine> engine =
-      InitializeEngine(&client, FILE_PATH_LITERAL("form_text_fields.pdf"));
-  ASSERT_TRUE(engine);
-  ASSERT_EQ(1, engine->GetNumberOfPages());
-
-  PDFiumPage& page = GetPDFiumPage(*engine, 0);
-  page.PopulateAnnotations();
-  size_t text_fields_count = page.text_fields_.size();
-  ASSERT_EQ(std::size(kExpectedTextFields), text_fields_count);
-
-  for (size_t i = 0; i < text_fields_count; ++i) {
-    EXPECT_EQ(kExpectedTextFields[i].name, page.text_fields_[i].name);
-    EXPECT_EQ(kExpectedTextFields[i].value, page.text_fields_[i].value);
-    EXPECT_EQ(kExpectedTextFields[i].bounding_rect,
-              page.text_fields_[i].bounding_rect);
-    EXPECT_EQ(kExpectedTextFields[i].flags, page.text_fields_[i].flags);
-  }
-}
-
-INSTANTIATE_TEST_SUITE_P(All, PDFiumPageTextFieldTest, testing::Bool());
-
-using PDFiumPageChoiceFieldTest = PDFiumTestBase;
-
-TEST_P(PDFiumPageChoiceFieldTest, PopulateChoiceFields) {
-  struct ExpectedChoiceFieldOption {
-    const char* name;
-    bool is_selected;
-  };
-
-  struct ExpectedChoiceField {
-    const char* name;
-    std::vector<struct ExpectedChoiceFieldOption> options;
-    gfx::Rect bounding_rect;
-    int flags;
-  };
-
-  static const auto kExpectedChoiceFields = std::to_array<ExpectedChoiceField>({
-      {"Listbox_SingleSelect",
-       {{"Foo", false}, {"Bar", false}, {"Qux", false}},
-       {138, 296, 135, 41},
-       0},
-      {"Combo1",
-       {{"Apple", false}, {"Banana", true}, {"Cherry", false}},
-       {138, 230, 135, 41},
-       131072},
-      {"Listbox_ReadOnly",
-       {{"Dog", false}, {"Elephant", false}, {"Frog", false}},
-       {138, 96, 135, 41},
-       1},
-      {"Listbox_MultiSelectMultipleIndices",
-       {
-           {"Albania", false},
-           {"Belgium", true},
-           {"Croatia", false},
-           {"Denmark", true},
-           {"Estonia", false},
-       },
-       {138, 430, 135, 41},
-       2097152},
-      {"Listbox_MultiSelectMultipleValues",
-       {
-           {"Alpha", false},
-           {"Beta", false},
-           {"Gamma", true},
-           {"Delta", false},
-           {"Epsilon", true},
-       },
-       {138, 496, 135, 41},
-       2097152},
-      {"Listbox_MultiSelectMultipleMismatch",
-       {
-           {"Alligator", true},
-           {"Bear", false},
-           {"Cougar", true},
-           {"Deer", false},
-           {"Echidna", false},
-       },
-       {138, 563, 135, 41},
-       2097152},
-  });
-
-  TestClient client(/*use_skia_renderer=*/GetParam());
-  std::unique_ptr<PDFiumEngine> engine =
-      InitializeEngine(&client, FILE_PATH_LITERAL("form_choice_fields.pdf"));
-  ASSERT_TRUE(engine);
-  ASSERT_EQ(1, engine->GetNumberOfPages());
-
-  PDFiumPage& page = GetPDFiumPage(*engine, 0);
-  page.PopulateAnnotations();
-  size_t choice_fields_count = page.choice_fields_.size();
-  ASSERT_EQ(std::size(kExpectedChoiceFields), choice_fields_count);
-
-  for (size_t i = 0; i < choice_fields_count; ++i) {
-    EXPECT_EQ(kExpectedChoiceFields[i].name, page.choice_fields_[i].name);
-    size_t choice_field_options_count = page.choice_fields_[i].options.size();
-    ASSERT_EQ(std::size(kExpectedChoiceFields[i].options),
-              choice_field_options_count);
-    for (size_t j = 0; j < choice_field_options_count; ++j) {
-      EXPECT_EQ(kExpectedChoiceFields[i].options[j].name,
-                page.choice_fields_[i].options[j].name);
-      EXPECT_EQ(kExpectedChoiceFields[i].options[j].is_selected,
-                page.choice_fields_[i].options[j].is_selected);
-    }
-    EXPECT_EQ(kExpectedChoiceFields[i].bounding_rect,
-              page.choice_fields_[i].bounding_rect);
-    EXPECT_EQ(kExpectedChoiceFields[i].flags, page.choice_fields_[i].flags);
-  }
-}
-
-INSTANTIATE_TEST_SUITE_P(All, PDFiumPageChoiceFieldTest, testing::Bool());
-
-using PDFiumPageButtonTest = PDFiumTestBase;
-
-TEST_P(PDFiumPageButtonTest, PopulateButtons) {
-  struct ExpectedButton {
-    const char* name;
-    const char* value;
-    int type;
-    int flags;
-    bool is_checked;
-    uint32_t control_count;
-    int control_index;
-    gfx::Rect bounding_rect;
-  };
-
-  static const auto kExpectedButtons = std::to_array<ExpectedButton>({
-      {"readOnlyCheckbox",
-       "Yes",
-       FPDF_FORMFIELD_CHECKBOX,
-       1,
-       true,
-       1,
-       0,
-       {185, 43, 28, 28}},
-      {"checkbox",
-       "Yes",
-       FPDF_FORMFIELD_CHECKBOX,
-       2,
-       false,
-       1,
-       0,
-       {185, 96, 28, 28}},
-      {"RadioButton",
-       "value1",
-       FPDF_FORMFIELD_RADIOBUTTON,
-       49154,
-       false,
-       2,
-       0,
-       {185, 243, 28, 28}},
-      {"RadioButton",
-       "value2",
-       FPDF_FORMFIELD_RADIOBUTTON,
-       49154,
-       true,
-       2,
-       1,
-       {252, 243, 27, 28}},
-      {"PushButton",
-       "",
-       FPDF_FORMFIELD_PUSHBUTTON,
-       65536,
-       false,
-       0,
-       -1,
-       {118, 270, 55, 67}},
-  });
-
-  TestClient client(/*use_skia_renderer=*/GetParam());
-  std::unique_ptr<PDFiumEngine> engine =
-      InitializeEngine(&client, FILE_PATH_LITERAL("form_buttons.pdf"));
-  ASSERT_TRUE(engine);
-  ASSERT_EQ(1, engine->GetNumberOfPages());
-
-  PDFiumPage& page = GetPDFiumPage(*engine, 0);
-  page.PopulateAnnotations();
-  size_t buttons_count = page.buttons_.size();
-  ASSERT_EQ(std::size(kExpectedButtons), buttons_count);
-
-  for (size_t i = 0; i < buttons_count; ++i) {
-    EXPECT_EQ(kExpectedButtons[i].name, page.buttons_[i].name);
-    EXPECT_EQ(kExpectedButtons[i].value, page.buttons_[i].value);
-    EXPECT_EQ(kExpectedButtons[i].type, page.buttons_[i].type);
-    EXPECT_EQ(kExpectedButtons[i].flags, page.buttons_[i].flags);
-    EXPECT_EQ(kExpectedButtons[i].is_checked, page.buttons_[i].is_checked);
-    EXPECT_EQ(kExpectedButtons[i].control_count,
-              page.buttons_[i].control_count);
-    EXPECT_EQ(kExpectedButtons[i].control_index,
-              page.buttons_[i].control_index);
-    EXPECT_EQ(kExpectedButtons[i].bounding_rect,
-              page.buttons_[i].bounding_rect);
-  }
-}
-
-INSTANTIATE_TEST_SUITE_P(All, PDFiumPageButtonTest, testing::Bool());
 
 class PDFiumPageThumbnailTest : public PDFiumTestBase {
  public:
@@ -1278,6 +1527,13 @@ TEST_P(PDFiumPageThumbnailTest, GenerateThumbnailWithTransparency) {
 }
 
 TEST_P(PDFiumPageThumbnailTest, GenerateThumbnailWithOverlapCropBox) {
+#if BUILDFLAG(IS_WIN)
+  // TODO(crbug.com/566174935): Re-enable once the Skia expectation matches
+  // Win11 rendering after PDFium roll.
+  if (GetParam() && base::win::GetVersion() >= base::win::Version::WIN11) {
+    GTEST_SKIP() << "Skia rendering mismatch on Windows 11.";
+  }
+#endif
   TestClient client(/*use_skia_renderer=*/GetParam());
   std::unique_ptr<PDFiumEngine> engine =
       InitializeEngine(&client, FILE_PATH_LITERAL("hello_world_cropped.pdf"));
@@ -1303,21 +1559,6 @@ TEST_P(PDFiumPageThumbnailTest, GenerateThumbnailWithNoOverlapCropBox) {
   ASSERT_TRUE(image);
   EXPECT_TRUE(IsImageBlank(*image));
 }
-
-#if BUILDFLAG(ENABLE_PDF_INK2)
-TEST_P(PDFiumPageThumbnailTest, GetThumbnailSize) {
-  TestClient client(/*use_skia_renderer=*/GetParam());
-  std::unique_ptr<PDFiumEngine> engine =
-      InitializeEngine(&client, FILE_PATH_LITERAL("variable_page_sizes.pdf"));
-  ASSERT_EQ(7, engine->GetNumberOfPages());
-
-  for (const auto& params : kGenerateThumbnailTestParams) {
-    EXPECT_EQ(
-        params.expected_thumbnail_size,
-        engine->GetThumbnailSize(params.page_index, params.device_pixel_ratio));
-  }
-}
-#endif  // BUILDFLAG(ENABLE_PDF_INK2)
 
 INSTANTIATE_TEST_SUITE_P(All, PDFiumPageThumbnailTest, testing::Bool());
 

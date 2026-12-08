@@ -50,7 +50,7 @@ namespace {
 AudioStreamBroker::LoopbackSource* GetLoopbackSourceOnUIThread(
     int render_process_id,
     int render_frame_id) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M158);
   auto* source = ForwardingAudioStreamFactory::CoreForFrame(
       (RenderFrameHost::FromID(render_process_id, render_frame_id)));
   if (!source) {
@@ -65,7 +65,7 @@ AudioStreamBroker::LoopbackSource* GetLoopbackSourceOnUIThread(
 
 void EnumerateOutputDevices(MediaStreamManager* media_stream_manager,
                             MediaDevicesManager::EnumerationCallback cb) {
-  DCHECK_CURRENTLY_ON(BrowserThread::IO);
+  CHECK_CURRENTLY_ON(BrowserThread::IO, base::NotFatalUntil::M158);
   MediaDevicesManager::BoolDeviceTypes device_types;
   device_types[static_cast<size_t>(MediaDeviceType::kMediaAudioOutput)] = true;
   media_stream_manager->media_devices_manager()->EnumerateDevices(
@@ -76,7 +76,7 @@ void TranslateDeviceId(const std::string& device_id,
                        const MediaDeviceSaltAndOrigin& salt_and_origin,
                        base::RepeatingCallback<void(const std::string&)> cb,
                        const MediaDeviceEnumeration& device_array) {
-  DCHECK_CURRENTLY_ON(BrowserThread::IO);
+  CHECK_CURRENTLY_ON(BrowserThread::IO, base::NotFatalUntil::M158);
   for (const auto& device_info :
        device_array[static_cast<size_t>(MediaDeviceType::kMediaAudioOutput)]) {
     if (DoesRawMediaDeviceIDMatchHMAC(salt_and_origin, device_id,
@@ -89,25 +89,23 @@ void TranslateDeviceId(const std::string& device_id,
 }
 
 void GotSaltAndOrigin(
-    int process_id,
-    int frame_id,
+    GlobalRenderFrameHostId render_frame_host_id,
     base::OnceCallback<void(const MediaDeviceSaltAndOrigin& salt_and_origin,
                             bool has_access)> cb,
     const MediaDeviceSaltAndOrigin& salt_and_origin) {
   bool access = MediaDevicesPermissionChecker().CheckPermissionOnUIThread(
-      MediaDeviceType::kMediaAudioOutput, process_id, frame_id);
+      MediaDeviceType::kMediaAudioOutput, render_frame_host_id);
   GetIOThreadTaskRunner({})->PostTask(
       FROM_HERE, base::BindOnce(std::move(cb), salt_and_origin, access));
 }
 
 void GetSaltOriginAndPermissionsOnUIThread(
-    int process_id,
-    int frame_id,
+    GlobalRenderFrameHostId render_frame_host_id,
     base::OnceCallback<void(const MediaDeviceSaltAndOrigin& salt_and_origin,
                             bool has_access)> cb) {
   GetMediaDeviceSaltAndOrigin(
-      GlobalRenderFrameHostId(process_id, frame_id),
-      base::BindOnce(&GotSaltAndOrigin, process_id, frame_id, std::move(cb)));
+      render_frame_host_id,
+      base::BindOnce(&GotSaltAndOrigin, render_frame_host_id, std::move(cb)));
 }
 
 }  // namespace
@@ -145,6 +143,7 @@ class RenderFrameAudioInputStreamFactory::Core final
   void CreateLoopbackStream(
       mojo::PendingRemote<blink::mojom::RendererAudioInputStreamFactoryClient>
           client,
+      const base::UnguessableToken& session_id,
       const media::AudioParameters& audio_params,
       uint32_t shared_memory_count,
       bool disable_local_echo,
@@ -161,6 +160,7 @@ class RenderFrameAudioInputStreamFactory::Core final
       const std::string& raw_output_device_id);
 
   const raw_ptr<MediaStreamManager> media_stream_manager_;
+  const GlobalRenderFrameHostId render_frame_host_id_;
   const int process_id_;
   const int frame_id_;
   const GlobalRenderFrameHostToken main_frame_token_;
@@ -180,11 +180,11 @@ RenderFrameAudioInputStreamFactory::RenderFrameAudioInputStreamFactory(
     : core_(new Core(std::move(receiver),
                      media_stream_manager,
                      render_frame_host)) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M158);
 }
 
 RenderFrameAudioInputStreamFactory::~RenderFrameAudioInputStreamFactory() {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M158);
   // Ensure |core_| is deleted on the right thread. DeleteOnIOThread isn't used
   // as it doesn't post in case it is already executed on the right thread. That
   // causes issues in unit tests where the UI thread and the IO thread are the
@@ -199,11 +199,12 @@ RenderFrameAudioInputStreamFactory::Core::Core(
     MediaStreamManager* media_stream_manager,
     RenderFrameHost* render_frame_host)
     : media_stream_manager_(media_stream_manager),
+      render_frame_host_id_(render_frame_host->GetGlobalId()),
       process_id_(render_frame_host->GetProcess()->GetDeprecatedID()),
       frame_id_(render_frame_host->GetRoutingID()),
       main_frame_token_(
           render_frame_host->GetMainFrame()->GetGlobalFrameToken()) {
-  DCHECK_CURRENTLY_ON(BrowserThread::UI);
+  CHECK_CURRENTLY_ON(BrowserThread::UI, base::NotFatalUntil::M158);
 
   ForwardingAudioStreamFactory::Core* tmp_factory =
       ForwardingAudioStreamFactory::CoreForFrame(render_frame_host);
@@ -225,13 +226,13 @@ RenderFrameAudioInputStreamFactory::Core::Core(
 }
 
 RenderFrameAudioInputStreamFactory::Core::~Core() {
-  DCHECK_CURRENTLY_ON(BrowserThread::IO);
+  CHECK_CURRENTLY_ON(BrowserThread::IO, base::NotFatalUntil::M158);
 }
 
 void RenderFrameAudioInputStreamFactory::Core::Init(
     mojo::PendingReceiver<blink::mojom::RendererAudioInputStreamFactory>
         receiver) {
-  DCHECK_CURRENTLY_ON(BrowserThread::IO);
+  CHECK_CURRENTLY_ON(BrowserThread::IO, base::NotFatalUntil::M158);
   receiver_.Bind(std::move(receiver));
 }
 
@@ -243,24 +244,43 @@ void RenderFrameAudioInputStreamFactory::Core::CreateStream(
     bool automatic_gain_control,
     uint32_t shared_memory_count,
     media::mojom::AudioProcessingConfigPtr processing_config) {
-  DCHECK_CURRENTLY_ON(BrowserThread::IO);
+  CHECK_CURRENTLY_ON(BrowserThread::IO, base::NotFatalUntil::M158);
   TRACE_EVENT1("audio", "RenderFrameAudioInputStreamFactory::CreateStream",
                "session id", session_id.ToString());
 
   if (!forwarding_factory_)
     return;
 
+  if (!media_stream_manager_->ValidateAudioSession(session_id,
+                                                   render_frame_host_id_)) {
+    mojo::ReportBadMessage("Unauthorized audio capture session.");
+    return;
+  }
+
   const blink::MediaStreamDevice* device =
       media_stream_manager_->audio_input_device_manager()->GetOpenedDeviceById(
           session_id);
 
   if (!device) {
-    TRACE_EVENT_INSTANT0("audio", "device not found", TRACE_EVENT_SCOPE_THREAD);
+    TRACE_EVENT_INSTANT("audio", "device not found");
     return;
   }
+  // `device` points into AudioInputDeviceManager's storage. Copy what is needed
+  // before calling back into it.
+  const std::string device_id = device->id;
+  const blink::mojom::MediaStreamType device_type = device->type;
+
+  // Tear down every stream created below for `session_id` when the session
+  // closes. Registering before creation is safe: the session is open here, and
+  // CreateLoopbackStream() re-checks it after the UI-thread hop.
+  media_stream_manager_->audio_input_device_manager()->SetSessionClosedCallback(
+      session_id,
+      base::BindOnce(
+          &ForwardingAudioStreamFactory::Core::CloseInputStreamsForSession,
+          forwarding_factory_, session_id));
 
   WebContentsMediaCaptureId capture_id;
-  if (WebContentsMediaCaptureId::Parse(device->id, &capture_id)) {
+  if (WebContentsMediaCaptureId::Parse(device_id, &capture_id)) {
     // For MEDIA_GUM_DESKTOP_AUDIO_CAPTURE, the source is selected from
     // picker window, we do not mute the source audio. For
     // MEDIA_GUM_TAB_AUDIO_CAPTURE, the probable use case is Cast, we mute
@@ -275,24 +295,25 @@ void RenderFrameAudioInputStreamFactory::Core::CreateStream(
                        capture_id.main_render_frame_id),
         base::BindOnce(
             &RenderFrameAudioInputStreamFactory::Core::CreateLoopbackStream,
-            weak_ptr_factory_.GetWeakPtr(), std::move(client), audio_params,
-            shared_memory_count, capture_id.disable_local_echo));
+            weak_ptr_factory_.GetWeakPtr(), std::move(client), session_id,
+            audio_params, shared_memory_count, capture_id.disable_local_echo));
 
-    if (device->type ==
-        blink::mojom::MediaStreamType::GUM_DESKTOP_AUDIO_CAPTURE)
+    if (device_type ==
+        blink::mojom::MediaStreamType::GUM_DESKTOP_AUDIO_CAPTURE) {
       IncrementDesktopCaptureCounter(SYSTEM_LOOPBACK_AUDIO_CAPTURER_CREATED);
+    }
     return;
   } else {
     forwarding_factory_->CreateInputStream(
-        process_id_, frame_id_, device->id, audio_params, shared_memory_count,
-        automatic_gain_control, std::move(processing_config),
-        std::move(client));
+        process_id_, frame_id_, session_id, device_id, audio_params,
+        shared_memory_count, automatic_gain_control,
+        std::move(processing_config), std::move(client));
 
     // Only count for captures from desktop media picker dialog and system loop
     // back audio.
-    if (device->type ==
+    if (device_type ==
             blink::mojom::MediaStreamType::GUM_DESKTOP_AUDIO_CAPTURE &&
-        (media::AudioDeviceDescription::IsLoopbackDevice(device->id))) {
+        (media::AudioDeviceDescription::IsLoopbackDevice(device_id))) {
       IncrementDesktopCaptureCounter(SYSTEM_LOOPBACK_AUDIO_CAPTURER_CREATED);
     }
   }
@@ -301,29 +322,37 @@ void RenderFrameAudioInputStreamFactory::Core::CreateStream(
 void RenderFrameAudioInputStreamFactory::Core::CreateLoopbackStream(
     mojo::PendingRemote<blink::mojom::RendererAudioInputStreamFactoryClient>
         client,
+    const base::UnguessableToken& session_id,
     const media::AudioParameters& audio_params,
     uint32_t shared_memory_count,
     bool disable_local_echo,
     AudioStreamBroker::LoopbackSource* loopback_source) {
+  CHECK_CURRENTLY_ON(BrowserThread::IO);
   if (!loopback_source || !forwarding_factory_)
     return;
 
+  // The session may have been closed while GetLoopbackSourceOnUIThread() ran.
+  if (!media_stream_manager_->audio_input_device_manager()->GetOpenedDeviceById(
+          session_id)) {
+    return;
+  }
+
   forwarding_factory_->CreateLoopbackStream(
-      process_id_, frame_id_, loopback_source, audio_params,
+      process_id_, frame_id_, session_id, loopback_source, audio_params,
       shared_memory_count, disable_local_echo, std::move(client));
 }
 
 void RenderFrameAudioInputStreamFactory::Core::AssociateInputAndOutputForAec(
     const base::UnguessableToken& input_stream_id,
     const std::string& output_device_id) {
-  DCHECK_CURRENTLY_ON(BrowserThread::IO);
+  CHECK_CURRENTLY_ON(BrowserThread::IO, base::NotFatalUntil::M158);
   if (!IsValidDeviceId(output_device_id))
     return;
 
   GetUIThreadTaskRunner({})->PostTask(
       FROM_HERE,
       base::BindOnce(
-          &GetSaltOriginAndPermissionsOnUIThread, process_id_, frame_id_,
+          &GetSaltOriginAndPermissionsOnUIThread, render_frame_host_id_,
           base::BindOnce(
               &Core::AssociateInputAndOutputForAecAfterCheckingAccess,
               weak_ptr_factory_.GetWeakPtr(), input_stream_id,
@@ -336,7 +365,7 @@ void RenderFrameAudioInputStreamFactory::Core::
         const std::string& output_device_id,
         const MediaDeviceSaltAndOrigin& salt_and_origin,
         bool access_granted) {
-  DCHECK_CURRENTLY_ON(BrowserThread::IO);
+  CHECK_CURRENTLY_ON(BrowserThread::IO, base::NotFatalUntil::M158);
 
   if (!forwarding_factory_ || !access_granted)
     return;
@@ -371,7 +400,7 @@ void RenderFrameAudioInputStreamFactory::Core::
     AssociateTranslatedOutputDeviceForAec(
         const base::UnguessableToken& input_stream_id,
         const std::string& raw_output_device_id) {
-  DCHECK_CURRENTLY_ON(BrowserThread::IO);
+  CHECK_CURRENTLY_ON(BrowserThread::IO, base::NotFatalUntil::M158);
   if (!forwarding_factory_)
     return;
   forwarding_factory_->AssociateInputAndOutputForAec(input_stream_id,

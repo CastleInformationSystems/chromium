@@ -4,34 +4,105 @@
 
 #include "components/autofill/core/browser/data_model/autofill_ai/entity_instance.h"
 
+#include <stddef.h>
+#include <stdint.h>
+
 #include <algorithm>
+#include <cmath>
 #include <optional>
-#include <ranges>
+#include <ostream>
+#include <string>
+#include <string_view>
+#include <tuple>
 #include <utility>
 #include <variant>
+#include <vector>
 
+#include "base/check.h"
+#include "base/check_op.h"
+#include "base/containers/flat_set.h"
+#include "base/feature_list.h"
+#include "base/notimplemented.h"
 #include "base/notreached.h"
-#include "base/numerics/safe_conversions.h"
+#include "base/strings/escape.h"
+#include "base/strings/strcat.h"
 #include "base/strings/string_number_conversions.h"
+#include "base/strings/stringprintf.h"
+#include "base/strings/utf_ostream_operators.h"
 #include "base/strings/utf_string_conversions.h"
+#include "base/time/time.h"
+#include "base/types/optional_ref.h"
+#include "components/affiliations/core/browser/affiliation_utils.h"
 #include "components/autofill/core/browser/autofill_format_string.h"
-#include "components/autofill/core/browser/autofill_type.h"
-#include "components/autofill/core/browser/data_model/addresses/autofill_i18n_api.h"
-#include "components/autofill/core/browser/data_model/addresses/autofill_normalization_utils.h"
+#include "components/autofill/core/browser/data_model/addresses/autofill_normalization_util.h"
 #include "components/autofill/core/browser/data_model/addresses/autofill_structured_address_component.h"
-#include "components/autofill/core/browser/data_model/addresses/contact_info.h"
+#include "components/autofill/core/browser/data_model/addresses/name_info.h"
+#include "components/autofill/core/browser/data_model/autofill_ai/country_info.h"
+#include "components/autofill/core/browser/data_model/autofill_ai/date_info.h"
 #include "components/autofill/core/browser/data_model/autofill_ai/entity_type.h"
-#include "components/autofill/core/browser/data_model/data_model_utils.h"
-#include "components/autofill/core/browser/data_quality/autofill_data_util.h"
-#include "components/autofill/core/browser/field_type_utils.h"
+#include "components/autofill/core/browser/data_model/autofill_ai/entity_type_names.h"
+#include "components/autofill/core/browser/field_type_util.h"
 #include "components/autofill/core/browser/field_types.h"
+#include "components/autofill/core/browser/integrators/autofill_ai/autofill_ai_wallet_util.h"
 #include "components/autofill/core/browser/proto/server.pb.h"
 #include "components/autofill/core/common/autofill_features.h"
+#include "components/autofill/core/common/dense_set.h"
+#include "components/personal_context/proto/features/at_memory.pb.h"
 #include "third_party/abseil-cpp/absl/functional/overload.h"
+#include "url/gurl.h"
+#include "url/url_constants.h"
 
 namespace autofill {
 
 namespace {
+
+// The URL to the overview of all passes stored in Google Wallet.
+constexpr char kWalletPassesPageURL[] =
+    "https://wallet.google.com/wallet/passes";
+
+// The URL to the management page of a specific private pass stored in Google
+// Wallet. The pass is identified by its pass ID, which needs to be URL encoded
+// into the placeholder in this URL.
+constexpr char kWalletPrivatePassPageURL[] =
+    "https://wallet.google.com/"
+    "wallet?p=walletpass&ppid=%s&utm_source=chrome&utm_medium=settings&utm_"
+    "campaign=enhanced_autofill";
+
+constexpr char kWalletTransactionsPageURL[] =
+    "https://wallet.google.com/wallet/transactions";
+
+// Returns a valid `GURL` parsed from a domain string. If no scheme is present
+// in `domain`, prepends "https://" to allow `GURL` to parse it and retrieve a
+// host.
+GURL GetGURLFromDomain(std::u16string_view domain) {
+  const std::string domain_str = base::UTF16ToUTF8(domain);
+  if (!domain_str.contains("://")) {
+    return GURL(base::StrCat(
+        {url::kHttpsScheme, url::kStandardSchemeSeparator, domain_str}));
+  }
+  return GURL(domain_str);
+}
+
+// Returns the `AttributeType` that defines the domain association for
+// domain-constrained entity types (e.g., `kOrder`, `kShipment`), or
+// `std::nullopt` if the entity type is not domain-constrained.
+constexpr std::optional<AttributeType> GetDomainAttributeType(EntityType type) {
+  switch (type.name()) {
+    case EntityTypeName::kOrder:
+      return AttributeType(AttributeTypeName::kOrderMerchantDomain);
+    case EntityTypeName::kShipment:
+      return AttributeType(AttributeTypeName::kShipmentCarrierDomain);
+    case EntityTypeName::kPassport:
+    case EntityTypeName::kDriversLicense:
+    case EntityTypeName::kVehicle:
+    case EntityTypeName::kNationalIdCard:
+    case EntityTypeName::kKnownTravelerNumber:
+    case EntityTypeName::kRedressNumber:
+    case EntityTypeName::kFlightReservation:
+      return std::nullopt;
+  }
+  return std::nullopt;
+}
 
 // Returns the normalized value of the `attribute`. If `suffix_length` is
 // provided, only the suffix of that length is returned.
@@ -46,9 +117,10 @@ std::u16string NormalizeAttributeValue(
   return value;
 }
 
-// If `kAutofillAiWalletPrivatePasses` is enabled and either `a1` or `a2` is
-// masked, returns the maximum of the lengths of the non-empty, normalized
-// values of the masked attribute instances. Otherwise, returns `std::nullopt`.
+// If `kAutofillAiWalletPrivatePasses` or `kAutofillAmbientAutofill`
+// is enabled and either `a1` or `a2` is masked, returns the maximum of the
+// lengths of the non-empty, normalized values of the masked attribute
+// instances. Otherwise, returns `std::nullopt`.
 //
 // The product implication of a non-zero suffix length is that equality checks
 // between attribute values only consider the suffix of this length. For
@@ -56,7 +128,8 @@ std::u16string NormalizeAttributeValue(
 // considered equal, but "12345678" and "34567" are not.
 std::optional<size_t> DetermineSuffixLength(const AttributeInstance& a1,
                                             const AttributeInstance& a2) {
-  if (!base::FeatureList::IsEnabled(features::kAutofillAiWalletPrivatePasses)) {
+  if (!base::FeatureList::IsEnabled(features::kAutofillAiWalletPrivatePasses) &&
+      !base::FeatureList::IsEnabled(features::kAutofillAmbientAutofill)) {
     return std::nullopt;
   }
 
@@ -76,7 +149,7 @@ std::optional<size_t> DetermineSuffixLength(const AttributeInstance& a1,
   return length ? std::make_optional(length) : std::nullopt;
 }
 
-// Returns `s` in the demanded `format`. See `data_util::IsValidDateFormat` for
+// Returns `s` in the demanded `format`. See `data_util::IsValidAffixFormat` for
 // the valid `format` values.
 std::u16string FormatAffix(std::u16string s, std::u16string_view format) {
   // We parse the leading minus here rather than using `base::StringToInt()` to
@@ -123,6 +196,7 @@ std::u16string FormatFlightNumber(std::u16string s,
 
 std::u16string Format(
     std::u16string s,
+    FieldType type,
     base::optional_ref<const AutofillFormatString> format_string) {
   if (!format_string) {
     return s;
@@ -130,8 +204,14 @@ std::u16string Format(
 
   switch (format_string->type) {
     case FormatString_Type_AFFIX:
+      if (!IsAffixFormatStringEnabledForType(type)) {
+        break;
+      }
       return FormatAffix(std::move(s), format_string->value);
     case FormatString_Type_FLIGHT_NUMBER:
+      if (type != FLIGHT_RESERVATION_FLIGHT_NUMBER) {
+        break;
+      }
       return FormatFlightNumber(std::move(s), format_string->value);
     case FormatString_Type_DATE:
     case FormatString_Type_ICU_DATE:
@@ -145,9 +225,8 @@ bool IsMaskableRecordType(EntityInstance::RecordType record_type) {
     case EntityInstance::RecordType::kLocal:
       return false;
     case EntityInstance::RecordType::kServerWallet:
+    case EntityInstance::RecordType::kPersonalContext:
       return true;
-    case EntityInstance::RecordType::kAccessibilityAnnotator:
-      return false;
   }
   NOTREACHED();
 }
@@ -178,34 +257,42 @@ AttributeInstance& AttributeInstance::operator=(AttributeInstance&&) = default;
 AttributeInstance::~AttributeInstance() = default;
 
 std::u16string AttributeInstance::GetInfo(
-    FieldType field_type,
+    std::optional<FieldType> unnormalized_field_type,
     std::string_view app_locale,
     base::optional_ref<const AutofillFormatString> format_string) const {
-  field_type = GetNormalizedFieldType(field_type);
+  FieldType field_type = GetNormalizedFieldType(unnormalized_field_type);
+  std::optional<AutofillFormatString> compatible_format_string =
+      format_string && AutofillFormatString::IsTypeCompatible(
+                           format_string->type, field_type)
+          ? format_string.CopyAsOptional()
+          : std::nullopt;
+
   return std::visit(
       absl::Overload{[&](const CountryInfo& country) {
                        return country.GetCountryName(app_locale);
                      },
                      [&](const DateInfo& date) {
-                       if (format_string &&
-                           format_string->type == FormatString_Type_ICU_DATE) {
-                         return date.GetIcuDate(format_string->value,
-                                                app_locale);
+                       if (compatible_format_string &&
+                           compatible_format_string->type ==
+                               FormatString_Type_ICU_DATE) {
+                         return date.GetIcuDate(app_locale);
                        }
-
-                       return date.GetDate(format_string ? format_string->value
-                                                         : u"YYYY-MM-DD");
+                       return date.GetDate(compatible_format_string
+                                               ? compatible_format_string->value
+                                               : u"YYYY-MM-DD");
                      },
                      [&](const NameInfo&) { return GetRawInfo(field_type); },
                      [&](const StateInfo&) { return GetRawInfo(field_type); },
                      [&](const std::u16string&) {
-                       return Format(GetRawInfo(field_type), format_string);
+                       return Format(GetRawInfo(field_type), field_type,
+                                     compatible_format_string);
                      }},
       info_);
 }
 
-std::u16string AttributeInstance::GetRawInfo(FieldType field_type) const {
-  field_type = GetNormalizedFieldType(field_type);
+std::u16string AttributeInstance::GetRawInfo(
+    std::optional<FieldType> unnormalized_field_type) const {
+  FieldType field_type = GetNormalizedFieldType(unnormalized_field_type);
   return std::visit(
       absl::Overload{
           [&](const CountryInfo& country) {
@@ -224,8 +311,8 @@ std::u16string AttributeInstance::GetRawInfo(FieldType field_type) const {
 }
 
 VerificationStatus AttributeInstance::GetVerificationStatus(
-    FieldType field_type) const {
-  field_type = GetNormalizedFieldType(field_type);
+    std::optional<FieldType> unnormalized_field_type) const {
+  FieldType field_type = GetNormalizedFieldType(unnormalized_field_type);
   return std::visit(
       absl::Overload{
           [&](const CountryInfo&) { return VerificationStatus::kNoStatus; },
@@ -241,13 +328,36 @@ VerificationStatus AttributeInstance::GetVerificationStatus(
       info_);
 }
 
+personal_context::proto::TypedValue AttributeInstance::GetTypedValue() const {
+  personal_context::proto::TypedValue typed_value;
+  std::visit(
+      absl::Overload{[&typed_value](const CountryInfo& country) {
+                       std::string code = country.GetCountryCode();
+                       if (!code.empty()) {
+                         typed_value.set_country_code(std::move(code));
+                       }
+                     },
+                     [&typed_value](const DateInfo& date) {
+                       personal_context::proto::Date date_proto =
+                           date.GetDateProto();
+                       if (date_proto.year() != 0 || date_proto.month() != 0 ||
+                           date_proto.day() != 0) {
+                         *typed_value.mutable_date() = std::move(date_proto);
+                       }
+                     },
+                     [](const NameInfo&) {}, [](const StateInfo&) {},
+                     [](const std::u16string&) {}},
+      info_);
+  return typed_value;
+}
+
 void AttributeInstance::SetInfo(
-    FieldType field_type,
+    std::optional<FieldType> unnormalized_field_type,
     const std::u16string& value,
     std::string_view app_locale,
     base::optional_ref<const AutofillFormatString> format_string,
     VerificationStatus status) {
-  field_type = GetNormalizedFieldType(field_type);
+  FieldType field_type = GetNormalizedFieldType(unnormalized_field_type);
   std::visit(
       absl::Overload{
           [&](CountryInfo& country) {
@@ -273,18 +383,19 @@ void AttributeInstance::SetInfo(
             if (!name.GetSupportedTypes().contains(field_type)) {
               return;
             }
-            name.SetInfoWithVerificationStatus(AutofillType(field_type), value,
-                                               app_locale, status);
+            name.SetInfoWithVerificationStatus(field_type, value, app_locale,
+                                               status);
           },
           [&](const StateInfo&) { SetRawInfo(field_type, value, status); },
           [&](std::u16string&) { SetRawInfo(field_type, value, status); }},
       info_);
 }
 
-void AttributeInstance::SetRawInfo(FieldType field_type,
-                                   const std::u16string& value,
-                                   VerificationStatus status) {
-  field_type = GetNormalizedFieldType(field_type);
+void AttributeInstance::SetRawInfo(
+    std::optional<FieldType> unnormalized_field_type,
+    const std::u16string& value,
+    VerificationStatus status) {
+  FieldType field_type = GetNormalizedFieldType(unnormalized_field_type);
   std::visit(absl::Overload{
                  [&](CountryInfo& country) {
                    if (!country.SetCountryFromCountryCode(value)) {
@@ -307,9 +418,10 @@ void AttributeInstance::SetRawInfo(FieldType field_type,
 }
 
 FieldType AttributeInstance::GetNormalizedFieldType(
-    FieldType field_type) const {
-  return type_.field_subtypes().contains(field_type) ? field_type
-                                                     : type_.field_type();
+    std::optional<FieldType> field_type) const {
+  return field_type && type_.field_subtypes().contains(*field_type)
+             ? *field_type
+             : type_.field_type().value_or(UNKNOWN_TYPE);
 }
 
 void AttributeInstance::FinalizeInfo() {
@@ -329,7 +441,7 @@ EntityInstance::EntityInstance(
     base::Time date_modified,
     int64_t use_count,
     base::Time use_date,
-    RecordType record_type,
+    RecordTypeData record_type_data,
     AreAttributesReadOnly are_attributes_read_only,
     std::string frecency_override)
     : type_(type),
@@ -339,7 +451,7 @@ EntityInstance::EntityInstance(
                 .date_modified = date_modified,
                 .use_count = use_count,
                 .use_date = use_date},
-      record_type_(record_type),
+      record_type_data_(std::move(record_type_data)),
       are_attributes_read_only_(are_attributes_read_only),
       frecency_override_(std::move(frecency_override)) {
   DCHECK(!attributes_.empty());
@@ -364,6 +476,15 @@ bool EntityInstance::MigrationOrder(const EntityInstance& lhs,
   return lhs.use_date() > rhs.use_date();
 }
 
+std::ostream& operator<<(std::ostream& os,
+                         const EntityInstance::EntityMetadata& m) {
+  os << "- guid: " << '"' << m.guid << '"' << std::endl;
+  os << "- date modified: " << '"' << m.date_modified << '"' << std::endl;
+  os << "- use count: " << m.use_count << std::endl;
+  os << "- use date: " << '"' << m.use_date << '"' << std::endl;
+  return os;
+}
+
 std::ostream& operator<<(std::ostream& os, const AttributeInstance& a) {
   os << a.type() << ": " << '"'
      << a.GetInfo(a.type().field_type(), /*app_locale=*/"en-US",
@@ -376,30 +497,80 @@ std::ostream& operator<<(std::ostream& os,
                          const EntityInstance::RecordType& t) {
   switch (t) {
     case EntityInstance::RecordType::kLocal:
-      os << "kLocal" << std::endl;
+      os << "kLocal";
       break;
     case EntityInstance::RecordType::kServerWallet:
-      os << "kServerWallet" << std::endl;
+      os << "kServerWallet";
       break;
-    case EntityInstance::RecordType::kAccessibilityAnnotator:
-      os << "kAccessibilityAnnotator" << std::endl;
+    case EntityInstance::RecordType::kPersonalContext:
+      os << "kPersonalContext";
       break;
   }
+  return os;
+}
+
+std::ostream& operator<<(
+    std::ostream& os,
+    const EntityInstance::PersonalContextRecordTypePayload::Source::Type& t) {
+  using Type = EntityInstance::PersonalContextRecordTypePayload::Source::Type;
+  switch (t) {
+    case Type::kGmail:
+      os << "kGmail";
+      break;
+    case Type::kPhotos:
+      os << "kPhotos";
+      break;
+  }
+  return os;
+}
+
+std::ostream& operator<<(
+    std::ostream& os,
+    const EntityInstance::PersonalContextRecordTypePayload::Source& s) {
+  os << "Source(type: " << s.type() << ", url: \"" << s.url << "\"";
+  std::visit(absl::Overload{
+                 [&os](const EntityInstance::PersonalContextRecordTypePayload::
+                           GmailSourceMetadata& gmail) {
+                   os << ", title: \"" << gmail.title << "\", timestamp: \""
+                      << gmail.timestamp << "\"";
+                 },
+                 [&os](const EntityInstance::PersonalContextRecordTypePayload::
+                           PhotosSourceMetadata& photos) {
+                   os << ", timestamp: \"" << photos.timestamp << "\"";
+                 }},
+             s.metadata);
+  os << ")";
   return os;
 }
 
 std::ostream& operator<<(std::ostream& os, const EntityInstance& e) {
   os << "- name: " << '"' << e.type() << '"' << std::endl;
   os << "- nickname: " << '"' << e.nickname() << '"' << std::endl;
-  os << "- guid: " << '"' << e.guid() << '"' << std::endl;
-  os << "- use date: " << '"' << e.use_date() << '"' << std::endl;
-  os << "- date modified: " << '"' << e.date_modified() << '"' << std::endl;
   os << "- record type: " << e.record_type() << std::endl;
   os << "- are attributes read only: "
      << (e.are_attributes_read_only() ? "true" : "false") << std::endl;
+  os << e.metadata() << std::endl;
+
   for (const AttributeInstance& a : e.attributes()) {
     os << "- attribute " << a << std::endl;
   }
+
+  std::visit(
+      absl::Overload{
+          [&os](const EntityInstance::PersonalContextRecordTypePayload& p) {
+            for (const EntityInstance::PersonalContextRecordTypePayload::Source&
+                     s : p.sources) {
+              os << "- source " << s << std::endl;
+            }
+          },
+          [&os](const EntityInstance::WalletRecordTypePayload& p) {
+            if (!p.management_url.is_empty()) {
+              os << "- management url: \"" << p.management_url << '"'
+                 << std::endl;
+            }
+          },
+          [](const auto&) {}},
+      e.record_type_data());
   return os;
 }
 
@@ -432,6 +603,31 @@ void EntityInstance::RecordEntityUsed(base::Time date) {
   ++metadata_.use_count;
 }
 
+bool EntityInstance::MatchesMergeConstraintsOf(
+    const EntityInstance& other) const {
+  if (type_ != other.type_) {
+    return false;
+  }
+
+  return std::ranges::any_of(
+      type_.merge_constraints(),
+      [&](const DenseSet<AttributeType>& constraints) {
+        return std::ranges::all_of(constraints, [&](AttributeType type) {
+          base::optional_ref<const AttributeInstance> attribute_1 =
+              attribute(type);
+          base::optional_ref<const AttributeInstance> attribute_2 =
+              other.attribute(type);
+          if (!attribute_1 || !attribute_2) {
+            return false;
+          }
+          const std::optional<size_t> suffix_length =
+              DetermineSuffixLength(*attribute_1, *attribute_2);
+          return NormalizeAttributeValue(*attribute_1, suffix_length) ==
+                 NormalizeAttributeValue(*attribute_2, suffix_length);
+        });
+      });
+}
+
 EntityInstance::EntityMergeability EntityInstance::GetEntityMergeability(
     const EntityInstance& newer) const {
   CHECK_EQ(type_, newer.type());
@@ -442,43 +638,9 @@ EntityInstance::EntityMergeability EntityInstance::GetEntityMergeability(
   // will lead to  `newer` being a fresh new entity, otherwise we chose the
   // attribute of `newer` as a mergeable attribute to eventually override the
   // value of `this`.
-  const bool is_same_entity = [&]() {
-    return std::ranges::any_of(
-        type_.merge_constraints(),
-        [&](const DenseSet<AttributeType>& constraints) {
-          return std::ranges::all_of(constraints, [&](AttributeType type) {
-            base::optional_ref<const AttributeInstance> attribute_1 =
-                attribute(type);
-            base::optional_ref<const AttributeInstance> attribute_2 =
-                newer.attribute(type);
-            if (!attribute_1 || !attribute_2) {
-              return false;
-            }
-            const std::optional<size_t> suffix_length =
-                DetermineSuffixLength(*attribute_1, *attribute_2);
-            return NormalizeAttributeValue(*attribute_1, suffix_length) ==
-                   NormalizeAttributeValue(*attribute_2, suffix_length);
-          });
-        });
-  }();
+  const bool is_same_entity = MatchesMergeConstraintsOf(newer);
 
-  const bool is_subset = [&]() {
-    return std::ranges::all_of(type_.attributes(), [&](AttributeType type) {
-      base::optional_ref<const AttributeInstance> attribute_1 = attribute(type);
-      base::optional_ref<const AttributeInstance> attribute_2 =
-          newer.attribute(type);
-      if (!attribute_2) {
-        return true;
-      }
-      if (!attribute_1) {
-        return false;
-      }
-      const std::optional<size_t> suffix_length =
-          DetermineSuffixLength(*attribute_1, *attribute_2);
-      return NormalizeAttributeValue(*attribute_1, suffix_length) ==
-             NormalizeAttributeValue(*attribute_2, suffix_length);
-    });
-  }();
+  const bool is_subset = newer.IsSubsetOf(*this);
 
   if (!is_same_entity) {
     return {{}, is_subset};
@@ -568,13 +730,12 @@ EntityInstance::EntityMergeability EntityInstance::GetEntityMergeability(
 }
 
 bool EntityInstance::IsServerInstance() const {
-  switch (record_type_) {
+  switch (record_type()) {
     case RecordType::kLocal:
       return false;
     case RecordType::kServerWallet:
+    case RecordType::kPersonalContext:
       return true;
-    case RecordType::kAccessibilityAnnotator:
-      return false;
   }
   NOTREACHED();
 }
@@ -629,19 +790,38 @@ bool EntityInstance::IsSubsetOf(const EntityInstance& other) const {
   return true;
 }
 
-bool EntityInstance::IsMaskedServerEntity() const {
+bool EntityInstance::IsMaskedEntity() const {
   const bool masked =
       std::ranges::any_of(attributes_, &AttributeInstance::masked);
-  CHECK(!masked || IsMaskableRecordType(record_type_));
+  CHECK(!masked || IsMaskableRecordType(record_type()));
   return masked;
 }
 
-bool EntityInstance::IsUnmaskedServerEntity() const {
-  return IsMaskableRecordType(record_type_) &&
+bool EntityInstance::IsUnmaskedEntity() const {
+  return IsMaskableRecordType(record_type()) &&
          std::ranges::any_of(
              attributes_, [](const AttributeInstance& attribute) {
                return !attribute.masked() && attribute.type().is_obfuscated();
              });
+}
+
+bool EntityInstance::IsAffiliatedWithUrl(const GURL& url) const {
+  std::optional<AttributeType> domain_attr_type =
+      GetDomainAttributeType(type());
+  if (!domain_attr_type) {
+    return false;
+  }
+  base::optional_ref<const AttributeInstance> domain_attr =
+      attribute(*domain_attr_type);
+  if (!domain_attr) {
+    return false;
+  }
+  const std::u16string domain_val = domain_attr->GetCompleteRawInfo();
+  if (domain_val.empty()) {
+    return false;
+  }
+  return affiliations::IsExtendedPublicSuffixDomainMatch(
+      GetGURLFromDomain(domain_val), url, {});
 }
 
 EntityInstance EntityInstance::CopyWithNewEntityId(EntityId id) const {
@@ -653,8 +833,82 @@ EntityInstance EntityInstance::CopyWithNewEntityId(EntityId id) const {
 EntityInstance EntityInstance::CopyWithNewRecordType(
     RecordType record_type) const {
   EntityInstance new_entity = *this;
-  new_entity.record_type_ = record_type;
+  // Safeguard against the corner case of creating a copy with the same type.
+  if (this->record_type() == record_type) {
+    return new_entity;
+  }
+  // Adapt the record type specific payload.
+  switch (record_type) {
+    case RecordType::kLocal:
+      new_entity.record_type_data_ = LocalRecordTypePayload();
+      break;
+    case RecordType::kServerWallet:
+      // When converting from a different record type (e.g. local)
+      // the management URL is empty because it needs to be provisioned
+      // by the Google Wallet servers.
+      new_entity.record_type_data_ =
+          WalletRecordTypePayload{.management_url = GURL()};
+      break;
+    case RecordType::kPersonalContext:
+      // TODO(crbug.com/542083924): Converting to a pContext entity is currently
+      // not supported because no source can be specified. It is not needed at
+      // the moment since pContext entities don't support migrations.
+      NOTIMPLEMENTED();
+  }
   return new_entity;
+}
+
+EntityInstance::RecordType EntityInstance::record_type() const {
+  return std::visit(absl::Overload{[](const LocalRecordTypePayload&) {
+                                     return RecordType::kLocal;
+                                   },
+                                   [](const WalletRecordTypePayload&) {
+                                     return RecordType::kServerWallet;
+                                   },
+                                   [](const PersonalContextRecordTypePayload&) {
+                                     return RecordType::kPersonalContext;
+                                   }},
+                    record_type_data_);
+}
+
+GURL EntityInstance::WalletRecordTypePayload::GetManagementUrlWithFallback(
+    EntityType type,
+    const EntityId& guid) const {
+  if (base::FeatureList::IsEnabled(
+          features::kAutofillAiWalletServerProvidedDeepLink) &&
+      // `management_url` is supposed to be either valid or empty.
+      // We revalidate it here to protect the code against, e.g.,
+      // reading corrupted data from the local entity database.
+      IsValidWalletManagementUrl(management_url)) {
+    return management_url;
+  }
+  switch (type.name()) {
+    case EntityTypeName::kVehicle:
+    case EntityTypeName::kFlightReservation:
+      return GURL(kWalletPassesPageURL);
+    case EntityTypeName::kOrder:
+    case EntityTypeName::kShipment:
+      return GURL(kWalletTransactionsPageURL);
+    case EntityTypeName::kPassport:
+    case EntityTypeName::kDriversLicense:
+    case EntityTypeName::kNationalIdCard:
+    case EntityTypeName::kKnownTravelerNumber:
+    case EntityTypeName::kRedressNumber:
+      // Only deep link for private passes if the corresponding feature is
+      // enabled.
+      if (!base::FeatureList::IsEnabled(
+              features::kAutofillAiWalletPrivatePassesDeepLink)) {
+        return GURL(kWalletPassesPageURL);
+      }
+      // TODO(crbug.com/560061580): Remove guid from the parameters of
+      // `GetManagementUrlWithFallback` once
+      // kAutofillAiServerProvidedDeeplink is fully launched and supersedes
+      // kAutofillAiWalletPrivatePassesDeepLink.
+      return GURL(base::StringPrintf(
+          kWalletPrivatePassPageURL,
+          base::EscapeQueryParamValue(guid.value(), /*use_plus=*/false)));
+  }
+  NOTREACHED();
 }
 
 EntityInstance EntityInstance::CopyWithUpdatedAttribute(
@@ -693,28 +947,8 @@ bool EntityInstance::FrecencyOrder::operator()(
          std::tuple(get_ranking_score(rhs), rhs.use_date());
 }
 
-bool IsMaskedStorageSupported(EntityType type,
-                              EntityInstance::RecordType record_type) {
-  switch (record_type) {
-    case EntityInstance::RecordType::kLocal:
-    case EntityInstance::RecordType::kAccessibilityAnnotator:
-      return false;
-    case EntityInstance::RecordType::kServerWallet:
-      break;
-  }
-  switch (type.name()) {
-    case EntityTypeName::kDriversLicense:
-    case EntityTypeName::kKnownTravelerNumber:
-    case EntityTypeName::kNationalIdCard:
-    case EntityTypeName::kPassport:
-    case EntityTypeName::kRedressNumber:
-      return true;
-    case EntityTypeName::kFlightReservation:
-    case EntityTypeName::kVehicle:
-    case EntityTypeName::kOrder:
-      return false;
-  }
-  NOTREACHED();
+bool DoesEntityTypeSupportAffiliations(EntityType type) {
+  return GetDomainAttributeType(type).has_value();
 }
 
 }  // namespace autofill

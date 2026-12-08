@@ -9,7 +9,8 @@
 #include <cstdint>
 
 #include "base/android/jni_android.h"
-#include "base/android/jni_array.h"
+#include "base/check.h"
+#include "base/not_fatal_until.h"
 #include "base/sequence_checker.h"
 #include "base/task/sequenced_task_runner.h"
 #include "chrome/browser/password_manager/android/protos/list_affiliated_passwords_result.pb.h"
@@ -17,6 +18,7 @@
 #include "chrome/browser/password_manager/android/protos/password_with_local_data.pb.h"
 #include "chrome/browser/password_manager/android/unified_password_manager_proto_utils.h"
 #include "components/password_manager/core/browser/password_form.h"
+#include "components/password_manager/core/browser/password_store/stored_credential.h"
 
 // Must come after all headers that specialize FromJniType() / ToJniType().
 #include "chrome/browser/password_manager/android/jni_headers/PasswordStoreAndroidBackendReceiverBridgeImpl_jni.h"
@@ -28,17 +30,24 @@ namespace {
 using JobId = PasswordStoreAndroidBackendReceiverBridge::JobId;
 
 template <typename ProtoType>
-std::vector<PasswordForm> CreateFormsVector(
+std::vector<StoredCredential> CreateStoredCredentialsVector(
     const base::android::JavaRef<jbyteArray>& passwords,
     password_manager::IsAccountStore is_account_store) {
-  std::vector<uint8_t> serialized_result;
-  base::android::JavaByteArrayToByteVector(base::android::AttachCurrentThread(),
-                                           passwords, &serialized_result);
   ProtoType list_passwords_result;
-  bool parsing_succeeds = list_passwords_result.ParseFromArray(
-      serialized_result.data(), serialized_result.size());
-  DCHECK(parsing_succeeds);
-  return PasswordVectorFromListResult(list_passwords_result, is_account_store);
+  {
+    auto view = passwords.CreateViewCritical<uint8_t>(
+        base::android::AttachCurrentThread());
+    bool parsing_succeeds =
+        list_passwords_result.ParseFromArray(view.data(), view.size());
+    // CHECK-exclusion: `passwords` is serialized protobuf data retrieved from
+    // an external credential backend (GMS Core) via JNI. Corrupt, outdated, or
+    // malformed bytes from external storage/IPC should be handled gracefully
+    // through normal control flow rather than crashing the browser process via
+    // `CHECK`.
+    DCHECK(parsing_succeeds);
+  }
+  return StoredCredentialVectorFromListResult(list_passwords_result,
+                                              is_account_store);
 }
 
 }  // namespace
@@ -82,10 +91,10 @@ void PasswordStoreAndroidBackendReceiverBridgeImpl::OnCompleteWithLogins(
     int32_t job_id,
     const base::android::JavaRef<jbyteArray>& passwords) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(main_sequence_checker_);
-  DCHECK(consumer_);
+  CHECK(consumer_, base::NotFatalUntil::M163);
   consumer_->OnCompleteWithLogins(
-      JobId(job_id),
-      CreateFormsVector<ListPasswordsResult>(passwords, is_account_store_));
+      JobId(job_id), CreateStoredCredentialsVector<ListPasswordsResult>(
+                         passwords, is_account_store_));
 }
 
 void PasswordStoreAndroidBackendReceiverBridgeImpl::OnCompleteWithBrandedLogins(
@@ -93,10 +102,11 @@ void PasswordStoreAndroidBackendReceiverBridgeImpl::OnCompleteWithBrandedLogins(
     int32_t job_id,
     const base::android::JavaRef<jbyteArray>& passwords) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(main_sequence_checker_);
-  DCHECK(consumer_);
+  CHECK(consumer_, base::NotFatalUntil::M163);
   consumer_->OnCompleteWithLogins(
-      JobId(job_id), CreateFormsVector<ListPasswordsWithUiInfoResult>(
-                         passwords, is_account_store_));
+      JobId(job_id),
+      CreateStoredCredentialsVector<ListPasswordsWithUiInfoResult>(
+          passwords, is_account_store_));
 }
 
 void PasswordStoreAndroidBackendReceiverBridgeImpl::
@@ -107,8 +117,9 @@ void PasswordStoreAndroidBackendReceiverBridgeImpl::
   DCHECK_CALLED_ON_VALID_SEQUENCE(main_sequence_checker_);
   CHECK(consumer_);
   consumer_->OnCompleteWithLogins(
-      JobId(job_id), CreateFormsVector<ListAffiliatedPasswordsResult>(
-                         passwords, is_account_store_));
+      JobId(job_id),
+      CreateStoredCredentialsVector<ListAffiliatedPasswordsResult>(
+          passwords, is_account_store_));
 }
 
 void PasswordStoreAndroidBackendReceiverBridgeImpl::OnError(
@@ -119,7 +130,7 @@ void PasswordStoreAndroidBackendReceiverBridgeImpl::OnError(
     bool has_connection_result,
     int32_t connection_result_code) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(main_sequence_checker_);
-  DCHECK(consumer_);
+  CHECK(consumer_, base::NotFatalUntil::M163);
   // Posting the tasks to the same sequence prevents that synchronous responses
   // try to finish tasks before their registration was completed.
   AndroidBackendError error{static_cast<AndroidBackendErrorType>(error_type)};
@@ -143,7 +154,7 @@ void PasswordStoreAndroidBackendReceiverBridgeImpl::OnLoginChanged(
     JNIEnv* env,
     int32_t job_id) {
   DCHECK_CALLED_ON_VALID_SEQUENCE(main_sequence_checker_);
-  DCHECK(consumer_);
+  CHECK(consumer_, base::NotFatalUntil::M163);
   // Notifying that a login changed without providing a changelist prompts the
   // caller to explicitly check the remaining logins.
   consumer_->OnLoginsChanged(JobId(job_id), std::nullopt);

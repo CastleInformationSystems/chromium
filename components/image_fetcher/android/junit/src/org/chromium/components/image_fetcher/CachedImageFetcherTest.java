@@ -16,8 +16,6 @@ import static org.mockito.Mockito.verifyNoMoreInteractions;
 
 import android.graphics.Bitmap;
 
-import jp.tomorrowkey.android.gifplayer.BaseGifImage;
-
 import org.junit.Assert;
 import org.junit.Before;
 import org.junit.Rule;
@@ -28,17 +26,17 @@ import org.mockito.Mock;
 import org.mockito.invocation.InvocationOnMock;
 import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
-import org.robolectric.annotation.Config;
 
 import org.chromium.base.Callback;
 import org.chromium.base.test.BaseRobolectricTestRunner;
 import org.chromium.base.test.RobolectricUtil;
+import org.chromium.net.NetError;
+import org.chromium.ui.test.util.MockitoHelper;
 import org.chromium.url.GURL;
 import org.chromium.url.JUnitTestGURLs;
 
 /** Unit tests for CachedImageFetcher. */
 @RunWith(BaseRobolectricTestRunner.class)
-@Config(manifest = Config.NONE)
 public class CachedImageFetcherTest {
     private static final String UMA_CLIENT_NAME = "TestUmaClient";
     private static final String URL = JUnitTestGURLs.RED_1.getSpec();
@@ -49,13 +47,11 @@ public class CachedImageFetcherTest {
     @Rule public MockitoRule mMockitoRule = MockitoJUnit.rule();
     @Mock ImageFetcherBridge mBridge;
     @Mock CachedImageFetcher.ImageLoader mImageLoader;
-    @Mock BaseGifImage mGif;
     @Mock Callback<Bitmap> mBitmapCallback;
     @Mock Callback<ImageDataFetchResult> mGifCallback;
 
     CachedImageFetcher mCachedImageFetcher;
     Bitmap mBitmap;
-    ImageFetchResult mImageFetchResult;
     byte[] mTestGifData;
     ImageDataFetchResult mImageDataFetchResult;
 
@@ -66,13 +62,12 @@ public class CachedImageFetcherTest {
 
         mBitmap = Bitmap.createBitmap(WIDTH_PX, HEIGHT_PX, Bitmap.Config.ARGB_8888);
         mTestGifData = new byte[] {1, 2, 3};
-        doReturn(mTestGifData).when(mGif).getData();
         mImageDataFetchResult =
                 new ImageDataFetchResult(
                         mTestGifData,
-                        new RequestMetadata("image/gif", 200, "test_content_location_header"));
-        ArgumentCaptor<Callback<Bitmap>> bitmapCallbackCaptor =
-                ArgumentCaptor.forClass(Callback.class);
+                        new RequestMetadata(
+                                "image/gif", 200, NetError.OK, "test_content_location_header"));
+        ArgumentCaptor<Callback<Bitmap>> bitmapCallbackCaptor = MockitoHelper.callbackCaptor();
         doAnswer(
                         (InvocationOnMock invocation) -> {
                             bitmapCallbackCaptor.getValue().onResult(mBitmap);
@@ -82,7 +77,7 @@ public class CachedImageFetcherTest {
                 .fetchImage(anyInt(), any(), bitmapCallbackCaptor.capture());
 
         ArgumentCaptor<Callback<ImageDataFetchResult>> gifCallbackCaptor =
-                ArgumentCaptor.forClass(Callback.class);
+                MockitoHelper.callbackCaptor();
         doAnswer(
                         (InvocationOnMock invocation) -> {
                             gifCallbackCaptor.getValue().onResult(mImageDataFetchResult);
@@ -171,7 +166,7 @@ public class CachedImageFetcherTest {
 
     @Test
     public void testFetchGif_fileFoundOnDisk() {
-        doReturn(mGif).when(mImageLoader).tryToLoadGifFromDisk(PATH);
+        doReturn(mTestGifData).when(mImageLoader).tryToLoadGifFromDisk(PATH);
 
         ImageFetcher.Params params = ImageFetcher.Params.create(URL, UMA_CLIENT_NAME);
         mCachedImageFetcher.fetchGif(params, mGifCallback);

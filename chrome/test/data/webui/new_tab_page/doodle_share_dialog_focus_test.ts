@@ -2,9 +2,9 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-import 'chrome://new-tab-page/new_tab_page.js';
+import 'chrome://new-tab-page/lazy_load.js';
 
-import type {DoodleShareDialogElement} from 'chrome://new-tab-page/new_tab_page.js';
+import type {DoodleShareDialogElement} from 'chrome://new-tab-page/lazy_load.js';
 import {assertEquals} from 'chrome://webui-test/chai_assert.js';
 
 suite('NewTabPageDoodleShareDialogFocusTest', () => {
@@ -12,6 +12,17 @@ suite('NewTabPageDoodleShareDialogFocusTest', () => {
 
   setup(() => {
     document.body.innerHTML = window.trustedTypes!.emptyHTML;
+    let clipboardText = '';
+    Object.defineProperty(navigator, 'clipboard', {
+      value: {
+        writeText: (text: string) => {
+          clipboardText = text;
+          return Promise.resolve();
+        },
+        readText: () => Promise.resolve(clipboardText),
+      },
+      configurable: true,
+    });
     doodleShareDialog = document.createElement('ntp-doodle-share-dialog');
     document.body.appendChild(doodleShareDialog);
   });

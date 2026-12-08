@@ -16,6 +16,7 @@
 
 #include "base/compiler_specific.h"
 #include "base/functional/bind.h"
+#include "base/logging.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/raw_ptr_exclusion.h"
 #include "base/memory/ref_counted.h"
@@ -180,8 +181,11 @@ class V4L2CaptureDelegate::BufferTracker
   // Abstract method to mmap() given |fd| according to |buffer|.
   bool Init(int fd, const v4l2_buffer& buffer);
 
-  const uint8_t* start() const { return start_; }
   size_t payload_size() const { return payload_size_; }
+  base::span<const uint8_t> as_span() const {
+    // SAFETY: start_ points to mapped memory of payload_size_ bytes.
+    return UNSAFE_BUFFERS(base::span(start_, payload_size_));
+  }
   void set_payload_size(size_t payload_size) {
     DCHECK_LE(payload_size, length_);
     payload_size_ = payload_size;
@@ -1152,16 +1156,17 @@ void V4L2CaptureDelegate::DoCapture() {
 #if BUILDFLAG(IS_LINUX)
       if (use_gpu_buffer_) {
         v4l2_gpu_helper_->OnIncomingCapturedData(
-            client_.get(), buffer_tracker->start(),
-            buffer_tracker->payload_size(), capture_format_, gfx::ColorSpace(),
-            rotation_, now, timestamp);
+            client_.get(), buffer_tracker->as_span(), capture_format_,
+            gfx::ColorSpace(), rotation_, now, timestamp);
       } else
-#endif  //  BUILDFLAG(IS_LINUX)
+#endif  // BUILDFLAG(IS_LINUX)
+      {
         client_->OnIncomingCapturedData(
-            buffer_tracker->start(), buffer_tracker->payload_size(),
-            capture_format_, gfx::ColorSpace(), rotation_, false /* flip_y */,
-            now, timestamp, /*capture_begin_timestamp=*/std::nullopt,
+            buffer_tracker->as_span(), capture_format_, gfx::ColorSpace(),
+            rotation_, false /* flip_y */, now, timestamp,
+            /*capture_begin_timestamp=*/std::nullopt,
             /*metadata=*/std::nullopt);
+      }
     }
 
     while (!take_photo_callbacks_.empty()) {
@@ -1170,7 +1175,7 @@ void V4L2CaptureDelegate::DoCapture() {
       take_photo_callbacks_.pop();
 
       mojom::BlobPtr blob =
-          RotateAndBlobify(buffer_tracker->start(), buffer.bytesused,
+          RotateAndBlobify(buffer_tracker->as_span().first(buffer.bytesused),
                            capture_format_, rotation_);
       if (blob)
         std::move(cb).Run(std::move(blob));
@@ -1438,6 +1443,10 @@ bool V4L2CaptureDelegate::BufferTracker::Init(int fd,
   length_ = buffer.length;
   payload_size_ = 0;
   return true;
+}
+
+void V4L2CaptureDelegate::InvalidateBuffers() {
+  client_->InvalidateBuffers();
 }
 
 }  // namespace media

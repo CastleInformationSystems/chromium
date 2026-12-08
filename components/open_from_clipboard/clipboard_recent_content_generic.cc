@@ -38,22 +38,17 @@ void OnGetRecentImageFromClipboard(
   std::move(callback).Run(gfx::Image::CreateFrom1xPNGBytes(png_data));
 }
 
-bool HasRecentURLFromClipboard() {
-  ui::Clipboard* clipboard = ui::Clipboard::GetForCurrentThread();
-  ui::DataTransferEndpoint data_dst = ui::DataTransferEndpoint(
-      ui::EndpointType::kDefault, {.notify_if_restricted = false});
-  return clipboard->IsFormatAvailable(ui::ClipboardFormatType::UrlType(),
-                                      ui::ClipboardBuffer::kCopyPaste,
-                                      &data_dst);
-}
-
-bool HasRecentTextFromClipboard() {
-  ui::Clipboard* clipboard = ui::Clipboard::GetForCurrentThread();
-  ui::DataTransferEndpoint data_dst = ui::DataTransferEndpoint(
-      ui::EndpointType::kDefault, {.notify_if_restricted = false});
-  return clipboard->IsFormatAvailable(ui::ClipboardFormatType::PlainTextType(),
-                                      ui::ClipboardBuffer::kCopyPaste,
-                                      &data_dst);
+std::vector<ui::ClipboardFormatType> RecentContentTypeToFormats(
+    ClipboardContentType type) {
+  switch (type) {
+    case ClipboardContentType::URL:
+      return {ui::ClipboardFormatType::UrlType()};
+    case ClipboardContentType::Text:
+      return {ui::ClipboardFormatType::PlainTextType()};
+    case ClipboardContentType::Image:
+      return {ui::ClipboardFormatType::PngType(),
+              ui::ClipboardFormatType::BitmapType()};
+  }
 }
 
 }  // namespace
@@ -72,7 +67,7 @@ void ClipboardRecentContentGeneric::GetRecentURLFromClipboard(
       ui::EndpointType::kDefault, {.notify_if_restricted = false});
 
 #if BUILDFLAG(IS_ANDROID)
-  ui::Clipboard::GetForCurrentThread()->ReadBookmark(
+  ui::Clipboard::GetForCurrentThread()->ReadURL(
       std::move(data_dst),
       base::BindOnce(&ClipboardRecentContentGeneric::OnReadURL,
                      weak_factory_.GetWeakPtr(), std::move(callback)));
@@ -100,7 +95,8 @@ void ClipboardRecentContentGeneric::OnReadURLAsAsciiText(
     url = GURL(gurl_string);
   }
 
-  OnReadURL(std::move(callback), u"", std::move(url));
+  OnReadURL(std::move(callback),
+            ui::ClipboardUrlInfo{.url = std::move(url), .title = u""});
 }
 
 void ClipboardRecentContentGeneric::OnReadText(GetRecentURLCallback callback,
@@ -144,8 +140,10 @@ void ClipboardRecentContentGeneric::GetRecentTextFromClipboard(
 
 void ClipboardRecentContentGeneric::GetRecentImageFromClipboard(
     GetRecentImageCallback callback) {
-  if (GetClipboardContentAge() > MaximumAgeOfClipboard())
+  if (GetClipboardContentAge() > MaximumAgeOfClipboard()) {
+    std::move(callback).Run(std::nullopt);
     return;
+  }
 
   ui::DataTransferEndpoint data_dst = ui::DataTransferEndpoint(
       ui::EndpointType::kDefault, {.notify_if_restricted = false});
@@ -154,67 +152,62 @@ void ClipboardRecentContentGeneric::GetRecentImageFromClipboard(
       base::BindOnce(&OnGetRecentImageFromClipboard, std::move(callback)));
 }
 
-std::optional<std::set<ClipboardContentType>>
-ClipboardRecentContentGeneric::GetCachedClipboardContentTypes() {
+void ClipboardRecentContentGeneric::HasRecentImageFromClipboard(
+    base::OnceCallback<void(bool)> callback) {
   if (GetClipboardContentAge() > MaximumAgeOfClipboard()) {
-    return std::nullopt;
+    std::move(callback).Run(false);
+    return;
   }
-
-  std::set<ClipboardContentType> clipboard_content_types;
-
-  if (HasRecentURLFromClipboard()) {
-    clipboard_content_types.insert(ClipboardContentType::URL);
-  }
-  if (HasRecentTextFromClipboard()) {
-    clipboard_content_types.insert(ClipboardContentType::Text);
-  }
-  if (HasRecentImageFromClipboard()) {
-    clipboard_content_types.insert(ClipboardContentType::Image);
-  }
-
-  return clipboard_content_types;
-}
-
-bool ClipboardRecentContentGeneric::HasRecentImageFromClipboard() {
-  if (GetClipboardContentAge() > MaximumAgeOfClipboard())
-    return false;
 
   ui::DataTransferEndpoint data_dst = ui::DataTransferEndpoint(
       ui::EndpointType::kDefault, {.notify_if_restricted = false});
-  return ui::Clipboard::GetForCurrentThread()->IsFormatAvailable(
-      ui::ClipboardFormatType::PngType(), ui::ClipboardBuffer::kCopyPaste,
-      &data_dst);
+  ui::Clipboard::GetForCurrentThread()->GetAvailableFormats(
+      ui::ClipboardBuffer::kCopyPaste, {ui::ClipboardFormatType::PngType()},
+      data_dst,
+      base::BindOnce(
+          [](base::OnceCallback<void(bool)> callback,
+             base::flat_set<ui::ClipboardFormatType> formats) {
+            std::move(callback).Run(
+                formats.contains(ui::ClipboardFormatType::PngType()));
+          },
+          std::move(callback)));
 }
 
 void ClipboardRecentContentGeneric::HasRecentContentFromClipboard(
     std::set<ClipboardContentType> types,
     HasDataCallback callback) {
-  std::set<ClipboardContentType> matching_types;
   if (GetClipboardContentAge() > MaximumAgeOfClipboard()) {
-    std::move(callback).Run(matching_types);
+    std::move(callback).Run({});
     return;
   }
 
+  // Ask only for the formats these content types map to.
+  std::vector<ui::ClipboardFormatType> requested_formats;
   for (ClipboardContentType type : types) {
-    switch (type) {
-      case ClipboardContentType::URL:
-        if (HasRecentURLFromClipboard()) {
-          matching_types.insert(ClipboardContentType::URL);
-        }
-        break;
-      case ClipboardContentType::Text:
-        if (HasRecentTextFromClipboard()) {
-          matching_types.insert(ClipboardContentType::Text);
-        }
-        break;
-      case ClipboardContentType::Image:
-        if (HasRecentImageFromClipboard()) {
-          matching_types.insert(ClipboardContentType::Image);
-        }
-        break;
+    for (const auto& format : RecentContentTypeToFormats(type)) {
+      requested_formats.push_back(format);
     }
   }
-  std::move(callback).Run(matching_types);
+
+  ui::DataTransferEndpoint data_dst = ui::DataTransferEndpoint(
+      ui::EndpointType::kDefault, {.notify_if_restricted = false});
+  ui::Clipboard::GetForCurrentThread()->GetAvailableFormats(
+      ui::ClipboardBuffer::kCopyPaste, std::move(requested_formats), data_dst,
+      base::BindOnce(
+          [](std::set<ClipboardContentType> types, HasDataCallback callback,
+             base::flat_set<ui::ClipboardFormatType> formats) {
+            std::set<ClipboardContentType> matching_types;
+            for (ClipboardContentType type : types) {
+              for (const auto& format : RecentContentTypeToFormats(type)) {
+                if (formats.contains(format)) {
+                  matching_types.insert(type);
+                  break;
+                }
+              }
+            }
+            std::move(callback).Run(matching_types);
+          },
+          std::move(types), std::move(callback)));
 }
 
 base::TimeDelta ClipboardRecentContentGeneric::GetClipboardContentAge() const {
@@ -259,10 +252,9 @@ bool ClipboardRecentContentGeneric::IsAppropriateSuggestion(const GURL& url) {
 }
 
 void ClipboardRecentContentGeneric::OnReadURL(GetRecentURLCallback callback,
-                                              std::u16string title,
-                                              GURL url) {
-  if (url.is_valid() && IsAppropriateSuggestion(url)) {
-    std::move(callback).Run(std::move(url));
+                                              ui::ClipboardUrlInfo url_info) {
+  if (url_info.url.is_valid() && IsAppropriateSuggestion(url_info.url)) {
+    std::move(callback).Run(std::move(url_info.url));
     return;
   }
 

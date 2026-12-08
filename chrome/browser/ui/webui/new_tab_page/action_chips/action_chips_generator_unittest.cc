@@ -16,14 +16,13 @@
 #include "base/functional/callback_forward.h"
 #include "base/no_destructor.h"
 #include "base/run_loop.h"
+#include "base/strings/stringprintf.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/test/bind.h"
 #include "base/test/metrics/histogram_tester.h"
 #include "base/test/task_environment.h"
 #include "base/time/time.h"
-#include "chrome/browser/optimization_guide/mock_optimization_guide_keyed_service.h"
 #include "chrome/browser/search_engines/template_url_service_factory.h"
-#include "chrome/browser/ui/tabs/tab_model.h"
 #include "chrome/browser/ui/webui/new_tab_page/action_chips/action_chips.mojom.h"
 #include "chrome/browser/ui/webui/new_tab_page/action_chips/action_chips_metrics.h"
 #include "chrome/browser/ui/webui/new_tab_page/action_chips/action_chips_mojo_test_utils.h"
@@ -35,8 +34,7 @@
 #include "components/omnibox/browser/in_memory_url_index.h"
 #include "components/omnibox/browser/mock_aim_eligibility_service.h"
 #include "components/omnibox/browser/search_suggestion_parser.h"
-#include "components/optimization_guide/core/hints/optimization_guide_decision.h"
-#include "components/optimization_guide/proto/hints.pb.h"
+#include "components/omnibox/browser/searchbox.mojom.h"
 #include "components/search/ntp_features.h"
 #include "components/tabs/public/mock_tab_interface.h"
 #include "components/tabs/public/tab_interface.h"
@@ -48,6 +46,8 @@
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "third_party/omnibox_proto/groups.pb.h"
+#include "third_party/omnibox_proto/input_type.pb.h"
+#include "third_party/omnibox_proto/suggest_inventory.pb.h"
 #include "third_party/omnibox_proto/tool_mode.pb.h"
 #include "ui/base/l10n/l10n_util.h"
 #include "url/gurl.h"
@@ -58,12 +58,11 @@ using ::action_chips::RemoteSuggestionsServiceSimple;
 using ::action_chips::mojom::ActionChip;
 using ::action_chips::mojom::ActionChipPtr;
 using ::action_chips::mojom::CreateFormattedString;
-using ::action_chips::mojom::FormattedString;
-using ::action_chips::mojom::FormattedStringPtr;
-using ::action_chips::mojom::IconType;
-using ::action_chips::mojom::SuggestTemplateInfo;
+using ::action_chips::mojom::CreateSuggestTemplateInfo;
 using ::action_chips::mojom::TabInfo;
 using ::action_chips::mojom::TabInfoPtr;
+using ::suggest_template_info::mojom::IconType;
+using ::suggest_template_info::mojom::SuggestTemplateInfoPtr;
 using ::sync_preferences::TestingPrefServiceSyncable;
 using ::tabs::TabInterface;
 using ::testing::_;
@@ -92,16 +91,25 @@ struct CreateSuggestionOptions {
   std::string secondary_a11y_text;
   std::u16string suggestion;
   omnibox::SuggestType suggest_type = omnibox::SuggestType::TYPE_FUSEBOX_ACTION;
+  omnibox::ToolMode preselected_tool = omnibox::ToolMode::TOOL_MODE_UNSPECIFIED;
+  omnibox::SuggestInventory preferred_inventory =
+      omnibox::SuggestInventory::SUGGEST_INVENTORY_DEFAULT;
+  omnibox::SuggestTemplateInfo_FuseboxAction_QueryActionOverride
+      query_action_override =
+          omnibox::SuggestTemplateInfo_FuseboxAction::QUERY_ACTION_DEFAULT;
+  omnibox::SuggestTemplateInfo_FuseboxAction_SearchboxOverride
+      searchbox_override = omnibox::SuggestTemplateInfo_FuseboxAction::
+          SEARCHBOX_OVERRIDE_UNSPECIFIED;
 };
 
 SearchSuggestionParser::SuggestResult CreateSuggestion(
     const CreateSuggestionOptions& options) {
   SearchSuggestionParser::SuggestResult result(
-      options.suggestion, AutocompleteMatchType::SEARCH_SUGGEST,
+      options.suggestion, omnibox::AutocompleteMatchType::kSearchSuggest,
       options.suggest_type, options.subtypes,
       base::UTF8ToUTF16(options.match_contents),
       /*match_contents_prefix=*/u"", base::UTF8ToUTF16(options.annotation),
-      omnibox::EntityInfo::default_instance(), /*deletion_url=*/"",
+      /*deletion_url=*/"",
       /*from_keyword=*/false, omnibox::NavigationalIntent::NAV_INTENT_NONE,
       /*relevance=*/100, /*relevance_from_server=*/true,
       /*should_prefetch=*/false,
@@ -124,6 +132,26 @@ SearchSuggestionParser::SuggestResult CreateSuggestion(
       *suggest_template_info.mutable_secondary_text()->mutable_a11y_text() =
           options.secondary_a11y_text;
     }
+    if (options.preselected_tool != omnibox::ToolMode::TOOL_MODE_UNSPECIFIED) {
+      suggest_template_info.mutable_fusebox_action()->set_preselected_tool(
+          options.preselected_tool);
+    }
+    if (options.preferred_inventory !=
+        omnibox::SuggestInventory::SUGGEST_INVENTORY_DEFAULT) {
+      suggest_template_info.mutable_fusebox_action()->set_preferred_inventory(
+          options.preferred_inventory);
+    }
+    if (options.query_action_override !=
+        omnibox::SuggestTemplateInfo_FuseboxAction::QUERY_ACTION_DEFAULT) {
+      suggest_template_info.mutable_fusebox_action()->set_query_action_override(
+          options.query_action_override);
+    }
+    if (options.searchbox_override !=
+        omnibox::SuggestTemplateInfo_FuseboxAction::
+            SEARCHBOX_OVERRIDE_UNSPECIFIED) {
+      suggest_template_info.mutable_fusebox_action()->set_searchbox_override(
+          options.searchbox_override);
+    }
     result.SetSuggestTemplateInfo(std::move(suggest_template_info));
   }
   return result;
@@ -131,11 +159,13 @@ SearchSuggestionParser::SuggestResult CreateSuggestion(
 
 ActionChipPtr CreateActionChip(
     const std::string& suggestion,
-    action_chips::mojom::SuggestTemplateInfoPtr suggest_template_info,
+    SuggestTemplateInfoPtr suggest_template_info,
+    fusebox_action::mojom::FuseboxActionPtr fusebox_action,
     TabInfoPtr tab) {
   auto chip = ActionChip::New();
   chip->suggestion = suggestion;
   chip->suggest_template_info = std::move(suggest_template_info);
+  chip->suggest_template_info->fusebox_action = std::move(fusebox_action);
   chip->tab = std::move(tab);
   return chip;
 }
@@ -158,6 +188,7 @@ class MockRemoteSuggestionsServiceSimple
       (base::optional_ref<const std::u16string> title,
        base::optional_ref<const GURL> url,
        base::span<const omnibox::ToolMode> allowed_tools,
+       base::span<const omnibox::InputType> allowed_inputs,
        base::optional_ref<const omnibox::PageVertical> page_vertical,
        base::OnceCallback<
            void(RemoteSuggestionsServiceSimple::ActionChipSuggestionsResult&&)>
@@ -183,53 +214,125 @@ ActionChipPtr CreateStaticRecentTabChip(TabInfoPtr tab) {
   const std::string title = "Ask about previous tab";
   // Clone tab title before move.
   const std::string subtitle = tab->title;
-  return CreateActionChip(
-      "",
-      SuggestTemplateInfo::New(IconType::kFavicon, CreateFormattedString(title),
-                               CreateFormattedString(subtitle)),
-      std::move(tab));
-}
-
-const ActionChipPtr& GetStaticDeepSearchChip() {
-  static const base::NoDestructor<ActionChipPtr> kInstance(CreateActionChip(
-      /*suggestion=*/"",
-      SuggestTemplateInfo::New(
-          IconType::kGlobeWithSearchLoop, CreateFormattedString("Deep Search"),
-          CreateFormattedString("Dive deep into something new")),
-      /*tab=*/nullptr));
-  return *kInstance;
+  auto action = fusebox_action::mojom::FuseboxAction::New();
+  action->query_action_override =
+      fusebox_action::mojom::QueryActionOverride::kPaste;
+  action->searchbox_override =
+      fusebox_action::mojom::SearchboxOverride::kComposebox;
+  return CreateActionChip("",
+                          CreateSuggestTemplateInfo(
+                              IconType::kFavicon, CreateFormattedString(title),
+                              CreateFormattedString(subtitle)),
+                          std::move(action), std::move(tab));
 }
 
 const ActionChipPtr& GetStaticImageGenerationChip() {
-  static const base::NoDestructor<ActionChipPtr> kInstance(CreateActionChip(
-      /*suggestion=*/"",
-      SuggestTemplateInfo::New(
-          IconType::kBanana, CreateFormattedString("Create images"),
-          CreateFormattedString("Add an image and reimagine it")),
-      /*tab=*/nullptr));
+  static const base::NoDestructor<ActionChipPtr> kInstance([]() {
+    auto action = fusebox_action::mojom::FuseboxAction::New();
+    action->preselected_tool = omnibox::TOOL_MODE_IMAGE_GEN;
+    action->query_action_override =
+        fusebox_action::mojom::QueryActionOverride::kPaste;
+    action->searchbox_override =
+        fusebox_action::mojom::SearchboxOverride::kComposebox;
+    return CreateActionChip(
+        /*suggestion=*/"",
+        CreateSuggestTemplateInfo(
+            IconType::kBanana, CreateFormattedString("Create images"),
+            CreateFormattedString("Add an image and reimagine it")),
+        std::move(action), /*tab=*/nullptr);
+  }());
   return *kInstance;
 }
 
 const ActionChipPtr& GetStaticCanvasChip() {
-  static const base::NoDestructor<ActionChipPtr> kInstance(CreateActionChip(
-      /*suggestion=*/"",
-      SuggestTemplateInfo::New(IconType::kDraftSpark,
-                               CreateFormattedString(l10n_util::GetStringUTF8(
-                                   IDS_NTP_ACTION_CHIP_CANVAS_HEADING)),
-                               CreateFormattedString(l10n_util::GetStringUTF8(
-                                   IDS_NTP_ACTION_CHIP_CANVAS_BODY))),
-      /*tab=*/nullptr));
+  static const base::NoDestructor<ActionChipPtr> kInstance([]() {
+    auto action = fusebox_action::mojom::FuseboxAction::New();
+    action->preselected_tool = omnibox::TOOL_MODE_CANVAS;
+    action->query_action_override =
+        fusebox_action::mojom::QueryActionOverride::kPaste;
+    action->searchbox_override =
+        fusebox_action::mojom::SearchboxOverride::kComposebox;
+    return CreateActionChip(
+        /*suggestion=*/"",
+        CreateSuggestTemplateInfo(
+            IconType::kDraftSpark,
+            CreateFormattedString(
+                l10n_util::GetStringUTF8(IDS_NTP_ACTION_CHIP_CANVAS_HEADING)),
+            CreateFormattedString(
+                l10n_util::GetStringUTF8(IDS_NTP_ACTION_CHIP_CANVAS_BODY))),
+        std::move(action), /*tab=*/nullptr);
+  }());
   return *kInstance;
 }
 
-ActionChipPtr CreateStaticDeepDiveChip(TabInfoPtr tab,
-                                       std::string_view suggestion) {
-  return CreateActionChip(
-      std::string(suggestion),
-      SuggestTemplateInfo::New(IconType::kSubArrowRight,
-                               /*primary_text=*/nullptr,
-                               CreateFormattedString(std::string(suggestion))),
-      std::move(tab));
+const ActionChipPtr& GetStaticStarterChip() {
+  static const base::NoDestructor<ActionChipPtr> kInstance([]() {
+    auto action = fusebox_action::mojom::FuseboxAction::New();
+    action->preferred_inventory =
+        omnibox::SUGGEST_INVENTORY_AIM_CONVERSATION_STARTERS;
+    action->query_action_override =
+        fusebox_action::mojom::QueryActionOverride::kPaste;
+    action->searchbox_override =
+        fusebox_action::mojom::SearchboxOverride::kComposebox;
+    return CreateActionChip(
+        /*suggestion=*/"",
+        CreateSuggestTemplateInfo(
+            IconType::kSearchLoopWithSparkle,
+            CreateFormattedString(
+                l10n_util::GetStringUTF8(IDS_NTP_ACTION_CHIP_STARTER_HEADING)),
+            CreateFormattedString(
+                l10n_util::GetStringUTF8(IDS_NTP_ACTION_CHIP_STARTER_BODY))),
+        std::move(action), /*tab=*/nullptr);
+  }());
+  return *kInstance;
+}
+
+MATCHER(BrainstormChip, "") {
+  return arg && arg->suggest_template_info &&
+         arg->suggest_template_info->type_icon == IconType::kLightbulb &&
+         arg->suggest_template_info->primary_text &&
+         arg->suggest_template_info->primary_text->text ==
+             l10n_util::GetStringUTF16(
+                 IDS_NTP_ACTION_CHIP_BRAINSTORM_HEADING) &&
+         arg->suggest_template_info->fusebox_action &&
+         arg->suggest_template_info->fusebox_action->preferred_inventory ==
+             omnibox::SuggestInventory::SUGGEST_INVENTORY_BRAINSTORM &&
+         arg->suggest_template_info->fusebox_action->query_action_override ==
+             fusebox_action::mojom::QueryActionOverride::kPaste &&
+         arg->suggest_template_info->fusebox_action->searchbox_override ==
+             fusebox_action::mojom::SearchboxOverride::kComposebox;
+}
+
+MATCHER(LearnChip, "") {
+  return arg && arg->suggest_template_info &&
+         arg->suggest_template_info->type_icon == IconType::kSchool &&
+         arg->suggest_template_info->primary_text &&
+         arg->suggest_template_info->primary_text->text ==
+             l10n_util::GetStringUTF16(
+                 IDS_NTP_ACTION_CHIP_HELP_ME_LEARN_HEADING) &&
+         arg->suggest_template_info->fusebox_action &&
+         arg->suggest_template_info->fusebox_action->preferred_inventory ==
+             omnibox::SuggestInventory::SUGGEST_INVENTORY_HELP_ME_LEARN &&
+         arg->suggest_template_info->fusebox_action->query_action_override ==
+             fusebox_action::mojom::QueryActionOverride::kPaste &&
+         arg->suggest_template_info->fusebox_action->searchbox_override ==
+             fusebox_action::mojom::SearchboxOverride::kComposebox;
+}
+
+MATCHER(WriteChip, "") {
+  return arg && arg->suggest_template_info &&
+         arg->suggest_template_info->type_icon == IconType::kInkPen &&
+         arg->suggest_template_info->primary_text &&
+         arg->suggest_template_info->primary_text->text ==
+             l10n_util::GetStringUTF16(
+                 IDS_NTP_ACTION_CHIP_WRITE_EDIT_HEADING) &&
+         arg->suggest_template_info->fusebox_action &&
+         arg->suggest_template_info->fusebox_action->preferred_inventory ==
+             omnibox::SuggestInventory::SUGGEST_INVENTORY_WRITE_OR_EDIT &&
+         arg->suggest_template_info->fusebox_action->query_action_override ==
+             fusebox_action::mojom::QueryActionOverride::kPaste &&
+         arg->suggest_template_info->fusebox_action->searchbox_override ==
+             fusebox_action::mojom::SearchboxOverride::kComposebox;
 }
 
 // A container to store WebContents and its dependency.
@@ -288,20 +391,15 @@ class GeneratorFixture {
         AimEligibilityService::Configuration{});
 
     generator_ = std::make_unique<ActionChipsGeneratorImpl>(
-        FakeTabIdGenerator::Get(), &mock_optimization_guide_,
-        mock_aim_eligibility_service_.get(), std::move(client),
-        std::move(service));
+        FakeTabIdGenerator::Get(), mock_aim_eligibility_service_.get(),
+        std::move(client), std::move(service));
 
     ON_CALL(*fake_client_, IsPersonalizedUrlDataCollectionActive())
         .WillByDefault(Return(true));
+    ON_CALL(*mock_aim_eligibility_service_, IsDeepSearchEligible())
+        .WillByDefault(Return(false));
 
     set_searchbox_config({TOOL_MODE_DEEP_SEARCH, TOOL_MODE_IMAGE_GEN});
-    ON_CALL(*mock_aim_eligibility_service_, IsDeepSearchEligible)
-        .WillByDefault(Return(true));
-    ON_CALL(*mock_aim_eligibility_service_, IsCreateImagesEligible)
-        .WillByDefault(Return(true));
-    ON_CALL(*mock_aim_eligibility_service_, IsCanvasEligible)
-        .WillByDefault(Return(true));
   }
 
   // This method is created to make it easy to pass `const
@@ -327,70 +425,25 @@ class GeneratorFixture {
 
   MockRemoteSuggestionsServiceSimple& mock_service() { return *mock_service_; }
 
-  MockOptimizationGuideKeyedService& mock_optimization_guide() {
-    return mock_optimization_guide_;
-  }
-
   MockAimEligibilityService& mock_aim_eligibility_service() {
     return *mock_aim_eligibility_service_;
   }
 
   void set_searchbox_config(base::span<const omnibox::ToolMode> allowed_tools) {
-    mock_aim_eligibility_service_->config()
-        .mutable_rule_set()
-        ->mutable_allowed_tools()
-        ->Assign(allowed_tools.begin(), allowed_tools.end());
-  }
-
-  // Makes the optimization guide's mock permissive. i.e., after the call to
-  // this method, the mock considers any URL as EDU vertical.
-  void MakeOptimizationGuidePermissive() {
-    EXPECT_CALL(
-        mock_optimization_guide_,
-        CanApplyOptimization(
-            _, _, TypedEq<optimization_guide::OptimizationMetadata*>(nullptr)))
-        .Times(AnyNumber())
-        .WillRepeatedly(
-            Return(optimization_guide::OptimizationGuideDecision::kTrue));
+    mock_aim_eligibility_service_->config().clear_tool_configs();
+    for (const auto tool : allowed_tools) {
+      mock_aim_eligibility_service_->config().add_tool_configs()->set_tool(
+          tool);
+    }
   }
 
  private:
-  // generator_ must be declared first so raw_ptr's check does not detect
-  // the use-after-free issue.
-  testing::StrictMock<MockOptimizationGuideKeyedService>
-      mock_optimization_guide_;
   TestingPrefServiceSyncable pref_service_;
   std::unique_ptr<MockAimEligibilityService> mock_aim_eligibility_service_;
   std::unique_ptr<ActionChipsGeneratorImpl> generator_;
   raw_ptr<FakeAutocompleteProviderClient> fake_client_ = nullptr;
   raw_ptr<MockRemoteSuggestionsServiceSimple> mock_service_ = nullptr;
 };
-
-using ActionChipGeneratorWithNoRecentTabTest = ::testing::TestWithParam<bool>;
-
-INSTANTIATE_TEST_SUITE_P(ActionChipGeneratorTests,
-                         ActionChipGeneratorWithNoRecentTabTest,
-                         ::testing::Bool());
-
-TEST_P(ActionChipGeneratorWithNoRecentTabTest,
-       GenerateThreeStaticChipsWhenNoTabIsPassed) {
-  EnvironmentFixture env;
-  GeneratorFixture generator_fixture;
-  base::RunLoop run_loop;
-  base::test::ScopedFeatureList list;
-  list.InitAndEnableFeatureWithParameters(
-      ntp_features::kNtpNextFeatures,
-      {{ntp_features::kNtpNextShowStaticTextParam.name,
-        base::ToString(GetParam())},
-       {ntp_features::kNtpNextEnableCanvasChipParam.name, "true"}});
-
-  std::vector<ActionChipPtr> actual;
-  generator_fixture.GenerateActionChips(std::nullopt, run_loop, actual);
-  run_loop.Run();
-  EXPECT_THAT(actual, ElementsAre(Eq(std::cref(GetStaticImageGenerationChip())),
-                                  Eq(std::cref(GetStaticCanvasChip())),
-                                  Eq(std::cref(GetStaticDeepSearchChip()))));
-}
 
 TEST(ActionChipGeneratorTest,
      GenerateStaticChipsWhenNtpNextShowStaticTextParamIsTrue) {
@@ -410,25 +463,37 @@ TEST(ActionChipGeneratorTest,
   generator_fixture.GenerateActionChips(&tab_fixture.mock_tab(), run_loop,
                                         actual);
   run_loop.Run();
-  ActionChipPtr most_recent_tab_chip =
-      CreateStaticRecentTabChip(CreateTabInfo(&tab_fixture.mock_tab()));
   EXPECT_THAT(actual,
-              ElementsAre(Eq(std::cref(most_recent_tab_chip)),
-                          Eq(std::cref(GetStaticDeepSearchChip())),
+              ElementsAre(Eq(std::cref(GetStaticStarterChip())),
                           Eq(std::cref(GetStaticImageGenerationChip()))));
 }
 
-TEST(ActionChipGeneratorTest, GenerateStaticChipsLimitedToThree) {
+TEST(ActionChipGeneratorTest, GenerateFallbackChips) {
   EnvironmentFixture env;
-  const GURL page_url("https://google.com/");
-  const std::u16string page_title(u"Google");
-  TabFixture tab_fixture(page_url, page_title);
   GeneratorFixture generator_fixture;
 
-  // Make sure all 3 non-recent-tab chips are eligible.
   EXPECT_CALL(generator_fixture.mock_aim_eligibility_service(),
-              IsDeepSearchEligible())
-      .WillRepeatedly(Return(true));
+              IsCreateImagesEligible())
+      .WillRepeatedly(Return(false));
+
+  base::test::ScopedFeatureList list;
+  list.InitWithFeaturesAndParameters(
+      {{ntp_features::kNtpScaledActionChips,
+        {{ntp_features::kNtpScaledActionChipsShowFallback.name, "true"}}}},
+      {});
+
+  base::RunLoop run_loop;
+  std::vector<ActionChipPtr> actual;
+  generator_fixture.GenerateActionChips(std::nullopt, run_loop, actual);
+  run_loop.Run();
+  EXPECT_THAT(actual, ElementsAre(BrainstormChip(), LearnChip(), WriteChip()));
+}
+
+TEST(ActionChipGeneratorTest,
+     GenerateFallbackChipsForScaledChipsSmallOnlyGeneratesScaledChips) {
+  EnvironmentFixture env;
+  GeneratorFixture generator_fixture;
+
   EXPECT_CALL(generator_fixture.mock_aim_eligibility_service(),
               IsCreateImagesEligible())
       .WillRepeatedly(Return(true));
@@ -437,26 +502,21 @@ TEST(ActionChipGeneratorTest, GenerateStaticChipsLimitedToThree) {
       .WillRepeatedly(Return(true));
 
   base::test::ScopedFeatureList list;
-  list.InitAndEnableFeatureWithParameters(
-      ntp_features::kNtpNextFeatures,
-      {{ntp_features::kNtpNextShowStaticTextParam.name, "true"},
-       {ntp_features::kNtpNextShowStaticRecentTabChipParam.name, "true"},
-       {ntp_features::kNtpNextEnableCanvasChipParam.name, "true"}});
+  list.InitWithFeaturesAndParameters(
+      {{ntp_features::kNtpScaledActionChips,
+        {{ntp_features::kNtpScaledActionChipsShowFallback.name, "true"}}},
+       {ntp_features::kNtpScaledActionChipsSmall,
+        {{ntp_features::kNtpMaxSmallChips.name, "5"}}},
+       {ntp_features::kNtpNextCanvasChip, {}}},
+      {});
 
   base::RunLoop run_loop;
   std::vector<ActionChipPtr> actual;
-  generator_fixture.GenerateActionChips(&tab_fixture.mock_tab(), run_loop,
-                                        actual);
+  generator_fixture.GenerateActionChips(std::nullopt, run_loop, actual);
   run_loop.Run();
 
-  ActionChipPtr most_recent_tab_chip =
-      CreateStaticRecentTabChip(CreateTabInfo(&tab_fixture.mock_tab()));
-
-  // We expect 4 potential chips: Recent Tab, Create Image, Canvas, Deep Search.
-  // With limit 3, Deep Search should be dropped (last one).
-  EXPECT_THAT(actual, ElementsAre(Eq(std::cref(most_recent_tab_chip)),
-                                  Eq(std::cref(GetStaticImageGenerationChip())),
-                                  Eq(std::cref(GetStaticCanvasChip()))));
+  // Only the 3 scaled chips are generated.
+  EXPECT_THAT(actual, ElementsAre(BrainstormChip(), LearnChip(), WriteChip()));
 }
 
 TEST(ActionChipGeneratorTest,
@@ -468,9 +528,6 @@ TEST(ActionChipGeneratorTest,
   GeneratorFixture generator_fixture;
 
   EXPECT_CALL(generator_fixture.mock_aim_eligibility_service(),
-              IsDeepSearchEligible())
-      .WillRepeatedly(Return(true));
-  EXPECT_CALL(generator_fixture.mock_aim_eligibility_service(),
               IsCreateImagesEligible())
       .WillRepeatedly(Return(true));
   // IsCanvasEligible should NOT be called because the flag is disabled.
@@ -479,11 +536,11 @@ TEST(ActionChipGeneratorTest,
       .Times(0);
 
   base::test::ScopedFeatureList list;
-  list.InitAndEnableFeatureWithParameters(
-      ntp_features::kNtpNextFeatures,
-      {{ntp_features::kNtpNextShowStaticTextParam.name, "true"},
-       {ntp_features::kNtpNextShowStaticRecentTabChipParam.name, "true"},
-       {ntp_features::kNtpNextEnableCanvasChipParam.name, "false"}});
+  list.InitWithFeaturesAndParameters(
+      {{ntp_features::kNtpNextFeatures,
+        {{ntp_features::kNtpNextShowStaticTextParam.name, "true"},
+         {ntp_features::kNtpNextShowStaticRecentTabChipParam.name, "true"}}}},
+      {ntp_features::kNtpNextCanvasChip});
 
   base::RunLoop run_loop;
   std::vector<ActionChipPtr> actual;
@@ -494,28 +551,25 @@ TEST(ActionChipGeneratorTest,
   ActionChipPtr most_recent_tab_chip =
       CreateStaticRecentTabChip(CreateTabInfo(&tab_fixture.mock_tab()));
 
-  // Order: RecentTab, DeepSearch, CreateImage. Canvas absent.
+  // Order: RecentTab, Starter, CreateImage. Canvas absent.
   EXPECT_THAT(actual,
               ElementsAre(Eq(std::cref(most_recent_tab_chip)),
-                          Eq(std::cref(GetStaticDeepSearchChip())),
+                          Eq(std::cref(GetStaticStarterChip())),
                           Eq(std::cref(GetStaticImageGenerationChip()))));
 }
 
 struct StaticChipsGenerationWithAimEligibilityTestCase {
   // Whether the most recent tab exists.
   bool tab_exists = false;
-  // Whether the user is eligible for deep search.
-  bool is_deepsearch_eligible = false;
   // Whether the user is eligible for image creation.
   bool is_create_images_eligible = false;
   // Whether the user is eligible for canvas.
   bool is_canvas_eligible = false;
-  using TupleT = std::tuple<bool, bool, bool, bool>;
+  using TupleT = std::tuple<bool, bool, bool>;
   explicit StaticChipsGenerationWithAimEligibilityTestCase(TupleT tuple)
       : tab_exists(get<0>(tuple)),
-        is_deepsearch_eligible(get<1>(tuple)),
-        is_create_images_eligible(get<2>(tuple)),
-        is_canvas_eligible(get<3>(tuple)) {}
+        is_create_images_eligible(get<1>(tuple)),
+        is_canvas_eligible(get<2>(tuple)) {}
 };
 
 using ActionChipGeneratorStaticChipsGenerationWithAimEligibilityTest =
@@ -527,21 +581,16 @@ INSTANTIATE_TEST_SUITE_P(
         StaticChipsGenerationWithAimEligibilityTestCase::TupleT>(
         testing::Combine(testing::Bool(),
                          testing::Bool(),
-                         testing::Bool(),
                          testing::Bool())),
     [](const testing::TestParamInfo<
         StaticChipsGenerationWithAimEligibilityTestCase>& param_info) {
       const StaticChipsGenerationWithAimEligibilityTestCase& param =
           param_info.param;
       std::string test_name;
-      if (!param.is_deepsearch_eligible && !param.is_create_images_eligible &&
-          !param.is_canvas_eligible) {
+      if (!param.is_create_images_eligible && !param.is_canvas_eligible) {
         test_name = "NoEligibility";
       } else {
         test_name = "EligibilityFor";
-        if (param.is_deepsearch_eligible) {
-          test_name += "DeepSearch";
-        }
         if (param.is_create_images_eligible) {
           test_name += "ImageCreation";
         }
@@ -564,15 +613,10 @@ TEST_P(ActionChipGeneratorStaticChipsGenerationWithAimEligibilityTest,
     tab_fixture.emplace(GURL("https://google.com/"), u"Google");
   }
   GeneratorFixture generator_fixture;
-  const bool deep_search_not_considered =
-      GetParam().tab_exists && GetParam().is_create_images_eligible &&
-      GetParam().is_canvas_eligible;
 
   EXPECT_CALL(generator_fixture.mock_aim_eligibility_service(),
               IsDeepSearchEligible())
-      // no call is made when the deep search chip is the fourth chip.
-      .Times(deep_search_not_considered ? 0 : 1)
-      .WillRepeatedly(Return(GetParam().is_deepsearch_eligible));
+      .WillRepeatedly(Return(false));
   EXPECT_CALL(generator_fixture.mock_aim_eligibility_service(),
               IsCreateImagesEligible())
       .WillRepeatedly(Return(GetParam().is_create_images_eligible));
@@ -581,10 +625,11 @@ TEST_P(ActionChipGeneratorStaticChipsGenerationWithAimEligibilityTest,
       .WillRepeatedly(Return(GetParam().is_canvas_eligible));
 
   base::test::ScopedFeatureList list;
-  list.InitAndEnableFeatureWithParameters(
-      ntp_features::kNtpNextFeatures,
-      {{ntp_features::kNtpNextShowStaticTextParam.name, "true"},
-       {ntp_features::kNtpNextEnableCanvasChipParam.name, "true"}});
+  list.InitWithFeaturesAndParameters(
+      {{ntp_features::kNtpNextFeatures,
+        {{ntp_features::kNtpNextShowStaticTextParam.name, "true"}}},
+       {ntp_features::kNtpNextCanvasChip, {}}},
+      {});
 
   base::RunLoop run_loop;
   std::vector<ActionChipPtr> actual;
@@ -594,25 +639,18 @@ TEST_P(ActionChipGeneratorStaticChipsGenerationWithAimEligibilityTest,
   run_loop.Run();
 
   std::vector<Matcher<ActionChipPtr>> expected;
-  ActionChipPtr most_recent_tab_chip;
-  if (tab != nullptr) {
-    most_recent_tab_chip = CreateStaticRecentTabChip(CreateTabInfo(tab));
-    expected.push_back(Eq(std::cref(most_recent_tab_chip)));
-  }
   if (GetParam().is_create_images_eligible) {
+    expected.push_back(Eq(std::cref(GetStaticStarterChip())));
     expected.push_back(Eq(std::cref(GetStaticImageGenerationChip())));
   }
   if (GetParam().is_canvas_eligible) {
     expected.push_back(Eq(std::cref(GetStaticCanvasChip())));
   }
-  if (!deep_search_not_considered && GetParam().is_deepsearch_eligible) {
-    expected.push_back(Eq(std::cref(GetStaticDeepSearchChip())));
-  }
   EXPECT_THAT(actual, ElementsAreArray(expected));
 }
 
-TEST(ActionChipGeneratorWithNoRecentTabTest,
-     GenerateStaticChipsWhenHistorySyncIsOptOut) {
+TEST(ActionChipGeneratorTest,
+     CallsSuggestionsEndpointWithoutTabInformationWhenHistorySyncIsOptOut) {
   EnvironmentFixture env;
   const GURL page_url("https://google.com/");
   const std::u16string page_title(u"Google");
@@ -622,371 +660,29 @@ TEST(ActionChipGeneratorWithNoRecentTabTest,
               IsPersonalizedUrlDataCollectionActive())
       .WillOnce(Return(false));
 
-  base::test::ScopedFeatureList list;
-  list.InitAndEnableFeatureWithParameters(
-      ntp_features::kNtpNextFeatures,
-      {{ntp_features::kNtpNextShowStaticTextParam.name, "false"}});
-
-  base::RunLoop run_loop;
-  std::vector<ActionChipPtr> actual;
-  generator_fixture.GenerateActionChips(&tab_fixture.mock_tab(), run_loop,
-                                        actual);
-  run_loop.Run();
-  ActionChipPtr most_recent_tab_chip =
-      CreateStaticRecentTabChip(CreateTabInfo(&tab_fixture.mock_tab()));
-  EXPECT_THAT(actual,
-              ElementsAre(Eq(std::cref(most_recent_tab_chip)),
-                          Eq(std::cref(GetStaticDeepSearchChip())),
-                          Eq(std::cref(GetStaticImageGenerationChip()))));
-}
-
-struct CanApplyOptimizationCall {
-  optimization_guide::proto::OptimizationType type =
-      optimization_guide::proto::TYPE_UNSPECIFIED;
-  optimization_guide::OptimizationGuideDecision ret_val =
-      optimization_guide::OptimizationGuideDecision::kUnknown;
-};
-
-struct DeepDiveTestParam {
-  std::string test_name;
-  // Whether the deep dive param is enabled.
-  bool deep_dive_param_enabled;
-  // A series of calls to CanApplyOptimization.
-  std::vector<CanApplyOptimizationCall> calls;
-  // Whether we expect deep dive chips to be shown.
-  bool expect_deep_dive;
-};
-
-using ActionChipsGeneratorDeepDiveTest =
-    testing::TestWithParam<DeepDiveTestParam>;
-
-INSTANTIATE_TEST_SUITE_P(
-    ActionChipGeneratorTests,
-    ActionChipsGeneratorDeepDiveTest,
-    ::testing::ValuesIn(
-        {// The param is enabled and the URL is in the deep dive vertical
-         // (not on blocklist, on allowlist).
-         DeepDiveTestParam{
-             .test_name = "UrlIsInDeepDiveVerticalAndAllowed",
-             .deep_dive_param_enabled = true,
-             .calls = {{optimization_guide::proto::
-                            NTP_NEXT_DEEP_DIVE_ACTION_CHIP_BLOCKLIST,
-                        optimization_guide::OptimizationGuideDecision::kTrue},
-                       {optimization_guide::proto::
-                            NTP_NEXT_DEEP_DIVE_ACTION_CHIP_ALLOWLIST,
-                        optimization_guide::OptimizationGuideDecision::kTrue}},
-             .expect_deep_dive = true},
-         // The param is enabled, URL is not on blocklist, but not on
-         // allowlist.
-         {.test_name = "UrlIsOnNeitherAllowListNorBlockList",
-          .deep_dive_param_enabled = true,
-          .calls = {{optimization_guide::proto::
-                         NTP_NEXT_DEEP_DIVE_ACTION_CHIP_BLOCKLIST,
-                     optimization_guide::OptimizationGuideDecision::kTrue},
-                    {optimization_guide::proto::
-                         NTP_NEXT_DEEP_DIVE_ACTION_CHIP_ALLOWLIST,
-                     optimization_guide::OptimizationGuideDecision::kFalse}},
-          .expect_deep_dive = false},
-         // The param is enabled, URL is on allowlist, but also on blocklist.
-         {.test_name = "UrlIsBothOnAllowListAndBlockList",
-          .deep_dive_param_enabled = true,
-          .calls = {{optimization_guide::proto::
-                         NTP_NEXT_DEEP_DIVE_ACTION_CHIP_BLOCKLIST,
-                     optimization_guide::OptimizationGuideDecision::kFalse},
-                    {optimization_guide::proto::
-                         NTP_NEXT_DEEP_DIVE_ACTION_CHIP_ALLOWLIST,
-                     optimization_guide::OptimizationGuideDecision::kTrue}},
-          .expect_deep_dive = false},
-         // The param is enabled, URL is on blocklist and not on allowlist.
-         {.test_name = "UrlIsOnlyOnBlockList",
-          .deep_dive_param_enabled = true,
-          .calls = {{optimization_guide::proto::
-                         NTP_NEXT_DEEP_DIVE_ACTION_CHIP_BLOCKLIST,
-                     optimization_guide::OptimizationGuideDecision::kFalse},
-                    {optimization_guide::proto::
-                         NTP_NEXT_DEEP_DIVE_ACTION_CHIP_ALLOWLIST,
-                     optimization_guide::OptimizationGuideDecision::kFalse}},
-          .expect_deep_dive = false},
-         // The param is disabled.
-         {.test_name = "DeepDiveChipsAreDisabled",
-          .deep_dive_param_enabled = false,
-          .calls = {},
-          .expect_deep_dive = false}}),
-    [](const testing::TestParamInfo<DeepDiveTestParam>& param) {
-      return param.param.test_name;
-    });
-
-TEST_P(ActionChipsGeneratorDeepDiveTest, GenerateChips) {
-  EnvironmentFixture env;
-  const GURL page_url("https://en.wikipedia.org/wiki/Mathematics");
-  const std::u16string page_title(u"Mathematics - Wikipedia");
-  TabFixture tab_fixture(page_url, page_title);
-  GeneratorFixture generator_fixture;
-  EXPECT_CALL(generator_fixture.mock_service(),
-              GetDeepdiveChipSuggestionsForTab(Eq(page_title), Eq(page_url), _))
-      .Times(GetParam().expect_deep_dive ? 1 : 0)
-      .WillOnce(WithArg<2>(
-          [](base::OnceCallback<void(
-                 RemoteSuggestionsServiceSimple::ActionChipSuggestionsResult&&)>
-                 callback) {
-            std::move(callback).Run(SearchSuggestionParser::SuggestResults{
-                CreateSuggestion({.match_contents = "Test suggestion 1",
-                                  .suggestion = u"Test suggestion 1"}),
-                CreateSuggestion({.match_contents = "Test suggestion 3",
-                                  .suggestion = u"Test suggestion 3"})});
-            return nullptr;
-          }));
-
-  base::test::ScopedFeatureList list;
-  list.InitAndEnableFeatureWithParameters(
-      ntp_features::kNtpNextFeatures,
-      {{ntp_features::kNtpNextShowStaticTextParam.name, "false"},
-       {ntp_features::kNtpNextShowDeepDiveSuggestionsParam.name,
-        base::ToString(GetParam().deep_dive_param_enabled)}});
-
-  for (const auto& call : GetParam().calls) {
-    EXPECT_CALL(
-        generator_fixture.mock_optimization_guide(),
-        CanApplyOptimization(
-            page_url, call.type,
-            TypedEq<optimization_guide::OptimizationMetadata*>(nullptr)))
-        .WillOnce(Return(call.ret_val));
-  }
-
-  base::RunLoop run_loop;
-  std::vector<ActionChipPtr> actual;
-  generator_fixture.GenerateActionChips(&tab_fixture.mock_tab(), run_loop,
-                                        actual);
-  run_loop.Run();
-  const TabInfoPtr tab_info = CreateTabInfo(&tab_fixture.mock_tab());
-  ActionChipPtr most_recent_tab_chip =
-      CreateStaticRecentTabChip(tab_info->Clone());
-  ActionChipPtr deep_dive_chip_1 =
-      CreateStaticDeepDiveChip(tab_info->Clone(), "Test suggestion 1");
-  ActionChipPtr deep_dive_chip_2 =
-      CreateStaticDeepDiveChip(tab_info->Clone(), "Test suggestion 3");
-
-  EXPECT_THAT(actual,
-              testing::Conditional(
-                  GetParam().expect_deep_dive,
-                  ElementsAre(Eq(std::cref(most_recent_tab_chip)),
-                              Eq(std::cref(deep_dive_chip_1)),
-                              Eq(std::cref(deep_dive_chip_2))),
-                  ElementsAre(Eq(std::cref(most_recent_tab_chip)),
-                              Eq(std::cref(GetStaticDeepSearchChip())),
-                              Eq(std::cref(GetStaticImageGenerationChip())))));
-}
-
-TEST(ActionChipGeneratorTest,
-     DeepDiveChipGenerationFallsBackToStaticChipsWhenRemoteCallFails) {
-  EnvironmentFixture env;
-  const GURL page_url("https://en.wikipedia.org/wiki/Mathematics");
-  const std::u16string page_title(u"Mathematics - Wikipedia");
-  TabFixture tab_fixture(page_url, page_title);
-  GeneratorFixture generator_fixture;
-  generator_fixture.MakeOptimizationGuidePermissive();
-
-  EXPECT_CALL(generator_fixture.mock_service(),
-              GetDeepdiveChipSuggestionsForTab(Eq(page_title), Eq(page_url), _))
-      .WillOnce(WithArg<2>(
+  EXPECT_CALL(
+      generator_fixture.mock_service(),
+      GetActionChipSuggestions(Eq(std::nullopt), Eq(std::nullopt), _, _, _, _))
+      .Times(1)
+      .WillOnce(WithArg<5>(
           [](base::OnceCallback<void(
                  RemoteSuggestionsServiceSimple::ActionChipSuggestionsResult&&)>
                  callback) {
             std::move(callback).Run(
-                base::unexpected(RemoteSuggestionsServiceSimple::NetworkError{
-                    .net_error = net::ERR_TIMED_OUT}));
+                base::unexpected(RemoteSuggestionsServiceSimple::Error{
+                    RemoteSuggestionsServiceSimple::ParseError{
+                        .parse_failure_reason = RemoteSuggestionsServiceSimple::
+                            ParseFailureReason::kResponseEmpty}}));
             return nullptr;
           }));
-
-  base::test::ScopedFeatureList list;
-  list.InitAndEnableFeatureWithParameters(
-      ntp_features::kNtpNextFeatures,
-      {{ntp_features::kNtpNextShowStaticTextParam.name, "false"},
-       {ntp_features::kNtpNextShowDeepDiveSuggestionsParam.name, "true"}});
-
   base::RunLoop run_loop;
   std::vector<ActionChipPtr> actual;
   generator_fixture.GenerateActionChips(&tab_fixture.mock_tab(), run_loop,
                                         actual);
   run_loop.Run();
-
-  ActionChipPtr most_recent_tab_chip =
-      CreateStaticRecentTabChip(CreateTabInfo(&tab_fixture.mock_tab()));
   EXPECT_THAT(actual,
-              ElementsAre(Eq(std::cref(most_recent_tab_chip)),
-                          Eq(std::cref(GetStaticDeepSearchChip())),
+              ElementsAre(Eq(std::cref(GetStaticStarterChip())),
                           Eq(std::cref(GetStaticImageGenerationChip()))));
-}
-
-TEST(ActionChipGeneratorTest,
-     DeepDiveChipGenerationFallsBackToStaticChipsWhenRemoteCallIsEmpty) {
-  EnvironmentFixture env;
-  const GURL page_url("https://en.wikipedia.org/wiki/Mathematics");
-  const std::u16string page_title(u"Mathematics - Wikipedia");
-  TabFixture tab_fixture(page_url, page_title);
-  GeneratorFixture generator_fixture;
-  generator_fixture.MakeOptimizationGuidePermissive();
-
-  EXPECT_CALL(generator_fixture.mock_service(),
-              GetDeepdiveChipSuggestionsForTab(Eq(page_title), Eq(page_url), _))
-      .WillOnce(WithArg<2>(
-          [](base::OnceCallback<void(
-                 RemoteSuggestionsServiceSimple::ActionChipSuggestionsResult&&)>
-                 callback) {
-            std::move(callback).Run(SearchSuggestionParser::SuggestResults{});
-            return nullptr;
-          }));
-
-  base::test::ScopedFeatureList list;
-  list.InitAndEnableFeatureWithParameters(
-      ntp_features::kNtpNextFeatures,
-      {{ntp_features::kNtpNextShowStaticTextParam.name, "false"},
-       {ntp_features::kNtpNextShowDeepDiveSuggestionsParam.name, "true"}});
-
-  base::RunLoop run_loop;
-  std::vector<ActionChipPtr> actual;
-  generator_fixture.GenerateActionChips(&tab_fixture.mock_tab(), run_loop,
-                                        actual);
-  run_loop.Run();
-
-  ActionChipPtr most_recent_tab_chip =
-      CreateStaticRecentTabChip(CreateTabInfo(&tab_fixture.mock_tab()));
-  EXPECT_THAT(actual,
-              ElementsAre(Eq(std::cref(most_recent_tab_chip)),
-                          Eq(std::cref(GetStaticDeepSearchChip())),
-                          Eq(std::cref(GetStaticImageGenerationChip()))));
-}
-
-TEST(ActionChipGeneratorTest,
-     DeepDiveChipGenerationFallsBackToStaticChipsWhenRemoteCallIsOne) {
-  EnvironmentFixture env;
-  const GURL page_url("https://en.wikipedia.org/wiki/Mathematics");
-  const std::u16string page_title(u"Mathematics - Wikipedia");
-  TabFixture tab_fixture(page_url, page_title);
-  GeneratorFixture generator_fixture;
-  generator_fixture.MakeOptimizationGuidePermissive();
-
-  EXPECT_CALL(generator_fixture.mock_service(),
-              GetDeepdiveChipSuggestionsForTab(Eq(page_title), Eq(page_url), _))
-      .WillOnce(WithArg<2>(
-          [](base::OnceCallback<void(
-                 RemoteSuggestionsServiceSimple::ActionChipSuggestionsResult&&)>
-                 callback) {
-            std::move(callback).Run(SearchSuggestionParser::SuggestResults{
-                CreateSuggestion({.match_contents = "Test suggestion 1",
-                                  .suggestion = u"Test suggestion 1"})});
-            return nullptr;
-          }));
-
-  base::test::ScopedFeatureList list;
-  list.InitAndEnableFeatureWithParameters(
-      ntp_features::kNtpNextFeatures,
-      {{ntp_features::kNtpNextShowStaticTextParam.name, "false"},
-       {ntp_features::kNtpNextShowDeepDiveSuggestionsParam.name, "true"}});
-
-  base::RunLoop run_loop;
-  std::vector<ActionChipPtr> actual;
-  generator_fixture.GenerateActionChips(&tab_fixture.mock_tab(), run_loop,
-                                        actual);
-  run_loop.Run();
-
-  ActionChipPtr most_recent_tab_chip =
-      CreateStaticRecentTabChip(CreateTabInfo(&tab_fixture.mock_tab()));
-  EXPECT_THAT(actual,
-              ElementsAre(Eq(std::cref(most_recent_tab_chip)),
-                          Eq(std::cref(GetStaticDeepSearchChip())),
-                          Eq(std::cref(GetStaticImageGenerationChip()))));
-}
-
-TEST(ActionChipGeneratorTest, DeepDiveWithNewEndpoint) {
-  EnvironmentFixture env;
-  const GURL page_url("https://en.wikipedia.org/wiki/Mathematics");
-  const std::u16string page_title(u"Mathematics - Wikipedia");
-  TabFixture tab_fixture(page_url, page_title);
-  GeneratorFixture generator_fixture;
-  generator_fixture.MakeOptimizationGuidePermissive();
-
-  const std::string recent_tab_title = "Ask about previous tab";
-  const std::string recent_tab_subtitle = "Subtitle for recent tab";
-  const std::u16string recent_tab_suggestion = u"Suggestion for recent tab";
-  const std::string deep_dive_title_1 = "Solve the equations";
-  const std::string deep_dive_subtitle_1 = "Subtitle for deep dive 1";
-  const std::u16string deep_dive_suggestion_1 = u"Suggestion for deep dive 1";
-  const std::string deep_dive_title_2 = "Explain the steps involved";
-  const std::string deep_dive_subtitle_2 = "Subtitle for deep dive 2";
-  const std::u16string deep_dive_suggestion_2 = u"Suggestion for deep dive 2";
-
-  EXPECT_CALL(generator_fixture.mock_service(),
-              GetActionChipSuggestions(
-                  Eq(page_title), Eq(page_url),
-                  ElementsAre(omnibox::TOOL_MODE_DEEP_SEARCH,
-                              omnibox::TOOL_MODE_IMAGE_GEN),
-                  TypedEq<base::optional_ref<const omnibox::PageVertical>>(
-                      omnibox::PageVertical::PAGE_VERTICAL_EDU),
-                  _))
-      .WillOnce(WithArg<4>([&](base::OnceCallback<void(
-                                   RemoteSuggestionsServiceSimple::
-                                       ActionChipSuggestionsResult&&)>
-                                   callback) {
-        std::move(callback).Run(SearchSuggestionParser::SuggestResults{
-            CreateSuggestion(
-                {.group_id = omnibox::GROUP_AI_MODE_CONTEXTUAL_SEARCH_ACTION,
-                 .icon_type = omnibox::SuggestTemplateInfo::FAVICON,
-                 .match_contents = recent_tab_title,
-                 .annotation = recent_tab_subtitle,
-                 .suggestion = recent_tab_suggestion}),
-            CreateSuggestion(
-                {.group_id = omnibox::GROUP_AI_MODE_CONTEXTUAL_SEARCH_ACTION,
-                 .icon_type = omnibox::SuggestTemplateInfo::SUB_ARROW_RIGHT,
-                 .match_contents = deep_dive_title_1,
-                 .annotation = deep_dive_subtitle_1,
-                 .suggestion = deep_dive_suggestion_1}),
-            CreateSuggestion(
-                {.group_id = omnibox::GROUP_AI_MODE_CONTEXTUAL_SEARCH_ACTION,
-                 .icon_type = omnibox::SuggestTemplateInfo::SUB_ARROW_RIGHT,
-                 .match_contents = deep_dive_title_2,
-                 .annotation = deep_dive_subtitle_2,
-                 .suggestion = deep_dive_suggestion_2})});
-        return nullptr;
-      }));
-
-  base::test::ScopedFeatureList list;
-  list.InitAndEnableFeatureWithParameters(
-      ntp_features::kNtpNextFeatures,
-      {{ntp_features::kNtpNextShowStaticTextParam.name, "false"},
-       {ntp_features::kNtpNextShowDeepDiveSuggestionsParam.name, "true"},
-       {ntp_features::kNtpNextSuggestionsFromNewSearchSuggestionsEndpointParam
-            .name,
-        "true"}});
-
-  base::RunLoop run_loop;
-  std::vector<ActionChipPtr> actual;
-  generator_fixture.GenerateActionChips(&tab_fixture.mock_tab(), run_loop,
-                                        actual);
-  run_loop.Run();
-
-  TabInfoPtr tab_info = CreateTabInfo(&tab_fixture.mock_tab());
-  ActionChipPtr chip0 = CreateActionChip(
-      base::UTF16ToUTF8(recent_tab_suggestion),
-      SuggestTemplateInfo::New(IconType::kFavicon,
-                               CreateFormattedString(recent_tab_title),
-                               CreateFormattedString(recent_tab_subtitle)),
-      tab_info->Clone());
-  ActionChipPtr chip1 = CreateActionChip(
-      base::UTF16ToUTF8(deep_dive_suggestion_1),
-      SuggestTemplateInfo::New(IconType::kSubArrowRight,
-                               CreateFormattedString(deep_dive_title_1),
-                               CreateFormattedString(deep_dive_subtitle_1)),
-      tab_info->Clone());
-  ActionChipPtr chip2 = CreateActionChip(
-      base::UTF16ToUTF8(deep_dive_suggestion_2),
-      SuggestTemplateInfo::New(IconType::kSubArrowRight,
-                               CreateFormattedString(deep_dive_title_2),
-                               CreateFormattedString(deep_dive_subtitle_2)),
-      tab_info->Clone());
-
-  EXPECT_THAT(actual, ElementsAre(Eq(std::cref(chip0)), Eq(std::cref(chip1)),
-                                  Eq(std::cref(chip2))));
 }
 
 TEST(ActionChipGeneratorTest, SteadyStateWithNewEndpoint) {
@@ -1015,42 +711,40 @@ TEST(ActionChipGeneratorTest, SteadyStateWithNewEndpoint) {
       GetActionChipSuggestions(Eq(page_title), Eq(page_url),
                                ElementsAre(omnibox::TOOL_MODE_DEEP_SEARCH,
                                            omnibox::TOOL_MODE_IMAGE_GEN),
-                               Eq(std::nullopt), _))
-      .WillOnce(WithArg<4>(
-          [&](base::OnceCallback<void(RemoteSuggestionsServiceSimple::
-                                          ActionChipSuggestionsResult&&)>
-                  callback) {
-            std::move(callback).Run(SearchSuggestionParser::SuggestResults{
-                CreateSuggestion(
-                    {.group_id =
-                         omnibox::GROUP_AI_MODE_CONTEXTUAL_SEARCH_ACTION,
-                     .icon_type = omnibox::SuggestTemplateInfo::FAVICON,
-                     .match_contents = recent_tab_title,
-                     .annotation = recent_tab_subtitle,
-                     .suggestion = recent_tab_suggestion}),
-                CreateSuggestion(
-                    {.group_id = omnibox::GROUP_AI_MODE_DEEP_SEARCH_ACTION,
-                     .icon_type =
-                         omnibox::SuggestTemplateInfo::GLOBE_WITH_SEARCH_LOOP,
-                     .match_contents = deep_search_title,
-                     .annotation = deep_search_subtitle,
-                     .suggestion = deep_search_suggestion}),
-                CreateSuggestion(
-                    {.group_id = omnibox::GROUP_AI_MODE_CREATE_IMAGE_ACTION,
-                     .icon_type = omnibox::SuggestTemplateInfo::BANANA,
-                     .match_contents = image_gen_title,
-                     .annotation = image_gen_subtitle,
-                     .suggestion = image_gen_suggestion})});
-            return nullptr;
-          }));
+                               _, Eq(std::nullopt), _))
+      .WillOnce(WithArg<5>([&](base::OnceCallback<void(
+                                   RemoteSuggestionsServiceSimple::
+                                       ActionChipSuggestionsResult&&)>
+                                   callback) {
+        std::move(callback).Run(SearchSuggestionParser::SuggestResults{
+            CreateSuggestion(
+                {.group_id = omnibox::GROUP_AI_MODE_CONTEXTUAL_SEARCH_ACTION,
+                 .icon_type = omnibox::SuggestTemplateInfo::FAVICON,
+                 .match_contents = recent_tab_title,
+                 .annotation = recent_tab_subtitle,
+                 .suggestion = recent_tab_suggestion}),
+            CreateSuggestion(
+                {.group_id = omnibox::GROUP_AI_MODE_DEEP_SEARCH_ACTION,
+                 .icon_type =
+                     omnibox::SuggestTemplateInfo::GLOBE_WITH_SEARCH_LOOP,
+                 .match_contents = deep_search_title,
+                 .annotation = deep_search_subtitle,
+                 .suggestion = deep_search_suggestion,
+                 .preselected_tool = omnibox::ToolMode::TOOL_MODE_DEEP_SEARCH}),
+            CreateSuggestion(
+                {.group_id = omnibox::GROUP_AI_MODE_CREATE_IMAGE_ACTION,
+                 .icon_type = omnibox::SuggestTemplateInfo::BANANA,
+                 .match_contents = image_gen_title,
+                 .annotation = image_gen_subtitle,
+                 .suggestion = image_gen_suggestion,
+                 .preselected_tool = omnibox::ToolMode::TOOL_MODE_IMAGE_GEN})});
+        return nullptr;
+      }));
 
   base::test::ScopedFeatureList list;
   list.InitAndEnableFeatureWithParameters(
       ntp_features::kNtpNextFeatures,
-      {{ntp_features::kNtpNextShowStaticTextParam.name, "false"},
-       {ntp_features::kNtpNextSuggestionsFromNewSearchSuggestionsEndpointParam
-            .name,
-        "true"}});
+      {{ntp_features::kNtpNextShowStaticTextParam.name, "false"}});
 
   base::RunLoop run_loop;
   std::vector<ActionChipPtr> actual;
@@ -1061,29 +755,42 @@ TEST(ActionChipGeneratorTest, SteadyStateWithNewEndpoint) {
   TabInfoPtr tab_info = CreateTabInfo(&tab_fixture.mock_tab());
   ActionChipPtr chip0 = CreateActionChip(
       base::UTF16ToUTF8(recent_tab_suggestion),
-      SuggestTemplateInfo::New(IconType::kFavicon,
-                               CreateFormattedString(recent_tab_title),
-                               CreateFormattedString(recent_tab_subtitle)),
-      tab_info->Clone());
+      CreateSuggestTemplateInfo(IconType::kFavicon,
+                                CreateFormattedString(recent_tab_title),
+                                CreateFormattedString(recent_tab_subtitle)),
+      /*fusebox_action=*/nullptr, tab_info->Clone());
+
+  auto ds_fusebox_action = fusebox_action::mojom::FuseboxAction::New();
+  ds_fusebox_action->preselected_tool = omnibox::TOOL_MODE_DEEP_SEARCH;
   ActionChipPtr chip1 = CreateActionChip(
       base::UTF16ToUTF8(deep_search_suggestion),
-      SuggestTemplateInfo::New(IconType::kGlobeWithSearchLoop,
-                               CreateFormattedString(deep_search_title),
-                               CreateFormattedString(deep_search_subtitle)),
-      nullptr);
+      CreateSuggestTemplateInfo(IconType::kGlobeWithSearchLoop,
+                                CreateFormattedString(deep_search_title),
+                                CreateFormattedString(deep_search_subtitle)),
+      std::move(ds_fusebox_action), nullptr);
+
+  auto img_fusebox_action = fusebox_action::mojom::FuseboxAction::New();
+  img_fusebox_action->preselected_tool = omnibox::TOOL_MODE_IMAGE_GEN;
   ActionChipPtr chip2 = CreateActionChip(
       base::UTF16ToUTF8(image_gen_suggestion),
-      SuggestTemplateInfo::New(IconType::kBanana,
-                               CreateFormattedString(image_gen_title),
-                               CreateFormattedString(image_gen_subtitle)),
-      nullptr);
+      CreateSuggestTemplateInfo(IconType::kBanana,
+                                CreateFormattedString(image_gen_title),
+                                CreateFormattedString(image_gen_subtitle)),
+      std::move(img_fusebox_action), nullptr);
 
   EXPECT_THAT(actual, ElementsAre(Eq(std::cref(chip0)), Eq(std::cref(chip1)),
                                   Eq(std::cref(chip2))));
+  ASSERT_EQ(actual.size(), 3u);
+  ASSERT_TRUE(actual[1]->suggest_template_info->fusebox_action);
+  EXPECT_FALSE(
+      actual[1]->suggest_template_info->fusebox_action->searchbox_override);
   histogram_tester.ExpectUniqueSample("NewTabPage.ActionChips.RequestStatus",
                                       ActionChipsRequestStatus::kSuccess, 1);
   histogram_tester.ExpectUniqueSample("NewTabPage.ActionChips.SuggestionCount",
                                       3, 1);
+  histogram_tester.ExpectTotalCount("NewTabPage.ActionChips.RequestLatency", 1);
+  histogram_tester.ExpectTotalCount(
+      "NewTabPage.ActionChips.RequestLatency.Success", 1);
 }
 
 TEST(ActionChipGeneratorTest, SteadyStateWithNewEndpointAndNoTab) {
@@ -1102,8 +809,8 @@ TEST(ActionChipGeneratorTest, SteadyStateWithNewEndpointAndNoTab) {
       GetActionChipSuggestions(Eq(std::nullopt), Eq(std::nullopt),
                                ElementsAre(omnibox::TOOL_MODE_DEEP_SEARCH,
                                            omnibox::TOOL_MODE_IMAGE_GEN),
-                               Eq(std::nullopt), _))
-      .WillOnce(WithArg<4>(
+                               _, Eq(std::nullopt), _))
+      .WillOnce(WithArg<5>(
           [&](base::OnceCallback<void(RemoteSuggestionsServiceSimple::
                                           ActionChipSuggestionsResult&&)>
                   callback) {
@@ -1114,41 +821,47 @@ TEST(ActionChipGeneratorTest, SteadyStateWithNewEndpointAndNoTab) {
                          omnibox::SuggestTemplateInfo::GLOBE_WITH_SEARCH_LOOP,
                      .match_contents = deep_search_title,
                      .annotation = deep_search_subtitle,
-                     .suggestion = deep_search_suggestion}),
+                     .suggestion = deep_search_suggestion,
+                     .preselected_tool =
+                         omnibox::ToolMode::TOOL_MODE_DEEP_SEARCH}),
                 CreateSuggestion(
                     {.group_id = omnibox::GROUP_AI_MODE_CREATE_IMAGE_ACTION,
                      .icon_type = omnibox::SuggestTemplateInfo::BANANA,
                      .match_contents = image_gen_title,
                      .annotation = image_gen_subtitle,
-                     .suggestion = image_gen_suggestion})});
+                     .suggestion = image_gen_suggestion,
+                     .preselected_tool =
+                         omnibox::ToolMode::TOOL_MODE_IMAGE_GEN})});
             return nullptr;
           }));
 
   base::test::ScopedFeatureList list;
   list.InitAndEnableFeatureWithParameters(
       ntp_features::kNtpNextFeatures,
-      {{ntp_features::kNtpNextShowStaticTextParam.name, "false"},
-       {ntp_features::kNtpNextSuggestionsFromNewSearchSuggestionsEndpointParam
-            .name,
-        "true"}});
+      {{ntp_features::kNtpNextShowStaticTextParam.name, "false"}});
 
   base::RunLoop run_loop;
   std::vector<ActionChipPtr> actual;
   generator_fixture.GenerateActionChips(std::nullopt, run_loop, actual);
   run_loop.Run();
 
+  auto ds_fusebox_action = fusebox_action::mojom::FuseboxAction::New();
+  ds_fusebox_action->preselected_tool = omnibox::TOOL_MODE_DEEP_SEARCH;
   ActionChipPtr chip0 = CreateActionChip(
       base::UTF16ToUTF8(deep_search_suggestion),
-      SuggestTemplateInfo::New(IconType::kGlobeWithSearchLoop,
-                               CreateFormattedString(deep_search_title),
-                               CreateFormattedString(deep_search_subtitle)),
-      nullptr);
+      CreateSuggestTemplateInfo(IconType::kGlobeWithSearchLoop,
+                                CreateFormattedString(deep_search_title),
+                                CreateFormattedString(deep_search_subtitle)),
+      std::move(ds_fusebox_action), nullptr);
+
+  auto img_fusebox_action = fusebox_action::mojom::FuseboxAction::New();
+  img_fusebox_action->preselected_tool = omnibox::TOOL_MODE_IMAGE_GEN;
   ActionChipPtr chip1 = CreateActionChip(
       base::UTF16ToUTF8(image_gen_suggestion),
-      SuggestTemplateInfo::New(IconType::kBanana,
-                               CreateFormattedString(image_gen_title),
-                               CreateFormattedString(image_gen_subtitle)),
-      nullptr);
+      CreateSuggestTemplateInfo(IconType::kBanana,
+                                CreateFormattedString(image_gen_title),
+                                CreateFormattedString(image_gen_subtitle)),
+      std::move(img_fusebox_action), nullptr);
 
   std::vector<Matcher<const ActionChipPtr&>> expected;
   expected.push_back(Eq(std::cref(chip0)));
@@ -1165,9 +878,10 @@ TEST(ActionChipGeneratorTest, NewEndpointFailureFallsBackToStaticChips) {
   TabFixture tab_fixture(page_url, page_title);
   GeneratorFixture generator_fixture;
 
-  EXPECT_CALL(generator_fixture.mock_service(),
-              GetActionChipSuggestions(Eq(page_title), Eq(page_url), _, _, _))
-      .WillOnce(WithArg<4>(
+  EXPECT_CALL(
+      generator_fixture.mock_service(),
+      GetActionChipSuggestions(Eq(page_title), Eq(page_url), _, _, _, _))
+      .WillOnce(WithArg<5>(
           [](base::OnceCallback<void(
                  RemoteSuggestionsServiceSimple::ActionChipSuggestionsResult&&)>
                  callback) {
@@ -1180,10 +894,7 @@ TEST(ActionChipGeneratorTest, NewEndpointFailureFallsBackToStaticChips) {
   base::test::ScopedFeatureList list;
   list.InitAndEnableFeatureWithParameters(
       ntp_features::kNtpNextFeatures,
-      {{ntp_features::kNtpNextShowStaticTextParam.name, "false"},
-       {ntp_features::kNtpNextSuggestionsFromNewSearchSuggestionsEndpointParam
-            .name,
-        "true"}});
+      {{ntp_features::kNtpNextShowStaticTextParam.name, "false"}});
 
   base::RunLoop run_loop;
   std::vector<ActionChipPtr> actual;
@@ -1191,11 +902,8 @@ TEST(ActionChipGeneratorTest, NewEndpointFailureFallsBackToStaticChips) {
                                         actual);
   run_loop.Run();
 
-  ActionChipPtr most_recent_tab_chip =
-      CreateStaticRecentTabChip(CreateTabInfo(&tab_fixture.mock_tab()));
   EXPECT_THAT(actual,
-              ElementsAre(Eq(std::cref(most_recent_tab_chip)),
-                          Eq(std::cref(GetStaticDeepSearchChip())),
+              ElementsAre(Eq(std::cref(GetStaticStarterChip())),
                           Eq(std::cref(GetStaticImageGenerationChip()))));
 
   histogram_tester.ExpectUniqueSample("NewTabPage.ActionChips.RequestStatus",
@@ -1204,6 +912,56 @@ TEST(ActionChipGeneratorTest, NewEndpointFailureFallsBackToStaticChips) {
   histogram_tester.ExpectUniqueSample(
       "NewTabPage.ActionChips.RequestStatus.NetworkError",
       std::abs(net::ERR_TIMED_OUT), 1);
+  histogram_tester.ExpectTotalCount("NewTabPage.ActionChips.RequestLatency", 1);
+  histogram_tester.ExpectTotalCount(
+      "NewTabPage.ActionChips.RequestLatency.NetworkError", 1);
+}
+
+TEST(ActionChipGeneratorTest,
+     NewEndpointFailureFallsBackToStaticChipsWithCanvasChip) {
+  const GURL page_url("https://www.google.com/");
+  const std::u16string page_title(u"Google");
+
+  EnvironmentFixture env;
+  TabFixture tab_fixture(page_url, page_title);
+  GeneratorFixture generator_fixture;
+
+  EXPECT_CALL(generator_fixture.mock_aim_eligibility_service(),
+              IsCreateImagesEligible())
+      .WillRepeatedly(Return(true));
+  EXPECT_CALL(generator_fixture.mock_aim_eligibility_service(),
+              IsCanvasEligible())
+      .WillRepeatedly(Return(true));
+
+  EXPECT_CALL(
+      generator_fixture.mock_service(),
+      GetActionChipSuggestions(Eq(page_title), Eq(page_url), _, _, _, _))
+      .WillOnce(WithArg<5>(
+          [](base::OnceCallback<void(
+                 RemoteSuggestionsServiceSimple::ActionChipSuggestionsResult&&)>
+                 callback) {
+            std::move(callback).Run(
+                base::unexpected(RemoteSuggestionsServiceSimple::NetworkError{
+                    .net_error = net::ERR_TIMED_OUT}));
+            return nullptr;
+          }));
+
+  base::test::ScopedFeatureList list;
+  list.InitWithFeaturesAndParameters(
+      {{ntp_features::kNtpNextFeatures,
+        {{ntp_features::kNtpNextShowStaticTextParam.name, "false"}}},
+       {ntp_features::kNtpNextCanvasChip, {}}},
+      /*disabled_features=*/{});
+
+  base::RunLoop run_loop;
+  std::vector<ActionChipPtr> actual;
+  generator_fixture.GenerateActionChips(&tab_fixture.mock_tab(), run_loop,
+                                        actual);
+  run_loop.Run();
+
+  EXPECT_THAT(actual, ElementsAre(Eq(std::cref(GetStaticStarterChip())),
+                                  Eq(std::cref(GetStaticImageGenerationChip())),
+                                  Eq(std::cref(GetStaticCanvasChip()))));
 }
 
 TEST(ActionChipGeneratorTest, NewEndpointOptOutReturnsEndpointChips) {
@@ -1213,6 +971,9 @@ TEST(ActionChipGeneratorTest, NewEndpointOptOutReturnsEndpointChips) {
   TabFixture tab_fixture(page_url, page_title);
   GeneratorFixture generator_fixture;
 
+  const std::string conversation_starter_title = "Do more with AI Mode";
+  const std::string conversation_starter_subtitle = "Create, plan, summarize";
+  const std::string conversation_starter_suggestion = "";
   const std::string deep_search_title = "Research a topic";
   const std::string deep_search_subtitle = "Subtitle for deep search";
   const std::string deep_search_suggestion = "Interior design courses";
@@ -1226,36 +987,47 @@ TEST(ActionChipGeneratorTest, NewEndpointOptOutReturnsEndpointChips) {
 
   // Should call remote service with nullopt title and URL.
   EXPECT_CALL(generator_fixture.mock_service(),
-              GetActionChipSuggestions(Eq(std::nullopt), Eq(std::nullopt), _,
+              GetActionChipSuggestions(Eq(std::nullopt), Eq(std::nullopt), _, _,
                                        Eq(std::nullopt), _))
-      .WillOnce(WithArg<4>(
+      .WillOnce(WithArg<5>(
           [&](base::OnceCallback<void(RemoteSuggestionsServiceSimple::
                                           ActionChipSuggestionsResult&&)>
                   callback) {
             std::move(callback).Run(SearchSuggestionParser::SuggestResults{
+                CreateSuggestion(
+                    {.group_id = omnibox::GROUP_STEADY_STATE_ACTION,
+                     .icon_type =
+                         omnibox::SuggestTemplateInfo::SEARCH_LOOP_WITH_SPARKLE,
+                     .match_contents = conversation_starter_title,
+                     .annotation = conversation_starter_subtitle,
+                     .suggestion =
+                         base::UTF8ToUTF16(conversation_starter_suggestion),
+                     .preferred_inventory = omnibox::SuggestInventory::
+                         SUGGEST_INVENTORY_AIM_CONVERSATION_STARTERS}),
                 CreateSuggestion(
                     {.group_id = omnibox::GROUP_AI_MODE_DEEP_SEARCH_ACTION,
                      .icon_type =
                          omnibox::SuggestTemplateInfo::GLOBE_WITH_SEARCH_LOOP,
                      .match_contents = deep_search_title,
                      .annotation = deep_search_subtitle,
-                     .suggestion = base::UTF8ToUTF16(deep_search_suggestion)}),
+                     .suggestion = base::UTF8ToUTF16(deep_search_suggestion),
+                     .preselected_tool =
+                         omnibox::ToolMode::TOOL_MODE_DEEP_SEARCH}),
                 CreateSuggestion(
                     {.group_id = omnibox::GROUP_AI_MODE_CREATE_IMAGE_ACTION,
                      .icon_type = omnibox::SuggestTemplateInfo::BANANA,
                      .match_contents = image_gen_title,
                      .annotation = image_gen_subtitle,
-                     .suggestion = base::UTF8ToUTF16(image_gen_suggestion)})});
+                     .suggestion = base::UTF8ToUTF16(image_gen_suggestion),
+                     .preselected_tool =
+                         omnibox::ToolMode::TOOL_MODE_IMAGE_GEN})});
             return nullptr;
           }));
 
   base::test::ScopedFeatureList list;
   list.InitAndEnableFeatureWithParameters(
       ntp_features::kNtpNextFeatures,
-      {{ntp_features::kNtpNextShowStaticTextParam.name, "false"},
-       {ntp_features::kNtpNextSuggestionsFromNewSearchSuggestionsEndpointParam
-            .name,
-        "true"}});
+      {{ntp_features::kNtpNextShowStaticTextParam.name, "false"}});
 
   base::RunLoop run_loop;
   std::vector<ActionChipPtr> actual;
@@ -1264,19 +1036,36 @@ TEST(ActionChipGeneratorTest, NewEndpointOptOutReturnsEndpointChips) {
   run_loop.Run();
 
   // Expect endpoint chips.
+  auto starter_fusebox_action = fusebox_action::mojom::FuseboxAction::New();
+  starter_fusebox_action->preferred_inventory =
+      omnibox::SUGGEST_INVENTORY_AIM_CONVERSATION_STARTERS;
   ActionChipPtr chip0 = CreateActionChip(
-      deep_search_suggestion,
-      SuggestTemplateInfo::New(IconType::kGlobeWithSearchLoop,
-                               CreateFormattedString(deep_search_title),
-                               CreateFormattedString(deep_search_subtitle)),
-      nullptr);
+      conversation_starter_suggestion,
+      CreateSuggestTemplateInfo(
+          IconType::kSearchLoopWithSparkle,
+          CreateFormattedString(conversation_starter_title),
+          CreateFormattedString(conversation_starter_subtitle)),
+      std::move(starter_fusebox_action), nullptr);
+
+  auto ds_fusebox_action = fusebox_action::mojom::FuseboxAction::New();
+  ds_fusebox_action->preselected_tool = omnibox::TOOL_MODE_DEEP_SEARCH;
   ActionChipPtr chip1 = CreateActionChip(
+      deep_search_suggestion,
+      CreateSuggestTemplateInfo(IconType::kGlobeWithSearchLoop,
+                                CreateFormattedString(deep_search_title),
+                                CreateFormattedString(deep_search_subtitle)),
+      std::move(ds_fusebox_action), nullptr);
+
+  auto img_fusebox_action = fusebox_action::mojom::FuseboxAction::New();
+  img_fusebox_action->preselected_tool = omnibox::TOOL_MODE_IMAGE_GEN;
+  ActionChipPtr chip2 = CreateActionChip(
       image_gen_suggestion,
-      SuggestTemplateInfo::New(IconType::kBanana,
-                               CreateFormattedString(image_gen_title),
-                               CreateFormattedString(image_gen_subtitle)),
-      nullptr);
-  EXPECT_THAT(actual, ElementsAre(Eq(std::cref(chip0)), Eq(std::cref(chip1))));
+      CreateSuggestTemplateInfo(IconType::kBanana,
+                                CreateFormattedString(image_gen_title),
+                                CreateFormattedString(image_gen_subtitle)),
+      std::move(img_fusebox_action), nullptr);
+  EXPECT_THAT(actual, ElementsAre(Eq(std::cref(chip0)), Eq(std::cref(chip1)),
+                                  Eq(std::cref(chip2))));
 }
 
 TEST(ActionChipGeneratorTest, NewEndpointOptOutFallsBackToStaticOnFailure) {
@@ -1292,9 +1081,9 @@ TEST(ActionChipGeneratorTest, NewEndpointOptOutFallsBackToStaticOnFailure) {
 
   // Should call remote service with nullopt title and URL, and fail.
   EXPECT_CALL(generator_fixture.mock_service(),
-              GetActionChipSuggestions(Eq(std::nullopt), Eq(std::nullopt), _,
+              GetActionChipSuggestions(Eq(std::nullopt), Eq(std::nullopt), _, _,
                                        Eq(std::nullopt), _))
-      .WillOnce(WithArg<4>(
+      .WillOnce(WithArg<5>(
           [](base::OnceCallback<void(
                  RemoteSuggestionsServiceSimple::ActionChipSuggestionsResult&&)>
                  callback) {
@@ -1307,11 +1096,7 @@ TEST(ActionChipGeneratorTest, NewEndpointOptOutFallsBackToStaticOnFailure) {
   base::test::ScopedFeatureList list;
   list.InitAndEnableFeatureWithParameters(
       ntp_features::kNtpNextFeatures,
-      {{ntp_features::kNtpNextShowStaticTextParam.name, "false"},
-       {ntp_features::kNtpNextSuggestionsFromNewSearchSuggestionsEndpointParam
-            .name,
-        "true"},
-       {ntp_features::kNtpNextEnableCanvasChipParam.name, "true"}});
+      {{ntp_features::kNtpNextShowStaticTextParam.name, "false"}});
 
   base::RunLoop run_loop;
   std::vector<ActionChipPtr> actual;
@@ -1320,12 +1105,13 @@ TEST(ActionChipGeneratorTest, NewEndpointOptOutFallsBackToStaticOnFailure) {
   run_loop.Run();
 
   // Expect static chips (without recent tab chip because opted out).
-  EXPECT_THAT(actual, ElementsAre(Eq(std::cref(GetStaticImageGenerationChip())),
-                                  Eq(std::cref(GetStaticCanvasChip())),
-                                  Eq(std::cref(GetStaticDeepSearchChip()))));
+  EXPECT_THAT(actual,
+              ElementsAre(Eq(std::cref(GetStaticStarterChip())),
+                          Eq(std::cref(GetStaticImageGenerationChip()))));
 }
 
-TEST(ActionChipGeneratorTest, NewEndpointEmptyResponseReturnsEmptyChips) {
+std::vector<ActionChipPtr> GenerateActionChipsForEmptyRemoteResponse(
+    const std::vector<base::test::FeatureRefAndParams>& enabled_features = {}) {
   EnvironmentFixture env;
   base::HistogramTester histogram_tester;
   const GURL page_url("https://www.google.com/");
@@ -1333,9 +1119,10 @@ TEST(ActionChipGeneratorTest, NewEndpointEmptyResponseReturnsEmptyChips) {
   TabFixture tab_fixture(page_url, page_title);
   GeneratorFixture generator_fixture;
 
-  EXPECT_CALL(generator_fixture.mock_service(),
-              GetActionChipSuggestions(Eq(page_title), Eq(page_url), _, _, _))
-      .WillOnce(WithArg<4>(
+  EXPECT_CALL(
+      generator_fixture.mock_service(),
+      GetActionChipSuggestions(Eq(page_title), Eq(page_url), _, _, _, _))
+      .WillOnce(WithArg<5>(
           [](base::OnceCallback<void(
                  RemoteSuggestionsServiceSimple::ActionChipSuggestionsResult&&)>
                  callback) {
@@ -1343,13 +1130,16 @@ TEST(ActionChipGeneratorTest, NewEndpointEmptyResponseReturnsEmptyChips) {
             return nullptr;
           }));
 
-  base::test::ScopedFeatureList list;
-  list.InitAndEnableFeatureWithParameters(
-      ntp_features::kNtpNextFeatures,
-      {{ntp_features::kNtpNextShowStaticTextParam.name, "false"},
-       {ntp_features::kNtpNextSuggestionsFromNewSearchSuggestionsEndpointParam
-            .name,
-        "true"}});
+  std::vector<base::test::FeatureRefAndParams> features_to_enable = {
+      {ntp_features::kNtpNextFeatures,
+       {{ntp_features::kNtpNextShowStaticTextParam.name, "false"}}}};
+  for (const auto& feature : enabled_features) {
+    features_to_enable.push_back(feature);
+  }
+
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitWithFeaturesAndParameters(features_to_enable,
+                                             /*disabled_features=*/{});
 
   base::RunLoop run_loop;
   std::vector<ActionChipPtr> actual;
@@ -1357,11 +1147,26 @@ TEST(ActionChipGeneratorTest, NewEndpointEmptyResponseReturnsEmptyChips) {
                                         actual);
   run_loop.Run();
 
-  EXPECT_TRUE(actual.empty());
   histogram_tester.ExpectUniqueSample("NewTabPage.ActionChips.RequestStatus",
                                       ActionChipsRequestStatus::kSuccess, 1);
   histogram_tester.ExpectUniqueSample("NewTabPage.ActionChips.SuggestionCount",
                                       0, 1);
+  return actual;
+}
+
+TEST(ActionChipGeneratorTest, NewEndpointEmptyResponseFallsBackToStaticChips) {
+  // Old generators (default): Deep Search, Create Images.
+  EXPECT_THAT(GenerateActionChipsForEmptyRemoteResponse(),
+              ElementsAre(Eq(std::cref(GetStaticStarterChip())),
+                          Eq(std::cref(GetStaticImageGenerationChip()))));
+}
+
+TEST(ActionChipGeneratorTest,
+     NewEndpointEmptyResponseFallsBackToStaticChipsWithScaledChips) {
+  // New generators (scaled chips enabled): Brainstorm, Learn, Write.
+  EXPECT_THAT(GenerateActionChipsForEmptyRemoteResponse(
+                  {{ntp_features::kNtpScaledActionChips, {}}}),
+              ElementsAre(BrainstormChip(), LearnChip(), WriteChip()));
 }
 
 TEST(ActionChipGeneratorTest, NewEndpointParseErrorFallsBackToStaticChips) {
@@ -1372,9 +1177,10 @@ TEST(ActionChipGeneratorTest, NewEndpointParseErrorFallsBackToStaticChips) {
   TabFixture tab_fixture(page_url, page_title);
   GeneratorFixture generator_fixture;
 
-  EXPECT_CALL(generator_fixture.mock_service(),
-              GetActionChipSuggestions(Eq(page_title), Eq(page_url), _, _, _))
-      .WillOnce(WithArg<4>(
+  EXPECT_CALL(
+      generator_fixture.mock_service(),
+      GetActionChipSuggestions(Eq(page_title), Eq(page_url), _, _, _, _))
+      .WillOnce(WithArg<5>(
           [](base::OnceCallback<void(
                  RemoteSuggestionsServiceSimple::ActionChipSuggestionsResult&&)>
                  callback) {
@@ -1388,11 +1194,7 @@ TEST(ActionChipGeneratorTest, NewEndpointParseErrorFallsBackToStaticChips) {
   base::test::ScopedFeatureList list;
   list.InitAndEnableFeatureWithParameters(
       ntp_features::kNtpNextFeatures,
-      {{ntp_features::kNtpNextShowStaticTextParam.name, "false"},
-       {ntp_features::kNtpNextSuggestionsFromNewSearchSuggestionsEndpointParam
-            .name,
-        "true"},
-       {ntp_features::kNtpNextEnableCanvasChipParam.name, "true"}});
+      {{ntp_features::kNtpNextShowStaticTextParam.name, "false"}});
 
   base::RunLoop run_loop;
   std::vector<ActionChipPtr> actual;
@@ -1400,11 +1202,9 @@ TEST(ActionChipGeneratorTest, NewEndpointParseErrorFallsBackToStaticChips) {
                                         actual);
   run_loop.Run();
 
-  ActionChipPtr most_recent_tab_chip =
-      CreateStaticRecentTabChip(CreateTabInfo(&tab_fixture.mock_tab()));
-  EXPECT_THAT(actual, ElementsAre(Eq(std::cref(most_recent_tab_chip)),
-                                  Eq(std::cref(GetStaticImageGenerationChip())),
-                                  Eq(std::cref(GetStaticCanvasChip()))));
+  EXPECT_THAT(actual,
+              ElementsAre(Eq(std::cref(GetStaticStarterChip())),
+                          Eq(std::cref(GetStaticImageGenerationChip()))));
 
   histogram_tester.ExpectUniqueSample("NewTabPage.ActionChips.RequestStatus",
                                       ActionChipsRequestStatus::kParseError, 1);
@@ -1427,9 +1227,9 @@ TEST(ActionChipGeneratorTest, NewEndpointPartialEligibilityPassesCorrectTools) {
       generator_fixture.mock_service(),
       GetActionChipSuggestions(Eq(page_title), Eq(page_url),
                                // Expect ONLY Deep Search tool mode.
-                               ElementsAre(omnibox::TOOL_MODE_DEEP_SEARCH),
+                               ElementsAre(omnibox::TOOL_MODE_DEEP_SEARCH), _,
                                Eq(std::nullopt), _))
-      .WillOnce(WithArg<4>(
+      .WillOnce(WithArg<5>(
           [](base::OnceCallback<void(
                  RemoteSuggestionsServiceSimple::ActionChipSuggestionsResult&&)>
                  callback) {
@@ -1440,10 +1240,7 @@ TEST(ActionChipGeneratorTest, NewEndpointPartialEligibilityPassesCorrectTools) {
   base::test::ScopedFeatureList list;
   list.InitAndEnableFeatureWithParameters(
       ntp_features::kNtpNextFeatures,
-      {{ntp_features::kNtpNextShowStaticTextParam.name, "false"},
-       {ntp_features::kNtpNextSuggestionsFromNewSearchSuggestionsEndpointParam
-            .name,
-        "true"}});
+      {{ntp_features::kNtpNextShowStaticTextParam.name, "false"}});
 
   base::RunLoop run_loop;
   std::vector<ActionChipPtr> actual;
@@ -1459,9 +1256,10 @@ TEST(ActionChipGeneratorTest, NewEndpointFiltersInvalidSuggestions) {
   TabFixture tab_fixture(page_url, page_title);
   GeneratorFixture generator_fixture;
 
-  EXPECT_CALL(generator_fixture.mock_service(),
-              GetActionChipSuggestions(Eq(page_title), Eq(page_url), _, _, _))
-      .WillOnce(WithArg<4>([&](base::OnceCallback<void(
+  EXPECT_CALL(
+      generator_fixture.mock_service(),
+      GetActionChipSuggestions(Eq(page_title), Eq(page_url), _, _, _, _))
+      .WillOnce(WithArg<5>([&](base::OnceCallback<void(
                                    RemoteSuggestionsServiceSimple::
                                        ActionChipSuggestionsResult&&)>
                                    callback) {
@@ -1512,10 +1310,7 @@ TEST(ActionChipGeneratorTest, NewEndpointFiltersInvalidSuggestions) {
   base::test::ScopedFeatureList list;
   list.InitAndEnableFeatureWithParameters(
       ntp_features::kNtpNextFeatures,
-      {{ntp_features::kNtpNextShowStaticTextParam.name, "false"},
-       {ntp_features::kNtpNextSuggestionsFromNewSearchSuggestionsEndpointParam
-            .name,
-        "true"}});
+      {{ntp_features::kNtpNextShowStaticTextParam.name, "false"}});
 
   base::RunLoop run_loop;
   std::vector<ActionChipPtr> actual;
@@ -1524,12 +1319,11 @@ TEST(ActionChipGeneratorTest, NewEndpointFiltersInvalidSuggestions) {
   run_loop.Run();
 
   ActionChipPtr valid_chip = ActionChip::New();
-  valid_chip->suggest_template_info = SuggestTemplateInfo::New();
-  valid_chip->suggest_template_info->type_icon = IconType::kGlobeWithSearchLoop;
-  valid_chip->suggest_template_info->primary_text =
-      CreateFormattedString("Valid Title", "Primary A11y Text");
-  valid_chip->suggest_template_info->secondary_text =
-      CreateFormattedString("Valid Annotation", "Secondary A11y Text");
+  valid_chip->suggest_template_info = CreateSuggestTemplateInfo(
+      IconType::kGlobeWithSearchLoop,
+      CreateFormattedString("Valid Title", "Primary A11y Text"),
+      CreateFormattedString("Valid Annotation", "Secondary A11y Text"));
+  valid_chip->suggest_template_info->fusebox_action = nullptr;
 
   // Expect only the valid chip.
   EXPECT_THAT(actual, ElementsAre(Eq(std::cref(valid_chip))));
@@ -1549,11 +1343,7 @@ TEST(ActionChipGeneratorTest, StaticChipsParamTakesPrecedenceOverNewEndpoint) {
   base::test::ScopedFeatureList list;
   list.InitAndEnableFeatureWithParameters(
       ntp_features::kNtpNextFeatures,
-      {{ntp_features::kNtpNextShowStaticTextParam.name, "false"},
-       {ntp_features::kNtpNextSuggestionsFromNewSearchSuggestionsEndpointParam
-            .name,
-        "false"},
-       {ntp_features::kNtpNextEnableCanvasChipParam.name, "true"}});
+      {{ntp_features::kNtpNextShowStaticTextParam.name, "true"}});
 
   base::RunLoop run_loop;
   std::vector<ActionChipPtr> actual;
@@ -1562,11 +1352,9 @@ TEST(ActionChipGeneratorTest, StaticChipsParamTakesPrecedenceOverNewEndpoint) {
   run_loop.Run();
 
   // Expect static chips.
-  ActionChipPtr most_recent_tab_chip =
-      CreateStaticRecentTabChip(CreateTabInfo(&tab_fixture.mock_tab()));
-  EXPECT_THAT(actual, ElementsAre(Eq(std::cref(most_recent_tab_chip)),
-                                  Eq(std::cref(GetStaticImageGenerationChip())),
-                                  Eq(std::cref(GetStaticCanvasChip()))));
+  EXPECT_THAT(actual,
+              ElementsAre(Eq(std::cref(GetStaticStarterChip())),
+                          Eq(std::cref(GetStaticImageGenerationChip()))));
 }
 
 TEST(ActionChipGeneratorTest,
@@ -1578,13 +1366,11 @@ TEST(ActionChipGeneratorTest,
   GeneratorFixture generator_fixture;
 
   base::test::ScopedFeatureList list;
-  list.InitAndEnableFeatureWithParameters(
-      ntp_features::kNtpNextFeatures,
-      {{ntp_features::kNtpNextSuggestionsFromNewSearchSuggestionsEndpointParam
-            .name,
-        "false"},
-       {ntp_features::kNtpNextEnableCanvasChipParam.name, "false"},
-       {ntp_features::kNtpNextShowStaticRecentTabChipParam.name, "false"}});
+  list.InitWithFeaturesAndParameters(
+      {{ntp_features::kNtpNextFeatures,
+        {{ntp_features::kNtpNextShowStaticTextParam.name, "true"},
+         {ntp_features::kNtpNextShowStaticRecentTabChipParam.name, "false"}}}},
+      {ntp_features::kNtpNextCanvasChip});
 
   base::RunLoop run_loop;
   std::vector<ActionChipPtr> actual;
@@ -1593,8 +1379,236 @@ TEST(ActionChipGeneratorTest,
   run_loop.Run();
 
   EXPECT_THAT(actual,
-              ElementsAre(Eq(std::cref(GetStaticDeepSearchChip())),
+              ElementsAre(Eq(std::cref(GetStaticStarterChip())),
                           Eq(std::cref(GetStaticImageGenerationChip()))));
 }
 
+TEST(ActionChipGeneratorTest, GenerateDynamicChipsWithSmallActionChipsEnabled) {
+  EnvironmentFixture env;
+  GeneratorFixture generator_fixture;
+
+  // Create mock response of 7 chips.
+  EXPECT_CALL(
+      generator_fixture.mock_service(),
+      GetActionChipSuggestions(Eq(std::nullopt), Eq(std::nullopt), _, _, _, _))
+      .WillOnce(WithArg<5>(
+          [&](base::OnceCallback<void(RemoteSuggestionsServiceSimple::
+                                          ActionChipSuggestionsResult&&)>
+                  callback) {
+            SearchSuggestionParser::SuggestResults suggestions;
+            for (int i = 1; i <= 7; ++i) {
+              suggestions.push_back(CreateSuggestion({
+                  .group_id = omnibox::GROUP_AI_MODE_CREATE_IMAGE_ACTION,
+                  .icon_type = omnibox::SuggestTemplateInfo::BANANA,
+                  .match_contents = base::StringPrintf("small chip %d", i),
+                  .annotation = "",
+                  .suggestion =
+                      base::ASCIIToUTF16(base::StringPrintf("Query %d", i)),
+                  .preselected_tool = omnibox::ToolMode::TOOL_MODE_IMAGE_GEN,
+              }));
+            }
+            std::move(callback).Run(std::move(suggestions));
+            return nullptr;
+          }));
+
+  base::test::ScopedFeatureList list;
+  list.InitWithFeaturesAndParameters(
+      {{ntp_features::kNtpNextFeatures,
+        {{ntp_features::kNtpNextShowStaticTextParam.name, "false"}}},
+       {ntp_features::kNtpScaledActionChipsSmall, {}}},
+      {});
+
+  base::RunLoop run_loop;
+  std::vector<ActionChipPtr> actual;
+  generator_fixture.GenerateActionChips(std::nullopt, run_loop, actual);
+  run_loop.Run();
+
+  // Capped at 6 by default kNtpMaxSmallChips limit.
+  EXPECT_EQ(actual.size(), 6u);
+}
+
+TEST(ActionChipGeneratorTest, ParsesAimActionCorrectly) {
+  EnvironmentFixture env;
+  const GURL page_url("https://www.google.com/");
+  const std::u16string page_title(u"Some Title");
+  TabFixture tab_fixture(page_url, page_title);
+  GeneratorFixture generator_fixture;
+
+  EXPECT_CALL(
+      generator_fixture.mock_service(),
+      GetActionChipSuggestions(Eq(page_title), Eq(page_url), _, _, _, _))
+      .WillOnce(WithArg<5>(
+          [&](base::OnceCallback<void(RemoteSuggestionsServiceSimple::
+                                          ActionChipSuggestionsResult&&)>
+                  callback) {
+            std::move(callback).Run(
+                SearchSuggestionParser::SuggestResults{CreateSuggestion(
+                    {.group_id =
+                         omnibox::GROUP_AI_MODE_CONTEXTUAL_SEARCH_ACTION,
+                     .icon_type = omnibox::SuggestTemplateInfo::FAVICON,
+                     .match_contents = "aim action",
+                     .annotation = "aim action subtitle",
+                     .suggestion = u"aim action suggestion",
+                     .query_action_override = omnibox::
+                         SuggestTemplateInfo_FuseboxAction::QUERY_ACTION_PASTE,
+                     .searchbox_override =
+                         omnibox::SuggestTemplateInfo_FuseboxAction::
+                             SEARCHBOX_OVERRIDE_COMPOSEBOX})});
+            return nullptr;
+          }));
+
+  base::test::ScopedFeatureList list;
+  list.InitAndEnableFeatureWithParameters(
+      ntp_features::kNtpNextFeatures,
+      {{ntp_features::kNtpNextShowStaticTextParam.name, "false"}});
+
+  base::RunLoop run_loop;
+  std::vector<ActionChipPtr> actual;
+  generator_fixture.GenerateActionChips(&tab_fixture.mock_tab(), run_loop,
+                                        actual);
+  run_loop.Run();
+
+  ASSERT_EQ(actual.size(), 1u);
+  ASSERT_TRUE(actual[0]->suggest_template_info);
+  ASSERT_TRUE(actual[0]->suggest_template_info->fusebox_action);
+  EXPECT_EQ(
+      actual[0]->suggest_template_info->fusebox_action->query_action_override,
+      fusebox_action::mojom::QueryActionOverride::kPaste);
+  EXPECT_EQ(
+      actual[0]->suggest_template_info->fusebox_action->searchbox_override,
+      fusebox_action::mojom::SearchboxOverride::kComposebox);
+}
+
+TEST(ActionChipGeneratorTest, NewEndpointMissingSecondaryTextIsNull) {
+  EnvironmentFixture env;
+  GeneratorFixture generator_fixture;
+
+  EXPECT_CALL(
+      generator_fixture.mock_service(),
+      GetActionChipSuggestions(Eq(std::nullopt), Eq(std::nullopt), _, _, _, _))
+      .WillOnce(WithArg<5>(
+          [&](base::OnceCallback<void(RemoteSuggestionsServiceSimple::
+                                          ActionChipSuggestionsResult&&)>
+                  callback) {
+            SearchSuggestionParser::SuggestResult suggestion =
+                CreateSuggestion({.match_contents = "Deep Search"});
+            suggestion.set_suggestion_group_id(
+                omnibox::GROUP_AI_MODE_DEEP_SEARCH_ACTION);
+            // The template has no secondary text.
+            omnibox::SuggestTemplateInfo suggest_template_info;
+            suggest_template_info.set_type_icon(
+                omnibox::SuggestTemplateInfo::GLOBE_WITH_SEARCH_LOOP);
+            suggest_template_info.mutable_primary_text()->set_text(
+                "Deep Search");
+            suggestion.SetSuggestTemplateInfo(suggest_template_info);
+            SearchSuggestionParser::SuggestResults results;
+            results.push_back(std::move(suggestion));
+            std::move(callback).Run(std::move(results));
+            return nullptr;
+          }));
+
+  base::test::ScopedFeatureList list;
+  list.InitAndEnableFeatureWithParameters(
+      ntp_features::kNtpNextFeatures,
+      {{ntp_features::kNtpNextShowStaticTextParam.name, "false"}});
+
+  base::RunLoop run_loop;
+  std::vector<ActionChipPtr> actual;
+  generator_fixture.GenerateActionChips(std::nullopt, run_loop, actual);
+  run_loop.Run();
+
+  // The missing secondary text stays null.
+  ASSERT_EQ(actual.size(), 1u);
+  ASSERT_TRUE(actual[0]->suggest_template_info);
+  EXPECT_FALSE(actual[0]->suggest_template_info->secondary_text);
+}
+
+TEST(ActionChipGeneratorTest, NewEndpointEmptySecondaryTextIsNull) {
+  EnvironmentFixture env;
+  GeneratorFixture generator_fixture;
+
+  EXPECT_CALL(
+      generator_fixture.mock_service(),
+      GetActionChipSuggestions(Eq(std::nullopt), Eq(std::nullopt), _, _, _, _))
+      .WillOnce(WithArg<5>(
+          [&](base::OnceCallback<void(RemoteSuggestionsServiceSimple::
+                                          ActionChipSuggestionsResult&&)>
+                  callback) {
+            SearchSuggestionParser::SuggestResult suggestion =
+                CreateSuggestion({.match_contents = "Deep Search"});
+            suggestion.set_suggestion_group_id(
+                omnibox::GROUP_AI_MODE_DEEP_SEARCH_ACTION);
+            // The template has a secondary text with no text and no a11y text.
+            omnibox::SuggestTemplateInfo suggest_template_info;
+            suggest_template_info.set_type_icon(
+                omnibox::SuggestTemplateInfo::GLOBE_WITH_SEARCH_LOOP);
+            suggest_template_info.mutable_primary_text()->set_text(
+                "Deep Search");
+            suggest_template_info.mutable_secondary_text()->set_text("");
+            suggestion.SetSuggestTemplateInfo(suggest_template_info);
+            SearchSuggestionParser::SuggestResults results;
+            results.push_back(std::move(suggestion));
+            std::move(callback).Run(std::move(results));
+            return nullptr;
+          }));
+
+  base::test::ScopedFeatureList list;
+  list.InitAndEnableFeatureWithParameters(
+      ntp_features::kNtpNextFeatures,
+      {{ntp_features::kNtpNextShowStaticTextParam.name, "false"}});
+
+  base::RunLoop run_loop;
+  std::vector<ActionChipPtr> actual;
+  generator_fixture.GenerateActionChips(std::nullopt, run_loop, actual);
+  run_loop.Run();
+
+  // The empty secondary text is dropped.
+  ASSERT_EQ(actual.size(), 1u);
+  ASSERT_TRUE(actual[0]->suggest_template_info);
+  EXPECT_FALSE(actual[0]->suggest_template_info->secondary_text);
+}
+
+TEST(ActionChipsGeneratorTest, SteadyStateFallbackChipsHavePreferredInventory) {
+  EnvironmentFixture env;
+  GeneratorFixture generator_fixture;
+
+  EXPECT_CALL(generator_fixture.mock_aim_eligibility_service(),
+              IsCreateImagesEligible())
+      .WillRepeatedly(Return(false));
+
+  base::test::ScopedFeatureList list;
+  list.InitWithFeaturesAndParameters(
+      {{ntp_features::kNtpScaledActionChips,
+        {{ntp_features::kNtpScaledActionChipsShowFallback.name, "true"}}}},
+      {ntp_features::kNtpNextCanvasChip, ntp_features::kNtpStarterChip});
+
+  base::RunLoop run_loop;
+  std::vector<ActionChipPtr> actual;
+  generator_fixture.GenerateActionChips(std::nullopt, run_loop, actual);
+  run_loop.Run();
+
+  // Brainstorm chip.
+  EXPECT_TRUE(actual[0]->suggestion.empty());
+  EXPECT_EQ(actual[0]->suggest_template_info->type_icon, IconType::kLightbulb);
+  ASSERT_TRUE(actual[0]->suggest_template_info->fusebox_action);
+  EXPECT_EQ(
+      actual[0]->suggest_template_info->fusebox_action->preferred_inventory,
+      omnibox::SuggestInventory::SUGGEST_INVENTORY_BRAINSTORM);
+
+  // Help me learn chip.
+  EXPECT_TRUE(actual[1]->suggestion.empty());
+  EXPECT_EQ(actual[1]->suggest_template_info->type_icon, IconType::kSchool);
+  ASSERT_TRUE(actual[1]->suggest_template_info->fusebox_action);
+  EXPECT_EQ(
+      actual[1]->suggest_template_info->fusebox_action->preferred_inventory,
+      omnibox::SuggestInventory::SUGGEST_INVENTORY_HELP_ME_LEARN);
+
+  // Write or edit chip.
+  EXPECT_TRUE(actual[2]->suggestion.empty());
+  EXPECT_EQ(actual[2]->suggest_template_info->type_icon, IconType::kInkPen);
+  ASSERT_TRUE(actual[2]->suggest_template_info->fusebox_action);
+  EXPECT_EQ(
+      actual[2]->suggest_template_info->fusebox_action->preferred_inventory,
+      omnibox::SuggestInventory::SUGGEST_INVENTORY_WRITE_OR_EDIT);
+}
 }  // namespace

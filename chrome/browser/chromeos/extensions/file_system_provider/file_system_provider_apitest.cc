@@ -19,15 +19,9 @@
 #include "chrome/browser/ash/file_system_provider/request_manager.h"
 #include "chrome/browser/ash/file_system_provider/request_value.h"
 #include "chrome/browser/ash/file_system_provider/service.h"
-#include "chrome/browser/ash/login/users/fake_chrome_user_manager.h"
-#include "chrome/browser/browser_process.h"
 #include "chrome/browser/extensions/extension_apitest.h"
-#include "chrome/browser/notifications/notification_display_service_tester.h"
-#include "chrome/browser/ui/browser.h"
 #include "content/public/test/browser_test.h"
-#include "google_apis/gaia/gaia_id.h"
-#include "ui/message_center/public/cpp/notification.h"
-#include "ui/message_center/public/cpp/notification_delegate.h"
+#include "ui/message_center/message_center.h"
 
 namespace extensions {
 namespace {
@@ -76,11 +70,8 @@ class NotificationButtonClicker : public RequestManager::Observer {
 
  private:
   void ClickButton() {
-    std::optional<message_center::Notification> notification =
-        NotificationDisplayServiceTester::Get()->GetNotification(
-            file_system_info_.mount_path().value());
-    if (notification)
-      notification->delegate()->Click(0, std::nullopt);
+    message_center::MessageCenter::Get()->ClickOnNotificationButton(
+        file_system_info_.mount_path().value(), /*button_index=*/0);
   }
 
   ProvidedFileSystemInfo file_system_info_;
@@ -92,8 +83,8 @@ class AbortOnUnresponsivePerformer : public Observer {
  public:
   explicit AbortOnUnresponsivePerformer(Profile* profile)
       : service_(Service::Get(profile)) {
-    DCHECK(profile);
-    DCHECK(service_);
+    CHECK(profile, base::NotFatalUntil::M161);
+    CHECK(service_, base::NotFatalUntil::M161);
     service_->AddObserver(this);
   }
 
@@ -113,7 +104,7 @@ class AbortOnUnresponsivePerformer : public Observer {
     ProvidedFileSystemInterface* const file_system =
         service_->GetProvidedFileSystem(file_system_info.provider_id(),
                                         file_system_info.file_system_id());
-    DCHECK(file_system);
+    CHECK(file_system, base::NotFatalUntil::M161);
     file_system->GetRequestManager()->SetTimeoutForTesting(base::TimeDelta());
 
     std::unique_ptr<NotificationButtonClicker> clicker(
@@ -141,21 +132,6 @@ class FileSystemProviderApiTest : public ExtensionApiTest {
   FileSystemProviderApiTest(const FileSystemProviderApiTest&) = delete;
   FileSystemProviderApiTest& operator=(const FileSystemProviderApiTest&) =
       delete;
-
-  void SetUpOnMainThread() override {
-    ExtensionApiTest::SetUpOnMainThread();
-
-    display_service_ = std::make_unique<NotificationDisplayServiceTester>(
-        browser()->profile());
-
-    user_manager_.AddUser(
-        AccountId::FromUserEmailGaiaId("test@test", GaiaId("12345")));
-  }
-
-  std::unique_ptr<NotificationDisplayServiceTester> display_service_;
-
- private:
-  ash::FakeChromeUserManager user_manager_;
 };
 
 using FileSystemProviderServiceWorkerApiTest = FileSystemProviderApiTest;
@@ -330,14 +306,14 @@ IN_PROC_BROWSER_TEST_F(FileSystemProviderApiTest, ExecuteAction) {
 // TODO(b/255698656): Flaky test.
 IN_PROC_BROWSER_TEST_F(FileSystemProviderApiTest,
                        DISABLED_Unresponsive_Extension) {
-  AbortOnUnresponsivePerformer performer(browser()->profile());
+  AbortOnUnresponsivePerformer performer(browser()->GetProfile());
   ASSERT_TRUE(RunExtensionTest("file_system_provider/unresponsive_extension",
                                {}, {.load_as_component = true}))
       << message_;
 }
 
 IN_PROC_BROWSER_TEST_F(FileSystemProviderApiTest, Unresponsive_App) {
-  AbortOnUnresponsivePerformer performer(browser()->profile());
+  AbortOnUnresponsivePerformer performer(browser()->GetProfile());
   ASSERT_TRUE(RunExtensionTest("file_system_provider/unresponsive_app",
                                {.launch_as_platform_app = true},
                                {.load_as_component = true}))
@@ -503,7 +479,7 @@ IN_PROC_BROWSER_TEST_F(FileSystemProviderServiceWorkerApiTest, Unmount) {
 
 IN_PROC_BROWSER_TEST_F(FileSystemProviderServiceWorkerApiTest,
                        DISABLED_Unresponsive_Extension) {
-  AbortOnUnresponsivePerformer performer(browser()->profile());
+  AbortOnUnresponsivePerformer performer(browser()->GetProfile());
   ASSERT_TRUE(LoadExtension(test_data_dir_.AppendASCII(
       "file_system_provider/service_worker/unresponsive_extension/provider")));
   ASSERT_TRUE(RunExtensionTest(

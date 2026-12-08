@@ -60,7 +60,7 @@ source_set("flatland") {
     "//skia",
     "//third_party/angle/src/common/fuchsia_egl",
     "//third_party/fuchsia-sdk/sdk/fidl/fuchsia.mem:fuchsia.mem_hlcpp",
-    "//third_party/fuchsia-sdk/sdk/fidl/fuchsia.sysmem:fuchsia.sysmem_hlcpp",
+    "//third_party/fuchsia-sdk/sdk/fidl/fuchsia.sysmem2:fuchsia.sysmem2_hlcpp",
     "//third_party/fuchsia-sdk/sdk/fidl/fuchsia.ui.views:fuchsia.ui.views_cpp_hlcpp_conversion",
     "//third_party/fuchsia-sdk/sdk/pkg/component_incoming_cpp",
     "//third_party/fuchsia-sdk/sdk/pkg/sys_cpp",
@@ -82,6 +82,7 @@ source_set("flatland") {
     "//third_party/fuchsia-sdk/sdk/fidl/fuchsia.ui.pointer:fuchsia.ui.pointer_cpp_hlcpp_conversion",
     "//third_party/fuchsia-sdk/sdk/fidl/fuchsia.ui.views:fuchsia.ui.views_hlcpp",
     "//ui/gfx/geometry",
+    "//ui/ozone:platform_headers",
     "//ui/platform_window",
   ]
 
@@ -100,6 +101,8 @@ source_set("flatland_unittests") {
     "flatland_connection_unittest.cc",
     "flatland_surface_canvas_unittest.cc",
     "flatland_surface_unittest.cc",
+    "flatland_sysmem_buffer_collection_unittest.cc",
+    "flatland_sysmem_buffer_manager_unittest.cc",
     "flatland_window_unittest.cc",
   ]
   deps = [

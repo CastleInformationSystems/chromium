@@ -4,9 +4,14 @@
 
 package org.chromium.chrome.browser.data_sharing;
 
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -15,29 +20,29 @@ import org.junit.Before;
 import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+import org.mockito.ArgumentCaptor;
+import org.mockito.Captor;
 import org.mockito.Mock;
 import org.mockito.junit.MockitoJUnit;
 import org.mockito.junit.MockitoRule;
-import org.robolectric.annotation.Config;
 
 import org.chromium.base.Token;
 import org.chromium.base.test.BaseRobolectricTestRunner;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tabmodel.TabCreator;
-import org.chromium.chrome.browser.tabmodel.TabGroupModelFilter;
 import org.chromium.chrome.browser.tabmodel.TabModel;
 import org.chromium.chrome.browser.tabmodel.TabModelSelector;
 import org.chromium.components.tab_group_sync.LocalTabGroupId;
 import org.chromium.components.tab_group_sync.SavedTabGroup;
 import org.chromium.components.tab_group_sync.SavedTabGroupTab;
 import org.chromium.components.tab_group_sync.TabGroupSyncService;
+import org.chromium.content_public.browser.LoadUrlParams;
+import org.chromium.url.Origin;
 
-import java.util.ArrayList;
 import java.util.List;
 
 /** Unit tests for {@link DataSharingFaviconProvider}. */
 @RunWith(BaseRobolectricTestRunner.class)
-@Config(manifest = Config.NONE)
 public class RecentActivityActionHandlerUnitTest {
     private static final String COLLABORATION_ID = "collaboration_1";
     private static final String SYNC_TAB_GROUP_ID = "sync_tab_group_1";
@@ -51,13 +56,16 @@ public class RecentActivityActionHandlerUnitTest {
     @Mock private DataSharingTabGroupsDelegate mDataSharingTabGroupsDelegate;
     @Mock private Runnable mManageSharingCallback;
     @Mock private TabModel mTabModel;
-    @Mock private TabGroupModelFilter mTabGroupModelFilter;
     @Mock private TabCreator mTabCreator;
     @Mock private Tab mTab1;
+    @Mock private Origin mOpaqueOrigin;
+    @Captor private ArgumentCaptor<LoadUrlParams> mLoadUrlParamsCaptor;
     private RecentActivityActionHandlerImpl mRecentActivityActionHandler;
 
     @Before
     public void setUp() {
+        Origin.setOpaqueOriginFactoryForTesting(() -> mOpaqueOrigin);
+
         // Set up tab model with a single tab and as part of a tab group.
         when(mTab1.getId()).thenReturn(TAB_ID_1);
         when(mTab1.getTabGroupId()).thenReturn(TOKEN_1);
@@ -65,12 +73,7 @@ public class RecentActivityActionHandlerUnitTest {
         when(mTabModel.getTabAt(0)).thenReturn(mTab1);
         when(mTabModel.getTabById(TAB_ID_1)).thenReturn(mTab1);
         when(mTabModelSelector.getModel(false)).thenReturn(mTabModel);
-        when(mTabModelSelector.getTabGroupModelFilter(false)).thenReturn(mTabGroupModelFilter);
-        when(mTabGroupModelFilter.getTabModel()).thenReturn(mTabModel);
-        when(mTabGroupModelFilter.getGroupLastShownTabId(TOKEN_1)).thenReturn(TAB_ID_1);
-        List<Tab> relatedTabs = new ArrayList<>();
-        relatedTabs.add(mTab1);
-        when(mTabGroupModelFilter.getRelatedTabList(TAB_ID_1)).thenReturn(relatedTabs);
+        when(mTabModel.getTabsInGroup(TOKEN_1)).thenReturn(List.of(mTab1));
         when(mTabModel.getTabCreator()).thenReturn(mTabCreator);
 
         // Setup saved tab group with a single tab.
@@ -103,7 +106,30 @@ public class RecentActivityActionHandlerUnitTest {
     public void testReopenTab() {
         String url = "https://google.com";
         mRecentActivityActionHandler.reopenTab(url);
-        verify(mTabCreator, times(1)).createNewTab(any(), anyInt(), any());
+        verify(mTabCreator, times(1)).createNewTab(mLoadUrlParamsCaptor.capture(), anyInt(), any());
+        LoadUrlParams params = mLoadUrlParamsCaptor.getValue();
+        assertEquals(url, params.getUrl());
+        assertTrue(params.getIsRendererInitiated());
+        assertEquals(mOpaqueOrigin, params.getInitiatorOrigin());
+    }
+
+    @Test
+    public void testReopenTab_AboutBlank() {
+        String url = "about:blank";
+        mRecentActivityActionHandler.reopenTab(url);
+        verify(mTabCreator, times(1)).createNewTab(mLoadUrlParamsCaptor.capture(), anyInt(), any());
+        LoadUrlParams params = mLoadUrlParamsCaptor.getValue();
+        assertEquals(url, params.getUrl());
+        assertFalse(params.getIsRendererInitiated());
+        assertNull(params.getInitiatorOrigin());
+    }
+
+    @Test
+    public void testReopenTab_InvalidUrl() {
+        String invalidUrl = "chrome://flags";
+        mRecentActivityActionHandler.reopenTab(invalidUrl);
+        // Should not trigger any navigation.
+        verify(mTabCreator, never()).createNewTab(any(), anyInt(), any());
     }
 
     @Test

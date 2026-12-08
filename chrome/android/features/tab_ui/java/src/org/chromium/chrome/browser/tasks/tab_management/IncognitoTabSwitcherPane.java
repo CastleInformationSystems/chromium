@@ -17,30 +17,30 @@ import org.chromium.base.CallbackController;
 import org.chromium.base.supplier.MonotonicObservableSupplier;
 import org.chromium.base.supplier.NonNullObservableSupplier;
 import org.chromium.base.supplier.OneshotSupplier;
-import org.chromium.base.supplier.SettableNullableObservableSupplier;
 import org.chromium.base.supplier.SupplierUtils;
+import org.chromium.base.task.PostTask;
+import org.chromium.base.task.TaskTraits;
 import org.chromium.build.annotations.EnsuresNonNullIf;
 import org.chromium.build.annotations.NullMarked;
 import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.compositor.CompositorViewHolder;
 import org.chromium.chrome.browser.flags.ChromeFeatureList;
-import org.chromium.chrome.browser.hub.DelegateButtonData;
-import org.chromium.chrome.browser.hub.DisplayButtonData;
-import org.chromium.chrome.browser.hub.FullButtonData;
 import org.chromium.chrome.browser.hub.HubColorScheme;
 import org.chromium.chrome.browser.hub.Pane;
 import org.chromium.chrome.browser.hub.PaneHubController;
 import org.chromium.chrome.browser.hub.PaneId;
-import org.chromium.chrome.browser.hub.ResourceButtonData;
 import org.chromium.chrome.browser.incognito.reauth.IncognitoReauthController;
 import org.chromium.chrome.browser.incognito.reauth.IncognitoReauthManager.IncognitoReauthCallback;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tabmodel.IncognitoTabModel;
 import org.chromium.chrome.browser.tabmodel.IncognitoTabModelObserver;
 import org.chromium.chrome.browser.tabmodel.TabClosingSource;
-import org.chromium.chrome.browser.tabmodel.TabGroupModelFilter;
+import org.chromium.chrome.browser.tabmodel.TabModel;
 import org.chromium.chrome.browser.tabmodel.TabModelObserver;
 import org.chromium.chrome.browser.tabmodel.TabModelUtils;
+import org.chromium.chrome.browser.ui.actions.button.DelegateButtonData;
+import org.chromium.chrome.browser.ui.actions.button.FullButtonData;
+import org.chromium.chrome.browser.ui.actions.button.ResourceButtonData;
 import org.chromium.chrome.browser.ui.edge_to_edge.EdgeToEdgeController;
 import org.chromium.chrome.browser.user_education.UserEducationHelper;
 import org.chromium.chrome.tab_ui.R;
@@ -92,17 +92,15 @@ public class IncognitoTabSwitcherPane extends TabSwitcherPaneBase {
 
                 @Override
                 public void onIncognitoReauthSuccess() {
-                    TabGroupModelFilter incognitoTabGroupModelFilter =
-                            mIncognitoTabGroupModelFilterSupplier.get();
+                    TabModel incognitoTabModel = mIncognitoTabModelSupplier.get();
                     TabSwitcherPaneCoordinator coordinator = getTabSwitcherPaneCoordinator();
                     if (!mIsVisibleSupplier.get()
                             || coordinator == null
-                            || !incognitoTabGroupModelFilter.getTabModel().isActiveModel()) {
+                            || !incognitoTabModel.isActiveModel()) {
                         return;
                     }
 
-                    coordinator.resetWithListOfTabs(
-                            incognitoTabGroupModelFilter.getRepresentativeTabList());
+                    coordinator.resetWithListOfTabs(incognitoTabModel.getRepresentativeTabList());
                     coordinator.setInitialScrollIndexOffset();
                     coordinator.requestAccessibilityFocusOnCurrentTab();
 
@@ -124,7 +122,7 @@ public class IncognitoTabSwitcherPane extends TabSwitcherPaneBase {
             };
 
     /** Not safe to use until initWithNative. */
-    private final Supplier<TabGroupModelFilter> mIncognitoTabGroupModelFilterSupplier;
+    private final Supplier<TabModel> mIncognitoTabModelSupplier;
 
     private final ResourceButtonData mReferenceButtonData;
     private final FullButtonData mEnabledNewTabButtonData;
@@ -138,7 +136,7 @@ public class IncognitoTabSwitcherPane extends TabSwitcherPaneBase {
     /**
      * @param context The activity context.
      * @param factory The factory used to construct {@link TabSwitcherPaneCoordinator}s.
-     * @param incognitoTabGroupModelFilterSupplier The incognito tab model filter.
+     * @param incognitoTabModelSupplier The incognito tab model.
      * @param newTabButtonClickListener The {@link OnClickListener} for the new tab button.
      * @param incognitoReauthControllerSupplier Supplier for the incognito reauth controller.
      * @param onToolbarAlphaChange Observer to notify when alpha changes during animations.
@@ -152,7 +150,7 @@ public class IncognitoTabSwitcherPane extends TabSwitcherPaneBase {
     IncognitoTabSwitcherPane(
             Context context,
             TabSwitcherPaneCoordinatorFactory factory,
-            Supplier<TabGroupModelFilter> incognitoTabGroupModelFilterSupplier,
+            Supplier<TabModel> incognitoTabModelSupplier,
             OnClickListener newTabButtonClickListener,
             @Nullable OneshotSupplier<IncognitoReauthController> incognitoReauthControllerSupplier,
             DoubleConsumer onToolbarAlphaChange,
@@ -171,10 +169,11 @@ public class IncognitoTabSwitcherPane extends TabSwitcherPaneBase {
                 edgeToEdgeSupplier,
                 compositorViewHolderSupplier,
                 tabGroupCreationUiDelegate,
-                xrSpaceModeObservableSupplier);
+                xrSpaceModeObservableSupplier,
+                newTabButtonClickListener);
 
         mColorScheme = HubColorScheme.INCOGNITO;
-        mIncognitoTabGroupModelFilterSupplier = incognitoTabGroupModelFilterSupplier;
+        mIncognitoTabModelSupplier = incognitoTabModelSupplier;
         mLastClosedTabId = Tab.INVALID_TAB_ID;
 
         // TODO(crbug.com/40946413): Update this string to not be an a11y string and it should
@@ -192,12 +191,10 @@ public class IncognitoTabSwitcherPane extends TabSwitcherPaneBase {
                         R.string.button_new_incognito_tab,
                         R.drawable.new_tab_icon);
         mEnabledNewTabButtonData =
-                new DelegateButtonData(
-                        newTabButtonData,
-                        () -> {
-                            newTabButtonClickListener.onClick(null);
-                        });
-        mDisabledNewTabButtonData = new DelegateButtonData(newTabButtonData, null);
+                new DelegateButtonData.Builder(newTabButtonData)
+                        .setOnPress(this::onNewTabButtonClicked)
+                        .build();
+        mDisabledNewTabButtonData = new DelegateButtonData.Builder(newTabButtonData).build();
 
         if (incognitoReauthControllerSupplier != null) {
             mCallbackController = new CallbackController();
@@ -245,13 +242,12 @@ public class IncognitoTabSwitcherPane extends TabSwitcherPaneBase {
 
     @Override
     public void showAllTabs() {
-        resetWithListOfTabs(mIncognitoTabGroupModelFilterSupplier.get().getRepresentativeTabList());
+        resetWithListOfTabs(mIncognitoTabModelSupplier.get().getRepresentativeTabList());
     }
 
     @Override
     public @Nullable Tab getCurrentTab() {
-        return TabModelUtils.getCurrentTab(
-                mIncognitoTabGroupModelFilterSupplier.get().getTabModel());
+        return TabModelUtils.getCurrentTab(mIncognitoTabModelSupplier.get());
     }
 
     @Override
@@ -264,13 +260,13 @@ public class IncognitoTabSwitcherPane extends TabSwitcherPaneBase {
         @Nullable TabSwitcherPaneCoordinator coordinator = getTabSwitcherPaneCoordinator();
         if (coordinator == null) return;
 
-        @Nullable TabGroupModelFilter filter = mIncognitoTabGroupModelFilterSupplier.get();
-        if (filter == null || !filter.isTabModelRestored()) {
+        @Nullable TabModel tabModel = mIncognitoTabModelSupplier.get();
+        if (tabModel == null || !tabModel.isTabStateInitialized()) {
             // The tab list is trying to show without the filter being ready. This happens when
             // first trying to show a the pane. If this happens an attempt to show will be made
             // when the filter's restoreCompleted() method is invoked in TabSwitcherPaneMediator.
             // Start a timer to measure how long it takes for tab state to be initialized and for
-            // this UI to show i.e. isTabModelRestored becomes true. This timer will emit a
+            // this UI to show i.e. isTabStateInitialized becomes true. This timer will emit a
             // histogram when we successfully show. This timer is cancelled if: 1) the pane becomes
             // invisible in TabSwitcherPaneBase#notifyLoadHint, or 2) the filter becomes ready and
             // nothing gets shown.
@@ -278,15 +274,15 @@ public class IncognitoTabSwitcherPane extends TabSwitcherPaneBase {
             return;
         }
 
-        boolean isNotVisibleOrSelected =
-                !mIsVisibleSupplier.get() || !filter.getTabModel().isActiveModel();
         boolean incognitoReauthShowing = isIncognitoReauthPending();
 
-        if (isNotVisibleOrSelected || incognitoReauthShowing) {
-            coordinator.resetWithListOfTabs(null);
+        if (!shouldShowTabs(tabModel) || incognitoReauthShowing) {
+            resetCoordinatorTabs(coordinator, null);
             cancelWaitForTabStateInitializedTimer();
 
-            if (incognitoReauthShowing) {
+            // Skip this during a preview: the toolbar applies the search state of every pane,
+            // focused or not, so it would disable the search box of the pane the user is on.
+            if (incognitoReauthShowing && !isPreviewing()) {
                 mHubSearchEnabledStateSupplier.set(false);
             }
         } else {
@@ -296,11 +292,11 @@ public class IncognitoTabSwitcherPane extends TabSwitcherPaneBase {
                     && ChromeFeatureList.isEnabled(
                             SensitiveContentFeatures.SENSITIVE_CONTENT_WHILE_SWITCHING_TABS)) {
                 TabUiUtils.updateViewContentSensitivityForTabs(
-                        filter.getTabModel(),
+                        tabModel,
                         coordinator::setTabSwitcherContentSensitivity,
                         "SensitiveContent.TabSwitching.IncognitoTabSwitcherPane.Sensitivity");
             }
-            coordinator.resetWithListOfTabs(tabs);
+            resetCoordinatorTabs(coordinator, tabs);
             finishWaitForTabStateInitializedTimer();
         }
 
@@ -325,10 +321,9 @@ public class IncognitoTabSwitcherPane extends TabSwitcherPaneBase {
     private @Nullable IncognitoTabModel getIncognitoTabModel() {
         if (!mIsNativeInitialized) return null;
 
-        TabGroupModelFilter incognitoTabGroupModelFilter =
-                mIncognitoTabGroupModelFilterSupplier.get();
-        assert incognitoTabGroupModelFilter != null;
-        return (IncognitoTabModel) incognitoTabGroupModelFilter.getTabModel();
+        TabModel incognitoTabModel = mIncognitoTabModelSupplier.get();
+        assert incognitoTabModel != null;
+        return (IncognitoTabModel) incognitoTabModel;
     }
 
     private void setNewTabButtonEnabledState(boolean enabled) {
@@ -336,11 +331,19 @@ public class IncognitoTabSwitcherPane extends TabSwitcherPaneBase {
                 enabled ? mEnabledNewTabButtonData : mDisabledNewTabButtonData);
     }
 
+    private void clearReferenceButtonAndFocusTabSwitcher() {
+        mReferenceButtonDataSupplier.set(null);
+        if (isFocused()) {
+            PaneHubController controller = getPaneHubController();
+            assert controller != null : "isFocused requires a non-null PaneHubController.";
+            controller.focusPane(PaneId.TAB_SWITCHER);
+        }
+    }
+
     private void runIncognitoTabSwitcherPaneCleanup() {
         TabSwitcherPaneCoordinator paneCoordinator = getTabSwitcherPaneCoordinator();
         if (paneCoordinator == null) {
-            IncognitoTabSwitcherPaneCleaner.cleanUp(
-                    mReferenceButtonDataSupplier, isFocused(), getPaneHubController(), null);
+            clearReferenceButtonAndFocusTabSwitcher();
             return;
         }
 
@@ -355,19 +358,25 @@ public class IncognitoTabSwitcherPane extends TabSwitcherPaneBase {
         NonNullObservableSupplier<Boolean> isAnimatingSupplier =
                 paneCoordinator.getIsRecyclerViewAnimatorRunning();
 
-        Runnable cleanUpRunnable =
+        Runnable doCleanUp =
                 () -> {
+                    clearReferenceButtonAndFocusTabSwitcher();
                     destroyTabSwitcherPaneCoordinator();
                     mLastClosedTabId = Tab.INVALID_TAB_ID;
                 };
 
+        Runnable postedCleanUp =
+                () -> {
+                    // The cleanup is canceled if the coordinator changed or a new incognito tab was
+                    // opened before the posted task ran.
+                    if (getTabSwitcherPaneCoordinator() != paneCoordinator) return;
+                    IncognitoTabModel incognitoTabModel = getIncognitoTabModel();
+                    if (incognitoTabModel != null && incognitoTabModel.getCount() > 0) return;
+                    doCleanUp.run();
+                };
+
         return new IncognitoTabSwitcherPaneCleaner(
-                isAnimatingSupplier,
-                mReferenceButtonDataSupplier,
-                cleanUpRunnable,
-                getPaneHubController(),
-                isFocused(),
-                finalTabCloseMethod);
+                isAnimatingSupplier, postedCleanUp, doCleanUp, finalTabCloseMethod, isFocused());
     }
 
     private @TabCloseMethod int getFinalTabCloseMethod(TabSwitcherPaneCoordinator paneCoordinator) {
@@ -410,36 +419,31 @@ public class IncognitoTabSwitcherPane extends TabSwitcherPaneBase {
     private static class IncognitoTabSwitcherPaneCleaner {
         private final @Nullable NonNullObservableSupplier<Boolean> mIsAnimatingSupplier;
         private final Callback<Boolean> mOnAnimationStatusChange = this::onAnimationStatusChange;
-        private final SettableNullableObservableSupplier<DisplayButtonData>
-                mReferenceButtonDataSupplier;
-        private final Runnable mCleanUpRunnable;
-        private final @Nullable PaneHubController mController;
-        private final boolean mIsFocused;
+        private final Runnable mPostedCleanUp;
+        private final Runnable mDoCleanUp;
         private final @TabCloseMethod int mFinalTabCloseMethod;
+        private final boolean mIsFocused;
         private boolean mStartedAnimating;
         private boolean mForceCleanup;
 
         /**
          * @param isAnimatingSupplier Provides the animation status.
-         * @param referenceButtonDataSupplier Provides the reference button data.
-         * @param cleanUpRunnable Runnable to run when cleanup should occur.
-         * @param controller The controller to focus hub panes.
-         * @param isFocused Whether the pane is focused.
+         * @param postedCleanUp Runnable to run when cleanup should occur asynchronously.
+         * @param doCleanUp Runnable to run when cleanup should occur synchronously.
          * @param finalTabCloseMethod How the final tab was closed.
+         * @param isFocused Whether the pane is currently focused.
          */
         public IncognitoTabSwitcherPaneCleaner(
                 @Nullable NonNullObservableSupplier<Boolean> isAnimatingSupplier,
-                SettableNullableObservableSupplier<DisplayButtonData> referenceButtonDataSupplier,
-                Runnable cleanUpRunnable,
-                @Nullable PaneHubController controller,
-                boolean isFocused,
-                @TabCloseMethod int finalTabCloseMethod) {
+                Runnable postedCleanUp,
+                Runnable doCleanUp,
+                @TabCloseMethod int finalTabCloseMethod,
+                boolean isFocused) {
             mIsAnimatingSupplier = isAnimatingSupplier;
-            mReferenceButtonDataSupplier = referenceButtonDataSupplier;
-            mCleanUpRunnable = cleanUpRunnable;
-            mController = controller;
-            mIsFocused = isFocused;
+            mPostedCleanUp = postedCleanUp;
+            mDoCleanUp = doCleanUp;
             mFinalTabCloseMethod = finalTabCloseMethod;
+            mIsFocused = isFocused;
         }
 
         /**
@@ -463,9 +467,17 @@ public class IncognitoTabSwitcherPane extends TabSwitcherPaneBase {
                 mStartedAnimating = isAnimating;
                 return;
             }
-            cleanUp(mReferenceButtonDataSupplier, mIsFocused, mController, mCleanUpRunnable);
             if (mIsAnimatingSupplier != null) {
                 mIsAnimatingSupplier.removeObserver(mOnAnimationStatusChange);
+            }
+
+            if (mForceCleanup) {
+                mDoCleanUp.run();
+            } else {
+                // Post cleanup: this observer can fire from RecyclerView#onDetachedFromWindow
+                // during a view-tree detach traversal, and cleanup adds/removes hub views,
+                // which is unsafe mid-traversal.
+                PostTask.postTask(TaskTraits.UI_DEFAULT, mPostedCleanUp);
             }
         }
 
@@ -502,29 +514,6 @@ public class IncognitoTabSwitcherPane extends TabSwitcherPaneBase {
          */
         private boolean shouldNotCleanup(Boolean isAnimating) {
             return !mForceCleanup && (isAnimating || !mStartedAnimating);
-        }
-
-        /**
-         * Performs the cleanup of the Incognito Tab Switcher pane.
-         *
-         * @param referenceButtonDataSupplier Provides the reference button data.
-         * @param isFocused Whether the pane is focused.
-         * @param controller The controller to focus hub panes.
-         * @param cleanUpRunnable Runnable to run when cleanup should occur.
-         */
-        public static void cleanUp(
-                SettableNullableObservableSupplier<DisplayButtonData> referenceButtonDataSupplier,
-                boolean isFocused,
-                @Nullable PaneHubController controller,
-                @Nullable Runnable cleanUpRunnable) {
-            referenceButtonDataSupplier.set(null);
-            if (isFocused) {
-                assert controller != null : "isFocused requires a non-null PaneHubController.";
-                controller.focusPane(PaneId.TAB_SWITCHER);
-            }
-            if (cleanUpRunnable != null) {
-                cleanUpRunnable.run();
-            }
         }
     }
 

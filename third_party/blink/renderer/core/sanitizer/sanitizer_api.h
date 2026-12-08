@@ -15,18 +15,14 @@ namespace blink {
 class ContainerNode;
 class ExceptionState;
 class FragmentParserOptions;
-class StreamingSanitizer;
 
 class CORE_EXPORT SanitizerAPI final {
  public:
-  static void SanitizeInternal(Sanitizer::Mode mode,
-                               const ContainerNode* context_element,
-                               ContainerNode* root_element,
-                               FragmentParserOptions options,
-                               ExceptionState& exception_state);
-  static StreamingSanitizer* CreateStreamingSanitizerInternal(
+  static bool AllowMutatingRootElement(Sanitizer::Mode mode,
+                                       const ContainerNode* context_element);
+  static StreamingSanitizer* CreateStreamingSanitizer(
+      Sanitizer::Mode mode,
       FragmentParserOptions options,
-      const ContainerNode* context,
       ExceptionState& exception_state);
 };
 

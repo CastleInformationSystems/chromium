@@ -9,17 +9,18 @@ import("//third_party/protobuf/proto_library.gni")
 assert(enterprise_data_controls)
 
 source_set("features") {
+  configs += [ "//components/enterprise:extra_warnings" ]
+
   sources = [ "features.cc" ]
   public = [ "features.h" ]
   public_deps = [ "//base" ]
 
-  configs += [
-    "//build/config/compiler:wexit_time_destructors",
-    "//build/config/compiler:wglobal_constructors",
-  ]
+  configs += [ "//build/config/compiler:wglobal_constructors" ]
 }
 
 source_set("browser") {
+  configs += [ "//components/enterprise:extra_warnings" ]
+
   sources = [
     "action_context.cc",
     "action_context.h",
@@ -52,10 +53,7 @@ source_set("browser") {
 
   public_deps = [ "//url" ]
 
-  configs += [
-    "//build/config/compiler:wexit_time_destructors",
-    "//build/config/compiler:wglobal_constructors",
-  ]
+  configs += [ "//build/config/compiler:wglobal_constructors" ]
 
   deps = [
     ":features",
@@ -68,6 +66,7 @@ source_set("browser") {
     "//components/prefs",
     "//components/strings",
     "//components/url_matcher",
+    "//third_party/re2",
     "//ui/base/clipboard",
     "//ui/base/clipboard:clipboard_types",
   ]
@@ -87,6 +86,8 @@ source_set("browser") {
 
 source_set("test_support") {
   testonly = true
+  configs += [ "//components/enterprise:extra_warnings" ]
+
   sources = [
     "test_utils.cc",
     "test_utils.h",
@@ -102,12 +103,14 @@ source_set("test_support") {
 
 source_set("unit_tests") {
   testonly = true
+  configs += [ "//components/enterprise:extra_warnings" ]
 
   sources = [
     "conditions/and_condition_unittest.cc",
     "conditions/attributes_condition_unittest.cc",
     "conditions/not_condition_unittest.cc",
     "conditions/or_condition_unittest.cc",
+    "data_controls_policy_handler_unittest.cc",
     "rule_unittest.cc",
     "rules_service_base_unittest.cc",
     "verdict_unittest.cc",
@@ -115,9 +118,12 @@ source_set("unit_tests") {
 
   deps = [
     ":browser",
+    ":features",
     ":test_support",
     "//base",
     "//base/test:test_support",
+    "//components/enterprise/buildflags",
+    "//components/policy/core/browser",
     "//components/prefs:test_support",
     "//testing/gtest",
   ]

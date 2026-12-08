@@ -6,8 +6,11 @@ package org.chromium.chrome.browser.app.tabmodel;
 
 import static org.chromium.build.NullUtil.assumeNonNull;
 
+import androidx.annotation.VisibleForTesting;
+
 import org.chromium.base.Log;
 import org.chromium.base.ObserverList;
+import org.chromium.base.TriStateUtils;
 import org.chromium.base.metrics.RecordHistogram;
 import org.chromium.build.annotations.EnsuresNonNull;
 import org.chromium.build.annotations.Initializer;
@@ -17,28 +20,30 @@ import org.chromium.build.annotations.Nullable;
 import org.chromium.chrome.browser.app.tabmodel.CombinedTabRestorer.CombinedTabRestorerDelegate;
 import org.chromium.chrome.browser.crypto.CipherFactory;
 import org.chromium.chrome.browser.profiles.Profile;
+import org.chromium.chrome.browser.tab.ScopedStorageBatch;
 import org.chromium.chrome.browser.tab.StorageLoadedData;
 import org.chromium.chrome.browser.tab.StorageLoadedData.LoadedTabState;
-import org.chromium.chrome.browser.tab.StorageLoadingStatus;
+import org.chromium.chrome.browser.tab.StorageLoadedData.StorageLoadWarning;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tab.TabId;
 import org.chromium.chrome.browser.tab.TabStateAttributes;
 import org.chromium.chrome.browser.tab.TabStateAttributes.DirtinessState;
+import org.chromium.chrome.browser.tab.TabStateAttributesRegistry;
 import org.chromium.chrome.browser.tab.TabStateStorageService;
 import org.chromium.chrome.browser.tab.TabStateStorageServiceFactory;
-import org.chromium.chrome.browser.tab.WebContentsState;
 import org.chromium.chrome.browser.tabmodel.PersistentStoreMigrationManager;
 import org.chromium.chrome.browser.tabmodel.PersistentStoreMigrationManager.StoreType;
 import org.chromium.chrome.browser.tabmodel.TabCreatorManager;
 import org.chromium.chrome.browser.tabmodel.TabModelObserver;
 import org.chromium.chrome.browser.tabmodel.TabModelSelector;
 import org.chromium.chrome.browser.tabmodel.TabModelSelectorTabRegistrationObserver;
+import org.chromium.chrome.browser.tabmodel.TabOrchestratorType;
 import org.chromium.chrome.browser.tabmodel.TabPersistencePolicy;
+import org.chromium.chrome.browser.tabmodel.TabPersistenceUtils;
 import org.chromium.chrome.browser.tabmodel.TabPersistentStore;
 import org.chromium.chrome.browser.tabwindow.TabWindowManager;
 
 import java.util.List;
-import java.util.Locale;
 
 /** Orchestrates saving of tabs to the {@link TabStateStorageService}. */
 @NullMarked
@@ -48,20 +53,21 @@ public class TabStateStore implements TabPersistentStore {
             "Tabs.TabStateStore.InternalTabCountDelta.";
 
     private @MonotonicNonNull TabStateStorageService mTabStateStorageService;
+    private final @TabOrchestratorType int mOrchestratorType;
     private final PersistentStoreMigrationManager mMigrationManager;
     private final TabCreatorManager mTabCreatorManager;
     private final TabModelSelector mTabModelSelector;
     private final String mWindowTag;
     private final TabCountTracker mTabCountTracker;
     private final ModelTrackingOrchestrator.Factory mOrchestratorFactory;
-    private final ActiveTabCache.Factory mActiveTabCacheFactory;
     private final TabPersistencePolicy mTabPersistencePolicy;
     private final @Nullable CipherFactory mCipherFactory;
     private final boolean mIsAuthoritative;
     private final TabStateAttributes.Observer mAttributesObserver =
             this::onTabStateDirtinessChanged;
     private final ObserverList<TabPersistentStoreObserver> mObservers = new ObserverList<>();
-    private @MonotonicNonNull ActiveTabCache mActiveTabCache;
+    private final ActiveTabCache mActiveTabCache;
+    private final boolean mIsFromRecreating;
     private @MonotonicNonNull ModelTrackingOrchestrator mModelTrackingManager;
     private boolean mHasCipherFactory;
 
@@ -70,6 +76,10 @@ public class TabStateStore implements TabPersistentStore {
     private @Nullable CombinedTabRestorer mMergeCombinedTabRestorer;
     private int mRestoredTabCount;
     private boolean mIsDestroyed;
+    private boolean mHasLoadWarnings;
+    private boolean mIsRestoreFinished;
+    private boolean mIsAuthoritativeStateLoaded;
+    private boolean mShadowPostRestoreInitialized;
 
     private final TabModelObserver mTabModelObserver =
             new TabModelObserver() {
@@ -87,6 +97,12 @@ public class TabStateStore implements TabPersistentStore {
                 @Override
                 public void willCloseAllTabs(boolean incognito) {
                     cancelLoadingTabs(incognito);
+                }
+
+                @Override
+                public void willCloseTabs(List<Tab> tabs, boolean isAllTabs, boolean allowUndo) {
+                    if (!isAllTabs) return;
+                    cancelLoadingTabs(tabs.get(0).isOffTheRecord());
                 }
             };
 
@@ -112,8 +128,26 @@ public class TabStateStore implements TabPersistentStore {
 
                 @Override
                 public void onCancelled() {
-                    assumeNonNull(mModelTrackingManager).onRestoreCancelled();
-                    deleteDbIfNonAuthoritative();
+                    if (mIsDestroyed) return;
+
+                    mCombinedTabRestorer = null;
+                    mIsRestoreFinished = true;
+
+                    if (mIsAuthoritative) {
+                        assumeNonNull(mModelTrackingManager).onRestoreCancelled();
+                    } else {
+                        maybeCompleteShadowRestoreAndCatchUp();
+                    }
+
+                    for (TabPersistentStoreObserver observer : mObservers) {
+                        observer.onStateLoaded();
+                    }
+                }
+
+                @Override
+                public void onCancelledForModel(boolean incognito) {
+                    if (mIsDestroyed || !mIsAuthoritative) return;
+                    assumeNonNull(mModelTrackingManager).onCancelledForModel(incognito);
                 }
 
                 @Override
@@ -150,13 +184,16 @@ public class TabStateStore implements TabPersistentStore {
                                 url,
                                 isStandardActiveIndex,
                                 isIncognitoActiveIndex,
-                                isIncognito,
+                                TriStateUtils.from(isIncognito),
                                 fromMerge);
                     }
                 }
             };
 
     /**
+     * Creates an instance of {@link TabStateStore}.
+     *
+     * @param orchestratorType The orchestrator type for this store.
      * @param tabModelSelector The {@link TabModelSelector} to observe changes in. Regardless of the
      *     mode this store is in, this will be the real selector with real models. This should be
      *     treated as a read only object, no modifications should go through it.
@@ -172,8 +209,10 @@ public class TabStateStore implements TabPersistentStore {
      * @param activeTabCacheFactory The factory to create {@link ModelTrackingOrchestrator}
      *     instances.
      * @param isAuthoritative Whether the store is authoritative for the window.
+     * @param isFromRecreating Whether the current activity is launched from recreating.
      */
     public TabStateStore(
+            @TabOrchestratorType int orchestratorType,
             TabModelSelector tabModelSelector,
             String windowTag,
             TabCreatorManager tabCreatorManager,
@@ -183,7 +222,9 @@ public class TabStateStore implements TabPersistentStore {
             TabCountTracker tabCountTracker,
             ModelTrackingOrchestrator.Factory orchestratorFactory,
             ActiveTabCache.Factory activeTabCacheFactory,
-            boolean isAuthoritative) {
+            boolean isAuthoritative,
+            boolean isFromRecreating) {
+        mOrchestratorType = orchestratorType;
         mTabModelSelector = tabModelSelector;
         mWindowTag = windowTag;
         mTabCreatorManager = tabCreatorManager;
@@ -192,8 +233,12 @@ public class TabStateStore implements TabPersistentStore {
         mCipherFactory = cipherFactory;
         mIsAuthoritative = isAuthoritative;
         mOrchestratorFactory = orchestratorFactory;
-        mActiveTabCacheFactory = activeTabCacheFactory;
         mTabCountTracker = tabCountTracker;
+        mIsFromRecreating = isFromRecreating;
+
+        // Begins fetching the active tab immediately.
+        mActiveTabCache =
+                activeTabCacheFactory.build(mWindowTag, mTabModelSelector, mCipherFactory);
     }
 
     @Initializer
@@ -221,9 +266,6 @@ public class TabStateStore implements TabPersistentStore {
             mHasCipherFactory = false;
         }
 
-        mActiveTabCache =
-                mActiveTabCacheFactory.build(mWindowTag, mTabModelSelector, mCipherFactory);
-
         if (mMigrationManager.shouldRazeStoreForWindow(mIsAuthoritative)) {
             clearCurrentWindow();
         }
@@ -239,7 +281,8 @@ public class TabStateStore implements TabPersistentStore {
                         mTabModelSelector,
                         mActiveTabCache,
                         mHasCipherFactory,
-                        mIsAuthoritative);
+                        mIsAuthoritative,
+                        mTabStateStorageService);
 
         mTabModelSelector.getModel(false).addObserver(mTabModelObserver);
         mTabModelSelector.getModel(true).addObserver(mTabModelObserver);
@@ -254,14 +297,20 @@ public class TabStateStore implements TabPersistentStore {
 
     @Override
     public void saveState() {
+        if (mIsDestroyed) return;
         assertInitialized();
 
-        // All mutations to the collection tree should already be queue to the DB thread so no
-        // additional work is required for that.
+        try (ScopedStorageBatch ignored = mTabStateStorageService.createBatch()) {
+            mModelTrackingManager.drainDirtyTabs(/* incognito= */ false);
+            mModelTrackingManager.drainDirtyTabs(/* incognito= */ true);
 
-        saveTabIfNotClean(mTabModelSelector.getModel(false).getCurrentTabSupplier().get());
-        if (mModelTrackingManager.isSynchronizerPresent(/* incognito= */ true)) {
-            saveTabIfNotClean(mTabModelSelector.getModel(true).getCurrentTabSupplier().get());
+            saveTabIfNotClean(mTabModelSelector.getModel(false).getCurrentTabSupplier().get());
+            if (mModelTrackingManager.isSynchronizerPresent(/* incognito= */ true)) {
+                saveTabIfNotClean(mTabModelSelector.getModel(true).getCurrentTabSupplier().get());
+            }
+
+            mModelTrackingManager.flushPendingStructureSnapshot(/* incognito= */ false);
+            mModelTrackingManager.flushPendingStructureSnapshot(/* incognito= */ true);
         }
 
         // If Chrome fully controlled its own lifecycle on Android we would block shutdown until the
@@ -273,13 +322,16 @@ public class TabStateStore implements TabPersistentStore {
     }
 
     @Override
-    public void loadState(boolean ignoreIncognitoFiles) {
+    public void loadState(boolean ignoreIncognitoFiles, boolean ignoreRegularFiles) {
         assertInitialized();
 
         ignoreIncognitoFiles |= !mHasCipherFactory;
         mModelTrackingManager.setLoadIncognitoTabsOnStart(!ignoreIncognitoFiles);
 
-        mRestoredTabCount = mTabCountTracker.getRestoredTabCount(/* incognito= */ false);
+        mRestoredTabCount = 0;
+        if (!ignoreRegularFiles) {
+            mRestoredTabCount += mTabCountTracker.getRestoredTabCount(/* incognito= */ false);
+        }
         if (!ignoreIncognitoFiles) {
             mRestoredTabCount += mTabCountTracker.getRestoredTabCount(/* incognito= */ true);
         }
@@ -287,12 +339,16 @@ public class TabStateStore implements TabPersistentStore {
         assert mCombinedTabRestorer == null;
         mCombinedTabRestorer =
                 new CombinedTabRestorer(
+                        mOrchestratorType,
                         !ignoreIncognitoFiles,
+                        !ignoreRegularFiles,
                         mCombinedTabRestorerDelegate,
                         mTabCreatorManager,
                         mTabStateStorageService::createBatch,
                         mTabModelSelector,
-                        /* logRestoreDuration= */ true);
+                        /* logRestoreDuration= */ true,
+                        mIsFromRecreating,
+                        mIsAuthoritative);
 
         boolean[] restoreOrder =
                 mTabModelSelector.isIncognitoSelected()
@@ -300,16 +356,20 @@ public class TabStateStore implements TabPersistentStore {
                         : new boolean[] {false, true};
         for (boolean incognito : restoreOrder) {
             if (incognito && ignoreIncognitoFiles) continue;
+            if (!incognito && ignoreRegularFiles) continue;
             loadCachedActiveTab(incognito);
             mTabStateStorageService.loadAllData(
                     mWindowTag, incognito, data -> onDataLoaded(data, incognito));
         }
 
         if (ignoreIncognitoFiles) {
-            mTabCountTracker.clearTabCount(/* incognito= */ true);
-            mTabStateStorageService.clearUnusedNodesForWindow(
-                    mWindowTag, /* isOffTheRecord= */ true, /* tabStripCollection= */ null);
-            mActiveTabCache.clearActiveTab(/* incognito= */ true);
+            clearStateForWindow(/* incognito= */ true);
+        }
+        if (ignoreRegularFiles) {
+            clearStateForWindow(/* incognito= */ false);
+        }
+        if (ignoreIncognitoFiles && ignoreRegularFiles) {
+            onAllDataLoaded(0);
         }
     }
 
@@ -347,12 +407,16 @@ public class TabStateStore implements TabPersistentStore {
         assertOtrOperationSafe(/* isOtrOperation= */ true);
         mMergeCombinedTabRestorer =
                 new CombinedTabRestorer(
+                        mOrchestratorType,
                         /* restoreIncognitoTabs= */ true,
+                        /* restoreRegularTabs= */ true,
                         delegate,
                         mTabCreatorManager,
                         mTabStateStorageService::createBatch,
                         mTabModelSelector,
-                        /* logRestoreDuration= */ false);
+                        /* logRestoreDuration= */ false,
+                        mIsFromRecreating,
+                        mIsAuthoritative);
 
         for (boolean incognito : new boolean[] {false, true}) {
             final boolean incognitoFinal = incognito;
@@ -361,11 +425,12 @@ public class TabStateStore implements TabPersistentStore {
                     incognitoFinal,
                     data -> {
                         if (mIsDestroyed) {
-                            fullyDestroyLoadedData(data);
+                            data.destroy();
                             return;
                         }
                         assumeNonNull(mMergeCombinedTabRestorer);
                         mMergeCombinedTabRestorer.onDataLoaded(data, incognitoFinal);
+                        new PersistentStoreMigrationManagerImpl(windowTagToMerge).onWindowCleared();
                     });
         }
         mMergeCombinedTabRestorer.start(
@@ -375,8 +440,36 @@ public class TabStateStore implements TabPersistentStore {
     @Override
     public void restoreTabs(boolean setActiveTab) {
         assertInitialized();
-        assert mCombinedTabRestorer != null;
+        if (mCombinedTabRestorer == null) {
+            finishRestoreWithoutLoadState();
+            return;
+        }
         mCombinedTabRestorer.start(mTabModelSelector.isIncognitoSelected(), setActiveTab);
+    }
+
+    /**
+     * Completes the restore lifecycle when {@link #loadState} was skipped (e.g. when starting with
+     * {@code --no-restore-state}, where {@link #clearState} is called instead and there is nothing
+     * to restore). No-op if the restore already finished or was cancelled, or if the store was
+     * destroyed.
+     */
+    private void finishRestoreWithoutLoadState() {
+        assertInitialized();
+        if (mIsDestroyed || mIsRestoreFinished) return;
+
+        mModelTrackingManager.setLoadIncognitoTabsOnStart(false);
+        if (mIsAuthoritative) {
+            // Re-assert authoritative initialization because TabModelOrchestrator.clearState()
+            // calls onAllStoresRazed() after onNativeLibraryReady(), resetting the stored
+            // authoritative store type to UNKNOWN.
+            mMigrationManager.onAuthoritativeStoreInitialized(StoreType.TAB_STATE_STORE);
+            assert mTabRegistrationObserver == null;
+            mTabRegistrationObserver =
+                    new TabModelSelectorTabRegistrationObserver(mTabModelSelector);
+            mTabRegistrationObserver.addObserverAndNotifyExistingTabRegistration(
+                    new InnerRegistrationObserver());
+        }
+        onFinishedCreatingAllTabs();
     }
 
     @Override
@@ -473,7 +566,6 @@ public class TabStateStore implements TabPersistentStore {
     @Override
     public void clearCurrentWindow() {
         assert mTabStateStorageService != null;
-        assert mActiveTabCache != null;
 
         mTabStateStorageService.clearWindow(mWindowTag);
         mTabCountTracker.clearCurrentWindow();
@@ -484,6 +576,11 @@ public class TabStateStore implements TabPersistentStore {
         } else {
             mMigrationManager.onShadowStoreRazed();
         }
+    }
+
+    /** Returns whether any {@link StorageLoadWarning}s occurred during data loading. */
+    public boolean hasLoadWarnings() {
+        return mHasLoadWarnings;
     }
 
     @Override
@@ -501,8 +598,19 @@ public class TabStateStore implements TabPersistentStore {
         return StoreType.TAB_STATE_STORE;
     }
 
+    /** Called when the authoritative store has finished loading state for the window. */
+    public void onAuthoritativeStateLoaded() {
+        assert !mIsAuthoritative;
+        if (mIsDestroyed) return;
+        assertInitialized();
+        mIsAuthoritativeStateLoaded = true;
+        mModelTrackingManager.onAuthoritativeStateLoaded();
+        maybeCompleteShadowRestoreAndCatchUp();
+    }
+
     private void onTabStateDirtinessChanged(Tab tab, @DirtinessState int dirtiness) {
-        if (dirtiness == DirtinessState.DIRTY && !tab.isDestroyed()) {
+        if (dirtiness == DirtinessState.DIRTY
+                || TabPersistenceUtils.shouldSaveUntidyTab(tab, dirtiness)) {
             saveTab(tab);
         }
     }
@@ -510,8 +618,9 @@ public class TabStateStore implements TabPersistentStore {
     private void saveTabIfNotClean(@Nullable Tab tab) {
         if (tab == null) return;
 
-        TabStateAttributes attributes = TabStateAttributes.from(tab);
-        assumeNonNull(attributes);
+        TabStateAttributes attributes =
+                TabStateAttributesRegistry.getAttributesFor(tab, TabStateStore.class);
+        if (attributes == null) return;
         if (attributes.getDirtinessState() != DirtinessState.CLEAN) {
             saveTab(tab);
         }
@@ -520,7 +629,7 @@ public class TabStateStore implements TabPersistentStore {
     private void saveTab(Tab tab) {
         assertInitialized();
         assertOtrOperationSafe(tab.isOffTheRecord());
-        // If a tab is not in a closing or destroyed state we shouldn't save it. Tabs that are
+        // If a tab is in a closing or destroyed state we shouldn't save it. Tabs that are
         // not attached to a parent collection will not be restored at startup and shouldn't be
         // saved. If the tab becomes attached to a collection later it will be saved then.
         if (tab.isDestroyed() || tab.isClosing() || !tab.hasParentCollection()) return;
@@ -531,24 +640,30 @@ public class TabStateStore implements TabPersistentStore {
         assert !isOtrOperation || mHasCipherFactory;
     }
 
-    private void onTabRegistered(Tab tab) {
+    @VisibleForTesting
+    void onTabRegistered(Tab tab) {
         boolean isTabOtr = tab.isOffTheRecord();
         assertOtrOperationSafe(isTabOtr);
 
-        TabStateAttributes attributes = TabStateAttributes.from(tab);
+        TabStateAttributes attributes =
+                TabStateAttributesRegistry.getAttributesFor(tab, TabStateStore.class);
         assumeNonNull(attributes);
         // Save every clean tab on registration if we are not authoritative, we are catching up.
-        if (attributes.addObserver(mAttributesObserver) == DirtinessState.DIRTY
-                || mIsAuthoritative) {
+        if (attributes.addObserver(mAttributesObserver) != DirtinessState.CLEAN
+                || !mIsAuthoritative) {
             saveTab(tab);
         }
         updateTabCountForModel(isTabOtr);
     }
 
-    private void onTabUnregistered(Tab tab) {
+    @VisibleForTesting
+    void onTabUnregistered(Tab tab) {
+        assertInitialized();
         if (!tab.isDestroyed()) {
-            assumeNonNull(TabStateAttributes.from(tab)).removeObserver(mAttributesObserver);
+            assumeNonNull(TabStateAttributesRegistry.getAttributesFor(tab, TabStateStore.class))
+                    .removeObserver(mAttributesObserver);
         }
+        mModelTrackingManager.removeTab(tab);
         // TODO(https://crbug.com/430996004): If closing, delete the tab record.
         updateTabCountForModel(tab.isOffTheRecord());
     }
@@ -556,7 +671,7 @@ public class TabStateStore implements TabPersistentStore {
     private void loadCachedActiveTab(boolean incognito) {
         assertInitialized();
 
-        LoadedTabState tabState = mActiveTabCache.restoreActiveTab(incognito);
+        LoadedTabState tabState = mActiveTabCache.getPreLoadedActiveTabOrLoad(incognito);
         if (tabState == null) return;
 
         assumeNonNull(mCombinedTabRestorer).onCachedActiveTabLoaded(tabState, incognito);
@@ -567,23 +682,31 @@ public class TabStateStore implements TabPersistentStore {
         assertInitialized();
         assertOtrOperationSafe(incognito);
 
-        if (data.getLoadingStatus() != StorageLoadingStatus.SUCCESS) {
+        StorageLoadWarning[] warnings = data.getWarnings();
+        RecordHistogram.recordCount1000Histogram(
+                "Tabs.TabStateStore.LoadWarningCount", warnings.length);
+        if (warnings.length > 0) {
+            mHasLoadWarnings = true;
+        }
+        if (!mIsAuthoritative && warnings.length > 0) {
             mTabStateStorageService.clearUnusedNodesForWindow(
                     mWindowTag, incognito, /* tabStripCollection= */ null);
             mTabCountTracker.clearTabCount(incognito);
             mActiveTabCache.clearActiveTab(incognito);
-            String formattedErrorMessage =
-                    String.format(
-                            Locale.ROOT,
-                            "Failed to load data with error code %d: %s",
-                            data.getLoadingStatus(),
-                            assumeNonNull(data.getErrorMessage()));
+
+            StringBuilder errorMsgBuilder = new StringBuilder("Failed to load data with warnings:");
+            for (StorageLoadWarning warning : warnings) {
+                errorMsgBuilder
+                        .append("\nCode: ")
+                        .append(warning.code)
+                        .append(", Message: ")
+                        .append(warning.message);
+            }
+            String formattedErrorMessage = errorMsgBuilder.toString();
             Log.e(TAG, formattedErrorMessage);
 
-            if (!mIsAuthoritative) {
-                mMigrationManager.onShadowStoreRazed();
-            }
-            fullyDestroyLoadedData(data);
+            mMigrationManager.onShadowStoreRazed();
+            data.destroy();
 
             // Leave to guarantee failures are caught in debug.
             assert false : formattedErrorMessage;
@@ -591,7 +714,7 @@ public class TabStateStore implements TabPersistentStore {
         }
 
         if (mIsDestroyed) {
-            fullyDestroyLoadedData(data);
+            data.destroy();
             return;
         }
 
@@ -630,25 +753,44 @@ public class TabStateStore implements TabPersistentStore {
 
     /** Called after all tabs have been created. */
     private void onFinishedCreatingAllTabs() {
-        deleteDbIfNonAuthoritative();
-
         if (mIsDestroyed) return;
 
         mCombinedTabRestorer = null;
+        mIsRestoreFinished = true;
+
+        if (mIsAuthoritative) {
+            assumeNonNull(mModelTrackingManager).onRestoreFinished();
+            updateTabCountForModel(/* incognito= */ false);
+            updateTabCountForModel(/* incognito= */ true);
+        } else {
+            maybeCompleteShadowRestoreAndCatchUp();
+        }
 
         for (TabPersistentStoreObserver observer : mObservers) {
             observer.onStateLoaded();
         }
+    }
 
-        if (!mIsAuthoritative) {
-            assert mTabRegistrationObserver == null;
-            mTabRegistrationObserver =
-                    new TabModelSelectorTabRegistrationObserver(mTabModelSelector);
-            mTabRegistrationObserver.addObserverAndNotifyExistingTabRegistration(
-                    new InnerRegistrationObserver());
+    private void maybeCompleteShadowRestoreAndCatchUp() {
+        assert !mIsAuthoritative;
+        if (mIsDestroyed
+                || mShadowPostRestoreInitialized
+                || !mIsRestoreFinished
+                || !mIsAuthoritativeStateLoaded) {
+            return;
         }
+        mShadowPostRestoreInitialized = true;
+
+        deleteDbIfNonAuthoritative();
+
+        assert mTabRegistrationObserver == null;
+        mTabRegistrationObserver = new TabModelSelectorTabRegistrationObserver(mTabModelSelector);
+        mTabRegistrationObserver.addObserverAndNotifyExistingTabRegistration(
+                new InnerRegistrationObserver());
 
         assumeNonNull(mModelTrackingManager).onRestoreFinished();
+        updateTabCountForModel(/* incognito= */ false);
+        updateTabCountForModel(/* incognito= */ true);
     }
 
     private void deleteDbIfNonAuthoritative() {
@@ -663,22 +805,10 @@ public class TabStateStore implements TabPersistentStore {
         }
     }
 
-    @EnsuresNonNull({"mTabStateStorageService", "mModelTrackingManager", "mActiveTabCache"})
+    @EnsuresNonNull({"mTabStateStorageService", "mModelTrackingManager"})
     private void assertInitialized() {
         assert mTabStateStorageService != null;
         assert mModelTrackingManager != null;
-        assert mActiveTabCache != null;
-    }
-
-    private void fullyDestroyLoadedData(StorageLoadedData data) {
-        assumeNonNull(mModelTrackingManager).onRestoreCancelled();
-        LoadedTabState[] loadedTabStates = data.getLoadedTabStates();
-        for (LoadedTabState loadedTabState : loadedTabStates) {
-            WebContentsState contentsState = loadedTabState.tabState.contentsState;
-            if (contentsState == null) continue;
-            contentsState.destroy();
-        }
-        data.destroy();
     }
 
     private void updateTabCountForModel(boolean incognito) {
@@ -687,6 +817,14 @@ public class TabStateStore implements TabPersistentStore {
         if (!mModelTrackingManager.isSynchronizerPresent(incognito)) return;
         int tabCountForModel = mTabModelSelector.getModel(incognito).getCount();
         mTabCountTracker.updateTabCount(incognito, tabCountForModel);
+    }
+
+    private void clearStateForWindow(boolean incognito) {
+        assertInitialized();
+        mTabCountTracker.clearTabCount(incognito);
+        mTabStateStorageService.clearUnusedNodesForWindow(
+                mWindowTag, incognito, /* tabStripCollection= */ null);
+        mActiveTabCache.clearActiveTab(incognito);
     }
 
     /**

@@ -36,7 +36,6 @@
 #include "third_party/blink/public/web/web_frame_serializer.h"
 #include "third_party/blink/public/web/web_frame_serializer_client.h"
 #include "third_party/blink/renderer/core/dom/shadow_root.h"
-#include "third_party/blink/renderer/platform/text/web_entities.h"
 #include "third_party/blink/renderer/platform/wtf/forward.h"
 #include "third_party/blink/renderer/platform/wtf/text/string_builder.h"
 #include "third_party/blink/renderer/platform/wtf/text/string_hash.h"
@@ -88,10 +87,6 @@ class WebFrameSerializerImpl {
   // Whether frame url should be shown in MOTW in the serialized html.
   bool save_with_empty_url_;
 
-  // Web entities conversion maps.
-  WebEntities html_entities_;
-  WebEntities xml_entities_;
-
   class SerializeDomParam {
     STACK_ALLOCATED();
 
@@ -136,7 +131,7 @@ class WebFrameSerializerImpl {
   String PostActionAfterSerializeEndTag(const Element*, SerializeDomParam*);
 
   // Save generated html content to data buffer.
-  void SaveHTMLContentToBuffer(const String& content, SerializeDomParam*);
+  void SaveHTMLContentToBuffer(const StringView& content, SerializeDomParam*);
 
   enum FlushOption {
     kForceFlush,
@@ -165,7 +160,7 @@ class WebFrameSerializerImpl {
   // Appends attrName="escapedAttrValue" to result.
   void AppendAttribute(StringBuilder& result,
                        bool is_html_document,
-                       const String& attr_name,
+                       const QualifiedName& attr_name,
                        const String& attr_value);
 };
 

@@ -5,6 +5,7 @@
 #include "components/signin/internal/identity_manager/oauth_multilogin_helper.h"
 
 #include <algorithm>
+#include <string_view>
 #include <utility>
 
 #include "base/barrier_callback.h"
@@ -25,6 +26,8 @@
 #include "components/signin/public/base/signin_switches.h"
 #include "components/signin/public/identity_manager/set_accounts_in_cookie_result.h"
 #include "google_apis/gaia/gaia_auth_fetcher.h"
+#include "google_apis/gaia/gaia_auth_util.h"
+#include "google_apis/gaia/gaia_constants.h"
 #include "google_apis/gaia/gaia_id.h"
 #include "google_apis/gaia/google_service_auth_error.h"
 #include "google_apis/gaia/oauth_multilogin_result.h"
@@ -54,13 +57,6 @@ CoreAccountId FindAccountIdForGaiaId(
   auto it = std::ranges::find(
       accounts, gaia_id, &OAuthMultiloginHelper::AccountIdGaiaIdPair::second);
   return it != accounts.end() ? it->first : CoreAccountId();
-}
-
-std::string FindTokenForAccountId(
-    const base::flat_map<CoreAccountId, OAuthMultiloginTokenResponse>& tokens,
-    const CoreAccountId& account_id) {
-  auto it = tokens.find(account_id);
-  return it != tokens.end() ? it->second.oauth_token() : std::string();
 }
 
 net::CookieOptions GetCookieOptions() {
@@ -130,11 +126,6 @@ CreateStandardDeviceBoundSessionParamsFromRegistrationPayload(
         {.type = *type, .domain = from_spec.domain, .path = from_spec.path});
   }
 
-  SessionParams::Scope scope;
-  scope.include_site = registration_payload.scope.include_site;
-  scope.specifications = std::move(specifications);
-  scope.origin = registration_payload.scope.origin;
-
   std::vector<SessionParams::Credential> credentials;
   for (const RegisterBoundSessionPayload::Credential& from_credential :
        registration_payload.credentials) {
@@ -143,26 +134,77 @@ CreateStandardDeviceBoundSessionParamsFromRegistrationPayload(
                            .attributes = from_credential.attributes});
   }
 
-  return SessionParams(
-      registration_payload.session_id,
-      ComputeFetcherUrlForDeviceBoundSessionRegistrationPayload(
+  return SessionParams{
+      .session_id = registration_payload.session_id,
+      .fetcher_url = ComputeFetcherUrlForDeviceBoundSessionRegistrationPayload(
           domain, registration_payload.refresh_url),
-      registration_payload.refresh_url, std::move(scope),
-      std::move(credentials),
+      .refresh_url = registration_payload.refresh_url,
+      .scope =
+          {
+              .include_site = registration_payload.scope.include_site,
+              .specifications = std::move(specifications),
+              .origin = registration_payload.scope.origin,
+          },
+      .credentials = std::move(credentials),
       // Passing an arbitrary key in params as it will be
       // retrieved later from the wrapped key passed to
       // the `DeviceBoundSessionManager`.
-      unexportable_keys::UnexportableKeyId(),
-      registration_payload.allowed_refresh_initiators);
+      .key_id = unexportable_keys::UnexportableSigningKeyId(),
+      .allowed_refresh_initiators =
+          registration_payload.allowed_refresh_initiators,
+  };
 }
 
 void RecordCreateBoundSessionsResult(
-    OAuthMultiloginHelper::DeviceBoundSessionCreateSessionsResult result) {
-  base::UmaHistogramEnumeration(
-      "Signin.DeviceBoundSessions.OAuthMultilogin.CreateSessionsResult",
-      result);
+    OAuthMultiloginHelper::DeviceBoundSessionCreateSessionsResult result,
+    PartitionSuffix partition_suffix,
+    gaia::GaiaSource::Type gaia_source_type) {
+  static constexpr std::string_view kBaseHistogramName =
+      "Signin.DeviceBoundSessions.OAuthMultilogin.CreateSessionsResult";
+  base::UmaHistogramEnumeration(kBaseHistogramName, result);
+  std::string_view suffix_str = PartitionSuffixToString(partition_suffix);
+  if (!suffix_str.empty()) {
+    base::UmaHistogramEnumeration(
+        base::JoinString({kBaseHistogramName, suffix_str}, "."), result);
+  }
+  if (gaia_source_type ==
+      gaia::GaiaSource::Type::kAccountReconcilorDiceCookieUpgrade) {
+    base::UmaHistogramEnumeration(
+        "Signin.CookieBinding.UpgradeCreateBoundSessionsResult", result);
+  }
 }
 #endif  // BUILDFLAG(ENABLE_DICE_SUPPORT)
+
+void RecordMultiloginResponseStatus(OAuthMultiloginResponseStatus status,
+                                    PartitionSuffix partition_suffix) {
+  // Record the version 2 histogram, which includes all statuses including
+  // network errors.
+  static constexpr std::string_view kBaseHistogramName2 =
+      "Signin.OAuthMultiloginResponseStatus2";
+  base::UmaHistogramEnumeration(kBaseHistogramName2, status);
+  std::string_view suffix_str = PartitionSuffixToString(partition_suffix);
+  if (!suffix_str.empty()) {
+    base::UmaHistogramEnumeration(
+        base::JoinString({kBaseHistogramName2, suffix_str}, "."), status);
+  }
+
+  // Record the V1 histogram, excluding network errors to avoid skewing existing
+  // metrics.
+  // TODO(crbug.com/531677785): Deprecate this histogram once the version 2 one
+  // (Signin.OAuthMultiloginResponseStatus2) has been recorded for a long enough
+  // time.
+  if (status == OAuthMultiloginResponseStatus::kNetworkError) {
+    return;
+  }
+
+  static constexpr std::string_view kBaseHistogramName =
+      "Signin.OAuthMultiloginResponseStatus";
+  base::UmaHistogramEnumeration(kBaseHistogramName, status);
+  if (!suffix_str.empty()) {
+    base::UmaHistogramEnumeration(
+        base::JoinString({kBaseHistogramName, suffix_str}, "."), status);
+  }
+}
 
 }  // namespace
 
@@ -318,6 +360,7 @@ void OAuthMultiloginHelper::StartFetchingMultiLogin() {
     case CookieBindingSupport::kDisabled:
       break;
   }
+  cookie_binding_params.youtube_mode = GetYoutubeCookieBindingMode();
 #endif  // BUILDFLAG(ENABLE_DICE_SUPPORT)
   gaia_auth_fetcher_->StartOAuthMultilogin(
       mode_, multilogin_credentials, external_cc_result_, std::move(decryptor),
@@ -326,6 +369,9 @@ void OAuthMultiloginHelper::StartFetchingMultiLogin() {
 
 void OAuthMultiloginHelper::OnOAuthMultiloginFinished(
     const OAuthMultiloginResult& result) {
+  RecordMultiloginResponseStatus(result.status(),
+                                 partition_delegate_->GetPartitionSuffix());
+
   if (result.status() == OAuthMultiloginResponseStatus::kOk) {
     if (VLOG_IS_ON(1)) {
       std::vector<std::string> account_ids;
@@ -385,11 +431,13 @@ void OAuthMultiloginHelper::OnOAuthMultiloginFinished(
         }
       }
 
-      std::string failed_token =
-          FindTokenForAccountId(tokens_, failed_account_id);
-      CHECK(!failed_token.empty());
-      token_service_->InvalidateTokenForMultilogin(failed_account_id,
-                                                   failed_token);
+      auto token_it = tokens_.find(failed_account_id);
+      CHECK(token_it != tokens_.end());
+      token_service_->InvalidateTokenForMultilogin(
+          failed_account_id, token_it->second.oauth_token(),
+          GoogleServiceAuthError::FromInvalidGaiaCredentialsReason(
+              gaia::ClassifyTokenBindingAssertionFailure(
+                  token_it->second.token_binding_assertion())));
       token_binding_challenges_.erase(failed_account_id);
     }
   }
@@ -397,6 +445,7 @@ void OAuthMultiloginHelper::OnOAuthMultiloginFinished(
   bool is_transient_error =
       result.status() == OAuthMultiloginResponseStatus::kInvalidTokens ||
       result.status() == OAuthMultiloginResponseStatus::kRetry ||
+      result.status() == OAuthMultiloginResponseStatus::kNetworkError ||
       result.status() ==
           OAuthMultiloginResponseStatus::kRetryWithTokenBindingChallenge;
 
@@ -462,9 +511,7 @@ void OAuthMultiloginHelper::OnCookiesSet(
 #if BUILDFLAG(ENABLE_DICE_SUPPORT)
 OAuthMultiloginHelper::CookieBindingSupport
 OAuthMultiloginHelper::GetCookieBindingSupport() const {
-  if (partition_delegate_->GetDeviceBoundSessionManagerForPartition() &&
-      base::FeatureList::IsEnabled(
-          switches::kEnableOAuthMultiloginStandardCookiesBinding)) {
+  if (partition_delegate_->GetDeviceBoundSessionManagerForPartition()) {
     return CookieBindingSupport::kStandard;
   }
   if (bound_session_delegate_ &&
@@ -473,6 +520,20 @@ OAuthMultiloginHelper::GetCookieBindingSupport() const {
     return CookieBindingSupport::kPrototype;
   }
   return CookieBindingSupport::kDisabled;
+}
+
+gaia::MultiloginCookieBindingParams::Mode
+OAuthMultiloginHelper::GetYoutubeCookieBindingMode() const {
+  if (GetCookieBindingSupport() != CookieBindingSupport::kStandard) {
+    return gaia::MultiloginCookieBindingParams::Mode::kDisabled;
+  }
+  if (!base::FeatureList::IsEnabled(
+          switches::kEnableOAuthMultiloginYoutubeCookiesBinding)) {
+    return gaia::MultiloginCookieBindingParams::Mode::kDisabled;
+  }
+  return switches::kOAuthMultiloginYoutubeCookieBindingEnforced.Get()
+             ? gaia::MultiloginCookieBindingParams::Mode::kEnabledEnforced
+             : gaia::MultiloginCookieBindingParams::Mode::kEnabledUnenforced;
 }
 
 bool OAuthMultiloginHelper::StartSettingCookiesViaDeviceBoundSessionManager(
@@ -489,7 +550,8 @@ bool OAuthMultiloginHelper::StartSettingCookiesViaDeviceBoundSessionManager(
   }
   if (sessions_params.empty()) {
     RecordCreateBoundSessionsResult(
-        DeviceBoundSessionCreateSessionsResult::kFallbackNoBoundSessions);
+        DeviceBoundSessionCreateSessionsResult::kFallbackNoBoundSessions,
+        partition_delegate_->GetPartitionSuffix(), gaia_source_.type());
     return false;
   }
 
@@ -502,7 +564,8 @@ bool OAuthMultiloginHelper::StartSettingCookiesViaDeviceBoundSessionManager(
   }
   if (wrapped_key.empty()) {
     RecordCreateBoundSessionsResult(
-        DeviceBoundSessionCreateSessionsResult::kFallbackNoBindingKey);
+        DeviceBoundSessionCreateSessionsResult::kFallbackNoBindingKey,
+        partition_delegate_->GetPartitionSuffix(), gaia_source_.type());
     return false;
   }
 
@@ -522,10 +585,20 @@ void OAuthMultiloginHelper::OnBoundSessionsCreated(
         session_results,
     std::vector<net::CookieInclusionStatus> cookie_results) {
   bool all_success = true;
+  std::string_view partition_suffix =
+      PartitionSuffixToString(partition_delegate_->GetPartitionSuffix());
+  static constexpr std::string_view kBaseHistogramName =
+      "Signin.DeviceBoundSessions.OAuthMultilogin.SessionCreationError";
+  std::string partition_histogram_name;
+  if (!partition_suffix.empty()) {
+    partition_histogram_name =
+        base::JoinString({kBaseHistogramName, partition_suffix}, ".");
+  }
   for (const auto& error : session_results) {
-    base::UmaHistogramEnumeration(
-        "Signin.DeviceBoundSessions.OAuthMultilogin.SessionCreationError",
-        error);
+    base::UmaHistogramEnumeration(kBaseHistogramName, error);
+    if (!partition_histogram_name.empty()) {
+      base::UmaHistogramEnumeration(partition_histogram_name, error);
+    }
     all_success &=
         (error ==
          net::device_bound_sessions::SessionError::ErrorType::kSuccess);
@@ -533,7 +606,8 @@ void OAuthMultiloginHelper::OnBoundSessionsCreated(
 
   RecordCreateBoundSessionsResult(
       all_success ? DeviceBoundSessionCreateSessionsResult::kSuccess
-                  : DeviceBoundSessionCreateSessionsResult::kFailure);
+                  : DeviceBoundSessionCreateSessionsResult::kFailure,
+      partition_delegate_->GetPartitionSuffix(), gaia_source_.type());
 
   for (const auto& status : cookie_results) {
     base::UmaHistogramBoolean("Signin.SetCookieSuccess", status.IsInclude());

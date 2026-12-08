@@ -28,6 +28,7 @@
 #include "net/base/url_util.h"
 #include "net/cookies/cookie_setting_override.h"
 #include "net/cookies/cookie_util.h"
+#include "net/http/http_connection_info.h"
 #include "net/http/http_request_headers.h"
 #include "net/http/http_response_headers.h"
 #include "net/http/http_response_info.h"
@@ -58,9 +59,39 @@ namespace {
 
 // The timeout duration of WebSocket handshake.
 // It is defined as the same value as the TCP connection timeout value in
-// net/socket/websocket_transport_client_socket_pool.cc to make it hard for
-// JavaScript programs to recognize the timeout cause.
+// net/socket/transport_connect_job.cc to make it hard for JavaScript programs
+// to recognize the timeout cause.
 constexpr int kHandshakeTimeoutIntervalInSeconds = 240;
+
+RequestPriority WebSocketPriorityHintToRequestPriority(
+    WebSocketPriorityHint priority_hint) {
+  switch (priority_hint) {
+    case WebSocketPriorityHint::kDefault:
+      return DEFAULT_PRIORITY;
+    case WebSocketPriorityHint::kMaximum:
+      return MAXIMUM_PRIORITY;
+  }
+}
+
+void RecordWebSocketErrorCodes(const URLRequest& request,
+                               int net_error,
+                               bool is_http2,
+                               bool is_http3) {
+  base::UmaHistogramSparse("Net.WebSocket.ErrorCodes", -net_error);
+
+  if (is_http2) {
+    base::UmaHistogramSparse("Net.WebSocket.ErrorCodes.Http2", -net_error);
+  } else if (is_http3) {
+    base::UmaHistogramSparse("Net.WebSocket.ErrorCodes.Http3", -net_error);
+  }
+
+  if (net::IsLocalhost(request.url())) {
+    base::UmaHistogramSparse("Net.WebSocket.ErrorCodes_Localhost", -net_error);
+  } else {
+    base::UmaHistogramSparse("Net.WebSocket.ErrorCodes_NotLocalhost",
+                             -net_error);
+  }
+}
 
 class WebSocketStreamRequestImpl;
 
@@ -110,16 +141,20 @@ class WebSocketStreamRequestImpl : public WebSocketStreamRequestAPI {
       StorageAccessApiStatus storage_access_api_status,
       const IsolationInfo& isolation_info,
       const HttpRequestHeaders& additional_headers,
+      WebSocketPriorityHint priority_hint,
       NetworkTrafficAnnotationTag traffic_annotation,
       std::unique_ptr<WebSocketStream::ConnectDelegate> connect_delegate,
-      std::unique_ptr<WebSocketStreamRequestAPI> api_delegate)
+      std::unique_ptr<WebSocketStreamRequestAPI> api_delegate,
+      handles::NetworkHandle target_network)
       : delegate_(this),
         connect_delegate_(std::move(connect_delegate)),
-        url_request_(context->CreateRequest(url,
-                                            DEFAULT_PRIORITY,
-                                            &delegate_,
-                                            traffic_annotation,
-                                            /*is_for_websockets=*/true)),
+        url_request_(context->CreateRequest(
+            url,
+            WebSocketPriorityHintToRequestPriority(priority_hint),
+            &delegate_,
+            traffic_annotation,
+            target_network,
+            /*is_for_websockets=*/true)),
         api_delegate_(std::move(api_delegate)) {
     DCHECK_EQ(IsolationInfo::RequestType::kOther,
               isolation_info.request_type());
@@ -156,7 +191,11 @@ class WebSocketStreamRequestImpl : public WebSocketStreamRequestAPI {
         connect_delegate_.get(), requested_subprotocols, this);
     url_request_->SetUserData(kWebSocketHandshakeUserDataKey,
                               std::move(create_helper));
-    url_request_->SetLoadFlags(LOAD_DISABLE_CACHE | LOAD_BYPASS_CACHE);
+    int load_flags = LOAD_DISABLE_CACHE | LOAD_BYPASS_CACHE;
+    if (priority_hint == WebSocketPriorityHint::kMaximum) {
+      load_flags |= LOAD_IGNORE_LIMITS;
+    }
+    url_request_->SetLoadFlags(load_flags);
     connect_delegate_->OnCreateRequest(url_request_.get());
   }
 
@@ -320,12 +359,11 @@ class WebSocketStreamRequestImpl : public WebSocketStreamRequestAPI {
   // stack.
   const std::unique_ptr<URLRequest> url_request_;
 
-  // This is owned by the caller of
-  // WebsocketHandshakeStreamCreateHelper::CreateBasicStream() or
-  // CreateHttp2Stream() or CreateHttp3Stream().  Both the stream and this
-  // object will be destroyed during the destruction of the URLRequest object
-  // associated with the handshake. This is only guaranteed to be a valid
-  // pointer if the handshake succeeded.
+  // Weak pointer to the handshake stream owned by HttpNetworkTransaction.
+  // Set when the stream is created, valid during the handshake, and reset in
+  // PerformUpgrade() when ownership of the underlying connection is transferred
+  // to WebSocketStream. If the handshake fails, the stream may be destroyed
+  // at any time, invalidating this WeakPtr.
   base::WeakPtr<WebSocketHandshakeStreamBase> handshake_stream_;
 
   // The failure information supplied by WebSocketBasicHandshakeStream, if any.
@@ -403,21 +441,11 @@ void Delegate::OnReceivedRedirect(URLRequest* request,
 void Delegate::OnResponseStarted(URLRequest* request, int net_error) {
   DCHECK_NE(ERR_IO_PENDING, net_error);
 
-  const bool is_http2 =
-      request->response_info().connection_info == HttpConnectionInfo::kHTTP2;
-
-  // All error codes, including OK and ABORTED, as with
-  // Net.ErrorCodesForMainFrame4
-  base::UmaHistogramSparse("Net.WebSocket.ErrorCodes", -net_error);
-  if (is_http2) {
-    base::UmaHistogramSparse("Net.WebSocket.ErrorCodes.Http2", -net_error);
-  }
-  if (net::IsLocalhost(request->url())) {
-    base::UmaHistogramSparse("Net.WebSocket.ErrorCodes_Localhost", -net_error);
-  } else {
-    base::UmaHistogramSparse("Net.WebSocket.ErrorCodes_NotLocalhost",
-                             -net_error);
-  }
+  const HttpConnectionInfoCoarse connection_info =
+      HttpConnectionInfoToCoarse(request->response_info().connection_info);
+  const bool is_http2 = connection_info == HttpConnectionInfoCoarse::kHTTP2;
+  const bool is_http3 = connection_info == HttpConnectionInfoCoarse::kQUIC;
+  RecordWebSocketErrorCodes(*request, net_error, is_http2, is_http3);
 
   if (net_error != OK) {
     DVLOG(3) << "OnResponseStarted (request failed)";
@@ -427,7 +455,7 @@ void Delegate::OnResponseStarted(URLRequest* request, int net_error) {
   const int response_code = request->GetResponseCode();
   DVLOG(3) << "OnResponseStarted (response code " << response_code << ")";
 
-  if (is_http2) {
+  if (is_http2 || is_http3) {
     if (response_code == HTTP_OK) {
       owner_->PerformUpgrade();
       return;
@@ -462,7 +490,7 @@ void Delegate::OnAuthRequired(URLRequest* request,
                               const AuthChallengeInfo& auth_info) {
   std::optional<AuthCredentials> credentials;
   // This base::Unretained(this) relies on an assumption that |callback| can
-  // be called called during the opening handshake.
+  // be called during the opening handshake.
   int rv = owner_->connect_delegate()->OnAuthRequired(
       auth_info, request->response_headers(),
       request->GetResponseRemoteEndpoint(),
@@ -531,12 +559,15 @@ std::unique_ptr<WebSocketStreamRequest> WebSocketStream::CreateAndConnectStream(
     const HttpRequestHeaders& additional_headers,
     URLRequestContext* url_request_context,
     const NetLogWithSource& net_log,
+    WebSocketPriorityHint priority_hint,
     NetworkTrafficAnnotationTag traffic_annotation,
-    std::unique_ptr<ConnectDelegate> connect_delegate) {
+    std::unique_ptr<ConnectDelegate> connect_delegate,
+    handles::NetworkHandle target_network) {
   auto request = std::make_unique<WebSocketStreamRequestImpl>(
       socket_url, requested_subprotocols, url_request_context, origin,
       storage_access_api_status, isolation_info, additional_headers,
-      traffic_annotation, std::move(connect_delegate), nullptr);
+      priority_hint, traffic_annotation, std::move(connect_delegate), nullptr,
+      target_network);
   request->Start(std::make_unique<base::OneShotTimer>());
   return std::move(request);
 }
@@ -551,14 +582,17 @@ WebSocketStream::CreateAndConnectStreamForTesting(
     const HttpRequestHeaders& additional_headers,
     URLRequestContext* url_request_context,
     const NetLogWithSource& net_log,
+    WebSocketPriorityHint priority_hint,
     NetworkTrafficAnnotationTag traffic_annotation,
     std::unique_ptr<WebSocketStream::ConnectDelegate> connect_delegate,
     std::unique_ptr<base::OneShotTimer> timer,
-    std::unique_ptr<WebSocketStreamRequestAPI> api_delegate) {
+    std::unique_ptr<WebSocketStreamRequestAPI> api_delegate,
+    handles::NetworkHandle target_network) {
   auto request = std::make_unique<WebSocketStreamRequestImpl>(
       socket_url, requested_subprotocols, url_request_context, origin,
       storage_access_api_status, isolation_info, additional_headers,
-      traffic_annotation, std::move(connect_delegate), std::move(api_delegate));
+      priority_hint, traffic_annotation, std::move(connect_delegate),
+      std::move(api_delegate), target_network);
   request->Start(std::move(timer));
   return std::move(request);
 }

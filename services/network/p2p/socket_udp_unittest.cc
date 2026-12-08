@@ -43,6 +43,7 @@
 #include "services/network/public/cpp/p2p_socket_type.h"
 #include "services/network/throttling/network_conditions.h"
 #include "services/network/throttling/throttling_controller.h"
+#include "services/network/throttling/throttling_p2p_network_interceptor.h"
 #include "testing/gmock/include/gmock/gmock.h"
 #include "testing/gtest/include/gtest/gtest.h"
 #include "third_party/webrtc/rtc_base/time_utils.h"
@@ -1363,6 +1364,7 @@ class P2PSocketUdpWithInterceptorTest : public P2PSocketUdpTest {
  public:
   P2PSocketUdpWithInterceptorTest()
       : P2PSocketUdpTest(base::UnguessableToken::Create()),
+        throttling_client_id_(base::UnguessableToken::Create()),
         throttling_token_(
             ScopedThrottlingToken::MaybeCreate(net_log_with_source_.source().id,
                                                devtools_token_)) {}
@@ -1386,7 +1388,7 @@ class P2PSocketUdpWithInterceptorTest : public P2PSocketUdpTest {
 
   void SetNetworkState(NetworkState state) {
     ThrottlingController::SetConditions(
-        *devtools_token_,
+        *devtools_token_, throttling_client_id_,
         {{{},
           NetworkConditions{state.offline, state.latency.InMillisecondsF(), 0.0,
                             0.0, state.packet_loss, state.packet_queue_length,
@@ -1394,7 +1396,8 @@ class P2PSocketUdpWithInterceptorTest : public P2PSocketUdpTest {
   }
 
   void RemoveThrottling() {
-    ThrottlingController::SetConditions(*devtools_token_, {});
+    ThrottlingController::SetConditions(*devtools_token_, throttling_client_id_,
+                                        {});
   }
 
   void AdvanceClock(base::TimeDelta delta) {
@@ -1404,6 +1407,7 @@ class P2PSocketUdpWithInterceptorTest : public P2PSocketUdpTest {
   }
 
  protected:
+  base::UnguessableToken throttling_client_id_;
   std::unique_ptr<network::ScopedThrottlingToken> throttling_token_;
 };
 
@@ -1679,6 +1683,25 @@ TEST_F(P2PSocketUdpWithInterceptorTest, ReceivePacketDelayed) {
   EXPECT_EQ(2U, received_packets_.size());
 }
 
+TEST_F(P2PSocketUdpWithInterceptorTest, ReentrantDestructionSend) {
+  // Enable throttling.
+  SetNetworkState({.latency = base::Milliseconds(100)});
+
+  // Send a packet, which starts the retry timer.
+  webrtc::AsyncSocketPacketOptions options;
+  std::vector<uint8_t> packet;
+  CreateRandomPacket(&packet);
+  socket_impl_->Send(packet, P2PPacketInfo(dest1_, options, 0));
+
+  // Mark the socket for destruction.
+  socket_delegate_.ExpectDestruction(std::move(socket_impl_));
+  socket_ = nullptr;
+
+  // Advance clock past the retry delay, which will call OnSendNetworkTimer(),
+  // DoSend() and DestroySocket() synchronously.
+  AdvanceClock(base::Milliseconds(100));
+}
+
 // Verify that when `SendTo()` returns `ERR_NO_BUFFER_SPACE`, the packet is
 // retried after a timer fires.
 TEST_F(P2PSocketUdpTest, RetrySendAfterNoBufferSpace) {
@@ -1712,9 +1735,6 @@ TEST_F(P2PSocketUdpTest, RetrySendAfterNoBufferSpace) {
   ASSERT_EQ(dest1_, std::get<0>(sent_packets_[0]));
 
   histograms.ExpectUniqueSample("WebRTC.P2P.UDP.SendResult", net::OK, 1);
-  histograms.ExpectUniqueSample("WebRTC.P2P.UDP.SendRetryResult", net::OK, 1);
-  histograms.ExpectUniqueTimeSample("WebRTC.P2P.UDP.SendRetryDelay",
-                                    base::Milliseconds(1), 1);
 }
 
 // Verify that queued packets are sent after a retry completes.
@@ -1759,9 +1779,6 @@ TEST_F(P2PSocketUdpTest, RetrySendThenSendQueuedPackets) {
   ASSERT_EQ(std::get<1>(sent_packets_[1]), packet2);
 
   histograms.ExpectUniqueSample("WebRTC.P2P.UDP.SendResult", net::OK, 2);
-  histograms.ExpectUniqueSample("WebRTC.P2P.UDP.SendRetryResult", net::OK, 1);
-  histograms.ExpectUniqueTimeSample("WebRTC.P2P.UDP.SendRetryDelay",
-                                    base::Milliseconds(1), 1);
 }
 
 // Verify exponential backoff doubles the delay for each retry.
@@ -1801,9 +1818,6 @@ TEST_F(P2PSocketUdpTest, RetrySendWithExponentialBackoff) {
   ASSERT_EQ(1U, sent_packets_.size());
 
   histograms.ExpectUniqueSample("WebRTC.P2P.UDP.SendResult", net::OK, 1);
-  histograms.ExpectUniqueSample("WebRTC.P2P.UDP.SendRetryResult", net::OK, 1);
-  histograms.ExpectUniqueTimeSample("WebRTC.P2P.UDP.SendRetryDelay",
-                                    base::Milliseconds(7), 1);
 }
 
 // Verify that the socket is destroyed and a connection error is reported when
@@ -1842,10 +1856,6 @@ TEST_F(P2PSocketUdpTest, RetrySendWithTimeout) {
 
   histograms.ExpectUniqueSample("WebRTC.P2P.UDP.SendResult",
                                 net::ERR_NO_BUFFER_SPACE, 1);
-  histograms.ExpectUniqueSample("WebRTC.P2P.UDP.SendRetryResult",
-                                net::ERR_NO_BUFFER_SPACE, 1);
-  histograms.ExpectUniqueTimeSample("WebRTC.P2P.UDP.SendRetryDelay",
-                                    total_delay, 1);
 }
 
 // Verify that a non-retryable error during a retry attempt causes the
@@ -1887,10 +1897,6 @@ TEST_F(P2PSocketUdpTest, RetrySendWithError) {
 
   histograms.ExpectUniqueSample("WebRTC.P2P.UDP.SendResult", net::ERR_FAILED,
                                 1);
-  histograms.ExpectUniqueSample("WebRTC.P2P.UDP.SendRetryResult",
-                                net::ERR_FAILED, 1);
-  histograms.ExpectUniqueTimeSample("WebRTC.P2P.UDP.SendRetryDelay",
-                                    base::Milliseconds(1), 1);
 }
 
 // Verify that a retry followed by an asynchronous send completes successfully.
@@ -1926,9 +1932,6 @@ TEST_F(P2PSocketUdpTest, RetrySendThenAsyncSend) {
   ASSERT_EQ(dest1_, std::get<0>(sent_packets_[0]));
 
   histograms.ExpectUniqueSample("WebRTC.P2P.UDP.SendResult", net::OK, 1);
-  histograms.ExpectUniqueSample("WebRTC.P2P.UDP.SendRetryResult", net::OK, 1);
-  histograms.ExpectUniqueTimeSample("WebRTC.P2P.UDP.SendRetryDelay",
-                                    base::Milliseconds(1), 1);
 }
 
 // Verify that a pending send retry is cancelled when a read error destroys the
@@ -1973,41 +1976,30 @@ TEST_F(P2PSocketUdpTest, RetrySendCancelledByReadError) {
   ASSERT_EQ(0U, sent_packets_.size());
 
   histograms.ExpectTotalCount("WebRTC.P2P.UDP.SendResult", 0);
-  histograms.ExpectTotalCount("WebRTC.P2P.UDP.SendRetryResult", 0);
-  histograms.ExpectTotalCount("WebRTC.P2P.UDP.SendRetryDelay", 0);
 }
 
-// Verify that retries are disabled when the feature flag is disabled.
-TEST_F(P2PSocketUdpTest, NoSendRetryWhenFeatureDisabled) {
+TEST_F(P2PSocketUdpTest, SendRejectsRestrictedPort) {
   base::test::ScopedFeatureList feature_list;
-  feature_list.InitAndDisableFeature(kP2PSocketSendRetry);
-
-  base::HistogramTester histograms;
-
-  // Simulate a failure.
-  socket_->send_result_queue().push_back(net::ERR_NO_BUFFER_SPACE);
-
-  // Receive packet from `dest1_` to allow sending data.
+  feature_list.InitAndEnableFeature(kEnforceP2PSocketPortRestrictions);
   std::vector<uint8_t> request_packet;
   CreateStunRequest(&request_packet);
-  EXPECT_CALL(*fake_client_.get(), DataReceived(_)).Times(1);
-  EXPECT_CALL(*this, SinglePacketReceptionHelper(_, SpanEq(request_packet), _));
-  socket_->ReceivePacket(dest1_, request_packet);
 
-  socket_ = nullptr;
-  auto* socket_impl_ptr = socket_impl_.get();
-  socket_delegate_.ExpectDestruction(std::move(socket_impl_));
-  socket_impl_ptr->Send(request_packet, P2PPacketInfo(dest1_, {}, 0));
+  net::IPEndPoint restricted_dest = ParseAddress(kTestIpAddress1, 25);
 
-  ASSERT_EQ(0U, sent_packets_.size());
+  EXPECT_CALL(*fake_client_.get(), SendComplete(_)).Times(1);
 
-  EXPECT_TRUE(
-      base::test::RunUntil([&]() { return fake_client_->connection_error(); }));
+  socket_impl_->Send(request_packet, P2PPacketInfo(restricted_dest, {}, 0));
+  base::RunLoop().RunUntilIdle();
 
-  histograms.ExpectUniqueSample("WebRTC.P2P.UDP.SendResult",
-                                net::ERR_NO_BUFFER_SPACE, 1);
-  histograms.ExpectTotalCount("WebRTC.P2P.UDP.SendRetryResult", 0);
-  histograms.ExpectTotalCount("WebRTC.P2P.UDP.SendRetryDelay", 0);
+  // The packet must not have been sent to the network.
+  EXPECT_EQ(0U, sent_packets_.size());
+  EXPECT_FALSE(fake_client_->connection_error());
+
+  // Subsequent send to a non-restricted port should succeed.
+  EXPECT_CALL(*fake_client_.get(), SendComplete(_)).Times(1);
+  socket_impl_->Send(request_packet, P2PPacketInfo(dest1_, {}, 0));
+  base::RunLoop().RunUntilIdle();
+  EXPECT_EQ(1U, sent_packets_.size());
 }
 
 }  // namespace network

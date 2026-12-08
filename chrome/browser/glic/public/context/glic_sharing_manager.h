@@ -8,16 +8,19 @@
 #include <optional>
 
 #include "base/containers/span.h"
+#include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/time/time.h"
+#include "base/types/expected.h"
 #include "chrome/browser/glic/glic_enums.h"
 #include "chrome/browser/glic/host/context/glic_focused_browser_manager.h"
 #include "chrome/browser/glic/host/context/glic_tab_data.h"
 #include "components/tabs/public/tab_interface.h"
+#include "third_party/blink/public/mojom/content_extraction/ai_page_content.mojom-forward.h"
 
 namespace glic {
 
-// The error returned by the GlicSharingManager when requesting context.
+// The error returned by the GlicSharingManagerInternal when requesting context.
 struct GlicGetContextError {
   GlicGetContextFromTabError error_code;
   std::string message;
@@ -26,6 +29,10 @@ struct GlicGetContextError {
 // The result passed from the sharing manager up to the page handler.
 using GlicGetContextResult =
     base::expected<mojom::GetContextResultPtr, GlicGetContextError>;
+
+using GlicGetImageBytesResult =
+    base::expected<blink::mojom::AIPageContentImageBytesResultPtr,
+                   GlicGetContextError>;
 
 // Metadata pertaining to tab pinning.
 enum class GlicPinTrigger {
@@ -40,7 +47,10 @@ enum class GlicPinTrigger {
   kAtMention,
   kActuation,
   kWebClientUnknown,
-  kMaxValue = kWebClientUnknown
+  kContextualCue,
+  kTabGroupIntegration,
+  kTabPicker,
+  kMaxValue = kTabPicker
 };
 
 enum class GlicUnpinTrigger {
@@ -54,7 +64,9 @@ enum class GlicUnpinTrigger {
   kChip,
   kActuation,
   kWebClientUnknown,
-  kMaxValue = kWebClientUnknown
+  kTabGroupIntegration,
+  kTabPicker,
+  kMaxValue = kTabPicker
 };
 
 struct GlicPinEvent {
@@ -125,14 +137,71 @@ using GlicPinningStatusEvent = std::variant<GlicPinEvent, GlicUnpinEvent>;
 
 // TODO(crbug.com/461849870): Add metadata to the api below.
 
-// Responsible for managing all shared context (focused tabs, explicitly-shared
-// tabs).
+// Lightweight public-facing interface for external Chrome components
+// to control and observe tab pinning on a GlicInstance.
 class GlicSharingManager {
  public:
   GlicSharingManager() = default;
   virtual ~GlicSharingManager() = default;
   GlicSharingManager(const GlicSharingManager&) = delete;
   GlicSharingManager& operator=(const GlicSharingManager&) = delete;
+
+  // Registers a callback to be invoked when the pinned status of a tab changes.
+  using TabPinningStatusChangedCallback =
+      base::RepeatingCallback<void(tabs::TabInterface*, bool)>;
+  virtual base::CallbackListSubscription AddTabPinningStatusChangedCallback(
+      TabPinningStatusChangedCallback callback) = 0;
+
+  // Pins the specified tabs. If we are only able to pin `n` tabs within the
+  // limit, the first `n` tabs from this collection will be pinned and we
+  // will return false (to indicate that it was not fully successful). If
+  // any of the tab handles correspond to a tab that either doesn't exist or
+  // is already pinned, it will be skipped and we will similarly return
+  // false to indicate that the function was not fully successful.
+  virtual bool PinTabs(base::span<const tabs::TabHandle> tab_handles,
+                       GlicPinTrigger trigger) = 0;
+
+  // Forwarding overload for legacy calls. Calls PinTabs with kUnknown trigger.
+  bool PinTabs(base::span<const tabs::TabHandle> tab_handles) {
+    return PinTabs(tab_handles, GlicPinTrigger::kUnknown);
+  }
+
+  // Unpins the specified tabs. If any of the tab handles correspond to a tab
+  // that either doesn't exist or is not pinned, it will be skipped and we will
+  // similarly return false to indicate that the function was not fully
+  // successful.
+  virtual bool UnpinTabs(base::span<const tabs::TabHandle> tab_handles,
+                         GlicUnpinTrigger trigger) = 0;
+
+  // Forwarding overload for legacy calls. Calls UnpinTabs with kUnknown
+  // trigger.
+  bool UnpinTabs(base::span<const tabs::TabHandle> tab_handles) {
+    return UnpinTabs(tab_handles, GlicUnpinTrigger::kUnknown);
+  }
+
+  // Fetches the current list of pinned tabs.
+  virtual std::vector<raw_ptr<tabs::TabInterface>> GetPinnedTabs() const = 0;
+
+  // Queries whether the given tab has been explicitly pinned.
+  virtual bool IsTabPinned(tabs::TabHandle tab_handle) const = 0;
+
+  // Queries whether the given tab is shared with Glic (i.e. is focused and
+  // valid, or pinned).
+  virtual bool IsTabShared(tabs::TabInterface* tab) const = 0;
+};
+
+// Responsible for managing all shared context (focused tabs, explicitly-shared
+// tabs).
+class GlicSharingManagerInternal : public GlicSharingManager {
+ public:
+  GlicSharingManagerInternal() = default;
+  ~GlicSharingManagerInternal() override = default;
+  GlicSharingManagerInternal(const GlicSharingManagerInternal&) = delete;
+  GlicSharingManagerInternal& operator=(const GlicSharingManagerInternal&) =
+      delete;
+
+  using GlicSharingManager::PinTabs;
+  using GlicSharingManager::UnpinTabs;
 
   // Callback for changes to focused tab. If no tab is in focus an error reason
   // is returned indicating why and maybe a tab candidate with details as to
@@ -164,14 +233,9 @@ class GlicSharingManager {
       FocusedBrowserChangedCallback callback) = 0;
   virtual BrowserWindowInterface* GetFocusedBrowser() const = 0;
 
-  // TODO(b:444463509): remove direct access to underlying manager.
-  virtual GlicFocusedBrowserManager& focused_browser_manager() = 0;
-
-  // Registers a callback to be invoked when the pinned status of a tab changes.
-  using TabPinningStatusChangedCallback =
-      base::RepeatingCallback<void(tabs::TabInterface*, bool)>;
-  virtual base::CallbackListSubscription AddTabPinningStatusChangedCallback(
-      TabPinningStatusChangedCallback callback) = 0;
+  // GlicSharingManager override.
+  base::CallbackListSubscription AddTabPinningStatusChangedCallback(
+      TabPinningStatusChangedCallback callback) override = 0;
 
   // Registers a callback to be invoked when a pinning status event takes place
   // for a tab. Provides richer metadata than the simple boolean callback above.
@@ -183,8 +247,8 @@ class GlicSharingManager {
 
   // Registers a callback to be invoked when the collection of pinned tabs
   // changes.
-  using PinnedTabsChangedCallback =
-      base::RepeatingCallback<void(const std::vector<content::WebContents*>&)>;
+  using PinnedTabsChangedCallback = base::RepeatingCallback<void(
+      const std::vector<raw_ptr<tabs::TabInterface>>&)>;
   virtual base::CallbackListSubscription AddPinnedTabsChangedCallback(
       PinnedTabsChangedCallback callback) = 0;
 
@@ -195,35 +259,27 @@ class GlicSharingManager {
   virtual base::CallbackListSubscription AddPinnedTabDataChangedCallback(
       PinnedTabDataChangedCallback callback) = 0;
 
-  // Pins the specified tabs. If we are only able to pin `n` tabs within the
-  // limit, the first `n` tabs from this collection will be pinned and we
-  // will return false (to indicate that it was not fully successful). If
-  // any of the tab handles correspond to a tab that either doesn't exist or
-  // is already pinned, it will be skipped and we will similarly return
-  // false to indicate that the function was not fully successful.
-  virtual bool PinTabs(base::span<const tabs::TabHandle> tab_handles,
-                       GlicPinTrigger trigger) = 0;
+  // GlicSharingManager override.
+  bool PinTabs(base::span<const tabs::TabHandle> tab_handles,
+               GlicPinTrigger trigger) override = 0;
 
-  // Forwarding overload for legacy calls. Calls PinTabs with kUnknown trigger.
-  bool PinTabs(base::span<const tabs::TabHandle> tab_handles);
+  // Overwrites the pin trigger and timestamp for an already-pinned tab.
+  // This should ONLY be used when transitioning the context of a pinned tab
+  // to a new conversation/instance session (such as during an in-place
+  // conversation switch), without performing a full unpin and re-pin.
+  virtual void SetPinTrigger(tabs::TabHandle tab_handle,
+                             GlicPinTrigger trigger) = 0;
 
-  // Unpins the specified tabs. If any of the tab handles correspond to a tab
-  // that either doesn't exist or is not pinned, it will be skipped and we will
-  // similarly return false to indicate that the function was not fully
-  // successful.
-  virtual bool UnpinTabs(base::span<const tabs::TabHandle> tab_handles,
-                         GlicUnpinTrigger trigger) = 0;
-
-  // Forwarding overload for legacy calls. Calls UnpinTabs with kUnknown
-  // trigger.
-  bool UnpinTabs(base::span<const tabs::TabHandle> tab_handles);
+  // GlicSharingManager override.
+  bool UnpinTabs(base::span<const tabs::TabHandle> tab_handles,
+                 GlicUnpinTrigger trigger) override = 0;
 
   // Unpins all pinned tabs, if any.
   virtual void UnpinAllTabs(GlicUnpinTrigger trigger) = 0;
 
   // Forwarding overload for legacy calls. Calls UnpinAllTabs with kUnknown
   // trigger.
-  void UnpinAllTabs();
+  void UnpinAllTabs() { UnpinAllTabs(GlicUnpinTrigger::kUnknown); }
 
   // Gets the limit on the number of pinned tabs.
   virtual int32_t GetMaxPinnedTabs() const = 0;
@@ -236,34 +292,48 @@ class GlicSharingManager {
   // having more tabs currently pinned than requested.
   virtual int32_t SetMaxPinnedTabs(uint32_t max_pinned_tabs) = 0;
 
-  // Fetches the current list of pinned tabs.
-  virtual std::vector<content::WebContents*> GetPinnedTabs() const = 0;
+  // GlicSharingManager override.
+  std::vector<raw_ptr<tabs::TabInterface>> GetPinnedTabs() const override = 0;
+  bool IsTabPinned(tabs::TabHandle tab_handle) const override = 0;
+  bool IsTabShared(tabs::TabInterface* tab) const override = 0;
 
-  // Queries whether the given tab has been explicitly pinned.
-  virtual bool IsTabPinned(tabs::TabHandle tab_handle) const = 0;
+  // Queries whether the given tab is focused.
+  // Note: this signal should only be used by features that care about live mode
+  // where "focused" notion is still relevant. Use IsTabPinned() if the feature
+  // is not compatible with live mode.
+  virtual bool IsTabFocused(tabs::TabHandle tab_handle) const = 0;
 
   virtual std::optional<GlicPinnedTabUsage> GetPinnedTabUsage(
       tabs::TabHandle tab_handle) = 0;
 
+  // Performs preliminary browser-side checks to determine if the context from
+  // the given tab is eligible to be shared. This does not check all conditions
+  // and is not the ultimate source of truth for context sharing eligibility
+  // (the Glic web client is).
+  virtual std::optional<GlicGetContextError>
+  CheckPreliminaryContextSharingEligibility(
+      tabs::TabHandle tab_handle) const = 0;
+
   virtual void GetContextFromTab(
       tabs::TabHandle tab_handle,
-      const mojom::GetTabContextOptions& options,
+      const mojom::TabContextOptions& options,
       base::OnceCallback<void(GlicGetContextResult)> callback) = 0;
 
   virtual void GetContextForActorFromTab(
       tabs::TabHandle tab_handle,
-      const mojom::GetTabContextOptions& options,
+      const mojom::TabContextOptions& options,
       base::OnceCallback<void(GlicGetContextResult)> callback) = 0;
 
-  // Subscribes to changes in pin candidates.
-  virtual void SubscribeToPinCandidates(
-      mojom::GetPinCandidatesOptionsPtr options,
-      mojo::PendingRemote<mojom::PinCandidatesObserver> observer) = 0;
+  virtual void GetImageBytes(
+      tabs::TabHandle tab_handle,
+      const std::string& document_id,
+      int32_t dom_node_id,
+      base::OnceCallback<void(GlicGetImageBytesResult)> callback) = 0;
 
   // Callback for conversation turn submission.
   virtual void OnConversationTurnSubmitted() = 0;
 
-  virtual base::WeakPtr<GlicSharingManager> GetWeakPtr() = 0;
+  virtual base::WeakPtr<GlicSharingManagerInternal> GetWeakPtr() = 0;
 };
 
 }  // namespace glic

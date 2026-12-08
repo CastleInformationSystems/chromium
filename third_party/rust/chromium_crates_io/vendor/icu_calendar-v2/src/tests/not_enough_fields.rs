@@ -2,10 +2,10 @@
 // called LICENSE at the top level of the ICU4X source tree
 // (online at: https://github.com/unicode-org/icu4x/blob/main/LICENSE ).
 
+use crate::Date;
 use crate::error::DateFromFieldsError;
 use crate::options::{DateFromFieldsOptions, MissingFieldsStrategy, Overflow};
 use crate::types::DateFields;
-use crate::Date;
 
 #[test]
 fn test_from_fields_not_enough_fields() {
@@ -39,6 +39,7 @@ fn test_from_fields_not_enough_fields() {
                         extended_year: None,
                         ordinal_month: None,
                         month_code: None,
+                        month: None,
                         day: small_u8,
                     },
                     options,
@@ -55,6 +56,7 @@ fn test_from_fields_not_enough_fields() {
                         extended_year: None,
                         ordinal_month: None,
                         month_code: None,
+                        month: None,
                         day: big_u8,
                     },
                     options,
@@ -71,6 +73,7 @@ fn test_from_fields_not_enough_fields() {
                         extended_year: big_i32,
                         ordinal_month: None,
                         month_code: None,
+                        month: None,
                         day: small_u8,
                     },
                     options,
@@ -89,6 +92,7 @@ fn test_from_fields_not_enough_fields() {
                         extended_year: None,
                         ordinal_month: big_u8,
                         month_code: None,
+                        month: None,
                         day: small_u8,
                     },
                     options,
@@ -105,6 +109,7 @@ fn test_from_fields_not_enough_fields() {
                         extended_year: None,
                         ordinal_month: small_u8,
                         month_code: None,
+                        month: None,
                         day: big_u8,
                     },
                     options,
@@ -123,6 +128,7 @@ fn test_from_fields_not_enough_fields() {
                         extended_year: None,
                         ordinal_month: small_u8,
                         month_code: None,
+                        month: None,
                         day: big_u8,
                     },
                     options,
@@ -139,6 +145,7 @@ fn test_from_fields_not_enough_fields() {
                         extended_year: None,
                         ordinal_month: big_u8,
                         month_code: None,
+                        month: None,
                         day: small_u8,
                     },
                     options,
@@ -157,6 +164,7 @@ fn test_from_fields_not_enough_fields() {
                             extended_year: None,
                             ordinal_month: None,
                             month_code: valid_month_code,
+                            month: None,
                             day: big_u8,
                         },
                         options,
@@ -173,6 +181,7 @@ fn test_from_fields_not_enough_fields() {
                             extended_year: None,
                             ordinal_month: None,
                             month_code: invalid_month_code,
+                            month: None,
                             day: small_u8,
                         },
                         options,
@@ -191,6 +200,7 @@ fn test_from_fields_not_enough_fields() {
                             extended_year: big_i32,
                             ordinal_month: small_u8,
                             month_code: None,
+                            month: None,
                             day: None,
                         },
                         options,
@@ -207,6 +217,7 @@ fn test_from_fields_not_enough_fields() {
                             extended_year: None,
                             ordinal_month: small_u8,
                             month_code: None,
+                            month: None,
                             day: None,
                         },
                         options,
@@ -223,6 +234,7 @@ fn test_from_fields_not_enough_fields() {
                             extended_year: None,
                             ordinal_month: big_u8,
                             month_code: None,
+                            month: None,
                             day: None,
                         },
                         options,

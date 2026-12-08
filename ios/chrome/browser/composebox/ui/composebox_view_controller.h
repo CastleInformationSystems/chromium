@@ -8,7 +8,6 @@
 #import <UIKit/UIKit.h>
 
 #import "ios/chrome/browser/composebox/public/composebox_theme.h"
-#import "ios/chrome/browser/composebox/ui/composebox_navigation_consumer.h"
 #import "ios/chrome/browser/omnibox/ui/popup/omnibox_popup_presenter.h"
 
 @class ComposeboxInputPlateViewController;
@@ -20,12 +19,14 @@
     (ComposeboxViewController*)viewController;
 // Indicates to the delegate to handle a change in horizontal size class.
 - (void)composeboxHorizontalSizeClassDidChange;
+// Indicates to the delegate that the close tab key command was triggered.
+- (void)composeboxViewControllerDidCloseTab:
+    (ComposeboxViewController*)viewController;
 @end
 
 // View Controller that contains the composebox, presenting it modally.
 @interface ComposeboxViewController
-    : UIViewController <ComposeboxNavigationConsumer,
-                        OmniboxPopupPresenterDelegate,
+    : UIViewController <OmniboxPopupPresenterDelegate,
                         UIAdaptivePresentationControllerDelegate>
 
 // Creates an instance with the theme of the input plate.
@@ -52,11 +53,14 @@
     (ComposeboxInputPlateViewController*)inputViewController;
 
 // Requests the input plate to expand beyond to full width when dismissing.
-- (void)expandInputPlateForDismissal;
+- (void)expandInputPlateForDismissalToFrame:(CGRect)targetFrame;
 
 // Whether the system anticipates a clipboard suggestion causing the incognito
 // view to remain hidden.
 - (void)setExpectsClipboardSuggestion:(BOOL)expectsClipboardSuggestion;
+
+// Updates the theme and re-applies layout and appearance constraints.
+- (void)updateTheme:(ComposeboxTheme*)theme;
 
 @end
 

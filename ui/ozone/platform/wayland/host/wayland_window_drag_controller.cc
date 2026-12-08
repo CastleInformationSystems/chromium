@@ -15,6 +15,8 @@
 #include <utility>
 
 #include "base/check.h"
+#include "base/debug/crash_logging.h"
+#include "base/debug/dump_without_crashing.h"
 #include "base/functional/callback.h"
 #include "base/logging.h"
 #include "base/memory/raw_ref.h"
@@ -82,13 +84,13 @@ class WaylandWindowDragController::ExtendedDragSource {
  public:
   ExtendedDragSource(WaylandConnection& connection, wl_data_source* source)
       : connection_(connection) {
-    DCHECK(connection.extended_drag_v1());
+    CHECK(connection.extended_drag_v1(), base::NotFatalUntil::M163);
     uint32_t options = ZCR_EXTENDED_DRAG_V1_OPTIONS_ALLOW_SWALLOW |
                        ZCR_EXTENDED_DRAG_V1_OPTIONS_ALLOW_DROP_NO_TARGET |
                        ZCR_EXTENDED_DRAG_V1_OPTIONS_LOCK_CURSOR;
     source_.reset(zcr_extended_drag_v1_get_extended_drag_source(
         connection.extended_drag_v1(), source, options));
-    DCHECK(source_);
+    CHECK(source_, base::NotFatalUntil::M163);
   }
 
   void SetDraggedWindow(WaylandToplevelWindow* window,
@@ -108,10 +110,10 @@ class WaylandWindowDragController::XdgToplevelDrag {
  public:
   XdgToplevelDrag(WaylandConnection& connection, wl_data_source* source)
       : connection_(connection) {
-    DCHECK(connection.toplevel_drag_manager_v1());
+    CHECK(connection.toplevel_drag_manager_v1(), base::NotFatalUntil::M163);
     drag_.reset(xdg_toplevel_drag_manager_v1_get_xdg_toplevel_drag(
         connection.toplevel_drag_manager_v1(), source));
-    DCHECK(drag_);
+    CHECK(drag_, base::NotFatalUntil::M163);
   }
 
   void SetDraggedWindow(WaylandToplevelWindow* window,
@@ -121,8 +123,8 @@ class WaylandWindowDragController::XdgToplevelDrag {
       // OnDataSourceDropPerformed()) or when the toplevel gets unmapped.
       return;
     }
-    DCHECK(window->xdg_toplevel());
-    DCHECK(window->xdg_toplevel()->wl_object());
+    CHECK(window->xdg_toplevel(), base::NotFatalUntil::M163);
+    CHECK(window->xdg_toplevel()->wl_object(), base::NotFatalUntil::M163);
     auto* toplevel = window->xdg_toplevel()->wl_object();
 
     // xdg-toplevel-drag protocol expects the passed in offset to be relative to
@@ -151,10 +153,10 @@ WaylandWindowDragController::WaylandWindowDragController(
       pointer_delegate_(pointer_delegate),
       touch_delegate_(touch_delegate),
       keyboard_delegate_(keyboard_delegate) {
-  DCHECK(data_device_);
-  DCHECK(pointer_delegate_);
-  DCHECK(touch_delegate_);
-  DCHECK(keyboard_delegate_);
+  CHECK(data_device_, base::NotFatalUntil::M163);
+  CHECK(pointer_delegate_, base::NotFatalUntil::M163);
+  CHECK(touch_delegate_, base::NotFatalUntil::M163);
+  CHECK(keyboard_delegate_, base::NotFatalUntil::M163);
 }
 
 WaylandWindowDragController::~WaylandWindowDragController() {
@@ -164,8 +166,15 @@ WaylandWindowDragController::~WaylandWindowDragController() {
 bool WaylandWindowDragController::StartDragSession(
     WaylandToplevelWindow* origin,
     DragEventSource drag_source) {
-  if (state_ != State::kIdle)
-    return true;
+  if (state_ != State::kIdle) {
+    if (!data_source_) {
+      LOG(ERROR) << "Received StartDragSession in non-idle state without a "
+                    "data source. Resetting state.";
+      state_ = State::kIdle;
+    } else {
+      return true;
+    }
+  }
 
   // TODO(crbug.com/340398746): This should be a CHECK instead. However
   // currently buggy compositors, eg: KWin 6, which do not send
@@ -232,18 +241,33 @@ bool WaylandWindowDragController::StartDragSession(
 
 bool WaylandWindowDragController::Drag(WaylandToplevelWindow* window,
                                        const gfx::Vector2d& offset) {
-  DCHECK_GE(state_, State::kAttached);
-  DCHECK(window);
+  CHECK(window, base::NotFatalUntil::M163);
+
+  // There may be no active window drag session at this point, e.g: if
+  // StartDragSession() failed because no valid serial was available (such as
+  // when the pointer is not focused on the origin window), or if the session
+  // was terminated (e.g: cancelled by the compositor) before the move loop was
+  // requested. Fail gracefully in such cases instead of running the loop.
+  if (!IsActiveDragAndDropSession()) {
+    LOG(ERROR) << "Window drag requested without an active drag session. "
+               << "state=" << state_;
+    return false;
+  }
+  CHECK_NE(state_, State::kIdle, base::NotFatalUntil::M163);
 
   SetDraggedWindow(window, offset);
   state_ = State::kDetached;
   RunLoop();
   SetDraggedWindow(nullptr, {});
 
-  DCHECK(state_ == State::kAttaching || state_ == State::kDropped ||
-         state_ == State::kCancelled) << "Drag state: " << int(state_);
+  DCHECK(state_ == State::kIdle || state_ == State::kAttaching ||
+         state_ == State::kDropped || state_ == State::kCancelled)
+      << "Drag state: " << int(state_);
   if (state_ == State::kAttaching) {
-    state_ = State::kAttached;
+    state_ = data_source_ ? State::kAttached : State::kIdle;
+    return false;
+  }
+  if (state_ == State::kIdle) {
     return false;
   }
 
@@ -292,8 +316,19 @@ void WaylandWindowDragController::CancelDragSession() {
 }
 
 bool WaylandWindowDragController::IsDragSource() const {
-  CHECK(!IsDragInProgress() || !!data_source_) << " state=" << state_;
-  return IsDragInProgress();
+  // TODO(https://crbug.com/498008192): Diagnose the failure reason and remove.
+  if (IsDragInProgress() && !data_source_) {
+    constexpr auto kStateToString = base::MakeFixedFlatMap<State, const char*>(
+        {{State::kAttached, "attached"},
+         {State::kDetached, "detached"},
+         {State::kDropped, "dropped"},
+         {State::kCancelled, "canceled"},
+         {State::kAttaching, "attaching"}});
+    SCOPED_CRASH_KEY_STRING32("WaylandWindowDrag", "state",
+                              GetMapValueOrDefault(kStateToString, state_));
+    base::debug::DumpWithoutCrashing();
+  }
+  return !!data_source_;
 }
 
 // Icon drawing and update for window/tab dragging is handled by buffer manager.
@@ -301,9 +336,9 @@ void WaylandWindowDragController::DrawIcon() {}
 
 void WaylandWindowDragController::OnDragOffer(
     std::unique_ptr<WaylandDataOffer> offer) {
-  DCHECK_GE(state_, State::kAttached);
-  DCHECK(offer);
-  DCHECK(!data_offer_);
+  CHECK_GE(state_, State::kAttached, base::NotFatalUntil::M163);
+  CHECK(offer, base::NotFatalUntil::M163);
+  CHECK(!data_offer_, base::NotFatalUntil::M163);
 
   DVLOG(1) << "OnOffer. mime_types=" << offer->mime_types().size();
   data_offer_ = std::move(offer);
@@ -332,7 +367,7 @@ void WaylandWindowDragController::OnDragEnter(WaylandWindow* window,
   // window dragging sesstions.
   pointer_location_ = location;
 
-  DCHECK(drag_source_.has_value());
+  CHECK(drag_source_.has_value(), base::NotFatalUntil::M163);
   // Check if this is necessary.
   if (*drag_source_ == DragEventSource::kMouse) {
     pointer_delegate_->OnPointerFocusChanged(
@@ -365,7 +400,7 @@ void WaylandWindowDragController::OnDragMotion(const gfx::PointF& location,
     return;
   }
 
-  DCHECK_GE(state_, State::kAttached);
+  CHECK_GE(state_, State::kAttached, base::NotFatalUntil::M163);
   DVLOG(2) << "OnMotion. location=" << location.ToString();
 
   // Motion events are not expected to be dispatched while waiting for the drag
@@ -465,10 +500,10 @@ void WaylandWindowDragController::OnDragDrop(base::TimeTicks timestamp) {
     return;
   }
 
-  DCHECK_GE(state_, State::kAttached);
+  CHECK_GE(state_, State::kAttached, base::NotFatalUntil::M163);
   VLOG(1) << "Dropped. state=" << state_;
 
-  DCHECK(data_offer_);
+  CHECK(data_offer_, base::NotFatalUntil::M163);
   data_offer_->FinishOffer();
   data_offer_.reset();
 
@@ -490,6 +525,9 @@ void WaylandWindowDragController::OnDataSourceDropPerformed(
 void WaylandWindowDragController::OnDataSourceFinish(WaylandDataSource* source,
                                                      base::TimeTicks timestamp,
                                                      bool completed) {
+  if (source != data_source_.get()) {
+    return;
+  }
   VLOG(1) << __func__ << " completed=" << completed << " state=" << state_;
   HandleDragEnd(completed, timestamp);
   data_source_.reset();
@@ -498,7 +536,8 @@ void WaylandWindowDragController::OnDataSourceFinish(WaylandDataSource* source,
 void WaylandWindowDragController::HandleDragEnd(bool completed,
                                                 base::TimeTicks timestamp) {
   // No-op if drag end has already been handled.
-  if (state_ != State::kAttached && state_ != State::kDetached) {
+  if (state_ != State::kAttached && state_ != State::kDetached &&
+      state_ != State::kAttaching) {
     return;
   }
 
@@ -530,11 +569,13 @@ void WaylandWindowDragController::HandleDragEnd(bool completed,
   window_manager_->RemoveObserver(this);
 }
 
-void WaylandWindowDragController::OnDataSourceSend(WaylandDataSource* source,
-                                                   const std::string& mime_type,
-                                                   std::string* contents) {
+void WaylandWindowDragController::OnDataSourceSend(
+    WaylandDataSource* source,
+    const std::string& mime_type,
+    WaylandDataSource::Delegate::ContentCallback callback) {
   // There is no actual data exchange in DnD window dragging sessions. Window
   // snapping, for example, is supposed to be handled at higher level UI layers.
+  std::move(callback).Run("");
 }
 
 bool WaylandWindowDragController::CanDispatchEvent(const PlatformEvent& event) {
@@ -569,7 +610,7 @@ uint32_t WaylandWindowDragController::DispatchEvent(
 }
 
 void WaylandWindowDragController::OnWindowRemoved(WaylandWindow* window) {
-  DCHECK_NE(state_, State::kIdle);
+  CHECK_NE(state_, State::kIdle, base::NotFatalUntil::M163);
   DVLOG(1) << "Window being destroyed. widget=" << window->GetWidget();
 
   // The drag should only be cancelled after all window pointers have had a
@@ -607,8 +648,8 @@ void WaylandWindowDragController::OnWindowRemoved(WaylandWindow* window) {
 }
 
 void WaylandWindowDragController::HandleMotionEvent(LocatedEvent* event) {
-  DCHECK_EQ(state_, State::kDetached);
-  DCHECK(event);
+  CHECK_EQ(state_, State::kDetached, base::NotFatalUntil::M163);
+  CHECK(event, base::NotFatalUntil::M163);
 
   if (!should_process_drag_motion_events_) {
     return;
@@ -631,7 +672,9 @@ void WaylandWindowDragController::HandleMotionEvent(LocatedEvent* event) {
 // about to finish.
 void WaylandWindowDragController::HandleDropAndResetState(
     base::TimeTicks timestamp) {
-  DCHECK(state_ == State::kDropped || state_ == State::kCancelled);
+  CHECK(state_ == State::kDropped || state_ == State::kCancelled ||
+            state_ == State::kAttaching,
+        base::NotFatalUntil::M163);
   VLOG(1) << "Notifying drop. window=" << events_grabber_;
 
   // StopDragging() may get called in response to bogus input events, eg:
@@ -680,8 +723,8 @@ void WaylandWindowDragController::HandleDropAndResetState(
 }
 
 void WaylandWindowDragController::RunLoop() {
-  DCHECK_EQ(state_, State::kDetached);
-  DCHECK(dragged_window_);
+  CHECK_EQ(state_, State::kDetached, base::NotFatalUntil::M163);
+  CHECK(dragged_window_, base::NotFatalUntil::M163);
   CHECK(nested_dispatcher_);
 
   VLOG(1) << "Starting drag loop. widget=" << dragged_window_->GetWidget()
@@ -702,7 +745,7 @@ void WaylandWindowDragController::RunLoop() {
 }
 
 void WaylandWindowDragController::QuitLoop() {
-  DCHECK(!quit_loop_closure_.is_null());
+  CHECK(!quit_loop_closure_.is_null(), base::NotFatalUntil::M163);
   VLOG(1) << "Quit Loop";
   std::move(quit_loop_closure_).Run();
 }

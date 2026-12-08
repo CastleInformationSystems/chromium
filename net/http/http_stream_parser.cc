@@ -6,10 +6,11 @@
 
 #include <algorithm>
 #include <memory>
+#include <optional>
 #include <string_view>
 #include <utility>
 
-#include "base/byte_count.h"
+#include "base/byte_size.h"
 #include "base/check.h"
 #include "base/compiler_specific.h"
 #include "base/containers/span.h"
@@ -18,7 +19,6 @@
 #include "base/logging.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/raw_span.h"
-#include "base/metrics/histogram_macros.h"
 #include "base/numerics/checked_math.h"
 #include "base/numerics/clamped_math.h"
 #include "base/numerics/safe_conversions.h"
@@ -26,6 +26,7 @@
 #include "base/strings/string_util.h"
 #include "base/strings/string_view_util.h"
 #include "base/strings/stringprintf.h"
+#include "base/time/time.h"
 #include "base/values.h"
 #include "net/base/features.h"
 #include "net/base/io_buffer.h"
@@ -269,14 +270,16 @@ int HttpStreamParser::SendRequest(
     // within an int, the above copy_prefix_from() would have triggered a CHECK.
     request_headers_->DidConsume(static_cast<int>(request.size()));
 
-    while (int remaining = request_headers_->BytesRemaining() > 0) {
+    while (!upload_data_stream_->IsEOF()) {
+      int remaining = request_headers_->BytesRemaining();
+      CHECK_GT(remaining, 0);
       int consumed = upload_data_stream_->Read(
           request_headers_.get(), remaining, CompletionOnceCallback());
       // Read() must succeed synchronously if not chunked and in memory.
       CHECK_GT(consumed, 0);
       request_headers_->DidConsume(consumed);
     }
-    DCHECK(upload_data_stream_->IsEOF());
+    CHECK_EQ(request_headers_->BytesRemaining(), 0);
     // Reset the offset, so the buffer can be read from the beginning.
     request_headers_->SetOffset(0);
     did_merge = true;
@@ -1112,8 +1115,9 @@ int HttpStreamParser::ParseResponseHeaders(size_t end_offset) {
     response_->connection_info = HttpConnectionInfo::kHTTP1_1;
   }
   DVLOG(1) << __func__ << "() content_length = \""
-           << response_->headers->GetContentLength().value_or(
-                  base::ByteCount(-1))
+           << response_->headers->GetContentLength()
+                  .transform(&base::ByteSizeDelta::FromByteSize)
+                  .value_or(base::ByteSizeDelta(-1))
            << "\n\""
            << " headers = \"" << GetResponseHeaderLines(*response_->headers)
            << "\"";
@@ -1164,7 +1168,7 @@ void HttpStreamParser::CalculateResponseBodySize() {
     if (response_->headers->IsChunkEncoded()) {
       chunked_decoder_ = std::make_unique<HttpChunkedDecoder>();
     } else {
-      std::optional<base::ByteCount> content_length =
+      std::optional<base::ByteSize> content_length =
           response_->headers->GetContentLength();
       response_body_length_ = content_length ? content_length->InBytes() : -1;
       // If response_body_length_ is still -1, then we have to wait

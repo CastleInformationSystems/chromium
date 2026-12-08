@@ -24,9 +24,7 @@
 #include "net/url_request/url_request_context_getter.h"
 #include "remoting/base/constants.h"
 #include "remoting/protocol/authenticator.h"
-#include "remoting/protocol/channel_authenticator.h"
 #include "remoting/protocol/chromium_port_allocator_factory.h"
-#include "remoting/protocol/connection_tester.h"
 #include "remoting/protocol/errors.h"
 #include "remoting/protocol/fake_authenticator.h"
 #include "remoting/protocol/jingle_session_manager.h"
@@ -81,10 +79,10 @@ class MockSessionManagerListener {
 
 class MockSessionEventHandler : public Session::EventHandler {
  public:
-  MOCK_METHOD1(OnSessionStateChange, void(Session::State));
-  MOCK_METHOD2(OnSessionRouteChange,
-               void(const std::string& channel_name,
-                    const TransportRoute& route));
+  MOCK_METHOD(void, OnSessionStateChange, (Session::State), (override));
+  MOCK_METHOD(void,
+              OnSessionRouteChange,
+              (const std::string& channel_name, const TransportRoute& route));
 };
 
 class FakeTransport : public Transport {
@@ -103,7 +101,7 @@ class FakeTransport : public Transport {
   }
 
   // Transport interface.
-  void Start(Authenticator* authenticator,
+  void Start(const std::string& auth_key,
              SendTransportInfoCallback send_transport_info_callback) override {
     send_transport_info_callback_ = send_transport_info_callback;
   }
@@ -162,9 +160,11 @@ class FakePlugin : public SessionPlugin {
 std::unique_ptr<JingleTransportInfo> CreateTransportInfo(
     const std::string& id) {
   auto result = std::make_unique<JingleTransportInfo>();
-  result->xml_namespace = "google:remoting:ice";
-  // Store the ID in the channel name so it can be verified in the test.
-  result->ice_credentials.emplace_back(id, "ufrag", "password");
+
+  // Store the ID in the candidate name so it can be verified in the test.
+  IceTransportInfo::NamedCandidate candidate;
+  candidate.name = id;
+  result->candidates.push_back(std::move(candidate));
   return result;
 }
 
@@ -424,12 +424,8 @@ TEST_F(JingleSessionTest, ConnectWithOutOfOrderIqs) {
   base::RunLoop().RunUntilIdle();
 
   ASSERT_EQ(client_transport_.received_messages().size(), 2U);
-  EXPECT_EQ(
-      "1",
-      client_transport_.received_messages()[0]->ice_credentials[0].channel);
-  EXPECT_EQ(
-      "2",
-      client_transport_.received_messages()[1]->ice_credentials[0].channel);
+  EXPECT_EQ(client_transport_.received_messages()[0]->candidates[0].name, "1");
+  EXPECT_EQ(client_transport_.received_messages()[1]->candidates[0].name, "2");
 }
 
 // Verify that out-of-order messages are handled correctly when the session is
@@ -450,9 +446,7 @@ TEST_F(JingleSessionTest, ConnectWithOutOfOrderIqsDestroyOnFirstMessage) {
   base::RunLoop().RunUntilIdle();
 
   ASSERT_EQ(client_transport_.received_messages().size(), 1U);
-  EXPECT_EQ(
-      "1",
-      client_transport_.received_messages()[0]->ice_credentials[0].channel);
+  EXPECT_EQ(client_transport_.received_messages()[0]->candidates[0].name, "1");
 }
 
 // Verify that connection is terminated when single-step auth fails.
@@ -469,27 +463,6 @@ TEST_F(JingleSessionTest, ConnectWithBadMultistepAuth) {
   InitiateConnection(FakeAuthenticator::Config(
                          kAuthRoundtrips, FakeAuthenticator::ACCEPT, false),
                      true);
-}
-
-// Verify that incompatible protocol configuration is handled properly.
-TEST_F(JingleSessionTest, TestIncompatibleProtocol) {
-  CreateSessionManagers(FakeAuthenticator::Config(FakeAuthenticator::ACCEPT));
-
-  EXPECT_CALL(host_server_listener_, OnIncomingSession(_, _, _, _)).Times(0);
-
-  EXPECT_CALL(client_session_event_handler_,
-              OnSessionStateChange(Session::FAILED))
-      .Times(1);
-
-  std::unique_ptr<CandidateSessionConfig> config =
-      CandidateSessionConfig::CreateDefault();
-  // Disable WebRTC so the host will reject connection.
-  config->set_webrtc_supported(false);
-  client_server_->set_protocol_config(std::move(config));
-  ConnectClient(FakeAuthenticator::Config(FakeAuthenticator::ACCEPT));
-
-  EXPECT_EQ(ErrorCode::INCOMPATIBLE_PROTOCOL, client_session_->error());
-  EXPECT_FALSE(host_session_);
 }
 
 TEST_F(JingleSessionTest, DeleteSessionOnIncomingConnection) {
@@ -541,6 +514,47 @@ TEST_F(JingleSessionTest, DeleteSessionOnAuth) {
   ConnectClient(auth_config);
 }
 
+TEST_F(JingleSessionTest, DeleteSessionOnAuthDoesNotSendSubsequentAuthMessage) {
+  // Set messages_till_started to 2 so that the session transitions to
+  // AUTHENTICATING on the second roundtrip (in ProcessAuthenticationStep).
+  // Verify that if the event handler destroys the session in
+  // OnSessionStateChange(AUTHENTICATING), no subsequent session-info message is
+  // sent by the host.
+  const int kMessagesTillStarted = 2;
+  const int kAuthRoundtrips = 2;
+  FakeAuthenticator::Config auth_config(kAuthRoundtrips,
+                                        FakeAuthenticator::ACCEPT, true);
+  CreateSessionManagers(auth_config, kMessagesTillStarted);
+
+  EXPECT_CALL(host_server_listener_, OnIncomingSession(_, _, _, _))
+      .WillOnce(
+          DoAll(WithArg<0>(Invoke(this, &JingleSessionTest::SetHostSession)),
+                SetArgPointee<1>(protocol::SessionManager::ACCEPT)));
+
+  EXPECT_CALL(host_session_event_handler_,
+              OnSessionStateChange(Session::ACCEPTED))
+      .Times(AtMost(1));
+
+  EXPECT_CALL(host_session_event_handler_,
+              OnSessionStateChange(Session::AUTHENTICATING))
+      .WillOnce(InvokeWithoutArgs(this, &JingleSessionTest::DeleteHostSession));
+
+  ConnectClient(auth_config);
+
+  // The client should only have received the initial session-accept message (1
+  // JingleMessage) and no subsequent session-info message containing the final
+  // auth message/key.
+  size_t session_info_count = 0;
+  for (const auto& packet : client_signal_strategy_->received_messages()) {
+    if (const auto* msg = std::get_if<JingleMessage>(&packet)) {
+      if (msg->action() == JingleMessage::ActionType::kSessionInfo) {
+        ++session_info_count;
+      }
+    }
+  }
+  EXPECT_EQ(session_info_count, 0U);
+}
+
 // Verify that incoming transport-info messages are handled correctly while in
 // AUTHENTICATING state.
 TEST_F(JingleSessionTest, TransportInfoDuringAuthentication) {
@@ -590,9 +604,7 @@ TEST_F(JingleSessionTest, TransportInfoDuringAuthentication) {
   // Verify that transport-info that the first transport-info message was
   // received.
   ASSERT_EQ(client_transport_.received_messages().size(), 1U);
-  EXPECT_EQ(
-      "1",
-      client_transport_.received_messages()[0]->ice_credentials[0].channel);
+  EXPECT_EQ(client_transport_.received_messages()[0]->candidates[0].name, "1");
 }
 
 TEST_F(JingleSessionTest, TestSessionPlugin) {

@@ -24,6 +24,7 @@
 #include "base/memory/raw_ptr.h"
 #include "base/memory/ref_counted_memory.h"
 #include "base/memory/scoped_refptr.h"
+#include "base/message_loop/message_pump.h"
 #include "base/message_loop/message_pump_default.h"
 #include "base/message_loop/message_pump_type.h"
 #include "base/rand_util.h"
@@ -53,6 +54,7 @@
 #include "base/task/thread_pool.h"
 #include "base/task/thread_pool/thread_pool_instance.h"
 #include "base/test/bind.h"
+#include "base/test/gtest_util.h"
 #include "base/test/mock_callback.h"
 #include "base/test/null_task_runner.h"
 #include "base/test/scoped_feature_list.h"
@@ -61,7 +63,7 @@
 #include "base/test/test_mock_time_task_runner.h"
 #include "base/test/test_simple_task_runner.h"
 #include "base/test/test_timeouts.h"
-#include "base/test/trace_event_analyzer.h"
+#include "base/test/tracing/trace_event_analyzer.h"
 #include "base/threading/platform_thread.h"
 #include "base/threading/sequence_local_storage_slot.h"
 #include "base/threading/thread.h"
@@ -87,11 +89,6 @@ using testing::UnorderedElementsAre;
 namespace base::sequence_manager::internal {
 
 namespace {
-
-enum class RunnerType {
-  kMockTaskRunner,
-  kMessagePump,
-};
 
 enum class WakeUpType {
   kDefault,
@@ -120,15 +117,6 @@ enum class TestQueuePriority : TaskQueue::QueuePriority {
   kFirstQueuePriority = kControlPriority,
 };
 
-std::string ToString(RunnerType type) {
-  switch (type) {
-    case RunnerType::kMockTaskRunner:
-      return "MockTaskRunner";
-    case RunnerType::kMessagePump:
-      return "MessagePump";
-  }
-}
-
 std::string ToString(WakeUpType type) {
   switch (type) {
     case WakeUpType::kDefault:
@@ -148,11 +136,10 @@ std::string ToString(MetricsSampling sampling) {
 }
 
 std::string GetTestNameSuffix(
-    const testing::TestParamInfo<
-        std::tuple<RunnerType, WakeUpType, MetricsSampling>>& info) {
+    const testing::TestParamInfo<std::tuple<WakeUpType, MetricsSampling>>&
+        info) {
   return StrCat({"With", ToString(std::get<0>(info.param)),
-                 ToString(std::get<1>(info.param)),
-                 ToString(std::get<2>(info.param))});
+                 ToString(std::get<1>(info.param))});
 }
 
 TaskQueueImpl* GetTaskQueueImpl(TaskQueue* task_queue) {
@@ -213,101 +200,14 @@ class CallCountingTickClock : public TickClock {
   mutable std::atomic<int> now_call_count_{0};
 };
 
-class FixtureWithMockTaskRunner final : public Fixture {
- public:
-  FixtureWithMockTaskRunner()
-      : FixtureWithMockTaskRunner(SequenceManager::PrioritySettings(
-            TestQueuePriority::kQueuePriorityCount,
-            TestQueuePriority::kDefaultPriority)) {}
-
-  explicit FixtureWithMockTaskRunner(
-      SequenceManager::PrioritySettings priority_settings)
-      : test_task_runner_(MakeRefCounted<TestMockTimeTaskRunner>(
-            TestMockTimeTaskRunner::Type::kBoundToThread)),
-        call_counting_clock_(BindRepeating(&TestMockTimeTaskRunner::NowTicks,
-                                           test_task_runner_)),
-        sequence_manager_(SequenceManagerForTest::Create(
-            nullptr,
-            SingleThreadTaskRunner::GetCurrentDefault(),
-            mock_tick_clock(),
-            SequenceManager::Settings::Builder()
-                .SetMessagePumpType(MessagePumpType::DEFAULT)
-                .SetTickClock(mock_tick_clock())
-                .SetPrioritySettings(std::move(priority_settings))
-                .Build())) {
-    // A null clock triggers some assertions.
-    AdvanceMockTickClock(Milliseconds(1));
-    start_time_ = test_task_runner_->NowTicks();
-
-    // The SequenceManager constructor calls Now() once for setting up
-    // housekeeping.
-    EXPECT_EQ(1, GetNowTicksCallCount());
-    call_counting_clock_.Reset();
-  }
-
-  void AdvanceMockTickClock(TimeDelta delta) override {
-    test_task_runner_->AdvanceMockTickClock(delta);
-  }
-
-  const TickClock* mock_tick_clock() const override {
-    return &call_counting_clock_;
-  }
-
-  TimeTicks NextPendingTaskTime() const override {
-    return test_task_runner_->NowTicks() +
-           test_task_runner_->NextPendingTaskDelay();
-  }
-
-  void FastForwardBy(TimeDelta delta) override {
-    test_task_runner_->FastForwardBy(delta);
-  }
-
-  void FastForwardUntilNoTasksRemain() override {
-    test_task_runner_->FastForwardUntilNoTasksRemain();
-  }
-
-  void RunDoWorkOnce() override {
-    EXPECT_EQ(test_task_runner_->GetPendingTaskCount(), 1u);
-    // We should only run tasks already posted by that moment.
-    RunLoop run_loop;
-    test_task_runner_->PostTask(FROM_HERE, run_loop.QuitClosure());
-    // TestMockTimeTaskRunner will fast-forward mock clock if necessary.
-    run_loop.Run();
-  }
-
-  scoped_refptr<TestMockTimeTaskRunner> test_task_runner() const {
-    return test_task_runner_;
-  }
-
-  SequenceManagerForTest* sequence_manager() const override {
-    return sequence_manager_.get();
-  }
-
-  void DestroySequenceManager() override { sequence_manager_.reset(); }
-
-  int GetNowTicksCallCount() override {
-    return call_counting_clock_.now_call_count();
-  }
-
-  TimeTicks FromStartAligned(TimeDelta delta) const override {
-    return start_time_ + delta;
-  }
-
-  bool AlignsToLowRes() const override {
-    // TestMockTimeTaskRunner doesn't support any alignment.
-    return false;
-  }
-
- private:
-  scoped_refptr<TestMockTimeTaskRunner> test_task_runner_;
-  CallCountingTickClock call_counting_clock_;
-  std::unique_ptr<SequenceManagerForTest> sequence_manager_;
-  TimeTicks start_time_;
-};
-
 class FixtureWithMockMessagePump : public Fixture {
  public:
-  explicit FixtureWithMockMessagePump(WakeUpType wake_up_type)
+  explicit FixtureWithMockMessagePump(
+      WakeUpType wake_up_type = WakeUpType::kDefault,
+      SequenceManager::PrioritySettings priority_settings =
+          SequenceManager::PrioritySettings(
+              TestQueuePriority::kQueuePriorityCount,
+              TestQueuePriority::kDefaultPriority))
       : call_counting_clock_(&mock_clock_), wake_up_type_(wake_up_type) {
     if (wake_up_type_ == WakeUpType::kAlign) {
       feature_list_.InitWithFeatureState(kAlignWakeUps, /*enabled=*/true);
@@ -319,21 +219,18 @@ class FixtureWithMockMessagePump : public Fixture {
 
     auto pump = std::make_unique<MockTimeMessagePump>(&mock_clock_);
     pump_ = pump.get();
+    auto default_priority = priority_settings.default_priority();
     auto settings = SequenceManager::Settings::Builder()
                         .SetMessagePumpType(MessagePumpType::DEFAULT)
                         .SetTickClock(mock_tick_clock())
-                        .SetPrioritySettings(SequenceManager::PrioritySettings(
-                            TestQueuePriority::kQueuePriorityCount,
-                            TestQueuePriority::kDefaultPriority))
+                        .SetPrioritySettings(std::move(priority_settings))
                         .Build();
-    auto thread_controller =
-        std::make_unique<ThreadControllerWithMessagePumpImpl>(std::move(pump),
-                                                              settings);
+    sequence_manager_ = SequenceManagerForTest::CreateOnCurrentThread(
+        std::move(pump), std::move(settings));
     MessagePump::InitializeFeatures();
     ThreadControllerWithMessagePumpImpl::InitializeFeatures();
-    sequence_manager_ = SequenceManagerForTest::Create(
-        std::move(thread_controller), std::move(settings));
-    sequence_manager_->SetDefaultTaskRunner(MakeRefCounted<NullTaskRunner>());
+    sequence_manager_->SetDefaultTaskRunner(MakeRefCounted<NullTaskRunner>(),
+                                            default_priority);
     start_time_ = mock_clock_.NowTicks();
 
     // The SequenceManager constructor calls Now() once for setting up
@@ -342,7 +239,7 @@ class FixtureWithMockMessagePump : public Fixture {
     call_counting_clock_.Reset();
   }
   ~FixtureWithMockMessagePump() override {
-    ThreadControllerWithMessagePumpImpl::ResetFeatures();
+    ThreadControllerWithMessagePumpImpl::ResetFeaturesForTesting();
   }
 
   void AdvanceMockTickClock(TimeDelta delta) override {
@@ -430,20 +327,11 @@ class FixtureWithMockMessagePump : public Fixture {
 // instead of templated ones. The latter would be more verbose as all method
 // calls to the fixture would need to be like this->method()
 class SequenceManagerTest
-    : public testing::TestWithParam<
-          std::tuple<RunnerType, WakeUpType, MetricsSampling>>,
+    : public testing::TestWithParam<std::tuple<WakeUpType, MetricsSampling>>,
       public Fixture {
  public:
   SequenceManagerTest() {
-    switch (GetUnderlyingRunnerType()) {
-      case RunnerType::kMockTaskRunner:
-        fixture_ = std::make_unique<FixtureWithMockTaskRunner>();
-        break;
-      case RunnerType::kMessagePump:
-        fixture_ =
-            std::make_unique<FixtureWithMockMessagePump>(GetWakeUpType());
-        break;
-    }
+    fixture_ = std::make_unique<FixtureWithMockMessagePump>(GetWakeUpType());
 
     if (GetSampling() == MetricsSampling::kMetricsOn) {
       always_sample_scoper_.emplace();
@@ -459,18 +347,10 @@ class SequenceManagerTest
       return 0;
     }
 
-    // In both cases when sampling metrics there is a new call to Now() when
+    // When sampling metrics there is a new call to Now() when
     // ThreadController goes idle and the LazyNow instance used
     // has no value. There is an equivalent use of LazyNow upon becoming active.
-    // In the case of RunnerType::kMessagePump the LazyNow has no value but it
-    // does when using RunnerType::kMockTaskRunner since it was already
-    // populated on entering OnWorkStarted().
-    switch (GetUnderlyingRunnerType()) {
-      case RunnerType::kMockTaskRunner:
-        return 1;
-      case RunnerType::kMessagePump:
-        return 2;
-    }
+    return 2;
   }
 
   TaskQueue::Handle CreateTaskQueue(
@@ -537,9 +417,8 @@ class SequenceManagerTest
     return fixture_->GetNowTicksCallCount();
   }
 
-  RunnerType GetUnderlyingRunnerType() { return std::get<0>(GetParam()); }
-  WakeUpType GetWakeUpType() { return std::get<1>(GetParam()); }
-  MetricsSampling GetSampling() { return std::get<2>(GetParam()); }
+  WakeUpType GetWakeUpType() { return std::get<0>(GetParam()); }
+  MetricsSampling GetSampling() { return std::get<1>(GetParam()); }
 
   TimeTicks FromStartAligned(TimeDelta delta) const override {
     return fixture_->FromStartAligned(delta);
@@ -558,20 +437,14 @@ class SequenceManagerTest
 
 auto GetTestTypes() {
   return testing::Values(
-      std::make_tuple(RunnerType::kMessagePump, WakeUpType::kDefault,
-                      MetricsSampling::kMetricsOn),
-      std::make_tuple(RunnerType::kMessagePump, WakeUpType::kDefault,
-                      MetricsSampling::kMetricsOff),
+      std::make_tuple(WakeUpType::kDefault, MetricsSampling::kMetricsOn),
+      std::make_tuple(WakeUpType::kDefault, MetricsSampling::kMetricsOff)
 #if !BUILDFLAG(IS_WIN)
-      std::make_tuple(RunnerType::kMessagePump, WakeUpType::kAlign,
-                      MetricsSampling::kMetricsOn),
-      std::make_tuple(RunnerType::kMessagePump, WakeUpType::kAlign,
-                      MetricsSampling::kMetricsOff),
+          ,
+      std::make_tuple(WakeUpType::kAlign, MetricsSampling::kMetricsOn),
+      std::make_tuple(WakeUpType::kAlign, MetricsSampling::kMetricsOff)
 #endif
-      std::make_tuple(RunnerType::kMockTaskRunner, WakeUpType::kDefault,
-                      MetricsSampling::kMetricsOn),
-      std::make_tuple(RunnerType::kMockTaskRunner, WakeUpType::kDefault,
-                      MetricsSampling::kMetricsOff));
+  );
 }
 
 INSTANTIATE_TEST_SUITE_P(All,
@@ -627,18 +500,6 @@ class QueueTimeTaskObserver : public TaskObserver {
 
 }  // namespace
 
-TEST_P(SequenceManagerTest, GetCorrectTaskRunnerForCurrentTask) {
-  auto queue = CreateTaskQueue();
-
-  queue->task_runner()->PostTask(
-      FROM_HERE, BindLambdaForTesting([&] {
-        EXPECT_EQ(queue->task_runner(),
-                  sequence_manager()->GetTaskRunnerForCurrentTask());
-      }));
-
-  RunLoop().RunUntilIdle();
-}
-
 TEST_P(SequenceManagerTest, NowNotCalledIfUnneeded) {
   sequence_manager()->SetWorkBatchSize(6);
 
@@ -656,12 +517,8 @@ TEST_P(SequenceManagerTest, NowNotCalledIfUnneeded) {
   // Now is called for each task when it starts running for a non-mock task
   // runner. Two extra calls will come from metrics. There will be one call when
   // the ThreadController becomes active and one when it becomes idle.
-  int extra_call_count =
-      GetUnderlyingRunnerType() == RunnerType::kMockTaskRunner ? 0 : 6;
-  if (GetSampling() == MetricsSampling::kMetricsOn) {
-    extra_call_count += 2;
-  }
-  EXPECT_EQ(0 + extra_call_count, GetNowTicksCallCount());
+  EXPECT_EQ(6 + (GetSampling() == MetricsSampling::kMetricsOn ? 2 : 0),
+            GetNowTicksCallCount());
 }
 
 TEST_P(SequenceManagerTest,
@@ -685,10 +542,7 @@ TEST_P(SequenceManagerTest,
   // - when it's completed.
   // 1 + 6  = 7 calls for a mock runner or 1 + 6 + 6 = 13 calls for a non-mock
   // runner.
-  int task_start_now_samples =
-      GetUnderlyingRunnerType() == RunnerType::kMockTaskRunner ? 0 : 6;
-  EXPECT_EQ(7 + GetExtraNowSampleCount() + task_start_now_samples,
-            GetNowTicksCallCount());
+  EXPECT_EQ(7 + GetExtraNowSampleCount() + 6, GetNowTicksCallCount());
   sequence_manager()->RemoveTaskTimeObserver(&time_observer);
 }
 
@@ -717,10 +571,7 @@ TEST_P(SequenceManagerTest,
   // - when it's completed.
   // 1 + 6 * 2 = 13 calls for a mock runner or 1 + 6 * 2 + 6 = 19 calls for a
   // non-mock runner.
-  int task_start_now_samples =
-      GetUnderlyingRunnerType() == RunnerType::kMockTaskRunner ? 0 : 6;
-  EXPECT_EQ(13 + GetExtraNowSampleCount() + task_start_now_samples,
-            GetNowTicksCallCount());
+  EXPECT_EQ(13 + GetExtraNowSampleCount() + 6, GetNowTicksCallCount());
   sequence_manager()->RemoveTaskTimeObserver(&time_observer);
 }
 
@@ -797,10 +648,6 @@ TEST_P(SequenceManagerTest, NonNestableTaskExecutesInExpectedOrder) {
 }
 
 TEST_P(SequenceManagerTest, NonNestableTasksDoesntExecuteInNestedLoop) {
-  // TestMockTimeTaskRunner doesn't support nested loops.
-  if (GetUnderlyingRunnerType() == RunnerType::kMockTaskRunner) {
-    return;
-  }
   auto queue = CreateTaskQueue();
 
   std::vector<EnqueueOrder> run_order;
@@ -827,10 +674,6 @@ TEST_P(SequenceManagerTest, NonNestableTasksDoesntExecuteInNestedLoop) {
 }
 
 TEST_P(SequenceManagerTest, NonNestableTasksShutdownQueue) {
-  // TestMockTimeTaskRunner doesn't support nested loops.
-  if (GetUnderlyingRunnerType() == RunnerType::kMockTaskRunner) {
-    return;
-  }
   auto queue = CreateTaskQueue();
 
   std::vector<EnqueueOrder> run_order;
@@ -853,11 +696,6 @@ TEST_P(SequenceManagerTest, NonNestableTasksShutdownQueue) {
 }
 
 TEST_P(SequenceManagerTest, NonNestableTaskQueueTimeShiftsToEndOfNestedLoop) {
-  // TestMockTimeTaskRunner doesn't support nested loops.
-  if (GetUnderlyingRunnerType() == RunnerType::kMockTaskRunner) {
-    return;
-  }
-
   auto queue = CreateTaskQueue();
 
   QueueTimeTaskObserver observer;
@@ -943,9 +781,6 @@ void InsertFenceAndPostTestTask(int id,
 }  // namespace
 
 TEST_P(SequenceManagerTest, TaskQueueDisabledFromNestedLoop) {
-  if (GetUnderlyingRunnerType() == RunnerType::kMockTaskRunner) {
-    return;
-  }
   auto queue = CreateTaskQueue();
   std::vector<EnqueueOrder> run_order;
 
@@ -1191,20 +1026,6 @@ TEST_P(SequenceManagerTest, DelayedTaskAtPosting_Immediate) {
   EXPECT_FALSE(queue->HasTaskToRunImmediatelyOrReadyDelayedTask());
 }
 
-TEST(SequenceManagerTestWithMockTaskRunner,
-     DelayedTaskExecutedInOneMessageLoopTask) {
-  FixtureWithMockTaskRunner fixture;
-  auto queue = fixture.sequence_manager()->CreateTaskQueue(
-      TaskQueue::Spec(QueueName::TEST_TQ));
-
-  queue->task_runner()->PostDelayedTask(FROM_HERE, BindOnce(&NopTask),
-                                        Milliseconds(10));
-  RunLoop().RunUntilIdle();
-  EXPECT_EQ(1u, fixture.test_task_runner()->GetPendingTaskCount());
-  fixture.FastForwardUntilNoTasksRemain();
-  EXPECT_EQ(0u, fixture.test_task_runner()->GetPendingTaskCount());
-}
-
 TEST_P(SequenceManagerTest, DelayedTaskPosting_MultipleTasks_DecendingOrder) {
   auto queue = CreateTaskQueue();
 
@@ -1324,78 +1145,6 @@ TEST_P(SequenceManagerTest, DelayedTaskAtPosting_MultipleTasks_AscendingOrder) {
 
   FastForwardBy(Milliseconds(5));
   EXPECT_THAT(run_order, ElementsAre(1u, 2u, 3u));
-}
-
-TEST(SequenceManagerTestWithMockTaskRunner,
-     PostDelayedTask_SharesUnderlyingDelayedTasks) {
-  FixtureWithMockTaskRunner fixture;
-  auto queue = fixture.sequence_manager()->CreateTaskQueue(
-      TaskQueue::Spec(QueueName::TEST_TQ));
-
-  std::vector<EnqueueOrder> run_order;
-  TimeDelta delay(Milliseconds(10));
-  queue->task_runner()->PostDelayedTask(
-      FROM_HERE, BindOnce(&TestTask, 1, &run_order), delay);
-  queue->task_runner()->PostDelayedTask(
-      FROM_HERE, BindOnce(&TestTask, 2, &run_order), delay);
-  queue->task_runner()->PostDelayedTask(
-      FROM_HERE, BindOnce(&TestTask, 3, &run_order), delay);
-
-  EXPECT_EQ(1u, fixture.test_task_runner()->GetPendingTaskCount());
-}
-
-TEST(SequenceManagerTestWithMockTaskRunner,
-     CrossThreadTaskPostingToDisabledQueueDoesntScheduleWork) {
-  FixtureWithMockTaskRunner fixture;
-  auto queue = fixture.sequence_manager()->CreateTaskQueue(
-      TaskQueue::Spec(QueueName::TEST_TQ));
-  std::unique_ptr<TaskQueue::QueueEnabledVoter> voter =
-      queue->CreateQueueEnabledVoter();
-  voter->SetVoteToEnable(false);
-
-  WaitableEvent done_event;
-  Thread thread("TestThread");
-  thread.Start();
-  thread.task_runner()->PostTask(FROM_HERE, BindLambdaForTesting([&] {
-                                   // Should not schedule a DoWork.
-                                   queue->task_runner()->PostTask(
-                                       FROM_HERE, BindOnce(&NopTask));
-                                   done_event.Signal();
-                                 }));
-  done_event.Wait();
-  thread.Stop();
-
-  EXPECT_EQ(0u, fixture.test_task_runner()->GetPendingTaskCount());
-
-  // But if the queue becomes re-enabled it does schedule work.
-  voter->SetVoteToEnable(true);
-  EXPECT_EQ(1u, fixture.test_task_runner()->GetPendingTaskCount());
-}
-
-TEST(SequenceManagerTestWithMockTaskRunner,
-     CrossThreadTaskPostingToBlockedQueueDoesntScheduleWork) {
-  FixtureWithMockTaskRunner fixture;
-  auto queue = fixture.sequence_manager()->CreateTaskQueue(
-      TaskQueue::Spec(QueueName::TEST_TQ));
-  queue->InsertFence(TaskQueue::InsertFencePosition::kNow);
-
-  WaitableEvent done_event;
-  Thread thread("TestThread");
-  thread.Start();
-  thread.task_runner()->PostTask(FROM_HERE, BindLambdaForTesting([&] {
-                                   // Should not schedule a DoWork.
-                                   queue->task_runner()->PostTask(
-                                       FROM_HERE, BindOnce(&NopTask));
-                                   done_event.Signal();
-                                 }));
-  done_event.Wait();
-  thread.Stop();
-
-  EXPECT_EQ(0u, fixture.test_task_runner()->GetPendingTaskCount());
-
-  // But if the queue becomes unblocked it does schedule work.
-  queue->RemoveFence();
-  EXPECT_EQ(1u, fixture.test_task_runner()->GetPendingTaskCount());
 }
 
 namespace {
@@ -1892,10 +1641,6 @@ TEST_P(SequenceManagerTest, NoTasksAfterShutdown) {
   DestroySequenceManager();
   queue->task_runner()->PostTask(FROM_HERE, counter.WrapCallback(task.Get()));
 
-  if (GetUnderlyingRunnerType() != RunnerType::kMessagePump) {
-    RunLoop().RunUntilIdle();
-  }
-
   EXPECT_FALSE(counter.HasReferences());
 }
 
@@ -2205,20 +1950,6 @@ TEST_P(SequenceManagerTest, GetNextDelayedWakeUp_MultipleQueues) {
             sequence_manager()->GetNextDelayedWakeUp()->time);
 }
 
-TEST(SequenceManagerWithTaskRunnerTest, DeleteSequenceManagerInsideATask) {
-  FixtureWithMockTaskRunner fixture;
-  auto queue = fixture.sequence_manager()->CreateTaskQueue(
-      TaskQueue::Spec(QueueName::TEST_TQ));
-
-  queue->task_runner()->PostTask(FROM_HERE, BindLambdaForTesting([&] {
-                                   fixture.DestroySequenceManager();
-                                 }));
-
-  // This should not crash, assuming DoWork detects the SequenceManager has
-  // been deleted.
-  RunLoop().RunUntilIdle();
-}
-
 TEST_P(SequenceManagerTest, GetAndClearSystemIsQuiescentBit) {
   auto queues = CreateTaskQueues(3u);
 
@@ -2393,9 +2124,6 @@ void PostAndQuitFromNestedRunloop(RunLoop* run_loop,
 }  // namespace
 
 TEST_P(SequenceManagerTest, QuitWhileNested) {
-  if (GetUnderlyingRunnerType() == RunnerType::kMockTaskRunner) {
-    return;
-  }
   // This test makes sure we don't continue running a work batch after a nested
   // run loop has been exited in the middle of the batch.
   auto queue = CreateTaskQueue();
@@ -3138,35 +2866,6 @@ TEST_P(SequenceManagerTest, CancelledDelayedTaskShutsDownQueue) {
   EXPECT_FALSE(did_shutdown);
   sequence_manager()->ReclaimMemory();
   EXPECT_TRUE(did_shutdown);
-}
-
-namespace {
-
-void ChromiumRunloopInspectionTask(
-    scoped_refptr<TestMockTimeTaskRunner> test_task_runner) {
-  // We don't expect more than 1 pending task at any time.
-  EXPECT_GE(1u, test_task_runner->GetPendingTaskCount());
-}
-
-}  // namespace
-
-TEST(SequenceManagerTestWithMockTaskRunner,
-     NumberOfPendingTasksOnChromiumRunLoop) {
-  FixtureWithMockTaskRunner fixture;
-  auto queue = fixture.sequence_manager()->CreateTaskQueue(
-      TaskQueue::Spec(QueueName::TEST_TQ));
-
-  // NOTE because tasks posted to the chromiumrun loop are not cancellable, we
-  // will end up with a lot more tasks posted if the delayed tasks were posted
-  // in the reverse order.
-  // TODO(alexclarke): Consider talking to the message pump directly.
-  for (int i = 1; i < 100; i++) {
-    queue->task_runner()->PostDelayedTask(
-        FROM_HERE,
-        BindOnce(&ChromiumRunloopInspectionTask, fixture.test_task_runner()),
-        Milliseconds(i));
-  }
-  fixture.FastForwardUntilNoTasksRemain();
 }
 
 namespace {
@@ -4003,9 +3702,6 @@ void MessageLoopTaskWithDelayedQuit(Fixture* fixture, TaskQueue* task_queue) {
 }  // namespace
 
 TEST_P(SequenceManagerTest, DelayedTaskRunsInNestedMessageLoop) {
-  if (GetUnderlyingRunnerType() == RunnerType::kMockTaskRunner) {
-    return;
-  }
   auto queue = CreateTaskQueue();
   RunLoop run_loop;
   queue->task_runner()->PostTask(
@@ -4028,9 +3724,6 @@ void MessageLoopTaskWithImmediateQuit(OnceClosure non_nested_quit_closure,
 }  // namespace
 
 TEST_P(SequenceManagerTest, DelayedNestedMessageLoopDoesntPreventTasksRunning) {
-  if (GetUnderlyingRunnerType() == RunnerType::kMockTaskRunner) {
-    return;
-  }
   auto queue = CreateTaskQueue();
   RunLoop run_loop;
   queue->task_runner()->PostDelayedTask(
@@ -4392,10 +4085,6 @@ TEST_P(SequenceManagerTest, GracefulShutdown_ManagerDeletedInFlight) {
   // thread.
   DestroySequenceManager();
 
-  if (GetUnderlyingRunnerType() != RunnerType::kMessagePump) {
-    FastForwardUntilNoTasksRemain();
-  }
-
   EXPECT_THAT(run_times, ElementsAre(FromStartAligned(Milliseconds(100)),
                                      FromStartAligned(Milliseconds(200))));
 }
@@ -4425,35 +4114,9 @@ TEST_P(SequenceManagerTest, SequenceManagerDeletedWithQueuesToDelete) {
   // Ensure that all queues-to-gracefully-shutdown are properly unregistered.
   DestroySequenceManager();
 
-  if (GetUnderlyingRunnerType() != RunnerType::kMessagePump) {
-    FastForwardUntilNoTasksRemain();
-  }
-
   EXPECT_THAT(run_times, ElementsAre(FromStartAligned(Milliseconds(100)),
                                      FromStartAligned(Milliseconds(200))));
   EXPECT_FALSE(counter.HasReferences());
-}
-
-TEST(SequenceManagerBasicTest, DefaultTaskRunnerSupport) {
-  auto base_sequence_manager =
-      sequence_manager::CreateSequenceManagerOnCurrentThreadWithPump(
-          MessagePump::Create(MessagePumpType::DEFAULT));
-  auto queue = base_sequence_manager->CreateTaskQueue(
-      sequence_manager::TaskQueue::Spec(QueueName::DEFAULT_TQ));
-  base_sequence_manager->SetDefaultTaskRunner(queue->task_runner());
-
-  scoped_refptr<SingleThreadTaskRunner> original_task_runner =
-      SingleThreadTaskRunner::GetCurrentDefault();
-  scoped_refptr<SingleThreadTaskRunner> custom_task_runner =
-      MakeRefCounted<TestSimpleTaskRunner>();
-  {
-    std::unique_ptr<SequenceManager> manager =
-        CreateSequenceManagerOnCurrentThread(SequenceManager::Settings());
-
-    manager->SetDefaultTaskRunner(custom_task_runner);
-    DCHECK_EQ(custom_task_runner, SingleThreadTaskRunner::GetCurrentDefault());
-  }
-  DCHECK_EQ(original_task_runner, SingleThreadTaskRunner::GetCurrentDefault());
 }
 
 TEST_P(SequenceManagerTest, CanceledTasksInQueueCantMakeOtherTasksSkipAhead) {
@@ -4598,10 +4261,11 @@ TEST_P(SequenceManagerTest, TaskQueueTaskRunnerDetach) {
       nullptr, nullptr, TaskQueue::Spec(QueueName::TEST_TQ));
   scoped_refptr<SingleThreadTaskRunner> task_runner2 =
       queue2->CreateTaskRunner(0);
-  EXPECT_FALSE(task_runner2->PostTask(FROM_HERE, BindOnce(&NopTask)));
+  EXPECT_TRUE(task_runner2->PostTask(FROM_HERE, BindOnce(&NopTask)));
 
   // Tidy up.
   queue2->UnregisterTaskQueue();
+  EXPECT_FALSE(task_runner2->PostTask(FROM_HERE, BindOnce(&NopTask)));
 }
 
 TEST_P(SequenceManagerTest, DestructorPostChainDuringShutdown) {
@@ -4895,14 +4559,7 @@ TEST_P(SequenceManagerTest, DestructionObserverTest) {
 }
 
 TEST_P(SequenceManagerTest, GetMessagePump) {
-  switch (GetUnderlyingRunnerType()) {
-    default:
-      EXPECT_THAT(sequence_manager()->GetMessagePump(), testing::IsNull());
-      break;
-    case RunnerType::kMessagePump:
-      EXPECT_THAT(sequence_manager()->GetMessagePump(), testing::NotNull());
-      break;
-  }
+  EXPECT_THAT(sequence_manager()->GetMessagePump(), testing::NotNull());
 }
 
 namespace {
@@ -4934,10 +4591,6 @@ class MockTimeDomain : public TimeDomain {
 }  // namespace
 
 TEST_P(SequenceManagerTest, OnIdleTimeDomainNotification) {
-  if (GetUnderlyingRunnerType() != RunnerType::kMessagePump) {
-    return;
-  }
-
   auto queue = CreateTaskQueue();
 
   // If we call OnIdle, we expect registered TimeDomains to receive a call to
@@ -5566,22 +5219,21 @@ TEST_P(SequenceManagerTest, OnTaskPostedCallbacks) {
 class SequenceManagerRunOrPostTaskTest : public testing::Test {
  public:
   SequenceManagerRunOrPostTaskTest() {
-    auto settings = SequenceManager::Settings::Builder().Build();
-    auto thread_controller =
-        std::make_unique<ThreadControllerWithMessagePumpImpl>(
-            std::make_unique<MessagePumpDefault>(), settings);
-    sequence_manager_ = SequenceManagerForTest::Create(
-        std::move(thread_controller), std::move(settings));
+    auto settings = SequenceManager::Settings::Builder()
+                        .SetCanRunTasksSynchronously(true)
+                        .Build();
+    sequence_manager_ = SequenceManagerForTest::CreateOnCurrentThread(
+        std::make_unique<MessagePumpDefault>(), std::move(settings));
     queue_ =
         sequence_manager_->CreateTaskQueue(TaskQueue::Spec(QueueName::TEST_TQ));
     other_queue_ =
         sequence_manager_->CreateTaskQueue(TaskQueue::Spec(QueueName::TEST_TQ));
-    sequence_manager_->SetDefaultTaskRunner(queue_->task_runner());
+    sequence_manager_->SetDefaultTaskQueue(queue_.get());
 
     thread_.Start();
   }
 
-  SequenceManagerImpl* sequence_manager() { return sequence_manager_.get(); }
+  SequenceManagerForTest* sequence_manager() { return sequence_manager_.get(); }
   TaskQueue* queue() { return queue_.get(); }
   TaskQueue* other_queue() { return other_queue_.get(); }
   SingleThreadTaskRunner* task_runner() { return queue_->task_runner().get(); }
@@ -5854,6 +5506,154 @@ TEST_F(SequenceManagerRunOrPostTaskTest,
 }
 
 // Verify that `RunOrPostTask` from another thread does not run the task
+// synchronously when the queue has a fence (tasks blocked by the fence must run
+// first, when the fence is removed).
+TEST_F(SequenceManagerRunOrPostTaskTest, FromOtherThreadFencedQueue) {
+  queue()->InsertFence(TaskQueue::InsertFencePosition::kNow);
+
+  bool did_run_fenced_task = false;
+  EXPECT_TRUE(task_runner()->PostTask(
+      FROM_HERE, BindLambdaForTesting([&] { did_run_fenced_task = true; })));
+  // Reload empty work queues. The fenced task doesn't run.
+  RunLoop().RunUntilIdle();
+  EXPECT_FALSE(did_run_fenced_task);
+  SimulateInsideRunLoop();
+
+  bool did_run = false;
+  EXPECT_TRUE(other_thread_task_runner()->PostTask(
+      FROM_HERE, BindLambdaForTesting([&] {
+        EXPECT_TRUE(task_runner()->RunOrPostTask(
+            subtle::RunOrPostTaskPassKeyForTesting(), FROM_HERE,
+            BindLambdaForTesting([&] {
+              EXPECT_TRUE(did_run_fenced_task);
+              did_run = true;
+            })));
+        EXPECT_FALSE(did_run);
+      })));
+
+  FlushOtherThread();
+  EXPECT_FALSE(did_run);
+  RunLoop().RunUntilIdle();
+  EXPECT_FALSE(did_run);
+  queue()->RemoveFence();
+  RunLoop().RunUntilIdle();
+  EXPECT_TRUE(did_run_fenced_task);
+  EXPECT_TRUE(did_run);
+
+  // Sync work is allowed again once the fence is removed.
+  SimulateInsideRunLoop();
+  bool did_run_after_fence_removed = false;
+  EXPECT_TRUE(other_thread_task_runner()->PostTask(
+      FROM_HERE, BindLambdaForTesting([&] {
+        EXPECT_TRUE(task_runner()->RunOrPostTask(
+            subtle::RunOrPostTaskPassKeyForTesting(), FROM_HERE,
+            BindLambdaForTesting([&] { did_run_after_fence_removed = true; })));
+        EXPECT_TRUE(did_run_after_fence_removed);
+      })));
+  FlushOtherThread();
+  EXPECT_TRUE(did_run_after_fence_removed);
+}
+
+// Verify that `RunOrPostTask` from another thread does not run the task
+// synchronously when the queue has a delayed fence (`InsertFenceAt`).
+TEST_F(SequenceManagerRunOrPostTaskTest, FromOtherThreadDelayedFencedQueue) {
+  TaskQueue::Handle delayed_fence_queue = sequence_manager()->CreateTaskQueue(
+      TaskQueue::Spec(QueueName::TEST_TQ).SetDelayedFencesAllowed(true));
+  scoped_refptr<SingleThreadTaskRunner> delayed_fence_task_runner =
+      delayed_fence_queue->task_runner();
+  delayed_fence_queue->InsertFenceAt(TimeTicks::Now());
+  SimulateInsideRunLoop();
+
+  bool did_run = false;
+  EXPECT_TRUE(other_thread_task_runner()->PostTask(
+      FROM_HERE, BindLambdaForTesting([&] {
+        EXPECT_TRUE(delayed_fence_task_runner->RunOrPostTask(
+            subtle::RunOrPostTaskPassKeyForTesting(), FROM_HERE,
+            BindLambdaForTesting([&] { did_run = true; })));
+        EXPECT_FALSE(did_run);
+      })));
+
+  FlushOtherThread();
+  EXPECT_FALSE(did_run);
+  RunLoop().RunUntilIdle();
+  EXPECT_FALSE(did_run);
+  delayed_fence_queue->RemoveFence();
+  RunLoop().RunUntilIdle();
+  EXPECT_TRUE(did_run);
+
+  // Sync work is allowed again once the delayed fence is removed.
+  SimulateInsideRunLoop();
+  bool did_run_after_fence_removed = false;
+  EXPECT_TRUE(other_thread_task_runner()->PostTask(
+      FROM_HERE, BindLambdaForTesting([&] {
+        EXPECT_TRUE(delayed_fence_task_runner->RunOrPostTask(
+            subtle::RunOrPostTaskPassKeyForTesting(), FROM_HERE,
+            BindLambdaForTesting([&] { did_run_after_fence_removed = true; })));
+        EXPECT_TRUE(did_run_after_fence_removed);
+      })));
+  FlushOtherThread();
+  EXPECT_TRUE(did_run_after_fence_removed);
+}
+
+// Verify that `RunOrPostTask` from another thread runs the task synchronously
+// if there is no running task and the only queued task is in a different queue
+// where it is blocked by a fence.
+TEST_F(SequenceManagerRunOrPostTaskTest,
+       FromOtherThreadQueuedTaskInFencedOtherQueue) {
+  other_queue()->InsertFence(TaskQueue::InsertFencePosition::kNow);
+  bool did_run_other_task = false;
+  EXPECT_TRUE(other_task_runner()->PostTask(
+      FROM_HERE, BindLambdaForTesting([&] { did_run_other_task = true; })));
+  // Reload empty work queues. The fenced task doesn't run.
+  RunLoop().RunUntilIdle();
+  EXPECT_FALSE(did_run_other_task);
+  SimulateInsideRunLoop();
+
+  bool did_run = false;
+  EXPECT_TRUE(other_thread_task_runner()->PostTask(
+      FROM_HERE, BindLambdaForTesting([&] {
+        EXPECT_TRUE(task_runner()->RunOrPostTask(
+            subtle::RunOrPostTaskPassKeyForTesting(), FROM_HERE,
+            BindLambdaForTesting([&] { did_run = true; })));
+        EXPECT_TRUE(did_run);
+      })));
+
+  FlushOtherThread();
+  EXPECT_TRUE(did_run);
+  EXPECT_FALSE(did_run_other_task);
+}
+
+// Verify that `RunOrPostTask` from another thread does not run the task
+// synchronously when `Settings::can_run_tasks_synchronously` is false.
+TEST(SequenceManagerRunOrPostTaskNotAllowedTest, FromOtherThread) {
+  auto sequence_manager = SequenceManagerForTest::CreateOnCurrentThread(
+      std::make_unique<MessagePumpDefault>(),
+      SequenceManager::Settings::Builder().Build());
+  auto queue =
+      sequence_manager->CreateTaskQueue(TaskQueue::Spec(QueueName::TEST_TQ));
+  sequence_manager->SetDefaultTaskQueue(queue.get());
+  Thread other_thread{"OtherThread"};
+  other_thread.Start();
+
+  // Imitates being inside a `RunLoop`.
+  sequence_manager->SetRunTaskSynchronouslyAllowed(true);
+
+  bool did_run = false;
+  EXPECT_TRUE(other_thread.task_runner()->PostTask(
+      FROM_HERE, BindLambdaForTesting([&] {
+        EXPECT_TRUE(queue->task_runner()->RunOrPostTask(
+            subtle::RunOrPostTaskPassKeyForTesting(), FROM_HERE,
+            BindLambdaForTesting([&] { did_run = true; })));
+        EXPECT_FALSE(did_run);
+      })));
+
+  other_thread.FlushForTesting();
+  EXPECT_FALSE(did_run);
+  RunLoop().RunUntilIdle();
+  EXPECT_TRUE(did_run);
+}
+
+// Verify that `RunOrPostTask` from another thread does not run the task
 // synchronously if there is a running task in a different queue from the same
 // `SequenceManager`.
 TEST_F(SequenceManagerRunOrPostTaskTest,
@@ -6090,6 +5890,193 @@ TEST_F(SequenceManagerRunOrPostTaskTest, CurrentDefaultTaskRunner) {
   FlushOtherThread();
 }
 
+// A `MessagePump` which runs `*native_work` inside a `ScopedDoWorkItem` the
+// first time the loop would otherwise become idle. This mirrors how platform
+// pumps wrap native work (e.g. `MessagePumpEpoll::HandleEvent()`).
+class MessagePumpWithNativeWork : public MessagePump {
+ public:
+  explicit MessagePumpWithNativeWork(OnceClosure* native_work)
+      : native_work_(native_work) {}
+
+  void Run(Delegate* delegate) override {
+    AutoReset<bool> auto_reset_keep_running(&keep_running_, true);
+    for (;;) {
+      Delegate::NextWorkInfo next_work_info = delegate->DoWork();
+      if (!keep_running_) {
+        break;
+      }
+      if (next_work_info.is_immediate()) {
+        continue;
+      }
+      if (*native_work_) {
+        Delegate::ScopedDoWorkItem scoped_do_work_item =
+            delegate->BeginWorkItem();
+        std::move(*native_work_).Run();
+        if (!keep_running_) {
+          break;
+        }
+        continue;
+      }
+      delegate->DoIdleWork();
+      if (!keep_running_) {
+        break;
+      }
+      if (next_work_info.delayed_run_time.is_max()) {
+        event_.Wait();
+      } else {
+        event_.TimedWait(next_work_info.remaining_delay());
+      }
+    }
+  }
+  void Quit() override { keep_running_ = false; }
+  void ScheduleWork() override { event_.Signal(); }
+  void ScheduleDelayedWork(
+      const Delegate::NextWorkInfo& next_work_info) override {}
+
+ private:
+  const raw_ptr<OnceClosure> native_work_;
+  bool keep_running_ = true;
+  WaitableEvent event_{WaitableEvent::ResetPolicy::AUTOMATIC};
+};
+
+// Verify that a nested `RunLoop` inside native work (not inside a task) is
+// disallowed when tasks may run synchronously in `RunOrPostTask()`.
+TEST(SequenceManagerRunOrPostTaskNativeWorkTest, NestedRunLoopDisallowed) {
+  OnceClosure native_work;
+  auto sequence_manager = SequenceManagerForTest::CreateOnCurrentThread(
+      std::make_unique<MessagePumpWithNativeWork>(&native_work),
+      SequenceManager::Settings::Builder()
+          .SetCanRunTasksSynchronously(true)
+          .Build());
+  auto queue =
+      sequence_manager->CreateTaskQueue(TaskQueue::Spec(QueueName::TEST_TQ));
+  sequence_manager->SetDefaultTaskQueue(queue.get());
+
+  RunLoop outer_run_loop;
+  native_work = BindLambdaForTesting([&] {
+    RunLoop(RunLoop::Type::kNestableTasksAllowed).RunUntilIdle();
+    outer_run_loop.Quit();
+  });
+  EXPECT_CHECK_DEATH(outer_run_loop.Run());
+}
+
+// Regression test for a race between `TaskQueueImpl::PostImmediateTaskImpl()`
+// and `SequenceManagerImpl::ReloadEmptyWorkQueues()` where a task posted to an
+// empty queue while the bound thread was transitioning to idle could fail to
+// prevent a subsequent `RunOrPostTask()` call from running synchronously ahead
+// of the first task.
+TEST_F(SequenceManagerRunOrPostTaskTest,
+       OrderPreservedWhenPostingConcurrentlyWithGoingIdle) {
+  SimulateInsideRunLoop();
+
+  constexpr int kNumIterations = 2000;
+  std::atomic<int> ready_iteration{-1};
+  std::atomic<int> task_1_posting_iteration{-1};
+  std::atomic<int> main_thread_ack_iteration{-1};
+  std::atomic<int> main_thread_checked_wake_up_iteration{-1};
+  std::atomic<int> posted_iteration{-1};
+  std::atomic<int> expected_task_id{0};
+
+  // Invoked on the other thread from `PostTask()`, after the task is added to
+  // `immediate_incoming_queue` but before the reload flags are set. Blocks
+  // until the main thread is about to reload empty work queues, so that
+  // setting the reload flags races with the reload.
+  int current_iteration_on_poster = 0;
+  std::unique_ptr<TaskQueue::OnTaskPostedCallbackHandle> on_task_posted_handle =
+      queue()->AddOnTaskPostedHandler(BindLambdaForTesting([&](const Task&) {
+        if (task_1_posting_iteration.load(std::memory_order_relaxed) ==
+            current_iteration_on_poster) {
+          return;
+        }
+        task_1_posting_iteration.store(current_iteration_on_poster,
+                                       std::memory_order_release);
+        while (main_thread_ack_iteration.load(std::memory_order_acquire) !=
+               current_iteration_on_poster) {
+        }
+      }));
+
+  other_thread_task_runner()->PostTask(
+      FROM_HERE, BindLambdaForTesting([&] {
+        for (int i = 0; i < kNumIterations; ++i) {
+          current_iteration_on_poster = i;
+          const int task_1 = i * 2;
+          const int task_2 = i * 2 + 1;
+
+          // Wait until the main thread is doing work, then post task 1 (blocks
+          // in the handler above until the main thread acks).
+          while (ready_iteration.load(std::memory_order_acquire) != i) {
+          }
+
+          task_runner()->PostTask(
+              FROM_HERE, BindLambdaForTesting([&, task_1] {
+                EXPECT_EQ(task_1, expected_task_id.fetch_add(
+                                      1, std::memory_order_relaxed));
+              }));
+
+          // Wait until the main thread has finished `GetPendingWakeUp()` (and
+          // `OnIdle()` if the queue was still empty) before calling
+          // `RunOrPostTask()`.
+          while (main_thread_checked_wake_up_iteration.load(
+                     std::memory_order_acquire) != i) {
+          }
+
+          // Task 2 must not run before task 1, even if it runs synchronously.
+          task_runner()->RunOrPostTask(
+              subtle::RunOrPostTaskPassKeyForTesting(), FROM_HERE,
+              BindLambdaForTesting([&, task_2] {
+                EXPECT_EQ(task_2, expected_task_id.fetch_add(
+                                      1, std::memory_order_relaxed));
+              }));
+
+          posted_iteration.store(i, std::memory_order_release);
+        }
+      }));
+
+  for (int i = 0; i < kNumIterations; ++i) {
+    const int task_2 = i * 2 + 1;
+    // Simulate doing work, then wait until the other thread is posting task 1.
+    sequence_manager()->OnBeginWork();
+    ready_iteration.store(i, std::memory_order_release);
+
+    while (task_1_posting_iteration.load(std::memory_order_acquire) != i) {
+    }
+    // Unblock the other thread and vary the timing so that it sets the reload
+    // flags concurrently with the reload below.
+    main_thread_ack_iteration.store(i, std::memory_order_release);
+    volatile int local_spin = 0;
+    for (int spin = 0; spin < (i % 256); ++spin) {
+      local_spin = local_spin + 1;
+    }
+
+    // Like `ThreadControllerWithMessagePumpImpl`: reload empty work queues and
+    // go idle if there is no work.
+    LazyNow lazy_now_wake_up(DefaultTickClock::GetInstance());
+    if (!sequence_manager()->GetPendingWakeUp(&lazy_now_wake_up)) {
+      sequence_manager()->OnIdle();
+    }
+    main_thread_checked_wake_up_iteration.store(i, std::memory_order_release);
+
+    while (posted_iteration.load(std::memory_order_acquire) != i) {
+    }
+
+    // Run tasks 1 and 2 (unless task 2 already ran synchronously).
+    while (expected_task_id.load(std::memory_order_relaxed) <= task_2) {
+      sequence_manager()->OnBeginWork();
+      LazyNow lazy_now(DefaultTickClock::GetInstance());
+      if (auto task = sequence_manager()->SelectNextTask(lazy_now)) {
+        std::move(task->task.task).Run();
+        sequence_manager()->DidRunTask(lazy_now);
+      } else {
+        sequence_manager()->OnIdle();
+      }
+    }
+  }
+
+  FlushOtherThread();
+  EXPECT_EQ(expected_task_id.load(std::memory_order_relaxed),
+            kNumIterations * 2);
+}
+
 TEST(
     SequenceManagerTest,
     CanAccessSingleThreadTaskRunnerCurrentDefaultHandleHandleDuringSequenceLocalStorageSlotDestruction) {
@@ -6098,7 +6085,7 @@ TEST(
           MessagePump::Create(MessagePumpType::DEFAULT));
   auto queue = sequence_manager->CreateTaskQueue(
       sequence_manager::TaskQueue::Spec(QueueName::DEFAULT_TQ));
-  sequence_manager->SetDefaultTaskRunner(queue->task_runner());
+  sequence_manager->SetDefaultTaskQueue(queue.get());
 
   scoped_refptr<SingleThreadTaskRunner> expected_task_runner =
       SingleThreadTaskRunner::GetCurrentDefault();
@@ -6153,52 +6140,303 @@ TEST(SequenceManagerTest, BindOnDifferentThreadWithActiveVoters) {
   EXPECT_THAT(results, ElementsAre(false, true));
 }
 
-TEST(SequenceManagerTest, BestEffortPriority_SinglePriority) {
-  enum class SinglePriority : TaskQueue::QueuePriority {
-    kOnlyPriority = 0,
-    kPriorityCount = 1,
-  };
-  FixtureWithMockTaskRunner fixture(SequenceManager::PrioritySettings(
-      SinglePriority::kPriorityCount, SinglePriority::kOnlyPriority));
-  EXPECT_EQ(
-      fixture.sequence_manager()->GetPriorityCount(),
-      static_cast<TaskQueue::QueuePriority>(SinglePriority::kPriorityCount));
-  // Only one priority defined.
-  EXPECT_EQ(fixture.sequence_manager()->GetBestEffortPriority(), std::nullopt);
-}
-
-TEST(SequenceManagerTest, BestEffortPriority_ManyHighPriorities) {
-  enum class ManyHighPriorities : TaskQueue::QueuePriority {
-    kHighestPriority = 0,
-    kHigherPriority = 1,
-    kDefaultPriority = 2,
-    kPriorityCount = 3,
-  };
-  FixtureWithMockTaskRunner fixture(
-      SequenceManager::PrioritySettings(ManyHighPriorities::kPriorityCount,
-                                        ManyHighPriorities::kDefaultPriority));
-  EXPECT_EQ(fixture.sequence_manager()->GetPriorityCount(),
-            static_cast<TaskQueue::QueuePriority>(
-                ManyHighPriorities::kPriorityCount));
-  // Default is the lowest priority.
-  EXPECT_EQ(fixture.sequence_manager()->GetBestEffortPriority(), std::nullopt);
-}
-
-TEST(SequenceManagerTest, BestEffortPriority_ManyLowPriorities) {
+TEST(SequenceManagerTest, GetBestEffortTaskQueues) {
   enum class ManyLowPriorities : TaskQueue::QueuePriority {
     kDefaultPriority = 0,
     kLowerPriority = 1,
     kLowestPriority = 2,
     kPriorityCount = 3,
   };
-  FixtureWithMockTaskRunner fixture(SequenceManager::PrioritySettings(
-      ManyLowPriorities::kPriorityCount, ManyLowPriorities::kDefaultPriority));
+  auto settings = SequenceManager::PrioritySettings(
+      ManyLowPriorities::kPriorityCount, ManyLowPriorities::kDefaultPriority);
+  settings.SetThreadTypeMapping([](TaskQueue::QueuePriority priority) {
+    if (static_cast<ManyLowPriorities>(priority) ==
+        ManyLowPriorities::kLowestPriority) {
+      return ThreadType::kBackground;
+    }
+    return ThreadType::kDefault;
+  });
+
+  FixtureWithMockMessagePump fixture(WakeUpType::kDefault, std::move(settings));
   EXPECT_EQ(
       fixture.sequence_manager()->GetPriorityCount(),
       static_cast<TaskQueue::QueuePriority>(ManyLowPriorities::kPriorityCount));
-  EXPECT_THAT(fixture.sequence_manager()->GetBestEffortPriority(),
-              ::testing::Optional(static_cast<TaskQueue::QueuePriority>(
-                  ManyLowPriorities::kLowestPriority)));
+
+  auto background_queue = fixture.sequence_manager()->CreateTaskQueue(
+      TaskQueue::Spec(QueueName::TEST_TQ));
+  background_queue->SetQueuePriority(ManyLowPriorities::kLowestPriority);
+
+  auto default_queue = fixture.sequence_manager()->CreateTaskQueue(
+      TaskQueue::Spec(QueueName::TEST_TQ));
+
+  EXPECT_EQ(fixture.sequence_manager()->GetBestEffortTaskQueues(),
+            std::vector<TaskQueue*>({background_queue.get()}));
+}
+
+TEST(UnboundTaskQueueTest, FifoOrderAndRunsTasksInCurrentSequence) {
+  FixtureWithMockMessagePump fixture;
+  auto existing_queue = fixture.sequence_manager()->CreateTaskQueue(
+      TaskQueue::Spec(QueueName::TEST_TQ));
+
+  TaskQueue::Handle unbound_queue;
+  std::vector<int> order;
+
+  Thread creator("CreatorThread");
+  ASSERT_TRUE(creator.Start());
+  WaitableEvent created;
+  creator.task_runner()->PostTask(
+      FROM_HERE, BindLambdaForTesting([&] {
+        unbound_queue =
+            TaskQueue::CreateUnbound(TaskQueue::Spec(QueueName::TEST_TQ));
+        EXPECT_FALSE(unbound_queue->task_runner()->BelongsToCurrentThread());
+        EXPECT_FALSE(
+            unbound_queue->task_runner()->RunsTasksInCurrentSequence());
+        unbound_queue->task_runner()->PostTask(
+            FROM_HERE, BindLambdaForTesting([&] { order.push_back(1); }));
+        unbound_queue->task_runner()->PostTask(
+            FROM_HERE, BindLambdaForTesting([&] { order.push_back(2); }));
+        created.Signal();
+      }));
+  created.Wait();
+
+  EXPECT_FALSE(unbound_queue->task_runner()->BelongsToCurrentThread());
+  EXPECT_FALSE(unbound_queue->task_runner()->RunsTasksInCurrentSequence());
+
+  // Post a task to `existing_queue` (same default priority) before binding
+  // `unbound_queue`; waiting unbound tasks get enqueue orders at bind time,
+  // so `existing_queue`'s task runs first, followed by 1, 2, 3 in FIFO order.
+  existing_queue->task_runner()->PostTask(
+      FROM_HERE, BindLambdaForTesting([&] { order.push_back(0); }));
+
+  unbound_queue.BindToCurrentThread();
+  EXPECT_TRUE(unbound_queue->task_runner()->BelongsToCurrentThread());
+  EXPECT_TRUE(unbound_queue->task_runner()->RunsTasksInCurrentSequence());
+
+  creator.task_runner()->PostTask(
+      FROM_HERE, BindLambdaForTesting([&] {
+        EXPECT_FALSE(unbound_queue->task_runner()->BelongsToCurrentThread());
+        EXPECT_FALSE(
+            unbound_queue->task_runner()->RunsTasksInCurrentSequence());
+      }));
+  creator.Stop();
+
+  unbound_queue->task_runner()->PostTask(
+      FROM_HERE, BindLambdaForTesting([&] { order.push_back(3); }));
+  unbound_queue->task_runner()->PostDelayedTask(
+      FROM_HERE, BindLambdaForTesting([&] { order.push_back(4); }),
+      Milliseconds(50));
+
+  fixture.FastForwardBy(Milliseconds(49));
+  EXPECT_THAT(order, ElementsAre(0, 1, 2, 3));
+
+  fixture.FastForwardBy(Milliseconds(1));
+  EXPECT_THAT(order, ElementsAre(0, 1, 2, 3, 4));
+}
+
+TEST(UnboundTaskQueueTest, ConcurrentPostsBeforeAndDuringBind) {
+  Thread target_thread("TargetThread");
+  ASSERT_TRUE(target_thread.Start());
+
+  TaskQueue::Handle unbound_queue =
+      TaskQueue::CreateUnbound(TaskQueue::Spec(QueueName::TEST_TQ));
+  scoped_refptr<SingleThreadTaskRunner> runner = unbound_queue->task_runner();
+
+  constexpr int kNumPosters = 4;
+  constexpr int kTasksPerPoster = 200;
+  std::array<std::vector<int>, kNumPosters> per_poster_seen;
+  std::atomic<int> total_ran{0};
+
+  WaitableEvent start_posting(WaitableEvent::ResetPolicy::MANUAL);
+  std::vector<std::unique_ptr<Thread>> posters;
+  for (int p = 0; p < kNumPosters; ++p) {
+    auto poster = std::make_unique<Thread>(StringPrintf("Poster%d", p));
+    ASSERT_TRUE(poster->Start());
+    poster->task_runner()->PostTask(
+        FROM_HERE, BindLambdaForTesting([&, p] {
+          start_posting.Wait();
+          for (int i = 0; i < kTasksPerPoster; ++i) {
+            runner->PostTask(FROM_HERE, BindLambdaForTesting([&, p, i] {
+                               per_poster_seen[p].push_back(i);
+                               total_ran.fetch_add(1,
+                                                   std::memory_order_relaxed);
+                             }));
+          }
+        }));
+    posters.push_back(std::move(poster));
+  }
+
+  // Unleash concurrent posters and simultaneously bind on `target_thread`.
+  start_posting.Signal();
+  target_thread.task_runner()->PostTask(FROM_HERE, BindLambdaForTesting([&] {
+                                          unbound_queue.BindToCurrentThread();
+                                        }));
+
+  for (auto& poster : posters) {
+    poster->Stop();
+  }
+
+  WaitableEvent drained;
+  runner->PostTask(FROM_HERE,
+                   BindOnce(&WaitableEvent::Signal, Unretained(&drained)));
+  drained.Wait();
+
+  EXPECT_EQ(total_ran.load(std::memory_order_relaxed),
+            kNumPosters * kTasksPerPoster);
+  for (int p = 0; p < kNumPosters; ++p) {
+    ASSERT_EQ(static_cast<int>(per_poster_seen[p].size()), kTasksPerPoster);
+    for (int i = 0; i < kTasksPerPoster; ++i) {
+      EXPECT_EQ(per_poster_seen[p][i], i);
+    }
+  }
+
+  WaitableEvent reset_done;
+  target_thread.task_runner()->PostTask(FROM_HERE, BindLambdaForTesting([&] {
+                                          unbound_queue.reset();
+                                          reset_done.Signal();
+                                        }));
+  reset_done.Wait();
+}
+
+TEST_F(SequenceManagerRunOrPostTaskTest,
+       BindUnboundQueueWhileIdlePreservesOrder) {
+  SimulateInsideRunLoop();
+
+  TaskQueue::Handle unbound_queue =
+      TaskQueue::CreateUnbound(TaskQueue::Spec(QueueName::TEST_TQ));
+  scoped_refptr<SingleThreadTaskRunner> runner = unbound_queue->task_runner();
+
+  std::vector<int> order;
+  runner->PostTask(FROM_HERE,
+                   BindLambdaForTesting([&] { order.push_back(1); }));
+
+  // Even when the SequenceManager is idle and allows synchronous execution,
+  // `RunOrPostTask()` on an unbound queue must queue the task rather than run
+  // it synchronously.
+  other_thread_task_runner()->PostTask(
+      FROM_HERE, BindLambdaForTesting([&] {
+        EXPECT_TRUE(runner->RunOrPostTask(
+            subtle::RunOrPostTaskPassKeyForTesting(), FROM_HERE,
+            BindLambdaForTesting([&] { order.push_back(2); })));
+      }));
+  FlushOtherThread();
+  EXPECT_TRUE(order.empty());
+
+  // Binding a non-empty queue while the SequenceManager is idle notifies
+  // `WorkTracker` of pending reload work, so a subsequent `RunOrPostTask()`
+  // before the queue is reloaded must also queue behind tasks 1 and 2 rather
+  // than running synchronously ahead of them.
+  unbound_queue.BindToCurrentThread();
+
+  other_thread_task_runner()->PostTask(
+      FROM_HERE, BindLambdaForTesting([&] {
+        EXPECT_TRUE(runner->RunOrPostTask(
+            subtle::RunOrPostTaskPassKeyForTesting(), FROM_HERE,
+            BindLambdaForTesting([&] { order.push_back(3); })));
+      }));
+  FlushOtherThread();
+  EXPECT_TRUE(order.empty());
+
+  while (order.size() < 3u) {
+    sequence_manager()->OnBeginWork();
+    LazyNow lazy_now(DefaultTickClock::GetInstance());
+    if (auto task = sequence_manager()->SelectNextTask(lazy_now)) {
+      std::move(task->task.task).Run();
+      sequence_manager()->DidRunTask(lazy_now);
+    } else {
+      sequence_manager()->OnIdle();
+    }
+  }
+  EXPECT_THAT(order, ElementsAre(1, 2, 3));
+
+  // Once the bound queue is drained and the SequenceManager transitions back to
+  // idle, `RunOrPostTask()` on the bound queue runs synchronously.
+  LazyNow lazy_now(DefaultTickClock::GetInstance());
+  ASSERT_FALSE(sequence_manager()->GetPendingWakeUp(&lazy_now));
+  sequence_manager()->OnIdle();
+
+  other_thread_task_runner()->PostTask(
+      FROM_HERE, BindLambdaForTesting([&] {
+        EXPECT_TRUE(runner->RunOrPostTask(
+            subtle::RunOrPostTaskPassKeyForTesting(), FROM_HERE,
+            BindLambdaForTesting([&] { order.push_back(4); })));
+      }));
+  FlushOtherThread();
+  EXPECT_THAT(order, ElementsAre(1, 2, 3, 4));
+}
+
+// Verify that a task running synchronously via `RunOrPostTask()` on a queue
+// created with `TaskQueue::CreateUnbound()` runs in sequence with all other
+// queues of the same SequenceManager, e.g. it can cancel a delayed task posted
+// to the default queue.
+TEST_F(SequenceManagerRunOrPostTaskTest,
+       CancelDelayedTaskAcrossBoundUnboundAndDefaultQueue) {
+  TaskQueue::Handle unbound_queue =
+      TaskQueue::CreateUnbound(TaskQueue::Spec(QueueName::TEST_TQ));
+  unbound_queue.BindToCurrentThread();
+
+  SimulateInsideRunLoop();
+
+  DelayedTaskHandle default_queue_handle =
+      task_runner()->PostCancelableDelayedTask(
+          subtle::PostDelayedTaskPassKeyForTesting(), FROM_HERE, DoNothing(),
+          Seconds(10));
+
+  bool did_run_unbound_sync = false;
+  other_thread_task_runner()->PostTask(
+      FROM_HERE, BindLambdaForTesting([&] {
+        bool ran_sync = false;
+        EXPECT_TRUE(unbound_queue->task_runner()->RunOrPostTask(
+            subtle::RunOrPostTaskPassKeyForTesting(), FROM_HERE,
+            BindLambdaForTesting([&] {
+              default_queue_handle.CancelTask();
+              EXPECT_TRUE(queue()->IsEmpty());
+              ran_sync = true;
+            })));
+        did_run_unbound_sync = ran_sync;
+      }));
+  FlushOtherThread();
+  EXPECT_TRUE(did_run_unbound_sync);
+}
+
+TEST(UnboundTaskQueueTest, DropHandleBeforeBindOnAnotherThread) {
+  TaskQueue::Handle unbound_queue;
+  int ran_count = 0;
+  int destroyed_count = 0;
+
+  Thread creator("CreatorThread");
+  Thread destroyer("DestroyerThread");
+  ASSERT_TRUE(creator.Start());
+  ASSERT_TRUE(destroyer.Start());
+
+  auto make_tracked_task = [&] {
+    ScopedClosureRunner on_destroy(
+        BindLambdaForTesting([&] { ++destroyed_count; }));
+    return BindOnce([](int* ran, ScopedClosureRunner) { ++(*ran); }, &ran_count,
+                    std::move(on_destroy));
+  };
+
+  WaitableEvent created;
+  creator.task_runner()->PostTask(
+      FROM_HERE, BindLambdaForTesting([&] {
+        unbound_queue =
+            TaskQueue::CreateUnbound(TaskQueue::Spec(QueueName::TEST_TQ));
+        unbound_queue->task_runner()->PostTask(FROM_HERE, make_tracked_task());
+        unbound_queue->task_runner()->PostTask(FROM_HERE, make_tracked_task());
+        created.Signal();
+      }));
+  created.Wait();
+
+  scoped_refptr<SingleThreadTaskRunner> runner = unbound_queue->task_runner();
+  WaitableEvent destroyed;
+  destroyer.task_runner()->PostTask(FROM_HERE, BindLambdaForTesting([&] {
+                                      unbound_queue.reset();
+                                      destroyed.Signal();
+                                    }));
+  destroyed.Wait();
+
+  EXPECT_EQ(ran_count, 0);
+  EXPECT_EQ(destroyed_count, 2);
+  EXPECT_FALSE(runner->PostTask(FROM_HERE, DoNothing()));
 }
 
 }  // namespace base::sequence_manager::internal

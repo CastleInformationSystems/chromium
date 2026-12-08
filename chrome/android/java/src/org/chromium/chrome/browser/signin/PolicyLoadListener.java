@@ -9,6 +9,8 @@ import static org.chromium.build.NullUtil.assumeNonNull;
 import org.chromium.base.Callback;
 import org.chromium.base.CallbackController;
 import org.chromium.base.Log;
+import org.chromium.base.TriState;
+import org.chromium.base.TriStateUtils;
 import org.chromium.base.supplier.OneshotSupplier;
 import org.chromium.base.supplier.OneshotSupplierImpl;
 import org.chromium.build.annotations.NullMarked;
@@ -41,10 +43,10 @@ public class PolicyLoadListener implements OneshotSupplier<Boolean> {
     private PolicyService.@Nullable Observer mPolicyServiceObserver;
 
     /**
-     * Whether app restriction is found on the device. This can be null when this information is not
-     * ready yet.
+     * Whether app restriction is found on the device. This is TriState.NOT_SET when this
+     * information is not ready yet.
      */
-    private @Nullable Boolean mHasRestriction;
+    private @TriState int mHasRestriction;
 
     /**
      * Create the instance and start listening to signals from policy service and app restrictions.
@@ -91,16 +93,16 @@ public class PolicyLoadListener implements OneshotSupplier<Boolean> {
         // Early return if policy value has been set.
         if (mMightHavePoliciesSupplier.get() != null) return;
 
-        boolean confirmedNoAppRestriction = mHasRestriction != null && !mHasRestriction;
+        boolean confirmedNoAppRestriction = mHasRestriction == TriState.FALSE;
         boolean policyServiceInitialized =
                 (mPolicyServiceSupplier.get() != null
                         && mPolicyServiceSupplier.get().isInitializationComplete());
         Log.i(
                 TAG,
-                "#setSupplierIfDecidable() confirmedNoAppRestriction:"
-                        + confirmedNoAppRestriction
-                        + " policyServiceInitialized:"
-                        + policyServiceInitialized);
+                "#setSupplierIfDecidable() confirmedNoAppRestriction:%s"
+                        + " policyServiceInitialized:%s",
+                confirmedNoAppRestriction,
+                policyServiceInitialized);
         if (confirmedNoAppRestriction) {
             // No app restriction is found.
             mMightHavePoliciesSupplier.set(false);
@@ -111,12 +113,12 @@ public class PolicyLoadListener implements OneshotSupplier<Boolean> {
     }
 
     private void onAppRestrictionDetected(boolean hasAppRestriction) {
-        mHasRestriction = hasAppRestriction;
+        mHasRestriction = TriStateUtils.from(hasAppRestriction);
         setSupplierIfDecidable();
     }
 
     private void onPolicyServiceAvailable(PolicyService policyService) {
-        Log.i(TAG, "#onPolicyServiceAvailable() " + policyService.isInitializationComplete());
+        Log.i(TAG, "#onPolicyServiceAvailable() %s", policyService.isInitializationComplete());
 
         // Ignore the signal if loading is no longer necessary.
         if (mMightHavePoliciesSupplier.get() != null) return;
@@ -132,8 +134,8 @@ public class PolicyLoadListener implements OneshotSupplier<Boolean> {
                         public void onPolicyServiceInitialized() {
                             Log.i(
                                     TAG,
-                                    "#onPolicyServiceInitialized() "
-                                            + policyService.isInitializationComplete());
+                                    "#onPolicyServiceInitialized() %s",
+                                    policyService.isInitializationComplete());
                             assert mPolicyServiceObserver != null;
                             policyService.removeObserver(mPolicyServiceObserver);
                             mPolicyServiceObserver = null;

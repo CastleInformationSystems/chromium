@@ -2,7 +2,8 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-//! Verifies that our custom header (de)serialization works as expected.
+//! This module verifies that our custom header (de)serialization works as
+//! expected.
 //!
 //! Mojom headers are versioned, but the mojom value parser doesn't support
 //! versioning yet. Therefore, we have a custom parsing function for headers;
@@ -22,6 +23,8 @@ use mojom_value_parser::{
     MessageHeader, MessageHeaderV1, MessageHeaderV2, MessageHeaderV3, MojomParse, ParsingResult,
 };
 use rust_gtest_interop::prelude::*;
+
+use crate::helpers::{deserialize_exact, serialize};
 
 // These structs represent exactly the contents of a header of the given
 // version. The MojomParse derivation will output almost exactly the right
@@ -64,7 +67,7 @@ struct HeaderV3 {
 
 impl HeaderV1 {
     fn serialize(self) -> Vec<u8> {
-        let (mut serialized, _) = mojom_value_parser::serialize(self);
+        let (mut serialized, _) = serialize(self);
         // Byte 4 contains the version number. It will be 0 since the mojom
         // value parser doesn't handle versioning.
         serialized[4] = 1;
@@ -73,33 +76,33 @@ impl HeaderV1 {
 
     fn deserialize(bytes: &mut [u8]) -> ParsingResult<Self> {
         bytes[4] = 0;
-        mojom_value_parser::deserialize_exact(bytes, &mut [])
+        deserialize_exact(bytes, &mut [])
     }
 }
 
 impl HeaderV2 {
     fn serialize(self) -> Vec<u8> {
-        let (mut serialized, _) = mojom_value_parser::serialize(self);
+        let (mut serialized, _) = serialize(self);
         serialized[4] = 2;
         serialized
     }
 
     fn deserialize(bytes: &mut [u8]) -> ParsingResult<Self> {
         bytes[4] = 0;
-        mojom_value_parser::deserialize_exact(bytes, &mut [])
+        deserialize_exact(bytes, &mut [])
     }
 }
 
 impl HeaderV3 {
     fn serialize(self) -> Vec<u8> {
-        let (mut serialized, _) = mojom_value_parser::serialize(self);
+        let (mut serialized, _) = serialize(self);
         serialized[4] = 3;
         serialized
     }
 
     fn deserialize(bytes: &mut [u8]) -> ParsingResult<Self> {
         bytes[4] = 0;
-        mojom_value_parser::deserialize_exact(bytes, &mut [])
+        deserialize_exact(bytes, &mut [])
     }
 }
 

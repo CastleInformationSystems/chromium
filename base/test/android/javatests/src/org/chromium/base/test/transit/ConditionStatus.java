@@ -5,13 +5,14 @@
 package org.chromium.base.test.transit;
 
 import androidx.annotation.IntDef;
-import androidx.annotation.Nullable;
 
-import org.chromium.base.TimeUtils;
 import org.chromium.build.annotations.NullMarked;
+import org.chromium.build.annotations.Nullable;
 
 import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
+import java.util.Map;
+import java.util.function.Supplier;
 
 /**
  * The return value of {@link Condition#checkWithSuppliers()}.
@@ -42,9 +43,10 @@ public class ConditionStatus {
     private final long mTimestamp;
     private final @Status int mStatus;
     private @Nullable String mMessage;
+    private @Nullable Map<String, Supplier<?>> mBlockingSuppliers;
 
     ConditionStatus(@Status int status, @Nullable String message) {
-        mTimestamp = TimeUtils.currentTimeMillis();
+        mTimestamp = ConditionWaiter.getNow();
         mStatus = status;
         if (message != null) {
             if (message.length() > TRUNCATE_STATUS_UPDATE) {
@@ -77,6 +79,22 @@ public class ConditionStatus {
 
     public long getTimestamp() {
         return mTimestamp;
+    }
+
+    /**
+     * Mark this AWAITING status as blocked on |blockingSuppliers| not supplying a value yet, which
+     * means the Condition's own check did not run.
+     *
+     * @param blockingSuppliers the Suppliers without a value, keyed by their input name.
+     */
+    void setBlockingSuppliers(Map<String, Supplier<?>> blockingSuppliers) {
+        assert mStatus == Status.AWAITING;
+        mBlockingSuppliers = blockingSuppliers;
+    }
+
+    /** The Suppliers without a value that blocked the check, keyed by their input name. */
+    @Nullable Map<String, Supplier<?>> getBlockingSuppliers() {
+        return mBlockingSuppliers;
     }
 
     void amendMessage(String otherMessage) {

@@ -18,6 +18,8 @@
 #include "base/strings/strcat.h"
 #include "base/strings/stringprintf.h"
 #include "base/strings/utf_string_conversions.h"
+#include "base/test/bind.h"
+#include "base/test/test_future.h"
 #include "build/build_config.h"
 #include "build/chromeos_buildflags.h"
 #include "chrome/browser/extensions/browsertest_util.h"
@@ -28,18 +30,23 @@
 #include "chrome/browser/renderer_context_menu/context_menu_test_util.h"
 #include "chrome/browser/tab_list/tab_list_interface.h"
 #include "chrome/common/channel_info.h"
+#include "chrome/common/extensions/api/context_menus.h"
 #include "components/version_info/channel.h"
+#include "content/public/browser/back_forward_cache.h"
 #include "content/public/browser/context_menu_params.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/test/browser_test.h"
 #include "content/public/test/browser_test_utils.h"
+#include "extensions/browser/event_router.h"
 #include "extensions/browser/extension_api_frame_id_map.h"
 #include "extensions/browser/extension_host_test_helper.h"
 #include "extensions/browser/extension_registry.h"
+#include "extensions/browser/network_permissions_updater.h"
 #include "extensions/browser/process_manager.h"
 #include "extensions/browser/state_store.h"
 #include "extensions/browser/state_store_test_observer.h"
+#include "extensions/browser/test_event_router_observer.h"
 #include "extensions/browser/test_management_policy.h"
 #include "extensions/buildflags/buildflags.h"
 #include "extensions/common/extension_set.h"
@@ -47,15 +54,19 @@
 #include "extensions/common/mojom/view_type.mojom.h"
 #include "extensions/test/extension_test_message_listener.h"
 #include "extensions/test/result_catcher.h"
+#include "extensions/test/test_extension_dir.h"
 #include "net/dns/mock_host_resolver.h"
 #include "ui/base/models/menu_model.h"
 #include "ui/menus/simple_menu_model.h"
 
 #if BUILDFLAG(IS_CHROMEOS)
 #include "ash/wm/window_pin_util.h"
+#include "base/test/scoped_feature_list.h"
 #include "chrome/browser/ash/boca/on_task/on_task_locked_controller.h"
-#include "chrome/browser/ui/browser.h"
 #include "chrome/browser/ui/browser_window.h"
+#include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
+#include "chrome/browser/ui/chromeos/locked_state/locked_state_controller.h"
+#include "chrome/common/chrome_features.h"
 #endif
 
 #if BUILDFLAG(IS_ANDROID)
@@ -67,7 +78,6 @@
 static_assert(BUILDFLAG(ENABLE_EXTENSIONS_CORE));
 
 using content::WebContents;
-using ContextType = extensions::browser_test_util::ContextType;
 using ui::MenuModel;
 
 namespace extensions {
@@ -121,9 +131,7 @@ std::unique_ptr<PlatformContextMenu> CreateContextMenu(
 
 class ExtensionContextMenuBrowserTest : public ExtensionBrowserTest {
  public:
-  explicit ExtensionContextMenuBrowserTest(
-      ContextType context_type = ContextType::kNone)
-      : ExtensionBrowserTest(context_type) {}
+  ExtensionContextMenuBrowserTest() = default;
   ~ExtensionContextMenuBrowserTest() override = default;
   ExtensionContextMenuBrowserTest(const ExtensionContextMenuBrowserTest&) =
       delete;
@@ -282,12 +290,9 @@ class ExtensionContextMenuBrowserTest : public ExtensionBrowserTest {
   }
 };
 
-class ExtensionContextMenuLazyTest
-    : public ExtensionContextMenuBrowserTest,
-      public testing::WithParamInterface<ContextType> {
+class ExtensionContextMenuLazyTest : public ExtensionContextMenuBrowserTest {
  public:
-  ExtensionContextMenuLazyTest()
-      : ExtensionContextMenuBrowserTest(GetParam()) {}
+  ExtensionContextMenuLazyTest() = default;
   ~ExtensionContextMenuLazyTest() override = default;
   ExtensionContextMenuLazyTest(const ExtensionContextMenuLazyTest&) = delete;
   ExtensionContextMenuLazyTest& operator=(const ExtensionContextMenuLazyTest&) =
@@ -357,19 +362,8 @@ class ExtensionContextMenuLazyTest
   }
 };
 
-class ExtensionContextMenuPersistentTest
-    : public ExtensionContextMenuBrowserTest {
- public:
-  // Helper to load an extension from context_menus/|subdirectory| in the
-  // extensions test data dir.
-  const Extension* LoadContextMenuExtension(std::string_view subdirectory) {
-    base::FilePath extension_dir = GetRootDir().AppendASCII(subdirectory);
-    return LoadExtension(extension_dir);
-  }
-};
-
 // Tests adding a simple context menu item.
-IN_PROC_BROWSER_TEST_P(ExtensionContextMenuLazyTest, Simple) {
+IN_PROC_BROWSER_TEST_F(ExtensionContextMenuLazyTest, Simple) {
   ExtensionTestMessageListener listener1("created item");
   ExtensionTestMessageListener listener2("onclick fired");
   ASSERT_TRUE(LoadContextMenuExtension("simple"));
@@ -394,7 +388,7 @@ IN_PROC_BROWSER_TEST_P(ExtensionContextMenuLazyTest, Simple) {
 
 // Tests that context menus for event page and Service Worker-based
 // extensions are stored properly.
-IN_PROC_BROWSER_TEST_P(ExtensionContextMenuLazyTest, PRE_Persistent) {
+IN_PROC_BROWSER_TEST_F(ExtensionContextMenuLazyTest, PRE_Persistent) {
   StateStoreTestObserver observer(profile());
   ResultCatcher catcher;
   const Extension* extension = LoadContextMenuExtension("persistent");
@@ -408,7 +402,7 @@ IN_PROC_BROWSER_TEST_P(ExtensionContextMenuLazyTest, PRE_Persistent) {
   observer.WaitForExtensionAndKey(extension->id(), "context_menus");
 }
 
-IN_PROC_BROWSER_TEST_P(ExtensionContextMenuLazyTest, Persistent) {
+IN_PROC_BROWSER_TEST_F(ExtensionContextMenuLazyTest, Persistent) {
   MenuManagerTestObserver observer(menu_manager());
   ResultCatcher catcher;
 
@@ -420,57 +414,10 @@ IN_PROC_BROWSER_TEST_P(ExtensionContextMenuLazyTest, Persistent) {
   ASSERT_TRUE(catcher.GetNextResult()) << catcher.message();
 }
 
-// Tests that previous onclick is not fired after updating the menu's onclick,
-// and whether setting onclick to null removes the handler.
-IN_PROC_BROWSER_TEST_F(ExtensionContextMenuPersistentTest, UpdateOnclick) {
-  ExtensionTestMessageListener listener_error1("onclick1-unexpected");
-  ExtensionTestMessageListener listener_error2("onclick2-unexpected");
-  ExtensionTestMessageListener listener_update1("update1",
-                                                ReplyBehavior::kWillReply);
-  ExtensionTestMessageListener listener_update2("update2");
-  ExtensionTestMessageListener listener_done("onclick2");
-
-  const Extension* extension = LoadContextMenuExtension("onclick_null");
-  ASSERT_TRUE(extension);
-
-  // Wait till item has been created and updated.
-  ASSERT_TRUE(listener_update1.WaitUntilSatisfied());
-
-  GURL page_url("http://www.google.com");
-
-  // Create and build our test context menu.
-  std::unique_ptr<PlatformContextMenu> menu =
-      CreateContextMenu(GetActiveWebContents(), page_url);
-
-  // Look for the extension item in the menu, and execute it.
-  MenuItem::Id id(false, MenuItem::ExtensionKey(extension->id()));
-  id.string_uid = "id1";
-  int command_id = -1;
-  ASSERT_TRUE(FindCommandId(menu.get(), id, &command_id));
-  menu->ExecuteCommand(command_id, 0);
-
-  // Let the test proceed.
-  listener_update1.Reply("");
-
-  // Wait until the second context menu has been set up.
-  ASSERT_TRUE(listener_update2.WaitUntilSatisfied());
-
-  // Rebuild the context menu and click on the second extension item.
-  menu = CreateContextMenu(GetActiveWebContents(), page_url);
-  id.string_uid = "id2";
-  ASSERT_TRUE(FindCommandId(menu.get(), id, &command_id));
-  menu->ExecuteCommand(command_id, 0);
-  ASSERT_TRUE(listener_done.WaitUntilSatisfied());
-
-  // Upon completion, the replaced onclick callbacks should not have fired.
-  ASSERT_FALSE(listener_error1.was_satisfied());
-  ASSERT_FALSE(listener_error2.was_satisfied());
-}
-
 // Tests that updating the first radio item in a radio list from checked to
 // unchecked should not work. The radio button should remain checked because
 // context menu radio lists should always have one item selected.
-IN_PROC_BROWSER_TEST_P(ExtensionContextMenuLazyTest,
+IN_PROC_BROWSER_TEST_F(ExtensionContextMenuLazyTest,
                        UpdateCheckedStateOfFirstRadioItem) {
   ExtensionTestMessageListener listener_created_radio1("created radio1 item");
   ExtensionTestMessageListener listener_created_radio2("created radio2 item");
@@ -515,7 +462,7 @@ IN_PROC_BROWSER_TEST_P(ExtensionContextMenuLazyTest,
 // Tests that updating a checked radio button (that is not the first item) to be
 // unchecked should not work. The radio button should remain checked because
 // context menu radio lists should always have one item selected.
-IN_PROC_BROWSER_TEST_P(ExtensionContextMenuLazyTest,
+IN_PROC_BROWSER_TEST_F(ExtensionContextMenuLazyTest,
                        UpdateCheckedStateOfNonfirstRadioItem) {
   ExtensionTestMessageListener listener_created_radio1("created radio1 item");
   ExtensionTestMessageListener listener_created_radio2("created radio2 item");
@@ -568,7 +515,7 @@ IN_PROC_BROWSER_TEST_P(ExtensionContextMenuLazyTest,
 
 // Tests that setting "documentUrlPatterns" for an item properly restricts
 // those items to matching pages.
-IN_PROC_BROWSER_TEST_P(ExtensionContextMenuLazyTest, Patterns) {
+IN_PROC_BROWSER_TEST_F(ExtensionContextMenuLazyTest, Patterns) {
   ExtensionTestMessageListener listener("created items");
 
   ASSERT_TRUE(LoadContextMenuExtension("patterns"));
@@ -593,7 +540,7 @@ IN_PROC_BROWSER_TEST_P(ExtensionContextMenuLazyTest, Patterns) {
 
 // Tests registering an item with a very long title that should get truncated in
 // the actual menu displayed.
-IN_PROC_BROWSER_TEST_P(ExtensionContextMenuLazyTest, LongTitle) {
+IN_PROC_BROWSER_TEST_F(ExtensionContextMenuLazyTest, LongTitle) {
   ExtensionTestMessageListener listener("created");
 
   // Load the extension and wait until it's created a menu item.
@@ -621,7 +568,7 @@ IN_PROC_BROWSER_TEST_P(ExtensionContextMenuLazyTest, LongTitle) {
 // Checks that Context Menus are ordered alphabetically by their name when
 // extensions have only one single Context Menu item and by the extension name
 // when multiples Context Menu items are created.
-IN_PROC_BROWSER_TEST_P(ExtensionContextMenuLazyTest, TopLevel) {
+IN_PROC_BROWSER_TEST_F(ExtensionContextMenuLazyTest, TopLevel) {
   // We expect to see the following items in the menu:
   //   An Extension with multiple Context Menus
   //     Context Menu #1
@@ -729,7 +676,7 @@ static void VerifyMenuForSeparatorsTest(const MenuModel& menu) {
 }
 
 // Tests a number of cases for auto-generated and explicitly added separators.
-IN_PROC_BROWSER_TEST_F(ExtensionContextMenuPersistentTest, Separators) {
+IN_PROC_BROWSER_TEST_F(ExtensionContextMenuLazyTest, Separators) {
   // Load the extension.
   ASSERT_TRUE(LoadContextMenuExtension("separators"));
   const Extension* extension = GetExtensionNamed("Separators Test");
@@ -785,7 +732,7 @@ IN_PROC_BROWSER_TEST_F(ExtensionContextMenuPersistentTest, Separators) {
 
 // Tests that targetUrlPattern keeps items from appearing when there is no
 // target url.
-IN_PROC_BROWSER_TEST_P(ExtensionContextMenuLazyTest, TargetURLs) {
+IN_PROC_BROWSER_TEST_F(ExtensionContextMenuLazyTest, TargetURLs) {
   ExtensionTestMessageListener listener("created items");
   ASSERT_TRUE(LoadContextMenuExtension("target_urls"));
   ASSERT_TRUE(listener.WaitUntilSatisfied());
@@ -806,16 +753,8 @@ IN_PROC_BROWSER_TEST_P(ExtensionContextMenuLazyTest, TargetURLs) {
                                     std::string("item1")));
 }
 
-// TODO(http://crbug.com/1035062): This test is flaky only with the event
-// page-based version. Remove this once that's fixed.
-using ExtensionContextMenuSWTest = ExtensionContextMenuLazyTest;
-
-INSTANTIATE_TEST_SUITE_P(ServiceWorker,
-                         ExtensionContextMenuSWTest,
-                         ::testing::Values(ContextType::kServiceWorker));
-
 // Tests adding of context menus in incognito mode.
-IN_PROC_BROWSER_TEST_P(ExtensionContextMenuSWTest, IncognitoSplit) {
+IN_PROC_BROWSER_TEST_F(ExtensionContextMenuLazyTest, IncognitoSplit) {
   ExtensionTestMessageListener created("created item regular");
   ExtensionTestMessageListener created_incognito("created item incognito");
 
@@ -866,7 +805,7 @@ IN_PROC_BROWSER_TEST_P(ExtensionContextMenuSWTest, IncognitoSplit) {
 
 // Tests that items with a context of frames only appear when the menu is
 // invoked in a frame.
-IN_PROC_BROWSER_TEST_P(ExtensionContextMenuLazyTest, Frames) {
+IN_PROC_BROWSER_TEST_F(ExtensionContextMenuLazyTest, Frames) {
   ExtensionTestMessageListener listener("created items");
   ASSERT_TRUE(LoadContextMenuExtension("frames"));
   ASSERT_TRUE(listener.WaitUntilSatisfied());
@@ -885,7 +824,7 @@ IN_PROC_BROWSER_TEST_P(ExtensionContextMenuLazyTest, Frames) {
 }
 
 // Tests that info.frameId is correctly set when the context menu is invoked.
-IN_PROC_BROWSER_TEST_P(ExtensionContextMenuLazyTest, ClickInFrame) {
+IN_PROC_BROWSER_TEST_F(ExtensionContextMenuLazyTest, ClickInFrame) {
   ExtensionTestMessageListener listener("created items");
   ASSERT_TRUE(LoadContextMenuExtension("frames"));
   GURL url_with_frame("data:text/html,<iframe name='child'>");
@@ -911,23 +850,19 @@ IN_PROC_BROWSER_TEST_P(ExtensionContextMenuLazyTest, ClickInFrame) {
 
 // Tests enabling and disabling a context menu item. The item starts
 // enabled.
-IN_PROC_BROWSER_TEST_P(ExtensionContextMenuLazyTest, StartEnabled) {
+IN_PROC_BROWSER_TEST_F(ExtensionContextMenuLazyTest, StartEnabled) {
   TestEnabledContextMenu(true);
 }
 
 // Tests enabling and disabling a context menu item. The item starts
 // disabled.
-IN_PROC_BROWSER_TEST_P(ExtensionContextMenuLazyTest, StartDisabled) {
+IN_PROC_BROWSER_TEST_F(ExtensionContextMenuLazyTest, StartDisabled) {
   TestEnabledContextMenu(false);
 }
 
 #if !BUILDFLAG(IS_ANDROID)
 // Not relevant on Android, which only supports service worker.
-IN_PROC_BROWSER_TEST_P(ExtensionContextMenuLazyTest, EventPage) {
-  // This test is event page-specific.
-  if (GetParam() == ContextType::kServiceWorker) {
-    return;
-  }
+IN_PROC_BROWSER_TEST_F(ExtensionContextMenuLazyTest, EventPage) {
   GURL about_blank("about:blank");
   ExtensionHostTestHelper host_helper(profile());
   host_helper.RestrictToType(mojom::ViewType::kExtensionBackgroundPage);
@@ -964,7 +899,7 @@ IN_PROC_BROWSER_TEST_P(ExtensionContextMenuLazyTest, EventPage) {
   ASSERT_TRUE(listener.WaitUntilSatisfied());
 }
 
-// Flaky on Mac and Windows. https://crbug.com/1035062
+// Flaky on Mac and Windows. https://crbug.com/40112041
 // Not relevant on Android, which only supports service worker.
 #if BUILDFLAG(IS_MAC) || BUILDFLAG(IS_WIN)
 #define MAYBE_IncognitoSplitContextMenuCount \
@@ -972,12 +907,8 @@ IN_PROC_BROWSER_TEST_P(ExtensionContextMenuLazyTest, EventPage) {
 #else
 #define MAYBE_IncognitoSplitContextMenuCount IncognitoSplitContextMenuCount
 #endif
-IN_PROC_BROWSER_TEST_P(ExtensionContextMenuLazyTest,
+IN_PROC_BROWSER_TEST_F(ExtensionContextMenuLazyTest,
                        MAYBE_IncognitoSplitContextMenuCount) {
-  // TODO(crbug.com/40617251): Not yet implemented.
-  if (GetParam() == ContextType::kServiceWorker) {
-    return;
-  }
   ExtensionTestMessageListener created("created item regular");
   ExtensionTestMessageListener created_incognito("created item incognito");
 
@@ -985,7 +916,8 @@ IN_PROC_BROWSER_TEST_P(ExtensionContextMenuLazyTest,
   Profile* incognito =
       profile()->GetPrimaryOTRProfile(/*create_if_needed=*/true);
   ASSERT_TRUE(incognito);
-  ASSERT_TRUE(LoadContextMenuExtensionWithIncognitoFlags("incognito"));
+  ASSERT_TRUE(
+      LoadContextMenuExtensionWithIncognitoFlags("incognito_event_page"));
 
   // Wait for the extension's processes to tell us they've created an item.
   ASSERT_TRUE(created.WaitUntilSatisfied());
@@ -998,7 +930,7 @@ IN_PROC_BROWSER_TEST_P(ExtensionContextMenuLazyTest,
 #endif  // !BUILDFLAG(IS_ANDROID)
 
 // Tests updating checkboxes' checked state to true and false.
-IN_PROC_BROWSER_TEST_P(ExtensionContextMenuLazyTest, UpdateCheckboxes) {
+IN_PROC_BROWSER_TEST_F(ExtensionContextMenuLazyTest, UpdateCheckboxes) {
   ExtensionTestMessageListener listener_context_menu_created("Menu created");
   const Extension* extension = LoadContextMenuExtension("checkboxes");
   ASSERT_TRUE(extension);
@@ -1033,20 +965,44 @@ IN_PROC_BROWSER_TEST_P(ExtensionContextMenuLazyTest, UpdateCheckboxes) {
 #if BUILDFLAG(IS_CHROMEOS)
 // Extension context menu tests with and without locked fullscreen when locked
 // and not locked for OnTask. Only relevant for non-web browser scenarios.
+// TODO(crbug.com/438540029): Rename this test suite to "TrustedPinned" to
+// disambiguate between LockedFullscreen (which is for extension API) and OnTask
+// locked (which is for class tools).
 class ExtensionContextMenuLockedFullscreenTest
     : public ExtensionContextMenuBrowserTest,
-      public testing::WithParamInterface<std::tuple<bool, bool>> {
+      public testing::WithParamInterface<std::tuple<bool, bool, bool>> {
+ public:
+  ExtensionContextMenuLockedFullscreenTest() {
+    scoped_feature_list_.InitWithFeatureState(
+        features::kUseUnifiedLockedStateController, std::get<2>(GetParam()));
+  }
+
  protected:
-  bool IsLockedFullscreen() { return std::get<0>(GetParam()); }
-  bool IsLockedForOnTask() { return std::get<1>(GetParam()); }
+  bool TestLockedFullscreen() { return std::get<0>(GetParam()); }
+  bool TestLockedForOnTask() { return std::get<1>(GetParam()); }
+
+ private:
+  base::test::ScopedFeatureList scoped_feature_list_;
 };
 
 IN_PROC_BROWSER_TEST_P(ExtensionContextMenuLockedFullscreenTest,
                        VerifyItemStateForOnTask) {
-  ash::boca::OnTaskLockedController::From(browser())->set_locked_for_on_task(
-      IsLockedForOnTask());
-  if (IsLockedFullscreen()) {
-    ash::PinWindow(browser()->window()->GetNativeWindow(), /*trusted=*/true);
+  if (features::IsUseUnifiedLockedStateControllerEnabled()) {
+    auto* controller = chromeos::LockedStateController::From(browser());
+    if (TestLockedFullscreen()) {
+      controller->Lock(TestLockedForOnTask()
+                           ? chromeos::LockedState::kOnTaskLocked
+                           : chromeos::LockedState::kExtensionLocked);
+    } else if (TestLockedForOnTask()) {
+      controller->Lock(chromeos::LockedState::kOnTaskPrepared);
+    }
+  } else {
+    ash::boca::OnTaskLockedController::From(browser())->set_locked_for_on_task(
+        TestLockedForOnTask());
+    if (TestLockedFullscreen()) {
+      ash::PinWindow(browser()->GetWindow()->GetNativeWindow(),
+                     /*trusted=*/true);
+    }
   }
 
   // Load test extension and wait for js test code to create context menu with
@@ -1064,25 +1020,102 @@ IN_PROC_BROWSER_TEST_P(ExtensionContextMenuLockedFullscreenTest,
   const std::unique_ptr<TestRenderViewContextMenu> menu(
       TestRenderViewContextMenu::Create(GetActiveWebContents(), page_url));
   int command_id = ContextMenuMatcher::ConvertToExtensionsCustomCommandId(0);
-  bool expect_command_enabled = IsLockedForOnTask() || !IsLockedFullscreen();
+  bool expect_command_enabled =
+      TestLockedForOnTask() || !TestLockedFullscreen();
   ASSERT_EQ(expect_command_enabled, menu->IsCommandIdEnabled(command_id));
 }
 
-INSTANTIATE_TEST_SUITE_P(ExtensionContextMenuLockedFullscreenTests,
-                         ExtensionContextMenuLockedFullscreenTest,
-                         ::testing::Combine(
-                             /*IsLockedFullscreen=*/::testing::Bool(),
-                             /*IsLockedForOnTask=*/::testing::Bool()));
+INSTANTIATE_TEST_SUITE_P(
+    ExtensionContextMenuLockedFullscreenTests,
+    ExtensionContextMenuLockedFullscreenTest,
+    ::testing::Combine(
+        /*TestLockedFullscreen=*/::testing::Bool(),
+        /*TestLockedForOnTask=*/::testing::Bool(),
+        /*IsUseUnifiedLockedStateControllerEnabled=*/::testing::Bool()));
 #endif
 
-// Android only supports service worker.
-#if !BUILDFLAG(IS_ANDROID)
-INSTANTIATE_TEST_SUITE_P(EventPage,
-                         ExtensionContextMenuLazyTest,
-                         ::testing::Values(ContextType::kEventPage));
-#endif
-INSTANTIATE_TEST_SUITE_P(ServiceWorker,
-                         ExtensionContextMenuLazyTest,
-                         ::testing::Values(ContextType::kServiceWorker));
+class ExtensionContextMenuActiveTabBrowserTest
+    : public ExtensionContextMenuBrowserTest {
+ public:
+  void SetUpOnMainThread() override {
+    ExtensionContextMenuBrowserTest::SetUpOnMainThread();
+    host_resolver()->AddRule("*", "127.0.0.1");
+  }
+};
+
+// Tests that `contextMenus.onClicked` is not dispatched if the frame navigates
+// away (and is put into the back/forward cache) while the activeTab grant is
+// on its way to the network service.  Otherwise, the `info` argument of the
+// event would describe the old document, but the `tab` argument would describe
+// the new document.
+IN_PROC_BROWSER_TEST_F(ExtensionContextMenuActiveTabBrowserTest,
+                       NoClickEventAfterNavigationToBackForwardCache) {
+  if (!content::BackForwardCache::IsBackForwardCacheFeatureEnabled()) {
+    GTEST_SKIP() << "Test requires BackForwardCache.";
+  }
+  ASSERT_TRUE(embedded_test_server()->Start());
+  TestExtensionDir test_dir;
+  test_dir.WriteManifest(R"(
+      {
+        "name": "NoClickEventAfterNavigationToBackForwardCache",
+        "version": "1.0",
+        "manifest_version": 3,
+        "background": {"service_worker": "background.js"},
+        "permissions": ["activeTab", "contextMenus"]
+      } )");
+  test_dir.WriteFile(FILE_PATH_LITERAL("background.js"), R"(
+      chrome.runtime.onInstalled.addListener(() => {
+        chrome.contextMenus.create({id: 'item', title: 'Item'}, () => {
+          chrome.test.sendMessage('created');
+        });
+      });
+      chrome.contextMenus.onClicked.addListener(() => {});
+  )");
+  ExtensionTestMessageListener created_listener("created");
+  const Extension* extension = LoadExtension(test_dir.UnpackedPath());
+  ASSERT_TRUE(extension);
+  ASSERT_TRUE(created_listener.WaitUntilSatisfied());
+
+  WebContents* web_contents = GetActiveWebContents();
+  ASSERT_TRUE(content::NavigateToURL(
+      web_contents, embedded_test_server()->GetURL("a.com", "/title1.html")));
+  content::RenderFrameHostWrapper old_frame(
+      web_contents->GetPrimaryMainFrame());
+
+  // Click the menu item, while holding the network service update of the
+  // activeTab grant.
+  base::OnceClosure send_update;
+  NetworkPermissionsUpdater::HoldNextUpdateForTesting(
+      base::BindLambdaForTesting([&](base::OnceClosure held_update) {
+        send_update = std::move(held_update);
+      }));
+  TestEventRouterObserver event_observer(EventRouter::Get(profile()));
+  content::ContextMenuParams params;
+  params.page_url = old_frame->GetLastCommittedURL();
+  std::unique_ptr<PlatformContextMenu> menu =
+      CreateContextMenu(old_frame.get(), params);
+  ExecuteCommand(menu.get(), extension->id(), "item");
+  ASSERT_TRUE(send_update);
+
+  // Navigate cross-site, so that the old frame is put into the back/forward
+  // cache.
+  ASSERT_TRUE(content::NavigateToURL(
+      web_contents, embedded_test_server()->GetURL("b.com", "/title2.html")));
+  ASSERT_TRUE(old_frame->IsInLifecycleState(
+      content::RenderFrameHost::LifecycleState::kInBackForwardCache));
+
+  // Release the held update, and wait until the network service has processed
+  // it (network service updates are processed in FIFO order).
+  std::move(send_update).Run();
+  base::test::TestFuture<void> update_done;
+  NetworkPermissionsUpdater::UpdateExtension(
+      *profile(), *extension,
+      NetworkPermissionsUpdater::ContextSet::kAllRelatedContexts,
+      update_done.GetCallback());
+  ASSERT_TRUE(update_done.Wait());
+
+  EXPECT_FALSE(event_observer.events().contains(
+      api::context_menus::OnClicked::kEventName));
+}
 
 }  // namespace extensions

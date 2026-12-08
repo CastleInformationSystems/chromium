@@ -4,7 +4,9 @@
 
 #include "cc/input/scroll_snap_data.h"
 #include "third_party/blink/renderer/core/animation/animation_clock.h"
+#include "third_party/blink/renderer/core/dom/pseudo_element.h"
 #include "third_party/blink/renderer/core/frame/local_dom_window.h"
+#include "third_party/blink/renderer/core/frame/settings.h"
 #include "third_party/blink/renderer/core/frame/visual_viewport.h"
 #include "third_party/blink/renderer/core/html/forms/html_select_element.h"
 #include "third_party/blink/renderer/core/html/html_iframe_element.h"
@@ -68,8 +70,8 @@ TEST_P(PaintPropertyTreeUpdateTest,
     </div>
     <div class='forceScroll'></div>
   )HTML");
-  Element* overflow_a = GetDocument().getElementById(AtomicString("overflowA"));
-  Element* overflow_b = GetDocument().getElementById(AtomicString("overflowB"));
+  Element* overflow_a = GetElementById("overflowA");
+  Element* overflow_b = GetElementById("overflowB");
 
   EXPECT_TRUE(DocScroll()->RequiresMainThreadForBackgroundAttachmentFixed());
   EXPECT_TRUE(overflow_a->GetLayoutObject()
@@ -146,8 +148,7 @@ TEST_P(PaintPropertyTreeUpdateTest, ParentFrameMainThreadScrollReasons) {
       DocScroll(child)->RequiresMainThreadForBackgroundAttachmentFixed());
 
   // Removing a main thread scrolling reason should update the entire tree.
-  auto* fixed_background =
-      GetDocument().getElementById(AtomicString("fixedBackground"));
+  auto* fixed_background = GetElementById("fixedBackground");
   fixed_background->removeAttribute(html_names::kClassAttr);
   UpdateAllLifecyclePhasesForTest();
   EXPECT_FALSE(
@@ -243,8 +244,8 @@ TEST_P(PaintPropertyTreeUpdateTest,
     </div>
     <div class='forceScroll'></div>
   )HTML");
-  Element* overflow_a = GetDocument().getElementById(AtomicString("overflowA"));
-  Element* overflow_b = GetDocument().getElementById(AtomicString("overflowB"));
+  Element* overflow_a = GetElementById("overflowA");
+  Element* overflow_b = GetElementById("overflowB");
 
   // This should be false. We are not as strict about main thread scrolling
   // reasons as we could be.
@@ -389,8 +390,7 @@ TEST_P(PaintPropertyTreeUpdateTest, BuildingStopsAtThrottledFrames) {
   )HTML");
 
   // Move the child frame offscreen so it becomes available for throttling.
-  auto* iframe = To<HTMLIFrameElement>(
-      GetDocument().getElementById(AtomicString("iframe")));
+  auto* iframe = To<HTMLIFrameElement>(GetElementById("iframe"));
   iframe->setAttribute(html_names::kStyleAttr,
                        AtomicString("transform: translateY(5555px)"));
   UpdateAllLifecyclePhasesForTest();
@@ -472,7 +472,7 @@ TEST_P(PaintPropertyTreeUpdateTest, ClipChangesUpdateOverflowClip) {
       <div style='width: 100px; height: 100px'></div>
     </div>
   )HTML");
-  auto* div = GetDocument().getElementById(AtomicString("div"));
+  auto* div = GetElementById("div");
   div->setAttribute(html_names::kStyleAttr,
                     AtomicString("display:inline-block; width:7px;"));
   UpdateAllLifecyclePhasesForTest();
@@ -550,7 +550,7 @@ TEST_P(PaintPropertyTreeUpdateTest, ContainPaintChangesUpdateOverflowClip) {
     </div>
   )HTML");
   UpdateAllLifecyclePhasesForTest();
-  auto* div = GetDocument().getElementById(AtomicString("div"));
+  auto* div = GetElementById("div");
   auto* properties =
       div->GetLayoutObject()->FirstFragment().PaintProperties()->OverflowClip();
   EXPECT_CLIP_RECT(gfx::RectF(0, 0, 7, 6), properties);
@@ -567,7 +567,7 @@ TEST_P(PaintPropertyTreeUpdateTest, ContainPaintChangesUpdateOverflowClip) {
 // A basic sanity check for over-invalidation of paint properties.
 TEST_P(PaintPropertyTreeUpdateTest, NoPaintPropertyUpdateOnBackgroundChange) {
   SetBodyInnerHTML("<div id='div' style='background-color: blue'>DIV</div>");
-  auto* div = GetDocument().getElementById(AtomicString("div"));
+  auto* div = GetElementById("div");
 
   UpdateAllLifecyclePhasesForTest();
   div->setAttribute(html_names::kStyleAttr,
@@ -596,8 +596,7 @@ TEST_P(PaintPropertyTreeUpdateTest,
   Document* child_doc = &ChildDocument();
   EXPECT_NE(nullptr, DocScroll(child_doc));
 
-  auto* iframe_container =
-      GetDocument().getElementById(AtomicString("iframeContainer"));
+  auto* iframe_container = GetElementById("iframeContainer");
   iframe_container->setAttribute(html_names::kStyleAttr,
                                  AtomicString("visibility: hidden;"));
   frame_view->UpdateAllLifecyclePhasesForTest();
@@ -609,7 +608,7 @@ TEST_P(PaintPropertyTreeUpdateTest,
 TEST_P(PaintPropertyTreeUpdateTest,
        TransformNodeWithAnimationLosesNodeWhenAnimationRemoved) {
   LoadTestData("transform-animation.html");
-  Element* target = GetDocument().getElementById(AtomicString("target"));
+  Element* target = GetElementById("target");
   const ObjectPaintProperties* properties =
       target->GetLayoutObject()->FirstFragment().PaintProperties();
   EXPECT_TRUE(properties->Transform()->HasDirectCompositingReasons());
@@ -625,7 +624,7 @@ TEST_P(PaintPropertyTreeUpdateTest,
 TEST_P(PaintPropertyTreeUpdateTest,
        EffectNodeWithAnimationLosesNodeWhenAnimationRemoved) {
   LoadTestData("opacity-animation.html");
-  Element* target = GetDocument().getElementById(AtomicString("target"));
+  Element* target = GetElementById("target");
   const ObjectPaintProperties* properties =
       target->GetLayoutObject()->FirstFragment().PaintProperties();
   EXPECT_TRUE(properties->Effect()->HasDirectCompositingReasons());
@@ -641,7 +640,7 @@ TEST_P(PaintPropertyTreeUpdateTest,
        TransformNodeDoesNotLoseCompositorElementIdWhenAnimationRemoved) {
   LoadTestData("transform-animation.html");
 
-  Element* target = GetDocument().getElementById(AtomicString("target"));
+  Element* target = GetElementById("target");
   target->setAttribute(html_names::kStyleAttr,
                        AtomicString("transform: translateX(2em)"));
   UpdateAllLifecyclePhasesForTest();
@@ -662,7 +661,7 @@ TEST_P(PaintPropertyTreeUpdateTest,
        EffectNodeDoesNotLoseCompositorElementIdWhenAnimationRemoved) {
   LoadTestData("opacity-animation.html");
 
-  Element* target = GetDocument().getElementById(AtomicString("target"));
+  Element* target = GetElementById("target");
   target->setAttribute(html_names::kStyleAttr, AtomicString("opacity: 0.2"));
   UpdateAllLifecyclePhasesForTest();
 
@@ -703,7 +702,7 @@ TEST_P(PaintPropertyTreeUpdateTest, PerspectiveOriginUpdatesOnSizeChanges) {
       gfx::Point3F(50, 0, 0),
       perspective->FirstFragment().PaintProperties()->Perspective()->Origin());
 
-  auto* contents = GetDocument().getElementById(AtomicString("contents"));
+  auto* contents = GetElementById("contents");
   contents->setAttribute(html_names::kStyleAttr,
                          AtomicString("height: 200px;"));
   UpdateAllLifecyclePhasesForTest();
@@ -728,7 +727,7 @@ TEST_P(PaintPropertyTreeUpdateTest, TransformUpdatesOnRelativeLengthChanges) {
     <div id='transform'></div>
   )HTML");
 
-  auto* transform = GetDocument().getElementById(AtomicString("transform"));
+  auto* transform = GetElementById("transform");
   auto* transform_object = transform->GetLayoutObject();
   EXPECT_EQ(gfx::Vector2dF(50, 100), transform_object->FirstFragment()
                                          .PaintProperties()
@@ -763,7 +762,7 @@ TEST_P(PaintPropertyTreeUpdateTest, CSSClipDependingOnSize) {
     </div>
   )HTML");
 
-  auto* outer = GetDocument().getElementById(AtomicString("outer"));
+  auto* outer = GetElementById("outer");
   auto* clip = GetLayoutObjectByElementId("clip");
   EXPECT_CLIP_RECT(gfx::RectF(45, 50, 105, 100),
                    clip->FirstFragment().PaintProperties()->CssClip());
@@ -943,7 +942,7 @@ TEST_P(PaintPropertyTreeUpdateTest, BoxAddRemoveMask) {
 
   EXPECT_EQ(nullptr, PaintPropertiesForElement("target"));
 
-  auto* target = GetDocument().getElementById(AtomicString("target"));
+  auto* target = GetElementById("target");
   target->setAttribute(
       html_names::kStyleAttr,
       AtomicString("-webkit-mask: linear-gradient(red, blue)"));
@@ -997,7 +996,7 @@ TEST_P(PaintPropertyTreeUpdateTest, InlineAddRemoveMask) {
 
   EXPECT_EQ(nullptr, PaintPropertiesForElement("target"));
 
-  auto* target = GetDocument().getElementById(AtomicString("target"));
+  auto* target = GetElementById("target");
   target->setAttribute(
       html_names::kStyleAttr,
       AtomicString("-webkit-mask: linear-gradient(red, blue)"));
@@ -1147,7 +1146,7 @@ TEST_P(PaintPropertyTreeUpdateTest, CompositingReasonForAnimation) {
     <div id='target'>TARGET</div>
   )HTML");
 
-  auto* target = GetDocument().getElementById(AtomicString("target"));
+  auto* target = GetElementById("target");
   auto* transform =
       target->GetLayoutObject()->FirstFragment().PaintProperties()->Transform();
   ASSERT_TRUE(transform);
@@ -1246,7 +1245,7 @@ TEST_P(PaintPropertyTreeUpdateTest,
     </svg>
   )HTML");
 
-  auto* blended_element = GetDocument().getElementById(AtomicString("blended"));
+  auto* blended_element = GetElementById("blended");
   ASSERT_TRUE(blended_element);
   const auto* props =
       blended_element->GetLayoutObject()->FirstFragment().PaintProperties();
@@ -1334,7 +1333,7 @@ TEST_P(PaintPropertyTreeUpdateTest,
   // The effect's OutputClip is nullptr because of the fixed descendant.
   EXPECT_EQ(nullptr, effect_properties->Effect()->OutputClip());
 
-  auto* descendant = GetDocument().getElementById(AtomicString("descendant"));
+  auto* descendant = GetElementById("descendant");
   descendant->setAttribute(html_names::kStyleAttr,
                            AtomicString("position: relative"));
   UpdateAllLifecyclePhasesForTest();
@@ -1419,7 +1418,7 @@ TEST_P(PaintPropertyTreeUpdateTest, OverflowClipUpdateForImage) {
         8//8/A27AxIAXjFRpAKXjAxH/0Dm5AAAAAElFTkSuQmCC">
   )HTML");
 
-  auto* target = GetDocument().getElementById(AtomicString("target"));
+  auto* target = GetElementById("target");
   const auto* properties = PaintPropertiesForElement("target");
   // Image elements don't need a clip node if the image is clipped to its
   // content box.
@@ -1499,7 +1498,7 @@ TEST_P(PaintPropertyTreeUpdateTest, OverflowClipUpdateForVideo) {
     <video id="target"></video>
   )HTML");
 
-  auto* target = GetDocument().getElementById(AtomicString("target"));
+  auto* target = GetElementById("target");
   const auto* properties = PaintPropertiesForElement("target");
   // We always create overflow clip for video regardless of object-fit.
   ASSERT_TRUE(properties);
@@ -1546,7 +1545,7 @@ TEST_P(PaintPropertyTreeUpdateTest, OverflowClipWithBorderRadiusForVideo) {
     <video id="target"></video>
   )HTML");
 
-  auto* target = GetDocument().getElementById(AtomicString("target"));
+  auto* target = GetElementById("target");
   const auto* properties = PaintPropertiesForElement("target");
   ASSERT_TRUE(properties);
   ASSERT_TRUE(properties->OverflowClip());
@@ -1581,7 +1580,7 @@ TEST_P(PaintPropertyTreeUpdateTest, ChangingClipPath) {
     </style>
     <div id="content"></div>
   )HTML");
-  auto* content = GetDocument().getElementById(AtomicString("content"));
+  auto* content = GetElementById("content");
   content->setAttribute(html_names::kClassAttr, AtomicString("aclippath"));
   UpdateAllLifecyclePhasesForTest();
 
@@ -1603,7 +1602,7 @@ TEST_P(PaintPropertyTreeUpdateTest, SubpixelAccumulationAcrossIsolation) {
       </div>
     </div>
   )HTML");
-  auto* parent_element = GetDocument().getElementById(AtomicString("parent"));
+  auto* parent_element = GetElementById("parent");
   auto* parent = parent_element->GetLayoutObject();
   auto* isolation_properties = PaintPropertiesForElement("isolation");
   auto* child = GetLayoutObjectByElementId("child");
@@ -1643,12 +1642,12 @@ TEST_P(PaintPropertyTreeUpdateTest, ChangeDuringAnimation) {
   )HTML");
 
   auto* target = GetLayoutObjectByElementId("target");
-  ComputedStyleBuilder builder(target->StyleRef());
+  ComputedStyleBuilder builder(target->Style());
   GetDocument().Lifecycle().AdvanceTo(DocumentLifecycle::kInStyleRecalc);
   // Simulates starting a composite animation.
   builder.SetHasCurrentTransformAnimation(true);
   builder.SetIsRunningTransformAnimationOnCompositor(true);
-  target->SetStyle(builder.TakeStyle());
+  target->SetStyle(*builder.TakeStyle());
   EXPECT_TRUE(target->NeedsPaintPropertyUpdate());
   GetDocument().Lifecycle().AdvanceTo(DocumentLifecycle::kStyleClean);
   UpdateAllLifecyclePhasesExceptPaint();
@@ -1670,7 +1669,7 @@ TEST_P(PaintPropertyTreeUpdateTest, ChangeDuringAnimation) {
 
   // Simulates changing transform and transform-origin during an animation.
   GetDocument().Lifecycle().AdvanceTo(DocumentLifecycle::kInStyleRecalc);
-  builder = ComputedStyleBuilder(target->StyleRef());
+  builder = ComputedStyleBuilder(target->Style());
   TransformOperations transform;
   transform.Operations().push_back(
       MakeGarbageCollected<RotateTransformOperation>(
@@ -1678,7 +1677,7 @@ TEST_P(PaintPropertyTreeUpdateTest, ChangeDuringAnimation) {
   builder.SetTransform(transform);
   builder.SetTransformOrigin(
       TransformOrigin(Length::Fixed(70), Length::Fixed(30), 0));
-  target->SetStyle(builder.TakeStyle());
+  target->SetStyle(*builder.TakeStyle());
   EXPECT_TRUE(target->NeedsPaintPropertyUpdate());
   GetDocument().Lifecycle().AdvanceTo(DocumentLifecycle::kStyleClean);
   {
@@ -1703,9 +1702,9 @@ TEST_P(PaintPropertyTreeUpdateTest, ChangeDuringAnimation) {
 
   // Simulates changing backface visibility during animation.
   GetDocument().Lifecycle().AdvanceTo(DocumentLifecycle::kInStyleRecalc);
-  builder = ComputedStyleBuilder(target->StyleRef());
+  builder = ComputedStyleBuilder(target->Style());
   builder.SetBackfaceVisibility(EBackfaceVisibility::kHidden);
-  target->SetStyle(builder.TakeStyle());
+  target->SetStyle(*builder.TakeStyle());
   EXPECT_TRUE(target->NeedsPaintPropertyUpdate());
   GetDocument().Lifecycle().AdvanceTo(DocumentLifecycle::kStyleClean);
   UpdateAllLifecyclePhasesExceptPaint();
@@ -1726,7 +1725,7 @@ TEST_P(PaintPropertyTreeUpdateTest, ChangeDuringAnimation) {
 TEST_P(PaintPropertyTreeUpdateTest, BackfaceVisibilityInvalidatesProperties) {
   SetBodyInnerHTML("<span id='span'>a</span>");
 
-  auto* span = GetDocument().getElementById(AtomicString("span"));
+  auto* span = GetElementById("span");
   span->setAttribute(html_names::kStyleAttr,
                      AtomicString("backface-visibility: hidden;"));
   GetDocument().View()->UpdateLifecycleToLayoutClean(
@@ -1748,7 +1747,7 @@ TEST_P(PaintPropertyTreeUpdateTest, FixedPositionCompositing) {
             paint_offset_translation->Get2dTranslation());
   EXPECT_FALSE(paint_offset_translation->HasDirectCompositingReasons());
 
-  auto* space = GetDocument().getElementById(AtomicString("space"));
+  auto* space = GetElementById("space");
   space->setAttribute(html_names::kStyleAttr, AtomicString("height: 2000px"));
   UpdateAllLifecyclePhasesForTest();
   EXPECT_EQ(gfx::Vector2dF(60, 50),
@@ -1825,8 +1824,8 @@ TEST_P(PaintPropertyTreeUpdateTest, ScrollNonStackingContextContainingStacked) {
     </div>
   )HTML");
 
-  auto* scroller = GetDocument().getElementById(AtomicString("scroller"));
-  auto* content = GetDocument().getElementById(AtomicString("content"));
+  auto* scroller = GetElementById("scroller");
+  auto* content = GetElementById("content");
   auto* paint_artifact_compositor =
       GetDocument().View()->GetPaintArtifactCompositor();
   ASSERT_TRUE(paint_artifact_compositor);
@@ -1956,8 +1955,7 @@ TEST_P(PaintPropertyTreeUpdateTest, LocalBorderBoxPropertiesChange) {
     </div>
   )HTML");
 
-  Element* opacity_element =
-      GetDocument().getElementById(AtomicString("opacity"));
+  Element* opacity_element = GetElementById("opacity");
   const auto* opacity_layer = opacity_element->GetLayoutBox()->Layer();
   const auto* target_layer = GetPaintLayerByElementId("target");
   const auto* target_child_layer = GetPaintLayerByElementId("target-child");
@@ -1994,7 +1992,7 @@ TEST_P(PaintPropertyTreeUpdateTest,
   auto* div_properties = PaintPropertiesForElement("div");
   ASSERT_TRUE(div_properties);
   EXPECT_EQ(100, div_properties->Transform()->Get2dTranslation().x());
-  auto* div = GetDocument().getElementById(AtomicString("div"));
+  auto* div = GetElementById("div");
   EXPECT_FALSE(div->GetLayoutObject()->NeedsPaintPropertyUpdate());
 
   div->setAttribute(html_names::kStyleAttr,
@@ -2045,7 +2043,7 @@ TEST_P(PaintPropertyTreeUpdateTest,
   auto* div_properties = PaintPropertiesForElement("div");
   ASSERT_TRUE(div_properties);
   EXPECT_EQ(0.5, div_properties->Effect()->Opacity());
-  auto* div = GetDocument().getElementById(AtomicString("div"));
+  auto* div = GetElementById("div");
   EXPECT_FALSE(div->GetLayoutObject()->NeedsPaintPropertyUpdate());
 
   div->setAttribute(html_names::kStyleAttr, AtomicString("opacity:0.8"));
@@ -2067,7 +2065,7 @@ TEST_P(PaintPropertyTreeUpdateTest,
   ASSERT_TRUE(div_properties);
   EXPECT_EQ(0.5, div_properties->Effect()->Opacity());
   EXPECT_EQ(100, div_properties->Transform()->Get2dTranslation().x());
-  auto* div = GetDocument().getElementById(AtomicString("div"));
+  auto* div = GetElementById("div");
   EXPECT_FALSE(div->GetLayoutObject()->NeedsPaintPropertyUpdate());
 
   div->setAttribute(html_names::kStyleAttr,
@@ -2094,13 +2092,11 @@ TEST_P(PaintPropertyTreeUpdateTest,
   auto* div_properties = PaintPropertiesForElement("div");
   ASSERT_TRUE(div_properties);
   EXPECT_EQ(100, div_properties->Transform()->Get2dTranslation().x());
-  auto* div = GetDocument().getElementById(AtomicString("div"));
+  auto* div = GetElementById("div");
   EXPECT_FALSE(div->GetLayoutObject()->NeedsPaintPropertyUpdate());
-  auto* dom_ancestor =
-      GetDocument().getElementById(AtomicString("dom_ancestor"));
+  auto* dom_ancestor = GetElementById("dom_ancestor");
   EXPECT_FALSE(dom_ancestor->GetLayoutObject()->NeedsPaintPropertyUpdate());
-  auto* positioned_ancestor =
-      GetDocument().getElementById(AtomicString("positioned_ancestor"));
+  auto* positioned_ancestor = GetElementById("positioned_ancestor");
   EXPECT_FALSE(
       positioned_ancestor->GetLayoutObject()->NeedsPaintPropertyUpdate());
 
@@ -2151,8 +2147,7 @@ TEST_P(PaintPropertyTreeUpdateTest, UpdatesInLockedDisplayHandledCorrectly) {
   )HTML");
 
   GetDocument().ElementFromPoint(1, 1);
-  auto* fast_path_div =
-      GetDocument().getElementById(AtomicString("fast_path_div"));
+  auto* fast_path_div = GetElementById("fast_path_div");
   auto* div_properties = PaintPropertiesForElement("fast_path_div");
   ASSERT_TRUE(div_properties);
   EXPECT_NEAR(0.5, div_properties->Effect()->Opacity(), 0.001);
@@ -2172,6 +2167,11 @@ TEST_P(PaintPropertyTreeUpdateTest, UpdatesInLockedDisplayHandledCorrectly) {
 }
 
 TEST_P(PaintPropertyTreeUpdateTest, AnchorPositioningScrollUpdate) {
+  // This tests the scroll translation update that happens while scrolling.
+  // Disable relayout on scroll end, since scrollByForTesting() completes the
+  // scroll immediately, which would otherwise relayout the anchored element at
+  // the new scroll offset and reset the translation.
+  ScopedAnchorPositionRelayoutOnScrollEndForTest relayout_on_scroll_end(false);
   SetBodyInnerHTML(R"HTML(
     <div id="spacer" style="height: 1000px"></div>
     <div id="anchor" style="
@@ -2259,7 +2259,7 @@ TEST_P(PaintPropertyTreeUpdateTest, ElementCaptureUpdate) {
   )HTML");
 
   /// Does not have an effect without a restriction target.
-  Element* element = GetDocument().getElementById(AtomicString("target"));
+  Element* element = GetElementById("target");
   const ObjectPaintProperties* paint_properties =
       element->GetLayoutObject()->FirstFragment().PaintProperties();
   EXPECT_FALSE(paint_properties && paint_properties->ElementCaptureEffect());
@@ -2290,7 +2290,7 @@ TEST_P(PaintPropertyTreeUpdateTest, ElementCaptureUpdate) {
 
   // Should not have an effect if `#target` becomes fragmented. This is done
   // indirectly by resizing the parent.
-  Element* container = GetDocument().getElementById(AtomicString("container"));
+  Element* container = GetElementById("container");
   container->setAttribute(html_names::kClassAttr, AtomicString("fragmentize"));
   UpdateAllLifecyclePhasesForTest();
   paint_properties =
@@ -2327,6 +2327,290 @@ TEST_P(PaintPropertyTreeUpdateTest, RestrictionTargetIdChange) {
       node->Update(EffectPaintPropertyNode::Root(), std::move(new_state));
 
   EXPECT_EQ(PaintPropertyChangeType::kChangedOnlyValues, change);
+}
+
+TEST_P(PaintPropertyTreeUpdateTest, FixedPositionChangeCompositingReason) {
+  SetBodyInnerHTML(R"HTML(
+    <style>
+      body { margin: 0; height: 1000px; }
+      #target { position: fixed; width: 100px; height: 100px; }
+    </style>
+    <div id="target" style="top: 100px; left: 0"></div>
+  )HTML");
+
+  auto* translation =
+      PaintPropertiesForElement("target")->PaintOffsetTranslation();
+  EXPECT_EQ(gfx::Vector2dF(0, 100), translation->Matrix().To2dTranslation());
+  EXPECT_FALSE(translation->IsAffectedByOuterViewportBoundsDelta());
+
+  // Change target to attach to the bottom of viewport.
+  // The bottom value is chosen to keep the initial location unchanged.
+  GetDocument()
+      .getElementById(AtomicString("target"))
+      ->setAttribute(html_names::kStyleAttr,
+                     AtomicString("bottom: 400px; left: 0"));
+  UpdateAllLifecyclePhasesForTest();
+  EXPECT_EQ(gfx::Vector2dF(0, 100), translation->Matrix().To2dTranslation());
+  EXPECT_TRUE(translation->IsAffectedByOuterViewportBoundsDelta());
+
+  // Change target back to top-anchored; should no longer be affected.
+  GetDocument()
+      .getElementById(AtomicString("target"))
+      ->setAttribute(html_names::kStyleAttr,
+                     AtomicString("top: 100px; left: 0"));
+  UpdateAllLifecyclePhasesForTest();
+  EXPECT_FALSE(translation->IsAffectedByOuterViewportBoundsDelta());
+
+  // Change target to use bottom relative to safe area inset.
+  // This is also affected by outer viewport bounds delta since safe area
+  // insets change when the browser UI (e.g. address bar) resizes.
+  GetDocument()
+      .getElementById(AtomicString("target"))
+      ->setAttribute(
+          html_names::kStyleAttr,
+          AtomicString("bottom: env(safe-area-inset-bottom); left: 0"));
+  UpdateAllLifecyclePhasesForTest();
+  EXPECT_TRUE(translation->IsAffectedByOuterViewportBoundsDelta());
+
+  // Change target back to top-anchored; should no longer be affected.
+  GetDocument()
+      .getElementById(AtomicString("target"))
+      ->setAttribute(html_names::kStyleAttr,
+                     AtomicString("top: 100px; left: 0"));
+  UpdateAllLifecyclePhasesForTest();
+  EXPECT_FALSE(translation->IsAffectedByOuterViewportBoundsDelta());
+}
+
+TEST_P(PaintPropertyTreeUpdateTest, CanvasSubtreePseudoElementFilter) {
+  ScopedCanvasDrawElementForTest forced_canvas_draw_element_feature(true);
+  GetDocument().GetSettings()->SetScriptEnabled(true);
+
+  SetBodyInnerHTML(R"HTML(
+    <style>
+      canvas { width: 200px; height: 200px; }
+      #target::before {
+        content: 'FAIL';
+        filter: drop-shadow(0px 0px 0px rgba(0,0,0,0));
+      }
+    </style>
+    <canvas id="canvas" content=drawable>
+      <div id="target" drawable></div>
+    </canvas>
+  )HTML");
+
+  Element* target = GetElementById("target");
+  PseudoElement* before = target->GetPseudoElement(kPseudoIdBefore);
+  LayoutObject* before_layout = before->GetLayoutObject();
+  const auto* properties = before_layout->FirstFragment().PaintProperties();
+
+  // Initially, the pseudo-element is inside the content=drawable canvas,
+  // so its filter effect node should have is_in_canvas_subtree set to true.
+  const auto* filter_effect = properties->Filter();
+  EXPECT_TRUE(filter_effect->IsInDrawableCanvasSubtree());
+
+  // Now, dynamically move the target out of the canvas.
+  GetDocument().body()->appendChild(target);
+  UpdateAllLifecyclePhasesForTest();
+
+  // The filter effect node should now have is_in_canvas_subtree set to false.
+  before = target->GetPseudoElement(kPseudoIdBefore);
+  before_layout = before->GetLayoutObject();
+  properties = before_layout->FirstFragment().PaintProperties();
+  filter_effect = properties->Filter();
+  EXPECT_FALSE(filter_effect->IsInDrawableCanvasSubtree());
+}
+
+TEST_P(PaintPropertyTreeUpdateTest, CanvasScriptsDisabled) {
+  ScopedCanvasDrawElementForTest forced_canvas_draw_element_feature(true);
+  GetDocument().GetSettings()->SetScriptEnabled(false);
+
+  SetBodyInnerHTML(R"HTML(
+    <canvas content=drawable style="display: inline;">
+      <div id="target" drawable>Hello</div>
+    </canvas>
+  )HTML");
+  UpdateAllLifecyclePhasesForTest();
+  // Pass if no crash.
+}
+
+TEST_P(PaintPropertyTreeUpdateTest, CanvasSubtreeScrollbarInIframe) {
+  ScopedCanvasDrawElementForTest forced_canvas_draw_element_feature(true);
+  GetDocument().GetSettings()->SetScriptEnabled(true);
+
+  SetBodyInnerHTML(R"HTML(
+    <style>
+      canvas, iframe {
+        width: 200px;
+        height: 200px;
+      }
+    </style>
+    <canvas id="canvas" content=drawable></canvas>
+    <iframe id="iframe" drawable></iframe>
+  )HTML");
+  SetChildFrameHTML(R"HTML(
+    <style>
+      #scroll {
+        width: 100px;
+        height: 100px;
+        overflow: scroll;
+      }
+      .tall { height: 500px; }
+    </style>
+    <div id="scroll">
+      <div class="tall"></div>
+    </div>
+    <div class="tall"></div>
+  )HTML");
+  UpdateAllLifecyclePhasesForTest();
+
+  auto* iframe = To<HTMLIFrameElement>(GetElementById("iframe"));
+  auto* canvas = GetElementById("canvas");
+  auto* child_layout_view = ChildDocument().GetLayoutView();
+  auto* child_scroll =
+      ChildDocument().getElementById(AtomicString("scroll"))->GetLayoutObject();
+
+  auto check_scrollbar_items = [&](bool expected_composited) {
+    int scrollbar_count = 0;
+    for (const auto& item :
+         GetDocument().View()->GetPaintArtifact().GetDisplayItemList()) {
+      if (const auto* scrollbar = DynamicTo<ScrollbarDisplayItem>(&item)) {
+        EXPECT_EQ(expected_composited, !!scrollbar->ScrollTranslation());
+        scrollbar_count++;
+      }
+    }
+    EXPECT_EQ(2, scrollbar_count);
+  };
+  auto check_scrollbar_effect_in_canvas_subtree =
+      [&](const LayoutObject* object, bool expected_in_canvas_subtree) {
+        EXPECT_EQ(expected_in_canvas_subtree,
+                  object->FirstFragment()
+                      .PaintProperties()
+                      ->VerticalScrollbarEffect()
+                      ->IsInDrawableCanvasSubtree());
+      };
+
+  // Outside canvas, scrollbar is composited.
+  check_scrollbar_items(true);
+  check_scrollbar_effect_in_canvas_subtree(child_layout_view, false);
+  check_scrollbar_effect_in_canvas_subtree(child_scroll, false);
+
+  const auto* v_scrollbar_effect = child_layout_view->FirstFragment()
+                                       .PaintProperties()
+                                       ->VerticalScrollbarEffect();
+  EXPECT_FALSE(v_scrollbar_effect->IsInDrawableCanvasSubtree());
+
+  // Move the iframe into the canvas subtree.
+  canvas->moveBefore(iframe, nullptr, ASSERT_NO_EXCEPTION);
+  UpdateAllLifecyclePhasesForTest();
+
+  // Inside canvas, composited scrollbars are disabled; the scrollbar must be
+  // repainted without a scroll translation.
+  check_scrollbar_items(false);
+  check_scrollbar_effect_in_canvas_subtree(child_layout_view, true);
+  check_scrollbar_effect_in_canvas_subtree(child_scroll, true);
+}
+
+TEST_P(PaintPropertyTreeUpdateTest, SVGTransformAnimationSMILChange) {
+  SetBodyInnerHTML(R"HTML(
+    <style>
+      @keyframes anim {
+        from { transform: rotate(0deg); }
+        to { transform: rotate(10deg); }
+      }
+      #target {
+        transform-origin: 50% 50%;
+        animation: anim 1s infinite;
+      }
+    </style>
+    <svg width="100" height="100">
+      <rect id="other" width="100" height="100"/>
+      <rect id="target" width="100" height="100"/>
+      <set id="smil" href="#other" attributeName="fill" to="green"/>
+    </svg>
+  )HTML");
+
+  const auto* transform = PaintPropertiesForElement("target")->Transform();
+  ASSERT_TRUE(transform);
+  EXPECT_EQ(gfx::Point3F(50, 50, 0), transform->Origin());
+
+  GetElementById("smil")->setAttribute(svg_names::kHrefAttr,
+                                       AtomicString("#target"));
+  UpdateAllLifecyclePhasesForTest();
+  EXPECT_EQ(gfx::Point3F(), transform->Origin());
+
+  GetElementById("smil")->setAttribute(svg_names::kHrefAttr,
+                                       AtomicString("#other"));
+  UpdateAllLifecyclePhasesForTest();
+  EXPECT_EQ(gfx::Point3F(50, 50, 0), transform->Origin());
+}
+
+TEST_P(PaintPropertyTreeUpdateTest, SVGTransformAnimationZoomChange) {
+  SetBodyInnerHTML(R"HTML(
+    <style>
+      @keyframes anim {
+        from { transform: rotate(0deg); }
+        to { transform: rotate(10deg); }
+      }
+      #target {
+        transform-origin: 50% 50%;
+        animation: anim 1s infinite;
+      }
+    </style>
+    <svg width="100" height="100">
+      <rect id="target" width="100" height="100"/>
+    </svg>
+  )HTML");
+
+  const auto* transform = PaintPropertiesForElement("target")->Transform();
+  ASSERT_TRUE(transform);
+  EXPECT_EQ(gfx::Point3F(50, 50, 0), transform->Origin());
+
+  GetElementById("target")->setAttribute(html_names::kStyleAttr,
+                                         AtomicString("zoom: 2"));
+  UpdateAllLifecyclePhasesForTest();
+  EXPECT_EQ(gfx::Point3F(), transform->Origin());
+
+  GetElementById("target")->removeAttribute(html_names::kStyleAttr);
+  UpdateAllLifecyclePhasesForTest();
+  EXPECT_EQ(gfx::Point3F(50, 50, 0), transform->Origin());
+}
+
+TEST_P(PaintPropertyTreeUpdateTest, SVGTransformAnimationVectorEffectChange) {
+  SetBodyInnerHTML(R"HTML(
+    <style>
+      @keyframes anim {
+        from { transform: rotate(0deg); }
+        to { transform: rotate(10deg); }
+      }
+      .animate {
+        transform-origin: 50% 50%;
+        animation: anim 1s infinite;
+      }
+    </style>
+    <svg width="100" height="100">
+      <g id="g" class="animate">
+        <rect id="rect" width="100" height="100" class="animate"/>
+      </g>
+    </svg>
+  )HTML");
+
+  const auto* g_transform = PaintPropertiesForElement("g")->Transform();
+  const auto* rect_transform = PaintPropertiesForElement("rect")->Transform();
+  ASSERT_TRUE(g_transform);
+  ASSERT_TRUE(rect_transform);
+  EXPECT_EQ(gfx::Point3F(50, 50, 0), g_transform->Origin());
+  EXPECT_EQ(gfx::Point3F(50, 50, 0), rect_transform->Origin());
+
+  GetElementById("rect")->setAttribute(svg_names::kVectorEffectAttr,
+                                       AtomicString("non-scaling-stroke"));
+  UpdateAllLifecyclePhasesForTest();
+  EXPECT_EQ(gfx::Point3F(), g_transform->Origin());
+  EXPECT_EQ(gfx::Point3F(), rect_transform->Origin());
+
+  GetElementById("rect")->removeAttribute(svg_names::kVectorEffectAttr);
+  UpdateAllLifecyclePhasesForTest();
+  EXPECT_EQ(gfx::Point3F(50, 50, 0), g_transform->Origin());
+  EXPECT_EQ(gfx::Point3F(50, 50, 0), rect_transform->Origin());
 }
 
 }  // namespace blink

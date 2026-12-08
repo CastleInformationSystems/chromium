@@ -7,7 +7,6 @@ package org.chromium.chrome.browser.payments.handler;
 import static org.chromium.build.NullUtil.assumeNonNull;
 
 import android.app.Activity;
-import android.view.View;
 
 import org.chromium.base.version_info.VersionInfo;
 import org.chromium.build.annotations.NullMarked;
@@ -17,21 +16,22 @@ import org.chromium.chrome.browser.content.WebContentsFactory;
 import org.chromium.chrome.browser.payments.handler.toolbar.PaymentHandlerToolbarCoordinator;
 import org.chromium.chrome.browser.profiles.Profile;
 import org.chromium.chrome.browser.tab.Tab;
-import org.chromium.chrome.browser.tab.TabObscuringHandler;
-import org.chromium.chrome.browser.tab.TabObscuringHandlerSupplier;
 import org.chromium.chrome.browser.tabmodel.TabModelSelectorSupplier;
 import org.chromium.components.browser_ui.bottomsheet.BottomSheetController;
 import org.chromium.components.browser_ui.bottomsheet.BottomSheetControllerProvider;
 import org.chromium.components.embedder_support.view.ContentView;
+import org.chromium.components.payments.PaymentFeatureList;
 import org.chromium.components.payments.PaymentHandlerNavigationThrottle;
 import org.chromium.components.payments.ui.InputProtector;
 import org.chromium.components.thinwebview.ThinWebView;
+import org.chromium.components.thinwebview.ThinWebViewAttachParams;
 import org.chromium.components.thinwebview.ThinWebViewConstraints;
 import org.chromium.components.thinwebview.ThinWebViewFactory;
 import org.chromium.content_public.browser.LoadUrlParams;
 import org.chromium.content_public.browser.SelectionClient;
 import org.chromium.content_public.browser.SelectionPopupController;
 import org.chromium.content_public.browser.WebContents;
+import org.chromium.content_public.browser.WebContentsObserver;
 import org.chromium.ui.base.IntentRequestTracker;
 import org.chromium.ui.base.ViewAndroidDelegate;
 import org.chromium.ui.base.WindowAndroid;
@@ -39,6 +39,7 @@ import org.chromium.ui.modaldialog.ModalDialogManager;
 import org.chromium.ui.modelutil.PropertyModel;
 import org.chromium.ui.modelutil.PropertyModelChangeProcessor;
 import org.chromium.url.GURL;
+import org.chromium.url.Origin;
 
 /**
  * PaymentHandler coordinator, which owns the component overall, i.e., creates other objects in the
@@ -51,6 +52,7 @@ public class PaymentHandlerCoordinator {
     private @Nullable Runnable mHider;
     private @Nullable WebContents mPaymentHandlerWebContents;
     private @Nullable PaymentHandlerToolbarCoordinator mToolbarCoordinator;
+    private @Nullable WebContentsObserver mWebContentsObserverForTest;
     private InputProtector mInputProtector = new InputProtector();
 
     /** Constructs the payment-handler component coordinator. */
@@ -63,6 +65,10 @@ public class PaymentHandlerCoordinator {
 
         /** Called when Payment Handler UI is shown. */
         void onPaymentHandlerUiShown();
+    }
+
+    public void setWebContentsObserverForTest(WebContentsObserver observer) {
+        mWebContentsObserverForTest = observer;
     }
 
     /**
@@ -89,10 +95,13 @@ public class PaymentHandlerCoordinator {
         mInputProtector.markShowTime();
         mPaymentHandlerWebContents =
                 WebContentsFactory.createWebContents(profile, /* initiallyHidden= */ false, false);
+        if (mWebContentsObserverForTest != null) {
+            mWebContentsObserverForTest.observe(mPaymentHandlerWebContents);
+        }
         PaymentHandlerNavigationThrottle.markPaymentHandlerWebContents(mPaymentHandlerWebContents);
         ContentView webContentView =
                 ContentView.createContentView(activity, mPaymentHandlerWebContents);
-        initializeWebContents(windowAndroid, webContentView, url);
+        initializeWebContents(windowAndroid, webContentView, paymentRequestWebContents, url);
 
         mToolbarCoordinator =
                 new PaymentHandlerToolbarCoordinator(
@@ -109,15 +118,11 @@ public class PaymentHandlerCoordinator {
         BottomSheetController bottomSheetController =
                 BottomSheetControllerProvider.from(windowAndroid);
         Tab currentTab = TabModelSelectorSupplier.getCurrentTabFrom(windowAndroid);
-        TabObscuringHandler tabObscuringHandler =
-                TabObscuringHandlerSupplier.getValueOrNullFrom(windowAndroid);
-        if (bottomSheetController == null || currentTab == null || tabObscuringHandler == null) {
+        if (bottomSheetController == null || currentTab == null) {
             return null;
         }
 
         PropertyModel model = new PropertyModel.Builder(PaymentHandlerProperties.ALL_KEYS).build();
-        View tabView = currentTab.getView();
-        assert tabView != null;
 
         PaymentHandlerMediator mediator =
                 new PaymentHandlerMediator(
@@ -126,13 +131,10 @@ public class PaymentHandlerCoordinator {
                         /* paymentRequestWebContents= */ paymentRequestWebContents,
                         /* paymentHandlerWebContents= */ mPaymentHandlerWebContents,
                         uiObserver,
-                        tabView,
-                        mToolbarCoordinator.getToolbarHeightPx(),
                         bottomSheetController,
-                        tabObscuringHandler,
+                        mToolbarCoordinator.getToolbarHeightPx(),
                         activity,
                         mInputProtector);
-        activity.getWindow().getDecorView().addOnLayoutChangeListener(mediator);
 
         bottomSheetController.addObserver(mediator);
         mediator.observe(mPaymentHandlerWebContents);
@@ -142,9 +144,15 @@ public class PaymentHandlerCoordinator {
         assert intentRequestTracker != null;
         ThinWebView thinWebView =
                 ThinWebViewFactory.create(
-                        activity, new ThinWebViewConstraints(), intentRequestTracker);
+                        activity,
+                        new ThinWebViewConstraints(),
+                        intentRequestTracker,
+                        /* enablePermissionRequests= */ false);
         assert webContentView.getParent() == null;
-        thinWebView.attachWebContents(mPaymentHandlerWebContents, webContentView, null);
+        thinWebView.attachWebContents(
+                mPaymentHandlerWebContents,
+                webContentView,
+                new ThinWebViewAttachParams.Builder().build());
         PaymentHandlerView view =
                 new PaymentHandlerView(
                         activity,
@@ -161,9 +169,6 @@ public class PaymentHandlerCoordinator {
                     bottomSheetController.removeObserver(mediator);
                     bottomSheetController.hideContent(/* content= */ view, /* animate= */ true);
                     uiObserver.onPaymentHandlerUiClosed();
-                    assert activity.getWindow() != null;
-                    assert activity.getWindow().getDecorView() != null;
-                    activity.getWindow().getDecorView().removeOnLayoutChangeListener(mediator);
                     mediator.destroy();
                     assumeNonNull(mToolbarCoordinator);
                     mToolbarCoordinator.destroy();
@@ -171,6 +176,9 @@ public class PaymentHandlerCoordinator {
                     assumeNonNull(mPaymentHandlerWebContents);
                     mPaymentHandlerWebContents.destroy();
                 };
+        boolean hasFrameworkCloseButton = bottomSheetController.willShowFrameworkCloseButton(view);
+        mToolbarCoordinator.setCloseButtonVisibility(!hasFrameworkCloseButton);
+
         boolean isShowSuccess = bottomSheetController.requestShowContent(view, /* animate= */ true);
         if (!isShowSuccess) return null;
 
@@ -179,7 +187,10 @@ public class PaymentHandlerCoordinator {
 
     @RequiresNonNull("mPaymentHandlerWebContents")
     private void initializeWebContents(
-            WindowAndroid windowAndroid, ContentView webContentView, GURL url) {
+            WindowAndroid windowAndroid,
+            ContentView webContentView,
+            WebContents paymentRequestWebContents,
+            GURL url) {
         mPaymentHandlerWebContents.setDelegates(
                 VersionInfo.getProductVersion(),
                 ViewAndroidDelegate.createBasicDelegate(webContentView),
@@ -194,9 +205,13 @@ public class PaymentHandlerCoordinator {
         controller.setSelectionClient(
                 SelectionClient.createSmartSelectionClient(mPaymentHandlerWebContents));
 
-        mPaymentHandlerWebContents
-                .getNavigationController()
-                .loadUrl(new LoadUrlParams(url.getSpec()));
+        LoadUrlParams params = new LoadUrlParams(url.getSpec());
+        if (PaymentFeatureList.isEnabled(
+                PaymentFeatureList.PAYMENT_HANDLER_DIALOG_USE_INITIATOR_IN_URL_LOAD)) {
+            params.setInitiatorOrigin(
+                    Origin.create(paymentRequestWebContents.getLastCommittedUrl()));
+        }
+        mPaymentHandlerWebContents.getNavigationController().loadUrl(params);
     }
 
     /**

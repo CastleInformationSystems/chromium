@@ -26,7 +26,7 @@ public interface SessionHandler {
     /**
      * @return The session this {@link SessionHandler} is associated with.
      */
-    @Nullable SessionHolder<?> getSession();
+    @Nullable SessionHolder getSession();
 
     /**
      * Finds the action button with the given id, and updates it with the new content.
@@ -47,10 +47,11 @@ public interface SessionHandler {
     /**
      * Updates the {@link PendingIntent} to be sent when the user swipes up from the secondary
      * (bottom) toolbar.
+     *
      * @param pendingIntent The {@link PendingIntent}.
      * @return Whether this update is successful.
      */
-    boolean updateSecondaryToolbarSwipeUpPendingIntent(PendingIntent pendingIntent);
+    boolean updateSecondaryToolbarSwipeUpPendingIntent(@Nullable PendingIntent pendingIntent);
 
     /**
      * @return The current tab being displayed to the user.

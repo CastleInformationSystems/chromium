@@ -6,6 +6,7 @@
 
 #include "third_party/blink/renderer/core/layout/grid/layout_grid.h"
 #include "third_party/blink/renderer/core/style/grid_area.h"
+#include "third_party/blink/renderer/platform/wtf/hash_set.h"
 
 namespace blink {
 
@@ -43,8 +44,7 @@ class RunningPositionsIterator {
       bool is_reverse_direction,
       wtf_size_t auto_placement_cursor,
       wtf_size_t span_size,
-      Vector<Vector<GridLanesRunningPositions::TrackOpening>>&
-          track_collection_openings)
+      HeapVector<HeapVector<TrackOpening>>& track_collection_openings)
       : is_reverse_track_direction_(is_reverse_direction),
         max_index_(track_collection_openings.size() - span_size) {
     InitializeIterator(auto_placement_cursor, span_size);
@@ -114,6 +114,28 @@ class RunningPositionsIterator {
   Vector<LayoutUnit> running_positions_;
 };
 
+ItemIndexPath NewItemIndexPath(const ItemIndexPath& item_below_index_path,
+                               wtf_size_t lane_index,
+                               const GridLanesDataVector& grid_lanes) {
+  CHECK_LT(lane_index, grid_lanes.size());
+
+  ItemIndexPath item_index_path_result = item_below_index_path;
+  const GridLaneData& lane_data = grid_lanes[lane_index];
+
+  // Append the position where the new item will be stored. With no item below
+  // the opening, it becomes the next lane root. Otherwise, it becomes the next
+  // densely packed child of the item below.
+  if (item_below_index_path.empty()) {
+    item_index_path_result.push_back(lane_data.item_data.size());
+  } else {
+    const GridLanesItemData* parent =
+        GridLanesItemDataFromPath(lane_data, item_below_index_path);
+    CHECK(parent);
+    item_index_path_result.push_back(parent->items_densely_packed_above.size());
+  }
+  return item_index_path_result;
+}
+
 }  // namespace
 
 // TODO(celestepan): Depending on how
@@ -164,32 +186,95 @@ GridSpan GridLanesRunningPositions::GetFirstEligibleLine(
 }
 
 void GridLanesRunningPositions::UpdateRunningPositionsForSpan(
-    const GridSpan& span,
+    GridItemData& grid_lanes_item,
     LayoutUnit new_running_position,
-    std::optional<LayoutUnit> max_running_position_for_span) {
+    LayoutUnit original_stacking_size,
+    LayoutUnit max_running_position_for_span,
+    wtf_size_t item_index,
+    GridLayoutSubtree* layout_subtree,
+    const GridLanesDataVector* grid_lanes) {
+  const auto& span = grid_lanes_item.Span(grid_axis_direction_);
   const auto end_line = span.EndLine();
 
   CHECK_LE(end_line, track_collection_openings_.size());
+  CHECK(!grid_lanes || end_line <= grid_lanes->size());
+
+  // When item placement data is collected for gap decorations or
+  // fragmentation, it is stored in a tree for each lane. Alignment candidates
+  // are created before the item is added to the tree. Calculate its future
+  // start-lane path so that an alignment candidate can later find its
+  // corresponding item.
+  ItemIndexPath item_index_path_in_start_lane;
+  if (grid_lanes && is_stacking_axis_alignment_set_) {
+    // Densely packed items are children of the item below their opening, while
+    // normally placed items are roots. This method handles normal placement,
+    // which is why we use an empty `item_below_index_path`.
+    item_index_path_in_start_lane =
+        NewItemIndexPath(/*item_below_index_path=*/ItemIndexPath(),
+                         span.StartLine(), *grid_lanes);
+  }
+
+  // Share one alignment space object across all lanes spanned by this item.
+  AlignmentSpace* item_alignment_space =
+      IsTrackingAlignmentCandidates() ? MakeGarbageCollected<AlignmentSpace>()
+                                      : nullptr;
 
   for (auto track_idx = span.StartLine(); track_idx < end_line; ++track_idx) {
     TrackOpening& last_track_opening = GetLastTrackOpening(track_idx);
-    CHECK_EQ(last_track_opening.end_position, LayoutUnit::Max());
+    CHECK_EQ(last_track_opening.coordinates.end_position, LayoutUnit::Max());
     const LayoutUnit current_running_position =
         GetRunningPositionForTrack(track_idx);
-    // If the current running position is less than the new running position, it
-    // means that an opening will be formed after placement. We should only be
-    // creating new track openings in the case of dense-packing.
-    if (max_running_position_for_span &&
-        (current_running_position < *max_running_position_for_span)) {
-      DCHECK(is_dense_packing_);
+    // If the current running position is less than the new running position,
+    // account for a new opening after placement. We should only be creating new
+    // track openings when openings are tracked.
+    if (IsTrackingOpenings() &&
+        current_running_position < max_running_position_for_span) {
       CHECK_LT(track_idx, track_collection_openings_.size());
-      last_track_opening.start_position = current_running_position;
-      last_track_opening.end_position = *max_running_position_for_span;
+      last_track_opening.coordinates.start_position = current_running_position;
+      last_track_opening.coordinates.end_position =
+          max_running_position_for_span;
+
+      // The opening now has its size, so set up the initial available alignment
+      // space in the stacking axis for the item above the opening.
+      if (last_track_opening.alignment_candidate.IsValid()) {
+        last_track_opening.alignment_candidate.alignment_space
+            ->AccommodateNewOpeningSize(last_track_opening.Size());
+      }
+
+      // This opening is directly above the current item. Record where the item
+      // will be stored so a later densely packed item can refer to it. Only
+      // dense packing reads this path.
+      if (grid_lanes && is_dense_packing_) {
+        // Densely packed items are children of the item below their opening,
+        // while normally placed items are roots. This method handles normal
+        // placement, which is why we use an empty `item_below_index_path`.
+        last_track_opening.item_below_index_path = NewItemIndexPath(
+            /*item_below_index_path=*/ItemIndexPath(), track_idx, *grid_lanes);
+      }
+
+      // Create a new track opening to account for the open end of the track
+      // after placing the item.
       track_collection_openings_[track_idx].emplace_back(
           TrackOpening(new_running_position, LayoutUnit::Max()));
-      continue;
+    } else {
+      // The previous item is now directly above the placed item, with no
+      // opening between them. This means that the previous alignment
+      // candidate has no further available alignment space in any track it
+      // spans.
+      if (last_track_opening.alignment_candidate.IsValid()) {
+        last_track_opening.alignment_candidate.alignment_space
+            ->AccommodateNewOpeningSize(LayoutUnit());
+      }
+      last_track_opening.coordinates.start_position = new_running_position;
     }
-    last_track_opening.start_position = new_running_position;
+
+    // The placed item is now directly above the last unbounded opening in this
+    // track. That is either the opening created above, or the existing one
+    // whose start moved below the item.
+    SetItemAboveOpening(track_collection_openings_[track_idx].back(),
+                        grid_lanes_item, item_alignment_space,
+                        original_stacking_size, item_index, layout_subtree,
+                        grid_lanes ? &item_index_path_in_start_lane : nullptr);
   }
 }
 
@@ -202,8 +287,91 @@ void GridLanesRunningPositions::UpdateAutoPlacementCursor(
           : resolved_position.EndLine(grid_axis_direction);
 }
 
+void GridLanesRunningPositions::SetItemAboveOpening(
+    TrackOpening& opening,
+    GridItemData& item,
+    AlignmentSpace* alignment_space,
+    LayoutUnit original_stacking_size,
+    wtf_size_t item_index,
+    GridLayoutSubtree* layout_subtree,
+    const ItemIndexPath* item_index_path) {
+  if (is_stacking_axis_alignment_set_) {
+    opening.alignment_candidate =
+        AlignmentCandidate(&item, alignment_space, original_stacking_size,
+                           item_index, layout_subtree, item_index_path);
+  } else if (has_main_gap_decorations_) {
+    // Gap decorations only read the item and its alignment space. With a lane
+    // graph there is no item index or path to build a full candidate from.
+    opening.alignment_candidate.item = &item;
+    opening.alignment_candidate.alignment_space = alignment_space;
+  }
+}
+
+void GridLanesRunningPositions::FinalizeTrackOpenings(
+    LayoutUnit stacking_axis_size,
+    LayoutUnit stacking_axis_gap) {
+  DCHECK(IsTrackingAlignmentCandidates());
+  for (auto& track_openings : track_collection_openings_) {
+    TrackOpening& last_opening = track_openings.back();
+    DCHECK_EQ(last_opening.coordinates.end_position, LayoutUnit::Max());
+    last_opening.coordinates.start_position -= stacking_axis_gap;
+    last_opening.coordinates.end_position = stacking_axis_size;
+    if (last_opening.alignment_candidate.IsValid()) {
+      last_opening.alignment_candidate.alignment_space
+          ->AccommodateNewOpeningSize(last_opening.Size());
+    }
+  }
+}
+
+GridLanesRunningPositions::AlignmentCandidateIterator::
+    AlignmentCandidateIterator(
+        const GridLanesRunningPositions& running_positions)
+    : running_positions_(running_positions) {
+  DCHECK(running_positions_.is_stacking_axis_alignment_set_);
+}
+
+std::optional<AlignmentCandidate>
+GridLanesRunningPositions::AlignmentCandidateIterator::Next() {
+  const auto& openings = running_positions_.track_collection_openings_;
+
+  while (track_index_ < openings.size()) {
+    while (opening_index_ < openings[track_index_].size()) {
+      const auto& opening = openings[track_index_][opening_index_];
+      ++opening_index_;
+
+      // Skip invalid openings and already-seen multi-span items.
+      if (!opening.alignment_candidate.IsValid() ||
+          !processed_alignment_candidates_
+               .insert(opening.alignment_candidate.item.Get())
+               .is_new_entry) {
+        continue;
+      }
+
+      if (opening.alignment_candidate.HasAvailableAlignmentSpace()) {
+        return opening.alignment_candidate;
+      }
+    }
+
+    ++track_index_;
+    opening_index_ = 0;
+  }
+
+  return std::nullopt;
+}
+
 LayoutUnit GridLanesRunningPositions::GetMaxPositionForSpan(
     const GridSpan& span) const {
+  return ComputeMaxPositionForSpan(span, /*exclude_collapsed_tracks=*/false);
+}
+
+LayoutUnit GridLanesRunningPositions::GetStackingAxisSizeForSpan(
+    const GridSpan& span) const {
+  return ComputeMaxPositionForSpan(span, /*exclude_collapsed_tracks=*/true);
+}
+
+LayoutUnit GridLanesRunningPositions::ComputeMaxPositionForSpan(
+    const GridSpan& span,
+    bool exclude_collapsed_tracks) const {
   DCHECK_LE(span.EndLine(), track_collection_openings_.size());
   const wtf_size_t span_size = span.IntegerSpan();
 
@@ -212,9 +380,23 @@ LayoutUnit GridLanesRunningPositions::GetMaxPositionForSpan(
   for (wtf_size_t offset = 0; offset < span_size; ++offset) {
     const LayoutUnit running_position_for_track =
         GetRunningPositionForTrack(start_line + offset);
+
+    // Collapsed `auto-fit` tracks carry a `LayoutUnit::Max()` sentinel running
+    // position. Skip them if required.
+    if (exclude_collapsed_tracks &&
+        running_position_for_track == LayoutUnit::Max()) {
+      continue;
+    }
     if (running_position_for_track > max_running_position_for_span) {
       max_running_position_for_span = running_position_for_track;
     }
+  }
+
+  // If every track in the span was a collapsed track that we excluded, the span
+  // contributes no size to the stacking axis.
+  if (exclude_collapsed_tracks &&
+      max_running_position_for_span == LayoutUnit::Min()) {
+    return LayoutUnit();
   }
 
   return max_running_position_for_span;
@@ -224,10 +406,10 @@ LayoutUnit GridLanesRunningPositions::CalculateUsedTrackSize(
     const GridSpan& span) const {
   LayoutUnit used_track_size;
   const auto end_line = span.EndLine();
-  CHECK_LE(end_line, track_collection_sizes_.size());
+  CHECK_LE(end_line, track_data_.size());
   for (wtf_size_t start_line = span.StartLine(); start_line < end_line;
        ++start_line) {
-    used_track_size += track_collection_sizes_[start_line];
+    used_track_size += track_data_[start_line].size;
   }
   return used_track_size;
 }
@@ -240,10 +422,10 @@ bool GridLanesRunningPositions::AccumulateTrackOpeningsToAccommodateItem(
     wtf_size_t track_to_check_for_openings,
     EligibleTrackOpeningPath& eligible_track_opening_result) {
   // Iterate through the track's openings to search for opening overlaps.
-  const Vector<TrackOpening>& current_track_openings =
+  const HeapVector<TrackOpening>& current_track_openings =
       track_collection_openings_[track_to_check_for_openings];
   for (wtf_size_t i = 0; i < current_track_openings.size(); ++i) {
-    TrackOpening current_track_opening = current_track_openings[i];
+    const TrackOpening& current_track_opening = current_track_openings[i];
 
     // Calculate the overlap between the previous track's eligible opening and
     // the current opening. We need to ensure that the item we are placing into
@@ -252,10 +434,10 @@ bool GridLanesRunningPositions::AccumulateTrackOpeningsToAccommodateItem(
     // highest end position.
     const LayoutUnit overlap_start_position =
         std::max(previous_track_opening_start_position,
-                 current_track_opening.start_position);
+                 current_track_opening.coordinates.start_position);
     const LayoutUnit overlap_end_position =
         std::min(previous_track_opening_end_position,
-                 current_track_opening.end_position);
+                 current_track_opening.coordinates.end_position);
     const LayoutUnit overlap_range_size =
         overlap_start_position > overlap_end_position
             ? LayoutUnit::Min()
@@ -282,6 +464,7 @@ bool GridLanesRunningPositions::AccumulateTrackOpeningsToAccommodateItem(
         if (!eligible_track_opening_result.IsValid()) {
           DCHECK_EQ(num_tracks_remaining, 0u);
           eligible_track_opening_result.start_position = overlap_start_position;
+          eligible_track_opening_result.end_position = overlap_end_position;
         }
         eligible_track_opening_result.track_opening_indices.emplace_back(i);
         eligible_track_opening_result.starting_track_index =
@@ -293,14 +476,69 @@ bool GridLanesRunningPositions::AccumulateTrackOpeningsToAccommodateItem(
   return eligible_track_opening_result.IsValid();
 }
 
-LayoutUnit
+std::optional<wtf_size_t>
+GridLanesRunningPositions::ChooseFirstEligibleTrackOpeningPath(
+    const Vector<EligibleTrackOpeningPath>& eligible_track_opening_results,
+    LayoutUnit minimum_track_opening_running_position,
+    LayoutUnit auto_placement_stacking_axis_offset,
+    wtf_size_t initial_span_start_line) const {
+  if (eligible_track_opening_results.empty()) {
+    return std::nullopt;
+  }
+
+  const LayoutUnit largest_start_position_allowed =
+      minimum_track_opening_running_position + tie_threshold_;
+  for (wtf_size_t i = 0; i < eligible_track_opening_results.size(); ++i) {
+    if (eligible_track_opening_results[i].start_position >
+        largest_start_position_allowed) {
+      continue;
+    }
+
+    const EligibleTrackOpeningPath& eligible_track_opening_result =
+        eligible_track_opening_results[i];
+
+    // Per the spec, if there exists skipped spaces in the layout where the item
+    // could have fit if it were placed earlier, we should densely-pack the item
+    // into that space; if the running position of the eligible opening is less
+    // than the auto-placement's running position, that qualifies as a skipped
+    // space.
+    if (eligible_track_opening_result.start_position <
+        auto_placement_stacking_axis_offset) {
+      return i;
+    }
+
+    // If track opening has the same start position and is earlier in the
+    // flow-order than auto-placement, this opening qualifies as a skipped
+    // space, so the item should be densely-packed into that position.
+    if (eligible_track_opening_result.start_position ==
+            auto_placement_stacking_axis_offset &&
+        (is_reverse_track_direction_
+             ? eligible_track_opening_result.starting_track_index >
+                   initial_span_start_line
+             : eligible_track_opening_result.starting_track_index <
+                   initial_span_start_line)) {
+      return i;
+    }
+  }
+  return std::nullopt;
+}
+
+std::optional<LayoutUnit>
 GridLanesRunningPositions::GetEligibleTrackOpeningAndUpdateGridLanesItemSpan(
     wtf_size_t start_offset,
     const LayoutUnit item_stacking_axis_contribution,
+    LayoutUnit original_stacking_size,
     const LayoutUnit auto_placement_stacking_axis_offset,
     const GridLayoutTrackCollection& track_collection,
-    GridItemData& grid_lanes_item) {
+    GridItemData& grid_lanes_item,
+    wtf_size_t item_index,
+    GridLayoutSubtree* layout_subtree,
+    const GridLanesDataVector* grid_lanes,
+    Vector<ItemIndexPath>* parent_item_index_path_per_lane) {
   DCHECK(is_dense_packing_);
+  CHECK_EQ(!!grid_lanes, !!parent_item_index_path_per_lane);
+  CHECK(!parent_item_index_path_per_lane ||
+        parent_item_index_path_per_lane->empty());
 
   const auto grid_axis_direction = track_collection.Direction();
   const GridSpan& initial_span =
@@ -308,19 +546,8 @@ GridLanesRunningPositions::GetEligibleTrackOpeningAndUpdateGridLanesItemSpan(
   const wtf_size_t span_size = initial_span.SpanSize();
   const LayoutUnit used_track_size = CalculateUsedTrackSize(initial_span);
 
-  // Initialize `highest_eligible_track_opening_result` with the values of the
-  // auto-placed item since eligible track openings spaces should be compared
-  // against the existing auto-placed location of the item.
-  EligibleTrackOpeningPath highest_eligible_track_opening_result;
-  highest_eligible_track_opening_result.starting_track_index =
-      initial_span.StartLine();
-  highest_eligible_track_opening_result.start_position =
-      auto_placement_stacking_axis_offset;
-
-  // Find the highest eligible opening iterating from the start of the tracks if
-  // the item is auto-placed (if item placement direction is reversed, the
-  // "start" should be the last track), otherwise within the author-specified
-  // track(s).
+  Vector<EligibleTrackOpeningPath> eligible_track_opening_results;
+  LayoutUnit minimum_track_opening_running_position = LayoutUnit::Max();
   RunningPositionsIterator iterator(
       is_reverse_track_direction_,
       /*auto_placement_cursor=*/
@@ -347,15 +574,6 @@ GridLanesRunningPositions::GetEligibleTrackOpeningAndUpdateGridLanesItemSpan(
 
     wtf_size_t current_track = item_span.StartLine();
 
-    // If the first opening in the track is already greater than the highest
-    // eligible opening found so far, we won't end up finding any better results
-    // that start with this track.
-    if (!track_collection_openings_[current_track].empty() &&
-        track_collection_openings_[current_track][0].start_position >=
-            highest_eligible_track_opening_result.start_position) {
-      continue;
-    }
-
     EligibleTrackOpeningPath eligible_track_opening_result;
     AccumulateTrackOpeningsToAccommodateItem(
         item_stacking_axis_contribution,
@@ -364,35 +582,62 @@ GridLanesRunningPositions::GetEligibleTrackOpeningAndUpdateGridLanesItemSpan(
         /*num_tracks_remaining=*/span_size - 1,
         /*track_to_check_for_openings=*/current_track,
         eligible_track_opening_result);
-
-    // Starting at `current_track`, find a series of adjacent track openings
-    // that the item could be placed into starting at this line.  If there is
-    // no previous result for the highest eligible path of openings, the series
-    // of adjacent track openings is higher than the previous highest series of
-    // adjacent track openings found or are in the same running position but an
-    // earlier track, store the result in
-    // `highest_eligible_track_opening_result`.
-    const bool is_in_earlier_track =
-        is_reverse_track_direction_
-            ? eligible_track_opening_result.starting_track_index >
-                  highest_eligible_track_opening_result.starting_track_index
-            : eligible_track_opening_result.starting_track_index <
-                  highest_eligible_track_opening_result.starting_track_index;
-    const bool
-        track_opening_is_same_running_position_earlier_track_than_auto_placed =
-            (eligible_track_opening_result.start_position ==
-             highest_eligible_track_opening_result.start_position) &&
-            is_in_earlier_track;
-    if (eligible_track_opening_result.IsValid() &&
-        ((eligible_track_opening_result.start_position <
-          highest_eligible_track_opening_result.start_position) ||
-         track_opening_is_same_running_position_earlier_track_than_auto_placed)) {
-      highest_eligible_track_opening_result = eligible_track_opening_result;
-      highest_eligible_track_opening_result.starting_track_index =
-          current_track;
+    if (!eligible_track_opening_result.ContainsTrackOpening()) {
+      continue;
     }
 
+    eligible_track_opening_result.starting_track_index = current_track;
+    eligible_track_opening_results.emplace_back(eligible_track_opening_result);
+    minimum_track_opening_running_position =
+        std::min(minimum_track_opening_running_position,
+                 eligible_track_opening_result.start_position);
   } while (!iterator++.end());
+
+  const std::optional<wtf_size_t> chosen_opening_index =
+      ChooseFirstEligibleTrackOpeningPath(
+          eligible_track_opening_results,
+          minimum_track_opening_running_position,
+          auto_placement_stacking_axis_offset, initial_span.StartLine());
+  if (!chosen_opening_index) {
+    return std::nullopt;
+  }
+
+  const EligibleTrackOpeningPath& first_eligible_track_opening_result =
+      eligible_track_opening_results[*chosen_opening_index];
+
+  // Share one alignment space object across all lanes spanned by this item.
+  AlignmentSpace* item_alignment_space =
+      IsTrackingAlignmentCandidates() ? MakeGarbageCollected<AlignmentSpace>()
+                                      : nullptr;
+
+  ItemIndexPath item_index_path_in_start_lane;
+  if (parent_item_index_path_per_lane) {
+    parent_item_index_path_per_lane->resize(span_size);
+
+    // Each occupied lane may have a different item below its selected opening.
+    // The opening indices are stored in reverse track order, with the start
+    // lane's opening last. Iterate through the lanes in forward order and read
+    // the corresponding opening indices from the end of that vector.
+    for (wtf_size_t span_index = 0; span_index < span_size; ++span_index) {
+      const wtf_size_t track_index =
+          first_eligible_track_opening_result.starting_track_index + span_index;
+      const wtf_size_t opening_index =
+          first_eligible_track_opening_result
+              .track_opening_indices[span_size - span_index - 1];
+
+      parent_item_index_path_per_lane->at(span_index) =
+          track_collection_openings_[track_index][opening_index]
+              .item_below_index_path;
+    }
+
+    // Alignment candidates locate the item through its start lane.
+    if (is_stacking_axis_alignment_set_) {
+      item_index_path_in_start_lane = NewItemIndexPath(
+          parent_item_index_path_per_lane->front(),
+          first_eligible_track_opening_result.starting_track_index,
+          *grid_lanes);
+    }
+  }
 
   // TODO(celestepan): Determine if we need a faster data structure for
   // erasing items.
@@ -400,81 +645,156 @@ GridLanesRunningPositions::GetEligibleTrackOpeningAndUpdateGridLanesItemSpan(
   // The indices of the track openings are stored in reverse order due to the
   // recursive nature of `AccumulateTrackOpeningsToAccommodateItem`, so we need
   // to iterate through the tracks in reverse order.
-  if (highest_eligible_track_opening_result.IsValid()) {
-    wtf_size_t current_track_index =
-        highest_eligible_track_opening_result.starting_track_index + span_size;
-    for (wtf_size_t track_opening_index :
-         highest_eligible_track_opening_result.track_opening_indices) {
-      // Perform subtraction here to avoid underflow.
-      --current_track_index;
-      // If an eligible opening was found, we should place the item into it
-      // and remove or adjust the opening as needed.
-      const TrackOpening current_track_opening =
-          track_collection_openings_[current_track_index][track_opening_index];
-      // If the item completely fills the opening, remove the opening.
-      if (item_stacking_axis_contribution == current_track_opening.Size()) {
-        track_collection_openings_[current_track_index].EraseAt(
-            track_opening_index);
-      } else {
-        // If the item causes an opening to split, create a new track
-        // opening above the item.
-        if (current_track_opening.start_position <
-            highest_eligible_track_opening_result.start_position) {
-          const TrackOpening new_opening_above_item(
-              current_track_opening.start_position,
-              highest_eligible_track_opening_result.start_position);
-          track_collection_openings_[current_track_index].insert(
-              track_opening_index, new_opening_above_item);
-          ++track_opening_index;
-        }
+  const LayoutUnit dense_packing_start_position =
+      first_eligible_track_opening_result.start_position;
+  const LayoutUnit dense_packing_end_position =
+      dense_packing_start_position + item_stacking_axis_contribution;
 
-        // We'll want to adjust the size of the track opening to
-        // account for the space the item now occupies.
-        track_collection_openings_[current_track_index][track_opening_index]
-            .start_position = current_track_opening.start_position +
-                              item_stacking_axis_contribution;
+  wtf_size_t current_track_index =
+      first_eligible_track_opening_result.starting_track_index + span_size;
+  for (wtf_size_t track_opening_index :
+       first_eligible_track_opening_result.track_opening_indices) {
+    // Perform subtraction here to avoid underflow.
+    --current_track_index;
+    const TrackOpening current_track_opening =
+        track_collection_openings_[current_track_index][track_opening_index];
+
+    // `has_opening_above` is true if after dense-packing the item, there is
+    // space above the densely-packed item. `has_opening_below` is true if
+    // after dense-packing the item, there is space below the item.
+    const bool has_opening_above =
+        current_track_opening.coordinates.start_position <
+        dense_packing_start_position;
+    const bool has_opening_below =
+        dense_packing_end_position <
+        current_track_opening.coordinates.end_position;
+
+    ItemIndexPath current_item_index_path;
+    if (parent_item_index_path_per_lane && has_opening_above) {
+      current_item_index_path =
+          NewItemIndexPath(current_track_opening.item_below_index_path,
+                           current_track_index, *grid_lanes);
+    }
+
+    // The alignment space of the item that was directly above the opening
+    // before this placement.
+    AlignmentSpace* previous_item_alignment_space =
+        current_track_opening.alignment_candidate.alignment_space.Get();
+
+    // If there is no space above the densely packed item, the previous item is
+    // directly above it. If there is no space below the densely packed item,
+    // it is directly above the next item. In both cases, the upper of the two
+    // items has no available alignment space in this lane.
+    if (IsTrackingAlignmentCandidates()) {
+      if (previous_item_alignment_space && !has_opening_above) {
+        previous_item_alignment_space->AccommodateNewOpeningSize(LayoutUnit());
+      }
+      if (!has_opening_below) {
+        item_alignment_space->AccommodateNewOpeningSize(LayoutUnit());
       }
     }
 
-    // Set the span of `grid_lanes_item` to the span of the highest eligible
-    // opening found.
-    GridSpan highest_eligible_opening_span =
-        GridSpan::TranslatedDefiniteGridSpan(
-            highest_eligible_track_opening_result.starting_track_index,
-            highest_eligible_track_opening_result.starting_track_index +
-                span_size);
-    DCHECK_EQ(grid_lanes_item.resolved_position.SpanSize(grid_axis_direction),
-              highest_eligible_opening_span.SpanSize());
-    grid_lanes_item.UpdateSpan(highest_eligible_opening_span,
-                               grid_axis_direction, start_offset,
-                               track_collection);
+    if (has_opening_above) {
+      if (has_opening_below) {
+        // With space both above and below, split the opening into upper and
+        // lower remainders. The sizing changes for the lower opening are
+        // calculated later with the `lower_opening` reference.
+        TrackOpening new_opening_above_item(
+            current_track_opening.coordinates.start_position,
+            dense_packing_start_position);
+        if (parent_item_index_path_per_lane) {
+          // The densely packed item is now directly below the upper remainder.
+          // Store its path so another item packed there becomes its child.
+          new_opening_above_item.item_below_index_path =
+              current_item_index_path;
+        }
+        // The upper opening should take the alignment candidate of the original
+        // opening.
+        if (IsTrackingAlignmentCandidates()) {
+          new_opening_above_item.alignment_candidate =
+              current_track_opening.alignment_candidate;
+          if (previous_item_alignment_space) {
+            previous_item_alignment_space->AccommodateNewOpeningSize(
+                new_opening_above_item.Size());
+          }
+        }
+        track_collection_openings_[current_track_index].insert(
+            track_opening_index, new_opening_above_item);
+        ++track_opening_index;
+      } else {
+        // If there is only space above the densely-packed item, update the
+        // current opening to be that space.
+        TrackOpening& opening_above_item =
+            track_collection_openings_[current_track_index]
+                                      [track_opening_index];
+        opening_above_item.coordinates.end_position =
+            dense_packing_start_position;
+
+        if (parent_item_index_path_per_lane) {
+          opening_above_item.item_below_index_path = current_item_index_path;
+        }
+
+        if (IsTrackingAlignmentCandidates() && previous_item_alignment_space) {
+          previous_item_alignment_space->AccommodateNewOpeningSize(
+              opening_above_item.Size());
+        }
+        continue;
+      }
+    } else if (!has_opening_below) {
+      // The item exactly fills the opening.
+      track_collection_openings_[current_track_index].EraseAt(
+          track_opening_index);
+      continue;
+    }
+
+    TrackOpening& lower_opening =
+        track_collection_openings_[current_track_index][track_opening_index];
+    lower_opening.coordinates.start_position = dense_packing_end_position;
+
+    // The dense item is directly above the lower remainder.
+    SetItemAboveOpening(lower_opening, grid_lanes_item, item_alignment_space,
+                        original_stacking_size, item_index, layout_subtree,
+                        parent_item_index_path_per_lane
+                            ? &item_index_path_in_start_lane
+                            : nullptr);
+    // If the lower opening is still unbounded, its size is recorded when the
+    // track openings are finalized.
+    if (item_alignment_space &&
+        lower_opening.coordinates.end_position != LayoutUnit::Max()) {
+      item_alignment_space->AccommodateNewOpeningSize(lower_opening.Size());
+    }
   }
 
-  return highest_eligible_track_opening_result.IsValid()
-             ? highest_eligible_track_opening_result.start_position
-             : LayoutUnit::Max();
+  const GridSpan first_eligible_opening_span =
+      GridSpan::TranslatedDefiniteGridSpan(
+          first_eligible_track_opening_result.starting_track_index,
+          first_eligible_track_opening_result.starting_track_index + span_size);
+  DCHECK_EQ(grid_lanes_item.resolved_position.SpanSize(grid_axis_direction),
+            first_eligible_opening_span.SpanSize());
+  grid_lanes_item.UpdateSpan(first_eligible_opening_span, grid_axis_direction,
+                             start_offset, track_collection);
+
+  return first_eligible_track_opening_result.start_position;
 }
 
 void GridLanesRunningPositions::CalculateAndCacheTrackSizes(
     const GridLayoutTrackCollection& track_collection) {
   Vector<LayoutUnit> line_positions =
       LayoutGrid::ComputeExpandedPositions(track_collection);
-  track_collection_sizes_.resize(track_collection.EndLineOfImplicitGrid());
   // The number of lines should be one more than the number of tracks.
-  CHECK_EQ(line_positions.size(), track_collection_sizes_.size() + 1);
+  CHECK_EQ(line_positions.size(), TrackCount() + 1);
 
-  const auto track_collection_size = track_collection_sizes_.size();
   const auto track_collection_gutter_size = track_collection.GutterSize();
 
   // `line_positions` contains the offset of each line; the space between the
   // adjacent lines is equivalent to the size of the tracks.
-  for (wtf_size_t i = 0; i < track_collection_size; ++i) {
+  for (wtf_size_t i = 0; i < TrackCount(); ++i) {
     LayoutUnit track_size = line_positions[i + 1] - line_positions[i];
     // There is no gutter after the last track.
-    if (i < track_collection_size - 1) {
+    if (i < TrackCount() - 1) {
       track_size -= track_collection_gutter_size;
     }
-    track_collection_sizes_[i] = track_size;
+    track_data_[i].size = track_size;
   }
 }
 
@@ -510,6 +830,23 @@ LayoutUnit GridLanesRunningPositions::FinalizeItemSpanAndGetMaxPosition(
     const GridLayoutTrackCollection& track_collection) {
   LayoutUnit max_running_position;
   const auto grid_axis_direction = track_collection.Direction();
+
+  // Auto-placed subgrids have their span temporarily translated to the
+  // beginning of the grid-lanes container during track sizing (see
+  // `GridLanesNode::ComputeSetIndicesForSubgrid`). Reset the span back to
+  // indefinite here so the grid lanes placement algorithm places it per the
+  // auto-placement rules. When laying out a grid-lanes subgrid, an auto-placed
+  // item that is itself a subgrid may already have an indefinite span and needs
+  // no reset.
+  if (grid_lanes_item.IsSubgrid() && grid_lanes_item.is_auto_placed &&
+      !grid_lanes_item.Span(grid_axis_direction).IsIndefinite()) {
+    grid_lanes_item.resolved_position.SetSpan(
+        GridSpan::IndefiniteGridSpan(
+            grid_lanes_item.SpanSize(grid_axis_direction)),
+        grid_axis_direction);
+    grid_lanes_item.ResetPlacementIndices();
+  }
+
   const GridSpan item_span =
       grid_lanes_item.MaybeTranslateSpan(start_offset, grid_axis_direction);
   if (item_span.IsIndefinite()) {

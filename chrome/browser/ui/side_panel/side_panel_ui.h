@@ -5,20 +5,34 @@
 #ifndef CHROME_BROWSER_UI_SIDE_PANEL_SIDE_PANEL_UI_H_
 #define CHROME_BROWSER_UI_SIDE_PANEL_SIDE_PANEL_UI_H_
 
-#include "chrome/browser/ui/side_panel/side_panel_entry.h"
+#include "base/callback_list.h"
 #include "chrome/browser/ui/side_panel/side_panel_entry_id.h"
 #include "chrome/browser/ui/side_panel/side_panel_entry_key.h"
 #include "chrome/browser/ui/side_panel/side_panel_enums.h"
+#include "ui/base/unowned_user_data/scoped_unowned_user_data.h"
 #include "ui/gfx/geometry/rect.h"
+
+class BrowserWindowInterface;
+class SidePanelEntry;
 
 namespace content {
 class WebContents;
 }  // namespace content
 
 // An abstract class of the side panel API. Get an instance of this class by
-// calling BrowserWindowInterface->GetFeatures().side_panel_ui()
+// calling SidePanelUI::From(browser).
 class SidePanelUI {
  public:
+  DECLARE_USER_DATA(SidePanelUI);
+
+  SidePanelUI() = default;
+  virtual ~SidePanelUI() = default;
+
+  static SidePanelUI* From(BrowserWindowInterface* browser);
+  static const SidePanelUI* From(const BrowserWindowInterface* browser);
+
+  virtual void TearDownPreBrowserWindowDestruction() {}
+
   // Open side panel with entry_id.
   virtual void Show(SidePanelEntryId entry_id,
                     std::optional<SidePanelOpenTrigger> open_trigger,
@@ -49,12 +63,9 @@ class SidePanelUI {
                         gfx::Rect starting_bounds_in_browser_coordinates) = 0;
 
   // Close the side panel.
-  virtual void Close(SidePanelEntry::PanelType panel_type,
-                     SidePanelEntryHideReason hide_reason,
+  virtual void Close(SidePanelEntryHideReason hide_reason,
                      bool suppress_animations) = 0;
-  void Close(SidePanelEntry::PanelType panel_type) {
-    Close(panel_type, SidePanelEntryHideReason::kSidePanelClosed, false);
-  }
+  void Close() { Close(SidePanelEntryHideReason::kSidePanelClosed, false); }
 
   // Open the side panel for a key. If side panel for the key is already opened
   // then close the side panel.
@@ -62,18 +73,26 @@ class SidePanelUI {
                       SidePanelOpenTrigger open_trigger) = 0;
 
   // Get the current entry id if the side panel is open.
-  virtual std::optional<SidePanelEntryId> GetCurrentEntryId(
-      SidePanelEntry::PanelType panel_type) const = 0;
+  virtual std::optional<SidePanelEntryId> GetCurrentEntryId() const = 0;
 
   // Returns the current entries default width. Returns nullopt if this value is
   // not set or if the side panel is closed.
-  virtual int GetCurrentEntryDefaultContentWidth(
-      SidePanelEntry::PanelType type) const = 0;
+  virtual int GetCurrentEntryDefaultContentWidth() const = 0;
+
+  // Temporarily overrides the open side panel's content width to `width`
+  // without updating the manual width preference. `width` is the content width
+  // excluding the border area and does not reflect the entire side panel's
+  // width.
+  virtual void OverrideContentsWidth(int width) = 0;
+
+  // Resets the open side panel's content width override, restoring its stored
+  // manual width preference or the current entry's default width.
+  virtual void ResetContentsWidthOverride() = 0;
 
   // Return whether any entry is being shown in the side panel.
   // Note: this returns false if `entry` is current loading but not actually
   // shown.
-  virtual bool IsSidePanelShowing(SidePanelEntry::PanelType type) const = 0;
+  virtual bool IsSidePanelShowing() const = 0;
 
   // Returns whether `entry_key` is currently being shown in the side panel.
   // Note: this returns false if `entry` is current loading but not actually
@@ -83,7 +102,7 @@ class SidePanelUI {
 
   // Similar to IsSidePanelEntryShowing, but restricts to either the tab-scoped
   // or window-scoped registry.
-  virtual bool IsSidePanelEntryShowing(const SidePanelEntry::Key& entry_key,
+  virtual bool IsSidePanelEntryShowing(const SidePanelEntryKey& entry_key,
                                        bool for_tab) const = 0;
 
   // Register for this callback to detect when the side panel opens or changes.
@@ -91,7 +110,6 @@ class SidePanelUI {
   // animation.
   using ShownCallback = base::RepeatingCallback<void()>;
   virtual base::CallbackListSubscription RegisterSidePanelShown(
-      SidePanelEntry::PanelType type,
       ShownCallback callback) = 0;
 
   // This function is intended to only be called by browser on active tab
@@ -109,6 +127,8 @@ class SidePanelUI {
   // Prevent content swapping delays from happening for testing.
   // This should be called before the side panel is first shown.
   virtual void SetNoDelaysForTesting(bool no_delays_for_testing) = 0;
+
+  virtual SidePanelEntry* GetLoadingEntryForTesting() const;
 };
 
 #endif  // CHROME_BROWSER_UI_SIDE_PANEL_SIDE_PANEL_UI_H_

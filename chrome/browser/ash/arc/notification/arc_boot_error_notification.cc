@@ -8,16 +8,16 @@
 #include <utility>
 
 #include "ash/public/cpp/notification_utils.h"
+#include "ash/resources/vector_icons/vector_icons.h"
+#include "ash/strings/grit/ash_strings.h"
 #include "ash/webui/settings/public/constants/routes.mojom.h"
 #include "base/check_deref.h"
 #include "base/functional/bind.h"
 #include "base/memory/scoped_refptr.h"
-#include "base/memory/singleton.h"
+#include "base/no_destructor.h"
 #include "base/strings/utf_string_conversions.h"
-#include "chrome/app/vector_icons/vector_icons.h"
 #include "chrome/browser/ash/arc/session/arc_session_manager.h"
 #include "chrome/browser/ash/policy/core/browser_policy_connector_ash.h"
-#include "chrome/browser/profiles/profile.h"
 #include "chrome/grit/generated_resources.h"
 #include "chromeos/ash/components/browser_context_helper/browser_context_helper.h"
 #include "chromeos/ash/components/demo_mode/utils/demo_session_utils.h"
@@ -75,14 +75,14 @@ void ShowLowDiskSpaceErrorNotification(content::BrowserContext* context) {
       l10n_util::GetStringUTF16(IDS_ARC_CRITICALLY_LOW_DISK_NOTIFICATION_TITLE),
       l10n_util::GetStringUTF16(
           IDS_ARC_CRITICALLY_LOW_DISK_NOTIFICATION_MESSAGE),
-      l10n_util::GetStringUTF16(IDS_ARC_NOTIFICATION_DISPLAY_SOURCE), GURL(),
+      l10n_util::GetStringUTF16(IDS_ARC_NOTIFICATION_DISPLAY_SOURCE),
       notifier_id, optional_fields,
       base::MakeRefCounted<message_center::HandleNotificationClickDelegate>(
           base::BindRepeating(
               [](const user_manager::User* user,
                  std::optional<int> button_index) {
                 if (button_index) {
-                  DCHECK_EQ(0, *button_index);
+                  CHECK_EQ(0, *button_index, base::NotFatalUntil::M160);
                   ash::SettingsAppManager::Get()->Open(
                       CHECK_DEREF(user),
                       {.sub_page =
@@ -90,7 +90,7 @@ void ShowLowDiskSpaceErrorNotification(content::BrowserContext* context) {
                 }
               },
               user)),
-      kNotificationStorageFullIcon,
+      ash::kNotificationStorageFullIcon,
       message_center::SystemNotificationWarningLevel::CRITICAL_WARNING);
 
   message_center::MessageCenter::Get()->AddNotification(
@@ -107,11 +107,12 @@ class ArcBootErrorNotificationFactory
   static constexpr const char* kName = "ArcBootErrorNotificationFactory";
 
   static ArcBootErrorNotificationFactory* GetInstance() {
-    return base::Singleton<ArcBootErrorNotificationFactory>::get();
+    static base::NoDestructor<ArcBootErrorNotificationFactory> instance;
+    return instance.get();
   }
 
  private:
-  friend base::DefaultSingletonTraits<ArcBootErrorNotificationFactory>;
+  friend base::NoDestructor<ArcBootErrorNotificationFactory>;
   ArcBootErrorNotificationFactory() = default;
   ~ArcBootErrorNotificationFactory() override = default;
 };

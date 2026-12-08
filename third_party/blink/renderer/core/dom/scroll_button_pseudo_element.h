@@ -13,9 +13,18 @@ namespace blink {
 class ScrollButtonPseudoElement : public PseudoElement,
                                   public PostLayoutSnapshotClient {
  public:
+  static PseudoId PseudoIdFromScrollButtonArgument(
+      const AtomicString& raw_argument,
+      const ComputedStyle& originating_element_style);
+  // Returns the logical direction (e.g. "block-start") of the scroll button
+  // with `pseudo_id`, which is how ::scroll-button() refers to it.
+  static AtomicString ScrollButtonArgumentFromPseudoId(PseudoId pseudo_id);
+
   ScrollButtonPseudoElement(Element* originating_element, PseudoId pseudo_id);
 
   bool IsScrollButtonPseudoElement() const final { return true; }
+  std::pair<PseudoId, AtomicString> GetSelectorPseudoIdAndArgument()
+      const override;
 
   int DefaultTabIndex() const override { return 0; }
   void DefaultEventHandler(Event&) override;
@@ -24,6 +33,9 @@ class ScrollButtonPseudoElement : public PseudoElement,
 
   bool IsEnabled() const { return enabled_; }
   bool IsDisabledFormControl() const final { return !IsEnabled(); }
+  bool MatchesDisabledPseudoClass() const final { return !IsEnabled(); }
+  bool MatchesEnabledPseudoClass() const final { return IsEnabled(); }
+
   FocusableState SupportsFocus(UpdateBehavior update_behavior) const final;
 
   // PostLayoutSnapshotClient:
@@ -33,7 +45,10 @@ class ScrollButtonPseudoElement : public PseudoElement,
   void Trace(Visitor* v) const final;
 
  private:
-  void HandleButtonActivation();
+  // Returns true if activation behavior was performed and the event should be
+  // considered handled.
+  bool HandleButtonActivation();
+  bool CalculateEnabledState() const;
 
   bool enabled_ = true;
 };

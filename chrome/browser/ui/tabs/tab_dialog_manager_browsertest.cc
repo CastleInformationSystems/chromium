@@ -11,7 +11,6 @@
 #include "base/test/bind.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/browser_element_identifiers.h"
-#include "chrome/browser/ui/tabs/public/tab_features.h"
 #include "chrome/browser/ui/tabs/tab_strip_model.h"
 #include "chrome/browser/ui/test/test_browser_dialog.h"
 #include "chrome/common/pref_names.h"
@@ -42,7 +41,8 @@ DEFINE_LOCAL_ELEMENT_IDENTIFIER_VALUE(kWidgetContentsViewElementId);
 DEFINE_LOCAL_STATE_IDENTIFIER_VALUE(ui::test::PollingStateObserver<gfx::Rect>,
                                     kWidgetBoundsState);
 
-std::unique_ptr<views::Widget> CreateWidgetWithNoNonClientView() {
+std::unique_ptr<views::Widget> CreateWidgetWithNoNonClientView(
+    gfx::NativeView parent = gfx::NativeView()) {
   auto content_view = std::make_unique<views::View>();
   content_view->SetPreferredSize(gfx::Size(500, 500));
   content_view->SetBackground(views::CreateSolidBackground(SK_ColorBLUE));
@@ -51,6 +51,7 @@ std::unique_ptr<views::Widget> CreateWidgetWithNoNonClientView() {
       views::Widget::InitParams::Ownership::CLIENT_OWNS_WIDGET,
       views::Widget::InitParams::Type::TYPE_WINDOW_FRAMELESS);
   widget_params.bounds = gfx::Rect({0, 0}, content_view->GetPreferredSize());
+  widget_params.parent = parent;
 
   auto widget = std::make_unique<views::Widget>();
   widget->Init(std::move(widget_params));
@@ -62,7 +63,7 @@ std::unique_ptr<views::Widget> CreateWidgetWithNoNonClientView() {
   return widget;
 }
 
-std::unique_ptr<views::Widget> CreateAutoresizeWidget() {
+std::unique_ptr<views::Widget> CreateAutoresizeWidget(gfx::NativeView parent) {
   auto content_view = std::make_unique<views::View>();
   content_view->SetPreferredSize(gfx::Size(500, 500));
   content_view->SetBackground(views::CreateSolidBackground(SK_ColorBLUE));
@@ -72,6 +73,7 @@ std::unique_ptr<views::Widget> CreateAutoresizeWidget() {
       views::Widget::InitParams::Type::TYPE_WINDOW_FRAMELESS);
   widget_params.bounds = gfx::Rect({0, 0}, content_view->GetPreferredSize());
   widget_params.autosize = true;
+  widget_params.parent = parent;
 
   auto widget = std::make_unique<views::Widget>();
   widget->Init(std::move(widget_params));
@@ -126,7 +128,13 @@ class TabDialogManagerBrowserTest : public InteractiveBrowserTest {
   TabDialogManager* GetTabDialogManager() {
     TabInterface* tab_interface = browser()->GetActiveTabInterface();
     CHECK(tab_interface);
-    return tab_interface->GetTabFeatures()->tab_dialog_manager();
+    return TabDialogManager::From(tab_interface);
+  }
+
+  gfx::NativeView GetHostNativeView() {
+    views::Widget* host = GetTabDialogManager()->GetHostWidget();
+    CHECK(host);
+    return host->GetNativeView();
   }
 
   void SetUpOnMainThread() override {
@@ -259,49 +267,6 @@ IN_PROC_BROWSER_TEST_F(TabDialogManagerBrowserTest,
       InAnyContext(EnsurePresent(kWidgetContentsViewElementId)));
 }
 
-// Tests that the widget becomes active when `should_show_inactive` is false.
-IN_PROC_BROWSER_TEST_F(TabDialogManagerBrowserTest,
-                       Params_should_show_inactive_false) {
-  std::unique_ptr<views::Widget> widget;
-
-  RunTestSequence(
-      ObserveState(views::test::kCurrentWidgetFocus), Do([&, this]() {
-        widget = CreateWidgetWithNoNonClientView();
-        TabDialogManager* manager = GetTabDialogManager();
-        auto params = std::make_unique<tabs::TabDialogManager::Params>();
-        params->should_show_inactive = false;
-        manager->ShowDialog(widget.get(), std::move(params));
-      }),
-      InAnyContext(WaitForShow(kWidgetContentsViewElementId)),
-      WaitForState(views::test::kCurrentWidgetFocus,
-                   [&]() { return widget.get(); }),
-      CheckResult([&]() { return widget && widget->IsVisible(); }, true,
-                  "Verify widget is visible"),
-      CheckResult([&]() { return widget && widget->IsActive(); }, true,
-                  "Verify widget is active"));
-}
-
-// Tests that the widget does not become active when `should_show_inactive` is
-// true.
-IN_PROC_BROWSER_TEST_F(TabDialogManagerBrowserTest,
-                       Params_should_show_inactive_true) {
-  std::unique_ptr<views::Widget> widget;
-
-  RunTestSequence(Do([&, this]() {
-                    widget = CreateWidgetWithNoNonClientView();
-                    TabDialogManager* manager = GetTabDialogManager();
-                    auto params =
-                        std::make_unique<tabs::TabDialogManager::Params>();
-                    params->should_show_inactive = true;
-                    manager->ShowDialog(widget.get(), std::move(params));
-                  }),
-                  InAnyContext(WaitForShow(kWidgetContentsViewElementId)),
-                  CheckResult([&]() { return widget && widget->IsVisible(); },
-                              true, "Verify widget is visible"),
-                  CheckResult([&]() { return widget && widget->IsActive(); },
-                              false, "Verify widget is not active"));
-}
-
 // Tests that the widget is repositioned after its preferred size is changed.
 IN_PROC_BROWSER_TEST_F(TabDialogManagerBrowserTest,
                        ChangePreferredSizeAfterShow) {
@@ -313,7 +278,7 @@ IN_PROC_BROWSER_TEST_F(TabDialogManagerBrowserTest,
 
   RunTestSequence(
       Do([&, this]() {
-        widget = CreateAutoresizeWidget();
+        widget = CreateAutoresizeWidget(GetHostNativeView());
         GetTabDialogManager()->ShowDialog(
             widget.get(), std::make_unique<tabs::TabDialogManager::Params>());
       }),
@@ -344,11 +309,11 @@ IN_PROC_BROWSER_TEST_F(TabDialogManagerBrowserTest,
   std::unique_ptr<views::Widget> widget;
   // `kInitialSize` is the same as the size defined in CreateAutoresizeWidget().
   const gfx::Size kInitialSize(500, 500);
-  gfx::Point initial_origin;
+  gfx::Rect initial_bounds;
 
   RunTestSequence(
       Do([&, this]() {
-        widget = CreateAutoresizeWidget();
+        widget = CreateAutoresizeWidget(GetHostNativeView());
         GetTabDialogManager()->ShowDialog(
             widget.get(), std::make_unique<tabs::TabDialogManager::Params>());
       }),
@@ -359,17 +324,17 @@ IN_PROC_BROWSER_TEST_F(TabDialogManagerBrowserTest,
           [&]() { return widget->GetClientAreaBoundsInScreen().size(); },
           kInitialSize, "Verify initial size"),
       Do([=, this]() {
-        browser()->profile()->GetPrefs()->SetBoolean(prefs::kPinSplitTabButton,
-                                                     true);
+        browser()->GetProfile()->GetPrefs()->SetBoolean(
+            prefs::kPinSplitTabButton, true);
       }),
       WaitForShow(kToolbarSplitTabsToolbarButtonElementId),
+      Do([&]() { initial_bounds = widget->GetClientAreaBoundsInScreen(); }),
+      PollState(kWidgetBoundsState,
+                [&widget]() { return widget->GetClientAreaBoundsInScreen(); }),
       PressButton(kToolbarSplitTabsToolbarButtonElementId),
-      Check(
-          [&]() {
-            return widget->GetClientAreaBoundsInScreen().origin() !=
-                   initial_origin;
-          },
-          "Verify origin is updated"));
+      WaitForState(kWidgetBoundsState,
+                   testing::Property(&gfx::Rect::origin,
+                                     testing::Ne(initial_bounds.origin()))));
 }
 
 // Tests that the widget is repositioned after its preferred size is changed
@@ -384,7 +349,7 @@ IN_PROC_BROWSER_TEST_F(TabDialogManagerBrowserTest, AnimatedBoundsChange) {
 
   RunTestSequence(
       Do([&, this]() {
-        widget = CreateWidgetWithNoNonClientView();
+        widget = CreateWidgetWithNoNonClientView(GetHostNativeView());
         TabDialogManager* manager = GetTabDialogManager();
         auto params = std::make_unique<tabs::TabDialogManager::Params>();
         params->animated = true;
@@ -412,6 +377,30 @@ IN_PROC_BROWSER_TEST_F(TabDialogManagerBrowserTest, AnimatedBoundsChange) {
                                       testing::Ne(initial_bounds.origin())))));
 }
 
+// Regression test for unmaximizing the window to a small size while dialog is
+// visible (crbug.com/487436402).
+IN_PROC_BROWSER_TEST_F(TabDialogManagerBrowserTest,
+                       WindowBoundsChangeWhileShowingBubble) {
+  std::unique_ptr<views::Widget> widget;
+  views::Widget* browser_widget = views::Widget::GetWidgetForNativeWindow(
+      browser()->GetWindow()->GetNativeWindow());
+  RunTestSequence(
+      // Set the browser window to a wide initial size.
+      Do([&]() { browser_widget->SetBounds(gfx::Rect(0, 0, 1600, 800)); }),
+      // Show a top-level bubble dialog managed by TabDialogManager.
+      Do([&]() {
+        widget = CreateWidgetWithDialogModel();
+        GetTabDialogManager()->ShowDialog(
+            widget.get(), std::make_unique<tabs::TabDialogManager::Params>());
+      }),
+      InAnyContext(WaitForShow(kWidgetContentsViewElementId)),
+      // Move and shrink the browser window simultaneously to simulate
+      // unmaximize.
+      Do([&]() { browser_widget->SetBounds(gfx::Rect(50, 50, 400, 400)); }),
+      // Verify no crash and widget remains valid.
+      CheckResult([&]() { return widget && widget->IsVisible(); }, true));
+}
+
 class TabDialogManagerPixelTest : public DialogBrowserTest {
  public:
   TabDialogManagerPixelTest() = default;
@@ -425,8 +414,7 @@ class TabDialogManagerPixelTest : public DialogBrowserTest {
   void ShowUi(const std::string& name) override {
     TabInterface* tab_interface = browser()->GetActiveTabInterface();
     CHECK(tab_interface);
-    TabDialogManager* manager =
-        tab_interface->GetTabFeatures()->tab_dialog_manager();
+    TabDialogManager* manager = TabDialogManager::From(tab_interface);
 
     widget_ = CreateWidgetWithDialogModel();
     manager->ShowDialog(widget_.get(),

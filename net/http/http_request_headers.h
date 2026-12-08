@@ -21,7 +21,8 @@
 #include "net/base/net_export.h"
 #include "net/filter/source_stream_type.h"
 #include "net/log/net_log_capture_mode.h"
-#include "url/gurl.h"
+
+class GURL;
 
 namespace net {
 
@@ -89,6 +90,7 @@ class NET_EXPORT HttpRequestHeaders {
   static constexpr char kContentLength[] = "Content-Length";
   static constexpr char kContentType[] = "Content-Type";
   static constexpr char kCookie[] = "Cookie";
+  static constexpr char kDNT[] = "DNT";
   static constexpr char kHost[] = "Host";
   static constexpr char kIfMatch[] = "If-Match";
   static constexpr char kIfModifiedSince[] = "If-Modified-Since";
@@ -102,7 +104,13 @@ class NET_EXPORT HttpRequestHeaders {
   static constexpr char kProxyConnection[] = "Proxy-Connection";
   static constexpr char kRange[] = "Range";
   static constexpr char kReferer[] = "Referer";
+  static constexpr char kSecGPC[] = "Sec-GPC";
+  static constexpr char kSecPrivateVerificationToken[] =
+      "Sec-Private-Verification-Token";
+  static constexpr char kSecPurpose[] = "Sec-Purpose";
   static constexpr char kTransferEncoding[] = "Transfer-Encoding";
+  static constexpr char kUpgradeInsecureRequests[] =
+      "Upgrade-Insecure-Requests";
   static constexpr char kUserAgent[] = "User-Agent";
 
   HttpRequestHeaders();

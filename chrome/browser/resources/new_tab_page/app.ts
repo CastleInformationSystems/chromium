@@ -2,60 +2,52 @@
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
-import './action_chips/action_chips.js';
-import './iframe.js';
 import './logo.js';
+import './ntp_searchbox.js';
+import './left_hand_side.js';
 import '/strings.m.js';
-import 'chrome://new-tab-page/shared/customize_buttons/customize_buttons.js';
-import 'chrome://resources/cr_components/searchbox/searchbox.js';
-import 'chrome://resources/cr_elements/cr_button/cr_button.js';
-import 'chrome://resources/cr_elements/cr_toast/cr_toast.js';
-import 'chrome://resources/cr_components/composebox/composebox.js';
-import 'chrome://resources/cr_components/composebox/threads_rail.js';
 
-import type {CustomizeButtonsElement} from 'chrome://new-tab-page/shared/customize_buttons/customize_buttons.js';
 import {ColorChangeUpdater} from 'chrome://resources/cr_components/color_change_listener/colors_css_updater.js';
-import {GlifAnimationState} from 'chrome://resources/cr_components/composebox/common.js';
-import type {ContextualUpload} from 'chrome://resources/cr_components/composebox/common.js';
-import type {ComposeboxElement} from 'chrome://resources/cr_components/composebox/composebox.js';
-import {VoiceSearchAction as ComposeVoiceSearchAction} from 'chrome://resources/cr_components/composebox/composebox.js';
+import {GlifAnimationState, VoiceSearchAction as ComposeVoiceSearchAction} from 'chrome://resources/cr_components/composebox/common.js';
+import type {ComposeboxState} from 'chrome://resources/cr_components/composebox/common.js';
+import type {ComposeboxVoiceSearchElement, VoicePermissionPromptState} from 'chrome://resources/cr_components/composebox/composebox_voice_search.js';
 import {HelpBubbleMixinLit} from 'chrome://resources/cr_components/help_bubble/help_bubble_mixin_lit.js';
-import type {OpenComposeboxEventDetail, SearchboxElement} from 'chrome://resources/cr_components/searchbox/searchbox.js';
+import type {SearchAnimatedGlowElement} from 'chrome://resources/cr_components/search/animated_glow.js';
+import {SearchboxBrowserProxy} from 'chrome://resources/cr_components/searchbox/searchbox_browser_proxy.js';
 import type {CrToastElement} from 'chrome://resources/cr_elements/cr_toast/cr_toast.js';
 import {assert, assertNotReached} from 'chrome://resources/js/assert.js';
 import type {ClickInfo} from 'chrome://resources/js/browser_command.mojom-webui.js';
-import {Command} from 'chrome://resources/js/browser_command.mojom-webui.js';
-import {BrowserCommandProxy} from 'chrome://resources/js/browser_command/browser_command_proxy.js';
+import {browserProxyFactory as browserCommandProxyFactory, Command} from 'chrome://resources/js/browser_command.mojom-webui.js';
 import {hexColorToSkColor, skColorToRgba} from 'chrome://resources/js/color_utils.js';
 import {EventTracker} from 'chrome://resources/js/event_tracker.js';
 import {FocusOutlineManager} from 'chrome://resources/js/focus_outline_manager.js';
 import {loadTimeData} from 'chrome://resources/js/load_time_data.js';
-import {getTrustedScriptURL} from 'chrome://resources/js/static_types.js';
 import {CrLitElement} from 'chrome://resources/lit/v3_0/lit.rollup.js';
 import type {PropertyValues} from 'chrome://resources/lit/v3_0/lit.rollup.js';
+import type {FuseboxAction} from 'chrome://resources/mojo/components/omnibox/browser/fusebox_action.mojom-webui.js';
+import {SearchboxOverride} from 'chrome://resources/mojo/components/omnibox/browser/fusebox_action.mojom-webui.js';
+import type {PageCallbackRouter as SearchboxPageCallbackRouter} from 'chrome://resources/mojo/components/omnibox/browser/searchbox.mojom-webui.js';
 import {ModelMode, ToolMode} from 'chrome://resources/mojo/components/omnibox/composebox/composebox_query.mojom-webui.js';
 import type {SkColor} from 'chrome://resources/mojo/skia/public/mojom/skcolor.mojom-webui.js';
 
-import {ActionChipsRetrievalState} from './action_chips/action_chips.js';
+import type {ActionChipClickDetail} from './action_chips/action_chips.js';
 import {getCss} from './app.css.js';
 import {getHtml} from './app.html.js';
 import {BackgroundManager} from './background_manager.js';
-import type {CustomizeButtonsDocumentCallbackRouter, CustomizeButtonsHandlerRemote} from './customize_buttons.mojom-webui.js';
-import {SidePanelOpenTrigger} from './customize_buttons.mojom-webui.js';
-import {CustomizeButtonsProxy} from './customize_buttons_proxy.js';
+import type {CustomizeButtonsDocumentCallbackRouter, CustomizeButtonsHandlerInterface} from './customize_buttons.mojom-webui.js';
+import {browserProxyFactory as customizeButtonsProxyFactory, SidePanelOpenTrigger} from './customize_buttons.mojom-webui.js';
 import {CustomizeChromeSection} from './customize_chrome.mojom-webui.js';
 import {CustomizeDialogPage} from './customize_dialog_types.js';
 import type {IframeElement} from './iframe.js';
 import type {LogoElement} from './logo.js';
-import {recordBoolean, recordDuration, recordEnumeration, recordLinearValue, recordLoadDuration, recordSparseValueWithPersistentHash} from './metrics_utils.js';
+import {recordBoolean, recordDuration, recordEnumeration, recordLinearValue, recordSparseValueWithPersistentHash, recordVoiceAction, VoiceAction} from './metrics_utils.js';
 import {ParentTrustedDocumentProxy} from './modules/microsoft_auth_frame_connector.js';
-import type {PageCallbackRouter, PageHandlerRemote, Theme} from './new_tab_page.mojom-webui.js';
-import {NtpBackgroundImageSource} from './new_tab_page.mojom-webui.js';
-import {NewTabPageProxy} from './new_tab_page_proxy.js';
-import type {MicrosoftAuthUntrustedDocumentRemote} from './ntp_microsoft_auth_shared_ui.mojom-webui.js';
+import type {PageCallbackRouter, PageHandlerInterface, Theme} from './new_tab_page.mojom-webui.js';
+import {browserProxyFactory as newTabPageProxyFactory, NtpBackgroundImageSource} from './new_tab_page.mojom-webui.js';
+import type {NtpComposeboxElement} from './ntp_composebox.js';
 import {ShowNtpPromosResult} from './ntp_promo.mojom-webui.js';
-import {$$} from './utils.js';
-import {Action as VoiceAction, recordVoiceAction} from './voice_search_overlay.js';
+import type {NtpSearchboxElement} from './ntp_searchbox.js';
+import {$$, ActionChipsRetrievalState} from './utils.js';
 import {WindowProxy} from './window_proxy.js';
 
 enum ModuleLoadStatus {
@@ -87,7 +79,7 @@ export enum NtpElement {
   LOGO = 3,
   REALBOX = 4,
   MOST_VISITED = 5,
-  MIDDLE_SLOT_PROMO = 6,
+  MIDDLE_SLOT_PROMO = 6,  // Obsolete
   MODULE = 7,
   CUSTOMIZE = 8,  // Obsolete
   CUSTOMIZE_BUTTON = 9,
@@ -125,15 +117,26 @@ enum NtpWallpaperSearchButtonHideCondition {
 const CUSTOMIZE_URL_PARAM: string = 'customize';
 const OGB_IFRAME_ORIGIN = 'chrome-untrusted://new-tab-page';
 const MSAL_IFRAME_ORIGIN = 'chrome-untrusted://ntp-microsoft-auth';
+const VOICE_QUERY_LENGTH_LIMIT = 120;
+const VOICE_AUTO_SUBMIT_IDLE_TIMEOUT_MS = 3000;
+const VOICE_MANUAL_SUBMIT_IDLE_TIMEOUT_MS = 10000;
+const COMPOSEBOX_INERT_ALLOWLIST = [
+  '#logo',
+  '#searchboxContainer',
+  '#voiceSearchDialog',
+];
 
 export const CUSTOMIZE_CHROME_BUTTON_ELEMENT_ID =
     'CustomizeButtonsHandler::kCustomizeChromeButtonElementId';
 export const CONTEXTUAL_ENTRYPOINT_ELEMENT_ID =
     'NewTabPageUI::kRealboxContextualEntrypointElementId';
 
+// The minimum width for the realbox to show its secondary side.
 // 900px ~= 561px (max value for --ntp-search-box-width) * 1.5 + some margin.
+const REALBOX_SECONDARY_SIDE_MIN_WIDTH_PX = 900;
+// Only used if the threads rail is disabled. See observeRhsWrapperWidth_().
 const realboxCanShowSecondarySideMediaQueryList =
-    window.matchMedia('(min-width: 900px)');
+    window.matchMedia(`(min-width: ${REALBOX_SECONDARY_SIDE_MIN_WIDTH_PX}px)`);
 
 function recordClick(element: NtpElement) {
   recordEnumeration('NewTabPage.Click', element, NtpElement.MAX_VALUE + 1);
@@ -145,31 +148,23 @@ function recordCustomizeChromeOpen(element: NtpCustomizeChromeEntryPoint) {
       NtpCustomizeChromeEntryPoint.MAX_VALUE + 1);
 }
 
-// Adds a <script> tag that holds the lazy loaded code.
-function ensureLazyLoaded() {
-  const script = document.createElement('script');
-  script.type = 'module';
-  script.src = getTrustedScriptURL`./lazy_load.js`;
-  document.body.appendChild(script);
-}
-
 function recordShowBrowserPromosResult(result: ShowNtpPromosResult) {
   recordEnumeration(
       'UserEducation.NtpPromos.ShowResult', result,
       ShowNtpPromosResult.MAX_VALUE + 1);
 }
 
+const PERMISSION_PROMPT_CSS_CLASS = 'permission-prompt-showing';
+
 const AppElementBase = HelpBubbleMixinLit(CrLitElement);
 
 export interface AppElement {
   $: {
-    customizeButtons: CustomizeButtonsElement,
     oneGoogleBarClipPath: HTMLElement,
     logo: LogoElement,
-    searchbox: SearchboxElement,
-    composebox: ComposeboxElement,
-    undoToast: CrToastElement,
-    undoToastMessage: HTMLElement,
+    searchbox: NtpSearchboxElement,
+    rhsWrapper: HTMLElement,
+    rhsContent: HTMLElement,
   };
 }
 
@@ -188,21 +183,53 @@ export class AppElement extends AppElementBase {
 
   static override get properties() {
     return {
-      oneGoogleBarIframeOrigin_: {type: String},
+      // =======================================================================
+      // Public properties
+      // =======================================================================
+
+      /**
+       * Whether the secondary side can be shown based on the feature state and
+       * the width available to the dropdown for the ntp searchbox.
+       */
+      realboxCanShowSecondarySide: {
+        type: Boolean,
+        reflect: true,
+      },
+
+      composeButtonEnabled: {type: Boolean},
+      composeboxEnabled: {type: Boolean},
+
+      hasVoiceSearchError: {type: Boolean},
+
+      // =======================================================================
+      // Protected properties
+      // =======================================================================
+
       oneGoogleBarIframePath_: {type: String},
       oneGoogleBarLoaded_: {type: Boolean},
       theme_: {type: Object},
       showCustomize_: {type: Boolean},
       showCustomizeChromeText_: {type: Boolean},
-
       showWallpaperSearch_: {type: Boolean},
-
-      isActionChipsVisible_: {type: Boolean},
-
-      isFooterVisible_: {type: Boolean},
-
-      selectedCustomizeDialogPage_: {type: String},
       showVoiceSearchOverlay_: {type: Boolean},
+      showVoiceSearchScrim_: {
+        type: Boolean,
+        reflect: true,
+      },
+      voiceSearchCoherenceAnySearchboxExperimentEnabled_: {type: Boolean},
+      voiceSearchCoherenceSearchboxWithLiveTranscriptionEnabled_:
+          {type: Boolean},
+      voiceSearchCoherenceRealboxAutoEndpointEnabled_: {type: Boolean},
+      voiceSearchCoherenceRealboxHelperTextEnabled_: {type: Boolean},
+      androidSpeechRecognition_: {type: Boolean},
+
+      voiceSearchTranscript_: {type: String},
+      voiceSearchReceivedSpeech_: {type: Boolean},
+      voiceSearchListening_: {type: Boolean},
+      voiceQueryLengthLimit_: {type: Number},
+      voiceAutoSubmitIdleTimeoutMs_: {type: Number},
+      voiceManualSubmitIdleTimeoutMs_: {type: Number},
+      searchboxCallbackRouter_: {type: Object},
 
       showBackgroundImage_: {
         reflect: true,
@@ -215,48 +242,35 @@ export class AppElement extends AppElementBase {
 
       // Used in cr-searchbox component via host-context.
       colorSourceIsBaseline: {type: Boolean},
-      logoColor_: {type: String},
+      logoColor_: {type: Object},
       singleColoredLogo_: {type: Boolean},
 
-      /**
-       * Whether the secondary side can be shown based on the feature state and
-       * the width available to the dropdown for the ntp searchbox.
-       */
-      realboxCanShowSecondarySide: {
-        type: Boolean,
-        reflect: true,
-      },
-
-      /**
-       * Whether the searchbox secondary side was at any point available to
-       * be shown.
-       */
-      realboxHadSecondarySide: {
-        type: Boolean,
-        reflect: true,
-        notify: true,
-      },
-
-      composeboxCloseByClickOutside_: {type: Boolean},
-      composeboxEnabled: {type: Boolean},
-      composeButtonEnabled: {type: Boolean},
-
-      browserPromoType_: {type: String},
-      browserPromoLimit_: {type: Number},
-      browserPromoCompletedLimit_: {type: Number},
-      showBrowserPromo_: {type: Boolean},
-
       realboxShown_: {type: Boolean},
+
+      /**
+       * Whether the composebox has been opened at least once.
+       */
+      wasComposeboxOpened_: {type: Boolean},
+
+      showLensUploadDialog_: {type: Boolean},
+
+      showComposebox_: {
+        type: Boolean,
+        reflect: true,
+      },
+
       logoEnabled_: {type: Boolean},
       oneGoogleBarEnabled_: {type: Boolean},
       shortcutsEnabled_: {type: Boolean},
-      middleSlotPromoEnabled_: {type: Boolean},
+      shortcutsReorderEnabled_: {type: Boolean},
       modulesEnabled_: {type: Boolean},
-      middleSlotPromoLoaded_: {type: Boolean},
-      modulesLoadedStatus_: {
-        type: Number,
-        reflect: true,
-      },
+
+      browserPromoType_: {type: String},
+      showBrowserPromo_: {type: Boolean},
+      caretAnimationsEnabled_: {type: Boolean},
+      usePecApi_: {type: Boolean},
+      smartTabSharingVisible_: {type: Boolean},
+      contextManagementInComposeboxEnabled_: {type: Boolean},
 
       modulesShownToUser: {
         type: Boolean,
@@ -268,33 +282,10 @@ export class AppElement extends AppElementBase {
 
       multiLineEnabled_: {type: Boolean},
 
-      ntpRealboxNextEnabled_: {
-        type: Boolean,
-        reflect: true,
-      },
-
       /**
-       * In order to avoid flicker, the promo and modules are hidden until both
-       * are loaded. If modules are disabled, the promo is shown as soon as it
-       * is loaded.
+       * Modules are hidden until loaded.
        */
-      promoAndModulesLoaded_: {type: Boolean},
-
-      realboxLayoutMode_: {
-        type: String,
-        reflect: true,
-      },
-
-      searchboxCyclingPlaceholders_: {
-        type: Boolean,
-      },
-
-      showComposebox_: {
-        type: Boolean,
-        reflect: true,
-      },
-
-      showLensUploadDialog_: {type: Boolean},
+      modulesLoaded_: {type: Boolean},
 
       /**
        * If true, renders additional elements that were not deemed crucial to
@@ -305,139 +296,210 @@ export class AppElement extends AppElementBase {
       scrolledToTop_: {type: Boolean},
 
       wallpaperSearchButtonAnimationEnabled_: {type: Boolean},
-
       wallpaperSearchButtonEnabled_: {type: Boolean},
-
       showWallpaperSearchButton_: {type: Boolean},
+      isActionChipsVisible_: {type: Boolean},
+      isFooterVisible_: {type: Boolean},
 
-      /**
-       * Whether the composebox has been opened at least once.
-       */
-      wasComposeboxOpened_: {type: Boolean},
+      ntpRealboxNextEnabled_: {
+        type: Boolean,
+        reflect: true,
+      },
+
+      searchboxCyclingPlaceholders_: {
+        type: Boolean,
+      },
 
       ntpNextFeaturesEnabled_: {type: Boolean},
-      maxTilesBeforeShowMore_: {type: Number},
-
+      maxTilesInCollapsedState_: {type: Number},
+      maxShortcutsInExpandedState_: {type: Number},
+      maxMostVisitedTilesInExpandedState_: {type: Number},
+      maxEnterpriseShortcuts_: {type: Number},
       containerFocused_: {type: Boolean},
+      composeboxFocused_: {type: Boolean},
+      pageContentHidden_: {
+        type: Boolean,
+        reflect: true,
+      },
+      composeboxOutsideClickEnabled_: {type: Boolean},
+
       /**
        * Whether the scrim is shown in Realbox Next.
        */
-      showScrim_: {type: Boolean, reflect: true},
+      showScrim_: {
+        type: Boolean,
+        reflect: true,
+      },
 
       contextMenuGlifAnimationState_: {type: String},
       undoToastCallback_: {type: Object},
-      undoToastMessage_: {type: Object},
+      undoToastMessage_: {type: String},
 
       /**
        * Whether to show the AIM threads rail when composebox is open.
        */
-      enableThreadsRail_: {type: Boolean},
-      reducedMotionPreferred_: {
+      enableThreadsRail_: {
         type: Boolean,
         reflect: true,
       },
+
+      rhsWidth_: {type: Number},
+
+      // =======================================================================
+      // Private properties
+      // =======================================================================
+
+      selectedCustomizeDialogPage_: {type: String},
+      modulesLoadedStatus_: {
+        type: Number,
+        reflect: true,
+      },
+
+      energyEffectEnabled_: {type: Boolean, reflect: true},
+      energyEffectAnimationEnabled_: {type: Boolean, reflect: true},
+      energyEffectVariant_: {type: String, reflect: true},
+      showCustomizeButton_: {type: Boolean},
     };
   }
 
-  protected accessor oneGoogleBarIframeOrigin_: string = OGB_IFRAME_ORIGIN;
+  accessor hasVoiceSearchError = false;
+  accessor realboxCanShowSecondarySide: boolean = false;
+  accessor composeButtonEnabled: boolean =
+      loadTimeData.getBoolean('searchboxShowComposeEntrypoint');
+  accessor composeboxEnabled: boolean =
+      loadTimeData.getBoolean('searchboxShowComposebox');
+
   protected accessor oneGoogleBarIframePath_: string|undefined;
   protected accessor oneGoogleBarLoaded_: boolean = false;
   protected accessor theme_: Theme|null = null;
   protected accessor showCustomize_: boolean = false;
   protected accessor showCustomizeChromeText_: boolean = false;
   protected accessor showWallpaperSearch_: boolean = false;
-  private accessor selectedCustomizeDialogPage_: string|null = null;
   protected accessor showVoiceSearchOverlay_: boolean = false;
+  protected accessor showVoiceSearchScrim_: boolean = false;
+  protected accessor voiceSearchCoherenceAnySearchboxExperimentEnabled_:
+      boolean = loadTimeData.getBoolean(
+                    'voiceSearchCoherenceAnySearchboxExperimentEnabled') ||
+      loadTimeData.getBoolean(
+          'voiceSearchCoherenceSearchboxWithLiveTranscriptionEnabled');
+  protected accessor voiceSearchCoherenceSearchboxWithLiveTranscriptionEnabled_:
+      boolean = loadTimeData.getBoolean(
+          'voiceSearchCoherenceSearchboxWithLiveTranscriptionEnabled');
+  protected accessor voiceSearchCoherenceRealboxAutoEndpointEnabled_: boolean =
+      loadTimeData.getBoolean('voiceSearchCoherenceRealboxAutoEndpointEnabled');
+  protected accessor voiceSearchCoherenceRealboxHelperTextEnabled_: boolean =
+      loadTimeData.getBoolean('voiceSearchCoherenceRealboxHelperTextEnabled');
+  // `true` only on Android, where voice search uses Android's speech recognizer
+  // (see new_tab_page_ui.cc).
+  protected accessor androidSpeechRecognition_: boolean =
+      loadTimeData.getBoolean('androidSpeechRecognition');
+
+  protected accessor voiceSearchTranscript_: string = '';
+  protected accessor voiceSearchReceivedSpeech_: boolean = false;
+  protected accessor voiceSearchListening_: boolean = false;
+  protected accessor voiceQueryLengthLimit_: number = VOICE_QUERY_LENGTH_LIMIT;
+  protected accessor voiceAutoSubmitIdleTimeoutMs_: number =
+      VOICE_AUTO_SUBMIT_IDLE_TIMEOUT_MS;
+  protected accessor voiceManualSubmitIdleTimeoutMs_: number =
+      VOICE_MANUAL_SUBMIT_IDLE_TIMEOUT_MS;
   protected accessor showBackgroundImage_: boolean = false;
   protected accessor backgroundImageAttribution1_: string = '';
   protected accessor backgroundImageAttribution2_: string = '';
   protected accessor backgroundImageAttributionUrl_: string = '';
   protected accessor colorSourceIsBaseline: boolean = false;
-  protected accessor logoColor_: SkColor|null = null;
+  private accessor logoColor_: SkColor|null = null;
   protected accessor singleColoredLogo_: boolean = false;
-  accessor realboxCanShowSecondarySide: boolean = false;
-  accessor realboxHadSecondarySide: boolean = false;
   protected accessor realboxShown_: boolean = false;
-  protected accessor wasComposeboxOpened_: boolean = false;
+  private accessor wasComposeboxOpened_: boolean = false;
   protected accessor showLensUploadDialog_: boolean = false;
   protected accessor showComposebox_: boolean = false;
-  protected caretAnimationsEnabled_: boolean =
+  protected accessor caretAnimationsEnabled_: boolean =
       loadTimeData.getBoolean('caretAnimationEnabled');
+  protected accessor usePecApi_: boolean =
+      loadTimeData.getBoolean('contextualMenuUsePecApi');
+  protected accessor smartTabSharingVisible_: boolean =
+      loadTimeData.getBoolean('composeboxSmartTabSharingVisible');
+  protected accessor contextManagementInComposeboxEnabled_: boolean =
+      loadTimeData.getBoolean('contextManagementInComposeboxEnabled');
   protected accessor logoEnabled_: boolean =
       loadTimeData.getBoolean('logoEnabled');
   protected accessor oneGoogleBarEnabled_: boolean =
       loadTimeData.getBoolean('oneGoogleBarEnabled');
   protected accessor shortcutsEnabled_: boolean =
       loadTimeData.getBoolean('shortcutsEnabled');
-  protected accessor middleSlotPromoEnabled_: boolean =
-      loadTimeData.getBoolean('middleSlotPromoEnabled');
+  protected accessor shortcutsReorderEnabled_: boolean =
+      loadTimeData.getBoolean('ntpShortcutsReorderEnabled');
   protected accessor modulesEnabled_: boolean =
       loadTimeData.getBoolean('modulesEnabled');
   protected accessor browserPromoType_: string =
       loadTimeData.getString('browserPromoType');
-  protected accessor browserPromoLimit_: number =
-      loadTimeData.getInteger('browserPromoLimit');
-  protected accessor browserPromoCompletedLimit_: number =
-      loadTimeData.getInteger('browserPromoCompletedLimit');
   protected accessor showBrowserPromo_: boolean = false;
-  private accessor middleSlotPromoLoaded_: boolean = false;
-  private accessor modulesLoadedStatus_: ModuleLoadStatus =
-      ModuleLoadStatus.MODULE_LOAD_IN_PROGRESS;
   protected accessor modulesShownToUser: boolean = false;
   protected accessor microsoftModuleEnabled_: boolean =
       loadTimeData.getBoolean('microsoftModuleEnabled');
   protected accessor microsoftAuthIframePath_: string = MSAL_IFRAME_ORIGIN;
   protected accessor multiLineEnabled_: boolean =
       loadTimeData.getBoolean('multiLineEnabled');
-  protected accessor promoAndModulesLoaded_: boolean = false;
+  protected accessor modulesLoaded_: boolean = false;
   protected accessor lazyRender_: boolean = false;
-  protected accessor scrolledToTop_: boolean =
-      document.documentElement.scrollTop <= 0;
+  protected accessor scrolledToTop_: boolean = true;
   protected accessor wallpaperSearchButtonAnimationEnabled_: boolean =
       loadTimeData.getBoolean('wallpaperSearchButtonAnimationEnabled');
-  protected accessor wallpaperSearchButtonEnabled_: boolean =
+  private accessor wallpaperSearchButtonEnabled_: boolean =
       loadTimeData.getBoolean('wallpaperSearchButtonEnabled');
   protected accessor showWallpaperSearchButton_: boolean = false;
-  accessor composeButtonEnabled: boolean =
-      loadTimeData.getBoolean('searchboxShowComposeEntrypoint');
-  protected accessor composeboxCloseByClickOutside_: boolean =
-      loadTimeData.getBoolean('composeboxCloseByClickOutside');
-  accessor composeboxEnabled: boolean =
-      loadTimeData.getBoolean('searchboxShowComposebox');
   protected accessor isActionChipsVisible_: boolean =
       loadTimeData.getBoolean('actionChipsEnabled');
   protected accessor isFooterVisible_: boolean = false;
   protected accessor ntpRealboxNextEnabled_: boolean =
       loadTimeData.getBoolean('ntpRealboxNextEnabled');
-  protected accessor realboxLayoutMode_: string =
-      loadTimeData.getString('realboxLayoutMode');
   protected accessor searchboxCyclingPlaceholders_: boolean =
       loadTimeData.getBoolean('searchboxCyclingPlaceholders');
   protected accessor ntpNextFeaturesEnabled_: boolean =
       loadTimeData.getBoolean('ntpNextFeaturesEnabled');
-  protected accessor maxTilesBeforeShowMore_: number =
-      loadTimeData.getInteger('maxTilesBeforeShowMore');
-  protected accessor containerFocused_: boolean = false;
+  protected accessor maxTilesInCollapsedState_: number =
+      loadTimeData.getInteger('maxTilesInCollapsedState');
+  protected accessor maxShortcutsInExpandedState_: number =
+      loadTimeData.getInteger('maxShortcutsInExpandedState');
+  protected accessor maxMostVisitedTilesInExpandedState_: number =
+      loadTimeData.getInteger('maxMostVisitedTilesInExpandedState');
+  protected accessor maxEnterpriseShortcuts_: number =
+      loadTimeData.getInteger('maxEnterpriseShortcuts');
+  private accessor containerFocused_: boolean = false;
+  protected accessor composeboxFocused_: boolean = false;
+  protected accessor pageContentHidden_: boolean = false;
+  protected accessor composeboxOutsideClickEnabled_: boolean =
+      loadTimeData.getBoolean('composeboxRealboxOutsideClick');
   protected accessor showScrim_: boolean = false;
-
+  private realboxContextMenuAnimationAllowed_: boolean = false;
   protected accessor contextMenuGlifAnimationState_: GlifAnimationState =
-      this.ntpNextFeaturesEnabled_ && this.isActionChipsVisible_ ?
-      GlifAnimationState.SPINNER_ONLY :
       GlifAnimationState.INELIGIBLE;
-  protected accessor undoToastCallback_: (() => void)|null = null;
+  private accessor undoToastCallback_: (() => void)|null = null;
   protected accessor undoToastMessage_: string|null = null;
-  protected ephemeralContextMenuDescriptionEnabled_: boolean =
-      loadTimeData.getBoolean('enableEphemeralContextMenuDescription') ?? false;
-  protected showContextMenuDescription_: boolean =
-      loadTimeData.getBoolean('composeboxShowContextMenuDescription');
   protected accessor enableThreadsRail_: boolean =
       loadTimeData.getBoolean('enableThreadsRail');
+  protected accessor energyEffectEnabled_: boolean =
+      loadTimeData.getBoolean('energyEffectEnabled');
+  protected accessor energyEffectAnimationEnabled_: boolean =
+      loadTimeData.getBoolean('energyEffectAnimationEnabled');
+  protected accessor energyEffectVariant_: string =
+      loadTimeData.getString('energyEffectVariant');
+  protected accessor showCustomizeButton_: boolean =
+      loadTimeData.getBoolean('showCustomizeButton');
+  private contextMenuAnimationLimitingEnabled_: boolean =
+      loadTimeData.getBoolean('contextMenuAnimationLimitingEnabled');
+  protected accessor searchboxCallbackRouter_: SearchboxPageCallbackRouter;
+  protected accessor rhsWidth_: number|null = null;
 
+  private voiceSearchActivatedByKeyboard_: boolean = false;
+  private accessor selectedCustomizeDialogPage_: string|null = null;
+  private accessor modulesLoadedStatus_: ModuleLoadStatus =
+      ModuleLoadStatus.MODULE_LOAD_IN_PROGRESS;
   private callbackRouter_: PageCallbackRouter;
-  private pageHandler_: PageHandlerRemote;
+  private pageHandler_: PageHandlerInterface;
   private customizeButtonsCallbackRouter_:
       CustomizeButtonsDocumentCallbackRouter;
-  private customizeButtonsHandler_: CustomizeButtonsHandlerRemote;
+  private customizeButtonsHandler_: CustomizeButtonsHandlerInterface;
   private backgroundManager_: BackgroundManager;
   private connectMicrosoftAuthToParentDocumentListenerId_: number|null = null;
   private setThemeListenerId_: number|null = null;
@@ -450,20 +512,20 @@ export class AppElement extends AppElementBase {
   private backgroundImageLoadStartEpoch_: number = 0;
   private backgroundImageLoadStart_: number = 0;
   private showWebstoreToastListenerId_: number|null = null;
-  private pendingComposeboxContextFiles_: ContextualUpload[] = [];
-  private pendingComposeboxText_: string = '';
-  private pendingComposeboxMode_: ToolMode = ToolMode.kUnspecified;
-  private pendingComposeboxModel_: ModelMode = ModelMode.kUnspecified;
   private pendingUndoToasts_: Array<{message: string, undo: () => void}> = [];
+  private rhsWrapperResizeObserver_: ResizeObserver|null = null;
 
   constructor() {
     performance.mark('app-creation-start');
     super();
-    this.callbackRouter_ = NewTabPageProxy.getInstance().callbackRouter;
-    this.pageHandler_ = NewTabPageProxy.getInstance().handler;
+    this.callbackRouter_ = newTabPageProxyFactory.getInstance().callbackRouter;
+    this.searchboxCallbackRouter_ =
+        SearchboxBrowserProxy.getInstance().callbackRouter;
+    this.pageHandler_ = newTabPageProxyFactory.getInstance().handler;
     this.customizeButtonsCallbackRouter_ =
-        CustomizeButtonsProxy.getInstance().callbackRouter;
-    this.customizeButtonsHandler_ = CustomizeButtonsProxy.getInstance().handler;
+        customizeButtonsProxyFactory.getInstance().callbackRouter;
+    this.customizeButtonsHandler_ =
+        customizeButtonsProxyFactory.getInstance().handler;
     this.backgroundManager_ = BackgroundManager.getInstance();
     this.shouldPrintPerformance_ =
         new URLSearchParams(location.search).has('print_perf');
@@ -481,8 +543,10 @@ export class AppElement extends AppElementBase {
     this.selectedCustomizeDialogPage_ =
         WindowProxy.getInstance().url.searchParams.get(CUSTOMIZE_URL_PARAM);
 
-    this.realboxCanShowSecondarySide =
-        realboxCanShowSecondarySideMediaQueryList.matches;
+    if (!this.enableThreadsRail_) {
+      this.realboxCanShowSecondarySide =
+          realboxCanShowSecondarySideMediaQueryList.matches;
+    }
 
     /**
      * Initialized with the start of the performance timeline in case the
@@ -504,23 +568,29 @@ export class AppElement extends AppElementBase {
         /*value=*/ Math.floor(window.innerWidth));
 
     ColorChangeUpdater.forDocument().start();
+
+    window.navigator.virtualKeyboard.overlaysContent = true;
   }
 
   override connectedCallback() {
     super.connectedCallback();
-    realboxCanShowSecondarySideMediaQueryList.addEventListener(
-        'change', this.onRealboxCanShowSecondarySideChanged_);
+    if (!this.enableThreadsRail_) {
+      realboxCanShowSecondarySideMediaQueryList.addEventListener(
+          'change', this.onRealboxCanShowSecondarySideChanged_);
+    } else if (this.hasUpdated) {
+      this.observeRhsWrapperWidth_();
+    }
 
     // Listen for chrome-untrusted://ntp-microsoft-auth iframe trying to
     // connect to the NTP.
     this.connectMicrosoftAuthToParentDocumentListenerId_ =
         this.callbackRouter_.connectToParentDocument.addListener(
-            (childDocumentRemote: MicrosoftAuthUntrustedDocumentRemote) => {
+            childDocumentRemote => {
               ParentTrustedDocumentProxy.setInstance(childDocumentRemote);
             });
 
     this.setThemeListenerId_ =
-        this.callbackRouter_.setTheme.addListener((theme: Theme) => {
+        this.callbackRouter_.setTheme.addListener(theme => {
           if (!this.theme_) {
             this.onThemeLoaded_(theme);
           }
@@ -529,13 +599,12 @@ export class AppElement extends AppElementBase {
         });
     this.setCustomizeChromeSidePanelVisibilityListener_ =
         this.customizeButtonsCallbackRouter_
-            .setCustomizeChromeSidePanelVisibility.addListener(
-                (visible: boolean) => {
-                  this.showCustomize_ = visible;
-                  if (!visible) {
-                    this.showWallpaperSearch_ = false;
-                  }
-                });
+            .setCustomizeChromeSidePanelVisibility.addListener(visible => {
+              this.showCustomize_ = visible;
+              if (!visible) {
+                this.showWallpaperSearch_ = false;
+              }
+            });
     this.showWebstoreToastListenerId_ =
         this.callbackRouter_.showWebstoreToast.addListener(() => {
           if (this.showCustomize_) {
@@ -548,7 +617,7 @@ export class AppElement extends AppElementBase {
         });
     this.setWallpaperSearchButtonVisibilityListener_ =
         this.callbackRouter_.setWallpaperSearchButtonVisibility.addListener(
-            (visible: boolean) => {
+            visible => {
               // Hides the wallpaper search button if the browser indicates that
               // it should be hidden.
               // Note: We don't resurface the button later even if the browser
@@ -561,13 +630,12 @@ export class AppElement extends AppElementBase {
 
     this.setActionChipsVisibilityListenerId_ =
         this.callbackRouter_.setActionChipsVisibility.addListener(
-            (isVisible: boolean) => this.isActionChipsVisible_ = isVisible);
+            isVisible => this.isActionChipsVisible_ = isVisible);
 
     this.footerVisibilityUpdatedListener_ =
-        this.callbackRouter_.footerVisibilityUpdated.addListener(
-            (visible: boolean) => {
-              this.isFooterVisible_ = visible;
-            });
+        this.callbackRouter_.footerVisibilityUpdated.addListener(visible => {
+          this.isFooterVisible_ = visible;
+        });
     this.pageHandler_.updateFooterVisibility();
 
     // Open Customize Chrome if there are Customize Chrome URL params.
@@ -582,16 +650,14 @@ export class AppElement extends AppElementBase {
       if (typeof data !== 'object') {
         return;
       }
-      if ('frameType' in data && data.frameType === 'one-google-bar') {
+      if ('frameType' in data && data.frameType === 'one-google-bar' &&
+          event.origin === OGB_IFRAME_ORIGIN) {
         this.handleOneGoogleBarMessage_(event);
       }
     });
     this.eventTracker_.add(window, 'keydown', this.onWindowKeydown_.bind(this));
     this.eventTracker_.add(
         window, 'click', this.onWindowClick_.bind(this), /*capture=*/ true);
-    this.eventTracker_.add(document, 'scroll', () => {
-      this.scrolledToTop_ = document.documentElement.scrollTop <= 0;
-    });
     this.eventTracker_.add(
         WindowProxy.getInstance().matchMedia('(prefers-color-scheme: dark)'),
         'change', (e: MediaQueryListEvent) => {
@@ -623,12 +689,15 @@ export class AppElement extends AppElementBase {
       recordBoolean('NewTabPage.ComposeEntrypoint.Shown', true);
       this.pageHandler_.incrementComposeButtonShownCount();
     }
+
+    this.initializeContextMenuAnimationState_();
   }
 
   override disconnectedCallback() {
     super.disconnectedCallback();
     realboxCanShowSecondarySideMediaQueryList.removeEventListener(
         'change', this.onRealboxCanShowSecondarySideChanged_);
+    this.rhsWrapperResizeObserver_?.disconnect();
 
     this.callbackRouter_.removeListener(
         this.connectMicrosoftAuthToParentDocumentListenerId_!);
@@ -666,8 +735,8 @@ export class AppElement extends AppElementBase {
     // theme_, showLensUploadDialog_
     this.realboxShown_ = this.computeRealboxShown_();
 
-    // middleSlotPromoLoaded_, modulesLoadedStatus_
-    this.promoAndModulesLoaded_ = this.computePromoAndModulesLoaded_();
+    // modulesLoadedStatus_
+    this.modulesLoaded_ = this.computeModulesLoaded_();
 
     // wallpaperSearchButtonEnabled_, showBackgroundImage_, backgroundColor_
     this.showWallpaperSearchButton_ = this.computeShowWallpaperSearchButton_();
@@ -684,10 +753,33 @@ export class AppElement extends AppElementBase {
       this.recordBrowserPromoMetrics_();
     }
 
+    if (changedPrivateProperties.has('showVoiceSearchOverlay_')) {
+      this.showVoiceSearchScrim_ =
+          this.voiceSearchCoherenceAnySearchboxExperimentEnabled_ &&
+          this.showVoiceSearchOverlay_;
+    }
+
+    if (this.composeboxOutsideClickEnabled_ &&
+        changedPrivateProperties.has('showComposebox_') &&
+        !this.showComposebox_) {
+      this.composeboxFocused_ = false;
+    }
+
+    if (changedPrivateProperties.has(
+            this.composeboxOutsideClickEnabled_ ? 'composeboxFocused_' :
+                                                  'showComposebox_')) {
+      this.pageContentHidden_ = !this.ntpRealboxNextEnabled_ &&
+          (this.composeboxOutsideClickEnabled_ ? this.composeboxFocused_ :
+                                                 this.showComposebox_);
+    }
+
     if (this.ntpRealboxNextEnabled_ && [
-          'showComposebox_',
+          this.composeboxOutsideClickEnabled_ ? 'composeboxFocused_' :
+                                                'showComposebox_',
           'showLensUploadDialog_',
           'containerFocused_',
+          'showVoiceSearchScrim_',
+          'showVoiceSearchOverlay_',
         ].some((prop) => changedPrivateProperties.has(prop))) {
       /**
        * The current requirement is that the scrim should be shown when the
@@ -709,17 +801,28 @@ export class AppElement extends AppElementBase {
        *   4. The scrim is kept since showComposebox_ is still true.
        *   5. The onclick handler of the scrim runs and sets showComposebox_ to
        *      false, and everything works as desired.
+       *
+       * With composeboxOutsideClickEnabled_ enabled, composeboxFocused_
+       * replaces showComposebox_ in this sequence and is cleared by the scrim
+       * click.
        */
-      this.showScrim_ = this.showComposebox_ || this.showLensUploadDialog_ ||
-          this.containerFocused_;
+      this.showScrim_ =
+          (this.composeboxOutsideClickEnabled_ ? this.composeboxFocused_ :
+                                                 this.showComposebox_) ||
+          this.showLensUploadDialog_ || this.containerFocused_ ||
+          this.showVoiceSearchScrim_;
     }
   }
 
   override firstUpdated() {
     this.pageHandler_.onAppRendered(WindowProxy.getInstance().now());
     // Let the browser breathe and then render remaining elements.
-    WindowProxy.getInstance().waitForLazyRender().then(() => {
-      ensureLazyLoaded();
+    WindowProxy.getInstance().waitForLazyRender().then(async () => {
+      // Wait for lazy_load.js to execute so that custom elements inside
+      // `this.lazyRender_` (<ntp-customize-buttons>, <ntp-action-chips>,
+      // <cr-most-visited>, <ntp-modules>, etc.) are registered and upgrade
+      // synchronously when inserted into the DOM.
+      await WindowProxy.getInstance().ensureLazyLoaded();
       this.lazyRender_ = true;
     });
     this.printPerformance_();
@@ -729,10 +832,15 @@ export class AppElement extends AppElementBase {
       this.recordBrowserPromoMetrics_();
     }
 
-    if (this.ntpRealboxNextEnabled_ && this.realboxLayoutMode_ !== '') {
+    if (this.ntpRealboxNextEnabled_) {
       this.registerHelpBubble(
-          CONTEXTUAL_ENTRYPOINT_ELEMENT_ID, ['#searchbox', '#context'],
+          CONTEXTUAL_ENTRYPOINT_ELEMENT_ID,
+          ['#searchbox', '#context', '#entrypointButton', '#entrypoint'],
           {fixed: true});
+    }
+
+    if (this.enableThreadsRail_) {
+      this.observeRhsWrapperWidth_();
     }
   }
 
@@ -763,16 +871,14 @@ export class AppElement extends AppElementBase {
       this.onShowBackgroundImageChange_();
     }
 
-    if (changedPrivateProperties.has('promoAndModulesLoaded_')) {
-      this.onPromoAndModulesLoadedChange_();
+    if (changedPrivateProperties.has('modulesLoaded_')) {
+      this.onModulesLoadedChange_();
     }
 
-    if (changedPrivateProperties.has('showComposebox_') &&
-        this.showComposebox_) {
-      const composeboxDialog =
-          this.shadowRoot.querySelector<HTMLDialogElement>('#composeboxDialog');
-      assert(composeboxDialog);
-      composeboxDialog.showModal();
+    if (changedPrivateProperties.has(
+            this.composeboxOutsideClickEnabled_ ? 'composeboxFocused_' :
+                                                  'showComposebox_')) {
+      this.onShowComposeboxChange_();
     }
 
     if (changedPrivateProperties.has('oneGoogleBarLoaded_') ||
@@ -781,10 +887,42 @@ export class AppElement extends AppElementBase {
       this.updateOneGoogleBarAppearance_();
     }
 
-    if (changedPrivateProperties.has('showComposebox_') &&
-        this.showComposebox_ && this.enableThreadsRail_) {
-      recordBoolean('NewTabPage.ThreadsRail.Shown', true);
+    if (changedPrivateProperties.has('showVoiceSearchOverlay_') &&
+        this.voiceSearchCoherenceAnySearchboxExperimentEnabled_) {
+      if (this.showVoiceSearchOverlay_) {
+        this.voiceSearchListening_ = true;
+        this.voiceSearchReceivedSpeech_ = false;
+        this.voiceSearchTranscript_ = '';
+
+        const dialog = this.shadowRoot.querySelector<HTMLDialogElement>(
+            '#voiceSearchDialog');
+        assert(dialog);
+        dialog.showModal();
+        dialog.focus();
+
+        const voiceSearch =
+            this.shadowRoot.querySelector<ComposeboxVoiceSearchElement>(
+                '#voiceSearch');
+        assert(voiceSearch);
+        voiceSearch.activatedByKeyboard = this.voiceSearchActivatedByKeyboard_;
+        voiceSearch.start();
+      }
     }
+  }
+
+  // For voice coherence: when error event is fired, this will run.
+  onVoiceSearchError() {
+    if (!this.showVoiceSearchOverlay_) {
+      return;
+    }
+    this.hasVoiceSearchError = true;
+  }
+
+  protected onVoiceSearchRestart_() {
+    this.hasVoiceSearchError = false;
+    this.voiceSearchListening_ = true;
+    this.voiceSearchReceivedSpeech_ = false;
+    this.voiceSearchTranscript_ = '';
   }
 
   // Called to update the OGB of relevant NTP state changes.
@@ -825,16 +963,29 @@ export class AppElement extends AppElementBase {
         !this.showComposebox_;
   }
 
-  private computePromoAndModulesLoaded_(): boolean {
-    return (!loadTimeData.getBoolean('middleSlotPromoEnabled') ||
-            this.middleSlotPromoLoaded_) &&
-        (!loadTimeData.getBoolean('modulesEnabled') ||
-         this.modulesLoadedStatus_ === ModuleLoadStatus.MODULE_LOAD_COMPLETE);
+  private computeModulesLoaded_(): boolean {
+    return !loadTimeData.getBoolean('modulesEnabled') ||
+        this.modulesLoadedStatus_ === ModuleLoadStatus.MODULE_LOAD_COMPLETE;
   }
 
   private onRealboxCanShowSecondarySideChanged_ = (e: MediaQueryListEvent) => {
     this.realboxCanShowSecondarySide = e.matches;
   };
+
+  private observeRhsWrapperWidth_() {
+    if (!this.rhsWrapperResizeObserver_) {
+      this.rhsWrapperResizeObserver_ = new ResizeObserver(() => {
+        this.rhsWidth_ = this.$.rhsWrapper.clientWidth;
+        this.realboxCanShowSecondarySide =
+            this.rhsWidth_ >= REALBOX_SECONDARY_SIDE_MIN_WIDTH_PX;
+      });
+    }
+    this.rhsWrapperResizeObserver_.observe(this.$.rhsWrapper);
+  }
+
+  protected onRhsContentScroll_() {
+    this.scrolledToTop_ = this.$.rhsContent.scrollTop <= 0;
+  }
 
   private onLazyRendered_() {
     // Integration tests use this attribute to determine when lazy load has
@@ -849,7 +1000,7 @@ export class AppElement extends AppElementBase {
   }
 
   private maybeRegisterCustomizeButtonHelpBubble_(): boolean {
-    if (!this.isFooterVisible_) {
+    if (this.showCustomizeButton_ && !this.isFooterVisible_) {
       this.registerHelpBubble(
           CUSTOMIZE_CHROME_BUTTON_ELEMENT_ID,
           ['ntp-customize-buttons', '#customizeButton'], {fixed: true});
@@ -858,101 +1009,182 @@ export class AppElement extends AppElementBase {
     return false;
   }
 
-  protected onComposeboxInitialized_(e: CustomEvent<{
-    initializeComposeboxState:
-        (text: string, files: ContextualUpload[], mode: ToolMode,
-         model: number) => void,
-  }>) {
-    e.detail.initializeComposeboxState(
-        this.pendingComposeboxText_, this.pendingComposeboxContextFiles_,
-        this.pendingComposeboxMode_, this.pendingComposeboxModel_);
-    this.pendingComposeboxContextFiles_ = [];
-    this.pendingComposeboxText_ = '';
-    this.pendingComposeboxMode_ = ToolMode.kUnspecified;
-    this.pendingComposeboxModel_ = ModelMode.kUnspecified;
-  }
-
-  protected onActionChipClick_(e: CustomEvent<OpenComposeboxEventDetail>) {
-    this.onOpenComposebox_(e);
-  }
-
-  protected onOpenComposebox_(e: CustomEvent<OpenComposeboxEventDetail>) {
-    if (e.detail.searchboxText) {
-      this.pendingComposeboxText_ = e.detail.searchboxText;
+  protected onActionChipClick_(e: CustomEvent<ActionChipClickDetail>) {
+    if (!this.composeboxEnabled) {
+      // Enforce Composebox availability at the receiver even if an event
+      // bypasses the Action Chips render gate.
+      return;
     }
-    if (e.detail.contextFiles && e.detail.contextFiles.length > 0) {
-      this.pendingComposeboxContextFiles_ = e.detail.contextFiles;
+    const detail = e.detail;
+    if (this.isUnsupportedSearchboxSurface_(detail.fuseboxAction)) {
+      return;
     }
-    this.pendingComposeboxMode_ = e.detail.mode;
-    this.pendingComposeboxModel_ = e.detail.model;
-    this.toggleComposebox_();
+    this.pageHandler_.onContextualSearchIPHEngaged();
+    if (this.hasRealboxOverride(detail.fuseboxAction)) {
+      this.$.searchbox.handleFuseboxAction(detail.fuseboxAction);
+      return;
+    }
+    this.openComposeboxForActionChip_(detail);
   }
 
-  protected toggleComposebox_() {
-    this.showComposebox_ = !this.showComposebox_;
+  // The Composebox is the only searchbox surface supported for action chip
+  // clicks; an explicit request for a different surface is a no-op. An action
+  // with the override missing keeps the compatible open-Composebox behavior.
+  private isUnsupportedSearchboxSurface_(action?: FuseboxAction): boolean {
+    if (!action || action.searchboxOverride === null) {
+      return false;
+    }
+    return action.searchboxOverride === SearchboxOverride.kUnspecified;
+  }
+
+  protected onOpenComposebox_(e: CustomEvent<ComposeboxState|null>) {
+    this.openComposebox_(e.detail);
+  }
+
+  private async openComposeboxForActionChip_(detail: ActionChipClickDetail) {
+    await this.ensureComposeboxOpen_();
+    const composebox =
+        this.shadowRoot?.querySelector<NtpComposeboxElement>('#composebox');
+    if (composebox) {
+      await composebox.handleFuseboxAction(detail);
+    }
+  }
+
+  protected onContextMenuEntrypointClick_() {
+    this.pageHandler_.onContextualSearchIPHEngaged();
+  }
+
+  protected async openComposebox_(state: ComposeboxState|null = null) {
+    const nextState: ComposeboxState = state ?? {
+      text: '',
+      files: [],
+      mode: ToolMode.kUnspecified,
+      model: ModelMode.kUnspecified,
+      // <if expr="not is_android">
+      smartTabSharingActive: false,
+      // </if>
+    };
+    await this.ensureComposeboxOpen_();
+    const composebox =
+        this.shadowRoot?.querySelector<NtpComposeboxElement>('#composebox');
+    if (composebox) {
+      composebox.state = nextState;
+    }
+  }
+
+  private async ensureComposeboxOpen_() {
+    // <ntp-composebox> may be defined in lazy_load.js, which may not have been
+    // loaded yet if the composebox is opened right after the NTP loads.
+    await WindowProxy.getInstance().ensureLazyLoaded();
+    if (!this.showComposebox_) {
+      this.showComposebox_ = true;
+      if (this.composeboxOutsideClickEnabled_) {
+        this.composeboxFocused_ = true;
+      }
+    } else {
+      this.shadowRoot.querySelector<NtpComposeboxElement>('#composebox')
+          ?.focusInput();
+    }
     if (!this.wasComposeboxOpened_) {
-      recordLoadDuration(
+      recordDuration(
           'NewTabPage.Composebox.FromNTPLoadToSessionStart',
           WindowProxy.getInstance().now());
       this.wasComposeboxOpened_ = true;
     }
+    // Wait for `<ntp-composebox>` to render in the DOM after setting
+    // `showComposebox_ = true` before callers query `#composebox`.
+    await this.updateComplete;
+  }
+
+  protected closeComposebox_() {
+    this.showComposebox_ = false;
   }
 
   protected onScrimClick_() {
-    if (this.showComposebox_ && this.composeboxCloseByClickOutside_) {
-      this.onComposeboxClickOutside_();
+    if (this.showComposebox_) {
+      this.onComposeboxOutsideClick_();
     }
     if (this.showLensUploadDialog_) {
       this.onCloseLensSearch_();
     }
+    if (this.showVoiceSearchOverlay_) {
+      const dialog = this.shadowRoot.querySelector<HTMLDialogElement>(
+          '#voiceSearchDialog');
+      if (dialog && dialog.open) {
+        dialog.close();
+      }
+    }
     this.containerFocused_ = false;
   }
 
-  protected onComposeboxClickOutside_() {
-    const composebox =
-        this.shadowRoot.querySelector<ComposeboxElement>('#composebox');
-    assert(composebox);
-    const closeComposebox = new CustomEvent('closeComposebox', {
-      detail: {composeboxText: composebox.getText()},
-      bubbles: true,
-      cancelable: true,
-    });
-
-    this.onCloseComposebox_(closeComposebox);
+  protected onComposeboxOutsideClick_() {
+    if (this.composeboxOutsideClickEnabled_) {
+      this.composeboxFocused_ = false;
+    } else {
+      const composebox =
+          this.shadowRoot.querySelector<NtpComposeboxElement>('#composebox');
+      assert(composebox);
+      composebox.closeComposebox();
+    }
   }
 
-  protected onCloseComposebox_(e: CustomEvent<{composeboxText?: string}>) {
-    const composeboxDialog =
-        this.shadowRoot.querySelector<HTMLDialogElement>('#composeboxDialog');
-    assert(composeboxDialog);
-    composeboxDialog.close();
+  protected onComposeboxContextMenuOpened_() {
+    this.$.searchbox.closeContextMenu();
+  }
 
+  protected onCloseComposebox_(
+      e: CustomEvent<{composeboxText?: string, afterSubmit?: boolean}>) {
+    if (!this.showComposebox_) {
+      return;
+    }
+    this.$.searchbox.closeContextMenu();
     const composeboxText = e.detail.composeboxText;
+
+    if (!e.detail.afterSubmit) {
+      // Composebox initiates the backend reset on close via ComposeboxProxy;
+      // this only updates the searchbox's local UI state.
+      this.$.searchbox.resetSmartTabSharing();
+    }
 
     if (composeboxText && composeboxText.trim()) {
       this.$.searchbox.setInputText(composeboxText);
     }
     const composebox =
-        this.shadowRoot.querySelector<ComposeboxElement>('#composebox');
+        this.shadowRoot.querySelector<NtpComposeboxElement>('#composebox');
     assert(composebox);
-    composebox.setText('');
-    composebox.resetModes();
+    composebox.input = '';
     if (this.ntpRealboxNextEnabled_) {
       composebox.closeDropdown();
     }
-    this.toggleComposebox_();
+    this.closeComposebox_();
     this.logoColor_ = this.computeLogoColor_();
     this.singleColoredLogo_ = this.computeSingleColoredLogo_();
     this.updateOneGoogleBarAppearance_();
   }
 
   protected onOpenVoiceSearch_() {
+    this.openVoiceSearch_(/*activatedByKeyboard=*/ false);
+    // When the experiment is enabled, voice search metrics are logged directly
+    // by the shared component instead of NTP to prevent duplicate emissions.
+    if (!this.voiceSearchCoherenceAnySearchboxExperimentEnabled_) {
+      recordVoiceAction(VoiceAction.ACTIVATE);
+    }
+  }
+
+  private async openVoiceSearch_(activatedByKeyboard: boolean) {
+    // <ntp-voice-search-overlay> and <cr-composebox-voice-search> may be
+    // defined in lazy_load.js, which may not have been loaded yet if voice
+    // search is opened right after the NTP loads.
+    await WindowProxy.getInstance().ensureLazyLoaded();
+    this.voiceSearchActivatedByKeyboard_ = activatedByKeyboard;
     this.showVoiceSearchOverlay_ = true;
-    recordVoiceAction(VoiceAction.ACTIVATE);
   }
 
   protected onComposeVoiceSearchAction_(
       e: CustomEvent<{value: ComposeVoiceSearchAction}>) {
+    if (this.voiceSearchCoherenceAnySearchboxExperimentEnabled_) {
+      return;
+    }
     switch (e.detail.value) {
       case ComposeVoiceSearchAction.ACTIVATE:
         recordVoiceAction(VoiceAction.ACTIVATE);
@@ -965,19 +1197,15 @@ export class AppElement extends AppElementBase {
     }
   }
 
-  protected onOpenLensSearch_() {
+  protected async onOpenLensSearch_() {
+    // <ntp-lens-upload-dialog> is defined in lazy_load.js, which may not have
+    // been loaded yet if Lens search is opened right after the NTP loads.
+    await WindowProxy.getInstance().ensureLazyLoaded();
     this.showLensUploadDialog_ = true;
   }
 
   protected onCloseLensSearch_() {
     this.showLensUploadDialog_ = false;
-  }
-
-  protected onContextMenuEntrypointClick_() {
-    if (this.ephemeralContextMenuDescriptionEnabled_ &&
-        this.showContextMenuDescription_) {
-      this.pageHandler_.recordContextMenuClick();
-    }
   }
 
   protected onCustomizeClick_() {
@@ -1027,22 +1255,135 @@ export class AppElement extends AppElementBase {
     }
   }
 
-  protected onVoiceSearchOverlayClose_() {
+  onVoiceSearchOverlayClose() {
+    const dialog =
+        this.shadowRoot.querySelector<HTMLDialogElement>('#voiceSearchDialog');
+    if (dialog && dialog.open) {
+      return;
+    }
     this.showVoiceSearchOverlay_ = false;
+    this.hasVoiceSearchError = false;
+    this.voiceSearchListening_ = false;
   }
 
+  protected onVoicePermissionChanged_(
+      e: CustomEvent<VoicePermissionPromptState>) {
+    e.preventDefault();
+    if (e.detail.isOpened) {
+      this.voiceSearchListening_ = false;
+    } else {
+      this.voiceSearchListening_ =
+          this.showVoiceSearchOverlay_ && !this.hasVoiceSearchError;
+    }
+
+    const audioAnimation =
+        this.shadowRoot.querySelector<SearchAnimatedGlowElement>(
+            '#voiceSearchGlow');
+    if (audioAnimation) {
+      if (e.detail.isOpened) {  // Permission prompt opened.
+        audioAnimation.classList.add(PERMISSION_PROMPT_CSS_CLASS);
+      } else {  // Permission prompt closed.
+        audioAnimation.classList.remove(PERMISSION_PROMPT_CSS_CLASS);
+      }
+    }
+
+    const voiceSearchElement =
+        this.shadowRoot.querySelector<ComposeboxVoiceSearchElement>(
+            '#voiceSearch');
+    if (voiceSearchElement) {
+      if (e.detail.isOpened) {  // Permission prompt opened.
+        voiceSearchElement.classList.add(PERMISSION_PROMPT_CSS_CLASS);
+      } else {  // Permission prompt closed.
+        voiceSearchElement.classList.remove(PERMISSION_PROMPT_CSS_CLASS);
+      }
+    }
+  }
+
+  protected onVoiceSearchCancel_() {
+    const dialog =
+        this.shadowRoot.querySelector<HTMLDialogElement>('#voiceSearchDialog');
+    if (dialog) {
+      dialog.close();
+    }
+    this.onVoiceSearchOverlayClose();
+  }
+
+  protected onVoiceSearchTranscriptUpdate_(e: CustomEvent<string>) {
+    this.voiceSearchTranscript_ = e.detail;
+  }
+
+  protected onVoiceSearchSpeechReceived_() {
+    this.voiceSearchReceivedSpeech_ = true;
+  }
+
+  protected showVoiceSearchGlow_(): boolean {
+    if (this.hasVoiceSearchError) {
+      return false;
+    }
+    // Audio wave is rendered for all 4 Realbox experiment arms (which have
+    // helper text enabled) and the legacy 'No Live Transcription' arm.
+    return !this.voiceSearchCoherenceSearchboxWithLiveTranscriptionEnabled_ ||
+        this.voiceSearchCoherenceRealboxHelperTextEnabled_;
+  }
+
+  protected onVoiceSearchDialogClick_(e: MouseEvent) {
+    const dialog = e.currentTarget as HTMLDialogElement;
+    if (e.target === dialog) {
+      dialog.close();
+    }
+  }
+
+  protected onVoiceSearchFinalResult_(e: CustomEvent<string>) {
+    // Receiving a final result also closes the voice search dialog.
+    const dialog =
+        this.shadowRoot.querySelector<HTMLDialogElement>('#voiceSearchDialog');
+    if (dialog) {
+      dialog.close();
+    }
+    this.onVoiceSearchOverlayClose();
+
+    const searchParams = new URLSearchParams();
+    searchParams.append('q', e.detail);
+    searchParams.append('gs_ivs', '1');
+    searchParams.append('sourceid', 'chrome');
+    const queryUrl =
+        new URL('/search', loadTimeData.getString('googleBaseUrl'));
+    queryUrl.search = searchParams.toString();
+    WindowProxy.getInstance().navigate(queryUrl.href);
+  }
+
+  protected onVoiceSearchRecordingStopped_(e: CustomEvent<string>) {
+    const query = e.detail;
+    const dialog = this.shadowRoot.querySelector<HTMLDialogElement>(
+        '#voiceSearchDialog');
+    if (dialog) {
+      dialog.close();
+    }
+    this.onVoiceSearchOverlayClose();
+
+    if (query && query.trim().length > 0) {
+      this.$.searchbox.setInputText(query);
+      this.$.searchbox.focusInput();
+      this.$.searchbox.queryAutocomplete(query, false, false);
+    }
+  }
   /**
    * Handles <CTRL> + <SHIFT> + <.> (also <CMD> + <SHIFT> + <.> on mac) to open
    * voice search.
    */
   private onWindowKeydown_(e: KeyboardEvent) {
+    if (!this.isConnected) {
+      return;
+    }
     let ctrlKeyPressed = e.ctrlKey;
     // <if expr="is_macosx">
     ctrlKeyPressed = ctrlKeyPressed || e.metaKey;
     // </if>
-    if (e.key === 'Escape' && this.showComposebox_) {
+    if (e.key === 'Escape' &&
+        (this.composeboxOutsideClickEnabled_ ? this.composeboxFocused_ :
+                                               this.showComposebox_)) {
       const composebox =
-          this.shadowRoot.querySelector<ComposeboxElement>('#composebox');
+          this.shadowRoot.querySelector<NtpComposeboxElement>('#composebox');
       if (composebox) {
         composebox.handleEscapeKeyLogic();
         e.preventDefault();
@@ -1050,8 +1391,10 @@ export class AppElement extends AppElementBase {
       }
     }
     if (ctrlKeyPressed && e.code === 'Period' && e.shiftKey) {
-      this.showVoiceSearchOverlay_ = true;
-      recordVoiceAction(VoiceAction.ACTIVATE_KEYBOARD);
+      this.openVoiceSearch_(/*activatedByKeyboard=*/ true);
+      if (!this.voiceSearchCoherenceAnySearchboxExperimentEnabled_) {
+        recordVoiceAction(VoiceAction.ACTIVATE_KEYBOARD);
+      }
     }
   }
 
@@ -1096,10 +1439,10 @@ export class AppElement extends AppElementBase {
     }
   }
 
-  private onPromoAndModulesLoadedChange_() {
-    if (this.promoAndModulesLoaded_ &&
+  private onModulesLoadedChange_() {
+    if (this.modulesLoaded_ &&
         loadTimeData.getBoolean('modulesEnabled')) {
-      recordLoadDuration(
+      recordDuration(
           'NewTabPage.Modules.ShownTime', WindowProxy.getInstance().now());
     }
   }
@@ -1165,13 +1508,15 @@ export class AppElement extends AppElementBase {
         messageData.commandId :
         Command.kUnknownCommand;
 
-    BrowserCommandProxy.getInstance().handler.canExecuteCommand(commandId).then(
-        ({canExecute}) => {
+    browserCommandProxyFactory.getInstance()
+        .handler.canExecuteCommand(commandId)
+        .then(({canExecute}) => {
           const response = {
             messageType: messageData.messageType,
             [messageData.commandId]: canExecute,
           };
-          commandSource.postMessage(response, commandOrigin);
+          WindowProxy.getInstance().postMessage(
+              commandSource, response, commandOrigin);
         });
   }
 
@@ -1193,10 +1538,11 @@ export class AppElement extends AppElementBase {
         commandData.commandId :
         Command.kUnknownCommand;
 
-    BrowserCommandProxy.getInstance()
+    browserCommandProxyFactory.getInstance()
         .handler.executeCommand(commandId, commandData.clickInfo)
         .then(({commandExecuted}) => {
-          commandSource.postMessage(commandExecuted, commandOrigin);
+          WindowProxy.getInstance().postMessage(
+              commandSource, commandExecuted, commandOrigin);
         });
   }
 
@@ -1241,10 +1587,6 @@ export class AppElement extends AppElementBase {
     }
   }
 
-  protected onNtpMiddleSlotPromoLoaded_() {
-    this.middleSlotPromoLoaded_ = true;
-  }
-
   protected onModulesLoaded_(e: CustomEvent<number|null>) {
     this.modulesLoadedStatus_ = e.detail ?
         ModuleLoadStatus.MODULE_LOAD_COMPLETE :
@@ -1272,7 +1614,6 @@ export class AppElement extends AppElementBase {
         recordShowBrowserPromosResult(ShowNtpPromosResult.kNotShownNoPromos);
         break;
       case 'simple':
-      case 'setuplist':
         recordShowBrowserPromosResult(ShowNtpPromosResult.kShown);
         break;
       default:
@@ -1355,7 +1696,18 @@ export class AppElement extends AppElementBase {
   }
 
   private onWindowClick_(e: Event) {
-    if (e.composedPath() && e.composedPath()[0] === $$(this, '#content')) {
+    if (this.ntpRealboxNextEnabled_) {
+      const searchbox = this.shadowRoot.querySelector('ntp-searchbox');
+      const isClickOnBubble = e.composedPath().some(
+          el => (el as HTMLElement)?.tagName === 'HELP-BUBBLE');
+      const isClickOnSearchbox =
+          searchbox && e.composedPath().includes(searchbox);
+      if (!isClickOnBubble && isClickOnSearchbox) {
+        this.hideHelpBubble(CONTEXTUAL_ENTRYPOINT_ELEMENT_ID);
+      }
+    }
+
+    if (e.composedPath()[0] === $$(this, '#rhsContent')) {
       recordClick(NtpElement.BACKGROUND);
       return;
     }
@@ -1364,7 +1716,7 @@ export class AppElement extends AppElementBase {
         case $$(this, 'ntp-logo'):
           recordClick(NtpElement.LOGO);
           return;
-        case $$(this, 'cr-searchbox'):
+        case $$(this, 'ntp-searchbox'):
           recordClick(NtpElement.REALBOX);
           return;
         case $$(this, 'ntp-action-chips'):
@@ -1373,13 +1725,10 @@ export class AppElement extends AppElementBase {
         case $$(this, 'cr-most-visited'):
           recordClick(NtpElement.MOST_VISITED);
           return;
-        case $$(this, 'ntp-middle-slot-promo'):
-          recordClick(NtpElement.MIDDLE_SLOT_PROMO);
-          return;
         case $$(this, '#modules'):
           recordClick(NtpElement.MODULE);
           return;
-        case $$(this, '#threadsRail'):
+        case $$(this, 'cr-left-hand-side'):
           recordClick(NtpElement.THREADS_RAIL);
           return;
         default:
@@ -1420,14 +1769,15 @@ export class AppElement extends AppElementBase {
     return !!this.theme_?.backgroundImage?.attributionUrl;
   }
 
-  protected onRealboxHadSecondarySideChanged_(
-      e: CustomEvent<{value: boolean}>) {
-    this.realboxHadSecondarySide = e.detail.value;
-  }
-
-  protected onSearchboxContainerFocusin_() {
-    if (this.ntpRealboxNextEnabled_) {
+  protected onSearchboxContainerFocusin_(e: FocusEvent) {
+    const isHelpBubble = e.composedPath().some(
+        el => (el as HTMLElement)?.tagName === 'HELP-BUBBLE');
+    if (this.ntpRealboxNextEnabled_ && !isHelpBubble) {
       this.containerFocused_ = true;
+    }
+    if (this.composeboxOutsideClickEnabled_ && this.showComposebox_ &&
+        !isHelpBubble) {
+      this.composeboxFocused_ = true;
     }
   }
 
@@ -1443,8 +1793,45 @@ export class AppElement extends AppElementBase {
     this.modulesShownToUser = e.detail.value;
   }
 
+  private async initializeContextMenuAnimationState_() {
+    if (this.ntpRealboxNextEnabled_) {
+      let canShow = true;
+      if (this.contextMenuAnimationLimitingEnabled_) {
+        const {canShow: allowed} =
+            await this.pageHandler_.canShowRealboxContextMenuAnimation();
+        canShow = allowed;
+      }
+      this.realboxContextMenuAnimationAllowed_ = canShow;
+      if (canShow) {
+        if (this.energyEffectAnimationEnabled_) {
+          this.contextMenuGlifAnimationState_ = GlifAnimationState.STARTED;
+          this.pageHandler_.recordRealboxContextMenuAnimationImpression(true);
+        } else {
+          const isSpinnerEligible =
+              this.ntpNextFeaturesEnabled_ && this.isActionChipsVisible_;
+          this.contextMenuGlifAnimationState_ = isSpinnerEligible ?
+              GlifAnimationState.SPINNER_ONLY :
+              GlifAnimationState.INELIGIBLE;
+        }
+      } else {
+        this.contextMenuGlifAnimationState_ = GlifAnimationState.INELIGIBLE;
+        this.pageHandler_.recordRealboxContextMenuAnimationImpression(false);
+      }
+    } else {
+      this.realboxContextMenuAnimationAllowed_ = false;
+      this.contextMenuGlifAnimationState_ = GlifAnimationState.INELIGIBLE;
+    }
+  }
+
   protected onActionChipsRetrievalStateChanged_(
       e: CustomEvent<{state: ActionChipsRetrievalState}>) {
+    if (!this.realboxContextMenuAnimationAllowed_) {
+      this.contextMenuGlifAnimationState_ = GlifAnimationState.INELIGIBLE;
+      return;
+    }
+    if (this.energyEffectAnimationEnabled_) {
+      return;
+    }
     const state = e.detail.state;
     // Mapping of ActionChipsRetrievalState => GlifAnimationState:
     // REQUESTED => SPINNER_ONLY
@@ -1466,6 +1853,7 @@ export class AppElement extends AppElementBase {
         this.contextMenuGlifAnimationState_ = GlifAnimationState.SPINNER_ONLY;
       } else if (state === ActionChipsRetrievalState.UPDATED) {
         this.contextMenuGlifAnimationState_ = GlifAnimationState.STARTED;
+        this.pageHandler_.recordRealboxContextMenuAnimationImpression(true);
       }
     }
   }
@@ -1513,14 +1901,16 @@ export class AppElement extends AppElementBase {
       return;
     }
 
-    if (this.$.undoToast.open) {
+    const undoToast =
+        this.shadowRoot.querySelector<CrToastElement>('#undoToast')!;
+    if (undoToast.open) {
       return;
     }
 
     const undoToastContext = this.pendingUndoToasts_.shift()!;
     this.undoToastCallback_ = undoToastContext.undo;
     this.undoToastMessage_ = undoToastContext.message;
-    this.$.undoToast.show();
+    undoToast.show();
   }
 
   /**
@@ -1529,11 +1919,33 @@ export class AppElement extends AppElementBase {
    * toast (if any).
    */
   protected onUndoButtonClick_() {
-    this.$.undoToast.hide();
+    this.shadowRoot.querySelector<CrToastElement>('#undoToast')!.hide();
     this.undoToastCallback_?.();
     this.undoToastCallback_ = null;
     this.undoToastMessage_ = null;
     this.processPendingUndoToasts_();
+  }
+
+  private onShowComposeboxChange_() {
+    const notSelector = (this.composeboxOutsideClickEnabled_ ?
+                             [...COMPOSEBOX_INERT_ALLOWLIST, '#scrim'] :
+                             COMPOSEBOX_INERT_ALLOWLIST)
+                            .map(s => `:not(${s})`)
+                            .join('');
+    const blockedElements = this.shadowRoot.querySelectorAll<HTMLElement>(
+        `#rhsContent > ${notSelector}`);
+    blockedElements.forEach(element => {
+      if (this.composeboxOutsideClickEnabled_ ? this.composeboxFocused_ :
+                                                this.showComposebox_) {
+        element.setAttribute('inert', '');
+      } else {
+        element.removeAttribute('inert');
+      }
+    });
+  }
+
+  private hasRealboxOverride(action?: FuseboxAction): boolean {
+    return !!action && action?.searchboxOverride === SearchboxOverride.kRealbox;
   }
 }
 

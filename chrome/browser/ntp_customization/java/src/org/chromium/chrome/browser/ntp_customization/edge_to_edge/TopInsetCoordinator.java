@@ -27,7 +27,6 @@ import org.chromium.chrome.browser.ntp_customization.NtpCustomizationUtils;
 import org.chromium.chrome.browser.ntp_customization.NtpCustomizationUtils.NtpBackgroundType;
 import org.chromium.chrome.browser.ntp_customization.theme.chrome_colors.NtpThemeColorInfo;
 import org.chromium.chrome.browser.ntp_customization.theme.upload_image.BackgroundImageInfo;
-import org.chromium.chrome.browser.tab.EmptyTabObserver;
 import org.chromium.chrome.browser.tab.Tab;
 import org.chromium.chrome.browser.tab.TabObserver;
 import org.chromium.chrome.browser.tab.TabSupplierObserver;
@@ -92,7 +91,7 @@ public class TopInsetCoordinator implements InsetObserver.WindowInsetsConsumer, 
         // Observing the events when 1) a Tab shows its native page or 2) a native page
         // navigates to a URL for web page. This observer is only added when needed.
         mTabObserver =
-                new EmptyTabObserver() {
+                new TabObserver() {
                     @Override
                     public void onContentChanged(Tab tab) {
                         if (tab != mTrackingTab) return;
@@ -117,7 +116,7 @@ public class TopInsetCoordinator implements InsetObserver.WindowInsetsConsumer, 
                     public void onFinishedShowing(int layoutType) {
                         // The mIsTabSwitcherShowing will be used to check if a transition between
                         // Tab switcher and NTP happens.
-                        if (layoutType == LayoutType.TAB_SWITCHER) {
+                        if (layoutType == LayoutType.HUB) {
                             mIsTabSwitcherShowing = true;
                         } else {
                             mIsTabSwitcherShowing = false;
@@ -126,14 +125,17 @@ public class TopInsetCoordinator implements InsetObserver.WindowInsetsConsumer, 
 
                     @Override
                     public void onFinishedHiding(int layoutType) {
-                        // When GTS is hiding, calling retriggerOnApplyWindowInsets() to apply the
-                        // top insets if the transition happens from GTS to a NTP. This can't be
-                        // handled in #onTabSwitched() which happens before the
-                        // ToolbarPositionController updates the Toolbar's position.
-                        if (mInTabSwitcherToNtpTransition
-                                && layoutType == LayoutType.TAB_SWITCHER) {
-                            mInTabSwitcherToNtpTransition = false;
-                            mInsetObserver.retriggerOnApplyWindowInsets();
+                        if (layoutType == LayoutType.HUB) {
+                            // Subsequent selections must not be treated as part of this completed
+                            // Hub transition.
+                            mIsTabSwitcherShowing = false;
+                            // Apply top insets after a Hub-to-NTP transition. This can't be handled
+                            // in #onTabSwitched(), which runs before the ToolbarPositionController
+                            // updates the Toolbar's position.
+                            if (mInTabSwitcherToNtpTransition) {
+                                mInTabSwitcherToNtpTransition = false;
+                                mInsetObserver.retriggerOnApplyWindowInsets();
+                            }
                         }
                     }
                 };
@@ -168,13 +170,26 @@ public class TopInsetCoordinator implements InsetObserver.WindowInsetsConsumer, 
                         onNtpBackgroundReset(oldType);
                     }
                 };
-        NtpCustomizationConfigManager.getInstance()
-                .addListener(mHomepageStateListener, context, /* skipNotify= */ false);
+        NtpCustomizationConfigManager manager = NtpCustomizationConfigManager.getInstance();
+        manager.addListener(mHomepageStateListener, context, /* skipNotify= */ false);
 
         mWindowInsetsConsumer = this::onApplyWindowInsets;
         mInsetObserver.addInsetsConsumer(
                 mWindowInsetsConsumer, InsetConsumerSource.TOP_INSET_COORDINATOR);
-        mInsetObserver.retriggerOnApplyWindowInsets();
+
+        // The BackgroundType of NtpCustomizationConfigManager has been set in
+        // ChromeTabbedActivity#performPreInflationStartup() when StatusBarColorController is
+        // initialized.
+        if (manager.getBackgroundType() == NtpBackgroundType.DEFAULT) {
+            return;
+        }
+
+        Tab tab = mTabSupplier.get();
+        if (tab != null && tab.isNativePage() && UrlUtilities.isNtpUrl(tab.getUrl())) {
+            // Calls #retriggerOnApplyWindowInsets() if the current showing Tab is a NTP with a
+            // customized background.
+            mInsetObserver.retriggerOnApplyWindowInsets();
+        }
     }
 
     // WindowInsetsConsumer implementation.
@@ -186,7 +201,7 @@ public class TopInsetCoordinator implements InsetObserver.WindowInsetsConsumer, 
         Tab currentTab = mTabSupplier.get();
         if (currentTab == null
                 && mLayoutStateProvider != null
-                && mLayoutStateProvider.getActiveLayoutType() == LayoutType.TAB_SWITCHER) {
+                && mLayoutStateProvider.getActiveLayoutType() == LayoutType.HUB) {
             // We don't update toolbar's top padding on Tab switcher until tab switches. Thus, we
             // should keep mConsumeTopInset reflect whether the top inset is consumed on the last
             // Tab. See https://crbug.com/491888405.

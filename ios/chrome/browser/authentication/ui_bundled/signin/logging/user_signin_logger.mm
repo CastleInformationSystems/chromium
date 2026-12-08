@@ -4,6 +4,7 @@
 
 #import "ios/chrome/browser/authentication/ui_bundled/signin/logging/user_signin_logger.h"
 
+#import "base/check.h"
 #import "base/metrics/user_metrics.h"
 
 using base::RecordAction;
@@ -19,11 +20,14 @@ using signin_metrics::PromoAction;
 #pragma mark - Public
 
 - (instancetype)initWithAccessPoint:(AccessPoint)accessPoint
-                        promoAction:(PromoAction)promoAction {
+                        promoAction:(PromoAction)promoAction
+              profileMetricsService:
+                  (metrics::ProfileMetricsService*)profileMetricsService {
   self = [super init];
   if (self) {
     _accessPoint = accessPoint;
     _promoAction = promoAction;
+    _profileMetricsService = profileMetricsService;
   }
   return self;
 }
@@ -31,18 +35,20 @@ using signin_metrics::PromoAction;
 #pragma mark - SigninLogger
 
 - (void)logSigninStarted {
-  LogSignInStarted(self.accessPoint);
+  LogSignInStarted(self.accessPoint, *self.profileMetricsService);
   LogSigninAccessPointStarted(self.accessPoint, self.promoAction);
 }
 
-- (void)logSigninCompletedWithResult:(SigninCoordinatorResult)signinResult
+- (void)logSigninCompletedWithResult:
+            (SigninCoordinatorResultOrIdentity)signinResult
                         addedAccount:(BOOL)addedAccount {
-  switch (signinResult) {
-    case SigninCoordinatorResultSuccess: {
-      LogSigninAccessPointCompleted(self.accessPoint, self.promoAction);
-      RecordAction(UserMetricsAction("Signin_Signin_WithDefaultSyncSettings"));
-      break;
-    }
+  if (signinResult.has_value()) {
+    CHECK(signinResult.value());
+    LogSigninAccessPointCompleted(self.accessPoint, self.promoAction);
+    RecordAction(UserMetricsAction("Signin_Signin_WithDefaultSyncSettings"));
+    return;
+  }
+  switch (signinResult.error()) {
     case SigninCoordinatorResultCanceledByUser: {
       RecordAction(UserMetricsAction("Signin_Undo_Signin"));
       break;

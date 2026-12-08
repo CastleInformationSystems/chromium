@@ -46,10 +46,6 @@ size_t ComputeUnsafeRuleCount(const ExtensionMetadataList* metadata_list) {
   return unsafe_rule_count;
 }
 
-bool IsRulesetStatic(const RulesetID& id) {
-  return id != kDynamicRulesetID && id != kSessionRulesetID;
-}
-
 void RecordOnBeforeRequestActionTime(const base::TimeTicks& start_time,
                                      const base::TimeDelta& regex_time,
                                      const base::TimeDelta& total_time,
@@ -340,9 +336,12 @@ void RulesetMatcher::OnRenderFrameDeleted(content::RenderFrameHost* host) {
 }
 
 void RulesetMatcher::OnDidFinishNavigation(
-    content::NavigationHandle* navigation_handle) {
-  url_matcher_.OnDidFinishNavigation(navigation_handle);
-  regex_matcher_.OnDidFinishNavigation(navigation_handle);
+    content::NavigationHandle* navigation_handle,
+    bool has_host_access_for_navigation) {
+  url_matcher_.OnDidFinishNavigation(navigation_handle,
+                                     has_host_access_for_navigation);
+  regex_matcher_.OnDidFinishNavigation(navigation_handle,
+                                       has_host_access_for_navigation);
 }
 
 std::optional<RequestAction>

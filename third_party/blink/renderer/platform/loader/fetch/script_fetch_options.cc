@@ -6,7 +6,6 @@
 
 #include <utility>
 
-#include "services/network/public/mojom/attribution.mojom-blink.h"
 #include "third_party/blink/public/mojom/fetch/fetch_api_request.mojom-blink.h"
 #include "third_party/blink/renderer/platform/loader/fetch/fetch_initiator_type_names.h"
 #include "third_party/blink/renderer/platform/network/http_names.h"
@@ -48,8 +47,7 @@ FetchParameters ScriptFetchOptions::CreateFetchParameters(
     const DOMWrapperWorld* world_for_csp,
     CrossOriginAttributeValue cross_origin,
     const TextEncoding& encoding,
-    FetchParameters::DeferOption defer,
-    const FeatureContext* feature_context) const {
+    FetchParameters::DeferOption defer) const {
   // Step 1. Let request be the result of creating a potential-CORS request
   // given url, ... [spec text]
   ResourceRequest resource_request(url);
@@ -81,7 +79,7 @@ FetchParameters ScriptFetchOptions::CreateFetchParameters(
   // its integrity metadata to options's integrity metadata, [spec text]
   params.SetIntegrityMetadata(GetIntegrityMetadata());
   params.MutableResourceRequest().SetFetchIntegrity(
-      GetIntegrityAttributeValue(), feature_context);
+      GetIntegrityAttributeValue());
 
   // its parser metadata to options's parser metadata, [spec text]
   params.SetParserDisposition(ParserState());
@@ -100,13 +98,6 @@ FetchParameters ScriptFetchOptions::CreateFetchParameters(
   params.SetDefer(defer);
 
   // Steps 4- are Implemented at ClassicPendingScript::Fetch().
-
-  // TODO(crbug.com/1338976): Add correct spec comments here.
-  if (attribution_reporting_eligibility_ ==
-      AttributionReportingEligibility::kEligible) {
-    params.MutableResourceRequest().SetAttributionReportingEligibility(
-        network::mojom::AttributionReportingEligibility::kEventSourceOrTrigger);
-  }
 
   return params;
 }

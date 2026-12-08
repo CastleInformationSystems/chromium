@@ -5,13 +5,15 @@
 #ifndef COMPONENTS_PAYMENTS_CONTENT_MOCK_CONTENT_PAYMENT_REQUEST_DELEGATE_H_
 #define COMPONENTS_PAYMENTS_CONTENT_MOCK_CONTENT_PAYMENT_REQUEST_DELEGATE_H_
 
-#include "base/unguessable_token.h"
+#include <optional>
+
 #include "components/payments/content/content_payment_request_delegate.h"
 #include "components/payments/content/payment_request.h"
 #include "components/payments/content/payment_ui_observer.h"
-#include "components/payments/content/web_payments_web_data_service.h"
+#include "components/payments/core/web_payments_web_data_service.h"
 #include "components/webauthn/core/browser/internal_authenticator.h"
 #include "testing/gmock/include/gmock/gmock.h"
+#include "ui/gfx/geometry/size.h"
 
 namespace payments {
 
@@ -43,7 +45,9 @@ class MockContentPaymentRequestDelegate : public ContentPaymentRequestDelegate {
   MOCK_METHOD(PaymentRequestDisplayManager*, GetDisplayManager, (), (override));
   MOCK_METHOD(void,
               EmbedPaymentHandlerWindow,
-              (const GURL& url, PaymentHandlerOpenWindowCallback callback),
+              (const GURL& url,
+               const std::optional<gfx::Size>& preferred_web_contents_size,
+               PaymentHandlerOpenWindowCallback callback),
               (override));
   MOCK_METHOD(bool, IsInteractive, (), (override, const));
   MOCK_METHOD(std::string,
@@ -55,25 +59,12 @@ class MockContentPaymentRequestDelegate : public ContentPaymentRequestDelegate {
               (GetTwaPackageNameCallback callback),
               (override, const));
   MOCK_METHOD(PaymentRequestDialog*, GetDialogForTesting, (), (override));
-  MOCK_METHOD(SecurePaymentConfirmationNoCreds*,
-              GetNoMatchingCredentialsDialogForTesting,
-              (),
-              (override));
+
   MOCK_METHOD(const base::WeakPtr<PaymentUIObserver>,
               GetPaymentUIObserver,
               (),
               (override, const));
-  MOCK_METHOD(void,
-              ShowNoMatchingPaymentCredentialDialog,
-              (const std::u16string& merchant_name,
-               const std::string& rp_id,
-               base::OnceClosure response_callback,
-               base::OnceClosure opt_out_callback),
-              (override));
-  MOCK_METHOD(std::optional<base::UnguessableToken>,
-              GetChromeOSTWAInstanceId,
-              (),
-              (override, const));
+
   MOCK_METHOD(std::string,
               GetSecurePaymentConfirmationKeychainAccessGroup,
               (),
@@ -88,6 +79,7 @@ class MockContentPaymentRequestDelegate : public ContentPaymentRequestDelegate {
   MOCK_METHOD(void, CloseDialog, (), (override));
   MOCK_METHOD(void, ShowErrorMessage, (), (override));
   MOCK_METHOD(void, ShowProcessingSpinner, (), (override));
+  MOCK_METHOD(void, ShowLoadingView, (), (override));
   MOCK_METHOD(bool, IsBrowserWindowActive, (), (override, const));
 
   // PaymentRequestBaseDelegate
@@ -102,9 +94,6 @@ class MockContentPaymentRequestDelegate : public ContentPaymentRequestDelegate {
               GetAddressNormalizer,
               (),
               (override));
-  MOCK_METHOD(autofill::RegionDataLoader*, GetRegionDataLoader, (), (override));
-  MOCK_METHOD(ukm::UkmRecorder*, GetUkmRecorder, (), (override));
-  MOCK_METHOD(std::string, GetAuthenticatedEmail, (), (override, const));
   MOCK_METHOD(PrefService*, GetPrefService, (), (override));
 };
 

@@ -24,9 +24,9 @@
 #include "chrome/browser/extensions/api/braille_display_private/braille_controller.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/profiles/profile_observer.h"
-#include "chrome/common/extensions/api/accessibility_private.h"
 #include "chromeos/ash/components/audio/cras_audio_handler.h"
 #include "chromeos/ash/components/login/session/session_termination_manager.h"
+#include "chromeos/ash/experiences/extensions/common/api/accessibility_private.h"
 #include "components/prefs/pref_change_registrar.h"
 #include "components/session_manager/core/session_manager.h"
 #include "components/session_manager/core/session_manager_observer.h"
@@ -50,6 +50,10 @@
 
 class ApplicationLocaleStorage;
 class PrefService;
+
+namespace base::i18n {
+class LanguageTag;
+}  // namespace base::i18n
 
 namespace content {
 struct FocusedNodeDetails;
@@ -118,6 +122,8 @@ using InstallFaceGazeAssetsCallback = base::OnceCallback<void(
     std::optional<::extensions::api::accessibility_private::FaceGazeAssets>)>;
 using InstallPumpkinCallback = base::OnceCallback<void(
     std::optional<::extensions::api::accessibility_private::PumpkinData>)>;
+using InstallTenjiCallback = base::OnceCallback<void(
+    std::optional<::extensions::api::accessibility_private::TenjiData>)>;
 
 class AccessibilityPanelWidgetObserver;
 
@@ -364,6 +370,14 @@ class AccessibilityManager
   // Notify accessibility when locale changes occur.
   void OnLocaleChanged();
 
+  // Called when we first detect two fingers are held down, which can be
+  // used to toggle spoken feedback on some touch-only devices.
+  void OnTwoFingerTouchStart();
+
+  // Called when the user is no longer holding down two fingers (including
+  // releasing one, holding down three, or moving them).
+  void OnTwoFingerTouchStop();
+
   // Whether or not to enable toggling spoken feedback via holding down
   // two fingers on the screen.
   bool ShouldToggleSpokenFeedbackViaTouch();
@@ -410,7 +424,7 @@ class AccessibilityManager
   // Gets the default locale for the active profile.
   // If this is a |new_user|, it returns the application language.
   // Otherwise, it returns the Dictation language with default IME language.
-  std::string GetDictationDefaultLocale(bool new_user);
+  base::i18n::LanguageTag GetDictationDefaultLocale(bool new_user);
 
   // Sets the focus ring with the given ID based on |focus_ring|.
   void SetFocusRing(std::string focus_ring_id,
@@ -535,6 +549,11 @@ class AccessibilityManager
   // if the DLC was successfully downloaded. Runs `callback` with an empty
   // object otherwise.
   void InstallPumpkinForDictation(InstallPumpkinCallback callback);
+
+  // Triggers a request to install Tenji DLC. Runs `callback` with the file
+  // bytes if the DLC was successfully downloaded. Runs `callback` with an empty
+  // object otherwise.
+  void InstallTenji(InstallTenjiCallback callback);
 
   // Reads the contents of a DLC file and runs `callback` with the results.
   void GetTtsDlcContents(
@@ -692,6 +711,13 @@ class AccessibilityManager
       std::optional<::extensions::api::accessibility_private::PumpkinData>
           data);
 
+  // Tenji-related methods.
+  void OnTenjiInstalled(bool success, const std::string& root_path);
+  void OnTenjiError(std::string_view error);
+  void OnTenjiDataCreated(
+      std::optional<::extensions::api::accessibility_private::TenjiData>
+          assets);
+
   void MaybeLogBrailleDisplayConnectedTime();
 
   bool spoken_feedback_enabled() const { return bool(screen_reader_mode_); }
@@ -803,6 +829,8 @@ class AccessibilityManager
 
   InstallPumpkinCallback install_pumpkin_callback_;
   bool is_pumpkin_installed_for_testing_ = false;
+
+  InstallTenjiCallback install_tenji_callback_;
 
   base::FilePath dlc_path_for_test_;
 

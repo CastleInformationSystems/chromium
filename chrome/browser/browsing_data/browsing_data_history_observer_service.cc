@@ -7,14 +7,17 @@
 #include <tuple>
 
 #include "base/functional/callback_helpers.h"
-#include "base/memory/singleton.h"
+#include "base/no_destructor.h"
 #include "build/build_config.h"
 #include "chrome/browser/browsing_data/navigation_entry_remover.h"
+#include "chrome/browser/content_settings/host_content_settings_map_factory.h"
 #include "chrome/browser/history/history_service_factory.h"
 #include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/search_engines/template_url_service_factory.h"
 #include "chrome/browser/sessions/tab_restore_service_factory.h"
 #include "chrome/common/buildflags.h"
+#include "components/content_settings/core/browser/host_content_settings_map.h"
+#include "components/safe_browsing/core/browser/suspicious_site_warning_allowlist.h"
 #include "components/search_engines/template_url_service.h"
 
 #if BUILDFLAG(IS_ANDROID)
@@ -126,6 +129,10 @@ BrowsingDataHistoryObserverService::BrowsingDataHistoryObserverService(
 BrowsingDataHistoryObserverService::~BrowsingDataHistoryObserverService() =
     default;
 
+void BrowsingDataHistoryObserverService::Shutdown() {
+  history_observation_.Reset();
+}
+
 void BrowsingDataHistoryObserverService::OnHistoryDeletions(
     history::HistoryService* history_service,
     const history::DeletionInfo& deletion_info) {
@@ -155,6 +162,14 @@ void BrowsingDataHistoryObserverService::OnHistoryDeletions(
     }
   }
 
+  HostContentSettingsMap* host_content_settings_map =
+      HostContentSettingsMapFactory::GetForProfile(profile_);
+  if (host_content_settings_map) {
+    safe_browsing::SuspiciousSiteWarningAllowlist allowlist(
+        host_content_settings_map);
+    allowlist.OnHistoryDeletions(deletion_info);
+  }
+
 #if BUILDFLAG(IS_ANDROID)
   commerce::ShoppingService* shopping_service =
       commerce::ShoppingServiceFactory::GetForBrowserContext(profile_);
@@ -168,7 +183,9 @@ void BrowsingDataHistoryObserverService::OnHistoryDeletions(
 // static
 BrowsingDataHistoryObserverService::Factory*
 BrowsingDataHistoryObserverService::Factory::GetInstance() {
-  return base::Singleton<BrowsingDataHistoryObserverService::Factory>::get();
+  static base::NoDestructor<BrowsingDataHistoryObserverService::Factory>
+      instance;
+  return instance.get();
 }
 
 BrowsingDataHistoryObserverService::Factory::Factory()
@@ -181,6 +198,7 @@ BrowsingDataHistoryObserverService::Factory::Factory()
               .WithAshInternals(ProfileSelection::kOriginalOnly)
               .Build()) {
   DependsOn(HistoryServiceFactory::GetInstance());
+  DependsOn(HostContentSettingsMapFactory::GetInstance());
   DependsOn(TabRestoreServiceFactory::GetInstance());
 #if BUILDFLAG(ENABLE_SESSION_SERVICE)
   DependsOn(SessionServiceFactory::GetInstance());

@@ -29,16 +29,14 @@ import org.junit.Test;
 import org.junit.runner.RunWith;
 
 import org.chromium.base.ThreadUtils;
-import org.chromium.base.test.util.CommandLineFlags;
+import org.chromium.base.test.util.Batch;
 import org.chromium.base.test.util.Criteria;
 import org.chromium.base.test.util.CriteriaHelper;
 import org.chromium.chrome.browser.autofill.helpers.FaviconHelper;
-import org.chromium.chrome.browser.flags.ChromeSwitches;
 import org.chromium.chrome.browser.keyboard_accessory.AccessorySuggestionType;
 import org.chromium.chrome.browser.keyboard_accessory.AccessoryTabType;
 import org.chromium.chrome.browser.keyboard_accessory.R;
 import org.chromium.chrome.browser.keyboard_accessory.data.KeyboardAccessoryData;
-import org.chromium.chrome.browser.keyboard_accessory.data.KeyboardAccessoryData.PlusAddressInfo;
 import org.chromium.chrome.browser.keyboard_accessory.data.KeyboardAccessoryData.UserInfo;
 import org.chromium.chrome.browser.keyboard_accessory.data.UserInfoField;
 import org.chromium.chrome.browser.keyboard_accessory.sheet_component.AccessorySheetCoordinator;
@@ -55,7 +53,7 @@ import java.util.concurrent.atomic.AtomicReference;
 
 /** View tests for the address accessory sheet. */
 @RunWith(ChromeJUnit4ClassRunner.class)
-@CommandLineFlags.Add({ChromeSwitches.DISABLE_FIRST_RUN_EXPERIENCE})
+@Batch(Batch.PER_CLASS)
 public class AddressAccessorySheetViewTest {
     private WebPageStation mPage;
     private AccessorySheetTabItemsModel mModel;
@@ -127,11 +125,10 @@ public class AddressAccessorySheetViewTest {
         assertThat(mView.get().getChildCount(), is(0));
 
         ThreadUtils.runOnUiThreadBlocking(
-                () -> {
-                    mModel.add(
-                            new AccessorySheetDataPiece(
-                                    "Addresses", AccessorySheetDataPiece.Type.TITLE));
-                });
+                () ->
+                        mModel.add(
+                                new AccessorySheetDataPiece(
+                                        "Addresses", AccessorySheetDataPiece.Type.TITLE)));
 
         CriteriaHelper.pollUiThread(() -> Criteria.checkThat(mView.get().getChildCount(), is(1)));
         View title = mView.get().findViewById(R.id.tab_title);
@@ -198,38 +195,6 @@ public class AddressAccessorySheetViewTest {
         assertThat(clicked.get(), is(true));
     }
 
-    @Test
-    @MediumTest
-    public void testAddingPlusAddressInfoToTheModelRendersClickableActions()
-            throws ExecutionException {
-        final AtomicBoolean clicked = new AtomicBoolean();
-
-        ThreadUtils.runOnUiThreadBlocking(
-                () -> {
-                    mModel.add(
-                            new AccessorySheetDataPiece(
-                                    new PlusAddressInfo(
-                                            /* origin= */ "google.com",
-                                            new UserInfoField.Builder()
-                                                    .setSuggestionType(
-                                                            AccessorySuggestionType.PLUS_ADDRESS)
-                                                    .setDisplayText("example@gmail.com")
-                                                    .setTextToFill("example@gmail.com")
-                                                    .setIsObfuscated(false)
-                                                    .setCallback(unused -> clicked.set(true))
-                                                    .build()),
-                                    AccessorySheetDataPiece.Type.PLUS_ADDRESS_SECTION));
-                });
-
-        CriteriaHelper.pollUiThread(
-                () -> Criteria.checkThat(mView.get().getChildCount(), greaterThan(0)));
-
-        assertThat(getChipText(R.id.plus_address), is("example@gmail.com"));
-
-        // Plus address chip is clickable:
-        ThreadUtils.runOnUiThreadBlocking(findChipView(R.id.plus_address)::performClick);
-        assertThat(clicked.get(), is(true));
-    }
 
     private UserInfo createInfo(
             String nameFull,

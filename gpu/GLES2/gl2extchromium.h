@@ -52,6 +52,17 @@ typedef GLboolean (GL_APIENTRY PFNGLUNMAPBUFFERCHROMIUM) (GLuint target);
 #endif
 #endif  /* GL_CHROMIUM_pixel_transfer_buffer_object */
 
+#ifdef GL_GLEXT_PROTOTYPES
+GL_APICALL void GL_APIENTRY glGetBufferSubDataCHROMIUM(GLenum target,
+                                                       GLintptr offset,
+                                                       GLsizeiptr size,
+                                                       void* data);
+#endif
+typedef void(GL_APIENTRY PFNGLGETBUFFERSUBDATACHROMIUM)(GLenum target,
+                                                        GLintptr offset,
+                                                        GLsizeiptr size,
+                                                        void* data);
+
 /* GL_CHROMIUM_deschedule */
 #ifndef GL_CHROMIUM_deschedule
 #define GL_CHROMIUM_deschedule 1
@@ -370,6 +381,10 @@ GL_APICALL void GL_APIENTRY
 glGetFramebufferPixelLocalStorageParameterivANGLE(GLint plane,
                                                   GLenum pname,
                                                   GLint* params);
+GL_APICALL void GL_APIENTRY
+glGetFramebufferPixelLocalStorageParameteruivANGLE(GLint plane,
+                                                   GLenum pname,
+                                                   GLuint* params);
 #endif
 typedef void(GL_APIENTRYP PFNGLFRAMEBUFFERMEMORYLESSPIXELLOCALSTORAGEANGLEPROC)(
     GLint plane,
@@ -407,6 +422,11 @@ typedef void(
     GLint plane,
     GLenum pname,
     GLint* params);
+typedef void(
+    GL_APIENTRYP PFNGLGETFRAMEBUFFERPIXELLOCALSTORAGEPARAMETERUIVANGLEPROC)(
+    GLint plane,
+    GLenum pname,
+    GLuint* params);
 #endif /* GL_ANGLE_shader_pixel_local_storage */
 
 /* GL_ANGLE_clip_cull_distance */
@@ -496,6 +516,18 @@ typedef void(GL_APIENTRYP PFNGLPOLYGONMODEANGLEPROC)(GLenum face, GLenum mode);
 #define GL_STENCIL_INDEX_ANGLE 0x1901
 #endif
 #endif /* GL_ANGLE_stencil_texturing */
+
+/* GL_ANGLE_trim_memory */
+#ifndef GL_ANGLE_trim_memory
+#define GL_ANGLE_trim_memory 1
+#define GL_MEMORY_TRIM_LOW_ANGLE 0x0960
+#define GL_MEMORY_TRIM_MEDIUM_ANGLE 0x0961
+#define GL_MEMORY_TRIM_HIGH_ANGLE 0x0962
+typedef void(GL_APIENTRYP PFNGLTRIMMEMORYANGLEPROC)(GLenum trimLevel);
+#ifdef GL_GLEXT_PROTOTYPES
+GL_APICALL void GL_APIENTRY glTrimMemoryANGLE(GLenum trimLevel);
+#endif
+#endif /* GL_ANGLE_trim_memory */
 
 /* GL_CHROMIUM_async_pixel_transfers */
 #ifndef GL_CHROMIUM_async_pixel_transfers
@@ -602,16 +634,6 @@ typedef void (GL_APIENTRYP PFNGLLOSECONTEXTCHROMIUMPROC) (
 #define GL_TEXTURE_RECTANGLE_ARB 0x84F5
 #endif
 #endif  /* GL_ARB_texture_rectangle */
-
-/* GL_CHROMIUM_enable_feature */
-#ifndef GL_CHROMIUM_enable_feature
-#define GL_CHROMIUM_enable_feature 1
-#ifdef GL_GLEXT_PROTOTYPES
-GL_APICALL GLboolean GL_APIENTRY glEnableFeatureCHROMIUM(const char* feature);
-#endif
-typedef GLboolean (GL_APIENTRYP PFNGLENABLEFEATURECHROMIUMPROC) (
-    const char* feature);
-#endif  /* GL_CHROMIUM_enable_feature */
 
 /* GL_ARB_robustness */
 #ifndef GL_ARB_robustness

@@ -6,24 +6,20 @@
 
 #import <Foundation/Foundation.h>
 
-#import "base/functional/bind.h"
+#import "base/apple/foundation_util.h"
 #import "base/functional/callback_helpers.h"
-#import "base/ios/ios_util.h"
 #import "base/memory/raw_ptr.h"
 #import "base/strings/sys_string_conversions.h"
 #import "base/test/bind.h"
-#import "base/test/ios/wait_util.h"
 #import "ios/chrome/browser/shared/model/profile/test/test_profile_ios.h"
 #import "ios/chrome/browser/signin/model/gaia_auth_fetcher_ios_bridge.h"
 #import "ios/net/cookies/system_cookie_util.h"
-#import "ios/web/common/features.h"
-#import "ios/web/public/test/scoped_testing_web_client.h"
 #import "ios/web/public/test/web_state_test_util.h"
 #import "ios/web/public/test/web_task_environment.h"
 #import "net/base/apple/url_conversions.h"
 #import "net/base/net_errors.h"
 #import "net/cookies/cookie_access_result.h"
-#import "net/cookies/cookie_store.h"
+#import "net/cookies/cookie_options.h"
 #import "net/cookies/cookie_util.h"
 #import "testing/gtest/include/gtest/gtest.h"
 #import "testing/gtest_mac.h"
@@ -35,6 +31,58 @@ typedef void (^DataTaskWithRequestCompletionHandler)(
     NSData* _Nullable data,
     NSURLResponse* _Nullable response,
     NSError* _Nullable error);
+
+// Wraps a real NSURLSessionDataTask to forward internal CFNetwork selectors
+// (such as those called by -[NSHTTPCookieStorage storeCookies:forTask:]) while
+// intercepting -resume and -cancel so that no real network request is started.
+@interface FakeNSURLSessionDataTask : NSObject
+@property(nonatomic, readonly) BOOL cancelCalled;
+- (instancetype)initWithURL:(NSURL*)url;
+- (void)setResumeCallback:(base::OnceClosure)callback;
+- (void)resume;
+- (void)cancel;
+@end
+
+@implementation FakeNSURLSessionDataTask {
+  NSURLSessionDataTask* _task;
+  base::OnceClosure _resumeCallback;
+}
+
+- (instancetype)initWithURL:(NSURL*)url {
+  if ((self = [super init])) {
+    _task = [[NSURLSession sharedSession] dataTaskWithURL:url];
+  }
+  return self;
+}
+
+- (void)setResumeCallback:(base::OnceClosure)callback {
+  _resumeCallback = std::move(callback);
+}
+
+- (void)resume {
+  if (_resumeCallback) {
+    std::move(_resumeCallback).Run();
+  }
+}
+
+- (void)cancel {
+  _cancelCalled = YES;
+}
+
+- (id)forwardingTargetForSelector:(SEL)aSelector {
+  return _task;
+}
+
+- (BOOL)respondsToSelector:(SEL)aSelector {
+  return [super respondsToSelector:aSelector] ||
+         [_task respondsToSelector:aSelector];
+}
+
+- (BOOL)isKindOfClass:(Class)aClass {
+  return [super isKindOfClass:aClass] || [_task isKindOfClass:aClass];
+}
+
+@end
 
 class GaiaAuthFetcherIOSNSURLSessionBridgeTest;
 
@@ -52,17 +100,15 @@ NSString* GetStringWithCanonicalCookie(net::CanonicalCookie cookie) {
                        cookie.Domain().c_str()];
 }
 
-// Delegate classe to test GaiaAuthFetcherIOSNSURLSessionBridge.
-class FakeGaiaAuthFetcherIOSBridgeDelegate
-    : public GaiaAuthFetcherIOSBridge::GaiaAuthFetcherIOSBridgeDelegate {
+// Delegate class to test GaiaAuthFetcherIOSNSURLSessionBridge.
+class FakeDelegate : public GaiaAuthFetcherIOSBridge::Delegate {
  public:
-  FakeGaiaAuthFetcherIOSBridgeDelegate()
-      : GaiaAuthFetcherIOSBridge::GaiaAuthFetcherIOSBridgeDelegate(),
-        fetch_complete_called_(false) {}
+  FakeDelegate()
+      : GaiaAuthFetcherIOSBridge::Delegate(), fetch_complete_called_(false) {}
 
-  ~FakeGaiaAuthFetcherIOSBridgeDelegate() override {}
+  ~FakeDelegate() override {}
 
-  // GaiaAuthFetcherIOSBridge::GaiaAuthFetcherIOSBridgeDelegate.
+  // GaiaAuthFetcherIOSBridge::Delegate.
   void OnFetchComplete(const GURL& url,
                        const std::string& data,
                        net::Error net_error,
@@ -107,7 +153,7 @@ class TestGaiaAuthFetcherIOSNSURLSessionBridge
     : public GaiaAuthFetcherIOSNSURLSessionBridge {
  public:
   TestGaiaAuthFetcherIOSNSURLSessionBridge(
-      GaiaAuthFetcherIOSBridge::GaiaAuthFetcherIOSBridgeDelegate* delegate,
+      GaiaAuthFetcherIOSBridge::Delegate* delegate,
       ProfileIOS* profile,
       GaiaAuthFetcherIOSNSURLSessionBridgeTest* test);
 
@@ -163,7 +209,7 @@ class GaiaAuthFetcherIOSNSURLSessionBridgeTest : public PlatformTest {
   std::unique_ptr<web::WebState> web_state_;
   // Fake delegate for `ns_url_session_bridge_` (this needs to be deallocated
   // after `ns_url_session_bridge_`).
-  std::unique_ptr<FakeGaiaAuthFetcherIOSBridgeDelegate> delegate_;
+  std::unique_ptr<FakeDelegate> delegate_;
   // Instance used for the tests.
   std::unique_ptr<TestGaiaAuthFetcherIOSNSURLSessionBridge>
       ns_url_session_bridge_;
@@ -171,19 +217,16 @@ class GaiaAuthFetcherIOSNSURLSessionBridgeTest : public PlatformTest {
   id<NSURLSessionTaskDelegate> url_session_delegate_;
 
   NSURLSession* url_session_mock_;
-  NSURLSessionDataTask* url_session_data_task_;
+  FakeNSURLSessionDataTask* url_session_data_task_;
   NSURLSessionConfiguration* url_session_configuration_;
   DataTaskWithRequestCompletionHandler completion_handler_;
-
- private:
-  base::OnceClosure quit_closure_;
 };
 
 #pragma mark - TestGaiaAuthFetcherIOSNSURLSessionBridge
 
 TestGaiaAuthFetcherIOSNSURLSessionBridge::
     TestGaiaAuthFetcherIOSNSURLSessionBridge(
-        GaiaAuthFetcherIOSBridge::GaiaAuthFetcherIOSBridgeDelegate* delegate,
+        GaiaAuthFetcherIOSBridge::Delegate* delegate,
         ProfileIOS* profile,
         GaiaAuthFetcherIOSNSURLSessionBridgeTest* test)
     : GaiaAuthFetcherIOSNSURLSessionBridge(delegate, profile), test_(test) {}
@@ -205,7 +248,7 @@ void GaiaAuthFetcherIOSNSURLSessionBridgeTest::SetUp() {
   web_state_->GetView();
   web_state_->SetKeepRenderProcessAlive(true);
 
-  delegate_ = std::make_unique<FakeGaiaAuthFetcherIOSBridgeDelegate>();
+  delegate_ = std::make_unique<FakeDelegate>();
   ns_url_session_bridge_ =
       std::make_unique<TestGaiaAuthFetcherIOSNSURLSessionBridge>(
           delegate_.get(), profile_.get(), this);
@@ -216,14 +259,8 @@ void GaiaAuthFetcherIOSNSURLSessionBridgeTest::SetUp() {
   url_session_mock_ = OCMStrictClassMock([NSURLSession class]);
   OCMStub([url_session_mock_ configuration])
       .andReturn(url_session_configuration_);
-  url_session_data_task_ = [[NSURLSession sharedSession]
-        dataTaskWithURL:net::NSURLWithGURL(GetFetchGURL())
-      completionHandler:^(NSData* data, NSURLResponse* response,
-                          NSError* error) {
-        // Asynchronously returns from FetchURL() call after
-        // NSURLSessionDataTask:resume.
-        std::move(quit_closure_).Run();
-      }];
+  url_session_data_task_ = [[FakeNSURLSessionDataTask alloc]
+      initWithURL:net::NSURLWithGURL(GetFetchGURL())];
   completion_handler_ = nil;
 }
 
@@ -377,7 +414,7 @@ GaiaAuthFetcherIOSNSURLSessionBridgeTest::GetHeaderFieldsWithCookies(
 bool GaiaAuthFetcherIOSNSURLSessionBridgeTest::FetchURL(const GURL& url) {
   DCHECK(url_session_data_task_);
   base::RunLoop run_loop;
-  quit_closure_ = run_loop.QuitClosure();
+  [url_session_data_task_ setResumeCallback:run_loop.QuitClosure()];
   ns_url_session_bridge_->Fetch(url, "", "", false);
   run_loop.Run();
   return true;
@@ -447,8 +484,10 @@ TEST_F(GaiaAuthFetcherIOSNSURLSessionBridgeTest, FetchWithRedirect) {
   };
   NSHTTPURLResponse* redirected_url_response =
       CreateHTTPURLResponse(301, @[ GetCookie1() ]);
+  NSURLSessionDataTask* task =
+      base::apple::ObjCCastStrict<NSURLSessionDataTask>(url_session_data_task_);
   [url_session_delegate_ URLSession:url_session_mock_
-                               task:url_session_data_task_
+                               task:task
          willPerformHTTPRedirection:redirected_url_response
                          newRequest:redirected_url_request
                   completionHandler:completion_handler];
@@ -472,6 +511,7 @@ TEST_F(GaiaAuthFetcherIOSNSURLSessionBridgeTest, FetchWithCancel) {
   ASSERT_TRUE(completion_handler_);
 
   ns_url_session_bridge_->Cancel();
+  EXPECT_TRUE(url_session_data_task_.cancelCalled);
   EXPECT_TRUE(delegate_->GetFetchCompleteCalled());
   EXPECT_EQ(delegate_->GetURL(), GetFetchGURL());
   EXPECT_EQ(delegate_->GetNetError(), net::ERR_ABORTED);

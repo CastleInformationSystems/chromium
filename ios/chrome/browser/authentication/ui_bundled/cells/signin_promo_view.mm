@@ -4,15 +4,11 @@
 
 #import "ios/chrome/browser/authentication/ui_bundled/cells/signin_promo_view.h"
 
-#import "base/apple/foundation_util.h"
 #import "base/check_op.h"
-#import "base/ios/ios_util.h"
 #import "base/notreached.h"
-#import "build/branding_buildflags.h"
 #import "components/signin/public/base/signin_metrics.h"
 #import "ios/chrome/browser/authentication/ui_bundled/cells/signin_promo_view_constants.h"
 #import "ios/chrome/browser/authentication/ui_bundled/cells/signin_promo_view_delegate.h"
-#import "ios/chrome/browser/shared/public/features/features.h"
 #import "ios/chrome/browser/shared/ui/image/image_names.h"
 #import "ios/chrome/browser/shared/ui/symbols/symbols.h"
 #import "ios/chrome/browser/shared/ui/util/uikit_ui_util.h"
@@ -24,7 +20,7 @@
 
 namespace {
 
-typedef struct {
+struct PromoStyleValues {
   // Vertical spacing between stackView and cell contentView.
   const CGFloat kStackViewTopPadding;
   const CGFloat kStackViewBottomPadding;
@@ -44,7 +40,7 @@ typedef struct {
   const CGFloat kCloseButtonTopMargin;
   const CGFloat kMainPromoSubViewSpacing;
   const CGFloat kButtonStackViewSubViewSpacing;
-} PromoStyleValues;
+};
 
 const PromoStyleValues kStandardPromoStyle = {
     11.0,  // kStackViewTopPadding
@@ -55,7 +51,7 @@ const PromoStyleValues kStandardPromoStyle = {
     12.0,  // kButtonTitleHorizontalContentInset
     8.0,   // kButtonTitleVerticalContentInset
     8.0,   // kButtonCornerRadius
-    5.0,   // kCloseButtonTrailingMargin
+    0.0,   // kCloseButtonTrailingMargin
     0.0,   // kCloseButtonTopMargin
     13.0,  // kMainPromoSubViewSpacing
     13.0,  // kButtonStackViewSubViewSpacing
@@ -113,6 +109,8 @@ constexpr CGFloat kNonProfileBackgroundImageCompactHeightWidth = 54.0;
 @property(nonatomic, strong, readwrite) UIButton* primaryButton;
 @property(nonatomic, strong, readwrite) UIButton* secondaryButton;
 @property(nonatomic, strong, readwrite) UIButton* closeButton;
+
+// Properties below do not appear in the header.
 // Contains the two main sections of the promo (image and Text).
 @property(nonatomic, strong) UIStackView* contentStackView;
 // Contains all the text elements of the promo (title,body).
@@ -232,8 +230,7 @@ constexpr CGFloat kNonProfileBackgroundImageCompactHeightWidth = 54.0;
     UIImageSymbolConfiguration* config = [UIImageSymbolConfiguration
         configurationWithPointSize:kCloseButtonWidthHeight
                             weight:UIImageSymbolWeightSemibold];
-    UIImage* closeButtonImage =
-        DefaultSymbolWithConfiguration(@"xmark", config);
+    UIImage* closeButtonImage = SymbolWithConfiguration(SymbolXMark, config);
     [_closeButton setImage:closeButtonImage forState:UIControlStateNormal];
     _closeButton.tintColor = [UIColor colorNamed:kTextTertiaryColor];
     _closeButton.hidden = YES;
@@ -316,12 +313,7 @@ constexpr CGFloat kNonProfileBackgroundImageCompactHeightWidth = 54.0;
       // Add subview and constraints to current UIImageView which represents the
       // logo's solid background.
       [self.imageView addSubview:logoImageView];
-      [NSLayoutConstraint activateConstraints:@[
-        [logoImageView.centerXAnchor
-            constraintEqualToAnchor:self.imageView.centerXAnchor],
-        [logoImageView.centerYAnchor
-            constraintEqualToAnchor:self.imageView.centerYAnchor]
-      ]];
+      AddSameCenterConstraints(logoImageView, self.imageView);
       break;
     }
     case SigninPromoViewStyleOnlyButton:
@@ -348,12 +340,7 @@ constexpr CGFloat kNonProfileBackgroundImageCompactHeightWidth = 54.0;
   _activityIndicatorView.accessibilityIdentifier =
       kSigninPromoActivityIndicatorId;
   [self addSubview:_activityIndicatorView];
-  [NSLayoutConstraint activateConstraints:@[
-    [_activityIndicatorView.centerXAnchor
-        constraintEqualToAnchor:self.primaryButton.centerXAnchor],
-    [_activityIndicatorView.centerYAnchor
-        constraintEqualToAnchor:self.primaryButton.centerYAnchor],
-  ]];
+  AddSameCenterConstraints(_activityIndicatorView, self.primaryButton);
   self.primaryButton.enabled = NO;
   self.secondaryButton.enabled = NO;
   self.closeButton.enabled = NO;

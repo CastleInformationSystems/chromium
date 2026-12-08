@@ -8,10 +8,12 @@
 #include <utility>
 
 #include "base/base64.h"
+#include "base/check_op.h"
 #include "base/containers/to_vector.h"
 #include "base/files/file_path.h"
 #include "base/files/file_util.h"
 #include "base/functional/bind.h"
+#include "base/logging.h"
 #include "base/strings/string_util.h"
 #include "base/task/thread_pool.h"
 #include "components/crx_file/crx_verifier.h"
@@ -85,7 +87,7 @@ void UpdateDataProvider::GetData(
     if (!extension) {
       continue;
     }
-    DCHECK_NE(0u, update_crx_component.count(id));
+    DCHECK(update_crx_component.contains(id));
     const ExtensionUpdateData& extension_data = update_crx_component.at(id);
     auto& crx_component = data.back();
     auto pubkey = base::Base64Decode(extension->public_key());
