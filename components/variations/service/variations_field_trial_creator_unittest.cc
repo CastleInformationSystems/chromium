@@ -56,6 +56,7 @@
 #include "components/variations/proto/variations_seed.pb.h"
 #include "components/variations/scoped_variations_ids_provider.h"
 #include "components/variations/service/buildflags.h"
+#include "components/variations/service/jatter_feature_overrides.h"
 #include "components/variations/service/safe_seed_manager.h"
 #include "components/variations/service/variations_service.h"
 #include "components/variations/service/variations_service_client.h"
@@ -1537,6 +1538,56 @@ TEST_P(FieldTrialCreatorTestWithFeatures,
 
   EXPECT_EQ(GetParam() == ::switches::kEnableFeatures,
             base::FeatureList::IsEnabled(kFeature1));
+
+  ResetVariations();
+}
+
+// Jatter: the features in kJatterDisabledFeatures are off as if passed in
+// --disable-features, so the testing config skips their studies (see the test
+// above).
+TEST_F(FieldTrialCreatorTest, SetUpFieldTrials_JatterDisabledFeatures) {
+  EnableTestingConfig();
+  TestVariationsServiceClient variations_service_client;
+  NiceMock<MockSafeSeedManager> safe_seed_manager(local_state());
+  std::unique_ptr<TestVariationsFieldTrialCreator> field_trial_creator =
+      SetUpFieldTrialCreatorWithValidSeed(
+          local_state(), &variations_service_client, &safe_seed_manager,
+          user_data_dir_path());
+  field_trial_creator->SetUpFieldTrials();
+
+  const std::vector<std::string_view> names =
+      base::SplitStringPiece(kJatterDisabledFeatures, ",",
+                             base::TRIM_WHITESPACE, base::SPLIT_WANT_NONEMPTY);
+  ASSERT_FALSE(names.empty());
+  for (std::string_view name : names) {
+    EXPECT_TRUE(
+        base::FeatureList::GetInstance()->IsFeatureOverriddenFromCommandLine(
+            name, base::FeatureList::OVERRIDE_DISABLE_FEATURE))
+        << name;
+  }
+  // The testing config still applies to other features.
+  EXPECT_TRUE(base::FieldTrialList::TrialExists("UnitTest"));
+
+  ResetVariations();
+}
+
+// Jatter: --enable-features (and chrome://flags) still turn on a feature that
+// Jatter builds force off.
+TEST_F(FieldTrialCreatorTest, SetUpFieldTrials_EnableFeaturesBeatsJatterList) {
+  EnableTestingConfig();
+  base::CommandLine::ForCurrentProcess()->AppendSwitchASCII(
+      ::switches::kEnableFeatures, "FirstRunDesktopRevamp");
+  TestVariationsServiceClient variations_service_client;
+  NiceMock<MockSafeSeedManager> safe_seed_manager(local_state());
+  std::unique_ptr<TestVariationsFieldTrialCreator> field_trial_creator =
+      SetUpFieldTrialCreatorWithValidSeed(
+          local_state(), &variations_service_client, &safe_seed_manager,
+          user_data_dir_path());
+  field_trial_creator->SetUpFieldTrials();
+
+  EXPECT_TRUE(
+      base::FeatureList::GetInstance()->IsFeatureOverriddenFromCommandLine(
+          "FirstRunDesktopRevamp", base::FeatureList::OVERRIDE_ENABLE_FEATURE));
 
   ResetVariations();
 }

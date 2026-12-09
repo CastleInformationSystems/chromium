@@ -1024,11 +1024,10 @@ void FirstRunFlowController::Init() {
 
   // Jatter: the first run shows Jatter's own steps instead of Chrome's welcome
   // (PreFirstRunDesktopRefresh) and intro steps.
-  // TODO(jatter-m159): Jatter builds turn on FirstRunDesktopRevamp and
-  // PreFirstRunDesktopRefresh through fieldtrial_testing_config.json. Revamp
-  // adds Chrome's first-run sounds (above and PlaySound below) and toolbar
-  // buttons (CreateToolbarBuilder) around Jatter's steps, which M147 never
-  // had. Decide whether to keep them.
+  // Jatter builds force FirstRunDesktopRefresh, FirstRunDesktopRevamp and
+  // PreFirstRunDesktopRefresh off (components/variations/service/
+  // jatter_feature_overrides.h), so the revamp's sounds and toolbar buttons
+  // (CreateToolbarBuilder) don't wrap Jatter's steps, as in M147.
   // if (switches::IsPreFirstRunDesktopRefreshEnabled()) {
   //   RegisterStep(
   //       Step::kWelcome,

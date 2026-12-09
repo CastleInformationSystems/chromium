@@ -292,6 +292,21 @@ Each one needs its Jatter change ported. The ones that matter most:
 - **Q4. Who builds and tests Android and Windows.** **Decided 2026-12-08:** the platform owners do, on their own hosts and on the same `jatter-m159-merge` branch. Max takes Android: 55 conflicted files (109 hunks) and 9 files upstream deleted. Maksim takes Windows: 9 installer files (9 hunks) and 1 deleted file. Desktop Mac, shared code and iOS are resolved, built and tested on the Mac first, so the shared parts are settled before they start.
 - **Q5. Resources.** **Decided 2026-12-08:** both are approved. Use a second checkout (a `git worktree` sharing the existing object store). Expect roughly 150–200 GB with one desktop debug build and an iOS build; `out/staging_debug` alone is 100 GB today, and 493 GB is free. Push the full upstream history (about 4 GB) to GitHub in steps under 2 GB each (Phase 6 step 3).
 
+### 6.1 Decisions on the merge's follow-ups (answered 2026-12-08)
+
+- **D1. Safety Hub and "learn from this site".** Keep `RAG_INGESTION` out of Safety Hub (done in `a094369caa9d0`): no last-visit tracking, so no write-back to the backend and no auto-revocation as unused. A learning choice changes only when the user changes it.
+- **D2. Incognito.** Stop inheriting "allow" into Incognito: register `RAG_INGESTION` as `INHERIT_IF_LESS_PERMISSIVE`, upstream's rule for data-access permissions. `ContentSettingsRegistryTest.Inheritance` then passes unchanged. *(Done.)*
+- **D3. Update signing.** Generate a Jatter ML-DSA-44 CUP key pair (the private key never goes in the repo), put its public key and a new key version in `components/update_client/request_sender.cc`, and have the update server's owner add ML-DSA-44 signing before M159 ships. Write the server-side requirements down for them.
+- **D4. Ask Jatter on iOS.** Show the Ask Jatter row in the composebox's suggestions and hide the composebox's AI Mode entry points (closest to M147 on iOS).
+- **D5. Desktop first run.** Force `FirstRunDesktopRevamp` and `PreFirstRunDesktopRefresh` off in Jatter builds, so the first run behaves as in M147. *(Done: `components/variations/service/jatter_feature_overrides.h` lists features Jatter forces off. It also lists `FirstRunDesktopRefresh`, which the revamp needs and which 159 enables by default on Windows; M147 had it off everywhere. The list is registered right after the command line's overrides, so the testing config skips their studies, and `--enable-features` or chrome://flags still turn them back on.)*
+- **D6. Testing config.** Keep applying `fieldtrial_testing_config.json`, plus a Jatter override list (`jatter_feature_overrides.h`, from D5) that turns off features that clash with Jatter. Prepare the ~215 newly enabled features that touch Jatter's surfaces for review, grouped by surface, with a suggested on/off for each.
+- **D7. Mac Keychain with `--user-data-dir`.** Keep upstream's `KeychainKeyProviderUserDataDirProtection`. Upgrade tests on Mac use the default profile folder.
+- **D8. Strings.**
+  - Drop "may personalize Search and other services based on your history." wherever M147's rebranding left it without its subject (about 34 messages).
+  - Privacy disclosures name Google where data goes to Google's servers ("…is sent to Google"), in M147's messages and 159's. List each message with where its data goes, for review.
+  - Google services keep their real names ("Google Wallet", "Google Translate", "Google Maps"); the browser's own features use Jatter's name ("Jatter Password Manager").
+- **D9. Translations.** Extend `tools/jatter/rebrand_strings.py` to re-key rebranded `.xtb` entries to the fingerprints of the rebranded English messages, so translations are used again. Check a few languages in a built browser.
+
 ## 7. Follow-ups from the merge (2026-12-08)
 
 Nothing has been compiled. Each item names the area and, where needed, who decides.
@@ -314,7 +329,6 @@ Nothing has been compiled. Each item names the area and, where needed, who decid
   - `autocomplete_match_android.cc` is unchecked.
 
 **Behaviour to confirm**
-- **`ContentSettingsRegistryTest.Inheritance` fails (pre-existing, M147).** `RAG_INGESTION` is `INHERIT_IN_INCOGNITO`, and this upstream privacy test allows only a fixed list of inherited types. Nothing leaks (the RAG helpers never attach in Incognito), but decide whether to add it to the test's list or stop inheriting it.
 - **WebUI omnibox popup.** It is on by default in 159. The Ask Jatter row's screen-reader name is tested in the views popup only, and the WebUI popup's compose button still shows AI Mode text and icon (`omnibox_popup_ui.cc` `PopulateAiModeButtonUiConfig`).
 - **RAG page action (new framework).** It now sits left of the bookmark star, and the separator line is gone. It may show in popup windows. With `kWebUIToolbar` on, `ActionIdToMojomPageActionId` hits `NOTREACHED()` until a mojom `PageActionId` exists. `JatterOmniboxLegacyAiModeIconBrowserTest` was removed and needs a replacement.
 - **Android extensions of Ask Jatter's gates, to confirm:** the NTP "+" button is hidden, as is the 3P AI Mode NTP button; Home in a new tab or window opens the NTP. Incognito Home now uses `getNtpUrl(isIncognito)`. The bottom-toolbar suggestion reversal is obsolete: 159 always puts the focused omnibox on top. Update `omnibox-ask-jatter-plan.md` to match.

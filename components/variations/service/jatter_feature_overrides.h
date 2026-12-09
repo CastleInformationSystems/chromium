@@ -1,0 +1,33 @@
+// Copyright 2026 The Chromium Authors
+// Use of this source code is governed by a BSD-style license that can be
+// found in the LICENSE file.
+
+#ifndef COMPONENTS_VARIATIONS_SERVICE_JATTER_FEATURE_OVERRIDES_H_
+#define COMPONENTS_VARIATIONS_SERVICE_JATTER_FEATURE_OVERRIDES_H_
+
+namespace variations {
+
+// Features that Jatter builds force off, in the --disable-features format.
+//
+// Jatter builds apply testing/variations/fieldtrial_testing_config.json and
+// have no variations server, so the config is the only way upstream turns
+// in-development features on, and nothing can turn them off remotely.
+// VariationsFieldTrialCreator registers this list right after the command
+// line's overrides, before the config is applied, so:
+// - the config skips every experiment that enables or disables one of these
+//   features (as it does for features overridden on the command line), along
+//   with that experiment's other features;
+// - --enable-features and chrome://flags still turn a feature back on.
+//
+// Decisions D5 and D6 in docs/jatter/chromium-159-merge-plan.md.
+inline constexpr char kJatterDisabledFeatures[] =
+    // D5: the first run is Jatter's own, as in M147, not Chrome's redesign.
+    // The revamp needs FirstRunDesktopRefresh, which 159 enables by default
+    // on Windows (M147 had it off everywhere).
+    "FirstRunDesktopRefresh,"
+    "FirstRunDesktopRevamp,"
+    "PreFirstRunDesktopRefresh";
+
+}  // namespace variations
+
+#endif  // COMPONENTS_VARIATIONS_SERVICE_JATTER_FEATURE_OVERRIDES_H_

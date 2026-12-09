@@ -50,6 +50,7 @@
 #include "components/variations/pref_names.h"
 #include "components/variations/proto/variations_seed.pb.h"
 #include "components/variations/service/buildflags.h"
+#include "components/variations/service/jatter_feature_overrides.h"
 #include "components/variations/service/limited_entropy_randomization.h"
 #include "components/variations/service/safe_seed_manager.h"
 #include "components/variations/service/variations_service_client.h"
@@ -305,6 +306,12 @@ bool VariationsFieldTrialCreator::SetUpFieldTrials(
   feature_list->InitFromCommandLine(
       command_line->GetSwitchValueASCII(::switches::kEnableFeatures),
       command_line->GetSwitchValueASCII(::switches::kDisableFeatures));
+
+  // Jatter: features Jatter builds force off (see jatter_feature_overrides.h).
+  // After the command line, so that --enable-features and chrome://flags still
+  // win; before the testing config, which then skips their experiments.
+  feature_list->InitFromCommandLine(/*enable_features=*/std::string(),
+                                    kJatterDisabledFeatures);
 
   // This needs to happen here: After the InitFromCommandLine() call,
   // because the explicit cmdline --disable-features and --enable-features
