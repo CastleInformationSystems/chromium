@@ -13,7 +13,7 @@ Jatter builds apply upstream's `testing/variations/fieldtrial_testing_config.jso
 - Section 8 is decided: Jatter keeps the WebUI toolbar buttons and the startup changes (no override). Windows still needs watching.
 - Section 9 is decided: Android's first-run features need no override (Jatter's first run replaces the pages they change).
 - Section 10 is decided: Gemini on iOS needs no override (inert in Jatter iOS). Its "Ask Google" app bar button goes to D4.
-- Still to list: the rest of the newly enabled features.
+- Section 11 is decided: location with searches, page text kept for AI and the Windows Edge-extension promo are off (in the override list); the rest of the triage needs no override.
 
 ## How to read it
 
@@ -662,12 +662,159 @@ Gemini on iOS ("Helios") lives in the "page action menu". Its switch is `PageAct
 - It's an AI Mode entry point M147 didn't have. D4 already decided that iOS hides the composebox's AI Mode entry points, and this button belongs in that work: hide it, or make it ask Jatter as the desktop AI Mode button does.
 - Screenshot: Jatter's new tab page with the app bar's "Ask Google", "New Tab" and "All Tabs" buttons.
 
+## 11. The rest: triage
+
+159's testing config turns on 849 features that M147's didn't. Sections 1–10 name 241 of them. This section sorts the other 608 by where their code lives and what they touch, and reviews the ones that matter for Jatter.
+
+The ~20 desktop features that needed reading were checked by reading code (December 9).
+
+| Group | Count | Review |
+|---|---|---|
+| Desktop features on Jatter's surfaces, or that send data | 165 | 11.1–11.4 |
+| Android only | 97 | 11.5, for the Android owner |
+| iOS only | 70 | 11.6, for the iOS owner |
+| ChromeOS only | 3 | Not reviewed: Jatter doesn't ship ChromeOS (`ChromeOsUseConsentLevelSigninForNewUsers`, `EraseLegacyQueueOnDataLoss`, `EstimateNewSignInUsersWithFinchAvailablePopulation`) |
+| Engine and plumbing internals | 273 | 11.7, no review needed |
+
+### 11.1 Needs a decision
+
+| # | Feature | On because | Suggested | Decision |
+|---|---|---|---|---|
+| 11.1a | Location sent to Google with searches: `PlatformAgnosticXGeo`, `InlineLocationSignaling` | Upstream default (`PlatformAgnosticXGeo`); testing config, new in 159 | Off | Off (2026-12-09) |
+| 11.1b | Page text kept for AI features: `PageContentCache`, `AnnotatedPageContentExtraction` | Testing config (`PageContentCache` new in 159; `AnnotatedPageContentExtraction` also in M147) | Off | Off (2026-12-09) |
+| 11.1c | A Windows promotion for Google's Search extension for Edge: `IPH_SearchPromotionFeature` | Testing config, new in 159 (Windows) | Off | Off (2026-12-09) |
+
+**11.1a Location sent to Google with searches**
+- **`PlatformAgnosticXGeo`** brings Android's X-Geo header to desktop. Omnibox searches to the default search engine carry the device's location when the user has allowed that site to use their location.
+  - It's on by default in 159's code, so only the override list turns it off.
+  - M147 desktop never sent this header.
+  - On Android, turning it off keeps the older Java implementation that M147 used (`geolocation_header_service.cc`).
+- **`InlineLocationSignaling`** adds an omnibox suggestion that carries a cached device location in the X-Geo header, even without the location permission. Choosing it sends the location to Google (`search_provider.cc`, `CreateLocationSignalingMatch`).
+- **Study:** `InlineLocationSuggestions` (Android, Mac, Windows, Linux, ChromeOS), new in 159. It has both features and nothing else.
+- **Suggested:** off, both. Desktop keeps M147's behaviour: no location with searches.
+
+**11.1b Page text kept for AI features**
+- **`AnnotatedPageContentExtraction`** (study `AnnotatedPageContentExtraction`, experiment "Glic", also in M147) turns on extracting the text and structure of every page shortly after it loads. Its readers are Gemini in Chrome, contextual tasks and Google's page embeddings, all off in Jatter. No Jatter code reads it.
+- **`PageContentCache`** (study `PageContentCacheDesktop`, new in 159) writes that extracted text, with each page's URL and title, to an encrypted store in the profile (`annotated_page_contents_db`) whenever a tab goes to the background. It keeps up to 50 tabs for 7 days, for the same readers.
+- **Decided 2026-12-09: off, both.** In a build with no flags, both show as disabled, and the Jatter and RAG browser tests pass.
+- **What it doesn't stop:** pages are still extracted after they load.
+  - Extraction runs whenever any service observes the extraction service, and `PageEmbeddingsService` does. That service is created whenever Chrome's passage-embedder model is available, and `PermissionsAIv4` (on-device AI for quieter permission prompts, also in M147's config) makes it available.
+  - Evidence in that build: `OptimizationGuide.PageContentExtraction.ObserverCountPerNavigation`, `AutomaticOnLoad` latencies and `History.Embeddings.ScheduledPassageCount` (from the passage embedder's scheduler) after visiting a page.
+  - The extracted text stays in memory: nothing is written to disk with `PageContentCache` off, and nothing leaves the device. The embedding model wasn't downloaded (`ModelAvailableAtRegistration.PassageEmbedder` = 0).
+  - The permissions AI embeds page text itself when a site asks for a permission (`passage_embedder_delegate.cc`), so it doesn't need `PageEmbeddingsService`. The service's other readers, contextual tasks and Gemini in Chrome, are off.
+  - **To stop it completely:** a small Jatter code change that doesn't create `PageEmbeddingsService`. Not done yet.
+  - The one tiny extraction at every launch (`Glic.PageContextFetcher`, about two words) has the same cause.
+- **Also inert:** `PDFEmbeddingsGeneration` and `AnnotatedPageContentPDFTextExtraction` (both on by default) only add PDF text to extractions that nothing in Jatter reads.
+
+**11.1c Google's Search extension for Edge (Windows)**
+- **What it does:** `IPH_SearchPromotionFeature` (study `SearchPromotionIPH`, Windows, new in 159) shows a tip to install Google's Search extension in Microsoft Edge.
+  - The study sets the action to "install", gives the extension's ID, and points to `https://www.google.com/chrome/landing/google-search-extension-edge/`.
+  - It needs a Chrome helper binary ("PEH") on disk, so it may never show in Jatter.
+- **Suggested:** off. It's a Google promotion. The Windows owner should confirm.
+
+### 11.2 Visible changes to keep
+
+These change what users see, need no override, and are worth a look in a build:
+- **`OrganizerPanel`:** the Tab Search button and Cmd/Ctrl+Shift+A open a new "Organizer" panel instead of Tab Search. It lists open tabs, groups, saved groups, and recently closed and visited pages. All local, no AI.
+- **`MenuSimplification`:** shorter, reorganized right-click menus on pages, links, images, text and tabs, and new icons in the Mac menus. Jatter's "Always Show Ask Jatter" items are unaffected.
+- **`GlassFrame` and `IPH_GlassFrameOptOut`** (Mac): on macOS 26+ with Apple Silicon, a translucent glass tab strip, with a one-time tip. It can be switched back in Appearance settings.
+- **`ScheduledRestart`:** "Relaunch later…" in the app menu when an update is waiting. It relaunches on its own only if the user picks "Update when not in use". It depends on Jatter's updater (D3).
+- **`ExtensionsPinnedByDefault`** (on by default in 159): newly installed extensions are pinned to the toolbar.
+- **`DefaultBrowserChangedOsNotification`** (on by default in 159): on Windows 11, an OS notification when Jatter stops being the default browser, offering to make it default again.
+- **`PageActionsPrioritySelector`** (on by default in 159): decides which location-bar chip may expand when several want to.
+  - It never hides Jatter's RAG icon, which shows no chip.
+  - The Ask Jatter chip can collapse to its icon while a security chip or an earlier chip of the same priority is showing.
+- **`UniversalOptOutSettings`:** a settings toggle that sends sites the Global Privacy Control opt-out signal.
+  - It only shows to users Google's systems mark as eligible (an account capability, or a region from Google's variations seed), so Jatter users won't see it.
+  - If Jatter wants to offer an opt-out signal (some US state privacy laws may require one; worth checking), it would need its own gate.
+- **Smaller UI changes:** `ChromeDarkNeutrals26` (dark theme colours), `TabGroupsFocusing` and `NonGroupFocus` (tab groups), `InfoBarQueuedCountPill`, `PageActionAnchoredMessageEasyDismiss`, `LaunchOnStartupInfoBar` (Windows).
+
+### 11.3 No override needed (desktop)
+
+- **They need a Google account, Google sync or usage-statistics consent (32):**
+  - They do nothing in Jatter builds.
+  - Among them, `PrivateInsightsFeature` would upload usage events to Google, and `OptimizationGuideProactivePersonalizedHintsFetching` would attach the Google account to hint requests. Both need things Jatter can't have.
+  - The list: `BrowsingHistoryFilterByDevice`, `EnableAccountPreviewDataFetchOptimizations`, `EnableAccountPreviewPreferredAccount`, `EnableAccountPreviewPreferredAccountFollowup`, `EnableAccountPreviewPreferredAccountIntercept`, `EnableAiSubscriptionAvatarRing`, `EnableChromeRefreshTokenBindingUpgrade`, `EnableMtlsTokenBinding`, `EnableOAuthMultiloginYoutubeCookiesBinding`, `EnableReadingListForMigratedUsers`, `IPH_SendTabToSelfOmnibox`, `IPH_SendTabToSelfTutorial`, `MagiChromePasskeySignIn`, `MobilePromoOnDesktopWithReminderWave1`, `OptimizationGuideProactivePersonalizedHintsFetching`, `PasswordChangeWithPrivateInferenceLoginCheck`, `PersonalContext`, `PersonalContextHandleEncryptedPayloads`, `PersonalContextLogNonEligibilityUma`, `PrivateInsightsFeature`, `PrivateInsightsUploadTaskPipeline`, `ReauthSkipIdentifierPage`, `SendTabToSelfDynamicShortcuts`, `SendTabToSelfEnhancedDesktopUIv2`, `SendTabToSelfMultiTabShare`, `SendTabToSelfOpenNativeApp`, `SendTabToSelfSupportAutoOpenInTabGrid`, `SkipListAccountsWithoutGaiaCookies`, `SyncAccountSettings`, `SyncDisambiguateDeviceNamesWithChannel`, `SyncUsePropagatedAccessToken`, `TrustedVaultDesktopUnlock`.
+- **Inert after earlier decisions (12):** they depend on Gemini in Chrome (2.1), Skills (1.4), the desktop first-run revamp (D5) or 11.1b. `Aim3pEntrypoint` would offer an AI Mode button for other search engines, but upstream's list of engines is empty, and Ask Jatter's button takes that spot anyway. The list: `Aim3pEntrypoint`, `AnnotatedPageContentPDFTextExtraction`, `ApiGlicAccessFromGoogleWebpage`, `AutoOpenGlicForPdf`, `CriticalActionHistory`, `EnableAutoOpenGlicSidePanel`, `EnableGlicAiAvatarRing`, `FirstRunDesktopRevamp`, `PDFEmbeddingsGeneration`, `PreFirstRunDesktopRefresh`, `SkillsAndExtensionsAppMenu`, `SkillsWebViewV2Enabled`.
+- **Chrome's native new tab page only (7):** Jatter shows its web app instead. `NtpMostVisitedHighDpiFavicons`, `NtpNextFeatures`, `NtpRealboxCyclingPlaceholders`, `NtpScaledActionChips`, `NtpScaledActionChipsSmall`, `NtpThreadsRail`, `RealboxVirtualFocusNavigation`.
+- **Surveys (6):** Jatter builds can't show them (6.3). `AutofillPersonalizationAndTrustAutofillAiSurvey`, `AutofillPersonalizationAndTrustCreditCardSurvey`, `AutofillPersonalizationAndTrustFedCmSurvey`, `AutofillPersonalizationAndTrustOneTimePasswordSurvey`, `AutofillPersonalizationAndTrustPasswordSurvey`, `HappinessTrackingSurveysForDesktopScheduledRestart`.
+- **Search engines and Translate (11):** they adjust the search-engine list, the choice screen and Google's search URLs (`TruncateSearchUrl*` shortens them). `ApplySearchEngineTypeMigration`, `DynamicProfileCountry`, `PrepopulatedEnginesMigration`, `SearchSettingsUpdateV2`, `SearchSettingsWithMoreEngines`, `StrictAssociatedCountriesCheck`, `TranslateElementExperimentFeatures`, `TranslateLanguageSearchUI`, `TruncateSearchUrlOq`, `TruncateSearchUrlQ`, `WaffleRestrictToAssociatedCountries`.
+  - Worth one check with an upgraded M147 profile: `@jatter` is still listed after the engine migration.
+- **Local features and plumbing (65):**
+  - password manager and payments checks;
+  - history, downloads and bookmarks storage (`EncryptBookmarks` and `EncryptSessionStorage` encrypt them on disk);
+  - window and theme handling, extensions plumbing, on-device model housekeeping, in-product-help tips.
+  - The list: `ApiEnterpriseReportingPrivateReportForceSaveToCloudEventHandled`, `AppShimNotificationAttribution`, `BrowsingDataModelSharedWorkerKeyWithoutURL`, `BuildTFLiteModelExecutionTaskOnLoadingThread`, `CWSReviewPromptingNativeUI`, `CacheGurlSchemeIsHttpOrHttpsResult`, `CacheThemePrefs`, `CastMirroringNativeNV12`, `CentralizedInfoBarFramework`, `ColorIdCssStyleSheetOptimization`, `ComponentsBase32InRust`, `CoreAnimationBackdropFilter`, `DeferredDownloadHistoryLoading`, `DetectSpaceChangeViaOcclusion`, `DisableDragDropForUnneededWidgets`, `EagerStorageAccessPermissionCheck`, `EncryptBookmarks`, `EncryptSessionStorage`, `FeedbackDisabledDialog`, `FormsClassificationsMqlsLogging`, `GtkPrefetchNavButtonIcons`, `HistoryDatabaseWriteAheadLogging`, `HistoryQueryBatchedLookups`, `HistoryReportClusterDatabaseMetrics`, `IPHVerticalTabstripTutorialFeature`, `IPH_BookmarkBarVisibility`, `IPH_DownloadHome`, `IPH_DownloadIndicator`, `IPH_GMCSaveVideoFrame`, `IPH_PageZoom`, `ImportExportFlags`, `LabelDefaultTooltipFastPath`, `LazilySetCustomActionCaption`, `NotifyCompositorOfSpaceVisibilityOnMacOs`, `NotifyCompositorOfWindowOcclusionOnMacOs`, `NotifyCompositorOfWindowVisibilityOnMacOs`, `OnDeviceModelEviction`, `OnDeviceModelUsageTracking`, `OnlyUseWindowResizeHelperOnResize`, `OptimizeLookalikeUrlNavigationThrottle`, `OptimizeVariationsIpc`, `PasskeyUnlockPromo`, `PasswordCompromiseWarningInDetailsCard`, `PasswordManualFallbackSecurityChecks`, `PasswordSaveInContextErrorResolution`, `PasswordSaveUpdateDropdownMenuExperiment`, `PaymentRequestEnforceLNAWithClientSecurityState`, `PersistentCacheCollectionWalMode`, `PreReserveOfflineItemVector`, `PreventPasswordManagerOnFederatedLogin`, `RemoveHangoutsExtension`, `RemoveOldDownloadsFromHistory`, `SecurePaymentConfirmationCredentialDiscoveryMode`, `ShareEventArgsOnDispatch`, `TabSearchPerformanceImprovements`, `ThemeChangeOptimization`, `ThreeDSecureTelemetry`, `TrackAllTopLevelWindowsForOcclusion`, `UseRustCborParser`, `UseRustCborWriter`, `V8MaxValidPolymorphicMapCount`, `VariationsRuntimeMutability`, `WaylandExternalBeginFrameSource`, `WebRequestProxyMoveResponse`, `WebRequestProxyNavigationResponseTaskRunner`.
+
+### 11.4 For the Windows owner
+
+13 Windows-only features about launching, updating, patching and default-browser prompts. Not checked on Windows: `DefaultBrowserPromptSurfaces`, `DefaultBrowserSetterSelection`, `DeliveryOptimizationDownloader`, `DirectLaunchManager`, `DynamicPatching`, `EagerlyResolveCoreDllsImports`, `EnablePlatformRuntimeComponent`, `IsolatedProcess`, `ProfileLoadTracker`, `RelaunchWaitForParentProcess`, `SkipRedundantMaximizedFrameChange`, `SkipRedundantSendFrameChanged`, `SkipRedundantWindowActivation`.
+
+### 11.5 For the Android owner
+
+97 Android-only features. Worth a look:
+- **`HomeButtonRemoval`** may remove the toolbar's home button.
+- **`AndroidAppRatingPrompt`** asks users to rate the app. Check which store page it opens.
+- **`AndroidTipsNotificationsV2`** sends tip notifications about browser features.
+- **Sign-in:** `AccountPickerDialog`, `SigninButtonProfileMenu`, `SigninButtonProfileMenuRefinements`, `MakeIdentityManagerSourceOfAccounts`, `EnableWebSigninLoadingDialog`. They matter only if Jatter Android can sign in to Google.
+- **Native new tab page and feed:** `NtpAurora`, `NtpAuroraV2`, `InterestFeedV2`, `BookmarksBarNTP`. Jatter Android shows its web app instead.
+- **On-device AI:** `PassageEmbedder`, `OnDeviceCategoryClassifier`.
+- **Gemini in Chrome:** `ClankGlicContextMenu` (off with 2.1).
+- **WebView:** the `WebView*` features are for Android's system WebView, not Jatter.
+
+Full list: `AccountPickerDialog`, `AiSubscriptionAvatarRingFollowup`, `AllowMultipleMediaNotifications`, `AllowSignedOutUserInDesktopAndroid`, `AndroidAppRatingPrompt`, `AndroidBeforeUnloadSupport`, `AndroidDesktopBookmarkDialog`, `AndroidDesktopBookmarkPopup`, `AndroidDesktopWebUiHistory`, `AndroidDeviceSignalsDisclaimer`, `AndroidProgressBarCancelOnWindowInvisible`, `AndroidSelectPasswordContextMenu`, `AndroidStartupImprovements`, `AndroidSwapPressureTabDiscard`, `AndroidTabPersistentStoreActiveTabPrefs`, `AndroidTabSearchRecentTabs`, `AndroidTabUiRefactor`, `AndroidTipsNotificationsV2`, `AndroidVerticalTabs`, `AndroidWindowOcclusion`, `AsyncFirstFrameDrawn`, `AvoidPerContextColorProviders`, `AwMetricsLogTrimming`, `BookmarksBarContextMenu`, `BookmarksBarNTP`, `ChromeFinds`, `ClankGlicContextMenu`, `CreateSpareRendererForDefaultProfile`, `DbdPasswordRemovalOnAndroid`, `DebugToolbarPositioning`, `DeferArchivedTabModelCreation`, `DisableGridTabSwitcher`, `EnableAccountPreviewUseAppAccount`, `EnableAndroidSidePanel`, `EnableDownloadSaveAsContextMenu`, `EnableDownloadSaveAsSystemFileDialog`, `EnableEwalletNewAccountLinking`, `EnablePixAccountLinkingNative`, `EnableWebSigninLoadingDialog`, `GestureUserEducationBackSwipe`, `GmsCoreBindServiceOptimization`, `GooglePayViaAndroidIntents`, `HomeButtonRemoval`, `IPH_AndroidTabDeclutter`, `IPH_AndroidVerticalTabsPromo`, `IPH_GestureUserEducation`, `IPH_TabSwitcherButtonSwitchIncognito`, `IPH_ThreeDotMenuBackButton`, `InlinePdfV2`, `InlinePdfV2Incognito`, `InterestFeedV2`, `LeftClickToHandleSuggestion`, `LongScreenshotsNoMemoryCheck`, `MakeIdentityManagerSourceOfAccounts`, `NtpAurora`, `NtpAuroraV2`, `OnDemandBackgroundTabContextCaptureOptimization`, `OnDeviceCategoryClassifier`, `OpenDownloadInFilesAppIfNoHandlerFound`, `OpenDownloadInNewTab`, `OpenDownloadInPreferredApp`, `PassageEmbedder`, `PdfReuseFragment`, `PermissionPredictionsGeolocationAccuracy`, `SettingsInTab`, `SigninButtonProfileMenu`, `SigninButtonProfileMenuRefinements`, `SkipDuplicateOnUrlUpdated`, `StartupNonBlockingWebViewConstructor`, `SubmenusInAppMenuLff`, `TabBottomSheetFullHeight`, `TabBottomSheetResizeWebview`, `TabSharingToolbarAndroid`, `ToolbarCaptureFixForSPAs`, `TrimMemoryBackgroundIsSevere`, `UseNewEtc1Decoder`, `WebAppShortEdgesCutoutMode`, `WebViewBoostRendererPriorityOnNavigation`, `WebViewContentRestrictionRequestBodySupport`, `WebViewContentRestrictionSupport`, `WebViewEnableDnsPlatform`, `WebViewIgnoreDuplicateNavs`, `WebViewInitInConstructor`, `WebViewInitRendererDuringWebContentsCreation`, `WebViewMigrateVisitedLinks`, `WebViewObserveAccessibilityState`, `WebViewPrefetchAheadOfPrerender`, `WebViewPrefetchOffTheMainThread`, `WebViewPrewarmDictionaryOnPreconnect`, `WebViewProfileStoreNotTriggerStartup`, `WebViewPurgeMemoryInBackground`, `WebViewRemoveInstantAppSupport`, `WebViewSingleSharedContextState`, `WebViewStaticMethodsNotTriggerStartup`, `WebViewVizDirectCompositorThreadIpcFrameSinkManager`, `WebViewWarmupNetworkService`, `WideScreenFeedForFoldables`.
+
+### 11.6 For the iOS owner
+
+70 iOS-only features. Worth a look:
+- **`ChromeNextIa`**: the new iOS layout, with the bottom app bar that shows "Ask Google" (section 10).
+  - Its variants: `LightAppBar`, `HideToolbar`, `NextOldDesign`, plus `AppBarAssistantCustomization`.
+  - Keeping Next IA or M147's layout is a decision for D4's composebox work.
+- **Google Drive for signed-out users:** `IOSChooseFromDriveSignedOut` and `IOSSaveToDriveSignedOut` may lead users to Google sign-in, which Jatter iOS can't do.
+- **Promos:** `IOSDefaultBrowserContextualPromo`, `IOSBackendPromoCustomUI`, `IOSBackendPromoServiceIntegration`, `DefaultBrowserPipTextVideo`.
+- **AI and usage uploads:** `AppSwitcherAISummarization`, `AssistantContainer`, `IOSPrivateInsightsService` (the iOS study goes with 11.3's `PrivateInsightsFeature`).
+- **Native new tab page and feed:** `MagicStack*`, `NTPBackgroundDownsampleImage`, `NewTabPageUICleanup`, `OverflowMenuNTPRefactor`, `PlusButtonInFakebox`, `PlusButtonMenuInFakebox`, `StartSurfaceUserSetting`, and the `IOSGCR_*` feed features.
+
+Full list: `AiSubscriptionAvatarRingFollowupIOS`, `AiSubscriptionAvatarRingIOS`, `AppBarAssistantCustomization`, `AppSwitcherAISummarization`, `AssistantContainer`, `BackgroundRefreshRegressionTest`, `ChromeNextIa`, `ContextMenuPreviewDownsampleImage`, `DefaultBrowserPipTextVideo`, `DomainLevelSitePermissions`, `EnableAppBackgroundRefresh`, `EnableBulkDataEntryConnectorIOS`, `EnableIOSDeviceTrustConnector`, `FetchAccountCapabilitiesOnRestart`, `FormInputAccessoryIOS27InputAssistantHostViewWorkaround`, `FullscreenRefactoring`, `GreyImageCIFilter`, `HandleMdmErrorsForDasherAccounts`, `HideToolbar`, `IOSBackendPromoCustomUI`, `IOSBackendPromoServiceIntegration`, `IOSChooseFromDriveSignedOut`, `IOSDarkModeDetection`, `IOSDefaultBrowserContextualPromo`, `IOSGCR_allow_unsorted_cache_index`, `IOSGCR_data_load_strategy_send_updates_when_no_reload`, `IOSGCR_disable_action_upload_post_refresh`, `IOSGCR_disable_data_store_card_cache_expired_check`, `IOSGCR_disable_memory_card_cache_clear_cache_on_open_if_expired`, `IOSGCR_disable_open_expired_persistent_cache_check`, `IOSGCR_do_not_short_circuit_on_feed_operations_generator_failure`, `IOSGCR_dsc_enable_synchronous_feed_sourcer_observer_registration`, `IOSGCR_enable_data_loading_strategy`, `IOSGCR_enable_full_reload_check_fix`, `IOSGCR_enable_pending_actions_check_fix`, `IOSGCR_enable_persisted_feed_deferred_disk_writes`, `IOSGCR_enable_view_action_provider_fix`, `IOSGCR_handle_feed_sourcer_processing_errors`, `IOSGCR_use_live_feed_sourcer`, `IOSMiniMapLinkifiedAddress`, `IOSPasskeyConditionalLoginWithShim`, `IOSPasskeyModalLoginWithShim`, `IOSPasswordAutoSubmission`, `IOSPrivateInsightsService`, `IOSSaveToDriveSignedOut`, `IOSWebContextMenuNewTitle`, `IPH_iOSSwipeBackForward`, `IncludeSystemLogInFeedback`, `LightAppBar`, `MagicStackNTPCustomizationTipIos`, `MagicStackNTPThemeTipIos`, `MagicStackTipsNotificationTipIos`, `MetrickitDeferRegistration`, `NTPBackgroundDownsampleImage`, `NewTabPageUICleanup`, `NextOldDesign`, `OverflowMenuNTPRefactor`, `PageContextPdf`, `PlusButtonInFakebox`, `PlusButtonMenuInFakebox`, `RecoverTabsOfLastClosedWindow`, `SkipSsoAccountCapabilitiesCache`, `SnapshotBackgroundDecode`, `SnapshotCompressedJPEGQuality`, `SnapshotConcurrentAccess`, `SnapshotDownsampleImage`, `StartSurfaceUserSetting`, `ThreeDSecureTelemetryForIos`, `UniversalOptOutExtensionSilent`, `UseAccountInfoFetcherIos`.
+
+### 11.7 Engine and plumbing internals
+
+273 features in rendering, V8, networking, graphics, media, multi-process plumbing, memory and performance, enterprise policy and preloading. None changes Jatter's features, and none sends new data to Google.
+- Safe Browsing's 21 features keep talking to Google's Safe Browsing service, as Chrome and M147 do.
+- `GlobalPrivacyControlApi` only exposes `navigator.globalPrivacyControl` to pages (see `UniversalOptOutSettings` in 11.2).
+
+<details><summary>Internals by area (273)</summary>
+
+**Graphics and compositing (43):** `ANGLEPurgeableBufferPool`, `ANGLETrimMemoryOnIdle`, `AccessibilityCanvas`, `AccessibilityGoogleTtsAutomaticReconnect`, `AllowMultipleSwapsPerVsync`, `AndroidSurfaceControlHdrOverlays`, `AndroidSurfaceControlPartialDamage`, `AndroidYuvOverlayEvenAlignment`, `CADisplayLinkInGpu`, `CalculateDeadlineDerivedInterval`, `EnableADPFPendingRendererMain`, `EnableCollectAccessibilityHeuristicInCanvasUkm`, `GpuInitOptimization`, `GpuPersistentCacheAsyncInitialize`, `GpuPersistentCacheMetadata`, `GraphiteContextIsThreadSafe`, `HarfBuzzZeroCopyFontTable`, `HatsReadingModeSurvey`, `InvalidateResourcesOnSizeChange`, `MixedFixedIntervalMatcher`, `PdfAccessibilityHeuristicEnhancements`, `PropagateOcclusionToVizAndroid`, `ReadAnythingDistillationQualityEvaluation`, `ReadAnythingDistillerRefactor`, `ReadAnythingImprovedUi`, `ResourcePoolPreferExactSizeReuse`, `ScrollJankV4MetricReportAndroidAppJankStats`, `SkiaGraphiteDrawListLayer`, `SkiaGraphiteUsePersistentCache`, `SkiaGraphiteWinIntel`, `SkipDisabledGLContextOnDrDC`, `SystemCaptionStyleCaching`, `ThrottleRepeatedNoDamageFrames`, `UseAndroidCustomFrameDeadlines`, `UseAutomaticSyncTokenManagement`, `UseFrameIntervalDeciderAdaptiveFrameRate`, `UseStrongRefToSharedImageInterface`, `VizBufferQueueDiscardOnVisibilityChange`, `VulkanImaginationMSAA`, `WaylandUnscaledTouchpadScrolling`, `WebGLDeleteBuffersInBackground`, `WebGPUService`, `WebViewSurfaceControl`
+
+**Other internals (37):** `AndroidGrammarCheck`, `AndroidInstallAnyPageAsDiyAppStopgap`, `AsyncSpellcheckCustomDictionaryInit`, `ChromeEnableDnsPlatform`, `ClearBrowsingHistoryJourney`, `ClientIdBackupCorrectnessFix`, `CustomizeChromeJourney`, `DomStorageSqliteNewDatabases`, `EnableUnexportableKeysSpareKeyPool`, `GwpAsanMallocSmartSampling`, `HappinessTrackingSurveysForClearBrowsingHistory`, `HappinessTrackingSurveysForCustomizeChromeJourney`, `HappinessTrackingSurveysForDownloadJourney`, `HappinessTrackingSurveysForPinExtensionJourney`, `HappinessTrackingSurveysForReadAnythingJourney`, `HappinessTrackingSurveysForTabSearchJourney`, `HappinessTrackingSystemSlowAndLaggyDeepDive`, `HeapProfilerChurnReporting`, `HistogramDenylist`, `IOSBackgroundMetrics`, `LazyInitializeSpellcheckCharAttribute`, `MojoFixGeometricBufferGrowth2`, `OffloadUpdateRunningServicesWin`, `OnDemandSpellcheckInitialization`, `OnDeviceModelAsrTokenStability`, `OnDeviceModelConversationBackend`, `PdfInk2`, `PinExtensionJourney`, `ReadAnythingJourney`, `SensorsAllowAskBlockPermissionModel`, `SharedMemorySystemProfileMinidump`, `SystemPdhMetrics`, `TabSearchJourney`, `TaskInfoMetricsMac`, `TrustedVaultSharedRecoveryFactorsAndEncryption`, `ViewDownloadedFileFromAppMenuJourney`, `ViewDownloadedFileJourney`
+
+**Blink and third-party engines (36):** `AndroidDesktopUAPlatform`, `AndroidDesktopUASpoofAsChromeOS`, `AndroidSpellcheckFullApiBlink`, `AndroidSpellcheckNativeUi`, `AndroidSystemFontPrewarming`, `BusyLoopAggressiveAfterCommittedLoad`, `Canvas2dDeferredFlush`, `DecodeScriptsInBlink`, `DocumentPictureInPictureAPI`, `FontResourceDecodedMemoryAccounting`, `GateMemoryMetricsOnVisibility`, `GlobalPrivacyControlApi`, `IDBDatabaseDumpOnHighConnectionCount`, `IndexedDBConnectionDeduplication`, `LazyParseInlineStyleSheets`, `NoopRuntimeMutable1`, `NoopRuntimeMutable3`, `OffscreenCanvasPropagateVisibility`, `RequiresLoadIgnoreLimitsForDomWindowsOnly`, `ResampleScrollEventsForFling`, `ResamplingScrollEvents`, `ResourceEncodedMemoryAccounting`, `RustyIcoFeature`, `ScrollPredictorRefinedHasPrediction`, `ServiceWorkerDatabaseDoomOnMissingNextId`, `ServiceWorkerRaceNetworkRequestFallbackOnDisconnect`, `SimpleCachePrefetchExperiment2`, `SingleAxisScrollContainers`, `SkipInitialForcedScrollbar`, `SpellCheckChunking`, `TrackAnimatedSourcesForInheritedProperties`, `UseCaseLongerInputWindow`, `WebGLDiscardBackBuffer`, `WebRtcMacSharedImageEncode`, `XMLParsingRust`, `stop-in-background`
+
+**Content (multi-process plumbing) (35):** `AccessibilityRequestScopedContentChangedEvents`, `AndroidNavigationBlurTransitionAnimation`, `AperitifHelpers`, `AsyncBeforeUnload`, `BackForwardCacheCCNSIgnoreUnchangedCookies`, `ChildProcessSecurityPolicyRust`, `FontDataManagerPrewarming`, `FontDataServiceForCSSLocalFonts`, `IdbSqliteOnDiskRollout`, `IsolateSubframeErrorPages`, `KeepUnassignedSiteInstanceInOriginalBrowsingInstance`, `OptimizeWebRequestProxyForServiceWorkerAutoPreload`, `PopulateUnattachedAuraScreenInfo`, `PreReadIcuData`, `PrecomputeSiteInfo`, `PreconnectManagerDirectFastPath`, `PreferWarmRendererProcess`, `PrefetchActivationBeacon`, `PrefetchAheadOfImminentNavigation`, `PrefetchCancelUnrelatedPrefetch`, `PrefetchMatchResolverUnblockAsync`, `PrefetchOffTheMainThread`, `PreloadActivationReportWithExtensionInterception`, `PrerenderActivationBeacon`, `PreventReentrantInternalSetBounds`, `PrioritizeMainFrameNavigationNetworkResponse`, `ReduceMojoURLLoaderFactoryCloning`, `SandboxedProcessServiceLimitOnAndroid`, `ServiceWorkerDumpWithoutCrashingOnStorageKeyMismatch`, `ServiceWorkerRaceNetworkRequestDeprecateTwoPhaseWrite`, `SkipUrlInvalidationForUnchangedSameDocumentReplacement`, `SpareRPHKeepOneAliveOnMemoryPressure`, `TextClassifierTimeout`, `TriggerNetworkDataMigration`, `WebHidOnDesktopAndroidServiceWorkers`
+
+**Networking (34):** `AddTLSServerHandshakePadding`, `AddressSorterConnectCache`, `AdjustIPv6FallbackTime`, `AdjustQuicSlowTimerDelay`, `AsyncDnsQuicJob`, `AsyncProxyResolverApple`, `BindURLLoaderFactoryToHighPriorityTaskRunner`, `CloseQuicSessionsOnPreFreeze`, `CookieMonsterPerKeyDelete`, `CreateNetworkContextNonBlocking`, `DeviceBoundSessionsRetryTransientRefreshErrors`, `DohProviderQuad9Secure`, `EarlyCookieLoadOnPreconnect`, `EnableIntermediateDnsResults`, `HttpCacheZstdCompression`, `HttpCacheZstdDecompression`, `IPv6FallbackBasedOnRTT`, `IgnoreIpMatching`, `InitialDelayForBrokenAlternativeService`, `KeepHostResolverJobAliveForCache`, `LogicalClearHttpCache`, `MaxDelayForBrokenAlternativeService`, `NetTaskScheduler`, `NoVarySearchCacheLoadOnSeparateTaskRunner`, `OptimisticDnsForQuic`, `OptimisticDnsForTcp`, `PervasiveSharedDictionaries`, `PropagateStrictEchMode`, `QuicAlwaysCancelPreExistingProbingOnMigration`, `QuicSlowTimerBasedOnRTT`, `QuicSocketSendBufferSize`, `RateLimitProxyConfigPolls`, `SQLitePersistentCookieStoreEarlyInit`, `ShaderDiskCacheBackendExperiment`
+
+**Media (21):** `AAudioVariableSizedCallbacks`, `AudioRendererMixerImmediatePause`, `AutoPictureInPictureOnWindowOccluded`, `AutoPictureInPictureSurveys`, `CastStreamingMaxVideoBitrate`, `D3D11VideoDecoderUseSharedHandle`, `HardenUrlProvisionFetcher`, `HeadlessCaptionEarlyStart`, `MediaCodecBlockModel`, `MediaFoundationD3D11VideoCaptureUseSharedImage`, `MediaTrasncriptsFlagInPageMetadata`, `NdkVideoEncodeAcceleratorBitrateLayering`, `NdkVideoEncodeAcceleratorNativeSvc`, `NoPauseMediaOnHeadphoneUnplug`, `OnDeviceWebSpeechSmallExpertModel`, `PauseMediaOnSystemSleepAndroid`, `PreemptiveSodaDownload`, `SodaXnnpackDelegate`, `VTVideoEncodeAcceleratorOpaqueRgbSharedImageEncode`, `WebRtcNeuralResidualEchoEstimationAsyncInit`, `WebRtcVoiceIsolationDenoiser`
+
+**Safe Browsing and security (21):** `AntivirusTelemetryForDownloads`, `ClientSideDetectionBypassTiers`, `ClientSideDetectionEnabledIos`, `ClientSideDetectionKeyboardLockUniformPageDelay`, `ClientSideDetectionScamDetectionRequestWithUrl`, `ClientSideDetectionSecondForceRequestWithDelay`, `ClientSideDetectionServerModelForScamDetectionDesktop`, `ClientSideDetectionServerModelForScamDetectionIos`, `ClientSideDetectionServerModelMultimodal`, `ClientSideDetectionTrickToBill`, `EnterpriseRealTimeUrlCheckUrlSkiplist`, `PrioritizeSafeBrowsingNavigationCallbacks`, `ProactivePasswordProtection`, `RedWarningSurveyAndroid`, `RustPhishingModelSetter`, `SafeBrowsingLocalListsUseSBv5`, `SafeBrowsingRustDmgParser`, `SafeBrowsingSkipRealTimeLookupIfOffline`, `SafeBrowsingWaitForDnsForRealTimeLookup`, `SuspiciousSiteWarningSurvey`, `SuspiciousSiteWarnings`
+
+**Base (threads, memory) (17):** `AsyncThreadPoolInit`, `Base64SimdBase64Encode`, `BaseLockTrySpin`, `FlushFileBuffersOnSyncFlush`, `HeapProfilerIncludeResidency`, `I18nOptimizations`, `InhibitMessagePumpWakeupCounter`, `LRUCacheMemoryConsumer`, `LibraryPrefetcherOnlyOrderedText`, `PartitionAllocTighterAlignedAllocBound`, `PeriodicScudoPurge`, `RecordLockAcquisitionTime`, `ShutdownPreNativeThreadPoolAfterStartup`, `StatefulMemoryPressure`, `UseIcu4xNormalizer`, `UtfConversionAsciiFastPath`, `YieldToLooperPeriodically`
+
+**Performance and memory (12):** `ExtensionServiceWorkerVoter`, `InfiniteTabsFreezingOnMemoryPressure`, `MacAvailableMemoryPressureEvaluator`, `MacCompressorMemoryPressureEvaluator`, `MacFreeMemoryPressureEvaluator`, `OptimizePerformanceScenarioObserverNotify`, `PMLoadingPageVoterV2`, `PMProcessPriorityPolicy`, `PMWithheldFromViewVoter`, `PerformanceControlsPerformanceSurvey`, `SubframeNotVisibleIfParentNotVisible`, `TransientKeepAlivePolicy`
+
+**V8 (7):** `V8Flag_code_cache_source_hash_sha256`, `V8Flag_freeze_forces_marking_finalization`, `V8Flag_homomorphic_ic`, `V8Flag_intl_date_time_pattern_generator_cache_eviction`, `V8Flag_memory_reducer_limit_based`, `V8Flag_sparkplug_plus`, `V8Flag_turbolev`
+
+**Enterprise and policy (6):** `DataControlsGlic`, `DeviceSignalsBackfillDisclaimer`, `EnableDynamicRouteFetching`, `EnableForceSaveToCloudDeferredReporting`, `EnableWatermarkTimestampTimezone`, `SaasUsageReporting`
+
+**Preloading (4):** `DsePreload2`, `DsePreload2AheadOfImminentNavigation`, `DsePreload2OnPress`, `DsePreload2OnPressIncognito`
+
+</details>
+
+
 ## Found while listing, for later sections
 
-- **The page-context fetcher runs at launch:** `Glic.PageContextFetcher` records one extraction at startup.
-  - That's upstream's page content annotations (`components/page_content_annotations`), not Jatter's code.
-  - It still happens with Gemini in Chrome, contextual tasks and AI Mode's composebox (4.1) off.
-  - To trace which feature asks for it.
+- **Pages are extracted after loading:** `PageEmbeddingsService` keeps this running (see 11.1b), including the tiny one at launch. A small code change can stop it.
 - **"Ask about this page"** (`IDS_ASK_GOOGLE_ABOUT_THIS_PAGE`): the merge's rebranding dropped "Google" from upstream's "Ask Google about this page". It's for the D8 string list.
 - **"Ask Google" became "Ask"** in the native new tab page's cycling placeholder. The same rebranding problem makes `SearchboxHandlerAimEligibilityTest.GetCyclingPlaceholderConfig_AimEligibleReturnsEvergreenPlaceholders` fail (since the merge). For the D8 string list.
 - **Jatter's AI settings page:** the "Pressing Enter in the address bar" radio buttons sit on the card's left edge, outside its padding, while their labels are indented. M147 looks the same, so it's Jatter's own layout, not the merge or GlowUp. It needs a small CSS fix.

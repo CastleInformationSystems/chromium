@@ -69,7 +69,19 @@ inline constexpr char kJatterDisabledFeatures[] =
     // D6, autofill (review section 6). 6.1 The Shopping category, which
     // needs a Google account. Settings also hides identity docs, travel and
     // shopping in code (settings_ui.cc, jatterShowAutofillAiCategories).
-    "AutofillAiWalletShopping";
+    "AutofillAiWalletShopping,"
+    // D6, the rest (review section 11).
+    // 11.1a Location sent to Google with searches. PlatformAgnosticXGeo is
+    // on by default in 159; off, desktop sends none, as in M147, and Android
+    // keeps its older Java X-Geo.
+    "PlatformAgnosticXGeo,"
+    "InlineLocationSignaling,"
+    // 11.1b Page text extracted and kept on disk for AI features that are
+    // off in Jatter.
+    "AnnotatedPageContentExtraction,"
+    "PageContentCache,"
+    // 11.1c A Windows tip promoting Google's Search extension for Edge.
+    "IPH_SearchPromotionFeature";
 
 }  // namespace variations
 
