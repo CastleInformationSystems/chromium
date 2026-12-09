@@ -13,31 +13,18 @@
 #import "ios/chrome/browser/shared/model/prefs/pref_names.h"
 #import "ios/chrome/browser/shared/model/profile/profile_ios.h"
 
-// static
-RagIngestionService* RagIngestionServiceFactory::GetForProfile(
-    ProfileIOS* profile) {
-  return GetInstance()->GetServiceForProfileAs<RagIngestionService>(
-      profile, /*create=*/true);
-}
-
-// static
-RagIngestionServiceFactory* RagIngestionServiceFactory::GetInstance() {
-  static base::NoDestructor<RagIngestionServiceFactory> instance;
-  return instance.get();
-}
-
-RagIngestionServiceFactory::RagIngestionServiceFactory()
-    : ProfileKeyedServiceFactoryIOS("RagIngestionService",
-                                    ProfileSelection::kRedirectedInIncognito) {
+RagIngestionServiceFactory::RagIngestionServiceFactory(PassKey key)
+    : TypedProfileKeyedServiceFactoryIOS(
+          std::move(key),
+          "RagIngestionService",
+          ProfileSelection::kRedirectedInIncognito) {
   // Declare dependencies so the KeyedService system initializes them in the correct order.
   DependsOn(ios::HostContentSettingsMapFactory::GetInstance());
 }
 
-RagIngestionServiceFactory::~RagIngestionServiceFactory() = default;
-
-std::unique_ptr<KeyedService> RagIngestionServiceFactory::BuildServiceInstanceFor(
-    ProfileIOS* profile) const {
-  return std::make_unique<RagIngestionService>(profile);
+std::unique_ptr<KeyedService>
+RagIngestionServiceFactory::BuildServiceInstanceFor(ProfileIOS& profile) const {
+  return std::make_unique<RagIngestionService>(&profile);
 }
 
 void RagIngestionServiceFactory::RegisterProfilePrefs(

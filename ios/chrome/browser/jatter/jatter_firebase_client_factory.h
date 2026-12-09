@@ -5,29 +5,21 @@
 #ifndef IOS_CHROME_BROWSER_JATTER_JATTER_FIREBASE_CLIENT_FACTORY_H_
 #define IOS_CHROME_BROWSER_JATTER_JATTER_FIREBASE_CLIENT_FACTORY_H_
 
-#include "base/no_destructor.h"
-#include "ios/chrome/browser/shared/model/profile/profile_keyed_service_factory_ios.h"
+#include "ios/chrome/browser/jatter/jatter_firebase_client.h"
+#include "ios/chrome/browser/shared/model/profile/typed_profile_keyed_service_factory_ios.h"
 
-class JatterFirebaseClient;
 class ProfileIOS;
 
-class JatterFirebaseClientFactory : public ProfileKeyedServiceFactoryIOS {
+class JatterFirebaseClientFactory final
+    : public TypedProfileKeyedServiceFactoryIOS<JatterFirebaseClientFactory,
+                                                JatterFirebaseClient> {
  public:
-  static JatterFirebaseClient* GetForProfile(ProfileIOS* profile);
-  static JatterFirebaseClientFactory* GetInstance();
-
-  JatterFirebaseClientFactory(const JatterFirebaseClientFactory&) = delete;
-  JatterFirebaseClientFactory& operator=(const JatterFirebaseClientFactory&) = delete;
+  explicit JatterFirebaseClientFactory(PassKey key);
 
  private:
-  friend class base::NoDestructor<JatterFirebaseClientFactory>;
-
-  JatterFirebaseClientFactory();
-  ~JatterFirebaseClientFactory() override;
-
   // ProfileKeyedServiceFactoryIOS implementation.
   std::unique_ptr<KeyedService> BuildServiceInstanceFor(
-      ProfileIOS* profile) const override;
+      ProfileIOS& profile) const final;
   void RegisterProfilePrefs(
       user_prefs::PrefRegistrySyncable* registry) override;
 };

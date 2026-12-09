@@ -274,9 +274,13 @@ struct AIHubBadgeActiveWindowsData : public base::SupportsUserData::Data {
                      forProtocol:@protocol(OmniboxCommands)];
   }
 
-  [self.browser->GetCommandDispatcher()
-      startDispatchingToTarget:self
-                   forProtocol:@protocol(RagLocationBarCommands)];
+  // Jatter: the RAG icon. With Next IA the main toolbar has several location
+  // bars, and MainToolbarCoordinator handles RagLocationBarCommands for them.
+  if (!IsChromeNextIaEnabled()) {
+    [self.browser->GetCommandDispatcher()
+        startDispatchingToTarget:self
+                     forProtocol:@protocol(RagLocationBarCommands)];
+  }
 
   BOOL isIncognito = self.isOffTheRecord;
 
@@ -486,7 +490,10 @@ struct AIHubBadgeActiveWindowsData : public base::SupportsUserData::Data {
   _fullscreenBrowserAgentObserver = nullptr;
   self.started = NO;
 
-  [self.browser->GetCommandDispatcher() stopDispatchingForProtocol:@protocol(RagLocationBarCommands)];
+  if (!IsChromeNextIaEnabled()) {
+    [self.browser->GetCommandDispatcher()
+        stopDispatchingForProtocol:@protocol(RagLocationBarCommands)];
+  }
 }
 
 - (BOOL)omniboxPopupHasAutocompleteResults {

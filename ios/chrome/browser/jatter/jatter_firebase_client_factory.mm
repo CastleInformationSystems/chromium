@@ -9,32 +9,21 @@
 #import "ios/chrome/browser/jatter/jatter_firebase_client.h"
 #import "ios/chrome/browser/shared/model/profile/profile_ios.h"
 
-// static
-JatterFirebaseClient* JatterFirebaseClientFactory::GetForProfile(ProfileIOS* profile) {
-  return GetInstance()->GetServiceForProfileAs<JatterFirebaseClient>(profile, /*create=*/true);
-}
-
-// static
-JatterFirebaseClientFactory* JatterFirebaseClientFactory::GetInstance() {
-  static base::NoDestructor<JatterFirebaseClientFactory> instance;
-  return instance.get();
-}
-
-JatterFirebaseClientFactory::JatterFirebaseClientFactory()
-    : ProfileKeyedServiceFactoryIOS("JatterFirebaseClient") {
+JatterFirebaseClientFactory::JatterFirebaseClientFactory(PassKey key)
+    : TypedProfileKeyedServiceFactoryIOS(std::move(key),
+                                         "JatterFirebaseClient") {
   DependsOn(ios::HistoryServiceFactory::GetInstance());
 }
 
-JatterFirebaseClientFactory::~JatterFirebaseClientFactory() = default;
-
-std::unique_ptr<KeyedService> JatterFirebaseClientFactory::BuildServiceInstanceFor(
-    ProfileIOS* profile) const {
+std::unique_ptr<KeyedService>
+JatterFirebaseClientFactory::BuildServiceInstanceFor(
+    ProfileIOS& profile) const {
   // 1. Build the client
   auto service = std::make_unique<JatterFirebaseClient>();
   
   // 2. Plug it into the History system so it can "park" visits
-  service->StartObservingProfile(profile);
-  
+  service->StartObservingProfile(&profile);
+
   // 3. Return the fully wired service
   return service;
 }

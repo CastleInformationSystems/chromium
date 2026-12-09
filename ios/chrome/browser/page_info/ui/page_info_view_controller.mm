@@ -307,8 +307,9 @@ SectionIdentifier PermissionSectionForItem(ItemIdentifier item_identifier) {
   // Fetch current setting from C++
   ProfileIOS* profile = self.profile;
   if (profile && self.pageInfoURL.is_valid()) {
-    HostContentSettingsMap* settingsMap = ios::HostContentSettingsMapFactory::GetForProfile(profile);
-    
+    HostContentSettingsMap* settingsMap =
+        ios::HostContentSettingsMapFactory::GetForProfile(profile).get();
+
     ContentSetting ragSetting = settingsMap->GetContentSetting(
         self.pageInfoURL, self.pageInfoURL, ContentSettingsType::RAG_INGESTION);
 
@@ -558,8 +559,8 @@ SectionIdentifier PermissionSectionForItem(ItemIdentifier item_identifier) {
       // 1. Fetch current setting from C++ HostContentSettingsMap
       ProfileIOS* profile = self.profile; // Or via your mediator/coordinator property
       HostContentSettingsMap* settingsMap =
-          ios::HostContentSettingsMapFactory::GetForProfile(profile);
-      
+          ios::HostContentSettingsMapFactory::GetForProfile(profile).get();
+
       ContentSetting ragSetting = settingsMap->GetContentSetting(
           self.pageInfoURL, self.pageInfoURL, ContentSettingsType::RAG_INGESTION);
 
@@ -944,10 +945,11 @@ SectionIdentifier PermissionSectionForItem(ItemIdentifier item_identifier) {
   // Helper block to save setting and refresh UI
   void (^updateSetting)(ContentSetting) = ^(ContentSetting setting) {
     if (!weakSelf || !weakSelf.profile) return;
-    
-    HostContentSettingsMap* settingsMap = 
-        ios::HostContentSettingsMapFactory::GetForProfile(weakSelf.profile);
-    
+
+    HostContentSettingsMap* settingsMap =
+        ios::HostContentSettingsMapFactory::GetForProfile(weakSelf.profile)
+            .get();
+
     settingsMap->SetContentSettingDefaultScope(
         weakSelf.pageInfoURL, 
         weakSelf.pageInfoURL, 

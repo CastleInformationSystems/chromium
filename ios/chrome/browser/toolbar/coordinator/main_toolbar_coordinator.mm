@@ -21,6 +21,7 @@
 #import "ios/chrome/browser/intelligence/bwg/model/gemini_service.h"
 #import "ios/chrome/browser/intelligence/bwg/model/gemini_service_factory.h"
 #import "ios/chrome/browser/intelligence/features/features.h"
+#import "ios/chrome/browser/jatter/rag_commands.h"
 #import "ios/chrome/browser/location_bar/ui_bundled/location_bar_coordinator.h"
 #import "ios/chrome/browser/menu/ui_bundled/browser_action_factory.h"
 #import "ios/chrome/browser/ntp/model/new_tab_page_util.h"
@@ -182,6 +183,7 @@ inline LayoutStateToolbarPassKey PassKey() {
                                       LocationBarBadgeCommands,
                                       PageActionMenuEntryPointCommands,
                                       PrimaryToolbarViewControllerDelegate,
+                                      RagLocationBarCommands,
                                       ReaderModeChipCommands,
                                       LegacyToolbarMediatorDelegate,
                                       ToolbarCommands,
@@ -304,6 +306,13 @@ inline LayoutStateToolbarPassKey PassKey() {
   [browser->GetCommandDispatcher()
       startDispatchingToTarget:self
                    forProtocol:@protocol(ReaderModeChipCommands)];
+  if (IsChromeNextIaEnabled()) {
+    // Jatter: the RAG icon, in each of the location bars below. Before they
+    // start, since they look up the handler. stop: unregisters.
+    [browser->GetCommandDispatcher()
+        startDispatchingToTarget:self
+                     forProtocol:@protocol(RagLocationBarCommands)];
+  }
   BOOL isToolbarAtBottom = [self isToolbarPositionBottom];
 
   if (IsChromeNextIaEnabled()) {
@@ -1127,6 +1136,31 @@ inline LayoutStateToolbarPassKey PassKey() {
   CHECK(IsChromeNextIaEnabled());
   [_topLocationBarCoordinator setBadgeCustomLeadingViewType:type];
   [_bottomLocationBarCoordinator setBadgeCustomLeadingViewType:type];
+}
+
+#pragma mark - RagLocationBarCommands
+
+// Jatter: registered with Next IA only, where there are several location bars
+// (top and bottom, each with a text-only one). Otherwise the location bar
+// handles these.
+
+- (void)updateRagLocationBarIcon {
+  for (LocationBarCoordinator* coordinator :
+       {_topLocationBarCoordinator, _topTextOnlyLocationBarCoordinator,
+        _bottomLocationBarCoordinator, _bottomTextOnlyLocationBarCoordinator}) {
+    [coordinator updateRagLocationBarIcon];
+  }
+}
+
+- (void)jatterIconTapped {
+  // It acts on the active tab, whichever location bar was tapped.
+  for (LocationBarCoordinator* coordinator :
+       {_topLocationBarCoordinator, _bottomLocationBarCoordinator}) {
+    if (coordinator) {
+      [coordinator jatterIconTapped];
+      return;
+    }
+  }
 }
 
 #pragma mark - ReaderModeChipCommands

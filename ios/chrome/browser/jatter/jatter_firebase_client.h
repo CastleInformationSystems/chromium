@@ -36,6 +36,11 @@ class JatterFirebaseClient : public KeyedService,
   JatterFirebaseClient();
   ~JatterFirebaseClient() override;
 
+  // KeyedService:
+  // Stops observing history before the HistoryService shuts down (the factory
+  // DependsOn ios::HistoryServiceFactory, so this runs first).
+  void Shutdown() override;
+
   JatterFirebaseClient(const JatterFirebaseClient&) = delete;
   JatterFirebaseClient& operator=(const JatterFirebaseClient&) = delete;
 
@@ -62,6 +67,8 @@ class JatterFirebaseClient : public KeyedService,
       const history::VisitedURLInfo& visited_url_info) override;
   void OnHistoryDeletions(history::HistoryService* history_service,
                           const history::DeletionInfo& deletion_info) override;
+  void HistoryServiceBeingDeleted(
+      history::HistoryService* history_service) override;
   void LogBulkWebPageVisits(ProfileIOS* profile, base::ListValue visits_list);
   void UploadImportedHistory(ProfileIOS* profile);
 

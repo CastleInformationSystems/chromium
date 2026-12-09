@@ -126,12 +126,23 @@ base::DictValue BuildVisitDict(int64_t visit_id,
 JatterFirebaseClient::JatterFirebaseClient() {}
 JatterFirebaseClient::~JatterFirebaseClient() {}
 
+void JatterFirebaseClient::Shutdown() {
+  history_observations_.RemoveAllObservations();
+}
+
+void JatterFirebaseClient::HistoryServiceBeingDeleted(
+    history::HistoryService* history_service) {
+  if (history_observations_.IsObservingSource(history_service)) {
+    history_observations_.RemoveObservation(history_service);
+  }
+}
+
 void JatterFirebaseClient::StartObservingProfile(ProfileIOS* profile) {
   if (profile->IsOffTheRecord()) return;
 
-  history::HistoryService* history_service = ios::HistoryServiceFactory::GetForProfile(
-      profile, ServiceAccessType::EXPLICIT_ACCESS);
-      
+  history::HistoryService* history_service =
+      ios::HistoryServiceFactory::GetForProfile(profile);
+
   if (history_service && !history_observations_.IsObservingSource(history_service)) {
     history_observations_.AddObservation(history_service);
     observed_profiles_[history_service] = profile;
@@ -791,8 +802,7 @@ void JatterFirebaseClient::UploadImportedHistory(ProfileIOS* profile) {
   }
 
   history::HistoryService* history_service =
-      ios::HistoryServiceFactory::GetForProfile(
-          profile, ServiceAccessType::EXPLICIT_ACCESS);
+      ios::HistoryServiceFactory::GetForProfile(profile);
   if (!history_service) {
     return;
   }

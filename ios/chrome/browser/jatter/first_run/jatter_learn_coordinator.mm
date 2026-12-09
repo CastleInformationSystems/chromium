@@ -68,7 +68,8 @@
 #pragma mark - Private
 
 - (void)finishPresenting {
-  [_delegate screenWillFinishPresenting];
+  // The delegate stops this coordinator at once (which clears `_delegate`).
+  [_delegate firstRunScreenCoordinatorWantsToBeStopped:self];
 }
 
 @end

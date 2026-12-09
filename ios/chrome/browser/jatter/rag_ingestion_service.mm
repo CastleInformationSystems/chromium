@@ -173,8 +173,9 @@ RagIngestionService::RagIngestionService(ProfileIOS* profile) : profile_(profile
       profile_->GetPrefs(),
       base::BindRepeating(&RagIngestionService::SendPermission,
                           base::Unretained(this)));
-  if (HostContentSettingsMap* map = ios::HostContentSettingsMapFactory::GetForProfile(profile_)) {
-      map->AddObserver(this);
+  if (HostContentSettingsMap* map =
+          ios::HostContentSettingsMapFactory::GetForProfile(profile_).get()) {
+    map->AddObserver(this);
   }
   base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
       FROM_HERE,
@@ -219,13 +220,15 @@ void RagIngestionService::Shutdown() {
   tokens_subscription_ = {};
   metadata_waits_.clear();
   write_queue_.reset();
-  if (HostContentSettingsMap* map = ios::HostContentSettingsMapFactory::GetForProfile(profile_)) {
-      map->RemoveObserver(this);
+  if (HostContentSettingsMap* map =
+          ios::HostContentSettingsMapFactory::GetForProfile(profile_).get()) {
+    map->RemoveObserver(this);
   }
 }
 
 RagIngestionService::UserPermission RagIngestionService::GetUserPermission(const GURL& url) {
-  HostContentSettingsMap* map = ios::HostContentSettingsMapFactory::GetForProfile(profile_);
+  HostContentSettingsMap* map =
+      ios::HostContentSettingsMapFactory::GetForProfile(profile_).get();
   // One setting per site, as the backend keeps one permission per site.
   const GURL site = CanonicalSiteUrl(url);
   if (!map || !site.is_valid()) {
@@ -236,7 +239,8 @@ RagIngestionService::UserPermission RagIngestionService::GetUserPermission(const
 }
 
 void RagIngestionService::SetUserPermission(const GURL& url, UserPermission status) {
-  HostContentSettingsMap* map = ios::HostContentSettingsMapFactory::GetForProfile(profile_);
+  HostContentSettingsMap* map =
+      ios::HostContentSettingsMapFactory::GetForProfile(profile_).get();
   const GURL site = CanonicalSiteUrl(url);
   if (!map || !site.is_valid()) {
     return;
@@ -255,7 +259,8 @@ void RagIngestionService::OnContentSettingChanged(
       updating_copy_ || !write_queue_) {
     return;
   }
-  HostContentSettingsMap* map = ios::HostContentSettingsMapFactory::GetForProfile(profile_);
+  HostContentSettingsMap* map =
+      ios::HostContentSettingsMapFactory::GetForProfile(profile_).get();
   const GURL changed(primary_pattern.ToString());
   const GURL site = CanonicalSiteUrl(changed);
   if (!map || !changed.is_valid() || !site.is_valid()) {
@@ -325,7 +330,8 @@ void RagIngestionService::InitializePermissionSync() {
 }
 
 void RagIngestionService::MoveSettingsToSites() {
-  HostContentSettingsMap* map = ios::HostContentSettingsMapFactory::GetForProfile(profile_);
+  HostContentSettingsMap* map =
+      ios::HostContentSettingsMapFactory::GetForProfile(profile_).get();
   if (!map) {
     return;
   }
@@ -394,7 +400,7 @@ void RagIngestionService::ForgetPermissions() {
   permission_cache_.clear();
   metadata_waits_.clear();
   if (HostContentSettingsMap* map =
-          ios::HostContentSettingsMapFactory::GetForProfile(profile_)) {
+          ios::HostContentSettingsMapFactory::GetForProfile(profile_).get()) {
     base::AutoReset<bool> updating(&updating_copy_, true);
     map->ClearSettingsForOneType(ContentSettingsType::RAG_INGESTION);
   }
@@ -402,7 +408,8 @@ void RagIngestionService::ForgetPermissions() {
 
 void RagIngestionService::ApplyBackendPermission(const GURL& site,
                                                  BackendStatus status) {
-  HostContentSettingsMap* map = ios::HostContentSettingsMapFactory::GetForProfile(profile_);
+  HostContentSettingsMap* map =
+      ios::HostContentSettingsMapFactory::GetForProfile(profile_).get();
   const UserPermission permission = ToUserPermission(status);
   if (!map || GetUserPermission(site) == permission) {
     return;

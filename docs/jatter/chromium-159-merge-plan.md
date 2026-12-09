@@ -202,7 +202,8 @@ Exit: every platform builds.
   - 159's Safety Hub backfills the last-visit time of every permission, `RAG_INGESTION` included. Each update notified `RagIngestionService`, which sent its local copy back to the backend, possibly over a newer choice made in the web app. `RAG_INGESTION` no longer tracks last visits, so Safety Hub also no longer auto-revokes it as unused (M147 did allow that).
   - Pre-existing in M147: `RagIngestionService::Shutdown()` could create the DownloadManager (and a storage partition) while the profile was going away; and the analytics service CHECKed for a session tracker that unit-test profiles don't have (now null while testing).
 - 159 shows the WebUI omnibox popup by default. Jatter's browser tests check the Ask Jatter row's screen-reader name in the views popup only (`JatterOmniboxViewsPopupBrowserTest`).
-- `out/ios_sim_staging_debug` (also without workarounds) passes `gn gen`. The iOS factories are ported to `TypedProfileKeyedServiceFactoryIOS`, not yet compiled.
+- iOS: `ios/chrome/app:chrome` and `ios_rag_ingestion_unittests` build in `out/ios_sim_staging_debug`, also without workarounds, and the 11 tests pass in the iOS 27 simulator. The app launches into Jatter's first run, and the web app's key reaches the ported key storage. Fixes on the way: the factories moved to `TypedProfileKeyedServiceFactoryIOS`; `HostContentSettingsMapFactory` returns a `scoped_refptr`; JavaScript messages use `legacy_body()`; the first-run screens use 159's `firstRunScreenCoordinatorWantsToBeStopped:`; and with Next IA (on in the testing config) the main toolbar has up to four location bars, so `MainToolbarCoordinator` handles the RAG icon's commands for them (each location bar registering them crashed at launch).
+- iOS `ios_chrome_unittests` (with `jatter_omnibox_suggestion_unittest.mm`) isn't built yet; it waits for D4.
 
 ### Phase 4: upgrade compatibility
 
@@ -333,6 +334,7 @@ Nothing has been compiled. Each item names the area and, where needed, who decid
 - **RAG page action (new framework).** It now sits left of the bookmark star, and the separator line is gone. It may show in popup windows. With `kWebUIToolbar` on, `ActionIdToMojomPageActionId` hits `NOTREACHED()` until a mojom `PageActionId` exists. `JatterOmniboxLegacyAiModeIconBrowserTest` was removed and needs a replacement.
 - **Android extensions of Ask Jatter's gates, to confirm:** the NTP "+" button is hidden, as is the 3P AI Mode NTP button; Home in a new tab or window opens the NTP. Incognito Home now uses `getNtpUrl(isIncognito)`. The bottom-toolbar suggestion reversal is obsolete: 159 always puts the focused omnibox on top. Update `omnibox-ask-jatter-plan.md` to match.
 - **iOS:** the NTP redesign's own avatar button (`IsNTPRedesignEnabled`) isn't hidden.
+- **iOS first run:** 159 rewrote `PromoStyleViewController`'s banner (aspect-fill into a box sized from the screen), so the welcome screen crops the near-square Jatter mascot (top of the head and chin cut). Needs a banner-shaped asset or a Jatter-side layout change.
 - **Enum values:** `RAG_INGESTION` moved from 145 to 149 in the content-settings histogram, and from 69 to 84 for the Android message. The new page action takes `PageActionIconType` 100.
 - **Branding left to brand:**
   - new support.google.com URLs: `kUniversalOptOutLearnMoreURL`, `kInstallDialogFlowLearnMoreURL`, `kGmailOtpFillingLearnMoreURL`, `kUnsafeSiteWarningHelpCenterURL`, `kWalletPrivatePassHelpCenterURL` and `kProcessIsolationLearnMoreUrl`;
