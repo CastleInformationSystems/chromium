@@ -50,6 +50,17 @@ PageEmbeddingsServiceFactory::~PageEmbeddingsServiceFactory() = default;
 std::unique_ptr<KeyedService>
 PageEmbeddingsServiceFactory::BuildServiceInstanceForBrowserContext(
     content::BrowserContext* browser_context) const {
+  // --- JATTER: page embeddings are read only by contextual tasks and Gemini
+  // in Chrome, both off in Jatter. The service observes page content
+  // extraction, which alone makes every page be extracted after it loads, so
+  // Jatter builds don't create it (M159, review list 11.1b). It would
+  // otherwise exist whenever the passage embedder does, which
+  // PermissionsAIv4 turns on for its own, separate use. ---
+  constexpr bool kJatterCreatePageEmbeddingsService = false;
+  if (!kJatterCreatePageEmbeddingsService) {
+    return nullptr;
+  }
+  // --- JATTER END ---
   Profile* profile = Profile::FromBrowserContext(browser_context);
 
   // Don't bother running if we don't have a model observer since we won't have

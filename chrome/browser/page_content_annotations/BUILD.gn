@@ -246,6 +246,7 @@ if (is_android) {
     testonly = true
     defines = [ "HAS_OUT_OF_PROC_TEST_RUNNER" ]
     sources = [
+      "jatter_page_embeddings_browsertest.cc",  # JATTER
       "multi_source_page_context_fetcher_browsertest.cc",
       "page_content_annotations_service_browsertest.cc",
       "page_content_cache_browsertest.cc",
@@ -256,9 +257,11 @@ if (is_android) {
       ":extraction_service",
       ":fetcher",
       ":page_content_annotations",
+      ":page_embeddings",  # JATTER
       "//base",
       "//base/test:test_support",
       "//chrome/browser/history",
+      "//chrome/browser/passage_embeddings",  # JATTER
       "//chrome/browser/optimization_guide",
       "//chrome/browser/optimization_guide:test_support",
       "//chrome/browser/page_content_annotations:test_support",
@@ -281,6 +284,7 @@ if (is_android) {
       "//components/page_content_annotations/content",
       "//components/page_content_annotations/content:metrics",
       "//components/page_content_annotations/core",
+      "//components/passage_embeddings/core",  # JATTER
       "//components/passage_embeddings/core:test_support",
       "//components/sessions",
       "//components/ukm:test_support",

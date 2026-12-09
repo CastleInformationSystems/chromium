@@ -702,8 +702,9 @@ The ~20 desktop features that needed reading were checked by reading code (Decem
   - Evidence in that build: `OptimizationGuide.PageContentExtraction.ObserverCountPerNavigation`, `AutomaticOnLoad` latencies and `History.Embeddings.ScheduledPassageCount` (from the passage embedder's scheduler) after visiting a page.
   - The extracted text stays in memory: nothing is written to disk with `PageContentCache` off, and nothing leaves the device. The embedding model wasn't downloaded (`ModelAvailableAtRegistration.PassageEmbedder` = 0).
   - The permissions AI embeds page text itself when a site asks for a permission (`passage_embedder_delegate.cc`), so it doesn't need `PageEmbeddingsService`. The service's other readers, contextual tasks and Gemini in Chrome, are off.
-  - **To stop it completely:** a small Jatter code change that doesn't create `PageEmbeddingsService`. Not done yet.
-  - The one tiny extraction at every launch (`Glic.PageContextFetcher`, about two words) has the same cause.
+  - **Stopped in code (2026-12-09):** Jatter builds don't create `PageEmbeddingsService` (`page_embeddings_service_factory.cc`). Both of its callers handle a missing service.
+    - Test: `JatterPageEmbeddingsBrowserTest.NoPageEmbeddingsService`. It checks that both services the factory needs exist, and that the embeddings service still isn't created.
+    - In a build with no flags, after visiting two pages: `ObserverCountPerNavigation` and `EnablementSourcePerNavigation` are 0, and no page-context fetch, automatic extraction or embedding job is recorded, including at launch.
 - **Also inert:** `PDFEmbeddingsGeneration` and `AnnotatedPageContentPDFTextExtraction` (both on by default) only add PDF text to extractions that nothing in Jatter reads.
 
 **11.1c Google's Search extension for Edge (Windows)**
@@ -814,7 +815,6 @@ Full list: `AiSubscriptionAvatarRingFollowupIOS`, `AiSubscriptionAvatarRingIOS`,
 
 ## Found while listing, for later sections
 
-- **Pages are extracted after loading:** `PageEmbeddingsService` keeps this running (see 11.1b), including the tiny one at launch. A small code change can stop it.
 - **"Ask about this page"** (`IDS_ASK_GOOGLE_ABOUT_THIS_PAGE`): the merge's rebranding dropped "Google" from upstream's "Ask Google about this page". It's for the D8 string list.
 - **"Ask Google" became "Ask"** in the native new tab page's cycling placeholder. The same rebranding problem makes `SearchboxHandlerAimEligibilityTest.GetCyclingPlaceholderConfig_AimEligibleReturnsEvergreenPlaceholders` fail (since the merge). For the D8 string list.
 - **Jatter's AI settings page:** the "Pressing Enter in the address bar" radio buttons sit on the card's left edge, outside its padding, while their labels are indented. M147 looks the same, so it's Jatter's own layout, not the merge or GlowUp. It needs a small CSS fix.
