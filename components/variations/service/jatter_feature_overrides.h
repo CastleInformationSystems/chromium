@@ -39,7 +39,19 @@ inline constexpr char kJatterDisabledFeatures[] =
     // Jatter. Turning off the master switch also makes Gemini in Chrome's
     // other features inert. On Android, the testing config's GlicAndroid
     // study is skipped with it, so Chrome's bottom toolbar stays off.
-    "Glic";
+    "Glic,"
+    // D6, contextual tasks and agents (review section 3). Contextual tasks
+    // (Google's AI Mode in a side panel) shows if any of its four flags is
+    // on; Lens then uses its own side panel.
+    "ContextualTasks,"
+    "ContextualTasksRearchitecture,"
+    "ContextualTasksSidePanel,"
+    "ContextualTasksSidePanelRearchitecture,"
+    // 3.3 Uploading saved passwords for Google's agents.
+    "RemoteActorCredentialSharing,"
+    "RemoteActorCredentialSharingSearch,"
+    // 3.4 To-do suggestions from tabs, made on Google's servers.
+    "ContextHub";
 
 }  // namespace variations
 
