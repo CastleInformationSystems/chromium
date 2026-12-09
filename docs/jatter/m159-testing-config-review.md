@@ -9,7 +9,8 @@ Jatter builds apply upstream's `testing/variations/fieldtrial_testing_config.jso
 - Section 4 is decided: AI Mode's composebox in the dropdown is hidden in code while Ask Jatter is on; "ask about this page" without Lens's notice, the system-wide omnibox and Drive in the "+" menu are off (in the override list); search warmup and the rest need no override.
 - Section 5 is decided: Lens keeps M147's privacy notice (both non-blocking notices off, in the override list); its other new features need no override.
 - Section 6 is decided: the Shopping category is off (in the override list), and settings hides identity docs, travel and shopping in code; the other autofill features need no override.
-- Still to list: the GlowUp refresh, WebUI toolbar buttons, Android's first run, iOS Gemini, and the rest.
+- Section 7 is decided: Jatter keeps 159's GlowUp look (no override). The toolbar, tab strip and app menu still need a look on Mac and Windows.
+- Still to list: WebUI toolbar buttons, Android's first run, iOS Gemini, and the rest.
 
 ## How to read it
 
@@ -531,6 +532,36 @@ None needs an override. These change how Chrome recognizes and fills forms from 
 - **Android:** `AutofillAndroidKeyboardAccessoryHoverPreview`, `AutofillAndroidUseGlobalIdForFormComparison`.
 - **iOS:** `AutofillIgnoreTabIndexForFocusabilityIos`, `AutofillReshowSavePromptOnTabReturn`.
 
+## 7. The GlowUp visual refresh
+
+Two testing-config studies, both new in 159 (Mac, Windows, Linux, ChromeOS), give Chrome its 2026 look. All five features are off by default.
+
+| Feature | What changes |
+|---|---|
+| `RoundedIcons` | A rounded icon set everywhere (about 500 places in the code), including the product icon. The merge put Jatter's logo into the new product icons too. |
+| `TabStripDeclutter` | Hides the close button on tabs narrower than a set width, active or not. |
+| `ToolbarGlowUp` | Restyles the reload, back/forward and bookmark-star buttons. |
+| `WebuiRefresh2026` | Restyles upstream's WebUI pages: settings search, history, downloads, bookmarks, extensions, certificate manager, management. The AI settings section is renamed from "Jatter AI" to "AI in Jatter". |
+| `AppMenuGlowUp` | Restyles the app menu. |
+
+The first four come from the `GlowUp` study, `AppMenuGlowUp` from its own.
+
+**Checked:**
+- **Jatter's icons don't depend on it.** The Ask Jatter chip and row, `@jatter`'s icon and the RAG icon are all chosen outside the rounded/old icon branches, so they look the same either way.
+- **Jatter's settings page looks the same.** Jatter's AI settings page has the same layout with and without GlowUp (headless screenshots of a staging debug build). Only the section's name changes.
+- **Not checked:** the toolbar with the Ask Jatter chip and the RAG icon, the tab strip and the app menu. They're native UI, which this test setup can't capture. They need a look on Mac and Windows.
+
+| # | Feature | On because | Suggested | Decision |
+|---|---|---|---|---|
+| 7.1 | `GlowUp`: `RoundedIcons`, `TabStripDeclutter`, `ToolbarGlowUp`, `WebuiRefresh2026` | Testing config, new in 159 | No override (keep the new look) | Keep (2026-12-09) |
+| 7.2 | `AppMenuGlowUp` | Testing config, new in 159 | No override | Keep (2026-12-09) |
+
+**Why keep it:**
+- It's where upstream is going. Its "old" paths, like the `…OldIcon` variants, will be deleted, so keeping M147's look would mean keeping code upstream removes.
+- It sends nothing anywhere.
+
+**If you'd rather keep M147's look:** add `RoundedIcons`, `TabStripDeclutter`, `ToolbarGlowUp`, `WebuiRefresh2026` and `AppMenuGlowUp` to the override list. Turning off any one of the first four skips the whole `GlowUp` study.
+
 ## Found while listing, for later sections
 
 - **The page-context fetcher runs at launch:** `Glic.PageContextFetcher` records one extraction at startup.
@@ -539,4 +570,5 @@ None needs an override. These change how Chrome recognizes and fills forms from 
   - To trace which feature asks for it.
 - **"Ask about this page"** (`IDS_ASK_GOOGLE_ABOUT_THIS_PAGE`): the merge's rebranding dropped "Google" from upstream's "Ask Google about this page". It's for the D8 string list.
 - **"Ask Google" became "Ask"** in the native new tab page's cycling placeholder. The same rebranding problem makes `SearchboxHandlerAimEligibilityTest.GetCyclingPlaceholderConfig_AimEligibleReturnsEvergreenPlaceholders` fail (since the merge). For the D8 string list.
+- **Jatter's AI settings page:** the "Pressing Enter in the address bar" radio buttons sit on the card's left edge, outside its padding, while their labels are indented. M147 looks the same, so it's Jatter's own layout, not the merge or GlowUp. It needs a small CSS fix.
 - **iOS Gemini** is separate from Gemini in Chrome. It has its own kill switch (`GeminiKillSwitch`), and its studies are new in 159: `HeliosAureus`, `HeliosLive` and `IOSGemini*`. To list as its own section.
