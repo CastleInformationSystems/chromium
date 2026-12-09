@@ -11,7 +11,8 @@ Jatter builds apply upstream's `testing/variations/fieldtrial_testing_config.jso
 - Section 6 is decided: the Shopping category is off (in the override list), and settings hides identity docs, travel and shopping in code; the other autofill features need no override.
 - Section 7 is decided: Jatter keeps 159's GlowUp look (no override). The toolbar, tab strip and app menu still need a look on Mac and Windows.
 - Section 8 is decided: Jatter keeps the WebUI toolbar buttons and the startup changes (no override). Windows still needs watching.
-- Still to list: Android's first run, iOS Gemini, and the rest.
+- Section 9 is decided: Android's first-run features need no override (Jatter's first run replaces the pages they change).
+- Still to list: iOS Gemini, and the rest.
 
 ## How to read it
 
@@ -594,6 +595,42 @@ One testing-config study, `WebUIReloadButtonStudy` (Mac, Windows, Linux), new in
 - **The Windows owner** should watch for toolbar or startup problems on Windows, which hasn't been tried.
 - **To go back to native buttons:** add `WebUIReloadButton` to the override list. The testing config then skips the whole study, startup changes included.
 - **For the Android owner:** `AndroidNewTabButtonTabstripWebUI` (`AndroidNewTabButtonTabstripWebUI` study, new in 159) draws the tab strip's new-tab button with WebUI on Android.
+
+## 9. Android's first run (and first-run leftovers)
+
+Jatter's Android first run is Jatter's own. `FirstRunActivity` shows four Jatter steps:
+- `JatterWelcomeFragment`;
+- `JatterSusiFragment`, which signs in through the Jatter web app in a `ThinWebView`;
+- `JatterLearnFragment`;
+- `JatterPlusFragment`.
+
+They replace upstream's sign-in page, search engine choice, history sync and default-browser promo. Android can't be built on this Mac, so this section comes from reading the code.
+
+| # | Feature | On because | Suggested | Decision |
+|---|---|---|---|---|
+| 9.1 | `AndroidFreLayoutUpdate` | Testing config, new in 159 (Android) | No override | No override (2026-12-09) |
+| 9.2 | `FREStringChanges` | Testing config, new in 159 (Android) | No override | No override (2026-12-09) |
+| 9.3 | 3 first-run features that are inert after earlier decisions | Testing config | No override | No override (2026-12-09) |
+
+### 9.1 and 9.2: upstream's first-run layout and text
+
+- **What they do:**
+  - `AndroidFreLayoutUpdate` changes the layout of upstream's first-run pages: `SigninFirstRunFragment`, `DefaultSearchEngineFirstRunFragment`, `DefaultBrowserPromoFirstRunFragment`, history sync and the full-screen sign-in screen.
+  - `FREStringChanges` (param `personalized`) changes the sign-in page's text.
+  - Desktop-class Android devices also get `AndroidFreLayoutUpdate` from the browser's own code (`chrome_browser_field_trials.cc`).
+- **In Jatter:** Jatter's first run shows none of those pages, and Jatter's sign-in step doesn't use upstream's sign-in screen. So neither changes what a Jatter user sees in the first run.
+- **For the Android owner:** upstream's full-screen sign-in screen may still be reachable outside the first run (Jatter edits its layout, `fullscreen_signin_portrait_view.xml`). If so, these flags change its layout and text there too.
+- **Suggested:** no override.
+
+### 9.3 Inert after earlier decisions
+
+- `GlicMessageFirstFre` (Android study `GlicMessageFirstFreAndroid`) and `GlicActionFirstFRE` are parts of Gemini in Chrome's first run, which is off (2.1).
+- `FirstRunFeatureShowcaseGeminiStep` (desktop) adds a Gemini step to the revamped desktop first run. It only reaches Gemini in Chrome (`GlicFeature::kFirstRunShowcase`). The revamp is off (D5) and Gemini in Chrome is off (2.1).
+
+**Elsewhere:**
+- `ComposeboxDriveContextMenuOptionSigninPromo` is off (4.4).
+- `BeforeFirstRunDesktopRefreshSurvey` (Windows, also in M147) is a survey, which Jatter builds can't show (6.3).
+- **For the iOS owner:** `DefaultBrowserPromoOverflowMenu`, `IOSSettingsDefaultBrowserPromoV2` and `SearchEngineChoiceScreenSnackbar` (study `TaiyakiNonListItem`) are new in 159. `BestOfAppFRE` is also in M147's config.
 
 ## Found while listing, for later sections
 
