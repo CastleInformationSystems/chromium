@@ -170,11 +170,20 @@ action("sign_binaries") {
     "chrome_wer.dll",
     "d3dcompiler_47.dll",
     "eventlog_provider.dll",
-    "libEGL.dll",
-    "libGLESv2.dll",
     "notification_helper.exe",
     "setup.exe",  # setup.exe is a vital part of the install process
   ]
+
+  # With static ANGLE (the default since M159), ANGLE is linked into
+  # chrome.dll. libEGL.dll and libGLESv2.dll are then only stubs that the
+  # installer archive skips (see create_installer_archive.py), so there is
+  # nothing of them to sign.
+  if (!use_static_angle) {
+    core_binaries += [
+      "libEGL.dll",
+      "libGLESv2.dll",
+    ]
+  }
 
   # The inputs are the binaries themselves, which ensures they are built first.
   inputs = []
@@ -203,10 +212,14 @@ action("sign_binaries") {
     "//components/crash/win:chrome_wer",
     "//third_party/angle:copy_compiler_dll",
     "//chrome/common/win:eventlog_provider",
-    "//third_party/angle:libEGL",
-    "//third_party/angle:libGLESv2",
     "//chrome/notification_helper",
   ]
+  if (!use_static_angle) {
+    deps += [
+      "//third_party/angle:libEGL",
+      "//third_party/angle:libGLESv2",
+    ]
+  }
 }
 
 action("mini_installer_archive") {
