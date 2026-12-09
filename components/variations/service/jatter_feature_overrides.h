@@ -19,14 +19,22 @@ namespace variations {
 //   with that experiment's other features;
 // - --enable-features and chrome://flags still turn a feature back on.
 //
-// Decisions D5 and D6 in docs/jatter/chromium-159-merge-plan.md.
+// Decisions D5 and D6 in docs/jatter/chromium-159-merge-plan.md. Each D6 entry
+// is explained in docs/jatter/m159-testing-config-review.md.
 inline constexpr char kJatterDisabledFeatures[] =
     // D5: the first run is Jatter's own, as in M147, not Chrome's redesign.
     // The revamp needs FirstRunDesktopRefresh, which 159 enables by default
     // on Windows (M147 had it off everywhere).
     "FirstRunDesktopRefresh,"
     "FirstRunDesktopRevamp,"
-    "PreFirstRunDesktopRefresh";
+    "PreFirstRunDesktopRefresh,"
+    // D6, AI settings page (review section 1): Google AI features that 159
+    // shows on Jatter's "AI in Jatter" page.
+    "ContextualCueingV2,"           // 1.1 Suggestions for Gemini in Chrome.
+    "Indigo,"                       // 1.2 Google's image replacement.
+    "GoogleSearchAiModeWorkspace,"  // 1.3 Link to AI Mode's Workspace apps.
+    "SkillsEnabled,"                // 1.4 Saved prompts for Gemini.
+    "Dictation";                    // 1.5 Speech sent to Google's service.
 
 }  // namespace variations
 
