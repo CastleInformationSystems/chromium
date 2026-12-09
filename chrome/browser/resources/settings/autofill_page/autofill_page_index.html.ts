@@ -23,10 +23,12 @@ export function getHtml(this: SettingsAutofillPageIndexElement) {
       route-path="${this.routes_.CONTACT_INFO.path}">
   </settings-contact-info-page>
 
-  <settings-identity-docs-page slot="view" id="identityDocs"
-      data-parent-view-id="parent"
-      route-path="${this.routes_.IDENTITY_DOCS.path}">
-  </settings-identity-docs-page>
+  ${this.showAutofillAiCategories_ ? html`
+    <settings-identity-docs-page slot="view" id="identityDocs"
+        data-parent-view-id="parent"
+        route-path="${this.routes_.IDENTITY_DOCS.path}">
+    </settings-identity-docs-page>
+  ` : ''}
 
 <if expr="is_win or is_macosx">
   <settings-passkeys-page slot="view" id="passkeys" data-parent-view-id="parent"
@@ -38,9 +40,11 @@ export function getHtml(this: SettingsAutofillPageIndexElement) {
       route-path="${this.routes_.PAYMENTS.path}">
   </settings-payments-page>
 
-  <settings-travel-page slot="view" id="travel" data-parent-view-id="parent"
-      route-path="${this.routes_.TRAVEL.path}">
-  </settings-travel-page>
+  ${this.showAutofillAiCategories_ ? html`
+    <settings-travel-page slot="view" id="travel" data-parent-view-id="parent"
+        route-path="${this.routes_.TRAVEL.path}">
+    </settings-travel-page>
+  ` : ''}
 
   ${this.isShoppingEnabled_ ? html`
     <settings-shopping-page slot="view" id="shopping"

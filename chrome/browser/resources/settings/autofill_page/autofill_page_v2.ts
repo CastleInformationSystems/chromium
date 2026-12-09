@@ -75,6 +75,7 @@ export class SettingsAutofillPageV2Element extends
       travelCount_: {type: Number},
       shoppingCount_: {type: Number},
       isShoppingEnabled_: {type: Boolean},
+      showAutofillAiCategories_: {type: Boolean},  // JATTER
       showSuggestionsFromGeminiSettings_: {type: Boolean},
       spark_: {type: String},
     };
@@ -88,6 +89,9 @@ export class SettingsAutofillPageV2Element extends
   protected accessor shoppingCount_: number|undefined;
   protected accessor isShoppingEnabled_: boolean =
       loadTimeData.getBoolean('shoppingIntegrationEnabled');
+  // JATTER: identity docs and travel (M159, D6 6.1).
+  protected accessor showAutofillAiCategories_: boolean =
+      loadTimeData.getBoolean('jatterShowAutofillAiCategories');
   protected accessor showSuggestionsFromGeminiSettings_: boolean =
       loadTimeData.getBoolean('showSuggestionsFromGeminiSettings');
   // <if expr="not _google_chrome">

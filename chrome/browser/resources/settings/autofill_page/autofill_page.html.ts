@@ -31,16 +31,18 @@ export function getHtml(this: SettingsAutofillPageElement) {
       .categoryId="${this.hierarchy_.contactInfo.id}"
       .chips="${this.getVisibleChips_(this.hierarchy_.contactInfo.chips)}">
   </category-reference-card>
-  <category-reference-card id="identityManagerButton"
-      card-title="$i18n{identityDocsCardTitle}"
-      .categoryId="${this.hierarchy_.identityDocs.id}"
-      .chips="${this.getVisibleChips_(this.hierarchy_.identityDocs.chips)}">
-  </category-reference-card>
-  <category-reference-card id="travelManagerButton"
-      card-title="$i18n{travelCardTitle}"
-      .categoryId="${this.hierarchy_.travel.id}"
-      .chips="${this.getVisibleChips_(this.hierarchy_.travel.chips)}">
-  </category-reference-card>
+  ${this.showAutofillAiCategories_ ? html`
+    <category-reference-card id="identityManagerButton"
+        card-title="$i18n{identityDocsCardTitle}"
+        .categoryId="${this.hierarchy_.identityDocs.id}"
+        .chips="${this.getVisibleChips_(this.hierarchy_.identityDocs.chips)}">
+    </category-reference-card>
+    <category-reference-card id="travelManagerButton"
+        card-title="$i18n{travelCardTitle}"
+        .categoryId="${this.hierarchy_.travel.id}"
+        .chips="${this.getVisibleChips_(this.hierarchy_.travel.chips)}">
+    </category-reference-card>
+  ` : ''}
   ${this.isShoppingEnabled_ ? html`
     <category-reference-card id="shoppingManagerButton"
         card-title="$i18n{shoppingCardTitle}"

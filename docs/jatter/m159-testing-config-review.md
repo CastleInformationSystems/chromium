@@ -8,7 +8,8 @@ Jatter builds apply upstream's `testing/variations/fieldtrial_testing_config.jso
 - Section 3 is decided: contextual tasks, password sharing with Google's agents and the context hub off (in the override list); the actor needs no override.
 - Section 4 is decided: AI Mode's composebox in the dropdown is hidden in code while Ask Jatter is on; "ask about this page" without Lens's notice, the system-wide omnibox and Drive in the "+" menu are off (in the override list); search warmup and the rest need no override.
 - Section 5 is decided: Lens keeps M147's privacy notice (both non-blocking notices off, in the override list); its other new features need no override.
-- Still to list: autofill, the GlowUp refresh, WebUI toolbar buttons, Android's first run, iOS Gemini, and the rest.
+- Section 6 is decided: the Shopping category is off (in the override list), and settings hides identity docs, travel and shopping in code; the other autofill features need no override.
+- Still to list: the GlowUp refresh, WebUI toolbar buttons, Android's first run, iOS Gemini, and the rest.
 
 ## How to read it
 
@@ -438,6 +439,97 @@ None needs an override:
 - **For the Android and iOS owners:**
   - `LensComposeboxIdentityDelegation` is off on desktop with contextual tasks (3.1); its own study turns it on for Android and iOS.
   - `LensOmnientShaderV2Enabled` is a visual effect in iOS Lens.
+
+## 6. Autofill
+
+159's testing config turns on 80 autofill features that M147's didn't (72 of them are new).
+
+Jatter users have no Google account in the browser and no Google sync. So everything tied to Google Wallet, Google Payments and Autofill AI ("enhanced autofill") can't run:
+- **Autofill AI** won't fill, or let anyone add an entry, without a signed-in account (`autofill_ai_permission_util.cc`, `SatisfiesAccountRequirements`). Only listing, editing and deleting entries that already exist skip that check.
+- **Wallet's reminders and branding** apply to Google Payments cards only.
+
+The rest improve how forms are filled from data saved on the device.
+
+**What a Mac build shows** (chrome://settings/autofill, fresh profile):
+- 159's autofill page groups saved info by category:
+  - Password Manager, Payments, Contact info;
+  - new categories: **Identity docs** (driver's licenses, identity cards, passports), **Travel** (travel info, vehicles) and **Shopping** (orders, shipments).
+- **Related services:** "Password Manager", plus "Wallet" and "Account" links, which open Google Wallet and the Google Account.
+
+| # | Feature | On because | Suggested | Decision |
+|---|---|---|---|---|
+| 6.1 | The Shopping category: `AutofillAiWalletShopping` | Testing config, new in 159 | Off | Off (2026-12-09) |
+| 6.2 | 46 Autofill AI, Google Wallet and Google Payments features | Testing config | No override: they need a Google account | No override (2026-12-09) |
+| 6.3 | 6 Google surveys about autofill | Testing config, new in 159 | No override: Jatter builds can't show them | No override (2026-12-09) |
+| 6.4 | 23 local form-filling and safety features | Testing config | No override | No override (2026-12-09) |
+| 6.5 | 4 Android- and iOS-only features | Testing config | For the platform owners | |
+
+Outside the override list:
+- **Identity docs and Travel** are on by default in 159. Like Shopping, they show in Jatter's settings but stay empty: nothing can be added to them or filled from them without a Google account.
+  - **Decided 2026-12-09: hidden in code**, together with Shopping. Settings gets `jatterShowAutofillAiCategories`, which is false (`settings_ui.cc`). With it:
+    - `route.ts` creates no `/identityDocs` or `/travel` route, so links and search can't reach them;
+    - the autofill page (both versions) and its subpages leave the three categories out;
+    - `shoppingIntegrationEnabled` is false too. It's also on through `AutofillAmbientAutofill`, so 6.1's override alone wouldn't hide Shopping.
+  - Tests: `JatterHidesAutofillAiCategories` in `autofill_page_test.ts` and `autofill_page_index_test.ts`. Upstream's autofill settings tests set the flag to true, as upstream behaves.
+  - In a build with no flags, the autofill page shows Password Manager, Payments and Contact info, and `chrome://settings/identityDocs` falls back to the main settings page.
+- **The links' names (D8):**
+  - The merge's rebranding turned "Google Wallet" into "Wallet" (and into "Jatter Wallet" in `IDS_SETTINGS_GOOGLE_WALLET`), "Google Account" into "Account", and "across Google products" into "across products".
+  - They're Google's services, so under D8 they keep Google's names. That's for the D8 string list.
+
+### 6.1 The Shopping category: `AutofillAiWalletShopping`
+
+- **What it does:** it adds "Shopping" (orders, shipments) to the autofill settings page, as Google Wallet entries that Autofill AI fills.
+- **In Jatter:** the category shows, but nothing can be added or filled without a Google account.
+- **On because:** the testing config's `AutofillAiM5` study (all platforms), new in 159. Off by default.
+- **Also turns off:** nothing else; the study sets only this feature.
+- **Suggested:** off.
+- Settings also hides the category in code (see above), because ambient autofill turns it on too.
+
+### 6.2 Autofill AI, Google Wallet and Google Payments
+
+None needs an override. Autofill AI and Wallet passes need a signed-in Google account, and the payments features need Google Payments cards, which need one too.
+
+- **Autofill AI and Wallet passes:**
+  - `AutofillAiAsyncReauthAvailability`, `AutofillAiAvailableByDefault`, `AutofillAiDedupeEntities`, `AutofillAiEditEntitiesFromSaveUpdatePrompt`, `AutofillAiNewUpdatePrompt`, `AutofillAiPrivateInferenceNoticeBottomSheet`;
+  - `AutofillAiReauthRequired`, `AutofillAiServerModel`, `AutofillAiVoteForFormatStringsForFlightNumbers`, `AutofillAiWithDataSchema`, `AutofillSupportDateInput`, `IPH_AutofillAiValuables`, `SuggestionManageButtonSplitForEnhancedAutofill`;
+  - `AutofillAiWalletFlightReservation`, `AutofillAiWalletPassBranding2026`, `AutofillAiWalletPrivatePasses`, `AutofillAiWalletPrivatePassesDeepLink`, `AutofillAiWalletServerProvidedDeepLink`, `AutofillAiWalletVehicleRegistration`;
+  - `WalletApiPrivatePassesConsent`, `WalletApiPrivatePassesEnabled`, `SyncAutofillValuable`, `SyncAutofillValuableMetadata`, `SyncWalletFlightReservations`, `SyncWalletVehicleRegistrations`.
+- **"Ambient" autofill:** `AutofillAmbientAutofill`, `AutofillAmbientAutofillFilterEntitiesWithoutSource`, `AutofillAmbientAutofillSuppression`, `SyncAutofillEntitySuppression`.
+  - It goes through Autofill AI's access to the Google account's personal context.
+- **Google Wallet for payments:**
+  - `AutofillEnableWalletBrandingV2`, which only changes upload saves;
+  - `AutofillEnableWalletReminderNotice`, `AutofillEnableWalletReminderNoticePublicPass` and `AutofillEnableWalletDisclosureNoticePublicPass`, which only apply to Google Payments cards;
+  - `AutofillEnableWalletDirectOffers` and `AutofillEnableWalletDirectOffersNotificationBubble`.
+- **Google Payments:**
+  - `AutofillEnableBuyNowPayLater`, `AutofillEnablePayNowPayLaterTabs`, `AutofillEnableAmountExtraction`, `AutofillEnableAiBasedAmountExtraction`;
+  - `AutofillEnableResurrectingPaymentsUsers`, `AutofillEnableTravelCategoryAndMerchantBenefitsFromCurinos` (card benefits);
+  - `AutofillEnableOmniboxAutofill`, an omnibox chip for checkout forms;
+  - `AutofillUpstreamEnforceStrikeDelay`, `AutofillSaveCardBottomSheetStrikeLimitIos`, `AutofillEnableScanCardOptionWhenNoCardsSaved`.
+- **Gmail one-time codes:** `AutofillGmailOtpPreLaunchMetrics`.
+
+### 6.3 Google surveys about autofill
+
+`AutofillPersonalizationAndTrustAddressSurvey`, `…AutofillAiSurvey`, `…CreditCardSurvey`, `…FedCmSurvey`, `…OneTimePasswordSurvey` and `…PasswordSurvey` ask Google's survey questions after the user fills a form.
+
+No override is needed:
+- Chrome shows surveys only to users who agreed to send usage statistics (`HatsServiceDesktop::CanShowAnySurvey`).
+- The toggle for that exists only in Google Chrome builds (`personalization_options.html.ts`, `_google_chrome`).
+- Jatter profiles leave it unset.
+
+### 6.4 Local form filling and safety
+
+None needs an override. These change how Chrome recognizes and fills forms from data saved on the device:
+- `AutofillAddressSuggestionsOnTypingLimitPerFieldType`, `AutofillBetterLocalHeuristicPlaceholderSupport`, `AutofillComplementCountryUsingPhoneNumber`, `AutofillDelayApcForPredictions`, `AutofillDisallowCountryCodeFilling`;
+- `AutofillEnableAutofillSettingsEnterprisePolicy`, `AutofillEnableExpandIbanRegexPattern`, `AutofillExtractShadowDomIframes`, `AutofillHideSuggestionsOnFocusChange`, `AutofillIgnoreLayoutInducedScrollEvents`;
+- `AutofillImproveClassificationForTwoWordLastNames`, `AutofillKeydownEditableElement`, `AutofillLabelSensitiveAutocomplete`, `AutofillMergeAddressAndAutocompleteEmailSuggestions`, `AutofillNewSuggestionGeneration`;
+- `AutofillOnlyConsiderSingleFieldFormsAsSearchForms`, `AutofillPageLanguageDetection`, `AutofillRecordAutocompleteTableStats`, `AutofillRequireFocusInFrameForSuggestions`, `AutofillStricterPhoneExtensionRegex`;
+- `AutofillSupportStandaloneZipCodeGlobally`, `AutofillWipeInvalidNameStructure`;
+- Safe Browsing's `ClientSideDetectionCreditCardForm`, which checks credit card forms for phishing.
+
+### 6.5 For the Android and iOS owners
+
+- **Android:** `AutofillAndroidKeyboardAccessoryHoverPreview`, `AutofillAndroidUseGlobalIdForFormComparison`.
+- **iOS:** `AutofillIgnoreTabIndexForFocusabilityIos`, `AutofillReshowSavePromptOnTabReturn`.
 
 ## Found while listing, for later sections
 

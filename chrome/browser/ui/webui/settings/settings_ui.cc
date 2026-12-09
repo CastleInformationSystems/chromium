@@ -465,12 +465,20 @@ SettingsUI::SettingsUI(content::WebUI* web_ui)
           ->GetPaymentsDataManager()
           .ShouldShowBnplSettings());
 
+  // --- JATTER: Autofill AI's categories (identity docs, travel, shopping)
+  // need a Google account to add or fill anything, which Jatter builds don't
+  // have, so settings doesn't show them (M159, D6 6.1). ---
+  constexpr bool kJatterShowAutofillAiCategories = false;
+  html_source->AddBoolean("jatterShowAutofillAiCategories",
+                          kJatterShowAutofillAiCategories);
   html_source->AddBoolean(
       "shoppingIntegrationEnabled",
-      base::FeatureList::IsEnabled(
-          autofill::features::kAutofillAmbientAutofill) ||
-          base::FeatureList::IsEnabled(
-              autofill::features::kAutofillAiWalletShopping));
+      kJatterShowAutofillAiCategories &&
+          (base::FeatureList::IsEnabled(
+               autofill::features::kAutofillAmbientAutofill) ||
+           base::FeatureList::IsEnabled(
+               autofill::features::kAutofillAiWalletShopping)));
+  // --- JATTER END ---
 
   AddSettingsPageUIHandler(std::make_unique<AboutHandler>(profile));
   AddSettingsPageUIHandler(std::make_unique<ResetSettingsHandler>(profile));

@@ -7,7 +7,7 @@ import 'chrome://settings/settings.js';
 import type {CrIconElement} from 'chrome://resources/cr_elements/cr_icon/cr_icon.js';
 import {AiEnterpriseFeaturePrefName, AutofillManagerImpl, EntityDataManagerProxyImpl, PaymentsManagerImpl} from 'chrome://settings/lazy_load.js';
 import type {SettingsAutofillPageElement} from 'chrome://settings/settings.js';
-import {loadTimeData, MetricsBrowserProxyImpl, ModelExecutionEnterprisePolicyValue, OpenWindowProxyImpl, PasswordManagerImpl, PasswordManagerPage, PrefsBrowserProxy, PrefService, resetRouterForTesting, Router, YourSavedInfoDataCategory, YourSavedInfoDataChip, YourSavedInfoRelatedService} from 'chrome://settings/settings.js';
+import {loadTimeData, MetricsBrowserProxyImpl, ModelExecutionEnterprisePolicyValue, OpenWindowProxyImpl, PasswordManagerImpl, PasswordManagerPage, PrefsBrowserProxy, PrefService, resetRouterForTesting, Router, routes, YourSavedInfoDataCategory, YourSavedInfoDataChip, YourSavedInfoRelatedService} from 'chrome://settings/settings.js';
 import {assertDeepEquals, assertEquals, assertFalse, assertTrue} from 'chrome://webui-test/chai_assert.js';
 import {TestOpenWindowProxy} from 'chrome://webui-test/test_open_window_proxy.js';
 import {isChildVisible, microtasksFinished} from 'chrome://webui-test/test_util.js';
@@ -78,7 +78,10 @@ suite('AutofillPage', function() {
   });
 
   async function setupPage(overrides: {[key: string]: boolean}) {
-    loadTimeData.overrideValues(overrides);
+    // JATTER: upstream shows Autofill AI's categories; Jatter hides them
+    // (M159, D6 6.1).
+    loadTimeData.overrideValues(
+        {jatterShowAutofillAiCategories: true, ...overrides});
     resetRouterForTesting();
 
     document.body.innerHTML = window.trustedTypes!.emptyHTML;
@@ -111,6 +114,24 @@ suite('AutofillPage', function() {
     const autofillPageTitleElement =
         autofillPage.shadowRoot.querySelector('#autofillPageTitle');
     assertTrue(!!autofillPageTitleElement);
+  });
+
+  // JATTER: Jatter builds hide identity docs, travel and shopping (M159, D6
+  // 6.1).
+  test('JatterHidesAutofillAiCategories', async function() {
+    await setupPage({
+      jatterShowAutofillAiCategories: false,
+      shoppingIntegrationEnabled: false,
+    });
+
+    for (const id of
+             ['identityManagerButton', 'travelManagerButton',
+              'shoppingManagerButton']) {
+      assertFalse(!!autofillPage.shadowRoot.querySelector(`#${id}`), id);
+    }
+    assertTrue(!!autofillPage.shadowRoot.querySelector('#paymentManagerButton'));
+    assertEquals(undefined, routes.IDENTITY_DOCS);
+    assertEquals(undefined, routes.TRAVEL);
   });
 
   test('ShoppingCategoryHiddenWhenFlagDisabled', async function() {
@@ -376,7 +397,10 @@ suite('DataChipsVisibility', function() {
 
   async function setupPage(overrides: {[key: string]: boolean}):
       Promise<SettingsAutofillPageElement> {
-    loadTimeData.overrideValues(overrides);
+    // JATTER: upstream shows Autofill AI's categories; Jatter hides them
+    // (M159, D6 6.1).
+    loadTimeData.overrideValues(
+        {jatterShowAutofillAiCategories: true, ...overrides});
     resetRouterForTesting();
 
     document.body.innerHTML = window.trustedTypes!.emptyHTML;

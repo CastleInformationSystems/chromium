@@ -261,9 +261,11 @@ function createRoutes(): SettingsRoutes {
     r.PAYMENTS = r.AUTOFILL.createChild('/payments');
     r.CONTACT_INFO =
         r.AUTOFILL.createChild('/contactInfo');
-    r.IDENTITY_DOCS =
-        r.AUTOFILL.createChild('/identityDocs');
-    r.TRAVEL = r.AUTOFILL.createChild('/travel');
+    // JATTER: Jatter builds hide Autofill AI's categories (M159, D6 6.1).
+    if (loadTimeData.getBoolean('jatterShowAutofillAiCategories')) {
+      r.IDENTITY_DOCS = r.AUTOFILL.createChild('/identityDocs');
+      r.TRAVEL = r.AUTOFILL.createChild('/travel');
+    }
     if (loadTimeData.getBoolean('shoppingIntegrationEnabled')) {
       r.SHOPPING = r.AUTOFILL.createChild('/shopping');
     }

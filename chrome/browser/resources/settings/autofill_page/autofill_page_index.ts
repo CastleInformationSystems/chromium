@@ -55,6 +55,7 @@ export class SettingsAutofillPageIndexElement extends
       routes_: {type: Object},
       isSettingsRefresh2026Enabled_: {type: Boolean},
       isShoppingEnabled_: {type: Boolean},
+      showAutofillAiCategories_: {type: Boolean},  // JATTER
       showSuggestionsFromGeminiSettings_: {type: Boolean},
     };
   }
@@ -64,6 +65,9 @@ export class SettingsAutofillPageIndexElement extends
       loadTimeData.getString('settingsRefresh2026') !== '';
   protected accessor isShoppingEnabled_: boolean =
       loadTimeData.getBoolean('shoppingIntegrationEnabled');
+  // JATTER: identity docs and travel (M159, D6 6.1).
+  protected accessor showAutofillAiCategories_: boolean =
+      loadTimeData.getBoolean('jatterShowAutofillAiCategories');
   protected accessor showSuggestionsFromGeminiSettings_: boolean =
       loadTimeData.getBoolean('showSuggestionsFromGeminiSettings');
 

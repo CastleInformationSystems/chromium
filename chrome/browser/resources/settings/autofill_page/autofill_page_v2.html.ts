@@ -26,16 +26,19 @@ export function getHtml(this: SettingsAutofillPageV2Element) {
       @click="${this.onContactInfoClick_}">
     <span slot="icon-label">${this.contactInfoCount_}</span>
   </cr-link-row>
-  <cr-link-row id="identityManagerButton" label="$i18n{identityDocsCardTitle}"
-      sub-label="$i18n{identityDocsSublabel}" start-icon="settings20:id-card"
-      @click="${this.onIdentityDocsClick_}">
-    <span slot="icon-label">${this.identityDocsCount_}</span>
-  </cr-link-row>
-  <cr-link-row id="travelManagerButton" label="$i18n{travelCardTitle}"
-      sub-label="$i18n{travelSublabel}" start-icon="settings20:travel"
-      @click="${this.onTravelClick_}">
-    <span slot="icon-label">${this.travelCount_}</span>
-  </cr-link-row>
+  ${this.showAutofillAiCategories_ ? html`
+    <cr-link-row id="identityManagerButton"
+        label="$i18n{identityDocsCardTitle}"
+        sub-label="$i18n{identityDocsSublabel}" start-icon="settings20:id-card"
+        @click="${this.onIdentityDocsClick_}">
+      <span slot="icon-label">${this.identityDocsCount_}</span>
+    </cr-link-row>
+    <cr-link-row id="travelManagerButton" label="$i18n{travelCardTitle}"
+        sub-label="$i18n{travelSublabel}" start-icon="settings20:travel"
+        @click="${this.onTravelClick_}">
+      <span slot="icon-label">${this.travelCount_}</span>
+    </cr-link-row>
+  ` : ''}
   ${this.isShoppingEnabled_ ? html`
     <cr-link-row id="shoppingManagerButton" label="$i18n{shoppingCardTitle}"
         start-icon="settings20:shopping-bag" @click="${this.onShoppingClick_}">

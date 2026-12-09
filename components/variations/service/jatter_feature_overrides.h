@@ -65,7 +65,11 @@ inline constexpr char kJatterDisabledFeatures[] =
     // sends nothing to Google until the user agrees. 159 turns the
     // non-blocking notice on by default.
     "LensOverlayNonBlockingPrivacyNotice,"
-    "LensOverlayNonBlockingPrivacyNoticeForImageSearch";
+    "LensOverlayNonBlockingPrivacyNoticeForImageSearch,"
+    // D6, autofill (review section 6). 6.1 The Shopping category, which
+    // needs a Google account. Settings also hides identity docs, travel and
+    // shopping in code (settings_ui.cc, jatterShowAutofillAiCategories).
+    "AutofillAiWalletShopping";
 
 }  // namespace variations
 

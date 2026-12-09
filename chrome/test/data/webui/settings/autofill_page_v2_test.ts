@@ -87,7 +87,10 @@ suite('AutofillPageV2', function() {
   }
 
   async function setupPage(overrides: {[key: string]: boolean} = {}) {
-    loadTimeData.overrideValues(overrides);
+    // JATTER: upstream shows Autofill AI's categories; Jatter hides them
+    // (M159, D6 6.1).
+    loadTimeData.overrideValues(
+        {jatterShowAutofillAiCategories: true, ...overrides});
     resetRouterForTesting();
 
     document.body.innerHTML = window.trustedTypes!.emptyHTML;

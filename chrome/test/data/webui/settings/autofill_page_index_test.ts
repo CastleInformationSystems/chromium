@@ -84,6 +84,9 @@ suite('AutofillPageIndex', function() {
     loadTimeData.overrideValues({
       showSuggestionsFromGeminiSettings: true,
       shoppingIntegrationEnabled: true,
+      // JATTER: upstream shows Autofill AI's categories; Jatter hides them
+      // (M159, D6 6.1).
+      jatterShowAutofillAiCategories: true,
     });
     resetRouterForTesting();
 
@@ -151,6 +154,28 @@ suite('AutofillPageIndex', function() {
     await assertTitle(routes.SHOPPING, 'shoppingCardTitle');
     await assertTitle(
         routes.SUGGESTIONS_FROM_GEMINI, 'autofillPersonalContextSettingsTitle');
+  });
+
+  // JATTER: Jatter builds hide identity docs, travel and shopping (M159, D6
+  // 6.1).
+  test('JatterHidesAutofillAiCategories', async function() {
+    document.body.innerHTML = window.trustedTypes!.emptyHTML;
+    loadTimeData.overrideValues({
+      jatterShowAutofillAiCategories: false,
+      shoppingIntegrationEnabled: false,
+    });
+    resetRouterForTesting();
+
+    index = document.createElement('settings-autofill-page-index');
+    document.body.appendChild(index);
+    await microtasksFinished();
+
+    assertEquals(undefined, routes.IDENTITY_DOCS);
+    assertEquals(undefined, routes.TRAVEL);
+    assertEquals(undefined, routes.SHOPPING);
+    for (const id of ['identityDocs', 'travel', 'shopping']) {
+      assertFalse(!!index.$.viewManager.querySelector(`#${id}`), id);
+    }
   });
 
   test('GeminiRouteDisabled', async function() {
