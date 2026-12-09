@@ -428,6 +428,18 @@ TEST_F(OmniboxNextAimEligibilityTest, IsAimPopupEnabled) {
   }
 }
 
+// --- JATTER(omnibox-ask): with Ask Jatter on, AI Mode's composebox isn't
+// offered even to eligible users, so the dropdown's "+" doesn't show. ---
+TEST_F(OmniboxNextAimEligibilityTest, IsAimPopupEnabledIsOffWithAskJatter) {
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitWithFeatures(
+      {internal::kWebUIOmniboxAimPopup, jatter::kJatterOmniboxAskRow}, {});
+  SetUpAimEligibilityService(/*is_aim_eligible=*/true);
+
+  EXPECT_FALSE(omnibox::IsAimPopupEnabled(profile()));
+}
+// --- JATTER END ---
+
 TEST_F(OmniboxNextAimEligibilityTest, ShouldShowAimContextMenuOption) {
   profile_.GetPrefs()->SetInteger(omnibox::kAIModeSettings, 0);
   SetUpAiModeButtonService();

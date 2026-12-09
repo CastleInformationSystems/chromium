@@ -423,6 +423,13 @@ bool IsAimPopupEnabled(Profile* profile) {
     return false;
   }
 
+  // JATTER(omnibox-ask): while Ask Jatter is on, AI Mode's composebox isn't
+  // offered, as for users Google says aren't eligible. This hides the
+  // dropdown's "+" and the location bar's add-context button, which open it.
+  if (jatter::IsOmniboxAskRowEnabled()) {
+    return false;
+  }
+
   if (!IsAimPopupFeatureEnabled()) {
     return false;
   }

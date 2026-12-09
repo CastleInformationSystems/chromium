@@ -6,7 +6,8 @@ Jatter builds apply upstream's `testing/variations/fieldtrial_testing_config.jso
 - Section 1 is decided: all five off, in the override list.
 - Section 2 is decided: Gemini in Chrome off (in the override list); its other features need no override.
 - Section 3 is decided: contextual tasks, password sharing with Google's agents and the context hub off (in the override list); the actor needs no override.
-- Still to list: the omnibox and composebox, the GlowUp refresh, WebUI toolbar buttons, Android's first run, iOS Gemini, and the rest.
+- Section 4 is decided: AI Mode's composebox in the dropdown is hidden in code while Ask Jatter is on; "ask about this page" without Lens's notice, the system-wide omnibox and Drive in the "+" menu are off (in the override list); search warmup and the rest need no override.
+- Still to list: Lens, autofill, the GlowUp refresh, WebUI toolbar buttons, Android's first run, iOS Gemini, and the rest.
 
 ## How to read it
 
@@ -272,14 +273,138 @@ The actor is the part of the browser that lets an AI agent click, type and navig
   - Turning `GlicActor` off would make them handle a missing service, a path Jatter doesn't test, for no gain.
 - **History:** `BrowsingHistoryFilterByActor`'s History filter shows only when Gemini's web actuation is available, so it stays hidden.
 
+## 4. The omnibox and composebox
+
+Jatter's own omnibox work is the Ask Jatter row, its shortcut, `@jatter`, and the location bar's AI Mode button, which asks Jatter (`docs/jatter/omnibox-ask-jatter-plan.md`, Stage 7). This section looks for new routes to Google's AI Mode or Lens that go around those.
+
+**What 159 changes by default, outside the testing config:**
+- The omnibox dropdown is now a WebUI page (`WebUIOmniboxPopup`).
+- It can turn into Google's AI Mode composebox (`WebUIOmniboxAimPopup`). Both are on by default.
+- M147 used the views dropdown, which has neither.
+
+| # | Feature | On because | Suggested | Decision |
+|---|---|---|---|---|
+| 4.1 | The dropdown's "+" button, a route to Google's AI Mode | Upstream default (`WebUIOmniboxAimPopup`) | Hide it while Ask Jatter is on (a code change) | Done in code (2026-12-09) |
+| 4.2 | "Ask about this page" without Lens's privacy notice: `WebUIOmniboxAskGAboutThisPage` | Testing config, new in 159 | Off | Off (2026-12-09) |
+| 4.3 | System-wide omnibox: `OmniboxEverywhere` | Testing config, new in 159 (Mac, Windows) | Off | Off (2026-12-09) |
+| 4.4 | Google Drive and a Google sign-in promo in the "+" menu: `ComposeboxDriveContextMenuOption` | Testing config, new in 159 | Off | Off (2026-12-09) |
+| 4.5 | Search warmup: `Prewarm` and its new triggers | Upstream default; testing config, as in M147 | No override | No override (2026-12-09) |
+| 4.6 | 21 other desktop omnibox and composebox features | Testing config | No override | No override (2026-12-09) |
+
+Android- and iOS-only features are listed at the end of the section for their owners and D4. Lens and autofill features have their own sections.
+
+### 4.1 The dropdown's "+" button
+
+- **What it does:**
+  - When Google says the user can use AI Mode and its composebox ("fusebox"), the dropdown shows a "+" button.
+  - Its menu adds tabs, files or images, or picks Deep Search.
+  - Each choice opens Google's AI Mode composebox inside the dropdown, because "adding a context always opens the AI Mode popup" (`OmniboxEditModel::ShouldOpenAimPopup`). Submitting sends the query and the context to Google.
+- **In Jatter:**
+  - Google says a Jatter build is eligible: at launch, `is_eligible` and `is_fusebox_eligible` are both 1.
+  - The "+" also needs `omnibox.show_ai_mode_omnibox_button`, which is on by default. In Jatter that's the "Always Show Ask Jatter" pref.
+  - Stage 7 rerouted the AI Mode *button* to Ask Jatter.
+  - Its code deliberately leaves the "+" to AI Mode: "The '+' menu and adding page context (kContextMenu) stay AI Mode's" (`OmniboxEditModel::OpenAiMode`).
+  - Back then M147 didn't show this "+" by default. The omnibox plan's R5 decision rerouted the desktop button and hid the mobile "+" (Android Fusebox, iOS composebox).
+- **Checked:**
+  - A temporary interactive UI test with Ask Jatter on and AI Mode eligible: the "+" renders in the dropdown.
+  - Upstream's own test, with Ask Jatter off, shows that choosing Deep Search from it opens Google's AI Mode composebox (`ClassicContextMenuOpensDeepSearch`).
+  - With Ask Jatter on, the test harness couldn't click it, because the dropdown stopped answering the harness once Jatter's row arrived. So the click is still worth trying by hand: type a letter in the omnibox and look for "+" at the dropdown's bottom left.
+- **Done (2026-12-09), in Jatter's omnibox code:**
+  - `omnibox::IsAimPopupEnabled` returns false while Ask Jatter is on. The "+" and the location bar's add-context button are hidden, and the omnibox placeholder stays the search engine's.
+  - `OmniboxEditModel::OpenAiMode` now asks Jatter for adding context (`kContextMenu`) too. Without the popup, a leftover call would otherwise open Google's AI Mode in the tab.
+  - Tests:
+    - `OmniboxNextAimEligibilityTest.IsAimPopupEnabledIsOffWithAskJatter`;
+    - `JatterOmniboxAimEligibleBrowserTest.NoAiModeComposebox`, with `JatterOmniboxOffAimEligibleBrowserTest.AiModeComposebox` as the control;
+    - `JatterOmniboxBrowserTest.AddingContextAsksJatter`.
+  - Three upstream unit tests of the composebox path now turn Ask Jatter off, as other upstream fixtures already do: `OmniboxContextMenuControllerTest`, `LensOverlayQueryControllerTest.SendContextualTextQuery_AimM3Enabled_AppendsAimModeParam` and `OmniboxPopupHandlerTest.RequestsAimHintOnlyForFullWebUIOmnibox`.
+  - In a build with no flags, the omnibox's `ContextualSearch` metrics at launch are gone.
+- **Options considered:**
+  - **Suggested, a code change in Jatter's omnibox work:**
+    - `omnibox::IsAimPopupEnabled` returns false while Ask Jatter is on. That's the state upstream already handles for users Google says aren't eligible.
+    - The "+" and the AI Mode composebox go away, and Ask Jatter's button is unaffected, since it asks Jatter before any AI Mode popup logic.
+  - **Or the override list:** `WebUIOmniboxAimPopup` off. It has the same effect on the popup, but it also changes how the location bar sets up the dropdown, so it would need a full omnibox test pass.
+
+### 4.2 "Ask about this page" without Lens's privacy notice: `WebUIOmniboxAskGAboutThisPage`
+
+- **What it does:** it changes how the omnibox sends a page to Google, with the study's params:
+  - Choosing an "ask about this page" suggestion grants Lens permission for the session and skips Lens's privacy notice (`Omnibox_AskGBypassPrivacyNotice`).
+  - The omnibox's Lens chip opens Lens without its search box (`AskGLensChipRoute`).
+  - The Lens icon and hint text change (`AskGLensIcon`, `AskGSwapIcon`, `AskGLensSearchHintText`).
+  - `AskGCoBrowse` works only with contextual tasks, which is now off.
+- **On because:** the testing config's `DesktopWebUIOmniboxAskGAboutThisPage` study (Mac, Windows, Linux, ChromeOS), new in 159.
+- **Also turns off:** nothing else.
+- **Suggested:** off. A page shouldn't go to Google without the notice that says so.
+
+### 4.3 System-wide omnibox: `OmniboxEverywhere`
+
+- **What it does:** a Chrome omnibox that opens over any app.
+  - It opens from a keyboard shortcut, or from a status icon in the menu bar (Mac) or taskbar (Windows).
+  - It has its own first-run intro (`OmniboxEverywhereFre`, on by default) and a Lens promo.
+  - It keeps the browser alive in the background while it loads a profile.
+- **In Jatter:** it applies on Mac and Windows when Google is the default search engine, which it is in Jatter. Its "enabled" pref defaults to on.
+  - Not seen on screen: this test setup can't see native UI, and the metrics recorded nothing.
+- **On because:** the testing config's `OmniboxEverywhere` study (Mac, Windows), new in 159.
+- **Also turns off:** `IPH_OmniboxEverywhereLensPromo`.
+- **Suggested:** off. It's a Chrome launcher that searches Google, outside Jatter's window.
+
+### 4.4 Google Drive and a Google sign-in promo: `ComposeboxDriveContextMenuOption`
+
+- **What it does:** it adds "Google Drive" to the "+" menu (`ComposeboxDriveContextMenuOption`) with a disclaimer. For signed-out users it adds a Google sign-in promo (`…SigninPromo`).
+- **In Jatter:** nobody can sign in to Google in Jatter's builds.
+  - 4.1's change hides the desktop "+".
+  - Stage 7 already hides Android's "+".
+  - So this is a safeguard.
+- **On because:** the testing config's `ComposeboxDriveContextMenuOptionSigninPromo` study (Mac, Windows, Linux, ChromeOS) and `ComposeboxDriveContextMenuOptionAndroid` study, both new in 159.
+- **Also turns off:** `ComposeboxDriveContextMenuOptionDisclaimer` and `ComposeboxDriveContextMenuOptionSigninPromo`, from the same studies.
+- **Suggested:** off.
+
+### 4.5 Search warmup: `Prewarm`
+
+- **What it does:** it loads `https://www.google.com/search/warmup.html` in a hidden page, with the user's google.com cookies, so the first Google search is faster. The page preloads Google's doodle images.
+  - New in 159, the `PrewarmZeroSuggestTrigger` study (`PrewarmDisableOnStartup`, `PrewarmZeroSuggestTrigger`) moves the trigger from startup to opening the omnibox with nothing typed.
+  - In the test runs it still loaded at launch, because the new tab focuses the omnibox.
+- **On because:** on by default, and the testing config's `DSEPrewarmDesktop` study already turned it on in M147.
+- **Suggested:** no override. Google is Jatter's default search engine, and M147 did the same. If Jatter wants no background requests to Google, add `Prewarm` to the override list.
+
+### 4.6 The other desktop omnibox and composebox features
+
+None needs an override:
+- **Only inside the AI Mode composebox or the "+" menu, so inert with 4.1:**
+  - `ContextManagementInComposebox`, `ContextManagementInOmnibox`;
+  - `LensSendUrlsInComposeboxes`;
+  - `VoiceSearchCoherenceComposeboxes`, which only works with cobrowsing.
+- **The persistent AI Mode button:** `ComposeboxPersistentAimButtonOmnibox`, `ComposeboxPersistentAimButtonWithX`, `ComposeboxPersistentAimButtonRealbox`, `ComposeboxRealboxOutsideClick`.
+  - On Jatter's Ask Jatter chip it only changes the font.
+  - The rest applies to the AI Mode composebox and to the native new tab page's search box. Jatter's new tab page is the web app.
+- **Native new tab page only** (Jatter shows the web app instead): `NtpLazyLoadComposebox`, `ComposeboxRichImageSuggestionsRealbox`, `VoiceSearchCoherenceSearchbox`.
+- **Inert in Jatter:**
+  - `AiModePageActionOptimization` caches the AI Mode chip's icon, but Jatter's code sets Ask Jatter's icon before the cache is used.
+  - `OmniboxDocumentProvider` (Drive suggestions) and `OmniboxCrossDeviceTabZeroSuggest` (tabs from other devices) need a Google account or Google sync.
+- **Dropdown plumbing:**
+  - `OmniboxWebUIDeferShowUntilVisualStateReady`, `OmniboxWebUIPopupHideOnCreation`, `ComposeboxUnselectMatchOnTabExit`;
+  - `DisableComposeboxWarmupRequests`, which removes requests.
+  - `OmniboxAimPopupDeferCreation` and `OmniboxWebUIPopupDeferCreation` come with the WebUI reload button study, which gets reviewed with the WebUI toolbar buttons.
+- **Security for Google sessions:** `DeviceBoundSessionsDsePrewarmer` (Mac).
+
+### 4.7 For the Android and iOS owners (not reviewed here)
+
+- **Android**, omnibox features new in 159's testing config:
+  - Stage 7 hides the Fusebox "+", so the Fusebox ones only matter if that changes: `OmniboxFuseboxAsyncInflation`, `OmniboxFuseboxPopupVariations`.
+  - The rest: `OmniboxAimOpenInNewTab`, `OmniboxEarlyInflation`, `OmniboxPostFrameAutocompleteStart`, `OmniboxPrefetchSelectedSuggestionsOmtAndroid`, `OmniboxSearchPrefetchOnEnterKeyDown`, `OmniboxVoicePlateIntent`, `ZeroSuggestPrefetchOnPageLoadAndTabSwitch`.
+  - `ServeJavaCachedZeroSuggest` is turned off by its study.
+- **iOS**, depending on D4's composebox design:
+  - `AimButtonRefactor`, `ComposeboxAdditionalAdvancedTools`, `ComposeboxAimRichAPCExtraction`, `ComposeboxConnectedAppsSetting`, `ComposeboxDeepSearch`, `ComposeboxServerSideState`;
+  - `ComposeboxPlusButtonBottomSheet` and `ComposeboxPlusButtonLargeCarousel`, which its study turns off;
+  - `OmniboxPastePromoExperiment`, `OmniboxPrerenderOnTouchDown`, `OmniboxRichAutocompletion`.
+  - `AimCobrowse` and `AimCobrowseWebSelectionSearch` are already off with contextual tasks (3.1).
+  - `ZeroStateSuggestions`, `ZeroStateSuggestionsCentralization` and `GeminiContextualSuggestionsCues` belong to iOS Gemini.
+
 ## Found while listing, for later sections
 
-- **Background Google requests:** at launch the browser preconnects to `https://www.google.com/` and loads `https://www.google.com/search/warmup.html`, which preloads Google's doodle images.
-  - That's `Prewarm`, which warms up Google search before the first search. It's on by default in 159 and was on in M147's testing config.
-  - Neither Gemini in Chrome nor contextual tasks causes it.
-  - To review with the omnibox and search features.
-- **The page-context fetcher runs at launch:** `Glic.PageContextFetcher` records one or two page extractions at startup.
-  - It happens with Gemini in Chrome and contextual tasks on or off, and so do the omnibox's `ContextualSearch` metrics.
-  - To trace with the omnibox and composebox.
+- **The page-context fetcher runs at launch:** `Glic.PageContextFetcher` records one extraction at startup.
+  - That's upstream's page content annotations (`components/page_content_annotations`), not Jatter's code.
+  - It still happens with Gemini in Chrome, contextual tasks and AI Mode's composebox (4.1) off.
+  - To trace which feature asks for it.
 - **"Ask about this page"** (`IDS_ASK_GOOGLE_ABOUT_THIS_PAGE`): the merge's rebranding dropped "Google" from upstream's "Ask Google about this page". It's for the D8 string list.
+- **"Ask Google" became "Ask"** in the native new tab page's cycling placeholder. The same rebranding problem makes `SearchboxHandlerAimEligibilityTest.GetCyclingPlaceholderConfig_AimEligibleReturnsEvergreenPlaceholders` fail (since the merge). For the D8 string list.
 - **iOS Gemini** is separate from Gemini in Chrome. It has its own kill switch (`GeminiKillSwitch`), and its studies are new in 159: `HeliosAureus`, `HeliosLive` and `IOSGemini*`. To list as its own section.

@@ -10,6 +10,7 @@
 #include "base/memory/raw_ptr.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/test/metrics/histogram_tester.h"
+#include "base/test/scoped_feature_list.h"
 #include "base/test/test_future.h"
 #include "build/branding_buildflags.h"
 #include "chrome/browser/autocomplete/chrome_autocomplete_scheme_classifier.h"
@@ -21,6 +22,7 @@
 #include "chrome/browser/ui/webui/searchbox/searchbox_test_utils.h"
 #include "chrome/browser/ui/webui/top_chrome/top_chrome_web_ui_controller_test_support.h"
 #include "chrome/test/base/chrome_render_view_host_test_harness.h"
+#include "components/jatter/core/jatter_features.h"  // JATTER(omnibox-ask)
 #include "components/omnibox/browser/autocomplete_controller.h"
 #include "components/omnibox/browser/fake_autocomplete_provider_client.h"
 #include "components/omnibox/browser/mock_aim_eligibility_service.h"
@@ -214,6 +216,10 @@ TEST_F(OmniboxPopupHandlerTest, RequestsNoAimHintWithoutController) {
 // Only the full WebUI omnibox gets the AIM hint from the handler, which then
 // records an impression of it.
 TEST_F(OmniboxPopupHandlerTest, RequestsAimHintOnlyForFullWebUIOmnibox) {
+  // JATTER(omnibox-ask): Ask Jatter (on by default) hides AI Mode's
+  // composebox, whose hint this checks (M159, D6 4.1).
+  base::test::ScopedFeatureList jatter_feature_list;
+  jatter_feature_list.InitAndDisableFeature(jatter::kJatterOmniboxAskRow);
   auto client = std::make_unique<TestOmniboxClient>();
   TestingPrefServiceSimple pref_service;
   omnibox::RegisterProfilePrefs(pref_service.registry());

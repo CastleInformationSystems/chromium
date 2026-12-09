@@ -32,6 +32,7 @@
 #include "chrome/test/base/testing_profile.h"
 #include "components/base32/base32.h"
 #include "components/endpoint_fetcher/endpoint_fetcher.h"
+#include "components/jatter/core/jatter_features.h"  // JATTER(omnibox-ask)
 #include "components/lens/lens_features.h"
 #include "components/lens/lens_overlay_metrics.h"
 #include "components/lens/lens_overlay_mime_type.h"
@@ -5010,9 +5011,11 @@ TEST_F(LensOverlayQueryControllerTest,
        SendContextualTextQuery_AimM3Enabled_AppendsAimModeParam) {
   feature_list_.Reset();
   // Enable kWebUIOmniboxAimPopup and kLensSearchAimM3.
+  // JATTER(omnibox-ask): and turn Ask Jatter off, which hides AI Mode's
+  // composebox (M159, D6 4.1).
   feature_list_.InitWithFeatures({omnibox::internal::kWebUIOmniboxAimPopup,
                                   lens::features::kLensSearchAimM3},
-                                 {});
+                                 {jatter::kJatterOmniboxAskRow});
 
   // Set up the AimEligibilityService to be eligible so IsAimPopupEnabled is
   // true.

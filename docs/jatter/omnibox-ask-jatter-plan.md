@@ -826,6 +826,7 @@ Paths are relative to `src/` unless they start with `beacon_development/` (the J
 | Desktop AI Mode button, and its keyboard focus | `OpenAiMode` → `OpenJatterForAiModeButton` → `AskJatter` (or Jatter's home page with nothing to ask) |
 | `@jatter` | upstream keyword search with the `@jatter` engine → `OpenMatch`. The engine's URL equals `BuildPromptUrl` (test `UrlIsTheSharedPromptUrl`). |
 | Mobile "+" / composebox | hidden (user decision) |
+| Desktop dropdown "+" and add-context button (M159) | hidden: `omnibox::IsAimPopupEnabled` is false while the feature is on, as for users Google says aren't eligible. A leftover `OpenAiMode(kContextMenu)` asks Jatter (`AddingContextAsksJatter`). Decided 2026-12-09, review list `m159-testing-config-review.md` 4.1. |
 | RAG prompt boxes (not the omnibox) | `jatter::BuildPromptUrl` |
 
 **Left as upstream, on purpose**

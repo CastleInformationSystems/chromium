@@ -36,6 +36,7 @@
 #include "components/contextual_search/contextual_search_types.h"
 #include "components/contextual_tasks/public/features.h"
 #include "components/favicon_base/favicon_types.h"
+#include "components/jatter/core/jatter_features.h"  // JATTER(omnibox-ask)
 #include "components/lens/lens_overlay_mime_type.h"
 #include "components/omnibox/browser/test_omnibox_client.h"
 #include "components/omnibox/common/composebox_features.h"
@@ -156,6 +157,10 @@ class TestOmniboxContextMenuController : public OmniboxContextMenuController {
 class OmniboxContextMenuControllerTest : public testing::Test {
  public:
   OmniboxContextMenuControllerTest() {
+    // JATTER(omnibox-ask): these tests check upstream's "+" menu, which opens
+    // AI Mode's composebox. Ask Jatter (on by default) hides that menu and
+    // sends adding context to Jatter (M159, D6 4.1).
+    jatter_feature_list_.InitAndDisableFeature(jatter::kJatterOmniboxAskRow);
     policy_provider_.Init();
     policy::PolicyServiceImpl::Providers providers = {&policy_provider_};
     TestingProfile::Builder builder;
@@ -207,6 +212,7 @@ class OmniboxContextMenuControllerTest : public testing::Test {
   TestOmniboxContextMenuController* controller() { return controller_.get(); }
 
  protected:
+  base::test::ScopedFeatureList jatter_feature_list_;  // JATTER(omnibox-ask)
   content::BrowserTaskEnvironment task_environment_;
   content::RenderViewHostTestEnabler rvh_test_enabler_;
 

@@ -52,6 +52,7 @@
 #include "components/omnibox/browser/autocomplete_result.h"
 #include "components/omnibox/browser/jatter/jatter_provider.h"
 #include "components/omnibox/browser/mock_aim_eligibility_service.h"
+#include "components/omnibox/browser/omnibox_client.h"
 #include "components/omnibox/browser/omnibox_popup_selection.h"
 #include "components/omnibox/browser/omnibox_pref_names.h"
 #include "components/omnibox/browser/vector_icons.h"
@@ -454,6 +455,18 @@ IN_PROC_BROWSER_TEST_F(JatterOmniboxBrowserTest, AiModeButtonAsksJatter) {
   EXPECT_EQ(browser()->tab_strip_model()->count(), 1);
 }
 
+IN_PROC_BROWSER_TEST_F(JatterOmniboxBrowserTest, AddingContextAsksJatter) {
+  // Adding context (the dropdown's "+") asks Jatter too, should anything
+  // still open it: without AI Mode's composebox it would open Google's AI
+  // Mode in the tab.
+  Type(u"weather");
+  content::TestNavigationObserver observer(
+      browser()->tab_strip_model()->GetActiveWebContents());
+  edit_model()->OpenAiMode(OmniboxEditModel::AimActivation::kContextMenu);
+  observer.Wait();
+  EXPECT_EQ(observer.last_navigation_url(), jatter::BuildPromptUrl(u"weather"));
+}
+
 IN_PROC_BROWSER_TEST_F(JatterOmniboxBrowserTest, AiModeButtonOpensJatter) {
   // Nothing typed: Jatter itself, where AI Mode opens its start page.
   EXPECT_EQ(ClickAiModeButtonAndWait(), GURL(jatter::kWebAppUrl));
@@ -599,6 +612,8 @@ class JatterOmniboxAimEligibleBrowserTest : public JatterOmniboxBrowserTest {
               .WillByDefault(testing::Return(true));
           ON_CALL(*service, IsAimLocallyEligible())
               .WillByDefault(testing::Return(true));
+          ON_CALL(*service, IsFuseboxEligible())
+              .WillByDefault(testing::Return(true));
           return service;
         }));
   }
@@ -616,12 +631,26 @@ IN_PROC_BROWSER_TEST_F(JatterOmniboxAimEligibleBrowserTest,
       omnibox::IsAimPlaceholderText(*controller(), FocusedPlaceholder()));
 }
 
+IN_PROC_BROWSER_TEST_F(JatterOmniboxAimEligibleBrowserTest,
+                       NoAiModeComposebox) {
+  // Google says the user is eligible, but AI Mode's composebox isn't
+  // offered, so the dropdown shows no "+" (M159, D6 4.1).
+  EXPECT_FALSE(omnibox::IsAimPopupEnabled(browser()->GetProfile()));
+  EXPECT_FALSE(controller()->client()->IsAimPopupEnabled());
+}
+
 class JatterOmniboxOffAimEligibleBrowserTest
     : public JatterOmniboxAimEligibleBrowserTest {
  protected:
   JatterOmniboxOffAimEligibleBrowserTest()
       : JatterOmniboxAimEligibleBrowserTest(/*enabled=*/false) {}
 };
+
+IN_PROC_BROWSER_TEST_F(JatterOmniboxOffAimEligibleBrowserTest,
+                       AiModeComposebox) {
+  // Upstream's composebox, which the test above would see.
+  EXPECT_TRUE(omnibox::IsAimPopupEnabled(browser()->GetProfile()));
+}
 
 IN_PROC_BROWSER_TEST_F(JatterOmniboxOffAimEligibleBrowserTest,
                        AiModePlaceholder) {

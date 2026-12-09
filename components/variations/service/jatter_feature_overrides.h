@@ -51,7 +51,16 @@ inline constexpr char kJatterDisabledFeatures[] =
     "RemoteActorCredentialSharing,"
     "RemoteActorCredentialSharingSearch,"
     // 3.4 To-do suggestions from tabs, made on Google's servers.
-    "ContextHub";
+    "ContextHub,"
+    // D6, the omnibox (review section 4). 4.1, AI Mode's composebox in the
+    // dropdown, is turned off in code while Ask Jatter is on
+    // (omnibox::IsAimPopupEnabled()).
+    // 4.2 Sends the page to Google Lens without Lens's privacy notice.
+    "WebUIOmniboxAskGAboutThisPage,"
+    // 4.3 A Chrome omnibox over any app, from a shortcut or a status icon.
+    "OmniboxEverywhere,"
+    // 4.4 Google Drive and a Google sign-in promo in the "+" menu.
+    "ComposeboxDriveContextMenuOption";
 
 }  // namespace variations
 

@@ -875,10 +875,12 @@ void OmniboxEditModel::PopulateActiveTabContext() {
 }
 
 void OmniboxEditModel::OpenAiMode(AimActivation activation) {
-  // --- JATTER(omnibox-ask): the AI Mode button asks Jatter. The "+" menu and
-  // adding page context (kContextMenu) stay AI Mode's. ---
-  if (activation != AimActivation::kContextMenu &&
-      OpenJatterForAiModeButton()) {
+  // --- JATTER(omnibox-ask): the AI Mode button asks Jatter. So does adding
+  // context (kContextMenu), though its entry points, the dropdown's "+" and
+  // the add-context button, are hidden while Ask Jatter is on (see
+  // omnibox::IsAimPopupEnabled()); without the popup it would otherwise open
+  // Google's AI Mode in the tab. ---
+  if (OpenJatterForAiModeButton()) {
     return;
   }
   // --- JATTER END ---

@@ -615,6 +615,7 @@ if (!is_android) {
       "//components/contextual_tasks/public",
       "//components/contextual_tasks/public:test_support",
       "//components/endpoint_fetcher",
+      "//components/jatter/core",  # JATTER(omnibox-ask)
       "//components/lens:enterprise_policy",
       "//components/lens:features",
       "//components/omnibox/browser:test_support",
