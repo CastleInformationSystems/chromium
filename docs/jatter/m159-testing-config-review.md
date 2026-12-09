@@ -10,7 +10,8 @@ Jatter builds apply upstream's `testing/variations/fieldtrial_testing_config.jso
 - Section 5 is decided: Lens keeps M147's privacy notice (both non-blocking notices off, in the override list); its other new features need no override.
 - Section 6 is decided: the Shopping category is off (in the override list), and settings hides identity docs, travel and shopping in code; the other autofill features need no override.
 - Section 7 is decided: Jatter keeps 159's GlowUp look (no override). The toolbar, tab strip and app menu still need a look on Mac and Windows.
-- Still to list: WebUI toolbar buttons, Android's first run, iOS Gemini, and the rest.
+- Section 8 is decided: Jatter keeps the WebUI toolbar buttons and the startup changes (no override). Windows still needs watching.
+- Still to list: Android's first run, iOS Gemini, and the rest.
 
 ## How to read it
 
@@ -561,6 +562,38 @@ The first four come from the `GlowUp` study, `AppMenuGlowUp` from its own.
 - It sends nothing anywhere.
 
 **If you'd rather keep M147's look:** add `RoundedIcons`, `TabStripDeclutter`, `ToolbarGlowUp`, `WebuiRefresh2026` and `AppMenuGlowUp` to the override list. Turning off any one of the first four skips the whole `GlowUp` study.
+
+## 8. WebUI toolbar buttons and faster startup
+
+One testing-config study, `WebUIReloadButtonStudy` (Mac, Windows, Linux), new in 159, turns on 28 features. Each is off by default, and none was in M147's config.
+- **5 toolbar features:** the reload, back/forward, home and split-tabs buttons become a WebUI page instead of native buttons: `WebUIReloadButton`, `WebUIBackForwardButton`, `WebUIHomeButton`, `WebUISplitTabsButton`, `WebUIToolbarFrameEvictionOptOut`.
+- **12 WebUI loading features:** creating and loading the browser's own WebUI pages faster:
+  - `InitialWebUI`, which creates the toolbar's WebUI pages during startup, before any window exists, plus `InitialWebUISurfaceSync`, `InitialWebUIWithoutExtensions`, `InitialWebUIWithoutSpellCheckForNtp` and `InitialWebUIWithoutTranslateForNtp`;
+  - `TopChromeWebUISharedRenderer`, `WebUIBundledCodeCache`, `WebUIBypassMojoConnections`, `WebUIInProcessResourceLoadingV2`, `WebiumMetricsMapping`;
+  - `OmniboxAimPopupDeferCreation`, `OmniboxWebUIPopupDeferCreation`.
+- **11 startup-order features:**
+  - `DeferHistoryBackendInit`, `DeferLayoutDuringBrowserStartup`, `DeferSessionStorageScavengingOnStartup`, `DeferSpellcheckInitialization`;
+  - `LazyKeyedServiceInstantiation`, `PerDependencyDeadlines`;
+  - `PrioritizeCompositorTaskRunnerOnStartup`, `PrioritizeResizeTaskRunnerOnStartup`, `SendGPUChannelEarly`;
+  - `BypassOutdatedSurfaceActivation`, `SkipIPCChannelPausingForNonGuests`.
+
+**What this means for Jatter:**
+- **The buttons:** Jatter doesn't change the reload, back/forward, home or split-tabs buttons, so their WebUI versions replace nothing of Jatter's.
+- **Jatter's services:** `LazyKeyedServiceInstantiation` applies only to the 29 services that opt in (shopping, certificate provisioning and others). None of Jatter's services is among them, so the RAG service, the Firebase client and analytics still start with the profile.
+- **History:** `DeferHistoryBackendInit` starts the history database the first time something needs it. Recording a visit does, so Jatter's visit uploads still see every visit.
+- **Checked:** today's Mac testing all ran with this study on, and nothing failed because of it:
+  - the upgrade test and the manual check: first run, learning, visit uploads, Ask Jatter, settings;
+  - 55 Jatter and RAG browser tests and the omnibox unit and interactive tests;
+  - no DCHECKs in any run.
+
+| # | Feature | On because | Suggested | Decision |
+|---|---|---|---|---|
+| 8.1 | `WebUIReloadButtonStudy`'s 28 features | Testing config, new in 159 | No override | Keep (2026-12-09) |
+
+- **Suggested: keep it.** It's upstream's work on startup speed and on the toolbar, it sends nothing anywhere, and it ran cleanly in every test today.
+- **The Windows owner** should watch for toolbar or startup problems on Windows, which hasn't been tried.
+- **To go back to native buttons:** add `WebUIReloadButton` to the override list. The testing config then skips the whole study, startup changes included.
+- **For the Android owner:** `AndroidNewTabButtonTabstripWebUI` (`AndroidNewTabButtonTabstripWebUI` study, new in 159) draws the tab strip's new-tab button with WebUI on Android.
 
 ## Found while listing, for later sections
 
