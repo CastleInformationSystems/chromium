@@ -60,7 +60,12 @@ inline constexpr char kJatterDisabledFeatures[] =
     // 4.3 A Chrome omnibox over any app, from a shortcut or a status icon.
     "OmniboxEverywhere,"
     // 4.4 Google Drive and a Google sign-in promo in the "+" menu.
-    "ComposeboxDriveContextMenuOption";
+    "ComposeboxDriveContextMenuOption,"
+    // D6, Google Lens (review section 5): keep M147's privacy notice, which
+    // sends nothing to Google until the user agrees. 159 turns the
+    // non-blocking notice on by default.
+    "LensOverlayNonBlockingPrivacyNotice,"
+    "LensOverlayNonBlockingPrivacyNoticeForImageSearch";
 
 }  // namespace variations
 

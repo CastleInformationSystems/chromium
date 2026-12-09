@@ -7,7 +7,8 @@ Jatter builds apply upstream's `testing/variations/fieldtrial_testing_config.jso
 - Section 2 is decided: Gemini in Chrome off (in the override list); its other features need no override.
 - Section 3 is decided: contextual tasks, password sharing with Google's agents and the context hub off (in the override list); the actor needs no override.
 - Section 4 is decided: AI Mode's composebox in the dropdown is hidden in code while Ask Jatter is on; "ask about this page" without Lens's notice, the system-wide omnibox and Drive in the "+" menu are off (in the override list); search warmup and the rest need no override.
-- Still to list: Lens, autofill, the GlowUp refresh, WebUI toolbar buttons, Android's first run, iOS Gemini, and the rest.
+- Section 5 is decided: Lens keeps M147's privacy notice (both non-blocking notices off, in the override list); its other new features need no override.
+- Still to list: autofill, the GlowUp refresh, WebUI toolbar buttons, Android's first run, iOS Gemini, and the rest.
 
 ## How to read it
 
@@ -398,6 +399,45 @@ None needs an override:
   - `OmniboxPastePromoExperiment`, `OmniboxPrerenderOnTouchDown`, `OmniboxRichAutocompletion`.
   - `AimCobrowse` and `AimCobrowseWebSelectionSearch` are already off with contextual tasks (3.1).
   - `ZeroStateSuggestions`, `ZeroStateSuggestionsCentralization` and `GeminiContextualSuggestionsCues` belong to iOS Gemini.
+
+## 5. Google Lens
+
+Lens searches a screenshot, an image or the page with Google. M147 shipped it, and Jatter's menus call it "Image Search". Most of 159's Lens features in the testing config are the same as M147's. Here's what changes.
+
+**Where Lens results go now:**
+- 159 routes Lens results into contextual tasks' side panel, which is now off (3.1). So Lens uses its own side panel (`LensSearchController::ShouldEnableContextualTasksRouting`).
+- Lens's AI Mode follow-ups (`lens::IsAimM3Enabled`) also need AI Mode's composebox in the omnibox, which is off while Ask Jatter is on (4.1).
+
+| # | Feature | On because | Suggested | Decision |
+|---|---|---|---|---|
+| 5.1 | Lens's non-blocking privacy notice: `LensOverlayNonBlockingPrivacyNotice`, `LensOverlayNonBlockingPrivacyNoticeForImageSearch` | Upstream default in 159 (off in M147); testing config, new in 159 | Off | Off (2026-12-09) |
+| 5.2 | 5 other new Lens features | Testing config | No override | No override (2026-12-09) |
+
+### 5.1 Lens's non-blocking privacy notice
+
+- **M147:** the first time someone opens Lens, a notice asks them to continue before anything is sent to Google.
+- **159, non-blocking notice:** Lens opens at once.
+  - Its notice reads: "When you open Image Search, the page title, URL, and content, including PDFs, will automatically be sent to the server."
+  - If the user goes ahead without accepting, Lens grants itself permission for the session (`LensOverlayController`, `GrantPermissionForSession`).
+- **Flags:**
+  - `LensOverlayNonBlockingPrivacyNotice` turns this on for the Lens overlay. It's on by default in 159 and was off by default in M147.
+  - `LensOverlayNonBlockingPrivacyNoticeForImageSearch` does the same for "search image" on a right-clicked image. The testing config's `ChromnientNonBlockingPrivacyNoticeForImageSearch` study (Mac, Windows, Linux, ChromeOS), new in 159, turns it on.
+- **Also turns off:** nothing else.
+- **Suggested:** off, both. Jatter keeps M147's notice: nothing goes to Google until the user agrees.
+- **Checked in a build:** with both in the override list and no flags, chrome://version lists them, with the other 19 overrides, as disabled.
+- **For D8:** Jatter shows Chromium's own Lens strings, "Image Search" and "the server", where Google Chrome's say "Google Lens" and "sent to Google".
+  - Under D8 (disclosures name Google, and Google services keep their names), Lens's notice and labels should say Google Lens and Google.
+  - That's a strings change, on the D8 list.
+
+### 5.2 The other new Lens features
+
+None needs an override:
+- `LensOverlayHomeworkPageActionFocusOptimization` (`PageActionsOptimizations` study) changes focus handling for Lens's homework chip, which M147 already showed (`LensOverlayEduActionChip`).
+- `LensSendUrlsInComposeboxes` is listed in 4.6.
+- `IPH_OmniboxEverywhereLensPromo` goes with `OmniboxEverywhere` (4.3).
+- **For the Android and iOS owners:**
+  - `LensComposeboxIdentityDelegation` is off on desktop with contextual tasks (3.1); its own study turns it on for Android and iOS.
+  - `LensOmnientShaderV2Enabled` is a visual effect in iOS Lens.
 
 ## Found while listing, for later sections
 
