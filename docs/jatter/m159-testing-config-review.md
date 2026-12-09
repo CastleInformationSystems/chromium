@@ -12,7 +12,8 @@ Jatter builds apply upstream's `testing/variations/fieldtrial_testing_config.jso
 - Section 7 is decided: Jatter keeps 159's GlowUp look (no override). The toolbar, tab strip and app menu still need a look on Mac and Windows.
 - Section 8 is decided: Jatter keeps the WebUI toolbar buttons and the startup changes (no override). Windows still needs watching.
 - Section 9 is decided: Android's first-run features need no override (Jatter's first run replaces the pages they change).
-- Still to list: iOS Gemini, and the rest.
+- Section 10 is decided: Gemini on iOS needs no override (inert in Jatter iOS). Its "Ask Google" app bar button goes to D4.
+- Still to list: the rest of the newly enabled features.
 
 ## How to read it
 
@@ -632,6 +633,35 @@ They replace upstream's sign-in page, search engine choice, history sync and def
 - `BeforeFirstRunDesktopRefreshSurvey` (Windows, also in M147) is a survey, which Jatter builds can't show (6.3).
 - **For the iOS owner:** `DefaultBrowserPromoOverflowMenu`, `IOSSettingsDefaultBrowserPromoV2` and `SearchEngineChoiceScreenSnackbar` (study `TaiyakiNonListItem`) are new in 159. `BestOfAppFRE` is also in M147's config.
 
+## 10. Gemini on iOS
+
+Gemini on iOS ("Helios") lives in the "page action menu". Its switch is `PageActionMenu`, which the testing config's `IOSHelios` study turns on, as it did in M147. Seven more features are new in 159:
+- `GeminiAureus` (study `HeliosAureus`);
+- `GeminiLive` and `GeminiLiveDormantReasons` (`HeliosLive`);
+- `GeminiContextualSuggestionsCues`;
+- `GeminiHostExperimentIDs`;
+- `IOSGeminiBottomSheetMigration` with `ZeroStateSuggestionsCentralization`.
+
+`ZeroStateSuggestions` changed study (`HeliosZeroStateSuggestionsExpansion`).
+
+**Gemini can't run in Jatter iOS:**
+- **The provider is empty.** Chromium's Gemini provider, which Jatter builds link in (`ios/chrome/browser/providers/bwg/chromium_gemini.mm`), is empty stubs: no overlay, no gateway, no eligibility answer.
+- **No sign-in.** Gemini's entry points need a Google account. For signed-out users they need sign-in to be possible (`IsGeminiEligibleForBar`). Chromium iOS builds can't sign in to Google: the account service reports itself unsupported, so sign-in counts as disabled (`AuthenticationService::GetServiceStatus`, `SigninDisabledByInternal`).
+- **Checked in the iOS 27 simulator** (staging debug build): the app bar's assistant button, which prefers Gemini, shows Google's AI Mode instead (screenshot below). So Gemini's entry point isn't offered.
+
+**The override list couldn't turn it off anyway:**
+- `IsPageActionMenuEnabled()` returns true in launched countries and locales whatever `PageActionMenu` says.
+- Its off switch, `GeminiKillSwitch`, would have to be turned on. The override list only turns features off.
+
+| # | Feature | On because | Suggested | Decision |
+|---|---|---|---|---|
+| 10.1 | Gemini on iOS: `PageActionMenu` and its 8 new or changed features | Testing config; launched locales | No override: inert in Jatter iOS | No override (2026-12-09) |
+
+**Found while checking, for D4:** Jatter iOS's new app bar (Next IA) shows an **"Ask Google"** button (`IDS_IOS_APP_BAR_ASK_GOOGLE`, "the button opening an AI Mode prompt").
+- It appears because Google says the user is AI Mode eligible (`AppBarMediator`, `isAimEligible`).
+- It's an AI Mode entry point M147 didn't have. D4 already decided that iOS hides the composebox's AI Mode entry points, and this button belongs in that work: hide it, or make it ask Jatter as the desktop AI Mode button does.
+- Screenshot: Jatter's new tab page with the app bar's "Ask Google", "New Tab" and "All Tabs" buttons.
+
 ## Found while listing, for later sections
 
 - **The page-context fetcher runs at launch:** `Glic.PageContextFetcher` records one extraction at startup.
@@ -641,4 +671,3 @@ They replace upstream's sign-in page, search engine choice, history sync and def
 - **"Ask about this page"** (`IDS_ASK_GOOGLE_ABOUT_THIS_PAGE`): the merge's rebranding dropped "Google" from upstream's "Ask Google about this page". It's for the D8 string list.
 - **"Ask Google" became "Ask"** in the native new tab page's cycling placeholder. The same rebranding problem makes `SearchboxHandlerAimEligibilityTest.GetCyclingPlaceholderConfig_AimEligibleReturnsEvergreenPlaceholders` fail (since the merge). For the D8 string list.
 - **Jatter's AI settings page:** the "Pressing Enter in the address bar" radio buttons sit on the card's left edge, outside its padding, while their labels are indented. M147 looks the same, so it's Jatter's own layout, not the merge or GlowUp. It needs a small CSS fix.
-- **iOS Gemini** is separate from Gemini in Chrome. It has its own kill switch (`GeminiKillSwitch`), and its studies are new in 159: `HeliosAureus`, `HeliosLive` and `IOSGemini*`. To list as its own section.
