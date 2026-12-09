@@ -2,7 +2,10 @@
 
 Jatter builds apply upstream's `testing/variations/fieldtrial_testing_config.json`, and 159 newly turns on 813 features through it. About 215 of them touch Jatter's surfaces. This list goes through them by surface, with a suggested on/off for each, for a decision per feature. It also takes in features that 159 turns on by default where they clash with Jatter.
 
-**Status (2026-12-09):** section 1 decided: all five off, in the override list. Still to list: Gemini in Chrome (`Glic*`), contextual tasks, the omnibox and composebox, the GlowUp refresh, WebUI toolbar buttons, Android's first run, and the rest.
+**Status (2026-12-09):**
+- Section 1 is decided: all five off, in the override list.
+- Section 2 is decided: Gemini in Chrome off (in the override list); its other features need no override.
+- Still to list: contextual tasks and the actor, the omnibox and composebox, the GlowUp refresh, WebUI toolbar buttons, Android's first run, iOS Gemini, and the rest.
 
 ## How to read it
 
@@ -87,3 +90,88 @@ All five rows are new in 159. They sit on Jatter's "AI in Jatter" page next to J
   - Not in M147's config.
 - **Also turns off:** nothing else.
 - **Suggested:** off.
+
+## 2. Gemini in Chrome (`Glic*`): desktop and Android
+
+Gemini in Chrome is Google's assistant built into the browser:
+- a Gemini button in the toolbar or tab strip and a Gemini panel;
+- "Ask Gemini" on selected text;
+- sharing the page with Gemini;
+- Gemini acting on pages for the user (the "actor").
+
+It needs a Google account signed in to the browser.
+
+**What a Mac build does today** (staging debug build, fresh profile):
+- Gemini in Chrome is switched on: 159 turns it on by default, as M147 did on Mac and Windows. It passes the country and locale checks.
+- The one check it fails is "Primary account not capable": there's no Google account.
+  - None of Jatter's Mac build configurations sets a Google OAuth client, so nobody can sign a Google account in to the browser.
+  - So no Gemini entry point appears, and nothing goes to Gemini's servers.
+- Some of its parts still start at launch: the warming scheduler, which preloads Gemini once it's usable, and the setup for "Select text to ask Gemini".
+
+| # | Feature | On because | Suggested | Decision |
+|---|---|---|---|---|
+| 2.1 | `Glic`, the master switch | Upstream default on Mac, Windows, ChromeOS and, new in 159, Android; testing config on desktop and Android | Off | Off (2026-12-09) |
+| 2.2 | 32 other Glic features | Testing config or upstream default | No override: inert with 2.1 off | No override (2026-12-09) |
+
+Seven more Glic features belong elsewhere:
+- **Already off through section 1:** `GlicContextualCueV2ActiveUserBackoff` and `GlicContextualCueingV2AutoSubmit`, in the `ContextualCueingV2` study.
+- **The actor** (Gemini acting on pages), which code outside Gemini in Chrome also uses. They'll be listed with contextual tasks:
+  - `GlicActor`, `GlicActorUi`, `GlicActorUiMagicCursor` and `GlicActorObservationDelayExcludeAdFrameLoading`;
+  - `GlicCrossOriginNavigationGating`;
+  - `GlicBulkDataEntrySupport`.
+- **The page-context fetcher**, which runs even with Gemini in Chrome off: `GlicEmbeddedPdfBytesExtraction`. It'll be listed with whatever uses the fetcher.
+
+### 2.1 Gemini in Chrome: `Glic`
+
+- **What turning it off does:**
+  - Every Gemini entry point first asks Gemini in Chrome's availability check (`GlicEnabling`), and with the switch off that check fails whatever the account.
+  - So there's no Gemini button, panel, settings section or "Ask Gemini" menu item, and nothing is preloaded.
+- **Checked in a build:** with `Glic` in the override list and no flags, Gemini in Chrome reports "Feature disabled". Earlier, with `--disable-features=Glic`, which works like the override list:
+  - Gemini in Chrome reports "Feature disabled".
+  - The warming scheduler and the text-selection setup no longer start.
+  - The browser contacts the same servers.
+  - Ask Jatter and the settings pages are unchanged, and the debug build logged no DCHECKs.
+- **Why off:**
+  - Ask Jatter is Jatter's assistant.
+  - Turning Gemini off keeps it out even if something later makes a Google account available, or turns on its entry points for signed-out users. The flag for those, `GlicShowForSignedOut`, is on by default on Android.
+- **Also turns off:**
+  - **Mac, Windows, Linux:** the `GlicDogfood` study sets only `Glic`.
+  - **Android** (new in 159): the `GlicAndroid` study also turns on Chrome's bottom toolbar and related changes. Skipping it puts back each feature's default:
+    - back to off, as in M147: `AndroidBottomBar`, `BottomControlsJankImprovement`, `BrowserControlsExtraHideGestures`, `BrowserControlsLockoutDuration`, `ContextualCueing`, and the bottom toolbar's in-product help (`IPH_AndroidBottomBarEducation`, `IPH_AndroidBottomBarEducationTooltips`);
+    - still on, because that's their default: `AndroidPageInfoAsAppMenuItem`, `CompositorViewShrinkWhenKeyboardHidden`, `TabBottomSheet`, `IPH_SiteControls`, `GlicRollout` and `GlicActor`;
+    - unchanged: `IPH_AndroidBottomBarAddressBar`, which the study keeps off, is off by default.
+    - **The Android owner should confirm.**
+  - **Desktop-class Android devices:** the browser also turns Glic on in code (`chrome_browser_field_trials.cc`). The override list still wins, because only the first override for a feature takes effect, and the list is registered first.
+- **Suggested:** off, on every platform.
+
+### 2.2 The other Glic features
+
+With 2.1 off, each of these is checked only by Gemini in Chrome's own code, or by code that first asks whether Gemini in Chrome is available. So none needs an override. Grouped by what they change:
+
+- **Entry points and first run:**
+  - `GlicActionFirstFRE`, `GlicMessageFirstFre`, `GlicMarketingAutoOpen`;
+  - `GlicHorizontalTabToolbarButton`, `GlicTextSelectionContextMenu`, `GlicSelectionPrompt`;
+  - `GlicShowNotTellTutorials`, `GlicSummarizeVideoSuggestion`, `GlicHotkeyLocalScope`;
+  - `GlicZeroStateSuggestions`, `GlicZeroStateSuggestionsPreconnectWithoutCredentials`.
+- **The Gemini panel and its loading:**
+  - `GlicWarming`, `GlicContentsInitiallyHidden`, `GlicNoWebview`;
+  - `GlicCSPConfig`, `GlicForceNonSkSLBorder`, `GlicDisableHfcr`;
+  - `GlicReuseCookies`, `GlicCookieSyncOnTokenChange`, `GlicCookieSyncEarlyNoStartup`.
+- **Gemini's features and settings:**
+  - `GlicShareImage`, `GlicVoice`, `GlicPersonalContext`, `GlicGeminiInstructions`;
+  - `GlicDaisyChainNewTabs`, `GlicWebActuationSettingsToggle`, `GlicWebContinuity`;
+  - `GlicBackgroundActuation`, `GlicBackgroundActuationTabGroupSync`.
+- **Eligibility and rollout:** `GlicRollout` and `GlicUserStatusCheck`.
+  - `GlicRollout` also adds a module to Chrome's "What's New" page, which only Google Chrome-branded builds have.
+- **Needs Google sync:** `GlicExperimentalTriggering` tells the user's other synced devices that this one can start Gemini. Jatter has no Google sync.
+
+## Found while listing, for later sections
+
+- **Background Google requests:** at launch the browser preconnects to `https://www.google.com/` and loads `https://www.google.com/search/warmup.html`, which preloads Google's doodle images.
+  - That's `Prewarm`, which warms up Google search before the first search. It's on by default in 159 and was on in M147's testing config.
+  - Neither Gemini in Chrome nor contextual tasks causes it.
+  - To review with the omnibox and search features.
+- **The page-context fetcher runs at launch:** `Glic.PageContextFetcher` records one or two page extractions at startup.
+  - It happens with Gemini in Chrome and contextual tasks on or off, and so do the omnibox's `ContextualSearch` metrics.
+  - To trace with the omnibox and composebox.
+- **iOS Gemini** is separate from Gemini in Chrome. It has its own kill switch (`GeminiKillSwitch`), and its studies are new in 159: `HeliosAureus`, `HeliosLive` and `IOSGemini*`. To list as its own section.

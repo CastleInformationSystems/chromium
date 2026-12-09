@@ -34,7 +34,12 @@ inline constexpr char kJatterDisabledFeatures[] =
     "Indigo,"                       // 1.2 Google's image replacement.
     "GoogleSearchAiModeWorkspace,"  // 1.3 Link to AI Mode's Workspace apps.
     "SkillsEnabled,"                // 1.4 Saved prompts for Gemini.
-    "Dictation";                    // 1.5 Speech sent to Google's service.
+    "Dictation,"                    // 1.5 Speech sent to Google's service.
+    // D6, Gemini in Chrome (review section 2): Jatter's assistant is Ask
+    // Jatter. Turning off the master switch also makes Gemini in Chrome's
+    // other features inert. On Android, the testing config's GlicAndroid
+    // study is skipped with it, so Chrome's bottom toolbar stays off.
+    "Glic";
 
 }  // namespace variations
 
