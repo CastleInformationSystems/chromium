@@ -163,6 +163,7 @@ if (!is_android) {
       "//chrome/browser/web_applications:web_applications_test_support",
       "//chrome/test:test_support",
       "//components/enterprise:test_support",
+      "//components/jatter/core",  # JATTER(strings-d8)
       "//components/policy/test_support",
       "//content/test:test_support",
       "//testing/gtest",

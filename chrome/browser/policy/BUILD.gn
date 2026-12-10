@@ -1271,6 +1271,7 @@ source_set("impl") {
     ":path_parser",
     ":policy_util",
     "//chrome/browser:browser_features",
+    "//components/jatter/core",  # JATTER(strings-d8)
     "//chrome/browser:browser_process_platform_part",
     "//chrome/browser/bookmarks",
     "//chrome/browser/browsing_data",

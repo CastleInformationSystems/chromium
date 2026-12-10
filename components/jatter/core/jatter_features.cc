@@ -14,6 +14,9 @@ BASE_FEATURE_PARAM(bool,
                    "keyword_enabled",
                    true);
 
+BASE_FEATURE(kJatterHideEnterpriseCorePromotion,
+             base::FEATURE_ENABLED_BY_DEFAULT);
+
 bool IsOmniboxAskRowEnabled() {
   return base::FeatureList::IsEnabled(kJatterOmniboxAskRow);
 }

@@ -7,6 +7,7 @@
 #include <optional>
 #include <string>
 
+#include "base/feature_list.h"
 #include "base/strings/stringprintf.h"
 #include "base/strings/utf_string_conversions.h"
 #include "build/build_config.h"
@@ -17,6 +18,7 @@
 #include "chrome/browser/ui/webui/version/version_ui.h"
 #include "chrome/common/channel_info.h"
 #include "components/enterprise/browser/identifiers/profile_id_service.h"
+#include "components/jatter/core/jatter_features.h"  // JATTER(strings-d8)
 #include "components/policy/core/browser/webui/json_generation.h"
 #include "components/policy/core/common/cloud/cloud_policy_manager.h"
 #include "components/version_info/version_info.h"
@@ -91,6 +93,12 @@ std::unique_ptr<enterprise_promotion::PromotionEligibilityChecker>
 CreatePromotionEligibilityChecker(Profile* profile,
                                   bool dismissed_banner_pref,
                                   bool feature_enabled) {
+  // Jatter: no "Try Chrome Enterprise Core" promotion (strings decision D8
+  // section 5).
+  if (base::FeatureList::IsEnabled(
+          jatter::kJatterHideEnterpriseCorePromotion)) {
+    return nullptr;
+  }
   if (!feature_enabled || profile->IsPrimaryOTRProfile() ||
       !profile->GetCloudPolicyManager() ||
       !profile->GetCloudPolicyManager()->core()->client()) {

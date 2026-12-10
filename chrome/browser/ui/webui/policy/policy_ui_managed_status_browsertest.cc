@@ -48,6 +48,7 @@
 #include "chrome/test/base/ui_test_utils.h"
 #include "components/account_id/account_id.h"
 #include "components/enterprise/browser/identifiers/profile_id_service.h"
+#include "components/jatter/core/jatter_features.h"  // JATTER(strings-d8)
 #include "components/policy/core/browser/browser_policy_connector.h"
 #include "components/policy/core/browser/webui/policy_status_provider.h"
 #include "components/policy/core/common/cloud/cloud_policy_manager.h"
@@ -154,6 +155,10 @@ class PolicyUIManagedStatusTest : public PlatformBrowserTest,
       : base::test::WithFeatureOverride(
             policy::features::kPolicyPageMojoMigration),
         embedded_test_server_(net::EmbeddedTestServer::TYPE_HTTP) {
+    // Jatter hides the promotion by default (strings decision D8 section 5);
+    // these tests cover upstream's eligibility check.
+    jatter_features_.InitAndDisableFeature(
+        jatter::kJatterHideEnterpriseCorePromotion);
     embedded_test_server_.RegisterRequestHandler(base::BindRepeating(
         &net::test_server::HandlePrefixedRequest, "/oauth2/v1/userinfo",
         base::BindRepeating(&PolicyUIManagedStatusTest::HandleUserInfoRequest,
@@ -331,6 +336,7 @@ class PolicyUIManagedStatusTest : public PlatformBrowserTest,
   net::EmbeddedTestServer embedded_test_server_;
   std::unique_ptr<policy::EmbeddedPolicyTestServer> policy_server_;
   FakeGaia fake_gaia_;
+  base::test::ScopedFeatureList jatter_features_;  // JATTER(strings-d8)
 };
 
 IN_PROC_BROWSER_TEST_P(PolicyUIManagedStatusTest,

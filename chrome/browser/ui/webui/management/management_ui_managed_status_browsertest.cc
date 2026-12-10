@@ -19,6 +19,7 @@
 #include "base/run_loop.h"
 #include "base/test/bind.h"
 #include "base/test/metrics/histogram_tester.h"
+#include "base/test/scoped_feature_list.h"
 #include "base/test/test_future.h"
 #include "base/values.h"
 #include "build/build_config.h"
@@ -41,6 +42,7 @@
 #include "chrome/test/base/ui_test_utils.h"
 #include "components/account_id/account_id.h"
 #include "components/enterprise/browser/identifiers/profile_id_service.h"
+#include "components/jatter/core/jatter_features.h"  // JATTER(strings-d8)
 #include "components/policy/core/browser/browser_policy_connector.h"
 #include "components/policy/core/browser/webui/policy_status_provider.h"
 #include "components/policy/core/common/cloud/cloud_policy_manager.h"
@@ -143,6 +145,10 @@ class ManagementUIManagedStatusTest : public PlatformBrowserTest {
  public:
   ManagementUIManagedStatusTest()
       : embedded_test_server_(net::EmbeddedTestServer::TYPE_HTTP) {
+    // Jatter hides the promotion by default (strings decision D8 section 5);
+    // these tests cover upstream's eligibility check.
+    jatter_features_.InitAndDisableFeature(
+        jatter::kJatterHideEnterpriseCorePromotion);
     embedded_test_server_.RegisterRequestHandler(base::BindRepeating(
         &net::test_server::HandlePrefixedRequest, "/oauth2/v1/userinfo",
         base::BindRepeating(
@@ -326,6 +332,7 @@ class ManagementUIManagedStatusTest : public PlatformBrowserTest {
   net::EmbeddedTestServer embedded_test_server_;
   std::unique_ptr<policy::EmbeddedPolicyTestServer> policy_server_;
   FakeGaia fake_gaia_;
+  base::test::ScopedFeatureList jatter_features_;  // JATTER(strings-d8)
 };
 
 IN_PROC_BROWSER_TEST_F(ManagementUIManagedStatusTest,
@@ -427,4 +434,35 @@ IN_PROC_BROWSER_TEST_F(ManagementUIManagedStatusTest, PageLoadedInGuestMode) {
              kPromotionBannerVisibilityJavaScript)
           .ExtractString();
   EXPECT_EQ(result, kBannerHidden);
+}
+
+// Jatter: with kJatterHideEnterpriseCorePromotion on (the default), the
+// banner stays hidden even for a user the server finds eligible, and the
+// histogram records that it wasn't shown (strings decision D8 section 5).
+class ManagementUIJatterPromotionTest : public ManagementUIManagedStatusTest {
+ public:
+  ManagementUIJatterPromotionTest() {
+    hide_promotion_.InitAndEnableFeature(
+        jatter::kJatterHideEnterpriseCorePromotion);
+  }
+
+ private:
+  base::test::ScopedFeatureList hide_promotion_;
+};
+
+IN_PROC_BROWSER_TEST_F(ManagementUIJatterPromotionTest, PromotionHidden) {
+  ScopedLocaleSetter locale_setter(kValidLocale);
+  SetPromotionBannerDismissedPref(false);
+  base::HistogramTester histogram_tester;
+
+  ASSERT_TRUE(ui_test_utils::NavigateToURL(
+      browser(), GURL(chrome::kChromeUIManagementURL)));
+  SetupAndListenForPromotion();
+
+  EXPECT_EQ(EvalJs(browser()->GetTabStripModel()->GetActiveWebContents(),
+                   kPromotionBannerVisibilityJavaScript)
+                .ExtractString(),
+            kBannerHidden);
+  histogram_tester.ExpectUniqueSample(
+      "Enterprise.ManagementPromotionBannerDisplayed", false, 1);
 }

@@ -21,6 +21,13 @@ BASE_DECLARE_FEATURE(kJatterOmniboxAskRow);
 // Whether the @jatter keyword works while kJatterOmniboxAskRow is on.
 BASE_DECLARE_FEATURE_PARAM(bool, kJatterOmniboxAskRowKeyword);
 
+// Google's "Try Chrome Enterprise Core" promotions: the banners on
+// chrome://management and chrome://policy, and the answer to the Chrome Web
+// Store's promotion query. On (the default): Jatter never shows them, since
+// they offer Google's management product for Chrome (strings decision D8
+// section 5). Off: upstream's eligibility check with Google's server decides.
+BASE_DECLARE_FEATURE(kJatterHideEnterpriseCorePromotion);
+
 // kJatterOmniboxAskRow is on.
 bool IsOmniboxAskRowEnabled();
 
