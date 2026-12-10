@@ -313,6 +313,10 @@ MANAGED_SINCE_M159 = [
     # since Google's servers do (D8 section 2).
     ('components/contextual_cueing_strings.grdp', SOURCE, SCRUB_CHROME,
      FLAG_CHROME),
+    # Android's tab switcher: "1 link from Jatter", "Get Jatter suggestions in
+    # other apps", "Jatter automatically closes inactive tabs…".
+    ('chrome/android/features/tab_ui/java/strings/'
+     'android_chrome_tab_ui_strings.grd', SOURCE, SCRUB_CHROME, FLAG_CHROME),
 ]
 FAMILIES += MANAGED_SINCE_M159
 KEEP_UPSTREAM_TRANSLATION = frozenset(

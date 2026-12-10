@@ -187,6 +187,8 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeoutException;
 
 /** End-to-end tests for TabGridDialog component. */
+// Jatter: android_chrome_tab_ui_strings.grd names Jatter (strings decision
+// D8), so the share sheet title reads "N links from Jatter".
 @RunWith(ParameterizedRunner.class)
 @ParameterAnnotations.UseRunnerDelegate(ChromeJUnit4RunnerDelegate.class)
 @CommandLineFlags.Add({ChromeSwitches.DISABLE_FIRST_RUN_EXPERIENCE})
@@ -912,7 +914,7 @@ public class TabGridDialogTest {
                     assertEquals(Intent.ACTION_SEND, result.getAction());
                     assertEquals(String.join("\n", urls), result.getStringExtra(Intent.EXTRA_TEXT));
                     assertEquals("text/plain", result.getType());
-                    assertEquals("2 links from Chrome", result.getStringExtra(Intent.EXTRA_TITLE));
+                    assertEquals("2 links from Jatter", result.getStringExtra(Intent.EXTRA_TITLE));
                 });
 
         // Share tabs

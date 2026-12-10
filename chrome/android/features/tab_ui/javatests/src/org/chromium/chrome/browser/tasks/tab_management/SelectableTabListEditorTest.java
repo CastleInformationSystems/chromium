@@ -113,6 +113,8 @@ import java.util.List;
 import java.util.Map;
 
 /** End-to-end test for the selectable TabListEditor. */
+// Jatter: android_chrome_tab_ui_strings.grd names Jatter (strings decision
+// D8), so the share sheet title reads "N links from Jatter".
 @RunWith(ChromeJUnit4ClassRunner.class)
 @Batch(Batch.PER_CLASS)
 public class SelectableTabListEditorTest {
@@ -721,7 +723,7 @@ public class SelectableTabListEditorTest {
                     assertEquals(Intent.ACTION_SEND, result.getAction());
                     assertEquals(httpsCanonicalUrl, result.getStringExtra(Intent.EXTRA_TEXT));
                     assertEquals("text/plain", result.getType());
-                    assertEquals("1 link from Chrome", result.getStringExtra(Intent.EXTRA_TITLE));
+                    assertEquals("1 link from Jatter", result.getStringExtra(Intent.EXTRA_TITLE));
                 });
 
         final int shareId = R.id.tab_list_editor_share_menu_item;
@@ -769,7 +771,7 @@ public class SelectableTabListEditorTest {
                     assertEquals(Intent.ACTION_SEND, result.getAction());
                     assertEquals(String.join("\n", urls), result.getStringExtra(Intent.EXTRA_TEXT));
                     assertEquals("text/plain", result.getType());
-                    assertEquals("4 links from Chrome", result.getStringExtra(Intent.EXTRA_TITLE));
+                    assertEquals("4 links from Jatter", result.getStringExtra(Intent.EXTRA_TITLE));
                 });
 
         final int shareId = R.id.tab_list_editor_share_menu_item;
@@ -826,7 +828,7 @@ public class SelectableTabListEditorTest {
                     assertEquals(Intent.ACTION_SEND, result.getAction());
                     assertEquals(String.join("\n", urls), result.getStringExtra(Intent.EXTRA_TEXT));
                     assertEquals("text/plain", result.getType());
-                    assertEquals("3 links from Chrome", result.getStringExtra(Intent.EXTRA_TITLE));
+                    assertEquals("3 links from Jatter", result.getStringExtra(Intent.EXTRA_TITLE));
                 });
 
         final int shareId = R.id.tab_list_editor_share_menu_item;

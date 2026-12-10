@@ -52,6 +52,8 @@ import java.util.Map;
 import java.util.Set;
 
 /** Unit tests for {@link TabListEditorShareAction}. */
+// Jatter: android_chrome_tab_ui_strings.grd names Jatter (strings decision
+// D8), so the share sheet title reads "N links from Jatter".
 @RunWith(BaseRobolectricTestRunner.class)
 public class TabListEditorShareActionUnitTest {
 
@@ -199,7 +201,7 @@ public class TabListEditorShareActionUnitTest {
                             shareParams.getTextAndUrl(), result.getStringExtra(Intent.EXTRA_TEXT));
                     Assert.assertEquals("text/plain", result.getType());
                     Assert.assertEquals(
-                            "1 link from Chrome", result.getStringExtra(Intent.EXTRA_TITLE));
+                            "1 link from Jatter", result.getStringExtra(Intent.EXTRA_TITLE));
                     Assert.assertNotNull(result.getClipData());
                     Assert.assertNotEquals(
                             0, result.getFlags() & Intent.FLAG_GRANT_READ_URI_PERMISSION);
@@ -268,7 +270,7 @@ public class TabListEditorShareActionUnitTest {
                             shareParams.getTextAndUrl(), result.getStringExtra(Intent.EXTRA_TEXT));
                     Assert.assertEquals("text/plain", result.getType());
                     Assert.assertEquals(
-                            "3 links from Chrome", result.getStringExtra(Intent.EXTRA_TITLE));
+                            "3 links from Jatter", result.getStringExtra(Intent.EXTRA_TITLE));
                     Assert.assertNotNull(result.getClipData());
                     Assert.assertNotEquals(
                             0, result.getFlags() & Intent.FLAG_GRANT_READ_URI_PERMISSION);
