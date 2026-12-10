@@ -242,6 +242,7 @@ if (!is_android) {
       "//chrome/test/base:chrome_test_scoped_utils",
       "//components/embedder_support:user_agent",
       "//components/history/core/browser",
+      "//components/jatter/core",  # JATTER(omnibox-ask)
       "//components/lens",
       "//components/omnibox/browser",
       "//components/omnibox/browser:location_bar",

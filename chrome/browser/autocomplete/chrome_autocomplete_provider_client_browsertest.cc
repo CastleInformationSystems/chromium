@@ -25,6 +25,7 @@
 #include "chrome/common/pref_names.h"
 #include "chrome/test/base/in_process_browser_test.h"
 #include "components/contextual_search/contextual_search_session_handle.h"
+#include "components/jatter/core/jatter_features.h"  // JATTER(omnibox-ask)
 #include "components/keyed_service/content/browser_context_dependency_manager.h"
 #include "components/lens/lens_overlay_invocation_source.h"
 #include "components/omnibox/browser/autocomplete_controller.h"
@@ -209,6 +210,9 @@ class ChromeAutocompleteProviderClientAskGShowChipTest
     : public ChromeAutocompleteProviderClientTest {
  protected:
   ChromeAutocompleteProviderClientAskGShowChipTest() {
+    // JATTER(omnibox-ask): the Ask Google chip lives in upstream's AI Mode
+    // popup, which Ask Jatter (on by default) turns off (M159, D6 4.1).
+    jatter_features_.InitAndDisableFeature(jatter::kJatterOmniboxAskRow);
     feature_list_.InitWithFeaturesAndParameters(
         {{omnibox::internal::kWebUIOmniboxAimPopup, {}},
          {omnibox::kWebUIOmniboxAskGAboutThisPage,
@@ -217,6 +221,7 @@ class ChromeAutocompleteProviderClientAskGShowChipTest
   }
 
  private:
+  base::test::ScopedFeatureList jatter_features_;  // JATTER(omnibox-ask)
   base::test::ScopedFeatureList feature_list_;
 };
 

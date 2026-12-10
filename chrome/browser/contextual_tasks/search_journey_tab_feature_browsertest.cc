@@ -46,6 +46,7 @@
 #include "chrome/test/base/search_test_utils.h"
 #include "chrome/test/base/ui_test_utils.h"
 #include "components/contextual_tasks/public/features.h"
+#include "components/jatter/core/jatter_features.h"  // JATTER(omnibox-ask)
 #include "components/keyed_service/core/keyed_service.h"
 #include "components/lens/lens_features.h"
 #include "components/optimization_guide/proto/features/contextual_cueing.pb.h"
@@ -106,6 +107,10 @@ class ClipboardObserverWaiter : public content::WebContentsObserver {
 class SearchJourneyTabFeatureBrowserTest : public InProcessBrowserTest {
  public:
   SearchJourneyTabFeatureBrowserTest() {
+    // JATTER(omnibox-ask): the omnibox tests search for questions. With Ask
+    // Jatter on (the default), Enter on a question asks Jatter, so no Google
+    // results page loads.
+    jatter_features_.InitAndDisableFeature(jatter::kJatterOmniboxAskRow);
     feature_list_.InitAndEnableFeature(kABASearchJourneys);
   }
 
@@ -182,6 +187,7 @@ class SearchJourneyTabFeatureBrowserTest : public InProcessBrowserTest {
     return tab_list()->GetActiveTab();
   }
 
+  base::test::ScopedFeatureList jatter_features_;  // JATTER(omnibox-ask)
   base::test::ScopedFeatureList feature_list_;
   std::unique_ptr<content::URLLoaderInterceptor> url_loader_interceptor_;
 };

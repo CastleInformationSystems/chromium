@@ -29,6 +29,7 @@
 #include "chrome/browser/ui/webui/omnibox_popup/omnibox_popup_ui.h"
 #include "chrome/common/chrome_features.h"
 #include "chrome/test/base/in_process_browser_test.h"
+#include "components/jatter/core/jatter_features.h"  // JATTER(omnibox-ask)
 #include "components/keyed_service/content/browser_context_dependency_manager.h"
 #include "components/omnibox/browser/aim_eligibility_service.h"
 #include "components/omnibox/browser/mock_aim_eligibility_service.h"
@@ -62,6 +63,9 @@ class OmniboxAimPopupShareAcrossWindowsBrowserTest
     : public InProcessBrowserTest {
  public:
   OmniboxAimPopupShareAcrossWindowsBrowserTest() {
+    // JATTER(omnibox-ask): these tests check upstream's AI Mode popup, which
+    // Ask Jatter (on by default) turns off (M159, D6 4.1).
+    jatter_features_.InitAndDisableFeature(jatter::kJatterOmniboxAskRow);
     feature_list_.InitWithFeatures(
         {omnibox::internal::kWebUIOmniboxPopup,
          omnibox::internal::kWebUIOmniboxAimPopup,
@@ -142,6 +146,7 @@ class OmniboxAimPopupShareAcrossWindowsBrowserTest
   }
 
  private:
+  base::test::ScopedFeatureList jatter_features_;  // JATTER(omnibox-ask)
   base::test::ScopedFeatureList feature_list_;
   base::CallbackListSubscription create_services_subscription_;
 };

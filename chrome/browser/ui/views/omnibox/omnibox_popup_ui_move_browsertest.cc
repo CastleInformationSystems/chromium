@@ -33,6 +33,7 @@
 #include "chrome/common/chrome_features.h"
 #include "chrome/test/base/in_process_browser_test.h"
 #include "components/contextual_search/contextual_search_session_handle.h"
+#include "components/jatter/core/jatter_features.h"  // JATTER(omnibox-ask)
 #include "components/keyed_service/content/browser_context_dependency_manager.h"
 #include "components/keyed_service/core/keyed_service.h"
 #include "components/omnibox/browser/aim_eligibility_service.h"
@@ -236,6 +237,9 @@ IN_PROC_BROWSER_TEST_F(OmniboxPopupUIMoveBrowserTest,
 class OmniboxPopupUIAimMoveBrowserTest : public OmniboxPopupUIMoveBrowserTest {
  public:
   OmniboxPopupUIAimMoveBrowserTest() {
+    // JATTER(omnibox-ask): this test moves upstream's AI Mode popup, which
+    // Ask Jatter (on by default) turns off (M159, D6 4.1).
+    jatter_features_.InitAndDisableFeature(jatter::kJatterOmniboxAskRow);
     aim_feature_list_.InitAndEnableFeature(
         omnibox::internal::kWebUIOmniboxAimPopup);
   }
@@ -293,6 +297,7 @@ class OmniboxPopupUIAimMoveBrowserTest : public OmniboxPopupUIMoveBrowserTest {
     return service;
   }
 
+  base::test::ScopedFeatureList jatter_features_;  // JATTER(omnibox-ask)
   base::test::ScopedFeatureList aim_feature_list_;
   base::CallbackListSubscription create_services_subscription_;
 };

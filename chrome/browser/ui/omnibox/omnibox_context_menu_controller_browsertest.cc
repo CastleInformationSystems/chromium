@@ -43,6 +43,7 @@
 #include "chrome/test/base/in_process_browser_test.h"
 #include "chrome/test/base/ui_test_utils.h"
 #include "components/contextual_tasks/public/features.h"
+#include "components/jatter/core/jatter_features.h"  // JATTER(omnibox-ask)
 #include "components/omnibox/browser/aim_eligibility_service_features.h"
 #include "components/omnibox/browser/autocomplete_input.h"
 #include "components/omnibox/common/composebox_features.h"
@@ -129,6 +130,9 @@ CreateMockTabContextualizationControllerOverride() {
 class OmniboxContextMenuControllerBrowserTest : public InProcessBrowserTest {
  public:
   OmniboxContextMenuControllerBrowserTest() {
+    // JATTER(omnibox-ask): these tests check upstream's "+" menu in the AI
+    // Mode popup, which Ask Jatter (on by default) turns off (M159, D6 4.1).
+    jatter_features_.InitAndDisableFeature(jatter::kJatterOmniboxAskRow);
     scoped_feature_list_.InitWithFeaturesAndParameters(
         /*enabled_features=*/
         {{omnibox::internal::kWebUIOmniboxAimPopup,
@@ -193,6 +197,7 @@ class OmniboxContextMenuControllerBrowserTest : public InProcessBrowserTest {
   }
 
  private:
+  base::test::ScopedFeatureList jatter_features_;  // JATTER(omnibox-ask)
   base::test::ScopedFeatureList scoped_feature_list_;
   // These tests read the AI Mode popup's page, which production creates ahead
   // of time but browser tests otherwise create only when it is shown (see
@@ -450,6 +455,9 @@ INSTANTIATE_TEST_SUITE_P(All,
 class OmniboxContextMenuControllerPecBrowserTest : public InProcessBrowserTest {
  public:
   OmniboxContextMenuControllerPecBrowserTest() {
+    // JATTER(omnibox-ask): these tests check upstream's "+" menu in the AI
+    // Mode popup, which Ask Jatter (on by default) turns off (M159, D6 4.1).
+    jatter_features_.InitAndDisableFeature(jatter::kJatterOmniboxAskRow);
     scoped_feature_list_.InitWithFeaturesAndParameters(
         /*enabled_features=*/
         {{omnibox::internal::kWebUIOmniboxAimPopup,
@@ -490,6 +498,7 @@ class OmniboxContextMenuControllerPecBrowserTest : public InProcessBrowserTest {
   }
 
  private:
+  base::test::ScopedFeatureList jatter_features_;  // JATTER(omnibox-ask)
   base::test::ScopedFeatureList scoped_feature_list_;
   // These tests read the AI Mode popup's page, which production creates ahead
   // of time but browser tests otherwise create only when it is shown (see

@@ -57,6 +57,7 @@
 #include "chrome/grit/generated_resources.h"
 #include "chrome/test/base/in_process_browser_test.h"
 #include "chrome/test/base/ui_test_utils.h"
+#include "components/jatter/core/jatter_features.h"  // JATTER(omnibox-ask)
 #include "components/lens/lens_features.h"
 #include "components/omnibox/browser/aim_eligibility_service_features.h"
 #include "components/omnibox/browser/omnibox_prefs.h"
@@ -744,6 +745,10 @@ class LocationBarViewAddContextButtonBrowserTest
     : public LocationBarViewBrowserTest {
  public:
   LocationBarViewAddContextButtonBrowserTest() {
+    // JATTER(omnibox-ask): these tests check upstream's add-context button,
+    // which opens AI Mode's composebox. Ask Jatter (on by default) hides it
+    // (M159, D6 4.1).
+    jatter_features_.InitAndDisableFeature(jatter::kJatterOmniboxAskRow);
     feature_list_.InitWithFeaturesAndParameters(
         /*enabled_features=*/
         {{omnibox::internal::kWebUIOmniboxAimPopup,
@@ -761,6 +766,7 @@ class LocationBarViewAddContextButtonBrowserTest
   ~LocationBarViewAddContextButtonBrowserTest() override = default;
 
  private:
+  base::test::ScopedFeatureList jatter_features_;  // JATTER(omnibox-ask)
   base::test::ScopedFeatureList feature_list_;
   // The inline add-context button reads the AI Mode popup's page while the
   // classic popup is shown, so it needs that page to exist before the AI Mode

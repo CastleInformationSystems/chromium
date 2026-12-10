@@ -376,6 +376,7 @@ if (!is_android) {
       "//chrome/test/base:browser_test_waiters",
       "//components/contextual_search/internal:test_support",
       "//components/infobars/core",
+      "//components/jatter/core",  # JATTER(omnibox-ask)
       "//components/omnibox/browser",
       "//components/omnibox/browser:location_bar",
       "//components/omnibox/common:features",

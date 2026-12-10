@@ -55,6 +55,7 @@
 #include "chrome/common/webui_url_constants.h"
 #include "chrome/test/base/in_process_browser_test.h"
 #include "chrome/test/base/test_switches.h"
+#include "components/jatter/core/jatter_features.h"  // JATTER(omnibox-ask)
 #include "components/keyed_service/content/browser_context_dependency_manager.h"
 #include "components/omnibox/browser/mock_aim_eligibility_service.h"
 #include "components/omnibox/common/omnibox_features.h"
@@ -285,6 +286,9 @@ class OmniboxPopupResourceBudgetBrowserTest
   explicit OmniboxPopupResourceBudgetBrowserTest(bool aim_eligible = true,
                                                  bool measure_production = true)
       : aim_eligible_(aim_eligible) {
+    // JATTER(omnibox-ask): these tests count upstream's AI Mode popup, which
+    // Ask Jatter (on by default) turns off (M159, D6 4.1).
+    jatter_features_.InitAndDisableFeature(jatter::kJatterOmniboxAskRow);
     if (measure_production) {
       create_popup_webui_on_demand_.emplace(
           omnibox::SetCreatePopupWebUIOnDemandForTesting(false));
@@ -368,6 +372,7 @@ class OmniboxPopupResourceBudgetBrowserTest
 
   bool aim_eligible_;
   base::RepeatingClosureList eligibility_changed_callbacks_;
+  base::test::ScopedFeatureList jatter_features_;  // JATTER(omnibox-ask)
   base::test::ScopedFeatureList feature_list_;
   base::CallbackListSubscription create_services_subscription_;
   std::optional<base::AutoReset<bool>> create_popup_webui_on_demand_;
