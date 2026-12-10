@@ -317,6 +317,10 @@ MANAGED_SINCE_M159 = [
     # other apps", "Jatter automatically closes inactive tabs…".
     ('chrome/android/features/tab_ui/java/strings/'
      'android_chrome_tab_ui_strings.grd', SOURCE, SCRUB_CHROME, FLAG_CHROME),
+    # iOS What's New tips, with the iOS app's rules: "Move Jatter to the Dock",
+    # "Press and hold the Jatter icon…". Google Lens stays.
+    ('ios/chrome/browser/whats_new/ui/strings/tips_strings.grdp', SOURCE,
+     IOS_SOURCE, FLAG_CHROME),
 ]
 FAMILIES += MANAGED_SINCE_M159
 KEEP_UPSTREAM_TRANSLATION = frozenset(
