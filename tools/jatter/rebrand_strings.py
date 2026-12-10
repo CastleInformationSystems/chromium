@@ -294,6 +294,10 @@ MANAGED_SINCE_M159 = [
     # Projects" on www.chromium.org).
     ('components/send_tab_to_self_strings.grdp', SOURCE, CHROME_WORD,
      FLAG_CHROME),
+    # Android's permission messages: "Jatter needs location access to scan for
+    # devices", "Jatter is unable to turn on Bluetooth adapter".
+    ('components/permissions/android/permissions_android_strings.grd', SOURCE,
+     SCRUB_CHROME, FLAG_CHROME),
 ]
 FAMILIES += MANAGED_SINCE_M159
 KEEP_UPSTREAM_TRANSLATION = frozenset(
