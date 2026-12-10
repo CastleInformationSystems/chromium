@@ -17,6 +17,8 @@ BASE_FEATURE_PARAM(bool,
 BASE_FEATURE(kJatterHideEnterpriseCorePromotion,
              base::FEATURE_ENABLED_BY_DEFAULT);
 
+BASE_FEATURE(kJatterHideDockingPromo, base::FEATURE_ENABLED_BY_DEFAULT);
+
 bool IsOmniboxAskRowEnabled() {
   return base::FeatureList::IsEnabled(kJatterOmniboxAskRow);
 }

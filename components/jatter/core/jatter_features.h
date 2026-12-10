@@ -28,6 +28,12 @@ BASE_DECLARE_FEATURE_PARAM(bool, kJatterOmniboxAskRowKeyword);
 // section 5). Off: upstream's eligibility check with Google's server decides.
 BASE_DECLARE_FEATURE(kJatterHideEnterpriseCorePromotion);
 
+// iOS's promotion for moving the app to the Dock: the tips notification, the
+// promotion it opens and What's New's Dock tip. Their animations draw Chrome's
+// logo, so on (the default) Jatter shows none of them until it has its own
+// artwork (strings decision D8 section 5). Off: upstream's behaviour.
+BASE_DECLARE_FEATURE(kJatterHideDockingPromo);
+
 // kJatterOmniboxAskRow is on.
 bool IsOmniboxAskRowEnabled();
 

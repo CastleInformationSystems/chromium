@@ -7,6 +7,7 @@
 #import "base/test/scoped_feature_list.h"
 #import "base/values.h"
 #import "components/feature_engagement/test/mock_tracker.h"
+#import "components/jatter/core/jatter_features.h"  // JATTER(strings-d8)
 #import "components/omnibox/browser/omnibox_pref_names.h"
 #import "components/password_manager/core/common/password_manager_pref_names.h"
 #import "components/prefs/pref_service.h"
@@ -339,6 +340,24 @@ TEST_F(TipsNotificationCriteriaTest, TestShouldSendDocking_Triggered) {
           testing::Ref(feature_engagement::kIPHiOSDockingPromoFeature), true))
       .WillOnce(testing::Return(true));
   EXPECT_FALSE(
+      criteria_->ShouldSendNotification(TipsNotificationType::kDocking));
+}
+
+// Jatter: the Docking notification is not sent while kJatterHideDockingPromo
+// is on (the default), and is sent again with it off (strings decision D8
+// section 5).
+TEST_F(TipsNotificationCriteriaTest, JatterHidesDocking) {
+  EXPECT_CALL(
+      *mock_tracker_,
+      HasEverTriggered(
+          testing::Ref(feature_engagement::kIPHiOSDockingPromoFeature), true))
+      .WillRepeatedly(testing::Return(false));
+  EXPECT_FALSE(
+      criteria_->ShouldSendNotification(TipsNotificationType::kDocking));
+
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndDisableFeature(jatter::kJatterHideDockingPromo);
+  EXPECT_TRUE(
       criteria_->ShouldSendNotification(TipsNotificationType::kDocking));
 }
 

@@ -9,6 +9,7 @@
 #import "base/strings/sys_string_conversions.h"
 #import "base/test/gtest_util.h"
 #import "base/test/scoped_feature_list.h"
+#import "components/jatter/core/jatter_features.h"  // JATTER(strings-d8)
 #import "ios/chrome/browser/whats_new/coordinator/whats_new_util.h"
 #import "ios/chrome/browser/whats_new/ui/data_source/whats_new_item.h"
 #import "ios/chrome/grit/ios_branded_strings.h"
@@ -161,4 +162,23 @@ TEST_F(WhatsNewDataSourceTest, TestConstructionOfWhatsNewItemM116) {
                   IDS_IOS_WHATS_NEW_INCOGNITO_TABS_FROM_OTHER_APPS_STEP_3));
   EXPECT_NSEQ(item.primaryActionTitle,
               l10n_util::GetNSString(IDS_IOS_OPEN_IOS_SETTINGS));
+}
+
+// Jatter: What's New's tips leave out the Dock tip while
+// kJatterHideDockingPromo is on (the default), and list it with the feature
+// off (strings decision D8 section 5).
+TEST_F(WhatsNewDataSourceTest, JatterHidesDockingTip) {
+  auto has_docking_tip = [] {
+    for (WhatsNewItem* item in WhatsNewChromeTipEntries(WhatsNewFilePath())) {
+      if (item.type == WhatsNewType::kDockingBling) {
+        return true;
+      }
+    }
+    return false;
+  };
+  EXPECT_FALSE(has_docking_tip());
+
+  base::test::ScopedFeatureList feature_list;
+  feature_list.InitAndDisableFeature(jatter::kJatterHideDockingPromo);
+  EXPECT_TRUE(has_docking_tip());
 }
