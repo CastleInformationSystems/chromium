@@ -222,6 +222,13 @@ MANAGED_SINCE_M159 = [
     ('ios/chrome/credential_provider_extension/strings/'
      'ios_credential_provider_extension_strings.grd', SOURCE, IOS_SOURCE,
      FLAG_CHROME),
+    # The omnibox: action buttons ("Update Jatter", "Set Jatter as default
+    # browser") and screen reader text ("…in Jatter settings"). Kept as
+    # curation: the "See Chrome tips" action's four messages, because it opens
+    # https://www.google.com/chrome/tips/.
+    ('components/omnibox_pedal_ui_strings.grdp', SOURCE, SCRUB_CHROME,
+     FLAG_CHROME),
+    ('components/omnibox_strings.grdp', SOURCE, SCRUB_CHROME, FLAG_CHROME),
 ]
 FAMILIES += MANAGED_SINCE_M159
 KEEP_UPSTREAM_TRANSLATION = frozenset(
