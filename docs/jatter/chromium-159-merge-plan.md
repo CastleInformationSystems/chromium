@@ -1,6 +1,6 @@
 # Merging Chromium 159.0.8154.58 into Jatter `main`: plan
 
-Status: Phases 0, 1 and 2 done (2026-12-08). The merge is committed on `jatter-m159-merge`. Phase 3 is under way: desktop `chrome` builds on Mac, test targets and iOS next (see Phase 3); section 7 lists what the merge left for Phases 3 to 5. All open questions were answered 2026-12-08 (section 6). To run the dry runs below, the upstream tag `159.0.8154.58` was fetched into the local repo (about 4 GB of objects).
+Status: Phases 0, 1 and 2 done (2026-12-08). The merge is committed on `jatter-m159-merge`. Phase 3 is under way: Mac desktop, iOS and Windows build and pass Jatter's tests; Windows's `mini_installer` and Android are next (see Phase 3); section 7 lists what the merge left for Phases 3 to 5. All open questions were answered 2026-12-08 (section 6). To run the dry runs below, the upstream tag `159.0.8154.58` was fetched into the local repo (about 4 GB of objects).
 Written 2026-12-08 against `main` at `a50951f0074c1`.
 
 Paths are relative to `src/`.
@@ -205,6 +205,15 @@ Exit: every platform builds.
 - iOS: `ios/chrome/app:chrome` and `ios_rag_ingestion_unittests` build in `out/ios_sim_staging_debug`, also without workarounds, and the 11 tests pass in the iOS 27 simulator. The app launches into Jatter's first run, and the web app's key reaches the ported key storage. Fixes on the way: the factories moved to `TypedProfileKeyedServiceFactoryIOS`; `HostContentSettingsMapFactory` returns a `scoped_refptr`; JavaScript messages use `legacy_body()`; the first-run screens use 159's `firstRunScreenCoordinatorWantsToBeStopped:`; and with Next IA (on in the testing config) the main toolbar has up to four location bars, so `MainToolbarCoordinator` handles the RAG icon's commands for them (each location bar registering them crashed at launch).
 - iOS `ios_chrome_unittests` builds; Jatter's omnibox tests run in `ios_jatter_omnibox_unittests` (9 pass, after D4).
 
+**Windows (2026-12-09)**, in a component debug build (`out/m159_debug`, the args of M147's `out/Debug`), at `1484ef4f56e`, before D4, D8 and D9 landed. Those commits change no Windows code.
+- **`gn gen` failed** in Jatter's `sign_binaries` action (`chrome/installer/mini_installer/BUILD.gn`). 159 links ANGLE statically by default (`use_static_angle`), so `libEGL.dll` and `libGLESv2.dll` are stubs that the installer archive skips, and `//third_party/angle` no longer builds them. The action now signs them only when ANGLE isn't static (`12639fbd4fc`, rebased as `02d986253a2`).
+- **Builds:** `chrome` (version `159.111.8154.58`), `unit_tests`, `components_unittests` and `browser_tests`. No compile fixes were needed.
+- **Tests pass:** `jatter_unittests` (22; the 23rd, `DecryptsM147MacFormat`, is Mac-only), `jatter_core_unittests` (23), `rag_ingestion_core_unittests` (77), the Jatter and featured-search tests in `components_unittests` (67), and every `*Jatter*`/`*RagIngestion*` browser test (52). `JatterTokenStorageTest.DecryptsM147WindowsFormat` decrypts M147's DPAPI-era format with a test key; the real check is the upgrade test (Phase 4).
+- **`mini_installer` doesn't build without the signing setup.** `sign_binaries` and `sign_mini_installer_action` always run `azuresigntool` against Azure Key Vault, and `codesign/sign.py` has `CLIENT_SECRET = "dummy"`. On a host without the tool the build stops there (pre-existing in M147). The installer build and an install test need the signing host, or signing made optional for local builds; Maksim decides.
+- **Local setup, not code:**
+  - `browser_tests` timed out on this host because the sandboxed network service exited with `STATUS_ACCESS_DENIED` (`ChildProcess.Crashed.UtilityProcessExitCode` −1073741790). `libc++.dll` and `atomic.dll` in the build folder had explicit ACLs without `ALL RESTRICTED APPLICATION PACKAGES`, unlike every other DLL, which inherits it. `icacls <file> /reset` fixed it. If browser tests start failing with "Network service crashed" after a rebuild, check those two files first.
+  - A `microsoft_multimedia_redirection` checkout left over from an interrupted sync held only an empty `.git`, so `gclient sync` skipped it and the build missed `Mmr_i.c`. Syncing again after removing it fixed it.
+
 ### Phase 4: upgrade compatibility
 
 1. **Encryption key pair** (decided, Q3). `JatterTokenStorage` (`chrome/browser/jatter/jatter_token_storage.cc` and `ios/chrome/browser/jatter/jatter_token_storage.mm`) stores the browser's copy of the client-side encryption private key and signature, encrypted with `OSCrypt` (sync), in the `enc_private_key` and `enc_signature` pref fields. 159 removed that API.
@@ -284,7 +293,7 @@ Each one needs its Jatter change ported. The ones that matter most:
 1. **Hooks silently lost** when a file was deleted or moved, as with `tab_helpers.cc`. This causes no compile error. Mitigation: the section 4 checklist, `RagIngestionBrowserTest.*`, and the manual check.
 2. **The browser loses its copy of the key pair on update** if the `OSCrypt` port can't read M147 data. Uploads then lack encrypted fields until the web app sends the key again. Mitigation: a port that reads the same secret, the upgrade test, and the web app re-sending the key on load (Phase 4, Q3).
 3. **Behaviour changes without conflicts** in the upstream areas Jatter patches most: omnibox, AI Mode and composebox, NTP, first run, and settings (now Lit). The testing config may also turn on new upstream features.
-4. **Android and Windows can't be built on this Mac.** Max (Android) and Maksim (Windows) handle them on their own hosts (Q4). Their work starts once the shared parts build, which puts them on the critical path.
+4. **Android and Windows can't be built on this Mac.** Max (Android) and Maksim (Windows) handle them on their own hosts (Q4). Their work starts once the shared parts build, which puts them on the critical path. *(Windows builds and passes Jatter's tests as of 2026-12-09; its installer still needs the signing host.)*
 5. **Branding leaks** from new upstream strings, files and icons (Phase 1 and Phase 2 step 3).
 6. **`main` moves during the work.** Handled by the forward merge in Phase 6.
 7. **GitHub's push size limit.** Handled by pushing in steps (Phase 6).
