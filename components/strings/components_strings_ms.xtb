@@ -4990,6 +4990,7 @@ Butiran tambahan:
 <translation id="1014969791435986501">Log masuk ke Jatter untuk berkongsi dan menyertai kumpulan tab serta bekerjasama untuk menghasilkan idea</translation>
 <translation id="1038446801886111792">Penyemak imbas Jatter mahu menggunakan cap jari untuk membuat autolengkap kata laluan</translation>
 <translation id="1053994248133398169">Jatter sudah usang</translation>
+<translation id="1077742571415828366">Tetingkap Jatter ini dijalankan dengan bendera baris perintah yang ditetapkan secara manual. Harap maklum bahawa bendera baris perintah boleh berubah pada bila-bila masa dan tidak disokong.</translation>
 <translation id="1099483944941400651">Jatter cuba mematikan Windows Hello untuk mengisikan kata laluan.</translation>
 <translation id="1123316876414802001">Tetapkan Jatter sebagai penyemak imbas lalai sistem dalam tetapan iOS</translation>
 <translation id="1129056400232510528">Kad dan alamat adalah daripada Jatter dan Google Account anda (<ph name="ACCOUNT_EMAIL" />). Anda boleh mengurus kad dan alamat ini dalam <ph name="BEGIN_LINK" />Tetapan<ph name="END_LINK" />.</translation>
@@ -5170,6 +5171,7 @@ Butiran tambahan:
 <translation id="68531651112179465">Mulakan semula Jatter</translation>
 <translation id="6853210402425378588">Untuk mewujudkan sambungan yang selamat, jam anda perlu ditetapkan dengan betul. Ini kerana sijil yang digunakan oleh laman web untuk mengenal pastinya hanya sah untuk tempoh masa yang tertentu. Memandangkan jam peranti anda tidak betul, Jatter tidak boleh mengesahkan sijil-sijil ini.</translation>
 <translation id="6864396700386065568">Untuk berkongsi atau menyertai kumpulan tab, anda mestilah dapat log masuk ke Jatter</translation>
+<translation id="6877473238516951935">Dasar ini diabaikan kerana pengguna bukan ahli gabungan. Untuk menggunakan dasar ini, penyemak imbas dan profil Jatter mesti diurus melalui Konsol pentadbiran oleh organisasi yang sama.</translation>
 <translation id="6882668605843842568">Alih keluar alamat tempat kerja daripada autolengkap Jatter?</translation>
 <translation id="6992398308387587571">Satu aplikasi menghalang Jatter daripada menyambung ke tapak ini dengan selamat</translation>
 <translation id="6998855880760840399">Autolengkap kad ini untuk pembelian yang dibuat dalam Jatter apabila kad tersebut disimpan untuk digunakan dengan Google Pay</translation>
@@ -5222,6 +5224,7 @@ Butiran tambahan:
 <translation id="8387801832323880984">Anda biasanya menyambung kepada laman ini dengan selamat tetapi Jatter tidak dapat menggunakan sambungan selamat pada masa ini. Penyerang mungkin cuba untuk mencuri dengar atau mengubah suai sambungan rangkaian anda. <ph name="LEARN_MORE" /></translation>
 <translation id="8478925545881460368">Pelayan ini tidak dapat membuktikan bahawa perkara itu ialah <ph name="DOMAIN" /> kerana sijil keselamatan yang digunakan tidak dipercayai oleh Jatter atau konfigurasi sistem anda untuk penyulitan trafik web. Hal ini mungkin disebabkan oleh kesilapan konfigurasi atau penyerang memintas sambungan anda. <ph name="BEGIN_VIEW_CERTIFICATE_LINK" />Lihat Sijil<ph name="END_VIEW_CERTIFICATE_LINK" /></translation>
 <translation id="8643073368733560980">Jatter menawarkan penyimpanan kad dalam Google Account anda kerana anda telah log masuk. Anda boleh menukar gelagat ini dalam tetapan. Nama pemegang kad diambil daripada akaun anda.</translation>
+<translation id="8754455517796784179">Dasar ini tidak dapat ditetapkan pada tahap profil Jatter dan akan diabaikan.</translation>
 <translation id="8821498722635066276">Untuk mengekalkan keselamatan, organisasi anda tidak membenarkan kata laluan untuk digunakan semula dalam Jatter. Kata laluan dalam Jatter disulitkan untuk melindungi privasi pengguna.</translation>
 <translation id="883171977615514504"><ph name="CUSTOMIZE_CHROME_FONTS_FOCUSED_FRIENDLY_MATCH_TEXT" />, Tekan Tab kemudian Enter untuk menyesuaikan saiz fon dan rupa huruf dalam Jatter</translation>
 <translation id="8853431071138957430">Butang Ketepikan Petua Jatter, tekan kekunci Enter untuk diketepikan</translation>

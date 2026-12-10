@@ -4989,6 +4989,7 @@ Yderligere oplysninger:
 <translation id="1014969791435986501">Log ind i Jatter for at dele og deltage i fanegrupper og samarbejde om idéer</translation>
 <translation id="1038446801886111792">Jatter-browseren vil gerne bruge fingeraftryk til at udfylde adgangskoder automatisk</translation>
 <translation id="1053994248133398169">Jatter er forældet</translation>
+<translation id="1077742571415828366">Denne forekomst af Jatter kører med manuelt angivne kommandoer til demofunktion. Bemærk! Kommandoer til demofunktion kan til enhver tid ændres og understøttes ikke.</translation>
 <translation id="1099483944941400651">Jatter forsøger at deaktivere udfyldning af adgangskoder via Windows Hello.</translation>
 <translation id="1123316876414802001">Angiv Jatter som systemets standardbrowser i iOS-indstillingerne</translation>
 <translation id="1129056400232510528">Kort og adresser stammer fra Jatter og din Google-konto (<ph name="ACCOUNT_EMAIL" />). Du kan administrere dem i <ph name="BEGIN_LINK" />Indstillinger<ph name="END_LINK" />.</translation>
@@ -5169,6 +5170,7 @@ Yderligere oplysninger:
 <translation id="68531651112179465">Genstart Jatter</translation>
 <translation id="6853210402425378588">For at kunne oprette en sikker forbindelse skal dit ur være indstillet korrekt. Det er vigtigt, da de certifikater, som websites bruger til at identificere sig selv, kun er gyldige i bestemte tidsperioder. Da uret på din enhed går forkert, kan Jatter ikke verificere disse certifikater.</translation>
 <translation id="6864396700386065568">Du skal kunne logge ind i Jatter for at dele eller deltage i fanegrupper</translation>
+<translation id="6877473238516951935">Denne politik ignoreres, fordi brugeren ikke er tilknyttet organisationen. Jatter-browseren og -profilen skal administreres via Administrationskonsol af den samme organisation, før denne politik kan anvendes.</translation>
 <translation id="6882668605843842568">Vil du fjerne arbejdsadressen fra autofyld i Jatter?</translation>
 <translation id="6992398308387587571">En app forhindrer Jatter i at oprette sikker forbindelse til dette website</translation>
 <translation id="6998855880760840399">Udfyld automatisk disse kortoplysninger ved køb i Jatter, når kortet er gemt til brug med Google Pay</translation>
@@ -5221,6 +5223,7 @@ Yderligere oplysninger:
 <translation id="8387801832323880984">Du opretter normalt forbindelse til dette website på sikker vis, men Jatter kunne ikke bruge en sikker forbindelse denne gang. Det kan skyldes, at en hacker prøver at opfange eller ændre din netværksforbindelse. <ph name="LEARN_MORE" /></translation>
 <translation id="8478925545881460368">Denne server kunne ikke bevise, at den er <ph name="DOMAIN" />, fordi den bruger et sikkerhedscertifikat, som Jatter eller din systemkonfiguration til kryptering af webtrafik ikke har tillid til. Dette kan skyldes en fejlkonfiguration, eller at en hacker har opfanget din forbindelse. <ph name="BEGIN_VIEW_CERTIFICATE_LINK" />Se certifikat<ph name="END_VIEW_CERTIFICATE_LINK" /></translation>
 <translation id="8643073368733560980">Jatter tilbyder at gemme dine kort på din Google-konto, fordi du er logget ind. Du kan ændre dette i indstillingerne. Kortindehaverens navn hentes fra din konto.</translation>
+<translation id="8754455517796784179">Denne politik kan ikke angives på Jatter-profilniveauet og ignoreres.</translation>
 <translation id="8821498722635066276">Af hensyn til sikkerheden tillader din organisation ikke, at adgangskoder genbruges i Jatter. Adgangskoder i Jatter er krypteret for at beskytte brugernes privatliv.</translation>
 <translation id="883171977615514504"><ph name="CUSTOMIZE_CHROME_FONTS_FOCUSED_FRIENDLY_MATCH_TEXT" />, tryk på Tab-tasten efterfulgt af Enter for at tilpasse skriftstørrelser og skrifttyper i Jatter</translation>
 <translation id="8853431071138957430">Knappen Luk Jatter-tip – tryk på Enter for at lukke</translation>

@@ -4987,6 +4987,7 @@ Detalles adicionais:
 <translation id="1014969791435986501">Inicia sesión en Jatter para compartir grupos de pestanas e unirte a eles, así como para desenvolver ideas con outras persoas</translation>
 <translation id="1038446801886111792">O navegador Jatter quere usar a túa impresión dixital para autocompletar contrasinais</translation>
 <translation id="1053994248133398169">Jatter está desactualizado</translation>
+<translation id="1077742571415828366">Esta instancia de Jatter estase executando con funcións experimentais de liña de comandos que se definiron manualmente. Ten en conta que poden cambiar en calquera momento e non contan con asistencia.</translation>
 <translation id="1099483944941400651">Jatter está tentando desactivar Windows Hello para completar contrasinais.</translation>
 <translation id="1123316876414802001">Establecer Jatter como navegador predeterminado do sistema na configuración de iOS</translation>
 <translation id="1129056400232510528">As tarxetas e enderezos proceden de Jatter e da túa conta de Google (<ph name="ACCOUNT_EMAIL" />). Podes xestionalos en <ph name="BEGIN_LINK" />Configuración<ph name="END_LINK" />.</translation>
@@ -5167,6 +5168,7 @@ Detalles adicionais:
 <translation id="68531651112179465">Reinicia Jatter</translation>
 <translation id="6853210402425378588">Para establecer unha conexión segura, é necesario axustar o reloxo correctamente. Isto débese a que os certificados que utilizan os sitios web para identificarse só son válidos durante períodos de tempo específicos. Debido a que o reloxo do dispositivo non está correctamente axustado, Jatter non pode verificar estes certificados.</translation>
 <translation id="6864396700386065568">Para compartir grupos de pestanas ou unirte a eles, tes que poder iniciar sesión en Jatter</translation>
+<translation id="6877473238516951935">Ignórase esta política porque o usuario non está afiliado. Para que se aplique, a mesma organización debe xestionar o navegador e o perfil de Jatter a través da consola de administración.</translation>
 <translation id="6882668605843842568">Queres quitar o enderezo do traballo da función de autocompletar de Jatter?</translation>
 <translation id="6992398308387587571">Unha aplicación está evitando que Jatter se conecte de forma segura a este sitio</translation>
 <translation id="6998855880760840399">Autocompleta esta tarxeta para as compras que fagas en Jatter cando estea gardada para usar con Google Pay</translation>
@@ -5219,6 +5221,7 @@ Detalles adicionais:
 <translation id="8387801832323880984">Adoitas conectarte a este sitio de maneira segura, pero desta vez Jatter non puido usar unha conexión segura. É posible que un atacante estea tentando espiar ou modificar a túa conexión de rede. <ph name="LEARN_MORE" /></translation>
 <translation id="8478925545881460368">Este servidor non puido demostrar que é <ph name="DOMAIN" /> porque utiliza un certificado de seguranza no que Jatter ou a configuración do sistema para a encriptación de tráfico web non confían. Isto pode deberse a un erro de configuración ou a que un atacante interceptase a túa conexión. <ph name="BEGIN_VIEW_CERTIFICATE_LINK" />Ver o certificado<ph name="END_VIEW_CERTIFICATE_LINK" /></translation>
 <translation id="8643073368733560980">Jatter permíteche gardar as túas tarxetas na túa Conta de Google porque tes a sesión iniciada. Podes cambiar esta opción na configuración cando queiras. O nome do titular da tarxeta procede da túa conta.</translation>
+<translation id="8754455517796784179">Esta política non se pode configurar no perfil de Jatter e, polo tanto, ignorarase.</translation>
 <translation id="8821498722635066276">Para manter a seguranza, a túa organización non permite que se reutilicen contrasinais en Jatter. Os contrasinais de Jatter están encriptados para protexer a privacidade do usuario.</translation>
 <translation id="883171977615514504"><ph name="CUSTOMIZE_CHROME_FONTS_FOCUSED_FRIENDLY_MATCH_TEXT" />. Para personalizar os tamaños e os tipos de letra en Jatter, preme Tabulador e, a continuación, Introducir</translation>
 <translation id="8853431071138957430">Botón para pechar o consello de Jatter; premer Introducir para pechar</translation>

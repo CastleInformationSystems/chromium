@@ -4990,6 +4990,7 @@ Thông tin chi tiết bổ sung:
 <translation id="1014969791435986501">Đăng nhập vào Jatter để chia sẻ và tham gia nhóm thẻ, cũng như cùng nhau phát triển ý tưởng</translation>
 <translation id="1038446801886111792">Trình duyệt Jatter muốn sử dụng vân tay để tự động điền mật khẩu</translation>
 <translation id="1053994248133398169">Jatter đã lỗi thời</translation>
+<translation id="1077742571415828366">Phiên bản Jatter này đang chạy với các cờ hiệu dòng lệnh được thiết lập thủ công. Hãy lưu ý rằng cờ hiệu dòng lệnh có thể thay đổi bất cứ lúc nào và không được hỗ trợ.</translation>
 <translation id="1099483944941400651">Jatter đang cố gắng tắt Windows Hello để điền mật khẩu.</translation>
 <translation id="1123316876414802001">Đặt Jatter làm trình duyệt mặc định của hệ thống trong phần cài đặt iOS</translation>
 <translation id="1129056400232510528">Thẻ và địa chỉ từ Jatter và Tài khoản Google của bạn (<ph name="ACCOUNT_EMAIL" />). Bạn có thể quản lý thẻ và địa chỉ trong <ph name="BEGIN_LINK" />Cài đặt<ph name="END_LINK" />.</translation>
@@ -5170,6 +5171,7 @@ Thông tin chi tiết bổ sung:
 <translation id="68531651112179465">Khởi động lại Jatter</translation>
 <translation id="6853210402425378588">Để thiết lập kết nối an toàn, bạn cần đặt thời gian đúng cho đồng hồ. Nguyên nhân là do chứng chỉ mà các trang web dùng để tự nhận dạng chỉ có hiệu lực trong khoảng thời gian cụ thể. Vì đồng hồ trên thiết bị của bạn không đúng nên Jatter không thể xác minh các chứng chỉ này.</translation>
 <translation id="6864396700386065568">Để chia sẻ hoặc tham gia nhóm thẻ, bạn phải được phép đăng nhập vào Jatter</translation>
+<translation id="6877473238516951935">Chính sách này bị bỏ qua vì người dùng chưa được liên kết. Để chính sách này được áp dụng, trình duyệt và hồ sơ Jatter phải do cùng một tổ chức quản lý thông qua Bảng điều khiển dành cho quản trị viên.</translation>
 <translation id="6882668605843842568">Xoá địa chỉ nơi làm việc khỏi dữ liệu tự động điền của Jatter?</translation>
 <translation id="6992398308387587571">Một ứng dụng hiện không cho Jatter kết nối an toàn với trang web này</translation>
 <translation id="6998855880760840399">Tự động điền thông tin thẻ này cho các giao dịch mua trong Jatter khi thẻ được lưu để dùng với Google Pay</translation>
@@ -5222,6 +5224,7 @@ Thông tin chi tiết bổ sung:
 <translation id="8387801832323880984">Bạn thường kết nối an toàn với trang web này nhưng lần này Jatter không thể sử dụng kết nối bảo mật. Kẻ tấn công có thể đang tìm cách nghe trộm hoặc sửa đổi kết nối mạng của bạn. <ph name="LEARN_MORE" /></translation>
 <translation id="8478925545881460368">Máy chủ này không chứng minh được rằng đó là <ph name="DOMAIN" /> vì máy chủ này đang sử dụng một chứng chỉ bảo mật mà Jatter hoặc cấu hình hệ thống của bạn không tin cậy để mã hoá lưu lượng truy cập web. Nguyên nhân có thể là do định cấu hình sai hoặc có kẻ tấn công chặn kết nối của bạn. <ph name="BEGIN_VIEW_CERTIFICATE_LINK" />Xem chứng chỉ<ph name="END_VIEW_CERTIFICATE_LINK" /></translation>
 <translation id="8643073368733560980">Jatter đang đề xuất lưu thẻ của bạn vào Tài khoản Google vì bạn đã đăng nhập. Bạn có thể thay đổi hoạt động này trong phần cài đặt. Tên chủ thẻ được lấy từ tài khoản của bạn.</translation>
+<translation id="8754455517796784179">Bạn không thể đặt chính sách ở cấp hồ sơ trên Jatter và hệ thống sẽ bỏ qua chính sách này.</translation>
 <translation id="8821498722635066276">Nhằm duy trì tính bảo mật, tổ chức của bạn không cho phép sử dụng lại mật khẩu trong Jatter. Mật khẩu trong Jatter được mã hoá để bảo vệ quyền riêng tư của người dùng.</translation>
 <translation id="883171977615514504"><ph name="CUSTOMIZE_CHROME_FONTS_FOCUSED_FRIENDLY_MATCH_TEXT" />, Nhấn phím Tab rồi nhấn phím Enter để tùy chỉnh cỡ chữ và kiểu chữ trong Jatter</translation>
 <translation id="8853431071138957430">Nút Đóng Mẹo dùng Jatter, nhấn Enter để đóng</translation>

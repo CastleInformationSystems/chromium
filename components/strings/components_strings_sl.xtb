@@ -4988,6 +4988,7 @@ Dodatne podrobnosti:
 <translation id="1014969791435986501">Prijavite se v Jatter, če želite deliti in se pridružiti skupinam zavihkov ter skupaj razvijati zamisli</translation>
 <translation id="1038446801886111792">Brskalnik Jatter želi uporabiti prstni odtis za samodejno izpolnjevanje gesel</translation>
 <translation id="1053994248133398169">Jatter je zastarel</translation>
+<translation id="1077742571415828366">Ta primerek Chroma se izvaja z ročno nastavljenimi zastavicami ukazne vrstice. Upoštevajte, da se lahko zastavice ukazne vrstice kadar koli spremenijo in niso podprte.</translation>
 <translation id="1099483944941400651">Jatter poskuša izklopiti Windows Hello za izpolnjevanje gesel.</translation>
 <translation id="1123316876414802001">Nastavite Jatter kot privzeti brskalnik sistema v nastavitvah sistema iOS</translation>
 <translation id="1129056400232510528">Kartice in naslovi so iz Chroma in Google Računa (<ph name="ACCOUNT_EMAIL" />). Upravljate jih lahko v <ph name="BEGIN_LINK" />nastavitvah<ph name="END_LINK" />.</translation>
@@ -5157,6 +5158,7 @@ Dodatne podrobnosti:
 <translation id="68531651112179465">Znova zaženite Jatter</translation>
 <translation id="6853210402425378588">Če želite vzpostaviti varno povezavo, mora biti ura pravilno nastavljena. Potrdila, ki jih uporabljajo spletna mesta za prepoznavanje, namreč veljajo samo določen čas. Ker je ura sistema nepravilna, Jatter teh potrdil ne more preveriti.</translation>
 <translation id="6864396700386065568">Če želite deliti ali se pridružiti skupinam zavihkov, se morate biti zmožni prijaviti v Jatter</translation>
+<translation id="6877473238516951935">Ta pravilnik se prezre, ker uporabnik ni povezan. Če želite, da je uporabljen ta pravilnik, mora brskalnik Jatter in profil v Chromu prek skrbniške konzole upravljati ista organizacija.</translation>
 <translation id="6992398308387587571">Aplikacija Chromu preprečuje vzpostavitev varne povezave s tem mestom</translation>
 <translation id="6998855880760840399">Samodejno izpolnjevanje te kartice za nakupe v Jatteru, ko je shranjena za uporabo z Googlom Pay</translation>
 <translation id="7112073964714279959">Jatter bo ob naslednji uporabi ponudil, da jih shranite tukaj: <ph name="IDS_AUTOFILL_GOOGLE_WALLET_TITLE" /></translation>
@@ -5207,6 +5209,7 @@ Dodatne podrobnosti:
 <translation id="8387801832323880984">S tem spletnim mestom se običajno varno povežete, vendar Jatter varne povezave tokrat ni mogel uporabiti. Napadalec morda poskuša prisluškovati ali spremeniti vašo omrežno povezavo. <ph name="LEARN_MORE" /></translation>
 <translation id="8478925545881460368">Strežniku ni uspelo dokazati, da je <ph name="DOMAIN" />, ker uporablja varnostno potrdilo, ki mu Jatter ali konfiguracija sistema za šifriranje spletnega prometa ne zaupa. Razlog za to je lahko napačna konfiguracija ali napadalčevo prestrezanje povezave. <ph name="BEGIN_VIEW_CERTIFICATE_LINK" />Prikaži potrdilo<ph name="END_VIEW_CERTIFICATE_LINK" /></translation>
 <translation id="8643073368733560980">Jatter ponuja shranjevanje kartic v račun za Google, ker ste prijavljeni. To lahko spremenite v nastavitvah. Ime imetnika računa je iz vašega računa.</translation>
+<translation id="8754455517796784179">Tega pravilnika ni mogoče nastaviti na ravni profila v Chromu in bo prezrt.</translation>
 <translation id="8821498722635066276">Zaradi varnosti vaša organizacija ne dovoljuje vnovične uporabe gesel v Chromu. Gesla v Chromu so zaradi zaščite zasebnosti uporabnikov šifrirana.</translation>
 <translation id="883171977615514504"><ph name="CUSTOMIZE_CHROME_FONTS_FOCUSED_FRIENDLY_MATCH_TEXT" />, pritisnite tabulatorko, nato Enter, če želite prilagoditi velikost pisav in tipografije v Chromu</translation>
 <translation id="8853431071138957430">Gumb za opustitev nasveta za Jatter, pritisnite Enter, če želite opustiti</translation>

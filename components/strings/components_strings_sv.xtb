@@ -4989,6 +4989,7 @@ Mer information:
 <translation id="1014969791435986501">Logga in i Jatter för att dela och gå med i flikgrupper och samarbeta</translation>
 <translation id="1038446801886111792">Jatter-webbläsaren vill använda fingeravtryck för att autofylla lösenord</translation>
 <translation id="1053994248133398169">Den här versionen av Jatter är inaktuell</translation>
+<translation id="1077742571415828366">Den här instansen av Jatter körs med manuellt inställda kommandoradsflaggor. Observera att kommandoradsflaggor kan ändras när som helst och stöds inte.</translation>
 <translation id="1099483944941400651">Jatter försöker inaktivera Windows Hello för att fylla i lösenord.</translation>
 <translation id="1123316876414802001">Ställ in Jatter som standardwebbläsare i systeminställningarna för iOS</translation>
 <translation id="1129056400232510528">Kort och adresser har hämtats från Jatter och ditt Google-konto (<ph name="ACCOUNT_EMAIL" />). Du hanterar dessa under <ph name="BEGIN_LINK" />Inställningar<ph name="END_LINK" />.</translation>
@@ -5169,6 +5170,7 @@ Mer information:
 <translation id="68531651112179465">Starta om Jatter</translation>
 <translation id="6853210402425378588">Om du vill upprätta en säker anslutning måste klockan vara rätt inställd. Det beror på att certifikaten som webbplatserna använder för att identifiera sig endast är giltiga under vissa tidsperioder. Jatter kan inte verifiera certifikaten eftersom klockan på enheten inte stämmer.</translation>
 <translation id="6864396700386065568">Om du vill dela eller gå med i flikgrupper måste du kunna logga in i Jatter</translation>
+<translation id="6877473238516951935">Den här principen ignoreras eftersom användaren inte är kopplad. Om denna policy ska tillämpas måste webbläsaren Jatter och profilen hanteras av samma organisation via administratörskonsolen.</translation>
 <translation id="6882668605843842568">Vill du ta bort jobbadressen från Autofyll i Jatter?</translation>
 <translation id="6992398308387587571">Ett program förhindrar att Jatter ansluter till den här webbplatsen på ett säkert sätt</translation>
 <translation id="6998855880760840399">Fyll i det här kortet automatiskt vid köp i Jatter när det har sparats för användning med Google Pay</translation>
@@ -5221,6 +5223,7 @@ Mer information:
 <translation id="8387801832323880984">Du ansluter vanligtvis till den här webbplatsen på ett säkert sätt, men den här gången kunde inte Jatter använda en säker anslutning. Det kan hända att en angripare försöker avlyssna eller ändra din nätverksanslutning. <ph name="LEARN_MORE" /></translation>
 <translation id="8478925545881460368">Serverns identitet som <ph name="DOMAIN" /> gick inte att styrka eftersom den använder ett säkerhetscertifikat som inte är betrott av Jatter eller din systemkonfiguration för kryptering av webbtrafik. Det kan bero på att servern är felkonfigurerad eller att anslutningen har blivit kapad. <ph name="BEGIN_VIEW_CERTIFICATE_LINK" />Visa certifikat<ph name="END_VIEW_CERTIFICATE_LINK" />.</translation>
 <translation id="8643073368733560980">Jatter ger möjlighet att spara dina kort i ditt Google-konto eftersom du är inloggad. Du kan ändra detta i inställningarna. Kortinnehavarens namn hämtas från ditt konto.</translation>
+<translation id="8754455517796784179">Den här policyn kan inte ställas in på Jatter-profilnivå och kommer att ignoreras.</translation>
 <translation id="8821498722635066276">För att upprätthålla säkerheten tillåter inte organisationen att lösenord återanvänds i Jatter. Lösenord i Jatter är krypterade för att skydda användarnas integritet.</translation>
 <translation id="883171977615514504"><ph name="CUSTOMIZE_CHROME_FONTS_FOCUSED_FRIENDLY_MATCH_TEXT" />: tryck på Tabb och sedan på Retur om du vill anpassa fontstorlekar och typsnitt i Jatter</translation>
 <translation id="8853431071138957430">Knapp för att stänga Jatter-tips, tryck på Retur för att stänga</translation>

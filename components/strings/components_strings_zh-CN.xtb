@@ -4983,6 +4983,7 @@
 <translation id="1014969791435986501">登录 Jatter 即可分享和加入标签页分组，并与他人共同构思创意</translation>
 <translation id="1038446801886111792">Jatter 浏览器希望使用指纹来自动填充密码</translation>
 <translation id="1053994248133398169">Jatter 版本太旧</translation>
+<translation id="1077742571415828366">此 Jatter 实例在运行时使用了手动设置的命令行 flag。请注意，命令行 flag 随时可能更改，且不在官方支持范围内。</translation>
 <translation id="1099483944941400651">Jatter 正在尝试关闭 Windows Hello，以使其不再作为填充密码时的验证机制。</translation>
 <translation id="1123316876414802001">在 iOS 设置中将 Jatter 设置为系统的默认浏览器</translation>
 <translation id="1129056400232510528">信用卡选项和地址选项均来自 Jatter 和您的 Google 账号 (<ph name="ACCOUNT_EMAIL" />)。您可在<ph name="BEGIN_LINK" />设置<ph name="END_LINK" />中管理这些选项。</translation>
@@ -5163,6 +5164,7 @@
 <translation id="68531651112179465">重新启动 Jatter</translation>
 <translation id="6853210402425378588">要建立安全连接，您的时钟设置必须正确。这是因为，网站用于证明身份的证书仅在特定时间段有效。由于您设备的时钟不正确，因此 Jatter 无法验证这些证书。</translation>
 <translation id="6864396700386065568">如需分享或加入标签页分组，您必须能够登录 Jatter</translation>
+<translation id="6877473238516951935">此政策会被忽略，因为该用户是独立用户。若要应用此政策，必须由同一组织通过管理控制台管理 Jatter 浏览器和个人资料。</translation>
 <translation id="6882668605843842568">要从 Jatter 自动填充中移除工作地址吗？</translation>
 <translation id="6992398308387587571">有一款应用正在阻止 Jatter 安全地连接到此网站</translation>
 <translation id="6998855880760840399">如果将此卡保存到 Google Pay 中，那么在 Jatter 中购物时可以自动填充此卡的信息</translation>
@@ -5215,6 +5217,7 @@
 <translation id="8387801832323880984">您通常可以安全地连接到此网站，但目前 Jatter 无法使用安全连接。攻击者可能会试图窃听或篡改您的网络连接。<ph name="LEARN_MORE" /></translation>
 <translation id="8478925545881460368">此服务器无法证明其所在网域是 <ph name="DOMAIN" />，因为它使用的安全证书不受 Jatter 或您系统的网站流量加密配置所信任。出现此问题的原因可能是配置有误，或是有攻击者拦截您的连接。<ph name="BEGIN_VIEW_CERTIFICATE_LINK" />查看证书<ph name="END_VIEW_CERTIFICATE_LINK" /></translation>
 <translation id="8643073368733560980">Jatter 正在询问是否要将卡保存到您的 Google 账号中，因为您已登录。您可在“设置”中更改此行为。持卡人姓名来自您的账号。</translation>
+<translation id="8754455517796784179">此政策无法在 Jatter 个人资料级别设置，因而会被忽略。</translation>
 <translation id="8821498722635066276">为确保安全，您的组织不允许在 Jatter 中重复使用密码。Jatter 中的密码会加密，以保护用户隐私。</translation>
 <translation id="883171977615514504"><ph name="CUSTOMIZE_CHROME_FONTS_FOCUSED_FRIENDLY_MATCH_TEXT" />，依次按 Tab 键和 Enter 键即可自定义 Jatter 中的字号和字型</translation>
 <translation id="8853431071138957430">关闭 Jatter 提示按钮，按 Enter 键即可关闭提示</translation>

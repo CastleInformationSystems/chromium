@@ -4983,6 +4983,7 @@ Sonra ödəmə seçimlərini gizlətmək üçün <ph name="BEGIN_LINK" />ödəni
 <translation id="1014969791435986501">Tab qruplarını paylaşmaq və onlara qoşulmaq, ideyalarla bağlı birlikdə işləmək üçün Jatter-a daxil olun</translation>
 <translation id="1038446801886111792">Jatter brauzeri parolları avtomatik doldurmaq üçün barmaq izindən istifadə etmək istəyir</translation>
 <translation id="1053994248133398169">Jatter'un vaxtı keçib</translation>
+<translation id="1077742571415828366">Jatter-un bu nüsxəsi manual olaraq təyin edilmiş əmr sətri parametrləri ilə işləyir. Nəzərə alın ki, əmr sətri parametrləri istənilən vaxt dəyişə bilər və dəstəklənmir.</translation>
 <translation id="1099483944941400651">Jatter parolları doldurmaq üçün Windows Hello'nu deaktiv etməyə çalışır.</translation>
 <translation id="1123316876414802001">iOS ayarlarında Jatter'u sistemin defolt brauzeri kimi ayarlayın</translation>
 <translation id="1129056400232510528">Kart və ünvanlar Jatter və Google Hesabındandır (<ph name="ACCOUNT_EMAIL" />). Onları <ph name="BEGIN_LINK" />Ayarlar<ph name="END_LINK" /> bölməsindən idarə edə bilərsiniz.</translation>
@@ -5163,6 +5164,7 @@ Sonra ödəmə seçimlərini gizlətmək üçün <ph name="BEGIN_LINK" />ödəni
 <translation id="68531651112179465">Jatter'u yenidən başladın</translation>
 <translation id="6853210402425378588">Güvənli bağlantı yaratmaq üçün saatınız düzgün ayarlanmalıdır. Çünki saytların işlətdikləri sertifikatlar zamana bağlıdır. Saatınız düzgün işləmədiyi halda Jatter bu sertifikatları doğrulaya bilmir.</translation>
 <translation id="6864396700386065568">Tab qruplarını paylaşmaq və ya onlara qoşulmaq üçün Jatter-a daxil ola bilməlisiniz</translation>
+<translation id="6877473238516951935">İstifadəçinin təşkilatla əlaqəsi olmadığı üçün bu siyasət nəzərə alınmır. Bu siyasətin tətbiq edilməsi üçün Jatter brauzeri və profili eyni təşkilat tərəfindən Admin konsolu vasitəsilə idarə olunmalıdır.</translation>
 <translation id="6882668605843842568">İş ünvanı Jatter avto-doldurmadan silinsin?</translation>
 <translation id="6992398308387587571">Tətbiq Jatter'un bu sayta təhlükəsiz şəkildə qoşulmasını dayandırır</translation>
 <translation id="6998855880760840399">Google Pay ilə istifadə üçün yadda saxlanıldıqda Jatter-da edilən satınalmalar üçün bu kartı avtomatik doldurun</translation>
@@ -5215,6 +5217,7 @@ Sonra ödəmə seçimlərini gizlətmək üçün <ph name="BEGIN_LINK" />ödəni
 <translation id="8387801832323880984">Adətən bu sayta təhlükəsiz qoşulursunuz, lakin Jatter bu dəfə güvənli bağlantıdan istifadə edə bilmədi. Hücumçu şəbəkə bağlantısını izləməyə və ya dəyişdirməyə cəhd edə bilər. <ph name="LEARN_MORE" /></translation>
 <translation id="8478925545881460368">Bu server onun <ph name="DOMAIN" /> domeni olduğunu sübut edə bilmədi, çünki o, Jatter və ya veb-trafikin şifrələnməsi üçün sistem konfiqurasiyanız tərəfindən etibar edilməyən təhlükəsizlik sertifikatından istifadə edir. Buna yanlış konfiqurasiya və ya hücumçu tərəfindən bağlantının ələ keçirilməsi səbəb ola bilər. <ph name="BEGIN_VIEW_CERTIFICATE_LINK" />Sertifikata baxın<ph name="END_VIEW_CERTIFICATE_LINK" /></translation>
 <translation id="8643073368733560980">Daxil olduğunuza görə Jatter kartları Google Hesabında yadda saxlamağı təklif edir. Bunu ayarlarda dəyişə bilərsiniz. Kart sahibinin adı hesabınızdan götürülüb.</translation>
+<translation id="8754455517796784179">Bu siyasət Jatter profil səviyyəsində ayarlana bilməz və nəzərə alınmayacaq.</translation>
 <translation id="8821498722635066276">Təhlükəsizliyi qorumaq üçün təşkilatınız parolların Jatter-da təkrar istifadəsinə icazə vermir. Jatter-dakı parollar istifadəçi məxfiliyini qorumaq üçün şifrələnir.</translation>
 <translation id="883171977615514504"><ph name="CUSTOMIZE_CHROME_FONTS_FOCUSED_FRIENDLY_MATCH_TEXT" />, Tab düyməsi, sonra Enter düyməsinə basaraq Jatter'da şrift ölçülərini və şriftləri fərdiləşdirin</translation>
 <translation id="8853431071138957430">Jatter tövsiyəsini rədd etmək üçün düymə, rədd etmək üçün Enter üzərinə basın</translation>

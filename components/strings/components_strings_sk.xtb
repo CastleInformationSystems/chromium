@@ -4983,6 +4983,7 @@ Ak chcete skryť možnosti zaplatenia neskôr, prejdite do sekcie <ph name="BEGI
 <translation id="1014969791435986501">Prihláste sa do Chromu, aby ste mohli zdieľať skupiny kariet, pripájať sa k nim a spolupracovať na nápadoch</translation>
 <translation id="1038446801886111792">Prehliadač Jatter chce pomocou odtlačku prsta automaticky dopĺňať heslá</translation>
 <translation id="1053994248133398169">Prehliadač Jatter je zastaraný</translation>
+<translation id="1077742571415828366">Táto inštancia Chromu je spustená s manuálne nastavenými parametrami spustenia. Upozorňujeme, že parametre spustenia sa môžu kedykoľvek zmeniť a nie sú podporované.</translation>
 <translation id="1099483944941400651">Jatter sa pokúša vypnúť Windows Hello na vypĺňanie hesiel.</translation>
 <translation id="1123316876414802001">Nastaviť Jatter ako predvolený prehliadač systému v nastaveniach iOS</translation>
 <translation id="1129056400232510528">Karty a adresy pochádzajú z Chromu a účtu Google (<ph name="ACCOUNT_EMAIL" />). Môžete ich spravovať v <ph name="BEGIN_LINK" />Nastaveniach<ph name="END_LINK" />.</translation>
@@ -5158,6 +5159,7 @@ Ak chcete skryť možnosti zaplatenia neskôr, prejdite do sekcie <ph name="BEGI
 <translation id="68531651112179465">Reštartujte Jatter</translation>
 <translation id="6853210402425378588">Ak chcete nadviazať zabezpečené pripojenie, vaše hodiny musia byť nastavené správne. Je to preto, že certifikáty, ktoré webové stránky používajú na vlastnú identifikáciu, sú platné iba určitý čas. Keďže nie sú hodiny vášho zariadenia nastavené správne, Jatter nemôže tieto certifikáty overiť.</translation>
 <translation id="6864396700386065568">Ak chcete zdieľať skupiny kariet alebo sa k nejakej z nich pripojiť, musíte mať možnosť prihlásiť sa do Chromu</translation>
+<translation id="6877473238516951935">Toto pravidlo je ignorované, pretože používateľ nie je pridružený. Ak chcete, aby bolo toto pravidlo použité, prehliadač Jatter a profil musí spravovať v správcovskej konzole rovnaká organizácia.</translation>
 <translation id="6882668605843842568">Chcete odstrániť adresu práce z automatického dopĺňania v Jatter?</translation>
 <translation id="6992398308387587571">Bezpečnému pripojeniu Chromu k tomuto webu bráni aplikácia</translation>
 <translation id="6998855880760840399">Keď si túto kartu uložíte na používanie so službou Google Pay, budú sa pri nákupoch v prehliadači Jatter automaticky dopĺňať jej údaje</translation>
@@ -5209,6 +5211,7 @@ Ak chcete skryť možnosti zaplatenia neskôr, prejdite do sekcie <ph name="BEGI
 <translation id="8387801832323880984">K tomuto webu sa zvyčajne pripájate bezpečne, ale Jatter tentoraz nemohol použiť zabezpečené pripojenie. Útočník sa môže pokúsiť odpočúvať alebo upraviť vaše pripojenie k sieti. <ph name="LEARN_MORE" /></translation>
 <translation id="8478925545881460368">Tento server nedokázal potvrdiť, či ide o doménu <ph name="DOMAIN" />, pretože používa bezpečnostný certifikát, ktorý nie je pre Jatter alebo vašu systémovú konfiguráciu šifrovania internetovej návštevnosti dôveryhodný. Môže to byť spôsobené nesprávnou konfiguráciou alebo napadnutím vášho pripojenia útočníkom. <ph name="BEGIN_VIEW_CERTIFICATE_LINK" />Zobraziť certifikát<ph name="END_VIEW_CERTIFICATE_LINK" /></translation>
 <translation id="8643073368733560980">Jatter poskytuje možnosť uložiť karty v účte Google, pretože ste sa prihlásili. Toto správanie môžete zmeniť v nastaveniach. Toto meno majiteľa karty pochádza z vášho účtu.</translation>
+<translation id="8754455517796784179">Tieto pravidlá nie je možné nastaviť na úrovni profilu Chromu a budú ignorované.</translation>
 <translation id="8821498722635066276">Vaša organizácia neumožňuje opätovné používanie hesiel v Jatter, aby sa zachovala bezpečnosť. Heslá v Jatter sú šifrované, aby sa chránilo súkromie používateľov.</translation>
 <translation id="883171977615514504"><ph name="CUSTOMIZE_CHROME_FONTS_FOCUSED_FRIENDLY_MATCH_TEXT" />, po stlačení klávesov Tab a Enter môžete prispôsobiť veľkosť a typ písma v Jatter</translation>
 <translation id="8853431071138957430">Tlačidlo Zavrieť tip pre Jatter, zavriete stlačením klávesa Enter</translation>

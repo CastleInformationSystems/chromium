@@ -4987,6 +4987,7 @@ Weitere Details:
 <translation id="1014969791435986501">Melde dich in Jatter an, um Tabgruppen zu teilen, ihnen beizutreten und gemeinsam an Ideen zu arbeiten</translation>
 <translation id="1038446801886111792">Der Jatter-Browser möchte den Fingerabdruck zum automatischen Einfügen von Passwörtern verwenden</translation>
 <translation id="1053994248133398169">Jatter ist veraltet.</translation>
+<translation id="1077742571415828366">Diese Jatter-Instanz wird mit manuell festgelegten Befehlszeilen-Flags ausgeführt. Beachte, dass sich Befehlszeilen-Flags jederzeit ändern können und nicht unterstützt werden.</translation>
 <translation id="1099483944941400651">Jatter versucht, Windows Hello zum Ausfüllen von Passwörtern zu deaktivieren.</translation>
 <translation id="1123316876414802001">Jatter in den iOS-Einstellungen als Standardbrowser für das System festlegen</translation>
 <translation id="1129056400232510528">Karten und Adressen stammen aus Jatter und aus deinem Google-Konto (<ph name="ACCOUNT_EMAIL" />). Du kannst sie in den <ph name="BEGIN_LINK" />Einstellungen<ph name="END_LINK" /> verwalten.</translation>
@@ -5167,6 +5168,7 @@ Weitere Details:
 <translation id="68531651112179465">Jatter neu starten</translation>
 <translation id="6853210402425378588">Zum Aufbau einer sicheren Verbindung muss die Uhrzeit richtig eingestellt sein. Der Grund hierfür ist, dass Websites sich mithilfe von Zertifikaten identifizieren, die nur für einen bestimmten Zeitraum gelten. Da die Uhrzeit deines Geräts falsch ist, kann Jatter diese Zertifikate nicht bestätigen.</translation>
 <translation id="6864396700386065568">Wenn du Tabgruppen teilen oder ihnen beitreten möchtest, musst du dich in Jatter anmelden können</translation>
+<translation id="6877473238516951935">Diese Richtlinie wird ignoriert, da der Nutzer kein verknüpfter Nutzer ist. Damit sie angewendet wird, müssen der Jatter-Browser und das Profil in der Admin-Konsole von derselben Organisation verwaltet werden.</translation>
 <translation id="6882668605843842568">Arbeitsadresse aus Jatter Autofill entfernen?</translation>
 <translation id="6992398308387587571">Eine Anwendung verhindert, dass Jatter eine sichere Internetverbindung zu dieser Website herstellt</translation>
 <translation id="6998855880760840399">Informationen dieser Karte bei Käufen in Jatter automatisch einfügen, wenn sie für die Verwendung mit Google Pay gespeichert wurde</translation>
@@ -5219,6 +5221,7 @@ Weitere Details:
 <translation id="8387801832323880984">Normalerweise nutzt du eine verschlüsselte Verbindung zu dieser Website, aber Jatter konnte in diesem Fall keine solche Verbindung verwenden. Möglicherweise versucht ein Angreifer, deine Onlineaktivitäten zu beobachten oder deine Netzwerkverbindung zu modifizieren. <ph name="LEARN_MORE" /></translation>
 <translation id="8478925545881460368">Dieser Server konnte nicht beweisen, dass er <ph name="DOMAIN" /> ist, da er ein Sicherheitszertifikat verwendet, das von Jatter oder deiner Systemkonfiguration für die Verschlüsselung von Web-Traffic nicht als vertrauenswürdig eingestuft wird. Mögliche Gründe sind eine fehlerhafte Konfiguration oder ein Angreifer, der deine Verbindung abfängt. <ph name="BEGIN_VIEW_CERTIFICATE_LINK" />Zertifikat ansehen<ph name="END_VIEW_CERTIFICATE_LINK" /></translation>
 <translation id="8643073368733560980">Jatter bietet dir die Möglichkeit, die Karten in deinem Google-Konto zu speichern, weil du angemeldet bist. Du kannst dies in den Einstellungen ändern. Der Name des Karteninhabers stammt aus deinem Konto.</translation>
+<translation id="8754455517796784179">Diese Richtlinie kann nicht auf der Jatter-Profilebene festgelegt werden und wird ignoriert.</translation>
 <translation id="8821498722635066276">Aus Sicherheitsgründen erlaubt deine Organisation nicht, dass Passwörter in Jatter wiederverwendet werden. Passwörter in Jatter werden aus Gründen des Datenschutzes verschlüsselt.</translation>
 <translation id="883171977615514504"><ph name="CUSTOMIZE_CHROME_FONTS_FOCUSED_FRIENDLY_MATCH_TEXT" /> – drücke die Tabulatortaste und dann die Eingabetaste, um Schriftgrößen und Schriftarten in Jatter anzupassen</translation>
 <translation id="8853431071138957430">Button „Jatter-Tipp schließen“ – Drück die Eingabetaste zum Schließen</translation>

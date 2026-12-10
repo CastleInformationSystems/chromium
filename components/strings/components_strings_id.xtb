@@ -4984,6 +4984,7 @@ Untuk menyembunyikan opsi bayar nanti, buka <ph name="BEGIN_LINK" />setelan pemb
 <translation id="1014969791435986501">Login ke Jatter untuk berbagi dan bergabung ke grup tab, serta berkolaborasi dalam mencurahkan ide</translation>
 <translation id="1038446801886111792">Browser Jatter ingin menggunakan sidik jari untuk mengisi otomatis sandi</translation>
 <translation id="1053994248133398169">Jatter terlalu lawas</translation>
+<translation id="1077742571415828366">Instance Jatter ini sedang berjalan dengan tanda command line yang disetel secara manual. Perhatikan bahwa tanda command line dapat berubah sewaktu-waktu dan tidak didukung.</translation>
 <translation id="1099483944941400651">Jatter mencoba menonaktifkan Windows Hello untuk mengisi sandi.</translation>
 <translation id="1123316876414802001">Setel Jatter sebagai browser default sistem di setelan iOS</translation>
 <translation id="1129056400232510528">Kartu dan alamat berasal dari Jatter dan Akun Google (<ph name="ACCOUNT_EMAIL" />). Anda dapat mengelolanya di <ph name="BEGIN_LINK" />Setelan<ph name="END_LINK" />.</translation>
@@ -5164,6 +5165,7 @@ Untuk menyembunyikan opsi bayar nanti, buka <ph name="BEGIN_LINK" />setelan pemb
 <translation id="68531651112179465">Buka Ulang Jatter</translation>
 <translation id="6853210402425378588">Untuk membuat sambungan aman, jam perlu disetel dengan benar. Hal ini karena sertifikat yang digunakan situs web untuk mengidentifikasi situs web tersebut hanya valid untuk jangka waktu tertentu. Karena jam perangkat tidak benar, Jatter tidak dapat memverifikasi sertifikat ini.</translation>
 <translation id="6864396700386065568">Untuk berbagi atau bergabung ke grup tab, Anda harus dapat login ke Jatter</translation>
+<translation id="6877473238516951935">Kebijakan ini diabaikan karena pengguna tidak berafiliasi. Agar kebijakan ini diterapkan, browser dan profil Jatter harus dikelola melalui konsol Admin oleh organisasi yang sama.</translation>
 <translation id="6882668605843842568">Hapus alamat kantor dari isi otomatis Jatter?</translation>
 <translation id="6992398308387587571">Aplikasi membuat Jatter tidak terhubung dengan aman ke situs ini</translation>
 <translation id="6998855880760840399">Isi otomatis kartu ini untuk pembelian yang dilakukan di Jatter jika kartu tersebut disimpan untuk digunakan dengan Google Pay</translation>
@@ -5216,6 +5218,7 @@ Untuk menyembunyikan opsi bayar nanti, buka <ph name="BEGIN_LINK" />setelan pemb
 <translation id="8387801832323880984">Anda biasanya terhubung ke situs ini dengan aman, tetapi Jatter tidak dapat menggunakan koneksi yang aman untuk saat ini. Penyerang mungkin mencoba menyadap atau mengubah koneksi jaringan Anda. <ph name="LEARN_MORE" /></translation>
 <translation id="8478925545881460368">Server ini tidak dapat membuktikan bahwa ini adalah <ph name="DOMAIN" /> karena menggunakan sertifikat keamanan yang tidak dipercaya oleh Jatter atau konfigurasi sistem Anda untuk enkripsi traffic web. Hal ini mungkin disebabkan oleh kesalahan konfigurasi, atau ada penyerang yang menyadap koneksi Anda. <ph name="BEGIN_VIEW_CERTIFICATE_LINK" />Lihat Sertifikat<ph name="END_VIEW_CERTIFICATE_LINK" /></translation>
 <translation id="8643073368733560980">Jatter menawarkan untuk menyimpan informasi kartu ke Akun Google Anda karena Anda sedang login. Anda dapat mengubah perilaku ini di setelan. Nama pemegang kartu berasal dari akun Anda.</translation>
+<translation id="8754455517796784179">Kebijakan ini tidak dapat disetel di tingkat profil Jatter dan akan diabaikan.</translation>
 <translation id="8821498722635066276">Untuk menjaga keamanan, organisasi Anda tidak mengizinkan sandi digunakan kembali di Jatter. Sandi di Jatter dienkripsi untuk melindungi privasi pengguna.</translation>
 <translation id="883171977615514504"><ph name="CUSTOMIZE_CHROME_FONTS_FOCUSED_FRIENDLY_MATCH_TEXT" />, Tekan tab lalu Enter untuk menyesuaikan ukuran font dan rupa huruf di Jatter</translation>
 <translation id="8853431071138957430">Tombol Tutup Tips Jatter, tekan Enter untuk menutup</translation>

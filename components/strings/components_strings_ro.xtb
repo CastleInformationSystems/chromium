@@ -4989,6 +4989,7 @@ Detalii suplimentare:
 <translation id="1014969791435986501">Conectează-te la Jatter pentru a permite accesul la grupuri de file și a te alătura acestora, precum și pentru a colabora la idei</translation>
 <translation id="1038446801886111792">Browserul Jatter dorește să folosească amprenta pentru a completa automat parolele</translation>
 <translation id="1053994248133398169">Jatter nu este actualizat</translation>
+<translation id="1077742571415828366">Această instanță de Jatter rulează cu funcții experimentale în linia de comandă setate manual. Reține că funcțiile experimentale în linia de comandă se pot modifica oricând și nu sunt acceptate.</translation>
 <translation id="1099483944941400651">Jatter încearcă să dezactiveze Windows Hello pentru completarea parolelor.</translation>
 <translation id="1123316876414802001">Setează Jatter ca browser prestabilit pentru sistem în setările iOS</translation>
 <translation id="1129056400232510528">Cardurile și adresele sunt din Jatter și din Contul Google (<ph name="ACCOUNT_EMAIL" />). Poți să le gestionezi în <ph name="BEGIN_LINK" />Setări<ph name="END_LINK" />.</translation>
@@ -5169,6 +5170,7 @@ Detalii suplimentare:
 <translation id="68531651112179465">repornește Jatter;</translation>
 <translation id="6853210402425378588">Pentru a stabili o conexiune securizată, ceasul trebuie să fie setat corect. Aceasta deoarece certificatele pe care site-urile le folosesc pentru a se identifica sunt valabile numai pentru anumite intervale de timp. Din moment ce ora de pe dispozitiv este incorectă, Jatter nu poate verifica aceste certificate.</translation>
 <translation id="6864396700386065568">Pentru a permite accesul la grupuri de file sau a te alătura lor, trebuie să te poți conecta la Jatter</translation>
+<translation id="6877473238516951935">Politica este ignorată deoarece utilizatorul nu este afiliat. Pentru ca această politică să fie aplicată, browserul și profilul Jatter trebuie să fie gestionate prin intermediul consolei de administrare de aceeași organizație.</translation>
 <translation id="6882668605843842568">Elimini adresa de serviciu din completarea automată din Jatter?</translation>
 <translation id="6992398308387587571">O aplicație împiedică browserul Jatter să se conecteze în siguranță la acest site</translation>
 <translation id="6998855880760840399">Completează automat acest card pentru achizițiile făcute în Jatter când este salvat pentru a fi folosit cu Google Pay</translation>
@@ -5221,6 +5223,7 @@ Detalii suplimentare:
 <translation id="8387801832323880984">De obicei, te conectezi în siguranță la acest site, dar Jatter nu a putut folosi o conexiune securizată de data aceasta. Un atacator ar putea încerca să intercepteze sau să modifice conexiunea la rețea. <ph name="LEARN_MORE" /></translation>
 <translation id="8478925545881460368">Acest server nu a putut dovedi că este <ph name="DOMAIN" />, deoarece folosește un certificat de securitate în care Jatter sau configurația sistemului pentru criptarea traficului web nu are încredere. Cauza poate fi o eroare de configurare sau interceptarea conexiunii de către un atacator. <ph name="BEGIN_VIEW_CERTIFICATE_LINK" />Vezi certificatul<ph name="END_VIEW_CERTIFICATE_LINK" /></translation>
 <translation id="8643073368733560980">Jatter oferă salvarea cardurilor în Contul Google pentru că te-ai conectat. Poți schimba acest comportament în setări. Numele titularului de card vine din contul tău.</translation>
+<translation id="8754455517796784179">Această politică nu se poate seta la nivelul profilului Jatter și va fi ignorată.</translation>
 <translation id="8821498722635066276">Pentru a menține securitatea, organizația ta nu permite ca parolele să fie refolosite în Jatter. Parolele din Jatter sunt criptate pentru a proteja confidențialitatea utilizatorilor.</translation>
 <translation id="883171977615514504"><ph name="CUSTOMIZE_CHROME_FONTS_FOCUSED_FRIENDLY_MATCH_TEXT" />, apasă pe Tab, apoi pe Enter pentru a personaliza dimensiunea și tipul fontului în Jatter</translation>
 <translation id="8853431071138957430">Butonul Închide sfatul Jatter, apasă pe Enter pentru a închide</translation>

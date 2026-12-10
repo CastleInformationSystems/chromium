@@ -4982,6 +4982,7 @@ Další podrobnosti:
 <translation id="1014969791435986501">Přihlaste se do Chromu, abyste mohli sdílet skupiny karet, připojovat se k nim a spolupracovat na různých nápadech</translation>
 <translation id="1038446801886111792">Prohlížeč Jatter by chtěl k automatickému vyplňování hesel používat otisk prstu</translation>
 <translation id="1053994248133398169">Jatter je zastaralý</translation>
+<translation id="1077742571415828366">Tato instance Chromu běží s ručně nastavenými příznaky příkazového řádku. Upozorňujeme, že příznaky příkazového řádku se mohou kdykoli změnit a neposkytujeme k nim podporu.</translation>
 <translation id="1099483944941400651">Jatter se pokouší zapnout Windows Hello pro vyplňování hesel.</translation>
 <translation id="1123316876414802001">V nastavení iOS nastavte Jatter jako výchozí prohlížeč</translation>
 <translation id="1129056400232510528">Karty a adresy pocházejí z Chromu a z vašeho účtu Google (<ph name="ACCOUNT_EMAIL" />). Můžete je spravovat v <ph name="BEGIN_LINK" />Nastavení<ph name="END_LINK" />.</translation>
@@ -5150,6 +5151,7 @@ Další podrobnosti:
 <translation id="68531651112179465">Restartujte Jatter</translation>
 <translation id="6853210402425378588">Aby bylo možné navázat zabezpečené spojení, hodiny musejí být nastaveny správně. Důvodem je, že certifikáty, pomocí kterých se weby identifikují, platí pouze pro pevně daná období. Jelikož hodiny v zařízení nejsou nastaveny správně, prohlížeč Jatter tyto certifikáty nemůže ověřit.</translation>
 <translation id="6864396700386065568">Pokud chcete sdílet skupiny karet nebo se k nim připojit, musíte mít možnost přihlásit se do Chromu</translation>
+<translation id="6877473238516951935">Tato zásada se ignoruje, protože uživatel není přidružený. Aby se tato zásada uplatnila, musí prohlížeč Jatter a profil prostřednictvím administrátorské konzole spravovat stejná organizace.</translation>
 <translation id="6992398308387587571">Nějaká aplikace Chromu brání v bezpečném připojení k tomuto webu.</translation>
 <translation id="6998855880760840399">Při nákupech v Chromiu automaticky vyplňovat tuhle kartu, když je uložená k použití s Google Pay</translation>
 <translation id="7112073964714279959">Při příštím použití vám Jatter nabídne uložení do služby <ph name="IDS_AUTOFILL_GOOGLE_WALLET_TITLE" />.</translation>
@@ -5200,6 +5202,7 @@ Další podrobnosti:
 <translation id="8387801832323880984">K tomuto webu se obvykle připojujete zabezpečeně, ale tentokrát Jatter zabezpečené připojení použít nemohl. Je možné, že se nějaký útočník pokouší sledovat nebo upravovat vaše připojení k síti. <ph name="LEARN_MORE" /></translation>
 <translation id="8478925545881460368">Tento server nemohl prokázat, že patří do domény <ph name="DOMAIN" />, protože používá bezpečnostní certifikát, kterému Jatter ani konfigurace vašeho systému pro šifrování webového provozu nedůvěřují. Může to být způsobeno nesprávnou konfigurací nebo tím, že vaše připojení zachytává útočník. <ph name="BEGIN_VIEW_CERTIFICATE_LINK" />Zobrazit certifikát<ph name="END_VIEW_CERTIFICATE_LINK" /></translation>
 <translation id="8643073368733560980">Jatter vám nabízí uložení karet do účtu Google, protože jste přihlášeni. Toto chování můžete změnit v Nastavení. Jméno držitele karty pochází z vašeho účtu.</translation>
+<translation id="8754455517796784179">Tuto zásadu nelze nastavit na úrovni profilu Jatter, bude proto ignorována.</translation>
 <translation id="8821498722635066276">Vaše organizace kvůli zajištění bezpečnosti nepovoluje používat v Chromu hesla opakovaně. Hesla se v prohlížeči Jatter kvůli ochraně soukromí uživatelů šifrují.</translation>
 <translation id="883171977615514504"><ph name="CUSTOMIZE_CHROME_FONTS_FOCUSED_FRIENDLY_MATCH_TEXT" />, stisknutím tabulátoru a poté klávesy Enter si v Chromu můžete přizpůsobit velikosti a typy písem</translation>
 <translation id="8853431071138957430">Tlačítko k zavření tipu pro Jatter, zavřete ho stisknutím klávesy Enter</translation>

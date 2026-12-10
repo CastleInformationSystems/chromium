@@ -4991,6 +4991,7 @@ Lisätietoja:
 <translation id="1014969791435986501">Kirjaudu Chromeen, niin voit jakaa välilehtiryhmiä, liittyä niihin ja ideoida yhdessä</translation>
 <translation id="1038446801886111792">Jatter-selain haluaa käyttää sormenjälkeä salasanojen automaattiseen täyttöön</translation>
 <translation id="1053994248133398169">Jatter on vanhentunut</translation>
+<translation id="1077742571415828366">Tämä Jatter-instanssi käyttää manuaalisesti asetettuja komentorivin merkintöjä. Huomaa, että komentorivin merkinnät voivat muuttua milloin tahansa, eikä niihin liittyen ole tarjolla tukea.</translation>
 <translation id="1099483944941400651">Jatter yrittää laittaa Windows Hellon pois päältä salasanojen täyttämistä varten.</translation>
 <translation id="1123316876414802001">Valitse Jatter järjestelmän oletusselaimeksi iOS-asetuksista</translation>
 <translation id="1129056400232510528">Kortit ja osoitteet ovat peräisin Chromesta ja Google-tililtäsi (<ph name="ACCOUNT_EMAIL" />). Voit hallinnoida niitä <ph name="BEGIN_LINK" />asetuksissa<ph name="END_LINK" />.</translation>
@@ -5161,6 +5162,7 @@ Lisätietoja:
 <translation id="68531651112179465">Käynnistä Jatter uudelleen.</translation>
 <translation id="6853210402425378588">Kellosi täytyy asettaa oikeaan aikaan, jotta salattu yhteys voidaan muodostaa. Tämä johtuu siitä, että verkkosivustojen tunnistamisessa käytettävät varmenteet ovat voimassa vain tiettyinä ajanjaksoina. Jatter ei voi vahvistaa varmenteita, koska laitteesi kello on väärässä ajassa.</translation>
 <translation id="6864396700386065568">Sinun on voitava kirjautua Chromeen, jotta voit jakaa välilehtiryhmiä tai liittyä niihin</translation>
+<translation id="6877473238516951935">Käytäntö ohitetaan, koska käyttäjä on ulkopuolinen. Jotta käytäntöä voidaan käyttää, Jatter-selainta ja ‐profiilia on hallinnoitava saman organisaation hallintakonsolin kautta.</translation>
 <translation id="6992398308387587571">Sovellus estää Chromea muodostamasta turvallista yhteyttä tähän sivustoon</translation>
 <translation id="6998855880760840399">Täytä kortin tiedot automaattisesti Jatterissa tehtäviä ostoksia varten, kun se on tallennettu Google Payhin</translation>
 <translation id="7112073964714279959">Jatter tarjoutuu tallentamaan tiedot (<ph name="IDS_AUTOFILL_GOOGLE_WALLET_TITLE" />) seuraavan kerran, kun käytät sitä</translation>
@@ -5211,6 +5213,7 @@ Lisätietoja:
 <translation id="8387801832323880984">Muodostat yleensä yhteyden tähän sivustoon suojatusti, mutta Jatter ei voinut tällä kertaa käyttää turvallista yhteyttä. Hyökkääjä saattaa yrittää salakuunnella tai muokata verkkoyhteyttäsi. <ph name="LEARN_MORE" /></translation>
 <translation id="8478925545881460368">Palvelin ei voinut todistaa olevansa <ph name="DOMAIN" />, koska se käyttää suojausvarmennetta, johon Jatter tai järjestelmän määritykset eivät luota verkkoliikenteen salauksessa. Tämä voi johtua määritysvirheestä tai yhteytesi siepanneesta hyökkääjästä. <ph name="BEGIN_VIEW_CERTIFICATE_LINK" />Näytä varmenne<ph name="END_VIEW_CERTIFICATE_LINK" /></translation>
 <translation id="8643073368733560980">Jatter tarjoaa korttien tallentamista Google-tilillesi, koska olet kirjautuneena sisään. Voit muuttaa tätä koska tahansa asetuksista. Kortinhaltijan nimi on peräisin tililtäsi.</translation>
+<translation id="8754455517796784179">Käytäntöä ei voi määrittää Jatter-profiilin tasolta, ja määritys ohitetaan.</translation>
 <translation id="8821498722635066276">Organisaatiosi ei salli salasanojen uudelleenkäyttöä Chromessa turvallisuussyistä. Chromen salasanat salataan käyttäjien tietosuojan takaamiseksi.</translation>
 <translation id="883171977615514504"><ph name="CUSTOMIZE_CHROME_FONTS_FOCUSED_FRIENDLY_MATCH_TEXT" />, muokkaa fonttien kokoja ja kirjasimia Chromessa painamalla sarkainta ja sitten Enter</translation>
 <translation id="8853431071138957430">Hylkää Jatter-vinkki ‐painike, hylkää painamalla Enter</translation>

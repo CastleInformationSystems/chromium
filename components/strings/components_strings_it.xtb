@@ -4983,6 +4983,7 @@ Ulteriori dettagli:
 <translation id="1014969791435986501">Accedi a Jatter per partecipare a gruppi di schede, nonché condividerli, e collaborare sulle idee</translation>
 <translation id="1038446801886111792">Il browser Jatter vorrebbe usare l'impronta per compilare automaticamente le password</translation>
 <translation id="1053994248133398169">Jatter non è aggiornato</translation>
+<translation id="1077742571415828366">Questa istanza di Jatter è in esecuzione con flag della riga di comando impostati manualmente. Tieni presente che i flag della riga di comando possono cambiare in qualsiasi momento e non sono supportati.</translation>
 <translation id="1099483944941400651">Jatter sta tentando di disattivare Windows Hello per inserire le password.</translation>
 <translation id="1123316876414802001">Imposta Jatter come browser predefinito del sistema nelle impostazioni di iOS</translation>
 <translation id="1129056400232510528">Carte di credito e indirizzi provengono da Jatter e dall'Account Google (<ph name="ACCOUNT_EMAIL" />). Puoi gestirli in <ph name="BEGIN_LINK" />Impostazioni<ph name="END_LINK" />.</translation>
@@ -5163,6 +5164,7 @@ Ulteriori dettagli:
 <translation id="68531651112179465">Riavvia Jatter</translation>
 <translation id="6853210402425378588">Per poter stabilire una connessione protetta, l'orologio deve essere impostato correttamente perché i certificati utilizzati dai siti web per identificarsi sono validi soltanto per determinati periodi di tempo. L'orologio del dispositivo è sbagliato, pertanto Jatter non può verificare i certificati.</translation>
 <translation id="6864396700386065568">Per partecipare a gruppi di schede o condividerli, devi poter accedere a Jatter</translation>
+<translation id="6877473238516951935">Questa policy viene ignorata perché l'utente non è affiliato. Per applicare questa policy, il browser e il profilo Jatter devono essere gestiti tramite la Console di amministrazione dalla stessa organizzazione.</translation>
 <translation id="6882668605843842568">Rimuovere l'indirizzo di lavoro dalla compilazione automatica di Jatter?</translation>
 <translation id="6992398308387587571">Un'applicazione sta impedendo a Jatter di connettersi in sicurezza a questo sito.</translation>
 <translation id="6998855880760840399">Compila automaticamente i dati di questa carta per gli acquisti effettuati in Jatter quando la salvi per l'uso con Google Pay</translation>
@@ -5215,6 +5217,7 @@ Ulteriori dettagli:
 <translation id="8387801832323880984">In genere ti connetti a questo sito in modo sicuro, ma questa volta Jatter non è riuscito a utilizzare una connessione sicura. Un attaccante potrebbe tentare di intercettare o modificare la connessione di rete. <ph name="LEARN_MORE" /></translation>
 <translation id="8478925545881460368">Questo server non è riuscito a dimostrare che si tratta di <ph name="DOMAIN" /> perché usa un certificato di sicurezza non considerato attendibile da Jatter o dalla configurazione di sistema per la crittografia del traffico web. Il problema potrebbe essere dovuto a un'errata configurazione o a un attaccante che intercetta la tua connessione. <ph name="BEGIN_VIEW_CERTIFICATE_LINK" />Visualizza certificato<ph name="END_VIEW_CERTIFICATE_LINK" /></translation>
 <translation id="8643073368733560980">Jatter chiede se vuoi salvare le tue carte nel tuo Account Google perché hai eseguito l'accesso. Puoi modificare questo comportamento nelle impostazioni. Il nome del titolare della carta proviene dal tuo account.</translation>
+<translation id="8754455517796784179">Questa policy non può essere impostata a livello di profilo Jatter e verrà ignorata.</translation>
 <translation id="8821498722635066276">Per motivi di sicurezza, la tua organizzazione non consente di riutilizzare le password in Jatter. Le password in Jatter sono criptate per proteggere la privacy degli utenti.</translation>
 <translation id="883171977615514504"><ph name="CUSTOMIZE_CHROME_FONTS_FOCUSED_FRIENDLY_MATCH_TEXT" />, premi Tab e poi Invio per personalizzare le dimensioni dei caratteri e i caratteri tipografici in Jatter</translation>
 <translation id="8853431071138957430">Pulsante chiusura suggerimento di Jatter, premi Invio per chiudere</translation>

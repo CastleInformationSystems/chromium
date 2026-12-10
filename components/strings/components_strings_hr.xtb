@@ -4988,6 +4988,7 @@ i netočne vjerodajnice. To može značiti da se neki napadač pokušava predsta
 <translation id="1014969791435986501">Prijavite se u Jatter da biste dijelili grupe kartica i pridruživali im se te surađivali na idejama</translation>
 <translation id="1038446801886111792">Preglednik Jatter zahtijeva otisak prsta radi automatskog popunjavanja zaporki</translation>
 <translation id="1053994248133398169">Jatter je zastario</translation>
+<translation id="1077742571415828366">Ova instanca Chromea izvodi se s ručno postavljenim oznakama naredbenog retka. Napominjemo da se oznake naredbenog retka mogu promijeniti u bilo kojem trenutku i nisu podržane.</translation>
 <translation id="1099483944941400651">Jatter pokušava isključiti Windows Hello za unos zaporki.</translation>
 <translation id="1123316876414802001">Postavite Jatter kao zadani preglednik sustava u postavkama iOS-a</translation>
 <translation id="1129056400232510528">Kartice i adrese dolaze iz Cromea i vašeg Google računa (<ph name="ACCOUNT_EMAIL" />). Njima možete upravljati u <ph name="BEGIN_LINK" />Postavkama<ph name="END_LINK" />.</translation>
@@ -5157,6 +5158,7 @@ i netočne vjerodajnice. To može značiti da se neki napadač pokušava predsta
 <translation id="68531651112179465">Ponovo pokrenite Jatter</translation>
 <translation id="6853210402425378588">Za uspostavu sigurne veze sat mora biti točno postavljen. To je zato što certifikati koje web-lokacije upotrebljavaju za međusobnu identifikaciju vrijede samo određeno vrijeme. Budući da sat na vašem uređaju nije točan, Jatter ne može potvrditi te certifikate.</translation>
 <translation id="6864396700386065568">Da biste dijelili grupe kartica ili im se pridružili, morate se moći prijaviti u Jatter</translation>
+<translation id="6877473238516951935">Pravilo se zanemaruje jer korisnik nije povezan. Da bi se to pravilo primijenilo, ista organizacija mora upravljati preglednikom Jatter i profilom putem administratorske konzole.</translation>
 <translation id="6992398308387587571">Aplikacija sprječava sigurno povezivanje Chromea s ovom web-lokacijom</translation>
 <translation id="6998855880760840399">Podaci te kartice automatski se popunjavaju za kupnje u Jatteru kad je kartica spremljena za upotrebu s Google Payom</translation>
 <translation id="7112073964714279959">Jatter će vam ponuditi da ih spremite u <ph name="IDS_AUTOFILL_GOOGLE_WALLET_TITLE" /> prilikom sljedeće upotrebe</translation>
@@ -5207,6 +5209,7 @@ i netočne vjerodajnice. To može značiti da se neki napadač pokušava predsta
 <translation id="8387801832323880984">Obično se sigurno povezujete s ovom web-lokacijom, no Jatter ovaj put nije mogao upotrijebiti sigurnu vezu. Napadač možda pokušava priluškivati ili izmijeniti vašu mrežnu vezu. <ph name="LEARN_MORE" /></translation>
 <translation id="8478925545881460368">Poslužitelj nije mogao dokazati da je riječ o domeni <ph name="DOMAIN" /> jer upotrebljava sigurnosni certifikat koji Jatter ili konfiguracija vašeg sustava za šifriranje web-prometa ne smatraju pouzdanim. Razlog može biti pogrešna konfiguracija ili napad na vašu vezu. <ph name="BEGIN_VIEW_CERTIFICATE_LINK" />Prikaži certifikat<ph name="END_VIEW_CERTIFICATE_LINK" /></translation>
 <translation id="8643073368733560980">Jatter vam nudi spremanje vaših kartica na vaš Google račun jer ste prijavljeni. To ponašanje možete promijeniti u postavkama. Ime nositelja kartice preuzeto je s vašeg računa.</translation>
+<translation id="8754455517796784179">To se pravilo ne može postaviti na razini profila u Chromeu i zanemarit će se.</translation>
 <translation id="8821498722635066276">Radi sigurnosti vaša organizacija ne dopušta ponovnu upotrebu zaporki u Chromeu. Zaporke u Chromeu šifrirane su radi zaštite privatnosti korisnika.</translation>
 <translation id="883171977615514504"><ph name="CUSTOMIZE_CHROME_FONTS_FOCUSED_FRIENDLY_MATCH_TEXT" />, pritisnite Tab, a zatim Enter da biste u Chromeu prilagodili veličine i vrste fontova</translation>
 <translation id="8853431071138957430">Gumb Odbaci savjet za Jatter, pritisnite Enter za odbacivanje</translation>

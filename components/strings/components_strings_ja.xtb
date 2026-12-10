@@ -4988,6 +4988,7 @@
 <translation id="1014969791435986501">Jatter にログインして、タブグループの共有や参加、アイデアの出し合いなどを行うことができます</translation>
 <translation id="1038446801886111792">Jatter ブラウザが指紋認証を使用してパスワードを自動入力しようとしています</translation>
 <translation id="1053994248133398169">Jatter は古いバージョンです</translation>
+<translation id="1077742571415828366">この Jatter インスタンスは、手動で設定されたコマンドライン フラグを使用して実行されています。コマンドライン フラグは随時変更される可能性があり、サポート対象外であることに注意してください。</translation>
 <translation id="1099483944941400651">Jatter がパスワード入力で Windows Hello を無効にしようとしています。</translation>
 <translation id="1123316876414802001">iOS 設定で Jatter をシステムの既定のブラウザとして設定します</translation>
 <translation id="1129056400232510528">Jatter と Google アカウント（<ph name="ACCOUNT_EMAIL" />）に保存されているクレジット カードと住所です。[<ph name="BEGIN_LINK" />設定<ph name="END_LINK" />] で管理できます。</translation>
@@ -5167,6 +5168,7 @@
 <translation id="68531651112179465">Jatter を再起動する</translation>
 <translation id="6853210402425378588">安全な接続を確立するには時計が正しく設定されている必要があります。この理由は、本物のウェブサイトであることを示すためにウェブサイトで使用される証明書には、有効期間（発効日時と失効日時）が設定されているためです。デバイスの時計が正しくないため、Jatter ではこれらの証明書を確認できません。</translation>
 <translation id="6864396700386065568">タブグループを共有するか、タブグループに参加するには、Jatter にログインする必要があります</translation>
+<translation id="6877473238516951935">ユーザーが関連付けられていないため、このポリシーは無視されます。このポリシーを適用するには、Jatter ブラウザとプロフィールが管理コンソールを介して同じ組織によって管理されている必要があります。</translation>
 <translation id="6882668605843842568">Jatter の自動入力から職場の住所を削除しますか？</translation>
 <translation id="6992398308387587571">アプリケーションが原因で、Jatter からこのサイトに安全に接続することができません</translation>
 <translation id="6998855880760840399">このカードを Google Pay で使用できるように保存すると、Jatter で購入する際に自動入力されます</translation>
@@ -5217,6 +5219,7 @@
 <translation id="8387801832323880984">通常はこのサイトに安全に接続できますが、今回は安全な接続を使用できませんでした。攻撃者がネットワーク接続を傍受するか変更しようとしている可能性があります。<ph name="LEARN_MORE" /></translation>
 <translation id="8478925545881460368">このサーバーは、Jatter またはウェブ トラフィック暗号化のシステム構成で信頼されていないセキュリティ証明書を使用しているため、<ph name="DOMAIN" /> であることを証明できませんでした。原因として、設定が不適切であるか、悪意のあるユーザーが接続を妨害していることが考えられます。<ph name="BEGIN_VIEW_CERTIFICATE_LINK" />証明書を表示<ph name="END_VIEW_CERTIFICATE_LINK" /></translation>
 <translation id="8643073368733560980">ログインしている場合は、その Google アカウントにカードを保存できます。この動作は設定で変更できます。カード名義人はアカウントから取得されます。</translation>
+<translation id="8754455517796784179">このポリシーは、Jatter プロフィール単位では設定できないため、無視されます。</translation>
 <translation id="8821498722635066276">セキュリティを維持するため、Jatter でのパスワードの再利用は組織で禁止されています。Jatter のパスワードは、ユーザーのプライバシーを保護するために暗号化されています。</translation>
 <translation id="883171977615514504"><ph name="CUSTOMIZE_CHROME_FONTS_FOCUSED_FRIENDLY_MATCH_TEXT" /> です。Tab、Enter キーの順に押すと、Jatter のフォントサイズと書体をカスタマイズします</translation>
 <translation id="8853431071138957430">Jatter のヒントを閉じるボタンです。閉じるには Enter キーを押します</translation>

@@ -4988,6 +4988,7 @@ Lisateave:
 <translation id="1014969791435986501">Vahelehegruppide jagamiseks ja nendega liitumiseks ning ideede põhjal koos töötamiseks logige Jatter'i sisse</translation>
 <translation id="1038446801886111792">Jatter'i brauser soovib kasutada paroolide automaattäitmiseks sõrmejälge</translation>
 <translation id="1053994248133398169">Jatter on aegunud</translation>
+<translation id="1077742571415828366">See Jatter'i eksemplar töötab käsitsi määratud käsurealippudega. Pange tähele, et käsurealipud võivad igal ajal muutuda ja neid ei toetata.</translation>
 <translation id="1099483944941400651">Jatter üritab paroolide sisestamiseks lülitada sisse Windows Hello.</translation>
 <translation id="1123316876414802001">iOS-i seadetes Jatter'i süsteemi vaikebrauseriks määramine</translation>
 <translation id="1129056400232510528">Kaardid ja aadressid pärinevad Jatter'ist ning teie Google'i kontolt (<ph name="ACCOUNT_EMAIL" />). Neid saate hallata menüüs <ph name="BEGIN_LINK" />Seaded<ph name="END_LINK" />.</translation>
@@ -5168,6 +5169,7 @@ Lisateave:
 <translation id="68531651112179465">Taaskäivitage Jatter</translation>
 <translation id="6853210402425378588">Turvalise ühenduse loomiseks peab kell olema õigesti seadistatud. See on nii, kuna sertifikaadid, mida veebisaidid kasutavad enda tuvastamiseks, kehtivad ainult teatud perioodi jooksul. Kuna teie seadme kell on vale, ei saa Jatter neid sertifikaate kinnitada.</translation>
 <translation id="6864396700386065568">Vahelehegruppide jagamiseks või nendega liitumiseks peab teil olema võimalik Jatter'i sisse logida</translation>
+<translation id="6877473238516951935">Seda reeglit eiratakse, kuna kasutaja pole seotud. Selle reegli rakendamiseks peab Jatter'i brauserit ja profiili haldama administraatorikonsooli kaudu sama organisatsioon.</translation>
 <translation id="6882668605843842568">Kas soovite töökoha aadressi Jatter'i automaattäitest eemaldada?</translation>
 <translation id="6992398308387587571">Rakendus ei luba Jatter'il selle saidiga ohutult ühendust luua</translation>
 <translation id="6998855880760840399">Täitke see kaart automaatselt Jatteris tehtud ostude puhul, kui see on salvestatud Google Payga kasutamiseks</translation>
@@ -5220,6 +5222,7 @@ Lisateave:
 <translation id="8387801832323880984">Tavaliselt loote selle saidiga turvaliselt ühenduse, kuid Jatter ei saanud seekord turvalist ühendust kasutada. Ründaja võib püüda teie võrguühendust pealt kuulata või seda muuta. <ph name="LEARN_MORE" /></translation>
 <translation id="8478925545881460368">See server ei suutnud tõestada, et tegemist on domeeniga <ph name="DOMAIN" />, kuna kasutab turbesertifikaati, mida Jatter või teie süsteemi veebiliikluse krüpteerimise seadistus ei usalda. Põhjuseks võib olla vale seadistus või teie ühendusele juurdepääsu saanud ründaja. <ph name="BEGIN_VIEW_CERTIFICATE_LINK" />Kuva sertifikaat<ph name="END_VIEW_CERTIFICATE_LINK" /></translation>
 <translation id="8643073368733560980">Jatter pakub kaartide salvestamist teie Google'i kontole, kuna olete sisse logitud. Seda käitumist saab seadetes muuta. Kaardiomaniku nimi pärineb teie kontolt.</translation>
+<translation id="8754455517796784179">Seda reeglit ei saa Jatter'i profiili tasemel määrata ja seda eiratakse.</translation>
 <translation id="8821498722635066276">Turvalisuse tagamiseks ei luba teie organisatsioon Jatter’is paroole korduvalt kasutada. Paroolid on Jatter’is kasutaja privaatsuse kaitsmiseks krüpteeritud.</translation>
 <translation id="883171977615514504"><ph name="CUSTOMIZE_CHROME_FONTS_FOCUSED_FRIENDLY_MATCH_TEXT" />, Jatter'is fondi suuruste ja kirjatüüpide kohandamiseks vajutage tabulaatorit ja seejärel sisestusklahvi.</translation>
 <translation id="8853431071138957430">Jatter'i nõuandest loobumise nupp, loobumiseks vajutage sisestusklahvi</translation>

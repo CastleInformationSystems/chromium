@@ -4986,6 +4986,7 @@ További részletek:
 <translation id="1014969791435986501">Jelentkezzen be a Jatter-ba, hogy megoszthasson lapcsoportokat, csatlakozhasson hozzájuk, és együtt dolgozhasson másokkal ötleteken</translation>
 <translation id="1038446801886111792">A Jatter böngésző ujjlenyomatot szeretne használni a jelszavak automatikus kitöltéséhez</translation>
 <translation id="1053994248133398169">A Jatter elavult</translation>
+<translation id="1077742571415828366">A Jatter ezen példánya manuálisan beállított parancssori kapcsolókkal fut. Vegye figyelembe, hogy a parancssori kapcsolók bármikor változhatnak, és nem támogatottak.</translation>
 <translation id="1099483944941400651">A Jatter megpróbálja kikapcsolni a Windows Hello szolgáltatást a jelszavak kitöltéséhez.</translation>
 <translation id="1123316876414802001">A Jatter beállítása a rendszer alapértelmezett böngészőjeként az iOS beállításaiban</translation>
 <translation id="1129056400232510528">A kártyák és a címek a Jatter-ból és az Ön Google-fiókjából (<ph name="ACCOUNT_EMAIL" />) származnak. A <ph name="BEGIN_LINK" />Beállításokban<ph name="END_LINK" /> kezelheti őket.</translation>
@@ -5166,6 +5167,7 @@ További részletek:
 <translation id="68531651112179465">Indítsa újra a Jatterot</translation>
 <translation id="6853210402425378588">Biztonságos kapcsolat létrehozásához az órát pontosan be kell állítani. Ez azért szükséges, mert a webhelyek által az azonosításukra használt tanúsítványok csak adott ideig érvényesek. Mivel az eszköz órája nem pontos, a Jatter nem tudja ellenőrizni ezeket a tanúsítványokat.</translation>
 <translation id="6864396700386065568">Be kell tudnia jelentkezni a Jatter-ba, hogy megoszthasson lapcsoportokat vagy csatlakozhasson hozzájuk</translation>
+<translation id="6877473238516951935">A rendszer figyelmen kívül hagyja ezt a házirendet, mert a felhasználó nem köthető a szervezethez. A házirend alkalmazásához a Jatter böngészőt és a profilt ugyanazon szervezetnek kell kezelnie a Felügyeleti Konzolon keresztül.</translation>
 <translation id="6882668605843842568">Eltávolítja a munkahelyi címet a Jatter automatikus kitöltés funkciójából?</translation>
 <translation id="6992398308387587571">Valamelyik alkalmazás megakadályozza a Jatter-ot abban, hogy biztonságosan csatlakozzon a webhelyhez</translation>
 <translation id="6998855880760840399">Automatikusan kitöltheti ezt a kártyát a Jatterban végzett vásárlások során, ha elmenti a Google Pay szolgáltatással való használatra</translation>
@@ -5218,6 +5220,7 @@ További részletek:
 <translation id="8387801832323880984">Ön általában biztonságosan csatlakozik ehhez a webhelyhez, de a Jatter ez alkalommal nem tudott biztonságos kapcsolatot használni. Előfordulhat, hogy támadó próbálja meg lehallgatni vagy módosítani az Ön hálózati kapcsolatát. <ph name="LEARN_MORE" /></translation>
 <translation id="8478925545881460368">A szerver nem tudta bizonyítani, hogy valóban a(z) <ph name="DOMAIN" /> domain, mert olyan biztonsági tanúsítványt használ, amelyet a Jatter vagy a rendszerkonfiguráció nem tart megbízhatónak a webes forgalom titkosításához. Ezt okozhatja konfigurációs hiba, vagy az, hogy egy támadó eltérítette az Ön kapcsolatát. <ph name="BEGIN_VIEW_CERTIFICATE_LINK" />Tanúsítvány megtekintése<ph name="END_VIEW_CERTIFICATE_LINK" />.</translation>
 <translation id="8643073368733560980">A Jatter felajánlja a kártyák mentését az Ön Google-fiókjába, mert be van jelentkezve. A beállítások között ezt bármikor módosíthatja. A kártyatulajdonos nevének forrása az Ön fiókja.</translation>
+<translation id="8754455517796784179">Ez az irányelv nem állítható be a Jatter-profil szintjén, ezért figyelmen kívül hagyja a rendszer.</translation>
 <translation id="8821498722635066276">Biztonsági okok miatt a szervezete nem engedélyezi a jelszavak újrafelhasználását a Jatter-ban. A Jatter-ban tárolt jelszavak titkosítva vannak a felhasználók adatainak védelme érdekében.</translation>
 <translation id="883171977615514504"><ph name="CUSTOMIZE_CHROME_FONTS_FOCUSED_FRIENDLY_MATCH_TEXT" />. Nyomja le a Tab, majd az Enter gombot a Jatter-ban megjelenő betűméretek és betűképek személyre szabásához.</translation>
 <translation id="8853431071138957430">Jatter-tipp elvetése gomb, az elvetéshez nyomja le az Enter billentyűt</translation>

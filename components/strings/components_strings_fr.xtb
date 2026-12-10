@@ -4988,6 +4988,7 @@ Informations supplémentaires :
 <translation id="1014969791435986501">Connectez-vous à Jatter pour partager et rejoindre des groupes d'onglets, et collaborer sur des idées</translation>
 <translation id="1038446801886111792">Le navigateur Jatter souhaite utiliser l'empreinte digitale pour saisir automatiquement les mots de passe</translation>
 <translation id="1053994248133398169">Jatter est obsolète</translation>
+<translation id="1077742571415828366">Cette instance de Jatter s'exécute avec des flags de ligne de commande définis manuellement. Notez que les flags de ligne de commande peuvent changer à tout moment et ne sont pas pris en charge.</translation>
 <translation id="1099483944941400651">Jatter tente de désactiver Windows Hello pour saisir les mots de passe.</translation>
 <translation id="1123316876414802001">Définir Jatter comme navigateur par défaut dans les réglages d'iOS</translation>
 <translation id="1129056400232510528">Les cartes et les adresses proviennent de Jatter et de votre compte Google (<ph name="ACCOUNT_EMAIL" />). Vous pouvez les gérer dans les <ph name="BEGIN_LINK" />paramètres<ph name="END_LINK" />.</translation>
@@ -5168,6 +5169,7 @@ Informations supplémentaires :
 <translation id="68531651112179465">Relancez Jatter</translation>
 <translation id="6853210402425378588">Afin d'établir une connexion sécurisée, votre horloge doit être réglée correctement. Les certificats permettant aux sites Web de s'identifier sont en effet valides pendant une période précise. Si l'horloge de votre appareil est incorrecte, Jatter n'est pas en mesure de vérifier la validité des certificats.</translation>
 <translation id="6864396700386065568">Pour rejoindre ou partager des groupes d'onglets, vous devez pouvoir vous connecter à Jatter</translation>
+<translation id="6877473238516951935">Cette règle est ignorée, car l'utilisateur n'est pas affilié. Pour qu'elle soit appliquée, le profil et le navigateur Jatter doivent être gérés par la même organisation dans la console d'administration.</translation>
 <translation id="6882668605843842568">Supprimer l'adresse professionnelle de la saisie automatique Jatter ?</translation>
 <translation id="6992398308387587571">Une application empêche Jatter de se connecter à ce site de manière sécurisée</translation>
 <translation id="6998855880760840399">Les informations de cette carte seront saisies automatiquement pour les achats effectués dans Jatter une fois qu'elle sera enregistrée pour être utilisée avec Google Pay</translation>
@@ -5220,6 +5222,7 @@ Informations supplémentaires :
 <translation id="8387801832323880984">La connexion à ce site est généralement sécurisée, mais Jatter n'a pas pu utiliser de connexion sécurisée cette fois-ci. Il est possible qu'un pirate informatique tente d'espionner vos activités en ligne ou de modifier votre connexion réseau. <ph name="LEARN_MORE" /></translation>
 <translation id="8478925545881460368">Impossible de vérifier que ce serveur est bien <ph name="DOMAIN" />, car il utilise un certificat de sécurité qui n'est pas approuvé par Jatter ni par la configuration de votre système pour le chiffrement du trafic Web. Cela peut être dû à une mauvaise configuration ou à l'interception de votre connexion par un pirate informatique. <ph name="BEGIN_VIEW_CERTIFICATE_LINK" />Afficher le certificat<ph name="END_VIEW_CERTIFICATE_LINK" /></translation>
 <translation id="8643073368733560980">Jatter propose d'enregistrer vos cartes dans votre compte Google, car vous êtes connecté. Vous pouvez modifier ce comportement dans les paramètres. Le nom du titulaire de la carte provient de votre compte.</translation>
+<translation id="8754455517796784179">Cette règle sera ignorée, car elle ne peut pas être définie au niveau du profil Jatter.</translation>
 <translation id="8821498722635066276">Pour des raisons de sécurité, votre organisation n'autorise pas la réutilisation de mots de passe dans Jatter. Ils sont chiffrés pour protéger la confidentialité des utilisateurs.</translation>
 <translation id="883171977615514504"><ph name="CUSTOMIZE_CHROME_FONTS_FOCUSED_FRIENDLY_MATCH_TEXT" />, appuyez sur Tabulation, puis sur Entrée pour personnaliser la taille des polices et des polices de caractères dans Jatter</translation>
 <translation id="8853431071138957430">Bouton "Fermer l'astuce Jatter", appuyer sur Entrée pour fermer</translation>

@@ -4988,6 +4988,7 @@ Dodatni detalji:
 <translation id="1014969791435986501">Prijavite se u Jatter da biste delili grupe kartica, pridruživali im se i sarađivali na idejama</translation>
 <translation id="1038446801886111792">Jatter pregledač želi da koristi otisak prsta za automatsko popunjavanje lozinki</translation>
 <translation id="1053994248133398169">Jatter je zastareo</translation>
+<translation id="1077742571415828366">Ova instanca Jatter-a pokreće se sa ručno podešenim oznakama komandne linije. Imajte na umu da oznake komandne linije mogu da se promene u bilo kom trenutku i da nisu podržane.</translation>
 <translation id="1099483944941400651">Jatter pokušava da isključi Windows Hello za popunjavanje lozinki.</translation>
 <translation id="1123316876414802001">Podesite Jatter kao podrazumevani pregledač sistema u podešavanjima iOS-a</translation>
 <translation id="1129056400232510528">Kartice i adrese su iz Jatter-a i sa vašeg Google naloga (<ph name="ACCOUNT_EMAIL" />). Njima možete da upravljate u <ph name="BEGIN_LINK" />podešavnjima<ph name="END_LINK" />.</translation>
@@ -5168,6 +5169,7 @@ Dodatni detalji:
 <translation id="68531651112179465">Ponovo pokrenite Jatter</translation>
 <translation id="6853210402425378588">Da biste uspostavili bezbednu vezu, sat na uređaju mora da bude tačan. To je zato što sertifikati koje veb-sajtovi koriste za identifikaciju važe samo određeni vremenski period. Pošto sat na vašem uređaju nije tačan, Jatter ne može da verifikuje ove sertifikate.</translation>
 <translation id="6864396700386065568">Da biste delili grupe kartica ili im se pridružili, neophodno je da imate mogućnost da se prijavite u Jatter</translation>
+<translation id="6877473238516951935">Ove smernice se ignorišu zato što korisnik nije povezan. Da bi se ove smernice primenjivale, ista organizacija mora da upravlja Jatter pregledačem i profilom preko Administratorske konzole.</translation>
 <translation id="6882668605843842568">Želite da uklonite adresu na poslu iz Jatter automatskog popunjavanja?</translation>
 <translation id="6992398308387587571">Aplikacija onemogućava Jatter-u da se bezbedno poveže sa ovim sajtom</translation>
 <translation id="6998855880760840399">Automatski popunjavajte ovu karticu za kupovine u Jatter-u kada je sačuvate da biste je koristili uz Google Pay</translation>
@@ -5220,6 +5222,7 @@ Dodatni detalji:
 <translation id="8387801832323880984">Obično se bezbedno povezujete s ovim sajtom, ali Jatter ovog puta ne može da koristi bezbednu vezu. Napadač možda pokušava da špijunira ili izmeni mrežnu vezu. <ph name="LEARN_MORE" /></translation>
 <translation id="8478925545881460368">Ovaj server ne može da dokaže da je <ph name="DOMAIN" /> jer koristi bezbednosni sertifikat koji Jatter ili konfiguracija sistema za šifrovanje veb-saobraćaja ne smatraju pouzdanim. Uzrok tome je možda pogrešna konfiguracija ili napadač koji je prekinuo vezu. <ph name="BEGIN_VIEW_CERTIFICATE_LINK" />Prikaži sertifikat<ph name="END_VIEW_CERTIFICATE_LINK" /></translation>
 <translation id="8643073368733560980">Jatter vam nudi čuvanje kartica na Google nalogu zato što ste prijavljeni. To možete da promenite u podešavanjima. Ime vlasnika kartice smo uzeli sa naloga.</translation>
+<translation id="8754455517796784179">Ove smernice ne mogu da se podese na nivou Jatter profila i biće zanemarene.</translation>
 <translation id="8821498722635066276">Organizacija ne dozvoljava ponovno korišćenje lozinki u Jatter-u iz bezbednosnih razloga. Lozinke u Jatter-u se šifruju da bi se zaštitila privatnost korisnika.</translation>
 <translation id="883171977615514504"><ph name="CUSTOMIZE_CHROME_FONTS_FOCUSED_FRIENDLY_MATCH_TEXT" />, pritisnite Tab, pa Enter da biste prilagodili veličine i izgled fontova u Jatter-u</translation>
 <translation id="8853431071138957430">Dugme Odbaci savet za Jatter, pritisnite Enter da biste odbacili</translation>

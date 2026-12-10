@@ -4988,6 +4988,7 @@ Más información:
 <translation id="1014969791435986501">Inicia sesión en Jatter para compartir y unirte a grupos de pestañas, así como para trabajar juntos en ideas</translation>
 <translation id="1038446801886111792">El navegador Jatter quiere usar la huella digital para autocompletar contraseñas</translation>
 <translation id="1053994248133398169">Jatter no está actualizado</translation>
+<translation id="1077742571415828366">Esta instancia de Jatter se está ejecutando con marcas de línea de comandos definidas manualmente. Ten en cuenta que las marcas de línea de comandos pueden cambiar en cualquier momento y no reciben asistencia técnica.</translation>
 <translation id="1099483944941400651">Jatter está intentando desactivar Windows Hello para completar contraseñas.</translation>
 <translation id="1123316876414802001">Establece Jatter como navegador predeterminado del sistema en los ajustes de iOS</translation>
 <translation id="1129056400232510528">Las tarjetas y las direcciones proceden de Jatter y tu cuenta de Google (<ph name="ACCOUNT_EMAIL" />). Puedes gestionarlas en <ph name="BEGIN_LINK" />Configuración<ph name="END_LINK" />.</translation>
@@ -5168,6 +5169,7 @@ Más información:
 <translation id="68531651112179465">Reinicia Jatter</translation>
 <translation id="6853210402425378588">Para establecer una conexión segura, tu reloj debe estar correctamente configurado. Esto se debe a que los certificados utilizados por los sitios web para identificarse son solo válidos durante períodos específicos de tiempo. Dado que la hora de tu dispositivo no es correcta, Jatter no puede verificar estos certificados.</translation>
 <translation id="6864396700386065568">Para compartir o unirte a grupos de pestañas, debes poder iniciar sesión en Jatter</translation>
+<translation id="6877473238516951935">Esta política se ignora porque el usuario no está afiliado. Para que se aplique esta política, una misma organización debe gestionar tanto el navegador Jatter como el perfil de Jatter mediante la consola de administración.</translation>
 <translation id="6882668605843842568">¿Quitar dirección del trabajo de Autocompletar de Jatter?</translation>
 <translation id="6992398308387587571">Hay una aplicación que impide que Jatter se conecte a este sitio web de forma segura</translation>
 <translation id="6998855880760840399">Autocompletar esta tarjeta en las compras que hagas en Jatter cuando se guarde para usarla con Google Pay</translation>
@@ -5220,6 +5222,7 @@ Más información:
 <translation id="8387801832323880984">Sueles conectarte a este sitio de forma segura, pero Jatter no ha podido usar una conexión segura esta vez. Puede que un atacante esté intentando espiar o modificar tu conexión de red. <ph name="LEARN_MORE" /></translation>
 <translation id="8478925545881460368">Este servidor no ha podido demostrar que es <ph name="DOMAIN" /> porque está usando un certificado de seguridad en el que Jatter o la configuración de tu sistema no confían para el cifrado del tráfico web. Este problema puede deberse a una configuración incorrecta o a que un atacante ha interceptado la conexión. <ph name="BEGIN_VIEW_CERTIFICATE_LINK" />Ver certificado<ph name="END_VIEW_CERTIFICATE_LINK" /></translation>
 <translation id="8643073368733560980">Jatter te ofrece guardar las tarjetas en tu cuenta de Google porque has iniciado sesión. Puedes cambiar esta opción en los ajustes. El nombre del titular procede de tu cuenta.</translation>
+<translation id="8754455517796784179">Esta política no se puede establecer a nivel de perfil de Jatter, por lo que no tendrá ningún efecto.</translation>
 <translation id="8821498722635066276">Para mantener la seguridad, tu organización no permite que se reutilicen contraseñas en Jatter. Las contraseñas de Jatter se cifran para proteger la privacidad de los usuarios.</translation>
 <translation id="883171977615514504"><ph name="CUSTOMIZE_CHROME_FONTS_FOCUSED_FRIENDLY_MATCH_TEXT" />, pulsa Tabulador y luego Intro para personalizar los tamaños de fuente y los tipos de letra de Jatter</translation>
 <translation id="8853431071138957430">Botón para cerrar el consejo de Jatter, pulsa Intro para cerrarlo</translation>

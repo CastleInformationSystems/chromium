@@ -4987,6 +4987,7 @@ Detalls addicionals:
 <translation id="1014969791435986501">Inicia la sessió a Jatter per compartir grups de pestanyes, unir-t'hi i col·laborar en idees</translation>
 <translation id="1038446801886111792">El navegador Jatter vol utilitzar l'empremta digital per emplenar automàticament les contrasenyes</translation>
 <translation id="1053994248133398169">Jatter no està actualitzat</translation>
+<translation id="1077742571415828366">Aquesta instància de Jatter s'està executant amb marques de línia d'ordres definides manualment. Tingues en compte que les marques de línia d'ordres poden canviar en qualsevol moment i no tenen assistència tècnica.</translation>
 <translation id="1099483944941400651">Jatter està provant de desactivar Windows Hello per emplenar contrasenyes.</translation>
 <translation id="1123316876414802001">Estableix Jatter com a navegador predeterminat del sistema a la configuració d'iOS</translation>
 <translation id="1129056400232510528">Les targetes i les adreces s'obtenen de Jatter i del teu Compte de Google (<ph name="ACCOUNT_EMAIL" />). Pots gestionar-les des de <ph name="BEGIN_LINK" />Configuració<ph name="END_LINK" />.</translation>
@@ -5167,6 +5168,7 @@ Detalls addicionals:
 <translation id="68531651112179465">Reinicia Jatter</translation>
 <translation id="6853210402425378588">Per establir una connexió segura, el rellotge ha d'estar ben ajustat, perquè els certificats que els llocs web fan servir per identificar-se només són vàlids per a períodes de temps concrets. Com que el rellotge del dispositiu no està ben ajustat, Jatter no pot verificar aquests certificats.</translation>
 <translation id="6864396700386065568">Per compartir grups de pestanyes o unir-t'hi, has de poder iniciar la sessió a Jatter</translation>
+<translation id="6877473238516951935">Aquesta política s'ignora perquè l'usuari no està afiliat. Perquè s'apliqui aquesta política, el navegador i el perfil de Jatter han d'estar gestionats per la mateixa organització a través de la consola d'administració.</translation>
 <translation id="6882668605843842568">Vols suprimir l'adreça de la feina de l'emplenament automàtic de Jatter?</translation>
 <translation id="6992398308387587571">Una aplicació impedeix que Jatter es connecti de manera segura a aquest lloc web</translation>
 <translation id="6998855880760840399">Emplena automàticament aquesta targeta per a les compres fetes a Jatter quan s'hagi desat per utilitzar-se amb Google Pay</translation>
@@ -5219,6 +5221,7 @@ Detalls addicionals:
 <translation id="8387801832323880984">Normalment et connectes a aquest lloc web de manera segura, però aquesta vegada Jatter no ha pogut utilitzar una connexió segura. És possible que un atacant estigui provant d'espiar o de modificar la connexió a la xarxa. <ph name="LEARN_MORE" /></translation>
 <translation id="8478925545881460368">Aquest servidor no ha pogut comprovar que sigui <ph name="DOMAIN" /> perquè utilitza un certificat de seguretat que Jatter o la configuració del sistema per a l'encriptació del trànsit web no consideren de confiança. Això pot ser a causa d'una configuració incorrecta o d'un atacant que ha interceptat la teva connexió. <ph name="BEGIN_VIEW_CERTIFICATE_LINK" />Mostra el certificat<ph name="END_VIEW_CERTIFICATE_LINK" /></translation>
 <translation id="8643073368733560980">Jatter t'està oferint desar les targetes al Compte de Google perquè tens la sessió iniciada. Pots canviar aquest comportament a la configuració. El nom del titular de la targeta s'obté del teu compte.</translation>
+<translation id="8754455517796784179">Aquesta política no es pot establir a nivell del perfil de Jatter i s'ignorarà.</translation>
 <translation id="8821498722635066276">Per motius de seguretat, la teva organització no permet reutilitzar contrasenyes a Jatter. Les contrasenyes a Jatter estan encriptades per protegir la privadesa de l'usuari.</translation>
 <translation id="883171977615514504"><ph name="CUSTOMIZE_CHROME_FONTS_FOCUSED_FRIENDLY_MATCH_TEXT" />: prem Tab i després Retorn per personalitzar la mida i els tipus de lletra a Jatter</translation>
 <translation id="8853431071138957430">Botó per ignorar el consell de Jatter, prem Retorn per ignorar-lo</translation>

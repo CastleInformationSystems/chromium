@@ -4988,6 +4988,7 @@ Detalhes adicionais:
 <translation id="1014969791435986501">Inicie sessão no Jatter para partilhar e aderir a grupos de separadores, e desenvolver ideias em conjunto</translation>
 <translation id="1038446801886111792">O navegador Jatter gostaria de usar a impressão digital para preencher automaticamente as palavras-passe</translation>
 <translation id="1053994248133398169">O Jatter está desatualizado</translation>
+<translation id="1077742571415828366">Esta instância do Jatter está a ser executada com marcas da linha de comandos definidas manualmente. Tenha em atenção que as marcas da linha de comandos podem mudar em qualquer altura e não são compatíveis.</translation>
 <translation id="1099483944941400651">O Jatter está a tentar desativar o Windows Hello para preencher palavras-passe.</translation>
 <translation id="1123316876414802001">Defina o Jatter como o navegador predefinido do sistema nas definições do iOS</translation>
 <translation id="1129056400232510528">Os cartões e os endereços são provenientes do Jatter e da sua Conta Google (<ph name="ACCOUNT_EMAIL" />). Pode geri-los nas <ph name="BEGIN_LINK" />Definições<ph name="END_LINK" />.</translation>
@@ -5168,6 +5169,7 @@ Detalhes adicionais:
 <translation id="68531651112179465">Reiniciar o Jatter</translation>
 <translation id="6853210402425378588">Para estabelecer uma ligação segura, o relógio tem de ser definido corretamente. Isto deve-se ao facto de os certificados que os Sites utilizam para se identificarem serem apenas válidos para períodos de tempo específicos. Uma vez que o relógio do seu dispositivo está incorreto, o Jatter não consegue validar estes certificados.</translation>
 <translation id="6864396700386065568">Para partilhar ou aderir a grupos de separadores, tem de poder iniciar sessão no Jatter</translation>
+<translation id="6877473238516951935">Esta política é ignorada porque o utilizador não está afiliado. Para que esta política seja aplicada, o navegador Jatter e o perfil têm de ser geridos através da consola do administrador pela mesma organização.</translation>
 <translation id="6882668605843842568">Remova a morada do trabalho do preenchimento automático do Jatter?</translation>
 <translation id="6992398308387587571">Uma aplicação está a impedir que o Jatter se ligue a este site em segurança</translation>
 <translation id="6998855880760840399">Preencha automaticamente este cartão para compras feitas no Jatter quando este estiver guardado para utilização com o Google Pay</translation>
@@ -5220,6 +5222,7 @@ Detalhes adicionais:
 <translation id="8387801832323880984">Costuma estabelecer ligação a este site em segurança, mas o Jatter não conseguiu usar uma ligação segura desta vez. Um atacante pode estar a tentar intercetar ou modificar a sua ligação de rede. <ph name="LEARN_MORE" /></translation>
 <translation id="8478925545881460368">Este servidor não conseguiu provar que é o domínio <ph name="DOMAIN" /> porque está a usar um certificado de segurança que não é considerado fidedigno pelo Jatter nem pela configuração do sistema para a encriptação do tráfego Web. Isto pode ser o resultado de uma configuração incorreta ou de um atacante que intercetou a sua ligação. <ph name="BEGIN_VIEW_CERTIFICATE_LINK" />Veja o certificado<ph name="END_VIEW_CERTIFICATE_LINK" /></translation>
 <translation id="8643073368733560980">O Jatter está a disponibilizar a opção de guardar os seus cartões na sua Conta Google porque tem sessão iniciada. Pode alterar este comportamento nas definições. O nome do titular do cartão vem da sua conta.</translation>
+<translation id="8754455517796784179">Não é possível definir esta política ao nível do perfil do Jatter e a mesma será ignorada.</translation>
 <translation id="8821498722635066276">Para manter a segurança, a sua organização não permite que as palavras-passe voltem a ser usadas no Jatter. As palavras-passe no Jatter são encriptadas para proteger a privacidade do utilizador.</translation>
 <translation id="883171977615514504"><ph name="CUSTOMIZE_CHROME_FONTS_FOCUSED_FRIENDLY_MATCH_TEXT" />, Prima Tab e, em seguida, Enter para personalizar os tipos de letra e os respetivos tamanhos no Jatter</translation>
 <translation id="8853431071138957430">Botão Ignorar sugestão do Jatter, prima Enter para ignorar</translation>

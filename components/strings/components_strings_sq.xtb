@@ -4986,6 +4986,7 @@ Detaje shtesë:
 <translation id="1014969791435986501">Identifikohu në Jatter për të ndarë dhe për t'u bashkuar në grupet e skedave dhe për të punuar së bashku për ide të ndryshme</translation>
 <translation id="1038446801886111792">Shfletuesi Jatter dëshiron të përdorë gjurmën e gishtit për të plotësuar automatikisht fjalëkalimet</translation>
 <translation id="1053994248133398169">Jatter nuk është i përditësuar</translation>
+<translation id="1077742571415828366">Ky shembull i Jatter po ekzekutohet me flamujt e rreshtit të komandës të caktuar manualisht. Ki parasysh se flamujt e rreshtit së komandës mund të ndryshojnë në çdo kohë dhe nuk mbështeten.</translation>
 <translation id="1099483944941400651">Jatter po përpiqet të çaktivizojë Windows Hello për plotësimin e fjalëkalimeve.</translation>
 <translation id="1123316876414802001">Cakto Jatter si shfletuesin e parazgjedhur të sistemit te cilësimet e iOS</translation>
 <translation id="1129056400232510528">Kartat dhe adresat janë nga Jatter dhe llogaria jote e Google (<ph name="ACCOUNT_EMAIL" />). Ato mund t'i menaxhosh te <ph name="BEGIN_LINK" />Cilësimet<ph name="END_LINK" />.</translation>
@@ -5166,6 +5167,7 @@ Detaje shtesë:
 <translation id="68531651112179465">Rinis Jatter</translation>
 <translation id="6853210402425378588">Për të krijuar një lidhje të sigurt, ora duhet të vendoset në mënyrë të saktë. Kjo ndodh sepse certifikatat që përdorin sajtet e internetit për t'u identifikuar janë të vlefshme vetëm për periudha specifike kohore. Meqenëse ora e pajisjes është e pasaktë, Jatter nuk mund t'i verifikojë këto certifikata.</translation>
 <translation id="6864396700386065568">Për të ndarë ose për t'u bashkuar në grupet e skedave, duhet të jesh në gjendje që të identifikohesh në Jatter</translation>
+<translation id="6877473238516951935">Kjo politikë është shpërfillur sepse përdoruesi nuk është i lidhur. Që kjo politikë të zbatohet, shfletuesi dhe profili i Jatter duhet të menaxhohen nëpërmjet "Panelit të administratorit" nga e njëjta organizatë.</translation>
 <translation id="6882668605843842568">Të hiqet adresa e punës nga plotësimi automatik i Jatter?</translation>
 <translation id="6992398308387587571">Një aplikacion e pengon Jatter që të lidhet në mënyrë të sigurt me këtë sajt</translation>
 <translation id="6998855880760840399">Plotëso automatikisht këtë kartë për blerjet e bëra në Jatter kur ajo ruhet për t'u përdorur me Google Pay</translation>
@@ -5218,6 +5220,7 @@ Detaje shtesë:
 <translation id="8387801832323880984">Zakonisht lidhesh me këtë sajt në mënyrë të sigurt, por Jatter nuk mund të përdorte një lidhje të sigurt në këtë moment. Një sulmues mund të jetë duke u përpjekur të përgjojë ose modifikojë lidhjen tënde të rrjetit. <ph name="LEARN_MORE" /></translation>
 <translation id="8478925545881460368">Ky server nuk mund të vërtetonte që është <ph name="DOMAIN" /> sepse po përdor një certifikatë sigurie që nuk është e besuar nga Jatter ose nga konfigurimi i sistemit tënd për enkriptimin e trafikut të uebit. Kjo mund të jetë shkaktuar nga një konfigurim i gabuar ose nga ndërhyrja e një sulmuesi në lidhjen tënde. <ph name="BEGIN_VIEW_CERTIFICATE_LINK" />Shiko certifikatën<ph name="END_VIEW_CERTIFICATE_LINK" /></translation>
 <translation id="8643073368733560980">Jatter po ofron që të ruash kartat e tua në "Llogarinë tënde të Google" sepse je i identifikuar. Mund ta ndryshosh këtë sjellje te cilësimet. Emri i mbajtësit të kartës vjen nga llogaria jote.</translation>
+<translation id="8754455517796784179">Kjo politikë nuk mund të caktohet në nivelin e profilit të Jatter dhe do të shpërfillet.</translation>
 <translation id="8821498722635066276">Për mirëmbajtjen e sigurisë, organizata jote nuk lejon që fjalëkalimet të ripërdoren në Jatter. Fjalëkalimet në Jatter janë të enkriptuara për të mbrojtur privatësinë e përdoruesve.</translation>
 <translation id="883171977615514504"><ph name="CUSTOMIZE_CHROME_FONTS_FOCUSED_FRIENDLY_MATCH_TEXT" />. Shtyp "Tab" dhe më pas "Enter" për të personalizuar madhësitë e fonteve dhe llojet e karaktereve në Jatter</translation>
 <translation id="8853431071138957430">Butoni "Hiq këshillën për Jatter". Shtyp "Enter" për ta hequr</translation>

@@ -4987,6 +4987,7 @@ Farðu í <ph name="BEGIN_LINK" />greiðslustillingar<ph name="END_LINK" /> til 
 <translation id="1014969791435986501">Skráðu þig inn í Jatter til að deila og taka þátt í flipahópum og vinna að hugmyndum ásamt öðrum</translation>
 <translation id="1038446801886111792">Jatter-vafri vill nota fingrafar til að fylla aðgangsorð út sjálfvirkt</translation>
 <translation id="1053994248133398169">Jatter er úrelt</translation>
+<translation id="1077742571415828366">Þetta tilvik af Jatter er keyrt með skipanalínuflögg sem stillt eru handvirkt. Athugaðu að skipanalínuflögg geta breyst hvenær sem er og eru ekki studd.</translation>
 <translation id="1099483944941400651">Jatter er að reyna að slökkva á Windows Hello til að fylla út aðgangsorð.</translation>
 <translation id="1123316876414802001">Stilltu Jatter sem sjálfgefinn vafra kerfisins í stillingum iOS</translation>
 <translation id="1129056400232510528">Kort og heimilisföng eru fengin úr Jatter og Google reikningnum þínum (<ph name="ACCOUNT_EMAIL" />). Þú getur haft umsjón með þeim í <ph name="BEGIN_LINK" />stillingunum<ph name="END_LINK" />.</translation>
@@ -5167,6 +5168,7 @@ Farðu í <ph name="BEGIN_LINK" />greiðslustillingar<ph name="END_LINK" /> til 
 <translation id="68531651112179465">Endurræsa Jatter</translation>
 <translation id="6853210402425378588">Klukka tölvunnar þarf að vera rétt til að hægt sé að koma á öruggri nettengingu. Þetta er vegna þess að vottorðin sem vefsvæði nota til að auðkenna sig eru aðeins gild í tiltekinn tíma. Jatter getur ekki kannað vottorðin þar sem klukka tækisins er röng.</translation>
 <translation id="6864396700386065568">Til að deila eða tengjast flipahópum verður þú að geta skráð þig inn á Jatter</translation>
+<translation id="6877473238516951935">Þessi regla er hunsuð vegna þess að notandinn er ótengdur. Til að geta notað þessa reglu verður Jatter vafranum og prófílnum að vera stjórnað af sama fyrirtæki/stofnun í gegnum stjórnborð stjórnanda.</translation>
 <translation id="6882668605843842568">Fjarlægja heimilisfang vinnu úr sjálfvirkri útfyllingu Jatter?</translation>
 <translation id="6992398308387587571">Forrit kemur í veg fyrir að Jatter geti tengst vefsvæðinu á öruggan máta</translation>
 <translation id="6998855880760840399">Fylla þessar kortaupplýsingar sjálfkrafa út þegar gengið er frá kaupum í Jatter og kortið er vistað í Google Pay</translation>
@@ -5219,6 +5221,7 @@ Farðu í <ph name="BEGIN_LINK" />greiðslustillingar<ph name="END_LINK" /> til 
 <translation id="8387801832323880984">Yfirleitt tengistu þessu vefsvæði á öruggan hátt en Jatter gat ekki notað örugga tengingu í þetta sinn. Árásaraðili gæti verið að reyna að hlera eða breyta nettengingunni þinni. <ph name="LEARN_MORE" /></translation>
 <translation id="8478925545881460368">Þessi þjónn gat ekki sannað að hann væri <ph name="DOMAIN" /> vegna þess að hann notar öryggisvottorð sem Jatter eða kerfisstillingin þín treystir ekki fyrir dulkóðun vefumferðar. Þetta kann að orsakast af rangri stillingu eða tölvuþrjóti sem hefur komist inn í tenginguna. <ph name="BEGIN_VIEW_CERTIFICATE_LINK" />Skoða vottorð<ph name="END_VIEW_CERTIFICATE_LINK" /></translation>
 <translation id="8643073368733560980">Jatter býður þér að vista kortin þín á Google-reikningnum vegna þess að þú ert innskráð(ur). Þú getur breytt þessu í stillingunum. Nafn korthafa er sótt af reikningnum þínum.</translation>
+<translation id="8754455517796784179">Ekki er hægt að stilla þessa reglu á prófílstigi Jatter og hún verður hunsuð.</translation>
 <translation id="8821498722635066276">Til að viðhalda öryggi þínu leyfir fyrirtækið þitt ekki endurnotkun aðgangsorða á Jatter. Aðgangsorð á Jatter eru dulkóðuð til að vernda friðhelgi notenda.</translation>
 <translation id="883171977615514504"><ph name="CUSTOMIZE_CHROME_FONTS_FOCUSED_FRIENDLY_MATCH_TEXT" />, ýttu á dálkalykilinn (Tab) og svo á Enter til að sérsníða leturstæðir og leturgerðir í Jatter</translation>
 <translation id="8853431071138957430">Hnappur til að hunsa ábendingu frá Jatter, ýttu á Enter til að hunsa</translation>

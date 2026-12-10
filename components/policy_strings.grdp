@@ -510,7 +510,7 @@ Additional details:
   <message name="IDS_EXPORT_POLICIES_JSON_DONE" desc="Toast notification message indicating policies are exported.">
     Exported
   </message>
-  <message name="IDS_UPLOAD_REPORT" desc="Label for the button that uplaod Chrome usage report">
+  <message name="IDS_UPLOAD_REPORT" desc="Label for the button that uplaod Jatter usage report">
     Upload Report
   </message>
   <message name="IDS_REPORT_UPLOADING" desc="Toast notification message indicating data is being sent to admin console.">
@@ -677,7 +677,7 @@ Additional details:
   <message name="IDS_POLICY_HEADER_LEVEL" desc="Table header for the column in the policy table that details whether a policy is mandatory or recommended.">
     Level
   </message>
-  <message name="IDS_POLICY_HEADER_NAMESPACE" desc="Table header for the column in the policy table that contains the policy namespace (either 'Chrome', or an extension ID).">
+  <message name="IDS_POLICY_HEADER_NAMESPACE" desc="Table header for the column in the policy table that contains the policy namespace (either 'Jatter', or an extension ID).">
     Namespace
   </message>
   <message name="IDS_POLICY_HEADER_NAME" desc="Table header for the column in the policy table that contains the policy name.">
@@ -822,11 +822,11 @@ Additional details:
   <message name="IDS_POLICY_IGNORED_MANDATORY_REPORTING_POLICY" desc="Text explaining that the policy MetricsReportingEnabled can not be forced to enabled anymore">
     This policy cannot be set to "True" and be mandatory, therefore it was changed to recommended.
   </message>
-  <message name="IDS_POLICY_IGNORED_CHROME_PROFILE" desc="Text explaining that the policy cannot be set at the Chrome profile level and is therefore ignored.">
-    This policy cannot be set at the Chrome profile level and will be ignored.
+  <message name="IDS_POLICY_IGNORED_CHROME_PROFILE" desc="Text explaining that the policy cannot be set at the Jatter profile level and is therefore ignored.">
+    This policy cannot be set at the Jatter profile level and will be ignored.
   </message>
   <message name="IDS_POLICY_IGNORED_UNAFFILIATED" desc="Text describing that the policy value is not applied because the user is unaffiliated.">
-    This policy is ignored because the user is unaffiliated. For this policy to be applied, the Chrome browser and profile must be managed through the Admin console by the same organization.
+    This policy is ignored because the user is unaffiliated. For this policy to be applied, the Jatter browser and profile must be managed through the Admin console by the same organization.
   </message>
   <message name="IDS_POLICY_IGNORED_EXTENSION" desc="Text explaining that extension policies are likely ignored by the extension.">
     Likely ignored by the extension.
@@ -911,8 +911,8 @@ Additional details:
   <message name="IDS_POLICY_BANNER_PROMOTION_BTN" desc="Button for Chrome Enterprise Core (CEC) promotion banner">
     Try Chrome Enterprise Core
   </message>
-  <message name="IDS_POLICY_COMMAND_LINE_FLAGS_WARNING" desc="Warning shown on chrome://policy when custom command line flags are explicitly specified by the user upon launching Chrome.">
-    This instance of Chrome is running with command line flags manually set. Note that command line flags may change at any time and are not supported.
+  <message name="IDS_POLICY_COMMAND_LINE_FLAGS_WARNING" desc="Warning shown on chrome://policy when custom command line flags are explicitly specified by the user upon launching Jatter.">
+    This instance of Jatter is running with command line flags manually set. Note that command line flags may change at any time and are not supported.
   </message>
   <message name="IDS_DEVTOOLS_BLOCKED_BY_POLICY" desc="Message shown when DevTools is blocked by policy.">
     Your organization has blocked the use of DevTools on this page

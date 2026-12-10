@@ -4981,6 +4981,7 @@ Xehetasun gehiago:
 <translation id="1014969791435986501">Hasi saioa Jatter-n fitxa taldeak partekatzeko eta haietan sartzeko, eta ideien inguruan elkarlanean jarduteko</translation>
 <translation id="1038446801886111792">Jatter arakatzaileak zure hatz-marka erabili nahi du pasahitzak betetzeko</translation>
 <translation id="1053994248133398169">Jatter zaharkituta dago</translation>
+<translation id="1077742571415828366">Jatter-ren instantzia hau eskuz ezarritako agindu-lerroen eginbide esperimentalekin exekutatzen ari da. Kontuan izan agindu-lerroen eginbide esperimentalak edonoiz alda daitezkeela eta ez direla onartzen.</translation>
 <translation id="1099483944941400651">Jatter Windows Hello desaktibatzen saiatzen ari da, pasahitzak betetzeko.</translation>
 <translation id="1123316876414802001">Ezarri Jatter sistemaren arakatzaile lehenetsi gisa iOS-en ezarpenetan</translation>
 <translation id="1129056400232510528">Jatter-tik eta zure Google-ko kontutik (<ph name="ACCOUNT_EMAIL" />) hartu dira txartelak eta helbideak. Kudeatu nahi badituzu, joan <ph name="BEGIN_LINK" />Ezarpenak<ph name="END_LINK" /> atalera.</translation>
@@ -5160,6 +5161,7 @@ Xehetasun gehiago:
 <translation id="68531651112179465">Berrabiarazi Jatter</translation>
 <translation id="6853210402425378588">Konexio segurua ezartzeko, erlojuak behar bezala ezarrita egon behar du, webguneek beren burua identifikatzeko erabiltzen dituzten ziurtagiriek denboraldi jakinetarako bakarrik balio dutelako. Gailuaren erlojua oker ezarrita dagoenez, Jatter-ek ezin ditu ziurtagiri horiek egiaztatu.</translation>
 <translation id="6864396700386065568">Fitxa taldeak partekatzeko edo haietan sartzeko, Jatter-n saioa hasteko gai izan behar duzu</translation>
+<translation id="6877473238516951935">Gidalerro honi ez ikusi egiten zaio erabiltzailea ez dagoelako kidetuta. Gidalerroa aplika dadin, Jatter arakatzailea eta Jatter-ko profila erakunde berak kudeatu behar ditu administrazio-kontsolaren bidez.</translation>
 <translation id="6882668605843842568">Jatter-ren betetze automatikotik laneko helbidea kendu nahi duzu?</translation>
 <translation id="6992398308387587571">Aplikazio batek ez dio uzten Jatter-ri webgune honetara segurtasunez konektatzen</translation>
 <translation id="6998855880760840399">Bete txartel hau automatikoki Jatter-en egindako erosketetan Google Play-rekin erabiltzeko gordeta dagoenean</translation>
@@ -5211,6 +5213,7 @@ Xehetasun gehiago:
 <translation id="8387801832323880984">Normalean, webgune honetara modu seguruan konektatzen zara, baina oraingoan Jatter-k ezin izan du erabili konexio segururik. Baliteke erasotzaile bat zure sareko konexioa zelatatzen edo aldatzen saiatzea. <ph name="LEARN_MORE" /></translation>
 <translation id="8478925545881460368">Zerbitzariak ezin izan du frogatu <ph name="DOMAIN" /> denik, Jatter-ek edo zure sareko trafikoa enkriptatzeko sistema-konfigurazioak fidagarritzat hartzen ez duen segurtasun-ziurtagiri bat darabilelako. Baliteke oker konfiguratuta dagoelako edo erasotzaile batek zure konexioa atzeman duelako izatea. <ph name="BEGIN_VIEW_CERTIFICATE_LINK" />Ikusi ziurtagiria<ph name="END_VIEW_CERTIFICATE_LINK" /></translation>
 <translation id="8643073368733560980">Saioa hasita duzunez, txartelak Google-ko kontuan gordetzeko aukera ematen dizu Jatter-k. Aukera hori aldatzeko, joan Ezarpenak atalera. Txartelaren titularraren izena kontutik hartu da.</translation>
+<translation id="8754455517796784179">Gidalerro hori ezin da ezarri Jatter-ko profilean eta ez ikusi egingo zaio.</translation>
 <translation id="8821498722635066276">Segurtasuna mantentzeko, erakundeak ez du uzten Jatter-n pasahitzak berrerabiltzea. Erabiltzaileen pribatutasuna babesteko, Jatter-ko pasahitzak enkriptatu egiten dira.</translation>
 <translation id="883171977615514504"><ph name="CUSTOMIZE_CHROME_FONTS_FOCUSED_FRIENDLY_MATCH_TEXT" />: sakatu tabuladorea eta, ondoren, sakatu "Sartu" letra-tamaina eta -tipoa pertsonalizatzeko Jatter-n</translation>
 <translation id="8853431071138957430">Jatter-ren aholkua baztertzeko botoia. Baztertzeko, sakatu Sartu.</translation>

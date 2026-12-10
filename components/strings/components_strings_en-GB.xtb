@@ -4988,6 +4988,7 @@ Additional details:
 <translation id="1014969791435986501">Sign in to Jatter to share and join tab groups, and work together on ideas</translation>
 <translation id="1038446801886111792">Jatter browser would like to use fingerprint to autofill passwords</translation>
 <translation id="1053994248133398169">Jatter is out of date</translation>
+<translation id="1077742571415828366">This instance of Jatter is running with command line flags manually set. Note that command line flags may change at any time and are not supported.</translation>
 <translation id="1099483944941400651">Jatter is trying to turn off Windows Hello for filling passwords.</translation>
 <translation id="1123316876414802001">Set Jatter as the system's default browser in iOS settings</translation>
 <translation id="1129056400232510528">Cards and addresses are from Jatter and your Google Account (<ph name="ACCOUNT_EMAIL" />). You can manage them in <ph name="BEGIN_LINK" />Settings<ph name="END_LINK" />.</translation>
@@ -5168,6 +5169,7 @@ Additional details:
 <translation id="68531651112179465">Restart Jatter</translation>
 <translation id="6853210402425378588">To establish a secure connection, your clock needs to be set correctly. This is because the certificates that websites use to identify themselves are only valid for specific periods of time. Since your device's clock is incorrect, Jatter cannot verify these certificates.</translation>
 <translation id="6864396700386065568">To share or join tab groups, you must be able to sign in to Jatter</translation>
+<translation id="6877473238516951935">This policy is ignored because the user is unaffiliated. For this policy to be applied, the Jatter browser and profile must be managed through the Admin console by the same organisation.</translation>
 <translation id="6882668605843842568">Remove work address from Jatter autofill?</translation>
 <translation id="6992398308387587571">An application is stopping Jatter from safely connecting to this site</translation>
 <translation id="6998855880760840399">Autofill this card for purchases made in Jatter when it's saved to use with Google Pay</translation>
@@ -5220,6 +5222,7 @@ Additional details:
 <translation id="8387801832323880984">You usually connect to this site securely, but Jatter couldn't use a secure connection this time. An attacker might be trying to eavesdrop or modify your network connection. <ph name="LEARN_MORE" /></translation>
 <translation id="8478925545881460368">This server could not prove that it is <ph name="DOMAIN" /> because it is using a security certificate that is not trusted by Jatter or your system configuration for web traffic encryption. This may be caused by a misconfiguration or an attacker intercepting your connection. <ph name="BEGIN_VIEW_CERTIFICATE_LINK" />View certificate<ph name="END_VIEW_CERTIFICATE_LINK" /></translation>
 <translation id="8643073368733560980">Jatter is offering to save your cards in your Google account because you are signed in. You can change this behaviour in settings. The cardholder name comes from your account.</translation>
+<translation id="8754455517796784179">This policy cannot be set at the Jatter profile level and will be ignored.</translation>
 <translation id="8821498722635066276">To maintain security, your organisation doesn't allow passwords to be reused in Jatter. Passwords in Jatter are encrypted to protect user privacy.</translation>
 <translation id="883171977615514504"><ph name="CUSTOMIZE_CHROME_FONTS_FOCUSED_FRIENDLY_MATCH_TEXT" />: press Tab then Enter to customise font sizes and typefaces in Jatter</translation>
 <translation id="8853431071138957430">Dismiss Jatter tip button, press Enter to dismiss</translation>

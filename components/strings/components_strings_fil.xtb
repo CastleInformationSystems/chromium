@@ -4988,6 +4988,7 @@ Mga karagdagang detalye:
 <translation id="1014969791435986501">Mag-sign in sa Jatter para mag-share ng at sumali sa mga grupo ng tab, at makipagtulungan sa mga ideya</translation>
 <translation id="1038446801886111792">Gustong gumamit ng Jatter browser ng fingerprint para i-autofill ang mga password</translation>
 <translation id="1053994248133398169">Luma na ang Jatter</translation>
+<translation id="1077742571415828366">Tumatakbo ang instance na ito ng Jatter nang may mga manual na itinakdang command line flag. Tandaang posibleng magbago ang mga command line flag anumang oras at hindi sinusuportahan ang mga ito.</translation>
 <translation id="1099483944941400651">Sinusubukan ng Jatter na i-off ang Windows Hello para sa paglalagay ng mga password.</translation>
 <translation id="1123316876414802001">Itakda ang Jatter bilang default na browser ng system sa mga setting ng iOS</translation>
 <translation id="1129056400232510528">Ang mga card at address ay mula sa Jatter at sa iyong Google Account (<ph name="ACCOUNT_EMAIL" />). Maaari mong pamahalaan ang mga ito sa <ph name="BEGIN_LINK" />Mga Setting<ph name="END_LINK" />.</translation>
@@ -5168,6 +5169,7 @@ Mga karagdagang detalye:
 <translation id="68531651112179465">I-restart ang Jatter</translation>
 <translation id="6853210402425378588">Upang makapagtatag ng secure na koneksyon, kailangang itakda nang tama ang iyong orasan. Ito ay dahil sa may-bisa lang ang mga certificate na ginagamit ng mga website upang tukuyin ang mga sarili ng mga ito sa loob ng mga partikular na tagal ng panahon. Dahil mali ang orasan ng iyong device, hindi ma-verify ng Jatter ang mga certificate na ito.</translation>
 <translation id="6864396700386065568">Para mag-share ng o sumali sa mga grupo ng tab, dapat ay makapag-sign in ka sa Jatter</translation>
+<translation id="6877473238516951935">Binalewala ang patakarang ito dahil hindi affiliated ang user. Para malapat ang patakarang ito, dapat pamahalaan ng iisang organisasyon ang Jatter browser at profile sa pamamagitan ng Admin console.</translation>
 <translation id="6882668605843842568">Alisin ang address ng trabaho sa autofill sa Jatter?</translation>
 <translation id="6992398308387587571">Pinipigilan ng isang application na makakonekta nang ligtas ang Jatter sa site na ito</translation>
 <translation id="6998855880760840399">I-autofill ang card na ito para sa mga pagbiling ginawa sa Jatter kapag na-save ito para magamit sa Google Pay</translation>
@@ -5220,6 +5222,7 @@ Mga karagdagang detalye:
 <translation id="8387801832323880984">Kadalasang secure kang nakakakonekta sa site na ito, pero hindi makagamit ng secure na koneksyon ang Jatter sa ngayon. Posibleng may attacker na sumusubok na alamin o baguhin ang iyong koneksyon ng network. <ph name="LEARN_MORE" /></translation>
 <translation id="8478925545881460368">Hindi mapatunayan ng server na ito na <ph name="DOMAIN" /> ito dahil gumagamit ito ng certificate na panseguridad na hindi pinagkakatiwalaan ng Jatter o ng iyong configuration ng system para sa pag-encrypt ng trapiko sa web. Posibleng sanhi ito ng maling pag-configure, o ng pag-intercept ng isang attacker sa koneksyon mo. <ph name="BEGIN_VIEW_CERTIFICATE_LINK" />Tingnan ang Certificate<ph name="END_VIEW_CERTIFICATE_LINK" /></translation>
 <translation id="8643073368733560980">Nag-aalok ang Jatter na i-save ang iyong mga card sa Google Account mo dahil naka-sign in ka. Puwede mong baguhin ang gawing ito sa mga setting. Mula sa iyong account ang pangalan ng cardholder.</translation>
+<translation id="8754455517796784179">Hindi maitatakda ang patakarang ito sa antas ng profile ng Jatter at babalewalain ito.</translation>
 <translation id="8821498722635066276">Para mapanatili ang seguridad, hindi pinapayagan ng iyong organisasyon na magamit ulit ang mga password sa Jatter. Naka-encrypt ang mga password sa Jatter para protektahan ang privacy ng user.</translation>
 <translation id="883171977615514504"><ph name="CUSTOMIZE_CHROME_FONTS_FOCUSED_FRIENDLY_MATCH_TEXT" />, Pindutin ang tab at pagkatapos ay ang Enter para i-customize ang mga laki ng font at typeface sa Jatter</translation>
 <translation id="8853431071138957430">Button na I-dismiss ang Tip sa Jatter, pindutin ang Enter para i-dismiss</translation>

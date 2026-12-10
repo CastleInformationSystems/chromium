@@ -4990,6 +4990,7 @@ Papildoma išsami informacija:
 <translation id="1014969791435986501">Prisijunkite prie „Jatter“, kad galėtumėte bendrinti skirtukų grupes ir prie jų prisijungti bei kartu kurti idėjas</translation>
 <translation id="1038446801886111792">„Jatter“ naršyklė norėtų naudoti piršto atspaudą automatiškai užpildant slaptažodžius</translation>
 <translation id="1053994248133398169">„Jatter“ versija yra pasenusi</translation>
+<translation id="1077742571415828366">Šis „Jatter“ atvejis vykdomas neautomatiškai nustačius komandų eilutės žymas. Atminkite, kad komandų eilučių žymos gali bet kada pasikeisti ir nėra palaikomos.</translation>
 <translation id="1099483944941400651">„Jatter“ bando išjungti „Windows Hello“ slaptažodžiams užpildyti.</translation>
 <translation id="1123316876414802001">Nustatyti „Jatter“ kaip numatytąją sistemos naršyklę „iOS“ nustatymuose</translation>
 <translation id="1129056400232510528">Kortelės ir adresai naudojami iš „Jatter“ ir jūsų „Google“ paskyros (<ph name="ACCOUNT_EMAIL" />). Galite juos tvarkyti skiltyje <ph name="BEGIN_LINK" />Nustatymai<ph name="END_LINK" />.</translation>
@@ -5170,6 +5171,7 @@ Papildoma išsami informacija:
 <translation id="68531651112179465">Iš naujo paleiskite „Jatter“</translation>
 <translation id="6853210402425378588">Jei norite užmegzti saugų ryšį, turėsite tinkamai nustatyti laikrodį. To reikalaujama todėl, kad svetainių tapatybei įrodyti naudojami sertifikatai galioja tik tam tikrą laikotarpį. Kadangi įrenginio laikrodis nustatytas netinkamai, „Jatter“ negali tinkamai patvirtinti sertifikatų.</translation>
 <translation id="6864396700386065568">Kad galėtumėte bendrinti skirtukų grupes arba prisijungti prie jų, privalote galėti prisijungti prie „Jatter“</translation>
+<translation id="6877473238516951935">Šios politikos nepaisoma, nes naudotojas nesusietas. Kad būtų taikoma ši politika, „Jatter“ naršyklę ir profilį turi tvarkyti ta pati organizacija per administratoriaus pultą.</translation>
 <translation id="6882668605843842568">Pašalinti darbo adresą iš „Jatter“ automatinio pildymo?</translation>
 <translation id="6992398308387587571">Programa neleidžia „Jatter“ saugiai prisijungti prie svetainės</translation>
 <translation id="6998855880760840399">Automatiškai užpildyti šios kortelės duomenis „Jatter“ atliekamiems pirkiniams, kai ji išsaugoma naudoti su „Google Pay“</translation>
@@ -5222,6 +5224,7 @@ Papildoma išsami informacija:
 <translation id="8387801832323880984">Paprastai saugiai prisijungiate prie šios svetainės, bet šį kartą „Jatter“ nepavyko naudoti saugaus ryšio. Atakos vykdytojas gali bandyti stebėti arba keisti tinklo ryšį. <ph name="LEARN_MORE" /></translation>
 <translation id="8478925545881460368">Šiam serveriui nepavyko patvirtinti, kad tai yra <ph name="DOMAIN" />, nes jis naudoja saugos sertifikatą, kuris nėra patikimas naršyklėje „Jatter“ arba jūsų žiniatinklio srauto šifruotės sistemos konfigūracijoje. Taip gali būti dėl netinkamos konfigūracijos ar dėl ryšį pertraukusio užpuolėjo. <ph name="BEGIN_VIEW_CERTIFICATE_LINK" />Žr. sertifikatą<ph name="END_VIEW_CERTIFICATE_LINK" /></translation>
 <translation id="8643073368733560980">„Jatter“ siūlo išsaugoti korteles „Google“ paskyroje, nes esate prisijungę. Šią elgseną galite pakeisti nustatymuose. Kortelės savininko vardas gaunamas iš jūsų paskyros.</translation>
+<translation id="8754455517796784179">Šios politikos negalima nustatyti „Jatter“ profilio lygiu ir jos bus nepaisoma.</translation>
 <translation id="8821498722635066276">Siekdama užtikrinti saugą, jūsų organizacija neleidžia pakartotinai naudoti slaptažodžių naršyklėje „Jatter“. „Jatter“ slaptažodžiai yra užšifruoti, siekiant apsaugoti naudotojų privatumą.</translation>
 <translation id="883171977615514504"><ph name="CUSTOMIZE_CHROME_FONTS_FOCUSED_FRIENDLY_MATCH_TEXT" />, paspauskite tabuliavimo klavišą, tada – „Enter“, kad galėtumėte tinkinti šriftų dydį ir šriftų šeimas naršyklėje „Jatter“.</translation>
 <translation id="8853431071138957430">„Jatter“ patarimo uždarymo mygtukas, paspauskite „Enter“, kad uždarytumėte</translation>

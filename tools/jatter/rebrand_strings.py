@@ -86,10 +86,13 @@ CHROME_ANY = [('Chrome', 'Jatter')]
 CHROME_WORD = [(re.compile(r'Google\s+Chrome\b'), 'Jatter'),
                (re.compile(r'\bChrome\b'), 'Jatter')]
 # As CHROME_WORD, but "Chrome" stays in Google's product names that Jatter
-# users meet: Chrome Enterprise (Connectors, Core) and Chrome Remote Desktop.
+# users meet: Chrome Enterprise (Connectors, Core), Chrome Remote Desktop,
+# Chrome Browser Cloud Management (Chrome Enterprise Core's old name) and the
+# Chrome Webstore, where Jatter installs extensions from.
+KEPT_CHROME_NAMES = r'(?! (?:Enterprise|Remote Desktop|Browser Cloud Management|Webstore)\b)'
 CHROME_WORD_KEEP_NAMES = [
     (re.compile(r'Google\s+Chrome\b'), 'Jatter'),
-    (re.compile(r'\bChrome\b(?! (?:Enterprise|Remote Desktop)\b)'), 'Jatter')
+    (re.compile(r'\bChrome\b' + KEPT_CHROME_NAMES), 'Jatter')
 ]
 # As CHROME_WORD, for Gemini in Chrome's strings: "Chrome" stays in Google's
 # names for it ("Gemini in Chrome", "Gemini Enterprise in Chrome", "Gemini on
@@ -117,8 +120,8 @@ FLAG_CHROMIUM = re.compile(r'\bChromium\b')
 FLAG_CHROME = re.compile(r'\b(?:Chromium|Chrome)\b')
 FLAG_GOOGLE = re.compile(r'\b(?:Chromium|Google)\b')
 FLAG_ALL = re.compile(r'\b(?:Chromium|Chrome|Google)\b')
-FLAG_CHROME_KEEP_NAMES = re.compile(
-    r'\bChromium\b|\bChrome\b(?! (?:Enterprise|Remote Desktop)\b)')
+FLAG_CHROME_KEEP_NAMES = re.compile(r'\bChromium\b|\bChrome\b' +
+                                    KEPT_CHROME_NAMES)
 FLAG_CHROME_KEEP_GEMINI = re.compile(CHROME_KEEP_GEMINI_RE +
                                      r'|\bChromium\b(?! open source project\b)')
 # M147 kept "Google Pay" and "Google Maps" in autofill but removed these;
@@ -270,6 +273,12 @@ MANAGED_SINCE_M159 = [
     # Jatter's settings name it.
     ('components/collaboration_strings.grdp', SOURCE, SCRUB_CHROME,
      FLAG_CHROME),
+    # chrome://policy: "This instance of Jatter is running with command line
+    # flags…", "…set at the Jatter profile level". Google's names stay:
+    # Chrome Browser Cloud Management, the Chrome Webstore, and the "Try
+    # Chrome Enterprise Core" banner (see D8 section 5).
+    ('components/policy_strings.grdp', SOURCE, SCRUB_CHROME_KEEP_NAMES,
+     FLAG_CHROME_KEEP_NAMES),
 ]
 FAMILIES += MANAGED_SINCE_M159
 KEEP_UPSTREAM_TRANSLATION = frozenset(

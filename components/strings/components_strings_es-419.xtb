@@ -4990,6 +4990,7 @@ Detalles adicionales:
 <translation id="1014969791435986501">Accede a Jatter para compartir y unirte a grupos de pestañas, y trabajar en ideas de forma colaborativa</translation>
 <translation id="1038446801886111792">El navegador Jatter quiere usar la huella dactilar para autocompletar contraseñas</translation>
 <translation id="1053994248133398169">Jatter no está actualizado.</translation>
+<translation id="1077742571415828366">Esta instancia de Jatter se está ejecutando con funciones experimentales de la línea de comandos configuradas manualmente. Ten en cuenta que las funciones experimentales de la línea de comandos pueden cambiar en cualquier momento y no son compatibles.</translation>
 <translation id="1099483944941400651">Jatter está intentando desactivar Windows Hello para completar contraseñas.</translation>
 <translation id="1123316876414802001">Establece Jatter como el navegador predeterminado del sistema en la configuración de iOS</translation>
 <translation id="1129056400232510528">Las tarjetas y direcciones provienen de Jatter y de tu cuenta de Google (<ph name="ACCOUNT_EMAIL" />). Puedes administrar esta información en <ph name="BEGIN_LINK" />Configuración<ph name="END_LINK" />.</translation>
@@ -5170,6 +5171,7 @@ Detalles adicionales:
 <translation id="68531651112179465">Reinicia Jatter.</translation>
 <translation id="6853210402425378588">Para establecer una conexión segura, el reloj debe estar configurado correctamente. Esto se debe a que los certificados que usan los sitios web para su identificación solo son válidos por períodos de tiempo específicos. Debido a que la configuración del reloj del dispositivo es incorrecta, Jatter no puede verificar estos certificados.</translation>
 <translation id="6864396700386065568">Para compartir grupos de pestañas o unirte a ellos, debes poder acceder a Jatter</translation>
+<translation id="6877473238516951935">Se ignora esta política porque el usuario no está afiliado. Para que se aplique esta política, la misma organización debe administrar el perfil y el navegador Jatter a través de la Consola del administrador.</translation>
 <translation id="6882668605843842568">¿Quieres quitar la dirección de trabajo de la función Autocompletar de Jatter?</translation>
 <translation id="6992398308387587571">Una aplicación impide que Jatter se conecte de forma segura a este sitio</translation>
 <translation id="6998855880760840399">Autocompleta esta tarjeta para las compras realizadas en Jatter cuando se guarde para usarla con Google Pay</translation>
@@ -5222,6 +5224,7 @@ Detalles adicionales:
 <translation id="8387801832323880984">Por lo general, te conectas a este sitio de forma segura, pero Jatter no pudo usar una conexión segura esta vez. Es posible que un atacante esté intentando espiar o modificar tu conexión de red. <ph name="LEARN_MORE" /></translation>
 <translation id="8478925545881460368">Este servidor no pudo probar que su dominio sea <ph name="DOMAIN" /> porque usa un certificado de seguridad que no es de confianza para Jatter o la configuración del sistema para la encriptación del tráfico web. Es posible que se deba a una configuración incorrecta o a que un atacante haya interceptado tu conexión. <ph name="BEGIN_VIEW_CERTIFICATE_LINK" />Ver certificado<ph name="END_VIEW_CERTIFICATE_LINK" /></translation>
 <translation id="8643073368733560980">Como accediste a tu Cuenta de Google, Jatter te ofrece guardar tus tarjetas allí. Puedes modificar este comportamiento en la configuración. El nombre del titular de la tarjeta se obtiene de tu cuenta.</translation>
+<translation id="8754455517796784179">Se ignorará esta política porque no se puede establecer en el perfil de Jatter.</translation>
 <translation id="8821498722635066276">Para mantener la seguridad, tu organización no permite que se reutilicen las contraseñas en Jatter. Las contraseñas en Jatter se encriptan para proteger la privacidad del usuario.</translation>
 <translation id="883171977615514504"><ph name="CUSTOMIZE_CHROME_FONTS_FOCUSED_FRIENDLY_MATCH_TEXT" />, presiona Tab y, luego, Intro para personalizar el tamaño de las fuentes y los tipos de letra en Jatter</translation>
 <translation id="8853431071138957430">Botón para descartar la sugerencia de Jatter, presiona Intro para descartarla</translation>

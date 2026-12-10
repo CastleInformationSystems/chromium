@@ -4981,6 +4981,7 @@ Batafsil axborot:
 <translation id="1014969791435986501">Varaqlar guruhini ulashish, ularga qoʻshilish va boshqalar bilan birga ishlash uchun Jatter hisobingizga kiring</translation>
 <translation id="1038446801886111792">Jatter brauzeri parollarni avtomatik kiritishda barmoq izingizdan foydalanmoqchi</translation>
 <translation id="1053994248133398169">Jatter versiyasi eskirdi</translation>
+<translation id="1077742571415828366">Chromening ushbu nusxasi mustaqil sozlangan buyruqlar qatori bayroqlari bilan ishlamoqda. Buyruqlar qatori bayroqlari istalgan vaqtda oʻzgarishi va dastaklanmay qolishini yodda tuting.</translation>
 <translation id="1099483944941400651">Jatter parollarni kiritishda Windows Hello himoyasini faolsizlantirishga urinmoqda.</translation>
 <translation id="1123316876414802001">iOS sozlamalari orqali Jatter brauzerini tizimning asosiy qilib sozlang</translation>
 <translation id="1129056400232510528">Google hisobi (<ph name="ACCOUNT_EMAIL" />), Jatter brauzerida saqlangan karta va manzillar. Siz ularni <ph name="BEGIN_LINK" />Sozlamalar<ph name="END_LINK" /> orqali boshqarishingiz mumkin.</translation>
@@ -5156,6 +5157,7 @@ Batafsil axborot:
 <translation id="68531651112179465">Jatter’ni qayta ishga tushiring</translation>
 <translation id="6853210402425378588">Tezkor havfsiz aloqa o‘rnatish uchun tizim soati to‘g‘ri sozlangan bo‘lishi kerak. Chunki sertifikatlar saytlarda haqiqiylik tekshiruvi uchun muddat cheklamalariga ega. Agar qurilmadagi vaqt noto‘g‘ri bo‘lsa, Jatter sertifikatlardan hali ham foydalanish mumkinligini tekshira olmaydi.</translation>
 <translation id="6864396700386065568">Varaqlar guruhini ulashish yoki ularga qoʻshilish uchun Jatter hisobiga kiring</translation>
+<translation id="6877473238516951935">Bu parametr foydalanuvchi begonaligi uchun inkor etildi. Bu parametr tatbiq qilinishi uchun Jatter brauzeri va profili bir xil tashkilot tomonidan administrator konsoli orqali boshqarilishi lozim.</translation>
 <translation id="6882668605843842568">Ish manzili Jatter avtomatik kiritish vositasidan olib tashlansinmi?</translation>
 <translation id="6992398308387587571">Ilova Chromening bu saytga xavfsiz ulanishiga xalaqit qilmoqda</translation>
 <translation id="6998855880760840399">Bu karta Google Play hisobiga saqlanganidan keyin uning maʼlumotlarini Jatter xaridlarida avtomatik kiritish mumkin</translation>
@@ -5208,6 +5210,7 @@ Batafsil axborot:
 <translation id="8387801832323880984">Odatda bu saytga xavfsiz ulanasiz, lekin bu safar Jatter xavfsiz aloqa oʻrnata olmadi. Firibgar amallaringizni kuzatishga yoki tarmoq aloqasini oʻzgartirishga urinayotgan boʻlishi mumkin. <ph name="LEARN_MORE" /></translation>
 <translation id="8478925545881460368">Bu server <ph name="DOMAIN" /> veb-trafikni shifrlash uchun Jatter yoki tizim konfiguratsiyasida ishonchli xavfsizlik sertifikatidan foydalanishini tasdiqlay olmadi. Bunda konfiguratsiya xato sozlangan yoki ulanishingizga buzgʻunchi kirishga urinayotgan boʻlishi mumkin. <ph name="BEGIN_VIEW_CERTIFICATE_LINK" />Sertifikatni ochish<ph name="END_VIEW_CERTIFICATE_LINK" /></translation>
 <translation id="8643073368733560980">Hisobingizga kirganingiz uchun Jatter kartalarni Google hisobingizga saqlashni taklif qilmoqda. Buni sozlamalar orqali oʻzgartirish mumkin. Karta egasining ismi hisobingizdan olinadi.</translation>
+<translation id="8754455517796784179">Bu qoidani Jatter profili darajasida tatbiq etib boʻlmaydi va eʼtiborsiz qoldiriladi.</translation>
 <translation id="8821498722635066276">Xavfsizlik maqsadlarida tashkilotingiz Chromeda parollarni takroriy ishlatishni taqiqlagan. Foydalanuvchilar maxfiyligini himoyalash uchun parollarni shifrlaymiz.</translation>
 <translation id="883171977615514504"><ph name="CUSTOMIZE_CHROME_FONTS_FOCUSED_FRIENDLY_MATCH_TEXT" />, Chromeda shrift oʻlchami va yozuvlarini moslash uchun avval Tab, keyin Enter tugmasini bosing</translation>
 <translation id="8853431071138957430">Jatter maslahatini yopish tugmasi, yopish uchun Enter tugmasini bosing</translation>

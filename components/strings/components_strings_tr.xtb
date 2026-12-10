@@ -4988,6 +4988,7 @@ Ek ayrıntılar:
 <translation id="1014969791435986501">Sekme gruplarını paylaşmak, bunlara katılmak ve fikirler üzerinde birlikte çalışmak için Jatter'da oturum açın</translation>
 <translation id="1038446801886111792">Jatter tarayıcı, şifreleri otomatik olarak doldurmak için parmak izi kullanılmasını istiyor</translation>
 <translation id="1053994248133398169">Jatter sürümü eski</translation>
+<translation id="1077742571415828366">Bu Jatter örneği, manuel olarak ayarlanan komut satırı işaretleriyle çalışıyor. Komut satırı işaretlerinin herhangi bir zamanda değişebileceğini ve desteklenmediğini unutmayın.</translation>
 <translation id="1099483944941400651">Jatter, şifreleri doldurmak için Windows Hello'yu devre dışı bırakmaya çalışıyor.</translation>
 <translation id="1123316876414802001">Jatter'u iOS ayarlarından sistemin varsayılan tarayıcısı olarak ayarlayın.</translation>
 <translation id="1129056400232510528">Kart ve adres bilgileri Jatter'dan ve Google Hesabınızdan (<ph name="ACCOUNT_EMAIL" />) alınmaktadır. Bunları <ph name="BEGIN_LINK" />Ayarlar<ph name="END_LINK" />'dan yönetebilirsiniz.</translation>
@@ -5168,6 +5169,7 @@ Ek ayrıntılar:
 <translation id="68531651112179465">Jatter'u yeniden başlatın</translation>
 <translation id="6853210402425378588">Güvenli bir bağlantı kurmak için saatinizin doğru ayarlanmış olması gerekir. Bunun sebebi, web sitelerinin kendilerini tanımlamak için kullandıkları sertifikaların sadece belli süreler için geçerli olmasıdır. Cihazınızın saati yanlış olduğundan, Jatter bu sertifikaları doğrulayamaz.</translation>
 <translation id="6864396700386065568">Sekme gruplarını paylaşmak veya bunlara katılmak için Jatter'da oturum açabilmeniz gerekir</translation>
+<translation id="6877473238516951935">Kullanıcı bağlı olmadığından bu politika yoksayılır. Bu politikanın uygulanması için Jatter tarayıcıyı ve profilini, Yönetici Konsolu üzerinden aynı kuruluş yönetmelidir.</translation>
 <translation id="6882668605843842568">İş adresi, Jatter otomatik doldurma özelliğinden kaldırılsın mı?</translation>
 <translation id="6992398308387587571">Bir uygulama, Jatter'un bu siteye güvenli bir şekilde bağlanmasını engelliyor</translation>
 <translation id="6998855880760840399">Bu kart Google Pay ile kullanılmak üzere kaydedildiğinde Jatter'da yapılan satın alma işlemleri için otomatik olarak doldurulur</translation>
@@ -5220,6 +5222,7 @@ Ek ayrıntılar:
 <translation id="8387801832323880984">Bu siteye genelde güvenli bir şekilde bağlanıyorsunuz, ancak Jatter bu kez güvenli bir bağlantı kuramadı. Bir saldırgan, ağ bağlantınızı gizlice izlemeye veya değiştirmeye çalışıyor olabilir. <ph name="LEARN_MORE" /></translation>
 <translation id="8478925545881460368">Bu sunucu, web trafiği şifrelemesi için Jatter veya sistem yapılandırmanız tarafından güvenilmeyen bir güvenlik sertifikası kullandığından <ph name="DOMAIN" /> olduğunu kanıtlayamadı. Bu durum, yanlış yapılandırmadan veya bağlantınıza müdahale eden bir saldırgandan kaynaklanıyor olabilir. <ph name="BEGIN_VIEW_CERTIFICATE_LINK" />Sertifikayı Göster<ph name="END_VIEW_CERTIFICATE_LINK" /></translation>
 <translation id="8643073368733560980">Jatter, oturumunuz açık olduğu için kartlarınızı Google Hesabınıza kaydetmeyi öneriyor. Bu davranışı ayarlardan değiştirebilirsiniz. Kart sahibinin adı hesabınızdan gelir.</translation>
+<translation id="8754455517796784179">Bu politika, Jatter profili düzeyinde ayarlanamaz ve yoksayılır.</translation>
 <translation id="8821498722635066276">Kuruluşunuz, güvenliği korumak için Jatter'da şifrelerin yeniden kullanılmasına izin vermiyor. Jatter'daki şifreler, kullanıcı gizliliğini korumak için şifrelenir.</translation>
 <translation id="883171977615514504"><ph name="CUSTOMIZE_CHROME_FONTS_FOCUSED_FRIENDLY_MATCH_TEXT" />, Jatter'daki yazı tipi boyutlarını ve yazı tiplerini özelleştirmek için Sekme'ye, ardından Enter'a basın</translation>
 <translation id="8853431071138957430">Jatter İpucunu Kapat düğmesi, kapatmak için Enter'a basın</translation>

@@ -4986,6 +4986,7 @@ Manylion ychwanegol:
 <translation id="1014969791435986501">Mewngofnodwch i Jatter i rannu ac ymuno â grwpiau tabiau, a chydweithio ar syniadau</translation>
 <translation id="1038446801886111792">Hoffai'r porwr Jatter ddefnyddio olion bysedd i awtolenwi cyfrineiriau</translation>
 <translation id="1053994248133398169">Rydych yn defnyddio hen fersiwn o Jatter</translation>
+<translation id="1077742571415828366">Mae'r enghraifft hon o Jatter yn rhedeg gyda fflagiau llinell orchymyn wedi'u gosod yn bwrpasol. Sylwer y gall fflagiau llinell orchymyn newid unrhyw bryd ac nad ydynt yn cael eu cefnogi.</translation>
 <translation id="1099483944941400651">Mae Jatter yn ceisio diffodd Windows Hello ar gyfer llenwi cyfrineiriau.</translation>
 <translation id="1123316876414802001">Gosod Jatter fel porwr diofyn y system yng ngosodiadau iOS</translation>
 <translation id="1129056400232510528">Daw cardiau a chyfeiriadau o Jatter a'ch Cyfrif Google (<ph name="ACCOUNT_EMAIL" />). Gallwch eu rheoli yn y <ph name="BEGIN_LINK" />Gosodiadau<ph name="END_LINK" />.</translation>
@@ -5166,6 +5167,7 @@ Manylion ychwanegol:
 <translation id="68531651112179465">Ailgychwyn Jatter</translation>
 <translation id="6853210402425378588">Er mwyn gosod cysylltiad diogel, mae angen gosod eich cloc yn gywir. Mae hyn oherwydd bod y tystysgrifau y mae gwefannau yn eu defnyddio i adnabod eu hunain yn ddilys am gyfnodau penodol yn unig. Gan fod cloc eich dyfais yn anghywir, ni all Jatter ddilysu'r tystysgrifau hyn.</translation>
 <translation id="6864396700386065568">I rannu neu ymuno â grwpiau tabiau, rhaid i chi allu mewngofnodi i Jatter</translation>
+<translation id="6877473238516951935">Mae'r polisi hwn yn cael ei anwybyddu oherwydd bod y defnyddiwr yn anghysylltiedig. Er mwyn i'r polisi hwn gael ei gymhwyso, rhaid i'r un sefydliad reoli porwr a phroffil Jatter drwy'r consol Gweinyddol.</translation>
 <translation id="6882668605843842568">Tynnu cyfeiriad gwaith o awtolenwi Jatter?</translation>
 <translation id="6992398308387587571">Mae ap yn atal Jatter rhag cysylltu'n ddiogel â'r wefan hon</translation>
 <translation id="6998855880760840399">Awtolenwi'r cerdyn hwn ar gyfer pryniannau a wneir yn Jatter pan fydd wedi'i gadw i'w ddefnyddio gyda Google Pay</translation>
@@ -5218,6 +5220,7 @@ Manylion ychwanegol:
 <translation id="8387801832323880984">Rydych chi fel arfer yn cysylltu â'r wefan hon yn ddiogel, ond ni allai Jatter ddefnyddio cysylltiad diogel y tro hwn. Mae'n bosib bod ymosodwr yn ceisio clustfeinio neu addasu eich cysylltiad rhwydwaith. <ph name="LEARN_MORE" /></translation>
 <translation id="8478925545881460368">Ni allai'r gweinydd hwn brofi ei fod yn <ph name="DOMAIN" /> oherwydd ei fod yn defnyddio tystysgrif diogelwch nad yw Jatter na ffurfweddiad eich system yn ymddiried ynddi ar gyfer amgryptio traffig gwe. Gall hyn gael ei achosi gan gamffurfweddiad neu ymosodwr yn rhyng-gipio'ch cysylltiad. <ph name="BEGIN_VIEW_CERTIFICATE_LINK" />Gweld y Dystysgrif<ph name="END_VIEW_CERTIFICATE_LINK" /></translation>
 <translation id="8643073368733560980">Mae Jatter yn cynnig cadw eich cardiau yn eich Cyfrif Google oherwydd eich bod wedi mewngofnodi. Gallwch newid yr ymddygiad hwn yn y gosodiadau. Daw enw'r deiliad cerdyn o'ch cyfrif.</translation>
+<translation id="8754455517796784179">Ni ellir gosod y polisi hwn ar lefel proffil Jatter a bydd yn cael ei anwybyddu.</translation>
 <translation id="8821498722635066276">Er mwyn cynnal diogelwch, nid yw eich sefydliad yn caniatáu i gyfrineiriau gael eu hailddefnyddio yn Jatter. Mae cyfrineiriau yn Jatter wedi'u hamgryptio i amddiffyn preifatrwydd defnyddwyr.</translation>
 <translation id="883171977615514504"><ph name="CUSTOMIZE_CHROME_FONTS_FOCUSED_FRIENDLY_MATCH_TEXT" />, Pwyswch Tab yna Enter i addasu meintiau ffont a theipiau yn Jatter</translation>
 <translation id="8853431071138957430">Botwm Diystyru Awgrym Jatter, pwyswch Enter i ddiystyru</translation>

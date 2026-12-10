@@ -4987,6 +4987,7 @@ Dodatkowe informacje:
 <translation id="1014969791435986501">Zaloguj się w Jatter, aby udostępniać grupy kart i do nich dołączać oraz wspólnie pracować nad pomysłami</translation>
 <translation id="1038446801886111792">Przeglądarka Jatter chce używać odcisku palca do autouzupełniania haseł</translation>
 <translation id="1053994248133398169">Jatter jest nieaktualny</translation>
+<translation id="1077742571415828366">Ta instancja Jatter działa z ręcznie ustawionymi flagami wiersza poleceń. Pamiętaj, że flagi wiersza poleceń są nieobsługiwane i mogą ulec zmianie w każdej chwili.</translation>
 <translation id="1099483944941400651">Jatter próbuje wyłączyć używanie Windows Hello do wypełniania haseł.</translation>
 <translation id="1123316876414802001">Ustaw Jatter jako domyślną przeglądarkę systemową w ustawieniach iOS</translation>
 <translation id="1129056400232510528">Karty i adresy pochodzą z Jatter i Twojego konta Google (<ph name="ACCOUNT_EMAIL" />). Możesz nimi zarządzać w <ph name="BEGIN_LINK" />Ustawieniach<ph name="END_LINK" />.</translation>
@@ -5167,6 +5168,7 @@ Dodatkowe informacje:
 <translation id="68531651112179465">Uruchom ponownie Jatter</translation>
 <translation id="6853210402425378588">Aby nawiązać bezpieczne połączenie, Twój zegar musi mieć ustawioną prawidłową godzinę. Jest to wymagane, ponieważ certyfikaty używane do identyfikacji stron internetowych są ważne tylko przez określony czas. Ponieważ zegar Twojego urządzenia nie jest ustawiony prawidłowo, Jatter nie może zweryfikować tych certyfikatów.</translation>
 <translation id="6864396700386065568">Aby udostępniać grupy kart lub do nich dołączać, musisz mieć możliwość logowania się w Jatter</translation>
+<translation id="6877473238516951935">Ta zasada jest ignorowana, ponieważ użytkownik jest niepowiązany. Aby można było zastosować tę zasadę, przeglądarka i profil Jatter muszą być zarządzane w konsoli administracyjnej przez tę samą organizację.</translation>
 <translation id="6882668605843842568">Usunąć adres służbowy z autouzupełniania w Jatter?</translation>
 <translation id="6992398308387587571">Aplikacja uniemożliwia Jatter bezpieczne połączenie się z tą stroną</translation>
 <translation id="6998855880760840399">Gdy zapiszesz tę kartę do użycia w Google Pay, jej dane będą uzupełniane automatycznie podczas zakupów w Jatter</translation>
@@ -5219,6 +5221,7 @@ Dodatkowe informacje:
 <translation id="8387801832323880984">Zazwyczaj łączysz się z tą witryną w bezpieczny sposób, ale tym razem w Jatter nie udało się użyć bezpiecznego połączenia. Osoba przeprowadzająca atak może próbować podsłuchać lub zmodyfikować Twoje połączenie sieciowe. <ph name="LEARN_MORE" /></translation>
 <translation id="8478925545881460368">Ten serwer nie może udowodnić, że należy do domeny <ph name="DOMAIN" />, ponieważ używa certyfikatu bezpieczeństwa, który nie jest zaufany przez Jatter ani konfigurację systemu do szyfrowania ruchu internetowego. Może to wynikać z błędnej konfiguracji lub przechwycenia połączenia. <ph name="BEGIN_VIEW_CERTIFICATE_LINK" />Wyświetl certyfikat<ph name="END_VIEW_CERTIFICATE_LINK" /></translation>
 <translation id="8643073368733560980">Jatter proponuje zalogowanym użytkownikom zapisywanie kart na koncie Google. Możesz to zmienić w ustawieniach. Imię i nazwisko posiadacza karty pochodzi z Twojego konta.</translation>
+<translation id="8754455517796784179">Tej zasady nie można ustawić na poziomie profilu Jatter, dlatego zostanie ona zignorowana.</translation>
 <translation id="8821498722635066276">Aby zapewnić bezpieczeństwo, Twoja organizacja nie zezwala na ponowne używanie haseł w Jatter. Hasła w Jatter są szyfrowane, aby chronić prywatność użytkowników.</translation>
 <translation id="883171977615514504"><ph name="CUSTOMIZE_CHROME_FONTS_FOCUSED_FRIENDLY_MATCH_TEXT" />; aby dostosować rozmiary i kroje czcionek w Jatter, naciśnij Tab, a potem Enter</translation>
 <translation id="8853431071138957430">Przycisk zamykający wskazówkę dotyczącą Jatter; aby zamknąć, naciśnij Enter</translation>

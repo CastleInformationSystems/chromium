@@ -4986,6 +4986,7 @@
 <translation id="1014969791435986501">登入 Jatter 即可分享和加入分頁群組，集思廣益</translation>
 <translation id="1038446801886111792">Jatter 瀏覽器想使用指紋自動填入密碼</translation>
 <translation id="1053994248133398169">Jatter 版本過舊</translation>
+<translation id="1077742571415828366">此 Jatter 執行例項正在使用手動設定的指令列標記。請注意，指令列標記可能隨時變更，且不受支援。</translation>
 <translation id="1099483944941400651">Jatter 正在嘗試關閉 Windows Hello，以便填入密碼。</translation>
 <translation id="1123316876414802001">在 iOS 設定中將 Jatter 設定為系統的預設瀏覽器</translation>
 <translation id="1129056400232510528">信用卡和地址選項均來自 Jatter 和您的 Google 帳戶 (<ph name="ACCOUNT_EMAIL" />)。您可在「<ph name="BEGIN_LINK" />設定<ph name="END_LINK" />」中管理這些選項。</translation>
@@ -5164,6 +5165,7 @@
 <translation id="68531651112179465">重新啟動 Jatter</translation>
 <translation id="6853210402425378588">如要建立安全連線，您時鐘的設定必須正確無誤；因為網站用於自我識別的憑證僅在特定時間內有效。由於您裝置的時鐘設定有誤，Jatter 無法驗證這些憑證。</translation>
 <translation id="6864396700386065568">你必須能夠登入 Jatter，才能分享或加入分頁群組</translation>
+<translation id="6877473238516951935">由於使用者無關聯，因此系統會忽略此政策。如要套用此政策，Jatter 瀏覽器和設定檔必須是由同一機構透過管理控制台管理。</translation>
 <translation id="6882668605843842568">要從 Jatter 自動填入功能中移除公司地址嗎？</translation>
 <translation id="6992398308387587571">有應用程式令 Jatter 無法安全地連接至此網站</translation>
 <translation id="6998855880760840399">只要將此卡儲存至 Google Pay，就能在 Jatter 中購物時自動填入卡資料</translation>
@@ -5216,6 +5218,7 @@
 <translation id="8387801832323880984">你通常可經由安全連線前往此網站，但 Jatter 目前無法使用安全連線。攻擊者可能會試圖監視或修改你的網絡連線。<ph name="LEARN_MORE" /></translation>
 <translation id="8478925545881460368">伺服器所用的安全性憑證未受 Jatter 或系統網絡流量加密設定的信任，因此無法證明屬於 <ph name="DOMAIN" /> 網域。這可能是由於設定錯誤，或有攻擊者攔截你的連線。<ph name="BEGIN_VIEW_CERTIFICATE_LINK" />查看憑證<ph name="END_VIEW_CERTIFICATE_LINK" /></translation>
 <translation id="8643073368733560980">由於您已登入，因此 Jatter 提議將您的付款卡儲存至 Google 帳戶。您可在設定中變更此行為。持卡人姓名來自您的帳戶。</translation>
+<translation id="8754455517796784179">此政策無法設定於 Jatter 設定檔層級，因此會被忽略。</translation>
 <translation id="8821498722635066276">為確保安全，你的機構不允許在 Jatter 重用密碼。Jatter  會將密碼加密，以保護使用者私隱。</translation>
 <translation id="883171977615514504"><ph name="CUSTOMIZE_CHROME_FONTS_FOCUSED_FRIENDLY_MATCH_TEXT" />，㩒一下 Tab 鍵，然後㩒一下 Enter 鍵就可以自訂 Jatter 嘅字型大小同字體</translation>
 <translation id="8853431071138957430">關閉 Jatter 提示按鈕，按 Enter 鍵即可關閉</translation>

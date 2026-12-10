@@ -4980,6 +4980,7 @@ Aanvullende informatie:
 <translation id="1014969791435986501">Log in bij Jatter om tabbladgroepen te delen en eraan deel te nemen en samen aan ideeën te werken</translation>
 <translation id="1038446801886111792">De Jatter-browser wil je vingerafdruk gebruiken om wachtwoorden automatisch in te vullen</translation>
 <translation id="1053994248133398169">Jatter is verouderd</translation>
+<translation id="1077742571415828366">Deze instantie van Jatter wordt uitgevoerd met handmatig ingestelde opdrachtregelflags. Opdrachtregelflags kunnen op elk moment worden gewijzigd en worden niet ondersteund.</translation>
 <translation id="1099483944941400651">Jatter probeert Windows Hello aan te zetten voor het invullen van wachtwoorden.</translation>
 <translation id="1123316876414802001">Jatter instellen als de standaardbrowser van het systeem in de iOS-instellingen</translation>
 <translation id="1129056400232510528">Passen en adressen zijn afkomstig uit Jatter en je Google-account (<ph name="ACCOUNT_EMAIL" />). Je kunt ze beheren in <ph name="BEGIN_LINK" />Instellingen<ph name="END_LINK" />.</translation>
@@ -5160,6 +5161,7 @@ Aanvullende informatie:
 <translation id="68531651112179465">Jatter opnieuw starten</translation>
 <translation id="6853210402425378588">Als je een beveiligde verbinding tot stand wilt brengen, moet je klok goed zijn ingesteld. Dit moet omdat de certificaten die deze websites gebruiken om zichzelf te identificeren, slechts gedurende bepaalde perioden geldig zijn. Aangezien de klok van je apparaat niet goed is ingesteld, kan Jatter deze certificaten niet verifiëren.</translation>
 <translation id="6864396700386065568">Als je tabbladgroepen wilt delen of eraan wilt deelnemen, moet je kunnen inloggen bij Jatter</translation>
+<translation id="6877473238516951935">Dit beleid wordt genegeerd omdat de gebruiker niet gelieerd is. Dit beleid kan alleen worden toegepast als de Jatter-browser en het Jatter-profiel door dezelfde organisatie worden beheerd via de Beheerdersconsole.</translation>
 <translation id="6882668605843842568">Werkadres verwijderen uit automatisch invullen in Jatter?</translation>
 <translation id="6992398308387587571">Een app voorkomt dat Jatter veilig verbinding kan maken met deze site</translation>
 <translation id="6998855880760840399">Deze kaart automatisch invullen voor aankopen die je doet in Jatter als de kaart is opgeslagen voor gebruik met Google Pay</translation>
@@ -5212,6 +5214,7 @@ Aanvullende informatie:
 <translation id="8387801832323880984">Meestal kun je beveiligd verbinding maken met deze site, maar deze keer is het Jatter niet gelukt. Een aanvaller probeert je netwerkverbinding af te luisteren of aan te passen. <ph name="LEARN_MORE" /></translation>
 <translation id="8478925545881460368">Deze server kan niet bewijzen dat dit <ph name="DOMAIN" /> is, omdat de server een beveiligingscertificaat gebruikt dat niet wordt vertrouwd door Jatter of je systeemconfiguratie voor versleuteling van webverkeer. Dit kan worden veroorzaakt door een verkeerde configuratie of een aanvaller die je verbinding onderschept. <ph name="BEGIN_VIEW_CERTIFICATE_LINK" />Certificaat bekijken<ph name="END_VIEW_CERTIFICATE_LINK" /></translation>
 <translation id="8643073368733560980">Jatter biedt aan je kaarten in je Google-account op te slaan omdat je bent ingelogd. Je kunt dit wijzigen in de instellingen. De naam van de kaarthouder is afkomstig uit je account.</translation>
+<translation id="8754455517796784179">Je kunt dit beleid niet instellen op Jatter-profielniveau. Het beleid wordt genegeerd.</translation>
 <translation id="8821498722635066276">Je organisatie staat niet toe dat wachtwoorden worden hergebruikt in Jatter om de beveiliging te behouden. Wachtwoorden in Jatter worden versleuteld om de privacy van gebruikers te beschermen.</translation>
 <translation id="883171977615514504"><ph name="CUSTOMIZE_CHROME_FONTS_FOCUSED_FRIENDLY_MATCH_TEXT" />, druk op Tab en daarna op Enter om je lettertypen en lettergrootten aan te passen in Jatter</translation>
 <translation id="8853431071138957430">Knop Jatter-tip sluiten, druk op Enter om te sluiten</translation>

@@ -4986,6 +4986,7 @@ Papildu informācija:
 <translation id="1014969791435986501">Pierakstieties pārlūkā Jatter, lai kopīgotu ciļņu grupas, pievienotos tām un kopīgi radītu jaunas idejas.</translation>
 <translation id="1038446801886111792">Jatter paroļu automātiskai aizpildei lūdz izmantot pirksta nospiedumu</translation>
 <translation id="1053994248133398169">Jatter versija ir novecojusi.</translation>
+<translation id="1077742571415828366">Šī Jatter instance darbojas ar manuāli iestatītām komandrindas atzīmēm. Ņemiet vērā, ka komandrindas atzīmes jebkurā laikā var tikt mainītas un netiek atbalstītas.</translation>
 <translation id="1099483944941400651">Jatter mēģina izslēgt funkciju Windows Hello, kas paredzēta paroļu aizpildei.</translation>
 <translation id="1123316876414802001">Iestatīt Jatter kā sistēmas noklusējuma pārlūku iOS iestatījumos</translation>
 <translation id="1129056400232510528">Kartes un adreses tiek iegūtas no Jatter un jūsu Google konta (<ph name="ACCOUNT_EMAIL" />). Varat tās pārvaldīt <ph name="BEGIN_LINK" />iestatījumos<ph name="END_LINK" />.</translation>
@@ -5166,6 +5167,7 @@ Papildu informācija:
 <translation id="68531651112179465">Restartējiet pārlūku Jatter</translation>
 <translation id="6853210402425378588">Lai izveidotu drošu savienojumu, ir jāiestata pareizs pulksteņa laiks. Tas ir nepieciešams, jo sertifikāti, kurus vietnes izmanto, lai tiktu identificētas, ir derīgi tikai noteiktos laika periodos. Tā kā jūsu ierīces pulkstenis nav pareizi iestatīts, Jatter nevar verificēt šos sertifikātus.</translation>
 <translation id="6864396700386065568">Lai kopīgotu vai pievienotos ciļņu grupām, ir svarīgi, lai jūs varētu pierakstīties pārlūkā Jatter.</translation>
+<translation id="6877473238516951935">Šī politika tiek ignorēta, jo lietotājs nav saistīts. Lai šī politika tiktu lietota, pārlūks Jatter un profils ir jāpārvalda administratora konsolē vienā organizācijā.</translation>
 <translation id="6882668605843842568">Vai noņemt darbavietas adresi no Jatter automātiskās aizpildes?</translation>
 <translation id="6992398308387587571">Lietojumprogrammas darbības dēļ pārlūkā Jatter nevar izveidot drošu savienojumu ar šo vietni</translation>
 <translation id="6998855880760840399">Automātiski aizpildiet šīs kartes datus pirkumiem, kas tiek veikti pārlūkā Jatter, kad šī karte ir saglabāta izmantošanai pakalpojumā Google Pay.</translation>
@@ -5218,6 +5220,7 @@ Papildu informācija:
 <translation id="8387801832323880984">Parasti jūs izveidojat drošu savienojumu ar šo vietni, taču šoreiz Jatter nevarēja izmantot drošu savienojumu. Iespējams, kāds uzbrucējs mēģina izsekot jūsu darbības vai mainīt jūsu tīkla savienojumu. <ph name="LEARN_MORE" /></translation>
 <translation id="8478925545881460368">Šis serveris nevarēja pierādīt, ka šī ir vietne <ph name="DOMAIN" />, jo tajā tiek izmantots drošības sertifikāts, kas netiek uzskatīts par uzticamu pārlūkā Jatter vai jūsu sistēmas konfigurācijā, lai šifrētu tīmekļa datplūsmu. Šī problēma var rasties nepareizas konfigurācijas dēļ vai tādēļ, ka kāds uzbrucējs ir pārtvēris jūsu savienojumu. <ph name="BEGIN_VIEW_CERTIFICATE_LINK" />Skatīt sertifikātu<ph name="END_VIEW_CERTIFICATE_LINK" /></translation>
 <translation id="8643073368733560980">Pārlūkprogrammā Jatter tiek piedāvāts saglabāt jūsu kartes Google kontā, jo esat pierakstījies. Varat mainīt šo darbību iestatījumos. Kartes īpašnieka vārds tiek iegūts no jūsu konta.</translation>
+<translation id="8754455517796784179">Šo politiku nevar iestatīt Jatter profila līmenī, un tā tiks ignorēta.</translation>
 <translation id="8821498722635066276">Drošības nolūkos jūsu organizācija neļauj pārlūkā Jatter atkārtoti izmantot paroles. Lai aizsargātu lietotāju konfidencialitāti, pārlūkā Jatter paroles tiek šifrētas.</translation>
 <translation id="883171977615514504"><ph name="CUSTOMIZE_CHROME_FONTS_FOCUSED_FRIENDLY_MATCH_TEXT" />, lai pielāgotu fontu izmērus un burtveidolus pārlūkā Jatter, nospiediet tabulēšanas taustiņu un pēc tam — taustiņu Enter</translation>
 <translation id="8853431071138957430">Jatter padoma noraidīšanas poga; nospiediet taustiņu Enter, lai noraidītu</translation>
