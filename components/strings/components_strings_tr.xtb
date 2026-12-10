@@ -5097,6 +5097,7 @@ Ek ayrıntılar:
 <translation id="4091544193092060590">Jatter ödeme yöntemlerini düzenlemeye çalışıyor.</translation>
 <translation id="4127019977473977051">Jatter'a eklenen uzantılarla ilgili veriler analiz edilmek üzere üçüncü taraflara gönderilir ve yöneticiniz tarafından görülebilir. Ad, yükleme zamanı, yükleme kaynağı gibi uzantılarla ilgili bilgilerin yanı sıra uzantılarla ilişkili etkinlikler (ör. sekme değiştirme, web siteleriyle iletişime geçme veya çerezlere erişme) bu veriler arasında yer alır. Bu veriler hem Jatter Web Mağazası'ndan hem de mağaza dışından yüklenen uzantılar için toplanır.</translation>
 <translation id="4313968926721262748">Ev adresi, Jatter otomatik doldurma özelliğinden kaldırılsın mı?</translation>
+<translation id="4356395190958907384">Jatter, daha kişiselleştirilmiş yanıtlar almak için sorunuzla alakalı olabilecek açık sekmelerin sayfa içeriğini ve URL'lerini otomatik olarak Google'a gönderir. Jatter yalnızca çalıştığınız penceredeki sekmeleri paylaşır.</translation>
 <translation id="4492021768073793831">Konumunuzu kullanması için Jatter'a <ph name="LINK" /> üzerinden erişim izni verin.</translation>
 <translation id="4549138705794736325">Bu bilgiler, Jatter otomatik doldurma özelliğinden kaldırılsın mı?</translation>
 <translation id="4578429788436338836">Jatter aşağıdaki bilgileri <ph name="BEGIN_EMPHASIS" />kaydetmez<ph name="END_EMPHASIS" />:
@@ -5140,6 +5141,7 @@ Ek ayrıntılar:
 <translation id="5818153827230270294">Jatter, internette gezinirken sizi koruyacak yerleşik güvenlik özelliklerine sahiptir. Örneğin Google Güvenli Tarama, ziyaret etmeye çalıştığınız sitede kısa süre önce <ph name="BEGIN_LINK" />zararlı yazılım tespit etti<ph name="END_LINK" />.</translation>
 <translation id="5872755899808794708">Bu sorunun nedeni sizin veya başka birinin cihazınıza yüklediği bir sertifika olabilir. Sertifikanın ağa müdahale etmek ve izlemek amacıyla kullanıldığı bilindiğinden, Jatter bu sertifikaya güvenmez. Okul veya şirket ağı gibi izlemenin meşru olduğu durumlar vardır. İzlemeyi durduramasanız bile Jatter yine de farkında olmanızı sağlamak ister. Web’e erişen her tarayıcı ve uygulamada izleme yapılabilir.</translation>
 <translation id="5885196576174161817"><ph name="BEGIN_BOLD" />Varsayılan arama motorunuz web'de arama yapmanızı sağlar, ayrıca adres çubuğundan ve web sayfalarındaki görsellerden arama gibi Jatter özelliklerini destekler<ph name="END_BOLD" />. Arama motorunuzun desteklemediği özellikler kullanılamayabilir.</translation>
+<translation id="5901877327251660302">Jatter, daha iyi yanıtlar almak için her yeni ileti dizisinde alakalı açık sekmeleri paylaşır. Daha fazla bilgi edinin.</translation>
 <translation id="5957369876129858933">Geçiş anahtarı • Jatter profiliniz</translation>
 <translation id="5972485915123446372"><ph name="HISTORY_CLUSTERS_SEARCH_FOCUSED_FRIENDLY_MATCH_TEXT" />, Sekme'ye basın, ardından yolculuğunuzu devam ettirmek ve Jatter geçmişinizdeki alakalı etkinlikleri görmek için Enter'a basın</translation>
 <translation id="5990067912078791615">Jatter Dinozor oyununu oyna</translation>
@@ -5162,6 +5164,7 @@ Ek ayrıntılar:
 <translation id="6492090258793625748">Hesabınızdaki verileri yönetin düğmesi, Google Hesabınıza hangi Jatter bilgilerini kaydettiğinizi yönetmek için etkinleştirin</translation>
 <translation id="650698668730177063">Jatter, <ph name="BEGIN_BOLD" /><ph name="ORG_NAME" /><ph name="END_BOLD" /> şifrenizi başka sitelerde kullandıysanız sıfırlamanızı önerir.</translation>
 <translation id="6523806858827890543">Jatter'da başka bir otomatik doldurma hizmeti kullanmak için Android Ayarları'nda ve burada ilgili hizmeti etkinleştirin</translation>
+<translation id="6605482270777480353">Bu özellik etkinleştirildiğinde Jatter, daha alakalı yanıtlar almanıza yardımcı olmak için bu penceredeki açık sekmeleri paylaşır.</translation>
 <translation id="6634317921821766816">Jatter'daki yazı tipi boyutlarını ve yazı tiplerini özelleştirin</translation>
 <translation id="666936606073966776">Jatter'da indirdiğiniz dosyaları yönetin</translation>
 <translation id="6714564778172173902">Jatter ayarlarında güvenlik kontrolü yürütün</translation>

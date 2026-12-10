@@ -5095,6 +5095,7 @@ Manylion ychwanegol:
 <translation id="4091544193092060590">Mae Jatter yn ceisio golygu dulliau talu.</translation>
 <translation id="4127019977473977051">Pan ychwanegir estyniadau at Jatter, anfonir data perthnasol am yr estyniadau hyn at drydydd partïon i'w dadansoddi a gallant fod yn weladwy i'ch gweinyddwr. Mae'r data'n cynnwys gwybodaeth am yr estyniadau megis enw, amser gosod, ffynhonnell gosod yn ogystal â gweithgarwch sy'n gysylltiedig â'r estyniadau hyn (megis newid tabiau, cysylltu â gwefannau, neu gyrchu cwcis). Cesglir y data hyn ar gyfer estyniadau a osodwyd o Jatter Web Store yn ogystal ag estyniadau oddi ar y siop.</translation>
 <translation id="4313968926721262748">Tynnu cyfeiriad cartref o awtolenwi Jatter?</translation>
+<translation id="4356395190958907384">Bydd Jatter yn anfon cynnwys tudalen a chyfeiriadau gwe o dabiau agored a allai fod yn berthnasol i'ch cwestiwn yn awtomatig i Google i gael ymatebion wedi'u personoleiddio. Dim ond o'r ffenestr rydych yn gweithio ynddi y bydd Jatter yn rhannu tabiau.</translation>
 <translation id="4492021768073793831">I ddefnyddio'ch clipfwrdd, rhowch fynediad i Jatter yn <ph name="LINK" />.</translation>
 <translation id="4549138705794736325">Tynnu'r wybodaeth hon o awtolenwi Jatter?</translation>
 <translation id="4578429788436338836"><ph name="BEGIN_EMPHASIS" />Ni fydd<ph name="END_EMPHASIS" /> Jatter yn cadw:
@@ -5138,6 +5139,7 @@ Manylion ychwanegol:
 <translation id="5818153827230270294">Mae gan Jatter nodweddion diogelwch integredig i'ch amddiffyn wrth bori - megis Pori'n Ddiogel gyda Google, a <ph name="BEGIN_LINK" />ddaeth o hyd i feddalwedd niweidiol yn ddiweddar<ph name="END_LINK" /> ar y wefan y gwnaethoch geisio ymweld â hi.</translation>
 <translation id="5872755899808794708">Mae'r broblem hon yn digwydd oherwydd tystysgrif rydych chi neu rywun arall wedi'i gosod ar eich dyfais. Mae'n hysbys bod y dystysgrif yn cael ei defnyddio i fonitro a rhyng-gipio rhwydweithiau, ac nid yw Jatter yn ymddiried ynddi. Er bod rhai achosion dilys yn bodoli ar gyfer monitro, fel ar rwydwaith ysgol neu gwmni, mae Jatter am sicrhau eich bod yn ymwybodol ei fod yn digwydd, hyd yn oed os na allwch ei atal. Gallai monitro ddigwydd mewn unrhyw borwr neu raglen sy'n defnyddio'r we.</translation>
 <translation id="5885196576174161817"><ph name="BEGIN_BOLD" />Mae eich peiriant chwilio diofyn yn gadael i chi chwilio'r we ac yn pweru nodweddion Jatter<ph name="END_BOLD" /> megis chwilio o'r bar cyfeiriad ac o luniau ar dudalennau gwe. Mae'n bosib na fydd nodwedd ar gael os nad yw'ch peiriant chwilio yn ei chefnogi.</translation>
+<translation id="5901877327251660302">Bydd Jatter yn rhannu tabiau agored perthnasol ym mhob trywydd newydd i gael gwell ymatebion. Dysgu rhagor am</translation>
 <translation id="5957369876129858933">Cod pas • Eich Proffil Jatter</translation>
 <translation id="5972485915123446372"><ph name="HISTORY_CLUSTERS_SEARCH_FOCUSED_FRIENDLY_MATCH_TEXT" />, pwyswch Tab, yna Enter i barhau â'ch taith ac i weld gweithgarwch perthnasol yn eich hanes Jatter</translation>
 <translation id="5990067912078791615">Chwarae'r gêm Jatter Dino</translation>
@@ -5160,6 +5162,7 @@ Manylion ychwanegol:
 <translation id="6492090258793625748">Botwm rheoli data yn eich cyfrif, gweithredwch i reoli pa wybodaeth Jatter rydych yn ei chadw yn eich Cyfrif Google</translation>
 <translation id="650698668730177063">Mae Jatter yn argymell ailosod eich cyfrinair ar gyfer <ph name="BEGIN_BOLD" /><ph name="ORG_NAME" /><ph name="END_BOLD" /> os gwnaethoch ei ailddefnyddio ar wefannau eraill.</translation>
 <translation id="6523806858827890543">I ddefnyddio gwasanaeth awtolenwi arall yn Jatter, trowch ef ymlaen yn y gosodiadau Android ac yma</translation>
+<translation id="6605482270777480353">Pan fydd ymlaen, bydd Jatter yn rhannu tabiau perthnasol yn y ffenestr hon i'ch helpu i gael ymatebion mwy perthnasol.</translation>
 <translation id="6634317921821766816">Personoleiddio meintiau ffont a theipiau yn Jatter</translation>
 <translation id="666936606073966776">Rheoli ffeiliau rydych wedi'u lawrlwytho yn Jatter</translation>
 <translation id="6714564778172173902">Rhedeg gwiriad diogelwch yng ngosodiadau Jatter</translation>

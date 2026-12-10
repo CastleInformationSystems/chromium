@@ -5097,6 +5097,7 @@ Dodatni detalji:
 <translation id="4091544193092060590">Jatter pokušava da izmeni načine plaćanja.</translation>
 <translation id="4127019977473977051">Kada se dodaci dodaju u Jatter, relevantni podaci o tim dodacima se šalju trećim stranama na analizu i mogu da budu vidljivi administratoru. Podaci obuhvataju informacije o dodacima, poput naziva, vremena instaliranja, izvora instaliranja, kao i aktivnosti povezanih sa ovim dodacima (poput promene kartica, kontakta sa veb-sajtovima ili pristupanja kolačićima). Ovi podaci se prikupljaju za dodatke instalirane iz Jatter veb-prodavnice, kao i za dodatke van prodavnice.</translation>
 <translation id="4313968926721262748">Želite da uklonite kućnu adresu iz Jatter automatskog popunjavanja?</translation>
+<translation id="4356395190958907384">Da biste dobijali personalizovanije odgovore, Jatter automatski šalje sadržaj stranice i URL-ove otvorenih kartica koji mogu da budu relevantni za pitanje koje ste postavili Google-u. Jatter će deliti samo kartice iz prozora u kom radite.</translation>
 <translation id="4492021768073793831">Da biste koristili privremenu memoriju, odobrite Jatter-u pristup u: <ph name="LINK" />.</translation>
 <translation id="4549138705794736325">Želite da uklonite ove informacije iz Jatter automatskog popunjavanja?</translation>
 <translation id="4578429788436338836">Jatter <ph name="BEGIN_EMPHASIS" />ne čuva<ph name="END_EMPHASIS" />:
@@ -5140,6 +5141,7 @@ Dodatni detalji:
 <translation id="5818153827230270294">Jatter ima ugrađene bezbednosne funkcije koje vas štite tokom pregledanja – poput Google bezbednog pregledanja, koje je nedavno <ph name="BEGIN_LINK" />otkrilo štetan softver<ph name="END_LINK" /> na sajtu koji ste probali da posetite.</translation>
 <translation id="5872755899808794708">Ovaj problem se javlja zbog sertifikata koji ste vi ili neko drugi instalirali na uređaju. Sertifikat se koristi za nadgledanje i presretanje mreža i Jatter ga ne smatra pouzdanim. Iako postoje pojedini opravdani razlozi za nadgledanje, na primer na školskoj ili poslovnoj mreži, Jatter želi da budete svesni da se to događa, čak i ako to ne možete da sprečite. Nadgledanje je moguće u bilo kom pregledaču ili aplikaciji koja pristupa vebu.</translation>
 <translation id="5885196576174161817"><ph name="BEGIN_BOLD" />Podrazumevani pretraživač vam omogućava da pretražujete veb i omogućava Jatter funkcije<ph name="END_BOLD" /> poput pretraživanja iz trake za adresu i slika na veb-stranicama. Funkcija možda nije dostupna ako je pretraživač ne podržava.</translation>
+<translation id="5901877327251660302">Jatter će deliti relevantne otvorene kartice u svakoj novoj konverzaciji da biste dobijali bolje odgovore. Saznajte više o</translation>
 <translation id="5957369876129858933">Pristupni ključ • Jatter profil</translation>
 <translation id="5972485915123446372"><ph name="HISTORY_CLUSTERS_SEARCH_FOCUSED_FRIENDLY_MATCH_TEXT" />, pritisnite Tab, pa Enter da biste nastavili putanjom i videli relevantne aktivnosti u istoriji Jatter-a</translation>
 <translation id="5990067912078791615">Igrajte igru Jatter dinosaurus</translation>
@@ -5162,6 +5164,7 @@ Dodatni detalji:
 <translation id="6492090258793625748">Dugme Upravljaj podacima na nalogu, aktivirajte ga da biste upravljali time koje Jatter informacije čuvate na Google nalogu</translation>
 <translation id="650698668730177063">Jatter vam preporučuje da resetujete lozinku za <ph name="BEGIN_BOLD" /><ph name="ORG_NAME" /><ph name="END_BOLD" /> ako ste je koristili na drugim sajtovima.</translation>
 <translation id="6523806858827890543">Da biste koristili drugu uslugu automatskog popunjavanja u Jatter-u, uključite je u Android podešavanjima i ovde</translation>
+<translation id="6605482270777480353">Kada je ovo podešavanje uključeno, Jatter deli relevantne kartice u ovom prozoru da bi vam pomogao da dobijete relevantnije odgovore.</translation>
 <translation id="6634317921821766816">Prilagodite veličine i izgled fontova u Jatter-u</translation>
 <translation id="666936606073966776">Upravljajte fajlovima koje ste preuzeli u Jatter-u</translation>
 <translation id="6714564778172173902">Pokrenite proveru bezbednosti u Jatter podešavanjima</translation>

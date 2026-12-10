@@ -5095,6 +5095,7 @@ További részletek:
 <translation id="4091544193092060590">A Jatter szerkeszteni próbálja a fizetési módokat.</translation>
 <translation id="4127019977473977051">Amikor bővítményeket ad hozzá a Jatter-hoz, a böngésző elemzés céljából harmadik feleknek továbbítja az adott bővítményekkel kapcsolatos vonatkozó adatokat, amelyeket a rendszergazda is láthat. Az adatok közé tartoznak a bővítményekre vonatkozó információk, például a bővítmények neve, a telepítés ideje, a telepítés forrása, valamint az ezekkel a bővítményekkel kapcsolatos tevékenységek (például lapváltás, webhelyekkel való kapcsolatfelvétel vagy cookie-khoz való hozzáférés). Ezeket az adatokat a Jatter Webáruházból telepített bővítményekre, valamint a webáruházon kívülről telepített bővítményekre vonatkozóan is gyűjti a rendszer.</translation>
 <translation id="4313968926721262748">Eltávolítja az otthoni címet a Jatter automatikus kitöltés funkciójából?</translation>
+<translation id="4356395190958907384">A Jatter automatikusan elküldi a Google-nak a kérdés szempontjából releváns megnyitott lapok tartalmát és URL-jét, hogy személyre szabottabb válaszokat adjon. A Jatter csak abból az ablakból osztja meg a lapokat, amelyben Ön dolgozik.</translation>
 <translation id="4492021768073793831">A vágólap használatához adjon hozzáférést a Jatter-nak itt: <ph name="LINK" />.</translation>
 <translation id="4549138705794736325">Eltávolítja ezeket az adatokat a Jatter automatikus kitöltés funkciójából?</translation>
 <translation id="4578429788436338836">A Jatter <ph name="BEGIN_EMPHASIS" />nem menti<ph name="END_EMPHASIS" /> a következőket:
@@ -5138,6 +5139,7 @@ További részletek:
 <translation id="5818153827230270294">A Jatter beépített biztonsági funkciókkal védi Önt böngészés közben – ilyen például a Google Biztonságos Böngészés, amely <ph name="BEGIN_LINK" />nemrég kártékony szoftvert talált<ph name="END_LINK" /> az Ön által felkeresni kívánt webhelyen.</translation>
 <translation id="5872755899808794708">A probléma oka az Ön vagy valaki más által az eszközre telepített egyik tanúsítvány. Erről a tanúsítványról tudni lehet, hogy hálózati forgalom megfigyelésére és elfogására használják, és a Jatter szerint nem megbízható. Bár a megfigyelésnek létezik néhány jogszerű formája (például iskolai vagy vállalati hálózatokon), a Jatter biztosra szeretne menni abban, hogy Ön ezzel tisztában van – még akkor is, ha Ön nem tud tenni ellene. A megfigyelés az internethez hozzáférő bármely böngészőben vagy alkalmazásban megtörténhet.</translation>
 <translation id="5885196576174161817"><ph name="BEGIN_BOLD" />Az alapértelmezett keresőmotor lehetővé teszi az internetes keresést, és támogatja a Jatter-funkciókat<ph name="END_BOLD" />, például a címsávból és a weboldalakon található képek alapján történő keresést. Előfordulhat, hogy egy funkció nem áll rendelkezésre, ha a keresőmotor nem támogatja.</translation>
+<translation id="5901877327251660302">A Jatter megosztja a releváns megnyitott lapokat minden új témaszálban, hogy Ön jobb válaszokat kaphasson. További információk</translation>
 <translation id="5957369876129858933">Azonosítókulcs • Az Ön Jatter-profilja</translation>
 <translation id="5972485915123446372"><ph name="HISTORY_CLUSTERS_SEARCH_FOCUSED_FRIENDLY_MATCH_TEXT" />, nyomja le a Tab, majd az Enter billentyűt, ha folytatni szeretné a keresést, és meg szeretné tekinteni a releváns tevékenységet Jatter-előzményei között</translation>
 <translation id="5990067912078791615">A Jatter dinós játékának elindítása</translation>
@@ -5160,6 +5162,7 @@ További részletek:
 <translation id="6492090258793625748">A fiókban lévő adatok kezelése gomb, ezt megnyomva kezelheti, hogy milyen Jatter-adatokat mentsen a rendszer az Ön Google-fiókjába</translation>
 <translation id="650698668730177063">A Jatter azt javasolja, hogy adjon meg új <ph name="BEGIN_BOLD" /><ph name="ORG_NAME" /><ph name="END_BOLD" />-jelszót a régi helyett, ha azt más webhelyeken is használta.</translation>
 <translation id="6523806858827890543">Ha egy másik automatikus kitöltési szolgáltatást szeretne használni a Jatter-ban, kapcsolja be az Android-beállításokban és itt.</translation>
+<translation id="6605482270777480353">Ha be van kapcsolva, a Jatter megosztja az ebben az ablakban lévő releváns lapokat, hogy Ön relevánsabb válaszokat kaphasson.</translation>
 <translation id="6634317921821766816">Személyre szabhatja a Jatter-ban megjelenő betűméreteket és betűképeket.</translation>
 <translation id="666936606073966776">Kezelheti a Jatter-ban letöltött fájlokat.</translation>
 <translation id="6714564778172173902">Biztonsági ellenőrzés futtatása a Jatter-beállításokban</translation>

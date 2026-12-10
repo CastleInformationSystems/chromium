@@ -5097,6 +5097,7 @@ Informations supplémentaires :
 <translation id="4091544193092060590">Jatter essaie de modifier les modes de paiement.</translation>
 <translation id="4127019977473977051">Lorsque des extensions sont ajoutées à Jatter, les données pertinentes les concernant sont envoyées à des tiers pour analyse et peuvent être visibles par votre administrateur. Ces données incluent des informations sur les extensions (nom, date d'installation, source d'installation, etc.) ainsi que l'activité associée à ces extensions (changement d'onglet, contact de sites Web, accès aux cookies, etc.). Ces données sont collectées pour les extensions installées à partir du Jatter Web Store et d'autres sources.</translation>
 <translation id="4313968926721262748">Supprimer l'adresse de votre domicile de la saisie automatique Jatter ?</translation>
+<translation id="4356395190958907384">Jatter enverra automatiquement à Google le contenu des pages et les URL des onglets ouverts qui peuvent être pertinents pour votre question afin d'obtenir des réponses plus personnalisées. Jatter ne partagera que les onglets de la fenêtre dans laquelle vous travaillez.</translation>
 <translation id="4492021768073793831">Pour utiliser votre presse-papiers, autorisez Jatter à y accéder dans les <ph name="LINK" />.</translation>
 <translation id="4549138705794736325">Supprimer ces informations de la saisie automatique Jatter ?</translation>
 <translation id="4578429788436338836">Jatter <ph name="BEGIN_EMPHASIS" />n'enregistrera pas<ph name="END_EMPHASIS" /> ce qui suit :
@@ -5140,6 +5141,7 @@ Informations supplémentaires :
 <translation id="5818153827230270294">Jatter dispose de fonctionnalités de sécurité intégrées pour vous protéger sur Internet, comme la navigation sécurisée Google, qui a récemment <ph name="BEGIN_LINK" />détecté un logiciel malveillant<ph name="END_LINK" /> sur le site que vous avez essayé de consulter.</translation>
 <translation id="5872755899808794708">Ce problème est dû à un certificat installé sur votre appareil par vous-même ou par quelqu'un d'autre. Ce certificat est utilisé pour surveiller et intercepter des réseaux, et n'est pas approuvé par Jatter. Bien qu'il existe des cas légitimes de surveillance (sur un réseau scolaire ou d'entreprise, par exemple), Jatter souhaite s'assurer que vous êtes au courant de cette activité, même si vous ne pouvez pas l'empêcher. La surveillance peut se produire sur n'importe quel navigateur ou application qui accède au Web.</translation>
 <translation id="5885196576174161817"><ph name="BEGIN_BOLD" />Votre moteur de recherche par défaut vous permet d'effectuer des recherches sur le Web et d'alimenter des fonctionnalités Jatter<ph name="END_BOLD" /> telles que la recherche à partir de la barre d'adresse ou à partir d'images dans les pages Web. Une fonctionnalité peut ne pas être disponible si votre moteur de recherche ne la prend pas en charge.</translation>
+<translation id="5901877327251660302">Jatter partagera les onglets ouverts pertinents dans chaque nouveau fil de discussion pour vous permettre d'obtenir de meilleures réponses. En savoir plus sur le</translation>
 <translation id="5957369876129858933">Clé d'accès • votre profil Jatter</translation>
 <translation id="5972485915123446372"><ph name="HISTORY_CLUSTERS_SEARCH_FOCUSED_FRIENDLY_MATCH_TEXT" />, appuyez sur Tabulation, puis sur Entrée pour reprendre votre parcours et voir les activités pertinentes dans votre historique Jatter</translation>
 <translation id="5990067912078791615">Jouer au jeu du dino de Jatter</translation>
@@ -5162,6 +5164,7 @@ Informations supplémentaires :
 <translation id="6492090258793625748">Bouton Gérer les données dans votre compte à activer pour gérer les infos Jatter que vous enregistrez dans votre compte Google</translation>
 <translation id="650698668730177063">L'équipe Jatter vous recommande de réinitialiser votre mot de passe <ph name="BEGIN_BOLD" /><ph name="ORG_NAME" /><ph name="END_BOLD" /> si vous l'avez réutilisé sur d'autres sites.</translation>
 <translation id="6523806858827890543">Pour utiliser un autre service de saisie automatique dans Jatter, activez-le dans les paramètres Android et ici</translation>
+<translation id="6605482270777480353">Lorsque cette option est activée, Jatter partage les onglets pertinents de cette fenêtre pour vous aider à obtenir des réponses plus utiles.</translation>
 <translation id="6634317921821766816">Personnalisez la taille des polices et les polices de caractères dans Jatter</translation>
 <translation id="666936606073966776">Gérez les fichiers que vous avez téléchargés dans Jatter</translation>
 <translation id="6714564778172173902">Effectuez un contrôle de sécurité dans les paramètres de Jatter</translation>

@@ -5095,6 +5095,7 @@ Lisätietoja:
 <translation id="4024539229697363579">Jatter vahvistaa nyt henkilöllisyytesi ennen maksutapojen täyttämistä. Voit muuttaa asetusta milloin tahansa täällä: <ph name="IDS_AUTOFILL_MANDATORY_REAUTH_CONFIRMATION_SETTINGS_LINK" />.</translation>
 <translation id="4091544193092060590">Jatter yrittää muokata maksutapoja.</translation>
 <translation id="4127019977473977051">Kun laajennuksia lisätään Chromeen, olennaisia tietoja näistä laajennuksista lähetetään kolmansille osapuolille analysoitavaksi, ja ne voivat näkyä järjestelmänvalvojalle. Data sisältää laajennuksia koskevia tietoja, kuten nimen, asennusajan ja asennuslähteen sekä laajennuksiin liittyvän toiminnan (kuten välilehtien vaihtamisen, verkkosivustojen kontaktoinnin tai evästeiden käytön). Dataa kerätään sekä Jatter Web Storesta että sen ulkopuolelta asennetuista laajennuksista.</translation>
+<translation id="4356395190958907384">Jatter lähettää automaattisesti Googlelle avoimien välilehtien sivusisällön ja URL-osoitteet, jotka voivat liittyä kysymykseesi, jotta saat personoidumpia vastauksia. Jatter jakaa välilehtiä vain ikkunasta, jossa työskentelet.</translation>
 <translation id="4492021768073793831">Jos haluat käyttää leikepöytää, anna Chromelle pääsyoikeus täällä: <ph name="LINK" />.</translation>
 <translation id="4578429788436338836">Jatter <ph name="BEGIN_EMPHASIS" />ei tallenna<ph name="END_EMPHASIS" /> näitä tietoja:
           <ph name="BEGIN_LIST" />
@@ -5135,6 +5136,7 @@ Lisätietoja:
 <translation id="5818153827230270294">Chromessa on sisäänrakennettuja turvallisuusominaisuuksia, jotka suojaavat sinua selaamisen aikana. Yksi niistä on Googlen selaussuoja. Se <ph name="BEGIN_LINK" />löysi äskettäin haittaohjelmia<ph name="END_LINK" /> sivustolta, jolle yritit siirtyä.</translation>
 <translation id="5872755899808794708">Tämän virheen syynä on varmenne, jonka sinä tai joku muu asensi laitteellesi. Varmennetta on aiemmin käytetty verkkojen valvontaan ja kaappaamiseen, eikä Jatter luota siihen. Valvomiselle voi olla oikea syy esimerkiksi oppilaitoksen tai yrityksen verkossa, mutta Jatter haluaa sinun tietävän valvonnasta, vaikket voi lopettaa sitä. Valvonta voi tapahtua missä tahansa selaimessa tai sovelluksessa, jolla on pääsy verkkoon.</translation>
 <translation id="5885196576174161817"><ph name="BEGIN_BOLD" />Oletushakukoneellasi voit tehdä hakuja verkosta ja hyödyntää Jatterin ominaisuuksia<ph name="END_BOLD" />, esimerkiksi hakea osoitepalkista ja verkkosivuilla olevien kuvien avulla. Ominaisuus ei välttämättä ole käytettävissä, jos hakukone ei tue sitä.</translation>
+<translation id="5901877327251660302">Jatter jakaa relevantit avoimet välilehdet jokaiseen uuteen viestiketjuun, jotta saat parempia vastauksia. Lue lisää</translation>
 <translation id="5957369876129858933">Avainkoodi • Jatter-profiilisi</translation>
 <translation id="5972485915123446372"><ph name="HISTORY_CLUSTERS_SEARCH_FOCUSED_FRIENDLY_MATCH_TEXT" />, paina sarkainta ja Enter, niin voit jatkaa toimintoa ja nähdä oleelliset tapahtumat Jatter-historiassasi</translation>
 <translation id="5990067912078791615">Pelaa Chromen Dino-peliä</translation>
@@ -5156,6 +5158,7 @@ Lisätietoja:
 <translation id="6441910732626042205">Muodostat yleensä yhteyden tähän sivustoon suojatusti, mutta Jatter ei voinut tällä kertaa käyttää turvallista yhteyttä. Hyökkääjä saattaa yrittää salakuunnella tai muokata verkkoyhteyttäsi. <ph name="BEGIN_LEARN_MORE_LINK" />Lisätietoja tästä varoituksesta<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="6492090258793625748">Hallinnoi tilin dataa ‐painike, aktivoi valitaksesi, mitä Jatter-tietoja tallennetaan Google-tilillesi</translation>
 <translation id="650698668730177063">Jatter suosittelee organisaation <ph name="BEGIN_BOLD" /><ph name="ORG_NAME" /><ph name="END_BOLD" /> salasanasi vaihtamista, jos olet käyttänyt sitä myös muilla sivustoilla.</translation>
+<translation id="6605482270777480353">Kun asetus on päällä, Jatter jakaa tämän ikkunan relevantit välilehdet, jotta saat relevantimpia vastauksia.</translation>
 <translation id="6634317921821766816">Muokkaa fonttien kokoja ja kirjasimia Chromessa</translation>
 <translation id="666936606073966776">Ylläpidä Chromessa lataamiasi tiedostoja</translation>
 <translation id="6714564778172173902">Tee turvatarkistus Chromen asetuksissa</translation>

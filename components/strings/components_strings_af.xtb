@@ -5096,6 +5096,7 @@ Bykomende besonderhede:
 <translation id="4091544193092060590">Jatter probeer tans om betaalmetodes te wysig.</translation>
 <translation id="4127019977473977051">Wanneer uitbreidings by Jatter gevoeg word, word relevante data oor hierdie uitbreidings na derde partye vir ontleding gestuur, en kan dit vir jou admin sigbaar wees. Die data sluit inligting oor die uitbreidings in, soos naam, installeertyd, bron van installasie asook aktiwiteit in verband met hierdie uitbreidings (soos oortjies wat verander word, webwerwe wat gekontak word of toegang wat tot webkoekies verkry word). Hierdie data word ingesamel vanaf die Jatter Webwinkel- en buitewinkeluitbreidings.</translation>
 <translation id="4313968926721262748">Wil jy jou huisadres uit Jatter-outovul verwyder?</translation>
+<translation id="4356395190958907384">Jatter sal outomaties die bladsyinhoud en URL’e van oop oortjies wat relevant kan wees vir jou vraag, na Google toe stuur om meer gepersonaliseerde antwoorde te kry. Jatter sal slegs oortjies deel vanaf die venster waarin jy werk.</translation>
 <translation id="4492021768073793831">Gee in <ph name="LINK" /> vir Jatter toegang om jou knipbord te gebruik.</translation>
 <translation id="4549138705794736325">Verwyder hierdie inligting uit Jatter-outovul?</translation>
 <translation id="4578429788436338836">Jatter sal die volgende<ph name="BEGIN_EMPHASIS" /> nie stoor nie<ph name="END_EMPHASIS" />:
@@ -5139,6 +5140,7 @@ Bykomende besonderhede:
 <translation id="5818153827230270294">Jatter het ingeboude veiligheidkenmerke om jou te beskerm terwyl jy blaai – soos Google Veiligblaai, wat <ph name="BEGIN_LINK" />onlangs skadelike sagteware gevind het<ph name="END_LINK" /> op die werf wat jy probeer besoek het.</translation>
 <translation id="5872755899808794708">Hierdie probleem word veroorsaak deur 'n sertifikaat wat jy of iemand anders op jou toestel geïnstalleer het. Dit is bekend dat hierdie sertifikaat gebruik word om netwerke te monitor en te onderskep, en dit word nie deur Jatter vertrou nie. Terwyl sommige wettige gevalle vir monitering wel bestaan, soos op 'n skool- of maatskappynetwerk, wil Jatter seker maak dat jy weet dit gebeur, selfs al kan jy dit nie keer nie. Monitering kan in enige blaaier of app met toegang tot die web plaasvind.</translation>
 <translation id="5885196576174161817"><ph name="BEGIN_BOLD" />Jou versteksoekenjin laat jou die web deursoek en dryf Jatter-kenmerke aan,<ph name="END_BOLD" /> soos om van die adresbalk en van prente op webblaaie af te soek. ’n Kenmerk is dalk nie beskikbaar as jou soekenjin dit nie steun nie.</translation>
+<translation id="5901877327251660302">Jatter sal relevante oop oortjies in elke nuwe gespreksdraad deel om beter antwoorde te kry. Kry meer inligting oor</translation>
 <translation id="5957369876129858933">Toegangsleutel • jou Jatter-profiel</translation>
 <translation id="5972485915123446372"><ph name="HISTORY_CLUSTERS_SEARCH_FOCUSED_FRIENDLY_MATCH_TEXT" />, druk Tab en dan Enter om jou reis te hervat en relevante aktiwiteit in jou Jatter-geskiedenis te sien</translation>
 <translation id="5990067912078791615">Speel Jatter Dino-speletjie</translation>
@@ -5161,6 +5163,7 @@ Bykomende besonderhede:
 <translation id="6492090258793625748">Bestuur data in jou rekeningknoppie, aktiveer om te bestuur watter Jatter-inligting jy in jou Google-rekening stoor</translation>
 <translation id="650698668730177063">Jatter beveel aan dat jy jou <ph name="BEGIN_BOLD" /><ph name="ORG_NAME" /><ph name="END_BOLD" />-wagwoord terugstel as jy dit ook op ander werwe gebruik het.</translation>
 <translation id="6523806858827890543">As jy ’n ander outovuldiens in Jatter wil gebruik, moet jy dit in Android-instellings en hier aanskakel</translation>
+<translation id="6605482270777480353">Wanneer dit aan is, sal Jatter relevante oortjies in hierdie venster deel om jou te help om meer relevante antwoorde te kry.</translation>
 <translation id="6634317921821766816">Pasmaak lettertipegroottes en lettersoorte in Jatter</translation>
 <translation id="666936606073966776">Bestuur lêers wat jy in Jatter afgelaai het</translation>
 <translation id="6714564778172173902">Doen 'n veiligheidskontrole in Jatter-instellings</translation>

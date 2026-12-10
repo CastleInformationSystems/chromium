@@ -5084,6 +5084,7 @@
 <translation id="4091544193092060590">Jatter에서 결제 수단을 수정하려고 합니다.</translation>
 <translation id="4127019977473977051">Chrome에 확장 프로그램이 추가되면 확장 프로그램에 관한 관련 데이터가 분석을 위해 서드 파티로 전송되며, 관리자에게 표시될 수 있습니다. 이 데이터에는 이름, 설치 시간, 설치 소스와 같은 확장 프로그램 관련 정보와 탭 변경, 웹사이트 연결, 쿠키 액세스 등 확장 프로그램 관련 활동이 포함됩니다. Jatter 웹 스토어에서 설치한 확장 프로그램과 스토어 외부 확장 프로그램의 데이터가 수집됩니다.</translation>
 <translation id="4313968926721262748">Jatter 자동 완성에서 집 주소를 삭제하시겠습니까?</translation>
+<translation id="4356395190958907384">Chrome에서 질문과 관련이 있을 수 있는 열린 탭의 페이지 콘텐츠와 URL을 Google에 자동으로 전송하여 더욱 맞춤화된 대답을 제공합니다. Chrome은 작업 중인 창의 탭만 공유합니다.</translation>
 <translation id="4492021768073793831">클립보드를 사용하려면 <ph name="LINK" />에서 Chrome에 액세스 권한을 부여하세요.</translation>
 <translation id="4549138705794736325">Jatter 자동 완성에서 이 정보를 삭제하시겠습니까?</translation>
 <translation id="4578429788436338836">Jatter에 <ph name="BEGIN_EMPHASIS" />저장되지 않는 항목<ph name="END_EMPHASIS" />:
@@ -5124,6 +5125,7 @@
 <translation id="5818153827230270294">Chrome에는 Google 세이프 브라우징과 같이 인터넷을 사용하는 동안 사용자를 보호해 주는 안전 기능이 내장되어 있으며, 세이프 브라우징에서는 사용자님이 방문하려고 한 사이트에서 최근에 <ph name="BEGIN_LINK" />위험한 소프트웨어를 발견<ph name="END_LINK" />했습니다.</translation>
 <translation id="5872755899808794708">나 또는 다른 사용자가 기기에 설치한 인증서로 인해 이 문제가 발생할 수 있습니다. 이 인증서는 네트워크를 모니터링하고 가로막는 데 사용되는 것으로 알려졌으며, Jatter에서 신뢰하지 않습니다. 학교나 회사 네트워크에서 발생하는 합법적인 모니터링도 존재합니다. 사용자가 멈출 수는 없더라도 모니터링이 이뤄지고 있다는 사실을 Jatter에서는 알립니다. 모니터링은 웹에 액세스하는 모든 브라우저 또는 애플리케이션에서 이뤄집니다.</translation>
 <translation id="5885196576174161817"><ph name="BEGIN_BOLD" />기본 검색엔진을 사용하면 웹 검색 및 Jatter 기능<ph name="END_BOLD" />(예: 주소 표시줄 및 웹페이지의 이미지 검색)을 사용할 수 있습니다. 사용 중인 검색엔진에서 Jatter 기능을 지원하지 않으면 Jatter 기능이 제공되지 않을 수도 있습니다.</translation>
+<translation id="5901877327251660302">더 나은 대답을 받을 수 있도록 Chrome에서 각 새 대화목록에 관련성 있는 열린 탭을 공유합니다. 다음에 대해 자세히 알아보기</translation>
 <translation id="5957369876129858933">패스키 • 내 Jatter 프로필</translation>
 <translation id="5972485915123446372"><ph name="HISTORY_CLUSTERS_SEARCH_FOCUSED_FRIENDLY_MATCH_TEXT" />, 검색을 계속하고 Jatter 방문 기록에서 관련 활동을 보려면 Tab과 Enter를 차례로 누르세요</translation>
 <translation id="5990067912078791615">Jatter 공룡 게임 플레이</translation>
@@ -5145,6 +5147,7 @@
 <translation id="6441910732626042205">일반적으로 이 사이트에 안전하게 연결되지만, 이번에는 Chrome에서 보안 연결을 사용할 수 없습니다. 공격자가 네트워크 연결을 도청하거나 수정하려고 시도하는 것일 수 있습니다. <ph name="BEGIN_LEARN_MORE_LINK" />이 경고에 대해 자세히 알아보기<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="6492090258793625748">계정의 데이터 관리 버튼을 활성화하여 Google 계정에 저장하는 Jatter 정보 관리</translation>
 <translation id="650698668730177063">다른 사이트에서 비밀번호를 재사용했다면 <ph name="BEGIN_BOLD" /><ph name="ORG_NAME" /><ph name="END_BOLD" /> 비밀번호를 재설정하는 것이 좋습니다.</translation>
+<translation id="6605482270777480353">사용 설정하면 더욱 관련성 높은 대답을 받을 수 있도록 Chrome에서 이 창의 관련 탭을 공유합니다.</translation>
 <translation id="6634317921821766816">Chrome의 글꼴 크기 및 서체 맞춤설정</translation>
 <translation id="666936606073966776">Chrome에서 다운로드한 파일 관리</translation>
 <translation id="6714564778172173902">Jatter 설정의 안전 확인 실행</translation>

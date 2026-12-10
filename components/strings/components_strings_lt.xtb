@@ -5099,6 +5099,7 @@ Papildoma išsami informacija:
 <translation id="4091544193092060590">„Jatter“ bando redaguoti mokėjimo metodus.</translation>
 <translation id="4127019977473977051">Kai prie „Jatter“ pridedami plėtiniai, atitinkami duomenys apie šiuos plėtinius siunčiami trečiosioms šalims analizei atlikti ir gali būti matomi administratoriui. Duomenys apima informaciją apie plėtinius, pvz., pavadinimą, diegimo laiką, diegimo šaltinį, taip pat su šiais plėtiniais susijusią veiklą (pvz., skirtukų keitimą, susisiekimą su svetainėmis ar prieigą prie slapukų). Šie duomenys renkami apie plėtinius, įdiegtus iš „Jatter“ internetinės parduotuvės, ir apie plėtinius, įdiegtus ne iš šios parduotuvės.</translation>
 <translation id="4313968926721262748">Pašalinti namų adresą iš „Jatter“ automatinio pildymo?</translation>
+<translation id="4356395190958907384">„Jatter“ automatiškai siųs puslapio turinį ir atidarytų skirtukų, kurie gali būti susiję su jūsų klausimu, URL į sistemą „Google“, kad gautumėte labiau suasmenintus atsakymus. „Jatter“ bendrins tik skirtukus iš lango, kuriame dirbate.</translation>
 <translation id="4492021768073793831">Jei norite naudoti iškarpinę, suteikite „Jatter“ prieigą <ph name="LINK" />.</translation>
 <translation id="4549138705794736325">Pašalinti šią informaciją iš „Jatter“ automatinio pildymo?</translation>
 <translation id="4578429788436338836">„Jatter“ <ph name="BEGIN_EMPHASIS" />nesaugos<ph name="END_EMPHASIS" />:
@@ -5142,6 +5143,7 @@ Papildoma išsami informacija:
 <translation id="5818153827230270294">„Jatter“ integruotos saugos funkcijos, skirtos apsaugoti jus, kai naršote, pvz., „Google“ saugaus naršymo funkcija, kurią naudojant neseniai <ph name="BEGIN_LINK" />buvo rasta žalinga programinė įranga<ph name="END_LINK" /> svetainėje, kurioje bandėte apsilankyti.</translation>
 <translation id="5872755899808794708">Ši problema kyla dėl sertifikato, kurį jūs ar kitas asmuo įdiegėte įrenginyje. Žinoma, kad sertifikatas naudojamas tinklams stebėti ir nuskaityti ir nėra patikimas sistemoje „Jatter“. Kai kurie stebėjimo atvejai yra teisėti, pvz., mokyklos ar įmonės tinkle, bet „Jatter“ nori būti tikras, kad apie stebėjimą būsite informuoti, net jei jo nutraukti negalite. Stebėjimas galimas bet kurioje naršyklėje ar programoje, iš kurių pasiekiamas žiniatinklis.</translation>
 <translation id="5885196576174161817"><ph name="BEGIN_BOLD" />Naudodami numatytąjį paieškos variklį galite ieškoti žiniatinklyje ir naudoti „Jatter“ funkcijas<ph name="END_BOLD" />, pvz., paiešką iš adreso juostos ir pagal vaizdus tinklalapiuose. Funkcija gali būti nepasiekiama, jei paieškos variklis jos nepalaiko.</translation>
+<translation id="5901877327251660302">„Jatter“ bendrins atitinkamus atidarytus skirtukus kiekvienoje naujoje grupėje, kad gautumėte geresnių atsakymų. Sužinokite daugiau apie</translation>
 <translation id="5957369876129858933">Prieigos raktas • Jūsų „Jatter“ profilis</translation>
 <translation id="5972485915123446372"><ph name="HISTORY_CLUSTERS_SEARCH_FOCUSED_FRIENDLY_MATCH_TEXT" />, paspauskite tabuliavimo klavišą, tada – „Enter“, kad tęstumėte veiksmus ir galėtumėte matyti atitinkamą veiklą „Jatter“ istorijoje</translation>
 <translation id="5990067912078791615">Žaisti „Jatter“ dinozauro žaidimą</translation>
@@ -5164,6 +5166,7 @@ Papildoma išsami informacija:
 <translation id="6492090258793625748">Mygtukas „Tvarkyti duomenis paskyroje“; suaktyvinkite, kad galėtumėte tvarkyti, kokią „Jatter“ informaciją išsaugote „Google“ paskyroje</translation>
 <translation id="650698668730177063">„Jatter“ rekomenduoja iš naujo nustatyti <ph name="BEGIN_BOLD" /><ph name="ORG_NAME" /><ph name="END_BOLD" /> slaptažodį, jei naudojate jį kitose svetainėse.</translation>
 <translation id="6523806858827890543">Jei norite naudoti kitą automatinio pildymo paslaugą naršyklėje „Jatter“, įjunkite ją „Android“ nustatymuose ir čia</translation>
+<translation id="6605482270777480353">Įjungus „Jatter“ bendrins atitinkamus šio lango skirtukus, kad padėtų jums gauti aktualesnius atsakymus.</translation>
 <translation id="6634317921821766816">Tinkinti šriftų dydį ir šriftų šeimas naršyklėje „Jatter“</translation>
 <translation id="666936606073966776">Tvarkykite failus, kuriuos atsisiuntėte naršyklėje „Jatter“</translation>
 <translation id="6714564778172173902">Paleiskite saugos patikrą „Jatter“ nustatymuose</translation>

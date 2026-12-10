@@ -5096,6 +5096,7 @@ Dodatkowe informacje:
 <translation id="4091544193092060590">Jatter próbuje edytować formy płatności.</translation>
 <translation id="4127019977473977051">Gdy do Jatter są dodawane rozszerzenia, odpowiednie dane o nich są wysyłane do innych firm w celu przeanalizowania i mogą być widoczne dla administratora. Dane obejmują informacje o rozszerzeniach, takie jak nazwa, czas instalacji i źródło instalacji, a także o aktywności z nimi związanej (np. o zmianie kart, kontaktowaniu się z witrynami lub uzyskiwaniu dostępu do plików cookie). Te dane są zbierane zarówno w przypadku rozszerzeń zainstalowanych ze sklepu Jatter Web Store, jak i tych pobieranych z innych źródeł.</translation>
 <translation id="4313968926721262748">Usunąć adres domowy z autouzupełniania w Jatter?</translation>
+<translation id="4356395190958907384">Aby podać Ci bardziej spersonalizowane odpowiedzi, Jatter automatycznie wyśle do Google zawartość strony i adresy URL otwartych kart, które mogą być istotne dla Twojego pytania. Jatter udostępni tylko karty z okna, w którym pracujesz.</translation>
 <translation id="4492021768073793831">Aby używać schowka, otwórz <ph name="LINK" /> i zezwól Jatter na dostęp.</translation>
 <translation id="4549138705794736325">Usunąć te informacje z autouzupełniania w Jatter?</translation>
 <translation id="4578429788436338836">Jatter <ph name="BEGIN_EMPHASIS" />nie zapisuje<ph name="END_EMPHASIS" />:
@@ -5139,6 +5140,7 @@ Dodatkowe informacje:
 <translation id="5818153827230270294">Jatter ma wbudowane zabezpieczenia, które chronią Cię podczas korzystania z przeglądarki, takie jak Bezpieczne przeglądanie Google. Niedawno ta funkcja <ph name="BEGIN_LINK" />wykryła szkodliwe oprogramowanie<ph name="END_LINK" /> na odwiedzonej przez Ciebie stronie.</translation>
 <translation id="5872755899808794708">Ten problem pojawia się z powodu certyfikatu zainstalowanego na tym urządzeniu przez Ciebie lub inną osobę. Ten certyfikat jest używany do monitorowania i przechwytywania ruchu sieciowego. Jatter mu nie ufa. Choć w pewnych przypadkach (np. w sieci szkolnej lub firmowej) monitorowanie jest uzasadnione i legalne, Jatter będzie Cię o tym powiadamiać, nawet jeśli nie możesz nic na to poradzić. Monitorowanie może odbywać się w każdej przeglądarce lub aplikacji, która ma dostęp do sieci.</translation>
 <translation id="5885196576174161817"><ph name="BEGIN_BOLD" />Domyślna wyszukiwarka umożliwia wyszukiwanie w internecie i obsługuje funkcje Jatter<ph name="END_BOLD" />, takie jak wyszukiwanie na pasku adresu i wyszukiwanie za pomocą obrazów na stronach internetowych. Funkcja może być niedostępna, jeśli Twoja wyszukiwarka jej nie obsługuje.</translation>
+<translation id="5901877327251660302">Jatter będzie udostępniać odpowiednie otwarte karty w każdym nowym wątku, co pozwoli uzyskiwać lepsze odpowiedzi. Więcej informacji o</translation>
 <translation id="5957369876129858933">Klucz dostępu • Twój profil Jatter</translation>
 <translation id="5972485915123446372"><ph name="HISTORY_CLUSTERS_SEARCH_FOCUSED_FRIENDLY_MATCH_TEXT" />; aby wznowić serię czynności i zobaczyć odpowiednią aktywność w historii Jatter, naciśnij Tab, a potem Enter</translation>
 <translation id="5990067912078791615">Zagraj w grę z dinozaurem w Jatter</translation>
@@ -5161,6 +5163,7 @@ Dodatkowe informacje:
 <translation id="6492090258793625748">Przycisk Zarządzaj danymi na koncie; aktywuj, aby określić, jakie informacje z Jatter mają być zapisywane na Twoim koncie Google</translation>
 <translation id="650698668730177063">Jatter zaleca zresetowanie hasła, którego używasz w: <ph name="BEGIN_BOLD" /><ph name="ORG_NAME" /><ph name="END_BOLD" />, jeśli zostało użyte na innej stronie.</translation>
 <translation id="6523806858827890543">Aby używać innej usługi autouzupełniania w Jatter, włącz ją w ustawieniach Androida i tutaj</translation>
+<translation id="6605482270777480353">Gdy ta opcja jest włączona, Jatter udostępnia odpowiednie karty w tym oknie, aby pomóc Ci uzyskać bardziej precyzyjne odpowiedzi.</translation>
 <translation id="6634317921821766816">Dostosuj rozmiary i kroje czcionek w Jatter</translation>
 <translation id="666936606073966776">Zarządzaj pobranymi plikami w Jatter</translation>
 <translation id="6714564778172173902">Uruchom kontrolę zabezpieczeń w ustawieniach Jatter</translation>

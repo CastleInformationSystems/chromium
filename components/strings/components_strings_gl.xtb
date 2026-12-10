@@ -5096,6 +5096,7 @@ Detalles adicionais:
 <translation id="4091544193092060590">Jatter está tentando editar os métodos de pago.</translation>
 <translation id="4127019977473977051">Cando se engaden extensións a Jatter, envíanse datos relevantes sobre elas a terceiros para a súa análise. É posible que a persoa administradora poida velos. Os devanditos datos inclúen información sobre as extensións, como o nome, a hora de instalación, a fonte da instalación e a actividade asociada a elas (por exemplo, cambiar de pestana, contactar con sitios web ou acceder ás cookies), e recompílanse tanto para as extensións instaladas desde Jatter Web Store como para as que non pertenzan á tenda.</translation>
 <translation id="4313968926721262748">Queres quitar o teu enderezo particular da función de autocompletar de Jatter?</translation>
+<translation id="4356395190958907384">Jatter enviará automaticamente a Google o contido das páxinas e os URL das pestanas abertas que poidan ser relevantes para a túa pregunta a fin de fornecer respostas máis personalizadas. Só compartirá as pestanas da ventá na que esteas a traballar.</translation>
 <translation id="4492021768073793831">Para usar o portapapeis, dálle a Jatter permiso para acceder a el en <ph name="LINK" />.</translation>
 <translation id="4549138705794736325">Queres quitar esta información da función de autocompletar de Jatter?</translation>
 <translation id="4578429788436338836">Jatter <ph name="BEGIN_EMPHASIS" />non gardará<ph name="END_EMPHASIS" /> a seguinte información:
@@ -5139,6 +5140,7 @@ Detalles adicionais:
 <translation id="5818153827230270294">Jatter inclúe funcións de seguranza para protexerte cando navegas, como, por exemplo, Navegación segura de Google, que <ph name="BEGIN_LINK" />detectou hai pouco software daniño<ph name="END_LINK" /> no sitio ao que tentaches acceder.</translation>
 <translation id="5872755899808794708">Este problema prodúcese por causa dun certificado instalado por ti ou por outra persoa no teu dispositivo. Sábese que este certificado se utiliza para supervisar e interceptar redes, e Jatter non confía nel. Aínda que existen algunhas situacións lexítimas para a supervisión, como no caso de redes de empresas ou de centros educativos, Jatter quere asegurarse de que sexas consciente do que acontece, inda que non poidas facer nada ao respecto. A supervisión pode levarse a cabo en calquera navegador ou aplicación que acceda á Web.</translation>
 <translation id="5885196576174161817"><ph name="BEGIN_BOLD" />O teu buscador predeterminado permíteche procurar información na Web e potencia as funcións de Jatter<ph name="END_BOLD" />, como a busca desde a barra de enderezos e a partir de imaxes de páxinas web. Pode que algunha función non estea dispoñible se o buscador non a admite.</translation>
+<translation id="5901877327251660302">Jatter compartirá as pestanas abertas relevantes en cada novo fío de mensaxes para obter mellores respostas. Obtén máis información sobre</translation>
 <translation id="5957369876129858933">Clave de acceso • O teu perfil de Jatter</translation>
 <translation id="5972485915123446372"><ph name="HISTORY_CLUSTERS_SEARCH_FOCUSED_FRIENDLY_MATCH_TEXT" />; para retomar o percorrido e ver a actividade relevante do teu historial de Jatter, preme Tabulador e, despois, Introducir</translation>
 <translation id="5990067912078791615">Xogar ao xogo do dinosauro de Jatter</translation>
@@ -5161,6 +5163,7 @@ Detalles adicionais:
 <translation id="6492090258793625748">Botón para xestionar os datos da túa conta. Actívao para xestionar que información de Jatter gardas na túa Conta de Google</translation>
 <translation id="650698668730177063">Jatter recoméndache que restablezas o contrasinal de <ph name="BEGIN_BOLD" /><ph name="ORG_NAME" /><ph name="END_BOLD" /> se o reutilizaches noutros sitios.</translation>
 <translation id="6523806858827890543">Para usar outro servizo de autocompletar en Jatter, actívao na configuración de Android e aquí</translation>
+<translation id="6605482270777480353">Cando esta opción está activada, Jatter compartirá as pestanas relevantes nesta ventá para axudarche a obter respostas máis relevantes.</translation>
 <translation id="6634317921821766816">Personalizar os tamaños e os tipos de letra en Jatter</translation>
 <translation id="666936606073966776">Xestionar os ficheiros que descargaches en Jatter</translation>
 <translation id="6714564778172173902">Executar unha comprobación de seguranza na configuración de Jatter</translation>

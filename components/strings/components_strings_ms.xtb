@@ -5099,6 +5099,7 @@ Butiran tambahan:
 <translation id="4091544193092060590">Jatter sedang cuba mengedit kaedah pembayaran.</translation>
 <translation id="4127019977473977051">Apabila sambungan ditambahkan pada Jatter, data yang berkaitan tentang sambungan ini akan dihantar kepada pihak ketiga untuk dianalisis dan mungkin kelihatan kepada pentadbir anda. Data termasuk maklumat tentang sambungan tersebut seperti nama, masa pemasangan, sumber pemasangan serta aktiviti yang dikaitkan dengan sambungan ini (seperti menukar tab, menghubungi laman web atau mengakses kuki). Data ini dikumpulkan untuk sambungan yang dipasang daripada Jatter Web Store serta sambungan luar gedung.</translation>
 <translation id="4313968926721262748">Alih keluar alamat rumah daripada autolengkap Jatter?</translation>
+<translation id="4356395190958907384">Jatter akan menghantar kandungan halaman dan URL tab terbuka yang mungkin berkaitan dengan pertanyaan anda secara automatik kepada Google untuk mendapatkan respons yang lebih diperibadikan. Jatter hanya akan berkongsi tab daripada tetingkap yang sedang anda gunakan.</translation>
 <translation id="4492021768073793831">Untuk menggunakan papan keratan anda, beri Jatter akses dalam <ph name="LINK" />.</translation>
 <translation id="4549138705794736325">Alih keluar maklumat ini daripada autolengkap Jatter?</translation>
 <translation id="4578429788436338836">Jatter <ph name="BEGIN_EMPHASIS" />tidak akan menyimpan<ph name="END_EMPHASIS" />:
@@ -5142,6 +5143,7 @@ Butiran tambahan:
 <translation id="5818153827230270294">Jatter mengandungi ciri keselamatan terbina dalam untuk melindungi anda semasa menyemak imbas – seperti Penyemakan Imbas Selamat Google yang baru-baru ini <ph name="BEGIN_LINK" />menemukan perisian berbahaya<ph name="END_LINK" /> pada laman yang cuba anda lawati.</translation>
 <translation id="5872755899808794708">Masalah ini berlaku disebabkan oleh sijil yang anda pasang atau dipasang oleh orang lain pada peranti anda. Sijil itu diketahui digunakan untuk memantau dan memintas rangkaian, dan tidak dipercayai oleh Jatter. Walaupun terdapat sebab yang munasabah untuk melakukan pemantauan, seperti pada rangkaian institusi pengajian atau syarikat, Jatter ingin memastikan anda menyedari pemantauan berlaku, walaupun anda tidak dapat menghentikan pemantauan itu. Pemantauan boleh berlaku pada mana-mana penyemak imbas atau aplikasi yang mengakses web.</translation>
 <translation id="5885196576174161817"><ph name="BEGIN_BOLD" />Enjin carian lalai anda membolehkan anda membuat carian pada web dan menguasakan ciri Jatter<ph name="END_BOLD" /> seperti membuat carian daripada bar alamat dan imej pada halaman web. Ciri mungkin tidak tersedia jika enjin carian anda tidak menyokong ciri tersebut.</translation>
+<translation id="5901877327251660302">Jatter akan berkongsi tab terbuka yang berkaitan dalam setiap urutan baharu untuk mendapatkan respons yang lebih baik. Ketahui lebih lanjut tentang</translation>
 <translation id="5957369876129858933">Kunci laluan • Profil Jatter anda</translation>
 <translation id="5972485915123446372"><ph name="HISTORY_CLUSTERS_SEARCH_FOCUSED_FRIENDLY_MATCH_TEXT" />, tekan Tab kemudian Enter untuk menyambung semula perjalanan dan melihat aktiviti yang berkaitan dalam sejarah Jatter anda</translation>
 <translation id="5990067912078791615">Main permainan Dino Jatter</translation>
@@ -5164,6 +5166,7 @@ Butiran tambahan:
 <translation id="6492090258793625748">Butang urus data dalam akaun anda, aktifkan untuk mengurus maklumat Jatter yang anda simpan dalam Google Account anda</translation>
 <translation id="650698668730177063">Jatter mengesyorkan penetapan semula kata laluan <ph name="BEGIN_BOLD" /><ph name="ORG_NAME" /><ph name="END_BOLD" /> jika anda menggunakan semula kata laluan itu di tapak lain.</translation>
 <translation id="6523806858827890543">Untuk menggunakan perkhidmatan autolengkap lain dalam Jatter, hidupkan perkhidmatan tersebut dalam tetapan Android dan di sini</translation>
+<translation id="6605482270777480353">Apabila dihidupkan, Jatter akan berkongsi tab yang berkaitan dalam tetingkap ini untuk membantu anda mendapatkan respons yang lebih berkaitan.</translation>
 <translation id="6634317921821766816">Sesuaikan saiz fon dan rupa huruf dalam Jatter</translation>
 <translation id="666936606073966776">Urus fail yang telah anda muat turun dalam Jatter</translation>
 <translation id="6714564778172173902">Jalankan semakan keselamatan dalam tetapan Jatter</translation>

@@ -5092,6 +5092,7 @@ Dodatni detalji:
 <translation id="4024539229697363579">Jatter će sada potvrditi vaš identitet prije popunjavanja načina plaćanja. Možete ažurirati ovo bilo kada u odjeljku <ph name="IDS_AUTOFILL_MANDATORY_REAUTH_CONFIRMATION_SETTINGS_LINK" />.</translation>
 <translation id="4091544193092060590">Jatter pokušava urediti načine plaćanja.</translation>
 <translation id="4127019977473977051">Kada se ekstenzije dodaju u Jatter, relevantni podaci o tim ekstenzijama se šalju trećim stranama radi analize i mogu biti vidljivi vašem administratoru. Podaci sadržavaju informacije o ekstenzijama kao što su naziv, vrijeme instaliranja, izvor instaliranja, kao i aktivnost povezana s tim ekstenzijama (npr. promjena kartica, kontaktiranje web lokacija ili pristup kolačićima). Ti podaci se prikupljaju za ekstenzije koje su instalirane iz Jatter Web trgovine, kao i za ekstenzije koje nisu iz trgovine.</translation>
+<translation id="4356395190958907384">Jatter će automatski slati sadržaj stranice i URL-ove otvorenih kartica koji mogu biti relevantni za vaše pitanje Googleu da dobijete personaliziranije odgovore. Jatter će dijeliti samo kartice iz prozora u kojem radite.</translation>
 <translation id="4492021768073793831">Idite u <ph name="LINK" /> da date Chromeu pristup radi korištenja međumemorije.</translation>
 <translation id="4578429788436338836">Jatter <ph name="BEGIN_EMPHASIS" />neće pohranjivati<ph name="END_EMPHASIS" />:
           <ph name="BEGIN_LIST" />
@@ -5132,6 +5133,7 @@ Dodatni detalji:
 <translation id="5818153827230270294">Jatter ima ugrađene sigurnosne funkcije koje vas štite prilikom pregledanja – kao što je Sigurno pregledanje na Googleu, koje je nedavno <ph name="BEGIN_LINK" />pronašlo štetan softver<ph name="END_LINK" /> na web lokaciji koju ste pokušali posjetiti.</translation>
 <translation id="5872755899808794708">Ovaj problem nastaje zbog potvrde koju ste vi ili neko drugi instalirali na uređaj. Poznato je da se ta potvrda koristi za nadzor i presretanje mreža te je Jatter ne smatra pouzdanom. Iako postoje opravdani slučajevi za nadzor, naprimjer na mrežama u školama ili preduzećima, Jatter želi potvrditi da ste toga svjesni čak i ako taj proces ne možete zaustaviti. Nadzor se može vršiti u bilo kojem pregledniku ili bilo kojoj aplikaciji koja pristupa webu.</translation>
 <translation id="5885196576174161817"><ph name="BEGIN_BOLD" />Zadani pretraživač vam omogućava da pretražujete web i omogućava funkcije Jattera<ph name="END_BOLD" /> kao što je pretraživanje iz trake za adresu i sa slika na web stranicama. Funkcije koje pretraživač ne podržava možda neće biti dostupne.</translation>
+<translation id="5901877327251660302">Jatter će dijeliti relevantne otvorene kartice u svakoj novoj konverzaciji da dobijate bolje odgovore. Saznajte više o</translation>
 <translation id="5957369876129858933">Pristupni ključ • Vaš Jatter profil</translation>
 <translation id="5972485915123446372"><ph name="HISTORY_CLUSTERS_SEARCH_FOCUSED_FRIENDLY_MATCH_TEXT" />, pritisnite Tab, a zatim Enter da nastavite pregledati te da vidite relevantne aktivnosti u historiji Chromea</translation>
 <translation id="5990067912078791615">Igrajte igru Dinosaur na Chromeu</translation>
@@ -5153,6 +5155,7 @@ Dodatni detalji:
 <translation id="6441910732626042205">Inače se sigurno povezujete s ovom web lokacijom, ali Jatter ovaj put nije mogao koristiti sigurnu vezu. Moguće je da napadač pokušava prisluškivati ili izmijeniti vašu mrežnu vezu. <ph name="BEGIN_LEARN_MORE_LINK" />Saznajte više o ovom upozorenju<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="6492090258793625748">Dugme za upravljanje podacima na računu; aktiviranje radi upravljanja time koje se informacije Chromea pohranjuju na Google računu</translation>
 <translation id="650698668730177063">Jatter preporučuje da poništite lozinku za <ph name="BEGIN_BOLD" /><ph name="ORG_NAME" /><ph name="END_BOLD" /> ako ste je ponovo koristili na drugim web lokacijama.</translation>
+<translation id="6605482270777480353">Kada je ovo uključeno, Jatter će dijeliti relevantne kartice u ovom prozoru da vam pomogne da dobijate relevantnije odgovore.</translation>
 <translation id="6634317921821766816">Prilagodite veličine i stilove fontova u Chromeu</translation>
 <translation id="666936606073966776">Upravljajte fajlovima koje ste preuzeli u Chromeu</translation>
 <translation id="6714564778172173902">Pokrenite sigurnosnu provjeru u postavkama Chromea</translation>

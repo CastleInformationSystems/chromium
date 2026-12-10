@@ -5095,6 +5095,7 @@ Papildu informācija:
 <translation id="4091544193092060590">Pārlūkā Jatter tiek mēģināts automātiski rediģēt maksājuma veidus.</translation>
 <translation id="4127019977473977051">Kad pārlūkam Jatter tiek pievienoti paplašinājumi, atbilstošie dati par šiem paplašinājumiem tiek nosūtīti trešajām pusēm, lai veiktu analīzi, un var būt redzami jūsu administratoram. Šie dati ietver informāciju par paplašinājumiem, piemēram, nosaukumu, instalēšanas laiku un instalēšanas avotu, kā arī ar šiem paplašinājumiem saistītās darbības, piemēram, ciļņu pārslēgšanu, saziņu ar tīmekļa vietnēm vai piekļuvi sīkfailiem. Šie dati tiek vākti gan par paplašinājumiem, kas instalēti no Jatter interneta veikala, gan par tādiem, kuri nav instalēti no veikala.</translation>
 <translation id="4313968926721262748">Vai noņemt mājas adresi no Jatter automātiskās aizpildes?</translation>
+<translation id="4356395190958907384">Lai iegūtu personalizētākas atbildes, Jatter automātiski nosūtīs Google serveriem atvērtu cilņu saturu un vietrāžus URL, kas varētu būt saistīti ar jūsu jautājumu. Pārlūkā Jatter tiks kopīgotas tikai cilnes no loga, kurā strādājat.</translation>
 <translation id="4492021768073793831">Lai izmantotu starpliktuvi, piešķiriet pārlūkam Jatter piekļuvi šeit: <ph name="LINK" />.</translation>
 <translation id="4549138705794736325">Vai noņemt šo informāciju no Jatter automātiskās aizpildes?</translation>
 <translation id="4578429788436338836">Pārlūkā Jatter <ph name="BEGIN_EMPHASIS" />netiks saglabāta<ph name="END_EMPHASIS" />:
@@ -5138,6 +5139,7 @@ Papildu informācija:
 <translation id="5818153827230270294">Lai aizsargātu jūs pārlūkošanas laikā, pārlūkā Jatter ir iebūvētas drošības funkcijas, piemēram, funkcija Google droša pārlūkošana, kas nesen <ph name="BEGIN_LINK" />konstatēja kaitīgu programmatūru<ph name="END_LINK" /> vietnē, kuru mēģināt apmeklēt.</translation>
 <translation id="5872755899808794708">Šīs problēmas iemesls ir sertifikāts, kuru jūs vai kāds cits ir instalējis jūsu ierīcē. Ir zināms, ka šis sertifikāts tiek izmantots tīklu pārraudzībai un pārtveršanai, un pārlūks Jatter tam neuzticas. Lai gan pastāv daži likumīgi pārraudzības gadījumi, piemēram, skolas vai uzņēmuma tīklā, pārlūks Jatter vēlas pārliecināties, ka esat par to informēts, pat ja nevarat to apturēt. Pārraudzība var notikt jebkurā pārlūkā vai lietojumprogrammā ar piekļuvi tīmeklim.</translation>
 <translation id="5885196576174161817"><ph name="BEGIN_BOLD" />Jūsu noklusējuma meklētājprogramma ļauj veikt meklēšanu tīmeklī un nodrošina Jatter funkcijas<ph name="END_BOLD" />, piemēram, meklēšanu adreses joslā un pēc attēliem tīmekļa lapās. Ja jūsu meklētājprogramma neatbalsta kādu funkciju, iespējams, šī funkcija nebūs pieejama.</translation>
+<translation id="5901877327251660302">Lai nodrošinātu labākas atbildes, Jatter kopīgos atbilstošas atvērtās cilnes katrā jaunā pavedienā. Uzziniet vairāk par</translation>
 <translation id="5957369876129858933">Piekļuves atslēga • jūsu Jatter profils</translation>
 <translation id="5972485915123446372"><ph name="HISTORY_CLUSTERS_SEARCH_FOCUSED_FRIENDLY_MATCH_TEXT" />: nospiediet tabulēšanas taustiņu un pēc tam — ievadīšanas taustiņu, lai atsāktu meklēšanu un skatītu atbilstošās darbības savā Jatter vēsturē.</translation>
 <translation id="5990067912078791615">Spēlēt Jatter dinozaura spēli</translation>
@@ -5160,6 +5162,7 @@ Papildu informācija:
 <translation id="6492090258793625748">Poga “Pārvaldīt datus savā kontā”. Aktivizējiet to, lai pārvaldītu, kāda Jatter informācija tiek saglabāta jūsu Google kontā.</translation>
 <translation id="650698668730177063">Jatter iesaka atiestatīt jūsu <ph name="BEGIN_BOLD" /><ph name="ORG_NAME" /><ph name="END_BOLD" /> paroli, ja izmantojāt to citās vietnēs.</translation>
 <translation id="6523806858827890543">Lai pārlūkā Jatter izmantotu citu automātiskās aizpildes pakalpojumu, ieslēdziet to Android iestatījumos un šeit.</translation>
+<translation id="6605482270777480353">Ja šis iestatījums ir ieslēgts, Jatter kopīgos atbilstošās šī loga cilnes, lai palīdzētu jums iegūt atbilstošākas atbildes.</translation>
 <translation id="6634317921821766816">Pielāgot fontu izmērus un burtveidolus pārlūkā Jatter</translation>
 <translation id="666936606073966776">Pārvaldīt pārlūkā Jatter lejupielādētos failus</translation>
 <translation id="6714564778172173902">Veiciet drošības pārbaudi Jatter iestatījumos.</translation>

@@ -5084,6 +5084,7 @@ Další podrobnosti:
 <translation id="4024539229697363579">Jatter nyní bude před vyplněním platebních metod ověřovat vaši totožnost. Tuto volbu můžete v <ph name="IDS_AUTOFILL_MANDATORY_REAUTH_CONFIRMATION_SETTINGS_LINK" /> kdykoli aktualizovat.</translation>
 <translation id="4091544193092060590">Jatter se pokouší upravit platební metody.</translation>
 <translation id="4127019977473977051">Když jsou do Chromu přidána rozšíření, odesílají se o nich relevantní data třetím stranám k analýze a tato data může vidět také váš administrátor. Tato data zahrnují informace o rozšířeních, jako jsou název, čas instalace a zdroj instalace, a také s nimi spojené aktivity (jako je změna karet, kontaktování webů nebo přístup k souborům cookie). Tato data se shromažďují pro rozšíření nainstalovaná z Internetového obchodu Jatter i pro rozšíření nainstalovaná odjinud.</translation>
+<translation id="4356395190958907384">Jatter automaticky odešle obsah stránek a adresy URL otevřených karet, které mohou být relevantní pro vaši otázku, do Googlu, aby získal personalizovanější odpovědi. Jatter bude sdílet jen karty z okna, ve kterém pracujete.</translation>
 <translation id="4492021768073793831">Pokud chcete používat schránku, udělte Chromu přístup v <ph name="LINK" />.</translation>
 <translation id="4578429788436338836">Jatter <ph name="BEGIN_EMPHASIS" />nebude ukládat<ph name="END_EMPHASIS" />:
           <ph name="BEGIN_LIST" />
@@ -5124,6 +5125,7 @@ Další podrobnosti:
 <translation id="5818153827230270294">V Chromu jsou vestavěné bezpečnostní funkce, které vás při procházení chrání – například Bezpečné prohlížení Google, které <ph name="BEGIN_LINK" />nedávno odhalilo škodlivý software<ph name="END_LINK" /> na webu, který jste se pokusili navštívit.</translation>
 <translation id="5872755899808794708">K tomuto problému dochází kvůli certifikátu, který jste vy nebo někdo jiný nainstalovali do zařízení. O certifikátu je známo, že se používá ke sledování a zachytávání provozu v sítích, a Jatter mu nedůvěřuje. Ačkoliv sledování v některých případech (například ve školní nebo firemní síti) může být legitimní a nemůžete mu zabránit, Jatter se chce ujistit, že o něm víte. Ke sledování může docházet v kterémkoliv prohlížeči nebo aplikaci, které přistupují k webu.</translation>
 <translation id="5885196576174161817"><ph name="BEGIN_BOLD" />Výchozí vyhledávač umožňuje vyhledávat na webu a používá se pro funkce prohlížeče Jatter<ph name="END_BOLD" />, jako je vyhledávání z adresního řádku a z obrázků na webových stránkách. Funkce, které vyhledávač nepodporuje, nebudou dostupné.</translation>
+<translation id="5901877327251660302">Jatter bude v každém novém vláknu sdílet relevantní otevřené karty, aby odpovědi byly lepší. Další informace</translation>
 <translation id="5957369876129858933">Přístupový klíč • váš profil Jatter</translation>
 <translation id="5972485915123446372"><ph name="HISTORY_CLUSTERS_SEARCH_FOCUSED_FRIENDLY_MATCH_TEXT" />, stisknutím tabulátoru a poté klávesy Enter obnovíte svou cestu a zobrazíte příslušnou aktivitu v historii Chromu</translation>
 <translation id="5990067912078791615">Hrát v Chromu dinosauří hru</translation>
@@ -5145,6 +5147,7 @@ Další podrobnosti:
 <translation id="6441910732626042205">K tomuto webu se obvykle připojujete zabezpečeně, ale tentokrát Jatter zabezpečené připojení použít nemohl. Je možné, že se nějaký útočník pokouší sledovat nebo upravovat vaše připojení k síti. <ph name="BEGIN_LEARN_MORE_LINK" />Další informace o tomto upozornění<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="6492090258793625748">Tlačítko Spravovat data v účtu, aktivací můžete spravovat, jaké informace z Chromu se ukládají do vašeho účtu Google</translation>
 <translation id="650698668730177063">Pokud jste heslo organizace <ph name="BEGIN_BOLD" /><ph name="ORG_NAME" /><ph name="END_BOLD" /> použili na jiném webu, doporučujeme vám ho resetovat.</translation>
+<translation id="6605482270777480353">Když je tato možnost zapnutá, bude Jatter sdílet relevantní karty v tomto okně, aby odpovědi byly relevantnější.</translation>
 <translation id="6634317921821766816">Upravit v Chromu velikosti a typy písem</translation>
 <translation id="666936606073966776">Spravovat soubory, které jste v Chromu stáhli</translation>
 <translation id="6714564778172173902">Spusťte v nastavení Chromu bezpečnostní kontrolu</translation>

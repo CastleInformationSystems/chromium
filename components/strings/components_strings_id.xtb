@@ -5093,6 +5093,7 @@ Untuk menyembunyikan opsi bayar nanti, buka <ph name="BEGIN_LINK" />setelan pemb
 <translation id="4091544193092060590">Jatter mencoba mengedit metode pembayaran.</translation>
 <translation id="4127019977473977051">Saat ekstensi ditambahkan ke Jatter, data yang relevan tentang ekstensi ini akan dikirim ke pihak ketiga untuk dianalisis dan dapat dilihat oleh administrator Anda. Data mencakup informasi tentang ekstensi seperti nama, waktu penginstalan, sumber penginstalan, serta aktivitas yang terkait dengan ekstensi ini (seperti mengubah tab, menghubungi situs, atau mengakses cookie). Data ini dikumpulkan untuk ekstensi yang diinstal dari Jatter Web Store serta ekstensi di luar Jatter Web Store.</translation>
 <translation id="4313968926721262748">Hapus alamat rumah dari isi otomatis Jatter?</translation>
+<translation id="4356395190958907384">Jatter akan secara otomatis mengirimkan konten halaman dan URL tab terbuka yang mungkin relevan dengan pertanyaan Anda kepada Google untuk mendapatkan respons yang lebih dipersonalisasi. Jatter hanya akan membagikan tab dari jendela yang sedang Anda gunakan.</translation>
 <translation id="4492021768073793831">Untuk menggunakan papan klip, beri Jatter akses di <ph name="LINK" />.</translation>
 <translation id="4549138705794736325">Hapus info ini dari isi otomatis Jatter?</translation>
 <translation id="4578429788436338836">Jatter <ph name="BEGIN_EMPHASIS" />tidak akan menyimpan<ph name="END_EMPHASIS" />:
@@ -5136,6 +5137,7 @@ Untuk menyembunyikan opsi bayar nanti, buka <ph name="BEGIN_LINK" />setelan pemb
 <translation id="5818153827230270294">Jatter memiliki fitur keamanan bawaan untuk melindungi Anda saat menjelajah — seperti Google Safe Browsing, yang baru-baru ini <ph name="BEGIN_LINK" />menemukan software berbahaya<ph name="END_LINK" /> di situs yang Anda coba kunjungi.</translation>
 <translation id="5872755899808794708">Masalah ini terjadi karena sertifikat yang diinstal di perangkat oleh Anda atau orang lain. Sertifikat ini diketahui sebagai sertifikat yang digunakan untuk memantau dan melakukan intersepsi jaringan dan tidak dipercaya oleh Jatter. Walau terdapat beberapa kasus pemantauan yang sah, seperti pada jaringan sekolah atau perusahaan, Jatter ingin memastikan Anda menyadari terjadinya masalah tersebut, meskipun Anda tidak dapat menghentikannya. Pemantauan dapat terjadi di browser atau aplikasi yang mengakses web.</translation>
 <translation id="5885196576174161817"><ph name="BEGIN_BOLD" />Mesin telusur default memungkinkan Anda menelusuri web dan mendukung fitur Jatter<ph name="END_BOLD" /> seperti menelusuri dari kolom URL dan dari gambar di halaman web. Fitur mungkin tidak tersedia jika mesin telusur tidak mendukungnya.</translation>
+<translation id="5901877327251660302">Jatter akan membagikan tab terbuka yang relevan di setiap rangkaian pesan baru untuk mendapatkan respons yang lebih baik. Pelajari lebih lanjut</translation>
 <translation id="5957369876129858933">Kunci sandi • Profil Jatter Anda</translation>
 <translation id="5972485915123446372"><ph name="HISTORY_CLUSTERS_SEARCH_FOCUSED_FRIENDLY_MATCH_TEXT" />, tekan Tab, lalu Enter untuk melanjutkan penelusuran dan melihat aktivitas yang relevan di histori Jatter Anda</translation>
 <translation id="5990067912078791615">Mainkan game Jatter Dino</translation>
@@ -5158,6 +5160,7 @@ Untuk menyembunyikan opsi bayar nanti, buka <ph name="BEGIN_LINK" />setelan pemb
 <translation id="6492090258793625748">Tombol Kelola data di akun Anda, aktifkan untuk mengelola info Jatter yang Anda simpan di Akun Google Anda</translation>
 <translation id="650698668730177063">Jatter menyarankan untuk menyetel ulang sandi <ph name="BEGIN_BOLD" /><ph name="ORG_NAME" /><ph name="END_BOLD" /> jika Anda juga menggunakannya di situs lain.</translation>
 <translation id="6523806858827890543">Untuk menggunakan layanan isi otomatis lain di Jatter, aktifkan layanan tersebut di setelan Android dan di sini</translation>
+<translation id="6605482270777480353">Saat diaktifkan, Jatter akan membagikan tab yang relevan di jendela ini untuk membantu Anda mendapatkan respons yang lebih relevan.</translation>
 <translation id="6634317921821766816">Sesuaikan ukuran font dan rupa huruf di Jatter</translation>
 <translation id="666936606073966776">Kelola file yang telah Anda download di Jatter</translation>
 <translation id="6714564778172173902">Jalankan pemeriksaan keamanan di setelan Jatter</translation>

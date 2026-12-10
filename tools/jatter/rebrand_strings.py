@@ -298,6 +298,9 @@ MANAGED_SINCE_M159 = [
     # devices", "Jatter is unable to turn on Bluetooth adapter".
     ('components/permissions/android/permissions_android_strings.grd', SOURCE,
      SCRUB_CHROME, FLAG_CHROME),
+    # Sharing tabs with Google Search AI Mode (contextual tasks, off in Jatter):
+    # "Jatter will share relevant tabs in this window…", "…to Google" stays.
+    ('components/smart_tab_sharing.grdp', SOURCE, SCRUB_CHROME, FLAG_CHROME),
 ]
 FAMILIES += MANAGED_SINCE_M159
 KEEP_UPSTREAM_TRANSLATION = frozenset(

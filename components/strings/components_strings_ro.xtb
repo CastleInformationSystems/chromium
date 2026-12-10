@@ -5098,6 +5098,7 @@ Detalii suplimentare:
 <translation id="4091544193092060590">Jatter încearcă să modifice metodele de plată.</translation>
 <translation id="4127019977473977051">Când sunt adăugate extensii în Jatter, datele relevante despre aceste extensii sunt trimise terților pentru analiză și pot fi vizibile pentru administrator. Datele includ informații despre extensii, cum ar fi numele, ora instalării, sursa instalării, precum și activitatea asociată acestor extensii (cum ar fi schimbarea filelor, contactarea site-urilor sau accesarea cookie-urilor). Aceste date sunt colectate pentru extensiile instalate din Magazinul web Jatter, precum și pentru extensiile instalate din afara magazinului.</translation>
 <translation id="4313968926721262748">Elimini adresa de acasă din completarea automată din Jatter?</translation>
+<translation id="4356395190958907384">Jatter va trimite automat la Google conținutul paginii și adresele URL ale filelor deschise care pot fi relevante pentru întrebarea ta, pentru a primi răspunsuri mai bine personalizate. Jatter va permite accesul numai la filele din fereastra în care lucrezi.</translation>
 <translation id="4492021768073793831">Pentru a folosi clipboardul, permite accesul browserului Jatter în <ph name="LINK" />.</translation>
 <translation id="4549138705794736325">Elimini aceste informații din completarea automată din Jatter?</translation>
 <translation id="4578429788436338836">Jatter <ph name="BEGIN_EMPHASIS" />nu va salva<ph name="END_EMPHASIS" />:
@@ -5141,6 +5142,7 @@ Detalii suplimentare:
 <translation id="5818153827230270294">Jatter are funcții de siguranță încorporate pentru a te proteja în timp ce navighezi, cum ar fi Navigarea sigură Google, care <ph name="BEGIN_LINK" />a detectat recent software dăunător<ph name="END_LINK" /> pe site-ul pe care ai încercat să-l accesezi.</translation>
 <translation id="5872755899808794708">Această problemă apare din cauza unui certificat pe care tu sau altcineva l-ați instalat pe dispozitiv. Certificatul este folosit pentru a monitoriza și a intercepta rețelele, nefiind autorizat de Jatter. Deși există cazuri legitime pentru monitorizare, de exemplu, într-o rețea de la școală sau de la serviciu, Jatter vrea să se asigure că știi ce se întâmplă, chiar dacă nu poți opri acest lucru. Monitorizarea se poate face în orice browser sau aplicație care intră pe web.</translation>
 <translation id="5885196576174161817"><ph name="BEGIN_BOLD" />Motorul de căutare prestabilit te ajută să cauți pe web și oferă funcții Jatter<ph name="END_BOLD" />, cum ar fi căutarea din bara de adrese și din imaginile de pe paginile web. Este posibil ca o funcție să nu fie disponibilă dacă motorul de căutare nu o acceptă.</translation>
+<translation id="5901877327251660302">Jatter va permite accesul la filele deschise relevante în fiecare fir nou pentru a primi răspunsuri mai bune. Află mai multe despre</translation>
 <translation id="5957369876129858933">Cheie de acces • profilul Jatter</translation>
 <translation id="5972485915123446372"><ph name="HISTORY_CLUSTERS_SEARCH_FOCUSED_FRIENDLY_MATCH_TEXT" />, apasă pe Tab, apoi pe Enter pentru a-ți continua parcursul și a vedea activitatea relevantă din istoricul Jatter</translation>
 <translation id="5990067912078791615">Joacă jocul cu dinozauri din Jatter</translation>
@@ -5163,6 +5165,7 @@ Detalii suplimentare:
 <translation id="6492090258793625748">Butonul Gestionează datele din cont, activează-l pentru a gestiona ce informații din Jatter salvezi în Contul Google</translation>
 <translation id="650698668730177063">Jatter îți recomandă să resetezi parola pentru <ph name="BEGIN_BOLD" /><ph name="ORG_NAME" /><ph name="END_BOLD" /> dacă ai folosit-o și pe alte site-uri.</translation>
 <translation id="6523806858827890543">Pentru a folosi alt serviciu de completare automată în Jatter, activează-l în setările Android și aici</translation>
+<translation id="6605482270777480353">Când opțiunea este activată, Jatter va permite accesul la filele relevante din această fereastră pentru a te ajuta să primești răspunsuri mai relevante.</translation>
 <translation id="6634317921821766816">Personalizează dimensiunea și tipul fontului în Jatter</translation>
 <translation id="666936606073966776">Gestionează fișierele pe care le-ai descărcat în Jatter</translation>
 <translation id="6714564778172173902">Rulează o verificare de siguranță în setările Jatter</translation>

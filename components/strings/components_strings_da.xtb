@@ -5098,6 +5098,7 @@ Yderligere oplysninger:
 <translation id="4091544193092060590">Jatter forsøger at redigere betalingsmetoder.</translation>
 <translation id="4127019977473977051">Når udvidelser føjes til Jatter, sendes relevante data om disse udvidelser til analyse hos tredjeparter, og de kan muligvis ses af din administrator. Dataene omfatter oplysninger om udvidelserne, f.eks. navn, installationstidspunkt, installationskilde samt aktivitet, der er knyttet til disse udvidelser (f.eks. skift mellem faner, kontakt til websites eller adgang til cookies). Disse data indsamles for udvidelser, der er installeret via Jatter Webshop, samt for udvidelser, der ikke er fra Jatter Webshop.</translation>
 <translation id="4313968926721262748">Vil du fjerne hjemmeadressen fra autofyld i Jatter?</translation>
+<translation id="4356395190958907384">Jatter sender automatisk sideindholdet og webadresserne for åbne faner, der kan være relevante for dit spørgsmål, til Google for at give mere personligt tilpassede svar. Jatter deler kun faner fra det vindue, du arbejder i.</translation>
 <translation id="4492021768073793831">Giv Jatter adgang i <ph name="LINK" /> for at bruge udklipsholderen.</translation>
 <translation id="4549138705794736325">Vil du fjerne disse oplysninger fra autofyld i Jatter?</translation>
 <translation id="4578429788436338836">Jatter <ph name="BEGIN_EMPHASIS" />gemmer ikke<ph name="END_EMPHASIS" />:
@@ -5141,6 +5142,7 @@ Yderligere oplysninger:
 <translation id="5818153827230270294">Jatter har indbyggede sikkerhedsfunktioner, der beskytter dig, når du browser, f.eks. Google Beskyttet browsing. Denne funktion har for nylig <ph name="BEGIN_LINK" />fundet skadelig software<ph name="END_LINK" /> på det website, du har forsøgt at besøge.</translation>
 <translation id="5872755899808794708">Dette problem opstår på grund af et certifikat, som du eller en anden har installeret på din enhed. Certifikatet anvendes ofte til at overvåge og opfange netværk, og Jatter har ikke tillid til det. Der findes legitime årsager til at overvåge, f.eks. på skole- og virksomhedsnetværk, men Jatter vil sikre, at du er bevidst om det, når det sker, også selvom du ikke kan stoppe det. Overvågning kan finde sted i enhver browser eller app, der har adgang til nettet.</translation>
 <translation id="5885196576174161817"><ph name="BEGIN_BOLD" />Din standardsøgemaskine giver dig mulighed for at søge på nettet og understøtter Jatter-funktioner<ph name="END_BOLD" /> som f.eks. søgning via adresselinjen eller billeder på websider. En funktion er muligvis ikke tilgængelig, hvis din søgemaskine ikke understøtter den.</translation>
+<translation id="5901877327251660302">Jatter deler relevante åbne faner i hver ny tråd for at få bedre svar. Få flere oplysninger om</translation>
 <translation id="5957369876129858933">Adgangsnøgle • din Jatter-profil</translation>
 <translation id="5972485915123446372"><ph name="HISTORY_CLUSTERS_SEARCH_FOCUSED_FRIENDLY_MATCH_TEXT" /> – tryk på Tab-tasten og derefter Enter for at genoptage søgningen og se relevant aktivitet i din Jatter-historik</translation>
 <translation id="5990067912078791615">Spil Jatter Dino-spillet</translation>
@@ -5163,6 +5165,7 @@ Yderligere oplysninger:
 <translation id="6492090258793625748">Knappen Administrer data på din konto, aktivér for at administrere, hvilke Jatter-oplysninger du gemmer på din Google-konto</translation>
 <translation id="650698668730177063">Jatter anbefaler, at du nulstiller din adgangskode til <ph name="BEGIN_BOLD" /><ph name="ORG_NAME" /><ph name="END_BOLD" />, hvis du har brugt den på andre websites.</translation>
 <translation id="6523806858827890543">Hvis du vil bruge en anden tjeneste til autofyld i Jatter, skal du aktivere den her og i Android-indstillingerne</translation>
+<translation id="6605482270777480353">Når funktionen er aktiveret, deler Jatter relevante faner i dette vindue for at hjælpe dig med at få mere relevante svar.</translation>
 <translation id="6634317921821766816">Tilpas skriftstørrelser og skrifttyper i Jatter</translation>
 <translation id="666936606073966776">Administrer de filer, du har downloadet i Jatter</translation>
 <translation id="6714564778172173902">Kør et sikkerhedstjek i Jatter-indstillingerne</translation>

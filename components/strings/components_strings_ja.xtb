@@ -5097,6 +5097,7 @@
 <translation id="4091544193092060590">Jatter がお支払い方法を編集しようとしています。</translation>
 <translation id="4127019977473977051">拡張機能が Jatter に追加されると、これらの拡張機能に関するデータが分析のため第三者に送信され、管理者に公開される可能性があります。こうしたデータには、名前、インストール時間、インストール元などの拡張機能に関する情報と、拡張機能に関連するアクティビティ（タブの変更、ウェブサイトへの接続、Cookie へのアクセスなど）が含まれます。このデータは、Jatter ウェブストアからインストールされた拡張機能と、ストア以外からインストールされた拡張機能の両方について収集されます。</translation>
 <translation id="4313968926721262748">Jatter の自動入力から自宅の住所を削除しますか？</translation>
+<translation id="4356395190958907384">よりパーソナライズされた回答を得るため、質問に関連する可能性のある開いているタブのページ コンテンツと URL が Google に自動的に送信されます。Jatter で共有されるのは、作業中のウィンドウのタブのみです。</translation>
 <translation id="4492021768073793831">クリップボードを使用するには、<ph name="LINK" /> で Jatter にアクセスを許可してください。</translation>
 <translation id="4549138705794736325">Jatter の自動入力からこの情報を削除しますか？</translation>
 <translation id="4578429788436338836">Jatter に以下の情報は<ph name="BEGIN_EMPHASIS" />保存されません<ph name="END_EMPHASIS" />。
@@ -5140,6 +5141,7 @@
 <translation id="5818153827230270294">Jatter には、ブラウジング中のユーザーを保護する安全機能が組み込まれています。その一部である Google セーフ ブラウジングにより、アクセスしようとしたサイトで最近<ph name="BEGIN_LINK" />有害なソフトウェアが検出<ph name="END_LINK" />されました。</translation>
 <translation id="5872755899808794708">この問題は、あなたまたは他のユーザーがデバイスにインストールした証明書が原因で発生します。該当の証明書は、ネットワークの監視と傍受に使われることが確認されており、Jatter では信頼されていません。学校や会社のネットワークなどで合法的に監視されているケースもありますが、ユーザーが監視を止められないとしても監視の事実を把握できるように、Jatter ではこのメッセージを表示しています。監視の対象は、ブラウザ、またはウェブにアクセスするアプリケーションです。</translation>
 <translation id="5885196576174161817"><ph name="BEGIN_BOLD" />デフォルトの検索エンジンではウェブ検索ができるだけでなく、Jatter の機能を活用<ph name="END_BOLD" />してアドレスバーからの検索、ウェブページの画像からの検索なども行うことができます。ただし検索エンジンでサポートされていない機能は利用できない場合があります。</translation>
+<translation id="5901877327251660302">より関連性の高い回答が得られるよう、新しいすべてのスレッドで開いている関連タブを共有します。詳細</translation>
 <translation id="5957369876129858933">パスキー • Jatter プロフィール</translation>
 <translation id="5972485915123446372"><ph name="HISTORY_CLUSTERS_SEARCH_FOCUSED_FRIENDLY_MATCH_TEXT" /> です。Tab キー、Enter キーの順に押すと、ジャーニーを再開して、Jatter 履歴で関連するアクティビティを確認できます</translation>
 <translation id="5990067912078791615">Jatter Dino ゲームをプレイ</translation>
@@ -5161,6 +5163,7 @@
 <translation id="6492090258793625748">[アカウントのデータを管理] ボタンです。実行すると、Google アカウントに保存する Jatter の情報を管理できます</translation>
 <translation id="650698668730177063"><ph name="BEGIN_BOLD" /><ph name="ORG_NAME" /><ph name="END_BOLD" /> パスワードを他のサイトで再使用した場合、Jatter ではパスワードの再設定を促すメッセージが表示されます。</translation>
 <translation id="6523806858827890543">Jatter で別の自動入力サービスを使用するには、Android 設定とここでオンにします</translation>
+<translation id="6605482270777480353">オンにすると、より関連性の高い回答が得られるよう、このウィンドウの関連タブを共有します。</translation>
 <translation id="6634317921821766816">Jatter のフォントサイズと書体をカスタマイズします</translation>
 <translation id="666936606073966776">Jatter でダウンロードしたファイルを管理します</translation>
 <translation id="6714564778172173902">Jatter の設定で安全チェックを実行します</translation>

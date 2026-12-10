@@ -5092,6 +5092,7 @@ i netočne vjerodajnice. To može značiti da se neki napadač pokušava predsta
 <translation id="4024539229697363579">Jatter će sada potvrditi da ste to vi prije nego što unesete načine plaćanja. To možete ažurirati bilo kada u <ph name="IDS_AUTOFILL_MANDATORY_REAUTH_CONFIRMATION_SETTINGS_LINK" />.</translation>
 <translation id="4091544193092060590">Jatter pokušava urediti načine plaćanja.</translation>
 <translation id="4127019977473977051">Kad se proširenja dodaju u Jatter, relevantni podaci o tim proširenjima šalju se trećim stranama na analizu i vaš ih administrator može vidjeti. Podaci uključuju informacije o proširenjima kao što su naziv, vrijeme instalacije, izvor instalacije te aktivnost povezana s tim proširenjima (na primjer promjena kartica, kontaktiranje web-lokacija ili pristupanje kolačićima). Ti se podaci prikupljaju za proširenja instalirana iz Jatter web-trgovine, kao i za proširenja izvan trgovine.</translation>
+<translation id="4356395190958907384">Jatter će Googleu automatski poslati sadržaj stranice i URL-ove otvorenih kartica koji bi mogli biti relevantni za vaše pitanje kako bi dobio personaliziranije odgovore. Jatter će dijeliti samo kartice iz prozora u kojem radite.</translation>
 <translation id="4492021768073793831">Da biste upotrebljavali međumemoriju, Chromeu odobrite pristup u odjeljku <ph name="LINK" />.</translation>
 <translation id="4578429788436338836">Jatter <ph name="BEGIN_EMPHASIS" />neće spremati<ph name="END_EMPHASIS" />:
           <ph name="BEGIN_LIST" />
@@ -5132,6 +5133,7 @@ i netočne vjerodajnice. To može značiti da se neki napadač pokušava predsta
 <translation id="5818153827230270294">Jatter ima integrirane sigurnosne značajke koje vas štite dok pregledavate, na primjer Google sigurno pregledavanje koje je nedavno <ph name="BEGIN_LINK" />pronašlo zlonamjerni softver<ph name="END_LINK" /> na web-lokaciji koju ste pokušali posjetiti.</translation>
 <translation id="5872755899808794708">Do ovog problema dolazi zbog certifikata koji ste vi ili neka druga osoba instalirali na ovaj uređaj. Certifikat se upotrebljava za nadzor i presretanje mreža i Jatter ga ne smatra pouzdanim. Iako postoje opravdani razlozi za nadziranje, kao na primjer na školskoj mreži ili mreži tvrtke, Jatter želi da budete svjesni da se to događa, čak i ako to ne možete spriječiti. Nadziranje je moguće u bilo kojem pregledniku ili aplikaciji koja pristupa webu.</translation>
 <translation id="5885196576174161817"><ph name="BEGIN_BOLD" />Vaša zadana tražilica omogućuje vam pretraživanje weba i omogućuje značajke Jattera<ph name="END_BOLD" /> kao što su pretraživanje iz adresne trake i slika na web-stranicama. Značajka možda neće biti dostupna ako je vaša tražilica ne podržava.</translation>
+<translation id="5901877327251660302">Jatter će dijeliti relevantne otvorene kartice u svakoj novoj niti kako biste dobili bolje odgovore. Saznajte više o</translation>
 <translation id="5972485915123446372"><ph name="HISTORY_CLUSTERS_SEARCH_FOCUSED_FRIENDLY_MATCH_TEXT" />, pritisnite Tab, a zatim Enter da biste nastavili putovanje i vidjeli relevantne aktivnosti u svojoj povijesti na Chromeu</translation>
 <translation id="5990067912078791615">Igrajte igru Dinosaur na Chromeu</translation>
 <translation id="5994694614937148323">Želite li ukloniti adresu iz Jattera?</translation>
@@ -5152,6 +5154,7 @@ i netočne vjerodajnice. To može značiti da se neki napadač pokušava predsta
 <translation id="6441910732626042205">Obično se sigurno povezujete s ovom web-lokacijom, no Jatter ovaj put nije mogao upotrijebiti sigurnu vezu. Napadač možda pokušava prisluškivati ili izmijeniti vašu mrežnu vezu. <ph name="BEGIN_LEARN_MORE_LINK" />Saznajte više o tom upozorenju<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="6492090258793625748">Gumb Upravljajte podacima na svojem računu, aktivirajte ga da biste upravljali time koje podatke iz Chromea spremate na svoj Google račun</translation>
 <translation id="650698668730177063">Jatter preporučuje poništavanje zaporke za organizaciju <ph name="BEGIN_BOLD" /><ph name="ORG_NAME" /><ph name="END_BOLD" /> ako ste je upotrebljavali za druge web-lokacije.</translation>
+<translation id="6605482270777480353">Kad je ta postavka uključena, Jatter će dijeliti relevantne kartice u ovom prozoru kako biste dobili relevantnije odgovore.</translation>
 <translation id="6634317921821766816">Prilagodite veličine i vrste fontova u Chromeu</translation>
 <translation id="666936606073966776">Upravljajte datotekama koje ste preuzeli u Chromeu</translation>
 <translation id="6714564778172173902">Izvršite sigurnosnu provjeru u postavkama Chromea</translation>

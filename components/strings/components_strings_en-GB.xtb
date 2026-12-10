@@ -5097,6 +5097,7 @@ Additional details:
 <translation id="4091544193092060590">Jatter is trying to edit payment methods.</translation>
 <translation id="4127019977473977051">When extensions are added to Jatter, relevant data about these extensions is sent to third parties for analysis and may be visible to your administrator. The data includes information about the extensions such as its name, install time, source of install as well as activity associated with these extensions (like changing tabs, contacting websites or accessing cookies). This data is collected for extensions installed from the Jatter Web Store as well as off-store extensions.</translation>
 <translation id="4313968926721262748">Remove home address from Jatter autofill?</translation>
+<translation id="4356395190958907384">Jatter will automatically send the page content and URLs of open tabs that may be relevant to your question to Google to get more personalised responses. Jatter will only share tabs from the window that you're working in.</translation>
 <translation id="4492021768073793831">To use your Clipboard, give Jatter access in <ph name="LINK" />.</translation>
 <translation id="4549138705794736325">Remove this info from Jatter autofill?</translation>
 <translation id="4578429788436338836">Jatter <ph name="BEGIN_EMPHASIS" />won’t save<ph name="END_EMPHASIS" />:
@@ -5140,6 +5141,7 @@ Additional details:
 <translation id="5818153827230270294">Jatter has built-in safety features to protect you while you browse – like Google Safe Browsing, which recently <ph name="BEGIN_LINK" />found harmful software<ph name="END_LINK" /> on the site that you tried visiting.</translation>
 <translation id="5872755899808794708">This problem happens because of a certificate that you or someone else installed on your device. The certificate is known to be used to monitor and intercept networks, and is not trusted by Jatter. While some legitimate cases for monitoring do exist, like on a school or company network, Jatter wants to make sure that you're aware it's happening, even if you can't stop it. Monitoring may happen in any browser or application that accesses the web.</translation>
 <translation id="5885196576174161817"><ph name="BEGIN_BOLD" />Your default search engine lets you search the web and powers Jatter features<ph name="END_BOLD" /> like searching from the address bar and from images on web pages. A feature might not be available if your search engine doesn't support it.</translation>
+<translation id="5901877327251660302">Jatter will share relevant open tabs in each new thread to get better responses. Learn more about</translation>
 <translation id="5957369876129858933">Passkey • your Jatter profile</translation>
 <translation id="5972485915123446372"><ph name="HISTORY_CLUSTERS_SEARCH_FOCUSED_FRIENDLY_MATCH_TEXT" />, press tab, then enter to resume your journey and see relevant activity in your Jatter history</translation>
 <translation id="5990067912078791615">Play Jatter Dino game</translation>
@@ -5162,6 +5164,7 @@ Additional details:
 <translation id="6492090258793625748">Manage data in your account button, activate to manage what Jatter info you save in your Google Account</translation>
 <translation id="650698668730177063">Jatter recommends resetting your <ph name="BEGIN_BOLD" /><ph name="ORG_NAME" /><ph name="END_BOLD" /> password if you reused it on other sites.</translation>
 <translation id="6523806858827890543">To use another autofill service in Jatter, turn it on in Android settings and here</translation>
+<translation id="6605482270777480353">When on, Jatter will share relevant tabs in this window to help you get more relevant responses.</translation>
 <translation id="6634317921821766816">Customise font sizes and typefaces in Jatter</translation>
 <translation id="666936606073966776">Manage files that you have downloaded in Jatter</translation>
 <translation id="6714564778172173902">Run a safety check in Jatter settings</translation>

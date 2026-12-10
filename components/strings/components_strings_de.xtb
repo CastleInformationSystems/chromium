@@ -5096,6 +5096,7 @@ Weitere Details:
 <translation id="4091544193092060590">Jatter versucht, Zahlungsmethoden zu bearbeiten.</translation>
 <translation id="4127019977473977051">Wenn Erweiterungen zu Jatter hinzugefügt werden, werden relevante Daten zu diesen Erweiterungen zur Analyse an Dritte gesendet und können für deinen Administrator sichtbar sei. Die Daten umfassen Informationen zu den Erweiterungen wie Name, Installationszeit, Installationsquelle sowie Aktivitäten, die mit diesen Erweiterungen verknüpft sind (z. B. das Wechseln von Tabs, das Kontaktieren von Websites oder der Zugriff auf Cookies). Diese Daten werden für Erweiterungen erhoben, die aus dem Jatter Web Store und von Quellen außerhalb des Stores stammen.</translation>
 <translation id="4313968926721262748">Privatadresse aus Jatter Autofill entfernen?</translation>
+<translation id="4356395190958907384">Jatter sendet automatisch den Seiteninhalt und die URLs der geöffneten Tabs, die für deine Frage relevant sein könnten, an Google, um dir personalisiertere Antworten zu bieten. Jatter teilt nur die Tabs aus dem Fenster, in dem du gerade arbeitest.</translation>
 <translation id="4492021768073793831">Wenn du deine Zwischenablage verwenden möchtest, erlaube Jatter über die <ph name="LINK" /> den Zugriff darauf.</translation>
 <translation id="4549138705794736325">Diese Informationen aus Jatter Autofill entfernen?</translation>
 <translation id="4578429788436338836">Jatter speichert folgende Daten <ph name="BEGIN_EMPHASIS" />nicht<ph name="END_EMPHASIS" />:
@@ -5139,6 +5140,7 @@ Weitere Details:
 <translation id="5818153827230270294">Jatter verfügt über integrierte Sicherheitsfunktionen, die dich beim Surfen schützen. Eine dieser Funktionen, Google Safe Browsing, hat auf dieser Website kürzlich <ph name="BEGIN_LINK" />schädliche Software gefunden<ph name="END_LINK" />.</translation>
 <translation id="5872755899808794708">Du siehst diesen Fehler aufgrund eines Zertifikats, das auf deinem Gerät installiert ist. Jatter vertraut dem Zertifikat nicht, weil es Netzwerke unterbrechen und überwachen kann. Natürlich gibt es berechtigte Gründe für eine Überwachung, z. B. im Netzwerk von Schulen oder Unternehmen. Trotzdem soll sichergestellt werden, dass du über die Überwachung informiert bist, selbst wenn du sie nicht unterbinden kannst. Die Überwachung ist in jedem Browser und jeder Anwendung mit Webzugriff möglich.</translation>
 <translation id="5885196576174161817"><ph name="BEGIN_BOLD" />Mit der Standardsuchmaschine hast du die Möglichkeit, im Web zu suchen und Jatter-Funktionen zu nutzen.<ph name="END_BOLD" /> Du kannst beispielsweise über die Adressleiste oder über Bilder auf Webseiten suchen. Eine Funktion ist möglicherweise nicht verfügbar, wenn sie nicht von deiner Suchmaschine unterstützt wird.</translation>
+<translation id="5901877327251660302">Jatter teilt relevante geöffnete Tabs in jedem neuen Thread, um bessere Antworten zu erhalten. Weitere Informationen zum</translation>
 <translation id="5957369876129858933">Passkey • dein Jatter-Profil</translation>
 <translation id="5972485915123446372"><ph name="HISTORY_CLUSTERS_SEARCH_FOCUSED_FRIENDLY_MATCH_TEXT" />, drücke die Tabulatortaste und dann die Eingabetaste, um weiter zu stöbern und relevante Aktivitäten in deinem Jatter-Verlauf anzusehen</translation>
 <translation id="5990067912078791615">Jatter Dino spielen</translation>
@@ -5161,6 +5163,7 @@ Weitere Details:
 <translation id="6492090258793625748">Button „Daten in deinem Konto verwalten“ – auswählen, um festzulegen, welche Jatter-Daten in deinem Google-Konto gespeichert werden sollen</translation>
 <translation id="650698668730177063">Jatter empfiehlt, dein Passwort für <ph name="BEGIN_BOLD" /><ph name="ORG_NAME" /><ph name="END_BOLD" /> zurückzusetzen, wenn du es auf anderen Websites verwendet hast.</translation>
 <translation id="6523806858827890543">Wenn du einen anderen Autofill-Service in Jatter verwenden möchtest, aktiviere ihn in den Android-Einstellungen und hier</translation>
+<translation id="6605482270777480353">Wenn diese Option aktiviert ist, teilt Jatter relevante Tabs in diesem Fenster, damit du relevantere Antworten erhältst.</translation>
 <translation id="6634317921821766816">Schriftgrößen und -arten in Jatter anpassen</translation>
 <translation id="666936606073966776">In Jatter heruntergeladene Dateien verwalten</translation>
 <translation id="6714564778172173902">Sicherheitscheck in den Jatter-Einstellungen ausführen</translation>

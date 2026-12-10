@@ -5097,6 +5097,7 @@ Mga karagdagang detalye:
 <translation id="4091544193092060590">Sinusubukan ng Jatter na i-edit ang mga paraan ng pagbabayad.</translation>
 <translation id="4127019977473977051">Kapag nagdagdag ng mga extension sa Jatter, ipinapadala ang nauugnay na data tungkol sa mga extension na ito sa mga third party para sa pagsusuri at posibleng nakikita ang mga ito ng iyong administrator. Kasama sa data ang impormasyon tungkol sa mga extension gaya ng pangalan, oras ng pag-install, source ng pag-install pati na rin ang aktibidad na nauugnay sa mga extension na ito (tulad ng pagbabago ng mga tab, pakikipag-ugnayan sa mga website, o pag-access sa cookies). Kinokolekta ang data na ito para sa mga extension na naka-install mula sa Jatter Web Store pati na rin ang mga extension na hindi galing sa store.</translation>
 <translation id="4313968926721262748">Alisin ang address ng tahanan sa autofill sa Jatter?</translation>
+<translation id="4356395190958907384">Awtomatikong ipapadala ng Jatter sa Google ang content ng page at mga URL ng mga nakabukas na tab na posibleng nauugnay sa iyong tanong para makakuha ng mga mas naka-personalize na sagot. Magse-share lang ang Jatter ng mga tab mula sa window kung saan ka nagtatrabaho.</translation>
 <translation id="4492021768073793831">Para gamitin ang iyong clipboard, bigyan ng access ang Jatter sa <ph name="LINK" />.</translation>
 <translation id="4549138705794736325">Alisin ang impormasyong ito sa autofill sa Jatter?</translation>
 <translation id="4578429788436338836"><ph name="BEGIN_EMPHASIS" />Hindi ise-save<ph name="END_EMPHASIS" /> ng Jatter ang:
@@ -5140,6 +5141,7 @@ Mga karagdagang detalye:
 <translation id="5818153827230270294">May mga built-in na pangkaligtasang feature ang Jatter para maprotektahan ka habang nagba-browse ka — tulad ng Ligtas na Pag-browse sa Google, na kamakailang <ph name="BEGIN_LINK" />nakakita ng mapaminsalang software<ph name="END_LINK" /> sa site na sinubukan mong bisitahin.</translation>
 <translation id="5872755899808794708">Nangyayari ang problemang ito dahil sa isang certificate na na-install mo o ng ibang tao sa iyong device. Kilala ang certificate sa pagsubaybay at pag-intercept ng mga network, at hindi ito pinagkakatiwalaan ng Jatter. Bagama't mayroong mga lehitimong kaso ng pagsubaybay, gaya sa network sa paaralan o kumpanya, gustong tiyakin ng Jatter na alam mong nangyayari ito, kahit na hindi mo ito mapipigilan. Posibleng mangyari ang pagsubaybay sa anumang browser o application na nag-a-access ng web.</translation>
 <translation id="5885196576174161817"><ph name="BEGIN_BOLD" />Binibigyang-daan ka ng iyong default na search engine na maghanap sa web at pinapagana nito ang mga feature ng Jatter<ph name="END_BOLD" /> tulad ng paghahanap mula sa address bar at mula sa mga larawan sa mga web page. Posibleng hindi maging available ang isang feature kung hindi ito sinusuportahan ng iyong search engine.</translation>
+<translation id="5901877327251660302">Ise-share ng Jatter ang mga nauugnay na nakabukas na tab sa bawat bagong thread para makakuha ng mas mahuhusay na sagot. Matuto pa tungkol sa</translation>
 <translation id="5957369876129858933">Passkey • iyong Profile sa Jatter</translation>
 <translation id="5972485915123446372"><ph name="HISTORY_CLUSTERS_SEARCH_FOCUSED_FRIENDLY_MATCH_TEXT" />, pindutin ang Tab at pagkatapos ay ang Enter para ipagpatuloy ang iyong paglalakbay para makakita ng nauugnay na aktibidad sa history mo sa Jatter</translation>
 <translation id="5990067912078791615">Laruin ang Jatter Dino</translation>
@@ -5162,6 +5164,7 @@ Mga karagdagang detalye:
 <translation id="6492090258793625748">Button na Pamahalaan ang data sa iyong account, i-activate para pamahalaan kung anong impormasyon sa Jatter ang ise-save mo sa iyong Google Account</translation>
 <translation id="650698668730177063">Inirerekomenda ng Jatter na i-reset ang iyong password sa <ph name="BEGIN_BOLD" /><ph name="ORG_NAME" /><ph name="END_BOLD" /> kung ginamit mo ito sa iba pang site.</translation>
 <translation id="6523806858827890543">Para gumamit ng ibang serbisyo ng autofill sa Jatter, i-on ito sa mga setting ng Android at dito</translation>
+<translation id="6605482270777480353">Kapag naka-on, ise-share ng Jatter ang mga nauugnay na tab sa window na ito para tulungan kang makakuha ng mga mas nauugnay na sagot.</translation>
 <translation id="6634317921821766816">I-customize ang mga laki ng font at typeface sa Jatter</translation>
 <translation id="666936606073966776">Pamahalaan ang mga file na na-download mo sa Jatter</translation>
 <translation id="6714564778172173902">Magpatakbo ng pag-check sa kaligtasan sa mga setting ng Jatter</translation>

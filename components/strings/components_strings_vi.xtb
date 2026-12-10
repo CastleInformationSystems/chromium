@@ -5099,6 +5099,7 @@ Thông tin chi tiết bổ sung:
 <translation id="4091544193092060590">Jatter đang cố gắng chỉnh sửa phương thức thanh toán.</translation>
 <translation id="4127019977473977051">Khi bạn thêm tiện ích vào Jatter, dữ liệu liên quan về những tiện ích này sẽ được gửi cho bên thứ ba để phân tích và quản trị viên của bạn có thể thấy dữ liệu này. Dữ liệu này bao gồm thông tin về các tiện ích như tên, thời gian cài đặt, nguồn cài đặt cũng như hoạt động liên quan đến các tiện ích này (chẳng hạn như thay đổi thẻ, liên hệ với trang web hoặc truy cập vào cookie). Dữ liệu này được thu thập cho các tiện ích được cài đặt từ Cửa hàng Jatter trực tuyến cũng như các tiện ích được cài đặt từ bên ngoài cửa hàng.</translation>
 <translation id="4313968926721262748">Xoá địa chỉ nhà riêng khỏi dữ liệu tự động điền của Jatter?</translation>
+<translation id="4356395190958907384">Jatter sẽ tự động gửi nội dung trang và URL của các thẻ đang mở có thể liên quan đến câu hỏi của bạn cho Google. Nhờ đó, bạn sẽ nhận được câu trả lời phù hợp hơn. Jatter sẽ chỉ chia sẻ các thẻ trong cửa sổ mà bạn đang làm việc.</translation>
 <translation id="4492021768073793831">Để cho phép Jatter dùng bảng nhớ tạm, hãy cấp quyền sử dụng trong <ph name="LINK" />.</translation>
 <translation id="4549138705794736325">Xoá thông tin này khỏi dữ liệu tự động điền của Jatter?</translation>
 <translation id="4578429788436338836">Jatter <ph name="BEGIN_EMPHASIS" />sẽ không lưu<ph name="END_EMPHASIS" />:
@@ -5142,6 +5143,7 @@ Thông tin chi tiết bổ sung:
 <translation id="5818153827230270294">Jatter tích hợp sẵn các tính năng an toàn nhằm bảo vệ bạn khi bạn duyệt web, chẳng hạn như Duyệt web An toàn của Google – tính năng vừa <ph name="BEGIN_LINK" />phát hiện thấy phần mềm độc hại<ph name="END_LINK" /> trên trang web bạn đã cố truy cập.</translation>
 <translation id="5872755899808794708">Sự cố này xảy ra do một chứng chỉ mà bạn hoặc ai đó đã cài đặt trên thiết bị của bạn. Jatter không tin cậy chứng chỉ này vì chứng chỉ được xác định là dùng để chặn và giám sát mạng. Mặc dù có một số trường hợp trong đó hoạt động giám sát là hợp pháp, chẳng hạn như mạng của trường học hay công ty, nhưng Jatter muốn đảm bảo rằng bạn biết điều này, ngay cả khi bạn không thể ngăn chặn. Hoạt động giám sát có thể diễn ra trong bất kỳ trình duyệt hoặc ứng dụng nào có quyền truy cập vào web.</translation>
 <translation id="5885196576174161817"><ph name="BEGIN_BOLD" />Công cụ tìm kiếm mặc định cho phép bạn tìm kiếm trên web và hỗ trợ các tính năng của Jatter<ph name="END_BOLD" /> như tìm kiếm từ thanh địa chỉ và từ hình ảnh trên các trang web. Một tính năng có thể không dùng được nếu công cụ tìm kiếm của bạn không hỗ trợ tính năng đó.</translation>
+<translation id="5901877327251660302">Jatter sẽ chia sẻ các thẻ đang mở có liên quan trong mỗi chuỗi mới để giúp bạn nhận được câu trả lời phù hợp hơn. Tìm hiểu thêm về</translation>
 <translation id="5957369876129858933">Khoá truy cập • hồ sơ của bạn trên Jatter</translation>
 <translation id="5972485915123446372"><ph name="HISTORY_CLUSTERS_SEARCH_FOCUSED_FRIENDLY_MATCH_TEXT" />, nhấn phím Tab rồi nhấn Enter để tiếp tục hành trình và xem hoạt động liên quan trong nhật ký duyệt web trên Jatter</translation>
 <translation id="5990067912078791615">Chơi trò chơi khủng long trên Jatter</translation>
@@ -5164,6 +5166,7 @@ Thông tin chi tiết bổ sung:
 <translation id="6492090258793625748">Nút Quản lý dữ liệu trong tài khoản của bạn, hãy nhấn nút này để quản lý thông tin Jatter mà bạn lưu trong Tài khoản Google</translation>
 <translation id="650698668730177063">Jatter khuyên bạn nên đặt lại mật khẩu <ph name="BEGIN_BOLD" /><ph name="ORG_NAME" /><ph name="END_BOLD" /> của mình nếu đã sử dụng lại mật khẩu này trên các trang web khác.</translation>
 <translation id="6523806858827890543">Để sử dụng một dịch vụ tự động điền khác trong Jatter, hãy bật dịch vụ đó trong phần cài đặt Android và tại đây</translation>
+<translation id="6605482270777480353">Khi bạn bật tính năng này, Jatter sẽ chia sẻ các thẻ có liên quan trong cửa sổ này để giúp bạn nhận được câu trả lời phù hợp hơn.</translation>
 <translation id="6634317921821766816">Tùy chỉnh cỡ chữ và kiểu chữ trong Jatter</translation>
 <translation id="666936606073966776">Quản lý các tệp bạn đã tải xuống trong Jatter</translation>
 <translation id="6714564778172173902">Chạy quy trình kiểm tra an toàn trong phần Cài đặt của Jatter</translation>

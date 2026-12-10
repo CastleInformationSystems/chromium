@@ -5097,6 +5097,7 @@ Lisateave:
 <translation id="4091544193092060590">Jatter üritab muuta makseviise.</translation>
 <translation id="4127019977473977051">Kui Jatter'i lisatakse laiendused, saadetakse nende laienduste asjakohased andmed kolmandatele osapooltele analüüsiks ja andmed võivad olla administraatorile nähtavad. Andmed hõlmavad laiendustega seotud teavet, nagu nimi, installimisaeg ja installimisallikas, ning lisaks nende laiendustega seotud tegevusi, nagu vahelehtede vahetamine, veebisaitidega ühenduse võtmine või küpsistele juurdepääs. Neid andmeid kogutakse Jatter'i veebipoe kaudu installitud laienduste ja ka poeväliste laienduste kohta.</translation>
 <translation id="4313968926721262748">Kas soovite koduse aadressi Jatter'ist eemaldada?</translation>
+<translation id="4356395190958907384">Jatter saadab Google'ile automaatselt avatud vahelehtede lehe sisu ja URL-id, mis võivad olla teie küsimuse jaoks asjakohased, et saada isikupärasemaid vastuseid. Jatter jagab vahelehti ainult aknast, milles töötate.</translation>
 <translation id="4492021768073793831">Lõikelaua kasutamiseks avage <ph name="LINK" /> ja andke Jatter’ile juurdepääs.</translation>
 <translation id="4549138705794736325">Kas eemaldada see teave Jatter’i automaattäitefunktsioonist?</translation>
 <translation id="4578429788436338836">Jatter <ph name="BEGIN_EMPHASIS" />ei salvesta<ph name="END_EMPHASIS" />:
@@ -5140,6 +5141,7 @@ Lisateave:
 <translation id="5818153827230270294">Jatter’il on sisseehitatud ohutusfunktsioonid, mis kaitsevad teid sirvimise ajal, näiteks Google’i ohutu sirvimine, mis on hiljuti <ph name="BEGIN_LINK" />tuvastanud kahjulikku tarkvara<ph name="END_LINK" /> saidil, mida proovisite külastada.</translation>
 <translation id="5872755899808794708">Selle probleemi põhjuseks on teie või kellegi teise installitud sertifikaat. Seda sertifikaati kasutatakse võrkude jälgimiseks ja ühenduste katkestamiseks ning Jatter ei usalda seda. Kuigi mõnel puhul on jälgimine seaduslik (nt kooli või ettevõtte võrgus), soovib Jatter tagada, et oleksite sellest teadlik ka juhul, kui te ei saa seda peatada. Jälgimine võib toimuda veebiühendusega brauseris või rakenduses.</translation>
 <translation id="5885196576174161817"><ph name="BEGIN_BOLD" />Teie vaikeotsingumootor võimaldab teil veebist otsida ja toetab Jatteri funktsioone<ph name="END_BOLD" />, nagu otsimine aadressiribalt ja veebilehtedel olevatelt piltidelt. Funktsioon ei pruugi olla saadaval, kui teie otsingumootor seda ei toeta.</translation>
+<translation id="5901877327251660302">Jatter jagab asjakohaseid avatud vahelehti igas uues lõimes, et saada paremaid vastuseid. Lisateave</translation>
 <translation id="5957369876129858933">Pääsuvõti • teie Jatter Profile</translation>
 <translation id="5972485915123446372"><ph name="HISTORY_CLUSTERS_SEARCH_FOCUSED_FRIENDLY_MATCH_TEXT" />, vajutage tabulaatorit ja siis sisestusklahvi, et teekonda jätkata ning oma Jatter'i ajaloos asjakohaseid tegevusi näha</translation>
 <translation id="5990067912078791615">Mängige Jatter'i dinosaurusemängu</translation>
@@ -5162,6 +5164,7 @@ Lisateave:
 <translation id="6492090258793625748">Konto andmete haldamise nupp, aktiveerige see, et hallata, millist Jatter’i teavet oma Google’i kontole salvestate</translation>
 <translation id="650698668730177063">Jatter soovitab teil organisatsiooni <ph name="BEGIN_BOLD" /><ph name="ORG_NAME" /><ph name="END_BOLD" /> parooli lähtestada, kui kasutasite seda ka muudel saitidel.</translation>
 <translation id="6523806858827890543">Jatter'is mõne muu automaattäite teenuse kasutamiseks lülitage see Androidi seadetes ja siin sisse</translation>
+<translation id="6605482270777480353">Kui see on sisse lülitatud, jagab Jatter kõiki selle akna asjakohaseid vahelehti, et saaksite asjakohasemaid vastuseid.</translation>
 <translation id="6634317921821766816">Jatter'is fondi suuruste ja kirjatüüpide kohandamine</translation>
 <translation id="666936606073966776">Jatter'is allalaaditud failide haldamine</translation>
 <translation id="6714564778172173902">Käitage Jatter'i seadetes ohutuskontroll</translation>

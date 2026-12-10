@@ -5096,6 +5096,7 @@ Farðu í <ph name="BEGIN_LINK" />greiðslustillingar<ph name="END_LINK" /> til 
 <translation id="4091544193092060590">Jatter er að reyna að breyta greiðslumátum.</translation>
 <translation id="4127019977473977051">Þegar viðbótum er bætt við Jatter eru viðeigandi gögn um þær sendar til þriðju aðila til greiningar og kunna að vera sýnilegar kerfisstjóranum þínum. Gögnin fela í sér upplýsingar um viðbæturnar, t.d. heiti, uppsetningartíma, uppruna uppsetningar og virkni sem tengist þeim (t.d. þegar flipum er breytt, samband haft við vefsvæði eða aðgangur fenginn að fótsporum). Gögnunum er safnað fyrir viðbætur sem sóttar eru í Vefverslun Jatter eða aðrar verslanir.</translation>
 <translation id="4313968926721262748">Fjarlægja heimilisfang úr sjálfvirkri útfyllingu Jatter?</translation>
+<translation id="4356395190958907384">Jatter mun sjálfkrafa senda efni síðna og vefslóðir opinna flipa sem kunna að vera viðeigandi fyrir spurninguna þína til Google til að fá sérsniðnari svör. Jatter mun aðeins deila flipum úr glugganum sem þú ert að vinna í.</translation>
 <translation id="4492021768073793831">Veittu Jatter aðgang að klippiborðinu hér <ph name="LINK" /> til að geta notað það.</translation>
 <translation id="4549138705794736325">Fjarlægja þessar upplýsingar úr sjálfvirkri útfyllingu í Jatter?</translation>
 <translation id="4578429788436338836">Jatter <ph name="BEGIN_EMPHASIS" />vistar ekki<ph name="END_EMPHASIS" />:
@@ -5139,6 +5140,7 @@ Farðu í <ph name="BEGIN_LINK" />greiðslustillingar<ph name="END_LINK" /> til 
 <translation id="5818153827230270294">Jatter er með innbyggða öryggiseiginleika sem vernda þig þegar þú skoðar vefinn, t.d. örugg vefskoðun Google sem <ph name="BEGIN_LINK" />greindi nýlega skaðlegan hugbúnað<ph name="END_LINK" /> á vefsvæðinu sem þú reyndir að opna.</translation>
 <translation id="5872755899808794708">Þetta vandamál tengist vottorði sem þú eða einhver annar setti upp í tækinu þínu. Vitað er að þetta vottorð er notað til að fylgjast með og grípa inn í netkerfi og Jatter treystir því ekki. Þrátt fyrir að notkun þess geti í einhverjum tilvikum átt rétt á sér, svo sem á skóla- eða fyrirtækjaneti, vill Jatter tryggja að þú vitir af því, þótt þú getir ekki komið í veg fyrir notkun þess. Eftirlit getur átt sér stað í öllum vöfrum eða forritum sem nota vefinn.</translation>
 <translation id="5885196576174161817"><ph name="BEGIN_BOLD" />Sjálfgefin leitarvél gerir þér kleift að leita á netinu og knýr Jatter-eiginleika<ph name="END_BOLD" /> á borð við leit úr veffangastikunni og út frá myndum á vefsíðum. Eiginleiki er hugsanlega ekki í boði ef leitarvélin styður hann ekki.</translation>
+<translation id="5901877327251660302">Jatter mun deila viðeigandi opnum flipum á hverjum nýjum þræði til að fá betri svör. Nánar um</translation>
 <translation id="5957369876129858933">Aðgangslykill • Jatter-prófíllinn þinn</translation>
 <translation id="5972485915123446372"><ph name="HISTORY_CLUSTERS_SEARCH_FOCUSED_FRIENDLY_MATCH_TEXT" />, ýttu á dálkalykilinn og svo á Enter til að halda ferðinni áfram og sjá viðkomandi virkni í Jatter ferlinum</translation>
 <translation id="5990067912078791615">Spila Jatter Dino-leikinn</translation>
@@ -5161,6 +5163,7 @@ Farðu í <ph name="BEGIN_LINK" />greiðslustillingar<ph name="END_LINK" /> til 
 <translation id="6492090258793625748">Hnappurinn „Stjórna gögnum á reikningnum þínum“, virkjaðu til að stjórna því hvaða Jatter-upplýsingar þú vistar á Google-reikningnum þínum</translation>
 <translation id="650698668730177063">Jatter mælir með því að þú endurstillir aðgangsorðið fyrir <ph name="BEGIN_BOLD" /><ph name="ORG_NAME" /><ph name="END_BOLD" /> ef þú notaðir það einnig á öðrum síðum.</translation>
 <translation id="6523806858827890543">Til að nota aðra sjálfvirka útfyllingarþjónustu í Jatter skaltu kveikja á henni hér og í stillingum Android</translation>
+<translation id="6605482270777480353">Þegar kveikt er á þessu mun Jatter deila viðeigandi flipum í þessum glugga til að auðvelda þér að fá viðeigandi svör.</translation>
 <translation id="6634317921821766816">Sérsníða leturstærðir og leturgerðir í Jatter</translation>
 <translation id="666936606073966776">Stjórna skrám sem þú hefur sótt í Jatter</translation>
 <translation id="6714564778172173902">Keyra öryggisathugun í stillingum Jatter</translation>

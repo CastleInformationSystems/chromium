@@ -5098,6 +5098,7 @@ Mer information:
 <translation id="4091544193092060590">Jatter försöker redigera betalningsmetoder.</translation>
 <translation id="4127019977473977051">När tillägg läggs till i Jatter skickas relevant data om dessa tillägg till tredje part för analys och kan vara synlig för administratören. Datan omfattar information om tilläggen, till exempel namn, installationstid, installationskälla samt aktivitet som är kopplad till dessa tillägg (till exempel att byta flikar, kontakta webbplatser eller komma åt cookies). Denna data samlas in för tillägg som har installerats från Jatter Web Store och tillägg som inte har installerats från butiken.</translation>
 <translation id="4313968926721262748">Vill du ta bort hemadressen från Autofyll i Jatter?</translation>
+<translation id="4356395190958907384">Jatter skickar automatiskt sidinnehållet och webbadresserna på öppna flikar som kan vara relevanta för din fråga till Google för att ge dig mer anpassade svar. Jatter delar bara flikar från fönstret du arbetar i.</translation>
 <translation id="4492021768073793831">Ge Jatter åtkomst i <ph name="LINK" /> om du vill använda urklipp.</translation>
 <translation id="4549138705794736325">Vill du ta bort den här informationen från Autofyll i Jatter?</translation>
 <translation id="4578429788436338836">Följande sparas <ph name="BEGIN_EMPHASIS" />inte<ph name="END_EMPHASIS" /> i Jatter:
@@ -5141,6 +5142,7 @@ Mer information:
 <translation id="5818153827230270294">Jatter har inbyggda säkerhetsfunktioner som skyddar dig när du surfar, till exempel Google Säker webbsökning, som nyligen <ph name="BEGIN_LINK" />hittade skadlig mjukvara<ph name="END_LINK" /> på webbplatsen du försökte besöka.</translation>
 <translation id="5872755899808794708">Det här problemet uppstår på grund av ett certifikat som du eller någon annan har installerat på enheten. Certifikatet är känt för att användas för att övervaka och fånga upp nätverkstrafik och är inte betrott i Jatter. Även om det kan vara berättigat med övervakning i vissa fall, t.ex. i ett skol- eller företagsnätverk, vill vi göra dig medveten om vad som pågår även om du inte kan göra något åt det. Alla webbläsare och appar som använder internet omfattas av övervakningen.</translation>
 <translation id="5885196576174161817"><ph name="BEGIN_BOLD" />Med standardsökmotorn kan du söka på webben och få tillgång till Jatter-funktioner<ph name="END_BOLD" />, som att söka i adressfältet och från bilder på webbsidor. Vissa funktioner kanske inte är tillgängliga om sökmotorn inte har stöd för dem.</translation>
+<translation id="5901877327251660302">Jatter delar relevanta öppna flikar i varje ny tråd för att ge dig bättre svar. Läs mer om</translation>
 <translation id="5957369876129858933">Nyckel • din Jatter-profil</translation>
 <translation id="5972485915123446372"><ph name="HISTORY_CLUSTERS_SEARCH_FOCUSED_FRIENDLY_MATCH_TEXT" />, tryck på Tabb och sedan på Retur om du vill återuppta sökningen och se relevant aktivitet i Jatter-historiken</translation>
 <translation id="5990067912078791615">Spela Jatter Dino-spelet</translation>
@@ -5163,6 +5165,7 @@ Mer information:
 <translation id="6492090258793625748">Knappen Hantera data i kontot: aktivera om du vill hantera vilken Jatter-information du sparar i Google-kontot</translation>
 <translation id="650698668730177063">Du rekommenderas att återställa lösenordet för <ph name="BEGIN_BOLD" /><ph name="ORG_NAME" /><ph name="END_BOLD" /> om du har återanvänt det på andra webbplatser.</translation>
 <translation id="6523806858827890543">Om du vill använda en annan autofyllningstjänst i Jatter aktiverar du den i Android-inställningarna och här</translation>
+<translation id="6605482270777480353">När funktionen är aktiverad delar Jatter relevanta flikar i det här fönstret för att ge dig mer relevanta svar.</translation>
 <translation id="6634317921821766816">Anpassa fontstorlekar och typsnitt i Jatter</translation>
 <translation id="666936606073966776">Hantera filer du har laddat ned i Jatter</translation>
 <translation id="6714564778172173902">Kör en säkerhetskontroll i inställningarna för Jatter</translation>

@@ -5089,6 +5089,7 @@ Aanvullende informatie:
 <translation id="4091544193092060590">Jatter probeert betaalmethoden te bewerken.</translation>
 <translation id="4127019977473977051">Als er extensies aan Jatter worden toegevoegd, worden relevante gegevens over deze extensies naar derden gestuurd voor analyse en zijn ze mogelijk zichtbaar voor je beheerder. De gegevens bevatten informatie over de extensies, zoals de naam, installatietijd en installatiebron, en activiteit die is gekoppeld aan deze extensies (zoals tabbladen wijzigen, contact opnemen met websites of toegang krijgen tot cookies). Deze gegevens worden verzameld voor extensies die zijn geïnstalleerd via de Jatter Web Store en voor extensies die niet via de Jatter Web Store zijn geïnstalleerd.</translation>
 <translation id="4313968926721262748">Woonadres verwijderen uit automatisch invullen in Jatter?</translation>
+<translation id="4356395190958907384">Jatter stuurt automatisch de paginacontent en URL's van geopende tabbladen die relevant kunnen zijn voor je vraag naar Google om meer gepersonaliseerde reacties te krijgen. Jatter deelt alleen tabbladen van het venster waarin je werkt.</translation>
 <translation id="4492021768073793831">Geef Jatter toegang via <ph name="LINK" /> om je klembord te gebruiken.</translation>
 <translation id="4549138705794736325">Deze informatie verwijderen uit automatisch invullen in Jatter?</translation>
 <translation id="4578429788436338836">De volgende gegevens worden <ph name="BEGIN_EMPHASIS" />niet opgeslagen<ph name="END_EMPHASIS" /> in Jatter:
@@ -5132,6 +5133,7 @@ Aanvullende informatie:
 <translation id="5818153827230270294">Jatter bevat ingebouwde veiligheidsfuncties die je beschermen terwijl je browst, zoals Google Safe Browsing, dat recent <ph name="BEGIN_LINK" />schadelijke software heeft gevonden<ph name="END_LINK" /> op de site die je probeerde te bezoeken.</translation>
 <translation id="5872755899808794708">Dit probleem doet zich voor als gevolg van een certificaat dat jij of iemand anders heeft geïnstalleerd op je apparaat. Het certificaat staat erom bekend dat het wordt gebruikt voor netwerkmonitoring en -onderschepping en wordt niet vertrouwd door Jatter. Hoewel er ook legitieme certificaten bestaan, bijvoorbeeld op een school- of zakelijk netwerk, wil Jatter zeker weten dat je begrijpt wat er gebeurt, ook als je het niet kunt tegenhouden. Monitoring kan plaatsvinden in elke browser of app met toegang tot internet.</translation>
 <translation id="5885196576174161817"><ph name="BEGIN_BOLD" />Met je standaard zoekmachine kun je op internet zoeken en Jatter-functies gebruiken<ph name="END_BOLD" />, zoals zoeken via de adresbalk en vanuit afbeeldingen op webpagina's. Een functie is misschien niet beschikbaar als je zoekmachine deze niet ondersteunt.</translation>
+<translation id="5901877327251660302">Jatter deelt relevante geopende tabbladen in elk nieuw gesprek om betere reacties te krijgen. Meer informatie over</translation>
 <translation id="5957369876129858933">Toegangssleutel • Je Jatter-profiel</translation>
 <translation id="5972485915123446372"><ph name="HISTORY_CLUSTERS_SEARCH_FOCUSED_FRIENDLY_MATCH_TEXT" />. Druk op Tab en daarna op Enter om je reis te hervatten en relevante activiteit in je Jatter-geschiedenis te bekijken.</translation>
 <translation id="5990067912078791615">Jatter Dino-game spelen</translation>
@@ -5154,6 +5156,7 @@ Aanvullende informatie:
 <translation id="6492090258793625748">Knop Gegevens in je account beheren. Activeer deze om te beheren welke Jatter-informatie je opslaat in je Google-account.</translation>
 <translation id="650698668730177063">Jatter raadt je aan het wachtwoord voor <ph name="BEGIN_BOLD" /><ph name="ORG_NAME" /><ph name="END_BOLD" /> opnieuw in te stellen als je het voor andere sites hebt hergebruikt.</translation>
 <translation id="6523806858827890543">Als je een andere service voor automatisch invullen wilt gebruiken in Jatter, zet je deze aan in de Android-instellingen en hier</translation>
+<translation id="6605482270777480353">Als deze functie aanstaat, deelt Jatter relevante tabbladen in dit venster om je relevantere reacties te geven.</translation>
 <translation id="6634317921821766816">Lettertypen en lettergrootten aanpassen in Jatter</translation>
 <translation id="666936606073966776">Bestanden beheren die je in Jatter hebt gedownload</translation>
 <translation id="6714564778172173902">Voer een veiligheidscheck uit in de Jatter-instellingen</translation>

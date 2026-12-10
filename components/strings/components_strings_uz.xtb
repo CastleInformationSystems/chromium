@@ -5086,6 +5086,7 @@ Batafsil axborot:
 <translation id="4091544193092060590">Jatter toʻlov usullarini oʻzgartirishga urinmoqda.</translation>
 <translation id="4127019977473977051">Chromega kengaytmalar qoʻshilganda bu kengaytmalar haqidagi tegishli maʼlumotlar tahlil uchun tashqi xizmatlarga yuboriladi va administratorga koʻrinishi mumkin. Yuboriladigan maʼlumotlarga bu kengaytmalarning nomi, oʻrnatilgan vaqti, oʻrnatish manbasi hamda harakatlari (varaqlarni oʻzgartirish, saytlarga murojaat qilish yoki cookie fayllardan foydalanish kabi) kabi axborotlar kiradi. Bu maʼlumotlar Jatter Web Store orqali yoki mustaqil oʻrnatilgan kengaytmalar tomondan jamlanishi mumkin.</translation>
 <translation id="4313968926721262748">Uy manzili Jatter avtomatik kiritish vositasidan olib tashlansinmi?</translation>
+<translation id="4356395190958907384">Jatter yanada moslangan javoblar olish uchun savolingizga aloqador boʻlishi mumkin boʻlgan ochiq varaqlar sahifa kontenti va URL manzillarini Googlega avtomatik yuboradi. Jatter faqat siz ishlayotgan oynadagi varaqlarni ulashadi.</translation>
 <translation id="4492021768073793831">Vaqtinchalik xotiradan foydalanishi uchun <ph name="LINK" />da Chromega ruxsat bering.</translation>
 <translation id="4549138705794736325">Bu axborot Jatter avtomatik kiritish vositasidan olib tashlansinmi?</translation>
 <translation id="4578429788436338836">Jatter quyidagi maʼlumotlarni <ph name="BEGIN_EMPHASIS" />saqlamaydi<ph name="END_EMPHASIS" />:
@@ -5128,6 +5129,7 @@ Batafsil axborot:
 <translation id="5818153827230270294">Jatter tarkibida Google Saytlarni xavfsiz kezish kabi himoya funksiyalari mavjud va bu funksiya siz ochayotgan saytda yaqinda <ph name="BEGIN_LINK" />zararli dasturni aniqlagan<ph name="END_LINK" />.</translation>
 <translation id="5872755899808794708">Bu muammo qurilmangizda oʻrnatilgan sertifikat sababli yuz berishi ham mumkin. Bunday sertifikat ishonchli hisoblanmaydi, chunki u odatda tarmoqdagi maʼlumotlarni kuzatish va olish uchun foydalaniladi. Bunday funksiyadan ish joylarida yoki taʼlim muassasalarida foydalanishadi. Nima boʻlganda ham biz ushbu sertifikat mavjudligi haqida sizni ogohlantirmoqchimiz. Har qanday internetga ulangan brauzer yoki ilovada faoliyatni kuzatish mumkin.</translation>
 <translation id="5885196576174161817"><ph name="BEGIN_BOLD" />Asosiy qidiruv vositangiz internetda qidirish imkonini beradi<ph name="END_BOLD" /> hamda manzil qatoridan va veb-sahifalardagi rasmlardan qidirish kabi Jatter funksiyalarini yoqadi. Qidiruv vositangiz dastaklamaydigan funksiyalar ishlamasligi mumkin.</translation>
+<translation id="5901877327251660302">Aniqroq javoblar olishingiz uchun Jatter har bir yangi yozishmada tegishli ochiq varaqlarni ulashadi. Batafsil</translation>
 <translation id="5957369876129858933">Kirish kaliti • Jatter profilingiz</translation>
 <translation id="5972485915123446372"><ph name="HISTORY_CLUSTERS_SEARCH_FOCUSED_FRIENDLY_MATCH_TEXT" />, Jatter tarixidagi tegishli faollikni koʻrish uchun tarixni qaytarish uchun avval Tab, keyin Enter tugmasini bosing</translation>
 <translation id="5990067912078791615">Jatter Dino oʻyinini boshlash</translation>
@@ -5150,6 +5152,7 @@ Batafsil axborot:
 <translation id="6492090258793625748">Hisobingizdagi maʼlumotlarni boshqarish tugmasi, Google hisobingizga saqlangan Jatter maʼlumotlarini boshqarish uchun avval Tab, keyin Enter tugmasini bosing</translation>
 <translation id="650698668730177063">Parolingizni <ph name="BEGIN_BOLD" /><ph name="ORG_NAME" /><ph name="END_BOLD" /> domenidan tashqaridagi saytda kiritgan bo‘lsangiz, uni zudlik bilan almashtirishingizni tavsiya etamiz.</translation>
 <translation id="6523806858827890543">Jatter orqali boshqa avtomatik kiritish xizmatidan foydalanish uchun uni Android sozlamalari va shu yerda yoqing</translation>
+<translation id="6605482270777480353">Yoqilsa, Jatter yanada mos javoblar olishingizga yordam berish uchun bu oynadagi tegishli varaqlarni ulashadi.</translation>
 <translation id="6634317921821766816">Chromeda shrift oʻlchami va yozuvlarini moslash</translation>
 <translation id="666936606073966776">Chromeda yuklab olingan fayllarni boshqarish</translation>
 <translation id="6714564778172173902">Jatter sozlamalari orqali xavfsizlik tekshiruvini bajaring</translation>

@@ -5092,6 +5092,7 @@ Dodatne podrobnosti:
 <translation id="4024539229697363579">Jatter bo zdaj preveril vašo identiteto, preden vnesete podatke o plačilnih sredstvih. To lahko kadar koli posodobite v <ph name="IDS_AUTOFILL_MANDATORY_REAUTH_CONFIRMATION_SETTINGS_LINK" />.</translation>
 <translation id="4091544193092060590">Jatter poskuša urediti plačilna sredstva.</translation>
 <translation id="4127019977473977051">Ko so razširitve dodane v Jatter, se ustrezni podatki o teh razširitvah pošljejo tretjim osebam v analizo in so morda vidni skrbniku. Podatki vključujejo informacije o razširitvah, kot so ime, čas namestitve, vir namestitve in dejavnost, povezana s temi razširitvami (na primer spreminjanje zavihkov, stik s spletnimi mesti ali dostop do piškotkov). Ti podatki se zbirajo za razširitve, nameščene iz Spletne trgovine Jatter, in za razširitve, nameščene zunaj trgovine.</translation>
+<translation id="4356395190958907384">Jatter bo Googlu samodejno poslal vsebino strani in URL-je odprtih zavihkov, ki so morda ustrezni za vaše vprašanje, da boste prejeli bolj osebno prilagojene odgovore. Jatter bo delil samo zavihke iz okna, v katerem delate.</translation>
 <translation id="4492021768073793831">Če želite uporabljati odložišče, omogočite Chromu dostop tukaj: <ph name="LINK" />.</translation>
 <translation id="4578429788436338836">Jatter <ph name="BEGIN_EMPHASIS" />ne bo shranjeval<ph name="END_EMPHASIS" />:
           <ph name="BEGIN_LIST" />
@@ -5132,6 +5133,7 @@ Dodatne podrobnosti:
 <translation id="5818153827230270294">Jatter ima vgrajene varnostne funkcije, ki vas ščitijo med brskanjem, na primer Google Varno brskanje, ki je na spletnem mestu, ki ste ga poskušali obiskati, nedavno <ph name="BEGIN_LINK" />odkrilo škodljivo programsko opremo<ph name="END_LINK" />.</translation>
 <translation id="5872755899808794708">Do te težave pride zaradi potrdila, ki ste ga vi ali nekdo drug namestili v napravo. To potrdilo se je v preteklosti uporabljalo za prestrezanje in nadzor v omrežjih, zato ga Jatter ne obravnava kot zaupanja vrednega. Čeprav obstajajo nekateri legitimni primeri nadzora, denimo v šolah ali omrežjih v podjetjih, se želi Jatter prepričati, da se nadzora zavedate, tudi če ga ne morete preprečiti. Do nadzora lahko pride v katerem koli brskalniku ali aplikaciji, ki dostopa do spleta.</translation>
 <translation id="5885196576174161817"><ph name="BEGIN_BOLD" />Privzeti iskalnik omogoča iskanje v spletu in uporablja Jatterove funkcije<ph name="END_BOLD" />, kot je iskanje v naslovni vrstici in s slik na spletnih straneh. Funkcija morda ne bo na voljo, če je vaš iskalnik ne podpira.</translation>
+<translation id="5901877327251660302">Jatter bo v vsaki novi niti delil ustrezne odprte zavihke, da boste pridobili boljše odgovore. Preberite več o tem:</translation>
 <translation id="5972485915123446372"><ph name="HISTORY_CLUSTERS_SEARCH_FOCUSED_FRIENDLY_MATCH_TEXT" />, pritisnite tabulatorko, nato Enter, če želite nadaljevati pot in si ogledati pomembno dejavnost v zgodovini uporabe Chroma.</translation>
 <translation id="5990067912078791615">Igranje igre Dino za Jatter</translation>
 <translation id="5994694614937148323">Želite naslov odstraniti iz Jattera?</translation>
@@ -5152,6 +5154,7 @@ Dodatne podrobnosti:
 <translation id="6441910732626042205">S tem spletnim mestom se običajno varno povežete, vendar Jatter varne povezave tokrat ni mogel uporabiti. Napadalec morda poskuša prisluškovati ali spremeniti vašo omrežno povezavo. <ph name="BEGIN_LEARN_MORE_LINK" />Več o tem opozorilu<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="6492090258793625748">Gumb za upravljanje podatkov v računu, aktivirajte, če želite upravljati, katere podatke v Chromu shranjujete v računu Google</translation>
 <translation id="650698668730177063">Jatter priporoča, da ponastavite geslo za <ph name="BEGIN_BOLD" /><ph name="ORG_NAME" /><ph name="END_BOLD" />, če ste ga uporabljali tudi na drugih spletnih mestih.</translation>
+<translation id="6605482270777480353">Ko je ta možnost vklopljena, bo Jatter delil ustrezne zavihke v tem oknu, da boste lažje pridobili ustreznejše odgovore.</translation>
 <translation id="6634317921821766816">Prilagajanje velikosti pisav in tipografije v Chromu</translation>
 <translation id="666936606073966776">Upravljanje datotek, ki ste jih prenesli v Chromu</translation>
 <translation id="6714564778172173902">V nastavitvah Chroma zaženite varnostno preverjanje.</translation>

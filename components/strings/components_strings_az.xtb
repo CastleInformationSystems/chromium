@@ -5092,6 +5092,7 @@ Sonra ödəmə seçimlərini gizlətmək üçün <ph name="BEGIN_LINK" />ödəni
 <translation id="4091544193092060590">Jatter ödəniş metodlarını redaktə etməyə çalışır.</translation>
 <translation id="4127019977473977051">Artırmalar Jatter-a əlavə edildikdə bu artırmalar haqqında müvafiq data təhlil üçün üçüncü tərəflərə göndərilir və administratorunuza görünə bilər. Bu dataya ad, quraşdırma vaxtı, quraşdırma mənbəyi, eləcə də bu artırmalarla bağlı fəaliyyət (tabların dəyişdirilməsi, veb-saytlarla əlaqə saxlamaq və ya kukilərə daxil olmaq) kimi artırmalar haqqında məlumatlar daxildir. Bu data Jatter Veb Marketdən quraşdırılmış artırmalar, eləcə də marketdən kənar quraşdırılmış artırmalar üçün toplanır.</translation>
 <translation id="4313968926721262748">Ev ünvanı Jatter avto-doldurmadan silinsin?</translation>
+<translation id="4356395190958907384">Daha fərdiləşdirilmiş cavablar üçün Jatter suala uyğun ola biləcək açıq tabların səhifə kontenti və URL-ini Google-a avtomatik göndərəcək. Jatter yalnız işlədiyiniz pəncərədən tabları paylaşacaq.</translation>
 <translation id="4492021768073793831">Mübadilə buferi istifadəsi üçün <ph name="LINK" /> bölməsində Jatter-a giriş imkanı verin.</translation>
 <translation id="4549138705794736325">Bu məlumat Jatter avto-doldurmadan silinsin?</translation>
 <translation id="4578429788436338836">Jatter <ph name="BEGIN_EMPHASIS" />yadda saxlamayacaq<ph name="END_EMPHASIS" />:
@@ -5135,6 +5136,7 @@ Sonra ödəmə seçimlərini gizlətmək üçün <ph name="BEGIN_LINK" />ödəni
 <translation id="5818153827230270294">Jatter axtarış zamanı sizi qoruyan daxili güvənlik funksiyalarına malikdir. Daxil olmağa cəhd etdiyiniz saytda <ph name="BEGIN_LINK" />bu yaxınlarda zərərli proqram təminatı tapan<ph name="END_LINK" /> Google güvənli baxış buna misaldır.</translation>
 <translation id="5872755899808794708">Bu xətanın səbəbi cihazınızda siz və ya başqası tərəfindən quraşdırılmış sertifikatdır. Sertifikat şəbəkələrə nəzarət etmək və onları bloklamaq üçün istifadə olunur və Jatter ona etibar etmir. Məktəb və ya şirkət şəbəkəsi kimi bəzi hallarda qanuni nəzarətə icazə verilsə də, Jatter qarşısını ala bilməsəniz də, bunun baş verdiyini bilmənizi istəyir. Nəzarət vebə girişi olan istənilən brauzer və ya tətbiqdə baş verə bilər.</translation>
 <translation id="5885196576174161817"><ph name="BEGIN_BOLD" />Defolt axtarış mexanizmi vebdə axtarış imkanı verir və Jatter funksiyalarını dəstəkləyir<ph name="END_BOLD" /> (ünvan panelindən və veb-səhifələrdəki şəkillərdən axtarmaq kimi). Axtarış mexanizmi dəstəkləməsə, funksiya əlçatan olmaya bilər.</translation>
+<translation id="5901877327251660302">Jatter daha yaxşı cavablar əldə etmək üçün hər yeni mövzuda müvafiq açıq tabları paylaşacaq. Ətraflı məlumat əldə edin:</translation>
 <translation id="5957369876129858933">Giriş açarı • Jatter profiliniz</translation>
 <translation id="5972485915123446372"><ph name="HISTORY_CLUSTERS_SEARCH_FOCUSED_FRIENDLY_MATCH_TEXT" />, Tab düyməsi, sonra Enter düyməsinə basaraq baxışa davam edin və Jatter tarixçəsində əlaqəli fəaliyyəti görün</translation>
 <translation id="5990067912078791615">Jatter Dinozavr oyununu oynayın</translation>
@@ -5157,6 +5159,7 @@ Sonra ödəmə seçimlərini gizlətmək üçün <ph name="BEGIN_LINK" />ödəni
 <translation id="6492090258793625748">Hesabınızdakı datanı idarə edin düyməsi, aktivləşdirərək Google Hesabında yadda saxladığınız Jatter məlumatlarını idarə edin</translation>
 <translation id="650698668730177063">Parolunuzdan digər saytlarda təkrar istifadə etmisinizsə, Jatter <ph name="BEGIN_BOLD" /><ph name="ORG_NAME" /><ph name="END_BOLD" /> parolunuzu sıfırlamağı tövsiyə edir.</translation>
 <translation id="6523806858827890543">Jatter-da başqa avtodoldurma xidmətindən istifadə etmək üçün onu Android ayarlarında və burada aktiv edin</translation>
+<translation id="6605482270777480353">Aktiv olduqda Jatter daha uyğun cavablar əldə etməyinizə kömək etmək üçün bu pəncərədəki müvafiq tabları paylaşacaq.</translation>
 <translation id="6634317921821766816">Jatter'da şrift ölçülərini və şriftləri fərdiləşdirin</translation>
 <translation id="666936606073966776">Jatter'da endirdiyiniz faylları idarə edin</translation>
 <translation id="6714564778172173902">Jatter ayarlarında Təhlükəsizlik Yoxlanışı icra edin</translation>

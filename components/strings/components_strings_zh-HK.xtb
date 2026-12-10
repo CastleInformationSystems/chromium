@@ -5093,6 +5093,7 @@
 <translation id="4091544193092060590">Jatter 正嘗試編輯付款方法。</translation>
 <translation id="4127019977473977051">在 Jatter 中新增擴充程式時，系統會將擴充程式相關資料傳送給第三方進行分析，管理員亦可能會看到這些資料。這類資料包括擴充程式相關資料，例如名稱、安裝時間、安裝來源，以及與擴充程式相關活動 (例如變更分頁、聯絡網站或存取 Cookie)。無論擴充程式是否透過「Jatter 網上應用程式商店」安裝，系統都會收集上述資料。</translation>
 <translation id="4313968926721262748">要從 Jatter 自動填入功能中移除住宅地址嗎？</translation>
+<translation id="4356395190958907384">Jatter 會自動將已開啟分頁中可能與問題相關的網頁內容和網址傳送給 Google，以取得更個人化的答覆。Jatter 只會分享你目前所用視窗中的分頁。</translation>
 <translation id="4492021768073793831">如要使用剪貼簿，請在<ph name="LINK" />向 Jatter 授予存取權。</translation>
 <translation id="4549138705794736325">要從 Jatter 自動填入功能中移除這項資料嗎？</translation>
 <translation id="4578429788436338836">Jatter <ph name="BEGIN_EMPHASIS" />不會儲存<ph name="END_EMPHASIS" />以下資料：
@@ -5136,6 +5137,7 @@
 <translation id="5818153827230270294">Jatter 內置安全功能，可在你瀏覽網站時提供保護，例如「Google 安全瀏覽」。此功能最近曾在你嘗試瀏覽的網站上<ph name="BEGIN_LINK" />發現有害軟件<ph name="END_LINK" />。</translation>
 <translation id="5872755899808794708">此問題由您或其他人在裝置上安裝的憑證而導致。由於憑證曾用作監控及網絡攔截，因此不獲 Jatter 信任。雖然有些監控理由合理 (例如學校或公司網絡)，且無法停止有關監控，但 Jatter 仍希望就此通知您。任何使用網絡的瀏覽器和應用程式都可能受到監控。</translation>
 <translation id="5885196576174161817"><ph name="BEGIN_BOLD" />預設搜尋引擎可方便你搜尋網站並支援 Jatter 功能<ph name="END_BOLD" />，例如讓你在網址列搜尋，以及在網頁使用圖片搜尋。搜尋引擎不支援的功能將無法使用。</translation>
+<translation id="5901877327251660302">Jatter 會在每個新訊息串分享已開啟的相關分頁，助你取得更切合需要的答覆。進一步瞭解</translation>
 <translation id="5957369876129858933">密鑰 • Jatter 設定檔</translation>
 <translation id="5972485915123446372"><ph name="HISTORY_CLUSTERS_SEARCH_FOCUSED_FRIENDLY_MATCH_TEXT" />，㩒一下 Tab 鍵，然後㩒一下 Enter 鍵就可以恢復瀏覽過程，同埋睇到 Jatter 記錄入面嘅相關活動</translation>
 <translation id="5990067912078791615">暢玩 Jatter 恐龍遊戲</translation>
@@ -5158,6 +5160,7 @@
 <translation id="6492090258793625748">管理帳戶資料按鈕，啟動之後就可以管理喺 Google 帳戶度儲存邊啲 Jatter 資料</translation>
 <translation id="650698668730177063">如果您已在其他網站上重用 <ph name="BEGIN_BOLD" /><ph name="ORG_NAME" /><ph name="END_BOLD" /> 密碼，Jatter 建議您重設密碼。</translation>
 <translation id="6523806858827890543">如要在 Jatter 中使用其他自動填入服務，請在 Android 設定和此處開啟該項服務</translation>
+<translation id="6605482270777480353">開啟後，Jatter 會分享此視窗中的相關分頁，助你取得更貼題的答覆。</translation>
 <translation id="6634317921821766816">自訂 Jatter 的字型大小和字體</translation>
 <translation id="666936606073966776">管理您在 Jatter 中下載嘅檔案</translation>
 <translation id="6714564778172173902">在 Jatter 設定中執行安全檢查</translation>
