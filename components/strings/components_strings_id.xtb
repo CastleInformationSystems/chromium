@@ -5029,6 +5029,7 @@ Untuk menyembunyikan opsi bayar nanti, buka <ph name="BEGIN_LINK" />setelan pemb
 <translation id="1787240725409396360">Penyerang di situs yang Anda coba kunjungi dapat mengelabui Anda agar menginstal software atau mengungkapkan hal-hal seperti sandi, nomor telepon, atau nomor kartu kredit Anda. Jatter sangat merekomendasikan untuk kembali agar aman. <ph name="BEGIN_LEARN_MORE_LINK" />Pelajari lebih lanjut peringatan ini<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="1805789002543781606">Anda tidak dapat mengunjungi <ph name="SITE" /> sekarang karena situs web mengirim kredensial tak beraturan yang tidak dapat diproses Jatter. Kesalahan jaringan dan serangan biasanya bersifat sementara, sehingga halaman ini mungkin akan bekerja nanti.</translation>
 <translation id="1823855096555775080">Saran dihapus dari Jatter</translation>
+<translation id="1866533250536539252">Jatter menganggap Anda tidak ingin menerima notifikasi dari situs ini. Jadi, permintaan disembunyikan untuk mengurangi gangguan.</translation>
 <translation id="1874818670895015615">Tombol Setel Jatter sebagai browser default, tekan Enter untuk menyetel Jatter sebagai browser default sistem di setelan iOS</translation>
 <translation id="1886414097091760580">Kelola info apa saja yang Anda sinkronkan di setelan Jatter</translation>
 <translation id="2018939556859611432"><ph name="MANAGE_CHROME_SETTINGS_FOCUSED_FRIENDLY_MATCH_TEXT" />, Tekan Tab lalu Enter untuk mengelola setelan Jatter Anda</translation>
@@ -5056,6 +5057,7 @@ Untuk menyembunyikan opsi bayar nanti, buka <ph name="BEGIN_LINK" />setelan pemb
 <translation id="2751668956703768951">Sandi Jatter</translation>
 <translation id="2766604844623175426">Jika Anda memilih atau mengabaikan saran, Jatter akan menyesuaikan agar hanya menampilkan hal yang relevan kepada Anda</translation>
 <translation id="2804731744865700394">Kelola Safe Browsing dan lainnya di setelan Jatter</translation>
+<translation id="2812826033360548250">Organisasi Anda mengharuskan Anda login ke Jatter</translation>
 <translation id="2836693968443245496">Buka pemeriksaan keamanan Jatter</translation>
 <translation id="2846141214040992903">Kelola info Jatter yang Anda simpan di Akun Google Anda</translation>
 <translation id="2933110260380924207">Tombol Mainkan game Jatter Dino, aktifkan untuk memainkan game Dino Run di Jatter</translation>
@@ -5090,14 +5092,18 @@ Untuk menyembunyikan opsi bayar nanti, buka <ph name="BEGIN_LINK" />setelan pemb
 <translation id="3800797733779596510">{NUM_SOURCES,plural, =1{Jatter akan berhenti menyarankan info ini. Sumber asli Anda tidak akan dihapus.}other{Jatter akan berhenti menyarankan info ini. Sumber asli Anda tidak akan dihapus.}}</translation>
 <translation id="3863745586492209200">Administrator dapat mengubah penyiapan browser Anda dari jarak jauh. Aktivitas di perangkat ini juga dapat dikelola di luar Jatter.</translation>
 <translation id="3874493190967429398">Jatter kini dapat mendeteksi dan mengisi lebih banyak formulir dengan pemahaman formulir yang lebih cerdas. Untuk melakukannya, konten halaman dan URL dapat diproses di ruang privasi di cloud. Kelola di setelan.</translation>
+<translation id="3895455235153239468">Jatter akan memberi tahu Anda saat halaman ini sudah siap. &lt;a&gt;Batal&lt;/a&gt;</translation>
 <translation id="3950016013980371602">IBAN ini tidak dapat disimpan di Google Wallet. Sebaliknya, IBAN tersebut disimpan ke Jatter di perangkat ini.</translation>
 <translation id="4024539229697363579">Jatter kini akan memverifikasi diri Anda sebelum mengisi metode pembayaran. Anda dapat memperbaruinya kapan saja di <ph name="IDS_AUTOFILL_MANDATORY_REAUTH_CONFIRMATION_SETTINGS_LINK" />.</translation>
 <translation id="4091544193092060590">Jatter mencoba mengedit metode pembayaran.</translation>
 <translation id="4127019977473977051">Saat ekstensi ditambahkan ke Jatter, data yang relevan tentang ekstensi ini akan dikirim ke pihak ketiga untuk dianalisis dan dapat dilihat oleh administrator Anda. Data mencakup informasi tentang ekstensi seperti nama, waktu penginstalan, sumber penginstalan, serta aktivitas yang terkait dengan ekstensi ini (seperti mengubah tab, menghubungi situs, atau mengakses cookie). Data ini dikumpulkan untuk ekstensi yang diinstal dari Jatter Web Store serta ekstensi di luar Jatter Web Store.</translation>
+<translation id="4147811784638426737">Jatter mencatat cara Anda menggunakan fitur ini, termasuk permintaan Anda serta tindakan Anda saat menerima atau mengabaikan saran</translation>
+<translation id="4259126849919526600">Konten tidak dapat ditempel di luar konteks Jatter terkelola karena kebijakan organisasi Anda</translation>
 <translation id="4313968926721262748">Hapus alamat rumah dari isi otomatis Jatter?</translation>
 <translation id="4356395190958907384">Jatter akan secara otomatis mengirimkan konten halaman dan URL tab terbuka yang mungkin relevan dengan pertanyaan Anda kepada Google untuk mendapatkan respons yang lebih dipersonalisasi. Jatter hanya akan membagikan tab dari jendela yang sedang Anda gunakan.</translation>
 <translation id="4492021768073793831">Untuk menggunakan papan klip, beri Jatter akses di <ph name="LINK" />.</translation>
 <translation id="4549138705794736325">Hapus info ini dari isi otomatis Jatter?</translation>
+<translation id="4559013915803576329">Pantau harga dengan Jatter</translation>
 <translation id="4578429788436338836">Jatter <ph name="BEGIN_EMPHASIS" />tidak akan menyimpan<ph name="END_EMPHASIS" />:
           <ph name="BEGIN_LIST" />
             <ph name="LIST_ITEM" />Histori penjelajahan Anda
@@ -5160,14 +5166,17 @@ Untuk menyembunyikan opsi bayar nanti, buka <ph name="BEGIN_LINK" />setelan pemb
 <translation id="643787637299651525">Anda kini dapat menyimpan metode pembayaran agar terisi otomatis saat checkout di Jatter. <ph name="LINK_TEXT" /></translation>
 <translation id="6440758084878438649">Kelola alamat...</translation>
 <translation id="6441910732626042205">Anda biasanya terhubung ke situs ini dengan aman, tetapi Jatter tidak dapat menggunakan koneksi yang aman untuk saat ini. Penyerang mungkin mencoba menyadap atau mengubah koneksi jaringan Anda. <ph name="BEGIN_LEARN_MORE_LINK" />Pelajari lebih lanjut peringatan ini<ph name="END_LEARN_MORE_LINK" /></translation>
+<translation id="6446217619267325508">Tab yang Anda hapus dari histori Jatter akan tetap muncul di tabel perbandingan</translation>
 <translation id="6492090258793625748">Tombol Kelola data di akun Anda, aktifkan untuk mengelola info Jatter yang Anda simpan di Akun Google Anda</translation>
 <translation id="650698668730177063">Jatter menyarankan untuk menyetel ulang sandi <ph name="BEGIN_BOLD" /><ph name="ORG_NAME" /><ph name="END_BOLD" /> jika Anda juga menggunakannya di situs lain.</translation>
 <translation id="6523806858827890543">Untuk menggunakan layanan isi otomatis lain di Jatter, aktifkan layanan tersebut di setelan Android dan di sini</translation>
 <translation id="6605482270777480353">Saat diaktifkan, Jatter akan membagikan tab yang relevan di jendela ini untuk membantu Anda mendapatkan respons yang lebih relevan.</translation>
+<translation id="6630699414546542260">Di histori Jatter, Anda dapat melihat tindakan utama yang diselesaikan Gemini saat menjelajah untuk Anda</translation>
 <translation id="6634317921821766816">Sesuaikan ukuran font dan rupa huruf di Jatter</translation>
 <translation id="666936606073966776">Kelola file yang telah Anda download di Jatter</translation>
 <translation id="6714564778172173902">Jalankan pemeriksaan keamanan di setelan Jatter</translation>
 <translation id="6735820346851984477">Jatter mencoba menampilkan info sensitif</translation>
+<translation id="6791623413490393291">Jatter menganggap Anda tidak ingin menggunakan lokasi Anda di situs ini. Jadi, permintaan disembunyikan untuk mengurangi gangguan.</translation>
 <translation id="682064553899747044">Untuk menggunakan layanan isi otomatis lain di Jatter, pilih penyedia isi otomatis Anda di setelan Android</translation>
 <translation id="6824872202865699664"><ph name="CLEAR_BROWSING_DATA_FOCUSED_FRIENDLY_MATCH_TEXT" />, tekan Tab lalu Enter untuk menghapus histori penjelajahan, cookie, cache, dan lainnya di setelan Jatter</translation>
 <translation id="68531651112179465">Buka Ulang Jatter</translation>
@@ -5177,6 +5186,7 @@ Untuk menyembunyikan opsi bayar nanti, buka <ph name="BEGIN_LINK" />setelan pemb
 <translation id="6882668605843842568">Hapus alamat kantor dari isi otomatis Jatter?</translation>
 <translation id="6992398308387587571">Aplikasi membuat Jatter tidak terhubung dengan aman ke situs ini</translation>
 <translation id="6998855880760840399">Isi otomatis kartu ini untuk pembelian yang dilakukan di Jatter jika kartu tersebut disimpan untuk digunakan dengan Google Pay</translation>
+<translation id="7034527458290733867">Google Penelusuran di Jatter</translation>
 <translation id="7112073964714279959">Jatter akan menawarkan untuk menyimpannya ke <ph name="IDS_AUTOFILL_GOOGLE_WALLET_TITLE" /> saat Anda menggunakannya lagi</translation>
 <translation id="7175394360415482781">Mainkan Game Jatter Dino</translation>
 <translation id="7198045268433762141">Untuk berbagi, bergabung, dan berkolaborasi dalam grup tab, buka setelan dan aktifkan Izinkan login Jatter</translation>
@@ -5215,10 +5225,12 @@ Untuk menyembunyikan opsi bayar nanti, buka <ph name="BEGIN_LINK" />setelan pemb
 <translation id="8087110338599612870">Untuk bergabung ke grup tab ini, update Jatter</translation>
 <translation id="8088569000242512339"><ph name="MANAGE_COOKIES_FOCUSED_FRIENDLY_MATCH_TEXT" />, tekan Tab lalu Enter untuk mengelola preferensi cookie di setelan Jatter</translation>
 <translation id="8155145729905286199">Lihat dan kelola sandi Anda di setelan Jatter</translation>
+<translation id="8211104337069113738">Notifikasi Jatter harus aktif. Anda dapat mengaktifkannya di <ph name="BEGIN_LINK" /><ph name="NOTIFICATION_SETTINGS" /><ph name="END_LINK" />.</translation>
 <translation id="8213907876468616787">Untuk menggunakan lokasi, beri Jatter akses di <ph name="LINK" />.</translation>
 <translation id="8230770143715446593">Isi otomatis kode verifikasi yang digunakan situs untuk meningkatkan keamanan Anda. Jatter dapat memperoleh kode ini dari Gmail Anda. <ph name="BEGIN_LINK" />Pelajari lebih lanjut fitur ini<ph name="LINK_END" /></translation>
 <translation id="8248936382635214118">Pelajari cara Jatter melindungi sandi Anda</translation>
 <translation id="8261618622447877550">Tombol Hapus data penjelajahan, aktifkan untuk menghapus histori penjelajahan, cookie, cache, dan lainnya di setelan Jatter</translation>
+<translation id="8282168260293704691">Iklan ini menggunakan terlalu banyak resource untuk perangkat Anda, sehingga Jatter menghapusnya.</translation>
 <translation id="8305658568275094602"><ph name="MANAGE_SECURITY_SETTINGS_FOCUSED_FRIENDLY_MATCH_TEXT" />, tekan Tab lalu Enter untuk mengelola Safe Browsing dan lainnya di setelan Jatter</translation>
 <translation id="8316078631880294236">Penyerang di situs yang Anda coba kunjungi dapat mengelabui Anda agar menginstal software berbahaya yang memengaruhi cara Anda menjelajah — misalnya, dengan mengubah halaman beranda atau menampilkan iklan tambahan di situs yang Anda kunjungi. Jatter sangat merekomendasikan untuk kembali agar aman dari bahaya. <ph name="BEGIN_LEARN_MORE_LINK" />Pelajari lebih lanjut peringatan ini<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="8327354706564338429">Lanjutkan perjalanan Anda untuk melihat aktivitas yang relevan di histori Jatter Anda</translation>

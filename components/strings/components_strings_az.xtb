@@ -5028,6 +5028,7 @@ Sonra ödəmə seçimlərini gizlətmək üçün <ph name="BEGIN_LINK" />ödəni
 <translation id="1787240725409396360">Daxil olmağa cəhd etdiyiniz saytda hücumçular sizi proqram təminatı quraşdırmağa, yaxud parollar, telefon və ya kredit kartı nömrələri kimi məlumatları açıqlamağa təşviq edə bilər. Jatter geri qayıtmağınızı təkidlə tövsiyə edir. <ph name="BEGIN_LEARN_MORE_LINK" />Bu xəbərdarlıq haqqında ətraflı məlumat əldə edin<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="1805789002543781606">Sayt güvənsiz kredensiallar göndərdiyi üçün <ph name="SITE" /> ünvanına girə bilməzsiniz.</translation>
 <translation id="1823855096555775080">Təklif Jatter-dan silindi</translation>
+<translation id="1866533250536539252">Jatter bu saytdan bildirişlər istəmədiyinizi düşünür. Beləliklə, fasilələri azaltmaq üçün sorğular gizlədilir.</translation>
 <translation id="1874818670895015615">"Jatter'u defolt brauzer kimi ayarlayın" düyməsi, Enter düyməsinə basaraq iOS ayarlarında Jatter'u sistemin defolt brauzeri kimi ayarlayın</translation>
 <translation id="1886414097091760580">Jatter ayarlarında sinxronlaşdırdığınız məlumatları idarə edin</translation>
 <translation id="2018939556859611432"><ph name="MANAGE_CHROME_SETTINGS_FOCUSED_FRIENDLY_MATCH_TEXT" />, Tab düyməsi, sonra Enter düyməsinə basaraq Jatter ayarlarınızı idarə edin</translation>
@@ -5055,6 +5056,7 @@ Sonra ödəmə seçimlərini gizlətmək üçün <ph name="BEGIN_LINK" />ödəni
 <translation id="2751668956703768951">Jatter Parolları</translation>
 <translation id="2766604844623175426">Təklifi seçsəniz və ya nəzərə almasanız, Jatter yalnız sizə uyğun olanları göstərmək üçün uyğunlaşacaq</translation>
 <translation id="2804731744865700394">Jatter ayarlarında Təhlükəsiz Baxış və daha çoxunu idarə edin</translation>
+<translation id="2812826033360548250">Təşkilatınız Jatter-a daxil olmağınızı tələb edir</translation>
 <translation id="2836693968443245496">Jatter təhlükəsizlik yoxlanışına keçin</translation>
 <translation id="2846141214040992903">Google Hesabında yadda saxladığınız Jatter məlumatlarını idarə edin</translation>
 <translation id="2933110260380924207">"Jatter Dinozavr oynayın" düyməsi, aktivləşdirərək Jatter-da Dino Run oynayın</translation>
@@ -5089,14 +5091,18 @@ Sonra ödəmə seçimlərini gizlətmək üçün <ph name="BEGIN_LINK" />ödəni
 <translation id="3800797733779596510">{NUM_SOURCES,plural, =1{Jatter bu məlumatı təklif etməyi dayandıracaq. Orijinal mənbə silinməyəcək.}other{Jatter bu məlumatı təklif etməyi dayandıracaq. Orijinal mənbələr silinməyəcək.}}</translation>
 <translation id="3863745586492209200">Administrator brauzer quraşdırmasını uzaqdan dəyişə bilər. Bu cihazdakı fəaliyyət Jatter'dan kənarda da idarə edilə bilər.</translation>
 <translation id="3874493190967429398">Jatter artıq daha məntiqli forma anlayışı ilə daha çox formanı aşkarlaya və doldura bilər. Bunun üçün səhifə kontenti və URL-ləri buludda şəxsi sahədə emal edilə bilər. Ayarlarda idarə edin.</translation>
+<translation id="3895455235153239468">Jatter bu səhifə hazır olduqda bildiriş göndərəcək. &lt;a&gt;Ləğv edin&lt;/a&gt;</translation>
 <translation id="3950016013980371602">Bu IBAN Google Pulqabıda yadda saxlanılmadı. Bu cihazda Jatter-da yadda saxlanıldı.</translation>
 <translation id="4024539229697363579">Jatter ödəniş metodlarını doldurmazdan əvvəl kimliyinizi doğrulayacaq. <ph name="IDS_AUTOFILL_MANDATORY_REAUTH_CONFIRMATION_SETTINGS_LINK" /> bölməsində yeniləyə bilərsiniz.</translation>
 <translation id="4091544193092060590">Jatter ödəniş metodlarını redaktə etməyə çalışır.</translation>
 <translation id="4127019977473977051">Artırmalar Jatter-a əlavə edildikdə bu artırmalar haqqında müvafiq data təhlil üçün üçüncü tərəflərə göndərilir və administratorunuza görünə bilər. Bu dataya ad, quraşdırma vaxtı, quraşdırma mənbəyi, eləcə də bu artırmalarla bağlı fəaliyyət (tabların dəyişdirilməsi, veb-saytlarla əlaqə saxlamaq və ya kukilərə daxil olmaq) kimi artırmalar haqqında məlumatlar daxildir. Bu data Jatter Veb Marketdən quraşdırılmış artırmalar, eləcə də marketdən kənar quraşdırılmış artırmalar üçün toplanır.</translation>
+<translation id="4147811784638426737">Jatter funksiyadan necə istifadə etdiyinizi (məsələn, sorğularınızı və təklifləri qəbul etdiyiniz və ya görməzdən gəldiyiniz zaman davranışınızı) qeyd edir</translation>
+<translation id="4259126849919526600">Təşkilat siyasətlərinə əsasən kontenti idarə olunan Jatter kontekstindən kənarda əlavə etmək mümkün olmadı</translation>
 <translation id="4313968926721262748">Ev ünvanı Jatter avto-doldurmadan silinsin?</translation>
 <translation id="4356395190958907384">Daha fərdiləşdirilmiş cavablar üçün Jatter suala uyğun ola biləcək açıq tabların səhifə kontenti və URL-ini Google-a avtomatik göndərəcək. Jatter yalnız işlədiyiniz pəncərədən tabları paylaşacaq.</translation>
 <translation id="4492021768073793831">Mübadilə buferi istifadəsi üçün <ph name="LINK" /> bölməsində Jatter-a giriş imkanı verin.</translation>
 <translation id="4549138705794736325">Bu məlumat Jatter avto-doldurmadan silinsin?</translation>
+<translation id="4559013915803576329">Jatter ilə qiymətləri izləyin</translation>
 <translation id="4578429788436338836">Jatter <ph name="BEGIN_EMPHASIS" />yadda saxlamayacaq<ph name="END_EMPHASIS" />:
           <ph name="BEGIN_LIST" />
             <ph name="LIST_ITEM" />Brauzer tarixçəsi
@@ -5159,14 +5165,17 @@ Sonra ödəmə seçimlərini gizlətmək üçün <ph name="BEGIN_LINK" />ödəni
 <translation id="643787637299651525">Artıq Jatter-da ödəniş zamanı avtomatik doldurmaq üçün ödəniş metodlarını yadda saxlaya bilərsiniz. <ph name="LINK_TEXT" /></translation>
 <translation id="6440758084878438649">Ünvanları idarə edin...</translation>
 <translation id="6441910732626042205">Adətən, bu sayta təhlükəsiz qoşulursunuz, lakin Jatter bu dəfə güvənli bağlantı istifadə edə bilmədi. Hücumçu şəbəkə bağlantısını dinləməyə və ya dəyişdirməyə cəhd edə bilər. <ph name="BEGIN_LEARN_MORE_LINK" />Bu xəbərdarlıq haqqında ətraflı məlumat əldə edin<ph name="END_LEARN_MORE_LINK" /></translation>
+<translation id="6446217619267325508">Jatter tarixçənizdən sildiyiniz tablar yenə də müqayisə cədvəllərində görünəcək</translation>
 <translation id="6492090258793625748">Hesabınızdakı datanı idarə edin düyməsi, aktivləşdirərək Google Hesabında yadda saxladığınız Jatter məlumatlarını idarə edin</translation>
 <translation id="650698668730177063">Parolunuzdan digər saytlarda təkrar istifadə etmisinizsə, Jatter <ph name="BEGIN_BOLD" /><ph name="ORG_NAME" /><ph name="END_BOLD" /> parolunuzu sıfırlamağı tövsiyə edir.</translation>
 <translation id="6523806858827890543">Jatter-da başqa avtodoldurma xidmətindən istifadə etmək üçün onu Android ayarlarında və burada aktiv edin</translation>
 <translation id="6605482270777480353">Aktiv olduqda Jatter daha uyğun cavablar əldə etməyinizə kömək etmək üçün bu pəncərədəki müvafiq tabları paylaşacaq.</translation>
+<translation id="6630699414546542260">Jatter tarixçəsində Gemini-ın sizin üçün naviqasiya edərkən tamamladığı əsas əməliyyatları görə bilərsiniz</translation>
 <translation id="6634317921821766816">Jatter'da şrift ölçülərini və şriftləri fərdiləşdirin</translation>
 <translation id="666936606073966776">Jatter'da endirdiyiniz faylları idarə edin</translation>
 <translation id="6714564778172173902">Jatter ayarlarında Təhlükəsizlik Yoxlanışı icra edin</translation>
 <translation id="6735820346851984477">Jatter həssas məlumatları göstərməyə çalışır</translation>
+<translation id="6791623413490393291">Jatter bu saytda məkanınızdan istifadə etmək istəmədiyinizi düşünür. Beləliklə, fasilələri azaltmaq üçün sorğular gizlədilir.</translation>
 <translation id="682064553899747044">Jatter-da başqa avtodoldurma xidmətindən istifadə etmək üçün Android ayarlarında avtooldurma provayderini seçin</translation>
 <translation id="6824872202865699664"><ph name="CLEAR_BROWSING_DATA_FOCUSED_FRIENDLY_MATCH_TEXT" />, Tab düyməsi, sonra Enter düyməsinə basaraq Jatter ayarlarında brauzer tarixçəsi, kukilər, keş və s. datanı silin</translation>
 <translation id="68531651112179465">Jatter'u yenidən başladın</translation>
@@ -5176,6 +5185,7 @@ Sonra ödəmə seçimlərini gizlətmək üçün <ph name="BEGIN_LINK" />ödəni
 <translation id="6882668605843842568">İş ünvanı Jatter avto-doldurmadan silinsin?</translation>
 <translation id="6992398308387587571">Tətbiq Jatter'un bu sayta təhlükəsiz şəkildə qoşulmasını dayandırır</translation>
 <translation id="6998855880760840399">Google Pay ilə istifadə üçün yadda saxlanıldıqda Jatter-da edilən satınalmalar üçün bu kartı avtomatik doldurun</translation>
+<translation id="7034527458290733867">Jatter-da Google Axtarış</translation>
 <translation id="7112073964714279959">Növbəti dəfə istifadə etdiyiniz zaman Jatter onu <ph name="IDS_AUTOFILL_GOOGLE_WALLET_TITLE" /> bölməsində yadda saxlamağı təklif edəcək</translation>
 <translation id="7175394360415482781">Jatter Dinozavr Oyununu oynayın</translation>
 <translation id="7198045268433762141">Tab qruplarında paylaşmaq, onlara qoşulmaq və əməkdaşlıq etmək üçün ayarları açın və Jatter girişinə icazə verin funksiyasını aktiv edin</translation>
@@ -5214,10 +5224,12 @@ Sonra ödəmə seçimlərini gizlətmək üçün <ph name="BEGIN_LINK" />ödəni
 <translation id="8087110338599612870">Bu tab qrupuna qoşulmaq üçün Jatter-u güncəlləyin</translation>
 <translation id="8088569000242512339"><ph name="MANAGE_COOKIES_FOCUSED_FRIENDLY_MATCH_TEXT" />, Jatter ayarlarında kuki tərcihlərinizi idarə etmək üçün Tab, sonra Enter düyməsinə basın</translation>
 <translation id="8155145729905286199">Parollarınıza Jatter ayarlarında baxın və idarə edin</translation>
+<translation id="8211104337069113738">Jatter bildirişləri aktiv olmalıdır. Onları <ph name="BEGIN_LINK" /><ph name="NOTIFICATION_SETTINGS" /><ph name="END_LINK" /> bölməsində aktiv edə bilərsiniz.</translation>
 <translation id="8213907876468616787">Məkan istifadəsi üçün <ph name="LINK" /> bölməsində Jatter-a giriş imkanı verin.</translation>
 <translation id="8230770143715446593">Saytların təhlükəsizliyinizi artırmaq üçün istifadə etdiyi doğrulama kodlarını avtomatik doldurun. Jatter bu kodları Gmail-dən əldə edə bilər. <ph name="BEGIN_LINK" />Bu funksiya haqqında ətraflı məlumat<ph name="LINK_END" /></translation>
 <translation id="8248936382635214118">Jatter-un parollarınızı necə qoruduğunu öyrənin</translation>
 <translation id="8261618622447877550">Baxış datasını silin düyməsi, Jatter ayarlarında brauzer tarixçəsi, kukilər, keş və s. datanı silmək üçün aktivləşdirin</translation>
+<translation id="8282168260293704691">Bu reklam cihazınız üçün həddindən çox mənbədən istifadə etdiyinə görə Jatter onu sildi.</translation>
 <translation id="8305658568275094602"><ph name="MANAGE_SECURITY_SETTINGS_FOCUSED_FRIENDLY_MATCH_TEXT" />, Jatter ayarlarında Təhlükəsiz Baxış və daha çoxunu idarə etmək üçün Tab, sonra Enter düyməsinə basın</translation>
 <translation id="8316078631880294236">Daxil olmağa cəhd etdiyiniz saytda hücumçular əsas səhifəni dəyişməklə və ya əlavə reklamlar göstərməklə sizi axtarış təcrübənizə təsir edən zərərli proqram təminatı quraşdırmağa təşviq edə bilər. Zərərdən yayınmaq üçün Jatter geri qayıtmağınızı təkidlə tövsiyə edir. <ph name="BEGIN_LEARN_MORE_LINK" />Bu xəbərdarlıq haqqında ətraflı məlumat əldə edin<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="8327354706564338429">Jatter tarixçəsində əlaqəli fəaliyyəti görmək üçün baxışa davam edin</translation>

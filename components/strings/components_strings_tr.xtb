@@ -5033,6 +5033,7 @@ Ek ayrıntılar:
 <translation id="1787240725409396360">Ziyaret etmeye çalıştığınız sitedeki saldırganlar, yazılım yüklemeniz veya şifreleriniz, telefon ya da kredi kartı numaralarınız gibi bilgileri vermeniz için sizi kandırabilir. Jatter, güvenli bir alana dönmenizi önemle tavsiye eder. <ph name="BEGIN_LEARN_MORE_LINK" />Bu uyarı hakkında daha fazla bilgi edinin<ph name="END_LEARN_MORE_LINK" />.</translation>
 <translation id="1805789002543781606">Web sitesi Jatter'un işleyemediği karışık kimlik bilgileri gönderdiğinden <ph name="SITE" /> sitesini şu anda ziyaret edemezsiniz. Ağ hataları ve saldırılar genellikle geçici türdendir, dolayısıyla bu sayfa muhtemelen daha sonra çalışacaktır.</translation>
 <translation id="1823855096555775080">Öneri, Jatter'dan kaldırıldı</translation>
+<translation id="1866533250536539252">Jatter, bu siteden bildirim almak istemediğinizi düşünüyor. Bu nedenle, dikkatinizi dağıtmamak için istekler gizleniyor.</translation>
 <translation id="1874818670895015615">Jatter'u varsayılan tarayıcı olarak ayarlama düğmesi, Jatter'u iOS ayarlarından sistemin varsayılan tarayıcısı olarak ayarlamak için Enter'a basın</translation>
 <translation id="1886414097091760580">Jatter ayarlarında hangi bilgileri senkronize ettiğinizi yönetin</translation>
 <translation id="2018939556859611432"><ph name="MANAGE_CHROME_SETTINGS_FOCUSED_FRIENDLY_MATCH_TEXT" />, Jatter ayarlarınızı yönetmek için Sekme'ye, ardından Enter'a basın</translation>
@@ -5060,6 +5061,7 @@ Ek ayrıntılar:
 <translation id="2751668956703768951">Jatter Şifreleri</translation>
 <translation id="2766604844623175426">Bir öneriyi seçerseniz veya yoksayarsanız Jatter, yalnızca sizinle alakalı önerileri görmenizi sağlayacak şekilde uyum sağlar</translation>
 <translation id="2804731744865700394">Jatter ayarlarında Güvenli Tarama ve diğer özellikleri yönetin</translation>
+<translation id="2812826033360548250">Kuruluşunuz, Jatter'da oturum açmanızı zorunlu kılıyor</translation>
 <translation id="2836693968443245496">Jatter güvenlik kontrolüne git</translation>
 <translation id="2846141214040992903">Google Hesabınıza hangi Jatter bilgilerini kaydettiğinizi yönetin</translation>
 <translation id="2933110260380924207">Jatter Dinozor oyununu oyna düğmesi, Jatter'da Dinozor oyununu oynamak için etkinleştirin</translation>
@@ -5094,14 +5096,18 @@ Ek ayrıntılar:
 <translation id="3800797733779596510">{NUM_SOURCES,plural, =1{Jatter artık bu bilgiyi önermeyecek. Orijinal kaynağınız silinmez.}other{Jatter artık bu bilgiyi önermeyecek. Orijinal kaynaklarınız silinmez.}}</translation>
 <translation id="3863745586492209200">Yöneticiniz, tarayıcınızın kurulumunu uzaktan değiştirebilir. Bu cihazdaki etkinlikler Jatter dışında da yönetilebilir.</translation>
 <translation id="3874493190967429398">Jatter artık akıllı form anlama özelliğiyle daha fazla formu algılayıp doldurabilir. Bunun için sayfa içeriği ve URL'ler buluttaki özel bir alanda işlenebilir. Ayarlarda yönetin.</translation>
+<translation id="3895455235153239468">Bu sayfa hazır olduğunda Jatter tarafından bilgilendirileceksiniz. &lt;a&gt;İptal&lt;/a&gt;</translation>
 <translation id="3950016013980371602">Bu IBAN, Google Cüzdan'a kaydedilemedi. Bunun yerine bu cihazdaki Jatter'a kaydedildi.</translation>
 <translation id="4024539229697363579">Jatter artık ödeme yöntemlerini doldurmadan önce kimliğinizi doğrulayacak. Bu ayarı istediğiniz zaman <ph name="IDS_AUTOFILL_MANDATORY_REAUTH_CONFIRMATION_SETTINGS_LINK" /> bölümünden güncelleyebilirsiniz.</translation>
 <translation id="4091544193092060590">Jatter ödeme yöntemlerini düzenlemeye çalışıyor.</translation>
 <translation id="4127019977473977051">Jatter'a eklenen uzantılarla ilgili veriler analiz edilmek üzere üçüncü taraflara gönderilir ve yöneticiniz tarafından görülebilir. Ad, yükleme zamanı, yükleme kaynağı gibi uzantılarla ilgili bilgilerin yanı sıra uzantılarla ilişkili etkinlikler (ör. sekme değiştirme, web siteleriyle iletişime geçme veya çerezlere erişme) bu veriler arasında yer alır. Bu veriler hem Jatter Web Mağazası'ndan hem de mağaza dışından yüklenen uzantılar için toplanır.</translation>
+<translation id="4147811784638426737">Jatter, bu özelliği nasıl kullandığınızı (ör. istekleriniz ve önerileri kabul ettiğiniz veya yoksaydığınızdaki davranışınız) günlüğe kaydeder.</translation>
+<translation id="4259126849919526600">İçerik, kuruluşunuzun politikaları nedeniyle yönetilen Jatter bağlamının dışına yapıştırılamadı</translation>
 <translation id="4313968926721262748">Ev adresi, Jatter otomatik doldurma özelliğinden kaldırılsın mı?</translation>
 <translation id="4356395190958907384">Jatter, daha kişiselleştirilmiş yanıtlar almak için sorunuzla alakalı olabilecek açık sekmelerin sayfa içeriğini ve URL'lerini otomatik olarak Google'a gönderir. Jatter yalnızca çalıştığınız penceredeki sekmeleri paylaşır.</translation>
 <translation id="4492021768073793831">Konumunuzu kullanması için Jatter'a <ph name="LINK" /> üzerinden erişim izni verin.</translation>
 <translation id="4549138705794736325">Bu bilgiler, Jatter otomatik doldurma özelliğinden kaldırılsın mı?</translation>
+<translation id="4559013915803576329">Jatter ile fiyatları takip edin</translation>
 <translation id="4578429788436338836">Jatter aşağıdaki bilgileri <ph name="BEGIN_EMPHASIS" />kaydetmez<ph name="END_EMPHASIS" />:
           <ph name="BEGIN_LIST" />
             <ph name="LIST_ITEM" />Tarama geçmişiniz
@@ -5164,14 +5170,17 @@ Ek ayrıntılar:
 <translation id="643787637299651525">Artık Jatter'da ödeme yöntemlerini kaydederek ödeme sırasında otomatik doldurma özelliğini kullanabilirsiniz. <ph name="LINK_TEXT" /></translation>
 <translation id="6440758084878438649">Adresleri yönet...</translation>
 <translation id="6441910732626042205">Bu siteye genelde güvenli bir şekilde bağlanıyorsunuz, ancak Jatter bu kez güvenli bir bağlantı kuramadı. Bir saldırgan, ağ bağlantınızı gizlice izlemeye veya değiştirmeye çalışıyor olabilir. <ph name="BEGIN_LEARN_MORE_LINK" />Bu uyarı hakkında daha fazla bilgi edinin<ph name="END_LEARN_MORE_LINK" />.</translation>
+<translation id="6446217619267325508">Jatter geçmişinizden sildiğiniz sekmeler karşılaştırma tablolarınızda görünmeye devam eder</translation>
 <translation id="6492090258793625748">Hesabınızdaki verileri yönetin düğmesi, Google Hesabınıza hangi Jatter bilgilerini kaydettiğinizi yönetmek için etkinleştirin</translation>
 <translation id="650698668730177063">Jatter, <ph name="BEGIN_BOLD" /><ph name="ORG_NAME" /><ph name="END_BOLD" /> şifrenizi başka sitelerde kullandıysanız sıfırlamanızı önerir.</translation>
 <translation id="6523806858827890543">Jatter'da başka bir otomatik doldurma hizmeti kullanmak için Android Ayarları'nda ve burada ilgili hizmeti etkinleştirin</translation>
 <translation id="6605482270777480353">Bu özellik etkinleştirildiğinde Jatter, daha alakalı yanıtlar almanıza yardımcı olmak için bu penceredeki açık sekmeleri paylaşır.</translation>
+<translation id="6630699414546542260">Jatter geçmişinde, Gemini'ın sizin için internette gezinirken tamamladığı önemli işlemleri görebilirsiniz</translation>
 <translation id="6634317921821766816">Jatter'daki yazı tipi boyutlarını ve yazı tiplerini özelleştirin</translation>
 <translation id="666936606073966776">Jatter'da indirdiğiniz dosyaları yönetin</translation>
 <translation id="6714564778172173902">Jatter ayarlarında güvenlik kontrolü yürütün</translation>
 <translation id="6735820346851984477">Jatter, hassas bilgileri göstermeye çalışıyor</translation>
+<translation id="6791623413490393291">Jatter, bu sitede konumunuzu kullanmak istemediğinizi düşünüyor. Bu nedenle, dikkatinizi dağıtmamak için istekler gizleniyor.</translation>
 <translation id="682064553899747044">Jatter'da başka bir otomatik doldurma hizmeti kullanmak için Android ayarlarından otomatik doldurma sağlayıcınızı seçin</translation>
 <translation id="6824872202865699664"><ph name="CLEAR_BROWSING_DATA_FOCUSED_FRIENDLY_MATCH_TEXT" />, Jatter ayarlarında tarama geçmişinizi, çerezleri, önbelleği ve başka öğeleri silmek için Sekme'ye, sonra Enter'a basın</translation>
 <translation id="68531651112179465">Jatter'u yeniden başlatın</translation>
@@ -5181,6 +5190,7 @@ Ek ayrıntılar:
 <translation id="6882668605843842568">İş adresi, Jatter otomatik doldurma özelliğinden kaldırılsın mı?</translation>
 <translation id="6992398308387587571">Bir uygulama, Jatter'un bu siteye güvenli bir şekilde bağlanmasını engelliyor</translation>
 <translation id="6998855880760840399">Bu kart Google Pay ile kullanılmak üzere kaydedildiğinde Jatter'da yapılan satın alma işlemleri için otomatik olarak doldurulur</translation>
+<translation id="7034527458290733867">Jatter'da Google Arama</translation>
 <translation id="7112073964714279959">Jatter, bir sonraki kullanımınızda bu bilgileri <ph name="IDS_AUTOFILL_GOOGLE_WALLET_TITLE" /> içine kaydetmeyi önerir.</translation>
 <translation id="7175394360415482781">Jatter Dinozor Oyununu Oyna</translation>
 <translation id="7198045268433762141">Sekme gruplarını paylaşmak, bunlara katılmak ve gruplarda ortak çalışma yapmak için ayarları açıp Jatter'da oturum açmaya izin ver ayarını açın</translation>
@@ -5219,10 +5229,12 @@ Ek ayrıntılar:
 <translation id="8087110338599612870">Bu sekme grubuna katılmak için Jatter'u güncelleyin</translation>
 <translation id="8088569000242512339"><ph name="MANAGE_COOKIES_FOCUSED_FRIENDLY_MATCH_TEXT" />, Jatter ayarlarında çerez tercihlerinizi yönetmek için Sekme'ye, ardından Enter'a basın</translation>
 <translation id="8155145729905286199">Jatter ayarlarında şifrelerinizi görüntüleyin ve yönetin</translation>
+<translation id="8211104337069113738">Jatter bildirimleri açık olmalıdır. Bu bildirimleri <ph name="BEGIN_LINK" /><ph name="NOTIFICATION_SETTINGS" /><ph name="END_LINK" /> bölümünden açabilirsiniz.</translation>
 <translation id="8213907876468616787">Konumunuzu kullanması için Jatter'a <ph name="LINK" /> üzerinden erişim izni verin.</translation>
 <translation id="8230770143715446593">Sitelerin güvenliğinizi artırmak için kullandığı doğrulama kodlarını otomatik doldurur. Jatter, bu kodları Gmail'inizden alabilir. <ph name="BEGIN_LINK" />Bu özellik hakkında daha fazla bilgi edinin<ph name="LINK_END" />.</translation>
 <translation id="8248936382635214118">Jatter'un şifrelerinizi nasıl koruduğu hakkında bilgi edinin</translation>
 <translation id="8261618622447877550">"Tarama verilerini sil" düğmesi, Jatter ayarlarında tarama geçmişinizi, çerezleri, önbelleği ve başka öğeleri silmek için etkinleştirin</translation>
+<translation id="8282168260293704691">Bu reklam, cihazınız için çok fazla kaynak kullandığından Jatter tarafından kaldırıldı.</translation>
 <translation id="8305658568275094602"><ph name="MANAGE_SECURITY_SETTINGS_FOCUSED_FRIENDLY_MATCH_TEXT" />, Jatter ayarlarında Güvenli Tarama ve diğer özellikleri yönetmek için Sekme'ye, ardından Enter'a basın</translation>
 <translation id="8316078631880294236">Ziyaret etmeye çalıştığınız sitedeki saldırganlar, internette gezinme şeklinizi etkileyen (ör. ana sayfanızı değiştirme veya ziyaret ettiğiniz sitelerde eksta reklam gösterme) zararlı yazılımlar yüklemeniz için sizi kandırabilir. Jatter, zarar görmemek için güvenli bir alana dönmenizi önemle tavsiye eder. <ph name="BEGIN_LEARN_MORE_LINK" />Bu uyarı hakkında daha fazla bilgi edinin<ph name="END_LEARN_MORE_LINK" />.</translation>
 <translation id="8327354706564338429">Jatter geçmişinizde alakalı etkinlikleri görmek için arama yolculuğunuzu devam ettirin.</translation>

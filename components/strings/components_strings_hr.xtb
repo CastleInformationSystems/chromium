@@ -5031,6 +5031,7 @@ i netočne vjerodajnice. To može značiti da se neki napadač pokušava predsta
 <translation id="172206115023196365">Gumb Upravljaj adresama, aktivirajte ga za dodavanje adresa i upravljanje njima u postavkama Chromea</translation>
 <translation id="1787240725409396360">Napadači na web-lokaciji koju ste pokušali posjetiti mogu vas na prijevaru navesti da instalirate softver ili otkrijete podatke kao što su vaša zaporka, telefonski broj ili broj kreditne kartice. Jatter preporučuje da se vratite na sigurno. <ph name="BEGIN_LEARN_MORE_LINK" />Saznajte više o tom upozorenju<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="1805789002543781606">Trenutačno ne možete otvoriti <ph name="SITE" /> jer je web-lokacija poslala šifrirane vjerodajnice koje Jatter ne može obraditi. Mrežne pogreške i napadi obično su privremeni, tako da će stranica kasnije vjerojatno funkcionirati.</translation>
+<translation id="1866533250536539252">Jatter smatra da ne želite primati obavijesti s ove web-lokacije. Zahtjevi su stoga skriveni kako bi se smanjila ometanja.</translation>
 <translation id="1874818670895015615">Gumb za postavljanje Chromea kao zadanog preglednika, pritisnite Enter da biste u postavkama iOS-a Jatter postavili kao zadani preglednik sustava</translation>
 <translation id="1886414097091760580">U postavkama Chromea možete upravljati time koji će se podaci sinkronizirati</translation>
 <translation id="2018939556859611432"><ph name="MANAGE_CHROME_SETTINGS_FOCUSED_FRIENDLY_MATCH_TEXT" />, pritisnite Tab, a zatim Enter da biste upravljali svojim postavkama Chromea</translation>
@@ -5057,6 +5058,7 @@ i netočne vjerodajnice. To može značiti da se neki napadač pokušava predsta
 <translation id="2751668956703768951">Zaporke preglednika Jatter</translation>
 <translation id="2766604844623175426">Ako odaberete ili zanemarite prijedlog, Jatter će se prilagoditi kako bi vam se prikazivalo samo ono što je relevantno za vas</translation>
 <translation id="2804731744865700394">Sigurnim pregledavanjem i drugim značajkama možete upravljati u postavkama Chromea</translation>
+<translation id="2812826033360548250">Vaša organizacija zahtijeva da se prijavite u Jatter</translation>
 <translation id="2836693968443245496">Otvori Chromeovu sigurnosnu provjeru</translation>
 <translation id="2846141214040992903">Upravljajte time koje podatke iz Chromea spremate na svoj Google račun</translation>
 <translation id="2933110260380924207">Gumb Igraj igru s dinosaurom u Chromeu, aktivirajte ga da biste igrali igru Dino Run u Chromeu</translation>
@@ -5090,12 +5092,16 @@ i netočne vjerodajnice. To može značiti da se neki napadač pokušava predsta
 <translation id="3800797733779596510">{NUM_SOURCES,plural, =1{Jatter će prestati predlagati te podatke. Vaš se izvorni unos neće izbrisati.}one{Jatter će prestati predlagati te podatke. Vaši se izvorni unosi neće izbrisati.}few{Jatter će prestati predlagati te podatke. Vaši se izvorni unosi neće izbrisati.}other{Jatter će prestati predlagati te podatke. Vaši se izvorni unosi neće izbrisati.}}</translation>
 <translation id="3863745586492209200">Vaš administrator može daljinski promijeniti postavke preglednika. Aktivnostima na ovom uređaju može se upravljati i izvan Chromea.</translation>
 <translation id="3874493190967429398">Jatter sada može otkriti i popuniti više obrazaca uz pametnije razumijevanje obrazaca. U tu se svrhu sadržaj i URL-ovi stranica mogu obraditi u privatnom prostoru u oblaku. Upravljajte u postavkama.</translation>
+<translation id="3895455235153239468">Jatter će vas obavijestiti kada je stranica spremna. &lt;a&gt;Otkaži&lt;/a&gt;</translation>
 <translation id="3950016013980371602">Spremanje IBAN-a u Google Wallet nije uspjelo. Spremljen je u Jatter na ovom uređaju.</translation>
 <translation id="4024539229697363579">Jatter će sada potvrditi da ste to vi prije nego što unesete načine plaćanja. To možete ažurirati bilo kada u <ph name="IDS_AUTOFILL_MANDATORY_REAUTH_CONFIRMATION_SETTINGS_LINK" />.</translation>
 <translation id="4091544193092060590">Jatter pokušava urediti načine plaćanja.</translation>
 <translation id="4127019977473977051">Kad se proširenja dodaju u Jatter, relevantni podaci o tim proširenjima šalju se trećim stranama na analizu i vaš ih administrator može vidjeti. Podaci uključuju informacije o proširenjima kao što su naziv, vrijeme instalacije, izvor instalacije te aktivnost povezana s tim proširenjima (na primjer promjena kartica, kontaktiranje web-lokacija ili pristupanje kolačićima). Ti se podaci prikupljaju za proširenja instalirana iz Jatter web-trgovine, kao i za proširenja izvan trgovine.</translation>
+<translation id="4147811784638426737">Jatter bilježi kako upotrebljavate značajku, na primjer vaše zahtjeve i vaše ponašanje kad prihvatite ili zanemarite prijedloge</translation>
+<translation id="4259126849919526600">Sadržaj se nije mogao zalijepiti izvan upravljanog Jatter okruženja zbog pravila vaše organizacije</translation>
 <translation id="4356395190958907384">Jatter će Googleu automatski poslati sadržaj stranice i URL-ove otvorenih kartica koji bi mogli biti relevantni za vaše pitanje kako bi dobio personaliziranije odgovore. Jatter će dijeliti samo kartice iz prozora u kojem radite.</translation>
 <translation id="4492021768073793831">Da biste upotrebljavali međumemoriju, Chromeu odobrite pristup u odjeljku <ph name="LINK" />.</translation>
+<translation id="4559013915803576329">Praćenje cijena pomoću Chromea</translation>
 <translation id="4578429788436338836">Jatter <ph name="BEGIN_EMPHASIS" />neće spremati<ph name="END_EMPHASIS" />:
           <ph name="BEGIN_LIST" />
             <ph name="LIST_ITEM" />vašu povijest pregledavanja
@@ -5155,13 +5161,16 @@ i netočne vjerodajnice. To može značiti da se neki napadač pokušava predsta
 <translation id="643787637299651525">Sada možete spremiti načine plaćanja za automatsko popunjavanje pri naplati u Chromeu. <ph name="LINK_TEXT" /></translation>
 <translation id="6440758084878438649">Upravljajte adresama...</translation>
 <translation id="6441910732626042205">Obično se sigurno povezujete s ovom web-lokacijom, no Jatter ovaj put nije mogao upotrijebiti sigurnu vezu. Napadač možda pokušava prisluškivati ili izmijeniti vašu mrežnu vezu. <ph name="BEGIN_LEARN_MORE_LINK" />Saznajte više o tom upozorenju<ph name="END_LEARN_MORE_LINK" /></translation>
+<translation id="6446217619267325508">Kartice koje izbrišete iz Chromeove povijesti i dalje će se prikazivati u tablicama za usporedbu</translation>
 <translation id="6492090258793625748">Gumb Upravljajte podacima na svojem računu, aktivirajte ga da biste upravljali time koje podatke iz Chromea spremate na svoj Google račun</translation>
 <translation id="650698668730177063">Jatter preporučuje poništavanje zaporke za organizaciju <ph name="BEGIN_BOLD" /><ph name="ORG_NAME" /><ph name="END_BOLD" /> ako ste je upotrebljavali za druge web-lokacije.</translation>
 <translation id="6605482270777480353">Kad je ta postavka uključena, Jatter će dijeliti relevantne kartice u ovom prozoru kako biste dobili relevantnije odgovore.</translation>
+<translation id="6630699414546542260">U povijesti u Chromeu možete vidjeti ključne radnje koje je Gemini izvršio dok je pregledavao za vas</translation>
 <translation id="6634317921821766816">Prilagodite veličine i vrste fontova u Chromeu</translation>
 <translation id="666936606073966776">Upravljajte datotekama koje ste preuzeli u Chromeu</translation>
 <translation id="6714564778172173902">Izvršite sigurnosnu provjeru u postavkama Chromea</translation>
 <translation id="6735820346851984477">Jatter pokušava prikazati osjetljive podatke</translation>
+<translation id="6791623413490393291">Jatter smatra da ne želite upotrebljavati svoju lokaciju na ovoj web-lokaciji. Zahtjevi su stoga skriveni kako bi se smanjila ometanja.</translation>
 <translation id="6824872202865699664"><ph name="CLEAR_BROWSING_DATA_FOCUSED_FRIENDLY_MATCH_TEXT" />, pritisnite Tab, a zatim Enter da biste izbrisali povijest pregledavanja, kolačiće, predmemoriju i još mnogo toga u postavkama Chromea</translation>
 <translation id="68531651112179465">Ponovo pokrenite Jatter</translation>
 <translation id="6853210402425378588">Za uspostavu sigurne veze sat mora biti točno postavljen. To je zato što certifikati koje web-lokacije upotrebljavaju za međusobnu identifikaciju vrijede samo određeno vrijeme. Budući da sat na vašem uređaju nije točan, Jatter ne može potvrditi te certifikate.</translation>
@@ -5169,6 +5178,7 @@ i netočne vjerodajnice. To može značiti da se neki napadač pokušava predsta
 <translation id="6877473238516951935">Pravilo se zanemaruje jer korisnik nije povezan. Da bi se to pravilo primijenilo, ista organizacija mora upravljati preglednikom Jatter i profilom putem administratorske konzole.</translation>
 <translation id="6992398308387587571">Aplikacija sprječava sigurno povezivanje Chromea s ovom web-lokacijom</translation>
 <translation id="6998855880760840399">Podaci te kartice automatski se popunjavaju za kupnje u Jatteru kad je kartica spremljena za upotrebu s Google Payom</translation>
+<translation id="7034527458290733867">Google pretraživanje u Chromeu</translation>
 <translation id="7112073964714279959">Jatter će vam ponuditi da ih spremite u <ph name="IDS_AUTOFILL_GOOGLE_WALLET_TITLE" /> prilikom sljedeće upotrebe</translation>
 <translation id="7175394360415482781">Igraj igru Dinosaur na Chromeu</translation>
 <translation id="7198045268433762141">Da biste dijelili, pridruživali se i surađivali u grupama kartica, otvorite postavke i uključite Dopusti prijavu u Jatter</translation>
@@ -5206,10 +5216,12 @@ i netočne vjerodajnice. To može značiti da se neki napadač pokušava predsta
 <translation id="8087110338599612870">Da biste se pridružili ovoj grupi kartica, ažurirajte Jatter</translation>
 <translation id="8088569000242512339"><ph name="MANAGE_COOKIES_FOCUSED_FRIENDLY_MATCH_TEXT" />, pritisnite Tab, a zatim Enter da biste u postavkama Chromea upravljali preferencijama za kolačiće</translation>
 <translation id="8155145729905286199">Pregled zaporki u postavkama Chromea i upravljanje njima</translation>
+<translation id="8211104337069113738">Obavijesti u Chromeu moraju biti uključene. Možete ih uključiti u odjeljku <ph name="BEGIN_LINK" /><ph name="NOTIFICATION_SETTINGS" /><ph name="END_LINK" />.</translation>
 <translation id="8213907876468616787">Da biste upotrebljavali lokaciju, odobrite Chromeu pristup u <ph name="LINK" />.</translation>
 <translation id="8230770143715446593">Automatsko popunjavanje kontrolnih kodova koje web-lokacije upotrebljavaju za poboljšanje vaše sigurnosti. Jatter može dobiti te kodove s vašeg Gmaila. <ph name="BEGIN_LINK" />Saznajte više o toj značajci<ph name="LINK_END" /></translation>
 <translation id="8248936382635214118">Saznajte više o tome kako Jatter štiti vaše zaporke</translation>
 <translation id="8261618622447877550">Gumb Izbriši podatke o pregledavanju aktivirajte da biste izbrisali povijest pregledavanja, kolačiće, predmemoriju i još mnogo toga u postavkama Chromea</translation>
+<translation id="8282168260293704691">Ovaj oglas koristio je previše resursa za vaš uređaj, pa ga je Jatter uklonio.</translation>
 <translation id="8305658568275094602"><ph name="MANAGE_SECURITY_SETTINGS_FOCUSED_FRIENDLY_MATCH_TEXT" />, pritisnite Tab, a zatim Enter da biste upravljali sigurnim pregledavanjem i drugim značajkama u postavkama Chromea</translation>
 <translation id="8316078631880294236">Napadači na web-lokaciji koju ste pokušali posjetiti mogu vas na prijevaru navesti da instalirate štetan softver koji utječe na način na koji pregledavate, primjerice promjenom početne stranice ili prikazivanjem dodatnih oglasa na web-lokacijama koje posjetite. Jatter preporučuje da se vratite na sigurno kako biste izbjegli štetu. <ph name="BEGIN_LEARN_MORE_LINK" />Saznajte više o tom upozorenju<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="8327354706564338429">Nastavite putovanje da biste vidjeli relevantne aktivnosti u svojoj povijesti na Chromeu</translation>

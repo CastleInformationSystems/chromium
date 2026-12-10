@@ -5031,6 +5031,7 @@
 <translation id="172206115023196365">የአድራሻዎች አዝራርን ያስተዳድሩ፣ በChrome ቅንብሮች ውስጥ አድራሻዎችን ለማከል እና ለማስተዳደር ያግብሩ</translation>
 <translation id="1787240725409396360">እርስዎ ለመጎብኘት በሞከሩት ጣቢያ ላይ ያሉ አጥቂዎች ሶፍትዌር እንዲጭኑ ወይም እንደ የእርስዎ የይለፍ ቃሎች፣ ስልክ ወይም የክሬዲት ካርድ ቁጥሮች ያሉ ነገሮችን እንዲገልፁ ሊያታልሉዎት ይችላሉ። Jatter ደህንነቱ ወደተጠበቀ ቦታ እንዲመለሱ አጥብቆ ይመክራል። <ph name="BEGIN_LEARN_MORE_LINK" />ስለዚህ ማስጠንቀቂያ የበለጠ ለመረዳት<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="1805789002543781606">የድር ጣቢያው Jatter ሊያስኬዳቸው የማይችሉ የተዘበራረቁ ምስክርነቶችን ስለላከ አሁን ላይ <ph name="SITE" />ን መጎብኘት አይችሉም። የአውታረ መረብ ስህተቶች እና ጥቃቶች ብዙውን ጊዜ ጊዜያዊ ናቸው፣ ስለዚህ ይህ ገፅ በኋላ ላይ ምናልባት ሊሰራ ይችል ይሆናል።</translation>
+<translation id="1866533250536539252">Jatter ከዚህ ጣቢያ ማሳወቂያዎችን እንደማይፈልጉ ያስባል። ስለዚህ መቆራረጦችን ለመቀነስ ጥያቄዎች ተደብቀዋል።</translation>
 <translation id="1874818670895015615">Chromeን እንደ ነባሪ አሳሽ አዝራር ያዋቅሩ፣ Chromeን በiOS ቅንብሮች ውስጥ የስርዓቱ ነባሪ አሳሽ ለማዋቀር አስገባን ይጫኑ</translation>
 <translation id="1886414097091760580">በChrome ቅንብሮች ውስጥ ምን መረጃ እንደሚያሰምሩ ያቀናብሩ</translation>
 <translation id="2018939556859611432"><ph name="MANAGE_CHROME_SETTINGS_FOCUSED_FRIENDLY_MATCH_TEXT" />፣ የChrome ቅንብሮችን ለማቀናበር ትርን ከዚያ አስገባን ይጫኑ</translation>
@@ -5056,6 +5057,7 @@
 <translation id="2652834021504046907">Jatter የመክፈያ ዘዴዎችን ለመሙላት ቅንብሮችን ለማሻሻል እየሞከረ ነው።</translation>
 <translation id="2766604844623175426">አንድን ጥቆማ ከመረጡ ወይም ችላ ካሉ፣ Jatter ለእርስዎ አግባብነት ያለው ነገር ብቻ እንደሚያዩ ለማረጋገጥ ይጣጣማል</translation>
 <translation id="2804731744865700394">በChrome ቅንብሮች ውስጥ የጥንቃቄ አሰሳ እና ሌሎችንም ያቀናብሩ</translation>
+<translation id="2812826033360548250">ድርጅትዎ ወደ Jatter እንዲገቡ ይጠይቅዎታል።</translation>
 <translation id="2836693968443245496">ወደ Jatter የደህንነት ፍተሻ ይሂዱ</translation>
 <translation id="2846141214040992903">Google መለያዎ ውስጥ ምን የChrome መረጃ እንደሚያስቀምጡ ያስተዳድሩ</translation>
 <translation id="2933110260380924207">የChrome Dino ጨዋታ አዝራርን ያጫወቱ፣ በChrome ውስጥ የDino አሂድ ጨዋታ ለመጫወት ያግብሩ</translation>
@@ -5089,12 +5091,16 @@
 <translation id="3800797733779596510">{NUM_SOURCES,plural, =1{Jatter ይህን መረጃ መጠቆም ያቆማል። የመጀመሪያው ምንጭዎ አይሰረዝም።}one{Jatter ይህን መረጃ መጠቆም ያቆማል። የመጀመሪያው ምንጭዎ አይሰረዝም።}other{Jatter ይህን መረጃ መጠቆም ያቆማል። የመጀመሪያዎቹ ምንጮችዎ አይሰረዙም።}}</translation>
 <translation id="3863745586492209200">የእርስዎ አስተዳዳሪ በርቀት የአሳሽዎን ውቅረት መቀየር ይችላል። በዚህ መሣሪያ ላይ ያለ እንቅስቃሴ ከChrome ውጭም ሊስተዳደር ይችላል።</translation>
 <translation id="3874493190967429398">Jatter አሁን በበለጠ ዘመናዊ የቅጽ መረዳት ተጨማሪ ቅጾችን መለየት እና መሙላት ይችላል። ይህን ለማድረግ የገፅ ይዘት እና ዩአርኤሎች በደመና ውስጥ ባለ የግል ቦታ ውስጥ ሊሰናዱ ይችላሉ። በቅንብሮች ውስጥ ያስተዳድሩ።</translation>
+<translation id="3895455235153239468">Jatter ይህ ገፅ ዝግጁ ሲሆን እርስዎ እንዲያውቁት ያደርጋል። &lt;a&gt;ተወው&lt;/a&gt;</translation>
 <translation id="3950016013980371602">ይህ አይቢኤኤን Google Wallet ውስጥ ሊቀመጥ አልቻለም። በምትኩ በዚህ መሣሪያ ውስጥ ወደ Jatter ተቀምጧል።</translation>
 <translation id="4024539229697363579">Jatter የመክፈያ ዘዴዎችን ከመሞላቱ በፊት እርስዎ መሆንዎን ያረጋግጣል። በ<ph name="IDS_AUTOFILL_MANDATORY_REAUTH_CONFIRMATION_SETTINGS_LINK" /> ውስጥ በማንኛውም ጊዜ ይህ ማዘመን ይችላሉ።</translation>
 <translation id="4091544193092060590">Jatter የመክፈያ ዘዴዎችን ለማርትዕ እየሞከረ ነው።</translation>
 <translation id="4127019977473977051">ቅጥያዎች ወደ Jatter ሲታከሉ ስለ እነዚህ ቅጥያዎች አግባብነት ያለው ውሂብ ወደ ሦስተኛ ወገኖች ለትንተና ይላካል እና ለአስተዳዳሪዎ ሊታይ ይችላል። ውሂቡ ስለ ቅጥያዎች እንደ ስም፣ የመጫኛ ጊዜ፣ የመጫኛ ምንጭ እንዲሁም ከእነዚህ ቅጥያዎች ጋር የተጎዳኘ እንቅስቃሴን (ለምሳሌ ትሮችን መለወጥ፣ ድር ጣቢያዎችን ማነጋገር ወይም ኩኪዎችን መድረስ) ያሉ መረጃዎችን ያካትታል። ይህ ውሂብ የተሰበሰበው ከChrome ድር መደብር ለተጫኑ ቅጥያዎች እና ከመደብር ውጪ ለሆኑ ቅጥያዎች ነው።</translation>
+<translation id="4147811784638426737">Jatter ባህሪውን እንዴት እንደሚጠቀሙ ይመዘግባል ለምሳሌ፣ እንደ ጥያቄዎችዎ እና ጥቆማዎችን ሲቀበሉ ወይም ችላ ሲሉ ያለ ባህሪዎ</translation>
+<translation id="4259126849919526600">በድርጅትዎ መመሪያዎች ምክንያት ይዘት ከሚተዳደረው የChrome ዓውድ ውጭ መለጠፍ አልተቻለም</translation>
 <translation id="4356395190958907384">Jatter የበለጠ ግላዊነት የተላበሱ ምላሾችን ለማግኘት ለጥያቄዎ አግባብነት ያላቸው ሊሆኑ የሚችሉትን የገጽ ይዘት እና የክፍት ትሮች ዩአርኤሎች በራስ-ሰር ወደ Google ይልካል። Jatter የሚያጋራው እየሰሩበት ካለው መስኮት ትሮችን ብቻ ነው።</translation>
 <translation id="4492021768073793831">ቅንጥብ ሰሌዳዎን ለመጠቀም <ph name="LINK" /> ውስጥ ለChrome መዳረሻ ይስጡ።</translation>
+<translation id="4559013915803576329">በChrome አማካኝነት ዋጋዎችን ይከታተሉ</translation>
 <translation id="4578429788436338836">Jatter የሚከተሉትን<ph name="BEGIN_EMPHASIS" />አያስቀምጥም<ph name="END_EMPHASIS" />፦
           <ph name="BEGIN_LIST" />
             <ph name="LIST_ITEM" />የአሰሳ ታሪክዎ
@@ -5154,13 +5160,16 @@
 <translation id="643787637299651525">አሁን በChrome ውስጥ ክፍያ ሲያጠናቅቁ በራስ-ሰር ለመሙላት የመክፈያ ዘዴዎችን ማስቀመጥ ይችላሉ። <ph name="LINK_TEXT" /></translation>
 <translation id="6440758084878438649">አድራሻዎችን ያቀናብሩ...</translation>
 <translation id="6441910732626042205">እርስዎ አብዛኛውን ጊዜ ከዚህ ጣቢያ ጋር ደህንነቱ በተጠበቀ ሁኔታ ነው የሚገናኙት፣ ነገር ግን Jatter በአሁኑ ጊዜ ደህንነቱ የተጠበቀ ግንኙነት መጠቀም አልቻለም። አንድ አጥቂ የአውታረ መረብ ግንኙነትዎን በድብቅ ለመከታተል ወይም ለማስተካከል እየሞከረ ሊሆን ይችላል። <ph name="BEGIN_LEARN_MORE_LINK" />ስለዚህ ማስጠንቀቂያ የበለጠ ይረዱ<ph name="END_LEARN_MORE_LINK" /></translation>
+<translation id="6446217619267325508">ከChrome ታሪክዎ የሚሰርዟቸው ትሮች አሁንም በንጽጽር ሠንጠረዦችዎ ላይ ይታያሉ</translation>
 <translation id="6492090258793625748">በመለያዎ አዝራር ውስጥ ያለውን ውሂብ ያስተዳድሩ፣ Google መለያዎ ውስጥ ምን የChrome መረጃ እንደሚያስቀምጡ ለማስተዳደር ያግብሩ</translation>
 <translation id="650698668730177063">Jatter የእርስዎን የ<ph name="BEGIN_BOLD" /><ph name="ORG_NAME" /><ph name="END_BOLD" /> ይለፍ ቃል በሌሎች ጣቢያዎች ላይ ዳግም ከተጠቀሙበት እንደገና እንዲያዋቅሩት ይመክራል።</translation>
 <translation id="6605482270777480353">ሲበራ፣ Jatter እርስዎ ይበልጥ አግባብነት ያላቸው ምላሾችን እንዲያገኙ ለማገዝ በዚህ መስኮት ውስጥ ያሉትን አግባብነት ያላቸው ትሮች ያጋራል።</translation>
+<translation id="6630699414546542260">በChrome ታሪክ ውስጥ Gemini ለእርስዎ እያሰሰ ሳለ ያጠናቀቃቸውን ቁልፍ እርምጃዎች ማየት ይችላሉ</translation>
 <translation id="6634317921821766816">በChrome ውስጥ የቅርጸ-ቁምፊ መጠኖችን እና መልከ ቁምፊዎችን ያብጁ</translation>
 <translation id="666936606073966776">በChrome ውስጥ ያወረዷቸውን ፋይሎች ያቀናብሩ</translation>
 <translation id="6714564778172173902">በChrome ቅንብሮች ውስጥ የደህንነት ፍተሻን ያሂዱ</translation>
 <translation id="6735820346851984477">Jatter ልዩ ጥንቃቄ የሚያስፈልገው መረጃን ለማሳየት እየሞከረ ነው</translation>
+<translation id="6791623413490393291">Jatter በዚህ ጣቢያ ላይ አካባቢዎን መጠቀም እንደማይፈልጉ ያስባል። ስለዚህ መቆራረጦችን ለመቀነስ ጥያቄዎች ተደብቀዋል።</translation>
 <translation id="682064553899747044">Jatter ውስጥ የራስ-ሙላ አገልግሎትን ለመጠቀም Android ቅንብሮች ውስጥ የራስ-ሙላ አቅራቢዎን ይምረጡ</translation>
 <translation id="6824872202865699664"><ph name="CLEAR_BROWSING_DATA_FOCUSED_FRIENDLY_MATCH_TEXT" />፣ የእርስዎን የአሰሳ ታሪክ፣ ኩኪዎች፣ መሸጎጫ እና ተጨማሪ ነገሮች ለመሰረዝ ትርን ይጫኑ፣ ከዚያ በChrome ቅንብሮች ውስጥ አስገባን ይጫኑ</translation>
 <translation id="68531651112179465">Jatterን ዳግም ያስጀምሩት</translation>
@@ -5169,6 +5178,7 @@
 <translation id="6877473238516951935">ተጠቃሚው አጋር ስላልሆነ መመሪያው ችላ ተብሏል። ይህ መመሪያ እንዲተገበር የChrome አሳሽ እና መገለጫ በተመሳሳይ ድርጅት አስተዳዳሪ ኮንሶል በኩል መተዳዳር አለባቸው።</translation>
 <translation id="6992398308387587571">አንድ መተግበሪያ Jatter ከዚህ ጣቢያ ጋር ደህንነቱ በተጠበቀ ሁኔታ እንዳይገናኝ እያቆመው ነው</translation>
 <translation id="6998855880760840399">በGoogle Pay ለመጠቀም ሲቀመጥ Jatter ውስጥ ለተደረጉ ግዢዎች ይህ ካርድ በራስ-ይሙሉ</translation>
+<translation id="7034527458290733867">Google ፍለጋ በChrome</translation>
 <translation id="7112073964714279959">በሚቀጥለው ጊዜ ሲጠቀሙት Jatter ወደ <ph name="IDS_AUTOFILL_GOOGLE_WALLET_TITLE" />ለማስቀመጥ ይጠይቃል።</translation>
 <translation id="7175394360415482781">የChrome Dino ጨዋታን አጫውት</translation>
 <translation id="7198045268433762141">በትር ቡድኖች ውስጥ ለማጋራት፣ ለመቀላቀል እና ለመተባበር ቅንብሮችን ይክፈቱ እና የChrome በመለያ መግባትን ፍቀድ የሚለውን ያብሩ</translation>
@@ -5206,10 +5216,12 @@
 <translation id="8087110338599612870">ይህን የትር ቡድን ለመቀላቀል Chromeን ያዘምኑ</translation>
 <translation id="8088569000242512339"><ph name="MANAGE_COOKIES_FOCUSED_FRIENDLY_MATCH_TEXT" />፣ በChrome ቅንብሮች ውስጥ የኩኪ ምርጫዎችዎን ለማቀናበር ትርን ከዚያ አስገባን ይጫኑ</translation>
 <translation id="8155145729905286199">በChrome ቅንብሮች ውስጥ የእርስዎን የይለፍ ቃላት ይመልከቱ እና ያስተዳድሩ</translation>
+<translation id="8211104337069113738">የChrome ማሳወቂያዎች መብራት አለባቸው። በ<ph name="BEGIN_LINK" /><ph name="NOTIFICATION_SETTINGS" /><ph name="END_LINK" /> ውስጥ እነሱን ማብራት ይችላሉ።</translation>
 <translation id="8213907876468616787">አካባቢዎን ለመጠቀም በ<ph name="LINK" /> ውስጥ ለChrome መዳረሻ ይስጡ።</translation>
 <translation id="8230770143715446593">ደኅንነትዎን ለማሻሻል ጣቢያዎች የሚጠቀሙባቸውን ማረጋገጫ ኮዶች በራስ-ሙላ። Jatter እነዚህን ኮዶች ከእርስዎ Gmail ማግኘት ይችላል። <ph name="BEGIN_LINK" />ስለዚህ ባህሪ የበለጠ ይወቁ<ph name="LINK_END" /></translation>
 <translation id="8248936382635214118">Jatter እንዴት የይለፍ ቃላትዎን እንደሚጠብቅ ይወቁ</translation>
 <translation id="8261618622447877550">የአሰሳ ውሂብ አዝራርን ሰርዝ፣ የአሰሳ ታሪክዎን፣ ኩኪዎችዎን፣ መሸጎጫዎን እና ሌሎችንም በChrome ቅንብሮች ውስጥ ለመሰረዝ ያግብሩ</translation>
+<translation id="8282168260293704691">ይህ ማስታወቂያ ለመሣሪያዎ በጣም ብዙ ሀብቶችን ተጠቅሟል፣ ስለዚህ Jatter አስወግደውታል።</translation>
 <translation id="8305658568275094602"><ph name="MANAGE_SECURITY_SETTINGS_FOCUSED_FRIENDLY_MATCH_TEXT" />፣ በChrome ቅንብሮች ውስጥ የጥንቃቄ አሰሳዎን እና ተጨማሪ ነገሮችን ለማቀናበር ትርን ከዚያ አስገባን ይጫኑ</translation>
 <translation id="8316078631880294236">እርስዎ ለመጎብኘት በሞከሩት ጣቢያ ላይ ያሉ አጥቂዎች በእርስዎ የአሰሳ ዘዴ ላይ ተጽዕኖ የሚያደርስ ጎጂ ሶፍትዌር እንዲጭኑ ሊያታልሉዎት ይችላሉ — ለምሳሌ፣ የእርስዎን መነሻ ገፅ በመለወጥ ወይም በሚጎበኟቸው ጣቢያዎች ላይ ተጨማሪ ማስታወቂያዎችን ለእርስዎ በማሳየት። Jatter ጉዳትን ለማስወገድ ደህንነቱ ወደተጠበቀ ቦታ እንዲመለሱ አጥብቆ ይመክራል። <ph name="BEGIN_LEARN_MORE_LINK" />ስለዚህ ማስጠንቀቂያ የበለጠ ይወቁ<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="8327354706564338429">በእርስዎ የChrome ታሪክ ውስጥ አግባብነት ያለው እንቅስቃሴን ለማየት ጉዞዎን ከቆመበት ይቀጥሉ</translation>

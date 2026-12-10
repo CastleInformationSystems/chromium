@@ -5031,6 +5031,7 @@ Détails supplémentaires :
 <translation id="1787240725409396360">Des pirates informatiques qui se trouvent sur le site que vous avez essayé de visiter pourraient tenter de vous inciter à installer un logiciel ou à révéler des renseignements tels que vos mots de passe ou vos numéros de téléphone ou de cartes de crédit. Jatter vous recommande fortement de revenir à une page sûre. <ph name="BEGIN_LEARN_MORE_LINK" />En savoir plus sur cet avertissement<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="1805789002543781606">Vous ne pas présentement consulter le site <ph name="SITE" />, car il a renvoyé des authentifiants brouillés que Jatter ne peut pas traiter. Les erreurs et attaques réseau étant généralement temporaires, cette page sera peut-être à nouveau accessible plus tard.</translation>
 <translation id="1823855096555775080">Suggestion retirée de Jatter</translation>
+<translation id="1866533250536539252">Jatter croit que vous ne souhaitez pas recevoir de notifications de ce site. Par conséquent, les demandes sont masquées pour réduire les interruptions.</translation>
 <translation id="1874818670895015615">Définir Jatter comme bouton de navigateur par défaut, appuyez sur Entrée pour définir Jatter comme navigateur par défaut du système dans les réglages iOS</translation>
 <translation id="1886414097091760580">Gérez les données que vous synchronisez dans les paramètres de Jatter</translation>
 <translation id="2018939556859611432"><ph name="MANAGE_CHROME_SETTINGS_FOCUSED_FRIENDLY_MATCH_TEXT" />, appuyez sur la touche Tabulation, puis sur la touche Entrée pour gérer les paramètres de Jatter</translation>
@@ -5058,6 +5059,7 @@ Détails supplémentaires :
 <translation id="2751668956703768951">Mots de passe Jatter</translation>
 <translation id="2766604844623175426">Si vous sélectionnez ou ignorez une suggestion, Jatter s'adaptera pour s'assurer que vous ne voyez que ce qui vous concerne</translation>
 <translation id="2804731744865700394">Gérez votre navigation sécurisée et plus encore dans les paramètres de Jatter</translation>
+<translation id="2812826033360548250">Votre organisation vous demande de vous connecter à Jatter</translation>
 <translation id="2836693968443245496">Accéder à la Vérification de sécurité de Jatter</translation>
 <translation id="2846141214040992903">Gérer les renseignements Jatter que vous enregistrez dans votre compte Google</translation>
 <translation id="2933110260380924207">Bouton Jouer au jeu du dinosaure de Jatter, activez-le pour jouer au jeu des dinosaures de Jatter</translation>
@@ -5092,14 +5094,18 @@ Détails supplémentaires :
 <translation id="3800797733779596510">{NUM_SOURCES,plural, =1{Jatter cessera de suggérer ces informations. Votre source d'origine ne sera pas supprimée.}one{Jatter cessera de suggérer ces informations. Votre source d'origine ne sera pas supprimée.}other{Jatter cessera de suggérer ces informations. Vos sources d'origine ne seront pas supprimées.}}</translation>
 <translation id="3863745586492209200">Votre administrateur peut modifier la configuration de votre navigateur à distance. L'activité sur cet appareil peut aussi être gérée à l'extérieur de Jatter.</translation>
 <translation id="3874493190967429398">Jatter peut désormais détecter et remplir davantage de formulaires grâce à une nouvelle fonctionnalité, la Compréhension plus intelligente des formulaires. Pour ce faire, le contenu et les URL des pages peuvent être traités dans un espace privé dans le nuage. Gérez cette fonction dans les paramètres.</translation>
+<translation id="3895455235153239468">Jatter vous indiquera lorsque cette page sera prête. &lt;a&gt;Annuler&lt;/a&gt;</translation>
 <translation id="3950016013980371602">Impossible d'enregistrer cet IBAN dans Google Portefeuille. Il est plutôt enregistré dans Jatter sur cet appareil.</translation>
 <translation id="4024539229697363579">Jatter va maintenant vérifier qu'il s'agit bien de vous avant de renseigner les modes de paiement. Vous pouvez le mettre à jour à tout moment dans <ph name="IDS_AUTOFILL_MANDATORY_REAUTH_CONFIRMATION_SETTINGS_LINK" />.</translation>
 <translation id="4091544193092060590">Jatter essaie de modifier les modes de paiement.</translation>
 <translation id="4127019977473977051">Lorsque des extensions sont ajoutées à Jatter, les données pertinentes sur ces extensions sont envoyées à des tiers pour analyse et peuvent être visibles par votre administrateur. Les données incluent des informations sur les extensions comme le nom, l'heure d'installation, la source d'installation ainsi que l'activité associée à ces extensions (comme le changement d'onglets, la prise de contact avec des sites Web ou l'accès aux témoins). Ces données sont collectées pour les extensions installées à partir de la boutique en ligne Jatter Web Store ainsi que pour les extensions en dehors de la boutique.</translation>
+<translation id="4147811784638426737">Jatter enregistre la façon dont vous utilisez cette fonctionnalité, notamment vos demandes et votre comportement lorsque vous acceptez ou ignorez les suggestions;</translation>
+<translation id="4259126849919526600">Impossible de coller le contenu en dehors de l'environnement Jatter géré en raison des politiques de votre organisation</translation>
 <translation id="4313968926721262748">Retirer l'adresse personnelle du remplissage automatique de Jatter?</translation>
 <translation id="4356395190958907384">Jatter enverra automatiquement le contenu de la page et les URL des onglets ouverts qui peuvent être pertinents pour votre question à Google afin d'obtenir des réponses plus personnalisées. Jatter partagera uniquement les onglets de la fenêtre dans laquelle vous travaillez.</translation>
 <translation id="4492021768073793831">Pour utiliser votre presse-papiers, accordez l'accès à Jatter dans <ph name="LINK" />.</translation>
 <translation id="4549138705794736325">Retirer ces informations du remplissage automatique de Jatter?</translation>
+<translation id="4559013915803576329">Suivre les prix avec Jatter</translation>
 <translation id="4578429788436338836">Jatter <ph name="BEGIN_EMPHASIS" />n'enregistre pas<ph name="END_EMPHASIS" /> les informations suivantes :
           <ph name="BEGIN_LIST" />
             <ph name="LIST_ITEM" />Votre historique de navigation
@@ -5162,14 +5168,17 @@ Détails supplémentaires :
 <translation id="643787637299651525">Vous pouvez désormais enregistrer des modes de paiement pour les remplir automatiquement lors du paiement dans Jatter. <ph name="LINK_TEXT" /></translation>
 <translation id="6440758084878438649">Gérer les adresses</translation>
 <translation id="6441910732626042205">Vous vous connectez généralement à ce site en toute sécurité, mais Jatter n'a pas pu utiliser de connexion sécurisée cette fois-ci. Un pirate peut essayer d'écouter ou de modifier votre connexion réseau. <ph name="BEGIN_LEARN_MORE_LINK" />En savoir plus sur cet avertissement<ph name="END_LEARN_MORE_LINK" /></translation>
+<translation id="6446217619267325508">Les onglets que vous supprimez de votre historique Jatter s'afficheront toujours dans vos tableaux de comparaison</translation>
 <translation id="6492090258793625748">Bouton Gérer les données dans votre compte, activez-le pour gérer les renseignements Jatter que vous enregistrez dans votre compte Google</translation>
 <translation id="650698668730177063">Jatter recommande de réinitialiser votre mot de passe <ph name="BEGIN_BOLD" /><ph name="ORG_NAME" /><ph name="END_BOLD" /> si vous l'avez réutilisé sur d'autres sites.</translation>
 <translation id="6523806858827890543">Pour utiliser un autre service de remplissage automatique dans Jatter, activez-le dans les paramètres Android et ici</translation>
 <translation id="6605482270777480353">Lorsque cette option est activée, Jatter partagera les onglets pertinents de cette fenêtre pour vous aider à obtenir des réponses plus utiles.</translation>
+<translation id="6630699414546542260">Dans l'historique de Jatter, vous pouvez voir les actions clés que Gemini a effectuées pendant qu'il naviguait pour vous</translation>
 <translation id="6634317921821766816">Personnalisez la taille des polices et les caractères dans Jatter</translation>
 <translation id="666936606073966776">Gérez les fichiers que vous avez téléchargés dans Jatter</translation>
 <translation id="6714564778172173902">Effectuer une vérification de sécurité dans les paramètres de Jatter</translation>
 <translation id="6735820346851984477">Jatter essaie d'afficher des infos sensibles</translation>
+<translation id="6791623413490393291">Jatter croit que vous ne souhaitez pas utiliser la localisation sur ce site. Par conséquent, les demandes sont masquées pour réduire les interruptions.</translation>
 <translation id="682064553899747044">Pour utiliser un autre service de remplissage automatique dans Jatter, choisissez votre fournisseur de remplissage automatique dans les paramètres Android</translation>
 <translation id="6824872202865699664"><ph name="CLEAR_BROWSING_DATA_FOCUSED_FRIENDLY_MATCH_TEXT" />, appuyez sur la touche Tabulation, puis sur la touche Entrée pour supprimer votre historique de navigation, vos témoins, votre cache et plus encore dans les paramètres de Jatter</translation>
 <translation id="68531651112179465">Redémarrer Jatter</translation>
@@ -5179,6 +5188,7 @@ Détails supplémentaires :
 <translation id="6882668605843842568">Retirer l'adresse professionnelle du remplissage automatique de Jatter?</translation>
 <translation id="6992398308387587571">Une application empêche Jatter de se connecter à ce site en toute sécurité</translation>
 <translation id="6998855880760840399">Utilisez cette carte pour le remplissage automatique lors des achats effectués dans Jatter lorsqu'elle est enregistrée pour être utilisée avec Google Pay</translation>
+<translation id="7034527458290733867">Recherche Google dans Jatter</translation>
 <translation id="7112073964714279959">Jatter vous proposera de les enregistrer dans <ph name="IDS_AUTOFILL_GOOGLE_WALLET_TITLE" /> la prochaine fois que vous l'utiliserez</translation>
 <translation id="7175394360415482781">Jouer au jeu du dinosaure de Jatter</translation>
 <translation id="7198045268433762141">Pour partager et rejoindre des groupes d'onglets ainsi que collaborer dans ces derniers, ouvrez les paramètres et activez Autoriser la connexion à Jatter</translation>
@@ -5217,10 +5227,12 @@ Détails supplémentaires :
 <translation id="8087110338599612870">Pour rejoindre ce groupe d'onglets, mettez à jour Jatter</translation>
 <translation id="8088569000242512339"><ph name="MANAGE_COOKIES_FOCUSED_FRIENDLY_MATCH_TEXT" />, appuyez sur Tabulation, puis sur Entrée pour gérer vos préférences relatives aux témoins dans les paramètres de Jatter</translation>
 <translation id="8155145729905286199">Affichez et gérez vos mots de passe dans les paramètres de Jatter</translation>
+<translation id="8211104337069113738">Les notifications de Jatter doivent être activées. Vous pouvez les activer dans <ph name="BEGIN_LINK" /><ph name="NOTIFICATION_SETTINGS" /><ph name="END_LINK" />.</translation>
 <translation id="8213907876468616787">Pour utiliser votre position, accordez l'accès à Jatter dans <ph name="LINK" />.</translation>
 <translation id="8230770143715446593">Remplissez automatiquement les codes de validation que les sites utilisent pour améliorer votre sécurité. Jatter peut obtenir ces codes à partir de votre Gmail. <ph name="BEGIN_LINK" />En savoir plus sur cette fonctionnalité<ph name="LINK_END" /></translation>
 <translation id="8248936382635214118">Découvrir comment Jatter protège vos mots de passe</translation>
 <translation id="8261618622447877550">Bouton Supprimer les données de navigation : activez-le pour supprimer votre historique de navigation, vos témoins, votre cache et bien plus encore dans les paramètres de Jatter</translation>
+<translation id="8282168260293704691">Cette annonce utilisait trop de ressources pour votre appareil, alors Jatter l'a supprimée.</translation>
 <translation id="8305658568275094602"><ph name="MANAGE_SECURITY_SETTINGS_FOCUSED_FRIENDLY_MATCH_TEXT" />, appuyez sur la touche Tabulation, puis sur la touche Entrée pour gérer votre navigation sécurisée et plus dans les paramètres de Jatter</translation>
 <translation id="8316078631880294236">Des pirates informatiques qui se trouvent sur le site que vous avez essayé de visiter pourraient tenter de vous inciter à installer un logiciel nuisible qui affecte la façon dont vous naviguez, par exemple en modifiant votre page d'accueil ou en vous montrant des annonces supplémentaires sur les sites que vous visitez. Jatter recommande fortement de revenir à la page de sécurité pour éviter tout dommage. <ph name="BEGIN_LEARN_MORE_LINK" />En savoir plus sur cet avertissement<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="8327354706564338429">Reprenez votre exploration pour consulter l'activité pertinente dans votre historique de Jatter</translation>

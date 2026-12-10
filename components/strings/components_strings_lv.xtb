@@ -5031,6 +5031,7 @@ Papildu informācija:
 <translation id="1787240725409396360">Vietnē, kuru mēģinājāt apmeklēt, uzbrucēji var jūs maldināt, lai pamudinātu instalēt programmatūru vai atklāt kādu informāciju, piemēram, jūsu paroles, tālruņa numuru vai kredītkaršu numurus. Jatter stingri iesaka doties atpakaļ. <ph name="BEGIN_LEARN_MORE_LINK" />Uzziniet vairāk par šo brīdinājumu.<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="1805789002543781606">Pašlaik jūs nevarat apmeklēt vietni <ph name="SITE" />, jo šī vietne nosūtīja kodētus akreditācijas datus, kurus Jatter nevar apstrādāt. Tā kā tīkla kļūdas un uzbrukumi parasti ir īslaicīga problēma, iespējams, vēlāk šī lapa atkal darbosies.</translation>
 <translation id="1823855096555775080">Ieteikums noņemts no pārlūka Jatter.</translation>
+<translation id="1866533250536539252">Jatter uzskata, ka jūs nevēlaties saņemt paziņojumus no šīs vietnes. Tādēļ pieprasījumi tiek paslēpti, lai samazinātu traucējumus.</translation>
 <translation id="1874818670895015615">Poga “Iestatīt Jatter kā noklusējuma pārlūku”; nospiediet taustiņu Enter, lai iestatītu Jatter kā sistēmas noklusējuma pārlūku iOS iestatījumos.</translation>
 <translation id="1886414097091760580">Jatter iestatījumos pārvaldiet, kāda informācija tiek sinhronizēta.</translation>
 <translation id="2018939556859611432"><ph name="MANAGE_CHROME_SETTINGS_FOCUSED_FRIENDLY_MATCH_TEXT" />, lai pārvaldītu Jatter iestatījumus, nospiediet tabulēšanas taustiņu un pēc tam — taustiņu Enter</translation>
@@ -5058,6 +5059,7 @@ Papildu informācija:
 <translation id="2751668956703768951">Jatter paroles</translation>
 <translation id="2766604844623175426">Ja atlasīsiet vai ignorēsiet kādu ieteikumu, pārlūkā Jatter tiks veiktas izmaiņas, lai jums tiktu rādīts tikai atbilstošs saturs.</translation>
 <translation id="2804731744865700394">Jatter iestatījumos pārvaldiet funkciju Droša pārlūkošana un citas opcijas.</translation>
+<translation id="2812826033360548250">Saskaņā ar jūsu organizācijas politiku jums ir jāpierakstās pārlūkā Jatter</translation>
 <translation id="2836693968443245496">Pāriet uz Jatter drošības pārbaudi</translation>
 <translation id="2846141214040992903">Pārvaldiet, kāda Jatter informācija tiek saglabāta jūsu Google kontā</translation>
 <translation id="2933110260380924207">Poga “Spēlēt Jatter dinozaura spēli”. Aktivizējiet, lai pārlūkā Jatter spēlētu dinozaura skriešanas spēli.</translation>
@@ -5092,14 +5094,18 @@ Papildu informācija:
 <translation id="3800797733779596510">{NUM_SOURCES,plural, =1{Pārlūkā Jatter vairs netiks ieteikta šī informācija. Sākotnējais avots netiks dzēsts.}zero{Pārlūkā Jatter vairs netiks ieteikta šī informācija. Sākotnējie avoti netiks dzēsti.}one{Pārlūkā Jatter vairs netiks ieteikta šī informācija. Sākotnējie avoti netiks dzēsti.}other{Pārlūkā Jatter vairs netiks ieteikta šī informācija. Sākotnējie avoti netiks dzēsti.}}</translation>
 <translation id="3863745586492209200">Jūsu administrators var attālināti mainīt jūsu pārlūka iestatījumus. Darbību šajā ierīcē var pārvaldīt arī ārpus Jatter.</translation>
 <translation id="3874493190967429398">Tagad Jatter var noteikt un aizpildīt vairāk veidlapu, izmantojot viedās veidlapu aizpildes funkciju. Lai to paveiktu, lapu saturs un vietrāži URL var tikt apstrādāti privātā telpā mākonī. Šo funkciju varat pārvaldīt iestatījumos.</translation>
+<translation id="3895455235153239468">Jatter jūs informēs, kad šī lapa būs gatava. &lt;a&gt;Atcelt&lt;/a&gt;</translation>
 <translation id="3950016013980371602">Šo IBAN nevarēja saglabāt lietotnē Google maks. Taču tā tika saglabāta pārlūkā Jatter šajā ierīcē.</translation>
 <translation id="4024539229697363579">Turpmāk pārlūkā Jatter pirms maksājuma veida informācijas aizpildīšanas tiks pārbaudīta jūsu identitāte. To varat jebkurā laikā atspējot sadaļā <ph name="IDS_AUTOFILL_MANDATORY_REAUTH_CONFIRMATION_SETTINGS_LINK" />.</translation>
 <translation id="4091544193092060590">Pārlūkā Jatter tiek mēģināts automātiski rediģēt maksājuma veidus.</translation>
 <translation id="4127019977473977051">Kad pārlūkam Jatter tiek pievienoti paplašinājumi, atbilstošie dati par šiem paplašinājumiem tiek nosūtīti trešajām pusēm, lai veiktu analīzi, un var būt redzami jūsu administratoram. Šie dati ietver informāciju par paplašinājumiem, piemēram, nosaukumu, instalēšanas laiku un instalēšanas avotu, kā arī ar šiem paplašinājumiem saistītās darbības, piemēram, ciļņu pārslēgšanu, saziņu ar tīmekļa vietnēm vai piekļuvi sīkfailiem. Šie dati tiek vākti gan par paplašinājumiem, kas instalēti no Jatter interneta veikala, gan par tādiem, kuri nav instalēti no veikala.</translation>
+<translation id="4147811784638426737">Jatter reģistrē, kā izmantojat šo funkciju, piemēram, jūsu pieprasījumus un jūsu rīcību, kad pieņemat vai ignorējat ieteikumus.</translation>
+<translation id="4259126849919526600">Saturu nevarēja ielīmēt ārpus pārvaldītā Jatter konteksta jūsu organizācijas politiku dēļ.</translation>
 <translation id="4313968926721262748">Vai noņemt mājas adresi no Jatter automātiskās aizpildes?</translation>
 <translation id="4356395190958907384">Lai iegūtu personalizētākas atbildes, Jatter automātiski nosūtīs Google serveriem atvērtu cilņu saturu un vietrāžus URL, kas varētu būt saistīti ar jūsu jautājumu. Pārlūkā Jatter tiks kopīgotas tikai cilnes no loga, kurā strādājat.</translation>
 <translation id="4492021768073793831">Lai izmantotu starpliktuvi, piešķiriet pārlūkam Jatter piekļuvi šeit: <ph name="LINK" />.</translation>
 <translation id="4549138705794736325">Vai noņemt šo informāciju no Jatter automātiskās aizpildes?</translation>
+<translation id="4559013915803576329">Cenu izsekošana, izmantojot pārlūku Jatter</translation>
 <translation id="4578429788436338836">Pārlūkā Jatter <ph name="BEGIN_EMPHASIS" />netiks saglabāta<ph name="END_EMPHASIS" />:
           <ph name="BEGIN_LIST" />
             <ph name="LIST_ITEM" />jūsu pārlūkošanas vēsture;
@@ -5162,14 +5168,17 @@ Papildu informācija:
 <translation id="643787637299651525">Tagad varat saglabāt maksājumu veidus, lai tos automātiski aizpildītu, norēķinoties pārlūkā Jatter. <ph name="LINK_TEXT" /></translation>
 <translation id="6440758084878438649">Pārvaldīt adreses...</translation>
 <translation id="6441910732626042205">Parasti jūs izveidojat drošu savienojumu ar šo vietni, taču šoreiz Jatter nevarēja izmantot drošu savienojumu. Iespējams, kāds uzbrucējs mēģina izsekot jūsu darbības vai mainīt jūsu tīkla savienojumu. <ph name="BEGIN_LEARN_MORE_LINK" />Uzzināt vairāk par šo brīdinājumu<ph name="END_LEARN_MORE_LINK" /></translation>
+<translation id="6446217619267325508">No Jatter vēstures dzēstās cilnes joprojām būs redzamas salīdzinājuma tabulās.</translation>
 <translation id="6492090258793625748">Poga “Pārvaldīt datus savā kontā”. Aktivizējiet to, lai pārvaldītu, kāda Jatter informācija tiek saglabāta jūsu Google kontā.</translation>
 <translation id="650698668730177063">Jatter iesaka atiestatīt jūsu <ph name="BEGIN_BOLD" /><ph name="ORG_NAME" /><ph name="END_BOLD" /> paroli, ja izmantojāt to citās vietnēs.</translation>
 <translation id="6523806858827890543">Lai pārlūkā Jatter izmantotu citu automātiskās aizpildes pakalpojumu, ieslēdziet to Android iestatījumos un šeit.</translation>
 <translation id="6605482270777480353">Ja šis iestatījums ir ieslēgts, Jatter kopīgos atbilstošās šī loga cilnes, lai palīdzētu jums iegūt atbilstošākas atbildes.</translation>
+<translation id="6630699414546542260">Jatter vēsturē varat skatīt galvenās darbības, ko Gemini veica, pārlūkojot tīmekli jūsu vietā.</translation>
 <translation id="6634317921821766816">Pielāgot fontu izmērus un burtveidolus pārlūkā Jatter</translation>
 <translation id="666936606073966776">Pārvaldīt pārlūkā Jatter lejupielādētos failus</translation>
 <translation id="6714564778172173902">Veiciet drošības pārbaudi Jatter iestatījumos.</translation>
 <translation id="6735820346851984477">Jatter mēģina parādīt sensitīvu informāciju</translation>
+<translation id="6791623413490393291">Jatter uzskata, ka jūs nevēlaties izmantot savu atrašanās vietu šajā vietnē. Tādēļ pieprasījumi tiek paslēpti, lai samazinātu traucējumus.</translation>
 <translation id="682064553899747044">Lai pārlūkā Jatter izmantotu citu automātiskās aizpildes pakalpojumu, Android iestatījumos izvēlieties automātiskās aizpildes pakalpojumu sniedzēju.</translation>
 <translation id="6824872202865699664"><ph name="CLEAR_BROWSING_DATA_FOCUSED_FRIENDLY_MATCH_TEXT" />. Lai dzēstu pārlūkošanas vēsturi, sīkfailus, kešatmiņu un citus datus Jatter iestatījumos, nospiediet tabulēšanas taustiņu un pēc tam — ievadīšanas taustiņu.</translation>
 <translation id="68531651112179465">Restartējiet pārlūku Jatter</translation>
@@ -5179,6 +5188,7 @@ Papildu informācija:
 <translation id="6882668605843842568">Vai noņemt darbavietas adresi no Jatter automātiskās aizpildes?</translation>
 <translation id="6992398308387587571">Lietojumprogrammas darbības dēļ pārlūkā Jatter nevar izveidot drošu savienojumu ar šo vietni</translation>
 <translation id="6998855880760840399">Automātiski aizpildiet šīs kartes datus pirkumiem, kas tiek veikti pārlūkā Jatter, kad šī karte ir saglabāta izmantošanai pakalpojumā Google Pay.</translation>
+<translation id="7034527458290733867">Google meklēšana pārlūkā Jatter</translation>
 <translation id="7112073964714279959">Pārlūkā Jatter tiks piedāvāts saglabāt šo informāciju lietotnē <ph name="IDS_AUTOFILL_GOOGLE_WALLET_TITLE" />, kad nākamreiz to izmantosiet.</translation>
 <translation id="7175394360415482781">Spēlēt Jatter dinozaura spēli</translation>
 <translation id="7198045268433762141">Lai kopīgotu, pievienotos un sadarbotos ciļņu grupās, atveriet iestatījumus un ieslēdziet iestatījumu “Atļaut pierakstīšanos pārlūkā Jatter”.</translation>
@@ -5217,10 +5227,12 @@ Papildu informācija:
 <translation id="8087110338599612870">Lai pievienotos šai ciļņu grupai, atjauniniet pārlūku Jatter.</translation>
 <translation id="8088569000242512339"><ph name="MANAGE_COOKIES_FOCUSED_FRIENDLY_MATCH_TEXT" />: nospiediet tabulēšanas taustiņu un pēc tam — ievadīšanas taustiņu, lai Jatter iestatījumos pārvaldītu savas sīkfailu preferences.</translation>
 <translation id="8155145729905286199">Skatiet un pārvaldiet savas paroles Jatter iestatījumos.</translation>
+<translation id="8211104337069113738">Jābūt ieslēgtiem Jatter paziņojumiem. Varat tos ieslēgt šeit: <ph name="BEGIN_LINK" /><ph name="NOTIFICATION_SETTINGS" /><ph name="END_LINK" />.</translation>
 <translation id="8213907876468616787">Lai izmantotu atrašanās vietu, piešķiriet pārlūkam Jatter piekļuvi šeit: <ph name="LINK" />.</translation>
 <translation id="8230770143715446593">Automātiski aizpildīt verifikācijas kodus, ko vietnes izmanto, lai uzlabotu jūsu drošību. Jatter var iegūt šos kodus no jūsu Gmail konta. <ph name="BEGIN_LINK" />Uzzināt vairāk par šo funkciju<ph name="LINK_END" /></translation>
 <translation id="8248936382635214118">Uzziniet, kā pārlūkā Jatter tiek aizsargātas jūsu paroles.</translation>
 <translation id="8261618622447877550">Poga “Dzēst pārlūkošanas datus”. Aktivizējiet, lai Jatter iestatījumos dzēstu pārlūkošanas vēsturi, sīkfailus, kešatmiņu un citus datus.</translation>
+<translation id="8282168260293704691">Šī reklāma izmantoja pārāk daudz resursu jūsu ierīcē, tādēļ Jatter to noņēma.</translation>
 <translation id="8305658568275094602"><ph name="MANAGE_SECURITY_SETTINGS_FOCUSED_FRIENDLY_MATCH_TEXT" />. Lai Jatter iestatījumos pārvaldītu funkciju “Droša pārlūkošana” un citas funkcijas, nospiediet tabulēšanas taustiņu un pēc tam — taustiņu Enter.</translation>
 <translation id="8316078631880294236">Vietnē, kuru mēģinājāt apmeklēt, uzbrucēji var jūs maldināt, lai pamudinātu instalēt kaitīgu programmatūru, kas ietekmē pārlūkošanu, piemēram, maina sākumlapu vai rāda papildu reklāmas apmeklētajās vietnēs. Jatter stingri iesaka doties atpakaļ, lai izvairītos no kaitējuma. <ph name="BEGIN_LEARN_MORE_LINK" />Uzziniet vairāk par šo brīdinājumu.<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="8327354706564338429">Atsāciet meklēšanas ceļu, lai skatītu atbilstošās darbības savā Jatter vēsturē</translation>

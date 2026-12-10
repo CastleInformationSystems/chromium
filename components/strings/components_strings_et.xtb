@@ -5033,6 +5033,7 @@ Lisateave:
 <translation id="1787240725409396360">Saidil, mida proovisite külastada, võivad ründajad meelitada teid tarkvara installima või näiteks paroole, telefoni- või krediitkaardinumbreid avaldama. Jatter soovitab tungivalt turvalisse keskkonda naasta. <ph name="BEGIN_LEARN_MORE_LINK" />Lisateave selle hoiatuse kohta<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="1805789002543781606">Te ei saa saiti <ph name="SITE" /> praegu külastada, sest veebisait saatis tagasi arusaamatud mandaadid, mida Jatter ei saa töödelda. Võrguvead ja -rünnakud on tavaliselt ajutised, nii et leht tõenäoliselt hiljem töötab.</translation>
 <translation id="1823855096555775080">Soovitus eemaldati Jatter'ist</translation>
+<translation id="1866533250536539252">Jatter arvab, et te ei soovi sellelt saidilt märguandeid. Taotlused peidetakse, et need ei häiriks.</translation>
 <translation id="1874818670895015615">Jatter'i vaikebrauseriks määramise nupp. Vajutage sisestusklahvi, et määrata Jatter iOS-i seadetes süsteemi vaikebrauseriks</translation>
 <translation id="1886414097091760580">Hallake Jatter'i seadetes, millist teavet sünkroonite</translation>
 <translation id="2018939556859611432"><ph name="MANAGE_CHROME_SETTINGS_FOCUSED_FRIENDLY_MATCH_TEXT" />, oma Jatter'i seadete haldamiseks vajutage tabulaatorit ja seejärel sisestusklahvi.</translation>
@@ -5060,6 +5061,7 @@ Lisateave:
 <translation id="2751668956703768951">Jatter'i paroolid</translation>
 <translation id="2766604844623175426">Kui valite soovituse või eirate seda, kohandub Jatter nii, et näeksite ainult teile asjakohast teavet.</translation>
 <translation id="2804731744865700394">Hallake Jatter'i seadetes Google'i ohutut sirvimist ja muud</translation>
+<translation id="2812826033360548250">Teie organisatsioon nõuab, et logiksite Jatter'i sisse</translation>
 <translation id="2836693968443245496">Avage Jatter'i ohutuskontroll</translation>
 <translation id="2846141214040992903">Teie Google’i kontole salvestatava Jatter’i teabe haldamine</translation>
 <translation id="2933110260380924207">Nupp Mängi Jatter'i dinosaurusemängu, aktiveerige nupp Jatter'i dinosaurusemängu mängimiseks.</translation>
@@ -5094,14 +5096,18 @@ Lisateave:
 <translation id="3800797733779596510">{NUM_SOURCES,plural, =1{Jatter lõpetab selle teabe soovitamise. Teie algset allikat ei kustutata.}other{Jatter lõpetab selle teabe soovitamise. Teie algseid allikaid ei kustutata.}}</translation>
 <translation id="3863745586492209200">Teie administraator saab brauseri seadistust kaugühenduse kaudu muuta. Selle seadme tegevusi võidakse hallata ka väljaspool Jatter'i.</translation>
 <translation id="3874493190967429398">Jatter suudab nüüd tänu nutikamale vormide mõistmisele tuvastada ja täita rohkem vorme. Selleks võidakse lehtede sisu ja URL-e töödelda privaatses pilveruumis. Saate seda seadetes hallata.</translation>
+<translation id="3895455235153239468">Jatter annab teile teada, kui leht on valmis. &lt;a&gt;Tühista&lt;/a&gt;</translation>
 <translation id="3950016013980371602">Seda IBAN-it saanud Google Walletisse salvestada. See salvestati selles seadmes hoopis Jatter’i.</translation>
 <translation id="4024539229697363579">Jatter kinnitab nüüd teie isiku enne makseviiside sisestamist. Saate seda igal ajal jaotises <ph name="IDS_AUTOFILL_MANDATORY_REAUTH_CONFIRMATION_SETTINGS_LINK" /> värskendada.</translation>
 <translation id="4091544193092060590">Jatter üritab muuta makseviise.</translation>
 <translation id="4127019977473977051">Kui Jatter'i lisatakse laiendused, saadetakse nende laienduste asjakohased andmed kolmandatele osapooltele analüüsiks ja andmed võivad olla administraatorile nähtavad. Andmed hõlmavad laiendustega seotud teavet, nagu nimi, installimisaeg ja installimisallikas, ning lisaks nende laiendustega seotud tegevusi, nagu vahelehtede vahetamine, veebisaitidega ühenduse võtmine või küpsistele juurdepääs. Neid andmeid kogutakse Jatter'i veebipoe kaudu installitud laienduste ja ka poeväliste laienduste kohta.</translation>
+<translation id="4147811784638426737">Jatter logib, kuidas te funktsiooni kasutate, näiteks teie päringud ja teie käitumine, kui nõustute soovitustega või eirate neid.</translation>
+<translation id="4259126849919526600">Sisu ei saanud teie organisatsiooni eeskirjade tõttu hallatavast Jatter'i kontekstist väljapoole kleepida</translation>
 <translation id="4313968926721262748">Kas soovite koduse aadressi Jatter'ist eemaldada?</translation>
 <translation id="4356395190958907384">Jatter saadab Google'ile automaatselt avatud vahelehtede lehe sisu ja URL-id, mis võivad olla teie küsimuse jaoks asjakohased, et saada isikupärasemaid vastuseid. Jatter jagab vahelehti ainult aknast, milles töötate.</translation>
 <translation id="4492021768073793831">Lõikelaua kasutamiseks avage <ph name="LINK" /> ja andke Jatter’ile juurdepääs.</translation>
 <translation id="4549138705794736325">Kas eemaldada see teave Jatter’i automaattäitefunktsioonist?</translation>
+<translation id="4559013915803576329">Hindade jälgimine Jatter'iga</translation>
 <translation id="4578429788436338836">Jatter <ph name="BEGIN_EMPHASIS" />ei salvesta<ph name="END_EMPHASIS" />:
           <ph name="BEGIN_LIST" />
             <ph name="LIST_ITEM" />teie sirvimisajalugu
@@ -5164,14 +5170,17 @@ Lisateave:
 <translation id="643787637299651525">Nüüd saate Jatter'is makseviise salvestada, et need kassas automaatselt sisestada. <ph name="LINK_TEXT" /></translation>
 <translation id="6440758084878438649">Halda aadresse …</translation>
 <translation id="6441910732626042205">Tavaliselt loote selle saidiga turvaliselt ühenduse, kuid Jatter ei saanud seekord turvalist ühendust kasutada. Ründaja võib püüda teie võrguühendust pealt kuulata või seda muuta. <ph name="BEGIN_LEARN_MORE_LINK" />Lisateave selle hoiatuse kohta<ph name="END_LEARN_MORE_LINK" /></translation>
+<translation id="6446217619267325508">Vahelehed, mille oma Jatter'i ajaloost kustutate, kuvatakse ikkagi teie võrdlustabelites</translation>
 <translation id="6492090258793625748">Konto andmete haldamise nupp, aktiveerige see, et hallata, millist Jatter’i teavet oma Google’i kontole salvestate</translation>
 <translation id="650698668730177063">Jatter soovitab teil organisatsiooni <ph name="BEGIN_BOLD" /><ph name="ORG_NAME" /><ph name="END_BOLD" /> parooli lähtestada, kui kasutasite seda ka muudel saitidel.</translation>
 <translation id="6523806858827890543">Jatter'is mõne muu automaattäite teenuse kasutamiseks lülitage see Androidi seadetes ja siin sisse</translation>
 <translation id="6605482270777480353">Kui see on sisse lülitatud, jagab Jatter kõiki selle akna asjakohaseid vahelehti, et saaksite asjakohasemaid vastuseid.</translation>
+<translation id="6630699414546542260">Jatter'i ajaloos näete peamisi toiminguid, mille Gemini teie eest sirvides lõpule viis.</translation>
 <translation id="6634317921821766816">Jatter'is fondi suuruste ja kirjatüüpide kohandamine</translation>
 <translation id="666936606073966776">Jatter'is allalaaditud failide haldamine</translation>
 <translation id="6714564778172173902">Käitage Jatter'i seadetes ohutuskontroll</translation>
 <translation id="6735820346851984477">Jatter proovib kuvada delikaatset teavet.</translation>
+<translation id="6791623413490393291">Jatter arvab, et te ei soovi sellel saidil asukohta kasutada. Taotlused peidetakse, et need ei häiriks.</translation>
 <translation id="682064553899747044">Jatter'is muu automaattäite teenuse kasutamiseks valige see Androidi seadetes</translation>
 <translation id="6824872202865699664"><ph name="CLEAR_BROWSING_DATA_FOCUSED_FRIENDLY_MATCH_TEXT" />, vajutage Jatter'i seadetes sirvimisajaloo, küpsiste ja muu kustutamiseks ning vahemälu tühjendamiseks tabulaatorit ja seejärel sisestusklahvi</translation>
 <translation id="68531651112179465">Taaskäivitage Jatter</translation>
@@ -5181,6 +5190,7 @@ Lisateave:
 <translation id="6882668605843842568">Kas soovite töökoha aadressi Jatter'i automaattäitest eemaldada?</translation>
 <translation id="6992398308387587571">Rakendus ei luba Jatter'il selle saidiga ohutult ühendust luua</translation>
 <translation id="6998855880760840399">Täitke see kaart automaatselt Jatteris tehtud ostude puhul, kui see on salvestatud Google Payga kasutamiseks</translation>
+<translation id="7034527458290733867">Google'i otsing Jatter'is</translation>
 <translation id="7112073964714279959">Jatter pakub võimalust salvestada see rahakotti <ph name="IDS_AUTOFILL_GOOGLE_WALLET_TITLE" /> järgmisel korral, kui seda kasutate.</translation>
 <translation id="7175394360415482781">Jatter'i dinosaurusemängu mängimine</translation>
 <translation id="7198045268433762141">Vahelehegruppide jagamiseks, nendega liitumiseks ja nendes koos töötamiseks avage seaded ja lülitage sisse valik Luba Jatter'i sisselogimine</translation>
@@ -5219,10 +5229,12 @@ Lisateave:
 <translation id="8087110338599612870">Selle vahelehegrupiga liitumiseks värskendage Jatter'i</translation>
 <translation id="8088569000242512339"><ph name="MANAGE_COOKIES_FOCUSED_FRIENDLY_MATCH_TEXT" />, vajutage Jatter'i seadetes küpsiste eelistuste haldamiseks tabulaatorit ja seejärel sisestusklahvi</translation>
 <translation id="8155145729905286199">Vaadake ja hallake oma paroole Jatter'i seadetes</translation>
+<translation id="8211104337069113738">Jatter'i märguanded peavad olema sisse lülitatud. Saate need sisse lülitada menüüs <ph name="BEGIN_LINK" /><ph name="NOTIFICATION_SETTINGS" /><ph name="END_LINK" />.</translation>
 <translation id="8213907876468616787">Asukoha kasutamiseks andke Jatter'ile juurdepääs jaotises <ph name="LINK" />.</translation>
 <translation id="8230770143715446593">Kinnituskoodide automsuurendamiseksaatne täitmine saitidel, mis kasutavad neid teie turvalisuse . Jatter saab need koodid teie Gmailist. <ph name="BEGIN_LINK" />Lisateave selle funktsiooni kohta<ph name="LINK_END" /></translation>
 <translation id="8248936382635214118">Teave selle kohta, kuidas Jatter teie paroole kaitseb</translation>
 <translation id="8261618622447877550">Sirvimisandmete kustutamise nupp – aktiveerige oma sirvimisajaloo, küpsiste, vahemälu ja muu kustutamiseks Jatter'i seadetes</translation>
+<translation id="8282168260293704691">See reklaam kasutas teie seadmes liiga palju ressursse, seetõttu Jatter eemaldas selle.</translation>
 <translation id="8305658568275094602"><ph name="MANAGE_SECURITY_SETTINGS_FOCUSED_FRIENDLY_MATCH_TEXT" />, vajutage Jatter'i seadetes Google'i ohutu sirvimise ja muu haldamiseks tabulaatorit ja seejärel sisestusklahvi</translation>
 <translation id="8316078631880294236">Saidil, mida proovisite külastada, võivad ründajad meelitada teid installima kahjulikku tarkvara, mis mõjutab teie sirvimisviisi – näiteks muutes teie avalehte või näidates teile külastatavatel saitidel lisareklaame. Kahju vältimiseks soovitab Jatter tungivalt turvalisse keskkonda naasta. <ph name="BEGIN_LEARN_MORE_LINK" />Lisateave selle hoiatuse kohta<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="8327354706564338429">Jätkake oma teekonda, et näha Jatter'i ajaloos asjakohaseid tegevusi</translation>

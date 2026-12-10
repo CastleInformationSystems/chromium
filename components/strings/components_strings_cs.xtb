@@ -5024,6 +5024,7 @@ Další podrobnosti:
 <translation id="172206115023196365">Tlačítko Spravovat adresy, aktivací můžete přidávat a spravovat adresy v nastavení Chromu</translation>
 <translation id="1787240725409396360">Útočníci na webu, který jste se pokusili navštívit, by vás mohli přimět k instalaci softwaru nebo prozrazení věcí, jako jsou vaše hesla, telefon nebo čísla kreditních karet. Jatter důrazně doporučuje vrátit se do bezpečí. <ph name="BEGIN_LEARN_MORE_LINK" />Další informace o tomto upozornění<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="1805789002543781606">Web <ph name="SITE" /> teď nelze navštívit, protože tento web odeslal nesprávné identifikační údaje, které prohlížeč Jatter nedokáže zpracovat. Síťové chyby a útoky jsou obvykle dočasné, tato stránka pravděpodobně později bude fungovat.</translation>
+<translation id="1866533250536539252">Jatter si myslí, že z tohoto webu nechcete dostávat oznámení. Žádosti jsou proto kvůli omezení rušení skryty.</translation>
 <translation id="1874818670895015615">Tlačítko nastavení Chromu jako výchozího prohlížeče: Stisknutím klávesy Enter nastavíte Jatter jako výchozí prohlížeč v nastavení iOS</translation>
 <translation id="1886414097091760580">Spravujte v nastavení Chromu, jaké informace synchronizujete</translation>
 <translation id="2018939556859611432"><ph name="MANAGE_CHROME_SETTINGS_FOCUSED_FRIENDLY_MATCH_TEXT" />, stisknutím tabulátoru a poté klávesy Enter můžete spravovat nastavení Chromu</translation>
@@ -5050,6 +5051,7 @@ Další podrobnosti:
 <translation id="2751668956703768951">Hesla Jatter</translation>
 <translation id="2766604844623175426">Pokud některý návrh vyberete nebo ignorujete, Jatter se přizpůsobí, aby se vám zobrazovalo jen to, co je pro vás relevantní</translation>
 <translation id="2804731744865700394">Spravujte Bezpečné prohlížení a další funkce v nastavení Chromu</translation>
+<translation id="2812826033360548250">Vaše organizace vyžaduje přihlášení do Chromu</translation>
 <translation id="2836693968443245496">Přejít na bezpečnostní kontrolu Chromu</translation>
 <translation id="2846141214040992903">Spravovat, které informace z Chromu se ukládají do vašeho účtu Google</translation>
 <translation id="2933110260380924207">Tlačítko dinosauří hry, aktivací v Chromu spustíte dinosauří hru.</translation>
@@ -5082,12 +5084,16 @@ Další podrobnosti:
 <translation id="3800797733779596510">{NUM_SOURCES,plural, =1{Jatter tyto informace přestane navrhovat. Původní zdroj se nesmaže.}few{Jatter tyto informace přestane navrhovat. Původní zdroje se nesmažou.}many{Jatter tyto informace přestane navrhovat. Původní zdroje se nesmažou.}other{Jatter tyto informace přestane navrhovat. Původní zdroje se nesmažou.}}</translation>
 <translation id="3863745586492209200">Administrátor může nastavení prohlížeče vzdáleně změnit. Aktivita na tomto zařízení může být spravována také mimo Jatter.</translation>
 <translation id="3874493190967429398">Jatter teď díky chytřejšímu vyplňování formulářů dokáže rozpoznat a vyplnit ještě více formulářů. Aby to bylo možné, můžou se obsah stránek a adresy URL zpracovávat v soukromém prostoru v cloudu. Tuto funkci můžete spravovat v nastavení.</translation>
+<translation id="3895455235153239468">Až bude tato stránka připravená, Jatter vás bude informovat. &lt;a&gt;Zrušit&lt;/a&gt;</translation>
 <translation id="3950016013980371602">Tento kód IBAN se nepodařilo uložit do Peněženky Google. Uložil se do Chromu na tomto zařízení.</translation>
 <translation id="4024539229697363579">Jatter nyní bude před vyplněním platebních metod ověřovat vaši totožnost. Tuto volbu můžete v <ph name="IDS_AUTOFILL_MANDATORY_REAUTH_CONFIRMATION_SETTINGS_LINK" /> kdykoli aktualizovat.</translation>
 <translation id="4091544193092060590">Jatter se pokouší upravit platební metody.</translation>
 <translation id="4127019977473977051">Když jsou do Chromu přidána rozšíření, odesílají se o nich relevantní data třetím stranám k analýze a tato data může vidět také váš administrátor. Tato data zahrnují informace o rozšířeních, jako jsou název, čas instalace a zdroj instalace, a také s nimi spojené aktivity (jako je změna karet, kontaktování webů nebo přístup k souborům cookie). Tato data se shromažďují pro rozšíření nainstalovaná z Internetového obchodu Jatter i pro rozšíření nainstalovaná odjinud.</translation>
+<translation id="4147811784638426737">Jatter zaznamenává, jak tuto funkci používáte – například vaše žádosti a vaše chování, když přijmete nebo ignorujete návrhy</translation>
+<translation id="4259126849919526600">Obsah se kvůli zásadám vaší organizace nepodařilo vložit mimo spravovaný kontext Chromu</translation>
 <translation id="4356395190958907384">Jatter automaticky odešle obsah stránek a adresy URL otevřených karet, které mohou být relevantní pro vaši otázku, do Googlu, aby získal personalizovanější odpovědi. Jatter bude sdílet jen karty z okna, ve kterém pracujete.</translation>
 <translation id="4492021768073793831">Pokud chcete používat schránku, udělte Chromu přístup v <ph name="LINK" />.</translation>
+<translation id="4559013915803576329">Sledování cen v prohlížeči Jatter</translation>
 <translation id="4578429788436338836">Jatter <ph name="BEGIN_EMPHASIS" />nebude ukládat<ph name="END_EMPHASIS" />:
           <ph name="BEGIN_LIST" />
             <ph name="LIST_ITEM" />vaši historii prohlížení,
@@ -5148,13 +5154,16 @@ Další podrobnosti:
 <translation id="643787637299651525">Teď si můžete v Chromu ukládat platební metody pro automatické vyplňování při placení. <ph name="LINK_TEXT" /></translation>
 <translation id="6440758084878438649">Spravovat adresy...</translation>
 <translation id="6441910732626042205">K tomuto webu se obvykle připojujete zabezpečeně, ale tentokrát Jatter zabezpečené připojení použít nemohl. Je možné, že se nějaký útočník pokouší sledovat nebo upravovat vaše připojení k síti. <ph name="BEGIN_LEARN_MORE_LINK" />Další informace o tomto upozornění<ph name="END_LEARN_MORE_LINK" /></translation>
+<translation id="6446217619267325508">Karty, které smažete z historie Chromu, se budou i nadále zobrazovat ve vašich srovnávacích tabulkách</translation>
 <translation id="6492090258793625748">Tlačítko Spravovat data v účtu, aktivací můžete spravovat, jaké informace z Chromu se ukládají do vašeho účtu Google</translation>
 <translation id="650698668730177063">Pokud jste heslo organizace <ph name="BEGIN_BOLD" /><ph name="ORG_NAME" /><ph name="END_BOLD" /> použili na jiném webu, doporučujeme vám ho resetovat.</translation>
 <translation id="6605482270777480353">Když je tato možnost zapnutá, bude Jatter sdílet relevantní karty v tomto okně, aby odpovědi byly relevantnější.</translation>
+<translation id="6630699414546542260">V historii Chromu se můžete podívat na klíčové akce, které Gemini provedl při procházení za vás</translation>
 <translation id="6634317921821766816">Upravit v Chromu velikosti a typy písem</translation>
 <translation id="666936606073966776">Spravovat soubory, které jste v Chromu stáhli</translation>
 <translation id="6714564778172173902">Spusťte v nastavení Chromu bezpečnostní kontrolu</translation>
 <translation id="6735820346851984477">Jatter se pokouší zobrazit citlivé údaje</translation>
+<translation id="6791623413490393291">Jatter si myslí, že na tomto webu nechcete používat svou polohu. Žádosti jsou proto kvůli omezení rušení skryty.</translation>
 <translation id="6824872202865699664"><ph name="CLEAR_BROWSING_DATA_FOCUSED_FRIENDLY_MATCH_TEXT" />, stisknutím klávesy Tab a poté Enter vymažete historii prohlížení, soubory cookie, mezipaměť a další položky v nastavení Chromu</translation>
 <translation id="68531651112179465">Restartujte Jatter</translation>
 <translation id="6853210402425378588">Aby bylo možné navázat zabezpečené spojení, hodiny musejí být nastaveny správně. Důvodem je, že certifikáty, pomocí kterých se weby identifikují, platí pouze pro pevně daná období. Jelikož hodiny v zařízení nejsou nastaveny správně, prohlížeč Jatter tyto certifikáty nemůže ověřit.</translation>
@@ -5162,6 +5171,7 @@ Další podrobnosti:
 <translation id="6877473238516951935">Tato zásada se ignoruje, protože uživatel není přidružený. Aby se tato zásada uplatnila, musí prohlížeč Jatter a profil prostřednictvím administrátorské konzole spravovat stejná organizace.</translation>
 <translation id="6992398308387587571">Nějaká aplikace Chromu brání v bezpečném připojení k tomuto webu.</translation>
 <translation id="6998855880760840399">Při nákupech v Chromiu automaticky vyplňovat tuhle kartu, když je uložená k použití s Google Pay</translation>
+<translation id="7034527458290733867">Vyhledávání Google v Chromu</translation>
 <translation id="7112073964714279959">Při příštím použití vám Jatter nabídne uložení do služby <ph name="IDS_AUTOFILL_GOOGLE_WALLET_TITLE" />.</translation>
 <translation id="7175394360415482781">Hrát v Chromu dinosauří hru</translation>
 <translation id="7198045268433762141">Pokud chcete sdílet skupiny karet, připojovat se k nim a spolupracovat na nich, otevřete nastavení a zapněte možnost Povolit přihlášení do Chromu</translation>
@@ -5199,10 +5209,12 @@ Další podrobnosti:
 <translation id="8087110338599612870">Pokud se chcete připojit k této skupině karet, aktualizujte Jatter</translation>
 <translation id="8088569000242512339"><ph name="MANAGE_COOKIES_FOCUSED_FRIENDLY_MATCH_TEXT" />, stisknutím tabulátoru a poté klávesy Enter můžete spravovat nastavení souborů cookie v nastavení Chromu</translation>
 <translation id="8155145729905286199">Zobrazte a spravujte svá hesla v nastavení Chromu</translation>
+<translation id="8211104337069113738">V Chromu musí být zapnutá oznámení. Můžete je zapnout v <ph name="BEGIN_LINK" /><ph name="NOTIFICATION_SETTINGS" /><ph name="END_LINK" />.</translation>
 <translation id="8213907876468616787">Pokud chcete používat polohu, udělte Chromu přístup v <ph name="LINK" />.</translation>
 <translation id="8230770143715446593">Automaticky vyplňovat ověřovací kódy, které weby používají k lepšímu zabezpečení. Jatter může tyhle kódy načítat z Gmailu. <ph name="BEGIN_LINK" />Další informace o této funkci<ph name="LINK_END" /></translation>
 <translation id="8248936382635214118">Jak Jatter chrání hesla</translation>
 <translation id="8261618622447877550">Tlačítko Vymazat údaje o prohlížení, aktivací vymažete historii prohlížení, soubory cookie, mezipaměť a další data v nastavení Chromu</translation>
+<translation id="8282168260293704691">Tato reklama v zařízení používala příliš mnoho zdrojů, proto ji Jatter odstranil.</translation>
 <translation id="8305658568275094602"><ph name="MANAGE_SECURITY_SETTINGS_FOCUSED_FRIENDLY_MATCH_TEXT" />, stisknutím tabulátoru a poté klávesy Enter můžete spravovat Bezpečné prohlížení a další funkce v nastavení Chromu</translation>
 <translation id="8316078631880294236">Útočníci na webu, který jste se pokusili navštívit, by vás mohli přimět k instalaci škodlivého softwaru, který ovlivňuje prostředí při procházení – například mění domovskou stránku nebo na navštívených webech zobrazuje další reklamy. Jatter vám důrazně doporučuje vrátit se do bezpečí, abyste předešli újmě. <ph name="BEGIN_LEARN_MORE_LINK" />Další informace o tomto upozornění<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="8327354706564338429">Obnovením cesty zobrazíte příslušnou aktivitu v historii Chromu</translation>

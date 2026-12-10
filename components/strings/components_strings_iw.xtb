@@ -5037,6 +5037,7 @@ Del</translation>
 <translation id="1787240725409396360">‏תוקפים באתר שבו ניסית לבקר עשויים לגרום לך בדרכי מרמה להתקין תוכנות או לחשוף פרטים כמו הסיסמאות, מספרי הטלפון או מספרי כרטיסי האשראי שלך. אזהרה מ-Jatter: ממש לא מומלץ להמשיך. עדיף לעשות אחורה פנה. <ph name="BEGIN_LEARN_MORE_LINK" />מידע נוסף על האזהרה הזו<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="1805789002543781606">‏אי אפשר להיכנס כרגע אל <ph name="SITE" /> מפני שהאתר שלח פרטי כניסה מעורבלים ש-Jatter אינו יכול לעבד. שגיאות רשת והתקפות הן בדרך כלל זמניות, לכן סביר להניח שדף זה יפעל כהלכה בהמשך.</translation>
 <translation id="1823855096555775080">‏ההצעה הוסרה מ-Jatter</translation>
+<translation id="1866533250536539252">‏דפדפן Jatter הסיק שלא מתאים לך לקבל התראות מהאתר הזה. הבקשות הוסתרו כדי לצמצם את ההפרעות.</translation>
 <translation id="1874818670895015615">‏כפתור להגדרת Jatter כדפדפן ברירת המחדל, יש ללחוץ על Enter כדי להגדיר את Jatter כדפדפן ברירת המחדל של המערכת בהגדרות iOS</translation>
 <translation id="1886414097091760580">‏ניתן לקבוע איזה מידע יסונכרן בהגדרות Jatter</translation>
 <translation id="2018939556859611432">‏<ph name="MANAGE_CHROME_SETTINGS_FOCUSED_FRIENDLY_MATCH_TEXT" />, מקישים על Tab ואז על Enter כדי לנהל את הגדרות Jatter</translation>
@@ -5064,6 +5065,7 @@ Del</translation>
 <translation id="2751668956703768951">‏סיסמאות Jatter</translation>
 <translation id="2766604844623175426">‏אם בחרת בהצעה או התעלמת ממנה, Jatter יתאים את עצמו כדי לוודא שהתוכן שהוא מציג רלוונטי לך</translation>
 <translation id="2804731744865700394">‏ניתן לנהל את הגלישה הבטוחה ועוד בהגדרות Jatter</translation>
+<translation id="2812826033360548250">‏לפי דרישת הארגון שלך, עליך להיכנס לחשבון ב-Jatter</translation>
 <translation id="2836693968443245496">‏מעבר אל בדיקת האבטחה ב-Jatter</translation>
 <translation id="2846141214040992903">‏אפשר לקבוע אילו פריטים מ-Jatter יישמרו בחשבון Google</translation>
 <translation id="2933110260380924207">‏הכפתור להפעלת המשחק Jatter Dino, מפעילים אותו כדי לשחק במשחק Dino Run ב-Jatter</translation>
@@ -5098,14 +5100,18 @@ Del</translation>
 <translation id="3800797733779596510">{NUM_SOURCES,plural, =1{‏‫Jatter יפסיק להציע את המידע הזה. המקור לא יימחק.}one{‏‫Jatter יפסיק להציע את המידע הזה. המקורות לא יימחקו.}two{‏‫Jatter יפסיק להציע את המידע הזה. המקורות לא יימחקו.}other{‏‫Jatter יפסיק להציע את המידע הזה. המקורות לא יימחקו.}}</translation>
 <translation id="3863745586492209200">‏מנהל המערכת יכול לשנות את הגדרת הדפדפן שלך מרחוק. בנוסף, ניתן לנהל את הפעילות במכשיר הזה מחוץ ל-Jatter.</translation>
 <translation id="3874493190967429398">‏עכשיו Jatter יכול לזהות ולמלא יותר טפסים באמצעות מילוי אוטומטי חכם יותר. הוא פשוט משתמש בתוכן ובכתובות ה-URL של הדפים, שעוברים עיבוד במרחב פרטי בענן. אפשר לנהל את זה בהגדרות.</translation>
+<translation id="3895455235153239468">‏כשהדף יהיה מוכן, מערכת Jatter תודיע לך על כך. &lt;a&gt;ביטול&lt;/a&gt;</translation>
 <translation id="3950016013980371602">‏לא ניתן לשמור את הכרטיס הזה ב-Google Wallet. במקום זאת, הוא נשמר ב-Jatter במכשיר הזה.</translation>
 <translation id="4024539229697363579">‏Jatter יאמת עכשיו את הזהות שלך לפני מילוי אמצעי התשלום. תמיד אפשר לעדכן את האפשרות הזו ב<ph name="IDS_AUTOFILL_MANDATORY_REAUTH_CONFIRMATION_SETTINGS_LINK" />.</translation>
 <translation id="4091544193092060590">‏Jatter מנסה לערוך את אמצעי התשלום.</translation>
 <translation id="4127019977473977051">‏כשמוסיפים תוספים ל-Jatter, נתונים רלוונטיים לגבי התוספים האלה נשלחים לצדדים שלישיים לצורך ניתוח, ויכול להיות שיהיו גלויים לאדמין שלך. הנתונים כוללים מידע על התוספים כמו השם, מועד ההתקנה ומקור ההתקנה, וגם פעילות שקשורה לתוספים האלה (כמו שינוי של כרטיסיות, יצירת קשר עם אתרים או גישה לקובצי Cookie). הנתונים האלה נאספים לגבי תוספים שמותקנים מחנות האינטרנט של Jatter, וגם לגבי תוספים שמגיעים מחוץ לחנות.</translation>
+<translation id="4147811784638426737">‏‫Jatter מתעד את השימוש בתכונה, למשל את הבקשות שלך ואת ההתנהגות שלך לאחר קבלת הצעות או התעלמת מהן</translation>
+<translation id="4259126849919526600">‏בגלל מדיניות הארגון, אי אפשר להדביק את התוכן מחוץ להקשר המנוהל של Jatter</translation>
 <translation id="4313968926721262748">‏להסיר את כתובת המגורים מהמילוי האוטומטי של Jatter?</translation>
 <translation id="4356395190958907384">‏כדי לקבל תשובות בהתאמה אישית גבוהה יותר, Jatter ישלח באופן אוטומטי ל-Google את תוכן הדפים ואת כתובות ה-URL של הכרטיסיות הפתוחות שרלוונטיות לשאלה שלך. ‫Jatter ישתף רק כרטיסיות מהחלון הפעיל.</translation>
 <translation id="4492021768073793831">‏כדי להשתמש בלוח העריכה, צריך להיכנס אל <ph name="LINK" /> ולתת ל-Jatter גישה.</translation>
 <translation id="4549138705794736325">‏להסיר את הפרטים האלה מהמילוי האוטומטי של Jatter?</translation>
+<translation id="4559013915803576329">‏מעקב אחר מחירים באמצעות Jatter</translation>
 <translation id="4578429788436338836">‏<ph name="BEGIN_EMPHASIS" />לא יישמרו<ph name="END_EMPHASIS" /> ב-Jatter הנתונים הבאים:
           <ph name="BEGIN_LIST" />
             <ph name="LIST_ITEM" />היסטוריית הגלישה שלך
@@ -5168,14 +5174,17 @@ Del</translation>
 <translation id="643787637299651525">‏כדי למלא אמצעי תשלום אוטומטית בקופה, כדאי לשמור אותם ב-Jatter. <ph name="LINK_TEXT" /></translation>
 <translation id="6440758084878438649">ניהול כתובות...</translation>
 <translation id="6441910732626042205">‏לרוב החיבור לאתר הזה מאובטח, אבל הפעם ל-Jatter אין אפשרות להשתמש בחיבור מאובטח. יכול להיות שתוקף מנסה לצותת לחיבור לרשת או לשנות אותו. <ph name="BEGIN_LEARN_MORE_LINK" />מידע נוסף על האזהרה הזו<ph name="END_LEARN_MORE_LINK" /></translation>
+<translation id="6446217619267325508">‏כרטיסיות שמחקת מההיסטוריה ב-Jatter עדיין יופיעו בטבלאות ההשוואה.</translation>
 <translation id="6492090258793625748">‏הכפתור לניהול הנתונים בחשבון: בעזרתו אפשר לקבוע איזה מידע מ-Jatter יישמר בחשבון Google</translation>
 <translation id="650698668730177063">‏אם הזנת את הסיסמה של <ph name="BEGIN_BOLD" /><ph name="ORG_NAME" /><ph name="END_BOLD" /> באתרים אחרים, ההמלצה של Jatter היא לאפס אותה.</translation>
 <translation id="6523806858827890543">‏כדי להשתמש בשירות מילוי אוטומטי אחר ב-Jatter, צריך להפעיל אותו בהגדרות של Android וכאן</translation>
 <translation id="6605482270777480353">‏כשההגדרה מופעלת, Jatter ישתף את הכרטיסיות הרלוונטיות בחלון הזה כדי לתת לך תשובות יותר רלוונטיות.</translation>
+<translation id="6630699414546542260">‏בהיסטוריה ב-Jatter אפשר לראות את הפעולות העיקריות ש-Gemini השלים בזמן הגלישה בשבילך</translation>
 <translation id="6634317921821766816">‏התאמה אישית של הגופנים וגודל הטקסט ב-Jatter</translation>
 <translation id="666936606073966776">‏ניהול הקבצים שהורדת ב-Jatter</translation>
 <translation id="6714564778172173902">‏הרצה של בדיקת אבטחה בהגדרות Jatter</translation>
 <translation id="6735820346851984477">‏‫Jatter מנסה להציג מידע רגיש</translation>
+<translation id="6791623413490393291">‏דפדפן Jatter הסיק שלא מתאים לך להשתמש במיקום באתר הזה. הבקשות הוסתרו כדי לצמצם את ההפרעות.</translation>
 <translation id="682064553899747044">‏כדי להשתמש בשירות מילוי אוטומטי אחר ב-Jatter, צריך לבחור את ספק המילוי האוטומטי בהגדרות של Android</translation>
 <translation id="6824872202865699664">‏‫<ph name="CLEAR_BROWSING_DATA_FOCUSED_FRIENDLY_MATCH_TEXT" />, לוחצים על Tab ואז על Enter כדי למחוק את היסטוריית הגלישה, קובצי ה-Cookie, המטמון ועוד בהגדרות של Jatter</translation>
 <translation id="68531651112179465">‏אתחול ה-Jatter</translation>
@@ -5185,6 +5194,7 @@ Del</translation>
 <translation id="6882668605843842568">‏להסיר את הכתובת בעבודה מהמילוי האוטומטי של Jatter?</translation>
 <translation id="6992398308387587571">‏יישום כלשהו לא מאפשר ל-Jatter להתחבר באופן מאובטח לאתר זה</translation>
 <translation id="6998855880760840399">‏אפשר למלא באופן אוטומטי את פרטי הכרטיס הזה לביצוע רכישות ב-Jatter כששומרים אותו לשימוש ב-Google Pay</translation>
+<translation id="7034527458290733867">‏חיפוש Google ב-Jatter</translation>
 <translation id="7112073964714279959">‏בפעם הבאה שייעשה שימוש במידע, Jatter יציע לשמור אותו ב-<ph name="IDS_AUTOFILL_GOOGLE_WALLET_TITLE" />.</translation>
 <translation id="7175394360415482781">‏הפעלת המשחק Jatter Dino</translation>
 <translation id="7198045268433762141">‏כדי לשתף, להצטרף ולשתף פעולה בקבוצות של כרטיסיות, צריך לפתוח את ההגדרות ולהפעיל את האפשרות 'התרת כניסה אל Jatter'</translation>
@@ -5223,10 +5233,12 @@ Del</translation>
 <translation id="8087110338599612870">‏כדי להצטרף לקבוצת הכרטיסיות הזו, צריך לעדכן את Jatter</translation>
 <translation id="8088569000242512339">‏<ph name="MANAGE_COOKIES_FOCUSED_FRIENDLY_MATCH_TEXT" />, יש להקיש על Tab ואז על Enter כדי לנהל את ההעדפות לגבי קובצי Cookie בהגדרות Jatter</translation>
 <translation id="8155145729905286199">‏הצגה וניהול של הסיסמאות שלך בהגדרות Jatter</translation>
+<translation id="8211104337069113738">‏ההתראות של Jatter צריכות לפעול. אפשר להפעיל אותן ב<ph name="BEGIN_LINK" /><ph name="NOTIFICATION_SETTINGS" /><ph name="END_LINK" />.</translation>
 <translation id="8213907876468616787">‏כדי להשתמש בשירותי המיקום, צריך להיכנס אל <ph name="LINK" /> ולתת ל-Jatter גישה</translation>
 <translation id="8230770143715446593">‏מילוי אוטומטי של קודי אימות שאתרים משתמשים בהם כדי לשפר את האבטחה שלך. ‫Jatter יכול לקבל את קודי האימות האלה מ-Gmail. <ph name="BEGIN_LINK" />מידע נוסף על התכונה הזו<ph name="LINK_END" /></translation>
 <translation id="8248936382635214118">‏כך Jatter מגן על הסיסמאות שלך</translation>
 <translation id="8261618622447877550">‏כפתור למחיקת נתוני הגלישה, מופעל כדי למחוק את היסטוריית הגלישה, קובצי ה-Cookie, המטמון ועוד בהגדרות של Jatter</translation>
+<translation id="8282168260293704691">‏המודעה הזו צרכה משאבים רבים מדי מהמכשיר שלך, ולכן היא הוסרה על-ידי Jatter.</translation>
 <translation id="8305658568275094602">‏<ph name="MANAGE_SECURITY_SETTINGS_FOCUSED_FRIENDLY_MATCH_TEXT" />, לוחצים על Tab ואז על Enter כדי לנהל את הגלישה הבטוחה ועוד בהגדרות Jatter</translation>
 <translation id="8316078631880294236">תוקפים באתר שבו ניסית לבקר עשויים לגרום לך בדרכי מרמה להתקין תוכנות מזיקות שמשפיעות על אופן הגלישה שלך. לדוגמה, על ידי שינוי דף הבית או הצגת מודעות נוספות באתרים שמבקרים בהם. מומלץ מאוד לחזור לדף הבטוח. <ph name="BEGIN_LEARN_MORE_LINK" />מידע נוסף על האזהרה הזו<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="8327354706564338429">‏חזרה לתהליך כדי להציג את הפעילות הרלוונטית בהיסטוריה ב-Jatter</translation>

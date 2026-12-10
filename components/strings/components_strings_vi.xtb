@@ -5035,6 +5035,7 @@ Thông tin chi tiết bổ sung:
 <translation id="1787240725409396360">Những kẻ tấn công trên trang web bạn đã cố truy cập có thể lừa bạn cài đặt phần mềm hoặc tiết lộ các thông tin như mật khẩu, số điện thoại hoặc số thẻ tín dụng. Bạn nên quay lại trang an toàn. <ph name="BEGIN_LEARN_MORE_LINK" />Tìm hiểu thêm về cảnh báo này<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="1805789002543781606">Bạn không thể truy cập <ph name="SITE" /> ngay bây giờ vì trang web này đã gửi thông tin đăng nhập hỗn độn mà Jatter không thể xử lý. Lỗi mạng và các cuộc tấn công thường chỉ diễn ra tạm thời nên trang này có thể sẽ hoạt động sau.</translation>
 <translation id="1823855096555775080">Đã xoá đề xuất khỏi Jatter</translation>
+<translation id="1866533250536539252">Jatter cho rằng bạn không muốn nhận thông báo từ trang web này. Do đó, các yêu cầu sẽ bị ẩn để giảm thiểu tình trạng gián đoạn.</translation>
 <translation id="1874818670895015615">Đặt Jatter làm nút trình duyệt mặc định, nhấn Enter để đặt Jatter làm trình duyệt mặc định của hệ thống trong phần cài đặt iOS</translation>
 <translation id="1886414097091760580">Quản lý loại thông tin bạn đồng bộ hóa trong phần Cài đặt của Jatter</translation>
 <translation id="2018939556859611432"><ph name="MANAGE_CHROME_SETTINGS_FOCUSED_FRIENDLY_MATCH_TEXT" />, Nhấn phím Tab rồi nhấn phím Enter để quản lý chế độ cài đặt Jatter của bạn</translation>
@@ -5062,6 +5063,7 @@ Thông tin chi tiết bổ sung:
 <translation id="2751668956703768951">Mật khẩu Jatter</translation>
 <translation id="2766604844623175426">Nếu bạn chọn hoặc bỏ qua một đề xuất, Jatter sẽ điều chỉnh để đảm bảo bạn chỉ thấy những nội dung phù hợp với mình</translation>
 <translation id="2804731744865700394">Quản lý tính năng Duyệt web an toàn và nhiều tính năng khác trong phần Cài đặt của Jatter</translation>
+<translation id="2812826033360548250">Tổ chức của bạn yêu cầu bạn đăng nhập vào Jatter</translation>
 <translation id="2836693968443245496">Chuyển đến trang kiểm tra an toàn trên Jatter</translation>
 <translation id="2846141214040992903">Quản lý thông tin Jatter bạn lưu trong Tài khoản Google</translation>
 <translation id="2933110260380924207">Nút Chơi Trò chơi khủng long trên Jatter, hãy nhấn nút này để chơi trò chơi khủng long trên Jatter</translation>
@@ -5096,14 +5098,18 @@ Thông tin chi tiết bổ sung:
 <translation id="3800797733779596510">{NUM_SOURCES,plural, =1{Jatter sẽ ngừng đề xuất thông tin này. Nguồn ban đầu của bạn sẽ không bị xoá.}other{Jatter sẽ ngừng đề xuất thông tin này. Các nguồn ban đầu của bạn sẽ không bị xoá.}}</translation>
 <translation id="3863745586492209200">Quản trị viên có thể thay đổi quy trình thiết lập trình duyệt của bạn từ xa. Hoạt động trên thiết bị này cũng có thể được quản lý bên ngoài Jatter.</translation>
 <translation id="3874493190967429398">Giờ đây, Jatter có thể phát hiện và điền vào nhiều biểu mẫu hơn nhờ khả năng hiểu biểu mẫu thông minh hơn. Để làm việc này, nội dung trang và URL có thể được xử lý trong một không gian riêng tư trên đám mây. Bạn có thể quản lý việc này trong phần cài đặt.</translation>
+<translation id="3895455235153239468">Jatter sẽ cho bạn biết thời điểm trang này sẵn sàng. &lt;a&gt;Hủy&lt;/a&gt;</translation>
 <translation id="3950016013980371602">Không lưu được IBAN này vào Google Wallet. Thay vào đó, IBAN sẽ được lưu vào Jatter trên thiết bị này.</translation>
 <translation id="4024539229697363579">Từ giờ trở đi, Jatter sẽ xác minh danh tính của bạn trước khi điền phương thức thanh toán. Bạn có thể cập nhật lựa chọn này bất cứ lúc nào trong phần <ph name="IDS_AUTOFILL_MANDATORY_REAUTH_CONFIRMATION_SETTINGS_LINK" />.</translation>
 <translation id="4091544193092060590">Jatter đang cố gắng chỉnh sửa phương thức thanh toán.</translation>
 <translation id="4127019977473977051">Khi bạn thêm tiện ích vào Jatter, dữ liệu liên quan về những tiện ích này sẽ được gửi cho bên thứ ba để phân tích và quản trị viên của bạn có thể thấy dữ liệu này. Dữ liệu này bao gồm thông tin về các tiện ích như tên, thời gian cài đặt, nguồn cài đặt cũng như hoạt động liên quan đến các tiện ích này (chẳng hạn như thay đổi thẻ, liên hệ với trang web hoặc truy cập vào cookie). Dữ liệu này được thu thập cho các tiện ích được cài đặt từ Cửa hàng Jatter trực tuyến cũng như các tiện ích được cài đặt từ bên ngoài cửa hàng.</translation>
+<translation id="4147811784638426737">Jatter ghi lại cách bạn sử dụng tính năng này, chẳng hạn như các yêu cầu và hành vi của bạn khi chấp nhận hoặc bỏ qua các đề xuất</translation>
+<translation id="4259126849919526600">Do các chính sách của tổ chức bạn, bạn không thể dán nội dung bên ngoài ngữ cảnh Jatter được quản lý</translation>
 <translation id="4313968926721262748">Xoá địa chỉ nhà riêng khỏi dữ liệu tự động điền của Jatter?</translation>
 <translation id="4356395190958907384">Jatter sẽ tự động gửi nội dung trang và URL của các thẻ đang mở có thể liên quan đến câu hỏi của bạn cho Google. Nhờ đó, bạn sẽ nhận được câu trả lời phù hợp hơn. Jatter sẽ chỉ chia sẻ các thẻ trong cửa sổ mà bạn đang làm việc.</translation>
 <translation id="4492021768073793831">Để cho phép Jatter dùng bảng nhớ tạm, hãy cấp quyền sử dụng trong <ph name="LINK" />.</translation>
 <translation id="4549138705794736325">Xoá thông tin này khỏi dữ liệu tự động điền của Jatter?</translation>
+<translation id="4559013915803576329">Theo dõi giá bằng Jatter</translation>
 <translation id="4578429788436338836">Jatter <ph name="BEGIN_EMPHASIS" />sẽ không lưu<ph name="END_EMPHASIS" />:
         <ph name="BEGIN_LIST" />
           <ph name="LIST_ITEM" />Nhật ký duyệt web
@@ -5166,14 +5172,17 @@ Thông tin chi tiết bổ sung:
 <translation id="643787637299651525">Giờ đây, bạn có thể lưu phương thức thanh toán để tự động điền khi thanh toán trong Jatter. <ph name="LINK_TEXT" /></translation>
 <translation id="6440758084878438649">Quản lý địa chỉ...</translation>
 <translation id="6441910732626042205">Bạn thường kết nối an toàn với trang web này nhưng lần này Jatter không thể sử dụng kết nối bảo mật. Kẻ tấn công có thể đang tìm cách nghe trộm hoặc sửa đổi kết nối mạng của bạn. <ph name="BEGIN_LEARN_MORE_LINK" />Tìm hiểu thêm về cảnh báo này<ph name="END_LEARN_MORE_LINK" /></translation>
+<translation id="6446217619267325508">Các thẻ bạn xoá khỏi nhật ký duyệt web trên Jatter vẫn xuất hiện trong các bảng so sánh</translation>
 <translation id="6492090258793625748">Nút Quản lý dữ liệu trong tài khoản của bạn, hãy nhấn nút này để quản lý thông tin Jatter mà bạn lưu trong Tài khoản Google</translation>
 <translation id="650698668730177063">Jatter khuyên bạn nên đặt lại mật khẩu <ph name="BEGIN_BOLD" /><ph name="ORG_NAME" /><ph name="END_BOLD" /> của mình nếu đã sử dụng lại mật khẩu này trên các trang web khác.</translation>
 <translation id="6523806858827890543">Để sử dụng một dịch vụ tự động điền khác trong Jatter, hãy bật dịch vụ đó trong phần cài đặt Android và tại đây</translation>
 <translation id="6605482270777480353">Khi bạn bật tính năng này, Jatter sẽ chia sẻ các thẻ có liên quan trong cửa sổ này để giúp bạn nhận được câu trả lời phù hợp hơn.</translation>
+<translation id="6630699414546542260">Trong nhật ký duyệt web trên Jatter, bạn có thể xem những hành động quan trọng mà Gemini đã hoàn thành trong khi duyệt web giúp bạn</translation>
 <translation id="6634317921821766816">Tùy chỉnh cỡ chữ và kiểu chữ trong Jatter</translation>
 <translation id="666936606073966776">Quản lý các tệp bạn đã tải xuống trong Jatter</translation>
 <translation id="6714564778172173902">Chạy quy trình kiểm tra an toàn trong phần Cài đặt của Jatter</translation>
 <translation id="6735820346851984477">Jatter đang cố gắng hiển thị thông tin nhạy cảm</translation>
+<translation id="6791623413490393291">Jatter cho rằng bạn không muốn sử dụng thông tin vị trí của mình trên trang web này. Do đó, các yêu cầu sẽ bị ẩn để giảm thiểu tình trạng gián đoạn.</translation>
 <translation id="682064553899747044">Để sử dụng dịch vụ tự động điền khác trong Jatter, hãy chọn nhà cung cấp dịch vụ tự động điền trong phần cài đặt Android</translation>
 <translation id="6824872202865699664"><ph name="CLEAR_BROWSING_DATA_FOCUSED_FRIENDLY_MATCH_TEXT" />, hãy nhấn phím Tab rồi nhấn Enter để xoá nhật ký duyệt web, cookie, bộ nhớ đệm và các dữ liệu khác trong phần cài đặt của Jatter</translation>
 <translation id="68531651112179465">Khởi động lại Jatter</translation>
@@ -5183,6 +5192,7 @@ Thông tin chi tiết bổ sung:
 <translation id="6882668605843842568">Xoá địa chỉ nơi làm việc khỏi dữ liệu tự động điền của Jatter?</translation>
 <translation id="6992398308387587571">Một ứng dụng hiện không cho Jatter kết nối an toàn với trang web này</translation>
 <translation id="6998855880760840399">Tự động điền thông tin thẻ này cho các giao dịch mua trong Jatter khi thẻ được lưu để dùng với Google Pay</translation>
+<translation id="7034527458290733867">Google Tìm kiếm trong Jatter</translation>
 <translation id="7112073964714279959">Lần tới khi bạn dùng thông tin này, Jatter sẽ hỏi bạn có muốn lưu vào <ph name="IDS_AUTOFILL_GOOGLE_WALLET_TITLE" /> hay không</translation>
 <translation id="7175394360415482781">Chơi Trò chơi khủng long trên Jatter</translation>
 <translation id="7198045268433762141">Để chia sẻ, tham gia và cộng tác trong nhóm thẻ, vui lòng mở phần cài đặt rồi bật chế độ Cho phép đăng nhập vào Jatter</translation>
@@ -5221,10 +5231,12 @@ Thông tin chi tiết bổ sung:
 <translation id="8087110338599612870">Để tham gia nhóm thẻ này, hãy cập nhật Jatter</translation>
 <translation id="8088569000242512339"><ph name="MANAGE_COOKIES_FOCUSED_FRIENDLY_MATCH_TEXT" />, hãy nhấn Tab rồi nhấn Enter để quản lý các lựa chọn ưu tiên về cookie trong phần Cài đặt của Jatter</translation>
 <translation id="8155145729905286199">Xem và quản lý mật khẩu của bạn trong phần cài đặt của Jatter</translation>
+<translation id="8211104337069113738">Bạn phải bật thông báo của Jatter. Bạn có thể bật các thông báo này trong <ph name="BEGIN_LINK" /><ph name="NOTIFICATION_SETTINGS" /><ph name="END_LINK" />.</translation>
 <translation id="8213907876468616787">Để cho phép Jatter dùng thông tin vị trí, hãy cấp quyền sử dụng trong <ph name="LINK" />.</translation>
 <translation id="8230770143715446593">Tự động điền mã xác minh mà các trang web sử dụng để tăng cường bảo mật cho bạn. Jatter có thể lấy các mã này trong Gmail của bạn. <ph name="BEGIN_LINK" />Tìm hiểu thêm về tính năng này<ph name="LINK_END" /></translation>
 <translation id="8248936382635214118">Tìm hiểu về cách Jatter bảo vệ mật khẩu của bạn</translation>
 <translation id="8261618622447877550">Nút Xoá dữ liệu duyệt web, hãy nhấn nút này để xoá nhật ký duyệt web, cookie, bộ nhớ đệm và các dữ liệu khác trong phần cài đặt của Jatter</translation>
+<translation id="8282168260293704691">Jatter đã xóa quảng cáo này vì quảng cáo sử dụng quá nhiều tài nguyên của thiết bị.</translation>
 <translation id="8305658568275094602"><ph name="MANAGE_SECURITY_SETTINGS_FOCUSED_FRIENDLY_MATCH_TEXT" />, nhấn phím Tab rồi nhấn phím Enter để quản lý tính năng Duyệt web an toàn và nhiều tính năng khác trong phần Cài đặt của Jatter</translation>
 <translation id="8316078631880294236">Những kẻ tấn công trên trang web bạn đã cố truy cập có thể lừa bạn cài đặt phần mềm độc hại gây ảnh hưởng đến cách bạn duyệt web – chẳng hạn như bằng cách thay đổi trang chủ hoặc hiển thị thêm quảng cáo trên các trang web bạn truy cập. Bạn nên quay lại trang an toàn để tránh bị tổn hại. <ph name="BEGIN_LEARN_MORE_LINK" />Tìm hiểu thêm về cảnh báo này<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="8327354706564338429">Tiếp tục hành trình của bạn để xem hoạt động liên quan trong nhật ký duyệt web trên Jatter</translation>

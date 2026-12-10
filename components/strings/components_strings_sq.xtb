@@ -5031,6 +5031,7 @@ Detaje shtesë:
 <translation id="1787240725409396360">Sulmuesit në sajtin që u përpoqe të vizitoje mund të të mashtrojnë që të instalosh një softuer ose të zbulosh gjëra të tilla si fjalëkalimet, numrat e telefonit ose të kartave të kreditit. Jatter rekomandon shumë të kthehesh aty ku je i sigurt. <ph name="BEGIN_LEARN_MORE_LINK" />Mëso më shumë për këtë paralajmërim<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="1805789002543781606">Nuk mund ta vizitosh <ph name="SITE" /> tani sepse uebsajti dërgoi kredenciale të koduara që nuk mund të përpunohen nga Jatter. Gabimet dhe sulmet në rrjet zakonisht janë të përkohshme, kështu që kjo faqe ndoshta do të punojë më vonë.</translation>
 <translation id="1823855096555775080">Sugjerimi u hoq nga Jatter</translation>
+<translation id="1866533250536539252">Jatter mendon se ti nuk dëshiron njoftime nga ky sajt. Për këtë arsye, kërkesat janë fshehur për të reduktuar ndërprerjet.</translation>
 <translation id="1874818670895015615">Cakto Jatter si butonin e shfletuesit të parazgjedhur; shtyp "Enter" për të caktuar Jatter si shfletuesin e parazgjedhur të sistemit te cilësimet e iOS</translation>
 <translation id="1886414097091760580">Menaxho se çfarë informacionesh sinkronizon ti te cilësimet e Jatter</translation>
 <translation id="2018939556859611432"><ph name="MANAGE_CHROME_SETTINGS_FOCUSED_FRIENDLY_MATCH_TEXT" />. Shtyp "Tab" dhe më pas "Enter" për të menaxhuar cilësimet e Jatter</translation>
@@ -5058,6 +5059,7 @@ Detaje shtesë:
 <translation id="2751668956703768951">Fjalëkalimet e Jatter</translation>
 <translation id="2766604844623175426">Nëse zgjedh ose shpërfill një sugjerim, Jatter do të përshtatet për t'u siguruar që të shikosh vetëm ato që janë të përshtatshme për ty</translation>
 <translation id="2804731744865700394">Menaxho shfletimin e sigurt dhe më shumë te cilësimet e Jatter</translation>
+<translation id="2812826033360548250">Organizata jote kërkon që të identifikohesh në Jatter</translation>
 <translation id="2836693968443245496">Shko te kontrolli i sigurisë i Jatter</translation>
 <translation id="2846141214040992903">Menaxho se çfarë informacionesh të Jatter ruhen në "Llogarinë tënde të Google"</translation>
 <translation id="2933110260380924207">Butoni "Luaj lojën Jatter Dino". Aktivizoje për të luajtur lojën Dino Run në Jatter</translation>
@@ -5092,14 +5094,18 @@ Detaje shtesë:
 <translation id="3800797733779596510">{NUM_SOURCES,plural, =1{Jatter do të ndalojë së sugjeruari këto informacione. Burimi yt origjinal nuk do të fshihet.}other{Jatter do të ndalojë së sugjeruari këto informacione. Burimet e tua origjinale nuk do të fshihen.}}</translation>
 <translation id="3863745586492209200">Administratori yt mund të ndryshojë konfigurimin e shfletuesit në distancë. Aktiviteti në këtë pajisje mund të menaxhohet edhe jashtë Jatter.</translation>
 <translation id="3874493190967429398">Jatter tani mund të zbulojë dhe të plotësojë më shumë formularë me kuptimin më inteligjent të formularëve. Për ta bërë këtë, përmbajtjet e faqeve dhe URL-të mund të përpunohen në një hapësirë private në renë kompjuterike. Menaxhoje te cilësimet.</translation>
+<translation id="3895455235153239468">Jatter do të të njoftojë kur kjo faqe të jetë gati. &lt;a&gt;Anuloje&lt;/a&gt;</translation>
 <translation id="3950016013980371602">Ky numër IBAN nuk mund të ruhej te "Portofoli i Google". Në vend të kësaj, ai është ruajtur në Jatter në këtë pajisje.</translation>
 <translation id="4024539229697363579">Jatter tani do të verifikojë që je ti para se të plotësojë mënyrat e pagesës. Mund ta përditësosh këtë në çdo kohë te <ph name="IDS_AUTOFILL_MANDATORY_REAUTH_CONFIRMATION_SETTINGS_LINK" />.</translation>
 <translation id="4091544193092060590">Jatter po përpiqet të modifikojë mënyrat e pagesës.</translation>
 <translation id="4127019977473977051">Kur shtesat shtohen te Jatter, të dhënat përkatëse për këto shtesa dërgohen te palët e treta për analizë dhe mund të jenë të dukshme për administratorin tënd. Të dhënat përfshijnë informacione për shtesat si p.sh. emrin, kohën e instalimit, burimin e instalimit, si dhe aktivitetin e lidhur me këto shtesa (si p.sh. ndryshimin e skedave, kontaktin me uebsajtet ose qasjen te kukit). Këto të dhëna mblidhen për shtesat e instaluara nga "Dyqani i uebit i Jatter", si dhe nga shtesat jashtë dyqanit.</translation>
+<translation id="4147811784638426737">Jatter regjistron se si e përdor veçorinë, si p.sh. kërkesat e tua dhe sjelljen tënde kur pranon ose shpërfill sugjerimet</translation>
+<translation id="4259126849919526600">Përmbajtjet nuk mund të ngjiteshin jashtë kontekstit të menaxhuar të Jatter për shkak të politikave të organizatës sate</translation>
 <translation id="4313968926721262748">Të hiqet adresa e shtëpisë nga plotësimi automatik i Jatter?</translation>
 <translation id="4356395190958907384">Jatter do të dërgojë automatikisht përmbajtjen e faqes dhe URL-të e skedave të hapura që mund të jenë të përshtatshme për pyetjen tënde te Google për të marrë përgjigje më të personalizuara. Jatter do të ndajë vetëm skedat nga dritarja ku po punon.</translation>
 <translation id="4492021768073793831">Për të përdorur kujtesën e fragmenteve, jepi qasje Jatter te <ph name="LINK" />.</translation>
 <translation id="4549138705794736325">Të hiqen këto informacione nga plotësimi automatik i Jatter?</translation>
+<translation id="4559013915803576329">Monitoro çmimet me Jatter</translation>
 <translation id="4578429788436338836">Jatter <ph name="BEGIN_EMPHASIS" />nuk do të ruajë<ph name="END_EMPHASIS" />:
           <ph name="BEGIN_LIST" />
             <ph name="LIST_ITEM" />Historikun tënd të shfletimit
@@ -5162,14 +5168,17 @@ Detaje shtesë:
 <translation id="643787637299651525">Tani mund të ruash mënyrat e pagesës për t'i plotësuar automatikisht në përfundim të blerjes në Jatter. <ph name="LINK_TEXT" /></translation>
 <translation id="6440758084878438649">Menaxho adresat...</translation>
 <translation id="6441910732626042205">Zakonisht lidhesh me këtë sajt në mënyrë të sigurt, por Jatter nuk mund të përdorte një lidhje të sigurt në këtë moment. Një sulmues mund të jetë duke u përpjekur të përgjojë ose modifikojë lidhjen tënde të internetit. <ph name="BEGIN_LEARN_MORE_LINK" />Mëso më shumë për këtë paralajmërim<ph name="END_LEARN_MORE_LINK" /></translation>
+<translation id="6446217619267325508">Skedat që fshin nga historiku i Jatter do të shfaqen ende në tabelat e tua të krahasimit</translation>
 <translation id="6492090258793625748">Butoni "Menaxho të dhënat në llogarinë tënde". Aktivizoje për të menaxhuar se çfarë informacionesh të Jatter ruhen në "Llogarinë tënde të Google"</translation>
 <translation id="650698668730177063">Jatter rekomandon rivendosjen e fjalëkalimit tënd të <ph name="BEGIN_BOLD" /><ph name="ORG_NAME" /><ph name="END_BOLD" /> nëse e ke ripërdorur në sajte të tjera.</translation>
 <translation id="6523806858827890543">Për të përdorur një shërbim tjetër të plotësimit automatik në Jatter, aktivizoje atë te cilësimet e Android dhe këtu</translation>
 <translation id="6605482270777480353">Kur është aktiv, Jatter do të ndajë skedat përkatëse në këtë dritare për të të ndihmuar të marrësh përgjigje më të përshtatshme.</translation>
+<translation id="6630699414546542260">Në historikun e Jatter, mund të shikosh veprimet kryesore që ka përfunduar Gemini gjatë shfletimit për ty</translation>
 <translation id="6634317921821766816">Personalizo madhësitë e fonteve dhe llojin e karaktereve në Jatter</translation>
 <translation id="666936606073966776">Menaxho skedarët që ke shkarkuar në Jatter</translation>
 <translation id="6714564778172173902">Ekzekuto një kontroll sigurie te cilësimet e Jatter</translation>
 <translation id="6735820346851984477">Jatter po përpiqet të shfaqë informacione delikate</translation>
+<translation id="6791623413490393291">Jatter mendon se ti nuk dëshiron të përdorësh vendndodhjen tënde në këtë sajt. Për këtë arsye, kërkesat janë fshehur për të reduktuar ndërprerjet.</translation>
 <translation id="682064553899747044">Për të përdorur një shërbim tjetër të plotësimit automatik në Jatter, zgjidh ofruesin tënd të plotësimit automatik në cilësimet e Android</translation>
 <translation id="6824872202865699664"><ph name="CLEAR_BROWSING_DATA_FOCUSED_FRIENDLY_MATCH_TEXT" />, shtyp "Tab" dhe më pas "Enter" për të fshirë historikun e shfletimit, kukit, memorien specifike etj. te cilësimet e Jatter</translation>
 <translation id="68531651112179465">Rinis Jatter</translation>
@@ -5179,6 +5188,7 @@ Detaje shtesë:
 <translation id="6882668605843842568">Të hiqet adresa e punës nga plotësimi automatik i Jatter?</translation>
 <translation id="6992398308387587571">Një aplikacion e pengon Jatter që të lidhet në mënyrë të sigurt me këtë sajt</translation>
 <translation id="6998855880760840399">Plotëso automatikisht këtë kartë për blerjet e bëra në Jatter kur ajo ruhet për t'u përdorur me Google Pay</translation>
+<translation id="7034527458290733867">"Kërko në Google" në Jatter</translation>
 <translation id="7112073964714279959">Jatter do të ofrojë që ta ruajë atë te "<ph name="IDS_AUTOFILL_GOOGLE_WALLET_TITLE" />" herën tjetër kur ta përdorësh.</translation>
 <translation id="7175394360415482781">Luaj lojën Jatter Dino</translation>
 <translation id="7198045268433762141">Për të ndarë, për t'u bashkuar dhe për të bashkëpunuar në grupet e skedave, hap cilësimet dhe aktivizo "Lejo identifikimin në Jatter"</translation>
@@ -5217,10 +5227,12 @@ Detaje shtesë:
 <translation id="8087110338599612870">Për t'u bashkuar në këtë grup skedash, përditëso Jatter</translation>
 <translation id="8088569000242512339"><ph name="MANAGE_COOKIES_FOCUSED_FRIENDLY_MATCH_TEXT" />. Shtyp "Tab" dhe më pas "Enter" për të menaxhuar preferencat e tua për kukit te cilësimet e Jatter</translation>
 <translation id="8155145729905286199">Shiko dhe menaxho fjalëkalimet e tua te cilësimet e Jatter</translation>
+<translation id="8211104337069113738">Njoftimet e Jatter duhet të jenë aktive. Mund t'i aktivizosh te <ph name="BEGIN_LINK" /><ph name="NOTIFICATION_SETTINGS" /><ph name="END_LINK" />.</translation>
 <translation id="8213907876468616787">Për të përdorur vendndodhjen, jepi qasje Jatter te <ph name="LINK" />.</translation>
 <translation id="8230770143715446593">Plotëso automatikisht kodet e verifikimit që përdorin sajtet për të përmirësuar sigurinë tënde. Jatter mund t'i marrë këto kode nga Gmail. <ph name="BEGIN_LINK" />Mëso më shumë rreth kësaj veçorie<ph name="LINK_END" /></translation>
 <translation id="8248936382635214118">Mëso se si i mbron Jatter fjalëkalimet e tua</translation>
 <translation id="8261618622447877550">Butoni "Fshi të dhënat e shfletimit", aktivizoje për të fshirë historikun e shfletimit, kukit, memorien specifike etj. te cilësimet e Jatter</translation>
+<translation id="8282168260293704691">Kjo reklamë përdorte shumë burime për pajisjen tënde, prandaj Jatter e hoqi.</translation>
 <translation id="8305658568275094602"><ph name="MANAGE_SECURITY_SETTINGS_FOCUSED_FRIENDLY_MATCH_TEXT" />. Shtyp "Tab" dhe më pas "Enter" për të menaxhuar "Shfletimin e sigurt" dhe më shumë te cilësimet e Jatter</translation>
 <translation id="8316078631880294236">Sulmuesit në sajtin që u përpoqe të vizitoje mund të të mashtrojnë që të instalosh një softuer të dëmshëm që ndikon në mënyrën se si ti shfleton, p.sh. duke ndryshuar faqen kryesore ose duke të shfaqur reklama shtesë në sajtet që ti viziton. Jatter rekomandon shumë të kthehesh aty ku je i sigurt për të shmangur dëmtimet. <ph name="BEGIN_LEARN_MORE_LINK" />Mëso më shumë për këtë paralajmërim<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="8327354706564338429">Vazhdo udhëtimin për të parë aktivitetin përkatës në historikun tënd të Jatter</translation>

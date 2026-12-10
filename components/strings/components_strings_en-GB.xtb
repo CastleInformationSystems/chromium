@@ -5033,6 +5033,7 @@ Additional details:
 <translation id="1787240725409396360">Attackers on the site that you tried visiting might trick you into installing software or revealing things like your passwords, phone or credit card numbers. Jatter strongly recommends going back to safety. <ph name="BEGIN_LEARN_MORE_LINK" />Learn more about this warning<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="1805789002543781606">You cannot visit <ph name="SITE" /> right now because the website sent scrambled credentials that Jatter cannot process. Network errors and attacks are usually temporary, so this page will probably work later.</translation>
 <translation id="1823855096555775080">Suggestion removed from Jatter</translation>
+<translation id="1866533250536539252">Jatter thinks that you don't want notifications from this site. So, requests are hidden to reduce interruptions.</translation>
 <translation id="1874818670895015615">Set Jatter as default browser button, press Enter to set Jatter as the system's default browser in iOS settings</translation>
 <translation id="1886414097091760580">Manage what info you sync in Jatter settings</translation>
 <translation id="2018939556859611432"><ph name="MANAGE_CHROME_SETTINGS_FOCUSED_FRIENDLY_MATCH_TEXT" />: press Tab then Enter to manage your Jatter settings</translation>
@@ -5060,6 +5061,7 @@ Additional details:
 <translation id="2751668956703768951">Jatter Passwords</translation>
 <translation id="2766604844623175426">If you select or ignore a suggestion, Jatter will adapt to make sure that you only see what's relevant to you</translation>
 <translation id="2804731744865700394">Manage your Safe Browsing and more in Jatter settings</translation>
+<translation id="2812826033360548250">Your organisation requires you to sign in to Jatter</translation>
 <translation id="2836693968443245496">Go to Jatter safety check</translation>
 <translation id="2846141214040992903">Manage what Jatter info you save in your Google Account</translation>
 <translation id="2933110260380924207">Play Jatter Dino game button, activate to play the dino run game in Jatter</translation>
@@ -5094,14 +5096,18 @@ Additional details:
 <translation id="3800797733779596510">{NUM_SOURCES,plural, =1{Jatter will stop suggesting this info. Your original source won't be deleted.}other{Jatter will stop suggesting this info. Your original sources won't be deleted.}}</translation>
 <translation id="3863745586492209200">Your administrator can change your browser setup remotely. Activity on this device may also be managed outside of Jatter.</translation>
 <translation id="3874493190967429398">Jatter can now detect and fill more forms with Smarter form understanding. To do this, page content and URLs can be processed in a private space in the cloud. Manage in settings.</translation>
+<translation id="3895455235153239468">Jatter will let you know when this page is ready. &lt;a&gt;Cancel&lt;/a&gt;</translation>
 <translation id="3950016013980371602">This IBAN couldn't be saved in Google Wallet. It's been saved to Jatter on this device instead.</translation>
 <translation id="4024539229697363579">Jatter will now verify it's you before filling in payment methods. You can update this at any time in <ph name="IDS_AUTOFILL_MANDATORY_REAUTH_CONFIRMATION_SETTINGS_LINK" />.</translation>
 <translation id="4091544193092060590">Jatter is trying to edit payment methods.</translation>
 <translation id="4127019977473977051">When extensions are added to Jatter, relevant data about these extensions is sent to third parties for analysis and may be visible to your administrator. The data includes information about the extensions such as its name, install time, source of install as well as activity associated with these extensions (like changing tabs, contacting websites or accessing cookies). This data is collected for extensions installed from the Jatter Web Store as well as off-store extensions.</translation>
+<translation id="4147811784638426737">Jatter logs how you use the feature, such as your requests and your behaviour when you accept or ignore suggestions</translation>
+<translation id="4259126849919526600">Content couldn't be pasted outside of the managed Jatter context due to your organisation's policies</translation>
 <translation id="4313968926721262748">Remove home address from Jatter autofill?</translation>
 <translation id="4356395190958907384">Jatter will automatically send the page content and URLs of open tabs that may be relevant to your question to Google to get more personalised responses. Jatter will only share tabs from the window that you're working in.</translation>
 <translation id="4492021768073793831">To use your Clipboard, give Jatter access in <ph name="LINK" />.</translation>
 <translation id="4549138705794736325">Remove this info from Jatter autofill?</translation>
+<translation id="4559013915803576329">Track prices with Jatter</translation>
 <translation id="4578429788436338836">Jatter <ph name="BEGIN_EMPHASIS" />won’t save<ph name="END_EMPHASIS" />:
           <ph name="BEGIN_LIST" />
             <ph name="LIST_ITEM" />Your browsing history
@@ -5164,14 +5170,17 @@ Additional details:
 <translation id="643787637299651525">Now you can save payment methods to autofill at checkout in Jatter. <ph name="LINK_TEXT" /></translation>
 <translation id="6440758084878438649">Manage addresses...</translation>
 <translation id="6441910732626042205">You usually connect to this site securely, but Jatter couldn't use a secure connection this time. An attacker might be trying to eavesdrop or modify your network connection. <ph name="BEGIN_LEARN_MORE_LINK" />Learn more about this warning<ph name="END_LEARN_MORE_LINK" /></translation>
+<translation id="6446217619267325508">Tabs that you delete from your Jatter history will still show up in your comparison tables</translation>
 <translation id="6492090258793625748">Manage data in your account button, activate to manage what Jatter info you save in your Google Account</translation>
 <translation id="650698668730177063">Jatter recommends resetting your <ph name="BEGIN_BOLD" /><ph name="ORG_NAME" /><ph name="END_BOLD" /> password if you reused it on other sites.</translation>
 <translation id="6523806858827890543">To use another autofill service in Jatter, turn it on in Android settings and here</translation>
 <translation id="6605482270777480353">When on, Jatter will share relevant tabs in this window to help you get more relevant responses.</translation>
+<translation id="6630699414546542260">In Jatter history, you can see the key actions that Gemini completed while browsing for you</translation>
 <translation id="6634317921821766816">Customise font sizes and typefaces in Jatter</translation>
 <translation id="666936606073966776">Manage files that you have downloaded in Jatter</translation>
 <translation id="6714564778172173902">Run a safety check in Jatter settings</translation>
 <translation id="6735820346851984477">Jatter is trying to show sensitive info</translation>
+<translation id="6791623413490393291">Jatter thinks that you don't want to use your location on this site. So, requests are hidden to reduce interruptions.</translation>
 <translation id="682064553899747044">To use another autofill service in Jatter, choose your autofill provider in Android settings</translation>
 <translation id="6824872202865699664"><ph name="CLEAR_BROWSING_DATA_FOCUSED_FRIENDLY_MATCH_TEXT" />, press Tab, then Enter to delete your browsing history, cookies, cache and more in Jatter settings</translation>
 <translation id="68531651112179465">Restart Jatter</translation>
@@ -5181,6 +5190,7 @@ Additional details:
 <translation id="6882668605843842568">Remove work address from Jatter autofill?</translation>
 <translation id="6992398308387587571">An application is stopping Jatter from safely connecting to this site</translation>
 <translation id="6998855880760840399">Autofill this card for purchases made in Jatter when it's saved to use with Google Pay</translation>
+<translation id="7034527458290733867">Google Search in Jatter</translation>
 <translation id="7112073964714279959">Jatter will offer to save it to <ph name="IDS_AUTOFILL_GOOGLE_WALLET_TITLE" /> next time you use it</translation>
 <translation id="7175394360415482781">Play Jatter Dino Game</translation>
 <translation id="7198045268433762141">To share, join, and collaborate in tab groups, open settings and turn on Allow Jatter sign-in</translation>
@@ -5219,10 +5229,12 @@ Additional details:
 <translation id="8087110338599612870">To join this tab group, update Jatter</translation>
 <translation id="8088569000242512339"><ph name="MANAGE_COOKIES_FOCUSED_FRIENDLY_MATCH_TEXT" />, press Tab then Enter to manage your cookie preferences in Jatter settings</translation>
 <translation id="8155145729905286199">View and manage your passwords in Jatter settings</translation>
+<translation id="8211104337069113738">Jatter notifications must be on. You can turn them on in <ph name="BEGIN_LINK" /><ph name="NOTIFICATION_SETTINGS" /><ph name="END_LINK" />.</translation>
 <translation id="8213907876468616787">To use your location, give Jatter access in <ph name="LINK" />.</translation>
 <translation id="8230770143715446593">Autofill verification codes that sites use to improve your security. Jatter can get these codes from your Gmail. <ph name="BEGIN_LINK" />Learn more about this feature<ph name="LINK_END" /></translation>
 <translation id="8248936382635214118">Learn about how Jatter protects your passwords</translation>
 <translation id="8261618622447877550">Delete browsing data button, activate to delete your browsing history, cookies, cache and more in Jatter settings</translation>
+<translation id="8282168260293704691">This ad used too many resources for your device, so Jatter removed it.</translation>
 <translation id="8305658568275094602"><ph name="MANAGE_SECURITY_SETTINGS_FOCUSED_FRIENDLY_MATCH_TEXT" />; press tab and then Enter to manage your Safe Browsing and more in Jatter settings</translation>
 <translation id="8316078631880294236">Attackers on the site that you tried visiting might trick you into installing harmful software that affects the way you browse – for example, by changing your homepage or showing you extra ads on sites that you visit. Jatter strongly recommends going back to safety to avoid harm. <ph name="BEGIN_LEARN_MORE_LINK" />Learn more about this warning<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="8327354706564338429">Resume your journey to see relevant activity in your Jatter history</translation>

@@ -5032,6 +5032,7 @@ Farðu í <ph name="BEGIN_LINK" />greiðslustillingar<ph name="END_LINK" /> til 
 <translation id="1787240725409396360">Árásaraðilar á vefsvæðinu sem þú reyndir að opna gætu reynt að plata þig til að setja upp hugbúnað eða afhjúpa atriði á borð við aðgangsorðið þitt, símanúmer eða kreditkortanúmer. Jatter mælir eindregið með því að þú lokir vefsvæðinu. <ph name="BEGIN_LEARN_MORE_LINK" />Nánar um þessa viðvörun<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="1805789002543781606">Þú getur ekki heimsótt <ph name="SITE" /> í augnablikinu vegna þess að vefsvæðið sendi dulkóðuð skilríki sem Jatter getur ekki unnið úr. Netkerfisvillur og árásir ganga yfirleitt fljótt yfir svo síðan mun líklega virka aftur síðar.</translation>
 <translation id="1823855096555775080">Tillaga fjarlægð úr Jatter</translation>
+<translation id="1866533250536539252">Jatter heldur að þú viljir ekki tilkynningar frá þessu vefsvæði. Þess vegna eru beiðnir faldar til að draga úr truflunum.</translation>
 <translation id="1874818670895015615">Hnappur til að stilla Jatter sem sjálfgefinn vafra, ýttu á Enter til að stilla Jatter sem sjálfgefinn vafra kerfisins í stillingum iOS</translation>
 <translation id="1886414097091760580">Stjórna hvaða upplýsingar eru samstilltar í stillingum Jatter</translation>
 <translation id="2018939556859611432"><ph name="MANAGE_CHROME_SETTINGS_FOCUSED_FRIENDLY_MATCH_TEXT" />, ýttu á dálkalykilinn (Tab) og svo á Enter til að stjórna stillingum Jatter</translation>
@@ -5059,6 +5060,7 @@ Farðu í <ph name="BEGIN_LINK" />greiðslustillingar<ph name="END_LINK" /> til 
 <translation id="2751668956703768951">Aðgangsorð í Jatter</translation>
 <translation id="2766604844623175426">Ef þú velur eða hunsar tillögu mun Jatter aðlaga sig til að tryggja að þú sjáir aðeins það sem á við um þig</translation>
 <translation id="2804731744865700394">Stjórnaðu öruggri vefskoðun og fleiru í stillingum Jatter</translation>
+<translation id="2812826033360548250">Fyrirtækið þitt krefst þess að þú skráir þig inn í Jatter</translation>
 <translation id="2836693968443245496">Opna öryggisathugun Jatter</translation>
 <translation id="2846141214040992903">Stjórnaðu því hvaða Jatter-upplýsingar þú vistar á Google-reikningnum þínum</translation>
 <translation id="2933110260380924207">Hnappurinn „Spila Jatter Dino-leikinn“, virkjaðu til að spila Dino Run-leikinn í Jatter</translation>
@@ -5093,14 +5095,18 @@ Farðu í <ph name="BEGIN_LINK" />greiðslustillingar<ph name="END_LINK" /> til 
 <translation id="3800797733779596510">{NUM_SOURCES,plural, =1{Jatter mun hætta að birta tillögur um þessar upplýsingar. Upprunalegu heimildinni verður ekki eytt.}one{Jatter mun hætta að birta tillögur um þessar upplýsingar. Upprunalegu heimildunum verður ekki eytt.}other{Jatter mun hætta að birta tillögur um þessar upplýsingar. Upprunalegu heimildunum verður ekki eytt.}}</translation>
 <translation id="3863745586492209200">Kerfisstjórinn þinn getur breytt uppsetningu vafrans með fjartengingu. Virkni þinni í þessu tæki er einnig hægt að stjórna utan Jatter.</translation>
 <translation id="3874493190967429398">Jatter getur nú greint og fyllt út fleiri eyðublöð með betri skilningi á eyðublöðum. Til að gera þetta er hægt að vinna efni og vefslóðir síðna í lokuðu rými í skýinu. Þú getur haft umsjón með þessu í stillingunum.</translation>
+<translation id="3895455235153239468">Jatter lætur þig vita þegar þessi síða er tilbúin. &lt;a&gt;Hætta við&lt;/a&gt;</translation>
 <translation id="3950016013980371602">Ekki var hægt að vista þetta kort í Google-veski. Í staðinn var það vistað í Jatter í þessu tæki.</translation>
 <translation id="4024539229697363579">Jatter mun núna staðfesta hver þú ert áður en greiðslumátar eru fylltir inn. Þú getur uppfært þetta hvenær sem er í <ph name="IDS_AUTOFILL_MANDATORY_REAUTH_CONFIRMATION_SETTINGS_LINK" />.</translation>
 <translation id="4091544193092060590">Jatter er að reyna að breyta greiðslumátum.</translation>
 <translation id="4127019977473977051">Þegar viðbótum er bætt við Jatter eru viðeigandi gögn um þær sendar til þriðju aðila til greiningar og kunna að vera sýnilegar kerfisstjóranum þínum. Gögnin fela í sér upplýsingar um viðbæturnar, t.d. heiti, uppsetningartíma, uppruna uppsetningar og virkni sem tengist þeim (t.d. þegar flipum er breytt, samband haft við vefsvæði eða aðgangur fenginn að fótsporum). Gögnunum er safnað fyrir viðbætur sem sóttar eru í Vefverslun Jatter eða aðrar verslanir.</translation>
+<translation id="4147811784638426737">Jatter skráir hvernig þú notar eiginleikann, til dæmis beiðnirnar þínar og hegðun þína þegar þú samþykkir eða hunsar tillögur</translation>
+<translation id="4259126849919526600">Ekki var hægt að líma efni utan stýrðs Jatter-samhengis vegna reglna fyrirtækisins þíns</translation>
 <translation id="4313968926721262748">Fjarlægja heimilisfang úr sjálfvirkri útfyllingu Jatter?</translation>
 <translation id="4356395190958907384">Jatter mun sjálfkrafa senda efni síðna og vefslóðir opinna flipa sem kunna að vera viðeigandi fyrir spurninguna þína til Google til að fá sérsniðnari svör. Jatter mun aðeins deila flipum úr glugganum sem þú ert að vinna í.</translation>
 <translation id="4492021768073793831">Veittu Jatter aðgang að klippiborðinu hér <ph name="LINK" /> til að geta notað það.</translation>
 <translation id="4549138705794736325">Fjarlægja þessar upplýsingar úr sjálfvirkri útfyllingu í Jatter?</translation>
+<translation id="4559013915803576329">Vaktaðu verð með Jatter</translation>
 <translation id="4578429788436338836">Jatter <ph name="BEGIN_EMPHASIS" />vistar ekki<ph name="END_EMPHASIS" />:
           <ph name="BEGIN_LIST" />
             <ph name="LIST_ITEM" />Vafraferilinn þinn
@@ -5163,14 +5169,17 @@ Farðu í <ph name="BEGIN_LINK" />greiðslustillingar<ph name="END_LINK" /> til 
 <translation id="643787637299651525">Nú geturðu vistað greiðslumáta til að fylla sjálfkrafa út við greiðslu í Jatter. <ph name="LINK_TEXT" /></translation>
 <translation id="6440758084878438649">Stjórna heimilisföngum...</translation>
 <translation id="6441910732626042205">Yfirleitt tengistu þessu vefsvæði á öruggan hátt en Jatter gat ekki notað örugga tengingu í þetta sinn. Árásaraðili gæti verið að reyna að hlera eða breyta nettengingunni þinni. <ph name="BEGIN_LEARN_MORE_LINK" />Nánar um þessa viðvörun<ph name="END_LEARN_MORE_LINK" /></translation>
+<translation id="6446217619267325508">Flipar sem þú eyðir úr Jatter ferlinum koma samt fram í samanburðartöflum</translation>
 <translation id="6492090258793625748">Hnappurinn „Stjórna gögnum á reikningnum þínum“, virkjaðu til að stjórna því hvaða Jatter-upplýsingar þú vistar á Google-reikningnum þínum</translation>
 <translation id="650698668730177063">Jatter mælir með því að þú endurstillir aðgangsorðið fyrir <ph name="BEGIN_BOLD" /><ph name="ORG_NAME" /><ph name="END_BOLD" /> ef þú notaðir það einnig á öðrum síðum.</translation>
 <translation id="6523806858827890543">Til að nota aðra sjálfvirka útfyllingarþjónustu í Jatter skaltu kveikja á henni hér og í stillingum Android</translation>
 <translation id="6605482270777480353">Þegar kveikt er á þessu mun Jatter deila viðeigandi flipum í þessum glugga til að auðvelda þér að fá viðeigandi svör.</translation>
+<translation id="6630699414546542260">Í Jatter-ferli getur þú séð helstu aðgerðirnar sem Gemini lauk við á meðan það vafraði fyrir þig</translation>
 <translation id="6634317921821766816">Sérsníða leturstærðir og leturgerðir í Jatter</translation>
 <translation id="666936606073966776">Stjórna skrám sem þú hefur sótt í Jatter</translation>
 <translation id="6714564778172173902">Keyra öryggisathugun í stillingum Jatter</translation>
 <translation id="6735820346851984477">Jatter er að reyna að birta viðkvæmar upplýsingar</translation>
+<translation id="6791623413490393291">Jatter heldur að þú viljir ekki nota staðsetningu þína á þessu vefsvæði. Þess vegna eru beiðnir faldar til að draga úr truflunum.</translation>
 <translation id="682064553899747044">Til að nota aðra sjálfvirka útfyllingarþjónustu í Jatter skaltu velja hana í stillingum Android</translation>
 <translation id="6824872202865699664"><ph name="CLEAR_BROWSING_DATA_FOCUSED_FRIENDLY_MATCH_TEXT" />, ýttu á dálkalykilinn og síðan á Enter til að eyða vafraferli, fótsporum, skyndiminni og fleiru í stillingum Jatter</translation>
 <translation id="68531651112179465">Endurræsa Jatter</translation>
@@ -5180,6 +5189,7 @@ Farðu í <ph name="BEGIN_LINK" />greiðslustillingar<ph name="END_LINK" /> til 
 <translation id="6882668605843842568">Fjarlægja heimilisfang vinnu úr sjálfvirkri útfyllingu Jatter?</translation>
 <translation id="6992398308387587571">Forrit kemur í veg fyrir að Jatter geti tengst vefsvæðinu á öruggan máta</translation>
 <translation id="6998855880760840399">Fylla þessar kortaupplýsingar sjálfkrafa út þegar gengið er frá kaupum í Jatter og kortið er vistað í Google Pay</translation>
+<translation id="7034527458290733867">Google-leit í Jatter</translation>
 <translation id="7112073964714279959">Jatter mun bjóðast til að vista það í <ph name="IDS_AUTOFILL_GOOGLE_WALLET_TITLE" /> næst þegar þú notar það</translation>
 <translation id="7175394360415482781">Spila Jatter Dino leikinn</translation>
 <translation id="7198045268433762141">Til að deila, tengjast og vinna með öðrum í flipahópum skaltu opna stillingar og kveikja á „Leyfa innskráningu í Jatter“</translation>
@@ -5218,10 +5228,12 @@ Farðu í <ph name="BEGIN_LINK" />greiðslustillingar<ph name="END_LINK" /> til 
 <translation id="8087110338599612870">Uppfærðu Jatter til að taka þátt í þessum flipahópi</translation>
 <translation id="8088569000242512339"><ph name="MANAGE_COOKIES_FOCUSED_FRIENDLY_MATCH_TEXT" />, ýttu á dálkalykilinn (Tab) og svo „Enter“ til að stjórna fótsporastillingum í stillingum Jatter</translation>
 <translation id="8155145729905286199">Skoða og stjórna aðgangsorðunum þínum í stillingum Jatter</translation>
+<translation id="8211104337069113738">Kveikja þarf á Jatter-tilkynningum. Þú getur kveikt á þeim í <ph name="BEGIN_LINK" /><ph name="NOTIFICATION_SETTINGS" /><ph name="END_LINK" />.</translation>
 <translation id="8213907876468616787">Veittu Jatter aðgang að staðsetningunni þinni í <ph name="LINK" /> til að geta notað hana.</translation>
 <translation id="8230770143715446593">Fylla staðfestingarkóða sem vefsvæði nota til að auka öryggi þitt út sjálfvirkt. Jatter getur fengið þessa kóða úr Gmail. <ph name="BEGIN_LINK" />Nánar um þennan eiginleika<ph name="LINK_END" /></translation>
 <translation id="8248936382635214118">Kynntu þér hvernig Jatter verndar aðgangsorðin þín</translation>
 <translation id="8261618622447877550">Hnappur til að eyða vefskoðunargögnum. Ýttu á hnappinn til að eyða vafraferli, fótsporum, skyndiminni og fleiru í stillingum Jatter</translation>
+<translation id="8282168260293704691">Jatter fjarlægði þessa auglýsingu vegna þess að hún notaði of mikið af gögnum fyrir tækið þitt.</translation>
 <translation id="8305658568275094602"><ph name="MANAGE_SECURITY_SETTINGS_FOCUSED_FRIENDLY_MATCH_TEXT" />, ýttu á dálkalykilinn (Tab) og svo Enter til að stjórna öruggri vefskoðun og fleiru í stillingum Jatter</translation>
 <translation id="8316078631880294236">Tölvuþrjótar á vefsvæðinu sem reyndir að opna gætu reynt að plata þig til að setja upp skaðlegan hugbúnað sem hefur áhrif á vefskoðun þína, t.d. með því að breyta heimasíðunni þinni eða birta þér fleiri auglýsingar á vefsvæðunum sem þú skoðar. Jatter mælir eindregið með því að þú lokir vefsvæðinu til að forðast skaða. <ph name="BEGIN_LEARN_MORE_LINK" />Nánar um þessa viðvörun<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="8327354706564338429">Haltu ferðinni áfram til að sjá viðkomandi virkni í Jatter ferlinum</translation>

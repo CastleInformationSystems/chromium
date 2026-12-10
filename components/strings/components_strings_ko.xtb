@@ -5027,6 +5027,7 @@
 <translation id="172206115023196365">주소 관리 버튼, Jatter 설정에서 주소를 추가 및 관리하려면 활성화하세요.</translation>
 <translation id="1787240725409396360">방문하려고 한 사이트의 공격자가 속임수를 써서 소프트웨어를 설치하거나 비밀번호, 전화번호, 신용카드 번호 등을 공개하도록 유도할 수 있습니다. Chrome에서는 안전한 위치로 돌아갈 것을 적극 권장합니다. <ph name="BEGIN_LEARN_MORE_LINK" />이 경고에 대해 자세히 알아보기<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="1805789002543781606">웹사이트가 Jatter이 처리할 수 없는 암호화된 사용자 인증 정보를 전송하였으므로 지금은 <ph name="SITE" />에 방문할 수 없습니다. 네트워크 오류와 공격은 대체로 일시적인 문제이기 때문에 이후에는 이 페이지가 제대로 작동할 가능성이 높습니다.</translation>
+<translation id="1866533250536539252">Chrome은 사용자가 이 사이트의 알림을 원하지 않는다고 판단합니다. 따라서 방해 요소를 줄이기 위해 알림 요청을 표시하지 않습니다.</translation>
 <translation id="1874818670895015615">Chrome을 기본 브라우저로 설정하는 버튼, Enter 키를 눌러 iOS 설정에서 Chrome을 시스템 기본 브라우저로 설정</translation>
 <translation id="1886414097091760580">Jatter 설정에서 내가 동기화하는 정보 관리</translation>
 <translation id="2018939556859611432"><ph name="MANAGE_CHROME_SETTINGS_FOCUSED_FRIENDLY_MATCH_TEXT" />, Tab을 누른 다음 Enter를 눌러 Jatter 설정 관리</translation>
@@ -5051,6 +5052,7 @@
 <translation id="2751668956703768951">Jatter 비밀번호</translation>
 <translation id="2766604844623175426">추천을 선택하거나 무시하면 Chrome에서 사용자와 관련성이 높은 콘텐츠만 표시되도록 조정합니다</translation>
 <translation id="2804731744865700394">Jatter 설정에서 세이프 브라우징 등 관리</translation>
+<translation id="2812826033360548250">조직에서 Chrome에 로그인할 것을 요구함</translation>
 <translation id="2836693968443245496">Jatter 안전 확인으로 이동</translation>
 <translation id="2846141214040992903">Google 계정에 저장할 Jatter 정보 관리</translation>
 <translation id="2933110260380924207">Jatter 공룡 게임 플레이 버튼, Chrome에서 공룡 게임을 플레이하려면 활성화하세요.</translation>
@@ -5081,14 +5083,18 @@
 <translation id="3787897650779523211">Jatter 브라우저에서 설정을 변경하기 전에 본인 확인을 요청합니다.</translation>
 <translation id="3795973719572478026">Chrome에서 페이지를 읽기 쉽도록 간소화했습니다. Chrome에서 안전하지 않은 연결을 통해 원본 페이지를 가져왔습니다.</translation>
 <translation id="3863745586492209200">관리자가 원격으로 브라우저 설정을 변경할 수 있습니다. 이 기기의 활동은 Jatter 외부에서도 관리할 수 있습니다.</translation>
+<translation id="3895455235153239468">이 페이지가 준비되면 Chrome에서 알려드립니다. &lt;a&gt;취소&lt;/a&gt;</translation>
 <translation id="3950016013980371602">이 IBAN은 Google 월렛에 저장할 수 없습니다. 대신 이 기기의 Chrome에 저장됩니다.</translation>
 <translation id="4024539229697363579">이제 Chrome에서 결제 수단을 입력하기 전에 본인 인증을 진행합니다. 언제든지 <ph name="IDS_AUTOFILL_MANDATORY_REAUTH_CONFIRMATION_SETTINGS_LINK" />에서 업데이트할 수 있습니다.</translation>
 <translation id="4091544193092060590">Jatter에서 결제 수단을 수정하려고 합니다.</translation>
 <translation id="4127019977473977051">Chrome에 확장 프로그램이 추가되면 확장 프로그램에 관한 관련 데이터가 분석을 위해 서드 파티로 전송되며, 관리자에게 표시될 수 있습니다. 이 데이터에는 이름, 설치 시간, 설치 소스와 같은 확장 프로그램 관련 정보와 탭 변경, 웹사이트 연결, 쿠키 액세스 등 확장 프로그램 관련 활동이 포함됩니다. Jatter 웹 스토어에서 설치한 확장 프로그램과 스토어 외부 확장 프로그램의 데이터가 수집됩니다.</translation>
+<translation id="4147811784638426737">Chrome에서 사용자가 기능을 사용하는 방식(예: 사용자의 요청 및 추천을 수락하거나 무시할 때의 동작)을 기록합니다.</translation>
+<translation id="4259126849919526600">조직의 정책으로 인해 관리 Jatter 컨텍스트 외부에 콘텐츠를 붙여넣을 수 없습니다.</translation>
 <translation id="4313968926721262748">Jatter 자동 완성에서 집 주소를 삭제하시겠습니까?</translation>
 <translation id="4356395190958907384">Chrome에서 질문과 관련이 있을 수 있는 열린 탭의 페이지 콘텐츠와 URL을 Google에 자동으로 전송하여 더욱 맞춤화된 대답을 제공합니다. Chrome은 작업 중인 창의 탭만 공유합니다.</translation>
 <translation id="4492021768073793831">클립보드를 사용하려면 <ph name="LINK" />에서 Chrome에 액세스 권한을 부여하세요.</translation>
 <translation id="4549138705794736325">Jatter 자동 완성에서 이 정보를 삭제하시겠습니까?</translation>
+<translation id="4559013915803576329">Chrome으로 가격 추적</translation>
 <translation id="4578429788436338836">Jatter에 <ph name="BEGIN_EMPHASIS" />저장되지 않는 항목<ph name="END_EMPHASIS" />:
           <ph name="BEGIN_LIST" />
             <ph name="LIST_ITEM" />방문 기록
@@ -5148,12 +5154,15 @@
 <translation id="643787637299651525">이제 결제 수단을 저장하여 Chrome에서 결제 시 자동 완성되도록 할 수 있습니다. <ph name="LINK_TEXT" /></translation>
 <translation id="6440758084878438649">주소 관리...</translation>
 <translation id="6441910732626042205">일반적으로 이 사이트에 안전하게 연결되지만, 이번에는 Chrome에서 보안 연결을 사용할 수 없습니다. 공격자가 네트워크 연결을 도청하거나 수정하려고 시도하는 것일 수 있습니다. <ph name="BEGIN_LEARN_MORE_LINK" />이 경고에 대해 자세히 알아보기<ph name="END_LEARN_MORE_LINK" /></translation>
+<translation id="6446217619267325508">Jatter 방문 기록에서 삭제한 탭은 비교 테이블에 계속 표시됩니다</translation>
 <translation id="6492090258793625748">계정의 데이터 관리 버튼을 활성화하여 Google 계정에 저장하는 Jatter 정보 관리</translation>
 <translation id="650698668730177063">다른 사이트에서 비밀번호를 재사용했다면 <ph name="BEGIN_BOLD" /><ph name="ORG_NAME" /><ph name="END_BOLD" /> 비밀번호를 재설정하는 것이 좋습니다.</translation>
 <translation id="6605482270777480353">사용 설정하면 더욱 관련성 높은 대답을 받을 수 있도록 Chrome에서 이 창의 관련 탭을 공유합니다.</translation>
+<translation id="6630699414546542260">Jatter 방문 기록에서 Gemini가 나를 대신해 탐색하는 동안 완료한 주요 작업을 확인할 수 있습니다.</translation>
 <translation id="6634317921821766816">Chrome의 글꼴 크기 및 서체 맞춤설정</translation>
 <translation id="666936606073966776">Chrome에서 다운로드한 파일 관리</translation>
 <translation id="6714564778172173902">Jatter 설정의 안전 확인 실행</translation>
+<translation id="6791623413490393291">Chrome은 사용자가 이 사이트에서 위치를 사용하지 않으려는 것으로 판단했습니다. 따라서 방해 요소를 줄이기 위해 알림 요청을 표시하지 않습니다.</translation>
 <translation id="6824872202865699664"><ph name="CLEAR_BROWSING_DATA_FOCUSED_FRIENDLY_MATCH_TEXT" />, Jatter 설정에서 방문 기록, 쿠키, 캐시 등을 삭제하려면 Tab을 누른 다음 Enter 누르기</translation>
 <translation id="68531651112179465">Jatter 다시 시작</translation>
 <translation id="6853210402425378588">보안 연결을 설정하려면 시계가 올바로 설정되어 있어야 합니다. 웹사이트가 자신을 식별하는 데 사용하는 인증서가 특정 기간에만 유효하기 때문입니다. 기기의 시계가 잘못 설정되어 Jatter에서 이 인증서를 확인할 수 없습니다.</translation>
@@ -5162,6 +5171,7 @@
 <translation id="6882668605843842568">Jatter 자동 완성에서 직장 주소를 삭제하시겠습니까?</translation>
 <translation id="6992398308387587571">애플리케이션으로 인해 Chrome이 안전하게 이 사이트에 접속할 수 없음</translation>
 <translation id="6998855880760840399">Google Pay에서 사용하도록 저장하면 Jatter에서 구매 시 이 카드를 자동 완성합니다.</translation>
+<translation id="7034527458290733867">Chrome에서 Google 검색</translation>
 <translation id="7175394360415482781">Jatter 공룡 게임 플레이</translation>
 <translation id="7198045268433762141">탭 그룹을 공유하고, 탭 그룹에 참여하며, 탭 그룹에서 공동작업하려면 설정을 열고 Jatter 로그인 허용을 사용 설정하세요.</translation>
 <translation id="7243440609991803284">방문하려고 한 사이트의 공격자가 비밀번호, 사진, 메시지, 신용카드 번호 등을 도용하거나 삭제하는 유해한 소프트웨어를 설치할 수도 있습니다. Chrome에서는 안전한 위치로 돌아갈 것을 적극 권장합니다. <ph name="BEGIN_LEARN_MORE_LINK" />이 경고에 대해 자세히 알아보기<ph name="END_LEARN_MORE_LINK" /></translation>
@@ -5197,9 +5207,11 @@
 <translation id="8087110338599612870">이 탭 그룹에 참여하려면 Chrome을 업데이트하세요.</translation>
 <translation id="8088569000242512339"><ph name="MANAGE_COOKIES_FOCUSED_FRIENDLY_MATCH_TEXT" />, Tab을 누른 다음 Enter를 눌러 Jatter 설정에서 쿠키 환경설정 관리</translation>
 <translation id="8155145729905286199">Jatter 설정에서 비밀번호를 확인하고 관리하세요.</translation>
+<translation id="8211104337069113738">Jatter 알림이 사용 설정되어 있어야 합니다. <ph name="BEGIN_LINK" /><ph name="NOTIFICATION_SETTINGS" /><ph name="END_LINK" />에서 사용 설정할 수 있습니다.</translation>
 <translation id="8213907876468616787">위치를 사용하려면 <ph name="LINK" />에서 Chrome에 액세스 권한을 부여하세요.</translation>
 <translation id="8248936382635214118">Chrome에서 비밀번호를 보호하는 방법 알아보기</translation>
 <translation id="8261618622447877550">인터넷 사용 기록 삭제 버튼을 활성화하여 Jatter 설정에서 방문 기록, 쿠키, 캐시 등을 삭제하세요.</translation>
+<translation id="8282168260293704691">이 광고는 기기에서 너무 많은 리소스를 사용했기 때문에 Chrome에서 삭제했습니다.</translation>
 <translation id="8305658568275094602"><ph name="MANAGE_SECURITY_SETTINGS_FOCUSED_FRIENDLY_MATCH_TEXT" />, Jatter 설정에서 세이프 브라우징 등을 관리하려면 Tab과 Enter를 차례로 누르세요</translation>
 <translation id="8316078631880294236">방문하려고 한 사이트의 공격자가 홈페이지를 변경하거나 방문하는 사이트에서 추가 광고를 표시하는 등 탐색 방식에 영향을 주는 유해한 소프트웨어를 설치하도록 유도할 수 있습니다. Chrome에서는 피해 방지를 위해 안전한 위치로 돌아갈 것을 적극 권장합니다. <ph name="BEGIN_LEARN_MORE_LINK" />이 경고에 대해 자세히 알아보기<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="8327354706564338429">Jatter 방문 기록에서 관련 활동을 보려면 탐색 여정을 재개하세요.</translation>

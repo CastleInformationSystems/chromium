@@ -5033,6 +5033,7 @@ Dodatni detalji:
 <translation id="1787240725409396360">Napadači na sajtu koji ste probali da posetite mogu da vas prevare da instalirate softver ili otkrijete stvari poput lozinki, telefona ili brojeva kreditnih kartica. Jatter toplo preporučuje da se vratite na bezbedno mesto. <ph name="BEGIN_LEARN_MORE_LINK" />Saznajte više o ovom upozorenju<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="1805789002543781606">Trenutno ne možete da posetite <ph name="SITE" /> jer je veb-sajt poslao kodirane akreditive koje Jatter ne može da obradi. Greške na mreži i napadi su uglavnom privremeni, pa će stranica verovatno proraditi kasnije.</translation>
 <translation id="1823855096555775080">Predlog je uklonjen iz Jatter-a</translation>
+<translation id="1866533250536539252">Jatter smatra da ne želite obaveštenja sa ovog sajta. Zato su zahtevi skriveni da bi se smanjila ometanja.</translation>
 <translation id="1874818670895015615">Dugme Podesi Jatter kao podrazumevani pregledač, pritisnite Enter da biste podesili Jatter kao podrazumevani pregledač sistema u podešavanjima iOS-a</translation>
 <translation id="1886414097091760580">Upravljajte time koje informacije sinhronizujete u podešavanjima Jatter-a</translation>
 <translation id="2018939556859611432"><ph name="MANAGE_CHROME_SETTINGS_FOCUSED_FRIENDLY_MATCH_TEXT" />, pritisnite Tab, pa Enter da biste upravljali podešavanjima Jatter-a</translation>
@@ -5060,6 +5061,7 @@ Dodatni detalji:
 <translation id="2751668956703768951">Lozinke za Jatter</translation>
 <translation id="2766604844623175426">Ako izaberete ili zanemarite predlog, Jatter će se prilagoditi tako da vidite samo ono što je relevantno za vas</translation>
 <translation id="2804731744865700394">Upravljajte Bezbednim pregledanjem i drugim sadržajem u podešavanjima Jatter-a</translation>
+<translation id="2812826033360548250">Organizacija zahteva da se prijavite u Jatter</translation>
 <translation id="2836693968443245496">Idi na Jatter proveru bezbednosti</translation>
 <translation id="2846141214040992903">Upravljajte time koje Jatter informacije čuvate na Google nalogu</translation>
 <translation id="2933110260380924207">Dugme Igraj igru Jatter dinosaurus, aktivirajte ga da biste igrali igru Dinosaurus u Jatter-u</translation>
@@ -5094,14 +5096,18 @@ Dodatni detalji:
 <translation id="3800797733779596510">{NUM_SOURCES,plural, =1{Jatter će prestati da predlaže ove informacije. Originalni izvor se neće izbrisati.}one{Jatter će prestati da predlaže ove informacije. Originalni izvori se neće izbrisati.}few{Jatter će prestati da predlaže ove informacije. Originalni izvori se neće izbrisati.}other{Jatter će prestati da predlaže ove informacije. Originalni izvori se neće izbrisati.}}</translation>
 <translation id="3863745586492209200">Administrator može daljinski da promeni podešavanje pregledača. Aktivnostima na ovom uređaju može da se upravlja i van Jatter-a.</translation>
 <translation id="3874493190967429398">Jatter sada može da otkriva i popunjava više obrazaca zahvaljujući funkciji Bolje razumevanje obrazaca. Sadržaj stranice i URL-ovi u tu svrhu mogu da se obrađuju u privatnom prostoru u klaudu. Upravljajte ovom opcijom u podešavanjima.</translation>
+<translation id="3895455235153239468">Jatter će vas obavestiti kada ova stranica bude spremna. &lt;a&gt;Otkaži&lt;/a&gt;</translation>
 <translation id="3950016013980371602">Čuvanje ovog IBAN-a u Google novčaniku nije uspelo. Umesto toga, sačuvan je u Jatter-u na ovom uređaju.</translation>
 <translation id="4024539229697363579">Jatter će sada potvrditi da ste to vi pre nego što unese načine plaćanja. To možete da ažurirate u svakom trenutku u odeljku <ph name="IDS_AUTOFILL_MANDATORY_REAUTH_CONFIRMATION_SETTINGS_LINK" />.</translation>
 <translation id="4091544193092060590">Jatter pokušava da izmeni načine plaćanja.</translation>
 <translation id="4127019977473977051">Kada se dodaci dodaju u Jatter, relevantni podaci o tim dodacima se šalju trećim stranama na analizu i mogu da budu vidljivi administratoru. Podaci obuhvataju informacije o dodacima, poput naziva, vremena instaliranja, izvora instaliranja, kao i aktivnosti povezanih sa ovim dodacima (poput promene kartica, kontakta sa veb-sajtovima ili pristupanja kolačićima). Ovi podaci se prikupljaju za dodatke instalirane iz Jatter veb-prodavnice, kao i za dodatke van prodavnice.</translation>
+<translation id="4147811784638426737">Jatter evidentira kako koristite tu funkciju, na primer, vaše zahteve i ponašanje kada prihvatate ili ignorišete predloge</translation>
+<translation id="4259126849919526600">Zbog smernica organizacije nije uspelo nalepljivanje sadržaja van konteksta Jatter-a kojim se upravlja</translation>
 <translation id="4313968926721262748">Želite da uklonite kućnu adresu iz Jatter automatskog popunjavanja?</translation>
 <translation id="4356395190958907384">Da biste dobijali personalizovanije odgovore, Jatter automatski šalje sadržaj stranice i URL-ove otvorenih kartica koji mogu da budu relevantni za pitanje koje ste postavili Google-u. Jatter će deliti samo kartice iz prozora u kom radite.</translation>
 <translation id="4492021768073793831">Da biste koristili privremenu memoriju, odobrite Jatter-u pristup u: <ph name="LINK" />.</translation>
 <translation id="4549138705794736325">Želite da uklonite ove informacije iz Jatter automatskog popunjavanja?</translation>
+<translation id="4559013915803576329">Pratite cene pomoću Jatter-a</translation>
 <translation id="4578429788436338836">Jatter <ph name="BEGIN_EMPHASIS" />ne čuva<ph name="END_EMPHASIS" />:
           <ph name="BEGIN_LIST" />
             <ph name="LIST_ITEM" />istoriju pregledanja
@@ -5164,14 +5170,17 @@ Dodatni detalji:
 <translation id="643787637299651525">Sada možete da sačuvate načine plaćanja za automatsko popunjavanje pri plaćanju u Jatter-u. <ph name="LINK_TEXT" /></translation>
 <translation id="6440758084878438649">Upravljajte adresama...</translation>
 <translation id="6441910732626042205">Obično se bezbedno povezujete s ovim sajtom, ali Jatter ovog puta ne može da koristi bezbednu vezu. Napadač možda pokušava da špijunira ili izmeni mrežnu vezu. <ph name="BEGIN_LEARN_MORE_LINK" />Saznajte više o ovom upozorenju<ph name="END_LEARN_MORE_LINK" /></translation>
+<translation id="6446217619267325508">Kartice koje izbrišete iz istorije Jatter-a i dalje će se prikazivati u tabelama za poređenje</translation>
 <translation id="6492090258793625748">Dugme Upravljaj podacima na nalogu, aktivirajte ga da biste upravljali time koje Jatter informacije čuvate na Google nalogu</translation>
 <translation id="650698668730177063">Jatter vam preporučuje da resetujete lozinku za <ph name="BEGIN_BOLD" /><ph name="ORG_NAME" /><ph name="END_BOLD" /> ako ste je koristili na drugim sajtovima.</translation>
 <translation id="6523806858827890543">Da biste koristili drugu uslugu automatskog popunjavanja u Jatter-u, uključite je u Android podešavanjima i ovde</translation>
 <translation id="6605482270777480353">Kada je ovo podešavanje uključeno, Jatter deli relevantne kartice u ovom prozoru da bi vam pomogao da dobijete relevantnije odgovore.</translation>
+<translation id="6630699414546542260">U istoriji Jatter-a možete da vidite ključne radnje koje je Gemini obavio dok je pregledao za vas</translation>
 <translation id="6634317921821766816">Prilagodite veličine i izgled fontova u Jatter-u</translation>
 <translation id="666936606073966776">Upravljajte fajlovima koje ste preuzeli u Jatter-u</translation>
 <translation id="6714564778172173902">Pokrenite proveru bezbednosti u Jatter podešavanjima</translation>
 <translation id="6735820346851984477">Jatter pokušava da prikaže osetljive informacije</translation>
+<translation id="6791623413490393291">Jatter smatra da ne želite da koristite lokaciju na ovom sajtu. Zato su zahtevi skriveni da bi se smanjila ometanja.</translation>
 <translation id="682064553899747044">Da biste koristili drugu uslugu automatskog popunjavanja u Jatter-u, odaberite dobavljača automatskog popunjavanja u Android podešavanjima</translation>
 <translation id="6824872202865699664"><ph name="CLEAR_BROWSING_DATA_FOCUSED_FRIENDLY_MATCH_TEXT" />, pritisnite Tab, pa Enter da biste izbrisali istoriju pregledanja, kolačiće, keš i drugo u podešavanjima Jatter-a</translation>
 <translation id="68531651112179465">Ponovo pokrenite Jatter</translation>
@@ -5181,6 +5190,7 @@ Dodatni detalji:
 <translation id="6882668605843842568">Želite da uklonite adresu na poslu iz Jatter automatskog popunjavanja?</translation>
 <translation id="6992398308387587571">Aplikacija onemogućava Jatter-u da se bezbedno poveže sa ovim sajtom</translation>
 <translation id="6998855880760840399">Automatski popunjavajte ovu karticu za kupovine u Jatter-u kada je sačuvate da biste je koristili uz Google Pay</translation>
+<translation id="7034527458290733867">Google pretraga u Jatter-u</translation>
 <translation id="7112073964714279959">Jatter će vam ponuditi da sačuvate podatke u usluzi <ph name="IDS_AUTOFILL_GOOGLE_WALLET_TITLE" /> sledeći put kad ih budete koristili.</translation>
 <translation id="7175394360415482781">Igrajte igru Jatter dinosaurus</translation>
 <translation id="7198045268433762141">Da biste delili grupe kartica, pridruživali im se i sarađivali u njima, otvorite podešavanja i uključite Dozvoli prijavljivanje u Jatter</translation>
@@ -5219,10 +5229,12 @@ Dodatni detalji:
 <translation id="8087110338599612870">Da biste se pridružili ovoj grupi kartica, ažurirajte Jatter</translation>
 <translation id="8088569000242512339"><ph name="MANAGE_COOKIES_FOCUSED_FRIENDLY_MATCH_TEXT" />, pritisnite Tab, pa Enter da biste upravljali podešavanjima kolačića u podešavanjima Jatter-a</translation>
 <translation id="8155145729905286199">Pregledajte lozinke i upravljajte njima u podešavanjima Jatter-a</translation>
+<translation id="8211104337069113738">Jatter obaveštenja moraju da budu uključena. Možete da ih uključite u odeljku <ph name="BEGIN_LINK" /><ph name="NOTIFICATION_SETTINGS" /><ph name="END_LINK" />.</translation>
 <translation id="8213907876468616787">Da biste koristili mikrofon, odobrite Jatter-u pristup u: <ph name="LINK" />.</translation>
 <translation id="8230770143715446593">Automatski popunjavaj verifikacione kodove koje sajtovi koriste radi poboljšanja bezbednosti. Jatter može da dobija te kodove iz Gmail-a. <ph name="BEGIN_LINK" />Saznajte više o ovoj funkciji<ph name="LINK_END" /></translation>
 <translation id="8248936382635214118">Saznajte više o tome kako Jatter štiti lozinke</translation>
 <translation id="8261618622447877550">Dugme za brisanje podatka pregledanja, aktivirajte ga da biste izbrisali istoriju pregledanja, kolačiće, keš i drugo u podešavanjima Jatter-a</translation>
+<translation id="8282168260293704691">Ovaj oglas je koristio previše resursa za uređaj, pa ga je Jatter uklonio.</translation>
 <translation id="8305658568275094602"><ph name="MANAGE_SECURITY_SETTINGS_FOCUSED_FRIENDLY_MATCH_TEXT" />, pritisnite Tab, pa Enter da biste upravljali Bezbednim pregledanjem i drugim sadržajem u podešavanjima Jatter-a</translation>
 <translation id="8316078631880294236">Napadači na sajtu koji ste probali da posetite mogu da vas prevare da instalirate štetan softver koji utiče na način na koji pregledate – na primer, tako što će promeniti početnu stranicu ili vam prikazivati dodatne oglase na sajtovima koje posećujete. Jatter iskreno preporučuje da se vratite na bezbedno kako ne bi bilo štete. <ph name="BEGIN_LEARN_MORE_LINK" />Saznajte više o ovom upozorenju<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="8327354706564338429">Nastavite put da biste videli relevantne aktivnosti u istoriji Jatter-a</translation>

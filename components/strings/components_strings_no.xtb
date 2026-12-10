@@ -5032,6 +5032,7 @@ Mer informasjon:
 <translation id="1787240725409396360">Angripere på nettstedet du prøvde å besøke, kan lure deg til å installere programvare eller oppgi ting som passord, telefonnumre eller kredittkortnumre. Jatter anbefaler på det sterkeste at du går tilbake til trygg grunn. <ph name="BEGIN_LEARN_MORE_LINK" />Finn ut mer om denne advarselen<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="1805789002543781606">Du kan ikke gå til <ph name="SITE" /> akkurat nå, fordi nettstedet sendte kryptert legitimasjon som Jatter ikke kan behandle. Nettverksfeil og -angrep er vanligvis forbigående, så siden kommer sikkert til å virke senere.</translation>
 <translation id="1823855096555775080">Forslaget er fjernet fra Jatter</translation>
+<translation id="1866533250536539252">Jatter tror du ikke vil ha varsler fra dette nettstedet. Derfor skjules forespørsler for å redusere avbrudd.</translation>
 <translation id="1874818670895015615">Knappen «Angi Jatter som standardnettleser» – trykk på Enter for å angi Jatter som systemets standardnettleser i iOS-innstillingene</translation>
 <translation id="1886414097091760580">Administrer hvilken informasjon du synkroniserer, i Jatter-innstillingene</translation>
 <translation id="2018939556859611432"><ph name="MANAGE_CHROME_SETTINGS_FOCUSED_FRIENDLY_MATCH_TEXT" /> – trykk på Tab og deretter på Enter for å administrere Jatter-innstillingene dine</translation>
@@ -5059,6 +5060,7 @@ Mer informasjon:
 <translation id="2751668956703768951">Jatter-passord</translation>
 <translation id="2766604844623175426">Hvis du velger eller ignorerer et forslag, tilpasser Jatter seg for å sikre at du bare ser det som er relevant for deg</translation>
 <translation id="2804731744865700394">Administrer Safe Browsing med mer i Jatter-innstillingene</translation>
+<translation id="2812826033360548250">Organisasjonen din krever at du logger på Jatter</translation>
 <translation id="2836693968443245496">Gå til Jatter-sikkerhetssjekken</translation>
 <translation id="2846141214040992903">Administrer hvilken Jatter-informasjon du lagrer i Google-kontoen din</translation>
 <translation id="2933110260380924207">Knappen «Spill Jatter Dino-spillet» – aktiver for å spille Dino Run-spillet i Jatter</translation>
@@ -5093,14 +5095,18 @@ Mer informasjon:
 <translation id="3800797733779596510">{NUM_SOURCES,plural, =1{Jatter slutter å foreslå denne informasjonen. Den opprinnelige kilden blir ikke slettet.}other{Jatter slutter å foreslå denne informasjonen. De opprinnelige kildene blir ikke slettet.}}</translation>
 <translation id="3863745586492209200">Administratoren kan endre nettleseroppsettet eksternt. Aktiviteten på denne enheten kan også administreres utenfor Jatter.</translation>
 <translation id="3874493190967429398">Nå kan Jatter gjenkjenne og fylle ut flere skjemaer med smartere skjemaforståelse. For å gjøre dette kan sideinnhold og nettadresser behandles i et privat område i skyen. Administrer dette i innstillingene.</translation>
+<translation id="3895455235153239468">Jatter gir deg beskjed når denne siden er klar. &lt;a&gt;Avbryt&lt;/a&gt;</translation>
 <translation id="3950016013980371602">Dette kortet kunne ikke lagres i Google Wallet. Det ble lagret i Jatter på denne enheten i stedet.</translation>
 <translation id="4024539229697363579">Jatter kommer nå til å bekrefte at det er deg, før betalingsmåter fylles ut. Du kan oppdatere dette når som helst i <ph name="IDS_AUTOFILL_MANDATORY_REAUTH_CONFIRMATION_SETTINGS_LINK" />.</translation>
 <translation id="4091544193092060590">Jatter prøver å redigere betalingsmåter.</translation>
 <translation id="4127019977473977051">Når utvidelser legges til i Jatter, sendes relevante data om disse utvidelsene til tredjeparter for analyse og kan være synlige for administratoren din. Dataene inkluderer informasjon om utvidelsene, for eksempel navn, installeringstidspunkt og installeringskilde, samt aktivitet knyttet til disse utvidelsene (for eksempel bytte av faner, kontakt med nettsteder eller bruk av informasjonskapsler). Disse dataene samles inn både for utvidelser som er installert fra Jatter Nettmarked, og for utvidelser som er installert utenfor nettbutikken.</translation>
+<translation id="4147811784638426737">Jatter logger hvordan du bruker funksjonen, for eksempel forespørslene dine og atferden din når du godtar eller ignorerer forslag</translation>
+<translation id="4259126849919526600">Innholdet kunne ikke limes inn utenfor den administrerte Jatter-konteksten på grunn av retningslinjene for organisasjonen din</translation>
 <translation id="4313968926721262748">Vil du fjerne hjemmeadressen fra autofyll i Jatter?</translation>
 <translation id="4356395190958907384">Jatter sender automatisk sideinnholdet og nettadressene til åpne faner som kan være relevante for spørsmålet, til Google for å få mer personlig tilpassede svar. Jatter deler bare faner fra vinduet du jobber i.</translation>
 <translation id="4492021768073793831">For å bruke utklippstavlen, må du gi Jatter tilgang i <ph name="LINK" />.</translation>
 <translation id="4549138705794736325">Vil du fjerne denne informasjonen fra autofyll i Jatter?</translation>
+<translation id="4559013915803576329">Spor priser med Jatter</translation>
 <translation id="4578429788436338836">Jatter <ph name="BEGIN_EMPHASIS" />lagrer ikke<ph name="END_EMPHASIS" />
           <ph name="BEGIN_LIST" />
             <ph name="LIST_ITEM" />nettleserloggen din
@@ -5163,14 +5169,17 @@ Mer informasjon:
 <translation id="643787637299651525">Nå kan du lagre betalingsmåter for å autofylle dem når du betaler i Jatter. <ph name="LINK_TEXT" /></translation>
 <translation id="6440758084878438649">Adminstrer adresser…</translation>
 <translation id="6441910732626042205">Du pleier å ha en sikker tilkobling til dette nettstedet, men Jatter kunne ikke bruke en sikker tilkobling denne gangen. Det kan hende at angripere prøver å tyvlytte på eller modifisere nettverkstilkoblingen din. <ph name="BEGIN_LEARN_MORE_LINK" />Finn ut mer om denne advarselen<ph name="END_LEARN_MORE_LINK" /></translation>
+<translation id="6446217619267325508">Faner du sletter fra Jatter-loggen, vises fortsatt i sammenligningstabellene</translation>
 <translation id="6492090258793625748">Knappen Administrer data i kontoen din – aktiver for å administrere hvilken Jatter-informasjon du lagrer i Google-kontoen din</translation>
 <translation id="650698668730177063">Jatter anbefaler at du tilbakestiller passordet ditt for <ph name="BEGIN_BOLD" /><ph name="ORG_NAME" /><ph name="END_BOLD" /> hvis du også har brukt det på andre nettsteder.</translation>
 <translation id="6523806858827890543">For å bruke en annen autofylltjeneste i Jatter, slå den på i Android-innstillingene og her</translation>
 <translation id="6605482270777480353">Når dette er på, deler Jatter relevante faner i dette vinduet for å hjelpe deg med å få mer relevante svar.</translation>
+<translation id="6630699414546542260">I Jatter-loggen kan du se de viktigste handlingene Gemini har utført mens den surfet for deg</translation>
 <translation id="6634317921821766816">Tilpass skriftstørrelser og -typer i Jatter</translation>
 <translation id="666936606073966776">Administrer filer du har lastet ned i Jatter</translation>
 <translation id="6714564778172173902">Kjør en sikkerhetssjekk i Jatter-innstillingene</translation>
 <translation id="6735820346851984477">Jatter prøver å vise sensitiv info</translation>
+<translation id="6791623413490393291">Jatter tror at du ikke vil bruke posisjonen din på dette nettstedet. Derfor skjules forespørsler for å redusere avbrudd.</translation>
 <translation id="682064553899747044">For å bruke en annen autofylltjeneste i Jatter, velg en autofyllleverandør i Android-innstillingene</translation>
 <translation id="6824872202865699664"><ph name="CLEAR_BROWSING_DATA_FOCUSED_FRIENDLY_MATCH_TEXT" /> – trykk på Tab og deretter på Enter for å slette nettleserloggen, informasjonskapsler, bufferen med mer i Jatter-innstillingene</translation>
 <translation id="68531651112179465">Start Jatter på nytt</translation>
@@ -5180,6 +5189,7 @@ Mer informasjon:
 <translation id="6882668605843842568">Vil du fjerne jobbadressen fra autofyll i Jatter?</translation>
 <translation id="6992398308387587571">Et program hindrer Jatter i å koble trygt til dette nettstedet.</translation>
 <translation id="6998855880760840399">Autofyll dette kortet for kjøp i Jatter når det er lagret for bruk med Google Pay</translation>
+<translation id="7034527458290733867">Google Søk i Jatter</translation>
 <translation id="7112073964714279959">Jatter tilbyr å lagre den i <ph name="IDS_AUTOFILL_GOOGLE_WALLET_TITLE" /> neste gang du bruker det.</translation>
 <translation id="7175394360415482781">Spill Jatter Dino-spillet</translation>
 <translation id="7198045268433762141">For å dele, bli med i og samarbeide i fanegrupper, åpne innstillingene og slå på Tillat Jatter-pålogging</translation>
@@ -5218,10 +5228,12 @@ Mer informasjon:
 <translation id="8087110338599612870">Oppdater Jatter for å bli med i denne fanegruppen.</translation>
 <translation id="8088569000242512339"><ph name="MANAGE_COOKIES_FOCUSED_FRIENDLY_MATCH_TEXT" /> – trykk på Tab og deretter på Enter for å administrere preferansene dine for informasjonskapsler i Jatter-innstillingene</translation>
 <translation id="8155145729905286199">Se og administrer passordene dine i Jatter-innstillingene</translation>
+<translation id="8211104337069113738">Jatter-varsler må være på. Du kan slå dem på i <ph name="BEGIN_LINK" /><ph name="NOTIFICATION_SETTINGS" /><ph name="END_LINK" />.</translation>
 <translation id="8213907876468616787">For å la Jatter bruke posisjonen må du gi tilgang i <ph name="LINK" />.</translation>
 <translation id="8230770143715446593">Autofyll bekreftelseskoder som nettsteder bruker for å øke sikkerheten. Jatter kan hente disse kodene fra Gmail-kontoen din. <ph name="BEGIN_LINK" />Finn ut mer om denne funksjonen<ph name="LINK_END" /></translation>
 <translation id="8248936382635214118">Finn ut mer om hvordan Jatter beskytter passordene dine</translation>
 <translation id="8261618622447877550">Knappen «Slett nettlesingsdata» – aktiver for å slette nettleserloggen, informasjonskapsler, bufferen med mer i Jatter-innstillingene</translation>
+<translation id="8282168260293704691">Denne annonsen brukte for mange ressurser for enheten din, så Jatter har fjernet den.</translation>
 <translation id="8305658568275094602"><ph name="MANAGE_SECURITY_SETTINGS_FOCUSED_FRIENDLY_MATCH_TEXT" /> – trykk på Tab og deretter på Enter for å administrere Safe Browsing med mer i Jatter-innstillingene</translation>
 <translation id="8316078631880294236">Angripere på nettstedet du prøvde å besøke, kan lure deg til å installere skadelig programvare som påvirker måten du surfer på – for eksempel ved å endre startsiden eller vise deg ekstra annonser på nettstedene du besøker. Jatter anbefaler på det sterkeste at du går tilbake til trygg grunn for å unngå skade. <ph name="BEGIN_LEARN_MORE_LINK" />Finn ut mer om denne advarselen<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="8327354706564338429">Fortsett reisen for å se relevant aktivitet i Jatter-loggen</translation>

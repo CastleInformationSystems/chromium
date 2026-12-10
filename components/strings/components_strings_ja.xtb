@@ -5033,6 +5033,7 @@
 <translation id="1787240725409396360">アクセスしようとしたサイトでは、攻撃者がユーザーを騙してソフトウェアをインストールさせたり、パスワード、電話番号、クレジット カード番号などを開示させたりする可能性があります。安全なページに戻ることを強くおすすめします。<ph name="BEGIN_LEARN_MORE_LINK" />この警告の詳細<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="1805789002543781606"><ph name="SITE" /> から送信された暗号化済みの認証情報を Jatter で処理できないため、現在このウェブサイトにアクセスできません。通常、ネットワーク エラーやネットワークへの攻撃は一時的なものです。しばらくするとページにアクセスできるようになります。</translation>
 <translation id="1823855096555775080">Jatter から候補を削除しました</translation>
+<translation id="1866533250536539252">このサイトからの通知をご希望でないと判断されました。ブラウジングの妨げにならないようリクエストは非表示になっています。</translation>
 <translation id="1874818670895015615">Jatter を既定のブラウザに設定するボタンです。Enter キーを押すと iOS 設定で Jatter をシステムの既定のブラウザに設定できます</translation>
 <translation id="1886414097091760580">Jatter の設定で同期する情報を管理します</translation>
 <translation id="2018939556859611432"><ph name="MANAGE_CHROME_SETTINGS_FOCUSED_FRIENDLY_MATCH_TEXT" /> です。Tab、Enter キーの順に押すと、Jatter の設定を管理します</translation>
@@ -5060,6 +5061,7 @@
 <translation id="2751668956703768951">Jatter パスワード</translation>
 <translation id="2766604844623175426">提案を選択または無視すると、Jatter でユーザーと関連性の高い情報のみが表示されるように調整します</translation>
 <translation id="2804731744865700394">Jatter の設定でセーフ ブラウジングなどを管理します</translation>
+<translation id="2812826033360548250">組織が Jatter にログインするよう求めています</translation>
 <translation id="2836693968443245496">Jatter の安全チェックに移動</translation>
 <translation id="2846141214040992903">Google アカウントに保存する Jatter の情報を管理します</translation>
 <translation id="2933110260380924207">[Jatter Dino ゲームをプレイ] ボタンです。実行すると、Jatter で Dino Run ゲームをプレイできます</translation>
@@ -5094,14 +5096,18 @@
 <translation id="3800797733779596510">{NUM_SOURCES,plural, =1{Jatter でこの情報が候補として表示されなくなります。元のソースは削除されません。}other{Jatter でこの情報が候補として表示されなくなります。元のソースは削除されません。}}</translation>
 <translation id="3863745586492209200">管理者はブラウザの設定をリモートで変更できます。このデバイスでのアクティビティは、Jatter 以外でも管理されている可能性があります。</translation>
 <translation id="3874493190967429398">Jatter でより高度なフォーム認識が可能になり、より多くのフォームを検出して入力できるようになりました。この機能では、ページのコンテンツと URL がクラウドのプライベート スペースで処理される場合があります。この機能は設定で管理できます。</translation>
+<translation id="3895455235153239468">このページの準備が整いましたらお知らせします。&lt;a&gt;キャンセル&lt;/a&gt;</translation>
 <translation id="3950016013980371602">この IBAN を Google ウォレットに保存できませんでした。代わりにこのデバイスの Jatter に保存されました。</translation>
 <translation id="4024539229697363579">Jatter では、お支払い方法を入力する前に本人確認が行われるようになります。この機能は、<ph name="IDS_AUTOFILL_MANDATORY_REAUTH_CONFIRMATION_SETTINGS_LINK" />でいつでも変更できます。</translation>
 <translation id="4091544193092060590">Jatter がお支払い方法を編集しようとしています。</translation>
 <translation id="4127019977473977051">拡張機能が Jatter に追加されると、これらの拡張機能に関するデータが分析のため第三者に送信され、管理者に公開される可能性があります。こうしたデータには、名前、インストール時間、インストール元などの拡張機能に関する情報と、拡張機能に関連するアクティビティ（タブの変更、ウェブサイトへの接続、Cookie へのアクセスなど）が含まれます。このデータは、Jatter ウェブストアからインストールされた拡張機能と、ストア以外からインストールされた拡張機能の両方について収集されます。</translation>
+<translation id="4147811784638426737">Jatter は、リクエストの内容や、候補を採用または無視したときの動作など、この機能の利用状況を記録します</translation>
+<translation id="4259126849919526600">組織のポリシーにより、管理対象の Jatter コンテキスト外にコンテンツを貼り付けられませんでした</translation>
 <translation id="4313968926721262748">Jatter の自動入力から自宅の住所を削除しますか？</translation>
 <translation id="4356395190958907384">よりパーソナライズされた回答を得るため、質問に関連する可能性のある開いているタブのページ コンテンツと URL が Google に自動的に送信されます。Jatter で共有されるのは、作業中のウィンドウのタブのみです。</translation>
 <translation id="4492021768073793831">クリップボードを使用するには、<ph name="LINK" /> で Jatter にアクセスを許可してください。</translation>
 <translation id="4549138705794736325">Jatter の自動入力からこの情報を削除しますか？</translation>
+<translation id="4559013915803576329">Jatter で価格をトラッキング</translation>
 <translation id="4578429788436338836">Jatter に以下の情報は<ph name="BEGIN_EMPHASIS" />保存されません<ph name="END_EMPHASIS" />。
           <ph name="BEGIN_LIST" />
             <ph name="LIST_ITEM" />閲覧履歴
@@ -5163,14 +5169,17 @@
 <translation id="643787637299651525">Jatter での購入手続き時にお支払い方法を保存して自動入力できるようになりました。<ph name="LINK_TEXT" /></translation>
 <translation id="6440758084878438649">住所を管理...</translation>
 <translation id="6441910732626042205">通常はこのサイトに安全に接続できますが、今回は安全な接続を使用できませんでした。攻撃者がネットワーク接続を傍受するか変更しようとしている可能性があります。<ph name="BEGIN_LEARN_MORE_LINK" />この警告の詳細<ph name="END_LEARN_MORE_LINK" /></translation>
+<translation id="6446217619267325508">Jatter 履歴から削除したタブも比較表には引き続き表示されます</translation>
 <translation id="6492090258793625748">[アカウントのデータを管理] ボタンです。実行すると、Google アカウントに保存する Jatter の情報を管理できます</translation>
 <translation id="650698668730177063"><ph name="BEGIN_BOLD" /><ph name="ORG_NAME" /><ph name="END_BOLD" /> パスワードを他のサイトで再使用した場合、Jatter ではパスワードの再設定を促すメッセージが表示されます。</translation>
 <translation id="6523806858827890543">Jatter で別の自動入力サービスを使用するには、Android 設定とここでオンにします</translation>
 <translation id="6605482270777480353">オンにすると、より関連性の高い回答が得られるよう、このウィンドウの関連タブを共有します。</translation>
+<translation id="6630699414546542260">Jatter の履歴で、Gemini がブラウジング中に行った主な操作を確認できます</translation>
 <translation id="6634317921821766816">Jatter のフォントサイズと書体をカスタマイズします</translation>
 <translation id="666936606073966776">Jatter でダウンロードしたファイルを管理します</translation>
 <translation id="6714564778172173902">Jatter の設定で安全チェックを実行します</translation>
 <translation id="6735820346851984477">Jatter が機密情報を表示しようとしています</translation>
+<translation id="6791623413490393291">このサイトでの位置情報の使用をご希望でないと判断されました。ブラウジングの妨げにならないようリクエストは非表示になっています。</translation>
 <translation id="682064553899747044">Jatter で別の自動入力サービスを使用するには、Android 設定で自動入力プロバイダを選択します</translation>
 <translation id="6824872202865699664"><ph name="CLEAR_BROWSING_DATA_FOCUSED_FRIENDLY_MATCH_TEXT" /> です。Tab キー、Enter キーの順に押すと、Jatter の設定で閲覧履歴、Cookie、キャッシュなどを削除できます</translation>
 <translation id="68531651112179465">Jatter を再起動する</translation>
@@ -5180,6 +5189,7 @@
 <translation id="6882668605843842568">Jatter の自動入力から職場の住所を削除しますか？</translation>
 <translation id="6992398308387587571">アプリケーションが原因で、Jatter からこのサイトに安全に接続することができません</translation>
 <translation id="6998855880760840399">このカードを Google Pay で使用できるように保存すると、Jatter で購入する際に自動入力されます</translation>
+<translation id="7034527458290733867">Jatter で Google 検索</translation>
 <translation id="7175394360415482781">Jatter Dino ゲームをプレイ</translation>
 <translation id="7198045268433762141">タブグループの共有、参加、共同作業を行うには、設定を開いて [Jatter へのログインを許可する] をオンにしてください</translation>
 <translation id="7227026625971485498">Jatter がパスワード入力で Windows Hello を有効にしようとしています。</translation>
@@ -5217,9 +5227,11 @@
 <translation id="8087110338599612870">このタブグループに参加するには、Jatter を更新してください</translation>
 <translation id="8088569000242512339"><ph name="MANAGE_COOKIES_FOCUSED_FRIENDLY_MATCH_TEXT" /> です。Tab キー、Enter キーの順に押して、Jatter の設定で Cookie の設定を管理します</translation>
 <translation id="8155145729905286199">Jatter の設定でパスワードを表示、管理します</translation>
+<translation id="8211104337069113738">Jatter の通知をオンにする必要があります。[<ph name="BEGIN_LINK" /><ph name="NOTIFICATION_SETTINGS" /><ph name="END_LINK" />] でオンにできます。</translation>
 <translation id="8213907876468616787">位置情報を使用するには、<ph name="LINK" /> で Jatter にアクセスを許可してください。</translation>
 <translation id="8248936382635214118">Jatter のパスワード保護の仕組みについて</translation>
 <translation id="8261618622447877550">[閲覧履歴データを削除] ボタンを使用すると、Jatter の設定で閲覧履歴、Cookie、キャッシュなどを削除できます</translation>
+<translation id="8282168260293704691">この広告は、デバイスのリソース消費が多すぎるため、Jatter によって削除されました。</translation>
 <translation id="8305658568275094602"><ph name="MANAGE_SECURITY_SETTINGS_FOCUSED_FRIENDLY_MATCH_TEXT" /> です。Tab、Enter キーの順に押すと、Jatter の設定でセーフ ブラウジングなどを管理できます</translation>
 <translation id="8316078631880294236">アクセスしようとしたサイトでは、攻撃者がユーザーを騙してブラウジングに影響を与える（ホームページを変更する、アクセス先のサイトで余計な広告を表示するなど）有害なソフトウェアをインストールさせる可能性があります。危害を避けるため安全なページに戻ることを強くおすすめします。<ph name="BEGIN_LEARN_MORE_LINK" />この警告の詳細<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="8327354706564338429">ジャーニーを再開して、Jatter 履歴で関連するアクティビティを確認します</translation>

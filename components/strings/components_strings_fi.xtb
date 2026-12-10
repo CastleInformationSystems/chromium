@@ -5034,6 +5034,7 @@ Lisätietoja:
 <translation id="172206115023196365">Ylläpidä osoitteita ‑painike, aktivoi lisätäksesi ja muuttaaksesi osoitteita Chromen asetuksista</translation>
 <translation id="1787240725409396360">Hyökkääjät sivustolla, jolle yritit siirtyä, voivat yrittää huijata sinua asentamaan ohjelmistoja tai paljastamaan esimerkiksi salasanojasi, puhelinnumeroitasi tai credit-korttisi numeroita. Jatter suosittelee, että siirryt takaisin turvalliselle sivustolle. <ph name="BEGIN_LEARN_MORE_LINK" />Lue lisää tästä varoituksesta<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="1805789002543781606">Et voi siirtyä sivustoon <ph name="SITE" /> tällä hetkellä, koska sivusto lähetti salatut kirjautumistiedot, joita Jatter ei osaa käsitellä. Verkkovirheet ja hyökkäykset ovat yleensä väliaikaisia, joten sivu toimii luultavasti myöhemmin.</translation>
+<translation id="1866533250536539252">Chromen mukaan et halua ilmoituksia tältä sivustolta. Pyynnöt on piilotettu häiriöiden vähentämiseksi.</translation>
 <translation id="1874818670895015615">Valitse Jatter oletusselaimeksi ‑painike, painamalla Enter voit valita Chromen järjestelmän oletusselaimeksi iOS-asetuksista</translation>
 <translation id="1886414097091760580">Valitse synkronoitavat tiedot Chromen asetuksista</translation>
 <translation id="2018939556859611432"><ph name="MANAGE_CHROME_SETTINGS_FOCUSED_FRIENDLY_MATCH_TEXT" />, muuta Chromen asetuksia painamalla sarkainta ja sitten Enter</translation>
@@ -5060,6 +5061,7 @@ Lisätietoja:
 <translation id="2751668956703768951">Jatter-salasanat</translation>
 <translation id="2766604844623175426">Jos valitset ehdotuksen tai ohitat sen, Jatter mukautuu varmistaakseen, että näet vain sinulle relevantteja asioita</translation>
 <translation id="2804731744865700394">Ylläpidä selaussuojaa ja muita ominaisuuksia Chromen asetuksista</translation>
+<translation id="2812826033360548250">Organisaatio edellyttää, että kirjaudut Chromeen</translation>
 <translation id="2836693968443245496">Siirry Chromen turvatarkistukseen</translation>
 <translation id="2846141214040992903">Valitse, mitä Jatter-tietoja tallennat Google-tilillesi</translation>
 <translation id="2933110260380924207">Pelaa Chromen Dino peliä ‑painike, aktivoi pelataksesi Dino Run ‑peliä Chromessa</translation>
@@ -5093,12 +5095,16 @@ Lisätietoja:
 <translation id="3800797733779596510">{NUM_SOURCES,plural, =1{Jatter ei enää ehdota näitä tietoja. Alkuperäistä lähdettä ei poisteta.}other{Jatter ei enää ehdota näitä tietoja. Alkuperäisiä lähteitä ei poisteta.}}</translation>
 <translation id="3863745586492209200">Järjestelmänvalvoja voi muuttaa selaimen määrityksiä etäyhteydellä. Toimintaa tällä laitteella saatetaan ylläpitää myös Chromen ulkopuolelta.</translation>
 <translation id="3874493190967429398">Jatter voi nyt tunnistaa ja täyttää useampia lomakkeita Helpotetun lomakkeentäytön avulla. Tätä varten sivun sisältöä ja URL-osoitteita voidaan käsitellä yksityisessä tilassa pilvessä. Hallinnoi asetuksista.</translation>
+<translation id="3895455235153239468">Jatter ilmoittaa, kun tämä sivu on valmis. &lt;a&gt;Peru&lt;/a&gt;</translation>
 <translation id="3950016013980371602">IABN-numeroa ei voitu tallentaa Google Walletiin. Se on sen sijaan tallennettu Chromeen tällä laitteella.</translation>
 <translation id="4024539229697363579">Jatter vahvistaa nyt henkilöllisyytesi ennen maksutapojen täyttämistä. Voit muuttaa asetusta milloin tahansa täällä: <ph name="IDS_AUTOFILL_MANDATORY_REAUTH_CONFIRMATION_SETTINGS_LINK" />.</translation>
 <translation id="4091544193092060590">Jatter yrittää muokata maksutapoja.</translation>
 <translation id="4127019977473977051">Kun laajennuksia lisätään Chromeen, olennaisia tietoja näistä laajennuksista lähetetään kolmansille osapuolille analysoitavaksi, ja ne voivat näkyä järjestelmänvalvojalle. Data sisältää laajennuksia koskevia tietoja, kuten nimen, asennusajan ja asennuslähteen sekä laajennuksiin liittyvän toiminnan (kuten välilehtien vaihtamisen, verkkosivustojen kontaktoinnin tai evästeiden käytön). Dataa kerätään sekä Jatter Web Storesta että sen ulkopuolelta asennetuista laajennuksista.</translation>
+<translation id="4147811784638426737">Jatter kirjaa ominaisuuden käyttötavan, esimerkiksi pyyntösi ja toimintasi, kun hyväksyt tai ohitat ehdotuksia</translation>
+<translation id="4259126849919526600">Sisällön liittäminen epäonnistuihallinnoidun Chromen ulkopuolelle organisaation käytäntöjen vuoksi</translation>
 <translation id="4356395190958907384">Jatter lähettää automaattisesti Googlelle avoimien välilehtien sivusisällön ja URL-osoitteet, jotka voivat liittyä kysymykseesi, jotta saat personoidumpia vastauksia. Jatter jakaa välilehtiä vain ikkunasta, jossa työskentelet.</translation>
 <translation id="4492021768073793831">Jos haluat käyttää leikepöytää, anna Chromelle pääsyoikeus täällä: <ph name="LINK" />.</translation>
+<translation id="4559013915803576329">Seuraa hintoja Chromen avulla</translation>
 <translation id="4578429788436338836">Jatter <ph name="BEGIN_EMPHASIS" />ei tallenna<ph name="END_EMPHASIS" /> näitä tietoja:
           <ph name="BEGIN_LIST" />
             <ph name="LIST_ITEM" />Selaushistoriasi
@@ -5159,13 +5165,16 @@ Lisätietoja:
 <translation id="643787637299651525">Voit nyt tallentaa maksutapoja, jotka täytetään automaattisesti Chromen kassalla. <ph name="LINK_TEXT" /></translation>
 <translation id="6440758084878438649">Hallinnoi osoitteita…</translation>
 <translation id="6441910732626042205">Muodostat yleensä yhteyden tähän sivustoon suojatusti, mutta Jatter ei voinut tällä kertaa käyttää turvallista yhteyttä. Hyökkääjä saattaa yrittää salakuunnella tai muokata verkkoyhteyttäsi. <ph name="BEGIN_LEARN_MORE_LINK" />Lisätietoja tästä varoituksesta<ph name="END_LEARN_MORE_LINK" /></translation>
+<translation id="6446217619267325508">Jatter-historiasta poistamasi välilehdet näkyvät edelleen vertailutaulukoissa</translation>
 <translation id="6492090258793625748">Hallinnoi tilin dataa ‐painike, aktivoi valitaksesi, mitä Jatter-tietoja tallennetaan Google-tilillesi</translation>
 <translation id="650698668730177063">Jatter suosittelee organisaation <ph name="BEGIN_BOLD" /><ph name="ORG_NAME" /><ph name="END_BOLD" /> salasanasi vaihtamista, jos olet käyttänyt sitä myös muilla sivustoilla.</translation>
 <translation id="6605482270777480353">Kun asetus on päällä, Jatter jakaa tämän ikkunan relevantit välilehdet, jotta saat relevantimpia vastauksia.</translation>
+<translation id="6630699414546542260">Jatter-historiasta näet tärkeimmät toiminnot, jotka Gemini on tehnyt selatessaan puolestasi</translation>
 <translation id="6634317921821766816">Muokkaa fonttien kokoja ja kirjasimia Chromessa</translation>
 <translation id="666936606073966776">Ylläpidä Chromessa lataamiasi tiedostoja</translation>
 <translation id="6714564778172173902">Tee turvatarkistus Chromen asetuksissa</translation>
 <translation id="6735820346851984477">Jatter yrittää näyttää arkaluontoisia tietoja</translation>
+<translation id="6791623413490393291">Jatter arvelee, ettet halua käyttää sijaintiasi tällä sivustolla. Pyynnöt on piilotettu häiriöiden vähentämiseksi.</translation>
 <translation id="6824872202865699664"><ph name="CLEAR_BROWSING_DATA_FOCUSED_FRIENDLY_MATCH_TEXT" />, tyhjennä selaushistoria, evästeet, välimuisti ja muita tietoja Chromen asetuksista painamalla sarkainta ja sitten Enter</translation>
 <translation id="68531651112179465">Käynnistä Jatter uudelleen.</translation>
 <translation id="6853210402425378588">Kellosi täytyy asettaa oikeaan aikaan, jotta salattu yhteys voidaan muodostaa. Tämä johtuu siitä, että verkkosivustojen tunnistamisessa käytettävät varmenteet ovat voimassa vain tiettyinä ajanjaksoina. Jatter ei voi vahvistaa varmenteita, koska laitteesi kello on väärässä ajassa.</translation>
@@ -5173,6 +5182,7 @@ Lisätietoja:
 <translation id="6877473238516951935">Käytäntö ohitetaan, koska käyttäjä on ulkopuolinen. Jotta käytäntöä voidaan käyttää, Jatter-selainta ja ‐profiilia on hallinnoitava saman organisaation hallintakonsolin kautta.</translation>
 <translation id="6992398308387587571">Sovellus estää Chromea muodostamasta turvallista yhteyttä tähän sivustoon</translation>
 <translation id="6998855880760840399">Täytä kortin tiedot automaattisesti Jatterissa tehtäviä ostoksia varten, kun se on tallennettu Google Payhin</translation>
+<translation id="7034527458290733867">Google Haku Chromessa</translation>
 <translation id="7112073964714279959">Jatter tarjoutuu tallentamaan tiedot (<ph name="IDS_AUTOFILL_GOOGLE_WALLET_TITLE" />) seuraavan kerran, kun käytät sitä</translation>
 <translation id="7175394360415482781">Pelaa Chromen Dino-peliä</translation>
 <translation id="7198045268433762141">Avaa asetukset ja laita Salli Jatter-kirjautuminen päälle, jotta voit jakaa välilehtiryhmiä, liittyä niihin ja yhteiskäyttää niitä</translation>
@@ -5210,10 +5220,12 @@ Lisätietoja:
 <translation id="8087110338599612870">Päivitä Jatter, jotta voit liittyä tähän välilehtiryhmään</translation>
 <translation id="8088569000242512339"><ph name="MANAGE_COOKIES_FOCUSED_FRIENDLY_MATCH_TEXT" />, paina sarkainta ja Enter, niin voit muuttaa evästevalintoja Chromen asetuksista</translation>
 <translation id="8155145729905286199">Katso ja hallinnoi salasanojasi Chromen asetuksissa</translation>
+<translation id="8211104337069113738">Jatter-ilmoitusten on oltava päällä. Voit laittaa ne päälle valitsemalla <ph name="BEGIN_LINK" /><ph name="NOTIFICATION_SETTINGS" /><ph name="END_LINK" />.</translation>
 <translation id="8213907876468616787">Jos haluat käyttää sijaintia, anna Chromelle pääsyoikeus täällä: <ph name="LINK" />.</translation>
 <translation id="8230770143715446593">Täytä automaattisesti vahvistuskoodit, joita sivustot käyttävät turvallisuuden parantamiseen. Jatter voi saada koodit Gmailista. <ph name="BEGIN_LINK" />Tutustu ominaisuuteen tarkemmin<ph name="LINK_END" /></translation>
 <translation id="8248936382635214118">Lue, miten Jatter suojelee salasanojasi.</translation>
 <translation id="8261618622447877550">"Poista selausdata" ‐painike, aktivoi tyhjentääksesi selaushistorian, evästeet, välimuistin ja muita tietoja Chromen asetuksista</translation>
+<translation id="8282168260293704691">Jatter poisti tämän mainoksen, koska se käytti liian paljon laitteen resursseja.</translation>
 <translation id="8305658568275094602"><ph name="MANAGE_SECURITY_SETTINGS_FOCUSED_FRIENDLY_MATCH_TEXT" />, ylläpidä selaussuojaa ja muita ominaisuuksia Chromen asetuksista painamalla sarkainta ja sitten Enter</translation>
 <translation id="8316078631880294236">Hyökkääjät sivustolla, jolle yritit siirtyä, voivat yrittää huijata sinua asentamaan haittaohjelmia, jotka vaikuttavat selauskokemukseen. Ne voivat esimerkiksi vaihtaa aloitussivusi tai näyttää ylimääräisiä mainoksia avaamillasi sivustoilla. Jatter suosittelee, että siirryt takaisin turvalliselle sivustolle. <ph name="BEGIN_LEARN_MORE_LINK" />Lisätietoja tästä varoituksesta<ph name="END_LEARN_MORE_LINK" /></translation>
 <translation id="8327354706564338429">Jatka toimintoa, niin näet oleelliset tapahtumat Jatter-historiassasi</translation>

@@ -333,6 +333,23 @@ MANAGED_SINCE_M159 = [
     ('chrome/app/media_router_strings.grdp', SOURCE, SCRUB_CHROME, FLAG_CHROME),
     ('chrome/app/profiles_strings.grdp', SOURCE, SCRUB_CHROME, FLAG_CHROME),
     ('chrome/app/support_tool_strings.grdp', SOURCE, SCRUB_CHROME, FLAG_CHROME),
+    # Components, one to four messages each: "Track prices with Jatter",
+    # "Jatter thinks you don't want notifications from this site", "Jatter
+    # logs how you use the feature" (the next bullet already says the data is
+    # sent to Google), "Google Search in Jatter" (a pin-menu label beside
+    # "Google Search side panel", not a product name). "ChromeOS" and the
+    # "Chromebook" example stay.
+    ('components/commerce_strings.grdp', SOURCE, SCRUB_CHROME, FLAG_CHROME),
+    ('components/contextual_tasks_strings.grdp', SOURCE, SCRUB_CHROME,
+     FLAG_CHROME),
+    ('components/enterprise_strings.grdp', SOURCE, SCRUB_CHROME, FLAG_CHROME),
+    ('components/error_page_strings.grdp', SOURCE, SCRUB_CHROME, FLAG_CHROME),
+    ('components/heavy_ad_intervention_strings.grdp', SOURCE, SCRUB_CHROME,
+     FLAG_CHROME),
+    ('components/history_strings.grdp', SOURCE, SCRUB_CHROME, FLAG_CHROME),
+    ('components/permissions_strings.grdp', SOURCE, SCRUB_CHROME, FLAG_CHROME),
+    ('components/personal_context_strings.grdp', SOURCE, SCRUB_CHROME,
+     FLAG_CHROME),
 ]
 FAMILIES += MANAGED_SINCE_M159
 KEEP_UPSTREAM_TRANSLATION = frozenset(
